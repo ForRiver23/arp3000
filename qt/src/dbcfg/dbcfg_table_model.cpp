@@ -1,4 +1,5 @@
 #include "dbcfg_table_model.h"
+#include "dbcfg_column_header.h"
 
 #include <QBrush>
 #include <QColor>
@@ -97,13 +98,19 @@ QVariant DbcfgTableModel::data(const QModelIndex &index, int role) const
 
 QVariant DbcfgTableModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-    if (role != Qt::DisplayRole) {
+    if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
         return QVariant();
     }
     if (orientation == Qt::Horizontal) {
-        if (section >= 0 && section < m_schema.columns.size()) {
-            return m_schema.columns.at(section).name;
+        if (section < 0 || section >= m_schema.columns.size()) {
+            return QVariant();
         }
+        bool found = false;
+        const QString label = DbcfgColumnHeader::text(m_schema.columns.at(section).name, &found);
+        if (!found) {
+            return tr("字段 %1").arg(section + 1);
+        }
+        return label;
     }
     return QVariant();
 }
