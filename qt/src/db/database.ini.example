@@ -1,0 +1,7 @@
+driver=mysql
+library=arp_db_mysql
+host=
+port=3306
+database=ghlxagc
+user=
+password_env=ARP_DB_PASSWORD
