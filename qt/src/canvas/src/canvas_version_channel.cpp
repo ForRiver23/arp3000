@@ -40,7 +40,7 @@ bool CanvasVersionChannel::commitPictureModify(const VersionChannelParams &param
 {
     if (session_ == 0 || !session_->isOpen()) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("Database is not open");
+            *errorMessage = canvasTr("数据库未打开");
         }
         return false;
     }

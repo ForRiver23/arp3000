@@ -19,12 +19,12 @@ ChartBindPanel::ChartBindPanel(QWidget *parent)
       storeLabel_(new QLabel(this)),
       previewLabel_(new QLabel(this)),
       dayStoreCombo_(new QComboBox(this)),
-      bindAnalogButton_(new QPushButton(tr("Bind RTANALOG"), this)),
-      applyDayStoreButton_(new QPushButton(tr("Apply day store row"), this))
+      bindAnalogButton_(new QPushButton(tr("绑定遥测"), this)),
+      applyDayStoreButton_(new QPushButton(tr("应用日统计行"), this))
 {
     previewLabel_->setWordWrap(true);
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->addWidget(new QLabel(tr("Chart binding"), this));
+    layout->addWidget(new QLabel(tr("曲线绑点"), this));
     layout->addWidget(kindLabel_);
     layout->addWidget(analogLabel_);
     layout->addWidget(storeLabel_);
@@ -55,7 +55,7 @@ void ChartBindPanel::refillDayStoreCombo(qint64 linkId)
     }
     const QList<HtDayStoreDataRow> rows = catalog_->dayStoreForLink(linkId);
     for (int i = 0; i < rows.size(); ++i) {
-        const QString label = tr("HTDAYSTORE %1 (%2)")
+        const QString label = tr("日统计 %1（%2）")
                                   .arg(rows.at(i).ID)
                                   .arg(rows.at(i).YMD.toString(Qt::ISODate));
         dayStoreCombo_->addItem(label, QVariant::fromValue(rows.at(i).ID));
@@ -87,7 +87,7 @@ void ChartBindPanel::refreshUi()
 {
     CanvasElement element;
     if (!selectedChart(&element)) {
-        kindLabel_->setText(tr("Select a chart symbol"));
+        kindLabel_->setText(tr("请选择曲线图元"));
         analogLabel_->clear();
         storeLabel_->clear();
         previewLabel_->clear();
@@ -95,14 +95,14 @@ void ChartBindPanel::refreshUi()
         return;
     }
     if (element.chart.kind == ChartElementKind::RealtimeCurve) {
-        kindLabel_->setText(tr("Kind: Realtime curve"));
+        kindLabel_->setText(tr("类型：实时曲线"));
     } else if (element.chart.kind == ChartElementKind::HistoryCurve) {
-        kindLabel_->setText(tr("Kind: History curve"));
+        kindLabel_->setText(tr("类型：历史曲线"));
     } else {
-        kindLabel_->setText(tr("Kind: Statistic chart"));
+        kindLabel_->setText(tr("类型：统计图"));
     }
-    analogLabel_->setText(tr("RTANALOG ID: %1").arg(element.chart.analogSignalId));
-    storeLabel_->setText(tr("STOREMODE %1, STOREPERIOD %2")
+    analogLabel_->setText(tr("遥测号：%1").arg(element.chart.analogSignalId));
+    storeLabel_->setText(tr("存储模式 %1，存储周期 %2")
                             .arg(element.chart.storeMode)
                             .arg(element.chart.storePeriod));
 
@@ -122,9 +122,9 @@ void ChartBindPanel::refreshUi()
     }
     if (!series.values.isEmpty()) {
         previewLabel_->setText(
-            tr("Preview: %1 points%2")
+            tr("预览：%1 个点%2")
                 .arg(series.values.size())
-                .arg(series.placeholder ? tr(" (placeholder)") : QString()));
+                .arg(series.placeholder ? tr("（占位）") : QString()));
     }
 }
 
@@ -136,7 +136,7 @@ void ChartBindPanel::onBindAnalog()
     }
     const PointBinding *binding = document_->sceneData().bindingForElement(selectedId_);
     if (binding == 0 || binding->tableKind != PointTableKind::RtAnalog) {
-        previewLabel_->setText(tr("Bind RTANALOG in point panel first"));
+        previewLabel_->setText(tr("请先在点表面板绑定遥测"));
         return;
     }
     QList<CanvasElement> &elements = document_->sceneData().elements();

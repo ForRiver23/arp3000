@@ -203,9 +203,9 @@ void WiringScene::rebuildFromDocument()
         addItem(node);
         const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
         if (binding != 0 && binding->signalId > 0) {
-            node->setToolTip(tr("Binding %1:%2").arg(pointTableName(binding->tableKind)).arg(binding->signalId));
+            node->setToolTip(tr("绑点 %1：%2").arg(pointTableTitle(binding->tableKind)).arg(binding->signalId));
         } else if (chartItem && element.chart.analogSignalId > 0) {
-            node->setToolTip(tr("RTANALOG %1").arg(element.chart.analogSignalId));
+            node->setToolTip(tr("遥测 %1").arg(element.chart.analogSignalId));
         }
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();
@@ -291,13 +291,13 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
         const QString sub = kind.mid(7);
         if (sub == QString::fromLatin1("realtime")) {
             element.chart.kind = ChartElementKind::RealtimeCurve;
-            element.label = tr("Realtime curve");
+            element.label = tr("实时曲线");
         } else if (sub == QString::fromLatin1("history")) {
             element.chart.kind = ChartElementKind::HistoryCurve;
-            element.label = tr("History curve");
+            element.label = tr("历史曲线");
         } else if (sub == QString::fromLatin1("statistic")) {
             element.chart.kind = ChartElementKind::StatisticChart;
-            element.label = tr("Statistic chart");
+            element.label = tr("统计图");
         }
         element.kind = element.label;
     }

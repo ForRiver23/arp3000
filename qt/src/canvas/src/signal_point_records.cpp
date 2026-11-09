@@ -1,5 +1,6 @@
 #include "arp_canvas/signal_point_records.h"
 
+#include "arp_canvas/canvas_i18n.h"
 #include "arp_canvas/point_binding.h"
 
 namespace arp {
@@ -34,6 +35,23 @@ const char *pointTableName(PointTableKind kind)
         return "ARPSET";
     }
     return "";
+}
+
+QString pointTableTitle(PointTableKind kind)
+{
+    switch (kind) {
+    case PointTableKind::RtAnalog:
+        return canvasTr("遥测");
+    case PointTableKind::RtDigital:
+        return canvasTr("遥信");
+    case PointTableKind::RtControl:
+        return canvasTr("遥控");
+    case PointTableKind::RtPower:
+        return canvasTr("遥脉");
+    case PointTableKind::ArpSet:
+        return canvasTr("遥设");
+    }
+    return QString();
 }
 
 qint64 primaryKeyForKind(PointTableKind kind,

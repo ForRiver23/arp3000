@@ -49,6 +49,7 @@ struct SameModelRemapRow {
     qint64 sourcePointId = 0;
     qint64 targetSignalId = 0;
     qint64 targetPointId = 0;
+    qint64 targetEquipId = 0;
     QString targetSignalName;
     bool ok = false;
     QString errorText;

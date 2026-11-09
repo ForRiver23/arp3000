@@ -27,28 +27,28 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
       policySummary_(new QLabel(this)),
       previewStateSpin_(new QSpinBox(this)),
       previewHint_(new QLabel(this)),
-      applyButton_(new QPushButton(tr("Apply decision mapping"), this)),
-      previewButton_(new QPushButton(tr("Preview state"), this)),
-      saveButton_(new QPushButton(tr("Save via version channel"), this))
+      applyButton_(new QPushButton(tr("应用决策映射"), this)),
+      previewButton_(new QPushButton(tr("预览状态"), this)),
+      saveButton_(new QPushButton(tr("经版本通道保存"), this))
 {
     previewHint_->setWordWrap(true);
     policySummary_->setWordWrap(true);
     previewStateSpin_->setRange(0, 1);
     previewStateSpin_->setValue(1);
 
-    signalKindCombo_->addItem(tr("RTDIGITAL"), static_cast<int>(PointTableKind::RtDigital));
-    signalKindCombo_->addItem(tr("RTANALOG"), static_cast<int>(PointTableKind::RtAnalog));
+    signalKindCombo_->addItem(tr("遥信"), static_cast<int>(PointTableKind::RtDigital));
+    signalKindCombo_->addItem(tr("遥测"), static_cast<int>(PointTableKind::RtAnalog));
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->addWidget(new QLabel(tr("Decision signal"), this));
-    layout->addWidget(new QLabel(tr("Signal table"), this));
+    layout->addWidget(new QLabel(tr("决策信号"), this));
+    layout->addWidget(new QLabel(tr("信号表"), this));
     layout->addWidget(signalKindCombo_);
     layout->addWidget(signalCombo_);
-    layout->addWidget(new QLabel(tr("SYMBOLGRPINFO"), this));
+    layout->addWidget(new QLabel(tr("符号组"), this));
     layout->addWidget(grpCombo_);
-    layout->addWidget(new QLabel(tr("SYMBOLGRPPOLICYINFO POLID 1-4"), this));
+    layout->addWidget(new QLabel(tr("显示策略"), this));
     layout->addWidget(policySummary_);
-    layout->addWidget(new QLabel(tr("Simulated state (0/1)"), this));
+    layout->addWidget(new QLabel(tr("模拟状态（0/1）"), this));
     layout->addWidget(previewStateSpin_);
     layout->addWidget(previewHint_);
     QHBoxLayout *buttons = new QHBoxLayout();
@@ -75,13 +75,13 @@ void DecisionSignalPanel::reloadSignalCombo()
     if (kind == PointTableKind::RtAnalog) {
         const QList<RtAnalogRow> rows = db_->analogRows();
         for (int i = 0; i < rows.size(); ++i) {
-            signalCombo_->addItem(tr("YC %1 %2").arg(rows.at(i).YCSIGNALID).arg(rows.at(i).YCSIGNALNAME),
+            signalCombo_->addItem(tr("遥测 %1 %2").arg(rows.at(i).YCSIGNALID).arg(rows.at(i).YCSIGNALNAME),
                                   QVariant::fromValue(rows.at(i).YCSIGNALID));
         }
     } else {
         const QList<RtDigitalRow> rows = db_->digitalRows();
         for (int i = 0; i < rows.size(); ++i) {
-            signalCombo_->addItem(tr("YX %1 %2").arg(rows.at(i).YXSIGNALID).arg(rows.at(i).YXSIGNALNAME),
+            signalCombo_->addItem(tr("遥信 %1 %2").arg(rows.at(i).YXSIGNALID).arg(rows.at(i).YXSIGNALNAME),
                                   QVariant::fromValue(rows.at(i).YXSIGNALID));
         }
     }
@@ -105,11 +105,21 @@ void DecisionSignalPanel::reloadPolicySummary()
             || row.POLID == arp::symbols::SymbolCanvasDisplay::flashPolicyPolId()
             || row.POLID == arp::symbols::SymbolCanvasDisplay::visibilityPolicyPolId()
             || row.POLID == arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId()) {
-            lines.append(tr("POLID %1 — %2").arg(row.POLID).arg(row.REMARK));
+            QString effectName;
+            if (row.POLID == arp::symbols::SymbolCanvasDisplay::colorPolicyPolId()) {
+                effectName = tr("变色");
+            } else if (row.POLID == arp::symbols::SymbolCanvasDisplay::flashPolicyPolId()) {
+                effectName = tr("闪烁");
+            } else if (row.POLID == arp::symbols::SymbolCanvasDisplay::visibilityPolicyPolId()) {
+                effectName = tr("显隐");
+            } else if (row.POLID == arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId()) {
+                effectName = tr("多态");
+            }
+            lines.append(tr("%1 — %2").arg(effectName).arg(row.REMARK));
         }
     }
     if (lines.isEmpty()) {
-        policySummary_->setText(tr("This group has no POLID 1-4 display policies."));
+        policySummary_->setText(tr("该组没有变色、闪烁、显隐、多态策略。"));
     } else {
         policySummary_->setText(lines.join(QString::fromLatin1("\n")));
     }
@@ -170,7 +180,7 @@ void DecisionSignalPanel::setSelectedElementId(const QString &elementId)
     selectedId_ = elementId;
     CanvasElement element;
     if (!selectedElement(&element)) {
-        previewHint_->setText(tr("Select a symbol"));
+        previewHint_->setText(tr("请选择图元"));
         return;
     }
     loadFromElement(element);
@@ -255,7 +265,7 @@ void DecisionSignalPanel::onApply()
         break;
     }
     reloadPolicySummary();
-    previewHint_->setText(tr("Signal ref stored in PICFILEINFO.QTCONTENT. Appearance uses POLID 1-4."));
+    previewHint_->setText(tr("信号引用已保存。外观使用变色、闪烁、显隐和多态。"));
 }
 
 void DecisionSignalPanel::onPreview()
@@ -275,10 +285,10 @@ void DecisionSignalPanel::onPreview()
                                                             fileOn);
     scene_->applyDecisionPreview(selectedId_, style);
     if (!style.usedColor || !style.usedFlash || !style.usedVisibility || !style.usedMultistate) {
-        previewHint_->setText(tr("Preview missing one of POLID 1-4 for this group."));
+        previewHint_->setText(tr("预览缺少变色、闪烁、显隐或多态之一。"));
         return;
     }
-    previewHint_->setText(tr("Preview uses color, flash, visibility, and multistate (POLID 1-4)."));
+    previewHint_->setText(tr("预览使用变色、闪烁、显隐和多态。"));
 }
 
 void DecisionSignalPanel::onSavePolicyRef()
@@ -293,10 +303,10 @@ void DecisionSignalPanel::onSavePolicyRef()
     options.saveUser = QString::fromLatin1("canvas");
     options.indexType = 2;
     if (!saveService_->saveDocument(document_, options, &error)) {
-        QMessageBox::warning(this, tr("Save failed"), error);
+        QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("Saved"), tr("PICFILEINFO.QTCONTENT updated via version channel."));
+    QMessageBox::information(this, tr("已保存"), tr("画面内容已通过版本通道更新。"));
 }
 
 } // namespace canvas

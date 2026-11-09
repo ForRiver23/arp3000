@@ -155,16 +155,16 @@ QVariant PointPickerModel::headerData(int section, Qt::Orientation orientation, 
         return QVariant();
     }
     if (section == 0) {
-        return tr("Signal ID");
+        return tr("信号号");
     }
     if (section == 1) {
-        return tr("Name");
+        return tr("名称");
     }
     if (section == 2) {
-        return tr("Point");
+        return tr("点号");
     }
     if (section == 3) {
-        return tr("Equipment");
+        return tr("装置");
     }
     return QVariant();
 }
@@ -254,14 +254,14 @@ PointBindPanel::PointBindPanel(QWidget *parent)
       tableKindCombo_(new QComboBox(this)),
       tableView_(new QTableView(this)),
       currentBindingLabel_(new QLabel(this)),
-      applyButton_(new QPushButton(tr("Bind to Symbol"), this)),
-      clearButton_(new QPushButton(tr("Clear Binding"), this))
+      applyButton_(new QPushButton(tr("绑定到图元"), this)),
+      clearButton_(new QPushButton(tr("清除绑点"), this))
 {
-    tableKindCombo_->addItem(tr("Analog RTANALOG"));
-    tableKindCombo_->addItem(tr("Digital RTDIGITAL"));
-    tableKindCombo_->addItem(tr("Control RTCONTROL"));
-    tableKindCombo_->addItem(tr("Accumulator RTPOWER"));
-    tableKindCombo_->addItem(tr("Setpoint ARPSET"));
+    tableKindCombo_->addItem(tr("遥测"));
+    tableKindCombo_->addItem(tr("遥信"));
+    tableKindCombo_->addItem(tr("遥控"));
+    tableKindCombo_->addItem(tr("遥脉"));
+    tableKindCombo_->addItem(tr("遥设"));
     tableKindCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     tableKindCombo_->setMinimumContentsLength(24);
 
@@ -276,7 +276,7 @@ PointBindPanel::PointBindPanel(QWidget *parent)
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setSpacing(6);
-    QLabel *tableTitle = new QLabel(tr("Point Tables"), this);
+    QLabel *tableTitle = new QLabel(tr("点表"), this);
     tableTitle->setWordWrap(true);
     layout->addWidget(tableTitle);
     layout->addWidget(tableKindCombo_);
@@ -320,17 +320,17 @@ void PointBindPanel::setSelectedElementId(const QString &elementId)
 {
     selectedElementId_ = elementId;
     if (document_ == 0 || elementId.isEmpty()) {
-        currentBindingLabel_->setText(tr("No symbol selected"));
+        currentBindingLabel_->setText(tr("未选择图元"));
         return;
     }
     const PointBinding *binding = document_->sceneData().bindingForElement(elementId);
     if (binding == 0) {
-        currentBindingLabel_->setText(tr("Selected symbol has no binding"));
+        currentBindingLabel_->setText(tr("所选图元未绑点"));
         return;
     }
     currentBindingLabel_->setText(
-        tr("Bound: %1 / %2 (%3)")
-            .arg(pointTableName(binding->tableKind))
+        tr("已绑定：%1 / %2（%3）")
+            .arg(pointTableTitle(binding->tableKind))
             .arg(binding->signalId)
             .arg(binding->signalName));
 }

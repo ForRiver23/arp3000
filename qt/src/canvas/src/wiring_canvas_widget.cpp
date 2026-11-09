@@ -61,7 +61,7 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
       decisionPanel_(new DecisionSignalPanel(this)),
       palette_(new PaletteListWidget(this)),
       caption_(new QLabel(this)),
-      saveButton_(new QPushButton(tr("Save to Database (Version Channel)"), this)),
+      saveButton_(new QPushButton(tr("保存到数据库（版本通道）"), this)),
       splitter_(new QSplitter(Qt::Horizontal, this)),
       dbSession_(0),
       versionChannel_(0),
@@ -77,18 +77,18 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
         const char *mime;
     };
     const PaletteEntry entries[] = {
-        {"Circuit Breaker", "@sym:1"},
-        {"Disconnector", "@sym:1"},
-        {"Transformer", "@sym:1"},
-        {"Busbar", "@sym:1"},
-        {"Earthing Switch", "@sym:1"},
-        {"Realtime curve", "@chart:realtime"},
-        {"History curve", "@chart:history"},
-        {"Statistic chart", "@chart:statistic"},
-        {"Annunciator", "@sym:4"},
-        {"Signal lamp", "@sym:4"},
-        {"Soft strap", "@sym:4"},
-        {"Hard strap", "@sym:4"},
+        {"断路器", "@sym:1"},
+        {"隔离开关", "@sym:1"},
+        {"变压器", "@sym:1"},
+        {"母线", "@sym:1"},
+        {"接地开关", "@sym:1"},
+        {"实时曲线", "@chart:realtime"},
+        {"历史曲线", "@chart:history"},
+        {"统计图", "@chart:statistic"},
+        {"光字牌", "@sym:4"},
+        {"信号灯", "@sym:4"},
+        {"软压板", "@sym:4"},
+        {"硬压板", "@sym:4"},
     };
     for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
         QListWidgetItem *item = new QListWidgetItem(tr(entries[i].trKey), palette_);
@@ -121,28 +121,28 @@ void WiringCanvasWidget::buildUi()
     root->setContentsMargins(8, 8, 8, 8);
     root->setSpacing(8);
 
-    caption_->setText(tr("Wiring Canvas"));
+    caption_->setText(tr("接线画布"));
     caption_->setWordWrap(true);
     root->addWidget(caption_);
 
-    QGroupBox *layerBox = new QGroupBox(tr("Layers"), splitter_);
+    QGroupBox *layerBox = new QGroupBox(tr("图层"), splitter_);
     layerBox->setMinimumWidth(140);
     QVBoxLayout *layerLayout = new QVBoxLayout(layerBox);
     layerView_->setModel(layerModel_);
     layerLayout->addWidget(layerView_, 1);
-    QPushButton *addLayer = new QPushButton(tr("Add Layer"), layerBox);
+    QPushButton *addLayer = new QPushButton(tr("添加图层"), layerBox);
     addLayer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     layerLayout->addWidget(addLayer);
     connect(addLayer, SIGNAL(clicked()), layerModel_, SLOT(addLayer()));
 
-    QGroupBox *canvasBox = new QGroupBox(tr("Canvas"), splitter_);
+    QGroupBox *canvasBox = new QGroupBox(tr("画布"), splitter_);
     QVBoxLayout *canvasLayout = new QVBoxLayout(canvasBox);
     canvasLayout->addWidget(view_, 1);
 
-    QGroupBox *rightBox = new QGroupBox(tr("Symbols and Bindings"), splitter_);
+    QGroupBox *rightBox = new QGroupBox(tr("图元与绑点"), splitter_);
     rightBox->setMinimumWidth(300);
     QVBoxLayout *rightLayout = new QVBoxLayout(rightBox);
-    QLabel *dragHint = new QLabel(tr("Drag onto canvas"), rightBox);
+    QLabel *dragHint = new QLabel(tr("拖到画布上"), rightBox);
     dragHint->setWordWrap(true);
     rightLayout->addWidget(dragHint);
     rightLayout->addWidget(palette_);
@@ -216,10 +216,10 @@ void WiringCanvasWidget::saveToDatabase()
     options.indexType = 2;
     QString error;
     if (!saveService_->saveDocument(document_, options, &error)) {
-        QMessageBox::warning(this, tr("Save Failed"), error);
+        QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("Save Succeeded"), tr("Diagram and bindings committed via version channel."));
+    QMessageBox::information(this, tr("保存成功"), tr("画面与绑点已通过版本通道写入。"));
 }
 
 void WiringCanvasWidget::onPaletteItemActivated(QListWidgetItem *item)
@@ -246,10 +246,10 @@ void WiringCanvasWidget::onSceneMutated()
 void WiringCanvasWidget::refreshCaption()
 {
     if (document_ == 0) {
-        caption_->setText(tr("Wiring Canvas"));
+        caption_->setText(tr("接线画布"));
         return;
     }
-    caption_->setText(tr("Wiring Canvas — %1").arg(document_->displayTitle()));
+    caption_->setText(tr("接线画布 — %1").arg(document_->displayTitle()));
 }
 
 } // namespace canvas

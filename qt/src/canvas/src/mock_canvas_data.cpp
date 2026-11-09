@@ -17,14 +17,14 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
         analog->clear();
         RtAnalogRow row;
         row.YCSIGNALID = 10001;
-        row.YCSIGNALNAME = canvasTr("Sample analog A");
+        row.YCSIGNALNAME = canvasTr("示例遥测A");
         row.SITEID = 1;
         row.BAYID = 10;
         row.EQUIPID = 100;
         row.POINTID = 1;
         analog->append(row);
         row.YCSIGNALID = 10002;
-        row.YCSIGNALNAME = canvasTr("Sample analog B");
+        row.YCSIGNALNAME = canvasTr("示例遥测B");
         row.POINTID = 2;
         analog->append(row);
     }
@@ -32,7 +32,7 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
         digital->clear();
         RtDigitalRow row;
         row.YXSIGNALID = 20001;
-        row.YXSIGNALNAME = canvasTr("Sample digital closed");
+        row.YXSIGNALNAME = canvasTr("示例遥信 合位");
         row.SITEID = 1;
         row.BAYID = 10;
         row.EQUIPID = 100;
@@ -43,7 +43,7 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
         control->clear();
         RtControlRow row;
         row.CTRLSIGNALID = 30001;
-        row.CTRLSIGNALNAME = canvasTr("Sample control trip");
+        row.CTRLSIGNALNAME = canvasTr("示例遥控 跳闸");
         row.SITEID = 1;
         row.BAYID = 10;
         row.EQUIPID = 100;
@@ -53,7 +53,7 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
         power->clear();
         RtPowerRow row;
         row.YMSIGNALID = 40001;
-        row.YMSIGNALNAME = canvasTr("Sample accumulator energy");
+        row.YMSIGNALNAME = canvasTr("示例遥脉 电量");
         row.SITEID = 1;
         row.BAYID = 10;
         row.EQUIPID = 100;
@@ -64,7 +64,7 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
         set->clear();
         ArpSetRow row;
         row.YSSIGNALID = 50001;
-        row.YSSIGNALNAME = canvasTr("Sample setpoint");
+        row.YSSIGNALNAME = canvasTr("示例遥设");
         row.SITEID = 1;
         row.BAYID = 10;
         row.EQUIPID = 100;
@@ -89,8 +89,8 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
 
     SceneFileInfo scene;
     scene.picId = pic.picId;
-    scene.picName = canvasTr("Sample Main Wiring Diagram");
-    scene.remark = canvasTr("Mock data");
+    scene.picName = canvasTr("示例主接线图");
+    scene.remark = canvasTr("模拟数据");
     scene.fileId = 1;
     scene.picType = pic.picType;
     scene.siteId = pic.siteId;
@@ -113,7 +113,7 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     CanvasElement breaker;
     breaker.id = QString::fromLatin1("el-breaker-1");
     breaker.layerId = layerId;
-    breaker.kind = canvasTr("Circuit Breaker");
+    breaker.kind = canvasTr("断路器");
     breaker.label = QString::fromLatin1("QF1");
     breaker.x = -80.0;
     breaker.y = 0.0;
@@ -122,7 +122,7 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     CanvasElement isolator;
     isolator.id = QString::fromLatin1("el-isolator-1");
     isolator.layerId = layerId;
-    isolator.kind = canvasTr("Disconnector");
+    isolator.kind = canvasTr("隔离开关");
     isolator.label = QString::fromLatin1("QS1");
     isolator.x = 80.0;
     isolator.y = 0.0;
@@ -141,7 +141,7 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     binding.elementId = breaker.id;
     binding.tableKind = PointTableKind::RtDigital;
     binding.signalId = 20001;
-    binding.signalName = canvasTr("Sample digital closed");
+    binding.signalName = canvasTr("示例遥信 合位");
     binding.pointId = 1;
     binding.equipId = 100;
     binding.unitId = 1001;
