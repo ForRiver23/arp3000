@@ -19,7 +19,7 @@ ChartBindPanel::ChartBindPanel(QWidget *parent)
       storeLabel_(new QLabel(this)),
       previewLabel_(new QLabel(this)),
       dayStoreCombo_(new QComboBox(this)),
-      bindAnalogButton_(new QPushButton(tr("绑定 RTANALOG"), this)),
+      bindAnalogButton_(new QPushButton(tr("绑定遥测"), this)),
       applyDayStoreButton_(new QPushButton(tr("应用日统计行"), this))
 {
     previewLabel_->setWordWrap(true);
@@ -101,7 +101,7 @@ void ChartBindPanel::refreshUi()
     } else {
         kindLabel_->setText(tr("类型：统计图"));
     }
-    analogLabel_->setText(tr("RTANALOG 号：%1").arg(element.chart.analogSignalId));
+    analogLabel_->setText(tr("遥测号：%1").arg(element.chart.analogSignalId));
     storeLabel_->setText(tr("存储模式 %1，存储周期 %2")
                             .arg(element.chart.storeMode)
                             .arg(element.chart.storePeriod));
@@ -136,7 +136,7 @@ void ChartBindPanel::onBindAnalog()
     }
     const PointBinding *binding = document_->sceneData().bindingForElement(selectedId_);
     if (binding == 0 || binding->tableKind != PointTableKind::RtAnalog) {
-        previewLabel_->setText(tr("请先在点表面板绑定 RTANALOG"));
+        previewLabel_->setText(tr("请先在点表面板绑定遥测"));
         return;
     }
     QList<CanvasElement> &elements = document_->sceneData().elements();

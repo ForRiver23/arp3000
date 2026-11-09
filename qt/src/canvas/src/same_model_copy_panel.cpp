@@ -58,6 +58,11 @@ QVariant RemapPreviewModel::data(const QModelIndex &index, int role) const
     case 0:
         return row.elementLabel;
     case 1:
+        if (row.tableName == QLatin1String("RTANALOG")) return tr("遥测");
+        if (row.tableName == QLatin1String("RTDIGITAL")) return tr("遥信");
+        if (row.tableName == QLatin1String("RTCONTROL")) return tr("遥控");
+        if (row.tableName == QLatin1String("RTPOWER")) return tr("遥脉");
+        if (row.tableName == QLatin1String("ARPSET")) return tr("遥设");
         return row.tableName;
     case 2:
         return row.sourceSignalId;
@@ -79,7 +84,7 @@ QVariant RemapPreviewModel::headerData(int section, Qt::Orientation orientation,
         return QVariant();
     }
     if (section == 0) return tr("图元");
-    if (section == 1) return tr("表");
+    if (section == 1) return tr("信号类型");
     if (section == 2) return tr("源信号号");
     if (section == 3) return tr("目标信号号");
     if (section == 4) return tr("点号");
@@ -241,7 +246,7 @@ void SameModelCopyPanel::onPreview()
     } else if (rows.isEmpty()) {
         previewSummary_->setText(tr("没有可预览的映射。"));
     } else {
-        previewSummary_->setText(tr("已通过 CFGUNITMODEL 解析全部 %1 行点映射。").arg(rows.size()));
+        previewSummary_->setText(tr("已按单元型号解析全部 %1 行点映射。").arg(rows.size()));
     }
 }
 

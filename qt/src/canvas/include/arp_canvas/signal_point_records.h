@@ -21,6 +21,7 @@ enum class PointTableKind {
 };
 
 const char *pointTableName(PointTableKind kind);
+QString pointTableTitle(PointTableKind kind);
 
 qint64 remapPointKeyForBinding(const PointBinding &binding, qint64 fallbackPointId = 0);
 

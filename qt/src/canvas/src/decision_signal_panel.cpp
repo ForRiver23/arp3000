@@ -36,17 +36,17 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     previewStateSpin_->setRange(0, 1);
     previewStateSpin_->setValue(1);
 
-    signalKindCombo_->addItem(tr("RTDIGITAL"), static_cast<int>(PointTableKind::RtDigital));
-    signalKindCombo_->addItem(tr("RTANALOG"), static_cast<int>(PointTableKind::RtAnalog));
+    signalKindCombo_->addItem(tr("遥信"), static_cast<int>(PointTableKind::RtDigital));
+    signalKindCombo_->addItem(tr("遥测"), static_cast<int>(PointTableKind::RtAnalog));
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->addWidget(new QLabel(tr("决策信号"), this));
     layout->addWidget(new QLabel(tr("信号表"), this));
     layout->addWidget(signalKindCombo_);
     layout->addWidget(signalCombo_);
-    layout->addWidget(new QLabel(tr("SYMBOLGRPINFO"), this));
+    layout->addWidget(new QLabel(tr("符号组"), this));
     layout->addWidget(grpCombo_);
-    layout->addWidget(new QLabel(tr("SYMBOLGRPPOLICYINFO POLID 1–4"), this));
+    layout->addWidget(new QLabel(tr("显示策略"), this));
     layout->addWidget(policySummary_);
     layout->addWidget(new QLabel(tr("模拟状态（0/1）"), this));
     layout->addWidget(previewStateSpin_);
@@ -105,11 +105,21 @@ void DecisionSignalPanel::reloadPolicySummary()
             || row.POLID == arp::symbols::SymbolCanvasDisplay::flashPolicyPolId()
             || row.POLID == arp::symbols::SymbolCanvasDisplay::visibilityPolicyPolId()
             || row.POLID == arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId()) {
-            lines.append(tr("POLID %1 — %2").arg(row.POLID).arg(row.REMARK));
+            QString effectName;
+            if (row.POLID == arp::symbols::SymbolCanvasDisplay::colorPolicyPolId()) {
+                effectName = tr("变色");
+            } else if (row.POLID == arp::symbols::SymbolCanvasDisplay::flashPolicyPolId()) {
+                effectName = tr("闪烁");
+            } else if (row.POLID == arp::symbols::SymbolCanvasDisplay::visibilityPolicyPolId()) {
+                effectName = tr("显隐");
+            } else if (row.POLID == arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId()) {
+                effectName = tr("多态");
+            }
+            lines.append(tr("%1 — %2").arg(effectName).arg(row.REMARK));
         }
     }
     if (lines.isEmpty()) {
-        policySummary_->setText(tr("该组没有 POLID 1–4 显示策略。"));
+        policySummary_->setText(tr("该组没有变色、闪烁、显隐、多态策略。"));
     } else {
         policySummary_->setText(lines.join(QString::fromLatin1("\n")));
     }
@@ -255,7 +265,7 @@ void DecisionSignalPanel::onApply()
         break;
     }
     reloadPolicySummary();
-    previewHint_->setText(tr("信号引用已写入 PICFILEINFO.QTCONTENT。外观使用 POLID 1–4。"));
+    previewHint_->setText(tr("信号引用已保存。外观使用变色、闪烁、显隐和多态。"));
 }
 
 void DecisionSignalPanel::onPreview()
@@ -275,10 +285,10 @@ void DecisionSignalPanel::onPreview()
                                                             fileOn);
     scene_->applyDecisionPreview(selectedId_, style);
     if (!style.usedColor || !style.usedFlash || !style.usedVisibility || !style.usedMultistate) {
-        previewHint_->setText(tr("预览缺少该组的 POLID 1–4 之一。"));
+        previewHint_->setText(tr("预览缺少变色、闪烁、显隐或多态之一。"));
         return;
     }
-    previewHint_->setText(tr("预览使用变色、闪烁、显隐和多态（POLID 1–4）。"));
+    previewHint_->setText(tr("预览使用变色、闪烁、显隐和多态。"));
 }
 
 void DecisionSignalPanel::onSavePolicyRef()
@@ -296,7 +306,7 @@ void DecisionSignalPanel::onSavePolicyRef()
         QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("已保存"), tr("PICFILEINFO.QTCONTENT 已通过版本通道更新。"));
+    QMessageBox::information(this, tr("已保存"), tr("画面内容已通过版本通道更新。"));
 }
 
 } // namespace canvas

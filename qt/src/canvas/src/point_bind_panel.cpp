@@ -257,11 +257,11 @@ PointBindPanel::PointBindPanel(QWidget *parent)
       applyButton_(new QPushButton(tr("绑定到图元"), this)),
       clearButton_(new QPushButton(tr("清除绑点"), this))
 {
-    tableKindCombo_->addItem(tr("遥测 RTANALOG"));
-    tableKindCombo_->addItem(tr("遥信 RTDIGITAL"));
-    tableKindCombo_->addItem(tr("遥控 RTCONTROL"));
-    tableKindCombo_->addItem(tr("遥脉 RTPOWER"));
-    tableKindCombo_->addItem(tr("遥设 ARPSET"));
+    tableKindCombo_->addItem(tr("遥测"));
+    tableKindCombo_->addItem(tr("遥信"));
+    tableKindCombo_->addItem(tr("遥控"));
+    tableKindCombo_->addItem(tr("遥脉"));
+    tableKindCombo_->addItem(tr("遥设"));
     tableKindCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     tableKindCombo_->setMinimumContentsLength(24);
 
@@ -330,7 +330,7 @@ void PointBindPanel::setSelectedElementId(const QString &elementId)
     }
     currentBindingLabel_->setText(
         tr("已绑定：%1 / %2（%3）")
-            .arg(pointTableName(binding->tableKind))
+            .arg(pointTableTitle(binding->tableKind))
             .arg(binding->signalId)
             .arg(binding->signalName));
 }
