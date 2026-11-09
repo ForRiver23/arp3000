@@ -42,7 +42,7 @@ SessionDialog::SessionDialog(StudioStore* store, QWidget* parent)
     m_user->setMinimumHeight(control);
     m_password = new QLineEdit(this);
     m_password->setObjectName(QString::fromLatin1("login.password"));
-    m_password->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    m_password->setEchoMode(QLineEdit::Password);
     m_password->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_password->setMinimumWidth(StudioStyle::fieldWidth());
     m_password->setMinimumHeight(control);

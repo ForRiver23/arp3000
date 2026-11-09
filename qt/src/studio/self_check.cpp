@@ -341,7 +341,7 @@ QString checkMenus(StudioWindow* window) {
     QLineEdit* password = window->findChild<QLineEdit*>(QString::fromLatin1("login.password"));
     QLabel* state = window->findChild<QLabel*>(QString::fromLatin1("login.state"));
     if (password == nullptr || state == nullptr || !password->text().isEmpty()
-        || password->echoMode() != QLineEdit::PasswordEchoOnEdit || state->text() != StudioUi::tr("未设置")) {
+        || password->echoMode() != QLineEdit::Password || state->text() != StudioUi::tr("未设置")) {
         return StudioUi::tr("登录框回显了口令");
     }
     QComboBox* usersBox = window->findChild<QComboBox*>(QString::fromLatin1("login.user"));
