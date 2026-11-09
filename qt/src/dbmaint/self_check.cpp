@@ -6,19 +6,28 @@
 #include "dbmaint_service.h"
 #include "dbmaint_sql.h"
 #include "dbmaint_text.h"
+#include "dbmaint_style.h"
+#include "dbmaint_window.h"
 #include "dbmaint_worker.h"
 
 #include <QAtomicInt>
+#include <QApplication>
 #include <QDate>
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
 #include <QMetaObject>
 #include <QMetaType>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSplitter>
+#include <QStackedWidget>
 #include <QTemporaryFile>
 #include <QTextStream>
 #include <QThread>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QVector>
 
 #include <cstdio>
@@ -302,6 +311,47 @@ int runSelfCheck()
     thread.quit();
     thread.wait();
     expect(workerOk, "工作线程读到配置版本");
+
+    DbMaintWindow window;
+    window.resize(1280, 800);
+    window.show();
+    QApplication::processEvents();
+    QSplitter *split = window.findChild<QSplitter *>();
+    QTreeWidget *tree = window.findChild<QTreeWidget *>();
+    QScrollArea *shell = window.findChild<QScrollArea *>();
+    expect(split != 0 && tree != 0 && shell != 0, "维护窗有侧栏和滚动区");
+    const QList<int> wide = split == 0 ? QList<int>() : split->sizes();
+    const int labelWidth = DbMaintStyle::textWidth(QString::fromUtf8("配置库导入"));
+    expect(wide.size() == 2 && wide.at(0) >= labelWidth && wide.at(0) < wide.at(1), "侧栏窄于主区且中文放得下");
+    expect(shell != 0 && shell->horizontalScrollBar()->maximum() == shell->horizontalScrollBar()->minimum()
+               && shell->verticalScrollBar()->maximum() == shell->verticalScrollBar()->minimum(),
+           "默认大小不用外壳滚动");
+    QStackedWidget *stack = window.findChild<QStackedWidget *>();
+    QScrollArea *pageScroll = stack == 0 ? 0 : qobject_cast<QScrollArea *>(stack->currentWidget());
+    expect(pageScroll != 0 && pageScroll->verticalScrollBar()->maximum() == pageScroll->verticalScrollBar()->minimum(),
+           "默认高度表格主区不用整页滚动");
+    window.resize(640, 260);
+    QApplication::processEvents();
+    expect(window.height() <= 260, "窗口可以缩到内容以下");
+    expect(shell != 0 && shell->verticalScrollBar()->maximum() > shell->verticalScrollBar()->minimum(),
+           "缩小窗口后可以纵向滚动");
+    QPushButton *toggle = 0;
+    const QList<QPushButton *> buttons = window.findChildren<QPushButton *>();
+    for (int i = 0; i < buttons.size(); ++i) {
+        if (buttons.at(i)->text() == QString::fromUtf8("折叠导航")) {
+            toggle = buttons.at(i);
+        }
+    }
+    expect(toggle != 0, "有折叠导航");
+    if (toggle != 0 && split != 0) {
+        toggle->click();
+        QApplication::processEvents();
+        expect(split->sizes().value(0) == 0, "侧栏可以折叠");
+        expect(toggle->text() == QString::fromUtf8("展开导航"), "折叠后按钮改成展开");
+        toggle->click();
+        QApplication::processEvents();
+        expect(split->sizes().value(0) >= labelWidth, "展开后中文导航还在");
+    }
 
     if (g_failed == 0) {
         std::printf("自检通过\n");

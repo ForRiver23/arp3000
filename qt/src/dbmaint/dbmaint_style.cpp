@@ -1,10 +1,12 @@
 #include "dbmaint_style.h"
 
 #include <QAbstractItemView>
+#include <QAbstractScrollArea>
 #include <QApplication>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QHeaderView>
 #include <QLayout>
 #include <QPalette>
@@ -43,8 +45,11 @@ int DbMaintStyle::gap()
     if (height <= 1) {
         return 4;
     }
-    const int space = height / 3;
-    if (space < 4) {
+    const int space = height / 6;
+    if (space < 2) {
+        return 2;
+    }
+    if (space > 4) {
         return 4;
     }
     return space;
@@ -120,24 +125,25 @@ QString DbMaintStyle::styleSheet()
                  .arg(family)
                  .arg(point);
     sheet += QString::fromUtf8("QSplitter::handle { background: %1; }\n").arg(handle.name());
+    sheet += QString::fromUtf8("QSplitter::handle:horizontal { width: 4px; }\n");
     sheet += QString::fromUtf8(
         "QWidget#arpDbmaintRoot { background: palette(window); }\n"
-        "QLabel[role=\"title\"] { font-weight: bold; padding: 4px 0; }\n"
+        "QLabel[role=\"title\"] { font-weight: bold; padding: 0; }\n"
         "QLabel[role=\"hint\"] { color: palette(mid); }\n"
-        "QLabel[role=\"result\"] { padding: 4px 8px; }\n"
+        "QLabel[role=\"result\"] { padding: 2px 4px; }\n"
         "QLineEdit, QComboBox, QSpinBox, QDateTimeEdit {\n"
-        "  min-height: 1.6em;\n"
-        "  padding: 2px 6px;\n"
+        "  min-height: 1.5em;\n"
+        "  padding: 1px 4px;\n"
         "}\n"
-        "QPushButton[role=\"primary\"] { padding: 4px 14px; }\n"
-        "QPushButton { padding: 4px 10px; }\n"
+        "QPushButton[role=\"primary\"] { padding: 2px 8px; }\n"
+        "QPushButton { padding: 2px 6px; }\n"
         "QTableView {\n"
         "  gridline-color: palette(midlight);\n"
         "  selection-background-color: palette(highlight);\n"
         "}\n"
-        "QHeaderView::section { padding: 4px 6px; }\n"
-        "QTreeWidget { padding: 2px; }\n"
-        "QProgressBar { min-height: 1.4em; }\n");
+        "QHeaderView::section { padding: 2px 4px; }\n"
+        "QTreeWidget { padding: 0px; }\n"
+        "QProgressBar { min-height: 1.2em; text-align: center; }\n");
     const Tone tones[] = {ToneNormal, ToneAlarm, ToneMaintenance};
     for (int i = 0; i < 3; ++i) {
         const Tone tone = tones[i];
@@ -175,6 +181,13 @@ void DbMaintStyle::polish(QLayout *layout)
     const int space = gap();
     layout->setSpacing(space);
     layout->setContentsMargins(space, space, space, space);
+    QFormLayout *form = qobject_cast<QFormLayout *>(layout);
+    if (form != 0) {
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    }
 }
 
 void DbMaintStyle::prepareView(QTableView *view)
@@ -214,7 +227,12 @@ void DbMaintStyle::prepareView(QTableView *view)
     view->horizontalHeader()->setMaximumSectionSize(cap);
     view->horizontalHeader()->setMinimumSectionSize(metrics.averageCharWidth() * 4);
     view->verticalHeader()->setDefaultSectionSize(row);
-    view->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    view->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+    QSizePolicy policy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    policy.setHorizontalStretch(1);
+    policy.setVerticalStretch(1);
+    view->setSizePolicy(policy);
+    view->setMinimumSize(metrics.averageCharWidth() * 16, row * 5);
 }
 
 void DbMaintStyle::applyTone(QWidget *widget, Tone tone)

@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QLocale>
+#include <QPushButton>
 #include <QMetaType>
 #include <QPixmap>
 #include <QTimer>
@@ -52,6 +53,24 @@ int capturePages(arp::dbmaint::DbMaintWindow *window, const QString &directory)
         if (!shot.save(path)) {
             return 1;
         }
+    }
+    window->resize(640, 420);
+    QApplication::processEvents();
+    window->selectPage(5);
+    QApplication::processEvents();
+    if (!window->grab().save(dir.filePath(QString::fromLatin1("compact-history.png")))) {
+        return 1;
+    }
+    const QList<QPushButton *> buttons = window->findChildren<QPushButton *>();
+    for (int i = 0; i < buttons.size(); ++i) {
+        if (buttons.at(i)->text() == QString::fromUtf8("折叠导航")) {
+            buttons.at(i)->click();
+            break;
+        }
+    }
+    QApplication::processEvents();
+    if (!window->grab().save(dir.filePath(QString::fromLatin1("collapsed-history.png")))) {
+        return 1;
     }
     return 0;
 }

@@ -11,6 +11,7 @@
 #include <QDateTimeEdit>
 #include <QFileDialog>
 #include <QFont>
+#include <QFrame>
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QFrame>
@@ -21,6 +22,9 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QScrollArea>
+#include <QShowEvent>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTableView>
@@ -227,6 +231,8 @@ void fillCombo(QComboBox *box, int role)
     for (int i = 0; i < tables.size(); ++i) {
         box->addItem(tableTitle(*tables.at(i)), QString::fromLatin1(tables.at(i)->sqlName));
     }
+    box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    box->setMinimumContentsLength(8);
 }
 
 QDateTimeEdit *makeTimeEdit(QWidget *parent)
@@ -242,6 +248,7 @@ QDateTimeEdit *makeTimeEdit(QWidget *parent)
 
 struct DbMaintWindow::Pages {
     QTreeWidget *tree;
+    QSplitter *splitter;
     QStackedWidget *stack;
     QLabel *sessionStatus;
     QLineEdit *iniPath;
@@ -249,6 +256,9 @@ struct DbMaintWindow::Pages {
     QPushButton *openLibrary;
     QPushButton *browseIni;
     QPushButton *cancel;
+    QPushButton *toggleNav;
+    int navWidth;
+    bool navCollapsed;
     IoPage importPage;
     IoPage exportPage;
     UpgradePage upgradePage;
@@ -259,13 +269,17 @@ struct DbMaintWindow::Pages {
 
     Pages()
         : tree(0)
+        , splitter(0)
         , stack(0)
         , sessionStatus(0)
         , iniPath(0)
         , useMemory(0)
         , openLibrary(0)
         , browseIni(0)
-        , cancel(0) {
+        , cancel(0)
+        , toggleNav(0)
+        , navWidth(0)
+        , navCollapsed(false) {
     }
 
     QProgressBar *progressBar(int page) const
@@ -311,6 +325,7 @@ DbMaintWindow::DbMaintWindow(QWidget *parent)
     , m_ownedHooks(0)
     , m_started(false)
     , m_busy(false)
+    , m_splitApplied(false)
     , m_busyPage(-1) {
     QFont font(DbMaintStyle::fontFamily());
     font.setPointSize(DbMaintStyle::pointSize());
@@ -318,7 +333,7 @@ DbMaintWindow::DbMaintWindow(QWidget *parent)
     setStyleSheet(DbMaintStyle::styleSheet());
     setWindowTitle(tr("数据库维护"));
     const int line = QFontMetrics(font).height();
-    setMinimumSize(line * 36, line * 22);
+    setMinimumSize(line * 16, line * 10);
     buildUi();
 }
 
@@ -692,9 +707,103 @@ void DbMaintWindow::armPage(int index)
     emit settled();
 }
 
+class PageScroll : public QScrollArea {
+public:
+    explicit PageScroll(QWidget *parent = 0)
+        : QScrollArea(parent) {
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event)
+    {
+        QScrollArea::resizeEvent(event);
+        QWidget *inner = widget();
+        if (inner == 0 || inner->layout() == 0 || viewport() == 0) {
+            return;
+        }
+        const QSize minimum = inner->layout()->minimumSize();
+        int needed = minimum.height();
+        const int wrapped = inner->layout()->heightForWidth(viewport()->width());
+        if (wrapped > needed) {
+            needed = wrapped;
+        }
+        if (needed > 0 && inner->minimumHeight() != needed) {
+            inner->setMinimumHeight(needed);
+        }
+    }
+};
+
+QScrollArea *wrapPage(QWidget *page)
+{
+    page->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    PageScroll *area = new PageScroll();
+    area->setWidgetResizable(true);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    area->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    area->setWidget(page);
+    return area;
+}
+
+void DbMaintWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+    if (!m_splitApplied) {
+        applySplit();
+        m_splitApplied = true;
+    }
+}
+
+void DbMaintWindow::applySplit()
+{
+    if (m_pages == 0 || m_pages->splitter == 0 || m_pages->tree == 0 || m_pages->navCollapsed) {
+        return;
+    }
+    m_pages->tree->setMinimumWidth(m_pages->navWidth);
+    m_pages->tree->setMaximumWidth(m_pages->navWidth);
+    const int total = m_pages->splitter->width();
+    int mainWidth = total - m_pages->navWidth - m_pages->splitter->handleWidth();
+    if (mainWidth < 1) {
+        mainWidth = 1;
+    }
+    QList<int> sizes;
+    sizes << m_pages->navWidth << mainWidth;
+    m_pages->splitter->setSizes(sizes);
+}
+
+void DbMaintWindow::toggleNavigation()
+{
+    if (m_pages == 0 || m_pages->splitter == 0 || m_pages->tree == 0 || m_pages->toggleNav == 0) {
+        return;
+    }
+    m_pages->navCollapsed = !m_pages->navCollapsed;
+    QList<int> sizes = m_pages->splitter->sizes();
+    if (sizes.size() < 2) {
+        return;
+    }
+    if (m_pages->navCollapsed) {
+        m_pages->tree->setMinimumWidth(0);
+        m_pages->tree->setMaximumWidth(0);
+        sizes[1] = sizes.at(0) + sizes.at(1);
+        sizes[0] = 0;
+        m_pages->toggleNav->setText(tr("展开导航"));
+    } else {
+        m_pages->tree->setMaximumWidth(m_pages->navWidth);
+        m_pages->tree->setMinimumWidth(m_pages->navWidth);
+        const int nav = m_pages->navWidth;
+        if (sizes.at(1) > nav) {
+            sizes[1] = sizes.at(1) - nav;
+        }
+        sizes[0] = nav;
+        m_pages->toggleNav->setText(tr("折叠导航"));
+    }
+    m_pages->splitter->setSizes(sizes);
+}
+
 void DbMaintWindow::buildUi()
 {
-    QWidget *root = new QWidget(this);
+    QWidget *root = new QWidget();
     root->setObjectName(QString::fromLatin1("arpDbmaintRoot"));
     QVBoxLayout *rootLayout = new QVBoxLayout(root);
     DbMaintStyle::polish(rootLayout);
@@ -709,24 +818,31 @@ void DbMaintWindow::buildUi()
     m_pages->openLibrary = makeButton(tr("打开驱动"), true, root);
     m_pages->cancel = makeButton(tr("取消"), false, root);
     m_pages->cancel->setEnabled(false);
+    m_pages->toggleNav = makeButton(tr("折叠导航"), false, root);
     sessionRow->addWidget(m_pages->useMemory);
     sessionRow->addWidget(m_pages->iniPath, 1);
     sessionRow->addWidget(m_pages->browseIni);
     sessionRow->addWidget(m_pages->openLibrary);
+    sessionRow->addWidget(m_pages->toggleNav);
     sessionRow->addWidget(m_pages->cancel);
     rootLayout->addLayout(sessionRow);
     m_pages->sessionStatus = makeHint(tr("当前使用内存会话。口令只读取环境变量 ARP_DB_PASSWORD。"), root);
     rootLayout->addWidget(m_pages->sessionStatus);
 
-    QSplitter *splitter = new QSplitter(Qt::Horizontal, root);
-    splitter->setChildrenCollapsible(false);
-    m_pages->tree = new QTreeWidget(splitter);
+    m_pages->splitter = new QSplitter(Qt::Horizontal, root);
+    m_pages->splitter->setChildrenCollapsible(true);
+    m_pages->splitter->setHandleWidth(DbMaintStyle::gap() + 2);
+    m_pages->tree = new QTreeWidget(m_pages->splitter);
     m_pages->tree->setHeaderHidden(true);
+    m_pages->tree->setIndentation(8);
     m_pages->tree->setTextElideMode(Qt::ElideNone);
+    m_pages->tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pages->tree->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
     QStringList nav;
     nav << tr("配置库导入") << tr("配置库导出") << tr("版本升级") << tr("备份恢复") << tr("历史清理")
         << tr("历史记录");
     int navWidth = 0;
+    const QFontMetrics navMetrics(m_pages->tree->font());
     for (int i = 0; i < nav.size(); ++i) {
         QTreeWidgetItem *item = new QTreeWidgetItem(m_pages->tree);
         item->setText(0, nav.at(i));
@@ -735,14 +851,28 @@ void DbMaintWindow::buildUi()
             navWidth = width;
         }
     }
-    m_pages->tree->setMinimumWidth(navWidth + DbMaintStyle::gap() * 8);
-    m_pages->stack = new QStackedWidget(splitter);
-    splitter->addWidget(m_pages->tree);
-    splitter->addWidget(m_pages->stack);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    rootLayout->addWidget(splitter, 1);
-    setCentralWidget(root);
+    const int navPad = m_pages->tree->indentation() + m_pages->tree->frameWidth() * 2 + navMetrics.averageCharWidth();
+    m_pages->navWidth = navWidth + navPad;
+    m_pages->tree->setMinimumWidth(m_pages->navWidth);
+    m_pages->tree->setMaximumWidth(m_pages->navWidth);
+    m_pages->stack = new QStackedWidget(m_pages->splitter);
+    m_pages->stack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_pages->splitter->addWidget(m_pages->tree);
+    m_pages->splitter->addWidget(m_pages->stack);
+    m_pages->splitter->setStretchFactor(0, 0);
+    m_pages->splitter->setStretchFactor(1, 1);
+    m_pages->splitter->setCollapsible(0, true);
+    m_pages->splitter->setCollapsible(1, false);
+    rootLayout->addWidget(m_pages->splitter, 1);
+
+    QScrollArea *shell = new QScrollArea(this);
+    shell->setObjectName(QString::fromLatin1("arpDbmaintShell"));
+    shell->setWidgetResizable(true);
+    shell->setFrameShape(QFrame::NoFrame);
+    shell->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    shell->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    shell->setWidget(root);
+    setCentralWidget(shell);
 
     const QString fileHint = tr("文件第一行是库列名，表格里显示中文。不会新建导入或导出任务表。这不是外部工程的 ICD 或点表向导。");
 
@@ -750,7 +880,7 @@ void DbMaintWindow::buildUi()
     const QString ioTitles[2] = {tr("配置库导入"), tr("配置库导出")};
     for (int pageIndex = 0; pageIndex < 2; ++pageIndex) {
         IoPage &page = *ioPages[pageIndex];
-        page.root = new QWidget(m_pages->stack);
+        page.root = new QWidget();
         QVBoxLayout *layout = new QVBoxLayout(page.root);
         DbMaintStyle::polish(layout);
         layout->addWidget(makeTitle(ioTitles[pageIndex], page.root));
@@ -789,7 +919,7 @@ void DbMaintWindow::buildUi()
         layout->addWidget(page.progress);
         page.result = makeResult(page.root);
         layout->addWidget(page.result);
-        m_pages->stack->addWidget(page.root);
+        m_pages->stack->addWidget(wrapPage(page.root));
         m_pages->actions.append(page.preview);
         m_pages->actions.append(page.commit);
         m_pages->actions.append(browse);
@@ -850,7 +980,7 @@ void DbMaintWindow::buildUi()
     });
 
     UpgradePage &upgrade = m_pages->upgradePage;
-    upgrade.root = new QWidget(m_pages->stack);
+    upgrade.root = new QWidget();
     QVBoxLayout *upgradeLayout = new QVBoxLayout(upgrade.root);
     DbMaintStyle::polish(upgradeLayout);
     upgradeLayout->addWidget(makeTitle(tr("版本升级"), upgrade.root));
@@ -899,7 +1029,7 @@ void DbMaintWindow::buildUi()
     upgradeLayout->addWidget(upgrade.progress);
     upgradeLayout->addWidget(upgrade.result);
     upgradeLayout->addStretch(1);
-    m_pages->stack->addWidget(upgrade.root);
+    m_pages->stack->addWidget(wrapPage(upgrade.root));
     m_pages->actions.append(upgrade.reload);
     m_pages->actions.append(upgrade.writeCfg);
     m_pages->actions.append(upgrade.writeDb);
@@ -947,7 +1077,7 @@ void DbMaintWindow::buildUi()
     });
 
     BackupPage &backup = m_pages->backupPage;
-    backup.root = new QWidget(m_pages->stack);
+    backup.root = new QWidget();
     QVBoxLayout *backupLayout = new QVBoxLayout(backup.root);
     DbMaintStyle::polish(backupLayout);
     backupLayout->addWidget(makeTitle(tr("备份恢复"), backup.root));
@@ -980,7 +1110,7 @@ void DbMaintWindow::buildUi()
     backup.result = makeResult(backup.root);
     backupLayout->addWidget(backup.progress);
     backupLayout->addWidget(backup.result);
-    m_pages->stack->addWidget(backup.root);
+    m_pages->stack->addWidget(wrapPage(backup.root));
     m_pages->actions.append(backup.reload);
     m_pages->actions.append(backup.backup);
     m_pages->actions.append(backup.restore);
@@ -1013,7 +1143,7 @@ void DbMaintWindow::buildUi()
     });
 
     CleanupPage &cleanup = m_pages->cleanupPage;
-    cleanup.root = new QWidget(m_pages->stack);
+    cleanup.root = new QWidget();
     QVBoxLayout *cleanupLayout = new QVBoxLayout(cleanup.root);
     DbMaintStyle::polish(cleanupLayout);
     cleanupLayout->addWidget(makeTitle(tr("历史清理"), cleanup.root));
@@ -1043,7 +1173,7 @@ void DbMaintWindow::buildUi()
     cleanup.result = makeResult(cleanup.root);
     cleanupLayout->addWidget(cleanup.progress);
     cleanupLayout->addWidget(cleanup.result);
-    m_pages->stack->addWidget(cleanup.root);
+    m_pages->stack->addWidget(wrapPage(cleanup.root));
     m_pages->actions.append(cleanup.writeYears);
     m_pages->actions.append(cleanup.preview);
     m_pages->actions.append(cleanup.commit);
@@ -1086,7 +1216,7 @@ void DbMaintWindow::buildUi()
     });
 
     HistoryPage &history = m_pages->historyPage;
-    history.root = new QWidget(m_pages->stack);
+    history.root = new QWidget();
     QVBoxLayout *historyLayout = new QVBoxLayout(history.root);
     DbMaintStyle::polish(historyLayout);
     historyLayout->addWidget(makeTitle(tr("历史记录"), history.root));
@@ -1114,7 +1244,7 @@ void DbMaintWindow::buildUi()
     historyLayout->addWidget(history.count);
     historyLayout->addWidget(history.progress);
     historyLayout->addWidget(history.result);
-    m_pages->stack->addWidget(history.root);
+    m_pages->stack->addWidget(wrapPage(history.root));
     m_pages->actions.append(history.reload);
     connect(history.table, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
             [this](int) {
@@ -1162,6 +1292,9 @@ void DbMaintWindow::buildUi()
     });
     connect(m_pages->cancel, &QPushButton::clicked, this, [this]() {
         m_cancel.storeRelease(1);
+    });
+    connect(m_pages->toggleNav, &QPushButton::clicked, this, [this]() {
+        toggleNavigation();
     });
     m_pages->tree->setCurrentItem(m_pages->tree->topLevelItem(0));
 }

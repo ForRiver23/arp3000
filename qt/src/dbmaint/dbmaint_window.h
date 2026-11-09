@@ -10,6 +10,7 @@
 
 class QComboBox;
 class QLabel;
+class QShowEvent;
 
 namespace arp {
 namespace dbmaint {
@@ -28,6 +29,9 @@ public:
     void setHooks(MaintenanceHooks *hooks);
     void start();
     void selectPage(int index);
+
+protected:
+    void showEvent(QShowEvent *event);
 
 signals:
     void settled();
@@ -58,6 +62,8 @@ private:
     QString currentConfigTable(QComboBox *box) const;
     bool confirmAction(const QString &title, const QString &text);
     void armPage(int index);
+    void applySplit();
+    void toggleNavigation();
 
     Pages *m_pages;
     TaskWorker *m_worker;
@@ -68,6 +74,7 @@ private:
     QAtomicInt m_cancel;
     bool m_started;
     bool m_busy;
+    bool m_splitApplied;
     int m_busyPage;
 };
 
