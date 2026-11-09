@@ -16,7 +16,7 @@ void appendField(QString* text, const char* labelKey, qint64 value) {
         return;
     }
     if (!text->isEmpty()) {
-        text->append(QLatin1Char('\n'));
+        text->append(QLatin1Char(' '));
     }
     text->append(trPage(labelKey));
     text->append(QLatin1Char('='));

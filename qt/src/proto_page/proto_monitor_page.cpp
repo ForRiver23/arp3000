@@ -11,10 +11,8 @@
 #include <QAbstractItemView>
 #include <QHeaderView>
 #include <QItemSelectionModel>
-#include <QResizeEvent>
 #include <QScrollBar>
 #include <QShowEvent>
-#include <QStringList>
 #include <QSizePolicy>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -93,8 +91,7 @@ ProtoMonitorPage::ProtoMonitorPage(QWidget* parent)
       filter_bar_(new MonitorFilterBar(this)),
       table_view_(new ContentTableView(this)),
       table_model_(new MonitorTableModel(this)),
-      source_records_(),
-      fitting_table_(false) {
+      source_records_() {
     setObjectName(QLatin1String("ProtoMonitorPage"));
     applyProtoPageStyle(this);
     bindTable();
@@ -143,7 +140,6 @@ void ProtoMonitorPage::bindTable() {
     table_view_->setShowGrid(true);
     table_view_->setWordWrap(true);
     table_view_->setTextElideMode(Qt::ElideNone);
-    table_view_->horizontalHeader()->setTextElideMode(Qt::ElideNone);
     const int minRow = table_view_->fontMetrics().lineSpacing() + 10;
     table_view_->horizontalHeader()->setStretchLastSection(false);
     table_view_->horizontalHeader()->setMinimumSectionSize(72);
@@ -167,16 +163,6 @@ void ProtoMonitorPage::showEvent(QShowEvent* event) {
     relayoutTable();
 }
 
-void ProtoMonitorPage::resizeEvent(QResizeEvent* event) {
-    QWidget::resizeEvent(event);
-    if (fitting_table_) {
-        return;
-    }
-    fitting_table_ = true;
-    relayoutTable();
-    fitting_table_ = false;
-}
-
 void ProtoMonitorPage::rebuildFilteredView() {
     table_model_->replaceRecords(filterRecords(source_records_, filter_bar_->filter()));
     relayoutTable();
@@ -184,36 +170,8 @@ void ProtoMonitorPage::rebuildFilteredView() {
 }
 
 void ProtoMonitorPage::relayoutTable() {
-    QHeaderView* header = table_view_->horizontalHeader();
-    header->setSectionResizeMode(QHeaderView::ResizeToContents);
-    header->resizeSections(QHeaderView::ResizeToContents);
+    table_view_->horizontalHeader()->resizeSections(QHeaderView::ResizeToContents);
     table_view_->resizeRowsToContents();
-
-    const QFontMetrics metrics(table_view_->font());
-    int longest = metrics.horizontalAdvance(tr("双网通道")) + 36;
-    const int rows = table_model_->rowCount();
-    for (int row = 0; row < rows; ++row) {
-        const QString text = table_model_->data(
-            table_model_->index(row, MonitorTableModel::kColDualNet), Qt::DisplayRole).toString();
-        const QStringList lines = text.split(QLatin1Char('\n'));
-        for (int i = 0; i < lines.size(); ++i) {
-            const int lineWidth = metrics.horizontalAdvance(lines.at(i)) + 36;
-            if (lineWidth > longest) {
-                longest = lineWidth;
-            }
-        }
-        int rowHeightPx = lines.size() * (metrics.lineSpacing() + 6) + 12;
-        const int minRow = metrics.lineSpacing() + 12;
-        if (rowHeightPx < minRow) {
-            rowHeightPx = minRow;
-        }
-        table_view_->setRowHeight(row, rowHeightPx);
-    }
-    if (table_view_->columnWidth(MonitorTableModel::kColDualNet) < longest) {
-        header->setSectionResizeMode(MonitorTableModel::kColDualNet, QHeaderView::Interactive);
-        table_view_->setColumnWidth(MonitorTableModel::kColDualNet, longest);
-    }
-
     table_view_->updateGeometry();
     if (layout() != 0) {
         layout()->invalidate();

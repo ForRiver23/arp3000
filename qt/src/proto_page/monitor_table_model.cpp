@@ -5,7 +5,6 @@
 #include <QApplication>
 #include <QFontMetrics>
 #include <QSize>
-#include <QStringList>
 
 namespace arp {
 namespace proto_page {
@@ -54,25 +53,17 @@ QString MonitorTableModel::displayText(const MonitorRecord& record, int column) 
 
 QSize dualNetCellSize(const QString& text) {
     const QFontMetrics metrics(QApplication::font());
-    const QStringList lines = text.split(QLatin1Char('\n'));
-    int textWidth = metrics.horizontalAdvance(QString::fromUtf8("端口打开=未上报"));
-    int lineCount = 0;
-    for (int i = 0; i < lines.size(); ++i) {
-        if (lines.at(i).isEmpty()) {
-            continue;
-        }
-        ++lineCount;
-        const int lineWidth = metrics.horizontalAdvance(lines.at(i));
-        if (lineWidth > textWidth) {
-            textWidth = lineWidth;
-        }
-    }
-    if (lineCount < 1) {
-        lineCount = 1;
-    }
-    const int hintWidth = textWidth + metrics.averageCharWidth() * 4 + 28;
-    int height = lineCount * (metrics.lineSpacing() + 6) + 12;
-    const int minHeight = metrics.lineSpacing() + 12;
+    const int tokenWidth = metrics.horizontalAdvance(QLatin1String("A-network channel=00"));
+    const int textWidth = tokenWidth * 2 + metrics.averageCharWidth() * 2;
+    const int hintWidth = textWidth + 40;
+    const QRect bounds = metrics.boundingRect(0,
+                                             0,
+                                             textWidth,
+                                             4000,
+                                             Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                                             text);
+    int height = bounds.height() + 20;
+    const int minHeight = metrics.lineSpacing() + 10;
     if (height < minHeight) {
         height = minHeight;
     }
