@@ -175,7 +175,7 @@ bool seed_sample(arp_db::Session& session, std::string* error) {
         !insert_symbol(session, kGraRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", error) ||
         !insert_symbol(session, kGraNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", error) ||
         !insert_symbol(session, kGraAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", error) ||
-        !insert_symbol(session, kGraRemoteControl, 0, kGrpFourRemote, "遥控", "合/分", error) ||
+        !insert_symbol(session, kGraRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", error) ||
         !insert_symbol(session, kGraSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", error)) {
         return false;
     }

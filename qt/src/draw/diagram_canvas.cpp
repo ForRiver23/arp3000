@@ -118,9 +118,12 @@ QRectF DiagramCanvas::itemRect(const Item& item) const {
 }
 
 void DiagramCanvas::paintSymbol(QPainter* painter, const Item& item, const QRectF& box) const {
-    if (item.graId == draw::kGraRemoteLocal || item.graId == draw::kGraNetStatus) {
-        const QString name = QString::fromUtf8(item.name.data(), static_cast<int>(item.name.size()));
-        draw::SymbolPainter::paintName(painter, box, name);
+    const QString name = QString::fromUtf8(item.name.data(), static_cast<int>(item.name.size()));
+    QString hint;
+    if (item.graId == draw::kGraRemoteControl) {
+        hint = tr("仅形状与绑定，不执行");
+    }
+    if (draw::SymbolPainter::paintCatalog(painter, box, item.graId, name, hint)) {
         return;
     }
     draw::SymbolPainter::paint(painter, box, item.graType);

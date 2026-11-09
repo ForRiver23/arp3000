@@ -766,16 +766,19 @@ void QuickEditWindow::rebuildLibrary() {
     symbolCombo_->clear();
     const std::vector<draw::SymbolRow>& symbols = repo_.symbols();
     for (size_t i = 0; i < symbols.size(); ++i) {
+        const QString graName = utf8(symbols[i].graName);
+        QString hint;
+        if (symbols[i].graId == draw::kGraRemoteControl) {
+            hint = tr("仅形状与绑定，不执行");
+        }
         QPixmap pixmap(48, 48);
         pixmap.fill(Qt::white);
         QPainter painter(&pixmap);
-        if (symbols[i].graId == draw::kGraRemoteLocal || symbols[i].graId == draw::kGraNetStatus) {
-            draw::SymbolPainter::paintName(&painter, QRectF(4, 4, 40, 40), utf8(symbols[i].graName));
-        } else {
+        if (!draw::SymbolPainter::paintCatalog(&painter, QRectF(4, 4, 40, 40), symbols[i].graId, graName, hint)) {
             draw::SymbolPainter::paint(&painter, QRectF(4, 4, 40, 40), symbols[i].graType);
         }
         painter.end();
-        QListWidgetItem* item = new QListWidgetItem(QIcon(pixmap), utf8(symbols[i].graName), library_);
+        QListWidgetItem* item = new QListWidgetItem(QIcon(pixmap), graName, library_);
         item->setData(Qt::UserRole, symbols[i].graId);
         QString group = tr("一次设备");
         if (symbols[i].grpId == 2) {
@@ -785,8 +788,15 @@ void QuickEditWindow::rebuildLibrary() {
         } else if (symbols[i].grpId == draw::kGrpFourRemote) {
             group = tr("四遥显示");
         }
-        item->setToolTip(group + QString("  ") + utf8(symbols[i].remark));
-        symbolCombo_->addItem(utf8(symbols[i].graName), symbols[i].graId);
+        QString tip = group + QString("  ") + utf8(symbols[i].remark);
+        if (!hint.isEmpty() && !tip.contains(hint)) {
+            tip += QString("  ") + hint;
+        }
+        item->setToolTip(tip);
+        symbolCombo_->addItem(graName, symbols[i].graId);
+        if (!hint.isEmpty()) {
+            symbolCombo_->setItemData(symbolCombo_->count() - 1, tip, Qt::ToolTipRole);
+        }
     }
 }
 
@@ -1388,67 +1398,95 @@ bool QuickEditWindow::smoke(QString* error) {
     }
     elementView_->selectRow(0);
     showElement(0);
-    QListWidgetItem* remoteItem = 0;
-    QListWidgetItem* netItem = 0;
+    if (elementRow_ < 0) {
+        if (error) {
+            *error = tr("样例画面没有图元");
+        }
+        return false;
+    }
+    const int placeIds[] = {draw::kGraRemoteLocal, draw::kGraNetStatus, draw::kGraAnalogDisplay,
+                            draw::kGraRemoteControl, draw::kGraSetpoint};
+    const char* placeNames[] = {"远方就地", "网络状态", "遥测显示", "遥控", "遥调"};
+    QListWidgetItem* placeItems[5];
+    for (int i = 0; i < 5; ++i) {
+        placeItems[i] = 0;
+    }
     for (int row = 0; row < library_->count(); ++row) {
         QListWidgetItem* item = library_->item(row);
         if (!item) {
             continue;
         }
         const int id = item->data(Qt::UserRole).toInt();
-        if (id == draw::kGraRemoteLocal) {
-            remoteItem = item;
-        } else if (id == draw::kGraNetStatus) {
-            netItem = item;
+        for (int i = 0; i < 5; ++i) {
+            if (id == placeIds[i]) {
+                placeItems[i] = item;
+            }
         }
     }
-    if (!remoteItem || !netItem || elementRow_ < 0) {
+    for (int i = 0; i < 5; ++i) {
+        if (!placeItems[i]) {
+            if (error) {
+                *error = tr("图元列表缺少") + utf8(placeNames[i]);
+            }
+            return false;
+        }
+    }
+    if (canvas_->width() < 64 || canvas_->height() < 64) {
+        canvas_->resize(canvas_->sizeHint());
+        QApplication::processEvents();
+    }
+    if (elementRow_ < 0 || elementRow_ >= static_cast<int>(editing_.elements.size())) {
         if (error) {
-            *error = tr("图元列表缺少运行状态");
+            *error = tr("样例画面没有图元");
         }
         return false;
     }
     const int placedRow = elementRow_;
     const int placedId = editing_.elements[placedRow].elemId;
     const int placedCount = static_cast<int>(editing_.elements.size());
-    onLibraryActivated(remoteItem);
-    const QModelIndex remoteName = elementModel_->index(placedRow, 1);
-    if (elementRow_ != placedRow || editing_.elements[placedRow].elemId != placedId ||
-        static_cast<int>(editing_.elements.size()) != placedCount ||
-        editing_.elements[placedRow].graId != draw::kGraRemoteLocal ||
-        elementModel_->data(remoteName, Qt::DisplayRole).toString() != utf8("远方就地")) {
-        if (error) {
-            *error = tr("远方就地没有放到画面图元");
+    const int placedSig = editing_.elements[placedRow].sigType;
+    const int placedSignal = editing_.elements[placedRow].signalId;
+    for (int i = 0; i < 5; ++i) {
+        onLibraryActivated(placeItems[i]);
+        const QModelIndex nameIndex = elementModel_->index(placedRow, 1);
+        if (elementRow_ != placedRow || editing_.elements[placedRow].elemId != placedId ||
+            static_cast<int>(editing_.elements.size()) != placedCount ||
+            editing_.elements[placedRow].sigType != placedSig ||
+            editing_.elements[placedRow].signalId != placedSignal) {
+            if (error) {
+                *error = tr("放置改动了当前图元以外的内容");
+            }
+            return false;
         }
-        return false;
-    }
-    onLibraryActivated(netItem);
-    const QModelIndex netName = elementModel_->index(placedRow, 1);
-    if (editing_.elements[placedRow].graId != draw::kGraNetStatus ||
-        elementModel_->data(netName, Qt::DisplayRole).toString() != utf8("网络状态")) {
-        if (error) {
-            *error = tr("网络状态没有放到画面图元");
+        if (editing_.elements[placedRow].graId != placeIds[i] ||
+            elementModel_->data(nameIndex, Qt::DisplayRole).toString() != utf8(placeNames[i])) {
+            if (error) {
+                *error = tr("没有放到画面图元 ") + utf8(placeNames[i]);
+            }
+            return false;
         }
-        return false;
-    }
-    if (canvas_->width() < 64 || canvas_->height() < 64) {
-        canvas_->resize(canvas_->sizeHint());
-        QApplication::processEvents();
-    }
-    const QImage placed = canvas_->renderItem(placedId);
-    int dark = 0;
-    for (int y = 0; y < placed.height(); ++y) {
-        for (int x = 0; x < placed.width(); ++x) {
-            if (qGray(placed.pixel(x, y)) < 180) {
-                ++dark;
+        if (placeIds[i] == draw::kGraRemoteControl &&
+            !placeItems[i]->toolTip().contains(tr("仅形状与绑定，不执行"))) {
+            if (error) {
+                *error = tr("遥控没有权限提示");
+            }
+            return false;
+        }
+        const QImage placed = canvas_->renderItem(placedId);
+        int dark = 0;
+        for (int y = 0; y < placed.height(); ++y) {
+            for (int x = 0; x < placed.width(); ++x) {
+                if (qGray(placed.pixel(x, y)) < 180) {
+                    ++dark;
+                }
             }
         }
-    }
-    if (placed.isNull() || dark < 20) {
-        if (error) {
-            *error = tr("放置不可见");
+        if (placed.isNull() || dark < 20) {
+            if (error) {
+                *error = tr("放置不可见 ") + utf8(placeNames[i]);
+            }
+            return false;
         }
-        return false;
     }
     return render_symbol_sheet(error);
 }
