@@ -12,8 +12,11 @@ namespace symbols
 {
 
 // 内置行业一次图元与新能源图元分组、命名及元数据目录（无画布、无绑点、无导入）。
+// 界面文案走 tr()；GRANAME、EQUIPTYPENAME 等描述列由调用方原样展示，不经 tr、不建翻译表。
 class SymbolCatalog
 {
+    Q_DECLARE_TR_FUNCTIONS(SymbolCatalog)
+
 public:
     static QList<SYMBOLGRPINFO> builtinGroups();
     static QList<SYMBOLGRPPOLICYINFO> builtinGroupPolicies();
@@ -24,6 +27,10 @@ public:
     static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);
     static SYMBOLFILEINFO symbolByEquipType(qint64 equipType);
     static SYMBOLFILEINFO symbolByGraId(qint64 graId);
+
+    // 仅返回 schema 描述列，供界面直显（与 studio Qt5 i18n 分工：名称不二次翻译）。
+    static QString symbolDisplayName(const SYMBOLFILEINFO &row);
+    static QString equipTypeDisplayName(const STDEQUIPTYPE &row);
 };
 
 } // namespace symbols

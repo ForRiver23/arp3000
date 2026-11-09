@@ -28,17 +28,27 @@ STDEQUIPTYPE makeStdEquipType(qint64 equipTypeId,
 
 SYMBOLFILEINFO makeSymbol(qint64 graId,
                           const STDEQUIPTYPE &equipType,
-                          qint64 grpId)
+                          qint64 grpId,
+                          const QString &remark)
 {
     SYMBOLFILEINFO row;
     row.GRAID = graId;
     row.GRANAME = equipType.EQUIPTYPENAME;
-    row.REMARK = QString::fromUtf8("STDEQUIPTYPE.EQUIPTYPEID=")
-        + QString::number(equipType.EQUIPTYPEID);
+    row.REMARK = remark;
     row.FILEID = 0;
     row.GRATYPE = equipType.EQUIPTYPEID;
     row.GRPID = grpId;
     return row;
+}
+
+bool isPrimaryEquipTypeId(qint64 equipTypeId)
+{
+    return equipTypeId >= kEquipBreaker && equipTypeId <= kEquipGround;
+}
+
+bool isNewEnergyEquipTypeId(qint64 equipTypeId)
+{
+    return equipTypeId >= kEquipPhotovoltaic && equipTypeId <= kEquipCombinerBox;
 }
 
 } // namespace
@@ -49,14 +59,14 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
 
     SYMBOLGRPINFO primary;
     primary.GRPID = kGrpPrimary;
-    primary.GRPNAME = QString::fromUtf8("一次图元");
-    primary.REMARK = QString::fromUtf8("行业一次接线标准图元；GRATYPE 对齐 STDEQUIPTYPE.EQUIPTYPEID");
+    primary.GRPNAME = SymbolCatalog::tr("一次图元");
+    primary.REMARK = SymbolCatalog::tr("行业一次接线标准图元；GRATYPE 对齐 STDEQUIPTYPE.EQUIPTYPEID");
     list.append(primary);
 
     SYMBOLGRPINFO newEnergy;
     newEnergy.GRPID = kGrpNewEnergy;
-    newEnergy.GRPNAME = QString::fromUtf8("新能源图元");
-    newEnergy.REMARK = QString::fromUtf8("光伏、风机、储能等新能源专用图元分组");
+    newEnergy.GRPNAME = SymbolCatalog::tr("新能源图元");
+    newEnergy.REMARK = SymbolCatalog::tr("光伏、风机、储能等新能源专用图元分组");
     list.append(newEnergy);
 
     return list;
@@ -70,14 +80,14 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     p1.ID = 1;
     p1.GRPID = kGrpPrimary;
     p1.POLID = 0;
-    p1.REMARK = QString::fromUtf8("一次图元组缺省浏览策略");
+    p1.REMARK = SymbolCatalog::tr("一次图元组缺省浏览策略");
     list.append(p1);
 
     SYMBOLGRPPOLICYINFO p2;
     p2.ID = 2;
     p2.GRPID = kGrpNewEnergy;
     p2.POLID = 0;
-    p2.REMARK = QString::fromUtf8("新能源图元组缺省浏览策略");
+    p2.REMARK = SymbolCatalog::tr("新能源图元组缺省浏览策略");
     list.append(p2);
 
     return list;
@@ -166,18 +176,20 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
         const STDEQUIPTYPE &t = types.at(i);
         qint64 graId = 0;
         qint64 grpId = 0;
-        if (t.TAGINFO == QString::fromUtf8("一次")) {
+        const QString fileRemark = SymbolCatalog::tr("STDEQUIPTYPE.EQUIPTYPEID=%1")
+            .arg(t.EQUIPTYPEID);
+        if (isPrimaryEquipTypeId(t.EQUIPTYPEID)) {
             graId = basePrimary + primaryIndex;
             grpId = kGrpPrimary;
             ++primaryIndex;
-        } else if (t.TAGINFO == QString::fromUtf8("新能源")) {
+        } else if (isNewEnergyEquipTypeId(t.EQUIPTYPEID)) {
             graId = baseNewEnergy + newEnergyIndex;
             grpId = kGrpNewEnergy;
             ++newEnergyIndex;
         } else {
             continue;
         }
-        list.append(makeSymbol(graId, t, grpId));
+        list.append(makeSymbol(graId, t, grpId, fileRemark));
     }
 
     return list;
@@ -229,6 +241,16 @@ SYMBOLFILEINFO SymbolCatalog::symbolByGraId(qint64 graId)
         }
     }
     return empty;
+}
+
+QString SymbolCatalog::symbolDisplayName(const SYMBOLFILEINFO &row)
+{
+    return row.GRANAME;
+}
+
+QString SymbolCatalog::equipTypeDisplayName(const STDEQUIPTYPE &row)
+{
+    return row.EQUIPTYPENAME;
 }
 
 } // namespace symbols
