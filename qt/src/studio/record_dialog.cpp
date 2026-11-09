@@ -46,7 +46,7 @@ QComboBox* portTypeCombo(const QString& stored) {
     QComboBox* box = new QComboBox;
     box->addItem(StudioUi::tr("1 串口"), QString::fromLatin1("1"));
     box->addItem(StudioUi::tr("2 网口"), QString::fromLatin1("2"));
-    box->addItem(StudioUi::tr("3 CAN"), QString::fromLatin1("3"));
+    box->addItem(StudioUi::tr("3 控制器局域网"), QString::fromLatin1("3"));
     int index = box->findData(stored);
     if (index < 0 && !stored.isEmpty()) {
         box->addItem(stored, stored);

@@ -102,7 +102,7 @@ QString presentationText(const ColumnDef& column, const QString& table, const QS
             return StudioUi::tr("2 网口");
         }
         if (stored == QLatin1String("3")) {
-            return StudioUi::tr("3 CAN");
+            return StudioUi::tr("3 控制器局域网");
         }
     }
     if (table == QLatin1String("RTNODEINFO") && column.name == QLatin1String("HOSTSLAVEPROP")) {
@@ -131,7 +131,7 @@ QStringList studioMessageCategories() {
     categories << StudioUi::tr("遥脉");
     categories << StudioUi::tr("命令");
     categories << StudioUi::tr("变位");
-    categories << StudioUi::tr("SOE");
+    categories << StudioUi::tr("事件顺序");
     categories << StudioUi::tr("自检");
     categories << StudioUi::tr("保护事件");
     categories << StudioUi::tr("原始数据");

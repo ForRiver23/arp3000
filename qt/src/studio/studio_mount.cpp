@@ -66,19 +66,19 @@ private:
     void retranslate() {
         if (m_kind == MountMessages) {
             m_heading->setText(StudioUi::tr("报文监视"));
-            m_body->setText(StudioUi::tr("挂自 arp_proto_page。本壳不实现报文监视。"));
+            m_body->setText(StudioUi::tr("报文监视由外部页面提供。本壳不实现报文监视。"));
         } else if (m_kind == MountPorts) {
             m_heading->setText(StudioUi::tr("前置端口"));
-            m_body->setText(StudioUi::tr("挂自 arp_commcfg。本壳不实现前置端口页。"));
+            m_body->setText(StudioUi::tr("前置端口由外部页面提供。本壳不实现前置端口页。"));
         } else if (m_kind == MountDatabase) {
             m_heading->setText(StudioUi::tr("数据库"));
-            m_body->setText(StudioUi::tr("挂自 arp_dbcfg。本壳不实现数据库页。"));
+            m_body->setText(StudioUi::tr("连库由外部页面提供。本壳不实现数据库页。"));
         } else if (m_kind == MountDbMaint) {
             m_heading->setText(StudioUi::tr("数据库维护"));
-            m_body->setText(StudioUi::tr("挂自 arp_dbmaint。本壳不实现导入、导出、升级、备份或清理。"));
+            m_body->setText(StudioUi::tr("数据库维护由外部页面提供。本壳不实现导入、导出、升级、备份或清理。"));
         } else {
             m_heading->setText(StudioUi::tr("实时数据"));
-            m_body->setText(StudioUi::tr("挂自 arp_realtime。本壳不实现六个页签。"));
+            m_body->setText(StudioUi::tr("实时数据由外部页面提供。本壳不实现六个页签。"));
         }
     }
 
