@@ -16,7 +16,7 @@ void appendField(QString* text, const char* labelKey, qint64 value) {
         return;
     }
     if (!text->isEmpty()) {
-        text->append(QLatin1Char(' '));
+        text->append(QLatin1Char('\n'));
     }
     text->append(trPage(labelKey));
     text->append(QLatin1Char('='));
@@ -30,9 +30,9 @@ void appendField(QString* text, const char* labelKey, qint64 value) {
 QString formatDualNetFields(const DualNetChannel& channel) {
     QString text;
     appendField(&text, "双网", channel.bDoubleNet);
-    appendField(&text, "AB标志", channel.abFlag);
-    appendField(&text, "A网通道", channel.card1Status);
-    appendField(&text, "B网通道", channel.card2Status);
+    appendField(&text, "主备标志", channel.abFlag);
+    appendField(&text, "甲网通道", channel.card1Status);
+    appendField(&text, "乙网通道", channel.card2Status);
     appendField(&text, "端口绑定", channel.boundNet);
     appendField(&text, "端口打开", channel.ifOpened);
     return text;
@@ -73,7 +73,7 @@ QString ProtoPageUi::categoryText(MessageCategory category) {
     case kCatYxChange:
         return trPage("变位");
     case kCatSoe:
-        return trPage("SOE");
+        return trPage("顺序事件");
     case kCatSelfCheck:
         return trPage("自检");
     case kCatProtectEvent:
@@ -82,9 +82,9 @@ QString ProtoPageUi::categoryText(MessageCategory category) {
         return trPage("原始数据");
 #if defined(ARP_PROTO_PAGE_USE_PROTO_DEBUG)
     case proto_debug::kCatDirectAChannelTest:
-        return trPage("A网通道测试");
+        return trPage("甲网通道测试");
     case proto_debug::kCatDirectBChannelTest:
-        return trPage("B网通道测试");
+        return trPage("乙网通道测试");
     case proto_debug::kCatDirectGeneral:
         return trPage("一般数据");
 #endif
@@ -118,7 +118,7 @@ QString ProtoPageUi::dualNetColumnText(const DualNetChannel& channel) {
 }
 
 QString ProtoPageUi::dualNetSummaryText(const DualNetChannel& channel) {
-    QString text = trPage("A/B 通道：");
+    QString text = trPage("双网通道：");
     text.append(formatDualNetFields(channel));
     return text;
 }

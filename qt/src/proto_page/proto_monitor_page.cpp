@@ -190,57 +190,28 @@ void ProtoMonitorPage::relayoutTable() {
     table_view_->resizeRowsToContents();
 
     const QFontMetrics metrics(table_view_->font());
-    int otherWidth = table_view_->frameWidth() * 2;
-    for (int column = 0; column < table_model_->columnCount(); ++column) {
-        if (column == MonitorTableModel::kColDualNet) {
-            continue;
-        }
-        otherWidth += table_view_->columnWidth(column);
-    }
-    int viewport = table_view_->viewport()->width();
-    if (viewport < 240) {
-        viewport = qMax(width() - 48, 640);
-    }
-    int dualWidth = viewport - otherWidth;
+    int longest = metrics.horizontalAdvance(tr("双网通道")) + 36;
     const int rows = table_model_->rowCount();
-    int longest = metrics.horizontalAdvance(tr("A/B 网")) + 24;
     for (int row = 0; row < rows; ++row) {
         const QString text = table_model_->data(
             table_model_->index(row, MonitorTableModel::kColDualNet), Qt::DisplayRole).toString();
-        const QStringList parts = text.split(QLatin1Char(' '));
-        for (int i = 0; i < parts.size(); ++i) {
-            const int partWidth = metrics.horizontalAdvance(parts.at(i)) + 20;
-            if (partWidth > longest) {
-                longest = partWidth;
+        const QStringList lines = text.split(QLatin1Char('\n'));
+        for (int i = 0; i < lines.size(); ++i) {
+            const int lineWidth = metrics.horizontalAdvance(lines.at(i)) + 36;
+            if (lineWidth > longest) {
+                longest = lineWidth;
             }
         }
-        const int fullWidth = metrics.horizontalAdvance(text) + 28;
-        if (fullWidth > longest && fullWidth <= viewport - otherWidth) {
-            longest = fullWidth;
-        }
-    }
-    if (dualWidth < longest) {
-        dualWidth = longest;
-    }
-    header->setSectionResizeMode(MonitorTableModel::kColDualNet, QHeaderView::Interactive);
-    table_view_->setColumnWidth(MonitorTableModel::kColDualNet, dualWidth);
-
-    const int minRow = metrics.lineSpacing() + 12;
-    const int textWidth = qMax(longest, dualWidth - 16);
-    for (int row = 0; row < rows; ++row) {
-        const QString text = table_model_->data(
-            table_model_->index(row, MonitorTableModel::kColDualNet), Qt::DisplayRole).toString();
-        const QRect bounds = metrics.boundingRect(0,
-                                                  0,
-                                                  textWidth,
-                                                  4000,
-                                                  Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
-                                                  text);
-        int rowHeightPx = bounds.height() + 14;
+        int rowHeightPx = lines.size() * (metrics.lineSpacing() + 6) + 12;
+        const int minRow = metrics.lineSpacing() + 12;
         if (rowHeightPx < minRow) {
             rowHeightPx = minRow;
         }
         table_view_->setRowHeight(row, rowHeightPx);
+    }
+    if (table_view_->columnWidth(MonitorTableModel::kColDualNet) < longest) {
+        header->setSectionResizeMode(MonitorTableModel::kColDualNet, QHeaderView::Interactive);
+        table_view_->setColumnWidth(MonitorTableModel::kColDualNet, longest);
     }
 
     table_view_->updateGeometry();

@@ -62,15 +62,15 @@ MonitorFilterBar::MonitorFilterBar(QWidget* parent)
     QLabel* direction_label = makeFilterLabel(this, tr("方向"));
     QLabel* module_label = makeFilterLabel(this, tr("模块"));
     QLabel* bound_label = makeFilterLabel(this, tr("端口绑定"));
-    QLabel* card1_label = makeFilterLabel(this, tr("A网通道"));
-    QLabel* card2_label = makeFilterLabel(this, tr("B网通道"));
+    QLabel* card1_label = makeFilterLabel(this, tr("甲网通道"));
+    QLabel* card2_label = makeFilterLabel(this, tr("乙网通道"));
     QLabel* double_label = makeFilterLabel(this, tr("双网"));
 
     tuneLabel(direction_label, tr("方向"));
     tuneLabel(module_label, tr("模块"));
     tuneLabel(bound_label, tr("端口绑定"));
-    tuneLabel(card1_label, tr("A网通道"));
-    tuneLabel(card2_label, tr("B网通道"));
+    tuneLabel(card1_label, tr("甲网通道"));
+    tuneLabel(card2_label, tr("乙网通道"));
     tuneLabel(double_label, tr("双网"));
 
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
@@ -154,16 +154,16 @@ void MonitorFilterBar::populateModule() {
 
 void MonitorFilterBar::populateBoundNet() {
     addAnyItem(bound_net_combo_);
-    bound_net_combo_->addItem(tr("A网"), QVariant(static_cast<qlonglong>(1)));
-    bound_net_combo_->addItem(tr("B网"), QVariant(static_cast<qlonglong>(2)));
+    bound_net_combo_->addItem(tr("甲网"), QVariant(static_cast<qlonglong>(1)));
+    bound_net_combo_->addItem(tr("乙网"), QVariant(static_cast<qlonglong>(2)));
 }
 
 void MonitorFilterBar::populateStatusValues(QComboBox* combo) {
     addAnyItem(combo);
     addNotReportedItem(combo);
-    combo->addItem(QLatin1String("0"), QVariant(static_cast<qlonglong>(0)));
-    combo->addItem(QLatin1String("1"), QVariant(static_cast<qlonglong>(1)));
-    combo->addItem(QLatin1String("2"), QVariant(static_cast<qlonglong>(2)));
+    combo->addItem(tr("状态 0"), QVariant(static_cast<qlonglong>(0)));
+    combo->addItem(tr("状态 1"), QVariant(static_cast<qlonglong>(1)));
+    combo->addItem(tr("状态 2"), QVariant(static_cast<qlonglong>(2)));
 }
 
 void MonitorFilterBar::populateDoubleNet() {
