@@ -25,6 +25,7 @@ endfunction()
 set(ARP_DBCFG_SOURCES
     arp_dbcfg_styles.cpp
     dbcfg_schema.cpp
+    dbcfg_column_header.cpp
     dbcfg_table_model.cpp
     dbcfg_connection_widget.cpp
     dbcfg_browse_widget.cpp
