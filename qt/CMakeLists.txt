@@ -23,14 +23,69 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/operate/CMakeLists.txt)
     add_subdirectory(src/operate)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
-    add_subdirectory(src/studio)
-endif()
-
+# standby 放在 studio 前面，studio 才能在配置时看到 arp_standby。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/standby/CMakeLists.txt)
     add_subdirectory(src/standby)
 endif()
 
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
+    add_subdirectory(src/studio)
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_debug/CMakeLists.txt)
     add_subdirectory(src/proto_debug)
+endif()
+
+# 以下目录由后续 PR 落地。仍按“有 CMakeLists.txt 才纳入”接入。
+# proto_page 依赖已经存在的 arp_proto_debug，所以排在 proto_debug 之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_page/CMakeLists.txt)
+    add_subdirectory(src/proto_page)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/symbols/CMakeLists.txt)
+    add_subdirectory(src/symbols)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbsync/CMakeLists.txt)
+    add_subdirectory(src/dbsync)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbmodify/CMakeLists.txt)
+    add_subdirectory(src/dbmodify)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/rtdb/CMakeLists.txt)
+    add_subdirectory(src/rtdb)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/netbus/CMakeLists.txt)
+    add_subdirectory(src/netbus)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/protocol/CMakeLists.txt)
+    add_subdirectory(src/protocol)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/scada/CMakeLists.txt)
+    add_subdirectory(src/scada)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/import/CMakeLists.txt)
+    add_subdirectory(src/import)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/canvas/CMakeLists.txt)
+    add_subdirectory(src/canvas)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/commcfg/CMakeLists.txt)
+    add_subdirectory(src/commcfg)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/dbcfg/CMakeLists.txt)
+    add_subdirectory(src/dbcfg)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/report/CMakeLists.txt)
+    add_subdirectory(src/report)
 endif()

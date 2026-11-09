@@ -1,6 +1,7 @@
 #ifndef ARP_DBCFG_TABLE_MODEL_H
 #define ARP_DBCFG_TABLE_MODEL_H
 
+#include "dbcfg_backend.h"
 #include "dbcfg_schema.h"
 
 #include <QAbstractTableModel>

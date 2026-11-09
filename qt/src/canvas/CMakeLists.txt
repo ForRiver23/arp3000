@@ -9,7 +9,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 endif()
 
-if(NOT Qt5_FOUND)
+# 顶层已经 find_package(Qt5 Core) 时 Qt5_FOUND 为真，但还没有 Qt5::Widgets。
+if(NOT TARGET Qt5::Widgets)
     find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 endif()
 

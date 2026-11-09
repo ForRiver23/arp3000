@@ -30,6 +30,7 @@ struct SchemaTable {
 
 class SchemaCatalog {
 public:
+    SchemaCatalog();
     bool loadFromOracleStructureSql(const QString &sqlPath, QString *errorMessage);
     bool isLoaded() const;
     QStringList tableNames() const;
