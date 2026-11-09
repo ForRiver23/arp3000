@@ -1,0 +1,70 @@
+#ifndef ARP_SCADA_RUNTIME_H
+#define ARP_SCADA_RUNTIME_H
+
+#include "arp/scada/records.h"
+
+#include <QObject>
+
+#include <memory>
+
+namespace arp {
+namespace scada {
+
+// 进程内运行。遥信、遥测、遥控的行由调用方装入，本对象保存这份内存图像。
+// 选择、执行、撤销的过程只留在进程里，超时由 QTimer 或 setNowMs 的整数毫秒驱动。
+// 调用停留在对象所在线程。
+class ScadaRuntime : public QObject {
+    Q_OBJECT
+
+public:
+    explicit ScadaRuntime(QObject* parent = 0);
+    ~ScadaRuntime() override;
+
+    // setNowMs 改用整数毫秒时钟并停下 QTimer。useSystemClock 恢复系统时钟。
+    void setNowMs(qint64 nowMs);
+    void useSystemClock();
+    qint64 nowMs() const;
+
+    void setSysInfo(const SysInfo& info);
+    SysInfo sysInfo() const;
+    // 小于 0 时使用 SYSINFOTABLE.OPERTIMEOUT（秒）换算成毫秒。
+    void setOperTimeoutOverrideMs(qint64 ms);
+
+    void setDigital(const RtDigital& row);
+    bool hasDigital(qint64 YXSIGNALID) const;
+    RtDigital digital(qint64 YXSIGNALID) const;
+
+    void setAnalog(const RtAnalog& row);
+    bool hasAnalog(qint64 YCSIGNALID) const;
+    RtAnalog analog(qint64 YCSIGNALID) const;
+
+    void setControl(const RtControl& row);
+    bool hasControl(qint64 CTRLSIGNALID) const;
+    RtControl control(qint64 CTRLSIGNALID) const;
+
+    DigitalUpdateResult applyDigital(qint64 YXSIGNALID, const DigitalSample& sample);
+    AnalogUpdateResult applyAnalog(qint64 YCSIGNALID, const AnalogSample& sample);
+
+    HtOperationLog select(const ControlCommand& command);
+    HtOperationLog execute(const ControlCommand& command);
+    HtOperationLog cancel(const ControlCommand& command);
+    HtOperationLog confirm(qint64 CTRLSIGNALID, bool deviceOk);
+    int controlPhase(qint64 CTRLSIGNALID) const;
+
+    // 处理防抖、告警延迟、长期不变和遥控超时。
+    ScadaEvents poll();
+
+Q_SIGNALS:
+    void controlTimedOut(qint64 CTRLSIGNALID);
+
+private:
+    class Private;
+    std::unique_ptr<Private> d_;
+    void onTick();
+    Q_DISABLE_COPY(ScadaRuntime)
+};
+
+}  // namespace scada
+}  // namespace arp
+
+#endif
