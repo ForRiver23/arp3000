@@ -26,6 +26,8 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QFormLayout>
+#include <QPoint>
+#include <QRect>
 #include <QSettings>
 #include <QScrollArea>
 #include <QSplitter>
@@ -364,10 +366,40 @@ QString checkMenus(StudioWindow* window) {
     QWidget* userLabel = form == nullptr ? nullptr : form->labelForField(usersBox);
     QWidget* passwordLabel = form == nullptr ? nullptr : form->labelForField(password);
     QWidget* stateLabel = form == nullptr ? nullptr : form->labelForField(state);
+    QPushButton* cancel = dialog->findChild<QPushButton*>(QString::fromLatin1("login.cancel"));
+    QLabel* hint = dialog->findChild<QLabel*>(QString::fromLatin1("login.hint"));
     if (userLabel == nullptr || passwordLabel == nullptr || stateLabel == nullptr
-        || static_cast<QLabel*>(userLabel)->text() != StudioUi::tr("用户")
-        || static_cast<QLabel*>(passwordLabel)->text() != StudioUi::tr("口令")
-        || static_cast<QLabel*>(stateLabel)->text() != StudioUi::tr("状态")) {
+        || cancel == nullptr || hint == nullptr
+        || static_cast<QLabel*>(userLabel)->text() != QString::fromUtf8("用户")
+        || static_cast<QLabel*>(passwordLabel)->text() != QString::fromUtf8("口令")
+        || static_cast<QLabel*>(stateLabel)->text() != QString::fromUtf8("状态")
+        || submit->text() != QString::fromUtf8("登录")
+        || cancel->text() != QString::fromUtf8("取消")
+        || hint->text() != QString::fromUtf8("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。")) {
+        return StudioUi::tr("登录框裁切了字段");
+    }
+    QWidget* pieces[] = {
+        usersBox, password, state, submit, cancel, userLabel, passwordLabel, stateLabel, hint
+    };
+    for (int piece = 0; piece < 9; ++piece) {
+        const QPoint origin = pieces[piece]->mapTo(dialog, QPoint(0, 0));
+        const QRect rect(origin, pieces[piece]->size());
+        if (pieces[piece]->width() < 1 || pieces[piece]->height() < 1 || !dialog->rect().contains(rect)) {
+            return StudioUi::tr("登录框裁切了字段");
+        }
+    }
+    if (static_cast<QLabel*>(userLabel)->width() < StudioStyle::textWidth(QString::fromUtf8("用户"))
+        || static_cast<QLabel*>(passwordLabel)->width() < StudioStyle::textWidth(QString::fromUtf8("口令"))
+        || static_cast<QLabel*>(stateLabel)->width() < StudioStyle::textWidth(QString::fromUtf8("状态"))
+        || usersBox->width() < StudioStyle::fieldWidth()
+        || password->width() < StudioStyle::fieldWidth()) {
+        return StudioUi::tr("登录框裁切了字段");
+    }
+    const int userY = userLabel->mapTo(dialog, QPoint(0, 0)).y();
+    const int passwordY = passwordLabel->mapTo(dialog, QPoint(0, 0)).y();
+    const int stateY = stateLabel->mapTo(dialog, QPoint(0, 0)).y();
+    const int submitY = submit->mapTo(dialog, QPoint(0, 0)).y();
+    if (!(userY < passwordY && passwordY < stateY && stateY < submitY)) {
         return StudioUi::tr("登录框裁切了字段");
     }
     if (dialog != nullptr) {

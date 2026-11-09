@@ -13,68 +13,93 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QSizePolicy>
 #include <QVBoxLayout>
+
+namespace {
+
+class LoginHint : public QLabel {
+public:
+    explicit LoginHint(QWidget* parent)
+        : QLabel(parent) {
+        setWordWrap(true);
+        setObjectName(QString::fromLatin1("login.hint"));
+    }
+
+    QSize sizeHint() const override {
+        const int width = qMax(minimumWidth(), 1);
+        const int height = qMax(heightForWidth(width), fontMetrics().height());
+        return QSize(width, height);
+    }
+
+    QSize minimumSizeHint() const override {
+        return sizeHint();
+    }
+};
+
+}  // namespace
 
 SessionDialog::SessionDialog(StudioStore* store, QWidget* parent)
     : QDialog(parent),
       m_store(store),
+      m_hint(nullptr),
+      m_userLabel(nullptr),
+      m_passwordLabel(nullptr),
+      m_stateLabel(nullptr),
       m_user(nullptr),
       m_password(nullptr),
       m_state(nullptr) {
     setObjectName(QString::fromLatin1("login.dialog"));
-    setWindowTitle(StudioUi::tr("登录"));
+    setSizeGripEnabled(true);
 
-    QLabel* hint = new QLabel(
-        StudioUi::tr("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。"),
-        this);
-    hint->setObjectName(QString::fromLatin1("login.hint"));
-    hint->setWordWrap(true);
-
-    const QFontMetrics metrics(font());
-    const int control = metrics.height() + StudioStyle::gap() * 2;
+    m_hint = new LoginHint(this);
+    m_userLabel = new QLabel(this);
+    m_userLabel->setObjectName(QString::fromLatin1("login.user.label"));
+    m_passwordLabel = new QLabel(this);
+    m_passwordLabel->setObjectName(QString::fromLatin1("login.password.label"));
+    m_stateLabel = new QLabel(this);
+    m_stateLabel->setObjectName(QString::fromLatin1("login.state.label"));
     m_user = new QComboBox(this);
     m_user->setObjectName(QString::fromLatin1("login.user"));
-    m_user->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_user->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_user->setMinimumContentsLength(8);
     m_user->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_user->setMinimumWidth(StudioStyle::fieldWidth());
-    m_user->setMinimumHeight(control);
     m_password = new QLineEdit(this);
     m_password->setObjectName(QString::fromLatin1("login.password"));
     m_password->setEchoMode(QLineEdit::Password);
     m_password->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_password->setMinimumWidth(StudioStyle::fieldWidth());
-    m_password->setMinimumHeight(control);
     m_state = new QLabel(this);
     m_state->setObjectName(QString::fromLatin1("login.state"));
     m_state->setWordWrap(false);
-    m_state->setMinimumWidth(StudioStyle::textWidth(StudioUi::tr("未设置")));
-    m_state->setMinimumHeight(control);
+    m_state->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_state->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_userLabel->setBuddy(m_user);
+    m_passwordLabel->setBuddy(m_password);
 
     QFormLayout* form = new QFormLayout;
+    form->setObjectName(QString::fromLatin1("login.form"));
     StudioStyle::polish(form);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
     form->setRowWrapPolicy(QFormLayout::DontWrapRows);
-    form->addRow(StudioUi::tr("用户"), m_user);
-    form->addRow(StudioUi::tr("口令"), m_password);
-    form->addRow(StudioUi::tr("状态"), m_state);
+    form->addRow(m_userLabel, m_user);
+    form->addRow(m_passwordLabel, m_password);
+    form->addRow(m_stateLabel, m_state);
 
-    QPushButton* submit = new QPushButton(StudioUi::tr("登录"), this);
+    QPushButton* submit = new QPushButton(this);
     submit->setObjectName(QString::fromLatin1("login.submit"));
-    submit->setMinimumWidth(StudioStyle::textWidth(StudioUi::tr("登录")) + StudioStyle::gap() * 4);
-    submit->setMinimumHeight(control);
-    QPushButton* cancel = new QPushButton(StudioUi::tr("取消"), this);
+    submit->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    QPushButton* cancel = new QPushButton(this);
     cancel->setObjectName(QString::fromLatin1("login.cancel"));
-    cancel->setMinimumWidth(StudioStyle::textWidth(StudioUi::tr("取消")) + StudioStyle::gap() * 4);
-    cancel->setMinimumHeight(control);
+    cancel->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     connect(submit, SIGNAL(clicked(bool)), this, SLOT(onSubmit()));
     connect(cancel, SIGNAL(clicked(bool)), this, SLOT(hide()));
     connect(m_user, SIGNAL(currentIndexChanged(int)), this, SLOT(onUserChanged()));
 
     QHBoxLayout* buttons = new QHBoxLayout;
+    buttons->setObjectName(QString::fromLatin1("login.buttons"));
     StudioStyle::polish(buttons);
     buttons->addWidget(submit);
     buttons->addWidget(cancel);
@@ -82,11 +107,106 @@ SessionDialog::SessionDialog(StudioStore* store, QWidget* parent)
 
     QVBoxLayout* root = new QVBoxLayout(this);
     StudioStyle::polish(root);
-    root->addWidget(hint);
+    root->setSizeConstraint(QLayout::SetMinimumSize);
+    root->addWidget(m_hint);
     root->addLayout(form);
     root->addLayout(buttons);
+    retranslate();
     reload();
-    setMinimumSize(sizeHint());
+    fitToContents();
+}
+
+int SessionDialog::labelColumnWidth() const {
+    const int user = StudioStyle::textWidth(StudioUi::tr("用户"));
+    const int password = StudioStyle::textWidth(StudioUi::tr("口令"));
+    const int state = StudioStyle::textWidth(StudioUi::tr("状态"));
+    int width = user;
+    if (password > width) {
+        width = password;
+    }
+    if (state > width) {
+        width = state;
+    }
+    return width + StudioStyle::gap();
+}
+
+void SessionDialog::retranslate() {
+    setWindowTitle(StudioUi::tr("登录"));
+    if (m_hint != nullptr) {
+        m_hint->setText(StudioUi::tr("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。"));
+    }
+    if (m_userLabel != nullptr) {
+        m_userLabel->setText(StudioUi::tr("用户"));
+    }
+    if (m_passwordLabel != nullptr) {
+        m_passwordLabel->setText(StudioUi::tr("口令"));
+    }
+    if (m_stateLabel != nullptr) {
+        m_stateLabel->setText(StudioUi::tr("状态"));
+    }
+    QPushButton* submit = findChild<QPushButton*>(QString::fromLatin1("login.submit"));
+    if (submit != nullptr) {
+        submit->setText(StudioUi::tr("登录"));
+        submit->setMinimumWidth(StudioStyle::textWidth(submit->text()) + StudioStyle::gap() * 4);
+    }
+    QPushButton* cancel = findChild<QPushButton*>(QString::fromLatin1("login.cancel"));
+    if (cancel != nullptr) {
+        cancel->setText(StudioUi::tr("取消"));
+        cancel->setMinimumWidth(StudioStyle::textWidth(cancel->text()) + StudioStyle::gap() * 4);
+    }
+    const QFontMetrics metrics(font());
+    const int control = metrics.height() + StudioStyle::gap() * 2;
+    const int labels = labelColumnWidth();
+    const int field = StudioStyle::fieldWidth();
+    if (m_userLabel != nullptr) {
+        m_userLabel->setMinimumWidth(labels);
+        m_userLabel->setMinimumHeight(control);
+    }
+    if (m_passwordLabel != nullptr) {
+        m_passwordLabel->setMinimumWidth(labels);
+        m_passwordLabel->setMinimumHeight(control);
+    }
+    if (m_stateLabel != nullptr) {
+        m_stateLabel->setMinimumWidth(labels);
+        m_stateLabel->setMinimumHeight(control);
+    }
+    if (m_user != nullptr) {
+        m_user->setMinimumWidth(field);
+        m_user->setMinimumHeight(control);
+    }
+    if (m_password != nullptr) {
+        m_password->setMinimumWidth(field);
+        m_password->setMinimumHeight(control);
+    }
+    if (m_state != nullptr) {
+        const int unset = StudioStyle::textWidth(StudioUi::tr("未设置"));
+        const int set = StudioStyle::textWidth(StudioUi::tr("已设置"));
+        m_state->setMinimumWidth(qMax(field, qMax(unset, set)));
+        m_state->setMinimumHeight(control);
+    }
+    if (submit != nullptr) {
+        submit->setMinimumHeight(control);
+    }
+    if (cancel != nullptr) {
+        cancel->setMinimumHeight(control);
+    }
+    if (m_hint != nullptr) {
+        m_hint->setMinimumWidth(labels + field + StudioStyle::gap() * 2);
+    }
+}
+
+void SessionDialog::fitToContents() {
+    retranslate();
+    if (layout() != nullptr) {
+        layout()->activate();
+    }
+    const QSize hint = sizeHint();
+    if (hint.width() > 0 && hint.height() > 0) {
+        setMinimumSize(hint);
+        if (width() < hint.width() || height() < hint.height()) {
+            resize(hint);
+        }
+    }
 }
 
 void SessionDialog::changeEvent(QEvent* event) {
@@ -94,52 +214,26 @@ void SessionDialog::changeEvent(QEvent* event) {
     if (event->type() != QEvent::LanguageChange) {
         return;
     }
-    setWindowTitle(StudioUi::tr("登录"));
-    QLabel* hint = findChild<QLabel*>(QString::fromLatin1("login.hint"));
-    if (hint != nullptr) {
-        hint->setText(StudioUi::tr("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。"));
-    }
-    QPushButton* submit = findChild<QPushButton*>(QString::fromLatin1("login.submit"));
-    if (submit != nullptr) {
-        submit->setText(StudioUi::tr("登录"));
-    }
-    QPushButton* cancel = findChild<QPushButton*>(QString::fromLatin1("login.cancel"));
-    if (cancel != nullptr) {
-        cancel->setText(StudioUi::tr("取消"));
-    }
-    QFormLayout* form = findChild<QFormLayout*>();
-    if (form != nullptr) {
-        QWidget* userLabel = form->labelForField(m_user);
-        QWidget* stateLabel = form->labelForField(m_state);
-        QWidget* passwordLabel = form->labelForField(m_password);
-        if (userLabel != nullptr) {
-            static_cast<QLabel*>(userLabel)->setText(StudioUi::tr("用户"));
-        }
-        if (stateLabel != nullptr) {
-            static_cast<QLabel*>(stateLabel)->setText(StudioUi::tr("状态"));
-        }
-        if (passwordLabel != nullptr) {
-            static_cast<QLabel*>(passwordLabel)->setText(StudioUi::tr("口令"));
-        }
-    }
     refreshState();
-    setMinimumSize(sizeHint());
+    fitToContents();
+}
+
+void SessionDialog::showEvent(QShowEvent* event) {
+    QDialog::showEvent(event);
+    fitToContents();
 }
 
 QSize SessionDialog::sizeHint() const {
-    const QFontMetrics metrics(font());
-    const int label = qMax(StudioStyle::textWidth(StudioUi::tr("用户")),
-                           qMax(StudioStyle::textWidth(StudioUi::tr("口令")),
-                                StudioStyle::textWidth(StudioUi::tr("状态"))));
-    const int field = qMax(StudioStyle::fieldWidth(),
-                           StudioStyle::textWidth(StudioUi::tr("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。")));
-    const int gap = StudioStyle::gap();
-    const int width = label + field + gap * 8;
-    const int height = metrics.height() * 12 + gap * 8;
-    if (width < 1 || height < 1) {
+    if (layout() == nullptr) {
         return QDialog::sizeHint();
     }
-    return QSize(width, height);
+    const QSize hint = layout()->totalSizeHint();
+    const QSize minimum = layout()->totalMinimumSize();
+    const QSize fitted = hint.expandedTo(minimum);
+    if (fitted.width() < 1 || fitted.height() < 1) {
+        return QDialog::sizeHint();
+    }
+    return fitted;
 }
 
 QString SessionDialog::personName() const {
