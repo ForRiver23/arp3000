@@ -1,9 +1,10 @@
 #ifndef ARP_SYMBOLS_SYMBOL_CATALOG_H
 #define ARP_SYMBOLS_SYMBOL_CATALOG_H
 
+#include <QCoreApplication>
+
 #include "symbol_tables.h"
 
-#include <QCoreApplication>
 #include <QList>
 #include <QVector>
 
