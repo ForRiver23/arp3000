@@ -1,7 +1,10 @@
-cmake_minimum_required(VERSION 3.5)
-project(arp_operate LANGUAGES CXX)
+# 单独配置本目录时才声明工程。被上级 add_subdirectory 接入时不再调用 project()，避免嵌套工程。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    cmake_minimum_required(VERSION 3.5)
+    project(arp_operate LANGUAGES CXX)
+endif()
 
-# 操作模块可单独配置：控制、人机、统一数据库接口和三个驱动。
+# 操作模块：控制、人机、统一数据库接口和三个驱动。
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
