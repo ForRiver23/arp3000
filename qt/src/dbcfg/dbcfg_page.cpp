@@ -3,7 +3,9 @@
 #include "dbcfg_connection_widget.h"
 #include "arp_dbcfg_styles.h"
 
+#include <QFrame>
 #include <QLabel>
+#include <QScrollArea>
 #include <QSplitter>
 #include <QVBoxLayout>
 
@@ -16,19 +18,40 @@ DbcfgPage::DbcfgPage(QWidget *parent)
     , m_live(0) {
     setObjectName(QStringLiteral("arpDbcfgRoot"));
     setStyleSheet(applicationStyleSheet());
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     m_connection = new DbcfgConnectionWidget(this);
+    m_connection->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+
+    QScrollArea *connectionScroll = new QScrollArea(this);
+    connectionScroll->setWidgetResizable(true);
+    connectionScroll->setFrameShape(QFrame::NoFrame);
+    connectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    connectionScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    connectionScroll->setWidget(m_connection);
+    connectionScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    connectionScroll->setMinimumHeight(48);
+
     m_browse = new DbcfgBrowseWidget(this);
+    m_browse->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_browse->setMinimumHeight(48);
+
     m_statusBar = new QLabel(this);
     m_statusBar->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    m_statusBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 
     QSplitter *splitter = new QSplitter(Qt::Vertical, this);
-    splitter->addWidget(m_connection);
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(4);
+    splitter->addWidget(connectionScroll);
     splitter->addWidget(m_browse);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
+    splitter->setSizes(QList<int>() << m_connection->sizeHint().height() << 10000);
 
     QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(2, 2, 2, 2);
+    root->setSpacing(2);
     root->addWidget(splitter, 1);
     root->addWidget(m_statusBar);
 

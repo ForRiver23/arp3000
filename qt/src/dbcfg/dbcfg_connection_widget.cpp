@@ -72,6 +72,9 @@ void DbcfgConnectionWidget::buildUi()
     libraryHint->setWordWrap(true);
 
     QFormLayout *form = new QFormLayout();
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setHorizontalSpacing(6);
+    form->setVerticalSpacing(2);
     form->addRow(tr("驱动"), m_driver);
     form->addRow(tr("驱动库"), m_library);
     form->addRow(QString(), libraryHint);
@@ -86,17 +89,20 @@ void DbcfgConnectionWidget::buildUi()
     m_testButton = new QPushButton(tr("测试连接"), this);
 
     QHBoxLayout *actions = new QHBoxLayout();
+    actions->setContentsMargins(0, 0, 0, 0);
+    actions->setSpacing(4);
     actions->addWidget(m_saveButton);
     actions->addWidget(m_testButton);
     actions->addStretch(1);
 
     QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(2, 0, 2, 0);
+    root->setSpacing(2);
     root->addWidget(title);
     root->addWidget(m_linkState);
     root->addWidget(m_iniLabel);
     root->addLayout(form);
     root->addLayout(actions);
-    root->addStretch(1);
 
     connect(m_driver, SIGNAL(currentIndexChanged(int)), this, SLOT(onDriverChanged(int)));
     connect(m_saveButton, SIGNAL(clicked()), this, SLOT(onSaveClicked()));
