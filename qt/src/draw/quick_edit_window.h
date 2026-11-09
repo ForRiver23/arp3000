@@ -15,6 +15,7 @@ class QListWidgetItem;
 class QPlainTextEdit;
 class QShowEvent;
 class QTableView;
+class QToolButton;
 class DiagramCanvas;
 
 class QuickEditWindow : public QMainWindow {
@@ -35,6 +36,7 @@ private slots:
     void onCanvasActivated(int elemId);
     void onCanvasMoved(int elemId, int x, int y);
     void onMetaEdited();
+    void onWriteLogToggled(bool open);
 
 protected:
     void showEvent(QShowEvent* event);
@@ -56,6 +58,7 @@ private:
     void refreshElementRow();
     void refreshCanvas();
     void rebuildLibrary();
+    void refreshChoiceTips();
     void setStatus(const QString& text, const QString& role);
     void appendTrace(const std::vector<draw::ExecTrace>& trace);
     bool collect(draw::SaveRequest* request, QString* error);
@@ -79,6 +82,7 @@ private:
     QComboBox* pointCombo_;
     QFormLayout* attrForm_;
     QPlainTextEdit* logView_;
+    QToolButton* logToggle_;
     QLabel* statusLabel_;
     draw::PictureRow editing_;
     std::vector<draw::PointUpdate> pending_;

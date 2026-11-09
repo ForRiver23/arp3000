@@ -595,12 +595,14 @@ void paintGroundingTransformer(QPainter* painter, const Unit& unit) {
 }
 
 void paintOltcTransformer(QPainter* painter, const Unit& unit) {
-    paintTransformer2(painter, unit);
-    unit.line(painter, 66, 36, 78, 36);
-    unit.line(painter, 78, 36, 78, 18);
-    unit.line(painter, 78, 18, 70, 28);
-    unit.line(painter, 78, 18, 86, 28);
-    paint_label(painter, unit, 64, 60, 34, 16, "有载");
+    // 铭牌与库名「有载调压」一致。线圈收在上方，四字放在下方，避免裁成「有载」。
+    Unit body(unit.box(0, 0, 100, 74));
+    paintTransformer2(painter, body);
+    body.line(painter, 66, 36, 78, 36);
+    body.line(painter, 78, 36, 78, 18);
+    body.line(painter, 78, 18, 70, 28);
+    body.line(painter, 78, 18, 86, 28);
+    paint_label(painter, unit, 2, 78, 96, 20, "有载调压");
 }
 
 }
