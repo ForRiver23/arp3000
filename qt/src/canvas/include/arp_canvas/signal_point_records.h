@@ -10,6 +10,8 @@
 namespace arp {
 namespace canvas {
 
+class PointBinding;
+
 enum class PointTableKind {
     RtAnalog = 0,
     RtDigital = 1,
@@ -20,13 +22,19 @@ enum class PointTableKind {
 
 const char *pointTableName(PointTableKind kind);
 
+qint64 remapPointKeyForBinding(const PointBinding &binding, qint64 fallbackPointId = 0);
+
 struct RtAnalogRow {
     qint64 YCSIGNALID = 0;
     QString YCSIGNALNAME;
     qint64 SITEID = 0;
     qint64 BAYID = 0;
     qint64 EQUIPID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
     qint64 POINTID = 0;
+    qint64 STOREMODE = 0;
+    qint64 STOREPERIOD = 0;
 };
 
 struct RtDigitalRow {
@@ -35,6 +43,8 @@ struct RtDigitalRow {
     qint64 SITEID = 0;
     qint64 BAYID = 0;
     qint64 EQUIPID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
     qint64 POINTID = 0;
 };
 
@@ -44,6 +54,9 @@ struct RtControlRow {
     qint64 SITEID = 0;
     qint64 BAYID = 0;
     qint64 EQUIPID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
+    qint64 CLOSEPOINTID = 0;
 };
 
 struct RtPowerRow {
@@ -52,6 +65,8 @@ struct RtPowerRow {
     qint64 SITEID = 0;
     qint64 BAYID = 0;
     qint64 EQUIPID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
     qint64 POINTID = 0;
 };
 
@@ -61,6 +76,8 @@ struct ArpSetRow {
     qint64 SITEID = 0;
     qint64 BAYID = 0;
     qint64 EQUIPID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
     qint64 POINTID = 0;
 };
 

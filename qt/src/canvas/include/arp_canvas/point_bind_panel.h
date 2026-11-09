@@ -38,6 +38,7 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
 
     bool fetchSelection(int row, PointTableKind *kind, qint64 *signalId, QString *signalName, qint64 *pointId) const;
+    bool fetchEquipMeta(int row, qint64 *equipId, qint64 *unitId, qint64 *unitModelId) const;
 
 private:
     PointTableKind kind_;

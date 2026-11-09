@@ -1,5 +1,7 @@
 #include "arp_canvas/wiring_scene.h"
 
+#include "arp_canvas/chart_schema_records.h"
+#include "arp_canvas/decision_policy_codec.h"
 #include "arp_canvas/signal_point_records.h"
 
 #include <QBrush>
@@ -16,6 +18,8 @@ namespace {
 
 const qreal kNodeWidth = 96.0;
 const qreal kNodeHeight = 48.0;
+const qreal kChartWidth = 120.0;
+const qreal kChartHeight = 72.0;
 
 QGraphicsLineItem *createWireItem(WiringScene *scene,
                                   const QPointF &from,
@@ -29,12 +33,32 @@ QGraphicsLineItem *createWireItem(WiringScene *scene,
 
 } // namespace
 
-NodeGraphicsItem::NodeGraphicsItem(const QString &elementId, const QString &label, QGraphicsItem *parent)
-    : QGraphicsRectItem(0.0, 0.0, kNodeWidth, kNodeHeight, parent), elementId_(elementId), label_(label)
+NodeGraphicsItem::NodeGraphicsItem(const QString &elementId,
+                                   const QString &label,
+                                   bool chartItem,
+                                   QGraphicsItem *parent)
+    : QGraphicsRectItem(0.0,
+                        0.0,
+                        chartItem ? kChartWidth : kNodeWidth,
+                        chartItem ? kChartHeight : kNodeHeight,
+                        parent),
+      elementId_(elementId),
+      label_(label),
+      chartItem_(chartItem),
+      decisionFillActive_(false),
+      decisionBlink_(false),
+      decisionLampOn_(false),
+      decisionHidden_(false),
+      decisionMorphFileId_(0)
 {
     setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
-    setBrush(QBrush(QColor(230, 240, 255)));
-    setPen(QPen(Qt::darkBlue, 1.5));
+    if (chartItem) {
+        setBrush(QBrush(QColor(255, 248, 220)));
+        setPen(QPen(Qt::darkMagenta, 1.5));
+    } else {
+        setBrush(QBrush(QColor(230, 240, 255)));
+        setPen(QPen(Qt::darkBlue, 1.5));
+    }
 }
 
 QPointF NodeGraphicsItem::portScenePos(int portIndex) const
@@ -71,10 +95,60 @@ int NodeGraphicsItem::portAt(const QPointF &scenePos) const
     return -1;
 }
 
+void NodeGraphicsItem::applyDecisionEffect(const QString &policyRemark, int previewState)
+{
+    DecisionStateEffect effect;
+    if (!DecisionPolicyCodec::decodeRemark(policyRemark, previewState, &effect)) {
+        resetDecisionEffect();
+        return;
+    }
+    decisionHidden_ = !effect.visible;
+    decisionFillActive_ = effect.fillColor.isValid();
+    decisionFill_ = effect.fillColor;
+    decisionBlink_ = effect.blink;
+    decisionLampOn_ = effect.lampOn;
+    decisionMorphFileId_ = effect.morphFileId;
+    setVisible(!decisionHidden_);
+    if (decisionFillActive_) {
+        setBrush(QBrush(decisionFill_));
+    }
+    update();
+}
+
+void NodeGraphicsItem::resetDecisionEffect()
+{
+    decisionHidden_ = false;
+    decisionFillActive_ = false;
+    decisionBlink_ = false;
+    decisionLampOn_ = false;
+    decisionMorphFileId_ = 0;
+    setVisible(true);
+    if (chartItem_) {
+        setBrush(QBrush(QColor(255, 248, 220)));
+    } else {
+        setBrush(QBrush(QColor(230, 240, 255)));
+    }
+    update();
+}
+
 void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
 {
-    QGraphicsRectItem::paint(painter, option, widget);
-    painter->drawText(rect(), Qt::AlignCenter, label_);
+    if (decisionBlink_) {
+        const QBrush saved = brush();
+        setBrush(QBrush(QColor(255, 235, 180)));
+        QGraphicsRectItem::paint(painter, option, widget);
+        setBrush(saved);
+    } else {
+        QGraphicsRectItem::paint(painter, option, widget);
+    }
+    QString text = label_;
+    if (decisionLampOn_) {
+        text += QString::fromLatin1("\nON");
+    }
+    if (decisionMorphFileId_ > 0) {
+        text += QString::fromLatin1("\nF%1").arg(decisionMorphFileId_);
+    }
+    painter->drawText(rect(), Qt::AlignCenter, text);
     const QRectF r = rect();
     painter->setBrush(Qt::red);
     painter->drawEllipse(QPointF(r.left(), r.center().y()), 4.0, 4.0);
@@ -129,12 +203,15 @@ void WiringScene::rebuildFromDocument()
     const QList<CanvasElement> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         const CanvasElement &element = elements.at(i);
-        NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label);
+        const bool chartItem = element.chart.kind != ChartElementKind::None;
+        NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, chartItem);
         node->setPos(element.x, element.y);
         addItem(node);
         const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
         if (binding != 0 && binding->signalId > 0) {
             node->setToolTip(tr("Binding %1:%2").arg(pointTableName(binding->tableKind)).arg(binding->signalId));
+        } else if (chartItem && element.chart.analogSignalId > 0) {
+            node->setToolTip(tr("RTANALOG %1").arg(element.chart.analogSignalId));
         }
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();
@@ -208,8 +285,23 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
     element.label = kind;
     element.x = scenePos.x();
     element.y = scenePos.y();
+    if (kind.startsWith(QString::fromLatin1("@chart:"))) {
+        const QString sub = kind.mid(7);
+        if (sub == QString::fromLatin1("realtime")) {
+            element.chart.kind = ChartElementKind::RealtimeCurve;
+            element.label = tr("Realtime curve");
+        } else if (sub == QString::fromLatin1("history")) {
+            element.chart.kind = ChartElementKind::HistoryCurve;
+            element.label = tr("History curve");
+        } else if (sub == QString::fromLatin1("statistic")) {
+            element.chart.kind = ChartElementKind::StatisticChart;
+            element.label = tr("Statistic chart");
+        }
+        element.kind = element.label;
+    }
     document_->sceneData().elements().append(element);
-    NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label);
+    const bool chartItem = element.chart.kind != ChartElementKind::None;
+    NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, chartItem);
     node->setPos(scenePos);
     addItem(node);
     emit sceneMutated();
@@ -289,6 +381,22 @@ void WiringScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
     QGraphicsScene::mouseReleaseEvent(event);
     (void)event;
+}
+
+void WiringScene::applyDecisionPreview(const QString &elementId, const QString &policyRemark, int previewState)
+{
+    NodeGraphicsItem *node = findNode(elementId);
+    if (node != 0) {
+        node->applyDecisionEffect(policyRemark, previewState);
+    }
+}
+
+void WiringScene::clearDecisionPreview(const QString &elementId)
+{
+    NodeGraphicsItem *node = findNode(elementId);
+    if (node != 0) {
+        node->resetDecisionEffect();
+    }
 }
 
 void WiringScene::deleteSelectedItems()

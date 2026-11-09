@@ -6,7 +6,10 @@
 #include "canvas_save_service.h"
 #include "canvas_version_channel.h"
 #include "layer_list_model.h"
+#include "chart_bind_panel.h"
 #include "point_bind_panel.h"
+#include "same_model_copy_panel.h"
+#include "decision_signal_panel.h"
 #include "wiring_canvas_view.h"
 #include "wiring_scene.h"
 
@@ -52,6 +55,9 @@ private:
     LayerListModel *layerModel_;
     QListView *layerView_;
     PointBindPanel *bindPanel_;
+    ChartBindPanel *chartBindPanel_;
+    SameModelCopyPanel *copyPanel_;
+    DecisionSignalPanel *decisionPanel_;
     QListWidget *palette_;
     QLabel *caption_;
     QPushButton *saveButton_;

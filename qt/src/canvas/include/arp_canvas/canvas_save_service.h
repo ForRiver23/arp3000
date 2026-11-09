@@ -25,6 +25,9 @@ public:
                       QString *errorMessage);
 
     static QString sqlUpdatePicFileInfo(const PicFileInfo &pic);
+    static QString sqlUpdateSymbolGrpPolicyRemark(qint64 policyRowId, const QString &remark);
+
+    bool saveSymbolPolicyRemark(qint64 policyRowId, const QString &remark, QString *errorMessage);
 
 private:
     ICanvasDbSession *session_;

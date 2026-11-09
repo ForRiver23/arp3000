@@ -209,6 +209,43 @@ bool PointPickerModel::fetchSelection(int row, PointTableKind *kind, qint64 *sig
     return false;
 }
 
+bool PointPickerModel::fetchEquipMeta(int row, qint64 *equipId, qint64 *unitId, qint64 *unitModelId) const
+{
+    switch (kind_) {
+    case PointTableKind::RtAnalog:
+        if (row < 0 || row >= analog_.size()) return false;
+        if (equipId != 0) *equipId = analog_.at(row).EQUIPID;
+        if (unitId != 0) *unitId = analog_.at(row).UNITID;
+        if (unitModelId != 0) *unitModelId = analog_.at(row).UNITMODELID;
+        return true;
+    case PointTableKind::RtDigital:
+        if (row < 0 || row >= digital_.size()) return false;
+        if (equipId != 0) *equipId = digital_.at(row).EQUIPID;
+        if (unitId != 0) *unitId = digital_.at(row).UNITID;
+        if (unitModelId != 0) *unitModelId = digital_.at(row).UNITMODELID;
+        return true;
+    case PointTableKind::RtControl:
+        if (row < 0 || row >= control_.size()) return false;
+        if (equipId != 0) *equipId = control_.at(row).EQUIPID;
+        if (unitId != 0) *unitId = control_.at(row).UNITID;
+        if (unitModelId != 0) *unitModelId = control_.at(row).UNITMODELID;
+        return true;
+    case PointTableKind::RtPower:
+        if (row < 0 || row >= power_.size()) return false;
+        if (equipId != 0) *equipId = power_.at(row).EQUIPID;
+        if (unitId != 0) *unitId = power_.at(row).UNITID;
+        if (unitModelId != 0) *unitModelId = power_.at(row).UNITMODELID;
+        return true;
+    case PointTableKind::ArpSet:
+        if (row < 0 || row >= set_.size()) return false;
+        if (equipId != 0) *equipId = set_.at(row).EQUIPID;
+        if (unitId != 0) *unitId = set_.at(row).UNITID;
+        if (unitModelId != 0) *unitModelId = set_.at(row).UNITMODELID;
+        return true;
+    }
+    return false;
+}
+
 PointBindPanel::PointBindPanel(QWidget *parent)
     : QWidget(parent),
       document_(0),
@@ -325,7 +362,18 @@ void PointBindPanel::onApplyBinding()
     binding.signalId = signalId;
     binding.signalName = signalName;
     binding.pointId = pointId;
+    pickerModel_->fetchEquipMeta(index.row(), &binding.equipId, &binding.unitId, &binding.unitModelId);
     document_->sceneData().setBinding(binding);
+
+    if (document_ != 0) {
+        QList<CanvasElement> &elements = document_->sceneData().elements();
+        for (int i = 0; i < elements.size(); ++i) {
+            if (elements[i].id == selectedElementId_) {
+                elements[i].equipId = binding.equipId;
+                break;
+            }
+        }
+    }
     setSelectedElementId(selectedElementId_);
     if (scene_ != 0) {
         scene_->rebuildFromDocument();

@@ -15,6 +15,9 @@ struct PointBinding {
     qint64 signalId = 0;
     QString signalName;
     qint64 pointId = 0;
+    qint64 equipId = 0;
+    qint64 unitId = 0;
+    qint64 unitModelId = 0;
 };
 
 } // namespace canvas

@@ -1,6 +1,8 @@
 #include "arp_canvas/wiring_canvas_widget.h"
 
+#include "arp_canvas/chart_bind_panel.h"
 #include "arp_canvas/mock_canvas_data.h"
+#include "arp_canvas/same_model_copy_panel.h"
 
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -35,7 +37,9 @@ protected:
             return;
         }
         QMimeData *mime = new QMimeData();
-        mime->setData("application/x-arp-canvas-kind", item->text().toUtf8());
+        const QString kind = item->data(Qt::UserRole).toString();
+        const QByteArray payload = kind.isEmpty() ? item->text().toUtf8() : kind.toUtf8();
+        mime->setData("application/x-arp-canvas-kind", payload);
         QDrag *drag = new QDrag(this);
         drag->setMimeData(mime);
         drag->exec(supportedActions);
@@ -52,6 +56,9 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
       layerModel_(new LayerListModel(this)),
       layerView_(new QListView(this)),
       bindPanel_(new PointBindPanel(this)),
+      chartBindPanel_(new ChartBindPanel(this)),
+      copyPanel_(new SameModelCopyPanel(this)),
+      decisionPanel_(new DecisionSignalPanel(this)),
       palette_(new PaletteListWidget(this)),
       caption_(new QLabel(this)),
       saveButton_(new QPushButton(tr("Save to Database (Version Channel)"), this)),
@@ -65,10 +72,30 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
     view_->setWiringScene(scene_);
     bindPanel_->setScene(scene_);
 
-    QStringList kinds;
-    kinds << tr("Circuit Breaker") << tr("Disconnector") << tr("Transformer") << tr("Busbar")
-          << tr("Earthing Switch");
-    palette_->addItems(kinds);
+    struct PaletteEntry {
+        const char *trKey;
+        const char *mime;
+    };
+    const PaletteEntry entries[] = {
+        {"Circuit Breaker", ""},
+        {"Disconnector", ""},
+        {"Transformer", ""},
+        {"Busbar", ""},
+        {"Earthing Switch", ""},
+        {"Realtime curve", "@chart:realtime"},
+        {"History curve", "@chart:history"},
+        {"Statistic chart", "@chart:statistic"},
+        {"Annunciator", ""},
+        {"Signal lamp", ""},
+        {"Soft strap", ""},
+        {"Hard strap", ""},
+    };
+    for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
+        QListWidgetItem *item = new QListWidgetItem(tr(entries[i].trKey), palette_);
+        if (entries[i].mime[0] != '\0') {
+            item->setData(Qt::UserRole, QString::fromLatin1(entries[i].mime));
+        }
+    }
 
     connect(scene_, SIGNAL(elementSelectionChanged(QString)), this, SLOT(onElementSelectionChanged(QString)));
     connect(scene_, SIGNAL(sceneMutated()), this, SLOT(onSceneMutated()));
@@ -79,6 +106,9 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
     attachDbSession(&ownedMockDb_);
     useOwnedMockDb_ = true;
     loadMockPointTables();
+    copyPanel_->setContext(document_, scene_, &ownedMockDb_, saveService_);
+    decisionPanel_->setContext(document_, scene_, &ownedMockDb_, saveService_);
+    chartBindPanel_->setContext(document_, scene_, &ownedMockDb_);
 }
 
 void WiringCanvasWidget::buildUi()
@@ -112,7 +142,10 @@ void WiringCanvasWidget::buildUi()
     dragHint->setWordWrap(true);
     rightLayout->addWidget(dragHint);
     rightLayout->addWidget(palette_);
-    rightLayout->addWidget(bindPanel_, 1);
+    rightLayout->addWidget(bindPanel_);
+    rightLayout->addWidget(chartBindPanel_);
+    rightLayout->addWidget(decisionPanel_);
+    rightLayout->addWidget(copyPanel_, 1);
 
     splitter_->addWidget(layerBox);
     splitter_->addWidget(canvasBox);
@@ -135,6 +168,9 @@ void WiringCanvasWidget::setDocument(CanvasDocument *document)
     document_ = document;
     layerModel_->setDocument(document);
     bindPanel_->setDocument(document);
+    chartBindPanel_->setContext(document, scene_, &ownedMockDb_);
+    copyPanel_->setContext(document, scene_, &ownedMockDb_, saveService_);
+    decisionPanel_->setContext(document, scene_, &ownedMockDb_, saveService_);
     scene_->setDocument(document);
     refreshCaption();
     layerModel_->refresh();
@@ -145,6 +181,9 @@ void WiringCanvasWidget::attachDbSession(ICanvasDbSession *session)
     dbSession_ = session;
     versionChannel_ = new CanvasVersionChannel(dbSession_);
     saveService_ = new CanvasSaveService(dbSession_, versionChannel_);
+    copyPanel_->setContext(document_, scene_, &ownedMockDb_, saveService_);
+    decisionPanel_->setContext(document_, scene_, &ownedMockDb_, saveService_);
+    chartBindPanel_->setContext(document_, scene_, &ownedMockDb_);
 }
 
 void WiringCanvasWidget::loadMockPointTables()
@@ -154,7 +193,11 @@ void WiringCanvasWidget::loadMockPointTables()
     QList<RtControlRow> control;
     QList<RtPowerRow> power;
     QList<ArpSetRow> set;
-    MockCanvasData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
+    analog = ownedMockDb_.analogRows();
+    digital = ownedMockDb_.digitalRows();
+    control = ownedMockDb_.controlRows();
+    power = ownedMockDb_.powerRows();
+    set = ownedMockDb_.setRows();
     bindPanel_->setPointTables(analog, digital, control, power, set);
 }
 
@@ -186,6 +229,8 @@ void WiringCanvasWidget::onPaletteItemActivated(QListWidgetItem *item)
 void WiringCanvasWidget::onElementSelectionChanged(const QString &elementId)
 {
     bindPanel_->setSelectedElementId(elementId);
+    chartBindPanel_->setSelectedElementId(elementId);
+    decisionPanel_->setSelectedElementId(elementId);
 }
 
 void WiringCanvasWidget::onSceneMutated()

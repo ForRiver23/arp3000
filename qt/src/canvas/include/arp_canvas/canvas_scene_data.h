@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_CANVAS_SCENE_DATA_H
 #define ARP_CANVAS_CANVAS_SCENE_DATA_H
 
+#include "chart_schema_records.h"
+#include "element_decision.h"
 #include "point_binding.h"
 
 #include <QList>
@@ -26,6 +28,9 @@ struct CanvasElement {
     QString label;
     qreal x = 0.0;
     qreal y = 0.0;
+    qint64 equipId = 0;
+    ChartElementConfig chart;
+    ElementDecisionConfig decision;
 };
 
 struct CanvasWire {
@@ -72,6 +77,7 @@ private:
 
     static const quint32 kFormatMagic;
     static const quint32 kFormatVersion;
+    static const quint32 kFormatVersionLegacy;
 };
 
 } // namespace canvas

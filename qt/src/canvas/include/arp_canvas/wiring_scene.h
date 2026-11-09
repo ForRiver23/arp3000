@@ -31,6 +31,9 @@ public:
     void startWireFrom(NodeGraphicsItem *node, int portIndex);
     void completeWireTo(NodeGraphicsItem *node, int portIndex);
 
+    void applyDecisionPreview(const QString &elementId, const QString &policyRemark, int previewState);
+    void clearDecisionPreview(const QString &elementId);
+
 public slots:
     void deleteSelectedItems();
 
@@ -60,9 +63,14 @@ private:
 
 class NodeGraphicsItem : public QGraphicsRectItem {
 public:
-    explicit NodeGraphicsItem(const QString &elementId, const QString &label, QGraphicsItem *parent = 0);
+    explicit NodeGraphicsItem(const QString &elementId,
+                              const QString &label,
+                              bool chartItem = false,
+                              QGraphicsItem *parent = 0);
 
     QString elementId() const { return elementId_; }
+    void applyDecisionEffect(const QString &policyRemark, int previewState);
+    void resetDecisionEffect();
     QPointF portScenePos(int portIndex) const;
     int portAt(const QPointF &scenePos) const;
 
@@ -73,6 +81,13 @@ protected:
 private:
     QString elementId_;
     QString label_;
+    bool chartItem_;
+    QColor decisionFill_;
+    bool decisionFillActive_;
+    bool decisionBlink_;
+    bool decisionLampOn_;
+    bool decisionHidden_;
+    qint64 decisionMorphFileId_;
 };
 
 } // namespace canvas

@@ -143,7 +143,13 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     binding.signalId = 20001;
     binding.signalName = canvasTr("Sample digital closed");
     binding.pointId = 1;
+    binding.equipId = 100;
+    binding.unitId = 1001;
+    binding.unitModelId = 501;
     data.setBinding(binding);
+
+    breaker.equipId = 100;
+    isolator.equipId = 100;
 
     pic.qtContent = data.toQtContent();
 

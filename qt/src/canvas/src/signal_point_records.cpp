@@ -1,7 +1,23 @@
 #include "arp_canvas/signal_point_records.h"
 
+#include "arp_canvas/point_binding.h"
+
 namespace arp {
 namespace canvas {
+
+qint64 remapPointKeyForBinding(const PointBinding &binding, qint64 fallbackPointId)
+{
+    if (binding.pointId > 0) {
+        return binding.pointId;
+    }
+    if (fallbackPointId > 0) {
+        return fallbackPointId;
+    }
+    if (binding.tableKind == PointTableKind::RtControl) {
+        return binding.signalId;
+    }
+    return binding.pointId;
+}
 
 const char *pointTableName(PointTableKind kind)
 {

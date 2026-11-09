@@ -8,7 +8,8 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 1;
+const quint32 CanvasSceneData::kFormatVersion = 6;
+const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 CanvasSceneData::CanvasSceneData() {}
 
@@ -83,7 +84,9 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
     quint32 magic = 0;
     quint32 version = 0;
     stream >> magic >> version;
-    if (stream.status() != QDataStream::Ok || magic != kFormatMagic || version != kFormatVersion) {
+    if (stream.status() != QDataStream::Ok || magic != kFormatMagic
+        || (version != kFormatVersion && version != 5 && version != 4 && version != 3 && version != 2
+            && version != kFormatVersionLegacy)) {
         if (errorMessage != 0) {
             *errorMessage = canvasTr("Invalid QTCONTENT format");
         }
@@ -104,6 +107,26 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         CanvasElement element;
         stream >> element.id >> element.layerId >> element.kind >> element.label;
         stream >> element.x >> element.y;
+        if (version >= 2) {
+            stream >> element.equipId;
+        }
+        if (version >= 5) {
+            qint32 chartKind = 0;
+            stream >> chartKind >> element.chart.analogSignalId >> element.chart.storeMode
+                >> element.chart.storePeriod >> element.chart.dayStoreId >> element.chart.linkId;
+            element.chart.kind = static_cast<ChartElementKind>(chartKind);
+        } else if (version == 4) {
+            qint32 chartKind = 0;
+            qint64 dummy = 0;
+            stream >> chartKind >> dummy >> element.chart.linkId >> dummy >> dummy >> dummy >> dummy;
+            element.chart.kind = static_cast<ChartElementKind>(chartKind);
+        }
+        if (version >= 6) {
+            qint32 sk = 0;
+            stream >> sk >> element.decision.signalId >> element.decision.GRPID
+                >> element.decision.policyRowId >> element.decision.POLID >> element.decision.symbolFileId;
+            element.decision.signalKind = static_cast<PointTableKind>(sk);
+        }
         elements_.append(element);
     }
 
@@ -123,6 +146,12 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         qint32 kind = 0;
         stream >> binding.elementId >> kind >> binding.signalId >> binding.signalName;
         stream >> binding.pointId;
+        if (version >= 2) {
+            stream >> binding.equipId;
+        }
+        if (version >= 3) {
+            stream >> binding.unitId >> binding.unitModelId;
+        }
         binding.tableKind = static_cast<PointTableKind>(kind);
         bindings_.append(binding);
     }
@@ -155,7 +184,13 @@ QByteArray CanvasSceneData::toQtContent() const
     for (int i = 0; i < elements_.size(); ++i) {
         const CanvasElement &element = elements_.at(i);
         stream << element.id << element.layerId << element.kind << element.label;
-        stream << element.x << element.y;
+        stream << element.x << element.y << element.equipId;
+        stream << static_cast<qint32>(element.chart.kind) << element.chart.analogSignalId
+               << element.chart.storeMode << element.chart.storePeriod << element.chart.dayStoreId
+               << element.chart.linkId;
+        stream << static_cast<qint32>(element.decision.signalKind) << element.decision.signalId
+               << element.decision.GRPID << element.decision.policyRowId << element.decision.POLID
+               << element.decision.symbolFileId;
     }
 
     stream << static_cast<qint32>(wires_.size());
@@ -169,7 +204,8 @@ QByteArray CanvasSceneData::toQtContent() const
     for (int i = 0; i < bindings_.size(); ++i) {
         const PointBinding &binding = bindings_.at(i);
         stream << binding.elementId << static_cast<qint32>(binding.tableKind) << binding.signalId;
-        stream << binding.signalName << binding.pointId;
+        stream << binding.signalName << binding.pointId << binding.equipId << binding.unitId
+               << binding.unitModelId;
     }
 
     return bytes;

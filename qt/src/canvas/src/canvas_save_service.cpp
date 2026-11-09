@@ -1,6 +1,7 @@
 #include "arp_canvas/canvas_save_service.h"
 
 #include "arp_canvas/canvas_i18n.h"
+#include "arp_canvas/decision_policy_codec.h"
 
 #include <QDateTime>
 
@@ -72,6 +73,24 @@ bool CanvasSaveService::saveDocument(CanvasDocument *document,
     engineer.lastSaveTime = pic.lastSaveTime.toString(Qt::ISODate);
     engineer.picVersionInfo = pic.picVersionInfo;
     return true;
+}
+
+QString CanvasSaveService::sqlUpdateSymbolGrpPolicyRemark(qint64 policyRowId, const QString &remark)
+{
+    return QString::fromLatin1("UPDATE SYMBOLGRPPOLICYINFO SET REMARK='%1' WHERE ID=%2")
+        .arg(DecisionPolicyCodec::sqlEscapeRemark(remark))
+        .arg(policyRowId);
+}
+
+bool CanvasSaveService::saveSymbolPolicyRemark(qint64 policyRowId, const QString &remark, QString *errorMessage)
+{
+    if (session_ == 0) {
+        if (errorMessage != 0) {
+            *errorMessage = canvasTr("Database session not configured");
+        }
+        return false;
+    }
+    return session_->exec(sqlUpdateSymbolGrpPolicyRemark(policyRowId, remark), errorMessage);
 }
 
 } // namespace canvas

@@ -40,6 +40,17 @@ set(ARP_CANVAS_HEADERS
     include/arp_canvas/canvas_version_channel.h
     include/arp_canvas/canvas_save_service.h
     include/arp_canvas/canvas_i18n.h
+    include/arp_canvas/cfg_equip_records.h
+    include/arp_canvas/chart_schema_records.h
+    include/arp_canvas/chart_data_service.h
+    include/arp_canvas/chart_bind_panel.h
+    include/arp_canvas/equip_point_catalog.h
+    include/arp_canvas/same_model_copy_service.h
+    include/arp_canvas/same_model_copy_panel.h
+    include/arp_canvas/symbol_policy_records.h
+    include/arp_canvas/element_decision.h
+    include/arp_canvas/decision_policy_codec.h
+    include/arp_canvas/decision_signal_panel.h
 )
 
 set(ARP_CANVAS_SOURCES
@@ -56,6 +67,13 @@ set(ARP_CANVAS_SOURCES
     src/canvas_db_session.cpp
     src/canvas_version_channel.cpp
     src/canvas_save_service.cpp
+    src/equip_point_catalog.cpp
+    src/chart_data_service.cpp
+    src/chart_bind_panel.cpp
+    src/same_model_copy_service.cpp
+    src/same_model_copy_panel.cpp
+    src/decision_policy_codec.cpp
+    src/decision_signal_panel.cpp
 )
 
 add_library(arp_canvas STATIC
