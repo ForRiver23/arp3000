@@ -3,6 +3,7 @@
 
 #include "symbol_tables.h"
 
+#include <QCoreApplication>
 #include <QList>
 #include <QVector>
 
