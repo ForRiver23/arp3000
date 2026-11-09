@@ -549,7 +549,7 @@ void paint_label(QPainter* painter, const Unit& unit, qreal x, qreal y, qreal w,
     draw_center_label(painter, unit.box(x, y, w, h), QString::fromUtf8(text), QColor("#1a1a1a"));
 }
 
-// 27 直流屏、28 馈线、29 网门、30 地线、52 站用变、53 接地变。不改 1–18 的画法。
+// 27 直流屏、28 馈线、29 网门、30 地线、52 站用变、53 接地变、54 有载调压。不改 1–18 的画法。
 void paintDcPanel(QPainter* painter, const Unit& unit) {
     painter->drawRect(unit.box(16, 10, 68, 80));
     unit.line(painter, 16, 28, 84, 28);
@@ -592,6 +592,15 @@ void paintGroundingTransformer(QPainter* painter, const Unit& unit) {
     unit.line(painter, 50, 56, 50, 64);
     earth(painter, unit, 50, 64);
     paint_label(painter, unit, 8, 80, 84, 16, "接地变");
+}
+
+void paintOltcTransformer(QPainter* painter, const Unit& unit) {
+    paintTransformer2(painter, unit);
+    unit.line(painter, 66, 36, 78, 36);
+    unit.line(painter, 78, 36, 78, 18);
+    unit.line(painter, 78, 18, 70, 28);
+    unit.line(painter, 78, 18, 86, 28);
+    paint_label(painter, unit, 64, 60, 34, 16, "有载");
 }
 
 }
@@ -693,6 +702,9 @@ void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
         break;
     case kGraGroundingTransformer:
         paintGroundingTransformer(painter, unit);
+        break;
+    case kGraOltcTransformer:
+        paintOltcTransformer(painter, unit);
         break;
     default:
         break;

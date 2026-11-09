@@ -32,6 +32,7 @@ const int kGraBayDoor = 29;
 const int kGraGroundWire = 30;
 const int kGraStationTransformer = 52;
 const int kGraGroundingTransformer = 53;
+const int kGraOltcTransformer = 54;
 
 // 运行状态目录。GRAID 与 qt/src/symbols 的 5001、5002 对齐，GRATYPE 为 0。
 const int kGrpRunStatus = 5;

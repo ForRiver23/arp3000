@@ -1810,11 +1810,14 @@ bool QuickEditWindow::smoke(QString* error) {
             return false;
         }
     }
-    const int deviceIds[] = {draw::GraTransformer2,     draw::GraTransformer3, draw::GraArrester, draw::GraCapacitor,
-                             draw::kGraDcPanel,         draw::kGraFeeder,      draw::kGraBayDoor, draw::kGraGroundWire,
-                             draw::kGraStationTransformer, draw::kGraGroundingTransformer};
-    const char* deviceNames[] = {"双绕组变压器", "三绕组变压器", "避雷器", "电容器", "直流屏",
-                                 "馈线",         "网门",         "地线",   "站用变", "接地变"};
+    const int deviceIds[] = {draw::GraEarthingSwitch, draw::GraTransformer2, draw::GraTransformer3,
+                             draw::GraCurrentTransformer, draw::GraVoltageTransformer, draw::GraArrester,
+                             draw::GraCapacitor, draw::kGraDcPanel, draw::kGraFeeder, draw::kGraBayDoor,
+                             draw::kGraGroundWire, draw::kGraStationTransformer, draw::kGraGroundingTransformer,
+                             draw::kGraOltcTransformer};
+    const char* deviceNames[] = {"接地刀闸", "双绕组变压器", "三绕组变压器", "电流互感器", "电压互感器",
+                                 "避雷器",   "电容器",       "直流屏",       "馈线",       "网门",
+                                 "地线",     "站用变",       "接地变",       "有载调压"};
     const int deviceCount = static_cast<int>(sizeof(deviceIds) / sizeof(deviceIds[0]));
     QListWidgetItem* deviceItems[sizeof(deviceIds) / sizeof(deviceIds[0])];
     for (int i = 0; i < deviceCount; ++i) {

@@ -183,7 +183,8 @@ bool seed_sample(arp_db::Session& session, std::string* error) {
         !insert_symbol(session, kGraGroundWire, kGraGroundWire, primary, "地线", "与接地刀闸分开", error) ||
         !insert_symbol(session, kGraStationTransformer, kGraStationTransformer, primary, "站用变", "绕组数为 2", error) ||
         !insert_symbol(session, kGraGroundingTransformer, kGraGroundingTransformer, primary, "接地变", "绕组数为 2",
-                       error)) {
+                       error) ||
+        !insert_symbol(session, kGraOltcTransformer, kGraOltcTransformer, primary, "有载调压", "绕组数为 2", error)) {
         return false;
     }
 
