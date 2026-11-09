@@ -1,5 +1,5 @@
-#ifndef ARP_SYMBOLS_SYMBOL_CATALOG_H
 #include <QCoreApplication>
+#ifndef ARP_SYMBOLS_SYMBOL_CATALOG_H
 #define ARP_SYMBOLS_SYMBOL_CATALOG_H
 
 #include "symbol_tables.h"

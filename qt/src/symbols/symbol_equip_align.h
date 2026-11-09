@@ -18,7 +18,7 @@ const qint64 kGrpNewEnergy = 2; // 新能源图元
 // 一次设备类型，编号与 #24 样例种子 SYMBOLFILEINFO.GRATYPE 一致。
 const qint64 kEquipBreaker = 1; // 断路器
 const qint64 kEquipDisconnector = 2; // 隔离开关
-const qint64 kEquipEarthingSwitch = 3; // 接地
+const qint64 kEquipEarthingSwitch = 3; // 接地刀闸
 const qint64 kEquipTransformer2 = 4; // 双绕组变压器
 const qint64 kEquipTransformer3 = 5; // 三绕组变压器
 const qint64 kEquipBusbar = 6; // 母线

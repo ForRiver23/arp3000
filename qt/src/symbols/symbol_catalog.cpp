@@ -428,7 +428,7 @@ QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
         QString::fromLatin1("DS")));
     list.append(makeStdEquipType(
         kEquipEarthingSwitch,
-        SymbolCatalog::tr("接地"),
+        SymbolCatalog::tr("接地刀闸"),
         schemaPrimaryTag(),
         QString::fromLatin1("ES")));
     list.append(makeStdEquipType(
