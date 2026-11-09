@@ -35,6 +35,8 @@ public:
 
     virtual bool loadConnectionFields(DbConnectionFields *fields, QString *errorMessage) = 0;
     virtual bool saveConnectionFields(const DbConnectionFields &fields, QString *errorMessage) = 0;
+    virtual void setLocation(const QString &iniPath, const QString &libraryDir) = 0;
+
     virtual bool testConnection(QString *errorMessage) = 0;
 
     virtual bool fetchTablePage(const QString &tableName,
@@ -49,7 +51,12 @@ public:
                                 QString *errorMessage) = 0;
 };
 
+typedef DbCfgBackend *(*LiveBackendFactory)(const QString &iniPath, const QString &libraryDir);
+
 DbCfgBackend *createFakeBackend();
+void installLiveBackendFactory(LiveBackendFactory factory);
+DbCfgBackend *createLiveBackend(const QString &iniPath, const QString &libraryDir);
+DbCfgBackend *createArpLiveBackend(const QString &iniPath, const QString &libraryDir);
 DbCfgBackend *createArpDbBackend(const QString &iniPath, const QString &libraryDir);
 
 void destroyBackend(DbCfgBackend *backend);

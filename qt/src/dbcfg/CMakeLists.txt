@@ -27,6 +27,8 @@ set(ARP_DBCFG_SOURCES
     dbcfg_schema.cpp
     dbcfg_column_header.cpp
     dbcfg_table_model.cpp
+    dbcfg_connection_ini.cpp
+    dbcfg_connect_worker.cpp
     dbcfg_connection_widget.cpp
     dbcfg_browse_widget.cpp
     dbcfg_page.cpp

@@ -28,14 +28,15 @@ public:
 
 private slots:
     void onStatusMessage(const QString &message);
-    void onConnectionApplied();
+    void onConnectionFinished(bool useLiveDatabase);
 
 private:
     void rebuildBackend();
 
     QString m_iniPath;
     QString m_libraryDir;
-    DbCfgBackend *m_backend;
+    DbCfgBackend *m_memory;
+    DbCfgBackend *m_live;
 
     DbcfgConnectionWidget *m_connection;
     DbcfgBrowseWidget *m_browse;
