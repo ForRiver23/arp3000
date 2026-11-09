@@ -28,10 +28,6 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/standby/CMakeLists.txt)
     add_subdirectory(src/standby)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
-    add_subdirectory(src/studio)
-endif()
-
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_debug/CMakeLists.txt)
     add_subdirectory(src/proto_debug)
 endif()
@@ -92,4 +88,9 @@ endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/draw/CMakeLists.txt)
     add_subdirectory(src/draw)
+endif()
+
+# studio 放在各页面模块之后，才能链上已经生成的目标，避免再添加一次同名库。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
+    add_subdirectory(src/studio)
 endif()
