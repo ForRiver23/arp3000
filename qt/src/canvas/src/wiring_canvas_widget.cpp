@@ -15,14 +15,15 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QStringList>
 #include <QShowEvent>
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <QMimeData>
-#include <QDrag>
+#include <QCursor>
 #include <QEvent>
-#include <QMouseEvent>
+#include <QApplication>
 #include <QWheelEvent>
 
 namespace arp {
@@ -32,56 +33,91 @@ namespace {
 
 class PaletteListWidget : public QListWidget {
 public:
-    explicit PaletteListWidget(QWidget *parent = 0) : QListWidget(parent), dragItem_(0)
+    explicit PaletteListWidget(QWidget *parent = 0) : QListWidget(parent)
     {
         setDragEnabled(true);
         setDragDropMode(QAbstractItemView::DragOnly);
         setDefaultDropAction(Qt::CopyAction);
         setFocusPolicy(Qt::WheelFocus);
+        viewport()->setFocusPolicy(Qt::WheelFocus);
         setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     }
 
 protected:
-    void wheelEvent(QWheelEvent *event) override
+    QStringList mimeTypes() const override
     {
-        setFocus(Qt::MouseFocusReason);
-        const int steps = event->angleDelta().y();
-        if (steps != 0 && verticalScrollBar() != 0) {
-            verticalScrollBar()->setValue(verticalScrollBar()->value() - steps);
-        }
-        event->accept();
+        return QStringList() << QString::fromLatin1("application/x-arp-canvas-kind");
     }
 
-    void enterEvent(QEvent *event) override
+    QMimeData *mimeData(const QList<QListWidgetItem *> items) const override
     {
-        QListWidget::enterEvent(event);
-        setFocus(Qt::MouseFocusReason);
-    }
-
-    void mousePressEvent(QMouseEvent *event) override
-    {
-        dragItem_ = itemAt(event->pos());
-        QListWidget::mousePressEvent(event);
-    }
-
-    void startDrag(Qt::DropActions supportedActions) override
-    {
-        QListWidgetItem *item = dragItem_ != 0 ? dragItem_ : currentItem();
-        if (item == 0) {
-            return;
-        }
-        setCurrentItem(item);
         QMimeData *mime = new QMimeData();
-        const QString kind = item->data(Qt::UserRole).toString();
-        const QByteArray payload = kind.isEmpty() ? item->text().toUtf8() : kind.toUtf8();
-        mime->setData("application/x-arp-canvas-kind", payload);
-        QDrag *drag = new QDrag(this);
-        drag->setMimeData(mime);
-        drag->exec(supportedActions);
+        if (!items.isEmpty() && items.first() != 0) {
+            const QString kind = items.first()->data(Qt::UserRole).toString();
+            const QByteArray payload = kind.isEmpty() ? items.first()->text().toUtf8() : kind.toUtf8();
+            mime->setData(QString::fromLatin1("application/x-arp-canvas-kind"), payload);
+        }
+        return mime;
+    }
+
+    bool viewportEvent(QEvent *event) override
+    {
+        if (event->type() == QEvent::Enter) {
+            setFocus(Qt::MouseFocusReason);
+        }
+        if (event->type() == QEvent::Wheel) {
+            setFocus(Qt::MouseFocusReason);
+            QWheelEvent *wheel = static_cast<QWheelEvent *>(event);
+            QScrollBar *bar = verticalScrollBar();
+            int delta = wheel->pixelDelta().y();
+            if (delta == 0) {
+                delta = wheel->angleDelta().y();
+            }
+            if (bar != 0 && delta != 0) {
+                bar->setValue(bar->value() - delta);
+            }
+            wheel->accept();
+            return true;
+        }
+        return QListWidget::viewportEvent(event);
+    }
+};
+
+class RightPaneWheelGuard : public QObject {
+public:
+    RightPaneWheelGuard(QListWidget *palette, QScrollArea *scroll, QObject *parent)
+        : QObject(parent), palette_(palette), scroll_(scroll)
+    {
+        scroll_->installEventFilter(this);
+        if (scroll_->viewport() != 0) {
+            scroll_->viewport()->installEventFilter(this);
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() != QEvent::Wheel || palette_ == 0 || palette_->viewport() == 0) {
+            return QObject::eventFilter(watched, event);
+        }
+        QWheelEvent *wheel = static_cast<QWheelEvent *>(event);
+        QPoint global = wheel->globalPosition().toPoint();
+        if (global.isNull()) {
+            global = QCursor::pos();
+        }
+        const QPoint local = palette_->viewport()->mapFromGlobal(global);
+        if (!palette_->isVisible() || !palette_->viewport()->rect().contains(local)) {
+            return QObject::eventFilter(watched, event);
+        }
+        Q_UNUSED(watched);
+        QApplication::sendEvent(palette_->viewport(), event);
+        event->accept();
+        return true;
     }
 
 private:
-    QListWidgetItem *dragItem_;
+    QListWidget *palette_;
+    QScrollArea *scroll_;
 };
 
 } // namespace
@@ -243,6 +279,7 @@ void WiringCanvasWidget::buildUi()
     rightScroll->setFocusPolicy(Qt::ClickFocus);
     rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     rightScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    new RightPaneWheelGuard(palette_, rightScroll, rightScroll);
     rightBoxLayout->addWidget(rightScroll, 1);
 
     splitter_->addWidget(layerBox);
