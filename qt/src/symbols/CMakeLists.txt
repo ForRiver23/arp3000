@@ -13,6 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_symbols
+    symbol_canvas_display.cpp
     symbol_catalog.cpp
 )
 

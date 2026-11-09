@@ -2,6 +2,7 @@
 
 #include "symbol_equip_align.h"
 #include "symbol_curve_align.h"
+#include "symbol_secondary_align.h"
 #include "symbol_schema_defaults.h"
 
 namespace arp
@@ -43,7 +44,7 @@ SYMBOLFILEINFO makeSymbol(qint64 graId,
     return row;
 }
 
-SYMBOLFILEINFO makePictypeSymbol(qint64 graId,
+SYMBOLFILEINFO makeCatalogSymbol(qint64 graId,
                                  const QString &graName,
                                  qint64 graType,
                                  qint64 grpId,
@@ -71,52 +72,40 @@ bool isNewEnergyEquipTypeId(qint64 equipTypeId)
 
 bool isCurveStatGraType(qint64 graType)
 {
-    return graType >= kGraRealtimeCurve && graType <= kGraStatAvg;
+    return graType >= kGraCurveStatFirst && graType <= kGraCurveStatLast;
 }
 
-QList<SYMBOLFILEINFO> builtinCurveStatSymbolFiles()
+void appendCanvasDisplayPolicies(QList<SYMBOLGRPPOLICYINFO> *list,
+                                 qint64 idBase,
+                                 qint64 grpId)
 {
-    QList<SYMBOLFILEINFO> list;
-    const qint64 baseId = 3001;
+    SYMBOLGRPPOLICYINFO color;
+    color.ID = idBase + 1;
+    color.GRPID = grpId;
+    color.POLID = 1;
+    color.REMARK = SymbolCatalog::tr("Canvas display: color");
+    list->append(color);
 
-    list.append(makePictypeSymbol(
-        baseId + 0,
-        QString::fromUtf8("实时曲线"),
-        kGraRealtimeCurve,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraRealtimeCurve)));
-    list.append(makePictypeSymbol(
-        baseId + 1,
-        QString::fromUtf8("历史曲线"),
-        kGraHistCurve,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraHistCurve)));
-    list.append(makePictypeSymbol(
-        baseId + 2,
-        QString::fromUtf8("棒图"),
-        kGraStatBar,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatBar)));
-    list.append(makePictypeSymbol(
-        baseId + 3,
-        QString::fromUtf8("最大"),
-        kGraStatMax,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatMax)));
-    list.append(makePictypeSymbol(
-        baseId + 4,
-        QString::fromUtf8("最小"),
-        kGraStatMin,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatMin)));
-    list.append(makePictypeSymbol(
-        baseId + 5,
-        QString::fromUtf8("平均"),
-        kGraStatAvg,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatAvg)));
+    SYMBOLGRPPOLICYINFO flash;
+    flash.ID = idBase + 2;
+    flash.GRPID = grpId;
+    flash.POLID = 2;
+    flash.REMARK = SymbolCatalog::tr("Canvas display: flash");
+    list->append(flash);
 
-    return list;
+    SYMBOLGRPPOLICYINFO visibility;
+    visibility.ID = idBase + 3;
+    visibility.GRPID = grpId;
+    visibility.POLID = 3;
+    visibility.REMARK = SymbolCatalog::tr("Canvas display: visibility");
+    list->append(visibility);
+
+    SYMBOLGRPPOLICYINFO multistate;
+    multistate.ID = idBase + 4;
+    multistate.GRPID = grpId;
+    multistate.POLID = 4;
+    multistate.REMARK = SymbolCatalog::tr("Canvas display: multistate replacement");
+    list->append(multistate);
 }
 
 } // namespace
@@ -146,6 +135,13 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
         "Real-time/historical curves and statistical charts (bar, max, min, average)");
     list.append(curveStat);
 
+    SYMBOLGRPINFO secondary;
+    secondary.GRPID = kGrpSecondary;
+    secondary.GRPNAME = QString::fromUtf8("二次");
+    secondary.REMARK = SymbolCatalog::tr(
+        "Annunciator panel, signal lamps, soft/hard straps (secondary group)");
+    list.append(secondary);
+
     return list;
 }
 
@@ -173,6 +169,78 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     p3.POLID = 0;
     p3.REMARK = SymbolCatalog::tr("Default browse policy for curve and statistics symbol group");
     list.append(p3);
+
+    SYMBOLGRPPOLICYINFO p4;
+    p4.ID = 4;
+    p4.GRPID = kGrpSecondary;
+    p4.POLID = 0;
+    p4.REMARK = SymbolCatalog::tr("Default browse policy for secondary symbol group");
+    list.append(p4);
+
+    appendCanvasDisplayPolicies(&list, 10, kGrpPrimary);
+    appendCanvasDisplayPolicies(&list, 20, kGrpNewEnergy);
+    appendCanvasDisplayPolicies(&list, 30, kGrpCurveStat);
+    appendCanvasDisplayPolicies(&list, 40, kGrpSecondary);
+
+    return list;
+}
+
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinCurveStatSymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+
+    list.append(makeCatalogSymbol(
+        3001,
+        QString::fromUtf8("实时曲线"),
+        kGraRealtimeCurve,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraRealtimeCurve)));
+    list.append(makeCatalogSymbol(
+        3002,
+        QString::fromUtf8("历史曲线"),
+        kGraHistCurve,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraHistCurve)));
+    list.append(makeCatalogSymbol(
+        3003,
+        QString::fromUtf8("统计图"),
+        kGraStatChart,
+        kGrpCurveStat,
+        QString::fromUtf8("棒图;最大;最小;平均")));
+
+    return list;
+}
+
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinSecondarySymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+
+    list.append(makeCatalogSymbol(
+        kGraAnnunciatorPanel,
+        QString::fromUtf8("光字牌"),
+        0,
+        kGrpSecondary,
+        QString::fromUtf8(
+            "别名:光子牌;绑:RTDIGITAL.YXID;闪光:RTDIGITAL.ALARMOPENPICID,RTDIGITAL.ALARMCLOSEPICID,RTDIGITAL.ALARMFLAGOPEN,RTDIGITAL.ALARMFLAGCLOSE")));
+    list.append(makeCatalogSymbol(
+        kGraSignalLamp,
+        QString::fromUtf8("信号灯"),
+        0,
+        kGrpSecondary,
+        QString::fromUtf8(
+            "绑:RTDIGITAL.YXID;闪光:RTDIGITAL.ALARMOPENPICID,RTDIGITAL.ALARMCLOSEPICID,RTDIGITAL.ALARMFLAGOPEN,RTDIGITAL.ALARMFLAGCLOSE")));
+    list.append(makeCatalogSymbol(
+        kGraSoftStrap,
+        QString::fromUtf8("软压板"),
+        0,
+        kGrpSecondary,
+        QString::fromUtf8("绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID")));
+    list.append(makeCatalogSymbol(
+        kGraHardStrap,
+        QString::fromUtf8("硬压板"),
+        0,
+        kGrpSecondary,
+        QString::fromUtf8("绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID")));
 
     return list;
 }
@@ -276,7 +344,8 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
         list.append(makeSymbol(graId, t, grpId, fileRemark));
     }
 
-    list.append(builtinCurveStatSymbolFiles());
+    list.append(builtinCurveStatSymbols());
+    list.append(builtinSecondarySymbols());
 
     return list;
 }
@@ -308,7 +377,7 @@ QVector<SYMBOLFILEINFO> SymbolCatalog::symbolsInGroup(qint64 grpId)
 SYMBOLFILEINFO SymbolCatalog::symbolByEquipType(qint64 equipType)
 {
     SYMBOLFILEINFO empty;
-    if (isCurveStatGraType(equipType)) {
+    if (isCurveStatGraType(equipType) || equipType == 0) {
         return empty;
     }
     const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();

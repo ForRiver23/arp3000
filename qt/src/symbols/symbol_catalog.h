@@ -23,6 +23,10 @@ public:
     static QList<SYMBOLGRPPOLICYINFO> builtinGroupPolicies();
     static QList<STDEQUIPTYPE> builtinStdEquipTypes();
     static QList<SYMBOLFILEINFO> builtinSymbolFiles();
+    // 曲线统计三个目录项（实时曲线、历史曲线、统计图）。
+    static QList<SYMBOLFILEINFO> builtinCurveStatSymbols();
+    // 二次：光字牌、信号灯、软压板、硬压板。
+    static QList<SYMBOLFILEINFO> builtinSecondarySymbols();
 
     static QVector<SYMBOLFILEINFO> symbolsInGroup(qint64 grpId);
     static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);

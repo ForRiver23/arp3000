@@ -6,9 +6,11 @@
 // GRANAME、EQUIPTYPENAME 由 schema 描述列直显。
 // 不含画布绘制、绑点定义、翻译表与语言切换入口。
 
+#include "symbol_canvas_display.h"
 #include "symbol_catalog.h"
 #include "symbol_equip_align.h"
 #include "symbol_curve_align.h"
+#include "symbol_secondary_align.h"
 #include "symbol_schema_defaults.h"
 #include "symbol_tables.h"
 
