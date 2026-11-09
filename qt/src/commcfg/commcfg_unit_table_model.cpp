@@ -1,4 +1,5 @@
 #include "commcfg_unit_table_model.h"
+#include "commcfg_field_names.h"
 
 namespace commcfg {
 
@@ -113,12 +114,47 @@ QVariant CommCfgUnitTableModel::headerData(int section, Qt::Orientation orientat
     if (orientation != Qt::Horizontal) {
         return QVariant();
     }
+    if (role == CommCfgColumnKeyRole) {
+        switch (section) {
+        case ColUnitName:
+            return QString::fromLatin1(kRtUnitInfoUnitName);
+        case ColDoubleNet:
+            return QString::fromLatin1(kRtUnitInfoDoubleNet);
+        case ColIpA:
+            return QString::fromLatin1(kRtUnitInfoIpA);
+        case ColIpB:
+            return QString::fromLatin1(kRtUnitInfoIpB);
+        case ColPortA:
+            return QString::fromLatin1(kRtUnitInfoPortA);
+        case ColPortB:
+            return QString::fromLatin1(kRtUnitInfoPortB);
+        case ColMainPortInSectId:
+            return QString::fromLatin1(kRtUnitInfoMainPortInSectId);
+        case ColSlavePortInSectId:
+            return QString::fromLatin1(kRtUnitInfoSlavePortInSectId);
+        case ColAChannelUsingYxId:
+            return QString::fromLatin1(kRtUnitInfoAChannelUsingYxId);
+        case ColBChannelUsingYxId:
+            return QString::fromLatin1(kRtUnitInfoBChannelUsingYxId);
+        case ColAYxId:
+            return QString::fromLatin1(kRtUnitInfoAYxId);
+        case ColBYxId:
+            return QString::fromLatin1(kRtUnitInfoBYxId);
+        case ColAYxStatus:
+            return QString::fromLatin1(kRtUnitInfoAYxStatus);
+        case ColBYxStauts:
+            return QString::fromLatin1(kRtUnitInfoBYxStauts);
+        default:
+            break;
+        }
+        return QVariant();
+    }
     if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
         return QVariant();
     }
     switch (section) {
     case ColUnitName:
-        return tr("装置名称");
+        return tr("装置名");
     case ColDoubleNet:
         return tr("双网");
     case ColIpA:
@@ -126,25 +162,25 @@ QVariant CommCfgUnitTableModel::headerData(int section, Qt::Orientation orientat
     case ColIpB:
         return tr("B网地址");
     case ColPortA:
-        return tr("A网端口");
+        return tr("A端口");
     case ColPortB:
-        return tr("B网端口");
+        return tr("B端口");
     case ColMainPortInSectId:
-        return tr("主端口区段");
+        return tr("主区段");
     case ColSlavePortInSectId:
-        return tr("备端口区段");
+        return tr("备区段");
     case ColAChannelUsingYxId:
-        return tr("A通道占用遥信");
+        return tr("A通道遥信");
     case ColBChannelUsingYxId:
-        return tr("B通道占用遥信");
+        return tr("B通道遥信");
     case ColAYxId:
-        return tr("A网遥信");
+        return tr("A遥信");
     case ColBYxId:
-        return tr("B网遥信");
+        return tr("B遥信");
     case ColAYxStatus:
-        return tr("A网状态");
+        return tr("A状态");
     case ColBYxStauts:
-        return tr("B网状态");
+        return tr("B状态");
     default:
         break;
     }

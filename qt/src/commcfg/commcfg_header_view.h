@@ -6,8 +6,7 @@
 
 namespace commcfg {
 
-/* 表头按列名全文换行，不省略成 PORT… / PARANET…。
-   面板够宽时把多余宽度摊到各列；不够时保持可读列宽并出现横向滚动条。 */
+/* 表头只画中文 DisplayRole。列宽至少容下全文；面板够宽时摊开，不够才横向滚动。 */
 class CommCfgHeaderView : public QHeaderView
 {
     Q_OBJECT

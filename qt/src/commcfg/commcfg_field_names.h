@@ -1,7 +1,14 @@
 #ifndef COMMCFG_FIELD_NAMES_H
 #define COMMCFG_FIELD_NAMES_H
 
+#include <Qt>
+
 namespace commcfg {
+
+/* 仅供模型内部绑定。界面表头读 DisplayRole，不读这个角色。 */
+enum CommCfgItemRole {
+    CommCfgColumnKeyRole = Qt::UserRole + 32
+};
 
 const char kProtocolsProtocolName[] = "PROTOCOLNAME";
 

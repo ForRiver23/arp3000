@@ -55,7 +55,7 @@ QStringList headerLines(const QString &text)
 {
     QStringList single;
     single << text;
-    if (text.size() <= 4) {
+    if (text.size() <= 6) {
         return single;
     }
     if (hasCjk(text)) {
