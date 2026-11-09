@@ -33,34 +33,34 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
     m_nodeList->setMinimumWidth(160);
     root->addWidget(m_nodeList, 1);
 
-    QGroupBox *formBox = new QGroupBox(tr("节点双网 (RTNODEINFO)"), this);
+    QGroupBox *formBox = new QGroupBox(tr("节点双网"), this);
     QVBoxLayout *formRoot = new QVBoxLayout(formBox);
     QFormLayout *form = new QFormLayout();
 
     m_nodeName = new QLineEdit(formBox);
     m_nodeName->setReadOnly(true);
-    form->addRow(tr("NODENAME"), m_nodeName);
+    form->addRow(tr("节点名称"), m_nodeName);
 
     m_nodeIp1 = new QLineEdit(formBox);
     m_nodeIp1->setReadOnly(true);
     m_nodeIp1->setProperty("role", QLatin1String("address"));
-    form->addRow(tr("NODEIP1"), m_nodeIp1);
+    form->addRow(tr("A网地址"), m_nodeIp1);
 
     m_nodeIp2 = new QLineEdit(formBox);
     m_nodeIp2->setReadOnly(true);
     m_nodeIp2->setProperty("role", QLatin1String("address"));
-    form->addRow(tr("NODEIP2"), m_nodeIp2);
+    form->addRow(tr("B网地址"), m_nodeIp2);
 
-    m_bDoubleNet = new QCheckBox(tr("BDOUBLENET"), formBox);
+    m_bDoubleNet = new QCheckBox(tr("双网"), formBox);
     form->addRow(m_bDoubleNet);
 
     m_card1Status = new QSpinBox(formBox);
     m_card1Status->setRange(0, 1);
-    form->addRow(tr("CARD1STATUS"), m_card1Status);
+    form->addRow(tr("A网卡状态"), m_card1Status);
 
     m_card2Status = new QSpinBox(formBox);
     m_card2Status->setRange(0, 1);
-    form->addRow(tr("CARD2STATUS"), m_card2Status);
+    form->addRow(tr("B网卡状态"), m_card2Status);
 
     formRoot->addLayout(form);
 

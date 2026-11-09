@@ -118,33 +118,33 @@ QVariant CommCfgUnitTableModel::headerData(int section, Qt::Orientation orientat
     }
     switch (section) {
     case ColUnitName:
-        return tr("UNITNAME");
+        return tr("装置名称");
     case ColDoubleNet:
-        return tr("DOUBLENET");
+        return tr("双网");
     case ColIpA:
-        return tr("IPA");
+        return tr("A网地址");
     case ColIpB:
-        return tr("IPB");
+        return tr("B网地址");
     case ColPortA:
-        return tr("PORTA");
+        return tr("A网端口");
     case ColPortB:
-        return tr("PORTB");
+        return tr("B网端口");
     case ColMainPortInSectId:
-        return tr("MAINPORTINSECTID");
+        return tr("主端口区段");
     case ColSlavePortInSectId:
-        return tr("SLAVEPORTINSECTID");
+        return tr("备端口区段");
     case ColAChannelUsingYxId:
-        return tr("ACHANNELUSINGYXID");
+        return tr("A通道占用遥信");
     case ColBChannelUsingYxId:
-        return tr("BCHANNELUSINGYXID");
+        return tr("B通道占用遥信");
     case ColAYxId:
-        return tr("AYXID");
+        return tr("A网遥信");
     case ColBYxId:
-        return tr("BYXID");
+        return tr("B网遥信");
     case ColAYxStatus:
-        return tr("AYXSTATUS");
+        return tr("A网状态");
     case ColBYxStauts:
-        return tr("BYXSTAUTS");
+        return tr("B网状态");
     default:
         break;
     }

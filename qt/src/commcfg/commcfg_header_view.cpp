@@ -21,10 +21,79 @@ int textWidth(const QFontMetrics &metrics, const QString &text)
 #endif
 }
 
+bool hasCjk(const QString &text)
+{
+    for (int i = 0; i < text.size(); ++i) {
+        if (text.at(i).unicode() > 0x2E80) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QStringList splitOnTails(const QString &text, const char *const tails[])
+{
+    int bestLen = 0;
+    for (int i = 0; tails[i] != 0; ++i) {
+        const QString suffix = QString::fromUtf8(tails[i]);
+        if (text.size() <= suffix.size() + 1) {
+            continue;
+        }
+        if (text.endsWith(suffix) && suffix.size() > bestLen) {
+            bestLen = suffix.size();
+        }
+    }
+    if (bestLen <= 0) {
+        return QStringList();
+    }
+    QStringList lines;
+    lines << text.left(text.size() - bestLen) << text.mid(text.size() - bestLen);
+    return lines;
+}
+
 QStringList headerLines(const QString &text)
 {
     QStringList single;
     single << text;
+    if (text.size() <= 4) {
+        return single;
+    }
+    if (hasCjk(text)) {
+        static const char *tails[] = {
+            "占用遥信",
+            "端口区段",
+            "子网掩码",
+            "浮动地址",
+            "备用地址",
+            "网络地址",
+            "网络端口",
+            "端口名称",
+            "端口类型",
+            "绑定网络",
+            "网络模式",
+            "网卡状态",
+            "区段",
+            "遥信",
+            "地址",
+            "状态",
+            "端口",
+            "名称",
+            "类型",
+            "掩码",
+            0
+        };
+        const QStringList split = splitOnTails(text, tails);
+        if (!split.isEmpty()) {
+            return split;
+        }
+        if (text.size() >= 6) {
+            const int mid = text.size() / 2;
+            QStringList lines;
+            lines << text.left(mid) << text.mid(mid);
+            return lines;
+        }
+        return single;
+    }
     if (text.size() <= 9) {
         return single;
     }
@@ -41,24 +110,13 @@ QStringList headerLines(const QString &text)
         "STATUS",
         0
     };
-    int bestLen = 0;
-    for (int i = 0; suffixes[i] != 0; ++i) {
-        const QString suffix = QString::fromLatin1(suffixes[i]);
-        if (text.size() <= suffix.size() + 1) {
-            continue;
-        }
-        if (text.endsWith(suffix) && suffix.size() > bestLen) {
-            bestLen = suffix.size();
-        }
+    const QStringList split = splitOnTails(text, suffixes);
+    if (!split.isEmpty()) {
+        return split;
     }
-    if (bestLen <= 0) {
-        const int mid = text.size() / 2;
-        QStringList lines;
-        lines << text.left(mid) << text.mid(mid);
-        return lines;
-    }
+    const int mid = text.size() / 2;
     QStringList lines;
-    lines << text.left(text.size() - bestLen) << text.mid(text.size() - bestLen);
+    lines << text.left(mid) << text.mid(mid);
     return lines;
 }
 
@@ -132,7 +190,18 @@ void CommCfgHeaderView::applyColumnPolicy()
     int smallest = 0;
     for (int column = 0; column < columns; ++column) {
         const QString text = model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
-        const int width = minimumSectionWidth(metrics, text, hPad);
+        int width = minimumSectionWidth(metrics, text, hPad);
+        const int rows = model()->rowCount();
+        for (int row = 0; row < rows; ++row) {
+            const QString cell = model()->data(model()->index(row, column), Qt::DisplayRole).toString();
+            if (cell.isEmpty() || cell.size() > 16) {
+                continue;
+            }
+            const int cellWidth = textWidth(metrics, cell) + hPad;
+            if (cellWidth > width) {
+                width = cellWidth;
+            }
+        }
         m_minWidths[column] = width;
         sum += width;
         if (column == 0 || width < smallest) {

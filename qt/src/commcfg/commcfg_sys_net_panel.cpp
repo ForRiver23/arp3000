@@ -19,20 +19,20 @@ CommCfgSysNetPanel::CommCfgSysNetPanel(QWidget *parent)
 {
     QVBoxLayout *root = new QVBoxLayout(this);
     CommCfgStyle::polish(root);
-    QGroupBox *box = new QGroupBox(tr("系统网络 (SYSINFOTABLE)"), this);
+    QGroupBox *box = new QGroupBox(tr("系统网络"), this);
     QGridLayout *grid = new QGridLayout(box);
 
-    grid->addWidget(new QLabel(tr("NETMODE"), box), 0, 0);
+    grid->addWidget(new QLabel(tr("网络模式"), box), 0, 0);
     m_netMode = new QSpinBox(box);
     m_netMode->setRange(0, 9);
     grid->addWidget(m_netMode, 0, 1);
 
-    grid->addWidget(new QLabel(tr("ANETYXID"), box), 0, 2);
+    grid->addWidget(new QLabel(tr("A网遥信"), box), 0, 2);
     m_aNetYxId = new QSpinBox(box);
     m_aNetYxId->setRange(0, 2147483647);
     grid->addWidget(m_aNetYxId, 0, 3);
 
-    grid->addWidget(new QLabel(tr("BNETYXID"), box), 0, 4);
+    grid->addWidget(new QLabel(tr("B网遥信"), box), 0, 4);
     m_bNetYxId = new QSpinBox(box);
     m_bNetYxId->setRange(0, 2147483647);
     grid->addWidget(m_bNetYxId, 0, 5);
@@ -91,7 +91,7 @@ void CommCfgSysNetPanel::updateHint()
         m_abHint->clear();
         return;
     }
-    m_abHint->setText(tr("A/B 网状态遥信：ANETYXID=%1，BNETYXID=%2")
+    m_abHint->setText(tr("A/B 网状态遥信：A网 %1，B网 %2")
                           .arg(m_snapshot->sysInfo.aNetYxId)
                           .arg(m_snapshot->sysInfo.bNetYxId));
 }

@@ -50,13 +50,13 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
     tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
 
-    QGroupBox *portBox = new QGroupBox(tr("通讯端口 (CFGCOMMPORT)"), tables);
+    QGroupBox *portBox = new QGroupBox(tr("通讯端口"), tables);
     QVBoxLayout *portLayout = new QVBoxLayout(portBox);
     CommCfgStyle::polish(portLayout);
 
     QHBoxLayout *portToolbar = new QHBoxLayout();
     CommCfgStyle::polish(portToolbar);
-    portToolbar->addWidget(new QLabel(tr("PORTMODEL 参考："), portBox));
+    portToolbar->addWidget(new QLabel(tr("端口模板："), portBox));
     m_portModelCombo = new QComboBox(portBox);
     portToolbar->addWidget(m_portModelCombo, 1);
     portLayout->addLayout(portToolbar);
@@ -74,10 +74,10 @@ CommCfgPage::CommCfgPage(QWidget *parent)
                                 | QAbstractItemView::EditKeyPressed);
     portLayout->addWidget(m_portView);
 
-    QGroupBox *unitBox = new QGroupBox(tr("装置与通道遥信 (RTUNITINFO)"), tables);
+    QGroupBox *unitBox = new QGroupBox(tr("装置与通道遥信"), tables);
     QVBoxLayout *unitLayout = new QVBoxLayout(unitBox);
     CommCfgStyle::polish(unitLayout);
-    QLabel *unitHint = new QLabel(tr("主备端口区段、A/B 通道占用遥信与 AYX/BYX 状态可编辑。"), unitBox);
+    QLabel *unitHint = new QLabel(tr("主备端口区段、A/B 通道占用遥信和遥信状态可编辑。"), unitBox);
     unitHint->setWordWrap(true);
     unitLayout->addWidget(unitHint);
 
@@ -151,7 +151,7 @@ void CommCfgPage::wirePortTable()
 void CommCfgPage::onPortModelChanged(int index)
 {
     if (index <= 0 || !m_snapshot.portModels.size()) {
-        m_portModelHint->setText(tr("选择 PORTMODEL 可查看模板字段提示（地址类列仅显示“占位”）。"));
+        m_portModelHint->setText(tr("选择端口模板可查看字段说明。地址列只显示「占位」。"));
         return;
     }
     const int row = m_portModelCombo->itemData(index).toInt();
@@ -160,7 +160,7 @@ void CommCfgPage::onPortModelChanged(int index)
     }
     const PortModelRow &pm = m_snapshot.portModels.at(row);
     m_portModelHint->setText(
-        tr("模板「%1」：PORTTYPE=%2，PORTPROTOCOLID=%3；PARANETADDR/MASK/GATE 不展示示例地址。")
+        tr("模板「%1」：类型 %2，规约号 %3。地址、掩码和网关不展示示例。")
             .arg(pm.portName)
             .arg(pm.portType)
             .arg(pm.portProtocolId));
