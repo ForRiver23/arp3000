@@ -54,24 +54,25 @@ QString MonitorTableModel::displayText(const MonitorRecord& record, int column) 
 
 QSize dualNetCellSize(const QString& text) {
     const QFontMetrics metrics(QApplication::font());
-    int tokenWidth = metrics.horizontalAdvance(QString::fromUtf8("端口打开=00"));
-    const QStringList parts = text.split(QLatin1Char(' '));
-    for (int i = 0; i < parts.size(); ++i) {
-        const int partWidth = metrics.horizontalAdvance(parts.at(i));
-        if (partWidth > tokenWidth) {
-            tokenWidth = partWidth;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    int textWidth = metrics.horizontalAdvance(QString::fromUtf8("端口打开=未上报"));
+    int lineCount = 0;
+    for (int i = 0; i < lines.size(); ++i) {
+        if (lines.at(i).isEmpty()) {
+            continue;
+        }
+        ++lineCount;
+        const int lineWidth = metrics.horizontalAdvance(lines.at(i));
+        if (lineWidth > textWidth) {
+            textWidth = lineWidth;
         }
     }
-    const int textWidth = tokenWidth * 2 + metrics.averageCharWidth() * 2;
-    const int hintWidth = textWidth + 40;
-    const QRect bounds = metrics.boundingRect(0,
-                                             0,
-                                             textWidth,
-                                             4000,
-                                             Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
-                                             text);
-    int height = bounds.height() + 20;
-    const int minHeight = metrics.lineSpacing() + 10;
+    if (lineCount < 1) {
+        lineCount = 1;
+    }
+    const int hintWidth = textWidth + metrics.averageCharWidth() * 4 + 28;
+    int height = lineCount * (metrics.lineSpacing() + 6) + 12;
+    const int minHeight = metrics.lineSpacing() + 12;
     if (height < minHeight) {
         height = minHeight;
     }
@@ -118,7 +119,7 @@ QVariant MonitorTableModel::headerData(int section, Qt::Orientation orientation,
     case kColModule:
         return tr("模块");
     case kColDualNet:
-        return tr("A/B 网");
+        return tr("双网通道");
     case kColCategory:
         return tr("报文类别");
     case kColHex:
