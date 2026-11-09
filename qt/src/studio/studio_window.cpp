@@ -62,6 +62,24 @@ void finishItem(QTreeWidgetItem* item) {
     }
 }
 
+bool flashIsLatched(const StudioStore* store, const char* table) {
+    if (store == nullptr) {
+        return false;
+    }
+    const QString name = QString::fromLatin1(table);
+    const int count = store->rowCount(name);
+    for (int row = 0; row < count; ++row) {
+        if (store->cell(name, row, QLatin1String("ABNORMALFLASHFLAG")) == QLatin1String("1")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hasUnrestoredAlarm(const StudioStore* store) {
+    return flashIsLatched(store, "CFGBAY") || flashIsLatched(store, "CFGEQUIP");
+}
+
 }  // namespace
 
 StudioWindow::StudioWindow(QWidget* parent)
@@ -300,8 +318,8 @@ StudioWindow::StudioWindow(QWidget* parent)
     QLabel* maintenance = new QLabel(StudioUi::tr("检修"), legend);
     maintenance->setObjectName(QString::fromLatin1("legend.maintenance"));
     StudioStyle::applyTone(normal, StudioTone::Normal);
-    StudioStyle::applyTone(alarm, StudioTone::Alarm);
     StudioStyle::applyTone(maintenance, StudioTone::Maintenance);
+    refreshAlarmLegend();
     legendLayout->addWidget(normal);
     legendLayout->addWidget(alarm);
     legendLayout->addWidget(maintenance);
@@ -800,7 +818,20 @@ void StudioWindow::onStoreChanged() {
     }
     m_tree->blockSignals(false);
     pushSelection();
+    refreshAlarmLegend();
     applyMenu();
+}
+
+void StudioWindow::refreshAlarmLegend() {
+    QLabel* alarm = findChild<QLabel*>(QString::fromLatin1("legend.alarm"));
+    if (alarm == nullptr) {
+        return;
+    }
+    if (hasUnrestoredAlarm(m_store)) {
+        StudioStyle::applyTone(alarm, StudioTone::Alarm);
+    } else {
+        StudioStyle::applyTone(alarm, StudioTone::None);
+    }
 }
 
 void StudioWindow::changeEvent(QEvent* event) {
@@ -857,6 +888,7 @@ void StudioWindow::retranslate() {
     if (alarm != nullptr) {
         alarm->setText(StudioUi::tr("告警"));
     }
+    refreshAlarmLegend();
     QLabel* maintenance = findChild<QLabel*>(QString::fromLatin1("legend.maintenance"));
     if (maintenance != nullptr) {
         maintenance->setText(StudioUi::tr("检修"));

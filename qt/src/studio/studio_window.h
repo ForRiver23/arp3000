@@ -49,6 +49,7 @@ private:
     void applyMenu();
     void applyRatio();
     void pushSelection();
+    void refreshAlarmLegend();
     AssetSelection selectionFromItem(QTreeWidgetItem* item) const;
     QTreeWidgetItem* findSelection(QTreeWidgetItem* item, const AssetSelection& selection) const;
     QTreeWidgetItem* findFirstUnit(QTreeWidgetItem* item) const;

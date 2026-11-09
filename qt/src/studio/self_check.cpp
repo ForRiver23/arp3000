@@ -344,8 +344,11 @@ QString checkMenus(StudioWindow* window) {
     QLineEdit* password = window->findChild<QLineEdit*>(QString::fromLatin1("login.password"));
     QLabel* state = window->findChild<QLabel*>(QString::fromLatin1("login.state"));
     if (password == nullptr || state == nullptr || !password->text().isEmpty()
-        || password->echoMode() != QLineEdit::Password || state->text() != StudioUi::tr("未设置")) {
+        || password->echoMode() != QLineEdit::Password) {
         return StudioUi::tr("登录框回显了口令");
+    }
+    if (state->text() != StudioUi::tr("口令未设置")) {
+        return StudioUi::tr("登录没有写明口令未设置");
     }
     QComboBox* usersBox = window->findChild<QComboBox*>(QString::fromLatin1("login.user"));
     QPushButton* submit = window->findChild<QPushButton*>(QString::fromLatin1("login.submit"));
@@ -725,10 +728,48 @@ int runStudioSelfCheck(const QString& snapDir) {
     if (normal == nullptr || alarm == nullptr || maintenance == nullptr) {
         return fail(StudioUi::tr("缺少正常、告警、检修图例"));
     }
+    if (normal->text() != StudioUi::tr("正常") || alarm->text() != StudioUi::tr("告警")
+        || maintenance->text() != StudioUi::tr("检修")) {
+        return fail(StudioUi::tr("缺少正常、告警、检修图例"));
+    }
     if (normal->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Normal)
-        || alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)
         || maintenance->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Maintenance)) {
         return fail(StudioUi::tr("告警色不一致"));
+    }
+    int flashingRow = -1;
+    const int equipCount = store->rowCount(QLatin1String("CFGEQUIP"));
+    for (int row = 0; row < equipCount; ++row) {
+        if (store->cell(QLatin1String("CFGEQUIP"), row, QLatin1String("ABNORMALFLASHFLAG")) == QLatin1String("1")) {
+            flashingRow = row;
+            break;
+        }
+    }
+    if (flashingRow < 0
+        || alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)
+        || alarm->property("tone").toString() != StudioStyle::toneKey(StudioTone::Alarm)) {
+        return fail(StudioUi::tr("有未复归告警时未用告警色"));
+    }
+    const TableDef* equipDef = findTable(QLatin1String("CFGEQUIP"));
+    const int flashColumn = equipDef == nullptr ? -1 : equipDef->indexOf(QLatin1String("ABNORMALFLASHFLAG"));
+    QVector<QString> flashing = store->row(QLatin1String("CFGEQUIP"), flashingRow);
+    if (flashColumn < 0 || flashing.size() <= flashColumn) {
+        return fail(StudioUi::tr("设备表没有示例"));
+    }
+    flashing[flashColumn] = QString::fromLatin1("0");
+    QString flashError;
+    if (!store->updateRow(QLatin1String("CFGEQUIP"), flashingRow, flashing, &flashError)) {
+        return fail(flashError);
+    }
+    if (alarm->palette().color(QPalette::Window) == StudioStyle::background(StudioTone::Alarm)
+        || alarm->property("tone").toString() == StudioStyle::toneKey(StudioTone::Alarm)) {
+        return fail(StudioUi::tr("没有未复归告警时仍用了告警色"));
+    }
+    flashing[flashColumn] = QString::fromLatin1("1");
+    if (!store->updateRow(QLatin1String("CFGEQUIP"), flashingRow, flashing, &flashError)) {
+        return fail(flashError);
+    }
+    if (alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)) {
+        return fail(StudioUi::tr("有未复归告警时未用告警色"));
     }
 
     QTreeWidget* tree = window.findChild<QTreeWidget*>(QString::fromLatin1("tree.assets"));
@@ -816,6 +857,23 @@ int runStudioSelfCheck(const QString& snapDir) {
         }
         if (users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != StudioUi::tr("已设置")) {
             return fail(StudioUi::tr("口令未显示为已设置"));
+        }
+        QPushButton* loginAgain = window.findChild<QPushButton*>(QString::fromLatin1("session.login"));
+        if (loginAgain == nullptr) {
+            return fail(StudioUi::tr("缺少登录"));
+        }
+        loginAgain->click();
+        QApplication::processEvents();
+        QLabel* stateNow = window.findChild<QLabel*>(QString::fromLatin1("login.state"));
+        QLineEdit* passwordNow = window.findChild<QLineEdit*>(QString::fromLatin1("login.password"));
+        if (stateNow == nullptr || passwordNow == nullptr || !passwordNow->text().isEmpty()
+            || passwordNow->echoMode() != QLineEdit::Password
+            || stateNow->text() != StudioUi::tr("口令已设置")) {
+            return fail(StudioUi::tr("登录没有写明口令已设置"));
+        }
+        QDialog* loginDialog = window.findChild<QDialog*>(QString::fromLatin1("login.dialog"));
+        if (loginDialog != nullptr) {
+            loginDialog->hide();
         }
         if (storeHasSecret(store, secret)) {
             return fail(StudioUi::tr("内存里保留了口令"));

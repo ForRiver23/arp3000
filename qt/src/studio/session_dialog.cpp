@@ -1,6 +1,5 @@
 #include "session_dialog.h"
 
-#include "field_rules.h"
 #include "store.h"
 #include "studio_style.h"
 #include "studio_ui.h"
@@ -179,8 +178,8 @@ void SessionDialog::retranslate() {
         m_password->setMinimumHeight(control);
     }
     if (m_state != nullptr) {
-        const int unset = StudioStyle::textWidth(StudioUi::tr("未设置"));
-        const int set = StudioStyle::textWidth(StudioUi::tr("已设置"));
+        const int unset = StudioStyle::textWidth(StudioUi::tr("口令未设置"));
+        const int set = StudioStyle::textWidth(StudioUi::tr("口令已设置"));
         m_state->setMinimumWidth(qMax(field, qMax(unset, set)));
         m_state->setMinimumHeight(control);
     }
@@ -295,7 +294,7 @@ void SessionDialog::refreshState() {
         return;
     }
     if (m_user == nullptr || m_store == nullptr || m_user->count() < 1) {
-        m_state->setText(StudioUi::tr("未设置"));
+        m_state->setText(StudioUi::tr("口令未设置"));
         return;
     }
     const QString id = m_user->currentData().toString();
@@ -307,5 +306,9 @@ void SessionDialog::refreshState() {
             break;
         }
     }
-    m_state->setText(passwordDisplay(stored));
+    if (stored.trimmed().isEmpty()) {
+        m_state->setText(StudioUi::tr("口令未设置"));
+    } else {
+        m_state->setText(StudioUi::tr("口令已设置"));
+    }
 }
