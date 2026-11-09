@@ -13,6 +13,7 @@ class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPlainTextEdit;
+class QResizeEvent;
 class QShowEvent;
 class QTableView;
 class QToolButton;
@@ -40,6 +41,7 @@ private slots:
 
 protected:
     void showEvent(QShowEvent* event);
+    void resizeEvent(QResizeEvent* event);
 
 private:
     class PictureModel;
