@@ -509,8 +509,8 @@ const TableSpec kTables[] = {
     {TableKind::Digital, "RTDIGITAL", QT_TR_NOOP("遥信"), kDigitalColumns, int(sizeof(kDigitalColumns) / sizeof(kDigitalColumns[0]))},
     {TableKind::Power, "RTPOWER", QT_TR_NOOP("遥脉"), kPowerColumns, int(sizeof(kPowerColumns) / sizeof(kPowerColumns[0]))},
     {TableKind::Control, "RTCONTROL", QT_TR_NOOP("遥控"), kControlColumns, int(sizeof(kControlColumns) / sizeof(kControlColumns[0]))},
-    {TableKind::Calculation, "RTCALCULATION", QT_TR_NOOP("计算量"), kCalculationColumns, int(sizeof(kCalculationColumns) / sizeof(kCalculationColumns[0]))},
-    {TableKind::BreakLimit, "HTBREAKLIMITLOG", QT_TR_NOOP("越限告警"), kBreakLimitColumns, int(sizeof(kBreakLimitColumns) / sizeof(kBreakLimitColumns[0]))},
+    {TableKind::Calculation, "RTCALCULATION", QT_TR_NOOP("计算"), kCalculationColumns, int(sizeof(kCalculationColumns) / sizeof(kCalculationColumns[0]))},
+    {TableKind::BreakLimit, "HTBREAKLIMITLOG", QT_TR_NOOP("越限"), kBreakLimitColumns, int(sizeof(kBreakLimitColumns) / sizeof(kBreakLimitColumns[0]))},
 };
 
 } // namespace

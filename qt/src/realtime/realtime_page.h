@@ -11,12 +11,13 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QScrollArea;
 class QShowEvent;
 class QSortFilterProxyModel;
-class QSplitter;
 class QTableView;
 class QTabWidget;
 class QTimer;
+class QVBoxLayout;
 
 namespace arp {
 
@@ -66,24 +67,26 @@ private:
         QLineEdit *filter;
     };
 
-    QWidget *makePlainTab(const Tab &tab, const QString &hint);
-    QWidget *makeControlTab(const Tab &tab);
-    QWidget *makeCalculationTab(const Tab &tab);
+    QWidget *makePlainTab(int index, const QString &hint);
+    QWidget *makeControlTab(int index);
+    QWidget *makeCalculationTab(int index);
+    QScrollArea *makeRail(QWidget *parent, QVBoxLayout **layout);
+    void fillRail(QVBoxLayout *layout, int index, const QString &hint);
+    void tightenStrip(QTableView *view, int maxRows, int minRows);
     bool submitStep(CommandStep step);
 
     MemoryStore *store_;
     QTabWidget *tabs_;
-    QLabel *statusLabel_;
     QTimer *timer_;
     QVector<Tab> tab_;
+    QVector<QLabel *> queueLabels_;
     QComboBox *actionBox_;
     QPushButton *selectButton_;
     QPushButton *executeButton_;
     QPushButton *cancelButton_;
     QLabel *commandHint_;
     QTableView *commandView_;
-    QSplitter *controlSplit_;
-    QSplitter *calcSplit_;
+    QTableView *bindingView_;
     bool pumpEnabled_;
     bool columnsFitted_;
     int fitTries_;

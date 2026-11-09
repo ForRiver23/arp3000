@@ -36,17 +36,17 @@ QString realtimeStyleSheet()
         "  alternate-background-color: #f6f8fb;"
         "}"
         "QHeaderView::section {"
-        "  padding: 6px 8px;"
+        "  padding: 3px 6px;"
         "  border: 0px;"
         "  border-right: 1px solid #d5dbe3;"
         "  border-bottom: 1px solid #c5ced8;"
         "  background: #eef2f6;"
         "}"
-        "QTabWidget::pane { border: 1px solid #c5ced8; }"
-        "QTabBar::tab { padding: 6px 14px; }"
-        "QPushButton { padding: 4px 12px; }"
-        "QLineEdit { padding: 4px 6px; }"
-        "QSplitter::handle { background: #d5dbe3; }");
+        "QTabWidget::pane { border: 1px solid #c5ced8; top: -1px; }"
+        "QTabBar::tab { padding: 4px 12px; }"
+        "QPushButton { padding: 3px 8px; }"
+        "QLineEdit, QComboBox { padding: 3px 6px; }"
+        "QScrollArea#realtimeRail { border: 0px; border-right: 1px solid #d5dbe3; background: #f3f6f9; }");
 }
 
 void applyRealtimeChrome(QApplication *application)

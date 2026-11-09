@@ -6,17 +6,19 @@
 #include "realtime_table_model.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QComboBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QItemSelectionModel>
+#include <QPalette>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSortFilterProxyModel>
-#include <QSplitter>
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableView>
@@ -41,7 +43,7 @@ void configureTable(QTableView *view)
     view->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     view->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     view->setMinimumWidth(0);
-    view->setMinimumHeight(120);
+    view->setMinimumHeight(0);
     view->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
     view->setSortingEnabled(true);
     if (QSortFilterProxyModel *proxy = qobject_cast<QSortFilterProxyModel *>(view->model())) {
@@ -52,9 +54,9 @@ void configureTable(QTableView *view)
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     view->horizontalHeader()->setTextElideMode(Qt::ElideNone);
     view->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    view->horizontalHeader()->setMinimumHeight(view->fontMetrics().height() + 12);
+    view->horizontalHeader()->setMinimumHeight(view->fontMetrics().height() + 8);
     view->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
-    view->verticalHeader()->setDefaultSectionSize(view->fontMetrics().height() + 10);
+    view->verticalHeader()->setDefaultSectionSize(view->fontMetrics().height() + 6);
 }
 
 void fitColumns(QTableView *view)
@@ -73,32 +75,20 @@ void fitColumns(QTableView *view)
     }
 }
 
-QScrollArea *scrollRow(QWidget *row)
+int railWidth()
 {
-    QScrollArea *area = new QScrollArea;
-    area->setWidget(row);
-    area->setWidgetResizable(true);
-    area->setFrameShape(QFrame::NoFrame);
-    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    area->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    area->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    const int textHeight = row->fontMetrics().height() + 16;
-    const int barHeight = area->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
-    area->setMinimumHeight(textHeight + barHeight);
-    return area;
-}
-
-QLineEdit *addFilter(QHBoxLayout *layout, QWidget *parent)
-{
-    QLabel *label = new QLabel(QObject::tr("过滤"), parent);
-    QLineEdit *edit = new QLineEdit(parent);
-    edit->setPlaceholderText(QObject::tr("输入标识或名称"));
-    edit->setClearButtonEnabled(true);
-    const int minWidth = edit->fontMetrics().boundingRect(edit->placeholderText()).width() + 36;
-    edit->setMinimumWidth(minWidth);
-    layout->addWidget(label);
-    layout->addWidget(edit, 1);
-    return edit;
+    const QFontMetrics metrics(QApplication::font());
+    const QStringList samples = QStringList()
+        << QObject::tr("输入标识或名称")
+        << QObject::tr("表 HTBREAKLIMITLOG")
+        << QObject::tr("遥测 64/64，丢弃 64")
+        << QObject::tr("只列出 HTBREAKLIMITLOG。");
+    int widest = 0;
+    for (int i = 0; i < samples.size(); ++i) {
+        widest = qMax(widest, metrics.boundingRect(samples.at(i)).width());
+    }
+    const int bar = QApplication::style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    return widest + bar + 28;
 }
 
 QLabel *makeHint(const QString &text, QWidget *parent)
@@ -130,7 +120,6 @@ RealtimePage::RealtimePage(QWidget *parent)
     : QWidget(parent),
       store_(new MemoryStore(this)),
       tabs_(new QTabWidget(this)),
-      statusLabel_(new QLabel(this)),
       timer_(new QTimer(this)),
       actionBox_(0),
       selectButton_(0),
@@ -138,8 +127,7 @@ RealtimePage::RealtimePage(QWidget *parent)
       cancelButton_(0),
       commandHint_(0),
       commandView_(0),
-      controlSplit_(0),
-      calcSplit_(0),
+      bindingView_(0),
       pumpEnabled_(true),
       columnsFitted_(false),
       fitTries_(0)
@@ -170,35 +158,31 @@ RealtimePage::RealtimePage(QWidget *parent)
         connect(store_, &MemoryStore::rowUpdated, tab.model, &RealtimeTableModel::onRowUpdated);
     }
 
-    const QString analogHint = tr("实时值、质量状态和越限标志来自遥测队列。限值仍使用 RTANALOG 已有列。");
-    const QString digitalHint = tr("实时值来自遥信队列和 SOE 队列。");
-    const QString powerHint = tr("遥脉不在遥测、遥信、SOE、命令四队列内，这里显示内存快照。");
-    const QString breakHint = tr("越限告警只列出 HTBREAKLIMITLOG。");
+    const QString analogHint = tr("实时值来自遥测队列。");
+    const QString digitalHint = tr("实时值来自遥信和 SOE。");
+    const QString powerHint = tr("遥脉显示内存快照。");
+    const QString breakHint = tr("只列出 HTBREAKLIMITLOG。");
 
-    tabs_->addTab(makePlainTab(tab_[0], analogHint), tr(tableSpecAt(0).tabTitle));
-    tabs_->addTab(makePlainTab(tab_[1], digitalHint), tr(tableSpecAt(1).tabTitle));
-    tabs_->addTab(makePlainTab(tab_[2], powerHint), tr(tableSpecAt(2).tabTitle));
-    tabs_->addTab(makeControlTab(tab_[3]), tr(tableSpecAt(3).tabTitle));
-    tabs_->addTab(makeCalculationTab(tab_[4]), tr(tableSpecAt(4).tabTitle));
-    tabs_->addTab(makePlainTab(tab_[5], breakHint), tr(tableSpecAt(5).tabTitle));
-
-    statusLabel_->setObjectName(QStringLiteral("statusLabel"));
-    statusLabel_->setWordWrap(true);
-    statusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    QWidget *legend = new QWidget(this);
-    QHBoxLayout *legendLayout = new QHBoxLayout(legend);
-    legendLayout->setContentsMargins(0, 0, 0, 0);
-    legendLayout->addWidget(legendChip(realtimeNormalBackground(), tr("正常"), legend));
-    legendLayout->addWidget(legendChip(realtimeAlarmBackground(), tr("告警"), legend));
-    legendLayout->addStretch(1);
+    tabs_->addTab(makePlainTab(0, analogHint), tr(tableSpecAt(0).tabTitle));
+    tabs_->addTab(makePlainTab(1, digitalHint), tr(tableSpecAt(1).tabTitle));
+    tabs_->addTab(makePlainTab(2, powerHint), tr(tableSpecAt(2).tabTitle));
+    tabs_->addTab(makeControlTab(3), tr(tableSpecAt(3).tabTitle));
+    tabs_->addTab(makeCalculationTab(4), tr(tableSpecAt(4).tabTitle));
+    tabs_->addTab(makePlainTab(5, breakHint), tr(tableSpecAt(5).tabTitle));
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
     layout->addWidget(tabs_, 1);
-    layout->addWidget(statusLabel_);
-    layout->addWidget(scrollRow(legend));
+    setMinimumWidth(railWidth() + 420);
+    setMinimumHeight(480);
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        QTimer::singleShot(0, this, [this]() {
+            this->refreshQueues();
+            this->tightenStrip(this->bindingView_, 5, 1);
+            this->tightenStrip(this->commandView_, 4, 2);
+        });
+    });
 
     timer_->setInterval(1000);
     connect(timer_, &QTimer::timeout, store_, &MemoryStore::pump);
@@ -315,19 +299,19 @@ void RealtimePage::showEvent(QShowEvent *event)
 void RealtimePage::refreshQueues()
 {
     const QueueStats stats = store_->stats();
-    const QString yc = tr("遥测队列 %1/%2，丢弃 %3")
+    const QString yc = tr("遥测 %1/%2，丢弃 %3")
                            .arg(stats.ycDepth)
                            .arg(stats.cap)
                            .arg(stats.ycDropped);
-    const QString yx = tr("遥信队列 %1/%2，丢弃 %3")
+    const QString yx = tr("遥信 %1/%2，丢弃 %3")
                            .arg(stats.yxDepth)
                            .arg(stats.cap)
                            .arg(stats.yxDropped);
-    const QString soe = tr("SOE 队列 %1/%2，丢弃 %3")
+    const QString soe = tr("SOE %1/%2，丢弃 %3")
                             .arg(stats.soeDepth)
                             .arg(stats.cap)
                             .arg(stats.soeDropped);
-    const QString command = tr("命令队列 %1/%2，丢弃 %3")
+    const QString command = tr("命令 %1/%2，丢弃 %3")
                                 .arg(stats.commandDepth)
                                 .arg(stats.cap)
                                 .arg(stats.commandDropped);
@@ -338,12 +322,19 @@ void RealtimePage::refreshQueues()
                    .arg(stats.lastSoeValue)
                    .arg(stats.lastSoeMsec);
     }
-    statusLabel_->setText(tr("内存桩。%1。%2。%3。%4。最近 SOE：%5")
-                              .arg(yc)
-                              .arg(yx)
-                              .arg(soe)
-                              .arg(command)
-                              .arg(last));
+    const QStringList lines = QStringList()
+        << yc
+        << yx
+        << soe
+        << command
+        << tr("最近 SOE：%1").arg(last);
+    for (int i = 0; i < queueLabels_.size(); ++i) {
+        QLabel *label = queueLabels_.at(i);
+        label->setText(lines.at(i % lines.size()));
+        if (label->wordWrap() && label->width() > 20) {
+            label->setMinimumHeight(label->heightForWidth(label->width()));
+        }
+    }
 }
 
 void RealtimePage::refreshActions()
@@ -399,6 +390,7 @@ void RealtimePage::onCommandTraceChanged()
     if (commandView_ == 0 || commandView_->model() == 0) {
         return;
     }
+    tightenStrip(commandView_, 4, 2);
     fitColumns(commandView_);
     const int rows = commandView_->model()->rowCount();
     if (rows > 0) {
@@ -423,168 +415,196 @@ void RealtimePage::fitAfterShow()
     for (int i = 0; i < views.size(); ++i) {
         fitColumns(views.at(i));
     }
-    if (controlSplit_ != 0 && controlSplit_->height() > 0) {
-        const int height = controlSplit_->height();
-        const int top = height * 65 / 100;
-        QList<int> sizes;
-        sizes << top << (height - top);
-        controlSplit_->setSizes(sizes);
+    refreshQueues();
+    tightenStrip(bindingView_, 5, 1);
+    tightenStrip(commandView_, 4, 2);
+}
+
+void RealtimePage::tightenStrip(QTableView *view, int maxRows, int minRows)
+{
+    if (view == 0 || view->model() == 0) {
+        return;
     }
-    if (calcSplit_ != 0 && calcSplit_->height() > 0) {
-        const int height = calcSplit_->height();
-        const int top = height * 55 / 100;
-        QList<int> sizes;
-        sizes << top << (height - top);
-        calcSplit_->setSizes(sizes);
+    const int rows = qBound(minRows, view->model()->rowCount(), maxRows);
+    const int header = qMax(view->horizontalHeader()->sizeHint().height(),
+                            view->fontMetrics().height() + 8);
+    const int rowHeight = qMax(view->verticalHeader()->defaultSectionSize(),
+                               view->fontMetrics().height() + 6);
+    const int bar = view->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    const int frame = view->frameWidth() * 2;
+    const int height = header + rowHeight * rows + bar + frame + 2;
+    view->setMinimumHeight(height);
+    view->setMaximumHeight(height);
+}
+
+QScrollArea *RealtimePage::makeRail(QWidget *parent, QVBoxLayout **layout)
+{
+    QWidget *body = new QWidget(parent);
+    body->setObjectName(QStringLiteral("realtimeRailBody"));
+    body->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    QPalette palette = body->palette();
+    palette.setColor(QPalette::Window, QColor(243, 246, 249));
+    body->setAutoFillBackground(true);
+    body->setPalette(palette);
+    *layout = new QVBoxLayout(body);
+    (*layout)->setContentsMargins(8, 6, 8, 6);
+    (*layout)->setSpacing(6);
+
+    QScrollArea *area = new QScrollArea(parent);
+    area->setObjectName(QStringLiteral("realtimeRail"));
+    area->setWidget(body);
+    area->setWidgetResizable(true);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    area->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    area->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    area->setFixedWidth(railWidth());
+    area->setAutoFillBackground(true);
+    area->setPalette(palette);
+    return area;
+}
+
+void RealtimePage::fillRail(QVBoxLayout *layout, int index, const QString &hint)
+{
+    QWidget *parent = layout->parentWidget();
+    QLabel *caption = new QLabel(tr("表 %1").arg(QString::fromLatin1(tableSpecAt(index).tableName)), parent);
+    layout->addWidget(caption);
+    layout->addWidget(new QLabel(tr("过滤"), parent));
+
+    QLineEdit *edit = new QLineEdit(parent);
+    edit->setPlaceholderText(tr("输入标识或名称"));
+    edit->setClearButtonEnabled(true);
+    edit->setMinimumWidth(0);
+    tab_[index].filter = edit;
+    connect(edit, &QLineEdit::textChanged, tab_[index].proxy, &QSortFilterProxyModel::setFilterFixedString);
+    layout->addWidget(edit);
+    layout->addWidget(makeHint(hint, parent));
+    layout->addWidget(legendChip(realtimeNormalBackground(), tr("正常"), parent));
+    layout->addWidget(legendChip(realtimeAlarmBackground(), tr("告警"), parent));
+
+    for (int line = 0; line < 5; ++line) {
+        QLabel *queue = new QLabel(parent);
+        queue->setObjectName(QStringLiteral("queueLabel"));
+        queue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        queue->setWordWrap(line == 4);
+        queue->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+        queueLabels_.append(queue);
+        layout->addWidget(queue);
     }
 }
 
-QWidget *RealtimePage::makePlainTab(const Tab &tab, const QString &hint)
+QWidget *RealtimePage::makePlainTab(int index, const QString &hint)
 {
     QWidget *page = new QWidget(tabs_);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
-    QLabel *caption = makeHint(tr("表 %1").arg(QString::fromLatin1(tableSpec(tab.kind).tableName)), page);
-    layout->addWidget(caption);
-    layout->addWidget(makeHint(hint, page));
-
-    QWidget *row = new QWidget(page);
-    QHBoxLayout *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(0, 0, 0, 0);
-    QLineEdit *edit = addFilter(rowLayout, row);
-    const_cast<Tab &>(tab_[int(tab.kind)]).filter = edit;
-    connect(edit, &QLineEdit::textChanged, tab.proxy, &QSortFilterProxyModel::setFilterFixedString);
-    layout->addWidget(scrollRow(row));
-    layout->addWidget(tab.view, 1);
+    QHBoxLayout *layout = new QHBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    QVBoxLayout *railLayout = 0;
+    layout->addWidget(makeRail(page, &railLayout));
+    fillRail(railLayout, index, hint);
+    railLayout->addStretch(1);
+    layout->addWidget(tab_.at(index).view, 1);
     return page;
 }
 
-QWidget *RealtimePage::makeControlTab(const Tab &tab)
+QWidget *RealtimePage::makeControlTab(int index)
 {
     QWidget *page = new QWidget(tabs_);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
-    layout->addWidget(makeHint(tr("表 %1").arg(QStringLiteral("RTCONTROL")), page));
-    layout->addWidget(makeHint(tr("列表来自 RTCONTROL。选择、执行、撤销只进入命令队列，不在此执行。"), page));
+    QHBoxLayout *layout = new QHBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    QVBoxLayout *railLayout = 0;
+    layout->addWidget(makeRail(page, &railLayout));
+    fillRail(railLayout, index, tr("操作只进入命令队列。"));
 
-    QWidget *row = new QWidget(page);
-    QHBoxLayout *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(0, 0, 0, 0);
-    QLineEdit *edit = addFilter(rowLayout, row);
-    const_cast<Tab &>(tab_[3]).filter = edit;
-    connect(edit, &QLineEdit::textChanged, tab.proxy, &QSortFilterProxyModel::setFilterFixedString);
-    layout->addWidget(scrollRow(row));
-
-    QWidget *bottom = new QWidget(page);
-    QVBoxLayout *bottomLayout = new QVBoxLayout(bottom);
-    bottomLayout->setContentsMargins(0, 0, 0, 0);
-    bottomLayout->setSpacing(8);
-
-    QWidget *ops = new QWidget(bottom);
-    QHBoxLayout *opsLayout = new QHBoxLayout(ops);
-    opsLayout->setContentsMargins(0, 0, 0, 0);
-    opsLayout->addWidget(new QLabel(tr("操作"), ops));
-    actionBox_ = new QComboBox(ops);
+    QWidget *body = railLayout->parentWidget();
+    railLayout->addWidget(new QLabel(tr("操作"), body));
+    actionBox_ = new QComboBox(body);
     actionBox_->setObjectName(QStringLiteral("actionBox"));
-    actionBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    selectButton_ = new QPushButton(tr("选择"), ops);
-    executeButton_ = new QPushButton(tr("执行"), ops);
-    cancelButton_ = new QPushButton(tr("撤销"), ops);
+    actionBox_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    actionBox_->setMinimumContentsLength(2);
+    actionBox_->setMinimumWidth(0);
+    selectButton_ = new QPushButton(tr("选择"), body);
+    executeButton_ = new QPushButton(tr("执行"), body);
+    cancelButton_ = new QPushButton(tr("撤销"), body);
     selectButton_->setObjectName(QStringLiteral("selectButton"));
     executeButton_->setObjectName(QStringLiteral("executeButton"));
     cancelButton_->setObjectName(QStringLiteral("cancelButton"));
-    opsLayout->addWidget(actionBox_);
-    opsLayout->addWidget(selectButton_);
-    opsLayout->addWidget(executeButton_);
-    opsLayout->addWidget(cancelButton_);
-    opsLayout->addStretch(1);
-    bottomLayout->addWidget(scrollRow(ops));
+    railLayout->addWidget(actionBox_);
+    railLayout->addWidget(selectButton_);
+    railLayout->addWidget(executeButton_);
+    railLayout->addWidget(cancelButton_);
 
-    commandHint_ = makeHint(tr("未选择遥控。"), bottom);
+    commandHint_ = new QLabel(tr("未选择遥控。"), body);
     commandHint_->setObjectName(QStringLiteral("commandHint"));
-    bottomLayout->addWidget(commandHint_);
-    bottomLayout->addWidget(makeHint(tr("命令队列（内存桩）"), bottom));
+    commandHint_->setWordWrap(true);
+    railLayout->addWidget(commandHint_);
+    railLayout->addStretch(1);
+
+    QWidget *main = new QWidget(page);
+    QVBoxLayout *mainLayout = new QVBoxLayout(main);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(0);
+    mainLayout->addWidget(tab_.at(index).view, 1);
+    mainLayout->addWidget(new QLabel(tr("命令队列"), main));
 
     CommandTraceModel *traceModel = new CommandTraceModel(store_, this);
-    commandView_ = new QTableView(bottom);
+    commandView_ = new QTableView(main);
     commandView_->setObjectName(QStringLiteral("commandView"));
     commandView_->setModel(traceModel);
     configureTable(commandView_);
     commandView_->setSortingEnabled(false);
-    bottomLayout->addWidget(commandView_, 1);
-
-    controlSplit_ = new QSplitter(Qt::Vertical, page);
-    controlSplit_->setChildrenCollapsible(false);
-    controlSplit_->addWidget(tab.view);
-    controlSplit_->addWidget(bottom);
-    controlSplit_->setStretchFactor(0, 3);
-    controlSplit_->setStretchFactor(1, 2);
-    layout->addWidget(controlSplit_, 1);
+    mainLayout->addWidget(commandView_, 0);
+    layout->addWidget(main, 1);
 
     connect(selectButton_, &QPushButton::clicked, this, &RealtimePage::onSelect);
     connect(executeButton_, &QPushButton::clicked, this, &RealtimePage::onExecute);
     connect(cancelButton_, &QPushButton::clicked, this, &RealtimePage::onCancel);
-    connect(tab.view->selectionModel(), &QItemSelectionModel::selectionChanged,
+    connect(tab_.at(index).view->selectionModel(), &QItemSelectionModel::selectionChanged,
             this, &RealtimePage::refreshActions);
     connect(store_, &MemoryStore::commandTraceChanged, traceModel, &CommandTraceModel::onChanged);
     connect(store_, &MemoryStore::commandTraceChanged, this, &RealtimePage::onCommandTraceChanged);
     return page;
 }
 
-QWidget *RealtimePage::makeCalculationTab(const Tab &tab)
+QWidget *RealtimePage::makeCalculationTab(int index)
 {
     QWidget *page = new QWidget(tabs_);
-    QVBoxLayout *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
-    layout->addWidget(makeHint(tr("表 %1").arg(QStringLiteral("RTCALCULATION")), page));
-    layout->addWidget(makeHint(tr("只列出计算量和信号上的 CALCID。表达式显示是否已配置，不在此求值。"), page));
-
-    QWidget *top = new QWidget(page);
-    QVBoxLayout *topLayout = new QVBoxLayout(top);
-    topLayout->setContentsMargins(0, 0, 0, 0);
-    topLayout->setSpacing(8);
-    QWidget *row = new QWidget(top);
-    QHBoxLayout *rowLayout = new QHBoxLayout(row);
-    rowLayout->setContentsMargins(0, 0, 0, 0);
-    QLineEdit *edit = addFilter(rowLayout, row);
-    const_cast<Tab &>(tab_[4]).filter = edit;
-    connect(edit, &QLineEdit::textChanged, tab.proxy, &QSortFilterProxyModel::setFilterFixedString);
-    topLayout->addWidget(scrollRow(row));
-    topLayout->addWidget(tab.view, 1);
+    QHBoxLayout *layout = new QHBoxLayout(page);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    QVBoxLayout *railLayout = 0;
+    layout->addWidget(makeRail(page, &railLayout));
+    fillRail(railLayout, index, tr("只展示表达式和绑定。"));
 
     BindingModel *bindingModel = new BindingModel(store_, this);
     QSortFilterProxyModel *bindingProxy = new QSortFilterProxyModel(this);
     bindingProxy->setSourceModel(bindingModel);
     bindingProxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
     bindingProxy->setFilterKeyColumn(-1);
-    QTableView *bindingView = new QTableView(page);
-    bindingView->setObjectName(QStringLiteral("bindingView"));
-    bindingView->setModel(bindingProxy);
-    configureTable(bindingView);
-
-    QWidget *bottom = new QWidget(page);
-    QVBoxLayout *bottomLayout = new QVBoxLayout(bottom);
-    bottomLayout->setContentsMargins(0, 0, 0, 0);
-    bottomLayout->setSpacing(8);
-    bottomLayout->addWidget(makeHint(tr("信号绑定"), bottom));
-    QWidget *bindingRow = new QWidget(bottom);
-    QHBoxLayout *bindingRowLayout = new QHBoxLayout(bindingRow);
-    bindingRowLayout->setContentsMargins(0, 0, 0, 0);
-    QLineEdit *bindingEdit = addFilter(bindingRowLayout, bindingRow);
+    QWidget *body = railLayout->parentWidget();
+    railLayout->addWidget(new QLabel(tr("信号绑定"), body));
+    QLineEdit *bindingEdit = new QLineEdit(body);
+    bindingEdit->setPlaceholderText(tr("输入标识或名称"));
+    bindingEdit->setClearButtonEnabled(true);
+    bindingEdit->setMinimumWidth(0);
     connect(bindingEdit, &QLineEdit::textChanged, bindingProxy, &QSortFilterProxyModel::setFilterFixedString);
-    bottomLayout->addWidget(scrollRow(bindingRow));
-    bottomLayout->addWidget(bindingView, 1);
+    connect(bindingEdit, &QLineEdit::textChanged, this, [this]() { this->tightenStrip(this->bindingView_, 5, 1); });
+    railLayout->addWidget(bindingEdit);
+    railLayout->addStretch(1);
 
-    calcSplit_ = new QSplitter(Qt::Vertical, page);
-    calcSplit_->setChildrenCollapsible(false);
-    calcSplit_->addWidget(top);
-    calcSplit_->addWidget(bottom);
-    calcSplit_->setStretchFactor(0, 1);
-    calcSplit_->setStretchFactor(1, 1);
-    layout->addWidget(calcSplit_, 1);
+    QWidget *main = new QWidget(page);
+    QVBoxLayout *mainLayout = new QVBoxLayout(main);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(0);
+    mainLayout->addWidget(tab_.at(index).view, 1);
+
+    bindingView_ = new QTableView(main);
+    bindingView_->setObjectName(QStringLiteral("bindingView"));
+    bindingView_->setModel(bindingProxy);
+    configureTable(bindingView_);
+    mainLayout->addWidget(bindingView_, 0);
+    layout->addWidget(main, 1);
     return page;
 }
 

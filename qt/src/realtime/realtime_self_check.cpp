@@ -12,6 +12,7 @@
 #include <QPushButton>
 #include <QRegExp>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QStringList>
 #include <QTabBar>
 #include <QTabWidget>
@@ -32,7 +33,7 @@ void checkColumns(QStringList *errors)
     if (tableCount() != 6) {
         fail(errors, QStringLiteral("页签数不是 6"));
     }
-    const char *titles[] = {"遥测", "遥信", "遥脉", "遥控", "计算量", "越限告警"};
+    const char *titles[] = {"遥测", "遥信", "遥脉", "遥控", "计算", "越限"};
     const char *tables[] = {"RTANALOG", "RTDIGITAL", "RTPOWER", "RTCONTROL", "RTCALCULATION", "HTBREAKLIMITLOG"};
     for (int index = 0; index < tableCount(); ++index) {
         const TableSpec &spec = tableSpecAt(index);
@@ -294,8 +295,8 @@ void checkWindow(QStringList *errors)
         << QStringLiteral("遥信")
         << QStringLiteral("遥脉")
         << QStringLiteral("遥控")
-        << QStringLiteral("计算量")
-        << QStringLiteral("越限告警");
+        << QStringLiteral("计算")
+        << QStringLiteral("越限");
     for (int index = 0; index < titles.size(); ++index) {
         if (page->tabTitle(index) != titles.at(index)) {
             fail(errors, QStringLiteral("页签文案不符：") + page->tabTitle(index));
@@ -399,6 +400,30 @@ void checkWindow(QStringList *errors)
     const int controlRow = page->store()->rowOf(TableKind::Control, "CTRLSIGNALID", 201);
     if (page->store()->cellByName(TableKind::Control, controlRow, "CLOSEDESCRIPTION").toString() != QStringLiteral("合闸")) {
         fail(errors, QStringLiteral("窗口命令改写了合闸描述"));
+    }
+
+    window.resize(420, 320);
+    for (int step = 0; step < 4; ++step) {
+        QApplication::processEvents();
+    }
+    QScrollArea *outer = window.findChild<QScrollArea *>(QStringLiteral("realtimeScroll"));
+    if (outer == 0
+        || outer->horizontalScrollBar()->maximum() <= 0
+        || outer->verticalScrollBar()->maximum() <= 0) {
+        fail(errors, QStringLiteral("缩小窗口后页面不能滚动"));
+    }
+
+    window.resize(1100, 720);
+    page->setCurrentTab(0);
+    for (int step = 0; step < 4; ++step) {
+        QApplication::processEvents();
+    }
+    QScrollArea *rail = page->findChild<QScrollArea *>(QStringLiteral("realtimeRail"));
+    QTableView *analog = page->tableView(0);
+    if (rail == 0 || analog == 0 || analog->width() + 1 < rail->width() * 2) {
+        const int tableWidth = analog == 0 ? 0 : analog->width();
+        const int railWidth = rail == 0 ? 0 : rail->width();
+        fail(errors, QStringLiteral("表格主区不够宽：表 %1，边栏 %2").arg(tableWidth).arg(railWidth));
     }
 }
 
