@@ -20,6 +20,9 @@
 #include <QVBoxLayout>
 #include <QMimeData>
 #include <QDrag>
+#include <QApplication>
+#include <QEvent>
+#include <QWheelEvent>
 
 namespace arp {
 namespace canvas {
@@ -31,9 +34,24 @@ public:
     explicit PaletteListWidget(QWidget *parent = 0) : QListWidget(parent)
     {
         setDragEnabled(true);
+        setDragDropMode(QAbstractItemView::DragOnly);
+        setFocusPolicy(Qt::WheelFocus);
     }
 
 protected:
+    void wheelEvent(QWheelEvent *event) override
+    {
+        setFocus(Qt::MouseFocusReason);
+        QListWidget::wheelEvent(event);
+        event->accept();
+    }
+
+    void enterEvent(QEvent *event) override
+    {
+        QListWidget::enterEvent(event);
+        setFocus(Qt::MouseFocusReason);
+    }
+
     void startDrag(Qt::DropActions supportedActions) override
     {
         QListWidgetItem *item = currentItem();
@@ -48,6 +66,39 @@ protected:
         drag->setMimeData(mime);
         drag->exec(supportedActions);
     }
+};
+
+class PaletteScrollGuard : public QObject {
+public:
+    PaletteScrollGuard(QListWidget *palette, QScrollArea *scroll, QObject *parent)
+        : QObject(parent), palette_(palette), scroll_(scroll)
+    {
+        scroll_->installEventFilter(this);
+        if (scroll_->viewport() != 0) {
+            scroll_->viewport()->installEventFilter(this);
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        Q_UNUSED(watched);
+        if (event->type() != QEvent::Wheel || palette_ == 0 || palette_->viewport() == 0) {
+            return QObject::eventFilter(watched, event);
+        }
+        QWheelEvent *wheel = static_cast<QWheelEvent *>(event);
+        const QPoint local = palette_->viewport()->mapFromGlobal(wheel->globalPosition().toPoint());
+        if (!palette_->viewport()->rect().contains(local)) {
+            return QObject::eventFilter(watched, event);
+        }
+        QApplication::sendEvent(palette_->viewport(), wheel);
+        wheel->accept();
+        return true;
+    }
+
+private:
+    QListWidget *palette_;
+    QScrollArea *scroll_;
 };
 
 } // namespace
@@ -204,6 +255,7 @@ void WiringCanvasWidget::buildUi()
     rightScroll->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     rightScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    new PaletteScrollGuard(palette_, rightScroll, rightScroll);
     QVBoxLayout *rightBoxLayout = new QVBoxLayout(rightBox);
     rightBoxLayout->setContentsMargins(2, 2, 2, 2);
     rightBoxLayout->setSpacing(0);

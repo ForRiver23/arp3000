@@ -21,9 +21,14 @@ protected:
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
+    void fitCanvasToView();
+
     WiringScene *wiringScene_;
+    bool framed_;
 };
 
 } // namespace canvas
