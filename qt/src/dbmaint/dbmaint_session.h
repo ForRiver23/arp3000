@@ -1,0 +1,119 @@
+#ifndef ARP_DBMAINT_SESSION_H
+#define ARP_DBMAINT_SESSION_H
+
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+namespace arp {
+namespace dbmaint {
+
+struct SqlValue {
+    bool isNull;
+    QString text;
+
+    SqlValue()
+        : isNull(true) {
+    }
+
+    static SqlValue null()
+    {
+        return SqlValue();
+    }
+
+    static SqlValue fromText(const QString &text)
+    {
+        SqlValue value;
+        value.isNull = false;
+        value.text = text;
+        return value;
+    }
+};
+
+struct SqlResult {
+    QStringList columns;
+    QVector<QVector<SqlValue> > rows;
+};
+
+/* 与 arp_db 查询回调同一形状：返回 0 继续，非 0 停止。指针只在回调期间有效。 */
+typedef int (*RowCallback)(
+    void *userData,
+    int columnCount,
+    const char *const *columnNames,
+    const char *const *values);
+
+/* 写库只走 exec。形状对齐 arp_db：exec(sql, error)。内存实现和 QLibrary 驱动都实现它。 */
+class Session {
+public:
+    virtual ~Session() {}
+    virtual bool isOpen() const = 0;
+    virtual bool exec(const QString &sql, QString *errorMessage) = 0;
+    virtual bool query(const QString &sql,
+                       RowCallback callback,
+                       void *userData,
+                       QString *errorMessage) = 0;
+};
+
+bool collectQuery(Session *session,
+                  const QString &sql,
+                  SqlResult *result,
+                  int maxRows,
+                  QString *errorMessage);
+
+class MemorySession : public Session {
+public:
+    MemorySession();
+    ~MemorySession();
+
+    bool isOpen() const;
+    bool exec(const QString &sql, QString *errorMessage);
+    bool query(const QString &sql,
+               RowCallback callback,
+               void *userData,
+               QString *errorMessage);
+
+    int rowCount(const QString &table) const;
+    QStringList tableNames() const;
+
+private:
+    struct Data;
+    Data *d;
+
+    MemorySession(const MemorySession &);
+    MemorySession &operator=(const MemorySession &);
+};
+
+class LibrarySession : public Session {
+public:
+    LibrarySession();
+    ~LibrarySession();
+
+    bool loadIni(const QString &iniPath, QString *errorMessage);
+    bool open(QString *errorMessage);
+    void close();
+
+    bool isOpen() const;
+    bool exec(const QString &sql, QString *errorMessage);
+    bool query(const QString &sql,
+               RowCallback callback,
+               void *userData,
+               QString *errorMessage);
+
+    QString driverName() const;
+    QString host() const;
+    QString databaseName() const;
+    QString userName() const;
+    QString libraryPath() const;
+
+private:
+    struct Data;
+    Data *d;
+
+    LibrarySession(const LibrarySession &);
+    LibrarySession &operator=(const LibrarySession &);
+};
+
+} // namespace dbmaint
+} // namespace arp
+
+#endif
