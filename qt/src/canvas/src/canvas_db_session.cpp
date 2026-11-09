@@ -2,6 +2,7 @@
 
 #include "arp_canvas/canvas_i18n.h"
 #include "arp_canvas/mock_canvas_data.h"
+#include "arp_canvas/symbol_canvas_display_link.h"
 
 #include <QDataStream>
 #include <QDateTime>
@@ -237,36 +238,65 @@ void MockCanvasDbSession::seedDefaults()
     }
 
     symbolGrpRows_.clear();
-    SymbolGrpInfoRow grp;
-    grp.GRPID = 1;
-    grp.GRPNAME = QString::fromLatin1("LAMP_GRP");
-    grp.REMARK = QString::fromLatin1("Annunciator");
-    symbolGrpRows_.append(grp);
+    SymbolGrpInfoRow primary;
+    primary.GRPID = 1;
+    primary.GRPNAME = canvasTr("Primary equipment symbols");
+    symbolGrpRows_.append(primary);
+    SymbolGrpInfoRow secondary;
+    secondary.GRPID = 4;
+    secondary.GRPNAME = canvasTr("Secondary symbols");
+    symbolGrpRows_.append(secondary);
 
     symbolPolicyRows_.clear();
-    SymbolGrpPolicyInfoRow policy;
-    policy.ID = 1;
-    policy.GRPID = 1;
-    policy.POLID = 1;
-    policy.REMARK = QString::fromLatin1(
-        "0|v=0,c=808080,b=0,l=0,f=0;1|v=1,c=00CC00,b=0,l=1,f=2001");
-    symbolPolicyRows_.append(policy);
+    const qint64 polIds[] = {
+        arp::symbols::SymbolCanvasDisplay::colorPolicyPolId(),
+        arp::symbols::SymbolCanvasDisplay::flashPolicyPolId(),
+        arp::symbols::SymbolCanvasDisplay::visibilityPolicyPolId(),
+        arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId(),
+    };
+    const char *polRemarks[] = {
+        "Canvas display: color",
+        "Canvas display: flash",
+        "Canvas display: visibility",
+        "Canvas display: multistate replacement",
+    };
+    const qint64 groupIds[] = {1, 4};
+    for (int g = 0; g < 2; ++g) {
+        for (int p = 0; p < 4; ++p) {
+            SymbolGrpPolicyInfoRow policy;
+            policy.ID = groupIds[g] * 10 + polIds[p];
+            policy.GRPID = groupIds[g];
+            policy.POLID = polIds[p];
+            policy.REMARK = canvasTr(polRemarks[p]);
+            symbolPolicyRows_.append(policy);
+        }
+    }
 
     symbolFileRows_.clear();
     SymbolFileInfoRow symbolOff;
     symbolOff.GRAID = 1;
-    symbolOff.GRANAME = QString::fromLatin1("Lamp off");
+    symbolOff.GRANAME = canvasTr("Symbol state off");
     symbolOff.FILEID = 2000;
     symbolOff.GRATYPE = 1;
     symbolOff.GRPID = 1;
     symbolFileRows_.append(symbolOff);
     SymbolFileInfoRow symbolOn;
     symbolOn.GRAID = 2;
-    symbolOn.GRANAME = QString::fromLatin1("Lamp on");
+    symbolOn.GRANAME = canvasTr("Symbol state on");
     symbolOn.FILEID = 2001;
     symbolOn.GRATYPE = 1;
     symbolOn.GRPID = 1;
     symbolFileRows_.append(symbolOn);
+    SymbolFileInfoRow secondaryOff = symbolOff;
+    secondaryOff.GRAID = 3;
+    secondaryOff.GRPID = 4;
+    secondaryOff.FILEID = 4000;
+    symbolFileRows_.append(secondaryOff);
+    SymbolFileInfoRow secondaryOn = symbolOn;
+    secondaryOn.GRAID = 4;
+    secondaryOn.GRPID = 4;
+    secondaryOn.FILEID = 4001;
+    symbolFileRows_.append(secondaryOn);
 }
 
 QList<CfgEquipRow> MockCanvasDbSession::equipRows() const { return equipRows_; }

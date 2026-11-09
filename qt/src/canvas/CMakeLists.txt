@@ -51,6 +51,8 @@ set(ARP_CANVAS_HEADERS
     include/arp_canvas/element_decision.h
     include/arp_canvas/decision_policy_codec.h
     include/arp_canvas/decision_signal_panel.h
+    include/arp_canvas/decision_appearance.h
+    include/arp_canvas/symbol_canvas_display_link.h
 )
 
 set(ARP_CANVAS_SOURCES
@@ -74,6 +76,7 @@ set(ARP_CANVAS_SOURCES
     src/same_model_copy_panel.cpp
     src/decision_policy_codec.cpp
     src/decision_signal_panel.cpp
+    src/decision_appearance.cpp
 )
 
 add_library(arp_canvas STATIC

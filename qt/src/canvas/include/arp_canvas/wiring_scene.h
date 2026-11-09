@@ -2,6 +2,7 @@
 #define ARP_CANVAS_WIRING_SCENE_H
 
 #include "canvas_document.h"
+#include "decision_appearance.h"
 
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
@@ -31,7 +32,7 @@ public:
     void startWireFrom(NodeGraphicsItem *node, int portIndex);
     void completeWireTo(NodeGraphicsItem *node, int portIndex);
 
-    void applyDecisionPreview(const QString &elementId, const QString &policyRemark, int previewState);
+    void applyDecisionPreview(const QString &elementId, const DecisionPreviewStyle &style);
     void clearDecisionPreview(const QString &elementId);
 
 public slots:
@@ -69,7 +70,7 @@ public:
                               QGraphicsItem *parent = 0);
 
     QString elementId() const { return elementId_; }
-    void applyDecisionEffect(const QString &policyRemark, int previewState);
+    void applyDecisionEffect(const DecisionPreviewStyle &style);
     void resetDecisionEffect();
     QPointF portScenePos(int portIndex) const;
     int portAt(const QPointF &scenePos) const;

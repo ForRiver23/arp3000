@@ -1,14 +1,15 @@
 #include "arp_canvas/decision_signal_panel.h"
 
-#include "arp_canvas/decision_policy_codec.h"
+#include "arp_canvas/decision_appearance.h"
+#include "arp_canvas/symbol_canvas_display_link.h"
 
-#include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStringList>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -23,13 +24,7 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
       signalKindCombo_(new QComboBox(this)),
       signalCombo_(new QComboBox(this)),
       grpCombo_(new QComboBox(this)),
-      policyCombo_(new QComboBox(this)),
-      symbolFileCombo_(new QComboBox(this)),
-      recolorCheck_(new QCheckBox(tr("Recolor by state"), this)),
-      blinkCheck_(new QCheckBox(tr("Blink on alarm"), this)),
-      hideCheck_(new QCheckBox(tr("Hide when inactive"), this)),
-      lampCheck_(new QCheckBox(tr("Lamp on / off"), this)),
-      morphCheck_(new QCheckBox(tr("Morph via SYMBOLFILEINFO.FILEID"), this)),
+      policySummary_(new QLabel(this)),
       previewStateSpin_(new QSpinBox(this)),
       previewHint_(new QLabel(this)),
       applyButton_(new QPushButton(tr("Apply decision mapping"), this)),
@@ -37,6 +32,7 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
       saveButton_(new QPushButton(tr("Save via version channel"), this))
 {
     previewHint_->setWordWrap(true);
+    policySummary_->setWordWrap(true);
     previewStateSpin_->setRange(0, 1);
     previewStateSpin_->setValue(1);
 
@@ -50,16 +46,9 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     layout->addWidget(signalCombo_);
     layout->addWidget(new QLabel(tr("SYMBOLGRPINFO"), this));
     layout->addWidget(grpCombo_);
-    layout->addWidget(new QLabel(tr("SYMBOLGRPPOLICYINFO"), this));
-    layout->addWidget(policyCombo_);
-    layout->addWidget(new QLabel(tr("SYMBOLFILEINFO.FILEID"), this));
-    layout->addWidget(symbolFileCombo_);
-    layout->addWidget(recolorCheck_);
-    layout->addWidget(blinkCheck_);
-    layout->addWidget(hideCheck_);
-    layout->addWidget(lampCheck_);
-    layout->addWidget(morphCheck_);
-    layout->addWidget(new QLabel(tr("Preview state (0/1)"), this));
+    layout->addWidget(new QLabel(tr("SYMBOLGRPPOLICYINFO POLID 1-4"), this));
+    layout->addWidget(policySummary_);
+    layout->addWidget(new QLabel(tr("Simulated state (0/1)"), this));
     layout->addWidget(previewStateSpin_);
     layout->addWidget(previewHint_);
     QHBoxLayout *buttons = new QHBoxLayout();
@@ -73,7 +62,7 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     connect(previewButton_, SIGNAL(clicked()), this, SLOT(onPreview()));
     connect(saveButton_, SIGNAL(clicked()), this, SLOT(onSavePolicyRef()));
     connect(signalKindCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onSignalKindChanged()));
-    connect(policyCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onPolicyChanged()));
+    connect(grpCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onGroupChanged()));
 }
 
 void DecisionSignalPanel::reloadSignalCombo()
@@ -84,36 +73,72 @@ void DecisionSignalPanel::reloadSignalCombo()
     }
     const PointTableKind kind = static_cast<PointTableKind>(signalKindCombo_->currentData().toInt());
     if (kind == PointTableKind::RtAnalog) {
-        for (int i = 0; i < db_->analogRows().size(); ++i) {
-            const RtAnalogRow &row = db_->analogRows().at(i);
-            signalCombo_->addItem(tr("YC %1 %2").arg(row.YCSIGNALID).arg(row.YCSIGNALNAME),
-                                  QVariant::fromValue(row.YCSIGNALID));
+        const QList<RtAnalogRow> rows = db_->analogRows();
+        for (int i = 0; i < rows.size(); ++i) {
+            signalCombo_->addItem(tr("YC %1 %2").arg(rows.at(i).YCSIGNALID).arg(rows.at(i).YCSIGNALNAME),
+                                  QVariant::fromValue(rows.at(i).YCSIGNALID));
         }
     } else {
-        for (int i = 0; i < db_->digitalRows().size(); ++i) {
-            const RtDigitalRow &row = db_->digitalRows().at(i);
-            signalCombo_->addItem(tr("YX %1 %2").arg(row.YXSIGNALID).arg(row.YXSIGNALNAME),
-                                  QVariant::fromValue(row.YXSIGNALID));
+        const QList<RtDigitalRow> rows = db_->digitalRows();
+        for (int i = 0; i < rows.size(); ++i) {
+            signalCombo_->addItem(tr("YX %1 %2").arg(rows.at(i).YXSIGNALID).arg(rows.at(i).YXSIGNALNAME),
+                                  QVariant::fromValue(rows.at(i).YXSIGNALID));
         }
     }
 }
 
-void DecisionSignalPanel::loadEffectsFromRemark(const QString &remark)
+void DecisionSignalPanel::reloadPolicySummary()
 {
-    DecisionStateEffect off;
-    DecisionStateEffect on;
-    DecisionPolicyCodec::decodeRemark(remark, 0, &off);
-    DecisionPolicyCodec::decodeRemark(remark, 1, &on);
-    hideCheck_->setChecked(!off.visible);
-    recolorCheck_->setChecked(on.fillColor.isValid());
-    blinkCheck_->setChecked(on.blink || off.blink);
-    lampCheck_->setChecked(on.lampOn);
-    morphCheck_->setChecked(on.morphFileId > 0 || off.morphFileId > 0);
-    if (on.morphFileId > 0) {
-        const int idx = symbolFileCombo_->findData(QVariant::fromValue(on.morphFileId));
-        if (idx >= 0) {
-            symbolFileCombo_->setCurrentIndex(idx);
+    if (db_ == 0) {
+        policySummary_->clear();
+        return;
+    }
+    const qint64 grpId = grpCombo_->currentData().toLongLong();
+    const QList<SymbolGrpPolicyInfoRow> policies = db_->symbolPolicies();
+    QStringList lines;
+    for (int i = 0; i < policies.size(); ++i) {
+        const SymbolGrpPolicyInfoRow &row = policies.at(i);
+        if (row.GRPID != grpId) {
+            continue;
         }
+        if (row.POLID == arp::symbols::SymbolCanvasDisplay::colorPolicyPolId()
+            || row.POLID == arp::symbols::SymbolCanvasDisplay::flashPolicyPolId()
+            || row.POLID == arp::symbols::SymbolCanvasDisplay::visibilityPolicyPolId()
+            || row.POLID == arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId()) {
+            lines.append(tr("POLID %1 — %2").arg(row.POLID).arg(row.REMARK));
+        }
+    }
+    if (lines.isEmpty()) {
+        policySummary_->setText(tr("This group has no POLID 1-4 display policies."));
+    } else {
+        policySummary_->setText(lines.join(QString::fromLatin1("\n")));
+    }
+}
+
+void DecisionSignalPanel::fileIdsForGroup(qint64 grpId, qint64 *fileOff, qint64 *fileOn) const
+{
+    qint64 off = 0;
+    qint64 on = 0;
+    if (db_ == 0) {
+        return;
+    }
+    const QList<SymbolFileInfoRow> files = db_->symbolFiles();
+    for (int i = 0; i < files.size(); ++i) {
+        if (files.at(i).GRPID != grpId || files.at(i).FILEID <= 0) {
+            continue;
+        }
+        if (off == 0 || files.at(i).FILEID < off) {
+            off = files.at(i).FILEID;
+        }
+        if (files.at(i).FILEID > on) {
+            on = files.at(i).FILEID;
+        }
+    }
+    if (fileOff != 0) {
+        *fileOff = off;
+    }
+    if (fileOn != 0) {
+        *fileOn = on;
     }
 }
 
@@ -128,9 +153,6 @@ void DecisionSignalPanel::setContext(CanvasDocument *document,
     saveService_ = saveService;
 
     grpCombo_->clear();
-    policyCombo_->clear();
-    symbolFileCombo_->clear();
-    signalCombo_->clear();
     if (db_ == 0) {
         return;
     }
@@ -139,20 +161,8 @@ void DecisionSignalPanel::setContext(CanvasDocument *document,
         grpCombo_->addItem(tr("%1 — %2").arg(grps.at(i).GRPID).arg(grps.at(i).GRPNAME),
                            QVariant::fromValue(grps.at(i).GRPID));
     }
-    const QList<SymbolGrpPolicyInfoRow> policies = db_->symbolPolicies();
-    for (int i = 0; i < policies.size(); ++i) {
-        policyCombo_->addItem(tr("ID %1 GRPID %2 POLID %3")
-                                  .arg(policies.at(i).ID)
-                                  .arg(policies.at(i).GRPID)
-                                  .arg(policies.at(i).POLID),
-                              QVariant::fromValue(policies.at(i).ID));
-    }
-    const QList<SymbolFileInfoRow> files = db_->symbolFiles();
-    for (int i = 0; i < files.size(); ++i) {
-        symbolFileCombo_->addItem(tr("FILEID %1 %2").arg(files.at(i).FILEID).arg(files.at(i).GRANAME),
-                                QVariant::fromValue(files.at(i).FILEID));
-    }
     reloadSignalCombo();
+    reloadPolicySummary();
 }
 
 void DecisionSignalPanel::setSelectedElementId(const QString &elementId)
@@ -184,16 +194,12 @@ bool DecisionSignalPanel::selectedElement(CanvasElement *element) const
 void DecisionSignalPanel::loadFromElement(const CanvasElement &element)
 {
     const ElementDecisionConfig &d = element.decision;
-    if (d.signalKind == PointTableKind::RtAnalog) {
-        signalKindCombo_->setCurrentIndex(1);
-    } else {
-        signalKindCombo_->setCurrentIndex(0);
-    }
+    signalKindCombo_->setCurrentIndex(d.signalKind == PointTableKind::RtAnalog ? 1 : 0);
     reloadSignalCombo();
-    if (d.policyRowId > 0) {
-        const int pidx = policyCombo_->findData(QVariant::fromValue(d.policyRowId));
-        if (pidx >= 0) {
-            policyCombo_->setCurrentIndex(pidx);
+    if (d.GRPID > 0) {
+        const int gidx = grpCombo_->findData(QVariant::fromValue(d.GRPID));
+        if (gidx >= 0) {
+            grpCombo_->setCurrentIndex(gidx);
         }
     }
     if (d.signalId > 0) {
@@ -202,12 +208,7 @@ void DecisionSignalPanel::loadFromElement(const CanvasElement &element)
             signalCombo_->setCurrentIndex(sidx);
         }
     }
-    if (db_ != 0 && d.policyRowId > 0) {
-        SymbolGrpPolicyInfoRow policy;
-        if (db_->findSymbolPolicy(d.policyRowId, &policy)) {
-            loadEffectsFromRemark(policy.REMARK);
-        }
-    }
+    reloadPolicySummary();
 }
 
 void DecisionSignalPanel::onSignalKindChanged()
@@ -215,47 +216,19 @@ void DecisionSignalPanel::onSignalKindChanged()
     reloadSignalCombo();
 }
 
-void DecisionSignalPanel::onPolicyChanged()
+void DecisionSignalPanel::onGroupChanged()
 {
-    if (db_ == 0) {
-        return;
-    }
-    SymbolGrpPolicyInfoRow policy;
-    if (db_->findSymbolPolicy(policyCombo_->currentData().toLongLong(), &policy)) {
-        loadEffectsFromRemark(policy.REMARK);
-    }
-}
-
-DecisionStateEffect DecisionSignalPanel::effectFromUi(int state) const
-{
-    DecisionStateEffect effect;
-    effect.visible = !(hideCheck_->isChecked() && state == 0);
-    if (recolorCheck_->isChecked()) {
-        effect.fillColor = state == 1 ? QColor(0, 204, 0) : QColor(128, 128, 128);
-    }
-    effect.blink = blinkCheck_->isChecked() && state == 1;
-    effect.lampOn = lampCheck_->isChecked() && state == 1;
-    if (morphCheck_->isChecked()) {
-        effect.morphFileId = symbolFileCombo_->currentData().toLongLong();
-    }
-    return effect;
-}
-
-QString DecisionSignalPanel::buildRemarkFromUi() const
-{
-    return DecisionPolicyCodec::encodeRemark(effectFromUi(0), effectFromUi(1));
+    reloadPolicySummary();
 }
 
 void DecisionSignalPanel::onApply()
 {
     CanvasElement scratch;
     if (!selectedElement(&scratch) || document_ == 0 || db_ == 0) {
+        reloadPolicySummary();
         return;
     }
-    const qint64 policyRowId = policyCombo_->currentData().toLongLong();
-    const QString remark = buildRemarkFromUi();
-    db_->updateSymbolPolicyRemark(policyRowId, remark);
-
+    const qint64 grpId = grpCombo_->currentData().toLongLong();
     QList<CanvasElement> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         if (elements[i].id != selectedId_) {
@@ -264,13 +237,13 @@ void DecisionSignalPanel::onApply()
         ElementDecisionConfig &d = elements[i].decision;
         d.signalKind = static_cast<PointTableKind>(signalKindCombo_->currentData().toInt());
         d.signalId = signalCombo_->currentData().toLongLong();
-        d.GRPID = grpCombo_->currentData().toLongLong();
-        d.policyRowId = policyRowId;
-        d.symbolFileId = symbolFileCombo_->currentData().toLongLong();
-        SymbolGrpPolicyInfoRow policy;
-        if (db_->findSymbolPolicy(policyRowId, &policy)) {
-            d.POLID = policy.POLID;
-        }
+        d.GRPID = grpId;
+        d.POLID = 0;
+        d.policyRowId = 0;
+        qint64 fileOff = 0;
+        qint64 fileOn = 0;
+        fileIdsForGroup(grpId, &fileOff, &fileOn);
+        d.symbolFileId = fileOn;
 
         PointBinding binding;
         binding.elementId = selectedId_;
@@ -279,35 +252,42 @@ void DecisionSignalPanel::onApply()
         db_->lookupBindingMeta(d.signalKind, d.signalId, &binding.equipId, &binding.pointId, &binding.unitId,
                                &binding.unitModelId);
         document_->sceneData().setBinding(binding);
-        previewHint_->setText(tr("Rules in SYMBOLGRPPOLICYINFO.REMARK; refs in PICFILEINFO.QTCONTENT."));
         break;
     }
+    reloadPolicySummary();
+    previewHint_->setText(tr("Signal ref stored in PICFILEINFO.QTCONTENT. Appearance uses POLID 1-4."));
 }
 
 void DecisionSignalPanel::onPreview()
 {
     onApply();
-    if (scene_ != 0 && db_ != 0) {
-        SymbolGrpPolicyInfoRow policy;
-        if (db_->findSymbolPolicy(policyCombo_->currentData().toLongLong(), &policy)) {
-            scene_->applyDecisionPreview(selectedId_, policy.REMARK, previewStateSpin_->value());
-        }
+    if (scene_ == 0 || db_ == 0) {
+        return;
     }
-    previewHint_->setText(tr("Preview applied on canvas (studio only)."));
+    const qint64 grpId = grpCombo_->currentData().toLongLong();
+    qint64 fileOff = 0;
+    qint64 fileOn = 0;
+    fileIdsForGroup(grpId, &fileOff, &fileOn);
+    const DecisionPreviewStyle style = decisionPreviewStyle(db_->symbolPolicies(),
+                                                            grpId,
+                                                            previewStateSpin_->value(),
+                                                            fileOff,
+                                                            fileOn);
+    scene_->applyDecisionPreview(selectedId_, style);
+    if (!style.usedColor || !style.usedFlash || !style.usedVisibility || !style.usedMultistate) {
+        previewHint_->setText(tr("Preview missing one of POLID 1-4 for this group."));
+        return;
+    }
+    previewHint_->setText(tr("Preview uses color, flash, visibility, and multistate (POLID 1-4)."));
 }
 
 void DecisionSignalPanel::onSavePolicyRef()
 {
-    if (document_ == 0 || saveService_ == 0 || db_ == 0) {
+    if (document_ == 0 || saveService_ == 0) {
         return;
     }
     onApply();
     QString error;
-    const qint64 policyRowId = policyCombo_->currentData().toLongLong();
-    if (!saveService_->saveSymbolPolicyRemark(policyRowId, buildRemarkFromUi(), &error)) {
-        QMessageBox::warning(this, tr("Save failed"), error);
-        return;
-    }
     CanvasSaveOptions options;
     options.modifyUser = QString::fromLatin1("canvas");
     options.saveUser = QString::fromLatin1("canvas");
@@ -316,10 +296,7 @@ void DecisionSignalPanel::onSavePolicyRef()
         QMessageBox::warning(this, tr("Save failed"), error);
         return;
     }
-    QMessageBox::information(
-        this,
-        tr("Saved"),
-        tr("SYMBOLGRPPOLICYINFO.REMARK and PICFILEINFO.QTCONTENT updated via version channel."));
+    QMessageBox::information(this, tr("Saved"), tr("PICFILEINFO.QTCONTENT updated via version channel."));
 }
 
 } // namespace canvas

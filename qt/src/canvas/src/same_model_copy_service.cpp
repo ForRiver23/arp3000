@@ -405,16 +405,20 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         element.y = tpl.anchor.y() + te.relY + pasteOffset.y();
         element.equipId = targetEquipId;
         if (te.hasDecision) {
-            ElementDecisionConfig &decision = element.decision;
-            decision = te.decision;
+            ElementDecisionConfig decision = te.decision;
+            decision.signalId = 0;
             for (int r = 0; r < rows.size(); ++r) {
                 const SameModelRemapRow &row = rows.at(r);
+                if (!row.ok) {
+                    continue;
+                }
                 if (row.sourceSignalId == te.decision.signalId
-                    && row.tableName == pointTableName(te.decision.signalKind)) {
+                    && row.tableName == QString::fromLatin1(pointTableName(te.decision.signalKind))) {
                     decision.signalId = row.targetSignalId;
                     break;
                 }
             }
+            element.decision = decision;
         }
         data.elements().append(element);
         idMap.insert(te.sourceElementId, element.id);

@@ -59,9 +59,11 @@ private slots:
     void onCaptureTemplate();
     void onPreview();
     void onConfirm();
+    void onTargetChanged();
 
 private:
     void refreshTargets();
+    void invalidatePreview(const QString &reason);
 
     CanvasDocument *document_;
     WiringScene *scene_;
@@ -71,6 +73,9 @@ private:
 
     SameModelTemplate template_;
     bool hasTemplate_;
+    bool previewReady_;
+    bool suppressTargetChange_;
+    qint64 previewTargetId_;
 
     QComboBox *sourceEquipCombo_;
     QComboBox *targetEquipCombo_;

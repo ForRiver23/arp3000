@@ -95,6 +95,9 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
       saveService_(0),
       copyService_(0),
       hasTemplate_(false),
+      previewReady_(false),
+      suppressTargetChange_(false),
+      previewTargetId_(0),
       sourceEquipCombo_(new QComboBox(this)),
       targetEquipCombo_(new QComboBox(this)),
       captureButton_(new QPushButton(tr("Copy bound symbols"), this)),
@@ -124,6 +127,7 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
     connect(captureButton_, SIGNAL(clicked()), this, SLOT(onCaptureTemplate()));
     connect(previewButton_, SIGNAL(clicked()), this, SLOT(onPreview()));
     connect(confirmButton_, SIGNAL(clicked()), this, SLOT(onConfirm()));
+    connect(targetEquipCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onTargetChanged()));
 }
 
 void SameModelCopyPanel::setContext(CanvasDocument *document,
@@ -146,6 +150,8 @@ void SameModelCopyPanel::refreshSourceEquips()
     previewModel_->setRows(QList<SameModelRemapRow>());
     previewSummary_->clear();
     hasTemplate_ = false;
+    previewReady_ = false;
+    previewTargetId_ = 0;
     if (document_ == 0) {
         return;
     }
@@ -159,17 +165,37 @@ void SameModelCopyPanel::refreshSourceEquips()
     }
 }
 
-void SameModelCopyPanel::refreshTargets()
+void SameModelCopyPanel::invalidatePreview(const QString &reason)
 {
-    targetEquipCombo_->clear();
-    if (!hasTemplate_) {
+    previewReady_ = false;
+    previewTargetId_ = 0;
+    previewModel_->setRows(QList<SameModelRemapRow>());
+    if (!reason.isEmpty()) {
+        previewSummary_->setText(reason);
+    }
+}
+
+void SameModelCopyPanel::onTargetChanged()
+{
+    if (suppressTargetChange_) {
         return;
     }
-    const QList<CfgEquipRow> targets = copyService_.targetEquipsSameModel(template_);
-    for (int i = 0; i < targets.size(); ++i) {
-        targetEquipCombo_->addItem(tr("EQUIP %1 (%2)").arg(targets.at(i).EQUIPID).arg(targets.at(i).EQUIPNAME),
-                                 QVariant::fromValue(targets.at(i).EQUIPID));
+    invalidatePreview(tr("Target changed. Refresh the remap preview before confirm."));
+}
+
+void SameModelCopyPanel::refreshTargets()
+{
+    suppressTargetChange_ = true;
+    targetEquipCombo_->clear();
+    if (hasTemplate_) {
+        const QList<CfgEquipRow> targets = copyService_.targetEquipsSameModel(template_);
+        for (int i = 0; i < targets.size(); ++i) {
+            targetEquipCombo_->addItem(tr("EQUIP %1 (%2)").arg(targets.at(i).EQUIPID).arg(targets.at(i).EQUIPNAME),
+                                     QVariant::fromValue(targets.at(i).EQUIPID));
+        }
     }
+    suppressTargetChange_ = false;
+    invalidatePreview(tr("Refresh the remap preview for the selected target before confirm."));
 }
 
 void SameModelCopyPanel::onCaptureTemplate()
@@ -200,6 +226,8 @@ void SameModelCopyPanel::onPreview()
         return;
     }
     previewModel_->setRows(rows);
+    previewReady_ = true;
+    previewTargetId_ = targetId;
     int missing = 0;
     for (int i = 0; i < rows.size(); ++i) {
         if (!rows.at(i).ok) {
@@ -222,6 +250,12 @@ void SameModelCopyPanel::onConfirm()
         return;
     }
     const qint64 targetId = targetEquipCombo_->currentData().toLongLong();
+    if (!previewReady_ || previewTargetId_ != targetId) {
+        QMessageBox::warning(this,
+                             tr("Preview required"),
+                             tr("Refresh the remap preview for this target before confirm."));
+        return;
+    }
     const QList<SameModelRemapRow> rows = previewModel_->rows();
     for (int i = 0; i < rows.size(); ++i) {
         if (!rows.at(i).ok) {

@@ -77,23 +77,27 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
         const char *mime;
     };
     const PaletteEntry entries[] = {
-        {"Circuit Breaker", ""},
-        {"Disconnector", ""},
-        {"Transformer", ""},
-        {"Busbar", ""},
-        {"Earthing Switch", ""},
+        {"Circuit Breaker", "@sym:1"},
+        {"Disconnector", "@sym:1"},
+        {"Transformer", "@sym:1"},
+        {"Busbar", "@sym:1"},
+        {"Earthing Switch", "@sym:1"},
         {"Realtime curve", "@chart:realtime"},
         {"History curve", "@chart:history"},
         {"Statistic chart", "@chart:statistic"},
-        {"Annunciator", ""},
-        {"Signal lamp", ""},
-        {"Soft strap", ""},
-        {"Hard strap", ""},
+        {"Annunciator", "@sym:4"},
+        {"Signal lamp", "@sym:4"},
+        {"Soft strap", "@sym:4"},
+        {"Hard strap", "@sym:4"},
     };
     for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
         QListWidgetItem *item = new QListWidgetItem(tr(entries[i].trKey), palette_);
-        if (entries[i].mime[0] != '\0') {
-            item->setData(Qt::UserRole, QString::fromLatin1(entries[i].mime));
+        QString payload = QString::fromLatin1(entries[i].mime);
+        if (payload.startsWith(QString::fromLatin1("@sym:"))) {
+            payload += QLatin1Char('|') + item->text();
+        }
+        if (!payload.isEmpty()) {
+            item->setData(Qt::UserRole, payload);
         }
     }
 
@@ -223,7 +227,8 @@ void WiringCanvasWidget::onPaletteItemActivated(QListWidgetItem *item)
     if (item == 0 || scene_ == 0) {
         return;
     }
-    scene_->addElementFromPalette(item->text(), QPointF(0.0, 0.0));
+    const QString payload = item->data(Qt::UserRole).toString();
+    scene_->addElementFromPalette(payload.isEmpty() ? item->text() : payload, QPointF(0.0, 0.0));
 }
 
 void WiringCanvasWidget::onElementSelectionChanged(const QString &elementId)

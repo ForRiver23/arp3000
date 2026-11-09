@@ -1,7 +1,6 @@
 #include "arp_canvas/wiring_scene.h"
 
 #include "arp_canvas/chart_schema_records.h"
-#include "arp_canvas/decision_policy_codec.h"
 #include "arp_canvas/signal_point_records.h"
 
 #include <QBrush>
@@ -95,19 +94,14 @@ int NodeGraphicsItem::portAt(const QPointF &scenePos) const
     return -1;
 }
 
-void NodeGraphicsItem::applyDecisionEffect(const QString &policyRemark, int previewState)
+void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style)
 {
-    DecisionStateEffect effect;
-    if (!DecisionPolicyCodec::decodeRemark(policyRemark, previewState, &effect)) {
-        resetDecisionEffect();
-        return;
-    }
-    decisionHidden_ = !effect.visible;
-    decisionFillActive_ = effect.fillColor.isValid();
-    decisionFill_ = effect.fillColor;
-    decisionBlink_ = effect.blink;
-    decisionLampOn_ = effect.lampOn;
-    decisionMorphFileId_ = effect.morphFileId;
+    decisionHidden_ = !style.visible;
+    decisionFillActive_ = style.fillColor.isValid();
+    decisionFill_ = style.fillColor;
+    decisionBlink_ = style.blink;
+    decisionLampOn_ = style.lampOn;
+    decisionMorphFileId_ = style.morphFileId;
     setVisible(!decisionHidden_);
     if (decisionFillActive_) {
         setBrush(QBrush(decisionFill_));
@@ -285,7 +279,15 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
     element.label = kind;
     element.x = scenePos.x();
     element.y = scenePos.y();
-    if (kind.startsWith(QString::fromLatin1("@chart:"))) {
+    if (kind.startsWith(QString::fromLatin1("@sym:"))) {
+        const int bar = kind.indexOf(QLatin1Char('|'));
+        const QString grpText = bar > 0 ? kind.mid(5, bar - 5) : kind.mid(5);
+        element.decision.GRPID = grpText.toLongLong();
+        if (bar > 0) {
+            element.label = kind.mid(bar + 1);
+            element.kind = element.label;
+        }
+    } else if (kind.startsWith(QString::fromLatin1("@chart:"))) {
         const QString sub = kind.mid(7);
         if (sub == QString::fromLatin1("realtime")) {
             element.chart.kind = ChartElementKind::RealtimeCurve;
@@ -383,11 +385,11 @@ void WiringScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
     (void)event;
 }
 
-void WiringScene::applyDecisionPreview(const QString &elementId, const QString &policyRemark, int previewState)
+void WiringScene::applyDecisionPreview(const QString &elementId, const DecisionPreviewStyle &style)
 {
     NodeGraphicsItem *node = findNode(elementId);
     if (node != 0) {
-        node->applyDecisionEffect(policyRemark, previewState);
+        node->applyDecisionEffect(style);
     }
 }
 
