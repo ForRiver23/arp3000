@@ -17,12 +17,12 @@ AccessPage::AccessPage(QWidget* parent)
       m_grant() {
     setObjectName(QString::fromLatin1("page.access"));
     QLabel* hint = new QLabel(
-        StudioUi::tr("After login, menus follow the existing columns of CFGSYSUSER, CFGSYSUSERGROUP, and STDUSERGROUPAUTHORITY."),
+        StudioUi::tr("登录后按 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY 的已有列切换功能菜单。"),
         this);
     hint->setObjectName(QString::fromLatin1("access.hint"));
     hint->setWordWrap(true);
 
-    m_user = new QLabel(StudioUi::tr("Not logged in"), this);
+    m_user = new QLabel(StudioUi::tr("未登录"), this);
     m_user->setObjectName(QString::fromLatin1("access.user"));
     m_user->setWordWrap(true);
 
@@ -31,15 +31,15 @@ AccessPage::AccessPage(QWidget* parent)
     m_summary->setWordWrap(true);
 
     m_gap = new QLabel(
-        StudioUi::tr("Object-level permissions are not implemented: rows are not filtered by substation, bay, equipment, or point. Monitor and interlock bits only switch pages."),
+        StudioUi::tr("对象级权限未实现：不按厂站、间隔、设备或点过滤。监视权限位和五防权限位只作为页面开关。"),
         this);
     m_gap->setObjectName(QString::fromLatin1("access.gap"));
     m_gap->setWordWrap(true);
 
     QFormLayout* form = new QFormLayout;
     StudioStyle::polish(form);
-    form->addRow(StudioUi::tr("Current user"), m_user);
-    form->addRow(StudioUi::tr("Menu"), m_summary);
+    form->addRow(StudioUi::tr("当前用户"), m_user);
+    form->addRow(StudioUi::tr("菜单"), m_summary);
 
     QVBoxLayout* root = new QVBoxLayout(this);
     StudioStyle::polish(root);
@@ -57,20 +57,20 @@ void AccessPage::changeEvent(QEvent* event) {
     }
     QLabel* hint = findChild<QLabel*>(QString::fromLatin1("access.hint"));
     if (hint != nullptr) {
-        hint->setText(StudioUi::tr("After login, menus follow the existing columns of CFGSYSUSER, CFGSYSUSERGROUP, and STDUSERGROUPAUTHORITY."));
+        hint->setText(StudioUi::tr("登录后按 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY 的已有列切换功能菜单。"));
     }
     if (m_gap != nullptr) {
-        m_gap->setText(StudioUi::tr("Object-level permissions are not implemented: rows are not filtered by substation, bay, equipment, or point. Monitor and interlock bits only switch pages."));
+        m_gap->setText(StudioUi::tr("对象级权限未实现：不按厂站、间隔、设备或点过滤。监视权限位和五防权限位只作为页面开关。"));
     }
     QFormLayout* form = findChild<QFormLayout*>();
     if (form != nullptr) {
         QWidget* userLabel = form->labelForField(m_user);
         QWidget* menuLabel = form->labelForField(m_summary);
         if (userLabel != nullptr) {
-            static_cast<QLabel*>(userLabel)->setText(StudioUi::tr("Current user"));
+            static_cast<QLabel*>(userLabel)->setText(StudioUi::tr("当前用户"));
         }
         if (menuLabel != nullptr) {
-            static_cast<QLabel*>(menuLabel)->setText(StudioUi::tr("Menu"));
+            static_cast<QLabel*>(menuLabel)->setText(StudioUi::tr("菜单"));
         }
     }
     showGrant(m_grant);
@@ -79,7 +79,7 @@ void AccessPage::changeEvent(QEvent* event) {
 void AccessPage::showGrant(const MenuGrant& grant) {
     m_grant = grant;
     if (!grant.loggedIn) {
-        m_user->setText(StudioUi::tr("Not logged in"));
+        m_user->setText(StudioUi::tr("未登录"));
     } else if (grant.personName.trimmed().isEmpty()) {
         m_user->setText(StudioUi::tr("PERSONID=%1").arg(grant.personId));
     } else {
@@ -87,13 +87,13 @@ void AccessPage::showGrant(const MenuGrant& grant) {
     }
     QStringList lines;
     for (int page = 0; page < kStudioPageCount; ++page) {
-        QString line = studioPageTitle(page) + StudioUi::tr(":");
+        QString line = studioPageTitle(page) + StudioUi::tr("：");
         if (!grant.pages[page].visible) {
-            line += StudioUi::tr("Hidden");
+            line += StudioUi::tr("隐藏");
         } else if (grant.pages[page].writable) {
-            line += StudioUi::tr("Visible, editable");
+            line += StudioUi::tr("可见，可改");
         } else {
-            line += StudioUi::tr("Visible, read-only");
+            line += StudioUi::tr("可见，只读");
         }
         lines.append(line);
     }

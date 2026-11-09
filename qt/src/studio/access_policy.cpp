@@ -83,25 +83,25 @@ void grantPage(MenuGrant* grant, int page, bool visible, bool writable) {
 QString studioPageTitle(int page) {
     switch (page) {
     case PagePrimary:
-        return StudioUi::tr("Primary equipment");
+        return StudioUi::tr("一次设备");
     case PagePoints:
-        return StudioUi::tr("Points");
+        return StudioUi::tr("四遥点表");
     case PagePorts:
-        return StudioUi::tr("Ports");
+        return StudioUi::tr("前置端口");
     case PageNodes:
-        return StudioUi::tr("Nodes");
+        return StudioUi::tr("节点与主备");
     case PageMessages:
-        return StudioUi::tr("Messages");
+        return StudioUi::tr("报文监视");
     case PageUsers:
-        return StudioUi::tr("Users");
+        return StudioUi::tr("用户");
     case PageAccess:
-        return StudioUi::tr("Access");
+        return StudioUi::tr("权限");
     case PageDatabase:
-        return StudioUi::tr("Database");
+        return StudioUi::tr("数据库");
     case PageDbMaint:
-        return StudioUi::tr("Database maintenance");
+        return StudioUi::tr("数据库维护");
     case PageRealtime:
-        return StudioUi::tr("Realtime data");
+        return StudioUi::tr("实时数据");
     default:
         return QString();
     }

@@ -4,8 +4,9 @@
 #include <QCoreApplication>
 #include <QString>
 
-/* English source strings for every user-visible studio phrase.
- * lupdate records StudioUi::tr("...") into qt/i18n/arp3000_*.ts.
+/* Chinese source strings for every user-visible studio phrase.
+ * lupdate records StudioUi::tr calls into qt/i18n/arp3000_*.ts.
+ * zh_CN is the default. en_US is a translation catalog.
  */
 class StudioUi {
     Q_DECLARE_TR_FUNCTIONS(StudioUi)

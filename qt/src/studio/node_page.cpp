@@ -29,7 +29,7 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
       m_writable(false) {
     setObjectName(QString::fromLatin1("page.nodes"));
     QLabel* hint = new QLabel(
-        StudioUi::tr("Shows host/standby role, dual network, and NIC status, and can swap host and standby. Node addresses are not shown or written on this page."),
+        StudioUi::tr("只显示主备角色、双网和网卡状态，并可对调主机与备机。节点地址不在本页显示，也不写入。"),
         this);
     hint->setObjectName(QString::fromLatin1("node.hint"));
     hint->setWordWrap(true);
@@ -52,7 +52,7 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
     m_card2 = new QLabel(this);
     m_card2->setObjectName(QString::fromLatin1("node.card2"));
 
-    m_swap = new QPushButton(StudioUi::tr("Swap host and standby"), this);
+    m_swap = new QPushButton(StudioUi::tr("主备对调"), this);
     m_swap->setObjectName(QString::fromLatin1("node.swap"));
     connect(m_swap, SIGNAL(clicked(bool)), this, SLOT(onSwap()));
     setWritable(false);
@@ -60,10 +60,10 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
     QWidget* summary = new QWidget(this);
     QFormLayout* form = new QFormLayout(summary);
     StudioStyle::polish(form);
-    form->addRow(StudioUi::tr("Role"), m_role);
-    form->addRow(StudioUi::tr("Dual network"), m_dual);
-    form->addRow(StudioUi::tr("NIC 1"), m_card1);
-    form->addRow(StudioUi::tr("NIC 2"), m_card2);
+    form->addRow(StudioUi::tr("角色"), m_role);
+    form->addRow(StudioUi::tr("双网"), m_dual);
+    form->addRow(StudioUi::tr("网卡1"), m_card1);
+    form->addRow(StudioUi::tr("网卡2"), m_card2);
     form->addRow(QString(), m_swap);
 
     QSplitter* split = new QSplitter(Qt::Vertical, this);
@@ -122,10 +122,10 @@ void NodePage::changeEvent(QEvent* event) {
     }
     QLabel* hint = findChild<QLabel*>(QString::fromLatin1("node.hint"));
     if (hint != nullptr) {
-        hint->setText(StudioUi::tr("Shows host/standby role, dual network, and NIC status, and can swap host and standby. Node addresses are not shown or written on this page."));
+        hint->setText(StudioUi::tr("只显示主备角色、双网和网卡状态，并可对调主机与备机。节点地址不在本页显示，也不写入。"));
     }
     if (m_swap != nullptr) {
-        m_swap->setText(StudioUi::tr("Swap host and standby"));
+        m_swap->setText(StudioUi::tr("主备对调"));
     }
     QFormLayout* form = findChild<QFormLayout*>();
     if (form != nullptr) {
@@ -134,16 +134,16 @@ void NodePage::changeEvent(QEvent* event) {
         QWidget* card1Label = form->labelForField(m_card1);
         QWidget* card2Label = form->labelForField(m_card2);
         if (roleLabel != nullptr) {
-            static_cast<QLabel*>(roleLabel)->setText(StudioUi::tr("Role"));
+            static_cast<QLabel*>(roleLabel)->setText(StudioUi::tr("角色"));
         }
         if (dualLabel != nullptr) {
-            static_cast<QLabel*>(dualLabel)->setText(StudioUi::tr("Dual network"));
+            static_cast<QLabel*>(dualLabel)->setText(StudioUi::tr("双网"));
         }
         if (card1Label != nullptr) {
-            static_cast<QLabel*>(card1Label)->setText(StudioUi::tr("NIC 1"));
+            static_cast<QLabel*>(card1Label)->setText(StudioUi::tr("网卡1"));
         }
         if (card2Label != nullptr) {
-            static_cast<QLabel*>(card2Label)->setText(StudioUi::tr("NIC 2"));
+            static_cast<QLabel*>(card2Label)->setText(StudioUi::tr("网卡2"));
         }
     }
     updateSummary();
@@ -152,10 +152,10 @@ void NodePage::changeEvent(QEvent* event) {
 void NodePage::updateSummary() {
     const int source = currentSource();
     const QString table = QLatin1String("RTNODEINFO");
-    QString role = StudioUi::tr("Not selected");
-    QString dual = StudioUi::tr("Not selected");
-    QString card1 = StudioUi::tr("Not selected");
-    QString card2 = StudioUi::tr("Not selected");
+    QString role = StudioUi::tr("未选择");
+    QString dual = StudioUi::tr("未选择");
+    QString card1 = StudioUi::tr("未选择");
+    QString card2 = StudioUi::tr("未选择");
     StudioTone card1Tone = StudioTone::None;
     StudioTone card2Tone = StudioTone::None;
     if (source >= 0) {
@@ -164,16 +164,16 @@ void NodePage::updateSummary() {
         const QString first = m_store->cell(table, source, QLatin1String("CARD1STATUS"));
         const QString second = m_store->cell(table, source, QLatin1String("CARD2STATUS"));
         if (host == QLatin1String("1")) {
-            role = StudioUi::tr("Host");
+            role = StudioUi::tr("主机");
         } else if (host == QLatin1String("0")) {
-            role = StudioUi::tr("Standby");
+            role = StudioUi::tr("备机");
         } else {
             role = host;
         }
         if (net == QLatin1String("1")) {
-            dual = StudioUi::tr("Dual network");
+            dual = StudioUi::tr("双网");
         } else if (net == QLatin1String("0")) {
-            dual = StudioUi::tr("Single network");
+            dual = StudioUi::tr("单网");
         } else {
             dual = net;
         }
@@ -211,9 +211,9 @@ void NodePage::onSwap() {
     QString error;
     if (!m_store->swapHostSlave(currentSource(), &error)) {
         QMessageBox box(this);
-        box.setWindowTitle(StudioUi::tr("Swap host and standby"));
+        box.setWindowTitle(StudioUi::tr("主备对调"));
         box.setText(error);
-        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
     }
 }

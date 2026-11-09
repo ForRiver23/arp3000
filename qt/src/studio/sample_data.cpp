@@ -44,7 +44,7 @@ bool addPoint(StudioStore* store, const char* table, const char* pk, const char*
     QVector<QString> row = store->blankRow(tableName);
     if (def == nullptr || row.size() != def->columns.size()) {
         if (error != nullptr) {
-            *error = StudioUi::tr("The point table is missing");
+            *error = StudioUi::tr("缺少点表");
         }
         return false;
     }
@@ -217,9 +217,9 @@ bool fillSampleData(StudioStore* store, QString* error) {
         for (int i = 0; i < 3; ++i) {
             QString portName = StudioUi::tr("CAN");
             if (i == 0) {
-                portName = StudioUi::tr("Serial port");
+                portName = StudioUi::tr("串口");
             } else if (i == 1) {
-                portName = StudioUi::tr("Network port");
+                portName = StudioUi::tr("网口");
             }
             QVector<QString> row = store->blankRow(QLatin1String("CFGCOMMPORT"));
             if (!setColumn(&row, def, "PORTID", QString::fromLatin1(ids[i]), error)
@@ -267,14 +267,14 @@ bool fillSampleData(StudioStore* store, QString* error) {
     }
     {
         /* 维护组是超级用户组。监视组只用监视位。标准组 SAMEAUTHORITY=1，功能位取 STD 的 4（前置端口）。 */
-        if (!addGroup(store, "1", StudioUi::tr("Maintainer"), "0", "0", "1", "1", "1", "0", "0", "0", "-1", "-1", error)
-            || !addGroup(store, "2", StudioUi::tr("Monitor"), "0", "0", "0", "0", "1", "0", "0", "0", "-1", "0", error)
-            || !addGroup(store, "3", StudioUi::tr("Standard"), "0", "1", "0", "1", "1", "0", "0", "0", "0", "0", error)
-            || !addUser(store, "1", StudioUi::tr("Maintainer"), "1", "0", "1", "1", "0", "0", "0", "-1", "-1", error)
-            || !addUser(store, "2", StudioUi::tr("Monitor"), "2", "0", "0", "1", "0", "0", "0", "-1", "0", error)
-            || !addUser(store, "3", StudioUi::tr("Standard"), "3", "63", "0", "0", "0", "0", "0", "0", "0", error)
-            || !addStandard(store, "2", StudioUi::tr("Monitor"), "1", error)
-            || !addStandard(store, "3", StudioUi::tr("Standard"), "4", error)) {
+        if (!addGroup(store, "1", StudioUi::tr("维护"), "0", "0", "1", "1", "1", "0", "0", "0", "-1", "-1", error)
+            || !addGroup(store, "2", StudioUi::tr("监视"), "0", "0", "0", "0", "1", "0", "0", "0", "-1", "0", error)
+            || !addGroup(store, "3", StudioUi::tr("标准"), "0", "1", "0", "1", "1", "0", "0", "0", "0", "0", error)
+            || !addUser(store, "1", StudioUi::tr("维护"), "1", "0", "1", "1", "0", "0", "0", "-1", "-1", error)
+            || !addUser(store, "2", StudioUi::tr("监视"), "2", "0", "0", "1", "0", "0", "0", "-1", "0", error)
+            || !addUser(store, "3", StudioUi::tr("标准"), "3", "63", "0", "0", "0", "0", "0", "0", "0", error)
+            || !addStandard(store, "2", StudioUi::tr("监视"), "1", error)
+            || !addStandard(store, "3", StudioUi::tr("标准"), "4", error)) {
             return false;
         }
     }
@@ -283,9 +283,9 @@ bool fillSampleData(StudioStore* store, QString* error) {
     for (int i = 0; i < categories.size(); ++i) {
         MessageRecord message;
         message.timeText = QString::fromLatin1("2026-01-01 08:00:%1").arg(i, 2, 10, QLatin1Char('0'));
-        message.direction = (i % 2 == 0) ? StudioUi::tr("Uplink") : StudioUi::tr("Downlink");
-        message.moduleName = (i % 2 == 0) ? StudioUi::tr("Front end") : StudioUi::tr("Acquisition");
-        message.netName = (i % 2 == 0) ? StudioUi::tr("Network A") : StudioUi::tr("Network B");
+        message.direction = (i % 2 == 0) ? StudioUi::tr("上行") : StudioUi::tr("下行");
+        message.moduleName = (i % 2 == 0) ? StudioUi::tr("前置") : StudioUi::tr("采集");
+        message.netName = (i % 2 == 0) ? StudioUi::tr("A网") : StudioUi::tr("B网");
         message.category = categories.at(i);
         message.hexText = QString::fromLatin1("0%1 00 01 02").arg(i);
         store->appendMessage(message);

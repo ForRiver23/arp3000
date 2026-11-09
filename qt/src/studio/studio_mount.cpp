@@ -65,20 +65,20 @@ protected:
 private:
     void retranslate() {
         if (m_kind == MountMessages) {
-            m_heading->setText(StudioUi::tr("Message monitor"));
-            m_body->setText(StudioUi::tr("Mounted from arp_proto_page. This shell does not implement the monitor."));
+            m_heading->setText(StudioUi::tr("报文监视"));
+            m_body->setText(StudioUi::tr("挂自 arp_proto_page。本壳不实现报文监视。"));
         } else if (m_kind == MountPorts) {
-            m_heading->setText(StudioUi::tr("Communication ports"));
-            m_body->setText(StudioUi::tr("Mounted from arp_commcfg. This shell does not implement the port page."));
+            m_heading->setText(StudioUi::tr("前置端口"));
+            m_body->setText(StudioUi::tr("挂自 arp_commcfg。本壳不实现前置端口页。"));
         } else if (m_kind == MountDatabase) {
-            m_heading->setText(StudioUi::tr("Database"));
-            m_body->setText(StudioUi::tr("Mounted from arp_dbcfg. This shell does not implement the database page."));
+            m_heading->setText(StudioUi::tr("数据库"));
+            m_body->setText(StudioUi::tr("挂自 arp_dbcfg。本壳不实现数据库页。"));
         } else if (m_kind == MountDbMaint) {
-            m_heading->setText(StudioUi::tr("Database maintenance"));
-            m_body->setText(StudioUi::tr("Mounted from arp_dbmaint. This shell does not implement import, export, upgrade, backup, or cleanup."));
+            m_heading->setText(StudioUi::tr("数据库维护"));
+            m_body->setText(StudioUi::tr("挂自 arp_dbmaint。本壳不实现导入、导出、升级、备份或清理。"));
         } else {
-            m_heading->setText(StudioUi::tr("Realtime data"));
-            m_body->setText(StudioUi::tr("Mounted from arp_realtime. This shell does not implement the six tabs."));
+            m_heading->setText(StudioUi::tr("实时数据"));
+            m_body->setText(StudioUi::tr("挂自 arp_realtime。本壳不实现六个页签。"));
         }
     }
 
