@@ -35,6 +35,8 @@ public:
     MonitorRecord recordAt(int row) const;
     DualNetChannel dualNetAt(int row) const;
 
+    QString displayText(const MonitorRecord& record, int column) const;
+
 private:
     MonitorRecordList records_;
 };

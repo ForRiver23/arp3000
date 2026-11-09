@@ -40,15 +40,7 @@ using proto_debug::kCatRaw;
 using proto_debug::kDirReceive;
 using proto_debug::kDirSend;
 
-const char* monitorModuleLabel(MonitorModule module);
-const char* messageCategoryLabel(MessageCategory category);
-const char* messageDirectionLabel(MessageDirection direction);
-
-QString formatRecordTime(const QDateTime& time);
 QString formatHexText(const QByteArray& raw);
-QString formatDualNetColumn(const DualNetChannel& channel);
-QString formatDualNetSummary(const DualNetChannel& channel);
-
 MonitorRecord makeEmptyRecord();
 
 #else
@@ -105,15 +97,7 @@ struct MonitorRecord {
     MonitorRecord();
 };
 
-const char* monitorModuleLabel(MonitorModule module);
-const char* messageCategoryLabel(MessageCategory category);
-const char* messageDirectionLabel(MessageDirection direction);
-
-QString formatRecordTime(const QDateTime& time);
 QString formatHexText(const QByteArray& raw);
-QString formatDualNetColumn(const DualNetChannel& channel);
-QString formatDualNetSummary(const DualNetChannel& channel);
-
 MonitorRecord makeEmptyRecord();
 
 #endif

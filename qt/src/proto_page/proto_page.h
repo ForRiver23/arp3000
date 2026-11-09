@@ -6,6 +6,7 @@
 #include "monitor_table_model.h"
 #include "proto_monitor_page.h"
 #include "proto_page_style.h"
+#include "proto_page_ui.h"
 #include "record_bridge.h"
 
 #endif

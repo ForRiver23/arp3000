@@ -1,5 +1,6 @@
 #include "monitor_table_model.h"
 #include "proto_monitor_page.h"
+#include "proto_page_ui.h"
 
 #include <QApplication>
 #include <QStringList>
@@ -11,7 +12,7 @@ int main(int argc, char* argv[]) {
     const bool smoke = args.contains(QLatin1String("--smoke"));
 
     arp::proto_page::ProtoMonitorPage page;
-    page.setWindowTitle(QString::fromUtf8("报文监视页演示"));
+    page.setWindowTitle(arp::proto_page::ProtoPageUi::demoWindowTitle());
     page.resize(1024, 640);
     page.loadDemoRecords();
 

@@ -16,6 +16,7 @@ find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
 set(_arp_proto_page_sources
   aligned_record.cpp
+  proto_page_ui.cpp
   monitor_table_model.cpp
   dual_net_status_bar.cpp
   proto_monitor_page.cpp

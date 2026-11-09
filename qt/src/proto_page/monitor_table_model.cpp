@@ -1,55 +1,9 @@
 #include "monitor_table_model.h"
 
-#include <QStringList>
+#include "proto_page_ui.h"
 
 namespace arp {
 namespace proto_page {
-namespace {
-
-QString columnTitle(int column) {
-    switch (column) {
-    case MonitorTableModel::kColTime:
-        return QString::fromUtf8("时间");
-    case MonitorTableModel::kColDirection:
-        return QString::fromUtf8("方向");
-    case MonitorTableModel::kColModule:
-        return QString::fromUtf8("模块");
-    case MonitorTableModel::kColDualNet:
-        return QString::fromUtf8("A/B 网");
-    case MonitorTableModel::kColCategory:
-        return QString::fromUtf8("报文类别");
-    case MonitorTableModel::kColHex:
-        return QString::fromUtf8("十六进制原文");
-    default:
-        break;
-    }
-    return QString();
-}
-
-QString cellText(const MonitorRecord& record, int column) {
-    switch (column) {
-    case MonitorTableModel::kColTime:
-        return formatRecordTime(record.time);
-    case MonitorTableModel::kColDirection:
-        return QString::fromUtf8(messageDirectionLabel(record.direction));
-    case MonitorTableModel::kColModule:
-        return QString::fromUtf8(monitorModuleLabel(record.module));
-    case MonitorTableModel::kColDualNet:
-        return formatDualNetColumn(record.dualNet);
-    case MonitorTableModel::kColCategory:
-        return QString::fromUtf8(messageCategoryLabel(record.category));
-    case MonitorTableModel::kColHex:
-        if (!record.hexText.isEmpty()) {
-            return record.hexText;
-        }
-        return formatHexText(record.raw);
-    default:
-        break;
-    }
-    return QString();
-}
-
-}  // namespace
 
 MonitorTableModel::MonitorTableModel(QObject* parent)
     : QAbstractTableModel(parent),
@@ -70,6 +24,29 @@ int MonitorTableModel::columnCount(const QModelIndex& parent) const {
     return kColCount;
 }
 
+QString MonitorTableModel::displayText(const MonitorRecord& record, int column) const {
+    switch (column) {
+    case kColTime:
+        return ProtoPageUi::recordTimeText(record.time);
+    case kColDirection:
+        return ProtoPageUi::directionText(record.direction);
+    case kColModule:
+        return ProtoPageUi::moduleText(record.module);
+    case kColDualNet:
+        return ProtoPageUi::dualNetColumnText(record.dualNet);
+    case kColCategory:
+        return ProtoPageUi::categoryText(record.category);
+    case kColHex:
+        if (!record.hexText.isEmpty()) {
+            return record.hexText;
+        }
+        return formatHexText(record.raw);
+    default:
+        break;
+    }
+    return QString();
+}
+
 QVariant MonitorTableModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid()) {
         return QVariant();
@@ -81,7 +58,7 @@ QVariant MonitorTableModel::data(const QModelIndex& index, int role) const {
     }
     const MonitorRecord& record = records_.at(row);
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
-        return cellText(record, column);
+        return displayText(record, column);
     }
     if (role == Qt::TextAlignmentRole && column == kColHex) {
         return QVariant(Qt::AlignLeft | Qt::AlignVCenter);
@@ -96,7 +73,23 @@ QVariant MonitorTableModel::headerData(int section, Qt::Orientation orientation,
     if (section < 0 || section >= kColCount) {
         return QVariant();
     }
-    return columnTitle(section);
+    switch (section) {
+    case kColTime:
+        return tr("时间");
+    case kColDirection:
+        return tr("方向");
+    case kColModule:
+        return tr("模块");
+    case kColDualNet:
+        return tr("A/B 网");
+    case kColCategory:
+        return tr("报文类别");
+    case kColHex:
+        return tr("十六进制原文");
+    default:
+        break;
+    }
+    return QVariant();
 }
 
 Qt::ItemFlags MonitorTableModel::flags(const QModelIndex& index) const {
