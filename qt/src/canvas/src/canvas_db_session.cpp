@@ -37,7 +37,7 @@ bool MockCanvasDbSession::exec(const QString &sql, QString *errorMessage)
     (void)errorMessage;
     if (!opened_) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("数据库未打开");
+            *errorMessage = canvasTr("Database is not open");
         }
         return false;
     }
@@ -55,7 +55,7 @@ bool MockCanvasDbSession::query(const QString &sql,
     (void)userData;
     if (!opened_) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("数据库未打开");
+            *errorMessage = canvasTr("Database is not open");
         }
         return false;
     }

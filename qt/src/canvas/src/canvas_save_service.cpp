@@ -33,13 +33,13 @@ bool CanvasSaveService::saveDocument(CanvasDocument *document,
 {
     if (document == 0) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("文档为空");
+            *errorMessage = canvasTr("Document is empty");
         }
         return false;
     }
     if (session_ == 0 || versionChannel_ == 0) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("写库会话未配置");
+            *errorMessage = canvasTr("Database session not configured");
         }
         return false;
     }
@@ -55,7 +55,7 @@ bool CanvasSaveService::saveDocument(CanvasDocument *document,
     VersionChannelParams params;
     params.modifyLogId = QDateTime::currentMSecsSinceEpoch() % 1000000000LL;
     params.indexId = pic.picId;
-    params.modifyContent = canvasTr("画布保存");
+    params.modifyContent = canvasTr("Canvas save");
     params.saveHistory = 1;
     params.modifyUser = options.modifyUser;
     params.saveUser = options.saveUser;

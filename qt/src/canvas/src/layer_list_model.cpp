@@ -97,7 +97,7 @@ void LayerListModel::addLayer()
     }
     CanvasLayer layer;
     layer.id = QUuid::createUuid().toString();
-    layer.name = tr("新图层");
+    layer.name = tr("New Layer");
     layer.visible = true;
     layer.locked = false;
     layer.zOrder = document_->sceneData().layers().size();

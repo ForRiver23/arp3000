@@ -58,7 +58,7 @@ void CanvasSceneData::ensureDefaultLayers()
     }
     CanvasLayer layer;
     layer.id = QString::fromLatin1("layer-default");
-    layer.name = canvasTr("默认图层");
+    layer.name = canvasTr("Default Layer");
     layer.visible = true;
     layer.locked = false;
     layer.zOrder = 0;
@@ -85,7 +85,7 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
     stream >> magic >> version;
     if (stream.status() != QDataStream::Ok || magic != kFormatMagic || version != kFormatVersion) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("QTCONTENT 格式无效");
+            *errorMessage = canvasTr("Invalid QTCONTENT format");
         }
         return false;
     }
@@ -129,7 +129,7 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
 
     if (stream.status() != QDataStream::Ok) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("读取 QTCONTENT 失败");
+            *errorMessage = canvasTr("Failed to read QTCONTENT");
         }
         return false;
     }

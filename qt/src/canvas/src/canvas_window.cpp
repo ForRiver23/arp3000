@@ -12,22 +12,23 @@ namespace canvas {
 
 CanvasWindow::CanvasWindow(QWidget *parent) : QMainWindow(parent), canvasWidget_(new WiringCanvasWidget(this))
 {
-    setWindowTitle(tr("接线画布"));
+    setWindowTitle(tr("Wiring Canvas"));
     setCentralWidget(canvasWidget_);
-    statusBar()->showMessage(tr("就绪"));
+    statusBar()->showMessage(tr("Ready"));
+    setMinimumSize(1000, 640);
 
-    QMenu *fileMenu = menuBar()->addMenu(tr("文件"));
-    QAction *openSample = fileMenu->addAction(tr("打开示例画面"));
+    QMenu *fileMenu = menuBar()->addMenu(tr("File"));
+    QAction *openSample = fileMenu->addAction(tr("Open Sample Diagram"));
     connect(openSample, SIGNAL(triggered()), this, SLOT(onOpenSample()));
     fileMenu->addSeparator();
-    QAction *quit = fileMenu->addAction(tr("退出"));
+    QAction *quit = fileMenu->addAction(tr("Quit"));
     connect(quit, SIGNAL(triggered()), this, SLOT(close()));
 
-    QMenu *helpMenu = menuBar()->addMenu(tr("帮助"));
-    QAction *about = helpMenu->addAction(tr("关于"));
+    QMenu *helpMenu = menuBar()->addMenu(tr("Help"));
+    QAction *about = helpMenu->addAction(tr("About"));
     connect(about, SIGNAL(triggered()), this, SLOT(onAbout()));
 
-    resize(1100, 700);
+    resize(1180, 720);
     openSampleDocument();
 }
 
@@ -35,7 +36,7 @@ void CanvasWindow::openSampleDocument()
 {
     MockCanvasData::fillSampleDocument(&document_);
     canvasWidget_->setDocument(&document_);
-    statusBar()->showMessage(tr("已加载示例画面"));
+    statusBar()->showMessage(tr("Sample diagram loaded"));
 }
 
 void CanvasWindow::onOpenSample()
@@ -47,8 +48,10 @@ void CanvasWindow::onAbout()
 {
     QMessageBox::information(
         this,
-        tr("接线画布"),
-        tr("拖放图元、连线、图层与点表绑点写回。\n仅使用 PICFILEINFO / SCENEFILEINFO / PICENGINEERINFO 与五遥点表已有列。"));
+        tr("Wiring Canvas"),
+        tr("Drag-and-drop symbols, wiring, layers, and point-table bindings.\n"
+           "Uses only existing PICFILEINFO / SCENEFILEINFO / PICENGINEERINFO columns "
+           "and the five telecontrol point tables."));
 }
 
 } // namespace canvas

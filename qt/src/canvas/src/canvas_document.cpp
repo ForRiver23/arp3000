@@ -40,7 +40,7 @@ QString CanvasDocument::displayTitle() const
     if (!picFile_.picFileName.isEmpty()) {
         return picFile_.picFileName;
     }
-    return canvasTr("未命名接线图");
+    return canvasTr("Unnamed Wiring Diagram");
 }
 
 } // namespace canvas

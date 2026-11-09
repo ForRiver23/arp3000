@@ -73,17 +73,6 @@ target_link_libraries(arp_canvas
 
 target_compile_options(arp_canvas PRIVATE -Wall -Wextra)
 
-set(ARP_CANVAS_TS
-    i18n/arp_canvas_zh.ts
-    i18n/arp_canvas_en.ts
-)
-
-find_package(Qt5 QUIET COMPONENTS LinguistTools)
-if(Qt5LinguistTools_FOUND)
-    qt5_add_translation(ARP_CANVAS_QM ${ARP_CANVAS_TS})
-    add_custom_target(arp_canvas_translations DEPENDS ${ARP_CANVAS_QM})
-endif()
-
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_canvas_demo demo/main.cpp)
     target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)

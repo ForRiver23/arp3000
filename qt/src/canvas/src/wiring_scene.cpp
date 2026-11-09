@@ -134,7 +134,7 @@ void WiringScene::rebuildFromDocument()
         addItem(node);
         const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
         if (binding != 0 && binding->signalId > 0) {
-            node->setToolTip(tr("绑点 %1:%2").arg(pointTableName(binding->tableKind)).arg(binding->signalId));
+            node->setToolTip(tr("Binding %1:%2").arg(pointTableName(binding->tableKind)).arg(binding->signalId));
         }
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();

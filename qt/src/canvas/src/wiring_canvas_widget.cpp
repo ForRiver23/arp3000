@@ -9,6 +9,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSizePolicy>
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <QMimeData>
@@ -53,7 +54,7 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
       bindPanel_(new PointBindPanel(this)),
       palette_(new PaletteListWidget(this)),
       caption_(new QLabel(this)),
-      saveButton_(new QPushButton(tr("保存到库（版本通道）"), this)),
+      saveButton_(new QPushButton(tr("Save to Database (Version Channel)"), this)),
       splitter_(new QSplitter(Qt::Horizontal, this)),
       dbSession_(0),
       versionChannel_(0),
@@ -65,7 +66,8 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
     bindPanel_->setScene(scene_);
 
     QStringList kinds;
-    kinds << tr("断路器") << tr("隔离开关") << tr("变压器") << tr("母线") << tr("接地刀闸");
+    kinds << tr("Circuit Breaker") << tr("Disconnector") << tr("Transformer") << tr("Busbar")
+          << tr("Earthing Switch");
     palette_->addItems(kinds);
 
     connect(scene_, SIGNAL(elementSelectionChanged(QString)), this, SLOT(onElementSelectionChanged(QString)));
@@ -82,24 +84,33 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
 void WiringCanvasWidget::buildUi()
 {
     QVBoxLayout *root = new QVBoxLayout(this);
-    caption_->setText(tr("接线画布"));
+    root->setContentsMargins(8, 8, 8, 8);
+    root->setSpacing(8);
+
+    caption_->setText(tr("Wiring Canvas"));
+    caption_->setWordWrap(true);
     root->addWidget(caption_);
 
-    QGroupBox *layerBox = new QGroupBox(tr("图层"), splitter_);
+    QGroupBox *layerBox = new QGroupBox(tr("Layers"), splitter_);
+    layerBox->setMinimumWidth(140);
     QVBoxLayout *layerLayout = new QVBoxLayout(layerBox);
     layerView_->setModel(layerModel_);
-    layerLayout->addWidget(layerView_);
-    QPushButton *addLayer = new QPushButton(tr("添加图层"), layerBox);
+    layerLayout->addWidget(layerView_, 1);
+    QPushButton *addLayer = new QPushButton(tr("Add Layer"), layerBox);
+    addLayer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     layerLayout->addWidget(addLayer);
     connect(addLayer, SIGNAL(clicked()), layerModel_, SLOT(addLayer()));
 
-    QGroupBox *canvasBox = new QGroupBox(tr("画布"), splitter_);
+    QGroupBox *canvasBox = new QGroupBox(tr("Canvas"), splitter_);
     QVBoxLayout *canvasLayout = new QVBoxLayout(canvasBox);
     canvasLayout->addWidget(view_, 1);
 
-    QGroupBox *rightBox = new QGroupBox(tr("图元与绑点"), splitter_);
+    QGroupBox *rightBox = new QGroupBox(tr("Symbols and Bindings"), splitter_);
+    rightBox->setMinimumWidth(300);
     QVBoxLayout *rightLayout = new QVBoxLayout(rightBox);
-    rightLayout->addWidget(new QLabel(tr("拖放到画布"), rightBox));
+    QLabel *dragHint = new QLabel(tr("Drag onto canvas"), rightBox);
+    dragHint->setWordWrap(true);
+    rightLayout->addWidget(dragHint);
     rightLayout->addWidget(palette_);
     rightLayout->addWidget(bindPanel_, 1);
 
@@ -108,9 +119,13 @@ void WiringCanvasWidget::buildUi()
     splitter_->addWidget(rightBox);
     splitter_->setStretchFactor(0, 1);
     splitter_->setStretchFactor(1, 4);
-    splitter_->setStretchFactor(2, 2);
+    splitter_->setStretchFactor(2, 3);
+    splitter_->setChildrenCollapsible(false);
 
     root->addWidget(splitter_, 1);
+
+    saveButton_->setMinimumWidth(260);
+    saveButton_->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
     root->addWidget(saveButton_);
     setLayout(root);
 }
@@ -149,15 +164,15 @@ void WiringCanvasWidget::saveToDatabase()
         return;
     }
     CanvasSaveOptions options;
-    options.modifyUser = QString::fromUtf8("canvas");
-    options.saveUser = QString::fromUtf8("canvas");
+    options.modifyUser = QString::fromLatin1("canvas");
+    options.saveUser = QString::fromLatin1("canvas");
     options.indexType = 2;
     QString error;
     if (!saveService_->saveDocument(document_, options, &error)) {
-        QMessageBox::warning(this, tr("保存失败"), error);
+        QMessageBox::warning(this, tr("Save Failed"), error);
         return;
     }
-    QMessageBox::information(this, tr("保存成功"), tr("画面与绑点已通过版本通道写入。"));
+    QMessageBox::information(this, tr("Save Succeeded"), tr("Diagram and bindings committed via version channel."));
 }
 
 void WiringCanvasWidget::onPaletteItemActivated(QListWidgetItem *item)
@@ -181,10 +196,10 @@ void WiringCanvasWidget::onSceneMutated()
 void WiringCanvasWidget::refreshCaption()
 {
     if (document_ == 0) {
-        caption_->setText(tr("接线画布"));
+        caption_->setText(tr("Wiring Canvas"));
         return;
     }
-    caption_->setText(tr("接线画布 — %1").arg(document_->displayTitle()));
+    caption_->setText(tr("Wiring Canvas — %1").arg(document_->displayTitle()));
 }
 
 } // namespace canvas

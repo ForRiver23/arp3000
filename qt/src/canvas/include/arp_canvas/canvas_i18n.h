@@ -1,7 +1,8 @@
 #ifndef ARP_CANVAS_CANVAS_I18N_H
 #define ARP_CANVAS_CANVAS_I18N_H
 
-// 与 studio 壳共用 Qt5 翻译域 arp_canvas；语言切换由上层加载 .qm，本模块不提供入口。
+// Visible strings use English sources in tr() / canvasTr() for studio Qt5 i18n.
+// Translation catalogs live under qt/i18n/ (studio); this module has no .ts or locale switch.
 
 #include <QCoreApplication>
 #include <QString>
