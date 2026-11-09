@@ -9,7 +9,6 @@
 #include <QPushButton>
 #include <QTableView>
 #include <QVBoxLayout>
-#include <QComboBox>
 #include <QHeaderView>
 
 namespace arp {
