@@ -37,6 +37,7 @@ bool seedDemo(MemorySession *session, QString *errorMessage)
         "INSERT INTO \"SERVEREXITLOG\" (\"ID\", \"EXITDATE\") VALUES (1, TO_DATE('2026-05-01 00:00:00','YYYY-MM-DD HH24:MI:SS'))",
         "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", \"YXNAME\") VALUES (1, 1, TO_DATE('2020-02-02 00:00:00','YYYY-MM-DD HH24:MI:SS'), 0, 1, 0, '示例遥信')",
         "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", \"YXNAME\") VALUES (2, 2, TO_DATE('2026-02-02 00:00:00','YYYY-MM-DD HH24:MI:SS'), 0, 1, 0, '示例遥信')",
+        "INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", \"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", \"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES (1, 1, 'CFGSITE', 1, TO_DATE('2026-03-01 10:00:00','YYYY-MM-DD HH24:MI:SS'), 7, 1, 0)",
         "INSERT INTO \"ISA300BAK\" (\"PROCESS_ORDER\", \"DUPLICATE\", \"JOB_MODE\", \"OPERATION\", \"STATE\", \"OBJECT_NAME\", \"COMPLETED_ROWS\", \"ERROR_COUNT\") VALUES (1, 0, '全库', '导出', '完成', '示例对象', 1, 0)"
     };
     const int count = int(sizeof(statements) / sizeof(statements[0]));

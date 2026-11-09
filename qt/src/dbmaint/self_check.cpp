@@ -164,6 +164,25 @@ int runSelfCheck()
     const TableSpec *userLog = findTable(QString::fromLatin1("HTUSERLOG"));
     expect(userLog != 0 && columnHeader(*findColumn(*userLog, QString::fromLatin1("USERNAME"))) == trLine("用户名"),
            "用户名表头是中文");
+    expect(loadHistory(&session, QString::fromLatin1("HTCOSLOG"), &history, &historyTotal, &error), "读取遥信变位记录");
+    expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("YXNAME")), "变位记录仍绑原列名");
+    const TableSpec *cosTable = findTable(QString::fromLatin1("HTCOSLOG"));
+    expect(cosTable != 0 && (cosTable->role & TableRoleHistory) != 0, "变位记录出现在历史页");
+    expect(cosTable != 0 && findColumn(*cosTable, QString::fromLatin1("YXNAME")) != 0
+               && columnHeader(*findColumn(*cosTable, QString::fromLatin1("YXNAME"))) == trLine("遥信名称"),
+           "遥信名称表头是中文");
+    expect(loadHistory(&session, QString::fromLatin1("RTMODIFYONLINE"), &history, &historyTotal, &error),
+           "读取在线改库记录");
+    expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("MODIFYTIME")), "在线改库记录可查看");
+    int cleanCount = 0;
+    const CleanupSpec *clean = cleanupSpecs(&cleanCount);
+    bool onlineCleaned = false;
+    for (int i = 0; i < cleanCount; ++i) {
+        if (QLatin1String(clean[i].table) == QLatin1String("RTMODIFYONLINE")) {
+            onlineCleaned = true;
+        }
+    }
+    expect(!onlineCleaned, "在线改库记录不按年限删除");
 
     MemorySession gapSession;
     expect(seedDemo(&gapSession, &error), "回调桩示例数据");
@@ -187,6 +206,11 @@ int runSelfCheck()
     expect(gapSession.rowCount(QString::fromLatin1("ISA300BAK")) == jobsBefore, "备份回调桩不写作业表");
 
     ConfigTableHooks configHooks;
+    expect(configHooks.backupModeLabel().contains(trLine("回调桩")), "写入配置表时备份仍是回调桩");
+    const int jobsAtExport = session.rowCount(QString::fromLatin1("ISA300BAK"));
+    expect(configHooks.backup(&session, QString(), 0, &summary, &error), "配置表钩子的备份回调");
+    expect(summary.contains(trLine("回调桩")) && session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
+           "配置表钩子不写备份表");
     QString csvPath = QDir::tempPath() + QString::fromLatin1("/arp-dbmaint-site.csv");
     expect(configHooks.exportTable(&session, QString::fromLatin1("CFGSITE"), csvPath, 0, &summary, &error),
            "导出已有厂站表");

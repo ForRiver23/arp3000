@@ -357,7 +357,7 @@ void DbMaintWindow::start()
         return;
     }
     if (m_hooks == 0) {
-        m_ownedHooks = new SchemaGapHooks();
+        m_ownedHooks = new ConfigTableHooks();
         m_hooks = m_ownedHooks;
         setHooks(m_hooks);
     }
@@ -1018,7 +1018,7 @@ void DbMaintWindow::buildUi()
     DbMaintStyle::polish(cleanupLayout);
     cleanupLayout->addWidget(makeTitle(tr("历史清理"), cleanup.root));
     cleanupLayout->addWidget(makeHint(
-        tr("按系统信息里的历史数据保存年数预览。日存储数据、已结束挂牌、保存历史为 0 的修改索引，以及其他已有历史表才会进入删除。日存储定义只预览。"),
+        tr("按系统信息里的历史数据保存年数预览。日存储数据、已结束挂牌、保存历史为 0 的修改索引，以及其他已有历史表才会进入删除。日存储定义只预览。在线改库记录不在这里删除。"),
         cleanup.root));
     QHBoxLayout *yearRow = new QHBoxLayout();
     DbMaintStyle::polish(yearRow);
@@ -1090,7 +1090,9 @@ void DbMaintWindow::buildUi()
     QVBoxLayout *historyLayout = new QVBoxLayout(history.root);
     DbMaintStyle::polish(historyLayout);
     historyLayout->addWidget(makeTitle(tr("历史记录"), history.root));
-    historyLayout->addWidget(makeHint(tr("只读已有的修改、登录、操作和退出记录，不新建履历表。"), history.root));
+    historyLayout->addWidget(makeHint(
+        tr("只读已有历史表，包括修改、登录、操作、退出、日存储、挂牌和变位。不新建履历表。在线改库记录只查看，不按年限删除。"),
+        history.root));
     QHBoxLayout *historyRow = new QHBoxLayout();
     DbMaintStyle::polish(historyRow);
     history.table = new QComboBox(history.root);

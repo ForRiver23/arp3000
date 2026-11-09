@@ -4,6 +4,7 @@
 #include "self_check.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QEventLoop>
 #include <QLocale>
@@ -31,6 +32,15 @@ int capturePages(arp::dbmaint::DbMaintWindow *window, const QString &directory)
         QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
         QObject::connect(window, &arp::dbmaint::DbMaintWindow::settled, &loop, &QEventLoop::quit);
         timer.start(4000);
+        if (i == 5) {
+            const QList<QComboBox *> boxes = window->findChildren<QComboBox *>();
+            for (int b = 0; b < boxes.size(); ++b) {
+                const int row = boxes.at(b)->findText(QString::fromUtf8("遥信变位记录"));
+                if (row >= 0) {
+                    boxes.at(b)->setCurrentIndex(row);
+                }
+            }
+        }
         window->selectPage(i);
         loop.exec();
         QApplication::processEvents();

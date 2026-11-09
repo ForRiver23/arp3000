@@ -228,6 +228,342 @@ static const ColumnSpec kCols_ISA300BAK[] = {
     {"DUMP_FILEID", "转储文件编号", ColumnNumber},
 };
 
+static const ColumnSpec kCols_HTDAYSTORE[] = {
+    {"ID", "编号", ColumnNumber},
+    {"SIGTYPE", "信号类型", ColumnNumber},
+    {"SIGID", "信号标识", ColumnNumber},
+    {"SIGNAME", "信号名称", ColumnText},
+    {"STOREMODE", "存储方式", ColumnNumber},
+    {"STOREPERIOD", "存储周期", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+};
+
+static const ColumnSpec kCols_HTDAYSTORE_DATA[] = {
+    {"ID", "编号", ColumnNumber},
+    {"LINKID", "关联标识", ColumnNumber},
+    {"YMD", "年月日", ColumnDate},
+    {"MAXVALUE", "最大值", ColumnNumber},
+    {"MINVALUE", "最小值", ColumnNumber},
+    {"MAXTIME", "最大值时间", ColumnDate},
+    {"MINTIME", "最小值时间", ColumnDate},
+    {"AVGVALUE", "平均值", ColumnNumber},
+    {"SUMVALUE", "合计值", ColumnNumber},
+    {"PEAKVALUE", "峰值", ColumnNumber},
+    {"VALLEYVALUE", "谷值", ColumnNumber},
+    {"CLOCKVALUE", "时钟值", ColumnText},
+    {"CLOCKMETER", "时钟表计", ColumnText},
+    {"CURVEVALUE", "曲线值", ColumnText},
+};
+
+static const ColumnSpec kCols_HISSIGNDATA[] = {
+    {"ID", "编号", ColumnNumber},
+    {"MODELID", "型号标识", ColumnNumber},
+    {"EQUIPID", "设备标识", ColumnNumber},
+    {"POINTX", "横坐标", ColumnNumber},
+    {"POINTY", "纵坐标", ColumnNumber},
+    {"SIZEX", "宽度", ColumnNumber},
+    {"SIZEY", "高度", ColumnNumber},
+    {"CREATEPERSON", "创建人", ColumnText},
+    {"CREATETIME", "创建时间", ColumnDate},
+    {"OVERPERSON", "结束人", ColumnText},
+    {"OVERTIME", "结束时间", ColumnDate},
+    {"SIGNONLINE", "标志牌在线", ColumnNumber},
+};
+
+static const ColumnSpec kCols_HTBREAKLIMITLOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"SIGTYPE", "信号类型", ColumnNumber},
+    {"SIGNALID", "信号标识", ColumnNumber},
+    {"SIGNALNAME", "信号名称", ColumnText},
+    {"BREAKLIMITTYPE", "越限类型", ColumnNumber},
+    {"EVENTNAME", "事件名称", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"ENDTIME", "结束时间", ColumnDate},
+    {"LIMITVALUE", "限值", ColumnNumber},
+    {"BREAKVALUE", "越限值", ColumnNumber},
+    {"RECOVERD", "已复归", ColumnNumber},
+    {"FLAGACK", "确认标志", ColumnNumber},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"EQUIPID", "设备标识", ColumnNumber},
+    {"PICTUREPOP", "画面弹出", ColumnText},
+    {"RECOVERVALUE", "复归值", ColumnNumber},
+    {"ACKPERSON", "确认人", ColumnText},
+};
+
+static const ColumnSpec kCols_HTCOSLOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"YXID", "遥信标识", ColumnNumber},
+    {"YXNAME", "遥信名称", ColumnText},
+    {"OLDVALUE", "原值", ColumnNumber},
+    {"NEWVALUE", "新值", ColumnNumber},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"EQUIPID", "设备标识", ColumnNumber},
+    {"MSEC", "毫秒", ColumnNumber},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"FLAGACK", "确认标志", ColumnNumber},
+    {"ACKPERSON", "确认人", ColumnText},
+};
+
+static const ColumnSpec kCols_HTSOELOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"YXID", "遥信标识", ColumnNumber},
+    {"YXNAME", "遥信名称", ColumnText},
+    {"VALUETYPE", "值类型", ColumnNumber},
+    {"EVENTNAME", "事件名称", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"STARTMS", "起始毫秒", ColumnNumber},
+    {"FLAGACK", "确认标志", ColumnNumber},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"EQUIPID", "设备标识", ColumnNumber},
+    {"PICTUREPOP", "画面弹出", ColumnText},
+    {"TIMEIN", "投入时间", ColumnDate},
+    {"ACKPERSON", "确认人", ColumnText},
+};
+
+static const ColumnSpec kCols_HTEQUIPCHECKLOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"CHECKCONTENT", "检修内容", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"ENDTIME", "结束时间", ColumnDate},
+    {"PERSONNAME", "人员名称", ColumnText},
+    {"CHECKEND", "检修结束", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+};
+
+static const ColumnSpec kCols_HTFAULTCURVELOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"UNITID", "装置标识", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"STARTMS", "起始毫秒", ColumnNumber},
+    {"PERIOD", "周期", ColumnNumber},
+    {"FAULTMSG", "故障信息", ColumnText},
+    {"DATA", "数据", ColumnText},
+};
+
+static const ColumnSpec kCols_HTFAULTREMLOG[] = {
+    {"ID", "编号", ColumnNumber},
+    {"NAME", "名称", ColumnText},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"FORE_POINTS", "前置点数", ColumnNumber},
+    {"BACK_POINTS", "背景点数", ColumnNumber},
+    {"INTERVALS", "间隔数", ColumnNumber},
+    {"COUNTYCSIGS", "遥测信号计数", ColumnNumber},
+    {"COUNTYXSIGS", "遥信信号计数", ColumnNumber},
+    {"ANALOG", "模拟量", ColumnText},
+    {"DIGITAL", "数字量", ColumnText},
+    {"HEADFILE", "头文件", ColumnText},
+    {"CFGFILE", "配置文件", ColumnText},
+    {"DATAFILE", "数据文件", ColumnText},
+};
+
+static const ColumnSpec kCols_HTRLYSELFCHECKLOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"EVENTPOINTSID", "事件点集合标识", ColumnNumber},
+    {"UNITID", "装置标识", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+    {"UNITMODELID", "装置型号标识", ColumnNumber},
+    {"UNITMODELNAME", "装置型号名称", ColumnText},
+    {"CHECKPOINTID", "检修点标识", ColumnNumber},
+    {"CHECKNAME", "校验名称", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"STARTMS", "起始毫秒", ColumnNumber},
+    {"FLAGACK", "确认标志", ColumnNumber},
+    {"FRONTERALIAID", "前置机别名标识", ColumnNumber},
+    {"ACKPERSON", "确认人", ColumnText},
+};
+
+static const ColumnSpec kCols_HTRLYSETTINGCONSISTLOG[] = {
+    {"ID", "编号", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"UNITID", "装置标识", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+    {"UNITMODELID", "装置型号标识", ColumnNumber},
+    {"UNITMODELNAME", "装置型号名称", ColumnText},
+    {"DEFGROUP", "定义分组", ColumnNumber},
+    {"DEFID", "定义标识", ColumnNumber},
+    {"DEFNAME", "定义名称", ColumnText},
+    {"DEFDETAILNAME", "定义明细名称", ColumnText},
+    {"DEFDETAILPOSITION", "定义明细位置", ColumnNumber},
+    {"DEFTYPEID", "定义类型标识", ColumnNumber},
+    {"DEFTYPENAME", "定义类型名称", ColumnText},
+    {"SETTINGDEFVALUE", "定值默认值", ColumnText},
+    {"OLDDEFVALUE", "原默认值", ColumnText},
+    {"OPERATORNAME", "操作人名称", ColumnText},
+    {"SUPERVISORNAME", "监护人名称", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+};
+
+static const ColumnSpec kCols_HTRLYSETTINGLOG[] = {
+    {"ID", "编号", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"UNITID", "装置标识", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+    {"UNITMODELID", "装置型号标识", ColumnNumber},
+    {"UNITMODELNAME", "装置型号名称", ColumnText},
+    {"DEFGROUP", "定义分组", ColumnNumber},
+    {"DEFID", "定义标识", ColumnNumber},
+    {"DEFNAME", "定义名称", ColumnText},
+    {"DEFTYPENAME", "定义类型名称", ColumnText},
+    {"DEFDETAILNAME", "定义明细名称", ColumnText},
+    {"DEFDETAILPOSITION", "定义明细位置", ColumnNumber},
+    {"DEFTYPEID", "定义类型标识", ColumnNumber},
+    {"SETTINGDEFVALUE", "定值默认值", ColumnText},
+    {"OLDDEFVALUE", "原默认值", ColumnText},
+    {"OPERATORNAME", "操作人名称", ColumnText},
+    {"SUPERVISORNAME", "监护人名称", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+};
+
+static const ColumnSpec kCols_HTRLYSOELOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"EQUIPNAME", "设备名称", ColumnText},
+    {"UNITID", "装置标识", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+    {"UNITMODELID", "装置型号标识", ColumnNumber},
+    {"UNITMODELNAME", "装置型号名称", ColumnText},
+    {"EVENTPOINTID", "事件点标识", ColumnNumber},
+    {"EVENTNAME", "事件名称", ColumnText},
+    {"FAULTID", "故障标识", ColumnNumber},
+    {"FAULTNAME", "故障名称", ColumnText},
+    {"FAULTVALUE", "故障值", ColumnNumber},
+    {"MEASURE", "测量", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"STARTMS", "起始毫秒", ColumnNumber},
+    {"DOSUM", "动作次数合计", ColumnNumber},
+    {"FLAGACK", "确认标志", ColumnNumber},
+    {"FRONTERALIAID", "前置机别名标识", ColumnNumber},
+    {"EVENTSEQID", "事件序号", ColumnNumber},
+    {"EVENTKIND", "事件种类", ColumnNumber},
+    {"FAN", "故障序号", ColumnNumber},
+    {"RETTIME", "返回时间", ColumnNumber},
+    {"ACKPERSON", "确认人", ColumnText},
+};
+
+static const ColumnSpec kCols_HTRLYWAVEANDLOGICLOG[] = {
+    {"ID", "编号", ColumnNumber},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"BAYNAME", "间隔名称", ColumnText},
+    {"UNITID", "装置标识", ColumnNumber},
+    {"UNITNAME", "装置名称", ColumnText},
+    {"FAN", "故障序号", ColumnNumber},
+    {"EVENTNAME", "事件名称", ColumnText},
+    {"RECORDTIME", "录波时间", ColumnDate},
+    {"RECORDMILLSECOND", "记录毫秒", ColumnNumber},
+    {"WAVEFILENAME", "录波文件名", ColumnText},
+    {"LOGICFILENAME", "逻辑文件名", ColumnText},
+    {"WAVEHDRFILE", "录波头文件", ColumnText},
+    {"WAVECFGFILE", "录波配置文件", ColumnText},
+    {"WAVEDATAFILE", "录波数据文件", ColumnText},
+    {"LOGICDATAFILE", "逻辑数据文件", ColumnText},
+    {"BZGDATAFILE", "标准数据文件", ColumnText},
+};
+
+static const ColumnSpec kCols_HTVQCLOG[] = {
+    {"LOCALID", "本地标识", ColumnNumber},
+    {"REMOTEID", "远方标识", ColumnNumber},
+    {"ACTTIME", "动作时间", ColumnDate},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"SITENAME", "厂站名称", ColumnText},
+    {"ACTDEVICEID", "动作装置标识", ColumnNumber},
+    {"ACTDEVICENAME", "动作装置名称", ColumnText},
+    {"TFUNITNAME", "主变装置名称", ColumnText},
+    {"ADJUSTSITE", "调节厂站", ColumnNumber},
+    {"RECTYPE", "记录类型", ColumnNumber},
+    {"ACTTACTIC", "动作策略", ColumnNumber},
+    {"ACTRESULT", "动作结果", ColumnText},
+    {"ACTSET", "动作定值", ColumnText},
+    {"ACTINFOBEFORE", "动作前信息", ColumnText},
+    {"ACTINFOAFTER", "动作后信息", ColumnText},
+    {"ORIGSTATION", "原始站", ColumnText},
+    {"OPERATORNAME", "操作人名称", ColumnText},
+    {"SUPERVISORNAME", "监护人名称", ColumnText},
+    {"FLAGACK", "确认标志", ColumnNumber},
+    {"ACKPERSON", "确认人", ColumnText},
+};
+
+static const ColumnSpec kCols_HTAGVCFILE[] = {
+    {"AGVCADJUSTOBJID", "调节对象标识", ColumnNumber},
+    {"HTAGVCFILEDATE", "历史调节文件日期", ColumnDate},
+    {"HTAGVCFILETYPE", "历史调节文件类型", ColumnNumber},
+    {"HTAGVCFILENAME", "历史调节文件名", ColumnText},
+    {"HTAGVCFILECONTENT", "历史调节文件内容", ColumnText},
+    {"ID", "编号", ColumnNumber},
+};
+
+static const ColumnSpec kCols_WFHISTORYTICKET[] = {
+    {"ID", "编号", ColumnNumber},
+    {"WFHISTORYTICKETNAME", "五防历史票名称", ColumnText},
+    {"SITEID", "厂站标识", ColumnNumber},
+    {"BAYID", "间隔标识", ColumnNumber},
+    {"VOLTAGEID", "电压等级标识", ColumnNumber},
+    {"RUNMODEID", "运行方式标识", ColumnNumber},
+    {"RUNMODE", "运行方式", ColumnText},
+    {"OPERATOR", "操作人", ColumnText},
+    {"SUPERVISOR", "监护人", ColumnText},
+    {"WATCH", "监视", ColumnText},
+    {"STARTTIME", "开始时间", ColumnDate},
+    {"ENDTIME", "结束时间", ColumnDate},
+    {"CREATETICKETMODE", "开票方式", ColumnNumber},
+    {"TICKETITEMFILEID", "操作票项文件标识", ColumnNumber},
+    {"CLIENTNODEID", "客户端节点标识", ColumnNumber},
+    {"TICKETNO", "操作票号", ColumnNumber},
+    {"EXECUTEMODE", "执行方式", ColumnNumber},
+    {"EXECUTERESULT", "执行结果", ColumnNumber},
+};
+
+static const ColumnSpec kCols_RTMODIFYONLINE[] = {
+    {"ID", "编号", ColumnNumber},
+    {"TABLETYPE", "表类型", ColumnNumber},
+    {"TABLENAME", "表名称", ColumnText},
+    {"RECORDID", "记录标识", ColumnNumber},
+    {"MODIFYTIME", "修改时间", ColumnDate},
+    {"UPDATEDBVERSION", "更新数据库版本", ColumnNumber},
+    {"MODIFYTYPE", "修改类型", ColumnNumber},
+    {"DBTYPE", "数据库类型", ColumnNumber},
+};
+
 static const TableSpec kTables[] = {
     {"CFGSITE", "厂站", kCols_CFGSITE, 5, "SITEID", TableRoleConfig},
     {"CFGBAY", "间隔", kCols_CFGBAY, 8, "BAYID", TableRoleConfig},
@@ -245,6 +581,24 @@ static const TableSpec kTables[] = {
     {"SYSINFOTABLE", "系统信息", kCols_SYSINFOTABLE, 7, 0, TableRoleUpgrade},
     {"DBMODIFYVERSION", "改库版本", kCols_DBMODIFYVERSION, 4, 0, TableRoleUpgrade},
     {"ISA300BAK", "数据泵作业", kCols_ISA300BAK, 14, 0, TableRoleBackup},
+    {"HTDAYSTORE", "日存储定义", kCols_HTDAYSTORE, 9, 0, TableRoleHistory},
+    {"HTDAYSTORE_DATA", "日存储数据", kCols_HTDAYSTORE_DATA, 14, 0, TableRoleHistory},
+    {"HISSIGNDATA", "挂牌历史", kCols_HISSIGNDATA, 12, 0, TableRoleHistory},
+    {"HTBREAKLIMITLOG", "越限记录", kCols_HTBREAKLIMITLOG, 22, 0, TableRoleHistory},
+    {"HTCOSLOG", "遥信变位记录", kCols_HTCOSLOG, 16, 0, TableRoleHistory},
+    {"HTSOELOG", "事件顺序记录", kCols_HTSOELOG, 18, 0, TableRoleHistory},
+    {"HTEQUIPCHECKLOG", "设备检修记录", kCols_HTEQUIPCHECKLOG, 11, 0, TableRoleHistory},
+    {"HTFAULTCURVELOG", "故障曲线记录", kCols_HTFAULTCURVELOG, 12, 0, TableRoleHistory},
+    {"HTFAULTREMLOG", "事故追忆记录", kCols_HTFAULTREMLOG, 16, 0, TableRoleHistory},
+    {"HTRLYSELFCHECKLOG", "保护自检记录", kCols_HTRLYSELFCHECKLOG, 17, 0, TableRoleHistory},
+    {"HTRLYSETTINGCONSISTLOG", "定值一致性记录", kCols_HTRLYSETTINGCONSISTLOG, 20, 0, TableRoleHistory},
+    {"HTRLYSETTINGLOG", "定值记录", kCols_HTRLYSETTINGLOG, 20, 0, TableRoleHistory},
+    {"HTRLYSOELOG", "保护事件记录", kCols_HTRLYSOELOG, 25, 0, TableRoleHistory},
+    {"HTRLYWAVEANDLOGICLOG", "录波与逻辑记录", kCols_HTRLYWAVEANDLOGICLOG, 18, 0, TableRoleHistory},
+    {"HTVQCLOG", "电压无功记录", kCols_HTVQCLOG, 20, 0, TableRoleHistory},
+    {"HTAGVCFILE", "自动发电电压文件", kCols_HTAGVCFILE, 6, 0, TableRoleHistory},
+    {"WFHISTORYTICKET", "历史操作票", kCols_WFHISTORYTICKET, 18, 0, TableRoleHistory},
+    {"RTMODIFYONLINE", "在线改库记录", kCols_RTMODIFYONLINE, 8, 0, TableRoleHistory},
 };
 
 static const CleanupSpec kCleanup[] = {
@@ -270,26 +624,6 @@ static const CleanupSpec kCleanup[] = {
     {"USERLOGINFO", "LOGTIME", CleanupOlderThan, "登录记录", "早于保存年限的登录记录可以删除。"},
     {"WFHISTORYTICKET", "STARTTIME", CleanupOlderThan, "历史操作票", "早于保存年限的历史操作票可以删除。"},
     {"HTDAYSTORE", "", CleanupCatalogOnly, "日存储定义", "这是存储定义，没有时间列，只预览，不删除。"},
-};
-
-static const char *const kExtraTables[] = {
-    "HTDAYSTORE_DATA",
-    "HISSIGNDATA",
-    "HTBREAKLIMITLOG",
-    "HTCOSLOG",
-    "HTSOELOG",
-    "HTEQUIPCHECKLOG",
-    "HTFAULTCURVELOG",
-    "HTFAULTREMLOG",
-    "HTRLYSELFCHECKLOG",
-    "HTRLYSETTINGCONSISTLOG",
-    "HTRLYSETTINGLOG",
-    "HTRLYSOELOG",
-    "HTRLYWAVEANDLOGICLOG",
-    "HTVQCLOG",
-    "HTAGVCFILE",
-    "WFHISTORYTICKET",
-    "HTDAYSTORE",
 };
 
 } // namespace
@@ -332,12 +666,6 @@ bool isKnownTable(const QString &sqlName)
         return true;
     }
     const QString key = sqlName.trimmed().toUpper();
-    const int extraCount = int(sizeof(kExtraTables) / sizeof(kExtraTables[0]));
-    for (int i = 0; i < extraCount; ++i) {
-        if (key == QLatin1String(kExtraTables[i])) {
-            return true;
-        }
-    }
     const int cleanCount = int(sizeof(kCleanup) / sizeof(kCleanup[0]));
     for (int i = 0; i < cleanCount; ++i) {
         if (key == QLatin1String(kCleanup[i].table)) {
@@ -353,13 +681,6 @@ QStringList knownTableNames()
     const int count = int(sizeof(kTables) / sizeof(kTables[0]));
     for (int i = 0; i < count; ++i) {
         names.append(QString::fromLatin1(kTables[i].sqlName));
-    }
-    const int extraCount = int(sizeof(kExtraTables) / sizeof(kExtraTables[0]));
-    for (int i = 0; i < extraCount; ++i) {
-        const QString name = QString::fromLatin1(kExtraTables[i]);
-        if (!names.contains(name)) {
-            names.append(name);
-        }
     }
     return names;
 }
