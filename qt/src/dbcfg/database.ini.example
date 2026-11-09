@@ -1,0 +1,11 @@
+; driver=mysql | oracle | dameng
+; library 按名称加载驱动模块，失败不回退其他库。
+; 口令不写在配置里，仅通过 password_env 从环境变量读取。
+
+driver=mysql
+library=arp_db_mysql
+host=
+port=0
+database=
+user=
+password_env=ARP_DB_PASSWORD

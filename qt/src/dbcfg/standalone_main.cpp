@@ -1,0 +1,60 @@
+#include "dbcfg_page.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QFileInfo>
+#include <QMainWindow>
+
+int main(int argc, char *argv[])
+{
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName(QStringLiteral("arp"));
+    QApplication::setApplicationName(QStringLiteral("arp_dbcfg"));
+
+    static_assert(__cplusplus >= 201103L && __cplusplus < 201402L, "arp_dbcfg requires C++11");
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QCoreApplication::translate("arp.dbcfg", "数据库配置与数据浏览独立预览"));
+    parser.addHelpOption();
+    QCommandLineOption iniOption(
+        QStringList() << QStringLiteral("i") << QStringLiteral("ini"),
+        QCoreApplication::translate("arp.dbcfg", "数据库配置文件路径"),
+        QStringLiteral("path"));
+    parser.addOption(iniOption);
+    QCommandLineOption libraryDirOption(
+        QStringLiteral("library-dir"),
+        QCoreApplication::translate("arp.dbcfg", "驱动库搜索目录"),
+        QStringLiteral("dir"));
+    parser.addOption(libraryDirOption);
+    parser.process(app);
+
+    QString iniPath = parser.value(iniOption);
+    if (iniPath.isEmpty()) {
+        iniPath = QDir(QCoreApplication::applicationDirPath())
+                        .absoluteFilePath(QStringLiteral("database.ini"));
+    }
+
+    QString libraryDir = parser.value(libraryDirOption);
+
+    QMainWindow window;
+    window.setWindowTitle(QCoreApplication::translate("arp.dbcfg", "数据库配置"));
+
+    arp::dbcfg::DbcfgPage *page = new arp::dbcfg::DbcfgPage(&window);
+    page->setIniPath(iniPath);
+    if (!libraryDir.isEmpty()) {
+        page->setLibraryDir(libraryDir);
+    } else {
+        const QString sibling = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+            QStringLiteral(".."));
+        if (QFileInfo::exists(sibling)) {
+            page->setLibraryDir(sibling);
+        }
+    }
+    window.setCentralWidget(page);
+    window.resize(960, 720);
+    window.show();
+
+    return app.exec();
+}
