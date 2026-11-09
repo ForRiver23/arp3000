@@ -83,7 +83,17 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
         {"隔离开关", "@sym:1"},
         {"变压器", "@sym:1"},
         {"母线", "@sym:1"},
-        {"接地开关", "@sym:1"},
+        {"接地刀闸", "@sym:1:3"},
+        {"双卷", "@sym:1:4"},
+        {"三卷", "@sym:1:5"},
+        {"CT", "@sym:1:7"},
+        {"VT", "@sym:1:8"},
+        {"避雷器", "@sym:1:9"},
+        {"电容器", "@sym:1:10"},
+        {"直流屏", "@sym:1:27"},
+        {"馈线", "@sym:1:28"},
+        {"网门", "@sym:1:29"},
+        {"地线", "@sym:1:30"},
         {"实时曲线", "@chart:realtime"},
         {"历史曲线", "@chart:history"},
         {"统计图", "@chart:statistic"},
@@ -91,6 +101,11 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
         {"信号灯", "@sym:4"},
         {"软压板", "@sym:4"},
         {"硬压板", "@sym:4"},
+        {"远方就地", "@sym:5:5001"},
+        {"网络状态", "@sym:5:5002"},
+        {"遥测显示", "@sym:6:6001"},
+        {"遥控", "@sym:6:6002"},
+        {"遥调", "@sym:6:6003"},
     };
     for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
         QListWidgetItem *item = new QListWidgetItem(tr(entries[i].trKey), palette_);
@@ -233,6 +248,7 @@ void WiringCanvasWidget::loadMockPointTables()
     power = ownedMockDb_.powerRows();
     set = ownedMockDb_.setRows();
     bindPanel_->setPointTables(analog, digital, control, power, set);
+    bindPanel_->setSymbolBindContext(ownedMockDb_.statusColumnRows(), ownedMockDb_.sysInfoBind());
 }
 
 void WiringCanvasWidget::saveToDatabase()

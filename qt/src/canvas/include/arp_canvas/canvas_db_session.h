@@ -59,6 +59,8 @@ public:
     QList<RtControlRow> controlRows() const { return controlRows_; }
     QList<RtPowerRow> powerRows() const { return powerRows_; }
     QList<ArpSetRow> setRows() const { return setRows_; }
+    QList<StatusColumnRow> statusColumnRows() const { return statusRows_; }
+    SysInfoBindSnapshot sysInfoBind() const { return sysInfo_; }
 
     bool lookupSignalByPoint(PointTableKind kind,
                              qint64 equipId,
@@ -100,6 +102,8 @@ private:
     QList<RtControlRow> controlRows_;
     QList<RtPowerRow> powerRows_;
     QList<ArpSetRow> setRows_;
+    QList<StatusColumnRow> statusRows_;
+    SysInfoBindSnapshot sysInfo_;
     QList<HtDayStoreDataRow> dayStoreRows_;
     QList<SymbolGrpInfoRow> symbolGrpRows_;
     QList<SymbolGrpPolicyInfoRow> symbolPolicyRows_;

@@ -8,7 +8,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 6;
+const quint32 CanvasSceneData::kFormatVersion = 7;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 CanvasSceneData::CanvasSceneData() {}
@@ -85,8 +85,8 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
     quint32 version = 0;
     stream >> magic >> version;
     if (stream.status() != QDataStream::Ok || magic != kFormatMagic
-        || (version != kFormatVersion && version != 5 && version != 4 && version != 3 && version != 2
-            && version != kFormatVersionLegacy)) {
+        || (version != kFormatVersion && version != 6 && version != 5 && version != 4 && version != 3
+            && version != 2 && version != kFormatVersionLegacy)) {
         if (errorMessage != 0) {
             *errorMessage = canvasTr("QTCONTENT 格式无效");
         }
@@ -126,6 +126,9 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
             stream >> sk >> element.decision.signalId >> element.decision.GRPID
                 >> element.decision.policyRowId >> element.decision.POLID >> element.decision.symbolFileId;
             element.decision.signalKind = static_cast<PointTableKind>(sk);
+        }
+        if (version >= 7) {
+            stream >> element.graId;
         }
         elements_.append(element);
     }
@@ -191,6 +194,7 @@ QByteArray CanvasSceneData::toQtContent() const
         stream << static_cast<qint32>(element.decision.signalKind) << element.decision.signalId
                << element.decision.GRPID << element.decision.policyRowId << element.decision.POLID
                << element.decision.symbolFileId;
+        stream << element.graId;
     }
 
     stream << static_cast<qint32>(wires_.size());

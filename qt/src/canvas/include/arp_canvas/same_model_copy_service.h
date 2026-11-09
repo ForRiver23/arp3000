@@ -18,6 +18,7 @@ struct SameModelTemplateElement {
     QString sourceElementId;
     QString kind;
     QString label;
+    qint64 graId = 0;
     qreal relX = 0.0;
     qreal relY = 0.0;
     PointBinding binding;
