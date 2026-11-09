@@ -52,6 +52,7 @@ public:
     int controlPhase(qint64 CTRLSIGNALID) const;
 
     // 处理防抖、告警延迟、长期不变和遥控超时。
+    // 选择、执行、撤销和确认也会结算已经到达的超时，超时后不再下发执行。
     ScadaEvents poll();
 
 Q_SIGNALS:
