@@ -30,9 +30,9 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 
 `src/main.cpp` 是 `QCoreApplication`。它在编译期用 `static_assert` 确认 `__cplusplus` 落在 C++11，运行时打印工程名和标准名。
 
-## 三个模块目录
+## 模块目录
 
-`src/model`、`src/acquire`、`src/operate` 各自拥有自己的 `CMakeLists.txt`。顶层只在对应文件已经存在时才 `add_subdirectory`：
+`src/model`、`src/acquire`、`src/operate`、`src/studio`、`src/standby`、`src/proto_debug` 各自拥有自己的 `CMakeLists.txt`。顶层只在对应文件已经存在时才 `add_subdirectory`：
 
 ```cmake
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)
@@ -40,7 +40,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)
 endif()
 ```
 
-`src/acquire`、`src/operate` 同样处理。目录还没有，或目录里还没有自己的 `CMakeLists.txt` 时，顶层仍然可以配置和编译。不要在这三个目录出现之前就在顶层链接它们的库。
+`src/acquire`、`src/operate`、`src/studio`、`src/standby`、`src/proto_debug` 同样处理。目录还没有，或目录里还没有自己的 `CMakeLists.txt` 时，顶层仍然可以配置和编译。不要在这些目录出现之前就在顶层链接它们的库。
 
 ## 如何构建
 

@@ -22,3 +22,15 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/operate/CMakeLists.txt)
     add_subdirectory(src/operate)
 endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/studio/CMakeLists.txt)
+    add_subdirectory(src/studio)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/standby/CMakeLists.txt)
+    add_subdirectory(src/standby)
+endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/proto_debug/CMakeLists.txt)
+    add_subdirectory(src/proto_debug)
+endif()
