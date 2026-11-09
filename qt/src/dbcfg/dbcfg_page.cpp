@@ -5,7 +5,9 @@
 
 #include <QFrame>
 #include <QLabel>
+#include <QResizeEvent>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -14,7 +16,8 @@ namespace dbcfg {
 DbcfgPage::DbcfgPage(QWidget *parent)
     : QWidget(parent)
     , m_memory(0)
-    , m_live(0) {
+    , m_live(0)
+    , m_connectionScroll(0) {
     setObjectName(QStringLiteral("arpDbcfgRoot"));
     setStyleSheet(applicationStyleSheet());
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -22,15 +25,17 @@ DbcfgPage::DbcfgPage(QWidget *parent)
     m_connection = new DbcfgConnectionWidget(this);
     m_connection->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
 
-    QScrollArea *connectionScroll = new QScrollArea(this);
-    connectionScroll->setWidgetResizable(true);
-    connectionScroll->setFrameShape(QFrame::NoFrame);
-    connectionScroll->setAlignment(Qt::AlignTop);
-    connectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    connectionScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    connectionScroll->setWidget(m_connection);
-    connectionScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
-    connectionScroll->setMinimumHeight(0);
+    m_connectionScroll = new QScrollArea(this);
+    m_connectionScroll->setObjectName(QStringLiteral("arpDbcfgConnectionScroll"));
+    m_connectionScroll->setWidgetResizable(true);
+    m_connectionScroll->setFrameShape(QFrame::NoFrame);
+    m_connectionScroll->setAlignment(Qt::AlignTop);
+    m_connectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_connectionScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_connectionScroll->setWidget(m_connection);
+    m_connectionScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    m_connectionScroll->setMinimumHeight(0);
+    m_connectionScroll->setContentsMargins(0, 0, 0, 0);
 
     m_browse = new DbcfgBrowseWidget(this);
     m_browse->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -44,9 +49,10 @@ DbcfgPage::DbcfgPage(QWidget *parent)
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
-    root->addWidget(connectionScroll, 0);
+    root->addWidget(m_connectionScroll, 0);
     root->addWidget(m_browse, 1);
     root->addWidget(m_statusBar, 0);
+    tightenConnectionHeight();
 
     connect(m_connection, SIGNAL(statusMessage(QString)), this, SLOT(onStatusMessage(QString)));
     connect(m_browse, SIGNAL(statusMessage(QString)), this, SLOT(onStatusMessage(QString)));
@@ -110,6 +116,30 @@ DbcfgConnectionWidget *DbcfgPage::connectionWidget() const
 DbcfgBrowseWidget *DbcfgPage::browseWidget() const
 {
     return m_browse;
+}
+
+void DbcfgPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    tightenConnectionHeight();
+}
+
+void DbcfgPage::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    tightenConnectionHeight();
+}
+
+void DbcfgPage::tightenConnectionHeight()
+{
+    if (m_connectionScroll == 0 || m_connection == 0 || m_connection->layout() == 0) {
+        return;
+    }
+    const int contentHeight = m_connection->layout()->sizeHint().height();
+    if (contentHeight <= 0 || m_connectionScroll->maximumHeight() == contentHeight) {
+        return;
+    }
+    m_connectionScroll->setMaximumHeight(contentHeight);
 }
 
 void DbcfgPage::onStatusMessage(const QString &message)

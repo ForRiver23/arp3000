@@ -6,6 +6,9 @@
 #include <QWidget>
 
 class QLabel;
+class QResizeEvent;
+class QScrollArea;
+class QShowEvent;
 
 namespace arp {
 namespace dbcfg {
@@ -26,12 +29,17 @@ public:
     DbcfgConnectionWidget *connectionWidget() const;
     DbcfgBrowseWidget *browseWidget() const;
 
+protected:
+    void showEvent(QShowEvent *event);
+    void resizeEvent(QResizeEvent *event);
+
 private slots:
     void onStatusMessage(const QString &message);
     void onConnectionFinished(bool useLiveDatabase);
 
 private:
     void rebuildBackend();
+    void tightenConnectionHeight();
 
     QString m_iniPath;
     QString m_libraryDir;
@@ -39,6 +47,7 @@ private:
     DbCfgBackend *m_live;
 
     DbcfgConnectionWidget *m_connection;
+    QScrollArea *m_connectionScroll;
     DbcfgBrowseWidget *m_browse;
     QLabel *m_statusBar;
 };

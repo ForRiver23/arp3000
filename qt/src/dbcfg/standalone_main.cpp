@@ -4,7 +4,9 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QMainWindow>
+#include <QScreen>
 
 int main(int argc, char *argv[])
 {
@@ -57,6 +59,11 @@ int main(int argc, char *argv[])
         }
     }
     window.setCentralWidget(page);
+    QRect area(0, 0, 1600, 960);
+    if (QScreen *screen = QGuiApplication::primaryScreen()) {
+        area = screen->availableGeometry();
+    }
+    window.resize(area.width(), area.height());
     window.showMaximized();
 
     return app.exec();
