@@ -1,0 +1,37 @@
+#ifndef ARP_SYMBOLS_SYMBOL_EQUIP_ALIGN_H
+#define ARP_SYMBOLS_SYMBOL_EQUIP_ALIGN_H
+
+#include <QtGlobal>
+
+// 内置图元与 STDEQUIPTYPE.EQUIPTYPEID、CFGEQUIP.EQUIPTYPE 的对照编号。
+// 名称侧与 STDEQUIPTYPE.EQUIPTYPENAME 语义一致；现场库表行由组态入库维护。
+
+namespace arp
+{
+namespace symbols
+{
+
+// 符号组标识（SYMBOLGRPINFO.GRPID）。
+const qint64 kGrpPrimary = 1; // 一次图元
+const qint64 kGrpNewEnergy = 2; // 新能源图元
+
+// 一次设备类型（STDEQUIPTYPE / CFGEQUIP.EQUIPTYPE）。
+const qint64 kEquipBreaker = 10; // 断路器
+const qint64 kEquipDisconnector = 11; // 隔离开关
+const qint64 kEquipTransformer = 12; // 变压器
+const qint64 kEquipBusbar = 13; // 母线
+const qint64 kEquipGround = 14; // 接地
+
+// 新能源设备类型（STDEQUIPTYPE / CFGEQUIP.EQUIPTYPE）。
+const qint64 kEquipPhotovoltaic = 20; // 光伏
+const qint64 kEquipWindTurbine = 21; // 风机
+const qint64 kEquipEnergyStorage = 22; // 储能
+const qint64 kEquipInverter = 23; // 逆变器
+const qint64 kEquipSvgReactive = 24; // SVG 无功
+const qint64 kEquipBoxTransformer = 25; // 箱变
+const qint64 kEquipCombinerBox = 26; // 汇流箱
+
+} // namespace symbols
+} // namespace arp
+
+#endif
