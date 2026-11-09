@@ -33,7 +33,7 @@ const qint64 kEquipFeeder = 28; // 馈线
 const qint64 kEquipBayDoor = 29; // 网门
 const qint64 kEquipGroundWire = 30; // 地线
 
-// 用户认可的三个空号。GRAID 与 EQUIPTYPEID 相同。不占用 1–10、27–30。
+// 先前 50–60 里还缺的三项。不占用已有 3–10、27–30。GRAID 等于类型号。
 const qint64 kEquipStationTransformer = 52; // 站用变
 const qint64 kEquipGroundingTransformer = 53; // 接地变
 const qint64 kEquipOltcTransformer = 54; // 有载调压
