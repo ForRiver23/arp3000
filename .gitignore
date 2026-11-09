@@ -1,0 +1,17 @@
+# Product install and archives stay local.
+NS3000-S_V2.01beta/
+*.tar.gz
+*.tgz
+*.zip
+*.dmp
+*.rar
+*.7z
+
+# Secrets and local environments
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+id_rsa
+id_ed25519
