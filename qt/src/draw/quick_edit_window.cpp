@@ -92,78 +92,6 @@ void fitTableColumns(QTableView* view) {
     }
 }
 
-void widenSymbolLibrary(QListWidget* library) {
-    if (!library) {
-        return;
-    }
-    library->ensurePolished();
-    const QFontMetrics metrics(library->font());
-    const int iconWidth = library->iconSize().width();
-    int content = 0;
-    for (int row = 0; row < library->count(); ++row) {
-        QListWidgetItem* item = library->item(row);
-        if (!item) {
-            continue;
-        }
-        int width = metrics.horizontalAdvance(item->text()) + iconWidth + 16;
-        if (library->model()) {
-            const int hinted = library->sizeHintForIndex(library->model()->index(row, 0)).width();
-            if (hinted > width) {
-                width = hinted;
-            }
-        }
-        if (width > content) {
-            content = width;
-        }
-    }
-    int chrome = library->frameWidth() * 2 + library->spacing() * 2;
-    if (library->verticalScrollBar()) {
-        const int bar = library->verticalScrollBar()->sizeHint().width();
-        if (bar > 0) {
-            chrome += bar;
-        }
-    }
-    if (content > 0) {
-        library->setMinimumWidth(content + chrome);
-    }
-}
-
-void raiseSplitMinimum(QSplitter* outer) {
-    if (!outer || outer->count() < 3) {
-        return;
-    }
-    QListWidget* library = outer->findChild<QListWidget*>("symbolLibrary");
-    QSplitter* left = qobject_cast<QSplitter*>(outer->widget(0));
-    if (library && left) {
-        int extra = 0;
-        QWidget* pane = library->parentWidget();
-        if (pane && pane->layout()) {
-            extra = pane->layout()->contentsMargins().left() + pane->layout()->contentsMargins().right();
-        }
-        int need = library->minimumWidth() + extra;
-        const int hint = left->minimumSizeHint().width();
-        if (hint > need) {
-            need = hint;
-        }
-        if (need > left->minimumWidth()) {
-            left->setMinimumWidth(need);
-        }
-    }
-    int width = outer->handleWidth() * (outer->count() - 1);
-    if (width < 6 * (outer->count() - 1)) {
-        width = 6 * (outer->count() - 1);
-    }
-    for (int i = 0; i < outer->count(); ++i) {
-        QWidget* pane = outer->widget(i);
-        if (pane) {
-            width += pane->minimumWidth();
-        }
-    }
-    if (width > outer->minimumWidth()) {
-        outer->setMinimumWidth(width);
-    }
-}
-
 void tightenLayout(QLayout* layout, int margin, int spacing) {
     if (!layout) {
         return;
@@ -176,8 +104,8 @@ void tightenForm(QFormLayout* form) {
     if (!form) {
         return;
     }
-    form->setContentsMargins(6, 8, 6, 2);
-    form->setHorizontalSpacing(6);
+    form->setContentsMargins(4, 4, 4, 2);
+    form->setHorizontalSpacing(4);
     form->setVerticalSpacing(2);
 }
 
@@ -201,20 +129,6 @@ void packVertical(QSplitter* split, int topPercent) {
     QList<int> sizes;
     sizes << top << bottom;
     split->setSizes(sizes);
-}
-
-int pictureColumnWidth(QTableView* picture) {
-    if (!picture || !picture->model()) {
-        return 0;
-    }
-    int columns = picture->frameWidth() * 2 + 8;
-    if (picture->verticalScrollBar()) {
-        columns += picture->verticalScrollBar()->sizeHint().width();
-    }
-    for (int column = 0; column < picture->model()->columnCount(); ++column) {
-        columns += picture->columnWidth(column);
-    }
-    return columns;
 }
 
 void pinFormTextWidth(QWidget* formHost) {
@@ -768,7 +682,7 @@ void QuickEditWindow::buildUi() {
     QWidget* central = new QWidget(this);
     central->setObjectName("quickEdit");
     QVBoxLayout* root = new QVBoxLayout(central);
-    tightenLayout(root, 4, 2);
+    tightenLayout(root, 2, 2);
 
     QMenu* fileMenu = menuBar()->addMenu(tr("文件"));
     QAction* saveAction = fileMenu->addAction(tr("保存写回"));
@@ -783,7 +697,7 @@ void QuickEditWindow::buildUi() {
     toolBar->setContentsMargins(2, 0, 2, 0);
     if (toolBar->layout()) {
         toolBar->layout()->setContentsMargins(2, 0, 2, 0);
-        toolBar->layout()->setSpacing(4);
+        toolBar->layout()->setSpacing(2);
     }
     toolBar->addAction(saveAction);
     toolBar->addAction(reloadAction);
@@ -826,8 +740,9 @@ void QuickEditWindow::buildUi() {
     library_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     library_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     library_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    library_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    library_->setMinimumHeight(80);
+    library_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    library_->setMinimumWidth(0);
+    library_->setMinimumHeight(0);
 
     canvas_ = new DiagramCanvas(central);
     QLabel* canvasHint = new QLabel(tr("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
@@ -891,7 +806,9 @@ void QuickEditWindow::buildUi() {
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setWidget(formHost);
-    scroll->setMinimumHeight(80);
+    scroll->setMinimumWidth(0);
+    scroll->setMinimumHeight(0);
+    scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     fitAttributeHost(scroll);
 
     logView_ = new QPlainTextEdit(central);
@@ -949,47 +866,72 @@ void QuickEditWindow::buildUi() {
     logLayout->addWidget(new QLabel(tr("写回记录"), logPane));
     logLayout->addWidget(logView_, 1);
 
+    picturePane->setMinimumWidth(0);
+    libraryPane->setMinimumWidth(0);
+    editorPane->setMinimumWidth(0);
+    picturePane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    libraryPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    editorPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+
     QSplitter* left = new QSplitter(Qt::Vertical, central);
+    left->setObjectName("librarySplit");
     left->addWidget(picturePane);
     left->addWidget(libraryPane);
     left->setStretchFactor(0, 1);
     left->setStretchFactor(1, 2);
-    left->setChildrenCollapsible(false);
+    left->setChildrenCollapsible(true);
+    left->setCollapsible(0, true);
+    left->setCollapsible(1, true);
+    left->setOpaqueResize(true);
     left->setHandleWidth(6);
     left->setContentsMargins(0, 0, 0, 0);
+    left->setMinimumWidth(0);
 
     QSplitter* center = new QSplitter(Qt::Vertical, central);
+    center->setObjectName("canvasSplit");
     center->addWidget(canvasPane);
     center->addWidget(elementPane);
-    center->setStretchFactor(0, 3);
+    center->setStretchFactor(0, 5);
     center->setStretchFactor(1, 2);
-    center->setChildrenCollapsible(false);
+    center->setChildrenCollapsible(true);
+    center->setCollapsible(0, false);
+    center->setCollapsible(1, true);
+    center->setOpaqueResize(true);
     center->setHandleWidth(6);
     center->setContentsMargins(0, 0, 0, 0);
 
     QSplitter* right = new QSplitter(Qt::Vertical, central);
+    right->setObjectName("attrSplit");
     right->addWidget(editorPane);
     right->addWidget(logPane);
     right->setStretchFactor(0, 3);
     right->setStretchFactor(1, 1);
-    right->setChildrenCollapsible(false);
+    right->setChildrenCollapsible(true);
+    right->setCollapsible(0, true);
+    right->setCollapsible(1, true);
+    right->setOpaqueResize(true);
     right->setHandleWidth(6);
     right->setContentsMargins(0, 0, 0, 0);
+    right->setMinimumWidth(0);
 
     QSplitter* outer = new QSplitter(Qt::Horizontal, central);
     outer->setObjectName("drawSplit");
     outer->addWidget(left);
     outer->addWidget(center);
     outer->addWidget(right);
-    outer->setStretchFactor(0, 2);
-    outer->setStretchFactor(1, 3);
-    outer->setStretchFactor(2, 2);
-    outer->setChildrenCollapsible(false);
+    outer->setStretchFactor(0, 0);
+    outer->setStretchFactor(1, 1);
+    outer->setStretchFactor(2, 0);
+    outer->setChildrenCollapsible(true);
+    outer->setCollapsible(0, true);
+    outer->setCollapsible(1, false);
+    outer->setCollapsible(2, true);
+    outer->setOpaqueResize(true);
     outer->setHandleWidth(6);
     outer->setContentsMargins(0, 0, 0, 0);
-    left->setMinimumWidth(160);
-    center->setMinimumWidth(200);
-    right->setMinimumWidth(180);
+    left->setMinimumWidth(0);
+    center->setMinimumWidth(0);
+    right->setMinimumWidth(0);
 
     ContentScrollArea* pageScroll = new ContentScrollArea(central);
     pageScroll->setObjectName("pageScroll");
@@ -1000,7 +942,6 @@ void QuickEditWindow::buildUi() {
     pageScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     pageScroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     pageScroll->setWidget(outer);
-    raiseSplitMinimum(outer);
     outer->setAutoFillBackground(false);
     pageScroll->viewport()->setAutoFillBackground(false);
 
@@ -1051,45 +992,19 @@ void QuickEditWindow::packSplitters() {
     if (total < 240) {
         return;
     }
-    const int canvasFloor = 560;
-    const int rightFloor = 240;
-    const int pictureNeed = pictureColumnWidth(pictureView_);
-    int leftW = 0;
-    int centerW = 0;
-    int rightW = 0;
-    if (pictureNeed > 0 && pictureNeed + canvasFloor + rightFloor <= total) {
-        leftW = pictureNeed;
-        rightW = rightFloor;
-        centerW = total - leftW - rightW;
-    } else {
-        centerW = total * 48 / 100;
-        if (centerW < canvasFloor && total > canvasFloor + 320) {
-            centerW = canvasFloor;
-        }
-        const int rest = total - centerW;
-        leftW = rest * 56 / 100;
-        rightW = rest - leftW;
+    int leftW = 200;
+    int rightW = 216;
+    if (leftW + rightW > total * 2 / 5) {
+        leftW = total * 16 / 100;
+        rightW = total * 18 / 100;
     }
-    if (leftW < 140) {
-        leftW = 140;
-    }
-    if (rightW < 160) {
-        rightW = 160;
-    }
-    if (leftW + rightW >= total - 160) {
-        centerW = total * 48 / 100;
-        const int rest = total - centerW;
-        leftW = rest / 2;
-        rightW = rest - leftW;
-    } else {
-        centerW = total - leftW - rightW;
-    }
+    const int centerW = total - leftW - rightW;
     QList<int> widths;
     widths << leftW << centerW << rightW;
     outer->setSizes(widths);
-    packVertical(qobject_cast<QSplitter*>(outer->widget(0)), 34);
-    packVertical(qobject_cast<QSplitter*>(outer->widget(1)), 68);
-    packVertical(qobject_cast<QSplitter*>(outer->widget(2)), 74);
+    packVertical(qobject_cast<QSplitter*>(outer->widget(0)), 32);
+    packVertical(qobject_cast<QSplitter*>(outer->widget(1)), 74);
+    packVertical(qobject_cast<QSplitter*>(outer->widget(2)), 72);
 }
 
 void QuickEditWindow::setStatus(const QString& text, const QString& role) {
@@ -1146,8 +1061,6 @@ void QuickEditWindow::rebuildLibrary() {
             symbolCombo_->setItemData(symbolCombo_->count() - 1, tip, Qt::ToolTipRole);
         }
     }
-    widenSymbolLibrary(library_);
-    raiseSplitMinimum(findChild<QSplitter*>("drawSplit"));
 }
 
 void QuickEditWindow::reloadViews() {
@@ -1683,6 +1596,21 @@ bool QuickEditWindow::smoke(QString* error) {
         const QImage canvasShot = canvas_->grab().toImage();
         windowShot.save(QString("/tmp/arp-draw-window-%1.png").arg(row + 1));
         canvasShot.save(QString("/tmp/arp-draw-canvas-%1.png").arg(row + 1));
+    }
+    QSplitter* wideSplit = findChild<QSplitter*>("drawSplit");
+    if (!wideSplit || wideSplit->count() != 3 || !wideSplit->isCollapsible(0) || wideSplit->isCollapsible(1) ||
+        !wideSplit->isCollapsible(2) || !wideSplit->handle(0) || !wideSplit->handle(2)) {
+        if (error) {
+            *error = tr("图元库或属性不能拖动折叠");
+        }
+        return false;
+    }
+    const QList<int> paneWidths = wideSplit->sizes();
+    if (paneWidths.size() != 3 || paneWidths.at(1) <= paneWidths.at(0) + paneWidths.at(2)) {
+        if (error) {
+            *error = tr("主画布占比不够");
+        }
+        return false;
     }
     resize(640, 420);
     show();
