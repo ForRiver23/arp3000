@@ -1,6 +1,7 @@
 #include "report_db_callbacks.h"
 
 #include <QByteArray>
+#include <QObject>
 #include <QString>
 
 namespace arp {
@@ -10,7 +11,7 @@ bool reportDbExec(const ReportDbCallbacks *callbacks, const QString &sql, QStrin
 {
     if (callbacks == 0 || callbacks->exec == 0) {
         if (error != 0) {
-            *error = QString::fromUtf8("Database callbacks are not registered.");
+            *error = QObject::tr("未注册数据库回调。");
         }
         return false;
     }
@@ -32,7 +33,7 @@ bool reportDbQuery(const ReportDbCallbacks *callbacks, const QString &sql,
 {
     if (callbacks == 0 || callbacks->query == 0) {
         if (error != 0) {
-            *error = QString::fromUtf8("Database callbacks are not registered.");
+            *error = QObject::tr("未注册数据库回调。");
         }
         return false;
     }

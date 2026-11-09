@@ -221,7 +221,7 @@ bool ReportRepository::saveReport(const ReportDocument &document, QString *error
     const REPORTINFOU &meta = document.meta();
     if (meta.REPORTID <= 0) {
         if (error != 0) {
-            *error = QObject::tr("Report ID is required before save.");
+            *error = QObject::tr("保存前必须有报表编号。");
         }
         return false;
     }

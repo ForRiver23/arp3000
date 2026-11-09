@@ -43,7 +43,7 @@ int memQuery(void *context, const char *sqlUtf8, ReportDbQueryRowFn rowFn, char 
     if (sql.contains(QString::fromUtf8("FROM REPORTINFOU")) || sql.contains(QString::fromUtf8("FROM REPORTMODEL"))) {
         const char *names[] = {"REPORTID",      "REPORTNAME",     "REPORTTYPE", "ROWDATA", "COLDATA",
                                "ROWQUERY",      "COLQUERY",       "SITEID"};
-        const char *values[] = {"1", "SampleDailyReport", "1", "24", "8", "1", "0", "1"};
+        const char *values[] = {"1", "示例日报", "1", "24", "8", "1", "0", "1"};
         if (rowFn != 0) {
             rowFn(&g_state, 8, names, values);
         }

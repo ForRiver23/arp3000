@@ -9,6 +9,7 @@
 
 #include <QComboBox>
 #include <QDateEdit>
+#include <QDialog>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -23,6 +24,41 @@
 namespace arp {
 namespace report {
 
+namespace {
+
+void showNotice(QWidget *parent, QMessageBox::Icon icon, const QString &title, const QString &text)
+{
+    QMessageBox box(parent);
+    box.setIcon(icon);
+    box.setWindowTitle(title);
+    box.setText(text);
+    box.setStandardButtons(QMessageBox::Ok);
+    box.setButtonText(QMessageBox::Ok, QObject::tr("确定"));
+    box.exec();
+}
+
+QString askSavePath(QWidget *parent, const QString &title, const QString &filter)
+{
+    QFileDialog dialog(parent, title);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilter(filter);
+    dialog.setLabelText(QFileDialog::Accept, QObject::tr("保存"));
+    dialog.setLabelText(QFileDialog::Reject, QObject::tr("取消"));
+    dialog.setLabelText(QFileDialog::FileName, QObject::tr("文件名："));
+    dialog.setLabelText(QFileDialog::LookIn, QObject::tr("查找位置："));
+    dialog.setLabelText(QFileDialog::FileType, QObject::tr("文件类型："));
+    if (dialog.exec() != QDialog::Accepted) {
+        return QString();
+    }
+    const QStringList files = dialog.selectedFiles();
+    if (files.isEmpty()) {
+        return QString();
+    }
+    return files.first();
+}
+
+} // namespace
+
 ReportPage::ReportPage(QWidget *parent)
     : QWidget(parent)
     , m_callbacks(0)
@@ -30,7 +66,7 @@ ReportPage::ReportPage(QWidget *parent)
 {
     setObjectName(QString::fromUtf8("ReportPage"));
     m_document.meta().REPORTID = 1;
-    m_document.meta().REPORTNAME = QString::fromUtf8("SampleDailyReport");
+    m_document.meta().REPORTNAME = QString::fromUtf8("示例日报");
     m_document.meta().REPORTTYPE = kReportTypeDaily;
     m_model.setDocument(&m_document);
     m_model.setMode(ReportGridModel::EditMode);
@@ -41,32 +77,32 @@ ReportPage::ReportPage(QWidget *parent)
 
     m_toolbar = new QToolBar(this);
     m_periodCombo = new QComboBox(m_toolbar);
-    m_periodCombo->addItem(tr("Daily report"), kReportTypeDaily);
-    m_periodCombo->addItem(tr("Monthly report"), kReportTypeMonthly);
-    m_periodCombo->addItem(tr("Yearly report"), kReportTypeYearly);
+    m_periodCombo->addItem(tr("日报"), kReportTypeDaily);
+    m_periodCombo->addItem(tr("月报"), kReportTypeMonthly);
+    m_periodCombo->addItem(tr("年报"), kReportTypeYearly);
 
     m_axisCombo = new QComboBox(m_toolbar);
-    m_axisCombo->addItem(tr("Time axis horizontal"), kTimeAxisHorizontal);
-    m_axisCombo->addItem(tr("Time axis vertical"), kTimeAxisVertical);
+    m_axisCombo->addItem(tr("时间轴横向"), kTimeAxisHorizontal);
+    m_axisCombo->addItem(tr("时间轴纵向"), kTimeAxisVertical);
 
     m_runDate = new QDateEdit(QDate::currentDate(), m_toolbar);
     m_runDate->setCalendarPopup(true);
     m_runDate->setDisplayFormat(QString::fromUtf8("yyyy-MM-dd"));
     m_runDate->setVisible(false);
 
-    m_saveButton = new QPushButton(tr("Save to database"), m_toolbar);
-    m_runButton = new QPushButton(tr("Run report"), m_toolbar);
-    QPushButton *mapButton = new QPushButton(tr("Map signals to selection"), m_toolbar);
-    QPushButton *exportCsvButton = new QPushButton(tr("Export CSV"), m_toolbar);
-    QPushButton *exportHtmlButton = new QPushButton(tr("Export HTML"), m_toolbar);
-    QPushButton *printButton = new QPushButton(tr("Print"), m_toolbar);
-    QPushButton *loadButton = new QPushButton(tr("Load from database"), m_toolbar);
+    m_saveButton = new QPushButton(tr("保存到数据库"), m_toolbar);
+    m_runButton = new QPushButton(tr("运行报表"), m_toolbar);
+    QPushButton *mapButton = new QPushButton(tr("将信号映射到选区"), m_toolbar);
+    QPushButton *exportCsvButton = new QPushButton(tr("导出 CSV"), m_toolbar);
+    QPushButton *exportHtmlButton = new QPushButton(tr("导出 HTML"), m_toolbar);
+    QPushButton *printButton = new QPushButton(tr("打印"), m_toolbar);
+    QPushButton *loadButton = new QPushButton(tr("从数据库加载"), m_toolbar);
 
-    m_toolbar->addWidget(new QLabel(tr("Period:"), m_toolbar));
+    m_toolbar->addWidget(new QLabel(tr("周期："), m_toolbar));
     m_toolbar->addWidget(m_periodCombo);
-    m_toolbar->addWidget(new QLabel(tr("Layout:"), m_toolbar));
+    m_toolbar->addWidget(new QLabel(tr("布局："), m_toolbar));
     m_toolbar->addWidget(m_axisCombo);
-    m_toolbar->addWidget(new QLabel(tr("Run date:"), m_toolbar));
+    m_toolbar->addWidget(new QLabel(tr("运行日期："), m_toolbar));
     m_toolbar->addWidget(m_runDate);
     m_toolbar->addWidget(loadButton);
     m_toolbar->addWidget(mapButton);
@@ -156,7 +192,7 @@ void ReportPage::onApplySignalMapping()
 {
     const QModelIndexList indexes = m_table->selectionModel()->selectedIndexes();
     if (indexes.isEmpty()) {
-        QMessageBox::warning(this, tr("Map signals"), tr("Select a rectangular cell area first."));
+        showNotice(this, QMessageBox::Warning, tr("映射信号"), tr("请先选择一块矩形单元格区域。"));
         return;
     }
     int top = indexes.first().row();
@@ -179,12 +215,19 @@ void ReportPage::onApplySignalMapping()
         }
     }
     const QRect area(left, top, right - left + 1, bottom - top + 1);
-    bool ok = false;
-    const int count = QInputDialog::getInt(this, tr("Map signals"), tr("Number of signals to map in order:"), area.width() * area.height(), 1,
-                                           area.width() * area.height(), 1, &ok);
-    if (!ok) {
+    QInputDialog dialog(this);
+    dialog.setWindowTitle(tr("映射信号"));
+    dialog.setLabelText(tr("按顺序映射的信号个数："));
+    dialog.setInputMode(QInputDialog::IntInput);
+    dialog.setIntRange(1, area.width() * area.height());
+    dialog.setIntValue(area.width() * area.height());
+    dialog.setIntStep(1);
+    dialog.setOkButtonText(tr("确定"));
+    dialog.setCancelButtonText(tr("取消"));
+    if (dialog.exec() != QDialog::Accepted) {
         return;
     }
+    const int count = dialog.intValue();
     QVector<SignalBinding> bindings;
     for (int i = 0; i < count; ++i) {
         SignalBinding binding;
@@ -192,22 +235,27 @@ void ReportPage::onApplySignalMapping()
         binding.sigType = kSigTypeAnalog;
         binding.valueType = kValueTypeAvg;
         binding.linkId = 0;
-        binding.signalName = tr("Signal %1").arg(i + 1);
+        binding.signalName = tr("信号 %1").arg(i + 1);
         bindings.append(binding);
     }
     const bool rowMajor = true;
     const int mapped = ReportSignalMapper::applyBindings(&m_document, area, bindings, rowMajor);
     m_model.refresh();
-    QMessageBox::information(this, tr("Map signals"), tr("Mapped %1 cells. Review before save.").arg(mapped));
+    showNotice(this, QMessageBox::Information, tr("映射信号"),
+               tr("已映射 %1 个单元格。保存前请先核对。").arg(mapped));
 }
 
 bool ReportPage::confirmSave() const
 {
-    const QMessageBox::StandardButton btn =
-        QMessageBox::question(const_cast<ReportPage *>(this), tr("Confirm save"),
-                              tr("Write report definition and cells back through operate/db?"),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    return btn == QMessageBox::Yes;
+    QMessageBox box(const_cast<ReportPage *>(this));
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(tr("确认保存"));
+    box.setText(tr("是否通过 operate/db 写回报表定义和单元格？"));
+    box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
+    box.setButtonText(QMessageBox::Yes, tr("是"));
+    box.setButtonText(QMessageBox::No, tr("否"));
+    box.setDefaultButton(QMessageBox::No);
+    return box.exec() == QMessageBox::Yes;
 }
 
 void ReportPage::onSaveClicked()
@@ -218,11 +266,11 @@ void ReportPage::onSaveClicked()
     ReportRepository repo(m_callbacks);
     QString error;
     if (!repo.saveReport(m_document, &error)) {
-        QMessageBox::warning(this, tr("Save failed"), error);
+        showNotice(this, QMessageBox::Warning, tr("保存失败"), error);
         return;
     }
     emit saveRequested();
-    QMessageBox::information(this, tr("Save"), tr("Report saved."));
+    showNotice(this, QMessageBox::Information, tr("保存"), tr("报表已保存。"));
 }
 
 void ReportPage::onRunClicked()
@@ -234,31 +282,31 @@ void ReportPage::onRunClicked()
     m_model.refresh();
     emit runCompleted(ok);
     if (!ok && !error.isEmpty()) {
-        QMessageBox::warning(this, tr("Run report"), error);
+        showNotice(this, QMessageBox::Warning, tr("运行报表"), error);
     }
 }
 
 void ReportPage::onExportCsv()
 {
-    const QString path = QFileDialog::getSaveFileName(this, tr("Export CSV"), QString(), tr("CSV (*.csv)"));
+    const QString path = askSavePath(this, tr("导出 CSV"), tr("CSV 文件 (*.csv)"));
     if (path.isEmpty()) {
         return;
     }
     QString error;
     if (!ReportExporter::exportCsv(m_document, !m_editMode, path, &error)) {
-        QMessageBox::warning(this, tr("Export CSV"), error);
+        showNotice(this, QMessageBox::Warning, tr("导出 CSV"), error);
     }
 }
 
 void ReportPage::onExportHtml()
 {
-    const QString path = QFileDialog::getSaveFileName(this, tr("Export HTML"), QString(), tr("HTML (*.html)"));
+    const QString path = askSavePath(this, tr("导出 HTML"), tr("HTML 文件 (*.html)"));
     if (path.isEmpty()) {
         return;
     }
     QString error;
     if (!ReportExporter::exportHtml(m_document, !m_editMode, path, &error)) {
-        QMessageBox::warning(this, tr("Export HTML"), error);
+        showNotice(this, QMessageBox::Warning, tr("导出 HTML"), error);
     }
 }
 
@@ -266,20 +314,20 @@ void ReportPage::onPrintClicked()
 {
     QString error;
     if (!ReportExporter::printViaHtmlPreview(m_document, !m_editMode, this, &error)) {
-        QMessageBox::warning(this, tr("Print"), error);
+        showNotice(this, QMessageBox::Warning, tr("打印"), error);
     }
 }
 
 void ReportPage::onLoadSample()
 {
     if (m_callbacks == 0) {
-        QMessageBox::information(this, tr("Load"), tr("No database callbacks; using in-memory layout."));
+        showNotice(this, QMessageBox::Information, tr("加载"), tr("未注册数据库回调，使用内存布局。"));
         return;
     }
     ReportRepository repo(m_callbacks);
     QString error;
     if (!repo.loadReport(m_document.meta().REPORTID, &m_document, &error)) {
-        QMessageBox::warning(this, tr("Load failed"), error);
+        showNotice(this, QMessageBox::Warning, tr("加载失败"), error);
         return;
     }
     m_model.refresh();

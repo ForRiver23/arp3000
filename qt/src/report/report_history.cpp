@@ -97,7 +97,7 @@ HistorySample ReportHistoryFetcher::fetchForCell(const ReportCell &cell, const R
     }
     if (m_callbacks == 0) {
         if (error != 0) {
-            *error = QObject::tr("Database is not available for history fetch.");
+            *error = QObject::tr("数据库不可用，无法取历史。");
         }
         return sample;
     }

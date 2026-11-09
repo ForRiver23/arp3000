@@ -71,7 +71,7 @@ bool ReportExporter::exportHtml(const ReportDocument &document, bool runValues, 
     }
     QTextStream stream(&file);
     stream.setCodec("UTF-8");
-    stream << QString::fromUtf8("<html><head><meta charset=\"utf-8\"><title>Report</title></head><body><table border=\"1\">");
+    stream << QString::fromUtf8("<html><head><meta charset=\"utf-8\"><title>报表</title></head><body><table border=\"1\">");
     for (int row = 0; row < document.rowCount(); ++row) {
         stream << QString::fromUtf8("<tr>");
         for (int col = 0; col < document.colCount(); ++col) {
@@ -104,8 +104,13 @@ bool ReportExporter::printViaHtmlPreview(const ReportDocument &document, bool ru
     }
     QTextDocument doc;
     doc.setHtml(QString::fromUtf8(file.readAll()));
-    QMessageBox::information(parent, QObject::tr("Print"),
-                             QObject::tr("HTML preview is ready. Use system print from the exported file:\n%1").arg(path));
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Information);
+    box.setWindowTitle(QObject::tr("打印"));
+    box.setText(QObject::tr("HTML 预览已就绪。请对导出文件使用系统打印：\n%1").arg(path));
+    box.setStandardButtons(QMessageBox::Ok);
+    box.setButtonText(QMessageBox::Ok, QObject::tr("确定"));
+    box.exec();
     Q_UNUSED(doc);
     return true;
 }
