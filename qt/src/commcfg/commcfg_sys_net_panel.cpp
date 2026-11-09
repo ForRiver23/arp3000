@@ -50,6 +50,7 @@ CommCfgSysNetPanel::CommCfgSysNetPanel(QWidget *parent)
     grid->addWidget(m_abHint, 0, 6);
     grid->setColumnStretch(6, 1);
 
+    CommCfgStyle::tightenGroup(box);
     root->addWidget(box);
 
     connect(m_netMode, SIGNAL(valueChanged(int)), this, SLOT(onFieldEdited()));

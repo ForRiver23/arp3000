@@ -7,6 +7,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QListWidgetItem>
 #include <QSizePolicy>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -32,12 +33,14 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
     root->setContentsMargins(0, 0, 0, 0);
 
     m_nodeList = new QListWidget(this);
-    m_nodeList->setMinimumWidth(72);
     m_nodeList->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    root->addWidget(m_nodeList, 1);
-    setMinimumWidth(72);
-    setMaximumWidth(120);
-    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    m_nodeList->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_nodeList->setTextElideMode(Qt::ElideRight);
+    m_nodeList->setSpacing(0);
+    m_nodeList->setUniformItemSizes(true);
+    root->addWidget(m_nodeList, 0, Qt::AlignTop);
+    setFixedWidth(112);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Maximum);
 
     m_formBox = new QGroupBox(tr("节点双网"), this);
     m_formBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
@@ -82,6 +85,7 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
     form->setColumnStretch(1, 1);
     form->setColumnStretch(3, 1);
     form->setColumnStretch(5, 1);
+    CommCfgStyle::tightenGroup(m_formBox);
 
     connect(m_nodeList, SIGNAL(currentRowChanged(int)), this, SLOT(onNodeSelectionChanged()));
     connect(m_bDoubleNet, SIGNAL(toggled(bool)), this, SLOT(onNodeFieldEdited()));
@@ -103,11 +107,30 @@ void CommCfgNodePanel::bindSnapshot(CommCfgSnapshot *snapshot)
         return;
     }
     for (int i = 0; i < m_snapshot->nodes.size(); ++i) {
-        m_nodeList->addItem(m_snapshot->nodes.at(i).nodeName);
+        const QString name = m_snapshot->nodes.at(i).nodeName;
+        QListWidgetItem *item = new QListWidgetItem(name, m_nodeList);
+        item->setToolTip(name);
     }
     if (m_nodeList->count() > 0) {
         m_nodeList->setCurrentRow(0);
     }
+    const int rows = m_nodeList->count() > 0 ? m_nodeList->count() : 1;
+    const int visible = rows < 4 ? rows : 4;
+    int rowH = m_nodeList->fontMetrics().height() + 8;
+    int widest = 72;
+    for (int i = 0; i < m_nodeList->count(); ++i) {
+        const int textW = m_nodeList->fontMetrics().boundingRect(m_nodeList->item(i)->text()).width() + 18;
+        if (textW > widest) {
+            widest = textW;
+        }
+    }
+    if (widest > 128) {
+        widest = 128;
+    }
+    const int height = rowH * visible + 2 * m_nodeList->frameWidth() + 4;
+    m_nodeList->setFixedHeight(height);
+    setFixedWidth(widest);
+    setFixedHeight(height);
 }
 
 void CommCfgNodePanel::onNodeSelectionChanged()

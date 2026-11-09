@@ -5,6 +5,7 @@
 #include <QString>
 
 class QApplication;
+class QGroupBox;
 class QLayout;
 class QTableView;
 class QWidget;
@@ -34,6 +35,7 @@ public:
     static bool fusionApplied();
     static void apply(QApplication *app);
     static void polish(QLayout *layout);
+    static void tightenGroup(QGroupBox *box);
     static void prepareDataGrid(QTableView *view);
     static void applyTone(QWidget *widget, CommCfgTone tone);
     static QString styleSheet();

@@ -4,6 +4,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QGroupBox>
 #include <QHeaderView>
 #include <QLayout>
 #include <QPalette>
@@ -172,6 +173,17 @@ void CommCfgStyle::polish(QLayout *layout)
     const int space = 1;
     layout->setSpacing(space);
     layout->setContentsMargins(space, space, space, space);
+}
+
+void CommCfgStyle::tightenGroup(QGroupBox *box)
+{
+    if (!box) {
+        return;
+    }
+    if (box->layout()) {
+        box->layout()->setSpacing(1);
+        box->layout()->setContentsMargins(2, 1, 2, 1);
+    }
 }
 
 void CommCfgStyle::prepareDataGrid(QTableView *view)
