@@ -31,9 +31,9 @@ void DbcfgConnectionWidget::buildUi()
     title->setProperty("class", QStringLiteral("arpDbcfgSectionTitle"));
 
     m_driver = new QComboBox(this);
-    m_driver->addItem(tr("MySQL"), QStringLiteral("mysql"));
-    m_driver->addItem(tr("Oracle"), QStringLiteral("oracle"));
-    m_driver->addItem(tr("达梦"), QStringLiteral("dameng"));
+    m_driver->addItem(tr("MySQL 驱动"), QStringLiteral("mysql"));
+    m_driver->addItem(tr("Oracle 驱动"), QStringLiteral("oracle"));
+    m_driver->addItem(tr("达梦驱动"), QStringLiteral("dameng"));
 
     m_library = new QLineEdit(this);
     m_host = new QLineEdit(this);
@@ -42,7 +42,7 @@ void DbcfgConnectionWidget::buildUi()
     m_database = new QLineEdit(this);
     m_user = new QLineEdit(this);
 
-    m_passwordHint = new QLabel(tr("口令取自环境变量 %1（不在此显示、不写入配置文件）")
+    m_passwordHint = new QLabel(tr("口令不在此显示，也不写入配置文件，仅使用环境变量 %1")
                                     .arg(QLatin1String(kPasswordEnvName)),
                                 this);
     m_passwordHint->setProperty("class", QStringLiteral("arpDbcfgHint"));

@@ -21,12 +21,12 @@ int main(int argc, char *argv[])
     QCommandLineOption iniOption(
         QStringList() << QStringLiteral("i") << QStringLiteral("ini"),
         QCoreApplication::translate("arp.dbcfg", "数据库配置文件路径"),
-        QStringLiteral("path"));
+        QCoreApplication::translate("arp.dbcfg", "路径"));
     parser.addOption(iniOption);
     QCommandLineOption libraryDirOption(
         QStringLiteral("library-dir"),
         QCoreApplication::translate("arp.dbcfg", "驱动库搜索目录"),
-        QStringLiteral("dir"));
+        QCoreApplication::translate("arp.dbcfg", "目录"));
     parser.addOption(libraryDirOption);
     parser.process(app);
 
