@@ -42,9 +42,8 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     signalKindCombo_->addItem(tr("遥测"), static_cast<int>(PointTableKind::RtAnalog));
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(2, 2, 2, 2);
     layout->setSizeConstraint(QLayout::SetMinimumSize);
-    layout->setSpacing(4);
+    layout->setSpacing(6);
     layout->addWidget(new QLabel(tr("决策信号"), this));
     layout->addWidget(new QLabel(tr("信号表"), this));
     layout->addWidget(signalKindCombo_);
@@ -57,8 +56,6 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     layout->addWidget(previewStateSpin_);
     layout->addWidget(previewHint_);
     QHBoxLayout *buttons = new QHBoxLayout();
-    buttons->setContentsMargins(0, 0, 0, 0);
-    buttons->setSpacing(4);
     buttons->addWidget(applyButton_);
     buttons->addWidget(previewButton_);
     layout->addLayout(buttons);

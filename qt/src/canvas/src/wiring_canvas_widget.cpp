@@ -11,7 +11,6 @@
 #include <QList>
 #include <QListView>
 #include <QListWidget>
-#include <QSize>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
@@ -21,27 +20,38 @@
 #include <QVBoxLayout>
 #include <QMimeData>
 #include <QDrag>
+#include <QApplication>
+#include <QEvent>
+#include <QWheelEvent>
 
 namespace arp {
 namespace canvas {
 
 namespace {
 
-class CollapsiblePane : public QGroupBox {
-public:
-    explicit CollapsiblePane(const QString &title, QWidget *parent = 0) : QGroupBox(title, parent) {}
-
-    QSize minimumSizeHint() const override { return QSize(0, 0); }
-};
-
 class PaletteListWidget : public QListWidget {
 public:
     explicit PaletteListWidget(QWidget *parent = 0) : QListWidget(parent)
     {
         setDragEnabled(true);
+        setDragDropMode(QAbstractItemView::DragOnly);
+        setFocusPolicy(Qt::WheelFocus);
     }
 
 protected:
+    void wheelEvent(QWheelEvent *event) override
+    {
+        setFocus(Qt::MouseFocusReason);
+        QListWidget::wheelEvent(event);
+        event->accept();
+    }
+
+    void enterEvent(QEvent *event) override
+    {
+        QListWidget::enterEvent(event);
+        setFocus(Qt::MouseFocusReason);
+    }
+
     void startDrag(Qt::DropActions supportedActions) override
     {
         QListWidgetItem *item = currentItem();
@@ -56,6 +66,39 @@ protected:
         drag->setMimeData(mime);
         drag->exec(supportedActions);
     }
+};
+
+class PaletteScrollGuard : public QObject {
+public:
+    PaletteScrollGuard(QListWidget *palette, QScrollArea *scroll, QObject *parent)
+        : QObject(parent), palette_(palette), scroll_(scroll)
+    {
+        scroll_->installEventFilter(this);
+        if (scroll_->viewport() != 0) {
+            scroll_->viewport()->installEventFilter(this);
+        }
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        Q_UNUSED(watched);
+        if (event->type() != QEvent::Wheel || palette_ == 0 || palette_->viewport() == 0) {
+            return QObject::eventFilter(watched, event);
+        }
+        QWheelEvent *wheel = static_cast<QWheelEvent *>(event);
+        const QPoint local = palette_->viewport()->mapFromGlobal(wheel->globalPosition().toPoint());
+        if (!palette_->viewport()->rect().contains(local)) {
+            return QObject::eventFilter(watched, event);
+        }
+        QApplication::sendEvent(palette_->viewport(), wheel);
+        wheel->accept();
+        return true;
+    }
+
+private:
+    QListWidget *palette_;
+    QScrollArea *scroll_;
 };
 
 } // namespace
@@ -150,17 +193,18 @@ void WiringCanvasWidget::buildUi()
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 0, 0, 0);
-    root->setSpacing(2);
+    root->setContentsMargins(2, 2, 2, 2);
+    root->setSpacing(4);
 
     caption_->setText(tr("接线画布"));
     caption_->setWordWrap(true);
     root->addWidget(caption_);
 
-    CollapsiblePane *layerBox = new CollapsiblePane(tr("图层"), splitter_);
+    QGroupBox *layerBox = new QGroupBox(tr("图层"), splitter_);
+    layerBox->setMinimumWidth(140);
     QVBoxLayout *layerLayout = new QVBoxLayout(layerBox);
-    layerLayout->setContentsMargins(2, 2, 2, 2);
-    layerLayout->setSpacing(2);
+    layerLayout->setContentsMargins(4, 4, 4, 4);
+    layerLayout->setSpacing(4);
     layerView_->setModel(layerModel_);
     layerLayout->addWidget(layerView_, 1);
     QPushButton *addLayer = new QPushButton(tr("添加图层"), layerBox);
@@ -170,24 +214,19 @@ void WiringCanvasWidget::buildUi()
 
     QGroupBox *canvasBox = new QGroupBox(tr("画布"), splitter_);
     QVBoxLayout *canvasLayout = new QVBoxLayout(canvasBox);
-    canvasLayout->setContentsMargins(2, 2, 2, 2);
+    canvasLayout->setContentsMargins(2, 4, 2, 2);
     canvasLayout->setSpacing(0);
     view_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     canvasLayout->addWidget(view_, 1);
 
-    CollapsiblePane *libraryBox = new CollapsiblePane(tr("图元库"), splitter_);
+    QGroupBox *rightBox = new QGroupBox(tr("图元与绑点"), splitter_);
+    rightBox->setMinimumWidth(300);
+
     palette_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     palette_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    palette_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    QVBoxLayout *libraryLayout = new QVBoxLayout(libraryBox);
-    libraryLayout->setContentsMargins(2, 2, 2, 2);
-    libraryLayout->setSpacing(2);
-    QLabel *dragHint = new QLabel(tr("拖到画布上"), libraryBox);
-    dragHint->setWordWrap(true);
-    libraryLayout->addWidget(dragHint);
-    libraryLayout->addWidget(palette_, 1);
+    palette_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    palette_->setFixedHeight(168);
 
-    CollapsiblePane *propertyBox = new CollapsiblePane(tr("属性"), splitter_);
     decisionPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     copyPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     bindPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
@@ -195,38 +234,40 @@ void WiringCanvasWidget::buildUi()
     decisionPanel_->setMinimumHeight(qMax(decisionPanel_->sizeHint().height(), 240));
     copyPanel_->setMinimumHeight(qMax(copyPanel_->sizeHint().height(), 280));
 
-    QWidget *propertyPage = new QWidget(propertyBox);
-    QVBoxLayout *propertyLayout = new QVBoxLayout(propertyPage);
-    propertyLayout->setContentsMargins(0, 0, 0, 2);
-    propertyLayout->setSpacing(2);
-    propertyLayout->setSizeConstraint(QLayout::SetMinimumSize);
-    propertyLayout->addWidget(bindPanel_);
-    propertyLayout->addWidget(chartBindPanel_);
-    propertyLayout->addWidget(decisionPanel_);
-    propertyLayout->addWidget(copyPanel_);
+    QWidget *rightPage = new QWidget(rightBox);
+    QVBoxLayout *rightLayout = new QVBoxLayout(rightPage);
+    rightLayout->setContentsMargins(2, 2, 2, 4);
+    rightLayout->setSpacing(4);
+    rightLayout->setSizeConstraint(QLayout::SetMinimumSize);
+    QLabel *dragHint = new QLabel(tr("拖到画布上"), rightPage);
+    dragHint->setWordWrap(true);
+    rightLayout->addWidget(dragHint);
+    rightLayout->addWidget(palette_);
+    rightLayout->addWidget(bindPanel_);
+    rightLayout->addWidget(chartBindPanel_);
+    rightLayout->addWidget(decisionPanel_);
+    rightLayout->addWidget(copyPanel_);
 
-    QScrollArea *propertyScroll = new QScrollArea(propertyBox);
-    propertyScroll->setWidgetResizable(true);
-    propertyScroll->setWidget(propertyPage);
-    propertyScroll->setFrameShape(QFrame::NoFrame);
-    propertyScroll->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    propertyScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    propertyScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    QVBoxLayout *propertyBoxLayout = new QVBoxLayout(propertyBox);
-    propertyBoxLayout->setContentsMargins(2, 2, 2, 2);
-    propertyBoxLayout->setSpacing(0);
-    propertyBoxLayout->addWidget(propertyScroll);
+    QScrollArea *rightScroll = new QScrollArea(rightBox);
+    rightScroll->setWidgetResizable(true);
+    rightScroll->setWidget(rightPage);
+    rightScroll->setFrameShape(QFrame::NoFrame);
+    rightScroll->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    rightScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    new PaletteScrollGuard(palette_, rightScroll, rightScroll);
+    QVBoxLayout *rightBoxLayout = new QVBoxLayout(rightBox);
+    rightBoxLayout->setContentsMargins(2, 2, 2, 2);
+    rightBoxLayout->setSpacing(0);
+    rightBoxLayout->addWidget(rightScroll);
 
     splitter_->addWidget(layerBox);
     splitter_->addWidget(canvasBox);
-    splitter_->addWidget(libraryBox);
-    splitter_->addWidget(propertyBox);
-    splitter_->setStretchFactor(0, 0);
-    splitter_->setStretchFactor(1, 1);
-    splitter_->setStretchFactor(2, 0);
-    splitter_->setStretchFactor(3, 0);
-    splitter_->setChildrenCollapsible(true);
-    splitter_->setCollapsible(1, false);
+    splitter_->addWidget(rightBox);
+    splitter_->setStretchFactor(0, 1);
+    splitter_->setStretchFactor(1, 4);
+    splitter_->setStretchFactor(2, 3);
+    splitter_->setChildrenCollapsible(false);
     splitter_->setHandleWidth(4);
     splitter_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
@@ -241,26 +282,14 @@ void WiringCanvasWidget::buildUi()
 void WiringCanvasWidget::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    if (splitterSized_ || splitter_ == 0 || splitter_->count() != 4 || splitter_->width() < 1) {
+    if (splitterSized_ || splitter_ == 0 || splitter_->width() < 1) {
         return;
     }
     splitterSized_ = true;
-    const int handle = splitter_->handleWidth() * (splitter_->count() - 1);
+    const int handle = splitter_->handleWidth() * 2;
     const int inner = qMax(0, splitter_->width() - handle);
-    const int layer = 128;
-    const int library = 176;
-    const int props = 240;
-    int canvas = inner - layer - library - props;
-    if (canvas < inner / 2) {
-        canvas = inner / 2;
-    }
-    const int sideBudget = qMax(0, inner - canvas);
-    const int sideSum = layer + library + props;
-    const int layerSize = sideSum > 0 ? sideBudget * layer / sideSum : 0;
-    const int librarySize = sideSum > 0 ? sideBudget * library / sideSum : 0;
-    const int propsSize = sideBudget - layerSize - librarySize;
     QList<int> sizes;
-    sizes << layerSize << canvas << librarySize << propsSize;
+    sizes << inner / 8 << inner * 4 / 8 << (inner - inner / 8 - inner * 4 / 8);
     splitter_->setSizes(sizes);
 }
 

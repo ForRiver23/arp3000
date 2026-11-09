@@ -699,9 +699,8 @@ PointBindPanel::PointBindPanel(QWidget *parent)
     clearButton_->setMinimumWidth(120);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(2, 2, 2, 2);
     layout->setSizeConstraint(QLayout::SetMinimumSize);
-    layout->setSpacing(4);
+    layout->setSpacing(6);
     QLabel *tableTitle = new QLabel(tr("点表"), this);
     tableTitle->setWordWrap(true);
     layout->addWidget(tableTitle);
