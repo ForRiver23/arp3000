@@ -49,6 +49,7 @@ private slots:
     void onCurrentCellChanged();
     void onTypeChanged(int index);
     void onContentEdited();
+    void onNavChanged(const QModelIndex &current);
 
 private:
     void refreshModeUi();
@@ -64,6 +65,7 @@ private:
     QPushButton *m_runModeButton;
     QLabel *m_modeCaption;
     QLabel *m_sheetHint;
+    QTableView *m_navView;
     QComboBox *m_periodCombo;
     QComboBox *m_axisCombo;
     QWidget *m_dateGroup;
@@ -80,6 +82,7 @@ private:
     QLabel *m_runValueLabel;
     bool m_editMode;
     bool m_detailLock;
+    bool m_navLock;
 };
 
 ReportPage *createReportPage(QWidget *parent, const ReportDbCallbacks *callbacks);
