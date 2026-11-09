@@ -22,6 +22,7 @@ WiringCanvasView::WiringCanvasView(QWidget *parent)
     setRenderHint(QPainter::Antialiasing, true);
     setDragMode(QGraphicsView::RubberBandDrag);
     setAcceptDrops(true);
+    viewport()->setAcceptDrops(true);
     setAlignment(Qt::AlignLeft | Qt::AlignTop);
     setFrameShape(QFrame::NoFrame);
     setTransformationAnchor(QGraphicsView::AnchorViewCenter);
