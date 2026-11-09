@@ -25,6 +25,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QFormLayout>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -338,10 +339,35 @@ QString checkMenus(StudioWindow* window) {
     QLineEdit* password = window->findChild<QLineEdit*>(QString::fromLatin1("login.password"));
     QLabel* state = window->findChild<QLabel*>(QString::fromLatin1("login.state"));
     if (password == nullptr || state == nullptr || !password->text().isEmpty()
-        || password->echoMode() != QLineEdit::Password || state->text() != StudioUi::tr("未设置")) {
+        || password->echoMode() != QLineEdit::PasswordEchoOnEdit || state->text() != StudioUi::tr("未设置")) {
         return StudioUi::tr("登录框回显了口令");
     }
+    QComboBox* usersBox = window->findChild<QComboBox*>(QString::fromLatin1("login.user"));
+    QPushButton* submit = window->findChild<QPushButton*>(QString::fromLatin1("login.submit"));
+    if (usersBox == nullptr || submit == nullptr
+        || usersBox->findText(StudioUi::tr("维护")) < 0
+        || usersBox->findText(StudioUi::tr("监视")) < 0
+        || usersBox->findText(StudioUi::tr("标准")) < 0
+        || submit->text() != StudioUi::tr("登录")) {
+        return StudioUi::tr("登录用户不完整");
+    }
     QDialog* dialog = window->findChild<QDialog*>(QString::fromLatin1("login.dialog"));
+    if (dialog == nullptr || dialog->minimumWidth() < usersBox->minimumWidth()
+        || password->minimumWidth() < StudioStyle::fieldWidth()
+        || dialog->width() < dialog->minimumWidth()
+        || dialog->height() < dialog->minimumHeight()) {
+        return StudioUi::tr("登录框裁切了字段");
+    }
+    QFormLayout* form = dialog->findChild<QFormLayout*>();
+    QWidget* userLabel = form == nullptr ? nullptr : form->labelForField(usersBox);
+    QWidget* passwordLabel = form == nullptr ? nullptr : form->labelForField(password);
+    QWidget* stateLabel = form == nullptr ? nullptr : form->labelForField(state);
+    if (userLabel == nullptr || passwordLabel == nullptr || stateLabel == nullptr
+        || static_cast<QLabel*>(userLabel)->text() != StudioUi::tr("用户")
+        || static_cast<QLabel*>(passwordLabel)->text() != StudioUi::tr("口令")
+        || static_cast<QLabel*>(stateLabel)->text() != StudioUi::tr("状态")) {
+        return StudioUi::tr("登录框裁切了字段");
+    }
     if (dialog != nullptr) {
         dialog->hide();
     }
@@ -770,6 +796,16 @@ int runStudioSelfCheck(const QString& snapDir) {
         if (storeHasSecret(store, typed)
             || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")) != passwordMark()) {
             return fail(StudioUi::tr("登录输入被写入记录"));
+        }
+        QSettings settings;
+        const QStringList keys = settings.allKeys();
+        for (int i = 0; i < keys.size(); ++i) {
+            const QString key = keys.at(i);
+            if (key.contains(QLatin1String("password"), Qt::CaseInsensitive)
+                || key.contains(QLatin1String("口令"))
+                || settings.value(key).toString().contains(typed)) {
+                return fail(StudioUi::tr("口令写入了设置"));
+            }
         }
     }
 

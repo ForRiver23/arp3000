@@ -2,6 +2,7 @@
 
 #include "access_page.h"
 #include "node_page.h"
+#include "session_auth.h"
 #include "session_dialog.h"
 #include "store.h"
 #include "studio_i18n.h"
@@ -261,38 +262,16 @@ StudioStore* StudioWindow::store() const {
 }
 
 bool StudioWindow::loginWith(const QString& personName, const QString& password, QString* error) {
-    const QString wanted = personName.trimmed();
-    int matched = -1;
-    const int count = m_store->rowCount(QLatin1String("CFGSYSUSER"));
-    for (int row = 0; row < count; ++row) {
-        if (m_store->cell(QLatin1String("CFGSYSUSER"), row, QLatin1String("PERSONNAME")).trimmed() == wanted) {
-            matched = row;
-            break;
-        }
-    }
-    if (matched < 0) {
+    const StudioLoginResult result = authenticateUser(m_store, personName, password);
+    if (!result.accepted) {
         if (error != nullptr) {
-            *error = StudioUi::tr("没有这个用户");
+            *error = result.error;
         }
         return false;
     }
-    const QString stored = m_store->cell(QLatin1String("CFGSYSUSER"), matched, QLatin1String("PASSWORD"));
-    if (stored.isEmpty()) {
-        if (!password.isEmpty()) {
-            if (error != nullptr) {
-                *error = StudioUi::tr("该用户未设置口令");
-            }
-            return false;
-        }
-    } else if (password.trimmed().isEmpty()) {
-        /* 记录里只有已设置标记，不能还原原口令。空输入不能通过，输入本身不保存。 */
-        if (error != nullptr) {
-            *error = StudioUi::tr("请输入口令");
-        }
-        return false;
-    }
-    m_personId = m_store->cell(QLatin1String("CFGSYSUSER"), matched, QLatin1String("PERSONID"));
+    m_personId = result.personId;
     m_loggedIn = true;
+    noteLogin(m_store, result);
     applyMenu();
     return true;
 }
@@ -309,8 +288,13 @@ void StudioWindow::onLogin() {
         connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
     }
     m_login->reload();
+    const QSize hint = m_login->sizeHint();
+    if (m_login->width() < hint.width() || m_login->height() < hint.height()) {
+        m_login->resize(hint);
+    }
     m_login->show();
     m_login->raise();
+    m_login->activateWindow();
 }
 
 void StudioWindow::onLogout() {

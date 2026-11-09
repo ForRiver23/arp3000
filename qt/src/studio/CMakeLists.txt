@@ -87,6 +87,7 @@ arp_studio_probe_header("arp_model.h" "arp_studio_import_model" ARP_STUDIO_HAS_M
 arp_studio_probe_header("arp_acquire.h" "arp_studio_import_acquire" ARP_STUDIO_HAS_ACQUIRE ARP_STUDIO_CALL_ACQUIRE ARP_STUDIO_ACQUIRE_DIR)
 arp_studio_probe_header("arp_standby.h" "arp_studio_import_standby" ARP_STUDIO_HAS_STANDBY ARP_STUDIO_CALL_STANDBY ARP_STUDIO_STANDBY_DIR)
 arp_studio_probe_header("arp_db.h" "arp_studio_import_db" ARP_STUDIO_HAS_DB ARP_STUDIO_CALL_DB ARP_STUDIO_DB_DIR)
+arp_studio_probe_header("operate_db.h" "arp_operate_db_login" ARP_STUDIO_HAS_OPERATE_DB ARP_STUDIO_CALL_OPERATE_DB ARP_STUDIO_OPERATE_DB_DIR)
 
 configure_file(
   "${CMAKE_CURRENT_SOURCE_DIR}/studio_modules.h.in"
@@ -183,6 +184,7 @@ set(ARP_STUDIO_SOURCES
   access_policy.cpp
   access_page.cpp
   session_dialog.cpp
+  session_auth.cpp
   studio_window.cpp)
 
 add_library(arp_studio STATIC ${ARP_STUDIO_SOURCES})
@@ -207,6 +209,9 @@ if(ARP_STUDIO_HAS_STANDBY)
 endif()
 if(ARP_STUDIO_HAS_DB)
   target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_DB_DIR}")
+endif()
+if(ARP_STUDIO_HAS_OPERATE_DB)
+  target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_OPERATE_DB_DIR}")
 endif()
 
 if(TARGET arp_model)
@@ -240,6 +245,7 @@ endif()
 add_custom_target(arp_studio_translations DEPENDS ${ARP_STUDIO_QM_FILES})
 
 add_executable(arp_studio_main main.cpp self_check.cpp)
+add_executable(arp_login_demo login_demo.cpp)
 add_dependencies(arp_studio_main arp_studio_translations)
 add_custom_command(TARGET arp_studio_main POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_studio_main>/i18n"
@@ -250,7 +256,18 @@ set_target_properties(arp_studio_main PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 
+add_dependencies(arp_login_demo arp_studio_translations)
+add_custom_command(TARGET arp_login_demo POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_login_demo>/i18n"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_login_demo>/i18n")
+target_link_libraries(arp_login_demo PRIVATE arp_studio)
+set_target_properties(arp_login_demo PROPERTIES
+  CXX_STANDARD 11
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF)
+
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(arp_studio PRIVATE -Wall -Wextra)
   target_compile_options(arp_studio_main PRIVATE -Wall -Wextra)
+  target_compile_options(arp_login_demo PRIVATE -Wall -Wextra)
 endif()
