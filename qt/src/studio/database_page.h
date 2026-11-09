@@ -9,6 +9,7 @@
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QPushButton;
 class StudioStore;
 
 bool saveDbConfigFile(const DbSettings& settings, const QString& path, QString* error);
@@ -24,6 +25,7 @@ public:
     bool saveFile(const QString& path, QString* error);
     bool loadFile(const QString& path, QString* message);
     void refreshEnv();
+    void setWritable(bool writable);
 
 private slots:
     void onDriver(int index);
@@ -41,6 +43,9 @@ private:
     QLineEdit* m_database;
     QLineEdit* m_user;
     QLabel* m_envState;
+    QPushButton* m_save;
+    QPushButton* m_load;
+    bool m_writable;
 };
 
 #endif

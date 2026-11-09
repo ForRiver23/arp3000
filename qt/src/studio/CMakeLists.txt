@@ -105,6 +105,9 @@ set(ARP_STUDIO_SOURCES
   message_model.cpp
   message_page.cpp
   database_page.cpp
+  access_policy.cpp
+  access_page.cpp
+  session_dialog.cpp
   studio_window.cpp)
 
 add_library(arp_studio STATIC ${ARP_STUDIO_SOURCES})

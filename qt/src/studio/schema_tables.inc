@@ -469,6 +469,12 @@ static const RawColumn kCFGSYSUSERGROUP[] = {
     {"MONITORAUTHORITYEXPAND", "NUMBER", 1, 0, "-1"},
 };
 
+static const RawColumn kSTDUSERGROUPAUTHORITY[] = {
+    {"USERGROUPID", "NUMBER", 1, 0, nullptr},
+    {"USERGROUPNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"GROUPAUTHORITY", "NUMBER", 0, 0, nullptr},
+};
+
 static const RawTable kTables[] = {
     {"CFGSITE", "SITEID", kCFGSITE, 5},
     {"CFGBAY", "BAYID", kCFGBAY, 8},
@@ -484,5 +490,6 @@ static const RawTable kTables[] = {
     {"RTNODEINFO", "NODEID", kRTNODEINFO, 41},
     {"CFGSYSUSER", "PERSONID", kCFGSYSUSER, 14},
     {"CFGSYSUSERGROUP", "ID", kCFGSYSUSERGROUP, 13},
+    {"STDUSERGROUPAUTHORITY", "USERGROUPID", kSTDUSERGROUPAUTHORITY, 3},
 };
-static const int kTableCount = 14;
+static const int kTableCount = 15;

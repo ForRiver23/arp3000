@@ -7,6 +7,7 @@
 #include <QWidget>
 
 class QLabel;
+class QPushButton;
 class QTableView;
 class QTabWidget;
 class RecordDialog;
@@ -19,6 +20,7 @@ public:
     TablePage(StudioStore* store, const QString& table, int filterMode, QWidget* parent = nullptr);
 
     void setContext(const AssetSelection& selection, const UnitScope& scope);
+    void setWritable(bool writable);
     RecordModel* model() const;
     bool commitDialog(RecordDialog* dialog, QString* error);
 
@@ -37,11 +39,15 @@ private:
     StudioStore* m_store;
     QString m_table;
     int m_mode;
+    bool m_writable;
     AssetSelection m_selection;
     UnitScope m_scope;
     RecordModel* m_model;
     QTableView* m_view;
     QLabel* m_count;
+    QPushButton* m_add;
+    QPushButton* m_edit;
+    QPushButton* m_remove;
 };
 
 class PageSet : public QWidget {
@@ -51,6 +57,7 @@ public:
 
     TablePage* addTable(StudioStore* store, const QString& table, int filterMode);
     void setContext(const AssetSelection& selection, const UnitScope& scope);
+    void setWritable(bool writable);
     void setHint(const QString& hint);
 
 private:

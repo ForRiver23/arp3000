@@ -174,7 +174,10 @@ DatabasePage::DatabasePage(StudioStore* store, QWidget* parent)
       m_port(nullptr),
       m_database(nullptr),
       m_user(nullptr),
-      m_envState(nullptr) {
+      m_envState(nullptr),
+      m_save(nullptr),
+      m_load(nullptr),
+      m_writable(false) {
     setObjectName(QString::fromLatin1("page.database"));
     QLabel* hint = new QLabel(
         zh("选择 mysql、oracle 或 dameng，填写 library、host、port、database、user。口令不写入配置文件。"),
@@ -212,18 +215,19 @@ DatabasePage::DatabasePage(StudioStore* store, QWidget* parent)
     form->addRow(zh("口令环境变量"), envName);
     form->addRow(zh("环境变量"), m_envState);
 
-    QPushButton* save = new QPushButton(zh("保存配置"), this);
-    save->setObjectName(QString::fromLatin1("db.save"));
-    QPushButton* load = new QPushButton(zh("加载配置"), this);
-    load->setObjectName(QString::fromLatin1("db.load"));
-    connect(save, SIGNAL(clicked(bool)), this, SLOT(onSave()));
-    connect(load, SIGNAL(clicked(bool)), this, SLOT(onLoad()));
+    m_save = new QPushButton(zh("保存配置"), this);
+    m_save->setObjectName(QString::fromLatin1("db.save"));
+    m_load = new QPushButton(zh("加载配置"), this);
+    m_load->setObjectName(QString::fromLatin1("db.load"));
+    connect(m_save, SIGNAL(clicked(bool)), this, SLOT(onSave()));
+    connect(m_load, SIGNAL(clicked(bool)), this, SLOT(onLoad()));
+    setWritable(false);
     connect(m_driver, SIGNAL(currentIndexChanged(int)), this, SLOT(onDriver(int)));
 
     QHBoxLayout* buttons = new QHBoxLayout;
     StudioStyle::polish(buttons);
-    buttons->addWidget(save);
-    buttons->addWidget(load);
+    buttons->addWidget(m_save);
+    buttons->addWidget(m_load);
     buttons->addStretch(1);
 
     QVBoxLayout* root = new QVBoxLayout(this);
@@ -281,6 +285,16 @@ bool DatabasePage::loadFile(const QString& path, QString* message) {
     return true;
 }
 
+void DatabasePage::setWritable(bool writable) {
+    m_writable = writable;
+    if (m_save != nullptr) {
+        m_save->setEnabled(writable);
+    }
+    if (m_load != nullptr) {
+        m_load->setEnabled(writable);
+    }
+}
+
 void DatabasePage::refreshEnv() {
     QByteArray raw = qgetenv("ARP_DB_PASSWORD");
     const bool present = !raw.isEmpty();
@@ -295,6 +309,9 @@ void DatabasePage::onDriver(int index) {
 }
 
 void DatabasePage::onSave() {
+    if (!m_writable) {
+        return;
+    }
     const QString path = QFileDialog::getSaveFileName(
         this, zh("保存数据库连接配置"),
         QString::fromLatin1("arp-studio-db.ini"),
@@ -313,6 +330,9 @@ void DatabasePage::onSave() {
 }
 
 void DatabasePage::onLoad() {
+    if (!m_writable) {
+        return;
+    }
     const QString path = QFileDialog::getOpenFileName(
         this, zh("加载数据库连接配置"),
         QString(),

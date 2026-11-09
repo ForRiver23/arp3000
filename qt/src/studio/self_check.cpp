@@ -1,5 +1,6 @@
 #include "self_check.h"
 
+#include "access_policy.h"
 #include "database_page.h"
 #include "field_rules.h"
 #include "message_model.h"
@@ -19,6 +20,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QLabel>
@@ -247,6 +249,150 @@ int columnOf(RecordModel* model, const QString& name) {
     return -1;
 }
 
+int countTree(QTreeWidgetItem* item) {
+    if (item == nullptr) {
+        return 0;
+    }
+    int total = 1;
+    for (int i = 0; i < item->childCount(); ++i) {
+        total += countTree(item->child(i));
+    }
+    return total;
+}
+
+int countTree(QTreeWidget* tree) {
+    int total = 0;
+    if (tree == nullptr) {
+        return 0;
+    }
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        total += countTree(tree->topLevelItem(i));
+    }
+    return total;
+}
+
+bool navShown(QWidget* window, const char* name) {
+    QWidget* widget = window->findChild<QWidget*>(QString::fromLatin1(name));
+    return widget != nullptr && widget->isVisible();
+}
+
+bool actionShown(QWidget* window, const char* name) {
+    QAction* action = window->findChild<QAction*>(QString::fromLatin1(name));
+    return action != nullptr && action->isVisible();
+}
+
+bool buttonEnabled(QWidget* window, const char* name) {
+    QPushButton* button = window->findChild<QPushButton*>(QString::fromLatin1(name));
+    return button != nullptr && button->isEnabled();
+}
+
+QString grantLine(int page, const char* state) {
+    return studioPageTitle(page) + zh("：") + zh(state);
+}
+
+bool summaryHas(QWidget* window, const QString& line) {
+    QLabel* summary = window->findChild<QLabel*>(QString::fromLatin1("access.summary"));
+    return summary != nullptr && summary->text().contains(line);
+}
+
+QString checkMenus(StudioWindow* window) {
+    QString error;
+    if (window->loginWith(zh("没有的人"), QString(), &error)) {
+        return zh("不存在的用户登录成功");
+    }
+    if (window->loginWith(zh("维护"), QLatin1String("x"), &error)) {
+        return zh("未设置口令却接受了输入");
+    }
+    if (!window->loginWith(zh("维护"), QString(), &error)) {
+        return error;
+    }
+    QApplication::processEvents();
+    QPushButton* loginButton = window->findChild<QPushButton*>(QString::fromLatin1("session.login"));
+    if (loginButton == nullptr) {
+        return zh("缺少登录");
+    }
+    loginButton->click();
+    QApplication::processEvents();
+    QLineEdit* password = window->findChild<QLineEdit*>(QString::fromLatin1("login.password"));
+    QLabel* state = window->findChild<QLabel*>(QString::fromLatin1("login.state"));
+    if (password == nullptr || state == nullptr || !password->text().isEmpty()
+        || password->echoMode() != QLineEdit::Password || state->text() != zh("未设置")) {
+        return zh("登录框回显了口令");
+    }
+    QDialog* dialog = window->findChild<QDialog*>(QString::fromLatin1("login.dialog"));
+    if (dialog != nullptr) {
+        dialog->hide();
+    }
+    const char* navNames[] = {
+        "nav.primary", "nav.points", "nav.ports", "nav.nodes",
+        "nav.messages", "nav.users", "nav.access", "nav.database"
+    };
+    for (int i = 0; i < 8; ++i) {
+        if (!navShown(window, navNames[i])) {
+            return zh("维护用户看不到全部菜单");
+        }
+    }
+    if (!summaryHas(window, grantLine(PagePrimary, "可见，可改"))
+        || !summaryHas(window, grantLine(PageMessages, "可见，只读"))
+        || !summaryHas(window, grantLine(PageAccess, "可见，只读"))) {
+        return zh("维护用户的菜单结果不对");
+    }
+    QLabel* gap = window->findChild<QLabel*>(QString::fromLatin1("access.gap"));
+    if (gap == nullptr || !gap->text().contains(zh("不按厂站"))) {
+        return zh("没有写明对象级权限缺口");
+    }
+    QTreeWidget* tree = window->findChild<QTreeWidget*>(QString::fromLatin1("tree.assets"));
+    const int treeCount = countTree(tree);
+    if (!window->loginWith(zh("监视"), QString(), &error)) {
+        return error;
+    }
+    QApplication::processEvents();
+    if (tree == nullptr || countTree(tree) != treeCount
+        || tree->findItems(QString::fromLatin1("SITEID=1"), Qt::MatchContains | Qt::MatchRecursive).isEmpty()) {
+        return zh("菜单隔离按对象过滤了厂站树");
+    }
+    if (navShown(window, "nav.primary") || navShown(window, "nav.users")
+        || navShown(window, "nav.database") || navShown(window, "nav.ports")
+        || actionShown(window, "menu.users")) {
+        return zh("监视用户看到了不该进入的菜单");
+    }
+    if (!navShown(window, "nav.points") || !navShown(window, "nav.messages") || !navShown(window, "nav.access")) {
+        return zh("监视用户缺少监视菜单");
+    }
+    if (buttonEnabled(window, "add.RTANALOG") || buttonEnabled(window, "node.swap")
+        || buttonEnabled(window, "db.save")) {
+        return zh("只读用户仍可修改");
+    }
+    if (!summaryHas(window, grantLine(PagePoints, "可见，只读"))
+        || !summaryHas(window, grantLine(PagePrimary, "隐藏"))) {
+        return zh("监视用户的菜单结果不对");
+    }
+    if (!window->loginWith(zh("标准"), QString(), &error)) {
+        return error;
+    }
+    QApplication::processEvents();
+    if (!navShown(window, "nav.ports") || !navShown(window, "nav.access")
+        || navShown(window, "nav.primary") || navShown(window, "nav.points")
+        || navShown(window, "nav.messages") || navShown(window, "nav.users")
+        || navShown(window, "nav.nodes") || navShown(window, "nav.database")) {
+        return zh("标准组没有按 STDUSERGROUPAUTHORITY 隔离菜单");
+    }
+    if (!buttonEnabled(window, "add.CFGCOMMPORT")) {
+        return zh("标准组不能维护前置端口");
+    }
+    if (!summaryHas(window, grantLine(PagePorts, "可见，可改"))) {
+        return zh("标准组的菜单结果不对");
+    }
+    if (!window->loginWith(zh("维护"), QString(), &error)) {
+        return error;
+    }
+    QApplication::processEvents();
+    if (!buttonEnabled(window, "add.RTANALOG") || !buttonEnabled(window, "node.swap")) {
+        return zh("维护用户不能修改");
+    }
+    return QString();
+}
+
 }  // namespace
 
 int runStudioSelfCheck(const QString& snapDir) {
@@ -274,8 +420,21 @@ int runStudioSelfCheck(const QString& snapDir) {
         || !store->cell(QLatin1String("CFGSITE"), 0, QLatin1String("GDJNAME")).isEmpty()) {
         return fail(zh("示例里写了站名"));
     }
-    if (!store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")).isEmpty()) {
+    if (!store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")).isEmpty()
+        || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PERSONNAME")) != zh("维护")) {
         return fail(zh("示例里写了口令"));
+    }
+    bool foundStandard = false;
+    const int standardRows = store->rowCount(QLatin1String("STDUSERGROUPAUTHORITY"));
+    for (int row = 0; row < standardRows; ++row) {
+        if (store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("USERGROUPID")) == QLatin1String("3")
+            && store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("GROUPAUTHORITY")) == QLatin1String("4")
+            && store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("USERGROUPNAME")) == zh("标准")) {
+            foundStandard = true;
+        }
+    }
+    if (!foundStandard) {
+        return fail(zh("标准组权限没有落到已有列"));
     }
     if (!store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("NODEIP1")).isEmpty()
         || !store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("NODEIP2")).isEmpty()
@@ -316,7 +475,7 @@ int runStudioSelfCheck(const QString& snapDir) {
     }
 
     QStackedWidget* stack = window.findChild<QStackedWidget*>(QString::fromLatin1("pages.stack"));
-    if (stack == nullptr || stack->count() != 7) {
+    if (stack == nullptr || stack->count() != kStudioPageCount) {
         return fail(zh("页面数量不对"));
     }
     if (!window.findChildren<QTableWidget*>().isEmpty()) {
@@ -385,6 +544,17 @@ int runStudioSelfCheck(const QString& snapDir) {
     if (passColumn < 0
         || users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != zh("未设置")) {
         return fail(zh("PASSWORD 未显示为未设置"));
+    }
+    TablePage* standard = window.findChild<TablePage*>(QString::fromLatin1("page.STDUSERGROUPAUTHORITY"));
+    if (standard == nullptr || standard->model()->columnCount() != 3
+        || standard->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("USERGROUPID")
+        || standard->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("USERGROUPNAME")
+        || standard->model()->headerData(2, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("GROUPAUTHORITY")) {
+        return fail(zh("标准权限表不对"));
+    }
+    const QString menuError = checkMenus(&window);
+    if (!menuError.isEmpty()) {
+        return fail(menuError);
     }
 
     QLabel* normal = window.findChild<QLabel*>(QString::fromLatin1("legend.normal"));
@@ -486,6 +656,18 @@ int runStudioSelfCheck(const QString& snapDir) {
         if (storeHasSecret(store, secret)) {
             return fail(zh("内存里保留了口令"));
         }
+        const QString typed = QString::fromLatin1("typed-once");
+        QString loginError;
+        if (window.loginWith(QLatin1String("1"), QString(), &loginError)) {
+            return fail(zh("空口令通过了已设置用户"));
+        }
+        if (!window.loginWith(QLatin1String("1"), typed, &loginError)) {
+            return fail(loginError);
+        }
+        if (storeHasSecret(store, typed)
+            || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")) != passwordMark()) {
+            return fail(zh("登录输入被写入记录"));
+        }
     }
 
     QComboBox* driver = database->findChild<QComboBox*>(QString::fromLatin1("db.driver"));
@@ -567,14 +749,16 @@ int runStudioSelfCheck(const QString& snapDir) {
     for (int i = 0; i < buttons.size(); ++i) {
         const QString text = buttons.at(i)->text();
         if (text.contains(zh("发送")) || text.contains(zh("构造")) || text.contains(zh("组帧"))
-            || text.contains(zh("下发")) || text == zh("运行画面")) {
+            || text.contains(zh("下发")) || text == zh("运行画面")
+            || text.contains(zh("组态保存")) || text.contains(zh("主备库同步"))) {
             return fail(zh("出现了不允许的操作"));
         }
     }
     const QList<QAction*> actions = window.findChildren<QAction*>();
     for (int i = 0; i < actions.size(); ++i) {
         const QString text = actions.at(i)->text();
-        if (text.contains(zh("发送")) || text.contains(zh("构造")) || text == zh("运行画面")) {
+        if (text.contains(zh("发送")) || text.contains(zh("构造")) || text == zh("运行画面")
+            || text.contains(zh("组态保存")) || text.contains(zh("主备库同步"))) {
             return fail(zh("菜单里出现了不允许的操作"));
         }
     }
@@ -598,25 +782,28 @@ int runStudioSelfCheck(const QString& snapDir) {
 
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
-        const QString names[] = {
+        const char* navNames[] = {
+            "nav.primary", "nav.points", "nav.ports", "nav.nodes",
+            "nav.messages", "nav.users", "nav.access", "nav.database"
+        };
+        const QString fileNames[] = {
             QString::fromLatin1("01-primary.png"),
             QString::fromLatin1("02-points.png"),
             QString::fromLatin1("03-ports.png"),
             QString::fromLatin1("04-nodes.png"),
             QString::fromLatin1("05-messages.png"),
             QString::fromLatin1("06-users.png"),
-            QString::fromLatin1("07-database.png")
+            QString::fromLatin1("07-access.png"),
+            QString::fromLatin1("08-database.png")
         };
-        for (int i = 0; i < 7; ++i) {
-            window.findChild<QPushButton*>(QString::fromLatin1(
-                i == 0 ? "nav.primary" :
-                i == 1 ? "nav.points" :
-                i == 2 ? "nav.ports" :
-                i == 3 ? "nav.nodes" :
-                i == 4 ? "nav.messages" :
-                i == 5 ? "nav.users" : "nav.database"))->click();
+        for (int i = 0; i < kStudioPageCount; ++i) {
+            QPushButton* button = window.findChild<QPushButton*>(QString::fromLatin1(navNames[i]));
+            if (button == nullptr) {
+                return fail(zh("缺少导航"));
+            }
+            button->click();
             QApplication::processEvents();
-            window.grab().save(QDir(snapDir).filePath(names[i]));
+            window.grab().save(QDir(snapDir).filePath(fileNames[i]));
         }
     }
 

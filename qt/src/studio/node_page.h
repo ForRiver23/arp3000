@@ -6,6 +6,7 @@
 #include <QWidget>
 
 class QLabel;
+class QPushButton;
 class QTableView;
 class RecordModel;
 class StudioStore;
@@ -15,6 +16,7 @@ class NodePage : public QWidget {
 public:
     explicit NodePage(StudioStore* store, QWidget* parent = nullptr);
     void setContext(const AssetSelection& selection, const UnitScope& scope);
+    void setWritable(bool writable);
     RecordModel* model() const;
 
 private slots:
@@ -33,6 +35,8 @@ private:
     QLabel* m_dual;
     QLabel* m_card1;
     QLabel* m_card2;
+    QPushButton* m_swap;
+    bool m_writable;
 };
 
 #endif

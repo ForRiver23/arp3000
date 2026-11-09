@@ -23,7 +23,9 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
       m_role(nullptr),
       m_dual(nullptr),
       m_card1(nullptr),
-      m_card2(nullptr) {
+      m_card2(nullptr),
+      m_swap(nullptr),
+      m_writable(false) {
     setObjectName(QString::fromLatin1("page.nodes"));
     QLabel* hint = new QLabel(
         zh("只显示主备角色、双网和网卡状态，并可对调主机与备机。节点地址不在本页显示，也不写入。"),
@@ -48,9 +50,10 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
     m_card2 = new QLabel(this);
     m_card2->setObjectName(QString::fromLatin1("node.card2"));
 
-    QPushButton* swap = new QPushButton(zh("主备对调"), this);
-    swap->setObjectName(QString::fromLatin1("node.swap"));
-    connect(swap, SIGNAL(clicked(bool)), this, SLOT(onSwap()));
+    m_swap = new QPushButton(zh("主备对调"), this);
+    m_swap->setObjectName(QString::fromLatin1("node.swap"));
+    connect(m_swap, SIGNAL(clicked(bool)), this, SLOT(onSwap()));
+    setWritable(false);
 
     QWidget* summary = new QWidget(this);
     QFormLayout* form = new QFormLayout(summary);
@@ -59,7 +62,7 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
     form->addRow(zh("双网"), m_dual);
     form->addRow(zh("网卡1"), m_card1);
     form->addRow(zh("网卡2"), m_card2);
-    form->addRow(QString(), swap);
+    form->addRow(QString(), m_swap);
 
     QSplitter* split = new QSplitter(Qt::Vertical, this);
     split->addWidget(m_view);
@@ -74,6 +77,13 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
     root->addWidget(split, 1);
     connect(store, SIGNAL(changed()), this, SLOT(onStoreChanged()));
     updateSummary();
+}
+
+void NodePage::setWritable(bool writable) {
+    m_writable = writable;
+    if (m_swap != nullptr) {
+        m_swap->setEnabled(writable);
+    }
 }
 
 void NodePage::setContext(const AssetSelection& selection, const UnitScope& scope) {
@@ -159,6 +169,9 @@ void NodePage::onRowChanged() {
 }
 
 void NodePage::onSwap() {
+    if (!m_writable) {
+        return;
+    }
     QString error;
     if (!m_store->swapHostSlave(currentSource(), &error)) {
         QMessageBox box(this);

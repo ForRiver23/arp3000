@@ -21,9 +21,13 @@ TablePage::TablePage(StudioStore* store, const QString& table, int filterMode, Q
       m_store(store),
       m_table(table),
       m_mode(filterMode),
+      m_writable(false),
       m_model(nullptr),
       m_view(nullptr),
-      m_count(nullptr) {
+      m_count(nullptr),
+      m_add(nullptr),
+      m_edit(nullptr),
+      m_remove(nullptr) {
     setObjectName(QString::fromLatin1("page.") + table);
     m_model = new RecordModel(store, this);
     m_model->setTable(table, filterMode, false);
@@ -33,22 +37,23 @@ TablePage::TablePage(StudioStore* store, const QString& table, int filterMode, Q
     StudioStyle::prepareView(m_view);
     connect(m_view, SIGNAL(doubleClicked(QModelIndex)), this, SLOT(onEdit()));
 
-    QPushButton* add = new QPushButton(zh("新增"), this);
-    QPushButton* edit = new QPushButton(zh("修改"), this);
-    QPushButton* remove = new QPushButton(zh("删除"), this);
-    add->setObjectName(QString::fromLatin1("add.") + table);
-    edit->setObjectName(QString::fromLatin1("edit.") + table);
-    remove->setObjectName(QString::fromLatin1("remove.") + table);
-    connect(add, SIGNAL(clicked(bool)), this, SLOT(onAdd()));
-    connect(edit, SIGNAL(clicked(bool)), this, SLOT(onEdit()));
-    connect(remove, SIGNAL(clicked(bool)), this, SLOT(onRemove()));
+    m_add = new QPushButton(zh("新增"), this);
+    m_edit = new QPushButton(zh("修改"), this);
+    m_remove = new QPushButton(zh("删除"), this);
+    m_add->setObjectName(QString::fromLatin1("add.") + table);
+    m_edit->setObjectName(QString::fromLatin1("edit.") + table);
+    m_remove->setObjectName(QString::fromLatin1("remove.") + table);
+    connect(m_add, SIGNAL(clicked(bool)), this, SLOT(onAdd()));
+    connect(m_edit, SIGNAL(clicked(bool)), this, SLOT(onEdit()));
+    connect(m_remove, SIGNAL(clicked(bool)), this, SLOT(onRemove()));
+    setWritable(false);
 
     m_count = new QLabel(this);
     QHBoxLayout* tools = new QHBoxLayout;
     StudioStyle::polish(tools);
-    tools->addWidget(add);
-    tools->addWidget(edit);
-    tools->addWidget(remove);
+    tools->addWidget(m_add);
+    tools->addWidget(m_edit);
+    tools->addWidget(m_remove);
     tools->addStretch(1);
     tools->addWidget(m_count);
 
@@ -68,6 +73,19 @@ void TablePage::setContext(const AssetSelection& selection, const UnitScope& sco
     m_model->setContext(selection, scope);
     reselect(source);
     updateCount();
+}
+
+void TablePage::setWritable(bool writable) {
+    m_writable = writable;
+    if (m_add != nullptr) {
+        m_add->setEnabled(writable);
+    }
+    if (m_edit != nullptr) {
+        m_edit->setEnabled(writable);
+    }
+    if (m_remove != nullptr) {
+        m_remove->setEnabled(writable);
+    }
 }
 
 RecordModel* TablePage::model() const {
@@ -158,6 +176,9 @@ void TablePage::applyDefaults(QVector<QString>* row) const {
 }
 
 void TablePage::onAdd() {
+    if (!m_writable) {
+        return;
+    }
     QVector<QString> row = m_store->blankRow(m_table);
     applyDefaults(&row);
     RecordDialog dialog(m_store, m_table, row, -1, this);
@@ -176,6 +197,9 @@ void TablePage::onAdd() {
 }
 
 void TablePage::onEdit() {
+    if (!m_writable) {
+        return;
+    }
     const int source = currentSource();
     if (source < 0) {
         QMessageBox box(this);
@@ -201,6 +225,9 @@ void TablePage::onEdit() {
 }
 
 void TablePage::onRemove() {
+    if (!m_writable) {
+        return;
+    }
     const int source = currentSource();
     if (source < 0) {
         QMessageBox box(this);
@@ -283,6 +310,12 @@ TablePage* PageSet::addTable(StudioStore* store, const QString& table, int filte
 void PageSet::setContext(const AssetSelection& selection, const UnitScope& scope) {
     for (int i = 0; i < m_pages.size(); ++i) {
         m_pages.at(i)->setContext(selection, scope);
+    }
+}
+
+void PageSet::setWritable(bool writable) {
+    for (int i = 0; i < m_pages.size(); ++i) {
+        m_pages.at(i)->setWritable(writable);
     }
 }
 

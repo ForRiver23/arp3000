@@ -61,6 +61,66 @@ bool addPoint(StudioStore* store, const char* table, const char* pk, const char*
     return commit(store, table, row, error);
 }
 
+bool addGroup(StudioStore* store, const char* id, const QString& name, const char* authority,
+              const char* same, const char* superGroup, const char* oper, const char* mon,
+              const char* wf, const char* wfBase, const char* wfExpand,
+              const char* monitorBase, const char* monitorExpand, QString* error) {
+    const TableDef* def = findTable(QLatin1String("CFGSYSUSERGROUP"));
+    QVector<QString> row = store->blankRow(QLatin1String("CFGSYSUSERGROUP"));
+    if (!setColumn(&row, def, "ID", QString::fromLatin1(id), error)
+        || !setColumn(&row, def, "USERGROUPNAME", name, error)
+        || !setColumn(&row, def, "USERGROUPAUTHORITY", QString::fromLatin1(authority), error)
+        || !setColumn(&row, def, "SAMEAUTHORITY", QString::fromLatin1(same), error)
+        || !setColumn(&row, def, "SUPERUSERGROUP", QString::fromLatin1(superGroup), error)
+        || !setColumn(&row, def, "ALLOWOPER", QString::fromLatin1(oper), error)
+        || !setColumn(&row, def, "ALLOWMON", QString::fromLatin1(mon), error)
+        || !setColumn(&row, def, "WFAUTHORITY", QString::fromLatin1(wf), error)
+        || !setColumn(&row, def, "WFAUTHORITYBASE", QString::fromLatin1(wfBase), error)
+        || !setColumn(&row, def, "WFAUTHORITYEXPAND", QString::fromLatin1(wfExpand), error)
+        || !setColumn(&row, def, "MONITORAUTHORITYBASE", QString::fromLatin1(monitorBase), error)
+        || !setColumn(&row, def, "MONITORAUTHORITYEXPAND", QString::fromLatin1(monitorExpand), error)
+        || !commit(store, "CFGSYSUSERGROUP", row, error)) {
+        return false;
+    }
+    return true;
+}
+
+bool addUser(StudioStore* store, const char* id, const QString& name, const char* group,
+             const char* authority, const char* oper, const char* mon,
+             const char* wf, const char* wfBase, const char* wfExpand,
+             const char* monitorBase, const char* monitorExpand, QString* error) {
+    const TableDef* def = findTable(QLatin1String("CFGSYSUSER"));
+    QVector<QString> row = store->blankRow(QLatin1String("CFGSYSUSER"));
+    if (!setColumn(&row, def, "PERSONID", QString::fromLatin1(id), error)
+        || !setColumn(&row, def, "PERSONNAME", name, error)
+        || !setColumn(&row, def, "USERGROUPID", QString::fromLatin1(group), error)
+        || !setColumn(&row, def, "USERAUTHORITY", QString::fromLatin1(authority), error)
+        || !setColumn(&row, def, "ALLOWOPER", QString::fromLatin1(oper), error)
+        || !setColumn(&row, def, "ALLOWMON", QString::fromLatin1(mon), error)
+        || !setColumn(&row, def, "WFAUTHORITY", QString::fromLatin1(wf), error)
+        || !setColumn(&row, def, "WFAUTHORITYBASE", QString::fromLatin1(wfBase), error)
+        || !setColumn(&row, def, "WFAUTHORITYEXPAND", QString::fromLatin1(wfExpand), error)
+        || !setColumn(&row, def, "MONITORAUTHORITYBASE", QString::fromLatin1(monitorBase), error)
+        || !setColumn(&row, def, "MONITORAUTHORITYEXPAND", QString::fromLatin1(monitorExpand), error)
+        || !commit(store, "CFGSYSUSER", row, error)) {
+        return false;
+    }
+    return true;
+}
+
+bool addStandard(StudioStore* store, const char* id, const QString& name, const char* authority,
+                 QString* error) {
+    const TableDef* def = findTable(QLatin1String("STDUSERGROUPAUTHORITY"));
+    QVector<QString> row = store->blankRow(QLatin1String("STDUSERGROUPAUTHORITY"));
+    if (!setColumn(&row, def, "USERGROUPID", QString::fromLatin1(id), error)
+        || !setColumn(&row, def, "USERGROUPNAME", name, error)
+        || !setColumn(&row, def, "GROUPAUTHORITY", QString::fromLatin1(authority), error)
+        || !commit(store, "STDUSERGROUPAUTHORITY", row, error)) {
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 bool fillSampleData(StudioStore* store, QString* error) {
@@ -201,18 +261,15 @@ bool fillSampleData(StudioStore* store, QString* error) {
         }
     }
     {
-        const TableDef* groupDef = findTable(QLatin1String("CFGSYSUSERGROUP"));
-        QVector<QString> group = store->blankRow(QLatin1String("CFGSYSUSERGROUP"));
-        if (!setColumn(&group, groupDef, "ID", QString::fromLatin1("1"), error)
-            || !commit(store, "CFGSYSUSERGROUP", group, error)) {
-            return false;
-        }
-        const TableDef* userDef = findTable(QLatin1String("CFGSYSUSER"));
-        QVector<QString> user = store->blankRow(QLatin1String("CFGSYSUSER"));
-        if (!setColumn(&user, userDef, "PERSONID", QString::fromLatin1("1"), error)
-            || !setColumn(&user, userDef, "USERGROUPID", QString::fromLatin1("1"), error)
-            || !setColumn(&user, userDef, "USERAUTHORITY", QString::fromLatin1("0"), error)
-            || !commit(store, "CFGSYSUSER", user, error)) {
+        /* 维护组是超级用户组。监视组只用监视位。标准组 SAMEAUTHORITY=1，功能位取 STD 的 4（前置端口）。 */
+        if (!addGroup(store, "1", zh("维护"), "0", "0", "1", "1", "1", "0", "0", "0", "-1", "-1", error)
+            || !addGroup(store, "2", zh("监视"), "0", "0", "0", "0", "1", "0", "0", "0", "-1", "0", error)
+            || !addGroup(store, "3", zh("标准"), "0", "1", "0", "1", "1", "0", "0", "0", "0", "0", error)
+            || !addUser(store, "1", zh("维护"), "1", "0", "1", "1", "0", "0", "0", "-1", "-1", error)
+            || !addUser(store, "2", zh("监视"), "2", "0", "0", "1", "0", "0", "0", "-1", "0", error)
+            || !addUser(store, "3", zh("标准"), "3", "63", "0", "0", "0", "0", "0", "0", "0", error)
+            || !addStandard(store, "2", zh("监视"), "1", error)
+            || !addStandard(store, "3", zh("标准"), "4", error)) {
             return false;
         }
     }
