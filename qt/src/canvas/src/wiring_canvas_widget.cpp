@@ -8,11 +8,13 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QList>
 #include <QListView>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QVBoxLayout>
@@ -68,7 +70,8 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
       dbSession_(0),
       versionChannel_(0),
       saveService_(0),
-      useOwnedMockDb_(false)
+      useOwnedMockDb_(false),
+      splitterSized_(false)
 {
     buildUi();
     view_->setWiringScene(scene_);
@@ -136,9 +139,11 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
 
 void WiringCanvasWidget::buildUi()
 {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 8);
-    root->setSpacing(8);
+    root->setContentsMargins(2, 2, 2, 2);
+    root->setSpacing(4);
 
     caption_->setText(tr("接线画布"));
     caption_->setWordWrap(true);
@@ -147,6 +152,8 @@ void WiringCanvasWidget::buildUi()
     QGroupBox *layerBox = new QGroupBox(tr("图层"), splitter_);
     layerBox->setMinimumWidth(140);
     QVBoxLayout *layerLayout = new QVBoxLayout(layerBox);
+    layerLayout->setContentsMargins(4, 4, 4, 4);
+    layerLayout->setSpacing(4);
     layerView_->setModel(layerModel_);
     layerLayout->addWidget(layerView_, 1);
     QPushButton *addLayer = new QPushButton(tr("添加图层"), layerBox);
@@ -156,6 +163,9 @@ void WiringCanvasWidget::buildUi()
 
     QGroupBox *canvasBox = new QGroupBox(tr("画布"), splitter_);
     QVBoxLayout *canvasLayout = new QVBoxLayout(canvasBox);
+    canvasLayout->setContentsMargins(2, 4, 2, 2);
+    canvasLayout->setSpacing(0);
+    view_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     canvasLayout->addWidget(view_, 1);
 
     QGroupBox *rightBox = new QGroupBox(tr("图元与绑点"), splitter_);
@@ -175,8 +185,8 @@ void WiringCanvasWidget::buildUi()
 
     QWidget *rightPage = new QWidget(rightBox);
     QVBoxLayout *rightLayout = new QVBoxLayout(rightPage);
-    rightLayout->setContentsMargins(4, 4, 4, 8);
-    rightLayout->setSpacing(8);
+    rightLayout->setContentsMargins(2, 2, 2, 4);
+    rightLayout->setSpacing(4);
     rightLayout->setSizeConstraint(QLayout::SetMinimumSize);
     QLabel *dragHint = new QLabel(tr("拖到画布上"), rightPage);
     dragHint->setWordWrap(true);
@@ -195,7 +205,8 @@ void WiringCanvasWidget::buildUi()
     rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     rightScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     QVBoxLayout *rightBoxLayout = new QVBoxLayout(rightBox);
-    rightBoxLayout->setContentsMargins(4, 12, 4, 4);
+    rightBoxLayout->setContentsMargins(2, 2, 2, 2);
+    rightBoxLayout->setSpacing(0);
     rightBoxLayout->addWidget(rightScroll);
 
     splitter_->addWidget(layerBox);
@@ -205,6 +216,8 @@ void WiringCanvasWidget::buildUi()
     splitter_->setStretchFactor(1, 4);
     splitter_->setStretchFactor(2, 3);
     splitter_->setChildrenCollapsible(false);
+    splitter_->setHandleWidth(4);
+    splitter_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     root->addWidget(splitter_, 1);
 
@@ -212,6 +225,20 @@ void WiringCanvasWidget::buildUi()
     saveButton_->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
     root->addWidget(saveButton_);
     setLayout(root);
+}
+
+void WiringCanvasWidget::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (splitterSized_ || splitter_ == 0 || splitter_->width() < 1) {
+        return;
+    }
+    splitterSized_ = true;
+    const int handle = splitter_->handleWidth() * 2;
+    const int inner = qMax(0, splitter_->width() - handle);
+    QList<int> sizes;
+    sizes << inner / 8 << inner * 4 / 8 << (inner - inner / 8 - inner * 4 / 8);
+    splitter_->setSizes(sizes);
 }
 
 void WiringCanvasWidget::setDocument(CanvasDocument *document)
