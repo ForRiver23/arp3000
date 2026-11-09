@@ -17,7 +17,7 @@ AccessPage::AccessPage(QWidget* parent)
       m_grant() {
     setObjectName(QString::fromLatin1("page.access"));
     QLabel* hint = new QLabel(
-        StudioUi::tr("登录后按 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY 的已有列切换功能菜单。"),
+        StudioUi::tr("登录后按用户、用户组和标准组权限的已有列切换功能菜单。"),
         this);
     hint->setObjectName(QString::fromLatin1("access.hint"));
     hint->setWordWrap(true);
@@ -57,7 +57,7 @@ void AccessPage::changeEvent(QEvent* event) {
     }
     QLabel* hint = findChild<QLabel*>(QString::fromLatin1("access.hint"));
     if (hint != nullptr) {
-        hint->setText(StudioUi::tr("登录后按 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY 的已有列切换功能菜单。"));
+        hint->setText(StudioUi::tr("登录后按用户、用户组和标准组权限的已有列切换功能菜单。"));
     }
     if (m_gap != nullptr) {
         m_gap->setText(StudioUi::tr("对象级权限未实现：不按厂站、间隔、设备或点过滤。监视权限位和五防权限位只作为页面开关。"));
@@ -81,7 +81,7 @@ void AccessPage::showGrant(const MenuGrant& grant) {
     if (!grant.loggedIn) {
         m_user->setText(StudioUi::tr("未登录"));
     } else if (grant.personName.trimmed().isEmpty()) {
-        m_user->setText(StudioUi::tr("PERSONID=%1").arg(grant.personId));
+        m_user->setText(StudioUi::tr("人员编号=%1").arg(grant.personId));
     } else {
         m_user->setText(grant.personName);
     }

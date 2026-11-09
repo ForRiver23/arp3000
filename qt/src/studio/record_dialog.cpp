@@ -1,10 +1,13 @@
 #include "record_dialog.h"
 
+#include "column_labels.h"
 #include "field_rules.h"
 #include "schema.h"
 #include "store.h"
 #include "studio_style.h"
 #include "studio_ui.h"
+
+#include <QEvent>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -84,7 +87,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
       m_editIndex(editIndex),
       m_original(values),
       m_committed(false) {
-    setWindowTitle((editIndex < 0 ? StudioUi::tr("新增 %1") : StudioUi::tr("修改 %1")).arg(table));
+    setWindowTitle((editIndex < 0 ? StudioUi::tr("新增 %1") : StudioUi::tr("修改 %1")).arg(tableLabel(table)));
     const TableDef* def = findTable(table);
 
     FieldScroll* scroll = new FieldScroll(this);
@@ -97,7 +100,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
     for (int i = 0; i < columns; ++i) {
         const ColumnDef& column = def->columns.at(i);
         const QString stored = i < values.size() ? values.at(i) : QString();
-        QLabel* label = new QLabel(column.name, host);
+        QLabel* label = new QLabel(columnLabel(column.name), host);
         label->setObjectName(QString::fromLatin1("label.") + column.name);
         QWidget* editor = nullptr;
 
@@ -156,7 +159,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
                 edit->setReadOnly(true);
             }
             if (column.kind == ColumnKind::Date) {
-                edit->setPlaceholderText(QString::fromLatin1("YYYY-MM-DD HH:MM:SS"));
+                edit->setPlaceholderText(StudioUi::tr("日期时间"));
             }
             editor = edit;
             m_editors.append(edit);
@@ -241,6 +244,32 @@ bool RecordDialog::submit(QString* error) {
     m_committed = true;
     clearSecrets();
     return true;
+}
+
+void RecordDialog::changeEvent(QEvent* event) {
+    QDialog::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange) {
+        return;
+    }
+    setWindowTitle((m_editIndex < 0 ? StudioUi::tr("新增 %1") : StudioUi::tr("修改 %1")).arg(tableLabel(m_table)));
+    const TableDef* def = findTable(m_table);
+    if (def == nullptr) {
+        return;
+    }
+    for (int i = 0; i < def->columns.size(); ++i) {
+        const ColumnDef& column = def->columns.at(i);
+        QLabel* label = findChild<QLabel*>(QString::fromLatin1("label.") + column.name);
+        if (label != nullptr) {
+            label->setText(columnLabel(column.name));
+        }
+        if (column.kind != ColumnKind::Date) {
+            continue;
+        }
+        QLineEdit* edit = findChild<QLineEdit*>(QString::fromLatin1("edit.") + column.name);
+        if (edit != nullptr) {
+            edit->setPlaceholderText(StudioUi::tr("日期时间"));
+        }
+    }
 }
 
 void RecordDialog::onOk() {

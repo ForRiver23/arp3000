@@ -63,6 +63,9 @@ public:
     void setWritable(bool writable);
     void setHint(const QString& hint);
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
     QLabel* m_hint;
     QTabWidget* m_tabs;

@@ -147,6 +147,9 @@ void NodePage::changeEvent(QEvent* event) {
         }
     }
     updateSummary();
+    if (m_model != nullptr) {
+        m_model->retranslateHeaders();
+    }
 }
 
 void NodePage::updateSummary() {

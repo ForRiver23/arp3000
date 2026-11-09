@@ -1,5 +1,6 @@
 #include "store.h"
 
+#include "column_labels.h"
 #include "field_rules.h"
 #include "module_link.h"
 #include "sample_data.h"
@@ -172,7 +173,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
             if (text.isEmpty()) {
                 if (column.notNull) {
                     if (error != nullptr) {
-                        *error = StudioUi::tr("字段 %1 不能为空").arg(column.name);
+                        *error = StudioUi::tr("字段 %1 不能为空").arg(columnLabel(column.name));
                     }
                     return false;
                 }
@@ -181,7 +182,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
                 text = canonicalNumber(text, &ok);
                 if (!ok) {
                     if (error != nullptr) {
-                        *error = StudioUi::tr("字段 %1 不是数字").arg(column.name);
+                        *error = StudioUi::tr("字段 %1 不是数字").arg(columnLabel(column.name));
                     }
                     return false;
                 }
@@ -190,7 +191,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
                     const QString integer = canonicalInteger(text, &integerOk);
                     if (!integerOk) {
                         if (error != nullptr) {
-                            *error = StudioUi::tr("字段 %1 不是整数").arg(column.name);
+                            *error = StudioUi::tr("字段 %1 不是整数").arg(columnLabel(column.name));
                         }
                         return false;
                     }
@@ -200,20 +201,20 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
         } else if (column.kind == ColumnKind::Date) {
             if (!isDateText(text)) {
                 if (error != nullptr) {
-                    *error = StudioUi::tr("字段 %1 的日期格式应为 YYYY-MM-DD HH:MM:SS").arg(column.name);
+                    *error = StudioUi::tr("字段 %1 的日期格式应为 YYYY-MM-DD HH:MM:SS").arg(columnLabel(column.name));
                 }
                 return false;
             }
         } else if (column.kind == ColumnKind::Text) {
             if (text.isEmpty() && column.notNull && !isPasswordColumn(table, column.name)) {
                 if (error != nullptr) {
-                    *error = StudioUi::tr("字段 %1 不能为空").arg(column.name);
+                    *error = StudioUi::tr("字段 %1 不能为空").arg(columnLabel(column.name));
                 }
                 return false;
             }
             if (column.length > 0 && text.size() > column.length) {
                 if (error != nullptr) {
-                    *error = StudioUi::tr("字段 %1 超出长度 %2").arg(column.name).arg(column.length);
+                    *error = StudioUi::tr("字段 %1 超出长度 %2").arg(columnLabel(column.name)).arg(column.length);
                 }
                 return false;
             }
@@ -342,7 +343,7 @@ bool StudioStore::appendSample(const QString& table, const QVector<QString>& inp
     const TableDef* def = findTable(table);
     if (def == nullptr || input.size() != def->columns.size()) {
         if (error != nullptr) {
-            *error = StudioUi::tr("示例记录与 %1 的列不一致").arg(table);
+            *error = StudioUi::tr("示例记录与 %1 的列不一致").arg(tableLabel(table));
         }
         return false;
     }
@@ -366,7 +367,7 @@ bool StudioStore::appendSample(const QString& table, const QVector<QString>& inp
         canonicalNumber(values.at(i), &ok);
         if (!ok) {
             if (error != nullptr) {
-                *error = StudioUi::tr("示例字段 %1 不是数字").arg(column.name);
+                *error = StudioUi::tr("示例字段 %1 不是数字").arg(columnLabel(column.name));
             }
             return false;
         }

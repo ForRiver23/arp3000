@@ -1,6 +1,7 @@
 #include "self_check.h"
 
 #include "access_policy.h"
+#include "column_labels.h"
 #include "field_rules.h"
 #include "node_page.h"
 #include "record_dialog.h"
@@ -242,11 +243,32 @@ bool storeHasSecret(StudioStore* store, const QString& secret) {
 
 int columnOf(RecordModel* model, const QString& name) {
     for (int section = 0; section < model->columnCount(); ++section) {
-        if (model->headerData(section, Qt::Horizontal, Qt::DisplayRole).toString() == name) {
+        if (model->columnName(section) == name) {
             return section;
         }
     }
     return -1;
+}
+
+QString headerProblem(RecordModel* model) {
+    if (model == nullptr || model->columnCount() < 1) {
+        return StudioUi::tr("表头仍显示列名");
+    }
+    for (int section = 0; section < model->columnCount(); ++section) {
+        const QString key = model->columnName(section);
+        const QString shown = model->headerData(section, Qt::Horizontal, Qt::DisplayRole).toString();
+        bool han = false;
+        for (int i = 0; i < shown.size(); ++i) {
+            if (shown.at(i).unicode() > 255) {
+                han = true;
+                break;
+            }
+        }
+        if (key.isEmpty() || shown.isEmpty() || !han || shown == key || shown != columnLabel(key)) {
+            return StudioUi::tr("表头仍显示列名");
+        }
+    }
+    return QString();
 }
 
 int countTree(QTreeWidgetItem* item) {
@@ -351,7 +373,8 @@ QString checkMenus(StudioWindow* window) {
     }
     QApplication::processEvents();
     if (tree == nullptr || countTree(tree) != treeCount
-        || tree->findItems(QString::fromLatin1("SITEID=1"), Qt::MatchContains | Qt::MatchRecursive).isEmpty()) {
+        || tree->findItems(StudioUi::tr("厂站") + StudioUi::tr("（") + QLatin1String("1") + StudioUi::tr("）"),
+               Qt::MatchContains | Qt::MatchRecursive).isEmpty()) {
         return StudioUi::tr("菜单隔离按对象过滤了厂站树");
     }
     if (navShown(window, "nav.primary") || navShown(window, "nav.users")
@@ -553,9 +576,58 @@ int runStudioSelfCheck(const QString& snapDir) {
     if (sites->model()->columnCount() != findTable(QLatin1String("CFGSITE"))->columns.size()) {
         return fail(StudioUi::tr("CFGSITE 列数不对"));
     }
-    if (sites->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("SITEID")
-        || sites->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("SITENAME")) {
-        return fail(StudioUi::tr("字段名与列名不一致"));
+    const QVector<TableDef>& labeled = studioTables();
+    for (int t = 0; t < labeled.size(); ++t) {
+        if (tableLabel(labeled.at(t).name) == StudioUi::tr("未命名表")) {
+            return fail(StudioUi::tr("表头仍显示列名"));
+        }
+        for (int c = 0; c < labeled.at(t).columns.size(); ++c) {
+            const QString key = labeled.at(t).columns.at(c).name;
+            const QString shown = columnLabel(key);
+            if (shown == StudioUi::tr("未命名字段") || shown == key) {
+                return fail(StudioUi::tr("表头仍显示列名"));
+            }
+        }
+    }
+    RecordModel* headerModels[] = {
+        sites->model(), analogs->model(), digitals->model(), users->model(),
+        equips->model(), nodes->model()
+    };
+    for (int i = 0; i < 6; ++i) {
+        const QString problem = headerProblem(headerModels[i]);
+        if (!problem.isEmpty()) {
+            return fail(problem);
+        }
+    }
+    if (sites->model()->columnName(0) != QLatin1String("SITEID")
+        || sites->model()->columnName(1) != QLatin1String("SITENAME")) {
+        return fail(StudioUi::tr("表头没有绑定原列"));
+    }
+    int nameSection = columnOf(sites->model(), QLatin1String("SITENAME"));
+    if (nameSection < 0 || sites->model()->rowCount() < 1) {
+        return fail(StudioUi::tr("表头没有绑定原列"));
+    }
+    const int siteSource = sites->model()->sourceRow(0);
+    if (sites->model()->data(sites->model()->index(0, nameSection), Qt::DisplayRole).toString()
+        != store->cell(QLatin1String("CFGSITE"), siteSource, QLatin1String("SITENAME"))) {
+        return fail(StudioUi::tr("表头没有绑定原列"));
+    }
+    PageSet* primaryPages = window.findChild<PageSet*>(QString::fromLatin1("page.primary"));
+    QTabWidget* primaryTabs = primaryPages == nullptr ? nullptr : primaryPages->findChild<QTabWidget*>();
+    if (primaryTabs == nullptr || primaryTabs->count() < 3
+        || primaryTabs->tabText(0) != tableLabel(QLatin1String("CFGSITE"))
+        || primaryTabs->tabText(0).contains(QLatin1String("CFGSITE"))
+        || primaryTabs->tabText(1) != tableLabel(QLatin1String("CFGBAY"))
+        || primaryTabs->tabText(2) != tableLabel(QLatin1String("CFGEQUIP"))) {
+        return fail(StudioUi::tr("表头仍显示列名"));
+    }
+    RecordDialog probe(store, QLatin1String("CFGSITE"), store->blankRow(QLatin1String("CFGSITE")), -1, nullptr);
+    QLabel* siteLabel = probe.findChild<QLabel*>(QString::fromLatin1("label.SITEID"));
+    if (siteLabel == nullptr
+        || siteLabel->text() != columnLabel(QLatin1String("SITEID"))
+        || siteLabel->text() == QLatin1String("SITEID")
+        || probe.windowTitle().contains(QLatin1String("CFGSITE"))) {
+        return fail(StudioUi::tr("表头仍显示列名"));
     }
     if (analogs->model()->columnCount() != 57 || digitals->model()->columnCount() != 66) {
         return fail(StudioUi::tr("四遥列数不对"));
@@ -575,9 +647,10 @@ int runStudioSelfCheck(const QString& snapDir) {
     }
     TablePage* standard = window.findChild<TablePage*>(QString::fromLatin1("page.STDUSERGROUPAUTHORITY"));
     if (standard == nullptr || standard->model()->columnCount() != 3
-        || standard->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("USERGROUPID")
-        || standard->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("USERGROUPNAME")
-        || standard->model()->headerData(2, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("GROUPAUTHORITY")) {
+        || standard->model()->columnName(0) != QLatin1String("USERGROUPID")
+        || standard->model()->columnName(1) != QLatin1String("USERGROUPNAME")
+        || standard->model()->columnName(2) != QLatin1String("GROUPAUTHORITY")
+        || !headerProblem(standard->model()).isEmpty()) {
         return fail(StudioUi::tr("标准权限表不对"));
     }
     const QString menuError = checkMenus(&window);
@@ -601,9 +674,10 @@ int runStudioSelfCheck(const QString& snapDir) {
     if (tree == nullptr) {
         return fail(StudioUi::tr("缺少厂站树"));
     }
+    const QString siteMark = StudioUi::tr("厂站") + StudioUi::tr("（") + QLatin1String("1") + StudioUi::tr("）");
     const QList<QTreeWidgetItem*> siteItems = tree->findItems(
-        QString::fromLatin1("SITEID=1"), Qt::MatchContains | Qt::MatchRecursive);
-    if (siteItems.isEmpty()) {
+        siteMark, Qt::MatchContains | Qt::MatchRecursive);
+    if (siteItems.isEmpty() || siteItems.first()->text(0).contains(QLatin1String("SITEID"))) {
         return fail(StudioUi::tr("树里没有厂站"));
     }
     tree->setCurrentItem(siteItems.first());
@@ -622,7 +696,8 @@ int runStudioSelfCheck(const QString& snapDir) {
     }
 
     const QList<QTreeWidgetItem*> unitItems = tree->findItems(
-        QString::fromLatin1("UNITID=2"), Qt::MatchContains | Qt::MatchRecursive);
+        StudioUi::tr("装置") + StudioUi::tr("（") + QLatin1String("2") + StudioUi::tr("）"),
+        Qt::MatchContains | Qt::MatchRecursive);
     if (unitItems.isEmpty()) {
         return fail(StudioUi::tr("树里没有装置"));
     }

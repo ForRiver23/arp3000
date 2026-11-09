@@ -1,5 +1,6 @@
 #include "record_model.h"
 
+#include "column_labels.h"
 #include "field_rules.h"
 #include "schema.h"
 #include "store.h"
@@ -135,6 +136,21 @@ int RecordModel::visualRow(int source) const {
     return -1;
 }
 
+QString RecordModel::columnName(int section) const {
+    const TableDef* def = findTable(m_table);
+    if (def == nullptr || section < 0 || section >= m_columnMap.size()) {
+        return QString();
+    }
+    return def->columns.at(m_columnMap.at(section)).name;
+}
+
+void RecordModel::retranslateHeaders() {
+    const int count = columnCount();
+    if (count > 0) {
+        emit headerDataChanged(Qt::Horizontal, 0, count - 1);
+    }
+}
+
 int RecordModel::rowCount(const QModelIndex& parent) const {
     if (parent.isValid()) {
         return 0;
@@ -187,11 +203,11 @@ QVariant RecordModel::headerData(int section, Qt::Orientation orientation, int r
     if (role != Qt::DisplayRole || orientation != Qt::Horizontal) {
         return QVariant();
     }
-    const TableDef* def = findTable(m_table);
-    if (def == nullptr || section < 0 || section >= m_columnMap.size()) {
+    const QString key = columnName(section);
+    if (key.isEmpty()) {
         return QVariant();
     }
-    return def->columns.at(m_columnMap.at(section)).name;
+    return columnLabel(key);
 }
 
 Qt::ItemFlags RecordModel::flags(const QModelIndex& index) const {

@@ -41,8 +41,8 @@ enum ItemRole {
     RoleUnit = Qt::UserRole + 5
 };
 
-QString levelText(const QString& level, const QString& key, const QString& id, const QString& name) {
-    QString text = level + StudioUi::tr("（") + key + QLatin1Char('=') + id + StudioUi::tr("）");
+QString levelText(const QString& level, const QString& id, const QString& name) {
+    QString text = level + StudioUi::tr("（") + id + StudioUi::tr("）");
     if (!name.trimmed().isEmpty()) {
         text += QLatin1Char(' ');
         text += name.trimmed();
@@ -386,7 +386,7 @@ void StudioWindow::applyMenu() {
         if (!m_grant.loggedIn) {
             m_session->setText(StudioUi::tr("未登录"));
         } else if (m_grant.personName.trimmed().isEmpty()) {
-            m_session->setText(StudioUi::tr("当前用户 PERSONID=%1").arg(m_grant.personId));
+            m_session->setText(StudioUi::tr("当前用户 人员编号=%1").arg(m_grant.personId));
         } else {
             m_session->setText(StudioUi::tr("当前用户 %1").arg(m_grant.personName));
         }
@@ -452,7 +452,7 @@ void StudioWindow::applyRatio() {
 }
 
 void StudioWindow::buildPages() {
-    m_primary = new PageSet(StudioUi::tr("一次设备：维护 CFGSITE、CFGBAY、CFGEQUIP，字段名与列名一致。"), m_stack);
+    m_primary = new PageSet(StudioUi::tr("一次设备：维护厂站、间隔、设备。表头用中文，数据仍对应原列。"), m_stack);
     m_primary->setObjectName(QString::fromLatin1("page.primary"));
     m_primary->addTable(m_store, QLatin1String("CFGSITE"), FilterPrimary);
     m_primary->addTable(m_store, QLatin1String("CFGBAY"), FilterPrimary);
@@ -471,7 +471,7 @@ void StudioWindow::buildPages() {
     m_messages = createMessageMount(m_stack);
 
     m_users = new PageSet(
-        StudioUi::tr("用户维护 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY。PASSWORD 只显示已设置或未设置。"),
+        StudioUi::tr("用户维护用户、用户组和标准组权限。口令只显示已设置或未设置。"),
         m_stack);
     m_users->setObjectName(QString::fromLatin1("page.users"));
     m_users->addTable(m_store, QLatin1String("CFGSYSUSER"), FilterNone);
@@ -504,7 +504,7 @@ void StudioWindow::buildTree() {
         const QString siteId = m_store->cell(QLatin1String("CFGSITE"), siteRow, QLatin1String("SITEID"));
         const QString siteName = m_store->cell(QLatin1String("CFGSITE"), siteRow, QLatin1String("SITENAME"));
         QTreeWidgetItem* siteItem = new QTreeWidgetItem(m_tree);
-        siteItem->setText(0, levelText(StudioUi::tr("厂站"), QLatin1String("SITEID"), siteId, siteName));
+        siteItem->setText(0, levelText(StudioUi::tr("厂站"), siteId, siteName));
         siteItem->setData(0, RoleKind, AssetSite);
         siteItem->setData(0, RoleSite, siteId);
         finishItem(siteItem);
@@ -517,7 +517,7 @@ void StudioWindow::buildTree() {
             const QString bayId = m_store->cell(QLatin1String("CFGBAY"), bayRow, QLatin1String("BAYID"));
             const QString bayName = m_store->cell(QLatin1String("CFGBAY"), bayRow, QLatin1String("BAYNAME"));
             QTreeWidgetItem* bayItem = new QTreeWidgetItem(siteItem);
-            bayItem->setText(0, levelText(StudioUi::tr("间隔"), QLatin1String("BAYID"), bayId, bayName));
+            bayItem->setText(0, levelText(StudioUi::tr("间隔"), bayId, bayName));
             bayItem->setData(0, RoleKind, AssetBay);
             bayItem->setData(0, RoleSite, siteId);
             bayItem->setData(0, RoleBay, bayId);
@@ -531,7 +531,7 @@ void StudioWindow::buildTree() {
                 const QString equipId = m_store->cell(QLatin1String("CFGEQUIP"), equipRow, QLatin1String("EQUIPID"));
                 const QString equipName = m_store->cell(QLatin1String("CFGEQUIP"), equipRow, QLatin1String("EQUIPNAME"));
                 QTreeWidgetItem* equipItem = new QTreeWidgetItem(bayItem);
-                equipItem->setText(0, levelText(StudioUi::tr("设备"), QLatin1String("EQUIPID"), equipId, equipName));
+                equipItem->setText(0, levelText(StudioUi::tr("设备"), equipId, equipName));
                 equipItem->setData(0, RoleKind, AssetEquip);
                 equipItem->setData(0, RoleSite, siteId);
                 equipItem->setData(0, RoleBay, bayId);
@@ -550,7 +550,7 @@ void StudioWindow::buildTree() {
                     }
                     const QString unitName = m_store->cell(QLatin1String("RTUNITINFO"), unitRow, QLatin1String("UNITNAME"));
                     QTreeWidgetItem* unitItem = new QTreeWidgetItem(equipItem);
-                    unitItem->setText(0, levelText(StudioUi::tr("装置"), QLatin1String("UNITID"), unitId, unitName));
+                    unitItem->setText(0, levelText(StudioUi::tr("装置"), unitId, unitName));
                     unitItem->setData(0, RoleKind, AssetUnit);
                     unitItem->setData(0, RoleSite, siteId);
                     unitItem->setData(0, RoleBay, bayId);
@@ -571,7 +571,7 @@ void StudioWindow::buildTree() {
                 }
                 const QString unitName = m_store->cell(QLatin1String("RTUNITINFO"), unitRow, QLatin1String("UNITNAME"));
                 QTreeWidgetItem* unitItem = new QTreeWidgetItem(bayItem);
-                unitItem->setText(0, levelText(StudioUi::tr("装置"), QLatin1String("UNITID"), unitId, unitName));
+                unitItem->setText(0, levelText(StudioUi::tr("装置"), unitId, unitName));
                 unitItem->setData(0, RoleKind, AssetUnit);
                 unitItem->setData(0, RoleSite, siteId);
                 unitItem->setData(0, RoleBay, bayId);
@@ -651,13 +651,13 @@ QTreeWidgetItem* StudioWindow::findFirstUnit(QTreeWidgetItem* item) const {
 
 QString StudioWindow::pointHint(const AssetSelection& selection, const UnitScope& scope) const {
     if (selection.hasUnit) {
-        return StudioUi::tr("当前装置 UNITID=%1").arg(selection.unitId);
+        return StudioUi::tr("当前装置 %1").arg(selection.unitId);
     }
     if (selection.hasEquip) {
         if (scope.unitIds.isEmpty()) {
             return StudioUi::tr("当前设备未关联装置");
         }
-        return StudioUi::tr("当前设备关联装置 UNITID=%1").arg(scope.unitIds.at(0));
+        return StudioUi::tr("当前设备关联装置 %1").arg(scope.unitIds.at(0));
     }
     if (selection.hasBay) {
         return StudioUi::tr("当前间隔下的装置，共 %1 个").arg(scope.unitIds.size());
@@ -846,10 +846,10 @@ void StudioWindow::retranslate() {
         }
     }
     if (m_primary != nullptr) {
-        m_primary->setHint(StudioUi::tr("一次设备：维护 CFGSITE、CFGBAY、CFGEQUIP，字段名与列名一致。"));
+        m_primary->setHint(StudioUi::tr("一次设备：维护厂站、间隔、设备。表头用中文，数据仍对应原列。"));
     }
     if (m_users != nullptr) {
-        m_users->setHint(StudioUi::tr("用户维护 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY。PASSWORD 只显示已设置或未设置。"));
+        m_users->setHint(StudioUi::tr("用户维护用户、用户组和标准组权限。口令只显示已设置或未设置。"));
     }
     pushSelection();
     applyMenu();

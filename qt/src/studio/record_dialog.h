@@ -24,6 +24,9 @@ public:
 private slots:
     void onOk();
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
     QVector<QString> collect() const;
     void clearSecrets();

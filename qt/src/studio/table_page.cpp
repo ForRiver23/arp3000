@@ -1,5 +1,6 @@
 #include "table_page.h"
 
+#include "column_labels.h"
 #include "record_dialog.h"
 #include "record_model.h"
 #include "schema.h"
@@ -126,6 +127,9 @@ void TablePage::changeEvent(QEvent* event) {
         m_remove->setText(StudioUi::tr("删除"));
     }
     updateCount();
+    if (m_model != nullptr) {
+        m_model->retranslateHeaders();
+    }
 }
 
 void TablePage::updateCount() {
@@ -320,7 +324,7 @@ PageSet::PageSet(const QString& hint, QWidget* parent)
 
 TablePage* PageSet::addTable(StudioStore* store, const QString& table, int filterMode) {
     TablePage* page = new TablePage(store, table, filterMode, m_tabs);
-    m_tabs->addTab(page, table);
+    m_tabs->addTab(page, tableLabel(table));
     m_pages.append(page);
     return page;
 }
@@ -339,4 +343,19 @@ void PageSet::setWritable(bool writable) {
 
 void PageSet::setHint(const QString& hint) {
     m_hint->setText(hint);
+}
+
+void PageSet::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange || m_tabs == nullptr) {
+        return;
+    }
+    const QString prefix = QString::fromLatin1("page.");
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        QWidget* page = m_tabs->widget(i);
+        if (page == nullptr || !page->objectName().startsWith(prefix)) {
+            continue;
+        }
+        m_tabs->setTabText(i, tableLabel(page->objectName().mid(prefix.size())));
+    }
 }

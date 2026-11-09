@@ -168,6 +168,7 @@ endif()
 
 set(ARP_STUDIO_SOURCES
   schema.cpp
+  column_labels.cpp
   studio_style.cpp
   field_rules.cpp
   store.cpp
