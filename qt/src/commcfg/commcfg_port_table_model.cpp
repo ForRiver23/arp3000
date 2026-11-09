@@ -147,7 +147,10 @@ QVariant CommCfgPortTableModel::data(const QModelIndex &index, int role) const
 
 QVariant CommCfgPortTableModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-    if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
+    if (orientation != Qt::Horizontal) {
+        return QVariant();
+    }
+    if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
         return QVariant();
     }
     switch (section) {

@@ -21,6 +21,7 @@ add_library(arp_commcfg STATIC
     commcfg_port_table_model.cpp
     commcfg_unit_table_model.cpp
     commcfg_protocol_delegate.cpp
+    commcfg_header_view.cpp
     commcfg_node_panel.cpp
     commcfg_sys_net_panel.cpp
     commcfg_page.cpp

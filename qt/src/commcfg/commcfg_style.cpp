@@ -193,8 +193,11 @@ void CommCfgStyle::prepareDataGrid(QTableView *view)
     view->setAlternatingRowColors(true);
     view->setWordWrap(false);
     view->setSortingEnabled(false);
+    view->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    view->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     view->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    view->horizontalHeader()->setTextElideMode(Qt::ElideNone);
     view->horizontalHeader()->setStretchLastSection(false);
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     view->horizontalHeader()->setDefaultSectionSize(column);
