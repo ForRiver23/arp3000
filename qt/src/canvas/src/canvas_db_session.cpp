@@ -30,7 +30,7 @@ bool MockCanvasDbSession::exec(const QString &sql, QString *errorMessage)
 {
     if (!opened_) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("Database is not open");
+            *errorMessage = canvasTr("数据库未打开");
         }
         return false;
     }
@@ -48,7 +48,7 @@ bool MockCanvasDbSession::query(const QString &sql,
     (void)userData;
     if (!opened_) {
         if (errorMessage != 0) {
-            *errorMessage = canvasTr("Database is not open");
+            *errorMessage = canvasTr("数据库未打开");
         }
         return false;
     }
@@ -127,7 +127,7 @@ void MockCanvasDbSession::seedDefaults()
     }
     RtAnalogRow analogB;
     analogB.YCSIGNALID = 10011;
-    analogB.YCSIGNALNAME = canvasTr("Sample analog unit B");
+    analogB.YCSIGNALNAME = canvasTr("示例遥测 装置B");
     analogB.SITEID = 1;
     analogB.BAYID = 10;
     analogB.EQUIPID = 101;
@@ -145,7 +145,7 @@ void MockCanvasDbSession::seedDefaults()
     }
     RtDigitalRow digitalB;
     digitalB.YXSIGNALID = 20011;
-    digitalB.YXSIGNALNAME = canvasTr("Sample digital unit B");
+    digitalB.YXSIGNALNAME = canvasTr("示例遥信 装置B");
     digitalB.SITEID = 1;
     digitalB.BAYID = 10;
     digitalB.EQUIPID = 101;
@@ -198,7 +198,7 @@ void MockCanvasDbSession::seedDefaults()
 
     RtControlRow controlB;
     controlB.CTRLSIGNALID = 30011;
-    controlB.CTRLSIGNALNAME = canvasTr("Sample control unit B");
+    controlB.CTRLSIGNALNAME = canvasTr("示例遥控 装置B");
     controlB.SITEID = 1;
     controlB.BAYID = 10;
     controlB.EQUIPID = 101;
@@ -209,7 +209,7 @@ void MockCanvasDbSession::seedDefaults()
 
     RtPowerRow powerB;
     powerB.YMSIGNALID = 40011;
-    powerB.YMSIGNALNAME = canvasTr("Sample power unit B");
+    powerB.YMSIGNALNAME = canvasTr("示例遥脉 装置B");
     powerB.SITEID = 1;
     powerB.BAYID = 10;
     powerB.EQUIPID = 101;
@@ -220,7 +220,7 @@ void MockCanvasDbSession::seedDefaults()
 
     ArpSetRow setB;
     setB.YSSIGNALID = 50011;
-    setB.YSSIGNALNAME = canvasTr("Sample setpoint unit B");
+    setB.YSSIGNALNAME = canvasTr("示例遥设 装置B");
     setB.SITEID = 1;
     setB.BAYID = 10;
     setB.EQUIPID = 101;
@@ -240,11 +240,11 @@ void MockCanvasDbSession::seedDefaults()
     symbolGrpRows_.clear();
     SymbolGrpInfoRow primary;
     primary.GRPID = 1;
-    primary.GRPNAME = canvasTr("Primary equipment symbols");
+    primary.GRPNAME = canvasTr("一次设备图元");
     symbolGrpRows_.append(primary);
     SymbolGrpInfoRow secondary;
     secondary.GRPID = 4;
-    secondary.GRPNAME = canvasTr("Secondary symbols");
+    secondary.GRPNAME = canvasTr("二次图元");
     symbolGrpRows_.append(secondary);
 
     symbolPolicyRows_.clear();
@@ -255,10 +255,10 @@ void MockCanvasDbSession::seedDefaults()
         arp::symbols::SymbolCanvasDisplay::multistatePolicyPolId(),
     };
     const char *polRemarks[] = {
-        "Canvas display: color",
-        "Canvas display: flash",
-        "Canvas display: visibility",
-        "Canvas display: multistate replacement",
+        "画布显示：变色",
+        "画布显示：闪烁",
+        "画布显示：显隐",
+        "画布显示：多态替换",
     };
     const qint64 groupIds[] = {1, 4};
     for (int g = 0; g < 2; ++g) {
@@ -275,14 +275,14 @@ void MockCanvasDbSession::seedDefaults()
     symbolFileRows_.clear();
     SymbolFileInfoRow symbolOff;
     symbolOff.GRAID = 1;
-    symbolOff.GRANAME = canvasTr("Symbol state off");
+    symbolOff.GRANAME = canvasTr("图元分位");
     symbolOff.FILEID = 2000;
     symbolOff.GRATYPE = 1;
     symbolOff.GRPID = 1;
     symbolFileRows_.append(symbolOff);
     SymbolFileInfoRow symbolOn;
     symbolOn.GRAID = 2;
-    symbolOn.GRANAME = canvasTr("Symbol state on");
+    symbolOn.GRANAME = canvasTr("图元合位");
     symbolOn.FILEID = 2001;
     symbolOn.GRATYPE = 1;
     symbolOn.GRPID = 1;

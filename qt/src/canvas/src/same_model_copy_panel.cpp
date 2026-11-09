@@ -66,7 +66,7 @@ QVariant RemapPreviewModel::data(const QModelIndex &index, int role) const
     case 4:
         return row.targetPointId;
     case 5:
-        return row.ok ? tr("OK") : row.errorText;
+        return row.ok ? tr("正常") : row.errorText;
     default:
         break;
     }
@@ -78,12 +78,12 @@ QVariant RemapPreviewModel::headerData(int section, Qt::Orientation orientation,
     if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
         return QVariant();
     }
-    if (section == 0) return tr("Symbol");
-    if (section == 1) return tr("Table");
-    if (section == 2) return tr("Source ID");
-    if (section == 3) return tr("Target ID");
-    if (section == 4) return tr("Point");
-    if (section == 5) return tr("Status");
+    if (section == 0) return tr("图元");
+    if (section == 1) return tr("表");
+    if (section == 2) return tr("源信号号");
+    if (section == 3) return tr("目标信号号");
+    if (section == 4) return tr("点号");
+    if (section == 5) return tr("状态");
     return QVariant();
 }
 
@@ -100,9 +100,9 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
       previewTargetId_(0),
       sourceEquipCombo_(new QComboBox(this)),
       targetEquipCombo_(new QComboBox(this)),
-      captureButton_(new QPushButton(tr("Copy bound symbols"), this)),
-      previewButton_(new QPushButton(tr("Preview remap"), this)),
-      confirmButton_(new QPushButton(tr("Confirm paste"), this)),
+      captureButton_(new QPushButton(tr("复制已绑图元"), this)),
+      previewButton_(new QPushButton(tr("预览重映射"), this)),
+      confirmButton_(new QPushButton(tr("确认粘贴"), this)),
       previewModel_(new RemapPreviewModel(this)),
       previewView_(new QTableView(this)),
       previewSummary_(new QLabel(this))
@@ -112,11 +112,11 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
     previewSummary_->setWordWrap(true);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->addWidget(new QLabel(tr("Same model copy"), this));
-    layout->addWidget(new QLabel(tr("Source equipment"), this));
+    layout->addWidget(new QLabel(tr("同型号复制"), this));
+    layout->addWidget(new QLabel(tr("源装置"), this));
     layout->addWidget(sourceEquipCombo_);
     layout->addWidget(captureButton_);
-    layout->addWidget(new QLabel(tr("Target equipment"), this));
+    layout->addWidget(new QLabel(tr("目标装置"), this));
     layout->addWidget(targetEquipCombo_);
     layout->addWidget(previewButton_);
     layout->addWidget(previewSummary_);
@@ -159,7 +159,7 @@ void SameModelCopyPanel::refreshSourceEquips()
     for (int i = 0; i < ids.size(); ++i) {
         CfgEquipRow row;
         if (catalog_ != 0 && catalog_->findEquip(ids.at(i), &row)) {
-            sourceEquipCombo_->addItem(tr("EQUIP %1 (%2)").arg(row.EQUIPID).arg(row.EQUIPNAME),
+            sourceEquipCombo_->addItem(tr("装置 %1（%2）").arg(row.EQUIPID).arg(row.EQUIPNAME),
                                        QVariant::fromValue(row.EQUIPID));
         }
     }
@@ -180,7 +180,7 @@ void SameModelCopyPanel::onTargetChanged()
     if (suppressTargetChange_) {
         return;
     }
-    invalidatePreview(tr("Target changed. Refresh the remap preview before confirm."));
+    invalidatePreview(tr("目标已更换。确认前请刷新重映射预览。"));
 }
 
 void SameModelCopyPanel::refreshTargets()
@@ -190,12 +190,12 @@ void SameModelCopyPanel::refreshTargets()
     if (hasTemplate_) {
         const QList<CfgEquipRow> targets = copyService_.targetEquipsSameModel(template_);
         for (int i = 0; i < targets.size(); ++i) {
-            targetEquipCombo_->addItem(tr("EQUIP %1 (%2)").arg(targets.at(i).EQUIPID).arg(targets.at(i).EQUIPNAME),
+            targetEquipCombo_->addItem(tr("装置 %1（%2）").arg(targets.at(i).EQUIPID).arg(targets.at(i).EQUIPNAME),
                                      QVariant::fromValue(targets.at(i).EQUIPID));
         }
     }
     suppressTargetChange_ = false;
-    invalidatePreview(tr("Refresh the remap preview for the selected target before confirm."));
+    invalidatePreview(tr("确认前请刷新所选目标的重映射预览。"));
 }
 
 void SameModelCopyPanel::onCaptureTemplate()
@@ -206,7 +206,7 @@ void SameModelCopyPanel::onCaptureTemplate()
     const qint64 sourceId = sourceEquipCombo_->currentData().toLongLong();
     QString error;
     if (!copyService_.buildTemplate(*document_, sourceId, QStringList(), &template_, &error)) {
-        QMessageBox::warning(this, tr("Copy failed"), error);
+        QMessageBox::warning(this, tr("复制失败"), error);
         return;
     }
     hasTemplate_ = true;
@@ -223,7 +223,7 @@ void SameModelCopyPanel::onPreview()
     QString error;
     if (!copyService_.previewRemap(*document_, template_, targetId, &rows, &error)) {
         invalidatePreview(error);
-        QMessageBox::warning(this, tr("Preview failed"), error);
+        QMessageBox::warning(this, tr("预览失败"), error);
         return;
     }
     previewModel_->setRows(rows);
@@ -236,12 +236,12 @@ void SameModelCopyPanel::onPreview()
         }
     }
   if (missing > 0) {
-        previewSummary_->setText(tr("%1 mapping row(s) missing on target (see red rows).")
+        previewSummary_->setText(tr("目标上有 %1 行映射缺失（见红色行）。")
                                      .arg(missing));
     } else if (rows.isEmpty()) {
-        previewSummary_->setText(tr("No mappings to preview."));
+        previewSummary_->setText(tr("没有可预览的映射。"));
     } else {
-        previewSummary_->setText(tr("All %1 point mappings resolved via CFGUNITMODEL.").arg(rows.size()));
+        previewSummary_->setText(tr("已通过 CFGUNITMODEL 解析全部 %1 行点映射。").arg(rows.size()));
     }
 }
 
@@ -253,20 +253,20 @@ void SameModelCopyPanel::onConfirm()
     const qint64 targetId = targetEquipCombo_->currentData().toLongLong();
     if (!previewReady_ || previewTargetId_ != targetId) {
         QMessageBox::warning(this,
-                             tr("Preview required"),
-                             tr("Refresh the remap preview for this target before confirm."));
+                             tr("需要预览"),
+                             tr("确认前请先刷新该目标的重映射预览。"));
         return;
     }
     const QList<SameModelRemapRow> rows = previewModel_->rows();
     for (int i = 0; i < rows.size(); ++i) {
         if (!rows.at(i).ok) {
-            QMessageBox::warning(this, tr("Paste blocked"), tr("Fix missing target points before confirm."));
+            QMessageBox::warning(this, tr("粘贴已阻止"), tr("确认前请先补齐目标上缺失的点。"));
             return;
         }
     }
     QString error;
     if (!copyService_.applyCopy(document_, template_, targetId, rows, QPointF(160.0, 40.0), &error)) {
-        QMessageBox::warning(this, tr("Paste failed"), error);
+        QMessageBox::warning(this, tr("粘贴失败"), error);
         return;
     }
     if (scene_ != 0) {
@@ -277,10 +277,10 @@ void SameModelCopyPanel::onConfirm()
     options.saveUser = QString::fromLatin1("canvas");
     options.indexType = 2;
     if (!saveService_->saveDocument(document_, options, &error)) {
-        QMessageBox::warning(this, tr("Save failed"), error);
+        QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("Paste succeeded"), tr("Bindings written via version channel."));
+    QMessageBox::information(this, tr("粘贴成功"), tr("绑点已通过版本通道写入。"));
     emit copyApplied();
     refreshSourceEquips();
 }

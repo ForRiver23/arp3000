@@ -97,7 +97,7 @@ bool tryRemapRow(const CanvasDocument &document,
         if (sourcePointKey > 0
             && diagramHasPoint(document, targetEquipId, kind, sourcePointKey)) {
             row->ok = false;
-            row->errorText = canvasTr("Target already has binding on this point");
+            row->errorText = canvasTr("目标装置该点已有绑点");
             return true;
         }
     }
@@ -107,38 +107,38 @@ bool tryRemapRow(const CanvasDocument &document,
     if (kind == PointTableKind::RtControl && sourcePointKey > 0) {
         if (!catalog->lookupSignalByPoint(kind, targetEquipId, sourcePointKey, &newSignalId, &newName)) {
             row->ok = false;
-            row->errorText = canvasTr("Missing point on target");
+            row->errorText = canvasTr("目标上缺少对应点");
             return true;
         }
     } else if (kind == PointTableKind::RtControl) {
         if (!catalog->lookupBindingMeta(kind, sourceSignalId, 0, 0, 0, 0)) {
             row->ok = false;
-            row->errorText = canvasTr("Missing point on target");
+            row->errorText = canvasTr("目标上缺少对应点");
             return true;
         }
         qint64 closePoint = 0;
         catalog->lookupBindingMeta(kind, sourceSignalId, 0, &closePoint, 0, 0);
         if (!catalog->lookupSignalByPoint(kind, targetEquipId, closePoint, &newSignalId, &newName)) {
             row->ok = false;
-            row->errorText = canvasTr("Missing point on target");
+            row->errorText = canvasTr("目标上缺少对应点");
             return true;
         }
         row->targetPointId = closePoint;
     } else if (!catalog->lookupSignalByPoint(kind, targetEquipId, sourcePointKey, &newSignalId, &newName)) {
         row->ok = false;
-        row->errorText = canvasTr("Missing point on target");
+        row->errorText = canvasTr("目标上缺少对应点");
         return true;
     }
 
     if (newSignalId <= 0 || newSignalId == sourceSignalId) {
         row->ok = false;
-        row->errorText = canvasTr("Missing point on target");
+        row->errorText = canvasTr("目标上缺少对应点");
         return true;
     }
     qint64 mappedEquip = 0;
     if (!catalog->lookupBindingMeta(kind, newSignalId, &mappedEquip, 0, 0, 0) || mappedEquip != targetEquipId) {
         row->ok = false;
-        row->errorText = canvasTr("Missing point on target");
+        row->errorText = canvasTr("目标上缺少对应点");
         return true;
     }
     row->targetSignalId = newSignalId;
@@ -211,7 +211,7 @@ bool SameModelCopyService::buildTemplate(const CanvasDocument &document,
 {
     if (out == 0 || catalog_ == 0) {
         if (error != 0) {
-            *error = canvasTr("Document is empty");
+            *error = canvasTr("文档为空");
         }
         return false;
     }
@@ -221,13 +221,13 @@ bool SameModelCopyService::buildTemplate(const CanvasDocument &document,
 
     if (!catalog_->findEquip(sourceEquipId, 0)) {
         if (error != 0) {
-            *error = canvasTr("Source equipment not found");
+            *error = canvasTr("未找到源装置");
         }
         return false;
     }
     if (!catalog_->resolveEquipModelKey(sourceEquipId, &out->modelKey)) {
         if (error != 0) {
-            *error = canvasTr("Equipment model key unresolved");
+            *error = canvasTr("无法解析装置型号");
         }
         return false;
     }
@@ -281,7 +281,7 @@ bool SameModelCopyService::buildTemplate(const CanvasDocument &document,
 
     if (out->elements.isEmpty()) {
         if (error != 0) {
-            *error = canvasTr("No bound symbols for this equipment");
+            *error = canvasTr("该装置没有已绑图元");
         }
         return false;
     }
@@ -311,7 +311,7 @@ bool SameModelCopyService::previewRemap(const CanvasDocument &document,
 {
     if (rows == 0 || catalog_ == 0) {
         if (error != 0) {
-            *error = canvasTr("Document is empty");
+            *error = canvasTr("文档为空");
         }
         return false;
     }
@@ -320,13 +320,13 @@ bool SameModelCopyService::previewRemap(const CanvasDocument &document,
     EquipModelKey targetKey;
     if (!catalog_->resolveEquipModelKey(targetEquipId, &targetKey)) {
         if (error != 0) {
-            *error = canvasTr("Target equipment not found");
+            *error = canvasTr("未找到目标装置");
         }
         return false;
     }
     if (targetKey.unitModelId != tpl.modelKey.unitModelId || targetKey.equipType != tpl.modelKey.equipType) {
         if (error != 0) {
-            *error = canvasTr("Target equipment type or unit model mismatch");
+            *error = canvasTr("目标装置类型或单元型号不一致");
         }
         return false;
     }
@@ -348,7 +348,7 @@ bool SameModelCopyService::previewRemap(const CanvasDocument &document,
                 pointKey = te.decision.signalId;
             }
             tryRemapRow(document, catalog_, targetEquipId, te.decision.signalKind, te.decision.signalId, pointKey,
-                        te.label + QString::fromLatin1(" (decision)"), &row);
+                        te.label + canvasTr("（决策）"), &row);
             rows->append(row);
         }
     }
@@ -364,7 +364,7 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
 {
     if (document == 0 || catalog_ == 0) {
         if (error != 0) {
-            *error = canvasTr("Document is empty");
+            *error = canvasTr("文档为空");
         }
         return false;
     }
@@ -376,14 +376,14 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         }
         if (!rows.at(r).ok) {
             if (error != 0) {
-                *error = canvasTr("Cannot paste: fix missing points in preview first");
+                *error = canvasTr("无法粘贴：请先处理预览中缺失的点");
             }
             return false;
         }
     }
     if (!previewedForTarget) {
         if (error != 0) {
-            *error = canvasTr("Refresh the remap preview for this target before confirm.");
+            *error = canvasTr("确认前请先刷新该目标的重映射预览。");
         }
         return false;
     }
@@ -489,7 +489,7 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
 
     if (idMap.isEmpty()) {
         if (error != 0) {
-            *error = canvasTr("No symbols pasted; see preview for skipped rows");
+            *error = canvasTr("未粘贴图元；被跳过的行见预览");
         }
         return false;
     }

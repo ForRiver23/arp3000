@@ -66,7 +66,7 @@ bool ChartDataService::loadHistoryPreview(const ChartElementConfig &chart,
     if (series == 0) {
         return false;
     }
-    series->title = canvasTr("History curve");
+    series->title = canvasTr("历史曲线");
     if (catalog_ == 0 || chart.dayStoreId <= 0) {
         *series = placeholderSeries(series->title);
         return true;
@@ -74,7 +74,7 @@ bool ChartDataService::loadHistoryPreview(const ChartElementConfig &chart,
     HtDayStoreDataRow row;
     if (!catalog_->findDayStore(chart.dayStoreId, &row)) {
         if (error != 0) {
-            *error = canvasTr("Day store row not found");
+            *error = canvasTr("未找到日统计行");
         }
         *series = placeholderSeries(series->title);
         return true;
@@ -95,7 +95,7 @@ bool ChartDataService::loadStatisticPreview(const ChartElementConfig &chart,
     if (series == 0) {
         return false;
     }
-    series->title = canvasTr("Statistic chart");
+    series->title = canvasTr("统计图");
     if (catalog_ == 0 || chart.dayStoreId <= 0) {
         *series = placeholderSeries(series->title);
         return true;
@@ -103,7 +103,7 @@ bool ChartDataService::loadStatisticPreview(const ChartElementConfig &chart,
     HtDayStoreDataRow row;
     if (!catalog_->findDayStore(chart.dayStoreId, &row)) {
         if (error != 0) {
-            *error = canvasTr("Day store row not found");
+            *error = canvasTr("未找到日统计行");
         }
         *series = placeholderSeries(series->title);
         return true;
