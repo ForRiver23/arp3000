@@ -1,7 +1,9 @@
-# 采集表结构静态库。本目录可单独配置。
 cmake_minimum_required(VERSION 3.5)
 
-project(arp_acquire LANGUAGES CXX)
+# 本目录可单独配置。根工程以后用 add_subdirectory 引入时，不再重复建工程。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(arp_acquire LANGUAGES CXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
