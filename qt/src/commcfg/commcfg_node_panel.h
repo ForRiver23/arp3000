@@ -5,6 +5,7 @@
 
 #include "commcfg_records.h"
 
+class QGroupBox;
 class QListWidget;
 class QSpinBox;
 class QCheckBox;
@@ -21,6 +22,7 @@ public:
     explicit CommCfgNodePanel(QWidget *parent = 0);
 
     void bindSnapshot(CommCfgSnapshot *snapshot);
+    QWidget *formWidget() const;
 
 private slots:
     void onNodeSelectionChanged();
@@ -32,6 +34,7 @@ private:
 
     CommCfgSnapshot *m_snapshot;
     QListWidget *m_nodeList;
+    QGroupBox *m_formBox;
     QLineEdit *m_nodeName;
     QLineEdit *m_nodeIp1;
     QLineEdit *m_nodeIp2;

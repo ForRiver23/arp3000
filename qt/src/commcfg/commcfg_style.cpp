@@ -169,7 +169,7 @@ void CommCfgStyle::polish(QLayout *layout)
     if (!layout) {
         return;
     }
-    const int space = 2;
+    const int space = 1;
     layout->setSpacing(space);
     layout->setContentsMargins(space, space, space, space);
 }

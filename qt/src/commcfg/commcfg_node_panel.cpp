@@ -18,6 +18,7 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
     : QWidget(parent),
       m_snapshot(0),
       m_nodeList(0),
+      m_formBox(0),
       m_nodeName(0),
       m_nodeIp1(0),
       m_nodeIp2(0),
@@ -27,57 +28,64 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
       m_statusHint(0),
       m_currentRow(-1)
 {
-    QHBoxLayout *root = new QHBoxLayout(this);
+    QVBoxLayout *root = new QVBoxLayout(this);
     CommCfgStyle::polish(root);
 
     m_nodeList = new QListWidget(this);
-    m_nodeList->setMinimumWidth(96);
-    m_nodeList->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    m_nodeList->setMinimumWidth(72);
+    m_nodeList->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     root->addWidget(m_nodeList, 1);
+    setMinimumWidth(72);
+    setMaximumWidth(132);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
 
-    QGroupBox *formBox = new QGroupBox(tr("节点双网"), this);
-    QVBoxLayout *formRoot = new QVBoxLayout(formBox);
+    m_formBox = new QGroupBox(tr("节点双网"), this);
+    m_formBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    QVBoxLayout *formRoot = new QVBoxLayout(m_formBox);
     CommCfgStyle::polish(formRoot);
     QFormLayout *form = new QFormLayout();
     CommCfgStyle::polish(form);
 
-    m_nodeName = new QLineEdit(formBox);
+    m_nodeName = new QLineEdit(m_formBox);
     m_nodeName->setReadOnly(true);
     form->addRow(tr("节点名"), m_nodeName);
 
-    m_nodeIp1 = new QLineEdit(formBox);
+    m_nodeIp1 = new QLineEdit(m_formBox);
     m_nodeIp1->setReadOnly(true);
     m_nodeIp1->setProperty("role", QLatin1String("address"));
     form->addRow(tr("A网地址"), m_nodeIp1);
 
-    m_nodeIp2 = new QLineEdit(formBox);
+    m_nodeIp2 = new QLineEdit(m_formBox);
     m_nodeIp2->setReadOnly(true);
     m_nodeIp2->setProperty("role", QLatin1String("address"));
     form->addRow(tr("B网地址"), m_nodeIp2);
 
-    m_bDoubleNet = new QCheckBox(tr("双网"), formBox);
+    m_bDoubleNet = new QCheckBox(tr("双网"), m_formBox);
     form->addRow(m_bDoubleNet);
 
-    m_card1Status = new QSpinBox(formBox);
+    m_card1Status = new QSpinBox(m_formBox);
     m_card1Status->setRange(0, 1);
     form->addRow(tr("A网卡"), m_card1Status);
 
-    m_card2Status = new QSpinBox(formBox);
+    m_card2Status = new QSpinBox(m_formBox);
     m_card2Status->setRange(0, 1);
     form->addRow(tr("B网卡"), m_card2Status);
 
     formRoot->addLayout(form);
 
-    m_statusHint = new QLabel(formBox);
+    m_statusHint = new QLabel(m_formBox);
     m_statusHint->setWordWrap(true);
     formRoot->addWidget(m_statusHint);
-
-    root->addWidget(formBox, 2);
 
     connect(m_nodeList, SIGNAL(currentRowChanged(int)), this, SLOT(onNodeSelectionChanged()));
     connect(m_bDoubleNet, SIGNAL(toggled(bool)), this, SLOT(onNodeFieldEdited()));
     connect(m_card1Status, SIGNAL(valueChanged(int)), this, SLOT(onNodeFieldEdited()));
     connect(m_card2Status, SIGNAL(valueChanged(int)), this, SLOT(onNodeFieldEdited()));
+}
+
+QWidget *CommCfgNodePanel::formWidget() const
+{
+    return m_formBox;
 }
 
 void CommCfgNodePanel::bindSnapshot(CommCfgSnapshot *snapshot)
