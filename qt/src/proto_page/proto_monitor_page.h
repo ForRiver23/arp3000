@@ -5,6 +5,7 @@
 
 #include "aligned_record.h"
 
+class QResizeEvent;
 class QShowEvent;
 class QTableView;
 
@@ -29,6 +30,7 @@ public:
 
 protected:
     void showEvent(QShowEvent* event);
+    void resizeEvent(QResizeEvent* event);
 
 private slots:
     void onSelectionChanged();
@@ -45,6 +47,7 @@ private:
     QTableView* table_view_;
     MonitorTableModel* table_model_;
     MonitorRecordList source_records_;
+    bool fitting_table_;
 };
 
 }  // namespace proto_page

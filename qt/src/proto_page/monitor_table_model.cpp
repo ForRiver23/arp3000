@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QFontMetrics>
 #include <QSize>
+#include <QStringList>
 
 namespace arp {
 namespace proto_page {
@@ -53,7 +54,14 @@ QString MonitorTableModel::displayText(const MonitorRecord& record, int column) 
 
 QSize dualNetCellSize(const QString& text) {
     const QFontMetrics metrics(QApplication::font());
-    const int tokenWidth = metrics.horizontalAdvance(QLatin1String("A-network channel=00"));
+    int tokenWidth = metrics.horizontalAdvance(QString::fromUtf8("端口打开=00"));
+    const QStringList parts = text.split(QLatin1Char(' '));
+    for (int i = 0; i < parts.size(); ++i) {
+        const int partWidth = metrics.horizontalAdvance(parts.at(i));
+        if (partWidth > tokenWidth) {
+            tokenWidth = partWidth;
+        }
+    }
     const int textWidth = tokenWidth * 2 + metrics.averageCharWidth() * 2;
     const int hintWidth = textWidth + 40;
     const QRect bounds = metrics.boundingRect(0,
@@ -104,17 +112,17 @@ QVariant MonitorTableModel::headerData(int section, Qt::Orientation orientation,
     }
     switch (section) {
     case kColTime:
-        return tr("Time");
+        return tr("时间");
     case kColDirection:
-        return tr("Direction");
+        return tr("方向");
     case kColModule:
-        return tr("Module");
+        return tr("模块");
     case kColDualNet:
-        return tr("A/B net");
+        return tr("A/B 网");
     case kColCategory:
-        return tr("Message category");
+        return tr("报文类别");
     case kColHex:
-        return tr("Hex payload");
+        return tr("十六进制原文");
     default:
         break;
     }

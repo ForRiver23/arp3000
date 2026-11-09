@@ -59,24 +59,24 @@ MonitorFilterBar::MonitorFilterBar(QWidget* parent)
     tuneCombo(card2_status_combo_);
     tuneCombo(double_net_combo_);
 
-    QLabel* direction_label = makeFilterLabel(this, tr("Direction"));
-    QLabel* module_label = makeFilterLabel(this, tr("Module"));
-    QLabel* bound_label = makeFilterLabel(this, tr("Port binding"));
-    QLabel* card1_label = makeFilterLabel(this, tr("A-network channel"));
-    QLabel* card2_label = makeFilterLabel(this, tr("B-network channel"));
-    QLabel* double_label = makeFilterLabel(this, tr("Dual network"));
+    QLabel* direction_label = makeFilterLabel(this, tr("方向"));
+    QLabel* module_label = makeFilterLabel(this, tr("模块"));
+    QLabel* bound_label = makeFilterLabel(this, tr("端口绑定"));
+    QLabel* card1_label = makeFilterLabel(this, tr("A网通道"));
+    QLabel* card2_label = makeFilterLabel(this, tr("B网通道"));
+    QLabel* double_label = makeFilterLabel(this, tr("双网"));
 
-    tuneLabel(direction_label, tr("Direction"));
-    tuneLabel(module_label, tr("Module"));
-    tuneLabel(bound_label, tr("Port binding"));
-    tuneLabel(card1_label, tr("A-network channel"));
-    tuneLabel(card2_label, tr("B-network channel"));
-    tuneLabel(double_label, tr("Dual network"));
+    tuneLabel(direction_label, tr("方向"));
+    tuneLabel(module_label, tr("模块"));
+    tuneLabel(bound_label, tr("端口绑定"));
+    tuneLabel(card1_label, tr("A网通道"));
+    tuneLabel(card2_label, tr("B网通道"));
+    tuneLabel(double_label, tr("双网"));
 
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     const QFontMetrics barMetrics(font());
-    const int rowMin = barMetrics.lineSpacing() + 40;
-    layout_->setContentsMargins(16, 16, 16, 14);
+    const int rowMin = barMetrics.lineSpacing() + 44;
+    layout_->setContentsMargins(16, 18, 16, 14);
     layout_->setHorizontalSpacing(12);
     layout_->setVerticalSpacing(12);
     layout_->setRowMinimumHeight(0, rowMin);
@@ -129,11 +129,11 @@ void MonitorFilterBar::emitCurrentFilter() {
 }
 
 void MonitorFilterBar::addAnyItem(QComboBox* combo) {
-    combo->addItem(tr("Any"), QVariant(kViewFilterAny));
+    combo->addItem(tr("全部"), QVariant(kViewFilterAny));
 }
 
 void MonitorFilterBar::addNotReportedItem(QComboBox* combo) {
-    combo->addItem(tr("Not reported"), QVariant(static_cast<qlonglong>(kViewFilterNotReported)));
+    combo->addItem(tr("未上报"), QVariant(static_cast<qlonglong>(kViewFilterNotReported)));
 }
 
 void MonitorFilterBar::populateDirection() {
@@ -154,8 +154,8 @@ void MonitorFilterBar::populateModule() {
 
 void MonitorFilterBar::populateBoundNet() {
     addAnyItem(bound_net_combo_);
-    bound_net_combo_->addItem(tr("A-net"), QVariant(static_cast<qlonglong>(1)));
-    bound_net_combo_->addItem(tr("B-net"), QVariant(static_cast<qlonglong>(2)));
+    bound_net_combo_->addItem(tr("A网"), QVariant(static_cast<qlonglong>(1)));
+    bound_net_combo_->addItem(tr("B网"), QVariant(static_cast<qlonglong>(2)));
 }
 
 void MonitorFilterBar::populateStatusValues(QComboBox* combo) {
@@ -169,19 +169,19 @@ void MonitorFilterBar::populateStatusValues(QComboBox* combo) {
 void MonitorFilterBar::populateDoubleNet() {
     addAnyItem(double_net_combo_);
     addNotReportedItem(double_net_combo_);
-    double_net_combo_->addItem(tr("Off"), QVariant(static_cast<qlonglong>(0)));
-    double_net_combo_->addItem(tr("On"), QVariant(static_cast<qlonglong>(1)));
+    double_net_combo_->addItem(tr("关"), QVariant(static_cast<qlonglong>(0)));
+    double_net_combo_->addItem(tr("开"), QVariant(static_cast<qlonglong>(1)));
 }
 
 void MonitorFilterBar::tuneCombo(QComboBox* combo) {
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    combo->setMinimumContentsLength(14);
+    combo->setMinimumContentsLength(4);
     combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     const QFontMetrics metrics(combo->font());
-    const int width = metrics.horizontalAdvance(tr("Not reported"))
-                    + metrics.averageCharWidth() * 4
-                    + 32;
-    combo->setMinimumWidth(width);
+    const int reported = metrics.horizontalAdvance(tr("未上报"));
+    const int module = metrics.horizontalAdvance(tr("五防钥匙通讯"));
+    const int textWidth = reported > module ? reported : module;
+    combo->setMinimumWidth(textWidth + metrics.averageCharWidth() * 3 + 28);
 }
 
 void MonitorFilterBar::tuneLabel(QLabel* label, const QString& sampleText) {

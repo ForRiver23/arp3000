@@ -11,8 +11,10 @@
 #include <QAbstractItemView>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QShowEvent>
+#include <QStringList>
 #include <QSizePolicy>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -91,7 +93,8 @@ ProtoMonitorPage::ProtoMonitorPage(QWidget* parent)
       filter_bar_(new MonitorFilterBar(this)),
       table_view_(new ContentTableView(this)),
       table_model_(new MonitorTableModel(this)),
-      source_records_() {
+      source_records_(),
+      fitting_table_(false) {
     setObjectName(QLatin1String("ProtoMonitorPage"));
     applyProtoPageStyle(this);
     bindTable();
@@ -140,6 +143,7 @@ void ProtoMonitorPage::bindTable() {
     table_view_->setShowGrid(true);
     table_view_->setWordWrap(true);
     table_view_->setTextElideMode(Qt::ElideNone);
+    table_view_->horizontalHeader()->setTextElideMode(Qt::ElideNone);
     const int minRow = table_view_->fontMetrics().lineSpacing() + 10;
     table_view_->horizontalHeader()->setStretchLastSection(false);
     table_view_->horizontalHeader()->setMinimumSectionSize(72);
@@ -163,6 +167,16 @@ void ProtoMonitorPage::showEvent(QShowEvent* event) {
     relayoutTable();
 }
 
+void ProtoMonitorPage::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    if (fitting_table_) {
+        return;
+    }
+    fitting_table_ = true;
+    relayoutTable();
+    fitting_table_ = false;
+}
+
 void ProtoMonitorPage::rebuildFilteredView() {
     table_model_->replaceRecords(filterRecords(source_records_, filter_bar_->filter()));
     relayoutTable();
@@ -170,8 +184,65 @@ void ProtoMonitorPage::rebuildFilteredView() {
 }
 
 void ProtoMonitorPage::relayoutTable() {
-    table_view_->horizontalHeader()->resizeSections(QHeaderView::ResizeToContents);
+    QHeaderView* header = table_view_->horizontalHeader();
+    header->setSectionResizeMode(QHeaderView::ResizeToContents);
+    header->resizeSections(QHeaderView::ResizeToContents);
     table_view_->resizeRowsToContents();
+
+    const QFontMetrics metrics(table_view_->font());
+    int otherWidth = table_view_->frameWidth() * 2;
+    for (int column = 0; column < table_model_->columnCount(); ++column) {
+        if (column == MonitorTableModel::kColDualNet) {
+            continue;
+        }
+        otherWidth += table_view_->columnWidth(column);
+    }
+    int viewport = table_view_->viewport()->width();
+    if (viewport < 240) {
+        viewport = qMax(width() - 48, 640);
+    }
+    int dualWidth = viewport - otherWidth;
+    const int rows = table_model_->rowCount();
+    int longest = metrics.horizontalAdvance(tr("A/B 网")) + 24;
+    for (int row = 0; row < rows; ++row) {
+        const QString text = table_model_->data(
+            table_model_->index(row, MonitorTableModel::kColDualNet), Qt::DisplayRole).toString();
+        const QStringList parts = text.split(QLatin1Char(' '));
+        for (int i = 0; i < parts.size(); ++i) {
+            const int partWidth = metrics.horizontalAdvance(parts.at(i)) + 20;
+            if (partWidth > longest) {
+                longest = partWidth;
+            }
+        }
+        const int fullWidth = metrics.horizontalAdvance(text) + 28;
+        if (fullWidth > longest && fullWidth <= viewport - otherWidth) {
+            longest = fullWidth;
+        }
+    }
+    if (dualWidth < longest) {
+        dualWidth = longest;
+    }
+    header->setSectionResizeMode(MonitorTableModel::kColDualNet, QHeaderView::Interactive);
+    table_view_->setColumnWidth(MonitorTableModel::kColDualNet, dualWidth);
+
+    const int minRow = metrics.lineSpacing() + 12;
+    const int textWidth = qMax(longest, dualWidth - 16);
+    for (int row = 0; row < rows; ++row) {
+        const QString text = table_model_->data(
+            table_model_->index(row, MonitorTableModel::kColDualNet), Qt::DisplayRole).toString();
+        const QRect bounds = metrics.boundingRect(0,
+                                                  0,
+                                                  textWidth,
+                                                  4000,
+                                                  Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                                                  text);
+        int rowHeightPx = bounds.height() + 14;
+        if (rowHeightPx < minRow) {
+            rowHeightPx = minRow;
+        }
+        table_view_->setRowHeight(row, rowHeightPx);
+    }
+
     table_view_->updateGeometry();
     if (layout() != 0) {
         layout()->invalidate();
