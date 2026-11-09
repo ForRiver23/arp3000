@@ -544,6 +544,56 @@ void paint_setpoint_mark(QPainter* painter, const QRectF& mark) {
     draw_center_label(painter, tag.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("设定"), QColor("#1a1a1a"));
 }
 
+void paint_label(QPainter* painter, const Unit& unit, qreal x, qreal y, qreal w, qreal h, const char* text) {
+    painter->setRenderHint(QPainter::TextAntialiasing, true);
+    draw_center_label(painter, unit.box(x, y, w, h), QString::fromUtf8(text), QColor("#1a1a1a"));
+}
+
+// 27 直流屏、28 馈线、29 网门、30 地线、52 站用变、53 接地变。不改 1–18 的画法。
+void paintDcPanel(QPainter* painter, const Unit& unit) {
+    painter->drawRect(unit.box(16, 10, 68, 80));
+    unit.line(painter, 16, 28, 84, 28);
+    unit.line(painter, 28, 10, 28, 28);
+    unit.line(painter, 72, 10, 72, 28);
+    paint_label(painter, unit, 24, 40, 52, 32, "直流");
+}
+
+void paintFeeder(QPainter* painter, const Unit& unit) {
+    unit.line(painter, 14, 40, 76, 40);
+    unit.line(painter, 76, 40, 60, 28);
+    unit.line(painter, 76, 40, 60, 52);
+    paint_label(painter, unit, 12, 62, 76, 26, "馈线");
+}
+
+void paintBayDoor(QPainter* painter, const Unit& unit) {
+    painter->drawRect(unit.box(18, 6, 64, 66));
+    unit.line(painter, 50, 6, 50, 72);
+    paint_label(painter, unit, 20, 26, 28, 24, "开");
+    paint_label(painter, unit, 52, 26, 28, 24, "闭");
+    paint_label(painter, unit, 16, 78, 68, 18, "网门");
+}
+
+void paintGroundWire(QPainter* painter, const Unit& unit) {
+    unit.line(painter, 50, 8, 50, 26);
+    unit.line(painter, 18, 32, 82, 32);
+    unit.line(painter, 28, 44, 72, 44);
+    unit.line(painter, 38, 56, 62, 56);
+    paint_label(painter, unit, 16, 68, 68, 22, "地线");
+}
+
+void paintStationTransformer(QPainter* painter, const Unit& unit) {
+    paintTransformer2(painter, unit);
+    paint_label(painter, unit, 38, 32, 24, 16, "站");
+}
+
+void paintGroundingTransformer(QPainter* painter, const Unit& unit) {
+    Unit coils(unit.box(16, 0, 68, 58));
+    paintTransformer2(painter, coils);
+    unit.line(painter, 50, 56, 50, 64);
+    earth(painter, unit, 50, 64);
+    paint_label(painter, unit, 8, 80, 84, 16, "接地变");
+}
+
 }
 
 void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
@@ -625,6 +675,24 @@ void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
         break;
     case GraBoxTransformer:
         paintBoxTransformer(painter, unit);
+        break;
+    case kGraDcPanel:
+        paintDcPanel(painter, unit);
+        break;
+    case kGraFeeder:
+        paintFeeder(painter, unit);
+        break;
+    case kGraBayDoor:
+        paintBayDoor(painter, unit);
+        break;
+    case kGraGroundWire:
+        paintGroundWire(painter, unit);
+        break;
+    case kGraStationTransformer:
+        paintStationTransformer(painter, unit);
+        break;
+    case kGraGroundingTransformer:
+        paintGroundingTransformer(painter, unit);
         break;
     default:
         break;

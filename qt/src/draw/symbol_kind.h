@@ -25,6 +25,14 @@ enum SymbolGraType {
     GraBoxTransformer = 18
 };
 
+// 一次设备补充。GRAID 与类型号相同，GRATYPE 等于 GRAID，一次组 GRPID 为 1。
+const int kGraDcPanel = 27;
+const int kGraFeeder = 28;
+const int kGraBayDoor = 29;
+const int kGraGroundWire = 30;
+const int kGraStationTransformer = 52;
+const int kGraGroundingTransformer = 53;
+
 // 运行状态目录。GRAID 与 qt/src/symbols 的 5001、5002 对齐，GRATYPE 为 0。
 const int kGrpRunStatus = 5;
 const int kGraRemoteLocal = 5001;

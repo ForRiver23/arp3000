@@ -1488,5 +1488,92 @@ bool QuickEditWindow::smoke(QString* error) {
             return false;
         }
     }
+    const int deviceIds[] = {draw::GraTransformer2,     draw::GraTransformer3, draw::GraArrester, draw::GraCapacitor,
+                             draw::kGraDcPanel,         draw::kGraFeeder,      draw::kGraBayDoor, draw::kGraGroundWire,
+                             draw::kGraStationTransformer, draw::kGraGroundingTransformer};
+    const char* deviceNames[] = {"双绕组变压器", "三绕组变压器", "避雷器", "电容器", "直流屏",
+                                 "馈线",         "网门",         "地线",   "站用变", "接地变"};
+    const int deviceCount = static_cast<int>(sizeof(deviceIds) / sizeof(deviceIds[0]));
+    QListWidgetItem* deviceItems[sizeof(deviceIds) / sizeof(deviceIds[0])];
+    for (int i = 0; i < deviceCount; ++i) {
+        deviceItems[i] = 0;
+    }
+    for (int row = 0; row < library_->count(); ++row) {
+        QListWidgetItem* item = library_->item(row);
+        if (!item) {
+            continue;
+        }
+        for (int i = 0; i < deviceCount; ++i) {
+            if (item->data(Qt::UserRole).toInt() == deviceIds[i] && item->text() == utf8(deviceNames[i])) {
+                deviceItems[i] = item;
+            }
+        }
+    }
+    for (int i = 0; i < deviceCount; ++i) {
+        if (!deviceItems[i]) {
+            if (error) {
+                *error = tr("图元列表缺少") + utf8(deviceNames[i]);
+            }
+            return false;
+        }
+    }
+    const std::vector<draw::ElementBind> beforePlace = editing_.elements;
+    for (int i = 0; i < deviceCount; ++i) {
+        onLibraryActivated(deviceItems[i]);
+        if (elementRow_ != placedRow || static_cast<int>(editing_.elements.size()) != placedCount ||
+            static_cast<int>(beforePlace.size()) != placedCount) {
+            if (error) {
+                *error = tr("放置改动了当前图元以外的内容");
+            }
+            return false;
+        }
+        const draw::ElementBind& nowPlaced = editing_.elements[static_cast<size_t>(placedRow)];
+        const draw::ElementBind& wasPlaced = beforePlace[static_cast<size_t>(placedRow)];
+        if (nowPlaced.elemId != placedId || nowPlaced.sigType != placedSig || nowPlaced.signalId != placedSignal ||
+            nowPlaced.elemId != wasPlaced.elemId || nowPlaced.sigType != wasPlaced.sigType ||
+            nowPlaced.signalId != wasPlaced.signalId || nowPlaced.x != wasPlaced.x || nowPlaced.y != wasPlaced.y) {
+            if (error) {
+                *error = tr("放置改动了当前图元以外的内容");
+            }
+            return false;
+        }
+        for (int elem = 0; elem < placedCount; ++elem) {
+            if (elem == placedRow) {
+                continue;
+            }
+            const draw::ElementBind& now = editing_.elements[static_cast<size_t>(elem)];
+            const draw::ElementBind& was = beforePlace[static_cast<size_t>(elem)];
+            if (now.elemId != was.elemId || now.graId != was.graId || now.sigType != was.sigType ||
+                now.signalId != was.signalId || now.x != was.x || now.y != was.y) {
+                if (error) {
+                    *error = tr("放置改动了当前图元以外的内容");
+                }
+                return false;
+            }
+        }
+        const QModelIndex nameIndex = elementModel_->index(placedRow, 1);
+        if (nowPlaced.graId != deviceIds[i] ||
+            elementModel_->data(nameIndex, Qt::DisplayRole).toString() != utf8(deviceNames[i])) {
+            if (error) {
+                *error = tr("没有放到画面图元 ") + utf8(deviceNames[i]);
+            }
+            return false;
+        }
+        const QImage deviceShot = canvas_->renderItem(placedId);
+        int deviceDark = 0;
+        for (int y = 0; y < deviceShot.height(); ++y) {
+            for (int x = 0; x < deviceShot.width(); ++x) {
+                if (qGray(deviceShot.pixel(x, y)) < 180) {
+                    ++deviceDark;
+                }
+            }
+        }
+        if (deviceShot.isNull() || deviceDark < 20) {
+            if (error) {
+                *error = tr("放置不可见 ") + utf8(deviceNames[i]);
+            }
+            return false;
+        }
+    }
     return render_symbol_sheet(error);
 }
