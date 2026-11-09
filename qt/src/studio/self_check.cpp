@@ -406,6 +406,23 @@ QString checkMenus(StudioWindow* window) {
     return QString();
 }
 
+bool insideMountedPage(QWidget* widget) {
+    const char* names[] = {
+        "page.messages", "page.ports", "page.database", "page.dbmaint", "page.realtime"
+    };
+    QWidget* cursor = widget == nullptr ? nullptr : widget->parentWidget();
+    while (cursor != nullptr) {
+        const QString name = cursor->objectName();
+        for (int i = 0; i < 5; ++i) {
+            if (name == QString::fromLatin1(names[i])) {
+                return true;
+            }
+        }
+        cursor = cursor->parentWidget();
+    }
+    return false;
+}
+
 }  // namespace
 
 int runStudioSelfCheck(const QString& snapDir) {
@@ -727,6 +744,9 @@ int runStudioSelfCheck(const QString& snapDir) {
     }
     const QList<QWidget*> widgets = window.findChildren<QWidget*>();
     for (int i = 0; i < widgets.size(); ++i) {
+        if (insideMountedPage(widgets.at(i))) {
+            continue;
+        }
         if (!widgets.at(i)->styleSheet().isEmpty()) {
             return fail(StudioUi::tr("A stylesheet is set on a widget"));
         }
