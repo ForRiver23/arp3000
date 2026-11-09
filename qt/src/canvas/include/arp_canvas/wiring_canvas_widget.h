@@ -40,6 +40,9 @@ public:
 public slots:
     void saveToDatabase();
 
+protected:
+    void showEvent(QShowEvent *event);
+
 private slots:
     void onPaletteItemActivated(QListWidgetItem *item);
     void onElementSelectionChanged(const QString &elementId);
@@ -68,6 +71,7 @@ private:
     CanvasVersionChannel *versionChannel_;
     CanvasSaveService *saveService_;
     bool useOwnedMockDb_;
+    bool splitterSized_;
 };
 
 } // namespace canvas

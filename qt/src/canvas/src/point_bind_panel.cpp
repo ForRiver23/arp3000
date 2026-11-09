@@ -682,7 +682,7 @@ PointBindPanel::PointBindPanel(QWidget *parent)
     addKindItem(tr("遥脉"), PointTableKind::RtPower);
     addKindItem(tr("遥设"), PointTableKind::ArpSet);
     tableKindCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    tableKindCombo_->setMinimumContentsLength(24);
+    tableKindCombo_->setMinimumContentsLength(4);
 
     tableView_->setModel(pickerModel_);
     tableView_->horizontalHeader()->setStretchLastSection(true);
