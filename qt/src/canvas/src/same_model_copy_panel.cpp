@@ -6,6 +6,7 @@
 #include <QComboBox>
 #include <QGroupBox>
 #include <QLabel>
+#include <QSizePolicy>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -114,9 +115,16 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
 {
     previewView_->setModel(previewModel_);
     previewView_->horizontalHeader()->setStretchLastSection(true);
+    previewView_->setMinimumHeight(120);
+    previewView_->setMaximumHeight(160);
+    previewView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     previewSummary_->setWordWrap(true);
+    confirmButton_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    confirmButton_->setMinimumHeight(confirmButton_->sizeHint().height());
 
     QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
+    layout->setSpacing(6);
     layout->addWidget(new QLabel(tr("同型号复制"), this));
     layout->addWidget(new QLabel(tr("源装置"), this));
     layout->addWidget(sourceEquipCombo_);
@@ -125,7 +133,7 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
     layout->addWidget(targetEquipCombo_);
     layout->addWidget(previewButton_);
     layout->addWidget(previewSummary_);
-    layout->addWidget(previewView_, 1);
+    layout->addWidget(previewView_);
     layout->addWidget(confirmButton_);
     setLayout(layout);
 

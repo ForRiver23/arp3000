@@ -33,6 +33,8 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
 {
     previewHint_->setWordWrap(true);
     policySummary_->setWordWrap(true);
+    policySummary_->setMinimumHeight(fontMetrics().lineSpacing() * 2);
+    previewHint_->setMinimumHeight(fontMetrics().lineSpacing() * 2);
     previewStateSpin_->setRange(0, 1);
     previewStateSpin_->setValue(1);
 
@@ -40,6 +42,8 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     signalKindCombo_->addItem(tr("遥测"), static_cast<int>(PointTableKind::RtAnalog));
 
     QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
+    layout->setSpacing(6);
     layout->addWidget(new QLabel(tr("决策信号"), this));
     layout->addWidget(new QLabel(tr("信号表"), this));
     layout->addWidget(signalKindCombo_);
