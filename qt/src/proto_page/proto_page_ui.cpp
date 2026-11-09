@@ -1,27 +1,27 @@
 #include "proto_page_ui.h"
 
-#include <QCoreApplication>
 #include <QDateTime>
 
 namespace arp {
 namespace proto_page {
 namespace {
 
-QString trUi(const char* text) {
-    return QCoreApplication::translate("ProtoPageUi", text);
+QString trPage(const char* sourceText) {
+    ProtoPageUi context;
+    return context.tr(sourceText);
 }
 
-void appendField(QString* text, const char* label, qint64 value) {
+void appendField(QString* text, const char* labelKey, qint64 value) {
     if (text == 0) {
         return;
     }
     if (!text->isEmpty()) {
         text->append(QLatin1Char(' '));
     }
-    text->append(trUi(label));
+    text->append(trPage(labelKey));
     text->append(QLatin1Char('='));
     if (value < 0) {
-        text->append(trUi("未上送"));
+        text->append(trPage("Not reported"));
         return;
     }
     text->append(QString::number(value));
@@ -29,12 +29,12 @@ void appendField(QString* text, const char* label, qint64 value) {
 
 QString formatDualNetFields(const DualNetChannel& channel) {
     QString text;
-    appendField(&text, "双网", channel.bDoubleNet);
-    appendField(&text, "AB标志", channel.abFlag);
-    appendField(&text, "A网通道", channel.card1Status);
-    appendField(&text, "B网通道", channel.card2Status);
-    appendField(&text, "端口绑定", channel.boundNet);
-    appendField(&text, "端口打开", channel.ifOpened);
+    appendField(&text, "Dual network", channel.bDoubleNet);
+    appendField(&text, "AB flag", channel.abFlag);
+    appendField(&text, "A-network channel", channel.card1Status);
+    appendField(&text, "B-network channel", channel.card2Status);
+    appendField(&text, "Port binding", channel.boundNet);
+    appendField(&text, "Port open", channel.ifOpened);
     return text;
 }
 
@@ -43,72 +43,72 @@ QString formatDualNetFields(const DualNetChannel& channel) {
 QString ProtoPageUi::moduleText(MonitorModule module) {
     switch (module) {
     case kModuleServer:
-        return trUi("服务器");
+        return trPage("Server");
     case kModuleRealtimeDb:
-        return trUi("实时库");
+        return trPage("Realtime DB");
     case kModuleClient:
-        return trUi("客户端");
+        return trPage("Client");
     case kModuleOnlineDbEdit:
-        return trUi("在线改库");
+        return trPage("Online DB edit");
     case kModuleWfKeyComm:
-        return trUi("五防钥匙通讯");
+        return trPage("Interlock key comm");
     case kModuleFrontProtocol:
-        return trUi("前置规约");
+        return trPage("Front protocol");
     default:
         break;
     }
-    return trUi("未知模块");
+    return trPage("Unknown module");
 }
 
 QString ProtoPageUi::categoryText(MessageCategory category) {
     switch (category) {
     case kCatYc:
-        return trUi("遥测");
+        return trPage("Telemetry");
     case kCatYx:
-        return trUi("遥信");
+        return trPage("Indication");
     case kCatYm:
-        return trUi("遥脉");
+        return trPage("Pulse");
     case kCatCommand:
-        return trUi("命令");
+        return trPage("Command");
     case kCatYxChange:
-        return trUi("遥信变位");
+        return trPage("Indication change");
     case kCatSoe:
-        return trUi("SOE");
+        return trPage("SOE");
     case kCatSelfCheck:
-        return trUi("自检");
+        return trPage("Self-check");
     case kCatProtectEvent:
-        return trUi("保护事件");
+        return trPage("Protection event");
     case kCatRaw:
-        return trUi("原始数据");
+        return trPage("Raw data");
 #if defined(ARP_PROTO_PAGE_USE_PROTO_DEBUG)
     case proto_debug::kCatDirectAChannelTest:
-        return trUi("A网通道测试");
+        return trPage("A-network channel test");
     case proto_debug::kCatDirectBChannelTest:
-        return trUi("B网通道测试");
+        return trPage("B-network channel test");
     case proto_debug::kCatDirectGeneral:
-        return trUi("一般数据");
+        return trPage("General data");
 #endif
     default:
         break;
     }
-    return trUi("未知类别");
+    return trPage("Unknown category");
 }
 
 QString ProtoPageUi::directionText(MessageDirection direction) {
     switch (direction) {
     case kDirReceive:
-        return trUi("接收");
+        return trPage("Receive");
     case kDirSend:
-        return trUi("发送");
+        return trPage("Send");
     default:
         break;
     }
-    return trUi("未知方向");
+    return trPage("Unknown direction");
 }
 
 QString ProtoPageUi::recordTimeText(const QDateTime& time) {
     if (!time.isValid()) {
-        return trUi("时间无效");
+        return trPage("Invalid time");
     }
     return time.toString(QLatin1String("yyyy-MM-dd HH:mm:ss.zzz"));
 }
@@ -118,21 +118,21 @@ QString ProtoPageUi::dualNetColumnText(const DualNetChannel& channel) {
 }
 
 QString ProtoPageUi::dualNetSummaryText(const DualNetChannel& channel) {
-    QString text = trUi("A/B 通道：");
+    QString text = trPage("A/B channels: ");
     text.append(formatDualNetFields(channel));
     return text;
 }
 
 QString ProtoPageUi::demoWindowTitle() {
-    return trUi("报文监视页演示");
+    return trPage("Message monitor demo");
 }
 
 QString ProtoPageUi::dualNetBarTitle() {
-    return trUi("双网通道状态");
+    return trPage("Dual-network channel status");
 }
 
 QString ProtoPageUi::noSelectionText() {
-    return trUi("未选择记录");
+    return trPage("No record selected");
 }
 
 }  // namespace proto_page

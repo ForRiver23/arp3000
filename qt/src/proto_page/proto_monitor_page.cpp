@@ -62,18 +62,24 @@ void ProtoMonitorPage::bindTable() {
     table_view_->setSelectionMode(QAbstractItemView::SingleSelection);
     table_view_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_view_->setShowGrid(true);
-    table_view_->setWordWrap(false);
+    table_view_->setWordWrap(true);
+    table_view_->setTextElideMode(Qt::ElideRight);
     table_view_->horizontalHeader()->setStretchLastSection(true);
+    table_view_->horizontalHeader()->setMinimumSectionSize(80);
+    table_view_->horizontalHeader()->setDefaultSectionSize(128);
     table_view_->horizontalHeader()->setSectionResizeMode(MonitorTableModel::kColTime,
                                                          QHeaderView::ResizeToContents);
     table_view_->horizontalHeader()->setSectionResizeMode(MonitorTableModel::kColDirection,
-                                                         QHeaderView::ResizeToContents);
+                                                         QHeaderView::Interactive);
     table_view_->horizontalHeader()->setSectionResizeMode(MonitorTableModel::kColModule,
-                                                         QHeaderView::ResizeToContents);
+                                                         QHeaderView::Interactive);
     table_view_->horizontalHeader()->setSectionResizeMode(MonitorTableModel::kColDualNet,
                                                          QHeaderView::Stretch);
     table_view_->horizontalHeader()->setSectionResizeMode(MonitorTableModel::kColCategory,
-                                                         QHeaderView::ResizeToContents);
+                                                         QHeaderView::Interactive);
+    table_view_->horizontalHeader()->resizeSection(MonitorTableModel::kColDirection, 96);
+    table_view_->horizontalHeader()->resizeSection(MonitorTableModel::kColModule, 140);
+    table_view_->horizontalHeader()->resizeSection(MonitorTableModel::kColCategory, 160);
     table_view_->verticalHeader()->setVisible(false);
 }
 

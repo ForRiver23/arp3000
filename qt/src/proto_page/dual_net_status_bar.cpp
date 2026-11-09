@@ -2,6 +2,7 @@
 
 #include "proto_page_ui.h"
 
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QSizePolicy>
@@ -19,10 +20,14 @@ DualNetStatusBar::DualNetStatusBar(QWidget* parent)
     detail_label_->setText(ProtoPageUi::noSelectionText());
     detail_label_->setWordWrap(true);
     detail_label_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    title_label_->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
+    const QFontMetrics metrics(title_label_->font());
+    title_label_->setMinimumWidth(
+        metrics.horizontalAdvance(title_label_->text()) + metrics.averageCharWidth());
 
     QHBoxLayout* layout = new QHBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 8);
-    layout->setSpacing(12);
+    layout->setSpacing(16);
     layout->addWidget(title_label_, 0);
     layout->addWidget(detail_label_, 1);
 }

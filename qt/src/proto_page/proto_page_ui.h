@@ -9,7 +9,7 @@
 namespace arp {
 namespace proto_page {
 
-// 界面展示文案。供 studio 壳 lupdate 提取，与英／中 .ts 对齐。
+// UI strings: English source via tr(); translations live in studio qt/i18n/ .ts files.
 class ProtoPageUi : public QObject {
     Q_OBJECT
 

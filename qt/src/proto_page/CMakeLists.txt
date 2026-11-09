@@ -70,7 +70,7 @@ else()
   set(_arp_proto_page_demo_default OFF)
 endif()
 
-option(ARP_PROTO_PAGE_DEMO "编译报文监视页演示窗口" ${_arp_proto_page_demo_default})
+option(ARP_PROTO_PAGE_DEMO "Build message monitor page demo" ${_arp_proto_page_demo_default})
 
 if(ARP_PROTO_PAGE_DEMO)
   enable_testing()

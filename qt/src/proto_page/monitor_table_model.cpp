@@ -75,17 +75,17 @@ QVariant MonitorTableModel::headerData(int section, Qt::Orientation orientation,
     }
     switch (section) {
     case kColTime:
-        return tr("时间");
+        return tr("Time");
     case kColDirection:
-        return tr("方向");
+        return tr("Direction");
     case kColModule:
-        return tr("模块");
+        return tr("Module");
     case kColDualNet:
-        return tr("A/B 网");
+        return tr("A/B net");
     case kColCategory:
-        return tr("报文类别");
+        return tr("Message category");
     case kColHex:
-        return tr("十六进制原文");
+        return tr("Hex payload");
     default:
         break;
     }
