@@ -73,7 +73,7 @@ void DbcfgConnectionWidget::buildUi()
 
     QFormLayout *form = new QFormLayout();
     form->setContentsMargins(0, 0, 0, 0);
-    form->setHorizontalSpacing(4);
+    form->setHorizontalSpacing(2);
     form->setVerticalSpacing(0);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     form->addRow(tr("驱动"), m_driver);
