@@ -33,10 +33,10 @@ const qint64 kEquipFeeder = 28; // 馈线
 const qint64 kEquipBayDoor = 29; // 网门
 const qint64 kEquipGroundWire = 30; // 地线
 
-// 先前 50–60 里还缺的三项。不占用已有 3–10、27–30。
-const qint64 kEquipStationTransformer = 52; // 站用变
-const qint64 kEquipGroundingTransformer = 53; // 接地变
-const qint64 kEquipOltcTransformer = 54; // 有载调压
+// 种子没有的三项。避开 #24 的 1–18、已有 20–30，以及会和种子冲突的 52–54。
+const qint64 kEquipStationTransformer = 31; // 站用变
+const qint64 kEquipGroundingTransformer = 32; // 接地变
+const qint64 kEquipOltcTransformer = 33; // 有载调压
 
 // 新能源设备类型（STDEQUIPTYPE.EQUIPTYPEID）。
 const qint64 kEquipPhotovoltaic = 20; // 光伏
