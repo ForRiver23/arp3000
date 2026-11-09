@@ -1,0 +1,16 @@
+; 数据库连接样例。换库只改 driver 和 library。
+; 主程序按 library 加载驱动，找不到库或接口版本不对就直接失败。
+; mysql 使用 driver=mysql，library=arp_db_mysql
+; oracle 使用 driver=oracle，library=arp_db_oracle
+; dameng 使用 driver=dameng，library=arp_db_dameng
+; library 可以是库名，也可以是绝对路径。
+; 口令不写在本文件中，只从 password_env 指向的环境变量读取。
+; host、database、user 由部署时填写。port 为 0 表示打开时不指定端口。
+
+driver=mysql
+library=arp_db_mysql
+host=
+port=0
+database=
+user=
+password_env=ARP_DB_PASSWORD

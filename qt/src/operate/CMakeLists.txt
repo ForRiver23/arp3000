@@ -1,0 +1,90 @@
+# 单独配置本目录时才声明工程。被上级 add_subdirectory 接入时不再调用 project()，避免嵌套工程。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    cmake_minimum_required(VERSION 3.5)
+    project(arp_operate LANGUAGES CXX)
+endif()
+
+# 操作模块：控制、人机、统一数据库接口和三个驱动。
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC OFF)
+set(CMAKE_AUTOUIC OFF)
+set(CMAKE_AUTORCC OFF)
+
+find_package(Qt5 REQUIRED COMPONENTS Core Sql)
+
+function(arp_use_cxx11 target_name)
+    set_target_properties(${target_name} PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+endfunction()
+
+# Sql 只进三个驱动。下面三个库只链接 Core。
+add_library(arp_operate_control STATIC control/type_anchor.cpp)
+target_include_directories(arp_operate_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/control)
+target_link_libraries(arp_operate_control PUBLIC Qt5::Core)
+arp_use_cxx11(arp_operate_control)
+
+add_library(arp_operate_hmi STATIC hmi/type_anchor.cpp)
+target_include_directories(arp_operate_hmi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hmi)
+target_link_libraries(arp_operate_hmi PUBLIC Qt5::Core)
+arp_use_cxx11(arp_operate_hmi)
+
+add_library(arp_db STATIC db/arp_db.cpp)
+target_include_directories(arp_db PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/db)
+target_link_libraries(arp_db PUBLIC Qt5::Core)
+arp_use_cxx11(arp_db)
+
+function(arp_add_sql_driver target_name source_name)
+    add_library(${target_name} MODULE
+        db/sql_driver_impl.cpp
+        db/${source_name}.cpp)
+    target_include_directories(${target_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/db)
+    target_compile_definitions(${target_name} PRIVATE ARP_DB_DRIVER_BUILD)
+    target_link_libraries(${target_name} PRIVATE Qt5::Core Qt5::Sql)
+    set_target_properties(${target_name} PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    if(UNIX AND NOT APPLE)
+        set_property(TARGET ${target_name} APPEND_STRING PROPERTY
+            LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/db/export.map")
+    endif()
+    arp_use_cxx11(${target_name})
+endfunction()
+
+arp_add_sql_driver(arp_db_mysql arp_db_mysql)
+arp_add_sql_driver(arp_db_oracle arp_db_oracle)
+arp_add_sql_driver(arp_db_dameng arp_db_dameng)
+
+# 版本探针只给配置检查用，不是数据库驱动，也不链 Sql。
+add_library(arp_db_version_probe MODULE db/version_probe.cpp)
+target_include_directories(arp_db_version_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/db)
+target_compile_definitions(arp_db_version_probe PRIVATE ARP_DB_DRIVER_BUILD)
+target_link_libraries(arp_db_version_probe PRIVATE Qt5::Core)
+set_target_properties(arp_db_version_probe PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+if(UNIX AND NOT APPLE)
+    set_property(TARGET arp_db_version_probe APPEND_STRING PROPERTY
+        LINK_FLAGS " -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/db/export.map")
+endif()
+arp_use_cxx11(arp_db_version_probe)
+
+add_executable(arp_db_config_check db/config_check.cpp)
+target_link_libraries(arp_db_config_check PRIVATE arp_db Qt5::Core)
+add_dependencies(arp_db_config_check arp_db_version_probe)
+arp_use_cxx11(arp_db_config_check)
+
+add_executable(arp_db_load_example db/load_example.cpp)
+target_link_libraries(arp_db_load_example PRIVATE arp_db Qt5::Core)
+arp_use_cxx11(arp_db_load_example)
+
+enable_testing()
+add_test(
+    NAME arp_db_config_check
+    COMMAND arp_db_config_check
+        ${CMAKE_CURRENT_SOURCE_DIR}/db/database.ini.example
+        $<TARGET_FILE:arp_db_version_probe>)
