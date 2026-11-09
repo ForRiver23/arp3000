@@ -42,7 +42,7 @@ void DbcfgBrowseWidget::buildUi()
 
     QHBoxLayout *toolbar = new QHBoxLayout();
     toolbar->setContentsMargins(0, 0, 0, 0);
-    toolbar->setSpacing(4);
+    toolbar->setSpacing(2);
     toolbar->addWidget(new QLabel(tr("表"), this));
     toolbar->addWidget(m_tableCombo, 1);
     toolbar->addWidget(m_refreshButton);
@@ -59,8 +59,8 @@ void DbcfgBrowseWidget::buildUi()
     m_tableView->horizontalHeader()->setStretchLastSection(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(2, 0, 2, 0);
-    root->setSpacing(2);
+    root->setContentsMargins(1, 1, 1, 1);
+    root->setSpacing(1);
     root->addWidget(title);
     root->addWidget(m_backendLabel);
     root->addLayout(toolbar);

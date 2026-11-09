@@ -73,8 +73,10 @@ void DbcfgConnectionWidget::buildUi()
 
     QFormLayout *form = new QFormLayout();
     form->setContentsMargins(0, 0, 0, 0);
-    form->setHorizontalSpacing(6);
-    form->setVerticalSpacing(2);
+    form->setHorizontalSpacing(4);
+    form->setVerticalSpacing(1);
+    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     form->addRow(tr("驱动"), m_driver);
     form->addRow(tr("驱动库"), m_library);
     form->addRow(QString(), libraryHint);
@@ -90,14 +92,14 @@ void DbcfgConnectionWidget::buildUi()
 
     QHBoxLayout *actions = new QHBoxLayout();
     actions->setContentsMargins(0, 0, 0, 0);
-    actions->setSpacing(4);
+    actions->setSpacing(2);
     actions->addWidget(m_saveButton);
     actions->addWidget(m_testButton);
     actions->addStretch(1);
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(2, 0, 2, 0);
-    root->setSpacing(2);
+    root->setContentsMargins(1, 1, 1, 1);
+    root->setSpacing(1);
     root->addWidget(title);
     root->addWidget(m_linkState);
     root->addWidget(m_iniLabel);
