@@ -1,0 +1,127 @@
+#include "monitor_table_model.h"
+
+#include "proto_page_ui.h"
+
+namespace arp {
+namespace proto_page {
+
+MonitorTableModel::MonitorTableModel(QObject* parent)
+    : QAbstractTableModel(parent),
+      records_() {
+}
+
+int MonitorTableModel::rowCount(const QModelIndex& parent) const {
+    if (parent.isValid()) {
+        return 0;
+    }
+    return records_.size();
+}
+
+int MonitorTableModel::columnCount(const QModelIndex& parent) const {
+    if (parent.isValid()) {
+        return 0;
+    }
+    return kColCount;
+}
+
+QString MonitorTableModel::displayText(const MonitorRecord& record, int column) const {
+    switch (column) {
+    case kColTime:
+        return ProtoPageUi::recordTimeText(record.time);
+    case kColDirection:
+        return ProtoPageUi::directionText(record.direction);
+    case kColModule:
+        return ProtoPageUi::moduleText(record.module);
+    case kColDualNet:
+        return ProtoPageUi::dualNetColumnText(record.dualNet);
+    case kColCategory:
+        return ProtoPageUi::categoryText(record.category);
+    case kColHex:
+        if (!record.hexText.isEmpty()) {
+            return record.hexText;
+        }
+        return formatHexText(record.raw);
+    default:
+        break;
+    }
+    return QString();
+}
+
+QVariant MonitorTableModel::data(const QModelIndex& index, int role) const {
+    if (!index.isValid()) {
+        return QVariant();
+    }
+    const int row = index.row();
+    const int column = index.column();
+    if (row < 0 || row >= records_.size() || column < 0 || column >= kColCount) {
+        return QVariant();
+    }
+    const MonitorRecord& record = records_.at(row);
+    if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
+        return displayText(record, column);
+    }
+    if (role == Qt::TextAlignmentRole && column == kColHex) {
+        return QVariant(Qt::AlignLeft | Qt::AlignVCenter);
+    }
+    return QVariant();
+}
+
+QVariant MonitorTableModel::headerData(int section, Qt::Orientation orientation, int role) const {
+    if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
+        return QAbstractTableModel::headerData(section, orientation, role);
+    }
+    if (section < 0 || section >= kColCount) {
+        return QVariant();
+    }
+    switch (section) {
+    case kColTime:
+        return tr("Time");
+    case kColDirection:
+        return tr("Direction");
+    case kColModule:
+        return tr("Module");
+    case kColDualNet:
+        return tr("A/B net");
+    case kColCategory:
+        return tr("Message category");
+    case kColHex:
+        return tr("Hex payload");
+    default:
+        break;
+    }
+    return QVariant();
+}
+
+Qt::ItemFlags MonitorTableModel::flags(const QModelIndex& index) const {
+    if (!index.isValid()) {
+        return Qt::NoItemFlags;
+    }
+    return Qt::ItemIsSelectable | Qt::ItemIsEnabled;
+}
+
+void MonitorTableModel::replaceRecords(const MonitorRecordList& records) {
+    beginResetModel();
+    records_ = records;
+    endResetModel();
+}
+
+void MonitorTableModel::appendRecord(const MonitorRecord& record) {
+    const int row = records_.size();
+    beginInsertRows(QModelIndex(), row, row);
+    records_.append(record);
+    endInsertRows();
+}
+
+MonitorRecord MonitorTableModel::recordAt(int row) const {
+    if (row < 0 || row >= records_.size()) {
+        return makeEmptyRecord();
+    }
+    return records_.at(row);
+}
+
+DualNetChannel MonitorTableModel::dualNetAt(int row) const {
+    return recordAt(row).dualNet;
+}
+
+}  // namespace proto_page
+}  // namespace arp
