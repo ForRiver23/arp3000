@@ -6,7 +6,6 @@
 #include <QFrame>
 #include <QLabel>
 #include <QScrollArea>
-#include <QSplitter>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -21,39 +20,33 @@ DbcfgPage::DbcfgPage(QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     m_connection = new DbcfgConnectionWidget(this);
-    m_connection->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    m_connection->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
 
     QScrollArea *connectionScroll = new QScrollArea(this);
     connectionScroll->setWidgetResizable(true);
     connectionScroll->setFrameShape(QFrame::NoFrame);
+    connectionScroll->setAlignment(Qt::AlignTop);
     connectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     connectionScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     connectionScroll->setWidget(m_connection);
-    connectionScroll->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-    connectionScroll->setMinimumWidth(96);
+    connectionScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    connectionScroll->setMinimumHeight(0);
 
     m_browse = new DbcfgBrowseWidget(this);
     m_browse->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_browse->setMinimumSize(96, 48);
+    m_browse->setMinimumHeight(48);
 
     m_statusBar = new QLabel(this);
     m_statusBar->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    m_statusBar->setMargin(0);
     m_statusBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-
-    QSplitter *splitter = new QSplitter(Qt::Horizontal, this);
-    splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(3);
-    splitter->addWidget(connectionScroll);
-    splitter->addWidget(m_browse);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes(QList<int>() << 240 << 10000);
 
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
-    root->addWidget(splitter, 1);
-    root->addWidget(m_statusBar);
+    root->addWidget(connectionScroll, 0);
+    root->addWidget(m_browse, 1);
+    root->addWidget(m_statusBar, 0);
 
     connect(m_connection, SIGNAL(statusMessage(QString)), this, SLOT(onStatusMessage(QString)));
     connect(m_browse, SIGNAL(statusMessage(QString)), this, SLOT(onStatusMessage(QString)));

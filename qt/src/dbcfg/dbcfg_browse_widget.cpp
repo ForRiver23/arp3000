@@ -59,8 +59,8 @@ void DbcfgBrowseWidget::buildUi()
     m_tableView->horizontalHeader()->setStretchLastSection(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(1, 1, 1, 1);
-    root->setSpacing(1);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
     root->addWidget(title);
     root->addWidget(m_backendLabel);
     root->addLayout(toolbar);
