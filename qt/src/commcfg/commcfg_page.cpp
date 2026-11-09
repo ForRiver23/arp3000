@@ -1,6 +1,7 @@
 #include "commcfg_page.h"
 
 #include "commcfg_fake_data.h"
+#include "commcfg_header_view.h"
 #include "commcfg_node_panel.h"
 #include "commcfg_port_table_model.h"
 #include "commcfg_protocol_delegate.h"
@@ -13,6 +14,8 @@
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QShowEvent>
+#include <QSizePolicy>
 #include <QSplitter>
 #include <QTableView>
 #include <QVBoxLayout>
@@ -39,12 +42,10 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     m_sysPanel = new CommCfgSysNetPanel(this);
     root->addWidget(m_sysPanel);
 
-    QSplitter *topSplit = new QSplitter(Qt::Horizontal, this);
-    topSplit->setObjectName(QString::fromLatin1("split.commcfg.main"));
-    m_nodePanel = new CommCfgNodePanel(topSplit);
-    topSplit->addWidget(m_nodePanel);
-    topSplit->setStretchFactor(0, 1);
-    root->addWidget(topSplit);
+    m_nodePanel = new CommCfgNodePanel(this);
+    m_nodePanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    m_nodePanel->setMaximumHeight(240);
+    root->addWidget(m_nodePanel);
 
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
     tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
@@ -66,6 +67,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     m_portView = new QTableView(portBox);
     m_portView->setObjectName(QString::fromLatin1("grid.CFGCOMMPORT"));
+    m_portView->setHorizontalHeader(new CommCfgHeaderView(m_portView));
     CommCfgStyle::prepareDataGrid(m_portView);
     m_portView->setEditTriggers(QAbstractItemView::DoubleClicked
                                 | QAbstractItemView::SelectedClicked
@@ -81,6 +83,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     m_unitView = new QTableView(unitBox);
     m_unitView->setObjectName(QString::fromLatin1("grid.RTUNITINFO"));
+    m_unitView->setHorizontalHeader(new CommCfgHeaderView(m_unitView));
     CommCfgStyle::prepareDataGrid(m_unitView);
     m_unitView->setEditTriggers(QAbstractItemView::DoubleClicked
                                 | QAbstractItemView::SelectedClicked
@@ -91,9 +94,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     tables->addWidget(unitBox);
     tables->setStretchFactor(0, 3);
     tables->setStretchFactor(1, 4);
-
-    topSplit->addWidget(tables);
-    topSplit->setStretchFactor(1, 3);
+    root->addWidget(tables, 1);
 
     m_portModel = new CommCfgPortTableModel(this);
     m_unitModel = new CommCfgUnitTableModel(this);
@@ -105,6 +106,19 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     connect(m_portModelCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onPortModelChanged(int)));
 
     loadFakeData();
+}
+
+void CommCfgPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    CommCfgHeaderView *portHeader = qobject_cast<CommCfgHeaderView *>(m_portView->horizontalHeader());
+    CommCfgHeaderView *unitHeader = qobject_cast<CommCfgHeaderView *>(m_unitView->horizontalHeader());
+    if (portHeader) {
+        portHeader->applyColumnPolicy();
+    }
+    if (unitHeader) {
+        unitHeader->applyColumnPolicy();
+    }
 }
 
 void CommCfgPage::loadFakeData()

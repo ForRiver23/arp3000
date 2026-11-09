@@ -1,6 +1,7 @@
 #ifndef COMMCFG_PAGE_H
 #define COMMCFG_PAGE_H
 
+#include <QShowEvent>
 #include <QWidget>
 
 #include "commcfg_records.h"
@@ -27,6 +28,9 @@ public:
     explicit CommCfgPage(QWidget *parent = 0);
 
     void loadFakeData();
+
+protected:
+    void showEvent(QShowEvent *event);
 
 private slots:
     void onPortModelChanged(int index);
