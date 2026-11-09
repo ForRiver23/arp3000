@@ -1,4 +1,5 @@
 #include "commcfg_port_table_model.h"
+#include "commcfg_field_names.h"
 
 namespace commcfg {
 
@@ -150,38 +151,73 @@ QVariant CommCfgPortTableModel::headerData(int section, Qt::Orientation orientat
     if (orientation != Qt::Horizontal) {
         return QVariant();
     }
+    if (role == CommCfgColumnKeyRole) {
+        switch (section) {
+        case ColPortName:
+            return QString::fromLatin1(kCfgCommPortPortName);
+        case ColPortType:
+            return QString::fromLatin1(kCfgCommPortPortType);
+        case ColProtocol:
+            return QString::fromLatin1(kCfgCommPortPortProtocolId);
+        case ColParaNetPort:
+            return QString::fromLatin1(kCfgCommPortParaNetPort);
+        case ColParaNetAddr:
+            return QString::fromLatin1(kCfgCommPortParaNetAddr);
+        case ColParaNetAddrB:
+            return QString::fromLatin1(kCfgCommPortParaNetAddrB);
+        case ColParaNetMask:
+            return QString::fromLatin1(kCfgCommPortParaNetMask);
+        case ColParaNetGate:
+            return QString::fromLatin1(kCfgCommPortParaNetGate);
+        case ColBoundNet:
+            return QString::fromLatin1(kCfgCommPortBoundNet);
+        case ColMainSlave:
+            return QString::fromLatin1(kCfgCommPortMainSlave);
+        case ColIfUseFloatIp:
+            return QString::fromLatin1(kCfgCommPortIfUseFloatIp);
+        case ColPortInSectId:
+            return QString::fromLatin1(kCfgCommPortPortInSectId);
+        case ColSlavePortInSectId:
+            return QString::fromLatin1(kCfgCommPortSlavePortInSectId);
+        case ColIfOpened:
+            return QString::fromLatin1(kCfgCommPortIfOpened);
+        default:
+            break;
+        }
+        return QVariant();
+    }
     if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
         return QVariant();
     }
     switch (section) {
     case ColPortName:
-        return tr("端口名称");
+        return tr("端口名");
     case ColPortType:
-        return tr("端口类型");
+        return tr("类型");
     case ColProtocol:
         return tr("规约");
     case ColParaNetPort:
-        return tr("网络端口");
+        return tr("端口");
     case ColParaNetAddr:
-        return tr("网络地址");
+        return tr("地址");
     case ColParaNetAddrB:
         return tr("备用地址");
     case ColParaNetMask:
-        return tr("子网掩码");
+        return tr("掩码");
     case ColParaNetGate:
         return tr("网关");
     case ColBoundNet:
-        return tr("绑定网络");
+        return tr("绑定网");
     case ColMainSlave:
         return tr("主备");
     case ColIfUseFloatIp:
         return tr("浮动地址");
     case ColPortInSectId:
-        return tr("端口区段");
+        return tr("区段");
     case ColSlavePortInSectId:
-        return tr("备用区段");
+        return tr("备区段");
     case ColIfOpened:
-        return tr("是否打开");
+        return tr("打开");
     default:
         break;
     }

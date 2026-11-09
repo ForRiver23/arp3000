@@ -55,69 +55,38 @@ QStringList headerLines(const QString &text)
 {
     QStringList single;
     single << text;
-    if (text.size() <= 4) {
+    /* 只折中文业务名。SQL 列名（PARANETADDR、PORTPROTOCOLID）不拆开，也不当表头画。 */
+    if (!hasCjk(text) || text.size() <= 6) {
         return single;
     }
-    if (hasCjk(text)) {
-        static const char *tails[] = {
-            "占用遥信",
-            "端口区段",
-            "子网掩码",
-            "浮动地址",
-            "备用地址",
-            "网络地址",
-            "网络端口",
-            "端口名称",
-            "端口类型",
-            "绑定网络",
-            "网络模式",
-            "网卡状态",
-            "区段",
-            "遥信",
-            "地址",
-            "状态",
-            "端口",
-            "名称",
-            "类型",
-            "掩码",
-            0
-        };
-        const QStringList split = splitOnTails(text, tails);
-        if (!split.isEmpty()) {
-            return split;
-        }
-        if (text.size() >= 6) {
-            const int mid = text.size() / 2;
-            QStringList lines;
-            lines << text.left(mid) << text.mid(mid);
-            return lines;
-        }
-        return single;
-    }
-    if (text.size() <= 9) {
-        return single;
-    }
-    static const char *suffixes[] = {
-        "PROTOCOLID",
-        "USINGYXID",
-        "NETADDRB",
-        "INSECTID",
-        "FLOATIP",
-        "NETPORT",
-        "NETADDR",
-        "NETMASK",
-        "NETGATE",
-        "STATUS",
+    static const char *tails[] = {
+        "占用遥信",
+        "端口区段",
+        "子网掩码",
+        "浮动地址",
+        "备用地址",
+        "网络地址",
+        "网络端口",
+        "端口名称",
+        "端口类型",
+        "绑定网络",
+        "网络模式",
+        "网卡状态",
+        "区段",
+        "遥信",
+        "地址",
+        "状态",
+        "端口",
+        "名称",
+        "类型",
+        "掩码",
         0
     };
-    const QStringList split = splitOnTails(text, suffixes);
+    const QStringList split = splitOnTails(text, tails);
     if (!split.isEmpty()) {
         return split;
     }
-    const int mid = text.size() / 2;
-    QStringList lines;
-    lines << text.left(mid) << text.mid(mid);
-    return lines;
+    return single;
 }
 
 int minimumSectionWidth(const QFontMetrics &metrics, const QString &text, int horizontalPad)
@@ -288,7 +257,7 @@ void CommCfgHeaderView::paintSection(QPainter *painter, const QRect &rect, int l
         return;
     }
     const QString text = model()->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString();
-    if (text.isEmpty()) {
+    if (text.isEmpty() || !hasCjk(text)) {
         return;
     }
     const QFontMetrics metrics(font());

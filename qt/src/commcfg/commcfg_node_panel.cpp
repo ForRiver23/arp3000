@@ -39,7 +39,7 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
 
     m_nodeName = new QLineEdit(formBox);
     m_nodeName->setReadOnly(true);
-    form->addRow(tr("节点名称"), m_nodeName);
+    form->addRow(tr("节点名"), m_nodeName);
 
     m_nodeIp1 = new QLineEdit(formBox);
     m_nodeIp1->setReadOnly(true);
@@ -56,11 +56,11 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
 
     m_card1Status = new QSpinBox(formBox);
     m_card1Status->setRange(0, 1);
-    form->addRow(tr("A网卡状态"), m_card1Status);
+    form->addRow(tr("A网卡"), m_card1Status);
 
     m_card2Status = new QSpinBox(formBox);
     m_card2Status->setRange(0, 1);
-    form->addRow(tr("B网卡状态"), m_card2Status);
+    form->addRow(tr("B网卡"), m_card2Status);
 
     formRoot->addLayout(form);
 
