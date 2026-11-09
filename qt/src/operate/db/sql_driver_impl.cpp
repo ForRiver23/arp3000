@@ -1,6 +1,5 @@
 #include "sql_driver_impl.h"
 
-#include <QAtomicInt>
 #include <QByteArray>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -11,255 +10,421 @@
 #include <QVector>
 
 #include <cstring>
+#include <exception>
+#include <new>
+
+static_assert(ARP_DB_API_VERSION == 1, "arp_db ABI version is 1");
 
 namespace {
 
-/* api 必须是第一个成员，才能从 C 接口指针回到这块状态。状态不出本动态库。 */
-struct SqlDriverState {
+struct ApiState {
     ArpDbApi api;
-    QSqlDatabase database;
-    QString connectionName;
-    QString logicalDriver;
+    QByteArray lastError;
+    QVector<ArpDbConnection *> connections;
+    QString driverTag;
     QString qtDriver;
-    bool opened;
+    QString odbcDriver;
+    unsigned nextId;
+
+    ApiState()
+        : nextId(0) {
+        std::memset(&api, 0, sizeof(api));
+    }
 };
 
-SqlDriverState *stateOf(ArpDbApi *api) {
-    return reinterpret_cast<SqlDriverState *>(api);
+struct ConnectionState {
+    QString name;
+    QString password;
+};
+
+QString textFrom(const char *text) {
+    if (text == 0) {
+        return QString();
+    }
+    return QString::fromUtf8(text);
 }
 
-void writeError(char *error, int errorSize, const QString &message) {
-    if (error == 0 || errorSize <= 0) {
+QString scrubPassword(QString text, const QString &password) {
+    if (!password.isEmpty()) {
+        text.replace(password, QLatin1String("***"));
+    }
+    return text;
+}
+
+void setError(ApiState *state, const QString &message, const QString &password) {
+    state->lastError = scrubPassword(message, password).toUtf8();
+}
+
+ApiState *stateFrom(ArpDbApi *api) {
+    if (api == 0 || api->impl == 0) {
+        return 0;
+    }
+    return static_cast<ApiState *>(api->impl);
+}
+
+void removeNamed(const QString &name) {
+    if (!QSqlDatabase::contains(name)) {
         return;
     }
-    QString text = message;
-    if (text.isEmpty()) {
-        text = QString("未知错误");
+    {
+        QSqlDatabase db = QSqlDatabase::database(name, false);
+        if (db.isValid()) {
+            db.close();
+        }
     }
-    QByteArray bytes = text.toUtf8();
-    int count = bytes.size();
-    if (count >= errorSize) {
-        count = errorSize - 1;
-    }
-    if (count > 0) {
-        std::memcpy(error, bytes.constData(), static_cast<size_t>(count));
-    }
-    error[count] = '\0';
+    QSqlDatabase::removeDatabase(name);
 }
 
-QString scrubSecret(const QString &text, const char *secret) {
-    if (secret == 0 || secret[0] == '\0') {
-        return text;
+ConnectionState *findConnection(ApiState *state, ArpDbConnection *connection, bool remove) {
+    if (state == 0 || connection == 0) {
+        return 0;
     }
-    QString hidden = text;
-    hidden.replace(QString::fromUtf8(secret), QString("***"));
-    return hidden;
+    for (int i = 0; i < state->connections.size(); ++i) {
+        if (state->connections.at(i) != connection) {
+            continue;
+        }
+        if (remove) {
+            state->connections.removeAt(i);
+        }
+        return reinterpret_cast<ConnectionState *>(connection);
+    }
+    return 0;
 }
 
-void removeConnection(SqlDriverState *state) {
-    if (!state->opened && state->connectionName.isEmpty()) {
+void closeConnection(ApiState *state, ArpDbConnection *connection) {
+    ConnectionState *conn = findConnection(state, connection, true);
+    if (conn == 0) {
         return;
     }
-    QString name = state->connectionName;
-    state->database.close();
-    state->database = QSqlDatabase();
-    state->connectionName.clear();
-    state->opened = false;
-    if (!name.isEmpty()) {
-        QSqlDatabase::removeDatabase(name);
-    }
+    removeNamed(conn->name);
+    conn->password.fill(QLatin1Char('\0'));
+    conn->password.clear();
+    delete conn;
 }
 
-extern "C" void arp_sql_destroy(ArpDbApi *api) {
-    if (api == 0) {
-        return;
+void applyConnection(QSqlDatabase *db,
+                     const ApiState *state,
+                     const QString &host,
+                     int port,
+                     const QString &database,
+                     const QString &user,
+                     const QString &password) {
+    if (!state->odbcDriver.isEmpty()) {
+        if (database.contains(QLatin1Char('='))) {
+            db->setDatabaseName(database);
+        } else {
+            QString connectionString = QString::fromLatin1("DRIVER={");
+            connectionString += state->odbcDriver;
+            connectionString += QLatin1Char('}');
+            if (!host.isEmpty()) {
+                connectionString += QLatin1String(";SERVER=");
+                connectionString += host;
+            }
+            if (port > 0) {
+                connectionString += QLatin1String(";TCP_PORT=");
+                connectionString += QString::number(port);
+            }
+            if (!database.isEmpty()) {
+                connectionString += QLatin1String(";DATABASE=");
+                connectionString += database;
+            }
+            db->setDatabaseName(connectionString);
+        }
+    } else {
+        db->setHostName(host);
+        if (port > 0) {
+            db->setPort(port);
+        }
+        db->setDatabaseName(database);
     }
-    SqlDriverState *state = stateOf(api);
-    removeConnection(state);
-    delete state;
+    db->setUserName(user);
+    db->setPassword(password);
 }
 
-extern "C" void arp_sql_close(ArpDbApi *api) {
-    if (api == 0) {
-        return;
+int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **outConnection) {
+    if (outConnection == 0) {
+        setError(state, QString::fromUtf8("open 参数为空"), QString());
+        return ARP_DB_ERR_ARGUMENT;
     }
-    removeConnection(stateOf(api));
-}
+    *outConnection = 0;
+    if (params == 0) {
+        setError(state, QString::fromUtf8("open 参数为空"), QString());
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    if (params->port < 0 || params->port > 65535) {
+        setError(state, QString::fromUtf8("端口超出范围"), QString());
+        return ARP_DB_ERR_ARGUMENT;
+    }
 
-extern "C" int arp_sql_open(ArpDbApi *api, const ArpDbConnParams *params, char *error, int errorSize) {
-    if (api == 0) {
-        writeError(error, errorSize, "接口指针为空");
-        return ARP_DB_ERR;
-    }
-    SqlDriverState *state = stateOf(api);
-    if (params == 0 || params->driver == 0) {
-        writeError(error, errorSize, "连接参数不完整");
-        return ARP_DB_ERR;
-    }
-    if (QString::fromUtf8(params->driver) != state->logicalDriver) {
-        writeError(error, errorSize, QString("本驱动只接受 driver=%1").arg(state->logicalDriver));
-        return ARP_DB_ERR;
-    }
-    if (state->opened) {
-        writeError(error, errorSize, "连接已经打开");
-        return ARP_DB_ERR;
-    }
-    if (params->host == 0 || params->database == 0 || params->user == 0 || params->password == 0) {
-        writeError(error, errorSize, "连接参数不完整");
-        return ARP_DB_ERR;
-    }
-    if (params->host[0] == '\0' || params->database[0] == '\0' || params->user[0] == '\0') {
-        writeError(error, errorSize, "主机、库名和用户不能为空");
-        return ARP_DB_ERR;
-    }
+    const QString password = textFrom(params->password);
+    const QString host = textFrom(params->host);
+    const QString database = textFrom(params->database);
+    const QString user = textFrom(params->user);
+
     if (!QSqlDatabase::isDriverAvailable(state->qtDriver)) {
-        writeError(error, errorSize, QString("Qt SQL 插件 %1 不可用").arg(state->qtDriver));
-        return ARP_DB_ERR;
+        setError(state, QString::fromUtf8("Qt SQL 驱动不可用: ") + state->qtDriver, password);
+        return ARP_DB_ERR_OPEN;
     }
 
-    static QAtomicInt serial;
-    int id = serial.fetchAndAddRelaxed(1);
-    QString connectionName = QString("arp_db_%1_%2").arg(state->logicalDriver).arg(id);
-    QSqlDatabase database = QSqlDatabase::addDatabase(state->qtDriver, connectionName);
-    if (!database.isValid()) {
-        QString detail = scrubSecret(database.lastError().text(), params->password);
-        database = QSqlDatabase();
-        QSqlDatabase::removeDatabase(connectionName);
-        writeError(error, errorSize, detail.isEmpty() ? QString("创建连接失败") : detail);
-        return ARP_DB_ERR;
-    }
-    database.setHostName(QString::fromUtf8(params->host));
-    if (params->port > 0) {
-        database.setPort(params->port);
-    }
-    database.setDatabaseName(QString::fromUtf8(params->database));
-    database.setUserName(QString::fromUtf8(params->user));
-    database.setPassword(QString::fromUtf8(params->password));
-    if (!database.open()) {
-        QString detail = scrubSecret(database.lastError().text(), params->password);
-        database = QSqlDatabase();
-        QSqlDatabase::removeDatabase(connectionName);
-        writeError(error, errorSize, detail.isEmpty() ? QString("打开连接失败") : detail);
-        return ARP_DB_ERR;
+    state->nextId += 1;
+    const QString connectionName = QString::fromLatin1("arpdb-%1-%2")
+                                       .arg(state->driverTag)
+                                       .arg(state->nextId);
+
+    QSqlDatabase db = QSqlDatabase::addDatabase(state->qtDriver, connectionName);
+    if (!db.isValid()) {
+        const QString err = db.lastError().text();
+        db = QSqlDatabase();
+        removeNamed(connectionName);
+        setError(state, err.isEmpty() ? QString::fromUtf8("无法创建连接") : err, password);
+        return ARP_DB_ERR_OPEN;
     }
 
-    state->database = database;
-    state->connectionName = connectionName;
-    state->opened = true;
+    applyConnection(&db, state, host, params->port, database, user, password);
+    if (!db.open()) {
+        const QString err = db.lastError().text();
+        db.close();
+        db = QSqlDatabase();
+        removeNamed(connectionName);
+        setError(state, err.isEmpty() ? QString::fromUtf8("无法打开连接") : err, password);
+        return ARP_DB_ERR_OPEN;
+    }
+
+    ConnectionState *conn = 0;
+    try {
+        conn = new ConnectionState();
+    } catch (const std::bad_alloc &) {
+        db.close();
+        db = QSqlDatabase();
+        removeNamed(connectionName);
+        setError(state, QString::fromUtf8("内存不足"), password);
+        return ARP_DB_ERR_OPEN;
+    }
+    conn->name = connectionName;
+    conn->password = password;
+    state->connections.append(reinterpret_cast<ArpDbConnection *>(conn));
+    *outConnection = reinterpret_cast<ArpDbConnection *>(conn);
+    state->lastError.clear();
     return ARP_DB_OK;
 }
 
-extern "C" int arp_sql_exec(ArpDbApi *api, const char *sql, char *error, int errorSize) {
-    if (api == 0) {
-        writeError(error, errorSize, "接口指针为空");
-        return ARP_DB_ERR;
-    }
-    SqlDriverState *state = stateOf(api);
-    if (!state->opened) {
-        writeError(error, errorSize, "连接未打开");
-        return ARP_DB_ERR;
+int execImpl(ApiState *state, ArpDbConnection *connection, const char *sql) {
+    ConnectionState *conn = findConnection(state, connection, false);
+    if (conn == 0) {
+        setError(state, QString::fromUtf8("连接未打开"), QString());
+        return ARP_DB_ERR_CLOSED;
     }
     if (sql == 0 || sql[0] == '\0') {
-        writeError(error, errorSize, "SQL 为空");
-        return ARP_DB_ERR;
+        setError(state, QString::fromUtf8("SQL 为空"), conn->password);
+        return ARP_DB_ERR_ARGUMENT;
     }
-    QSqlQuery query(state->database);
+    if (!QSqlDatabase::contains(conn->name)) {
+        setError(state, QString::fromUtf8("连接已关闭"), conn->password);
+        return ARP_DB_ERR_CLOSED;
+    }
+
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    QSqlQuery query(db);
     if (!query.exec(QString::fromUtf8(sql))) {
-        QString detail = query.lastError().text();
-        writeError(error, errorSize, detail.isEmpty() ? QString("执行失败") : detail);
-        return ARP_DB_ERR;
+        const QString err = query.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("执行失败") : err, conn->password);
+        return ARP_DB_ERR_EXEC;
     }
+    state->lastError.clear();
     return ARP_DB_OK;
 }
 
-extern "C" int arp_sql_query(ArpDbApi *api,
-                             const char *sql,
-                             ArpDbRowCallback callback,
-                             void *userData,
-                             char *error,
-                             int errorSize) {
-    if (api == 0) {
-        writeError(error, errorSize, "接口指针为空");
-        return ARP_DB_ERR;
-    }
-    SqlDriverState *state = stateOf(api);
-    if (!state->opened) {
-        writeError(error, errorSize, "连接未打开");
-        return ARP_DB_ERR;
-    }
-    if (sql == 0 || sql[0] == '\0') {
-        writeError(error, errorSize, "SQL 为空");
-        return ARP_DB_ERR;
+int queryImpl(ApiState *state,
+              ArpDbConnection *connection,
+              const char *sql,
+              ArpDbRowCallback callback,
+              void *userData) {
+    ConnectionState *conn = findConnection(state, connection, false);
+    if (conn == 0) {
+        setError(state, QString::fromUtf8("连接未打开"), QString());
+        return ARP_DB_ERR_CLOSED;
     }
     if (callback == 0) {
-        writeError(error, errorSize, "查询回调为空");
-        return ARP_DB_ERR;
+        setError(state, QString::fromUtf8("query 回调为空"), conn->password);
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    if (sql == 0 || sql[0] == '\0') {
+        setError(state, QString::fromUtf8("SQL 为空"), conn->password);
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    if (!QSqlDatabase::contains(conn->name)) {
+        setError(state, QString::fromUtf8("连接已关闭"), conn->password);
+        return ARP_DB_ERR_CLOSED;
     }
 
-    QSqlQuery query(state->database);
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
     if (!query.exec(QString::fromUtf8(sql))) {
-        QString detail = query.lastError().text();
-        writeError(error, errorSize, detail.isEmpty() ? QString("查询失败") : detail);
-        return ARP_DB_ERR;
+        const QString err = query.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("查询失败") : err, conn->password);
+        return ARP_DB_ERR_QUERY;
     }
 
-    QSqlRecord record = query.record();
-    int columnCount = record.count();
-    QVector<QByteArray> nameBytes;
-    QVector<const char *> namePtrs;
-    nameBytes.resize(columnCount);
-    namePtrs.resize(columnCount);
+    const QSqlRecord record = query.record();
+    const int columnCount = record.count();
+    QVector<QByteArray> names(columnCount);
+    QVector<const char *> namePtrs(columnCount);
     for (int i = 0; i < columnCount; ++i) {
-        nameBytes[i] = record.fieldName(i).toUtf8();
-        namePtrs[i] = nameBytes[i].constData();
+        names[i] = record.fieldName(i).toUtf8();
+        namePtrs[i] = names[i].constData();
     }
 
     while (query.next()) {
-        QVector<QByteArray> valueBytes;
-        QVector<const char *> valuePtrs;
-        valueBytes.resize(columnCount);
-        valuePtrs.resize(columnCount);
-        for (int i = 0; i < columnCount; ++i) {
-            QVariant cell = query.value(i);
-            if (cell.isNull()) {
-                valuePtrs[i] = 0;
-                continue;
-            }
-            if (cell.type() == QVariant::ByteArray) {
-                valueBytes[i] = cell.toByteArray();
-            } else if (cell.type() == QVariant::Double) {
-                valueBytes[i] = QByteArray::number(cell.toDouble(), 'g', 15);
+        QVector<QByteArray> values(columnCount);
+        QVector<const char *> valuePtrs(columnCount);
+        for (int column = 0; column < columnCount; ++column) {
+            if (query.isNull(column)) {
+                valuePtrs[column] = 0;
             } else {
-                valueBytes[i] = cell.toString().toUtf8();
+                /* 目前统一按文本传出。BLOB 里的 0 字节会截断，长度接口以后再加。 */
+                values[column] = query.value(column).toString().toUtf8();
+                valuePtrs[column] = values[column].constData();
             }
-            valuePtrs[i] = valueBytes[i].constData();
         }
-        const char *const *names = columnCount > 0 ? namePtrs.constData() : 0;
-        const char *const *values = columnCount > 0 ? valuePtrs.constData() : 0;
-        callback(userData, columnCount, names, values);
+        const char *const *nameData = 0;
+        const char *const *valueData = 0;
+        if (columnCount > 0) {
+            nameData = namePtrs.constData();
+            valueData = valuePtrs.constData();
+        }
+        const int stop = callback(userData, columnCount, nameData, valueData);
+        if (stop != 0) {
+            break;
+        }
     }
+
+    state->lastError.clear();
     return ARP_DB_OK;
+}
+
+extern "C" const char *apiLastError(ArpDbApi *api) {
+    ApiState *state = stateFrom(api);
+    if (state == 0) {
+        return "";
+    }
+    return state->lastError.constData();
+}
+
+extern "C" void apiDestroy(ArpDbApi *api) {
+    ApiState *state = stateFrom(api);
+    if (state == 0) {
+        return;
+    }
+    try {
+        QVector<ArpDbConnection *> leftover;
+        leftover.reserve(state->connections.size());
+        for (int i = 0; i < state->connections.size(); ++i) {
+            leftover.append(state->connections.at(i));
+        }
+        for (int i = 0; i < leftover.size(); ++i) {
+            closeConnection(state, leftover.at(i));
+        }
+    } catch (...) {
+    }
+    delete state;
+}
+
+extern "C" void apiClose(ArpDbApi *api, ArpDbConnection *connection) {
+    ApiState *state = stateFrom(api);
+    if (state == 0) {
+        return;
+    }
+    try {
+        closeConnection(state, connection);
+    } catch (...) {
+    }
+}
+
+extern "C" int apiOpen(ArpDbApi *api, const ArpDbOpenParams *params, ArpDbConnection **outConnection) {
+    ApiState *state = stateFrom(api);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return openImpl(state, params, outConnection);
+    } catch (const std::exception &ex) {
+        QString password;
+        if (params != 0 && params->password != 0) {
+            password = QString::fromUtf8(params->password);
+        }
+        setError(state, QString::fromUtf8(ex.what()), password);
+        return ARP_DB_ERR_OPEN;
+    } catch (...) {
+        setError(state, QString::fromUtf8("打开连接异常"), QString());
+        return ARP_DB_ERR_OPEN;
+    }
+}
+
+extern "C" int apiExec(ArpDbApi *api, ArpDbConnection *connection, const char *sql) {
+    ApiState *state = stateFrom(api);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return execImpl(state, connection, sql);
+    } catch (const std::exception &ex) {
+        setError(state, QString::fromUtf8(ex.what()), QString());
+        return ARP_DB_ERR_EXEC;
+    } catch (...) {
+        setError(state, QString::fromUtf8("执行异常"), QString());
+        return ARP_DB_ERR_EXEC;
+    }
+}
+
+extern "C" int apiQuery(ArpDbApi *api,
+                        ArpDbConnection *connection,
+                        const char *sql,
+                        ArpDbRowCallback callback,
+                        void *userData) {
+    ApiState *state = stateFrom(api);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return queryImpl(state, connection, sql, callback, userData);
+    } catch (const std::exception &ex) {
+        setError(state, QString::fromUtf8(ex.what()), QString());
+        return ARP_DB_ERR_QUERY;
+    } catch (...) {
+        setError(state, QString::fromUtf8("查询异常"), QString());
+        return ARP_DB_ERR_QUERY;
+    }
 }
 
 } // namespace
 
-ArpDbApi *arp_sql_driver_create(int requestedVersion, const char *logicalDriver, const char *qtDriver) {
-    if (requestedVersion != ARP_DB_API_VERSION || logicalDriver == 0 || qtDriver == 0) {
+ArpDbApi *arp_sql_driver_create(int requestedVersion,
+                                const char *driverTag,
+                                const char *qtDriver,
+                                const char *odbcDriver) {
+    if (requestedVersion != ARP_DB_API_VERSION || driverTag == 0 || qtDriver == 0) {
         return 0;
     }
-    if (logicalDriver[0] == '\0' || qtDriver[0] == '\0') {
+    if (driverTag[0] == '\0' || qtDriver[0] == '\0') {
         return 0;
     }
-
-    SqlDriverState *state = new SqlDriverState();
-    state->api.version = ARP_DB_API_VERSION;
-    state->api.destroy = arp_sql_destroy;
-    state->api.open = arp_sql_open;
-    state->api.close = arp_sql_close;
-    state->api.exec = arp_sql_exec;
-    state->api.query = arp_sql_query;
-    state->opened = false;
-    state->logicalDriver = QString::fromLatin1(logicalDriver);
-    state->qtDriver = QString::fromLatin1(qtDriver);
-    return &state->api;
+    try {
+        ApiState *state = new ApiState();
+        state->driverTag = QString::fromLatin1(driverTag);
+        state->qtDriver = QString::fromLatin1(qtDriver);
+        if (odbcDriver != 0) {
+            state->odbcDriver = QString::fromLatin1(odbcDriver);
+        }
+        state->api.destroy = apiDestroy;
+        state->api.open = apiOpen;
+        state->api.close = apiClose;
+        state->api.exec = apiExec;
+        state->api.query = apiQuery;
+        state->api.last_error = apiLastError;
+        state->api.impl = state;
+        return &state->api;
+    } catch (...) {
+        return 0;
+    }
 }

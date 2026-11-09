@@ -36,6 +36,19 @@ bool mentionsOtherDriver(const QString &text) {
     return false;
 }
 
+bool writeIni(const QString &path, const QString &library) {
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    QByteArray body = "driver=mysql\nlibrary=";
+    body += library.toUtf8();
+    body += "\nhost=\nport=0\ndatabase=\nuser=\npassword_env=ARP_DB_PASSWORD\n";
+    file.write(body);
+    file.close();
+    return true;
+}
+
 bool checkExample(const QString &iniPath) {
     arp::ArpDbConfig config;
     QString error;
@@ -71,7 +84,7 @@ bool checkMissingFile() {
     if (arp::ArpDb::loadConfig(path, &config, &error)) {
         return report("缺少配置文件时不应成功");
     }
-    if (!error.contains(QStringLiteral("找不到数据库配置"))) {
+    if (!error.contains(QStringLiteral("无法读取配置文件"))) {
         return report(error);
     }
     return true;
@@ -101,44 +114,46 @@ bool checkInlinePasswordRejected() {
     return true;
 }
 
-bool checkMissingLibrary(const QString &iniPath) {
-    arp::ArpDbConfig config;
-    QString error;
-    if (!arp::ArpDb::loadConfig(iniPath, &config, &error)) {
-        return report(error);
+bool checkMissingLibrary() {
+    QString path = QDir::temp().filePath(QStringLiteral("arp-db-missing-library.ini"));
+    const QString library = QStringLiteral("arp_db_missing_no_fallback");
+    if (!writeIni(path, library)) {
+        return report("无法写入临时配置");
     }
-    config.library = QStringLiteral("arp_db_missing_no_fallback");
     arp::ArpDb db;
-    if (db.open(config, &error)) {
-        return report("不存在的驱动库不应打开成功");
+    QString error;
+    const bool loaded = db.loadFromIni(path, &error);
+    QFile::remove(path);
+    if (loaded) {
+        return report("不存在的驱动库不应加载成功");
     }
-    if (!error.contains(config.library) || !error.contains(QStringLiteral("找不到驱动库"))) {
+    if (!error.contains(library) || !error.contains(QStringLiteral("加载库失败"))) {
         return report(error);
     }
     if (mentionsOtherDriver(error)) {
         return report(QString("失败时不应改试其他驱动：%1").arg(error));
     }
-    if (db.isOpen()) {
-        return report("失败后不应保持打开");
+    if (db.isOpen() || !db.libraryName().isEmpty()) {
+        return report("失败后不应留下会话");
     }
     return true;
 }
 
-bool checkVersionMismatch(const QString &iniPath, const QString &probePath) {
-    arp::ArpDbConfig config;
-    QString error;
-    if (!arp::ArpDb::loadConfig(iniPath, &config, &error)) {
-        return report(error);
+bool checkVersionMismatch(const QString &probePath) {
+    QString path = QDir::temp().filePath(QStringLiteral("arp-db-version.ini"));
+    if (!writeIni(path, probePath)) {
+        return report("无法写入临时配置");
     }
-    config.library = probePath;
     qputenv("ARP_DB_PROBE_MODE", QByteArray("mismatch"));
     arp::ArpDb db;
-    bool opened = db.open(config, &error);
+    QString error;
+    const bool loaded = db.loadFromIni(path, &error);
     qunsetenv("ARP_DB_PROBE_MODE");
-    if (opened) {
-        return report("错误版本的驱动不应打开成功");
+    QFile::remove(path);
+    if (loaded) {
+        return report("错误版本的驱动不应加载成功");
     }
-    if (!error.contains(QStringLiteral("版本不符"))) {
+    if (!error.contains(QStringLiteral("拒绝接口版本"))) {
         return report(error);
     }
     if (error.contains(QStringLiteral("不应被调用")) || mentionsOtherDriver(error)) {
@@ -147,22 +162,27 @@ bool checkVersionMismatch(const QString &iniPath, const QString &probePath) {
     return true;
 }
 
-bool checkPasswordComesFromEnv(const QString &iniPath, const QString &probePath) {
-    arp::ArpDbConfig config;
-    QString error;
-    if (!arp::ArpDb::loadConfig(iniPath, &config, &error)) {
-        return report(error);
+bool checkPasswordComesFromEnv(const QString &probePath) {
+    QString path = QDir::temp().filePath(QStringLiteral("arp-db-password-env.ini"));
+    if (!writeIni(path, probePath)) {
+        return report("无法写入临时配置");
     }
-    config.library = probePath;
     qunsetenv("ARP_DB_PASSWORD");
     qputenv("ARP_DB_PROBE_MODE", QByteArray("ready"));
     arp::ArpDb db;
-    bool opened = db.open(config, &error);
+    QString error;
+    if (!db.loadFromIni(path, &error)) {
+        qunsetenv("ARP_DB_PROBE_MODE");
+        QFile::remove(path);
+        return report(error);
+    }
+    const bool opened = db.open(&error);
     qunsetenv("ARP_DB_PROBE_MODE");
+    QFile::remove(path);
     if (opened) {
         return report("未设置口令环境变量时不应打开");
     }
-    if (!error.contains(QStringLiteral("未设置口令环境变量")) || !error.contains(config.passwordEnv)) {
+    if (!error.contains(QStringLiteral("未设置环境变量")) || !error.contains(db.passwordEnv())) {
         return report(error);
     }
     if (error.contains(QStringLiteral("不应被调用"))) {
@@ -171,10 +191,45 @@ bool checkPasswordComesFromEnv(const QString &iniPath, const QString &probePath)
     return true;
 }
 
+bool checkFailedReloadKeepsSession(const QString &probePath) {
+    QString path = QDir::temp().filePath(QStringLiteral("arp-db-keep-session.ini"));
+    if (!writeIni(path, probePath)) {
+        return report("无法写入临时配置");
+    }
+    qputenv("ARP_DB_PROBE_MODE", QByteArray("ready"));
+    arp::ArpDb db;
+    QString error;
+    if (!db.loadFromIni(path, &error)) {
+        qunsetenv("ARP_DB_PROBE_MODE");
+        QFile::remove(path);
+        return report(error);
+    }
+    const QString driver = db.driver();
+    const QString library = db.libraryName();
+    QString missingPath = QDir::temp().filePath(QStringLiteral("arp-db-keep-session-missing.ini"));
+    if (!writeIni(missingPath, QStringLiteral("arp_db_missing_no_fallback"))) {
+        qunsetenv("ARP_DB_PROBE_MODE");
+        QFile::remove(path);
+        return report("无法写入临时配置");
+    }
+    const bool reloaded = db.loadFromIni(missingPath, &error);
+    qunsetenv("ARP_DB_PROBE_MODE");
+    QFile::remove(path);
+    QFile::remove(missingPath);
+    if (reloaded) {
+        return report("第二次加载不存在的库不应成功");
+    }
+    if (db.driver() != driver || db.libraryName() != library || db.isOpen()) {
+        return report("新库加载失败时不应替换当前会话");
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
     QCoreApplication application(argc, argv);
+    (void)application;
     if (argc < 3) {
         std::fprintf(stderr, "用法: arp_db_config_check <ini> <probe>\n");
         return 1;
@@ -182,8 +237,8 @@ int main(int argc, char **argv) {
     QString iniPath = QString::fromLocal8Bit(argv[1]);
     QString probePath = QString::fromLocal8Bit(argv[2]);
     if (!checkExample(iniPath) || !checkMissingFile() || !checkInlinePasswordRejected()
-        || !checkMissingLibrary(iniPath) || !checkVersionMismatch(iniPath, probePath)
-        || !checkPasswordComesFromEnv(iniPath, probePath)) {
+        || !checkMissingLibrary() || !checkVersionMismatch(probePath)
+        || !checkPasswordComesFromEnv(probePath) || !checkFailedReloadKeepsSession(probePath)) {
         return 1;
     }
     std::printf("arp_db_config_check ok\n");

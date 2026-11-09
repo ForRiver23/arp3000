@@ -1,79 +1,77 @@
 #include "arp_db_api.h"
 
-#include <QtGlobal>
+#include <QByteArray>
 
-#include <cstring>
 #include <cstdlib>
+#include <cstring>
 
 namespace {
 
-void writeError(char *error, int errorSize, const char *message) {
-    if (error == 0 || errorSize <= 0) {
-        return;
-    }
-    if (message == 0) {
-        message = "";
-    }
-    int count = static_cast<int>(std::strlen(message));
-    if (count >= errorSize) {
-        count = errorSize - 1;
-    }
-    if (count > 0) {
-        std::memcpy(error, message, static_cast<size_t>(count));
-    }
-    error[count] = '\0';
-}
-
 struct ProbeState {
     ArpDbApi api;
+    QByteArray lastError;
 };
 
+extern "C" const char *probe_last_error(ArpDbApi *api) {
+    if (api == 0 || api->impl == 0) {
+        return "";
+    }
+    return static_cast<ProbeState *>(api->impl)->lastError.constData();
+}
+
+void remember(ArpDbApi *api) {
+    if (api == 0 || api->impl == 0) {
+        return;
+    }
+    static_cast<ProbeState *>(api->impl)->lastError = QByteArray("不应被调用");
+}
+
 extern "C" void probe_destroy(ArpDbApi *api) {
-    delete reinterpret_cast<ProbeState *>(api);
+    if (api == 0 || api->impl == 0) {
+        return;
+    }
+    delete static_cast<ProbeState *>(api->impl);
 }
 
-extern "C" int probe_open(ArpDbApi *, const ArpDbConnParams *, char *error, int errorSize) {
-    writeError(error, errorSize, "不应被调用");
-    return ARP_DB_ERR;
+extern "C" int probe_open(ArpDbApi *api, const ArpDbOpenParams *, ArpDbConnection **outConnection) {
+    if (outConnection != 0) {
+        *outConnection = 0;
+    }
+    remember(api);
+    return ARP_DB_ERR_OPEN;
 }
 
-extern "C" void probe_close(ArpDbApi *) {}
+extern "C" void probe_close(ArpDbApi *, ArpDbConnection *) {}
 
-extern "C" int probe_exec(ArpDbApi *, const char *, char *error, int errorSize) {
-    writeError(error, errorSize, "不应被调用");
-    return ARP_DB_ERR;
+extern "C" int probe_exec(ArpDbApi *api, ArpDbConnection *, const char *) {
+    remember(api);
+    return ARP_DB_ERR_EXEC;
 }
 
-extern "C" int probe_query(ArpDbApi *, const char *, ArpDbRowCallback, void *, char *error, int errorSize) {
-    writeError(error, errorSize, "不应被调用");
-    return ARP_DB_ERR;
+extern "C" int probe_query(ArpDbApi *api, ArpDbConnection *, const char *, ArpDbRowCallback, void *) {
+    remember(api);
+    return ARP_DB_ERR_QUERY;
 }
 
 } // namespace
 
-/* 配置检查用的探针，不是数据库驱动。mismatch 返回错误版本，其余情况返回版本 1 但不连接数据库。 */
-extern "C" Q_DECL_EXPORT ArpDbApi *arp_db_create(int requested_version) {
-    if (requested_version != ARP_DB_API_VERSION) {
+/* 配置检查用的探针，不是数据库驱动。mismatch 拒绝版本 1，其余情况返回完整接口但不连接数据库。 */
+extern "C" ARP_DB_DRIVER_EXPORT ArpDbApi *arp_db_create(int api_version) {
+    if (api_version != ARP_DB_API_VERSION) {
         return 0;
     }
     const char *mode = std::getenv("ARP_DB_PROBE_MODE");
     if (mode != 0 && std::strcmp(mode, "mismatch") == 0) {
-        ArpDbApi *api = new ArpDbApi();
-        api->version = 99;
-        api->destroy = 0;
-        api->open = 0;
-        api->close = 0;
-        api->exec = 0;
-        api->query = 0;
-        return api;
+        return 0;
     }
 
     ProbeState *state = new ProbeState();
-    state->api.version = ARP_DB_API_VERSION;
     state->api.destroy = probe_destroy;
     state->api.open = probe_open;
     state->api.close = probe_close;
     state->api.exec = probe_exec;
     state->api.query = probe_query;
+    state->api.last_error = probe_last_error;
+    state->api.impl = state;
     return &state->api;
 }
