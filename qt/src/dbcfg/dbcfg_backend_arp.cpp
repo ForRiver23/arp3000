@@ -1,10 +1,9 @@
 #include "dbcfg_backend.h"
+#include "dbcfg_connection_ini.h"
 #include "dbcfg_i18n.h"
 
-#include <QFile>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QTextStream>
 #include <QVector>
 
 #if defined(ARP_DBCFG_WITH_ARP_DB)
@@ -16,7 +15,7 @@ namespace dbcfg {
 
 namespace {
 
-const char kPasswordEnv[] = "ARP_DB_PASSWORD";
+#if defined(ARP_DBCFG_WITH_ARP_DB)
 
 QString escapeSqlLiteral(const QString &value)
 {
@@ -24,8 +23,6 @@ QString escapeSqlLiteral(const QString &value)
     escaped.replace(QLatin1Char('\''), QLatin1String("''"));
     return escaped;
 }
-
-#if defined(ARP_DBCFG_WITH_ARP_DB)
 
 class ArpDbBackend : public DbCfgBackend {
 public:
@@ -36,55 +33,43 @@ public:
 
     bool isLiveDatabase() const { return true; }
 
-    QString displayName() const { return dbcfgTr("数据库"); }
+    QString displayName() const { return dbcfgTr("已连接的数据库"); }
+
+    void setLocation(const QString &iniPath, const QString &libraryDir)
+    {
+        m_iniPath = iniPath;
+        m_libraryDir = libraryDir;
+    }
 
     bool loadConnectionFields(DbConnectionFields *fields, QString *errorMessage)
     {
-        arp::ArpDbConfig config;
-        QString error;
-        if (!arp::ArpDb::loadConfig(m_iniPath, &config, &error)) {
+        if (fields == 0) {
             if (errorMessage != 0) {
-                *errorMessage = error;
+                *errorMessage = dbcfgTr("内部错误。");
             }
             return false;
         }
-        if (fields == 0) {
-            return false;
+        if (m_iniPath.isEmpty()) {
+            *fields = defaultConnectionFields();
+            if (errorMessage != 0) {
+                errorMessage->clear();
+            }
+            return true;
         }
-        fields->driver = config.driver;
-        fields->library = config.library;
-        fields->host = config.host;
-        fields->port = config.port;
-        fields->database = config.database;
-        fields->user = config.user;
-        if (errorMessage != 0) {
-            errorMessage->clear();
+        const ConnectionIniStatus status = readConnectionIni(m_iniPath, fields, errorMessage);
+        if (status == ConnectionIniMissing) {
+            *fields = defaultConnectionFields();
+            if (errorMessage != 0) {
+                errorMessage->clear();
+            }
+            return true;
         }
-        return true;
+        return status == ConnectionIniOk;
     }
 
     bool saveConnectionFields(const DbConnectionFields &fields, QString *errorMessage)
     {
-        QFile file(m_iniPath);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
-            if (errorMessage != 0) {
-                *errorMessage = dbcfgTr("无法写入配置文件。");
-            }
-            return false;
-        }
-        QTextStream out(&file);
-        out.setCodec("UTF-8");
-        out << "driver=" << fields.driver << '\n';
-        out << "library=" << fields.library << '\n';
-        out << "host=" << fields.host << '\n';
-        out << "port=" << fields.port << '\n';
-        out << "database=" << fields.database << '\n';
-        out << "user=" << fields.user << '\n';
-        out << "password_env=" << QLatin1String(kPasswordEnv) << '\n';
-        if (errorMessage != 0) {
-            errorMessage->clear();
-        }
-        return true;
+        return writeConnectionIni(m_iniPath, fields, errorMessage);
     }
 
     bool ensureSession(QString *errorMessage)
@@ -113,7 +98,25 @@ public:
 
     bool testConnection(QString *errorMessage)
     {
-        return ensureSession(errorMessage);
+        arp::ArpDb probe;
+        QString error;
+        if (!probe.loadFromIni(m_iniPath, m_libraryDir, &error)) {
+            if (errorMessage != 0) {
+                *errorMessage = error;
+            }
+            return false;
+        }
+        if (!probe.open(&error)) {
+            if (errorMessage != 0) {
+                *errorMessage = error;
+            }
+            return false;
+        }
+        probe.close();
+        if (errorMessage != 0) {
+            errorMessage->clear();
+        }
+        return true;
     }
 
     struct QueryContext {
@@ -244,14 +247,16 @@ private:
 
 } // namespace
 
-DbCfgBackend *createArpDbBackend(const QString &iniPath, const QString &libraryDir)
+DbCfgBackend *createArpLiveBackend(const QString &iniPath, const QString &libraryDir)
 {
 #if defined(ARP_DBCFG_WITH_ARP_DB)
-    return new ArpDbBackend(iniPath, libraryDir);
+    ArpDbBackend *backend = new ArpDbBackend(iniPath, libraryDir);
+    backend->setLocation(iniPath, libraryDir);
+    return backend;
 #else
     Q_UNUSED(iniPath);
     Q_UNUSED(libraryDir);
-    return createFakeBackend();
+    return 0;
 #endif
 }
 

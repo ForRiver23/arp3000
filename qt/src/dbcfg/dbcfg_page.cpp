@@ -12,7 +12,8 @@ namespace dbcfg {
 
 DbcfgPage::DbcfgPage(QWidget *parent)
     : QWidget(parent)
-    , m_backend(0) {
+    , m_memory(0)
+    , m_live(0) {
     setObjectName(QStringLiteral("arpDbcfgRoot"));
     setStyleSheet(applicationStyleSheet());
 
@@ -33,13 +34,19 @@ DbcfgPage::DbcfgPage(QWidget *parent)
 
     connect(m_connection, SIGNAL(statusMessage(QString)), this, SLOT(onStatusMessage(QString)));
     connect(m_browse, SIGNAL(statusMessage(QString)), this, SLOT(onStatusMessage(QString)));
-    connect(m_connection, SIGNAL(connectionApplied()), this, SLOT(onConnectionApplied()));
+    connect(m_connection, SIGNAL(connectionFinished(bool)), this, SLOT(onConnectionFinished(bool)));
 }
 
 DbcfgPage::~DbcfgPage()
 {
-    destroyBackend(m_backend);
-    m_backend = 0;
+    m_connection->shutdownProbe();
+    m_browse->setBackend(0);
+    if (!m_connection->probeRunning()) {
+        destroyBackend(m_live);
+        destroyBackend(m_memory);
+    }
+    m_live = 0;
+    m_memory = 0;
 }
 
 void DbcfgPage::setIniPath(const QString &iniPath)
@@ -57,13 +64,26 @@ void DbcfgPage::setLibraryDir(const QString &libraryDir)
 
 void DbcfgPage::rebuildBackend()
 {
-    destroyBackend(m_backend);
-    m_backend = createArpDbBackend(m_iniPath, m_libraryDir);
-    m_connection->setBackend(m_backend);
-    m_browse->setBackend(m_backend);
+    m_connection->shutdownProbe();
+    if (m_connection->probeRunning()) {
+        onStatusMessage(tr("连接仍在进行，稍后再切换配置。"));
+        return;
+    }
+    m_browse->setBackend(0);
+    destroyBackend(m_live);
+    destroyBackend(m_memory);
+    m_live = 0;
+    m_memory = createFakeBackend();
+    m_memory->setLocation(m_iniPath, m_libraryDir);
+    m_live = createLiveBackend(m_iniPath, m_libraryDir);
+    if (m_live != 0) {
+        m_live->setLocation(m_iniPath, m_libraryDir);
+    }
+    m_connection->setBackend(m_live != 0 ? m_live : m_memory);
+    m_browse->setBackend(m_memory);
     m_connection->reloadFromBackend();
     m_browse->loadSchemaCatalog();
-    onStatusMessage(tr("数据库配置页已就绪。"));
+    onStatusMessage(tr("数据库配置页已就绪。浏览使用内存数据，连接成功后改为数据库。"));
 }
 
 DbcfgConnectionWidget *DbcfgPage::connectionWidget() const
@@ -81,8 +101,13 @@ void DbcfgPage::onStatusMessage(const QString &message)
     m_statusBar->setText(message);
 }
 
-void DbcfgPage::onConnectionApplied()
+void DbcfgPage::onConnectionFinished(bool useLiveDatabase)
 {
+    if (useLiveDatabase && m_live != 0) {
+        m_browse->setBackend(m_live);
+    } else {
+        m_browse->setBackend(m_memory);
+    }
     m_browse->refreshTable();
 }
 

@@ -1,4 +1,5 @@
 #include "dbcfg_backend.h"
+#include "dbcfg_connection_ini.h"
 #include "dbcfg_i18n.h"
 #include "dbcfg_schema.h"
 
@@ -20,6 +21,12 @@ public:
 
     QString displayName() const { return dbcfgTr("内存假数据"); }
 
+    void setLocation(const QString &iniPath, const QString &libraryDir)
+    {
+        Q_UNUSED(libraryDir);
+        m_iniPath = iniPath;
+    }
+
     bool loadConnectionFields(DbConnectionFields *fields, QString *errorMessage)
     {
         if (fields == 0) {
@@ -28,23 +35,28 @@ public:
             }
             return false;
         }
-        fields->driver = QStringLiteral("mysql");
-        fields->library = QStringLiteral("arp_db_mysql");
-        fields->host.clear();
-        fields->port = 0;
-        fields->database.clear();
-        fields->user.clear();
-        if (errorMessage != 0) {
-            errorMessage->clear();
+        if (m_iniPath.isEmpty()) {
+            *fields = defaultConnectionFields();
+            if (errorMessage != 0) {
+                errorMessage->clear();
+            }
+            return true;
         }
-        return true;
+        const ConnectionIniStatus status = readConnectionIni(m_iniPath, fields, errorMessage);
+        if (status == ConnectionIniMissing) {
+            *fields = defaultConnectionFields();
+            if (errorMessage != 0) {
+                errorMessage->clear();
+            }
+            return true;
+        }
+        return status == ConnectionIniOk;
     }
 
     bool saveConnectionFields(const DbConnectionFields &fields, QString *errorMessage)
     {
-        Q_UNUSED(fields);
-        if (errorMessage != 0) {
-            errorMessage->clear();
+        if (!writeConnectionIni(m_iniPath, fields, errorMessage)) {
+            return false;
         }
         return true;
     }
@@ -52,9 +64,9 @@ public:
     bool testConnection(QString *errorMessage)
     {
         if (errorMessage != 0) {
-            errorMessage->clear();
+            *errorMessage = dbcfgTr("没有数据库驱动模块，不能连接驱动库。浏览仍使用内存数据。");
         }
-        return true;
+        return false;
     }
 
     bool fetchTablePage(const QString &tableName,
@@ -160,15 +172,44 @@ public:
     }
 
 private:
+    QString m_iniPath;
     mutable QMutex m_mutex;
     QHash<QString, DbTablePage> m_pages;
 };
 
 } // namespace
 
+namespace {
+
+LiveBackendFactory g_liveFactory = 0;
+
+} // namespace
+
 DbCfgBackend *createFakeBackend()
 {
     return new FakeBackend();
+}
+
+void installLiveBackendFactory(LiveBackendFactory factory)
+{
+    g_liveFactory = factory;
+}
+
+DbCfgBackend *createLiveBackend(const QString &iniPath, const QString &libraryDir)
+{
+    if (g_liveFactory == 0) {
+        return 0;
+    }
+    return g_liveFactory(iniPath, libraryDir);
+}
+
+DbCfgBackend *createArpDbBackend(const QString &iniPath, const QString &libraryDir)
+{
+    DbCfgBackend *live = createLiveBackend(iniPath, libraryDir);
+    if (live != 0) {
+        return live;
+    }
+    return createFakeBackend();
 }
 
 void destroyBackend(DbCfgBackend *backend)

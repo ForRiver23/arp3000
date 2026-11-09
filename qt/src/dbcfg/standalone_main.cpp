@@ -38,6 +38,10 @@ int main(int argc, char *argv[])
 
     QString libraryDir = parser.value(libraryDirOption);
 
+#if defined(ARP_DBCFG_WITH_ARP_DB)
+    arp::dbcfg::installLiveBackendFactory(&arp::dbcfg::createArpLiveBackend);
+#endif
+
     QMainWindow window;
     window.setWindowTitle(QCoreApplication::translate("arp.dbcfg", "数据库配置"));
 
