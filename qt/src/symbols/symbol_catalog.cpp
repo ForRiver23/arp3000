@@ -1,6 +1,7 @@
 #include "symbol_catalog.h"
 
 #include "symbol_equip_align.h"
+#include "symbol_schema_defaults.h"
 
 namespace arp
 {
@@ -59,14 +60,16 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
 
     SYMBOLGRPINFO primary;
     primary.GRPID = kGrpPrimary;
-    primary.GRPNAME = SymbolCatalog::tr("一次图元");
-    primary.REMARK = SymbolCatalog::tr("行业一次接线标准图元；GRATYPE 对齐 STDEQUIPTYPE.EQUIPTYPEID");
+    primary.GRPNAME = SymbolCatalog::tr("Primary equipment symbols");
+    primary.REMARK = SymbolCatalog::tr(
+        "Standard primary wiring symbols; GRATYPE aligns with STDEQUIPTYPE.EQUIPTYPEID");
     list.append(primary);
 
     SYMBOLGRPINFO newEnergy;
     newEnergy.GRPID = kGrpNewEnergy;
-    newEnergy.GRPNAME = SymbolCatalog::tr("新能源图元");
-    newEnergy.REMARK = SymbolCatalog::tr("光伏、风机、储能等新能源专用图元分组");
+    newEnergy.GRPNAME = SymbolCatalog::tr("New energy symbols");
+    newEnergy.REMARK = SymbolCatalog::tr(
+        "Photovoltaic, wind turbine, storage, and related new energy symbols");
     list.append(newEnergy);
 
     return list;
@@ -80,14 +83,14 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     p1.ID = 1;
     p1.GRPID = kGrpPrimary;
     p1.POLID = 0;
-    p1.REMARK = SymbolCatalog::tr("一次图元组缺省浏览策略");
+    p1.REMARK = SymbolCatalog::tr("Default browse policy for primary symbol group");
     list.append(p1);
 
     SYMBOLGRPPOLICYINFO p2;
     p2.ID = 2;
     p2.GRPID = kGrpNewEnergy;
     p2.POLID = 0;
-    p2.REMARK = SymbolCatalog::tr("新能源图元组缺省浏览策略");
+    p2.REMARK = SymbolCatalog::tr("Default browse policy for new energy symbol group");
     list.append(p2);
 
     return list;
@@ -99,65 +102,65 @@ QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
 
     list.append(makeStdEquipType(
         kEquipBreaker,
-        QString::fromUtf8("断路器"),
-        QString::fromUtf8("一次"),
-        QString::fromUtf8("CB")));
+        QString::fromLatin1("Breaker"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("CB")));
     list.append(makeStdEquipType(
         kEquipDisconnector,
-        QString::fromUtf8("隔离开关"),
-        QString::fromUtf8("一次"),
-        QString::fromUtf8("DS")));
+        QString::fromLatin1("Disconnector"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("DS")));
     list.append(makeStdEquipType(
         kEquipTransformer,
-        QString::fromUtf8("变压器"),
-        QString::fromUtf8("一次"),
-        QString::fromUtf8("TF")));
+        QString::fromLatin1("Transformer"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("TF")));
     list.append(makeStdEquipType(
         kEquipBusbar,
-        QString::fromUtf8("母线"),
-        QString::fromUtf8("一次"),
-        QString::fromUtf8("BUS")));
+        QString::fromLatin1("Busbar"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("BUS")));
     list.append(makeStdEquipType(
         kEquipGround,
-        QString::fromUtf8("接地"),
-        QString::fromUtf8("一次"),
-        QString::fromUtf8("GND")));
+        QString::fromLatin1("Ground"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("GND")));
 
     list.append(makeStdEquipType(
         kEquipPhotovoltaic,
-        QString::fromUtf8("光伏"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("PV")));
+        QString::fromLatin1("Photovoltaic"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("PV")));
     list.append(makeStdEquipType(
         kEquipWindTurbine,
-        QString::fromUtf8("风机"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("WT")));
+        QString::fromLatin1("Wind turbine"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("WT")));
     list.append(makeStdEquipType(
         kEquipEnergyStorage,
-        QString::fromUtf8("储能"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("ES")));
+        QString::fromLatin1("Energy storage"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("ES")));
     list.append(makeStdEquipType(
         kEquipInverter,
-        QString::fromUtf8("逆变器"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("INV")));
+        QString::fromLatin1("Inverter"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("INV")));
     list.append(makeStdEquipType(
         kEquipSvgReactive,
-        QString::fromUtf8("SVG无功"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("SVG")));
+        QString::fromLatin1("SVG reactive"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("SVG")));
     list.append(makeStdEquipType(
         kEquipBoxTransformer,
-        QString::fromUtf8("箱变"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("BOX")));
+        QString::fromLatin1("Box transformer"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("BOX")));
     list.append(makeStdEquipType(
         kEquipCombinerBox,
-        QString::fromUtf8("汇流箱"),
-        QString::fromUtf8("新能源"),
-        QString::fromUtf8("CBOX")));
+        QString::fromLatin1("Combiner box"),
+        schemaNewEnergyTag(),
+        QString::fromLatin1("CBOX")));
 
     return list;
 }

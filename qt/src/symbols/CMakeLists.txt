@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.5)
 
 # 本目录可单独配置。根工程用 add_subdirectory 引入时，不重复 project()。
+# 译文：由 studio 对 SymbolCatalog 上下文运行 lupdate，产出置于 qt/i18n/。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(arp_symbols LANGUAGES CXX)
 endif()
