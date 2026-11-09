@@ -2,7 +2,9 @@
 
 #include "demo_seed_data.h"
 #include "dual_net_status_bar.h"
+#include "monitor_filter_bar.h"
 #include "monitor_table_model.h"
+#include "monitor_view_filter.h"
 #include "proto_page_style.h"
 #include "record_bridge.h"
 
@@ -18,8 +20,10 @@ namespace proto_page {
 ProtoMonitorPage::ProtoMonitorPage(QWidget* parent)
     : QWidget(parent),
       status_bar_(new DualNetStatusBar(this)),
+      filter_bar_(new MonitorFilterBar(this)),
       table_view_(new QTableView(this)),
-      table_model_(new MonitorTableModel(this)) {
+      table_model_(new MonitorTableModel(this)),
+      source_records_() {
     setObjectName(QLatin1String("ProtoMonitorPage"));
     applyProtoPageStyle(this);
     bindTable();
@@ -27,12 +31,14 @@ ProtoMonitorPage::ProtoMonitorPage(QWidget* parent)
     QVBoxLayout* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
+    layout->addWidget(filter_bar_);
     layout->addWidget(status_bar_);
     layout->addWidget(table_view_, 1);
     setLayout(layout);
 
     connect(table_view_->selectionModel(), SIGNAL(selectionChanged(QItemSelection,QItemSelection)),
             this, SLOT(onSelectionChanged()));
+    connect(filter_bar_, SIGNAL(filterChanged()), this, SLOT(onFilterChanged()));
 }
 
 MonitorTableModel* ProtoMonitorPage::tableModel() const {
@@ -40,14 +46,15 @@ MonitorTableModel* ProtoMonitorPage::tableModel() const {
 }
 
 void ProtoMonitorPage::setReadOnlyRecords(const MonitorRecordList& records) {
-    table_model_->replaceRecords(records);
-    refreshStatusFromSelection();
+    source_records_ = records;
+    rebuildFilteredView();
 }
 
 void ProtoMonitorPage::appendReadOnlyRecord(const MonitorRecord& record) {
     MonitorRecord normalized = record;
     normalizeRecordForView(&normalized);
-    table_model_->appendRecord(normalized);
+    source_records_.append(normalized);
+    rebuildFilteredView();
 }
 
 void ProtoMonitorPage::loadDemoRecords() {
@@ -84,6 +91,15 @@ void ProtoMonitorPage::bindTable() {
 }
 
 void ProtoMonitorPage::onSelectionChanged() {
+    refreshStatusFromSelection();
+}
+
+void ProtoMonitorPage::onFilterChanged() {
+    rebuildFilteredView();
+}
+
+void ProtoMonitorPage::rebuildFilteredView() {
+    table_model_->replaceRecords(filterRecords(source_records_, filter_bar_->filter()));
     refreshStatusFromSelection();
 }
 

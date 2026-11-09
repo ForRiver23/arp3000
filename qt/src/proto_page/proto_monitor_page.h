@@ -4,13 +4,13 @@
 #include <QWidget>
 
 #include "aligned_record.h"
-
 class QTableView;
 
 namespace arp {
 namespace proto_page {
 
 class DualNetStatusBar;
+class MonitorFilterBar;
 class MonitorTableModel;
 
 class ProtoMonitorPage : public QWidget {
@@ -27,14 +27,18 @@ public:
 
 private slots:
     void onSelectionChanged();
+    void onFilterChanged();
 
 private:
     void bindTable();
     void refreshStatusFromSelection();
+    void rebuildFilteredView();
 
     DualNetStatusBar* status_bar_;
+    MonitorFilterBar* filter_bar_;
     QTableView* table_view_;
     MonitorTableModel* table_model_;
+    MonitorRecordList source_records_;
 };
 
 }  // namespace proto_page
