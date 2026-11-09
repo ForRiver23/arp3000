@@ -1,0 +1,115 @@
+#ifndef ARP_PROTOCOL_TYPES_H
+#define ARP_PROTOCOL_TYPES_H
+
+#include "arp/protocol/cxx11.h"
+
+#include <QtCore/QByteArray>
+#include <QtCore/QDateTime>
+#include <QtCore/QString>
+#include <QtCore/QVector>
+#include <QtGlobal>
+
+namespace arp {
+namespace protocol {
+
+enum LinkState {
+    LinkStateDown = 0,
+    LinkStateOpening = 1,
+    LinkStateUp = 2,
+    LinkStateStopped = 3,
+    LinkStateTimeout = 4
+};
+
+enum SessionError {
+    SessionOk = 0,
+    SessionNeedMore = 1,
+    SessionBadChecksum = 2,
+    SessionBadLength = 3,
+    SessionBadFrame = 4,
+    SessionUnexpected = 5,
+    SessionTimeout = 6,
+    SessionRetryExceeded = 7,
+    SessionBusy = 8,
+    SessionRejected = 9,
+    SessionTransactionMismatch = 10,
+    SessionNotConfigured = 11
+};
+
+// 点角色只对应已有四遥表，不新建点表。
+enum PointRole {
+    RoleNone = 0,
+    RoleDigital = 1,     // RTDIGITAL
+    RoleAnalog = 2,      // RTANALOG
+    RoleProtection = 3,  // 保护事件，FUN/INF 仍取 RTDIGITAL
+    RoleCommand = 4,     // RTCONTROL
+    RoleSetpoint = 5,    // ARPSET
+    RolePower = 6        // RTPOWER
+};
+
+// IEC 60870-5-104 的 t1/t2/t3，以及其他规约的应答超时与重发。
+// ackTimeoutMs = t1，ackDelayMs = t2，idleTimeoutMs = t3。
+// retryLimit 是首次发送之后允许的重发次数。
+struct TimeoutConfig {
+    int ackTimeoutMs;
+    int retryLimit;
+    int ackDelayMs;
+    int idleTimeoutMs;
+
+    TimeoutConfig()
+        : ackTimeoutMs(15000)
+        , retryLimit(3)
+        , ackDelayMs(10000)
+        , idleTimeoutMs(20000)
+    {
+    }
+};
+
+inline TimeoutConfig defaultTimeoutConfig()
+{
+    return TimeoutConfig();
+}
+
+// 名称来自 PROTOCOLS / STDPROTOCOL，由调用方填入。本模块不建协议表。
+struct ProtocolName {
+    qint64 protocolsId;     // PROTOCOLS.ID
+    qint64 protocolId;      // PROTOCOLS.PROTOCOLID，亦对应 STDPROTOCOL.PROTOCOLID
+    QString protocolName;   // PROTOCOLS.PROTOCOLNAME / STDPROTOCOL.PROTOCOLNAME
+    QString realProtocolId; // PROTOCOLS.REALPROTOCOLID
+    QString tagInfo;        // STDPROTOCOL.TAGINFO
+
+    ProtocolName()
+        : protocolsId(0)
+        , protocolId(0)
+    {
+    }
+};
+
+struct SessionTick {
+    SessionError error;
+    LinkState linkState;
+    QVector<QByteArray> sendFrames;
+
+    SessionTick()
+        : error(SessionOk)
+        , linkState(LinkStateDown)
+    {
+    }
+};
+
+inline bool fitsOctet(int value)
+{
+    return value >= 0 && value <= 255;
+}
+
+inline bool deadlineReached(qint64 nowMs, qint64 sentAtMs, int timeoutMs)
+{
+    if (nowMs < sentAtMs) {
+        return false;
+    }
+    return (nowMs - sentAtMs) >= static_cast<qint64>(timeoutMs);
+}
+
+}  // namespace protocol
+}  // namespace arp
+
+#endif

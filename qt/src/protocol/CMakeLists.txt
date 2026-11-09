@@ -1,0 +1,66 @@
+cmake_minimum_required(VERSION 3.5)
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# 单独配置本目录时建立工程。被 add_subdirectory 引入时不再调用 project()，避免嵌套。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(arp_protocol LANGUAGES CXX)
+endif()
+
+if(NOT CMAKE_CXX_STANDARD EQUAL 11)
+    message(FATAL_ERROR "arp_protocol requires CMAKE_CXX_STANDARD 11")
+endif()
+
+find_package(Qt5 REQUIRED COMPONENTS Core)
+
+add_library(arp_protocol
+    src/session.cpp
+    src/port_link.cpp
+    src/cp56time.cpp
+    src/iec103_session.cpp
+    src/iec104_session.cpp
+    src/modbus_codec.cpp
+    src/modbus_rtu_session.cpp
+    src/modbus_tcp_session.cpp
+    src/can_session.cpp
+)
+
+target_include_directories(arp_protocol
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(arp_protocol PUBLIC Qt5::Core)
+
+set_target_properties(arp_protocol PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_compile_definitions(arp_protocol
+    PRIVATE
+        QT_NO_CAST_FROM_ASCII
+        QT_NO_CAST_TO_ASCII
+)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(arp_protocol PRIVATE -Wall -Wextra -Werror)
+endif()
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    enable_testing()
+    add_executable(arp_protocol_roundtrip tests/roundtrip.cpp)
+    target_link_libraries(arp_protocol_roundtrip PRIVATE arp_protocol)
+    set_target_properties(arp_protocol_roundtrip PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(arp_protocol_roundtrip PRIVATE -Wall -Wextra -Werror)
+    endif()
+    add_test(NAME protocol_roundtrip COMMAND arp_protocol_roundtrip)
+endif()
