@@ -1,0 +1,232 @@
+#include "sample_data.h"
+
+#include "field_rules.h"
+#include "schema.h"
+#include "store.h"
+#include "textutil.h"
+
+namespace {
+
+bool setColumn(QVector<QString>* row, const TableDef* def, const char* name,
+               const QString& value, QString* error) {
+    if (def == nullptr || row == nullptr) {
+        return false;
+    }
+    const int index = def->indexOf(QString::fromLatin1(name));
+    if (index < 0) {
+        if (error != nullptr) {
+            *error = QString::fromLatin1(name);
+        }
+        return false;
+    }
+    (*row)[index] = value;
+    return true;
+}
+
+void setIf(QVector<QString>* row, const TableDef* def, const char* name, const QString& value) {
+    if (def == nullptr || row == nullptr) {
+        return;
+    }
+    const int index = def->indexOf(QString::fromLatin1(name));
+    if (index >= 0) {
+        (*row)[index] = value;
+    }
+}
+
+bool commit(StudioStore* store, const char* table, const QVector<QString>& row, QString* error) {
+    return store->appendSample(QString::fromLatin1(table), row, error);
+}
+
+bool addPoint(StudioStore* store, const char* table, const char* pk, const char* id,
+              const char* equipId, const char* unitId, QString* error) {
+    const QString tableName = QString::fromLatin1(table);
+    const TableDef* def = findTable(tableName);
+    QVector<QString> row = store->blankRow(tableName);
+    if (def == nullptr || row.size() != def->columns.size()) {
+        if (error != nullptr) {
+            *error = zh("缺少点表");
+        }
+        return false;
+    }
+    if (!setColumn(&row, def, pk, QString::fromLatin1(id), error)) {
+        return false;
+    }
+    setIf(&row, def, "SITEID", QString::fromLatin1("1"));
+    setIf(&row, def, "BAYID", QString::fromLatin1("1"));
+    setIf(&row, def, "EQUIPID", QString::fromLatin1(equipId));
+    setIf(&row, def, "UNITID", QString::fromLatin1(unitId));
+    setIf(&row, def, "NODEALIAID", QString::fromLatin1("1"));
+    setIf(&row, def, "UNITMODELID", QString::fromLatin1("1"));
+    setIf(&row, def, "POINTID", QString::fromLatin1(id));
+    return commit(store, table, row, error);
+}
+
+}  // namespace
+
+bool fillSampleData(StudioStore* store, QString* error) {
+    if (store == nullptr) {
+        return false;
+    }
+
+    /* 厂站名称、节点地址和口令不写入示例。树和表格用编号显示。 */
+    {
+        const TableDef* def = findTable(QLatin1String("CFGSITE"));
+        QVector<QString> row = store->blankRow(QLatin1String("CFGSITE"));
+        if (!setColumn(&row, def, "SITEID", QString::fromLatin1("1"), error)
+            || !setColumn(&row, def, "SITETYPE", QString::fromLatin1("1"), error)
+            || !commit(store, "CFGSITE", row, error)) {
+            return false;
+        }
+    }
+    {
+        const TableDef* def = findTable(QLatin1String("CFGBAY"));
+        QVector<QString> row = store->blankRow(QLatin1String("CFGBAY"));
+        if (!setColumn(&row, def, "BAYID", QString::fromLatin1("1"), error)
+            || !setColumn(&row, def, "SITEID", QString::fromLatin1("1"), error)
+            || !setColumn(&row, def, "ABNORMALFLASHFLAG", QString::fromLatin1("0"), error)
+            || !commit(store, "CFGBAY", row, error)) {
+            return false;
+        }
+    }
+    {
+        const TableDef* def = findTable(QLatin1String("CFGEQUIP"));
+        QVector<QString> first = store->blankRow(QLatin1String("CFGEQUIP"));
+        QVector<QString> second = store->blankRow(QLatin1String("CFGEQUIP"));
+        if (!setColumn(&first, def, "EQUIPID", QString::fromLatin1("1"), error)
+            || !setColumn(&first, def, "BAYID", QString::fromLatin1("1"), error)
+            || !setColumn(&first, def, "LINKUNITID", QString::fromLatin1("1"), error)
+            || !setColumn(&first, def, "ABNORMALFLASHFLAG", QString::fromLatin1("0"), error)
+            || !commit(store, "CFGEQUIP", first, error)) {
+            return false;
+        }
+        if (!setColumn(&second, def, "EQUIPID", QString::fromLatin1("2"), error)
+            || !setColumn(&second, def, "BAYID", QString::fromLatin1("1"), error)
+            || !setColumn(&second, def, "LINKUNITID", QString::fromLatin1("2"), error)
+            || !setColumn(&second, def, "ABNORMALFLASHFLAG", QString::fromLatin1("1"), error)
+            || !commit(store, "CFGEQUIP", second, error)) {
+            return false;
+        }
+    }
+    {
+        const TableDef* def = findTable(QLatin1String("RTUNITINFO"));
+        for (int i = 1; i <= 2; ++i) {
+            QVector<QString> row = store->blankRow(QLatin1String("RTUNITINFO"));
+            const QString id = QString::number(i);
+            const QString online = i == 1 ? QString::fromLatin1("1") : QString::fromLatin1("0");
+            if (!setColumn(&row, def, "UNITID", id, error)
+                || !setColumn(&row, def, "SITEID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "BAYID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "UNITMODELID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "ONLINESTATUS", online, error)
+                || !commit(store, "RTUNITINFO", row, error)) {
+                return false;
+            }
+        }
+    }
+
+    if (!addPoint(store, "RTANALOG", "YCSIGNALID", "1", "1", "1", error)
+        || !addPoint(store, "RTDIGITAL", "YXSIGNALID", "1", "1", "1", error)
+        || !addPoint(store, "RTCONTROL", "CTRLSIGNALID", "1", "1", "1", error)
+        || !addPoint(store, "RTPOWER", "YMSIGNALID", "1", "1", "1", error)
+        || !addPoint(store, "ARPSET", "YSSIGNALID", "1", "1", "1", error)
+        || !addPoint(store, "RTANALOG", "YCSIGNALID", "2", "2", "2", error)) {
+        return false;
+    }
+
+    {
+        const TableDef* def = findTable(QLatin1String("PROTOCOLS"));
+        const char* ids[] = {"1", "2", "3", "4"};
+        const char* protocolIds[] = {"103", "104", "3", "4"};
+        const char* names[] = {"IEC 103", "IEC 104", "Modbus RTU", "Modbus TCP"};
+        for (int i = 0; i < 4; ++i) {
+            QVector<QString> row = store->blankRow(QLatin1String("PROTOCOLS"));
+            if (!setColumn(&row, def, "ID", QString::fromLatin1(ids[i]), error)
+                || !setColumn(&row, def, "PROTOCOLID", QString::fromLatin1(protocolIds[i]), error)
+                || !setColumn(&row, def, "PROTOCOLNAME", QString::fromLatin1(names[i]), error)
+                || !setColumn(&row, def, "REALPROTOCOLID", QString::fromLatin1(protocolIds[i]), error)
+                || !commit(store, "PROTOCOLS", row, error)) {
+                return false;
+            }
+        }
+    }
+    {
+        const TableDef* def = findTable(QLatin1String("CFGCOMMPORT"));
+        const char* ids[] = {"1", "2", "3"};
+        const char* types[] = {"1", "2", "3"};
+        const char* names[] = {"串口", "网口", "CAN"};
+        const char* protocols[] = {"103", "104", "3"};
+        for (int i = 0; i < 3; ++i) {
+            QVector<QString> row = store->blankRow(QLatin1String("CFGCOMMPORT"));
+            if (!setColumn(&row, def, "PORTID", QString::fromLatin1(ids[i]), error)
+                || !setColumn(&row, def, "NODEALIAID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "SITEID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "PORTINSECTID", QString::fromLatin1(ids[i]), error)
+                || !setColumn(&row, def, "PORTNAME", zh(names[i]), error)
+                || !setColumn(&row, def, "PORTTYPE", QString::fromLatin1(types[i]), error)
+                || !setColumn(&row, def, "PORTPROTOCOLID", QString::fromLatin1(protocols[i]), error)
+                || !setColumn(&row, def, "IFOPENED", QString::fromLatin1("1"), error)) {
+                return false;
+            }
+            if (i == 0) {
+                setIf(&row, def, "PARAASYNBAUD", QString::fromLatin1("9600"));
+                setIf(&row, def, "PARAASYNDATABIT", QString::fromLatin1("8"));
+                setIf(&row, def, "PARAASYNSTOPBIT", QString::fromLatin1("1"));
+            }
+            if (i == 2) {
+                setIf(&row, def, "PARACANSPEED", QString::fromLatin1("500"));
+            }
+            if (!commit(store, "CFGCOMMPORT", row, error)) {
+                return false;
+            }
+        }
+    }
+    {
+        const TableDef* def = findTable(QLatin1String("RTNODEINFO"));
+        for (int i = 1; i <= 2; ++i) {
+            QVector<QString> row = store->blankRow(QLatin1String("RTNODEINFO"));
+            const QString id = QString::number(i);
+            const bool host = i == 1;
+            if (!setColumn(&row, def, "NODEID", id, error)
+                || !setColumn(&row, def, "NODEALIAID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "SITEID", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "NODETYPE", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "HOSTSLAVEPROP", host ? QString::fromLatin1("1") : QString::fromLatin1("0"), error)
+                || !setColumn(&row, def, "BDOUBLENET", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "CARD1STATUS", QString::fromLatin1("1"), error)
+                || !setColumn(&row, def, "CARD2STATUS", host ? QString::fromLatin1("1") : QString::fromLatin1("0"), error)
+                || !setColumn(&row, def, "NODESTATUS", host ? QString::fromLatin1("1") : QString::fromLatin1("0"), error)
+                || !commit(store, "RTNODEINFO", row, error)) {
+                return false;
+            }
+        }
+    }
+    {
+        const TableDef* groupDef = findTable(QLatin1String("CFGSYSUSERGROUP"));
+        QVector<QString> group = store->blankRow(QLatin1String("CFGSYSUSERGROUP"));
+        if (!setColumn(&group, groupDef, "ID", QString::fromLatin1("1"), error)
+            || !commit(store, "CFGSYSUSERGROUP", group, error)) {
+            return false;
+        }
+        const TableDef* userDef = findTable(QLatin1String("CFGSYSUSER"));
+        QVector<QString> user = store->blankRow(QLatin1String("CFGSYSUSER"));
+        if (!setColumn(&user, userDef, "PERSONID", QString::fromLatin1("1"), error)
+            || !setColumn(&user, userDef, "USERGROUPID", QString::fromLatin1("1"), error)
+            || !setColumn(&user, userDef, "USERAUTHORITY", QString::fromLatin1("0"), error)
+            || !commit(store, "CFGSYSUSER", user, error)) {
+            return false;
+        }
+    }
+
+    const QStringList categories = studioMessageCategories();
+    for (int i = 0; i < categories.size(); ++i) {
+        MessageRecord message;
+        message.timeText = QString::fromLatin1("2026-01-01 08:00:%1").arg(i, 2, 10, QLatin1Char('0'));
+        message.direction = (i % 2 == 0) ? zh("上行") : zh("下行");
+        message.moduleName = (i % 2 == 0) ? zh("前置") : zh("采集");
+        message.netName = (i % 2 == 0) ? zh("A网") : zh("B网");
+        message.category = categories.at(i);
+        message.hexText = QString::fromLatin1("0%1 00 01 02").arg(i);
+        store->appendMessage(message);
+    }
+    return true;
+}
