@@ -40,7 +40,8 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    CommCfgStyle::polish(root);
+    root->setSpacing(1);
+    root->setContentsMargins(1, 1, 1, 1);
 
     m_nodePanel = new CommCfgNodePanel(this);
     m_sysPanel = new CommCfgSysNetPanel(this);
@@ -48,7 +49,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
     tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
-    tables->setHandleWidth(4);
+    tables->setHandleWidth(3);
     tables->setChildrenCollapsible(false);
     tables->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
@@ -57,16 +58,17 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     CommCfgStyle::polish(portLayout);
 
     QHBoxLayout *portToolbar = new QHBoxLayout();
-    CommCfgStyle::polish(portToolbar);
+    portToolbar->setSpacing(2);
+    portToolbar->setContentsMargins(0, 0, 0, 0);
     portToolbar->addWidget(new QLabel(tr("端口模板："), portBox));
     m_portModelCombo = new QComboBox(portBox);
-    portToolbar->addWidget(m_portModelCombo, 1);
-    portLayout->addLayout(portToolbar);
-
+    m_portModelCombo->setMaximumWidth(240);
+    portToolbar->addWidget(m_portModelCombo, 0);
     m_portModelHint = new QLabel(portBox);
-    m_portModelHint->setWordWrap(true);
+    m_portModelHint->setWordWrap(false);
     m_portModelHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-    portLayout->addWidget(m_portModelHint);
+    portToolbar->addWidget(m_portModelHint, 1);
+    portLayout->addLayout(portToolbar);
 
     m_portView = new QTableView(portBox);
     m_portView->setObjectName(QString::fromLatin1("grid.CFGCOMMPORT"));
@@ -81,7 +83,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     QVBoxLayout *unitLayout = new QVBoxLayout(unitBox);
     CommCfgStyle::polish(unitLayout);
     QLabel *unitHint = new QLabel(tr("主备端口区段、A/B 通道占用遥信和遥信状态可编辑。"), unitBox);
-    unitHint->setWordWrap(true);
+    unitHint->setWordWrap(false);
     unitHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     unitLayout->addWidget(unitHint);
 
@@ -102,7 +104,8 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     QWidget *main = new QWidget(this);
     main->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     QVBoxLayout *mainLayout = new QVBoxLayout(main);
-    CommCfgStyle::polish(mainLayout);
+    mainLayout->setSpacing(1);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->addWidget(m_sysPanel);
     mainLayout->addWidget(m_nodePanel->formWidget());
     mainLayout->addWidget(tables, 1);
@@ -141,7 +144,7 @@ void CommCfgPage::showEvent(QShowEvent *event)
         unitHeader->applyColumnPolicy();
     }
     if (!m_bodySized && m_bodySplit && m_bodySplit->width() > 80) {
-        int side = 112;
+        int side = 104;
         if (side > m_bodySplit->width() / 6) {
             side = m_bodySplit->width() / 6;
         }

@@ -18,29 +18,37 @@ CommCfgSysNetPanel::CommCfgSysNetPanel(QWidget *parent)
       m_abHint(0)
 {
     QVBoxLayout *root = new QVBoxLayout(this);
-    CommCfgStyle::polish(root);
+    root->setSpacing(0);
+    root->setContentsMargins(0, 0, 0, 0);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
     QGroupBox *box = new QGroupBox(tr("系统网络"), this);
+    box->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
     QGridLayout *grid = new QGridLayout(box);
     CommCfgStyle::polish(grid);
 
     grid->addWidget(new QLabel(tr("网络模式"), box), 0, 0);
     m_netMode = new QSpinBox(box);
     m_netMode->setRange(0, 9);
+    m_netMode->setMaximumWidth(64);
     grid->addWidget(m_netMode, 0, 1);
 
     grid->addWidget(new QLabel(tr("A网遥信"), box), 0, 2);
     m_aNetYxId = new QSpinBox(box);
     m_aNetYxId->setRange(0, 2147483647);
+    m_aNetYxId->setMaximumWidth(96);
     grid->addWidget(m_aNetYxId, 0, 3);
 
     grid->addWidget(new QLabel(tr("B网遥信"), box), 0, 4);
     m_bNetYxId = new QSpinBox(box);
     m_bNetYxId->setRange(0, 2147483647);
+    m_bNetYxId->setMaximumWidth(96);
     grid->addWidget(m_bNetYxId, 0, 5);
 
     m_abHint = new QLabel(box);
-    m_abHint->setWordWrap(true);
-    grid->addWidget(m_abHint, 1, 0, 1, 6);
+    m_abHint->setWordWrap(false);
+    m_abHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    grid->addWidget(m_abHint, 0, 6);
+    grid->setColumnStretch(6, 1);
 
     root->addWidget(box);
 
