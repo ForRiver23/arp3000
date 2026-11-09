@@ -1,0 +1,504 @@
+#include "arp/rtdb/rtdb_mng.h"
+
+#include <atomic>
+#include <ctime>
+#include <cstdio>
+
+#include <QCoreApplication>
+#include <QThread>
+
+namespace {
+
+int g_failed = 0;
+
+void expectTrue(bool cond, const char *name)
+{
+    if (!cond) {
+        std::fprintf(stderr, "FAIL %s\n", name);
+        g_failed += 1;
+    }
+}
+
+void expectEq(long long actual, long long expected, const char *name)
+{
+    if (actual != expected) {
+        std::fprintf(stderr,
+                     "FAIL %s actual=%lld expected=%lld\n",
+                     name,
+                     actual,
+                     expected);
+        g_failed += 1;
+    }
+}
+
+void expectStatus(arp::rtdb::WriteStatus actual,
+                  arp::rtdb::WriteStatus expected,
+                  const char *name)
+{
+    expectEq(static_cast<long long>(actual), static_cast<long long>(expected), name);
+}
+
+void expectDouble(double actual, double expected, const char *name)
+{
+    if (actual != expected) {
+        std::fprintf(stderr, "FAIL %s double mismatch\n", name);
+        g_failed += 1;
+    }
+}
+
+using arp::rtdb::AnalogValue;
+using arp::rtdb::Capacity;
+using arp::rtdb::CommandValue;
+using arp::rtdb::DigitalValue;
+using arp::rtdb::RtdbMng;
+using arp::rtdb::SoeValue;
+using arp::rtdb::WriteStatus;
+using arp::rtdb::kAlreadyOpen;
+using arp::rtdb::kBadArgument;
+using arp::rtdb::kNoSlot;
+using arp::rtdb::kNotOpen;
+using arp::rtdb::kOk;
+using arp::rtdb::kQueueFull;
+
+Capacity capOf(int analog, int digital, int yc, int yx, int soe, int command)
+{
+    Capacity capacity;
+    capacity.analogPoints = analog;
+    capacity.digitalPoints = digital;
+    capacity.ycQueue = yc;
+    capacity.yxQueue = yx;
+    capacity.soeQueue = soe;
+    capacity.commandQueue = command;
+    return capacity;
+}
+
+AnalogValue makeYc(std::int64_t id, double realValue, std::int64_t status, std::int64_t timeTag)
+{
+    AnalogValue value;
+    value.YCSIGNALID = id;
+    value.REALVALUE = realValue;
+    value.STATUS = status;
+    value.CURRENTTIMETAG = timeTag;
+    return value;
+}
+
+DigitalValue makeYx(std::int64_t id, double realValue, std::int64_t status, std::int64_t timeTag)
+{
+    DigitalValue value;
+    value.YXSIGNALID = id;
+    value.REALVALUE = realValue;
+    value.STATUS = status;
+    value.CURRENTTIMETAG = timeTag;
+    return value;
+}
+
+SoeValue makeSoe(std::int64_t id, double realValue, std::int64_t status, std::int64_t timeTag)
+{
+    SoeValue value;
+    value.YXSIGNALID = id;
+    value.REALVALUE = realValue;
+    value.STATUS = status;
+    value.CURRENTTIMETAG = timeTag;
+    return value;
+}
+
+CommandValue makeCommand(std::int64_t id,
+                         std::int64_t controlType,
+                         std::int64_t operType,
+                         double setting)
+{
+    CommandValue value;
+    value.CTRLSIGNALID = id;
+    value.CONTROLTYPE = controlType;
+    value.OPERTYPE = operType;
+    value.SETTINGVALUE = setting;
+    return value;
+}
+
+void reopen(const Capacity &capacity, const char *name)
+{
+    RtdbMng::instance().close();
+    expectStatus(RtdbMng::instance().open(capacity), kOk, name);
+}
+
+void testClosed()
+{
+    RtdbMng &db = RtdbMng::instance();
+    db.close();
+    expectTrue(!db.isOpen(), "closed");
+    expectEq(db.sharedBytes(), 0, "closed bytes");
+    const AnalogValue analog = makeYc(1, 1.0, 0, 0);
+    expectStatus(db.writeYc(analog), kNotOpen, "write closed");
+    AnalogValue out = makeYc(0, 0.0, 0, 0);
+    expectTrue(!db.readYc(1, &out), "read closed");
+    expectTrue(!db.popYc(&out), "pop closed");
+    expectTrue(!db.popYx(nullptr), "null pop yx");
+    expectTrue(!db.readYc(1, nullptr), "null read");
+}
+
+void testZeroCapacity()
+{
+    RtdbMng &db = RtdbMng::instance();
+    db.close();
+    Capacity empty;
+    expectStatus(db.open(empty), kOk, "empty open");
+    expectTrue(db.sharedBytes() > 0, "empty bytes");
+    expectStatus(db.writeYc(makeYc(1, 1.0, 0, 1)), kNoSlot, "empty yc");
+    expectStatus(db.writeYx(makeYx(1, 1.0, 0, 1)), kNoSlot, "empty yx");
+    expectStatus(db.writeSoe(makeSoe(1, 1.0, 0, 1)), kQueueFull, "empty soe");
+    expectStatus(db.writeCommand(makeCommand(1, 1, 1, 1.0)), kQueueFull, "empty command");
+}
+
+void testFourQueues()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(8, 8, 8, 8, 8, 8), "four open");
+    const std::uint32_t small = db.sharedBytes();
+
+    expectStatus(db.writeYc(makeYc(0, 0.0, 0, 0)), kOk, "yc zero id");
+    expectStatus(db.writeYc(makeYc(10000000000LL, 12.5, 0x21, 1710000000123LL)), kOk, "yc big");
+    expectStatus(db.writeYc(makeYc(10000000000LL, 2.0, 4, 1710000000999LL)), kOk, "yc update");
+
+    AnalogValue yc = makeYc(0, 0.0, 0, 0);
+    expectTrue(db.readYc(10000000000LL, &yc), "read yc");
+    expectDouble(yc.REALVALUE, 2.0, "yc value");
+    expectEq(yc.STATUS, 4, "yc status");
+    expectEq(yc.CURRENTTIMETAG, 1710000000999LL, "yc time");
+    expectEq(db.analogCount(), 2, "analog count");
+    expectEq(db.ycCount(), 3, "yc depth");
+
+    expectTrue(db.popYc(&yc), "pop yc 0");
+    expectEq(yc.YCSIGNALID, 0, "fifo id 0");
+    expectTrue(db.popYc(&yc), "pop yc 1");
+    expectDouble(yc.REALVALUE, 12.5, "fifo old value");
+    expectTrue(db.popYc(&yc), "pop yc 2");
+    expectDouble(yc.REALVALUE, 2.0, "fifo new value");
+    expectTrue(!db.popYc(&yc), "yc empty");
+    expectTrue(db.readYc(10000000000LL, &yc), "image remains");
+    expectDouble(yc.REALVALUE, 2.0, "image value");
+
+    expectStatus(db.writeYx(makeYx(7, 1.0, 8, 1711111111111LL)), kOk, "yx");
+    expectStatus(db.writeSoe(makeSoe(7, 0.0, 8, 1711111111222LL)), kOk, "soe");
+    DigitalValue yx = makeYx(0, 0.0, 0, 0);
+    expectTrue(db.readYx(7, &yx), "read yx");
+    expectDouble(yx.REALVALUE, 1.0, "yx unchanged by soe");
+    expectEq(yx.CURRENTTIMETAG, 1711111111111LL, "yx time");
+    expectEq(db.digitalCount(), 1, "digital count");
+    expectEq(db.soeCount(), 1, "soe depth");
+    expectTrue(!db.readYx(99, &yx), "missing yx");
+
+    SoeValue soe = makeSoe(0, 0.0, 0, 0);
+    expectTrue(db.popSoe(&soe), "pop soe");
+    expectEq(soe.YXSIGNALID, 7, "soe id");
+    expectDouble(soe.REALVALUE, 0.0, "soe value");
+    expectEq(soe.STATUS, 8, "soe status");
+    expectEq(soe.CURRENTTIMETAG, 1711111111222LL, "soe time");
+    expectTrue(db.popYx(&yx), "pop yx");
+    expectDouble(yx.REALVALUE, 1.0, "yx queue value");
+
+    expectStatus(db.writeCommand(makeCommand(42, 3, 1, -12.5)), kOk, "command");
+    CommandValue command = makeCommand(0, 0, 0, 0.0);
+    expectTrue(db.popCommand(&command), "pop command");
+    expectEq(command.CTRLSIGNALID, 42, "ctrl id");
+    expectEq(command.CONTROLTYPE, 3, "control type");
+    expectEq(command.OPERTYPE, 1, "oper type");
+    expectDouble(command.SETTINGVALUE, -12.5, "setting");
+    expectTrue(!db.popCommand(&command), "command empty");
+
+    expectEq(db.ycCount(), 0, "yc drained");
+    expectEq(db.yxCount(), 0, "yx drained");
+    expectEq(db.soeCount(), 0, "soe drained");
+    expectEq(db.commandCount(), 0, "command drained");
+
+    db.close();
+    expectStatus(db.open(capOf(32, 32, 32, 32, 32, 32)), kOk, "reopen larger");
+    expectTrue(db.sharedBytes() > small, "runtime capacity");
+    expectTrue(!db.readYc(10000000000LL, &yc), "reopen clears image");
+}
+
+void testBackpressure()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(4, 4, 1, 1, 1, 1), "backpressure open");
+
+    expectStatus(db.writeYc(makeYc(1, 1.0, 1, 10)), kOk, "yc first");
+    expectStatus(db.writeYc(makeYc(1, 9.0, 2, 11)), kQueueFull, "yc full keeps image");
+    AnalogValue yc = makeYc(0, 0.0, 0, 0);
+    expectTrue(db.readYc(1, &yc), "yc still there");
+    expectDouble(yc.REALVALUE, 1.0, "yc old value kept");
+    expectEq(yc.STATUS, 1, "yc old status kept");
+    expectEq(yc.CURRENTTIMETAG, 10, "yc old time kept");
+    expectStatus(db.writeYc(makeYc(2, 3.0, 1, 12)), kQueueFull, "new yc blocked");
+    expectTrue(!db.readYc(2, &yc), "blocked yc absent");
+    expectEq(db.analogCount(), 1, "analog count held");
+    expectEq(db.ycCount(), 1, "yc depth held");
+
+    expectStatus(db.writeYx(makeYx(5, 1.0, 1, 20)), kOk, "yx first");
+    expectStatus(db.writeYx(makeYx(5, 0.0, 2, 21)), kQueueFull, "yx full");
+    DigitalValue yx = makeYx(0, 0.0, 0, 0);
+    expectTrue(db.readYx(5, &yx), "yx kept");
+    expectDouble(yx.REALVALUE, 1.0, "yx value kept");
+
+    expectStatus(db.writeSoe(makeSoe(5, 1.0, 1, 30)), kOk, "soe first");
+    expectStatus(db.writeSoe(makeSoe(5, 0.0, 1, 31)), kQueueFull, "soe full");
+    expectEq(db.soeCount(), 1, "soe depth held");
+    expectDouble(yx.REALVALUE, 1.0, "soe full leaves yx");
+    expectTrue(db.readYx(5, &yx), "yx after soe full");
+    expectDouble(yx.REALVALUE, 1.0, "yx value after soe");
+
+    expectStatus(db.writeCommand(makeCommand(8, 1, 2, 1.5)), kOk, "command first");
+    expectStatus(db.writeCommand(makeCommand(9, 1, 2, 2.5)), kQueueFull, "command full");
+    expectEq(db.commandCount(), 1, "command depth held");
+
+    // 一条队列满，不挡住其余三条的已有数据，取出后可以继续写。
+    expectTrue(db.popYc(&yc), "pop to relieve yc");
+    expectStatus(db.writeYc(makeYc(1, 4.0, 3, 40)), kOk, "yc after pop");
+    expectTrue(db.readYc(1, &yc), "yc updated after relief");
+    expectDouble(yc.REALVALUE, 4.0, "yc relieved value");
+
+    expectEq(db.yxCount(), 1, "yx still full");
+    expectEq(db.soeCount(), 1, "soe still full");
+    expectEq(db.commandCount(), 1, "command still full");
+}
+
+void testSlotFull()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(1, 1, 4, 4, 1, 1), "slot open");
+    expectStatus(db.writeYc(makeYc(1, 1.0, 0, 1)), kOk, "slot first");
+    expectStatus(db.writeYc(makeYc(2, 2.0, 0, 2)), kNoSlot, "slot full");
+    AnalogValue yc = makeYc(0, 0.0, 0, 0);
+    expectTrue(db.readYc(1, &yc), "first slot");
+    expectTrue(!db.readYc(2, &yc), "second absent");
+    expectEq(db.ycCount(), 1, "queue not filled by rejected point");
+}
+
+void testManyPoints()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(128, 1, 128, 1, 1, 1), "many open");
+    for (int i = 0; i < 100; ++i) {
+        const std::int64_t id = static_cast<std::int64_t>(i) * 17 + 3;
+        const WriteStatus status = db.writeYc(makeYc(id, static_cast<double>(i), i, 1000 + i));
+        expectStatus(status, kOk, "many write");
+    }
+    expectEq(db.analogCount(), 100, "many count");
+    expectEq(db.ycCount(), 100, "many depth");
+    for (int i = 0; i < 100; ++i) {
+        const std::int64_t id = static_cast<std::int64_t>(i) * 17 + 3;
+        AnalogValue yc = makeYc(0, 0.0, 0, 0);
+        expectTrue(db.readYc(id, &yc), "many read");
+        expectEq(yc.YCSIGNALID, id, "many id");
+        expectDouble(yc.REALVALUE, static_cast<double>(i), "many value");
+        expectTrue(db.popYc(&yc), "many pop");
+        expectEq(yc.YCSIGNALID, id, "many fifo");
+        expectEq(yc.STATUS, i, "many status");
+        expectEq(yc.CURRENTTIMETAG, 1000 + i, "many time");
+    }
+    AnalogValue missing = makeYc(0, 0.0, 0, 0);
+    expectTrue(!db.readYc(2, &missing), "many missing");
+    expectTrue(!db.popYc(&missing), "many empty");
+}
+
+void testOpenGuards()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(2, 2, 2, 2, 2, 2), "guard open");
+    expectStatus(db.writeYc(makeYc(3, 1.5, 6, 7)), kOk, "guard write");
+    Capacity negative = capOf(2, 2, 2, 2, 2, 2);
+    negative.commandQueue = -3;
+    expectStatus(db.open(negative), kAlreadyOpen, "second open");
+    AnalogValue yc = makeYc(0, 0.0, 0, 0);
+    expectTrue(db.readYc(3, &yc), "second open keeps data");
+    expectDouble(yc.REALVALUE, 1.5, "kept value");
+
+    db.close();
+    expectStatus(db.open(negative), kBadArgument, "negative capacity");
+    expectTrue(!db.isOpen(), "still closed");
+
+    Capacity huge;
+    huge.analogPoints = 2000000000;
+    huge.digitalPoints = 2000000000;
+    expectStatus(db.open(huge), kBadArgument, "overflow capacity");
+    expectTrue(!db.isOpen(), "overflow closed");
+}
+
+class YxWriter : public QThread {
+public:
+    YxWriter(int first, int count)
+        : m_first(first)
+        , m_count(count)
+        , m_ok(true)
+    {
+    }
+
+    void run() override
+    {
+        for (int i = 0; i < m_count; ++i) {
+            const std::int64_t id = static_cast<std::int64_t>(m_first) + i;
+            const WriteStatus status = RtdbMng::instance().writeYx(makeYx(id, 1.0, 0, 1000 + i));
+            if (status != kOk) {
+                m_ok = false;
+                return;
+            }
+        }
+    }
+
+    bool ok() const
+    {
+        return m_ok;
+    }
+
+private:
+    int m_first;
+    int m_count;
+    bool m_ok;
+};
+
+class YxProducer : public QThread {
+public:
+    explicit YxProducer(int count, std::atomic<int> *done)
+        : m_count(count)
+        , m_done(done)
+        , m_ok(true)
+    {
+    }
+
+    void run() override
+    {
+        for (int i = 0; i < m_count; ++i) {
+            const DigitalValue value = makeYx(1000 + i, 1.0, 1, 50);
+            for (;;) {
+                const WriteStatus status = RtdbMng::instance().writeYx(value);
+                if (status == kOk) {
+                    break;
+                }
+                if (status != kQueueFull) {
+                    m_ok = false;
+                    m_done->store(1);
+                    return;
+                }
+                QThread::yieldCurrentThread();
+            }
+        }
+        m_done->store(1);
+    }
+
+    bool ok() const
+    {
+        return m_ok;
+    }
+
+private:
+    int m_count;
+    std::atomic<int> *m_done;
+    bool m_ok;
+};
+
+class YxConsumer : public QThread {
+public:
+    YxConsumer(int count, std::atomic<int> *done)
+        : m_count(count)
+        , m_done(done)
+        , m_got(0)
+        , m_ok(true)
+    {
+        for (int i = 0; i < 500; ++i) {
+            m_seen[i] = 0;
+        }
+    }
+
+    void run() override
+    {
+        const std::clock_t start = std::clock();
+        while (m_got < m_count) {
+            DigitalValue value = makeYx(0, 0.0, 0, 0);
+            if (RtdbMng::instance().popYx(&value)) {
+                const std::int64_t index = value.YXSIGNALID - 1000;
+                if (index < 0 || index >= m_count || m_seen[index] != 0) {
+                    m_ok = false;
+                } else {
+                    m_seen[index] = 1;
+                }
+                m_got += 1;
+                continue;
+            }
+            if (m_done->load() == 1 && RtdbMng::instance().yxCount() == 0) {
+                break;
+            }
+            const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
+            if (seconds > 5.0) {
+                m_ok = false;
+                return;
+            }
+            QThread::yieldCurrentThread();
+        }
+        if (m_got != m_count) {
+            m_ok = false;
+        }
+    }
+
+    bool ok() const
+    {
+        return m_ok;
+    }
+
+private:
+    int m_count;
+    std::atomic<int> *m_done;
+    int m_got;
+    bool m_ok;
+    char m_seen[500];
+};
+
+void testConcurrent()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(1, 400, 1, 400, 1, 1), "writers open");
+    YxWriter left(1, 200);
+    YxWriter right(201, 200);
+    left.start();
+    right.start();
+    left.wait();
+    right.wait();
+    expectTrue(left.ok(), "left writer");
+    expectTrue(right.ok(), "right writer");
+    expectEq(db.digitalCount(), 400, "writer points");
+    expectEq(db.yxCount(), 400, "writer queue");
+
+    reopen(capOf(1, 500, 1, 64, 1, 1), "pressure open");
+    std::atomic<int> done(0);
+    YxProducer producer(500, &done);
+    YxConsumer consumer(500, &done);
+    consumer.start();
+    producer.start();
+    producer.wait();
+    consumer.wait();
+    expectTrue(producer.ok(), "producer");
+    expectTrue(consumer.ok(), "consumer backpressure");
+    expectEq(db.digitalCount(), 500, "pressure points");
+    expectEq(db.yxCount(), 0, "pressure drained");
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication application(argc, argv);
+    (void)application;
+    testClosed();
+    testZeroCapacity();
+    testFourQueues();
+    testBackpressure();
+    testSlotFull();
+    testManyPoints();
+    testOpenGuards();
+    testConcurrent();
+    RtdbMng::instance().close();
+    if (g_failed == 0) {
+        std::printf("arp_rtdb_selftest ok\n");
+        return 0;
+    }
+    std::fprintf(stderr, "arp_rtdb_selftest failed %d\n", g_failed);
+    return 1;
+}
