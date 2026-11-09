@@ -4,7 +4,7 @@
 #include "module_link.h"
 #include "sample_data.h"
 #include "schema.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 namespace {
 
@@ -26,7 +26,7 @@ StudioStore::StudioStore(QObject* parent)
       m_silent(false),
       m_externalTouches(0),
       m_externalMessage(false) {
-    m_source = zh("内存示例");
+    m_source = StudioUi::tr("In-memory sample");
 }
 
 bool StudioStore::loadInitial(QString* error) {
@@ -40,7 +40,7 @@ bool StudioStore::loadInitial(QString* error) {
     QString err;
     if (!fillSampleData(this, &err)) {
         m_silent = false;
-        m_source = zh("内存示例");
+        m_source = StudioUi::tr("In-memory sample");
         if (error != nullptr) {
             *error = err;
         }
@@ -51,7 +51,7 @@ bool StudioStore::loadInitial(QString* error) {
     m_db.library = QString::fromLatin1("libmysqlclient");
     linkExternalModules(this);
     if (m_source.isEmpty()) {
-        m_source = zh("内存示例");
+        m_source = StudioUi::tr("In-memory sample");
     }
     m_silent = false;
     notifyChanged();
@@ -154,13 +154,13 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
     const TableDef* def = findTable(table);
     if (def == nullptr) {
         if (error != nullptr) {
-            *error = zh("未知表");
+            *error = StudioUi::tr("Unknown table");
         }
         return false;
     }
     if (input.size() != def->columns.size()) {
         if (error != nullptr) {
-            *error = zh("字段数量与列不一致");
+            *error = StudioUi::tr("Field count does not match the columns");
         }
         return false;
     }
@@ -172,7 +172,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
             if (text.isEmpty()) {
                 if (column.notNull) {
                     if (error != nullptr) {
-                        *error = zh("字段 %1 不能为空").arg(column.name);
+                        *error = StudioUi::tr("Field %1 cannot be empty").arg(column.name);
                     }
                     return false;
                 }
@@ -181,7 +181,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
                 text = canonicalNumber(text, &ok);
                 if (!ok) {
                     if (error != nullptr) {
-                        *error = zh("字段 %1 不是数字").arg(column.name);
+                        *error = StudioUi::tr("Field %1 is not a number").arg(column.name);
                     }
                     return false;
                 }
@@ -190,7 +190,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
                     const QString integer = canonicalInteger(text, &integerOk);
                     if (!integerOk) {
                         if (error != nullptr) {
-                            *error = zh("字段 %1 不是整数").arg(column.name);
+                            *error = StudioUi::tr("Field %1 is not an integer").arg(column.name);
                         }
                         return false;
                     }
@@ -200,20 +200,20 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
         } else if (column.kind == ColumnKind::Date) {
             if (!isDateText(text)) {
                 if (error != nullptr) {
-                    *error = zh("字段 %1 的日期格式应为 YYYY-MM-DD HH:MM:SS").arg(column.name);
+                    *error = StudioUi::tr("Field %1 must use the date format YYYY-MM-DD HH:MM:SS").arg(column.name);
                 }
                 return false;
             }
         } else if (column.kind == ColumnKind::Text) {
             if (text.isEmpty() && column.notNull && !isPasswordColumn(table, column.name)) {
                 if (error != nullptr) {
-                    *error = zh("字段 %1 不能为空").arg(column.name);
+                    *error = StudioUi::tr("Field %1 cannot be empty").arg(column.name);
                 }
                 return false;
             }
             if (column.length > 0 && text.size() > column.length) {
                 if (error != nullptr) {
-                    *error = zh("字段 %1 超出长度 %2").arg(column.name).arg(column.length);
+                    *error = StudioUi::tr("Field %1 exceeds length %2").arg(column.name).arg(column.length);
                 }
                 return false;
             }
@@ -229,7 +229,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
         }
         if (sameId(cell(table, row, pk), id)) {
             if (error != nullptr) {
-                *error = zh("主键 %1 的值已存在").arg(def->primaryKey);
+                *error = StudioUi::tr("Primary key %1 already exists").arg(def->primaryKey);
             }
             return false;
         }
@@ -253,7 +253,7 @@ bool StudioStore::insertRow(const QString& table, const QVector<QString>& input,
 bool StudioStore::updateRow(const QString& table, int index, const QVector<QString>& input, QString* error) {
     if (index < 0 || index >= rowCount(table)) {
         if (error != nullptr) {
-            *error = zh("记录不存在");
+            *error = StudioUi::tr("Record does not exist");
         }
         return false;
     }
@@ -284,7 +284,7 @@ bool StudioStore::canRemove(const QString& table, int index, QString* error) con
     const TableDef* def = findTable(table);
     if (def == nullptr || index < 0 || index >= rowCount(table)) {
         if (error != nullptr) {
-            *error = zh("记录不存在");
+            *error = StudioUi::tr("Record does not exist");
         }
         return false;
     }
@@ -322,7 +322,7 @@ bool StudioStore::canRemove(const QString& table, int index, QString* error) con
     }
     if (used) {
         if (error != nullptr) {
-            *error = zh("该记录仍被其他记录引用，不能删除。");
+            *error = StudioUi::tr("This record is still referenced and cannot be deleted.");
         }
         return false;
     }
@@ -342,7 +342,7 @@ bool StudioStore::appendSample(const QString& table, const QVector<QString>& inp
     const TableDef* def = findTable(table);
     if (def == nullptr || input.size() != def->columns.size()) {
         if (error != nullptr) {
-            *error = zh("示例记录与 %1 的列不一致").arg(table);
+            *error = StudioUi::tr("The sample row does not match the columns of %1").arg(table);
         }
         return false;
     }
@@ -352,7 +352,7 @@ bool StudioStore::appendSample(const QString& table, const QVector<QString>& inp
     for (int row = 0; row < count; ++row) {
         if (sameId(cell(table, row, pk), values.at(pk))) {
             if (error != nullptr) {
-                *error = zh("示例主键重复");
+                *error = StudioUi::tr("Duplicate sample primary key");
             }
             return false;
         }
@@ -366,7 +366,7 @@ bool StudioStore::appendSample(const QString& table, const QVector<QString>& inp
         canonicalNumber(values.at(i), &ok);
         if (!ok) {
             if (error != nullptr) {
-                *error = zh("示例字段 %1 不是数字").arg(column.name);
+                *error = StudioUi::tr("Sample field %1 is not a number").arg(column.name);
             }
             return false;
         }
@@ -428,7 +428,7 @@ bool StudioStore::swapHostSlave(int nodeRow, QString* error) {
     const QString table = QLatin1String("RTNODEINFO");
     if (nodeRow < 0 || nodeRow >= rowCount(table)) {
         if (error != nullptr) {
-            *error = zh("请先选择节点");
+            *error = StudioUi::tr("Select a node first");
         }
         return false;
     }

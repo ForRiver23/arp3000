@@ -1,22 +1,25 @@
 #include "studio_window.h"
 
 #include "access_page.h"
-#include "database_page.h"
-#include "message_page.h"
 #include "node_page.h"
 #include "session_dialog.h"
 #include "store.h"
+#include "studio_i18n.h"
+#include "studio_mount.h"
 #include "studio_style.h"
 #include "table_page.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 #include <QAction>
+#include <QApplication>
+#include <QEvent>
 #include <QFontMetrics>
 #include <QList>
 #include <QMessageBox>
 #include <QSet>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QPushButton>
 #include <QShowEvent>
@@ -39,7 +42,7 @@ enum ItemRole {
 };
 
 QString levelText(const QString& level, const QString& key, const QString& id, const QString& name) {
-    QString text = level + zh("（") + key + QLatin1Char('=') + id + zh("）");
+    QString text = level + StudioUi::tr("(") + key + QLatin1Char('=') + id + StudioUi::tr(")");
     if (!name.trimmed().isEmpty()) {
         text += QLatin1Char(' ');
         text += name.trimmed();
@@ -69,6 +72,8 @@ StudioWindow::StudioWindow(QWidget* parent)
       m_users(nullptr),
       m_access(nullptr),
       m_database(nullptr),
+      m_dbmaint(nullptr),
+      m_realtime(nullptr),
       m_source(nullptr),
       m_current(nullptr),
       m_session(nullptr),
@@ -81,10 +86,11 @@ StudioWindow::StudioWindow(QWidget* parent)
     m_store->loadInitial(&error);
 
     setObjectName(QString::fromLatin1("studio.main"));
-    setWindowTitle(zh("维护配置"));
+    setWindowTitle(StudioUi::tr("Maintenance studio"));
 
-    QLabel* title = new QLabel(zh("维护配置"), this);
-    QLabel* boundary = new QLabel(zh("运行画面不在本模块"), this);
+    QLabel* title = new QLabel(StudioUi::tr("Maintenance studio"), this);
+    title->setObjectName(QString::fromLatin1("window.title"));
+    QLabel* boundary = new QLabel(StudioUi::tr("Runtime displays are outside this module"), this);
     boundary->setObjectName(QString::fromLatin1("boundary.client"));
     QWidget* heading = new QWidget(this);
     QVBoxLayout* headingLayout = new QVBoxLayout(heading);
@@ -94,11 +100,11 @@ StudioWindow::StudioWindow(QWidget* parent)
     QWidget* sessionRow = new QWidget(heading);
     QHBoxLayout* sessionLayout = new QHBoxLayout(sessionRow);
     StudioStyle::polish(sessionLayout);
-    m_session = new QLabel(zh("未登录"), sessionRow);
+    m_session = new QLabel(StudioUi::tr("Not logged in"), sessionRow);
     m_session->setObjectName(QString::fromLatin1("session.user"));
-    QPushButton* loginButton = new QPushButton(zh("登录"), sessionRow);
+    QPushButton* loginButton = new QPushButton(StudioUi::tr("Log in"), sessionRow);
     loginButton->setObjectName(QString::fromLatin1("session.login"));
-    QPushButton* logoutButton = new QPushButton(zh("退出登录"), sessionRow);
+    QPushButton* logoutButton = new QPushButton(StudioUi::tr("Log out"), sessionRow);
     logoutButton->setObjectName(QString::fromLatin1("session.logout"));
     connect(loginButton, SIGNAL(clicked(bool)), this, SLOT(onLogin()));
     connect(logoutButton, SIGNAL(clicked(bool)), this, SLOT(onLogout()));
@@ -112,12 +118,13 @@ StudioWindow::StudioWindow(QWidget* parent)
     m_tree->setHeaderHidden(true);
     m_tree->setUniformRowHeights(true);
     QTreeWidgetItem* header = new QTreeWidgetItem;
-    header->setText(0, zh("厂站 / 间隔 / 设备 / 装置"));
+    header->setText(0, StudioUi::tr("Substation / bay / equipment / unit"));
     m_tree->setHeaderItem(header);
     QWidget* treePane = new QWidget(this);
     QVBoxLayout* treeLayout = new QVBoxLayout(treePane);
     StudioStyle::polish(treeLayout);
-    QLabel* treeCaption = new QLabel(zh("厂站 / 间隔 / 设备 / 装置"), treePane);
+    QLabel* treeCaption = new QLabel(StudioUi::tr("Substation / bay / equipment / unit"), treePane);
+    treeCaption->setObjectName(QString::fromLatin1("tree.caption"));
     treeCaption->setWordWrap(true);
     treeLayout->addWidget(treeCaption);
     treeLayout->addWidget(m_tree, 1);
@@ -141,21 +148,41 @@ StudioWindow::StudioWindow(QWidget* parent)
     m_splitter->setChildrenCollapsible(false);
     setCentralWidget(m_splitter);
 
-    QToolBar* bar = addToolBar(zh("页面"));
+    QToolBar* bar = addToolBar(StudioUi::tr("Pages"));
     bar->setObjectName(QString::fromLatin1("nav.bar"));
     bar->setMovable(false);
-    QMenu* pageMenu = menuBar()->addMenu(zh("页面"));
-    QMenu* fileMenu = menuBar()->addMenu(zh("文件"));
-    QAction* loginAction = fileMenu->addAction(zh("登录"));
+    QMenu* pageMenu = menuBar()->addMenu(StudioUi::tr("Pages"));
+    pageMenu->setObjectName(QString::fromLatin1("menu.pages"));
+    QMenu* fileMenu = menuBar()->addMenu(StudioUi::tr("File"));
+    fileMenu->setObjectName(QString::fromLatin1("menu.file"));
+    QAction* loginAction = fileMenu->addAction(StudioUi::tr("Log in"));
+    loginAction->setObjectName(QString::fromLatin1("action.login"));
     connect(loginAction, SIGNAL(triggered()), this, SLOT(onLogin()));
-    QAction* logoutAction = fileMenu->addAction(zh("退出登录"));
+    QAction* logoutAction = fileMenu->addAction(StudioUi::tr("Log out"));
+    logoutAction->setObjectName(QString::fromLatin1("action.logout"));
     connect(logoutAction, SIGNAL(triggered()), this, SLOT(onLogout()));
-    QAction* quit = fileMenu->addAction(zh("退出"));
+    QAction* quit = fileMenu->addAction(StudioUi::tr("Quit"));
+    quit->setObjectName(QString::fromLatin1("action.quit"));
     connect(quit, SIGNAL(triggered()), this, SLOT(close()));
+    QMenu* settingsMenu = menuBar()->addMenu(StudioUi::tr("Settings"));
+    settingsMenu->setObjectName(QString::fromLatin1("menu.settings"));
+    QMenu* languageMenu = settingsMenu->addMenu(StudioUi::tr("Language"));
+    languageMenu->setObjectName(QString::fromLatin1("menu.language"));
+    QAction* chinese = languageMenu->addAction(StudioUi::tr("Chinese"));
+    chinese->setObjectName(QString::fromLatin1("lang.zh_CN"));
+    chinese->setCheckable(true);
+    chinese->setData(QLatin1String("zh_CN"));
+    connect(chinese, SIGNAL(triggered()), this, SLOT(onLanguage()));
+    QAction* english = languageMenu->addAction(StudioUi::tr("English"));
+    english->setObjectName(QString::fromLatin1("lang.en_US"));
+    english->setCheckable(true);
+    english->setData(QLatin1String("en_US"));
+    connect(english, SIGNAL(triggered()), this, SLOT(onLanguage()));
 
     const char* names[] = {
         "nav.primary", "nav.points", "nav.ports", "nav.nodes",
-        "nav.messages", "nav.users", "nav.access", "nav.database"
+        "nav.messages", "nav.users", "nav.access", "nav.database",
+        "nav.dbmaint", "nav.realtime"
     };
     for (int i = 0; i < kStudioPageCount; ++i) {
         QPushButton* button = new QPushButton(studioPageTitle(i), bar);
@@ -182,11 +209,11 @@ StudioWindow::StudioWindow(QWidget* parent)
     QWidget* legend = new QWidget(this);
     QHBoxLayout* legendLayout = new QHBoxLayout(legend);
     StudioStyle::polish(legendLayout);
-    QLabel* normal = new QLabel(zh("正常"), legend);
+    QLabel* normal = new QLabel(StudioUi::tr("Normal"), legend);
     normal->setObjectName(QString::fromLatin1("legend.normal"));
-    QLabel* alarm = new QLabel(zh("告警"), legend);
+    QLabel* alarm = new QLabel(StudioUi::tr("Alarm"), legend);
     alarm->setObjectName(QString::fromLatin1("legend.alarm"));
-    QLabel* maintenance = new QLabel(zh("检修"), legend);
+    QLabel* maintenance = new QLabel(StudioUi::tr("Maintenance"), legend);
     maintenance->setObjectName(QString::fromLatin1("legend.maintenance"));
     StudioStyle::applyTone(normal, StudioTone::Normal);
     StudioStyle::applyTone(alarm, StudioTone::Alarm);
@@ -226,7 +253,7 @@ QSize StudioWindow::sizeHint() const {
     if (height < 1 || width < 1) {
         return QMainWindow::sizeHint();
     }
-    return QSize(width * 112, height * 40);
+    return QSize(width * 160, height * 42);
 }
 
 StudioStore* StudioWindow::store() const {
@@ -245,7 +272,7 @@ bool StudioWindow::loginWith(const QString& personName, const QString& password,
     }
     if (matched < 0) {
         if (error != nullptr) {
-            *error = zh("没有这个用户");
+            *error = StudioUi::tr("No such user");
         }
         return false;
     }
@@ -253,14 +280,14 @@ bool StudioWindow::loginWith(const QString& personName, const QString& password,
     if (stored.isEmpty()) {
         if (!password.isEmpty()) {
             if (error != nullptr) {
-                *error = zh("该用户未设置口令");
+                *error = StudioUi::tr("This user has no password set");
             }
             return false;
         }
     } else if (password.trimmed().isEmpty()) {
         /* 记录里只有已设置标记，不能还原原口令。空输入不能通过，输入本身不保存。 */
         if (error != nullptr) {
-            *error = zh("请输入口令");
+            *error = StudioUi::tr("Enter the password");
         }
         return false;
     }
@@ -301,9 +328,9 @@ void StudioWindow::onLoginRequested() {
     if (!ok) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("登录"));
+        box.setWindowTitle(StudioUi::tr("Log in"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
@@ -338,7 +365,7 @@ void StudioWindow::applyMenu() {
         m_points->setWritable(m_grant.pages[PagePoints].writable);
     }
     if (m_ports != nullptr) {
-        m_ports->setWritable(m_grant.pages[PagePorts].writable);
+        m_ports->setEnabled(m_grant.pages[PagePorts].writable);
     }
     if (m_nodes != nullptr) {
         m_nodes->setWritable(m_grant.pages[PageNodes].writable);
@@ -347,18 +374,21 @@ void StudioWindow::applyMenu() {
         m_users->setWritable(m_grant.pages[PageUsers].writable);
     }
     if (m_database != nullptr) {
-        m_database->setWritable(m_grant.pages[PageDatabase].writable);
+        m_database->setEnabled(m_grant.pages[PageDatabase].writable);
+    }
+    if (m_dbmaint != nullptr) {
+        m_dbmaint->setEnabled(m_grant.pages[PageDbMaint].writable);
     }
     if (m_access != nullptr) {
         m_access->showGrant(m_grant);
     }
     if (m_session != nullptr) {
         if (!m_grant.loggedIn) {
-            m_session->setText(zh("未登录"));
+            m_session->setText(StudioUi::tr("Not logged in"));
         } else if (m_grant.personName.trimmed().isEmpty()) {
-            m_session->setText(zh("当前用户 PERSONID=%1").arg(m_grant.personId));
+            m_session->setText(StudioUi::tr("Current user PERSONID=%1").arg(m_grant.personId));
         } else {
-            m_session->setText(zh("当前用户 %1").arg(m_grant.personName));
+            m_session->setText(StudioUi::tr("Current user %1").arg(m_grant.personName));
         }
     }
     if (m_stack == nullptr) {
@@ -422,13 +452,13 @@ void StudioWindow::applyRatio() {
 }
 
 void StudioWindow::buildPages() {
-    m_primary = new PageSet(zh("一次设备：维护 CFGSITE、CFGBAY、CFGEQUIP，字段名与列名一致。"), m_stack);
+    m_primary = new PageSet(StudioUi::tr("Primary equipment: maintain CFGSITE, CFGBAY, and CFGEQUIP. Field names match the column names."), m_stack);
     m_primary->setObjectName(QString::fromLatin1("page.primary"));
     m_primary->addTable(m_store, QLatin1String("CFGSITE"), FilterPrimary);
     m_primary->addTable(m_store, QLatin1String("CFGBAY"), FilterPrimary);
     m_primary->addTable(m_store, QLatin1String("CFGEQUIP"), FilterPrimary);
 
-    m_points = new PageSet(zh("四遥点表按当前装置过滤。"), m_stack);
+    m_points = new PageSet(StudioUi::tr("Points are filtered by the current unit."), m_stack);
     m_points->setObjectName(QString::fromLatin1("page.points"));
     m_points->addTable(m_store, QLatin1String("RTANALOG"), FilterPoints);
     m_points->addTable(m_store, QLatin1String("RTDIGITAL"), FilterPoints);
@@ -436,18 +466,12 @@ void StudioWindow::buildPages() {
     m_points->addTable(m_store, QLatin1String("RTPOWER"), FilterPoints);
     m_points->addTable(m_store, QLatin1String("ARPSET"), FilterPoints);
 
-    m_ports = new PageSet(
-        zh("前置端口维护 CFGCOMMPORT 与 PROTOCOLS。端口类型为串口、网口、CAN。IEC 103、IEC 104、Modbus RTU、Modbus TCP 只作为规约选项。"),
-        m_stack);
-    m_ports->setObjectName(QString::fromLatin1("page.ports"));
-    m_ports->addTable(m_store, QLatin1String("CFGCOMMPORT"), FilterSite);
-    m_ports->addTable(m_store, QLatin1String("PROTOCOLS"), FilterNone);
-
+    m_ports = createPortMount(m_stack);
     m_nodes = new NodePage(m_store, m_stack);
-    m_messages = new MessagePage(m_store, m_stack);
+    m_messages = createMessageMount(m_stack);
 
     m_users = new PageSet(
-        zh("用户维护 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY。PASSWORD 只显示已设置或未设置。"),
+        StudioUi::tr("Users maintain CFGSYSUSER, CFGSYSUSERGROUP, and STDUSERGROUPAUTHORITY. PASSWORD shows only set or not set."),
         m_stack);
     m_users->setObjectName(QString::fromLatin1("page.users"));
     m_users->addTable(m_store, QLatin1String("CFGSYSUSER"), FilterNone);
@@ -455,7 +479,9 @@ void StudioWindow::buildPages() {
     m_users->addTable(m_store, QLatin1String("STDUSERGROUPAUTHORITY"), FilterNone);
 
     m_access = new AccessPage(m_stack);
-    m_database = new DatabasePage(m_store, m_stack);
+    m_database = createDatabaseMount(m_stack);
+    m_dbmaint = createDbMaintMount(m_stack);
+    m_realtime = createRealtimeMount(m_stack);
 
     m_stack->addWidget(m_primary);
     m_stack->addWidget(m_points);
@@ -465,6 +491,8 @@ void StudioWindow::buildPages() {
     m_stack->addWidget(m_users);
     m_stack->addWidget(m_access);
     m_stack->addWidget(m_database);
+    m_stack->addWidget(m_dbmaint);
+    m_stack->addWidget(m_realtime);
 }
 
 void StudioWindow::buildTree() {
@@ -476,7 +504,7 @@ void StudioWindow::buildTree() {
         const QString siteId = m_store->cell(QLatin1String("CFGSITE"), siteRow, QLatin1String("SITEID"));
         const QString siteName = m_store->cell(QLatin1String("CFGSITE"), siteRow, QLatin1String("SITENAME"));
         QTreeWidgetItem* siteItem = new QTreeWidgetItem(m_tree);
-        siteItem->setText(0, levelText(zh("厂站"), QLatin1String("SITEID"), siteId, siteName));
+        siteItem->setText(0, levelText(StudioUi::tr("Substation"), QLatin1String("SITEID"), siteId, siteName));
         siteItem->setData(0, RoleKind, AssetSite);
         siteItem->setData(0, RoleSite, siteId);
         finishItem(siteItem);
@@ -489,7 +517,7 @@ void StudioWindow::buildTree() {
             const QString bayId = m_store->cell(QLatin1String("CFGBAY"), bayRow, QLatin1String("BAYID"));
             const QString bayName = m_store->cell(QLatin1String("CFGBAY"), bayRow, QLatin1String("BAYNAME"));
             QTreeWidgetItem* bayItem = new QTreeWidgetItem(siteItem);
-            bayItem->setText(0, levelText(zh("间隔"), QLatin1String("BAYID"), bayId, bayName));
+            bayItem->setText(0, levelText(StudioUi::tr("Bay"), QLatin1String("BAYID"), bayId, bayName));
             bayItem->setData(0, RoleKind, AssetBay);
             bayItem->setData(0, RoleSite, siteId);
             bayItem->setData(0, RoleBay, bayId);
@@ -503,7 +531,7 @@ void StudioWindow::buildTree() {
                 const QString equipId = m_store->cell(QLatin1String("CFGEQUIP"), equipRow, QLatin1String("EQUIPID"));
                 const QString equipName = m_store->cell(QLatin1String("CFGEQUIP"), equipRow, QLatin1String("EQUIPNAME"));
                 QTreeWidgetItem* equipItem = new QTreeWidgetItem(bayItem);
-                equipItem->setText(0, levelText(zh("设备"), QLatin1String("EQUIPID"), equipId, equipName));
+                equipItem->setText(0, levelText(StudioUi::tr("Equipment"), QLatin1String("EQUIPID"), equipId, equipName));
                 equipItem->setData(0, RoleKind, AssetEquip);
                 equipItem->setData(0, RoleSite, siteId);
                 equipItem->setData(0, RoleBay, bayId);
@@ -522,7 +550,7 @@ void StudioWindow::buildTree() {
                     }
                     const QString unitName = m_store->cell(QLatin1String("RTUNITINFO"), unitRow, QLatin1String("UNITNAME"));
                     QTreeWidgetItem* unitItem = new QTreeWidgetItem(equipItem);
-                    unitItem->setText(0, levelText(zh("装置"), QLatin1String("UNITID"), unitId, unitName));
+                    unitItem->setText(0, levelText(StudioUi::tr("Unit"), QLatin1String("UNITID"), unitId, unitName));
                     unitItem->setData(0, RoleKind, AssetUnit);
                     unitItem->setData(0, RoleSite, siteId);
                     unitItem->setData(0, RoleBay, bayId);
@@ -543,7 +571,7 @@ void StudioWindow::buildTree() {
                 }
                 const QString unitName = m_store->cell(QLatin1String("RTUNITINFO"), unitRow, QLatin1String("UNITNAME"));
                 QTreeWidgetItem* unitItem = new QTreeWidgetItem(bayItem);
-                unitItem->setText(0, levelText(zh("装置"), QLatin1String("UNITID"), unitId, unitName));
+                unitItem->setText(0, levelText(StudioUi::tr("Unit"), QLatin1String("UNITID"), unitId, unitName));
                 unitItem->setData(0, RoleKind, AssetUnit);
                 unitItem->setData(0, RoleSite, siteId);
                 unitItem->setData(0, RoleBay, bayId);
@@ -623,21 +651,21 @@ QTreeWidgetItem* StudioWindow::findFirstUnit(QTreeWidgetItem* item) const {
 
 QString StudioWindow::pointHint(const AssetSelection& selection, const UnitScope& scope) const {
     if (selection.hasUnit) {
-        return zh("当前装置 UNITID=%1").arg(selection.unitId);
+        return StudioUi::tr("Current unit UNITID=%1").arg(selection.unitId);
     }
     if (selection.hasEquip) {
         if (scope.unitIds.isEmpty()) {
-            return zh("当前设备未关联装置");
+            return StudioUi::tr("The current equipment has no unit");
         }
-        return zh("当前设备关联装置 UNITID=%1").arg(scope.unitIds.at(0));
+        return StudioUi::tr("The current equipment uses unit UNITID=%1").arg(scope.unitIds.at(0));
     }
     if (selection.hasBay) {
-        return zh("当前间隔下的装置，共 %1 个").arg(scope.unitIds.size());
+        return StudioUi::tr("Units in the current bay: %1").arg(scope.unitIds.size());
     }
     if (selection.hasSite) {
-        return zh("当前厂站下的装置，共 %1 个").arg(scope.unitIds.size());
+        return StudioUi::tr("Units in the current substation: %1").arg(scope.unitIds.size());
     }
-    return zh("未选择装置，显示全部点");
+    return StudioUi::tr("No unit is selected. All points are shown.");
 }
 
 void StudioWindow::pushSelection() {
@@ -645,29 +673,28 @@ void StudioWindow::pushSelection() {
     m_primary->setContext(m_selection, scope);
     m_points->setHint(pointHint(m_selection, scope));
     m_points->setContext(m_selection, scope);
-    m_ports->setContext(m_selection, scope);
     m_nodes->setContext(m_selection, scope);
     m_users->setContext(m_selection, scope);
 
     QStringList parts;
     if (m_selection.hasSite) {
-        parts.append(zh("厂站 %1").arg(m_selection.siteId));
+        parts.append(StudioUi::tr("Substation %1").arg(m_selection.siteId));
     }
     if (m_selection.hasBay) {
-        parts.append(zh("间隔 %1").arg(m_selection.bayId));
+        parts.append(StudioUi::tr("Bay %1").arg(m_selection.bayId));
     }
     if (m_selection.hasEquip) {
-        parts.append(zh("设备 %1").arg(m_selection.equipId));
+        parts.append(StudioUi::tr("Equipment %1").arg(m_selection.equipId));
     }
     if (m_selection.hasUnit) {
-        parts.append(zh("装置 %1").arg(m_selection.unitId));
+        parts.append(StudioUi::tr("Unit %1").arg(m_selection.unitId));
     }
     if (parts.isEmpty()) {
-        m_current->setText(zh("当前：未选择"));
+        m_current->setText(StudioUi::tr("Current: not selected"));
     } else {
-        m_current->setText(zh("当前：") + parts.join(zh(" / ")));
+        m_current->setText(StudioUi::tr("Current: ") + parts.join(StudioUi::tr(" / ")));
     }
-    m_source->setText(zh("数据来源：") + m_store->dataSourceText());
+    m_source->setText(StudioUi::tr("Data source: ") + m_store->dataSourceText());
 }
 
 void StudioWindow::onShowPage() {
@@ -705,6 +732,125 @@ void StudioWindow::onStoreChanged() {
         m_selection = AssetSelection();
     }
     m_tree->blockSignals(false);
+    pushSelection();
+    applyMenu();
+}
+
+void StudioWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange) {
+        return;
+    }
+    retranslate();
+    const QList<QWidget*> widgets = findChildren<QWidget*>();
+    for (int i = 0; i < widgets.size(); ++i) {
+        QEvent nested(QEvent::LanguageChange);
+        QApplication::sendEvent(widgets.at(i), &nested);
+    }
+}
+
+void StudioWindow::onLanguage() {
+    QAction* action = qobject_cast<QAction*>(sender());
+    if (action == nullptr || StudioI18n::instance() == nullptr) {
+        return;
+    }
+    StudioI18n::instance()->setLanguage(action->data().toString());
+}
+
+void StudioWindow::retranslate() {
+    setWindowTitle(StudioUi::tr("Maintenance studio"));
+    QLabel* title = findChild<QLabel*>(QString::fromLatin1("window.title"));
+    if (title != nullptr) {
+        title->setText(StudioUi::tr("Maintenance studio"));
+    }
+    QLabel* boundary = findChild<QLabel*>(QString::fromLatin1("boundary.client"));
+    if (boundary != nullptr) {
+        boundary->setText(StudioUi::tr("Runtime displays are outside this module"));
+    }
+    QLabel* treeCaption = findChild<QLabel*>(QString::fromLatin1("tree.caption"));
+    if (treeCaption != nullptr) {
+        treeCaption->setText(StudioUi::tr("Substation / bay / equipment / unit"));
+    }
+    if (m_tree != nullptr && m_tree->headerItem() != nullptr) {
+        m_tree->headerItem()->setText(0, StudioUi::tr("Substation / bay / equipment / unit"));
+    }
+    QPushButton* loginButton = findChild<QPushButton*>(QString::fromLatin1("session.login"));
+    if (loginButton != nullptr) {
+        loginButton->setText(StudioUi::tr("Log in"));
+    }
+    QPushButton* logoutButton = findChild<QPushButton*>(QString::fromLatin1("session.logout"));
+    if (logoutButton != nullptr) {
+        logoutButton->setText(StudioUi::tr("Log out"));
+    }
+    QLabel* normal = findChild<QLabel*>(QString::fromLatin1("legend.normal"));
+    if (normal != nullptr) {
+        normal->setText(StudioUi::tr("Normal"));
+    }
+    QLabel* alarm = findChild<QLabel*>(QString::fromLatin1("legend.alarm"));
+    if (alarm != nullptr) {
+        alarm->setText(StudioUi::tr("Alarm"));
+    }
+    QLabel* maintenance = findChild<QLabel*>(QString::fromLatin1("legend.maintenance"));
+    if (maintenance != nullptr) {
+        maintenance->setText(StudioUi::tr("Maintenance"));
+    }
+    QMenu* pages = findChild<QMenu*>(QString::fromLatin1("menu.pages"));
+    if (pages != nullptr) {
+        pages->setTitle(StudioUi::tr("Pages"));
+    }
+    QMenu* fileMenu = findChild<QMenu*>(QString::fromLatin1("menu.file"));
+    if (fileMenu != nullptr) {
+        fileMenu->setTitle(StudioUi::tr("File"));
+    }
+    QMenu* settings = findChild<QMenu*>(QString::fromLatin1("menu.settings"));
+    if (settings != nullptr) {
+        settings->setTitle(StudioUi::tr("Settings"));
+    }
+    QMenu* language = findChild<QMenu*>(QString::fromLatin1("menu.language"));
+    if (language != nullptr) {
+        language->setTitle(StudioUi::tr("Language"));
+    }
+    QAction* loginAction = findChild<QAction*>(QString::fromLatin1("action.login"));
+    if (loginAction != nullptr) {
+        loginAction->setText(StudioUi::tr("Log in"));
+    }
+    QAction* logoutAction = findChild<QAction*>(QString::fromLatin1("action.logout"));
+    if (logoutAction != nullptr) {
+        logoutAction->setText(StudioUi::tr("Log out"));
+    }
+    QAction* quit = findChild<QAction*>(QString::fromLatin1("action.quit"));
+    if (quit != nullptr) {
+        quit->setText(StudioUi::tr("Quit"));
+    }
+    QToolBar* bar = findChild<QToolBar*>(QString::fromLatin1("nav.bar"));
+    if (bar != nullptr) {
+        bar->setWindowTitle(StudioUi::tr("Pages"));
+    }
+    const QString code = StudioI18n::instance() == nullptr
+        ? QString::fromLatin1("zh_CN")
+        : StudioI18n::instance()->language();
+    QAction* chinese = findChild<QAction*>(QString::fromLatin1("lang.zh_CN"));
+    if (chinese != nullptr) {
+        chinese->setText(StudioUi::tr("Chinese"));
+        chinese->setChecked(code == QLatin1String("zh_CN"));
+    }
+    QAction* english = findChild<QAction*>(QString::fromLatin1("lang.en_US"));
+    if (english != nullptr) {
+        english->setText(StudioUi::tr("English"));
+        english->setChecked(code == QLatin1String("en_US"));
+    }
+    for (int i = 0; i < m_nav.size() && i < kStudioPageCount; ++i) {
+        m_nav.at(i)->setText(studioPageTitle(i));
+        if (i < m_navActions.size()) {
+            m_navActions.at(i)->setText(studioPageTitle(i));
+        }
+    }
+    if (m_primary != nullptr) {
+        m_primary->setHint(StudioUi::tr("Primary equipment: maintain CFGSITE, CFGBAY, and CFGEQUIP. Field names match the column names."));
+    }
+    if (m_users != nullptr) {
+        m_users->setHint(StudioUi::tr("Users maintain CFGSYSUSER, CFGSYSUSERGROUP, and STDUSERGROUPAUTHORITY. PASSWORD shows only set or not set."));
+    }
     pushSelection();
     applyMenu();
 }

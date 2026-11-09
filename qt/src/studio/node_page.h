@@ -19,6 +19,9 @@ public:
     void setWritable(bool writable);
     RecordModel* model() const;
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private slots:
     void onStoreChanged();
     void onRowChanged();

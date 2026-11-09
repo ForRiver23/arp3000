@@ -1,6 +1,6 @@
 #include "field_rules.h"
 
-#include "textutil.h"
+#include "studio_ui.h"
 
 bool isPasswordColumn(const QString& table, const QString& column) {
     return table == QLatin1String("CFGSYSUSER") && column == QLatin1String("PASSWORD");
@@ -39,9 +39,9 @@ QString scrubStoredValue(const QString& table, const QString& column, const QStr
 
 QString passwordDisplay(const QString& stored) {
     if (stored.trimmed().isEmpty()) {
-        return zh("未设置");
+        return StudioUi::tr("Not set");
     }
-    return zh("已设置");
+    return StudioUi::tr("Set");
 }
 
 QString commitPassword(const QString& original, const QString& typed, bool clearFlag) {
@@ -92,33 +92,33 @@ QString presentationText(const ColumnDef& column, const QString& table, const QS
         if (stored.isEmpty()) {
             return QString();
         }
-        return zh("二进制");
+        return StudioUi::tr("Binary");
     }
     if (table == QLatin1String("CFGCOMMPORT") && column.name == QLatin1String("PORTTYPE")) {
         if (stored == QLatin1String("1")) {
-            return zh("1 串口");
+            return StudioUi::tr("1 Serial");
         }
         if (stored == QLatin1String("2")) {
-            return zh("2 网口");
+            return StudioUi::tr("2 Network");
         }
         if (stored == QLatin1String("3")) {
-            return zh("3 CAN");
+            return StudioUi::tr("3 CAN");
         }
     }
     if (table == QLatin1String("RTNODEINFO") && column.name == QLatin1String("HOSTSLAVEPROP")) {
         if (stored == QLatin1String("1")) {
-            return zh("1 主机");
+            return StudioUi::tr("1 Host");
         }
         if (stored == QLatin1String("0")) {
-            return zh("0 备机");
+            return StudioUi::tr("0 Standby");
         }
     }
     if (table == QLatin1String("RTNODEINFO") && column.name == QLatin1String("BDOUBLENET")) {
         if (stored == QLatin1String("1")) {
-            return zh("1 双网");
+            return StudioUi::tr("1 Dual network");
         }
         if (stored == QLatin1String("0")) {
-            return zh("0 单网");
+            return StudioUi::tr("0 Single network");
         }
     }
     return stored;
@@ -126,14 +126,14 @@ QString presentationText(const ColumnDef& column, const QString& table, const QS
 
 QStringList studioMessageCategories() {
     QStringList categories;
-    categories << zh("遥测");
-    categories << zh("遥信");
-    categories << zh("遥脉");
-    categories << zh("命令");
-    categories << zh("变位");
-    categories << zh("SOE");
-    categories << zh("自检");
-    categories << zh("保护事件");
-    categories << zh("原始数据");
+    categories << StudioUi::tr("Telemetry");
+    categories << StudioUi::tr("Status");
+    categories << StudioUi::tr("Pulse");
+    categories << StudioUi::tr("Command");
+    categories << StudioUi::tr("Change");
+    categories << StudioUi::tr("SOE");
+    categories << StudioUi::tr("Self-check");
+    categories << StudioUi::tr("Protection event");
+    categories << StudioUi::tr("Raw data");
     return categories;
 }

@@ -14,6 +14,8 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
+find_program(ARP_STUDIO_LRELEASE lrelease)
+
 include(CheckCXXSourceCompiles)
 
 function(arp_studio_probe_header file_name symbol out_has out_call out_dir)
@@ -91,6 +93,79 @@ configure_file(
   "${CMAKE_CURRENT_BINARY_DIR}/studio_modules.h"
   @ONLY)
 
+set(ARP_STUDIO_HAS_PROTO_PAGE 0)
+set(ARP_STUDIO_HAS_COMMCFG 0)
+set(ARP_STUDIO_HAS_DBCFG 0)
+set(ARP_STUDIO_HAS_DBMAINT 0)
+set(ARP_STUDIO_HAS_REALTIME 0)
+if(NOT ARP_PROTO_PAGE_DIR)
+  set(ARP_PROTO_PAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../proto_page")
+endif()
+if(NOT ARP_COMMCFG_DIR)
+  set(ARP_COMMCFG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../commcfg")
+endif()
+if(NOT ARP_DBCFG_DIR)
+  set(ARP_DBCFG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dbcfg")
+endif()
+if(NOT ARP_DBMAINT_DIR)
+  set(ARP_DBMAINT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../dbmaint")
+endif()
+if(NOT ARP_REALTIME_DIR)
+  set(ARP_REALTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../realtime")
+endif()
+if(EXISTS "${ARP_PROTO_PAGE_DIR}/CMakeLists.txt")
+  add_subdirectory("${ARP_PROTO_PAGE_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_proto_page")
+endif()
+if(EXISTS "${ARP_COMMCFG_DIR}/CMakeLists.txt")
+  add_subdirectory("${ARP_COMMCFG_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_commcfg")
+endif()
+if(EXISTS "${ARP_DBCFG_DIR}/CMakeLists.txt")
+  add_subdirectory("${ARP_DBCFG_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_dbcfg")
+endif()
+if(EXISTS "${ARP_DBMAINT_DIR}/CMakeLists.txt")
+  add_subdirectory("${ARP_DBMAINT_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_dbmaint")
+endif()
+if(EXISTS "${ARP_REALTIME_DIR}/CMakeLists.txt")
+  add_subdirectory("${ARP_REALTIME_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_realtime")
+endif()
+if(TARGET arp_proto_page)
+  set(ARP_STUDIO_HAS_PROTO_PAGE 1)
+endif()
+if(TARGET arp_commcfg)
+  set(ARP_STUDIO_HAS_COMMCFG 1)
+endif()
+if(TARGET arp_dbcfg)
+  set(ARP_STUDIO_HAS_DBCFG 1)
+endif()
+if(TARGET arp_dbmaint)
+  set(ARP_STUDIO_HAS_DBMAINT 1)
+endif()
+if(TARGET arp_realtime)
+  set(ARP_STUDIO_HAS_REALTIME 1)
+endif()
+configure_file(
+  "${CMAKE_CURRENT_SOURCE_DIR}/studio_external.h.in"
+  "${CMAKE_CURRENT_BINARY_DIR}/studio_external.h"
+  @ONLY)
+
+set(ARP_I18N_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../i18n")
+set(ARP_I18N_QM_DIR "${CMAKE_CURRENT_BINARY_DIR}/i18n")
+file(MAKE_DIRECTORY "${ARP_I18N_QM_DIR}")
+set(ARP_STUDIO_QM_FILES)
+if(ARP_STUDIO_LRELEASE)
+  foreach(_lang zh_CN en_US)
+    set(_ts "${ARP_I18N_DIR}/arp3000_${_lang}.ts")
+    set(_qm "${ARP_I18N_QM_DIR}/arp3000_${_lang}.qm")
+    add_custom_command(
+      OUTPUT "${_qm}"
+      COMMAND "${ARP_STUDIO_LRELEASE}" "${_ts}" -qm "${_qm}"
+      DEPENDS "${_ts}"
+      COMMENT "lrelease arp3000_${_lang}.ts"
+      VERBATIM)
+    list(APPEND ARP_STUDIO_QM_FILES "${_qm}")
+  endforeach()
+endif()
+
 set(ARP_STUDIO_SOURCES
   schema.cpp
   studio_style.cpp
@@ -102,9 +177,8 @@ set(ARP_STUDIO_SOURCES
   record_dialog.cpp
   table_page.cpp
   node_page.cpp
-  message_model.cpp
-  message_page.cpp
-  database_page.cpp
+  studio_i18n.cpp
+  studio_mount.cpp
   access_policy.cpp
   access_page.cpp
   session_dialog.cpp
@@ -146,8 +220,29 @@ endif()
 if(TARGET arp_db)
   target_link_libraries(arp_studio PUBLIC arp_db)
 endif()
+if(TARGET arp_proto_page)
+  target_link_libraries(arp_studio PUBLIC arp_proto_page)
+endif()
+if(TARGET arp_commcfg)
+  target_link_libraries(arp_studio PUBLIC arp_commcfg)
+endif()
+if(TARGET arp_dbcfg)
+  target_link_libraries(arp_studio PUBLIC arp_dbcfg)
+endif()
+if(TARGET arp_dbmaint)
+  target_link_libraries(arp_studio PUBLIC arp_dbmaint)
+endif()
+if(TARGET arp_realtime)
+  target_link_libraries(arp_studio PUBLIC arp_realtime)
+endif()
+
+add_custom_target(arp_studio_translations DEPENDS ${ARP_STUDIO_QM_FILES})
 
 add_executable(arp_studio_main main.cpp self_check.cpp)
+add_dependencies(arp_studio_main arp_studio_translations)
+add_custom_command(TARGET arp_studio_main POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_studio_main>/i18n"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_studio_main>/i18n")
 target_link_libraries(arp_studio_main PRIVATE arp_studio)
 set_target_properties(arp_studio_main PROPERTIES
   CXX_STANDARD 11

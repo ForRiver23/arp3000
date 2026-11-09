@@ -21,6 +21,9 @@ public:
 signals:
     void loginRequested();
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private slots:
     void onSubmit();
     void onUserChanged();

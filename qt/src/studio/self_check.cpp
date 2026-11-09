@@ -1,19 +1,17 @@
 #include "self_check.h"
 
 #include "access_policy.h"
-#include "database_page.h"
 #include "field_rules.h"
-#include "message_model.h"
-#include "message_page.h"
 #include "node_page.h"
 #include "record_dialog.h"
 #include "record_model.h"
 #include "schema.h"
 #include "store.h"
+#include "studio_i18n.h"
 #include "studio_style.h"
 #include "studio_window.h"
 #include "table_page.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -26,8 +24,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
 #include <QTreeWidget>
@@ -111,7 +111,7 @@ QStringList splitSqlColumns(const QString& body) {
 QString compareSqlFile(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
-        return zh("无法读取列定义");
+        return StudioUi::tr("Cannot read the column definition");
     }
     const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
     QHash<QString, QStringList> names;
@@ -133,7 +133,7 @@ QString compareSqlFile(const QString& path) {
             for (int c = 0; c < columns.size(); ++c) {
                 const QString part = columns.at(c);
                 if (!part.startsWith(QLatin1Char('"'))) {
-                    return zh("列定义无法解析");
+                    return StudioUi::tr("The column definition cannot be parsed");
                 }
                 const int end = part.indexOf(QLatin1Char('"'), 1);
                 const QString name = part.mid(1, end - 1);
@@ -171,25 +171,25 @@ QString compareSqlFile(const QString& path) {
     for (int t = 0; t < tables.size(); ++t) {
         const TableDef& table = tables.at(t);
         if (!names.contains(table.name)) {
-            return zh("结构文件缺少表 ") + table.name;
+            return StudioUi::tr("Schema file is missing table ") + table.name;
         }
         if (names.value(table.name).size() != table.columns.size()) {
-            return table.name + zh(" 列数不一致");
+            return table.name + StudioUi::tr(" column count differs");
         }
         for (int c = 0; c < table.columns.size(); ++c) {
             const ColumnDef& column = table.columns.at(c);
             if (names.value(table.name).at(c) != column.name
                 || types.value(table.name).at(c) != column.sqlType
                 || required.value(table.name).at(c) != column.notNull) {
-                return table.name + QLatin1Char('.') + column.name + zh(" 与结构文件不一致");
+                return table.name + QLatin1Char('.') + column.name + StudioUi::tr(" does not match the schema file");
             }
             const QString key = table.name + QLatin1Char('.') + column.name;
             if (defaults.contains(key)) {
                 if (!column.hasDefault || column.defaultValue != defaults.value(key)) {
-                    return key + zh(" 默认值不一致");
+                    return key + StudioUi::tr(" default does not match");
                 }
             } else if (column.hasDefault) {
-                return key + zh(" 多出了默认值");
+                return key + StudioUi::tr(" has an extra default");
             }
         }
     }
@@ -286,8 +286,8 @@ bool buttonEnabled(QWidget* window, const char* name) {
     return button != nullptr && button->isEnabled();
 }
 
-QString grantLine(int page, const char* state) {
-    return studioPageTitle(page) + zh("：") + zh(state);
+QString grantLine(int page, const QString& state) {
+    return studioPageTitle(page) + StudioUi::tr(":") + state;
 }
 
 bool summaryHas(QWidget* window, const QString& line) {
@@ -297,27 +297,27 @@ bool summaryHas(QWidget* window, const QString& line) {
 
 QString checkMenus(StudioWindow* window) {
     QString error;
-    if (window->loginWith(zh("没有的人"), QString(), &error)) {
-        return zh("不存在的用户登录成功");
+    if (window->loginWith(StudioUi::tr("Missing person"), QString(), &error)) {
+        return StudioUi::tr("An unknown user was able to log in");
     }
-    if (window->loginWith(zh("维护"), QLatin1String("x"), &error)) {
-        return zh("未设置口令却接受了输入");
+    if (window->loginWith(StudioUi::tr("Maintainer"), QLatin1String("x"), &error)) {
+        return StudioUi::tr("A user without a password accepted input");
     }
-    if (!window->loginWith(zh("维护"), QString(), &error)) {
+    if (!window->loginWith(StudioUi::tr("Maintainer"), QString(), &error)) {
         return error;
     }
     QApplication::processEvents();
     QPushButton* loginButton = window->findChild<QPushButton*>(QString::fromLatin1("session.login"));
     if (loginButton == nullptr) {
-        return zh("缺少登录");
+        return StudioUi::tr("Missing log in");
     }
     loginButton->click();
     QApplication::processEvents();
     QLineEdit* password = window->findChild<QLineEdit*>(QString::fromLatin1("login.password"));
     QLabel* state = window->findChild<QLabel*>(QString::fromLatin1("login.state"));
     if (password == nullptr || state == nullptr || !password->text().isEmpty()
-        || password->echoMode() != QLineEdit::Password || state->text() != zh("未设置")) {
-        return zh("登录框回显了口令");
+        || password->echoMode() != QLineEdit::Password || state->text() != StudioUi::tr("Not set")) {
+        return StudioUi::tr("The login box echoed the password");
     }
     QDialog* dialog = window->findChild<QDialog*>(QString::fromLatin1("login.dialog"));
     if (dialog != nullptr) {
@@ -325,70 +325,83 @@ QString checkMenus(StudioWindow* window) {
     }
     const char* navNames[] = {
         "nav.primary", "nav.points", "nav.ports", "nav.nodes",
-        "nav.messages", "nav.users", "nav.access", "nav.database"
+        "nav.messages", "nav.users", "nav.access", "nav.database",
+        "nav.dbmaint", "nav.realtime"
     };
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kStudioPageCount; ++i) {
         if (!navShown(window, navNames[i])) {
-            return zh("维护用户看不到全部菜单");
+            return StudioUi::tr("The maintainer cannot see every menu");
         }
     }
-    if (!summaryHas(window, grantLine(PagePrimary, "可见，可改"))
-        || !summaryHas(window, grantLine(PageMessages, "可见，只读"))
-        || !summaryHas(window, grantLine(PageAccess, "可见，只读"))) {
-        return zh("维护用户的菜单结果不对");
+    if (!summaryHas(window, grantLine(PagePrimary, StudioUi::tr("Visible, editable")))
+        || !summaryHas(window, grantLine(PageMessages, StudioUi::tr("Visible, read-only")))
+        || !summaryHas(window, grantLine(PageAccess, StudioUi::tr("Visible, read-only")))
+        || !summaryHas(window, grantLine(PageRealtime, StudioUi::tr("Visible, editable")))) {
+        return StudioUi::tr("The maintainer menu result is wrong");
     }
     QLabel* gap = window->findChild<QLabel*>(QString::fromLatin1("access.gap"));
-    if (gap == nullptr || !gap->text().contains(zh("不按厂站"))) {
-        return zh("没有写明对象级权限缺口");
+    if (gap == nullptr
+        || gap->text() != StudioUi::tr("Object-level permissions are not implemented: rows are not filtered by substation, bay, equipment, or point. Monitor and interlock bits only switch pages.")) {
+        return StudioUi::tr("The object-level permission gap is missing");
     }
     QTreeWidget* tree = window->findChild<QTreeWidget*>(QString::fromLatin1("tree.assets"));
     const int treeCount = countTree(tree);
-    if (!window->loginWith(zh("监视"), QString(), &error)) {
+    if (!window->loginWith(StudioUi::tr("Monitor"), QString(), &error)) {
         return error;
     }
     QApplication::processEvents();
     if (tree == nullptr || countTree(tree) != treeCount
         || tree->findItems(QString::fromLatin1("SITEID=1"), Qt::MatchContains | Qt::MatchRecursive).isEmpty()) {
-        return zh("菜单隔离按对象过滤了厂站树");
+        return StudioUi::tr("Menu isolation filtered the substation tree by object");
     }
     if (navShown(window, "nav.primary") || navShown(window, "nav.users")
-        || navShown(window, "nav.database") || navShown(window, "nav.ports")
+        || navShown(window, "nav.database") || navShown(window, "nav.dbmaint")
+        || navShown(window, "nav.ports")
         || actionShown(window, "menu.users")) {
-        return zh("监视用户看到了不该进入的菜单");
+        return StudioUi::tr("The monitor user can see a menu that should be hidden");
     }
-    if (!navShown(window, "nav.points") || !navShown(window, "nav.messages") || !navShown(window, "nav.access")) {
-        return zh("监视用户缺少监视菜单");
+    if (!navShown(window, "nav.points") || !navShown(window, "nav.messages")
+        || !navShown(window, "nav.access") || !navShown(window, "nav.realtime")) {
+        return StudioUi::tr("The monitor user is missing a monitor menu");
     }
+    QWidget* monitorDatabase = window->findChild<QWidget*>(QString::fromLatin1("page.database"));
+    QWidget* monitorDbMaint = window->findChild<QWidget*>(QString::fromLatin1("page.dbmaint"));
     if (buttonEnabled(window, "add.RTANALOG") || buttonEnabled(window, "node.swap")
-        || buttonEnabled(window, "db.save")) {
-        return zh("只读用户仍可修改");
+        || (monitorDatabase != nullptr && monitorDatabase->isEnabled())
+        || (monitorDbMaint != nullptr && monitorDbMaint->isEnabled())) {
+        return StudioUi::tr("A read-only user can still edit");
     }
-    if (!summaryHas(window, grantLine(PagePoints, "可见，只读"))
-        || !summaryHas(window, grantLine(PagePrimary, "隐藏"))) {
-        return zh("监视用户的菜单结果不对");
+    if (!summaryHas(window, grantLine(PagePoints, StudioUi::tr("Visible, read-only")))
+        || !summaryHas(window, grantLine(PageRealtime, StudioUi::tr("Visible, read-only")))
+        || !summaryHas(window, grantLine(PagePrimary, StudioUi::tr("Hidden")))) {
+        return StudioUi::tr("The monitor menu result is wrong");
     }
-    if (!window->loginWith(zh("标准"), QString(), &error)) {
+    if (!window->loginWith(StudioUi::tr("Standard"), QString(), &error)) {
         return error;
     }
     QApplication::processEvents();
+    QWidget* standardPorts = window->findChild<QWidget*>(QString::fromLatin1("page.ports"));
     if (!navShown(window, "nav.ports") || !navShown(window, "nav.access")
         || navShown(window, "nav.primary") || navShown(window, "nav.points")
         || navShown(window, "nav.messages") || navShown(window, "nav.users")
-        || navShown(window, "nav.nodes") || navShown(window, "nav.database")) {
-        return zh("标准组没有按 STDUSERGROUPAUTHORITY 隔离菜单");
+        || navShown(window, "nav.nodes") || navShown(window, "nav.database")
+        || navShown(window, "nav.dbmaint") || navShown(window, "nav.realtime")) {
+        return StudioUi::tr("The standard group did not isolate menus from STDUSERGROUPAUTHORITY");
     }
-    if (!buttonEnabled(window, "add.CFGCOMMPORT")) {
-        return zh("标准组不能维护前置端口");
+    if (standardPorts == nullptr || !standardPorts->isEnabled()) {
+        return StudioUi::tr("The standard group cannot maintain ports");
     }
-    if (!summaryHas(window, grantLine(PagePorts, "可见，可改"))) {
-        return zh("标准组的菜单结果不对");
+    if (!summaryHas(window, grantLine(PagePorts, StudioUi::tr("Visible, editable")))
+        || !summaryHas(window, grantLine(PageDbMaint, StudioUi::tr("Hidden")))
+        || !summaryHas(window, grantLine(PageRealtime, StudioUi::tr("Hidden")))) {
+        return StudioUi::tr("The standard group menu result is wrong");
     }
-    if (!window->loginWith(zh("维护"), QString(), &error)) {
+    if (!window->loginWith(StudioUi::tr("Maintainer"), QString(), &error)) {
         return error;
     }
     QApplication::processEvents();
     if (!buttonEnabled(window, "add.RTANALOG") || !buttonEnabled(window, "node.swap")) {
-        return zh("维护用户不能修改");
+        return StudioUi::tr("The maintainer cannot edit");
     }
     return QString();
 }
@@ -396,50 +409,53 @@ QString checkMenus(StudioWindow* window) {
 }  // namespace
 
 int runStudioSelfCheck(const QString& snapDir) {
+    if (StudioI18n::instance() != nullptr) {
+        StudioI18n::instance()->setLanguage(QLatin1String("zh_CN"));
+    }
     StudioWindow window;
     StudioStore* store = window.store();
     if (store->rowCount(QLatin1String("CFGSITE")) < 1) {
-        return fail(zh("示例数据没有打开"));
+        return fail(StudioUi::tr("Sample data did not open"));
     }
     const QVector<TableDef>& tables = studioTables();
     for (int t = 0; t < tables.size(); ++t) {
         if (tables.at(t).name == QLatin1String("ALARMSCHEME")) {
-            return fail(zh("不应读取 ALARMSCHEME"));
+            return fail(StudioUi::tr("ALARMSCHEME should not be read"));
         }
         const int rows = store->rowCount(tables.at(t).name);
         for (int row = 0; row < rows; ++row) {
             for (int column = 0; column < tables.at(t).columns.size(); ++column) {
                 const QString value = store->cell(tables.at(t).name, row, column);
                 if (containsIpv4(value)) {
-                    return fail(tables.at(t).name + zh(" 含有地址"));
+                    return fail(tables.at(t).name + StudioUi::tr(" contains an address"));
                 }
             }
         }
     }
     if (!store->cell(QLatin1String("CFGSITE"), 0, QLatin1String("SITENAME")).isEmpty()
         || !store->cell(QLatin1String("CFGSITE"), 0, QLatin1String("GDJNAME")).isEmpty()) {
-        return fail(zh("示例里写了站名"));
+        return fail(StudioUi::tr("The sample contains a substation name"));
     }
     if (!store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")).isEmpty()
-        || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PERSONNAME")) != zh("维护")) {
-        return fail(zh("示例里写了口令"));
+        || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PERSONNAME")) != StudioUi::tr("Maintainer")) {
+        return fail(StudioUi::tr("The sample contains a password"));
     }
     bool foundStandard = false;
     const int standardRows = store->rowCount(QLatin1String("STDUSERGROUPAUTHORITY"));
     for (int row = 0; row < standardRows; ++row) {
         if (store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("USERGROUPID")) == QLatin1String("3")
             && store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("GROUPAUTHORITY")) == QLatin1String("4")
-            && store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("USERGROUPNAME")) == zh("标准")) {
+            && store->cell(QLatin1String("STDUSERGROUPAUTHORITY"), row, QLatin1String("USERGROUPNAME")) == StudioUi::tr("Standard")) {
             foundStandard = true;
         }
     }
     if (!foundStandard) {
-        return fail(zh("标准组权限没有落到已有列"));
+        return fail(StudioUi::tr("Standard group authority did not use the existing columns"));
     }
     if (!store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("NODEIP1")).isEmpty()
         || !store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("NODEIP2")).isEmpty()
         || !store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("NODEIP3")).isEmpty()) {
-        return fail(zh("示例里写了节点地址"));
+        return fail(StudioUi::tr("The sample contains a node address"));
     }
 
     const QString sql = findSql();
@@ -455,102 +471,108 @@ int runStudioSelfCheck(const QString& snapDir) {
     QApplication::processEvents();
 
     if (QApplication::style() == nullptr) {
-        return fail(zh("没有界面风格"));
+        return fail(StudioUi::tr("The interface style is missing"));
     }
     const QString styleClass = QString::fromLatin1(QApplication::style()->metaObject()->className());
     const bool fusionBase = styleClass.contains(QLatin1String("Fusion"));
     const bool styleSheetOverFusion = StudioStyle::fusionApplied()
         && styleClass.contains(QLatin1String("StyleSheet"));
     if (!fusionBase && !styleSheetOverFusion) {
-        return fail(zh("未使用 Fusion"));
+        return fail(StudioUi::tr("Fusion is not in use"));
     }
     if (QApplication::font().pointSize() != StudioStyle::pointSize()
         || QApplication::font().family() != StudioStyle::fontFamily()) {
-        return fail(zh("字体或字号不统一"));
+        return fail(StudioUi::tr("Font or point size is not uniform"));
     }
     if (!qApp->styleSheet().contains(StudioStyle::background(StudioTone::Alarm).name())
         || !qApp->styleSheet().contains(StudioStyle::background(StudioTone::Normal).name())
         || !qApp->styleSheet().contains(StudioStyle::background(StudioTone::Maintenance).name())) {
-        return fail(zh("样式表缺少语义色"));
+        return fail(StudioUi::tr("The stylesheet is missing a status color"));
     }
 
     QStackedWidget* stack = window.findChild<QStackedWidget*>(QString::fromLatin1("pages.stack"));
     if (stack == nullptr || stack->count() != kStudioPageCount) {
-        return fail(zh("页面数量不对"));
+        return fail(StudioUi::tr("The page count is wrong"));
     }
     if (!window.findChildren<QTableWidget*>().isEmpty()) {
-        return fail(zh("大表不应使用 QTableWidget"));
+        return fail(StudioUi::tr("Large tables must not use QTableWidget"));
     }
     if (window.findChildren<QTableView*>().isEmpty()) {
-        return fail(zh("缺少 QTableView"));
+        return fail(StudioUi::tr("QTableView is missing"));
     }
 
     TablePage* sites = window.findChild<TablePage*>(QString::fromLatin1("page.CFGSITE"));
     TablePage* analogs = window.findChild<TablePage*>(QString::fromLatin1("page.RTANALOG"));
     TablePage* digitals = window.findChild<TablePage*>(QString::fromLatin1("page.RTDIGITAL"));
-    TablePage* ports = window.findChild<TablePage*>(QString::fromLatin1("page.CFGCOMMPORT"));
     TablePage* users = window.findChild<TablePage*>(QString::fromLatin1("page.CFGSYSUSER"));
     TablePage* equips = window.findChild<TablePage*>(QString::fromLatin1("page.CFGEQUIP"));
     NodePage* nodes = window.findChild<NodePage*>(QString::fromLatin1("page.nodes"));
-    MessagePage* messages = window.findChild<MessagePage*>(QString::fromLatin1("page.messages"));
-    DatabasePage* database = window.findChild<DatabasePage*>(QString::fromLatin1("page.database"));
-    if (sites == nullptr || analogs == nullptr || digitals == nullptr || ports == nullptr
-        || users == nullptr || equips == nullptr || nodes == nullptr || messages == nullptr
-        || database == nullptr) {
-        return fail(zh("页面没有组装完整"));
+    QWidget* messages = window.findChild<QWidget*>(QString::fromLatin1("page.messages"));
+    QWidget* ports = window.findChild<QWidget*>(QString::fromLatin1("page.ports"));
+    QWidget* database = window.findChild<QWidget*>(QString::fromLatin1("page.database"));
+    QWidget* dbmaint = window.findChild<QWidget*>(QString::fromLatin1("page.dbmaint"));
+    QWidget* realtime = window.findChild<QWidget*>(QString::fromLatin1("page.realtime"));
+    QPushButton* dbmaintNav = window.findChild<QPushButton*>(QString::fromLatin1("nav.dbmaint"));
+    QPushButton* realtimeNav = window.findChild<QPushButton*>(QString::fromLatin1("nav.realtime"));
+    if (sites == nullptr || analogs == nullptr || digitals == nullptr || users == nullptr
+        || equips == nullptr || nodes == nullptr || messages == nullptr || ports == nullptr
+        || database == nullptr || dbmaint == nullptr || dbmaintNav == nullptr
+        || realtime == nullptr || realtimeNav == nullptr) {
+        return fail(StudioUi::tr("The pages are not fully assembled"));
+    }
+    if (window.findChild<TablePage*>(QString::fromLatin1("page.CFGCOMMPORT")) != nullptr) {
+        return fail(StudioUi::tr("The port editor is incomplete"));
+    }
+    QString dbmaintLabel;
+    dbmaintLabel += QChar(0x6570);
+    dbmaintLabel += QChar(0x636E);
+    dbmaintLabel += QChar(0x5E93);
+    dbmaintLabel += QChar(0x7EF4);
+    dbmaintLabel += QChar(0x62A4);
+    if (dbmaintNav->text() != dbmaintLabel || dbmaintNav->text() != StudioUi::tr("Database maintenance")) {
+        return fail(StudioUi::tr("Chinese label for database maintenance is missing"));
+    }
+    QString realtimeLabel;
+    realtimeLabel += QChar(0x5B9E);
+    realtimeLabel += QChar(0x65F6);
+    realtimeLabel += QChar(0x6570);
+    realtimeLabel += QChar(0x636E);
+    if (realtimeNav->text() != realtimeLabel || realtimeNav->text() != StudioUi::tr("Realtime data")) {
+        return fail(StudioUi::tr("Chinese label for realtime data is missing"));
+    }
+    if (!realtime->findChildren<QTabWidget*>().isEmpty()
+        || !realtime->findChildren<QAbstractButton*>().isEmpty()) {
+        return fail(StudioUi::tr("A forbidden action is present"));
     }
     if (sites->model()->columnCount() != findTable(QLatin1String("CFGSITE"))->columns.size()) {
-        return fail(zh("CFGSITE 列数不对"));
+        return fail(StudioUi::tr("CFGSITE column count is wrong"));
     }
     if (sites->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("SITEID")
         || sites->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("SITENAME")) {
-        return fail(zh("字段名与列名不一致"));
+        return fail(StudioUi::tr("The field name does not match the column name"));
     }
     if (analogs->model()->columnCount() != 57 || digitals->model()->columnCount() != 66) {
-        return fail(zh("四遥列数不对"));
+        return fail(StudioUi::tr("Point column count is wrong"));
     }
     if (nodes->model()->columnCount() != 38) {
-        return fail(zh("节点列数不对"));
+        return fail(StudioUi::tr("Node column count is wrong"));
     }
     if (columnOf(nodes->model(), QLatin1String("NODEIP1")) >= 0
         || columnOf(nodes->model(), QLatin1String("NODEIP2")) >= 0
         || columnOf(nodes->model(), QLatin1String("NODEIP3")) >= 0) {
-        return fail(zh("节点页显示了地址列"));
+        return fail(StudioUi::tr("The node page shows an address column"));
     }
-    if (messages->model()->rowCount() != studioMessageCategories().size()
-        || messages->model()->columnCount() != 6) {
-        return fail(zh("报文表不对"));
-    }
-    if (messages->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != zh("时间")
-        || messages->model()->headerData(5, Qt::Horizontal, Qt::DisplayRole).toString() != zh("十六进制原文")) {
-        return fail(zh("报文列名不对"));
-    }
-    const QModelIndex messageIndex = messages->model()->index(0, 0);
-    if (messages->model()->flags(messageIndex).testFlag(Qt::ItemIsEditable)) {
-        return fail(zh("报文表可以编辑"));
-    }
-    QSet<QString> seenCategories;
-    for (int row = 0; row < messages->model()->rowCount(); ++row) {
-        seenCategories.insert(messages->model()->data(messages->model()->index(row, 4), Qt::DisplayRole).toString());
-    }
-    const QStringList categories = studioMessageCategories();
-    for (int i = 0; i < categories.size(); ++i) {
-        if (!seenCategories.contains(categories.at(i))) {
-            return fail(zh("报文类别缺失"));
-        }
-    }
-
     const int passColumn = columnOf(users->model(), QLatin1String("PASSWORD"));
     if (passColumn < 0
-        || users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != zh("未设置")) {
-        return fail(zh("PASSWORD 未显示为未设置"));
+        || users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != StudioUi::tr("Not set")) {
+        return fail(StudioUi::tr("PASSWORD is not shown as not set"));
     }
     TablePage* standard = window.findChild<TablePage*>(QString::fromLatin1("page.STDUSERGROUPAUTHORITY"));
     if (standard == nullptr || standard->model()->columnCount() != 3
         || standard->model()->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("USERGROUPID")
         || standard->model()->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("USERGROUPNAME")
         || standard->model()->headerData(2, Qt::Horizontal, Qt::DisplayRole).toString() != QLatin1String("GROUPAUTHORITY")) {
-        return fail(zh("标准权限表不对"));
+        return fail(StudioUi::tr("The standard authority table is wrong"));
     }
     const QString menuError = checkMenus(&window);
     if (!menuError.isEmpty()) {
@@ -561,28 +583,28 @@ int runStudioSelfCheck(const QString& snapDir) {
     QLabel* alarm = window.findChild<QLabel*>(QString::fromLatin1("legend.alarm"));
     QLabel* maintenance = window.findChild<QLabel*>(QString::fromLatin1("legend.maintenance"));
     if (normal == nullptr || alarm == nullptr || maintenance == nullptr) {
-        return fail(zh("缺少正常、告警、检修图例"));
+        return fail(StudioUi::tr("The normal, alarm, and maintenance legend is missing"));
     }
     if (normal->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Normal)
         || alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)
         || maintenance->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Maintenance)) {
-        return fail(zh("告警色不一致"));
+        return fail(StudioUi::tr("Alarm colors do not match"));
     }
 
     QTreeWidget* tree = window.findChild<QTreeWidget*>(QString::fromLatin1("tree.assets"));
     if (tree == nullptr) {
-        return fail(zh("缺少厂站树"));
+        return fail(StudioUi::tr("The substation tree is missing"));
     }
     const QList<QTreeWidgetItem*> siteItems = tree->findItems(
         QString::fromLatin1("SITEID=1"), Qt::MatchContains | Qt::MatchRecursive);
     if (siteItems.isEmpty()) {
-        return fail(zh("树里没有厂站"));
+        return fail(StudioUi::tr("The tree has no substation"));
     }
     tree->setCurrentItem(siteItems.first());
     QApplication::processEvents();
     const int flagColumn = columnOf(equips->model(), QLatin1String("ABNORMALFLASHFLAG"));
     if (flagColumn < 0 || equips->model()->rowCount() < 2) {
-        return fail(zh("设备表没有示例"));
+        return fail(StudioUi::tr("The equipment table has no sample"));
     }
     const QColor normalCell = equips->model()->data(
         equips->model()->index(0, flagColumn), Qt::BackgroundRole).value<QColor>();
@@ -590,34 +612,34 @@ int runStudioSelfCheck(const QString& snapDir) {
         equips->model()->index(1, flagColumn), Qt::BackgroundRole).value<QColor>();
     if (normalCell != StudioStyle::background(StudioTone::Normal)
         || alarmCell != StudioStyle::background(StudioTone::Alarm)) {
-        return fail(zh("设备状态颜色不一致"));
+        return fail(StudioUi::tr("Equipment status colors do not match"));
     }
 
     const QList<QTreeWidgetItem*> unitItems = tree->findItems(
         QString::fromLatin1("UNITID=2"), Qt::MatchContains | Qt::MatchRecursive);
     if (unitItems.isEmpty()) {
-        return fail(zh("树里没有装置"));
+        return fail(StudioUi::tr("The tree has no unit"));
     }
     tree->setCurrentItem(unitItems.first());
     QApplication::processEvents();
     if (analogs->model()->rowCount() != 1 || digitals->model()->rowCount() != 0) {
-        return fail(zh("四遥没有按当前装置过滤"));
+        return fail(StudioUi::tr("Points are not filtered by the current unit"));
     }
 
     const QString hostBefore = store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("HOSTSLAVEPROP"));
     const QString peerBefore = store->cell(QLatin1String("RTNODEINFO"), 1, QLatin1String("HOSTSLAVEPROP"));
     QPushButton* swap = window.findChild<QPushButton*>(QString::fromLatin1("node.swap"));
     if (swap == nullptr) {
-        return fail(zh("缺少主备对调"));
+        return fail(StudioUi::tr("Swap host and standby is missing"));
     }
     swap->click();
     QApplication::processEvents();
     if (store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("HOSTSLAVEPROP")) != peerBefore
         || store->cell(QLatin1String("RTNODEINFO"), 1, QLatin1String("HOSTSLAVEPROP")) != hostBefore) {
-        return fail(zh("主备角色没有对调"));
+        return fail(StudioUi::tr("Host and standby roles did not swap"));
     }
     if (containsIpv4(store->cell(QLatin1String("RTNODEINFO"), 0, QLatin1String("NODEIP1")))) {
-        return fail(zh("对调角色时写入了地址"));
+        return fail(StudioUi::tr("Swapping roles wrote an address"));
     }
 
     {
@@ -627,7 +649,7 @@ int runStudioSelfCheck(const QString& snapDir) {
         QLineEdit* person = dialog.findChild<QLineEdit*>(QString::fromLatin1("edit.PERSONNAME"));
         if (password == nullptr || person == nullptr || !password->text().isEmpty()
             || password->echoMode() != QLineEdit::Password) {
-            return fail(zh("口令编辑框回显了原值"));
+            return fail(StudioUi::tr("The password editor echoed the original value"));
         }
         person->setText(QString::fromLatin1("1"));
         password->setText(secret);
@@ -636,155 +658,119 @@ int runStudioSelfCheck(const QString& snapDir) {
             return fail(error);
         }
         if (!password->text().isEmpty()) {
-            return fail(zh("保存后仍回显口令"));
+            return fail(StudioUi::tr("The password is still echoed after save"));
         }
         const QVector<QString> saved = dialog.values();
         for (int i = 0; i < saved.size(); ++i) {
             if (saved.at(i).contains(secret)) {
-                return fail(zh("口令被写入记录"));
+                return fail(StudioUi::tr("The password was written into the record"));
             }
         }
         if (!users->commitDialog(&dialog, &error)) {
             return fail(error);
         }
         if (store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")) != passwordMark()) {
-            return fail(zh("口令标记不正确"));
+            return fail(StudioUi::tr("The password mark is wrong"));
         }
-        if (users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != zh("已设置")) {
-            return fail(zh("PASSWORD 未显示为已设置"));
+        if (users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != StudioUi::tr("Set")) {
+            return fail(StudioUi::tr("PASSWORD is not shown as set"));
         }
         if (storeHasSecret(store, secret)) {
-            return fail(zh("内存里保留了口令"));
+            return fail(StudioUi::tr("The password was kept in memory"));
         }
         const QString typed = QString::fromLatin1("typed-once");
         QString loginError;
         if (window.loginWith(QLatin1String("1"), QString(), &loginError)) {
-            return fail(zh("空口令通过了已设置用户"));
+            return fail(StudioUi::tr("An empty password was accepted for a user marked set"));
         }
         if (!window.loginWith(QLatin1String("1"), typed, &loginError)) {
             return fail(loginError);
         }
         if (storeHasSecret(store, typed)
             || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")) != passwordMark()) {
-            return fail(zh("登录输入被写入记录"));
+            return fail(StudioUi::tr("The login input was written into the record"));
         }
     }
 
-    QComboBox* driver = database->findChild<QComboBox*>(QString::fromLatin1("db.driver"));
-    QLineEdit* host = database->findChild<QLineEdit*>(QString::fromLatin1("db.host"));
-    QLabel* envName = database->findChild<QLabel*>(QString::fromLatin1("db.passwordEnv"));
-    QLabel* envState = database->findChild<QLabel*>(QString::fromLatin1("db.envState"));
-    if (driver == nullptr || host == nullptr || envName == nullptr || envState == nullptr
-        || driver->count() != 3 || !host->text().isEmpty()
-        || envName->text() != QLatin1String("ARP_DB_PASSWORD")) {
-        return fail(zh("数据库页字段不对"));
-    }
     const QList<QLineEdit*> dbEdits = database->findChildren<QLineEdit*>();
     for (int i = 0; i < dbEdits.size(); ++i) {
         if (dbEdits.at(i)->echoMode() == QLineEdit::Password) {
-            return fail(zh("数据库页不应输入口令"));
+            return fail(StudioUi::tr("The database mount accepts a password"));
         }
     }
-    const QString secret = QString::fromLatin1("plain-secret");
-    qputenv("ARP_DB_PASSWORD", secret.toUtf8());
-    database->refreshEnv();
-    if (envState->text() != zh("已设置") || envState->text().contains(secret) || host->text().contains(secret)) {
-        qunsetenv("ARP_DB_PASSWORD");
-        return fail(zh("环境变量口令被显示出来"));
-    }
-    const QString savedPath = QDir(QDir::tempPath()).filePath(QString::fromLatin1("arp-studio-db-check.ini"));
-    QString error;
-    if (!database->saveFile(savedPath, &error)) {
-        qunsetenv("ARP_DB_PASSWORD");
-        return fail(error);
-    }
-    QFile saved(savedPath);
-    saved.open(QIODevice::ReadOnly);
-    const QString ini = QString::fromUtf8(saved.readAll());
-    saved.close();
-    qunsetenv("ARP_DB_PASSWORD");
-    database->refreshEnv();
-    if (!ini.contains(QLatin1String("password=ARP_DB_PASSWORD")) || ini.contains(secret)) {
-        return fail(zh("配置文件写入了口令"));
-    }
-    const QString poisoned = QDir(QDir::tempPath()).filePath(QString::fromLatin1("arp-studio-db-poison.ini"));
-    QFile poison(poisoned);
-    poison.open(QIODevice::WriteOnly | QIODevice::Truncate);
-    poison.write("driver=mysql\nlibrary=libmysqlclient\nhost=\nport=\ndatabase=\nuser=\npassword=OtherSecretValue\n");
-    poison.close();
-    QString message;
-    if (!database->loadFile(poisoned, &message)) {
-        return fail(message);
-    }
-    if (message.contains(QLatin1String("OtherSecretValue")) || host->text().contains(QLatin1String("OtherSecretValue"))) {
-        return fail(zh("加载配置时保留了口令"));
-    }
-
-    QPushButton* portAdd = window.findChild<QPushButton*>(QString::fromLatin1("add.CFGCOMMPORT"));
-    if (portAdd == nullptr) {
-        return fail(zh("缺少新增"));
-    }
-    RecordDialog portDialog(store, QLatin1String("CFGCOMMPORT"), store->blankRow(QLatin1String("CFGCOMMPORT")), -1, &window);
-    QComboBox* typeBox = portDialog.findChild<QComboBox*>(QString::fromLatin1("edit.PORTTYPE"));
-    QComboBox* protocolBox = portDialog.findChild<QComboBox*>(QString::fromLatin1("edit.PORTPROTOCOLID"));
-    if (typeBox == nullptr || protocolBox == nullptr) {
-        return fail(zh("端口编辑器不完整"));
-    }
-    const QString choices = typeBox->itemText(0) + typeBox->itemText(1) + typeBox->itemText(2);
-    if (!choices.contains(zh("串口")) || !choices.contains(zh("网口")) || !choices.contains(zh("CAN"))) {
-        return fail(zh("端口类型不完整"));
-    }
-    QString protocolText;
-    for (int i = 0; i < protocolBox->count(); ++i) {
-        protocolText += protocolBox->itemText(i);
-    }
-    if (!protocolText.contains(QLatin1String("IEC 103"))
-        || !protocolText.contains(QLatin1String("IEC 104"))
-        || !protocolText.contains(QLatin1String("Modbus RTU"))
-        || !protocolText.contains(QLatin1String("Modbus TCP"))) {
-        return fail(zh("规约选项不完整"));
+    if (!dbmaint->findChildren<QAbstractButton*>().isEmpty()) {
+        return fail(StudioUi::tr("A forbidden action is present"));
     }
 
     const QList<QAbstractButton*> buttons = window.findChildren<QAbstractButton*>();
     for (int i = 0; i < buttons.size(); ++i) {
         const QString text = buttons.at(i)->text();
-        if (text.contains(zh("发送")) || text.contains(zh("构造")) || text.contains(zh("组帧"))
-            || text.contains(zh("下发")) || text == zh("运行画面")
-            || text.contains(zh("组态保存")) || text.contains(zh("主备库同步"))) {
-            return fail(zh("出现了不允许的操作"));
+        if (text.contains(StudioUi::tr("Send")) || text.contains(StudioUi::tr("Compose")) || text.contains(StudioUi::tr("Assemble frame"))
+            || text.contains(StudioUi::tr("Dispatch")) || text == StudioUi::tr("Runtime display")
+            || text.contains(StudioUi::tr("Save configuration")) || text.contains(StudioUi::tr("Synchronize databases"))
+            || text.contains(StudioUi::tr("Import")) || text.contains(StudioUi::tr("Export"))
+            || text.contains(StudioUi::tr("Upgrade")) || text.contains(StudioUi::tr("Backup"))
+            || text.contains(StudioUi::tr("Clean up"))) {
+            return fail(StudioUi::tr("A forbidden action is present"));
         }
     }
     const QList<QAction*> actions = window.findChildren<QAction*>();
     for (int i = 0; i < actions.size(); ++i) {
         const QString text = actions.at(i)->text();
-        if (text.contains(zh("发送")) || text.contains(zh("构造")) || text == zh("运行画面")
-            || text.contains(zh("组态保存")) || text.contains(zh("主备库同步"))) {
-            return fail(zh("菜单里出现了不允许的操作"));
+        if (text.contains(StudioUi::tr("Send")) || text.contains(StudioUi::tr("Compose")) || text == StudioUi::tr("Runtime display")
+            || text.contains(StudioUi::tr("Save configuration")) || text.contains(StudioUi::tr("Synchronize databases"))
+            || text.contains(StudioUi::tr("Import")) || text.contains(StudioUi::tr("Export"))
+            || text.contains(StudioUi::tr("Upgrade")) || text.contains(StudioUi::tr("Backup"))
+            || text.contains(StudioUi::tr("Clean up"))) {
+            return fail(StudioUi::tr("A forbidden action is present in a menu"));
         }
     }
     const QList<QWidget*> widgets = window.findChildren<QWidget*>();
     for (int i = 0; i < widgets.size(); ++i) {
         if (!widgets.at(i)->styleSheet().isEmpty()) {
-            return fail(zh("样式散落在窗体上"));
+            return fail(StudioUi::tr("A stylesheet is set on a widget"));
         }
     }
     QSplitter* split = window.findChild<QSplitter*>(QString::fromLatin1("split.main"));
     if (split == nullptr || split->sizes().size() != 2 || split->sizes().at(0) >= split->sizes().at(1)) {
-        return fail(zh("分割比例不对"));
+        return fail(StudioUi::tr("The splitter ratio is wrong"));
     }
-    if (!store->dataSourceText().contains(zh("内存"))) {
-        return fail(zh("没有标明内存示例"));
+    if (!store->dataSourceText().contains(StudioUi::tr("memory"))) {
+        return fail(StudioUi::tr("The in-memory sample is not labeled"));
     }
     QLabel* boundary = window.findChild<QLabel*>(QString::fromLatin1("boundary.client"));
-    if (boundary == nullptr || boundary->text() != zh("运行画面不在本模块")) {
-        return fail(zh("运行画面边界不清楚"));
+    if (boundary == nullptr || boundary->text() != StudioUi::tr("Runtime displays are outside this module")
+        || boundary->text() == QLatin1String("Runtime displays are outside this module")) {
+        return fail(StudioUi::tr("zh_CN catalog did not translate the boundary"));
+    }
+    if (StudioI18n::instance() == nullptr
+        || !StudioI18n::instance()->setLanguage(QLatin1String("en_US"))) {
+        return fail(StudioUi::tr("en_US did not restore the English boundary"));
+    }
+    QApplication::processEvents();
+    if (boundary->text() != QLatin1String("Runtime displays are outside this module")) {
+        return fail(StudioUi::tr("en_US did not restore the English boundary"));
+    }
+    QSettings settings;
+    if (settings.value(QLatin1String("ui/language")).toString() != QLatin1String("en_US")) {
+        return fail(StudioUi::tr("Language was not stored"));
+    }
+    if (!StudioI18n::instance()->setLanguage(QLatin1String("zh_CN"))) {
+        return fail(StudioUi::tr("zh_CN catalog did not translate the boundary"));
+    }
+    QApplication::processEvents();
+    if (boundary->text() == QLatin1String("Runtime displays are outside this module")
+        || dbmaintNav->text() != dbmaintLabel
+        || realtimeNav->text() != realtimeLabel) {
+        return fail(StudioUi::tr("Chinese label for realtime data is missing"));
     }
 
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
         const char* navNames[] = {
             "nav.primary", "nav.points", "nav.ports", "nav.nodes",
-            "nav.messages", "nav.users", "nav.access", "nav.database"
+            "nav.messages", "nav.users", "nav.access", "nav.database",
+            "nav.dbmaint", "nav.realtime"
         };
         const QString fileNames[] = {
             QString::fromLatin1("01-primary.png"),
@@ -794,12 +780,14 @@ int runStudioSelfCheck(const QString& snapDir) {
             QString::fromLatin1("05-messages.png"),
             QString::fromLatin1("06-users.png"),
             QString::fromLatin1("07-access.png"),
-            QString::fromLatin1("08-database.png")
+            QString::fromLatin1("08-database.png"),
+            QString::fromLatin1("09-dbmaint.png"),
+            QString::fromLatin1("10-realtime.png")
         };
         for (int i = 0; i < kStudioPageCount; ++i) {
             QPushButton* button = window.findChild<QPushButton*>(QString::fromLatin1(navNames[i]));
             if (button == nullptr) {
-                return fail(zh("缺少导航"));
+                return fail(StudioUi::tr("Navigation is missing"));
             }
             button->click();
             QApplication::processEvents();

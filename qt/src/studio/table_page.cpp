@@ -5,9 +5,10 @@
 #include "schema.h"
 #include "store.h"
 #include "studio_style.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 #include <QDialog>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -37,9 +38,9 @@ TablePage::TablePage(StudioStore* store, const QString& table, int filterMode, Q
     StudioStyle::prepareView(m_view);
     connect(m_view, SIGNAL(doubleClicked(QModelIndex)), this, SLOT(onEdit()));
 
-    m_add = new QPushButton(zh("新增"), this);
-    m_edit = new QPushButton(zh("修改"), this);
-    m_remove = new QPushButton(zh("删除"), this);
+    m_add = new QPushButton(StudioUi::tr("Add"), this);
+    m_edit = new QPushButton(StudioUi::tr("Edit"), this);
+    m_remove = new QPushButton(StudioUi::tr("Delete"), this);
     m_add->setObjectName(QString::fromLatin1("add.") + table);
     m_edit->setObjectName(QString::fromLatin1("edit.") + table);
     m_remove->setObjectName(QString::fromLatin1("remove.") + table);
@@ -110,8 +111,25 @@ void TablePage::reselect(int source) {
     }
 }
 
+void TablePage::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange) {
+        return;
+    }
+    if (m_add != nullptr) {
+        m_add->setText(StudioUi::tr("Add"));
+    }
+    if (m_edit != nullptr) {
+        m_edit->setText(StudioUi::tr("Edit"));
+    }
+    if (m_remove != nullptr) {
+        m_remove->setText(StudioUi::tr("Delete"));
+    }
+    updateCount();
+}
+
 void TablePage::updateCount() {
-    m_count->setText(zh("共 %1 条").arg(m_model->rowCount()));
+    m_count->setText(StudioUi::tr("%1 rows").arg(m_model->rowCount()));
 }
 
 void TablePage::applyDefaults(QVector<QString>* row) const {
@@ -189,9 +207,9 @@ void TablePage::onAdd() {
     if (!commitDialog(&dialog, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("无法保存"));
+        box.setWindowTitle(StudioUi::tr("Cannot save"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
     }
 }
@@ -203,9 +221,9 @@ void TablePage::onEdit() {
     const int source = currentSource();
     if (source < 0) {
         QMessageBox box(this);
-        box.setWindowTitle(zh("修改"));
-        box.setText(zh("请先选择记录"));
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.setWindowTitle(StudioUi::tr("Edit"));
+        box.setText(StudioUi::tr("Select a record first"));
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
@@ -217,9 +235,9 @@ void TablePage::onEdit() {
     if (!commitDialog(&dialog, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("无法保存"));
+        box.setWindowTitle(StudioUi::tr("Cannot save"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
     }
 }
@@ -231,9 +249,9 @@ void TablePage::onRemove() {
     const int source = currentSource();
     if (source < 0) {
         QMessageBox box(this);
-        box.setWindowTitle(zh("删除"));
-        box.setText(zh("请先选择记录"));
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.setWindowTitle(StudioUi::tr("Delete"));
+        box.setText(StudioUi::tr("Select a record first"));
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
@@ -241,18 +259,18 @@ void TablePage::onRemove() {
     if (!m_store->canRemove(m_table, source, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("不能删除"));
+        box.setWindowTitle(StudioUi::tr("Cannot delete"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
     QMessageBox box(this);
     box.setIcon(QMessageBox::Question);
-    box.setWindowTitle(zh("确认删除"));
-    box.setText(zh("确定删除这条记录？"));
-    QPushButton* yes = box.addButton(zh("删除"), QMessageBox::AcceptRole);
-    box.addButton(zh("取消"), QMessageBox::RejectRole);
+    box.setWindowTitle(StudioUi::tr("Confirm delete"));
+    box.setText(StudioUi::tr("Delete this record?"));
+    QPushButton* yes = box.addButton(StudioUi::tr("Delete"), QMessageBox::AcceptRole);
+    box.addButton(StudioUi::tr("Cancel"), QMessageBox::RejectRole);
     box.exec();
     if (box.clickedButton() != yes) {
         return;
@@ -260,9 +278,9 @@ void TablePage::onRemove() {
     if (!m_store->removeRow(m_table, source, &error)) {
         QMessageBox warn(this);
         warn.setIcon(QMessageBox::Warning);
-        warn.setWindowTitle(zh("不能删除"));
+        warn.setWindowTitle(StudioUi::tr("Cannot delete"));
         warn.setText(error);
-        warn.addButton(zh("确定"), QMessageBox::AcceptRole);
+        warn.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         warn.exec();
     }
 }
@@ -270,7 +288,7 @@ void TablePage::onRemove() {
 bool TablePage::commitDialog(RecordDialog* dialog, QString* error) {
     if (dialog == nullptr || !dialog->committed()) {
         if (error != nullptr) {
-            *error = zh("没有可保存的内容");
+            *error = StudioUi::tr("There is nothing to save");
         }
         return false;
     }

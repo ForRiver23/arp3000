@@ -4,7 +4,7 @@
 #include "schema.h"
 #include "store.h"
 #include "studio_style.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -41,9 +41,9 @@ public:
 
 QComboBox* portTypeCombo(const QString& stored) {
     QComboBox* box = new QComboBox;
-    box->addItem(zh("1 串口"), QString::fromLatin1("1"));
-    box->addItem(zh("2 网口"), QString::fromLatin1("2"));
-    box->addItem(zh("3 CAN"), QString::fromLatin1("3"));
+    box->addItem(StudioUi::tr("1 Serial"), QString::fromLatin1("1"));
+    box->addItem(StudioUi::tr("2 Network"), QString::fromLatin1("2"));
+    box->addItem(StudioUi::tr("3 CAN"), QString::fromLatin1("3"));
     int index = box->findData(stored);
     if (index < 0 && !stored.isEmpty()) {
         box->addItem(stored, stored);
@@ -84,7 +84,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
       m_editIndex(editIndex),
       m_original(values),
       m_committed(false) {
-    setWindowTitle((editIndex < 0 ? zh("新增 %1") : zh("修改 %1")).arg(table));
+    setWindowTitle((editIndex < 0 ? StudioUi::tr("Add %1") : StudioUi::tr("Edit %1")).arg(table));
     const TableDef* def = findTable(table);
 
     FieldScroll* scroll = new FieldScroll(this);
@@ -111,9 +111,9 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
             edit->setObjectName(QString::fromLatin1("edit.PASSWORD"));
             edit->setEchoMode(QLineEdit::Password);
             edit->setText(QString());
-            edit->setPlaceholderText(zh("留空则不修改，不回显原值"));
+            edit->setPlaceholderText(StudioUi::tr("Leave blank to keep the current value. The original is not shown."));
             edit->setMinimumWidth(StudioStyle::fieldWidth());
-            QCheckBox* clear = new QCheckBox(zh("清除口令"), box);
+            QCheckBox* clear = new QCheckBox(StudioUi::tr("Clear password"), box);
             clear->setObjectName(QString::fromLatin1("edit.PASSWORD.clear"));
             layout->addWidget(state);
             layout->addWidget(edit);
@@ -124,11 +124,11 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
         } else if (column.kind == ColumnKind::Blob || isHiddenAddress(table, column.name)) {
             QLabel* fixed = new QLabel(host);
             if (isHiddenAddress(table, column.name)) {
-                fixed->setText(zh("不写入地址"));
+                fixed->setText(StudioUi::tr("Address is not written"));
             } else if (stored.isEmpty()) {
                 fixed->setText(QString());
             } else {
-                fixed->setText(zh("二进制"));
+                fixed->setText(StudioUi::tr("Binary"));
             }
             fixed->setProperty("raw", stored);
             editor = fixed;
@@ -167,8 +167,8 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
     }
     scroll->setWidget(host);
 
-    QPushButton* ok = new QPushButton(zh("确定"), this);
-    QPushButton* cancel = new QPushButton(zh("取消"), this);
+    QPushButton* ok = new QPushButton(StudioUi::tr("OK"), this);
+    QPushButton* cancel = new QPushButton(StudioUi::tr("Cancel"), this);
     connect(ok, SIGNAL(clicked(bool)), this, SLOT(onOk()));
     connect(cancel, SIGNAL(clicked(bool)), this, SLOT(reject()));
 
@@ -248,9 +248,9 @@ void RecordDialog::onOk() {
     if (!submit(&error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("无法保存"));
+        box.setWindowTitle(StudioUi::tr("Cannot save"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("OK"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }

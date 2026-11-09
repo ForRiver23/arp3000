@@ -3,7 +3,7 @@
 #include "store.h"
 #include "studio_link_api.h"
 #include "studio_modules.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 #include <QStringList>
 
@@ -110,25 +110,25 @@ void linkExternalModules(StudioStore* store) {
     arp_studio_import_model(&sink);
     notes.append(QString::fromLatin1("arp_model"));
 #elif ARP_STUDIO_HAS_MODEL
-    notes.append(zh("已包含 arp_model 头文件"));
+    notes.append(StudioUi::tr("arp_model headers are included"));
 #endif
 #if ARP_STUDIO_CALL_ACQUIRE
     arp_studio_import_acquire(&sink);
     notes.append(QString::fromLatin1("arp_acquire"));
 #elif ARP_STUDIO_HAS_ACQUIRE
-    notes.append(zh("已包含 arp_acquire 头文件"));
+    notes.append(StudioUi::tr("arp_acquire headers are included"));
 #endif
 #if ARP_STUDIO_CALL_STANDBY
     arp_studio_import_standby(&sink);
     notes.append(QString::fromLatin1("arp_standby"));
 #elif ARP_STUDIO_HAS_STANDBY
-    notes.append(zh("已包含 arp_standby 头文件"));
+    notes.append(StudioUi::tr("arp_standby headers are included"));
 #endif
 #if ARP_STUDIO_CALL_DB
     arp_studio_import_db(&sink);
     notes.append(QString::fromLatin1("arp_db"));
 #elif ARP_STUDIO_HAS_DB
-    notes.append(zh("已包含 arp_db 头文件"));
+    notes.append(StudioUi::tr("arp_db headers are included"));
 #endif
 
     if (notes.isEmpty()) {
@@ -137,7 +137,7 @@ void linkExternalModules(StudioStore* store) {
     }
     QString text = notes.join(QString::fromLatin1("；"));
     if (store->externalTouches() == before) {
-        text += zh("；数据仍用内存示例");
+        text += StudioUi::tr("; data is still the in-memory sample");
     }
     store->setSourceText(text);
     Q_UNUSED(sink);

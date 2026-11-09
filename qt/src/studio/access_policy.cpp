@@ -1,7 +1,7 @@
 #include "access_policy.h"
 
 #include "store.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 namespace {
 
@@ -68,6 +68,7 @@ const int kBitPorts = 2;
 const int kBitNodes = 3;
 const int kBitUsers = 4;
 const int kBitDatabase = 5;
+const int kBitDbMaint = 6;
 
 void grantPage(MenuGrant* grant, int page, bool visible, bool writable) {
     if (grant == nullptr || page < 0 || page >= kStudioPageCount) {
@@ -80,20 +81,30 @@ void grantPage(MenuGrant* grant, int page, bool visible, bool writable) {
 }  // namespace
 
 QString studioPageTitle(int page) {
-    static const char* titles[] = {
-        "一次设备",
-        "四遥点表",
-        "前置端口",
-        "节点与主备",
-        "报文监视",
-        "用户",
-        "权限",
-        "数据库"
-    };
-    if (page < 0 || page >= kStudioPageCount) {
+    switch (page) {
+    case PagePrimary:
+        return StudioUi::tr("Primary equipment");
+    case PagePoints:
+        return StudioUi::tr("Points");
+    case PagePorts:
+        return StudioUi::tr("Ports");
+    case PageNodes:
+        return StudioUi::tr("Nodes");
+    case PageMessages:
+        return StudioUi::tr("Messages");
+    case PageUsers:
+        return StudioUi::tr("Users");
+    case PageAccess:
+        return StudioUi::tr("Access");
+    case PageDatabase:
+        return StudioUi::tr("Database");
+    case PageDbMaint:
+        return StudioUi::tr("Database maintenance");
+    case PageRealtime:
+        return StudioUi::tr("Realtime data");
+    default:
         return QString();
     }
-    return zh(titles[page]);
 }
 
 MenuGrant resolveMenu(const StudioStore* store, const QString& personId) {
@@ -157,6 +168,7 @@ MenuGrant resolveMenu(const StudioStore* store, const QString& personId) {
         }
         grantPage(&grant, PageMessages, true, false);
         grantPage(&grant, PageAccess, true, false);
+        grantPage(&grant, PageRealtime, true, true);
         return grant;
     }
 
@@ -170,6 +182,7 @@ MenuGrant resolveMenu(const StudioStore* store, const QString& personId) {
     const bool nodes = maskBit(mask, kBitNodes);
     const bool users = maskBit(mask, kBitUsers);
     const bool database = maskBit(mask, kBitDatabase);
+    const bool dbmaint = maskBit(mask, kBitDbMaint);
     const bool messages = mon && monitorOn;
 
     grantPage(&grant, PagePrimary, primary, primary && oper);
@@ -180,5 +193,8 @@ MenuGrant resolveMenu(const StudioStore* store, const QString& personId) {
     grantPage(&grant, PageUsers, users, users && oper);
     grantPage(&grant, PageAccess, true, false);
     grantPage(&grant, PageDatabase, database, database && oper);
+    grantPage(&grant, PageDbMaint, dbmaint, dbmaint && oper);
+    /* 实时数据跟四遥同一页面开关。六个页签在 arp_realtime，本壳不实现。 */
+    grantPage(&grant, PageRealtime, points, points && oper);
     return grant;
 }

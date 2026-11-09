@@ -30,6 +30,9 @@ private slots:
     void onRemove();
     void onStoreChanged();
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
     int currentSource() const;
     void reselect(int source);
