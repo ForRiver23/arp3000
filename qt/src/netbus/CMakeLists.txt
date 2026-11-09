@@ -38,3 +38,16 @@ target_include_directories(arp_netbus
 )
 
 target_link_libraries(arp_netbus PUBLIC Qt5::Core)
+
+add_executable(smoke_dual_net smoke/smoke_dual_net.cpp)
+set_target_properties(smoke_dual_net PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(smoke_dual_net PRIVATE arp_netbus)
+
+if(ARP_NETBUS_STANDALONE)
+    enable_testing()
+    add_test(NAME smoke_dual_net COMMAND smoke_dual_net)
+endif()
