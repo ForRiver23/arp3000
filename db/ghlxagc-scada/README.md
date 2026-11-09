@@ -1,0 +1,201 @@
+# GHLXAGC SCADA 库结构
+
+NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考。源库是 Oracle，模式名 `GHLXAGC`，导出名 `GHLXAGC_202312292141`。
+
+事实来源是 [`source/oracle_structure.sql`](source/oracle_structure.sql)：140 张表、103 个主键、159 个列缺省、2 个视图。没有行数据、库链接和口令。安装目录 `NS3000-S_V2.01beta/` 被 gitignore，二进制、节点 IP 和现场站名数据不进入仓库。
+
+三套脚本只做类型和语法翻译。表名、列名、列顺序、空值属性和主键与导出一致。源库没有外键，脚本里也不建外键。
+
+| 脚本 | 库 |
+| --- | --- |
+| [`oracle/01_schema.sql`](oracle/01_schema.sql) | Oracle |
+| [`dameng/01_schema.sql`](dameng/01_schema.sql) | 达梦 DM8 |
+| [`mysql/01_schema.sql`](mysql/01_schema.sql) | MySQL 8，InnoDB，utf8mb4 |
+
+在目标模式 `GHLXAGC` 下执行。脚本不建用户，不写口令。MySQL 脚本会创建数据库 `GHLXAGC`。
+
+## 规模
+
+导出 140 张表。`ISA300BAK` 是 Oracle Data Pump 的主表，三套脚本都去掉它。业务表 139 张。
+
+主键 103 个，都在这 139 张表上。`WFSIGMAP`、`WFTICKETTEMPLATEPARA` 的主键在导出里没有约束名，脚本保持不命名。其余主键沿用原约束名。
+
+列缺省 159 个，写在列定义上，取值与导出相同，都是整数。`CFGSYSUSER.PASSWORD` 保留字段，类型与导出一致，没有缺省口令。
+
+视图 2 个：`ANALOGLINKVIEW`、`POWERLINKVIEW`。
+
+## 类型
+
+| Oracle | 达梦 DM8 | MySQL 8 |
+| --- | --- | --- |
+| `VARCHAR2(n)` | `VARCHAR(n)` | `VARCHAR(n)` |
+| `NVARCHAR2(n)` | `NVARCHAR(n)` | `VARCHAR(n)` |
+| `NUMBER` | `NUMBER` | `DECIMAL(38,10)` |
+| `NUMBER(p,s)` | `NUMBER(p,s)` | `DECIMAL(p,s)` |
+| `NUMBER(*,0)` | `NUMBER(38,0)` | `DECIMAL(38,0)` |
+| `FLOAT(126)` | `FLOAT(126)` | `DECIMAL(38,10)` |
+| `DATE` | `DATE`（含时间） | `DATETIME` |
+| `BLOB` | `BLOB` | `LONGBLOB` |
+
+`FLOAT(126)` 在 Oracle 里是 `NUMBER` 的子类型。MySQL 用 `DECIMAL(38,10)` 保留十进制精度。`BLOB` 译成 `LONGBLOB`，避免 MySQL 的 `BLOB`（64KB）截断波形、画面和 ICD。
+
+五张装置模板表各有 147 列。按 utf8mb4 把全部 `VARCHAR2` 算成 `VARCHAR` 时，单行会超过 InnoDB 的 65535 字节。这五张表从最长列起改为 `TEXT`，直到放得下。列名不变。每张改为 `TEXT` 的列是 `DEFTAGCTRLWORD`、`YCEXTINFO`、`YMEXTINFO`、`YXEXTINFO`、`ZJEXTINFO`。同表里其余 `VARCHAR2(1200)` 仍是 `VARCHAR`。
+
+MySQL 的主键索引名固定为 `PRIMARY`。脚本里的 `ALTER TABLE` 仍写出导出的约束名，执行后索引名是 `PRIMARY`。导出里有的主键列没有 `NOT NULL`；MySQL 要求主键列非空，执行时会把这些列变成非空。Oracle 和达梦脚本保持导出的空值属性。
+
+`rtdbconf.xml` 里的容量只写在下面的运行备注里，不写成 DDL 的 `CHECK` 或长度限制。
+
+MySQL 8.0.46 上已执行 `mysql/01_schema.sql`：139 张业务表、2 个视图、103 个主键、0 个外键，表引擎为 InnoDB，字符集为 utf8mb4。本机没有 Oracle 和达梦服务器，这两套脚本没有在库里执行。
+
+## 启动
+
+运行目录是 `arp3000`。
+
+1. 先起总线进程 `netbusmng`、`nb_tcp`、`nb_udp`。
+2. 再起实时库 `rtdbmng`。
+3. `rtdbmng` 按 `autostartconf` 拉起其余进程。
+
+共享内存表在 `conf/sys/rtdbconf.xml`。进程 FIFO 在 `interProcessConfig.xml`。
+
+## 1. 总线
+
+`netbusmng`、`nb_tcp`、`nb_udp` 使用 `RTNODEINFO`（节点）。脚本只有表结构，没有节点行，也没有 IP 和站名数据。
+
+## 2. 实时库 rtdbmng
+
+`rtdbmng` 按 `conf/sys/rtdbconf.xml` 建共享内存。容量以该文件为准，不抄进本仓库，也不写进 DDL。
+
+仓库里没有安装目录，因此不抄 XML 里的容量，也不编第 40 项以外的序号。第 40 项是装置模板，对应下面五张列结构相同的中文表。每张 147 列，导出里没有主键。不另建一张模板表。
+
+- `后台AGVC_1`
+- `升压站数据`
+- `通讯机虚装置模板`
+- `虚装置模版`
+- `远景风机scada数据`
+
+运行库写入的 `SIGNMODEL` 就是导出里的 `CFGSIGNMODEL`（标志牌模型）。脚本只建 `CFGSIGNMODEL`。
+
+有中文角色、且导出里存在的实时表：
+
+| 表 | 角色 |
+| --- | --- |
+| `RTNODEINFO` | 节点 |
+| `RTUNITINFO` | 装置 |
+| `RTUNITINFO1` | 装置补充 |
+| `RTANALOG` | 遥测 |
+| `RTDIGITAL` | 遥信 |
+| `RTCONTROL` | 遥控 |
+| `RTPOWER` | 遥脉 |
+| `ARPSET` | 遥设 |
+| `RTCALCULATION` | 计算量 |
+| `RTCOMPOSITESIGNAL` | 合成信号 |
+| `SIGYXANDOR` | 虚遥信与或 |
+| `SIGYXANDOR_CONTENT` | 虚遥信与或的分量 |
+| `CFGSIGNMODEL` | 标志牌模型，运行名 `SIGNMODEL` |
+
+实时库还会用到这些已导出的配置表：`CFGSITE`（厂站）、`CFGBAY`（间隔）、`CFGEQUIP`（一次设备）、`STDEQUIPTYPE`、`STDVOLTAGETYPE`、`STDVALUNIT`、`SYSINFOTABLE`（系统运行参数）、`FILECONF`（文件内容）。
+
+## 3. SCADA 主进程 scada
+
+`scada` 使用 `RTANALOG`、`RTDIGITAL`、`RTCONTROL`、`RTPOWER`、`ARPSET`、`RTCALCULATION`、`RTCOMPOSITESIGNAL`、`SIGYXANDOR`。
+
+导出里还有两张相关表，脚本照译，不另造：`SIGYXANDOR_CONTENT`、`WHOLEYKSIGS`（全站遥控闭锁信号）。
+
+## 4. 前置 frontprotocol
+
+端口和规约使用已有的表：
+
+- `CFGCOMMPORT`：通信端口，规约号在 `PORTPROTOCOLID`
+- `CFGSECTION`：通信分段
+- `PORTMODEL`、`PORTMODEL1`：端口模板
+- `PROTOCOLS`、`STDPROTOCOL`：规约目录
+- `SECTMODEL`：分段模板
+- `CFGDIAODU`、`CFGDIAODUSIG`：调度转发
+- `CFGHOST`：主机转发
+- `YCDDSCOPEMODEL`：遥测调度范围
+
+IEC 103、IEC 104、Modbus RTU、Modbus TCP、CAN 是端口规约，写在上述端口和规约表里。不新建协议表。装置行在 `RTUNITINFO`。
+
+## 5. 61850 客户端 t850client
+
+只用这六张表：
+
+- `LDTABLE61850`：`MODELID`、`LDREF`
+- `RCBTABLE61850`：报告控制块
+- `GOCBTABLE61850`：GOOSE 控制块
+- `SGCBTABLE61850`：定值组控制块
+- `VARASSOCTABLE61850`：SCADA 点与 MMS 变量
+- `SOEASSOCTABLE61850`：SOE 与数据集
+
+装置模型用已有的 `CFGUNITMODEL`，61850 相关列是 `SERVERNAME61850` 和 `ICDFILE`。不建 IED 表，不建逻辑节点表。
+
+## 6. 人机界面 client
+
+画面：`PICFILEINFO`、`PICCONTROLINFO`、`PICENGINEERINFO`、`SCENEFILEINFO`。
+
+图元：`SYMBOLFILEINFO`、`SYMBOLGRPINFO`、`SYMBOLGRPPOLICYINFO`、`POLICYFILEINFO`。
+
+报表：`CELLINFO`、`CELLINFOU`、`REPORTFILEINFO`、`REPORTFILEINFOU`、`REPORTINFO`、`REPORTINFO1`、`REPORTINFOU`、`REPORTMODEL`、`RPTTIMECELL`、`RPTTIMECELLU`、`RULEINFO`、`RULEINFOU`、`WEBREPORT`。`WEBDATA` 随这组人机数据一起保留。
+
+登录：`CFGSYSUSER`、`CFGSYSUSERGROUP`、`STDUSERGROUPAUTHORITY`、`USERLOGINFO`。`CFGSYSUSER.PASSWORD` 只有字段。
+
+挂牌位置在 `SIGNDATA`，挂牌历史在 `HISSIGNDATA`，牌子模型在 `CFGSIGNMODEL`。
+
+## 7. 告警 alarm 与 soundplay
+
+`alarm` 和 `soundplay` 使用导出里的这些日志：
+
+| 表 | 日志 |
+| --- | --- |
+| `HTCOSLOG` | COS，遥信变位 |
+| `HTSOELOG` | SOE |
+| `HTBREAKLIMITLOG` | 越限 |
+| `HTRLYSOELOG` | 保护事件 |
+| `HTRLYSELFCHECKLOG` | 自检 |
+| `HTOPERATIONLOG` | 操作 |
+| `SYSERRORINFO` | 系统故障 |
+
+同属这组、导出里已经有的日志：`SERVEREXITLOG`（进程退出）、`HTEQUIPCHECKLOG`、`HTFAULTCURVELOG`、`HTFAULTREMLOG`、`HTRLYSETTINGLOG`、`HTRLYSETTINGCONSISTLOG`、`HTRLYWAVEANDLOGICLOG`、`HTUSERLOG`。`HTLOCALID` 保存这些日志的本地序号。
+
+导出里没有单独的声音文件表。
+
+### 导出缺口
+
+运行库有、这份导出没有，列定义未知，所以只记在这里，不建表、不编列：
+
+- `ALARMSCHEME`
+- `ALARMEVENTMUSTER`
+- `ALARMGROUP`
+
+## 8. 历史 hisdatatodbserver
+
+- `HTDAYSTORE`：历史采样登记。`SIGTYPE = 1` 为遥测，`SIGTYPE = 3` 为遥脉。
+- `HTDAYSTORE_DATA`：按 `LINKID`、`YMD` 存放曲线和表计，主键是这两列。
+
+`ANALOGLINKVIEW` 把 `HTDAYSTORE` 中 `SIGTYPE = 1` 的行按 `SIGID = YCSIGNALID` 连到 `RTANALOG`。`POWERLINKVIEW` 把 `SIGTYPE = 3` 的行按 `SIGID = YMSIGNALID` 连到 `RTPOWER`。Oracle 和达梦视图带 `WITH READ ONLY`。MySQL 的连接视图本身不可更新。
+
+## 9. 库修改 dbmodifyserver
+
+`CFGMODIFYINDEXLOG`、`CFGMODIFYLOG`、`RTMODIFYONLINE`、`DBMODIFYVERSION`、`TABLEMODIFYTIME`。导出里还有 `HTMODIFYINFO`，一并保留。
+
+## 10. VQC、顺控、五防、CVT、AGVC
+
+只用导出里已有的表。
+
+VQC：`VQCACTCUSTOM`、`VQCADJUSTOBJ`、`VQCOTHER`、`VQCSYS`、`VQCXDL_BUS`、`VQCXDL_FEED`、`HTVQCLOG`。
+
+顺控 `seqctrlserver`：`SEQCTRLTICKET`、`SEQCTRLTICKETITEM`、`SEQDEVSTATUS`、`SEQDEVSTATUSGROUP`。
+
+五防 `wfconfig` / `wfkeycomm`：`CFGWFDEFAULTOPERTERM`、`CFGWFEQUIPLOCK`、`CFGWFEQUIPOPERTERM`、`CFGWFKEYCOMMPARAM`、`CFGWFLINKDEFINE`、`CFGWFRULE`、`CFGWFRULEWARNINGTYPE`、`CFGWFSYSPARAM`、`CFGWFTICKETTEMPLATEPARA`、`STDWFLOCKTYPE`、`STDWFRUNMODE`、`WFDEFAULTOPERTERM`、`WFEQUIPLOCK`、`WFEQUIPOPERTERM`、`WFEXECUTETICKET`、`WFHISTORYTICKET`、`WFHOSTCFG`、`WFKEYVIEW`、`WFPRESAVEDTICKET`、`WFSIGMAP`、`WFSYSINFO`、`WFTEMPSAVEDTICKET`、`WFTICKET`、`WFTICKETITEM`、`WFTICKETTEMPLATEPARA`、`WFTYPICALTICKET`。
+
+CVT：`CFGCVT`。
+
+AGVC：`AGVCADJUSTOBJ`、`HTAGVCFILE`。
+
+## 11. 计算 cal_analysis
+
+`RTCALCULATION`（与 `scada` 共用这一张表）、`RTSCRIPTEXPRESSINFO`、`FUNCTABLE`。
+
+## 核对
+
+上面各节出现的业务表合起来是 139 张。`ISA300BAK` 不在其中。三套 `CREATE TABLE` 各 139 条，没有 `FOREIGN KEY`。
