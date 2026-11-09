@@ -32,16 +32,14 @@ CommCfgPage::CommCfgPage(QWidget *parent)
       m_portView(0),
       m_unitView(0),
       m_portModelCombo(0),
-      m_portModelHint(0),
-      m_bodySplit(0),
-      m_bodySized(false)
+      m_portModelHint(0)
 {
     setObjectName(QString::fromLatin1("page.commcfg"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setSpacing(1);
-    root->setContentsMargins(1, 1, 1, 1);
+    root->setContentsMargins(0, 0, 0, 0);
 
     m_nodePanel = new CommCfgNodePanel(this);
     m_sysPanel = new CommCfgSysNetPanel(this);
@@ -49,13 +47,14 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
     tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
-    tables->setHandleWidth(3);
+    tables->setHandleWidth(2);
     tables->setChildrenCollapsible(false);
     tables->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QGroupBox *portBox = new QGroupBox(tr("通讯端口"), tables);
     QVBoxLayout *portLayout = new QVBoxLayout(portBox);
     CommCfgStyle::polish(portLayout);
+    CommCfgStyle::tightenGroup(portBox);
 
     QHBoxLayout *portToolbar = new QHBoxLayout();
     portToolbar->setSpacing(2);
@@ -82,6 +81,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     QGroupBox *unitBox = new QGroupBox(tr("装置与通道遥信"), tables);
     QVBoxLayout *unitLayout = new QVBoxLayout(unitBox);
     CommCfgStyle::polish(unitLayout);
+    CommCfgStyle::tightenGroup(unitBox);
     QLabel *unitHint = new QLabel(tr("主备端口区段、A/B 通道占用遥信和遥信状态可编辑。"), unitBox);
     unitHint->setWordWrap(false);
     unitHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
@@ -101,24 +101,24 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     tables->setStretchFactor(0, 1);
     tables->setStretchFactor(1, 1);
 
-    QWidget *main = new QWidget(this);
-    main->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    QVBoxLayout *mainLayout = new QVBoxLayout(main);
-    mainLayout->setSpacing(1);
-    mainLayout->setContentsMargins(0, 0, 0, 0);
-    mainLayout->addWidget(m_sysPanel);
-    mainLayout->addWidget(m_nodePanel->formWidget());
-    mainLayout->addWidget(tables, 1);
+    QWidget *summary = new QWidget(this);
+    summary->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    QVBoxLayout *summaryLayout = new QVBoxLayout(summary);
+    summaryLayout->setSpacing(0);
+    summaryLayout->setContentsMargins(0, 0, 0, 0);
+    summaryLayout->addWidget(m_sysPanel);
+    summaryLayout->addWidget(m_nodePanel->formWidget());
 
-    m_bodySplit = new QSplitter(Qt::Horizontal, this);
-    m_bodySplit->setObjectName(QString::fromLatin1("split.commcfg.body"));
-    m_bodySplit->setHandleWidth(3);
-    m_bodySplit->setChildrenCollapsible(false);
-    m_bodySplit->addWidget(m_nodePanel);
-    m_bodySplit->addWidget(main);
-    m_bodySplit->setStretchFactor(0, 0);
-    m_bodySplit->setStretchFactor(1, 1);
-    root->addWidget(m_bodySplit, 1);
+    QWidget *top = new QWidget(this);
+    top->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
+    QHBoxLayout *topLayout = new QHBoxLayout(top);
+    topLayout->setSpacing(1);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->addWidget(m_nodePanel, 0, Qt::AlignTop);
+    topLayout->addWidget(summary, 1);
+
+    root->addWidget(top, 0);
+    root->addWidget(tables, 1);
 
     m_portModel = new CommCfgPortTableModel(this);
     m_unitModel = new CommCfgUnitTableModel(this);
@@ -143,19 +143,11 @@ void CommCfgPage::showEvent(QShowEvent *event)
     if (unitHeader) {
         unitHeader->applyColumnPolicy();
     }
-    if (!m_bodySized && m_bodySplit && m_bodySplit->width() > 80) {
-        int side = 104;
-        if (side > m_bodySplit->width() / 6) {
-            side = m_bodySplit->width() / 6;
-        }
-        if (side < 72) {
-            side = 72;
-        }
-        QList<int> sizes;
-        sizes << side << (m_bodySplit->width() - side);
-        m_bodySplit->setSizes(sizes);
-        m_bodySized = true;
-    }
+}
+
+QSize CommCfgPage::sizeHint() const
+{
+    return QSize(1480, 920);
 }
 
 void CommCfgPage::loadFakeData()

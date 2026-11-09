@@ -2,11 +2,11 @@
 #define COMMCFG_PAGE_H
 
 #include <QShowEvent>
+#include <QSize>
 #include <QWidget>
 
 #include "commcfg_records.h"
 
-class QSplitter;
 class QTableView;
 class QComboBox;
 class QLabel;
@@ -29,6 +29,7 @@ public:
     explicit CommCfgPage(QWidget *parent = 0);
 
     void loadFakeData();
+    QSize sizeHint() const;
 
 protected:
     void showEvent(QShowEvent *event);
@@ -49,8 +50,6 @@ private:
     QTableView *m_unitView;
     QComboBox *m_portModelCombo;
     QLabel *m_portModelHint;
-    QSplitter *m_bodySplit;
-    bool m_bodySized;
 };
 
 } // namespace commcfg
