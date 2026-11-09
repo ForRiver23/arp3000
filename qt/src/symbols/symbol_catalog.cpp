@@ -1,6 +1,7 @@
 #include "symbol_catalog.h"
 
 #include "symbol_equip_align.h"
+#include "symbol_curve_align.h"
 #include "symbol_schema_defaults.h"
 
 namespace arp
@@ -42,6 +43,22 @@ SYMBOLFILEINFO makeSymbol(qint64 graId,
     return row;
 }
 
+SYMBOLFILEINFO makePictypeSymbol(qint64 graId,
+                                 const QString &graName,
+                                 qint64 graType,
+                                 qint64 grpId,
+                                 const QString &remark)
+{
+    SYMBOLFILEINFO row;
+    row.GRAID = graId;
+    row.GRANAME = graName;
+    row.REMARK = remark;
+    row.FILEID = 0;
+    row.GRATYPE = graType;
+    row.GRPID = grpId;
+    return row;
+}
+
 bool isPrimaryEquipTypeId(qint64 equipTypeId)
 {
     return equipTypeId >= kEquipBreaker && equipTypeId <= kEquipGround;
@@ -50,6 +67,56 @@ bool isPrimaryEquipTypeId(qint64 equipTypeId)
 bool isNewEnergyEquipTypeId(qint64 equipTypeId)
 {
     return equipTypeId >= kEquipPhotovoltaic && equipTypeId <= kEquipCombinerBox;
+}
+
+bool isCurveStatGraType(qint64 graType)
+{
+    return graType >= kGraRealtimeCurve && graType <= kGraStatAvg;
+}
+
+QList<SYMBOLFILEINFO> builtinCurveStatSymbolFiles()
+{
+    QList<SYMBOLFILEINFO> list;
+    const qint64 baseId = 3001;
+
+    list.append(makePictypeSymbol(
+        baseId + 0,
+        QString::fromUtf8("实时曲线"),
+        kGraRealtimeCurve,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraRealtimeCurve)));
+    list.append(makePictypeSymbol(
+        baseId + 1,
+        QString::fromUtf8("历史曲线"),
+        kGraHistCurve,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraHistCurve)));
+    list.append(makePictypeSymbol(
+        baseId + 2,
+        QString::fromUtf8("棒图"),
+        kGraStatBar,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatBar)));
+    list.append(makePictypeSymbol(
+        baseId + 3,
+        QString::fromUtf8("最大"),
+        kGraStatMax,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatMax)));
+    list.append(makePictypeSymbol(
+        baseId + 4,
+        QString::fromUtf8("最小"),
+        kGraStatMin,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatMin)));
+    list.append(makePictypeSymbol(
+        baseId + 5,
+        QString::fromUtf8("平均"),
+        kGraStatAvg,
+        kGrpCurveStat,
+        SymbolCatalog::tr("Statistical chart; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraStatAvg)));
+
+    return list;
 }
 
 } // namespace
@@ -72,6 +139,13 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
         "Photovoltaic, wind turbine, storage, and related new energy symbols");
     list.append(newEnergy);
 
+    SYMBOLGRPINFO curveStat;
+    curveStat.GRPID = kGrpCurveStat;
+    curveStat.GRPNAME = QString::fromUtf8("曲线统计");
+    curveStat.REMARK = SymbolCatalog::tr(
+        "Real-time/historical curves and statistical charts (bar, max, min, average)");
+    list.append(curveStat);
+
     return list;
 }
 
@@ -92,6 +166,13 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     p2.POLID = 0;
     p2.REMARK = SymbolCatalog::tr("Default browse policy for new energy symbol group");
     list.append(p2);
+
+    SYMBOLGRPPOLICYINFO p3;
+    p3.ID = 3;
+    p3.GRPID = kGrpCurveStat;
+    p3.POLID = 0;
+    p3.REMARK = SymbolCatalog::tr("Default browse policy for curve and statistics symbol group");
+    list.append(p3);
 
     return list;
 }
@@ -195,6 +276,8 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
         list.append(makeSymbol(graId, t, grpId, fileRemark));
     }
 
+    list.append(builtinCurveStatSymbolFiles());
+
     return list;
 }
 
@@ -225,9 +308,24 @@ QVector<SYMBOLFILEINFO> SymbolCatalog::symbolsInGroup(qint64 grpId)
 SYMBOLFILEINFO SymbolCatalog::symbolByEquipType(qint64 equipType)
 {
     SYMBOLFILEINFO empty;
+    if (isCurveStatGraType(equipType)) {
+        return empty;
+    }
     const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
     for (int i = 0; i < all.size(); ++i) {
         if (all.at(i).GRATYPE == equipType) {
+            return all.at(i);
+        }
+    }
+    return empty;
+}
+
+SYMBOLFILEINFO SymbolCatalog::symbolByGraType(qint64 graType)
+{
+    SYMBOLFILEINFO empty;
+    const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i).GRATYPE == graType) {
             return all.at(i);
         }
     }

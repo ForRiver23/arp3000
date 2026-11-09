@@ -8,6 +8,7 @@
 
 #include "symbol_catalog.h"
 #include "symbol_equip_align.h"
+#include "symbol_curve_align.h"
 #include "symbol_schema_defaults.h"
 #include "symbol_tables.h"
 

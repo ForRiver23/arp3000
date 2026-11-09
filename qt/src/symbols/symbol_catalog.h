@@ -27,6 +27,7 @@ public:
     static QVector<SYMBOLFILEINFO> symbolsInGroup(qint64 grpId);
     static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);
     static SYMBOLFILEINFO symbolByEquipType(qint64 equipType);
+    static SYMBOLFILEINFO symbolByGraType(qint64 graType);
     static SYMBOLFILEINFO symbolByGraId(qint64 graId);
 
     // 仅返回 schema 描述列，供界面直显（与 studio Qt5 i18n 分工：名称不二次翻译）。
