@@ -2,6 +2,10 @@
 
 #include "proto_page_ui.h"
 
+#include <QApplication>
+#include <QFontMetrics>
+#include <QSize>
+
 namespace arp {
 namespace proto_page {
 
@@ -47,6 +51,25 @@ QString MonitorTableModel::displayText(const MonitorRecord& record, int column) 
     return QString();
 }
 
+QSize dualNetCellSize(const QString& text) {
+    const QFontMetrics metrics(QApplication::font());
+    const int tokenWidth = metrics.horizontalAdvance(QLatin1String("A-network channel=00"));
+    const int textWidth = tokenWidth * 2 + metrics.averageCharWidth() * 2;
+    const int hintWidth = textWidth + 40;
+    const QRect bounds = metrics.boundingRect(0,
+                                             0,
+                                             textWidth,
+                                             4000,
+                                             Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                                             text);
+    int height = bounds.height() + 20;
+    const int minHeight = metrics.lineSpacing() + 10;
+    if (height < minHeight) {
+        height = minHeight;
+    }
+    return QSize(hintWidth, height);
+}
+
 QVariant MonitorTableModel::data(const QModelIndex& index, int role) const {
     if (!index.isValid()) {
         return QVariant();
@@ -59,6 +82,12 @@ QVariant MonitorTableModel::data(const QModelIndex& index, int role) const {
     const MonitorRecord& record = records_.at(row);
     if (role == Qt::DisplayRole || role == Qt::ToolTipRole) {
         return displayText(record, column);
+    }
+    if (role == Qt::SizeHintRole && column == kColDualNet) {
+        return dualNetCellSize(displayText(record, column));
+    }
+    if (role == Qt::TextAlignmentRole && column == kColDualNet) {
+        return QVariant(Qt::AlignLeft | Qt::AlignTop);
     }
     if (role == Qt::TextAlignmentRole && column == kColHex) {
         return QVariant(Qt::AlignLeft | Qt::AlignVCenter);

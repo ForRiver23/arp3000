@@ -73,13 +73,18 @@ MonitorFilterBar::MonitorFilterBar(QWidget* parent)
     tuneLabel(card2_label, tr("B-network channel"));
     tuneLabel(double_label, tr("Dual network"));
 
-    layout_->setContentsMargins(0, 0, 0, 4);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    const QFontMetrics barMetrics(font());
+    const int rowMin = barMetrics.lineSpacing() + 40;
+    layout_->setContentsMargins(16, 16, 16, 14);
     layout_->setHorizontalSpacing(12);
-    layout_->setVerticalSpacing(8);
+    layout_->setVerticalSpacing(12);
+    layout_->setRowMinimumHeight(0, rowMin);
+    layout_->setRowMinimumHeight(1, rowMin);
     layout_->addWidget(direction_label, 0, 0);
     layout_->addWidget(direction_combo_, 0, 1);
     layout_->addWidget(module_label, 0, 2);
-    layout_->addWidget(module_combo_, 0, 3, 1, 3);
+    layout_->addWidget(module_combo_, 0, 3);
 
     layout_->addWidget(bound_label, 1, 0);
     layout_->addWidget(bound_net_combo_, 1, 1);
@@ -90,6 +95,12 @@ MonitorFilterBar::MonitorFilterBar(QWidget* parent)
     layout_->addWidget(double_label, 1, 6);
     layout_->addWidget(double_net_combo_, 1, 7);
 
+    const int comboColumn = direction_combo_->minimumWidth();
+    layout_->setColumnMinimumWidth(1, comboColumn);
+    layout_->setColumnMinimumWidth(3, comboColumn);
+    layout_->setColumnMinimumWidth(5, comboColumn);
+    layout_->setColumnMinimumWidth(7, comboColumn);
+    layout_->setColumnStretch(1, 1);
     layout_->setColumnStretch(3, 1);
     layout_->setColumnStretch(5, 1);
     layout_->setColumnStretch(7, 1);
@@ -164,13 +175,25 @@ void MonitorFilterBar::populateDoubleNet() {
 
 void MonitorFilterBar::tuneCombo(QComboBox* combo) {
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    combo->setMinimumContentsLength(16);
-    combo->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
+    combo->setMinimumContentsLength(14);
+    combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    const QFontMetrics metrics(combo->font());
+    const int width = metrics.horizontalAdvance(tr("Not reported"))
+                    + metrics.averageCharWidth() * 4
+                    + 32;
+    combo->setMinimumWidth(width);
 }
 
 void MonitorFilterBar::tuneLabel(QLabel* label, const QString& sampleText) {
-    const QFontMetrics metrics(label->font());
+    QFont bold = label->font();
+    bold.setBold(true);
+    label->setFont(bold);
+    const QFontMetrics metrics(bold);
     label->setMinimumWidth(metrics.horizontalAdvance(sampleText) + metrics.averageCharWidth());
+    label->setMinimumHeight(metrics.lineSpacing() + 8);
+    label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    label->setContentsMargins(0, 4, 0, 4);
+    label->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
 }
 
 }  // namespace proto_page

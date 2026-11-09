@@ -4,6 +4,8 @@
 #include <QWidget>
 
 #include "aligned_record.h"
+
+class QShowEvent;
 class QTableView;
 
 namespace arp {
@@ -25,6 +27,9 @@ public:
     void appendReadOnlyRecord(const MonitorRecord& record);
     void loadDemoRecords();
 
+protected:
+    void showEvent(QShowEvent* event);
+
 private slots:
     void onSelectionChanged();
     void onFilterChanged();
@@ -33,6 +38,7 @@ private:
     void bindTable();
     void refreshStatusFromSelection();
     void rebuildFilteredView();
+    void relayoutTable();
 
     DualNetStatusBar* status_bar_;
     MonitorFilterBar* filter_bar_;
