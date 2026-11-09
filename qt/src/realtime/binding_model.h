@@ -1,0 +1,30 @@
+#ifndef ARP_REALTIME_BINDING_MODEL_H
+#define ARP_REALTIME_BINDING_MODEL_H
+
+#include "memory_store.h"
+
+#include <QAbstractTableModel>
+
+namespace arp {
+
+class BindingModel : public QAbstractTableModel {
+    Q_OBJECT
+
+public:
+    explicit BindingModel(MemoryStore *store, QObject *parent = 0);
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const;
+    int columnCount(const QModelIndex &parent = QModelIndex()) const;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const;
+    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const;
+    Qt::ItemFlags flags(const QModelIndex &index) const;
+
+private:
+    QString tableTitle(const QString &tableName) const;
+
+    QVector<SignalBinding> rows_;
+};
+
+} // namespace arp
+
+#endif
