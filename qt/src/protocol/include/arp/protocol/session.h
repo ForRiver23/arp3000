@@ -1,6 +1,7 @@
 #ifndef ARP_PROTOCOL_SESSION_H
 #define ARP_PROTOCOL_SESSION_H
 
+#include "arp/protocol/dual_net.h"
 #include "arp/protocol/port_link.h"
 #include "arp/protocol/types.h"
 
@@ -27,15 +28,36 @@ public:
     void setCommPort(const CommPortLink& port);
     int sendAttempts() const;
 
+    // 绑定已有端口的 A/B 和已有卡、通道遥信。不新建规约。
+    void setDualNet(const DualNetBinding& binding);
+    const DualNetPath& dualNet() const;
+    DualNetPath& dualNet();
+    QVector<int> transmitSides() const;
+    virtual SessionTick notePathDown(int netSide, qint64 nowMs);
+    SessionTick notePathUp(int netSide, qint64 nowMs);
+
 protected:
+    enum WaitPoll {
+        WaitNone = 0,
+        WaitHold = 1,
+        WaitResend = 2,
+        WaitExhausted = 3
+    };
+
     explicit Session(const ProtocolName& name);
 
     void setLinkState(LinkState state);
     void setLastError(SessionError error);
     void armRetransmit(const QByteArray& frame, qint64 nowMs);
     void clearRetransmit();
+    WaitPoll pollOutstanding(qint64 nowMs, QByteArray* frame);
     SessionTick tickRetransmit(qint64 nowMs);
     const QByteArray& outstandingFrame() const;
+    bool transportReady() const;
+    bool acceptSide(int netSide) const;
+    DualNetPath& dualNetPath();
+    void appendTransmit(SessionTick* tick, const QByteArray& frame) const;
+    bool recoverFromTimeout(const QByteArray& frame, qint64 nowMs, SessionTick* tick);
 
     bool portIsOpen() const
     {
@@ -64,6 +86,9 @@ private:
     qint64 sentAtMs_;
     int attempts_;
     bool waiting_;
+    bool dualBound_;
+    DualNetBinding dualBinding_;
+    DualNetPath dual_;
 };
 
 }  // namespace protocol

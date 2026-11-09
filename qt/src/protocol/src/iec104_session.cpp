@@ -350,7 +350,7 @@ void Iec104Session::queueS(qint64 nowMs)
     if (buildS(vr_, &frame) != SessionOk) {
         return;
     }
-    outgoing_.append(frame);
+    queueFrame(frame);
     t2Armed_ = false;
     recvSinceAck_ = 0;
     touch(nowMs);
@@ -374,7 +374,7 @@ SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowM
     if (out == 0) {
         return SessionRejected;
     }
-    if (!netReady()) {
+    if (!transportReady()) {
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
@@ -422,7 +422,7 @@ SessionError Iec104Session::encodeInformation(const QByteArray& asdu, qint64 now
     if (out == 0) {
         return SessionRejected;
     }
-    if (!netReady() || !commonSet_) {
+    if (!transportReady() || !commonSet_) {
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
@@ -732,6 +732,7 @@ void Iec104Session::parseApdu(const QByteArray& frame, qint64 nowMs)
                         uFrame_.clear();
                     }
                     setLinkState(LinkStateUp);
+                    flushHeld(nowMs);
                 } else if (c0 == Iec104StopDtCon) {
                     if (uWait_ && uControl_ == Iec104StopDtAct) {
                         uWait_ = false;
@@ -746,7 +747,7 @@ void Iec104Session::parseApdu(const QByteArray& frame, qint64 nowMs)
                 } else if (c0 == Iec104TestFrAct && linkState() == LinkStateUp) {
                     QByteArray confirm;
                     if (buildU(Iec104TestFrCon, &confirm) == SessionOk) {
-                        outgoing_.append(confirm);
+                        queueFrame(confirm);
                     }
                 }
                 touch(nowMs);
@@ -759,8 +760,12 @@ void Iec104Session::parseApdu(const QByteArray& frame, qint64 nowMs)
     apdus_.append(apdu);
 }
 
-SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs)
+SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs, int netSide)
 {
+    if (!acceptSide(netSide)) {
+        setLastError(SessionUnexpected);
+        return SessionUnexpected;
+    }
     if (!bytes.isEmpty()) {
         rx_.append(bytes);
     }
@@ -805,10 +810,97 @@ bool Iec104Session::takeApdu(Iec104Apdu* out)
     return true;
 }
 
+void Iec104Session::queueFrame(const QByteArray& frame)
+{
+    const QVector<int> sides = dualNet().transmitSides();
+    if (sides.isEmpty()) {
+        outgoing_.append(frame);
+        outgoingSides_.append(NetSideNone);
+        return;
+    }
+    for (int i = 0; i < sides.size(); ++i) {
+        outgoing_.append(frame);
+        outgoingSides_.append(sides.at(i));
+    }
+}
+
+void Iec104Session::drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sides)
+{
+    if (frames != 0) {
+        *frames = outgoing_;
+    }
+    if (sides != 0) {
+        *sides = outgoingSides_;
+    }
+    outgoing_.clear();
+    outgoingSides_.clear();
+}
+
+void Iec104Session::flushHeld(qint64 nowMs)
+{
+    const QVector<QByteArray> held = heldAsdu_;
+    heldAsdu_.clear();
+    for (int i = 0; i < held.size(); ++i) {
+        QByteArray frame;
+        if (encodeInformation(held.at(i), nowMs, &frame) != SessionOk) {
+            for (int j = i; j < held.size(); ++j) {
+                heldAsdu_.append(held.at(j));
+            }
+            return;
+        }
+        queueFrame(frame);
+    }
+}
+
+bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
+{
+    if (!dualNet().enabled() || dualNet().mode() != DualRunSwitch) {
+        return false;
+    }
+    const int failed = dualNet().active();
+    const int standby = DualNetPath::other(failed);
+    const bool standbyUp = dualNet().sideUp(standby);
+    QVector<QByteArray> held;
+    if (standbyUp) {
+        for (int i = 0; i < pendingI_.size(); ++i) {
+            held.append(pendingI_.at(i).asdu);
+        }
+    }
+    dualNetPath().markDown(failed);
+    if (writes != 0) {
+        *writes = dualNetPath().takeWrites();
+    }
+    pendingI_.clear();
+    uWait_ = false;
+    uFrame_.clear();
+    if (!standbyUp) {
+        heldAsdu_.clear();
+        return false;
+    }
+    heldAsdu_ = held;
+    vs_ = 0;
+    vr_ = 0;
+    recvSinceAck_ = 0;
+    t2Armed_ = false;
+    QByteArray start;
+    if (buildU(Iec104StartDtAct, &start) != SessionOk) {
+        return false;
+    }
+    uWait_ = true;
+    uControl_ = Iec104StartDtAct;
+    uFrame_ = start;
+    uSentAtMs_ = nowMs;
+    uAttempts_ = 1;
+    setLinkState(LinkStateOpening);
+    queueFrame(start);
+    touch(nowMs);
+    return true;
+}
+
 QVector<QByteArray> Iec104Session::pullOutgoing()
 {
-    const QVector<QByteArray> pending = outgoing_;
-    outgoing_.clear();
+    QVector<QByteArray> pending;
+    drainOutgoing(&pending, 0);
     return pending;
 }
 
@@ -822,37 +914,40 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
     SessionTick tick;
     tick.error = SessionOk;
     const TimeoutConfig& timing = timeoutConfig();
+    bool exhausted = false;
     if (uWait_ && deadlineReached(nowMs, uSentAtMs_, timing.ackTimeoutMs)) {
         if (uAttempts_ > timing.retryLimit) {
-            uWait_ = false;
-            uFrame_.clear();
-            pendingI_.clear();
-            setLinkState(LinkStateTimeout);
-            setLastError(SessionRetryExceeded);
-            tick.error = SessionRetryExceeded;
+            exhausted = true;
         } else {
             ++uAttempts_;
             uSentAtMs_ = nowMs;
-            outgoing_.append(uFrame_);
+            queueFrame(uFrame_);
             touch(nowMs);
         }
     }
-    if (linkState() != LinkStateTimeout && !pendingI_.isEmpty()
+    if (!exhausted && linkState() != LinkStateTimeout && !pendingI_.isEmpty()
         && deadlineReached(nowMs, pendingI_.at(0).sentAtMs, timing.ackTimeoutMs)) {
         if (pendingI_[0].attempts > timing.retryLimit) {
-            pendingI_.clear();
-            uWait_ = false;
-            setLinkState(LinkStateTimeout);
-            setLastError(SessionRetryExceeded);
-            tick.error = SessionRetryExceeded;
+            exhausted = true;
         } else {
             ++pendingI_[0].attempts;
             pendingI_[0].sentAtMs = nowMs;
             QByteArray frame;
             if (buildI(pendingI_[0].ns, vr_, pendingI_[0].asdu, &frame) == SessionOk) {
-                outgoing_.append(frame);
+                queueFrame(frame);
                 touch(nowMs);
             }
+        }
+    }
+    if (exhausted) {
+        if (!failover(nowMs, &tick.yxWrites)) {
+            uWait_ = false;
+            uFrame_.clear();
+            pendingI_.clear();
+            heldAsdu_.clear();
+            setLinkState(LinkStateTimeout);
+            setLastError(SessionRetryExceeded);
+            tick.error = SessionRetryExceeded;
         }
     }
     if (linkState() == LinkStateUp && !uWait_) {
@@ -861,11 +956,63 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
         } else if (activityKnown_ && deadlineReached(nowMs, lastActivityMs_, timing.idleTimeoutMs)) {
             QByteArray frame;
             if (encodeTestFr(nowMs, &frame) == SessionOk) {
-                outgoing_.append(frame);
+                queueFrame(frame);
             }
         }
     }
-    tick.sendFrames = pullOutgoing();
+    drainOutgoing(&tick.sendFrames, &tick.netSides);
+    tick.linkState = linkState();
+    return tick;
+}
+
+SessionTick Iec104Session::notePathDown(int netSide, qint64 nowMs)
+{
+    SessionTick tick;
+    tick.error = SessionOk;
+    tick.linkState = linkState();
+    if (!dualNet().enabled() || (netSide != NetSideA && netSide != NetSideB)) {
+        setLastError(SessionRejected);
+        tick.error = SessionRejected;
+        return tick;
+    }
+    if (dualNet().mode() == DualRunSwitch && netSide == dualNet().active()) {
+        if (!failover(nowMs, &tick.yxWrites)) {
+            uWait_ = false;
+            uFrame_.clear();
+            pendingI_.clear();
+            heldAsdu_.clear();
+            setLinkState(LinkStateTimeout);
+            setLastError(SessionRetryExceeded);
+            tick.error = SessionRetryExceeded;
+        }
+        drainOutgoing(&tick.sendFrames, &tick.netSides);
+        tick.linkState = linkState();
+        return tick;
+    }
+    dualNetPath().markDown(netSide);
+    tick.yxWrites = dualNetPath().takeWrites();
+    if (!dualNet().hasUpSide()) {
+        uWait_ = false;
+        uFrame_.clear();
+        pendingI_.clear();
+        heldAsdu_.clear();
+        setLinkState(LinkStateTimeout);
+        setLastError(SessionRetryExceeded);
+        tick.error = SessionRetryExceeded;
+        tick.linkState = linkState();
+        return tick;
+    }
+    if (uWait_) {
+        queueFrame(uFrame_);
+        uSentAtMs_ = nowMs;
+    } else if (!pendingI_.isEmpty()) {
+        QByteArray frame;
+        if (buildI(pendingI_[0].ns, vr_, pendingI_[0].asdu, &frame) == SessionOk) {
+            queueFrame(frame);
+            pendingI_[0].sentAtMs = nowMs;
+        }
+    }
+    drainOutgoing(&tick.sendFrames, &tick.netSides);
     tick.linkState = linkState();
     return tick;
 }

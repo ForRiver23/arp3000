@@ -161,10 +161,16 @@ SessionError Iec103Session::buildVariableFrame(quint8 linkAddress, quint8 contro
 
 SessionError Iec103Session::requireLink() const
 {
-    if (!serialReady() || !linkAddressSet_) {
+    if (!portIsOpen() || !linkAddressSet_) {
         return SessionNotConfigured;
     }
-    return SessionOk;
+    if (serialReady()) {
+        return SessionOk;
+    }
+    if (dualNet().enabled() && dualNet().hasUpSide()) {
+        return SessionOk;
+    }
+    return SessionNotConfigured;
 }
 
 SessionError Iec103Session::requireAsdu() const
@@ -546,8 +552,12 @@ void Iec103Session::noteResponse(const Iec103Frame& frame)
     }
 }
 
-SessionError Iec103Session::feed(const QByteArray& bytes)
+SessionError Iec103Session::feed(const QByteArray& bytes, int netSide)
 {
+    if (!acceptSide(netSide)) {
+        setLastError(SessionUnexpected);
+        return SessionUnexpected;
+    }
     if (!bytes.isEmpty()) {
         rx_.append(bytes);
     }
@@ -665,7 +675,25 @@ bool Iec103Session::takeFrame(Iec103Frame* out)
 
 SessionTick Iec103Session::onTick(qint64 nowMs)
 {
-    return tickRetransmit(nowMs);
+    if (!dualNet().enabled()) {
+        return tickRetransmit(nowMs);
+    }
+    QByteArray frame;
+    const WaitPoll poll = pollOutstanding(nowMs, &frame);
+    SessionTick tick;
+    tick.error = SessionOk;
+    tick.linkState = linkState();
+    if (poll == WaitResend) {
+        appendTransmit(&tick, frame);
+    } else if (poll == WaitExhausted) {
+        if (!recoverFromTimeout(frame, nowMs, &tick)) {
+            setLinkState(LinkStateTimeout);
+            setLastError(SessionRetryExceeded);
+            tick.error = SessionRetryExceeded;
+            tick.linkState = LinkStateTimeout;
+        }
+    }
+    return tick;
 }
 
 }  // namespace protocol

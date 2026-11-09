@@ -84,10 +84,39 @@ struct ProtocolName {
     }
 };
 
+// A 网对应 CFGCOMMPORT.PARANETADDR，B 网对应 PARANETADDRB。0 表示未指定网。
+enum NetSide {
+    NetSideNone = 0,
+    NetSideA = 1,
+    NetSideB = 2
+};
+
+// 回写 RTDIGITAL 的已有列。sourceColumn 是引出该遥信的已有字段名。
+struct YxFieldWrite {
+    qint64 yxSignalId; // RTDIGITAL.YXSIGNALID
+    int valueOld;      // RTDIGITAL.VALUEOLD
+    int realValue;     // RTDIGITAL.REALVALUE，1 通或正在使用，0 断或未使用
+    int dValue;        // RTDIGITAL.DVALUE
+    int status;        // RTDIGITAL.STATUS，0 表示品质有效
+    const char* sourceColumn;
+
+    YxFieldWrite()
+        : yxSignalId(0)
+        , valueOld(0)
+        , realValue(0)
+        , dValue(0)
+        , status(0)
+        , sourceColumn("")
+    {
+    }
+};
+
 struct SessionTick {
     SessionError error;
     LinkState linkState;
     QVector<QByteArray> sendFrames;
+    QVector<int> netSides; // 与 sendFrames 对齐；单网时为空
+    QVector<YxFieldWrite> yxWrites;
 
     SessionTick()
         : error(SessionOk)

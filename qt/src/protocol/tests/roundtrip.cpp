@@ -946,6 +946,238 @@ static void testCan()
     }
 }
 
+static arp::protocol::DualNetBinding abBinding(qint64 protocolsId, bool parallel)
+{
+    arp::protocol::DualNetBinding binding;
+    binding.doubleNet = 1;
+    binding.bDoubleNet = 1;
+    binding.doubleMainOrMainSlave = parallel ? 1 : 0;
+    binding.protocolsId = protocolsId;
+    binding.aYxId = 11;
+    binding.bYxId = 12;
+    binding.aChannelUsingYxId = 13;
+    binding.bChannelUsingYxId = 14;
+    binding.card1YxId = 15;
+    binding.card2YxId = 16;
+    return binding;
+}
+
+static const arp::protocol::YxFieldWrite* findWrite(const QVector<arp::protocol::YxFieldWrite>& rows, const char* column)
+{
+    for (int i = 0; i < rows.size(); ++i) {
+        if (std::strcmp(rows.at(i).sourceColumn, column) == 0) {
+            return &rows.at(i);
+        }
+    }
+    return 0;
+}
+
+static void testDualNet()
+{
+    const int before = g_fails;
+    using namespace arp::protocol;
+    const quint8 startCon[] = {0x68, 0x04, 0x0B, 0x00, 0x00, 0x00};
+
+    Iec104Session switched(nameOf(2, 104, "IEC 60870-5-104", "IEC60870-5-104", "104"));
+    CommPortLink port = netPort(2404, false);
+    switched.setCommPort(port);
+    switched.setCommonAddress(7);
+    switched.setDualNet(abBinding(2, false));
+    CHECK(switched.dualNet().enabled());
+    CHECK(switched.dualNet().mode() == DualRunSwitch);
+    CHECK(switched.dualNet().protocolsId() == 2);
+    CHECK(switched.protocolName().protocolId == 104);
+    CHECK(std::strcmp(switched.dualNet().columnFor(NetSideA), "PARANETADDR") == 0);
+    CHECK(std::strcmp(switched.dualNet().columnFor(NetSideB), "PARANETADDRB") == 0);
+    CHECK(std::strcmp(switched.dualNet().bYxStatusColumn(), "BYXSTAUTS") == 0);
+    CHECK(switched.dualNet().active() == NetSideA);
+    const QVector<YxFieldWrite> initial = switched.dualNet().takeWrites();
+    const YxFieldWrite* aComm = findWrite(initial, "AYXID");
+    CHECK(aComm != 0);
+    CHECK(aComm->yxSignalId == 11);
+    CHECK(aComm->valueOld == 0);
+    CHECK(aComm->realValue == 1);
+    CHECK(aComm->dValue == 1);
+    CHECK(aComm->status == 0);
+    CHECK(switched.dualNet().card1Status() == 1);
+    CHECK(switched.dualNet().card2Status() == 1);
+    CHECK(switched.dualNet().aYxStatus() == 1);
+    CHECK(switched.dualNet().bYxStatus() == 1);
+
+    QByteArray start;
+    CHECK(switched.encodeStartDt(0, &start) == SessionOk);
+    CHECK(switched.transmitSides().size() == 1);
+    CHECK(switched.transmitSides().at(0) == NetSideA);
+    SessionTick toB = switched.notePathDown(NetSideA, 10);
+    CHECK(toB.error == SessionOk);
+    CHECK(toB.sendFrames.size() == 1);
+    CHECK(toB.netSides.size() == 1);
+    CHECK(toB.netSides.at(0) == NetSideB);
+    CHECK(toB.sendFrames.at(0) == start);
+    CHECK(switched.dualNet().active() == NetSideB);
+    CHECK(switched.dualNet().card1Status() == 0);
+    CHECK(switched.dualNet().card2Status() == 1);
+    CHECK(switched.linkState() == LinkStateOpening);
+    const YxFieldWrite* card1 = findWrite(toB.yxWrites, "CARD1YXID");
+    CHECK(card1 != 0);
+    CHECK(card1->yxSignalId == 15);
+    CHECK(card1->valueOld == 1);
+    CHECK(card1->realValue == 0);
+    CHECK(card1->status == 0);
+    const YxFieldWrite* usingB = findWrite(toB.yxWrites, "BCHANNELUSINGYXID");
+    CHECK(usingB != 0);
+    CHECK(usingB->yxSignalId == 14);
+    CHECK(usingB->realValue == 1);
+    CHECK(usingB->valueOld == 0);
+    CHECK(switched.feed(QByteArray(reinterpret_cast<const char*>(startCon), 6), 20, NetSideA) == SessionUnexpected);
+    CHECK(switched.feed(QByteArray(reinterpret_cast<const char*>(startCon), 6), 20, NetSideB) == SessionOk);
+    CHECK(switched.linkState() == LinkStateUp);
+
+    Iec104Session held(nameOf(2, 104, "IEC 60870-5-104", "IEC60870-5-104", "104"));
+    held.setCommPort(port);
+    held.setCommonAddress(7);
+    held.setDualNet(abBinding(2, false));
+    CHECK(held.encodeStartDt(0, &start) == SessionOk);
+    CHECK(held.feed(QByteArray(reinterpret_cast<const char*>(startCon), 6), 0, NetSideA) == SessionOk);
+    QByteArray point;
+    CHECK(held.encodeSinglePoint(9, 1, 3, 5, &point) == SessionOk);
+    SessionTick restart = held.notePathDown(NetSideA, 6);
+    CHECK(restart.error == SessionOk);
+    CHECK(restart.netSides.size() == 1);
+    CHECK(restart.netSides.at(0) == NetSideB);
+    CHECK(held.feed(QByteArray(reinterpret_cast<const char*>(startCon), 6), 7, NetSideB) == SessionOk);
+    const QVector<QByteArray> again = held.pullOutgoing();
+    CHECK(again.size() == 1);
+    CHECK(again.at(0) == point);
+    SessionTick dead = held.notePathDown(NetSideB, 8);
+    CHECK(dead.error == SessionRetryExceeded);
+    CHECK(dead.linkState == LinkStateTimeout);
+    CHECK(held.dualNet().card1Status() == 0);
+    CHECK(held.dualNet().card2Status() == 0);
+
+    Iec104Session parallel(nameOf(2, 104, "IEC 60870-5-104", "IEC60870-5-104", "104"));
+    parallel.setCommPort(port);
+    parallel.setCommonAddress(7);
+    parallel.setDualNet(abBinding(2, true));
+    CHECK(parallel.dualNet().mode() == DualRunParallel);
+    CHECK(parallel.encodeStartDt(0, &start) == SessionOk);
+    CHECK(parallel.transmitSides().size() == 2);
+    CHECK(parallel.transmitSides().at(0) == NetSideA);
+    CHECK(parallel.transmitSides().at(1) == NetSideB);
+    SessionTick dropA = parallel.notePathDown(NetSideA, 1);
+    CHECK(dropA.error == SessionOk);
+    CHECK(dropA.sendFrames.size() == 1);
+    CHECK(dropA.netSides.at(0) == NetSideB);
+    CHECK(parallel.dualNet().card1Status() == 0);
+    CHECK(parallel.dualNet().aYxStatus() == 0);
+    CHECK(parallel.dualNet().bYxStatus() == 1);
+    CHECK(parallel.linkState() != LinkStateTimeout);
+
+    Iec103Session iec103(nameOf(1, 103, "IEC 60870-5-103", "IEC60870-5-103", "103"));
+    CommPortLink serial = serialPort();
+    serial.net.paraNetPort = 2404;
+    serial.net.primaryAddr = QString::fromLatin1("caller-supplied");
+    serial.net.backupAddr = QString::fromLatin1("caller-supplied");
+    iec103.setCommPort(serial);
+    iec103.setLinkAddress(1);
+    iec103.setCommonAddress(1);
+    iec103.setDualNet(abBinding(1, false));
+    CHECK(iec103.dualNet().protocolsId() == 1);
+    CHECK(iec103.dualNet().takeWrites().size() == 6);
+    QByteArray polled;
+    CHECK(iec103.encodeClassPoll(1, 0, &polled) == SessionOk);
+    CHECK(iec103.transmitSides().size() == 1);
+    CHECK(iec103.transmitSides().at(0) == NetSideA);
+    SessionTick moved = iec103.notePathDown(NetSideA, 1);
+    CHECK(moved.error == SessionOk);
+    CHECK(moved.sendFrames.size() == 1);
+    CHECK(moved.sendFrames.at(0) == polled);
+    CHECK(moved.netSides.at(0) == NetSideB);
+    QByteArray ack;
+    ack.append(static_cast<char>(0xE5));
+    CHECK(iec103.feed(ack, NetSideA) == SessionUnexpected);
+    CHECK(iec103.hasOutstanding());
+    CHECK(iec103.feed(ack, NetSideB) == SessionOk);
+    CHECK(iec103.linkState() == LinkStateUp);
+    CHECK(!iec103.hasOutstanding());
+
+    Iec103Session iec103Timing(iec103.protocolName());
+    iec103Timing.setCommPort(serial);
+    iec103Timing.setLinkAddress(1);
+    iec103Timing.setCommonAddress(1);
+    iec103Timing.setDualNet(abBinding(1, false));
+    shortTimeout(&iec103Timing);
+    CHECK(iec103Timing.encodeClassPoll(2, 0, &polled) == SessionOk);
+    SessionTick stillA = iec103Timing.onTick(100);
+    CHECK(stillA.sendFrames.size() == 1);
+    CHECK(stillA.netSides.at(0) == NetSideA);
+    SessionTick switchedByTimeout = iec103Timing.onTick(200);
+    CHECK(switchedByTimeout.error == SessionOk);
+    CHECK(switchedByTimeout.linkState == LinkStateOpening);
+    CHECK(switchedByTimeout.netSides.size() == 1);
+    CHECK(switchedByTimeout.netSides.at(0) == NetSideB);
+    CHECK(iec103Timing.dualNet().card1Status() == 0);
+    CHECK(iec103Timing.dualNet().card2Status() == 1);
+
+    ModbusTcpSession tcp(nameOf(4, 4, "Modbus TCP", "MODBUS-TCP", "TCP"));
+    CommPortLink tcpPort = netPort(502, false);
+    tcp.setCommPort(tcpPort);
+    tcp.setDualNet(abBinding(4, false));
+    CHECK(tcp.protocolName().realProtocolId == QString::fromLatin1("MODBUS-TCP"));
+    ModbusRequest holding;
+    CHECK(ModbusRtuSession::bindRead(ModbusRtuSession::analogPoint(0, 501), ModbusReadHoldingRegisters, 1, 1, &holding) == SessionOk);
+    QByteArray request;
+    CHECK(tcp.sendRequest(holding, 0, &request) == SessionOk);
+    CHECK(tcp.transmitSides().size() == 1);
+    CHECK(tcp.transmitSides().at(0) == NetSideA);
+    SessionTick tcpMove = tcp.notePathDown(NetSideA, 5);
+    CHECK(tcpMove.error == SessionOk);
+    CHECK(tcpMove.sendFrames.size() == 1);
+    CHECK(tcpMove.sendFrames.at(0) == request);
+    CHECK(tcpMove.netSides.at(0) == NetSideB);
+    const YxFieldWrite* bComm = findWrite(tcpMove.yxWrites, "BYXID");
+    CHECK(bComm != 0);
+    CHECK(bComm->realValue == 1);
+    CHECK(bComm->yxSignalId == 12);
+    ModbusMessage answer;
+    answer.slaveAddress = 1;
+    answer.function = ModbusReadHoldingRegisters;
+    answer.quantity = 1;
+    answer.registers.append(7);
+    answer.isResponse = true;
+    QByteArray response;
+    CHECK(ModbusTcpSession::encodeResponse(answer, 1, &response) == SessionOk);
+    CHECK(tcp.feed(response, NetSideA) == SessionUnexpected);
+    CHECK(tcp.hasOutstanding());
+    CHECK(tcp.feed(response, NetSideB) == SessionOk);
+    ModbusMessage got;
+    CHECK(tcp.takeMessage(&got));
+    CHECK(got.error == SessionOk);
+    CHECK(got.transactionId == 1);
+    CHECK(got.role == RoleAnalog);
+    CHECK(got.signalId == 501);
+    CHECK(tcp.linkState() == LinkStateUp);
+    CHECK(tcp.dualNet().aYxStatus() == 0);
+    CHECK(tcp.dualNet().bYxStatus() == 1);
+
+    ModbusTcpSession tcpParallel(tcp.protocolName());
+    tcpParallel.setCommPort(tcpPort);
+    tcpParallel.setDualNet(abBinding(4, true));
+    CHECK(tcpParallel.dualNet().mode() == DualRunParallel);
+    CHECK(tcpParallel.sendRequest(holding, 0, &request) == SessionOk);
+    CHECK(tcpParallel.transmitSides().size() == 2);
+    SessionTick tcpDrop = tcpParallel.notePathDown(NetSideB, 2);
+    CHECK(tcpDrop.error == SessionOk);
+    CHECK(tcpDrop.netSides.size() == 1);
+    CHECK(tcpDrop.netSides.at(0) == NetSideA);
+    CHECK(tcpParallel.dualNet().card2Status() == 0);
+    CHECK(tcpParallel.hasOutstanding());
+
+    if (g_fails == before) {
+        std::printf("A/B net ok\n");
+    }
+}
+
 int main()
 {
     static_assert(__cplusplus == 201103L, "roundtrip is C++11");
@@ -954,6 +1186,7 @@ int main()
     testRtu();
     testTcp();
     testCan();
+    testDualNet();
     if (g_fails != 0) {
         std::fprintf(stderr, "%d checks failed\n", g_fails);
         return 1;

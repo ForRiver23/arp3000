@@ -120,10 +120,11 @@ public:
     SessionError encodeGeneralInterrogation(quint8 qoi, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeTimeSync(const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out);
 
-    SessionError feed(const QByteArray& bytes, qint64 nowMs);
+    SessionError feed(const QByteArray& bytes, qint64 nowMs, int netSide = NetSideNone);
     bool takeApdu(Iec104Apdu* out);
     QVector<QByteArray> pullOutgoing();
     SessionTick onTick(qint64 nowMs) override;
+    SessionTick notePathDown(int netSide, qint64 nowMs) override;
     bool hasOutstanding() const override;
 
 private:
@@ -141,6 +142,10 @@ private:
     void queueS(qint64 nowMs);
     void ackThrough(int recvSeq);
     void parseApdu(const QByteArray& frame, qint64 nowMs);
+    void queueFrame(const QByteArray& frame);
+    void drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sides);
+    bool failover(qint64 nowMs, QVector<YxFieldWrite>* writes);
+    void flushHeld(qint64 nowMs);
     static SessionError buildU(quint8 control, QByteArray* out);
     static SessionError buildS(int recvSeq, QByteArray* out);
     static SessionError buildI(int sendSeq, int recvSeq, const QByteArray& asdu, QByteArray* out);
@@ -162,8 +167,10 @@ private:
     qint64 uSentAtMs_;
     int uAttempts_;
     QVector<PendingI> pendingI_;
+    QVector<QByteArray> heldAsdu_;
     QVector<Iec104Apdu> apdus_;
     QVector<QByteArray> outgoing_;
+    QVector<int> outgoingSides_;
     QByteArray rx_;
 };
 

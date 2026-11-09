@@ -17,9 +17,10 @@ public:
     static SessionError decodeFrame(const QByteArray& frame, bool asResponse, int expectQuantity, ModbusMessage* out);
 
     SessionError sendRequest(const ModbusRequest& request, qint64 nowMs, QByteArray* out);
-    SessionError feed(const QByteArray& bytes);
+    SessionError feed(const QByteArray& bytes, int netSide = NetSideNone);
     bool takeMessage(ModbusMessage* out);
     SessionTick onTick(qint64 nowMs) override;
+    SessionTick notePathDown(int netSide, qint64 nowMs) override;
     quint16 nextTransactionId() const;
 
 private:

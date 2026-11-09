@@ -1,0 +1,110 @@
+#ifndef ARP_PROTOCOL_DUAL_NET_H
+#define ARP_PROTOCOL_DUAL_NET_H
+
+#include "arp/protocol/port_link.h"
+#include "arp/protocol/types.h"
+
+namespace arp {
+namespace protocol {
+
+// 不是新的规约类，也不新建协议表。A/B 仍使用已有端口列和 PROTOCOLS 标识。
+// 地址只保存调用方已经放入 PARANETADDR / PARANETADDRB 的取值，本模块不写地址字面量。
+enum DualRunMode {
+    DualRunSingle = 0,
+    DualRunSwitch = 1,   // 主备：单网失败切到另一网
+    DualRunParallel = 2  // 双主：两网同时收发
+};
+
+// 卡和通道遥信都引用已有列，不新造字段。
+// RTNODEINFO: BDOUBLENET, DOUBLEMAINORMAINSLAVE, CARD1STATUS, CARD2STATUS, CARD1YXID, CARD2YXID
+// RTUNITINFO: DOUBLENET, AYXID, BYXID, AYXSTATUS, BYXSTAUTS, ACHANNELUSINGYXID, BCHANNELUSINGYXID, PORTA, PORTB
+// BYXSTAUTS 是库里的列名。
+struct DualNetBinding {
+    int doubleNet;
+    int bDoubleNet;
+    int doubleMainOrMainSlave;
+    qint64 protocolsId;
+    qint64 card1YxId;
+    qint64 card2YxId;
+    qint64 aYxId;
+    qint64 bYxId;
+    qint64 aChannelUsingYxId;
+    qint64 bChannelUsingYxId;
+    int portA;
+    int portB;
+
+    DualNetBinding()
+        : doubleNet(0)
+        , bDoubleNet(0)
+        , doubleMainOrMainSlave(0)
+        , protocolsId(0)
+        , card1YxId(0)
+        , card2YxId(0)
+        , aYxId(0)
+        , bYxId(0)
+        , aChannelUsingYxId(0)
+        , bChannelUsingYxId(0)
+        , portA(0)
+        , portB(0)
+    {
+    }
+};
+
+class DualNetPath {
+public:
+    DualNetPath();
+
+    void reset(const NetLink& link, const DualNetBinding& binding);
+    void updateLink(const NetLink& link);
+
+    bool enabled() const;
+    DualRunMode mode() const;
+    int active() const;
+    bool sideUp(int side) const;
+    bool sideConfigured(int side) const;
+    bool hasUpSide() const;
+    QVector<int> transmitSides() const;
+
+    const char* columnFor(int side) const;
+    const QString& addressFor(int side) const;
+    int portFor(int side) const;
+    qint64 protocolsId() const;
+
+    void markDown(int side);
+    void markUp(int side);
+
+    int card1Status() const;
+    int card2Status() const;
+    int aYxStatus() const;
+    int bYxStatus() const;
+    const char* bYxStatusColumn() const;
+
+    // 生成本次状态变化对应的 RTDIGITAL 回写。连续调用会把 VALUEOLD 推到上一拍。
+    QVector<YxFieldWrite> takeWrites();
+
+    static int other(int side);
+
+private:
+    void refreshMode();
+    void rebalance();
+    void appendWrite(QVector<YxFieldWrite>* out, qint64 yxSignalId, int value, int* previous, const char* column);
+
+    NetLink link_;
+    DualNetBinding binding_;
+    bool enabled_;
+    DualRunMode mode_;
+    int active_;
+    bool aDown_;
+    bool bDown_;
+    int lastCommA_;
+    int lastCommB_;
+    int lastUseA_;
+    int lastUseB_;
+    int lastCard1_;
+    int lastCard2_;
+};
+
+}  // namespace protocol
+}  // namespace arp
+
+#endif

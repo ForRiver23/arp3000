@@ -99,7 +99,7 @@ public:
     SessionError encodeAnalog(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out);
     SessionError encodeInterrogationEnd(quint8 scn, quint8 cot, QByteArray* out);
 
-    SessionError feed(const QByteArray& bytes);
+    SessionError feed(const QByteArray& bytes, int netSide = NetSideNone);
     bool takeFrame(Iec103Frame* out);
     SessionTick onTick(qint64 nowMs) override;
 

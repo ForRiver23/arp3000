@@ -53,7 +53,7 @@ SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 
     if (out == 0) {
         return SessionRejected;
     }
-    if (!netReady()) {
+    if (!transportReady()) {
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
@@ -89,8 +89,12 @@ SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 
     return SessionOk;
 }
 
-SessionError ModbusTcpSession::feed(const QByteArray& bytes)
+SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
 {
+    if (!acceptSide(netSide)) {
+        setLastError(SessionUnexpected);
+        return SessionUnexpected;
+    }
     if (!bytes.isEmpty()) {
         rx_.append(bytes);
     }
@@ -160,7 +164,35 @@ bool ModbusTcpSession::takeMessage(ModbusMessage* out)
 
 SessionTick ModbusTcpSession::onTick(qint64 nowMs)
 {
-    SessionTick tick = tickRetransmit(nowMs);
+    if (!dualNet().enabled()) {
+        SessionTick tick = tickRetransmit(nowMs);
+        if (tick.error == SessionRetryExceeded) {
+            pending_.active = false;
+        }
+        return tick;
+    }
+    QByteArray frame;
+    const WaitPoll poll = pollOutstanding(nowMs, &frame);
+    SessionTick tick;
+    tick.error = SessionOk;
+    tick.linkState = linkState();
+    if (poll == WaitResend) {
+        appendTransmit(&tick, frame);
+    } else if (poll == WaitExhausted) {
+        if (!recoverFromTimeout(frame, nowMs, &tick)) {
+            pending_.active = false;
+            setLinkState(LinkStateTimeout);
+            setLastError(SessionRetryExceeded);
+            tick.error = SessionRetryExceeded;
+            tick.linkState = LinkStateTimeout;
+        }
+    }
+    return tick;
+}
+
+SessionTick ModbusTcpSession::notePathDown(int netSide, qint64 nowMs)
+{
+    SessionTick tick = Session::notePathDown(netSide, nowMs);
     if (tick.error == SessionRetryExceeded) {
         pending_.active = false;
     }

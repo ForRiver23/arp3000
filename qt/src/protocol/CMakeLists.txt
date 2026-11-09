@@ -18,6 +18,7 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 add_library(arp_protocol
     src/session.cpp
     src/port_link.cpp
+    src/dual_net.cpp
     src/cp56time.cpp
     src/iec103_session.cpp
     src/iec104_session.cpp
