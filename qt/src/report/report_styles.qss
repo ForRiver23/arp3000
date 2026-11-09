@@ -1,0 +1,54 @@
+/* Studio-aligned report page styling (Fusion-friendly). */
+QWidget#ReportPage {
+    background: #f4f6f8;
+    font-size: 13px;
+}
+
+QTableView {
+    background: #ffffff;
+    alternate-background-color: #f9fbfd;
+    gridline-color: #c7ced6;
+    selection-background-color: #2f6fed;
+    selection-color: #ffffff;
+}
+
+QHeaderView::section {
+    background: #e9edf2;
+    padding: 4px;
+    border: 1px solid #c7ced6;
+}
+
+QPushButton {
+    padding: 4px 12px;
+    background: #2f6fed;
+    color: #ffffff;
+    border: none;
+    border-radius: 3px;
+}
+
+QPushButton:hover {
+    background: #2459c7;
+}
+
+QPushButton:disabled {
+    background: #9aa7b8;
+    color: #f0f2f5;
+}
+
+QToolBar {
+    background: #e9edf2;
+    border-bottom: 1px solid #c7ced6;
+    spacing: 6px;
+    padding: 4px;
+}
+
+QComboBox, QDateEdit, QSpinBox, QLineEdit {
+    background: #ffffff;
+    border: 1px solid #c7ced6;
+    border-radius: 2px;
+    padding: 2px 4px;
+}
+
+QLabel[role="warning"] {
+    color: #c0392b;
+}
