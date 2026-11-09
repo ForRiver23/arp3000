@@ -69,8 +69,9 @@ NodePage::NodePage(StudioStore* store, QWidget* parent)
     QSplitter* split = new QSplitter(Qt::Vertical, this);
     split->addWidget(m_view);
     split->addWidget(summary);
-    split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 1);
+    split->setStretchFactor(0, 1);
+    split->setStretchFactor(1, 0);
+    split->setHandleWidth(4);
     split->setChildrenCollapsible(false);
 
     QVBoxLayout* root = new QVBoxLayout(this);

@@ -4,6 +4,7 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLayout>
@@ -159,9 +160,15 @@ void StudioStyle::polish(QLayout* layout) {
     if (layout == nullptr) {
         return;
     }
-    const int space = gap();
+    const int space = 2;
     layout->setSpacing(space);
     layout->setContentsMargins(space, space, space, space);
+    QFormLayout* form = qobject_cast<QFormLayout*>(layout);
+    if (form != nullptr) {
+        form->setHorizontalSpacing(space);
+        form->setVerticalSpacing(space);
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    }
 }
 
 void StudioStyle::prepareView(QTableView* view) {

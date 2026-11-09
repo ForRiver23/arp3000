@@ -30,6 +30,7 @@
 #include <QRect>
 #include <QSettings>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSplitter>
 #include <QToolBar>
 #include <QStackedWidget>
@@ -903,6 +904,21 @@ int runStudioSelfCheck(const QString& snapDir) {
         || pageSide->minimumWidth() < 1
         || pageSide->minimumWidth() <= treeSide->minimumWidth()) {
         return fail(StudioUi::tr("停靠把页面裁切了"));
+    }
+    const QSize view = shellScroll->viewport()->size();
+    if (view.width() > 1 && view.height() > 1
+        && (split->width() + 1 < view.width() || split->height() + 1 < view.height())) {
+        return fail(StudioUi::tr("主内容没有占满窗口"));
+    }
+    const QSize opened = window.size();
+    window.resize(qMax(1, treeSide->minimumWidth() / 2), qMax(1, pageSide->minimumHeight() / 2));
+    QApplication::processEvents();
+    const bool scrolls = shellScroll->horizontalScrollBar()->maximum() > 0
+        || shellScroll->verticalScrollBar()->maximum() > 0;
+    window.resize(opened);
+    QApplication::processEvents();
+    if (!scrolls) {
+        return fail(StudioUi::tr("缩小后不能滚动"));
     }
     if (!store->dataSourceText().contains(StudioUi::tr("内存"))) {
         return fail(StudioUi::tr("没有标明内存示例"));
