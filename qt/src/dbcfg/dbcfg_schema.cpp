@@ -166,7 +166,8 @@ bool SchemaCatalog::parseCreateLine(const QString &line, SchemaTable *table, QSt
 
     const QString header = line.left(openParen).trimmed();
     static const QRegularExpression tablePattern(
-        QStringLiteral("^CREATE\\s+TABLE\\s+\"([^\"]+)\"", QRegularExpression::CaseInsensitiveOption));
+        QStringLiteral("^CREATE\\s+TABLE\\s+\"([^\"]+)\""),
+        QRegularExpression::CaseInsensitiveOption);
     const QRegularExpressionMatch match = tablePattern.match(header);
     if (!match.hasMatch()) {
         if (errorMessage != 0) {
