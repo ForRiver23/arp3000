@@ -57,18 +57,18 @@ ElementDisplay make_display(const draw::ElementBind& element, const draw::DrawRe
     display.signalId = element.signalId;
     display.bound = element.sigType != draw::SigNone && element.signalId != 0;
     const draw::SymbolRow* symbol = repo.symbol(element.graId);
-    display.symbol = symbol ? utf8(symbol->graName) : utf8("未识别");
-    display.sig = utf8(draw::sig_type_name(element.sigType));
+    display.symbol = symbol ? utf8(symbol->graName) : QuickEditWindow::tr("未识别");
+    display.sig = QuickEditWindow::tr(draw::sig_type_name(element.sigType));
     const draw::PointRow* point = repo.point(element.sigType, element.signalId);
     if (point) {
         display.point = QString::number(point->pointId);
         display.name = utf8(point->name);
     } else if (!display.bound) {
         display.point = QString();
-        display.name = utf8("未绑定");
+        display.name = QuickEditWindow::tr("未绑定");
     } else {
         display.point = QString();
-        display.name = utf8("测点不在点表");
+        display.name = QuickEditWindow::tr("测点不在点表");
     }
     return display;
 }
@@ -109,13 +109,13 @@ bool render_symbol_sheet(QString* error) {
         }
         if (dark < 20) {
             if (error) {
-                *error = QString("图元 %1 没有画出符号").arg(kind);
+                *error = QuickEditWindow::tr("图元 %1 没有画出符号").arg(kind);
             }
             return false;
         }
         if (!seen.insert(sum).second) {
             if (error) {
-                *error = QString("图元 %1 与其他符号重复").arg(kind);
+                *error = QuickEditWindow::tr("图元 %1 与其他符号重复").arg(kind);
             }
             return false;
         }
@@ -127,7 +127,7 @@ bool render_symbol_sheet(QString* error) {
     const QString path = "/tmp/arp-draw-symbols.png";
     if (!sheet.save(path)) {
         if (error) {
-            *error = utf8("符号图没有写出");
+            *error = QuickEditWindow::tr("符号图没有写出");
         }
         return false;
     }
@@ -166,17 +166,17 @@ public:
         }
         switch (section) {
         case 0:
-            return utf8("画面号");
+            return QuickEditWindow::tr("画面号");
         case 1:
-            return utf8("画面名");
+            return QuickEditWindow::tr("画面名");
         case 2:
-            return utf8("类型");
+            return QuickEditWindow::tr("类型");
         case 3:
-            return utf8("备注");
+            return QuickEditWindow::tr("备注");
         case 4:
-            return utf8("版本");
+            return QuickEditWindow::tr("版本");
         case 5:
-            return utf8("站号");
+            return QuickEditWindow::tr("站号");
         default:
             return QVariant();
         }
@@ -267,17 +267,17 @@ public:
         }
         switch (section) {
         case 0:
-            return utf8("序号");
+            return QuickEditWindow::tr("序号");
         case 1:
-            return utf8("图元");
+            return QuickEditWindow::tr("图元");
         case 2:
-            return utf8("四遥");
+            return QuickEditWindow::tr("四遥");
         case 3:
-            return utf8("信号");
+            return QuickEditWindow::tr("信号");
         case 4:
-            return utf8("点号");
+            return QuickEditWindow::tr("点号");
         case 5:
-            return utf8("名称");
+            return QuickEditWindow::tr("名称");
         default:
             return QVariant();
         }
@@ -305,7 +305,7 @@ public:
         case 2:
             return row.sig;
         case 3:
-            return row.bound ? QVariant(row.signalId) : QVariant(utf8("—"));
+            return row.bound ? QVariant(row.signalId) : QVariant(QuickEditWindow::tr("—"));
         case 4:
             return row.point;
         case 5:
@@ -352,20 +352,20 @@ QuickEditWindow::QuickEditWindow(arp_db::Session& session, QWidget* parent)
     buildUi();
     std::string error;
     if (!repo_.reload(&error)) {
-        setStatus(utf8(error.empty() ? "画面载入失败" : error), "statusAlarm");
+        setStatus(error.empty() ? tr("画面载入失败") : utf8(error), "statusAlarm");
     }
     reloadViews();
 }
 
 void QuickEditWindow::buildUi() {
-    setWindowTitle(utf8("图形组态快速编辑"));
+    setWindowTitle(tr("图形组态快速编辑"));
     QWidget* central = new QWidget(this);
     central->setObjectName("quickEdit");
     QVBoxLayout* root = new QVBoxLayout(central);
 
-    QMenu* fileMenu = menuBar()->addMenu(utf8("文件"));
-    QAction* saveAction = fileMenu->addAction(utf8("保存写回"));
-    QAction* reloadAction = fileMenu->addAction(utf8("从库重载"));
+    QMenu* fileMenu = menuBar()->addMenu(tr("文件"));
+    QAction* saveAction = fileMenu->addAction(tr("保存写回"));
+    QAction* reloadAction = fileMenu->addAction(tr("从库重载"));
     connect(saveAction, &QAction::triggered, this, &QuickEditWindow::onSave);
     connect(reloadAction, &QAction::triggered, this, &QuickEditWindow::onReload);
 
@@ -395,7 +395,7 @@ void QuickEditWindow::buildUi() {
     library_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     canvas_ = new DiagramCanvas(central);
-    QLabel* canvasHint = new QLabel(utf8("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
+    QLabel* canvasHint = new QLabel(tr("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
     canvasHint->setWordWrap(true);
 
     picNameLabel_ = new QLabel(central);
@@ -408,29 +408,29 @@ void QuickEditWindow::buildUi() {
     symbolCombo_ = new QComboBox(central);
     sigCombo_ = new QComboBox(central);
     pointCombo_ = new QComboBox(central);
-    sigCombo_->addItem(utf8("不绑定"), draw::SigNone);
-    sigCombo_->addItem(utf8("遥测"), draw::SigYc);
-    sigCombo_->addItem(utf8("遥信"), draw::SigYx);
-    sigCombo_->addItem(utf8("遥控"), draw::SigYk);
-    sigCombo_->addItem(utf8("遥调"), draw::SigYs);
-    sigCombo_->setToolTip(utf8("遥调写入已有点表 ARPSET（遥设）"));
+    sigCombo_->addItem(tr("不绑定"), draw::SigNone);
+    sigCombo_->addItem(tr("遥测"), draw::SigYc);
+    sigCombo_->addItem(tr("遥信"), draw::SigYx);
+    sigCombo_->addItem(tr("遥控"), draw::SigYk);
+    sigCombo_->addItem(tr("遥调"), draw::SigYs);
+    sigCombo_->setToolTip(tr("遥调写入已有点表 ARPSET（遥设）"));
 
-    QGroupBox* pictureBox = new QGroupBox(utf8("画面"), central);
+    QGroupBox* pictureBox = new QGroupBox(tr("画面"), central);
     QFormLayout* pictureForm = new QFormLayout(pictureBox);
-    pictureForm->addRow(utf8("画面名"), picNameLabel_);
-    pictureForm->addRow(utf8("文件名"), fileNameLabel_);
-    pictureForm->addRow(utf8("站号"), siteLabel_);
-    pictureForm->addRow(utf8("备注"), remarkEdit_);
-    pictureForm->addRow(utf8("类型"), typeEdit_);
-    pictureForm->addRow(utf8("版本"), versionEdit_);
+    pictureForm->addRow(tr("画面名"), picNameLabel_);
+    pictureForm->addRow(tr("文件名"), fileNameLabel_);
+    pictureForm->addRow(tr("站号"), siteLabel_);
+    pictureForm->addRow(tr("备注"), remarkEdit_);
+    pictureForm->addRow(tr("类型"), typeEdit_);
+    pictureForm->addRow(tr("版本"), versionEdit_);
 
-    QGroupBox* bindBox = new QGroupBox(utf8("图元绑定"), central);
+    QGroupBox* bindBox = new QGroupBox(tr("图元绑定"), central);
     QFormLayout* bindForm = new QFormLayout(bindBox);
-    bindForm->addRow(utf8("图元"), symbolCombo_);
-    bindForm->addRow(utf8("四遥"), sigCombo_);
-    bindForm->addRow(utf8("测点"), pointCombo_);
+    bindForm->addRow(tr("图元"), symbolCombo_);
+    bindForm->addRow(tr("四遥"), sigCombo_);
+    bindForm->addRow(tr("测点"), pointCombo_);
 
-    QGroupBox* attrBox = new QGroupBox(utf8("常用属性"), central);
+    QGroupBox* attrBox = new QGroupBox(tr("常用属性"), central);
     attrForm_ = new QFormLayout(attrBox);
 
     QWidget* formHost = new QWidget(central);
@@ -443,9 +443,9 @@ void QuickEditWindow::buildUi() {
     scroll->setWidgetResizable(true);
     scroll->setWidget(formHost);
 
-    QPushButton* saveButton = new QPushButton(utf8("保存写回"), central);
+    QPushButton* saveButton = new QPushButton(tr("保存写回"), central);
     saveButton->setObjectName("saveButton");
-    QPushButton* reloadButton = new QPushButton(utf8("从库重载"), central);
+    QPushButton* reloadButton = new QPushButton(tr("从库重载"), central);
     QHBoxLayout* buttons = new QHBoxLayout();
     buttons->addWidget(saveButton);
     buttons->addWidget(reloadButton);
@@ -458,23 +458,23 @@ void QuickEditWindow::buildUi() {
 
     QWidget* picturePane = new QWidget(central);
     QVBoxLayout* pictureLayout = new QVBoxLayout(picturePane);
-    pictureLayout->addWidget(new QLabel(utf8("画面"), picturePane));
+    pictureLayout->addWidget(new QLabel(tr("画面"), picturePane));
     pictureLayout->addWidget(pictureView_, 1);
 
     QWidget* libraryPane = new QWidget(central);
     QVBoxLayout* libraryLayout = new QVBoxLayout(libraryPane);
-    libraryLayout->addWidget(new QLabel(utf8("图元库"), libraryPane));
+    libraryLayout->addWidget(new QLabel(tr("图元库"), libraryPane));
     libraryLayout->addWidget(library_, 1);
 
     QWidget* canvasPane = new QWidget(central);
     QVBoxLayout* canvasLayout = new QVBoxLayout(canvasPane);
-    canvasLayout->addWidget(new QLabel(utf8("接线"), canvasPane));
+    canvasLayout->addWidget(new QLabel(tr("接线"), canvasPane));
     canvasLayout->addWidget(canvasHint);
     canvasLayout->addWidget(canvas_, 1);
 
     QWidget* elementPane = new QWidget(central);
     QVBoxLayout* elementLayout = new QVBoxLayout(elementPane);
-    elementLayout->addWidget(new QLabel(utf8("画面图元"), elementPane));
+    elementLayout->addWidget(new QLabel(tr("画面图元"), elementPane));
     elementLayout->addWidget(elementView_, 1);
 
     QWidget* editorPane = new QWidget(central);
@@ -484,7 +484,7 @@ void QuickEditWindow::buildUi() {
 
     QWidget* logPane = new QWidget(central);
     QVBoxLayout* logLayout = new QVBoxLayout(logPane);
-    logLayout->addWidget(new QLabel(utf8("写回记录"), logPane));
+    logLayout->addWidget(new QLabel(tr("写回记录"), logPane));
     logLayout->addWidget(logView_, 1);
 
     QSplitter* left = new QSplitter(Qt::Vertical, central);
@@ -538,7 +538,7 @@ void QuickEditWindow::buildUi() {
     connect(versionEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
     connect(saveButton, &QPushButton::clicked, this, &QuickEditWindow::onSave);
     connect(reloadButton, &QPushButton::clicked, this, &QuickEditWindow::onReload);
-    setStatus(utf8("内存库可替换为 arp_db::Session::exec。保存后走 DBMODIFYVERSION。"), "statusMaintain");
+    setStatus(tr("内存库可替换为 arp_db::Session::exec。保存后走 DBMODIFYVERSION。"), "statusMaintain");
 }
 
 void QuickEditWindow::setStatus(const QString& text, const QString& role) {
@@ -551,9 +551,9 @@ void QuickEditWindow::setStatus(const QString& text, const QString& role) {
 void QuickEditWindow::appendTrace(const std::vector<draw::ExecTrace>& trace) {
     for (size_t i = 0; i < trace.size(); ++i) {
         logView_->appendPlainText(brief_sql(trace[i].statement));
-        logView_->appendPlainText(utf8("结果 ") + QString::number(trace[i].code) + utf8("，行 ") +
+        logView_->appendPlainText(tr("结果 ") + QString::number(trace[i].code) + tr("，行 ") +
                                    QString::number(trace[i].affected) +
-                                   (trace[i].message.empty() ? QString() : utf8(" ") + utf8(trace[i].message)));
+                                   (trace[i].message.empty() ? QString() : QString(" ") + utf8(trace[i].message)));
     }
 }
 
@@ -570,8 +570,8 @@ void QuickEditWindow::rebuildLibrary() {
         painter.end();
         QListWidgetItem* item = new QListWidgetItem(QIcon(pixmap), utf8(symbols[i].graName), library_);
         item->setData(Qt::UserRole, symbols[i].graId);
-        QString group = symbols[i].grpId == 2 ? utf8("新能源") : utf8("一次设备");
-        item->setToolTip(group + utf8("  ") + utf8(symbols[i].remark));
+        QString group = symbols[i].grpId == 2 ? tr("新能源") : tr("一次设备");
+        item->setToolTip(group + QString("  ") + utf8(symbols[i].remark));
         symbolCombo_->addItem(utf8(symbols[i].graName), symbols[i].graId);
     }
 }
@@ -595,7 +595,7 @@ void QuickEditWindow::reloadViews() {
     reloading_ = false;
     if (pictures.empty()) {
         havePicture_ = false;
-        setStatus(utf8("没有画面数据"), "statusMaintain");
+        setStatus(tr("没有画面数据"), "statusMaintain");
         return;
     }
     showPicture(row);
@@ -711,7 +711,7 @@ void QuickEditWindow::refillAttributes() {
             edit->setText(utf8(found->second));
         }
         connect(edit, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
-        attrForm_->addRow(utf8(attrs[i].label), edit);
+        attrForm_->addRow(tr(attrs[i].label), edit);
     }
 }
 
@@ -809,9 +809,14 @@ void QuickEditWindow::onPictureChanged(const QModelIndex& current, const QModelI
         return;
     }
     if (dirty_) {
-        QMessageBox::StandardButton answer = QMessageBox::question(
-            this, utf8("未写回"), utf8("当前画面的修改还没有写回，要放弃吗？"));
-        if (answer != QMessageBox::Yes) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(tr("未写回"));
+        box.setText(tr("当前画面的修改还没有写回，要放弃吗？"));
+        QPushButton* abandon = box.addButton(tr("放弃"), QMessageBox::AcceptRole);
+        box.addButton(tr("返回"), QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() != abandon) {
             reloading_ = true;
             pictureView_->selectRow(pictureRow_);
             reloading_ = false;
@@ -919,7 +924,7 @@ void QuickEditWindow::onMetaEdited() {
 bool QuickEditWindow::collect(draw::SaveRequest* request, QString* error) {
     if (!havePicture_) {
         if (error) {
-            *error = utf8("没有选中画面");
+            *error = tr("没有选中画面");
         }
         return false;
     }
@@ -928,7 +933,7 @@ bool QuickEditWindow::collect(draw::SaveRequest* request, QString* error) {
     int picType = typeEdit_->text().trimmed().toInt(&typeOk);
     if (!typeOk) {
         if (error) {
-            *error = utf8("画面类型需要数字");
+            *error = tr("画面类型需要数字");
         }
         return false;
     }
@@ -951,44 +956,49 @@ void QuickEditWindow::onSave() {
     draw::SaveResult result;
     if (!repo_.save(request, &result) || !result.ok) {
         appendTrace(result.trace);
-        setStatus(utf8(result.error.empty() ? "写回失败" : result.error), "statusAlarm");
+        setStatus(result.error.empty() ? tr("写回失败") : utf8(result.error), "statusAlarm");
         return;
     }
     appendTrace(result.trace);
     if (!result.changed) {
-        setStatus(utf8("没有改动，未写版本通道"), "statusMaintain");
+        setStatus(tr("没有改动，未写版本通道"), "statusMaintain");
         return;
     }
     dirty_ = false;
     reloadViews();
-    setStatus(utf8("已写回。版本通道 修改标志=") + QString::number(result.version.modifyFlag) +
-                  utf8(" 库版本=") + utf8(result.version.dbVersion) + utf8(" 修改结果=") +
+    setStatus(tr("已写回。版本通道 修改标志=") + QString::number(result.version.modifyFlag) +
+                  tr(" 库版本=") + utf8(result.version.dbVersion) + tr(" 修改结果=") +
                   QString::number(result.version.modifyResult),
               "statusNormal");
 }
 
 void QuickEditWindow::onReload() {
     if (dirty_) {
-        QMessageBox::StandardButton answer = QMessageBox::question(
-            this, utf8("未写回"), utf8("当前修改还没有写回，要放弃并重载吗？"));
-        if (answer != QMessageBox::Yes) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Question);
+        box.setWindowTitle(tr("未写回"));
+        box.setText(tr("当前修改还没有写回，要放弃并重载吗？"));
+        QPushButton* abandon = box.addButton(tr("放弃"), QMessageBox::AcceptRole);
+        box.addButton(tr("返回"), QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() != abandon) {
             return;
         }
     }
     std::string error;
     if (!repo_.reload(&error)) {
-        setStatus(utf8(error.empty() ? "重载失败" : error), "statusAlarm");
+        setStatus(error.empty() ? tr("重载失败") : utf8(error), "statusAlarm");
         return;
     }
     dirty_ = false;
     reloadViews();
-    setStatus(utf8("已从库重载"), "statusNormal");
+    setStatus(tr("已从库重载"), "statusNormal");
 }
 
 bool QuickEditWindow::smoke(QString* error) {
     if (pictureModel_->rowCount() < 1) {
         if (error) {
-            *error = utf8("没有样例画面");
+            *error = QuickEditWindow::tr("没有样例画面");
         }
         return false;
     }
@@ -1001,7 +1011,7 @@ bool QuickEditWindow::smoke(QString* error) {
     }
     if (ycRow < 0) {
         if (error) {
-            *error = utf8("样例画面没有遥测图元");
+            *error = QuickEditWindow::tr("样例画面没有遥测图元");
         }
         return false;
     }
@@ -1010,7 +1020,7 @@ bool QuickEditWindow::smoke(QString* error) {
     QLineEdit* scale = findChild<QLineEdit*>("attr_SCALE");
     if (!scale) {
         if (error) {
-            *error = utf8("没有系数输入");
+            *error = QuickEditWindow::tr("没有系数输入");
         }
         return false;
     }
@@ -1026,7 +1036,7 @@ bool QuickEditWindow::smoke(QString* error) {
     const draw::PictureRow* picture = repo_.picture(1);
     if (!point || point->fields.at("SCALE") != "2.5" || !picture || picture->remark != "样例画面-已改") {
         if (error) {
-            *error = utf8("界面写回没有进点表或画面");
+            *error = QuickEditWindow::tr("界面写回没有进点表或画面");
         }
         return false;
     }
@@ -1034,7 +1044,7 @@ bool QuickEditWindow::smoke(QString* error) {
     scale = findChild<QLineEdit*>("attr_SCALE");
     if (!scale || scale->text() != "2.5" || remarkEdit_->text() != utf8("样例画面-已改")) {
         if (error) {
-            *error = utf8("写回后界面没有重读");
+            *error = QuickEditWindow::tr("写回后界面没有重读");
         }
         return false;
     }
