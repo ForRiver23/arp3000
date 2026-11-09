@@ -33,13 +33,16 @@ void DbcfgBrowseWidget::buildUi()
     m_backendLabel->setProperty("class", QStringLiteral("arpDbcfgHint"));
 
     m_tableCombo = new QComboBox(this);
-    m_tableCombo->setMinimumWidth(240);
+    m_tableCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_tableCombo->setMinimumContentsLength(8);
 
     m_refreshButton = new QPushButton(tr("刷新"), this);
     m_writeButton = new QPushButton(tr("写回数据库"), this);
     m_writeButton->setProperty("class", QStringLiteral("arpDbcfgPrimary"));
 
     QHBoxLayout *toolbar = new QHBoxLayout();
+    toolbar->setContentsMargins(0, 0, 0, 0);
+    toolbar->setSpacing(4);
     toolbar->addWidget(new QLabel(tr("表"), this));
     toolbar->addWidget(m_tableCombo, 1);
     toolbar->addWidget(m_refreshButton);
@@ -48,9 +51,16 @@ void DbcfgBrowseWidget::buildUi()
     m_tableView = new QTableView(this);
     m_tableView->setModel(&m_model);
     m_tableView->setAlternatingRowColors(true);
+    m_tableView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_tableView->setMinimumSize(0, 0);
+    m_tableView->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+    m_tableView->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_tableView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_tableView->horizontalHeader()->setStretchLastSection(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(2, 0, 2, 0);
+    root->setSpacing(2);
     root->addWidget(title);
     root->addWidget(m_backendLabel);
     root->addLayout(toolbar);

@@ -57,8 +57,7 @@ int main(int argc, char *argv[])
         }
     }
     window.setCentralWidget(page);
-    window.resize(960, 720);
-    window.show();
+    window.showMaximized();
 
     return app.exec();
 }
