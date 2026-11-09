@@ -54,11 +54,11 @@ arp3000
 C++11
 ```
 
-顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`、`arp_dbmaint`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
+顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
 
 ## Widgets 演示目标
 
-这些目标链接 `Qt5::Widgets`。`arp_studio_main` 和 `arp_dbmaint_demo` 在 `qt/` 顶层配置时就会生成。其余只在该目录自己作为 CMake 源码根时生成（`CMAKE_SOURCE_DIR` 等于该目录）。
+这些目标链接 `Qt5::Widgets`。`arp_studio_main`、`arp_dbmaint_demo` 和 `arp_realtime_demo` 在 `qt/` 顶层配置时就会生成。其余只在该目录自己作为 CMake 源码根时生成（`CMAKE_SOURCE_DIR` 等于该目录）。
 
 | 目标 | 配置目录 | 说明 |
 | --- | --- | --- |
@@ -72,6 +72,7 @@ C++11
 | `arp_draw_editor` | `qt/src/draw` | 图形组态快速编辑 |
 | `arp_draw_writeback_check` | `qt/src/draw` | 图形组态回写检查 |
 | `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护。顶层构建也会生成 |
+| `arp_realtime_demo` | `qt/src/realtime` | 实时数据六页签。顶层构建也会生成。壳先不挂这页 |
 
 单独配置一个演示（以报表为例）：
 

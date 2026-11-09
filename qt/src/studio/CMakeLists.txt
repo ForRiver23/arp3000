@@ -127,9 +127,8 @@ endif()
 if(EXISTS "${ARP_DBMAINT_DIR}/dbmaint_page.h" AND NOT TARGET arp_dbmaint)
   add_subdirectory("${ARP_DBMAINT_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_dbmaint")
 endif()
-if(EXISTS "${ARP_REALTIME_DIR}/CMakeLists.txt" AND NOT TARGET arp_realtime)
-  add_subdirectory("${ARP_REALTIME_DIR}" "${CMAKE_BINARY_DIR}/ext_arp_realtime")
-endif()
+# 实时页会带出六个页签。壳的自检仍拒绝页签和按钮，所以这里不提前引入。
+# 顶层把 arp_realtime 排在 studio 之后，只编库和演示，壳继续用占位页。
 if(TARGET arp_proto_page)
   set(ARP_STUDIO_HAS_PROTO_PAGE 1)
 endif()
