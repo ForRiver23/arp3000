@@ -44,7 +44,7 @@ int main() {
     if (repo.pictures().size() != 2) {
         return fail("画面数量不对");
     }
-    if (repo.symbols().size() != 23) {
+    if (repo.symbols().size() != 30) {
         return fail("图元数量不对");
     }
     const draw::SymbolRow* remoteLocal = repo.symbol(draw::kGraRemoteLocal);
@@ -79,6 +79,18 @@ int main() {
         }
         if (!found) {
             return fail(std::string("缺少标准图元 ") + required[i]);
+        }
+    }
+    const int addedIds[] = {draw::kGraDcPanel, draw::kGraFeeder, draw::kGraBayDoor, draw::kGraGroundWire,
+                            draw::kGraStationTransformer, draw::kGraGroundingTransformer, draw::kGraOltcTransformer};
+    const char* addedNames[] = {"直流屏", "馈线", "网门", "地线", "站用变", "接地变", "有载调压"};
+    const char* addedRemarks[] = {"一次设备", "一次设备", "开/闭", "与接地刀闸分开", "绕组数为 2", "绕组数为 2",
+                                  "绕组数为 2"};
+    for (size_t i = 0; i < sizeof(addedIds) / sizeof(addedIds[0]); ++i) {
+        const draw::SymbolRow* symbol = repo.symbol(addedIds[i]);
+        if (!symbol || symbol->graId != addedIds[i] || symbol->graName != addedNames[i] ||
+            symbol->graType != symbol->graId || symbol->grpId != 1 || symbol->remark != addedRemarks[i]) {
+            return fail(std::string("缺少一次图元 ") + addedNames[i]);
         }
     }
 

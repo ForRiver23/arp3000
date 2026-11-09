@@ -13,6 +13,7 @@ class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPlainTextEdit;
+class QShowEvent;
 class QTableView;
 class DiagramCanvas;
 
@@ -35,11 +36,15 @@ private slots:
     void onCanvasMoved(int elemId, int x, int y);
     void onMetaEdited();
 
+protected:
+    void showEvent(QShowEvent* event);
+
 private:
     class PictureModel;
     class ElementModel;
 
     void buildUi();
+    void packSplitters();
     void reloadViews();
     void showPicture(int row);
     void showElement(int row);
@@ -83,6 +88,7 @@ private:
     bool filling_;
     bool reloading_;
     bool dirty_;
+    bool splitPacked_;
     int shownSig_;
     int shownSignal_;
 };

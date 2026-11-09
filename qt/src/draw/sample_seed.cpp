@@ -176,7 +176,15 @@ bool seed_sample(arp_db::Session& session, std::string* error) {
         !insert_symbol(session, kGraNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", error) ||
         !insert_symbol(session, kGraAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", error) ||
         !insert_symbol(session, kGraRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", error) ||
-        !insert_symbol(session, kGraSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", error)) {
+        !insert_symbol(session, kGraSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", error) ||
+        !insert_symbol(session, kGraDcPanel, kGraDcPanel, primary, "直流屏", "一次设备", error) ||
+        !insert_symbol(session, kGraFeeder, kGraFeeder, primary, "馈线", "一次设备", error) ||
+        !insert_symbol(session, kGraBayDoor, kGraBayDoor, primary, "网门", "开/闭", error) ||
+        !insert_symbol(session, kGraGroundWire, kGraGroundWire, primary, "地线", "与接地刀闸分开", error) ||
+        !insert_symbol(session, kGraStationTransformer, kGraStationTransformer, primary, "站用变", "绕组数为 2", error) ||
+        !insert_symbol(session, kGraGroundingTransformer, kGraGroundingTransformer, primary, "接地变", "绕组数为 2",
+                       error) ||
+        !insert_symbol(session, kGraOltcTransformer, kGraOltcTransformer, primary, "有载调压", "绕组数为 2", error)) {
         return false;
     }
 
