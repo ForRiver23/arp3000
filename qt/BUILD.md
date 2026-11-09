@@ -54,7 +54,7 @@ arp3000
 C++11
 ```
 
-顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
+顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
 
 ## Widgets 演示目标
 
@@ -69,6 +69,8 @@ C++11
 | `arp_commcfg_demo` | `qt/src/commcfg` | 通讯配置页 |
 | `arp_dbcfg_app` | `qt/src/dbcfg` | 数据库配置与表浏览 |
 | `arp_report_demo` | `qt/src/report` | 报表编辑和运行 |
+| `arp_draw_editor` | `qt/src/draw` | 图形组态快速编辑 |
+| `arp_draw_writeback_check` | `qt/src/draw` | 图形组态回写检查 |
 
 单独配置一个演示（以报表为例）：
 

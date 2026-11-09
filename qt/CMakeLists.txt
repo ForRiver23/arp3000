@@ -89,3 +89,7 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/report/CMakeLists.txt)
     add_subdirectory(src/report)
 endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/draw/CMakeLists.txt)
+    add_subdirectory(src/draw)
+endif()
