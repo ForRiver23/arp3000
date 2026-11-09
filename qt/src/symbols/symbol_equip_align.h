@@ -33,13 +33,10 @@ const qint64 kEquipFeeder = 28; // 馈线
 const qint64 kEquipBayDoor = 29; // 网门
 const qint64 kEquipGroundWire = 30; // 地线
 
-// 种子没有的三项。类型号避开 1–30 与整段 50–60。GRAID 从 1501 起。
-const qint64 kEquipStationTransformer = 31; // 站用变
-const qint64 kEquipGroundingTransformer = 32; // 接地变
-const qint64 kEquipOltcTransformer = 33; // 有载调压
-const qint64 kGraStationTransformer = 1501;
-const qint64 kGraGroundingTransformer = 1502;
-const qint64 kGraOltcTransformer = 1503;
+// 用户认可的三个空号。GRAID 与 EQUIPTYPEID 相同。不占用 1–10、27–30。
+const qint64 kEquipStationTransformer = 52; // 站用变
+const qint64 kEquipGroundingTransformer = 53; // 接地变
+const qint64 kEquipOltcTransformer = 54; // 有载调压
 
 // 新能源设备类型（STDEQUIPTYPE.EQUIPTYPEID）。
 const qint64 kEquipPhotovoltaic = 20; // 光伏

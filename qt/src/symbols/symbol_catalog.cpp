@@ -558,15 +558,7 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
         if (isPrimaryEquipTypeId(t.EQUIPTYPEID)) {
             fileRemark = primaryFileRemark(t.EQUIPTYPEID);
             grpId = kGrpPrimary;
-            if (t.EQUIPTYPEID == kEquipStationTransformer) {
-                graId = kGraStationTransformer;
-            } else if (t.EQUIPTYPEID == kEquipGroundingTransformer) {
-                graId = kGraGroundingTransformer;
-            } else if (t.EQUIPTYPEID == kEquipOltcTransformer) {
-                graId = kGraOltcTransformer;
-            } else {
-                graId = t.EQUIPTYPEID;
-            }
+            graId = t.EQUIPTYPEID;
         } else if (isNewEnergyEquipTypeId(t.EQUIPTYPEID)) {
             graId = baseNewEnergy + newEnergyIndex;
             grpId = kGrpNewEnergy;
