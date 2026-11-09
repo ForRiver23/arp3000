@@ -130,8 +130,20 @@ bool tryRemapRow(const CanvasDocument &document,
         return true;
     }
 
+    if (newSignalId <= 0 || newSignalId == sourceSignalId) {
+        row->ok = false;
+        row->errorText = canvasTr("Missing point on target");
+        return true;
+    }
+    qint64 mappedEquip = 0;
+    if (!catalog->lookupBindingMeta(kind, newSignalId, &mappedEquip, 0, 0, 0) || mappedEquip != targetEquipId) {
+        row->ok = false;
+        row->errorText = canvasTr("Missing point on target");
+        return true;
+    }
     row->targetSignalId = newSignalId;
     row->targetSignalName = newName;
+    row->targetEquipId = targetEquipId;
     row->ok = true;
     return true;
 }
@@ -328,9 +340,7 @@ bool SameModelCopyService::previewRemap(const CanvasDocument &document,
                         te.label, &row);
             rows->append(row);
         }
-        if (te.hasDecision && te.decision.signalId > 0
-            && (te.binding.signalId != te.decision.signalId
-                || te.binding.tableKind != te.decision.signalKind)) {
+        if (te.hasDecision && te.decision.signalId > 0) {
             SameModelRemapRow row;
             qint64 pointKey = 0;
             catalog_->lookupBindingMeta(te.decision.signalKind, te.decision.signalId, 0, &pointKey, 0, 0);
@@ -359,13 +369,23 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         return false;
     }
 
+    bool previewedForTarget = false;
     for (int r = 0; r < rows.size(); ++r) {
+        if (rows.at(r).targetEquipId == targetEquipId && rows.at(r).targetEquipId > 0) {
+            previewedForTarget = true;
+        }
         if (!rows.at(r).ok) {
             if (error != 0) {
                 *error = canvasTr("Cannot paste: fix missing points in preview first");
             }
             return false;
         }
+    }
+    if (!previewedForTarget) {
+        if (error != 0) {
+            *error = canvasTr("Refresh the remap preview for this target before confirm.");
+        }
+        return false;
     }
 
     QMap<QString, QString> idMap;
@@ -381,7 +401,9 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         if (te.binding.signalId > 0) {
             const qint64 pointKey = remapPointKeyForBinding(te.binding);
             for (int r = 0; r < rows.size(); ++r) {
-                if (rows.at(r).sourceSignalId == te.binding.signalId
+                if (rows.at(r).targetEquipId == targetEquipId
+                    && rows.at(r).sourceSignalId == te.binding.signalId
+                    && rows.at(r).targetSignalId != te.binding.signalId
                     && rows.at(r).tableName == pointTableName(te.binding.tableKind)
                     && rows.at(r).sourcePointId == pointKey) {
                     bindRow = rows.at(r);
@@ -404,19 +426,23 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         element.x = tpl.anchor.x() + te.relX + pasteOffset.x();
         element.y = tpl.anchor.y() + te.relY + pasteOffset.y();
         element.equipId = targetEquipId;
-        if (te.hasDecision) {
+        if (te.hasDecision && te.decision.signalId > 0) {
             ElementDecisionConfig decision = te.decision;
             decision.signalId = 0;
             for (int r = 0; r < rows.size(); ++r) {
                 const SameModelRemapRow &row = rows.at(r);
-                if (!row.ok) {
+                if (!row.ok || row.targetEquipId != targetEquipId) {
                     continue;
                 }
                 if (row.sourceSignalId == te.decision.signalId
+                    && row.targetSignalId != te.decision.signalId
                     && row.tableName == QString::fromLatin1(pointTableName(te.decision.signalKind))) {
                     decision.signalId = row.targetSignalId;
                     break;
                 }
+            }
+            if (decision.signalId <= 0) {
+                continue;
             }
             element.decision = decision;
         }

@@ -222,6 +222,7 @@ void SameModelCopyPanel::onPreview()
     QList<SameModelRemapRow> rows;
     QString error;
     if (!copyService_.previewRemap(*document_, template_, targetId, &rows, &error)) {
+        invalidatePreview(error);
         QMessageBox::warning(this, tr("Preview failed"), error);
         return;
     }
