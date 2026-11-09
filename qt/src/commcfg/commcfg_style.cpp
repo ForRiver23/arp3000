@@ -169,7 +169,7 @@ void CommCfgStyle::polish(QLayout *layout)
     if (!layout) {
         return;
     }
-    const int space = gap();
+    const int space = 2;
     layout->setSpacing(space);
     layout->setContentsMargins(space, space, space, space);
 }
@@ -202,6 +202,7 @@ void CommCfgStyle::prepareDataGrid(QTableView *view)
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     view->horizontalHeader()->setDefaultSectionSize(column);
     view->verticalHeader()->setDefaultSectionSize(row);
+    view->setMinimumSize(0, 0);
     view->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 

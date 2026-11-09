@@ -35,6 +35,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
       m_portModelHint(0)
 {
     setObjectName(QString::fromLatin1("page.commcfg"));
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QVBoxLayout *root = new QVBoxLayout(this);
     CommCfgStyle::polish(root);
@@ -49,6 +50,9 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
     tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
+    tables->setHandleWidth(4);
+    tables->setChildrenCollapsible(false);
+    tables->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QGroupBox *portBox = new QGroupBox(tr("通讯端口"), tables);
     QVBoxLayout *portLayout = new QVBoxLayout(portBox);
@@ -63,6 +67,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     m_portModelHint = new QLabel(portBox);
     m_portModelHint->setWordWrap(true);
+    m_portModelHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     portLayout->addWidget(m_portModelHint);
 
     m_portView = new QTableView(portBox);
@@ -72,13 +77,14 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     m_portView->setEditTriggers(QAbstractItemView::DoubleClicked
                                 | QAbstractItemView::SelectedClicked
                                 | QAbstractItemView::EditKeyPressed);
-    portLayout->addWidget(m_portView);
+    portLayout->addWidget(m_portView, 1);
 
     QGroupBox *unitBox = new QGroupBox(tr("装置与通道遥信"), tables);
     QVBoxLayout *unitLayout = new QVBoxLayout(unitBox);
     CommCfgStyle::polish(unitLayout);
     QLabel *unitHint = new QLabel(tr("主备端口区段、A/B 通道占用遥信和遥信状态可编辑。"), unitBox);
     unitHint->setWordWrap(true);
+    unitHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     unitLayout->addWidget(unitHint);
 
     m_unitView = new QTableView(unitBox);
@@ -88,7 +94,7 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     m_unitView->setEditTriggers(QAbstractItemView::DoubleClicked
                                 | QAbstractItemView::SelectedClicked
                                 | QAbstractItemView::EditKeyPressed);
-    unitLayout->addWidget(m_unitView);
+    unitLayout->addWidget(m_unitView, 1);
 
     tables->addWidget(portBox);
     tables->addWidget(unitBox);
