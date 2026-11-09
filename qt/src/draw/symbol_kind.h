@@ -25,6 +25,17 @@ enum SymbolGraType {
     GraBoxTransformer = 18
 };
 
+// 运行状态目录。GRAID 与 qt/src/symbols 的 5001、5002 对齐，GRATYPE 为 0。
+const int kGrpRunStatus = 5;
+const int kGraRemoteLocal = 5001;
+const int kGraNetStatus = 5002;
+
+// 四遥显示目录。GRAID 与 6001、6002、6003 对齐，GRATYPE 为 0。
+const int kGrpFourRemote = 6;
+const int kGraAnalogDisplay = 6001;
+const int kGraRemoteControl = 6002;
+const int kGraSetpoint = 6003;
+
 enum SigType {
     SigNone = 0,
     SigYc = 1,

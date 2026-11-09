@@ -15,6 +15,7 @@ public:
                   const std::vector<draw::SymbolRow>& symbols);
     void setSelectedElemId(int elemId);
     int selectedElemId() const;
+    QSize sizeHint() const;
 
 signals:
     void elementActivated(int elemId);
@@ -25,7 +26,6 @@ protected:
     void mousePressEvent(QMouseEvent* event);
     void mouseMoveEvent(QMouseEvent* event);
     void mouseReleaseEvent(QMouseEvent* event);
-    QSize sizeHint() const;
 
 private:
     struct Item {

@@ -171,7 +171,12 @@ bool seed_sample(arp_db::Session& session, std::string* error) {
         !insert_symbol(session, GraStorage, GraStorage, energy, "储能", "储能电池", error) ||
         !insert_symbol(session, GraInverter, GraInverter, energy, "逆变器", "直交变换", error) ||
         !insert_symbol(session, GraSvg, GraSvg, energy, "SVG", "静止无功发生器", error) ||
-        !insert_symbol(session, GraBoxTransformer, GraBoxTransformer, energy, "箱变", "箱式变压器", error)) {
+        !insert_symbol(session, GraBoxTransformer, GraBoxTransformer, energy, "箱变", "箱式变压器", error) ||
+        !insert_symbol(session, kGraRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", error) ||
+        !insert_symbol(session, kGraNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", error) ||
+        !insert_symbol(session, kGraAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", error) ||
+        !insert_symbol(session, kGraRemoteControl, 0, kGrpFourRemote, "遥控", "合/分", error) ||
+        !insert_symbol(session, kGraSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", error)) {
         return false;
     }
 

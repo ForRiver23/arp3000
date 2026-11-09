@@ -44,8 +44,27 @@ int main() {
     if (repo.pictures().size() != 2) {
         return fail("画面数量不对");
     }
-    if (repo.symbols().size() != 18) {
+    if (repo.symbols().size() != 23) {
         return fail("图元数量不对");
+    }
+    const draw::SymbolRow* remoteLocal = repo.symbol(draw::kGraRemoteLocal);
+    const draw::SymbolRow* netStatus = repo.symbol(draw::kGraNetStatus);
+    const draw::SymbolRow* analog = repo.symbol(draw::kGraAnalogDisplay);
+    const draw::SymbolRow* control = repo.symbol(draw::kGraRemoteControl);
+    const draw::SymbolRow* setpoint = repo.symbol(draw::kGraSetpoint);
+    if (!remoteLocal || remoteLocal->graName != "远方就地" || remoteLocal->graType != 0 ||
+        remoteLocal->grpId != draw::kGrpRunStatus) {
+        return fail("缺少远方就地");
+    }
+    if (!netStatus || netStatus->graName != "网络状态" || netStatus->graType != 0 ||
+        netStatus->grpId != draw::kGrpRunStatus) {
+        return fail("缺少网络状态");
+    }
+    if (!analog || analog->graName != "遥测显示" || analog->graType != 0 || analog->grpId != draw::kGrpFourRemote ||
+        !control || control->graName != "遥控" || control->graType != 0 || control->grpId != draw::kGrpFourRemote ||
+        !setpoint || setpoint->graName != "遥调" || setpoint->graType != 0 ||
+        setpoint->grpId != draw::kGrpFourRemote) {
+        return fail("缺少四遥显示图元");
     }
     const char* required[] = {"断路器", "隔离开关", "接地刀闸", "双绕组变压器", "三绕组变压器", "母线",
                               "电流互感器", "电压互感器", "避雷器", "电容器", "电抗器", "发电机",

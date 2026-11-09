@@ -9,7 +9,9 @@
 #include <QApplication>
 #include <QColor>
 #include <QComboBox>
+#include <QFontMetrics>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHeaderView>
 #include <QHBoxLayout>
@@ -23,6 +25,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTableView>
@@ -480,17 +483,32 @@ void QuickEditWindow::buildUi() {
         tables[i]->setEditTriggers(QAbstractItemView::NoEditTriggers);
         tables[i]->setAlternatingRowColors(true);
         tables[i]->verticalHeader()->hide();
-        tables[i]->horizontalHeader()->setStretchLastSection(true);
+        tables[i]->setTextElideMode(Qt::ElideNone);
+        tables[i]->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+        tables[i]->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        tables[i]->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        tables[i]->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         tables[i]->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        tables[i]->setMinimumHeight(72);
+        QHeaderView* header = tables[i]->horizontalHeader();
+        header->setTextElideMode(Qt::ElideNone);
+        header->setStretchLastSection(false);
+        header->setSectionResizeMode(QHeaderView::ResizeToContents);
+        header->setMinimumSectionSize(24);
     }
-    pictureView_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    elementView_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
 
     library_ = new QListWidget(central);
+    library_->setObjectName("symbolLibrary");
     library_->setViewMode(QListView::ListMode);
     library_->setIconSize(QSize(40, 40));
     library_->setSpacing(4);
+    library_->setTextElideMode(Qt::ElideNone);
+    library_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    library_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    library_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    library_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     library_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    library_->setMinimumHeight(96);
 
     canvas_ = new DiagramCanvas(central);
     QLabel* canvasHint = new QLabel(tr("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
@@ -537,17 +555,33 @@ void QuickEditWindow::buildUi() {
     formLayout->addWidget(bindBox);
     formLayout->addWidget(attrBox);
     formLayout->addStretch(1);
+    formHost->setMinimumWidth(240);
     QScrollArea* scroll = new QScrollArea(central);
+    scroll->setObjectName("attrScroll");
     scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setWidget(formHost);
+    scroll->setMinimumHeight(80);
 
     QPushButton* saveButton = new QPushButton(tr("保存写回"), central);
     saveButton->setObjectName("saveButton");
     QPushButton* reloadButton = new QPushButton(tr("从库重载"), central);
-    QHBoxLayout* buttons = new QHBoxLayout();
+    QWidget* buttonHost = new QWidget(central);
+    QHBoxLayout* buttons = new QHBoxLayout(buttonHost);
+    buttons->setContentsMargins(0, 0, 0, 0);
     buttons->addWidget(saveButton);
     buttons->addWidget(reloadButton);
     buttons->addStretch(1);
+    QScrollArea* buttonScroll = new QScrollArea(central);
+    buttonScroll->setObjectName("buttonScroll");
+    buttonScroll->setFrameShape(QFrame::NoFrame);
+    buttonScroll->setWidgetResizable(true);
+    buttonScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    buttonScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    buttonScroll->setWidget(buttonHost);
+    buttonHost->setMinimumWidth(buttonHost->sizeHint().width());
+    buttonScroll->setMinimumHeight(buttonHost->sizeHint().height());
 
     logView_ = new QPlainTextEdit(central);
     logView_->setObjectName("writeLog");
@@ -568,7 +602,17 @@ void QuickEditWindow::buildUi() {
     QVBoxLayout* canvasLayout = new QVBoxLayout(canvasPane);
     canvasLayout->addWidget(new QLabel(tr("接线"), canvasPane));
     canvasLayout->addWidget(canvasHint);
-    canvasLayout->addWidget(canvas_, 1);
+    canvas_->setMinimumSize(canvas_->sizeHint());
+    QScrollArea* canvasScroll = new QScrollArea(canvasPane);
+    canvasScroll->setObjectName("canvasScroll");
+    canvasScroll->setWidgetResizable(true);
+    canvasScroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    canvasScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    canvasScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    canvasScroll->setWidget(canvas_);
+    canvasScroll->setMinimumHeight(120);
+    canvasScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    canvasLayout->addWidget(canvasScroll, 1);
 
     QWidget* elementPane = new QWidget(central);
     QVBoxLayout* elementLayout = new QVBoxLayout(elementPane);
@@ -578,12 +622,19 @@ void QuickEditWindow::buildUi() {
     QWidget* editorPane = new QWidget(central);
     QVBoxLayout* editorLayout = new QVBoxLayout(editorPane);
     editorLayout->addWidget(scroll, 1);
-    editorLayout->addLayout(buttons);
+    editorLayout->addWidget(buttonScroll);
 
     QWidget* logPane = new QWidget(central);
     QVBoxLayout* logLayout = new QVBoxLayout(logPane);
     logLayout->addWidget(new QLabel(tr("写回记录"), logPane));
     logLayout->addWidget(logView_, 1);
+
+    picturePane->setMinimumHeight(100);
+    libraryPane->setMinimumHeight(100);
+    canvasPane->setMinimumHeight(140);
+    elementPane->setMinimumHeight(100);
+    editorPane->setMinimumHeight(140);
+    logPane->setMinimumHeight(80);
 
     QSplitter* left = new QSplitter(Qt::Vertical, central);
     left->addWidget(picturePane);
@@ -591,6 +642,7 @@ void QuickEditWindow::buildUi() {
     left->setStretchFactor(0, 1);
     left->setStretchFactor(1, 2);
     left->setChildrenCollapsible(false);
+    left->setHandleWidth(6);
 
     QSplitter* center = new QSplitter(Qt::Vertical, central);
     center->addWidget(canvasPane);
@@ -598,6 +650,7 @@ void QuickEditWindow::buildUi() {
     center->setStretchFactor(0, 3);
     center->setStretchFactor(1, 2);
     center->setChildrenCollapsible(false);
+    center->setHandleWidth(6);
 
     QSplitter* right = new QSplitter(Qt::Vertical, central);
     right->addWidget(editorPane);
@@ -605,8 +658,10 @@ void QuickEditWindow::buildUi() {
     right->setStretchFactor(0, 3);
     right->setStretchFactor(1, 1);
     right->setChildrenCollapsible(false);
+    right->setHandleWidth(6);
 
     QSplitter* outer = new QSplitter(Qt::Horizontal, central);
+    outer->setObjectName("drawSplit");
     outer->addWidget(left);
     outer->addWidget(center);
     outer->addWidget(right);
@@ -614,10 +669,22 @@ void QuickEditWindow::buildUi() {
     outer->setStretchFactor(1, 3);
     outer->setStretchFactor(2, 2);
     outer->setChildrenCollapsible(false);
+    outer->setHandleWidth(6);
+    left->setMinimumWidth(160);
+    center->setMinimumWidth(200);
+    right->setMinimumWidth(180);
+
+    QScrollArea* pageScroll = new QScrollArea(central);
+    pageScroll->setObjectName("pageScroll");
+    pageScroll->setFrameShape(QFrame::NoFrame);
+    pageScroll->setWidgetResizable(true);
+    pageScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    pageScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    pageScroll->setWidget(outer);
 
     statusLabel_ = new QLabel(central);
     statusLabel_->setWordWrap(true);
-    root->addWidget(outer, 1);
+    root->addWidget(pageScroll, 1);
     root->addWidget(statusLabel_);
     setCentralWidget(central);
 
@@ -668,7 +735,14 @@ void QuickEditWindow::rebuildLibrary() {
         painter.end();
         QListWidgetItem* item = new QListWidgetItem(QIcon(pixmap), utf8(symbols[i].graName), library_);
         item->setData(Qt::UserRole, symbols[i].graId);
-        QString group = symbols[i].grpId == 2 ? tr("新能源") : tr("一次设备");
+        QString group = tr("一次设备");
+        if (symbols[i].grpId == 2) {
+            group = tr("新能源");
+        } else if (symbols[i].grpId == draw::kGrpRunStatus) {
+            group = tr("运行状态");
+        } else if (symbols[i].grpId == draw::kGrpFourRemote) {
+            group = tr("四遥显示");
+        }
         item->setToolTip(group + QString("  ") + utf8(symbols[i].remark));
         symbolCombo_->addItem(utf8(symbols[i].graName), symbols[i].graId);
     }
@@ -1101,6 +1175,25 @@ bool QuickEditWindow::smoke(QString* error) {
         return false;
     }
     showPicture(0);
+    const int catalogIds[] = {draw::kGraRemoteLocal, draw::kGraNetStatus, draw::kGraAnalogDisplay,
+                              draw::kGraRemoteControl, draw::kGraSetpoint};
+    const char* catalogNames[] = {"远方就地", "网络状态", "遥测显示", "遥控", "遥调"};
+    for (int i = 0; i < 5; ++i) {
+        bool listed = false;
+        for (int row = 0; row < library_->count(); ++row) {
+            QListWidgetItem* item = library_->item(row);
+            if (item && item->text() == utf8(catalogNames[i]) && item->data(Qt::UserRole).toInt() == catalogIds[i]) {
+                listed = true;
+                break;
+            }
+        }
+        if (!listed || symbolCombo_->findData(catalogIds[i]) < 0) {
+            if (error) {
+                *error = tr("图元列表缺少") + utf8(catalogNames[i]);
+            }
+            return false;
+        }
+    }
     int ycRow = -1;
     for (int row = 0; row < elementModel_->rowCount(); ++row) {
         if (elementModel_->signalId(row) == 101) {
@@ -1183,5 +1276,53 @@ bool QuickEditWindow::smoke(QString* error) {
         windowShot.save(QString("/tmp/arp-draw-window-%1.png").arg(row + 1));
         canvasShot.save(QString("/tmp/arp-draw-canvas-%1.png").arg(row + 1));
     }
+    resize(640, 420);
+    show();
+    QApplication::processEvents();
+    QSplitter* split = findChild<QSplitter*>("drawSplit");
+    QScrollArea* pageScroll = findChild<QScrollArea*>("pageScroll");
+    QScrollArea* canvasScroll = findChild<QScrollArea*>("canvasScroll");
+    if (!split || split->count() != 3 || split->handleWidth() < 4 || !split->handle(1) || !split->handle(1)->isVisible() ||
+        !pageScroll || !canvasScroll || canvas_->minimumWidth() < 520 || canvas_->minimumHeight() < 420) {
+        if (error) {
+            *error = tr("缩小后布局不可滚动");
+        }
+        return false;
+    }
+    pictureView_->horizontalHeader()->resizeSections(QHeaderView::ResizeToContents);
+    elementView_->horizontalHeader()->resizeSections(QHeaderView::ResizeToContents);
+    QTableView* headerViews[2] = {pictureView_, elementView_};
+    for (int viewIndex = 0; viewIndex < 2; ++viewIndex) {
+        QTableView* view = headerViews[viewIndex];
+        QFontMetrics metrics(view->horizontalHeader()->font());
+        for (int column = 0; column < view->model()->columnCount(); ++column) {
+            const QString title = view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+            const int need = metrics.horizontalAdvance(title) + 16;
+            if (view->horizontalHeader()->sectionSize(column) < need) {
+                if (error) {
+                    *error = tr("表头被裁切 ") + title;
+                }
+                return false;
+            }
+        }
+    }
+    int libraryContent = 0;
+    for (int row = 0; row < library_->count(); ++row) {
+        libraryContent += library_->sizeHintForRow(row);
+    }
+    if (library_->viewport()->height() < libraryContent && library_->verticalScrollBar()->maximum() <= 0) {
+        if (error) {
+            *error = tr("图元列表不能滚动");
+        }
+        return false;
+    }
+    if (canvasScroll->viewport()->height() < canvas_->minimumHeight() &&
+        canvasScroll->verticalScrollBar()->maximum() <= 0 && pageScroll->verticalScrollBar()->maximum() <= 0) {
+        if (error) {
+            *error = tr("画布缩小时被裁切");
+        }
+        return false;
+    }
+    grab().save("/tmp/arp-draw-small.png");
     return render_symbol_sheet(error);
 }
