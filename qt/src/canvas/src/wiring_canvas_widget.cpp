@@ -14,14 +14,15 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QShowEvent>
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <QMimeData>
 #include <QDrag>
-#include <QApplication>
 #include <QEvent>
+#include <QMouseEvent>
 #include <QWheelEvent>
 
 namespace arp {
@@ -31,18 +32,23 @@ namespace {
 
 class PaletteListWidget : public QListWidget {
 public:
-    explicit PaletteListWidget(QWidget *parent = 0) : QListWidget(parent)
+    explicit PaletteListWidget(QWidget *parent = 0) : QListWidget(parent), dragItem_(0)
     {
         setDragEnabled(true);
         setDragDropMode(QAbstractItemView::DragOnly);
+        setDefaultDropAction(Qt::CopyAction);
         setFocusPolicy(Qt::WheelFocus);
+        setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     }
 
 protected:
     void wheelEvent(QWheelEvent *event) override
     {
         setFocus(Qt::MouseFocusReason);
-        QListWidget::wheelEvent(event);
+        const int steps = event->angleDelta().y();
+        if (steps != 0 && verticalScrollBar() != 0) {
+            verticalScrollBar()->setValue(verticalScrollBar()->value() - steps);
+        }
         event->accept();
     }
 
@@ -52,12 +58,19 @@ protected:
         setFocus(Qt::MouseFocusReason);
     }
 
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        dragItem_ = itemAt(event->pos());
+        QListWidget::mousePressEvent(event);
+    }
+
     void startDrag(Qt::DropActions supportedActions) override
     {
-        QListWidgetItem *item = currentItem();
+        QListWidgetItem *item = dragItem_ != 0 ? dragItem_ : currentItem();
         if (item == 0) {
             return;
         }
+        setCurrentItem(item);
         QMimeData *mime = new QMimeData();
         const QString kind = item->data(Qt::UserRole).toString();
         const QByteArray payload = kind.isEmpty() ? item->text().toUtf8() : kind.toUtf8();
@@ -66,39 +79,9 @@ protected:
         drag->setMimeData(mime);
         drag->exec(supportedActions);
     }
-};
-
-class PaletteScrollGuard : public QObject {
-public:
-    PaletteScrollGuard(QListWidget *palette, QScrollArea *scroll, QObject *parent)
-        : QObject(parent), palette_(palette), scroll_(scroll)
-    {
-        scroll_->installEventFilter(this);
-        if (scroll_->viewport() != 0) {
-            scroll_->viewport()->installEventFilter(this);
-        }
-    }
-
-protected:
-    bool eventFilter(QObject *watched, QEvent *event) override
-    {
-        Q_UNUSED(watched);
-        if (event->type() != QEvent::Wheel || palette_ == 0 || palette_->viewport() == 0) {
-            return QObject::eventFilter(watched, event);
-        }
-        QWheelEvent *wheel = static_cast<QWheelEvent *>(event);
-        const QPoint local = palette_->viewport()->mapFromGlobal(wheel->globalPosition().toPoint());
-        if (!palette_->viewport()->rect().contains(local)) {
-            return QObject::eventFilter(watched, event);
-        }
-        QApplication::sendEvent(palette_->viewport(), wheel);
-        wheel->accept();
-        return true;
-    }
 
 private:
-    QListWidget *palette_;
-    QScrollArea *scroll_;
+    QListWidgetItem *dragItem_;
 };
 
 } // namespace
@@ -234,15 +217,19 @@ void WiringCanvasWidget::buildUi()
     decisionPanel_->setMinimumHeight(qMax(decisionPanel_->sizeHint().height(), 240));
     copyPanel_->setMinimumHeight(qMax(copyPanel_->sizeHint().height(), 280));
 
+    QVBoxLayout *rightBoxLayout = new QVBoxLayout(rightBox);
+    rightBoxLayout->setContentsMargins(2, 2, 2, 2);
+    rightBoxLayout->setSpacing(2);
+    QLabel *dragHint = new QLabel(tr("拖到画布上"), rightBox);
+    dragHint->setWordWrap(true);
+    rightBoxLayout->addWidget(dragHint);
+    rightBoxLayout->addWidget(palette_);
+
     QWidget *rightPage = new QWidget(rightBox);
     QVBoxLayout *rightLayout = new QVBoxLayout(rightPage);
     rightLayout->setContentsMargins(2, 2, 2, 4);
     rightLayout->setSpacing(4);
     rightLayout->setSizeConstraint(QLayout::SetMinimumSize);
-    QLabel *dragHint = new QLabel(tr("拖到画布上"), rightPage);
-    dragHint->setWordWrap(true);
-    rightLayout->addWidget(dragHint);
-    rightLayout->addWidget(palette_);
     rightLayout->addWidget(bindPanel_);
     rightLayout->addWidget(chartBindPanel_);
     rightLayout->addWidget(decisionPanel_);
@@ -253,13 +240,10 @@ void WiringCanvasWidget::buildUi()
     rightScroll->setWidget(rightPage);
     rightScroll->setFrameShape(QFrame::NoFrame);
     rightScroll->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    rightScroll->setFocusPolicy(Qt::ClickFocus);
     rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     rightScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    new PaletteScrollGuard(palette_, rightScroll, rightScroll);
-    QVBoxLayout *rightBoxLayout = new QVBoxLayout(rightBox);
-    rightBoxLayout->setContentsMargins(2, 2, 2, 2);
-    rightBoxLayout->setSpacing(0);
-    rightBoxLayout->addWidget(rightScroll);
+    rightBoxLayout->addWidget(rightScroll, 1);
 
     splitter_->addWidget(layerBox);
     splitter_->addWidget(canvasBox);
