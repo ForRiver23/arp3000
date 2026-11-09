@@ -3,9 +3,12 @@
 #include "symbol_kind.h"
 
 #include <QColor>
+#include <QFont>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QString>
 
 #include <cmath>
 
@@ -216,6 +219,71 @@ void paintBoxTransformer(QPainter* painter, const Unit& unit) {
     unit.line(painter, 50, 86, 50, 98);
 }
 
+QString wrap_to_width(const QFontMetrics& metrics, const QString& text, int maxWidth) {
+    if (text.isEmpty() || maxWidth < 1) {
+        return text;
+    }
+    if (metrics.horizontalAdvance(text) <= maxWidth) {
+        return text;
+    }
+    QString wrapped;
+    QString line;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch == QLatin1Char('\n')) {
+            if (!wrapped.isEmpty()) {
+                wrapped += QLatin1Char('\n');
+            }
+            wrapped += line;
+            line.clear();
+            continue;
+        }
+        const QString trial = line + ch;
+        if (line.isEmpty() || metrics.horizontalAdvance(trial) <= maxWidth) {
+            line = trial;
+            continue;
+        }
+        if (!wrapped.isEmpty()) {
+            wrapped += QLatin1Char('\n');
+        }
+        wrapped += line;
+        line = QString(ch);
+    }
+    if (!line.isEmpty()) {
+        if (!wrapped.isEmpty()) {
+            wrapped += QLatin1Char('\n');
+        }
+        wrapped += line;
+    }
+    return wrapped;
+}
+
+int block_width(const QFontMetrics& metrics, const QString& text, int* linesOut) {
+    int lines = 0;
+    int widest = 0;
+    QString line;
+    for (int i = 0; i <= text.size(); ++i) {
+        const bool atEnd = i == text.size();
+        if (!atEnd && text.at(i) != QLatin1Char('\n')) {
+            line.append(text.at(i));
+            continue;
+        }
+        const int width = metrics.horizontalAdvance(line);
+        if (width > widest) {
+            widest = width;
+        }
+        ++lines;
+        line.clear();
+    }
+    if (lines < 1) {
+        lines = 1;
+    }
+    if (linesOut) {
+        *linesOut = lines;
+    }
+    return widest;
+}
+
 }
 
 void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
@@ -300,6 +368,67 @@ void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
         break;
     default:
         break;
+    }
+    painter->restore();
+}
+
+void SymbolPainter::paintName(QPainter* painter, const QRectF& rect, const QString& name) {
+    if (!painter || rect.width() < 2.0 || rect.height() < 2.0) {
+        return;
+    }
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::TextAntialiasing, true);
+    QPen pen(QColor("#1a1a1a"));
+    qreal weight = qMin(rect.width(), rect.height()) / 28.0;
+    if (weight < 1.0) {
+        weight = 1.0;
+    }
+    pen.setWidthF(weight);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::FlatCap);
+    painter->setPen(pen);
+    painter->setBrush(QColor("#ffffff"));
+    QRectF plate = rect.adjusted(weight * 0.5, weight * 0.5, -weight * 0.5, -weight * 0.5);
+    qreal radius = qMin(plate.width(), plate.height()) * 0.18;
+    if (radius < 2.0) {
+        radius = 2.0;
+    }
+    painter->drawRoundedRect(plate, radius, radius);
+
+    QRectF textRect = plate.adjusted(3.0, 2.0, -3.0, -2.0);
+    if (!name.isEmpty() && textRect.width() > 4.0 && textRect.height() > 4.0) {
+        QFont font = painter->font();
+        int pixel = static_cast<int>(textRect.height() * 0.62);
+        const int widthCap = static_cast<int>(textRect.width() * 0.5);
+        if (pixel > widthCap) {
+            pixel = widthCap;
+        }
+        if (pixel > 32) {
+            pixel = 32;
+        }
+        if (pixel < 6) {
+            pixel = 6;
+        }
+        const int maxWidth = static_cast<int>(textRect.width());
+        const int maxHeight = static_cast<int>(textRect.height());
+        QString drawn = name;
+        int chosen = 4;
+        for (int size = pixel; size >= 4; --size) {
+            font.setPixelSize(size);
+            QFontMetrics metrics(font);
+            drawn = wrap_to_width(metrics, name, maxWidth);
+            int lines = 1;
+            const int widest = block_width(metrics, drawn, &lines);
+            chosen = size;
+            if (widest <= maxWidth && lines * metrics.lineSpacing() <= maxHeight) {
+                break;
+            }
+        }
+        font.setPixelSize(chosen);
+        painter->setFont(font);
+        painter->setPen(QColor("#1a1a1a"));
+        painter->drawText(textRect, Qt::AlignCenter, drawn);
     }
     painter->restore();
 }
