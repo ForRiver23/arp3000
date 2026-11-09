@@ -10,8 +10,10 @@
 class QComboBox;
 class QDateEdit;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTableView;
+class QWidget;
 
 namespace arp {
 namespace report {
@@ -45,29 +47,39 @@ private slots:
     void onPrintClicked();
     void onLoadSample();
     void onCurrentCellChanged();
+    void onTypeChanged(int index);
+    void onContentEdited();
 
 private:
     void refreshModeUi();
     void refreshDetail();
+    void polishPrimary(QWidget *widget);
     bool confirmSave() const;
 
     ReportDocument m_document;
     ReportGridModel m_model;
     const ReportDbCallbacks *m_callbacks;
 
+    QPushButton *m_editModeButton;
+    QPushButton *m_runModeButton;
+    QLabel *m_modeCaption;
+    QLabel *m_sheetHint;
     QComboBox *m_periodCombo;
     QComboBox *m_axisCombo;
-    QLabel *m_dateLabel;
+    QWidget *m_dateGroup;
     QDateEdit *m_runDate;
     QTableView *m_table;
     QPushButton *m_mapButton;
     QPushButton *m_saveButton;
     QPushButton *m_runButton;
+    QLabel *m_emptyHint;
+    QWidget *m_propertyPanel;
     QLabel *m_detailCell;
-    QLabel *m_detailKind;
-    QLabel *m_detailBody;
-    QLabel *m_detailRun;
+    QComboBox *m_typeCombo;
+    QLineEdit *m_contentEdit;
+    QLabel *m_runValueLabel;
     bool m_editMode;
+    bool m_detailLock;
 };
 
 ReportPage *createReportPage(QWidget *parent, const ReportDbCallbacks *callbacks);

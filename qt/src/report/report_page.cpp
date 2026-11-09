@@ -12,15 +12,19 @@
 #include <QDialog>
 #include <QFileDialog>
 #include <QFrame>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QTableView>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -59,23 +63,6 @@ QString askSavePath(QWidget *parent, const QString &title, const QString &filter
     return files.first();
 }
 
-QString cellTypeName(int cellType)
-{
-    switch (cellType) {
-    case kCellTypeFormula:
-        return QObject::tr("公式");
-    case kCellTypeSignal:
-        return QObject::tr("信号");
-    case kCellTypeTimeLabel:
-        return QObject::tr("时间");
-    case kCellTypeStaticNumber:
-        return QObject::tr("数值");
-    case kCellTypeText:
-    default:
-        return QObject::tr("文本");
-    }
-}
-
 QScrollArea *makeColumn(QWidget *body, const QString &objectName, int minimumWidth, int maximumWidth)
 {
     QScrollArea *scroll = new QScrollArea;
@@ -103,6 +90,7 @@ ReportPage::ReportPage(QWidget *parent)
     : QWidget(parent)
     , m_callbacks(0)
     , m_editMode(true)
+    , m_detailLock(false)
 {
     setObjectName(QString::fromUtf8("ReportPage"));
     m_document.meta().REPORTID = 1;
@@ -112,15 +100,37 @@ ReportPage::ReportPage(QWidget *parent)
     m_model.setMode(ReportGridModel::EditMode);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(2, 2, 2, 2);
-    layout->setSpacing(0);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(4);
 
     QWidget *sideBody = new QWidget(this);
     sideBody->setObjectName(QString::fromUtf8("ReportSideBody"));
     QVBoxLayout *sideLayout = new QVBoxLayout(sideBody);
     sideLayout->setContentsMargins(4, 4, 4, 4);
     sideLayout->setSpacing(4);
-    sideLayout->addWidget(new QLabel(tr("操作"), sideBody));
+
+    m_modeCaption = new QLabel(tr("当前：编辑"), sideBody);
+    m_modeCaption->setObjectName(QString::fromUtf8("ReportModeCaption"));
+    sideLayout->addWidget(m_modeCaption);
+
+    QWidget *modeRow = new QWidget(sideBody);
+    QHBoxLayout *modeLayout = new QHBoxLayout(modeRow);
+    modeLayout->setContentsMargins(0, 0, 0, 0);
+    modeLayout->setSpacing(4);
+    m_editModeButton = new QPushButton(tr("编辑"), modeRow);
+    m_runModeButton = new QPushButton(tr("运行"), modeRow);
+    m_editModeButton->setObjectName(QString::fromUtf8("ReportMode"));
+    m_runModeButton->setObjectName(QString::fromUtf8("ReportMode"));
+    m_editModeButton->setCheckable(true);
+    m_runModeButton->setCheckable(true);
+    modeLayout->addWidget(m_editModeButton, 1);
+    modeLayout->addWidget(m_runModeButton, 1);
+    sideLayout->addWidget(modeRow);
+
+    m_sheetHint = new QLabel(tr("空表。输入文字，以 = 开头写公式。"), sideBody);
+    m_sheetHint->setWordWrap(true);
+    m_sheetHint->setObjectName(QString::fromUtf8("ReportEmpty"));
+    sideLayout->addWidget(m_sheetHint);
 
     m_periodCombo = new QComboBox(sideBody);
     m_periodCombo->addItem(tr("日报"), kReportTypeDaily);
@@ -131,32 +141,44 @@ ReportPage::ReportPage(QWidget *parent)
     m_axisCombo->addItem(tr("时间轴横向"), kTimeAxisHorizontal);
     m_axisCombo->addItem(tr("时间轴纵向"), kTimeAxisVertical);
 
-    m_dateLabel = new QLabel(tr("运行日期："), sideBody);
-    m_runDate = new QDateEdit(QDate::currentDate(), sideBody);
+    m_dateGroup = new QWidget(sideBody);
+    QVBoxLayout *dateLayout = new QVBoxLayout(m_dateGroup);
+    dateLayout->setContentsMargins(0, 0, 0, 0);
+    dateLayout->setSpacing(4);
+    dateLayout->addWidget(new QLabel(tr("运行日期："), m_dateGroup));
+    m_runDate = new QDateEdit(QDate::currentDate(), m_dateGroup);
     m_runDate->setCalendarPopup(true);
     m_runDate->setDisplayFormat(QString::fromUtf8("yyyy-MM-dd"));
+    dateLayout->addWidget(m_runDate);
 
     QPushButton *loadButton = new QPushButton(tr("从数据库加载"), sideBody);
     m_mapButton = new QPushButton(tr("将信号映射到选区"), sideBody);
     m_saveButton = new QPushButton(tr("保存到数据库"), sideBody);
     m_runButton = new QPushButton(tr("运行报表"), sideBody);
-    QPushButton *exportCsvButton = new QPushButton(tr("导出 CSV"), sideBody);
-    QPushButton *exportHtmlButton = new QPushButton(tr("导出 HTML"), sideBody);
-    QPushButton *printButton = new QPushButton(tr("打印"), sideBody);
+    loadButton->setObjectName(QString::fromUtf8("ReportSecondary"));
+    m_mapButton->setObjectName(QString::fromUtf8("ReportSecondary"));
+
+    QToolButton *exportButton = new QToolButton(sideBody);
+    exportButton->setObjectName(QString::fromUtf8("ReportExport"));
+    exportButton->setText(tr("导出"));
+    exportButton->setPopupMode(QToolButton::InstantPopup);
+    exportButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    QMenu *exportMenu = new QMenu(exportButton);
+    exportMenu->addAction(tr("CSV"), this, SLOT(onExportCsv()));
+    exportMenu->addAction(tr("HTML"), this, SLOT(onExportHtml()));
+    exportMenu->addAction(tr("打印"), this, SLOT(onPrintClicked()));
+    exportButton->setMenu(exportMenu);
 
     sideLayout->addWidget(new QLabel(tr("周期："), sideBody));
     stackControl(sideLayout, m_periodCombo);
     sideLayout->addWidget(new QLabel(tr("布局："), sideBody));
     stackControl(sideLayout, m_axisCombo);
-    sideLayout->addWidget(m_dateLabel);
-    stackControl(sideLayout, m_runDate);
+    sideLayout->addWidget(m_dateGroup);
     stackControl(sideLayout, loadButton);
     stackControl(sideLayout, m_mapButton);
     stackControl(sideLayout, m_saveButton);
     stackControl(sideLayout, m_runButton);
-    stackControl(sideLayout, exportCsvButton);
-    stackControl(sideLayout, exportHtmlButton);
-    stackControl(sideLayout, printButton);
+    sideLayout->addWidget(exportButton);
     sideLayout->addStretch(1);
 
     m_table = new QTableView(this);
@@ -168,62 +190,74 @@ ReportPage::ReportPage(QWidget *parent)
     m_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_table->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-    m_table->horizontalHeader()->setStretchLastSection(false);
     m_table->horizontalHeader()->setDefaultSectionSize(88);
     m_table->horizontalHeader()->setMinimumSectionSize(72);
+    m_table->horizontalHeader()->setStretchLastSection(true);
     m_table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_table->setMinimumWidth(280);
+    m_table->setMinimumWidth(240);
+    const int rowHeight = m_table->fontMetrics().height() + 6;
+    m_table->verticalHeader()->setDefaultSectionSize(rowHeight);
+    m_table->verticalHeader()->setMinimumSectionSize(rowHeight);
 
     QWidget *detailBody = new QWidget(this);
     detailBody->setObjectName(QString::fromUtf8("ReportDetailBody"));
     QVBoxLayout *detailLayout = new QVBoxLayout(detailBody);
     detailLayout->setContentsMargins(4, 4, 4, 4);
     detailLayout->setSpacing(4);
-    m_detailCell = new QLabel(tr("未选择单元格"), detailBody);
-    m_detailKind = new QLabel(tr("类型："), detailBody);
-    m_detailBody = new QLabel(tr("内容："), detailBody);
-    m_detailRun = new QLabel(tr("运行显示："), detailBody);
+    detailLayout->addWidget(new QLabel(tr("属性"), detailBody));
+    m_emptyHint = new QLabel(tr("未选择单元格。点表中的格子，在这里改属性。"), detailBody);
+    m_emptyHint->setObjectName(QString::fromUtf8("ReportEmpty"));
+    m_emptyHint->setWordWrap(true);
+    detailLayout->addWidget(m_emptyHint);
+
+    m_propertyPanel = new QWidget(detailBody);
+    QVBoxLayout *propertyLayout = new QVBoxLayout(m_propertyPanel);
+    propertyLayout->setContentsMargins(0, 0, 0, 0);
+    propertyLayout->setSpacing(4);
+    m_detailCell = new QLabel(m_propertyPanel);
     m_detailCell->setWordWrap(true);
-    m_detailKind->setWordWrap(true);
-    m_detailBody->setWordWrap(true);
-    m_detailRun->setWordWrap(true);
-    detailLayout->addWidget(new QLabel(tr("单元格"), detailBody));
-    detailLayout->addWidget(m_detailCell);
-    detailLayout->addWidget(m_detailKind);
-    detailLayout->addWidget(m_detailBody);
-    detailLayout->addWidget(m_detailRun);
+    m_typeCombo = new QComboBox(m_propertyPanel);
+    m_typeCombo->addItem(tr("文本"), kCellTypeText);
+    m_typeCombo->addItem(tr("公式"), kCellTypeFormula);
+    m_typeCombo->addItem(tr("信号"), kCellTypeSignal);
+    m_typeCombo->addItem(tr("时间"), kCellTypeTimeLabel);
+    m_typeCombo->addItem(tr("数值"), kCellTypeStaticNumber);
+    m_contentEdit = new QLineEdit(m_propertyPanel);
+    m_runValueLabel = new QLabel(m_propertyPanel);
+    m_runValueLabel->setWordWrap(true);
+    propertyLayout->addWidget(m_detailCell);
+    propertyLayout->addWidget(new QLabel(tr("类型："), m_propertyPanel));
+    propertyLayout->addWidget(m_typeCombo);
+    propertyLayout->addWidget(new QLabel(tr("内容："), m_propertyPanel));
+    propertyLayout->addWidget(m_contentEdit);
+    propertyLayout->addWidget(new QLabel(tr("运行显示："), m_propertyPanel));
+    propertyLayout->addWidget(m_runValueLabel);
+    detailLayout->addWidget(m_propertyPanel);
     detailLayout->addStretch(1);
 
     QSplitter *split = new QSplitter(Qt::Horizontal, this);
     split->setObjectName(QString::fromUtf8("ReportSplit"));
     split->setChildrenCollapsible(false);
     split->setHandleWidth(4);
-    split->addWidget(makeColumn(sideBody, QString::fromUtf8("ReportSide"), 168, 220));
+    split->addWidget(makeColumn(sideBody, QString::fromUtf8("ReportSide"), 160, 260));
     split->addWidget(m_table);
-    split->addWidget(makeColumn(detailBody, QString::fromUtf8("ReportDetail"), 168, 220));
+    split->addWidget(makeColumn(detailBody, QString::fromUtf8("ReportDetail"), 200, 320));
     split->setStretchFactor(0, 0);
     split->setStretchFactor(1, 1);
     split->setStretchFactor(2, 0);
-    split->setSizes(QList<int>() << 188 << 640 << 188);
+    split->setSizes(QList<int>() << 220 << 544 << 260);
+    layout->addWidget(split, 1);
 
-    QScrollArea *pageScroll = new QScrollArea(this);
-    pageScroll->setObjectName(QString::fromUtf8("ReportPageScroll"));
-    pageScroll->setWidget(split);
-    pageScroll->setWidgetResizable(true);
-    pageScroll->setFrameShape(QFrame::NoFrame);
-    pageScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    pageScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    layout->addWidget(pageScroll, 1);
-
+    connect(m_editModeButton, SIGNAL(clicked()), this, SLOT(setEditMode()));
+    connect(m_runModeButton, SIGNAL(clicked()), this, SLOT(setRunMode()));
     connect(m_periodCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onPeriodTypeChanged(int)));
     connect(m_axisCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onTimeAxisChanged(int)));
     connect(m_mapButton, SIGNAL(clicked()), this, SLOT(onApplySignalMapping()));
     connect(m_saveButton, SIGNAL(clicked()), this, SLOT(onSaveClicked()));
     connect(m_runButton, SIGNAL(clicked()), this, SLOT(onRunClicked()));
-    connect(exportCsvButton, SIGNAL(clicked()), this, SLOT(onExportCsv()));
-    connect(exportHtmlButton, SIGNAL(clicked()), this, SLOT(onExportHtml()));
-    connect(printButton, SIGNAL(clicked()), this, SLOT(onPrintClicked()));
     connect(loadButton, SIGNAL(clicked()), this, SLOT(onLoadSample()));
+    connect(m_typeCombo, SIGNAL(currentIndexChanged(int)), this, SLOT(onTypeChanged(int)));
+    connect(m_contentEdit, SIGNAL(editingFinished()), this, SLOT(onContentEdited()));
     connect(m_table->selectionModel(), SIGNAL(currentChanged(QModelIndex,QModelIndex)),
             this, SLOT(onCurrentCellChanged()));
 
@@ -260,16 +294,44 @@ void ReportPage::setRunMode()
     refreshModeUi();
 }
 
+void ReportPage::polishPrimary(QWidget *widget)
+{
+    if (widget == 0 || widget->style() == 0) {
+        return;
+    }
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+}
+
 void ReportPage::refreshModeUi()
 {
+    m_editModeButton->setChecked(m_editMode);
+    m_runModeButton->setChecked(!m_editMode);
+    m_modeCaption->setText(m_editMode ? tr("当前：编辑") : tr("当前：运行"));
     m_saveButton->setVisible(m_editMode);
     m_mapButton->setVisible(m_editMode);
     m_axisCombo->setEnabled(m_editMode);
     m_periodCombo->setEnabled(m_editMode);
-    m_dateLabel->setVisible(!m_editMode);
-    m_runDate->setVisible(!m_editMode);
+    m_dateGroup->setVisible(!m_editMode);
+    m_saveButton->setProperty("primary", m_editMode);
+    m_runButton->setProperty("primary", !m_editMode);
+    polishPrimary(m_saveButton);
+    polishPrimary(m_runButton);
+    polishPrimary(m_editModeButton);
+    polishPrimary(m_runModeButton);
     m_table->setEditTriggers(m_editMode ? QAbstractItemView::AllEditTriggers
                                         : QAbstractItemView::NoEditTriggers);
+    bool blank = true;
+    for (int row = 0; row < m_document.rowCount() && blank; ++row) {
+        for (int col = 0; col < m_document.colCount(); ++col) {
+            const ReportCell cell = m_document.cellAt(row, col);
+            if (cell.cellType != kCellTypeText || !cell.text.isEmpty() || !cell.formula.isEmpty()) {
+                blank = false;
+                break;
+            }
+        }
+    }
+    m_sheetHint->setVisible(blank);
     refreshDetail();
 }
 
@@ -280,24 +342,67 @@ void ReportPage::onCurrentCellChanged()
 
 void ReportPage::refreshDetail()
 {
-    if (m_detailCell == 0) {
+    if (m_detailCell == 0 || m_emptyHint == 0 || m_propertyPanel == 0) {
         return;
     }
     const QModelIndex current = m_table->currentIndex();
     if (!current.isValid()) {
-        m_detailCell->setText(tr("未选择单元格"));
-        m_detailKind->setText(tr("类型："));
-        m_detailBody->setText(tr("内容："));
-        m_detailRun->setText(tr("运行显示："));
+        m_emptyHint->setVisible(true);
+        m_propertyPanel->setVisible(false);
         return;
     }
+    m_emptyHint->setVisible(false);
+    m_propertyPanel->setVisible(true);
     const ReportCell cell = m_document.cellAt(current.row(), current.column());
     const QString content = cell.cellType == kCellTypeFormula ? cell.formula : cell.text;
     const QString shown = cell.runDisplay();
+    const bool alarm = cell.missing || cell.hasError || shown == QString::fromLatin1(kMissingDisplay);
+    m_detailLock = true;
+    m_typeCombo->blockSignals(true);
+    m_contentEdit->blockSignals(true);
     m_detailCell->setText(tr("单元格 %1").arg(cell.cellKey()));
-    m_detailKind->setText(tr("类型：%1").arg(cellTypeName(cell.cellType)));
-    m_detailBody->setText(tr("内容：%1").arg(content.isEmpty() ? tr("空") : content));
-    m_detailRun->setText(tr("运行显示：%1").arg(shown.isEmpty() ? tr("空") : shown));
+    const int typeIndex = m_typeCombo->findData(cell.cellType);
+    m_typeCombo->setCurrentIndex(typeIndex < 0 ? 0 : typeIndex);
+    m_typeCombo->setEnabled(m_editMode);
+    m_contentEdit->setText(content);
+    m_contentEdit->setReadOnly(!m_editMode);
+    m_runValueLabel->setText(shown.isEmpty() ? tr("空") : shown);
+    m_runValueLabel->setProperty("alarm", alarm);
+    polishPrimary(m_runValueLabel);
+    m_typeCombo->blockSignals(false);
+    m_contentEdit->blockSignals(false);
+    m_detailLock = false;
+}
+
+void ReportPage::onTypeChanged(int index)
+{
+    if (m_detailLock || index < 0 || !m_editMode) {
+        return;
+    }
+    const QModelIndex current = m_table->currentIndex();
+    if (!current.isValid()) {
+        return;
+    }
+    ReportCell &cell = m_document.cellAt(current.row(), current.column());
+    cell.cellType = m_typeCombo->itemData(index).toInt();
+    if (cell.cellType == kCellTypeFormula && cell.formula.isEmpty()) {
+        cell.formula = cell.text.startsWith(QLatin1Char('=')) ? cell.text : QString::fromLatin1("=");
+    }
+    m_model.refresh();
+    refreshDetail();
+}
+
+void ReportPage::onContentEdited()
+{
+    if (m_detailLock || !m_editMode) {
+        return;
+    }
+    const QModelIndex current = m_table->currentIndex();
+    if (!current.isValid()) {
+        return;
+    }
+    m_model.setData(current, m_contentEdit->text(), Qt::EditRole);
+    refreshModeUi();
 }
 
 void ReportPage::onPeriodTypeChanged(int index)
