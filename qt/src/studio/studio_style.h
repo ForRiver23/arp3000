@@ -16,7 +16,13 @@ enum class StudioTone {
     Maintenance = 3
 };
 
-/* 字体、字号、间距、正常/告警/检修颜色只在这里定义。 */
+/* Shared QSS and layout for the shell and for arp_proto_page, arp_commcfg, arp_dbcfg.
+ * Apply once on QApplication. Pages call polish() on each QLayout, prepareView() on
+ * each QTableView, and applyTone() for normal / alarm / maintenance.
+ * Do not call setStyleSheet on a page, and do not set a fixed width on text.
+ * Font, point size, spacing, and the three status colors are defined only here.
+ * The font is one that can draw Chinese.
+ */
 class StudioStyle {
 public:
     static int pointSize();

@@ -15,8 +15,6 @@ class QStackedWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
 class AccessPage;
-class DatabasePage;
-class MessagePage;
 class NodePage;
 class PageSet;
 class SessionDialog;
@@ -39,9 +37,12 @@ private slots:
     void onLogin();
     void onLogout();
     void onLoginRequested();
+    void onLanguage();
 
 private:
+    void changeEvent(QEvent* event) override;
     void showEvent(QShowEvent* event) override;
+    void retranslate();
     void showPageFrom(QObject* source);
     void buildPages();
     void buildTree();
@@ -62,12 +63,14 @@ private:
     QVector<QAction*> m_toolActions;
     PageSet* m_primary;
     PageSet* m_points;
-    PageSet* m_ports;
+    QWidget* m_ports;
     NodePage* m_nodes;
-    MessagePage* m_messages;
+    QWidget* m_messages;
     PageSet* m_users;
     AccessPage* m_access;
-    DatabasePage* m_database;
+    QWidget* m_database;
+    QWidget* m_dbmaint;
+    QWidget* m_realtime;
     QLabel* m_source;
     QLabel* m_current;
     QLabel* m_session;

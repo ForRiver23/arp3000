@@ -30,6 +30,9 @@ private slots:
     void onRemove();
     void onStoreChanged();
 
+protected:
+    void changeEvent(QEvent* event) override;
+
 private:
     int currentSource() const;
     void reselect(int source);
@@ -59,6 +62,9 @@ public:
     void setContext(const AssetSelection& selection, const UnitScope& scope);
     void setWritable(bool writable);
     void setHint(const QString& hint);
+
+protected:
+    void changeEvent(QEvent* event) override;
 
 private:
     QLabel* m_hint;

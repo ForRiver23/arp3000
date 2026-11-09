@@ -1,10 +1,13 @@
 #include "record_dialog.h"
 
+#include "column_labels.h"
 #include "field_rules.h"
 #include "schema.h"
 #include "store.h"
 #include "studio_style.h"
-#include "textutil.h"
+#include "studio_ui.h"
+
+#include <QEvent>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -41,9 +44,9 @@ public:
 
 QComboBox* portTypeCombo(const QString& stored) {
     QComboBox* box = new QComboBox;
-    box->addItem(zh("1 串口"), QString::fromLatin1("1"));
-    box->addItem(zh("2 网口"), QString::fromLatin1("2"));
-    box->addItem(zh("3 CAN"), QString::fromLatin1("3"));
+    box->addItem(StudioUi::tr("1 串口"), QString::fromLatin1("1"));
+    box->addItem(StudioUi::tr("2 网口"), QString::fromLatin1("2"));
+    box->addItem(StudioUi::tr("3 CAN"), QString::fromLatin1("3"));
     int index = box->findData(stored);
     if (index < 0 && !stored.isEmpty()) {
         box->addItem(stored, stored);
@@ -84,7 +87,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
       m_editIndex(editIndex),
       m_original(values),
       m_committed(false) {
-    setWindowTitle((editIndex < 0 ? zh("新增 %1") : zh("修改 %1")).arg(table));
+    setWindowTitle((editIndex < 0 ? StudioUi::tr("新增 %1") : StudioUi::tr("修改 %1")).arg(tableLabel(table)));
     const TableDef* def = findTable(table);
 
     FieldScroll* scroll = new FieldScroll(this);
@@ -97,7 +100,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
     for (int i = 0; i < columns; ++i) {
         const ColumnDef& column = def->columns.at(i);
         const QString stored = i < values.size() ? values.at(i) : QString();
-        QLabel* label = new QLabel(column.name, host);
+        QLabel* label = new QLabel(columnLabel(column.name), host);
         label->setObjectName(QString::fromLatin1("label.") + column.name);
         QWidget* editor = nullptr;
 
@@ -111,9 +114,9 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
             edit->setObjectName(QString::fromLatin1("edit.PASSWORD"));
             edit->setEchoMode(QLineEdit::Password);
             edit->setText(QString());
-            edit->setPlaceholderText(zh("留空则不修改，不回显原值"));
+            edit->setPlaceholderText(StudioUi::tr("留空则不修改，不回显原值"));
             edit->setMinimumWidth(StudioStyle::fieldWidth());
-            QCheckBox* clear = new QCheckBox(zh("清除口令"), box);
+            QCheckBox* clear = new QCheckBox(StudioUi::tr("清除口令"), box);
             clear->setObjectName(QString::fromLatin1("edit.PASSWORD.clear"));
             layout->addWidget(state);
             layout->addWidget(edit);
@@ -124,11 +127,11 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
         } else if (column.kind == ColumnKind::Blob || isHiddenAddress(table, column.name)) {
             QLabel* fixed = new QLabel(host);
             if (isHiddenAddress(table, column.name)) {
-                fixed->setText(zh("不写入地址"));
+                fixed->setText(StudioUi::tr("不写入地址"));
             } else if (stored.isEmpty()) {
                 fixed->setText(QString());
             } else {
-                fixed->setText(zh("二进制"));
+                fixed->setText(StudioUi::tr("二进制"));
             }
             fixed->setProperty("raw", stored);
             editor = fixed;
@@ -156,7 +159,7 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
                 edit->setReadOnly(true);
             }
             if (column.kind == ColumnKind::Date) {
-                edit->setPlaceholderText(QString::fromLatin1("YYYY-MM-DD HH:MM:SS"));
+                edit->setPlaceholderText(StudioUi::tr("日期时间"));
             }
             editor = edit;
             m_editors.append(edit);
@@ -167,8 +170,8 @@ RecordDialog::RecordDialog(StudioStore* store, const QString& table, const QVect
     }
     scroll->setWidget(host);
 
-    QPushButton* ok = new QPushButton(zh("确定"), this);
-    QPushButton* cancel = new QPushButton(zh("取消"), this);
+    QPushButton* ok = new QPushButton(StudioUi::tr("确定"), this);
+    QPushButton* cancel = new QPushButton(StudioUi::tr("取消"), this);
     connect(ok, SIGNAL(clicked(bool)), this, SLOT(onOk()));
     connect(cancel, SIGNAL(clicked(bool)), this, SLOT(reject()));
 
@@ -243,14 +246,40 @@ bool RecordDialog::submit(QString* error) {
     return true;
 }
 
+void RecordDialog::changeEvent(QEvent* event) {
+    QDialog::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange) {
+        return;
+    }
+    setWindowTitle((m_editIndex < 0 ? StudioUi::tr("新增 %1") : StudioUi::tr("修改 %1")).arg(tableLabel(m_table)));
+    const TableDef* def = findTable(m_table);
+    if (def == nullptr) {
+        return;
+    }
+    for (int i = 0; i < def->columns.size(); ++i) {
+        const ColumnDef& column = def->columns.at(i);
+        QLabel* label = findChild<QLabel*>(QString::fromLatin1("label.") + column.name);
+        if (label != nullptr) {
+            label->setText(columnLabel(column.name));
+        }
+        if (column.kind != ColumnKind::Date) {
+            continue;
+        }
+        QLineEdit* edit = findChild<QLineEdit*>(QString::fromLatin1("edit.") + column.name);
+        if (edit != nullptr) {
+            edit->setPlaceholderText(StudioUi::tr("日期时间"));
+        }
+    }
+}
+
 void RecordDialog::onOk() {
     QString error;
     if (!submit(&error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("无法保存"));
+        box.setWindowTitle(StudioUi::tr("无法保存"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }

@@ -18,18 +18,18 @@ int StudioStyle::pointSize() {
 
 QString StudioStyle::fontFamily() {
     QStringList preferred;
-    preferred << QString::fromUtf8("WenQuanYi Micro Hei");
-    preferred << QString::fromUtf8("Noto Sans CJK SC");
-    preferred << QString::fromUtf8("Noto Sans CJK JP");
-    preferred << QString::fromUtf8("Droid Sans Fallback");
-    preferred << QString::fromUtf8("Source Han Sans SC");
+    preferred << QString::fromLatin1("WenQuanYi Micro Hei");
+    preferred << QString::fromLatin1("Noto Sans CJK SC");
+    preferred << QString::fromLatin1("Noto Sans CJK JP");
+    preferred << QString::fromLatin1("Droid Sans Fallback");
+    preferred << QString::fromLatin1("Source Han Sans SC");
     const QStringList have = QFontDatabase().families();
     for (int i = 0; i < preferred.size(); ++i) {
         if (have.contains(preferred.at(i))) {
             return preferred.at(i);
         }
     }
-    return QString::fromUtf8("Sans Serif");
+    return QString::fromLatin1("Sans Serif");
 }
 
 int StudioStyle::gap() {
@@ -108,18 +108,18 @@ QString StudioStyle::styleSheet() {
     }
     const QColor handle(180, 186, 190);
     QString sheet;
-    sheet += QString::fromUtf8(
+    sheet += QString::fromLatin1(
                  "QWidget { font-family: \"%1\"; font-size: %2pt; }\n")
                  .arg(family)
                  .arg(point);
-    sheet += QString::fromUtf8(
+    sheet += QString::fromLatin1(
                  "QSplitter::handle { background: %1; }\n")
                  .arg(handle.name());
     const StudioTone tones[] = {
         StudioTone::Normal, StudioTone::Alarm, StudioTone::Maintenance};
     for (int i = 0; i < 3; ++i) {
         const StudioTone tone = tones[i];
-        sheet += QString::fromUtf8(
+        sheet += QString::fromLatin1(
                      "QLabel[tone=\"%1\"] { background-color: %2; color: %3; }\n")
                      .arg(toneKey(tone), background(tone).name(), foreground(tone).name());
     }

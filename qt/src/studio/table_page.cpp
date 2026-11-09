@@ -1,13 +1,15 @@
 #include "table_page.h"
 
+#include "column_labels.h"
 #include "record_dialog.h"
 #include "record_model.h"
 #include "schema.h"
 #include "store.h"
 #include "studio_style.h"
-#include "textutil.h"
+#include "studio_ui.h"
 
 #include <QDialog>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
@@ -37,9 +39,9 @@ TablePage::TablePage(StudioStore* store, const QString& table, int filterMode, Q
     StudioStyle::prepareView(m_view);
     connect(m_view, SIGNAL(doubleClicked(QModelIndex)), this, SLOT(onEdit()));
 
-    m_add = new QPushButton(zh("新增"), this);
-    m_edit = new QPushButton(zh("修改"), this);
-    m_remove = new QPushButton(zh("删除"), this);
+    m_add = new QPushButton(StudioUi::tr("新增"), this);
+    m_edit = new QPushButton(StudioUi::tr("修改"), this);
+    m_remove = new QPushButton(StudioUi::tr("删除"), this);
     m_add->setObjectName(QString::fromLatin1("add.") + table);
     m_edit->setObjectName(QString::fromLatin1("edit.") + table);
     m_remove->setObjectName(QString::fromLatin1("remove.") + table);
@@ -110,8 +112,28 @@ void TablePage::reselect(int source) {
     }
 }
 
+void TablePage::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange) {
+        return;
+    }
+    if (m_add != nullptr) {
+        m_add->setText(StudioUi::tr("新增"));
+    }
+    if (m_edit != nullptr) {
+        m_edit->setText(StudioUi::tr("修改"));
+    }
+    if (m_remove != nullptr) {
+        m_remove->setText(StudioUi::tr("删除"));
+    }
+    updateCount();
+    if (m_model != nullptr) {
+        m_model->retranslateHeaders();
+    }
+}
+
 void TablePage::updateCount() {
-    m_count->setText(zh("共 %1 条").arg(m_model->rowCount()));
+    m_count->setText(StudioUi::tr("共 %1 条").arg(m_model->rowCount()));
 }
 
 void TablePage::applyDefaults(QVector<QString>* row) const {
@@ -189,9 +211,9 @@ void TablePage::onAdd() {
     if (!commitDialog(&dialog, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("无法保存"));
+        box.setWindowTitle(StudioUi::tr("无法保存"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
     }
 }
@@ -203,9 +225,9 @@ void TablePage::onEdit() {
     const int source = currentSource();
     if (source < 0) {
         QMessageBox box(this);
-        box.setWindowTitle(zh("修改"));
-        box.setText(zh("请先选择记录"));
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.setWindowTitle(StudioUi::tr("修改"));
+        box.setText(StudioUi::tr("请先选择记录"));
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
@@ -217,9 +239,9 @@ void TablePage::onEdit() {
     if (!commitDialog(&dialog, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("无法保存"));
+        box.setWindowTitle(StudioUi::tr("无法保存"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
     }
 }
@@ -231,9 +253,9 @@ void TablePage::onRemove() {
     const int source = currentSource();
     if (source < 0) {
         QMessageBox box(this);
-        box.setWindowTitle(zh("删除"));
-        box.setText(zh("请先选择记录"));
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.setWindowTitle(StudioUi::tr("删除"));
+        box.setText(StudioUi::tr("请先选择记录"));
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
@@ -241,18 +263,18 @@ void TablePage::onRemove() {
     if (!m_store->canRemove(m_table, source, &error)) {
         QMessageBox box(this);
         box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(zh("不能删除"));
+        box.setWindowTitle(StudioUi::tr("不能删除"));
         box.setText(error);
-        box.addButton(zh("确定"), QMessageBox::AcceptRole);
+        box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         box.exec();
         return;
     }
     QMessageBox box(this);
     box.setIcon(QMessageBox::Question);
-    box.setWindowTitle(zh("确认删除"));
-    box.setText(zh("确定删除这条记录？"));
-    QPushButton* yes = box.addButton(zh("删除"), QMessageBox::AcceptRole);
-    box.addButton(zh("取消"), QMessageBox::RejectRole);
+    box.setWindowTitle(StudioUi::tr("确认删除"));
+    box.setText(StudioUi::tr("确定删除这条记录？"));
+    QPushButton* yes = box.addButton(StudioUi::tr("删除"), QMessageBox::AcceptRole);
+    box.addButton(StudioUi::tr("取消"), QMessageBox::RejectRole);
     box.exec();
     if (box.clickedButton() != yes) {
         return;
@@ -260,9 +282,9 @@ void TablePage::onRemove() {
     if (!m_store->removeRow(m_table, source, &error)) {
         QMessageBox warn(this);
         warn.setIcon(QMessageBox::Warning);
-        warn.setWindowTitle(zh("不能删除"));
+        warn.setWindowTitle(StudioUi::tr("不能删除"));
         warn.setText(error);
-        warn.addButton(zh("确定"), QMessageBox::AcceptRole);
+        warn.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
         warn.exec();
     }
 }
@@ -270,7 +292,7 @@ void TablePage::onRemove() {
 bool TablePage::commitDialog(RecordDialog* dialog, QString* error) {
     if (dialog == nullptr || !dialog->committed()) {
         if (error != nullptr) {
-            *error = zh("没有可保存的内容");
+            *error = StudioUi::tr("没有可保存的内容");
         }
         return false;
     }
@@ -302,7 +324,7 @@ PageSet::PageSet(const QString& hint, QWidget* parent)
 
 TablePage* PageSet::addTable(StudioStore* store, const QString& table, int filterMode) {
     TablePage* page = new TablePage(store, table, filterMode, m_tabs);
-    m_tabs->addTab(page, table);
+    m_tabs->addTab(page, tableLabel(table));
     m_pages.append(page);
     return page;
 }
@@ -321,4 +343,19 @@ void PageSet::setWritable(bool writable) {
 
 void PageSet::setHint(const QString& hint) {
     m_hint->setText(hint);
+}
+
+void PageSet::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() != QEvent::LanguageChange || m_tabs == nullptr) {
+        return;
+    }
+    const QString prefix = QString::fromLatin1("page.");
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        QWidget* page = m_tabs->widget(i);
+        if (page == nullptr || !page->objectName().startsWith(prefix)) {
+            continue;
+        }
+        m_tabs->setTabText(i, tableLabel(page->objectName().mid(prefix.size())));
+    }
 }

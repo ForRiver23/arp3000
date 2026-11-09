@@ -2,6 +2,7 @@
 #define ARP_STUDIO_SESSION_DIALOG_H
 
 #include <QDialog>
+#include <QSize>
 
 class QComboBox;
 class QLabel;
@@ -17,9 +18,13 @@ public:
     QString password() const;
     void reload();
     void clearSecret();
+    QSize sizeHint() const override;
 
 signals:
     void loginRequested();
+
+protected:
+    void changeEvent(QEvent* event) override;
 
 private slots:
     void onSubmit();

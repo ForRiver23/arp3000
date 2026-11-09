@@ -19,6 +19,8 @@ public:
 
     int sourceRow(int visual) const;
     int visualRow(int source) const;
+    QString columnName(int section) const;
+    void retranslateHeaders();
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     int columnCount(const QModelIndex& parent = QModelIndex()) const override;

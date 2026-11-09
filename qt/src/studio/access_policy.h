@@ -15,7 +15,9 @@ enum StudioPage {
     PageUsers = 5,
     PageAccess = 6,
     PageDatabase = 7,
-    kStudioPageCount = 8
+    PageDbMaint = 8,
+    PageRealtime = 9,
+    kStudioPageCount = 10
 };
 
 struct PageGrant {
