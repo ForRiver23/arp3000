@@ -6,6 +6,7 @@
 
 #include "commcfg_records.h"
 
+class QSplitter;
 class QTableView;
 class QComboBox;
 class QLabel;
@@ -48,6 +49,8 @@ private:
     QTableView *m_unitView;
     QComboBox *m_portModelCombo;
     QLabel *m_portModelHint;
+    QSplitter *m_bodySplit;
+    bool m_bodySized;
 };
 
 } // namespace commcfg

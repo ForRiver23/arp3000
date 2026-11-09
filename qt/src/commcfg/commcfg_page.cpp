@@ -32,7 +32,9 @@ CommCfgPage::CommCfgPage(QWidget *parent)
       m_portView(0),
       m_unitView(0),
       m_portModelCombo(0),
-      m_portModelHint(0)
+      m_portModelHint(0),
+      m_bodySplit(0),
+      m_bodySized(false)
 {
     setObjectName(QString::fromLatin1("page.commcfg"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -40,13 +42,9 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     QVBoxLayout *root = new QVBoxLayout(this);
     CommCfgStyle::polish(root);
 
-    m_sysPanel = new CommCfgSysNetPanel(this);
-    root->addWidget(m_sysPanel);
-
     m_nodePanel = new CommCfgNodePanel(this);
-    m_nodePanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
-    m_nodePanel->setMaximumHeight(240);
-    root->addWidget(m_nodePanel);
+    m_sysPanel = new CommCfgSysNetPanel(this);
+    m_sysPanel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
 
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
     tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
@@ -98,9 +96,26 @@ CommCfgPage::CommCfgPage(QWidget *parent)
 
     tables->addWidget(portBox);
     tables->addWidget(unitBox);
-    tables->setStretchFactor(0, 3);
-    tables->setStretchFactor(1, 4);
-    root->addWidget(tables, 1);
+    tables->setStretchFactor(0, 1);
+    tables->setStretchFactor(1, 1);
+
+    QWidget *main = new QWidget(this);
+    main->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    QVBoxLayout *mainLayout = new QVBoxLayout(main);
+    CommCfgStyle::polish(mainLayout);
+    mainLayout->addWidget(m_sysPanel);
+    mainLayout->addWidget(m_nodePanel->formWidget());
+    mainLayout->addWidget(tables, 1);
+
+    m_bodySplit = new QSplitter(Qt::Horizontal, this);
+    m_bodySplit->setObjectName(QString::fromLatin1("split.commcfg.body"));
+    m_bodySplit->setHandleWidth(3);
+    m_bodySplit->setChildrenCollapsible(false);
+    m_bodySplit->addWidget(m_nodePanel);
+    m_bodySplit->addWidget(main);
+    m_bodySplit->setStretchFactor(0, 0);
+    m_bodySplit->setStretchFactor(1, 1);
+    root->addWidget(m_bodySplit, 1);
 
     m_portModel = new CommCfgPortTableModel(this);
     m_unitModel = new CommCfgUnitTableModel(this);
@@ -124,6 +139,19 @@ void CommCfgPage::showEvent(QShowEvent *event)
     }
     if (unitHeader) {
         unitHeader->applyColumnPolicy();
+    }
+    if (!m_bodySized && m_bodySplit && m_bodySplit->width() > 80) {
+        int side = 112;
+        if (side > m_bodySplit->width() / 6) {
+            side = m_bodySplit->width() / 6;
+        }
+        if (side < 72) {
+            side = 72;
+        }
+        QList<int> sizes;
+        sizes << side << (m_bodySplit->width() - side);
+        m_bodySplit->setSizes(sizes);
+        m_bodySized = true;
     }
 }
 
