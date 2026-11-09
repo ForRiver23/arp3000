@@ -104,9 +104,9 @@ void tightenForm(QFormLayout* form) {
     if (!form) {
         return;
     }
-    form->setContentsMargins(4, 4, 4, 2);
+    form->setContentsMargins(2, 2, 2, 2);
     form->setHorizontalSpacing(4);
-    form->setVerticalSpacing(2);
+    form->setVerticalSpacing(1);
 }
 
 void packVertical(QSplitter* split, int topPercent) {
@@ -119,12 +119,12 @@ void packVertical(QSplitter* split, int topPercent) {
     }
     int top = total * topPercent / 100;
     int bottom = total - top;
-    if (bottom < 72) {
-        bottom = 72;
+    if (bottom < 48) {
+        bottom = 48;
         top = total - bottom;
     }
-    if (top < 72) {
-        top = 72;
+    if (top < 48) {
+        top = 48;
     }
     QList<int> sizes;
     sizes << top << bottom;
@@ -682,7 +682,7 @@ void QuickEditWindow::buildUi() {
     QWidget* central = new QWidget(this);
     central->setObjectName("quickEdit");
     QVBoxLayout* root = new QVBoxLayout(central);
-    tightenLayout(root, 2, 2);
+    tightenLayout(root, 0, 0);
 
     QMenu* fileMenu = menuBar()->addMenu(tr("文件"));
     QAction* saveAction = fileMenu->addAction(tr("保存写回"));
@@ -694,7 +694,7 @@ void QuickEditWindow::buildUi() {
     toolBar->setMovable(false);
     toolBar->setFloatable(false);
     toolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    toolBar->setContentsMargins(2, 0, 2, 0);
+    toolBar->setContentsMargins(0, 0, 0, 0);
     if (toolBar->layout()) {
         toolBar->layout()->setContentsMargins(2, 0, 2, 0);
         toolBar->layout()->setSpacing(2);
@@ -721,8 +721,9 @@ void QuickEditWindow::buildUi() {
         tables[i]->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         tables[i]->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         tables[i]->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        tables[i]->setFrameShape(QFrame::NoFrame);
         tables[i]->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        tables[i]->setMinimumHeight(80);
+        tables[i]->setMinimumHeight(0);
         QHeaderView* header = tables[i]->horizontalHeader();
         header->setTextElideMode(Qt::ElideNone);
         header->setStretchLastSection(false);
@@ -734,7 +735,8 @@ void QuickEditWindow::buildUi() {
     library_->setObjectName("symbolLibrary");
     library_->setViewMode(QListView::ListMode);
     library_->setIconSize(QSize(40, 40));
-    library_->setSpacing(2);
+    library_->setFrameShape(QFrame::NoFrame);
+    library_->setSpacing(0);
     library_->setTextElideMode(Qt::ElideNone);
     library_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     library_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -747,8 +749,10 @@ void QuickEditWindow::buildUi() {
     canvas_ = new DiagramCanvas(central);
     QLabel* canvasHint = new QLabel(tr("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
     canvasHint->setWordWrap(true);
-    canvasHint->setContentsMargins(0, 0, 0, 0);
+    canvasHint->setMargin(0);
+    canvasHint->setContentsMargins(2, 0, 2, 0);
     canvasHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+    canvasHint->setMaximumHeight(canvasHint->fontMetrics().lineSpacing() * 2);
 
     picNameLabel_ = new QLabel(central);
     fileNameLabel_ = new QLabel(central);
@@ -793,7 +797,7 @@ void QuickEditWindow::buildUi() {
 
     QWidget* formHost = new QWidget(central);
     QVBoxLayout* formLayout = new QVBoxLayout(formHost);
-    tightenLayout(formLayout, 0, 4);
+    tightenLayout(formLayout, 0, 2);
     formLayout->addWidget(pictureBox);
     formLayout->addWidget(bindBox);
     formLayout->addWidget(attrBox);
@@ -801,6 +805,7 @@ void QuickEditWindow::buildUi() {
     formLayout->setSizeConstraint(QLayout::SetMinimumSize);
     QScrollArea* scroll = new QScrollArea(central);
     scroll->setObjectName("attrScroll");
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     scroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -813,25 +818,32 @@ void QuickEditWindow::buildUi() {
 
     logView_ = new QPlainTextEdit(central);
     logView_->setObjectName("writeLog");
+    logView_->setFrameShape(QFrame::NoFrame);
     logView_->setReadOnly(true);
     logView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     QWidget* picturePane = new QWidget(central);
     QVBoxLayout* pictureLayout = new QVBoxLayout(picturePane);
-    tightenLayout(pictureLayout, 2, 2);
-    pictureLayout->addWidget(new QLabel(tr("画面"), picturePane));
+    tightenLayout(pictureLayout, 0, 0);
+    QLabel* pictureTitle = new QLabel(tr("画面"), picturePane);
+    pictureTitle->setMargin(0);
+    pictureLayout->addWidget(pictureTitle);
     pictureLayout->addWidget(pictureView_, 1);
 
     QWidget* libraryPane = new QWidget(central);
     QVBoxLayout* libraryLayout = new QVBoxLayout(libraryPane);
-    tightenLayout(libraryLayout, 2, 2);
-    libraryLayout->addWidget(new QLabel(tr("图元库"), libraryPane));
+    tightenLayout(libraryLayout, 0, 0);
+    QLabel* libraryTitle = new QLabel(tr("图元库"), libraryPane);
+    libraryTitle->setMargin(0);
+    libraryLayout->addWidget(libraryTitle);
     libraryLayout->addWidget(library_, 1);
 
     QWidget* canvasPane = new QWidget(central);
     QVBoxLayout* canvasLayout = new QVBoxLayout(canvasPane);
-    tightenLayout(canvasLayout, 2, 2);
-    canvasLayout->addWidget(new QLabel(tr("接线"), canvasPane));
+    tightenLayout(canvasLayout, 0, 0);
+    QLabel* canvasTitle = new QLabel(tr("接线"), canvasPane);
+    canvasTitle->setMargin(0);
+    canvasLayout->addWidget(canvasTitle);
     canvasLayout->addWidget(canvasHint);
     canvas_->setMinimumSize(canvas_->sizeHint());
     QScrollArea* canvasScroll = new QScrollArea(canvasPane);
@@ -845,25 +857,29 @@ void QuickEditWindow::buildUi() {
     canvasScroll->setWidget(canvas_);
     canvas_->setAutoFillBackground(false);
     canvasScroll->viewport()->setAutoFillBackground(false);
-    canvasScroll->setMinimumHeight(80);
+    canvasScroll->setMinimumHeight(0);
     canvasScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     canvasLayout->addWidget(canvasScroll, 1);
 
     QWidget* elementPane = new QWidget(central);
     QVBoxLayout* elementLayout = new QVBoxLayout(elementPane);
-    tightenLayout(elementLayout, 2, 2);
-    elementLayout->addWidget(new QLabel(tr("画面图元"), elementPane));
+    tightenLayout(elementLayout, 0, 0);
+    QLabel* elementTitle = new QLabel(tr("画面图元"), elementPane);
+    elementTitle->setMargin(0);
+    elementLayout->addWidget(elementTitle);
     elementLayout->addWidget(elementView_, 1);
 
     QWidget* editorPane = new QWidget(central);
     QVBoxLayout* editorLayout = new QVBoxLayout(editorPane);
-    tightenLayout(editorLayout, 2, 2);
+    tightenLayout(editorLayout, 0, 0);
     editorLayout->addWidget(scroll, 1);
 
     QWidget* logPane = new QWidget(central);
     QVBoxLayout* logLayout = new QVBoxLayout(logPane);
-    tightenLayout(logLayout, 2, 2);
-    logLayout->addWidget(new QLabel(tr("写回记录"), logPane));
+    tightenLayout(logLayout, 0, 0);
+    QLabel* logTitle = new QLabel(tr("写回记录"), logPane);
+    logTitle->setMargin(0);
+    logLayout->addWidget(logTitle);
     logLayout->addWidget(logView_, 1);
 
     picturePane->setMinimumWidth(0);
@@ -883,7 +899,7 @@ void QuickEditWindow::buildUi() {
     left->setCollapsible(0, true);
     left->setCollapsible(1, true);
     left->setOpaqueResize(true);
-    left->setHandleWidth(6);
+    left->setHandleWidth(4);
     left->setContentsMargins(0, 0, 0, 0);
     left->setMinimumWidth(0);
 
@@ -897,7 +913,7 @@ void QuickEditWindow::buildUi() {
     center->setCollapsible(0, false);
     center->setCollapsible(1, true);
     center->setOpaqueResize(true);
-    center->setHandleWidth(6);
+    center->setHandleWidth(4);
     center->setContentsMargins(0, 0, 0, 0);
 
     QSplitter* right = new QSplitter(Qt::Vertical, central);
@@ -910,7 +926,7 @@ void QuickEditWindow::buildUi() {
     right->setCollapsible(0, true);
     right->setCollapsible(1, true);
     right->setOpaqueResize(true);
-    right->setHandleWidth(6);
+    right->setHandleWidth(4);
     right->setContentsMargins(0, 0, 0, 0);
     right->setMinimumWidth(0);
 
@@ -927,7 +943,7 @@ void QuickEditWindow::buildUi() {
     outer->setCollapsible(1, false);
     outer->setCollapsible(2, true);
     outer->setOpaqueResize(true);
-    outer->setHandleWidth(6);
+    outer->setHandleWidth(4);
     outer->setContentsMargins(0, 0, 0, 0);
     left->setMinimumWidth(0);
     center->setMinimumWidth(0);
@@ -992,8 +1008,8 @@ void QuickEditWindow::packSplitters() {
     if (total < 240) {
         return;
     }
-    int leftW = 200;
-    int rightW = 216;
+    int leftW = 168;
+    int rightW = 188;
     if (leftW + rightW > total * 2 / 5) {
         leftW = total * 16 / 100;
         rightW = total * 18 / 100;
@@ -1002,9 +1018,25 @@ void QuickEditWindow::packSplitters() {
     QList<int> widths;
     widths << leftW << centerW << rightW;
     outer->setSizes(widths);
-    packVertical(qobject_cast<QSplitter*>(outer->widget(0)), 32);
-    packVertical(qobject_cast<QSplitter*>(outer->widget(1)), 74);
-    packVertical(qobject_cast<QSplitter*>(outer->widget(2)), 72);
+    QSplitter* pictureSplit = qobject_cast<QSplitter*>(outer->widget(0));
+    QSplitter* canvasSplit = qobject_cast<QSplitter*>(outer->widget(1));
+    QSplitter* attrSplit = qobject_cast<QSplitter*>(outer->widget(2));
+    int pictureNeed = 72;
+    if (pictureView_ && pictureView_->model()) {
+        const int rows = pictureView_->model()->rowCount();
+        const int rowHeight = rows > 0 ? pictureView_->rowHeight(0) : 24;
+        pictureNeed = pictureView_->horizontalHeader()->height() + rowHeight * (rows > 0 ? rows : 1) + 4;
+    }
+    packVertical(pictureSplit, pictureSplit && pictureSplit->height() > 0
+                                   ? pictureNeed * 100 / pictureSplit->height()
+                                   : 28);
+    packVertical(canvasSplit, 76);
+    int attrNeed = 160;
+    QScrollArea* attrScroll = findChild<QScrollArea*>("attrScroll");
+    if (attrScroll && attrScroll->widget()) {
+        attrNeed = attrScroll->widget()->sizeHint().height() + 4;
+    }
+    packVertical(attrSplit, attrSplit && attrSplit->height() > 0 ? attrNeed * 100 / attrSplit->height() : 70);
 }
 
 void QuickEditWindow::setStatus(const QString& text, const QString& role) {
