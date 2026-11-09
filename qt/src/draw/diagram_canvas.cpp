@@ -6,16 +6,31 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
+#include <QString>
 
 namespace {
 
-int gra_type_of(int graId, const std::vector<draw::SymbolRow>& symbols) {
+void lookup_symbol(int graId, const std::vector<draw::SymbolRow>& symbols, int* graType, std::string* name) {
+    *graType = 0;
+    name->clear();
     for (size_t i = 0; i < symbols.size(); ++i) {
         if (symbols[i].graId == graId) {
-            return symbols[i].graType;
+            *graType = symbols[i].graType;
+            *name = symbols[i].graName;
+            return;
         }
     }
-    return 0;
+}
+
+int image_length(qreal value) {
+    if (value < 1.0) {
+        return 1;
+    }
+    int whole = static_cast<int>(value);
+    if (static_cast<qreal>(whole) < value) {
+        ++whole;
+    }
+    return whole;
 }
 
 int clamp_unit(int value) {
@@ -42,7 +57,8 @@ void DiagramCanvas::setItems(const std::vector<draw::ElementBind>& elements,
     for (size_t i = 0; i < elements.size(); ++i) {
         Item item;
         item.elemId = elements[i].elemId;
-        item.graType = gra_type_of(elements[i].graId, symbols);
+        item.graId = elements[i].graId;
+        lookup_symbol(elements[i].graId, symbols, &item.graType, &item.name);
         item.x = elements[i].x;
         item.y = elements[i].y;
         items_.push_back(item);
@@ -101,6 +117,37 @@ QRectF DiagramCanvas::itemRect(const Item& item) const {
     return QRectF(center.x() - width / 2.0, center.y() - height / 2.0, width, height);
 }
 
+void DiagramCanvas::paintSymbol(QPainter* painter, const Item& item, const QRectF& box) const {
+    const QString name = QString::fromUtf8(item.name.data(), static_cast<int>(item.name.size()));
+    QString hint;
+    if (item.graId == draw::kGraRemoteControl) {
+        hint = tr("仅形状与绑定，不执行");
+    }
+    if (draw::SymbolPainter::paintCatalog(painter, box, item.graId, name, hint)) {
+        return;
+    }
+    draw::SymbolPainter::paint(painter, box, item.graType);
+}
+
+QImage DiagramCanvas::renderItem(int elemId) const {
+    for (size_t i = 0; i < items_.size(); ++i) {
+        if (items_[i].elemId != elemId) {
+            continue;
+        }
+        QRectF box = itemRect(items_[i]);
+        if (box.width() < 2.0 || box.height() < 2.0) {
+            box = QRectF(0, 0, 96, 72);
+        }
+        QImage image(image_length(box.width()), image_length(box.height()), QImage::Format_ARGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        painter.translate(-box.left(), -box.top());
+        paintSymbol(&painter, items_[i], box);
+        return image;
+    }
+    return QImage();
+}
+
 int DiagramCanvas::hit(const QPoint& pos) const {
     for (int i = static_cast<int>(items_.size()) - 1; i >= 0; --i) {
         if (itemRect(items_[i]).contains(pos)) {
@@ -123,7 +170,7 @@ void DiagramCanvas::paintEvent(QPaintEvent*) {
             painter.drawRoundedRect(box.adjusted(-4, -4, 4, 4), 4, 4);
             painter.setBrush(Qt::NoBrush);
         }
-        draw::SymbolPainter::paint(&painter, box, items_[i].graType);
+        paintSymbol(&painter, items_[i], box);
     }
 }
 

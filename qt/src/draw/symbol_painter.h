@@ -3,12 +3,17 @@
 
 class QPainter;
 class QRectF;
+class QString;
 
 namespace draw {
 
 class SymbolPainter {
 public:
     static void paint(QPainter* painter, const QRectF& rect, int graType);
+    static void paintName(QPainter* painter, const QRectF& rect, const QString& name);
+    // 5001/5002/6001/6002/6003 画出可区分的名牌。name 用库里的原文。hint 只在遥控名牌放得下时画出。
+    static bool paintCatalog(QPainter* painter, const QRectF& rect, int graId, const QString& name,
+                             const QString& hint);
 };
 
 }

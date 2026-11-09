@@ -3,8 +3,13 @@
 
 #include "draw_repository.h"
 
+#include <QImage>
 #include <QWidget>
+
+#include <string>
 #include <vector>
+
+class QPainter;
 
 class DiagramCanvas : public QWidget {
     Q_OBJECT
@@ -15,6 +20,7 @@ public:
                   const std::vector<draw::SymbolRow>& symbols);
     void setSelectedElemId(int elemId);
     int selectedElemId() const;
+    QImage renderItem(int elemId) const;
     QSize sizeHint() const;
 
 signals:
@@ -30,13 +36,16 @@ protected:
 private:
     struct Item {
         int elemId;
+        int graId;
         int graType;
         int x;
         int y;
+        std::string name;
     };
 
     QRectF pictureRect() const;
     QRectF itemRect(const Item& item) const;
+    void paintSymbol(QPainter* painter, const Item& item, const QRectF& box) const;
     int hit(const QPoint& pos) const;
 
     std::vector<Item> items_;

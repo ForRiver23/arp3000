@@ -3,9 +3,12 @@
 #include "symbol_kind.h"
 
 #include <QColor>
+#include <QFont>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QString>
 
 #include <cmath>
 
@@ -216,6 +219,331 @@ void paintBoxTransformer(QPainter* painter, const Unit& unit) {
     unit.line(painter, 50, 86, 50, 98);
 }
 
+QString wrap_to_width(const QFontMetrics& metrics, const QString& text, int maxWidth) {
+    if (text.isEmpty() || maxWidth < 1) {
+        return text;
+    }
+    if (metrics.horizontalAdvance(text) <= maxWidth) {
+        return text;
+    }
+    QString wrapped;
+    QString line;
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        if (ch == QLatin1Char('\n')) {
+            if (!wrapped.isEmpty()) {
+                wrapped += QLatin1Char('\n');
+            }
+            wrapped += line;
+            line.clear();
+            continue;
+        }
+        const QString trial = line + ch;
+        if (line.isEmpty() || metrics.horizontalAdvance(trial) <= maxWidth) {
+            line = trial;
+            continue;
+        }
+        if (!wrapped.isEmpty()) {
+            wrapped += QLatin1Char('\n');
+        }
+        wrapped += line;
+        line = QString(ch);
+    }
+    if (!line.isEmpty()) {
+        if (!wrapped.isEmpty()) {
+            wrapped += QLatin1Char('\n');
+        }
+        wrapped += line;
+    }
+    return wrapped;
+}
+
+int block_width(const QFontMetrics& metrics, const QString& text, int* linesOut) {
+    int lines = 0;
+    int widest = 0;
+    QString line;
+    for (int i = 0; i <= text.size(); ++i) {
+        const bool atEnd = i == text.size();
+        if (!atEnd && text.at(i) != QLatin1Char('\n')) {
+            line.append(text.at(i));
+            continue;
+        }
+        const int width = metrics.horizontalAdvance(line);
+        if (width > widest) {
+            widest = width;
+        }
+        ++lines;
+        line.clear();
+    }
+    if (lines < 1) {
+        lines = 1;
+    }
+    if (linesOut) {
+        *linesOut = lines;
+    }
+    return widest;
+}
+
+QRectF ink_plate(QPainter* painter, const QRectF& rect, bool rounded) {
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    painter->setRenderHint(QPainter::TextAntialiasing, true);
+    qreal weight = qMin(rect.width(), rect.height()) / 28.0;
+    if (weight < 1.0) {
+        weight = 1.0;
+    }
+    QPen pen(QColor("#1a1a1a"));
+    pen.setWidthF(weight);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::FlatCap);
+    painter->setPen(pen);
+    painter->setBrush(QColor("#ffffff"));
+    QRectF plate = rect.adjusted(weight * 0.5, weight * 0.5, -weight * 0.5, -weight * 0.5);
+    if (rounded) {
+        qreal radius = qMin(plate.width(), plate.height()) * 0.18;
+        if (radius < 2.0) {
+            radius = 2.0;
+        }
+        painter->drawRoundedRect(plate, radius, radius);
+    } else {
+        painter->drawRect(plate);
+    }
+    return plate;
+}
+
+QPen ink_pen(const QRectF& rect) {
+    QPen pen(QColor("#1a1a1a"));
+    qreal weight = qMin(rect.width(), rect.height()) / 12.0;
+    if (weight < 1.0) {
+        weight = 1.0;
+    }
+    if (weight > 2.4) {
+        weight = 2.4;
+    }
+    pen.setWidthF(weight);
+    pen.setJoinStyle(Qt::RoundJoin);
+    pen.setCapStyle(Qt::FlatCap);
+    return pen;
+}
+
+void draw_fitted_text(QPainter* painter, const QRectF& textRect, const QString& name) {
+    if (!painter || name.isEmpty() || textRect.width() <= 4.0 || textRect.height() <= 4.0) {
+        return;
+    }
+    QFont font = painter->font();
+    int pixel = static_cast<int>(textRect.height() * 0.62);
+    const int widthCap = static_cast<int>(textRect.width() * 0.5);
+    if (pixel > widthCap) {
+        pixel = widthCap;
+    }
+    if (pixel > 32) {
+        pixel = 32;
+    }
+    if (pixel < 6) {
+        pixel = 6;
+    }
+    const int maxWidth = static_cast<int>(textRect.width());
+    const int maxHeight = static_cast<int>(textRect.height());
+    QString drawn = name;
+    int chosen = 4;
+    bool fitted = false;
+    for (int size = pixel; size >= 4; --size) {
+        font.setPixelSize(size);
+        QFontMetrics metrics(font);
+        if (metrics.horizontalAdvance(name) <= maxWidth && metrics.lineSpacing() <= maxHeight) {
+            drawn = name;
+            chosen = size;
+            fitted = true;
+            break;
+        }
+    }
+    if (!fitted) {
+        for (int size = pixel; size >= 4; --size) {
+            font.setPixelSize(size);
+            QFontMetrics metrics(font);
+            drawn = wrap_to_width(metrics, name, maxWidth);
+            int lines = 1;
+            const int widest = block_width(metrics, drawn, &lines);
+            chosen = size;
+            if (widest <= maxWidth && lines * metrics.lineSpacing() <= maxHeight) {
+                break;
+            }
+        }
+    }
+    font.setPixelSize(chosen);
+    painter->setFont(font);
+    painter->setPen(QColor("#1a1a1a"));
+    painter->drawText(textRect, Qt::AlignCenter, drawn);
+}
+
+void draw_center_label(QPainter* painter, const QRectF& rect, const QString& text, const QColor& color) {
+    if (!painter || text.isEmpty() || rect.width() < 3.0 || rect.height() < 3.0) {
+        return;
+    }
+    painter->save();
+    QFont font = painter->font();
+    const int maxWidth = static_cast<int>(rect.width());
+    const int maxHeight = static_cast<int>(rect.height());
+    int pixel = static_cast<int>(rect.height() * 0.72);
+    if (pixel > 16) {
+        pixel = 16;
+    }
+    if (pixel < 4) {
+        pixel = 4;
+    }
+    int chosen = 4;
+    for (int size = pixel; size >= 4; --size) {
+        font.setPixelSize(size);
+        QFontMetrics metrics(font);
+        chosen = size;
+        if (metrics.horizontalAdvance(text) <= maxWidth && metrics.height() <= maxHeight) {
+            break;
+        }
+    }
+    font.setPixelSize(chosen);
+    painter->setFont(font);
+    painter->setPen(color);
+    painter->drawText(rect, Qt::AlignCenter, text);
+    painter->restore();
+}
+
+void split_top_mark(const QRectF& content, QRectF& mark, QRectF& nameRect) {
+    const qreal band = content.height() * 0.42;
+    mark = QRectF(content.left(), content.top(), content.width(), band);
+    const qreal top = mark.bottom() + 1.0;
+    nameRect = QRectF(content.left(), top, content.width(), content.bottom() - top);
+}
+
+void split_bottom_mark(const QRectF& content, QRectF& nameRect, QRectF& mark) {
+    const qreal band = content.height() * 0.36;
+    const qreal top = content.bottom() - band;
+    nameRect = QRectF(content.left(), content.top(), content.width(), top - content.top() - 1.0);
+    mark = QRectF(content.left(), top, content.width(), band);
+}
+
+bool is_plate_gra(int graId) {
+    return graId == kGraRemoteLocal || graId == kGraNetStatus || graId == kGraAnalogDisplay ||
+           graId == kGraRemoteControl || graId == kGraSetpoint;
+}
+
+void paint_remote_local_mark(QPainter* painter, const QRectF& badge) {
+    const bool wide = badge.width() >= 48.0;
+    const QString farText = QString::fromUtf8(wide ? "远方" : "远");
+    const QString localText = QString::fromUtf8(wide ? "就地" : "就");
+    qreal gap = badge.width() * 0.08;
+    if (gap < 2.0) {
+        gap = 2.0;
+    }
+    const qreal half = (badge.width() - gap) / 2.0;
+    if (half < 2.0) {
+        return;
+    }
+    QRectF far(badge.left(), badge.top(), half, badge.height());
+    QRectF local(badge.left() + half + gap, badge.top(), half, badge.height());
+    qreal radius = qMin(far.width(), far.height()) * 0.35;
+    if (radius < 2.0) {
+        radius = 2.0;
+    }
+    painter->setPen(ink_pen(badge));
+    painter->setBrush(QColor("#1a1a1a"));
+    painter->drawRoundedRect(far, radius, radius);
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRoundedRect(local, radius, radius);
+    draw_center_label(painter, far.adjusted(1.0, 1.0, -1.0, -1.0), farText, QColor("#ffffff"));
+    draw_center_label(painter, local.adjusted(1.0, 1.0, -1.0, -1.0), localText, QColor("#1a1a1a"));
+}
+
+void paint_net_mark(QPainter* painter, const QRectF& badge) {
+    painter->setPen(ink_pen(badge));
+    painter->setBrush(Qt::NoBrush);
+    const qreal y = badge.top() + qMax(1.5, badge.height() * 0.20);
+    const qreal left = badge.left();
+    const qreal span = badge.width();
+    painter->drawLine(QPointF(left, y), QPointF(left + span * 0.34, y));
+    painter->drawLine(QPointF(left + span * 0.48, y), QPointF(left + span * 0.76, y));
+    const qreal amp = qMax(1.5, badge.height() * 0.12);
+    painter->drawLine(QPointF(left + span * 0.36, y - amp), QPointF(left + span * 0.46, y + amp));
+    qreal lamp = qMin(badge.height() * 0.28, span * 0.12);
+    if (lamp < 3.0) {
+        lamp = 3.0;
+    }
+    QRectF bulb(left + span * 0.82, y - lamp / 2.0, lamp, lamp);
+    painter->setBrush(QColor("#1a1a1a"));
+    painter->drawEllipse(bulb);
+    painter->setBrush(Qt::NoBrush);
+    const bool wide = badge.width() >= 48.0;
+    QRectF textRow(badge.left(), badge.top() + badge.height() * 0.42, badge.width(), badge.height() * 0.56);
+    const qreal half = textRow.width() * 0.5;
+    draw_center_label(painter, QRectF(textRow.left(), textRow.top(), half, textRow.height()),
+                      QString::fromUtf8(wide ? "断线" : "断"), QColor("#1a1a1a"));
+    draw_center_label(painter, QRectF(textRow.left() + half, textRow.top(), half, textRow.height()),
+                      QString::fromUtf8(wide ? "正常" : "常"), QColor("#1a1a1a"));
+}
+
+void paint_analog_mark(QPainter* painter, const QRectF& mark) {
+    painter->setPen(ink_pen(mark));
+    painter->setBrush(Qt::NoBrush);
+    qreal tagW = mark.height();
+    if (tagW > mark.width() * 0.30) {
+        tagW = mark.width() * 0.30;
+    }
+    if (tagW < 6.0) {
+        tagW = mark.width() * 0.28;
+    }
+    QRectF tag(mark.right() - tagW, mark.top(), tagW, mark.height());
+    const qreal gap = qMax(2.0, mark.width() * 0.04);
+    qreal barH = mark.height() * 0.18;
+    if (barH < 2.0) {
+        barH = 2.0;
+    }
+    const qreal barRight = tag.left() - gap;
+    if (barRight > mark.left() + 2.0) {
+        QRectF bar(mark.left(), mark.center().y() - barH / 2.0, barRight - mark.left(), barH);
+        painter->save();
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(QColor("#1a1a1a"));
+        painter->drawRect(bar);
+        painter->restore();
+    }
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRect(tag);
+    draw_center_label(painter, tag.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("值"), QColor("#1a1a1a"));
+}
+
+void paint_control_mark(QPainter* painter, const QRectF& badge) {
+    qreal gap = badge.width() * 0.08;
+    if (gap < 2.0) {
+        gap = 2.0;
+    }
+    const qreal half = (badge.width() - gap) / 2.0;
+    if (half < 2.0) {
+        return;
+    }
+    QRectF closeBox(badge.left(), badge.top(), half, badge.height());
+    QRectF openBox(badge.left() + half + gap, badge.top(), half, badge.height());
+    painter->setPen(ink_pen(badge));
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRect(closeBox);
+    painter->drawRect(openBox);
+    draw_center_label(painter, closeBox.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("合"), QColor("#1a1a1a"));
+    draw_center_label(painter, openBox.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("分"), QColor("#1a1a1a"));
+}
+
+void paint_setpoint_mark(QPainter* painter, const QRectF& mark) {
+    painter->setPen(ink_pen(mark));
+    painter->setBrush(Qt::NoBrush);
+    qreal width = mark.width() * 0.70;
+    if (width < 10.0) {
+        width = mark.width();
+    }
+    QRectF tag(mark.center().x() - width / 2.0, mark.top(), width, mark.height());
+    qreal radius = qMin(tag.width(), tag.height()) * 0.22;
+    if (radius < 1.5) {
+        radius = 1.5;
+    }
+    painter->drawRoundedRect(tag, radius, radius);
+    draw_center_label(painter, tag.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("设定"), QColor("#1a1a1a"));
+}
+
 }
 
 void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
@@ -302,6 +630,63 @@ void SymbolPainter::paint(QPainter* painter, const QRectF& rect, int graType) {
         break;
     }
     painter->restore();
+}
+
+void SymbolPainter::paintName(QPainter* painter, const QRectF& rect, const QString& name) {
+    if (!painter || rect.width() < 2.0 || rect.height() < 2.0) {
+        return;
+    }
+    painter->save();
+    const QRectF plate = ink_plate(painter, rect, true);
+    draw_fitted_text(painter, plate.adjusted(3.0, 2.0, -3.0, -2.0), name);
+    painter->restore();
+}
+
+bool SymbolPainter::paintCatalog(QPainter* painter, const QRectF& rect, int graId, const QString& name,
+                                 const QString& hint) {
+    if (!is_plate_gra(graId)) {
+        return false;
+    }
+    if (!painter || rect.width() < 2.0 || rect.height() < 2.0) {
+        return true;
+    }
+    painter->save();
+    const QRectF plate = ink_plate(painter, rect, graId != kGraRemoteControl);
+    const QRectF content = plate.adjusted(3.0, 2.0, -3.0, -2.0);
+    if (content.width() > 4.0 && content.height() > 4.0) {
+        QRectF mark;
+        QRectF nameRect;
+        const bool markOnTop = graId == kGraRemoteLocal || graId == kGraNetStatus || graId == kGraRemoteControl;
+        if (markOnTop) {
+            split_top_mark(content, mark, nameRect);
+        } else {
+            split_bottom_mark(content, nameRect, mark);
+        }
+        if (graId == kGraRemoteLocal) {
+            paint_remote_local_mark(painter, mark);
+        } else if (graId == kGraNetStatus) {
+            paint_net_mark(painter, mark);
+        } else if (graId == kGraAnalogDisplay) {
+            paint_analog_mark(painter, mark);
+        } else if (graId == kGraRemoteControl) {
+            paint_control_mark(painter, mark);
+        } else if (graId == kGraSetpoint) {
+            paint_setpoint_mark(painter, mark);
+        }
+        const bool showHint = graId == kGraRemoteControl && !hint.isEmpty() && nameRect.height() >= 22.0 &&
+                              nameRect.width() >= 48.0;
+        if (showHint) {
+            const QRectF titleRect(nameRect.left(), nameRect.top(), nameRect.width(), nameRect.height() * 0.56);
+            const QRectF hintRect(nameRect.left(), nameRect.top() + nameRect.height() * 0.58, nameRect.width(),
+                                  nameRect.height() * 0.40);
+            draw_fitted_text(painter, titleRect, name);
+            draw_fitted_text(painter, hintRect, hint);
+        } else {
+            draw_fitted_text(painter, nameRect, name);
+        }
+    }
+    painter->restore();
+    return true;
 }
 
 }
