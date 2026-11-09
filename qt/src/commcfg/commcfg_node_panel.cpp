@@ -8,6 +8,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QSizePolicy>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -30,12 +31,15 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
     CommCfgStyle::polish(root);
 
     m_nodeList = new QListWidget(this);
-    m_nodeList->setMinimumWidth(160);
+    m_nodeList->setMinimumWidth(96);
+    m_nodeList->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     root->addWidget(m_nodeList, 1);
 
     QGroupBox *formBox = new QGroupBox(tr("节点双网"), this);
     QVBoxLayout *formRoot = new QVBoxLayout(formBox);
+    CommCfgStyle::polish(formRoot);
     QFormLayout *form = new QFormLayout();
+    CommCfgStyle::polish(form);
 
     m_nodeName = new QLineEdit(formBox);
     m_nodeName->setReadOnly(true);

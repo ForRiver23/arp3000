@@ -21,6 +21,7 @@ CommCfgSysNetPanel::CommCfgSysNetPanel(QWidget *parent)
     CommCfgStyle::polish(root);
     QGroupBox *box = new QGroupBox(tr("系统网络"), this);
     QGridLayout *grid = new QGridLayout(box);
+    CommCfgStyle::polish(grid);
 
     grid->addWidget(new QLabel(tr("网络模式"), box), 0, 0);
     m_netMode = new QSpinBox(box);
