@@ -155,33 +155,33 @@ QVariant CommCfgPortTableModel::headerData(int section, Qt::Orientation orientat
     }
     switch (section) {
     case ColPortName:
-        return tr("PORTNAME");
+        return tr("端口名称");
     case ColPortType:
-        return tr("PORTTYPE");
+        return tr("端口类型");
     case ColProtocol:
-        return tr("PORTPROTOCOLID");
+        return tr("规约");
     case ColParaNetPort:
-        return tr("PARANETPORT");
+        return tr("网络端口");
     case ColParaNetAddr:
-        return tr("PARANETADDR");
+        return tr("网络地址");
     case ColParaNetAddrB:
-        return tr("PARANETADDRB");
+        return tr("备用地址");
     case ColParaNetMask:
-        return tr("PARANETMASK");
+        return tr("子网掩码");
     case ColParaNetGate:
-        return tr("PARANETGATE");
+        return tr("网关");
     case ColBoundNet:
-        return tr("BOUNDNET");
+        return tr("绑定网络");
     case ColMainSlave:
-        return tr("MAINSLAVE");
+        return tr("主备");
     case ColIfUseFloatIp:
-        return tr("IFUSEFLOATIP");
+        return tr("浮动地址");
     case ColPortInSectId:
-        return tr("PORTINSECTID");
+        return tr("端口区段");
     case ColSlavePortInSectId:
-        return tr("SLAVEPORTINSECTID");
+        return tr("备用区段");
     case ColIfOpened:
-        return tr("IFOPENED");
+        return tr("是否打开");
     default:
         break;
     }
