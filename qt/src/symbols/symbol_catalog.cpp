@@ -428,7 +428,7 @@ QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
         QString::fromLatin1("DS")));
     list.append(makeStdEquipType(
         kEquipEarthingSwitch,
-        SymbolCatalog::tr("接地刀闸"),
+        SymbolCatalog::tr("接地"),
         schemaPrimaryTag(),
         QString::fromLatin1("ES")));
     list.append(makeStdEquipType(
@@ -557,8 +557,16 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
             .arg(t.EQUIPTYPEID);
         if (isPrimaryEquipTypeId(t.EQUIPTYPEID)) {
             fileRemark = primaryFileRemark(t.EQUIPTYPEID);
-            graId = t.EQUIPTYPEID;
             grpId = kGrpPrimary;
+            if (t.EQUIPTYPEID == kEquipStationTransformer) {
+                graId = kGraStationTransformer;
+            } else if (t.EQUIPTYPEID == kEquipGroundingTransformer) {
+                graId = kGraGroundingTransformer;
+            } else if (t.EQUIPTYPEID == kEquipOltcTransformer) {
+                graId = kGraOltcTransformer;
+            } else {
+                graId = t.EQUIPTYPEID;
+            }
         } else if (isNewEnergyEquipTypeId(t.EQUIPTYPEID)) {
             graId = baseNewEnergy + newEnergyIndex;
             grpId = kGrpNewEnergy;

@@ -18,7 +18,7 @@ const qint64 kGrpNewEnergy = 2; // 新能源图元
 // 一次设备类型，编号与 #24 样例种子 SYMBOLFILEINFO.GRATYPE 一致。
 const qint64 kEquipBreaker = 1; // 断路器
 const qint64 kEquipDisconnector = 2; // 隔离开关
-const qint64 kEquipEarthingSwitch = 3; // 接地刀闸
+const qint64 kEquipEarthingSwitch = 3; // 接地
 const qint64 kEquipTransformer2 = 4; // 双绕组变压器
 const qint64 kEquipTransformer3 = 5; // 三绕组变压器
 const qint64 kEquipBusbar = 6; // 母线
@@ -33,10 +33,13 @@ const qint64 kEquipFeeder = 28; // 馈线
 const qint64 kEquipBayDoor = 29; // 网门
 const qint64 kEquipGroundWire = 30; // 地线
 
-// 种子没有的三项。只用 52–54，不占用 1–10、27–30，也不铺整段 50–60。
-const qint64 kEquipStationTransformer = 52; // 站用变
-const qint64 kEquipGroundingTransformer = 53; // 接地变
-const qint64 kEquipOltcTransformer = 54; // 有载调压
+// 种子没有的三项。类型号避开 1–30 与整段 50–60。GRAID 从 1501 起。
+const qint64 kEquipStationTransformer = 31; // 站用变
+const qint64 kEquipGroundingTransformer = 32; // 接地变
+const qint64 kEquipOltcTransformer = 33; // 有载调压
+const qint64 kGraStationTransformer = 1501;
+const qint64 kGraGroundingTransformer = 1502;
+const qint64 kGraOltcTransformer = 1503;
 
 // 新能源设备类型（STDEQUIPTYPE.EQUIPTYPEID）。
 const qint64 kEquipPhotovoltaic = 20; // 光伏
