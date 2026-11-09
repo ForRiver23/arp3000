@@ -75,8 +75,8 @@ MonitorFilterBar::MonitorFilterBar(QWidget* parent)
 
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     const QFontMetrics barMetrics(font());
-    const int rowMin = barMetrics.lineSpacing() + 44;
-    layout_->setContentsMargins(16, 18, 16, 14);
+    const int rowMin = barMetrics.lineSpacing() + 40;
+    layout_->setContentsMargins(16, 16, 16, 14);
     layout_->setHorizontalSpacing(12);
     layout_->setVerticalSpacing(12);
     layout_->setRowMinimumHeight(0, rowMin);
@@ -161,9 +161,9 @@ void MonitorFilterBar::populateBoundNet() {
 void MonitorFilterBar::populateStatusValues(QComboBox* combo) {
     addAnyItem(combo);
     addNotReportedItem(combo);
-    combo->addItem(tr("状态 0"), QVariant(static_cast<qlonglong>(0)));
-    combo->addItem(tr("状态 1"), QVariant(static_cast<qlonglong>(1)));
-    combo->addItem(tr("状态 2"), QVariant(static_cast<qlonglong>(2)));
+    combo->addItem(QLatin1String("0"), QVariant(static_cast<qlonglong>(0)));
+    combo->addItem(QLatin1String("1"), QVariant(static_cast<qlonglong>(1)));
+    combo->addItem(QLatin1String("2"), QVariant(static_cast<qlonglong>(2)));
 }
 
 void MonitorFilterBar::populateDoubleNet() {
@@ -175,13 +175,15 @@ void MonitorFilterBar::populateDoubleNet() {
 
 void MonitorFilterBar::tuneCombo(QComboBox* combo) {
     combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    combo->setMinimumContentsLength(4);
+    combo->setMinimumContentsLength(14);
     combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     const QFontMetrics metrics(combo->font());
-    const int reported = metrics.horizontalAdvance(tr("未上报"));
-    const int module = metrics.horizontalAdvance(tr("五防钥匙通讯"));
-    const int textWidth = reported > module ? reported : module;
-    combo->setMinimumWidth(textWidth + metrics.averageCharWidth() * 3 + 28);
+    int textWidth = metrics.horizontalAdvance(QLatin1String("Not reported"));
+    const int moduleWidth = metrics.horizontalAdvance(tr("五防钥匙通讯"));
+    if (moduleWidth > textWidth) {
+        textWidth = moduleWidth;
+    }
+    combo->setMinimumWidth(textWidth + metrics.averageCharWidth() * 4 + 32);
 }
 
 void MonitorFilterBar::tuneLabel(QLabel* label, const QString& sampleText) {
