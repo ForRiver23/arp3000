@@ -1,0 +1,1060 @@
+#include "quick_edit_window.h"
+
+#include "diagram_canvas.h"
+#include "symbol_kind.h"
+#include "symbol_painter.h"
+
+#include <QAbstractItemView>
+#include <QAction>
+#include <QApplication>
+#include <QColor>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHeaderView>
+#include <QHBoxLayout>
+#include <QImage>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QTableView>
+#include <QVBoxLayout>
+
+#include <map>
+#include <set>
+
+namespace {
+
+QString utf8(const char* text) {
+    return QString::fromUtf8(text ? text : "");
+}
+
+QString utf8(const std::string& text) {
+    return QString::fromUtf8(text.c_str());
+}
+
+struct ElementDisplay {
+    int elemId;
+    int signalId;
+    QString symbol;
+    QString sig;
+    QString point;
+    QString name;
+    bool bound;
+};
+
+ElementDisplay make_display(const draw::ElementBind& element, const draw::DrawRepository& repo) {
+    ElementDisplay display;
+    display.elemId = element.elemId;
+    display.signalId = element.signalId;
+    display.bound = element.sigType != draw::SigNone && element.signalId != 0;
+    const draw::SymbolRow* symbol = repo.symbol(element.graId);
+    display.symbol = symbol ? utf8(symbol->graName) : utf8("未识别");
+    display.sig = utf8(draw::sig_type_name(element.sigType));
+    const draw::PointRow* point = repo.point(element.sigType, element.signalId);
+    if (point) {
+        display.point = QString::number(point->pointId);
+        display.name = utf8(point->name);
+    } else if (!display.bound) {
+        display.point = QString();
+        display.name = utf8("未绑定");
+    } else {
+        display.point = QString();
+        display.name = utf8("测点不在点表");
+    }
+    return display;
+}
+
+QString brief_sql(const std::string& sql) {
+    QString text = utf8(sql);
+    int hex = text.indexOf("HEXTORAW");
+    if (hex >= 0) {
+        text = text.left(hex + 9) + "...";
+    }
+    if (text.size() > 220) {
+        text = text.left(220) + "...";
+    }
+    return text;
+}
+
+bool render_symbol_sheet(QString* error) {
+    const int kinds = 18;
+    QImage sheet(6 * 150, 3 * 190, QImage::Format_ARGB32);
+    sheet.fill(Qt::white);
+    QPainter sheetPainter(&sheet);
+    std::set<quint64> seen;
+    for (int kind = 1; kind <= kinds; ++kind) {
+        QImage tile(140, 150, QImage::Format_ARGB32);
+        tile.fill(Qt::white);
+        QPainter painter(&tile);
+        draw::SymbolPainter::paint(&painter, QRectF(10, 8, 120, 120), kind);
+        painter.end();
+        int dark = 0;
+        quint64 sum = 1469598103934665603ULL;
+        for (int y = 0; y < tile.height(); ++y) {
+            for (int x = 0; x < tile.width(); ++x) {
+                if (qGray(tile.pixel(x, y)) < 180) {
+                    ++dark;
+                    sum = sum * 1315423911ULL + static_cast<unsigned int>(x + y * 17 + kind);
+                }
+            }
+        }
+        if (dark < 20) {
+            if (error) {
+                *error = QString("图元 %1 没有画出符号").arg(kind);
+            }
+            return false;
+        }
+        if (!seen.insert(sum).second) {
+            if (error) {
+                *error = QString("图元 %1 与其他符号重复").arg(kind);
+            }
+            return false;
+        }
+        int col = (kind - 1) % 6;
+        int row = (kind - 1) / 6;
+        sheetPainter.drawImage(col * 150 + 5, row * 190 + 5, tile);
+    }
+    sheetPainter.end();
+    const QString path = "/tmp/arp-draw-symbols.png";
+    if (!sheet.save(path)) {
+        if (error) {
+            *error = utf8("符号图没有写出");
+        }
+        return false;
+    }
+    return true;
+}
+
+}
+
+class QuickEditWindow::PictureModel : public QAbstractTableModel {
+public:
+    explicit PictureModel(QObject* parent) : QAbstractTableModel(parent) {}
+
+    void resetRows(const std::vector<draw::PictureRow>& rows) {
+        beginResetModel();
+        rows_ = rows;
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const {
+        if (parent.isValid()) {
+            return 0;
+        }
+        return static_cast<int>(rows_.size());
+    }
+
+    int columnCount(const QModelIndex& parent = QModelIndex()) const {
+        if (parent.isValid()) {
+            return 0;
+        }
+        return 6;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
+            return QVariant();
+        }
+        switch (section) {
+        case 0:
+            return utf8("画面号");
+        case 1:
+            return utf8("画面名");
+        case 2:
+            return utf8("类型");
+        case 3:
+            return utf8("备注");
+        case 4:
+            return utf8("版本");
+        case 5:
+            return utf8("站号");
+        default:
+            return QVariant();
+        }
+    }
+
+    QVariant data(const QModelIndex& index, int role) const {
+        if (!index.isValid() || index.row() >= rowCount()) {
+            return QVariant();
+        }
+        const draw::PictureRow& row = rows_[index.row()];
+        if (role == Qt::TextAlignmentRole) {
+            return int(Qt::AlignVCenter | Qt::AlignLeft);
+        }
+        if (role != Qt::DisplayRole) {
+            return QVariant();
+        }
+        switch (index.column()) {
+        case 0:
+            return row.picId;
+        case 1:
+            return utf8(row.picName);
+        case 2:
+            return row.scenePicType;
+        case 3:
+            return utf8(row.remark);
+        case 4:
+            return utf8(row.picVersion);
+        case 5:
+            return row.siteId;
+        default:
+            return QVariant();
+        }
+    }
+
+private:
+    std::vector<draw::PictureRow> rows_;
+};
+
+class QuickEditWindow::ElementModel : public QAbstractTableModel {
+public:
+    explicit ElementModel(QObject* parent) : QAbstractTableModel(parent) {}
+
+    void resetRows(const std::vector<ElementDisplay>& rows) {
+        beginResetModel();
+        rows_ = rows;
+        endResetModel();
+    }
+
+    void setDisplay(int row, const ElementDisplay& display) {
+        if (row < 0 || row >= static_cast<int>(rows_.size())) {
+            return;
+        }
+        rows_[row] = display;
+        emit dataChanged(index(row, 0), index(row, columnCount() - 1));
+    }
+
+    int signalId(int row) const {
+        if (row < 0 || row >= static_cast<int>(rows_.size())) {
+            return 0;
+        }
+        return rows_[row].signalId;
+    }
+
+    int elemId(int row) const {
+        if (row < 0 || row >= static_cast<int>(rows_.size())) {
+            return 0;
+        }
+        return rows_[row].elemId;
+    }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const {
+        if (parent.isValid()) {
+            return 0;
+        }
+        return static_cast<int>(rows_.size());
+    }
+
+    int columnCount(const QModelIndex& parent = QModelIndex()) const {
+        if (parent.isValid()) {
+            return 0;
+        }
+        return 6;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
+            return QVariant();
+        }
+        switch (section) {
+        case 0:
+            return utf8("序号");
+        case 1:
+            return utf8("图元");
+        case 2:
+            return utf8("四遥");
+        case 3:
+            return utf8("信号");
+        case 4:
+            return utf8("点号");
+        case 5:
+            return utf8("名称");
+        default:
+            return QVariant();
+        }
+    }
+
+    QVariant data(const QModelIndex& index, int role) const {
+        if (!index.isValid() || index.row() >= rowCount()) {
+            return QVariant();
+        }
+        const ElementDisplay& row = rows_[index.row()];
+        if (role == Qt::ForegroundRole && !row.bound) {
+            return QColor("#8a6d1d");
+        }
+        if (role == Qt::TextAlignmentRole) {
+            return int(Qt::AlignVCenter | Qt::AlignLeft);
+        }
+        if (role != Qt::DisplayRole) {
+            return QVariant();
+        }
+        switch (index.column()) {
+        case 0:
+            return row.elemId;
+        case 1:
+            return row.symbol;
+        case 2:
+            return row.sig;
+        case 3:
+            return row.bound ? QVariant(row.signalId) : QVariant(utf8("—"));
+        case 4:
+            return row.point;
+        case 5:
+            return row.name;
+        default:
+            return QVariant();
+        }
+    }
+
+private:
+    std::vector<ElementDisplay> rows_;
+};
+
+QuickEditWindow::QuickEditWindow(arp_db::Session& session, QWidget* parent)
+    : QMainWindow(parent),
+      session_(session),
+      repo_(session),
+      pictureModel_(0),
+      elementModel_(0),
+      pictureView_(0),
+      elementView_(0),
+      library_(0),
+      canvas_(0),
+      picNameLabel_(0),
+      fileNameLabel_(0),
+      siteLabel_(0),
+      remarkEdit_(0),
+      typeEdit_(0),
+      versionEdit_(0),
+      symbolCombo_(0),
+      sigCombo_(0),
+      pointCombo_(0),
+      attrForm_(0),
+      logView_(0),
+      statusLabel_(0),
+      havePicture_(false),
+      pictureRow_(-1),
+      elementRow_(-1),
+      filling_(false),
+      reloading_(false),
+      dirty_(false),
+      shownSig_(0),
+      shownSignal_(0) {
+    buildUi();
+    std::string error;
+    if (!repo_.reload(&error)) {
+        setStatus(utf8(error.empty() ? "画面载入失败" : error), "statusAlarm");
+    }
+    reloadViews();
+}
+
+void QuickEditWindow::buildUi() {
+    setWindowTitle(utf8("图形组态快速编辑"));
+    QWidget* central = new QWidget(this);
+    central->setObjectName("quickEdit");
+    QVBoxLayout* root = new QVBoxLayout(central);
+
+    QMenu* fileMenu = menuBar()->addMenu(utf8("文件"));
+    QAction* saveAction = fileMenu->addAction(utf8("保存写回"));
+    QAction* reloadAction = fileMenu->addAction(utf8("从库重载"));
+    connect(saveAction, &QAction::triggered, this, &QuickEditWindow::onSave);
+    connect(reloadAction, &QAction::triggered, this, &QuickEditWindow::onReload);
+
+    pictureModel_ = new PictureModel(this);
+    elementModel_ = new ElementModel(this);
+    pictureView_ = new QTableView(central);
+    elementView_ = new QTableView(central);
+    pictureView_->setModel(pictureModel_);
+    elementView_->setModel(elementModel_);
+    QTableView* tables[2] = {pictureView_, elementView_};
+    for (int i = 0; i < 2; ++i) {
+        tables[i]->setSelectionBehavior(QAbstractItemView::SelectRows);
+        tables[i]->setSelectionMode(QAbstractItemView::SingleSelection);
+        tables[i]->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        tables[i]->setAlternatingRowColors(true);
+        tables[i]->verticalHeader()->hide();
+        tables[i]->horizontalHeader()->setStretchLastSection(true);
+        tables[i]->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    }
+    pictureView_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    elementView_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+
+    library_ = new QListWidget(central);
+    library_->setViewMode(QListView::ListMode);
+    library_->setIconSize(QSize(40, 40));
+    library_->setSpacing(4);
+    library_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    canvas_ = new DiagramCanvas(central);
+    QLabel* canvasHint = new QLabel(utf8("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
+    canvasHint->setWordWrap(true);
+
+    picNameLabel_ = new QLabel(central);
+    fileNameLabel_ = new QLabel(central);
+    siteLabel_ = new QLabel(central);
+    remarkEdit_ = new QLineEdit(central);
+    typeEdit_ = new QLineEdit(central);
+    versionEdit_ = new QLineEdit(central);
+    remarkEdit_->setObjectName("pictureRemark");
+    symbolCombo_ = new QComboBox(central);
+    sigCombo_ = new QComboBox(central);
+    pointCombo_ = new QComboBox(central);
+    sigCombo_->addItem(utf8("不绑定"), draw::SigNone);
+    sigCombo_->addItem(utf8("遥测"), draw::SigYc);
+    sigCombo_->addItem(utf8("遥信"), draw::SigYx);
+    sigCombo_->addItem(utf8("遥控"), draw::SigYk);
+    sigCombo_->addItem(utf8("遥调"), draw::SigYs);
+    sigCombo_->setToolTip(utf8("遥调写入已有点表 ARPSET（遥设）"));
+
+    QGroupBox* pictureBox = new QGroupBox(utf8("画面"), central);
+    QFormLayout* pictureForm = new QFormLayout(pictureBox);
+    pictureForm->addRow(utf8("画面名"), picNameLabel_);
+    pictureForm->addRow(utf8("文件名"), fileNameLabel_);
+    pictureForm->addRow(utf8("站号"), siteLabel_);
+    pictureForm->addRow(utf8("备注"), remarkEdit_);
+    pictureForm->addRow(utf8("类型"), typeEdit_);
+    pictureForm->addRow(utf8("版本"), versionEdit_);
+
+    QGroupBox* bindBox = new QGroupBox(utf8("图元绑定"), central);
+    QFormLayout* bindForm = new QFormLayout(bindBox);
+    bindForm->addRow(utf8("图元"), symbolCombo_);
+    bindForm->addRow(utf8("四遥"), sigCombo_);
+    bindForm->addRow(utf8("测点"), pointCombo_);
+
+    QGroupBox* attrBox = new QGroupBox(utf8("常用属性"), central);
+    attrForm_ = new QFormLayout(attrBox);
+
+    QWidget* formHost = new QWidget(central);
+    QVBoxLayout* formLayout = new QVBoxLayout(formHost);
+    formLayout->addWidget(pictureBox);
+    formLayout->addWidget(bindBox);
+    formLayout->addWidget(attrBox);
+    formLayout->addStretch(1);
+    QScrollArea* scroll = new QScrollArea(central);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(formHost);
+
+    QPushButton* saveButton = new QPushButton(utf8("保存写回"), central);
+    saveButton->setObjectName("saveButton");
+    QPushButton* reloadButton = new QPushButton(utf8("从库重载"), central);
+    QHBoxLayout* buttons = new QHBoxLayout();
+    buttons->addWidget(saveButton);
+    buttons->addWidget(reloadButton);
+    buttons->addStretch(1);
+
+    logView_ = new QPlainTextEdit(central);
+    logView_->setObjectName("writeLog");
+    logView_->setReadOnly(true);
+    logView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+
+    QWidget* picturePane = new QWidget(central);
+    QVBoxLayout* pictureLayout = new QVBoxLayout(picturePane);
+    pictureLayout->addWidget(new QLabel(utf8("画面"), picturePane));
+    pictureLayout->addWidget(pictureView_, 1);
+
+    QWidget* libraryPane = new QWidget(central);
+    QVBoxLayout* libraryLayout = new QVBoxLayout(libraryPane);
+    libraryLayout->addWidget(new QLabel(utf8("图元库"), libraryPane));
+    libraryLayout->addWidget(library_, 1);
+
+    QWidget* canvasPane = new QWidget(central);
+    QVBoxLayout* canvasLayout = new QVBoxLayout(canvasPane);
+    canvasLayout->addWidget(new QLabel(utf8("接线"), canvasPane));
+    canvasLayout->addWidget(canvasHint);
+    canvasLayout->addWidget(canvas_, 1);
+
+    QWidget* elementPane = new QWidget(central);
+    QVBoxLayout* elementLayout = new QVBoxLayout(elementPane);
+    elementLayout->addWidget(new QLabel(utf8("画面图元"), elementPane));
+    elementLayout->addWidget(elementView_, 1);
+
+    QWidget* editorPane = new QWidget(central);
+    QVBoxLayout* editorLayout = new QVBoxLayout(editorPane);
+    editorLayout->addWidget(scroll, 1);
+    editorLayout->addLayout(buttons);
+
+    QWidget* logPane = new QWidget(central);
+    QVBoxLayout* logLayout = new QVBoxLayout(logPane);
+    logLayout->addWidget(new QLabel(utf8("写回记录"), logPane));
+    logLayout->addWidget(logView_, 1);
+
+    QSplitter* left = new QSplitter(Qt::Vertical, central);
+    left->addWidget(picturePane);
+    left->addWidget(libraryPane);
+    left->setStretchFactor(0, 1);
+    left->setStretchFactor(1, 2);
+    left->setChildrenCollapsible(false);
+
+    QSplitter* center = new QSplitter(Qt::Vertical, central);
+    center->addWidget(canvasPane);
+    center->addWidget(elementPane);
+    center->setStretchFactor(0, 3);
+    center->setStretchFactor(1, 2);
+    center->setChildrenCollapsible(false);
+
+    QSplitter* right = new QSplitter(Qt::Vertical, central);
+    right->addWidget(editorPane);
+    right->addWidget(logPane);
+    right->setStretchFactor(0, 3);
+    right->setStretchFactor(1, 1);
+    right->setChildrenCollapsible(false);
+
+    QSplitter* outer = new QSplitter(Qt::Horizontal, central);
+    outer->addWidget(left);
+    outer->addWidget(center);
+    outer->addWidget(right);
+    outer->setStretchFactor(0, 2);
+    outer->setStretchFactor(1, 3);
+    outer->setStretchFactor(2, 2);
+    outer->setChildrenCollapsible(false);
+
+    statusLabel_ = new QLabel(central);
+    statusLabel_->setWordWrap(true);
+    root->addWidget(outer, 1);
+    root->addWidget(statusLabel_);
+    setCentralWidget(central);
+
+    connect(pictureView_->selectionModel(), &QItemSelectionModel::currentRowChanged,
+            this, &QuickEditWindow::onPictureChanged);
+    connect(elementView_->selectionModel(), &QItemSelectionModel::currentRowChanged,
+            this, &QuickEditWindow::onElementChanged);
+    connect(symbolCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onSymbolChanged(int)));
+    connect(sigCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onSigTypeChanged(int)));
+    connect(pointCombo_, SIGNAL(currentIndexChanged(int)), this, SLOT(onPointChanged(int)));
+    connect(library_, &QListWidget::itemClicked, this, &QuickEditWindow::onLibraryActivated);
+    connect(canvas_, &DiagramCanvas::elementActivated, this, &QuickEditWindow::onCanvasActivated);
+    connect(canvas_, &DiagramCanvas::elementMoved, this, &QuickEditWindow::onCanvasMoved);
+    connect(remarkEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
+    connect(typeEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
+    connect(versionEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
+    connect(saveButton, &QPushButton::clicked, this, &QuickEditWindow::onSave);
+    connect(reloadButton, &QPushButton::clicked, this, &QuickEditWindow::onReload);
+    setStatus(utf8("内存库可替换为 arp_db::Session::exec。保存后走 DBMODIFYVERSION。"), "statusMaintain");
+}
+
+void QuickEditWindow::setStatus(const QString& text, const QString& role) {
+    statusLabel_->setObjectName(role);
+    statusLabel_->setText(text);
+    statusLabel_->style()->unpolish(statusLabel_);
+    statusLabel_->style()->polish(statusLabel_);
+}
+
+void QuickEditWindow::appendTrace(const std::vector<draw::ExecTrace>& trace) {
+    for (size_t i = 0; i < trace.size(); ++i) {
+        logView_->appendPlainText(brief_sql(trace[i].statement));
+        logView_->appendPlainText(utf8("结果 ") + QString::number(trace[i].code) + utf8("，行 ") +
+                                   QString::number(trace[i].affected) +
+                                   (trace[i].message.empty() ? QString() : utf8(" ") + utf8(trace[i].message)));
+    }
+}
+
+void QuickEditWindow::rebuildLibrary() {
+    QSignalBlocker blockCombo(symbolCombo_);
+    library_->clear();
+    symbolCombo_->clear();
+    const std::vector<draw::SymbolRow>& symbols = repo_.symbols();
+    for (size_t i = 0; i < symbols.size(); ++i) {
+        QPixmap pixmap(48, 48);
+        pixmap.fill(Qt::white);
+        QPainter painter(&pixmap);
+        draw::SymbolPainter::paint(&painter, QRectF(4, 4, 40, 40), symbols[i].graType);
+        painter.end();
+        QListWidgetItem* item = new QListWidgetItem(QIcon(pixmap), utf8(symbols[i].graName), library_);
+        item->setData(Qt::UserRole, symbols[i].graId);
+        QString group = symbols[i].grpId == 2 ? utf8("新能源") : utf8("一次设备");
+        item->setToolTip(group + utf8("  ") + utf8(symbols[i].remark));
+        symbolCombo_->addItem(utf8(symbols[i].graName), symbols[i].graId);
+    }
+}
+
+void QuickEditWindow::reloadViews() {
+    int keepId = havePicture_ ? editing_.picId : -1;
+    reloading_ = true;
+    pictureModel_->resetRows(repo_.pictures());
+    rebuildLibrary();
+    int row = 0;
+    const std::vector<draw::PictureRow>& pictures = repo_.pictures();
+    for (size_t i = 0; i < pictures.size(); ++i) {
+        if (pictures[i].picId == keepId) {
+            row = static_cast<int>(i);
+            break;
+        }
+    }
+    if (!pictures.empty()) {
+        pictureView_->selectRow(row);
+    }
+    reloading_ = false;
+    if (pictures.empty()) {
+        havePicture_ = false;
+        setStatus(utf8("没有画面数据"), "statusMaintain");
+        return;
+    }
+    showPicture(row);
+}
+
+void QuickEditWindow::showPicture(int row) {
+    const std::vector<draw::PictureRow>& pictures = repo_.pictures();
+    if (row < 0 || row >= static_cast<int>(pictures.size())) {
+        havePicture_ = false;
+        return;
+    }
+    filling_ = true;
+    pictureRow_ = row;
+    editing_ = pictures[row];
+    havePicture_ = true;
+    pending_.clear();
+    shownSig_ = 0;
+    shownSignal_ = 0;
+    picNameLabel_->setText(utf8(editing_.picName));
+    fileNameLabel_->setText(utf8(editing_.picFileName));
+    siteLabel_->setText(QString::number(editing_.siteId));
+    remarkEdit_->setText(utf8(editing_.remark));
+    typeEdit_->setText(QString::number(editing_.scenePicType));
+    versionEdit_->setText(utf8(editing_.picVersion));
+    std::vector<ElementDisplay> displays;
+    for (size_t i = 0; i < editing_.elements.size(); ++i) {
+        displays.push_back(make_display(editing_.elements[i], repo_));
+    }
+    elementModel_->resetRows(displays);
+    canvas_->setItems(editing_.elements, repo_.symbols());
+    if (!editing_.elements.empty()) {
+        elementView_->selectRow(0);
+        showElement(0);
+    } else {
+        elementRow_ = -1;
+        clearElementForm();
+    }
+    filling_ = false;
+    dirty_ = false;
+}
+
+void QuickEditWindow::clearElementForm() {
+    QSignalBlocker blockSymbol(symbolCombo_);
+    QSignalBlocker blockSig(sigCombo_);
+    QSignalBlocker blockPoint(pointCombo_);
+    symbolCombo_->setCurrentIndex(-1);
+    sigCombo_->setCurrentIndex(0);
+    pointCombo_->clear();
+    shownSig_ = 0;
+    shownSignal_ = 0;
+    refillAttributes();
+}
+
+void QuickEditWindow::refillPoints(int sigType, int signalId) {
+    QSignalBlocker blocker(pointCombo_);
+    pointCombo_->clear();
+    if (sigType == draw::SigNone) {
+        pointCombo_->setEnabled(false);
+        return;
+    }
+    pointCombo_->setEnabled(true);
+    int select = -1;
+    const std::vector<draw::PointRow>& points = repo_.points();
+    for (size_t i = 0; i < points.size(); ++i) {
+        if (points[i].sigType != sigType) {
+            continue;
+        }
+        QString label = QString::number(points[i].pointId) + "  " + utf8(points[i].name);
+        pointCombo_->addItem(label, points[i].signalId);
+        if (points[i].signalId == signalId) {
+            select = pointCombo_->count() - 1;
+        }
+    }
+    if (select >= 0) {
+        pointCombo_->setCurrentIndex(select);
+    } else if (pointCombo_->count() > 0) {
+        pointCombo_->setCurrentIndex(0);
+    }
+}
+
+void QuickEditWindow::refillAttributes() {
+    while (attrForm_->count() > 0) {
+        QLayoutItem* child = attrForm_->takeAt(0);
+        if (!child) {
+            break;
+        }
+        if (QWidget* widget = child->widget()) {
+            delete widget;
+        }
+        delete child;
+    }
+    const draw::AttrDef* attrs = draw::attributes_for(shownSig_);
+    if (!attrs || shownSignal_ <= 0) {
+        return;
+    }
+    const draw::PointRow* point = repo_.point(shownSig_, shownSignal_);
+    std::map<std::string, std::string> values;
+    if (point) {
+        values = point->fields;
+    }
+    for (size_t i = 0; i < pending_.size(); ++i) {
+        if (pending_[i].sigType == shownSig_ && pending_[i].signalId == shownSignal_) {
+            for (size_t f = 0; f < pending_[i].fields.size(); ++f) {
+                values[pending_[i].fields[f].column] = pending_[i].fields[f].value;
+            }
+        }
+    }
+    for (int i = 0; attrs[i].column; ++i) {
+        QLineEdit* edit = new QLineEdit(attrForm_->parentWidget());
+        edit->setObjectName(QString("attr_") + attrs[i].column);
+        std::map<std::string, std::string>::const_iterator found = values.find(attrs[i].column);
+        if (found != values.end()) {
+            edit->setText(utf8(found->second));
+        }
+        connect(edit, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
+        attrForm_->addRow(utf8(attrs[i].label), edit);
+    }
+}
+
+void QuickEditWindow::stashAttributes() {
+    if (shownSig_ <= 0 || shownSignal_ <= 0) {
+        return;
+    }
+    const draw::AttrDef* attrs = draw::attributes_for(shownSig_);
+    if (!attrs) {
+        return;
+    }
+    draw::PointUpdate update;
+    update.sigType = shownSig_;
+    update.signalId = shownSignal_;
+    for (int i = 0; attrs[i].column; ++i) {
+        QLineEdit* edit = findChild<QLineEdit*>(QString("attr_") + attrs[i].column);
+        if (!edit) {
+            continue;
+        }
+        draw::FieldValue field;
+        field.column = attrs[i].column;
+        field.value = edit->text().trimmed().toStdString();
+        field.text = attrs[i].isText != 0;
+        update.fields.push_back(field);
+    }
+    bool replaced = false;
+    for (size_t i = 0; i < pending_.size(); ++i) {
+        if (pending_[i].sigType == update.sigType && pending_[i].signalId == update.signalId) {
+            pending_[i] = update;
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        pending_.push_back(update);
+    }
+}
+
+void QuickEditWindow::stashElement() {
+    if (elementRow_ < 0 || elementRow_ >= static_cast<int>(editing_.elements.size())) {
+        return;
+    }
+    draw::ElementBind& element = editing_.elements[elementRow_];
+    if (symbolCombo_->currentIndex() >= 0) {
+        element.graId = symbolCombo_->currentData().toInt();
+    }
+    element.sigType = sigCombo_->currentData().toInt();
+    if (element.sigType == draw::SigNone) {
+        element.signalId = 0;
+    } else {
+        element.signalId = pointCombo_->currentData().toInt();
+    }
+    stashAttributes();
+}
+
+void QuickEditWindow::refreshElementRow() {
+    if (elementRow_ < 0 || elementRow_ >= static_cast<int>(editing_.elements.size())) {
+        return;
+    }
+    elementModel_->setDisplay(elementRow_, make_display(editing_.elements[elementRow_], repo_));
+}
+
+void QuickEditWindow::refreshCanvas() {
+    int selected = canvas_->selectedElemId();
+    canvas_->setItems(editing_.elements, repo_.symbols());
+    canvas_->setSelectedElemId(selected);
+}
+
+void QuickEditWindow::showElement(int row) {
+    if (row < 0 || row >= static_cast<int>(editing_.elements.size())) {
+        elementRow_ = -1;
+        clearElementForm();
+        return;
+    }
+    filling_ = true;
+    elementRow_ = row;
+    const draw::ElementBind& element = editing_.elements[row];
+    int symbolIndex = symbolCombo_->findData(element.graId);
+    symbolCombo_->setCurrentIndex(symbolIndex);
+    int sigIndex = sigCombo_->findData(element.sigType);
+    sigCombo_->setCurrentIndex(sigIndex < 0 ? 0 : sigIndex);
+    refillPoints(element.sigType, element.signalId);
+    shownSig_ = element.sigType;
+    shownSignal_ = element.sigType == draw::SigNone ? 0 : pointCombo_->currentData().toInt();
+    refillAttributes();
+    canvas_->setSelectedElemId(element.elemId);
+    filling_ = false;
+}
+
+void QuickEditWindow::onPictureChanged(const QModelIndex& current, const QModelIndex&) {
+    if (reloading_ || filling_ || !current.isValid()) {
+        return;
+    }
+    if (current.row() == pictureRow_) {
+        return;
+    }
+    if (dirty_) {
+        QMessageBox::StandardButton answer = QMessageBox::question(
+            this, utf8("未写回"), utf8("当前画面的修改还没有写回，要放弃吗？"));
+        if (answer != QMessageBox::Yes) {
+            reloading_ = true;
+            pictureView_->selectRow(pictureRow_);
+            reloading_ = false;
+            return;
+        }
+    }
+    showPicture(current.row());
+}
+
+void QuickEditWindow::onElementChanged(const QModelIndex& current, const QModelIndex&) {
+    if (reloading_ || filling_ || !current.isValid()) {
+        return;
+    }
+    if (current.row() == elementRow_) {
+        return;
+    }
+    stashElement();
+    showElement(current.row());
+}
+
+void QuickEditWindow::onSymbolChanged(int) {
+    if (filling_ || reloading_ || elementRow_ < 0) {
+        return;
+    }
+    editing_.elements[elementRow_].graId = symbolCombo_->currentData().toInt();
+    dirty_ = true;
+    refreshElementRow();
+    refreshCanvas();
+}
+
+void QuickEditWindow::onSigTypeChanged(int) {
+    if (filling_ || reloading_ || elementRow_ < 0) {
+        return;
+    }
+    stashAttributes();
+    int sigType = sigCombo_->currentData().toInt();
+    editing_.elements[elementRow_].sigType = sigType;
+    filling_ = true;
+    refillPoints(sigType, 0);
+    int signalId = sigType == draw::SigNone ? 0 : pointCombo_->currentData().toInt();
+    editing_.elements[elementRow_].signalId = signalId;
+    shownSig_ = sigType;
+    shownSignal_ = signalId;
+    refillAttributes();
+    filling_ = false;
+    dirty_ = true;
+    refreshElementRow();
+}
+
+void QuickEditWindow::onPointChanged(int) {
+    if (filling_ || reloading_ || elementRow_ < 0) {
+        return;
+    }
+    stashAttributes();
+    int signalId = pointCombo_->currentData().toInt();
+    editing_.elements[elementRow_].signalId = signalId;
+    shownSig_ = sigCombo_->currentData().toInt();
+    shownSignal_ = signalId;
+    refillAttributes();
+    dirty_ = true;
+    refreshElementRow();
+}
+
+void QuickEditWindow::onLibraryActivated(QListWidgetItem* item) {
+    if (filling_ || !item || elementRow_ < 0) {
+        return;
+    }
+    int graId = item->data(Qt::UserRole).toInt();
+    editing_.elements[elementRow_].graId = graId;
+    QSignalBlocker blocker(symbolCombo_);
+    symbolCombo_->setCurrentIndex(symbolCombo_->findData(graId));
+    dirty_ = true;
+    refreshElementRow();
+    refreshCanvas();
+}
+
+void QuickEditWindow::onCanvasActivated(int elemId) {
+    for (int row = 0; row < elementModel_->rowCount(); ++row) {
+        if (elementModel_->elemId(row) == elemId) {
+            if (row != elementRow_) {
+                elementView_->selectRow(row);
+            }
+            return;
+        }
+    }
+}
+
+void QuickEditWindow::onCanvasMoved(int elemId, int x, int y) {
+    for (size_t i = 0; i < editing_.elements.size(); ++i) {
+        if (editing_.elements[i].elemId == elemId) {
+            editing_.elements[i].x = x;
+            editing_.elements[i].y = y;
+            dirty_ = true;
+            return;
+        }
+    }
+}
+
+void QuickEditWindow::onMetaEdited() {
+    if (!filling_) {
+        dirty_ = true;
+    }
+}
+
+bool QuickEditWindow::collect(draw::SaveRequest* request, QString* error) {
+    if (!havePicture_) {
+        if (error) {
+            *error = utf8("没有选中画面");
+        }
+        return false;
+    }
+    stashElement();
+    bool typeOk = false;
+    int picType = typeEdit_->text().trimmed().toInt(&typeOk);
+    if (!typeOk) {
+        if (error) {
+            *error = utf8("画面类型需要数字");
+        }
+        return false;
+    }
+    request->picId = editing_.picId;
+    request->remark = remarkEdit_->text().trimmed().toStdString();
+    request->scenePicType = picType;
+    request->picVersion = versionEdit_->text().trimmed().toStdString();
+    request->elements = editing_.elements;
+    request->points = pending_;
+    return true;
+}
+
+void QuickEditWindow::onSave() {
+    draw::SaveRequest request;
+    QString error;
+    if (!collect(&request, &error)) {
+        setStatus(error, "statusAlarm");
+        return;
+    }
+    draw::SaveResult result;
+    if (!repo_.save(request, &result) || !result.ok) {
+        appendTrace(result.trace);
+        setStatus(utf8(result.error.empty() ? "写回失败" : result.error), "statusAlarm");
+        return;
+    }
+    appendTrace(result.trace);
+    if (!result.changed) {
+        setStatus(utf8("没有改动，未写版本通道"), "statusMaintain");
+        return;
+    }
+    dirty_ = false;
+    reloadViews();
+    setStatus(utf8("已写回。版本通道 修改标志=") + QString::number(result.version.modifyFlag) +
+                  utf8(" 库版本=") + utf8(result.version.dbVersion) + utf8(" 修改结果=") +
+                  QString::number(result.version.modifyResult),
+              "statusNormal");
+}
+
+void QuickEditWindow::onReload() {
+    if (dirty_) {
+        QMessageBox::StandardButton answer = QMessageBox::question(
+            this, utf8("未写回"), utf8("当前修改还没有写回，要放弃并重载吗？"));
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+    }
+    std::string error;
+    if (!repo_.reload(&error)) {
+        setStatus(utf8(error.empty() ? "重载失败" : error), "statusAlarm");
+        return;
+    }
+    dirty_ = false;
+    reloadViews();
+    setStatus(utf8("已从库重载"), "statusNormal");
+}
+
+bool QuickEditWindow::smoke(QString* error) {
+    if (pictureModel_->rowCount() < 1) {
+        if (error) {
+            *error = utf8("没有样例画面");
+        }
+        return false;
+    }
+    showPicture(0);
+    int ycRow = -1;
+    for (int row = 0; row < elementModel_->rowCount(); ++row) {
+        if (elementModel_->signalId(row) == 101) {
+            ycRow = row;
+        }
+    }
+    if (ycRow < 0) {
+        if (error) {
+            *error = utf8("样例画面没有遥测图元");
+        }
+        return false;
+    }
+    elementView_->selectRow(ycRow);
+    remarkEdit_->setText(utf8("样例画面-已改"));
+    QLineEdit* scale = findChild<QLineEdit*>("attr_SCALE");
+    if (!scale) {
+        if (error) {
+            *error = utf8("没有系数输入");
+        }
+        return false;
+    }
+    scale->setText("2.5");
+    onSave();
+    if (!statusLabel_->text().contains(utf8("修改标志=1")) || !statusLabel_->text().contains(utf8("修改结果=0"))) {
+        if (error) {
+            *error = statusLabel_->text();
+        }
+        return false;
+    }
+    const draw::PointRow* point = repo_.point(draw::SigYc, 101);
+    const draw::PictureRow* picture = repo_.picture(1);
+    if (!point || point->fields.at("SCALE") != "2.5" || !picture || picture->remark != "样例画面-已改") {
+        if (error) {
+            *error = utf8("界面写回没有进点表或画面");
+        }
+        return false;
+    }
+    elementView_->selectRow(ycRow);
+    scale = findChild<QLineEdit*>("attr_SCALE");
+    if (!scale || scale->text() != "2.5" || remarkEdit_->text() != utf8("样例画面-已改")) {
+        if (error) {
+            *error = utf8("写回后界面没有重读");
+        }
+        return false;
+    }
+    onSave();
+    if (!statusLabel_->text().contains(utf8("没有改动"))) {
+        if (error) {
+            *error = statusLabel_->text();
+        }
+        return false;
+    }
+    resize(1440, 900);
+    show();
+    QApplication::processEvents();
+    for (int row = 0; row < pictureModel_->rowCount() && row < 2; ++row) {
+        showPicture(row);
+        QApplication::processEvents();
+        const QImage windowShot = grab().toImage();
+        const QImage canvasShot = canvas_->grab().toImage();
+        windowShot.save(QString("/tmp/arp-draw-window-%1.png").arg(row + 1));
+        canvasShot.save(QString("/tmp/arp-draw-canvas-%1.png").arg(row + 1));
+    }
+    return render_symbol_sheet(error);
+}
