@@ -1,0 +1,100 @@
+cmake_minimum_required(VERSION 3.5)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(arp_canvas LANGUAGES CXX)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+    set(CMAKE_AUTOMOC ON)
+    find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
+endif()
+
+if(NOT Qt5_FOUND)
+    find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
+endif()
+
+if(NOT CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 11)
+    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+    set(CMAKE_CXX_EXTENSIONS OFF)
+endif()
+
+if(NOT CMAKE_AUTOMOC)
+    set(CMAKE_AUTOMOC ON)
+endif()
+
+set(ARP_CANVAS_HEADERS
+    include/arp_canvas/picture_records.h
+    include/arp_canvas/signal_point_records.h
+    include/arp_canvas/point_binding.h
+    include/arp_canvas/canvas_scene_data.h
+    include/arp_canvas/canvas_document.h
+    include/arp_canvas/mock_canvas_data.h
+    include/arp_canvas/layer_list_model.h
+    include/arp_canvas/point_bind_panel.h
+    include/arp_canvas/wiring_scene.h
+    include/arp_canvas/wiring_canvas_view.h
+    include/arp_canvas/wiring_canvas_widget.h
+    include/arp_canvas/canvas_window.h
+    include/arp_canvas/canvas_db_session.h
+    include/arp_canvas/canvas_version_channel.h
+    include/arp_canvas/canvas_save_service.h
+    include/arp_canvas/canvas_i18n.h
+    include/arp_canvas/cfg_equip_records.h
+    include/arp_canvas/chart_schema_records.h
+    include/arp_canvas/chart_data_service.h
+    include/arp_canvas/chart_bind_panel.h
+    include/arp_canvas/equip_point_catalog.h
+    include/arp_canvas/same_model_copy_service.h
+    include/arp_canvas/same_model_copy_panel.h
+    include/arp_canvas/symbol_policy_records.h
+    include/arp_canvas/element_decision.h
+    include/arp_canvas/decision_policy_codec.h
+    include/arp_canvas/decision_signal_panel.h
+    include/arp_canvas/decision_appearance.h
+    include/arp_canvas/symbol_canvas_display_link.h
+)
+
+set(ARP_CANVAS_SOURCES
+    src/canvas_scene_data.cpp
+    src/canvas_document.cpp
+    src/signal_point_records.cpp
+    src/mock_canvas_data.cpp
+    src/layer_list_model.cpp
+    src/point_bind_panel.cpp
+    src/wiring_scene.cpp
+    src/wiring_canvas_view.cpp
+    src/wiring_canvas_widget.cpp
+    src/canvas_window.cpp
+    src/canvas_db_session.cpp
+    src/canvas_version_channel.cpp
+    src/canvas_save_service.cpp
+    src/equip_point_catalog.cpp
+    src/chart_data_service.cpp
+    src/chart_bind_panel.cpp
+    src/same_model_copy_service.cpp
+    src/same_model_copy_panel.cpp
+    src/decision_policy_codec.cpp
+    src/decision_signal_panel.cpp
+    src/decision_appearance.cpp
+)
+
+add_library(arp_canvas STATIC
+    ${ARP_CANVAS_HEADERS}
+    ${ARP_CANVAS_SOURCES}
+)
+
+target_include_directories(arp_canvas
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(arp_canvas
+    PUBLIC Qt5::Core Qt5::Widgets
+)
+
+target_compile_options(arp_canvas PRIVATE -Wall -Wextra)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_canvas_demo demo/main.cpp)
+    target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)
+endif()

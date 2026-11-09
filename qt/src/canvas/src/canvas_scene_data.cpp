@@ -1,0 +1,215 @@
+#include "arp_canvas/canvas_scene_data.h"
+
+#include "arp_canvas/canvas_i18n.h"
+
+#include <QDataStream>
+
+namespace arp {
+namespace canvas {
+
+const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
+const quint32 CanvasSceneData::kFormatVersion = 6;
+const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
+
+CanvasSceneData::CanvasSceneData() {}
+
+PointBinding *CanvasSceneData::bindingForElement(const QString &elementId)
+{
+    for (int i = 0; i < bindings_.size(); ++i) {
+        if (bindings_.at(i).elementId == elementId) {
+            return &bindings_[i];
+        }
+    }
+    return 0;
+}
+
+const PointBinding *CanvasSceneData::bindingForElement(const QString &elementId) const
+{
+    for (int i = 0; i < bindings_.size(); ++i) {
+        if (bindings_.at(i).elementId == elementId) {
+            return &bindings_.at(i);
+        }
+    }
+    return 0;
+}
+
+void CanvasSceneData::setBinding(const PointBinding &binding)
+{
+    PointBinding *existing = bindingForElement(binding.elementId);
+    if (existing != 0) {
+        *existing = binding;
+        return;
+    }
+    bindings_.append(binding);
+}
+
+void CanvasSceneData::removeBinding(const QString &elementId)
+{
+    for (int i = bindings_.size() - 1; i >= 0; --i) {
+        if (bindings_.at(i).elementId == elementId) {
+            bindings_.removeAt(i);
+        }
+    }
+}
+
+void CanvasSceneData::ensureDefaultLayers()
+{
+    if (!layers_.isEmpty()) {
+        return;
+    }
+    CanvasLayer layer;
+    layer.id = QString::fromLatin1("layer-default");
+    layer.name = canvasTr("Default Layer");
+    layer.visible = true;
+    layer.locked = false;
+    layer.zOrder = 0;
+    layers_.append(layer);
+}
+
+bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *errorMessage)
+{
+    layers_.clear();
+    elements_.clear();
+    wires_.clear();
+    bindings_.clear();
+
+    if (qtContent.isEmpty()) {
+        ensureDefaultLayers();
+        return true;
+    }
+
+    QDataStream stream(qtContent);
+    stream.setVersion(QDataStream::Qt_5_0);
+
+    quint32 magic = 0;
+    quint32 version = 0;
+    stream >> magic >> version;
+    if (stream.status() != QDataStream::Ok || magic != kFormatMagic
+        || (version != kFormatVersion && version != 5 && version != 4 && version != 3 && version != 2
+            && version != kFormatVersionLegacy)) {
+        if (errorMessage != 0) {
+            *errorMessage = canvasTr("Invalid QTCONTENT format");
+        }
+        return false;
+    }
+
+    qint32 layerCount = 0;
+    stream >> layerCount;
+    for (qint32 i = 0; i < layerCount; ++i) {
+        CanvasLayer layer;
+        stream >> layer.id >> layer.name >> layer.visible >> layer.locked >> layer.zOrder;
+        layers_.append(layer);
+    }
+
+    qint32 elementCount = 0;
+    stream >> elementCount;
+    for (qint32 i = 0; i < elementCount; ++i) {
+        CanvasElement element;
+        stream >> element.id >> element.layerId >> element.kind >> element.label;
+        stream >> element.x >> element.y;
+        if (version >= 2) {
+            stream >> element.equipId;
+        }
+        if (version >= 5) {
+            qint32 chartKind = 0;
+            stream >> chartKind >> element.chart.analogSignalId >> element.chart.storeMode
+                >> element.chart.storePeriod >> element.chart.dayStoreId >> element.chart.linkId;
+            element.chart.kind = static_cast<ChartElementKind>(chartKind);
+        } else if (version == 4) {
+            qint32 chartKind = 0;
+            qint64 dummy = 0;
+            stream >> chartKind >> dummy >> element.chart.linkId >> dummy >> dummy >> dummy >> dummy;
+            element.chart.kind = static_cast<ChartElementKind>(chartKind);
+        }
+        if (version >= 6) {
+            qint32 sk = 0;
+            stream >> sk >> element.decision.signalId >> element.decision.GRPID
+                >> element.decision.policyRowId >> element.decision.POLID >> element.decision.symbolFileId;
+            element.decision.signalKind = static_cast<PointTableKind>(sk);
+        }
+        elements_.append(element);
+    }
+
+    qint32 wireCount = 0;
+    stream >> wireCount;
+    for (qint32 i = 0; i < wireCount; ++i) {
+        CanvasWire wire;
+        stream >> wire.id >> wire.layerId >> wire.fromElementId >> wire.fromPort;
+        stream >> wire.toElementId >> wire.toPort;
+        wires_.append(wire);
+    }
+
+    qint32 bindCount = 0;
+    stream >> bindCount;
+    for (qint32 i = 0; i < bindCount; ++i) {
+        PointBinding binding;
+        qint32 kind = 0;
+        stream >> binding.elementId >> kind >> binding.signalId >> binding.signalName;
+        stream >> binding.pointId;
+        if (version >= 2) {
+            stream >> binding.equipId;
+        }
+        if (version >= 3) {
+            stream >> binding.unitId >> binding.unitModelId;
+        }
+        binding.tableKind = static_cast<PointTableKind>(kind);
+        bindings_.append(binding);
+    }
+
+    if (stream.status() != QDataStream::Ok) {
+        if (errorMessage != 0) {
+            *errorMessage = canvasTr("Failed to read QTCONTENT");
+        }
+        return false;
+    }
+    ensureDefaultLayers();
+    return true;
+}
+
+QByteArray CanvasSceneData::toQtContent() const
+{
+    QByteArray bytes;
+    QDataStream stream(&bytes, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_0);
+
+    stream << kFormatMagic << kFormatVersion;
+
+    stream << static_cast<qint32>(layers_.size());
+    for (int i = 0; i < layers_.size(); ++i) {
+        const CanvasLayer &layer = layers_.at(i);
+        stream << layer.id << layer.name << layer.visible << layer.locked << layer.zOrder;
+    }
+
+    stream << static_cast<qint32>(elements_.size());
+    for (int i = 0; i < elements_.size(); ++i) {
+        const CanvasElement &element = elements_.at(i);
+        stream << element.id << element.layerId << element.kind << element.label;
+        stream << element.x << element.y << element.equipId;
+        stream << static_cast<qint32>(element.chart.kind) << element.chart.analogSignalId
+               << element.chart.storeMode << element.chart.storePeriod << element.chart.dayStoreId
+               << element.chart.linkId;
+        stream << static_cast<qint32>(element.decision.signalKind) << element.decision.signalId
+               << element.decision.GRPID << element.decision.policyRowId << element.decision.POLID
+               << element.decision.symbolFileId;
+    }
+
+    stream << static_cast<qint32>(wires_.size());
+    for (int i = 0; i < wires_.size(); ++i) {
+        const CanvasWire &wire = wires_.at(i);
+        stream << wire.id << wire.layerId << wire.fromElementId << wire.fromPort;
+        stream << wire.toElementId << wire.toPort;
+    }
+
+    stream << static_cast<qint32>(bindings_.size());
+    for (int i = 0; i < bindings_.size(); ++i) {
+        const PointBinding &binding = bindings_.at(i);
+        stream << binding.elementId << static_cast<qint32>(binding.tableKind) << binding.signalId;
+        stream << binding.signalName << binding.pointId << binding.equipId << binding.unitId
+               << binding.unitModelId;
+    }
+
+    return bytes;
+}
+
+} // namespace canvas
+} // namespace arp
