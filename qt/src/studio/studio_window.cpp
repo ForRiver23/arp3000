@@ -15,9 +15,14 @@
 #include <QApplication>
 #include <QEvent>
 #include <QFontMetrics>
+#include <QFrame>
+#include <QHeaderView>
 #include <QList>
 #include <QMessageBox>
+#include <QScrollArea>
 #include <QSet>
+#include <QSizePolicy>
+#include <QStyle>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
@@ -118,6 +123,15 @@ StudioWindow::StudioWindow(QWidget* parent)
     m_tree->setObjectName(QString::fromLatin1("tree.assets"));
     m_tree->setHeaderHidden(true);
     m_tree->setUniformRowHeights(true);
+    m_tree->setTextElideMode(Qt::ElideNone);
+    m_tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_tree->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_tree->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    if (m_tree->header() != nullptr) {
+        m_tree->header()->setStretchLastSection(false);
+        m_tree->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    }
     QTreeWidgetItem* header = new QTreeWidgetItem;
     header->setText(0, StudioUi::tr("厂站 / 间隔 / 设备 / 装置"));
     m_tree->setHeaderItem(header);
@@ -140,6 +154,18 @@ StudioWindow::StudioWindow(QWidget* parent)
     rightLayout->addWidget(heading);
     rightLayout->addWidget(m_stack, 1);
 
+    const QFontMetrics metrics(font());
+    const int row = metrics.height() + StudioStyle::gap() * 2;
+    const int treeMin = StudioStyle::textWidth(StudioUi::tr("厂站")) + StudioStyle::gap() * 4;
+    const int pageMin = StudioStyle::fieldWidth();
+    const int pageMinHeight = metrics.height() * 8;
+    treePane->setMinimumWidth(treeMin);
+    treePane->setMinimumHeight(pageMinHeight);
+    m_tree->setMinimumWidth(treeMin);
+    right->setMinimumWidth(pageMin);
+    right->setMinimumHeight(pageMinHeight);
+    m_stack->setMinimumWidth(pageMin);
+
     m_splitter = new QSplitter(Qt::Horizontal, this);
     m_splitter->setObjectName(QString::fromLatin1("split.main"));
     m_splitter->addWidget(treePane);
@@ -147,11 +173,32 @@ StudioWindow::StudioWindow(QWidget* parent)
     m_splitter->setStretchFactor(0, 1);
     m_splitter->setStretchFactor(1, 3);
     m_splitter->setChildrenCollapsible(false);
-    setCentralWidget(m_splitter);
+    m_splitter->setMinimumWidth(treeMin + pageMin);
+    m_splitter->setMinimumHeight(pageMinHeight);
+
+    QScrollArea* shellScroll = new QScrollArea(this);
+    shellScroll->setObjectName(QString::fromLatin1("shell.scroll"));
+    shellScroll->setFrameShape(QFrame::NoFrame);
+    shellScroll->setWidgetResizable(true);
+    shellScroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    shellScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    shellScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    shellScroll->setWidget(m_splitter);
+    setCentralWidget(shellScroll);
 
     QToolBar* bar = addToolBar(StudioUi::tr("页面"));
     bar->setObjectName(QString::fromLatin1("nav.bar"));
     bar->setMovable(false);
+    bar->setFloatable(false);
+    bar->setAllowedAreas(Qt::TopToolBarArea);
+    menuBar()->setMinimumHeight(qMax(1, menuBar()->sizeHint().height()));
+
+    QWidget* navHost = new QWidget(bar);
+    navHost->setObjectName(QString::fromLatin1("nav.host"));
+    QHBoxLayout* navLayout = new QHBoxLayout(navHost);
+    StudioStyle::polish(navLayout);
+    navLayout->setContentsMargins(0, 0, 0, 0);
+    navLayout->setSizeConstraint(QLayout::SetMinimumSize);
     QMenu* pageMenu = menuBar()->addMenu(StudioUi::tr("页面"));
     pageMenu->setObjectName(QString::fromLatin1("menu.pages"));
     QMenu* fileMenu = menuBar()->addMenu(StudioUi::tr("文件"));
@@ -186,12 +233,15 @@ StudioWindow::StudioWindow(QWidget* parent)
         "nav.dbmaint", "nav.realtime"
     };
     for (int i = 0; i < kStudioPageCount; ++i) {
-        QPushButton* button = new QPushButton(studioPageTitle(i), bar);
+        QPushButton* button = new QPushButton(studioPageTitle(i), navHost);
         button->setObjectName(QString::fromLatin1(names[i]));
         button->setCheckable(true);
         button->setProperty("pageIndex", i);
+        button->setMinimumWidth(StudioStyle::textWidth(studioPageTitle(i)) + StudioStyle::gap() * 4);
+        button->setMinimumHeight(row);
+        button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         connect(button, SIGNAL(clicked(bool)), this, SLOT(onShowPage()));
-        m_toolActions.append(bar->addWidget(button));
+        navLayout->addWidget(button);
         m_nav.append(button);
 
         QAction* action = pageMenu->addAction(studioPageTitle(i));
@@ -200,6 +250,23 @@ StudioWindow::StudioWindow(QWidget* parent)
         connect(action, SIGNAL(triggered()), this, SLOT(onShowPage()));
         m_navActions.append(action);
     }
+    navLayout->addStretch(1);
+    const int barExtent = qMax(1, bar->style()->pixelMetric(QStyle::PM_ScrollBarExtent));
+    const int barHeight = row + barExtent + StudioStyle::gap();
+    QScrollArea* navScroll = new QScrollArea(bar);
+    navScroll->setObjectName(QString::fromLatin1("nav.scroll"));
+    navScroll->setFrameShape(QFrame::NoFrame);
+    navScroll->setWidgetResizable(true);
+    navScroll->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    navScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    navScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navScroll->setWidget(navHost);
+    navScroll->setMinimumHeight(barHeight);
+    navScroll->setMaximumHeight(barHeight);
+    navScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    bar->addWidget(navScroll);
+    bar->setMinimumHeight(barHeight);
+    bar->setMaximumHeight(barHeight + StudioStyle::gap());
 
     m_source = new QLabel(this);
     m_current = new QLabel(this);
@@ -825,6 +892,7 @@ void StudioWindow::retranslate() {
     }
     for (int i = 0; i < m_nav.size() && i < kStudioPageCount; ++i) {
         m_nav.at(i)->setText(studioPageTitle(i));
+        m_nav.at(i)->setMinimumWidth(StudioStyle::textWidth(studioPageTitle(i)) + StudioStyle::gap() * 4);
         if (i < m_navActions.size()) {
             m_navActions.at(i)->setText(studioPageTitle(i));
         }

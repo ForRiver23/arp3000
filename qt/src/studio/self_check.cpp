@@ -27,7 +27,9 @@
 #include <QPushButton>
 #include <QFormLayout>
 #include <QSettings>
+#include <QScrollArea>
 #include <QSplitter>
+#include <QToolBar>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableView>
@@ -854,6 +856,21 @@ int runStudioSelfCheck(const QString& snapDir) {
     QSplitter* split = window.findChild<QSplitter*>(QString::fromLatin1("split.main"));
     if (split == nullptr || split->sizes().size() != 2 || split->sizes().at(0) >= split->sizes().at(1)) {
         return fail(StudioUi::tr("分割比例不对"));
+    }
+    QScrollArea* navScroll = window.findChild<QScrollArea*>(QString::fromLatin1("nav.scroll"));
+    QScrollArea* shellScroll = window.findChild<QScrollArea*>(QString::fromLatin1("shell.scroll"));
+    QToolBar* navBar = window.findChild<QToolBar*>(QString::fromLatin1("nav.bar"));
+    QWidget* treeSide = split->widget(0);
+    QWidget* pageSide = split->widget(1);
+    if (navScroll == nullptr || shellScroll == nullptr || navBar == nullptr
+        || treeSide == nullptr || pageSide == nullptr
+        || navScroll->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff
+        || shellScroll->widget() != split
+        || navBar->minimumHeight() < 1
+        || treeSide->minimumWidth() < 1
+        || pageSide->minimumWidth() < 1
+        || pageSide->minimumWidth() <= treeSide->minimumWidth()) {
+        return fail(StudioUi::tr("停靠把页面裁切了"));
     }
     if (!store->dataSourceText().contains(StudioUi::tr("内存"))) {
         return fail(StudioUi::tr("没有标明内存示例"));
