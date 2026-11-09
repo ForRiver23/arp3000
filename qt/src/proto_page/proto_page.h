@@ -1,0 +1,11 @@
+#ifndef ARP_PROTO_PAGE_H
+#define ARP_PROTO_PAGE_H
+
+#include "aligned_record.h"
+#include "dual_net_status_bar.h"
+#include "monitor_table_model.h"
+#include "proto_monitor_page.h"
+#include "proto_page_style.h"
+#include "record_bridge.h"
+
+#endif
