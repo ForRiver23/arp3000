@@ -9,6 +9,7 @@
 #include "symbol_canvas_display.h"
 #include "symbol_catalog.h"
 #include "symbol_equip_align.h"
+#include "symbol_four_remote_align.h"
 #include "symbol_curve_align.h"
 #include "symbol_run_status_align.h"
 #include "symbol_secondary_align.h"

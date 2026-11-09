@@ -29,6 +29,8 @@ public:
     static QList<SYMBOLFILEINFO> builtinSecondarySymbols();
     // 运行状态：远方就地、网络状态。
     static QList<SYMBOLFILEINFO> builtinRunStatusSymbols();
+    // 四遥显示：遥测显示、遥控、遥调。
+    static QList<SYMBOLFILEINFO> builtinFourRemoteSymbols();
 
     static QVector<SYMBOLFILEINFO> symbolsInGroup(qint64 grpId);
     static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);

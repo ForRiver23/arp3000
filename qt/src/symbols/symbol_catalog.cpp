@@ -1,6 +1,7 @@
 #include "symbol_catalog.h"
 
 #include "symbol_equip_align.h"
+#include "symbol_four_remote_align.h"
 #include "symbol_curve_align.h"
 #include "symbol_run_status_align.h"
 #include "symbol_secondary_align.h"
@@ -150,6 +151,12 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
         "Remote/local and network status symbols; multistate POLID=4");
     list.append(runStatus);
 
+    SYMBOLGRPINFO fourRemote;
+    fourRemote.GRPID = kGrpFourRemote;
+    fourRemote.GRPNAME = SymbolCatalog::tr("四遥显示");
+    fourRemote.REMARK = SymbolCatalog::tr("遥测、遥控、遥调的目录形状与绑定");
+    list.append(fourRemote);
+
     return list;
 }
 
@@ -205,6 +212,37 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     netStates.POLID = 4;
     netStates.REMARK = QString::fromUtf8("GRAID=5002;断线/正常");
     list.append(netStates);
+
+    SYMBOLGRPPOLICYINFO p6;
+    p6.ID = 8;
+    p6.GRPID = kGrpFourRemote;
+    p6.POLID = 0;
+    p6.REMARK = SymbolCatalog::tr("四遥显示组的缺省浏览");
+    list.append(p6);
+
+    SYMBOLGRPPOLICYINFO analogColor;
+    analogColor.ID = 9;
+    analogColor.GRPID = kGrpFourRemote;
+    analogColor.POLID = 1;
+    analogColor.REMARK = QString::fromLatin1("GRAID=6001;")
+        + SymbolCatalog::tr("按品质变色");
+    list.append(analogColor);
+
+    SYMBOLGRPPOLICYINFO controlStates;
+    controlStates.ID = 10;
+    controlStates.GRPID = kGrpFourRemote;
+    controlStates.POLID = 4;
+    controlStates.REMARK = QString::fromLatin1("GRAID=6002;")
+        + SymbolCatalog::tr("合/分");
+    list.append(controlStates);
+
+    SYMBOLGRPPOLICYINFO setpointStates;
+    setpointStates.ID = 16;
+    setpointStates.GRPID = kGrpFourRemote;
+    setpointStates.POLID = 4;
+    setpointStates.REMARK = QString::fromLatin1("GRAID=6003;")
+        + SymbolCatalog::tr("设定/升/降");
+    list.append(setpointStates);
 
     appendCanvasDisplayPolicies(&list, 10, kGrpPrimary);
     appendCanvasDisplayPolicies(&list, 20, kGrpNewEnergy);
@@ -293,6 +331,41 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinRunStatusSymbols()
         QString::fromUtf8(
             "A/B;态:断线/正常;绑:RTNODEINFO.NODESTATUS,RTNODEINFO.CARD1STATUS,RTNODEINFO.CARD2STATUS,"
             "RTUNITINFO.AYXSTATUS,RTUNITINFO.BYXSTAUTS,RTUNITINFO.ONLINESTATUS")));
+
+    return list;
+}
+
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinFourRemoteSymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+
+    list.append(makeCatalogSymbol(
+        kGraAnalogDisplay,
+        SymbolCatalog::tr("遥测显示"),
+        0,
+        kGrpFourRemote,
+        QString::fromLatin1(
+            "绑:RTANALOG.YCSIGNALID,RTANALOG.REALVALUE,RTANALOG.SIGUNITNAMEID,STDVALUNIT.VALUNITNAME,RTANALOG.STATUS;")
+            + SymbolCatalog::tr("显示实时值、单位和品质")));
+    list.append(makeCatalogSymbol(
+        kGraRemoteControl,
+        SymbolCatalog::tr("遥控"),
+        0,
+        kGrpFourRemote,
+        QString::fromLatin1(
+            "绑:RTCONTROL.CTRLSIGNALID,RTCONTROL.CLOSEDESCRIPTION,RTCONTROL.TRIPDESCRIPTION;"
+            "权限:SYSINFOTABLE.YKOPERCHECK,SYSINFOTABLE.YKMON,CFGSYSUSER.ALLOWOPER,CFGSYSUSER.ALLOWMON;")
+            + SymbolCatalog::tr("仅形状与绑定；执行不在图符目录")));
+    list.append(makeCatalogSymbol(
+        kGraSetpoint,
+        SymbolCatalog::tr("遥调"),
+        0,
+        kGrpFourRemote,
+        QString::fromLatin1(
+            "绑:RTCONTROL.SETTINGVALUE,RTCONTROL.CTRLSIGNALID,ARPSET.YSSIGNALID,"
+            "SYSINFOTABLE.YTMON,SYSINFOTABLE.YSMON;"
+            "权限:SYSINFOTABLE.YTOPERCHECK,SYSINFOTABLE.YSOPERCHECK;")
+            + SymbolCatalog::tr("设定值或升降")));
 
     return list;
 }
@@ -399,6 +472,7 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
     list.append(builtinCurveStatSymbols());
     list.append(builtinSecondarySymbols());
     list.append(builtinRunStatusSymbols());
+    list.append(builtinFourRemoteSymbols());
 
     return list;
 }
