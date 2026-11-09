@@ -17,9 +17,11 @@ class SymbolCatalog
 public:
     static QList<SYMBOLGRPINFO> builtinGroups();
     static QList<SYMBOLGRPPOLICYINFO> builtinGroupPolicies();
+    static QList<STDEQUIPTYPE> builtinStdEquipTypes();
     static QList<SYMBOLFILEINFO> builtinSymbolFiles();
 
     static QVector<SYMBOLFILEINFO> symbolsInGroup(qint64 grpId);
+    static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);
     static SYMBOLFILEINFO symbolByEquipType(qint64 equipType);
     static SYMBOLFILEINFO symbolByGraId(qint64 graId);
 };
