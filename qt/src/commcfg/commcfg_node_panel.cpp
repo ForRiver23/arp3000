@@ -1,0 +1,156 @@
+#include "commcfg_node_panel.h"
+
+#include <QCheckBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+namespace commcfg {
+
+CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
+    : QWidget(parent),
+      m_snapshot(0),
+      m_nodeList(0),
+      m_nodeName(0),
+      m_nodeIp1(0),
+      m_nodeIp2(0),
+      m_bDoubleNet(0),
+      m_card1Status(0),
+      m_card2Status(0),
+      m_statusHint(0),
+      m_currentRow(-1)
+{
+    QHBoxLayout *root = new QHBoxLayout(this);
+
+    m_nodeList = new QListWidget(this);
+    m_nodeList->setMinimumWidth(160);
+    root->addWidget(m_nodeList, 1);
+
+    QGroupBox *formBox = new QGroupBox(tr("节点双网 (RTNODEINFO)"), this);
+    QVBoxLayout *formRoot = new QVBoxLayout(formBox);
+    QFormLayout *form = new QFormLayout();
+
+    m_nodeName = new QLineEdit(formBox);
+    m_nodeName->setReadOnly(true);
+    form->addRow(tr("NODENAME"), m_nodeName);
+
+    m_nodeIp1 = new QLineEdit(formBox);
+    m_nodeIp1->setReadOnly(true);
+    form->addRow(tr("NODEIP1"), m_nodeIp1);
+
+    m_nodeIp2 = new QLineEdit(formBox);
+    m_nodeIp2->setReadOnly(true);
+    form->addRow(tr("NODEIP2"), m_nodeIp2);
+
+    m_bDoubleNet = new QCheckBox(tr("BDOUBLENET"), formBox);
+    form->addRow(m_bDoubleNet);
+
+    m_card1Status = new QSpinBox(formBox);
+    m_card1Status->setRange(0, 1);
+    form->addRow(tr("CARD1STATUS"), m_card1Status);
+
+    m_card2Status = new QSpinBox(formBox);
+    m_card2Status->setRange(0, 1);
+    form->addRow(tr("CARD2STATUS"), m_card2Status);
+
+    formRoot->addLayout(form);
+
+    m_statusHint = new QLabel(formBox);
+    m_statusHint->setWordWrap(true);
+    formRoot->addWidget(m_statusHint);
+
+    root->addWidget(formBox, 2);
+
+    connect(m_nodeList, SIGNAL(currentRowChanged(int)), this, SLOT(onNodeSelectionChanged()));
+    connect(m_bDoubleNet, SIGNAL(toggled(bool)), this, SLOT(onNodeFieldEdited()));
+    connect(m_card1Status, SIGNAL(valueChanged(int)), this, SLOT(onNodeFieldEdited()));
+    connect(m_card2Status, SIGNAL(valueChanged(int)), this, SLOT(onNodeFieldEdited()));
+}
+
+void CommCfgNodePanel::bindSnapshot(CommCfgSnapshot *snapshot)
+{
+    m_snapshot = snapshot;
+    m_nodeList->clear();
+    m_currentRow = -1;
+    if (!m_snapshot) {
+        return;
+    }
+    for (int i = 0; i < m_snapshot->nodes.size(); ++i) {
+        m_nodeList->addItem(m_snapshot->nodes.at(i).nodeName);
+    }
+    if (m_nodeList->count() > 0) {
+        m_nodeList->setCurrentRow(0);
+    }
+}
+
+void CommCfgNodePanel::onNodeSelectionChanged()
+{
+    loadNode(m_nodeList->currentRow());
+}
+
+void CommCfgNodePanel::loadNode(int row)
+{
+    m_currentRow = row;
+    if (!m_snapshot || row < 0 || row >= m_snapshot->nodes.size()) {
+        m_nodeName->clear();
+        m_nodeIp1->clear();
+        m_nodeIp2->clear();
+        m_statusHint->clear();
+        return;
+    }
+
+    const RtNodeInfoRow &node = m_snapshot->nodes.at(row);
+
+    m_nodeName->setText(node.nodeName);
+    m_nodeIp1->setText(node.nodeIp1);
+    m_nodeIp2->setText(node.nodeIp2);
+
+    m_bDoubleNet->blockSignals(true);
+    m_card1Status->blockSignals(true);
+    m_card2Status->blockSignals(true);
+
+    m_bDoubleNet->setChecked(node.bDoubleNet != 0);
+    m_card1Status->setValue(node.card1Status);
+    m_card2Status->setValue(node.card2Status);
+
+    m_bDoubleNet->blockSignals(false);
+    m_card1Status->blockSignals(false);
+    m_card2Status->blockSignals(false);
+
+    updateStatusHint();
+}
+
+void CommCfgNodePanel::onNodeFieldEdited()
+{
+    if (!m_snapshot || m_currentRow < 0 || m_currentRow >= m_snapshot->nodes.size()) {
+        return;
+    }
+    RtNodeInfoRow &node = m_snapshot->nodes[m_currentRow];
+    node.bDoubleNet = m_bDoubleNet->isChecked() ? 1 : 0;
+    node.card1Status = m_card1Status->value();
+    node.card2Status = m_card2Status->value();
+    updateStatusHint();
+}
+
+void CommCfgNodePanel::updateStatusHint()
+{
+    if (!m_snapshot || m_currentRow < 0) {
+        m_statusHint->clear();
+        return;
+    }
+    const RtNodeInfoRow &node = m_snapshot->nodes.at(m_currentRow);
+    const QString card1 = node.card1Status != 0 ? tr("正常") : tr("异常");
+    const QString card2 = node.card2Status != 0 ? tr("正常") : tr("异常");
+    const QString net = node.bDoubleNet != 0 ? tr("双网启用") : tr("单网");
+    m_statusHint->setText(tr("网卡状态：A网卡 %1，B网卡 %2；%3")
+                              .arg(card1)
+                              .arg(card2)
+                              .arg(net));
+}
+
+} // namespace commcfg

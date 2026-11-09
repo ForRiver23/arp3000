@@ -1,0 +1,49 @@
+#ifndef COMMCFG_PAGE_H
+#define COMMCFG_PAGE_H
+
+#include <QWidget>
+
+#include "commcfg_records.h"
+
+class QTableView;
+class QComboBox;
+class QLabel;
+
+namespace commcfg {
+
+class CommCfgPortTableModel;
+class CommCfgUnitTableModel;
+class CommCfgProtocolDelegate;
+class CommCfgSysNetPanel;
+class CommCfgNodePanel;
+
+class CommCfgPage : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit CommCfgPage(QWidget *parent = 0);
+
+    void loadFakeData();
+
+private slots:
+    void onPortModelChanged(int index);
+
+private:
+    void wirePortTable();
+
+    CommCfgSnapshot m_snapshot;
+    CommCfgSysNetPanel *m_sysPanel;
+    CommCfgNodePanel *m_nodePanel;
+    CommCfgPortTableModel *m_portModel;
+    CommCfgUnitTableModel *m_unitModel;
+    CommCfgProtocolDelegate *m_protocolDelegate;
+    QTableView *m_portView;
+    QTableView *m_unitView;
+    QComboBox *m_portModelCombo;
+    QLabel *m_portModelHint;
+};
+
+} // namespace commcfg
+
+#endif // COMMCFG_PAGE_H
