@@ -7,6 +7,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSizePolicy>
 #include <QTableView>
 #include <QVBoxLayout>
 #include <QHeaderView>
@@ -267,6 +268,9 @@ PointBindPanel::PointBindPanel(QWidget *parent)
 
     tableView_->setModel(pickerModel_);
     tableView_->horizontalHeader()->setStretchLastSection(true);
+    tableView_->setMinimumHeight(120);
+    tableView_->setMaximumHeight(160);
+    tableView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     tableView_->setSelectionBehavior(QAbstractItemView::SelectRows);
     tableView_->setSelectionMode(QAbstractItemView::SingleSelection);
 
@@ -275,12 +279,13 @@ PointBindPanel::PointBindPanel(QWidget *parent)
     clearButton_->setMinimumWidth(120);
 
     QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
     layout->setSpacing(6);
     QLabel *tableTitle = new QLabel(tr("点表"), this);
     tableTitle->setWordWrap(true);
     layout->addWidget(tableTitle);
     layout->addWidget(tableKindCombo_);
-    layout->addWidget(tableView_, 1);
+    layout->addWidget(tableView_);
     layout->addWidget(currentBindingLabel_);
     QVBoxLayout *buttons = new QVBoxLayout();
     buttons->addWidget(applyButton_);

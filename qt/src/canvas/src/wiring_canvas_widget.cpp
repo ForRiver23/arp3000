@@ -4,6 +4,7 @@
 #include "arp_canvas/mock_canvas_data.h"
 #include "arp_canvas/same_model_copy_panel.h"
 
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -11,6 +12,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSizePolicy>
 #include <QSplitter>
 #include <QVBoxLayout>
@@ -141,15 +143,43 @@ void WiringCanvasWidget::buildUi()
 
     QGroupBox *rightBox = new QGroupBox(tr("图元与绑点"), splitter_);
     rightBox->setMinimumWidth(300);
-    QVBoxLayout *rightLayout = new QVBoxLayout(rightBox);
-    QLabel *dragHint = new QLabel(tr("拖到画布上"), rightBox);
+
+    palette_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    palette_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    palette_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    palette_->setFixedHeight(168);
+
+    decisionPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    copyPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    bindPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    chartBindPanel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
+    decisionPanel_->setMinimumHeight(qMax(decisionPanel_->sizeHint().height(), 240));
+    copyPanel_->setMinimumHeight(qMax(copyPanel_->sizeHint().height(), 280));
+
+    QWidget *rightPage = new QWidget(rightBox);
+    QVBoxLayout *rightLayout = new QVBoxLayout(rightPage);
+    rightLayout->setContentsMargins(4, 4, 4, 8);
+    rightLayout->setSpacing(8);
+    rightLayout->setSizeConstraint(QLayout::SetMinimumSize);
+    QLabel *dragHint = new QLabel(tr("拖到画布上"), rightPage);
     dragHint->setWordWrap(true);
     rightLayout->addWidget(dragHint);
     rightLayout->addWidget(palette_);
     rightLayout->addWidget(bindPanel_);
     rightLayout->addWidget(chartBindPanel_);
     rightLayout->addWidget(decisionPanel_);
-    rightLayout->addWidget(copyPanel_, 1);
+    rightLayout->addWidget(copyPanel_);
+
+    QScrollArea *rightScroll = new QScrollArea(rightBox);
+    rightScroll->setWidgetResizable(true);
+    rightScroll->setWidget(rightPage);
+    rightScroll->setFrameShape(QFrame::NoFrame);
+    rightScroll->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    rightScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    rightScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    QVBoxLayout *rightBoxLayout = new QVBoxLayout(rightBox);
+    rightBoxLayout->setContentsMargins(4, 12, 4, 4);
+    rightBoxLayout->addWidget(rightScroll);
 
     splitter_->addWidget(layerBox);
     splitter_->addWidget(canvasBox);
