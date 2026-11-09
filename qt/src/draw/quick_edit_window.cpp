@@ -28,6 +28,7 @@
 #include <QTableView>
 #include <QVBoxLayout>
 
+#include <cstring>
 #include <map>
 #include <set>
 
@@ -71,6 +72,103 @@ ElementDisplay make_display(const draw::ElementBind& element, const draw::DrawRe
         display.name = QuickEditWindow::tr("测点不在点表");
     }
     return display;
+}
+
+QString attributeCaption(const char* column) {
+    if (!column) {
+        return QuickEditWindow::tr("属性");
+    }
+    if (std::strcmp(column, "YCSIGNALNAME") == 0 || std::strcmp(column, "YXSIGNALNAME") == 0 ||
+        std::strcmp(column, "CTRLSIGNALNAME") == 0 || std::strcmp(column, "YSSIGNALNAME") == 0) {
+        return QuickEditWindow::tr("测点名称");
+    }
+    if (std::strcmp(column, "POINTID") == 0) {
+        return QuickEditWindow::tr("点号");
+    }
+    if (std::strcmp(column, "SCALE") == 0) {
+        return QuickEditWindow::tr("系数");
+    }
+    if (std::strcmp(column, "ALARMTOP") == 0) {
+        return QuickEditWindow::tr("上限");
+    }
+    if (std::strcmp(column, "ALARMBOTTOM") == 0) {
+        return QuickEditWindow::tr("下限");
+    }
+    if (std::strcmp(column, "ALARMFLASHFLAG") == 0) {
+        return QuickEditWindow::tr("告警闪烁");
+    }
+    if (std::strcmp(column, "TIMESPARA") == 0) {
+        return QuickEditWindow::tr("乘系数");
+    }
+    if (std::strcmp(column, "ADDPARA") == 0) {
+        return QuickEditWindow::tr("加系数");
+    }
+    if (std::strcmp(column, "SCOPE") == 0) {
+        return QuickEditWindow::tr("量程");
+    }
+    if (std::strcmp(column, "YCPROPERTYNAME") == 0) {
+        return QuickEditWindow::tr("属性名");
+    }
+    if (std::strcmp(column, "LINKCTRLID") == 0) {
+        return QuickEditWindow::tr("关联遥控");
+    }
+    if (std::strcmp(column, "LINKYSID") == 0) {
+        return QuickEditWindow::tr("关联遥设");
+    }
+    if (std::strcmp(column, "ALARMFLAGOPEN") == 0) {
+        return QuickEditWindow::tr("分告警");
+    }
+    if (std::strcmp(column, "ALARMFLAGCLOSE") == 0) {
+        return QuickEditWindow::tr("合告警");
+    }
+    if (std::strcmp(column, "ALWAYSONOFF") == 0) {
+        return QuickEditWindow::tr("常合常分");
+    }
+    if (std::strcmp(column, "CLOSEPOINTID") == 0) {
+        return QuickEditWindow::tr("合点号");
+    }
+    if (std::strcmp(column, "OPENPOINTID") == 0 || std::strcmp(column, "TRIPPOINTID") == 0) {
+        return QuickEditWindow::tr("分点号");
+    }
+    if (std::strcmp(column, "STOPPOINTID") == 0) {
+        return QuickEditWindow::tr("停点号");
+    }
+    if (std::strcmp(column, "SETTINGVALUE") == 0) {
+        return QuickEditWindow::tr("设定值");
+    }
+    if (std::strcmp(column, "CONTROLTYPE") == 0) {
+        return QuickEditWindow::tr("控制类型");
+    }
+    if (std::strcmp(column, "NEEDCHECKSTATE") == 0) {
+        return QuickEditWindow::tr("检状态");
+    }
+    if (std::strcmp(column, "OPERTYPE") == 0) {
+        return QuickEditWindow::tr("操作类型");
+    }
+    if (std::strcmp(column, "NEEDCHECKVALUE") == 0) {
+        return QuickEditWindow::tr("核对值");
+    }
+    if (std::strcmp(column, "SEQINNODE") == 0) {
+        return QuickEditWindow::tr("节点序号");
+    }
+    if (std::strcmp(column, "CHANNELTYPE") == 0) {
+        return QuickEditWindow::tr("通道类型");
+    }
+    return QuickEditWindow::tr("属性");
+}
+
+bool captionLooksLikeColumn(const QString& text) {
+    if (text.isEmpty()) {
+        return false;
+    }
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar ch = text.at(i);
+        const bool upper = ch.isLetter() && ch.unicode() < 128 && ch.isUpper();
+        if (!upper && ch != QLatin1Char('_') && !ch.isDigit()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 QString brief_sql(const std::string& sql) {
@@ -711,7 +809,7 @@ void QuickEditWindow::refillAttributes() {
             edit->setText(utf8(found->second));
         }
         connect(edit, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
-        attrForm_->addRow(tr(attrs[i].label), edit);
+        attrForm_->addRow(attributeCaption(attrs[i].column), edit);
     }
 }
 
@@ -1017,12 +1115,31 @@ bool QuickEditWindow::smoke(QString* error) {
     }
     elementView_->selectRow(ycRow);
     remarkEdit_->setText(utf8("样例画面-已改"));
-    QLineEdit* scale = findChild<QLineEdit*>("attr_SCALE");
-    if (!scale) {
+    if (pictureModel_->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() != tr("画面号") ||
+        elementModel_->headerData(4, Qt::Horizontal, Qt::DisplayRole).toString() != tr("点号") ||
+        captionLooksLikeColumn(pictureModel_->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString())) {
         if (error) {
-            *error = QuickEditWindow::tr("没有系数输入");
+            *error = tr("表头不是中文");
         }
         return false;
+    }
+    QLineEdit* scale = findChild<QLineEdit*>("attr_SCALE");
+    QLabel* scaleLabel = scale ? qobject_cast<QLabel*>(attrForm_->labelForField(scale)) : 0;
+    if (!scaleLabel || scaleLabel->text() != tr("系数") || captionLooksLikeColumn(scaleLabel->text())) {
+        if (error) {
+            *error = tr("系数标签不是中文");
+        }
+        return false;
+    }
+    for (int row = 0; row < attrForm_->rowCount(); ++row) {
+        QLayoutItem* item = attrForm_->itemAt(row, QFormLayout::LabelRole);
+        QLabel* label = item ? qobject_cast<QLabel*>(item->widget()) : 0;
+        if (!label || captionLooksLikeColumn(label->text())) {
+            if (error) {
+                *error = tr("属性标签不是中文");
+            }
+            return false;
+        }
     }
     scale->setText("2.5");
     onSave();
