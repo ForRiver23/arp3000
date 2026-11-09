@@ -15,23 +15,32 @@ namespace symbols
 const qint64 kGrpPrimary = 1; // 一次图元
 const qint64 kGrpNewEnergy = 2; // 新能源图元
 
-// 一次设备类型，编号与 #24 样例种子 SYMBOLFILEINFO.GRATYPE 一致。
-const qint64 kEquipBreaker = 1; // 断路器
-const qint64 kEquipDisconnector = 2; // 隔离开关
-const qint64 kEquipEarthingSwitch = 3; // 接地刀闸
-const qint64 kEquipTransformer2 = 4; // 双绕组变压器
-const qint64 kEquipTransformer3 = 5; // 三绕组变压器
-const qint64 kEquipBusbar = 6; // 母线
+// 一次设备类型（STDEQUIPTYPE.EQUIPTYPEID）。
+const qint64 kEquipBreaker = 10; // 断路器
+const qint64 kEquipDisconnector = 11; // 隔离开关
+const qint64 kEquipTransformer = 12; // 变压器
+const qint64 kEquipBusbar = 13; // 母线
+const qint64 kEquipGround = 14; // 接地（接地刀；地线另列）
+
+// 与 #24 样例种子一致。一次组里还没有这两项。
 const qint64 kEquipCurrentTransformer = 7; // 电流互感器
 const qint64 kEquipVoltageTransformer = 8; // 电压互感器
-const qint64 kEquipArrester = 9; // 避雷器
-const qint64 kEquipCapacitor = 10; // 电容器
 
-// 种子没有的一次／站用项。避开 1–18 与 20–26。
-const qint64 kEquipDcPanel = 27; // 直流屏
-const qint64 kEquipFeeder = 28; // 馈线
-const qint64 kEquipBayDoor = 29; // 网门
-const qint64 kEquipGroundWire = 30; // 地线
+// 一次／站用补充类型。避开 10–14 与 20–26。
+const qint64 kEquipTransformer2 = 50; // 两卷变压器
+const qint64 kEquipTransformer3 = 51; // 三卷变压器
+const qint64 kEquipStationTransformer = 52; // 站用变
+const qint64 kEquipGroundingTransformer = 53; // 接地变
+const qint64 kEquipOltcTransformer = 54; // 有载调压
+const qint64 kEquipCapacitor = 55; // 电容器
+const qint64 kEquipArrester = 56; // 避雷器
+const qint64 kEquipDcPanel = 57; // 直流屏
+const qint64 kEquipFeeder = 58; // 馈线
+const qint64 kEquipBayDoor = 59; // 网门
+const qint64 kEquipGroundWire = 60; // 地线
+
+const qint64 kStationPrimaryFirst = kEquipTransformer2;
+const qint64 kStationPrimaryLast = kEquipGroundWire;
 
 // 新能源设备类型（STDEQUIPTYPE.EQUIPTYPEID）。
 const qint64 kEquipPhotovoltaic = 20; // 光伏
