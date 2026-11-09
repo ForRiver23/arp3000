@@ -20,7 +20,23 @@ const qint64 kEquipBreaker = 10; // 断路器
 const qint64 kEquipDisconnector = 11; // 隔离开关
 const qint64 kEquipTransformer = 12; // 变压器
 const qint64 kEquipBusbar = 13; // 母线
-const qint64 kEquipGround = 14; // 接地
+const qint64 kEquipGround = 14; // 接地（接地刀；地线另列）
+
+// 一次／站用补充类型。避开 10–14 与 20–26。
+const qint64 kEquipTransformer2 = 50; // 两卷变压器
+const qint64 kEquipTransformer3 = 51; // 三卷变压器
+const qint64 kEquipStationTransformer = 52; // 站用变
+const qint64 kEquipGroundingTransformer = 53; // 接地变
+const qint64 kEquipOltcTransformer = 54; // 有载调压
+const qint64 kEquipCapacitor = 55; // 电容器
+const qint64 kEquipArrester = 56; // 避雷器
+const qint64 kEquipDcPanel = 57; // 直流屏
+const qint64 kEquipFeeder = 58; // 馈线
+const qint64 kEquipBayDoor = 59; // 网门
+const qint64 kEquipGroundWire = 60; // 地线
+
+const qint64 kStationPrimaryFirst = kEquipTransformer2;
+const qint64 kStationPrimaryLast = kEquipGroundWire;
 
 // 新能源设备类型（STDEQUIPTYPE.EQUIPTYPEID）。
 const qint64 kEquipPhotovoltaic = 20; // 光伏

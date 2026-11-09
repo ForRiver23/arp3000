@@ -244,6 +244,14 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
         + SymbolCatalog::tr("设定/升/降");
     list.append(setpointStates);
 
+    SYMBOLGRPPOLICYINFO bayDoor;
+    bayDoor.ID = 17;
+    bayDoor.GRPID = kGrpPrimary;
+    bayDoor.POLID = 4;
+    bayDoor.REMARK = QString::fromLatin1("GRAID=1510;")
+        + SymbolCatalog::tr("开/闭");
+    list.append(bayDoor);
+
     appendCanvasDisplayPolicies(&list, 10, kGrpPrimary);
     appendCanvasDisplayPolicies(&list, 20, kGrpNewEnergy);
     appendCanvasDisplayPolicies(&list, 30, kGrpCurveStat);
@@ -370,6 +378,70 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinFourRemoteSymbols()
     return list;
 }
 
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinStationPrimarySymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+
+    list.append(makeSymbol(
+        1501,
+        stdEquipTypeById(kEquipTransformer2),
+        kGrpPrimary,
+        SymbolCatalog::tr("两卷，绕组数为 2，矢量与三卷分开")));
+    list.append(makeSymbol(
+        1502,
+        stdEquipTypeById(kEquipTransformer3),
+        kGrpPrimary,
+        SymbolCatalog::tr("三卷，绕组数为 3，矢量与两卷分开")));
+    list.append(makeSymbol(
+        1503,
+        stdEquipTypeById(kEquipStationTransformer),
+        kGrpPrimary,
+        SymbolCatalog::tr("站用变，绕组数为 2")));
+    list.append(makeSymbol(
+        1504,
+        stdEquipTypeById(kEquipGroundingTransformer),
+        kGrpPrimary,
+        SymbolCatalog::tr("接地变，绕组数为 2")));
+    list.append(makeSymbol(
+        1505,
+        stdEquipTypeById(kEquipOltcTransformer),
+        kGrpPrimary,
+        SymbolCatalog::tr("有载调压外观，绕组数为 2")));
+    list.append(makeSymbol(
+        1506,
+        stdEquipTypeById(kEquipCapacitor),
+        kGrpPrimary,
+        SymbolCatalog::tr("电容器")));
+    list.append(makeSymbol(
+        1507,
+        stdEquipTypeById(kEquipArrester),
+        kGrpPrimary,
+        SymbolCatalog::tr("避雷器")));
+    list.append(makeSymbol(
+        1508,
+        stdEquipTypeById(kEquipDcPanel),
+        kGrpPrimary,
+        SymbolCatalog::tr("直流屏")));
+    list.append(makeSymbol(
+        1509,
+        stdEquipTypeById(kEquipFeeder),
+        kGrpPrimary,
+        SymbolCatalog::tr("馈线")));
+    list.append(makeSymbol(
+        1510,
+        stdEquipTypeById(kEquipBayDoor),
+        kGrpPrimary,
+        QString::fromLatin1("POLID=4;绑可选:RTDIGITAL.YXSIGNALID;")
+            + SymbolCatalog::tr("间隔网门或柜门，开或闭")));
+    list.append(makeSymbol(
+        1511,
+        stdEquipTypeById(kEquipGroundWire),
+        kGrpPrimary,
+        SymbolCatalog::tr("地线，与接地刀分开")));
+
+    return list;
+}
+
 QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
 {
     QList<STDEQUIPTYPE> list;
@@ -436,6 +508,62 @@ QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
         schemaNewEnergyTag(),
         QString::fromLatin1("CBOX")));
 
+    list.append(makeStdEquipType(
+        kEquipTransformer2,
+        SymbolCatalog::tr("两卷变压器"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("2W")));
+    list.append(makeStdEquipType(
+        kEquipTransformer3,
+        SymbolCatalog::tr("三卷变压器"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("3W")));
+    list.append(makeStdEquipType(
+        kEquipStationTransformer,
+        SymbolCatalog::tr("站用变"),
+        schemaStationTag(),
+        QString::fromLatin1("SST")));
+    list.append(makeStdEquipType(
+        kEquipGroundingTransformer,
+        SymbolCatalog::tr("接地变"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("GTR")));
+    list.append(makeStdEquipType(
+        kEquipOltcTransformer,
+        SymbolCatalog::tr("有载调压"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("OLTC")));
+    list.append(makeStdEquipType(
+        kEquipCapacitor,
+        SymbolCatalog::tr("电容器"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("CAP")));
+    list.append(makeStdEquipType(
+        kEquipArrester,
+        SymbolCatalog::tr("避雷器"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("LA")));
+    list.append(makeStdEquipType(
+        kEquipDcPanel,
+        SymbolCatalog::tr("直流屏"),
+        schemaStationTag(),
+        QString::fromLatin1("DC")));
+    list.append(makeStdEquipType(
+        kEquipFeeder,
+        SymbolCatalog::tr("馈线"),
+        schemaStationTag(),
+        QString::fromLatin1("FDR")));
+    list.append(makeStdEquipType(
+        kEquipBayDoor,
+        SymbolCatalog::tr("网门"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("GATE")));
+    list.append(makeStdEquipType(
+        kEquipGroundWire,
+        SymbolCatalog::tr("地线"),
+        schemaPrimaryTag(),
+        QString::fromLatin1("GNDW")));
+
     return list;
 }
 
@@ -453,8 +581,11 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
         const STDEQUIPTYPE &t = types.at(i);
         qint64 graId = 0;
         qint64 grpId = 0;
-        const QString fileRemark = SymbolCatalog::tr("STDEQUIPTYPE.EQUIPTYPEID=%1")
+        QString fileRemark = SymbolCatalog::tr("STDEQUIPTYPE.EQUIPTYPEID=%1")
             .arg(t.EQUIPTYPEID);
+        if (t.EQUIPTYPEID == kEquipGround) {
+            fileRemark = SymbolCatalog::tr("接地刀；地线为单独目录项");
+        }
         if (isPrimaryEquipTypeId(t.EQUIPTYPEID)) {
             graId = basePrimary + primaryIndex;
             grpId = kGrpPrimary;
@@ -473,6 +604,7 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
     list.append(builtinSecondarySymbols());
     list.append(builtinRunStatusSymbols());
     list.append(builtinFourRemoteSymbols());
+    list.append(builtinStationPrimarySymbols());
 
     return list;
 }

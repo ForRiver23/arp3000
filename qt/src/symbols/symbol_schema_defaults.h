@@ -21,6 +21,11 @@ inline QString schemaNewEnergyTag()
     return QString::fromLatin1("new_energy");
 }
 
+inline QString schemaStationTag()
+{
+    return QString::fromLatin1("station");
+}
+
 } // namespace symbols
 } // namespace arp
 

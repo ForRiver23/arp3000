@@ -31,6 +31,8 @@ public:
     static QList<SYMBOLFILEINFO> builtinRunStatusSymbols();
     // 四遥显示：遥测显示、遥控、遥调。
     static QList<SYMBOLFILEINFO> builtinFourRemoteSymbols();
+    // 一次／站用：变压器分卷、电容器、避雷器、直流屏、馈线、网门、地线。
+    static QList<SYMBOLFILEINFO> builtinStationPrimarySymbols();
 
     static QVector<SYMBOLFILEINFO> symbolsInGroup(qint64 grpId);
     static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);
