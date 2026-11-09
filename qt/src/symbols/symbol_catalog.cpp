@@ -2,6 +2,7 @@
 
 #include "symbol_equip_align.h"
 #include "symbol_curve_align.h"
+#include "symbol_run_status_align.h"
 #include "symbol_secondary_align.h"
 #include "symbol_schema_defaults.h"
 
@@ -142,6 +143,13 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
         "Annunciator panel, signal lamps, soft/hard straps (secondary group)");
     list.append(secondary);
 
+    SYMBOLGRPINFO runStatus;
+    runStatus.GRPID = kGrpRunStatus;
+    runStatus.GRPNAME = QString::fromUtf8("运行状态");
+    runStatus.REMARK = SymbolCatalog::tr(
+        "Remote/local and network status symbols; multistate POLID=4");
+    list.append(runStatus);
+
     return list;
 }
 
@@ -176,6 +184,27 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     p4.POLID = 0;
     p4.REMARK = SymbolCatalog::tr("Default browse policy for secondary symbol group");
     list.append(p4);
+
+    SYMBOLGRPPOLICYINFO p5;
+    p5.ID = 5;
+    p5.GRPID = kGrpRunStatus;
+    p5.POLID = 0;
+    p5.REMARK = SymbolCatalog::tr("Default browse policy for run-status symbol group");
+    list.append(p5);
+
+    SYMBOLGRPPOLICYINFO remoteLocalStates;
+    remoteLocalStates.ID = 6;
+    remoteLocalStates.GRPID = kGrpRunStatus;
+    remoteLocalStates.POLID = 4;
+    remoteLocalStates.REMARK = QString::fromUtf8("GRAID=5001;远方/就地");
+    list.append(remoteLocalStates);
+
+    SYMBOLGRPPOLICYINFO netStates;
+    netStates.ID = 7;
+    netStates.GRPID = kGrpRunStatus;
+    netStates.POLID = 4;
+    netStates.REMARK = QString::fromUtf8("GRAID=5002;断线/正常");
+    list.append(netStates);
 
     appendCanvasDisplayPolicies(&list, 10, kGrpPrimary);
     appendCanvasDisplayPolicies(&list, 20, kGrpNewEnergy);
@@ -241,6 +270,29 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSecondarySymbols()
         0,
         kGrpSecondary,
         QString::fromUtf8("绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID")));
+
+    return list;
+}
+
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinRunStatusSymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+
+    list.append(makeCatalogSymbol(
+        kGraRemoteLocal,
+        QString::fromUtf8("远方就地"),
+        0,
+        kGrpRunStatus,
+        QString::fromUtf8(
+            "多态:远方/就地;POLID=4;绑:SYSINFOTABLE.REMOTELOCALYXID,SYSINFOTABLE.REMOTELOCALLOCK")));
+    list.append(makeCatalogSymbol(
+        kGraNetStatus,
+        QString::fromUtf8("网络状态"),
+        0,
+        kGrpRunStatus,
+        QString::fromUtf8(
+            "A/B;态:断线/正常;绑:RTNODEINFO.NODESTATUS,RTNODEINFO.CARD1STATUS,RTNODEINFO.CARD2STATUS,"
+            "RTUNITINFO.AYXSTATUS,RTUNITINFO.BYXSTAUTS,RTUNITINFO.ONLINESTATUS")));
 
     return list;
 }
@@ -346,6 +398,7 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
 
     list.append(builtinCurveStatSymbols());
     list.append(builtinSecondarySymbols());
+    list.append(builtinRunStatusSymbols());
 
     return list;
 }

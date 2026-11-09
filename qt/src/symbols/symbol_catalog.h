@@ -27,6 +27,8 @@ public:
     static QList<SYMBOLFILEINFO> builtinCurveStatSymbols();
     // 二次：光字牌、信号灯、软压板、硬压板。
     static QList<SYMBOLFILEINFO> builtinSecondarySymbols();
+    // 运行状态：远方就地、网络状态。
+    static QList<SYMBOLFILEINFO> builtinRunStatusSymbols();
 
     static QVector<SYMBOLFILEINFO> symbolsInGroup(qint64 grpId);
     static STDEQUIPTYPE stdEquipTypeById(qint64 equipTypeId);
