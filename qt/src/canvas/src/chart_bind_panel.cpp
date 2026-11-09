@@ -24,6 +24,8 @@ ChartBindPanel::ChartBindPanel(QWidget *parent)
 {
     previewLabel_->setWordWrap(true);
     QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(2, 2, 2, 2);
+    layout->setSpacing(4);
     layout->addWidget(new QLabel(tr("曲线绑点"), this));
     layout->addWidget(kindLabel_);
     layout->addWidget(analogLabel_);

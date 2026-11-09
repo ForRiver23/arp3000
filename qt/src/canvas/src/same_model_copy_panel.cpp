@@ -123,8 +123,9 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
     confirmButton_->setMinimumHeight(confirmButton_->sizeHint().height());
 
     QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(2, 2, 2, 2);
     layout->setSizeConstraint(QLayout::SetMinimumSize);
-    layout->setSpacing(6);
+    layout->setSpacing(4);
     layout->addWidget(new QLabel(tr("同型号复制"), this));
     layout->addWidget(new QLabel(tr("源装置"), this));
     layout->addWidget(sourceEquipCombo_);
