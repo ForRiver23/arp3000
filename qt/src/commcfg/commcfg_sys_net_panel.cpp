@@ -1,4 +1,5 @@
 #include "commcfg_sys_net_panel.h"
+#include "commcfg_style.h"
 
 #include <QGridLayout>
 #include <QGroupBox>
@@ -17,6 +18,7 @@ CommCfgSysNetPanel::CommCfgSysNetPanel(QWidget *parent)
       m_abHint(0)
 {
     QVBoxLayout *root = new QVBoxLayout(this);
+    CommCfgStyle::polish(root);
     QGroupBox *box = new QGroupBox(tr("系统网络 (SYSINFOTABLE)"), this);
     QGridLayout *grid = new QGridLayout(box);
 

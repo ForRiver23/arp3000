@@ -17,6 +17,8 @@ class CommCfgProtocolDelegate;
 class CommCfgSysNetPanel;
 class CommCfgNodePanel;
 
+// 嵌入 studio 壳时假定 QApplication 已套用与 studio_style 一致的 QSS；
+// 本页通过 CommCfgStyle::polish / prepareDataGrid 与 objectName（page.commcfg、grid.*）对齐壳约定。
 class CommCfgPage : public QWidget
 {
     Q_OBJECT

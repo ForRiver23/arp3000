@@ -53,8 +53,6 @@ const char kSysInfoNetMode[] = "NETMODE";
 const char kSysInfoANetYxId[] = "ANETYXID";
 const char kSysInfoBNetYxId[] = "BNETYXID";
 
-const char kAddressPlaceholder[] = "<占位>";
-
 } // namespace commcfg
 
 #endif // COMMCFG_FIELD_NAMES_H

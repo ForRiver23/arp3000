@@ -1,5 +1,4 @@
 #include "commcfg_fake_data.h"
-#include "commcfg_field_names.h"
 
 namespace commcfg {
 
@@ -52,9 +51,9 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     pm1.portName = QString::fromUtf8("网口模板-甲");
     pm1.portType = 2;
     pm1.portProtocolId = 104;
-    pm1.paraNetAddr = QString::fromUtf8(kAddressPlaceholder);
-    pm1.paraNetMask = QString::fromUtf8(kAddressPlaceholder);
-    pm1.paraNetGate = QString::fromUtf8(kAddressPlaceholder);
+    pm1.paraNetAddr = QString();
+    pm1.paraNetMask = QString();
+    pm1.paraNetGate = QString();
     pm1.paraNetPort = 2404;
     snap.portModels.append(pm1);
 
@@ -63,9 +62,9 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     pm2.portName = QString::fromUtf8("串口模板-乙");
     pm2.portType = 1;
     pm2.portProtocolId = 301;
-    pm2.paraNetAddr = QString::fromUtf8(kAddressPlaceholder);
-    pm2.paraNetMask = QString::fromUtf8(kAddressPlaceholder);
-    pm2.paraNetGate = QString::fromUtf8(kAddressPlaceholder);
+    pm2.paraNetAddr = QString();
+    pm2.paraNetMask = QString();
+    pm2.paraNetGate = QString();
     pm2.paraNetPort = 0;
     snap.portModels.append(pm2);
 
@@ -74,10 +73,10 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     cp1.portName = QString::fromUtf8("端口-主链路");
     cp1.portType = 2;
     cp1.portProtocolId = 104;
-    cp1.paraNetAddr = QString::fromUtf8(kAddressPlaceholder);
-    cp1.paraNetAddrB = QString::fromUtf8(kAddressPlaceholder);
-    cp1.paraNetMask = QString::fromUtf8(kAddressPlaceholder);
-    cp1.paraNetGate = QString::fromUtf8(kAddressPlaceholder);
+    cp1.paraNetAddr = QString();
+    cp1.paraNetAddrB = QString();
+    cp1.paraNetMask = QString();
+    cp1.paraNetGate = QString();
     cp1.boundNet = 0;
     cp1.mainSlave = 1;
     cp1.ifUseFloatIp = 0;
@@ -92,10 +91,10 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     cp2.portName = QString::fromUtf8("端口-备链路");
     cp2.portType = 2;
     cp2.portProtocolId = 302;
-    cp2.paraNetAddr = QString::fromUtf8(kAddressPlaceholder);
-    cp2.paraNetAddrB = QString::fromUtf8(kAddressPlaceholder);
-    cp2.paraNetMask = QString::fromUtf8(kAddressPlaceholder);
-    cp2.paraNetGate = QString::fromUtf8(kAddressPlaceholder);
+    cp2.paraNetAddr = QString();
+    cp2.paraNetAddrB = QString();
+    cp2.paraNetMask = QString();
+    cp2.paraNetGate = QString();
     cp2.boundNet = 1;
     cp2.mainSlave = 0;
     cp2.ifUseFloatIp = 1;
@@ -108,8 +107,8 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     RtNodeInfoRow n1;
     n1.nodeId = 1;
     n1.nodeName = QString::fromUtf8("前置节点-示例");
-    n1.nodeIp1 = QString::fromUtf8(kAddressPlaceholder);
-    n1.nodeIp2 = QString::fromUtf8(kAddressPlaceholder);
+    n1.nodeIp1 = QString();
+    n1.nodeIp2 = QString();
     n1.bDoubleNet = 1;
     n1.card1Status = 1;
     n1.card2Status = 0;
@@ -119,8 +118,8 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     u1.unitId = 1001;
     u1.unitName = QString::fromUtf8("装置-双网");
     u1.doubleNet = 1;
-    u1.ipA = QString::fromUtf8(kAddressPlaceholder);
-    u1.ipB = QString::fromUtf8(kAddressPlaceholder);
+    u1.ipA = QString();
+    u1.ipB = QString();
     u1.portA = 2404;
     u1.portB = 2405;
     u1.mainPortInSectId = 10;
@@ -137,8 +136,8 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
     u2.unitId = 1002;
     u2.unitName = QString::fromUtf8("装置-单网");
     u2.doubleNet = 0;
-    u2.ipA = QString::fromUtf8(kAddressPlaceholder);
-    u2.ipB = QString::fromUtf8(kAddressPlaceholder);
+    u2.ipA = QString();
+    u2.ipB = QString();
     u2.portA = 502;
     u2.portB = 0;
     u2.mainPortInSectId = 20;

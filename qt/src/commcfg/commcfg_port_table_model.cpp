@@ -107,13 +107,13 @@ QVariant CommCfgPortTableModel::data(const QModelIndex &index, int role) const
         case ColParaNetPort:
             return row.paraNetPort;
         case ColParaNetAddr:
-            return row.paraNetAddr;
         case ColParaNetAddrB:
-            return row.paraNetAddrB;
         case ColParaNetMask:
-            return row.paraNetMask;
         case ColParaNetGate:
-            return row.paraNetGate;
+            if (role == Qt::DisplayRole) {
+                return tr("占位");
+            }
+            return QString();
         case ColBoundNet:
             if (role == Qt::DisplayRole) {
                 return row.boundNet == 0 ? tr("A网") : tr("B网");
@@ -195,7 +195,8 @@ Qt::ItemFlags CommCfgPortTableModel::flags(const QModelIndex &index) const
     if (col == ColPortName || col == ColPortType) {
         return f;
     }
-    if (col == ColParaNetAddr || col == ColParaNetAddrB) {
+    if (col == ColParaNetAddr || col == ColParaNetAddrB || col == ColParaNetMask
+        || col == ColParaNetGate) {
         return f;
     }
     f |= Qt::ItemIsEditable;
@@ -220,12 +221,6 @@ bool CommCfgPortTableModel::setData(const QModelIndex &index, const QVariant &va
     }
     case ColParaNetPort:
         row.paraNetPort = value.toInt();
-        break;
-    case ColParaNetMask:
-        row.paraNetMask = value.toString();
-        break;
-    case ColParaNetGate:
-        row.paraNetGate = value.toString();
         break;
     case ColBoundNet:
         row.boundNet = value.toInt();

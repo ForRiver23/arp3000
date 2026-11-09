@@ -1,4 +1,5 @@
 #include "commcfg_node_panel.h"
+#include "commcfg_style.h"
 
 #include <QCheckBox>
 #include <QFormLayout>
@@ -26,6 +27,7 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
       m_currentRow(-1)
 {
     QHBoxLayout *root = new QHBoxLayout(this);
+    CommCfgStyle::polish(root);
 
     m_nodeList = new QListWidget(this);
     m_nodeList->setMinimumWidth(160);
@@ -41,10 +43,12 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
 
     m_nodeIp1 = new QLineEdit(formBox);
     m_nodeIp1->setReadOnly(true);
+    m_nodeIp1->setProperty("role", QLatin1String("address"));
     form->addRow(tr("NODEIP1"), m_nodeIp1);
 
     m_nodeIp2 = new QLineEdit(formBox);
     m_nodeIp2->setReadOnly(true);
+    m_nodeIp2->setProperty("role", QLatin1String("address"));
     form->addRow(tr("NODEIP2"), m_nodeIp2);
 
     m_bDoubleNet = new QCheckBox(tr("BDOUBLENET"), formBox);
@@ -107,8 +111,8 @@ void CommCfgNodePanel::loadNode(int row)
     const RtNodeInfoRow &node = m_snapshot->nodes.at(row);
 
     m_nodeName->setText(node.nodeName);
-    m_nodeIp1->setText(node.nodeIp1);
-    m_nodeIp2->setText(node.nodeIp2);
+    m_nodeIp1->setText(tr("占位"));
+    m_nodeIp2->setText(tr("占位"));
 
     m_bDoubleNet->blockSignals(true);
     m_card1Status->blockSignals(true);
@@ -151,6 +155,11 @@ void CommCfgNodePanel::updateStatusHint()
                               .arg(card1)
                               .arg(card2)
                               .arg(net));
+    CommCfgTone tone = CommCfgToneNormal;
+    if (node.card1Status == 0 || node.card2Status == 0) {
+        tone = CommCfgToneAlarm;
+    }
+    CommCfgStyle::applyTone(m_statusHint, tone);
 }
 
 } // namespace commcfg

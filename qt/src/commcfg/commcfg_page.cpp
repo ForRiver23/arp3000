@@ -4,12 +4,14 @@
 #include "commcfg_node_panel.h"
 #include "commcfg_port_table_model.h"
 #include "commcfg_protocol_delegate.h"
+#include "commcfg_style.h"
 #include "commcfg_sys_net_panel.h"
 #include "commcfg_unit_table_model.h"
 
 #include <QComboBox>
 #include <QGroupBox>
 #include <QLabel>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QSplitter>
 #include <QTableView>
@@ -29,23 +31,30 @@ CommCfgPage::CommCfgPage(QWidget *parent)
       m_portModelCombo(0),
       m_portModelHint(0)
 {
+    setObjectName(QString::fromLatin1("page.commcfg"));
+
     QVBoxLayout *root = new QVBoxLayout(this);
+    CommCfgStyle::polish(root);
 
     m_sysPanel = new CommCfgSysNetPanel(this);
     root->addWidget(m_sysPanel);
 
     QSplitter *topSplit = new QSplitter(Qt::Horizontal, this);
+    topSplit->setObjectName(QString::fromLatin1("split.commcfg.main"));
     m_nodePanel = new CommCfgNodePanel(topSplit);
     topSplit->addWidget(m_nodePanel);
     topSplit->setStretchFactor(0, 1);
     root->addWidget(topSplit);
 
     QSplitter *tables = new QSplitter(Qt::Vertical, this);
+    tables->setObjectName(QString::fromLatin1("split.commcfg.tables"));
 
     QGroupBox *portBox = new QGroupBox(tr("通讯端口 (CFGCOMMPORT)"), tables);
     QVBoxLayout *portLayout = new QVBoxLayout(portBox);
+    CommCfgStyle::polish(portLayout);
 
     QHBoxLayout *portToolbar = new QHBoxLayout();
+    CommCfgStyle::polish(portToolbar);
     portToolbar->addWidget(new QLabel(tr("PORTMODEL 参考："), portBox));
     m_portModelCombo = new QComboBox(portBox);
     portToolbar->addWidget(m_portModelCombo, 1);
@@ -56,21 +65,26 @@ CommCfgPage::CommCfgPage(QWidget *parent)
     portLayout->addWidget(m_portModelHint);
 
     m_portView = new QTableView(portBox);
-    m_portView->horizontalHeader()->setStretchLastSection(true);
-    m_portView->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_portView->setAlternatingRowColors(true);
+    m_portView->setObjectName(QString::fromLatin1("grid.CFGCOMMPORT"));
+    CommCfgStyle::prepareDataGrid(m_portView);
+    m_portView->setEditTriggers(QAbstractItemView::DoubleClicked
+                                | QAbstractItemView::SelectedClicked
+                                | QAbstractItemView::EditKeyPressed);
     portLayout->addWidget(m_portView);
 
     QGroupBox *unitBox = new QGroupBox(tr("装置与通道遥信 (RTUNITINFO)"), tables);
     QVBoxLayout *unitLayout = new QVBoxLayout(unitBox);
+    CommCfgStyle::polish(unitLayout);
     QLabel *unitHint = new QLabel(tr("主备端口区段、A/B 通道占用遥信与 AYX/BYX 状态可编辑。"), unitBox);
     unitHint->setWordWrap(true);
     unitLayout->addWidget(unitHint);
 
     m_unitView = new QTableView(unitBox);
-    m_unitView->horizontalHeader()->setStretchLastSection(true);
-    m_unitView->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_unitView->setAlternatingRowColors(true);
+    m_unitView->setObjectName(QString::fromLatin1("grid.RTUNITINFO"));
+    CommCfgStyle::prepareDataGrid(m_unitView);
+    m_unitView->setEditTriggers(QAbstractItemView::DoubleClicked
+                                | QAbstractItemView::SelectedClicked
+                                | QAbstractItemView::EditKeyPressed);
     unitLayout->addWidget(m_unitView);
 
     tables->addWidget(portBox);
@@ -123,7 +137,7 @@ void CommCfgPage::wirePortTable()
 void CommCfgPage::onPortModelChanged(int index)
 {
     if (index <= 0 || !m_snapshot.portModels.size()) {
-        m_portModelHint->setText(tr("选择 PORTMODEL 可查看模板中的 PARANETMASK/PARANETGATE/PARANETPORT（只读提示）。"));
+        m_portModelHint->setText(tr("选择 PORTMODEL 可查看模板字段提示（地址类列仅显示“占位”）。"));
         return;
     }
     const int row = m_portModelCombo->itemData(index).toInt();
@@ -132,9 +146,10 @@ void CommCfgPage::onPortModelChanged(int index)
     }
     const PortModelRow &pm = m_snapshot.portModels.at(row);
     m_portModelHint->setText(
-        tr("模板「%1」：PARANETPORT=%2，PARANETMASK/PARANETGATE/PARANETADDR 均为占位显示。")
+        tr("模板「%1」：PORTTYPE=%2，PORTPROTOCOLID=%3；PARANETADDR/MASK/GATE 不展示示例地址。")
             .arg(pm.portName)
-            .arg(pm.paraNetPort));
+            .arg(pm.portType)
+            .arg(pm.portProtocolId));
 }
 
 } // namespace commcfg

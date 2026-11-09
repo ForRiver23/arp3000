@@ -17,6 +17,7 @@ find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 
 add_library(arp_commcfg STATIC
     commcfg_fake_data.cpp
+    commcfg_style.cpp
     commcfg_port_table_model.cpp
     commcfg_unit_table_model.cpp
     commcfg_protocol_delegate.cpp

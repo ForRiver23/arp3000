@@ -70,9 +70,11 @@ QVariant CommCfgUnitTableModel::data(const QModelIndex &index, int role) const
             }
             return row.doubleNet;
         case ColIpA:
-            return row.ipA;
         case ColIpB:
-            return row.ipB;
+            if (role == Qt::DisplayRole) {
+                return tr("占位");
+            }
+            return QString();
         case ColPortA:
             return row.portA;
         case ColPortB:
