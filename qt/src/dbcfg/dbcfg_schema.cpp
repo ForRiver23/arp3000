@@ -83,7 +83,7 @@ bool SchemaCatalog::loadFromOracleStructureSql(const QString &sqlPath, QString *
 
     if (m_tables.isEmpty()) {
         if (errorMessage != 0) {
-            *errorMessage = dbcfgTr("结构文件中没有 CREATE TABLE：%1").arg(sqlPath);
+            *errorMessage = dbcfgTr("结构文件中没有建表语句：%1").arg(sqlPath);
         }
         return false;
     }
@@ -159,7 +159,7 @@ bool SchemaCatalog::parseCreateLine(const QString &line, SchemaTable *table, QSt
     const int closeParen = line.lastIndexOf(QLatin1Char(')'));
     if (openParen < 0 || closeParen <= openParen) {
         if (errorMessage != 0) {
-            *errorMessage = dbcfgTr("CREATE TABLE 行格式无效。");
+            *errorMessage = dbcfgTr("建表语句格式无效。");
         }
         return false;
     }
