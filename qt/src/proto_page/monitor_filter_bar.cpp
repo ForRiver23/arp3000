@@ -157,6 +157,7 @@ void MonitorFilterBar::populateStatusValues(QComboBox* combo) {
 
 void MonitorFilterBar::populateDoubleNet() {
     addAnyItem(double_net_combo_);
+    addNotReportedItem(double_net_combo_);
     double_net_combo_->addItem(tr("Off"), QVariant(static_cast<qlonglong>(0)));
     double_net_combo_->addItem(tr("On"), QVariant(static_cast<qlonglong>(1)));
 }

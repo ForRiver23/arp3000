@@ -67,11 +67,19 @@ MonitorRecordList buildDemoMonitorRecords() {
     dualB.boundNet = 2;
     dualB.ifOpened = 1;
 
+    DualNetChannel dualOff;
+    dualOff.bDoubleNet = 0;
+    dualOff.abFlag = 0;
+    dualOff.card1Status = 1;
+    dualOff.card2Status = 0;
+    dualOff.boundNet = 1;
+    dualOff.ifOpened = 1;
+
     DualNetChannel dualMissing;
     dualMissing.clear();
 
     MonitorRecordList rows;
-    rows.reserve(9);
+    rows.reserve(10);
     rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatYc, dualA,
                                kSampleYc, static_cast<int>(sizeof(kSampleYc)), -800));
     rows.append(makeDemoRecord(kDirSend, kModuleServer, kCatYx, dualB,
@@ -84,6 +92,8 @@ MonitorRecordList buildDemoMonitorRecords() {
                                kSampleChange, static_cast<int>(sizeof(kSampleChange)), -400));
     rows.append(makeDemoRecord(kDirReceive, kModuleWfKeyComm, kCatSoe, dualB,
                                kSampleSoe, static_cast<int>(sizeof(kSampleSoe)), -300));
+    rows.append(makeDemoRecord(kDirReceive, kModuleServer, kCatSelfCheck, dualOff,
+                               kSampleSelf, static_cast<int>(sizeof(kSampleSelf)), -250));
     rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatSelfCheck, dualMissing,
                                kSampleSelf, static_cast<int>(sizeof(kSampleSelf)), -200));
     rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatProtectEvent, dualA,
