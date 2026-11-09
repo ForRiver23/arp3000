@@ -105,7 +105,7 @@ public:
     bool enqueueYc(const YcQueueItem &item);
     void pump();
 
-    // 只入命令队列。不改 RTCONTROL，不写库，不代替 scada 执行。
+    // 只入命令队列。不改遥控表，不写库，不代替运行侧执行。
     bool submitCommand(int controlRow, CommandStep step, const QString &actionText);
 
     int commandTraceCount() const;

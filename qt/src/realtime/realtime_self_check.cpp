@@ -3,16 +3,21 @@
 #include "binding_model.h"
 #include "memory_store.h"
 #include "realtime_page.h"
+#include "realtime_style.h"
 #include "realtime_table_model.h"
 
 #include <QApplication>
 #include <QAbstractItemView>
+#include <QBrush>
+#include <QColor>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLayout>
 #include <QPushButton>
 #include <QRegExp>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QSplitter>
 #include <QStringList>
 #include <QTabBar>
 #include <QTabWidget>
@@ -251,6 +256,99 @@ void checkData(MemoryStore *store, QStringList *errors)
     }
 }
 
+bool greenDominant(const QColor &color)
+{
+    return color.isValid()
+        && color.green() > 80
+        && color.green() > color.red() + 10
+        && color.green() > color.blue() + 10;
+}
+
+bool redDominant(const QColor &color)
+{
+    return color.isValid()
+        && color.red() > 180
+        && color.red() > color.green() + 20
+        && color.red() > color.blue() + 20;
+}
+
+int columnOf(RealtimePage *page, int tab, const char *name)
+{
+    for (int column = 0; column < page->columnCount(tab); ++column) {
+        if (page->columnName(tab, column) == QLatin1String(name)) {
+            return column;
+        }
+    }
+    return -1;
+}
+
+QString cellText(QTableView *view, int row, int column)
+{
+    if (view == 0 || view->model() == 0 || row < 0 || column < 0) {
+        return QString();
+    }
+    return view->model()->data(view->model()->index(row, column), Qt::DisplayRole).toString();
+}
+
+int rowContaining(QTableView *view, int column, const QString &piece)
+{
+    if (view == 0 || view->model() == 0 || column < 0) {
+        return -1;
+    }
+    for (int row = 0; row < view->model()->rowCount(); ++row) {
+        if (cellText(view, row, column).contains(piece)) {
+            return row;
+        }
+    }
+    return -1;
+}
+
+QColor backgroundAt(QTableView *view, int row, int column)
+{
+    if (view == 0 || view->model() == 0 || row < 0 || column < 0) {
+        return QColor();
+    }
+    const QVariant value = view->model()->data(view->model()->index(row, column), Qt::BackgroundRole);
+    if (!value.isValid()) {
+        return QColor();
+    }
+    return value.value<QBrush>().color();
+}
+
+QSplitter *visibleSplit(QWidget *page)
+{
+    const QList<QSplitter *> splits = page->findChildren<QSplitter *>(QStringLiteral("realtimeSplit"));
+    for (int i = 0; i < splits.size(); ++i) {
+        if (splits.at(i)->isVisible()) {
+            return splits.at(i);
+        }
+    }
+    return 0;
+}
+
+QScrollArea *railOf(QWidget *widget)
+{
+    QWidget *parent = widget == 0 ? 0 : widget->parentWidget();
+    while (parent != 0) {
+        QScrollArea *area = qobject_cast<QScrollArea *>(parent);
+        if (area != 0 && area->objectName() == QLatin1String("realtimeRailRight")) {
+            return area;
+        }
+        parent = parent->parentWidget();
+    }
+    return 0;
+}
+
+bool buttonInRail(QScrollArea *rail, QWidget *widget)
+{
+    if (rail == 0 || widget == 0 || rail->viewport() == 0) {
+        return false;
+    }
+    const QRect button(widget->mapTo(rail->viewport(), QPoint(0, 0)), widget->size());
+    const QRect viewport(QPoint(0, 0), rail->viewport()->size());
+    return viewport.contains(button);
+}
+
 bool widgetCanShow(QWidget *widget, QString *why)
 {
     if (widget == 0 || !widget->isVisible()) {
@@ -402,28 +500,275 @@ void checkWindow(QStringList *errors)
         fail(errors, QStringLiteral("窗口命令改写了合闸描述"));
     }
 
-    window.resize(420, 320);
-    for (int step = 0; step < 4; ++step) {
-        QApplication::processEvents();
+    if (greenDominant(realtimeLowAlarmBackground()) || greenDominant(realtimeLowAlarmForeground())) {
+        fail(errors, QStringLiteral("超下限配色仍偏绿"));
     }
-    QScrollArea *outer = window.findChild<QScrollArea *>(QStringLiteral("realtimeScroll"));
-    if (outer == 0
-        || outer->horizontalScrollBar()->maximum() <= 0
-        || outer->verticalScrollBar()->maximum() <= 0) {
-        fail(errors, QStringLiteral("缩小窗口后页面不能滚动"));
+    if (realtimeLowAlarmBackground() == realtimeAlarmBackground()) {
+        fail(errors, QStringLiteral("超下限和越上限用了同一底色"));
     }
 
-    window.resize(1100, 720);
+    const QString sheet = page->styleSheet();
+    if (sheet.count(QStringLiteral("QTabBar::tab:selected")) != 1) {
+        fail(errors, QStringLiteral("页签选中态不是同一套"));
+    }
+    if (!sheet.contains(QStringLiteral("QPushButton#selectButton"))
+        || !sheet.contains(QStringLiteral("QPushButton#executeButton"))
+        || !sheet.contains(QStringLiteral("QPushButton#cancelButton"))) {
+        fail(errors, QStringLiteral("遥控按钮没有主次样式"));
+    }
+    const int executeAt = sheet.indexOf(QStringLiteral("QPushButton#executeButton"));
+    const int cancelAt = sheet.indexOf(QStringLiteral("QPushButton#cancelButton"));
+    if (executeAt < 0 || cancelAt < executeAt
+        || !sheet.mid(executeAt, cancelAt - executeAt).contains(QStringLiteral("#1f4e79"))
+        || !sheet.mid(cancelAt, 220).contains(QStringLiteral("dashed"))) {
+        fail(errors, QStringLiteral("执行和撤销样式没有分开"));
+    }
+    for (int index = 1; index < page->tabCount(); ++index) {
+        if (bar->tabTextColor(index) != bar->tabTextColor(0)) {
+            fail(errors, QStringLiteral("页签文字色不一致"));
+        }
+    }
+
+    const QMargins root = page->layout()->contentsMargins();
+    if (root.left() != 4 || root.top() != 4 || root.right() != 4 || root.bottom() != 4
+        || page->layout()->spacing() != 4) {
+        fail(errors, QStringLiteral("根边距或间距不是 4"));
+    }
+
+    const QStringList bannedUi = QStringList()
+        << QStringLiteral("RTCONTROL")
+        << QStringLiteral("HTBREAKLIMITLOG")
+        << QStringLiteral("scada")
+        << QStringLiteral("SCADA");
+    const QList<QLabel *> labels = page->findChildren<QLabel *>();
+    for (int i = 0; i < labels.size(); ++i) {
+        const QString text = labels.at(i)->text();
+        for (int word = 0; word < bannedUi.size(); ++word) {
+            if (text.contains(bannedUi.at(word), Qt::CaseInsensitive)) {
+                fail(errors, QStringLiteral("侧栏仍有开发者句：") + text);
+            }
+        }
+        if (text == QStringLiteral("告警") || text.startsWith(QStringLiteral("告警"))) {
+            const QColor foreground = labels.at(i)->palette().color(labels.at(i)->foregroundRole());
+            if (redDominant(foreground) || labels.at(i)->styleSheet().contains(QStringLiteral("background"))) {
+                fail(errors, QStringLiteral("无告警时告警仍常红：") + text);
+            }
+        }
+    }
+    const QList<QPushButton *> shownButtons = page->findChildren<QPushButton *>();
+    for (int i = 0; i < shownButtons.size(); ++i) {
+        const QString text = shownButtons.at(i)->text();
+        for (int word = 0; word < bannedUi.size(); ++word) {
+            if (text.contains(bannedUi.at(word), Qt::CaseInsensitive)) {
+                fail(errors, QStringLiteral("按钮仍有开发者句：") + text);
+            }
+        }
+    }
+    const QList<QLabel *> shapes = page->findChildren<QLabel *>(QStringLiteral("legendShape"));
+    for (int i = 0; i < shapes.size(); ++i) {
+        const QColor foreground = shapes.at(i)->palette().color(QPalette::WindowText);
+        if (redDominant(foreground) || greenDominant(foreground)) {
+            fail(errors, QStringLiteral("图例标记被涂成告警色"));
+        }
+    }
+
+    QTableView *analog = page->tableView(0);
+    const int analogName = columnOf(page, 0, "YCSIGNALNAME");
+    const int analogValue = columnOf(page, 0, "REALVALUE");
+    const int analogStatus = columnOf(page, 0, "STATUS");
+    const int analogBreak = columnOf(page, 0, "BREAKLIMIT");
+    const int analogAllow = columnOf(page, 0, "ALARMAVAILBLE");
+    const int analogWatch = columnOf(page, 0, "CHANGELESSONFLAG");
+    const int normalRow = rowContaining(analog, analogName, QStringLiteral("母线电压"));
+    const int highRow = rowContaining(analog, analogName, QStringLiteral("线路电流"));
+    const int frequencyRow = rowContaining(analog, analogName, QStringLiteral("系统频率"));
+    if (normalRow < 0 || highRow < 0 || frequencyRow < 0) {
+        fail(errors, QStringLiteral("遥测样例行找不到"));
+    } else {
+        const QString normalValue = cellText(analog, normalRow, analogValue);
+        const QColor normalBg = backgroundAt(analog, normalRow, analogValue);
+        if (normalBg.isValid() || greenDominant(normalBg) || normalValue.contains(QStringLiteral("▲"))
+            || normalValue.contains(QStringLiteral("▼")) || !normalValue.contains(QStringLiteral("千伏"))) {
+            fail(errors, QStringLiteral("正常遥测被着色或没有单位：") + normalValue);
+        }
+        if (cellText(analog, normalRow, analogStatus) != QStringLiteral("正常")
+            || backgroundAt(analog, normalRow, analogStatus).isValid()) {
+            fail(errors, QStringLiteral("正常品质不是中文或被涂红"));
+        }
+        if (cellText(analog, normalRow, analogBreak) != QStringLiteral("否")
+            || backgroundAt(analog, normalRow, analogBreak).isValid()) {
+            fail(errors, QStringLiteral("未越限被着色"));
+        }
+        const QString highValue = cellText(analog, highRow, analogValue);
+        const QColor highBg = backgroundAt(analog, highRow, analogValue);
+        if (!highValue.contains(QStringLiteral("▲")) || !highValue.contains(QStringLiteral("安"))
+            || !redDominant(highBg) || greenDominant(highBg)) {
+            fail(errors, QStringLiteral("越上限没有标记或颜色不对：") + highValue);
+        }
+        if (!cellText(analog, highRow, analogBreak).contains(QStringLiteral("越上限"))) {
+            fail(errors, QStringLiteral("越限标志没有中文"));
+        }
+        if (!cellText(analog, frequencyRow, analogValue).contains(QStringLiteral("赫兹"))) {
+            fail(errors, QStringLiteral("频率没有单位"));
+        }
+        if (cellText(analog, normalRow, analogAllow) != QStringLiteral("是")
+            || cellText(analog, normalRow, analogWatch) != QStringLiteral("否")) {
+            fail(errors, QStringLiteral("是否标志没有写成是或否"));
+        }
+    }
+
+    QTableView *power = page->tableView(2);
+    const int powerName = columnOf(page, 2, "YMSIGNALNAME");
+    const int powerValue = columnOf(page, 2, "REALVALUE");
+    const int powerRow = rowContaining(power, powerName, QStringLiteral("正向有功电量"));
+    if (powerRow < 0 || !cellText(power, powerRow, powerValue).contains(QStringLiteral("千瓦时"))) {
+        fail(errors, QStringLiteral("电量没有单位"));
+    }
+
+    const int controlCheck = columnOf(page, 3, "NEEDCHECKSTATE");
+    if (cellText(page->tableView(3), 0, controlCheck) != QStringLiteral("是")) {
+        fail(errors, QStringLiteral("遥控是否项没有写成是"));
+    }
+
+    QTableView *breaks = page->tableView(5);
+    const int eventColumn = columnOf(page, 5, "EVENTNAME");
+    const int typeColumn = columnOf(page, 5, "BREAKLIMITTYPE");
+    const int lowRow = rowContaining(breaks, eventColumn, QStringLiteral("越下限"));
+    const int limitHighRow = rowContaining(breaks, eventColumn, QStringLiteral("越上限"));
+    if (lowRow < 0 || limitHighRow < 0) {
+        fail(errors, QStringLiteral("越限样例行找不到"));
+    } else {
+        const QString lowEvent = cellText(breaks, lowRow, eventColumn);
+        const QColor lowBg = backgroundAt(breaks, lowRow, eventColumn);
+        const QString lowType = cellText(breaks, lowRow, typeColumn);
+        if (lowEvent.contains(QStringLiteral("▲")) || lowEvent.contains(QStringLiteral("▼"))
+            || lowBg.isValid() || greenDominant(lowBg) || lowType != QStringLiteral("超下限")
+            || backgroundAt(breaks, lowRow, typeColumn).isValid()) {
+            fail(errors, QStringLiteral("超下限仍被着色：") + lowEvent + QStringLiteral(" / ") + lowType);
+        }
+        const QColor limitHighBg = backgroundAt(breaks, limitHighRow, eventColumn);
+        if (!cellText(breaks, limitHighRow, eventColumn).contains(QStringLiteral("▲"))
+            || !redDominant(limitHighBg) || greenDominant(limitHighBg)) {
+            fail(errors, QStringLiteral("未恢复越上限没有告警标记"));
+        }
+    }
+
+    const QList<QTableView *> tinted = page->findChildren<QTableView *>();
+    for (int viewIndex = 0; viewIndex < tinted.size(); ++viewIndex) {
+        QTableView *view = tinted.at(viewIndex);
+        if (view->model() == 0) {
+            continue;
+        }
+        const int expect = view->fontMetrics().height() + 6;
+        if (view->verticalHeader()->defaultSectionSize() != expect) {
+            fail(errors, view->objectName() + QStringLiteral(" 行高不是 fontMetrics+6"));
+        }
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            for (int column = 0; column < view->model()->columnCount(); ++column) {
+                const QColor color = backgroundAt(view, row, column);
+                if (greenDominant(color)) {
+                    fail(errors, view->objectName() + QStringLiteral(" 出现绿底"));
+                }
+            }
+        }
+    }
+
+    window.resize(900, 720);
     page->setCurrentTab(0);
     for (int step = 0; step < 4; ++step) {
         QApplication::processEvents();
     }
-    QScrollArea *rail = page->findChild<QScrollArea *>(QStringLiteral("realtimeRail"));
-    QTableView *analog = page->tableView(0);
-    if (rail == 0 || analog == 0 || analog->width() + 1 < rail->width() * 2) {
-        const int tableWidth = analog == 0 ? 0 : analog->width();
-        const int railWidth = rail == 0 ? 0 : rail->width();
-        fail(errors, QStringLiteral("表格主区不够宽：表 %1，边栏 %2").arg(tableWidth).arg(railWidth));
+    QSplitter *growthSplit = visibleSplit(page);
+    QList<int> narrowSizes;
+    if (growthSplit != 0) {
+        narrowSizes = growthSplit->sizes();
+    }
+    window.resize(1200, 720);
+    for (int step = 0; step < 4; ++step) {
+        QApplication::processEvents();
+    }
+    if (growthSplit == 0 || narrowSizes.size() != 3) {
+        fail(errors, QStringLiteral("三栏拉伸不是 0/1/0"));
+    } else {
+        const QList<int> wideSizes = growthSplit->sizes();
+        if (wideSizes.size() != 3 || wideSizes.at(1) <= narrowSizes.at(1)
+            || qAbs(wideSizes.at(0) - narrowSizes.at(0)) > 2
+            || qAbs(wideSizes.at(2) - narrowSizes.at(2)) > 2) {
+            fail(errors, QStringLiteral("三栏拉伸不是 0/1/0"));
+        }
+    }
+
+    window.resize(1100, 720);
+    for (int index = 0; index < page->tabCount(); ++index) {
+        page->setCurrentTab(index);
+        for (int step = 0; step < 4; ++step) {
+            QApplication::processEvents();
+        }
+        QSplitter *split = visibleSplit(page);
+        if (split == 0 || split->count() != 3 || split->handleWidth() != 4) {
+            fail(errors, page->tabTitle(index) + QStringLiteral(" 三栏结构不符"));
+            continue;
+        }
+        QScrollArea *left = qobject_cast<QScrollArea *>(split->widget(0));
+        QScrollArea *right = qobject_cast<QScrollArea *>(split->widget(2));
+        const QList<int> sizes = split->sizes();
+        if (left == 0 || right == 0 || left->minimumWidth() != 160 || left->maximumWidth() != 260
+            || right->minimumWidth() != 200 || right->maximumWidth() != 320
+            || sizes.size() != 3 || sizes.at(0) < 160 || sizes.at(0) > 260
+            || sizes.at(2) < 200 || sizes.at(2) > 320
+            || sizes.at(1) <= sizes.at(0) || sizes.at(1) <= sizes.at(2)) {
+            fail(errors, page->tabTitle(index) + QStringLiteral(" 栏宽不在范围内"));
+        }
+        QWidget *tabPage = page->findChild<QTabWidget *>()->widget(index);
+        const QMargins tabMargins = tabPage->layout()->contentsMargins();
+        if (tabMargins.left() != 4 || tabPage->layout()->spacing() != 4
+            || right->widget() == 0 || right->widget()->layout() == 0
+            || right->widget()->layout()->spacing() != 4) {
+            fail(errors, page->tabTitle(index) + QStringLiteral(" 栏内间距不是 4"));
+        }
+        if (right->verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff) {
+            fail(errors, page->tabTitle(index) + QStringLiteral(" 右侧栏不能滚动"));
+        }
+    }
+
+    window.resize(480, 240);
+    page->setCurrentTab(3);
+    for (int step = 0; step < 4; ++step) {
+        QApplication::processEvents();
+    }
+    QScrollArea *outer = window.findChild<QScrollArea *>(QStringLiteral("realtimeScroll"));
+    if (outer == 0 || outer->horizontalScrollBar()->maximum() <= 0) {
+        fail(errors, QStringLiteral("缩小窗口后页面不能横向滚动"));
+    }
+    QPushButton *cancel = page->findChild<QPushButton *>(QStringLiteral("cancelButton"));
+    QPushButton *select = page->findChild<QPushButton *>(QStringLiteral("selectButton"));
+    QPushButton *execute = page->findChild<QPushButton *>(QStringLiteral("executeButton"));
+    QScrollArea *rail = railOf(cancel);
+    if (cancel == 0 || select == 0 || execute == 0 || rail == 0 || rail->widget() == 0 || outer == 0) {
+        fail(errors, QStringLiteral("撤销不在可滚侧栏里"));
+    } else {
+        QLabel *note = rail->widget()->findChild<QLabel *>(QStringLiteral("legendNote"));
+        if (note == 0
+            || select->mapTo(rail->widget(), QPoint(0, 0)).y() >= note->mapTo(rail->widget(), QPoint(0, 0)).y()
+            || cancel->mapTo(rail->widget(), QPoint(0, 0)).y() >= note->mapTo(rail->widget(), QPoint(0, 0)).y()) {
+            fail(errors, QStringLiteral("遥控操作没有贴在侧栏上方"));
+        }
+        if (rail->verticalScrollBar()->maximum() <= 0) {
+            fail(errors, QStringLiteral("缩窗后侧栏不能滚动"));
+        }
+        rail->verticalScrollBar()->setValue(rail->verticalScrollBar()->maximum());
+        QApplication::processEvents();
+        const QList<QPushButton *> actions = QList<QPushButton *>() << select << execute << cancel;
+        for (int i = 0; i < actions.size(); ++i) {
+            outer->ensureWidgetVisible(actions.at(i), 2, 2);
+            rail->ensureWidgetVisible(actions.at(i), 2, 2);
+            QApplication::processEvents();
+            const QRect onScreen(actions.at(i)->mapTo(outer->viewport(), QPoint(0, 0)), actions.at(i)->size());
+            const QRect outerView(QPoint(0, 0), outer->viewport()->size());
+            if (!buttonInRail(rail, actions.at(i)) || !outerView.contains(onScreen)) {
+                fail(errors, actions.at(i)->text() + QStringLiteral(" 缩窗后不可达"));
+            }
+        }
     }
 }
 

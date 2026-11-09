@@ -25,8 +25,17 @@ public slots:
     void onRowUpdated(int tableKind, int row);
 
 private:
+    enum class AlarmTone {
+        None = 0,
+        High,
+        Low
+    };
+
     QString displayText(int row, int column) const;
-    bool tintAlarm(int row) const;
+    AlarmTone alarmTone(int row) const;
+    bool qualityBad(int row) const;
+    QString unitText(int row) const;
+    QString withAlarmMark(const QString &text, AlarmTone tone) const;
 
     MemoryStore *store_;
     TableKind kind_;
