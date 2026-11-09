@@ -282,7 +282,13 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
     if (kind.startsWith(QString::fromLatin1("@sym:"))) {
         const int bar = kind.indexOf(QLatin1Char('|'));
         const QString grpText = bar > 0 ? kind.mid(5, bar - 5) : kind.mid(5);
-        element.decision.GRPID = grpText.toLongLong();
+        const int colon = grpText.indexOf(QLatin1Char(':'));
+        if (colon > 0) {
+            element.decision.GRPID = grpText.left(colon).toLongLong();
+            element.graId = grpText.mid(colon + 1).toLongLong();
+        } else {
+            element.decision.GRPID = grpText.toLongLong();
+        }
         if (bar > 0) {
             element.label = kind.mid(bar + 1);
             element.kind = element.label;

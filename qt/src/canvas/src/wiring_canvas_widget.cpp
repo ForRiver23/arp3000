@@ -91,6 +91,11 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
         {"信号灯", "@sym:4"},
         {"软压板", "@sym:4"},
         {"硬压板", "@sym:4"},
+        {"远方就地", "@sym:5:5001"},
+        {"网络状态", "@sym:5:5002"},
+        {"遥测显示", "@sym:6:6001"},
+        {"遥控", "@sym:6:6002"},
+        {"遥调", "@sym:6:6003"},
     };
     for (unsigned i = 0; i < sizeof(entries) / sizeof(entries[0]); ++i) {
         QListWidgetItem *item = new QListWidgetItem(tr(entries[i].trKey), palette_);

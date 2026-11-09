@@ -29,6 +29,7 @@ struct CanvasElement {
     qreal x = 0.0;
     qreal y = 0.0;
     qint64 equipId = 0;
+    qint64 graId = 0;
     ChartElementConfig chart;
     ElementDecisionConfig decision;
 };

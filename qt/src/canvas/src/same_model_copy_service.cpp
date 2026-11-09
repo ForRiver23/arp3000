@@ -267,6 +267,7 @@ bool SameModelCopyService::buildTemplate(const CanvasDocument &document,
         te.sourceElementId = element.id;
         te.kind = element.kind;
         te.label = element.label;
+        te.graId = element.graId;
         te.relX = element.x - minX;
         te.relY = element.y - minY;
         if (boundToSource) {
@@ -423,6 +424,7 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         element.layerId = layerId;
         element.kind = te.kind;
         element.label = te.label;
+        element.graId = te.graId;
         element.x = tpl.anchor.x() + te.relX + pasteOffset.x();
         element.y = tpl.anchor.y() + te.relY + pasteOffset.y();
         element.equipId = targetEquipId;
