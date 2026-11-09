@@ -33,6 +33,12 @@ const char *pointTableName(PointTableKind kind)
         return "RTPOWER";
     case PointTableKind::ArpSet:
         return "ARPSET";
+    case PointTableKind::NodeStatus:
+        return "RTNODEINFO";
+    case PointTableKind::UnitStatus:
+        return "RTUNITINFO";
+    case PointTableKind::SysInfo:
+        return "SYSINFOTABLE";
     }
     return "";
 }
@@ -50,6 +56,12 @@ QString pointTableTitle(PointTableKind kind)
         return canvasTr("遥脉");
     case PointTableKind::ArpSet:
         return canvasTr("遥设");
+    case PointTableKind::NodeStatus:
+        return canvasTr("节点状态");
+    case PointTableKind::UnitStatus:
+        return canvasTr("装置状态");
+    case PointTableKind::SysInfo:
+        return canvasTr("系统信息");
     }
     return QString();
 }
@@ -72,6 +84,10 @@ qint64 primaryKeyForKind(PointTableKind kind,
         return ym.YMSIGNALID;
     case PointTableKind::ArpSet:
         return ys.YSSIGNALID;
+    case PointTableKind::NodeStatus:
+    case PointTableKind::UnitStatus:
+    case PointTableKind::SysInfo:
+        return 0;
     }
     return 0;
 }

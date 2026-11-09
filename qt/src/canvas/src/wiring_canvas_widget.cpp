@@ -238,6 +238,7 @@ void WiringCanvasWidget::loadMockPointTables()
     power = ownedMockDb_.powerRows();
     set = ownedMockDb_.setRows();
     bindPanel_->setPointTables(analog, digital, control, power, set);
+    bindPanel_->setSymbolBindContext(ownedMockDb_.statusColumnRows(), ownedMockDb_.sysInfoBind());
 }
 
 void WiringCanvasWidget::saveToDatabase()

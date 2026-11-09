@@ -235,7 +235,95 @@ void MockCanvasDbSession::seedDefaults()
             controlRows_[i].UNITMODELID = 501;
             controlRows_[i].CLOSEPOINTID = 1;
         }
+        controlRows_[i].CLOSEDESCRIPTION = canvasTr("合闸");
+        controlRows_[i].TRIPDESCRIPTION = canvasTr("分闸");
+        controlRows_[i].hasSettingValue = true;
+        controlRows_[i].SETTINGVALUE = controlRows_[i].EQUIPID == 101 ? 60.0 : 50.0;
     }
+
+    for (int i = 0; i < analogRows_.size(); ++i) {
+        if (analogRows_[i].YCSIGNALID == 10001) {
+            analogRows_[i].REALVALUE = 110.5;
+            analogRows_[i].SIGUNITNAMEID = 1;
+            analogRows_[i].STATUS = 0;
+            analogRows_[i].valueUnitName = canvasTr("千伏");
+        } else if (analogRows_[i].YCSIGNALID == 10002) {
+            analogRows_[i].REALVALUE = 36.2;
+            analogRows_[i].SIGUNITNAMEID = 2;
+            analogRows_[i].STATUS = 0;
+            analogRows_[i].valueUnitName = canvasTr("安培");
+        } else if (analogRows_[i].YCSIGNALID == 10011) {
+            analogRows_[i].REALVALUE = 80.0;
+            analogRows_[i].SIGUNITNAMEID = 3;
+            analogRows_[i].STATUS = 1;
+            analogRows_[i].valueUnitName = canvasTr("兆瓦");
+        }
+    }
+
+    // 远方就地：SYSINFOTABLE.REMOTELOCALYXID / REMOTELOCALLOCK。
+    // 遥控权限：YKOPERCHECK、YKMON、CFGSYSUSER.ALLOWOPER / ALLOWMON。
+    // 遥调权限：YTOPERCHECK、YTMON、YSOPERCHECK、YSMON。
+    sysInfo_.remoteLocalYxId = 20001;
+    sysInfo_.remoteLocalLock = 1;
+    sysInfo_.ykOperCheck = true;
+    sysInfo_.ykMon = true;
+    sysInfo_.ytOperCheck = true;
+    sysInfo_.ysOperCheck = false;
+    sysInfo_.ytMon = true;
+    sysInfo_.ysMon = false;
+    sysInfo_.allowOper = true;
+    sysInfo_.allowMon = false;
+
+    // 网络状态列码：节点 1 NODESTATUS、2 CARD1STATUS、3 CARD2STATUS；
+    // 装置 1 ONLINESTATUS、2 AYXSTATUS、3 BYXSTAUTS。
+    statusRows_.clear();
+    StatusColumnRow node;
+    node.tableKind = PointTableKind::NodeStatus;
+    node.ownerId = 1;
+    node.ownerName = canvasTr("主站");
+    node.columnCode = 1;
+    node.itemTitle = canvasTr("节点状态");
+    node.statusValue = 1;
+    statusRows_.append(node);
+    node.columnCode = 2;
+    node.itemTitle = canvasTr("网卡一状态");
+    node.statusValue = 1;
+    statusRows_.append(node);
+    node.columnCode = 3;
+    node.itemTitle = canvasTr("网卡二状态");
+    node.statusValue = 0;
+    statusRows_.append(node);
+
+    StatusColumnRow unit;
+    unit.tableKind = PointTableKind::UnitStatus;
+    unit.ownerId = 1001;
+    unit.ownerName = canvasTr("装置A");
+    unit.columnCode = 1;
+    unit.itemTitle = canvasTr("在线状态");
+    unit.statusValue = 1;
+    statusRows_.append(unit);
+    unit.columnCode = 2;
+    unit.itemTitle = canvasTr("A网状态");
+    unit.statusValue = 1;
+    statusRows_.append(unit);
+    unit.columnCode = 3;
+    unit.itemTitle = canvasTr("B网状态");
+    unit.statusValue = 0;
+    statusRows_.append(unit);
+    unit.ownerId = 1002;
+    unit.ownerName = canvasTr("装置B");
+    unit.columnCode = 1;
+    unit.itemTitle = canvasTr("在线状态");
+    unit.statusValue = 0;
+    statusRows_.append(unit);
+    unit.columnCode = 2;
+    unit.itemTitle = canvasTr("A网状态");
+    unit.statusValue = 0;
+    statusRows_.append(unit);
+    unit.columnCode = 3;
+    unit.itemTitle = canvasTr("B网状态");
+    unit.statusValue = 1;
+    statusRows_.append(unit);
 
     symbolGrpRows_.clear();
     SymbolGrpInfoRow primary;
