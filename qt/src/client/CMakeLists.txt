@@ -23,6 +23,7 @@ add_executable(arp_client
     src/alarm_window.cpp
     src/login_dialog.cpp
     src/palette.cpp
+    src/process_status_source.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -33,7 +34,7 @@ set_target_properties(arp_client PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine Qt5::Widgets Qt5::Core)
 
 # --check 在离屏平台下自己跑完并返回 0，不停在事件循环里。
 if(ARP_BUILD_TESTS)

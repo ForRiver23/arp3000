@@ -1,6 +1,7 @@
 #include "client_check.h"
 
 #include "palette.h"
+#include "process_status_source.h"
 #include "run_window.h"
 #include "sld_view.h"
 
@@ -8,6 +9,7 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QLabel>
 #include <QList>
@@ -113,6 +115,32 @@ bool checkRealtime(RunWindow *window, QString *error)
     return true;
 }
 
+/* 进程状态：快照解析要过；连不上守护进程时必须返回空快照和错误，不能给假状态。
+ * 用本进程独有的套接字名，不会误连到真正在运行的 arp_launcher。 */
+bool checkProcessStatus(QString *error)
+{
+    QList<ProcessEntry> entries;
+    const QStringList good = QStringList()
+        << QStringLiteral("arp_launcher_status 1")
+        << QStringLiteral("sld\tready\t0\t120\t\t")
+        << QStringLiteral("end");
+    if (!LauncherStatusSource::parseLines(good, &entries, error)
+        || entries.size() != 1 || entries.at(0).state != QStringLiteral("ready")) {
+        return failWith(error, QObject::tr("状态快照解析不对"));
+    }
+    const QStringList bad = QStringList() << QStringLiteral("not_a_snapshot");
+    if (LauncherStatusSource::parseLines(bad, &entries, error)) {
+        return failWith(error, QObject::tr("格式不符的快照被接受"));
+    }
+    const LauncherStatusSource isolated(
+        QStringLiteral("arp_client_check_%1").arg(QCoreApplication::applicationPid()));
+    QString fetchError;
+    if (isolated.fetch(&entries, &fetchError) || !entries.isEmpty() || fetchError.isEmpty()) {
+        return failWith(error, QObject::tr("守护进程未运行时不应给出状态"));
+    }
+    return true;
+}
+
 bool checkNoStyleSheet(RunWindow *window, QString *error)
 {
     const arp::RealtimeWindow *rt = window->findChild<arp::RealtimeWindow *>();
@@ -137,7 +165,8 @@ int runClientCheck()
         && checkEditGate(&window, &error)
         && checkLoginAndEdit(&window, &error)
         && checkRealtime(&window, &error)
-        && checkNoStyleSheet(&window, &error);
+        && checkNoStyleSheet(&window, &error)
+        && checkProcessStatus(&error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");
