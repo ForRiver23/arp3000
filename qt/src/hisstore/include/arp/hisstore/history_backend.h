@@ -23,6 +23,8 @@ struct Segment {
     int storeMode;
     qint64 startMs;
     qint64 periodMs;
+    /* 遥脉（能量）段：CLOCKMETER 写整点表底，CLOCKVALUE 写整点增量。遥测段为假。 */
+    bool energy;
     QList<HistoryPoint> points;
     DayStats stats;
 

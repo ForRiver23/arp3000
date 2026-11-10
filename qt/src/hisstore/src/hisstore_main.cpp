@@ -210,8 +210,8 @@ void addPoints(const QList<config::ConfigRow<arp::acquire::HTDAYSTORE>> &rows, R
                SecondRecorder *second) {
     for (int i = 0; i < rows.size(); ++i) {
         const arp::acquire::HTDAYSTORE &row = rows.at(i).row;
-        if (row.SIGTYPE != 1) {
-            logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：SIGTYPE=%2 的断面还没有进实时库")
+        if (row.SIGTYPE != 1 && row.SIGTYPE != 3) {
+            logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：SIGTYPE=%2 不是遥测或遥脉")
                            .arg(row.ID)
                            .arg(row.SIGTYPE));
             continue;
@@ -226,6 +226,7 @@ void addPoints(const QList<config::ConfigRow<arp::acquire::HTDAYSTORE>> &rows, R
         }
         StorePoint point;
         point.linkId = row.ID;
+        point.sigType = row.SIGTYPE;
         point.sigId = row.SIGID;
         point.periodMs = periodMs;
         QString error;

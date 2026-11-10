@@ -51,7 +51,7 @@ const char kNullMarker[] = "<NULL>";
 /* 建库脚本 141 条，操作模块的合成夹具 16 条，历史存储登记 2 条。 */
 const int kSchemaStatements = 141;
 const int kOperateFixtureStatements = 16;
-const int kHisstoreFixtureStatements = 2;
+const int kHisstoreFixtureStatements = 4;
 
 const int kDayCurveSlots = 288;
 const int kHours = 24;
@@ -272,6 +272,15 @@ bool writeSnapshots(QString *error) {
         *error = QStringLiteral("写入断面失败");
         return false;
     }
+    arp::rtdb::PowerValue energy;
+    energy.YMSIGNALID = 1;
+    energy.REALVALUE = 1000.0;
+    energy.STATUS = 0;
+    energy.CURRENTTIMETAG = valid.CURRENTTIMETAG;
+    if (rtdb.writePower(energy) != arp::rtdb::kOk) {
+        *error = QStringLiteral("写入遥脉断面失败");
+        return false;
+    }
     return true;
 }
 
@@ -310,8 +319,12 @@ bool checkStoredRows(arp::ArpDb &db, QString *error) {
     if (!db.query(sql, collectRow, &rows, error)) {
         return false;
     }
-    if (!expectTrue(rows.size() == 4, "HTDAYSTORE_DATA 应有 4 行（2 点 x 2 日）", error)) {
-        *error = QStringLiteral("HTDAYSTORE_DATA 行数 %1，期望 4").arg(rows.size());
+    if (!expectTrue(rows.size() == 8, "HTDAYSTORE_DATA 应有 8 行（分钟级 2 点 x 2 日，秒级 2 时段，遥脉 2 日）", error)) {
+        QStringList keys;
+        for (int i = 0; i < rows.size(); ++i) {
+            keys << QStringLiteral("%1@%2").arg(rows.at(i).at(0), rows.at(i).at(1));
+        }
+        *error = QStringLiteral("HTDAYSTORE_DATA 行数 %1，期望 8: %2").arg(rows.size()).arg(keys.join(QStringLiteral(" ")));
         return false;
     }
     // 点 1，第一天：时段 286、287 有效，整点值 23 点。
@@ -383,13 +396,73 @@ bool checkStoredRows(arp::ArpDb &db, QString *error) {
     return true;
 }
 
+/* 秒级与遥脉：秒级段的变化点与整点统计，遥脉的整点表底与增量。 */
+bool checkSecondAndPowerRows(arp::ArpDb &db, QString *error) {
+    QList<QStringList> rows;
+    const QString sql = QStringLiteral(
+        "SELECT LINKID, YMD, MAXVALUE, MAXTIME, AVGVALUE, HEX(CURVEVALUE), HEX(CLOCKVALUE), "
+        "HEX(CLOCKMETER) FROM HTDAYSTORE_DATA WHERE LINKID IN (3, 4) ORDER BY LINKID, YMD");
+    if (!db.query(sql, collectRow, &rows, error)) {
+        return false;
+    }
+    if (rows.size() != 4) {
+        *error = QStringLiteral("秒级与遥脉行数 %1，期望 4").arg(rows.size());
+        return false;
+    }
+    const qint64 hour23 = localMs(2026, 11, 9, 23, 0, 0);
+    const qint64 hour0 = localMs(2026, 11, 10, 0, 0, 0);
+    const QStringList s1 = rows.at(0);
+    const QStringList s2 = rows.at(1);
+    if (!expectText(s1.at(1), QStringLiteral("2026-11-09 23:00:00"), "秒级第一段 YMD", error)
+        || !expectNumberText(s1.at(2), 12.5, "秒级 23 点 MAXVALUE", error)
+        || !expectNumberText(s1.at(4), 12.5, "秒级 23 点 AVGVALUE（有效时间内恒为 12.5）", error)) {
+        return false;
+    }
+    QList<HistoryPoint> changes1;
+    if (!CurveCodec::decodeChanges(QByteArray::fromHex(s1.at(5).toLatin1()), hour23, &changes1)
+        || changes1.isEmpty()) {
+        *error = QStringLiteral("秒级 23 点的变化点不是版本 2 或为空");
+        return false;
+    }
+    if (!expectNumber(changes1.first().value, 12.5, "秒级 23 点第一个变化点的值", error)
+        || !expectTrue(changes1.first().timeMs >= localMs(2026, 11, 9, 23, 50, 0)
+                           && changes1.first().timeMs < localMs(2026, 11, 9, 23, 51, 0),
+                       "秒级 23 点第一个变化点在 23:50 之后", error)) {
+        return false;
+    }
+    QList<HistoryPoint> changes2;
+    if (!expectText(s2.at(1), QStringLiteral("2026-11-10 00:00:00"), "秒级第二段 YMD", error)
+        || !CurveCodec::decodeChanges(QByteArray::fromHex(s2.at(5).toLatin1()), hour0, &changes2)
+        || changes2.isEmpty()
+        || !expectTrue(changes2.first().timeMs == hour0, "秒级 0 点的承接点在整点", error)
+        || !expectNumber(changes2.first().value, 12.5, "秒级 0 点承接值", error)
+        || !expectNumberText(s2.at(2), 12.5, "秒级 0 点 MAXVALUE", error)) {
+        return false;
+    }
+    /* 遥脉：整点表底（CLOCKMETER）23 点为 1000；增量（CLOCKVALUE）23 点无前值，为缺数。 */
+    QList<double> meter1;
+    QList<double> increment1;
+    QList<double> meter2;
+    if (!decodeHexCurve(rows.at(2).at(7), &meter1, error)
+        || !decodeHexCurve(rows.at(2).at(6), &increment1, error)
+        || !decodeHexCurve(rows.at(3).at(7), &meter2, error)
+        || !expectTrue(meter1.size() == kHours && meter2.size() == kHours,
+                       "遥脉整点表底 24 项", error)
+        || !expectNumber(meter1.at(23), 1000.0, "遥脉 23 点表底", error)
+        || !expectTrue(CurveCodec::isMissing(increment1.at(23)), "遥脉 23 点增量无前值为缺数", error)
+        || !expectNumber(meter2.at(0), 1000.0, "遥脉第二天 0 点表底", error)) {
+        return false;
+    }
+    return true;
+}
+
 bool checkRerunKeepsRows(arp::ArpDb &db, QString *error) {
     QList<QStringList> rows;
     const QString countSql = QStringLiteral("SELECT COUNT(*) FROM HTDAYSTORE_DATA");
     if (!db.query(countSql, collectRow, &rows, error)) {
         return false;
     }
-    if (!expectText(rows.at(0).at(0), QStringLiteral("4"), "重跑后行数不变", error)) {
+    if (!expectText(rows.at(0).at(0), QStringLiteral("8"), "重跑后行数不变", error)) {
         return false;
     }
     QList<QStringList> day1;
@@ -403,6 +476,53 @@ bool checkRerunKeepsRows(arp::ArpDb &db, QString *error) {
     return expectNumberText(day1.at(0).at(0), 25.0, "重跑后第一天 SUMVALUE", error)
         && expectText(day1.at(0).at(1), QStringLiteral("2026-11-09 23:50:00"),
                       "重跑后 MAXTIME", error);
+}
+
+/*
+ * 清理：插入一行过期的秒级（2020 年）和一行过期的分钟级，秒级保留 1 天后重跑。
+ * 过期的秒级行必须被删，分钟级缺省不清理，必须保留，2026 年的正常行也保留。
+ */
+bool checkPurgeRun(arp::ArpDb &db, const QString &hisstoreExe, const QStringList &hisArgs,
+                   QString *error) {
+    const QString insert = QStringLiteral(
+        "INSERT INTO \"HTDAYSTORE_DATA\" (\"ID\", \"LINKID\", \"YMD\", \"CURVEVALUE\") "
+        "VALUES (?, ?, ?, ?)");
+    for (int link = 3; link <= 4; ++link) {
+        QList<DbParam> params;
+        params << DbParam::integerParam(link) << DbParam::integerParam(link)
+               << DbParam::text(QStringLiteral("2020-01-01 00:00:00"))
+               << DbParam::bytes(QByteArray());
+        if (!db.execParams(insert, params, error)) {
+            return false;
+        }
+    }
+    const QStringList args = QStringList() << hisArgs.mid(0, 12)
+                                           << QStringLiteral("--second-retention-days")
+                                           << QStringLiteral("1")
+                                           << QStringLiteral("--run-for-ms")
+                                           << QStringLiteral("300");
+    QString output;
+    if (!runToEnd(hisstoreExe, args, &output, error)) {
+        return false;
+    }
+    QList<QStringList> rows;
+    if (!db.query(QStringLiteral("SELECT COUNT(*) FROM HTDAYSTORE_DATA WHERE LINKID = 3 AND YMD < '2026-01-01 00:00:00'"),
+                  collectRow, &rows, error)
+        || !expectText(rows.at(0).at(0), QStringLiteral("0"), "过期秒级行已删", error)) {
+        return false;
+    }
+    rows.clear();
+    if (!db.query(QStringLiteral("SELECT COUNT(*) FROM HTDAYSTORE_DATA WHERE LINKID = 4 AND YMD = '2020-01-01 00:00:00'"),
+                  collectRow, &rows, error)
+        || !expectText(rows.at(0).at(0), QStringLiteral("1"), "分钟级缺省不清理，过期行保留", error)) {
+        return false;
+    }
+    rows.clear();
+    if (!db.query(QStringLiteral("SELECT COUNT(*) FROM HTDAYSTORE_DATA"), collectRow, &rows, error)
+        || !expectText(rows.at(0).at(0), QStringLiteral("9"), "清理后总行数 9", error)) {
+        return false;
+    }
+    return true;
 }
 
 int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const QString &driverPath,
@@ -442,6 +562,7 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
                       QStringList() << QStringLiteral("--instance") << instance
                                     << QStringLiteral("--analog") << QStringLiteral("16")
                                     << QStringLiteral("--digital") << QStringLiteral("16")
+                                    << QStringLiteral("--power") << QStringLiteral("8")
                                     << QStringLiteral("--run-for-ms") << QStringLiteral("120000"));
     if (!rtdbProcess.waitForStarted(kStartTimeoutMs)) {
         return fail(QStringLiteral("无法启动 %1").arg(rtdbExe));
@@ -464,7 +585,7 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
             code = fail(error);
         } else if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
             code = fail(error);
-        } else if (!checkStoredRows(db, &error)) {
+        } else if (!checkStoredRows(db, &error) || !checkSecondAndPowerRows(db, &error)) {
             code = fail(error);
         } else {
             // 重跑同一段：应当更新已有行，不再插入。
@@ -475,6 +596,8 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
             if (!runToEnd(hisstoreExe, rerunArgs, &rerunOutput, &error)) {
                 code = fail(error);
             } else if (!checkRerunKeepsRows(db, &error)) {
+                code = fail(error);
+            } else if (!checkPurgeRun(db, hisstoreExe, hisArgs, &error)) {
                 code = fail(error);
             }
         }

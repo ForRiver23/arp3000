@@ -58,6 +58,33 @@ double numberOf(const DbValue &cell) {
     return ok ? value : 0.0;
 }
 
+/* 每个整点取该点内最后一个有效时段的值，没有则 NaN。 */
+QList<double> hourlyLast(const QList<double> &slotValues, int periodMinutes) {
+    QList<double> hourly;
+    for (int h = 0; h < 24; ++h) {
+        hourly.append(CurveCodec::missingValue());
+    }
+    for (int i = 0; i < slotValues.size(); ++i) {
+        if (!CurveCodec::isMissing(slotValues.at(i))) {
+            hourly[(i * periodMinutes) / 60] = slotValues.at(i);
+        }
+    }
+    return hourly;
+}
+
+/* 整点增量：本点读数减去前一点读数，两者都有效才有值；第 0 点没有前值，为 NaN。 */
+QList<double> hourlyIncrements(const QList<double> &readings) {
+    QList<double> increments;
+    for (int h = 0; h < readings.size(); ++h) {
+        if (h == 0 || CurveCodec::isMissing(readings.at(h)) || CurveCodec::isMissing(readings.at(h - 1))) {
+            increments.append(CurveCodec::missingValue());
+        } else {
+            increments.append(readings.at(h) - readings.at(h - 1));
+        }
+    }
+    return increments;
+}
+
 QString rowKeyPredicate(bool oracleLike) {
     return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dateSlot(oracleLike);
 }
@@ -94,6 +121,7 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     const bool minute = segment.storeMode == kStoreMinute;
     DbParam curve = DbParam::nullParam();
     DbParam clock = DbParam::nullParam();
+    DbParam meter = DbParam::nullParam();
     if (minute) {
         if (segment.periodMs <= 0 || kMsPerDay % segment.periodMs != 0) {
             *error = QStringLiteral("分钟级段的时段长度不合法: %1").arg(segment.periodMs);
@@ -120,7 +148,13 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
             return false;
         }
         curve = DbParam::bytes(day.curveBlob());
-        clock = DbParam::bytes(day.clockBlob());
+        if (segment.energy) {
+            const QList<double> readings = hourlyLast(slotValues, static_cast<int>(segment.periodMs / kMsPerMinute));
+            clock = DbParam::bytes(CurveCodec::encode(hourlyIncrements(readings)));
+            meter = DbParam::bytes(CurveCodec::encode(readings));
+        } else {
+            clock = DbParam::bytes(day.clockBlob());
+        }
     } else {
         const QByteArray blob = CurveCodec::encodeChanges(segment.points, segment.startMs);
         if (blob.isEmpty()) {
@@ -156,22 +190,22 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
         sql = QStringLiteral("UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
                              "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
                              "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
-                             "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = NULL, \"CURVEVALUE\" = ? "
+                             "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = ?, \"CURVEVALUE\" = ? "
                              "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
                   .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
         params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
-               << maxValue << minValue << clock << curve
+               << maxValue << minValue << clock << meter << curve
                << DbParam::integerParam(segment.linkId) << ymd;
     } else {
         sql = QStringLiteral("INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
                              "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
                              "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
                              "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
-                             "NULL, ?)")
+                             "?, ?)")
                   .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
         params << DbParam::integerParam(segment.linkId) << DbParam::integerParam(segment.linkId)
                << ymd << maxValue << minValue << maxTime << minTime << avgValue << sumValue
-               << maxValue << minValue << clock << curve;
+               << maxValue << minValue << clock << meter << curve;
     }
     return m_db->execParams(sql, params, error);
 }

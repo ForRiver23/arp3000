@@ -15,12 +15,13 @@ namespace {
 const qint64 kMsPerDay = 86400000;
 
 /* 一天的时段转成段的点：每个时段都有一个点。缺数的时段是 NaN，品质无效。 */
-Segment segmentOfDay(qint64 linkId, const DayRecord &day, qint64 periodMs) {
+Segment segmentOfDay(qint64 linkId, qint64 sigType, const DayRecord &day, qint64 periodMs) {
     Segment segment;
     segment.linkId = linkId;
     segment.storeMode = kStoreMinute;
     segment.startMs = day.dayStartMs();
     segment.periodMs = periodMs;
+    segment.energy = sigType == 3;
     for (int i = 0; i < day.slotCount(); ++i) {
         const double value = day.slotValue(i);
         if (CurveCodec::isMissing(value)) {
@@ -38,9 +39,30 @@ Segment segmentOfDay(qint64 linkId, const DayRecord &day, qint64 periodMs) {
 
 StorePoint::StorePoint()
     : linkId(0)
+    , sigType(1)
     , sigId(0)
     , periodMs(0)
 {
+}
+
+bool readStoreSample(rtdb::RtdbMng *rtdb, qint64 sigType, qint64 sigId, double *value,
+                     qint64 *status) {
+    if (sigType == 3) {
+        rtdb::PowerValue power;
+        if (!rtdb->readPower(sigId, &power)) {
+            return false;
+        }
+        *value = power.REALVALUE;
+        *status = power.STATUS;
+        return true;
+    }
+    rtdb::AnalogValue analog;
+    if (!rtdb->readYc(sigId, &analog)) {
+        return false;
+    }
+    *value = analog.REALVALUE;
+    *status = analog.STATUS;
+    return true;
 }
 
 Recorder::Recorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryBackend *backend)
@@ -69,13 +91,14 @@ void Recorder::tick() {
     m_currentDayStart = DayRecord::dayStartOf(now);
     for (int i = 0; i < m_points.size(); ++i) {
         PointState &state = m_points[i];
-        rtdb::AnalogValue sample;
-        if (!m_rtdb->readYc(state.point.sigId, &sample)) {
+        double value = 0.0;
+        qint64 status = 0;
+        if (!readStoreSample(m_rtdb, state.point.sigType, state.point.sigId, &value, &status)) {
             continue;
         }
-        const bool valid = !scada::quality::blocksValue(sample.STATUS);
+        const bool valid = !scada::quality::blocksValue(status);
         DayRecord *day = dayOf(&state, m_currentDayStart);
-        day->addSample(now, sample.REALVALUE, valid);
+        day->addSample(now, value, valid);
     }
 }
 
@@ -96,7 +119,7 @@ bool Recorder::writeDirty(PointState *state, QString *error) {
         DayRecord &day = it.value();
         if (day.dirty()) {
             const qint64 periodMs = state->point.periodMs;
-            const Segment segment = segmentOfDay(state->point.linkId, day, periodMs);
+            const Segment segment = segmentOfDay(state->point.linkId, state->point.sigType, day, periodMs);
             QString writeError;
             bool written = m_backend->writeSegment(segment, &writeError);
             if (!written && m_backend->reconnect(&writeError)) {

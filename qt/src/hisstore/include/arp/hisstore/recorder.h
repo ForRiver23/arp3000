@@ -20,11 +20,16 @@ namespace hisstore {
  */
 struct StorePoint {
     qint64 linkId;
+    qint64 sigType;   /* 1 遥测（RTANALOG），3 遥脉（RTPOWER） */
     qint64 sigId;
     qint64 periodMs;
 
     StorePoint();
 };
+
+/* 按 SIGTYPE 读实时库断面：1 读遥测，3 读遥脉。读不到返回假。 */
+bool readStoreSample(rtdb::RtdbMng *rtdb, qint64 sigType, qint64 sigId, double *value,
+                     qint64 *status);
 
 /*
  * 分钟级采样与写库。每个点每天一个段，段内每个时段一个点（缺数的时段是 NaN 且品质无效）。

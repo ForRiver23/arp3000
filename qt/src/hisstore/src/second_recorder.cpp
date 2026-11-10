@@ -101,20 +101,20 @@ void SecondRecorder::tick() {
         if (channel.hasSample && now - channel.lastSampleMs < channel.point.periodMs) {
             continue;
         }
-        rtdb::AnalogValue sample;
-        if (!m_rtdb->readYc(channel.point.sigId, &sample)) {
+        double value = 0.0;
+        qint64 quality = 0;
+        if (!readStoreSample(m_rtdb, channel.point.sigType, channel.point.sigId, &value, &quality)) {
             continue;
         }
         channel.hasSample = true;
         channel.lastSampleMs = now;
-        const double value = sample.REALVALUE;
-        const qint64 quality = sample.STATUS;
+        /* 每个采样到的整点都有段，即使这一小时没有变化。 */
+        Hour *hour = hourOf(&channel, m_currentHour);
         const bool changed = !channel.hasLast || quality != channel.last.quality
                              || !sameValue(value, channel.last.value);
         if (!changed) {
             continue;
         }
-        Hour *hour = hourOf(&channel, m_currentHour);
         const HistoryPoint point(now, value, quality);
         if (!hour->points.isEmpty() && hour->points.last().timeMs == now) {
             hour->points[hour->points.size() - 1] = point;

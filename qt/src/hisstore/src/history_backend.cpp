@@ -8,6 +8,7 @@ Segment::Segment()
     , storeMode(0)
     , startMs(0)
     , periodMs(0)
+    , energy(false)
 {
 }
 
