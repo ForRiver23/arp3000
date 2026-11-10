@@ -13,6 +13,10 @@ namespace front {
 
 // 前置进程能驱动的规约。PORTPROTOCOLID 决定：104 为 IEC 60870-5-104，502 为 Modbus TCP。
 // 其他规约的端口保留配置，但前置进程跳过并写日志。
+// 遥控选择、执行、撤销等待对端确认的缺省时间，与 SYSINFOTABLE.OPERTIMEOUT 的库缺省一致（秒）。
+// 正式取值由 arp_config 读 SYSINFOTABLE 后替换；这里只是没有装入时的兜底。
+const int kDefaultOperTimeoutMs = 15000;
+
 enum class PortKind { Unsupported, Iec104, ModbusTcp };
 
 // 一个点的绑定：规约里的点号到实时库的信号号。
@@ -46,7 +50,7 @@ struct PortConfig {
     PortKind kind;
 
     PortConfig()
-        : commonAddress(0), slaveAddress(0), controlTimeoutMs(10000), kind(PortKind::Unsupported) {}
+        : commonAddress(0), slaveAddress(0), controlTimeoutMs(kDefaultOperTimeoutMs), kind(PortKind::Unsupported) {}
 };
 
 inline PortKind portKindOf(qint64 protocolId)

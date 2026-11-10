@@ -121,7 +121,6 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     readDualNet(*settings, config);
     config->commonAddress = static_cast<int>(readInt(*settings, "COMMONADDRESS", 1));
     config->slaveAddress = static_cast<int>(readInt(*settings, "SLAVEADDRESS", 1));
-    config->controlTimeoutMs = static_cast<int>(readInt(*settings, "CTRLTIMEOUTMS", 10000));
     config->kind = portKindOf(port.PORTPROTOCOLID);
 
     bool ok = true;
