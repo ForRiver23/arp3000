@@ -107,8 +107,9 @@ add_executable(arp_studio
   src/studio_snap.cpp
 )
 target_include_directories(arp_studio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(arp_studio PRIVATE arp_studio_core arp_operate_users arp_ui arp_db arp_core
-  Qt5::Widgets Qt5::Core)
+# arp_dbmaint_studio 在顶层排在 studio 之后，按目标名链接，生成时才解析。
+target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_commcfg_studio arp_import_studio
+  arp_dbmaint_studio arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
 target_compile_options(arp_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 set_target_properties(arp_studio PROPERTIES
   CXX_STANDARD 11

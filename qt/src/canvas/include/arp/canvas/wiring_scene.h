@@ -55,6 +55,10 @@ public:
     // 图元按 DisplayState 画（灰、闪烁、挂牌、显隐、遥测文字、灯）。编辑器保持浅色外观。
     void setRuntimeLook(bool runtime);
     bool runtimeLook() const { return runtimeLook_; }
+    // 编辑态也用黑底（组态工具的画面编辑器，docs/ui/studio-frame.md 第 2 节）：图元、名称、端子和连线按深色底取色。
+    // 只影响编辑外观，运行外观由 setRuntimeLook 决定。
+    void setDarkCanvas(bool dark);
+    bool darkCanvas() const { return darkCanvas_; }
     // 运行时按决策结果更新一个图元；只重画这个图元。
     void applyDisplayState(const DisplayState &state);
     // 全局闪烁相位（500 ms 翻转）。只重画正在闪烁的图元。
@@ -90,6 +94,7 @@ private:
     int idCounter_;
     bool runtimeLook_;
     bool flashOn_;
+    bool darkCanvas_;
 };
 
 // 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable，名称单独画在图形右侧。

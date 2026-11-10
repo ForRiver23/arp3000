@@ -1,0 +1,342 @@
+#include "store_point_catalog.h"
+
+#include "arp/canvas/sld_decision.h"
+#include "arp/studio/studio_store.h"
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+const char kEquip[] = "CFGEQUIP";
+
+qint64 num(const arp::studio::StudioStore *store, const QString &table, int row, const char *column) {
+    return store->cell(table, row, QLatin1String(column)).toLongLong();
+}
+
+QString text(const arp::studio::StudioStore *store, const QString &table, int row, const char *column) {
+    return store->cell(table, row, QLatin1String(column));
+}
+
+/* 四遥点表的主键列和名称列。 */
+struct PointColumns {
+    PointTableKind kind;
+    const char *table;
+    const char *key;
+    const char *name;
+};
+
+const PointColumns kPointColumns[] = {
+    {PointTableKind::RtAnalog, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME"},
+    {PointTableKind::RtDigital, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME"},
+    {PointTableKind::RtControl, "RTCONTROL", "CTRLSIGNALID", "CTRLSIGNALNAME"},
+    {PointTableKind::RtPower, "RTPOWER", "YMSIGNALID", "YMSIGNALNAME"},
+    {PointTableKind::ArpSet, "ARPSET", "YSSIGNALID", "YSSIGNALNAME"},
+};
+
+const PointColumns *columnsOf(PointTableKind kind) {
+    for (size_t i = 0; i < sizeof(kPointColumns) / sizeof(kPointColumns[0]); ++i) {
+        if (kPointColumns[i].kind == kind) {
+            return &kPointColumns[i];
+        }
+    }
+    return nullptr;
+}
+
+int rowOfSignal(const arp::studio::StudioStore *store, PointTableKind kind, qint64 signalId) {
+    const PointColumns *c = columnsOf(kind);
+    return c == nullptr ? -1
+                        : store->findRow(QLatin1String(c->table), QLatin1String(c->key), QString::number(signalId));
+}
+
+}  // namespace
+
+bool pointKindOfTable(const QString &table, PointTableKind *kind) {
+    for (size_t i = 0; i < sizeof(kPointColumns) / sizeof(kPointColumns[0]); ++i) {
+        if (table == QLatin1String(kPointColumns[i].table)) {
+            *kind = kPointColumns[i].kind;
+            return true;
+        }
+    }
+    return false;
+}
+
+StorePointCatalog::StorePointCatalog(const arp::studio::StudioStore *store) : m_store(store) {}
+
+QList<CfgEquipRow> StorePointCatalog::equipRows() const {
+    QList<CfgEquipRow> rows;
+    const QString table = QLatin1String(kEquip);
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        CfgEquipRow row;
+        row.EQUIPID = num(m_store, table, r, "EQUIPID");
+        row.EQUIPNAME = text(m_store, table, r, "EQUIPNAME");
+        row.BAYID = num(m_store, table, r, "BAYID");
+        row.EQUIPTYPE = num(m_store, table, r, "EQUIPTYPE");
+        row.MODEL = text(m_store, table, r, "MODEL");
+        row.LINKUNITID = num(m_store, table, r, "LINKUNITID");
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<StdEquipTypeRow> StorePointCatalog::equipTypes() const {
+    QList<StdEquipTypeRow> rows;
+    const QString table = QStringLiteral("STDEQUIPTYPE");
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        StdEquipTypeRow row;
+        row.EQUIPTYPEID = num(m_store, table, r, "EQUIPTYPEID");
+        row.EQUIPTYPENAME = text(m_store, table, r, "EQUIPTYPENAME");
+        rows.append(row);
+    }
+    return rows;
+}
+
+bool StorePointCatalog::lookupSignalByPoint(PointTableKind kind, qint64 equipId, qint64 pointId,
+                                            qint64 *signalId, QString *signalName) const {
+    const PointColumns *c = columnsOf(kind);
+    if (c == nullptr) {
+        return false;
+    }
+    const QString table = QLatin1String(c->table);
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        if (num(m_store, table, r, "EQUIPID") == equipId && num(m_store, table, r, "POINTID") == pointId) {
+            if (signalId != nullptr) {
+                *signalId = num(m_store, table, r, c->key);
+            }
+            if (signalName != nullptr) {
+                *signalName = text(m_store, table, r, c->name);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool StorePointCatalog::findEquip(qint64 equipId, CfgEquipRow *row) const {
+    const QList<CfgEquipRow> rows = equipRows();
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).EQUIPID == equipId) {
+            if (row != nullptr) {
+                *row = rows.at(i);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool StorePointCatalog::resolveEquipModel(qint64 equipId, qint64 *equipType, QString *model) const {
+    CfgEquipRow row;
+    if (!findEquip(equipId, &row)) {
+        return false;
+    }
+    if (equipType != nullptr) {
+        *equipType = row.EQUIPTYPE;
+    }
+    if (model != nullptr) {
+        *model = row.MODEL;
+    }
+    return true;
+}
+
+bool StorePointCatalog::resolveEquipModelKey(qint64 equipId, EquipModelKey *key) const {
+    CfgEquipRow row;
+    if (!findEquip(equipId, &row) || key == nullptr) {
+        return false;
+    }
+    key->equipType = row.EQUIPTYPE;
+    const int unit = m_store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
+                                      QString::number(row.LINKUNITID));
+    key->unitModelId = unit < 0 ? 0 : num(m_store, QStringLiteral("RTUNITINFO"), unit, "UNITMODELID");
+    return true;
+}
+
+bool StorePointCatalog::lookupBindingMeta(PointTableKind kind, qint64 signalId, qint64 *equipId,
+                                          qint64 *pointId, qint64 *unitId, qint64 *unitModelId) const {
+    const PointColumns *c = columnsOf(kind);
+    const int row = rowOfSignal(m_store, kind, signalId);
+    if (c == nullptr || row < 0) {
+        return false;
+    }
+    const QString table = QLatin1String(c->table);
+    if (equipId != nullptr) {
+        *equipId = num(m_store, table, row, "EQUIPID");
+    }
+    if (pointId != nullptr) {
+        *pointId = num(m_store, table, row, kind == PointTableKind::RtControl ? "CLOSEPOINTID" : "POINTID");
+    }
+    if (unitId != nullptr) {
+        *unitId = num(m_store, table, row, "UNITID");
+    }
+    if (unitModelId != nullptr) {
+        *unitModelId = num(m_store, table, row, "UNITMODELID");
+    }
+    return true;
+}
+
+bool StorePointCatalog::findAnalog(qint64 ycSignalId, RtAnalogRow *row) const {
+    const QList<RtAnalogRow> rows = analogRows();
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).YCSIGNALID == ycSignalId) {
+            if (row != nullptr) {
+                *row = rows.at(i);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+QList<HtDayStoreDataRow> StorePointCatalog::dayStoreForLink(qint64 linkId) const {
+    Q_UNUSED(linkId);
+    return QList<HtDayStoreDataRow>();
+}
+
+bool StorePointCatalog::findDayStore(qint64 id, HtDayStoreDataRow *row) const {
+    Q_UNUSED(id);
+    Q_UNUSED(row);
+    return false;
+}
+
+QList<RtAnalogRow> StorePointCatalog::analogRows() const {
+    QList<RtAnalogRow> rows;
+    const QString table = QStringLiteral("RTANALOG");
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        RtAnalogRow row;
+        row.YCSIGNALID = num(m_store, table, r, "YCSIGNALID");
+        row.YCSIGNALNAME = text(m_store, table, r, "YCSIGNALNAME");
+        row.SITEID = num(m_store, table, r, "SITEID");
+        row.BAYID = num(m_store, table, r, "BAYID");
+        row.EQUIPID = num(m_store, table, r, "EQUIPID");
+        row.UNITID = num(m_store, table, r, "UNITID");
+        row.UNITMODELID = num(m_store, table, r, "UNITMODELID");
+        row.POINTID = num(m_store, table, r, "POINTID");
+        row.STOREMODE = num(m_store, table, r, "STOREMODE");
+        row.STOREPERIOD = num(m_store, table, r, "STOREPERIOD");
+        row.SIGUNITNAMEID = num(m_store, table, r, "SIGUNITNAMEID");
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<RtDigitalRow> StorePointCatalog::digitalRows() const {
+    QList<RtDigitalRow> rows;
+    const QString table = QStringLiteral("RTDIGITAL");
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        RtDigitalRow row;
+        row.YXSIGNALID = num(m_store, table, r, "YXSIGNALID");
+        row.YXSIGNALNAME = text(m_store, table, r, "YXSIGNALNAME");
+        row.SITEID = num(m_store, table, r, "SITEID");
+        row.BAYID = num(m_store, table, r, "BAYID");
+        row.EQUIPID = num(m_store, table, r, "EQUIPID");
+        row.UNITID = num(m_store, table, r, "UNITID");
+        row.UNITMODELID = num(m_store, table, r, "UNITMODELID");
+        row.POINTID = num(m_store, table, r, "POINTID");
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<RtControlRow> StorePointCatalog::controlRows() const {
+    QList<RtControlRow> rows;
+    const QString table = QStringLiteral("RTCONTROL");
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        RtControlRow row;
+        row.CTRLSIGNALID = num(m_store, table, r, "CTRLSIGNALID");
+        row.CTRLSIGNALNAME = text(m_store, table, r, "CTRLSIGNALNAME");
+        row.SITEID = num(m_store, table, r, "SITEID");
+        row.BAYID = num(m_store, table, r, "BAYID");
+        row.EQUIPID = num(m_store, table, r, "EQUIPID");
+        row.UNITID = num(m_store, table, r, "UNITID");
+        row.UNITMODELID = num(m_store, table, r, "UNITMODELID");
+        row.CLOSEPOINTID = num(m_store, table, r, "CLOSEPOINTID");
+        row.CLOSEDESCRIPTION = text(m_store, table, r, "CLOSEDESCRIPTION");
+        row.TRIPDESCRIPTION = text(m_store, table, r, "TRIPDESCRIPTION");
+        const QString setting = text(m_store, table, r, "SETTINGVALUE");
+        row.hasSettingValue = !setting.isEmpty();
+        row.SETTINGVALUE = setting.toDouble();
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<RtPowerRow> StorePointCatalog::powerRows() const {
+    QList<RtPowerRow> rows;
+    const QString table = QStringLiteral("RTPOWER");
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        RtPowerRow row;
+        row.YMSIGNALID = num(m_store, table, r, "YMSIGNALID");
+        row.YMSIGNALNAME = text(m_store, table, r, "YMSIGNALNAME");
+        row.SITEID = num(m_store, table, r, "SITEID");
+        row.BAYID = num(m_store, table, r, "BAYID");
+        row.EQUIPID = num(m_store, table, r, "EQUIPID");
+        row.UNITID = num(m_store, table, r, "UNITID");
+        row.UNITMODELID = num(m_store, table, r, "UNITMODELID");
+        row.POINTID = num(m_store, table, r, "POINTID");
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<ArpSetRow> StorePointCatalog::setRows() const {
+    QList<ArpSetRow> rows;
+    const QString table = QStringLiteral("ARPSET");
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        ArpSetRow row;
+        row.YSSIGNALID = num(m_store, table, r, "YSSIGNALID");
+        row.YSSIGNALNAME = text(m_store, table, r, "YSSIGNALNAME");
+        row.SITEID = num(m_store, table, r, "SITEID");
+        row.BAYID = num(m_store, table, r, "BAYID");
+        row.EQUIPID = num(m_store, table, r, "EQUIPID");
+        row.UNITID = num(m_store, table, r, "UNITID");
+        row.UNITMODELID = num(m_store, table, r, "UNITMODELID");
+        row.POINTID = num(m_store, table, r, "POINTID");
+        rows.append(row);
+    }
+    return rows;
+}
+
+PointIndex StorePointCatalog::pointIndex() const {
+    PointIndex index;
+    for (size_t i = 0; i < sizeof(kPointColumns) / sizeof(kPointColumns[0]); ++i) {
+        const QString table = QLatin1String(kPointColumns[i].table);
+        for (int r = 0; r < m_store->rowCount(table); ++r) {
+            index.addPoint(kPointColumns[i].kind, num(m_store, table, r, kPointColumns[i].key),
+                           num(m_store, table, r, "BAYID"));
+        }
+    }
+    return index;
+}
+
+RuntimeCatalog StorePointCatalog::runtimeCatalog() const {
+    RuntimeCatalog catalog;
+    const QString digital = QStringLiteral("RTDIGITAL");
+    for (int r = 0; r < m_store->rowCount(digital); ++r) {
+        DigitalPointInfo info;
+        info.pointType = num(m_store, digital, r, "POINTTYPE");
+        info.closedPointId = num(m_store, digital, r, "CLOSEPOINTID");
+        info.openPointId = num(m_store, digital, r, "OPENPOINTID");
+        catalog.digital.insert(num(m_store, digital, r, "YXSIGNALID"), info);
+    }
+    const QString analog = QStringLiteral("RTANALOG");
+    for (int r = 0; r < m_store->rowCount(analog); ++r) {
+        AnalogLimits limits;
+        const QString top = text(m_store, analog, r, "ALARMTOP");
+        const QString bottom = text(m_store, analog, r, "ALARMBOTTOM");
+        limits.hasTop = !top.isEmpty();
+        limits.top = top.toDouble();
+        limits.hasBottom = !bottom.isEmpty();
+        limits.bottom = bottom.toDouble();
+        catalog.analog.insert(num(m_store, analog, r, "YCSIGNALID"), limits);
+    }
+    return catalog;
+}
+
+QString StorePointCatalog::signalName(PointTableKind kind, qint64 signalId) const {
+    const PointColumns *c = columnsOf(kind);
+    const int row = rowOfSignal(m_store, kind, signalId);
+    return c == nullptr || row < 0 ? QString() : text(m_store, QLatin1String(c->table), row, c->name);
+}
+
+}  // namespace canvas
+}  // namespace arp

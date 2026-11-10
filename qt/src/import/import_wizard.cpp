@@ -1,6 +1,5 @@
 #include "import_wizard.h"
 #include "import_wizard_pages.h"
-#include "import_styles.h"
 #include "csv_parser.h"
 #include "excel_parser.h"
 #include "scl_parser.h"
@@ -12,6 +11,7 @@
 #include <QProgressBar>
 #include <QFile>
 #include <QFileDialog>
+#include <QFontMetrics>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QProgressBar>
@@ -39,9 +39,9 @@ ImportWizard::ImportWizard(QWidget *parent)
     setObjectName(QStringLiteral("importWizard"));
     setWindowTitle(tr("外部工程导入"));
     setOption(QWizard::IndependentPages, false);
-    setMinimumSize(880, 560);
-
-    ImportStyles::apply(this);
+    setWizardStyle(QWizard::ClassicStyle);
+    const QFontMetrics metrics(font());
+    setMinimumSize(metrics.averageCharWidth() * 100, metrics.height() * 30);
 
     addPage(importWizardCreateFormatPage(this));
     addPage(importWizardCreateFilePage(this, &pathEdit_));

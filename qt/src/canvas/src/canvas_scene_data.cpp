@@ -3,13 +3,45 @@
 #include "arp/canvas/canvas_i18n.h"
 
 #include <QDataStream>
+#include <QPointF>
 
 namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 9;
+const quint32 CanvasSceneData::kFormatVersion = 10;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
+
+namespace {
+
+void writeStyle(QDataStream &stream, const ShapeStyle &style)
+{
+    stream << style.lineColor << style.lineWidth << static_cast<qint32>(style.lineStyle) << style.filled
+           << style.fillColor << style.fontFamily << static_cast<qint32>(style.fontPointSize) << style.bold
+           << style.italic << style.underline << static_cast<qint32>(style.textAlign) << style.valueFormat
+           << style.targetPicId << style.imagePath << style.startAngle << style.spanAngle;
+}
+
+void readStyle(QDataStream &stream, ShapeStyle *style)
+{
+    qint32 lineStyle = 1;
+    qint32 pointSize = 0;
+    qint32 align = 0;
+    stream >> style->lineColor >> style->lineWidth >> lineStyle >> style->filled >> style->fillColor
+        >> style->fontFamily >> pointSize >> style->bold >> style->italic >> style->underline >> align
+        >> style->valueFormat >> style->targetPicId >> style->imagePath >> style->startAngle >> style->spanAngle;
+    style->lineStyle = lineStyle;
+    style->fontPointSize = pointSize;
+    style->textAlign = align;
+}
+
+} // namespace
+
+QString shapeKindOf(const CanvasElement &element)
+{
+    const QString prefix = QString::fromLatin1(kShapeKindPrefix);
+    return element.kind.startsWith(prefix) ? element.kind.mid(prefix.size()) : QString();
+}
 
 CanvasSceneData::CanvasSceneData() {}
 
@@ -72,6 +104,7 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
     elements_.clear();
     wires_.clear();
     bindings_.clear();
+    props_ = CanvasPictureProps();
 
     if (qtContent.isEmpty()) {
         ensureDefaultLayers();
@@ -85,8 +118,7 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
     quint32 version = 0;
     stream >> magic >> version;
     if (stream.status() != QDataStream::Ok || magic != kFormatMagic
-        || (version != kFormatVersion && version != 8 && version != 7 && version != 6 && version != 5 && version != 4 && version != 3
-            && version != 2 && version != kFormatVersionLegacy)) {
+        || version < kFormatVersionLegacy || version > kFormatVersion) {
         if (errorMessage != 0) {
             *errorMessage = canvasTr("QTCONTENT 格式无效");
         }
@@ -139,6 +171,10 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
                 >> element.groupId >> element.locked;
             element.rotation = rotation;
         }
+        if (version >= 10) {
+            stream >> element.points;
+            readStyle(stream, &element.style);
+        }
         elements_.append(element);
     }
 
@@ -166,6 +202,11 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         }
         binding.tableKind = static_cast<PointTableKind>(kind);
         bindings_.append(binding);
+    }
+
+    if (version >= 10) {
+        stream >> props_.width >> props_.height >> props_.background >> props_.gridStep >> props_.gridVisible
+            >> props_.snapToGrid;
     }
 
     if (stream.status() != QDataStream::Ok) {
@@ -207,6 +248,8 @@ QByteArray CanvasSceneData::toQtContent() const
         stream << element.voltageKv << element.lowVoltageKv << element.handcart << element.length;
         stream << element.width << element.height << static_cast<qint32>(element.rotation) << element.flipX
                << element.flipY << element.groupId << element.locked;
+        stream << element.points;
+        writeStyle(stream, element.style);
     }
 
     stream << static_cast<qint32>(wires_.size());
@@ -223,6 +266,9 @@ QByteArray CanvasSceneData::toQtContent() const
         stream << binding.signalName << binding.pointId << binding.equipId << binding.unitId
                << binding.unitModelId;
     }
+
+    stream << props_.width << props_.height << props_.background << props_.gridStep << props_.gridVisible
+           << props_.snapToGrid;
 
     return bytes;
 }

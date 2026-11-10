@@ -166,3 +166,36 @@ if(ARP_BUILD_TESTS)
         $<TARGET_FILE:arp_rtdbmng>)
     set_tests_properties(canvas_station PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+# 组态工具的图形组态分区：导航四个页签和画面编辑页。由 arp_studio 链接，运行程序 arp_client 不带它。
+# arp_studio_core 在顶层排在 canvas 之后，这里按目标名链接，生成时才解析。
+add_library(arp_canvas_studio STATIC
+    studio/include/arp/canvas/register_studio.h
+    studio/src/editor_scene.h
+    studio/src/editor_scene.cpp
+    studio/src/editor_view.h
+    studio/src/editor_view.cpp
+    studio/src/graphics_section.h
+    studio/src/graphics_section.cpp
+    studio/include/arp/canvas/picture_page.h
+    studio/src/picture_page.cpp
+    studio/src/picture_panels.h
+    studio/src/picture_panels.cpp
+    studio/src/picture_repository.h
+    studio/src/picture_repository.cpp
+    studio/src/store_point_catalog.h
+    studio/src/store_point_catalog.cpp
+)
+target_include_directories(arp_canvas_studio
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src
+)
+target_link_libraries(arp_canvas_studio PUBLIC arp_canvas arp_studio_core arp_realtime arp_symbols arp_ui arp_db
+    Qt5::Widgets Qt5::Core)
+target_compile_options(arp_canvas_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+set_target_properties(arp_canvas_studio PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    AUTOMOC ON
+)

@@ -327,12 +327,8 @@ DbMaintWindow::DbMaintWindow(QWidget *parent)
     , m_busy(false)
     , m_splitApplied(false)
     , m_busyPage(-1) {
-    QFont font(DbMaintStyle::fontFamily());
-    font.setPointSize(DbMaintStyle::pointSize());
-    setFont(font);
-    setStyleSheet(DbMaintStyle::styleSheet());
     setWindowTitle(tr("数据库维护"));
-    const int line = QFontMetrics(font).height();
+    const int line = fontMetrics().height();
     setMinimumSize(line * 16, line * 10);
     buildUi();
 }

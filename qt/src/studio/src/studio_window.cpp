@@ -309,7 +309,7 @@ void StudioWindow::buildDocks() {
     m_navDock->setObjectName(QStringLiteral("dock.navigator"));
     m_navDock->setWidget(m_toolbox);
     m_navDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
-    m_toolbox->setMinimumWidth(metrics.averageCharWidth() * 30);
+    m_toolbox->setMinimumWidth(metrics.averageCharWidth() * 38);
     addDockWidget(Qt::LeftDockWidgetArea, m_navDock);
 
     m_propStack = new QStackedWidget;
@@ -728,6 +728,9 @@ void StudioWindow::onOpenSelected() {
 }
 
 void StudioWindow::detachPageChrome() {
+    if (!m_pageBars.isEmpty()) {
+        removeToolBarBreak(m_pageBars.first());
+    }
     for (int i = 0; i < m_pageBars.size(); ++i) {
         removeToolBar(m_pageBars.at(i));
         m_pageBars.at(i)->setParent(m_chromePage);
@@ -763,6 +766,10 @@ void StudioWindow::attachPageChrome(ConfigPage *page) {
     for (int i = 0; i < m_pageBars.size(); ++i) {
         addToolBar(Qt::TopToolBarArea, m_pageBars.at(i));
         m_pageBars.at(i)->show();
+    }
+    /* 当前页的工具条另起一行，在常用工具条下面（docs/ui/studio-frame.md 第 2 节的版面）。 */
+    if (!m_pageBars.isEmpty()) {
+        insertToolBarBreak(m_pageBars.first());
     }
     const PageMenu which[] = {PageMenu::Insert, PageMenu::Arrange};
     QMenu *targets[] = {m_insertMenu, m_arrangeMenu};

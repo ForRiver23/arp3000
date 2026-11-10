@@ -1,0 +1,242 @@
+#include "editor_view.h"
+
+#include "arp/canvas/wiring_scene.h"
+#include "arp/studio/drag_mime.h"
+#include "editor_scene.h"
+
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QPainter>
+#include <QWheelEvent>
+
+#include <cmath>
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+const qreal kMinZoom = 0.1;
+const qreal kMaxZoom = 8.0;
+
+}  // namespace
+
+EditorView::EditorView(EditorScene *scene, QWidget *parent)
+    : QGraphicsView(scene, parent), m_scene(scene), m_framed(false) {
+    setObjectName(QStringLiteral("picture.view"));
+    setRenderHint(QPainter::Antialiasing, true);
+    setRenderHint(QPainter::TextAntialiasing, true);
+    setDragMode(QGraphicsView::RubberBandDrag);
+    setRubberBandSelectionMode(Qt::IntersectsItemShape);
+    setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+    setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    setAcceptDrops(true);
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+}
+
+qreal EditorView::zoom() const {
+    return transform().m11();
+}
+
+void EditorView::zoomTo(qreal scale) {
+    m_framed = true;
+    const qreal clamped = qBound(kMinZoom, scale, kMaxZoom);
+    QTransform t;
+    t.scale(clamped, clamped);
+    setTransform(t);
+    emit zoomChanged(clamped);
+}
+
+void EditorView::zoomBy(qreal factor) {
+    m_framed = true;
+    zoomTo(zoom() * factor);
+}
+
+void EditorView::fitToItems() {
+    QRectF box = scene()->itemsBoundingRect();
+    if (box.isEmpty()) {
+        box = QRectF(0.0, 0.0, 1600.0, 900.0);
+    }
+    fitInView(box.adjusted(-20.0, -20.0, 20.0, 20.0), Qt::KeepAspectRatio);
+    emit zoomChanged(zoom());
+}
+
+void EditorView::wheelEvent(QWheelEvent *event) {
+    if (event->modifiers() & Qt::ControlModifier) {
+        zoomBy(event->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15);
+        event->accept();
+        return;
+    }
+    QGraphicsView::wheelEvent(event);
+}
+
+bool EditorView::focusNextPrevChild(bool next) {
+    Q_UNUSED(next);
+    return false;
+}
+
+void EditorView::keyPressEvent(QKeyEvent *event) {
+    const int cells = (event->modifiers() & Qt::ShiftModifier) ? 10 : 1;
+    switch (event->key()) {
+    case Qt::Key_Left:
+        emit nudgeRequested(-cells, 0);
+        return;
+    case Qt::Key_Right:
+        emit nudgeRequested(cells, 0);
+        return;
+    case Qt::Key_Up:
+        emit nudgeRequested(0, -cells);
+        return;
+    case Qt::Key_Down:
+        emit nudgeRequested(0, cells);
+        return;
+    case Qt::Key_Tab:
+        m_scene->selectNext(false);
+        return;
+    case Qt::Key_Backtab:
+        m_scene->selectNext(true);
+        return;
+    default:
+        break;
+    }
+    QGraphicsView::keyPressEvent(event);
+}
+
+QString EditorView::acceptedMime(const QMimeData *mime) const {
+    const char *types[] = {arp::studio::kSignalMimeType, arp::studio::kEquipMimeType, arp::studio::kSymbolMimeType};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        if (mime->hasFormat(QLatin1String(types[i]))) {
+            return QLatin1String(types[i]);
+        }
+    }
+    return QString();
+}
+
+QString EditorView::elementAt(const QPoint &viewPos) const {
+    const QList<QGraphicsItem *> hits = items(viewPos);
+    for (int i = 0; i < hits.size(); ++i) {
+        if (NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(hits.at(i))) {
+            return node->elementId();
+        }
+    }
+    const QPointF scenePos = mapToScene(viewPos);
+    const QList<CanvasElement> &elements = m_scene->document()->sceneData().elements();
+    for (int i = elements.size() - 1; i >= 0; --i) {
+        if (m_scene->elementRect(elements.at(i).id).contains(scenePos)) {
+            return elements.at(i).id;
+        }
+    }
+    return QString();
+}
+
+void EditorView::dragEnterEvent(QDragEnterEvent *event) {
+    if (m_scene->isEditable() && !acceptedMime(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void EditorView::dragMoveEvent(QDragMoveEvent *event) {
+    if (m_scene->isEditable() && !acceptedMime(event->mimeData()).isEmpty()) {
+        event->acceptProposedAction();
+        return;
+    }
+    event->ignore();
+}
+
+void EditorView::dropEvent(QDropEvent *event) {
+    const QString type = acceptedMime(event->mimeData());
+    if (!m_scene->isEditable() || type.isEmpty()) {
+        event->ignore();
+        return;
+    }
+    event->acceptProposedAction();
+    emit dropped(type, event->mimeData()->data(type), mapToScene(event->pos()), elementAt(event->pos()));
+}
+
+void EditorView::resizeEvent(QResizeEvent *event) {
+    QGraphicsView::resizeEvent(event);
+    frameOnce();
+}
+
+void EditorView::showEvent(QShowEvent *event) {
+    QGraphicsView::showEvent(event);
+    frameOnce();
+}
+
+void EditorView::frameOnce() {
+    /* 用户自己缩放之前，视图尺寸一变就重新适合窗口（停靠窗摆好前尺寸会变几次）。 */
+    if (!m_framed && isVisible() && viewport()->width() > 100 && viewport()->height() > 100) {
+        fitToItems();
+    }
+}
+
+void EditorView::scrollContentsBy(int dx, int dy) {
+    QGraphicsView::scrollContentsBy(dx, dy);
+    emit viewportMoved();
+}
+
+RulerBar::RulerBar(Qt::Orientation orientation, QGraphicsView *view, QWidget *parent)
+    : QWidget(parent), m_orientation(orientation), m_view(view) {
+    setAutoFillBackground(true);
+    setSizePolicy(orientation == Qt::Horizontal ? QSizePolicy::Expanding : QSizePolicy::Fixed,
+                  orientation == Qt::Horizontal ? QSizePolicy::Fixed : QSizePolicy::Expanding);
+}
+
+QSize RulerBar::sizeHint() const {
+    const int thickness = fontMetrics().height() + 4;
+    return m_orientation == Qt::Horizontal ? QSize(100, thickness) : QSize(thickness, 100);
+}
+
+void RulerBar::paintEvent(QPaintEvent *event) {
+    Q_UNUSED(event);
+    QPainter painter(this);
+    painter.setPen(palette().color(QPalette::WindowText));
+    const qreal zoom = m_view->transform().m11();
+    if (zoom <= 0.0) {
+        return;
+    }
+    /* 刻度间距取 10 的整数次方乘 1、2、5，使屏幕上的间距不小于 50 像素。 */
+    const qreal minor = 50.0 / zoom;
+    qreal step = std::pow(10.0, std::floor(std::log10(minor)));
+    if (step * 2.0 >= minor) {
+        step *= 2.0;
+    } else if (step * 5.0 >= minor) {
+        step *= 5.0;
+    } else {
+        step *= 10.0;
+    }
+    const bool horizontal = m_orientation == Qt::Horizontal;
+    const int length = horizontal ? width() : height();
+    const int offset = horizontal ? m_view->viewport()->x() : m_view->viewport()->y();
+    const QPointF origin = m_view->mapToScene(QPoint(0, 0));
+    const QPointF far = m_view->mapToScene(m_view->viewport()->rect().bottomRight());
+    const qreal from = horizontal ? origin.x() : origin.y();
+    const qreal to = horizontal ? far.x() : far.y();
+    const int thickness = horizontal ? height() : width();
+    for (qreal value = std::floor(from / step) * step; value <= to; value += step) {
+        const QPoint view = m_view->mapFromScene(horizontal ? QPointF(value, 0.0) : QPointF(0.0, value));
+        const int at = (horizontal ? view.x() : view.y()) + offset;
+        if (at < 0 || at > length) {
+            continue;
+        }
+        if (horizontal) {
+            painter.drawLine(at, thickness - 6, at, thickness);
+            painter.drawText(at + 2, thickness - 6, QString::number(value, 'f', 0));
+        } else {
+            painter.drawLine(thickness - 6, at, thickness, at);
+            painter.save();
+            painter.translate(thickness - 6, at - 2);
+            painter.rotate(-90);
+            painter.drawText(0, 0, QString::number(value, 'f', 0));
+            painter.restore();
+        }
+    }
+}
+
+}  // namespace canvas
+}  // namespace arp

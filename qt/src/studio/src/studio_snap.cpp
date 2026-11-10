@@ -52,17 +52,21 @@ int runStudioSnap(const QString &file, const QSize &size) {
     window->setGeometry(0, 0, size.width(), size.height());
     app.login(QStringLiteral("维护"), QString(), &error);
 
-    /* 每类页开一个代表页：数据库组态的装置页在最后打开，整窗截图停在它上面。 */
+    /* 每类页开一个代表页：画面编辑页最后打开，整窗截图停在它上面，导航也切到图形组态。 */
     const QStringList keys = QStringList()
-                             << QStringLiteral("picture:1") << QStringLiteral("comm.node:1")
-                             << QStringLiteral("seq.ticket:1") << QStringLiteral("maint.users")
-                             << QStringLiteral("db.sys:client") << QStringLiteral("db.unit:1");
+                             << QStringLiteral("db.unit:1") << QStringLiteral("db.sys:client")
+                             << QStringLiteral("maint.users") << QStringLiteral("seq.ticket:1")
+                             << QStringLiteral("comm.node:1") << QStringLiteral("picture:1");
     for (int i = 0; i < keys.size(); ++i) {
         if (app.registry()->canCreate(keys.at(i))) {
             window->openPage(keys.at(i));
         }
     }
-    window->navigator()->setCurrentIndex(0);
+    for (int i = 0; i < window->sectionCount(); ++i) {
+        if (window->sectionTitle(i) == QStringLiteral("图形组态")) {
+            window->navigator()->setCurrentIndex(i);
+        }
+    }
     settle();
 
     if (!window->grab().save(file, "PNG")) {

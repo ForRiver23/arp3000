@@ -1,0 +1,65 @@
+#ifndef ARP_CANVAS_STORE_POINT_CATALOG_H
+#define ARP_CANVAS_STORE_POINT_CATALOG_H
+
+#include "arp/canvas/equip_point_catalog.h"
+#include "arp/canvas/scene_association.h"
+#include "arp/canvas/sld_binding.h"
+
+#include <QList>
+#include <QString>
+
+namespace arp {
+namespace studio {
+class StudioStore;
+}
+}  // namespace arp
+
+namespace arp {
+namespace canvas {
+
+/* 点表表名与 PointTableKind 互换：RTANALOG、RTDIGITAL、RTCONTROL、RTPOWER、ARPSET。 */
+bool pointKindOfTable(const QString &table, PointTableKind *kind);
+
+/*
+ * 画布面板要的点表目录，数据取自组态工具的配置库缓存（StudioStore）：一次设备 CFGEQUIP、
+ * 设备类型 STDEQUIPTYPE、四遥点表，装置型号经 CFGEQUIP.LINKUNITID → RTUNITINFO.UNITMODELID。
+ * 日统计 HTDAYSTORE_DATA 不在缓存里，曲线面板的日统计列表为空。
+ */
+class StorePointCatalog : public IEquipPointCatalog {
+public:
+    explicit StorePointCatalog(const arp::studio::StudioStore *store);
+
+    QList<CfgEquipRow> equipRows() const override;
+    QList<StdEquipTypeRow> equipTypes() const override;
+    bool lookupSignalByPoint(PointTableKind kind, qint64 equipId, qint64 pointId, qint64 *signalId,
+                             QString *signalName) const override;
+    bool resolveEquipModel(qint64 equipId, qint64 *equipType, QString *model) const override;
+    bool resolveEquipModelKey(qint64 equipId, EquipModelKey *key) const override;
+    bool findEquip(qint64 equipId, CfgEquipRow *row) const override;
+    bool lookupBindingMeta(PointTableKind kind, qint64 signalId, qint64 *equipId, qint64 *pointId,
+                           qint64 *unitId, qint64 *unitModelId) const override;
+    bool findAnalog(qint64 ycSignalId, RtAnalogRow *row) const override;
+    QList<HtDayStoreDataRow> dayStoreForLink(qint64 linkId) const override;
+    bool findDayStore(qint64 id, HtDayStoreDataRow *row) const override;
+
+    QList<RtAnalogRow> analogRows() const;
+    QList<RtDigitalRow> digitalRows() const;
+    QList<RtControlRow> controlRows() const;
+    QList<RtPowerRow> powerRows() const;
+    QList<ArpSetRow> setRows() const;
+
+    /* 关联检查用的点号 → 间隔号索引。 */
+    PointIndex pointIndex() const;
+    /* 运行预览用的目录：遥信点类型与合分位点、遥测限值。 */
+    RuntimeCatalog runtimeCatalog() const;
+    /* 点的名称；没有返回空串。 */
+    QString signalName(PointTableKind kind, qint64 signalId) const;
+
+private:
+    const arp::studio::StudioStore *m_store;
+};
+
+}  // namespace canvas
+}  // namespace arp
+
+#endif

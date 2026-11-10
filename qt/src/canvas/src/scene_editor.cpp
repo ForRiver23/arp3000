@@ -68,6 +68,23 @@ bool SceneEditor::runEdit(const QString &text, const std::function<int(CanvasSce
     return true;
 }
 
+bool SceneEditor::edit(const QString &text, const std::function<int(CanvasSceneData &)> &change)
+{
+    return runEdit(text, change);
+}
+
+void SceneEditor::commitLiveEdit(const QString &text, const CanvasSceneData &before)
+{
+    if (m_data == 0) {
+        return;
+    }
+    const CanvasSceneData after = *m_data;
+    if (after.toQtContent() == before.toQtContent()) {
+        return;
+    }
+    m_stack->push(new SceneEditCommand(m_data, text, before, after));
+}
+
 bool SceneEditor::move(const QStringList &ids, qreal dx, qreal dy)
 {
     return runEdit(tr("移动"), [ids, dx, dy](CanvasSceneData &d) -> int { return moveElements(d, ids, dx, dy); });

@@ -1,6 +1,11 @@
 #include "studio_check.h"
 
+#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/picture_page.h"
+#include "arp/canvas/scene_editor.h"
 #include "arp/studio/config_page.h"
+#include "arp/studio/drag_mime.h"
+#include "arp/symbols/symbol_kind.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/record_grid.h"
@@ -258,6 +263,109 @@ void checkTemplates(StudioApp *app) {
     expect(analog == 2 && digital == 1 && control == 1, QStringLiteral("按模板生成 2 遥测 1 遥信 1 遥控"));
 }
 
+int elementCount(arp::canvas::PicturePage *page) {
+    return page->document()->sceneData().elements().size();
+}
+
+QString firstOfKind(arp::canvas::PicturePage *page, qint64 graId) {
+    const QList<arp::canvas::CanvasElement> &elements = page->document()->sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements.at(i).graId == graId) {
+            return elements.at(i).id;
+        }
+    }
+    return QString();
+}
+
+void checkGraphics(StudioApp *app, StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    expect(page != nullptr && page->isLoaded(), QStringLiteral("打开合成主接线图"));
+    if (page == nullptr) {
+        return;
+    }
+    settle();
+    expect(page->isEditable(), QStringLiteral("登录后画面可编辑"));
+    expect(window->pageMenuSlot(PageMenu::Insert)->menuAction()->isVisible() &&
+               window->pageMenuSlot(PageMenu::Arrange)->menuAction()->isVisible(),
+           QStringLiteral("画面页激活时显示「插入」「排列」"));
+    expect(window->activePageToolBars().size() == 2, QStringLiteral("画面页有排列、视图两条工具条"));
+
+    const int before = elementCount(page);
+    const QString rect = page->insertShape(QStringLiteral("rect"), QPointF(100.0, 100.0));
+    settle();
+    expect(!rect.isEmpty() && elementCount(page) == before + 1 && page->isModified(), QStringLiteral("插入矩形"));
+    window->undoAction()->trigger();
+    settle();
+    expect(elementCount(page) == before && !page->isModified(), QStringLiteral("撤销插入后回到原样"));
+
+    expect(page->dropData(QLatin1String(kSignalMimeType), signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("1")),
+                          QPointF(300.0, 300.0), QString()),
+           QStringLiteral("遥信拖到空白处生成状态灯并关联"));
+    settle();
+    const arp::canvas::CanvasElement lamp = page->document()->sceneData().elements().last();
+    const arp::canvas::PointBinding *binding = page->document()->sceneData().bindingForElement(lamp.id);
+    expect(lamp.graId == arp::symbols::SymbolKindSignalLamp && binding != nullptr && binding->signalId == 1 &&
+               binding->tableKind == arp::canvas::PointTableKind::RtDigital,
+           QStringLiteral("新图元是状态灯，关联到遥信 1"));
+
+    const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
+    expect(!breaker.isEmpty(), QStringLiteral("样例画面里有断路器"));
+    const int messages = app->messages()->rowCount();
+    expect(!page->dropData(QLatin1String(kSignalMimeType), signalMimeData(QStringLiteral("RTANALOG"), QStringLiteral("1")),
+                           QPointF(), breaker),
+           QStringLiteral("遥测拖到断路器上被拒绝"));
+    expect(app->messages()->rowCount() > messages &&
+               app->messages()->entry(app->messages()->rowCount() - 1).level == MessageLevel::Warning,
+           QStringLiteral("拒绝的原因写到信息输出"));
+
+    page->dropData(QLatin1String(kSignalMimeType), signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("999")),
+                   QPointF(400.0, 300.0), QString());
+    settle();
+    const QString orphan = page->document()->sceneData().elements().last().id;
+    expect(page->checkAssociations(false) > 0, QStringLiteral("关联检查发现问题"));
+    window->checkCurrent();
+    int located = -1;
+    for (int r = app->messages()->rowCount() - 1; r >= 0 && located < 0; --r) {
+        if (app->messages()->entry(r).objectKey == orphan) {
+            located = r;
+        }
+    }
+    expect(located >= 0, QStringLiteral("点不存在的图元写进信息输出"));
+    page->selectElements(QStringList());
+    expect(located >= 0 && window->activateMessage(located) && page->selectedElements() == QStringList() << orphan,
+           QStringLiteral("双击信息输出选中出问题的图元"));
+
+    page->selectElements(QStringList() << lamp.id);
+    const int count = elementCount(page);
+    window->editAction(EditAction::Copy)->trigger();
+    window->editAction(EditAction::Paste)->trigger();
+    settle();
+    expect(elementCount(page) == count + 1, QStringLiteral("复制粘贴图元"));
+    page->selectElements(QStringList() << lamp.id);
+    expect(page->editor()->rotate90(page->selectedElements()), QStringLiteral("旋转 90°"));
+    settle();
+
+    page->setPreview(true);
+    expect(page->isPreviewing() && !page->supportsEdit(EditAction::Delete), QStringLiteral("运行预览时不能编辑"));
+    page->setPreviewValue(true, 1, 1.0);
+    page->setPreview(false);
+    expect(!page->isPreviewing(), QStringLiteral("关掉运行预览"));
+
+    const QByteArray content = page->document()->sceneData().toQtContent();
+    arp::canvas::CanvasSceneData reread;
+    QString error;
+    expect(reread.loadFromQtContent(content, &error) && reread.elements().size() == elementCount(page),
+           QStringLiteral("画面内容（格式 10）读回：") + error);
+    expect(window->saveCurrent() && !page->isModified(), QStringLiteral("保存画面"));
+    const int saved = elementCount(page);
+    window->closePage(page);
+    settle();
+    arp::canvas::PicturePage *again =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    expect(again != nullptr && elementCount(again) == saved, QStringLiteral("关掉再打开，保存的图元都在"));
+}
+
 void checkTaskbarSession(StudioApp *app) {
     app->logout();
     const QString channel = QStringLiteral("arp_studio_check_%1_%2")
@@ -296,6 +404,7 @@ int runStudioCheck() {
     checkOpenAll(&app, window);
     checkLoginAndUndo(&app, window);
     checkSaveAndLocate(&app, window);
+    checkGraphics(&app, window);
     checkTemplates(&app);
     checkTaskbarSession(&app);
 

@@ -5,13 +5,51 @@
 #include "element_decision.h"
 #include "point_binding.h"
 
-#include <QList>
-#include <QString>
 #include <QByteArray>
+#include <QColor>
+#include <QList>
+#include <QPointF>
+#include <QString>
+#include <QVector>
 #include <QtGlobal>
 
 namespace arp {
 namespace canvas {
+
+/* 基本图形的种类前缀。kind 以它开头的元素由编辑器按图形画，不走图符库（格式版本 10 起）：
+ * line 直线、polyline 折线、rect 矩形、roundrect 圆角矩形、ellipse 椭圆、arc 圆弧、polygon 多边形、
+ * text 文字、image 图片、button 画面跳转按钮、analog 遥测数值框。 */
+const char kShapeKindPrefix[] = "@shape:";
+
+/* 基本图形的样式。颜色无效（QColor()）表示用画面的缺省墨色。 */
+struct ShapeStyle {
+    QColor lineColor;
+    qreal lineWidth = 1.0;
+    int lineStyle = 1;  // Qt::PenStyle：1 实线、2 虚线、3 点线
+    bool filled = false;
+    QColor fillColor;
+    QString fontFamily;
+    int fontPointSize = 0;  // 0 取缺省字号
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    int textAlign = 0x0081;  // Qt::AlignLeft | Qt::AlignVCenter
+    QString valueFormat;     // 遥测数值框的显示格式，例如 ##.####
+    qint64 targetPicId = 0;  // 按钮跳转到的画面 PICID
+    QString imagePath;       // 图片文件名
+    qreal startAngle = 0.0;  // 圆弧起始角，度
+    qreal spanAngle = 90.0;  // 圆弧张角，度
+};
+
+/* 画面属性（格式版本 10 起）。宽高为 0 时按图元范围取；背景色无效时用运行画面的黑底。 */
+struct CanvasPictureProps {
+    qreal width = 0.0;
+    qreal height = 0.0;
+    QColor background;
+    qreal gridStep = 10.0;
+    bool gridVisible = true;
+    bool snapToGrid = true;
+};
 
 struct CanvasLayer {
     QString id;
@@ -47,7 +85,13 @@ struct CanvasElement {
     bool flipY = false;
     QString groupId;
     bool locked = false;
+    // 基本图形（格式版本 10 起）：points 是相对 (x, y) 的顶点（直线、折线、多边形），style 是线、填充、文字样式。
+    QVector<QPointF> points;
+    ShapeStyle style;
 };
+
+/* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */
+QString shapeKindOf(const CanvasElement &element);
 
 struct CanvasWire {
     QString id;
@@ -74,6 +118,9 @@ public:
     const QList<PointBinding> &bindings() const { return bindings_; }
     QList<PointBinding> &bindings() { return bindings_; }
 
+    const CanvasPictureProps &props() const { return props_; }
+    CanvasPictureProps &props() { return props_; }
+
     PointBinding *bindingForElement(const QString &elementId);
     const PointBinding *bindingForElement(const QString &elementId) const;
 
@@ -90,6 +137,7 @@ private:
     QList<CanvasElement> elements_;
     QList<CanvasWire> wires_;
     QList<PointBinding> bindings_;
+    CanvasPictureProps props_;
 
     static const quint32 kFormatMagic;
     static const quint32 kFormatVersion;

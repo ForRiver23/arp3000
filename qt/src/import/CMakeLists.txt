@@ -28,7 +28,6 @@ set(ARP_IMPORT_SOURCES
     column_mapper.cpp
     mapping_validator.cpp
     import_worker.cpp
-    import_styles.cpp
     preview_table_model.cpp
     mapping_table_model.cpp
     import_wizard.cpp
@@ -75,4 +74,15 @@ if(TARGET arp_db AND TARGET arp_db_sqlite AND (ARP_BUILD_TESTS OR CMAKE_SOURCE_D
     add_test(NAME import_sqlite
         COMMAND arp_import_db_check $<TARGET_FILE:arp_db_sqlite> ${ARP_IMPORT_SQLITE_SCHEMA})
     set_tests_properties(import_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# 组态工具「系统维护 → 数据导入」的页，由 arp_studio 链接。arp_studio_core 在顶层排在 import 之后，按目标名链接。
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_library(arp_import_studio STATIC
+        studio/include/arp/import/register_studio.h
+        studio/src/import_page.cpp
+    )
+    target_include_directories(arp_import_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
+    target_link_libraries(arp_import_studio PUBLIC arp_import arp_studio_core Qt5::Widgets Qt5::Core)
+    set_target_properties(arp_import_studio PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 endif()

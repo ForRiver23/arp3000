@@ -62,6 +62,11 @@ public:
     bool setLayerLocked(const QString &layerId, bool locked);
     bool moveToLayer(const QStringList &ids, const QString &layerId);
 
+    /* 通用修改：change 返回改动的数量，0 表示没有改动（不入栈）。图形样式、顶点、画面属性等由编辑页经它修改。 */
+    bool edit(const QString &text, const std::function<int(CanvasSceneData &)> &change);
+    /* 拖动已经直接改了 data（为了连线跟手），结束时把拖动前的状态和现在的状态作为一条命令入栈。 */
+    void commitLiveEdit(const QString &text, const CanvasSceneData &before);
+
     /* 拖放关联：先做类型检查，不合适则返回假并把原因写到 reason。 */
     bool bindPoint(const QString &elementId, const PointBinding &binding, QString *reason);
     bool clearBinding(const QString &elementId);

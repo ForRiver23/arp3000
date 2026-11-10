@@ -90,7 +90,7 @@ QColor wireColor(const NodeGraphicsItem *from, int fromPort, const NodeGraphicsI
 QGraphicsLineItem *createRubberBand(WiringScene *scene, const QPointF &from, const QPointF &to)
 {
     QGraphicsLineItem *line = new QGraphicsLineItem(QLineF(from, to));
-    line->setPen(QPen(arp::ui::SymbolColors::wire(false), 2.0));
+    line->setPen(QPen(arp::ui::SymbolColors::wire(scene->darkCanvas()), 2.0));
     scene->addItem(line);
     return line;
 }
@@ -417,7 +417,7 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
     symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), symbolState_, body, look_);
 
     painter->setPen(Qt::NoPen);
-    painter->setBrush(arp::ui::SymbolColors::wire(false));
+    painter->setBrush(arp::ui::SymbolColors::wire(look_.onDark));
     for (int i = 0; i < portCount(); ++i) {
         const QPointF pos = terminals_.at(i).pos;
         painter->drawEllipse(QPointF(body.width() * pos.x(), body.height() * pos.y()),
@@ -425,7 +425,7 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
     }
 
     if (nameVisible_ && !label_.isEmpty()) {
-        symbols::SymbolRenderer::paintName(painter, labelRect(), labelText());
+        symbols::SymbolRenderer::paintName(painter, labelRect(), labelText(), look_);
     }
     if (isSelected()) {
         painter->setPen(QPen(arp::ui::Palette::highlight(), 1.0, Qt::DashLine));
@@ -455,9 +455,20 @@ WiringScene::WiringScene(QObject *parent)
       symbolNamesVisible_(true),
       idCounter_(1),
       runtimeLook_(false),
-      flashOn_(true)
+      flashOn_(true),
+      darkCanvas_(false)
 {
     setSceneRect(-520.0, -80.0, 1040.0, 1000.0);
+}
+
+void WiringScene::setDarkCanvas(bool dark)
+{
+    darkCanvas_ = dark;
+    if (!runtimeLook_) {
+        // 黑底与运行画面同一个纯黑（sld-style 第 1 节）。
+        setBackgroundBrush(dark ? QBrush(QColor(0, 0, 0)) : QBrush());
+    }
+    rebuildFromDocument();
 }
 
 void WiringScene::setDocument(CanvasDocument *document)
@@ -489,6 +500,7 @@ void WiringScene::rebuildFromDocument()
         node->setPos(element.x, element.y);
         node->setNameVisible(symbolNamesVisible_);
         symbols::SymbolLook look;
+        look.onDark = darkCanvas_;
         look.voltageKv = element.voltageKv;
         look.lowVoltageKv = element.lowVoltageKv;
         look.handcart = element.handcart;
@@ -512,7 +524,7 @@ void WiringScene::rebuildFromDocument()
 QGraphicsPathItem *WiringScene::addWireItem(const CanvasWire &wire)
 {
     QGraphicsPathItem *item = new QGraphicsPathItem();
-    item->setPen(QPen(arp::ui::SymbolColors::wire(false), 2.0));
+    item->setPen(QPen(arp::ui::SymbolColors::wire(darkCanvas_), 2.0));
     item->setZValue(-1.0);
     addItem(item);
     wireItems_.insert(wire.id, item);
@@ -540,7 +552,7 @@ void WiringScene::refreshWires()
         if (runtimeLook_) {
             item->setPen(QPen(wireColor(fromNode, wire.fromPort, toNode, wire.toPort), 2.0));
         } else {
-            item->setPen(QPen(arp::ui::SymbolColors::wire(false), 2.0));
+            item->setPen(QPen(arp::ui::SymbolColors::wire(darkCanvas_), 2.0));
         }
         const QPolygonF route = orthogonalRoute(fromNode->portScenePos(wire.fromPort),
                                                 fromNode->portScenePortDir(wire.fromPort),
@@ -767,7 +779,7 @@ void WiringScene::setRuntimeLook(bool runtime)
 {
     runtimeLook_ = runtime;
     // 运行画面背景固定纯黑，不跟随调色板（sld-style 第 1、10 节）。
-    setBackgroundBrush(runtime ? QBrush(QColor(0, 0, 0)) : QBrush());
+    setBackgroundBrush(runtime || darkCanvas_ ? QBrush(QColor(0, 0, 0)) : QBrush());
     const QList<QGraphicsItem *> all = items();
     for (int i = 0; i < all.size(); ++i) {
         NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));

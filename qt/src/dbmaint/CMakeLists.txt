@@ -89,3 +89,15 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         set_tests_properties(dbmaint_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endif()
+
+# 组态工具「系统维护 → 数据库维护」的页，由 arp_studio 链接。
+if(TARGET arp_studio_core)
+    add_library(arp_dbmaint_studio STATIC
+        studio/include/arp/dbmaint/register_studio.h
+        studio/src/dbmaint_page.cpp
+    )
+    target_include_directories(arp_dbmaint_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
+    target_link_libraries(arp_dbmaint_studio PUBLIC arp_dbmaint arp_studio_core arp_db Qt5::Widgets Qt5::Core)
+    arp_dbmaint_cxx11(arp_dbmaint_studio)
+    arp_dbmaint_reject_sql(arp_dbmaint_studio)
+endif()
