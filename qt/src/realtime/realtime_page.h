@@ -14,6 +14,7 @@ class QPushButton;
 class QScrollArea;
 class QShowEvent;
 class QSortFilterProxyModel;
+class QSplitter;
 class QTableView;
 class QTabWidget;
 class QTimer;
@@ -70,8 +71,13 @@ private:
     QWidget *makePlainTab(int index, const QString &hint);
     QWidget *makeControlTab(int index);
     QWidget *makeCalculationTab(int index);
-    QScrollArea *makeRail(QWidget *parent, QVBoxLayout **layout);
-    void fillRail(QVBoxLayout *layout, int index, const QString &hint);
+    QScrollArea *makeColumn(QWidget *parent, int minWidth, int maxWidth, const QString &objectName, QVBoxLayout **layout);
+    QSplitter *assembleColumns(QWidget *page, QWidget *center, QVBoxLayout **leftLayout, QVBoxLayout **rightLayout);
+    void fillFilterColumn(QVBoxLayout *layout, int index, const QString &hint);
+    void fillContextColumn(QVBoxLayout *layout);
+    void fillActions(QVBoxLayout *layout);
+    void polishSplitters();
+    void applyRowHeight(QTableView *view);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
     bool submitStep(CommandStep step);
 
