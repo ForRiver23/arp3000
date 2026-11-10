@@ -15,79 +15,79 @@ bool portOk(int port)
 }  // namespace
 
 DualNetPath::DualNetPath()
-    : link_()
-    , binding_()
-    , enabled_(false)
-    , mode_(DualRunSingle)
-    , active_(NetSideA)
-    , aDown_(false)
-    , bDown_(false)
-    , lastCommA_(0)
-    , lastCommB_(0)
-    , lastUseA_(0)
-    , lastUseB_(0)
-    , lastCard1_(0)
-    , lastCard2_(0)
+    : m_link()
+    , m_binding()
+    , m_enabled(false)
+    , m_mode(DualRunSingle)
+    , m_active(NetSideA)
+    , m_aDown(false)
+    , m_bDown(false)
+    , m_lastCommA(0)
+    , m_lastCommB(0)
+    , m_lastUseA(0)
+    , m_lastUseB(0)
+    , m_lastCard1(0)
+    , m_lastCard2(0)
 {
 }
 
 void DualNetPath::reset(const NetLink& link, const DualNetBinding& binding)
 {
-    binding_ = binding;
-    aDown_ = false;
-    bDown_ = false;
-    lastCommA_ = 0;
-    lastCommB_ = 0;
-    lastUseA_ = 0;
-    lastUseB_ = 0;
-    lastCard1_ = 0;
-    lastCard2_ = 0;
-    active_ = link.useBackup ? NetSideB : NetSideA;
+    m_binding = binding;
+    m_aDown = false;
+    m_bDown = false;
+    m_lastCommA = 0;
+    m_lastCommB = 0;
+    m_lastUseA = 0;
+    m_lastUseB = 0;
+    m_lastCard1 = 0;
+    m_lastCard2 = 0;
+    m_active = link.useBackup ? NetSideB : NetSideA;
     updateLink(link);
 }
 
 void DualNetPath::updateLink(const NetLink& link)
 {
-    link_ = link;
+    m_link = link;
     refreshMode();
-    if (mode_ == DualRunSingle) {
-        active_ = link_.useBackup ? NetSideB : NetSideA;
+    if (m_mode == DualRunSingle) {
+        m_active = m_link.useBackup ? NetSideB : NetSideA;
         return;
     }
-    if (!sideConfigured(active_)) {
-        active_ = sideConfigured(NetSideA) ? NetSideA : NetSideB;
+    if (!sideConfigured(m_active)) {
+        m_active = sideConfigured(NetSideA) ? NetSideA : NetSideB;
     }
     rebalance();
 }
 
 void DualNetPath::refreshMode()
 {
-    const bool asked = binding_.doubleNet != 0 || binding_.bDoubleNet != 0;
-    enabled_ = asked && sideConfigured(NetSideA) && sideConfigured(NetSideB);
-    if (!enabled_) {
-        mode_ = DualRunSingle;
+    const bool asked = m_binding.doubleNet != 0 || m_binding.bDoubleNet != 0;
+    m_enabled = asked && sideConfigured(NetSideA) && sideConfigured(NetSideB);
+    if (!m_enabled) {
+        m_mode = DualRunSingle;
         return;
     }
-    if (binding_.doubleMainOrMainSlave != 0) {
-        mode_ = DualRunParallel;
+    if (m_binding.doubleMainOrMainSlave != 0) {
+        m_mode = DualRunParallel;
         return;
     }
-    mode_ = DualRunSwitch;
+    m_mode = DualRunSwitch;
 }
 
 bool DualNetPath::enabled() const
 {
-    return enabled_;
+    return m_enabled;
 }
 
 DualRunMode DualNetPath::mode() const
 {
-    return mode_;
+    return m_mode;
 }
 
 int DualNetPath::active() const
 {
-    return active_;
+    return m_active;
 }
 
 bool DualNetPath::sideConfigured(int side) const
@@ -101,10 +101,10 @@ bool DualNetPath::sideUp(int side) const
         return false;
     }
     if (side == NetSideA) {
-        return !aDown_;
+        return !m_aDown;
     }
     if (side == NetSideB) {
-        return !bDown_;
+        return !m_bDown;
     }
     return false;
 }
@@ -117,10 +117,10 @@ bool DualNetPath::hasUpSide() const
 QVector<int> DualNetPath::transmitSides() const
 {
     QVector<int> sides;
-    if (!enabled_) {
+    if (!m_enabled) {
         return sides;
     }
-    if (mode_ == DualRunParallel) {
+    if (m_mode == DualRunParallel) {
         if (sideUp(NetSideA)) {
             sides.append(NetSideA);
         }
@@ -129,8 +129,8 @@ QVector<int> DualNetPath::transmitSides() const
         }
         return sides;
     }
-    if (sideUp(active_)) {
-        sides.append(active_);
+    if (sideUp(m_active)) {
+        sides.append(m_active);
     }
     return sides;
 }
@@ -146,28 +146,28 @@ const char* DualNetPath::columnFor(int side) const
 const QString& DualNetPath::addressFor(int side) const
 {
     if (side == NetSideB) {
-        return link_.PARANETADDRB;
+        return m_link.PARANETADDRB;
     }
     if (side == NetSideA) {
-        return link_.PARANETADDR;
+        return m_link.PARANETADDR;
     }
     return kEmptyAddress;
 }
 
 int DualNetPath::portFor(int side) const
 {
-    if (side == NetSideA && binding_.portA > 0) {
-        return binding_.portA;
+    if (side == NetSideA && m_binding.portA > 0) {
+        return m_binding.portA;
     }
-    if (side == NetSideB && binding_.portB > 0) {
-        return binding_.portB;
+    if (side == NetSideB && m_binding.portB > 0) {
+        return m_binding.portB;
     }
-    return link_.PARANETPORT;
+    return m_link.PARANETPORT;
 }
 
 qint64 DualNetPath::protocolsId() const
 {
-    return binding_.protocolsId;
+    return m_binding.protocolsId;
 }
 
 int DualNetPath::other(int side)
@@ -183,24 +183,24 @@ int DualNetPath::other(int side)
 
 void DualNetPath::rebalance()
 {
-    if (mode_ != DualRunSwitch) {
+    if (m_mode != DualRunSwitch) {
         return;
     }
-    if (sideUp(active_)) {
+    if (sideUp(m_active)) {
         return;
     }
-    const int standby = other(active_);
+    const int standby = other(m_active);
     if (sideUp(standby)) {
-        active_ = standby;
+        m_active = standby;
     }
 }
 
 void DualNetPath::markDown(int side)
 {
     if (side == NetSideA) {
-        aDown_ = true;
+        m_aDown = true;
     } else if (side == NetSideB) {
-        bDown_ = true;
+        m_bDown = true;
     }
     rebalance();
 }
@@ -208,9 +208,9 @@ void DualNetPath::markDown(int side)
 void DualNetPath::markUp(int side)
 {
     if (side == NetSideA) {
-        aDown_ = false;
+        m_aDown = false;
     } else if (side == NetSideB) {
-        bDown_ = false;
+        m_bDown = false;
     }
     rebalance();
 }
@@ -272,12 +272,12 @@ QVector<YxFieldWrite> DualNetPath::takeWrites()
             useB = 1;
         }
     }
-    appendWrite(&rows, binding_.aYxId, commA, &lastCommA_, "AYXID");
-    appendWrite(&rows, binding_.bYxId, commB, &lastCommB_, "BYXID");
-    appendWrite(&rows, binding_.aChannelUsingYxId, useA, &lastUseA_, "ACHANNELUSINGYXID");
-    appendWrite(&rows, binding_.bChannelUsingYxId, useB, &lastUseB_, "BCHANNELUSINGYXID");
-    appendWrite(&rows, binding_.card1YxId, commA, &lastCard1_, "CARD1YXID");
-    appendWrite(&rows, binding_.card2YxId, commB, &lastCard2_, "CARD2YXID");
+    appendWrite(&rows, m_binding.aYxId, commA, &m_lastCommA, "AYXID");
+    appendWrite(&rows, m_binding.bYxId, commB, &m_lastCommB, "BYXID");
+    appendWrite(&rows, m_binding.aChannelUsingYxId, useA, &m_lastUseA, "ACHANNELUSINGYXID");
+    appendWrite(&rows, m_binding.bChannelUsingYxId, useB, &m_lastUseB, "BCHANNELUSINGYXID");
+    appendWrite(&rows, m_binding.card1YxId, commA, &m_lastCard1, "CARD1YXID");
+    appendWrite(&rows, m_binding.card2YxId, commB, &m_lastCard2, "CARD2YXID");
     return rows;
 }
 

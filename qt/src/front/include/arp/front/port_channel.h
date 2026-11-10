@@ -46,8 +46,8 @@ public:
     const ControlBinding* findControl(qint64 ctrlSignalId) const;
 
 signals:
-    // 一次遥控操作的结果：operType 为 kControlSelect 等，result 为 kControlResult* 之一。
-    void controlFinished(qint64 ctrlSignalId, int operType, int result);
+    // 一次遥控操作的结果：controlStep 为 arp::scada::control_phase::Selected 等，result 为 arp::scada::control_result 之一，同时写入遥控结果队列。
+    void controlFinished(qint64 ctrlSignalId, int controlStep, int result);
 
 protected:
     // 建会话和驱动，设置 m_driver。失败返回 false。
@@ -64,7 +64,7 @@ protected:
     RtdbSink* sink() const;
     const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
     QString name() const;
-    void reportControl(qint64 ctrlSignalId, int operType, int result);
+    void reportControl(qint64 ctrlSignalId, int controlStep, int result);
 
     SessionDriver* m_driver;
 

@@ -1,6 +1,6 @@
 #include "arp/front/modbus_tcp_port_channel.h"
 
-#include "arp/front/control_codes.h"
+#include "arp/scada/records.h"
 #include "arp/front/front_log.h"
 #include "arp/front/modbus_tcp_front_driver.h"
 #include "arp/front/rtdb_sink.h"
@@ -110,19 +110,20 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
     if (m_modbusDriver == nullptr) {
         return false;
     }
-    const bool writeCoil = command.CONTROLTYPE == kControlTypeCoil;
-    const bool writeRegister = command.CONTROLTYPE == kControlTypeRegister;
+    const bool writeCoil = command.CONTROLTYPE == arp::scada::control_type::ModbusCoil;
+    const bool writeRegister = command.CONTROLTYPE == arp::scada::control_type::ModbusRegister;
     if (!writeCoil && !writeRegister) {
         return false;
     }
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
-    const int operType = static_cast<int>(command.OPERTYPE);
-    if (operType != kControlExecute) {
-        reportControl(ctrlSignalId, operType, kControlResultOk);
+    const int controlStep = static_cast<int>(command.controlStep);
+    if (controlStep != arp::scada::control_phase::Executing
+        && controlStep != arp::scada::control_phase::Idle) {
+        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
         return true;
     }
     if (m_pending.active || m_modbus->hasOutstanding()) {
-        reportControl(ctrlSignalId, operType, kControlResultRejected);
+        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
 
@@ -131,7 +132,7 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
     protocol::SessionError bound = protocol::SessionRejected;
     if (writeCoil) {
         QVector<quint8> coils;
-        coils.append(command.SETTINGVALUE != 0.0 ? 1 : 0);
+        coils.append(command.OPERTYPE == arp::scada::oper_type::Close ? 1 : 0);
         bound = protocol::ModbusRtuSession::bindWriteCoils(
             protocol::ModbusRtuSession::controlPoint(binding.pointId, 0, ctrlSignalId),
             protocol::ModbusWriteSingleCoil, slave, coils, &request);
@@ -143,12 +144,12 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
             protocol::ModbusWriteSingleRegister, slave, registers, &request);
     }
     if (bound != protocol::SessionOk || !m_modbusDriver->sendRequest(request)) {
-        reportControl(ctrlSignalId, operType, kControlResultRejected);
+        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
     m_pending.active = true;
     m_pending.ctrlSignalId = ctrlSignalId;
-    m_pending.operType = operType;
+    m_pending.controlStep = controlStep;
     m_pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + portConfig().controlTimeoutMs;
     return true;
 }
@@ -156,14 +157,14 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
 void ModbusTcpPortChannel::onControlTimer()
 {
     if (m_pending.active && QDateTime::currentMSecsSinceEpoch() >= m_pending.deadlineMs) {
-        finishControl(kControlResultTimeout);
+        finishControl(arp::scada::control_result::Timeout);
     }
 }
 
 void ModbusTcpPortChannel::finishControl(int result)
 {
     m_pending.active = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.operType, result);
+    reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
 }
 
 void ModbusTcpPortChannel::onMessage(const protocol::ModbusMessage& message)
@@ -172,7 +173,7 @@ void ModbusTcpPortChannel::onMessage(const protocol::ModbusMessage& message)
     if (isControl) {
         if (m_pending.active && message.signalId == m_pending.ctrlSignalId) {
             const bool ok = message.error == protocol::SessionOk && !message.exception;
-            finishControl(ok ? kControlResultOk : kControlResultRejected);
+            finishControl(ok ? arp::scada::control_result::Success : arp::scada::control_result::Rejected);
         }
         return;
     }

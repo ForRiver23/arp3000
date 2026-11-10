@@ -37,7 +37,24 @@ autostart=true               ; false 的进程不自动启动，自启动进程�
 restart_limit=3              ; restart_window_ms 之内允许的重启次数，超过就 failed
 ready_ms=1000                ; 没打印就绪行时，存活这么久算就绪
 ready_text=ARP_READY         ; 子进程 stdout 出现这一行即就绪
+optional=false               ; true：程序没安装不报错，标为 blocked，依赖它的进程不启动
 ```
+
+`[launcher]` 段还有 `workdir`（缺省 `..`，即安装根，相对配置文件目录解析）：所有子进程的工作目录，所以 `args` 里的 `conf/database.ini` 之类相对路径相对安装根找。
+
+### 样例里的进程链
+
+`launcher.ini.example` 写的是 ROADMAP 里的进程链，所有进程用同一个实例名 `main`：
+
+| 进程 | 命令行 | 依赖 | 说明 |
+| --- | --- | --- | --- |
+| `arp_rtdbmng` | `--instance main` | — | 实时库，先于其他所有进程 |
+| `arp_front` | `--instance main --config conf/front.ini` | rtdbmng | 前置通讯，`front.ini` 由现场提供 |
+| `arp_hisstore` | `--instance main --db-config conf/database.ini` | rtdbmng | 历史存储，连数据库 |
+| `arp_scada` | `--instance main` | rtdbmng、front | `optional=true`：还没有可执行文件，缺失时标为 blocked |
+| `arp_client` | （无） | rtdbmng | 运行主程序。目前只接受 `--check`、`--help`、`--version`，还没有 `--instance`；接入实时库后补 args |
+
+`netbus` 是占位段（`autostart=false`，没有 `program`），总线进程形态定下来后再补。`--db-config` 指向的数据库配置只放口令的环境变量名，口令从 `ARP_DB_PASSWORD` 读。
 
 `--check` 只检查配置：文件能读出来、段名合法且不重复、依赖存在、依赖无环、自启动进程只依赖自启动进程、数值在范围内、自启动进程的程序能找到。通过返回 0，否则逐条列出并返回 1。
 

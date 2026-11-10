@@ -21,11 +21,18 @@ QColor toneInk(ui::StatusTone tone, bool onDark)
 
 } // namespace
 
-ShapeContext::ShapeContext(QPainter *painter, const QRectF &rect, SymbolState state, bool onDark)
+ShapeContext::ShapeContext(QPainter *painter,
+                           const QRectF &rect,
+                           SymbolState state,
+                           bool onDark,
+                           const QColor &lineColor,
+                           const QColor &lowSideColor)
     : m_painter(painter),
       m_rect(rect),
       m_state(state),
       m_onDark(onDark),
+      m_lineColor(lineColor),
+      m_lowSideColor(lowSideColor),
       m_weight(0.0)
 {
     m_weight = qMin(rect.width(), rect.height()) / 24.0;
@@ -36,13 +43,21 @@ ShapeContext::ShapeContext(QPainter *painter, const QRectF &rect, SymbolState st
 
 QColor ShapeContext::ink() const
 {
-    if (m_state == SymbolState::Maintenance) {
-        return toneInk(ui::StatusTone::Maintenance, m_onDark);
-    }
     if (m_state == SymbolState::CommBreak) {
         return toneInk(ui::StatusTone::CommBreak, m_onDark);
     }
+    if (m_lineColor.isValid()) {
+        return m_lineColor;
+    }
     return ui::SymbolColors::ink(m_onDark);
+}
+
+QColor ShapeContext::lowSideInk() const
+{
+    if (m_state == SymbolState::CommBreak || !m_lowSideColor.isValid()) {
+        return ink();
+    }
+    return m_lowSideColor;
 }
 
 QColor ShapeContext::position() const
@@ -54,9 +69,10 @@ QColor ShapeContext::position() const
         return ui::SymbolColors::open();
     case SymbolState::Indeterminate:
         return ui::SymbolColors::indeterminate();
+    case SymbolState::CommBreak:
+        return ink();
     case SymbolState::Normal:
     case SymbolState::Maintenance:
-    case SymbolState::CommBreak:
         break;
     }
     return ink();

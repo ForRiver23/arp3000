@@ -1,6 +1,6 @@
 # 报文监视库。被上层 add_subdirectory 引入时不再声明嵌套工程。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  cmake_minimum_required(VERSION 3.5)
+  cmake_minimum_required(VERSION 3.16)
   project(arp_proto_debug LANGUAGES CXX)
 endif()
 

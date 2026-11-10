@@ -40,7 +40,7 @@ private:
     struct PendingControl {
         bool active;
         qint64 ctrlSignalId;
-        int operType;
+        int controlStep;
         int pointId;
         bool doubleCommand;
         qint64 deadlineMs;
@@ -48,7 +48,7 @@ private:
         PendingControl()
             : active(false)
             , ctrlSignalId(0)
-            , operType(0)
+            , controlStep(0)
             , pointId(0)
             , doubleCommand(false)
             , deadlineMs(0)
@@ -66,7 +66,7 @@ private:
         Selection() : active(false), ctrlSignalId(0), pointId(0), deadlineMs(0) {}
     };
 
-    bool sendControl(const ControlBinding& binding, const rtdb::CommandValue& command, int operType,
+    bool sendControl(const ControlBinding& binding, const rtdb::CommandValue& command, int controlStep,
                      quint8 cot, bool select);
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);

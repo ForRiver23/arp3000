@@ -3,17 +3,24 @@
 ;
 ; 段名就是进程名：只允许字母、数字、下划线。
 ; program   可执行文件名（在 arp_launcher 同目录或 PATH 里找），或绝对路径。autostart=false 时可以留空。
+; args      命令行参数，空格分隔。相对路径相对 workdir 解析。
 ; depends   依赖的进程名，逗号分隔。依赖的进程就绪后，本进程才启动。
 ; autostart 是否由 arp_launcher 自动拉起。自启动进程不能依赖非自启动进程。
+; optional  为 true 时，程序没有安装不报错：标为 blocked，依赖它的进程也不启动。
 ; restart_limit  restart_window_ms 之内允许的重启次数，超过就标记 failed，并停掉下游。
 ; ready_ms  子进程没有打印就绪行时，存活这么久（毫秒）算就绪。
 ; ready_text  子进程 stdout 打印这一行（子串）即就绪，缺省 ARP_READY。
 ;
 ; 就绪约定：受管程序启动完成后往 stdout 打印一行 ARP_READY（UTF-8，LF 结尾）。
-; 没有打印的程序靠 ready_ms 判定。
+; 还没打印的程序靠 ready_ms 判定。
+;
+; 实例名 main 是实时库的实例名，所有进程用同一个，见各段的 --instance。
+; 数据库连接配置 conf/database.ini 由现场提供。口令只从 password_env 指向的环境变量读（现场用 ARP_DB_PASSWORD），
+; SQLite 合成库没有口令，database.ini 里不写 password_env 即可。
 
 [launcher]
 log_dir=logs
+workdir=..
 stop_timeout_ms=5000
 backoff_base_ms=1000
 backoff_max_ms=60000
@@ -24,23 +31,40 @@ status_name=arp_launcher_status
 [netbus]
 autostart=false
 
+; 实时库：先于其他所有进程。
 [arp_rtdbmng]
 program=arp_rtdbmng
+args=--instance main
 restart_limit=5
 ready_ms=1000
 
+; 前置通讯：读 conf/front.ini（现场提供），结果写入实时库。
 [arp_front]
 program=arp_front
+args=--instance main --config conf/front.ini
 depends=arp_rtdbmng
 restart_limit=5
 ready_ms=1000
 
+; 历史存储：写 HTDAYSTORE_DATA 等历史表，用数据库连接配置。
+[arp_hisstore]
+program=arp_hisstore
+args=--instance main --db-config conf/database.ini
+depends=arp_rtdbmng
+restart_limit=5
+ready_ms=1000
+
+; SCADA 进程：还没有可执行文件，optional 所以安装时不存在也不影响启动。
 [arp_scada]
 program=arp_scada
-depends=arp_rtdbmng
+args=--instance main
+depends=arp_rtdbmng,arp_front
+optional=true
 restart_limit=5
 ready_ms=1000
 
+; 运行主程序。目前 arp_client 只接受 --check、--help、--version，还没有 --instance；
+; 接入实时库后在这里补上 args。
 [arp_client]
 program=arp_client
 depends=arp_rtdbmng

@@ -18,7 +18,13 @@ namespace detail {
 class ShapeContext
 {
 public:
-    ShapeContext(QPainter *painter, const QRectF &rect, SymbolState state, bool onDark);
+    // lineColor、lowSideColor 是电压色，无效时退回墨色。lowSideColor 只给跨电压的设备（变压器低压侧）用。
+    ShapeContext(QPainter *painter,
+                 const QRectF &rect,
+                 SymbolState state,
+                 bool onDark,
+                 const QColor &lineColor = QColor(),
+                 const QColor &lowSideColor = QColor());
 
     QPainter *painter() const { return m_painter; }
     const QRectF &rect() const { return m_rect; }
@@ -26,9 +32,11 @@ public:
     bool onDark() const { return m_onDark; }
     qreal weight() const { return m_weight; }
 
-    // 墨色，检修和通讯中断时换成对应状态色。
+    // 墨色：有电压色时取电压色；通讯中断时换成灰色。检修不改颜色，只叠挂牌。
     QColor ink() const;
-    // 位置色：合为红，分为绿，不定为黄；其余状态退回墨色。用于开关的动触头、方块等可动部分。
+    // 低压侧墨色，规则同 ink()。
+    QColor lowSideInk() const;
+    // 位置色：合为红，分为绿，不定为品红；其余状态退回墨色。用于开关的动触头、方块等可动部分。
     QColor position() const;
 
     QPointF p(qreal x, qreal y) const;
@@ -50,6 +58,8 @@ private:
     QRectF m_rect;
     SymbolState m_state;
     bool m_onDark;
+    QColor m_lineColor;
+    QColor m_lowSideColor;
     qreal m_weight;
 };
 

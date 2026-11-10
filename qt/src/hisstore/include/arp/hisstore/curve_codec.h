@@ -1,6 +1,8 @@
 #ifndef ARP_HISSTORE_CURVE_CODEC_H
 #define ARP_HISSTORE_CURVE_CODEC_H
 
+#include "arp/hisstore/history_point.h"
+
 #include <QByteArray>
 #include <QList>
 
@@ -30,6 +32,16 @@ public:
 
     static double missingValue();
     static bool isMissing(double value);
+
+    /*
+     * 版本 2：秒级变化点。魔数与版本 1 相同，版本号为 2，之后是：
+     *   qint32 点数 N
+     *   N 组 { qint32 相对段起点的毫秒偏移, double 值, qint32 品质 }
+     * 偏移必须在 [0, 2^31) 内。编码时超出范围返回空。
+     */
+    enum { kVersionChanges = 2 };
+    static QByteArray encodeChanges(const QList<HistoryPoint> &points, qint64 baseMs);
+    static bool decodeChanges(const QByteArray &blob, qint64 baseMs, QList<HistoryPoint> *points);
 };
 
 } // namespace hisstore

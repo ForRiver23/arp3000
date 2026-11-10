@@ -1,5 +1,8 @@
 #include "arp/hisstore/recorder.h"
 
+#include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/store_units.h"
+
 #include "arp/scada/quality.h"
 
 #include <QtGlobal>
@@ -7,25 +10,73 @@
 namespace arp {
 namespace hisstore {
 
+namespace {
+
+const qint64 kMsPerDay = 86400000;
+
+/* 一天的时段转成段的点：每个时段都有一个点。缺数的时段是 NaN，品质无效。 */
+Segment segmentOfDay(qint64 linkId, qint64 sigType, const DayRecord &day, qint64 periodMs) {
+    Segment segment;
+    segment.linkId = linkId;
+    segment.storeMode = kStoreMinute;
+    segment.startMs = day.dayStartMs();
+    segment.periodMs = periodMs;
+    segment.energy = sigType == 3;
+    for (int i = 0; i < day.slotCount(); ++i) {
+        const double value = day.slotValue(i);
+        if (CurveCodec::isMissing(value)) {
+            segment.points.append(HistoryPoint(day.slotStartMs(i), CurveCodec::missingValue(),
+                                               scada::quality::Invalid));
+        } else {
+            segment.points.append(HistoryPoint(day.slotStartMs(i), value, 0));
+        }
+    }
+    segment.stats = day.stats();
+    return segment;
+}
+
+} // namespace
+
 StorePoint::StorePoint()
     : linkId(0)
+    , sigType(1)
     , sigId(0)
-    , periodMinutes(0)
+    , periodMs(0)
 {
 }
 
-Recorder::Recorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryWriter *writer)
+bool readStoreSample(rtdb::RtdbMng *rtdb, qint64 sigType, qint64 sigId, double *value,
+                     qint64 *status) {
+    if (sigType == 3) {
+        rtdb::PowerValue power;
+        if (!rtdb->readPower(sigId, &power)) {
+            return false;
+        }
+        *value = power.REALVALUE;
+        *status = power.STATUS;
+        return true;
+    }
+    rtdb::AnalogValue analog;
+    if (!rtdb->readYc(sigId, &analog)) {
+        return false;
+    }
+    *value = analog.REALVALUE;
+    *status = analog.STATUS;
+    return true;
+}
+
+Recorder::Recorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryBackend *backend)
     : m_clock(clock)
     , m_rtdb(rtdb)
-    , m_writer(writer)
+    , m_backend(backend)
     , m_currentDayStart(0)
 {
 }
 
 bool Recorder::addPoint(const StorePoint &point, QString *error) {
-    if (point.periodMinutes <= 0 || DayRecord::kMinutesPerDay % point.periodMinutes != 0) {
+    if (point.periodMs <= 0 || kMsPerDay % point.periodMs != 0) {
         if (error != nullptr) {
-            *error = QStringLiteral("存储周期 %1 分钟不能整除一天").arg(point.periodMinutes);
+            *error = QStringLiteral("分钟级存储周期 %1 毫秒不能整除一天").arg(point.periodMs);
         }
         return false;
     }
@@ -40,13 +91,14 @@ void Recorder::tick() {
     m_currentDayStart = DayRecord::dayStartOf(now);
     for (int i = 0; i < m_points.size(); ++i) {
         PointState &state = m_points[i];
-        rtdb::AnalogValue sample;
-        if (!m_rtdb->readYc(state.point.sigId, &sample)) {
+        double value = 0.0;
+        qint64 status = 0;
+        if (!readStoreSample(m_rtdb, state.point.sigType, state.point.sigId, &value, &status)) {
             continue;
         }
-        const bool valid = !scada::quality::blocksValue(sample.STATUS);
+        const bool valid = !scada::quality::blocksValue(status);
         DayRecord *day = dayOf(&state, m_currentDayStart);
-        day->addSample(now, sample.REALVALUE, valid);
+        day->addSample(now, value, valid);
     }
 }
 
@@ -66,13 +118,12 @@ bool Recorder::writeDirty(PointState *state, QString *error) {
     while (it != state->days.end()) {
         DayRecord &day = it.value();
         if (day.dirty()) {
+            const qint64 periodMs = state->point.periodMs;
+            const Segment segment = segmentOfDay(state->point.linkId, state->point.sigType, day, periodMs);
             QString writeError;
-            bool written = m_writer->writeDay(state->point.linkId, day, &writeError);
-            if (!written) {
-                QString reconnectError;
-                if (m_writer->reconnect(&reconnectError)) {
-                    written = m_writer->writeDay(state->point.linkId, day, &writeError);
-                }
+            bool written = m_backend->writeSegment(segment, &writeError);
+            if (!written && m_backend->reconnect(&writeError)) {
+                written = m_backend->writeSegment(segment, &writeError);
             }
             if (written) {
                 day.markClean();
@@ -98,21 +149,39 @@ bool Recorder::restoreToday(QString *error) {
     bool ok = true;
     for (int i = 0; i < m_points.size(); ++i) {
         PointState &state = m_points[i];
-        QList<double> values;
-        bool found = false;
+        const qint64 periodMs = state.point.periodMs;
+        QList<Segment> segments;
         QString readError;
-        if (!m_writer->readCurve(state.point.linkId, m_currentDayStart, &values, &found,
-                                 &readError)) {
+        if (!m_backend->readSegments(state.point.linkId, kStoreMinute, m_currentDayStart,
+                                     m_currentDayStart + kMsPerDay, &segments, &readError)) {
             ok = false;
             if (error != nullptr) {
                 *error = readError;
             }
             continue;
         }
-        const int slots = DayRecord::kMinutesPerDay / state.point.periodMinutes;
-        if (found && values.size() == slots) {
+        for (int s = 0; s < segments.size(); ++s) {
+            const Segment &segment = segments.at(s);
+            if (segment.startMs != m_currentDayStart) {
+                continue;
+            }
             DayRecord *day = dayOf(&state, m_currentDayStart);
-            day->restoreSlots(values);
+            QList<double> slotValues;
+            for (int k = 0; k < day->slotCount(); ++k) {
+                slotValues.append(CurveCodec::missingValue());
+            }
+            for (int p = 0; p < segment.points.size(); ++p) {
+                const HistoryPoint &point = segment.points.at(p);
+                const qint64 offset = point.timeMs - m_currentDayStart;
+                if (offset < 0 || offset % periodMs != 0) {
+                    continue;
+                }
+                const qint64 index = offset / periodMs;
+                if (index < slotValues.size() && isGoodPoint(point)) {
+                    slotValues[static_cast<int>(index)] = point.value;
+                }
+            }
+            day->restoreSlots(slotValues);
         }
     }
     return ok;
@@ -121,7 +190,8 @@ bool Recorder::restoreToday(QString *error) {
 DayRecord *Recorder::dayOf(PointState *state, qint64 dayStartMs) {
     QMap<qint64, DayRecord>::iterator it = state->days.find(dayStartMs);
     if (it == state->days.end()) {
-        it = state->days.insert(dayStartMs, DayRecord(dayStartMs, state->point.periodMinutes));
+        const int periodMinutes = static_cast<int>(state->point.periodMs / 60000);
+        it = state->days.insert(dayStartMs, DayRecord(dayStartMs, periodMinutes));
     }
     return &it.value();
 }

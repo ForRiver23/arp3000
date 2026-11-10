@@ -115,6 +115,7 @@ struct PixelCounts {
     int red;
     int green;
     int yellow;
+    int magenta;
 };
 
 // 只统计区域内的像素，区域取图元矩形向内收 10%，避开外框和边界。
@@ -125,6 +126,7 @@ PixelCounts countPixels(const QImage &image, const QRectF &box)
     counts.red = 0;
     counts.green = 0;
     counts.yellow = 0;
+    counts.magenta = 0;
     const QRectF inner = box.adjusted(box.width() * 0.1, box.height() * 0.1, -box.width() * 0.1, -box.height() * 0.1);
     const int x0 = int(std::floor(inner.left()));
     const int y0 = int(std::floor(inner.top()));
@@ -148,6 +150,9 @@ PixelCounts countPixels(const QImage &image, const QRectF &box)
             }
             if (r > 200 && g > 170 && b < 120) {
                 ++counts.yellow;
+            }
+            if (r > 200 && b > 200 && g < 100) {
+                ++counts.magenta;
             }
         }
     }
@@ -263,8 +268,9 @@ bool checkGallery(int *failures)
             }
             const QImage indeterminateImage = renderKind(info, SymbolState::Indeterminate, 0.0, &box);
             const PixelCounts indeterminateCounts = countPixels(indeterminateImage, box);
-            if (indeterminateCounts.yellow < kMinColorPixels) {
-                fail(failures, QString::fromUtf8("不定态应为黄色：") + id);
+            // 不定态是品红（docs/ui/sld-style.md 第 4 节）：黄色已是 35kV 电压色。
+            if (indeterminateCounts.magenta < kMinColorPixels) {
+                fail(failures, QString::fromUtf8("不定态应为品红：") + id);
             }
         }
     }

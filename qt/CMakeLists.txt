@@ -162,3 +162,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hisstore/CMakeLists.txt)
     add_subdirectory(src/hisstore)
 endif()
+
+# 系统级自检 arp_system_check：要用到前置、实时库、历史存储和 launcher，放在所有模块之后。
+if(ARP_BUILD_TESTS)
+    add_subdirectory(tests)
+endif()

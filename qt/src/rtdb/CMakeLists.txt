@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.10)
 
 # 仅当本目录是顶层工程时才调用 project()。
 # 被 add_subdirectory 接入时，CMAKE_SOURCE_DIR 与本目录不同，不再嵌套 project()。
@@ -62,8 +62,29 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     # 跨进程自检：父进程启动自身的 --child 子进程去附着。
     add_executable(arp_rtdb_ipc_check tests/ipc_check.cpp)
+    # 版本不符的检查要改段头，所以要看到 src/ 下的内部布局头。
+    target_include_directories(arp_rtdb_ipc_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(arp_rtdb_ipc_check PRIVATE arp_rtdb Qt5::Core)
     set_target_properties(arp_rtdb_ipc_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+
+    # 持锁超时与接管的故障注入。直接按段内布局模拟持锁者崩溃，所以要能看到 src/ 下的内部头。
+    add_executable(arp_rtdb_lock_check tests/lock_check.cpp)
+    target_include_directories(arp_rtdb_lock_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(arp_rtdb_lock_check PRIVATE arp_rtdb Qt5::Core)
+    set_target_properties(arp_rtdb_lock_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+
+    # 宿主终止路径：正常终止与强制结束后段都释放，同名可再建。宿主路径由 CTest 传入。
+    add_executable(arp_rtdb_term_check tests/term_check.cpp)
+    target_link_libraries(arp_rtdb_term_check PRIVATE arp_rtdb Qt5::Core)
+    set_target_properties(arp_rtdb_term_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
@@ -72,13 +93,19 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         target_compile_options(arp_rtdb_inproc_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
         target_compile_options(arp_rtdb_ipc_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
+        target_compile_options(arp_rtdb_lock_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
+        target_compile_options(arp_rtdb_term_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
     endif()
 
     add_test(NAME rtdb_inproc COMMAND arp_rtdb_inproc_check)
     # 父进程内部总超时 30 秒，CTest 给 60 秒余量。
     add_test(NAME rtdb_ipc COMMAND arp_rtdb_ipc_check)
     set_tests_properties(rtdb_ipc PROPERTIES TIMEOUT 60)
+    add_test(NAME rtdb_lock COMMAND arp_rtdb_lock_check)
+    set_tests_properties(rtdb_lock PROPERTIES TIMEOUT 90)
+    add_test(NAME rtdb_term COMMAND arp_rtdb_term_check --host $<TARGET_FILE:arp_rtdbmng>)
+    set_tests_properties(rtdb_term PROPERTIES TIMEOUT 90)
     # 宿主进程冒烟：建段、常驻 300 毫秒后释放，返回 0。
     add_test(NAME rtdb_daemon
-        COMMAND arp_rtdbmng --instance ctest_rtdb_smoke --run-for-ms 300)
+        COMMAND arp_rtdbmng --instance-auto --run-for-ms 300)
 endif()

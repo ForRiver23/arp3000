@@ -2,6 +2,7 @@
 #define ARP_SYMBOLS_SYMBOL_SHAPES_H
 
 #include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "symbol_shape_context.h"
 
 #include <QRectF>
@@ -13,7 +14,7 @@ namespace symbols {
 namespace detail {
 
 // 一次设备、新能源、一次补充。voltageKv 只对母线生效。
-void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, double voltageKv);
+void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 
 // 曲线统计与二次目录项。
 void paintCurveShape(ShapeContext &ctx, SymbolKind kind);

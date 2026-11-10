@@ -1,17 +1,21 @@
 // arp_hisstore：历史存储进程，对应 NS3000 的 hisdatatodbserver。
-// 从实时库附着，按 HTDAYSTORE 的登记采样遥测，统计写进 HTDAYSTORE_DATA。
-// 收到 SIGINT、SIGTERM，或 --run-for-ms 到时，先写完内存里的当天数据再退出。
+// 从实时库附着，按 HTDAYSTORE 的登记采样遥测：STOREMODE=1 分钟级，STOREMODE=2 秒级。
+// 结果经关系库后端写入 HTDAYSTORE_DATA。每天清理一次过期段。
+// 收到 SIGINT、SIGTERM，或 --run-for-ms 到时，先写完内存里的数据再退出。
 // --clock-start-ms 和 --clock-scale 只给自检用，产品运行时不要给。
 
 #include "arp/config/config_loader.h"
 #include "arp/hisstore/clock.h"
-#include "arp/hisstore/history_writer.h"
 #include "arp/hisstore/recorder.h"
+#include "arp/hisstore/relational_backend.h"
+#include "arp/hisstore/second_recorder.h"
+#include "arp/hisstore/store_units.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp_db.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QList>
 #include <QString>
@@ -37,6 +41,8 @@ const int kExitDatabase = 3;
 const int kExitConfig = 4;
 const int kExitFlush = 5;
 
+const qint64 kMsPerDay = 86400000;
+
 volatile std::sig_atomic_t g_stopRequested = 0;
 
 void onSignal(int) {
@@ -48,6 +54,10 @@ struct Options {
     QString dbConfig;
     int tickMs;
     int flushMs;
+    int secondFlushMs;
+    double secondDeadband;
+    int secondRetentionDays;
+    int minuteRetentionDays;
     qlonglong runForMs;
     bool accelerated;
     qint64 clockStartMs;
@@ -57,6 +67,10 @@ struct Options {
     Options()
         : tickMs(1000)
         , flushMs(60000)
+        , secondFlushMs(5000)
+        , secondDeadband(0.0)
+        , secondRetentionDays(1095)
+        , minuteRetentionDays(0)
         , runForMs(0)
         , accelerated(false)
         , clockStartMs(0)
@@ -78,14 +92,18 @@ void printUsage() {
     printLine(stdout,
               QStringLiteral("用法: arp_hisstore --instance <实例名> --db-config <ini> [选项]\n"
                              "选项:\n"
-                             "  --tick-ms <n>            采样间隔，真实毫秒，缺省 1000\n"
-                             "  --flush-ms <n>           写库间隔，真实毫秒，缺省 60000\n"
-                             "  --run-for-ms <n>         运行 n 毫秒后退出，0 表示直到收到退出信号\n"
-                             "  --attach-timeout-ms <n>  等待实时库宿主的时间，缺省 10000\n"
-                             "  --clock-start-ms <n>     仅自检：虚拟时间起点（Unix 毫秒）\n"
-                             "  --clock-scale <x>        仅自检：虚拟时间倍率，缺省 1\n"
-                             "  --help                   显示本帮助\n"
-                             "  --version                显示版本\n"));
+                             "  --tick-ms <n>               采样间隔，真实毫秒，缺省 1000\n"
+                             "  --flush-ms <n>              分钟级写库间隔，真实毫秒，缺省 60000\n"
+                             "  --second-flush-ms <n>       秒级写库间隔，真实毫秒，缺省 5000\n"
+                             "  --second-deadband <x>       秒级死区，缺省 0（无损）\n"
+                             "  --second-retention-days <n> 秒级保留天数，缺省 1095，0 表示不清理\n"
+                             "  --minute-retention-days <n> 分钟级保留天数，缺省 0（不清理）\n"
+                             "  --run-for-ms <n>            运行 n 毫秒后退出，0 表示直到收到退出信号\n"
+                             "  --attach-timeout-ms <n>     等实时库宿主的时间，缺省 10000\n"
+                             "  --clock-start-ms <n>        仅自检：虚拟时间起点（Unix 毫秒）\n"
+                             "  --clock-scale <x>           仅自检：虚拟时间倍率，缺省 1\n"
+                             "  --help                      显示本帮助\n"
+                             "  --version                   显示版本\n"));
 }
 
 bool parseLong(const QString &text, qlonglong min, qlonglong *out) {
@@ -136,6 +154,20 @@ int parseOptions(const QStringList &args, Options *options, bool *exitNow) {
         } else if (name == QLatin1String("--flush-ms")) {
             if (!parseLong(value, 1, &number)) return kExitUsage;
             options->flushMs = static_cast<int>(number);
+        } else if (name == QLatin1String("--second-flush-ms")) {
+            if (!parseLong(value, 1, &number)) return kExitUsage;
+            options->secondFlushMs = static_cast<int>(number);
+        } else if (name == QLatin1String("--second-deadband")) {
+            bool ok = false;
+            const double deadband = value.toDouble(&ok);
+            if (!ok || deadband < 0.0) return kExitUsage;
+            options->secondDeadband = deadband;
+        } else if (name == QLatin1String("--second-retention-days")) {
+            if (!parseLong(value, 0, &number)) return kExitUsage;
+            options->secondRetentionDays = static_cast<int>(number);
+        } else if (name == QLatin1String("--minute-retention-days")) {
+            if (!parseLong(value, 0, &number)) return kExitUsage;
+            options->minuteRetentionDays = static_cast<int>(number);
         } else if (name == QLatin1String("--run-for-ms")) {
             if (!parseLong(value, 0, &number)) return kExitUsage;
             options->runForMs = number;
@@ -173,22 +205,68 @@ arp::rtdb::WriteStatus attachWithRetry(const Options &options) {
     return status;
 }
 
-void addPoints(const QList<config::ConfigRow<arp::acquire::HTDAYSTORE>> &rows, Recorder *recorder) {
+/* 按 STOREMODE 分派登记：周期经 storePeriodMs 换算。SIGTYPE 3（遥脉）还没有进实时库。 */
+void addPoints(const QList<config::ConfigRow<arp::acquire::HTDAYSTORE>> &rows, Recorder *minute,
+               SecondRecorder *second) {
     for (int i = 0; i < rows.size(); ++i) {
         const arp::acquire::HTDAYSTORE &row = rows.at(i).row;
-        if (row.SIGTYPE != 1) {
-            logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：SIGTYPE=%2 的断面还没有进实时库")
+        if (row.SIGTYPE != 1 && row.SIGTYPE != 3) {
+            logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：SIGTYPE=%2 不是遥测或遥脉")
                            .arg(row.ID)
                            .arg(row.SIGTYPE));
             continue;
         }
+        const qint64 periodMs = storePeriodMs(static_cast<int>(row.STOREMODE), row.STOREPERIOD);
+        if (periodMs == 0) {
+            logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：STOREMODE=%2 的周期 %3 不合法")
+                           .arg(row.ID)
+                           .arg(row.STOREMODE)
+                           .arg(row.STOREPERIOD));
+            continue;
+        }
         StorePoint point;
         point.linkId = row.ID;
+        point.sigType = row.SIGTYPE;
         point.sigId = row.SIGID;
-        point.periodMinutes = static_cast<int>(row.STOREPERIOD);
+        point.periodMs = periodMs;
         QString error;
-        if (!recorder->addPoint(point, &error)) {
+        bool added = false;
+        if (row.STOREMODE == kStoreMinute) {
+            added = minute->addPoint(point, &error);
+        } else if (row.STOREMODE == kStoreSecond) {
+            added = second->addPoint(point, &error);
+        } else {
+            logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：STOREMODE=%2 不存储")
+                           .arg(row.ID)
+                           .arg(row.STOREMODE));
+            continue;
+        }
+        if (!added) {
             logWarning(QStringLiteral("跳过 HTDAYSTORE.ID=%1：%2").arg(row.ID).arg(error));
+        }
+    }
+}
+
+/* 清理过期段：秒级按 --second-retention-days，分钟级按 --minute-retention-days，0 表示不清理。 */
+void purgeExpired(HistoryBackend *backend, qint64 nowMs, const Options &options) {
+    if (options.secondRetentionDays > 0) {
+        qint64 deleted = 0;
+        QString error;
+        const qint64 cutoff = nowMs - static_cast<qint64>(options.secondRetentionDays) * kMsPerDay;
+        if (!backend->purgeBefore(kStoreSecond, cutoff, &deleted, &error)) {
+            logWarning(QStringLiteral("清理秒级段失败: %1").arg(error));
+        } else if (deleted > 0) {
+            printLine(stdout, QStringLiteral("purged second rows=%1").arg(deleted));
+        }
+    }
+    if (options.minuteRetentionDays > 0) {
+        qint64 deleted = 0;
+        QString error;
+        const qint64 cutoff = nowMs - static_cast<qint64>(options.minuteRetentionDays) * kMsPerDay;
+        if (!backend->purgeBefore(kStoreMinute, cutoff, &deleted, &error)) {
+            logWarning(QStringLiteral("清理分钟级段失败: %1").arg(error));
+        } else if (deleted > 0) {
+            printLine(stdout, QStringLiteral("purged minute rows=%1").arg(deleted));
         }
     }
 }
@@ -223,44 +301,72 @@ int runHisstore(const Options &options) {
     const Clock clock = options.accelerated
         ? Clock::accelerated(options.clockStartMs, options.clockScale)
         : Clock::wall();
-    HistoryWriter writer(&db);
-    Recorder recorder(clock, &rtdb, &writer);
-    addPoints(rows, &recorder);
-    if (recorder.pointCount() == 0) {
+    RelationalBackend backend(&db);
+    Recorder minute(clock, &rtdb, &backend);
+    SecondRecorder second(clock, &rtdb, &backend, options.secondDeadband);
+    addPoints(rows, &minute, &second);
+    /* 就绪约定：附着、连库、登记都完成后，打印一行 ARP_READY 并刷新（见 qt/src/launcher/README.md）。 */
+    printLine(stdout, QStringLiteral("ARP_READY"));
+    std::fflush(stdout);
+    if (minute.pointCount() + second.pointCount() == 0) {
         logWarning(QStringLiteral("没有可存储的点，仍按时运行，直到退出"));
     }
-    if (!recorder.restoreToday(&error)) {
-        logWarning(QStringLiteral("读回当天曲线失败，当天曲线从空开始: %1").arg(error));
+    if (!minute.restoreToday(&error)) {
+        logWarning(QStringLiteral("读回分钟级当天数据失败，当天从空开始: %1").arg(error));
     }
+    if (!second.restoreCurrentHour(&error)) {
+        logWarning(QStringLiteral("读回秒级当前小时失败，当前小时从空开始: %1").arg(error));
+    }
+
+    qint64 purgedDay = DayRecord::dayStartOf(clock.nowMs());
+    purgeExpired(&backend, clock.nowMs(), options);
 
     QElapsedTimer runTimer;
     runTimer.start();
     QElapsedTimer flushTimer;
     flushTimer.start();
+    QElapsedTimer secondFlushTimer;
+    secondFlushTimer.start();
     while (!g_stopRequested) {
         if (options.runForMs > 0 && runTimer.elapsed() >= options.runForMs) {
             break;
         }
-        recorder.tick();
+        minute.tick();
+        second.tick();
+        const qint64 today = DayRecord::dayStartOf(clock.nowMs());
+        if (today != purgedDay) {
+            purgedDay = today;
+            purgeExpired(&backend, clock.nowMs(), options);
+        }
         if (flushTimer.elapsed() >= options.flushMs) {
             QString flushError;
-            if (!recorder.flush(&flushError)) {
-                logWarning(QStringLiteral("写库失败，内存里的数据保留，下次再写: %1").arg(flushError));
+            if (!minute.flush(&flushError)) {
+                logWarning(QStringLiteral("分钟级写库失败，内存里的数据保留: %1").arg(flushError));
             }
             flushTimer.restart();
+        }
+        if (secondFlushTimer.elapsed() >= options.secondFlushMs) {
+            QString flushError;
+            if (!second.flush(&flushError)) {
+                logWarning(QStringLiteral("秒级写库失败，内存里的数据保留: %1").arg(flushError));
+            }
+            secondFlushTimer.restart();
         }
         QThread::msleep(static_cast<unsigned long>(options.tickMs));
     }
 
     QString finalError;
-    const bool flushed = recorder.flush(&finalError);
+    const bool minuteFlushed = minute.flush(&finalError);
+    const bool secondFlushed = second.flush(&finalError);
     db.close();
     rtdb.close();
-    if (!flushed) {
+    if (!minuteFlushed || !secondFlushed) {
         logWarning(QStringLiteral("退出时写库失败，未写入的数据丢失: %1").arg(finalError));
         return kExitFlush;
     }
-    printLine(stdout, QStringLiteral("arp_hisstore stopped points=%1").arg(recorder.pointCount()));
+    printLine(stdout,
+              QStringLiteral("arp_hisstore stopped points=%1")
+                  .arg(minute.pointCount() + second.pointCount()));
     return kExitOk;
 }
 

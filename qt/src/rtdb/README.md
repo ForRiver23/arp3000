@@ -9,8 +9,25 @@
 
 - 进程内：`RtdbMng::open` 在本进程内存里建库，供单进程自检。
 - 跨进程：宿主进程 `arp_rtdbmng` 调用 `createShared` 建共享段并常驻；
-  其他进程调用 `attachShared` 附着。段名 `arp3000.<实例名>.rtdb`，
-  互斥锁是同名加 `.lock` 的 `QSystemSemaphore`。实例名只允许 ASCII 字母、数字、`_`、`-`，不写死站名。
+  其他进程调用 `attachShared` 附着。段名 `arp3000.<实例名>.rtdb`。
+  实例名只允许 ASCII 字母、数字、`_`、`-`，不写死站名。
+
+## 接口给上下游
+
+- 宿主启动：`arp_rtdbmng --instance <名字>`，或 `--instance-auto` 自动生成唯一名字。
+  段建好后先打印一行实例信息，再打印 `ARP_READY`（启动器的就绪约定）。
+- 上游前置：`attachShared(实例名)` 后写四遥，队列满时整笔拒绝，断面不变。
+- 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
+- 附着失败：段不存在返回 `kNoSegment`；布局版本、容量头、队列头对不上返回 `kBadLayout`。
+- 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
+- 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID）：
+  前置写 `writePower`，历史存储与界面用 `readPower`；只有断面，没有队列。宿主参数 `--power <n>`。
+- 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
+  取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
+  这个字段是进程间消息字段，不是数据库列。
+- 遥控结果（队列 `writeControlResult` / `popControlResult`）：`CTRLSIGNALID`、`controlStep`、
+  `resultCode`（整数，取值见 scada 的 `records.h`）、`CURRENTTIMETAG`。前置写，scada 取出后写 HTOPERATIONLOG。
+  宿主参数 `--control-result-queue <n>`。
 
 ## 对应的表和列
 
@@ -22,29 +39,46 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局
+## 共享段布局（版本 3）
 
-固定布局，进程内块和共享段用同一份布局：
+固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
+版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段。
+版本不符的段一律返回 `kBadLayout`。
 
-1. 头 80 字节：魔数、版本、头长、总长，容量头（断面槽数、四条队列深度），
-   已占用槽数，各区偏移。
-2. 遥测槽表、遥信槽表。
-3. 遥测、遥信、SOE、命令四条队列，每条是 16 字节队列头加记录数组。
+1. 头 112 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、五条队列深度）；已占用槽数；
+   各区偏移；锁字 `lockOwner`（持锁进程号，0 为空闲）；心跳计数 `lockBeat`；
+   接管次数 `takeoverCount`；最近被接管的进程号 `lastTakeoverPid`。
+2. 遥测槽表、遥信槽表（每槽 40 字节），遥脉槽表（每槽 40 字节）。
+3. 遥测、遥信、SOE、命令、遥控结果五条队列，每条是 16 字节队列头加记录数组。
 
-`attachShared` 读头后用容量头重算布局，与头里的偏移、总长逐项比对，
-版本、魔数或任一项不一致就拒绝附着（`kBadLayout`）。
+附着时在锁内读头：用容量头重算布局，与头里的偏移和总长逐项比对；队列头的容量、计数、
+读写指针都要在范围内。版本 1 的段（没有锁字）一律拒绝。
+
+## 锁与接管
+
+- 加锁：CAS 把锁字从 0 改成自己的进程号；每次加锁、解锁心跳计数加一。
+- 等待：拿不到锁时，心跳不动超过 200 毫秒，且持锁进程已经不存在，才接管。
+  进程是否存在用系统调用查（Windows 的进程句柄，POSIX 的 `kill(pid, 0)`）；
+  查不清楚的按活着处理，宁可多等也不误接管。
+- 接管：段内的断面槽数按实际重算；队列头的 `tail` 必须等于 `head + count` 取模，
+  对不上的队列清空，并记接管次数和最近的进程号。清空只丢那一条没写完的记录。
+- 放弃：持锁者活着却超过 3 秒不放，写入返回 `kSystemError`，不接管活着的持锁者。
 
 ## 目标清单
 
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
 | arp_rtdb | 库 | | 进程内与跨进程两种后端 |
-| arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻，信号或 `--run-for-ms` 到时释放 |
+| arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻，信号、终止或 `--run-for-ms` 到时释放 |
 | arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查 |
 | arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒 |
+| arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
+| arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建 |
+
+自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。
 
 ## 已知限制
 
-- 跨进程锁是 `QSystemSemaphore`，临界区只做内存读写，不做分配和 IO。
-  如果进程在临界区内崩溃，其他进程可能阻塞在锁上，这一点还未在故障注入下验证。
+- 在 Windows 上验证；Linux 的 `kill` 分支只有代码，尚未在 Linux 上跑过。
+- 进程号被系统复用给另一个活着的进程时，接管会被拒绝，需要人工处理。这种情况极少。
 - 宿主退出后，已附着的进程仍保留旧映射，直到它们自己分离。

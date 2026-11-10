@@ -5,7 +5,7 @@
 #include "check_config.h"
 #include "peer_server.h"
 
-#include "arp/front/control_codes.h"
+#include "arp/scada/records.h"
 #include "arp/front/control_dispatcher.h"
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/port_channel.h"
@@ -36,7 +36,7 @@ const int kControlTimeoutMs = 1000;
 
 struct Outcome {
     qint64 ctrlSignalId;
-    int operType;
+    int controlStep;
     int result;
 };
 
@@ -54,12 +54,26 @@ bool pumpUntil(const std::function<bool()>& done, int timeoutMs)
 }
 
 // 等待 (ctrl, op) 的结果出现，并核对结果码。
+void drainResults(QVector<Outcome>& outcomes)
+{
+    rtdb::RtdbMng& db = rtdb::RtdbMng::instance();
+    rtdb::ControlResult result;
+    while (db.popControlResult(&result)) {
+        Outcome outcome;
+        outcome.ctrlSignalId = result.CTRLSIGNALID;
+        outcome.controlStep = static_cast<int>(result.controlStep);
+        outcome.result = static_cast<int>(result.resultCode);
+        outcomes.append(outcome);
+    }
+}
+
 bool expectOutcome(QVector<Outcome>& outcomes, qint64 ctrl, int op, int expected, int waitMs,
                    const char* step)
 {
     const auto found = [&outcomes, ctrl, op]() {
+        drainResults(outcomes);
         for (int i = 0; i < outcomes.size(); ++i) {
-            if (outcomes.at(i).ctrlSignalId == ctrl && outcomes.at(i).operType == op) {
+            if (outcomes.at(i).ctrlSignalId == ctrl && outcomes.at(i).controlStep == op) {
                 return true;
             }
         }
@@ -70,7 +84,7 @@ bool expectOutcome(QVector<Outcome>& outcomes, qint64 ctrl, int op, int expected
         return false;
     }
     for (int i = 0; i < outcomes.size(); ++i) {
-        if (outcomes.at(i).ctrlSignalId == ctrl && outcomes.at(i).operType == op) {
+        if (outcomes.at(i).ctrlSignalId == ctrl && outcomes.at(i).controlStep == op) {
             const int actual = outcomes.at(i).result;
             outcomes.remove(i);
             if (actual != expected) {
@@ -92,8 +106,9 @@ void writeCommand(rtdb::RtdbMng& db, qint64 ctrl, int op)
 {
     rtdb::CommandValue command;
     command.CTRLSIGNALID = ctrl;
-    command.CONTROLTYPE = kControlTypeSingle;
-    command.OPERTYPE = op;
+    command.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+    command.OPERTYPE = arp::scada::oper_type::Close;
+    command.controlStep = op;
     command.SETTINGVALUE = 1.0;
     db.writeCommand(command);
 }
@@ -108,6 +123,7 @@ bool runCheck()
     capacity.yxQueue = 64;
     capacity.soeQueue = 64;
     capacity.commandQueue = 64;
+    capacity.controlResultQueue = 64;
     if (db.open(capacity) != rtdb::kOk) {
         writeErrorLine(kControlCheckName, QStringLiteral("无法在进程内建实时库"));
         return false;
@@ -135,14 +151,6 @@ bool runCheck()
     RtdbSink sink(&db);
     Iec104PortChannel channel(config, &sink);
     QVector<Outcome> outcomes;
-    QObject::connect(&channel, &PortChannel::controlFinished,
-                     [&outcomes](qint64 ctrl, int op, int result) {
-                         Outcome outcome;
-                         outcome.ctrlSignalId = ctrl;
-                         outcome.operType = op;
-                         outcome.result = result;
-                         outcomes.append(outcome);
-                     });
     QString error;
     if (!channel.start(&error)) {
         writeErrorLine(kControlCheckName, error);
@@ -158,50 +166,50 @@ bool runCheck()
     dispatcher.start();
 
     // 1. 选择、执行成功。
-    writeCommand(db, kCtrlA, kControlSelect);
-    if (!expectOutcome(outcomes, kCtrlA, kControlSelect, kControlResultOk, kOutcomeWaitMs,
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Selected);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Selected, arp::scada::control_result::Success, kOutcomeWaitMs,
                        "选择")) {
         return false;
     }
-    writeCommand(db, kCtrlA, kControlExecute);
-    if (!expectOutcome(outcomes, kCtrlA, kControlExecute, kControlResultOk, kOutcomeWaitMs,
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Executing);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Executing, arp::scada::control_result::Success, kOutcomeWaitMs,
                        "执行成功")) {
         return false;
     }
 
     // 2. 执行超时：对端静默，执行得不到确认，选择随之作废。
-    writeCommand(db, kCtrlB, kControlSelect);
-    if (!expectOutcome(outcomes, kCtrlB, kControlSelect, kControlResultOk, kOutcomeWaitMs,
+    writeCommand(db, kCtrlB, arp::scada::control_phase::Selected);
+    if (!expectOutcome(outcomes, kCtrlB, arp::scada::control_phase::Selected, arp::scada::control_result::Success, kOutcomeWaitMs,
                        "选择第二点")) {
         return false;
     }
     server.setSilent(true);
-    writeCommand(db, kCtrlB, kControlExecute);
-    const bool timedOut = expectOutcome(outcomes, kCtrlB, kControlExecute,
-                                        kControlResultTimeout, kSilentWaitMs, "执行超时");
+    writeCommand(db, kCtrlB, arp::scada::control_phase::Executing);
+    const bool timedOut = expectOutcome(outcomes, kCtrlB, arp::scada::control_phase::Executing,
+                                        arp::scada::control_result::Timeout, kSilentWaitMs, "执行超时");
     server.setSilent(false);
     if (!timedOut) {
         return false;
     }
-    writeCommand(db, kCtrlB, kControlExecute);
-    if (!expectOutcome(outcomes, kCtrlB, kControlExecute, kControlResultNotSelected,
+    writeCommand(db, kCtrlB, arp::scada::control_phase::Executing);
+    if (!expectOutcome(outcomes, kCtrlB, arp::scada::control_phase::Executing, arp::scada::control_result::NotSelected,
                        kOutcomeWaitMs, "超时后执行被拒绝")) {
         return false;
     }
 
     // 3. 选择后撤销，撤销后执行被拒绝。
-    writeCommand(db, kCtrlA, kControlSelect);
-    if (!expectOutcome(outcomes, kCtrlA, kControlSelect, kControlResultOk, kOutcomeWaitMs,
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Selected);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Selected, arp::scada::control_result::Success, kOutcomeWaitMs,
                        "再次选择")) {
         return false;
     }
-    writeCommand(db, kCtrlA, kControlCancel);
-    if (!expectOutcome(outcomes, kCtrlA, kControlCancel, kControlResultOk, kOutcomeWaitMs,
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Cancel);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Cancel, arp::scada::control_result::Success, kOutcomeWaitMs,
                        "撤销")) {
         return false;
     }
-    writeCommand(db, kCtrlA, kControlExecute);
-    if (!expectOutcome(outcomes, kCtrlA, kControlExecute, kControlResultNotSelected,
+    writeCommand(db, kCtrlA, arp::scada::control_phase::Executing);
+    if (!expectOutcome(outcomes, kCtrlA, arp::scada::control_phase::Executing, arp::scada::control_result::NotSelected,
                        kOutcomeWaitMs, "撤销后执行被拒绝")) {
         return false;
     }

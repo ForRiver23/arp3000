@@ -11,14 +11,20 @@ class QPainter;
 namespace arp {
 namespace symbols {
 
-// 绘制环境。缺省是浅色底，与现有画布和 draw 的白底一致；监控风深色底传 onDark。
+// 绘制环境。缺省是浅色底（draw 的白纸）；运行画面（主接线图）是黑底，传 onDark。
+// 颜色规则见 docs/ui/sld-style.md。
 struct SymbolLook
 {
-    SymbolLook() : onDark(false), voltageKv(0.0) {}
+    SymbolLook() : onDark(false), voltageKv(0.0), lowVoltageKv(0.0), handcart(false) {}
 
     bool onDark;
-    // 母线按额定电压着色（千伏）。0 表示不着色，用墨色。只对 SymbolKindBusbar 生效。
+    // 所在电压等级（千伏）。黑底时图元线条和母线都取该电压色；0 表示不着色，用墨色。
+    // 浅色底只给母线着色，其余用墨色，避免黄、青等电压色在白纸上看不清。
     double voltageKv;
+    // 跨电压设备（变压器）低压侧的电压等级；0 表示与 voltageKv 相同。
+    double lowVoltageKv;
+    // 手车开关：断路器上下各画一个开口向外的尖角触头。只对断路器生效。
+    bool handcart;
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。

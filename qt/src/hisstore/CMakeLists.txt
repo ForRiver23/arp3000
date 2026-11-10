@@ -18,13 +18,26 @@ add_library(arp_hisstore_core STATIC
     src/curve_codec.cpp
     src/clock.cpp
     src/day_record.cpp
-    src/history_writer.cpp
+    src/store_units.cpp
+    src/history_aggregate.cpp
+    src/history_backend.cpp
+    src/relational_backend.cpp
+    src/memory_backend.cpp
+    src/history_query.cpp
     src/recorder.cpp
+    src/second_recorder.cpp
     include/arp/hisstore/curve_codec.h
     include/arp/hisstore/clock.h
     include/arp/hisstore/day_record.h
-    include/arp/hisstore/history_writer.h
-    include/arp/hisstore/recorder.h)
+    include/arp/hisstore/store_units.h
+    include/arp/hisstore/history_point.h
+    include/arp/hisstore/history_aggregate.h
+    include/arp/hisstore/history_backend.h
+    include/arp/hisstore/relational_backend.h
+    include/arp/hisstore/memory_backend.h
+    include/arp/hisstore/history_query.h
+    include/arp/hisstore/recorder.h
+    include/arp/hisstore/second_recorder.h)
 
 target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db Qt5::Core)
@@ -67,4 +80,16 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             ${ARP_HISSTORE_SCHEMA}
             ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/hisstore_fixture.sql)
+    add_executable(arp_hisstore_query_check tests/query_check.cpp)
+    target_link_libraries(arp_hisstore_query_check PRIVATE arp_hisstore_core arp_db arp_scada_run Qt5::Core)
+    set_target_properties(arp_hisstore_query_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    add_dependencies(arp_hisstore_query_check arp_db_sqlite)
+    add_test(
+        NAME hisstore_query
+        COMMAND arp_hisstore_query_check
+            $<TARGET_FILE:arp_db_sqlite>
+            ${ARP_HISSTORE_SCHEMA})
 endif()

@@ -40,10 +40,10 @@ private:
     struct PendingControl {
         bool active;
         qint64 ctrlSignalId;
-        int operType;
+        int controlStep;
         qint64 deadlineMs;
 
-        PendingControl() : active(false), ctrlSignalId(0), operType(0), deadlineMs(0) {}
+        PendingControl() : active(false), ctrlSignalId(0), controlStep(0), deadlineMs(0) {}
     };
 
     void finishControl(int result);
