@@ -1,0 +1,531 @@
+// arp_scada_process_check：arp_scada 进程与事件入库的端到端自检。返回 0 表示全部通过。
+//
+// 临时 SQLite 库由 01_schema.sql 与 synthetic_fixture.sql 建成（全部是合成数据）。
+// 起 arp_rtdbmng 与 arp_scada 两个子进程。本进程扮演前置与人机：
+//   1. 遥信变位、SOE、越限遥测写进实时库，核对 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG 行与列值；
+//   2. 遥控选择、执行经运行库下发（popControlDown），前置回执成功后写 HTOPERATIONLOG；
+//   3. HTLOCALID 序号递增且与事件表的最大序号一致；
+//   4. 库断开（本进程持有 EXCLUSIVE 锁）时事件留在内存缓冲，恢复后补写，序号连续，不丢。
+// 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
+
+#include "arp/rtdb/rtdb_mng.h"
+
+#include "arp_db.h"
+
+#include <QByteArray>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QList>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <cstdio>
+#include <functional>
+#include <string>
+
+namespace {
+
+using arp::ArpDb;
+using arp::rtdb::AnalogValue;
+using arp::rtdb::CommandValue;
+using arp::rtdb::ControlResult;
+using arp::rtdb::DigitalValue;
+using arp::rtdb::RtdbMng;
+using arp::rtdb::SoeValue;
+using arp::rtdb::WriteStatus;
+using arp::rtdb::kOk;
+
+const char kProgramName[] = "arp_scada_process_check";
+const char kProgramVersion[] = "2.01beta";
+const int kBudgetMs = 60000;
+const int kStartTimeoutMs = 20000;
+const int kWaitMs = 15000;
+
+int g_failed = 0;
+QElapsedTimer g_clock;
+
+void expectTrue(bool cond, const char *name)
+{
+    if (!cond) {
+        std::fprintf(stderr, "%s: FAIL %s\n", kProgramName, name);
+        g_failed += 1;
+    }
+}
+
+void expectEq(long long actual, long long expected, const char *name)
+{
+    if (actual != expected) {
+        std::fprintf(stderr, "%s: FAIL %s actual=%lld expected=%lld\n",
+                     kProgramName, name, actual, expected);
+        g_failed += 1;
+    }
+}
+
+void expectStatus(WriteStatus actual, WriteStatus expected, const char *name)
+{
+    expectEq(static_cast<long long>(actual), static_cast<long long>(expected), name);
+}
+
+// 查询结果：每行是一个字符串列表。
+struct RowSet {
+    QList<QStringList> rows;
+};
+
+int onRow(void *user, int columns, const char *const *names, const char *const *values)
+{
+    (void)names;
+    RowSet *out = static_cast<RowSet *>(user);
+    QStringList row;
+    for (int i = 0; i < columns; ++i) {
+        row << (values[i] == nullptr ? QString() : QString::fromUtf8(values[i]));
+    }
+    out->rows << row;
+    return 0;
+}
+
+bool runQuery(ArpDb *db, const QString &sql, QList<QStringList> *out)
+{
+    RowSet set;
+    QString error;
+    if (!db->query(sql, onRow, &set, &error)) {
+        return false;
+    }
+    *out = set.rows;
+    return true;
+}
+
+qint64 countOf(ArpDb *db, const QString &table, const QString &where)
+{
+    QList<QStringList> rows;
+    const QString sql = where.isEmpty()
+        ? QStringLiteral("SELECT COUNT(*) FROM %1").arg(table)
+        : QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2").arg(table, where);
+    if (!runQuery(db, sql, &rows) || rows.isEmpty()) {
+        return -1;
+    }
+    return rows.first().first().toLongLong();
+}
+
+// 读子进程输出直到出现 token 或超时。
+bool waitForToken(QProcess *child, const QByteArray &token, QByteArray *output, int timeoutMs)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (!output->contains(token)) {
+        if (clock.elapsed() > timeoutMs) {
+            return false;
+        }
+        child->waitForReadyRead(50);
+        *output += child->readAllStandardOutput();
+        if (child->state() == QProcess::NotRunning) {
+            *output += child->readAllStandardOutput();
+            return output->contains(token);
+        }
+    }
+    return true;
+}
+
+bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (!predicate()) {
+        if (clock.elapsed() > timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents();
+        QThread::msleep(100);
+    }
+    return true;
+}
+
+void writeIni(const QString &path, const QString &driverPath, const QString &dbPath)
+{
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QByteArray text;
+        text += "driver=sqlite\n";
+        text += "library=" + driverPath.toUtf8() + "\n";
+        text += "host=\n";
+        text += "port=0\n";
+        text += "database=" + dbPath.toUtf8() + "\n";
+        text += "user=\n";
+        file.write(text);
+        file.close();
+    }
+}
+
+struct Paths {
+    QString host;
+    QString scada;
+    QString driver;
+    QString schema;
+    QString fixture;
+};
+
+// 第 1 项：遥信变位、SOE、越限遥测进库，行与列值正确，断面品质回写。
+void scenarioEvents(RtdbMng &front, ArpDb *verifier, qint64 yxId, qint64 ycId, double limit)
+{
+    const qint64 before = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000000000LL}), kOk,
+                 "front: yx change 0");
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000001000LL}), kOk,
+                 "front: yx change 1");
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000002000LL}), kOk,
+                 "front: yx change 0 again");
+    expectStatus(front.writeSoe(SoeValue{yxId, 0.0, 0, 1700000002500LL}), kOk,
+                 "front: soe entry");
+    expectStatus(front.writeYc(AnalogValue{ycId, limit + 10.0, 0, 1700000003000LL}), kOk,
+                 "front: analog over limit");
+
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId))
+               >= 2;
+    }, kWaitMs), "scada wrote change-of-state rows");
+    expectTrue(countOf(verifier, QStringLiteral("HTCOSLOG"), QString()) > before,
+               "cos table grew");
+
+    QList<QStringList> cos;
+    expectTrue(runQuery(verifier,
+                        QStringLiteral("SELECT LOCALID, YXID, NEWVALUE, STARTTIME "
+                                       "FROM HTCOSLOG WHERE YXID = %1 ORDER BY LOCALID")
+                            .arg(yxId),
+                        &cos),
+               "query cos rows");
+    for (int i = 1; i < cos.size(); ++i) {
+        expectTrue(cos[i][0].toLongLong() > cos[i - 1][0].toLongLong(),
+                   "cos LOCALID increases");
+    }
+
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTSOELOG"), QStringLiteral("YXID = %1").arg(yxId))
+               >= 1;
+    }, kWaitMs), "scada wrote soe row");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"),
+                       QStringLiteral("SIGNALID = %1").arg(ycId)) >= 1;
+    }, kWaitMs), "scada wrote break-limit row");
+
+    QList<QStringList> limits;
+    expectTrue(runQuery(verifier,
+                        QStringLiteral("SELECT SIGTYPE, SIGNALID, BREAKLIMITTYPE, ENDTIME "
+                                       "FROM HTBREAKLIMITLOG WHERE SIGNALID = %1")
+                            .arg(ycId),
+                        &limits),
+               "query limit rows");
+    if (!limits.isEmpty()) {
+        expectEq(limits.first()[0].toLongLong(), 1, "limit row SIGTYPE is analog");
+        expectTrue(limits.first()[2].toLongLong() != 0, "limit row carries a limit type");
+    }
+
+    // 断面回写：最后一次写入的是 0，运行库的值与段里读回的一致。
+    DigitalValue image{0, 0.0, 0, 0};
+    expectTrue(front.readYx(yxId, &image), "front reads yx image back");
+    expectTrue(image.REALVALUE == 0.0, "yx image holds the last value");
+}
+
+// 第 2 项：遥控选择、执行经运行库下发；前置回执成功后写 HTOPERATIONLOG。
+void scenarioControl(RtdbMng &front, ArpDb *verifier, qint64 ctrlId)
+{
+    const qint64 before = countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString());
+    expectStatus(front.writeCommand(CommandValue{ctrlId, 0, 1, 1.0, 1}), kOk,
+                 "front: select command queued");
+    expectStatus(front.writeCommand(CommandValue{ctrlId, 0, 1, 1.0, 2}), kOk,
+                 "front: execute command queued");
+
+    // 前置从下行队列取走阶段命令。
+    CommandValue down{0, 0, 0, 0.0, 0};
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 2; }, kWaitMs),
+               "downlink holds select and execute");
+    expectTrue(front.popControlDown(&down), "front pops select step");
+    expectEq(down.controlStep, 1, "downlink carries select step");
+    expectTrue(front.popControlDown(&down), "front pops execute step");
+    expectEq(down.controlStep, 2, "downlink carries execute step");
+
+    // 前置回执：设备执行成功。
+    expectStatus(front.writeControlResult(ControlResult{ctrlId, 2, 0, 1700000010000LL}), kOk,
+                 "front: control result queued");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                       QStringLiteral("CTRLSIGID = %1").arg(ctrlId))
+               >= 2;
+    }, kWaitMs), "operation rows written for select, execute and confirm");
+    expectTrue(countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString()) > before,
+               "operation table grew");
+}
+
+// 第 3 项：序号连续，HTLOCALID 与各表最大序号一致。
+void scenarioSequences(ArpDb *verifier)
+{
+    QList<QStringList> cos;
+    expectTrue(runQuery(verifier,
+                        QStringLiteral("SELECT COUNT(*), MAX(LOCALID), COUNT(DISTINCT LOCALID) "
+                                       "FROM HTCOSLOG"),
+                        &cos),
+               "query cos sequence");
+    if (!cos.isEmpty()) {
+        expectEq(cos.first()[0].toLongLong(), cos.first()[2].toLongLong(),
+                 "cos LOCALID values are distinct");
+    }
+    QList<QStringList> seq;
+    expectTrue(runQuery(verifier, QStringLiteral("SELECT COSID, OPERATIONID FROM HTLOCALID"),
+                        &seq),
+               "query HTLOCALID");
+    if (!seq.isEmpty() && !cos.isEmpty()) {
+        expectEq(seq.first()[0].toLongLong(), cos.first()[1].toLongLong(),
+                 "HTLOCALID.COSID matches the largest cos LOCALID");
+    }
+}
+
+// 第 4 项：库断开时事件留在内存缓冲，恢复后补写，序号连续，不丢。
+void scenarioOutage(RtdbMng &front, ArpDb *verifier, qint64 yxId, const QString &iniPath)
+{
+    ArpDb blocker;
+    QString error;
+    expectTrue(blocker.loadFromIni(iniPath, &error) && blocker.open(&error),
+               "outage: second connection opened");
+    const qint64 before = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
+    // 独占写锁：scada 的写入会失败，事件进内存缓冲。
+    expectTrue(blocker.exec(QStringLiteral("BEGIN EXCLUSIVE"), &error),
+               "outage: exclusive lock taken");
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000020000LL}), kOk,
+                 "outage: yx change 1");
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000021000LL}), kOk,
+                 "outage: yx change 0");
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000022000LL}), kOk,
+                 "outage: yx change 1 again");
+    QThread::msleep(2500);
+    expectEq(countOf(verifier, QStringLiteral("HTCOSLOG"), QString()), before,
+             "outage: no rows written while the database is locked");
+
+    // 放开锁，缓冲里的事件应当补写完。
+    expectTrue(blocker.exec(QStringLiteral("COMMIT"), &error), "outage: lock released");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), QString()) > before;
+    }, kWaitMs), "outage: buffered events written after recovery");
+    // blocker 保持打开到本场景结束。关掉它会同时断开共用驱动模块的验证连接。
+
+    // 写库进程可能正在写，读取遇到短暂锁时重试。
+    QList<QStringList> rows;
+    QString queryError;
+    const bool queried = waitUntil([&]() {
+        RowSet set;
+        const bool ok = verifier->query(QStringLiteral("SELECT COUNT(*), MIN(LOCALID), MAX(LOCALID), "
+                                                       "COUNT(DISTINCT LOCALID) FROM HTCOSLOG"),
+                                        onRow, &set, &queryError);
+        rows = set.rows;
+        return ok && !rows.isEmpty();
+    }, kWaitMs);
+    if (!queried) {
+        std::fprintf(stderr, "%s: query error: %s\n", kProgramName,
+                     queryError.toUtf8().constData());
+    }
+    expectTrue(queried, "outage: query sequence after recovery");
+    if (!rows.isEmpty()) {
+        const qint64 count = rows.first()[0].toLongLong();
+        const qint64 first = rows.first()[1].toLongLong();
+        const qint64 last = rows.first()[2].toLongLong();
+        const qint64 distinctCount = rows.first()[3].toLongLong();
+        expectEq(distinctCount, count, "outage: no duplicate LOCALID");
+        expectEq(last - first + 1, count, "outage: LOCALID has no gap, no event lost");
+    }
+}
+
+void printUsage()
+{
+    std::printf("usage: arp_scada_process_check --host <arp_rtdbmng> --scada <arp_scada> "
+                "--driver <arp_db_sqlite> --schema <01_schema.sql> --fixture <fixture.sql>\n");
+}
+
+}  // namespace
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
+    g_clock.start();
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QCoreApplication::translate(
+        "main", "arp_scada 进程与事件入库的端到端自检（临时 SQLite 库，合成数据）。"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addOption(QCommandLineOption(QStringLiteral("host"),
+                                        QCoreApplication::translate("main", "arp_rtdbmng 路径"),
+                                        QStringLiteral("path")));
+    parser.addOption(QCommandLineOption(QStringLiteral("scada"),
+                                        QCoreApplication::translate("main", "arp_scada 路径"),
+                                        QStringLiteral("path")));
+    parser.addOption(QCommandLineOption(QStringLiteral("driver"),
+                                        QCoreApplication::translate("main", "arp_db_sqlite 驱动路径"),
+                                        QStringLiteral("path")));
+    parser.addOption(QCommandLineOption(QStringLiteral("schema"),
+                                        QCoreApplication::translate("main", "01_schema.sql 路径"),
+                                        QStringLiteral("path")));
+    parser.addOption(QCommandLineOption(QStringLiteral("fixture"),
+                                        QCoreApplication::translate("main", "合成夹具 SQL 路径"),
+                                        QStringLiteral("path")));
+    if (!parser.parse(QCoreApplication::arguments())) {
+        const QByteArray text = parser.errorText().toUtf8();
+        std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
+        return 2;
+    }
+    if (parser.isSet(QStringLiteral("help"))) {
+        const QByteArray text = parser.helpText().toUtf8();
+        std::fwrite(text.constData(), 1, static_cast<std::size_t>(text.size()), stdout);
+        return 0;
+    }
+    if (parser.isSet(QStringLiteral("version"))) {
+        parser.showVersion();
+    }
+    Paths paths;
+    paths.host = parser.value(QStringLiteral("host"));
+    paths.scada = parser.value(QStringLiteral("scada"));
+    paths.driver = parser.value(QStringLiteral("driver"));
+    paths.schema = parser.value(QStringLiteral("schema"));
+    paths.fixture = parser.value(QStringLiteral("fixture"));
+    if (paths.host.isEmpty() || paths.scada.isEmpty() || paths.driver.isEmpty()
+        || paths.schema.isEmpty() || paths.fixture.isEmpty()) {
+        std::fprintf(stderr, "%s: all paths are required\n", kProgramName);
+        printUsage();
+        return 2;
+    }
+
+    QTemporaryDir tempDir;
+    if (!tempDir.isValid()) {
+        std::fprintf(stderr, "%s: cannot create a temporary directory\n", kProgramName);
+        return 1;
+    }
+    const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("scada_check.db"));
+    const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("db.ini"));
+    writeIni(iniPath, paths.driver, dbPath);
+
+    // 建库：先用本进程连上临时库，执行结构脚本与合成夹具。
+    ArpDb setup;
+    QString error;
+    if (!setup.loadFromIni(iniPath, &error) || !setup.open(&error)) {
+        std::fprintf(stderr, "%s: cannot open temporary database: %s\n", kProgramName,
+                     error.toUtf8().constData());
+        return 1;
+    }
+    int statements = 0;
+    expectTrue(setup.execScript(paths.schema, &statements, &error), "schema script runs");
+    expectTrue(setup.execScript(paths.fixture, &statements, &error), "fixture script runs");
+    // 合成夹具里遥测都没有限值。这里只在本临时库里给第一个遥测点开一个上限，越限用例才有对象。
+    expectTrue(setup.exec(QStringLiteral(
+                              "UPDATE RTANALOG SET ALARMAVAILBLE = 1, ALARMTOP = 50, "
+                              "ALARMTOPDEATH = 1 WHERE YCSIGNALID = (SELECT MIN(YCSIGNALID) FROM RTANALOG)"),
+                          &error),
+               "test enables one analog limit in the temporary database");
+
+    // 从夹具取一个遥信点、一个带限值的遥测点、一个遥控点。
+    QList<QStringList> digital;
+    QList<QStringList> analog;
+    QList<QStringList> control;
+    expectTrue(runQuery(&setup, QStringLiteral("SELECT YXSIGNALID FROM RTDIGITAL ORDER BY YXSIGNALID"),
+                        &digital) && !digital.isEmpty(), "fixture has a yx point");
+    expectTrue(runQuery(&setup, QStringLiteral("SELECT YCSIGNALID, ALARMTOP FROM RTANALOG "
+                                               "WHERE ALARMTOP > 0 ORDER BY YCSIGNALID"),
+                        &analog) && !analog.isEmpty(), "fixture has an analog point with a limit");
+    expectTrue(runQuery(&setup, QStringLiteral("SELECT CTRLSIGNALID FROM RTCONTROL "
+                                               "ORDER BY CTRLSIGNALID"),
+                        &control) && !control.isEmpty(), "fixture has a control point");
+    setup.close();
+
+    if (g_failed != 0 || digital.isEmpty() || analog.isEmpty() || control.isEmpty()) {
+        std::fprintf(stderr, "%s failed %d\n", kProgramName, g_failed);
+        return 1;
+    }
+    const qint64 yxId = digital.first().first().toLongLong();
+    const qint64 ycId = analog.first().first().toLongLong();
+    const double limit = analog.first()[1].toDouble();
+    const qint64 ctrlId = control.first().first().toLongLong();
+
+    // 起两个子进程：宿主与 arp_scada。
+    const QString instance = QStringLiteral("scada_check_%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+    QProcess host;
+    host.setProcessChannelMode(QProcess::MergedChannels);
+    host.start(paths.host, QStringList()
+                               << QStringLiteral("--instance") << instance
+                               << QStringLiteral("--analog") << QStringLiteral("256")
+                               << QStringLiteral("--digital") << QStringLiteral("256")
+                               << QStringLiteral("--yc-queue") << QStringLiteral("256")
+                               << QStringLiteral("--yx-queue") << QStringLiteral("256")
+                               << QStringLiteral("--soe-queue") << QStringLiteral("256")
+                               << QStringLiteral("--command-queue") << QStringLiteral("64")
+                               << QStringLiteral("--control-result-queue") << QStringLiteral("64")
+                               << QStringLiteral("--control-down-queue") << QStringLiteral("64")
+                               << QStringLiteral("--power") << QStringLiteral("16"));
+    QByteArray hostOutput;
+    if (!host.waitForStarted(kStartTimeoutMs) || !waitForToken(&host, "ARP_READY", &hostOutput, kStartTimeoutMs)) {
+        std::fprintf(stderr, "%s: host did not become ready\n", kProgramName);
+        host.kill();
+        return 1;
+    }
+
+    QProcess scada;
+    scada.setProcessChannelMode(QProcess::MergedChannels);
+    scada.start(paths.scada, QStringList()
+                                 << QStringLiteral("--instance") << instance
+                                 << QStringLiteral("--db-config") << iniPath);
+    QByteArray scadaOutput;
+    if (!scada.waitForStarted(kStartTimeoutMs)
+        || !waitForToken(&scada, "ARP_READY", &scadaOutput, kStartTimeoutMs)) {
+        std::fprintf(stderr, "%s: scada did not become ready\n", kProgramName);
+        std::fprintf(stderr, "%s", scadaOutput.constData());
+        scada.kill();
+        host.kill();
+        return 1;
+    }
+
+    // 人机与前置的身份：本进程以附着者的身份读写实时库。
+    RtdbMng &front = RtdbMng::instance();
+    expectStatus(front.attachShared(instance.toStdString()), kOk, "front attaches the segment");
+
+    // 验证库：另一条连接，只读。
+    ArpDb verifier;
+    expectTrue(verifier.loadFromIni(iniPath, &error) && verifier.open(&error),
+               "verifier opens the database");
+
+    if (g_clock.elapsed() < kBudgetMs && g_failed == 0) {
+        scenarioEvents(front, &verifier, yxId, ycId, limit);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioControl(front, &verifier, ctrlId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioSequences(&verifier);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioOutage(front, &verifier, yxId, iniPath);
+    }
+
+    front.close();
+    verifier.close();
+    scada.kill();
+    scada.waitForFinished(5000);
+    host.kill();
+    host.waitForFinished(5000);
+
+    if (g_clock.elapsed() >= kBudgetMs) {
+        std::fprintf(stderr, "%s: exceeded the %d ms budget\n", kProgramName, kBudgetMs);
+        return 1;
+    }
+    if (g_failed == 0) {
+        std::printf("%s ok\n", kProgramName);
+        return 0;
+    }
+    std::fprintf(stderr, "%s failed %d\n", kProgramName, g_failed);
+    return 1;
+}

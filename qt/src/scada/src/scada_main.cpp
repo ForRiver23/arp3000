@@ -1,0 +1,114 @@
+// arp_scada：SCADA 运行进程。附着实时库，消费四遥队列，判断结果入库，处理遥控。
+// 收到退出信号或 --run-for-ms 到时收尾退出。实例名与数据库配置都由命令行给，不写死站名。
+
+#include "scada_process.h"
+
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QStringList>
+
+#include <csignal>
+#include <cstdio>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace {
+
+const char kProgramName[] = "arp_scada";
+const char kProgramVersion[] = "2.01beta";
+
+#ifdef _WIN32
+BOOL WINAPI onConsoleEvent(DWORD)
+{
+    arp::scada::ScadaProcess::requestStop();
+    return TRUE;
+}
+#endif
+
+void onSignal(int)
+{
+    arp::scada::ScadaProcess::requestStop();
+}
+
+void installStopHandlers()
+{
+#ifdef _WIN32
+    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
+#endif
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+}
+
+// QCommandLineParser::showHelp 按本地编码写出，中文会乱码。这里自己按 UTF-8 写。
+void printUtf8(FILE *stream, const QString &text)
+{
+    const QByteArray bytes = text.toUtf8();
+    std::fwrite(bytes.constData(), 1, static_cast<std::size_t>(bytes.size()), stream);
+}
+
+}  // namespace
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QCoreApplication::translate(
+        "main", "arp3000 SCADA 运行进程：消费实时库四遥队列，事件入库，处理遥控。"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    parser.addOption(QCommandLineOption(
+        QStringLiteral("instance"),
+        QCoreApplication::translate("main", "要附着的实时库实例名（与 arp_rtdbmng 一致）"),
+        QStringLiteral("name")));
+    parser.addOption(QCommandLineOption(
+        QStringLiteral("db-config"),
+        QCoreApplication::translate("main", "数据库连接配置文件（ini），口令只从环境变量读取"),
+        QStringLiteral("file")));
+    parser.addOption(QCommandLineOption(
+        QStringLiteral("run-for-ms"),
+        QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
+        QStringLiteral("ms"),
+        QStringLiteral("0")));
+    if (!parser.parse(QCoreApplication::arguments())) {
+        const QByteArray text = parser.errorText().toUtf8();
+        std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
+        return 2;
+    }
+    if (parser.isSet(QStringLiteral("help"))) {
+        printUtf8(stdout, parser.helpText());
+        return 0;
+    }
+    if (parser.isSet(QStringLiteral("version"))) {
+        parser.showVersion();
+    }
+
+    arp::scada::ScadaOptions options;
+    options.instance = parser.value(QStringLiteral("instance"));
+    options.dbConfigPath = parser.value(QStringLiteral("db-config"));
+    bool runOk = false;
+    options.runForMs = parser.value(QStringLiteral("run-for-ms")).toLongLong(&runOk);
+    if (options.instance.isEmpty() || options.dbConfigPath.isEmpty() || !runOk
+        || options.runForMs < 0) {
+        std::fprintf(stderr,
+                     "%s: --instance and --db-config are required, --run-for-ms needs an "
+                     "integer >= 0\n",
+                     kProgramName);
+        return 2;
+    }
+
+    installStopHandlers();
+    arp::scada::ScadaProcess process(options);
+    return process.run();
+}

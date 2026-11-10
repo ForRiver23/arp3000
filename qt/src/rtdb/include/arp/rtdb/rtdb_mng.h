@@ -44,7 +44,8 @@ enum QueueKind {
     kQueueYx = 1,
     kQueueSoe = 2,
     kQueueCommand = 3,
-    kQueueControlResult = 4
+    kQueueControlResult = 4,
+    kQueueControlDown = 5
 };
 
 // 断面槽数和队列深度。0 表示这块不接收对应数据。负值会被 open 拒绝。
@@ -57,6 +58,7 @@ struct Capacity {
     int commandQueue;
     int powerPoints;
     int controlResultQueue;
+    int controlDownQueue;
 
     Capacity()
         : analogPoints(0)
@@ -67,6 +69,7 @@ struct Capacity {
         , commandQueue(0)
         , powerPoints(0)
         , controlResultQueue(0)
+        , controlDownQueue(0)
     {
     }
 };
@@ -158,6 +161,11 @@ public:
     WriteStatus writePower(const PowerValue &value);
     // 只压入遥控结果队列。
     WriteStatus writeControlResult(const ControlResult &value);
+    // 遥控下行：scada 把通过状态机的阶段命令写进下行队列，前置取走下发。
+    WriteStatus writeControlDown(const CommandValue &value);
+    // 只更新断面，不进队列。scada 把品质回写到段里时用，避免自己消费自己写的数据。
+    WriteStatus updateYcImage(const AnalogValue &value);
+    WriteStatus updateYxImage(const DigitalValue &value);
 
     bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
     bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;
@@ -168,6 +176,7 @@ public:
     bool popSoe(SoeValue *out);
     bool popCommand(CommandValue *out);
     bool popControlResult(ControlResult *out);
+    bool popControlDown(CommandValue *out);
 
     int queueCount(QueueKind kind) const;
     int ycCount() const;
@@ -175,6 +184,7 @@ public:
     int soeCount() const;
     int commandCount() const;
     int controlResultCount() const;
+    int controlDownCount() const;
     int analogCount() const;
     int digitalCount() const;
     int powerCount() const;

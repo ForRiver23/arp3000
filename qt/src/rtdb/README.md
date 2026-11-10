@@ -28,6 +28,10 @@
 - 遥控结果（队列 `writeControlResult` / `popControlResult`）：`CTRLSIGNALID`、`controlStep`、
   `resultCode`（整数，取值见 scada 的 `records.h`）、`CURRENTTIMETAG`。前置写，scada 取出后写 HTOPERATIONLOG。
   宿主参数 `--control-result-queue <n>`。
+- 遥控下行（队列 `writeControlDown` / `popControlDown`，记录同 `CommandValue`）：
+  scada 把通过状态机的阶段命令（选择、执行、撤销）写进来，前置取走下发。
+  操作员请求仍经命令队列（`popCommand`）进入 scada，两条队列分开，避免 scada 消费后前置拿不到。
+  宿主参数 `--control-down-queue <n>`。
 
 ## 对应的表和列
 
