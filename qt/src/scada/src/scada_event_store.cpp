@@ -166,7 +166,7 @@ void ScadaEventStore::addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 
     m_statements << statement;
 }
 
-bool ScadaEventStore::flush(ArpDb *db, QString *error)
+bool ScadaEventStore::flush(arp::db::ArpDb *db, QString *error)
 {
     if (db == nullptr) {
         if (error != nullptr) {

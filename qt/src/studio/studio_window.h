@@ -27,6 +27,9 @@ class StudioWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit StudioWindow(QWidget* parent = nullptr);
+    /* 给出数据库配置时，启动即接库，界面数据来自这个库。接库失败时 dbConnectError() 非空，界面用内存示例。 */
+    explicit StudioWindow(const QString& dbConfig, QWidget* parent = nullptr);
+    QString dbConnectError() const;
 
     QSize sizeHint() const override;
     StudioStore* store() const;
@@ -59,6 +62,7 @@ private:
     QString pointHint(const AssetSelection& selection, const UnitScope& scope) const;
 
     StudioStore* m_store;
+    QString m_dbError;
     QTreeWidget* m_tree;
     QStackedWidget* m_stack;
     QSplitter* m_splitter;

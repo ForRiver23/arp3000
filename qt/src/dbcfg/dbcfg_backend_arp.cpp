@@ -98,7 +98,7 @@ public:
 
     bool testConnection(QString *errorMessage)
     {
-        arp::ArpDb probe;
+        arp::db::ArpDb probe;
         QString error;
         if (!probe.loadFromIni(m_iniPath, m_libraryDir, &error)) {
             if (errorMessage != 0) {
@@ -239,7 +239,7 @@ public:
 private:
     QString m_iniPath;
     QString m_libraryDir;
-    arp::ArpDb m_db;
+    arp::db::ArpDb m_db;
     mutable QMutex m_mutex;
 };
 

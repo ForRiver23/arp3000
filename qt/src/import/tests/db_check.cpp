@@ -54,7 +54,7 @@ arp::import::ImportRow unitRow(int id, const QString &name)
     return row;
 }
 
-int countUnits(arp::ArpDb &db)
+int countUnits(arp::db::ArpDb &db)
 {
     QList<arp::DbRow> rows;
     QString error;
@@ -65,7 +65,7 @@ int countUnits(arp::ArpDb &db)
     return rows.at(0).at(0).text().toInt();
 }
 
-QString unitName(arp::ArpDb &db, int id)
+QString unitName(arp::db::ArpDb &db, int id)
 {
     QList<arp::DbParam> params;
     params.append(arp::DbParam::integerParam(id));
@@ -109,19 +109,19 @@ int main(int argc, char **argv)
 
     QString error;
     {
-        arp::ArpDb db;
+        arp::db::ArpDb db;
         int statements = 0;
         expectStep(db.loadFromIni(iniPath, &error) && db.open(&error) && db.execScript(schemaPath, &statements, &error),
                    "建库", error);
         db.close();
     }
 
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     expectStep(db.loadFromIni(iniPath, &error) && db.open(&error), "打开临时库", error);
 
     arp::import::ImportSession session;
     expectStep(session.connectDb(&db, &error), "会话接上真实库", error);
-    expect(session.backend()->kind() == arp::import::ImportDbBackendKind::ArpDb, "后端是 ArpDb");
+    expect(session.backend()->kind() == arp::import::ImportDbBackendKind::ArpDb, "后端是 arp::db::ArpDb");
 
     arp::import::ImportDocument first;
     first.appendRow(unitRow(1, QString::fromUtf8("合成单元一")));

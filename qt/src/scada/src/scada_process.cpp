@@ -67,7 +67,7 @@ std::string utf8(const QString &text)
     return std::string(text.toUtf8().constData());
 }
 
-bool maxSequence(ArpDb *db, const char *table, qint64 *out, QString *error)
+bool maxSequence(arp::db::ArpDb *db, const char *table, qint64 *out, QString *error)
 {
     const QString sql = QStringLiteral("SELECT MAX(LOCALID) FROM %1")
                             .arg(QString::fromLatin1(table));

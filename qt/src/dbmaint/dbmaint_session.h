@@ -48,7 +48,7 @@ enum SqlDialect {
     SqlDialectSqlite = 1
 };
 
-/* 写库只走 exec。形状对齐 arp_db：exec(sql, error)。内存实现和 arp::ArpDb 会话都实现它。 */
+/* 写库只走 exec。形状对齐 arp_db：exec(sql, error)。内存实现和 arp::db::ArpDb 会话都实现它。 */
 class Session {
 public:
     virtual ~Session() {}

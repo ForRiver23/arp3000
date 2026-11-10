@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
         libraryDir = args.at(2);
     }
 
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     if (!db.loadFromIni(iniPath, libraryDir, &error)) {
         err << error << QLatin1Char('\n');

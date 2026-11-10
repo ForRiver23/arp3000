@@ -76,6 +76,9 @@ struct DbParam {
 
 typedef QList<DbValue> DbRow;
 
+/* 数据库连接。归 arp::db 命名空间；旧名 arp::ArpDb 已全部改为 arp::db::ArpDb。 */
+namespace db {
+
 class ArpDb {
 public:
     /* 相对源码根目录的配置样例：qt/src/operate/db/database.ini.example。 */
@@ -131,6 +134,8 @@ private:
     QString m_passwordEnv;
     bool m_loaded;
 };
+
+} // namespace db
 
 } // namespace arp
 

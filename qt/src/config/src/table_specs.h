@@ -9,7 +9,7 @@
 #include "unit_device.h"
 #include "picture_types.h"
 #include "sign_types.h"
-#include "arp/config/config_symbol_rows.h"
+#include "arp/symbols/symbol_tables.h"
 
 #include <QByteArray>
 #include <QDateTime>
@@ -113,9 +113,9 @@ TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec();
 TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec();
 TableSpec<arp::SYSINFOTABLE> sysInfoSpec();
 TableSpec<arp::PICFILEINFO> picFileInfoSpec();
-TableSpec<ConfigSymbolFile> symbolFileInfoSpec();
-TableSpec<ConfigSymbolGroup> symbolGrpInfoSpec();
-TableSpec<ConfigSymbolPolicy> symbolGrpPolicyInfoSpec();
+TableSpec<arp::SYMBOLFILEINFO> symbolFileInfoSpec();
+TableSpec<arp::SYMBOLGRPINFO> symbolGrpInfoSpec();
+TableSpec<arp::SYMBOLGRPPOLICYINFO> symbolGrpPolicyInfoSpec();
 TableSpec<arp::SIGNDATA> signDataSpec();
 
 } // namespace config

@@ -111,7 +111,7 @@ QList<HistoryPoint> minutePoints(const QByteArray &blob, qint64 startMs, qint64 
 
 } // namespace
 
-RelationalBackend::RelationalBackend(arp::ArpDb *db)
+RelationalBackend::RelationalBackend(arp::db::ArpDb *db)
     : m_db(db)
 {
 }

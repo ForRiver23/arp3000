@@ -34,7 +34,7 @@
 
 namespace {
 
-using arp::ArpDb;
+using arp::db::ArpDb;
 using arp::rtdb::AckValue;
 using arp::rtdb::AnalogValue;
 using arp::rtdb::CommandValue;
@@ -93,7 +93,7 @@ int onRow(void *user, int columns, const char *const *names, const char *const *
     return 0;
 }
 
-bool runQuery(ArpDb *db, const QString &sql, QList<QStringList> *out)
+bool runQuery(arp::db::ArpDb *db, const QString &sql, QList<QStringList> *out)
 {
     RowSet set;
     QString error;
@@ -104,7 +104,7 @@ bool runQuery(ArpDb *db, const QString &sql, QList<QStringList> *out)
     return true;
 }
 
-qint64 countOf(ArpDb *db, const QString &table, const QString &where)
+qint64 countOf(arp::db::ArpDb *db, const QString &table, const QString &where)
 {
     QList<QStringList> rows;
     const QString sql = where.isEmpty()
@@ -174,7 +174,7 @@ struct Paths {
 };
 
 // 第 1 项：遥信变位、SOE、越限遥测进库，行与列值正确，断面品质回写。
-void scenarioEvents(RtdbMng &front, ArpDb *verifier, qint64 yxId, qint64 ycId, double limit)
+void scenarioEvents(RtdbMng &front, arp::db::ArpDb *verifier, qint64 yxId, qint64 ycId, double limit)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
     expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000000000LL}), kOk,
@@ -240,7 +240,7 @@ void scenarioEvents(RtdbMng &front, ArpDb *verifier, qint64 yxId, qint64 ycId, d
 }
 
 // 第 2 项：遥控选择、执行经运行库下发；前置回执成功后写 HTOPERATIONLOG。
-void scenarioControl(RtdbMng &front, ArpDb *verifier, qint64 ctrlId)
+void scenarioControl(RtdbMng &front, arp::db::ArpDb *verifier, qint64 ctrlId)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString());
     expectStatus(front.writeCommand(CommandValue{ctrlId, 0, 1, 1.0, 1}), kOk,
@@ -270,7 +270,7 @@ void scenarioControl(RtdbMng &front, ArpDb *verifier, qint64 ctrlId)
 }
 
 // 第 3 项：序号连续，HTLOCALID 与各表最大序号一致。
-void scenarioSequences(ArpDb *verifier)
+void scenarioSequences(arp::db::ArpDb *verifier)
 {
     QList<QStringList> cos;
     expectTrue(runQuery(verifier,
@@ -293,9 +293,9 @@ void scenarioSequences(ArpDb *verifier)
 }
 
 // 第 4 项：库断开时事件留在内存缓冲，恢复后补写，序号连续，不丢。
-void scenarioOutage(RtdbMng &front, ArpDb *verifier, qint64 yxId, const QString &iniPath)
+void scenarioOutage(RtdbMng &front, arp::db::ArpDb *verifier, qint64 yxId, const QString &iniPath)
 {
-    ArpDb blocker;
+    arp::db::ArpDb blocker;
     QString error;
     expectTrue(blocker.loadFromIni(iniPath, &error) && blocker.open(&error),
                "outage: second connection opened");
@@ -347,7 +347,7 @@ void scenarioOutage(RtdbMng &front, ArpDb *verifier, qint64 yxId, const QString 
 }
 
 // 第 5 项：变位后遥信断面带未确认标志；人机写确认，scada 清标志并把 HTCOSLOG 行标为已确认。
-void scenarioAck(RtdbMng &front, ArpDb *verifier, qint64 yxId)
+void scenarioAck(RtdbMng &front, arp::db::ArpDb *verifier, qint64 yxId)
 {
     DigitalValue image{0, 0.0, 0, 0, 0};
     expectTrue(front.readYx(yxId, &image), "ack: yx image present");
@@ -389,12 +389,12 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
 }
 
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
-void scenarioSpool(RtdbMng &front, ArpDb *verifier, QProcess *scada, const Paths &paths,
+void scenarioSpool(RtdbMng &front, arp::db::ArpDb *verifier, QProcess *scada, const Paths &paths,
                    const QString &iniPath, const QString &instance, const QString &spoolPath,
                    qint64 yxId)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
-    ArpDb blocker;
+    arp::db::ArpDb blocker;
     QString error;
     expectTrue(blocker.loadFromIni(iniPath, &error) && blocker.open(&error),
                "spool: second connection opened");
@@ -513,7 +513,7 @@ int main(int argc, char *argv[])
     writeIni(iniPath, paths.driver, dbPath);
 
     // 建库：先用本进程连上临时库，执行结构脚本与合成夹具。
-    ArpDb setup;
+    arp::db::ArpDb setup;
     QString error;
     if (!setup.loadFromIni(iniPath, &error) || !setup.open(&error)) {
         std::fprintf(stderr, "%s: cannot open temporary database: %s\n", kProgramName,
@@ -597,7 +597,7 @@ int main(int argc, char *argv[])
     expectStatus(front.attachShared(instance.toStdString()), kOk, "front attaches the segment");
 
     // 验证库：另一条连接，只读。
-    ArpDb verifier;
+    arp::db::ArpDb verifier;
     expectTrue(verifier.loadFromIni(iniPath, &error) && verifier.open(&error),
                "verifier opens the database");
 

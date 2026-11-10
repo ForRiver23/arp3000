@@ -165,7 +165,7 @@ bool runCheck(const QString &driverPath, const QString &schemaPath, const QStrin
     if (!writeDbIni(iniPath, driverPath, dbPath)) {
         return fail("无法写入临时配置");
     }
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
         std::fprintf(stderr, "%s: %s\n", kCheckName, error.toUtf8().constData());

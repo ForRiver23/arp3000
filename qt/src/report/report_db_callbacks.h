@@ -3,7 +3,7 @@
 
 /*
  * 持久化经 operate/db 注入；arp_report 只链 Qt5::Core 与 Qt5::Widgets。
- * 宿主在 studio 侧用 ArpDb 适配下列回调。口令仅从环境变量 ARP_DB_PASSWORD 读取。
+ * 宿主在 studio 侧用 arp::db::ArpDb 适配下列回调。口令仅从环境变量 ARP_DB_PASSWORD 读取。
  */
 
 #include <QtGlobal>

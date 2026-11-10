@@ -30,12 +30,12 @@ QString quoteName(const QString& name) {
     return QLatin1Char('"') + name + QLatin1Char('"');
 }
 
-bool isSqliteDriver(const arp::ArpDb* db) {
+bool isSqliteDriver(const arp::db::ArpDb* db) {
     return db != nullptr && db->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0;
 }
 
 /* 占位符的写法：Oracle 的日期要 TO_DATE 指定格式，SQLite 直接存文本。 */
-QString valueSql(const arp::ArpDb* db, const ColumnDef& column, const QString& value) {
+QString valueSql(const arp::db::ArpDb* db, const ColumnDef& column, const QString& value) {
     if (column.kind != ColumnKind::Date || isSqliteDriver(db) || value.isEmpty()) {
         return QString(QLatin1Char('?'));
     }
@@ -82,6 +82,10 @@ StudioStore::~StudioStore() {
 
 bool StudioStore::dbBacked() const {
     return m_arpDb != nullptr && m_arpDb->isOpen();
+}
+
+arp::db::ArpDb* StudioStore::database() const {
+    return dbBacked() ? m_arpDb : nullptr;
 }
 
 bool StudioStore::loadInitial(QString* error) {
@@ -638,7 +642,7 @@ void StudioStore::notifyChanged() {
 
 bool StudioStore::connectDb(const QString& iniPath, QString* error) {
     disconnectDb();
-    arp::ArpDb* db = new arp::ArpDb();
+    arp::db::ArpDb* db = new arp::db::ArpDb();
     if (!db->loadFromIni(iniPath, error) || !db->open(error)) {
         delete db;
         return false;

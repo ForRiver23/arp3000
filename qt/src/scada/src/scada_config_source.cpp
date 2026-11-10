@@ -144,7 +144,7 @@ RtControl toControl(const config::ConfigRow<arp::RTCONTROL> &source)
 
 }  // namespace
 
-bool ScadaConfigSource::load(ArpDb *db, ScadaRuntime *runtime, QString *error)
+bool ScadaConfigSource::load(arp::db::ArpDb *db, ScadaRuntime *runtime, QString *error)
 {
     if (db == nullptr || runtime == nullptr) {
         if (error != nullptr) {

@@ -86,6 +86,10 @@ bool hasUnrestoredAlarm(const StudioStore* store) {
 }  // namespace
 
 StudioWindow::StudioWindow(QWidget* parent)
+    : StudioWindow(QString(), parent) {
+}
+
+StudioWindow::StudioWindow(const QString& dbConfig, QWidget* parent)
     : QMainWindow(parent),
       m_store(nullptr),
       m_tree(nullptr),
@@ -110,6 +114,9 @@ StudioWindow::StudioWindow(QWidget* parent)
       m_ratioApplied(false) {
     m_store = new StudioStore(this);
     QString error;
+    if (!dbConfig.isEmpty() && !m_store->connectDb(dbConfig, &error)) {
+        m_dbError = error;
+    }
     m_store->loadInitial(&error);
 
     setObjectName(QString::fromLatin1("studio.main"));
@@ -359,6 +366,10 @@ QSize StudioWindow::sizeHint() const {
         return QMainWindow::sizeHint();
     }
     return QSize(width * 160, height * 42);
+}
+
+QString StudioWindow::dbConnectError() const {
+    return m_dbError;
 }
 
 StudioStore* StudioWindow::store() const {

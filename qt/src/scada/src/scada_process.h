@@ -56,7 +56,7 @@ private:
     void trackSequence(qint64 localId, qint64 *current);
 
     ScadaOptions m_options;
-    ArpDb m_db;
+    arp::db::ArpDb m_db;
     ScadaRuntime m_runtime;
     ScadaEventStore m_store;
     // 事件序号的当前最大值，与 HTLOCALID 的四列一一对应。

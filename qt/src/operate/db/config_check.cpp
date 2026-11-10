@@ -55,7 +55,7 @@ bool writeIni(const QString &path, const QString &library) {
 bool checkExample(const QString &iniPath) {
     arp::ArpDbConfig config;
     QString error;
-    if (!arp::ArpDb::loadConfig(iniPath, &config, &error)) {
+    if (!arp::db::ArpDb::loadConfig(iniPath, &config, &error)) {
         return report(error);
     }
     if (config.driver != QLatin1String("mysql") || config.library != QLatin1String("arp_db_mysql")) {
@@ -84,7 +84,7 @@ bool checkMissingFile() {
     QString error;
     QString path = QDir::temp().filePath(QStringLiteral("arp-db-missing-config.ini"));
     QFile::remove(path);
-    if (arp::ArpDb::loadConfig(path, &config, &error)) {
+    if (arp::db::ArpDb::loadConfig(path, &config, &error)) {
         return report("缺少配置文件时不应成功");
     }
     if (!error.contains(QStringLiteral("无法读取配置文件"))) {
@@ -106,7 +106,7 @@ bool checkInlinePasswordRejected() {
 
     arp::ArpDbConfig config;
     QString error;
-    bool loaded = arp::ArpDb::loadConfig(path, &config, &error);
+    bool loaded = arp::db::ArpDb::loadConfig(path, &config, &error);
     QFile::remove(path);
     if (loaded) {
         return report("写入口令项的配置不应被接受");
@@ -123,7 +123,7 @@ bool checkMissingLibrary() {
     if (!writeIni(path, library)) {
         return report("无法写入临时配置");
     }
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     const bool loaded = db.loadFromIni(path, &error);
     QFile::remove(path);
@@ -148,7 +148,7 @@ bool checkVersionMismatch(const QString &probePath) {
         return report("无法写入临时配置");
     }
     qputenv("ARP_DB_PROBE_MODE", QByteArray("mismatch"));
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     const bool loaded = db.loadFromIni(path, &error);
     qunsetenv("ARP_DB_PROBE_MODE");
@@ -172,7 +172,7 @@ bool checkPasswordComesFromEnv(const QString &probePath) {
     }
     qunsetenv("ARP_DB_PASSWORD");
     qputenv("ARP_DB_PROBE_MODE", QByteArray("ready"));
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     if (!db.loadFromIni(path, &error)) {
         qunsetenv("ARP_DB_PROBE_MODE");
@@ -200,7 +200,7 @@ bool checkFailedReloadKeepsSession(const QString &probePath) {
         return report("无法写入临时配置");
     }
     qputenv("ARP_DB_PROBE_MODE", QByteArray("ready"));
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     if (!db.loadFromIni(path, &error)) {
         qunsetenv("ARP_DB_PROBE_MODE");

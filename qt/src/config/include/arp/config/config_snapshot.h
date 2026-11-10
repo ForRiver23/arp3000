@@ -11,7 +11,7 @@
 #include "unit_device.h"
 #include "picture_types.h"
 #include "sign_types.h"
-#include "arp/config/config_symbol_rows.h"
+#include "arp/symbols/symbol_tables.h"
 
 #include <QList>
 
@@ -38,9 +38,9 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::SYSINFOTABLE>> sysInfo;
     /* 运行决策用的表：画面文件（内容按字节装载）、图元文件、符号组、符号组策略、当前挂牌。 */
     QList<ConfigRow<arp::PICFILEINFO>> pictures;
-    QList<ConfigRow<ConfigSymbolFile>> symbolFiles;
-    QList<ConfigRow<ConfigSymbolGroup>> symbolGroups;
-    QList<ConfigRow<ConfigSymbolPolicy>> symbolPolicies;
+    QList<ConfigRow<arp::SYMBOLFILEINFO>> symbolFiles;
+    QList<ConfigRow<arp::SYMBOLGRPINFO>> symbolGroups;
+    QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> symbolPolicies;
     QList<ConfigRow<arp::SIGNDATA>> signs;
 };
 

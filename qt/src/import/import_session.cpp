@@ -17,7 +17,7 @@ ImportDbBackend *ImportSession::backend()
     return &backend_;
 }
 
-bool ImportSession::connectDb(ArpDb *db, QString *errorMessage)
+bool ImportSession::connectDb(arp::db::ArpDb *db, QString *errorMessage)
 {
     return backend_.openArpDb(db, errorMessage);
 }
