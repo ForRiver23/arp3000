@@ -1,9 +1,6 @@
-#include "symbol_catalog.h"
+#include "arp/symbols/symbol_catalog.h"
 
-#include "symbol_equip_align.h"
-#include "symbol_curve_align.h"
-#include "symbol_secondary_align.h"
-#include "symbol_schema_defaults.h"
+#include "arp/symbols/symbol_kind_info.h"
 
 namespace arp
 {
@@ -13,99 +10,45 @@ namespace symbols
 namespace
 {
 
-STDEQUIPTYPE makeStdEquipType(qint64 equipTypeId,
-                              const QString &equipTypeName,
-                              const QString &tagInfo,
-                              const QString &shortName)
+// STDEQUIPTYPE.TAGINFO 的缺省标签。与 draw 样例和库里的描述列一致。
+QString primaryTag()
+{
+    return QString::fromLatin1("primary");
+}
+
+QString newEnergyTag()
+{
+    return QString::fromLatin1("new_energy");
+}
+
+STDEQUIPTYPE makeStdEquipType(const SymbolKindInfo &info)
 {
     STDEQUIPTYPE row;
-    row.EQUIPTYPEID = equipTypeId;
-    row.EQUIPTYPENAME = equipTypeName;
-    row.TAGINFO = tagInfo;
+    row.EQUIPTYPEID = info.kind;
+    row.EQUIPTYPENAME = info.name;
+    row.TAGINFO = info.grpId == kGrpNewEnergy ? newEnergyTag() : primaryTag();
     row.ISPRINT = 0;
     row.ISDOWNTOKEY = 0;
     row.ISGENBAYLAYERRULE = 0;
-    row.SHORTOFEQUIPTYPECONTRON = shortName;
+    row.SHORTOFEQUIPTYPECONTRON = info.shortName;
     return row;
 }
 
-SYMBOLFILEINFO makeSymbol(qint64 graId,
-                          const STDEQUIPTYPE &equipType,
-                          qint64 grpId,
-                          const QString &remark)
+SYMBOLFILEINFO makeSymbolFile(const SymbolKindInfo &info)
 {
     SYMBOLFILEINFO row;
-    row.GRAID = graId;
-    row.GRANAME = equipType.EQUIPTYPENAME;
-    row.REMARK = remark;
+    row.GRAID = info.kind;
+    row.GRANAME = info.name;
+    row.REMARK = info.remark;
     row.FILEID = 0;
-    row.GRATYPE = equipType.EQUIPTYPEID;
-    row.GRPID = grpId;
+    row.GRATYPE = info.graType;
+    row.GRPID = info.grpId;
     return row;
 }
 
-SYMBOLFILEINFO makeCatalogSymbol(qint64 graId,
-                                 const QString &graName,
-                                 qint64 graType,
-                                 qint64 grpId,
-                                 const QString &remark)
+bool isEquipmentGroup(qint64 grpId)
 {
-    SYMBOLFILEINFO row;
-    row.GRAID = graId;
-    row.GRANAME = graName;
-    row.REMARK = remark;
-    row.FILEID = 0;
-    row.GRATYPE = graType;
-    row.GRPID = grpId;
-    return row;
-}
-
-bool isPrimaryEquipTypeId(qint64 equipTypeId)
-{
-    return equipTypeId >= kEquipBreaker && equipTypeId <= kEquipGround;
-}
-
-bool isNewEnergyEquipTypeId(qint64 equipTypeId)
-{
-    return equipTypeId >= kEquipPhotovoltaic && equipTypeId <= kEquipCombinerBox;
-}
-
-bool isCurveStatGraType(qint64 graType)
-{
-    return graType >= kGraCurveStatFirst && graType <= kGraCurveStatLast;
-}
-
-void appendCanvasDisplayPolicies(QList<SYMBOLGRPPOLICYINFO> *list,
-                                 qint64 idBase,
-                                 qint64 grpId)
-{
-    SYMBOLGRPPOLICYINFO color;
-    color.ID = idBase + 1;
-    color.GRPID = grpId;
-    color.POLID = 1;
-    color.REMARK = SymbolCatalog::tr("Canvas display: color");
-    list->append(color);
-
-    SYMBOLGRPPOLICYINFO flash;
-    flash.ID = idBase + 2;
-    flash.GRPID = grpId;
-    flash.POLID = 2;
-    flash.REMARK = SymbolCatalog::tr("Canvas display: flash");
-    list->append(flash);
-
-    SYMBOLGRPPOLICYINFO visibility;
-    visibility.ID = idBase + 3;
-    visibility.GRPID = grpId;
-    visibility.POLID = 3;
-    visibility.REMARK = SymbolCatalog::tr("Canvas display: visibility");
-    list->append(visibility);
-
-    SYMBOLGRPPOLICYINFO multistate;
-    multistate.ID = idBase + 4;
-    multistate.GRPID = grpId;
-    multistate.POLID = 4;
-    multistate.REMARK = SymbolCatalog::tr("Canvas display: multistate replacement");
-    list->append(multistate);
+    return grpId == kGrpPrimary || grpId == kGrpNewEnergy;
 }
 
 } // namespace
@@ -118,7 +61,7 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
     primary.GRPID = kGrpPrimary;
     primary.GRPNAME = SymbolCatalog::tr("Primary equipment symbols");
     primary.REMARK = SymbolCatalog::tr(
-        "Standard primary wiring symbols; GRATYPE aligns with STDEQUIPTYPE.EQUIPTYPEID");
+        "Standard primary wiring symbols; GRATYPE equals GRAID for shape symbols");
     list.append(primary);
 
     SYMBOLGRPINFO newEnergy;
@@ -141,6 +84,18 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
     secondary.REMARK = SymbolCatalog::tr(
         "Annunciator panel, signal lamps, soft/hard straps (secondary group)");
     list.append(secondary);
+
+    SYMBOLGRPINFO runStatus;
+    runStatus.GRPID = kGrpRunStatus;
+    runStatus.GRPNAME = QString::fromUtf8("运行状态");
+    runStatus.REMARK = SymbolCatalog::tr("Remote/local and network status marks, GRATYPE 0");
+    list.append(runStatus);
+
+    SYMBOLGRPINFO fourRemote;
+    fourRemote.GRPID = kGrpFourRemote;
+    fourRemote.GRPNAME = QString::fromUtf8("四遥显示");
+    fourRemote.REMARK = SymbolCatalog::tr("Analog display, remote control and setpoint marks, GRATYPE 0");
+    list.append(fourRemote);
 
     return list;
 }
@@ -177,70 +132,32 @@ QList<SYMBOLGRPPOLICYINFO> SymbolCatalog::builtinGroupPolicies()
     p4.REMARK = SymbolCatalog::tr("Default browse policy for secondary symbol group");
     list.append(p4);
 
-    appendCanvasDisplayPolicies(&list, 10, kGrpPrimary);
-    appendCanvasDisplayPolicies(&list, 20, kGrpNewEnergy);
-    appendCanvasDisplayPolicies(&list, 30, kGrpCurveStat);
-    appendCanvasDisplayPolicies(&list, 40, kGrpSecondary);
-
-    return list;
-}
-
-QList<SYMBOLFILEINFO> SymbolCatalog::builtinCurveStatSymbols()
-{
-    QList<SYMBOLFILEINFO> list;
-
-    list.append(makeCatalogSymbol(
-        3001,
-        QString::fromUtf8("实时曲线"),
-        kGraRealtimeCurve,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraRealtimeCurve)));
-    list.append(makeCatalogSymbol(
-        3002,
-        QString::fromUtf8("历史曲线"),
-        kGraHistCurve,
-        kGrpCurveStat,
-        SymbolCatalog::tr("Builtin catalog; SYMBOLFILEINFO.GRATYPE=%1").arg(kGraHistCurve)));
-    list.append(makeCatalogSymbol(
-        3003,
-        QString::fromUtf8("统计图"),
-        kGraStatChart,
-        kGrpCurveStat,
-        QString::fromUtf8("棒图;最大;最小;平均")));
-
-    return list;
-}
-
-QList<SYMBOLFILEINFO> SymbolCatalog::builtinSecondarySymbols()
-{
-    QList<SYMBOLFILEINFO> list;
-
-    list.append(makeCatalogSymbol(
-        kGraAnnunciatorPanel,
-        QString::fromUtf8("光字牌"),
-        0,
-        kGrpSecondary,
-        QString::fromUtf8(
-            "别名:光子牌;绑:RTDIGITAL.YXID;闪光:RTDIGITAL.ALARMOPENPICID,RTDIGITAL.ALARMCLOSEPICID,RTDIGITAL.ALARMFLAGOPEN,RTDIGITAL.ALARMFLAGCLOSE")));
-    list.append(makeCatalogSymbol(
-        kGraSignalLamp,
-        QString::fromUtf8("信号灯"),
-        0,
-        kGrpSecondary,
-        QString::fromUtf8(
-            "绑:RTDIGITAL.YXID;闪光:RTDIGITAL.ALARMOPENPICID,RTDIGITAL.ALARMCLOSEPICID,RTDIGITAL.ALARMFLAGOPEN,RTDIGITAL.ALARMFLAGCLOSE")));
-    list.append(makeCatalogSymbol(
-        kGraSoftStrap,
-        QString::fromUtf8("软压板"),
-        0,
-        kGrpSecondary,
-        QString::fromUtf8("绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID")));
-    list.append(makeCatalogSymbol(
-        kGraHardStrap,
-        QString::fromUtf8("硬压板"),
-        0,
-        kGrpSecondary,
-        QString::fromUtf8("绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID")));
+    // 画布显示策略：变色、闪烁、显隐、多态替换，每组四条。ID 段按组划分。
+    const qint64 groups[] = {kGrpPrimary, kGrpNewEnergy, kGrpCurveStat, kGrpSecondary};
+    const qint64 bases[] = {10, 20, 30, 40};
+    for (int g = 0; g < 4; ++g) {
+        for (qint64 pol = 1; pol <= 4; ++pol) {
+            SYMBOLGRPPOLICYINFO row;
+            row.ID = bases[g] + pol;
+            row.GRPID = groups[g];
+            row.POLID = pol;
+            switch (pol) {
+            case 1:
+                row.REMARK = SymbolCatalog::tr("Canvas display: color");
+                break;
+            case 2:
+                row.REMARK = SymbolCatalog::tr("Canvas display: flash");
+                break;
+            case 3:
+                row.REMARK = SymbolCatalog::tr("Canvas display: visibility");
+                break;
+            default:
+                row.REMARK = SymbolCatalog::tr("Canvas display: multistate replacement");
+                break;
+            }
+            list.append(row);
+        }
+    }
 
     return list;
 }
@@ -248,105 +165,46 @@ QList<SYMBOLFILEINFO> SymbolCatalog::builtinSecondarySymbols()
 QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
 {
     QList<STDEQUIPTYPE> list;
-
-    list.append(makeStdEquipType(
-        kEquipBreaker,
-        QString::fromLatin1("Breaker"),
-        schemaPrimaryTag(),
-        QString::fromLatin1("CB")));
-    list.append(makeStdEquipType(
-        kEquipDisconnector,
-        QString::fromLatin1("Disconnector"),
-        schemaPrimaryTag(),
-        QString::fromLatin1("DS")));
-    list.append(makeStdEquipType(
-        kEquipTransformer,
-        QString::fromLatin1("Transformer"),
-        schemaPrimaryTag(),
-        QString::fromLatin1("TF")));
-    list.append(makeStdEquipType(
-        kEquipBusbar,
-        QString::fromLatin1("Busbar"),
-        schemaPrimaryTag(),
-        QString::fromLatin1("BUS")));
-    list.append(makeStdEquipType(
-        kEquipGround,
-        QString::fromLatin1("Ground"),
-        schemaPrimaryTag(),
-        QString::fromLatin1("GND")));
-
-    list.append(makeStdEquipType(
-        kEquipPhotovoltaic,
-        QString::fromLatin1("Photovoltaic"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("PV")));
-    list.append(makeStdEquipType(
-        kEquipWindTurbine,
-        QString::fromLatin1("Wind turbine"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("WT")));
-    list.append(makeStdEquipType(
-        kEquipEnergyStorage,
-        QString::fromLatin1("Energy storage"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("ES")));
-    list.append(makeStdEquipType(
-        kEquipInverter,
-        QString::fromLatin1("Inverter"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("INV")));
-    list.append(makeStdEquipType(
-        kEquipSvgReactive,
-        QString::fromLatin1("SVG reactive"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("SVG")));
-    list.append(makeStdEquipType(
-        kEquipBoxTransformer,
-        QString::fromLatin1("Box transformer"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("BOX")));
-    list.append(makeStdEquipType(
-        kEquipCombinerBox,
-        QString::fromLatin1("Combiner box"),
-        schemaNewEnergyTag(),
-        QString::fromLatin1("CBOX")));
-
+    const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
+    for (int i = 0; i < kinds.size(); ++i) {
+        if (isEquipmentGroup(kinds.at(i).grpId)) {
+            list.append(makeStdEquipType(kinds.at(i)));
+        }
+    }
     return list;
 }
 
 QList<SYMBOLFILEINFO> SymbolCatalog::builtinSymbolFiles()
 {
     QList<SYMBOLFILEINFO> list;
-    const QList<STDEQUIPTYPE> types = builtinStdEquipTypes();
-
-    const qint64 basePrimary = 1001;
-    int primaryIndex = 0;
-    const qint64 baseNewEnergy = 2001;
-    int newEnergyIndex = 0;
-
-    for (int i = 0; i < types.size(); ++i) {
-        const STDEQUIPTYPE &t = types.at(i);
-        qint64 graId = 0;
-        qint64 grpId = 0;
-        const QString fileRemark = SymbolCatalog::tr("STDEQUIPTYPE.EQUIPTYPEID=%1")
-            .arg(t.EQUIPTYPEID);
-        if (isPrimaryEquipTypeId(t.EQUIPTYPEID)) {
-            graId = basePrimary + primaryIndex;
-            grpId = kGrpPrimary;
-            ++primaryIndex;
-        } else if (isNewEnergyEquipTypeId(t.EQUIPTYPEID)) {
-            graId = baseNewEnergy + newEnergyIndex;
-            grpId = kGrpNewEnergy;
-            ++newEnergyIndex;
-        } else {
-            continue;
-        }
-        list.append(makeSymbol(graId, t, grpId, fileRemark));
+    const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
+    for (int i = 0; i < kinds.size(); ++i) {
+        list.append(makeSymbolFile(kinds.at(i)));
     }
+    return list;
+}
 
-    list.append(builtinCurveStatSymbols());
-    list.append(builtinSecondarySymbols());
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinCurveStatSymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+    const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i).GRPID == kGrpCurveStat) {
+            list.append(all.at(i));
+        }
+    }
+    return list;
+}
 
+QList<SYMBOLFILEINFO> SymbolCatalog::builtinSecondarySymbols()
+{
+    QList<SYMBOLFILEINFO> list;
+    const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i).GRPID == kGrpSecondary) {
+            list.append(all.at(i));
+        }
+    }
     return list;
 }
 
@@ -374,24 +232,24 @@ QVector<SYMBOLFILEINFO> SymbolCatalog::symbolsInGroup(qint64 grpId)
     return out;
 }
 
+// STDEQUIPTYPE.EQUIPTYPEID 与 GRATYPE 取同值，所以一次、新能源目录项即设备类型。
 SYMBOLFILEINFO SymbolCatalog::symbolByEquipType(qint64 equipType)
 {
     SYMBOLFILEINFO empty;
-    if (isCurveStatGraType(equipType) || equipType == 0) {
+    const SymbolKindInfo info = SymbolKindTable::info(static_cast<SymbolKind>(equipType));
+    if (info.kind == SymbolKindNone || !isEquipmentGroup(info.grpId)) {
         return empty;
     }
-    const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
-    for (int i = 0; i < all.size(); ++i) {
-        if (all.at(i).GRATYPE == equipType) {
-            return all.at(i);
-        }
-    }
-    return empty;
+    return makeSymbolFile(info);
 }
 
+// GRATYPE 为 0 的目录项不按类型码查，否则会命中第一个无类型的标注图元。
 SYMBOLFILEINFO SymbolCatalog::symbolByGraType(qint64 graType)
 {
     SYMBOLFILEINFO empty;
+    if (graType == 0) {
+        return empty;
+    }
     const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
     for (int i = 0; i < all.size(); ++i) {
         if (all.at(i).GRATYPE == graType) {
@@ -404,13 +262,11 @@ SYMBOLFILEINFO SymbolCatalog::symbolByGraType(qint64 graType)
 SYMBOLFILEINFO SymbolCatalog::symbolByGraId(qint64 graId)
 {
     SYMBOLFILEINFO empty;
-    const QList<SYMBOLFILEINFO> all = builtinSymbolFiles();
-    for (int i = 0; i < all.size(); ++i) {
-        if (all.at(i).GRAID == graId) {
-            return all.at(i);
-        }
+    const SymbolKindInfo info = SymbolKindTable::info(static_cast<SymbolKind>(graId));
+    if (info.kind == SymbolKindNone) {
+        return empty;
     }
-    return empty;
+    return makeSymbolFile(info);
 }
 
 QString SymbolCatalog::symbolDisplayName(const SYMBOLFILEINFO &row)

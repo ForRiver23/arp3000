@@ -1,0 +1,172 @@
+#include "arp/symbols/symbol_kind_info.h"
+
+namespace arp {
+namespace symbols {
+
+namespace {
+
+// 端子方向。y 轴向下，所以上方是 (0,-1)。
+const QPointF kUp(0.0, -1.0);
+const QPointF kDown(0.0, 1.0);
+const QPointF kLeft(-1.0, 0.0);
+const QPointF kRight(1.0, 0.0);
+
+SymbolTerminal terminal(qreal x, qreal y, const QPointF &dir)
+{
+    SymbolTerminal t;
+    t.pos = QPointF(x, y);
+    t.dir = dir;
+    return t;
+}
+
+// 竖向元件的上下两端，最常用。
+QVector<SymbolTerminal> topBottom()
+{
+    QVector<SymbolTerminal> v;
+    v.append(terminal(0.5, 0.0, kUp));
+    v.append(terminal(0.5, 1.0, kDown));
+    return v;
+}
+
+QVector<SymbolTerminal> topOnly()
+{
+    QVector<SymbolTerminal> v;
+    v.append(terminal(0.5, 0.0, kUp));
+    return v;
+}
+
+// 母线：0 左端、1 右端；2 到 6 为上侧分接，x 取 0.1、0.3、0.5、0.7、0.9；7 到 11 为下侧分接，同样五点。
+QVector<SymbolTerminal> busTerminals()
+{
+    QVector<SymbolTerminal> v;
+    v.append(terminal(0.0, 0.5, kLeft));
+    v.append(terminal(1.0, 0.5, kRight));
+    const qreal taps[] = {0.1, 0.3, 0.5, 0.7, 0.9};
+    for (int i = 0; i < 5; ++i) {
+        v.append(terminal(taps[i], 0.0, kUp));
+    }
+    for (int i = 0; i < 5; ++i) {
+        v.append(terminal(taps[i], 1.0, kDown));
+    }
+    return v;
+}
+
+SymbolKindInfo makeInfo(SymbolKind kind,
+                        int graType,
+                        qint64 grpId,
+                        const char *name,
+                        const char *remark,
+                        const char *shortName,
+                        qreal width,
+                        qreal height,
+                        int stateCount,
+                        const QVector<SymbolTerminal> &terminals)
+{
+    SymbolKindInfo info;
+    info.kind = kind;
+    info.graType = graType;
+    info.grpId = grpId;
+    info.name = QString::fromUtf8(name);
+    info.remark = QString::fromUtf8(remark);
+    info.shortName = QString::fromLatin1(shortName);
+    info.size = QSizeF(width, height);
+    info.stateCount = stateCount;
+    info.terminals = terminals;
+    return info;
+}
+
+QList<SymbolKindInfo> buildTable()
+{
+    QList<SymbolKindInfo> t;
+    const QVector<SymbolTerminal> none;
+    const QVector<SymbolTerminal> bothEnds = topBottom();
+
+    // 一次设备。GRATYPE 与 GRAID 同值，沿用 draw 样例与画布调色板已写库的编号。
+    t.append(makeInfo(SymbolKindBreaker, 1, kGrpPrimary, "断路器", "一次设备", "CB", 48, 48, 3, bothEnds));
+    t.append(makeInfo(SymbolKindDisconnector, 2, kGrpPrimary, "隔离开关", "一次设备", "DS", 48, 48, 3, bothEnds));
+    t.append(makeInfo(SymbolKindEarthingSwitch, 3, kGrpPrimary, "接地刀闸", "一次设备", "GND", 48, 48, 3, topOnly()));
+    t.append(makeInfo(SymbolKindTransformer2, 4, kGrpPrimary, "双绕组变压器", "一次设备", "TF", 48, 48, 1, bothEnds));
+    {
+        QVector<SymbolTerminal> v;
+        v.append(terminal(0.5, 0.0, kUp));
+        v.append(terminal(0.34, 1.0, kDown));
+        v.append(terminal(0.66, 1.0, kDown));
+        t.append(makeInfo(SymbolKindTransformer3, 5, kGrpPrimary, "三绕组变压器", "一次设备", "TF3", 48, 48, 1, v));
+    }
+    // 母线默认长 480，分接点间隔 96，与画布样例的出线间距一致。长度由绘制方按矩形拉伸。
+    t.append(makeInfo(SymbolKindBusbar, 6, kGrpPrimary, "母线", "一次设备", "BUS", 480, 12, 1, busTerminals()));
+    t.append(makeInfo(SymbolKindCurrentTransformer, 7, kGrpPrimary, "电流互感器", "一次设备", "CT", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindVoltageTransformer, 8, kGrpPrimary, "电压互感器", "一次设备", "PT", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindArrester, 9, kGrpPrimary, "避雷器", "一次设备", "LA", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindCapacitor, 10, kGrpPrimary, "电容器", "一次设备", "CAP", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindReactor, 11, kGrpPrimary, "电抗器", "一次设备", "RX", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindGenerator, 12, kGrpPrimary, "发电机", "一次设备", "GEN", 48, 48, 1, bothEnds));
+
+    // 新能源。
+    t.append(makeInfo(SymbolKindPhotovoltaic, 13, kGrpNewEnergy, "光伏", "光伏方阵", "PV", 48, 48, 1, bothEnds));
+    {
+        QVector<SymbolTerminal> v;
+        v.append(terminal(0.5, 1.0, kDown));
+        t.append(makeInfo(SymbolKindWind, 14, kGrpNewEnergy, "风电", "风力发电机", "WT", 48, 48, 1, v));
+    }
+    t.append(makeInfo(SymbolKindStorage, 15, kGrpNewEnergy, "储能", "储能电池", "ES", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindInverter, 16, kGrpNewEnergy, "逆变器", "直交变换", "INV", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindSvg, 17, kGrpNewEnergy, "SVG", "静止无功发生器", "SVG", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindBoxTransformer, 18, kGrpNewEnergy, "箱变", "箱式变压器", "BOX", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindCombinerBox, 26, kGrpNewEnergy, "汇流箱", "光伏汇流", "CBOX", 48, 48, 1, bothEnds));
+
+    // 一次设备补充。
+    t.append(makeInfo(SymbolKindDcPanel, 27, kGrpPrimary, "直流屏", "一次设备", "DC", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindFeeder, 28, kGrpPrimary, "馈线", "一次设备", "FDR", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindBayDoor, 29, kGrpPrimary, "网门", "开/闭", "GATE", 48, 48, 1, none));
+    t.append(makeInfo(SymbolKindGroundWire, 30, kGrpPrimary, "地线", "与接地刀闸分开", "EGND", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindStationTransformer, 52, kGrpPrimary, "站用变", "绕组数为 2", "SVT", 48, 48, 1, bothEnds));
+    t.append(makeInfo(SymbolKindGroundingTransformer, 53, kGrpPrimary, "接地变", "绕组数为 2", "GTF", 48, 48, 1, topOnly()));
+    t.append(makeInfo(SymbolKindOltcTransformer, 54, kGrpPrimary, "有载调压", "绕组数为 2", "OLTC", 48, 48, 1, bothEnds));
+
+    // 曲线统计。GRATYPE 为 301 到 303。
+    t.append(makeInfo(SymbolKindRealtimeCurve, 301, kGrpCurveStat, "实时曲线", "曲线", "", 48, 48, 1, none));
+    t.append(makeInfo(SymbolKindHistCurve, 302, kGrpCurveStat, "历史曲线", "曲线", "", 48, 48, 1, none));
+    t.append(makeInfo(SymbolKindStatChart, 303, kGrpCurveStat, "统计图", "棒图;最大;最小;平均", "", 48, 48, 1, none));
+
+    // 二次。GRATYPE 为 0，按 GRAID 区分。
+    t.append(makeInfo(SymbolKindAnnunciatorPanel, 0, kGrpSecondary, "光字牌", "别名:光子牌;绑:RTDIGITAL.YXID", "", 56, 36, 1, none));
+    t.append(makeInfo(SymbolKindSignalLamp, 0, kGrpSecondary, "信号灯", "绑:RTDIGITAL.YXID", "", 40, 40, 1, none));
+    t.append(makeInfo(SymbolKindSoftStrap, 0, kGrpSecondary, "软压板", "绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID", "", 56, 32, 3, none));
+    t.append(makeInfo(SymbolKindHardStrap, 0, kGrpSecondary, "硬压板", "绑:RTDIGITAL.YXID,ARPSET.YSSIGNALID", "", 56, 32, 3, none));
+
+    // 运行状态与四遥显示。标注型图元，GRATYPE 为 0。
+    t.append(makeInfo(SymbolKindRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", "", 56, 36, 1, none));
+    t.append(makeInfo(SymbolKindNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", "", 56, 36, 1, none));
+    t.append(makeInfo(SymbolKindAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", "", 56, 36, 1, none));
+    t.append(makeInfo(SymbolKindRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", "", 56, 36, 1, none));
+    t.append(makeInfo(SymbolKindSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", "", 56, 36, 1, none));
+    return t;
+}
+
+} // namespace
+
+QList<SymbolKindInfo> SymbolKindTable::all()
+{
+    static const QList<SymbolKindInfo> table = buildTable();
+    return table;
+}
+
+SymbolKindInfo SymbolKindTable::info(SymbolKind kind)
+{
+    const QList<SymbolKindInfo> &table = all();
+    for (int i = 0; i < table.size(); ++i) {
+        if (table.at(i).kind == kind) {
+            return table.at(i);
+        }
+    }
+    return SymbolKindInfo();
+}
+
+bool SymbolKindTable::contains(SymbolKind kind)
+{
+    return info(kind).kind != SymbolKindNone;
+}
+
+} // namespace symbols
+} // namespace arp

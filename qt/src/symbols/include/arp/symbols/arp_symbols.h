@@ -1,17 +1,16 @@
 #ifndef ARP_SYMBOLS_H
 #define ARP_SYMBOLS_H
 
-// 图符库：分组、命名与 SYMBOL*、STDEQUIPTYPE 表列对齐的内置目录。
-// 界面分组/策略等走 SymbolCatalog::tr()（英文源文；.ts 由 studio 置于 qt/i18n/）。
-// GRANAME、EQUIPTYPENAME 由 schema 描述列直显。
-// 不含画布绘制、绑点定义、翻译表与语言切换入口。
+// 图符库：种类、目录、矢量绘制与画布显示策略。
+// 种类编号只在 symbol_kind.h 定义一次，种类属性（名称、尺寸、端子、状态数）只在 symbol_kind_info.cpp 定义一次。
+// 界面分组与策略走 SymbolCatalog::tr()（英文源文；译文由 studio 置于 qt/i18n/）。
+// GRANAME、EQUIPTYPENAME 由 schema 描述列直显，不经 tr。
 
-#include "symbol_canvas_display.h"
-#include "symbol_catalog.h"
-#include "symbol_equip_align.h"
-#include "symbol_curve_align.h"
-#include "symbol_secondary_align.h"
-#include "symbol_schema_defaults.h"
-#include "symbol_tables.h"
+#include "arp/symbols/symbol_canvas_display.h"
+#include "arp/symbols/symbol_catalog.h"
+#include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
+#include "arp/symbols/symbol_tables.h"
 
 #endif
