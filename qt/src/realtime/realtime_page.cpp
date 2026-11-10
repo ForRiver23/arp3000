@@ -8,8 +8,14 @@
 #include "realtime_table_model.h"
 
 #include <QAbstractItemView>
+#include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
+#include <QLocale>
+#include <QStatusBar>
+#include <QToolBar>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -137,6 +143,8 @@ RealtimePage::RealtimePage(QWidget *parent)
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     tabs_->setObjectName(QStringLiteral("realtimeTabs"));
     tabs_->setDocumentMode(false);
+    // 页签在底部，同 NS3000 实时库浏览（遥测、遥信……一排在表格下面）。
+    tabs_->setTabPosition(QTabWidget::South);
     tabs_->tabBar()->setExpanding(false);
     tabs_->tabBar()->setElideMode(Qt::ElideNone);
     tabs_->tabBar()->setUsesScrollButtons(true);
@@ -710,6 +718,54 @@ RealtimeWindow::RealtimeWindow(QWidget *parent)
     area->setFrameShape(QFrame::NoFrame);
     area->setWidget(page_);
     setCentralWidget(area);
+
+    // 工具条同 NS3000：重载、四遥、保护、系统，后面是按名称或标识筛选当前页。
+    QToolBar *bar = addToolBar(tr("实时数据"));
+    bar->setObjectName(QStringLiteral("realtimeToolBar"));
+    bar->setMovable(false);
+    QAction *reload = bar->addAction(tr("重载"));
+    reload->setObjectName(QStringLiteral("realtimeReload"));
+    connect(reload, &QAction::triggered, page_->store(), &MemoryStore::pump);
+    QActionGroup *kinds = new QActionGroup(this);
+    const QStringList kindTitles = QStringList() << tr("四遥") << tr("保护") << tr("系统");
+    for (int i = 0; i < kindTitles.size(); ++i) {
+        QAction *kind = bar->addAction(kindTitles.at(i));
+        kind->setCheckable(true);
+        kind->setChecked(i == 0);
+        kind->setEnabled(i == 0);
+        if (i != 0) {
+            kind->setToolTip(tr("保护信息和系统表还没有接入实时数据窗口"));
+        }
+        kinds->addAction(kind);
+    }
+    bar->addSeparator();
+    bar->addWidget(new QLabel(tr("筛选"), bar));
+    QLineEdit *filter = new QLineEdit(bar);
+    filter->setObjectName(QStringLiteral("realtimeFilter"));
+    filter->setPlaceholderText(tr("厂站、间隔、设备或信号名称"));
+    filter->setClearButtonEnabled(true);
+    filter->setMinimumWidth(filter->fontMetrics().averageCharWidth() * 30);
+    bar->addWidget(filter);
+    connect(filter, &QLineEdit::textChanged, this,
+            [this](const QString &text) { page_->setFilter(page_->currentTab(), text); });
+
+    // 状态栏：左边是实时库来源，右边是日期、时间和星期。
+    QLabel *source = new QLabel(tr("实时库：内存样例数据"), this);
+    source->setObjectName(QStringLiteral("realtimeSource"));
+    QLabel *clock = new QLabel(this);
+    clock->setObjectName(QStringLiteral("realtimeClock"));
+    statusBar()->addWidget(source, 1);
+    statusBar()->addPermanentWidget(clock);
+    const auto showTime = [clock]() {
+        clock->setText(QLocale(QLocale::Chinese, QLocale::China)
+                           .toString(QDateTime::currentDateTime(), QStringLiteral("yyyy-MM-dd HH:mm:ss dddd")));
+    };
+    QTimer *tick = new QTimer(this);
+    tick->setInterval(1000);
+    connect(tick, &QTimer::timeout, clock, showTime);
+    tick->start();
+    showTime();
+
     applyRealtimePaper(this);
     setWindowTitle(tr("实时数据"));
     setObjectName(QStringLiteral("realtimeWindow"));
