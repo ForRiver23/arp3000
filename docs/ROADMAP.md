@@ -11,7 +11,7 @@
 | L1 前置通讯 | `qt/src/protocol` `qt/src/proto_debug` `qt/src/proto_page` `qt/src/commcfg`，新建 `qt/src/front` | 规约会话跑在真实 TCP / 串口上，`arp_front` 前置进程 |
 | L2 平台运行 | `qt/src/netbus` `qt/src/rtdb` `qt/src/scada` `qt/src/standby` `qt/src/dbsync` `qt/src/dbmodify` | 跨进程实时库、真实网络总线、SCADA 进程、主备与改库同步 |
 | L3 数据配置 | `qt/src/operate` `qt/src/model` `qt/src/acquire` `qt/src/import` `qt/src/dbcfg` `qt/src/dbmaint` `qt/src/studio` `db/`，新建 `qt/src/config` | 真实库读写、配置装载库、维护工具接真库 |
-| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report`，新建 `qt/src/ui` | 单一入口 `arp_client` 的界面框架和公共样式库，接实时数据，画面/报表接真库 |
+| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report` `qt/src/ui` 的非视觉部分 | 实时数据源、挂页与权限机制、进程状态、样例站数据；**界面与显示（配色、版面、图元画法、观感）由 Opus 设计和实现**，规范见 `docs/ui/sld-style.md` |
 | L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/` 仓库根的 `.clang-format` `.editorconfig` `.gitattributes`，新建 `qt/src/core` `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
 
 ## 界面框架决定（2026-11-10 用户确认）
