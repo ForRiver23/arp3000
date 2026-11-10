@@ -26,16 +26,17 @@
 ### M1 各分道独立打底（互不依赖，可并行）
 
 - **L1-1** 传输适配：`QTcpSocket` / `QTcpServer` 与 `QSerialPort` 驱动现有 `Session`（onTick、收发、超时重发）。IEC 104 主站与 Modbus TCP 主站在回环 TCP 上对 `tests/sim_peer` 跑通。
-- **L2-1** 跨进程实时库：在 `rtdb_mng.h` 现有接口下增加 `QSharedMemory` + `QSystemSemaphore` 实现，`rtdbmng` 进程建段，另一进程读写断面与四条队列。
+- ✅ **L2-1** 跨进程实时库：在 `rtdb_mng.h` 现有接口下增加 `QSharedMemory` + `QSystemSemaphore` 实现，`rtdbmng` 进程建段，另一进程读写断面与四条队列。
 - ✅ **L3-1** 本地开发库：新增 SQLite 方言脚本 `db/ghlxagc-scada/sqlite/01_schema.sql`（只做类型翻译，表列与导出一致）和 `arp_db_sqlite` 驱动（同一 C ABI，内部用 `QSQLITE`）；合成测试夹具放测试目录，明确是合成数据。
-- **L4-1** 主程序入树：`qt/src/client` 去掉沙箱绝对路径，链树内 `arp_canvas` / `arp_realtime`，目标改名 `arp_client`，MSVC 可编，`--check` 通过。
-- **L5-1** 测试与脚本：顶层把现有自检可执行文件和 `--check` 注册成 CTest，`ctest` 在 MSVC 上全绿或列出失败原因。
+- ✅ **L4-1** 主程序入树：`qt/src/client` 去掉沙箱绝对路径，链树内 `arp_canvas` / `arp_realtime`，目标改名 `arp_client`，MSVC 可编，`--check` 通过。
+- ✅ **L5-1** 测试与脚本：顶层把现有自检可执行文件和 `--check` 注册成 CTest，`ctest` 在 MSVC 上全绿或列出失败原因。
 
 - **L5-1b** 规范与编码基础设施：`.clang-format`、`.editorconfig`、`.gitattributes`（核对 `git add --renormalize .` 不产生改动）；公共库 `arp_core`（`arp/core/text.h` 用 C++11 `std::wstring_convert` 做 UTF-8 与宽字符互转、Windows 控制台 UTF-8；`arp/core/cli.h` 按 GNU 约定处理 `--help`、`--version` 和错误输出）；`check-conventions.py` 加编码检查（非 UTF-8、BOM、CRLF、`fromLocal8Bit`、`QTextCodec`）。
 
 ### M2 接口打通
 
 - L3-2 配置装载库 `arp_config`：经 `arp_db` C ABI 把厂站、间隔、设备、装置、四遥、端口表装成 `arp_model` 结构。
+- **L3-3 历史存储进程 `arp_hisstore`**（对应 NS3000 的 `hisdatatodbserver`）：附着实时库，按 `HTDAYSTORE` 登记（`SIGTYPE` 1 遥测、3 遥脉，`STOREPERIOD` 周期）采样，按日统计写 `HTDAYSTORE_DATA`（主键 `LINKID`+`YMD`，最大/最小及其时间、平均、累计、峰谷、整点值、曲线），与报表读历史用同一套曲线编码。
 - L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
 - L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
 - L4-2 界面框架：`arp_ui`（深色 QPalette、字号间距、状态色、公共表格/工具条/对话框）+ `arp_client` 单一入口框架和挂页接口；随后各分道的页面去 QSS 并挂入。
@@ -46,7 +47,7 @@
 
 ### M3 运行闭环
 
-- L2-3 `scada` 进程：消费实时库队列，变位/SOE/越限写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG`；遥控经命令队列。
+- L2-3 `arp_scada` 进程：消费实时库队列，更新断面；变位、SOE、越限、操作事件写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG` `HTOPERATIONLOG`（本地序号走 `HTLOCALID`）；遥控经命令队列。
 - L4-4 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
 - L5-3 `arp_launcher`：先总线、再实时库、再按 autostart 配置拉起其余进程，崩溃重启。
 - L3-3 维护工具（dbcfg、dbmaint、studio、import）接真库。
