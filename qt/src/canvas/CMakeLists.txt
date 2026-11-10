@@ -64,6 +64,7 @@ set(ARP_CANVAS_SOURCES
     src/layer_list_model.cpp
     src/point_bind_panel.cpp
     src/wiring_scene.cpp
+    src/wiring_route.cpp
     src/wiring_canvas_view.cpp
     src/wiring_canvas_widget.cpp
     src/canvas_window.cpp
@@ -89,8 +90,9 @@ target_include_directories(arp_canvas
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+# 图元形状、端子与颜色来自 arp_symbols 和 arp_ui，画布只负责摆放、连线和选择。
 target_link_libraries(arp_canvas
-    PUBLIC Qt5::Core Qt5::Widgets
+    PUBLIC Qt5::Core Qt5::Widgets arp_symbols
 )
 
 target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
