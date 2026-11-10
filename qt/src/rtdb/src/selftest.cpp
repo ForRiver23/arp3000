@@ -55,6 +55,7 @@ using arp::rtdb::SoeValue;
 using arp::rtdb::WriteStatus;
 using arp::rtdb::kAlreadyOpen;
 using arp::rtdb::kBadArgument;
+using arp::rtdb::kNoSegment;
 using arp::rtdb::kNoSlot;
 using arp::rtdb::kNotOpen;
 using arp::rtdb::kOk;
@@ -480,6 +481,26 @@ void testConcurrent()
     expectEq(db.yxCount(), 0, "pressure drained");
 }
 
+// 跨进程后端的入口检查。真正的跨进程读写在 arp_rtdb_ipc_check 里做。
+void testSharedGuards()
+{
+    RtdbMng &db = RtdbMng::instance();
+    db.close();
+    expectTrue(!RtdbMng::validInstanceName(""), "empty instance name");
+    expectTrue(!RtdbMng::validInstanceName("a/b"), "slash instance name");
+    expectTrue(!RtdbMng::validInstanceName("a.b"), "dot instance name");
+    expectTrue(!RtdbMng::validInstanceName(std::string(65, 'a')), "long instance name");
+    expectTrue(RtdbMng::validInstanceName("selftest_01-A"), "good instance name");
+    expectStatus(db.createShared("bad name", capOf(1, 1, 1, 1, 1, 1)), kBadArgument,
+                 "create bad name");
+    expectStatus(db.createShared("selftest_neg", capOf(-1, 1, 1, 1, 1, 1)), kBadArgument,
+                 "create negative capacity");
+    expectStatus(db.attachShared("selftest_missing_segment"), kNoSegment,
+                 "attach missing segment");
+    expectTrue(!db.isOpen(), "shared guards leave closed");
+    expectTrue(!db.isShared(), "shared guards not shared");
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -494,6 +515,7 @@ int main(int argc, char *argv[])
     testManyPoints();
     testOpenGuards();
     testConcurrent();
+    testSharedGuards();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");
