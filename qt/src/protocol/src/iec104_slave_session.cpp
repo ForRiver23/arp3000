@@ -237,11 +237,23 @@ SessionError Iec104SlaveSession::sendSinglePointTime(quint32 pointId, bool on, c
 SessionError Iec104SlaveSession::confirmCommand(const Iec104SlaveCommand& command, bool positive, qint64 nowMs,
                                                 QVector<QByteArray>* out)
 {
+    return commandReply(command, positive ? kCotActCon : static_cast<quint8>(kCotActCon | kCotNegative), nowMs, out);
+}
+
+SessionError Iec104SlaveSession::terminateCommand(const Iec104SlaveCommand& command, bool positive, qint64 nowMs,
+                                                  QVector<QByteArray>* out)
+{
+    return commandReply(command, positive ? kCotActTerm : static_cast<quint8>(kCotActTerm | kCotNegative), nowMs,
+                        out);
+}
+
+SessionError Iec104SlaveSession::commandReply(const Iec104SlaveCommand& command, quint8 cot, qint64 nowMs,
+                                              QVector<QByteArray>* out)
+{
     if (out == 0 || m_session == 0) {
         return SessionRejected;
     }
     out->clear();
-    const quint8 cot = positive ? kCotActCon : static_cast<quint8>(kCotActCon | kCotNegative);
     QByteArray frame;
     SessionError error = SessionRejected;
     if (command.typeId == C_SC_NA_1) {

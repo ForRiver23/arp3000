@@ -70,11 +70,11 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 - OPERTYPE 为 oper_type::Stop（急停）时，当前按分处理，未确认。待 scada 与 L1 确认急停的下发方式后再改。
 - IEC 103 串口已驱动，点号为 FUN*256+INF；本端口不做遥控下行。Modbus RTU 已驱动。
 - PORTPROTOCOLID 取值 3（Modbus RTU）和 103（IEC 103）没有在仓库里核对过（仓库不含 STDPROTOCOL 行数据），待与现场库核对。
-- 103 双串口（B 侧）没有切换自检，只有 Modbus RTU 的双串口切换有自检。
+- 103 双串口切换有自检：A 侧断开后经 B 侧重新复位、总召唤，数据经 B 侧更新。
 - 103 点的绑定函数 `pointBindingOf` 有自检覆盖（经通道取到遥测、遥信）；RTANALOG、RTDIGITAL 的 FUN、INF 列装入配置来源还没有自检，前置测试库里没有 103 端口。
-- 调度转发的转发表（CFGDIAODU、CFGDIAODUSIG）还没有装入：转发通道目前由调用方给出 PortConfig（点、遥控、监听口），`FrontRuntime` 尚未装配它。
-- 调度转发不做遥测换算（YCPTORCT、SCALE、YCOFF、YCRANGE、YCSCOPE），转发的是断面值；SOE 转发（YXSOETRANSFER）第一版不做，需要实时库提供不消费的 SOE 读游标（归 L2）。
-- 调度遥控写入命令队列后对主站确认；遥控结果（ACTTERM）在 scada 的遥控结果队列里，本通道不消费该队列，所以不回 ACTTERM。
+- 调度转发的转发表（CFGDIAODU、CFGDIAODUSIG）还没有装入：转发通道目前由调用方给出 PortConfig（点、遥控、监听口），`FrontRuntime` 尚未装配它。等 L3 把两张表放进 ConfigSnapshot 进集成分支后，再按配置装配，监听口按 SLAVEPORTINSECTID 对 PARANETPORT。
+- 调度转发不做遥测换算（YCPTORCT、SCALE、YCOFF、YCRANGE、YCSCOPE），转发的是断面值；换算公式待现场确认。
+- 调度遥控：选择等设备结果后回 ACTCON；执行写入命令队列即回 ACTCON，设备结果到达后回 ACTTERM；结果或超时为否定时回否定 ACTTERM。结果来自端口通道的 `controlFinished` 信号（`onControlFinished`），由装配时连接。没有读 rtdb 的遥控结果队列：scada 消费该队列写 HTOPERATIONLOG，rtdb 没有不消费的读法。
 - 对时命令（C_CS_NA_1）按否定确认处理，不改本机时钟。
 - 双网的工作侧按先连上的一侧确定。双网切换、会话重建都在自检里验证过；重建只在所有侧断开或会话超时后发生。
 - 一侧断开走另一侧，两侧都断开后，驱动丢弃会话并用新会话重连，序号复位。
@@ -94,6 +94,6 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | 信号类型 SIGTYPE（a） | 不用于分类 | — | 枚举名 SIG_TYPE_YC、YK、YM、YS、YX 在原系统字符串里，数值只在代码里，字符串扫描拿不到。分类改由 (UNITID, CHANNELID) 落在哪张断面表决定。 |
 | 换算列（d） | 不换算 | — | 界面标签：遥测变比（YCPTORCT）、遥测标度（SCALE）、遥测偏移（YCOFF）、遥测量程、遥测死区；EditYCSCOPE 与 EditYCRANGEEDIT 两者的标签在字符串里的位置互换，对应关系待确认。换算公式没找到。 |
 | 子站监听口（e） | CFGCOMMPORT 的 PARANETPORT，经 SLAVEPORTINSECTID 找到该行 | 待装入转发表时实现；本版由调用方给 PortConfig | 界面「挂接的从端口」「连接的从端口」「网络端口号」，字段名 `nSlavePortSeqInSect`。 |
-| SOE 转发 YXSOETRANSFER | 第一版不做 | — | 界面「SOE转发标志」（CYxSOEFlagDialog）。 |
+| SOE 转发 YXSOETRANSFER | 为真的遥信经 SOE 队列（只读游标）以 M_SP_TB_1、COT 3 带时标上送；游标落后则写日志并补发断面 | `PointBinding.soeTransfer` | 界面「SOE转发标志」（CYxSOEFlagDialog）；`QueueCursor` 与 `readSoeSince`。 |
 
 证据来自原系统 libCommCfg 的字符串扫描（只读，不执行），没有把站名、地址、二进制放进仓库。

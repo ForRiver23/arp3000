@@ -32,6 +32,8 @@ protected:
 private slots:
     void onPollTimer();
     void onFrame(const arp::protocol::Iec103Frame& frame);
+    // 一侧连上或断开：会话可能换了发送侧，重新复位链路并总召唤，让数据经新的侧更新。
+    void onSideChanged(int netSide, bool up);
 
 private:
     protocol::Iec103Session* m_iec103;
