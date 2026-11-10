@@ -1,0 +1,83 @@
+# arp_studio（组态工具）
+
+一个程序完成全部组态，外框和页面接口见 [docs/ui/studio-frame.md](../../../docs/ui/studio-frame.md)。窗口标题「组态工具」：左边配置导航（`QToolBox`，五个分区），中间文档页签，右边属性，下面信息输出，最下面状态栏。白底黑字（`arp::ui::Palette::paperPalette`），画面编辑器的画布是黑底。零 QSS。
+
+## 目标清单
+
+| 目标 | 说明 |
+| --- | --- |
+| `arp_studio_core` | 静态库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow`、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的三个分区 |
+| `arp_studio` | 产品程序。`src/studio_modules.cpp` 显式调用各模块的 `registerStudio` |
+| ctest `studio_frame` | `arp_studio --check`：外框、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、任务栏登录共享 |
+| ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表 |
+
+各模块的注册函数（库名）：`arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）、`arp::import::registerStudio`（`arp_import_studio`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
+
+## 命令行
+
+`arp_studio [--db-config <ini>] [--session-channel <名字>] [--check] [--check-db <驱动库> <建表脚本>] [--snap <文件> --snap-size <宽x高>] [--help] [--version]`
+
+- 不给 `--db-config` 时显示合成数据（名称都带「合成」），修改不写库，信息输出第一行会提示。
+- 身份：启动即订阅任务栏的登录共享通道（`arp::ui::SessionSubscriber`）；也可以「文件 → 登录」自己登录（接库时用 `DbUserDirectory`，合成数据时用 `StoreUserDirectory`，规则相同）。维护角色才能编辑，其余只读。
+- `--snap`：窗口不上屏，整窗存为 `<文件>`，每个打开的页另存 `<文件>-page-<序号>.png`。
+
+## 对应的表
+
+`src/schema_tables.inc` 的 30 张表，列名、类型、非空、缺省值逐列抄自 `db/ghlxagc-scada/source/oracle_structure.sql`：
+
+- 数据库组态：`CFGSITE` `CFGBAY` `CFGEQUIP` `RTUNITINFO` `RTANALOG` `RTDIGITAL` `RTCONTROL` `RTPOWER` `ARPSET` `CFGUNITMODEL`（模板点表以 `UNITMODELNAME` 为表名）`SYSINFOTABLE` `WFHOSTCFG` `CFGWFSYSPARAM` `RTNODEINFO`
+- 通讯组态：`CFGCOMMPORT` `PROTOCOLS` `CFGHOST` `CFGDIAODU` `CFGDIAODUSIG`
+- 程序化操作：`SEQCTRLTICKET` `SEQCTRLTICKETITEM` `SEQDEVSTATUSGROUP` `SEQDEVSTATUS`
+- 系统维护：`CFGSYSUSER` `CFGSYSUSERGROUP` `STDUSERGROUPAUTHORITY`
+- 图形组态的导航：`SCENEFILEINFO` `STDEQUIPTYPE` `SYMBOLFILEINFO` `SYMBOLGRPINFO`（画面内容 `PICFILEINFO` 由 `arp_canvas_studio` 直接读写，不进缓存）
+
+写库一律绑定参数。BLOB 列和 `CFGSYSUSER.PASSWORD` 不写回。删除前在缓存里查引用（不建外键）。
+
+## 页面键
+
+| 前缀 | 页 |
+| --- | --- |
+| `db.model:<UNITMODELID>` | 二次设备模板：模板参数、只读模板点表、导出模板、从文件替换点表 |
+| `db.sys:<which>` | 系统参数表单：`system` `server` `client` `relay` `wf` `wfcomm`、`wfrun`（五防运行参数） |
+| `db.node:<NODEID>` | 网络配置的节点参数 |
+| `db.site:<SITEID>` `db.bay:<BAYID>` `db.unit:<UNITID>` | 厂站、间隔、装置（装置参数与遥测、遥信、遥控、遥脉、遥设五张点表） |
+| `seq.tickets` `seq.ticket:<id>` `seq.groups` `seq.group:<id>` | 操作票、票项、设备状态组、状态 |
+| `maint.users` `maint.connection` | 用户与权限、连接配置；`maint.import`、`maint.dbmaint` 由 import、dbmaint 注册 |
+| `picture:<PICID>` | 画面编辑（`arp_canvas_studio`） |
+| `comm.node` `comm.port` `comm.host` `comm.dd` | 通讯组态（`arp_commcfg_studio`） |
+
+信息输出的对象键：`表名:主键` 定位点表的行，`表名#列名` 定位参数表单的一项，画面页用图元 id。
+
+## 二次设备模板文件
+
+UTF-8 文本，导出和导入共用：
+
+```
+# arp_studio unit model 1
+[CFGUNITMODEL]
+<CFGUNITMODEL 的列名，CSV>
+<一行取值，CSV>
+[POINTS]
+<模板点表的列名，CSV>
+<每个点一行，CSV>
+```
+
+列名都是原列名，导入时按列名对位，不认识的列报错。模板号在本库重新编。
+
+## 推断（待查证）
+
+- **按模板生成点表**：模板点表一行是一个点号（`ID`），某类点的类型列不空就生成该类的一个点：`YCTYPE` → `RTANALOG`、`YXTYPE` → `RTDIGITAL`、`YKTYPE` → `RTCONTROL`、`YSTYPE` → `ARPSET`、`YMTYPE` → `RTPOWER`；点号写 `POINTID`；名称是「装置名 + 属性名」（遥测取 `YCPROPERTYNAME`，遥设取 `YSNAME`，其余用「遥信 3」之类）。另外按同前缀的列照抄：`YCSCOPE`→`SCOPE`、`YCSCALE`→`SCALE`、`YCFUN`/`YCINF`/`YCCPUADR`→`FUN`/`INF`/`CPUADR`，遥信同理。新建装置前在对话框里预览生成的点数。
+- 系统参数各项的名称、单位、取值范围按 NS3000 组态工具的对话框整理（`src/param_spec.cpp`）；下拉框的取值按下拉顺序取 0、1、2……。
+- 角色映射与 `arp::operate::DbUserDirectory` 相同（见 `qt/src/operate/users/README.md`）。
+
+## 缺口
+
+- `WFSYSINFO` 没有主键，`StudioStore` 按主键读写，五防系统参数里这张表没有做成表单。
+- `CFGSIGNMODEL`、`YCDDSCOPEMODEL` 是否属于二次设备模板没有查证，模板页不列它们。
+- 导入模板时，库里必须已经有以模板名为名的点表：按「不新建表」的规定，没有就报错、不建表。新建空模板也一样，点表要在库里另行建好。
+- 通讯组态里 `CFGHOST` 按 `NODEALIAID` 挂在节点下（列上看不出别的归属）；转发表拖入信号时 `SIGTYPE` 留空（数值约定没有查到，见 `qt/src/front/README.md`）。
+
+## 源码
+
+- `include/arp/studio/`：对外头文件。
+- `src/`：实现；`studio_app`、`studio_check`、`studio_snap`、`db_self_check`、`main` 只编进 `arp_studio`。

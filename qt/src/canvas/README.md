@@ -23,7 +23,14 @@
 - `arp_canvas_demo`：画面编辑演示（独立配置时编入）。
 - `arp_canvas_runtime_check`（ctest `canvas_runtime`）：决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`。
 - `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果。
-- `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 版本 9 往返。
+- `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 往返。
+- `arp_canvas_studio`：静态库，组态工具的「图形组态」分区（`studio/`）：导航四个页签和画面编辑页 `PicturePage`。只由 `arp_studio` 链接，`arp_client` 不带它。画面经 `arp::db::Database` 绑定参数读写 `PICFILEINFO.QTCONTENT`、`SCENEFILEINFO`，`PICCONTENT`（NS3000 原格式）不改写。
+
+## QTCONTENT 格式
+
+当前版本 10，1 到 9 版照读。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`CanvasPictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
+
+`WiringScene::setDarkCanvas(true)` 让编辑态也用黑底：图元、名称、端子和连线按深色底取色（组态工具的画面编辑器用它）。
 
 ## 编辑命令层
 
