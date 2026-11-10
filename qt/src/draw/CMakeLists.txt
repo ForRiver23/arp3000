@@ -37,7 +37,8 @@ endfunction()
 
 arp_draw_use_cxx11(arp_draw)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+# 自检目标：顶层 ARP_BUILD_TESTS 打开时编入，单独配置时也编入。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_draw_editor main.cpp)
     target_link_libraries(arp_draw_editor PRIVATE arp_draw)
     arp_draw_use_cxx11(arp_draw_editor)
@@ -46,6 +47,10 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_draw_writeback_check PRIVATE arp_draw)
     arp_draw_use_cxx11(arp_draw_writeback_check)
 
-    enable_testing()
-    add_test(NAME writeback COMMAND arp_draw_writeback_check)
+    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        enable_testing()
+    endif()
+    add_test(NAME draw_writeback COMMAND arp_draw_writeback_check)
+    add_test(NAME draw_editor_smoke COMMAND arp_draw_editor --smoke)
+    set_tests_properties(draw_editor_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

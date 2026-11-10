@@ -38,7 +38,7 @@ void checkColumns(QStringList *errors)
     if (tableCount() != 6) {
         fail(errors, QStringLiteral("页签数不是 6"));
     }
-    const char *titles[] = {"遥测", "遥信", "遥脉", "遥控", "计算", "越限"};
+    const char *titles[] = {"遥测", "遥信", "遥脉", "遥控", "计算量", "越限告警"};
     const char *tables[] = {"RTANALOG", "RTDIGITAL", "RTPOWER", "RTCONTROL", "RTCALCULATION", "HTBREAKLIMITLOG"};
     for (int index = 0; index < tableCount(); ++index) {
         const TableSpec &spec = tableSpecAt(index);
@@ -393,8 +393,8 @@ void checkWindow(QStringList *errors)
         << QStringLiteral("遥信")
         << QStringLiteral("遥脉")
         << QStringLiteral("遥控")
-        << QStringLiteral("计算")
-        << QStringLiteral("越限");
+        << QStringLiteral("计算量")
+        << QStringLiteral("越限告警");
     for (int index = 0; index < titles.size(); ++index) {
         if (page->tabTitle(index) != titles.at(index)) {
             fail(errors, QStringLiteral("页签文案不符：") + page->tabTitle(index));
@@ -507,21 +507,24 @@ void checkWindow(QStringList *errors)
         fail(errors, QStringLiteral("超下限和越上限用了同一底色"));
     }
 
-    const QString sheet = page->styleSheet();
-    if (sheet.count(QStringLiteral("QTabBar::tab:selected")) != 1) {
-        fail(errors, QStringLiteral("页签选中态不是同一套"));
+    /* 零 QSS：实时页及其子控件不能有样式表，主次按钮靠 QPalette 区分。 */
+    if (!page->styleSheet().isEmpty()) {
+        fail(errors, QStringLiteral("实时页使用了样式表"));
     }
-    if (!sheet.contains(QStringLiteral("QPushButton#selectButton"))
-        || !sheet.contains(QStringLiteral("QPushButton#executeButton"))
-        || !sheet.contains(QStringLiteral("QPushButton#cancelButton"))) {
-        fail(errors, QStringLiteral("遥控按钮没有主次样式"));
-    }
-    const int executeAt = sheet.indexOf(QStringLiteral("QPushButton#executeButton"));
-    const int cancelAt = sheet.indexOf(QStringLiteral("QPushButton#cancelButton"));
-    if (executeAt < 0 || cancelAt < executeAt
-        || !sheet.mid(executeAt, cancelAt - executeAt).contains(QStringLiteral("#1f4e79"))
-        || !sheet.mid(cancelAt, 220).contains(QStringLiteral("dashed"))) {
-        fail(errors, QStringLiteral("执行和撤销样式没有分开"));
+    QPushButton *selectButton = page->findChild<QPushButton *>(QStringLiteral("selectButton"));
+    QPushButton *executeButton = page->findChild<QPushButton *>(QStringLiteral("executeButton"));
+    QPushButton *cancelButton = page->findChild<QPushButton *>(QStringLiteral("cancelButton"));
+    if (selectButton == 0 || executeButton == 0 || cancelButton == 0) {
+        fail(errors, QStringLiteral("遥控按钮缺失"));
+    } else {
+        const QColor executeFill = executeButton->palette().color(QPalette::Button);
+        if (executeFill != QColor(31, 78, 121) || !executeButton->font().bold()) {
+            fail(errors, QStringLiteral("执行按钮不是主按钮样式"));
+        }
+        if (cancelButton->palette().color(QPalette::Button) == executeFill
+            || cancelButton->font().bold()) {
+            fail(errors, QStringLiteral("执行和撤销样式没有分开"));
+        }
     }
     for (int index = 1; index < page->tabCount(); ++index) {
         if (bar->tabTextColor(index) != bar->tabTextColor(0)) {

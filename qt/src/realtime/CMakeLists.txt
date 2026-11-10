@@ -56,3 +56,9 @@ set_target_properties(arp_realtime_demo PROPERTIES
     AUTOMOC ON
 )
 target_link_libraries(arp_realtime_demo PRIVATE arp_realtime)
+
+# --check 离屏运行自检后自己退出；不进入事件循环。
+if(ARP_BUILD_TESTS)
+    add_test(NAME realtime_check COMMAND arp_realtime_demo --check)
+    set_tests_properties(realtime_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
