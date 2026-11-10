@@ -31,7 +31,7 @@
 - ✅ **L4-1** 主程序入树：`qt/src/client` 去掉沙箱绝对路径，链树内 `arp_canvas` / `arp_realtime`，目标改名 `arp_client`，MSVC 可编，`--check` 通过。
 - ✅ **L5-1** 测试与脚本：顶层把现有自检可执行文件和 `--check` 注册成 CTest，`ctest` 在 MSVC 上全绿或列出失败原因。
 
-- **L5-1b** 规范与编码基础设施：`.clang-format`、`.editorconfig`、`.gitattributes`（核对 `git add --renormalize .` 不产生改动）；公共库 `arp_core`（`arp/core/text.h` 用 C++11 `std::wstring_convert` 做 UTF-8 与宽字符互转、Windows 控制台 UTF-8；`arp/core/cli.h` 按 GNU 约定处理 `--help`、`--version` 和错误输出）；`check-conventions.py` 加编码检查（非 UTF-8、BOM、CRLF、`fromLocal8Bit`、`QTextCodec`）。
+- ✅ **L5-1b** 规范与编码基础设施：`.clang-format`、`.editorconfig`、`.gitattributes`（核对 `git add --renormalize .` 不产生改动）；公共库 `arp_core`（`arp/core/text.h` 用 C++11 `std::wstring_convert` 做 UTF-8 与宽字符互转、Windows 控制台 UTF-8；`arp/core/cli.h` 按 GNU 约定处理 `--help`、`--version` 和错误输出）；`check-conventions.py` 加编码检查（非 UTF-8、BOM、CRLF、`fromLocal8Bit`、`QTextCodec`）。
 
 ### M2 接口打通
 
