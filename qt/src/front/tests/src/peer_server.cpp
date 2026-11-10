@@ -1,4 +1,4 @@
-#include "peer_server.h"
+#include "arp/front/testing/peer_server.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QVector>
@@ -6,7 +6,7 @@
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
 
-#include "check_config.h"
+#include "arp/front/testing/check_config.h"
 #include "sim_peer.h"
 
 namespace arp {

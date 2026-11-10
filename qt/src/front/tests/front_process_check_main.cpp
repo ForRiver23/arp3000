@@ -1,7 +1,7 @@
 // arp_front_process_check 的入口。命令行由 arp_core 的 Cli 处理：--help、--version 输出到 stdout 并返回 0，
 // 未知选项写到 stderr 并返回 2，检查失败返回 1。
 
-#include "check_config.h"
+#include "arp/front/testing/check_config.h"
 #include "front_process_check.h"
 
 #include "arp/core/text.h"

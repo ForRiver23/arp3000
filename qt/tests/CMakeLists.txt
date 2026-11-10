@@ -18,12 +18,14 @@ if(ARP_BUILD_TESTS)
     # 仿真对端的实现在前置进程的自检目录里（PeerServer），这里直接编进来，不复制。
     add_executable(arp_system_check
         system_check.cpp
-        ${ARP_SYSTEM_ROOT}/src/front/tests/peer_server.cpp
-        ${ARP_SYSTEM_ROOT}/src/front/tests/peer_server.h
-        ${ARP_SYSTEM_ROOT}/src/front/tests/check_config.cpp
-        ${ARP_SYSTEM_ROOT}/src/front/tests/check_config.h
+        ${ARP_SYSTEM_ROOT}/src/front/tests/src/peer_server.cpp
+        ${ARP_SYSTEM_ROOT}/src/front/tests/include/arp/front/testing/peer_server.h
+        ${ARP_SYSTEM_ROOT}/src/front/tests/src/check_config.cpp
+        ${ARP_SYSTEM_ROOT}/src/front/tests/include/arp/front/testing/check_config.h
     )
     target_include_directories(arp_system_check PRIVATE
+        ${ARP_SYSTEM_ROOT}/src/front/tests/include
+        ${ARP_SYSTEM_ROOT}/src/front/tests/include/arp/front/testing
         ${ARP_SYSTEM_ROOT}/src/front/tests
         ${ARP_SYSTEM_ROOT}/src/protocol/tests
     )

@@ -7,8 +7,8 @@
 #include "arp/front/tcp_client_transport.h"
 #include "arp/protocol/modbus_rtu_session.h"
 #include "arp/protocol/modbus_tcp_session.h"
-#include "check_config.h"
-#include "peer_server.h"
+#include "arp/front/testing/check_config.h"
+#include "arp/front/testing/peer_server.h"
 
 namespace arp {
 namespace front {

@@ -1,4 +1,4 @@
-#include "check_config.h"
+#include "arp/front/testing/check_config.h"
 
 #include "arp/core/cli.h"
 

@@ -8,8 +8,8 @@
 
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp_db.h"
-#include "check_config.h"
-#include "peer_server.h"
+#include "arp/front/testing/check_config.h"
+#include "arp/front/testing/peer_server.h"
 
 namespace arp {
 namespace front {
