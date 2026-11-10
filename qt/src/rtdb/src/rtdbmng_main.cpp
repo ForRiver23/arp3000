@@ -9,6 +9,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QStringList>
 #include <QThread>
 
@@ -115,6 +116,19 @@ void addHostOptions(QCommandLineParser *parser)
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
         QStringLiteral("0")));
+    parser->addOption(QCommandLineOption(
+        QStringLiteral("instance-auto"),
+        QCoreApplication::translate("main", "自动生成唯一实例名（进程号加随机后缀），与 --instance 二选一")));
+}
+
+// 进程号加随机后缀。同一台机器上多个 worktree 同时跑自检时不会撞名。
+std::string makeAutoInstanceName()
+{
+    const quint32 suffix = QRandomGenerator::global()->generate();
+    return QStringLiteral("rtdb_%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(suffix, 8, 16, QLatin1Char('0'))
+        .toStdString();
 }
 
 bool readCount(const QCommandLineParser &parser, const char *name, int *out)
@@ -133,9 +147,18 @@ bool readCount(const QCommandLineParser &parser, const char *name, int *out)
 bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
 {
     // QString::toStdString 按 UTF-8 转换。实例名只允许 ASCII，所以段名也是 ASCII。
-    options->instanceName = parser.value(QStringLiteral("instance")).toStdString();
+    const bool autoName = parser.isSet(QStringLiteral("instance-auto"));
+    const bool namedInstance = parser.isSet(QStringLiteral("instance"));
+    if (autoName && namedInstance) {
+        std::fprintf(stderr, "%s: --instance and --instance-auto are exclusive\n", kProgramName);
+        return false;
+    }
+    options->instanceName = autoName
+        ? makeAutoInstanceName()
+        : parser.value(QStringLiteral("instance")).toStdString();
     if (!arp::rtdb::RtdbMng::validInstanceName(options->instanceName)) {
-        std::fprintf(stderr, "%s: --instance is required, 1 to 64 of [A-Za-z0-9_-]\n",
+        std::fprintf(stderr,
+                     "%s: --instance is required (or --instance-auto), 1 to 64 of [A-Za-z0-9_-]\n",
                      kProgramName);
         return false;
     }
@@ -169,7 +192,8 @@ int runHost(const HostOptions &options)
     }
 
     installStopHandlers();
-    std::printf("%s ready instance=%s bytes=%u\n", kProgramName,
+    // 实际实例名打在就绪行之前，自检和脚本据此找到段。ARP_READY 是启动器约定的就绪行。
+    std::printf("%s instance=%s bytes=%u\nARP_READY\n", kProgramName,
                 options.instanceName.c_str(), static_cast<unsigned int>(db.sharedBytes()));
     std::fflush(stdout);
 

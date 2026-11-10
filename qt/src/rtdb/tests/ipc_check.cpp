@@ -13,6 +13,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QStringList>
 
 #include <cstddef>
@@ -414,8 +415,10 @@ int runChildProcess(const QString &instance, const QElapsedTimer &clock)
 int runParent(const QElapsedTimer &clock)
 {
     RtdbMng &db = RtdbMng::instance();
-    const QString instance = QStringLiteral("ipc_check_%1")
-        .arg(QCoreApplication::applicationPid());
+    // 进程号加随机后缀，自检隔离：同一台机器上多个 worktree 会同时跑 ctest。
+    const QString instance = QStringLiteral("ipc_check_%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
     const std::string name = instance.toStdString();
 
     // 不存在的段不能附着。

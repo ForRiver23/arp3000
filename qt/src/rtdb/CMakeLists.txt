@@ -80,5 +80,5 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_tests_properties(rtdb_ipc PROPERTIES TIMEOUT 60)
     # 宿主进程冒烟：建段、常驻 300 毫秒后释放，返回 0。
     add_test(NAME rtdb_daemon
-        COMMAND arp_rtdbmng --instance ctest_rtdb_smoke --run-for-ms 300)
+        COMMAND arp_rtdbmng --instance-auto --run-for-ms 300)
 endif()
