@@ -31,7 +31,7 @@ QString SchemaCatalog::defaultSqlPath() const
 {
     const QByteArray overridePath = qgetenv("ARP_SCHEMA_SQL");
     if (!overridePath.isEmpty()) {
-        return QString::fromLocal8Bit(overridePath.constData());
+        return QString::fromUtf8(overridePath.constData());
     }
 
     QDir base(QCoreApplication::applicationDirPath());
