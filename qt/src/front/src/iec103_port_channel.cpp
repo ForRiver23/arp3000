@@ -57,6 +57,7 @@ bool Iec103PortChannel::buildSession()
     m_driver = m_iec103Driver;
     connect(m_iec103Driver, SIGNAL(frameReceived(arp::protocol::Iec103Frame)), this,
             SLOT(onFrame(arp::protocol::Iec103Frame)));
+    connect(m_iec103Driver, SIGNAL(sideChanged(int, bool)), this, SLOT(onSideChanged(int, bool)));
 
     const int pollMs = portConfig().port.POLLINGINTV;
     m_pollTimer.setInterval(pollMs > 0 ? pollMs : kDefaultPollMs);
@@ -93,6 +94,12 @@ void Iec103PortChannel::onPollTimer()
         return;
     }
     m_iec103Driver->sendClassPoll(1);
+}
+
+void Iec103PortChannel::onSideChanged(int, bool)
+{
+    m_resetSent = false;
+    m_giSent = false;
 }
 
 void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)

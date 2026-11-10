@@ -183,6 +183,101 @@ bool runCheck()
     return true;
 }
 
+// 双串口切换：A、B 两侧各一条内存线路，各接一个仿真 103 对端。A 侧对端静默并断开后，会话切到 B 侧，
+// 通道重新复位链路、总召唤，数据经 B 侧更新。
+bool runDualCheck()
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::front::PortConfig config = iec103PortConfig();
+    config.binding.doubleNet = 1;
+    config.deviceNameB = QStringLiteral("synthetic-serial-b");
+
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport peerSideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport peerSideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &peerSideA);
+    arp::front::MemoryByteTransport::pair(&sideB, &peerSideB);
+    arp::protocol::test::Iec103SimPeer peerA(peerName(), config.port, kLinkAddress, QDateTime::currentDateTime());
+    arp::protocol::test::Iec103SimPeer peerB(peerName(), config.port, kLinkAddress, QDateTime::currentDateTime());
+    bool silentA = false;
+    int requestsA = 0;
+    int requestsB = 0;
+    QObject::connect(&peerSideA, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        ++requestsA;
+        if (silentA) {
+            return;
+        }
+        QVector<QByteArray> replies;
+        peerA.reply(bytes, arp::protocol::NetSideA, &replies);
+        for (int i = 0; i < replies.size(); ++i) {
+            peerSideA.write(replies.at(i));
+        }
+    });
+    QObject::connect(&peerSideB, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        ++requestsB;
+        QVector<QByteArray> replies;
+        peerB.reply(bytes, arp::protocol::NetSideA, &replies);
+        for (int i = 0; i < replies.size(); ++i) {
+            peerSideB.write(replies.at(i));
+        }
+    });
+
+    // 只认本次启动之后的新值，避免把前面阶段留下的断面当成本阶段的结果。
+    arp::rtdb::AnalogValue startValue = arp::rtdb::AnalogValue();
+    db.readYc(kAnalogSignal, &startValue);
+    const qint64 startTag = startValue.CURRENTTIMETAG;
+
+    arp::front::RtdbSink sink(&db);
+    arp::front::Iec103PortChannel channel(config, &sink);
+    channel.setTransports(&sideA, &sideB);
+    sideA.open();
+    peerSideA.open();
+    sideB.open();
+    peerSideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        arp::front::writeErrorLine(kIec103CheckName, error);
+        return false;
+    }
+
+    // 1. 两侧都连上，复位、总召唤后数据更新。
+    const auto fresh = [&db, startTag]() {
+        arp::rtdb::AnalogValue analog;
+        arp::rtdb::DigitalValue digital;
+        return db.readYc(kAnalogSignal, &analog) && analog.CURRENTTIMETAG > startTag
+            && analog.REALVALUE == kExpectedAnalog && db.readYx(kDigitalSignal, &digital)
+            && digital.REALVALUE == kExpectedDigital;
+    };
+    if (!pumpUntil(fresh, kWaitMs)) {
+        return fail("双串口 103：两侧连上后数据没有更新");
+    }
+
+    // 2. A 侧对端静默并断开：会话切到 B 侧，重新复位、总召唤，数据经 B 侧更新。
+    arp::rtdb::AnalogValue before = arp::rtdb::AnalogValue();
+    db.readYc(kAnalogSignal, &before);
+    const int requestsBBefore = requestsB;
+    silentA = true;
+    sideA.close();
+    const auto switched = [&db, &before, &requestsB, requestsBBefore]() {
+        arp::rtdb::AnalogValue now;
+        return requestsB > requestsBBefore && db.readYc(kAnalogSignal, &now)
+            && now.CURRENTTIMETAG > before.CURRENTTIMETAG;
+    };
+    if (!pumpUntil(switched, kWaitMs)) {
+        arp::front::writeErrorLine(kIec103CheckName,
+                                   QStringLiteral("双串口 103：A 侧断开后数据没有经 B 侧更新（A 侧请求 %1 次，B 侧请求 %2 次）")
+                                       .arg(requestsA)
+                                       .arg(requestsB));
+        return false;
+    }
+    channel.stop();
+    arp::front::writeStdout(QStringLiteral("iec103 dual: side A up then closed, reset and GI again on side B (A requests %1, B requests %2)\n")
+                                .arg(requestsA)
+                                .arg(requestsB));
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -194,6 +289,9 @@ int main(int argc, char *argv[])
         return exitCode;
     }
     if (!runCheck()) {
+        return 1;
+    }
+    if (!runDualCheck()) {
         return 1;
     }
     arp::front::writeStdout(QStringLiteral("PASS: front IEC 103 check (serial, reset, GI, timeout and rebuild)\n"));
