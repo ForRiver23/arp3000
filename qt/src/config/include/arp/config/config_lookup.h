@@ -1,0 +1,50 @@
+#ifndef ARP_CONFIG_CONFIG_LOOKUP_H
+#define ARP_CONFIG_CONFIG_LOOKUP_H
+
+#include "arp/config/config_snapshot.h"
+
+#include <QList>
+#include <QtGlobal>
+
+namespace arp {
+namespace config {
+
+/*
+ * 按主键查找。找不到返回空指针。
+ * 主键对应的列：CFGSITE.SITEID、CFGBAY.BAYID、CFGEQUIP.EQUIPID、RTUNITINFO.UNITID、
+ * RTANALOG.YCSIGNALID、RTDIGITAL.YXSIGNALID、RTCONTROL.CTRLSIGNALID、RTPOWER.YMSIGNALID、
+ * CFGCOMMPORT.PORTID、CFGSECTION.SECTID。
+ */
+const ConfigRow<arp::CFGSITE> *findSite(const ConfigSnapshot &snapshot, qint64 siteId);
+const ConfigRow<arp::CFGBAY> *findBay(const ConfigSnapshot &snapshot, qint64 bayId);
+const ConfigRow<arp::CFGEQUIP> *findEquip(const ConfigSnapshot &snapshot, qint64 equipId);
+const ConfigRow<arp::RTUNITINFO> *findUnit(const ConfigSnapshot &snapshot, qint64 unitId);
+const ConfigRow<arp::RTANALOG> *findAnalog(const ConfigSnapshot &snapshot, qint64 ycSignalId);
+const ConfigRow<arp::RTDIGITAL> *findDigital(const ConfigSnapshot &snapshot, qint64 yxSignalId);
+const ConfigRow<arp::RTCONTROL> *findControl(const ConfigSnapshot &snapshot, qint64 ctrlSignalId);
+const ConfigRow<arp::RTPOWER> *findPower(const ConfigSnapshot &snapshot, qint64 ymSignalId);
+const ConfigRow<arp::acquire::CFGCOMMPORT> *findPort(const ConfigSnapshot &snapshot, qint64 portId);
+const ConfigRow<arp::acquire::CFGSECTION> *findSection(const ConfigSnapshot &snapshot,
+                                                       qint64 sectId);
+
+/*
+ * 按上级取子集，结果保持快照里的顺序（主键升序）。
+ * 层级：厂站 -> 间隔（CFGBAY.SITEID）-> 设备（CFGEQUIP.BAYID）；
+ * 厂站 -> 装置（RTUNITINFO.SITEID）-> 四遥和遥脉（各表的 UNITID）。
+ */
+QList<const ConfigRow<arp::CFGBAY> *> baysOfSite(const ConfigSnapshot &snapshot, qint64 siteId);
+QList<const ConfigRow<arp::CFGEQUIP> *> equipsOfBay(const ConfigSnapshot &snapshot, qint64 bayId);
+QList<const ConfigRow<arp::RTUNITINFO> *> unitsOfSite(const ConfigSnapshot &snapshot,
+                                                      qint64 siteId);
+QList<const ConfigRow<arp::RTANALOG> *> analogsOfUnit(const ConfigSnapshot &snapshot,
+                                                      qint64 unitId);
+QList<const ConfigRow<arp::RTDIGITAL> *> digitalsOfUnit(const ConfigSnapshot &snapshot,
+                                                        qint64 unitId);
+QList<const ConfigRow<arp::RTCONTROL> *> controlsOfUnit(const ConfigSnapshot &snapshot,
+                                                        qint64 unitId);
+QList<const ConfigRow<arp::RTPOWER> *> powersOfUnit(const ConfigSnapshot &snapshot, qint64 unitId);
+
+} // namespace config
+} // namespace arp
+
+#endif

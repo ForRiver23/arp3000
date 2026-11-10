@@ -1,0 +1,94 @@
+# 进程拉起与守护（arp_launcher）
+
+产品程序 `arp_launcher`。读配置，按依赖顺序拉起自启动进程，子进程崩溃后指数退避重启，超限后标记失败并停掉下游，收到 SIGINT 或 SIGTERM 后逆序停止。进程状态通过本地套接字只读查询。
+
+引擎库是 `arp_launcher_engine`（名字里不用 `arp_launcher`，那个留给产品程序）。命名空间 `arp::launcher`，对外头文件在 `include/arp/launcher/`。
+
+## 结构
+
+| 文件 | 作用 |
+| --- | --- |
+| `include/arp/launcher/config.h`、`src/config.cpp` | 读 `launcher.ini`，检查配置（段名、依赖、环、程序是否存在），求启动顺序，解析程序路径。 |
+| `include/arp/launcher/launcher.h`、`src/launcher.cpp` | 引擎：按依赖启动、就绪判定、崩溃退避重启、超限停下游、逆序停止，每个进程一个日志文件。 |
+| `include/arp/launcher/status_server.h`、`src/status_server.cpp` | 状态查询：本地套接字服务端，以及 `readStatus` 客户端。 |
+| `src/main.cpp` | 产品程序 `arp_launcher`。 |
+| `launcher.ini.example` | 配置样例。安装时装到 `conf/launcher.ini.example`，现场复制为 `conf/launcher.ini` 再改。 |
+| `tests/config_check.cpp` | 自检 `arp_launcher_config_check`（ctest `launcher_config`）。 |
+| `tests/run_check.cpp` | 自检 `arp_launcher_run_check`（ctest `launcher_run`），受管子进程就是它自己（`--child` 模式）。 |
+
+## 配置
+
+导出 `oracle_structure.sql` 里没有进程或自启动相关的表和列，所以配置放在 `conf/launcher.ini`，不建表。
+
+```ini
+[launcher]
+log_dir=logs                 ; 相对配置文件目录；每个进程 <name>.log，引擎自己的事件在 arp_launcher.log
+stop_timeout_ms=5000         ; 逆序停止时 terminate 之后等这么久再 kill
+backoff_base_ms=1000         ; 崩溃重启的第一次退避，之后每次翻倍
+backoff_max_ms=60000         ; 退避上限
+restart_window_ms=600000     ; 统计重启次数的时间窗口
+status_name=arp_launcher_status
+
+[arp_rtdbmng]                ; 段名就是进程名：字母、数字、下划线
+program=arp_rtdbmng          ; 程序名（arp_launcher 同目录或 PATH），或绝对路径
+args=                        ; 空格分隔
+depends=                     ; 依赖的进程名，逗号分隔
+autostart=true               ; false 的进程不自动启动，自启动进程不能依赖它
+restart_limit=3              ; restart_window_ms 之内允许的重启次数，超过就 failed
+ready_ms=1000                ; 没打印就绪行时，存活这么久算就绪
+ready_text=ARP_READY         ; 子进程 stdout 出现这一行即就绪
+```
+
+`--check` 只检查配置：文件能读出来、段名合法且不重复、依赖存在、依赖无环、自启动进程只依赖自启动进程、数值在范围内、自启动进程的程序能找到。通过返回 0，否则逐条列出并返回 1。
+
+## 启动顺序与就绪
+
+- 启动顺序是自启动进程的依赖拓扑序，依赖在前。下游只在上游**就绪**后启动。
+- 就绪：子进程 stdout 出现 `ready_text`（缺省 `ARP_READY`），或存活满 `ready_ms` 毫秒。两个条件任一满足即就绪。
+- **就绪约定**：受管程序启动完成后，往 stdout 打印一行 `ARP_READY`（UTF-8，LF 结尾）。没有打印的程序靠 `ready_ms` 判定。
+- 总线（netbus）的进程形态还没定，样例里是 `[netbus] autostart=false` 的占位，定下来后补上 `program`，并让 `arp_rtdbmng` 依赖它。
+
+## 崩溃重启与停止
+
+- 非预期退出（包括启动失败）后，在 `restart_window_ms` 窗口内统计重启次数。次数少于 `restart_limit` 时，等 `base * 2^n` 毫秒（不超过 `max`）再拉起：1 秒、2 秒、4 秒……
+- 窗口内次数达到 `restart_limit`，进程标记 `failed`，停掉所有依赖它的下游（标记 `blocked`）。
+- 停止（`stopAll`，收到 SIGINT、SIGTERM 时调用）：逆序，先 `terminate`，等 `stop_timeout_ms`，超时 `kill`。Windows 上控制台程序的 `terminate` 可能无效，此时靠超时后的 `kill` 结束。停止之后不再重启任何进程。
+
+## 日志
+
+- `<log_dir>/<进程名>.log`：每行一条，行首是 ISO 时间戳（ASCII），之后是子进程输出的原字节。子进程应输出 UTF-8。stdout 和 stderr 都写进去。
+- `<log_dir>/arp_launcher.log`：引擎的事件，每行一条，UTF-8。
+
+## 状态查询（给界面底栏用）
+
+本地套接字（Linux 上是 Unix 域套接字，Windows 上是命名管道），名字取配置的 `status_name`。只读：客户端连上来，服务端写一份快照，然后断开。
+
+协议（UTF-8，LF）：
+
+```text
+arp_launcher_status 1
+<进程名>\t<状态>\t<重启次数>\t<运行毫秒>\t<上次退出码>\t<原因>
+...
+end
+```
+
+- `状态`：`pending`（未启动）、`starting`（已拉起，未就绪）、`ready`（就绪）、`restarting`（等退避）、`failed`（超限）、`stopped`（已停止）、`blocked`（上游失败）。
+- `运行毫秒`：仅 `starting`、`ready` 时非零。
+- `上次退出码`：从未退出过为 `-`；启动失败记为 `-1`。
+- `原因`：没有时为 `-`。
+- 进程顺序与配置里的段顺序一致（按段名排序）。
+
+客户端：`arp::launcher::readStatus(name, timeoutMs, &lines, &error)`，`lines` 每行一个进程，格式同上，不含协议头和 `end`。
+
+L4 的 `ProcessStatusSource` 按这个协议取数即可。字段的名字和顺序如果要改，先改这里，再改 `Launcher::statusLines`。
+
+## 自检隔离
+
+`arp_launcher_run_check` 的状态套接字名是 `arp_launcher_run_check_<进程号>_<随机数>`，每次运行唯一。临时配置和日志放在 `QTemporaryDir` 里，结束即删。（CLAUDE.md「自检隔离」）
+
+## 设计边界
+
+- 只用 Qt Core 和 Qt Network（`QProcess`、`QTimer`、`QLocalServer`）。不做界面。
+- 退避、就绪、停止的时间参数都可配置；自检用很短的退避（50 毫秒起）和停止超时（300 毫秒）跑完全部场景。
+- 不管理进程以外的资源，不做开机自启、守护进程化（以后再说）。
+- 进程以 `QProcess` 的子进程形式运行，`arp_launcher` 退出时逆序停止它们。

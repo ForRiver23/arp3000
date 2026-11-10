@@ -1,0 +1,102 @@
+#include "arp/front/control_dispatcher.h"
+
+#include "arp/front/control_codes.h"
+#include "arp/front/front_log.h"
+#include "arp/front/port_channel.h"
+
+namespace arp {
+namespace front {
+
+namespace {
+
+QString resultName(int result)
+{
+    switch (result) {
+    case kControlResultOk:
+        return QStringLiteral("成功");
+    case kControlResultRejected:
+        return QStringLiteral("被拒绝");
+    case kControlResultTimeout:
+        return QStringLiteral("超时");
+    case kControlResultNotSelected:
+        return QStringLiteral("未选择或选择已过期");
+    default:
+        return QStringLiteral("未知");
+    }
+}
+
+}  // namespace
+
+ControlDispatcher::ControlDispatcher(rtdb::RtdbMng* db, QObject* parent)
+    : QObject(parent)
+    , m_db(db)
+    , m_channels()
+    , m_timer()
+    , m_dispatched(0)
+{
+    m_timer.setInterval(kDefaultPollMs);
+    connect(&m_timer, SIGNAL(timeout()), this, SLOT(onPoll()));
+}
+
+ControlDispatcher::~ControlDispatcher()
+{
+    m_timer.stop();
+}
+
+void ControlDispatcher::addChannel(PortChannel* channel)
+{
+    m_channels.append(channel);
+    connect(channel, SIGNAL(controlFinished(qint64, int, int)), this,
+            SLOT(onControlFinished(qint64, int, int)));
+}
+
+void ControlDispatcher::start()
+{
+    m_timer.start();
+}
+
+void ControlDispatcher::stop()
+{
+    m_timer.stop();
+}
+
+int ControlDispatcher::dispatchedCount() const
+{
+    return m_dispatched;
+}
+
+void ControlDispatcher::onPoll()
+{
+    rtdb::CommandValue command;
+    while (m_db->popCommand(&command)) {
+        dispatch(command);
+    }
+}
+
+void ControlDispatcher::dispatch(const rtdb::CommandValue& command)
+{
+    for (int i = 0; i < m_channels.size(); ++i) {
+        PortChannel* channel = m_channels.at(i);
+        const ControlBinding* binding = channel->findControl(command.CTRLSIGNALID);
+        if (binding == nullptr) {
+            continue;
+        }
+        ++m_dispatched;
+        if (!channel->handleCommand(*binding, command)) {
+            logError(QStringLiteral("遥控 %1 的端口不支持该控制类型").arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
+        }
+        return;
+    }
+    logError(QStringLiteral("遥控 %1 没有对应的端口，已丢弃").arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
+}
+
+void ControlDispatcher::onControlFinished(qint64 ctrlSignalId, int operType, int result)
+{
+    logInfo(QStringLiteral("遥控 %1 操作 %2 结果：%3")
+                .arg(static_cast<qlonglong>(ctrlSignalId))
+                .arg(operType)
+                .arg(resultName(result)));
+}
+
+}  // namespace front
+}  // namespace arp

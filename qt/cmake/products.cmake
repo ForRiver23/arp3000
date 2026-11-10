@@ -20,7 +20,8 @@ get_filename_component(ARP_REPO_ROOT "${ARP_QT_ROOT}/.." ABSOLUTE)
 # 产品程序。目标不存在时（模块还没入树）跳过并提示，不报错。
 set(ARP_PRODUCT_TARGETS
     arp_studio_main
-    arp_client)
+    arp_client
+    arp_launcher)
 
 # 数据库驱动。MODULE 库，运行时由 QLibrary 按名字加载，与产品程序同装到 bin/。
 # arp_db_sqlite 由 L3-1 新增，入树前这一项会被跳过。
@@ -84,6 +85,12 @@ function(arp_products_install)
     set(_ini "${ARP_QT_ROOT}/src/operate/db/database.ini.example")
     if(EXISTS "${_ini}")
         install(FILES "${_ini}" DESTINATION conf)
+    endif()
+
+    # 进程配置样例。现场复制为 conf/launcher.ini 后修改，仓库里不放 launcher.ini 本身。
+    set(_launcher_ini "${ARP_QT_ROOT}/src/launcher/launcher.ini.example")
+    if(EXISTS "${_launcher_ini}")
+        install(FILES "${_launcher_ini}" DESTINATION conf)
     endif()
 
     # 建表脚本：每个方言目录下的 01_schema.sql。以后 sqlite/ 入树会自动带上。

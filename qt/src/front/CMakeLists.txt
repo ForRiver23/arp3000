@@ -1,0 +1,199 @@
+# 前置通讯：字节传输（TCP 客户端、串口）、会话驱动、端口通道、写实时库，以及产品程序 arp_front 和自检。
+# 只从 qt/CMakeLists.txt 引入，总是从顶层配置构建。
+# 库目标叫 arp_front_io：arp_front 留给前置进程，即本目录的 product 目标。
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC OFF)
+set(CMAKE_AUTORCC OFF)
+
+find_package(Qt5 REQUIRED COMPONENTS Core Network SerialPort)
+
+add_library(arp_front_io STATIC
+    include/arp/front/byte_transport.h
+    include/arp/front/tcp_client_transport.h
+    include/arp/front/serial_transport.h
+    include/arp/front/session_driver.h
+    include/arp/front/iec104_front_driver.h
+    include/arp/front/modbus_tcp_front_driver.h
+    include/arp/front/modbus_rtu_front_driver.h
+    include/arp/front/port_config.h
+    include/arp/front/port_config_source.h
+    include/arp/front/memory_port_config_source.h
+    include/arp/front/ini_port_config_source.h
+    include/arp/front/rtdb_sink.h
+    include/arp/front/front_log.h
+    include/arp/front/port_channel.h
+    include/arp/front/iec104_port_channel.h
+    include/arp/front/modbus_tcp_port_channel.h
+    include/arp/front/front_runtime.h
+    include/arp/front/control_codes.h
+    include/arp/front/control_dispatcher.h
+    src/byte_transport.cpp
+    src/tcp_client_transport.cpp
+    src/serial_transport.cpp
+    src/session_driver.cpp
+    src/iec104_front_driver.cpp
+    src/modbus_tcp_front_driver.cpp
+    src/modbus_rtu_front_driver.cpp
+    src/memory_port_config_source.cpp
+    src/ini_port_config_source.cpp
+    src/rtdb_sink.cpp
+    src/front_log.cpp
+    src/port_channel.cpp
+    src/iec104_port_channel.cpp
+    src/modbus_tcp_port_channel.cpp
+    src/front_runtime.cpp
+    src/control_dispatcher.cpp
+)
+
+target_include_directories(arp_front_io
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(arp_front_io
+    PUBLIC
+        arp_protocol
+        arp_rtdb
+        Qt5::Core
+        Qt5::Network
+        Qt5::SerialPort
+)
+
+set_target_properties(arp_front_io PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_compile_definitions(arp_front_io
+    PRIVATE
+        QT_NO_CAST_FROM_ASCII
+        QT_NO_CAST_TO_ASCII
+)
+
+if(NOT MSVC)
+    target_compile_options(arp_front_io PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+endif()
+
+# 产品程序：前置进程。总是编出来。
+add_executable(arp_front src/front_main.cpp)
+target_link_libraries(arp_front PRIVATE arp_front_io Qt5::Core)
+set_target_properties(arp_front PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_compile_definitions(arp_front
+    PRIVATE
+        QT_NO_CAST_FROM_ASCII
+        QT_NO_CAST_TO_ASCII
+)
+if(NOT MSVC)
+    target_compile_options(arp_front PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+endif()
+
+# 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，并在这里注册成 CTest。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_loopback_check
+        tests/loopback_check_main.cpp
+        tests/loopback_check.h
+        tests/loopback_check.cpp
+        tests/peer_server.h
+        tests/peer_server.cpp
+        tests/check_config.h
+        tests/check_config.cpp
+    )
+    target_link_libraries(arp_front_loopback_check
+        PRIVATE
+            arp_front_io
+            arp_protocol_sim_peer
+    )
+    set_target_properties(arp_front_loopback_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_compile_definitions(arp_front_loopback_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_loopback_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_loopback COMMAND arp_front_loopback_check)
+endif()
+
+# 端到端自检：起实时库宿主和前置进程，检查断面、SOE 和双网切换。ctest 名 front_process，总超时 60 秒。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_process_check
+        tests/front_process_check_main.cpp
+        tests/front_process_check.h
+        tests/front_process_check.cpp
+        tests/peer_server.h
+        tests/peer_server.cpp
+        tests/check_config.h
+        tests/check_config.cpp
+    )
+    target_link_libraries(arp_front_process_check
+        PRIVATE
+            arp_front_io
+            arp_protocol_sim_peer
+            arp_rtdb
+    )
+    # 两个被测程序的路径由构建系统给，不写进源码。
+    target_compile_definitions(arp_front_process_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
+            ARP_FRONT_PATH="$<TARGET_FILE:arp_front>"
+    )
+    add_dependencies(arp_front_process_check arp_rtdbmng arp_front)
+    set_target_properties(arp_front_process_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_process_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_process COMMAND arp_front_process_check)
+    set_tests_properties(front_process PROPERTIES TIMEOUT 90)
+endif()
+
+# 遥控下行自检：进程内实时库加 IEC 104 仿真对端，核对选择、执行、超时、撤销。ctest 名 front_control。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_control_check
+        tests/control_check.cpp
+        tests/peer_server.h
+        tests/peer_server.cpp
+        tests/check_config.h
+        tests/check_config.cpp
+    )
+    target_link_libraries(arp_front_control_check
+        PRIVATE
+            arp_front_io
+            arp_protocol_sim_peer
+            arp_rtdb
+    )
+    target_compile_definitions(arp_front_control_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_control_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_control_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_control COMMAND arp_front_control_check)
+endif()

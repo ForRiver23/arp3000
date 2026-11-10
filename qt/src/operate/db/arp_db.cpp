@@ -4,7 +4,9 @@
 #include <QDir>
 #include <QFile>
 #include <QHash>
+#include <QStringList>
 #include <QTextStream>
+#include <QVector>
 
 #include <cstdlib>
 #include <exception>
@@ -128,6 +130,10 @@ bool parseIniFile(const QString &path, ArpDbConfig *config, QString *errorMessag
 
     for (int i = 0; i < kIniKeyCount; ++i) {
         const QString key = QLatin1String(kIniKeys[i]);
+        /* password_env 可以不写。不用口令的库（如 SQLite）不需要它。 */
+        if (key == QLatin1String("password_env")) {
+            continue;
+        }
         if (!values.contains(key)) {
             return setError(errorMessage, QString::fromUtf8("缺少配置项: %1").arg(key));
         }
@@ -146,7 +152,7 @@ bool parseIniFile(const QString &path, ArpDbConfig *config, QString *errorMessag
     if (parsed.library.isEmpty()) {
         return setError(errorMessage, QString::fromUtf8("配置项 library 为空"));
     }
-    if (!isEnvName(parsed.passwordEnv)) {
+    if (!parsed.passwordEnv.isEmpty() && !isEnvName(parsed.passwordEnv)) {
         return setError(errorMessage, QString::fromUtf8("password_env 不是合法的环境变量名"));
     }
 
@@ -188,6 +194,108 @@ bool apiComplete(const ArpDbApi *api) {
         && api->last_error != 0;
 }
 
+/* 按行切脚本：跳过空行和 -- 注释，语句以行末分号结束。一行不允许放两条语句。 */
+bool splitScript(const QString &path, QStringList *statements, QString *errorMessage) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return setError(errorMessage, QString::fromUtf8("无法读取脚本: %1").arg(path));
+    }
+    const QString text = QString::fromUtf8(file.readAll());
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    QString current;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString line = lines.at(i).trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1String("--"))) {
+            continue;
+        }
+        const bool ends = line.endsWith(QLatin1Char(';'));
+        const QString body = ends ? line.left(line.size() - 1) : line;
+        if (body.contains(QLatin1Char(';'))) {
+            return setError(errorMessage, QString::fromUtf8("脚本第 %1 行有多条语句").arg(i + 1));
+        }
+        if (ends) {
+            current += body;
+            statements->append(current.trimmed());
+            current.clear();
+        } else {
+            current += body + QLatin1Char(' ');
+        }
+    }
+    if (!current.trimmed().isEmpty()) {
+        return setError(errorMessage, QString::fromUtf8("脚本末尾语句缺少分号"));
+    }
+    return true;
+}
+
+/* 版本 2 的参数：指针指向 params 里的字节，调用期间 params 必须存活。 */
+QVector<ArpDbParam> rawParams(const QList<DbParam> &params) {
+    QVector<ArpDbParam> raw(params.size());
+    for (int i = 0; i < params.size(); ++i) {
+        const DbParam &param = params.at(i);
+        ArpDbParam &out = raw[i];
+        out.type = ARP_DB_PARAM_NULL;
+        out.reserved = 0;
+        out.length = 0;
+        out.data = 0;
+        out.integer = 0;
+        out.real = 0.0;
+        switch (param.kind) {
+        case DbParam::Text:
+            out.type = ARP_DB_PARAM_TEXT;
+            out.length = static_cast<size_t>(param.data.size());
+            out.data = param.data.constData();
+            break;
+        case DbParam::Bytes:
+            out.type = ARP_DB_PARAM_BYTES;
+            out.length = static_cast<size_t>(param.data.size());
+            out.data = param.data.constData();
+            break;
+        case DbParam::Integer:
+            out.type = ARP_DB_PARAM_INTEGER;
+            out.integer = static_cast<int64_t>(param.integer);
+            break;
+        case DbParam::Real:
+            out.type = ARP_DB_PARAM_REAL;
+            out.real = param.real;
+            break;
+        case DbParam::Null:
+        default:
+            break;
+        }
+    }
+    return raw;
+}
+
+/* 版本 2 的行回调：每列按类型取出，NULL 与空串、空二进制分开。 */
+int collectRowsV2(void *userData,
+                  int32_t columnCount,
+                  const char *const *columnNames,
+                  const ArpDbValue *values) {
+    (void)columnNames;
+    QList<DbRow> *rows = static_cast<QList<DbRow> *>(userData);
+    if (columnCount <= 0 || values == 0) {
+        rows->append(DbRow());
+        return 0;
+    }
+    DbRow row;
+    for (int i = 0; i < columnCount; ++i) {
+        const ArpDbValue &value = values[i];
+        DbValue cell;
+        if (value.type == ARP_DB_VALUE_BYTES) {
+            cell.kind = DbValue::Bytes;
+            cell.data = QByteArray(static_cast<const char *>(value.data),
+                                   static_cast<int>(value.length));
+        } else if (value.type == ARP_DB_VALUE_TEXT) {
+            cell.kind = DbValue::Text;
+            cell.data = QByteArray(static_cast<const char *>(value.data),
+                                   static_cast<int>(value.length));
+        }
+        row.append(cell);
+    }
+    rows->append(row);
+    return 0;
+}
+
 } // namespace
 
 const char ArpDb::kExampleIniPath[] = "qt/src/operate/db/database.ini.example";
@@ -195,6 +303,8 @@ const char ArpDb::kExampleIniPath[] = "qt/src/operate/db/database.ini.example";
 ArpDb::ArpDb()
     : m_library(0)
     , m_api(0)
+    , m_apiV2(0)
+    , m_apiVersion(0)
     , m_connection(0)
     , m_port(0)
     , m_loaded(false) {
@@ -212,6 +322,8 @@ void ArpDb::releaseSession() {
         api->destroy(api);
     }
     m_api = 0;
+    m_apiV2 = 0;
+    m_apiVersion = 0;
     delete m_library;
     m_library = 0;
     m_loaded = false;
@@ -262,10 +374,17 @@ bool ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QStri
                             .arg(QLatin1String(ARP_DB_CREATE_SYMBOL), fullName));
     }
 
+    /* 先要版本 2；驱动不支持时返回空指针，再要版本 1。 */
     ArpDbCreateFn createFn = reinterpret_cast<ArpDbCreateFn>(symbol);
     ArpDbApi *api = 0;
+    int version = 0;
     try {
-        api = createFn(ARP_DB_API_VERSION);
+        api = createFn(ARP_DB_API_VERSION_2);
+        version = ARP_DB_API_VERSION_2;
+        if (api == 0) {
+            api = createFn(ARP_DB_API_VERSION);
+            version = ARP_DB_API_VERSION;
+        }
     } catch (const std::exception &ex) {
         delete library;
         return setError(errorMessage, QString::fromUtf8("驱动创建异常: %1").arg(QString::fromUtf8(ex.what())));
@@ -276,9 +395,15 @@ bool ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QStri
 
     if (api == 0) {
         delete library;
-        return setError(errorMessage, QString::fromUtf8("驱动拒绝接口版本 %1").arg(ARP_DB_API_VERSION));
+        return setError(errorMessage,
+                        QString::fromUtf8("驱动拒绝接口版本 %1 与 %2").arg(ARP_DB_API_VERSION_2).arg(ARP_DB_API_VERSION));
     }
-    if (!apiComplete(api)) {
+    bool complete = apiComplete(api);
+    if (complete && version == ARP_DB_API_VERSION_2) {
+        const ArpDbApiV2 *v2 = reinterpret_cast<const ArpDbApiV2 *>(api);
+        complete = v2->exec_params != 0 && v2->query_params != 0;
+    }
+    if (!complete) {
         if (api->destroy != 0) {
             api->destroy(api);
         }
@@ -289,6 +414,8 @@ bool ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QStri
     releaseSession();
     m_library = library;
     m_api = api;
+    m_apiVersion = version;
+    m_apiV2 = version == ARP_DB_API_VERSION_2 ? reinterpret_cast<ArpDbApiV2 *>(api) : 0;
     m_driver = config.driver;
     m_libraryName = config.library;
     m_host = config.host;
@@ -311,10 +438,15 @@ bool ArpDb::open(QString *errorMessage) {
         return setError(errorMessage, QString::fromUtf8("需要先创建 QCoreApplication"));
     }
 
-    const QByteArray envName = m_passwordEnv.toUtf8();
-    const char *password = std::getenv(envName.constData());
-    if (password == 0) {
-        return setError(errorMessage, QString::fromUtf8("未设置环境变量: %1").arg(m_passwordEnv));
+    /* password_env 为空时口令是空串。写了名字时，该变量必须已设置。 */
+    static const char kNoPassword[] = "";
+    const char *password = kNoPassword;
+    if (!m_passwordEnv.isEmpty()) {
+        const QByteArray envName = m_passwordEnv.toUtf8();
+        password = std::getenv(envName.constData());
+        if (password == 0) {
+            return setError(errorMessage, QString::fromUtf8("未设置环境变量: %1").arg(m_passwordEnv));
+        }
     }
 
     if (m_connection != 0) {
@@ -396,6 +528,176 @@ bool ArpDb::exec(const QString &sql, QString *errorMessage) {
         errorMessage->clear();
     }
     return true;
+}
+
+bool ArpDb::execScript(const QString &path, int *statementCount, QString *errorMessage) {
+    QStringList statements;
+    if (!splitScript(path, &statements, errorMessage)) {
+        return false;
+    }
+    for (int i = 0; i < statements.size(); ++i) {
+        if (!exec(statements.at(i), errorMessage)) {
+            *errorMessage = QString::fromUtf8("第 %1 条语句失败: %2 (%3)")
+                                .arg(QString::number(i + 1), statements.at(i).left(60), *errorMessage);
+            return false;
+        }
+    }
+    if (statementCount != 0) {
+        *statementCount = statements.size();
+    }
+    return true;
+}
+
+int ArpDb::apiVersion() const {
+    return m_loaded ? m_apiVersion : 0;
+}
+
+bool ArpDb::execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage) {
+    if (!m_loaded || m_connection == 0) {
+        return setError(errorMessage, QString::fromUtf8("连接未打开"));
+    }
+    if (m_apiV2 == 0) {
+        return setError(errorMessage, QString::fromUtf8("驱动只支持 ABI 版本 1，不能参数化执行"));
+    }
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    const QVector<ArpDbParam> raw = rawParams(params);
+    int rc = ARP_DB_ERR_EXEC;
+    try {
+        rc = m_apiV2->exec_params(m_apiV2, m_connection, sqlUtf8.constData(), raw.constData(),
+                                  raw.size());
+    } catch (const std::exception &ex) {
+        return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(QString::fromUtf8(ex.what())));
+    } catch (...) {
+        return setError(errorMessage, QString::fromUtf8("执行失败"));
+    }
+    if (rc != ARP_DB_OK) {
+        QString detail = driverDetail(m_api, QString());
+        if (detail.isEmpty()) {
+            detail = QString::fromUtf8("错误码 %1").arg(rc);
+        }
+        return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(detail));
+    }
+    if (errorMessage != 0) {
+        errorMessage->clear();
+    }
+    return true;
+}
+
+bool ArpDb::queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
+                      QString *errorMessage) {
+    if (rows == 0) {
+        return setError(errorMessage, QString::fromUtf8("结果为空指针"));
+    }
+    rows->clear();
+    if (!m_loaded || m_connection == 0) {
+        return setError(errorMessage, QString::fromUtf8("连接未打开"));
+    }
+    if (m_apiV2 == 0) {
+        return setError(errorMessage, QString::fromUtf8("驱动只支持 ABI 版本 1，不能参数化查询"));
+    }
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    const QVector<ArpDbParam> raw = rawParams(params);
+    int rc = ARP_DB_ERR_QUERY;
+    try {
+        rc = m_apiV2->query_params(m_apiV2, m_connection, sqlUtf8.constData(), raw.constData(),
+                                   raw.size(), collectRowsV2, rows);
+    } catch (const std::exception &ex) {
+        return setError(errorMessage, QString::fromUtf8("查询失败: %1").arg(QString::fromUtf8(ex.what())));
+    } catch (...) {
+        return setError(errorMessage, QString::fromUtf8("查询失败"));
+    }
+    if (rc != ARP_DB_OK) {
+        QString detail = driverDetail(m_api, QString());
+        if (detail.isEmpty()) {
+            detail = QString::fromUtf8("错误码 %1").arg(rc);
+        }
+        rows->clear();
+        return setError(errorMessage, QString::fromUtf8("查询失败: %1").arg(detail));
+    }
+    if (errorMessage != 0) {
+        errorMessage->clear();
+    }
+    return true;
+}
+
+DbValue::DbValue()
+    : kind(Null) {
+}
+
+bool DbValue::isNull() const {
+    return kind == Null;
+}
+
+bool DbValue::isText() const {
+    return kind == Text;
+}
+
+bool DbValue::isBytes() const {
+    return kind == Bytes;
+}
+
+QString DbValue::text() const {
+    return kind == Text ? QString::fromUtf8(data) : QString();
+}
+
+QByteArray DbValue::bytes() const {
+    return kind == Bytes ? data : QByteArray();
+}
+
+DbValue DbValue::nullValue() {
+    return DbValue();
+}
+
+DbValue DbValue::textValue(const QString &value) {
+    DbValue out;
+    out.kind = Text;
+    out.data = value.toUtf8();
+    return out;
+}
+
+DbValue DbValue::bytesValue(const QByteArray &value) {
+    DbValue out;
+    out.kind = Bytes;
+    out.data = value;
+    return out;
+}
+
+DbParam::DbParam()
+    : kind(Null)
+    , integer(0)
+    , real(0.0) {
+}
+
+DbParam DbParam::nullParam() {
+    return DbParam();
+}
+
+DbParam DbParam::text(const QString &value) {
+    DbParam out;
+    out.kind = Text;
+    out.data = value.toUtf8();
+    return out;
+}
+
+DbParam DbParam::bytes(const QByteArray &value) {
+    DbParam out;
+    out.kind = Bytes;
+    out.data = value;
+    return out;
+}
+
+DbParam DbParam::integerParam(qint64 value) {
+    DbParam out;
+    out.kind = Integer;
+    out.integer = value;
+    return out;
+}
+
+DbParam DbParam::realParam(double value) {
+    DbParam out;
+    out.kind = Real;
+    out.real = value;
+    return out;
 }
 
 bool ArpDb::query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage) {

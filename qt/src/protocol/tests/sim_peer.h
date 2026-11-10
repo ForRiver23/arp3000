@@ -36,6 +36,9 @@ public:
     ~Iec104SimPeer();
 
     SessionError reply(const QByteArray& bytes, int netSide, qint64 nowMs, QVector<QByteArray>* out);
+    // 对端自发一条带时标的单点变位（COT 3），用于检查 SOE 通路。帧走对端自己的会话序号。
+    SessionError emitSinglePointTime(quint32 pointId, bool on, const QDateTime& time, qint64 nowMs,
+                                     QVector<QByteArray>* out);
 
 private:
     Iec104SimPeer(const Iec104SimPeer&);

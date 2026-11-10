@@ -1,0 +1,536 @@
+/*
+ * arp_hisstore_check：历史存储的自检。
+ *
+ * 用法：arp_hisstore_check <arp_rtdbmng> <arp_hisstore> <arp_db_sqlite 驱动路径>
+ *                          <01_schema.sql> <synthetic_fixture.sql> <hisstore_fixture.sql>
+ *       arp_hisstore_check --help | --version
+ *
+ * 先做不起进程的单元核对：曲线编码、日记录的首次有效采样、统计、整点值。
+ * 再起子进程：arp_rtdbmng 建共享段，本进程附着后写已知断面（点 1 有效、点 2 无效品质），
+ * 用加速时钟从 23:50 跑 arp_hisstore 过午夜，核对 HTDAYSTORE_DATA 的统计、时间、曲线和整点值；
+ * 再跑一次，核对是更新、不是重复插入。
+ * 夹具全部是合成数据。返回 0 表示通过。
+ */
+
+#include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/day_record.h"
+
+#include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/quality.h"
+
+#include "arp_db.h"
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDate>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QIODevice>
+#include <QList>
+#include <QProcess>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTime>
+#include <QtGlobal>
+
+#include <cstdio>
+
+namespace arp {
+namespace hisstore {
+
+namespace {
+
+const char kProgramName[] = "arp_hisstore_check";
+const char kVersionText[] = "arp_hisstore_check 1.0";
+const char kNullMarker[] = "<NULL>";
+
+/* 建库脚本 141 条，操作模块的合成夹具 16 条，历史存储登记 2 条。 */
+const int kSchemaStatements = 141;
+const int kOperateFixtureStatements = 16;
+const int kHisstoreFixtureStatements = 2;
+
+const int kDayCurveSlots = 288;
+const int kHours = 24;
+
+const int kStartTimeoutMs = 30000;
+
+int fail(const QString &message) {
+    std::fprintf(stderr, "%s: %s\n", kProgramName, message.toUtf8().constData());
+    return 1;
+}
+
+void printUsage() {
+    std::printf("用法: arp_hisstore_check <arp_rtdbmng> <arp_hisstore> <arp_db_sqlite 驱动路径>\n"
+                "                         <01_schema.sql> <synthetic_fixture.sql>"
+                " <hisstore_fixture.sql>\n"
+                "      arp_hisstore_check --help | --version\n"
+                "单元核对曲线编码和日统计，再起 arp_rtdbmng 与 arp_hisstore，核对 HTDAYSTORE_DATA。\n");
+}
+
+qint64 localMs(int year, int month, int day, int hour, int minute, int second) {
+    return QDateTime(QDate(year, month, day), QTime(hour, minute, second)).toMSecsSinceEpoch();
+}
+
+bool expectTrue(bool ok, const char *label, QString *error) {
+    if (ok) {
+        return true;
+    }
+    *error = QString::fromUtf8("%1: 条件不成立").arg(QString::fromUtf8(label));
+    return false;
+}
+
+bool expectNumber(double got, double want, const char *label, QString *error) {
+    if (got == want) {
+        return true;
+    }
+    *error = QString::fromUtf8("%1: 期望 %2，实际 %3")
+                 .arg(QString::fromUtf8(label)).arg(want).arg(got);
+    return false;
+}
+
+bool expectText(const QString &got, const QString &want, const char *label, QString *error) {
+    if (got == want) {
+        return true;
+    }
+    *error = QString::fromUtf8("%1: 期望 '%2'，实际 '%3'")
+                 .arg(QString::fromUtf8(label), want, got);
+    return false;
+}
+
+/* 库里的数值文本与期望值比较。 */
+bool expectNumberText(const QString &got, double want, const char *label, QString *error) {
+    bool ok = false;
+    const double value = got.toDouble(&ok);
+    if (!ok) {
+        *error = QString::fromUtf8("%1: 不是数值 '%2'").arg(QString::fromUtf8(label), got);
+        return false;
+    }
+    return expectNumber(value, want, label, error);
+}
+
+bool expectNull(const QString &got, const char *label, QString *error) {
+    return expectText(got, QString::fromLatin1(kNullMarker), label, error);
+}
+
+bool expectMissingAll(const QList<double> &values, const char *label, QString *error) {
+    for (int i = 0; i < values.size(); ++i) {
+        if (!CurveCodec::isMissing(values.at(i))) {
+            *error = QString::fromUtf8("%1: 第 %2 项应为缺数").arg(QString::fromUtf8(label))
+                         .arg(i);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* ---------- 单元核对：不起进程 ---------- */
+
+bool checkCurveCodec(QString *error) {
+    QList<double> values;
+    values << 1.5 << CurveCodec::missingValue() << -2.25;
+    const QByteArray blob = CurveCodec::encode(values);
+    QList<double> decoded;
+    if (!CurveCodec::decode(blob, &decoded) || decoded.size() != 3) {
+        *error = QStringLiteral("曲线编码往返失败");
+        return false;
+    }
+    if (!expectNumber(decoded.at(0), 1.5, "往返第 0 项", error)
+        || !expectTrue(CurveCodec::isMissing(decoded.at(1)), "往返第 1 项应为缺数", error)
+        || !expectNumber(decoded.at(2), -2.25, "往返第 2 项", error)) {
+        return false;
+    }
+    QByteArray badMagic = blob;
+    badMagic[0] = 0x00;
+    QList<double> unused;
+    if (CurveCodec::decode(badMagic, &unused)) {
+        *error = QStringLiteral("魔数不对的曲线不应解码成功");
+        return false;
+    }
+    if (CurveCodec::decode(blob.left(blob.size() - 1), &unused)) {
+        *error = QStringLiteral("截断的曲线不应解码成功");
+        return false;
+    }
+    if (CurveCodec::decode(blob + QByteArray(1, '\0'), &unused)) {
+        *error = QStringLiteral("末尾多出字节的曲线不应解码成功");
+        return false;
+    }
+    return true;
+}
+
+bool checkDayRecord(QString *error) {
+    const qint64 dayStart = localMs(2026, 11, 9, 0, 0, 0);
+    if (!expectTrue(DayRecord::dayStartOf(localMs(2026, 11, 9, 23, 50, 0)) == dayStart,
+                    "日起点应为当天本地零点", error)) {
+        return false;
+    }
+    DayRecord day(dayStart, 5);
+    if (!expectTrue(day.slotCount() == kDayCurveSlots, "5 分钟周期应有 288 个时段", error)) {
+        return false;
+    }
+    const qint64 slot286 = localMs(2026, 11, 9, 23, 50, 0);
+    const qint64 slot287 = localMs(2026, 11, 9, 23, 55, 0);
+    if (!day.addSample(slot286, 12.5, true)
+        || !day.addSample(slot286 + 30000, 99.0, false)
+        || !day.addSample(slot286 + 40000, 13.0, true)
+        || !day.addSample(slot287, 10.0, true)
+        || !expectTrue(!day.addSample(localMs(2026, 11, 10, 0, 0, 0), 1.0, true),
+                       "次日采样不应进入本日", error)) {
+        *error = QStringLiteral("采样应当成功");
+        return false;
+    }
+    if (!expectNumber(day.slotValue(286), 12.5, "时段 286 取首次有效值", error)
+        || !expectNumber(day.slotValue(287), 10.0, "时段 287", error)) {
+        return false;
+    }
+    const DayStats stats = day.stats();
+    if (!expectTrue(stats.hasValue, "应有统计值", error)
+        || !expectNumber(stats.maxValue, 12.5, "最大值", error)
+        || !expectTrue(stats.maxTimeMs == slot286, "最大值时间是时段起点", error)
+        || !expectNumber(stats.minValue, 10.0, "最小值", error)
+        || !expectTrue(stats.minTimeMs == slot287, "最小值时间是时段起点", error)
+        || !expectNumber(stats.avgValue, 11.25, "平均值", error)
+        || !expectNumber(stats.sumValue, 22.5, "累计值", error)) {
+        return false;
+    }
+    QList<double> curve;
+    QList<double> hourly;
+    if (!CurveCodec::decode(day.curveBlob(), &curve) || curve.size() != kDayCurveSlots
+        || !CurveCodec::decode(day.clockBlob(), &hourly) || hourly.size() != kHours) {
+        *error = QStringLiteral("曲线或整点值编码不对");
+        return false;
+    }
+    if (!expectNumber(hourly.at(23), 10.0, "23 点的整点值是该点最后一个有效时段", error)
+        || !expectTrue(CurveCodec::isMissing(hourly.at(0)), "0 点没有采样应为缺数", error)) {
+        return false;
+    }
+    QList<double> wrong;
+    wrong << 1.0;
+    return expectTrue(!day.restoreSlots(wrong), "点数不对的曲线不应恢复", error);
+}
+
+/* ---------- 进程核对 ---------- */
+
+QString uniqueInstance() {
+    return QStringLiteral("hischk%1").arg(QCoreApplication::applicationPid());
+}
+
+bool runToEnd(const QString &exe, const QStringList &args, QString *output, QString *error) {
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.start(exe, args);
+    if (!process.waitForStarted(kStartTimeoutMs)) {
+        *error = QStringLiteral("无法启动 %1").arg(exe);
+        return false;
+    }
+    if (!process.waitForFinished(kStartTimeoutMs)) {
+        process.kill();
+        process.waitForFinished(5000);
+        *error = QStringLiteral("%1 超时未退出").arg(exe);
+        return false;
+    }
+    *output = QString::fromUtf8(process.readAll());
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        *error = QStringLiteral("%1 退出码 %2: %3").arg(exe).arg(process.exitCode()).arg(*output);
+        return false;
+    }
+    return true;
+}
+
+bool attachWithWait(const QString &instance, QString *error) {
+    arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+    QElapsedTimer waited;
+    waited.start();
+    arp::rtdb::WriteStatus status = rtdb.attachShared(instance.toStdString());
+    while (status == arp::rtdb::kNoSegment && waited.elapsed() < kStartTimeoutMs) {
+        QThread::msleep(100);
+        status = rtdb.attachShared(instance.toStdString());
+    }
+    if (status != arp::rtdb::kOk) {
+        *error = QStringLiteral("附着实时库失败 status=%1").arg(static_cast<int>(status));
+        return false;
+    }
+    return true;
+}
+
+bool writeSnapshots(QString *error) {
+    arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::AnalogValue valid;
+    valid.YCSIGNALID = 1;
+    valid.REALVALUE = 12.5;
+    valid.STATUS = 0;
+    valid.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    arp::rtdb::AnalogValue invalid;
+    invalid.YCSIGNALID = 2;
+    invalid.REALVALUE = 999.0;
+    invalid.STATUS = scada::quality::Invalid;
+    invalid.CURRENTTIMETAG = valid.CURRENTTIMETAG;
+    if (rtdb.writeYc(valid) != arp::rtdb::kOk || rtdb.writeYc(invalid) != arp::rtdb::kOk) {
+        *error = QStringLiteral("写入断面失败");
+        return false;
+    }
+    return true;
+}
+
+/* 查询结果：NULL 写成 <NULL>，与空串区分。 */
+int collectRow(void *userData, int columnCount, const char *const *columnNames,
+               const char *const *values) {
+    (void)columnNames;
+    QList<QStringList> *rows = static_cast<QList<QStringList> *>(userData);
+    if (columnCount <= 0 || values == nullptr) {
+        return 0;
+    }
+    QStringList row;
+    for (int i = 0; i < columnCount; ++i) {
+        row << (values[i] == nullptr ? QString::fromLatin1(kNullMarker)
+                                     : QString::fromUtf8(values[i]));
+    }
+    rows->append(row);
+    return 0;
+}
+
+bool decodeHexCurve(const QString &hex, QList<double> *values, QString *error) {
+    const QByteArray blob = QByteArray::fromHex(hex.toLatin1());
+    if (!CurveCodec::decode(blob, values)) {
+        *error = QStringLiteral("库里的曲线不是版本 1 格式");
+        return false;
+    }
+    return true;
+}
+
+bool checkStoredRows(arp::ArpDb &db, QString *error) {
+    QList<QStringList> rows;
+    const QString sql = QStringLiteral(
+        "SELECT LINKID, YMD, MAXVALUE, MINVALUE, MAXTIME, MINTIME, AVGVALUE, SUMVALUE, "
+        "PEAKVALUE, VALLEYVALUE, HEX(CLOCKVALUE), HEX(CURVEVALUE) "
+        "FROM HTDAYSTORE_DATA ORDER BY LINKID, YMD");
+    if (!db.query(sql, collectRow, &rows, error)) {
+        return false;
+    }
+    if (!expectTrue(rows.size() == 4, "HTDAYSTORE_DATA 应有 4 行（2 点 x 2 日）", error)) {
+        *error = QStringLiteral("HTDAYSTORE_DATA 行数 %1，期望 4").arg(rows.size());
+        return false;
+    }
+    // 点 1，第一天：时段 286、287 有效，整点值 23 点。
+    const QStringList day1 = rows.at(0);
+    const QStringList day2 = rows.at(1);
+    if (!expectText(day1.at(0), QStringLiteral("1"), "点 1 的 LINKID", error)
+        || !expectText(day1.at(1), QStringLiteral("2026-11-09 00:00:00"), "第一天 YMD", error)
+        || !expectNumberText(day1.at(2), 12.5, "第一天 MAXVALUE", error)
+        || !expectNumberText(day1.at(3), 12.5, "第一天 MINVALUE", error)
+        || !expectText(day1.at(4), QStringLiteral("2026-11-09 23:50:00"), "第一天 MAXTIME", error)
+        || !expectText(day1.at(5), QStringLiteral("2026-11-09 23:50:00"), "第一天 MINTIME", error)
+        || !expectNumberText(day1.at(6), 12.5, "第一天 AVGVALUE", error)
+        || !expectNumberText(day1.at(7), 25.0, "第一天 SUMVALUE（两个有效时段）", error)) {
+        return false;
+    }
+    QList<double> curve1;
+    QList<double> clock1;
+    if (!decodeHexCurve(day1.at(11), &curve1, error) || !decodeHexCurve(day1.at(10), &clock1, error)
+        || !expectTrue(curve1.size() == kDayCurveSlots, "第一天曲线 288 点", error)
+        || !expectTrue(clock1.size() == kHours, "第一天整点值 24 项", error)
+        || !expectTrue(CurveCodec::isMissing(curve1.at(285)), "第一天 285 时段应为缺数", error)
+        || !expectNumber(curve1.at(286), 12.5, "第一天 286 时段", error)
+        || !expectNumber(curve1.at(287), 12.5, "第一天 287 时段", error)
+        || !expectNumber(clock1.at(23), 12.5, "第一天 23 点整点值", error)
+        || !expectTrue(CurveCodec::isMissing(clock1.at(0)), "第一天 0 点应为缺数", error)) {
+        return false;
+    }
+    // 点 1，第二天：午夜后的时段 0、1 有效。统计的时段数由曲线决定。
+    QList<double> curve2;
+    QList<double> clock2;
+    if (!decodeHexCurve(day2.at(11), &curve2, error) || !decodeHexCurve(day2.at(10), &clock2, error)
+        || !expectText(day2.at(1), QStringLiteral("2026-11-10 00:00:00"), "第二天 YMD", error)
+        || !expectNumberText(day2.at(2), 12.5, "第二天 MAXVALUE", error)
+        || !expectText(day2.at(4), QStringLiteral("2026-11-10 00:00:00"), "第二天 MAXTIME", error)
+        || !expectTrue(curve2.size() == kDayCurveSlots, "第二天曲线 288 点", error)
+        || !expectNumber(curve2.at(0), 12.5, "第二天 0 时段", error)
+        || !expectNumber(curve2.at(1), 12.5, "第二天 1 时段", error)
+        || !expectTrue(CurveCodec::isMissing(curve2.at(200)), "第二天 200 时段应为缺数", error)
+        || !expectNumber(clock2.at(0), 12.5, "第二天 0 点整点值", error)
+        || !expectTrue(CurveCodec::isMissing(clock2.at(1)), "第二天 1 点应为缺数", error)) {
+        return false;
+    }
+    int validSlots = 0;
+    for (int i = 0; i < curve2.size(); ++i) {
+        if (!CurveCodec::isMissing(curve2.at(i))) {
+            ++validSlots;
+        }
+    }
+    if (!expectNumberText(day2.at(7), 12.5 * validSlots, "第二天 SUMVALUE 等于有效时段之和", error)) {
+        return false;
+    }
+    // 点 2 一直是无效品质：没有统计，曲线和整点值全是缺数，但两天都有行。
+    for (int i = 2; i < 4; ++i) {
+        const QStringList row = rows.at(i);
+        QList<double> curve;
+        QList<double> hourly;
+        if (!expectText(row.at(0), QStringLiteral("2"), "点 2 的 LINKID", error)
+            || !expectNull(row.at(2), "点 2 MAXVALUE", error)
+            || !expectNull(row.at(4), "点 2 MAXTIME", error)
+            || !expectNull(row.at(6), "点 2 AVGVALUE", error)
+            || !expectNull(row.at(7), "点 2 SUMVALUE", error)
+            || !decodeHexCurve(row.at(11), &curve, error)
+            || !decodeHexCurve(row.at(10), &hourly, error)
+            || !expectMissingAll(curve, "点 2 曲线", error)
+            || !expectMissingAll(hourly, "点 2 整点值", error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool checkRerunKeepsRows(arp::ArpDb &db, QString *error) {
+    QList<QStringList> rows;
+    const QString countSql = QStringLiteral("SELECT COUNT(*) FROM HTDAYSTORE_DATA");
+    if (!db.query(countSql, collectRow, &rows, error)) {
+        return false;
+    }
+    if (!expectText(rows.at(0).at(0), QStringLiteral("4"), "重跑后行数不变", error)) {
+        return false;
+    }
+    QList<QStringList> day1;
+    const QString sql = QStringLiteral(
+        "SELECT SUMVALUE, MAXTIME FROM HTDAYSTORE_DATA "
+        "WHERE LINKID = 1 AND YMD = '2026-11-09 00:00:00'");
+    if (!db.query(sql, collectRow, &day1, error) || day1.size() != 1) {
+        *error = QStringLiteral("重跑后读第一天失败: %1").arg(*error);
+        return false;
+    }
+    return expectNumberText(day1.at(0).at(0), 25.0, "重跑后第一天 SUMVALUE", error)
+        && expectText(day1.at(0).at(1), QStringLiteral("2026-11-09 23:50:00"),
+                      "重跑后 MAXTIME", error);
+}
+
+int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const QString &driverPath,
+                     const QString &schemaPath, const QString &operateFixture,
+                     const QString &hisstoreFixture) {
+    QTemporaryDir tempDir;
+    if (!tempDir.isValid()) {
+        return fail(QStringLiteral("无法创建临时目录"));
+    }
+    const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("hisstore.sqlite"));
+    const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("hisstore.ini"));
+    QString body = QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                       .arg(driverPath, dbPath);
+    QFile iniFile(iniPath);
+    if (!iniFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return fail(QStringLiteral("无法写入临时配置"));
+    }
+    iniFile.write(body.toUtf8());
+    iniFile.close();
+
+    arp::ArpDb db;
+    QString error;
+    int statements = 0;
+    if (!db.loadFromIni(iniPath, &error) || !db.open(&error)
+        || !db.execScript(schemaPath, &statements, &error) || statements != kSchemaStatements
+        || !db.execScript(operateFixture, &statements, &error)
+        || statements != kOperateFixtureStatements
+        || !db.execScript(hisstoreFixture, &statements, &error)
+        || statements != kHisstoreFixtureStatements) {
+        return fail(QStringLiteral("建库或夹具失败: %1").arg(error));
+    }
+    db.close();
+
+    const QString instance = uniqueInstance();
+    QProcess rtdbProcess;
+    rtdbProcess.start(rtdbExe,
+                      QStringList() << QStringLiteral("--instance") << instance
+                                    << QStringLiteral("--analog") << QStringLiteral("16")
+                                    << QStringLiteral("--digital") << QStringLiteral("16")
+                                    << QStringLiteral("--run-for-ms") << QStringLiteral("120000"));
+    if (!rtdbProcess.waitForStarted(kStartTimeoutMs)) {
+        return fail(QStringLiteral("无法启动 %1").arg(rtdbExe));
+    }
+    int code = 0;
+    if (!attachWithWait(instance, &error) || !writeSnapshots(&error)) {
+        code = fail(error);
+    } else {
+        const QStringList hisArgs = QStringList()
+            << QStringLiteral("--instance") << instance
+            << QStringLiteral("--db-config") << iniPath
+            << QStringLiteral("--tick-ms") << QStringLiteral("50")
+            << QStringLiteral("--flush-ms") << QStringLiteral("1000")
+            << QStringLiteral("--clock-start-ms")
+            << QString::number(localMs(2026, 11, 9, 23, 50, 0))
+            << QStringLiteral("--clock-scale") << QStringLiteral("1000")
+            << QStringLiteral("--run-for-ms") << QStringLiteral("2000");
+        QString output;
+        if (!runToEnd(hisstoreExe, hisArgs, &output, &error)) {
+            code = fail(error);
+        } else if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
+            code = fail(error);
+        } else if (!checkStoredRows(db, &error)) {
+            code = fail(error);
+        } else {
+            // 重跑同一段：应当更新已有行，不再插入。
+            const QStringList rerunArgs = QStringList()
+                << hisArgs.mid(0, 12)
+                << QStringLiteral("--run-for-ms") << QStringLiteral("500");
+            QString rerunOutput;
+            if (!runToEnd(hisstoreExe, rerunArgs, &rerunOutput, &error)) {
+                code = fail(error);
+            } else if (!checkRerunKeepsRows(db, &error)) {
+                code = fail(error);
+            }
+        }
+        db.close();
+    }
+    arp::rtdb::RtdbMng::instance().close();
+    rtdbProcess.kill();
+    rtdbProcess.waitForFinished(5000);
+    return code;
+}
+
+int runHisstoreCheck(const QStringList &args) {
+    if (args.size() != 7) {
+        return fail(QStringLiteral("参数个数不对，用 --help 查看用法"));
+    }
+    const QString rtdbExe = args.at(1);
+    const QString hisstoreExe = args.at(2);
+    const QString driverPath = args.at(3);
+    const QString schemaPath = args.at(4);
+    const QString operateFixture = args.at(5);
+    const QString hisstoreFixture = args.at(6);
+
+    QString error;
+    if (!checkCurveCodec(&error) || !checkDayRecord(&error)) {
+        return fail(error);
+    }
+    const int code = runProcessChecks(rtdbExe, hisstoreExe, driverPath, schemaPath,
+                                      operateFixture, hisstoreFixture);
+    if (code != 0) {
+        return code;
+    }
+    std::printf("arp_hisstore_check ok\n");
+    return 0;
+}
+
+} // namespace
+
+/* 命令行入口的逻辑。--help、--version 输出到 stdout 并返回 0。 */
+int runHisstoreCheckMain(const QStringList &args) {
+    for (int i = 1; i < args.size(); ++i) {
+        if (args.at(i) == QLatin1String("--help")) {
+            printUsage();
+            return 0;
+        }
+        if (args.at(i) == QLatin1String("--version")) {
+            std::printf("%s\n", kVersionText);
+            return 0;
+        }
+    }
+    return runHisstoreCheck(args);
+}
+
+} // namespace hisstore
+} // namespace arp
+
+int main(int argc, char **argv) {
+    QCoreApplication application(argc, argv);
+    return arp::hisstore::runHisstoreCheckMain(QCoreApplication::arguments());
+}

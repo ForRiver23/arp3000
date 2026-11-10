@@ -9,14 +9,18 @@
  * driver 只作为配置记录，不参与选择库，也不传给 open。
  * 再次 loadFromIni 只有在新库加载成功后才替换当前会话。
  * 口令在 open 时从 password_env 命名的环境变量读取，不写入口令值。
+ * password_env 不写或为空时口令是空串，供不用口令的库（SQLite）使用；写了名字而变量未设置则报错。
  * 调用 open 之前需要已经创建 QCoreApplication。
  * 本类不是线程安全的。
  */
 
 #include "arp_db_api.h"
 
+#include <QByteArray>
 #include <QLibrary>
+#include <QList>
 #include <QString>
+#include <QtGlobal>
 
 namespace arp {
 
@@ -30,6 +34,47 @@ struct ArpDbConfig {
     QString user;
     QString passwordEnv;
 };
+
+/*
+ * 版本 2 的结果值。NULL、空串、空二进制三者用 kind 区分：
+ * Null 没有数据；Text 是 UTF-8，空串也是 Text；Bytes 是原始字节，空二进制也是 Bytes。
+ */
+struct DbValue {
+    enum Kind { Null, Text, Bytes };
+
+    Kind kind;
+    QByteArray data;
+
+    DbValue();
+    bool isNull() const;
+    bool isText() const;
+    bool isBytes() const;
+    QString text() const;
+    QByteArray bytes() const;
+
+    static DbValue nullValue();
+    static DbValue textValue(const QString &value);
+    static DbValue bytesValue(const QByteArray &value);
+};
+
+/* 版本 2 的绑定参数，按占位符 ? 的位置顺序给出。 */
+struct DbParam {
+    enum Kind { Null, Text, Bytes, Integer, Real };
+
+    Kind kind;
+    QByteArray data;
+    qint64 integer;
+    double real;
+
+    DbParam();
+    static DbParam nullParam();
+    static DbParam text(const QString &value);
+    static DbParam bytes(const QByteArray &value);
+    static DbParam integerParam(qint64 value);
+    static DbParam realParam(double value);
+};
+
+typedef QList<DbValue> DbRow;
 
 class ArpDb {
 public:
@@ -49,7 +94,15 @@ public:
     bool isOpen() const;
 
     bool exec(const QString &sql, QString *errorMessage);
+    /* 逐条执行一个脚本文件。每条语句以行末分号结束，空行和 -- 注释跳过。statementCount 可为空。 */
+    bool execScript(const QString &path, int *statementCount, QString *errorMessage);
     bool query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage);
+
+    /* 下面的方法需要 ABI 版本 2：驱动不支持时返回错误。apiVersion() 是 1 或 2，未加载时为 0。 */
+    int apiVersion() const;
+    bool execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage);
+    bool queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
+                   QString *errorMessage);
 
     QString driver() const;
     QString libraryName() const;
@@ -66,6 +119,8 @@ private:
 
     QLibrary *m_library;
     ArpDbApi *m_api;
+    ArpDbApiV2 *m_apiV2;
+    int m_apiVersion;
     ArpDbConnection *m_connection;
     QString m_driver;
     QString m_libraryName;

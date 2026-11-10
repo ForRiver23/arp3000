@@ -1,0 +1,166 @@
+#include "arp/front/tcp_client_transport.h"
+
+#include <QtNetwork/QTcpSocket>
+
+#include "arp/protocol/port_link.h"
+
+namespace arp {
+namespace front {
+
+TcpClientTransport::TcpClientTransport(QObject* parent)
+    : ByteTransport(parent),
+      m_socket(new QTcpSocket(this)),
+      m_reconnectTimer(),
+      m_address(),
+      m_port(0),
+      m_reconnectMs(kDefaultReconnectMs),
+      m_wanted(false),
+      m_opened(false)
+{
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
+    connect(m_socket, SIGNAL(connected()), this, SLOT(onConnected()));
+    connect(m_socket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
+    connect(m_socket, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
+    connect(m_socket, SIGNAL(error(QAbstractSocket::SocketError)), this, SLOT(onSocketError()));
+}
+
+TcpClientTransport::~TcpClientTransport()
+{
+    m_wanted = false;
+    m_reconnectTimer.stop();
+}
+
+void TcpClientTransport::setEndpoint(const QString& address, int port)
+{
+    m_address = address;
+    m_port = port;
+}
+
+void TcpClientTransport::setEndpointFromNetLink(const protocol::NetLink& link)
+{
+    setEndpoint(link.activeAddress(), link.paraNetPort);
+}
+
+QString TcpClientTransport::address() const
+{
+    return m_address;
+}
+
+int TcpClientTransport::port() const
+{
+    return m_port;
+}
+
+void TcpClientTransport::setReconnectIntervalMs(int ms)
+{
+    m_reconnectMs = ms;
+    if (m_reconnectMs <= 0) {
+        m_reconnectTimer.stop();
+    }
+}
+
+int TcpClientTransport::reconnectIntervalMs() const
+{
+    return m_reconnectMs;
+}
+
+void TcpClientTransport::open()
+{
+    m_wanted = true;
+    if (m_opened || m_socket->state() != QAbstractSocket::UnconnectedState) {
+        return;
+    }
+    connectNow();
+}
+
+void TcpClientTransport::close()
+{
+    m_wanted = false;
+    m_reconnectTimer.stop();
+    if (m_socket->state() != QAbstractSocket::UnconnectedState) {
+        m_socket->abort();
+    }
+    if (m_opened) {
+        m_opened = false;
+        emit disconnected();
+    }
+}
+
+bool TcpClientTransport::isOpen() const
+{
+    return m_opened;
+}
+
+qint64 TcpClientTransport::write(const QByteArray& bytes)
+{
+    if (!m_opened) {
+        setErrorText(tr("连接未建立，无法发送"));
+        return -1;
+    }
+    const qint64 written = m_socket->write(bytes);
+    if (written < 0) {
+        setErrorText(m_socket->errorString());
+    }
+    return written;
+}
+
+void TcpClientTransport::connectNow()
+{
+    if (m_address.isEmpty() || m_port <= 0 || m_port > 65535) {
+        setErrorText(tr("网口地址或端口无效"));
+        return;
+    }
+    m_socket->connectToHost(m_address, static_cast<quint16>(m_port));
+}
+
+void TcpClientTransport::scheduleReconnect()
+{
+    if (!m_wanted || m_reconnectMs <= 0) {
+        return;
+    }
+    m_reconnectTimer.start(m_reconnectMs);
+}
+
+void TcpClientTransport::onConnected()
+{
+    m_opened = true;
+    emit opened();
+}
+
+void TcpClientTransport::onDisconnected()
+{
+    const bool wasOpen = m_opened;
+    m_opened = false;
+    if (wasOpen) {
+        emit disconnected();
+    }
+    scheduleReconnect();
+}
+
+void TcpClientTransport::onReadyRead()
+{
+    const QByteArray bytes = m_socket->readAll();
+    if (!bytes.isEmpty()) {
+        emit bytesReceived(bytes);
+    }
+}
+
+void TcpClientTransport::onSocketError()
+{
+    setErrorText(m_socket->errorString());
+    if (m_socket->state() == QAbstractSocket::UnconnectedState) {
+        scheduleReconnect();
+    }
+}
+
+void TcpClientTransport::onReconnectTimer()
+{
+    if (!m_wanted || m_opened || m_socket->state() != QAbstractSocket::UnconnectedState) {
+        return;
+    }
+    connectNow();
+}
+
+}  // namespace front
+}  // namespace arp
