@@ -20,6 +20,7 @@ add_executable(arp_client
     src/client_check.cpp
     src/run_window.cpp
     src/sld_view.cpp
+    src/alarm_model.cpp
     src/alarm_window.cpp
     src/login_dialog.cpp
     src/palette.cpp

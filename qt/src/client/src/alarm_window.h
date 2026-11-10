@@ -1,30 +1,68 @@
 #ifndef ARP_CLIENT_ALARM_WINDOW_H
 #define ARP_CLIENT_ALARM_WINDOW_H
 
-#include <QString>
+#include "alarm_model.h"
+
+#include <QAbstractButton>
+#include <QList>
 #include <QWidget>
 
-class QTableWidget;
+class QLabel;
+class QTableView;
+class QToolButton;
 
 namespace arp {
 namespace client {
 
-/* 告警窗口：列出未复归与已恢复的告警。颜色只作辅助，状态以文字为准。 */
+// 告警窗底部的分类页签：左侧状态灯（有未确认为红，否则绿）加分类名。
+class AlarmCategoryTab : public QAbstractButton {
+    Q_OBJECT
+
+public:
+    AlarmCategoryTab(AlarmCategory category, QWidget *parent = nullptr);
+    AlarmCategory category() const { return m_category; }
+    void setAlarming(bool alarming);
+    bool alarming() const { return m_alarming; }
+    QSize sizeHint() const override;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    AlarmCategory m_category;
+    bool m_alarming;
+};
+
+// 告警框（docs/ui/alarm-window.md）：独立弹窗，与主接线图解耦。
 class AlarmWindow : public QWidget {
     Q_OBJECT
 
 public:
     explicit AlarmWindow(QWidget *parent = nullptr);
 
+    // 「未复归」在告警框里按「未确认」计。
     bool hasUnrestored() const;
     int unrestoredCount() const;
     void loadSampleAlarms();
+    AlarmModel *model() const { return m_model; }
+
+private slots:
+    void onAckAll();
+    void onPauseToggled(bool paused);
+    void onSave();
+    void onSortToggled(bool on);
+    void onCategoryClicked();
+    void onRowActivated(const QModelIndex &index);
+    void refreshCounts();
 
 private:
-    void setSampleRow(int row, const QString &object, const QString &event,
-                      bool open, bool low, const QString &value);
+    QToolButton *addTool(QWidget *bar, int standardIcon, const QString &text, const QString &tip);
 
-    QTableWidget *m_table;
+    AlarmModel *m_model;
+    QTableView *m_table;
+    QLabel *m_summary;
+    QToolButton *m_pause;
+    QList<AlarmCategoryTab *> m_tabs;
 };
 
 } // namespace client

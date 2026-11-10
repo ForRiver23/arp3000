@@ -59,7 +59,7 @@ RunWindow::RunWindow(QWidget *parent)
     m_alarms->setWindowFlags(Qt::Window);
     m_alarms->setWindowTitle(tr("告警窗口"));
     const QFontMetrics alarmMetrics(m_alarms->font());
-    m_alarms->resize(alarmMetrics.averageCharWidth() * 96, alarmMetrics.height() * 18);
+    m_alarms->resize(alarmMetrics.averageCharWidth() * 130, alarmMetrics.height() * 24);
 
     buildTaskbar();
     refreshSessionUi();
