@@ -75,11 +75,11 @@ QString beginSql(const arp::db::Database *db)
 } // namespace
 
 ImportDbBackend::ImportDbBackend()
-    : kind_(ImportDbBackendKind::Memory)
-    , open_(false)
-    , memory_(new ImportMemoryDb())
-    , arpDb_(0)
-    , arpTransaction_(false)
+    : m_kind(ImportDbBackendKind::Memory)
+    , m_open(false)
+    , m_memory(new ImportMemoryDb())
+    , m_arpDb(0)
+    , m_arpTransaction(false)
 {
 }
 
@@ -90,21 +90,21 @@ ImportDbBackend::~ImportDbBackend()
 
 ImportDbBackendKind ImportDbBackend::kind() const
 {
-    return kind_;
+    return m_kind;
 }
 
 bool ImportDbBackend::isOpen() const
 {
-    return open_;
+    return m_open;
 }
 
 bool ImportDbBackend::openMemory(QString *errorMessage)
 {
     Q_UNUSED(errorMessage);
     close();
-    kind_ = ImportDbBackendKind::Memory;
-    memory_.reset(new ImportMemoryDb());
-    open_ = true;
+    m_kind = ImportDbBackendKind::Memory;
+    m_memory.reset(new ImportMemoryDb());
+    m_open = true;
     return true;
 }
 
@@ -117,9 +117,9 @@ bool ImportDbBackend::openArpDb(arp::db::Database *db, QString *errorMessage)
         return false;
     }
     close();
-    kind_ = ImportDbBackendKind::ArpDb;
-    arpDb_ = db;
-    open_ = true;
+    m_kind = ImportDbBackendKind::ArpDb;
+    m_arpDb = db;
+    m_open = true;
     if (errorMessage != 0) {
         errorMessage->clear();
     }
@@ -128,83 +128,83 @@ bool ImportDbBackend::openArpDb(arp::db::Database *db, QString *errorMessage)
 
 void ImportDbBackend::close()
 {
-    if (arpTransaction_ && arpDb_ != 0) {
+    if (m_arpTransaction && m_arpDb != 0) {
         QString ignored;
-        arpDb_->exec(QLatin1String("ROLLBACK"), &ignored);
+        m_arpDb->exec(QLatin1String("ROLLBACK"), &ignored);
     }
-    arpTransaction_ = false;
-    arpDb_ = 0;
-    open_ = false;
-    if (memory_.isNull()) {
-        memory_.reset(new ImportMemoryDb());
+    m_arpTransaction = false;
+    m_arpDb = 0;
+    m_open = false;
+    if (m_memory.isNull()) {
+        m_memory.reset(new ImportMemoryDb());
     }
-    kind_ = ImportDbBackendKind::Memory;
+    m_kind = ImportDbBackendKind::Memory;
 }
 
 bool ImportDbBackend::beginTransaction(QString *errorMessage)
 {
-    if (!open_) {
+    if (!m_open) {
         if (errorMessage != 0) {
             *errorMessage = importTr("后端未打开");
         }
         return false;
     }
-    if (kind_ == ImportDbBackendKind::ArpDb && arpDb_ != 0) {
-        if (arpTransaction_) {
+    if (m_kind == ImportDbBackendKind::ArpDb && m_arpDb != 0) {
+        if (m_arpTransaction) {
             if (errorMessage != 0) {
                 *errorMessage = importTr("事务已经开始");
             }
             return false;
         }
-        const QString sql = beginSql(arpDb_);
-        if (!sql.isEmpty() && !arpDb_->exec(sql, errorMessage)) {
+        const QString sql = beginSql(m_arpDb);
+        if (!sql.isEmpty() && !m_arpDb->exec(sql, errorMessage)) {
             return false;
         }
-        arpTransaction_ = true;
+        m_arpTransaction = true;
         return true;
     }
-    return memory_->beginTransaction();
+    return m_memory->beginTransaction();
 }
 
 bool ImportDbBackend::commit(QString *errorMessage)
 {
-    if (!open_) {
+    if (!m_open) {
         if (errorMessage != 0) {
             *errorMessage = importTr("后端未打开");
         }
         return false;
     }
-    if (kind_ == ImportDbBackendKind::ArpDb && arpDb_ != 0) {
-        if (!arpTransaction_) {
+    if (m_kind == ImportDbBackendKind::ArpDb && m_arpDb != 0) {
+        if (!m_arpTransaction) {
             if (errorMessage != 0) {
                 *errorMessage = importTr("没有开始事务");
             }
             return false;
         }
         /* 提交失败时保留事务标记，调用方随后的 rollback 会发出 ROLLBACK。 */
-        if (!arpDb_->exec(QLatin1String("COMMIT"), errorMessage)) {
+        if (!m_arpDb->exec(QLatin1String("COMMIT"), errorMessage)) {
             return false;
         }
-        arpTransaction_ = false;
+        m_arpTransaction = false;
         return true;
     }
-    return memory_->commit();
+    return m_memory->commit();
 }
 
 void ImportDbBackend::rollback()
 {
-    if (kind_ == ImportDbBackendKind::ArpDb && arpDb_ != 0) {
-        if (arpTransaction_) {
+    if (m_kind == ImportDbBackendKind::ArpDb && m_arpDb != 0) {
+        if (m_arpTransaction) {
             QString ignored;
-            arpDb_->exec(QLatin1String("ROLLBACK"), &ignored);
-            arpTransaction_ = false;
+            m_arpDb->exec(QLatin1String("ROLLBACK"), &ignored);
+            m_arpTransaction = false;
         }
         return;
     }
-    if (memory_.isNull()) {
+    if (m_memory.isNull()) {
         return;
     }
-    memory_->rollback();
+    m_memory->rollback();
 }
 
 /* 同主键的行存在则 UPDATE，否则 INSERT；值全部走 v2 参数绑定。 */
@@ -240,7 +240,7 @@ bool ImportDbBackend::upsertArpDb(const ImportRow &row, QString *errorMessage)
     QList<DbRow> found;
     const QString probeSql = QLatin1String("SELECT ") + quoted(pkName) + QLatin1String(" FROM ")
         + quoted(table) + QLatin1String(" WHERE ") + quoted(pkName) + QLatin1String(" = ?");
-    if (!arpDb_->queryRows(probeSql, probeParams, &found, errorMessage)) {
+    if (!m_arpDb->queryRows(probeSql, probeParams, &found, errorMessage)) {
         return false;
     }
 
@@ -272,26 +272,26 @@ bool ImportDbBackend::upsertArpDb(const ImportRow &row, QString *errorMessage)
         sql = QLatin1String("UPDATE ") + quoted(table) + QLatin1String(" SET ") + assigns.join(QLatin1String(", "))
             + QLatin1String(" WHERE ") + quoted(pkName) + QLatin1String(" = ?");
     }
-    return arpDb_->execParams(sql, params, errorMessage);
+    return m_arpDb->execParams(sql, params, errorMessage);
 }
 
 bool ImportDbBackend::upsertRow(const ImportRow &row, QString *errorMessage)
 {
-    if (!open_) {
+    if (!m_open) {
         if (errorMessage != 0) {
             *errorMessage = importTr("后端未打开");
         }
         return false;
     }
-    if (kind_ == ImportDbBackendKind::ArpDb && arpDb_ != 0) {
+    if (m_kind == ImportDbBackendKind::ArpDb && m_arpDb != 0) {
         return upsertArpDb(row, errorMessage);
     }
-    return memory_->upsertRow(row, errorMessage);
+    return m_memory->upsertRow(row, errorMessage);
 }
 
 ImportMemoryDb *ImportDbBackend::memoryDb()
 {
-    return memory_.data();
+    return m_memory.data();
 }
 
 ImportDbBackend *ImportDbBackend::createDefault(QString *errorMessage)

@@ -71,7 +71,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         self_check.cpp
         demo_data.cpp
     )
-    target_link_libraries(arp_dbmaint_flow_check PRIVATE arp_dbmaint Qt5::Core Qt5::Widgets)
+    target_link_libraries(arp_dbmaint_flow_check PRIVATE arp_dbmaint arp_core Qt5::Core Qt5::Widgets)
     arp_dbmaint_cxx11(arp_dbmaint_flow_check)
     arp_dbmaint_reject_sql(arp_dbmaint_flow_check)
 

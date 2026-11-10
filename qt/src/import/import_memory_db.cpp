@@ -5,45 +5,45 @@ namespace arp {
 namespace import {
 
 ImportMemoryDb::ImportMemoryDb()
-    : inTransaction_(false)
+    : m_inTransaction(false)
 {
 }
 
 void ImportMemoryDb::clear()
 {
-    tables_.clear();
-    snapshot_.clear();
-    inTransaction_ = false;
+    m_tables.clear();
+    m_snapshot.clear();
+    m_inTransaction = false;
 }
 
 bool ImportMemoryDb::beginTransaction()
 {
-    if (inTransaction_) {
+    if (m_inTransaction) {
         return false;
     }
-    snapshot_ = tables_;
-    inTransaction_ = true;
+    m_snapshot = m_tables;
+    m_inTransaction = true;
     return true;
 }
 
 bool ImportMemoryDb::commit()
 {
-    if (!inTransaction_) {
+    if (!m_inTransaction) {
         return false;
     }
-    snapshot_.clear();
-    inTransaction_ = false;
+    m_snapshot.clear();
+    m_inTransaction = false;
     return true;
 }
 
 void ImportMemoryDb::rollback()
 {
-    if (!inTransaction_) {
+    if (!m_inTransaction) {
         return;
     }
-    tables_ = snapshot_;
-    snapshot_.clear();
-    inTransaction_ = false;
+    m_tables = m_snapshot;
+    m_snapshot.clear();
+    m_inTransaction = false;
 }
 
 QString ImportMemoryDb::normalizePk(const QString &pk)
@@ -53,13 +53,13 @@ QString ImportMemoryDb::normalizePk(const QString &pk)
 
 ImportMemoryDb::RowMap &ImportMemoryDb::tableMap(AllowedTable table)
 {
-    return tables_[static_cast<int>(table)];
+    return m_tables[static_cast<int>(table)];
 }
 
 const ImportMemoryDb::RowMap &ImportMemoryDb::tableMap(AllowedTable table) const
 {
-    QHash<int, RowMap>::const_iterator it = tables_.constFind(static_cast<int>(table));
-    if (it == tables_.constEnd()) {
+    QHash<int, RowMap>::const_iterator it = m_tables.constFind(static_cast<int>(table));
+    if (it == m_tables.constEnd()) {
         static const RowMap kEmpty;
         return kEmpty;
     }

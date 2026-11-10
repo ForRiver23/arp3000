@@ -43,11 +43,11 @@ public:
 private:
     bool upsertArpDb(const ImportRow &row, QString *errorMessage);
 
-    ImportDbBackendKind kind_;
-    bool open_;
-    QScopedPointer<ImportMemoryDb> memory_;
-    arp::db::Database *arpDb_;
-    bool arpTransaction_;
+    ImportDbBackendKind m_kind;
+    bool m_open;
+    QScopedPointer<ImportMemoryDb> m_memory;
+    arp::db::Database *m_arpDb;
+    bool m_arpTransaction;
 
     ImportDbBackend(const ImportDbBackend &);
     ImportDbBackend &operator=(const ImportDbBackend &);

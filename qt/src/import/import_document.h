@@ -38,10 +38,10 @@ public:
     QList<QStringList> previewLines(int maxRows) const;
 
 private:
-    ImportSourceKind sourceKind_;
-    QString sourcePath_;
-    QStringList sourceColumns_;
-    QList<ImportRow> rows_;
+    ImportSourceKind m_sourceKind;
+    QString m_sourcePath;
+    QStringList m_sourceColumns;
+    QList<ImportRow> m_rows;
 };
 
 } // namespace import

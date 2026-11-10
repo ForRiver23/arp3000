@@ -10,6 +10,9 @@
 
 #include "arp/db/database.h"
 
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -18,6 +21,9 @@
 #include <QString>
 
 #include <cstdio>
+#include <iostream>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -83,13 +89,21 @@ QString unitName(arp::db::Database &db, int id)
 
 int main(int argc, char **argv)
 {
-    QCoreApplication app(argc, argv);
-    if (argc < 3) {
-        std::printf("用法: arp_import_db_check <驱动路径> <01_schema.sql>\n");
-        return 2;
+    arp::core::setupConsoleUtf8();
+    arp::core::Cli cli(std::string("arp_import_db_check"),
+                       std::string("用法：arp_import_db_check <驱动路径> <01_schema.sql>"));
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
     }
-    const QString driverPath = QString::fromUtf8(argv[1]);
-    const QString schemaPath = QString::fromUtf8(argv[2]);
+    const std::vector<std::string> &rest = cli.positional();
+    if (rest.size() < 2) {
+        cli.printHelp(std::cerr);
+        return arp::core::kExitUsage;
+    }
+    QCoreApplication app(argc, argv);
+    const QString driverPath = QString::fromUtf8(rest.at(0).c_str());
+    const QString schemaPath = QString::fromUtf8(rest.at(1).c_str());
     const QString base = QDir::tempPath() + QLatin1String("/arp-import-db-")
         + QString::number(QCoreApplication::applicationPid());
     const QString dbPath = base + QLatin1String(".db");

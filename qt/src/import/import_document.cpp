@@ -4,74 +4,74 @@ namespace arp {
 namespace import {
 
 ImportDocument::ImportDocument()
-    : sourceKind_(ImportSourceKind::Csv)
+    : m_sourceKind(ImportSourceKind::Csv)
 {
 }
 
 ImportSourceKind ImportDocument::sourceKind() const
 {
-    return sourceKind_;
+    return m_sourceKind;
 }
 
 void ImportDocument::setSourceKind(ImportSourceKind kind)
 {
-    sourceKind_ = kind;
+    m_sourceKind = kind;
 }
 
 QString ImportDocument::sourcePath() const
 {
-    return sourcePath_;
+    return m_sourcePath;
 }
 
 void ImportDocument::setSourcePath(const QString &path)
 {
-    sourcePath_ = path;
+    m_sourcePath = path;
 }
 
 QStringList ImportDocument::sourceColumns() const
 {
-    return sourceColumns_;
+    return m_sourceColumns;
 }
 
 void ImportDocument::setSourceColumns(const QStringList &columns)
 {
-    sourceColumns_ = columns;
+    m_sourceColumns = columns;
 }
 
 void ImportDocument::appendRow(const ImportRow &row)
 {
-    rows_.append(row);
+    m_rows.append(row);
 }
 
 QList<ImportRow> ImportDocument::rows() const
 {
-    return rows_;
+    return m_rows;
 }
 
 void ImportDocument::clearRows()
 {
-    rows_.clear();
+    m_rows.clear();
 }
 
 QStringList ImportDocument::previewHeaders() const
 {
-    if (!sourceColumns_.isEmpty()) {
-        return sourceColumns_;
+    if (!m_sourceColumns.isEmpty()) {
+        return m_sourceColumns;
     }
-    if (rows_.isEmpty()) {
+    if (m_rows.isEmpty()) {
         return QStringList();
     }
-    return rows_.first().columnNames();
+    return m_rows.first().columnNames();
 }
 
 QList<QStringList> ImportDocument::previewLines(int maxRows) const
 {
     QList<QStringList> lines;
     const QStringList headers = previewHeaders();
-    const int limit = maxRows < rows_.size() ? maxRows : rows_.size();
+    const int limit = maxRows < m_rows.size() ? maxRows : m_rows.size();
     for (int i = 0; i < limit; ++i) {
         QStringList line;
-        const ImportRow &row = rows_.at(i);
+        const ImportRow &row = m_rows.at(i);
         for (int c = 0; c < headers.size(); ++c) {
             line.append(row.value(headers.at(c)).toString());
         }
