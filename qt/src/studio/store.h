@@ -10,7 +10,7 @@
 #include <QVector>
 
 namespace arp {
-namespace db { class ArpDb; }
+namespace db { class Database; }
 }
 
 namespace arp {
@@ -48,8 +48,8 @@ public:
     bool connectDb(const QString& iniPath, QString* error);
     void disconnectDb();
     bool dbBacked() const;
-    /* 接上的 arp::db::ArpDb，不转让所有权；没有接库时为空。导入等模块用它接同一个库。 */
-    arp::db::ArpDb* database() const;
+    /* 接上的 arp::db::Database，不转让所有权；没有接库时为空。导入等模块用它接同一个库。 */
+    arp::db::Database* database() const;
 
     int columnIndex(const QString& table, const QString& column) const;
     int rowCount(const QString& table) const;
@@ -105,7 +105,7 @@ private:
     QSet<QString> m_replaced;
     int m_externalTouches;
     bool m_externalMessage;
-    arp::db::ArpDb* m_arpDb;
+    arp::db::Database* m_arpDb;
 };
 
 }  // namespace studio

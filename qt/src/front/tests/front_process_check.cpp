@@ -7,7 +7,7 @@
 #include <QtNetwork/QHostAddress>
 
 #include "arp/rtdb/rtdb_mng.h"
-#include "arp_db.h"
+#include "arp/db/database.h"
 #include "arp/front/testing/check_config.h"
 #include "arp/front/testing/peer_server.h"
 
@@ -196,7 +196,7 @@ bool FrontProcessCheck::writeConfig()
         << "user=\n";
     file.close();
 
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     if (!db.loadFromIni(m_iniPath, &error) || !db.open(&error)) {
         writeErrorLine(kProcessCheckName, error);

@@ -12,7 +12,7 @@
 #include "arp/hisstore/store_units.h"
 #include "arp/rtdb/rtdb_mng.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -281,7 +281,7 @@ int runHisstore(const Options &options) {
         return kExitAttach;
     }
 
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     if (!db.loadFromIni(options.dbConfig, &error) || !db.open(&error)) {
         logWarning(QStringLiteral("数据库不可用: %1").arg(error));

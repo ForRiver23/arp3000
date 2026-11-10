@@ -1,6 +1,6 @@
 #include "db_self_check.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 #include "sample_data.h"
 #include "schema.h"
 #include "store.h"
@@ -63,7 +63,7 @@ QString firstDifference(const StudioStore& left, const StudioStore& right) {
 int runChecks(const QString& iniPath, const QString& schemaPath, QString* failure) {
     QString error;
     {
-        arp::db::ArpDb builder;
+        arp::db::Database builder;
         int statements = 0;
         if (!builder.loadFromIni(iniPath, &error) || !builder.open(&error)
             || !builder.execScript(schemaPath, &statements, &error)) {

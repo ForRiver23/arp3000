@@ -8,7 +8,7 @@
 
 namespace arp {
 
-namespace db { class ArpDb; }
+namespace db { class Database; }
 
 namespace import {
 
@@ -17,8 +17,8 @@ enum class ImportDbBackendKind {
     ArpDb
 };
 
-/* 默认是内存假库。openArpDb 之后经 arp::db::ArpDb 真实写库，写入用 v2 参数绑定。
- * 传入的 arp::db::ArpDb 归调用方所有，必须比这个后端的连接活得久。 */
+/* 默认是内存假库。openArpDb 之后经 arp::db::Database 真实写库，写入用 v2 参数绑定。
+ * 传入的 arp::db::Database 归调用方所有，必须比这个后端的连接活得久。 */
 class ImportDbBackend {
 public:
     ImportDbBackend();
@@ -28,7 +28,7 @@ public:
     bool isOpen() const;
 
     bool openMemory(QString *errorMessage);
-    bool openArpDb(arp::db::ArpDb *db, QString *errorMessage);
+    bool openArpDb(arp::db::Database *db, QString *errorMessage);
     void close();
 
     bool beginTransaction(QString *errorMessage);
@@ -46,7 +46,7 @@ private:
     ImportDbBackendKind kind_;
     bool open_;
     QScopedPointer<ImportMemoryDb> memory_;
-    arp::db::ArpDb *arpDb_;
+    arp::db::Database *arpDb_;
     bool arpTransaction_;
 
     ImportDbBackend(const ImportDbBackend &);

@@ -7,7 +7,7 @@
 #include <QVector>
 
 #if defined(ARP_DBCFG_WITH_ARP_DB)
-#include "arp_db.h"
+#include "arp/db/database.h"
 #endif
 
 namespace arp {
@@ -24,9 +24,9 @@ QString escapeSqlLiteral(const QString &value)
     return escaped;
 }
 
-class ArpDbBackend : public DbCfgBackend {
+class DatabaseBackend : public DbCfgBackend {
 public:
-    explicit ArpDbBackend(const QString &iniPath, const QString &libraryDir)
+    explicit DatabaseBackend(const QString &iniPath, const QString &libraryDir)
         : m_iniPath(iniPath)
         , m_libraryDir(libraryDir) {
     }
@@ -98,7 +98,7 @@ public:
 
     bool testConnection(QString *errorMessage)
     {
-        arp::db::ArpDb probe;
+        arp::db::Database probe;
         QString error;
         if (!probe.loadFromIni(m_iniPath, m_libraryDir, &error)) {
             if (errorMessage != 0) {
@@ -239,7 +239,7 @@ public:
 private:
     QString m_iniPath;
     QString m_libraryDir;
-    arp::db::ArpDb m_db;
+    arp::db::Database m_db;
     mutable QMutex m_mutex;
 };
 
@@ -250,7 +250,7 @@ private:
 DbCfgBackend *createArpLiveBackend(const QString &iniPath, const QString &libraryDir)
 {
 #if defined(ARP_DBCFG_WITH_ARP_DB)
-    ArpDbBackend *backend = new ArpDbBackend(iniPath, libraryDir);
+    DatabaseBackend *backend = new DatabaseBackend(iniPath, libraryDir);
     backend->setLocation(iniPath, libraryDir);
     return backend;
 #else

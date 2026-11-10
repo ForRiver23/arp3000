@@ -1,5 +1,5 @@
-#ifndef ARP_DB_H
-#define ARP_DB_H
+#ifndef ARP_DB_DATABASE_H
+#define ARP_DB_DATABASE_H
 
 /*
  * arp_db 的 C++11 包装，只依赖 Qt 5 Core。
@@ -14,7 +14,7 @@
  * 本类不是线程安全的。
  */
 
-#include "arp_db_api.h"
+#include "arp/db/arp_db_api.h"
 
 #include <QByteArray>
 #include <QLibrary>
@@ -25,15 +25,6 @@
 namespace arp {
 
 /* 连接配置。没有口令字段，口令只在 open 时从 passwordEnv 读出。 */
-struct ArpDbConfig {
-    QString driver;
-    QString library;
-    QString host;
-    int port = 0;
-    QString database;
-    QString user;
-    QString passwordEnv;
-};
 
 /*
  * 版本 2 的结果值。NULL、空串、空二进制三者用 kind 区分：
@@ -76,18 +67,28 @@ struct DbParam {
 
 typedef QList<DbValue> DbRow;
 
-/* 数据库连接。归 arp::db 命名空间；旧名 arp::ArpDb 已全部改为 arp::db::ArpDb。 */
+/* 数据库连接，类名 arp::db::Database。 */
 namespace db {
 
-class ArpDb {
+struct DatabaseConfig {
+    QString driver;
+    QString library;
+    QString host;
+    int port = 0;
+    QString database;
+    QString user;
+    QString passwordEnv;
+};
+
+class Database {
 public:
     /* 相对源码根目录的配置样例：qt/src/operate/db/database.ini.example。 */
     static const char kExampleIniPath[];
 
-    ArpDb();
-    ~ArpDb();
+    Database();
+    ~Database();
 
-    static bool loadConfig(const QString &iniPath, ArpDbConfig *config, QString *errorMessage);
+    static bool loadConfig(const QString &iniPath, DatabaseConfig *config, QString *errorMessage);
 
     bool loadFromIni(const QString &iniPath, QString *errorMessage);
     bool loadFromIni(const QString &iniPath, const QString &libraryDir, QString *errorMessage);
@@ -116,8 +117,8 @@ public:
     QString passwordEnv() const;
 
 private:
-    ArpDb(const ArpDb &) = delete;
-    ArpDb &operator=(const ArpDb &) = delete;
+    Database(const Database &) = delete;
+    Database &operator=(const Database &) = delete;
     void releaseSession();
 
     QLibrary *m_library;
@@ -139,4 +140,4 @@ private:
 
 } // namespace arp
 
-#endif
+#endif  // ARP_DB_DATABASE_H

@@ -4,12 +4,12 @@
  * 用法：arp_db_sqlite_check <arp_db_sqlite 驱动路径> <01_schema.sql> <synthetic_fixture.sql>
  *       arp_db_sqlite_check --help | --version
  *
- * 流程：在临时目录写一份 ini，用 arp::db::ArpDb 经 QLibrary 加载驱动并走 C ABI，
+ * 流程：在临时目录写一份 ini，用 arp::db::Database 经 QLibrary 加载驱动并走 C ABI，
  * 逐条执行建库脚本，核对 139 张表和 2 个视图，再写入合成夹具并查询核对。
  * 夹具是虚构数据，站名、间隔名等都是测试名。返回 0 表示通过。
  */
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -93,8 +93,8 @@ bool writeIni(const QString &path,
     return true;
 }
 
-/* C ABI 的 exec 一次只跑一条语句，脚本拆分和逐条执行由 arp::db::ArpDb::execScript 完成。 */
-bool runScript(arp::db::ArpDb &db, const QString &path, int *count, QString *error) {
+/* C ABI 的 exec 一次只跑一条语句，脚本拆分和逐条执行由 arp::db::Database::execScript 完成。 */
+bool runScript(arp::db::Database &db, const QString &path, int *count, QString *error) {
     return db.execScript(path, count, error);
 }
 
@@ -119,7 +119,7 @@ int collectRow(void *userData,
     return 0;
 }
 
-bool queryRows(arp::db::ArpDb &db, const QString &sql, QList<QStringList> *rows, QString *error) {
+bool queryRows(arp::db::Database &db, const QString &sql, QList<QStringList> *rows, QString *error) {
     rows->clear();
     return db.query(sql, collectRow, rows, error);
 }
@@ -137,7 +137,7 @@ bool sameRows(const QStringList &a, const QStringList &b) {
     return true;
 }
 
-bool checkExpectation(arp::db::ArpDb &db, const Expectation &item, QString *error) {
+bool checkExpectation(arp::db::Database &db, const Expectation &item, QString *error) {
     QList<QStringList> rows;
     if (!queryRows(db, item.sql, &rows, error)) {
         *error = QString::fromUtf8("%1: 查询失败 %2").arg(item.label, *error);
@@ -157,7 +157,7 @@ bool checkExpectation(arp::db::ArpDb &db, const Expectation &item, QString *erro
     return true;
 }
 
-bool checkAll(arp::db::ArpDb &db, const QList<Expectation> &items, QString *error) {
+bool checkAll(arp::db::Database &db, const QList<Expectation> &items, QString *error) {
     for (int i = 0; i < items.size(); ++i) {
         if (!checkExpectation(db, items.at(i), error)) {
             return false;
@@ -232,7 +232,7 @@ QList<Expectation> fixtureExpectations() {
 }
 
 /* 在临时目录写 ini，经 QLibrary 加载驱动，打开库。 */
-bool openDatabase(arp::db::ArpDb &db,
+bool openDatabase(arp::db::Database &db,
                   const QString &driverPath,
                   const QString &dbPath,
                   const QString &iniPath,
@@ -250,7 +250,7 @@ bool openDatabase(arp::db::ArpDb &db,
     return db.open(error);
 }
 
-bool buildSchema(arp::db::ArpDb &db, const QString &schemaPath, QString *error) {
+bool buildSchema(arp::db::Database &db, const QString &schemaPath, QString *error) {
     int statements = 0;
     if (!runScript(db, schemaPath, &statements, error)) {
         *error = QStringLiteral("建库脚本: ") + *error;
@@ -265,7 +265,7 @@ bool buildSchema(arp::db::ArpDb &db, const QString &schemaPath, QString *error) 
     return checkAll(db, schemaExpectations(), error);
 }
 
-bool loadFixture(arp::db::ArpDb &db, const QString &fixturePath, QString *error) {
+bool loadFixture(arp::db::Database &db, const QString &fixturePath, QString *error) {
     int statements = 0;
     if (!runScript(db, fixturePath, &statements, error)) {
         *error = QStringLiteral("合成夹具: ") + *error;
@@ -281,7 +281,7 @@ bool loadFixture(arp::db::ArpDb &db, const QString &fixturePath, QString *error)
 }
 
 /* 出错路径：查不存在的表必须失败，并且给出错误文本。 */
-bool checkErrorPath(arp::db::ArpDb &db, QString *error) {
+bool checkErrorPath(arp::db::Database &db, QString *error) {
     QList<QStringList> unused;
     QString message;
     const QString missingTable = QStringLiteral("SELECT * FROM NO_SUCH_TABLE_FOR_CHECK");
@@ -305,7 +305,7 @@ bool expectTrue(bool ok, const char *label, QString *error) {
 }
 
 /* 版本 2：参数绑定与二进制往返。单引号、问号、中文、0 字节、空串、空二进制、NULL 都要分得开。 */
-bool checkBinaryAndParams(arp::db::ArpDb &db, QString *error) {
+bool checkBinaryAndParams(arp::db::Database &db, QString *error) {
     if (db.apiVersion() != 2) {
         *error = QStringLiteral("驱动应当报告 ABI 版本 2，实际 %1").arg(db.apiVersion());
         return false;
@@ -380,7 +380,7 @@ bool checkMissingPasswordVariable(const QString &driverPath,
     if (!writeIni(iniPath, driverPath, dbPath, variable, error)) {
         return false;
     }
-    arp::db::ArpDb db;
+    arp::db::Database db;
     if (!db.loadFromIni(iniPath, error)) {
         return false;
     }
@@ -405,7 +405,7 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
     const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("synthetic_arp.sqlite"));
     const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("sqlite_check.ini"));
 
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     if (!openDatabase(db, driverPath, dbPath, iniPath, &error)
         || !buildSchema(db, schemaPath, &error)

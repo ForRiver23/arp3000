@@ -13,11 +13,11 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_acquire STATIC
     arp_acquire.cpp
-    acquire_tables.h
-    front_tables.h
-    iec61850_tables.h
-    dispatch_tables.h
-    history_tables.h
+    include/arp/acquire/acquire_tables.h
+    include/arp/acquire/front_tables.h
+    include/arp/acquire/iec61850_tables.h
+    include/arp/acquire/dispatch_tables.h
+    include/arp/acquire/history_tables.h
 )
 
 set_target_properties(arp_acquire PROPERTIES
@@ -27,7 +27,7 @@ set_target_properties(arp_acquire PROPERTIES
 )
 
 target_include_directories(arp_acquire PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(arp_acquire PUBLIC Qt5::Core)

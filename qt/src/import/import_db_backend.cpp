@@ -2,7 +2,7 @@
 #include "import_allowed_tables.h"
 #include "import_translate.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QList>
 #include <QStringList>
@@ -60,7 +60,7 @@ DbParam paramOf(const QVariant &value)
 }
 
 /* 开始事务的语句随驱动不同。Oracle、达梦这类驱动不需要显式开始，只发 COMMIT / ROLLBACK。 */
-QString beginSql(const arp::db::ArpDb *db)
+QString beginSql(const arp::db::Database *db)
 {
     const QString driver = db->driver().toLower();
     if (driver == QLatin1String("sqlite")) {
@@ -108,7 +108,7 @@ bool ImportDbBackend::openMemory(QString *errorMessage)
     return true;
 }
 
-bool ImportDbBackend::openArpDb(arp::db::ArpDb *db, QString *errorMessage)
+bool ImportDbBackend::openArpDb(arp::db::Database *db, QString *errorMessage)
 {
     if (db == 0 || !db->isOpen()) {
         if (errorMessage != 0) {

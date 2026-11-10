@@ -1,7 +1,7 @@
 #ifndef ARP_SQL_DRIVER_IMPL_H
 #define ARP_SQL_DRIVER_IMPL_H
 
-#include "arp_db_api.h"
+#include "arp/db/arp_db_api.h"
 
 /*
  * 三个驱动共用的 Qt SQL 实现。

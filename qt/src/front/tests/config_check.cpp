@@ -9,7 +9,7 @@
 
 #include "arp/config/config_loader.h"
 #include "arp/config/config_lookup.h"
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
@@ -165,7 +165,7 @@ bool runCheck(const QString &driverPath, const QString &schemaPath, const QStrin
     if (!writeDbIni(iniPath, driverPath, dbPath)) {
         return fail("无法写入临时配置");
     }
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
         std::fprintf(stderr, "%s: %s\n", kCheckName, error.toUtf8().constData());

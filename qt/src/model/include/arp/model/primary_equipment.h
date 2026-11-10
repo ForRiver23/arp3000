@@ -1,7 +1,7 @@
 #ifndef ARP_MODEL_PRIMARY_EQUIPMENT_H
 #define ARP_MODEL_PRIMARY_EQUIPMENT_H
 
-#include "record.h"
+#include "arp/model/record.h"
 
 #include <QString>
 #include <QDateTime>

@@ -1,4 +1,4 @@
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -73,7 +73,7 @@ QString scrubPassword(QString text, const QString &password) {
     return text;
 }
 
-bool parseIniFile(const QString &path, ArpDbConfig *config, QString *errorMessage) {
+bool parseIniFile(const QString &path, db::DatabaseConfig *config, QString *errorMessage) {
     if (path.isEmpty()) {
         return setError(errorMessage, QString::fromUtf8("配置文件路径为空"));
     }
@@ -139,7 +139,7 @@ bool parseIniFile(const QString &path, ArpDbConfig *config, QString *errorMessag
         }
     }
 
-    ArpDbConfig parsed;
+    db::DatabaseConfig parsed;
     parsed.driver = values.value(QLatin1String("driver"));
     parsed.library = values.value(QLatin1String("library"));
     parsed.host = values.value(QLatin1String("host"));
@@ -194,32 +194,55 @@ bool apiComplete(const ArpDbApi *api) {
         && api->last_error != 0;
 }
 
-/* 按行切脚本：跳过空行和 -- 注释，语句以行末分号结束。一行不允许放两条语句。 */
+/*
+ * 切脚本：语句以不在单引号里的分号结束。单引号内的分号原样保留，'' 是引号转义。
+ * 行首的 -- 是注释（不在引号里时）。一行可以有多条语句。引号没闭合或末尾缺分号都报错。
+ */
 bool splitScript(const QString &path, QStringList *statements, QString *errorMessage) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         return setError(errorMessage, QString::fromUtf8("无法读取脚本: %1").arg(path));
     }
     const QString text = QString::fromUtf8(file.readAll());
-    const QStringList lines = text.split(QLatin1Char('\n'));
+    const int size = text.size();
     QString current;
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString line = lines.at(i).trimmed();
-        if (line.isEmpty() || line.startsWith(QLatin1String("--"))) {
+    bool inQuote = false;
+    bool lineHead = true;
+    for (int i = 0; i < size; ++i) {
+        const QChar c = text.at(i);
+        if (!inQuote && lineHead && c == QLatin1Char('-') && i + 1 < size
+            && text.at(i + 1) == QLatin1Char('-')) {
+            while (i + 1 < size && text.at(i + 1) != QLatin1Char('\n')) {
+                ++i;
+            }
             continue;
         }
-        const bool ends = line.endsWith(QLatin1Char(';'));
-        const QString body = ends ? line.left(line.size() - 1) : line;
-        if (body.contains(QLatin1Char(';'))) {
-            return setError(errorMessage, QString::fromUtf8("脚本第 %1 行有多条语句").arg(i + 1));
+        if (c == QLatin1Char('\n')) {
+            current += inQuote ? c : QLatin1Char(' ');
+            lineHead = true;
+            continue;
         }
-        if (ends) {
-            current += body;
+        if (c == QLatin1Char('\'')) {
+            if (inQuote && i + 1 < size && text.at(i + 1) == QLatin1Char('\'')) {
+                current += QLatin1String("''");
+                ++i;
+                lineHead = false;
+                continue;
+            }
+            inQuote = !inQuote;
+        } else if (!inQuote && c == QLatin1Char(';')) {
             statements->append(current.trimmed());
             current.clear();
-        } else {
-            current += body + QLatin1Char(' ');
+            lineHead = true;
+            continue;
         }
+        if (!c.isSpace()) {
+            lineHead = false;
+        }
+        current += c;
+    }
+    if (inQuote) {
+        return setError(errorMessage, QString::fromUtf8("脚本里有没闭合的单引号"));
     }
     if (!current.trimmed().isEmpty()) {
         return setError(errorMessage, QString::fromUtf8("脚本末尾语句缺少分号"));
@@ -298,9 +321,9 @@ int collectRowsV2(void *userData,
 
 } // namespace
 
-const char arp::db::ArpDb::kExampleIniPath[] = "qt/src/operate/db/database.ini.example";
+const char arp::db::Database::kExampleIniPath[] = "qt/src/operate/db/database.ini.example";
 
-arp::db::ArpDb::ArpDb()
+arp::db::Database::Database()
     : m_library(0)
     , m_api(0)
     , m_apiV2(0)
@@ -310,11 +333,11 @@ arp::db::ArpDb::ArpDb()
     , m_loaded(false) {
 }
 
-arp::db::ArpDb::~ArpDb() {
+arp::db::Database::~Database() {
     releaseSession();
 }
 
-void arp::db::ArpDb::releaseSession() {
+void arp::db::Database::releaseSession() {
     close();
     if (m_api != 0 && m_api->destroy != 0) {
         ArpDbApi *api = m_api;
@@ -329,23 +352,23 @@ void arp::db::ArpDb::releaseSession() {
     m_loaded = false;
 }
 
-void arp::db::ArpDb::close() {
+void arp::db::Database::close() {
     if (m_api != 0 && m_connection != 0 && m_api->close != 0) {
         m_api->close(m_api, m_connection);
     }
     m_connection = 0;
 }
 
-bool arp::db::ArpDb::loadConfig(const QString &iniPath, ArpDbConfig *config, QString *errorMessage) {
+bool arp::db::Database::loadConfig(const QString &iniPath, db::DatabaseConfig *config, QString *errorMessage) {
     return parseIniFile(iniPath, config, errorMessage);
 }
 
-bool arp::db::ArpDb::loadFromIni(const QString &iniPath, QString *errorMessage) {
+bool arp::db::Database::loadFromIni(const QString &iniPath, QString *errorMessage) {
     return loadFromIni(iniPath, QString(), errorMessage);
 }
 
-bool arp::db::ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QString *errorMessage) {
-    ArpDbConfig config;
+bool arp::db::Database::loadFromIni(const QString &iniPath, const QString &libraryDir, QString *errorMessage) {
+    db::DatabaseConfig config;
     if (!parseIniFile(iniPath, &config, errorMessage)) {
         return false;
     }
@@ -430,7 +453,7 @@ bool arp::db::ArpDb::loadFromIni(const QString &iniPath, const QString &libraryD
     return true;
 }
 
-bool arp::db::ArpDb::open(QString *errorMessage) {
+bool arp::db::Database::open(QString *errorMessage) {
     if (!m_loaded || m_api == 0 || m_api->open == 0) {
         return setError(errorMessage, QString::fromUtf8("数据库模块尚未加载"));
     }
@@ -500,11 +523,11 @@ bool arp::db::ArpDb::open(QString *errorMessage) {
     return true;
 }
 
-bool arp::db::ArpDb::isOpen() const {
+bool arp::db::Database::isOpen() const {
     return m_connection != 0;
 }
 
-bool arp::db::ArpDb::exec(const QString &sql, QString *errorMessage) {
+bool arp::db::Database::exec(const QString &sql, QString *errorMessage) {
     if (!m_loaded || m_api == 0 || m_connection == 0 || m_api->exec == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
     }
@@ -530,7 +553,7 @@ bool arp::db::ArpDb::exec(const QString &sql, QString *errorMessage) {
     return true;
 }
 
-bool arp::db::ArpDb::execScript(const QString &path, int *statementCount, QString *errorMessage) {
+bool arp::db::Database::execScript(const QString &path, int *statementCount, QString *errorMessage) {
     QStringList statements;
     if (!splitScript(path, &statements, errorMessage)) {
         return false;
@@ -548,11 +571,11 @@ bool arp::db::ArpDb::execScript(const QString &path, int *statementCount, QStrin
     return true;
 }
 
-int arp::db::ArpDb::apiVersion() const {
+int arp::db::Database::apiVersion() const {
     return m_loaded ? m_apiVersion : 0;
 }
 
-bool arp::db::ArpDb::execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage) {
+bool arp::db::Database::execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage) {
     if (!m_loaded || m_connection == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
     }
@@ -583,7 +606,7 @@ bool arp::db::ArpDb::execParams(const QString &sql, const QList<DbParam> &params
     return true;
 }
 
-bool arp::db::ArpDb::queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
+bool arp::db::Database::queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
                       QString *errorMessage) {
     if (rows == 0) {
         return setError(errorMessage, QString::fromUtf8("结果为空指针"));
@@ -700,7 +723,7 @@ DbParam DbParam::realParam(double value) {
     return out;
 }
 
-bool arp::db::ArpDb::query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage) {
+bool arp::db::Database::query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage) {
     if (!m_loaded || m_api == 0 || m_connection == 0 || m_api->query == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
     }
@@ -729,31 +752,31 @@ bool arp::db::ArpDb::query(const QString &sql, ArpDbRowCallback callback, void *
     return true;
 }
 
-QString arp::db::ArpDb::driver() const {
+QString arp::db::Database::driver() const {
     return m_driver;
 }
 
-QString arp::db::ArpDb::libraryName() const {
+QString arp::db::Database::libraryName() const {
     return m_libraryName;
 }
 
-QString arp::db::ArpDb::host() const {
+QString arp::db::Database::host() const {
     return m_host;
 }
 
-int arp::db::ArpDb::port() const {
+int arp::db::Database::port() const {
     return m_port;
 }
 
-QString arp::db::ArpDb::databaseName() const {
+QString arp::db::Database::databaseName() const {
     return m_database;
 }
 
-QString arp::db::ArpDb::user() const {
+QString arp::db::Database::user() const {
     return m_user;
 }
 
-QString arp::db::ArpDb::passwordEnv() const {
+QString arp::db::Database::passwordEnv() const {
     return m_passwordEnv;
 }
 

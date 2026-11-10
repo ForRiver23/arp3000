@@ -1,7 +1,7 @@
 #include "alarm_feed.h"
 
 #include "arp/realtime/live_data_source.h"
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QDateTime>
 
@@ -52,7 +52,7 @@ AlarmEvent makeEvent(qint64 localId, qint64 tag, const QDateTime &time, const QS
     return event;
 }
 
-bool queryRows(arp::db::ArpDb *db, const QString &sql, qint64 lastId, QList<DbRow> *rows)
+bool queryRows(arp::db::Database *db, const QString &sql, qint64 lastId, QList<DbRow> *rows)
 {
     QString error;
     return db->queryRows(sql, QList<DbParam>() << DbParam::integerParam(lastId), rows, &error);
@@ -81,7 +81,7 @@ AlarmFeed::~AlarmFeed()
 {
 }
 
-DbAlarmFeed::DbAlarmFeed(arp::db::ArpDb *db, const QHash<qint64, int> &signalTypeByYx,
+DbAlarmFeed::DbAlarmFeed(arp::db::Database *db, const QHash<qint64, int> &signalTypeByYx,
                          arp::realtime::LiveDataSource *ackSource)
     : m_db(db),
       m_signalTypes(signalTypeByYx),

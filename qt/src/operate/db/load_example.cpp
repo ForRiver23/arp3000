@@ -1,4 +1,4 @@
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QCoreApplication>
 #include <QTextStream>
@@ -30,7 +30,7 @@ int main(int argc, char **argv) {
         libraryDir = args.at(2);
     }
 
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     if (!db.loadFromIni(iniPath, libraryDir, &error)) {
         err << error << QLatin1Char('\n');

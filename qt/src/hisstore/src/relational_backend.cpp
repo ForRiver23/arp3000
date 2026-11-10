@@ -4,7 +4,7 @@
 #include "arp/hisstore/day_record.h"
 #include "arp/hisstore/store_units.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include "arp/scada/quality.h"
 
@@ -111,7 +111,7 @@ QList<HistoryPoint> minutePoints(const QByteArray &blob, qint64 startMs, qint64 
 
 } // namespace
 
-RelationalBackend::RelationalBackend(arp::db::ArpDb *db)
+RelationalBackend::RelationalBackend(arp::db::Database *db)
     : m_db(db)
 {
 }

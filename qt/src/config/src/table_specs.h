@@ -1,12 +1,12 @@
 #ifndef ARP_CONFIG_TABLE_SPECS_H
 #define ARP_CONFIG_TABLE_SPECS_H
 
-#include "front_tables.h"
-#include "history_tables.h"
+#include "arp/acquire/front_tables.h"
+#include "arp/acquire/history_tables.h"
 #include "sysinfo_types.h"
-#include "primary_equipment.h"
-#include "signal_calc.h"
-#include "unit_device.h"
+#include "arp/model/primary_equipment.h"
+#include "arp/model/signal_calc.h"
+#include "arp/model/unit_device.h"
 #include "picture_types.h"
 #include "sign_types.h"
 #include "arp/symbols/symbol_tables.h"

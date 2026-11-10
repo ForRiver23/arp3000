@@ -4,7 +4,7 @@
 
 #include "arp_canvas/mock_canvas_data.h"
 #include "arp_canvas/runtime_catalog_loader.h"
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -135,7 +135,7 @@ int main(int argc, char **argv)
         arp::canvas::RuntimeCatalog catalog;
         if (!dbConfig.isEmpty()) {
             /* 运行目录来自配置库；装入失败直接报错退出，不退回样例目录。 */
-            arp::db::ArpDb db;
+            arp::db::Database db;
             QString dbError;
             if (!db.loadFromIni(dbConfig, &dbError) || !db.open(&dbError)
                 || !arp::canvas::loadRuntimeCatalog(db, arp::canvas::MockCanvasData::pictureFileName(),

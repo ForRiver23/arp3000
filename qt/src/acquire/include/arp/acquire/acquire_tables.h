@@ -7,9 +7,9 @@
 // 时间用 QDateTime，文本用 QString，二进制用 QByteArray。
 // 成员只对应本表列。注释不写凭据、地址字面量或具体厂站名称。
 
-#include "front_tables.h"
-#include "iec61850_tables.h"
-#include "dispatch_tables.h"
-#include "history_tables.h"
+#include "arp/acquire/front_tables.h"
+#include "arp/acquire/iec61850_tables.h"
+#include "arp/acquire/dispatch_tables.h"
+#include "arp/acquire/history_tables.h"
 
 #endif

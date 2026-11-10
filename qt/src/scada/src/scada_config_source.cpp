@@ -5,7 +5,7 @@
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 namespace arp {
 namespace scada {
@@ -144,7 +144,7 @@ RtControl toControl(const config::ConfigRow<arp::RTCONTROL> &source)
 
 }  // namespace
 
-bool ScadaConfigSource::load(arp::db::ArpDb *db, ScadaRuntime *runtime, QString *error)
+bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QString *error)
 {
     if (db == nullptr || runtime == nullptr) {
         if (error != nullptr) {
