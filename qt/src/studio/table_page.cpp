@@ -18,6 +18,9 @@
 #include <QTableView>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace studio {
+
 TablePage::TablePage(StudioStore* store, const QString& table, int filterMode, QWidget* parent)
     : QWidget(parent),
       m_store(store),
@@ -359,3 +362,7 @@ void PageSet::changeEvent(QEvent* event) {
         m_tabs->setTabText(i, tableLabel(page->objectName().mid(prefix.size())));
     }
 }
+
+}  // namespace studio
+}  // namespace arp
+

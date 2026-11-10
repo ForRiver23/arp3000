@@ -6,6 +6,9 @@
 
 #include <QStringList>
 
+namespace arp {
+namespace studio {
+
 bool isPasswordColumn(const QString& table, const QString& column);
 bool isHiddenAddress(const QString& table, const QString& column);
 QString passwordMark();
@@ -15,5 +18,9 @@ QString commitPassword(const QString& original, const QString& typed, bool clear
 StudioTone toneForCell(const QString& column, const QString& value);
 QString presentationText(const ColumnDef& column, const QString& table, const QString& stored);
 QStringList studioMessageCategories();
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

@@ -14,6 +14,9 @@ class QSplitter;
 class QStackedWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
+namespace arp {
+namespace studio {
+
 class AccessPage;
 class NodePage;
 class PageSet;
@@ -83,5 +86,9 @@ private:
     bool m_initialSize;
     bool m_ratioApplied;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

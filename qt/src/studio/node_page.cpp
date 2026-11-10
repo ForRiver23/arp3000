@@ -16,6 +16,9 @@
 #include <QTableView>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace studio {
+
 NodePage::NodePage(StudioStore* store, QWidget* parent)
     : QWidget(parent),
       m_store(store),
@@ -221,3 +224,7 @@ void NodePage::onSwap() {
         box.exec();
     }
 }
+
+}  // namespace studio
+}  // namespace arp
+

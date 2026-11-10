@@ -3,6 +3,9 @@
 #include "store.h"
 #include "studio_ui.h"
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 int findRow(const StudioStore* store, const char* table, const char* column, const QString& id) {
@@ -198,3 +201,7 @@ MenuGrant resolveMenu(const StudioStore* store, const QString& personId) {
     grantPage(&grant, PageRealtime, points, points && oper);
     return grant;
 }
+
+}  // namespace studio
+}  // namespace arp
+

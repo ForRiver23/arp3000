@@ -9,6 +9,9 @@
 #include <QStringList>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace studio {
+
 AccessPage::AccessPage(QWidget* parent)
     : QWidget(parent),
       m_user(nullptr),
@@ -99,3 +102,7 @@ void AccessPage::showGrant(const MenuGrant& grant) {
     }
     m_summary->setText(lines.join(QString::fromLatin1("\n")));
 }
+
+}  // namespace studio
+}  // namespace arp
+

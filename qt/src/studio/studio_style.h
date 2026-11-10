@@ -8,6 +8,9 @@ class QApplication;
 class QLayout;
 class QTableView;
 class QWidget;
+namespace arp {
+namespace studio {
+
 
 enum class StudioTone {
     None = 0,
@@ -42,5 +45,9 @@ public:
     static void applyTone(QWidget* widget, StudioTone tone);
     static QString styleSheet();
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

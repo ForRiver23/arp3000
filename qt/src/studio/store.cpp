@@ -10,6 +10,9 @@
 
 #include <QStringList>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 bool sameId(const QString& left, const QString& right) {
@@ -766,3 +769,7 @@ bool StudioStore::dbDelete(const QString& table, const QString& id, QString* err
     params.append(arp::DbParam::text(id));
     return m_arpDb->execParams(sql, params, error);
 }
+
+}  // namespace studio
+}  // namespace arp
+

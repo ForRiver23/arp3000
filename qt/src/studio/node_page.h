@@ -8,6 +8,9 @@
 class QLabel;
 class QPushButton;
 class QTableView;
+namespace arp {
+namespace studio {
+
 class RecordModel;
 class StudioStore;
 
@@ -41,5 +44,9 @@ private:
     QPushButton* m_swap;
     bool m_writable;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

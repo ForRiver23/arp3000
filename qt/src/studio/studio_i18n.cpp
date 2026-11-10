@@ -8,6 +8,9 @@
 #include <QSettings>
 #include <QWidget>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 StudioI18n* g_i18n = nullptr;
@@ -110,3 +113,7 @@ bool StudioI18n::setLanguage(const QString& code) {
     }
     return normalized == QLatin1String("zh_CN") || english;
 }
+
+}  // namespace studio
+}  // namespace arp
+

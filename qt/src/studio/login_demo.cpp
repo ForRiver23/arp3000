@@ -17,6 +17,9 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+namespace arp {
+namespace studio {
+
 class LoginDemo : public QWidget {
     Q_OBJECT
 public:
@@ -101,7 +104,12 @@ private:
     QLabel* m_session;
 };
 
+}  // namespace studio
+}  // namespace arp
+
 #include "login_demo.moc"
+
+namespace studio = arp::studio;
 
 int main(int argc, char** argv) {
 #if QT_VERSION >= QT_VERSION_CHECK(5, 6, 0)
@@ -113,12 +121,12 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QLatin1String("arp3000"));
     QCoreApplication::setApplicationName(QLatin1String("studio"));
-    StudioStyle::apply(&app);
-    StudioI18n::install(&app);
-    if (StudioI18n::instance() != nullptr) {
-        StudioI18n::instance()->setLanguage(QLatin1String("zh_CN"));
+    studio::StudioStyle::apply(&app);
+    studio::StudioI18n::install(&app);
+    if (studio::StudioI18n::instance() != nullptr) {
+        studio::StudioI18n::instance()->setLanguage(QLatin1String("zh_CN"));
     }
-    LoginDemo demo;
+    studio::LoginDemo demo;
     demo.resize(demo.sizeHint().expandedTo(QSize(420, 160)));
     demo.show();
     return app.exec();

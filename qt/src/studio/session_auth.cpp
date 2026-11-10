@@ -14,6 +14,9 @@ extern "C" int arp_operate_db_login(const char* person_name, const char* passwor
                                     char* error_text, int error_bytes);
 #endif
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 void putColumn(QVector<QString>* row, const TableDef* def, const char* column, const QString& value) {
@@ -163,3 +166,7 @@ void noteLogin(StudioStore* store, const StudioLoginResult& result) {
     appendLog(store, "USERLOGINFO", result);
     appendLog(store, "HTUSERLOG", result);
 }
+
+}  // namespace studio
+}  // namespace arp
+

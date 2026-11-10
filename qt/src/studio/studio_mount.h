@@ -2,6 +2,9 @@
 #define ARP_STUDIO_MOUNT_H
 
 class QWidget;
+namespace arp {
+namespace studio {
+
 
 /* Navigation slots. Full pages live in the sibling libraries.
  * When a target is linked, the slot embeds it. Otherwise it shows a mount note.
@@ -14,5 +17,9 @@ QWidget* createPortMount(QWidget* parent);
 QWidget* createDatabaseMount(QWidget* parent);
 QWidget* createDbMaintMount(QWidget* parent);
 QWidget* createRealtimeMount(QWidget* parent);
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

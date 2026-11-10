@@ -6,6 +6,9 @@
 #include <QAbstractTableModel>
 #include <QVector>
 
+namespace arp {
+namespace studio {
+
 class StudioStore;
 
 class RecordModel : public QAbstractTableModel {
@@ -42,5 +45,9 @@ private:
     QVector<int> m_columnMap;
     QVector<int> m_sourceRows;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

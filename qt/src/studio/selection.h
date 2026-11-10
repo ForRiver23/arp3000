@@ -4,6 +4,9 @@
 #include <QString>
 #include <QStringList>
 
+namespace arp {
+namespace studio {
+
 enum FilterMode {
     FilterNone = 0,
     FilterPrimary = 1,
@@ -42,5 +45,9 @@ struct UnitScope {
     bool all;
     QStringList unitIds;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

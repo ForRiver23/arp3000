@@ -4,6 +4,9 @@
 #include <QString>
 #include <QVector>
 
+namespace arp {
+namespace studio {
+
 enum class ColumnKind {
     Number = 0,
     Text = 1,
@@ -41,5 +44,9 @@ bool isDecimalText(const QString& text);
 QString canonicalInteger(const QString& text, bool* ok);
 QString canonicalNumber(const QString& text, bool* ok);
 bool isDateText(const QString& text);
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

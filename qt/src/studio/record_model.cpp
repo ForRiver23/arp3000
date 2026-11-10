@@ -5,6 +5,9 @@
 #include "schema.h"
 #include "store.h"
 
+namespace arp {
+namespace studio {
+
 RecordModel::RecordModel(StudioStore* store, QObject* parent)
     : QAbstractTableModel(parent),
       m_store(store),
@@ -216,3 +219,7 @@ Qt::ItemFlags RecordModel::flags(const QModelIndex& index) const {
     }
     return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
 }
+
+}  // namespace studio
+}  // namespace arp
+

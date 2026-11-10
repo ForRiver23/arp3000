@@ -3,6 +3,9 @@
 #include <QDate>
 #include <QDateTime>
 
+namespace arp {
+namespace studio {
+
 struct RawColumn {
     const char* name;
     const char* sqlType;
@@ -192,3 +195,7 @@ bool isDateText(const QString& text) {
         trimmed, QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
     return stamp.isValid();
 }
+
+}  // namespace studio
+}  // namespace arp
+

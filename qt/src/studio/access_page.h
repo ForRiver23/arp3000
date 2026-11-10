@@ -7,6 +7,9 @@
 
 class QEvent;
 class QLabel;
+namespace arp {
+namespace studio {
+
 
 class AccessPage : public QWidget {
 public:
@@ -22,5 +25,9 @@ private:
     QLabel* m_gap;
     MenuGrant m_grant;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif
