@@ -10,6 +10,7 @@
 //   3  加遥脉断面（RTPOWER）和遥控结果队列；命令记录加控制阶段字段 controlStep；
 //      加遥控下行队列。
 //   4  遥测断面加越限状态 BREAKLIMIT；遥信断面加变位未确认标志 unacked；加确认队列。
+//   5  队列头加累计入队数 pushed，供只读游标（按读者位置读，不消费）使用。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -22,7 +23,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 4u;
+const std::uint32_t kVersion = 5u;
 
 struct ShmHeader {
     std::uint32_t magic;
@@ -65,11 +66,14 @@ struct ShmHeader {
     std::uint32_t reserved;
 };
 
+// 队列头。pushed 是累计入队条数，只增不减：第 p 条记录（从 0 计）存在 p % capacity 槽里。
+// 只读游标用它判断自己是否落后到被覆盖；出队（head、count）不影响它。
 struct QueueHeader {
     std::uint32_t capacity;
     std::uint32_t head;
     std::uint32_t tail;
     std::uint32_t count;
+    std::uint64_t pushed;
 };
 
 struct AnalogSlot {
