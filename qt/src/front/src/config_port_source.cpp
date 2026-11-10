@@ -67,12 +67,19 @@ protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
     return binding;
 }
 
+// 点号按规约取：IEC 104 为 POINTID，IEC 103 为 FUN、INF 合成的 iec103PointKey，其余为 SEQINNODE。
 PointBinding pointOf(protocol::PointRole role, PortKind kind, qint64 pointId, qint64 seqInNode,
-                     qint64 signalId)
+                     qint64 fun, qint64 inf, qint64 signalId)
 {
     PointBinding point;
     point.role = role;
-    point.pointId = static_cast<int>(kind == PortKind::Iec104 ? pointId : seqInNode);
+    if (kind == PortKind::Iec104) {
+        point.pointId = static_cast<int>(pointId);
+    } else if (kind == PortKind::Iec103) {
+        point.pointId = iec103PointKey(fun, inf);
+    } else {
+        point.pointId = static_cast<int>(seqInNode);
+    }
     point.signalId = signalId;
     return point;
 }
@@ -82,6 +89,7 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::C
     PortConfig config;
     config.port = portLinkOf(row);
     config.kind = portKindOf(row.PORTPROTOCOLID);
+    config.deviceName = row.PORTNAME;
     config.binding = kNoBinding;
     const config::ConfigRow<RTUNITINFO> *unit = unitOfPort(snapshot, row.PORTLOGICID);
     if (unit == nullptr) {
@@ -96,13 +104,13 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::C
     for (int i = 0; i < analogs.size(); ++i) {
         const RTANALOG &point = analogs.at(i)->row;
         config.points.append(pointOf(protocol::RoleAnalog, config.kind, point.POINTID, point.SEQINNODE,
-                                     point.YCSIGNALID));
+                                     point.FUN, point.INF, point.YCSIGNALID));
     }
     const QList<const config::ConfigRow<RTDIGITAL> *> digitals = config::digitalsOfUnit(snapshot, unitId);
     for (int i = 0; i < digitals.size(); ++i) {
         const RTDIGITAL &point = digitals.at(i)->row;
         config.points.append(pointOf(protocol::RoleDigital, config.kind, point.POINTID, point.SEQINNODE,
-                                     point.YXSIGNALID));
+                                     point.FUN, point.INF, point.YXSIGNALID));
     }
     const QList<const config::ConfigRow<RTCONTROL> *> controls = config::controlsOfUnit(snapshot, unitId);
     for (int i = 0; i < controls.size(); ++i) {

@@ -81,6 +81,7 @@ void readSerial(const QSettings& settings, PortConfig* config)
     serial.PARAASYNSTOPBIT = static_cast<int>(readInt(settings, "PARAASYNSTOPBIT", 1));
     serial.PARAASYNCHECKBIT = static_cast<int>(readInt(settings, "PARAASYNCHECKBIT", 0));
     config->deviceName = readText(settings, "DEVICENAME");
+    config->deviceNameB = readText(settings, "DEVICENAMEB");
 }
 
 void readDualNet(const QSettings& settings, PortConfig* config)

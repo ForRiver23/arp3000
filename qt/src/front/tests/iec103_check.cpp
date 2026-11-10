@@ -1,0 +1,206 @@
+// arp_front_iec103_check：IEC 60870-5-103 串口通道自检。
+// 内存传输两端：A 是通道侧，B 接仿真 103 对端。核对：复位链路和总召唤后收到的遥信、遥测；
+// 对端静默后请求超时重发、通道重建；对端恢复后数据继续更新。全部通过返回 0。
+
+#include "arp/front/testing/check_config.h"
+
+#include "arp/core/text.h"
+#include "arp/front/iec103_port_channel.h"
+#include "arp/front/memory_byte_transport.h"
+#include "arp/front/port_config.h"
+#include "arp/front/rtdb_sink.h"
+#include "arp/rtdb/rtdb_mng.h"
+#include "sim_peer.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QEventLoop>
+#include <QtCore/QVector>
+
+#include <functional>
+
+namespace {
+
+const char kIec103CheckName[] = "arp_front_iec103_check";
+// 仿真对端的 FUN/INF：FUN 160、INF 1 为遥信，给出合（DPI 2）；FUN 160、INF 8 为遥测，给出 1234。
+const int kDigitalFun = 160;
+const int kDigitalInf = 1;
+const int kAnalogFun = 160;
+const int kAnalogInf = 8;
+const qint64 kDigitalSignal = 4201;
+const qint64 kAnalogSignal = 5201;
+const double kExpectedDigital = 1.0;
+const double kExpectedAnalog = 1234.0;
+const quint8 kLinkAddress = 1;
+const int kPollMs = 20;
+const int kWaitMs = 5000;
+
+bool pumpUntil(const std::function<bool()> &done, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return true;
+}
+
+bool fail(const char *step)
+{
+    arp::front::writeErrorLine(kIec103CheckName, QString::fromUtf8(step));
+    return false;
+}
+
+arp::front::PortConfig iec103PortConfig()
+{
+    arp::front::PortConfig config;
+    config.port = arp::front::checkPortFor(0, 103);
+    // 串口端口：类型 1，串口参数来自 CFGCOMMPORT 的 PARAASYN* 列（这里是合成值）。
+    config.port.PORTTYPE = 1;
+    config.port.POLLINGINTV = kPollMs;
+    config.port.serial.PARAASYNBAUD = 9600;
+    config.port.serial.PARAASYNDATABIT = 8;
+    config.port.serial.PARAASYNSTOPBIT = 1;
+    config.port.serial.PARAASYNCHECKBIT = 0;
+    config.deviceName = QStringLiteral("synthetic-serial");
+    config.kind = arp::front::PortKind::Iec103;
+    config.slaveAddress = kLinkAddress;
+    config.commonAddress = kLinkAddress;
+    // 应答超时 300 毫秒，重发 2 次：静默对端下会看到 3 次同样的请求，然后通道超时重建。
+    config.timeout.ackTimeoutMs = 300;
+    config.timeout.retryLimit = 2;
+
+    arp::front::PointBinding digital;
+    digital.role = arp::protocol::RoleDigital;
+    digital.pointId = arp::front::iec103PointKey(kDigitalFun, kDigitalInf);
+    digital.signalId = kDigitalSignal;
+    config.points.append(digital);
+    arp::front::PointBinding analog;
+    analog.role = arp::protocol::RoleAnalog;
+    analog.pointId = arp::front::iec103PointKey(kAnalogFun, kAnalogInf);
+    analog.signalId = kAnalogSignal;
+    config.points.append(analog);
+    return config;
+}
+
+arp::protocol::ProtocolName peerName()
+{
+    arp::protocol::ProtocolName name;
+    name.protocolId = 103;
+    name.protocolName = QString::fromLatin1("IEC 60870-5-103");
+    name.realProtocolId = QString::fromLatin1("IEC103");
+    name.tagInfo = QString::fromLatin1("103");
+    return name;
+}
+
+bool runCheck()
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity capacity;
+    capacity.analogPoints = 16;
+    capacity.digitalPoints = 16;
+    capacity.ycQueue = 64;
+    capacity.yxQueue = 64;
+    capacity.soeQueue = 64;
+    capacity.commandQueue = 64;
+    capacity.controlResultQueue = 64;
+    if (db.open(capacity) != arp::rtdb::kOk) {
+        return fail("无法在进程内建实时库");
+    }
+
+    const arp::front::PortConfig config = iec103PortConfig();
+    // 内存传输两端：A 是通道侧，B 是仿真 103 对端。
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &sideB);
+    arp::protocol::test::Iec103SimPeer peer(peerName(), config.port, kLinkAddress,
+                                            QDateTime::currentDateTime());
+    bool silent = false;
+    int requests = 0;
+    QObject::connect(&sideB, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        ++requests;
+        if (silent) {
+            return;
+        }
+        QVector<QByteArray> replies;
+        peer.reply(bytes, arp::protocol::NetSideA, &replies);
+        for (int i = 0; i < replies.size(); ++i) {
+            sideB.write(replies.at(i));
+        }
+    });
+
+    arp::front::RtdbSink sink(&db);
+    arp::front::Iec103PortChannel channel(config, &sink);
+    channel.setTransports(&sideA, nullptr);
+    sideA.open();
+    sideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        arp::front::writeErrorLine(kIec103CheckName, error);
+        return false;
+    }
+
+    // 1. 复位链路、总召唤后，遥信为合，遥测为 1234。
+    const auto values = [&db]() {
+        arp::rtdb::DigitalValue digital;
+        arp::rtdb::AnalogValue analog;
+        return db.readYx(kDigitalSignal, &digital) && digital.REALVALUE == kExpectedDigital
+            && db.readYc(kAnalogSignal, &analog) && analog.REALVALUE == kExpectedAnalog;
+    };
+    if (!pumpUntil(values, kWaitMs)) {
+        return fail("串口 103 读取的遥信、遥测与仿真对端不符");
+    }
+    arp::rtdb::AnalogValue before;
+    db.readYc(kAnalogSignal, &before);
+    arp::front::writeStdout(QStringLiteral("iec103: link reset, GI answered, digital 4201 = on, analog 5201 = 1234\n"));
+
+    // 2. 对端静默：请求超时，同一请求重发，通道判超时后重建会话。
+    const int requestsBefore = requests;
+    silent = true;
+    const auto rebuilt = [&channel]() { return channel.rebuildCount() >= 1; };
+    if (!pumpUntil(rebuilt, kWaitMs)) {
+        return fail("静默期间通道没有超时重建");
+    }
+    const int retried = requests - requestsBefore;
+    if (retried < 3) {
+        arp::front::writeErrorLine(kIec103CheckName,
+                                   QStringLiteral("静默期间请求只发了 %1 次，应至少 3 次（首发加 2 次重发）")
+                                       .arg(retried));
+        return false;
+    }
+    arp::front::writeStdout(QStringLiteral("iec103: silent peer, %1 requests (1 + 2 retries), channel rebuilt\n")
+                                .arg(retried));
+
+    // 3. 对端恢复：重建后的会话重新复位、总召唤，遥测时标晚于静默前。
+    silent = false;
+    const auto recovered = [&db, &before]() {
+        arp::rtdb::AnalogValue now;
+        return db.readYc(kAnalogSignal, &now) && now.CURRENTTIMETAG > before.CURRENTTIMETAG;
+    };
+    if (!pumpUntil(recovered, kWaitMs)) {
+        return fail("对端恢复后遥测没有继续更新");
+    }
+    channel.stop();
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char *argv[])
+{
+    arp::core::setupConsoleUtf8();
+    QCoreApplication app(argc, argv);
+    int exitCode = 0;
+    if (!arp::front::parseCheckArguments(kIec103CheckName, "用法：arp_front_iec103_check [选项]", &exitCode)) {
+        return exitCode;
+    }
+    if (!runCheck()) {
+        return 1;
+    }
+    arp::front::writeStdout(QStringLiteral("PASS: front IEC 103 check (serial, reset, GI, timeout and rebuild)\n"));
+    return 0;
+}

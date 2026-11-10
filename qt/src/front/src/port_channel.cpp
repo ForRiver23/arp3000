@@ -5,6 +5,7 @@
 
 #include "arp/front/front_log.h"
 #include "arp/front/rtdb_sink.h"
+#include "arp/front/serial_transport.h"
 #include "arp/front/session_driver.h"
 #include "arp/front/tcp_client_transport.h"
 #include "arp/protocol/dual_net.h"
@@ -140,6 +141,10 @@ bool PortChannel::dualRequested() const
 {
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool asked = binding.doubleNet != 0 || binding.bDoubleNet != 0;
+    if (m_config.port.PORTTYPE != 2) {
+        // 串口没有地址，双串口的条件是配置要求双网且给出了 B 侧设备名。
+        return asked && !m_config.deviceNameB.isEmpty();
+    }
     return asked && !m_config.port.net.PARANETADDR.isEmpty() &&
            !m_config.port.net.PARANETADDRB.isEmpty();
 }
@@ -160,14 +165,34 @@ const PointBinding* PortChannel::findPoint(protocol::PointRole role, int pointId
     return nullptr;
 }
 
+void PortChannel::setTransports(ByteTransport* sideA, ByteTransport* sideB)
+{
+    m_transports[0] = sideA;
+    m_transports[1] = sideB;
+}
+
 bool PortChannel::createTransports(QString* error)
 {
     if (m_transports[0] != nullptr) {
         return true;
     }
     if (m_config.port.PORTTYPE != 2) {
-        *error = name() + QStringLiteral(" 不是网口，前置进程只驱动网口规约");
-        return false;
+        // 串口：A 侧用 DEVICENAME，双串口时 B 侧用 DEVICENAMEB。参数来自 CFGCOMMPORT 的 PARAASYN* 列。
+        if (m_config.deviceName.isEmpty()) {
+            *error = name() + QStringLiteral(" 没有串口设备名（本机键 DEVICENAME）");
+            return false;
+        }
+        SerialTransport* serialA = new SerialTransport(this);
+        serialA->setDeviceName(m_config.deviceName);
+        serialA->setSerialLink(m_config.port.serial);
+        m_transports[0] = serialA;
+        if (dualRequested()) {
+            SerialTransport* serialB = new SerialTransport(this);
+            serialB->setDeviceName(m_config.deviceNameB);
+            serialB->setSerialLink(m_config.port.serial);
+            m_transports[1] = serialB;
+        }
+        return true;
     }
     const protocol::NetLink& net = m_config.port.net;
     const protocol::DualNetBinding& binding = m_config.binding;

@@ -16,6 +16,7 @@ add_library(arp_front_io STATIC
     include/arp/front/byte_transport.h
     include/arp/front/tcp_client_transport.h
     include/arp/front/serial_transport.h
+    include/arp/front/memory_byte_transport.h
     include/arp/front/session_driver.h
     include/arp/front/iec104_front_driver.h
     include/arp/front/modbus_tcp_front_driver.h
@@ -28,13 +29,17 @@ add_library(arp_front_io STATIC
     include/arp/front/front_log.h
     include/arp/front/port_channel.h
     include/arp/front/iec104_port_channel.h
+    include/arp/front/iec103_front_driver.h
+    include/arp/front/iec103_port_channel.h
     include/arp/front/modbus_tcp_port_channel.h
+    include/arp/front/modbus_rtu_port_channel.h
     include/arp/front/front_runtime.h
     include/arp/front/config_port_source.h
     include/arp/front/control_dispatcher.h
     src/byte_transport.cpp
     src/tcp_client_transport.cpp
     src/serial_transport.cpp
+    src/memory_byte_transport.cpp
     src/session_driver.cpp
     src/iec104_front_driver.cpp
     src/modbus_tcp_front_driver.cpp
@@ -45,7 +50,10 @@ add_library(arp_front_io STATIC
     src/front_log.cpp
     src/port_channel.cpp
     src/iec104_port_channel.cpp
+    src/iec103_front_driver.cpp
+    src/iec103_port_channel.cpp
     src/modbus_tcp_port_channel.cpp
+    src/modbus_rtu_port_channel.cpp
     src/front_runtime.cpp
     src/control_dispatcher.cpp
     src/config_port_source.cpp
@@ -214,6 +222,62 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_compile_options(arp_front_config_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
     add_test(NAME front_config COMMAND arp_front_config_check)
+endif()
+
+# 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值、超时重发、通道重建和恢复。ctest 名 front_serial。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_serial_check tests/serial_check.cpp)
+    target_link_libraries(arp_front_serial_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_protocol_sim_peer
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_serial_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_serial_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_serial_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_serial COMMAND arp_front_serial_check)
+    set_tests_properties(front_serial PROPERTIES TIMEOUT 60)
+endif()
+
+# 103 串口自检：IEC 60870-5-103 经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测、静默超时重发、通道重建和恢复。ctest 名 front_iec103。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_iec103_check tests/iec103_check.cpp)
+    target_link_libraries(arp_front_iec103_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_protocol_sim_peer
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_iec103_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_iec103_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_iec103_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_iec103 COMMAND arp_front_iec103_check)
+    set_tests_properties(front_iec103 PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。
