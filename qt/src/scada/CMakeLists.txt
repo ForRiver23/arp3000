@@ -38,16 +38,17 @@ set_target_properties(arp_scada_run PROPERTIES
 
 target_compile_options(arp_scada_run PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+# 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   enable_testing()
-  add_executable(arp_scada_run_tests tests/run_tests.cpp)
-  target_link_libraries(arp_scada_run_tests PRIVATE arp_scada_run)
-  set_target_properties(arp_scada_run_tests PROPERTIES
+  add_executable(arp_scada_run_check tests/run_tests.cpp)
+  target_link_libraries(arp_scada_run_check PRIVATE arp_scada_run)
+  set_target_properties(arp_scada_run_check PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     AUTOMOC OFF
   )
-  target_compile_options(arp_scada_run_tests PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-  add_test(NAME arp_scada_run_tests COMMAND arp_scada_run_tests)
+  target_compile_options(arp_scada_run_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  add_test(NAME scada_run COMMAND arp_scada_run_check)
 endif()

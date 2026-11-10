@@ -39,15 +39,15 @@ target_include_directories(arp_netbus
 
 target_link_libraries(arp_netbus PUBLIC Qt5::Core)
 
-add_executable(smoke_dual_net smoke/smoke_dual_net.cpp)
-set_target_properties(smoke_dual_net PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_link_libraries(smoke_dual_net PRIVATE arp_netbus)
-
-if(ARP_NETBUS_STANDALONE)
+# 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
+if(ARP_BUILD_TESTS OR ARP_NETBUS_STANDALONE)
     enable_testing()
-    add_test(NAME smoke_dual_net COMMAND smoke_dual_net)
+    add_executable(arp_netbus_dual_net_check smoke/smoke_dual_net.cpp)
+    set_target_properties(arp_netbus_dual_net_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(arp_netbus_dual_net_check PRIVATE arp_netbus)
+    add_test(NAME netbus_dual_net COMMAND arp_netbus_dual_net_check)
 endif()
