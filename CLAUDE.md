@@ -97,3 +97,5 @@ qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 ## 自检注册
 
 顶层有 `ARP_BUILD_TESTS`（缺省 ON）并已 `enable_testing()`。各分道在自己模块的 `CMakeLists.txt` 里：自检目标用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，并 `add_test(NAME <模块>_<名字> COMMAND <目标> [参数])`。有界面的自检用 `--check` 且必须自己退出，不能停在事件循环里。无界面自检缺省用 `offscreen` 平台；Windows 上 `offscreen` 没有字库，需要量测文字或截图的自检在 `WIN32` 下用 `windows` 平台（ctest 的 `ENVIRONMENT` 里设）。
+
+**自检隔离**：多个 worktree 会在同一台机器上同时跑 ctest。自检用到的机器级资源——共享内存段和信号量的实例名、TCP/UDP 端口、本地套接字名、临时文件和目录——每次运行都必须唯一（实例名带进程号和随机后缀，端口用 0 让系统分配或随机选取后重试，文件用 `QTemporaryDir`），不允许写死。自检结束时释放这些资源，异常退出也不能影响下一次运行。
