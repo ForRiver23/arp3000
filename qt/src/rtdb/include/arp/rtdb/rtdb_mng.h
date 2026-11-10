@@ -137,6 +137,17 @@ struct AckValue {
     char ackPerson[64];
 };
 
+// 只读游标。每个读者自己保存一份，读取时不消费队列，scada 的出队照旧。
+// next 是下一条要读的累计序号（从 0 计）。落后到已被覆盖时，读取会报告跳过的条数。
+struct QueueCursor {
+    std::uint64_t next;
+
+    QueueCursor()
+        : next(0)
+    {
+    }
+};
+
 // 整个进程共用 instance() 持有的那一个库句柄。
 class RtdbMng {
 public:
@@ -210,6 +221,17 @@ public:
     bool popControlResult(ControlResult *out);
     bool popControlDown(CommandValue *out);
     bool popAck(AckValue *out);
+
+    // 只读游标：读者各自保存 QueueCursor，读取不动 head 与 count，不影响出队。
+    // cursorAtEnd 返回当前末尾：之后入队的才读得到。游标默认构造时位于最老的位置（0）。
+    // read*Since 最多读 maxCount 条，返回实际读到的条数；*lost 是本次因被覆盖而跳过的条数。
+    QueueCursor cursorAtEnd(QueueKind kind) const;
+    int readSoeSince(QueueCursor *cursor, std::vector<SoeValue> *out, int maxCount,
+                     std::uint64_t *lost) const;
+    int readYcSince(QueueCursor *cursor, std::vector<AnalogValue> *out, int maxCount,
+                    std::uint64_t *lost) const;
+    int readYxSince(QueueCursor *cursor, std::vector<DigitalValue> *out, int maxCount,
+                    std::uint64_t *lost) const;
 
     int queueCount(QueueKind kind) const;
     int ycCount() const;

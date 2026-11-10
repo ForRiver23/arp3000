@@ -25,38 +25,38 @@ if(NOT CMAKE_AUTOMOC)
 endif()
 
 set(ARP_CANVAS_HEADERS
-    include/arp_canvas/picture_records.h
-    include/arp_canvas/signal_point_records.h
-    include/arp_canvas/point_binding.h
-    include/arp_canvas/canvas_scene_data.h
-    include/arp_canvas/canvas_document.h
-    include/arp_canvas/mock_canvas_data.h
-    include/arp_canvas/layer_list_model.h
-    include/arp_canvas/point_bind_panel.h
-    include/arp_canvas/wiring_scene.h
-    include/arp_canvas/wiring_canvas_view.h
-    include/arp_canvas/wiring_canvas_widget.h
-    include/arp_canvas/canvas_window.h
-    include/arp_canvas/canvas_db_session.h
-    include/arp_canvas/canvas_version_channel.h
-    include/arp_canvas/canvas_save_service.h
-    include/arp_canvas/canvas_i18n.h
-    include/arp_canvas/cfg_equip_records.h
-    include/arp_canvas/chart_schema_records.h
-    include/arp_canvas/chart_data_service.h
-    include/arp_canvas/chart_bind_panel.h
-    include/arp_canvas/equip_point_catalog.h
-    include/arp_canvas/same_model_copy_service.h
-    include/arp_canvas/same_model_copy_panel.h
-    include/arp_canvas/symbol_policy_records.h
-    include/arp_canvas/element_decision.h
-    include/arp_canvas/decision_policy_codec.h
-    include/arp_canvas/decision_signal_panel.h
-    include/arp_canvas/decision_appearance.h
-    include/arp_canvas/symbol_canvas_display_link.h
-    include/arp_canvas/sld_decision.h
-    include/arp_canvas/sld_binding.h
-    include/arp_canvas/sld_refresher.h
+    include/arp/canvas/picture_records.h
+    include/arp/canvas/signal_point_records.h
+    include/arp/canvas/point_binding.h
+    include/arp/canvas/canvas_scene_data.h
+    include/arp/canvas/canvas_document.h
+    include/arp/canvas/mock_canvas_data.h
+    include/arp/canvas/layer_list_model.h
+    include/arp/canvas/point_bind_panel.h
+    include/arp/canvas/wiring_scene.h
+    include/arp/canvas/wiring_canvas_view.h
+    include/arp/canvas/wiring_canvas_widget.h
+    include/arp/canvas/canvas_window.h
+    include/arp/canvas/canvas_db_session.h
+    include/arp/canvas/canvas_version_channel.h
+    include/arp/canvas/canvas_save_service.h
+    include/arp/canvas/canvas_i18n.h
+    include/arp/canvas/cfg_equip_records.h
+    include/arp/canvas/chart_schema_records.h
+    include/arp/canvas/chart_data_service.h
+    include/arp/canvas/chart_bind_panel.h
+    include/arp/canvas/equip_point_catalog.h
+    include/arp/canvas/same_model_copy_service.h
+    include/arp/canvas/same_model_copy_panel.h
+    include/arp/canvas/symbol_policy_records.h
+    include/arp/canvas/element_decision.h
+    include/arp/canvas/decision_policy_codec.h
+    include/arp/canvas/decision_signal_panel.h
+    include/arp/canvas/decision_appearance.h
+    include/arp/canvas/symbol_canvas_display_link.h
+    include/arp/canvas/sld_decision.h
+    include/arp/canvas/sld_binding.h
+    include/arp/canvas/sld_refresher.h
 )
 
 set(ARP_CANVAS_SOURCES

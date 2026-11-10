@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_RUNTIME_CATALOG_LOADER_H
 #define ARP_CANVAS_RUNTIME_CATALOG_LOADER_H
 
-#include "arp_canvas/sld_binding.h"
+#include "arp/canvas/sld_binding.h"
 
 #include <QString>
 

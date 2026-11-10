@@ -97,6 +97,16 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_compile_options(arp_rtdb_term_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
     endif()
 
+    # 只读游标自检：两个读者各自读到，落后时报告丢失，出队不受影响。
+    add_executable(arp_rtdb_cursor_check tests/cursor_check.cpp)
+    target_link_libraries(arp_rtdb_cursor_check PRIVATE arp_rtdb Qt5::Core)
+    set_target_properties(arp_rtdb_cursor_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    add_test(NAME rtdb_cursor COMMAND arp_rtdb_cursor_check)
+    set_tests_properties(rtdb_cursor PROPERTIES TIMEOUT 60)
     add_test(NAME rtdb_inproc COMMAND arp_rtdb_inproc_check)
     # 父进程内部总超时 30 秒，CTest 给 60 秒余量。
     add_test(NAME rtdb_ipc COMMAND arp_rtdb_ipc_check)

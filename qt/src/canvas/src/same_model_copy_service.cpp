@@ -1,7 +1,7 @@
-#include "arp_canvas/same_model_copy_service.h"
+#include "arp/canvas/same_model_copy_service.h"
 
-#include "arp_canvas/canvas_document.h"
-#include "arp_canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/canvas_i18n.h"
 
 #include <QMap>
 #include <QSet>

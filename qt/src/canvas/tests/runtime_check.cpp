@@ -1,7 +1,7 @@
-#include "arp_canvas/decision_policy_codec.h"
-#include "arp_canvas/sld_binding.h"
-#include "arp_canvas/sld_decision.h"
-#include "arp_canvas/sld_refresher.h"
+#include "arp/canvas/decision_policy_codec.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_decision.h"
+#include "arp/canvas/sld_refresher.h"
 
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"

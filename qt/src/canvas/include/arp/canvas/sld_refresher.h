@@ -1,8 +1,8 @@
 #ifndef ARP_CANVAS_SLD_REFRESHER_H
 #define ARP_CANVAS_SLD_REFRESHER_H
 
-#include "arp_canvas/sld_binding.h"
-#include "arp_canvas/sld_decision.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_decision.h"
 
 #include "arp/realtime/live_data_source.h"
 

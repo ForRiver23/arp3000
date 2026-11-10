@@ -9,10 +9,10 @@
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
-#include "arp_canvas/canvas_document.h"
-#include "arp_canvas/mock_canvas_data.h"
-#include "arp_canvas/wiring_canvas_view.h"
-#include "arp_canvas/wiring_scene.h"
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/wiring_canvas_view.h"
+#include "arp/canvas/wiring_scene.h"
 
 #include <QApplication>
 #include <QDir>

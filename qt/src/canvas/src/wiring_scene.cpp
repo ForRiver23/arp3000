@@ -1,4 +1,4 @@
-#include "arp_canvas/wiring_scene.h"
+#include "arp/canvas/wiring_scene.h"
 
 #include "wiring_route.h"
 
@@ -7,8 +7,8 @@
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
-#include "arp_canvas/chart_schema_records.h"
-#include "arp_canvas/signal_point_records.h"
+#include "arp/canvas/chart_schema_records.h"
+#include "arp/canvas/signal_point_records.h"
 
 #include <QBrush>
 #include <QFont>

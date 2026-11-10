@@ -2,33 +2,50 @@
 # -*- coding: utf-8 -*-
 """多分辨率界面截图：校对字体、间距、控件宽高。只做工具，不改界面。
 
-对矩阵 窗口尺寸 × QT_SCALE_FACTOR 逐个运行 arp_client：
+对矩阵 窗口尺寸 × 缩放倍数 逐个运行 arp_client：
     arp_client --snap <png> --snap-size WxH
-环境变量 QT_SCALE_FACTOR 设为缩放倍数，QT_QPA_PLATFORM 缺省 windows。
-输出到构建目录下的 snap/（缺省 qt/build-msvc/snap），文件名含尺寸和缩放，例如
-snap-1920x1080-s1.25.png。最后生成 index.html（缩略图网格），用浏览器打开逐张看。
+arp_client 在后台静默出图（窗口不上屏、不抢焦点），每个组合写三张图：
+    <png>               主接线图
+    <png 去扩展名>-taskbar.png   底部任务栏
+    <png 去扩展名>-alarm.png     告警窗（开着时）
+每次运行都把 Qt 的缩放设成确定的值，不继承本机环境：
+    QT_ENABLE_HIGHDPI_SCALING=0、QT_AUTO_SCREEN_SCALE_FACTOR=0、QT_SCALE_FACTOR=<缩放倍数>
+QT_QPA_PLATFORM 缺省 windows。
 
-窗口尺寸是逻辑尺寸（--snap-size 的值）。缩放后实际渲染的像素是 WxH × 缩放倍数，
-只跑这个像素尺寸放得下主屏的组合；放不下的跳过，并在索引页和输出里说明原因。
-主屏尺寸：Windows 上自动取；其他平台或取不到时用 --screen WxH 指定，都没有就全部尝试。
+输出到构建目录下的 snap/（缺省 qt/build-msvc/snap），文件名含尺寸和缩放，例如
+snap-1920x1080-s1.25.png。最后生成 index.html（每张图一格），用浏览器打开逐张看。
+矩阵全部运行，不按屏幕大小跳过任何组合。
+
+校验（三张图都要有，缺一张算失败）：
+- 主接线图：PNG 尺寸必须等于 round(W * 缩放) x round(H * 缩放)。
+- 任务栏：宽度必须等于 round(W * 缩放)，高度大于 0。
+- 告警窗：只校验是合法 PNG 且非空。
+- 进程退出码非 0，三张图任何一张不合格，都算失败。
+失败的图在 index.html 里标红，并写出实际尺寸。
 
 用法：
   python qt/tools/ui-snap.py [--build 构建目录] [--client arp_client 路径] [--out 输出目录]
-                             [--sizes 1280x720,1920x1080] [--scales 1,1.5] [--screen WxH]
+                             [--sizes 1280x720,1920x1080] [--scales 1,1.5]
                              [--timeout 秒] [--platform windows]
 
-退出码：有截图失败返回 1；全部成功或跳过返回 0；参数或环境错误返回 2。
+退出码：有图失败返回 1；全部通过返回 0；参数或环境错误返回 2。
 """
 
 import argparse
 import html
 import os
+import struct
 import subprocess
 import sys
 
 DEFAULT_SIZES = ["1280x720", "1366x768", "1920x1080", "2560x1440", "3840x2160"]
 DEFAULT_SCALES = ["1", "1.25", "1.5", "2"]
+# 每次运行都显式设定，覆盖机器上的 Qt 环境变量。
+FIXED_SCALE_ENV = {"QT_ENABLE_HIGHDPI_SCALING": "0", "QT_AUTO_SCREEN_SCALE_FACTOR": "0"}
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+KIND_LABELS = {"main": "主接线图", "taskbar": "任务栏", "alarm": "告警窗"}
 
 
 def parse_size(text):
@@ -40,117 +57,174 @@ def parse_size(text):
     return width, height
 
 
-def primary_screen_size():
-    """主屏的像素尺寸（Windows），取不到返回 None。"""
-    if sys.platform != "win32":
-        return None
-    try:
-        import ctypes
-
-        user32 = ctypes.windll.user32
-        # 不声明 DPI 感知时 GetSystemMetrics 返回缩放后的逻辑尺寸（例如 150% 下 2560x1600 变成 1707x1067），
-        # 而渲染像素是按物理像素算的，必须取物理尺寸。
-        try:
-            user32.SetProcessDPIAware()
-        except AttributeError:
-            pass
-        return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    except (OSError, AttributeError):
-        return None
-
-
-def physical_size(size, scale):
+def expected_png_size(size, scale):
+    """主接线图应有的像素尺寸：round(W * 缩放) x round(H * 缩放)。"""
     width, height = size
     return round(width * float(scale)), round(height * float(scale))
 
 
-def fits(size, scale, screen):
-    if screen is None:
-        return True, ""
-    pw, ph = physical_size(size, scale)
-    sw, sh = screen
-    if pw <= sw and ph <= sh:
-        return True, ""
-    return False, "渲染像素 %dx%d 超过主屏 %dx%d" % (pw, ph, sw, sh)
+def png_size(path):
+    """读 PNG 文件头的宽高。不是 PNG 或读不到返回 None。"""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != PNG_SIGNATURE or head[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", head[16:24])
+    return width, height
 
 
 def file_name(size_text, scale):
     return "snap-%s-s%s.png" % (size_text.lower(), scale)
 
 
-def run_one(client, out_png, size_text, scale, platform, timeout):
+def sibling_name(main_name, suffix):
+    """主图文件名去掉 .png 后接 suffix，例如 snap-1920x1080-s1-taskbar.png。"""
+    return main_name[: -len(".png")] + suffix + ".png"
+
+
+def shot(kind, file, ok, reason, want, actual):
+    return {"kind": kind, "file": file, "ok": ok, "reason": reason,
+            "want": want, "actual": actual}
+
+
+def check_main(path, name, expected, process_error):
+    want = "应为 %dx%d" % expected
+    if process_error:
+        return shot("main", name, False, process_error, want, None)
+    actual = png_size(path) if os.path.isfile(path) else None
+    if actual is None:
+        return shot("main", name, False, "没有写出有效的 PNG", want, None)
+    if actual != expected:
+        return shot("main", name, False,
+                    "尺寸 %dx%d，应为 %dx%d" % (actual + expected), want, actual)
+    return shot("main", name, True, "", want, actual)
+
+
+def check_taskbar(path, name, expected_width, process_error):
+    want = "宽 %d，高 > 0" % expected_width
+    if process_error:
+        return shot("taskbar", name, False, process_error, want, None)
+    actual = png_size(path) if os.path.isfile(path) else None
+    if actual is None:
+        return shot("taskbar", name, False, "没有写出任务栏截图", want, None)
+    if actual[0] != expected_width or actual[1] <= 0:
+        return shot("taskbar", name, False,
+                    "尺寸 %dx%d，应为宽 %d、高大于 0" % (actual + (expected_width,)),
+                    want, actual)
+    return shot("taskbar", name, True, "", want, actual)
+
+
+def check_alarm(path, name, process_error):
+    want = "非空"
+    if process_error:
+        return shot("alarm", name, False, process_error, want, None)
+    if not os.path.isfile(path):
+        return shot("alarm", name, False, "没有写出告警窗截图", want, None)
+    actual = png_size(path)
+    if actual is None or actual[0] <= 0 or actual[1] <= 0 or os.path.getsize(path) == 0:
+        return shot("alarm", name, False, "告警窗截图为空或不是 PNG", want, actual)
+    return shot("alarm", name, True, "", want, actual)
+
+
+def run_one(client, out_dir, size_text, scale, platform, timeout):
+    """运行一个组合，返回 {size, scale, shots}，每个组合三张图。"""
+    size = parse_size(size_text)
+    expected = expected_png_size(size, scale)
+    name = file_name(size_text, scale)
+    main_png = os.path.join(out_dir, name)
+    taskbar_png = os.path.join(out_dir, sibling_name(name, "-taskbar"))
+    alarm_png = os.path.join(out_dir, sibling_name(name, "-alarm"))
+    for stale in (main_png, taskbar_png, alarm_png):
+        if os.path.isfile(stale):
+            os.remove(stale)  # 旧文件不能冒充这次的结果。
+
     env = dict(os.environ)
+    env.update(FIXED_SCALE_ENV)
     env["QT_SCALE_FACTOR"] = scale
     env.setdefault("QT_QPA_PLATFORM", platform)
     qt_dir = os.environ.get("ARP_QT_DIR", "")
     if qt_dir:
         # 与 run-msvc.bat 一样，把 Qt 的 bin 放进 PATH，arp_client 才能找到 Qt 的 DLL。
         env["PATH"] = os.path.join(qt_dir, "bin") + os.pathsep + env.get("PATH", "")
-    cmd = [client, "--snap", out_png, "--snap-size", size_text]
+    cmd = [client, "--snap", main_png, "--snap-size", size_text]
+    process_error = None
     try:
         proc = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=timeout, check=False)
+        if proc.returncode != 0:
+            tail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()[-3:]
+            process_error = "退出码 %d" % proc.returncode
+            if tail:
+                process_error += "：" + " / ".join(tail)
     except subprocess.TimeoutExpired:
-        return False, "超时（%d 秒）" % timeout
+        process_error = "超时（%d 秒）" % timeout
     except OSError as err:
-        return False, "无法运行 arp_client：%s" % err
-    if proc.returncode != 0 or not os.path.isfile(out_png):
-        tail = proc.stderr.decode("utf-8", errors="replace").strip().splitlines()[-3:]
-        reason = "退出码 %d" % proc.returncode
-        if tail:
-            reason += "：" + " / ".join(tail)
-        return False, reason
-    return True, ""
+        process_error = "无法运行 arp_client：%s" % err
+
+    shots = [
+        check_main(main_png, name, expected, process_error),
+        check_taskbar(taskbar_png, sibling_name(name, "-taskbar"), expected[0], process_error),
+        check_alarm(alarm_png, sibling_name(name, "-alarm"), process_error),
+    ]
+    return {"size": size_text, "scale": scale, "shots": shots}
 
 
-def write_index(out_dir, results, skipped, screen, platform):
+def card(item, shot_item):
+    cls = "" if shot_item["ok"] else ' class="bad"'
+    status = "通过" if shot_item["ok"] else "失败：" + shot_item["reason"]
+    if shot_item["actual"] is not None:
+        got = "实际 %dx%d" % shot_item["actual"]
+    else:
+        got = "实际 无法读取"
+    title = "%s · 缩放 %s · %s" % (item["size"], item["scale"],
+                                  KIND_LABELS[shot_item["kind"]])
+    return ('<figure%s><a href="%s"><img src="%s" alt="%s"></a>'
+            "<figcaption>%s<br>%s · %s<br>%s</figcaption></figure>" % (
+                cls,
+                html.escape(shot_item["file"]),
+                html.escape(shot_item["file"]),
+                html.escape(shot_item["file"]),
+                html.escape(title),
+                html.escape(shot_item["want"]),
+                html.escape(got),
+                html.escape(status),
+            ))
+
+
+def write_index(out_dir, results, platform, scales):
     cards = []
     for item in results:
-        cards.append(
-            '<figure><a href="%s"><img src="%s" alt="%s"></a><figcaption>%s<br>'
-            "缩放 %s · 渲染 %dx%d · %s</figcaption></figure>"
-            % (
-                html.escape(item["file"]),
-                html.escape(item["file"]),
-                html.escape(item["file"]),
-                html.escape(item["size"]),
-                html.escape(item["scale"]),
-                item["physical"][0],
-                item["physical"][1],
-                "通过" if item["ok"] else "失败：" + html.escape(item["reason"]),
-            )
-        )
-    skipped_items = "".join(
-        "<li>%s · 缩放 %s：%s</li>" % (html.escape(s["size"]), html.escape(s["scale"]), html.escape(s["reason"]))
-        for s in skipped
-    )
-    screen_text = "%dx%d" % screen if screen else "未知（全部尝试）"
+        for shot_item in item["shots"]:
+            cards.append(card(item, shot_item))
+    shots = [s for r in results for s in r["shots"]]
+    passed = sum(1 for s in shots if s["ok"])
     page = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>arp_client 多分辨率截图</title>
 <style>
 body { font-family: "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif; margin: 16px; background: #f4f4f4; color: #222; }
 h1 { font-size: 20px; }
-.meta { color: #555; margin-bottom: 12px; }
+.meta { color: #555; margin-bottom: 12px; font-size: 13px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 12px; }
 figure { margin: 0; background: #fff; border: 1px solid #ddd; padding: 8px; }
+figure.bad { border: 3px solid #c00; background: #fff5f5; }
 figure img { width: 100%%; height: auto; border: 1px solid #ccc; }
 figcaption { font-size: 13px; margin-top: 6px; }
-ul { font-size: 13px; color: #7a4b00; }
+figure.bad figcaption { color: #b00000; font-weight: bold; }
 </style></head><body>
 <h1>arp_client 多分辨率截图</h1>
-<div class="meta">平台 %s · 主屏 %s · 通过 %d 张，跳过 %d 个组合</div>
+<div class="meta">平台 %s · 缩放 %s · QT_ENABLE_HIGHDPI_SCALING=0、QT_AUTO_SCREEN_SCALE_FACTOR=0 · 通过 %d 张，失败 %d 张</div>
 <div class="grid">%s</div>
-<h2 style="font-size:16px">跳过的组合</h2>
-<ul>%s</ul>
 </body></html>
 """ % (
         html.escape(platform),
-        html.escape(screen_text),
-        sum(1 for r in results if r["ok"]),
-        len(skipped),
-        "".join(cards),
-        skipped_items or "<li>无</li>",
+        html.escape(", ".join(scales)),
+        passed,
+        len(shots) - passed,
+        "".join(cards) or "<p>没有截图</p>",
     )
     path = os.path.join(out_dir, "index.html")
     with open(path, "w", encoding="utf-8") as fh:
@@ -166,8 +240,7 @@ def main(argv):
     parser.add_argument("--out", default=None, help="输出目录，缺省构建目录下的 snap/")
     parser.add_argument("--sizes", default=",".join(DEFAULT_SIZES), help="逗号分隔的 WxH")
     parser.add_argument("--scales", default=",".join(DEFAULT_SCALES), help="逗号分隔的缩放倍数")
-    parser.add_argument("--screen", default=None, help="主屏尺寸 WxH（非 Windows 或取不到时指定）")
-    parser.add_argument("--timeout", type=int, default=120, help="每张截图的超时秒数")
+    parser.add_argument("--timeout", type=int, default=120, help="每个组合的超时秒数")
     parser.add_argument("--platform", default="windows", help="QT_QPA_PLATFORM，缺省 windows")
     args = parser.parse_args(argv)
 
@@ -185,35 +258,28 @@ def main(argv):
         for s in scales:
             if float(s) <= 0:
                 raise ValueError(s)
-        screen = parse_size(args.screen) if args.screen else primary_screen_size()
     except ValueError as err:
         print("ui-snap.py: 参数格式不对：%s" % err, file=sys.stderr)
         return 2
     os.makedirs(out_dir, exist_ok=True)
 
     results = []
-    skipped = []
     for size_text in sizes:
-        size = parse_size(size_text)
         for scale in scales:
-            ok_fit, why = fits(size, scale, screen)
-            if not ok_fit:
-                skipped.append({"size": size_text, "scale": scale, "reason": why})
-                print("跳过 %s 缩放 %s：%s" % (size_text, scale, why))
-                continue
-            name = file_name(size_text, scale)
-            ok, reason = run_one(client, os.path.join(out_dir, name), size_text, scale,
-                                 args.platform, args.timeout)
-            results.append({"file": name, "size": size_text, "scale": scale,
-                            "physical": physical_size(size, scale), "ok": ok, "reason": reason})
-            print("%s %s 缩放 %s%s" % ("通过" if ok else "失败", size_text, scale,
-                                       "" if ok else "：" + reason))
+            item = run_one(client, out_dir, size_text, scale, args.platform, args.timeout)
+            results.append(item)
+            for shot_item in item["shots"]:
+                if shot_item["ok"]:
+                    print("通过 %s 缩放 %s %s" % (size_text, scale, shot_item["file"]))
+                else:
+                    print("失败 %s 缩放 %s %s：%s" % (size_text, scale, shot_item["file"],
+                                                 shot_item["reason"]))
 
-    index = write_index(out_dir, results, skipped, screen, args.platform)
-    failed = [r for r in results if not r["ok"]]
+    index = write_index(out_dir, results, args.platform, scales)
+    shots = [s for r in results for s in r["shots"]]
+    failed = [s for s in shots if not s["ok"]]
     print("")
-    print("截图 %d 张，通过 %d，失败 %d，跳过 %d 个组合" % (len(results), len(results) - len(failed),
-                                                    len(failed), len(skipped)))
+    print("截图 %d 张，通过 %d，失败 %d" % (len(shots), len(shots) - len(failed), len(failed)))
     print("索引：%s" % index)
     return 1 if failed else 0
 

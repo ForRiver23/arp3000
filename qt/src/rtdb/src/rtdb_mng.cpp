@@ -119,6 +119,43 @@ void queuePush(QueueHeader *queue, T *records, const T &item)
         queue->tail = 0;
     }
     queue->count += 1;
+    queue->pushed += 1;
+}
+
+// 只读游标读取：从 *next 位置起读，不动 head 与 count。读者落后到已经被覆盖的位置时，
+// 先把跳过的条数写进 lost，再从仍然有效的最老一条读起。返回读到的条数。
+template <typename T>
+int readSince(unsigned char *base,
+              std::uint32_t offset,
+              std::uint64_t *next,
+              T *out,
+              int maxCount,
+              std::uint64_t *lost)
+{
+    const QueueHeader *queue = queueAt(base, offset);
+    const std::uint64_t capacity = queue->capacity;
+    if (capacity == 0) {
+        return 0;
+    }
+    const std::uint64_t pushed = queue->pushed;
+    const std::uint64_t oldest = pushed > capacity ? pushed - capacity : 0;
+    std::uint64_t position = *next;
+    if (position > pushed) {
+        position = pushed;
+    }
+    if (position < oldest) {
+        *lost += oldest - position;
+        position = oldest;
+    }
+    const T *records = recordsAt<T>(base, offset);
+    int count = 0;
+    while (position < pushed && count < maxCount) {
+        out[count] = records[position % capacity];
+        position += 1;
+        count += 1;
+    }
+    *next = position;
+    return count;
 }
 
 template <typename T>
@@ -284,6 +321,7 @@ void initQueue(unsigned char *base, std::uint32_t offset, int capacity)
     queue->head = 0;
     queue->tail = 0;
     queue->count = 0;
+    queue->pushed = 0;
 }
 
 int depthOf(unsigned char *block, QueueKind kind)
@@ -563,8 +601,12 @@ int repairAfterTakeover(unsigned char *block)
     for (int i = 0; i < 7; ++i) {
         QueueHeader *queue = queueAt(block, offsets[i]);
         if (!queueConsistent(queue)) {
-            queue->head = 0;
-            queue->tail = 0;
+            // 清空时 head 与 tail 停在 pushed 对 capacity 取模的位置，游标的槽位对应关系不变。
+            const std::uint32_t slot = queue->capacity == 0
+                ? 0
+                : static_cast<std::uint32_t>(queue->pushed % queue->capacity);
+            queue->head = slot;
+            queue->tail = slot;
             queue->count = 0;
             reset += 1;
         }
@@ -1437,6 +1479,98 @@ bool RtdbMng::popAck(AckValue *out)
         return false;
     }
     return queuePop<AckValue>(impl_->block, shmHeader(impl_->block)->ackOffset, out);
+}
+
+QueueCursor RtdbMng::cursorAtEnd(QueueKind kind) const
+{
+    QueueCursor cursor;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return cursor;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    std::uint32_t offset = header->ycOffset;
+    switch (kind) {
+    case kQueueYc:
+        offset = header->ycOffset;
+        break;
+    case kQueueYx:
+        offset = header->yxOffset;
+        break;
+    case kQueueSoe:
+        offset = header->soeOffset;
+        break;
+    default:
+        return cursor;
+    }
+    cursor.next = queueAt(impl_->block, offset)->pushed;
+    return cursor;
+}
+
+int RtdbMng::readSoeSince(QueueCursor *cursor,
+                          std::vector<SoeValue> *out,
+                          int maxCount,
+                          std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), SoeValue());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->soeOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
+}
+
+int RtdbMng::readYcSince(QueueCursor *cursor,
+                         std::vector<AnalogValue> *out,
+                         int maxCount,
+                         std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), AnalogValue());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->ycOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
+}
+
+int RtdbMng::readYxSince(QueueCursor *cursor,
+                         std::vector<DigitalValue> *out,
+                         int maxCount,
+                         std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), DigitalValue());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->yxOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
 }
 
 int RtdbMng::ackCount() const

@@ -44,3 +44,22 @@ if(ARP_BUILD_TESTS)
     add_test(NAME client_check COMMAND arp_client --check)
     set_tests_properties(client_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+# 告警流自检：临时 SQLite 库建好 schema 与告警合成夹具，DbAlarmFeed 对 SQLite 读一次并核对增量。
+add_executable(arp_client_alarm_check tests/alarm_feed_check.cpp src/alarm_feed.cpp src/alarm_model.cpp)
+target_include_directories(arp_client_alarm_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(arp_client_alarm_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+set_target_properties(arp_client_alarm_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(arp_client_alarm_check PRIVATE arp_db arp_realtime Qt5::Widgets Qt5::Core)
+add_dependencies(arp_client_alarm_check arp_db_sqlite)
+if(ARP_BUILD_TESTS)
+    add_test(NAME client_alarm COMMAND arp_client_alarm_check
+        $<TARGET_FILE:arp_db_sqlite>
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/alarm_fixture.sql)
+    set_tests_properties(client_alarm PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

@@ -1,8 +1,8 @@
-#include "arp_canvas/wiring_canvas_widget.h"
+#include "arp/canvas/wiring_canvas_widget.h"
 
-#include "arp_canvas/chart_bind_panel.h"
-#include "arp_canvas/mock_canvas_data.h"
-#include "arp_canvas/same_model_copy_panel.h"
+#include "arp/canvas/chart_bind_panel.h"
+#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/same_model_copy_panel.h"
 
 #include <QFrame>
 #include <QGroupBox>

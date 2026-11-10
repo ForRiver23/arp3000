@@ -193,7 +193,7 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 
 ## 演示开关
 
-`-DARP_BUILD_DEMOS=OFF` 表示不编入各模块的演示程序（`arp_*_demo`、演示窗口、编辑器等）。顶层只声明这个开关，各模块目录读取它决定是否创建演示目标；开关接入哪些模块由各分道完成，未接入前 `OFF` 不会减少目标。产品安装本来就不含演示，与这个开关无关。
+`ARP_BUILD_DEMOS` 缺省是 `OFF`：日常构建不编入各模块的演示程序（`arp_*_demo`、演示窗口、编辑器等）。打开它用 `-DARP_BUILD_DEMOS=ON`；在 Linux 上可以用 `ARP_CMAKE_ARGS="-DARP_BUILD_DEMOS=ON" qt/tools/build-linux.sh qt/build-demos`。CI 的 `linux-demos` 作业打开它编整树并跑 ctest，所以 `proto_page_smoke` 这类只在演示开关下存在的自检只在那个作业里跑；缺省构建的 ctest 数会少它们。产品安装本来就不含演示，与这个开关无关。
 
 ## Widgets 演示目标
 

@@ -1,9 +1,9 @@
 #ifndef ARP_CLIENT_SLD_VIEW_H
 #define ARP_CLIENT_SLD_VIEW_H
 
-#include "arp_canvas/canvas_document.h"
-#include "arp_canvas/sld_decision.h"
-#include "arp_canvas/wiring_scene.h"
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/sld_decision.h"
+#include "arp/canvas/wiring_scene.h"
 
 #include <QWidget>
 

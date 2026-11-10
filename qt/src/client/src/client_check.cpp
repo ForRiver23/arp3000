@@ -4,7 +4,7 @@
 #include "memory_user_directory.h"
 #include "palette.h"
 #include "arp/realtime/live_data_source.h"
-#include "arp_canvas/sld_binding.h"
+#include "arp/canvas/sld_binding.h"
 #include "process_status_source.h"
 #include "run_window.h"
 #include "sld_view.h"
