@@ -10,6 +10,7 @@
 namespace arp {
 namespace front {
 
+class ControlDispatcher;
 class PortChannel;
 class RtdbSink;
 
@@ -29,6 +30,7 @@ public:
 
 private:
     RtdbSink* m_sink;
+    ControlDispatcher* m_dispatcher;
     QVector<PortChannel*> m_channels;
     bool m_started;
 };

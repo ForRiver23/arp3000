@@ -103,6 +103,25 @@ int PortChannel::rebuildCount() const
 
 void PortChannel::onLinkUp() {}
 
+bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) {
+    Q_UNUSED(binding);
+    Q_UNUSED(command);
+    return false;
+}
+
+const ControlBinding* PortChannel::findControl(qint64 ctrlSignalId) const {
+    for (int i = 0; i < m_config.controls.size(); ++i) {
+        if (m_config.controls.at(i).ctrlSignalId == ctrlSignalId) {
+            return &m_config.controls.at(i);
+        }
+    }
+    return nullptr;
+}
+
+void PortChannel::reportControl(qint64 ctrlSignalId, int operType, int result) {
+    emit controlFinished(ctrlSignalId, operType, result);
+}
+
 const PortConfig& PortChannel::portConfig() const
 {
     return m_config;

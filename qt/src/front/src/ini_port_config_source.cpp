@@ -12,6 +12,7 @@ namespace {
 const char kSectionPrefix[] = "CFGCOMMPORT.";
 const char kYxPrefix[] = "YX.";
 const char kYcPrefix[] = "YC.";
+const char kYkPrefix[] = "YK.";
 
 qint64 readInt(const QSettings& settings, const char* key, qint64 fallback)
 {
@@ -41,6 +42,24 @@ bool readPoint(const QSettings& settings, const QString& key, PortConfig* config
     point.pointId = pointId;
     point.signalId = signalId;
     config->points.append(point);
+    return true;
+}
+
+// 读一个遥控绑定。键形如 YK.<CTRLSIGNALID>，值为本端口的点号。
+bool readControl(const QSettings& settings, const QString& key, PortConfig* config, QString* error)
+{
+    bool ctrlOk = false;
+    bool pointOk = false;
+    const qint64 ctrlSignalId = key.mid(3).toLongLong(&ctrlOk);
+    const int pointId = settings.value(key).toInt(&pointOk);
+    if (!ctrlOk || !pointOk || ctrlSignalId <= 0 || pointId < 0) {
+        *error = QStringLiteral("遥控绑定 %1 的信号号或点号不合法").arg(key);
+        return false;
+    }
+    ControlBinding control;
+    control.ctrlSignalId = ctrlSignalId;
+    control.pointId = pointId;
+    config->controls.append(control);
     return true;
 }
 
@@ -102,6 +121,7 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     readDualNet(*settings, config);
     config->commonAddress = static_cast<int>(readInt(*settings, "COMMONADDRESS", 1));
     config->slaveAddress = static_cast<int>(readInt(*settings, "SLAVEADDRESS", 1));
+    config->controlTimeoutMs = static_cast<int>(readInt(*settings, "CTRLTIMEOUTMS", 10000));
     config->kind = portKindOf(port.portProtocolId);
 
     bool ok = true;
@@ -111,6 +131,8 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
         if (key.startsWith(QString::fromLatin1(kYxPrefix)) ||
             key.startsWith(QString::fromLatin1(kYcPrefix))) {
             ok = readPoint(*settings, key, config, error);
+        } else if (key.startsWith(QString::fromLatin1(kYkPrefix))) {
+            ok = readControl(*settings, key, config, error);
         }
     }
     settings->endGroup();

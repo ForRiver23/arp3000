@@ -60,6 +60,7 @@ private:
     PeerServer* m_standby;
     QTimer m_poll;
     QTimer m_deadline;
+    QByteArray m_frontOutput;
     Stage m_stage;
     QDateTime m_soeTime;
     qint64 m_ycTimeBeforeDrop;

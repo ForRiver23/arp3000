@@ -6,6 +6,7 @@
 #include <QtCore/QVector>
 
 #include "arp/front/port_config.h"
+#include "arp/rtdb/rtdb_mng.h"
 
 namespace arp {
 namespace protocol {
@@ -38,6 +39,16 @@ public:
     // 会话被重建的次数，自检用。
     int rebuildCount() const;
 
+    // 处理一条遥控命令。返回 false 表示本端口不支持这种遥控，调用方记日志。
+    // 结果不在返回值里，而是通过 controlFinished 发出，可能在本函数返回之后才发。
+    virtual bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command);
+    // 按遥控信号号查绑定，找不到返回 nullptr。
+    const ControlBinding* findControl(qint64 ctrlSignalId) const;
+
+signals:
+    // 一次遥控操作的结果：operType 为 kControlSelect 等，result 为 kControlResult* 之一。
+    void controlFinished(qint64 ctrlSignalId, int operType, int result);
+
 protected:
     // 建会话和驱动，设置 m_driver。失败返回 false。
     virtual bool buildSession() = 0;
@@ -53,6 +64,7 @@ protected:
     RtdbSink* sink() const;
     const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
     QString name() const;
+    void reportControl(qint64 ctrlSignalId, int operType, int result);
 
     SessionDriver* m_driver;
 
