@@ -17,6 +17,7 @@
 #include <QHostAddress>
 #include <QList>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QSet>
 #include <QStringList>
 #include <QTcpServer>
@@ -37,8 +38,10 @@ const char kChildFlag[] = "--child";
 const int kBudgetMs = 30000;
 const int kHeartbeatMs = 200;
 const int kMessageCount = 20;
-// 本自检占用 kBasePort 起的一段端口，避开 Windows 常用的动态端口段。
-const int kBasePort = 47150;
+// 自检隔离：端口段每次运行随机选取，不写死（见 CLAUDE.md「自检隔离」）。
+// 同机多个 worktree 会同时跑 ctest，写死的端口会互相撞上。
+const int kPortSpan = 12;
+int g_basePort = 0;
 
 QElapsedTimer g_clock;
 int g_failures = 0;
@@ -103,7 +106,26 @@ QString loopback() {
 }
 
 int port(int offset) {
-    return kBasePort + offset;
+    return g_basePort + offset;
+}
+
+// 找一段回环上 TCP 与 UDP 都能绑的连续端口。找不到返回 -1。
+int allocateBasePort() {
+    const QHostAddress host(QHostAddress::LocalHost);
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const int base = QRandomGenerator::global()->bounded(20000, 60000 - kPortSpan);
+        bool allFree = true;
+        for (int offset = 0; offset < kPortSpan && allFree; ++offset) {
+            const quint16 candidate = static_cast<quint16>(base + offset);
+            QTcpServer tcp;
+            QUdpSocket udp;
+            allFree = tcp.listen(host, candidate) && udp.bind(host, candidate);
+        }
+        if (allFree) {
+            return base;
+        }
+    }
+    return -1;
 }
 
 // 一个平面的地址：本端与对端都在回环上，端口由调用方给。
@@ -386,7 +408,9 @@ void runCrossProcessScenario() {
 
     QProcess child;
     child.setProcessChannelMode(QProcess::ForwardedChannels);
-    child.start(QCoreApplication::applicationFilePath(), QStringList(ascii(kChildFlag)));
+    QStringList childArgs;
+    childArgs << ascii(kChildFlag) << QStringLiteral("--base-port") << QString::number(g_basePort);
+    child.start(QCoreApplication::applicationFilePath(), childArgs);
     expect(child.waitForStarted(5000), utf8("子进程已启动"));
     expect(waitUntil([&]() { return allConnected(parent); }, 8000), utf8("父子两侧双平面建连"));
 
@@ -449,13 +473,29 @@ int main(int argc, char** argv) {
             childMode = true;
             continue;
         }
+        if (arg == QLatin1String("--base-port") && i + 1 < args.size()) {
+            bool ok = false;
+            g_basePort = args.at(++i).toInt(&ok);
+            if (!ok || g_basePort <= 0 || g_basePort > 65535 - kPortSpan) {
+                say(stderr, ascii(kProgramName) + utf8(": --base-port 需要 1 到 65523 之间的整数"));
+                return 2;
+            }
+            continue;
+        }
         say(stderr, ascii(kProgramName) + utf8(": 未知选项: ") + arg);
         say(stderr, utf8("尝试 --help 查看用法。"));
         return 2;
     }
 
     if (childMode) {
-        return runChild();
+        return g_basePort > 0 ? runChild() : 2;
+    }
+
+    // 父进程自己选端口段；子进程从命令行接收父进程选定的段。
+    g_basePort = allocateBasePort();
+    if (g_basePort < 0) {
+        say(stderr, ascii(kProgramName) + utf8(": 找不到可用的回环端口段"));
+        return 1;
     }
 
     runPairScenario();

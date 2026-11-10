@@ -113,6 +113,7 @@ CommandValue makeCommand(std::int64_t id,
     value.CONTROLTYPE = controlType;
     value.OPERTYPE = operType;
     value.SETTINGVALUE = setting;
+    value.controlStep = 0;
     return value;
 }
 
