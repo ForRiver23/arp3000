@@ -12,6 +12,36 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 - **不写本机路径**进仓库。本机路径只通过环境变量给（见下）。
 - 跨平台：Windows MSVC 与 Linux g++ 都要能编。GCC 专用警告参数用 `"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>"` 这样的生成器表达式；不要用 `gmtime_r`、`__attribute__` 这类单平台接口而不加分支。
 
+## 代码结构与命名规范
+
+验收按这一节逐条检查。新写和改动的代码必须符合；旧代码里不符合的，等本分道的「规范化整理」任务统一改，不要在功能任务里顺手大面积改名。
+
+**目录**（每个模块）：
+- `CMakeLists.txt`、`README.md`（模块用途、对应的表、目标清单）。
+- `include/arp/<模块>/`：对外头文件，别的模块只 `#include "arp/<模块>/xxx.h"`。
+- `src/`：实现和内部头文件。`tests/`：自检程序。`demo/`：演示程序（只在 `ARP_BUILD_DEMOS` 下编）。
+- 文件名全小写下划线（`snake_case.h/.cpp`），一个主要类一对文件，文件名是类名的 snake_case（`WiringScene` → `wiring_scene.h`）。
+
+**命名**：
+- 命名空间 `arp::<模块>`，模块名与目录名一致（`arp::front`、`arp::rtdb`、`arp::ui`）。不放全局命名空间，不另起 `draw_style`、`run_palette` 之类顶层命名空间。
+- 类型（类、结构、枚举、typedef）`PascalCase`；函数、方法、局部变量、参数 `camelCase`。
+- 成员变量 `m_camelCase`；结构体里的公开数据字段不加前缀。
+- **对应数据库列的字段保持原列名大写**（`YXSIGNALID`、`CURRENTTIMETAG`），不改写成 camelCase。
+- 常量 `kPascalCase`（`static const` / `constexpr`）。枚举优先 `enum class Xxx { Aaa, Bbb }`；要按整数存进数据库列的用普通 `enum`，值带类型名前缀（`RoleMaster`）。
+- 宏 `ARP_<模块>_<名字>`，尽量不用宏。
+- 头文件守卫 `ARP_<模块>_<文件名>_H`，不用 `#pragma once`。
+- Qt 信号、槽 `camelCase`；槽不加 `on` 前缀以外的花样，界面事件槽用 `onXxx`。
+
+**CMake 目标**：
+- 库 `arp_<模块>`；产品程序 `arp_<名字>`（`arp_client`、`arp_front`、`arp_rtdbmng`、`arp_launcher`）。
+- 自检程序 `arp_<模块>_<内容>_check`，ctest 名 `<模块>_<内容>`；演示程序 `arp_<模块>_demo`。所有目标都以 `arp_` 开头。
+
+**代码组织**：
+- `#include` 顺序：本文件对应头文件、本项目头文件、Qt、标准库，组间空一行。
+- 头文件里不写 `using namespace`；能前置声明的不 include。
+- 注释和 `tr()` 源串用中文；注释讲清「为什么」，对应哪张表哪一列。
+- 不留死代码、注释掉的代码、调试输出。
+
 ## 构建与验证（Windows 本机）
 
 先在 shell 里设两个变量（值只在本机给，不提交）：
