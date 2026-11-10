@@ -20,6 +20,10 @@ public:
     ImportDbBackend *backend();
     ImportVersionSync *versionSync();
 
+    /* 接上真实库后，导入向导的写入改走 arp::ArpDb；db 归调用方所有。disconnectDb 回到内存假库。 */
+    bool connectDb(ArpDb *db, QString *errorMessage);
+    void disconnectDb();
+
     bool applyDocument(const ImportDocument &document, QString *errorMessage);
     void cancel();
     bool isCancelled() const;

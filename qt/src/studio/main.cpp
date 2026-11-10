@@ -1,3 +1,4 @@
+#include "db_self_check.h"
 #include "self_check.h"
 #include "studio_i18n.h"
 #include "studio_style.h"
@@ -20,6 +21,13 @@ int main(int argc, char** argv) {
     StudioI18n::install(&app);
 
     const QStringList args = app.arguments();
+    const int dbPos = args.indexOf(QString::fromLatin1("--check-db"));
+    if (dbPos >= 0) {
+        if (dbPos + 2 >= args.size()) {
+            return 2;
+        }
+        return runStudioDbSelfCheck(args.at(dbPos + 1), args.at(dbPos + 2));
+    }
     if (args.contains(QString::fromLatin1("--check"))) {
         if (StudioI18n::instance() != nullptr) {
             StudioI18n::instance()->setLanguage(QLatin1String("zh_CN"));
