@@ -106,10 +106,6 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         tests/loopback_check_main.cpp
         tests/loopback_check.h
         tests/loopback_check.cpp
-        tests/peer_server.h
-        tests/peer_server.cpp
-        tests/check_config.h
-        tests/check_config.cpp
     )
     target_link_libraries(arp_front_loopback_check
         PRIVATE
@@ -138,10 +134,6 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         tests/front_process_check_main.cpp
         tests/front_process_check.h
         tests/front_process_check.cpp
-        tests/peer_server.h
-        tests/peer_server.cpp
-        tests/check_config.h
-        tests/check_config.cpp
     )
     target_link_libraries(arp_front_process_check
         PRIVATE
@@ -177,10 +169,6 @@ endif()
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_front_control_check
         tests/control_check.cpp
-        tests/peer_server.h
-        tests/peer_server.cpp
-        tests/check_config.h
-        tests/check_config.cpp
     )
     target_link_libraries(arp_front_control_check
         PRIVATE
@@ -235,3 +223,33 @@ foreach(front_check arp_front_loopback_check arp_front_process_check arp_front_c
         target_link_libraries(${front_check} PRIVATE arp_core)
     endif()
 endforeach()
+
+# 测试支持库：仿真对端服务和自检公共函数。只在 ARP_BUILD_TESTS 下编；各自检链接它。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_library(arp_front_test_support STATIC
+        tests/include/arp/front/testing/peer_server.h
+        tests/include/arp/front/testing/check_config.h
+        tests/src/peer_server.cpp
+        tests/src/check_config.cpp
+    )
+    target_include_directories(arp_front_test_support
+        PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/include
+    )
+    target_link_libraries(arp_front_test_support
+        PUBLIC
+            Qt5::Core
+            Qt5::Network
+            arp_protocol_sim_peer
+            arp_core
+    )
+    target_compile_definitions(arp_front_test_support PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
+    if(NOT MSVC)
+        target_compile_options(arp_front_test_support PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    foreach(front_check arp_front_loopback_check arp_front_process_check arp_front_control_check)
+        if(TARGET ${front_check})
+            target_link_libraries(${front_check} PRIVATE arp_front_test_support)
+        endif()
+    endforeach()
+endif()

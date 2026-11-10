@@ -2,10 +2,10 @@
 // 进程内建实时库，IEC 104 仿真对端应答；遥控命令写入命令队列，由 ControlDispatcher 取出、交给端口通道。
 // 依次核对：选择、执行成功；执行超时（对端静默）后选择作废；选择后撤销。全部通过返回 0。
 
-#include "check_config.h"
+#include "arp/front/testing/check_config.h"
 
 #include "arp/core/text.h"
-#include "peer_server.h"
+#include "arp/front/testing/peer_server.h"
 
 #include "arp/scada/records.h"
 #include "arp/front/control_dispatcher.h"
