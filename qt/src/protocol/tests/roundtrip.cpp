@@ -47,49 +47,49 @@ static arp::protocol::ProtocolName nameOf(qint64 id, qint64 protocolId, const ch
 static arp::protocol::CommPortLink serialPort()
 {
     arp::protocol::CommPortLink port;
-    port.portId = 11;
-    port.portLogicId = 12;
-    port.ifOpened = 1;
-    port.portUsage = 1;
-    port.nodeAliaId = 21;
-    port.siteId = 3;
-    port.portInSectId = 4;
-    port.slavePortInSectId = 5;
-    port.mainSlave = 1;
-    port.portType = 1;
-    port.portProtocolId = 103;
-    port.pollingIntv = 1000;
-    port.idleIntv = 500;
-    port.serial.paraAsynMode = 0;
-    port.serial.paraAsynBaud = 9600;
-    port.serial.paraAsynDataBit = 8;
-    port.serial.paraAsynStopBit = 1;
-    port.serial.paraAsynCheckBit = 2;
+    port.PORTID = 11;
+    port.PORTLOGICID = 12;
+    port.IFOPENED = 1;
+    port.PORTUSAGE = 1;
+    port.NODEALIAID = 21;
+    port.SITEID = 3;
+    port.PORTINSECTID = 4;
+    port.SLAVEPORTINSECTID = 5;
+    port.MAINSLAVE = 1;
+    port.PORTTYPE = 1;
+    port.PORTPROTOCOLID = 103;
+    port.POLLINGINTV = 1000;
+    port.IDLEINTV = 500;
+    port.serial.PARAASYNMODE = 0;
+    port.serial.PARAASYNBAUD = 9600;
+    port.serial.PARAASYNDATABIT = 8;
+    port.serial.PARAASYNSTOPBIT = 1;
+    port.serial.PARAASYNCHECKBIT = 2;
     return port;
 }
 
 static arp::protocol::CommPortLink netPort(int portNumber, bool backup)
 {
     arp::protocol::CommPortLink port;
-    port.ifOpened = 1;
-    port.portProtocolId = portNumber == 2404 ? 104 : 502;
-    port.mainSlave = backup ? 2 : 1;
-    port.pollingIntv = 2000;
-    port.idleIntv = 800;
-    port.net.paraNetPort = portNumber;
+    port.IFOPENED = 1;
+    port.PORTPROTOCOLID = portNumber == 2404 ? 104 : 502;
+    port.MAINSLAVE = backup ? 2 : 1;
+    port.POLLINGINTV = 2000;
+    port.IDLEINTV = 800;
+    port.net.PARANETPORT = portNumber;
     port.net.useBackup = backup;
-    port.net.primaryAddr = QString::fromLatin1("caller-supplied");
-    port.net.backupAddr = QString::fromLatin1("caller-supplied");
+    port.net.PARANETADDR = QString::fromLatin1("caller-supplied");
+    port.net.PARANETADDRB = QString::fromLatin1("caller-supplied");
     return port;
 }
 
 static arp::protocol::CommPortLink canPort(int mode, int speed)
 {
     arp::protocol::CommPortLink port;
-    port.ifOpened = 1;
-    port.portProtocolId = 5;
-    port.can.paraCanMode = mode;
-    port.can.paraCanSpeed = speed;
+    port.IFOPENED = 1;
+    port.PORTPROTOCOLID = 5;
+    port.can.PARACANMODE = mode;
+    port.can.PARACANSPEED = speed;
     return port;
 }
 
@@ -126,13 +126,13 @@ static void test103()
     peer.setCommonAddress(0x0C);
     CHECK(link.protocolName().protocolName == QString::fromLatin1("IEC 60870-5-103"));
     CHECK(link.protocolName().tagInfo == QString::fromLatin1("103"));
-    CHECK(link.commPort().serial.paraAsynBaud == 9600);
-    CHECK(link.commPort().serial.paraAsynDataBit == 8);
-    CHECK(link.commPort().serial.paraAsynStopBit == 1);
+    CHECK(link.commPort().serial.PARAASYNBAUD == 9600);
+    CHECK(link.commPort().serial.PARAASYNDATABIT == 8);
+    CHECK(link.commPort().serial.PARAASYNSTOPBIT == 1);
     CHECK(serialParity(link.commPort().serial) == SerialParityEven);
-    CHECK(link.commPort().pollingIntv == 1000);
-    CHECK(link.commPort().idleIntv == 500);
-    CHECK(link.commPort().portProtocolId == 103);
+    CHECK(link.commPort().POLLINGINTV == 1000);
+    CHECK(link.commPort().IDLEINTV == 500);
+    CHECK(link.commPort().PORTPROTOCOLID == 103);
 
     const quint8 statusBytes[] = {0x10, 0x49, 0x0C, 0x55, 0x16};
     QByteArray status;
@@ -319,8 +319,8 @@ static void test104()
     CHECK(std::strcmp(master.commPort().net.activeColumn(), "PARANETADDR") == 0);
     CHECK(std::strcmp(master.commPort().net.portColumn(), "PARANETPORT") == 0);
     CHECK(std::strcmp(master.commPort().net.mainSlaveColumn(), "MAINSLAVE") == 0);
-    CHECK(master.commPort().net.paraNetPort == 2404);
-    CHECK(master.commPort().mainSlave == 1);
+    CHECK(master.commPort().net.PARANETPORT == 2404);
+    CHECK(master.commPort().MAINSLAVE == 1);
     CHECK(master.protocolName().realProtocolId == QString::fromLatin1("IEC60870-5-104"));
 
     const quint8 startBytes[] = {0x68, 0x04, 0x07, 0x00, 0x00, 0x00};
@@ -555,10 +555,10 @@ static void testRtu()
     using namespace arp::protocol;
     ModbusRtuSession session(nameOf(3, 3, "Modbus RTU", "MODBUS-RTU", "RTU"));
     CommPortLink port = serialPort();
-    port.portProtocolId = 3;
+    port.PORTPROTOCOLID = 3;
     session.setCommPort(port);
     CHECK(session.protocolName().protocolName == QString::fromLatin1("Modbus RTU"));
-    CHECK(session.commPort().serial.paraAsynBaud == 9600);
+    CHECK(session.commPort().serial.PARAASYNBAUD == 9600);
 
     ModbusPoint analog = ModbusRtuSession::analogPoint(0, 501);
     ModbusRequest holding;
@@ -736,7 +736,7 @@ static void testRtu()
     CHECK(gaveUp.error == SessionRetryExceeded);
     CHECK(gaveUp.linkState == LinkStateTimeout);
 
-    port.serial.paraAsynBaud = 0;
+    port.serial.PARAASYNBAUD = 0;
     timing.setCommPort(port);
     CHECK(timing.sendRequest(coils, 0, &waiting) == SessionNotConfigured);
 
@@ -756,8 +756,8 @@ static void testTcp()
     port.net.useBackup = true;
     session.setCommPort(port);
     CHECK(std::strcmp(session.commPort().net.activeColumn(), "PARANETADDRB") == 0);
-    CHECK(session.commPort().net.paraNetPort == 502);
-    CHECK(session.commPort().mainSlave == 1);
+    CHECK(session.commPort().net.PARANETPORT == 502);
+    CHECK(session.commPort().MAINSLAVE == 1);
     CHECK(session.protocolName().tagInfo == QString::fromLatin1("TCP"));
 
     ModbusRequest holding;
@@ -833,8 +833,8 @@ static void testCan()
     CHECK(canIdentifierBits(1) == 29);
     CanSession session(nameOf(5, 5, "CAN", "CAN", "CAN"));
     session.setCommPort(canPort(0, 250000));
-    CHECK(session.commPort().can.paraCanMode == 0);
-    CHECK(session.commPort().can.paraCanSpeed == 250000);
+    CHECK(session.commPort().can.PARACANMODE == 0);
+    CHECK(session.commPort().can.PARACANSPEED == 250000);
     CHECK(session.protocolName().protocolName == QString::fromLatin1("CAN"));
 
     CanFrame standard;
@@ -863,8 +863,8 @@ static void testCan()
     CHECK(!decoded.extended);
     CHECK(decoded.dlc == 8);
     CHECK(decoded.data[7] == 8);
-    CHECK(decoded.paraCanMode == 0);
-    CHECK(decoded.paraCanSpeed == 250000);
+    CHECK(decoded.PARACANMODE == 0);
+    CHECK(decoded.PARACANSPEED == 250000);
     CHECK(decoded.channel == 0x123);
     CHECK(session.feed(encoded) == SessionOk);
     CHECK(session.takeFrame(&decoded));
@@ -909,8 +909,8 @@ static void testCan()
     CHECK(extPeer.takeFrame(&decoded));
     CHECK(decoded.extended);
     CHECK(decoded.identifier == 0x1ABCDE);
-    CHECK(decoded.paraCanMode == 1);
-    CHECK(decoded.paraCanSpeed == 125000);
+    CHECK(decoded.PARACANMODE == 1);
+    CHECK(decoded.PARACANSPEED == 125000);
     CHECK(decoded.dlc == 2);
     CHECK(decoded.data[0] == 0xAA);
 
@@ -1075,9 +1075,9 @@ static void testDualNet()
 
     Iec103Session iec103(nameOf(1, 103, "IEC 60870-5-103", "IEC60870-5-103", "103"));
     CommPortLink serial = serialPort();
-    serial.net.paraNetPort = 2404;
-    serial.net.primaryAddr = QString::fromLatin1("caller-supplied");
-    serial.net.backupAddr = QString::fromLatin1("caller-supplied");
+    serial.net.PARANETPORT = 2404;
+    serial.net.PARANETADDR = QString::fromLatin1("caller-supplied");
+    serial.net.PARANETADDRB = QString::fromLatin1("caller-supplied");
     iec103.setCommPort(serial);
     iec103.setLinkAddress(1);
     iec103.setCommonAddress(1);

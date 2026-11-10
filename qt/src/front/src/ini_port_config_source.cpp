@@ -66,20 +66,20 @@ bool readControl(const QSettings& settings, const QString& key, PortConfig* conf
 void readNet(const QSettings& settings, PortConfig* config)
 {
     protocol::CommPortLink& port = config->port;
-    port.net.paraNetPort = static_cast<int>(readInt(settings, "PARANETPORT", 0));
+    port.net.PARANETPORT = static_cast<int>(readInt(settings, "PARANETPORT", 0));
     port.net.useBackup = false;
-    port.net.primaryAddr = readText(settings, "PARANETADDR");
-    port.net.backupAddr = readText(settings, "PARANETADDRB");
+    port.net.PARANETADDR = readText(settings, "PARANETADDR");
+    port.net.PARANETADDRB = readText(settings, "PARANETADDRB");
 }
 
 void readSerial(const QSettings& settings, PortConfig* config)
 {
     protocol::SerialLink& serial = config->port.serial;
-    serial.paraAsynMode = static_cast<int>(readInt(settings, "PARAASYNMODE", 0));
-    serial.paraAsynBaud = static_cast<int>(readInt(settings, "PARAASYNBAUD", 9600));
-    serial.paraAsynDataBit = static_cast<int>(readInt(settings, "PARAASYNDATABIT", 8));
-    serial.paraAsynStopBit = static_cast<int>(readInt(settings, "PARAASYNSTOPBIT", 1));
-    serial.paraAsynCheckBit = static_cast<int>(readInt(settings, "PARAASYNCHECKBIT", 0));
+    serial.PARAASYNMODE = static_cast<int>(readInt(settings, "PARAASYNMODE", 0));
+    serial.PARAASYNBAUD = static_cast<int>(readInt(settings, "PARAASYNBAUD", 9600));
+    serial.PARAASYNDATABIT = static_cast<int>(readInt(settings, "PARAASYNDATABIT", 8));
+    serial.PARAASYNSTOPBIT = static_cast<int>(readInt(settings, "PARAASYNSTOPBIT", 1));
+    serial.PARAASYNCHECKBIT = static_cast<int>(readInt(settings, "PARAASYNCHECKBIT", 0));
     config->deviceName = readText(settings, "DEVICENAME");
 }
 
@@ -103,26 +103,26 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
 {
     settings->beginGroup(group);
     protocol::CommPortLink& port = config->port;
-    port.portId = readInt(*settings, "PORTID", 0);
-    port.portProtocolId = readInt(*settings, "PORTPROTOCOLID", 0);
-    port.portType = static_cast<int>(readInt(*settings, "PORTTYPE", 2));
-    port.ifOpened = static_cast<int>(readInt(*settings, "IFOPENED", 1));
-    port.mainSlave = static_cast<int>(readInt(*settings, "MAINSLAVE", 0));
-    port.pollingIntv = static_cast<int>(readInt(*settings, "POLLINGINTV", 1000));
-    port.idleIntv = static_cast<int>(readInt(*settings, "IDLEINTV", 0));
-    port.portLogicId = readInt(*settings, "PORTLOGICID", port.portId);
-    port.nodeAliaId = readInt(*settings, "NODEALIAID", 0);
-    port.siteId = readInt(*settings, "SITEID", 0);
-    port.portInSectId = static_cast<int>(readInt(*settings, "PORTINSECTID", 0));
-    port.slavePortInSectId = static_cast<int>(readInt(*settings, "SLAVEPORTINSECTID", 0));
-    port.portUsage = static_cast<int>(readInt(*settings, "PORTUSAGE", 0));
+    port.PORTID = readInt(*settings, "PORTID", 0);
+    port.PORTPROTOCOLID = readInt(*settings, "PORTPROTOCOLID", 0);
+    port.PORTTYPE = static_cast<int>(readInt(*settings, "PORTTYPE", 2));
+    port.IFOPENED = static_cast<int>(readInt(*settings, "IFOPENED", 1));
+    port.MAINSLAVE = static_cast<int>(readInt(*settings, "MAINSLAVE", 0));
+    port.POLLINGINTV = static_cast<int>(readInt(*settings, "POLLINGINTV", 1000));
+    port.IDLEINTV = static_cast<int>(readInt(*settings, "IDLEINTV", 0));
+    port.PORTLOGICID = readInt(*settings, "PORTLOGICID", port.PORTID);
+    port.NODEALIAID = readInt(*settings, "NODEALIAID", 0);
+    port.SITEID = readInt(*settings, "SITEID", 0);
+    port.PORTINSECTID = static_cast<int>(readInt(*settings, "PORTINSECTID", 0));
+    port.SLAVEPORTINSECTID = static_cast<int>(readInt(*settings, "SLAVEPORTINSECTID", 0));
+    port.PORTUSAGE = static_cast<int>(readInt(*settings, "PORTUSAGE", 0));
     readNet(*settings, config);
     readSerial(*settings, config);
     readDualNet(*settings, config);
     config->commonAddress = static_cast<int>(readInt(*settings, "COMMONADDRESS", 1));
     config->slaveAddress = static_cast<int>(readInt(*settings, "SLAVEADDRESS", 1));
     config->controlTimeoutMs = static_cast<int>(readInt(*settings, "CTRLTIMEOUTMS", 10000));
-    config->kind = portKindOf(port.portProtocolId);
+    config->kind = portKindOf(port.PORTPROTOCOLID);
 
     bool ok = true;
     const QStringList keys = settings->allKeys();
@@ -136,7 +136,7 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
         }
     }
     settings->endGroup();
-    if (ok && port.portId <= 0) {
+    if (ok && port.PORTID <= 0) {
         *error = QStringLiteral("段 %1 缺少 PORTID").arg(group);
         ok = false;
     }
