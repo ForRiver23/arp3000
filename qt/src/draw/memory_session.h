@@ -1,7 +1,7 @@
 #ifndef MEMORY_SESSION_H
 #define MEMORY_SESSION_H
 
-#include "arp_db_session.h"
+#include "db_session.h"
 
 namespace arp_db {
 

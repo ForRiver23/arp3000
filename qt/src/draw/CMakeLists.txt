@@ -10,7 +10,7 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
 add_library(arp_draw
-    arp_db_session.cpp
+    db_session.cpp
     draw_schema.cpp
     sql_text.cpp
     memory_session.cpp
