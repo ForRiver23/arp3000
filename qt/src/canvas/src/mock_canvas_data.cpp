@@ -3,6 +3,7 @@
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp_canvas/canvas_i18n.h"
+#include "sample_layout.h"
 
 #include <QDateTime>
 #include <QHash>
@@ -630,6 +631,8 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     wireSvgBay(&b);
     wirePtBay(&b);
     wireStationServiceBay(&b);
+    // 版面与显示属性（坐标、电压、手车、母线分接）由 Opus 维护，见 sample_layout.cpp。
+    applySampleLayout(&data, [&b](const QString &key) { return b.idOf(key); });
 
     // 每个开关绑定它的位置遥信。5133 是双点：这里绑定 YX 22，合位点 29 与分位点 30 在库里（见 tests/station_fixture.sql）。
     const QList<RtDigitalRow> digital = sampleDigitalRows();

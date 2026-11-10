@@ -15,7 +15,7 @@ namespace symbols {
 // 颜色规则见 docs/ui/sld-style.md。
 struct SymbolLook
 {
-    SymbolLook() : onDark(false), voltageKv(0.0), lowVoltageKv(0.0), handcart(false) {}
+    SymbolLook() : onDark(false), voltageKv(0.0), lowVoltageKv(0.0), handcart(false), tagged(false) {}
 
     bool onDark;
     // 所在电压等级（千伏）。黑底时图元线条和母线都取该电压色；0 表示不着色，用墨色。
@@ -25,6 +25,9 @@ struct SymbolLook
     double lowVoltageKv;
     // 手车开关：断路器上下各画一个开口向外的尖角触头。只对断路器生效。
     bool handcart;
+    // 挂牌：在图形右上角叠标志牌，不改图形颜色（docs/ui/sld-runtime.md 第 3 节）。
+    // 与开关位置同时显示；SymbolState::Maintenance 也画同一块牌，用于没有位置信息的场合。
+    bool tagged;
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。

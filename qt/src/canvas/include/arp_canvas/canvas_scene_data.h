@@ -32,6 +32,12 @@ struct CanvasElement {
     qint64 graId = 0;
     ChartElementConfig chart;
     ElementDecisionConfig decision;
+    // 显示属性（格式版本 8 起）。电压等级决定运行画面的着色（docs/ui/sld-style.md 第 3 节）；
+    // lowVoltageKv 只给变压器低压侧；handcart 为手车开关；length 为母线等可伸长图元的长度，0 取缺省。
+    double voltageKv = 0.0;
+    double lowVoltageKv = 0.0;
+    bool handcart = false;
+    qreal length = 0.0;
 };
 
 struct CanvasWire {

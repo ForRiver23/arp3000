@@ -5,17 +5,21 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 #include "arp_canvas/chart_schema_records.h"
 #include "arp_canvas/signal_point_records.h"
 
 #include <QBrush>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QGraphicsLineItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsSceneMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QVector>
 #include <QStyleOptionGraphicsItem>
 
 namespace arp {
@@ -31,6 +35,11 @@ const qreal kLabelHeight = 16.0;
 // 端子小圆点的半径，以及鼠标命中端子的距离。
 const qreal kPortDotRadius = 2.0;
 const qreal kPortHitRadius = 8.0;
+// 运行外观（docs/ui/sld-style.md）：设备编号 14pt 白字，遥测值写在名称下方一行；闪烁暗相的透明度。
+const qreal kRuntimeLabelWidth = 120.0;
+const qreal kRuntimeLabelHeight = 22.0;
+const qreal kBlinkDimOpacity = 0.15;
+const int kRuntimeLabelPointSize = 14;
 
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
@@ -53,6 +62,29 @@ qint64 graIdForElement(const CanvasElement &element)
         break;
     }
     return 0;
+}
+
+// 连线颜色取端点设备的电压色：接在变压器下端（低压侧）的连线取低压侧电压；
+// 两端都没有电压时用深底墨色。
+qreal endpointVoltage(const NodeGraphicsItem *node, int port)
+{
+    const symbols::SymbolLook &look = node->look();
+    if (look.lowVoltageKv > 0.0 && port == 1) {
+        return look.lowVoltageKv;
+    }
+    return look.voltageKv;
+}
+
+QColor wireColor(const NodeGraphicsItem *from, int fromPort, const NodeGraphicsItem *to, int toPort)
+{
+    qreal kv = endpointVoltage(from, fromPort);
+    if (kv <= 0.0) {
+        kv = endpointVoltage(to, toPort);
+    }
+    if (kv > 0.0 && arp::ui::SymbolColors::hasVoltage(kv)) {
+        return arp::ui::SymbolColors::voltage(kv);
+    }
+    return arp::ui::SymbolColors::ink(true);
 }
 
 QGraphicsLineItem *createRubberBand(WiringScene *scene, const QPointF &from, const QPointF &to)
@@ -79,16 +111,24 @@ NodeGraphicsItem::NodeGraphicsItem(const QString &elementId,
       decisionBlink_(false),
       decisionLampOn_(false),
       decisionHidden_(false),
-      decisionMorphFileId_(0)
+      decisionMorphFileId_(0),
+      length_(0.0),
+      runtime_(false),
+      hasDisplay_(false),
+      flashOn_(true)
 {
     info_ = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId_));
+    terminals_ = info_.terminals;
     setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
 }
 
 QRectF NodeGraphicsItem::symbolRect() const
 {
     // 未知 GRAID 不画图形，只保留名称，尺寸取默认的 48 方块，便于选中。
-    const QSizeF size = info_.kind == symbols::SymbolKindNone ? QSizeF(48.0, 48.0) : info_.size;
+    QSizeF size = info_.kind == symbols::SymbolKindNone ? QSizeF(48.0, 48.0) : info_.size;
+    if (length_ > 0.0 && size.width() >= 2.0 * size.height()) {
+        size.setWidth(length_);
+    }
     return QRectF(QPointF(0.0, 0.0), size);
 }
 
@@ -97,9 +137,28 @@ QRectF NodeGraphicsItem::labelRect() const
     const QRectF body = symbolRect();
     if (body.width() >= 2.0 * body.height()) {
         // 母线名称放在左端上方，避开母线下方挂接的元件。
+        if (runtime_) {
+            return QRectF(body.left(), body.top() - kRuntimeLabelHeight - 6.0, kRuntimeLabelWidth * 1.5,
+                          kRuntimeLabelHeight);
+        }
         return QRectF(body.left(), body.top() - kLabelHeight - kLabelGap, kBusLabelWidth, kLabelHeight);
     }
+    if (runtime_ && info_.kind == symbols::SymbolKindFeeder) {
+        // 运行外观：馈线名称在箭头下方居中，避开右侧的分支设备。
+        return QRectF(body.center().x() - kRuntimeLabelWidth, body.bottom() + 4.0, kRuntimeLabelWidth * 2.0,
+                      kRuntimeLabelHeight);
+    }
+    if (runtime_) {
+        return QRectF(body.right() + 8.0, body.center().y() - kRuntimeLabelHeight / 2.0, kRuntimeLabelWidth,
+                      kRuntimeLabelHeight);
+    }
     return QRectF(body.right() + kLabelGap, body.center().y() - kLabelHeight / 2.0, kLabelWidth, kLabelHeight);
+}
+
+QRectF NodeGraphicsItem::valueRect() const
+{
+    const QRectF label = labelRect();
+    return QRectF(label.left(), label.bottom(), kRuntimeLabelWidth, kRuntimeLabelHeight);
 }
 
 QString NodeGraphicsItem::labelText() const
@@ -120,12 +179,15 @@ QRectF NodeGraphicsItem::boundingRect() const
     if (nameVisible_ && !label_.isEmpty()) {
         r = r.united(labelRect());
     }
+    if (runtime_) {
+        r = r.united(valueRect());
+    }
     return r;
 }
 
 int NodeGraphicsItem::portCount() const
 {
-    return info_.terminals.size();
+    return terminals_.size();
 }
 
 QPointF NodeGraphicsItem::portScenePos(int portIndex) const
@@ -134,7 +196,7 @@ QPointF NodeGraphicsItem::portScenePos(int portIndex) const
     if (portIndex < 0 || portIndex >= portCount()) {
         return mapToScene(body.center());
     }
-    const QPointF pos = info_.terminals.at(portIndex).pos;
+    const QPointF pos = terminals_.at(portIndex).pos;
     return mapToScene(QPointF(body.width() * pos.x(), body.height() * pos.y()));
 }
 
@@ -143,7 +205,7 @@ QPointF NodeGraphicsItem::portScenePortDir(int portIndex) const
     if (portIndex < 0 || portIndex >= portCount()) {
         return QPointF(0.0, -1.0);
     }
-    return info_.terminals.at(portIndex).dir;
+    return terminals_.at(portIndex).dir;
 }
 
 int NodeGraphicsItem::portAt(const QPointF &scenePos) const
@@ -151,7 +213,7 @@ int NodeGraphicsItem::portAt(const QPointF &scenePos) const
     const QPointF local = mapFromScene(scenePos);
     const QRectF body = symbolRect();
     for (int i = 0; i < portCount(); ++i) {
-        const QPointF pos = info_.terminals.at(i).pos;
+        const QPointF pos = terminals_.at(i).pos;
         const QPointF terminal(body.width() * pos.x(), body.height() * pos.y());
         if (QLineF(local, terminal).length() < kPortHitRadius) {
             return i;
@@ -171,6 +233,146 @@ void NodeGraphicsItem::setNameVisible(bool visible)
     prepareGeometryChange();
     nameVisible_ = visible;
     update();
+}
+
+int NodeGraphicsItem::busTapCount(qreal length)
+{
+    // 每 200 像素一个分接，至少 5 个，与缺省母线（480 长、5 个分接）兼容。
+    const int n = static_cast<int>(length / 200.0);
+    return n < 5 ? 5 : n;
+}
+
+void NodeGraphicsItem::setLook(const symbols::SymbolLook &look, qreal length)
+{
+    prepareGeometryChange();
+    look_ = look;
+    length_ = length;
+    terminals_ = info_.terminals;
+    const QSizeF size = info_.size;
+    if (length_ > 0.0 && size.width() >= 2.0 * size.height() && terminals_.size() >= 2) {
+        // 伸长的母线：保留两端，上下各 n 个分接均匀分布在每段中点。
+        QVector<symbols::SymbolTerminal> taps;
+        taps.append(terminals_.at(0));
+        taps.append(terminals_.at(1));
+        const int n = busTapCount(length_);
+        for (int side = 0; side < 2; ++side) {
+            for (int k = 0; k < n; ++k) {
+                symbols::SymbolTerminal t;
+                t.pos = QPointF((k + 0.5) / n, side == 0 ? 0.0 : 1.0);
+                t.dir = QPointF(0.0, side == 0 ? -1.0 : 1.0);
+                taps.append(t);
+            }
+        }
+        terminals_ = taps;
+    }
+    update();
+}
+
+void NodeGraphicsItem::setRuntime(bool runtime)
+{
+    prepareGeometryChange();
+    runtime_ = runtime;
+    look_.onDark = runtime;
+    // 运行画面只读：不能拖动、不显示选中框。
+    setFlag(QGraphicsItem::ItemIsMovable, !runtime);
+    setFlag(QGraphicsItem::ItemIsSelectable, !runtime);
+    update();
+}
+
+void NodeGraphicsItem::setDisplayState(const DisplayState &state)
+{
+    display_ = state;
+    hasDisplay_ = true;
+    if (isVisible() != display_.visible) {
+        setVisible(display_.visible);
+    }
+    update();
+}
+
+void NodeGraphicsItem::setFlashPhase(bool on)
+{
+    if (flashOn_ == on) {
+        return;
+    }
+    flashOn_ = on;
+    if (isBlinking()) {
+        update();
+    }
+}
+
+symbols::SymbolState NodeGraphicsItem::shownState() const
+{
+    if (!hasDisplay_) {
+        return symbolState_;
+    }
+    // 可信度不正常（断链、品质无效、过期）一律灰，优先于位置（sld-runtime 第 3 节第 1 条）。
+    if (display_.grey || display_.credibility != Credibility::Normal) {
+        return symbols::SymbolState::CommBreak;
+    }
+    if (info_.kind == symbols::SymbolKindSignalLamp) {
+        // 信号灯：动作（灯亮）为红，复归为绿（sld-style 第 8 节）。
+        return display_.lampOn ? symbols::SymbolState::Closed : symbols::SymbolState::Open;
+    }
+    switch (display_.position) {
+    case SwitchPosition::Open:
+        return symbols::SymbolState::Open;
+    case SwitchPosition::Closed:
+        return symbols::SymbolState::Closed;
+    case SwitchPosition::Indeterminate:
+        return symbols::SymbolState::Indeterminate;
+    case SwitchPosition::Unknown:
+        break;
+    }
+    return symbols::SymbolState::Normal;
+}
+
+void NodeGraphicsItem::paintRuntime(QPainter *painter)
+{
+    const QRectF body = symbolRect();
+    painter->save();
+    if (isBlinking() && !flashOn_) {
+        painter->setOpacity(kBlinkDimOpacity);
+    }
+    symbols::SymbolLook look = look_;
+    look.onDark = true;
+    look.tagged = look_.tagged || (hasDisplay_ && display_.tagged);
+    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), shownState(), body, look);
+
+    QFont font = painter->font();
+    font.setPointSize(kRuntimeLabelPointSize);
+    painter->setFont(font);
+    // 运行外观只标设备编号和主要设备名；避雷器不标名称（与参考画面一致，避免挤在分支旁）。
+    const bool showName = nameVisible_ && !label_.isEmpty() && info_.kind != symbols::SymbolKindArrester;
+    if (showName) {
+        const bool horizontal = body.width() >= 2.0 * body.height();
+        QFont nameFont = font;
+        if (horizontal) {
+            // 母线名：16pt 粗体，放在左端上方（sld-style 第 6 节）。
+            nameFont.setPointSize(16);
+            nameFont.setBold(true);
+        }
+        painter->setFont(nameFont);
+        painter->setPen(QColor(255, 255, 255));
+        const Qt::Alignment align = info_.kind == symbols::SymbolKindFeeder ? Qt::AlignHCenter : Qt::AlignLeft;
+        painter->drawText(labelRect(), align | Qt::AlignVCenter | Qt::TextDontClip, label_);
+        painter->setFont(font);
+    }
+    if (hasDisplay_ && !display_.text.isEmpty()) {
+        // 遥测值（sld-runtime 第 5 节）：正常白字；不可信灰字保留最后值；越限反色，只在越限未复归时。
+        const QRectF box = valueRect();
+        const bool credible = !display_.grey && display_.credibility == Credibility::Normal;
+        if (display_.overLimit && credible) {
+            const qreal w = QFontMetricsF(font).horizontalAdvance(display_.text) + 8.0;
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true));
+            painter->drawRect(QRectF(box.left(), box.top(), w, box.height()));
+            painter->setPen(QColor(0, 0, 0));
+        } else {
+            painter->setPen(credible ? QColor(255, 255, 255) : QColor(128, 128, 128));
+        }
+        painter->drawText(box.adjusted(4.0, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, display_.text);
+    }
+    painter->restore();
 }
 
 void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style)
@@ -200,6 +402,10 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
 {
     Q_UNUSED(option);
     Q_UNUSED(widget);
+    if (runtime_) {
+        paintRuntime(painter);
+        return;
+    }
     const QRectF body = symbolRect();
     if (decisionBlink_ || decisionFillActive_) {
         // 决策闪烁与预览底色画在图形底下，颜色由决策配置给出。
@@ -208,12 +414,12 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
         painter->setBrush(fill);
         painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
-    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), symbolState_, body);
+    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), symbolState_, body, look_);
 
     painter->setPen(Qt::NoPen);
     painter->setBrush(arp::ui::SymbolColors::wire(false));
     for (int i = 0; i < portCount(); ++i) {
-        const QPointF pos = info_.terminals.at(i).pos;
+        const QPointF pos = terminals_.at(i).pos;
         painter->drawEllipse(QPointF(body.width() * pos.x(), body.height() * pos.y()),
                              kPortDotRadius, kPortDotRadius);
     }
@@ -247,7 +453,9 @@ WiringScene::WiringScene(QObject *parent)
       wireStartPort_(-1),
       wireRubberBand_(0),
       symbolNamesVisible_(true),
-      idCounter_(1)
+      idCounter_(1),
+      runtimeLook_(false),
+      flashOn_(true)
 {
     setSceneRect(-520.0, -80.0, 1040.0, 1000.0);
 }
@@ -280,6 +488,12 @@ void WiringScene::rebuildFromDocument()
         NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, graIdForElement(element));
         node->setPos(element.x, element.y);
         node->setNameVisible(symbolNamesVisible_);
+        symbols::SymbolLook look;
+        look.voltageKv = element.voltageKv;
+        look.lowVoltageKv = element.lowVoltageKv;
+        look.handcart = element.handcart;
+        node->setLook(look, element.length);
+        node->setRuntime(runtimeLook_);
         addItem(node);
         const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
         if (binding != 0 && binding->signalId > 0) {
@@ -322,6 +536,11 @@ void WiringScene::refreshWires()
         if (fromNode == 0 || toNode == 0) {
             item->setVisible(false);
             continue;
+        }
+        if (runtimeLook_) {
+            item->setPen(QPen(wireColor(fromNode, wire.fromPort, toNode, wire.toPort), 2.0));
+        } else {
+            item->setPen(QPen(arp::ui::SymbolColors::wire(false), 2.0));
         }
         const QPolygonF route = orthogonalRoute(fromNode->portScenePos(wire.fromPort),
                                                 fromNode->portScenePortDir(wire.fromPort),
@@ -541,6 +760,42 @@ void WiringScene::clearDecisionPreview(const QString &elementId)
     NodeGraphicsItem *node = findNode(elementId);
     if (node != 0) {
         node->resetDecisionEffect();
+    }
+}
+
+void WiringScene::setRuntimeLook(bool runtime)
+{
+    runtimeLook_ = runtime;
+    // 运行画面背景固定纯黑，不跟随调色板（sld-style 第 1、10 节）。
+    setBackgroundBrush(runtime ? QBrush(QColor(0, 0, 0)) : QBrush());
+    const QList<QGraphicsItem *> all = items();
+    for (int i = 0; i < all.size(); ++i) {
+        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
+        if (node != 0) {
+            node->setRuntime(runtime);
+        }
+    }
+    refreshWires();
+}
+
+void WiringScene::applyDisplayState(const DisplayState &state)
+{
+    NodeGraphicsItem *node = findNode(state.elementId);
+    if (node != 0) {
+        node->setFlashPhase(flashOn_);
+        node->setDisplayState(state);
+    }
+}
+
+void WiringScene::setFlashPhase(bool on)
+{
+    flashOn_ = on;
+    const QList<QGraphicsItem *> all = items();
+    for (int i = 0; i < all.size(); ++i) {
+        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
+        if (node != 0) {
+            node->setFlashPhase(on);
+        }
     }
 }
 

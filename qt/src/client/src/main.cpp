@@ -7,7 +7,9 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QPixmap>
 #include <QStringList>
+#include <QTimer>
 #include <QTextStream>
 
 namespace {
@@ -26,7 +28,8 @@ void printHelp()
                           "  --help      显示本帮助并退出\n"
                           "  --version   显示版本并退出\n"
                           "  --instance <实例名>  接入实时库，主接线图由刷新器驱动\n"
-                          "  --db-config <ini>    与 --instance 同用：运行目录从配置库装入\n");
+                          "  --db-config <ini>    与 --instance 同用：运行目录从配置库装入\n"
+                          "  --snap <文件>        按 1920×1080 打开，首次刷新后把主接线图存成 PNG 并退出（界面验收用）\n");
 }
 
 void printVersion()
@@ -63,6 +66,7 @@ int main(int argc, char **argv)
 
     QString instance;
     QString dbConfig;
+    QString snapFile;
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
         const QString arg = args.at(i);
@@ -93,6 +97,14 @@ int main(int argc, char **argv)
             dbConfig = args.at(++i);
             continue;
         }
+        if (arg == QLatin1String("--snap")) {
+            if (i + 1 >= args.size()) {
+                printError(QStringLiteral("--snap 需要输出文件路径"));
+                return 2;
+            }
+            snapFile = args.at(++i);
+            continue;
+        }
         printError(QStringLiteral("未知选项：") + arg + QStringLiteral("（用 --help 查看用法）"));
         return 2;
     }
@@ -117,7 +129,22 @@ int main(int argc, char **argv)
         }
         window.attachLive(instance, catalog);
     }
+    if (!snapFile.isEmpty()) {
+        window.resize(1920, 1080);
+    }
     window.show();
     printReady();
+    if (!snapFile.isEmpty()) {
+        // 等一个半刷新周期，让刷新器至少推一次状态，再截主接线图。
+        QTimer::singleShot(1500, &app, [&window, &app, snapFile]() {
+            QWidget *sld = window.findChild<QWidget *>(QStringLiteral("sld.view"));
+            const QPixmap shot = sld != nullptr ? sld->grab() : window.grab();
+            const bool saved = shot.save(snapFile, "PNG");
+            if (!saved) {
+                printError(QStringLiteral("无法写入截图：") + snapFile);
+            }
+            app.exit(saved ? 0 : 1);
+        });
+    }
     return app.exec();
 }

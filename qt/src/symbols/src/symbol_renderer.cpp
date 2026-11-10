@@ -79,7 +79,7 @@ void SymbolRenderer::paint(QPainter *painter,
     } else {
         detail::paintPrimaryShape(ctx, kind, look);
     }
-    if (state == SymbolState::Maintenance && kind != SymbolKindBusbar) {
+    if ((state == SymbolState::Maintenance || look.tagged) && kind != SymbolKindBusbar) {
         paintMaintenanceTag(ctx);
     }
     painter->restore();

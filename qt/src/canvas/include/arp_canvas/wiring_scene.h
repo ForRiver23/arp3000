@@ -3,6 +3,8 @@
 
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
+#include "arp_canvas/sld_decision.h"
 #include "canvas_document.h"
 #include "decision_appearance.h"
 
@@ -49,6 +51,15 @@ public:
     void applyDecisionPreview(const QString &elementId, const DecisionPreviewStyle &style);
     void clearDecisionPreview(const QString &elementId);
 
+    // 运行外观（docs/ui/sld-style.md）：黑底、按电压着色、不画端子与选中框、名称白字，
+    // 图元按 DisplayState 画（灰、闪烁、挂牌、显隐、遥测文字、灯）。编辑器保持浅色外观。
+    void setRuntimeLook(bool runtime);
+    bool runtimeLook() const { return runtimeLook_; }
+    // 运行时按决策结果更新一个图元；只重画这个图元。
+    void applyDisplayState(const DisplayState &state);
+    // 全局闪烁相位（500 ms 翻转）。只重画正在闪烁的图元。
+    void setFlashPhase(bool on);
+
 public slots:
     void deleteSelectedItems();
 
@@ -77,6 +88,8 @@ private:
     QMap<QString, QGraphicsPathItem *> wireItems_;
     bool symbolNamesVisible_;
     int idCounter_;
+    bool runtimeLook_;
+    bool flashOn_;
 };
 
 // 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable，名称单独画在图形右侧。
@@ -96,6 +109,17 @@ public:
     symbols::SymbolState symbolState() const { return symbolState_; }
     void setNameVisible(bool visible);
 
+    // 显示属性：电压等级、手车等（来自 CanvasElement）。length 大于 0 时横向图元（母线）按它伸长。
+    void setLook(const symbols::SymbolLook &look, qreal length);
+    // 伸长的母线按长度均匀分接：端口 0 左端、1 右端、2..2+n-1 上侧、2+n..2+2n-1 下侧，n = busTapCount(length)。
+    static int busTapCount(qreal length);
+    const symbols::SymbolLook &look() const { return look_; }
+    void setRuntime(bool runtime);
+    void setDisplayState(const DisplayState &state);
+    bool hasDisplayState() const { return hasDisplay_; }
+    bool isBlinking() const { return hasDisplay_ && display_.blink; }
+    void setFlashPhase(bool on);
+
     // 图形在图元坐标里的矩形，左上角为原点。
     QRectF symbolRect() const;
     int portCount() const;
@@ -111,6 +135,9 @@ protected:
 private:
     QRectF labelRect() const;
     QString labelText() const;
+    QRectF valueRect() const;
+    symbols::SymbolState shownState() const;
+    void paintRuntime(QPainter *painter);
 
     QString elementId_;
     QString label_;
@@ -124,6 +151,13 @@ private:
     bool decisionLampOn_;
     bool decisionHidden_;
     qint64 decisionMorphFileId_;
+    symbols::SymbolLook look_;
+    qreal length_;
+    QVector<symbols::SymbolTerminal> terminals_;
+    bool runtime_;
+    bool hasDisplay_;
+    DisplayState display_;
+    bool flashOn_;
 };
 
 } // namespace canvas

@@ -159,6 +159,15 @@ PixelCounts countPixels(const QImage &image, const QRectF &box)
     return counts;
 }
 
+int terminalCountOf(const arp::canvas::CanvasElement &element, const SymbolKindInfo &info)
+{
+    const bool horizontal = info.size.width() >= 2.0 * info.size.height();
+    if (element.length > 0.0 && horizontal && info.terminals.size() >= 2) {
+        return 2 + 2 * arp::canvas::NodeGraphicsItem::busTapCount(element.length);
+    }
+    return info.terminals.size();
+}
+
 QImage renderKind(const SymbolKindInfo &info, SymbolState state, double voltageKv, QRectF *boxOut)
 {
     const QSizeF size = info.size;
@@ -407,8 +416,10 @@ bool checkSample(int *failures)
         }
         const SymbolKindInfo fromInfo = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(fromIndex).graId));
         const SymbolKindInfo toInfo = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(toIndex).graId));
-        if (wire.fromPort < 0 || wire.fromPort >= fromInfo.terminals.size() || wire.toPort < 0 ||
-            wire.toPort >= toInfo.terminals.size()) {
+        // 伸长的母线按长度均匀分接（NodeGraphicsItem::busTapCount），端子数不是种类表里的固定值。
+        const int fromPorts = terminalCountOf(elements.at(fromIndex), fromInfo);
+        const int toPorts = terminalCountOf(elements.at(toIndex), toInfo);
+        if (wire.fromPort < 0 || wire.fromPort >= fromPorts || wire.toPort < 0 || wire.toPort >= toPorts) {
             fail(failures, QString::fromUtf8("连线 %1 的端口号超出端子表").arg(wire.id));
         }
     }

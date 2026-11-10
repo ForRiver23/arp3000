@@ -8,7 +8,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 7;
+const quint32 CanvasSceneData::kFormatVersion = 8;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 CanvasSceneData::CanvasSceneData() {}
@@ -85,7 +85,7 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
     quint32 version = 0;
     stream >> magic >> version;
     if (stream.status() != QDataStream::Ok || magic != kFormatMagic
-        || (version != kFormatVersion && version != 6 && version != 5 && version != 4 && version != 3
+        || (version != kFormatVersion && version != 7 && version != 6 && version != 5 && version != 4 && version != 3
             && version != 2 && version != kFormatVersionLegacy)) {
         if (errorMessage != 0) {
             *errorMessage = canvasTr("QTCONTENT 格式无效");
@@ -129,6 +129,9 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         }
         if (version >= 7) {
             stream >> element.graId;
+        }
+        if (version >= 8) {
+            stream >> element.voltageKv >> element.lowVoltageKv >> element.handcart >> element.length;
         }
         elements_.append(element);
     }
@@ -195,6 +198,7 @@ QByteArray CanvasSceneData::toQtContent() const
                << element.decision.GRPID << element.decision.policyRowId << element.decision.POLID
                << element.decision.symbolFileId;
         stream << element.graId;
+        stream << element.voltageKv << element.lowVoltageKv << element.handcart << element.length;
     }
 
     stream << static_cast<qint32>(wires_.size());

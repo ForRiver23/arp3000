@@ -2,7 +2,13 @@
 
 #include "arp_canvas/mock_canvas_data.h"
 
+#include <QFont>
 #include <QGraphicsView>
+#include <QLabel>
+#include <QPainter>
+#include <QPalette>
+#include <QResizeEvent>
+#include <QShowEvent>
 #include <QVBoxLayout>
 
 namespace arp {
@@ -11,17 +17,42 @@ namespace client {
 SldView::SldView(QWidget *parent)
     : QWidget(parent),
       m_scene(new arp::canvas::WiringScene(this)),
-      m_view(new arp::canvas::WiringCanvasView(this))
+      m_view(new QGraphicsView(this)),
+      m_offline(new QLabel(tr("实时数据中断"), this))
 {
     setObjectName(QStringLiteral("sld.view"));
     m_view->setObjectName(QStringLiteral("sld.canvas"));
-    m_view->setWiringScene(m_scene);
+    m_view->setScene(m_scene);
+    m_view->setRenderHint(QPainter::Antialiasing, true);
+    m_view->setRenderHint(QPainter::TextAntialiasing, true);
     m_view->setAcceptDrops(false);
-    m_view->setDragMode(QGraphicsView::ScrollHandDrag);
+    m_view->setDragMode(QGraphicsView::NoDrag);
+    m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // 画面四周留出的空白也是黑色（sld-style 第 1 节：居中留黑边）。
+    m_view->setBackgroundBrush(QBrush(QColor(0, 0, 0)));
+    m_view->setFrameShape(QFrame::NoFrame);
+    m_scene->setRuntimeLook(true);
+
+    // 断链提示：红底白字，放在画面顶部，正常时隐藏（sld-runtime 第 2 节）。
+    m_offline->setObjectName(QStringLiteral("sld.offline"));
+    m_offline->setAlignment(Qt::AlignCenter);
+    m_offline->setAutoFillBackground(true);
+    QPalette offlinePalette = m_offline->palette();
+    offlinePalette.setColor(QPalette::Window, QColor(200, 0, 0));
+    offlinePalette.setColor(QPalette::WindowText, QColor(255, 255, 255));
+    m_offline->setPalette(offlinePalette);
+    QFont offlineFont = m_offline->font();
+    offlineFont.setPointSize(16);
+    offlineFont.setBold(true);
+    m_offline->setFont(offlineFont);
+    m_offline->setContentsMargins(0, 4, 0, 4);
+    m_offline->hide();
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    layout->addWidget(m_offline);
     layout->addWidget(m_view, 1);
     loadSampleStation();
 }
@@ -48,22 +79,48 @@ const arp::canvas::CanvasDocument &SldView::document() const
     return m_document;
 }
 
+void SldView::setFlashPhase(bool on)
+{
+    m_scene->setFlashPhase(on);
+}
+
+void SldView::setConnected(bool connected)
+{
+    m_offline->setVisible(!connected);
+}
+
+bool SldView::offlineNoticeVisible() const
+{
+    return !m_offline->isHidden();
+}
+
+void SldView::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    fitDiagram();
+}
+
+void SldView::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    fitDiagram();
+}
+
+void SldView::fitDiagram()
+{
+    // 整张图按比例铺满视图，居中留黑边（sld-style 第 1 节）。
+    const QRectF bounds = m_scene->itemsBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
+    if (bounds.isValid()) {
+        m_scene->setSceneRect(bounds);
+        m_view->fitInView(bounds, Qt::KeepAspectRatio);
+    }
+}
+
 void SldView::applyDisplayState(const arp::canvas::DisplayState &state)
 {
-    using arp::canvas::Credibility;
-    using arp::canvas::SwitchPosition;
-    arp::symbols::SymbolState shown = arp::symbols::SymbolState::Normal;
-    if (state.credibility != Credibility::Normal || state.grey) {
-        shown = arp::symbols::SymbolState::CommBreak;
-    } else if (state.position == SwitchPosition::Open) {
-        shown = arp::symbols::SymbolState::Open;
-    } else if (state.position == SwitchPosition::Closed) {
-        shown = arp::symbols::SymbolState::Closed;
-    } else if (state.position == SwitchPosition::Indeterminate) {
-        shown = arp::symbols::SymbolState::Indeterminate;
-    }
-    m_scene->setElementState(state.elementId, shown);
+    m_scene->applyDisplayState(state);
 }
+
 
 } // namespace client
 } // namespace arp

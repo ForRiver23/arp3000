@@ -2,11 +2,16 @@
 #define ARP_CLIENT_SLD_VIEW_H
 
 #include "arp_canvas/canvas_document.h"
-#include "arp_canvas/wiring_canvas_view.h"
 #include "arp_canvas/sld_decision.h"
 #include "arp_canvas/wiring_scene.h"
 
 #include <QWidget>
+
+class QGraphicsView;
+
+class QLabel;
+class QResizeEvent;
+class QShowEvent;
 
 namespace arp {
 namespace client {
@@ -21,13 +26,25 @@ public:
     void loadSampleStation();
     int itemCount() const;
     const arp::canvas::CanvasDocument &document() const;
-    /* 刷新器给出的图元状态：非正常可信度显示为通讯中断，否则按开关位置显示。 */
+    /* 刷新器给出的图元状态，画法见 docs/ui/sld-runtime.md 与 sld-style.md。 */
     void applyDisplayState(const arp::canvas::DisplayState &state);
+    /* 全局闪烁相位，500 ms 翻转。 */
+    void setFlashPhase(bool on);
+    /* 实时库连接状态：断开时在画面顶部显示「实时数据中断」。 */
+    void setConnected(bool connected);
+    bool offlineNoticeVisible() const;
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
+    void fitDiagram();
+
     arp::canvas::CanvasDocument m_document;
     arp::canvas::WiringScene *m_scene;
-    arp::canvas::WiringCanvasView *m_view;
+    QGraphicsView *m_view;
+    QLabel *m_offline;
 };
 
 } // namespace client

@@ -287,6 +287,8 @@ void RunWindow::attachLive(const QString &instanceName, const arp::canvas::Runti
     });
     connect(m_refresher, &arp::canvas::SldRefresher::stateChanged, m_sld,
             &SldView::applyDisplayState);
+    connect(m_refresher, &arp::canvas::SldRefresher::flashPhaseChanged, m_sld, &SldView::setFlashPhase);
+    connect(m_refresher, &arp::canvas::SldRefresher::connectionChanged, m_sld, &SldView::setConnected);
     m_refresher->start();
 }
 

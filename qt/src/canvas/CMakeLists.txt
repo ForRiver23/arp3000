@@ -64,6 +64,7 @@ set(ARP_CANVAS_SOURCES
     src/canvas_document.cpp
     src/signal_point_records.cpp
     src/mock_canvas_data.cpp
+    src/sample_layout.cpp
     src/layer_list_model.cpp
     src/point_bind_panel.cpp
     src/wiring_scene.cpp
