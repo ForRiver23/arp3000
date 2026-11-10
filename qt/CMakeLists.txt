@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.16)
 
 # 在 project() 之前锁定 C++11，之后创建的目标都继承该标准。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cxx11.cmake")
@@ -33,6 +33,11 @@ endif()
 # 产品清单、安装布局、windeployqt。安装段在整个 qt/ 配置结束时计算，放在这里不影响末尾追加的模块块。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/products.cmake")
 arp_products_schedule()
+
+# 公共库 arp_core 不依赖 Qt，排在所有模块之前，各模块都可以链它。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/core/CMakeLists.txt)
+    add_subdirectory(src/core)
+endif()
 
 # 模块可以晚于顶层落地。只有该目录自己的 CMakeLists.txt 已存在时才纳入构建。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)

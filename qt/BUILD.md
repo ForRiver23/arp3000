@@ -6,7 +6,7 @@
 
 ## 依赖
 
-需要 CMake 3.16 或更新（`src/commcfg`、`src/scada` 写了 3.16；顶层最低仍是 3.5）。安装规则（`cmake/products.cmake`）用 `cmake_language(DEFER)`，需要 CMake 3.19；更低版本配置时给一条警告并跳过安装规则，构建不受影响。
+需要 CMake 3.16 或更新（顶层 `cmake_minimum_required` 是 3.16；模块里仍有写 3.5 的，见「编码与规范」里的 cmake-min 检查）。安装规则（`cmake/products.cmake`）用 `cmake_language(DEFER)`，需要 CMake 3.19；更低版本配置时给一条警告并跳过安装规则，构建不受影响。
 
 还需要支持 C++11 的 g++（Linux）或 Visual Studio 2022 的 C++ 工具集（Windows），以及 Qt 5 的 Core、Gui、Widgets、Sql、Network、SerialPort。
 
@@ -51,7 +51,7 @@ sh qt/tools/build-linux.sh qt/build-linux arp_db_mysql   # 指定目录和目标
 
 环境变量：`ARP_QT_DIR`（可选，Qt 5 前缀，其下有 `lib/cmake/Qt5`；系统包能找到时不设）、`ARP_CXX`（可选，缺省 `g++`）。
 
-顶层 `arp_arp3000_cxx11_check` 只链接 `Qt5::Core`，用来确认 C++11 锁定。Widgets 模块在各自的 `CMakeLists.txt` 里 `find_package(Qt5 REQUIRED COMPONENTS Widgets)`。有对应 `CMakeLists.txt` 的目录才会被 `add_subdirectory`。
+顶层 `arp_cxx11_check` 只链接 `Qt5::Core`，用来确认 C++11 锁定。Widgets 模块在各自的 `CMakeLists.txt` 里 `find_package(Qt5 REQUIRED COMPONENTS Widgets)`。有对应 `CMakeLists.txt` 的目录才会被 `add_subdirectory`。
 
 配置成功后，产品程序（当前是维护配置壳）在：
 
@@ -59,7 +59,7 @@ sh qt/tools/build-linux.sh qt/build-linux arp_db_mysql   # 指定目录和目标
 ./build/src/studio/arp_studio_main
 ```
 
-顶层的自检程序 `arp_arp3000_cxx11_check` 在 `./build/arp_arp3000_cxx11_check`（Windows 上是 `.exe`）。它打印两行后退出，`--help`、`--version` 输出到 stdout 并返回 0，未知选项输出到 stderr 并返回 2：
+顶层的自检程序 `arp_cxx11_check` 在 `./build/arp_cxx11_check`（Windows 上是 `.exe`）。它打印两行后退出，`--help`、`--version` 输出到 stdout 并返回 0，未知选项输出到 stderr 并返回 2：
 
 ```text
 arp3000
@@ -116,7 +116,8 @@ MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 `/std`，MSVC 缺省�
 
 顶层 `ARP_BUILD_TESTS`（缺省 ON）打开 `enable_testing()`。各模块的自检程序在模块自己的 `CMakeLists.txt` 里注册，用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，`add_test(NAME <模块>_<内容> ...)`。顶层自己注册：
 
-- `arp3000_cxx11`：运行 `arp_arp3000_cxx11_check`，`PASS_REGULAR_EXPRESSION` 核对输出含 `C++11`。
+- `arp3000_cxx11`：运行 `arp_cxx11_check`，`PASS_REGULAR_EXPRESSION` 核对输出含 `C++11`。
+- `core_text`、`core_cli`：公共库 `arp_core` 的自检（见下文「公共库 arp_core」）。
 
 运行：
 
@@ -197,15 +198,61 @@ cmake -S . -B build -DCMAKE_CXX_COMPILER=g++ -DARP_PROTO_PAGE_DEMO=ON
 cmake --build build --target arp_proto_page_demo
 ```
 
-## 编码与规范检查
+## 编码与规范
+
+### 格式（clang-format）
+
+仓库根的 `.clang-format` 基于 Google，按 CLAUDE.md 调整：缩进 4、行宽 100、指针靠右（`T *p`）、大括号 Attach。只格式化自己改动的行，不整文件重排别人的代码：
+
+```bash
+git clang-format --diff     # 预览：只看自己改动的行会怎么改
+git clang-format            # 应用到暂存区的改动（先 git add）
+```
+
+`git clang-format` 需要 `clang-format` 在 PATH 上。本机装的 LLVM 不进仓库，路径只在命令里给。
+
+### 编码规则
+
+换行与编码由 `.editorconfig` 和 `.gitattributes` 固定：文本以 LF 入库、检出也是 LF；`.bat`、`.cmd` 检出为 CRLF；`.sh` 固定 LF；`.exe`、`.dll`、`.qm` 等二进制不做换行转换。
 
 源码、脚本、SQL、文档、`.ts`：UTF-8 无 BOM、LF 换行；`.bat` 用 CRLF。跨平台文本转换只走 `arp/core/text.h`，不用 `fromLocal8Bit` / `toLocal8Bit`、`QTextCodec`、`MultiByteToWideChar`；`QTextStream` 构造后要 `setCodec("UTF-8")`。
+
+### 公共库 arp_core
+
+`qt/src/core`，目标 `arp_core`，命名空间 `arp::core`。只依赖 C++11 标准库，不依赖 Qt，其他模块都可以链它。
+
+- `arp/core/text.h`：`utf8ToWide`、`wideToUtf8` 做 UTF-8 与宽字符互转（Windows 上 wchar_t 是 UTF-16，Linux 上是 UTF-32），非法输入返回 `false`，不抛异常；`setupConsoleUtf8()` 在 Windows 上把控制台输入输出代码页设为 UTF-8，其他平台什么也不做。
+- `arp/core/cli.h`：`arp::core::Cli`，按 GNU 约定处理命令行：`--help`、`--version` 输出到 stdout 并返回 0；长选项支持 `--name value` 与 `--name=value`；`--` 之后全是非选项；用法错误写到 stderr，格式「程序名: 内容」，返回 2。返回码常量 `kExitOk`（0）、`kExitFailure`（1）、`kExitUsage`（2）。
+
+```cpp
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+
+int main(int argc, char *argv[]) {
+    arp::core::setupConsoleUtf8();
+    arp::core::Cli cli("arp_xxx", "arp_xxx 开发版", "用法：arp_xxx [选项]");
+    cli.addOption("config", true, "配置文件");
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    // cli.value("config")、cli.has(...)、cli.positional() 取解析结果。
+    return arp::core::kExitOk;
+}
+```
+
+`Cli` 不可复制，要原地构造。在 Windows 上 `main` 的 argv 是本地代码页编码；需要 UTF-8 参数的 Qt 程序用 `QCoreApplication::arguments()`。
+
+自检：`core_text`（中文、BMP 之外的生僻字、空串、非法 UTF-8）、`core_cli`（`--help`、`--version`、两种长选项写法、`--`、用法错误）。
+
+### 规范检查
 
 只读检查，不改任何文件：
 
 ```bash
 python3 qt/tools/check-conventions.py                 # 扫描 qt/src、qt/cmake、qt/tools、qt/tests 和 qt/CMakeLists.txt
 python3 qt/tools/check-conventions.py qt/src/protocol  # 只查指定目录
+python3 qt/tools/check-conventions.py --strict-new    # 只查相对 product/integration 有改动的文件（供 CI 用）
 ```
 
 它检查 CMake 目标是否以 `arp_` 开头、头文件守卫是否以 `ARP_` 开头、`#pragma once`、全局命名空间里的类、文件名是否 snake_case、`.qss` 与 `setStyleSheet`，以及编码（BOM、非 UTF-8、换行）、跨编码 API 和 `QTextStream` 的 `setCodec`。输出按模块汇总，有问题返回 1。换行的判断以 git 索引为准，所以 Windows 上 `core.autocrlf` 检出的 CRLF 不算问题。
