@@ -113,3 +113,7 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/realtime/CMakeLists.txt)
     add_subdirectory(src/realtime)
 endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/front/CMakeLists.txt)
+    add_subdirectory(src/front)
+endif()

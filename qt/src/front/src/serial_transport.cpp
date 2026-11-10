@@ -1,0 +1,161 @@
+#include "arp/front/serial_transport.h"
+
+namespace arp {
+namespace front {
+
+namespace {
+
+// 数据位取值只接受 5 到 8，serialLinkUsable 已经检查过。
+QSerialPort::DataBits dataBitsOf(int bits)
+{
+    switch (bits) {
+    case 5:
+        return QSerialPort::Data5;
+    case 6:
+        return QSerialPort::Data6;
+    case 7:
+        return QSerialPort::Data7;
+    default:
+        return QSerialPort::Data8;
+    }
+}
+
+// 停止位只接受 1 和 2，serialLinkUsable 已经检查过。
+QSerialPort::StopBits stopBitsOf(int bits)
+{
+    return bits == 2 ? QSerialPort::TwoStop : QSerialPort::OneStop;
+}
+
+}  // namespace
+
+SerialTransport::SerialTransport(QObject* parent)
+    : ByteTransport(parent)
+    , m_port(new QSerialPort(this))
+    , m_device()
+    , m_link()
+{
+    connect(m_port, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
+    connect(m_port, SIGNAL(error(QSerialPort::SerialPortError)),
+            this, SLOT(onError(QSerialPort::SerialPortError)));
+}
+
+SerialTransport::~SerialTransport()
+{
+    if (m_port->isOpen()) {
+        m_port->close();
+    }
+}
+
+void SerialTransport::setDeviceName(const QString& name)
+{
+    m_device = name;
+}
+
+QString SerialTransport::deviceName() const
+{
+    return m_device;
+}
+
+void SerialTransport::setSerialLink(const protocol::SerialLink& link)
+{
+    m_link = link;
+}
+
+const protocol::SerialLink& SerialTransport::serialLink() const
+{
+    return m_link;
+}
+
+void SerialTransport::open()
+{
+    if (m_port->isOpen()) {
+        return;
+    }
+    if (m_device.isEmpty()) {
+        setErrorText(tr("未指定串口设备名"));
+        return;
+    }
+    if (!protocol::serialLinkUsable(m_link)) {
+        setErrorText(tr("串口波特率、数据位或停止位取值不合法"));
+        return;
+    }
+
+    QSerialPort::Parity parity = QSerialPort::NoParity;
+    switch (protocol::serialParity(m_link)) {
+    case protocol::SerialParityNone:
+        parity = QSerialPort::NoParity;
+        break;
+    case protocol::SerialParityOdd:
+        parity = QSerialPort::OddParity;
+        break;
+    case protocol::SerialParityEven:
+        parity = QSerialPort::EvenParity;
+        break;
+    default:
+        setErrorText(tr("串口校验取值不认识，拒绝打开"));
+        return;
+    }
+
+    m_port->setPortName(m_device);
+    m_port->setBaudRate(m_link.paraAsynBaud);
+    m_port->setDataBits(dataBitsOf(m_link.paraAsynDataBit));
+    m_port->setStopBits(stopBitsOf(m_link.paraAsynStopBit));
+    m_port->setParity(parity);
+    m_port->setFlowControl(QSerialPort::NoFlowControl);
+    if (!m_port->open(QIODevice::ReadWrite)) {
+        setErrorText(m_port->errorString());
+        return;
+    }
+    emit opened();
+}
+
+void SerialTransport::close()
+{
+    if (!m_port->isOpen()) {
+        return;
+    }
+    m_port->close();
+    emit disconnected();
+}
+
+bool SerialTransport::isOpen() const
+{
+    return m_port->isOpen();
+}
+
+qint64 SerialTransport::write(const QByteArray& bytes)
+{
+    if (!m_port->isOpen()) {
+        setErrorText(tr("串口未打开，无法发送"));
+        return -1;
+    }
+    const qint64 written = m_port->write(bytes);
+    if (written < 0) {
+        setErrorText(m_port->errorString());
+    }
+    return written;
+}
+
+void SerialTransport::onReadyRead()
+{
+    const QByteArray bytes = m_port->readAll();
+    if (!bytes.isEmpty()) {
+        emit bytesReceived(bytes);
+    }
+}
+
+void SerialTransport::onError(QSerialPort::SerialPortError error)
+{
+    if (error == QSerialPort::NoError) {
+        return;
+    }
+    setErrorText(m_port->errorString());
+    // 设备被拔出时系统报资源错误，此时链路已经不可用，按断开处理。
+    if (error == QSerialPort::ResourceError && m_port->isOpen()) {
+        m_port->close();
+        emit disconnected();
+    }
+}
+
+}  // namespace front
+}  // namespace arp

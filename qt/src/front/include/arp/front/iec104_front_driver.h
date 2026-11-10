@@ -1,0 +1,42 @@
+#ifndef ARP_FRONT_IEC104_FRONT_DRIVER_H
+#define ARP_FRONT_IEC104_FRONT_DRIVER_H
+
+#include "arp/front/session_driver.h"
+
+namespace arp {
+namespace protocol {
+class Iec104Session;
+struct Iec104Apdu;
+}
+
+namespace front {
+
+// IEC 60870-5-104 主站驱动。传输打开后自动发 STARTDT；收到的 APDU 逐个以 apduReceived 发出。
+// 动作函数编码后写到传输；编码失败时报告会话错误并返回 false。
+class Iec104FrontDriver : public SessionDriver {
+    Q_OBJECT
+public:
+    Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transport,
+                      QObject* parent = nullptr);
+
+    protocol::Iec104Session* iec104() const;
+
+    bool startDt();
+    bool stopDt();
+    // 总召唤。qoi 是限定词，20 表示站总召唤。
+    bool generalInterrogation(quint8 qoi);
+
+signals:
+    void apduReceived(const arp::protocol::Iec104Apdu& apdu);
+
+protected:
+    protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs) override;
+    void takeQueued(QVector<QByteArray>* frames) override;
+    void afterFeed() override;
+    void onOpened() override;
+};
+
+}  // namespace front
+}  // namespace arp
+
+#endif
