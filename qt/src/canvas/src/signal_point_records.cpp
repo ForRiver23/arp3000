@@ -1,7 +1,7 @@
-#include "arp_canvas/signal_point_records.h"
+#include "arp/canvas/signal_point_records.h"
 
-#include "arp_canvas/canvas_i18n.h"
-#include "arp_canvas/point_binding.h"
+#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/point_binding.h"
 
 namespace arp {
 namespace canvas {

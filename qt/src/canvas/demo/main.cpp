@@ -1,4 +1,4 @@
-#include "arp_canvas/canvas_window.h"
+#include "arp/canvas/canvas_window.h"
 
 #include <QApplication>
 

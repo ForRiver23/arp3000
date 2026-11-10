@@ -1,8 +1,8 @@
-#include "arp_canvas/canvas_db_session.h"
+#include "arp/canvas/canvas_db_session.h"
 
-#include "arp_canvas/canvas_i18n.h"
-#include "arp_canvas/mock_canvas_data.h"
-#include "arp_canvas/symbol_canvas_display_link.h"
+#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/symbol_canvas_display_link.h"
 
 #include "arp/hisstore/curve_codec.h"
 

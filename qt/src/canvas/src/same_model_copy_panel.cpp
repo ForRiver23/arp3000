@@ -1,7 +1,7 @@
-#include "arp_canvas/same_model_copy_panel.h"
+#include "arp/canvas/same_model_copy_panel.h"
 
-#include "arp_canvas/canvas_i18n.h"
-#include "arp_canvas/canvas_save_service.h"
+#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_save_service.h"
 
 #include <QComboBox>
 #include <QGroupBox>

@@ -1,4 +1,4 @@
-#include "arp_canvas/chart_bind_panel.h"
+#include "arp/canvas/chart_bind_panel.h"
 
 #include <QComboBox>
 #include <QLabel>

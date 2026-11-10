@@ -1,6 +1,6 @@
-#include "arp_canvas/chart_data_service.h"
+#include "arp/canvas/chart_data_service.h"
 
-#include "arp_canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_i18n.h"
 
 #include "arp/hisstore/curve_codec.h"
 

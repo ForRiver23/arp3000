@@ -4,7 +4,7 @@
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
-#include "arp_canvas/sld_decision.h"
+#include "arp/canvas/sld_decision.h"
 #include "canvas_document.h"
 #include "decision_appearance.h"
 

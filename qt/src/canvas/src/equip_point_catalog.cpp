@@ -1,4 +1,4 @@
-#include "arp_canvas/equip_point_catalog.h"
+#include "arp/canvas/equip_point_catalog.h"
 
 namespace arp {
 namespace canvas {

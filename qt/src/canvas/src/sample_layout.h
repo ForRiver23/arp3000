@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_SAMPLE_LAYOUT_H
 #define ARP_CANVAS_SAMPLE_LAYOUT_H
 
-#include "arp_canvas/canvas_scene_data.h"
+#include "arp/canvas/canvas_scene_data.h"
 
 #include <QString>
 

@@ -4,17 +4,23 @@
 #include "arp/db/database.h"
 
 #include <QDateTime>
+#include <QtGlobal>
 
 namespace arp {
 namespace client {
 
 namespace {
 
-/* 事件 id = LOCALID * 10 + 表标记，四张表的 id 互不重叠。 */
+/* 事件 id = 表内游标 * 10 + 表标记，各表的 id 互不重叠。 */
 const qint64 kCosTag = 1;
 const qint64 kSoeTag = 2;
 const qint64 kBreakLimitTag = 3;
 const qint64 kOperationTag = 4;
+const qint64 kProtectionTag = 5;
+const qint64 kVqcTag = 6;
+const qint64 kSysErrorTag = 7;
+const qint64 kExecTicketTag = 8;
+const qint64 kHistTicketTag = 9;
 
 qint64 longOf(const DbValue &value)
 {
@@ -38,11 +44,11 @@ QDateTime timeOf(const DbValue &value, qint64 msec)
     return time.isValid() ? time.addMSecs(msec) : time;
 }
 
-AlarmEvent makeEvent(qint64 localId, qint64 tag, const QDateTime &time, const QString &site,
+AlarmEvent makeEvent(qint64 key, qint64 tag, const QDateTime &time, const QString &site,
                      const QString &bay, const QString &text, AlarmCategory category)
 {
     AlarmEvent event;
-    event.id = localId * 10 + tag;
+    event.id = key * 10 + tag;
     event.time = time;
     event.siteName = site;
     event.bayName = bay;
@@ -52,10 +58,16 @@ AlarmEvent makeEvent(qint64 localId, qint64 tag, const QDateTime &time, const QS
     return event;
 }
 
-bool queryRows(arp::db::Database *db, const QString &sql, qint64 lastId, QList<DbRow> *rows)
+/* 按游标读增量行。sql 必须以「WHERE <游标列> > ?」结尾的条件形式给出，参数只有游标值。 */
+bool queryAfter(arp::db::Database *db, const QString &sql, qint64 cursor, QList<DbRow> *rows)
 {
     QString error;
-    return db->queryRows(sql, QList<DbParam>() << DbParam::integerParam(lastId), rows, &error);
+    return db->queryRows(sql, QList<DbParam>() << DbParam::integerParam(cursor), rows, &error);
+}
+
+QString spaced(const QString &a, const QString &b)
+{
+    return a + QStringLiteral(" ") + b;
 }
 
 } // namespace
@@ -89,87 +101,202 @@ DbAlarmFeed::DbAlarmFeed(arp::db::Database *db, const QHash<qint64, int> &signal
       m_lastCos(0),
       m_lastSoe(0),
       m_lastBreakLimit(0),
-      m_lastOperation(0)
+      m_lastOperation(0),
+      m_lastProtection(0),
+      m_lastVqc(0),
+      m_lastSysError(0),
+      m_lastExecTicket(0),
+      m_lastHistTicket(0)
 {
 }
 
 QList<AlarmEvent> DbAlarmFeed::poll()
 {
     QList<AlarmEvent> out;
-    if (m_db == nullptr) {
+    if (m_db == nullptr || !m_db->isOpen()) {
         return out;
     }
-
-    QList<DbRow> rows;
-    if (queryRows(m_db,
-                  QStringLiteral("SELECT LOCALID, YXID, YXNAME, OLDVALUE, NEWVALUE, STARTTIME, MSEC, "
-                                 "SITENAME, BAYNAME FROM HTCOSLOG WHERE LOCALID > ? ORDER BY LOCALID"),
-                  m_lastCos, &rows)) {
-        for (int i = 0; i < rows.size(); ++i) {
-            const DbRow &row = rows.at(i);
-            const qint64 localId = longOf(row.at(0));
-            const qint64 yxId = longOf(row.at(1));
-            const bool hasType = m_signalTypes.contains(yxId);
-            const QDateTime time = timeOf(row.at(5), longOf(row.at(6)));
-            const QString text = textOf(row.at(2)) + QStringLiteral(" ") + textOf(row.at(3))
-                + QStringLiteral(" -> ") + textOf(row.at(4));
-            const AlarmEvent event = makeEvent(localId, kCosTag, time, textOf(row.at(7)),
-                                               textOf(row.at(8)), text,
-                                               categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
-            out.append(event);
-            CosRef ref;
-            ref.yxId = yxId;
-            ref.timeTag = time.toMSecsSinceEpoch();
-            m_cos.insert(event.id, ref);
-            m_lastCos = qMax(m_lastCos, localId);
-        }
-    }
-
-    rows.clear();
-    if (queryRows(m_db,
-                  QStringLiteral("SELECT LOCALID, YXID, YXNAME, EVENTNAME, STARTTIME, STARTMS, SITENAME, "
-                                 "BAYNAME FROM HTSOELOG WHERE LOCALID > ? ORDER BY LOCALID"),
-                  m_lastSoe, &rows)) {
-        for (int i = 0; i < rows.size(); ++i) {
-            const DbRow &row = rows.at(i);
-            const qint64 localId = longOf(row.at(0));
-            const QString text = textOf(row.at(2)) + QStringLiteral(" ") + textOf(row.at(3));
-            out.append(makeEvent(localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))),
-                                 textOf(row.at(6)), textOf(row.at(7)), text, AlarmCategory::Soe));
-            m_lastSoe = qMax(m_lastSoe, localId);
-        }
-    }
-
-    rows.clear();
-    if (queryRows(m_db,
-                  QStringLiteral("SELECT LOCALID, SIGNALID, SIGNALNAME, EVENTNAME, STARTTIME, SITENAME, "
-                                 "BAYNAME FROM HTBREAKLIMITLOG WHERE LOCALID > ? ORDER BY LOCALID"),
-                  m_lastBreakLimit, &rows)) {
-        for (int i = 0; i < rows.size(); ++i) {
-            const DbRow &row = rows.at(i);
-            const qint64 localId = longOf(row.at(0));
-            const QString text = textOf(row.at(2)) + QStringLiteral(" ") + textOf(row.at(3));
-            out.append(makeEvent(localId, kBreakLimitTag, timeOf(row.at(4), 0), textOf(row.at(5)),
-                                 textOf(row.at(6)), text, AlarmCategory::OverLimit));
-            m_lastBreakLimit = qMax(m_lastBreakLimit, localId);
-        }
-    }
-
-    rows.clear();
-    if (queryRows(m_db,
-                  QStringLiteral("SELECT LOCALID, CTRLSIGNAME, OPERATIONMSG, STARTTIME, SITENAME, BAYNAME "
-                                 "FROM HTOPERATIONLOG WHERE LOCALID > ? ORDER BY LOCALID"),
-                  m_lastOperation, &rows)) {
-        for (int i = 0; i < rows.size(); ++i) {
-            const DbRow &row = rows.at(i);
-            const qint64 localId = longOf(row.at(0));
-            const QString text = textOf(row.at(1)) + QStringLiteral(" ") + textOf(row.at(2));
-            out.append(makeEvent(localId, kOperationTag, timeOf(row.at(3), 0), textOf(row.at(4)),
-                                 textOf(row.at(5)), text, AlarmCategory::Operation));
-            m_lastOperation = qMax(m_lastOperation, localId);
-        }
-    }
+    pollCos(&out);
+    pollSoe(&out);
+    pollBreakLimit(&out);
+    pollOperation(&out);
+    pollProtection(&out);
+    pollVqc(&out);
+    pollSysError(&out);
+    pollTickets(&out);
     return out;
+}
+
+void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, YXID, YXNAME, OLDVALUE, NEWVALUE, STARTTIME, MSEC, "
+                                   "SITENAME, BAYNAME FROM HTCOSLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastCos, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        const qint64 yxId = longOf(row.at(1));
+        const bool hasType = m_signalTypes.contains(yxId);
+        const QDateTime time = timeOf(row.at(5), longOf(row.at(6)));
+        const QString text = spaced(textOf(row.at(2)), textOf(row.at(3)) + QStringLiteral(" -> ")
+                                                       + textOf(row.at(4)));
+        const AlarmEvent event = makeEvent(localId, kCosTag, time, textOf(row.at(7)),
+                                           textOf(row.at(8)), text,
+                                           categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
+        out->append(event);
+        CosRef ref;
+        ref.yxId = yxId;
+        ref.timeTag = time.toMSecsSinceEpoch();
+        m_cos.insert(event.id, ref);
+        m_lastCos = qMax(m_lastCos, localId);
+    }
+}
+
+void DbAlarmFeed::pollSoe(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, YXID, YXNAME, EVENTNAME, STARTTIME, STARTMS, SITENAME, "
+                                   "BAYNAME FROM HTSOELOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastSoe, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        out->append(makeEvent(localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))),
+                              textOf(row.at(6)), textOf(row.at(7)),
+                              spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Soe));
+        m_lastSoe = qMax(m_lastSoe, localId);
+    }
+}
+
+void DbAlarmFeed::pollBreakLimit(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, SIGNALID, SIGNALNAME, EVENTNAME, STARTTIME, SITENAME, "
+                                   "BAYNAME FROM HTBREAKLIMITLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastBreakLimit, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        out->append(makeEvent(localId, kBreakLimitTag, timeOf(row.at(4), 0), textOf(row.at(5)),
+                              textOf(row.at(6)), spaced(textOf(row.at(2)), textOf(row.at(3))),
+                              AlarmCategory::OverLimit));
+        m_lastBreakLimit = qMax(m_lastBreakLimit, localId);
+    }
+}
+
+void DbAlarmFeed::pollOperation(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, CTRLSIGNAME, OPERATIONMSG, STARTTIME, SITENAME, BAYNAME "
+                                   "FROM HTOPERATIONLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastOperation, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        out->append(makeEvent(localId, kOperationTag, timeOf(row.at(3), 0), textOf(row.at(4)),
+                              textOf(row.at(5)), spaced(textOf(row.at(1)), textOf(row.at(2))),
+                              AlarmCategory::Operation));
+        m_lastOperation = qMax(m_lastOperation, localId);
+    }
+}
+
+void DbAlarmFeed::pollProtection(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, SITENAME, BAYNAME, EVENTNAME, STARTTIME, STARTMS, MEASURE "
+                                   "FROM HTRLYSOELOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastProtection, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        out->append(makeEvent(localId, kProtectionTag, timeOf(row.at(4), longOf(row.at(5))),
+                              textOf(row.at(1)), textOf(row.at(2)),
+                              spaced(textOf(row.at(3)), textOf(row.at(6))), AlarmCategory::Protection));
+        m_lastProtection = qMax(m_lastProtection, localId);
+    }
+}
+
+void DbAlarmFeed::pollVqc(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, SITENAME, ACTDEVICENAME, ACTRESULT, ACTTIME "
+                                   "FROM HTVQCLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastVqc, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        out->append(makeEvent(localId, kVqcTag, timeOf(row.at(4), 0), textOf(row.at(1)), QString(),
+                              spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Vqc));
+        m_lastVqc = qMax(m_lastVqc, localId);
+    }
+}
+
+void DbAlarmFeed::pollSysError(QList<AlarmEvent> *out)
+{
+    QList<DbRow> rows;
+    if (!queryAfter(m_db,
+                    QStringLiteral("SELECT LOCALID, SITENAME, SOURCENAME, ERRORINFO, STARTTIME "
+                                   "FROM SYSERRORINFO WHERE LOCALID > ? ORDER BY LOCALID"),
+                    m_lastSysError, &rows)) {
+        return;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        const qint64 localId = longOf(row.at(0));
+        out->append(makeEvent(localId, kSysErrorTag, timeOf(row.at(4), 0), textOf(row.at(1)), QString(),
+                              spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::SystemComm));
+        m_lastSysError = qMax(m_lastSysError, localId);
+    }
+}
+
+void DbAlarmFeed::pollTickets(QList<AlarmEvent> *out)
+{
+    /* 操作票用 ID 作游标：执行中的票进「五防」，完成的票（带执行结果）同样进「五防」。 */
+    QList<DbRow> rows;
+    if (queryAfter(m_db,
+                   QStringLiteral("SELECT ID, WFEXECUTETICKETNAME, SITEID, RUNMODE, STARTTIME "
+                                  "FROM WFEXECUTETICKET WHERE ID > ? ORDER BY ID"),
+                   m_lastExecTicket, &rows)) {
+        for (int i = 0; i < rows.size(); ++i) {
+            const DbRow &row = rows.at(i);
+            const qint64 id = longOf(row.at(0));
+            out->append(makeEvent(id, kExecTicketTag, timeOf(row.at(4), 0), QString(), QString(),
+                                  spaced(textOf(row.at(1)), textOf(row.at(3))), AlarmCategory::Wufang));
+            m_lastExecTicket = qMax(m_lastExecTicket, id);
+        }
+    }
+    rows.clear();
+    if (queryAfter(m_db,
+                   QStringLiteral("SELECT ID, WFHISTORYTICKETNAME, SITEID, RUNMODE, STARTTIME "
+                                  "FROM WFHISTORYTICKET WHERE ID > ? ORDER BY ID"),
+                   m_lastHistTicket, &rows)) {
+        for (int i = 0; i < rows.size(); ++i) {
+            const DbRow &row = rows.at(i);
+            const qint64 id = longOf(row.at(0));
+            out->append(makeEvent(id, kHistTicketTag, timeOf(row.at(4), 0), QString(), QString(),
+                                  spaced(textOf(row.at(1)), textOf(row.at(3))), AlarmCategory::Wufang));
+            m_lastHistTicket = qMax(m_lastHistTicket, id);
+        }
+    }
 }
 
 bool DbAlarmFeed::acknowledgeCos(qint64 eventId, const QString &person)

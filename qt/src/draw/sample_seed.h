@@ -1,7 +1,7 @@
 #ifndef SAMPLE_SEED_H
 #define SAMPLE_SEED_H
 
-#include "arp_db_session.h"
+#include "db_session.h"
 
 #include <string>
 

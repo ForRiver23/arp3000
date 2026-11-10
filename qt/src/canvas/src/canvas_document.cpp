@@ -1,6 +1,6 @@
-#include "arp_canvas/canvas_document.h"
+#include "arp/canvas/canvas_document.h"
 
-#include "arp_canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_i18n.h"
 
 namespace arp {
 namespace canvas {
