@@ -200,3 +200,27 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME front_control COMMAND arp_front_control_check)
 endif()
+
+# 端口配置来源自检：临时 SQLite 库加前置合成夹具，核对端口、装置、点、遥控和遥控超时。ctest 名 front_config。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_config_check tests/config_check.cpp)
+    target_link_libraries(arp_front_config_check PRIVATE arp_front_io arp_config arp_db)
+    add_dependencies(arp_front_config_check arp_db_sqlite)
+    target_compile_definitions(arp_front_config_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+            ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
+            ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_synthetic_fixture.sql"
+    )
+    set_target_properties(arp_front_config_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_config_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_config COMMAND arp_front_config_check)
+endif()
