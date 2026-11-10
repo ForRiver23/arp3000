@@ -18,7 +18,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -310,7 +310,7 @@ bool decodeHexCurve(const QString &hex, QList<double> *values, QString *error) {
     return true;
 }
 
-bool checkStoredRows(arp::db::ArpDb &db, QString *error) {
+bool checkStoredRows(arp::db::Database &db, QString *error) {
     QList<QStringList> rows;
     const QString sql = QStringLiteral(
         "SELECT LINKID, YMD, MAXVALUE, MINVALUE, MAXTIME, MINTIME, AVGVALUE, SUMVALUE, "
@@ -397,7 +397,7 @@ bool checkStoredRows(arp::db::ArpDb &db, QString *error) {
 }
 
 /* 秒级与遥脉：秒级段的变化点与整点统计，遥脉的整点表底与增量。 */
-bool checkSecondAndPowerRows(arp::db::ArpDb &db, QString *error) {
+bool checkSecondAndPowerRows(arp::db::Database &db, QString *error) {
     QList<QStringList> rows;
     const QString sql = QStringLiteral(
         "SELECT LINKID, YMD, MAXVALUE, MAXTIME, AVGVALUE, HEX(CURVEVALUE), HEX(CLOCKVALUE), "
@@ -456,7 +456,7 @@ bool checkSecondAndPowerRows(arp::db::ArpDb &db, QString *error) {
     return true;
 }
 
-bool checkRerunKeepsRows(arp::db::ArpDb &db, QString *error) {
+bool checkRerunKeepsRows(arp::db::Database &db, QString *error) {
     QList<QStringList> rows;
     const QString countSql = QStringLiteral("SELECT COUNT(*) FROM HTDAYSTORE_DATA");
     if (!db.query(countSql, collectRow, &rows, error)) {
@@ -482,7 +482,7 @@ bool checkRerunKeepsRows(arp::db::ArpDb &db, QString *error) {
  * 清理：插入一行过期的秒级（2020 年）和一行过期的分钟级，秒级保留 1 天后重跑。
  * 过期的秒级行必须被删，分钟级缺省不清理，必须保留，2026 年的正常行也保留。
  */
-bool checkPurgeRun(arp::db::ArpDb &db, const QString &hisstoreExe, const QStringList &hisArgs,
+bool checkPurgeRun(arp::db::Database &db, const QString &hisstoreExe, const QStringList &hisArgs,
                    QString *error) {
     const QString insert = QStringLiteral(
         "INSERT INTO \"HTDAYSTORE_DATA\" (\"ID\", \"LINKID\", \"YMD\", \"CURVEVALUE\") "
@@ -543,7 +543,7 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
     iniFile.write(body.toUtf8());
     iniFile.close();
 
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     int statements = 0;
     if (!db.loadFromIni(iniPath, &error) || !db.open(&error)

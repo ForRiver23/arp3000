@@ -17,7 +17,7 @@
 #include "arp_standby.h"
 #endif
 #if ARP_STUDIO_HAS_DB
-#include "arp_db.h"
+#include "arp/db/database.h"
 #endif
 
 namespace arp {

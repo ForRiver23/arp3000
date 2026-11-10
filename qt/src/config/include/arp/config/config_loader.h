@@ -8,47 +8,47 @@
 
 namespace arp {
 
-namespace db { class ArpDb; }
+namespace db { class Database; }
 
 namespace config {
 
 /*
- * 配置装载：经 arp::db::ArpDb 读一次性配置表，装成模型结构。
+ * 配置装载：经 arp::db::Database 读一次性配置表，装成模型结构。
  * 列集合与模型字段一一对应，列名保持原大写；BLOB 列按字节装载（需要版本 2 的驱动，见 README）。
  * 失败时返回 false，error 里有表名、主键、列名和原始文本；此时 out 的内容不完整，不要使用。
  * 本类没有状态，多次调用互不影响。
  */
 class ConfigLoader {
 public:
-    bool load(arp::db::ArpDb &db, ConfigSnapshot *out, QString *error) const;
+    bool load(arp::db::Database &db, ConfigSnapshot *out, QString *error) const;
 
-    bool loadSites(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const;
-    bool loadBays(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGBAY>> *out, QString *error) const;
-    bool loadEquips(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGEQUIP>> *out, QString *error) const;
-    bool loadUnits(arp::db::ArpDb &db, QList<ConfigRow<arp::RTUNITINFO>> *out, QString *error) const;
-    bool loadAnalogs(arp::db::ArpDb &db, QList<ConfigRow<arp::RTANALOG>> *out, QString *error) const;
-    bool loadDigitals(arp::db::ArpDb &db, QList<ConfigRow<arp::RTDIGITAL>> *out, QString *error) const;
-    bool loadControls(arp::db::ArpDb &db, QList<ConfigRow<arp::RTCONTROL>> *out, QString *error) const;
-    bool loadPowers(arp::db::ArpDb &db, QList<ConfigRow<arp::RTPOWER>> *out, QString *error) const;
-    bool loadPorts(arp::db::ArpDb &db, QList<ConfigRow<arp::acquire::CFGCOMMPORT>> *out,
+    bool loadSites(arp::db::Database &db, QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const;
+    bool loadBays(arp::db::Database &db, QList<ConfigRow<arp::CFGBAY>> *out, QString *error) const;
+    bool loadEquips(arp::db::Database &db, QList<ConfigRow<arp::CFGEQUIP>> *out, QString *error) const;
+    bool loadUnits(arp::db::Database &db, QList<ConfigRow<arp::RTUNITINFO>> *out, QString *error) const;
+    bool loadAnalogs(arp::db::Database &db, QList<ConfigRow<arp::RTANALOG>> *out, QString *error) const;
+    bool loadDigitals(arp::db::Database &db, QList<ConfigRow<arp::RTDIGITAL>> *out, QString *error) const;
+    bool loadControls(arp::db::Database &db, QList<ConfigRow<arp::RTCONTROL>> *out, QString *error) const;
+    bool loadPowers(arp::db::Database &db, QList<ConfigRow<arp::RTPOWER>> *out, QString *error) const;
+    bool loadPorts(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGCOMMPORT>> *out,
                    QString *error) const;
-    bool loadSections(arp::db::ArpDb &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,
+    bool loadSections(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,
                       QString *error) const;
     /* 历史存储登记（HTDAYSTORE）。按主键 ID 升序。 */
-    bool loadDayStores(arp::db::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
+    bool loadDayStores(arp::db::Database &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
                        QString *error) const;
     /* 系统运行参数（SYSINFOTABLE）。 */
-    bool loadSysInfo(arp::db::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
+    bool loadSysInfo(arp::db::Database &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
                      QString *error) const;
     /* 运行决策用：画面文件（PICFILEINFO，内容按字节）、图元文件、符号组、符号组策略、当前挂牌。 */
-    bool loadPictures(arp::db::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO>> *out, QString *error) const;
-    bool loadSymbolFiles(arp::db::ArpDb &db, QList<ConfigRow<arp::SYMBOLFILEINFO>> *out,
+    bool loadPictures(arp::db::Database &db, QList<ConfigRow<arp::PICFILEINFO>> *out, QString *error) const;
+    bool loadSymbolFiles(arp::db::Database &db, QList<ConfigRow<arp::SYMBOLFILEINFO>> *out,
                          QString *error) const;
-    bool loadSymbolGroups(arp::db::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPINFO>> *out,
+    bool loadSymbolGroups(arp::db::Database &db, QList<ConfigRow<arp::SYMBOLGRPINFO>> *out,
                           QString *error) const;
-    bool loadSymbolPolicies(arp::db::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
+    bool loadSymbolPolicies(arp::db::Database &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
                             QString *error) const;
-    bool loadSigns(arp::db::ArpDb &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const;
+    bool loadSigns(arp::db::Database &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const;
 };
 
 } // namespace config

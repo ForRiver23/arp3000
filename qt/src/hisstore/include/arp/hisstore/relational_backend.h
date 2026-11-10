@@ -5,12 +5,12 @@
 
 namespace arp {
 
-namespace db { class ArpDb; }
+namespace db { class Database; }
 
 namespace hisstore {
 
 /*
- * 关系库后端：经 arp::db::ArpDb 写 HTDAYSTORE_DATA，主键 LINKID + YMD，不建表不加列。
+ * 关系库后端：经 arp::db::Database 写 HTDAYSTORE_DATA，主键 LINKID + YMD，不建表不加列。
  *  - 分钟级：一天一行，YMD 是本地零点，CURVEVALUE 是版本 1 的时段数组（缺数为 NaN），
  *    CLOCKVALUE 是 24 个整点值。
  *  - 秒级：一小时一行，YMD 是整点，CURVEVALUE 是版本 2 的变化点，CLOCKVALUE 为 NULL。
@@ -20,7 +20,7 @@ namespace hisstore {
  */
 class RelationalBackend : public HistoryBackend {
 public:
-    explicit RelationalBackend(arp::db::ArpDb *db);
+    explicit RelationalBackend(arp::db::Database *db);
 
     bool writeSegment(const Segment &segment, QString *error) override;
     bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
@@ -30,7 +30,7 @@ public:
     QString backendName() const override;
 
 private:
-    arp::db::ArpDb *m_db;
+    arp::db::Database *m_db;
 };
 
 } // namespace hisstore

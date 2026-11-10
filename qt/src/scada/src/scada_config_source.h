@@ -4,7 +4,7 @@
 #include <QString>
 
 namespace arp {
-namespace db { class ArpDb; }
+namespace db { class Database; }
 
 namespace scada {
 
@@ -14,7 +14,7 @@ class ScadaRuntime;
 // 装载失败时运行库不做任何改动，错误说明放在 error 里。
 class ScadaConfigSource {
 public:
-    static bool load(arp::db::ArpDb *db, ScadaRuntime *runtime, QString *error);
+    static bool load(arp::db::Database *db, ScadaRuntime *runtime, QString *error);
 };
 
 } // namespace scada

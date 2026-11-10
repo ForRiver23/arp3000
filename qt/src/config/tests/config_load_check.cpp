@@ -14,7 +14,7 @@
 #include "arp/config/config_loader.h"
 #include "arp/config/config_lookup.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -73,7 +73,7 @@ bool writeIni(const QString &path, const QString &driverPath, const QString &dbP
     return true;
 }
 
-bool openDatabase(arp::db::ArpDb &db, const QString &driverPath, const QString &dbPath,
+bool openDatabase(arp::db::Database &db, const QString &driverPath, const QString &dbPath,
                   const QString &iniPath, QString *error) {
     if (!writeIni(iniPath, driverPath, dbPath, error)) {
         return false;
@@ -81,7 +81,7 @@ bool openDatabase(arp::db::ArpDb &db, const QString &driverPath, const QString &
     return db.loadFromIni(iniPath, error) && db.open(error);
 }
 
-bool buildDatabase(arp::db::ArpDb &db, const QString &schemaPath, const QString &fixturePath,
+bool buildDatabase(arp::db::Database &db, const QString &schemaPath, const QString &fixturePath,
                    QString *error) {
     int statements = 0;
     if (!db.execScript(schemaPath, &statements, error)) {
@@ -225,7 +225,7 @@ bool checkLookups(const ConfigSnapshot &s, QString *error) {
 }
 
 /* 装载失败，错误信息里要有每一个指定的片段。 */
-bool expectLoadFails(arp::db::ArpDb &db, const char *label, const QStringList &mustContain,
+bool expectLoadFails(arp::db::Database &db, const char *label, const QStringList &mustContain,
                      QString *error) {
     ConfigLoader loader;
     ConfigSnapshot snapshot;
@@ -257,7 +257,7 @@ bool checkSysInfo(const ConfigSnapshot &s, QString *error) {
 }
 
 /* 写入装置 1 的二进制列，参数绑定，然后装载回来核对。 */
-bool setUnitBlob(arp::db::ArpDb &db, const DbParam &value, QString *error) {
+bool setUnitBlob(arp::db::Database &db, const DbParam &value, QString *error) {
     QList<DbParam> params;
     params << value << DbParam::integerParam(1);
     return db.execParams(QStringLiteral("UPDATE \"RTUNITINFO\" SET \"YCYXCHANNELLINKEDINFO\" = ? "
@@ -265,7 +265,7 @@ bool setUnitBlob(arp::db::ArpDb &db, const DbParam &value, QString *error) {
                          params, error);
 }
 
-bool loadUnitBlob(arp::db::ArpDb &db, bool *isNull, QByteArray *bytes, QString *error) {
+bool loadUnitBlob(arp::db::Database &db, bool *isNull, QByteArray *bytes, QString *error) {
     ConfigLoader loader;
     QList<ConfigRow<arp::RTUNITINFO>> units;
     if (!loader.loadUnits(db, &units, error) || units.size() != 1) {
@@ -281,7 +281,7 @@ bool loadUnitBlob(arp::db::ArpDb &db, bool *isNull, QByteArray *bytes, QString *
  * 二进制列：含 0 字节的数据、空二进制、NULL 三者分开，经参数绑定写入，经版本 2 读回。
  * 版本 2 的驱动是必需的，所以这里先核对 apiVersion。
  */
-bool checkBinaryColumn(arp::db::ArpDb &db, QString *error) {
+bool checkBinaryColumn(arp::db::Database &db, QString *error) {
     if (!expectInt(db.apiVersion(), 2, "驱动 ABI 版本", error)) {
         return false;
     }
@@ -305,7 +305,7 @@ bool checkBinaryColumn(arp::db::ArpDb &db, QString *error) {
 }
 
 /* 注入类型错误：整数列写文本、实数列写文本，装载都要失败并报出位置；恢复后装载成功。 */
-bool checkTypeErrors(arp::db::ArpDb &db, QString *error) {
+bool checkTypeErrors(arp::db::Database &db, QString *error) {
     QString sqlError;
     const QString badSite = QStringLiteral("UPDATE \"CFGSITE\" SET \"SITETYPE\" = 'abc' "
                                            "WHERE \"SITEID\" = 1");
@@ -349,7 +349,7 @@ bool checkTypeErrors(arp::db::ArpDb &db, QString *error) {
 }
 
 /* 运行决策用的表各写一行合成数据。画面内容含 0 字节，按字节绑定写入。 */
-bool insertRuntimeRows(arp::db::ArpDb &db, QString *error) {
+bool insertRuntimeRows(arp::db::Database &db, QString *error) {
     QList<DbParam> picture;
     picture << DbParam::integerParam(1) << DbParam::text(QStringLiteral("合成画面1.svg"))
             << DbParam::text(QStringLiteral("v1")) << DbParam::text(QStringLiteral("2026-11-09 09:30:00"))
@@ -425,7 +425,7 @@ bool checkRuntimeTables(const ConfigSnapshot &s, QString *error) {
  * 遥信的分合闸点、遥测的限值和死区、闪烁标志：先经参数绑定写一组数，再装载回来核对。
  * 这一段放在最后跑，前面的核对不受影响。
  */
-bool checkDecisionColumns(arp::db::ArpDb &db, QString *error) {
+bool checkDecisionColumns(arp::db::Database &db, QString *error) {
     QList<DbParam> digital;
     digital << DbParam::integerParam(2) << DbParam::integerParam(101) << DbParam::integerParam(102)
             << DbParam::integerParam(1);
@@ -481,7 +481,7 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("config_load.sqlite"));
     const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("config_load.ini"));
 
-    arp::db::ArpDb db;
+    arp::db::Database db;
     QString error;
     if (!openDatabase(db, driverPath, dbPath, iniPath, &error)
         || !buildDatabase(db, schemaPath, fixturePath, &error)) {

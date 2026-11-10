@@ -2,7 +2,7 @@
 
 #include "arp/config/config_loader.h"
 #include "arp/config/config_lookup.h"
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <cstdint>
 
@@ -136,7 +136,7 @@ bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
     if (ports == nullptr) {
         return false;
     }
-    arp::db::ArpDb db;
+    arp::db::Database db;
     if (!db.loadFromIni(m_dbIniPath, error) || !db.open(error)) {
         return false;
     }

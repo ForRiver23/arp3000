@@ -3,7 +3,7 @@
 
 #include "arp/scada/records.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QJsonArray>
 #include <QList>
@@ -33,7 +33,7 @@ public:
     void addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper);
 
     // 按顺序执行缓冲。全部成功返回 true；否则返回 false，error 是失败的那条的原因。
-    bool flush(arp::db::ArpDb *db, QString *error);
+    bool flush(arp::db::Database *db, QString *error);
     int pending() const;
     // 启动时把落地文件里的语句放回缓冲最前面，它们比之后产生的事件更早。
     void prepend(const QList<Statement> &statements);

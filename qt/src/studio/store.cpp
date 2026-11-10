@@ -1,6 +1,6 @@
 #include "store.h"
 
-#include "arp_db.h"
+#include "arp/db/database.h"
 #include "column_labels.h"
 #include "field_rules.h"
 #include "module_link.h"
@@ -30,12 +30,12 @@ QString quoteName(const QString& name) {
     return QLatin1Char('"') + name + QLatin1Char('"');
 }
 
-bool isSqliteDriver(const arp::db::ArpDb* db) {
+bool isSqliteDriver(const arp::db::Database* db) {
     return db != nullptr && db->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0;
 }
 
 /* 占位符的写法：Oracle 的日期要 TO_DATE 指定格式，SQLite 直接存文本。 */
-QString valueSql(const arp::db::ArpDb* db, const ColumnDef& column, const QString& value) {
+QString valueSql(const arp::db::Database* db, const ColumnDef& column, const QString& value) {
     if (column.kind != ColumnKind::Date || isSqliteDriver(db) || value.isEmpty()) {
         return QString(QLatin1Char('?'));
     }
@@ -84,7 +84,7 @@ bool StudioStore::dbBacked() const {
     return m_arpDb != nullptr && m_arpDb->isOpen();
 }
 
-arp::db::ArpDb* StudioStore::database() const {
+arp::db::Database* StudioStore::database() const {
     return dbBacked() ? m_arpDb : nullptr;
 }
 
@@ -642,7 +642,7 @@ void StudioStore::notifyChanged() {
 
 bool StudioStore::connectDb(const QString& iniPath, QString* error) {
     disconnectDb();
-    arp::db::ArpDb* db = new arp::db::ArpDb();
+    arp::db::Database* db = new arp::db::Database();
     if (!db->loadFromIni(iniPath, error) || !db->open(error)) {
         delete db;
         return false;

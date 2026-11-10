@@ -33,16 +33,19 @@ target_include_directories(arp_operate_hmi PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/hm
 target_link_libraries(arp_operate_hmi PUBLIC Qt5::Core)
 arp_use_cxx11(arp_operate_hmi)
 
-add_library(arp_db STATIC db/arp_db.cpp)
-target_include_directories(arp_db PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/db)
-target_link_libraries(arp_db PUBLIC Qt5::Core)
+add_library(arp_db_headers INTERFACE)
+target_include_directories(arp_db_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
+
+add_library(arp_db STATIC db/src/database.cpp)
+target_include_directories(arp_db PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
+target_link_libraries(arp_db PUBLIC arp_db_headers Qt5::Core)
 arp_use_cxx11(arp_db)
 
 function(arp_add_sql_driver target_name source_name)
     add_library(${target_name} MODULE
-        db/sql_driver_impl.cpp
-        db/${source_name}.cpp)
-    target_include_directories(${target_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/db)
+        db/src/sql_driver_impl.cpp
+        db/src/${source_name}.cpp)
+    target_link_libraries(${target_name} PRIVATE arp_db_headers)
     target_compile_definitions(${target_name} PRIVATE ARP_DB_DRIVER_BUILD)
     target_link_libraries(${target_name} PRIVATE Qt5::Core Qt5::Sql)
     set_target_properties(${target_name} PROPERTIES
@@ -62,9 +65,8 @@ arp_add_sql_driver(arp_db_sqlite arp_db_sqlite)
 
 # 版本探针只给配置检查用，不是数据库驱动，也不链 Sql。
 add_library(arp_db_version_probe MODULE db/version_probe.cpp)
-target_include_directories(arp_db_version_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/db)
 target_compile_definitions(arp_db_version_probe PRIVATE ARP_DB_DRIVER_BUILD)
-target_link_libraries(arp_db_version_probe PRIVATE Qt5::Core)
+target_link_libraries(arp_db_version_probe PRIVATE arp_db_headers Qt5::Core)
 set_target_properties(arp_db_version_probe PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON)

@@ -6,7 +6,7 @@
 
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
-#include "arp_db.h"
+#include "arp/db/database.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -43,7 +43,7 @@ void expect(bool condition, const QString &what)
 
 /* 用 arp_db_sqlite 建一个临时库：先执行建库脚本，再执行合成夹具。 */
 bool buildDatabase(const QString &driver, const QString &schema, const QString &fixture,
-                   const QString &dir, arp::db::ArpDb *db, QString *error)
+                   const QString &dir, arp::db::Database *db, QString *error)
 {
     const QString ini = dir + QStringLiteral("/station.ini");
     const QString dbPath = dir + QStringLiteral("/station.sqlite");
@@ -123,7 +123,7 @@ int main(int argc, char **argv)
     }
     QTemporaryDir dir;
     QString error;
-    arp::db::ArpDb db;
+    arp::db::Database db;
     expect(dir.isValid(), QStringLiteral("临时目录"));
     expect(buildDatabase(args.at(1), args.at(2), args.at(3), dir.path(), &db, &error),
            QStringLiteral("建库与合成夹具：") + error);

@@ -58,7 +58,7 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
 
 } // namespace
 
-bool loadRuntimeCatalog(arp::db::ArpDb &db, const QString &pictureName, RuntimeCatalog *out,
+bool loadRuntimeCatalog(arp::db::Database &db, const QString &pictureName, RuntimeCatalog *out,
                         QString *error)
 {
     if (out == nullptr) {

@@ -9,9 +9,7 @@
 
 namespace arp {
 
-namespace db {
-class ArpDb;
-}
+namespace db { class Database; }
 
 namespace realtime {
 class LiveDataSource;
@@ -43,7 +41,7 @@ public:
 class DbAlarmFeed : public AlarmFeed {
 public:
     /* signalTypeByYx 为 RTDIGITAL.ALARMSIGNALTYPE 的映射，没有键的遥信视为空值。 */
-    DbAlarmFeed(arp::db::ArpDb *db, const QHash<qint64, int> &signalTypeByYx,
+    DbAlarmFeed(arp::db::Database *db, const QHash<qint64, int> &signalTypeByYx,
                 arp::realtime::LiveDataSource *ackSource);
 
     QList<AlarmEvent> poll() override;
@@ -57,7 +55,7 @@ private:
         qint64 timeTag;
     };
 
-    arp::db::ArpDb *m_db;
+    arp::db::Database *m_db;
     QHash<qint64, int> m_signalTypes;
     arp::realtime::LiveDataSource *m_ackSource;
     qint64 m_lastCos;
