@@ -9,6 +9,11 @@
 #include <QtCore/QTimer>
 #include <cstdio>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "arp/front/front_log.h"
 #include "arp/front/front_runtime.h"
 #include "arp/front/ini_port_config_source.h"
@@ -39,6 +44,10 @@ void printCliError(const QString& text)
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
+#ifdef _WIN32
+    // 标准输出按二进制写出，换行就是 LF。文本模式下 CRT 会把 LF 改成 CRLF，launcher 按行读取会多出 CR。
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
     QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
 
@@ -89,6 +98,8 @@ int main(int argc, char* argv[])
         arp::front::logError(error);
         return 1;
     }
+    // 附着成功且端口驱动都已创建后，按约定打印一行 ARP_READY，launcher 据此判断就绪。
+    printUtf8(stdout, QStringLiteral("ARP_READY\n"));
     arp::front::logInfo(
         QStringLiteral("运行，实时库 %1，通道 %2 个").arg(instance).arg(runtime.channelCount()));
     if (runForMs > 0) {

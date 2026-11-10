@@ -1,5 +1,6 @@
 #include "arp/front/front_runtime.h"
 
+#include "arp/front/control_dispatcher.h"
 #include "arp/front/front_log.h"
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/modbus_tcp_port_channel.h"
@@ -10,7 +11,7 @@ namespace arp {
 namespace front {
 
 FrontRuntime::FrontRuntime(QObject* parent)
-    : QObject(parent), m_sink(nullptr), m_channels(), m_started(false)
+    : QObject(parent), m_sink(nullptr), m_dispatcher(nullptr), m_channels(), m_started(false)
 {}
 
 FrontRuntime::~FrontRuntime()
@@ -38,6 +39,7 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
         return false;
     }
     m_sink = new RtdbSink(&db);
+    m_dispatcher = new ControlDispatcher(&db, this);
 
     QVector<PortConfig> ports;
     if (!source.load(&ports, error)) {
@@ -63,12 +65,19 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
             delete channel;
         }
     }
+    for (int i = 0; i < m_channels.size(); ++i) {
+        m_dispatcher->addChannel(m_channels.at(i));
+    }
+    m_dispatcher->start();
     m_started = true;
     return true;
 }
 
 void FrontRuntime::stop()
 {
+    if (m_dispatcher != nullptr) {
+        m_dispatcher->stop();
+    }
     for (int i = 0; i < m_channels.size(); ++i) {
         m_channels.at(i)->stop();
     }

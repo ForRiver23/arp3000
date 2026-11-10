@@ -24,18 +24,29 @@ struct PointBinding {
     PointBinding() : role(protocol::RoleNone), pointId(0), signalId(0) {}
 };
 
+// 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
+struct ControlBinding {
+    qint64 ctrlSignalId;
+    int pointId;
+
+    ControlBinding() : ctrlSignalId(0), pointId(0) {}
+};
+
 // 一个端口的全部配置。port 是 CFGCOMMPORT 的一行，binding 是 RTUNITINFO 的双网列。
 // deviceName 是串口设备名，属于本机配置，不进数据库。
 struct PortConfig {
     protocol::CommPortLink port;
     protocol::DualNetBinding binding;
     QVector<PointBinding> points;
+    QVector<ControlBinding> controls;
     QString deviceName;
     int commonAddress;  // IEC 104 公共地址
     int slaveAddress;   // Modbus 从站地址
+    int controlTimeoutMs;  // 选择、执行、撤销等待对端确认的时间
     PortKind kind;
 
-    PortConfig() : commonAddress(0), slaveAddress(0), kind(PortKind::Unsupported) {}
+    PortConfig()
+        : commonAddress(0), slaveAddress(0), controlTimeoutMs(10000), kind(PortKind::Unsupported) {}
 };
 
 inline PortKind portKindOf(qint64 protocolId)

@@ -28,7 +28,8 @@ PeerServer::PeerServer(Kind kind, QObject* parent)
       m_modbusTcp(nullptr),
       m_rx(),
       m_bytesReceived(0),
-      m_framesSent(0)
+      m_framesSent(0),
+      m_silent(false)
 {
     connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
 }
@@ -162,6 +163,11 @@ bool PeerServer::sendSinglePointTime(quint32 pointId, bool on, const QDateTime& 
     return true;
 }
 
+void PeerServer::setSilent(bool silent)
+{
+    m_silent = silent;
+}
+
 qint64 PeerServer::bytesReceived() const
 {
     return m_bytesReceived;
@@ -174,6 +180,9 @@ int PeerServer::framesSent() const
 
 void PeerServer::writeFrame(const QByteArray& frame)
 {
+    if (m_silent) {
+        return;
+    }
     if (m_socket != nullptr && m_socket->write(frame) >= 0) {
         ++m_framesSent;
     }
