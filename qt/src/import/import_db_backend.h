@@ -17,7 +17,8 @@ enum class ImportDbBackendKind {
     ArpDb
 };
 
-/* 写库外形对齐 qt/src/operate/db 的 ArpDb；默认内存假库，不连真实库。 */
+/* 默认是内存假库。openArpDb 之后经 arp::ArpDb 真实写库，写入用 v2 参数绑定。
+ * 传入的 ArpDb 归调用方所有，必须比这个后端的连接活得久。 */
 class ImportDbBackend {
 public:
     ImportDbBackend();
@@ -40,10 +41,13 @@ public:
     static ImportDbBackend *createDefault(QString *errorMessage);
 
 private:
+    bool upsertArpDb(const ImportRow &row, QString *errorMessage);
+
     ImportDbBackendKind kind_;
     bool open_;
     QScopedPointer<ImportMemoryDb> memory_;
     ArpDb *arpDb_;
+    bool arpTransaction_;
 
     ImportDbBackend(const ImportDbBackend &);
     ImportDbBackend &operator=(const ImportDbBackend &);

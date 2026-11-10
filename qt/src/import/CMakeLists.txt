@@ -49,10 +49,29 @@ target_link_libraries(arp_import
         Qt5::Core
         Qt5::Widgets
 )
+if(TARGET arp_db)
+    target_link_libraries(arp_import PUBLIC arp_db)
+endif()
 
 target_compile_features(arp_import PUBLIC cxx_std_11)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_import_demo demo/import_demo_main.cpp)
     target_link_libraries(arp_import_demo PRIVATE arp_import)
+endif()
+
+# 导入写库自检：经 arp_db_sqlite 在临时库上写入。驱动或 arp_db 不存在时不注册。
+if(TARGET arp_db AND TARGET arp_db_sqlite AND (ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR))
+    add_executable(arp_import_db_check tests/db_check.cpp)
+    target_link_libraries(arp_import_db_check PRIVATE arp_import arp_db Qt5::Core)
+    set_target_properties(arp_import_db_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    add_dependencies(arp_import_db_check arp_db_sqlite)
+    get_filename_component(ARP_IMPORT_SQLITE_SCHEMA
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+    add_test(NAME import_sqlite
+        COMMAND arp_import_db_check $<TARGET_FILE:arp_db_sqlite> ${ARP_IMPORT_SQLITE_SCHEMA})
+    set_tests_properties(import_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

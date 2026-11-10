@@ -17,6 +17,17 @@ ImportDbBackend *ImportSession::backend()
     return &backend_;
 }
 
+bool ImportSession::connectDb(ArpDb *db, QString *errorMessage)
+{
+    return backend_.openArpDb(db, errorMessage);
+}
+
+void ImportSession::disconnectDb()
+{
+    QString error;
+    backend_.openMemory(&error);
+}
+
 ImportVersionSync *ImportSession::versionSync()
 {
     return &versionSync_;
