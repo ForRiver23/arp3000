@@ -23,7 +23,8 @@ add_library(arp_draw
 )
 
 target_include_directories(arp_draw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(arp_draw PUBLIC Qt5::Widgets Qt5::Core)
+# 图元种类、目录和矢量绘制来自 arp_symbols，draw 只保留自己的版式。
+target_link_libraries(arp_draw PUBLIC Qt5::Widgets Qt5::Core arp_symbols)
 
 function(arp_draw_use_cxx11 target_name)
     set_target_properties(${target_name} PROPERTIES

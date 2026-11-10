@@ -1,7 +1,8 @@
 #include "draw_repository.h"
 #include "memory_session.h"
 #include "sample_seed.h"
-#include "symbol_kind.h"
+#include "arp/symbols/symbol_kind.h"
+#include "sig_type.h"
 
 #include <cstdio>
 #include <string>
@@ -47,23 +48,23 @@ int main() {
     if (repo.symbols().size() != 30) {
         return fail("图元数量不对");
     }
-    const draw::SymbolRow* remoteLocal = repo.symbol(draw::kGraRemoteLocal);
-    const draw::SymbolRow* netStatus = repo.symbol(draw::kGraNetStatus);
-    const draw::SymbolRow* analog = repo.symbol(draw::kGraAnalogDisplay);
-    const draw::SymbolRow* control = repo.symbol(draw::kGraRemoteControl);
-    const draw::SymbolRow* setpoint = repo.symbol(draw::kGraSetpoint);
+    const draw::SymbolRow* remoteLocal = repo.symbol(arp::symbols::SymbolKindRemoteLocal);
+    const draw::SymbolRow* netStatus = repo.symbol(arp::symbols::SymbolKindNetStatus);
+    const draw::SymbolRow* analog = repo.symbol(arp::symbols::SymbolKindAnalogDisplay);
+    const draw::SymbolRow* control = repo.symbol(arp::symbols::SymbolKindRemoteControl);
+    const draw::SymbolRow* setpoint = repo.symbol(arp::symbols::SymbolKindSetpoint);
     if (!remoteLocal || remoteLocal->graName != "远方就地" || remoteLocal->graType != 0 ||
-        remoteLocal->grpId != draw::kGrpRunStatus) {
+        remoteLocal->grpId != arp::symbols::kGrpRunStatus) {
         return fail("缺少远方就地");
     }
     if (!netStatus || netStatus->graName != "网络状态" || netStatus->graType != 0 ||
-        netStatus->grpId != draw::kGrpRunStatus) {
+        netStatus->grpId != arp::symbols::kGrpRunStatus) {
         return fail("缺少网络状态");
     }
-    if (!analog || analog->graName != "遥测显示" || analog->graType != 0 || analog->grpId != draw::kGrpFourRemote ||
-        !control || control->graName != "遥控" || control->graType != 0 || control->grpId != draw::kGrpFourRemote ||
+    if (!analog || analog->graName != "遥测显示" || analog->graType != 0 || analog->grpId != arp::symbols::kGrpFourRemote ||
+        !control || control->graName != "遥控" || control->graType != 0 || control->grpId != arp::symbols::kGrpFourRemote ||
         !setpoint || setpoint->graName != "遥调" || setpoint->graType != 0 ||
-        setpoint->grpId != draw::kGrpFourRemote) {
+        setpoint->grpId != arp::symbols::kGrpFourRemote) {
         return fail("缺少四遥显示图元");
     }
     const char* required[] = {"断路器", "隔离开关", "接地刀闸", "双绕组变压器", "三绕组变压器", "母线",
@@ -81,8 +82,8 @@ int main() {
             return fail(std::string("缺少标准图元 ") + required[i]);
         }
     }
-    const int addedIds[] = {draw::kGraDcPanel, draw::kGraFeeder, draw::kGraBayDoor, draw::kGraGroundWire,
-                            draw::kGraStationTransformer, draw::kGraGroundingTransformer, draw::kGraOltcTransformer};
+    const int addedIds[] = {arp::symbols::SymbolKindDcPanel, arp::symbols::SymbolKindFeeder, arp::symbols::SymbolKindBayDoor, arp::symbols::SymbolKindGroundWire,
+                            arp::symbols::SymbolKindStationTransformer, arp::symbols::SymbolKindGroundingTransformer, arp::symbols::SymbolKindOltcTransformer};
     const char* addedNames[] = {"直流屏", "馈线", "网门", "地线", "站用变", "接地变", "有载调压"};
     const char* addedRemarks[] = {"一次设备", "一次设备", "开/闭", "与接地刀闸分开", "绕组数为 2", "绕组数为 2",
                                   "绕组数为 2"};
@@ -149,7 +150,7 @@ int main() {
     }
     bool saw = false;
     for (size_t i = 0; i < picture->elements.size(); ++i) {
-        if (picture->elements[i].graId == draw::GraBreaker) {
+        if (picture->elements[i].graId == arp::symbols::SymbolKindBreaker) {
             if (picture->elements[i].signalId != 202) {
                 return fail("图元绑定没有写回");
             }
@@ -213,8 +214,8 @@ int main() {
         if (!symbol) {
             return fail("新能源图元不在 SYMBOLFILEINFO");
         }
-        if (symbol->graType >= draw::GraPhotovoltaic && symbol->graType <= draw::GraBoxTransformer) {
-            mask |= 1 << (symbol->graType - draw::GraPhotovoltaic);
+        if (symbol->graType >= arp::symbols::SymbolKindPhotovoltaic && symbol->graType <= arp::symbols::SymbolKindBoxTransformer) {
+            mask |= 1 << (symbol->graType - arp::symbols::SymbolKindPhotovoltaic);
         }
     }
     if (mask != 0x3f) {

@@ -1,6 +1,6 @@
-#include "symbol_canvas_display.h"
+#include "arp/symbols/symbol_canvas_display.h"
 
-#include "symbol_catalog.h"
+#include "arp/symbols/symbol_catalog.h"
 
 namespace arp
 {

@@ -1,0 +1,91 @@
+#ifndef ARP_SYMBOLS_SYMBOL_KIND_H
+#define ARP_SYMBOLS_SYMBOL_KIND_H
+
+#include <QtGlobal>
+
+namespace arp {
+namespace symbols {
+
+/* 图元种类，全程序唯一的一份编号。
+ * 取值就是 SYMBOLFILEINFO.GRAID；形状图元的 GRATYPE 与之同值（draw 的样例、画布的调色板都按这套编号写库）。
+ * 曲线统计目录的 GRATYPE 为 301、302、303，GRAID 为 3001、3002、3003。
+ * 二次与四遥目录项的 GRATYPE 为 0，只靠 GRAID 区分。
+ * 不要在别处另写编号；要加种类，只在这里和 symbol_kind_info.cpp 的表里加。 */
+enum SymbolKind {
+    SymbolKindNone = 0,
+
+    // 一次设备（GRPID 1），GRATYPE 与 GRAID 同值。
+    SymbolKindBreaker = 1,
+    SymbolKindDisconnector = 2,
+    SymbolKindEarthingSwitch = 3,
+    SymbolKindTransformer2 = 4,
+    SymbolKindTransformer3 = 5,
+    SymbolKindBusbar = 6,
+    SymbolKindCurrentTransformer = 7,
+    SymbolKindVoltageTransformer = 8,
+    SymbolKindArrester = 9,
+    SymbolKindCapacitor = 10,
+    SymbolKindReactor = 11,
+    SymbolKindGenerator = 12,
+
+    // 新能源（GRPID 2）。汇流箱沿用 STDEQUIPTYPE 目录里已有的 26。
+    SymbolKindPhotovoltaic = 13,
+    SymbolKindWind = 14,
+    SymbolKindStorage = 15,
+    SymbolKindInverter = 16,
+    SymbolKindSvg = 17,
+    SymbolKindBoxTransformer = 18,
+    SymbolKindCombinerBox = 26,
+
+    // 一次设备补充（GRPID 1）。
+    SymbolKindDcPanel = 27,
+    SymbolKindFeeder = 28,
+    SymbolKindBayDoor = 29,
+    SymbolKindGroundWire = 30,
+    SymbolKindStationTransformer = 52,
+    SymbolKindGroundingTransformer = 53,
+    SymbolKindOltcTransformer = 54,
+
+    // 曲线统计（GRPID 3）。GRAID 3001 到 3003，GRATYPE 301 到 303。
+    SymbolKindRealtimeCurve = 3001,
+    SymbolKindHistCurve = 3002,
+    SymbolKindStatChart = 3003,
+
+    // 二次（GRPID 4）。
+    SymbolKindAnnunciatorPanel = 4001,
+    SymbolKindSignalLamp = 4002,
+    SymbolKindSoftStrap = 4003,
+    SymbolKindHardStrap = 4004,
+
+    // 运行状态目录（GRPID 5）与四遥显示目录（GRPID 6）。这些是标注型图元，GRATYPE 为 0。
+    SymbolKindRemoteLocal = 5001,
+    SymbolKindNetStatus = 5002,
+    SymbolKindAnalogDisplay = 6001,
+    SymbolKindRemoteControl = 6002,
+    SymbolKindSetpoint = 6003
+};
+
+// 符号组标识，即 SYMBOLGRPINFO.GRPID。
+const qint64 kGrpPrimary = 1;
+const qint64 kGrpNewEnergy = 2;
+const qint64 kGrpCurveStat = 3;
+const qint64 kGrpSecondary = 4;
+const qint64 kGrpRunStatus = 5;
+const qint64 kGrpFourRemote = 6;
+
+// 图元状态，只用于绘制，不入库。
+// 分、合、不定是遥信位置态（双位遥信 00、11 为不定）；检修、通讯中断是挂牌和链路状态。
+// 不定态画黄色的一帧，闪烁由调用方的时钟控制。
+enum class SymbolState {
+    Normal,
+    Open,
+    Closed,
+    Indeterminate,
+    Maintenance,
+    CommBreak
+};
+
+} // namespace symbols
+} // namespace arp
+
+#endif
