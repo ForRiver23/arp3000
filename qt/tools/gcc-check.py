@@ -17,6 +17,8 @@ MSVC 本机查不出的问题（例如 -Wreorder、-Wunused 之类 GCC 才报的
 每个源文件的 -I、-D 从它自己的编译命令里取（MSVC 的 /I、/D 也认），所以模块的包含目录与构建时一致。
 
 限制：需要 moc、uic、rcc 生成文件的源文件（缺 moc_*.cpp、ui_*.h、qrc_*.cpp）会被跳过并标出，不算问题。
+只看得到 Windows 一侧：本机 g++ 是 MinGW，定义 _WIN32，所以 `#if defined(_WIN32)` 之外的分支
+（以及 Q_OS_WIN 为假的那一侧）不会被编译。平台条件编译的两侧都要自己读一遍，Linux 一侧由 CI 的 Linux 作业查。
 只读：不修改任何源文件，诊断全文写进构建目录下的 gcc-check.log。
 
 输出按模块汇总：文件数、跳过数、警告数、错误数。有警告或错误返回 1，全部干净返回 0，
@@ -231,6 +233,8 @@ def main(argv):
         print("%-18s %6d %6d %8d %8d  %s" % (module, len(items), skipped, warnings, errors,
                                             "是" if data["werror"] else "否"))
     print("")
+    print("注意：本机 g++ 是 MinGW，定义 _WIN32，只编译 Windows 一侧；平台条件编译的 Linux 分支不在本检查范围内，"
+          "要自己读一遍。")
     print("完整诊断：%s" % log_path)
     shown = 0
     for module, data in results.items():
