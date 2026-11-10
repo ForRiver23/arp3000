@@ -1,6 +1,6 @@
 #include "arp/front/control_dispatcher.h"
 
-#include "arp/front/control_codes.h"
+#include "arp/scada/records.h"
 #include "arp/front/front_log.h"
 #include "arp/front/port_channel.h"
 
@@ -12,13 +12,13 @@ namespace {
 QString resultName(int result)
 {
     switch (result) {
-    case kControlResultOk:
+    case arp::scada::control_result::Success:
         return QStringLiteral("成功");
-    case kControlResultRejected:
+    case arp::scada::control_result::Rejected:
         return QStringLiteral("被拒绝");
-    case kControlResultTimeout:
+    case arp::scada::control_result::Timeout:
         return QStringLiteral("超时");
-    case kControlResultNotSelected:
+    case arp::scada::control_result::NotSelected:
         return QStringLiteral("未选择或选择已过期");
     default:
         return QStringLiteral("未知");
@@ -90,11 +90,11 @@ void ControlDispatcher::dispatch(const rtdb::CommandValue& command)
     logError(QStringLiteral("遥控 %1 没有对应的端口，已丢弃").arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
 }
 
-void ControlDispatcher::onControlFinished(qint64 ctrlSignalId, int operType, int result)
+void ControlDispatcher::onControlFinished(qint64 ctrlSignalId, int controlStep, int result)
 {
     logInfo(QStringLiteral("遥控 %1 操作 %2 结果：%3")
                 .arg(static_cast<qlonglong>(ctrlSignalId))
-                .arg(operType)
+                .arg(controlStep)
                 .arg(resultName(result)));
 }
 

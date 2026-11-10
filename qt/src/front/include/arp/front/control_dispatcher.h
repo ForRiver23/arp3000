@@ -32,7 +32,7 @@ public:
 
 private slots:
     void onPoll();
-    void onControlFinished(qint64 ctrlSignalId, int operType, int result);
+    void onControlFinished(qint64 ctrlSignalId, int controlStep, int result);
 
 private:
     void dispatch(const rtdb::CommandValue& command);

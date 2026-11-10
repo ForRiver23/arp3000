@@ -112,13 +112,13 @@ private:
     void decodeAsdu(Iec103Frame* frame) const;
     static void fillControl(Iec103Frame* frame);
 
-    quint8 linkAddress_;
-    quint8 commonAddress_;
-    bool linkAddressSet_;
-    bool commonAddressSet_;
-    bool fcb_;
-    QVector<Iec103Frame> frames_;
-    QByteArray rx_;
+    quint8 m_linkAddress;
+    quint8 m_commonAddress;
+    bool m_linkAddressSet;
+    bool m_commonAddressSet;
+    bool m_fcb;
+    QVector<Iec103Frame> m_frames;
+    QByteArray m_rx;
 };
 
 }  // namespace protocol

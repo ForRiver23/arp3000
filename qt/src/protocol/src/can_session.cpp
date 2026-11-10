@@ -23,9 +23,9 @@ CanFrame::CanFrame()
 
 CanSession::CanSession(const ProtocolName& name)
     : Session(name)
-    , pendingId_(0)
-    , rx_()
-    , frames_()
+    , m_pendingId(0)
+    , m_rx()
+    , m_frames()
 {
 }
 
@@ -82,7 +82,7 @@ SessionError CanSession::encode(const CanFrame& frame, qint64 nowMs, bool expect
     *out = bytes;
     if (expectReply) {
         armRetransmit(bytes, nowMs);
-        pendingId_ = frame.identifier;
+        m_pendingId = frame.identifier;
         if (linkState() != LinkStateUp) {
             setLinkState(LinkStateOpening);
         }
@@ -96,46 +96,46 @@ SessionError CanSession::encode(const CanFrame& frame, qint64 nowMs, bool expect
 SessionError CanSession::feed(const QByteArray& bytes)
 {
     if (!bytes.isEmpty()) {
-        rx_.append(bytes);
+        m_rx.append(bytes);
     }
-    if (rx_.size() > 64) {
-        rx_.clear();
+    if (m_rx.size() > 64) {
+        m_rx.clear();
         setLastError(SessionBadLength);
         return SessionBadLength;
     }
     SessionError status = SessionOk;
-    while (!rx_.isEmpty()) {
-        if (at8(rx_, 0) != 0xCA) {
-            rx_.remove(0, 1);
+    while (!m_rx.isEmpty()) {
+        if (at8(m_rx, 0) != 0xCA) {
+            m_rx.remove(0, 1);
             continue;
         }
-        if (rx_.size() < 7) {
+        if (m_rx.size() < 7) {
             status = SessionNeedMore;
             break;
         }
-        const quint8 flags = at8(rx_, 1);
-        const quint8 dlc = at8(rx_, 6);
+        const quint8 flags = at8(m_rx, 1);
+        const quint8 dlc = at8(m_rx, 6);
         if (dlc > 8) {
             CanFrame frame;
             frame.error = SessionBadLength;
             frame.dlc = dlc;
-            if (frames_.size() >= 32) {
-                frames_.remove(0);
+            if (m_frames.size() >= 32) {
+                m_frames.remove(0);
             }
-            frames_.append(frame);
-            rx_.remove(0, 1);
+            m_frames.append(frame);
+            m_rx.remove(0, 1);
             continue;
         }
         const bool remote = (flags & 0x02) != 0;
         const int total = remote ? 7 : 7 + dlc;
-        if (rx_.size() < total) {
+        if (m_rx.size() < total) {
             status = SessionNeedMore;
             break;
         }
-        const quint32 identifier = (static_cast<quint32>(at8(rx_, 2)) << 24)
-            | (static_cast<quint32>(at8(rx_, 3)) << 16)
-            | (static_cast<quint32>(at8(rx_, 4)) << 8)
-            | static_cast<quint32>(at8(rx_, 5));
+        const quint32 identifier = (static_cast<quint32>(at8(m_rx, 2)) << 24)
+            | (static_cast<quint32>(at8(m_rx, 3)) << 16)
+            | (static_cast<quint32>(at8(m_rx, 4)) << 8)
+            | static_cast<quint32>(at8(m_rx, 5));
         CanFrame frame;
         frame.identifier = identifier;
         frame.extended = (flags & 0x01) != 0;
@@ -143,7 +143,7 @@ SessionError CanSession::feed(const QByteArray& bytes)
         frame.dlc = dlc;
         if (!remote) {
             for (int i = 0; i < dlc; ++i) {
-                frame.data[i] = at8(rx_, 7 + i);
+                frame.data[i] = at8(m_rx, 7 + i);
             }
         }
         frame.PARACANMODE = commPort().can.PARACANMODE;
@@ -156,12 +156,12 @@ SessionError CanSession::feed(const QByteArray& bytes)
         } else if (!widthMatch) {
             frame.error = SessionRejected;
         }
-        if (frames_.size() >= 32) {
-            frames_.remove(0);
+        if (m_frames.size() >= 32) {
+            m_frames.remove(0);
         }
-        frames_.append(frame);
-        rx_.remove(0, total);
-        if (frame.error == SessionOk && hasOutstanding() && identifier == pendingId_) {
+        m_frames.append(frame);
+        m_rx.remove(0, total);
+        if (frame.error == SessionOk && hasOutstanding() && identifier == m_pendingId) {
             clearRetransmit();
             setLinkState(LinkStateUp);
         }
@@ -172,10 +172,10 @@ SessionError CanSession::feed(const QByteArray& bytes)
 
 bool CanSession::takeFrame(CanFrame* out)
 {
-    if (out == 0 || frames_.isEmpty()) {
+    if (out == 0 || m_frames.isEmpty()) {
         return false;
     }
-    *out = frames_.takeFirst();
+    *out = m_frames.takeFirst();
     return true;
 }
 

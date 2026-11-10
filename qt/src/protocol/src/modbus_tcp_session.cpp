@@ -8,10 +8,10 @@ namespace protocol {
 
 ModbusTcpSession::ModbusTcpSession(const ProtocolName& name)
     : Session(name)
-    , pending_()
-    , nextTransaction_(1)
-    , rx_()
-    , messages_()
+    , m_pending()
+    , m_nextTransaction(1)
+    , m_rx()
+    , m_messages()
 {
 }
 
@@ -32,19 +32,19 @@ SessionError ModbusTcpSession::decodeFrame(const QByteArray& frame, bool asRespo
 
 quint16 ModbusTcpSession::nextTransactionId() const
 {
-    return nextTransaction_;
+    return m_nextTransaction;
 }
 
 void ModbusTcpSession::stamp(ModbusMessage* message) const
 {
-    message->role = pending_.role;
-    message->signalId = pending_.signalId;
-    message->channelType = pending_.channelType;
+    message->role = m_pending.role;
+    message->signalId = m_pending.signalId;
+    message->channelType = m_pending.channelType;
     if (message->exception || !message->hasAddress) {
-        message->channel = pending_.channel;
+        message->channel = m_pending.channel;
     }
     if (message->exception) {
-        message->quantity = pending_.quantity;
+        message->quantity = m_pending.quantity;
     }
 }
 
@@ -61,26 +61,26 @@ SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 
         setLastError(SessionBusy);
         return SessionBusy;
     }
-    const quint16 transactionId = nextTransaction_;
+    const quint16 transactionId = m_nextTransaction;
     QByteArray frame;
     const SessionError error = encodeRequest(request, transactionId, &frame);
     if (error != SessionOk) {
         setLastError(error);
         return error;
     }
-    nextTransaction_ = static_cast<quint16>(nextTransaction_ == 65535 ? 1 : nextTransaction_ + 1);
+    m_nextTransaction = static_cast<quint16>(m_nextTransaction == 65535 ? 1 : m_nextTransaction + 1);
     *out = frame;
     if (request.slaveAddress != 0) {
         armRetransmit(frame, nowMs);
-        pending_.active = true;
-        pending_.transactionId = transactionId;
-        pending_.slave = request.slaveAddress;
-        pending_.function = request.function;
-        pending_.channel = request.channel;
-        pending_.quantity = request.quantity;
-        pending_.role = request.role;
-        pending_.signalId = request.signalId;
-        pending_.channelType = request.channelType;
+        m_pending.active = true;
+        m_pending.transactionId = transactionId;
+        m_pending.slave = request.slaveAddress;
+        m_pending.function = request.function;
+        m_pending.channel = request.channel;
+        m_pending.quantity = request.quantity;
+        m_pending.role = request.role;
+        m_pending.signalId = request.signalId;
+        m_pending.channelType = request.channelType;
         if (linkState() != LinkStateUp) {
             setLinkState(LinkStateOpening);
         }
@@ -96,56 +96,56 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         return SessionUnexpected;
     }
     if (!bytes.isEmpty()) {
-        rx_.append(bytes);
+        m_rx.append(bytes);
     }
-    if (rx_.size() > 1024) {
-        rx_.clear();
+    if (m_rx.size() > 1024) {
+        m_rx.clear();
         setLastError(SessionBadLength);
         return SessionBadLength;
     }
-    if (!pending_.active) {
-        rx_.clear();
+    if (!m_pending.active) {
+        m_rx.clear();
         return SessionOk;
     }
-    while (rx_.size() >= 6) {
-        const int length = (static_cast<int>(at8(rx_, 4)) << 8) | at8(rx_, 5);
+    while (m_rx.size() >= 6) {
+        const int length = (static_cast<int>(at8(m_rx, 4)) << 8) | at8(m_rx, 5);
         if (length < 2 || length > 260) {
-            rx_.remove(0, 1);
+            m_rx.remove(0, 1);
             continue;
         }
         const int total = 6 + length;
-        if (rx_.size() < total) {
+        if (m_rx.size() < total) {
             setLastError(SessionNeedMore);
             return SessionNeedMore;
         }
-        const QByteArray one = rx_.left(total);
-        rx_.remove(0, total);
+        const QByteArray one = m_rx.left(total);
+        m_rx.remove(0, total);
         ModbusMessage message;
-        const SessionError error = decodeFrame(one, true, pending_.quantity, &message);
+        const SessionError error = decodeFrame(one, true, m_pending.quantity, &message);
         message.error = error;
-        if (error == SessionOk && message.transactionId != pending_.transactionId) {
+        if (error == SessionOk && message.transactionId != m_pending.transactionId) {
             message.error = SessionTransactionMismatch;
-        } else if (error == SessionOk && message.slaveAddress != pending_.slave) {
+        } else if (error == SessionOk && message.slaveAddress != m_pending.slave) {
             message.error = SessionUnexpected;
-        } else if (error == SessionOk && !message.exception && message.function != pending_.function) {
+        } else if (error == SessionOk && !message.exception && message.function != m_pending.function) {
             message.error = SessionUnexpected;
         }
-        if (messages_.size() >= 32) {
-            messages_.remove(0);
+        if (m_messages.size() >= 32) {
+            m_messages.remove(0);
         }
         if (message.error == SessionOk) {
             stamp(&message);
-            messages_.append(message);
-            pending_.active = false;
+            m_messages.append(message);
+            m_pending.active = false;
             clearRetransmit();
             setLinkState(LinkStateUp);
             setLastError(SessionOk);
             return SessionOk;
         }
-        messages_.append(message);
+        m_messages.append(message);
         setLastError(message.error);
     }
-    if (rx_.isEmpty()) {
+    if (m_rx.isEmpty()) {
         setLastError(SessionOk);
         return SessionOk;
     }
@@ -155,10 +155,10 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
 
 bool ModbusTcpSession::takeMessage(ModbusMessage* out)
 {
-    if (out == 0 || messages_.isEmpty()) {
+    if (out == 0 || m_messages.isEmpty()) {
         return false;
     }
-    *out = messages_.takeFirst();
+    *out = m_messages.takeFirst();
     return true;
 }
 
@@ -167,7 +167,7 @@ SessionTick ModbusTcpSession::onTick(qint64 nowMs)
     if (!dualNet().enabled()) {
         SessionTick tick = tickRetransmit(nowMs);
         if (tick.error == SessionRetryExceeded) {
-            pending_.active = false;
+            m_pending.active = false;
         }
         return tick;
     }
@@ -180,7 +180,7 @@ SessionTick ModbusTcpSession::onTick(qint64 nowMs)
         appendTransmit(&tick, frame);
     } else if (poll == WaitExhausted) {
         if (!recoverFromTimeout(frame, nowMs, &tick)) {
-            pending_.active = false;
+            m_pending.active = false;
             setLinkState(LinkStateTimeout);
             setLastError(SessionRetryExceeded);
             tick.error = SessionRetryExceeded;
@@ -194,7 +194,7 @@ SessionTick ModbusTcpSession::notePathDown(int netSide, qint64 nowMs)
 {
     SessionTick tick = Session::notePathDown(netSide, nowMs);
     if (tick.error == SessionRetryExceeded) {
-        pending_.active = false;
+        m_pending.active = false;
     }
     return tick;
 }

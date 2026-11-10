@@ -61,34 +61,34 @@ protected:
 
     bool portIsOpen() const
     {
-        return commPortOpen(port_);
+        return commPortOpen(m_port);
     }
     bool serialReady() const
     {
-        return portIsOpen() && serialLinkUsable(port_.serial);
+        return portIsOpen() && serialLinkUsable(m_port.serial);
     }
     bool netReady() const
     {
-        return portIsOpen() && netLinkUsable(port_.net);
+        return portIsOpen() && netLinkUsable(m_port.net);
     }
     bool canReady() const
     {
-        return portIsOpen() && canLinkUsable(port_.can);
+        return portIsOpen() && canLinkUsable(m_port.can);
     }
 
 private:
-    ProtocolName name_;
-    CommPortLink port_;
-    TimeoutConfig timeout_;
-    LinkState state_;
-    SessionError lastError_;
-    QByteArray outstanding_;
-    qint64 sentAtMs_;
-    int attempts_;
-    bool waiting_;
-    bool dualBound_;
-    DualNetBinding dualBinding_;
-    DualNetPath dual_;
+    ProtocolName m_name;
+    CommPortLink m_port;
+    TimeoutConfig m_timeout;
+    LinkState m_state;
+    SessionError m_lastError;
+    QByteArray m_outstanding;
+    qint64 m_sentAtMs;
+    int m_attempts;
+    bool m_waiting;
+    bool m_dualBound;
+    DualNetBinding m_dualBinding;
+    DualNetPath m_dual;
 };
 
 }  // namespace protocol

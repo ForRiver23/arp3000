@@ -1,6 +1,6 @@
 #include "arp/front/iec104_port_channel.h"
 
-#include "arp/front/control_codes.h"
+#include "arp/scada/records.h"
 #include "arp/front/front_log.h"
 #include "arp/front/iec104_front_driver.h"
 #include "arp/front/rtdb_sink.h"
@@ -100,59 +100,65 @@ bool Iec104PortChannel::handleCommand(const ControlBinding& binding,
         return false;
     }
     const qint64 ctrlSignalId = command.CTRLSIGNALID;
-    const int operType = static_cast<int>(command.OPERTYPE);
+    const int controlStep = static_cast<int>(command.controlStep);
     if (m_pending.active) {
-        reportControl(ctrlSignalId, operType, kControlResultRejected);
+        reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const bool selected = m_selection.active && m_selection.pointId == binding.pointId
                           && now <= m_selection.deadlineMs;
-    if (operType == kControlSelect) {
-        return sendControl(binding, command, kControlSelect, kCotActivation, true);
+    if (controlStep == arp::scada::control_phase::Selected) {
+        return sendControl(binding, command, arp::scada::control_phase::Selected, kCotActivation, true);
     }
-    if (operType == kControlExecute) {
+    if (controlStep == arp::scada::control_phase::Executing) {
         if (!selected) {
             m_selection.active = false;
-            reportControl(ctrlSignalId, operType, kControlResultNotSelected);
+            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::NotSelected);
             return true;
         }
-        return sendControl(binding, command, kControlExecute, kCotActivation, false);
+        return sendControl(binding, command, arp::scada::control_phase::Executing, kCotActivation, false);
     }
-    if (operType == kControlCancel) {
+    if (controlStep == arp::scada::control_phase::Cancel) {
         if (!selected) {
-            reportControl(ctrlSignalId, operType, kControlResultOk);
+            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
             return true;
         }
-        return sendControl(binding, command, kControlCancel, kCotDeactivation, false);
+        return sendControl(binding, command, arp::scada::control_phase::Cancel, kCotDeactivation, false);
     }
-    reportControl(ctrlSignalId, operType, kControlResultRejected);
+    if (controlStep == arp::scada::control_phase::Idle) {
+        // 没有阶段的直接执行，不需要先选择。
+        return sendControl(binding, command, arp::scada::control_phase::Idle, kCotActivation,
+                           false);
+    }
+    reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
     return true;
 }
 
 bool Iec104PortChannel::sendControl(const ControlBinding& binding,
-                                    const rtdb::CommandValue& command, int operType, quint8 cot,
+                                    const rtdb::CommandValue& command, int controlStep, quint8 cot,
                                     bool select)
 {
-    const bool doubleCmd = command.CONTROLTYPE == kControlTypeDouble;
+    const bool doubleCmd = command.CONTROLTYPE == arp::scada::control_type::DoublePoint;
     const quint32 pointId = static_cast<quint32>(binding.pointId);
     bool sent = false;
     if (doubleCmd) {
         // DCS：1 分，2 合。其他取值按分处理。
-        const quint8 dcs = command.SETTINGVALUE >= 2.0 ? 2 : 1;
+        // DCS：2 合，1 分；方向由 OPERTYPE 决定。
+        const quint8 dcs = command.OPERTYPE == arp::scada::oper_type::Close ? 2 : 1;
         sent = m_iecDriver->doubleCommand(pointId, protocol::makeDco(dcs, select), cot);
     } else {
-        const quint8 sco = protocol::makeSco(command.SETTINGVALUE != 0.0, select);
+        const quint8 sco = protocol::makeSco(command.OPERTYPE == arp::scada::oper_type::Close, select);
         sent = m_iecDriver->singleCommand(pointId, sco, cot);
     }
     if (!sent) {
-        reportControl(command.CTRLSIGNALID, operType, kControlResultRejected);
+        reportControl(command.CTRLSIGNALID, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     m_pending.active = true;
     m_pending.ctrlSignalId = command.CTRLSIGNALID;
-    m_pending.operType = operType;
+    m_pending.controlStep = controlStep;
     m_pending.pointId = binding.pointId;
     m_pending.doubleCommand = doubleCmd;
     m_pending.deadlineMs = now + portConfig().controlTimeoutMs;
@@ -165,16 +171,16 @@ void Iec104PortChannel::onControlTimer()
         return;
     }
     // 执行或撤销超时，SBO 的选择也一并作废。选择本身超时只影响后续执行，这里不处理。
-    if (m_pending.operType != kControlSelect) {
+    if (m_pending.controlStep != arp::scada::control_phase::Selected) {
         m_selection.active = false;
     }
-    finishControl(kControlResultTimeout);
+    finishControl(arp::scada::control_result::Timeout);
 }
 
 void Iec104PortChannel::finishControl(int result)
 {
     m_pending.active = false;
-    reportControl(m_pending.ctrlSignalId, m_pending.operType, result);
+    reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
 }
 
 void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
@@ -190,11 +196,11 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
     }
     if (apdu.negativeConfirm) {
         m_selection.active = false;
-        finishControl(kControlResultRejected);
+        finishControl(arp::scada::control_result::Rejected);
         return;
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (m_pending.operType == kControlSelect) {
+    if (m_pending.controlStep == arp::scada::control_phase::Selected) {
         m_selection.active = true;
         m_selection.ctrlSignalId = m_pending.ctrlSignalId;
         m_selection.pointId = m_pending.pointId;
@@ -202,7 +208,7 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
     } else {
         m_selection.active = false;
     }
-    finishControl(kControlResultOk);
+    finishControl(arp::scada::control_result::Success);
 }
 
 void Iec104PortChannel::onApdu(const protocol::Iec104Apdu& apdu)

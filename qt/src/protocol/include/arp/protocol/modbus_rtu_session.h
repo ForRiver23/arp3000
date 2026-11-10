@@ -57,9 +57,9 @@ private:
 
     void stamp(ModbusMessage* message) const;
 
-    Pending pending_;
-    QByteArray rx_;
-    QVector<ModbusMessage> messages_;
+    Pending m_pending;
+    QByteArray m_rx;
+    QVector<ModbusMessage> m_messages;
 };
 
 }  // namespace protocol

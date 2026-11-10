@@ -31,7 +31,7 @@ class LoopbackPipe {
 public:
     void sendToPeer(const QByteArray& frame, int netSide = NetSideNone)
     {
-        toPeer_.append(PipedFrame(frame, netSide));
+        m_toPeer.append(PipedFrame(frame, netSide));
     }
 
     void sendToPeer(const QVector<QByteArray>& frames, const QVector<int>& netSides)
@@ -44,12 +44,12 @@ public:
 
     bool recvForPeer(QByteArray* out, int* netSide = 0)
     {
-        return popFront(&toPeer_, out, netSide);
+        return popFront(&m_toPeer, out, netSide);
     }
 
     void sendToMaster(const QByteArray& frame, int netSide = NetSideNone)
     {
-        toMaster_.append(PipedFrame(frame, netSide));
+        m_toMaster.append(PipedFrame(frame, netSide));
     }
 
     void sendToMaster(const QVector<QByteArray>& frames, int netSide = NetSideNone)
@@ -61,23 +61,23 @@ public:
 
     bool recvForMaster(QByteArray* out, int* netSide = 0)
     {
-        return popFront(&toMaster_, out, netSide);
+        return popFront(&m_toMaster, out, netSide);
     }
 
     int pendingToPeer() const
     {
-        return toPeer_.size();
+        return m_toPeer.size();
     }
 
     int pendingToMaster() const
     {
-        return toMaster_.size();
+        return m_toMaster.size();
     }
 
     void clear()
     {
-        toPeer_.clear();
-        toMaster_.clear();
+        m_toPeer.clear();
+        m_toMaster.clear();
     }
 
 private:
@@ -96,8 +96,8 @@ private:
         return true;
     }
 
-    QVector<PipedFrame> toPeer_;
-    QVector<PipedFrame> toMaster_;
+    QVector<PipedFrame> m_toPeer;
+    QVector<PipedFrame> m_toMaster;
 };
 
 }  // namespace test
