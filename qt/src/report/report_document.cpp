@@ -2,6 +2,8 @@
 
 #include "report_constants.h"
 
+#include <QObject>
+
 namespace arp {
 namespace report {
 
@@ -176,12 +178,12 @@ QString ReportDocument::reportPeriodLabel() const
 {
     switch (static_cast<int>(m_meta.REPORTTYPE)) {
     case kReportTypeMonthly:
-        return QString::fromUtf8("Monthly");
+        return QObject::tr("月报");
     case kReportTypeYearly:
-        return QString::fromUtf8("Yearly");
+        return QObject::tr("年报");
     case kReportTypeDaily:
     default:
-        return QString::fromUtf8("Daily");
+        return QObject::tr("日报");
     }
 }
 

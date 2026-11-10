@@ -2,6 +2,8 @@
 
 #include "report_constants.h"
 
+#include <QObject>
+
 namespace arp {
 namespace report {
 
@@ -72,7 +74,7 @@ bool ReportRunEngine::runForDate(const QDate &date, QString *error)
 {
     if (m_document == 0) {
         if (error != 0) {
-            *error = QString::fromUtf8("Document is null.");
+            *error = QObject::tr("报表文档为空。");
         }
         return false;
     }

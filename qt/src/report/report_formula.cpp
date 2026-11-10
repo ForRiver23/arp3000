@@ -1,6 +1,7 @@
 #include "report_formula.h"
 
 #include <QChar>
+#include <QObject>
 #include <QtMath>
 
 namespace arp {
@@ -39,10 +40,10 @@ QStringList ReportFormulaEngine::supportedFunctions()
 QStringList ReportFormulaEngine::unsupportedFunctionsWithAlternatives()
 {
     return QStringList()
-        << QString::fromUtf8("IFERROR: use IF(ISERROR(expr), fallback, expr)")
-        << QString::fromUtf8("SUMIFS: use SUM(IF(...)) with supported IF, or split into multiple SUM ranges")
-        << QString::fromUtf8("COUNTIFS: use COUNT with IF conditions")
-        << QString::fromUtf8("AVERAGEIFS: use AVERAGE on a filtered helper column");
+        << QObject::tr("IFERROR：不支持。可改用 IF 分支；ISERROR 未在本批实现。")
+        << QObject::tr("SUMIFS：不支持。可用 SUM 与 IF 组合，或拆成多段 SUM 区域。")
+        << QObject::tr("COUNTIFS：不支持。可用 COUNT 与 IF 条件。")
+        << QObject::tr("AVERAGEIFS：不支持。可用辅助列再调用 AVERAGE。");
 }
 
 void ReportFormulaEngine::skipSpaces(ParseContext *ctx) const
@@ -121,7 +122,7 @@ FormulaValue ReportFormulaEngine::evaluate(const QString &expression, QString *d
     skipSpaces(&ctx);
     if (ctx.pos < body.size()) {
         if (detailError != 0) {
-            *detailError = QString::fromUtf8("Unexpected token at position %1").arg(ctx.pos);
+            *detailError = QObject::tr("第 %1 个位置出现意外记号。").arg(ctx.pos);
         }
         return FormulaValue::makeMissing();
     }
@@ -226,7 +227,7 @@ FormulaValue ReportFormulaEngine::parsePrimary(ParseContext *ctx) const
     if (match(ctx, QLatin1Char('('))) {
         const FormulaValue inner = parseExpression(ctx);
         if (!match(ctx, QLatin1Char(')'))) {
-            ctx->error = QString::fromUtf8("Missing ')'");
+            ctx->error = QObject::tr("缺少右括号。");
             return FormulaValue::makeError(ctx->error);
         }
         return inner;
@@ -242,7 +243,7 @@ FormulaValue ReportFormulaEngine::parsePrimary(ParseContext *ctx) const
 
     QString identifier = readIdentifier(ctx);
     if (identifier.isEmpty()) {
-        return FormulaValue::makeError(QString::fromUtf8("Expected number, cell or function"));
+        return FormulaValue::makeError(QObject::tr("需要数字、单元格或函数。"));
     }
 
     if (match(ctx, QLatin1Char('('))) {
@@ -251,7 +252,7 @@ FormulaValue ReportFormulaEngine::parsePrimary(ParseContext *ctx) const
         if (upper == QLatin1String("IFERROR") || upper == QLatin1String("SUMIFS")
             || upper == QLatin1String("COUNTIFS") || upper == QLatin1String("AVERAGEIFS")) {
             const QStringList alts = unsupportedFunctionsWithAlternatives();
-            QString hint = upper + QString::fromUtf8(" is not supported.");
+            QString hint = QObject::tr("%1 不支持。").arg(upper);
             for (int i = 0; i < alts.size(); ++i) {
                 if (alts.at(i).startsWith(upper)) {
                     hint = alts.at(i);
@@ -262,7 +263,7 @@ FormulaValue ReportFormulaEngine::parsePrimary(ParseContext *ctx) const
         }
         const FormulaValue fnValue = parseFunction(ctx, upper);
         if (!match(ctx, QLatin1Char(')'))) {
-            return FormulaValue::makeError(QString::fromUtf8("Missing ')' after function"));
+            return FormulaValue::makeError(QObject::tr("函数后缺少右括号。"));
         }
         return fnValue;
     }
@@ -270,7 +271,7 @@ FormulaValue ReportFormulaEngine::parsePrimary(ParseContext *ctx) const
     int row = 0;
     int col = 0;
     if (!ReportCell::parseCellRef(identifier, &row, &col)) {
-        return FormulaValue::makeError(QString::fromUtf8("Bad cell reference: %1").arg(identifier));
+        return FormulaValue::makeError(QObject::tr("单元格引用无效：%1").arg(identifier));
     }
     const QString key = ReportCell::colLetter(col) + QString::number(row + 1);
     if (m_cells == 0 || !m_cells->contains(key)) {
@@ -410,7 +411,7 @@ FormulaValue ReportFormulaEngine::parseFunction(ParseContext *ctx, const QString
     }
     if (name == QLatin1String("IF")) {
         if (args.size() < 3) {
-            return FormulaValue::makeError(QString::fromUtf8("IF needs 3 arguments"));
+            return FormulaValue::makeError(QObject::tr("IF 需要 3 个参数。"));
         }
         if (args.at(0).kind == FormulaValue::kMissing || args.at(1).kind == FormulaValue::kMissing
             || args.at(2).kind == FormulaValue::kMissing) {
@@ -494,7 +495,7 @@ FormulaValue ReportFormulaEngine::parseFunction(ParseContext *ctx, const QString
         return FormulaValue::makeNumber(static_cast<double>(a % b));
     }
 
-    return FormulaValue::makeError(QString::fromUtf8("Unknown function: %1").arg(name));
+    return FormulaValue::makeError(QObject::tr("未知函数：%1").arg(name));
 }
 
 bool ReportFormulaEngine::parseRange(const QString &rangeRef, int *r1, int *c1, int *r2, int *c2) const
