@@ -36,9 +36,9 @@ public:
     SessionTick onTick(qint64 nowMs) override;
 
 private:
-    quint32 pendingId_;
-    QByteArray rx_;
-    QVector<CanFrame> frames_;
+    quint32 m_pendingId;
+    QByteArray m_rx;
+    QVector<CanFrame> m_frames;
 };
 
 }  // namespace protocol

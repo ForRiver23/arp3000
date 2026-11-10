@@ -22,9 +22,9 @@ ModbusPoint makePoint(PointRole role, int channel, int channelType, qint64 signa
 
 ModbusRtuSession::ModbusRtuSession(const ProtocolName& name)
     : Session(name)
-    , pending_()
-    , rx_()
-    , messages_()
+    , m_pending()
+    , m_rx()
+    , m_messages()
 {
 }
 
@@ -85,14 +85,14 @@ SessionError ModbusRtuSession::decodeFrame(const QByteArray& frame, bool asRespo
 
 void ModbusRtuSession::stamp(ModbusMessage* message) const
 {
-    message->role = pending_.role;
-    message->signalId = pending_.signalId;
-    message->channelType = pending_.channelType;
+    message->role = m_pending.role;
+    message->signalId = m_pending.signalId;
+    message->channelType = m_pending.channelType;
     if (message->exception || !message->hasAddress) {
-        message->channel = pending_.channel;
+        message->channel = m_pending.channel;
     }
     if (message->exception) {
-        message->quantity = pending_.quantity;
+        message->quantity = m_pending.quantity;
     }
 }
 
@@ -118,14 +118,14 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
     *out = frame;
     if (request.slaveAddress != 0) {
         armRetransmit(frame, nowMs);
-        pending_.active = true;
-        pending_.slave = request.slaveAddress;
-        pending_.function = request.function;
-        pending_.channel = request.channel;
-        pending_.quantity = request.quantity;
-        pending_.role = request.role;
-        pending_.signalId = request.signalId;
-        pending_.channelType = request.channelType;
+        m_pending.active = true;
+        m_pending.slave = request.slaveAddress;
+        m_pending.function = request.function;
+        m_pending.channel = request.channel;
+        m_pending.quantity = request.quantity;
+        m_pending.role = request.role;
+        m_pending.signalId = request.signalId;
+        m_pending.channelType = request.channelType;
         if (linkState() != LinkStateUp) {
             setLinkState(LinkStateOpening);
         }
@@ -137,72 +137,72 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
 SessionError ModbusRtuSession::feed(const QByteArray& bytes)
 {
     if (!bytes.isEmpty()) {
-        rx_.append(bytes);
+        m_rx.append(bytes);
     }
-    if (rx_.size() > 512) {
-        rx_.clear();
+    if (m_rx.size() > 512) {
+        m_rx.clear();
         setLastError(SessionBadLength);
         return SessionBadLength;
     }
-    if (!pending_.active) {
-        rx_.clear();
+    if (!m_pending.active) {
+        m_rx.clear();
         return SessionOk;
     }
-    while (!rx_.isEmpty()) {
-        if (rx_.size() < 2) {
+    while (!m_rx.isEmpty()) {
+        if (m_rx.size() < 2) {
             setLastError(SessionNeedMore);
             return SessionNeedMore;
         }
-        if (at8(rx_, 0) != pending_.slave) {
-            rx_.remove(0, 1);
+        if (at8(m_rx, 0) != m_pending.slave) {
+            m_rx.remove(0, 1);
             continue;
         }
-        const quint8 functionByte = at8(rx_, 1);
+        const quint8 functionByte = at8(m_rx, 1);
         const quint8 base = static_cast<quint8>(functionByte & 0x7F);
         int need = -1;
-        if ((functionByte & 0x80) != 0 && base == static_cast<quint8>(pending_.function)) {
+        if ((functionByte & 0x80) != 0 && base == static_cast<quint8>(m_pending.function)) {
             need = 5;
-        } else if (functionByte == static_cast<quint8>(pending_.function)) {
+        } else if (functionByte == static_cast<quint8>(m_pending.function)) {
             if (functionByte <= ModbusReadInputRegisters) {
-                if (rx_.size() < 3) {
+                if (m_rx.size() < 3) {
                     setLastError(SessionNeedMore);
                     return SessionNeedMore;
                 }
-                need = 5 + at8(rx_, 2);
+                need = 5 + at8(m_rx, 2);
             } else {
                 need = 8;
             }
         }
         if (need < 5 || need > 256) {
-            rx_.remove(0, 1);
+            m_rx.remove(0, 1);
             continue;
         }
-        if (rx_.size() < need) {
+        if (m_rx.size() < need) {
             setLastError(SessionNeedMore);
             return SessionNeedMore;
         }
-        const QByteArray one = rx_.left(need);
+        const QByteArray one = m_rx.left(need);
         ModbusMessage message;
-        const SessionError error = decodeFrame(one, true, pending_.quantity, &message);
+        const SessionError error = decodeFrame(one, true, m_pending.quantity, &message);
         if (error == SessionBadChecksum) {
-            rx_.remove(0, 1);
+            m_rx.remove(0, 1);
             continue;
         }
-        rx_.remove(0, need);
+        m_rx.remove(0, need);
         message.error = error;
         if (error != SessionOk) {
-            if (messages_.size() >= 32) {
-                messages_.remove(0);
+            if (m_messages.size() >= 32) {
+                m_messages.remove(0);
             }
-            messages_.append(message);
+            m_messages.append(message);
             continue;
         }
         stamp(&message);
-        if (messages_.size() >= 32) {
-            messages_.remove(0);
+        if (m_messages.size() >= 32) {
+            m_messages.remove(0);
         }
-        messages_.append(message);
-        pending_.active = false;
+        m_messages.append(message);
+        m_pending.active = false;
         clearRetransmit();
         setLinkState(LinkStateUp);
         setLastError(SessionOk);
@@ -214,10 +214,10 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes)
 
 bool ModbusRtuSession::takeMessage(ModbusMessage* out)
 {
-    if (out == 0 || messages_.isEmpty()) {
+    if (out == 0 || m_messages.isEmpty()) {
         return false;
     }
-    *out = messages_.takeFirst();
+    *out = m_messages.takeFirst();
     return true;
 }
 
@@ -225,7 +225,7 @@ SessionTick ModbusRtuSession::onTick(qint64 nowMs)
 {
     SessionTick tick = tickRetransmit(nowMs);
     if (tick.error == SessionRetryExceeded) {
-        pending_.active = false;
+        m_pending.active = false;
     }
     return tick;
 }

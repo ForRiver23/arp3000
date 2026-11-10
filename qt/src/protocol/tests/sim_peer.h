@@ -26,8 +26,8 @@ public:
     SessionError reply(const QByteArray& bytes, int netSide, QVector<QByteArray>* out);
 
 private:
-    Iec103Session session_;
-    QDateTime clock_;
+    Iec103Session m_session;
+    QDateTime m_clock;
 };
 
 class Iec104SimPeer {
@@ -49,10 +49,10 @@ private:
     SessionError emitGi(quint8 qoi, qint64 nowMs, QVector<QByteArray>* out);
     SessionError emitConfirm(const Iec104Apdu& request, qint64 nowMs, QVector<QByteArray>* out);
 
-    ProtocolName name_;
-    CommPortLink port_;
-    quint16 commonAddress_;
-    Iec104Session* session_;
+    ProtocolName m_name;
+    CommPortLink m_port;
+    quint16 m_commonAddress;
+    Iec104Session* m_session;
 };
 
 class ModbusSimPeer {
@@ -74,11 +74,11 @@ private:
     SessionError writeCoils(quint16 channel, const QVector<quint8>& values);
     SessionError writeRegisters(quint16 channel, const QVector<quint16>& values);
 
-    quint8 slaveAddress_;
-    QVector<quint8> coils_;
-    QVector<quint8> discretes_;
-    QVector<quint16> holding_;
-    QVector<quint16> input_;
+    quint8 m_slaveAddress;
+    QVector<quint8> m_coils;
+    QVector<quint8> m_discretes;
+    QVector<quint16> m_holding;
+    QVector<quint16> m_input;
 };
 
 class CanSimPeer {
@@ -88,7 +88,7 @@ public:
     SessionError reply(const QByteArray& bytes, qint64 nowMs, QByteArray* out);
 
 private:
-    CanSession session_;
+    CanSession m_session;
 };
 
 }  // namespace test

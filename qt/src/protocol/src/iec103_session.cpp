@@ -85,36 +85,36 @@ Iec103Frame::Iec103Frame()
 
 Iec103Session::Iec103Session(const ProtocolName& name)
     : Session(name)
-    , linkAddress_(0)
-    , commonAddress_(0)
-    , linkAddressSet_(false)
-    , commonAddressSet_(false)
-    , fcb_(false)
-    , frames_()
-    , rx_()
+    , m_linkAddress(0)
+    , m_commonAddress(0)
+    , m_linkAddressSet(false)
+    , m_commonAddressSet(false)
+    , m_fcb(false)
+    , m_frames()
+    , m_rx()
 {
 }
 
 void Iec103Session::setLinkAddress(quint8 address)
 {
-    linkAddress_ = address;
-    linkAddressSet_ = true;
+    m_linkAddress = address;
+    m_linkAddressSet = true;
 }
 
 void Iec103Session::setCommonAddress(quint8 address)
 {
-    commonAddress_ = address;
-    commonAddressSet_ = true;
+    m_commonAddress = address;
+    m_commonAddressSet = true;
 }
 
 quint8 Iec103Session::linkAddress() const
 {
-    return linkAddress_;
+    return m_linkAddress;
 }
 
 quint8 Iec103Session::commonAddress() const
 {
-    return commonAddress_;
+    return m_commonAddress;
 }
 
 SessionError Iec103Session::buildFixedFrame(quint8 linkAddress, quint8 control, QByteArray* out)
@@ -161,7 +161,7 @@ SessionError Iec103Session::buildVariableFrame(quint8 linkAddress, quint8 contro
 
 SessionError Iec103Session::requireLink() const
 {
-    if (!portIsOpen() || !linkAddressSet_) {
+    if (!portIsOpen() || !m_linkAddressSet) {
         return SessionNotConfigured;
     }
     if (serialReady()) {
@@ -175,7 +175,7 @@ SessionError Iec103Session::requireLink() const
 
 SessionError Iec103Session::requireAsdu() const
 {
-    if (requireLink() != SessionOk || !commonAddressSet_) {
+    if (requireLink() != SessionOk || !m_commonAddressSet) {
         return SessionNotConfigured;
     }
     return SessionOk;
@@ -198,20 +198,20 @@ SessionError Iec103Session::sendPrimary(quint8 functionCode, bool fcv, const QBy
     quint8 control = static_cast<quint8>(0x40 | (functionCode & 0x0F));
     if (fcv) {
         control = static_cast<quint8>(control | 0x10);
-        if (fcb_) {
+        if (m_fcb) {
             control = static_cast<quint8>(control | 0x20);
         }
     }
     QByteArray frame;
     const SessionError error = asdu.isEmpty()
-        ? buildFixedFrame(linkAddress_, control, &frame)
-        : buildVariableFrame(linkAddress_, control, asdu, &frame);
+        ? buildFixedFrame(m_linkAddress, control, &frame)
+        : buildVariableFrame(m_linkAddress, control, asdu, &frame);
     if (error != SessionOk) {
         setLastError(error);
         return error;
     }
     *out = frame;
-    if (linkAddress_ != 0) {
+    if (m_linkAddress != 0) {
         armRetransmit(frame, nowMs);
     }
     if (linkState() != LinkStateUp) {
@@ -233,8 +233,8 @@ SessionError Iec103Session::sendSecondary(quint8 control, const QByteArray& asdu
     }
     QByteArray frame;
     const SessionError error = asdu.isEmpty()
-        ? buildFixedFrame(linkAddress_, control, &frame)
-        : buildVariableFrame(linkAddress_, control, asdu, &frame);
+        ? buildFixedFrame(m_linkAddress, control, &frame)
+        : buildVariableFrame(m_linkAddress, control, asdu, &frame);
     if (error != SessionOk) {
         setLastError(error);
         return error;
@@ -251,7 +251,7 @@ SessionError Iec103Session::encodeRequestLinkStatus(qint64 nowMs, QByteArray* ou
 
 SessionError Iec103Session::encodeResetLink(qint64 nowMs, QByteArray* out)
 {
-    fcb_ = false;
+    m_fcb = false;
     return sendPrimary(Iec103FcReset, false, QByteArray(), nowMs, out);
 }
 
@@ -275,7 +275,7 @@ SessionError Iec103Session::encodeGeneralInterrogation(quint8 scn, qint64 nowMs,
     appendByte(&asdu, static_cast<quint8>(Iec103GeneralInterrogation));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, 9);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, 255);
     appendByte(&asdu, 0);
     appendByte(&asdu, scn);
@@ -298,7 +298,7 @@ SessionError Iec103Session::encodeTimeSync(const QDateTime& time, qint64 nowMs, 
     appendByte(&asdu, static_cast<quint8>(Iec103TimeSync));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, 8);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, 255);
     appendByte(&asdu, 0);
     for (int i = 0; i < 7; ++i) {
@@ -321,7 +321,7 @@ SessionError Iec103Session::encodeGeneralCommand(int fun, int inf, quint8 dco, q
     appendByte(&asdu, static_cast<quint8>(Iec103GeneralCommand));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, 20);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
     appendByte(&asdu, static_cast<quint8>(inf));
     appendByte(&asdu, dco);
@@ -357,7 +357,7 @@ SessionError Iec103Session::encodeDigitalStatus(int fun, int inf, quint8 dpi, co
     appendByte(&asdu, static_cast<quint8>(Iec103TimeTagged));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, cot);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
     appendByte(&asdu, static_cast<quint8>(inf));
     appendByte(&asdu, dpi);
@@ -385,7 +385,7 @@ SessionError Iec103Session::encodeProtectionEvent(int fun, int inf, quint8 dpi, 
     appendByte(&asdu, static_cast<quint8>(Iec103TimeTaggedRelative));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, cot);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
     appendByte(&asdu, static_cast<quint8>(inf));
     appendByte(&asdu, dpi);
@@ -409,7 +409,7 @@ SessionError Iec103Session::encodeAnalog(int fun, int inf, int measurand, bool e
     appendByte(&asdu, static_cast<quint8>(Iec103Measurand));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, cot);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
     appendByte(&asdu, static_cast<quint8>(inf));
     appendU16le(&asdu, mea);
@@ -422,7 +422,7 @@ SessionError Iec103Session::encodeInterrogationEnd(quint8 scn, quint8 cot, QByte
     appendByte(&asdu, static_cast<quint8>(Iec103InterrogationEnd));
     appendByte(&asdu, 0x81);
     appendByte(&asdu, cot);
-    appendByte(&asdu, commonAddress_);
+    appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, 255);
     appendByte(&asdu, 0);
     appendByte(&asdu, scn);
@@ -545,7 +545,7 @@ void Iec103Session::noteResponse(const Iec103Frame& frame)
     }
     clearRetransmit();
     if (fcv) {
-        fcb_ = !fcb_;
+        m_fcb = !m_fcb;
     }
     if (linkState() != LinkStateStopped) {
         setLinkState(LinkStateUp);
@@ -559,106 +559,106 @@ SessionError Iec103Session::feed(const QByteArray& bytes, int netSide)
         return SessionUnexpected;
     }
     if (!bytes.isEmpty()) {
-        rx_.append(bytes);
+        m_rx.append(bytes);
     }
-    if (rx_.size() > 512) {
-        rx_.clear();
+    if (m_rx.size() > 512) {
+        m_rx.clear();
         setLastError(SessionBadLength);
         return SessionBadLength;
     }
     SessionError status = SessionOk;
-    while (!rx_.isEmpty()) {
-        const quint8 first = at8(rx_, 0);
+    while (!m_rx.isEmpty()) {
+        const quint8 first = at8(m_rx, 0);
         if (first == 0xE5) {
             Iec103Frame frame;
             frame.kind = Iec103FrameSingle;
-            if (frames_.size() >= 32) {
-                frames_.remove(0);
+            if (m_frames.size() >= 32) {
+                m_frames.remove(0);
             }
-            frames_.append(frame);
+            m_frames.append(frame);
             noteResponse(frame);
-            rx_.remove(0, 1);
+            m_rx.remove(0, 1);
             continue;
         }
         if (first == 0x10) {
-            if (rx_.size() < 5) {
+            if (m_rx.size() < 5) {
                 status = SessionNeedMore;
                 break;
             }
-            if (at8(rx_, 4) != 0x16) {
-                rx_.remove(0, 1);
+            if (at8(m_rx, 4) != 0x16) {
+                m_rx.remove(0, 1);
                 continue;
             }
             Iec103Frame frame;
             frame.kind = Iec103FrameFixed;
-            frame.control = at8(rx_, 1);
-            frame.linkAddress = at8(rx_, 2);
+            frame.control = at8(m_rx, 1);
+            frame.linkAddress = at8(m_rx, 2);
             fillControl(&frame);
             const quint8 sum = static_cast<quint8>(frame.control + frame.linkAddress);
-            if (sum != at8(rx_, 3)) {
+            if (sum != at8(m_rx, 3)) {
                 frame.error = SessionBadChecksum;
-            } else if (linkAddressSet_ && frame.linkAddress != linkAddress_) {
+            } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
                 frame.error = SessionUnexpected;
             }
-            if (frames_.size() >= 32) {
-                frames_.remove(0);
+            if (m_frames.size() >= 32) {
+                m_frames.remove(0);
             }
-            frames_.append(frame);
+            m_frames.append(frame);
             if (frame.error == SessionOk) {
                 noteResponse(frame);
             }
-            rx_.remove(0, 5);
+            m_rx.remove(0, 5);
             continue;
         }
         if (first == 0x68) {
-            if (rx_.size() < 4) {
+            if (m_rx.size() < 4) {
                 status = SessionNeedMore;
                 break;
             }
-            const quint8 length = at8(rx_, 1);
-            if (length != at8(rx_, 2) || at8(rx_, 3) != 0x68 || length < 2) {
-                rx_.remove(0, 1);
+            const quint8 length = at8(m_rx, 1);
+            if (length != at8(m_rx, 2) || at8(m_rx, 3) != 0x68 || length < 2) {
+                m_rx.remove(0, 1);
                 continue;
             }
             const int total = 6 + static_cast<int>(length);
-            if (rx_.size() < total) {
+            if (m_rx.size() < total) {
                 status = SessionNeedMore;
                 break;
             }
-            if (at8(rx_, total - 1) != 0x16) {
-                rx_.remove(0, 1);
+            if (at8(m_rx, total - 1) != 0x16) {
+                m_rx.remove(0, 1);
                 continue;
             }
             Iec103Frame frame;
             frame.kind = Iec103FrameVariable;
-            frame.control = at8(rx_, 4);
-            frame.linkAddress = at8(rx_, 5);
+            frame.control = at8(m_rx, 4);
+            frame.linkAddress = at8(m_rx, 5);
             fillControl(&frame);
-            frame.asdu = rx_.mid(6, length - 2);
+            frame.asdu = m_rx.mid(6, length - 2);
             unsigned sum = static_cast<unsigned>(frame.control) + frame.linkAddress;
             for (int i = 0; i < frame.asdu.size(); ++i) {
                 sum += at8(frame.asdu, i);
             }
-            const bool checksumOk = static_cast<quint8>(sum & 0xFF) == at8(rx_, total - 2);
+            const bool checksumOk = static_cast<quint8>(sum & 0xFF) == at8(m_rx, total - 2);
             if (!checksumOk) {
                 frame.error = SessionBadChecksum;
-            } else if (linkAddressSet_ && frame.linkAddress != linkAddress_) {
+            } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
                 frame.error = SessionUnexpected;
             } else {
                 decodeAsdu(&frame);
             }
-            if (frames_.size() >= 32) {
-                frames_.remove(0);
+            if (m_frames.size() >= 32) {
+                m_frames.remove(0);
             }
             const bool linkOk = checksumOk && frame.error != SessionUnexpected;
-            frames_.append(frame);
+            m_frames.append(frame);
             if (linkOk && frame.error != SessionBadChecksum) {
-                noteResponse(frames_.last());
+                noteResponse(m_frames.last());
             }
-            rx_.remove(0, total);
+            m_rx.remove(0, total);
             continue;
         }
-        rx_.remove(0, 1);
+        m_rx.remove(0, 1);
     }
     setLastError(status);
     return status;
@@ -666,10 +666,10 @@ SessionError Iec103Session::feed(const QByteArray& bytes, int netSide)
 
 bool Iec103Session::takeFrame(Iec103Frame* out)
 {
-    if (out == 0 || frames_.isEmpty()) {
+    if (out == 0 || m_frames.isEmpty()) {
         return false;
     }
-    *out = frames_.takeFirst();
+    *out = m_frames.takeFirst();
     return true;
 }
 

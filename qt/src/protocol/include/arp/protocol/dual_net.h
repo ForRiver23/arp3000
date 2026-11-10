@@ -89,19 +89,19 @@ private:
     void rebalance();
     void appendWrite(QVector<YxFieldWrite>* out, qint64 yxSignalId, int value, int* previous, const char* column);
 
-    NetLink link_;
-    DualNetBinding binding_;
-    bool enabled_;
-    DualRunMode mode_;
-    int active_;
-    bool aDown_;
-    bool bDown_;
-    int lastCommA_;
-    int lastCommB_;
-    int lastUseA_;
-    int lastUseB_;
-    int lastCard1_;
-    int lastCard2_;
+    NetLink m_link;
+    DualNetBinding m_binding;
+    bool m_enabled;
+    DualRunMode m_mode;
+    int m_active;
+    bool m_aDown;
+    bool m_bDown;
+    int m_lastCommA;
+    int m_lastCommB;
+    int m_lastUseA;
+    int m_lastUseB;
+    int m_lastCard1;
+    int m_lastCard2;
 };
 
 }  // namespace protocol
