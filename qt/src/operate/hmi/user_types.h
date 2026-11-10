@@ -6,7 +6,7 @@
 // 一张表一个结构体，字段名与列名一致。
 // 数值成员的 0 只是 C++ 初值，不是库默认值；库默认值写在字段注释中。
 // 不写外键。源码不填写节点地址或站名。
-// CFGSYSUSER.PASSWORD 只保留字段。该列只保存口令哈希，源码不写任何口令值。
+// CFGSYSUSER.PASSWORD 只保留字段。原系统按明文保存并直接比对（见 operate/users/README.md），源码不写任何口令值。
 
 #include <QtGlobal>
 #include <QString>
@@ -20,7 +20,7 @@ struct CFGSYSUSER {
     QString PERSONNAME; // VARCHAR2(80)，不可空
     qint64 USERGROUPID = 0; // NUMBER，不可空
     qint64 USERAUTHORITY = 0; // NUMBER，不可空
-    QString PASSWORD; // VARCHAR2(80)，可空，只保存口令哈希，不保存明文
+    QString PASSWORD; // VARCHAR2(80)，可空，原系统按明文保存，源码不写口令值
     QString EMPLOYEE; // VARCHAR2(80)，可空
     qint64 USERROLEID = 0; // NUMBER，可空，默认 0
     qint64 WFAUTHORITY = 0; // NUMBER，可空，默认 0
