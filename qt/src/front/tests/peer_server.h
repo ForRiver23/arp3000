@@ -36,6 +36,8 @@ public:
     bool sendSinglePointTime(quint32 pointId, bool on, const QDateTime& time);
     // 收到的字节数与发出的帧数，用来判断数据从哪一侧走。
     qint64 bytesReceived() const;
+    // 静默时对端照常接收并处理报文，但不再发出任何应答，用于模拟超时。
+    void setSilent(bool silent);
     int framesSent() const;
 
 private slots:
@@ -56,6 +58,7 @@ private:
     protocol::test::ModbusSimPeer* m_modbusTcp;
     QByteArray m_rx;
     qint64 m_bytesReceived;
+    bool m_silent;
     int m_framesSent;
 };
 

@@ -39,7 +39,7 @@ void TcpClientTransport::setEndpoint(const QString& address, int port)
 
 void TcpClientTransport::setEndpointFromNetLink(const protocol::NetLink& link)
 {
-    setEndpoint(link.activeAddress(), link.paraNetPort);
+    setEndpoint(link.activeAddress(), link.PARANETPORT);
 }
 
 QString TcpClientTransport::address() const

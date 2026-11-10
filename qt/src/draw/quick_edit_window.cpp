@@ -1,7 +1,8 @@
 #include "quick_edit_window.h"
 
 #include "diagram_canvas.h"
-#include "symbol_kind.h"
+#include "arp/symbols/symbol_kind.h"
+#include "sig_type.h"
 #include "symbol_painter.h"
 
 #include <QAbstractItemView>
@@ -1305,7 +1306,7 @@ void QuickEditWindow::rebuildLibrary() {
     for (size_t i = 0; i < symbols.size(); ++i) {
         const QString graName = utf8(symbols[i].graName);
         QString hint;
-        if (symbols[i].graId == draw::kGraRemoteControl) {
+        if (symbols[i].graId == arp::symbols::SymbolKindRemoteControl) {
             hint = tr("仅形状与绑定，不执行");
         }
         QPixmap pixmap(48, 48);
@@ -1320,9 +1321,9 @@ void QuickEditWindow::rebuildLibrary() {
         QString group = tr("一次设备");
         if (symbols[i].grpId == 2) {
             group = tr("新能源");
-        } else if (symbols[i].grpId == draw::kGrpRunStatus) {
+        } else if (symbols[i].grpId == arp::symbols::kGrpRunStatus) {
             group = tr("运行状态");
-        } else if (symbols[i].grpId == draw::kGrpFourRemote) {
+        } else if (symbols[i].grpId == arp::symbols::kGrpFourRemote) {
             group = tr("四遥显示");
         }
         QString tip = graName + QString("\n") + group;
@@ -1838,8 +1839,8 @@ bool QuickEditWindow::smoke(QString* error) {
         return false;
     }
     showPicture(0);
-    const int catalogIds[] = {draw::kGraRemoteLocal, draw::kGraNetStatus, draw::kGraAnalogDisplay,
-                              draw::kGraRemoteControl, draw::kGraSetpoint};
+    const int catalogIds[] = {arp::symbols::SymbolKindRemoteLocal, arp::symbols::SymbolKindNetStatus, arp::symbols::SymbolKindAnalogDisplay,
+                              arp::symbols::SymbolKindRemoteControl, arp::symbols::SymbolKindSetpoint};
     const char* catalogNames[] = {"远方就地", "网络状态", "遥测显示", "遥控", "遥调"};
     for (int i = 0; i < 5; ++i) {
         bool listed = false;
@@ -2188,8 +2189,8 @@ bool QuickEditWindow::smoke(QString* error) {
         }
         return false;
     }
-    const int placeIds[] = {draw::kGraRemoteLocal, draw::kGraNetStatus, draw::kGraAnalogDisplay,
-                            draw::kGraRemoteControl, draw::kGraSetpoint};
+    const int placeIds[] = {arp::symbols::SymbolKindRemoteLocal, arp::symbols::SymbolKindNetStatus, arp::symbols::SymbolKindAnalogDisplay,
+                            arp::symbols::SymbolKindRemoteControl, arp::symbols::SymbolKindSetpoint};
     const char* placeNames[] = {"远方就地", "网络状态", "遥测显示", "遥控", "遥调"};
     QListWidgetItem* placeItems[5];
     for (int i = 0; i < 5; ++i) {
@@ -2249,7 +2250,7 @@ bool QuickEditWindow::smoke(QString* error) {
             }
             return false;
         }
-        if (placeIds[i] == draw::kGraRemoteControl &&
+        if (placeIds[i] == arp::symbols::SymbolKindRemoteControl &&
             !placeItems[i]->toolTip().contains(tr("仅形状与绑定，不执行"))) {
             if (error) {
                 *error = tr("遥控没有权限提示");
@@ -2272,11 +2273,11 @@ bool QuickEditWindow::smoke(QString* error) {
             return false;
         }
     }
-    const int deviceIds[] = {draw::GraEarthingSwitch, draw::GraTransformer2, draw::GraTransformer3,
-                             draw::GraCurrentTransformer, draw::GraVoltageTransformer, draw::GraArrester,
-                             draw::GraCapacitor, draw::kGraDcPanel, draw::kGraFeeder, draw::kGraBayDoor,
-                             draw::kGraGroundWire, draw::kGraStationTransformer, draw::kGraGroundingTransformer,
-                             draw::kGraOltcTransformer};
+    const int deviceIds[] = {arp::symbols::SymbolKindEarthingSwitch, arp::symbols::SymbolKindTransformer2, arp::symbols::SymbolKindTransformer3,
+                             arp::symbols::SymbolKindCurrentTransformer, arp::symbols::SymbolKindVoltageTransformer, arp::symbols::SymbolKindArrester,
+                             arp::symbols::SymbolKindCapacitor, arp::symbols::SymbolKindDcPanel, arp::symbols::SymbolKindFeeder, arp::symbols::SymbolKindBayDoor,
+                             arp::symbols::SymbolKindGroundWire, arp::symbols::SymbolKindStationTransformer, arp::symbols::SymbolKindGroundingTransformer,
+                             arp::symbols::SymbolKindOltcTransformer};
     const char* deviceNames[] = {"接地刀闸", "双绕组变压器", "三绕组变压器", "电流互感器", "电压互感器",
                                  "避雷器",   "电容器",       "直流屏",       "馈线",       "网门",
                                  "地线",     "站用变",       "接地变",       "有载调压"};

@@ -13,6 +13,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
 #endif
 
 namespace arp {
@@ -159,6 +160,36 @@ bool wideToUtf8(const std::wstring &wide, std::string *utf8) {
     }
     utf8->swap(converted);
     return true;
+}
+
+std::vector<std::string> utf8Arguments(int argc, char *argv[]) {
+    std::vector<std::string> result;
+    if (argc <= 0) {
+        return result;
+    }
+#if defined(_WIN32)
+    int wideCount = 0;
+    LPWSTR *wideArgs = CommandLineToArgvW(GetCommandLineW(), &wideCount);
+    if (wideArgs != nullptr) {
+        bool ok = wideCount == argc;
+        for (int i = 0; ok && i < wideCount; ++i) {
+            std::string converted;
+            ok = wideToUtf8(std::wstring(wideArgs[i] != nullptr ? wideArgs[i] : L""), &converted);
+            if (ok) {
+                result.push_back(converted);
+            }
+        }
+        LocalFree(wideArgs);
+        if (ok) {
+            return result;
+        }
+        result.clear();
+    }
+#endif
+    for (int i = 0; i < argc; ++i) {
+        result.push_back(argv[i] != nullptr ? std::string(argv[i]) : std::string());
+    }
+    return result;
 }
 
 bool setupConsoleUtf8() {

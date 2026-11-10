@@ -10,8 +10,8 @@ CanFrame::CanFrame()
     , extended(false)
     , remote(false)
     , dlc(0)
-    , paraCanMode(0)
-    , paraCanSpeed(0)
+    , PARACANMODE(0)
+    , PARACANSPEED(0)
     , role(RoleNone)
     , channel(-1)
     , error(SessionOk)
@@ -47,7 +47,7 @@ SessionError CanSession::encode(const CanFrame& frame, qint64 nowMs, bool expect
         setLastError(SessionUnexpected);
         return SessionUnexpected;
     }
-    if (frame.identifier > canIdentifierMask(link.paraCanMode)) {
+    if (frame.identifier > canIdentifierMask(link.PARACANMODE)) {
         setLastError(SessionRejected);
         return SessionRejected;
     }
@@ -146,11 +146,11 @@ SessionError CanSession::feed(const QByteArray& bytes)
                 frame.data[i] = at8(rx_, 7 + i);
             }
         }
-        frame.paraCanMode = commPort().can.paraCanMode;
-        frame.paraCanSpeed = commPort().can.paraCanSpeed;
+        frame.PARACANMODE = commPort().can.PARACANMODE;
+        frame.PARACANSPEED = commPort().can.PARACANSPEED;
         frame.channel = static_cast<int>(identifier);
         const bool modeMatch = frame.extended == commPort().can.extended();
-        const bool widthMatch = identifier <= canIdentifierMask(commPort().can.paraCanMode);
+        const bool widthMatch = identifier <= canIdentifierMask(commPort().can.PARACANMODE);
         if (!modeMatch) {
             frame.error = SessionUnexpected;
         } else if (!widthMatch) {

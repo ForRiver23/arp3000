@@ -37,46 +37,46 @@ arp::protocol::ProtocolName nameOf(qint64 id, qint64 protocolId, const char* nam
 arp::protocol::CommPortLink serialPort()
 {
     arp::protocol::CommPortLink port;
-    port.portId = 1;
-    port.portLogicId = 1;
-    port.ifOpened = 1;
-    port.portUsage = 1;
-    port.nodeAliaId = 1;
-    port.siteId = 1;
-    port.portInSectId = 4;
-    port.slavePortInSectId = 5;
-    port.mainSlave = 1;
-    port.portType = 1;
-    port.portProtocolId = 103;
-    port.pollingIntv = 1000;
-    port.idleIntv = 500;
-    port.serial.paraAsynMode = 0;
-    port.serial.paraAsynBaud = 9600;
-    port.serial.paraAsynDataBit = 8;
-    port.serial.paraAsynStopBit = 1;
-    port.serial.paraAsynCheckBit = 2;
+    port.PORTID = 1;
+    port.PORTLOGICID = 1;
+    port.IFOPENED = 1;
+    port.PORTUSAGE = 1;
+    port.NODEALIAID = 1;
+    port.SITEID = 1;
+    port.PORTINSECTID = 4;
+    port.SLAVEPORTINSECTID = 5;
+    port.MAINSLAVE = 1;
+    port.PORTTYPE = 1;
+    port.PORTPROTOCOLID = 103;
+    port.POLLINGINTV = 1000;
+    port.IDLEINTV = 500;
+    port.serial.PARAASYNMODE = 0;
+    port.serial.PARAASYNBAUD = 9600;
+    port.serial.PARAASYNDATABIT = 8;
+    port.serial.PARAASYNSTOPBIT = 1;
+    port.serial.PARAASYNCHECKBIT = 2;
     return port;
 }
 
 arp::protocol::CommPortLink netPort(int portNumber, bool backup)
 {
     arp::protocol::CommPortLink port = serialPort();
-    port.portType = 2;
-    port.portProtocolId = portNumber == 2404 ? 104 : 502;
-    port.net.paraNetPort = portNumber;
+    port.PORTTYPE = 2;
+    port.PORTPROTOCOLID = portNumber == 2404 ? 104 : 502;
+    port.net.PARANETPORT = portNumber;
     port.net.useBackup = backup;
-    port.net.primaryAddr = QString::fromLatin1("caller-supplied");
-    port.net.backupAddr = QString::fromLatin1("caller-supplied");
+    port.net.PARANETADDR = QString::fromLatin1("caller-supplied");
+    port.net.PARANETADDRB = QString::fromLatin1("caller-supplied");
     return port;
 }
 
 arp::protocol::CommPortLink canPort(int mode, int speed)
 {
     arp::protocol::CommPortLink port = serialPort();
-    port.portType = 3;
-    port.portProtocolId = 5;
-    port.can.paraCanMode = mode;
-    port.can.paraCanSpeed = speed;
+    port.PORTTYPE = 3;
+    port.PORTPROTOCOLID = 5;
+    port.can.PARACANMODE = mode;
+    port.can.PARACANSPEED = speed;
     return port;
 }
 
@@ -434,7 +434,7 @@ void testRtu()
     using namespace arp::protocol::test;
     const ProtocolName name = nameOf(3, 3, "Modbus RTU", "MODBUS-RTU", "RTU");
     CommPortLink port = serialPort();
-    port.portProtocolId = 3;
+    port.PORTPROTOCOLID = 3;
     ModbusRtuSession master(name);
     ModbusSimPeer peer(1);
     master.setCommPort(port);
@@ -746,9 +746,9 @@ void testDualNet()
 
     Iec103Session iec103(nameOf(1, 103, "IEC 60870-5-103", "IEC60870-5-103", "103"));
     CommPortLink serial = serialPort();
-    serial.net.paraNetPort = 2404;
-    serial.net.primaryAddr = QString::fromLatin1("caller-supplied");
-    serial.net.backupAddr = QString::fromLatin1("caller-supplied");
+    serial.net.PARANETPORT = 2404;
+    serial.net.PARANETADDR = QString::fromLatin1("caller-supplied");
+    serial.net.PARANETADDRB = QString::fromLatin1("caller-supplied");
     Iec103SimPeer peer103(iec103.protocolName(), serial, 1, sampleTime());
     LoopbackPipe pipe103;
     iec103.setCommPort(serial);

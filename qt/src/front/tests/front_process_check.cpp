@@ -7,6 +7,7 @@
 #include <QtNetwork/QHostAddress>
 
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp_db.h"
 #include "check_config.h"
 #include "peer_server.h"
 
@@ -116,8 +117,14 @@ void FrontProcessCheck::onPoll()
     if (m_stage == Stage::Done || m_stage == Stage::Failed) {
         return;
     }
+    m_frontOutput.append(m_front.readAllStandardOutput());
     drainQueues();
     if (m_stage == Stage::WaitData && dataReady()) {
+        if (!m_frontOutput.contains("ARP_READY\n")) {
+            finish(false, QStringLiteral("前置进程没有打印 ARP_READY"));
+            return;
+        }
+        writeStdout(QStringLiteral("前置进程就绪：ARP_READY\n"));
         chooseActiveSide();
         writeStdout(QStringLiteral(
             "数据：遥测 3001 = 1000，遥信 2001 = 合，Modbus 遥信 4001 = 合，遥测 5001 = 100\n"));
@@ -173,43 +180,62 @@ bool FrontProcessCheck::startPeers()
 
 bool FrontProcessCheck::writeConfig()
 {
+    // 端口配置走数据库：临时 SQLite 库按 schema 建库，装入前置合成夹具，再把两侧网口和装置双网列
+    // 改成本进程起的仿真对端地址和端口。这些地址只在运行时出现，不写进仓库。
     const QString loopback = QHostAddress(QHostAddress::LocalHost).toString();
-    const QString port104A = QString::number(m_iecA->port());
-    const QString port104B = QString::number(m_iecB->port());
-    const QString portModbus = QString::number(m_modbus->port());
-    QStringList lines;
-    lines << QStringLiteral("[CFGCOMMPORT.1]") << QStringLiteral("PORTID=1")
-          << QStringLiteral("PORTPROTOCOLID=104") << QStringLiteral("PORTTYPE=2")
-          << QStringLiteral("IFOPENED=1") << QStringLiteral("PARANETPORT=%1").arg(port104A)
-          << QStringLiteral("PARANETADDR=%1").arg(loopback)
-          << QStringLiteral("PARANETADDRB=%1").arg(loopback) << QStringLiteral("DOUBLENET=1")
-          << QStringLiteral("BDOUBLENET=1") << QStringLiteral("DOUBLEMAINORMAINSLAVE=0")
-          << QStringLiteral("PORTA=%1").arg(port104A) << QStringLiteral("PORTB=%1").arg(port104B)
-          << QStringLiteral("COMMONADDRESS=7") << QStringLiteral("POLLINGINTV=1000")
-          << QStringLiteral("YX.%1=%2").arg(kIecPointDigital).arg(kSignalDigital)
-          << QStringLiteral("YX.%1=%2").arg(kIecPointSoe).arg(kSignalSoe)
-          << QStringLiteral("YC.%1=%2").arg(kIecPointAnalog).arg(kSignalAnalog) << QString()
-          << QStringLiteral("[CFGCOMMPORT.2]") << QStringLiteral("PORTID=2")
-          << QStringLiteral("PORTPROTOCOLID=502") << QStringLiteral("PORTTYPE=2")
-          << QStringLiteral("IFOPENED=1") << QStringLiteral("PARANETPORT=%1").arg(portModbus)
-          << QStringLiteral("PARANETADDR=%1").arg(loopback) << QStringLiteral("SLAVEADDRESS=1")
-          << QStringLiteral("POLLINGINTV=100")
-          << QStringLiteral("YX.%1=%2").arg(kModbusPointDigital).arg(kSignalModbusDigital)
-          << QStringLiteral("YC.%1=%2").arg(kModbusPointAnalog).arg(kSignalModbusAnalog);
+    const QString dbPath = m_dir.path() + QStringLiteral("/front_process.db");
+    m_iniPath = m_dir.path() + QStringLiteral("/arp_db.ini");
     QFile file(m_iniPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
-    QTextStream out(&file);
-    out.setCodec("UTF-8");
-    out << lines.join(QStringLiteral("\n")) << QStringLiteral("\n");
+    QTextStream ini(&file);
+    ini.setCodec("UTF-8");
+    ini << "driver=sqlite\n"
+        << "library=" << QString::fromLatin1(ARP_FRONT_DB_DRIVER) << "\n"
+        << "host=\nport=0\n"
+        << "database=" << dbPath << "\n"
+        << "user=\n";
+    file.close();
+
+    arp::ArpDb db;
+    QString error;
+    if (!db.loadFromIni(m_iniPath, &error) || !db.open(&error)) {
+        writeErrorLine(kProcessCheckName, error);
+        return false;
+    }
+    int statements = 0;
+    if (!db.execScript(QString::fromLatin1(ARP_FRONT_DB_SCHEMA), &statements, &error)
+        || !db.execScript(QString::fromLatin1(ARP_FRONT_DB_FIXTURE), &statements, &error)) {
+        writeErrorLine(kProcessCheckName, error);
+        return false;
+    }
+    const QStringList updates = {
+        QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"PARANETPORT\" = %1, \"PARANETADDR\" = '%2', "
+                       "\"PARANETADDRB\" = '%2' WHERE \"PORTID\" = 1")
+            .arg(m_iecA->port())
+            .arg(loopback),
+        QStringLiteral("UPDATE \"RTUNITINFO\" SET \"PORTA\" = %1, \"PORTB\" = %2 WHERE \"UNITID\" = 1")
+            .arg(m_iecA->port())
+            .arg(m_iecB->port()),
+        QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"PARANETPORT\" = %1, \"PARANETADDR\" = '%2' "
+                       "WHERE \"PORTID\" = 2")
+            .arg(m_modbus->port())
+            .arg(loopback),
+    };
+    for (int i = 0; i < updates.size(); ++i) {
+        if (!db.exec(updates.at(i), &error)) {
+            writeErrorLine(kProcessCheckName, error);
+            return false;
+        }
+    }
     return true;
 }
 
 void FrontProcessCheck::startFront()
 {
     QStringList args;
-    args << QStringLiteral("--instance") << m_instance << QStringLiteral("--config") << m_iniPath
+    args << QStringLiteral("--instance") << m_instance << QStringLiteral("--db") << m_iniPath
          << QStringLiteral("--run-for-ms") << QString::fromLatin1(kChildRunMs);
     m_front.start(QString::fromLatin1(ARP_FRONT_PATH), args);
 }

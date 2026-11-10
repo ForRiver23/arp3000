@@ -9,6 +9,12 @@
 #include <QtCore/QTimer>
 #include <cstdio>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+#include "arp/front/config_port_source.h"
 #include "arp/front/front_log.h"
 #include "arp/front/front_runtime.h"
 #include "arp/front/ini_port_config_source.h"
@@ -39,6 +45,10 @@ void printCliError(const QString& text)
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
+#ifdef _WIN32
+    // 标准输出按二进制写出，换行就是 LF。文本模式下 CRT 会把 LF 改成 CRLF，launcher 按行读取会多出 CR。
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
     QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
 
@@ -52,6 +62,9 @@ int main(int argc, char* argv[])
                                         QStringLiteral("实例名")));
     parser.addOption(QCommandLineOption(QStringLiteral("config"), QStringLiteral("本机配置文件。"),
                                         QStringLiteral("文件"), QStringLiteral("conf/front.ini")));
+    parser.addOption(QCommandLineOption(QStringLiteral("db"),
+                                        QStringLiteral("arp_db 配置文件。给出时端口配置从数据库装载，否则读 --config。"),
+                                        QStringLiteral("文件")));
     parser.addOption(QCommandLineOption(QStringLiteral("run-for-ms"),
                                         QStringLiteral("运行这么多毫秒后退出，0 为一直运行。"),
                                         QStringLiteral("毫秒"), QStringLiteral("0")));
@@ -82,13 +95,20 @@ int main(int argc, char* argv[])
         return 2;
     }
 
-    arp::front::IniPortConfigSource source(parser.value(QStringLiteral("config")));
+    arp::front::IniPortConfigSource iniSource(parser.value(QStringLiteral("config")));
+    arp::front::ConfigPortSource dbSource(parser.value(QStringLiteral("db")));
+    const bool fromDb = !parser.value(QStringLiteral("db")).isEmpty();
+    const arp::front::PortConfigSource& source = fromDb
+        ? static_cast<const arp::front::PortConfigSource&>(dbSource)
+        : static_cast<const arp::front::PortConfigSource&>(iniSource);
     arp::front::FrontRuntime runtime;
     QString error;
     if (!runtime.start(instance, source, &error)) {
         arp::front::logError(error);
         return 1;
     }
+    // 附着成功且端口驱动都已创建后，按约定打印一行 ARP_READY，launcher 据此判断就绪。
+    printUtf8(stdout, QStringLiteral("ARP_READY\n"));
     arp::front::logInfo(
         QStringLiteral("运行，实时库 %1，通道 %2 个").arg(instance).arg(runtime.channelCount()));
     if (runForMs > 0) {

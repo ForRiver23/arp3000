@@ -45,7 +45,11 @@ public:
 
     // 解析 argv[1..argc-1]。返回 Run 时 *exitCode 不动；返回 Exit 时 *exitCode 是要返回的值。
     // 每次调用都会清掉上一次的解析结果。
+    // 参数先经 utf8Arguments 转成 UTF-8（Windows 上取宽字符命令行），再交给下面的重载解析。
     CliAction parse(int argc, char *argv[], int *exitCode);
+
+    // 直接解析一组 UTF-8 参数。args[0] 是程序名，不参与解析；自检用它构造确定的参数表。
+    CliAction parse(const std::vector<std::string> &args, int *exitCode);
 
     // 选项是否出现过（无值选项与带值选项都算）。
     bool has(const std::string &name) const;

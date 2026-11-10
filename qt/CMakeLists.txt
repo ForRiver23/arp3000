@@ -44,6 +44,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)
     add_subdirectory(src/model)
 endif()
 
+# arp_ui 是共享界面库，canvas、symbols、realtime、client 都要链它，所以排在 model 之后、其余界面模块之前。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/CMakeLists.txt)
+    add_subdirectory(src/ui)
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/acquire/CMakeLists.txt)
     add_subdirectory(src/acquire)
 endif()
@@ -156,4 +161,9 @@ endif()
 # 历史存储进程依赖 arp_config、arp_rtdb、arp_scada_run、arp_db，放在它们之后。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hisstore/CMakeLists.txt)
     add_subdirectory(src/hisstore)
+endif()
+
+# 系统级自检 arp_system_check：要用到前置、实时库、历史存储和 launcher，放在所有模块之后。
+if(ARP_BUILD_TESTS)
+    add_subdirectory(tests)
 endif()

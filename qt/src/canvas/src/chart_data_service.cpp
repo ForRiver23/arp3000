@@ -2,7 +2,8 @@
 
 #include "arp_canvas/canvas_i18n.h"
 
-#include <QDataStream>
+#include "arp/hisstore/curve_codec.h"
+
 #include <QtMath>
 
 namespace arp {
@@ -39,26 +40,6 @@ bool ChartDataService::bindRealtimeFromAnalog(CanvasElement *element, const Poin
     return true;
 }
 
-static bool decodeCurveValues(const QByteArray &blob, QList<double> *values)
-{
-    if (values == 0 || blob.isEmpty()) {
-        return false;
-    }
-    QDataStream stream(blob);
-    stream.setVersion(QDataStream::Qt_5_0);
-    qint32 count = 0;
-    stream >> count;
-    if (count <= 0 || count > 10000) {
-        return false;
-    }
-    for (qint32 i = 0; i < count; ++i) {
-        double v = 0.0;
-        stream >> v;
-        values->append(v);
-    }
-    return stream.status() == QDataStream::Ok;
-}
-
 bool ChartDataService::loadHistoryPreview(const ChartElementConfig &chart,
                                           ChartPreviewSeries *series,
                                           QString *error) const
@@ -79,7 +60,8 @@ bool ChartDataService::loadHistoryPreview(const ChartElementConfig &chart,
         *series = placeholderSeries(series->title);
         return true;
     }
-    if (!decodeCurveValues(row.CURVEVALUE, &series->values)) {
+    /* 缺数为 NaN，用 CurveCodec::isMissing 判断；画图时跳过缺数点。 */
+    if (!arp::hisstore::CurveCodec::decode(row.CURVEVALUE, &series->values)) {
         *series = placeholderSeries(series->title);
         series->placeholder = true;
         return true;

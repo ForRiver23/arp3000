@@ -1,30 +1,43 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.10)
 
-# 本目录可单独配置。根工程用 add_subdirectory 引入时，不重复 project()。
-# 译文：由 studio 对 SymbolCatalog 上下文运行 lupdate，产出置于 qt/i18n/。
+# 图符库 arp_symbols：图元种类与目录、矢量绘制、画布显示策略。只能从 qt/ 顶层配置。
+# 自检 arp_symbols_gallery_check 还要链 arp_canvas，它在本文件之后定义，CMake 在生成时解析。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(arp_symbols LANGUAGES CXX)
+    message(FATAL_ERROR "arp_symbols 只能从 qt/ 顶层配置：cmake -S qt -B <构建目录>，不要单独配置 src/symbols。")
 endif()
 
-set(CMAKE_CXX_STANDARD 11)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets)
 
-find_package(Qt5 REQUIRED COMPONENTS Core)
-
-add_library(arp_symbols
-    symbol_canvas_display.cpp
-    symbol_catalog.cpp
+add_library(arp_symbols STATIC
+    src/symbol_kind_info.cpp
+    src/symbol_renderer.cpp
+    src/symbol_shape_context.cpp
+    src/symbol_shapes_primary.cpp
+    src/symbol_shapes_other.cpp
+    src/symbol_shapes_marks.cpp
+    src/symbol_text.cpp
+    src/symbol_catalog.cpp
+    src/symbol_canvas_display.cpp
 )
 
+target_include_directories(arp_symbols PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(arp_symbols PUBLIC arp_ui Qt5::Core Qt5::Gui Qt5::Widgets)
+target_compile_options(arp_symbols PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_symbols PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
 
-target_include_directories(arp_symbols PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}
-)
-
-target_link_libraries(arp_symbols PUBLIC Qt5::Core)
+# 自检：遍历全部种类与状态，断言图形非空、端子在包围盒内、合红分绿；带 --snap <目录> 时输出对照图。
+if(ARP_BUILD_TESTS)
+    add_executable(arp_symbols_gallery_check tests/symbols_gallery_check.cpp)
+    target_link_libraries(arp_symbols_gallery_check PRIVATE arp_symbols arp_canvas)
+    set_target_properties(arp_symbols_gallery_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    add_test(NAME symbols_gallery COMMAND arp_symbols_gallery_check)
+    set_tests_properties(symbols_gallery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

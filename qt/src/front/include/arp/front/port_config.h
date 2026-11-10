@@ -13,6 +13,10 @@ namespace front {
 
 // 前置进程能驱动的规约。PORTPROTOCOLID 决定：104 为 IEC 60870-5-104，502 为 Modbus TCP。
 // 其他规约的端口保留配置，但前置进程跳过并写日志。
+// 遥控选择、执行、撤销等待对端确认的缺省时间，与 SYSINFOTABLE.OPERTIMEOUT 的库缺省一致（秒）。
+// 正式取值由 arp_config 读 SYSINFOTABLE 后替换；这里只是没有装入时的兜底。
+const int kDefaultOperTimeoutMs = 15000;
+
 enum class PortKind { Unsupported, Iec104, ModbusTcp };
 
 // 一个点的绑定：规约里的点号到实时库的信号号。
@@ -24,18 +28,29 @@ struct PointBinding {
     PointBinding() : role(protocol::RoleNone), pointId(0), signalId(0) {}
 };
 
+// 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
+struct ControlBinding {
+    qint64 ctrlSignalId;
+    int pointId;
+
+    ControlBinding() : ctrlSignalId(0), pointId(0) {}
+};
+
 // 一个端口的全部配置。port 是 CFGCOMMPORT 的一行，binding 是 RTUNITINFO 的双网列。
 // deviceName 是串口设备名，属于本机配置，不进数据库。
 struct PortConfig {
     protocol::CommPortLink port;
     protocol::DualNetBinding binding;
     QVector<PointBinding> points;
+    QVector<ControlBinding> controls;
     QString deviceName;
     int commonAddress;  // IEC 104 公共地址
     int slaveAddress;   // Modbus 从站地址
+    int controlTimeoutMs;  // 选择、执行、撤销等待对端确认的时间
     PortKind kind;
 
-    PortConfig() : commonAddress(0), slaveAddress(0), kind(PortKind::Unsupported) {}
+    PortConfig()
+        : commonAddress(0), slaveAddress(0), controlTimeoutMs(kDefaultOperTimeoutMs), kind(PortKind::Unsupported) {}
 };
 
 inline PortKind portKindOf(qint64 protocolId)

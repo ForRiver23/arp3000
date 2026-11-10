@@ -1,0 +1,519 @@
+// arp_netbus_tcp_check：双平面真实传输自检（ctest 名 netbus_tcp）。返回 0 表示通过。总时限 30 秒。
+//
+// 同一进程内起两个节点，A、B 两平面都绑回环地址、各用不同端口，依次验证：
+//   1. 双平面建连，TCP 与 UDP 都能收发；
+//   2. 同一报文经 A、B 各发一份，接收端只交付一次，另一份计入去重丢弃；
+//   3. 断开 A 平面后报文继续经 B 送达，一条不丢，A 平面不再写出；
+//   4. A 平面插回后自动重连，回到双网；
+//   5. 对端 A 平面端口有应答却不回心跳，保活超时触发切网，套接字仍连着；
+//   6. 与子进程（--child 模式，即本程序自己）跨进程收发。
+// 地址统一用 QHostAddress::LocalHost，代码里不写 IP 字面量。
+
+#include "arp/netbus/net_bus.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QHostAddress>
+#include <QList>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QSet>
+#include <QStringList>
+#include <QTcpServer>
+#include <QThread>
+#include <QUdpSocket>
+
+#include <cstddef>
+#include <cstdio>
+#include <functional>
+
+namespace {
+
+namespace netbus = arp::netbus;
+
+const char kProgramName[] = "arp_netbus_tcp_check";
+const char kProgramVersion[] = "2.01beta";
+const char kChildFlag[] = "--child";
+const int kBudgetMs = 30000;
+const int kHeartbeatMs = 200;
+const int kMessageCount = 20;
+// 自检隔离：端口段每次运行随机选取，不写死（见 CLAUDE.md「自检隔离」）。
+// 同机多个 worktree 会同时跑 ctest，写死的端口会互相撞上。
+const int kPortSpan = 12;
+int g_basePort = 0;
+
+QElapsedTimer g_clock;
+int g_failures = 0;
+
+// QTextStream 与 QCommandLineParser 都按本地编码写，中文 Windows 上是 GBK。这里自己按 UTF-8 写。
+void printUtf8(FILE* stream, const QString& text) {
+    const QByteArray bytes = text.toUtf8();
+    std::fwrite(bytes.constData(), 1, static_cast<std::size_t>(bytes.size()), stream);
+}
+
+void say(FILE* stream, const QString& text) {
+    printUtf8(stream, text + QLatin1Char('\n'));
+}
+
+QString utf8(const char* text) {
+    return QString::fromUtf8(text);
+}
+
+QString ascii(const char* text) {
+    return QString::fromLatin1(text);
+}
+
+QString rtdbName() {
+    return ascii("rtdb");
+}
+
+QString calcName() {
+    return ascii("calc");
+}
+
+bool overBudget() {
+    return g_clock.elapsed() > kBudgetMs;
+}
+
+// 最多等 timeoutMs 毫秒，等待期间处理事件，套接字回调才会跑。条件满足返回 true。
+bool waitUntil(const std::function<bool()>& ready, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    for (;;) {
+        if (ready()) {
+            return true;
+        }
+        if (timer.elapsed() >= timeoutMs || overBudget()) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
+}
+
+void expect(bool condition, const QString& what) {
+    if (condition) {
+        say(stdout, utf8("  通过  ") + what);
+        return;
+    }
+    ++g_failures;
+    say(stderr, ascii(kProgramName) + utf8(": 未通过: ") + what);
+}
+
+QString loopback() {
+    return QHostAddress(QHostAddress::LocalHost).toString();
+}
+
+int port(int offset) {
+    return g_basePort + offset;
+}
+
+// 找一段回环上 TCP 与 UDP 都能绑的连续端口。找不到返回 -1。
+int allocateBasePort() {
+    const QHostAddress host(QHostAddress::LocalHost);
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const int base = QRandomGenerator::global()->bounded(20000, 60000 - kPortSpan);
+        bool allFree = true;
+        for (int offset = 0; offset < kPortSpan && allFree; ++offset) {
+            const quint16 candidate = static_cast<quint16>(base + offset);
+            QTcpServer tcp;
+            QUdpSocket udp;
+            allFree = tcp.listen(host, candidate) && udp.bind(host, candidate);
+        }
+        if (allFree) {
+            return base;
+        }
+    }
+    return -1;
+}
+
+// 一个平面的地址：本端与对端都在回环上，端口由调用方给。
+netbus::PlaneAddress plane(int localPort, int peerPort) {
+    netbus::PlaneAddress address;
+    address.configured = true;
+    address.localAddress = loopback();
+    address.localPort = localPort;
+    address.peerAddress = loopback();
+    address.peerPort = peerPort;
+    return address;
+}
+
+netbus::TransportParams params(int localA, int peerA, int localB, int peerB) {
+    netbus::TransportParams config;
+    config.planes[0] = plane(localA, peerA);
+    config.planes[1] = plane(localB, peerB);
+    config.heartbeatMs = kHeartbeatMs;
+    return config;
+}
+
+void registerNames(netbus::NetBus& node) {
+    const netbus::BusKind buses[2] = {netbus::kBusTcp, netbus::kBusUdp};
+    for (int i = 0; i < 2; ++i) {
+        node.registerProcess(rtdbName(), buses[i]);
+        node.registerProcess(calcName(), buses[i]);
+    }
+}
+
+// TCP、UDP 的 A、B 四条链路都连通且逻辑可用。
+bool allConnected(const netbus::NetBus& node) {
+    const netbus::BusKind buses[2] = {netbus::kBusTcp, netbus::kBusUdp};
+    const netbus::NetPlane planes[2] = {netbus::kNetA, netbus::kNetB};
+    for (int b = 0; b < 2; ++b) {
+        for (int p = 0; p < 2; ++p) {
+            if (!node.transportConnected(buses[b], planes[p]) ||
+                !node.planeUp(buses[b], planes[p])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+int sendBatch(netbus::NetBus& node,
+              netbus::BusKind kind,
+              const QString& from,
+              const QString& to,
+              const char* prefix,
+              int count) {
+    const netbus::NodeEndpoint endpoint = netbus::NodeEndpoint::fieldNamePlaceholder();
+    int accepted = 0;
+    for (int i = 0; i < count; ++i) {
+        const QByteArray payload = QByteArray(prefix) + QByteArray::number(i);
+        if (node.send(from, to, kind, endpoint, payload)) {
+            ++accepted;
+        }
+    }
+    return accepted;
+}
+
+void drain(netbus::NetBus& node,
+           netbus::BusKind kind,
+           const QString& process,
+           QList<QByteArray>* out) {
+    netbus::Message message;
+    while (node.receive(process, kind, &message)) {
+        out->append(message.payload);
+    }
+}
+
+// got 恰好是 prefix0 .. prefix(count-1) 各一条：没有缺，没有重复，没有多余。
+bool isExactSet(const QList<QByteArray>& got, const char* prefix, int count) {
+    QSet<QByteArray> seen;
+    for (int i = 0; i < got.size(); ++i) {
+        seen.insert(got.at(i));
+    }
+    if (got.size() != count || seen.size() != count) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (!seen.contains(QByteArray(prefix) + QByteArray::number(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 等 node 在 kind 上收齐 count 条报文，然后核对恰好是这一批。
+bool receiveExact(netbus::NetBus& node, netbus::BusKind kind, const char* prefix, int count) {
+    QList<QByteArray> got;
+    waitUntil([&]() {
+        drain(node, kind, calcName(), &got);
+        return got.size() >= count;
+    }, 4000);
+    drain(node, kind, calcName(), &got);
+    return isExactSet(got, prefix, count);
+}
+
+// 双平面并行收发与去重：每条报文 A、B 各写一份，接收端交付一次，另一份计入去重丢弃。
+void checkParallelAndDedup(netbus::NetBus& x, netbus::NetBus& y, netbus::BusKind kind,
+                           const char* prefix, const QString& label) {
+    const unsigned long long sentA0 = x.linkCounters(kind, netbus::kNetA).sent;
+    const unsigned long long sentB0 = x.linkCounters(kind, netbus::kNetB).sent;
+    const unsigned long long recvA0 = y.linkCounters(kind, netbus::kNetA).received;
+    const unsigned long long recvB0 = y.linkCounters(kind, netbus::kNetB).received;
+    const unsigned long long dupA0 = y.linkCounters(kind, netbus::kNetA).duplicates;
+    const unsigned long long dupB0 = y.linkCounters(kind, netbus::kNetB).duplicates;
+
+    const int accepted = sendBatch(x, kind, rtdbName(), calcName(), prefix, kMessageCount);
+    expect(accepted == kMessageCount, label + utf8(": 发送 20 条全部被接受"));
+
+    // 第二份副本可能比第一份晚到，等两份都到齐再核对计数。
+    const bool counted = waitUntil([&]() {
+        const unsigned long long received =
+            (y.linkCounters(kind, netbus::kNetA).received - recvA0) +
+            (y.linkCounters(kind, netbus::kNetB).received - recvB0);
+        const unsigned long long dups =
+            (y.linkCounters(kind, netbus::kNetA).duplicates - dupA0) +
+            (y.linkCounters(kind, netbus::kNetB).duplicates - dupB0);
+        return received == 2ULL * kMessageCount &&
+               dups == static_cast<unsigned long long>(kMessageCount);
+    }, 3000);
+    expect(counted, label + utf8(": A、B 两平面各收到一份副本，另一份被去重丢弃"));
+    expect(receiveExact(y, kind, prefix, kMessageCount),
+           label + utf8(": 接收端恰好交付 20 条，不重复"));
+    expect(x.linkCounters(kind, netbus::kNetA).sent - sentA0 == kMessageCount &&
+               x.linkCounters(kind, netbus::kNetB).sent - sentB0 == kMessageCount,
+           label + utf8(": A、B 两平面都写出了 20 帧"));
+}
+
+// 两条总线的 A 平面都判故障。
+bool aDownOnBoth(const netbus::NetBus& node) {
+    return !node.planeUp(netbus::kBusTcp, netbus::kNetA) &&
+           !node.planeUp(netbus::kBusUdp, netbus::kNetA);
+}
+
+// 第 1 至 4 项：双网收发、拔出 A 后经 B 不丢、插回 A 后回到双网。
+void runPairScenario() {
+    netbus::NetBus x;
+    netbus::NetBus y;
+    registerNames(x);
+    registerNames(y);
+    expect(x.startTransport(params(port(0), port(2), port(1), port(3))), "节点 X 真实传输启动");
+    expect(y.startTransport(params(port(2), port(0), port(3), port(1))), "节点 Y 真实传输启动");
+    expect(waitUntil([&]() { return allConnected(x) && allConnected(y); }, 6000),
+           utf8("双平面建连：TCP、UDP 的 A、B 四条链路两端都连通且可用"));
+
+    checkParallelAndDedup(x, y, netbus::kBusTcp, "a", utf8("TCP 双网"));
+    checkParallelAndDedup(x, y, netbus::kBusUdp, "b", utf8("UDP 双网"));
+
+    expect(x.disconnectPlane(netbus::kNetA), utf8("X 拔出 A 平面"));
+    expect(waitUntil([&]() { return aDownOnBoth(x) && aDownOnBoth(y); }, 3000),
+           utf8("A 平面断开后两端 TCP、UDP 的 A 链路都判故障"));
+    expect(!x.transportConnected(netbus::kBusTcp, netbus::kNetA), utf8("X 的 TCP A 套接字已关闭"));
+    expect(x.roleAgreesWithDualNet() && y.roleAgreesWithDualNet(),
+           utf8("单网运行时双网状态与卡、占用字段一致"));
+
+    const unsigned long long tcpSentA = x.linkCounters(netbus::kBusTcp, netbus::kNetA).sent;
+    const unsigned long long udpSentA = x.linkCounters(netbus::kBusUdp, netbus::kNetA).sent;
+    const int tcpAccepted =
+        sendBatch(x, netbus::kBusTcp, rtdbName(), calcName(), "c", kMessageCount);
+    const int udpAccepted =
+        sendBatch(x, netbus::kBusUdp, rtdbName(), calcName(), "d", kMessageCount);
+    expect(tcpAccepted == kMessageCount && udpAccepted == kMessageCount,
+           utf8("A 平面断开后 TCP、UDP 发送仍被接受"));
+    expect(receiveExact(y, netbus::kBusTcp, "c", kMessageCount),
+           utf8("A 平面断开后 TCP 报文经 B 平面送达，一条不丢"));
+    expect(receiveExact(y, netbus::kBusUdp, "d", kMessageCount),
+           utf8("A 平面断开后 UDP 报文经 B 平面送达，一条不丢"));
+    expect(x.linkCounters(netbus::kBusTcp, netbus::kNetA).sent == tcpSentA &&
+               x.linkCounters(netbus::kBusUdp, netbus::kNetA).sent == udpSentA,
+           utf8("A 平面故障期间不再向 A 写帧"));
+
+    expect(x.connectPlane(netbus::kNetA), utf8("X 插回 A 平面"));
+    expect(waitUntil([&]() { return allConnected(x) && allConnected(y); }, 8000),
+           utf8("A 平面插回后两端四条链路自动重连并恢复可用"));
+    const netbus::DualNetStatus state = x.status();
+    expect(state.layout == netbus::kNetLayoutDual && state.bDoubleNet == 1 &&
+               state.netMode == netbus::kNetModeDual && state.card1Status == 1 &&
+               state.aChannelUsing == 1 && state.bChannelUsing == 1,
+           utf8("恢复后回到双网：布局、卡、占用字段都回到双网取值"));
+    expect(x.roleAgreesWithDualNet() && y.roleAgreesWithDualNet(),
+           utf8("恢复后双网状态与字段一致"));
+    checkParallelAndDedup(x, y, netbus::kBusTcp, "e", utf8("恢复后 TCP 双网"));
+}
+
+// 第 5 项：对端 A 平面端口有应答却不回心跳，本端 A 因保活超时切网，套接字仍连着。
+void runKeepaliveScenario() {
+    const QHostAddress host(QHostAddress::LocalHost);
+    QTcpServer silentTcp;
+    QUdpSocket silentUdp;
+    expect(silentTcp.listen(host, static_cast<quint16>(port(6))) &&
+               silentUdp.bind(host, static_cast<quint16>(port(6))),
+           utf8("对端 A 平面的静默端口就绪（只接收、从不回心跳）"));
+
+    netbus::NetBus peer;
+    netbus::NetBus x2;
+    registerNames(peer);
+    registerNames(x2);
+    expect(peer.setLayout(netbus::kNetLayoutSingleB), utf8("对端设为单 B 网，不打开 A 平面"));
+    expect(x2.startTransport(params(port(4), port(6), port(5), port(7))), utf8("X2 双网传输启动"));
+    expect(peer.startTransport(params(port(6), port(4), port(7), port(5))),
+           utf8("对端 B 平面传输启动"));
+    expect(waitUntil([&]() {
+        return x2.transportConnected(netbus::kBusTcp, netbus::kNetA) &&
+               x2.transportConnected(netbus::kBusTcp, netbus::kNetB) &&
+               peer.transportConnected(netbus::kBusTcp, netbus::kNetB) &&
+               x2.planeUp(netbus::kBusTcp, netbus::kNetB);
+    }, 6000), utf8("X2 的 A 平面连上静默端口，B 平面与对端建连"));
+
+    expect(waitUntil([&]() { return !x2.planeUp(netbus::kBusTcp, netbus::kNetA); }, 4000),
+           utf8("静默的 A 平面由保活超时判故障"));
+    expect(!x2.planeUp(netbus::kBusUdp, netbus::kNetA), utf8("UDP 的 A 链路同样由保活超时判故障"));
+    expect(x2.transportConnected(netbus::kBusTcp, netbus::kNetA),
+           utf8("超时时 A 套接字仍连着：故障来自保活，不是断线"));
+    expect(x2.planeUp(netbus::kBusTcp, netbus::kNetB) && x2.planeUp(netbus::kBusUdp, netbus::kNetB),
+           utf8("B 平面不受影响，仍可用"));
+
+    const unsigned long long tcpSentA = x2.linkCounters(netbus::kBusTcp, netbus::kNetA).sent;
+    const int accepted =
+        sendBatch(x2, netbus::kBusTcp, rtdbName(), calcName(), "k", kMessageCount);
+    expect(accepted == kMessageCount, utf8("保活切网后 TCP 发送仍被接受"));
+    expect(receiveExact(peer, netbus::kBusTcp, "k", kMessageCount),
+           utf8("保活切网后 TCP 报文经 B 平面送达对端"));
+    expect(x2.linkCounters(netbus::kBusTcp, netbus::kNetA).sent == tcpSentA,
+           utf8("保活切网后不再经 A 平面写出"));
+}
+
+// 子进程主体：收齐父进程的 20 条 TCP 与 20 条 UDP，回 20 条 TCP，等父进程的 done 再退出。
+int runChild() {
+    netbus::NetBus node;
+    registerNames(node);
+    const QString prefix = utf8("子进程: ");
+    if (!node.startTransport(params(port(10), port(8), port(11), port(9)))) {
+        say(stderr, ascii(kProgramName) + utf8(": ") + prefix + utf8("传输启动失败"));
+        return 1;
+    }
+    if (!waitUntil([&]() { return allConnected(node); }, 8000)) {
+        say(stderr, ascii(kProgramName) + utf8(": ") + prefix + utf8("双平面建连超时"));
+        return 1;
+    }
+
+    QList<QByteArray> tcpIn;
+    QList<QByteArray> udpIn;
+    waitUntil([&]() {
+        drain(node, netbus::kBusTcp, calcName(), &tcpIn);
+        drain(node, netbus::kBusUdp, calcName(), &udpIn);
+        return tcpIn.size() >= kMessageCount && udpIn.size() >= kMessageCount;
+    }, 8000);
+    drain(node, netbus::kBusTcp, calcName(), &tcpIn);
+    drain(node, netbus::kBusUdp, calcName(), &udpIn);
+    if (!isExactSet(tcpIn, "p", kMessageCount) || !isExactSet(udpIn, "p", kMessageCount)) {
+        say(stderr, ascii(kProgramName) + utf8(": ") + prefix + utf8("父进程的报文不完整或有重复"));
+        return 1;
+    }
+    const int replied =
+        sendBatch(node, netbus::kBusTcp, calcName(), rtdbName(), "c", kMessageCount);
+    if (replied != kMessageCount) {
+        say(stderr, ascii(kProgramName) + utf8(": ") + prefix + utf8("回送报文被拒绝"));
+        return 1;
+    }
+    const bool done = waitUntil([&]() {
+        drain(node, netbus::kBusTcp, calcName(), &tcpIn);
+        return tcpIn.contains(QByteArray("done"));
+    }, 8000);
+    if (!done) {
+        say(stderr, ascii(kProgramName) + utf8(": ") + prefix + utf8("等待父进程确认超时"));
+        return 1;
+    }
+    return 0;
+}
+
+// 第 6 项：父进程与自身的子进程跨进程收发。
+void runCrossProcessScenario() {
+    netbus::NetBus parent;
+    registerNames(parent);
+    expect(parent.startTransport(params(port(8), port(10), port(9), port(11))),
+           utf8("父进程节点传输启动"));
+
+    QProcess child;
+    child.setProcessChannelMode(QProcess::ForwardedChannels);
+    QStringList childArgs;
+    childArgs << ascii(kChildFlag) << QStringLiteral("--base-port") << QString::number(g_basePort);
+    child.start(QCoreApplication::applicationFilePath(), childArgs);
+    expect(child.waitForStarted(5000), utf8("子进程已启动"));
+    expect(waitUntil([&]() { return allConnected(parent); }, 8000), utf8("父子两侧双平面建连"));
+
+    const int tcpAccepted =
+        sendBatch(parent, netbus::kBusTcp, rtdbName(), calcName(), "p", kMessageCount);
+    const int udpAccepted =
+        sendBatch(parent, netbus::kBusUdp, rtdbName(), calcName(), "p", kMessageCount);
+    expect(tcpAccepted == kMessageCount && udpAccepted == kMessageCount,
+           utf8("父进程向子进程发送 TCP、UDP 各 20 条均被接受"));
+
+    QList<QByteArray> replies;
+    waitUntil([&]() {
+        drain(parent, netbus::kBusTcp, rtdbName(), &replies);
+        return replies.size() >= kMessageCount;
+    }, 8000);
+    drain(parent, netbus::kBusTcp, rtdbName(), &replies);
+    expect(isExactSet(replies, "c", kMessageCount), utf8("父进程收到子进程回送的 20 条，恰好一份"));
+
+    parent.send(rtdbName(), calcName(), netbus::kBusTcp,
+                netbus::NodeEndpoint::fieldNamePlaceholder(), QByteArray("done"));
+    expect(waitUntil([&]() { return child.state() == QProcess::NotRunning; }, 8000),
+           utf8("子进程按时退出"));
+    expect(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0,
+           utf8("子进程的收发核对通过（退出码 0）"));
+    if (child.state() != QProcess::NotRunning) {
+        child.kill();
+        child.waitForFinished(1000);
+    }
+}
+
+void printUsage() {
+    say(stdout, utf8("用法: arp_netbus_tcp_check [选项]"));
+    say(stdout, utf8("无选项时运行全部自检：双平面建连与收发、去重、断开与恢复、"
+                     "保活超时、跨进程收发。"));
+    say(stdout, utf8("总时限 30 秒，返回 0 表示全部通过。"));
+    say(stdout, utf8("  --help       显示本帮助并退出"));
+    say(stdout, utf8("  --version    显示版本并退出"));
+    say(stdout, utf8("  --child      内部使用：作为跨进程自检的子进程运行"));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    g_clock.start();
+
+    bool childMode = false;
+    const QStringList args = QCoreApplication::arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        const QString arg = args.at(i);
+        if (arg == QLatin1String("--help")) {
+            printUsage();
+            return 0;
+        }
+        if (arg == QLatin1String("--version")) {
+            say(stdout, ascii(kProgramName) + QLatin1Char(' ') + ascii(kProgramVersion));
+            return 0;
+        }
+        if (arg == QLatin1String(kChildFlag)) {
+            childMode = true;
+            continue;
+        }
+        if (arg == QLatin1String("--base-port") && i + 1 < args.size()) {
+            bool ok = false;
+            g_basePort = args.at(++i).toInt(&ok);
+            if (!ok || g_basePort <= 0 || g_basePort > 65535 - kPortSpan) {
+                say(stderr, ascii(kProgramName) + utf8(": --base-port 需要 1 到 65523 之间的整数"));
+                return 2;
+            }
+            continue;
+        }
+        say(stderr, ascii(kProgramName) + utf8(": 未知选项: ") + arg);
+        say(stderr, utf8("尝试 --help 查看用法。"));
+        return 2;
+    }
+
+    if (childMode) {
+        return g_basePort > 0 ? runChild() : 2;
+    }
+
+    // 父进程自己选端口段；子进程从命令行接收父进程选定的段。
+    g_basePort = allocateBasePort();
+    if (g_basePort < 0) {
+        say(stderr, ascii(kProgramName) + utf8(": 找不到可用的回环端口段"));
+        return 1;
+    }
+
+    runPairScenario();
+    if (!overBudget()) {
+        runKeepaliveScenario();
+    }
+    if (!overBudget()) {
+        runCrossProcessScenario();
+    }
+    if (overBudget()) {
+        say(stderr, ascii(kProgramName) + utf8(": 超过 30 秒总时限，后续项目未完成"));
+        return 1;
+    }
+    if (g_failures != 0) {
+        say(stderr, ascii(kProgramName) + utf8(": 共 ") +
+                        QString::number(g_failures) + utf8(" 项未通过"));
+        return 1;
+    }
+    say(stdout, utf8("netbus_tcp: 全部通过"));
+    return 0;
+}

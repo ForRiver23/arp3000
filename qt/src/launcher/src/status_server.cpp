@@ -10,7 +10,9 @@ namespace arp {
 namespace launcher {
 namespace {
 
-const char kProtocolHeader[] = "arp_launcher_status 1";
+// 协议版本 2：每行带进程号。版本 1 没有进程号字段，读取时补一个 "-"，统一成版本 2 的字段。
+const char kProtocolHeader[] = "arp_launcher_status 2";
+const char kProtocolHeaderV1[] = "arp_launcher_status 1";
 const char kProtocolEnd[] = "end";
 
 }  // namespace
@@ -62,7 +64,8 @@ bool readStatus(const QString &name, int timeoutMs, QStringList *lines, QString 
     data += socket.readAll();
 
     const QStringList all = QString::fromUtf8(data).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    if (all.isEmpty() || all.first() != QLatin1String(kProtocolHeader)) {
+    const bool v1 = !all.isEmpty() && all.first() == QLatin1String(kProtocolHeaderV1);
+    if (all.isEmpty() || (!v1 && all.first() != QLatin1String(kProtocolHeader))) {
         *error = QStringLiteral("状态服务的协议头不对");
         return false;
     }
@@ -72,7 +75,16 @@ bool readStatus(const QString &name, int timeoutMs, QStringList *lines, QString 
     }
     lines->clear();
     for (int i = 1; i < all.size() - 1; ++i) {
-        lines->append(all.at(i));
+        QString line = all.at(i);
+        if (v1) {
+            // 版本 1 的行是 name state restarts uptime last_exit reason，在 state 后面补 pid。
+            QStringList fields = line.split(QLatin1Char('\t'));
+            if (fields.size() == 6) {
+                fields.insert(2, QStringLiteral("-"));
+                line = fields.join(QStringLiteral("\t"));
+            }
+        }
+        lines->append(line);
     }
     return true;
 }

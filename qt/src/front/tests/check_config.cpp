@@ -44,20 +44,20 @@ protocol::ProtocolName modbusTcpCheckName()
 protocol::CommPortLink checkPortFor(quint16 serverPort, qint64 protocolId)
 {
     protocol::CommPortLink port;
-    port.portId = 1;
-    port.portLogicId = 1;
-    port.ifOpened = 1;
-    port.portUsage = 1;
-    port.nodeAliaId = 1;
-    port.siteId = 1;
-    port.portInSectId = 1;
-    port.portType = 2;
-    port.portProtocolId = protocolId;
-    port.pollingIntv = 1000;
-    port.idleIntv = 500;
-    port.net.paraNetPort = serverPort;
+    port.PORTID = 1;
+    port.PORTLOGICID = 1;
+    port.IFOPENED = 1;
+    port.PORTUSAGE = 1;
+    port.NODEALIAID = 1;
+    port.SITEID = 1;
+    port.PORTINSECTID = 1;
+    port.PORTTYPE = 2;
+    port.PORTPROTOCOLID = protocolId;
+    port.POLLINGINTV = 1000;
+    port.IDLEINTV = 500;
+    port.net.PARANETPORT = serverPort;
     port.net.useBackup = false;
-    port.net.primaryAddr = QHostAddress(QHostAddress::LocalHost).toString();
+    port.net.PARANETADDR = QHostAddress(QHostAddress::LocalHost).toString();
     return port;
 }
 

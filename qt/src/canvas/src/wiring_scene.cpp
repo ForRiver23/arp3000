@@ -1,31 +1,64 @@
 #include "arp_canvas/wiring_scene.h"
 
+#include "wiring_route.h"
+
+#include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
+#include "arp/ui/palette.h"
+#include "arp/ui/symbol_colors.h"
 #include "arp_canvas/chart_schema_records.h"
 #include "arp_canvas/signal_point_records.h"
 
 #include <QBrush>
 #include <QGraphicsLineItem>
+#include <QGraphicsPathItem>
 #include <QGraphicsSceneMouseEvent>
-#include <QPen>
 #include <QPainter>
-#include <QUuid>
+#include <QPainterPath>
+#include <QPen>
+#include <QStyleOptionGraphicsItem>
 
 namespace arp {
 namespace canvas {
 
 namespace {
 
-const qreal kNodeWidth = 96.0;
-const qreal kNodeHeight = 48.0;
-const qreal kChartWidth = 120.0;
-const qreal kChartHeight = 72.0;
+// 名称标注的尺寸与位置：竖向图元的名称在右侧，横向母线的名称在上方。
+const qreal kLabelGap = 4.0;
+const qreal kLabelWidth = 96.0;
+const qreal kBusLabelWidth = 120.0;
+const qreal kLabelHeight = 16.0;
+// 端子小圆点的半径，以及鼠标命中端子的距离。
+const qreal kPortDotRadius = 2.0;
+const qreal kPortHitRadius = 8.0;
 
-QGraphicsLineItem *createWireItem(WiringScene *scene,
-                                  const QPointF &from,
-                                  const QPointF &to)
+const qint64 kCurveRealtimeGraId = 3001;
+const qint64 kCurveHistGraId = 3002;
+const qint64 kCurveStatGraId = 3003;
+
+// 没有 GRAID 的曲线元素，按图表类型补 GRAID，与曲线统计目录对齐。
+qint64 graIdForElement(const CanvasElement &element)
+{
+    if (element.graId != 0) {
+        return element.graId;
+    }
+    switch (element.chart.kind) {
+    case ChartElementKind::RealtimeCurve:
+        return kCurveRealtimeGraId;
+    case ChartElementKind::HistoryCurve:
+        return kCurveHistGraId;
+    case ChartElementKind::StatisticChart:
+        return kCurveStatGraId;
+    case ChartElementKind::None:
+        break;
+    }
+    return 0;
+}
+
+QGraphicsLineItem *createRubberBand(WiringScene *scene, const QPointF &from, const QPointF &to)
 {
     QGraphicsLineItem *line = new QGraphicsLineItem(QLineF(from, to));
-    line->setPen(QPen(Qt::darkGreen, 2.0));
+    line->setPen(QPen(arp::ui::SymbolColors::wire(false), 2.0));
     scene->addItem(line);
     return line;
 }
@@ -34,64 +67,110 @@ QGraphicsLineItem *createWireItem(WiringScene *scene,
 
 NodeGraphicsItem::NodeGraphicsItem(const QString &elementId,
                                    const QString &label,
-                                   bool chartItem,
+                                   qint64 graId,
                                    QGraphicsItem *parent)
-    : QGraphicsRectItem(0.0,
-                        0.0,
-                        chartItem ? kChartWidth : kNodeWidth,
-                        chartItem ? kChartHeight : kNodeHeight,
-                        parent),
+    : QGraphicsItem(parent),
       elementId_(elementId),
       label_(label),
-      chartItem_(chartItem),
+      graId_(graId),
+      symbolState_(symbols::SymbolState::Normal),
+      nameVisible_(true),
       decisionFillActive_(false),
       decisionBlink_(false),
       decisionLampOn_(false),
       decisionHidden_(false),
       decisionMorphFileId_(0)
 {
+    info_ = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId_));
     setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
-    if (chartItem) {
-        setBrush(QBrush(QColor(255, 248, 220)));
-        setPen(QPen(Qt::darkMagenta, 1.5));
-    } else {
-        setBrush(QBrush(QColor(230, 240, 255)));
-        setPen(QPen(Qt::darkBlue, 1.5));
+}
+
+QRectF NodeGraphicsItem::symbolRect() const
+{
+    // 未知 GRAID 不画图形，只保留名称，尺寸取默认的 48 方块，便于选中。
+    const QSizeF size = info_.kind == symbols::SymbolKindNone ? QSizeF(48.0, 48.0) : info_.size;
+    return QRectF(QPointF(0.0, 0.0), size);
+}
+
+QRectF NodeGraphicsItem::labelRect() const
+{
+    const QRectF body = symbolRect();
+    if (body.width() >= 2.0 * body.height()) {
+        // 母线名称放在左端上方，避开母线下方挂接的元件。
+        return QRectF(body.left(), body.top() - kLabelHeight - kLabelGap, kBusLabelWidth, kLabelHeight);
     }
+    return QRectF(body.right() + kLabelGap, body.center().y() - kLabelHeight / 2.0, kLabelWidth, kLabelHeight);
+}
+
+QString NodeGraphicsItem::labelText() const
+{
+    QString text = label_;
+    if (decisionLampOn_) {
+        text += QString::fromLatin1("\nON");
+    }
+    if (decisionMorphFileId_ > 0) {
+        text += QString::fromLatin1("\nF%1").arg(decisionMorphFileId_);
+    }
+    return text;
+}
+
+QRectF NodeGraphicsItem::boundingRect() const
+{
+    QRectF r = symbolRect().adjusted(-kPortHitRadius, -kPortHitRadius, kPortHitRadius, kPortHitRadius);
+    if (nameVisible_ && !label_.isEmpty()) {
+        r = r.united(labelRect());
+    }
+    return r;
+}
+
+int NodeGraphicsItem::portCount() const
+{
+    return info_.terminals.size();
 }
 
 QPointF NodeGraphicsItem::portScenePos(int portIndex) const
 {
-    const QRectF r = rect();
-    if (portIndex == 0) {
-        return mapToScene(QPointF(r.left(), r.center().y()));
+    const QRectF body = symbolRect();
+    if (portIndex < 0 || portIndex >= portCount()) {
+        return mapToScene(body.center());
     }
-    if (portIndex == 1) {
-        return mapToScene(QPointF(r.right(), r.center().y()));
+    const QPointF pos = info_.terminals.at(portIndex).pos;
+    return mapToScene(QPointF(body.width() * pos.x(), body.height() * pos.y()));
+}
+
+QPointF NodeGraphicsItem::portScenePortDir(int portIndex) const
+{
+    if (portIndex < 0 || portIndex >= portCount()) {
+        return QPointF(0.0, -1.0);
     }
-    if (portIndex == 2) {
-        return mapToScene(QPointF(r.center().x(), r.top()));
-    }
-    return mapToScene(QPointF(r.center().x(), r.bottom()));
+    return info_.terminals.at(portIndex).dir;
 }
 
 int NodeGraphicsItem::portAt(const QPointF &scenePos) const
 {
     const QPointF local = mapFromScene(scenePos);
-    const QRectF r = rect();
-    if (QLineF(local, QPointF(r.left(), r.center().y())).length() < 12.0) {
-        return 0;
-    }
-    if (QLineF(local, QPointF(r.right(), r.center().y())).length() < 12.0) {
-        return 1;
-    }
-    if (QLineF(local, QPointF(r.center().x(), r.top())).length() < 12.0) {
-        return 2;
-    }
-    if (QLineF(local, QPointF(r.center().x(), r.bottom())).length() < 12.0) {
-        return 3;
+    const QRectF body = symbolRect();
+    for (int i = 0; i < portCount(); ++i) {
+        const QPointF pos = info_.terminals.at(i).pos;
+        const QPointF terminal(body.width() * pos.x(), body.height() * pos.y());
+        if (QLineF(local, terminal).length() < kPortHitRadius) {
+            return i;
+        }
     }
     return -1;
+}
+
+void NodeGraphicsItem::setSymbolState(symbols::SymbolState state)
+{
+    symbolState_ = state;
+    update();
+}
+
+void NodeGraphicsItem::setNameVisible(bool visible)
+{
+    prepareGeometryChange();
+    nameVisible_ = visible;
+    update();
 }
 
 void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style)
@@ -103,9 +182,6 @@ void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style)
     decisionLampOn_ = style.lampOn;
     decisionMorphFileId_ = style.morphFileId;
     setVisible(!decisionHidden_);
-    if (decisionFillActive_) {
-        setBrush(QBrush(decisionFill_));
-    }
     update();
 }
 
@@ -117,38 +193,39 @@ void NodeGraphicsItem::resetDecisionEffect()
     decisionLampOn_ = false;
     decisionMorphFileId_ = 0;
     setVisible(true);
-    if (chartItem_) {
-        setBrush(QBrush(QColor(255, 248, 220)));
-    } else {
-        setBrush(QBrush(QColor(230, 240, 255)));
-    }
     update();
 }
 
 void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
 {
-    if (decisionBlink_) {
-        const QBrush saved = brush();
-        setBrush(QBrush(QColor(255, 235, 180)));
-        QGraphicsRectItem::paint(painter, option, widget);
-        setBrush(saved);
-    } else {
-        QGraphicsRectItem::paint(painter, option, widget);
+    Q_UNUSED(option);
+    Q_UNUSED(widget);
+    const QRectF body = symbolRect();
+    if (decisionBlink_ || decisionFillActive_) {
+        // 决策闪烁与预览底色画在图形底下，颜色由决策配置给出。
+        const QColor fill = decisionBlink_ ? QColor(255, 235, 180) : decisionFill_;
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(fill);
+        painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
-    QString text = label_;
-    if (decisionLampOn_) {
-        text += QString::fromLatin1("\nON");
+    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), symbolState_, body);
+
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(arp::ui::SymbolColors::wire(false));
+    for (int i = 0; i < portCount(); ++i) {
+        const QPointF pos = info_.terminals.at(i).pos;
+        painter->drawEllipse(QPointF(body.width() * pos.x(), body.height() * pos.y()),
+                             kPortDotRadius, kPortDotRadius);
     }
-    if (decisionMorphFileId_ > 0) {
-        text += QString::fromLatin1("\nF%1").arg(decisionMorphFileId_);
+
+    if (nameVisible_ && !label_.isEmpty()) {
+        symbols::SymbolRenderer::paintName(painter, labelRect(), labelText());
     }
-    painter->drawText(rect(), Qt::AlignCenter, text);
-    const QRectF r = rect();
-    painter->setBrush(Qt::red);
-    painter->drawEllipse(QPointF(r.left(), r.center().y()), 4.0, 4.0);
-    painter->drawEllipse(QPointF(r.right(), r.center().y()), 4.0, 4.0);
-    painter->drawEllipse(QPointF(r.center().x(), r.top()), 4.0, 4.0);
-    painter->drawEllipse(QPointF(r.center().x(), r.bottom()), 4.0, 4.0);
+    if (isSelected()) {
+        painter->setPen(QPen(arp::ui::Palette::highlight(), 1.0, Qt::DashLine));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawRect(body.adjusted(-3.0, -3.0, 3.0, 3.0));
+    }
 }
 
 QVariant NodeGraphicsItem::itemChange(GraphicsItemChange change, const QVariant &value)
@@ -157,9 +234,10 @@ QVariant NodeGraphicsItem::itemChange(GraphicsItemChange change, const QVariant 
         WiringScene *ws = qobject_cast<WiringScene *>(scene());
         if (ws != 0) {
             ws->syncElementPosition(elementId_, pos().x(), pos().y());
+            ws->refreshWires();
         }
     }
-    return QGraphicsRectItem::itemChange(change, value);
+    return QGraphicsItem::itemChange(change, value);
 }
 
 WiringScene::WiringScene(QObject *parent)
@@ -168,9 +246,10 @@ WiringScene::WiringScene(QObject *parent)
       wireStartNode_(0),
       wireStartPort_(-1),
       wireRubberBand_(0),
+      symbolNamesVisible_(true),
       idCounter_(1)
 {
-    setSceneRect(-400.0, -300.0, 800.0, 600.0);
+    setSceneRect(-520.0, -80.0, 1040.0, 1000.0);
 }
 
 void WiringScene::setDocument(CanvasDocument *document)
@@ -186,6 +265,7 @@ void WiringScene::clearSceneItems()
     wireStartNode_ = 0;
     wireStartPort_ = -1;
     selectedElementId_.clear();
+    wireItems_.clear();
 }
 
 void WiringScene::rebuildFromDocument()
@@ -197,26 +277,60 @@ void WiringScene::rebuildFromDocument()
     const QList<CanvasElement> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
         const CanvasElement &element = elements.at(i);
-        const bool chartItem = element.chart.kind != ChartElementKind::None;
-        NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, chartItem);
+        NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, graIdForElement(element));
         node->setPos(element.x, element.y);
+        node->setNameVisible(symbolNamesVisible_);
         addItem(node);
         const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
         if (binding != 0 && binding->signalId > 0) {
             node->setToolTip(tr("绑点 %1：%2").arg(pointTableTitle(binding->tableKind)).arg(binding->signalId));
-        } else if (chartItem && element.chart.analogSignalId > 0) {
+        } else if (element.chart.kind != ChartElementKind::None && element.chart.analogSignalId > 0) {
             node->setToolTip(tr("遥测 %1").arg(element.chart.analogSignalId));
         }
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();
     for (int i = 0; i < wires.size(); ++i) {
+        addWireItem(wires.at(i));
+    }
+    refreshWires();
+}
+
+QGraphicsPathItem *WiringScene::addWireItem(const CanvasWire &wire)
+{
+    QGraphicsPathItem *item = new QGraphicsPathItem();
+    item->setPen(QPen(arp::ui::SymbolColors::wire(false), 2.0));
+    item->setZValue(-1.0);
+    addItem(item);
+    wireItems_.insert(wire.id, item);
+    return item;
+}
+
+void WiringScene::refreshWires()
+{
+    if (document_ == 0) {
+        return;
+    }
+    const QList<CanvasWire> &wires = document_->sceneData().wires();
+    for (int i = 0; i < wires.size(); ++i) {
         const CanvasWire &wire = wires.at(i);
+        QGraphicsPathItem *item = wireItems_.value(wire.id, 0);
+        if (item == 0) {
+            continue;
+        }
         NodeGraphicsItem *fromNode = findNode(wire.fromElementId);
         NodeGraphicsItem *toNode = findNode(wire.toElementId);
         if (fromNode == 0 || toNode == 0) {
+            item->setVisible(false);
             continue;
         }
-        createWireItem(this, fromNode->portScenePos(wire.fromPort), toNode->portScenePos(wire.toPort));
+        const QPolygonF route = orthogonalRoute(fromNode->portScenePos(wire.fromPort),
+                                                fromNode->portScenePortDir(wire.fromPort),
+                                                toNode->portScenePos(wire.toPort),
+                                                toNode->portScenePortDir(wire.toPort));
+        QPainterPath path;
+        path.addPolygon(route);
+        item->setPath(path);
+        item->setVisible(true);
     }
 }
 
@@ -280,6 +394,7 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
     element.x = scenePos.x();
     element.y = scenePos.y();
     if (kind.startsWith(QString::fromLatin1("@sym:"))) {
+        // 格式 @sym:组:图元|名称。图元即 GRAID，与 arp::symbols::SymbolKind 同值。
         const int bar = kind.indexOf(QLatin1Char('|'));
         const QString grpText = bar > 0 ? kind.mid(5, bar - 5) : kind.mid(5);
         const int colon = grpText.indexOf(QLatin1Char(':'));
@@ -305,12 +420,13 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
             element.chart.kind = ChartElementKind::StatisticChart;
             element.label = tr("统计图");
         }
+        element.graId = graIdForElement(element);
         element.kind = element.label;
     }
     document_->sceneData().elements().append(element);
-    const bool chartItem = element.chart.kind != ChartElementKind::None;
-    NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, chartItem);
+    NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, element.graId);
     node->setPos(scenePos);
+    node->setNameVisible(symbolNamesVisible_);
     addItem(node);
     emit sceneMutated();
 }
@@ -324,7 +440,7 @@ void WiringScene::startWireFrom(NodeGraphicsItem *node, int portIndex)
         delete wireRubberBand_;
         wireRubberBand_ = 0;
     }
-    wireRubberBand_ = createWireItem(this, node->portScenePos(portIndex), node->portScenePos(portIndex));
+    wireRubberBand_ = createRubberBand(this, node->portScenePos(portIndex), node->portScenePos(portIndex));
 }
 
 void WiringScene::completeWireTo(NodeGraphicsItem *node, int portIndex)
@@ -337,7 +453,6 @@ void WiringScene::completeWireTo(NodeGraphicsItem *node, int portIndex)
         delete wireRubberBand_;
         wireRubberBand_ = 0;
     }
-    createWireItem(this, wireStartNode_->portScenePos(wireStartPort_), node->portScenePos(portIndex));
 
     CanvasWire wire;
     wire.id = nextWireId();
@@ -347,6 +462,8 @@ void WiringScene::completeWireTo(NodeGraphicsItem *node, int portIndex)
     wire.toElementId = node->elementId();
     wire.toPort = portIndex;
     document_->sceneData().wires().append(wire);
+    addWireItem(wire);
+    refreshWires();
 
     wireStartNode_ = 0;
     wireStartPort_ = -1;
@@ -389,6 +506,26 @@ void WiringScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
     QGraphicsScene::mouseReleaseEvent(event);
     (void)event;
+}
+
+void WiringScene::setElementState(const QString &elementId, symbols::SymbolState state)
+{
+    NodeGraphicsItem *node = findNode(elementId);
+    if (node != 0) {
+        node->setSymbolState(state);
+    }
+}
+
+void WiringScene::setSymbolNamesVisible(bool visible)
+{
+    symbolNamesVisible_ = visible;
+    const QList<QGraphicsItem *> all = items();
+    for (int i = 0; i < all.size(); ++i) {
+        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
+        if (node != 0) {
+            node->setNameVisible(visible);
+        }
+    }
 }
 
 void WiringScene::applyDecisionPreview(const QString &elementId, const DecisionPreviewStyle &style)

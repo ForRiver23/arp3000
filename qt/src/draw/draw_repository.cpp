@@ -2,7 +2,8 @@
 
 #include "draw_schema.h"
 #include "sql_text.h"
-#include "symbol_kind.h"
+#include "arp/symbols/symbol_kind.h"
+#include "sig_type.h"
 
 #include <cstdlib>
 #include <sstream>

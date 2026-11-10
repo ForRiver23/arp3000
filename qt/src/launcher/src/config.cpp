@@ -114,6 +114,12 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
     if (!logDir.isEmpty()) {
         result.logDir = QDir(dir).absoluteFilePath(logDir);
     }
+    // 子进程的工作目录：相对配置文件目录解析，缺省 ".."（conf/ 的上一级，即安装根），
+    // 这样配置里的 conf/database.ini 之类相对路径在安装目录里都能找到。
+    const QString workDir =
+        settings.value(QStringLiteral("workdir"), QStringLiteral("..")).toString().trimmed();
+    result.workDir = QDir::cleanPath(
+        QDir(dir).absoluteFilePath(workDir.isEmpty() ? QStringLiteral("..") : workDir));
     readInt(&settings, QStringLiteral("stop_timeout_ms"), result.stopTimeoutMs, 1, 600000, general,
             &result.stopTimeoutMs, errors);
     readInt(&settings, QStringLiteral("backoff_base_ms"), result.backoffBaseMs, 1, 3600000, general,
@@ -137,6 +143,7 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
         ProcessSpec spec;
         spec.name = name;
         spec.autostart = true;
+        spec.optional = false;
         spec.restartLimit = 3;
         spec.readyMs = 1000;
         spec.readyText = QString::fromLatin1(kDefaultReadyText);
@@ -156,6 +163,7 @@ bool loadConfig(const QString &path, LauncherConfig *config, QStringList *errors
             }
         }
         readBool(&settings, QStringLiteral("autostart"), true, name, &spec.autostart, errors);
+        readBool(&settings, QStringLiteral("optional"), false, name, &spec.optional, errors);
         readInt(&settings, QStringLiteral("restart_limit"), spec.restartLimit, 0, 100, name,
                 &spec.restartLimit, errors);
         readInt(&settings, QStringLiteral("ready_ms"), spec.readyMs, 0, 600000, name, &spec.readyMs,
@@ -212,8 +220,11 @@ QStringList checkConfig(const LauncherConfig &config, const QStringList &searchD
             continue;
         }
         if (spec.program.isEmpty()) {
-            errors << QStringLiteral("%1: 自启动进程缺少 program").arg(spec.name);
-        } else if (checkPrograms && resolveProgram(spec.program, searchDirs).isEmpty()) {
+            if (!spec.optional) {
+                errors << QStringLiteral("%1: 自启动进程缺少 program").arg(spec.name);
+            }
+        } else if (checkPrograms && !spec.optional &&
+                   resolveProgram(spec.program, searchDirs).isEmpty()) {
             errors << QStringLiteral("%1: 找不到程序「%2」").arg(spec.name, spec.program);
         }
     }
