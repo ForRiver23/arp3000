@@ -17,6 +17,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
 
@@ -301,18 +302,65 @@ void RunWindow::attachLive(const QString &instanceName, const arp::canvas::Runti
     QString error;
     /* 附着失败时界面显示断链，刷新器每 2 s 重试。 */
     m_live.attach(instanceName, &error);
-    m_refresher = new arp::canvas::SldRefresher(this);
-    m_refresher->setSource(&m_live);
-    m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));
+    attachSource(&m_live, catalog);
     m_refresher->setReattach([this]() {
         QString retryError;
         return m_live.attach(m_instance, &retryError);
     });
+}
+
+void RunWindow::attachSource(arp::realtime::LiveDataSource *source, const arp::canvas::RuntimeCatalog &catalog)
+{
+    m_refresher = new arp::canvas::SldRefresher(this);
+    m_refresher->setSource(source);
+    m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));
     connect(m_refresher, &arp::canvas::SldRefresher::stateChanged, m_sld,
             &SldView::applyDisplayState);
     connect(m_refresher, &arp::canvas::SldRefresher::flashPhaseChanged, m_sld, &SldView::setFlashPhase);
     connect(m_refresher, &arp::canvas::SldRefresher::connectionChanged, m_sld, &SldView::setConnected);
+    connect(m_sld, SIGNAL(elementClicked(QString)), this, SLOT(onSwitchClicked(QString)));
     m_refresher->start();
+}
+
+bool RunWindow::isSwitchUnconfirmed(const QString &elementId) const
+{
+    return m_refresher != nullptr && m_refresher->stateOf(elementId).unconfirmed;
+}
+
+bool RunWindow::confirmSwitch(const QString &elementId)
+{
+    if (m_refresher == nullptr || elementId.isEmpty()) {
+        return false;
+    }
+    if (!m_refresher->stateOf(elementId).unconfirmed) {
+        return false;
+    }
+    const QString person = m_session.isLoggedIn() ? m_session.userName() : tr("值班员");
+    return m_refresher->confirmChange(elementId, person);
+}
+
+void RunWindow::onSwitchClicked(const QString &elementId)
+{
+    if (m_refresher == nullptr || elementId.isEmpty() || !m_refresher->stateOf(elementId).unconfirmed) {
+        return;
+    }
+    /* 自检时不弹框，直接确认（与其它弹框的处理一致）。 */
+    if (!QApplication::instance()->property("arp.client.check").toBool()) {
+        QString label = elementId;
+        const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+        for (int i = 0; i < elements.size(); ++i) {
+            if (elements.at(i).id == elementId && !elements.at(i).label.isEmpty()) {
+                label = elements.at(i).label;
+            }
+        }
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            this, tr("变位确认"), tr("确认 %1 变位？").arg(label),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+    }
+    confirmSwitch(elementId);
 }
 
 bool RunWindow::openRealtime()

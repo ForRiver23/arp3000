@@ -22,6 +22,8 @@ struct SampleJumpButton {
 class MockCanvasData {
 public:
     static void fillSampleDocument(CanvasDocument *document);
+    /* 样例画面的文件名。SIGNDATA 的挂牌按它匹配。 */
+    static QString pictureFileName();
     static void fillSamplePointTables(QList<RtAnalogRow> *analog,
                                       QList<RtDigitalRow> *digital,
                                       QList<RtControlRow> *control,

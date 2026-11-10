@@ -24,6 +24,7 @@ DisplayState::DisplayState()
       credibility(Credibility::Normal),
       grey(false),
       blink(false),
+      unconfirmed(false),
       visible(true),
       lampOn(false),
       tagged(false),
@@ -36,7 +37,7 @@ bool DisplayState::operator==(const DisplayState &other) const
 {
     return elementId == other.elementId && position == other.position
         && credibility == other.credibility && grey == other.grey && blink == other.blink
-        && visible == other.visible && lampOn == other.lampOn && tagged == other.tagged
+        && unconfirmed == other.unconfirmed && visible == other.visible && lampOn == other.lampOn && tagged == other.tagged
         && overLimit == other.overLimit && morphFileId == other.morphFileId
         && fillColor == other.fillColor && text == other.text;
 }
@@ -117,6 +118,7 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
     state.position = reading.closedBit ? SwitchPosition::Closed : SwitchPosition::Open;
     /* 第 3 节第 4 条：变位未确认时在位置颜色上闪烁，直到确认。 */
     state.blink = unconfirmedChange;
+    state.unconfirmed = unconfirmedChange;
     return state;
 }
 

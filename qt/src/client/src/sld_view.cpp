@@ -21,6 +21,7 @@ SldView::SldView(QWidget *parent)
       m_offline(new QLabel(tr("实时数据中断"), this))
 {
     setObjectName(QStringLiteral("sld.view"));
+    connect(m_scene, SIGNAL(elementSelectionChanged(QString)), this, SIGNAL(elementClicked(QString)));
     m_view->setObjectName(QStringLiteral("sld.canvas"));
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, true);

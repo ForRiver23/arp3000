@@ -29,6 +29,16 @@ struct AnalogLimits {
     double bottom;
 };
 
+/* 挂牌标志（SIGNDATA 中本画面、未停用的行）。坐标是挂牌在画面上的位置。 */
+struct TagMark {
+    TagMark();
+
+    double x;
+    double y;
+    qint64 signType;
+    QString text;
+};
+
 struct RuntimeCatalog {
     QHash<qint64, DigitalPointInfo> digital;
     QHash<qint64, AnalogLimits> analog;
@@ -36,6 +46,8 @@ struct RuntimeCatalog {
     QHash<qint64, QString> remarkByPolicy;
     /* 图元 → 挂牌遥信点（挂牌不改颜色，单独标志）。 */
     QHash<QString, qint64> tagPointByElement;
+    /* 本画面的挂牌标志。图元的挂牌位置与标志坐标重合（容差 0.5）即挂牌，不依赖遥信点。 */
+    QList<TagMark> tagMarks;
 };
 
 enum class RuntimeKind {
@@ -56,6 +68,8 @@ struct ElementBinding {
     qint64 openPointId;
     qint64 analogPointId;
     qint64 tagPointId;
+    /* 挂牌标志与图元位置重合时为真，不依赖遥信点。 */
+    bool staticTagged;
     AnalogLimits limits;
     QList<DecisionStateEffect> states;
 };

@@ -38,6 +38,8 @@ struct DisplayState {
     Credibility credibility;
     bool grey;
     bool blink;
+    /* 变位未确认：位置是合或分，且断面的未确认标志为真。单击确认时用它判断是否提示。 */
+    bool unconfirmed;
     bool visible;
     bool lampOn;
     bool tagged;

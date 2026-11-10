@@ -587,6 +587,11 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
     }
 }
 
+QString MockCanvasData::pictureFileName()
+{
+    return QString::fromLatin1("pv_station_sample.wir");
+}
+
 void MockCanvasData::fillSampleDocument(CanvasDocument *document)
 {
     if (document == 0) {
@@ -595,7 +600,7 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
 
     PicFileInfo pic;
     pic.picId = 9001;
-    pic.picFileName = QString::fromLatin1("pv_station_sample.wir");
+    pic.picFileName = MockCanvasData::pictureFileName();
     pic.picVersionInfo = QString::fromLatin1("v1");
     pic.lastSaveTime = QDateTime::currentDateTimeUtc();
     pic.siteId = kSiteId;
