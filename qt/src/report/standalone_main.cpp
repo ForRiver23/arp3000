@@ -14,7 +14,7 @@ int main(int argc, char *argv[])
     arp::report::ReportPage *page = arp::report::createReportPage(&window, &callbacks);
     window.setCentralWidget(page);
     window.resize(1024, 640);
-    window.setWindowTitle(QObject::tr("Report module (standalone)"));
+    window.setWindowTitle(QObject::tr("报表模块（独立运行）"));
     arp::report::applyStudioReportStyle(&window);
     window.show();
     return app.exec();

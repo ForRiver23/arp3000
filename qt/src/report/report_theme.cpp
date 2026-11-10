@@ -22,10 +22,12 @@ void applyStudioReportStyle(QWidget *root)
     root->setStyleSheet(QString::fromUtf8(
         "QMainWindow, QWidget#ReportPage { background: #f4f6f8; }"
         "QTableView { background: #ffffff; gridline-color: #c7ced6; selection-background-color: #2f6fed; }"
-        "QPushButton { padding: 4px 10px; background: #2f6fed; color: #ffffff; border: none; border-radius: 3px; }"
-        "QPushButton:disabled { background: #9aa7b8; }"
-        "QToolBar { background: #e9edf2; spacing: 6px; }"
-        "QLabel[role=\"warning\"] { color: #c0392b; }"));
+        "QPushButton, QToolButton { padding: 2px 8px; background: #eef1f4; color: #1c2430; border: 1px solid #c7ced6; }"
+        "QPushButton[primary=\"true\"] { background: #2459c7; color: #ffffff; }"
+        "QPushButton#ReportMode:checked { background: #1c2430; color: #ffffff; }"
+        "QLabel[alarm=\"true\"] { color: #a33b32; background: transparent; }"
+        "QScrollArea#ReportSide, QScrollArea#ReportDetail { background: #f4f6f8; }"
+        "QSplitter::handle { background: #d5dbe2; }"));
 }
 
 } // namespace report
