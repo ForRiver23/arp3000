@@ -42,7 +42,13 @@ typedef int (*RowCallback)(
     const char *const *columnNames,
     const char *const *values);
 
-/* 写库只走 exec。形状对齐 arp_db：exec(sql, error)。内存实现和 QLibrary 驱动都实现它。 */
+/* 生成语句时用的方言。内存实现解析 Oracle 的 TO_DATE，所以默认是 Oracle。 */
+enum SqlDialect {
+    SqlDialectOracle = 0,
+    SqlDialectSqlite = 1
+};
+
+/* 写库只走 exec。形状对齐 arp_db：exec(sql, error)。内存实现和 arp::ArpDb 会话都实现它。 */
 class Session {
 public:
     virtual ~Session() {}
@@ -52,6 +58,7 @@ public:
                        RowCallback callback,
                        void *userData,
                        QString *errorMessage) = 0;
+    virtual SqlDialect dialect() const { return SqlDialectOracle; }
 };
 
 bool collectQuery(Session *session,
@@ -98,6 +105,8 @@ public:
                RowCallback callback,
                void *userData,
                QString *errorMessage);
+    bool execScript(const QString &path, QString *errorMessage);
+    SqlDialect dialect() const;
 
     QString driverName() const;
     QString host() const;

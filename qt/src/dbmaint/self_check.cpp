@@ -12,6 +12,7 @@
 
 #include <QAtomicInt>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDate>
 #include <QDir>
 #include <QEventLoop>
@@ -77,6 +78,33 @@ QString writeTemp(const QString &contents, QString *errorMessage)
     out.flush();
     file.close();
     return path;
+}
+
+/* 单值查询，失败返回 -1。 */
+int scalarInt(Session *session, const QString &sql)
+{
+    SqlResult result;
+    QString error;
+    if (!collectQuery(session, sql, &result, 1, &error) || result.rows.isEmpty()
+        || result.rows.at(0).isEmpty()) {
+        return -1;
+    }
+    return result.rows.at(0).at(0).text.toInt();
+}
+
+int rowCountOf(Session *session, const char *table)
+{
+    return scalarInt(session, countStatement(QString::fromLatin1(table), QString()));
+}
+
+/* 步骤失败时把错误文本打到 stderr，再记一项失败。 */
+bool step(bool ok, const char *name, const QString &error)
+{
+    if (!ok && !error.isEmpty()) {
+        std::fprintf(stderr, "%s\n", error.toUtf8().constData());
+    }
+    expect(ok, name);
+    return ok;
 }
 
 } // namespace
@@ -358,6 +386,96 @@ int runSelfCheck()
         return 0;
     }
     std::fprintf(stderr, "自检失败 %d 项\n", g_failed);
+    return 1;
+}
+
+int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
+{
+    /* 临时库放在系统临时目录，进程号做后缀，用完删掉。 */
+    const QString dbPath = QDir::tempPath() + QLatin1String("/arp-dbmaint-sqlite-")
+                           + QString::number(QCoreApplication::applicationPid()) + QLatin1String(".db");
+    QFile::remove(dbPath);
+    QString error;
+    const QString ini = writeTemp(QString::fromLatin1(
+                                      "driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                                      .arg(driverPath, dbPath),
+                                  &error);
+    LibrarySession library;
+    const bool opened = !ini.isEmpty() && library.loadIni(ini, &error) && library.open(&error);
+    if (!step(opened, "SQLite 打开连接", error)) {
+        QFile::remove(ini);
+        return 1;
+    }
+    expect(library.dialect() == SqlDialectSqlite, "SQLite 连接使用 SQLite 方言");
+    step(library.execScript(schemaPath, &error), "执行 SQLite 建库脚本", error);
+    expect(scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"))
+               == 139,
+           "建库后有 139 张表");
+    expect(scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'"))
+               == 2,
+           "建库后有 2 个视图");
+    step(seedDemo(&library, &error), "SQLite 示例数据", error);
+    expect(rowCountOf(&library, "CFGSITE") == 1, "SQLite 厂站行");
+    expect(rowCountOf(&library, "HTDAYSTORE_DATA") == 2, "SQLite 日存储数据两行");
+
+    UpgradeView upgrade;
+    step(loadUpgrade(&library, &upgrade, &error), "SQLite 读取版本", error);
+    expect(upgrade.hasSys && upgrade.cfgVersion == QLatin1String("3") && upgrade.version == QLatin1String("7")
+               && upgrade.years == QLatin1String("2"),
+           "SQLite 配置版本、版本号和年限正确");
+    step(writeCfgVersion(&library, upgrade.sysId, QString::fromLatin1("9"),
+                         QString::fromLatin1("2026-11-09 09:30:00"), &error),
+         "SQLite 写回配置版本", error);
+    UpgradeView after;
+    step(loadUpgrade(&library, &after, &error), "SQLite 再次读取版本", error);
+    expect(after.cfgVersion == QLatin1String("9") && after.updateTime == QLatin1String("2026-11-09 09:30:00")
+               && after.version == QLatin1String("7"),
+           "SQLite 配置版本和更新时间已写入");
+
+    CleanupPlan plan;
+    step(previewCleanup(&library, QDate(2026, 11, 9), &plan, &error), "SQLite 清理预览", error);
+    expect(plan.canDelete && plan.cutoff == QLatin1String("2024-11-09 00:00:00"),
+           "SQLite 允许按年限清理，截止日期正确");
+    CleanupItem dayData;
+    CleanupItem signs;
+    CleanupItem indexLog;
+    CleanupItem cosLog;
+    CleanupItem catalog;
+    expect(findCleanupItem(plan, "HTDAYSTORE_DATA", &dayData) && dayData.deleteCount == 1,
+           "SQLite 日存储数据待清理 1 行");
+    expect(findCleanupItem(plan, "HISSIGNDATA", &signs) && signs.deleteCount == 1,
+           "SQLite 已结束挂牌待清理 1 行");
+    expect(findCleanupItem(plan, "CFGMODIFYINDEXLOG", &indexLog) && indexLog.deleteCount == 1,
+           "SQLite 不保存的修改索引待清理");
+    expect(findCleanupItem(plan, "HTCOSLOG", &cosLog) && cosLog.deleteCount == 1, "SQLite 旧变位待清理");
+    expect(findCleanupItem(plan, "HTDAYSTORE", &catalog) && !catalog.selectable,
+           "SQLite 日存储定义只预览");
+    QStringList toDelete;
+    toDelete << QString::fromLatin1("HTDAYSTORE_DATA") << QString::fromLatin1("HISSIGNDATA")
+             << QString::fromLatin1("CFGMODIFYINDEXLOG") << QString::fromLatin1("HTCOSLOG");
+    QString summary;
+    step(runCleanup(&library, plan, toDelete, 0, &summary, &error), "SQLite 执行清理", error);
+    expect(rowCountOf(&library, "HTDAYSTORE_DATA") == 1, "SQLite 新日存储数据保留");
+    expect(rowCountOf(&library, "HISSIGNDATA") == 1, "SQLite 未结束挂牌保留");
+    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 1, "SQLite 保存历史的索引保留");
+    expect(rowCountOf(&library, "HTCOSLOG") == 1, "SQLite 新变位保留");
+    expect(rowCountOf(&library, "HTDAYSTORE") == 1, "SQLite 日存储定义保留");
+
+    SqlResult history;
+    int historyTotal = 0;
+    step(loadHistory(&library, QString::fromLatin1("HTCOSLOG"), &history, &historyTotal, &error),
+         "SQLite 读取变位记录", error);
+    expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("YXNAME")),
+           "SQLite 变位记录仍绑原列名");
+
+    library.close();
+    QFile::remove(dbPath);
+    QFile::remove(ini);
+    if (g_failed == 0) {
+        std::printf("SQLite 自检通过\n");
+        return 0;
+    }
+    std::fprintf(stderr, "SQLite 自检失败 %d 项\n", g_failed);
     return 1;
 }
 
