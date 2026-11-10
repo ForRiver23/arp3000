@@ -1,0 +1,16 @@
+# 仓库格式规范。基线是 Google C++ Style Guide，按 CLAUDE.md「编码原则与参考规范」调整：
+#   缩进 4 空格、行宽 100、访问修饰符比类内缩进少 4（与 Qt 习惯一致）；
+#   指针与引用靠右（T *p，与现有代码多数一致）；大括号 Attach（函数和控制语句同一行）；
+#   不排序 include，include 顺序由人按 CLAUDE.md 的分组规则写。
+# 只格式化自己改动的行：git clang-format（见 qt/BUILD.md「编码与规范」）。不整文件重排别人的代码。
+BasedOnStyle: Google
+Language: Cpp
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+AccessModifierOffset: -4
+DerivePointerAlignment: false
+PointerAlignment: Right
+BreakBeforeBraces: Attach
+SortIncludes: false
+IncludeBlocks: Preserve

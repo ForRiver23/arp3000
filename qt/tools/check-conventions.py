@@ -4,6 +4,7 @@
 
 结构与命名：
   cmake-target  CMake 目标名不以 arp_ 开头（跳过 ALIAS 与含 ${} 的动态名）
+  cmake-min     cmake_minimum_required 低于 3.10
   guard         头文件守卫不以 ARP_ 开头
   pragma-once   头文件使用了 #pragma once
   global-class  全局命名空间里定义了类或结构体（namespace 内与匿名命名空间不算）
@@ -25,8 +26,12 @@
 用法：
   python qt/tools/check-conventions.py              扫描 qt/src、qt/cmake、qt/tools、qt/tests（存在的）以及 qt/CMakeLists.txt
   python qt/tools/check-conventions.py DIR [DIR...] 只扫描指定目录（相对当前目录或绝对路径）
+  python qt/tools/check-conventions.py --strict-new [--base REF] [DIR...]
+      只检查相对 REF（缺省 product/integration）有改动的文件，包括未跟踪的新文件。
+      供 CI 使用：只要求本次改动的文件合规，旧代码的问题留给规范化整理。
 
-只读：不修改任何文件，只调用 git ls-files 读取索引。有问题返回 1，没有返回 0，参数错误返回 2。
+只读：不修改任何文件，只调用 git 读取索引和差异。有问题返回 1，没有返回 0，参数错误返回 2。
+另外检查 cmake_minimum_required 是否低于 3.10（类别 cmake-min）。
 输出按模块分组，末尾是每模块各类项数的汇总。
 """
 
@@ -40,6 +45,7 @@ PROG = os.path.basename(sys.argv[0]) if sys.argv else "check-conventions.py"
 
 CATEGORIES = [
     ("cmake-target", "CMake目标"),
+    ("cmake-min", "cmake最低版本"),
     ("guard", "守卫"),
     ("pragma-once", "pragma"),
     ("global-class", "全局类"),
@@ -60,11 +66,14 @@ TEXT_EXT = CODE_EXT + (".cmake", ".txt", ".md", ".sql", ".ts", ".qss", ".ini", "
                        ".py", ".sh", ".bat", ".yml", ".yaml", ".json", ".xml", ".qrc", ".ui",
                        ".map")
 DEFAULT_DIRS = ("qt/src", "qt/cmake", "qt/tools", "qt/tests")
+DEFAULT_BASE = "product/integration"
 CORE_PREFIX = "qt/src/core/"
 SKIP_DIR = re.compile(r"^(build.*|CMakeFiles|\.git.*|__pycache__)$")
 SNAKE_RE = re.compile(r"[a-z0-9_]+")
 BOM = b"\xef\xbb\xbf"
 
+CMAKE_MIN_RE = re.compile(
+    r"\bcmake_minimum_required\s*\(\s*VERSION\s+(\d+)\.(\d+)", re.IGNORECASE)
 CMAKE_TARGET_RE = re.compile(
     r"\badd_(?:executable|library|custom_target)\s*\(([^)]*)\)", re.IGNORECASE)
 GUARD_RE = re.compile(
@@ -79,7 +88,8 @@ CODEC_API_RE = re.compile(
     r"\b(fromLocal8Bit|toLocal8Bit|QTextCodec|MultiByteToWideChar|WideCharToMultiByte)\b")
 QTEXTSTREAM_NEW_RE = re.compile(r"(?<!class )\bQTextStream\s*(?:\w+\s*)?[({;=]")
 SETCODEC_RE = re.compile(r"\bsetCodec\s*\(")
-EOL_LINE_RE = re.compile(r"^i/(\S+)\s+w/\S+\s+attr/\S*\s*\t(.+)$")
+# 输出形如：i/lf    w/crlf  attr/text eol=lf\t路径。attr 段在有 .gitattributes 时不是空的。
+EOL_LINE_RE = re.compile(r"^i/(\S+)\s+w/\S+\s+attr/[^\t]*\t(.+)$")
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -244,6 +254,12 @@ def check_cmake(path, rel, mod, issues):
             continue
         issues.append(Issue(mod, "cmake-target", rel, line_of(text, m.start()),
                             "目标名 '%s' 不以 arp_ 开头" % name))
+    for m in CMAKE_MIN_RE.finditer(text):
+        major, minor = int(m.group(1)), int(m.group(2))
+        if (major, minor) < (3, 10):
+            issues.append(Issue(mod, "cmake-min", rel, line_of(text, m.start()),
+                                "cmake_minimum_required 是 %d.%d，应为 3.10 或更高"
+                                % (major, minor)))
 
 
 def check_encoding(data, rel, mod, ext, eol_index, issues):
@@ -311,19 +327,57 @@ def check_codec(text, rel, mod, issues):
                             "构造了 QTextStream，但文件里没有 setCodec(\"UTF-8\")"))
 
 
+def changed_files(base):
+    """相对基线有改动的文件：工作区相对基线的改动，加上未跟踪的新文件。返回仓库相对路径集合。
+    拿不到（没有 git，或基线不存在）时返回 None。"""
+    names = set()
+    commands = [["diff", "--name-only", "--diff-filter=ACMR", base, "--"],
+                ["ls-files", "--others", "--exclude-standard"]]
+    for args in commands:
+        try:
+            proc = subprocess.run(["git", "-C", REPO] + args, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, check=False)
+        except OSError:
+            return None
+        if proc.returncode != 0:
+            return None
+        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            if line.strip():
+                names.add(line.strip().replace("\\", "/"))
+    return names
+
+
 def main(argv):
-    if any(a in ("-h", "--help") for a in argv):
-        print(__doc__)
-        return 0
-    for arg in argv:
-        if arg.startswith("-"):
+    strict = False
+    base = DEFAULT_BASE
+    paths = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            print(__doc__)
+            return 0
+        if arg == "--strict-new":
+            strict = True
+        elif arg == "--base":
+            if i + 1 >= len(argv):
+                print("%s: --base 需要一个参数" % PROG, file=sys.stderr)
+                return 2
+            base = argv[i + 1]
+            i += 1
+        elif arg.startswith("--base="):
+            base = arg.split("=", 1)[1]
+        elif arg.startswith("-"):
             print("%s: 无法识别的选项 '%s'" % (PROG, arg), file=sys.stderr)
             print("用 '%s --help' 查看用法。" % PROG, file=sys.stderr)
             return 2
+        else:
+            paths.append(arg)
+        i += 1
 
-    if argv:
+    if paths:
         roots = []
-        for arg in argv:
+        for arg in paths:
             path = os.path.abspath(arg)
             if not os.path.isdir(path):
                 print("%s: 不是目录：%s" % (PROG, arg), file=sys.stderr)
@@ -335,6 +389,14 @@ def main(argv):
         roots = [r for r in roots if os.path.isdir(r)]
         include_top = True
 
+    changed = None
+    if strict:
+        changed = changed_files(base)
+        if changed is None:
+            print("%s: 无法取得相对 %s 的改动（需要 git，且该基线存在）" % (PROG, base),
+                  file=sys.stderr)
+            return 2
+
     eol_index = index_eol_map()
     issues = []
     scanned = 0
@@ -342,6 +404,8 @@ def main(argv):
         if not os.path.isfile(path):
             continue
         rel = rel_of(path)
+        if changed is not None and rel not in changed:
+            continue
         base = os.path.basename(path)
         ext = os.path.splitext(base)[1].lower()
         mod = module_of(rel)
