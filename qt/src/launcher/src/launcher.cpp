@@ -22,6 +22,14 @@ namespace arp {
 namespace launcher {
 namespace {
 
+#if defined(Q_OS_WIN)
+// 本进程是否挂在一个控制台上。作为 Windows 服务运行时没有控制台。
+bool hasAttachedConsole() {
+    DWORD processes[2] = {0, 0};
+    return GetConsoleProcessList(processes, 2) > 0;
+}
+#endif
+
 const char kLauncherLogName[] = "arp_launcher.log";
 
 // 子进程的进程号。Qt 5.15 的 processId() 在各平台都返回 qint64（Windows 上就是 PROCESS_INFORMATION
@@ -296,9 +304,12 @@ void Launcher::startProcess(Runtime *rt) {
     // 子进程放进新的进程组：停止时可以只给它发 CTRL_BREAK，不影响 arp_launcher 自己和其他进程。
     // Qt 默认给子进程一个隐藏的新控制台，CTRL_BREAK 从 arp_launcher 的控制台发不过去。
     // 去掉这几个标志，子进程继承 arp_launcher 的控制台，再放进新的进程组。
+    // 作为 Windows 服务运行时本进程没有控制台，这时保留 CREATE_NO_WINDOW，不让子进程弹出控制台。
     process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
-        args->flags &=
-            ~static_cast<unsigned long>(CREATE_NO_WINDOW | CREATE_NEW_CONSOLE | DETACHED_PROCESS);
+        if (hasAttachedConsole()) {
+            args->flags &= ~static_cast<unsigned long>(CREATE_NO_WINDOW | CREATE_NEW_CONSOLE |
+                                                       DETACHED_PROCESS);
+        }
         args->flags |= CREATE_NEW_PROCESS_GROUP;
     });
 #endif
