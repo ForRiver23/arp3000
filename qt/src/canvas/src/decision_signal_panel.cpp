@@ -35,7 +35,8 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     policySummary_->setWordWrap(true);
     policySummary_->setMinimumHeight(fontMetrics().lineSpacing() * 2);
     previewHint_->setMinimumHeight(fontMetrics().lineSpacing() * 2);
-    previewStateSpin_->setRange(0, 1);
+    /* 版本 2 的状态：0、1、2（不定）、3（品质无效）。 */
+    previewStateSpin_->setRange(0, 3);
     previewStateSpin_->setValue(1);
 
     signalKindCombo_->addItem(tr("遥信"), static_cast<int>(PointTableKind::RtDigital));
