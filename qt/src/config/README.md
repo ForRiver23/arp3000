@@ -142,7 +142,7 @@ if (point != nullptr && point->isNull(QStringLiteral("REALVALUE"))) {
 | `SYMBOLGRPPOLICYINFO` | 4 | `ID` | ID GRPID POLID REMARK（REMARK 是策略编码） |
 | `SIGNDATA` | 12 | `LOCALID` | LOCALID REMOTEID SIGNINDEX SIGNTYPE POINTX POINTY TEXTCOLOR BACKCOLOR SHOWTEXT NOACTIVE PICNAME TEXTNAME |
 
-图元三张表的行结构在 `include/arp/config/config_symbol_rows.h`，字段与 `arp/symbols/symbol_tables.h` 的同名结构一致。两边不能同包含，因为那个头里的 `STDEQUIPTYPE` 和模型的同名结构冲突；改任一边时两边一起改。
+图元三张表的行类型是 `arp::SYMBOLFILEINFO`、`arp::SYMBOLGRPINFO`、`arp::SYMBOLGRPPOLICYINFO`（`arp/symbols/symbol_tables.h`）。
 
 ## 自检
 

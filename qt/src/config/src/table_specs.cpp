@@ -676,50 +676,50 @@ TableSpec<arp::PICFILEINFO> picFileInfoSpec() {
 }
 
 // 表 SYMBOLFILEINFO，主键 GRAID。图元文件信息。
-TableSpec<ConfigSymbolFile> symbolFileInfoSpec() {
-    TableSpec<ConfigSymbolFile> spec;
+TableSpec<arp::SYMBOLFILEINFO> symbolFileInfoSpec() {
+    TableSpec<arp::SYMBOLFILEINFO> spec;
     spec.tableName = "SYMBOLFILEINFO";
     spec.keyName = "GRAID";
     spec.ints = {
-        {"GRAID", &ConfigSymbolFile::GRAID},
-        {"FILEID", &ConfigSymbolFile::FILEID},
-        {"GRATYPE", &ConfigSymbolFile::GRATYPE},
-        {"GRPID", &ConfigSymbolFile::GRPID}
+        {"GRAID", &arp::SYMBOLFILEINFO::GRAID},
+        {"FILEID", &arp::SYMBOLFILEINFO::FILEID},
+        {"GRATYPE", &arp::SYMBOLFILEINFO::GRATYPE},
+        {"GRPID", &arp::SYMBOLFILEINFO::GRPID}
     };
     spec.texts = {
-        {"GRANAME", &ConfigSymbolFile::GRANAME},
-        {"REMARK", &ConfigSymbolFile::REMARK}
+        {"GRANAME", &arp::SYMBOLFILEINFO::GRANAME},
+        {"REMARK", &arp::SYMBOLFILEINFO::REMARK}
     };
     return spec;
 }
 
 // 表 SYMBOLGRPINFO，主键 GRPID。符号组。
-TableSpec<ConfigSymbolGroup> symbolGrpInfoSpec() {
-    TableSpec<ConfigSymbolGroup> spec;
+TableSpec<arp::SYMBOLGRPINFO> symbolGrpInfoSpec() {
+    TableSpec<arp::SYMBOLGRPINFO> spec;
     spec.tableName = "SYMBOLGRPINFO";
     spec.keyName = "GRPID";
     spec.ints = {
-        {"GRPID", &ConfigSymbolGroup::GRPID}
+        {"GRPID", &arp::SYMBOLGRPINFO::GRPID}
     };
     spec.texts = {
-        {"GRPNAME", &ConfigSymbolGroup::GRPNAME},
-        {"REMARK", &ConfigSymbolGroup::REMARK}
+        {"GRPNAME", &arp::SYMBOLGRPINFO::GRPNAME},
+        {"REMARK", &arp::SYMBOLGRPINFO::REMARK}
     };
     return spec;
 }
 
 // 表 SYMBOLGRPPOLICYINFO，主键 ID。符号组策略；REMARK 在本库里保存策略编码，L4 按它查策略。
-TableSpec<ConfigSymbolPolicy> symbolGrpPolicyInfoSpec() {
-    TableSpec<ConfigSymbolPolicy> spec;
+TableSpec<arp::SYMBOLGRPPOLICYINFO> symbolGrpPolicyInfoSpec() {
+    TableSpec<arp::SYMBOLGRPPOLICYINFO> spec;
     spec.tableName = "SYMBOLGRPPOLICYINFO";
     spec.keyName = "ID";
     spec.ints = {
-        {"ID", &ConfigSymbolPolicy::ID},
-        {"GRPID", &ConfigSymbolPolicy::GRPID},
-        {"POLID", &ConfigSymbolPolicy::POLID}
+        {"ID", &arp::SYMBOLGRPPOLICYINFO::ID},
+        {"GRPID", &arp::SYMBOLGRPPOLICYINFO::GRPID},
+        {"POLID", &arp::SYMBOLGRPPOLICYINFO::POLID}
     };
     spec.texts = {
-        {"REMARK", &ConfigSymbolPolicy::REMARK}
+        {"REMARK", &arp::SYMBOLGRPPOLICYINFO::REMARK}
     };
     return spec;
 }

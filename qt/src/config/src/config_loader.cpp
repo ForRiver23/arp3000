@@ -234,17 +234,17 @@ bool ConfigLoader::loadPictures(arp::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO
     return loadTable(db, picFileInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolFile>> *out,
+bool ConfigLoader::loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLFILEINFO>> *out,
                                    QString *error) const {
     return loadTable(db, symbolFileInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolGroup>> *out,
+bool ConfigLoader::loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPINFO>> *out,
                                     QString *error) const {
     return loadTable(db, symbolGrpInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolPolicy>> *out,
+bool ConfigLoader::loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
                                       QString *error) const {
     return loadTable(db, symbolGrpPolicyInfoSpec(), out, error);
 }

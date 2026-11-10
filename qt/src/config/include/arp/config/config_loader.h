@@ -42,11 +42,11 @@ public:
                      QString *error) const;
     /* 运行决策用：画面文件（PICFILEINFO，内容按字节）、图元文件、符号组、符号组策略、当前挂牌。 */
     bool loadPictures(arp::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO>> *out, QString *error) const;
-    bool loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolFile>> *out,
+    bool loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLFILEINFO>> *out,
                          QString *error) const;
-    bool loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolGroup>> *out,
+    bool loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPINFO>> *out,
                           QString *error) const;
-    bool loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolPolicy>> *out,
+    bool loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
                             QString *error) const;
     bool loadSigns(arp::ArpDb &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const;
 };
