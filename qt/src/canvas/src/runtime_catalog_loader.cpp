@@ -3,7 +3,7 @@
 #include "arp/config/config_loader.h"
 #include "arp/config/config_snapshot.h"
 #include "arp/config/config_row.h"
-#include "arp/config/config_symbol_rows.h"
+#include "arp/symbols/symbol_tables.h"
 
 namespace arp {
 namespace canvas {
@@ -37,7 +37,7 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
     }
     /* 策略按 POLID 取 REMARK；多个符号组用同一 POLID 时后读到的覆盖前者（待确认）。 */
     for (int i = 0; i < snapshot.symbolPolicies.size(); ++i) {
-        const arp::config::ConfigSymbolPolicy &policy = snapshot.symbolPolicies.at(i).row;
+        const arp::SYMBOLGRPPOLICYINFO &policy = snapshot.symbolPolicies.at(i).row;
         catalog.remarkByPolicy.insert(policy.POLID, policy.REMARK);
     }
     /* 挂牌：只取本画面的行，NOACTIVE 非零表示已停用。 */
