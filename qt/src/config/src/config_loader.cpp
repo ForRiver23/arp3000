@@ -221,7 +221,9 @@ bool ConfigLoader::load(arp::db::Database &db, ConfigSnapshot *out, QString *err
         && loadSymbolFiles(db, &out->symbolFiles, error)
         && loadSymbolGroups(db, &out->symbolGroups, error)
         && loadSymbolPolicies(db, &out->symbolPolicies, error)
-        && loadSigns(db, &out->signs, error);
+        && loadSigns(db, &out->signs, error)
+        && loadDispatches(db, &out->dispatches, error)
+        && loadDispatchSignals(db, &out->dispatchSignals, error);
 }
 
 bool ConfigLoader::loadSysInfo(arp::db::Database &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
@@ -251,6 +253,17 @@ bool ConfigLoader::loadSymbolPolicies(arp::db::Database &db, QList<ConfigRow<arp
 
 bool ConfigLoader::loadSigns(arp::db::Database &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const {
     return loadTable(db, signDataSpec(), out, error);
+}
+
+bool ConfigLoader::loadDispatches(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODU>> *out,
+                                  QString *error) const {
+    return loadTable(db, dispatchSpec(), out, error);
+}
+
+bool ConfigLoader::loadDispatchSignals(arp::db::Database &db,
+                                       QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> *out,
+                                       QString *error) const {
+    return loadTable(db, dispatchSignalSpec(), out, error);
 }
 
 bool ConfigLoader::loadDayStores(arp::db::Database &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,

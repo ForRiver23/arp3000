@@ -80,6 +80,25 @@ add_executable(arp_db_load_example db/load_example.cpp)
 target_link_libraries(arp_db_load_example PRIVATE arp_db Qt5::Core)
 arp_use_cxx11(arp_db_load_example)
 
+# 数据库用户目录：用户来自 CFGSYSUSER，口令比对与角色映射见 users/README.md。
+if(TARGET arp_ui)
+    add_library(arp_operate_users STATIC users/src/db_user_directory.cpp)
+    target_include_directories(arp_operate_users PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/users/include)
+    target_link_libraries(arp_operate_users PUBLIC arp_db arp_ui Qt5::Core)
+    arp_use_cxx11(arp_operate_users)
+
+    if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite)
+        add_executable(arp_operate_users_check users/tests/db_user_directory_check.cpp)
+        target_link_libraries(arp_operate_users_check PRIVATE arp_operate_users arp_db Qt5::Core)
+        arp_use_cxx11(arp_operate_users_check)
+        add_dependencies(arp_operate_users_check arp_db_sqlite)
+        get_filename_component(ARP_OPERATE_USERS_SCHEMA
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+        add_test(NAME operate_users
+            COMMAND arp_operate_users_check $<TARGET_FILE:arp_db_sqlite> ${ARP_OPERATE_USERS_SCHEMA})
+    endif()
+endif()
+
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

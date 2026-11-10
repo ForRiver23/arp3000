@@ -216,7 +216,8 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 | `arp_report_demo` | `qt/src/report` | 报表编辑和运行 |
 | `arp_draw_editor` | `qt/src/draw` | 图形组态快速编辑 |
 | `arp_draw_writeback_check` | `qt/src/draw` | 图形组态回写检查 |
-| `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护。顶层构建也会生成 |
+| `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护演示（`ARP_BUILD_DEMOS` 下编）|
+| `arp_dbmaint_flow_check` | `qt/src/dbmaint` | 数据库维护自检：`--self-test`、`--self-test-sqlite`，对应 ctest `dbmaint_selfcheck`、`dbmaint_sqlite` |
 | `arp_realtime_demo` | `qt/src/realtime` | 实时数据六页签。顶层构建也会生成。壳先不挂这页 |
 
 单独配置一个演示（以报表为例）：

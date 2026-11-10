@@ -4,48 +4,48 @@ namespace arp {
 namespace import {
 
 ImportRow::ImportRow()
-    : targetTable_(AllowedTable::RtAnalog)
+    : m_targetTable(AllowedTable::RtAnalog)
 {
 }
 
 ImportRow::ImportRow(AllowedTable targetTable)
-    : targetTable_(targetTable)
+    : m_targetTable(targetTable)
 {
 }
 
 AllowedTable ImportRow::targetTable() const
 {
-    return targetTable_;
+    return m_targetTable;
 }
 
 void ImportRow::setTargetTable(AllowedTable table)
 {
-    targetTable_ = table;
+    m_targetTable = table;
 }
 
 void ImportRow::setValue(const QString &column, const QVariant &value)
 {
-    values_.insert(column.toUpper(), value);
+    m_values.insert(column.toUpper(), value);
 }
 
 QVariant ImportRow::value(const QString &column) const
 {
-    return values_.value(column.toUpper());
+    return m_values.value(column.toUpper());
 }
 
 bool ImportRow::hasColumn(const QString &column) const
 {
-    return values_.contains(column.toUpper());
+    return m_values.contains(column.toUpper());
 }
 
 QStringList ImportRow::columnNames() const
 {
-    return values_.keys();
+    return m_values.keys();
 }
 
 QString ImportRow::primaryKeyValue() const
 {
-  const QString pk = QLatin1String(primaryKeyColumn(targetTable_));
+  const QString pk = QLatin1String(primaryKeyColumn(m_targetTable));
   return value(pk).toString();
 }
 

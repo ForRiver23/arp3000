@@ -9,6 +9,7 @@
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"
 #include "arp/model/unit_device.h"
+#include "arp/acquire/dispatch_tables.h"
 #include "picture_types.h"
 #include "sign_types.h"
 #include "arp/symbols/symbol_tables.h"
@@ -42,6 +43,9 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::SYMBOLGRPINFO>> symbolGroups;
     QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> symbolPolicies;
     QList<ConfigRow<arp::SIGNDATA>> signs;
+    /* 调度转发：调度通道（CFGDIAODU）和转发信号（CFGDIAODUSIG）。 */
+    QList<ConfigRow<arp::acquire::CFGDIAODU>> dispatches;
+    QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> dispatchSignals;
 };
 
 } // namespace config

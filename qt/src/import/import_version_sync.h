@@ -16,8 +16,8 @@ public:
     QString lastReason() const;
 
 private:
-    qint64 version_;
-    QString lastReason_;
+    qint64 m_version;
+    QString m_lastReason;
 };
 
 } // namespace import

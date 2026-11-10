@@ -26,8 +26,8 @@ public:
     QString primaryKeyValue() const;
 
 private:
-    AllowedTable targetTable_;
-    QMap<QString, QVariant> values_;
+    AllowedTable m_targetTable;
+    QMap<QString, QVariant> m_values;
 };
 
 } // namespace import

@@ -32,9 +32,9 @@ signals:
     void progressChanged(int current, int total, const QString &message);
 
 private:
-    ImportDbBackend backend_;
-    ImportVersionSync versionSync_;
-    bool cancelled_;
+    ImportDbBackend m_backend;
+    ImportVersionSync m_versionSync;
+    bool m_cancelled;
 
     bool writeRow(const ImportRow &row, QString *errorMessage);
 };

@@ -6,59 +6,59 @@ namespace import {
 
 ImportSession::ImportSession(QObject *parent)
     : QObject(parent)
-    , cancelled_(false)
+    , m_cancelled(false)
 {
     QString error;
-    backend_.openMemory(&error);
+    m_backend.openMemory(&error);
 }
 
 ImportDbBackend *ImportSession::backend()
 {
-    return &backend_;
+    return &m_backend;
 }
 
 bool ImportSession::connectDb(arp::db::Database *db, QString *errorMessage)
 {
-    return backend_.openArpDb(db, errorMessage);
+    return m_backend.openArpDb(db, errorMessage);
 }
 
 void ImportSession::disconnectDb()
 {
     QString error;
-    backend_.openMemory(&error);
+    m_backend.openMemory(&error);
 }
 
 ImportVersionSync *ImportSession::versionSync()
 {
-    return &versionSync_;
+    return &m_versionSync;
 }
 
 void ImportSession::cancel()
 {
-    cancelled_ = true;
+    m_cancelled = true;
 }
 
 bool ImportSession::isCancelled() const
 {
-    return cancelled_;
+    return m_cancelled;
 }
 
 bool ImportSession::writeRow(const ImportRow &row, QString *errorMessage)
 {
-    if (cancelled_) {
+    if (m_cancelled) {
         if (errorMessage != 0) {
             *errorMessage = importTr("导入已取消");
         }
         return false;
     }
-    return backend_.upsertRow(row, errorMessage);
+    return m_backend.upsertRow(row, errorMessage);
 }
 
 bool ImportSession::applyDocument(const ImportDocument &document, QString *errorMessage)
 {
-    cancelled_ = false;
+    m_cancelled = false;
     QString localError;
-    if (!backend_.beginTransaction(&localError)) {
+    if (!m_backend.beginTransaction(&localError)) {
         if (errorMessage != 0) {
             *errorMessage = localError;
         }
@@ -68,15 +68,15 @@ bool ImportSession::applyDocument(const ImportDocument &document, QString *error
     const QList<ImportRow> rows = document.rows();
     const int total = rows.size();
     for (int i = 0; i < total; ++i) {
-        if (cancelled_) {
-            backend_.rollback();
+        if (m_cancelled) {
+            m_backend.rollback();
             if (errorMessage != 0) {
                 *errorMessage = importTr("导入已取消");
             }
             return false;
         }
         if (!writeRow(rows.at(i), &localError)) {
-            backend_.rollback();
+            m_backend.rollback();
             if (errorMessage != 0) {
                 *errorMessage = localError;
             }
@@ -85,16 +85,16 @@ bool ImportSession::applyDocument(const ImportDocument &document, QString *error
         emit progressChanged(i + 1, total, importTr("写入第 %1/%2 行").arg(i + 1).arg(total));
     }
 
-    if (!backend_.commit(&localError)) {
-        backend_.rollback();
+    if (!m_backend.commit(&localError)) {
+        m_backend.rollback();
         if (errorMessage != 0) {
             *errorMessage = localError;
         }
         return false;
     }
 
-    versionSync_.bumpForImport(importTr("外部工程导入"));
-    emit progressChanged(total, total, importTr("完成，版本号 %1").arg(versionSync_.currentVersion()));
+    m_versionSync.bumpForImport(importTr("外部工程导入"));
+    emit progressChanged(total, total, importTr("完成，版本号 %1").arg(m_versionSync.currentVersion()));
     return true;
 }
 

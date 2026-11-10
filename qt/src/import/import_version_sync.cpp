@@ -4,25 +4,25 @@ namespace arp {
 namespace import {
 
 ImportVersionSync::ImportVersionSync()
-    : version_(1)
+    : m_version(1)
 {
 }
 
 qint64 ImportVersionSync::currentVersion() const
 {
-    return version_;
+    return m_version;
 }
 
 qint64 ImportVersionSync::bumpForImport(const QString &reason)
 {
-    ++version_;
-    lastReason_ = reason;
-    return version_;
+    ++m_version;
+    m_lastReason = reason;
+    return m_version;
 }
 
 QString ImportVersionSync::lastReason() const
 {
-    return lastReason_;
+    return m_lastReason;
 }
 
 } // namespace import

@@ -7,6 +7,7 @@
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"
 #include "arp/model/unit_device.h"
+#include "arp/acquire/dispatch_tables.h"
 #include "picture_types.h"
 #include "sign_types.h"
 #include "arp/symbols/symbol_tables.h"
@@ -117,6 +118,8 @@ TableSpec<arp::SYMBOLFILEINFO> symbolFileInfoSpec();
 TableSpec<arp::SYMBOLGRPINFO> symbolGrpInfoSpec();
 TableSpec<arp::SYMBOLGRPPOLICYINFO> symbolGrpPolicyInfoSpec();
 TableSpec<arp::SIGNDATA> signDataSpec();
+TableSpec<arp::acquire::CFGDIAODU> dispatchSpec();
+TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec();
 
 } // namespace config
 } // namespace arp

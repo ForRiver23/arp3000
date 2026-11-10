@@ -33,9 +33,9 @@ public:
 private:
     typedef QHash<QString, ImportRow> RowMap;
 
-    QHash<int, RowMap> tables_;
-    QHash<int, RowMap> snapshot_;
-    bool inTransaction_;
+    QHash<int, RowMap> m_tables;
+    QHash<int, RowMap> m_snapshot;
+    bool m_inTransaction;
 
     RowMap &tableMap(AllowedTable table);
     const RowMap &tableMap(AllowedTable table) const;
