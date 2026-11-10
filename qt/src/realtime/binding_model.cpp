@@ -1,0 +1,124 @@
+#include "binding_model.h"
+
+namespace arp {
+
+namespace {
+
+const int kBindingColumns = 4;
+
+} // namespace
+
+BindingModel::BindingModel(MemoryStore *store, QObject *parent)
+    : QAbstractTableModel(parent),
+      rows_(signalBindings(store))
+{
+}
+
+int BindingModel::rowCount(const QModelIndex &parent) const
+{
+    if (parent.isValid()) {
+        return 0;
+    }
+    return rows_.size();
+}
+
+int BindingModel::columnCount(const QModelIndex &parent) const
+{
+    if (parent.isValid()) {
+        return 0;
+    }
+    return kBindingColumns;
+}
+
+QVariant BindingModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() < 0 || index.row() >= rows_.size()) {
+        return QVariant();
+    }
+    const SignalBinding &row = rows_.at(index.row());
+    if (role == Qt::DisplayRole) {
+        switch (index.column()) {
+        case 0:
+            return tableTitle(row.tableName);
+        case 1:
+            return QString::number(row.signalId);
+        case 2:
+            return row.signalName;
+        case 3:
+            return QString::number(row.calcId);
+        default:
+            break;
+        }
+    }
+    if (role == Qt::ToolTipRole || role == Qt::UserRole) {
+        switch (index.column()) {
+        case 0:
+            return row.tableName;
+        case 1:
+            return row.idColumn;
+        case 2:
+            return row.nameColumn;
+        case 3:
+            return QStringLiteral("CALCID");
+        default:
+            break;
+        }
+    }
+    if (role == Qt::TextAlignmentRole) {
+        if (index.column() == 1 || index.column() == 3) {
+            return int(Qt::AlignRight | Qt::AlignVCenter);
+        }
+        return int(Qt::AlignLeft | Qt::AlignVCenter);
+    }
+    return QVariant();
+}
+
+QVariant BindingModel::headerData(int section, Qt::Orientation orientation, int role) const
+{
+    if (orientation == Qt::Vertical) {
+        if (role == Qt::DisplayRole) {
+            return section + 1;
+        }
+        return QVariant();
+    }
+    if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
+        return QVariant();
+    }
+    switch (section) {
+    case 0:
+        return role == Qt::DisplayRole ? tr("信号表") : tr("信号所在的实时表");
+    case 1:
+        return role == Qt::DisplayRole ? tr("信号标识") : tr("该表的信号标识");
+    case 2:
+        return role == Qt::DisplayRole ? tr("信号名称") : tr("该表的信号名称");
+    case 3:
+        return role == Qt::DisplayRole ? tr("计算公式标识") : QStringLiteral("CALCID");
+    default:
+        break;
+    }
+    return QVariant();
+}
+
+Qt::ItemFlags BindingModel::flags(const QModelIndex &index) const
+{
+    if (!index.isValid()) {
+        return Qt::NoItemFlags;
+    }
+    return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+}
+
+QString BindingModel::tableTitle(const QString &tableName) const
+{
+    if (tableName == QLatin1String("RTANALOG")) {
+        return tr("遥测");
+    }
+    if (tableName == QLatin1String("RTDIGITAL")) {
+        return tr("遥信");
+    }
+    if (tableName == QLatin1String("RTPOWER")) {
+        return tr("遥脉");
+    }
+    return tableName;
+}
+
+} // namespace arp

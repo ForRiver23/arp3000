@@ -1,0 +1,379 @@
+#ifndef ARP_SCADA_RECORDS_H
+#define ARP_SCADA_RECORDS_H
+
+#include <QString>
+#include <QVector>
+#include <QtGlobal>
+
+namespace arp {
+namespace scada {
+
+// 写入已有列的取值。不是新列。
+namespace break_limit {
+enum Value {
+    Normal = 0,
+    Top = 1,
+    Bottom = 2,
+    HiTop = 3,
+    LowBottom = 4,
+    Change = 5
+};
+}
+
+namespace oper_type {
+enum Value {
+    Trip = 0,
+    Close = 1,
+    Stop = 2
+};
+}
+
+namespace yx_value {
+enum Value {
+    Open = 0,
+    Close = 1
+};
+}
+
+namespace control_phase {
+enum Value {
+    Idle = 0,
+    Selected = 1,
+    Executing = 2
+};
+}
+
+// ANALOGLINKVIEW 中 HTDayStore.SigType = 1 表示遥测。
+namespace sig_type {
+enum Value {
+    Analog = 1
+};
+}
+
+// 列与 oracle_structure.sql 中同名表一致。数值 0、空字符串表示未置或 SQL NULL。
+struct RtAnalog {
+    qint64 YCSIGNALID = 0;
+    QString YCSIGNALNAME;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+    qint64 PROPERTY = 0;
+    qint64 SIGNALGRADE = 0;
+    qint64 TYPE = 0;
+    qint64 NODEALIAID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
+    qint64 POINTID = 0;
+    qint64 ALARMAVAILBLE = 0;
+    double ALARMTOP = 0;
+    double ALARMTOPDEATH = 0;
+    double ALARMBOTTOM = 0;
+    double ALARMBOTTOMDEATH = 0;
+    qint64 ALARMGRADE = 0;
+    double ALARMHITOP = 0;
+    double ALARMHITOPDEATH = 0;
+    double ALARMLOWBOTTOM = 0;
+    double ALARMLOWBOTTOMDEATH = 0;
+    double ALARMCHANGEVALUE = 0;
+    qint64 ALARMPICID = 0;
+    qint64 ALARMFLASHFLAG = 0;
+    double PTORCT = 0;
+    double TIMESPARA = 0;
+    double ADDPARA = 0;
+    qint64 SIGUNITNAMEID = 0;
+    double SENSITY = 0;
+    qint64 CALCID = 0;
+    qint64 STOREMODE = 0;
+    qint64 STOREPERIOD = 0;
+    qint64 SEQINNODE = 0;
+    double VALUEOLD = 0;
+    double REALVALUE = 0;
+    double DVALUE = 0;
+    qint64 STATUS = 0;
+    qint64 BREAKLIMIT = 0;
+    qint64 ABNORMALTIMES = 0;
+    qint64 CURRENTTIMETAG = 0;
+    qint64 LINKCTRLID = 0;
+    double SCALE = 0;
+    double SCOPE = 0;
+    double YCMAXVALUE = 0;
+    QString YCPROPERTYNAME;
+    qint64 ALARMDELAYTIMER = 0;
+    double LOWVOLTRATING = 0;
+    qint64 CHANGELESSONFLAG = 0;
+    QString MMSVARNAME;
+    qint64 UNITLOGICID = 0;
+    qint64 FUN = 0;
+    qint64 INF = 0;
+    QString YCSN;
+    qint64 CPUADR = 0;
+    qint64 LINKYSID = 0;
+    QString SHORTADDR61850;
+};
+struct RtControl {
+    qint64 CTRLSIGNALID = 0;
+    QString CTRLSIGNALNAME;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+    qint64 NODEALIAID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
+    qint64 CLOSEPOINTID = 0;
+    qint64 TRIPPOINTID = 0;
+    qint64 STOPPOINTID = 0;
+    qint64 CONTROLTYPE = 0;
+    qint64 OPERTYPE = 0;
+    qint64 CONDITIONEXPID = 0;
+    QString CLOSEDESCRIPTION;
+    QString TRIPDESCRIPTION;
+    double SETTINGVALUE = 0;
+    qint64 CLOSESEQINNODE = 0;
+    qint64 TRIPSEQINNODE = 0;
+    qint64 STOPSEQINNODE = 0;
+    qint64 NEEDCHECKSTATE = 0;
+    qint64 NEEDWFCHECK = 0;
+    qint64 YKALLOWSTOP = 0;
+    qint64 WFINVALIDYK = 0;
+    QString MMSVARNAME;
+    qint64 CHANNELTYPE = 0;
+    qint64 UNITLOGICID = 0;
+    qint64 CLOSEFUN = 0;
+    qint64 CLOSEINF = 0;
+    qint64 TRIPFUN = 0;
+    qint64 TRIPINF = 0;
+    qint64 STOPFUN = 0;
+    qint64 STOPINF = 0;
+    qint64 CLOSECPUADR = 0;
+    qint64 TRIPCPUADR = 0;
+    qint64 STOPCPUADR = 0;
+    QString SHORTADDR61850;
+    qint64 CLOSERULEID = 0;
+    qint64 TRIPRULEID = 0;
+    QString YTSTOPMMSVARNAME;
+};
+struct RtDigital {
+    qint64 YXSIGNALID = 0;
+    QString YXSIGNALNAME;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+    qint64 PROPERTY = 0;
+    qint64 TYPE = 0;
+    qint64 NODEALIAID = 0;
+    qint64 UNITID = 0;
+    qint64 UNITMODELID = 0;
+    qint64 POINTTYPE = 0;
+    qint64 POINTID = 0;
+    qint64 CLOSEPOINTID = 0;
+    qint64 OPENPOINTID = 0;
+    qint64 CTRLBYTE = 0;
+    qint64 ALARMFLAGOPEN = 0;
+    qint64 ALARMFLAGCLOSE = 0;
+    qint64 ALARMOPENPICID = 0;
+    qint64 ALARMCLOSEPICID = 0;
+    QString ALARMOPENMSG;
+    QString ALARMCLOSEMSG;
+    qint64 LINKCTRLID = 0;
+    qint64 CALCID = 0;
+    qint64 SEQINNODE = 0;
+    qint64 CLOSESEQINNODE = 0;
+    qint64 OPENSEQINNODE = 0;
+    qint64 VALUEOLD = 0;
+    qint64 REALVALUE = 0;
+    qint64 DVALUE = 0;
+    qint64 STATUS = 0;
+    qint64 ABNORMALTIMES = 0;
+    qint64 CURRENTTIMETAG = 0;
+    qint64 ALWAYSONOFF = 0;
+    qint64 OPENALWAYSONOFF = 0;
+    qint64 CLOSEALWAYSONOFF = 0;
+    QString ALARMCLOSECLOSEMSG;
+    QString ALARMOPENOPENMSG;
+    qint64 FILTERCOS = 0;
+    qint64 FILTERSOE = 0;
+    qint64 REALARMFLAG = 0;
+    qint64 SMSSENDFLAG = 0;
+    qint64 KEEPFROMCLOSETOOTHER = 0;
+    qint64 KEEPFROMOPENTOOTHER = 0;
+    qint64 SETVALUE = 0;
+    qint64 WFSTATUS = 0;
+    qint64 ALARMSIGNALTYPE = 0;
+    qint64 ALARMDELAYTIMER = 0;
+    qint64 ALARMTRIGGER = 0;
+    qint64 NOFILTERSETTINGCOUNT = 0;
+    qint64 COUNTSHOWLINKYCID = 0;
+    qint64 DELAYALARMONFLAG = 0;
+    qint64 FILTERALARMONFLAG = 0;
+    qint64 RELATIONFAULTYX = 0;
+    qint64 SPECCOMPSIGID = 0;
+    QString MMSVARNAME;
+    qint64 UNITLOGICID = 0;
+    qint64 FUN = 0;
+    qint64 INF = 0;
+    qint64 CLOSEFUN = 0;
+    qint64 CLOSEINF = 0;
+    qint64 OPENFUN = 0;
+    qint64 OPENINF = 0;
+    qint64 CPUADR = 0;
+    qint64 CLOSECPUADR = 0;
+    qint64 OPENCPUADR = 0;
+    QString SHORTADDR61850;
+};
+
+// 调用方把原始码换到与限值相同的工程量。applyAnalog 不再次换算。
+// SCALE 与 SCOPE 都不为 0 时先做量程换算；TIMESPARA、PTORCT 为 0 时跳过相乘。
+inline double engineerFromRaw(const RtAnalog& row, double raw)
+{
+    double value = raw;
+    if (row.SCALE != 0.0 && row.SCOPE != 0.0) {
+        value = raw * row.SCALE / row.SCOPE;
+    }
+    if (row.TIMESPARA != 0.0) {
+        value *= row.TIMESPARA;
+    }
+    value += row.ADDPARA;
+    if (row.PTORCT != 0.0) {
+        value *= row.PTORCT;
+    }
+    return value;
+}
+
+// 本运行逻辑读取的 SYSINFOTABLE 列。OPERTIMEOUT 单位是秒，库默认 15。
+struct SysInfo {
+    qint64 OPERTIMEOUT = 15;
+    qint64 REMOTELOCALLOCK = 0;
+    qint64 WFLOCK = 0;
+    qint64 YKOPERCHECK = 0;
+    qint64 YKMON = 0;
+    qint64 YTYKOPERPERSONCHECK = 1;
+    qint64 YTYKMONPERSONCHECK = 1;
+    qint64 FORCEOPENORCLOSECHECK = 1;
+};
+
+struct DigitalSample {
+    bool hasValue = false;
+    qint64 REALVALUE = 0;
+    bool hasStatus = false;
+    qint64 STATUS = 0;
+    qint64 timeMs = 0;
+    bool soe = false;
+};
+
+struct AnalogSample {
+    bool hasValue = false;
+    double REALVALUE = 0;
+    bool hasStatus = false;
+    qint64 STATUS = 0;
+    qint64 timeMs = 0;
+};
+
+struct ControlCommand {
+    qint64 CTRLSIGNALID = 0;
+    qint64 OPERTYPE = oper_type::Close;
+    bool hasOperValue = false;
+    double OPERVALUE = 0;
+    bool hasDigital = false;
+    qint64 REALVALUE = 0;
+    bool wfAvailable = true;
+    bool wfCheckPassed = false;
+    bool conditionPassed = false;
+    bool operatorChecked = false;
+    bool supervisorChecked = false;
+    bool force = false;
+};
+
+// 输出沿 HTCOSLOG 已有列。不携带站名、间隔名、设备名。
+struct HtCosLog {
+    qint64 LOCALID = 0;
+    qint64 REMOTEID = 0;
+    qint64 YXID = 0;
+    QString YXNAME;
+    qint64 OLDVALUE = 0;
+    qint64 NEWVALUE = 0;
+    qint64 STARTTIME = 0;
+    qint64 MSEC = 0;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+    qint64 FLAGACK = 0;
+};
+
+// 输出沿 HTSOELOG 已有列。
+struct HtSoeLog {
+    qint64 LOCALID = 0;
+    qint64 REMOTEID = 0;
+    qint64 YXID = 0;
+    QString YXNAME;
+    qint64 VALUETYPE = 0;
+    QString EVENTNAME;
+    qint64 STARTTIME = 0;
+    qint64 STARTMS = 0;
+    qint64 FLAGACK = 0;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+};
+
+// 输出沿 HTBREAKLIMITLOG 已有列。RECOVERD 保持库中的拼写。
+// RECOVERD 为 0 且 ENDTIME 为 0 时，ENDTIME 表示 SQL NULL。
+struct HtBreakLimitLog {
+    qint64 LOCALID = 0;
+    qint64 REMOTEID = 0;
+    qint64 SIGTYPE = sig_type::Analog;
+    qint64 SIGNALID = 0;
+    QString SIGNALNAME;
+    qint64 BREAKLIMITTYPE = break_limit::Normal;
+    qint64 STARTTIME = 0;
+    qint64 ENDTIME = 0;
+    double LIMITVALUE = 0;
+    double BREAKVALUE = 0;
+    qint64 RECOVERD = 0;
+    qint64 FLAGACK = 0;
+    qint64 SITEID = 0;
+    qint64 BAYID = 0;
+    qint64 EQUIPID = 0;
+    double RECOVERVALUE = 0;
+};
+
+// 一次操作的返回，字段沿 HTOPERATIONLOG。ok 只表示本次调用是否接受，不是表列。
+struct HtOperationLog {
+    bool ok = false;
+    qint64 LOCALID = 0;
+    qint64 REMOTEID = 0;
+    qint64 CTRLSIGID = 0;
+    QString CTRLSIGNAME;
+    qint64 CTRLTYPE = 0;
+    qint64 OPERTYPE = 0;
+    double OPERVALUE = 0;
+    qint64 STARTTIME = 0;
+    QString OPERATIONRESULT;
+    qint64 FLAGACK = 0;
+};
+
+struct DigitalUpdateResult {
+    bool found = false;
+    bool valueChanged = false;
+    RtDigital row;
+    QVector<HtCosLog> cos;
+    QVector<HtSoeLog> soe;
+};
+
+struct AnalogUpdateResult {
+    bool found = false;
+    bool valueChanged = false;
+    RtAnalog row;
+    QVector<HtBreakLimitLog> limits;
+};
+
+struct ScadaEvents {
+    QVector<HtCosLog> cos;
+    QVector<HtSoeLog> soe;
+    QVector<HtBreakLimitLog> limits;
+    QVector<HtOperationLog> controls;
+};
+
+}  // namespace scada
+}  // namespace arp
+
+#endif

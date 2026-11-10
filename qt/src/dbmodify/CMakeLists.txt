@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.5)
+
+# 只有本目录作为顶层工程配置时才调用 project()。
+# 被 add_subdirectory 接入时不得再嵌套一层工程。
+set(ARP_DBMODIFY_STANDALONE OFF)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(ARP_DBMODIFY_STANDALONE ON)
+    project(arp_dbmodify LANGUAGES CXX)
+endif()
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Qt5 REQUIRED COMPONENTS Core)
+
+add_library(arp_dbmodify STATIC
+    src/dbmodifyserver.cpp
+)
+
+target_include_directories(arp_dbmodify
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(arp_dbmodify
+    PUBLIC
+        Qt5::Core
+)
+
+set_target_properties(arp_dbmodify PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+if(ARP_DBMODIFY_STANDALONE)
+    add_executable(arp_dbmodify_sync_check src/sync_check.cpp)
+    target_link_libraries(arp_dbmodify_sync_check PRIVATE arp_dbmodify)
+    set_target_properties(arp_dbmodify_sync_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+endif()

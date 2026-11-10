@@ -1,0 +1,108 @@
+#include "studio_i18n.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QEvent>
+#include <QFile>
+#include <QSettings>
+#include <QWidget>
+
+namespace {
+
+StudioI18n* g_i18n = nullptr;
+
+const char* kLanguageKey = "ui/language";
+
+QStringList catalogDirectories() {
+    QStringList dirs;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    dirs << QDir(appDir).filePath(QLatin1String("i18n"));
+    dirs << appDir;
+    QStringList starts;
+    starts << QDir::currentPath() << appDir;
+    for (int s = 0; s < starts.size(); ++s) {
+        QDir dir(starts.at(s));
+        for (int i = 0; i < 8; ++i) {
+            const QString candidate = dir.filePath(QLatin1String("qt/i18n"));
+            if (QFile::exists(QDir(candidate).filePath(QLatin1String("arp3000_zh_CN.qm")))
+                || QFile::exists(QDir(candidate).filePath(QLatin1String("arp3000_en_US.qm")))) {
+                dirs << candidate;
+            }
+            if (!dir.cdUp()) {
+                break;
+            }
+        }
+    }
+    return dirs;
+}
+
+void notifyLanguageChange() {
+    const QWidgetList tops = QApplication::topLevelWidgets();
+    for (int i = 0; i < tops.size(); ++i) {
+        QEvent event(QEvent::LanguageChange);
+        QApplication::sendEvent(tops.at(i), &event);
+    }
+}
+
+}  // namespace
+
+void StudioI18n::install(QCoreApplication* app) {
+    if (g_i18n != nullptr || app == nullptr) {
+        return;
+    }
+    g_i18n = new StudioI18n(app);
+    QSettings settings;
+    const QString stored = settings.value(QLatin1String(kLanguageKey), QLatin1String("zh_CN")).toString();
+    g_i18n->setLanguage(stored);
+}
+
+StudioI18n* StudioI18n::instance() {
+    return g_i18n;
+}
+
+StudioI18n::StudioI18n(QObject* parent)
+    : QObject(parent),
+      m_language(QLatin1String("zh_CN")) {
+}
+
+QString StudioI18n::language() const {
+    return m_language;
+}
+
+QString StudioI18n::normalize(const QString& code) const {
+    if (code == QLatin1String("en_US")) {
+        return QLatin1String("en_US");
+    }
+    return QLatin1String("zh_CN");
+}
+
+bool StudioI18n::loadCatalog(const QString& code) {
+    const QString base = QLatin1String("arp3000_") + code;
+    const QStringList dirs = catalogDirectories();
+    for (int i = 0; i < dirs.size(); ++i) {
+        if (m_translator.load(base, dirs.at(i))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool StudioI18n::setLanguage(const QString& code) {
+    const QString normalized = normalize(code);
+    QCoreApplication* app = QCoreApplication::instance();
+    if (app != nullptr) {
+        app->removeTranslator(&m_translator);
+    }
+    const bool loaded = loadCatalog(normalized);
+    m_language = normalized;
+    QSettings settings;
+    settings.setValue(QLatin1String(kLanguageKey), m_language);
+    settings.sync();
+    if (loaded && app != nullptr) {
+        app->installTranslator(&m_translator);
+    } else {
+        notifyLanguageChange();
+    }
+    return loaded;
+}

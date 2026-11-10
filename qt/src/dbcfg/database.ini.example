@@ -1,0 +1,12 @@
+; 驱动取值：mysql、oracle、dameng。换驱动时同时改 library。
+; 程序按 library 加载驱动，找不到该库或接口不符时直接失败，不改试其他库。
+; 口令不写在本文件中，只从环境变量 ARP_DB_PASSWORD 读取。
+; host、database、user 由部署时填写。port 为 0 表示打开时不指定端口。
+
+driver=mysql
+library=arp_db_mysql
+host=
+port=0
+database=
+user=
+password_env=ARP_DB_PASSWORD

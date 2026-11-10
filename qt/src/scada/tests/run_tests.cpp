@@ -1,0 +1,544 @@
+#include "arp/scada/quality.h"
+#include "arp/scada/runtime.h"
+
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QTimer>
+
+#include <cstdio>
+
+namespace {
+
+int g_fails = 0;
+
+void check(bool ok, const char* expr, int line)
+{
+    if (!ok) {
+        std::fprintf(stderr, "FAIL %d %s\n", line, expr);
+        ++g_fails;
+    }
+}
+
+#define CHECK(expr) check(static_cast<bool>(expr), #expr, __LINE__)
+
+QString zh(const char* text)
+{
+    return QString::fromUtf8(text);
+}
+
+arp::scada::SysInfo openGate()
+{
+    arp::scada::SysInfo info;
+    info.YTYKOPERPERSONCHECK = 0;
+    info.YTYKMONPERSONCHECK = 0;
+    info.YKOPERCHECK = 0;
+    info.YKMON = 0;
+    info.OPERTIMEOUT = 15;
+    info.REMOTELOCALLOCK = 0;
+    info.WFLOCK = 0;
+    info.FORCEOPENORCLOSECHECK = 1;
+    return info;
+}
+
+arp::scada::ControlCommand closeCmd(qint64 id)
+{
+    arp::scada::ControlCommand command;
+    command.CTRLSIGNALID = id;
+    command.OPERTYPE = arp::scada::oper_type::Close;
+    command.operatorChecked = true;
+    command.supervisorChecked = true;
+    command.conditionPassed = true;
+    command.wfAvailable = true;
+    command.wfCheckPassed = true;
+    return command;
+}
+
+void testEngineer()
+{
+    using namespace arp::scada;
+    RtAnalog row;
+    row.SCALE = 10;
+    row.SCOPE = 200;
+    row.TIMESPARA = 2;
+    row.ADDPARA = 1;
+    row.PTORCT = 3;
+    CHECK(engineerFromRaw(row, 100) == 33);
+    row.SCOPE = 0;
+    row.TIMESPARA = 0;
+    row.PTORCT = 0;
+    row.ADDPARA = 4;
+    CHECK(engineerFromRaw(row, 100) == 104);
+}
+
+void testDigitalChange()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(1000);
+    RtDigital row;
+    row.YXSIGNALID = 5;
+    row.YXSIGNALNAME = zh("yx-5");
+    row.SITEID = 1;
+    row.BAYID = 2;
+    row.EQUIPID = 3;
+    runtime.setDigital(row);
+
+    DigitalSample sample;
+    sample.hasValue = true;
+    sample.REALVALUE = yx_value::Open;
+    sample.timeMs = 1000;
+    DigitalUpdateResult first = runtime.applyDigital(5, sample);
+    CHECK(first.found);
+    CHECK(!first.valueChanged);
+    CHECK(first.cos.isEmpty());
+    CHECK(runtime.digital(5).REALVALUE == yx_value::Open);
+
+    sample.REALVALUE = yx_value::Close;
+    sample.timeMs = 2000;
+    DigitalUpdateResult second = runtime.applyDigital(5, sample);
+    CHECK(second.valueChanged);
+    CHECK(second.cos.size() == 1);
+    CHECK(second.cos.at(0).YXID == 5);
+    CHECK(second.cos.at(0).OLDVALUE == yx_value::Open);
+    CHECK(second.cos.at(0).NEWVALUE == yx_value::Close);
+    CHECK(second.cos.at(0).MSEC == 0);
+    CHECK(second.cos.at(0).SITEID == 1);
+    CHECK(runtime.digital(5).VALUEOLD == yx_value::Open);
+    CHECK(runtime.digital(5).DVALUE == 1);
+
+    sample.hasStatus = true;
+    sample.STATUS = quality::Invalid;
+    sample.REALVALUE = yx_value::Open;
+    sample.timeMs = 3000;
+    DigitalUpdateResult blocked = runtime.applyDigital(5, sample);
+    CHECK(blocked.cos.isEmpty());
+    CHECK(runtime.digital(5).REALVALUE == yx_value::Close);
+    CHECK((runtime.digital(5).STATUS & quality::Invalid) != 0);
+
+    RtDigital kept;
+    kept.YXSIGNALID = 6;
+    kept.STATUS = 0x1000;
+    runtime.setDigital(kept);
+    DigitalSample qualityOnly;
+    qualityOnly.hasStatus = true;
+    qualityOnly.STATUS = quality::Invalid;
+    qualityOnly.timeMs = 3000;
+    runtime.applyDigital(6, qualityOnly);
+    CHECK(runtime.digital(6).STATUS == (0x1000 | quality::Invalid));
+
+    RtDigital filtered;
+    filtered.YXSIGNALID = 7;
+    filtered.FILTERCOS = 1;
+    runtime.setDigital(filtered);
+    DigitalSample seed;
+    seed.hasValue = true;
+    seed.REALVALUE = yx_value::Open;
+    seed.timeMs = 4000;
+    runtime.applyDigital(7, seed);
+    seed.REALVALUE = yx_value::Close;
+    seed.timeMs = 5000;
+    DigitalUpdateResult hidden = runtime.applyDigital(7, seed);
+    CHECK(hidden.valueChanged);
+    CHECK(hidden.cos.isEmpty());
+    CHECK(runtime.digital(7).REALVALUE == yx_value::Close);
+}
+
+void testDigitalDebounceAndAlways()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(1000);
+    RtDigital row;
+    row.YXSIGNALID = 8;
+    row.CURRENTTIMETAG = 1000;
+    row.REALVALUE = yx_value::Open;
+    row.KEEPFROMOPENTOOTHER = 5;
+    row.ALWAYSONOFF = 1;
+    row.OPENALWAYSONOFF = 10;
+    runtime.setDigital(row);
+
+    DigitalSample sample;
+    sample.hasValue = true;
+    sample.REALVALUE = yx_value::Close;
+    sample.timeMs = 1000;
+    runtime.applyDigital(8, sample);
+    CHECK(runtime.digital(8).REALVALUE == yx_value::Open);
+
+    runtime.setNowMs(5999);
+    ScadaEvents early = runtime.poll();
+    CHECK(early.cos.isEmpty());
+    CHECK(runtime.digital(8).REALVALUE == yx_value::Open);
+
+    runtime.setNowMs(6000);
+    ScadaEvents due = runtime.poll();
+    CHECK(due.cos.size() == 1);
+    CHECK(due.cos.at(0).OLDVALUE == yx_value::Open);
+    CHECK(due.cos.at(0).NEWVALUE == yx_value::Close);
+    CHECK(runtime.digital(8).REALVALUE == yx_value::Close);
+
+    RtDigital held;
+    held.YXSIGNALID = 9;
+    held.CURRENTTIMETAG = 1000;
+    held.REALVALUE = yx_value::Open;
+    held.ALWAYSONOFF = 1;
+    held.OPENALWAYSONOFF = 10;
+    ScadaRuntime dwell;
+    dwell.setNowMs(1000);
+    dwell.setDigital(held);
+    CHECK(dwell.poll().cos.isEmpty());
+    CHECK(dwell.digital(9).ABNORMALTIMES == 0);
+    dwell.setNowMs(11000);
+    dwell.poll();
+    CHECK(dwell.digital(9).ABNORMALTIMES == 1);
+    dwell.setNowMs(20000);
+    dwell.poll();
+    CHECK(dwell.digital(9).ABNORMALTIMES == 1);
+}
+
+void testAnalogLimit()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(1000);
+    RtAnalog row;
+    row.YCSIGNALID = 11;
+    row.YCSIGNALNAME = zh("yc-11");
+    row.ALARMAVAILBLE = 1;
+    row.ALARMTOP = 100;
+    row.ALARMTOPDEATH = 5;
+    row.SITEID = 4;
+    row.BAYID = 5;
+    row.EQUIPID = 6;
+    runtime.setAnalog(row);
+
+    AnalogSample sample;
+    sample.hasValue = true;
+    sample.REALVALUE = 99;
+    sample.timeMs = 1000;
+    AnalogUpdateResult below = runtime.applyAnalog(11, sample);
+    CHECK(below.found);
+    CHECK(below.limits.isEmpty());
+    CHECK(runtime.analog(11).BREAKLIMIT == break_limit::Normal);
+
+    sample.REALVALUE = 100;
+    sample.timeMs = 2000;
+    AnalogUpdateResult high = runtime.applyAnalog(11, sample);
+    CHECK(high.limits.size() == 1);
+    CHECK(high.limits.at(0).BREAKLIMITTYPE == break_limit::Top);
+    CHECK(high.limits.at(0).LIMITVALUE == 100);
+    CHECK(high.limits.at(0).BREAKVALUE == 100);
+    CHECK(high.limits.at(0).RECOVERD == 0);
+    CHECK(high.limits.at(0).SIGTYPE == sig_type::Analog);
+    CHECK(runtime.analog(11).BREAKLIMIT == break_limit::Top);
+
+    sample.REALVALUE = 96;
+    sample.timeMs = 3000;
+    AnalogUpdateResult held = runtime.applyAnalog(11, sample);
+    CHECK(held.limits.isEmpty());
+    CHECK(runtime.analog(11).BREAKLIMIT == break_limit::Top);
+
+    sample.REALVALUE = 94;
+    sample.timeMs = 4000;
+    AnalogUpdateResult back = runtime.applyAnalog(11, sample);
+    CHECK(back.limits.size() == 1);
+    CHECK(back.limits.at(0).RECOVERD == 1);
+    CHECK(back.limits.at(0).BREAKLIMITTYPE == break_limit::Top);
+    CHECK(back.limits.at(0).ENDTIME == 4000);
+    CHECK(runtime.analog(11).BREAKLIMIT == break_limit::Normal);
+
+    RtAnalog low = row;
+    low.YCSIGNALID = 12;
+    low.ALARMTOP = 0;
+    low.ALARMTOPDEATH = 0;
+    low.ALARMBOTTOM = 10;
+    low.ALARMBOTTOMDEATH = 2;
+    runtime.setAnalog(low);
+    sample.REALVALUE = 10;
+    sample.timeMs = 5000;
+    AnalogUpdateResult bottom = runtime.applyAnalog(12, sample);
+    CHECK(bottom.limits.size() == 1);
+    CHECK(bottom.limits.at(0).BREAKLIMITTYPE == break_limit::Bottom);
+
+    RtAnalog off = row;
+    off.YCSIGNALID = 13;
+    off.ALARMAVAILBLE = 0;
+    runtime.setAnalog(off);
+    sample.REALVALUE = 1000;
+    sample.timeMs = 6000;
+    AnalogUpdateResult silent = runtime.applyAnalog(13, sample);
+    CHECK(silent.limits.isEmpty());
+    CHECK(runtime.analog(13).REALVALUE == 1000);
+    CHECK(runtime.analog(13).BREAKLIMIT == break_limit::Normal);
+
+    RtAnalog hihi = row;
+    hihi.YCSIGNALID = 14;
+    hihi.ALARMHITOP = 120;
+    hihi.ALARMHITOPDEATH = 5;
+    runtime.setAnalog(hihi);
+    sample.REALVALUE = 120;
+    sample.timeMs = 7000;
+    AnalogUpdateResult topTop = runtime.applyAnalog(14, sample);
+    CHECK(topTop.limits.size() == 1);
+    CHECK(topTop.limits.at(0).BREAKLIMITTYPE == break_limit::HiTop);
+    CHECK(runtime.analog(14).BREAKLIMIT == break_limit::HiTop);
+}
+
+void testAnalogDelayChangeAndQuality()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(5000);
+    RtAnalog row;
+    row.YCSIGNALID = 21;
+    row.ALARMAVAILBLE = 1;
+    row.ALARMTOP = 100;
+    row.ALARMDELAYTIMER = 10;
+    row.ALARMCHANGEVALUE = 5;
+    row.SENSITY = 1;
+    row.YCMAXVALUE = 1000;
+    runtime.setAnalog(row);
+
+    AnalogSample sample;
+    sample.hasValue = true;
+    sample.REALVALUE = 10;
+    sample.timeMs = 5000;
+    runtime.applyAnalog(21, sample);
+    sample.REALVALUE = 10.4;
+    sample.timeMs = 5100;
+    AnalogUpdateResult tiny = runtime.applyAnalog(21, sample);
+    CHECK(!tiny.valueChanged);
+    CHECK(runtime.analog(21).REALVALUE == 10);
+
+    sample.REALVALUE = 16;
+    sample.timeMs = 5200;
+    AnalogUpdateResult jump = runtime.applyAnalog(21, sample);
+    CHECK(jump.valueChanged);
+    CHECK(jump.limits.size() == 1);
+    CHECK(jump.limits.at(0).BREAKLIMITTYPE == break_limit::Change);
+    CHECK(runtime.analog(21).BREAKLIMIT == break_limit::Normal);
+
+    sample.REALVALUE = 130;
+    sample.timeMs = 5300;
+    AnalogUpdateResult pending = runtime.applyAnalog(21, sample);
+    bool levelPending = false;
+    for (int i = 0; i < pending.limits.size(); ++i) {
+        if (pending.limits.at(i).BREAKLIMITTYPE == break_limit::Top) {
+            levelPending = true;
+        }
+    }
+    CHECK(!levelPending);
+    CHECK(runtime.analog(21).BREAKLIMIT == break_limit::Normal);
+    runtime.setNowMs(5300 + 9999);
+    CHECK(runtime.poll().limits.isEmpty());
+    runtime.setNowMs(5300 + 10000);
+    ScadaEvents due = runtime.poll();
+    CHECK(due.limits.size() == 1);
+    CHECK(due.limits.at(0).BREAKLIMITTYPE == break_limit::Top);
+    CHECK(runtime.analog(21).BREAKLIMIT == break_limit::Top);
+
+    RtAnalog overflow;
+    overflow.YCSIGNALID = 22;
+    overflow.ALARMAVAILBLE = 1;
+    overflow.ALARMTOP = 10;
+    overflow.YCMAXVALUE = 100;
+    runtime.setAnalog(overflow);
+    AnalogSample hot;
+    hot.hasValue = true;
+    hot.REALVALUE = 150;
+    hot.timeMs = 8000;
+    AnalogUpdateResult over = runtime.applyAnalog(22, hot);
+    CHECK(over.limits.isEmpty());
+    CHECK(runtime.analog(22).REALVALUE == 150);
+    CHECK((runtime.analog(22).STATUS & quality::Overflow) != 0);
+    CHECK(runtime.analog(22).BREAKLIMIT == break_limit::Normal);
+}
+
+void testControl()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.setNowMs(1000);
+    RtControl row;
+    row.CTRLSIGNALID = 7;
+    row.CTRLSIGNALNAME = zh("ctrl-7");
+    row.CONTROLTYPE = 1;
+    row.CLOSEPOINTID = 11;
+    row.TRIPPOINTID = 12;
+    row.STOPPOINTID = 13;
+    row.YKALLOWSTOP = 0;
+    row.SETTINGVALUE = 2.5;
+    runtime.setControl(row);
+
+    ControlCommand command = closeCmd(7);
+    HtOperationLog selected = runtime.select(command);
+    CHECK(selected.ok);
+    CHECK(selected.OPERATIONRESULT == zh("选择成功"));
+    CHECK(selected.CTRLSIGID == 7);
+    CHECK(selected.CTRLTYPE == 1);
+    CHECK(selected.OPERVALUE == 2.5);
+    CHECK(runtime.controlPhase(7) == control_phase::Selected);
+    CHECK(runtime.control(7).OPERTYPE == oper_type::Close);
+
+    HtOperationLog again = runtime.select(command);
+    CHECK(!again.ok);
+    CHECK(again.OPERATIONRESULT == zh("已在选择或执行"));
+
+    command.OPERTYPE = oper_type::Trip;
+    HtOperationLog mismatch = runtime.execute(command);
+    CHECK(!mismatch.ok);
+    CHECK(mismatch.OPERATIONRESULT == zh("操作类型不一致"));
+    CHECK(runtime.controlPhase(7) == control_phase::Selected);
+
+    command.OPERTYPE = oper_type::Close;
+    HtOperationLog issued = runtime.execute(command);
+    CHECK(issued.ok);
+    CHECK(issued.OPERATIONRESULT == zh("执行已下发"));
+    CHECK(runtime.controlPhase(7) == control_phase::Executing);
+
+    HtOperationLog confirmed = runtime.confirm(7, true);
+    CHECK(confirmed.ok);
+    CHECK(confirmed.OPERATIONRESULT == zh("执行成功"));
+    CHECK(runtime.controlPhase(7) == control_phase::Idle);
+
+    command.OPERTYPE = oper_type::Stop;
+    HtOperationLog stopped = runtime.select(command);
+    CHECK(!stopped.ok);
+    CHECK(stopped.OPERATIONRESULT == zh("急停未允许"));
+
+    row.YKALLOWSTOP = 1;
+    row.NEEDCHECKSTATE = 1;
+    runtime.setControl(row);
+    command = closeCmd(7);
+    command.hasDigital = true;
+    command.REALVALUE = yx_value::Close;
+    HtOperationLog sameState = runtime.select(command);
+    CHECK(!sameState.ok);
+    CHECK(sameState.OPERATIONRESULT == zh("状态不需操作"));
+    command.REALVALUE = yx_value::Open;
+    CHECK(runtime.select(command).ok);
+    command.REALVALUE = yx_value::Close;
+    HtOperationLog executeState = runtime.execute(command);
+    CHECK(!executeState.ok);
+    CHECK(runtime.controlPhase(7) == control_phase::Selected);
+    CHECK(runtime.cancel(command).ok);
+    CHECK(runtime.controlPhase(7) == control_phase::Idle);
+
+    row.NEEDCHECKSTATE = 0;
+    row.NEEDWFCHECK = 1;
+    row.WFINVALIDYK = 0;
+    runtime.setControl(row);
+    command = closeCmd(7);
+    command.wfCheckPassed = false;
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("五防校验未过"));
+    command.wfAvailable = false;
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("五防无效"));
+    row.WFINVALIDYK = 1;
+    runtime.setControl(row);
+    CHECK(runtime.select(command).ok);
+    runtime.cancel(command);
+
+    SysInfo locked = openGate();
+    locked.REMOTELOCALLOCK = 1;
+    runtime.setSysInfo(locked);
+    command = closeCmd(7);
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("就地闭锁"));
+    locked.REMOTELOCALLOCK = 0;
+    locked.WFLOCK = 1;
+    runtime.setSysInfo(locked);
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("五防闭锁"));
+
+    ScadaRuntime plain;
+    plain.setNowMs(1000);
+    RtControl bare;
+    bare.CTRLSIGNALID = 8;
+    plain.setControl(bare);
+    ControlCommand bareCmd = closeCmd(8);
+    bareCmd.operatorChecked = false;
+    CHECK(plain.select(bareCmd).OPERATIONRESULT == zh("未经操作人确认"));
+}
+
+void testControlTimeout()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.setNowMs(1000);
+    RtControl row;
+    row.CTRLSIGNALID = 30;
+    row.YKALLOWSTOP = 1;
+    runtime.setControl(row);
+    ControlCommand command = closeCmd(30);
+    CHECK(runtime.select(command).ok);
+    runtime.setNowMs(15999);
+    CHECK(runtime.poll().controls.isEmpty());
+    CHECK(runtime.controlPhase(30) == control_phase::Selected);
+    runtime.setNowMs(16000);
+    ScadaEvents due = runtime.poll();
+    CHECK(due.controls.size() == 1);
+    CHECK(!due.controls.at(0).ok);
+    CHECK(due.controls.at(0).OPERATIONRESULT == zh("选择超时"));
+    CHECK(due.controls.at(0).CTRLSIGID == 30);
+    CHECK(runtime.controlPhase(30) == control_phase::Idle);
+
+    CHECK(runtime.select(command).ok);
+    runtime.setNowMs(5000);
+    CHECK(runtime.execute(command).ok);
+    runtime.setNowMs(19999);
+    CHECK(runtime.controlPhase(30) == control_phase::Executing);
+    runtime.setNowMs(20000);
+    ScadaEvents executeDue = runtime.poll();
+    CHECK(executeDue.controls.size() == 1);
+    CHECK(executeDue.controls.at(0).OPERATIONRESULT == zh("执行超时"));
+    CHECK(runtime.controlPhase(30) == control_phase::Idle);
+
+    CHECK(!runtime.execute(command).ok);
+    CHECK(runtime.execute(command).OPERATIONRESULT == zh("未选择"));
+}
+
+void testControlTimer()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.useSystemClock();
+    runtime.setOperTimeoutOverrideMs(40);
+    RtControl row;
+    row.CTRLSIGNALID = 3;
+    runtime.setControl(row);
+    ControlCommand command = closeCmd(3);
+    CHECK(runtime.select(command).ok);
+    CHECK(runtime.controlPhase(3) == control_phase::Selected);
+
+    QEventLoop loop;
+    bool timed = false;
+    QObject::connect(&runtime, &ScadaRuntime::controlTimedOut, &loop, [&](qint64 id) {
+        timed = id == 3;
+        loop.quit();
+    });
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    loop.exec();
+    CHECK(timed);
+    CHECK(runtime.controlPhase(3) == control_phase::Idle);
+}
+
+}  // namespace
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    testEngineer();
+    testDigitalChange();
+    testDigitalDebounceAndAlways();
+    testAnalogLimit();
+    testAnalogDelayChangeAndQuality();
+    testControl();
+    testControlTimeout();
+    testControlTimer();
+    if (g_fails != 0) {
+        std::fprintf(stderr, "failures=%d\n", g_fails);
+        return 1;
+    }
+    std::printf("ok\n");
+    return 0;
+}

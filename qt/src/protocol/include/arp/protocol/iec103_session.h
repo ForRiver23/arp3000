@@ -1,0 +1,127 @@
+#ifndef ARP_PROTOCOL_IEC103_SESSION_H
+#define ARP_PROTOCOL_IEC103_SESSION_H
+
+#include "arp/protocol/cp56time.h"
+#include "arp/protocol/session.h"
+
+namespace arp {
+namespace protocol {
+
+enum Iec103FrameKind {
+    Iec103FrameNone = 0,
+    Iec103FrameSingle = 1,
+    Iec103FrameFixed = 2,
+    Iec103FrameVariable = 3
+};
+
+enum Iec103Type {
+    Iec103TimeTagged = 1,             // 遥信，FUN/INF = RTDIGITAL.FUN / INF
+    Iec103TimeTaggedRelative = 2,     // 保护事件，FUN/INF = RTDIGITAL.FUN / INF
+    Iec103TimeSync = 6,               // 对时
+    Iec103GeneralInterrogation = 7,   // 总召唤
+    Iec103InterrogationEnd = 8,
+    Iec103Measurand = 9,              // 遥测，FUN/INF = RTANALOG.FUN / INF
+    Iec103GeneralCommand = 20         // 一般命令，FUN/INF = RTCONTROL 的 CLOSE/TRIP/STOP
+};
+
+// 主站功能码。非平衡链路，控制域 bit7 保持 0。
+enum Iec103PrimaryFc {
+    Iec103FcReset = 0,
+    Iec103FcUserData = 3,
+    Iec103FcRequestLinkStatus = 9,
+    Iec103FcClass1 = 10,  // 分类数据：一级用户数据
+    Iec103FcClass2 = 11   // 分类数据：二级用户数据
+};
+
+struct Iec103Frame {
+    SessionError error;
+    Iec103FrameKind kind;
+    quint8 control;
+    quint8 linkAddress;
+    bool prm;
+    bool fcbOrAcd;
+    bool fcvOrDfc;
+    quint8 functionCode;
+    QByteArray asdu;
+    int typeId;
+    quint8 vsq;
+    quint8 cot;
+    quint8 commonAddress;
+    int fun;
+    int inf;
+    PointRole role;
+    int dpi;
+    int scn;
+    int measurand;
+    bool measurandValid;
+    bool measurandOverflow;
+    bool measurandError;
+    quint16 relativeTime;
+    quint16 faultNumber;
+    quint8 sinOrRii;
+    bool hasCp32;
+    bool hasCp56;
+    int hour;
+    int minute;
+    int millisecond;
+    bool timeInvalid;
+    QDateTime absoluteTime;
+
+    Iec103Frame();
+};
+
+// IEC 60870-5-103 串口会话。FT1.2 固定帧和可变帧，链路地址 1 字节，算术和校验。
+class Iec103Session : public Session {
+public:
+    explicit Iec103Session(const ProtocolName& name);
+
+    void setLinkAddress(quint8 address);
+    void setCommonAddress(quint8 address);
+    quint8 linkAddress() const;
+    quint8 commonAddress() const;
+
+    static SessionError buildFixedFrame(quint8 linkAddress, quint8 control, QByteArray* out);
+    static SessionError buildVariableFrame(quint8 linkAddress, quint8 control, const QByteArray& asdu, QByteArray* out);
+
+    SessionError encodeRequestLinkStatus(qint64 nowMs, QByteArray* out);
+    SessionError encodeResetLink(qint64 nowMs, QByteArray* out);
+    // dataClass 为 1 或 2，对应一级、二级用户数据召唤。
+    SessionError encodeClassPoll(int dataClass, qint64 nowMs, QByteArray* out);
+    SessionError encodeGeneralInterrogation(quint8 scn, qint64 nowMs, QByteArray* out);
+    SessionError encodeTimeSync(const QDateTime& time, qint64 nowMs, QByteArray* out);
+    // fun/inf 取 RTCONTROL.CLOSEFUN/CLOSEINF、TRIPFUN/TRIPINF 或 STOPFUN/STOPINF。
+    SessionError encodeGeneralCommand(int fun, int inf, quint8 dco, quint8 rii, qint64 nowMs, QByteArray* out);
+
+    SessionError encodeSecondaryFixed(quint8 functionCode, bool acd, bool dfc, QByteArray* out);
+    SessionError encodeDigitalStatus(int fun, int inf, quint8 dpi, const QDateTime& time, quint8 sin, quint8 cot, QByteArray* out);
+    SessionError encodeProtectionEvent(int fun, int inf, quint8 dpi, quint16 relativeTime, quint16 faultNumber,
+                                       const QDateTime& time, quint8 sin, quint8 cot, QByteArray* out);
+    SessionError encodeAnalog(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out);
+    SessionError encodeInterrogationEnd(quint8 scn, quint8 cot, QByteArray* out);
+
+    SessionError feed(const QByteArray& bytes, int netSide = NetSideNone);
+    bool takeFrame(Iec103Frame* out);
+    SessionTick onTick(qint64 nowMs) override;
+
+private:
+    SessionError requireLink() const;
+    SessionError requireAsdu() const;
+    SessionError sendPrimary(quint8 functionCode, bool fcv, const QByteArray& asdu, qint64 nowMs, QByteArray* out);
+    SessionError sendSecondary(quint8 control, const QByteArray& asdu, QByteArray* out);
+    void noteResponse(const Iec103Frame& frame);
+    void decodeAsdu(Iec103Frame* frame) const;
+    static void fillControl(Iec103Frame* frame);
+
+    quint8 linkAddress_;
+    quint8 commonAddress_;
+    bool linkAddressSet_;
+    bool commonAddressSet_;
+    bool fcb_;
+    QVector<Iec103Frame> frames_;
+    QByteArray rx_;
+};
+
+}  // namespace protocol
+}  // namespace arp
+
+#endif

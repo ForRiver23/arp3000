@@ -1,0 +1,70 @@
+#include "dbcfg_page.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QMainWindow>
+#include <QScreen>
+
+int main(int argc, char *argv[])
+{
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName(QStringLiteral("arp"));
+    QApplication::setApplicationName(QStringLiteral("arp_dbcfg"));
+
+    static_assert(__cplusplus >= 201103L && __cplusplus < 201402L, "arp_dbcfg requires C++11");
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(
+        QCoreApplication::translate("arp.dbcfg", "数据库配置与数据浏览独立预览"));
+    parser.addHelpOption();
+    QCommandLineOption iniOption(
+        QStringList() << QStringLiteral("i") << QStringLiteral("ini"),
+        QCoreApplication::translate("arp.dbcfg", "数据库配置文件路径"),
+        QCoreApplication::translate("arp.dbcfg", "路径"));
+    parser.addOption(iniOption);
+    QCommandLineOption libraryDirOption(
+        QStringLiteral("library-dir"),
+        QCoreApplication::translate("arp.dbcfg", "驱动库搜索目录"),
+        QCoreApplication::translate("arp.dbcfg", "目录"));
+    parser.addOption(libraryDirOption);
+    parser.process(app);
+
+    QString iniPath = parser.value(iniOption);
+    if (iniPath.isEmpty()) {
+        iniPath = QDir(QCoreApplication::applicationDirPath())
+                        .absoluteFilePath(QStringLiteral("database.ini"));
+    }
+
+    QString libraryDir = parser.value(libraryDirOption);
+
+#if defined(ARP_DBCFG_WITH_ARP_DB)
+    arp::dbcfg::installLiveBackendFactory(&arp::dbcfg::createArpLiveBackend);
+#endif
+
+    QMainWindow window;
+    window.setWindowTitle(QCoreApplication::translate("arp.dbcfg", "数据库配置"));
+
+    arp::dbcfg::DbcfgPage *page = new arp::dbcfg::DbcfgPage(&window);
+    page->setIniPath(iniPath);
+    if (!libraryDir.isEmpty()) {
+        page->setLibraryDir(libraryDir);
+    } else {
+        const QString sibling = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
+            QStringLiteral(".."));
+        if (QFileInfo::exists(sibling)) {
+            page->setLibraryDir(sibling);
+        }
+    }
+    window.setCentralWidget(page);
+    QRect area(0, 0, 1600, 960);
+    if (QScreen *screen = QGuiApplication::primaryScreen()) {
+        area = screen->availableGeometry();
+    }
+    window.resize(area.width(), area.height());
+    window.showMaximized();
+
+    return app.exec();
+}

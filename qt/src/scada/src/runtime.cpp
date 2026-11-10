@@ -1,0 +1,1091 @@
+#include "cxx11.h"
+#include "arp/scada/quality.h"
+#include "arp/scada/runtime.h"
+
+#include <QDateTime>
+#include <QHash>
+#include <QTimer>
+
+#include <cmath>
+
+namespace arp {
+namespace scada {
+namespace {
+
+qint64 secondsToMs(qint64 seconds)
+{
+    if (seconds <= 0) {
+        return 0;
+    }
+    const qint64 cap = 86400LL * 365;
+    if (seconds > cap) {
+        seconds = cap;
+    }
+    return seconds * 1000;
+}
+
+qint64 msecOf(qint64 timeMs)
+{
+    if (timeMs <= 0) {
+        return 0;
+    }
+    return timeMs % 1000;
+}
+
+bool limitOn(double limit, double death)
+{
+    return limit != 0.0 || death != 0.0;
+}
+
+double limitOf(const RtAnalog& row, int zone)
+{
+    switch (zone) {
+    case break_limit::Top:
+        return row.ALARMTOP;
+    case break_limit::Bottom:
+        return row.ALARMBOTTOM;
+    case break_limit::HiTop:
+        return row.ALARMHITOP;
+    case break_limit::LowBottom:
+        return row.ALARMLOWBOTTOM;
+    case break_limit::Change:
+        return row.ALARMCHANGEVALUE;
+    default:
+        return 0.0;
+    }
+}
+
+int rawZone(const RtAnalog& row, double value)
+{
+    if (limitOn(row.ALARMHITOP, row.ALARMHITOPDEATH) && value >= row.ALARMHITOP) {
+        return break_limit::HiTop;
+    }
+    if (limitOn(row.ALARMLOWBOTTOM, row.ALARMLOWBOTTOMDEATH) && value <= row.ALARMLOWBOTTOM) {
+        return break_limit::LowBottom;
+    }
+    if (limitOn(row.ALARMTOP, row.ALARMTOPDEATH) && value >= row.ALARMTOP) {
+        return break_limit::Top;
+    }
+    if (limitOn(row.ALARMBOTTOM, row.ALARMBOTTOMDEATH) && value <= row.ALARMBOTTOM) {
+        return break_limit::Bottom;
+    }
+    return break_limit::Normal;
+}
+
+int stableZone(const RtAnalog& row, double value, qint64 previous)
+{
+    const int zone = rawZone(row, value);
+    if (previous == break_limit::HiTop && row.ALARMHITOPDEATH > 0.0 && value < row.ALARMHITOP
+        && value >= row.ALARMHITOP - row.ALARMHITOPDEATH) {
+        return break_limit::HiTop;
+    }
+    if (previous == break_limit::Top && zone != break_limit::HiTop && row.ALARMTOPDEATH > 0.0
+        && value < row.ALARMTOP && value >= row.ALARMTOP - row.ALARMTOPDEATH) {
+        return break_limit::Top;
+    }
+    if (previous == break_limit::LowBottom && row.ALARMLOWBOTTOMDEATH > 0.0 && value > row.ALARMLOWBOTTOM
+        && value <= row.ALARMLOWBOTTOM + row.ALARMLOWBOTTOMDEATH) {
+        return break_limit::LowBottom;
+    }
+    if (previous == break_limit::Bottom && zone != break_limit::LowBottom && row.ALARMBOTTOMDEATH > 0.0
+        && value > row.ALARMBOTTOM && value <= row.ALARMBOTTOM + row.ALARMBOTTOMDEATH) {
+        return break_limit::Bottom;
+    }
+    return zone;
+}
+
+void noteDeadline(qint64 candidate, qint64* best)
+{
+    if (candidate < 0) {
+        return;
+    }
+    if (*best < 0 || candidate < *best) {
+        *best = candidate;
+    }
+}
+
+}  // namespace
+
+class ScadaRuntime::Private {
+public:
+    struct DelayedCos {
+        qint64 deadlineMs = 0;
+        HtCosLog log;
+    };
+    struct DelayedSoe {
+        qint64 deadlineMs = 0;
+        HtSoeLog log;
+    };
+    struct DigitalSlot {
+        RtDigital row;
+        bool seen = false;
+        qint64 lastAcceptMs = 0;
+        bool alwaysFired = false;
+        bool debounceOn = false;
+        qint64 debounceValue = 0;
+        qint64 debounceTimeMs = 0;
+        qint64 debounceDeadlineMs = 0;
+        bool debounceSoe = false;
+        QVector<DelayedCos> delayedCos;
+        QVector<DelayedSoe> delayedSoe;
+    };
+    struct AnalogSlot {
+        RtAnalog row;
+        bool seen = false;
+        bool delayOn = false;
+        int delayZone = break_limit::Normal;
+        qint64 delayDeadlineMs = 0;
+        qint64 violationStartMs = 0;
+    };
+    struct Session {
+        qint64 CTRLSIGNALID = 0;
+        QString CTRLSIGNAME;
+        qint64 CTRLTYPE = 0;
+        qint64 OPERTYPE = 0;
+        double OPERVALUE = 0;
+        int phase = control_phase::Idle;
+        qint64 deadlineMs = 0;
+    };
+
+    explicit Private(ScadaRuntime* owner);
+
+    qint64 nowMs() const;
+    void setNowMs(qint64 ms);
+    void useSystemClock();
+    qint64 operTimeoutMs() const;
+    void reschedule();
+    qint64 earliest(qint64 now) const;
+
+    void setDigital(const RtDigital& row);
+    bool hasDigital(qint64 id) const;
+    RtDigital digital(qint64 id) const;
+    DigitalUpdateResult applyDigital(qint64 id, const DigitalSample& sample);
+
+    void setAnalog(const RtAnalog& row);
+    bool hasAnalog(qint64 id) const;
+    RtAnalog analog(qint64 id) const;
+    AnalogUpdateResult applyAnalog(qint64 id, const AnalogSample& sample);
+
+    void setControl(const RtControl& row);
+    bool hasControl(qint64 id) const;
+    RtControl control(qint64 id) const;
+    HtOperationLog select(const ControlCommand& command);
+    HtOperationLog execute(const ControlCommand& command);
+    HtOperationLog cancel(const ControlCommand& command);
+    HtOperationLog confirm(qint64 id, bool deviceOk);
+    int controlPhase(qint64 id) const;
+
+    ScadaEvents poll();
+
+    ScadaRuntime* self;
+    QTimer* tick;
+    bool manualClock;
+    qint64 manualNow;
+    qint64 operTimeoutOverrideMs;
+    SysInfo sys;
+    QHash<qint64, DigitalSlot> digitals;
+    QHash<qint64, AnalogSlot> analogs;
+    QHash<qint64, RtControl> controlRows;
+    QHash<qint64, Session> sessions;
+    qint64 cosSeq;
+    qint64 soeSeq;
+    qint64 limitSeq;
+    qint64 operSeq;
+
+private:
+    void acceptDigital(DigitalSlot& slot, qint64 value, qint64 when, bool soe, QVector<HtCosLog>* cosOut,
+        QVector<HtSoeLog>* soeOut, bool* valueChanged);
+    void considerLimit(AnalogSlot& slot, qint64 when, QVector<HtBreakLimitLog>* out);
+    void commitZone(AnalogSlot& slot, int zone, qint64 when, QVector<HtBreakLimitLog>* out);
+    HtBreakLimitLog makeLimit(const AnalogSlot& slot, int type, qint64 start, qint64 end, qint64 recovered,
+        double breakValue, double recoverValue) ;
+    QString rejectReason(const RtControl& row, const ControlCommand& command) const;
+    HtOperationLog makeOper(const RtControl* row, const ControlCommand& command, bool ok, const QString& result,
+        qint64 when);
+    HtOperationLog makeSessionOper(const Session& session, bool ok, const QString& result, qint64 when);
+};
+
+ScadaRuntime::Private::Private(ScadaRuntime* owner)
+    : self(owner)
+    , tick(new QTimer(owner))
+    , manualClock(false)
+    , manualNow(0)
+    , operTimeoutOverrideMs(-1)
+    , cosSeq(0)
+    , soeSeq(0)
+    , limitSeq(0)
+    , operSeq(0)
+{
+    tick->setSingleShot(true);
+    tick->setTimerType(Qt::PreciseTimer);
+    QObject::connect(tick, &QTimer::timeout, owner, [owner]() { owner->onTick(); });
+}
+
+qint64 ScadaRuntime::Private::nowMs() const
+{
+    if (manualClock) {
+        return manualNow;
+    }
+    return QDateTime::currentMSecsSinceEpoch();
+}
+
+void ScadaRuntime::Private::setNowMs(qint64 ms)
+{
+    manualClock = true;
+    manualNow = ms;
+    tick->stop();
+}
+
+void ScadaRuntime::Private::useSystemClock()
+{
+    manualClock = false;
+    reschedule();
+}
+
+qint64 ScadaRuntime::Private::operTimeoutMs() const
+{
+    if (operTimeoutOverrideMs >= 0) {
+        return operTimeoutOverrideMs;
+    }
+    return secondsToMs(sys.OPERTIMEOUT);
+}
+
+qint64 ScadaRuntime::Private::earliest(qint64 now) const
+{
+    Q_UNUSED(now);
+    qint64 best = -1;
+    for (auto it = digitals.constBegin(); it != digitals.constEnd(); ++it) {
+        const DigitalSlot& slot = it.value();
+        if (slot.debounceOn) {
+            noteDeadline(slot.debounceDeadlineMs, &best);
+        }
+        for (int i = 0; i < slot.delayedCos.size(); ++i) {
+            noteDeadline(slot.delayedCos.at(i).deadlineMs, &best);
+        }
+        for (int i = 0; i < slot.delayedSoe.size(); ++i) {
+            noteDeadline(slot.delayedSoe.at(i).deadlineMs, &best);
+        }
+        if (slot.seen && slot.row.ALWAYSONOFF != 0 && !slot.alwaysFired) {
+            qint64 hold = 0;
+            if (slot.row.REALVALUE == yx_value::Open) {
+                hold = secondsToMs(slot.row.OPENALWAYSONOFF);
+            } else if (slot.row.REALVALUE == yx_value::Close) {
+                hold = secondsToMs(slot.row.CLOSEALWAYSONOFF);
+            }
+            if (hold > 0) {
+                noteDeadline(slot.lastAcceptMs + hold, &best);
+            }
+        }
+    }
+    for (auto it = analogs.constBegin(); it != analogs.constEnd(); ++it) {
+        if (it.value().delayOn) {
+            noteDeadline(it.value().delayDeadlineMs, &best);
+        }
+    }
+    for (auto it = sessions.constBegin(); it != sessions.constEnd(); ++it) {
+        noteDeadline(it.value().deadlineMs, &best);
+    }
+    return best;
+}
+
+void ScadaRuntime::Private::reschedule()
+{
+    if (manualClock) {
+        tick->stop();
+        return;
+    }
+    const qint64 next = earliest(nowMs());
+    if (next < 0) {
+        tick->stop();
+        return;
+    }
+    qint64 wait = next - nowMs();
+    if (wait < 0) {
+        wait = 0;
+    }
+    if (wait > 2000000000LL) {
+        wait = 2000000000LL;
+    }
+    tick->start(static_cast<int>(wait));
+}
+
+void ScadaRuntime::Private::setDigital(const RtDigital& row)
+{
+    if (row.YXSIGNALID <= 0) {
+        return;
+    }
+    DigitalSlot slot;
+    slot.row = row;
+    slot.seen = row.CURRENTTIMETAG != 0;
+    slot.lastAcceptMs = slot.seen ? row.CURRENTTIMETAG : 0;
+    digitals.insert(row.YXSIGNALID, slot);
+    reschedule();
+}
+
+bool ScadaRuntime::Private::hasDigital(qint64 id) const
+{
+    return digitals.contains(id);
+}
+
+RtDigital ScadaRuntime::Private::digital(qint64 id) const
+{
+    const auto it = digitals.constFind(id);
+    if (it == digitals.constEnd()) {
+        return RtDigital();
+    }
+    return it.value().row;
+}
+
+void ScadaRuntime::Private::acceptDigital(DigitalSlot& slot, qint64 value, qint64 when, bool soe,
+    QVector<HtCosLog>* cosOut, QVector<HtSoeLog>* soeOut, bool* valueChanged)
+{
+    RtDigital& row = slot.row;
+    const bool changed = slot.seen && row.REALVALUE != value;
+    if (!slot.seen) {
+        row.VALUEOLD = value;
+        row.REALVALUE = value;
+        row.DVALUE = 0;
+        slot.seen = true;
+    } else if (changed) {
+        row.DVALUE = value - row.REALVALUE;
+        row.VALUEOLD = row.REALVALUE;
+        row.REALVALUE = value;
+        slot.alwaysFired = false;
+        if (valueChanged) {
+            *valueChanged = true;
+        }
+    }
+    row.CURRENTTIMETAG = when;
+    slot.lastAcceptMs = when;
+    if ((row.STATUS & quality::Substituted) != 0) {
+        row.SETVALUE = value;
+    }
+
+    const bool suppress = quality::suppressesAlarm(row.STATUS) || row.FILTERALARMONFLAG != 0;
+    const bool suppressCos = suppress || row.FILTERCOS != 0;
+    const bool suppressSoe = suppress || row.FILTERSOE != 0;
+    qint64 delayMs = 0;
+    if (row.DELAYALARMONFLAG != 0) {
+        delayMs = secondsToMs(row.ALARMDELAYTIMER);
+    }
+
+    if (changed && !suppressCos) {
+        HtCosLog log;
+        log.LOCALID = ++cosSeq;
+        log.YXID = row.YXSIGNALID;
+        log.YXNAME = row.YXSIGNALNAME;
+        log.OLDVALUE = row.VALUEOLD;
+        log.NEWVALUE = row.REALVALUE;
+        log.STARTTIME = when;
+        log.MSEC = msecOf(when);
+        log.SITEID = row.SITEID;
+        log.BAYID = row.BAYID;
+        log.EQUIPID = row.EQUIPID;
+        if (delayMs > 0) {
+            DelayedCos delayed;
+            delayed.deadlineMs = when + delayMs;
+            delayed.log = log;
+            slot.delayedCos.append(delayed);
+        } else if (cosOut) {
+            cosOut->append(log);
+        }
+    }
+    if (soe && !suppressSoe) {
+        HtSoeLog log;
+        log.LOCALID = ++soeSeq;
+        log.YXID = row.YXSIGNALID;
+        log.YXNAME = row.YXSIGNALNAME;
+        log.VALUETYPE = value;
+        log.EVENTNAME = (value == yx_value::Close) ? row.ALARMCLOSEMSG : row.ALARMOPENMSG;
+        log.STARTTIME = when;
+        log.STARTMS = msecOf(when);
+        log.SITEID = row.SITEID;
+        log.BAYID = row.BAYID;
+        log.EQUIPID = row.EQUIPID;
+        if (delayMs > 0) {
+            DelayedSoe delayed;
+            delayed.deadlineMs = when + delayMs;
+            delayed.log = log;
+            slot.delayedSoe.append(delayed);
+        } else if (soeOut) {
+            soeOut->append(log);
+        }
+    }
+}
+
+DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const DigitalSample& sample)
+{
+    DigitalUpdateResult out;
+    auto it = digitals.find(id);
+    if (it == digitals.end()) {
+        return out;
+    }
+    DigitalSlot& slot = it.value();
+    RtDigital& row = slot.row;
+    out.found = true;
+    const qint64 when = sample.timeMs > 0 ? sample.timeMs : nowMs();
+    const qint64 oldStatus = row.STATUS;
+    if (sample.hasStatus) {
+        row.STATUS = quality::merge(row.STATUS, sample.STATUS);
+    }
+    if (quality::enteredBlockedValue(oldStatus, row.STATUS)) {
+        row.ABNORMALTIMES += 1;
+    }
+
+    if (!sample.hasValue || quality::blocksValue(row.STATUS)) {
+        if (sample.hasValue && quality::blocksValue(row.STATUS)) {
+            slot.debounceOn = false;
+        }
+        row.CURRENTTIMETAG = when;
+        out.row = row;
+        reschedule();
+        return out;
+    }
+
+    if (slot.seen && row.REALVALUE == sample.REALVALUE) {
+        slot.debounceOn = false;
+        row.CURRENTTIMETAG = when;
+        if (sample.soe) {
+            acceptDigital(slot, sample.REALVALUE, when, true, &out.cos, &out.soe, &out.valueChanged);
+        }
+        out.row = row;
+        reschedule();
+        return out;
+    }
+
+    qint64 keepSec = 0;
+    if (slot.seen && row.REALVALUE == yx_value::Close && sample.REALVALUE != yx_value::Close) {
+        keepSec = row.KEEPFROMCLOSETOOTHER;
+    } else if (slot.seen && row.REALVALUE == yx_value::Open && sample.REALVALUE != yx_value::Open) {
+        keepSec = row.KEEPFROMOPENTOOTHER;
+    }
+    const qint64 keepMs = secondsToMs(keepSec);
+    if (keepMs > 0) {
+        if (!slot.debounceOn || slot.debounceValue != sample.REALVALUE) {
+            slot.debounceOn = true;
+            slot.debounceValue = sample.REALVALUE;
+            slot.debounceTimeMs = when;
+            slot.debounceDeadlineMs = when + keepMs;
+            slot.debounceSoe = sample.soe;
+            out.row = row;
+            reschedule();
+            return out;
+        }
+        slot.debounceSoe = sample.soe;
+        slot.debounceTimeMs = when;
+        if (when < slot.debounceDeadlineMs) {
+            out.row = row;
+            reschedule();
+            return out;
+        }
+        slot.debounceOn = false;
+    } else {
+        slot.debounceOn = false;
+    }
+
+    acceptDigital(slot, sample.REALVALUE, when, sample.soe, &out.cos, &out.soe, &out.valueChanged);
+    out.row = slot.row;
+    reschedule();
+    return out;
+}
+
+void ScadaRuntime::Private::setAnalog(const RtAnalog& row)
+{
+    if (row.YCSIGNALID <= 0) {
+        return;
+    }
+    AnalogSlot slot;
+    slot.row = row;
+    slot.seen = row.CURRENTTIMETAG != 0;
+    if (row.BREAKLIMIT != break_limit::Normal) {
+        slot.violationStartMs = row.CURRENTTIMETAG;
+    }
+    analogs.insert(row.YCSIGNALID, slot);
+    reschedule();
+}
+
+bool ScadaRuntime::Private::hasAnalog(qint64 id) const
+{
+    return analogs.contains(id);
+}
+
+RtAnalog ScadaRuntime::Private::analog(qint64 id) const
+{
+    const auto it = analogs.constFind(id);
+    if (it == analogs.constEnd()) {
+        return RtAnalog();
+    }
+    return it.value().row;
+}
+
+HtBreakLimitLog ScadaRuntime::Private::makeLimit(const AnalogSlot& slot, int type, qint64 start, qint64 end,
+    qint64 recovered, double breakValue, double recoverValue)
+{
+    HtBreakLimitLog log;
+    log.LOCALID = ++limitSeq;
+    log.SIGTYPE = sig_type::Analog;
+    log.SIGNALID = slot.row.YCSIGNALID;
+    log.SIGNALNAME = slot.row.YCSIGNALNAME;
+    log.BREAKLIMITTYPE = type;
+    log.STARTTIME = start;
+    log.ENDTIME = end;
+    log.LIMITVALUE = limitOf(slot.row, type);
+    log.BREAKVALUE = breakValue;
+    log.RECOVERD = recovered;
+    log.SITEID = slot.row.SITEID;
+    log.BAYID = slot.row.BAYID;
+    log.EQUIPID = slot.row.EQUIPID;
+    log.RECOVERVALUE = recoverValue;
+    return log;
+}
+
+void ScadaRuntime::Private::commitZone(AnalogSlot& slot, int zone, qint64 when, QVector<HtBreakLimitLog>* out)
+{
+    const int old = static_cast<int>(slot.row.BREAKLIMIT);
+    if (old == zone) {
+        return;
+    }
+    if (old != break_limit::Normal && out) {
+        out->append(makeLimit(slot, old, slot.violationStartMs, when, 1, slot.row.REALVALUE, slot.row.REALVALUE));
+    }
+    slot.row.BREAKLIMIT = zone;
+    if (zone != break_limit::Normal) {
+        slot.violationStartMs = when;
+        slot.row.ABNORMALTIMES += 1;
+        if (out) {
+            out->append(makeLimit(slot, zone, when, 0, 0, slot.row.REALVALUE, 0));
+        }
+    }
+}
+
+void ScadaRuntime::Private::considerLimit(AnalogSlot& slot, qint64 when, QVector<HtBreakLimitLog>* out)
+{
+    if (slot.row.ALARMAVAILBLE == 0 || quality::suppressesAlarm(slot.row.STATUS)) {
+        slot.delayOn = false;
+        return;
+    }
+    const int zone = stableZone(slot.row, slot.row.REALVALUE, slot.row.BREAKLIMIT);
+    if (zone == slot.row.BREAKLIMIT) {
+        slot.delayOn = false;
+        return;
+    }
+    const qint64 delayMs = secondsToMs(slot.row.ALARMDELAYTIMER);
+    if (delayMs <= 0) {
+        slot.delayOn = false;
+        commitZone(slot, zone, when, out);
+        return;
+    }
+    if (!slot.delayOn || slot.delayZone != zone) {
+        slot.delayOn = true;
+        slot.delayZone = zone;
+        slot.delayDeadlineMs = when + delayMs;
+    }
+}
+
+AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSample& sample)
+{
+    AnalogUpdateResult out;
+    auto it = analogs.find(id);
+    if (it == analogs.end()) {
+        return out;
+    }
+    AnalogSlot& slot = it.value();
+    RtAnalog& row = slot.row;
+    out.found = true;
+    const qint64 when = sample.timeMs > 0 ? sample.timeMs : nowMs();
+    const qint64 oldStatus = row.STATUS;
+    if (sample.hasStatus) {
+        row.STATUS = quality::merge(row.STATUS, sample.STATUS);
+    }
+    if (quality::enteredBlockedValue(oldStatus, row.STATUS)) {
+        row.ABNORMALTIMES += 1;
+    }
+    if (!sample.hasValue) {
+        row.CURRENTTIMETAG = when;
+        out.row = row;
+        reschedule();
+        return out;
+    }
+    if (!std::isfinite(sample.REALVALUE)) {
+        row.STATUS = quality::merge(row.STATUS, quality::Invalid);
+        slot.delayOn = false;
+        row.CURRENTTIMETAG = when;
+        out.row = row;
+        reschedule();
+        return out;
+    }
+    if (quality::blocksValue(row.STATUS)) {
+        slot.delayOn = false;
+        row.CURRENTTIMETAG = when;
+        out.row = row;
+        reschedule();
+        return out;
+    }
+    if (row.YCMAXVALUE > 0.0 && std::fabs(sample.REALVALUE) > row.YCMAXVALUE) {
+        row.STATUS = quality::merge(row.STATUS, quality::Overflow);
+    }
+    if (slot.seen && row.SENSITY > 0.0 && std::fabs(sample.REALVALUE - row.REALVALUE) < row.SENSITY) {
+        row.CURRENTTIMETAG = when;
+        out.row = row;
+        reschedule();
+        return out;
+    }
+
+    const bool changed = slot.seen && sample.REALVALUE != row.REALVALUE;
+    if (!slot.seen) {
+        row.VALUEOLD = sample.REALVALUE;
+        row.REALVALUE = sample.REALVALUE;
+        row.DVALUE = 0;
+        slot.seen = true;
+    } else if (changed) {
+        row.DVALUE = sample.REALVALUE - row.REALVALUE;
+        row.VALUEOLD = row.REALVALUE;
+        row.REALVALUE = sample.REALVALUE;
+        out.valueChanged = true;
+    }
+    row.CURRENTTIMETAG = when;
+
+    if (changed && row.ALARMAVAILBLE != 0 && !quality::suppressesAlarm(row.STATUS) && row.ALARMCHANGEVALUE > 0.0
+        && std::fabs(row.DVALUE) >= row.ALARMCHANGEVALUE) {
+        row.ABNORMALTIMES += 1;
+        out.limits.append(makeLimit(slot, break_limit::Change, when, 0, 0, row.DVALUE, 0));
+    }
+    considerLimit(slot, when, &out.limits);
+    out.row = row;
+    reschedule();
+    return out;
+}
+
+void ScadaRuntime::Private::setControl(const RtControl& row)
+{
+    if (row.CTRLSIGNALID <= 0) {
+        return;
+    }
+    controlRows.insert(row.CTRLSIGNALID, row);
+    sessions.remove(row.CTRLSIGNALID);
+    reschedule();
+}
+
+bool ScadaRuntime::Private::hasControl(qint64 id) const
+{
+    return controlRows.contains(id);
+}
+
+RtControl ScadaRuntime::Private::control(qint64 id) const
+{
+    const auto it = controlRows.constFind(id);
+    if (it == controlRows.constEnd()) {
+        return RtControl();
+    }
+    return it.value();
+}
+
+QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command) const
+{
+    if (sys.REMOTELOCALLOCK != 0) {
+        return QString::fromUtf8(u8"就地闭锁");
+    }
+    if (sys.WFLOCK != 0) {
+        return QString::fromUtf8(u8"五防闭锁");
+    }
+    if (command.OPERTYPE != oper_type::Trip && command.OPERTYPE != oper_type::Close
+        && command.OPERTYPE != oper_type::Stop) {
+        return QString::fromUtf8(u8"操作类型无效");
+    }
+    if (command.OPERTYPE == oper_type::Stop && row.YKALLOWSTOP == 0) {
+        return QString::fromUtf8(u8"急停未允许");
+    }
+    if ((sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0) && !command.operatorChecked) {
+        return QString::fromUtf8(u8"未经操作人确认");
+    }
+    if ((sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0) && !command.supervisorChecked) {
+        return QString::fromUtf8(u8"未经监护人确认");
+    }
+    if (row.CONDITIONEXPID != 0 && row.CONDITIONEXPID != -1 && !command.conditionPassed) {
+        return QString::fromUtf8(u8"条件不满足");
+    }
+    if (row.NEEDWFCHECK != 0) {
+        if (!command.wfAvailable) {
+            if (row.WFINVALIDYK == 0) {
+                return QString::fromUtf8(u8"五防无效");
+            }
+        } else if (!command.wfCheckPassed) {
+            return QString::fromUtf8(u8"五防校验未过");
+        }
+    }
+    if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop) {
+        const bool forceOk = command.force && sys.FORCEOPENORCLOSECHECK != 0;
+        if (!forceOk) {
+            if (!command.hasDigital) {
+                return QString::fromUtf8(u8"缺少位置遥信");
+            }
+            if (command.OPERTYPE == oper_type::Close && command.REALVALUE == yx_value::Close) {
+                return QString::fromUtf8(u8"状态不需操作");
+            }
+            if (command.OPERTYPE == oper_type::Trip && command.REALVALUE == yx_value::Open) {
+                return QString::fromUtf8(u8"状态不需操作");
+            }
+        }
+    }
+    return QString();
+}
+
+HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const ControlCommand& command, bool ok,
+    const QString& result, qint64 when)
+{
+    HtOperationLog log;
+    log.ok = ok;
+    log.LOCALID = ++operSeq;
+    log.CTRLSIGID = command.CTRLSIGNALID;
+    log.OPERTYPE = command.OPERTYPE;
+    if (row) {
+        log.CTRLSIGNAME = row->CTRLSIGNALNAME;
+        log.CTRLTYPE = row->CONTROLTYPE;
+        if (!command.hasOperValue) {
+            log.OPERVALUE = row->SETTINGVALUE;
+        }
+    }
+    if (command.hasOperValue) {
+        log.OPERVALUE = command.OPERVALUE;
+    }
+    log.STARTTIME = when;
+    log.OPERATIONRESULT = result;
+    return log;
+}
+
+HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bool ok, const QString& result,
+    qint64 when)
+{
+    HtOperationLog log;
+    log.ok = ok;
+    log.LOCALID = ++operSeq;
+    log.CTRLSIGID = session.CTRLSIGNALID;
+    log.CTRLSIGNAME = session.CTRLSIGNAME;
+    log.CTRLTYPE = session.CTRLTYPE;
+    log.OPERTYPE = session.OPERTYPE;
+    log.OPERVALUE = session.OPERVALUE;
+    log.STARTTIME = when;
+    log.OPERATIONRESULT = result;
+    return log;
+}
+
+HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
+{
+    const qint64 when = nowMs();
+    auto it = controlRows.find(command.CTRLSIGNALID);
+    if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
+        return makeOper(0, command, false, QString::fromUtf8(u8"信号不存在"), when);
+    }
+    if (sessions.contains(command.CTRLSIGNALID)) {
+        return makeOper(&it.value(), command, false, QString::fromUtf8(u8"已在选择或执行"), when);
+    }
+    const QString reason = rejectReason(it.value(), command);
+    if (!reason.isEmpty()) {
+        return makeOper(&it.value(), command, false, reason, when);
+    }
+    Session session;
+    session.CTRLSIGNALID = command.CTRLSIGNALID;
+    session.CTRLSIGNAME = it.value().CTRLSIGNALNAME;
+    session.CTRLTYPE = it.value().CONTROLTYPE;
+    session.OPERTYPE = command.OPERTYPE;
+    session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : it.value().SETTINGVALUE;
+    session.phase = control_phase::Selected;
+    session.deadlineMs = when + operTimeoutMs();
+    sessions.insert(command.CTRLSIGNALID, session);
+    it.value().OPERTYPE = command.OPERTYPE;
+    reschedule();
+    return makeOper(&it.value(), command, true, QString::fromUtf8(u8"选择成功"), when);
+}
+
+HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
+{
+    const qint64 when = nowMs();
+    auto it = controlRows.find(command.CTRLSIGNALID);
+    if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
+        return makeOper(0, command, false, QString::fromUtf8(u8"信号不存在"), when);
+    }
+    auto sessionIt = sessions.find(command.CTRLSIGNALID);
+    if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Selected) {
+        return makeOper(&it.value(), command, false, QString::fromUtf8(u8"未选择"), when);
+    }
+    if (sessionIt.value().OPERTYPE != command.OPERTYPE) {
+        return makeOper(&it.value(), command, false, QString::fromUtf8(u8"操作类型不一致"), when);
+    }
+    const QString reason = rejectReason(it.value(), command);
+    if (!reason.isEmpty()) {
+        return makeOper(&it.value(), command, false, reason, when);
+    }
+    sessionIt.value().phase = control_phase::Executing;
+    sessionIt.value().deadlineMs = when + operTimeoutMs();
+    if (command.hasOperValue) {
+        it.value().SETTINGVALUE = command.OPERVALUE;
+        sessionIt.value().OPERVALUE = command.OPERVALUE;
+    }
+    reschedule();
+    return makeOper(&it.value(), command, true, QString::fromUtf8(u8"执行已下发"), when);
+}
+
+HtOperationLog ScadaRuntime::Private::cancel(const ControlCommand& command)
+{
+    const qint64 when = nowMs();
+    auto it = controlRows.find(command.CTRLSIGNALID);
+    const RtControl* row = it == controlRows.end() ? 0 : &it.value();
+    if (!sessions.contains(command.CTRLSIGNALID)) {
+        return makeOper(row, command, false, QString::fromUtf8(u8"未选择"), when);
+    }
+    sessions.remove(command.CTRLSIGNALID);
+    reschedule();
+    return makeOper(row, command, true, QString::fromUtf8(u8"撤销"), when);
+}
+
+HtOperationLog ScadaRuntime::Private::confirm(qint64 id, bool deviceOk)
+{
+    const qint64 when = nowMs();
+    auto sessionIt = sessions.find(id);
+    if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Executing) {
+        HtOperationLog log;
+        log.ok = false;
+        log.LOCALID = ++operSeq;
+        log.CTRLSIGID = id;
+        log.STARTTIME = when;
+        log.OPERATIONRESULT = QString::fromUtf8(u8"未执行");
+        return log;
+    }
+    const Session session = sessionIt.value();
+    sessions.remove(id);
+    reschedule();
+    if (deviceOk) {
+        return makeSessionOper(session, true, QString::fromUtf8(u8"执行成功"), when);
+    }
+    return makeSessionOper(session, false, QString::fromUtf8(u8"装置拒绝"), when);
+}
+
+int ScadaRuntime::Private::controlPhase(qint64 id) const
+{
+    const auto it = sessions.constFind(id);
+    if (it == sessions.constEnd()) {
+        return control_phase::Idle;
+    }
+    return it.value().phase;
+}
+
+ScadaEvents ScadaRuntime::Private::poll()
+{
+    ScadaEvents events;
+    const qint64 now = nowMs();
+
+    for (auto it = digitals.begin(); it != digitals.end(); ++it) {
+        DigitalSlot& slot = it.value();
+        if (slot.debounceOn && now >= slot.debounceDeadlineMs) {
+            const qint64 value = slot.debounceValue;
+            const qint64 when = slot.debounceTimeMs > 0 ? slot.debounceTimeMs : now;
+            const bool soe = slot.debounceSoe;
+            slot.debounceOn = false;
+            acceptDigital(slot, value, when, soe, &events.cos, &events.soe, 0);
+        }
+        QVector<DelayedCos> keepCos;
+        for (int i = 0; i < slot.delayedCos.size(); ++i) {
+            if (slot.delayedCos.at(i).deadlineMs <= now) {
+                events.cos.append(slot.delayedCos.at(i).log);
+            } else {
+                keepCos.append(slot.delayedCos.at(i));
+            }
+        }
+        slot.delayedCos = keepCos;
+        QVector<DelayedSoe> keepSoe;
+        for (int i = 0; i < slot.delayedSoe.size(); ++i) {
+            if (slot.delayedSoe.at(i).deadlineMs <= now) {
+                events.soe.append(slot.delayedSoe.at(i).log);
+            } else {
+                keepSoe.append(slot.delayedSoe.at(i));
+            }
+        }
+        slot.delayedSoe = keepSoe;
+        if (slot.seen && slot.row.ALWAYSONOFF != 0 && !slot.alwaysFired) {
+            qint64 hold = 0;
+            if (slot.row.REALVALUE == yx_value::Open) {
+                hold = secondsToMs(slot.row.OPENALWAYSONOFF);
+            } else if (slot.row.REALVALUE == yx_value::Close) {
+                hold = secondsToMs(slot.row.CLOSEALWAYSONOFF);
+            }
+            if (hold > 0 && now >= slot.lastAcceptMs + hold) {
+                slot.row.ABNORMALTIMES += 1;
+                slot.alwaysFired = true;
+            }
+        }
+    }
+
+    for (auto it = analogs.begin(); it != analogs.end(); ++it) {
+        AnalogSlot& slot = it.value();
+        if (!slot.delayOn || now < slot.delayDeadlineMs) {
+            continue;
+        }
+        slot.delayOn = false;
+        if (slot.row.ALARMAVAILBLE == 0 || quality::suppressesAlarm(slot.row.STATUS)) {
+            continue;
+        }
+        const int zone = stableZone(slot.row, slot.row.REALVALUE, slot.row.BREAKLIMIT);
+        if (zone != slot.row.BREAKLIMIT) {
+            commitZone(slot, zone, now, &events.limits);
+        }
+    }
+
+    QVector<qint64> dueIds;
+    for (auto it = sessions.constBegin(); it != sessions.constEnd(); ++it) {
+        if (it.value().deadlineMs <= now) {
+            dueIds.append(it.key());
+        }
+    }
+    for (int i = 0; i < dueIds.size(); ++i) {
+        const Session session = sessions.value(dueIds.at(i));
+        sessions.remove(dueIds.at(i));
+        const QString result = session.phase == control_phase::Executing
+            ? QString::fromUtf8(u8"执行超时")
+            : QString::fromUtf8(u8"选择超时");
+        events.controls.append(makeSessionOper(session, false, result, now));
+        emit self->controlTimedOut(session.CTRLSIGNALID);
+    }
+
+    reschedule();
+    return events;
+}
+
+ScadaRuntime::ScadaRuntime(QObject* parent)
+    : QObject(parent)
+    , d_(new Private(this))
+{
+}
+
+ScadaRuntime::~ScadaRuntime()
+{
+    if (d_ && d_->tick) {
+        d_->tick->stop();
+        d_->tick->disconnect();
+    }
+}
+
+void ScadaRuntime::onTick()
+{
+    if (!d_ || d_->manualClock) {
+        return;
+    }
+    d_->poll();
+}
+
+void ScadaRuntime::setNowMs(qint64 nowMs)
+{
+    d_->setNowMs(nowMs);
+}
+
+void ScadaRuntime::useSystemClock()
+{
+    d_->useSystemClock();
+}
+
+qint64 ScadaRuntime::nowMs() const
+{
+    return d_->nowMs();
+}
+
+void ScadaRuntime::setSysInfo(const SysInfo& info)
+{
+    d_->sys = info;
+}
+
+SysInfo ScadaRuntime::sysInfo() const
+{
+    return d_->sys;
+}
+
+void ScadaRuntime::setOperTimeoutOverrideMs(qint64 ms)
+{
+    d_->operTimeoutOverrideMs = ms;
+}
+
+void ScadaRuntime::setDigital(const RtDigital& row)
+{
+    d_->setDigital(row);
+}
+
+bool ScadaRuntime::hasDigital(qint64 YXSIGNALID) const
+{
+    return d_->hasDigital(YXSIGNALID);
+}
+
+RtDigital ScadaRuntime::digital(qint64 YXSIGNALID) const
+{
+    return d_->digital(YXSIGNALID);
+}
+
+void ScadaRuntime::setAnalog(const RtAnalog& row)
+{
+    d_->setAnalog(row);
+}
+
+bool ScadaRuntime::hasAnalog(qint64 YCSIGNALID) const
+{
+    return d_->hasAnalog(YCSIGNALID);
+}
+
+RtAnalog ScadaRuntime::analog(qint64 YCSIGNALID) const
+{
+    return d_->analog(YCSIGNALID);
+}
+
+void ScadaRuntime::setControl(const RtControl& row)
+{
+    d_->setControl(row);
+}
+
+bool ScadaRuntime::hasControl(qint64 CTRLSIGNALID) const
+{
+    return d_->hasControl(CTRLSIGNALID);
+}
+
+RtControl ScadaRuntime::control(qint64 CTRLSIGNALID) const
+{
+    return d_->control(CTRLSIGNALID);
+}
+
+DigitalUpdateResult ScadaRuntime::applyDigital(qint64 YXSIGNALID, const DigitalSample& sample)
+{
+    return d_->applyDigital(YXSIGNALID, sample);
+}
+
+AnalogUpdateResult ScadaRuntime::applyAnalog(qint64 YCSIGNALID, const AnalogSample& sample)
+{
+    return d_->applyAnalog(YCSIGNALID, sample);
+}
+
+HtOperationLog ScadaRuntime::select(const ControlCommand& command)
+{
+    return d_->select(command);
+}
+
+HtOperationLog ScadaRuntime::execute(const ControlCommand& command)
+{
+    return d_->execute(command);
+}
+
+HtOperationLog ScadaRuntime::cancel(const ControlCommand& command)
+{
+    return d_->cancel(command);
+}
+
+HtOperationLog ScadaRuntime::confirm(qint64 CTRLSIGNALID, bool deviceOk)
+{
+    return d_->confirm(CTRLSIGNALID, deviceOk);
+}
+
+int ScadaRuntime::controlPhase(qint64 CTRLSIGNALID) const
+{
+    return d_->controlPhase(CTRLSIGNALID);
+}
+
+ScadaEvents ScadaRuntime::poll()
+{
+    return d_->poll();
+}
+
+}  // namespace scada
+}  // namespace arp

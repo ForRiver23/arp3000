@@ -1,0 +1,68 @@
+#ifndef ARP_PROTOCOL_MODBUS_RTU_SESSION_H
+#define ARP_PROTOCOL_MODBUS_RTU_SESSION_H
+
+#include "arp/protocol/modbus_types.h"
+#include "arp/protocol/session.h"
+
+namespace arp {
+namespace protocol {
+
+// Modbus RTU：地址、功能码、CRC16。串口参数来自 CFGCOMMPORT。
+class ModbusRtuSession : public Session {
+public:
+    explicit ModbusRtuSession(const ProtocolName& name);
+
+    static ModbusPoint digitalPoint(int seqInNode, qint64 yxSignalId);
+    static ModbusPoint analogPoint(int seqInNode, qint64 ycSignalId);
+    static ModbusPoint powerPoint(int seqInNode, qint64 ymSignalId);
+    static ModbusPoint controlPoint(int seqInNode, int channelType, qint64 ctrlSignalId);
+    static ModbusPoint setpointPoint(int seqInNode, int channelType, qint64 ysSignalId);
+
+    static SessionError bindRead(const ModbusPoint& point, ModbusFunction function, quint8 slave, quint16 quantity, ModbusRequest* req);
+    static SessionError bindWriteCoils(const ModbusPoint& point, ModbusFunction function, quint8 slave, const QVector<quint8>& coils, ModbusRequest* req);
+    static SessionError bindWriteRegisters(const ModbusPoint& point, ModbusFunction function, quint8 slave, const QVector<quint16>& registers, ModbusRequest* req);
+
+    static SessionError encodeRequest(const ModbusRequest& request, QByteArray* out);
+    static SessionError encodeResponse(const ModbusMessage& message, QByteArray* out);
+    static SessionError decodeFrame(const QByteArray& frame, bool asResponse, int expectQuantity, ModbusMessage* out);
+
+    SessionError sendRequest(const ModbusRequest& request, qint64 nowMs, QByteArray* out);
+    SessionError feed(const QByteArray& bytes);
+    bool takeMessage(ModbusMessage* out);
+    SessionTick onTick(qint64 nowMs) override;
+
+private:
+    struct Pending {
+        bool active;
+        quint8 slave;
+        int function;
+        quint16 channel;
+        quint16 quantity;
+        PointRole role;
+        qint64 signalId;
+        int channelType;
+
+        Pending()
+            : active(false)
+            , slave(0)
+            , function(0)
+            , channel(0)
+            , quantity(0)
+            , role(RoleNone)
+            , signalId(0)
+            , channelType(0)
+        {
+        }
+    };
+
+    void stamp(ModbusMessage* message) const;
+
+    Pending pending_;
+    QByteArray rx_;
+    QVector<ModbusMessage> messages_;
+};
+
+}  // namespace protocol
+}  // namespace arp
+
+#endif
