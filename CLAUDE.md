@@ -86,6 +86,8 @@ qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 
 总是从 `qt/` 顶层配置构建，不要单独 `cmake -S src/xxx`（单独配置拿不到全树的 `/utf-8` 等设置）。
 
+提交前用本机 g++ 跑一下自己模块的语法检查：`python qt/tools/gcc-check.py <模块>`（需要 `ARP_GCC`，见 `qt/BUILD.md`）。MSVC 查不出 `-Wreorder` 这类问题，CI 的 Linux 作业会因此失败。
+
 ## 分道协作
 
 - **不要起子代理。** 每条分道的全部任务都由该分道的常驻代理自己完成，不委派给新的代理（用户要求，避免缓存和费用浪费）。
