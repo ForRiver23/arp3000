@@ -3,6 +3,8 @@
 // 依次核对：选择、执行成功；执行超时（对端静默）后选择作废；选择后撤销。全部通过返回 0。
 
 #include "check_config.h"
+
+#include "arp/core/text.h"
 #include "peer_server.h"
 
 #include "arp/scada/records.h"
@@ -224,7 +226,12 @@ bool runCheck()
 
 int main(int argc, char* argv[])
 {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
+    int exitCode = 0;
+    if (!arp::front::parseCheckArguments("arp_front_control_check", "用法：arp_front_control_check [选项]", &exitCode)) {
+        return exitCode;
+    }
     if (!arp::front::runCheck()) {
         return 1;
     }

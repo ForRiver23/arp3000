@@ -1,6 +1,13 @@
 #include "check_config.h"
 
+#include "arp/core/cli.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QStringList>
 #include <QtCore/QTextStream>
+
+#include <string>
+#include <vector>
 #include <QtNetwork/QHostAddress>
 #include <cstdio>
 
@@ -69,6 +76,17 @@ void writeStdout(const QString& text)
 void writeStderrLine(const QString& text)
 {
     writeErrorLine(kCheckProgramName, text);
+}
+
+bool parseCheckArguments(const char *program, const char *usage, int *exitCode)
+{
+    arp::core::Cli cli(program, std::string(program) + " 0.1", usage);
+    std::vector<std::string> args;
+    const QStringList qtArgs = QCoreApplication::arguments();
+    for (int i = 0; i < qtArgs.size(); ++i) {
+        args.push_back(qtArgs.at(i).toStdString());
+    }
+    return cli.parse(args, exitCode) == arp::core::CliAction::Run;
 }
 
 void writeErrorLine(const char* program, const QString& text)

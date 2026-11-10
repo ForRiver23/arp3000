@@ -1,31 +1,36 @@
 // arp_front：前置进程。按端口配置驱动规约，结果写入共享实时库。
-// 命令行：--instance 实时库实例名（必填），--config 本机配置（缺省 conf/front.ini），
-// --run-for-ms 运行时长（0 为一直运行），--help、--version。
+// 命令行约定见 arp_core 的 Cli：--instance 实时库实例名（必填）、--config 本机配置、
+// --db arp_db 配置文件（给出时端口配置从数据库装载）、--run-for-ms 运行时长（0 为一直运行）、
+// --help、--version。
 
-#include <QtCore/QCommandLineOption>
-#include <QtCore/QCommandLineParser>
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+#include "arp/front/config_port_source.h"
+#include "arp/front/front_log.h"
+#include "arp/front/front_runtime.h"
+#include "arp/front/ini_port_config_source.h"
+
 #include <QtCore/QCoreApplication>
+#include <QtCore/QStringList>
 #include <QtCore/QTextStream>
 #include <QtCore/QTimer>
+
 #include <cstdio>
+#include <string>
+#include <vector>
 
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #endif
 
-#include "arp/front/config_port_source.h"
-#include "arp/front/front_log.h"
-#include "arp/front/front_runtime.h"
-#include "arp/front/ini_port_config_source.h"
-
 namespace {
 
 const char kProgramName[] = "arp_front";
 const char kProgramVersion[] = "0.1";
 
-// 帮助和版本按 UTF-8 写出，避免 QCommandLineParser::showHelp 按本地编码输出中文。
-void printUtf8(FILE* stream, const QString& text)
+// 帮助和版本按 UTF-8 写出。
+void printUtf8(FILE *stream, const QString &text)
 {
     QTextStream out(stream);
     out.setCodec("UTF-8");
@@ -33,84 +38,74 @@ void printUtf8(FILE* stream, const QString& text)
     out.flush();
 }
 
-// 命令行错误在日志建立之前输出，按「程序名: 内容」格式写到 stderr。
-void printCliError(const QString& text)
+// 命令行错误按「程序名: 内容」格式写到 stderr。
+void printCliError(const QString &text)
 {
-    printUtf8(stderr, QString::fromLatin1(kProgramName) + QStringLiteral(": ") + text +
-                          QStringLiteral("\n"));
+    printUtf8(stderr, QString::fromLatin1(kProgramName) + QStringLiteral(": ") + text + QStringLiteral("\n"));
 }
 
 }  // namespace
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
 #ifdef _WIN32
     // 标准输出按二进制写出，换行就是 LF。文本模式下 CRT 会把 LF 改成 CRLF，launcher 按行读取会多出 CR。
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
-    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
 
-    QCommandLineParser parser;
-    parser.setApplicationDescription(
-        QStringLiteral("arp3000 前置进程：按端口配置驱动规约，结果写入实时库。"));
-    parser.addHelpOption();
-    parser.addVersionOption();
-    parser.addOption(QCommandLineOption(QStringLiteral("instance"),
-                                        QStringLiteral("实时库实例名，必填。"),
-                                        QStringLiteral("实例名")));
-    parser.addOption(QCommandLineOption(QStringLiteral("config"), QStringLiteral("本机配置文件。"),
-                                        QStringLiteral("文件"), QStringLiteral("conf/front.ini")));
-    parser.addOption(QCommandLineOption(QStringLiteral("db"),
-                                        QStringLiteral("arp_db 配置文件。给出时端口配置从数据库装载，否则读 --config。"),
-                                        QStringLiteral("文件")));
-    parser.addOption(QCommandLineOption(QStringLiteral("run-for-ms"),
-                                        QStringLiteral("运行这么多毫秒后退出，0 为一直运行。"),
-                                        QStringLiteral("毫秒"), QStringLiteral("0")));
+    arp::core::Cli cli(kProgramName, std::string(kProgramName) + " " + kProgramVersion,
+                       "用法：arp_front [选项]");
+    cli.addOption("instance", true, "实时库实例名，必填。");
+    cli.addOption("config", true, "本机配置文件（不用数据库时）。缺省 conf/front.ini。");
+    cli.addOption("db", true, "arp_db 配置文件。给出时端口配置从数据库装载。");
+    cli.addOption("run-for-ms", true, "运行这么多毫秒后退出，0 为一直运行。缺省 0。");
 
-    if (!parser.parse(QCoreApplication::arguments())) {
-        printCliError(parser.errorText());
-        return 2;
+    // Qt 程序的参数经 QCoreApplication::arguments() 取，中文路径和参数都是 UTF-8。
+    std::vector<std::string> args;
+    const QStringList qtArgs = QCoreApplication::arguments();
+    for (int i = 0; i < qtArgs.size(); ++i) {
+        args.push_back(qtArgs.at(i).toStdString());
     }
-    if (parser.isSet(QStringLiteral("help"))) {
-        printUtf8(stdout, parser.helpText());
-        return 0;
-    }
-    if (parser.isSet(QStringLiteral("version"))) {
-        printUtf8(stdout, QString::fromLatin1(kProgramName) + QStringLiteral(" ") +
-                              QString::fromLatin1(kProgramVersion) + QStringLiteral("\n"));
-        return 0;
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
     }
 
-    const QString instance = parser.value(QStringLiteral("instance"));
+    const QString instance = QString::fromStdString(cli.value("instance"));
     if (instance.isEmpty()) {
         printCliError(QStringLiteral("--instance 必填"));
-        return 2;
+        return arp::core::kExitUsage;
     }
     bool runOk = false;
-    const qint64 runForMs = parser.value(QStringLiteral("run-for-ms")).toLongLong(&runOk);
+    const QString runText = cli.has("run-for-ms") ? QString::fromStdString(cli.value("run-for-ms"))
+                                                  : QStringLiteral("0");
+    const qint64 runForMs = runText.toLongLong(&runOk);
     if (!runOk || runForMs < 0) {
         printCliError(QStringLiteral("--run-for-ms 需要不小于 0 的整数"));
-        return 2;
+        return arp::core::kExitUsage;
     }
 
-    arp::front::IniPortConfigSource iniSource(parser.value(QStringLiteral("config")));
-    arp::front::ConfigPortSource dbSource(parser.value(QStringLiteral("db")));
-    const bool fromDb = !parser.value(QStringLiteral("db")).isEmpty();
-    const arp::front::PortConfigSource& source = fromDb
-        ? static_cast<const arp::front::PortConfigSource&>(dbSource)
-        : static_cast<const arp::front::PortConfigSource&>(iniSource);
+    const QString dbIni = QString::fromStdString(cli.value("db"));
+    const QString configIni = cli.has("config") ? QString::fromStdString(cli.value("config"))
+                                                : QStringLiteral("conf/front.ini");
+    arp::front::IniPortConfigSource iniSource(configIni);
+    arp::front::ConfigPortSource dbSource(dbIni);
+    const bool fromDb = !dbIni.isEmpty();
+    const arp::front::PortConfigSource &source = fromDb
+        ? static_cast<const arp::front::PortConfigSource &>(dbSource)
+        : static_cast<const arp::front::PortConfigSource &>(iniSource);
+
     arp::front::FrontRuntime runtime;
     QString error;
     if (!runtime.start(instance, source, &error)) {
         arp::front::logError(error);
-        return 1;
+        return arp::core::kExitFailure;
     }
     // 附着成功且端口驱动都已创建后，按约定打印一行 ARP_READY，launcher 据此判断就绪。
     printUtf8(stdout, QStringLiteral("ARP_READY\n"));
-    arp::front::logInfo(
-        QStringLiteral("运行，实时库 %1，通道 %2 个").arg(instance).arg(runtime.channelCount()));
+    arp::front::logInfo(QStringLiteral("运行，实时库 %1，通道 %2 个").arg(instance).arg(runtime.channelCount()));
     if (runForMs > 0) {
         QTimer::singleShot(static_cast<int>(runForMs), &app, SLOT(quit()));
     }

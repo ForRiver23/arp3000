@@ -11,6 +11,9 @@
 #include "arp/config/config_lookup.h"
 #include "arp_db.h"
 
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -19,6 +22,8 @@
 #include <QtCore/QTextStream>
 
 #include <cstdio>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -199,7 +204,18 @@ bool runCheck(const QString &driverPath, const QString &schemaPath, const QStrin
 
 int main(int argc, char *argv[])
 {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
+    arp::core::Cli cli("arp_front_config_check", "arp_front_config_check 0.1", "用法：arp_front_config_check [选项]");
+    std::vector<std::string> args;
+    const QStringList qtArgs = QCoreApplication::arguments();
+    for (int i = 0; i < qtArgs.size(); ++i) {
+        args.push_back(qtArgs.at(i).toStdString());
+    }
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(args, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
     const bool ok = runCheck(QStringLiteral(ARP_FRONT_DB_DRIVER), QStringLiteral(ARP_FRONT_DB_SCHEMA),
                              QStringLiteral(ARP_FRONT_DB_FIXTURE));
     if (!ok) {
