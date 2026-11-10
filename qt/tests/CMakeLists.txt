@@ -43,13 +43,14 @@ if(ARP_BUILD_TESTS)
         CXX_EXTENSIONS OFF
     )
     target_compile_options(arp_system_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-    add_dependencies(arp_system_check arp_rtdbmng arp_front arp_hisstore arp_db_sqlite)
+    add_dependencies(arp_system_check arp_rtdbmng arp_front arp_hisstore arp_scada arp_db_sqlite)
 
     add_test(NAME system_flow
         COMMAND arp_system_check
             $<TARGET_FILE:arp_rtdbmng>
             $<TARGET_FILE:arp_front>
             $<TARGET_FILE:arp_hisstore>
+            $<TARGET_FILE:arp_scada>
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_SYSTEM_SCHEMA}
             ${ARP_SYSTEM_ROOT}/src/operate/tests/synthetic_fixture.sql

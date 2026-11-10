@@ -3,10 +3,12 @@
 
 #include "commcfg_records.h"
 
+namespace arp {
 namespace commcfg {
 
 CommCfgSnapshot buildFakeCommCfgSnapshot();
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_FAKE_DATA_H

@@ -15,22 +15,33 @@ set(CMAKE_AUTORCC OFF)
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
 set(_arp_proto_page_sources
-  aligned_record.cpp
-  proto_page_ui.cpp
-  monitor_view_filter.cpp
-  monitor_filter_bar.cpp
-  monitor_table_model.cpp
-  dual_net_status_bar.cpp
-  proto_monitor_page.cpp
-  proto_page_style.cpp
-  demo_seed_data.cpp
-  record_bridge.cpp
+  include/arp/proto_page/aligned_record.h
+  include/arp/proto_page/demo_seed_data.h
+  include/arp/proto_page/dual_net_status_bar.h
+  include/arp/proto_page/monitor_filter_bar.h
+  include/arp/proto_page/monitor_table_model.h
+  include/arp/proto_page/monitor_view_filter.h
+  include/arp/proto_page/proto_monitor_page.h
+  include/arp/proto_page/proto_page.h
+  include/arp/proto_page/proto_page_style.h
+  include/arp/proto_page/proto_page_ui.h
+  include/arp/proto_page/record_bridge.h
+  src/aligned_record.cpp
+  src/proto_page_ui.cpp
+  src/monitor_view_filter.cpp
+  src/monitor_filter_bar.cpp
+  src/monitor_table_model.cpp
+  src/dual_net_status_bar.cpp
+  src/proto_monitor_page.cpp
+  src/proto_page_style.cpp
+  src/demo_seed_data.cpp
+  src/record_bridge.cpp
 )
 
 add_library(arp_proto_page STATIC ${_arp_proto_page_sources})
 
 target_include_directories(arp_proto_page PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(arp_proto_page PUBLIC Qt5::Widgets Qt5::Core)
@@ -69,7 +80,7 @@ endif()
 # 演示程序只在 ARP_BUILD_DEMOS 下编。
 if(ARP_BUILD_DEMOS)
   enable_testing()
-  add_executable(arp_proto_page_demo demo_main.cpp)
+  add_executable(arp_proto_page_demo demo/demo_main.cpp)
   target_link_libraries(arp_proto_page_demo PRIVATE arp_proto_page)
   set_target_properties(arp_proto_page_demo PROPERTIES
     CXX_STANDARD 11

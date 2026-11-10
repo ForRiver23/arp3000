@@ -85,6 +85,7 @@ set(ARP_CANVAS_SOURCES
     src/sld_decision.cpp
     src/sld_binding.cpp
     src/sld_refresher.cpp
+    src/runtime_catalog_loader.cpp
 )
 
 add_library(arp_canvas STATIC
@@ -99,7 +100,7 @@ target_include_directories(arp_canvas
 # 图元形状、端子与颜色来自 arp_symbols 和 arp_ui，画布只负责摆放、连线和选择。
 target_link_libraries(arp_canvas
     PUBLIC Qt5::Core Qt5::Widgets arp_symbols
-    PRIVATE arp_hisstore_core arp_realtime
+    PRIVATE arp_hisstore_core arp_realtime arp_config
 )
 
 target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
@@ -122,4 +123,23 @@ add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
 if(ARP_BUILD_TESTS)
     add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)
     set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# 样例站自检：临时 SQLite 库（建库脚本加合成夹具）→ 运行目录 → 样例站绑定 → 子进程 arp_rtdbmng 写值 → 刷新器。
+add_executable(arp_canvas_station_check tests/station_check.cpp)
+target_compile_options(arp_canvas_station_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+set_target_properties(arp_canvas_station_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(arp_canvas_station_check PRIVATE arp_canvas arp_realtime arp_rtdb arp_config arp_db Qt5::Core)
+add_dependencies(arp_canvas_station_check arp_rtdbmng arp_db_sqlite)
+if(ARP_BUILD_TESTS)
+    add_test(NAME canvas_station COMMAND arp_canvas_station_check
+        $<TARGET_FILE:arp_db_sqlite>
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/station_fixture.sql
+        $<TARGET_FILE:arp_rtdbmng>)
+    set_tests_properties(canvas_station PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

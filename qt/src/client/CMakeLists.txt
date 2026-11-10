@@ -35,7 +35,7 @@ set_target_properties(arp_client PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config Qt5::Widgets Qt5::Core)
 
 # --check 在离屏平台下自己跑完并返回 0，不停在事件循环里。
 if(ARP_BUILD_TESTS)

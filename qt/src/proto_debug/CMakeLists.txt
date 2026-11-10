@@ -11,14 +11,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_proto_debug STATIC
-  schema_columns.cpp
-  monitor_types.cpp
-  debug_filter.cpp
-  debug_ring_buffer.cpp
+  src/schema_columns.cpp
+  src/monitor_types.cpp
+  src/debug_filter.cpp
+  src/debug_ring_buffer.cpp
 )
 
 target_include_directories(arp_proto_debug PUBLIC
-  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(arp_proto_debug PUBLIC Qt5::Core)
@@ -45,7 +45,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     enable_testing()
   endif()
-  add_executable(arp_proto_debug_monitor_check selfcheck.cpp)
+  add_executable(arp_proto_debug_monitor_check tests/selfcheck.cpp)
   target_link_libraries(arp_proto_debug_monitor_check PRIVATE arp_proto_debug)
   set_target_properties(arp_proto_debug_monitor_check PROPERTIES
     CXX_STANDARD 11

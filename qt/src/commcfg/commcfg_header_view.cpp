@@ -8,6 +8,7 @@
 #include <QStyleOptionHeader>
 #include <QTableView>
 
+namespace arp {
 namespace commcfg {
 
 namespace {
@@ -277,3 +278,4 @@ void CommCfgHeaderView::paintSection(QPainter *painter, const QRect &rect, int l
 }
 
 } // namespace commcfg
+} // namespace arp

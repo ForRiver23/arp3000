@@ -6,6 +6,7 @@
 
 #include "commcfg_records.h"
 
+namespace arp {
 namespace commcfg {
 
 class CommCfgPortTableModel : public QAbstractTableModel
@@ -37,5 +38,6 @@ private:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_PORT_TABLE_MODEL_H

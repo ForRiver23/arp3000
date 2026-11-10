@@ -5,6 +5,9 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cxx11.cmake")
 
 project(arp3000 VERSION 0.1.0 LANGUAGES CXX)
 
+# 生成 compile_commands.json，供 qt/tools/gcc-check.py 读取各文件的包含目录与宏。
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 # 版本只有一个来源：上面的 VERSION。提交号配置时从 git 取（短哈希，工作区有改动带 -dirty）；
 # 取不到（没有 git、不是仓库）就只用版本号。生成的 arp/core/version.h 在构建目录的 generated/ 下。
 # 改了提交后要重新配置（cmake 再跑一次）才会刷新提交号。

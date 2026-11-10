@@ -1,16 +1,17 @@
 // arp_system_check：系统级端到端自检（ctest system_flow）。
 //
-// 用 arp_launcher 的引擎依次拉起 arp_rtdbmng、arp_front、arp_hisstore；另外有一个 optional 的
-// arp_scada，它还没有可执行文件，应当标为 blocked。仿真对端（IEC 104 的 A、B 两侧）由本进程起，
-// 端口由系统分配。依次核对：
-//   1. 数据从仿真对端经 arp_front 进入实时库：遥测 YC 1 = 1000，遥信 YX 2001 = 合；
+// 用 arp_launcher 的引擎依次拉起 arp_rtdbmng、arp_front、arp_hisstore、arp_scada。仿真对端（IEC 104
+// 的 A、B 两侧）由本进程起，端口由系统分配。依次核对：
+//   1. 数据从仿真对端经 arp_front 进入实时库：遥测 YC 1 = 1000，遥信 YX 1 = 合；
 //   2. arp_hisstore 把实时断面统计进 HTDAYSTORE_DATA：点 1 的最大值是 1000；
-//   3. 状态套接字快照：rtdbmng、front、hisstore 为 ready 且进程号大于 0，scada 为 blocked；
-//   4. 逆序停止后，三个进程都是 stopped。
+//   3. 测试中途仿真对端翻转遥信 YX 2（带时标变位）：HTCOSLOG 里有 YXID 2 的变位，
+//      HTSOELOG 里有 YXID 2 的事件，STARTMS 等于发出的时标的毫秒部分；
+//   4. 状态套接字快照：四个进程都是 ready 且进程号大于 0；
+//   5. 逆序停止后，四个进程都是 stopped。
 //
 // 实例名、状态套接字名、临时目录、数据库文件都每次运行唯一（CLAUDE.md「自检隔离」）。
 // 命令行（均为绝对路径）：
-//   arp_system_check <arp_rtdbmng> <arp_front> <arp_hisstore> <arp_db_sqlite>
+//   arp_system_check <arp_rtdbmng> <arp_front> <arp_hisstore> <arp_scada> <arp_db_sqlite>
 //                    <01_schema.sql> <synthetic_fixture.sql> <hisstore_fixture.sql>
 // 支持 --help、--version。
 
@@ -47,11 +48,14 @@ namespace {
 
 using arp::front::PeerServer;
 
-// 点号和信号号。合成历史夹具登记了 HTDAYSTORE 的点 1、2，所以遥测映射到 YC 1。
+// 点号和信号号。合成夹具的 RTDIGITAL 登记了遥信 1、2，HTDAYSTORE 登记了点 1、2，所以遥测映射到 YC
+// 1， 稳态遥信映射到 YX 1，中途翻转的遥信映射到 YX 2。
 const int kIecPointAnalog = 1003;
 const int kIecPointDigital = 1001;
+const int kIecPointFlip = 1002;
 const qint64 kSignalAnalog = 1;
-const qint64 kSignalDigital = 2001;
+const qint64 kSignalDigital = 1;
+const qint64 kSignalFlip = 2;
 const double kExpectedAnalog = 1000.0;
 const double kExpectedDigital = 1.0;
 
@@ -63,6 +67,7 @@ struct Paths {
     QString rtdbExe;
     QString frontExe;
     QString hisstoreExe;
+    QString scadaExe;
     QString sqlDriver;
     QString schemaSql;
     QString operateFixture;
@@ -129,6 +134,7 @@ QString frontIni(quint16 portA, quint16 portB) {
           << QStringLiteral("PORTA=%1").arg(portA) << QStringLiteral("PORTB=%1").arg(portB)
           << QStringLiteral("COMMONADDRESS=7") << QStringLiteral("POLLINGINTV=1000")
           << QStringLiteral("YX.%1=%2").arg(kIecPointDigital).arg(kSignalDigital)
+          << QStringLiteral("YX.%1=%2").arg(kIecPointFlip).arg(kSignalFlip)
           << QStringLiteral("YC.%1=%2").arg(kIecPointAnalog).arg(kSignalAnalog);
     return lines.join(QStringLiteral("\n")) + QStringLiteral("\n");
 }
@@ -172,6 +178,16 @@ bool historyHasAnalog(arp::ArpDb &db, bool *found) {
         }
     }
     return true;
+}
+
+// 执行一条 COUNT(*) 查询，返回计数；查询失败返回 -1。
+qint64 countRows(arp::ArpDb &db, const QString &sql) {
+    QList<QStringList> rows;
+    QString error;
+    if (!db.query(sql, collectRow, &rows, &error) || rows.isEmpty() || rows.at(0).isEmpty()) {
+        return -1;
+    }
+    return rows.at(0).at(0).toLongLong();
 }
 
 // 状态套接字：客户端在工作线程里阻塞读取，主线程继续跑事件循环应答。
@@ -234,7 +250,7 @@ int runFlow(const Paths &paths, Tally *tally) {
     db.close();
     expect(tally, built, QStringLiteral("建库与两份夹具成功 ") + error);
 
-    // 3. 启动配置：三个进程加一个缺席的可选进程。路径用相对 workdir（临时目录）的写法，不含空格。
+    // 3. 启动配置：四个进程。路径用相对 workdir（临时目录）的写法，不含空格。
     step(QStringLiteral("写 launcher.ini，按依赖拉起进程"));
     const qint64 clockStart = QDateTime(QDate(2026, 11, 9), QTime(23, 50, 0)).toMSecsSinceEpoch();
     QStringList ini;
@@ -259,9 +275,10 @@ int runFlow(const Paths &paths, Tally *tally) {
         << QStringLiteral("depends=arp_rtdbmng") << QStringLiteral("ready_ms=1000")
         << QStringLiteral("restart_limit=2")
         << QStringLiteral("[%1]").arg(QLatin1String(kScadaName))
-        << QStringLiteral("program=arp_scada_not_installed")
-        << QStringLiteral("args=--instance %1").arg(instance)
-        << QStringLiteral("depends=arp_rtdbmng,arp_front") << QStringLiteral("optional=true");
+        << QStringLiteral("program=%1").arg(paths.scadaExe)
+        << QStringLiteral("args=--instance %1 --db-config database.ini").arg(instance)
+        << QStringLiteral("depends=arp_rtdbmng,arp_front") << QStringLiteral("ready_ms=1000")
+        << QStringLiteral("restart_limit=2");
     const bool launcherIniWritten =
         writeText(launcherIniPath, ini.join(QStringLiteral("\n")) + QStringLiteral("\n"));
     expect(tally, launcherIniWritten, QStringLiteral("写出 launcher.ini"));
@@ -284,7 +301,7 @@ int runFlow(const Paths &paths, Tally *tally) {
     expect(tally, launcher.start(&error), QStringLiteral("引擎启动 ") + error);
 
     const QStringList names = {QStringLiteral("arp_rtdbmng"), QStringLiteral("arp_front"),
-                               QStringLiteral("arp_hisstore")};
+                               QStringLiteral("arp_hisstore"), QLatin1String(kScadaName)};
     const bool ready = waitUntil(
         [&launcher, &names]() {
             for (int i = 0; i < names.size(); ++i) {
@@ -295,7 +312,7 @@ int runFlow(const Paths &paths, Tally *tally) {
             return true;
         },
         kStepTimeoutMs);
-    expect(tally, ready, QStringLiteral("rtdbmng、front、hisstore 都已就绪"));
+    expect(tally, ready, QStringLiteral("rtdbmng、front、hisstore、scada 都已就绪"));
 
     // 4. 实时库：附着并核对数据经前置进了库。
     step(QStringLiteral("附着实时库，核对遥测、遥信断面"));
@@ -341,9 +358,39 @@ int runFlow(const Paths &paths, Tally *tally) {
                                                  kHistoryTimeoutMs);
     expect(tally, historyReady && historyFound,
            QStringLiteral("HTDAYSTORE_DATA 有点 1、最大值 1000 的统计行 ") + error);
+
+    // 6. 遥信变位：测试中途，仿真对端翻转遥信 2（点 1002，带时标）。前置把它送进实时库，
+    //    scada 写 HTCOSLOG（变位）与 HTSOELOG（事件）。发给正在收数据的那一侧。
+    step(QStringLiteral("仿真对端中途翻转遥信 2，核对 HTCOSLOG 与 HTSOELOG"));
+    PeerServer *working = peerA->bytesReceived() > 0 ? peerA : peerB;
+    // 先合后分。第一次只是建立遥信的状态（scada 没有见过的状态不算变位），第二次分的变位才写 COS。
+    // 两次时标相差 1234 毫秒，毫秒部分不同，STARTMS 能分辨是哪一次。
+    const QDateTime onTime = QDateTime::currentDateTimeUtc();
+    const QDateTime offTime = onTime.addMSecs(1234);
+    expect(tally, working->sendSinglePointTime(kIecPointFlip, true, onTime),
+           QStringLiteral("仿真对端发出带时标的遥信 2 合"));
+    expect(tally, working->sendSinglePointTime(kIecPointFlip, false, offTime),
+           QStringLiteral("仿真对端发出带时标的遥信 2 分"));
+    const QString cosWhere = QStringLiteral(
+                                 "SELECT COUNT(*) FROM HTCOSLOG WHERE YXID = %1 AND OLDVALUE = 1 "
+                                 "AND NEWVALUE = 0")
+                                 .arg(kSignalFlip);
+    const QString soeWhere =
+        QStringLiteral("SELECT COUNT(*) FROM HTSOELOG WHERE YXID = %1 AND STARTMS = %2")
+            .arg(kSignalFlip)
+            .arg(offTime.toMSecsSinceEpoch() % 1000);
+    const bool cosWritten =
+        waitUntil([&historyDb, &cosWhere]() { return countRows(historyDb, cosWhere) > 0; },
+                  kHistoryTimeoutMs);
+    expect(tally, cosWritten, QStringLiteral("HTCOSLOG 有遥信 2 的变位行（由合变分）"));
+    const bool soeWritten =
+        waitUntil([&historyDb, &soeWhere]() { return countRows(historyDb, soeWhere) > 0; },
+                  kHistoryTimeoutMs);
+    expect(tally, soeWritten,
+           QStringLiteral("HTSOELOG 有遥信 2 的事件，STARTMS 等于发出时标的毫秒部分"));
     historyDb.close();
 
-    // 6. 状态快照：三个进程 ready 且有进程号，scada 为 blocked。
+    // 7. 状态快照：四个进程 ready 且有进程号。
     step(QStringLiteral("经状态套接字核对进程状态"));
     QStringList lines;
     QString statusError;
@@ -351,21 +398,15 @@ int runFlow(const Paths &paths, Tally *tally) {
     expect(tally, snapshot && lines.size() == 4, QStringLiteral("状态快照有四行 ") + statusError);
     if (snapshot && lines.size() == 4) {
         bool allRunning = true;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             const QStringList fields = lines.at(i).split(QLatin1Char('\t'));
             allRunning = allRunning && fields.size() == 7 &&
                          fields.at(1) == QStringLiteral("ready") && fields.at(2).toLongLong() > 0;
         }
-        expect(tally, allRunning,
-               QStringLiteral("rtdbmng、front、hisstore 为 ready 且进程号大于 0"));
-        const QStringList scada = lines.at(3).split(QLatin1Char('\t'));
-        expect(tally,
-               scada.size() == 7 && scada.at(0) == QLatin1String(kScadaName) &&
-                   scada.at(1) == QStringLiteral("blocked"),
-               QStringLiteral("可选的 arp_scada 标为 blocked"));
+        expect(tally, allRunning, QStringLiteral("四个进程都是 ready 且进程号大于 0"));
     }
 
-    // 7. 逆序停止。
+    // 8. 逆序停止。
     step(QStringLiteral("逆序停止，核对全部为 stopped"));
     launcher.stopAll();
     bool allStopped = true;
@@ -373,7 +414,7 @@ int runFlow(const Paths &paths, Tally *tally) {
         allStopped =
             allStopped && launcher.state(names.at(i)) == arp::launcher::ProcessState::Stopped;
     }
-    expect(tally, allStopped, QStringLiteral("rtdbmng、front、hisstore 停止后为 stopped"));
+    expect(tally, allStopped, QStringLiteral("四个进程停止后都是 stopped"));
 
     delete peerA;
     delete peerB;
@@ -385,27 +426,28 @@ int runFlow(const Paths &paths, Tally *tally) {
 int main(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
-    arp::core::Cli cli(
-        "arp_system_check",
-        "用法：arp_system_check <arp_rtdbmng> <arp_front> <arp_hisstore> <arp_db_sqlite> "
-        "<01_schema.sql> <synthetic_fixture.sql> <hisstore_fixture.sql>");
+    arp::core::Cli cli("arp_system_check",
+                       "用法：arp_system_check <arp_rtdbmng> <arp_front> <arp_hisstore> "
+                       "<arp_scada> <arp_db_sqlite> "
+                       "<01_schema.sql> <synthetic_fixture.sql> <hisstore_fixture.sql>");
     int exitCode = arp::core::kExitOk;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
     }
     const std::vector<std::string> &args = cli.positional();
-    if (args.size() != 7) {
-        std::cerr << "arp_system_check: 需要 7 个路径参数，用 --help 查看用法\n";
+    if (args.size() != 8) {
+        std::cerr << "arp_system_check: 需要 8 个路径参数，用 --help 查看用法\n";
         return arp::core::kExitUsage;
     }
     Paths paths;
     paths.rtdbExe = QString::fromStdString(args[0]);
     paths.frontExe = QString::fromStdString(args[1]);
     paths.hisstoreExe = QString::fromStdString(args[2]);
-    paths.sqlDriver = QString::fromStdString(args[3]);
-    paths.schemaSql = QString::fromStdString(args[4]);
-    paths.operateFixture = QString::fromStdString(args[5]);
-    paths.hisstoreFixture = QString::fromStdString(args[6]);
+    paths.scadaExe = QString::fromStdString(args[3]);
+    paths.sqlDriver = QString::fromStdString(args[4]);
+    paths.schemaSql = QString::fromStdString(args[5]);
+    paths.operateFixture = QString::fromStdString(args[6]);
+    paths.hisstoreFixture = QString::fromStdString(args[7]);
 
     Tally tally = {0, 0};
     const int rc = runFlow(paths, &tally);

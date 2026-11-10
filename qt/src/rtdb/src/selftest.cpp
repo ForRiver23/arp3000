@@ -5,7 +5,10 @@
 #include <cstdio>
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QThread>
+
+#include <vector>
 
 namespace {
 
@@ -482,6 +485,42 @@ void testConcurrent()
     expectEq(db.yxCount(), 0, "pressure drained");
 }
 
+// 批量读：2000 点一次加锁读出，与逐点读的结果一致；不存在的点标为未找到。
+// 耗时打印出来，并设一个宽的上限。这个上限只防止批量读退化成逐点加锁那样的数量级。
+void testBatchRead()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(2048, 4, 2048, 1, 1, 1), "batch open");
+    const int count = 2000;
+    std::vector<std::int64_t> ids;
+    for (int i = 0; i < count; ++i) {
+        const std::int64_t id = static_cast<std::int64_t>(i) * 3 + 1;
+        ids.push_back(id);
+        expectStatus(db.writeYc(makeYc(id, static_cast<double>(i) * 0.5, i % 7, 5000 + i)), kOk,
+                     "batch write");
+    }
+    ids.push_back(999999999LL);
+    std::vector<AnalogValue> values;
+    std::vector<bool> found;
+    QElapsedTimer timer;
+    timer.start();
+    const int hits = db.readYcBatch(ids, &values, &found);
+    const qint64 elapsed = timer.elapsed();
+    expectEq(hits, count, "batch hit count");
+    expectTrue(!found.back(), "batch missing point is not found");
+    for (int i = 0; i < count; ++i) {
+        AnalogValue single = makeYc(0, 0.0, 0, 0);
+        expectTrue(db.readYc(ids[i], &single), "batch point readable one by one");
+        expectTrue(found[i] && values[i].REALVALUE == single.REALVALUE
+                       && values[i].STATUS == single.STATUS
+                       && values[i].CURRENTTIMETAG == single.CURRENTTIMETAG,
+                   "batch value, quality and time match single reads");
+    }
+    expectTrue(elapsed < 1000, "batch read of 2000 points within budget");
+    std::printf("batch read: %d points in %lld ms\n", hits, static_cast<long long>(elapsed));
+    db.close();
+}
+
 // 跨进程后端的入口检查。真正的跨进程读写在 arp_rtdb_ipc_check 里做。
 void testSharedGuards()
 {
@@ -517,6 +556,7 @@ int main(int argc, char *argv[])
     testOpenGuards();
     testConcurrent();
     testSharedGuards();
+    testBatchRead();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");

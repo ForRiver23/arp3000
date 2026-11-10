@@ -171,6 +171,26 @@ bin\arp_launcher.exe --config conf\launcher.ini --check
 
 自检：`launcher_config`（配置读取与检查）、`launcher_run`（用本程序的 `--child` 模式作为受管子进程，验证依赖顺序、就绪后启动下游、逆序停止、退避重启、超限停下游、状态套接字查询）。两者都用每次运行唯一的套接字名和 `QTemporaryDir`。
 
+## 本机 g++ 语法检查
+
+MSVC 查不出 GCC 才报的问题（例如 `-Wreorder`、未使用变量），而 Linux CI 上的 `-Werror` 会因此失败。`qt/tools/gcc-check.py` 用本机的 g++ 对源文件做 `-std=c++11 -fsyntax-only -Wall -Wextra`，开了 `-Werror` 的模块加 `-Werror`。
+
+准备：
+
+- 环境变量 `ARP_GCC`：本机 g++ 的完整路径（例如 MinGW-w64 的 `g++.exe`）。不写进仓库。
+- 环境变量 `ARP_QT_DIR`（可选）：Qt 5 前缀，其下的 `include` 作为 `-isystem`。编译数据库里已有 Qt 的包含目录，通常不需要。
+- 构建目录里要有 `compile_commands.json`：顶层 CMake 已打开 `CMAKE_EXPORT_COMPILE_COMMANDS`，用 `build-msvc.bat` 配置一次就有了。
+
+用法：
+
+```bat
+python qt\tools\gcc-check.py                 # 全树
+python qt\tools\gcc-check.py front launcher  # 指定模块（qt/src 下的目录名，或 tests）
+python qt\tools\gcc-check.py --build qt\build-msvc core
+```
+
+输出按模块汇总文件数、跳过数、警告数、错误数；完整诊断写进构建目录里的 `gcc-check.log`。有警告或错误返回 1，干净返回 0。需要 moc、uic、rcc 生成文件的源文件会被跳过并计入「跳过」，不算问题。
+
 ## 演示开关
 
 `-DARP_BUILD_DEMOS=OFF` 表示不编入各模块的演示程序（`arp_*_demo`、演示窗口、编辑器等）。顶层只声明这个开关，各模块目录读取它决定是否创建演示目标；开关接入哪些模块由各分道完成，未接入前 `OFF` 不会减少目标。产品安装本来就不含演示，与这个开关无关。

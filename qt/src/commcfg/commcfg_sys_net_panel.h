@@ -8,6 +8,7 @@
 class QSpinBox;
 class QLabel;
 
+namespace arp {
 namespace commcfg {
 
 class CommCfgSysNetPanel : public QWidget
@@ -34,5 +35,6 @@ private:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_SYS_NET_PANEL_H

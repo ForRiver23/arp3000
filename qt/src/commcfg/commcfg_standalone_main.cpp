@@ -6,9 +6,9 @@
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
-    commcfg::CommCfgStyle::apply(&app);
+    arp::commcfg::CommCfgStyle::apply(&app);
 
-    commcfg::CommCfgPage page;
+    arp::commcfg::CommCfgPage page;
     page.setWindowTitle(QObject::tr("通讯配置"));
     page.resize(1480, 920);
     page.show();

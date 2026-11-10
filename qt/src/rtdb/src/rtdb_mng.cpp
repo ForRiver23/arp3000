@@ -1028,6 +1028,104 @@ bool RtdbMng::readYx(std::int64_t yxSignalId, DigitalValue *out) const
     return true;
 }
 
+int RtdbMng::readYcBatch(const std::vector<std::int64_t> &ids,
+                         std::vector<AnalogValue> *out,
+                         std::vector<bool> *found) const
+{
+    if (out == nullptr || found == nullptr) {
+        return 0;
+    }
+    out->assign(ids.size(), AnalogValue());
+    found->assign(ids.size(), false);
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    int hits = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        bool hit = false;
+        const AnalogSlot *slot = probe(analogSlots(header),
+                                       header->analogCapacity,
+                                       ids[i],
+                                       &AnalogSlot::YCSIGNALID,
+                                       &hit);
+        if (hit && slot != nullptr) {
+            loadAnalog(slot, &(*out)[i]);
+            (*found)[i] = true;
+            hits += 1;
+        }
+    }
+    return hits;
+}
+
+int RtdbMng::readYxBatch(const std::vector<std::int64_t> &ids,
+                         std::vector<DigitalValue> *out,
+                         std::vector<bool> *found) const
+{
+    if (out == nullptr || found == nullptr) {
+        return 0;
+    }
+    out->assign(ids.size(), DigitalValue());
+    found->assign(ids.size(), false);
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    int hits = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        bool hit = false;
+        const DigitalSlot *slot = probe(digitalSlots(header),
+                                        header->digitalCapacity,
+                                        ids[i],
+                                        &DigitalSlot::YXSIGNALID,
+                                        &hit);
+        if (hit && slot != nullptr) {
+            loadDigital(slot, &(*out)[i]);
+            (*found)[i] = true;
+            hits += 1;
+        }
+    }
+    return hits;
+}
+
+int RtdbMng::readPowerBatch(const std::vector<std::int64_t> &ids,
+                            std::vector<PowerValue> *out,
+                            std::vector<bool> *found) const
+{
+    if (out == nullptr || found == nullptr) {
+        return 0;
+    }
+    out->assign(ids.size(), PowerValue());
+    found->assign(ids.size(), false);
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
+    int hits = 0;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        bool hit = false;
+        const PowerSlot *slot = probe(table,
+                                      header->powerCapacity,
+                                      ids[i],
+                                      &PowerSlot::YMSIGNALID,
+                                      &hit);
+        if (hit && slot != nullptr) {
+            PowerValue &value = (*out)[i];
+            value.YMSIGNALID = slot->YMSIGNALID;
+            value.REALVALUE = slot->REALVALUE;
+            value.STATUS = slot->STATUS;
+            value.CURRENTTIMETAG = slot->CURRENTTIMETAG;
+            (*found)[i] = true;
+            hits += 1;
+        }
+    }
+    return hits;
+}
+
 bool RtdbMng::popYc(AnalogValue *out)
 {
     Impl::Access access(impl_);

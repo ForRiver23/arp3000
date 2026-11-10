@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace arp {
 namespace rtdb {
@@ -170,6 +171,18 @@ public:
     bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
     bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;
     bool readPower(std::int64_t ymSignalId, PowerValue *out) const;
+
+    // 一次加锁按 ID 列表批量读。out、found 与 ids 一一对应：found[i] 为假表示该点不在断面里，
+    // out[i] 无效。返回找到的点数。加锁超时时全部为未找到，返回 0。
+    int readYcBatch(const std::vector<std::int64_t> &ids,
+                    std::vector<AnalogValue> *out,
+                    std::vector<bool> *found) const;
+    int readYxBatch(const std::vector<std::int64_t> &ids,
+                    std::vector<DigitalValue> *out,
+                    std::vector<bool> *found) const;
+    int readPowerBatch(const std::vector<std::int64_t> &ids,
+                       std::vector<PowerValue> *out,
+                       std::vector<bool> *found) const;
 
     bool popYc(AnalogValue *out);
     bool popYx(DigitalValue *out);
