@@ -3,6 +3,8 @@
 #include "arp_canvas/canvas_document.h"
 #include "arp_canvas/wiring_scene.h"
 
+#include "arp/symbols/symbol_kind.h"
+
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -17,11 +19,6 @@ namespace canvas {
 
 namespace {
 
-const qint64 kGraRemoteLocal = 5001;
-const qint64 kGraNetStatus = 5002;
-const qint64 kGraAnalogDisplay = 6001;
-const qint64 kGraRemoteControl = 6002;
-const qint64 kGraSetpoint = 6003;
 
 QString netStateText(qint64 value)
 {
@@ -790,21 +787,21 @@ void PointBindPanel::applySymbolMode()
 
     tableKindCombo_->blockSignals(true);
     tableKindCombo_->clear();
-    if (selectedGraId_ == kGraRemoteLocal) {
+    if (selectedGraId_ == arp::symbols::SymbolKindRemoteLocal) {
         addKindItem(tr("遥信"), PointTableKind::RtDigital);
         addKindItem(tr("闭锁"), PointTableKind::SysInfo);
         pickerModel_->setDigitalFilter(true, sysInfo_.remoteLocalYxId);
         baseHint_ = tr("远方就地绑定系统遥信。闭锁：%1。").arg(lockStateText(sysInfo_.remoteLocalLock));
-    } else if (selectedGraId_ == kGraNetStatus) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindNetStatus) {
         addKindItem(tr("节点状态"), PointTableKind::NodeStatus);
         addKindItem(tr("装置状态"), PointTableKind::UnitStatus);
         pickerModel_->setHeaderMode(PickerHeaderMode::Status);
         baseHint_ = tr("网络状态绑定节点或装置已有状态，取值断线或正常。");
-    } else if (selectedGraId_ == kGraAnalogDisplay) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindAnalogDisplay) {
         addKindItem(tr("遥测"), PointTableKind::RtAnalog);
         pickerModel_->setHeaderMode(PickerHeaderMode::AnalogDisplay);
         baseHint_ = tr("遥测显示绑定遥测号，并带出实时值、单位和品质码。");
-    } else if (selectedGraId_ == kGraRemoteControl) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindRemoteControl) {
         addKindItem(tr("遥控"), PointTableKind::RtControl);
         pickerModel_->setHeaderMode(PickerHeaderMode::ControlShape);
         baseHint_ = tr("只绑定遥控形状，不在画布执行。权限：遥控操作校验%1，遥控监护%2，允许操作%3，允许监护%4。")
@@ -812,7 +809,7 @@ void PointBindPanel::applySymbolMode()
                         .arg(enabledText(sysInfo_.ykMon))
                         .arg(enabledText(sysInfo_.allowOper))
                         .arg(enabledText(sysInfo_.allowMon));
-    } else if (selectedGraId_ == kGraSetpoint) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindSetpoint) {
         addKindItem(tr("遥控设定"), PointTableKind::RtControl);
         addKindItem(tr("遥设"), PointTableKind::ArpSet);
         pickerModel_->setSetpointOnly(true);
@@ -835,10 +832,10 @@ void PointBindPanel::applySymbolMode()
 
     const QVariant data = tableKindCombo_->itemData(tableKindCombo_->currentIndex());
     const PointTableKind kind = data.isValid() ? static_cast<PointTableKind>(data.toInt()) : PointTableKind::RtAnalog;
-    if (selectedGraId_ == kGraNetStatus || kind == PointTableKind::SysInfo || kind == PointTableKind::NodeStatus
+    if (selectedGraId_ == arp::symbols::SymbolKindNetStatus || kind == PointTableKind::SysInfo || kind == PointTableKind::NodeStatus
         || kind == PointTableKind::UnitStatus) {
         pickerModel_->setHeaderMode(PickerHeaderMode::Status);
-    } else if (selectedGraId_ == kGraSetpoint && kind == PointTableKind::ArpSet) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindSetpoint && kind == PointTableKind::ArpSet) {
         pickerModel_->setHeaderMode(PickerHeaderMode::Point);
     }
     pickerModel_->setTableKind(kind);
@@ -866,7 +863,7 @@ void PointBindPanel::refreshBindingLabel()
 void PointBindPanel::refreshHint()
 {
     QString text = baseHint_;
-    if (selectedGraId_ == kGraAnalogDisplay) {
+    if (selectedGraId_ == arp::symbols::SymbolKindAnalogDisplay) {
         const QModelIndex current = tableView_->currentIndex();
         qint64 signalId = 0;
         qint64 pointId = 0;
@@ -890,17 +887,17 @@ void PointBindPanel::onTableKindChanged(int index)
         return;
     }
     const PointTableKind kind = static_cast<PointTableKind>(data.toInt());
-    if (selectedGraId_ == kGraNetStatus || kind == PointTableKind::SysInfo || kind == PointTableKind::NodeStatus
+    if (selectedGraId_ == arp::symbols::SymbolKindNetStatus || kind == PointTableKind::SysInfo || kind == PointTableKind::NodeStatus
         || kind == PointTableKind::UnitStatus) {
         pickerModel_->setHeaderMode(PickerHeaderMode::Status);
-    } else if (selectedGraId_ == kGraAnalogDisplay) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindAnalogDisplay) {
         pickerModel_->setHeaderMode(PickerHeaderMode::AnalogDisplay);
-    } else if (selectedGraId_ == kGraRemoteControl) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindRemoteControl) {
         pickerModel_->setHeaderMode(PickerHeaderMode::ControlShape);
-    } else if (selectedGraId_ == kGraSetpoint && kind == PointTableKind::RtControl) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindSetpoint && kind == PointTableKind::RtControl) {
         pickerModel_->setHeaderMode(PickerHeaderMode::Setpoint);
         pickerModel_->setSetpointOnly(true);
-    } else if (selectedGraId_ == kGraSetpoint && kind == PointTableKind::ArpSet) {
+    } else if (selectedGraId_ == arp::symbols::SymbolKindSetpoint && kind == PointTableKind::ArpSet) {
         pickerModel_->setHeaderMode(PickerHeaderMode::Point);
         pickerModel_->setSetpointOnly(false);
     } else {

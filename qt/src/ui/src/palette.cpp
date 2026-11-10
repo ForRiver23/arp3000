@@ -1,0 +1,112 @@
+#include "arp/ui/palette.h"
+
+#include "arp/ui/metrics.h"
+
+#include <QApplication>
+#include <QStyleFactory>
+
+namespace arp {
+namespace ui {
+
+QColor Palette::window()
+{
+    return QColor(29, 35, 43);
+}
+
+QColor Palette::base()
+{
+    return QColor(20, 26, 33);
+}
+
+QColor Palette::text()
+{
+    return QColor(216, 224, 234);
+}
+
+QColor Palette::button()
+{
+    return QColor(38, 48, 57);
+}
+
+QColor Palette::highlight()
+{
+    return QColor(45, 95, 143);
+}
+
+QColor Palette::muted()
+{
+    return QColor(125, 138, 153);
+}
+
+QColor Palette::accent()
+{
+    return QColor(45, 95, 143);
+}
+
+QPalette Palette::monitorPalette()
+{
+    QPalette palette;
+    const QColor disabledText(93, 105, 119);
+    const QColor alternate(26, 33, 41);
+    const QColor light(51, 64, 76);
+    const QColor dark(13, 17, 23);
+    const QColor shadow(5, 7, 10);
+
+    struct Entry {
+        QPalette::ColorRole role;
+        QColor active;
+    };
+    const Entry entries[] = {
+        {QPalette::Window, window()},
+        {QPalette::WindowText, text()},
+        {QPalette::Base, base()},
+        {QPalette::AlternateBase, alternate},
+        {QPalette::Text, text()},
+        {QPalette::Button, button()},
+        {QPalette::ButtonText, text()},
+        {QPalette::BrightText, QColor(255, 255, 255)},
+        {QPalette::Highlight, highlight()},
+        {QPalette::HighlightedText, QColor(255, 255, 255)},
+        {QPalette::ToolTipBase, button()},
+        {QPalette::ToolTipText, text()},
+        {QPalette::PlaceholderText, muted()},
+        {QPalette::Link, QColor(111, 182, 255)},
+        {QPalette::LinkVisited, QColor(165, 143, 255)},
+        {QPalette::Light, light},
+        {QPalette::Midlight, QColor(42, 52, 64)},
+        {QPalette::Mid, QColor(58, 70, 84)},
+        {QPalette::Dark, dark},
+        {QPalette::Shadow, shadow},
+    };
+    const int count = int(sizeof(entries) / sizeof(entries[0]));
+    for (int i = 0; i < count; ++i) {
+        palette.setColor(QPalette::Active, entries[i].role, entries[i].active);
+        palette.setColor(QPalette::Inactive, entries[i].role, entries[i].active);
+        palette.setColor(QPalette::Disabled, entries[i].role, entries[i].active);
+    }
+    palette.setColor(QPalette::Inactive, QPalette::Highlight, QColor(58, 78, 98));
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor(52, 60, 70));
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::Text, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::HighlightedText, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::Base, QColor(24, 29, 36));
+    palette.setColor(QPalette::Disabled, QPalette::Button, QColor(31, 38, 46));
+    return palette;
+}
+
+void Palette::apply(QApplication *app)
+{
+    if (app == nullptr) {
+        return;
+    }
+    QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"));
+    if (fusion != nullptr) {
+        app->setStyle(fusion);
+    }
+    app->setPalette(monitorPalette());
+    Metrics::applyFont(app);
+}
+
+} // namespace ui
+} // namespace arp

@@ -1,0 +1,60 @@
+#ifndef ARP_SYMBOLS_SYMBOL_SHAPE_CONTEXT_H
+#define ARP_SYMBOLS_SYMBOL_SHAPE_CONTEXT_H
+
+#include "arp/symbols/symbol_kind.h"
+
+#include <QColor>
+#include <QPainter>
+#include <QPointF>
+#include <QRectF>
+#include <QVector>
+
+namespace arp {
+namespace symbols {
+namespace detail {
+
+// 图形绘制环境。设计坐标取 0 到 100，映射到图元矩形；所有图形都经这里换算，不直接写像素。
+// 颜色只从 arp_ui 的 SymbolColors 与 StatusColors 取。
+class ShapeContext
+{
+public:
+    ShapeContext(QPainter *painter, const QRectF &rect, SymbolState state, bool onDark);
+
+    QPainter *painter() const { return m_painter; }
+    const QRectF &rect() const { return m_rect; }
+    SymbolState state() const { return m_state; }
+    bool onDark() const { return m_onDark; }
+    qreal weight() const { return m_weight; }
+
+    // 墨色，检修和通讯中断时换成对应状态色。
+    QColor ink() const;
+    // 位置色：合为红，分为绿，不定为黄；其余状态退回墨色。用于开关的动触头、方块等可动部分。
+    QColor position() const;
+
+    QPointF p(qreal x, qreal y) const;
+    QRectF box(qreal x, qreal y, qreal w, qreal h) const;
+
+    void line(qreal x1, qreal y1, qreal x2, qreal y2, const QColor &color, qreal scale = 1.0) const;
+    void line(qreal x1, qreal y1, qreal x2, qreal y2) const;
+    void polyline(const QVector<QPointF> &points, const QColor &color, qreal scale = 1.0) const;
+    void circle(qreal cx, qreal cy, qreal r, const QColor &color) const;
+    void fillCircle(qreal cx, qreal cy, qreal r, const QColor &color) const;
+    void rect(qreal x, qreal y, qreal w, qreal h, const QColor &color, qreal scale = 1.0) const;
+    void fillRect(qreal x, qreal y, qreal w, qreal h, const QColor &color) const;
+    void dashedRect(qreal x, qreal y, qreal w, qreal h, const QColor &color) const;
+    // 弧线，角度按 Qt 约定：0 在三点钟方向，正值逆时针。
+    void arc(qreal cx, qreal cy, qreal r, qreal startDeg, qreal spanDeg, const QColor &color) const;
+
+private:
+    QPainter *m_painter;
+    QRectF m_rect;
+    SymbolState m_state;
+    bool m_onDark;
+    qreal m_weight;
+};
+
+} // namespace detail
+} // namespace symbols
+} // namespace arp
+
+#endif

@@ -15,11 +15,9 @@ namespace hisstore {
 /*
  * 把一天的统计写进 HTDAYSTORE_DATA，主键是 LINKID 加 YMD。
  * 已有这一天的行就更新，没有就插入。ID 与 LINKID 相同。
- * 通过 arp::ArpDb 的 exec 和 query 执行，C ABI 每次只跑一条语句，SQL 里只有数字和固定文本，
- * 没有用户输入，所以不需要转义。日期字面量和二进制字面量按驱动名生成：
- *   sqlite、mysql：'yyyy-MM-dd HH:mm:ss'，二进制用 X'十六进制'；
- *   oracle、dameng：TO_DATE(...)，二进制用 TO_BLOB(HEXTORAW(...))（未在本机验证）。
- * 读回曲线只支持 sqlite 和 mysql（HEX 函数），其他驱动返回错误，由调用方决定是否从空开始。
+ * 通过 arp::ArpDb 的参数化执行（ABI 版本 2）：占位符 ? 绑定所有值，二进制直接绑定字节，
+ * 不拼字面量，所以没有转义问题。日期占位符在 oracle、dameng 下写成 TO_DATE(?, ...)，
+ * 其他驱动直接绑定文本。读回曲线用同一套方式读二进制列。
  */
 class HistoryWriter {
 public:

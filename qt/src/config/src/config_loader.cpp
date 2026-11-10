@@ -8,7 +8,6 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
-#include <QVector>
 
 #include <cstddef>
 
@@ -16,31 +15,6 @@ namespace arp {
 namespace config {
 
 namespace {
-
-/* 一行的原始文本，列顺序与 SELECT 相同。nulls[i] 为真表示该列是 SQL NULL。 */
-struct RawRow {
-    QStringList cells;
-    QVector<bool> nulls;
-};
-
-/* 驱动的行回调。ABI 把值按文本传出，NULL 用空指针表示。 */
-int collectRawRow(void *userData,
-                  int columnCount,
-                  const char *const *columnNames,
-                  const char *const *values) {
-    (void)columnNames;
-    QList<RawRow> *rows = static_cast<QList<RawRow> *>(userData);
-    if (columnCount <= 0 || values == nullptr) {
-        return 0;
-    }
-    RawRow raw;
-    for (int i = 0; i < columnCount; ++i) {
-        raw.nulls.append(values[i] == nullptr);
-        raw.cells << (values[i] == nullptr ? QString() : QString::fromUtf8(values[i]));
-    }
-    rows->append(raw);
-    return 0;
-}
 
 bool parseInteger(const QString &text, qint64 *value) {
     bool ok = false;
@@ -68,11 +42,11 @@ bool parseTime(const QString &text, QDateTime *value) {
 
 /* 主键的文本，用于错误信息。 */
 template <typename Row>
-QString keyText(const TableSpec<Row> &spec, const RawRow &raw) {
+QString keyText(const TableSpec<Row> &spec, const DbRow &row) {
     for (std::size_t i = 0; i < spec.ints.size(); ++i) {
         if (QLatin1String(spec.ints[i].name) == QLatin1String(spec.keyName)) {
-            const int pos = static_cast<int>(i);
-            return raw.nulls.at(pos) ? QStringLiteral("<NULL>") : raw.cells.at(pos);
+            const DbValue &cell = row.at(static_cast<int>(i));
+            return cell.isNull() ? QStringLiteral("<NULL>") : cell.text();
         }
     }
     return QString();
@@ -95,19 +69,19 @@ QString typeError(const char *table,
 }
 
 template <typename Row>
-bool decodeInts(const TableSpec<Row> &spec, const RawRow &raw, const QString &keyValue,
+bool decodeInts(const TableSpec<Row> &spec, const DbRow &row, const QString &keyValue,
                 ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.ints.size(); ++i) {
         const IntColumn<Row> &column = spec.ints[i];
-        const int pos = static_cast<int>(i);
-        if (raw.nulls.at(pos)) {
+        const DbValue &cell = row.at(static_cast<int>(i));
+        if (cell.isNull()) {
             out->nullColumns << QString::fromLatin1(column.name);
             continue;
         }
         qint64 value = 0;
-        if (!parseInteger(raw.cells.at(pos), &value)) {
+        if (!parseInteger(cell.text(), &value)) {
             *error = typeError(spec.tableName, spec.keyName, keyValue, column.name, "整数",
-                               raw.cells.at(pos));
+                               cell.text());
             return false;
         }
         (out->row).*(column.field) = value;
@@ -116,19 +90,19 @@ bool decodeInts(const TableSpec<Row> &spec, const RawRow &raw, const QString &ke
 }
 
 template <typename Row>
-bool decodeReals(const TableSpec<Row> &spec, const RawRow &raw, const QString &keyValue,
+bool decodeReals(const TableSpec<Row> &spec, const DbRow &row, const QString &keyValue,
                  int offset, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.reals.size(); ++i) {
         const RealColumn<Row> &column = spec.reals[i];
-        const int pos = offset + static_cast<int>(i);
-        if (raw.nulls.at(pos)) {
+        const DbValue &cell = row.at(offset + static_cast<int>(i));
+        if (cell.isNull()) {
             out->nullColumns << QString::fromLatin1(column.name);
             continue;
         }
         double value = 0.0;
-        if (!parseReal(raw.cells.at(pos), &value)) {
+        if (!parseReal(cell.text(), &value)) {
             *error = typeError(spec.tableName, spec.keyName, keyValue, column.name, "数值",
-                               raw.cells.at(pos));
+                               cell.text());
             return false;
         }
         (out->row).*(column.field) = value;
@@ -137,33 +111,32 @@ bool decodeReals(const TableSpec<Row> &spec, const RawRow &raw, const QString &k
 }
 
 template <typename Row>
-bool decodeTexts(const TableSpec<Row> &spec, const RawRow &raw, int offset, ConfigRow<Row> *out) {
+void decodeTexts(const TableSpec<Row> &spec, const DbRow &row, int offset, ConfigRow<Row> *out) {
     for (std::size_t i = 0; i < spec.texts.size(); ++i) {
         const TextColumn<Row> &column = spec.texts[i];
-        const int pos = offset + static_cast<int>(i);
-        if (raw.nulls.at(pos)) {
+        const DbValue &cell = row.at(offset + static_cast<int>(i));
+        if (cell.isNull()) {
             out->nullColumns << QString::fromLatin1(column.name);
             continue;
         }
-        (out->row).*(column.field) = raw.cells.at(pos);
+        (out->row).*(column.field) = cell.text();
     }
-    return true;
 }
 
 template <typename Row>
-bool decodeTimes(const TableSpec<Row> &spec, const RawRow &raw, const QString &keyValue,
+bool decodeTimes(const TableSpec<Row> &spec, const DbRow &row, const QString &keyValue,
                  int offset, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.times.size(); ++i) {
         const TimeColumn<Row> &column = spec.times[i];
-        const int pos = offset + static_cast<int>(i);
-        if (raw.nulls.at(pos)) {
+        const DbValue &cell = row.at(offset + static_cast<int>(i));
+        if (cell.isNull()) {
             out->nullColumns << QString::fromLatin1(column.name);
             continue;
         }
         QDateTime value;
-        if (!parseTime(raw.cells.at(pos), &value)) {
+        if (!parseTime(cell.text(), &value)) {
             *error = typeError(spec.tableName, spec.keyName, keyValue, column.name, "日期时间",
-                               raw.cells.at(pos));
+                               cell.text());
             return false;
         }
         (out->row).*(column.field) = value;
@@ -171,19 +144,40 @@ bool decodeTimes(const TableSpec<Row> &spec, const RawRow &raw, const QString &k
     return true;
 }
 
+/* 二进制列按原始字节取出，空二进制与 NULL 不同。 */
 template <typename Row>
-bool decodeRow(const TableSpec<Row> &spec, const RawRow &raw, ConfigRow<Row> *out, QString *error) {
-    const QString keyValue = keyText(spec, raw);
+void decodeBlobs(const TableSpec<Row> &spec, const DbRow &row, int offset, ConfigRow<Row> *out) {
+    for (std::size_t i = 0; i < spec.blobs.size(); ++i) {
+        const BlobColumn<Row> &column = spec.blobs[i];
+        const DbValue &cell = row.at(offset + static_cast<int>(i));
+        if (cell.isNull()) {
+            out->nullColumns << QString::fromLatin1(column.name);
+            continue;
+        }
+        (out->row).*(column.field) = cell.bytes();
+    }
+}
+
+template <typename Row>
+bool decodeRow(const TableSpec<Row> &spec, const DbRow &row, ConfigRow<Row> *out, QString *error) {
+    const QString keyValue = keyText(spec, row);
     const int realOffset = static_cast<int>(spec.ints.size());
     const int textOffset = realOffset + static_cast<int>(spec.reals.size());
     const int timeOffset = textOffset + static_cast<int>(spec.texts.size());
-    return decodeInts(spec, raw, keyValue, out, error)
-        && decodeReals(spec, raw, keyValue, realOffset, out, error)
-        && decodeTexts(spec, raw, textOffset, out)
-        && decodeTimes(spec, raw, keyValue, timeOffset, out, error);
+    const int blobOffset = timeOffset + static_cast<int>(spec.times.size());
+    if (!decodeInts(spec, row, keyValue, out, error)
+        || !decodeReals(spec, row, keyValue, realOffset, out, error)) {
+        return false;
+    }
+    decodeTexts(spec, row, textOffset, out);
+    if (!decodeTimes(spec, row, keyValue, timeOffset, out, error)) {
+        return false;
+    }
+    decodeBlobs(spec, row, blobOffset, out);
+    return true;
 }
 
-/* 读一张表：按主键升序，逐行解码。 */
+/* 读一张表：按主键升序，逐行解码。版本 2 的驱动是必需的。 */
 template <typename Row>
 bool loadTable(arp::ArpDb &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>> *out,
                QString *error) {
@@ -193,14 +187,14 @@ bool loadTable(arp::ArpDb &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>>
                             .arg(spec.selectColumns().join(QLatin1String(", ")),
                                  table,
                                  QString::fromLatin1(spec.keyName));
-    QList<RawRow> raws;
-    if (!db.query(sql, collectRawRow, &raws, error)) {
+    QList<DbRow> rows;
+    if (!db.queryRows(sql, QList<DbParam>(), &rows, error)) {
         *error = QString::fromUtf8("装载 %1 失败: %2").arg(table, *error);
         return false;
     }
-    for (int i = 0; i < raws.size(); ++i) {
+    for (int i = 0; i < rows.size(); ++i) {
         ConfigRow<Row> item;
-        if (!decodeRow(spec, raws.at(i), &item, error)) {
+        if (!decodeRow(spec, rows.at(i), &item, error)) {
             return false;
         }
         out->append(item);

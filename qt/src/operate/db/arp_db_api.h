@@ -2,13 +2,31 @@
 #define ARP_DB_API_H
 
 /*
- * 驱动与主程序之间的 C ABI，版本号固定为 1。
- * 不要把 C++ 对象、QString 或 std::string 穿过这个边界。
- * 主程序只通过 QLibrary 解析 ARP_DB_CREATE_SYMBOL，不要直接链接驱动。
- * 自然对齐；调用方不要重排字段。
- * query 的文本是 UTF-8。values[i] 为 NULL 表示 SQL NULL，空串表示空字符串。
- * 二进制列目前按文本传出，遇到 0 字节会截断；带长度的接口以后再加。
+ * 驱动与主程序之间的 C ABI。
+ *
+ * 版本 1：文本接口。查询结果的值是 0 结尾的文本指针，NULL 用空指针表示。
+ *         二进制列按文本传出，遇到 0 字节会截断，所以不能用于二进制数据。
+ * 版本 2：在版本 1 的基础上增加参数化执行和带类型、带长度的结果。
+ *         二进制列按原始字节传出，0 字节不截断。参数用占位符 ? 和绑定值。
+ *
+ * ABI 规则：
+ *   1. 主程序调用 arp_db_create(2) 取版本 2 的表；驱动不支持时返回空指针，
+ *      主程序再调用 arp_db_create(1) 取版本 1 的表。版本 2 的表以版本 1 的表开头，
+ *      所以同一块内存可以当 ArpDbApi（版本 1）使用，两个版本的函数指针在同一个结构里。
+ *   2. 结构体按自然对齐布局，字段顺序不能改。新增字段只能加在末尾，并增加版本号。
+ *   3. 固定宽度类型：整数用 int32_t、int64_t，长度用 size_t，指针大小按平台。
+ *   4. 文本一律 UTF-8。版本 2 的文本长度以字节计，不含结尾的 0。
+ *   5. 版本 2 的结果值：type 为 ARP_DB_VALUE_NULL 时 data 为空，length 为 0；
+ *      ARP_DB_VALUE_TEXT 与 ARP_DB_VALUE_BYTES 的 data 指向 length 个字节，length 为 0 时
+ *      data 仍非空，以区分空串、空二进制和 NULL。
+ *   6. 版本 2 的回调数组和值只在回调期间有效。
+ *   7. 不要把 C++ 对象、QString 或 std::string 穿过这个边界。
+ *   8. 主程序只通过 QLibrary 解析 ARP_DB_CREATE_SYMBOL，不直接链接驱动。
+ *   9. 口令不经过这个边界之外的任何地方：open 的参数里有口令，驱动不记录它。
  */
+
+#include <stddef.h>
+#include <stdint.h>
 
 #if defined(_WIN32)
 #  if defined(ARP_DB_DRIVER_BUILD)
@@ -29,6 +47,7 @@ extern "C" {
 #endif
 
 #define ARP_DB_API_VERSION 1
+#define ARP_DB_API_VERSION_2 2
 #define ARP_DB_CREATE_SYMBOL "arp_db_create"
 
 #define ARP_DB_OK 0
@@ -37,6 +56,18 @@ extern "C" {
 #define ARP_DB_ERR_EXEC 3
 #define ARP_DB_ERR_QUERY 4
 #define ARP_DB_ERR_CLOSED 5
+
+/* 版本 2 的参数类型。 */
+#define ARP_DB_PARAM_NULL 0
+#define ARP_DB_PARAM_TEXT 1     /* data 指向 UTF-8 字节，length 为字节数 */
+#define ARP_DB_PARAM_BYTES 2    /* data 指向原始字节，length 为字节数 */
+#define ARP_DB_PARAM_INTEGER 3  /* integer 有效 */
+#define ARP_DB_PARAM_REAL 4     /* real 有效 */
+
+/* 版本 2 的结果值类型。 */
+#define ARP_DB_VALUE_NULL 0
+#define ARP_DB_VALUE_TEXT 1
+#define ARP_DB_VALUE_BYTES 2
 
 typedef struct ArpDbConnection ArpDbConnection;
 
@@ -49,7 +80,7 @@ typedef struct ArpDbOpenParams {
 } ArpDbOpenParams;
 
 /*
- * 返回 0 继续下一行，返回非 0 提前结束。
+ * 版本 1 的回调。返回 0 继续下一行，返回非 0 提前结束。
  * column_names 与 values 只在回调期间有效。
  * column_count 为 0 时，两个数组指针可以为 NULL。
  */
@@ -74,6 +105,47 @@ typedef struct ArpDbApi {
     const char *(*last_error)(struct ArpDbApi *api);
     void *impl;
 } ArpDbApi;
+
+/* 版本 2 的参数。 */
+typedef struct ArpDbParam {
+    int32_t type;
+    int32_t reserved;     /* 对齐用，填 0 */
+    size_t length;
+    const void *data;
+    int64_t integer;
+    double real;
+} ArpDbParam;
+
+/* 版本 2 的结果值。 */
+typedef struct ArpDbValue {
+    int32_t type;
+    int32_t reserved;     /* 对齐用 */
+    size_t length;
+    const void *data;
+} ArpDbValue;
+
+/* 版本 2 的回调。返回 0 继续，非 0 提前结束。 */
+typedef int (*ArpDbRowCallbackV2)(
+    void *user_data,
+    int32_t column_count,
+    const char *const *column_names,
+    const ArpDbValue *values);
+
+typedef struct ArpDbApiV2 {
+    ArpDbApi base;  /* 必须是第一个成员：版本 1 的全部函数 */
+    int (*exec_params)(struct ArpDbApiV2 *api,
+                       ArpDbConnection *connection,
+                       const char *sql,
+                       const ArpDbParam *params,
+                       int32_t param_count);
+    int (*query_params)(struct ArpDbApiV2 *api,
+                        ArpDbConnection *connection,
+                        const char *sql,
+                        const ArpDbParam *params,
+                        int32_t param_count,
+                        ArpDbRowCallbackV2 callback,
+                        void *user_data);
+} ArpDbApiV2;
 
 typedef ArpDbApi *(*ArpDbCreateFn)(int api_version);
 

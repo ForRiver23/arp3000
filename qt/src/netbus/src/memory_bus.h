@@ -26,6 +26,8 @@ public:
     bool unregisterProcess(const QString& processName);
     bool isRegistered(const QString& processName) const;
     bool send(const Message& message);
+    // 真实传输收到的报文（已去重）放进对应平面的收件箱。message.sequence 已由调用方填好。
+    bool deliverWire(NetPlane plane, const Message& message);
     bool receive(const QString& processName, Message* message);
     void migrateOff(NetPlane plane);
     int pending(NetPlane plane, const QString& processName) const;

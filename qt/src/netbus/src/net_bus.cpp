@@ -1,8 +1,13 @@
 #include "arp/netbus/net_bus.h"
 
+#include "dedup_window.h"
 #include "dual_net.h"
+#include "frame_codec.h"
 #include "memory_bus.h"
+#include "net_transport.h"
 
+#include <QDateTime>
+#include <QHostAddress>
 #include <QMutex>
 #include <QMutexLocker>
 
@@ -12,6 +17,9 @@ namespace netbus {
 namespace {
 
 const int kProcessNameLimit = 128;
+// 发送序号以启动时刻（毫秒）为基数，左移 16 位，给每毫秒留出 65536 个序号。
+// 发送端重启后新序号整体大于旧序号，接收端去重窗口不会把新报文当成重复。
+const int kSequenceEpochShift = 16;
 
 const char* kRequiredFields[] = {
     "NODEIP1",
@@ -84,23 +92,85 @@ bool endpointUsable(const NodeEndpoint& endpoint) {
     return true;
 }
 
+// 地址必须能解析，端口必须在有效范围内，否则这个平面打不开。
+bool addressUsable(const PlaneAddress& address) {
+    QHostAddress local;
+    QHostAddress peer;
+    if (!local.setAddress(address.localAddress) || !peer.setAddress(address.peerAddress)) {
+        return false;
+    }
+    return address.localPort > 0 && address.localPort <= 65535 && address.peerPort > 0 &&
+           address.peerPort <= 65535;
+}
+
+int busSlotOf(BusKind kind) {
+    if (kind == kBusTcp) {
+        return 0;
+    }
+    if (kind == kBusUdp) {
+        return 1;
+    }
+    return -1;
+}
+
+int planeSlotOf(NetPlane plane) {
+    if (plane == kNetA) {
+        return 0;
+    }
+    if (plane == kNetB) {
+        return 1;
+    }
+    return -1;
+}
+
+NetPlane planeOfSlot(int slot) {
+    return slot == 0 ? kNetA : kNetB;
+}
+
+bool layoutEnablesPlane(NetLayout layout, NetPlane plane) {
+    if (plane == kNetA) {
+        return layout != kNetLayoutSingleB;
+    }
+    if (plane == kNetB) {
+        return layout != kNetLayoutSingleA;
+    }
+    return false;
+}
+
 }  // namespace
 
-class NetBus::Impl {
+class NetBus::Impl : public TransportListener {
 public:
+    // 互斥锁用递归锁：套接字回调可能在持锁的 NetBus 调用里同步触发（例如拔出平面）。
+    Impl()
+        : mutex(QMutex::Recursive)
+        , management(kBusManagement)
+        , tcp(kBusTcp)
+        , udp(kBusUdp)
+        , transport(0) {
+        tcp.bind(&dual);
+        udp.bind(&dual);
+        planeOpen[0] = false;
+        planeOpen[1] = false;
+        nextSeq[0] = 0;
+        nextSeq[1] = 0;
+    }
+
+    ~Impl() {
+        teardownTransport();
+    }
+
     mutable QMutex mutex;
     DualNetPath dual;
     MemoryBus management;
     MemoryBus tcp;
     MemoryBus udp;
-
-    Impl()
-        : management(kBusManagement)
-        , tcp(kBusTcp)
-        , udp(kBusUdp) {
-        tcp.bind(&dual);
-        udp.bind(&dual);
-    }
+    NetTransport* transport;
+    TransportParams params;
+    bool planeOpen[2];
+    quint64 nextSeq[2];
+    DedupWindow dedup[2];
+    LinkCounters counters[2][2];
 
     MemoryBus* bus(BusKind kind) {
         if (kind == kBusManagement) {
@@ -133,6 +203,219 @@ public:
         tcp.migrateOff(kNetB);
         udp.migrateOff(kNetA);
         udp.migrateOff(kNetB);
+    }
+
+    // 平面故障的唯一入口。超时、套接字断开、人工切网都走这里：更新链路状态，
+    // 再把排队在故障平面上的报文搬到存活平面。
+    bool faultLink(BusKind kind, NetPlane plane, bool pinned) {
+        if (!dual.faultLink(kind, plane, pinned)) {
+            return false;
+        }
+        MemoryBus* channel = bus(kind);
+        if (channel != 0) {
+            channel->migrateOff(plane);
+        }
+        return true;
+    }
+
+    // 推进一次保活计数。超时的平面走 faultLink，与人工切网同一条路径。
+    int keepaliveTick(BusKind kind) {
+        const NetPlane planes[2] = {kNetA, kNetB};
+        int failed = 0;
+        for (int i = 0; i < 2; ++i) {
+            if (dual.missTick(kind, planes[i]) && faultLink(kind, planes[i], false)) {
+                ++failed;
+            }
+        }
+        return failed;
+    }
+
+    // 平面是否应当打开：单双网布局允许，且配置了地址。
+    bool planeWanted(NetPlane plane) const {
+        const int index = planeSlotOf(plane);
+        return index >= 0 && dual.layoutEnables(plane) && params.planes[index].configured;
+    }
+
+    void setOutboundOf(NetPlane plane, bool up) {
+        dual.setOutbound(kBusTcp, plane, up);
+        dual.setOutbound(kBusUdp, plane, up);
+    }
+
+    bool startTransport(const TransportParams& config) {
+        if (transport != 0) {
+            return false;
+        }
+        if (config.heartbeatMs < kHeartbeatMsMin || config.heartbeatMs > kHeartbeatMsMax) {
+            return false;
+        }
+        // 布局要求的平面必须配了可用地址，否则整体拒绝启动，不留半开的链路。
+        for (int i = 0; i < 2; ++i) {
+            const NetPlane plane = planeOfSlot(i);
+            if (dual.layoutEnables(plane) &&
+                (!config.planes[i].configured || !addressUsable(config.planes[i]))) {
+                return false;
+            }
+        }
+        params = config;
+        transport = new NetTransport(this);
+        bool opened = true;
+        for (int i = 0; i < 2; ++i) {
+            const NetPlane plane = planeOfSlot(i);
+            if (!planeWanted(plane)) {
+                continue;
+            }
+            // 出站未连通前不发报文。连通之后由传输层回调把状态改成可用。
+            setOutboundOf(plane, false);
+            planeOpen[i] = transport->openPlane(plane, params.planes[i]);
+            if (!planeOpen[i]) {
+                opened = false;
+            }
+        }
+        if (!opened) {
+            teardownTransport();
+            return false;
+        }
+        transport->startTimer(params.heartbeatMs);
+        const quint64 epoch = static_cast<quint64>(QDateTime::currentMSecsSinceEpoch())
+                              << kSequenceEpochShift;
+        nextSeq[0] = epoch;
+        nextSeq[1] = epoch;
+        return true;
+    }
+
+    void teardownTransport() {
+        if (transport == 0) {
+            return;
+        }
+        transport->stop();
+        delete transport;
+        transport = 0;
+        planeOpen[0] = false;
+        planeOpen[1] = false;
+        dual.clearOutbound();
+    }
+
+    // 物理拔插一个平面。拔出时链路立即故障，并把排队报文搬走；插回后等连通与对端帧再恢复。
+    bool setPlaneOpen(NetPlane plane, bool on) {
+        const int index = planeSlotOf(plane);
+        if (transport == 0 || index < 0) {
+            return false;
+        }
+        if (!on) {
+            transport->closePlane(plane);
+            planeOpen[index] = false;
+            setOutboundOf(plane, false);
+            faultLink(kBusTcp, plane, false);
+            faultLink(kBusUdp, plane, false);
+            return true;
+        }
+        if (!planeWanted(plane)) {
+            return false;
+        }
+        setOutboundOf(plane, false);
+        if (!transport->openPlane(plane, params.planes[index])) {
+            return false;
+        }
+        planeOpen[index] = true;
+        return true;
+    }
+
+    // 单双网布局改动后，同步打开或关闭对应平面的套接字。
+    bool applyLayoutToTransport() {
+        if (transport == 0) {
+            return true;
+        }
+        bool ok = true;
+        for (int i = 0; i < 2; ++i) {
+            const NetPlane plane = planeOfSlot(i);
+            const bool want = planeWanted(plane);
+            if (want == planeOpen[i]) {
+                continue;
+            }
+            if (!setPlaneOpen(plane, want)) {
+                ok = false;
+            }
+        }
+        return ok;
+    }
+
+    // 真实传输下的发送：每个存活平面各写一份，序号相同，接收端去重。
+    bool wireSend(BusKind kind, const Message& message) {
+        const int busSlot = busSlotOf(kind);
+        MemoryBus* channel = bus(kind);
+        if (transport == 0 || busSlot < 0 || channel == 0) {
+            return false;
+        }
+        if (!channel->isRegistered(message.fromProcess) ||
+            !channel->isRegistered(message.toProcess)) {
+            return false;
+        }
+        QByteArray body;
+        if (!FrameCodec::encodeBody(message, &body)) {
+            return false;
+        }
+        const quint64 sequence = ++nextSeq[busSlot];
+        bool useA = false;
+        bool useB = false;
+        dual.sendMask(kind, &useA, &useB);
+        const bool use[2] = {useA, useB};
+        bool sent = false;
+        for (int i = 0; i < 2; ++i) {
+            if (!use[i]) {
+                continue;
+            }
+            const NetPlane plane = planeOfSlot(i);
+            const QByteArray frame = FrameCodec::encodeFrame(plane, false, sequence, body);
+            if (transport->send(kind, plane, frame)) {
+                counters[busSlot][i].sent += 1;
+                sent = true;
+            }
+        }
+        return sent;
+    }
+
+    // TransportListener
+    void onTransportFrame(BusKind kind, NetPlane plane, const Frame& frame) override {
+        const int busSlot = busSlotOf(kind);
+        const int planeSlot = planeSlotOf(plane);
+        if (busSlot < 0 || planeSlot < 0) {
+            return;
+        }
+        // 收到任何帧（含心跳）都算对端在该平面上活着。
+        dual.noteHeard(kind, plane);
+        if (frame.heartbeat) {
+            return;
+        }
+        counters[busSlot][planeSlot].received += 1;
+        Message message;
+        if (!FrameCodec::decodeBody(frame.body, &message) || !endpointUsable(message.endpoint)) {
+            return;
+        }
+        // A、B 两份中先到的交付，后到的丢弃。
+        if (!dedup[busSlot].accept(frame.sequence)) {
+            counters[busSlot][planeSlot].duplicates += 1;
+            return;
+        }
+        MemoryBus* channel = bus(kind);
+        if (channel == 0) {
+            return;
+        }
+        message.bus = kind;
+        message.sequence = frame.sequence;
+        channel->deliverWire(plane, message);
+    }
+
+    void onTransportOutbound(BusKind kind, NetPlane plane, bool up) override {
+        if (up) {
+            dual.setOutbound(kind, plane, true);
+            return;
+        }
+        dual.setOutbound(kind, plane, false);
+        faultLink(kind, plane, false);
+    }
+
+    void onKeepaliveTick(BusKind kind) override {
+        keepaliveTick(kind);
     }
 };
 
@@ -211,11 +494,22 @@ bool NetBus::setLayout(NetLayout layout) {
         return false;
     }
     QMutexLocker locker(&impl_->mutex);
+    // 传输已启动时，布局要打开的平面必须已有可用地址。先查后改，不留布局与套接字不一致的状态。
+    if (impl_->transport != 0) {
+        for (int i = 0; i < 2; ++i) {
+            const NetPlane plane = planeOfSlot(i);
+            const PlaneAddress& address = impl_->params.planes[i];
+            if (layoutEnablesPlane(layout, plane) &&
+                (!address.configured || !addressUsable(address))) {
+                return false;
+            }
+        }
+    }
     if (!impl_->dual.setLayout(layout)) {
         return false;
     }
     impl_->migrateDownPlanes();
-    return true;
+    return impl_->applyLayoutToTransport();
 }
 
 bool NetBus::setUseFloatIp(int value) {
@@ -231,7 +525,8 @@ bool NetBus::keepalive(BusKind bus, NetPlane plane) {
         return false;
     }
     QMutexLocker locker(&impl_->mutex);
-    return impl_->dual.keepalive(bus, plane);
+    impl_->dual.noteHeard(bus, plane);
+    return impl_->dual.busPlaneUp(bus, plane);
 }
 
 int NetBus::tickKeepalive(BusKind bus) {
@@ -239,13 +534,10 @@ int NetBus::tickKeepalive(BusKind bus) {
         return 0;
     }
     QMutexLocker locker(&impl_->mutex);
-    const int failed = impl_->dual.tick(bus);
-    MemoryBus* channel = impl_->bus(bus);
-    if (channel != 0) {
-        channel->migrateOff(kNetA);
-        channel->migrateOff(kNetB);
+    if (impl_->transport != 0) {
+        return 0;
     }
-    return failed;
+    return impl_->keepaliveTick(bus);
 }
 
 bool NetBus::failNet(NetPlane plane) {
@@ -253,11 +545,9 @@ bool NetBus::failNet(NetPlane plane) {
         return false;
     }
     QMutexLocker locker(&impl_->mutex);
-    if (!impl_->dual.failPlane(plane)) {
-        return false;
-    }
-    impl_->migrateDownPlanes();
-    return true;
+    const bool tcpChanged = impl_->faultLink(kBusTcp, plane, true);
+    const bool udpChanged = impl_->faultLink(kBusUdp, plane, true);
+    return tcpChanged || udpChanged;
 }
 
 bool NetBus::recoverNet(NetPlane plane) {
@@ -300,6 +590,65 @@ bool NetBus::roleAgreesWithDualNet() const {
     return impl_->dual.agrees();
 }
 
+bool NetBus::startTransport(const TransportParams& params) {
+    if (impl_ == 0) {
+        return false;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    return impl_->startTransport(params);
+}
+
+void NetBus::stopTransport() {
+    if (impl_ == 0) {
+        return;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    impl_->teardownTransport();
+}
+
+bool NetBus::transportRunning() const {
+    if (impl_ == 0) {
+        return false;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    return impl_->transport != 0;
+}
+
+bool NetBus::disconnectPlane(NetPlane plane) {
+    if (impl_ == 0) {
+        return false;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    return impl_->setPlaneOpen(plane, false);
+}
+
+bool NetBus::connectPlane(NetPlane plane) {
+    if (impl_ == 0) {
+        return false;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    return impl_->setPlaneOpen(plane, true);
+}
+
+bool NetBus::transportConnected(BusKind bus, NetPlane plane) const {
+    if (impl_ == 0) {
+        return false;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    return impl_->transport != 0 && impl_->transport->outboundUp(bus, plane);
+}
+
+LinkCounters NetBus::linkCounters(BusKind bus, NetPlane plane) const {
+    LinkCounters out;
+    const int busSlot = busSlotOf(bus);
+    const int planeSlot = planeSlotOf(plane);
+    if (impl_ == 0 || busSlot < 0 || planeSlot < 0) {
+        return out;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    return impl_->counters[busSlot][planeSlot];
+}
+
 bool NetBus::send(const QString& fromProcess,
                   const QString& toProcess,
                   BusKind bus,
@@ -322,7 +671,11 @@ bool NetBus::send(const QString& fromProcess,
     message.bus = bus;
     message.endpoint = endpoint;
     message.payload = payload;
-    return channel->send(message);
+    // 管理总线不走网络；TCP、UDP 在传输启动后走真实套接字。
+    if (bus == kBusManagement || impl_->transport == 0) {
+        return channel->send(message);
+    }
+    return impl_->wireSend(bus, message);
 }
 
 bool NetBus::receive(const QString& processName, BusKind bus, Message* message) {

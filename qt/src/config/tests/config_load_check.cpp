@@ -244,6 +244,54 @@ bool expectLoadFails(arp::ArpDb &db, const char *label, const QStringList &mustC
     return true;
 }
 
+/* 写入装置 1 的二进制列，参数绑定，然后装载回来核对。 */
+bool setUnitBlob(arp::ArpDb &db, const DbParam &value, QString *error) {
+    QList<DbParam> params;
+    params << value << DbParam::integerParam(1);
+    return db.execParams(QStringLiteral("UPDATE \"RTUNITINFO\" SET \"YCYXCHANNELLINKEDINFO\" = ? "
+                                        "WHERE \"UNITID\" = ?"),
+                         params, error);
+}
+
+bool loadUnitBlob(arp::ArpDb &db, bool *isNull, QByteArray *bytes, QString *error) {
+    ConfigLoader loader;
+    QList<ConfigRow<arp::RTUNITINFO>> units;
+    if (!loader.loadUnits(db, &units, error) || units.size() != 1) {
+        *error = QStringLiteral("装载装置失败: %1").arg(*error);
+        return false;
+    }
+    *isNull = units.at(0).isNull(QStringLiteral("YCYXCHANNELLINKEDINFO"));
+    *bytes = units.at(0).row.YCYXCHANNELLINKEDINFO;
+    return true;
+}
+
+/*
+ * 二进制列：含 0 字节的数据、空二进制、NULL 三者分开，经参数绑定写入，经版本 2 读回。
+ * 版本 2 的驱动是必需的，所以这里先核对 apiVersion。
+ */
+bool checkBinaryColumn(arp::ArpDb &db, QString *error) {
+    if (!expectInt(db.apiVersion(), 2, "驱动 ABI 版本", error)) {
+        return false;
+    }
+    const QByteArray payload = QByteArray::fromHex("00ff00017f00");
+    bool isNull = true;
+    QByteArray bytes;
+    if (!setUnitBlob(db, DbParam::bytes(payload), error) || !loadUnitBlob(db, &isNull, &bytes, error)
+        || !expectTrue(!isNull && bytes == payload, "含 0 字节的二进制应原样读回", error)) {
+        return false;
+    }
+    if (!setUnitBlob(db, DbParam::bytes(QByteArray()), error)
+        || !loadUnitBlob(db, &isNull, &bytes, error)
+        || !expectTrue(!isNull && bytes.isEmpty(), "空二进制不是 NULL", error)) {
+        return false;
+    }
+    if (!setUnitBlob(db, DbParam::nullParam(), error) || !loadUnitBlob(db, &isNull, &bytes, error)
+        || !expectTrue(isNull, "NULL 应被标记为 NULL", error)) {
+        return false;
+    }
+    return true;
+}
+
 /* 注入类型错误：整数列写文本、实数列写文本，装载都要失败并报出位置；恢复后装载成功。 */
 bool checkTypeErrors(arp::ArpDb &db, QString *error) {
     QString sqlError;
@@ -313,7 +361,7 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     }
     if (!checkCounts(snapshot, &error) || !checkValues(snapshot, &error)
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
-        || !checkTypeErrors(db, &error)) {
+        || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)) {
         return fail(error);
     }
     db.close();

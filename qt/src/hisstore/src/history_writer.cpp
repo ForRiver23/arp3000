@@ -21,59 +21,34 @@ bool isOracleLike(const QString &driver) {
     return driver == QLatin1String("oracle") || driver == QLatin1String("dameng");
 }
 
-bool supportsCurveRead(const QString &driver) {
-    return driver == QLatin1String("sqlite") || driver == QLatin1String("mysql");
+/* 日期占位符。Oracle 和达梦的 DATE 列要求显式转换，其他驱动接受文本。 */
+QString dateSlot(bool oracleLike) {
+    return oracleLike ? QStringLiteral("TO_DATE(?,'YYYY-MM-DD HH24:MI:SS')") : QStringLiteral("?");
 }
 
-QString dateLiteral(qint64 ms, bool oracleLike) {
-    const QString text = QDateTime::fromMSecsSinceEpoch(ms)
-                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    if (oracleLike) {
-        return QStringLiteral("TO_DATE('%1','YYYY-MM-DD HH24:MI:SS')").arg(text);
+DbParam dateParam(qint64 ms, bool has) {
+    if (!has) {
+        return DbParam::nullParam();
     }
-    return QStringLiteral("'%1'").arg(text);
+    return DbParam::text(QDateTime::fromMSecsSinceEpoch(ms)
+                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
 }
 
-QString dateOrNull(qint64 ms, bool has, bool oracleLike) {
-    return has ? dateLiteral(ms, oracleLike) : QStringLiteral("NULL");
-}
-
-QString numberOrNull(double value, bool has) {
+DbParam numberParam(double value, bool has) {
     if (!has || CurveCodec::isMissing(value)) {
-        return QStringLiteral("NULL");
+        return DbParam::nullParam();
     }
-    return QString::number(value, 'g', 17);
+    return DbParam::realParam(value);
 }
 
-QString blobLiteral(const QByteArray &blob, bool oracleLike) {
-    const QString hex = QString::fromLatin1(blob.toHex());
-    if (oracleLike) {
-        return QStringLiteral("TO_BLOB(HEXTORAW('%1'))").arg(hex);
-    }
-    return QStringLiteral("X'%1'").arg(hex);
+QString rowKeyPredicate(bool oracleLike) {
+    return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dateSlot(oracleLike);
 }
 
-/* 行的文本，NULL 写成空串。这里只读计数和十六进制文本，空串就是没有值。 */
-int collectTextRow(void *userData,
-                   int columnCount,
-                   const char *const *columnNames,
-                   const char *const *values) {
-    (void)columnNames;
-    QList<QStringList> *rows = static_cast<QList<QStringList> *>(userData);
-    if (columnCount <= 0 || values == nullptr) {
-        return 0;
-    }
-    QStringList row;
-    for (int i = 0; i < columnCount; ++i) {
-        row << (values[i] == nullptr ? QString() : QString::fromUtf8(values[i]));
-    }
-    rows->append(row);
-    return 0;
-}
-
-QString rowKeyPredicate(qint64 linkId, qint64 dayStartMs, bool oracleLike) {
-    return QStringLiteral("\"LINKID\" = %1 AND \"YMD\" = %2")
-        .arg(QString::number(linkId), dateLiteral(dayStartMs, oracleLike));
+QList<DbParam> rowKeyParams(qint64 linkId, qint64 dayStartMs) {
+    QList<DbParam> params;
+    params << DbParam::integerParam(linkId) << dateParam(dayStartMs, true);
+    return params;
 }
 
 } // namespace
@@ -84,90 +59,74 @@ HistoryWriter::HistoryWriter(arp::ArpDb *db)
 }
 
 bool HistoryWriter::writeDay(qint64 linkId, const DayRecord &day, QString *error) {
-    const QString driver = m_db->driver();
-    const bool oracleLike = isOracleLike(driver);
-    const QString predicate = rowKeyPredicate(linkId, day.dayStartMs(), oracleLike);
+    const bool oracleLike = isOracleLike(m_db->driver());
+    const QString table = QString::fromLatin1(kTableName);
+    const QString predicate = rowKeyPredicate(oracleLike);
 
-    QList<QStringList> counted;
-    const QString countSql = QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
-                                 .arg(QString::fromLatin1(kTableName), predicate);
-    if (!m_db->query(countSql, collectTextRow, &counted, error)) {
+    QList<DbRow> counted;
+    const QString countSql = QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2").arg(table, predicate);
+    if (!m_db->queryRows(countSql, rowKeyParams(linkId, day.dayStartMs()), &counted, error)) {
         return false;
     }
-    const bool exists = !counted.isEmpty() && counted.at(0).at(0) != QLatin1String("0");
+    const bool exists = !counted.isEmpty() && counted.at(0).at(0).text() != QLatin1String("0");
 
     const DayStats stats = day.stats();
-    const QString key = QString::number(linkId);
-    const QString maxValue = numberOrNull(stats.maxValue, stats.hasValue);
-    const QString minValue = numberOrNull(stats.minValue, stats.hasValue);
-    const QString maxTime = dateOrNull(stats.maxTimeMs, stats.hasValue, oracleLike);
-    const QString minTime = dateOrNull(stats.minTimeMs, stats.hasValue, oracleLike);
-    const QString avgValue = numberOrNull(stats.avgValue, stats.hasValue);
-    const QString sumValue = numberOrNull(stats.sumValue, stats.hasValue);
-    const QString clockValue = blobLiteral(day.clockBlob(), oracleLike);
-    const QString curveValue = blobLiteral(day.curveBlob(), oracleLike);
+    const DbParam maxValue = numberParam(stats.maxValue, stats.hasValue);
+    const DbParam minValue = numberParam(stats.minValue, stats.hasValue);
+    const DbParam maxTime = dateParam(stats.maxTimeMs, stats.hasValue);
+    const DbParam minTime = dateParam(stats.minTimeMs, stats.hasValue);
+    const DbParam avgValue = numberParam(stats.avgValue, stats.hasValue);
+    const DbParam sumValue = numberParam(stats.sumValue, stats.hasValue);
+    const DbParam clockValue = DbParam::bytes(day.clockBlob());
+    const DbParam curveValue = DbParam::bytes(day.curveBlob());
 
-    const QString table = QString::fromLatin1(kTableName);
     QString sql;
+    QList<DbParam> params;
     if (exists) {
-        const QStringList assignments = QStringList()
-            << (QStringLiteral("\"MAXVALUE\" = ") + maxValue)
-            << (QStringLiteral("\"MINVALUE\" = ") + minValue)
-            << (QStringLiteral("\"MAXTIME\" = ") + maxTime)
-            << (QStringLiteral("\"MINTIME\" = ") + minTime)
-            << (QStringLiteral("\"AVGVALUE\" = ") + avgValue)
-            << (QStringLiteral("\"SUMVALUE\" = ") + sumValue)
-            << (QStringLiteral("\"PEAKVALUE\" = ") + maxValue)
-            << (QStringLiteral("\"VALLEYVALUE\" = ") + minValue)
-            << (QStringLiteral("\"CLOCKVALUE\" = ") + clockValue)
-            << QStringLiteral("\"CLOCKMETER\" = NULL")
-            << (QStringLiteral("\"CURVEVALUE\" = ") + curveValue);
-        sql = QStringLiteral("UPDATE \"") + table + QStringLiteral("\" SET ")
-              + assignments.join(QStringLiteral(", ")) + QStringLiteral(" WHERE ") + predicate;
+        sql = QStringLiteral("UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
+                             "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
+                             "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
+                             "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = NULL, \"CURVEVALUE\" = ? "
+                             "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
+                  .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+        params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
+               << maxValue << minValue << clockValue << curveValue
+               << DbParam::integerParam(linkId) << dateParam(day.dayStartMs(), true);
     } else {
-        const QString dayText = dateLiteral(day.dayStartMs(), oracleLike);
-        const QStringList values = QStringList()
-            << key << key << dayText
-            << maxValue << minValue << maxTime << minTime
-            << avgValue << sumValue
-            << maxValue << minValue
-            << clockValue << QStringLiteral("NULL") << curveValue;
-        sql = QStringLiteral("INSERT INTO \"") + table
-              + QStringLiteral("\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", \"MINVALUE\", "
-                               "\"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
-                               "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", "
-                               "\"CLOCKMETER\", \"CURVEVALUE\") VALUES (")
-              + values.join(QStringLiteral(", ")) + QStringLiteral(")");
+        sql = QStringLiteral("INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
+                             "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
+                             "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
+                             "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
+                             "NULL, ?)")
+                  .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+        params << DbParam::integerParam(linkId) << DbParam::integerParam(linkId)
+               << dateParam(day.dayStartMs(), true)
+               << maxValue << minValue << maxTime << minTime << avgValue << sumValue
+               << maxValue << minValue << clockValue << curveValue;
     }
-    return m_db->exec(sql, error);
+    return m_db->execParams(sql, params, error);
 }
 
 bool HistoryWriter::readCurve(qint64 linkId, qint64 dayStartMs, QList<double> *values, bool *found,
                               QString *error) {
     values->clear();
     *found = false;
-    const QString driver = m_db->driver();
-    if (!supportsCurveRead(driver)) {
-        *error = QStringLiteral("驱动 %1 不支持读回曲线").arg(driver);
-        return false;
-    }
-    const bool oracleLike = isOracleLike(driver);
-    const QString sql = QStringLiteral("SELECT HEX(\"CURVEVALUE\") FROM \"%1\" WHERE %2")
-                            .arg(QString::fromLatin1(kTableName),
-                                 rowKeyPredicate(linkId, dayStartMs, oracleLike));
-    QList<QStringList> rows;
-    if (!m_db->query(sql, collectTextRow, &rows, error)) {
+    const bool oracleLike = isOracleLike(m_db->driver());
+    const QString sql = QStringLiteral("SELECT \"CURVEVALUE\" FROM \"%1\" WHERE %2")
+                            .arg(QString::fromLatin1(kTableName), rowKeyPredicate(oracleLike));
+    QList<DbRow> rows;
+    if (!m_db->queryRows(sql, rowKeyParams(linkId, dayStartMs), &rows, error)) {
         return false;
     }
     if (rows.isEmpty()) {
         return true;
     }
     *found = true;
-    const QByteArray blob = QByteArray::fromHex(rows.at(0).at(0).toLatin1());
-    if (blob.isEmpty()) {
+    const DbValue &cell = rows.at(0).at(0);
+    if (cell.isNull() || cell.bytes().isEmpty()) {
         return true;
     }
-    if (!CurveCodec::decode(blob, values)) {
+    if (!CurveCodec::decode(cell.bytes(), values)) {
         *error = QStringLiteral("已有曲线不是版本 1 的格式");
         return false;
     }

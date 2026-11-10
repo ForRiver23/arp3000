@@ -1,0 +1,514 @@
+// arp_symbols_gallery_check：图元库自检与对照图输出。
+//
+// 不带参数：检查种类表、每个种类在每个状态下都画出了图形、合红分绿、端子在包围盒内，
+// 并检查样例主接线图的端口号与图元不重叠。通过返回 0，自己退出，不进入事件循环。
+// --snap <目录>：另外输出 symbols_gallery.png（全部图元 × 全部状态）和 main_wiring.png（样例主接线图）。
+// 自检用 QT_QPA_PLATFORM=offscreen；截图用 QT_QPA_PLATFORM=windows，离屏平台没有字库。
+
+#include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
+#include "arp_canvas/canvas_document.h"
+#include "arp_canvas/mock_canvas_data.h"
+#include "arp_canvas/wiring_canvas_view.h"
+#include "arp_canvas/wiring_scene.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QImage>
+#include <QPainter>
+#include <QPixmap>
+#include <QRectF>
+#include <QSize>
+#include <QString>
+#include <QStringList>
+#include <QTextStream>
+
+#include <cmath>
+
+namespace {
+
+using arp::symbols::SymbolKind;
+using arp::symbols::SymbolKindInfo;
+using arp::symbols::SymbolKindTable;
+using arp::symbols::SymbolLook;
+using arp::symbols::SymbolRenderer;
+using arp::symbols::SymbolState;
+
+const char kProgram[] = "arp_symbols_gallery_check";
+
+// 每个状态下要求的最少墨迹像素数。图形只画外框时达不到这个数。
+const int kMinInkPixels = 30;
+// 颜色判定的最少像素数。
+const int kMinColorPixels = 10;
+// 绘制时的放大倍数，让线宽和端子都有足够的像素。
+const qreal kScale = 3.0;
+const int kMargin = 12;
+
+const SymbolState kAllStates[] = {
+    SymbolState::Normal,
+    SymbolState::Open,
+    SymbolState::Closed,
+    SymbolState::Indeterminate,
+    SymbolState::Maintenance,
+    SymbolState::CommBreak,
+};
+const int kStateCount = int(sizeof(kAllStates) / sizeof(kAllStates[0]));
+
+QString stateName(SymbolState state)
+{
+    switch (state) {
+    case SymbolState::Normal:
+        return QString::fromUtf8("常态");
+    case SymbolState::Open:
+        return QString::fromUtf8("分");
+    case SymbolState::Closed:
+        return QString::fromUtf8("合");
+    case SymbolState::Indeterminate:
+        return QString::fromUtf8("不定");
+    case SymbolState::Maintenance:
+        return QString::fromUtf8("检修");
+    case SymbolState::CommBreak:
+        return QString::fromUtf8("通讯中断");
+    }
+    return QString();
+}
+
+// 有分、合、不定三个位置态的种类，合红分绿适用于它们。
+bool hasPositionStates(const SymbolKindInfo &info)
+{
+    return info.stateCount == 3;
+}
+
+QTextStream &out()
+{
+    static QTextStream stream(stdout);
+    static bool codecSet = false;
+    if (!codecSet) {
+        stream.setCodec("UTF-8");
+        codecSet = true;
+    }
+    return stream;
+}
+
+QTextStream &err()
+{
+    static QTextStream stream(stderr);
+    static bool codecSet = false;
+    if (!codecSet) {
+        stream.setCodec("UTF-8");
+        codecSet = true;
+    }
+    return stream;
+}
+
+void fail(int *failures, const QString &message)
+{
+    ++(*failures);
+    err() << kProgram << ": " << message << "\n";
+    err().flush();
+}
+
+struct PixelCounts {
+    int ink;
+    int red;
+    int green;
+    int yellow;
+};
+
+// 只统计区域内的像素，区域取图元矩形向内收 10%，避开外框和边界。
+PixelCounts countPixels(const QImage &image, const QRectF &box)
+{
+    PixelCounts counts;
+    counts.ink = 0;
+    counts.red = 0;
+    counts.green = 0;
+    counts.yellow = 0;
+    const QRectF inner = box.adjusted(box.width() * 0.1, box.height() * 0.1, -box.width() * 0.1, -box.height() * 0.1);
+    const int x0 = int(std::floor(inner.left()));
+    const int y0 = int(std::floor(inner.top()));
+    const int x1 = int(std::ceil(inner.right()));
+    const int y1 = int(std::ceil(inner.bottom()));
+    for (int y = y0; y < y1 && y < image.height(); ++y) {
+        for (int x = x0; x < x1 && x < image.width(); ++x) {
+            const QRgb pixel = image.pixel(x, y);
+            const int r = qRed(pixel);
+            const int g = qGreen(pixel);
+            const int b = qBlue(pixel);
+            if (r >= 250 && g >= 250 && b >= 250) {
+                continue;
+            }
+            ++counts.ink;
+            if (r > 180 && g < 130 && b < 130 && r > g + 60) {
+                ++counts.red;
+            }
+            if (g > 130 && r < 130 && b < 170 && g > r + 50) {
+                ++counts.green;
+            }
+            if (r > 200 && g > 170 && b < 120) {
+                ++counts.yellow;
+            }
+        }
+    }
+    return counts;
+}
+
+QImage renderKind(const SymbolKindInfo &info, SymbolState state, double voltageKv, QRectF *boxOut)
+{
+    const QSizeF size = info.size;
+    const QSize imageSize(int(size.width() * kScale) + 2 * kMargin, int(size.height() * kScale) + 2 * kMargin);
+    QImage image(imageSize, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    const QRectF box(kMargin, kMargin, size.width() * kScale, size.height() * kScale);
+    SymbolLook look;
+    look.voltageKv = voltageKv;
+    QPainter painter(&image);
+    SymbolRenderer::paint(&painter, info.kind, state, box, look);
+    painter.end();
+    if (boxOut != nullptr) {
+        *boxOut = box;
+    }
+    return image;
+}
+
+bool checkTable(int *failures)
+{
+    const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
+    const int before = *failures;
+    for (int i = 0; i < kinds.size(); ++i) {
+        const SymbolKindInfo &info = kinds.at(i);
+        const QString id = QString::number(static_cast<int>(info.kind));
+        if (info.kind == arp::symbols::SymbolKindNone) {
+            fail(failures, QString::fromUtf8("种类表里有编号为 0 的项"));
+            continue;
+        }
+        for (int j = 0; j < i; ++j) {
+            if (kinds.at(j).kind == info.kind) {
+                fail(failures, QString::fromUtf8("种类编号重复：") + id);
+            }
+        }
+        if (info.name.isEmpty()) {
+            fail(failures, QString::fromUtf8("种类没有名称：") + id);
+        }
+        if (info.size.width() <= 0.0 || info.size.height() <= 0.0) {
+            fail(failures, QString::fromUtf8("默认尺寸不正确：") + id);
+        }
+        const bool positional = info.kind == arp::symbols::SymbolKindDisconnector ||
+                                info.kind == arp::symbols::SymbolKindBreaker ||
+                                info.kind == arp::symbols::SymbolKindEarthingSwitch ||
+                                info.kind == arp::symbols::SymbolKindSoftStrap ||
+                                info.kind == arp::symbols::SymbolKindHardStrap;
+        if ((positional && info.stateCount != 3) || (!positional && info.stateCount != 1)) {
+            fail(failures, QString::fromUtf8("状态数与种类不符：") + id);
+        }
+        // 形状图元的 GRATYPE 与 GRAID 同值。
+        if ((info.grpId == arp::symbols::kGrpPrimary || info.grpId == arp::symbols::kGrpNewEnergy) &&
+            info.graType != static_cast<int>(info.kind)) {
+            fail(failures, QString::fromUtf8("一次与新能源图元的 GRATYPE 应与 GRAID 同值：") + id);
+        }
+        for (int t = 0; t < info.terminals.size(); ++t) {
+            const arp::symbols::SymbolTerminal &term = info.terminals.at(t);
+            const QString where = QString::fromUtf8("端子 %1 的 %2").arg(t).arg(id);
+            if (term.pos.x() < 0.0 || term.pos.x() > 1.0 || term.pos.y() < 0.0 || term.pos.y() > 1.0) {
+                fail(failures, where + QString::fromUtf8(" 不在包围盒内"));
+            }
+            const bool axisUnit = (std::fabs(term.dir.x()) == 1.0 && term.dir.y() == 0.0) ||
+                                  (term.dir.x() == 0.0 && std::fabs(term.dir.y()) == 1.0);
+            if (!axisUnit) {
+                fail(failures, where + QString::fromUtf8(" 的方向不是轴向单位向量"));
+            }
+            // 方向向外，端子必须落在对应的那一边上。
+            if ((term.dir.x() < 0.0 && term.pos.x() != 0.0) || (term.dir.x() > 0.0 && term.pos.x() != 1.0) ||
+                (term.dir.y() < 0.0 && term.pos.y() != 0.0) || (term.dir.y() > 0.0 && term.pos.y() != 1.0)) {
+                fail(failures, where + QString::fromUtf8(" 不在方向所指的边上"));
+            }
+        }
+    }
+    return *failures == before;
+}
+
+bool checkGallery(int *failures)
+{
+    const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
+    const int before = *failures;
+    for (int i = 0; i < kinds.size(); ++i) {
+        const SymbolKindInfo &info = kinds.at(i);
+        const QString id = QString::number(static_cast<int>(info.kind));
+        for (int s = 0; s < kStateCount; ++s) {
+            const SymbolState state = kAllStates[s];
+            QRectF box;
+            const QImage image = renderKind(info, state, 0.0, &box);
+            const PixelCounts counts = countPixels(image, box);
+            if (counts.ink < kMinInkPixels) {
+                fail(failures, QString::fromUtf8("图形为空或只剩外框：") + id + QString::fromUtf8(" 状态 ") +
+                                   stateName(state) + QString::fromUtf8(" 墨迹像素 ") + QString::number(counts.ink));
+            }
+        }
+        if (hasPositionStates(info)) {
+            QRectF box;
+            const QImage closedImage = renderKind(info, SymbolState::Closed, 0.0, &box);
+            const PixelCounts closedCounts = countPixels(closedImage, box);
+            if (closedCounts.red < kMinColorPixels || closedCounts.green != 0) {
+                fail(failures, QString::fromUtf8("合位应为红色：") + id + QString::fromUtf8(" 红 ") +
+                                   QString::number(closedCounts.red) + QString::fromUtf8(" 绿 ") +
+                                   QString::number(closedCounts.green));
+            }
+            const QImage openImage = renderKind(info, SymbolState::Open, 0.0, &box);
+            const PixelCounts openCounts = countPixels(openImage, box);
+            if (openCounts.green < kMinColorPixels || openCounts.red != 0) {
+                fail(failures, QString::fromUtf8("分位应为绿色：") + id + QString::fromUtf8(" 绿 ") +
+                                   QString::number(openCounts.green) + QString::fromUtf8(" 红 ") +
+                                   QString::number(openCounts.red));
+            }
+            const QImage indeterminateImage = renderKind(info, SymbolState::Indeterminate, 0.0, &box);
+            const PixelCounts indeterminateCounts = countPixels(indeterminateImage, box);
+            if (indeterminateCounts.yellow < kMinColorPixels) {
+                fail(failures, QString::fromUtf8("不定态应为黄色：") + id);
+            }
+        }
+    }
+    return *failures == before;
+}
+
+int indexOfElement(const QList<arp::canvas::CanvasElement> &elements, const QString &id)
+{
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements.at(i).id == id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// 样例主接线图：端口号在图元端子表内，相邻图元的包围盒不重叠。
+bool checkSample(int *failures)
+{
+    const int before = *failures;
+    arp::canvas::CanvasDocument document;
+    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    const arp::canvas::CanvasSceneData &data = document.sceneData();
+    if (data.elements().size() < 40) {
+        fail(failures, QString::fromUtf8("样例图元数量不足：") + QString::number(data.elements().size()));
+    }
+    if (data.wires().size() < 30) {
+        fail(failures, QString::fromUtf8("样例连线数量不足：") + QString::number(data.wires().size()));
+    }
+
+    const QList<arp::canvas::CanvasElement> &elements = data.elements();
+    QList<QRectF> boxes;
+    for (int i = 0; i < elements.size(); ++i) {
+        const SymbolKindInfo info = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(i).graId));
+        if (info.kind == arp::symbols::SymbolKindNone) {
+            fail(failures, QString::fromUtf8("样例图元编号不在种类表内：") + elements.at(i).label);
+            boxes.append(QRectF());
+            continue;
+        }
+        boxes.append(QRectF(elements.at(i).x, elements.at(i).y, info.size.width(), info.size.height()));
+    }
+    for (int i = 0; i < boxes.size(); ++i) {
+        for (int j = i + 1; j < boxes.size(); ++j) {
+            if (!boxes.at(i).intersected(boxes.at(j)).isEmpty()) {
+                fail(failures, QString::fromUtf8("样例图元重叠：") + elements.at(i).label + " / " + elements.at(j).label);
+            }
+        }
+    }
+
+    const QList<arp::canvas::CanvasWire> &wires = data.wires();
+    for (int w = 0; w < wires.size(); ++w) {
+        const arp::canvas::CanvasWire &wire = wires.at(w);
+        const int fromIndex = indexOfElement(elements, wire.fromElementId);
+        const int toIndex = indexOfElement(elements, wire.toElementId);
+        if (fromIndex < 0 || toIndex < 0) {
+            fail(failures, QString::fromUtf8("连线 %1 指向不存在的图元").arg(wire.id));
+            continue;
+        }
+        const SymbolKindInfo fromInfo = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(fromIndex).graId));
+        const SymbolKindInfo toInfo = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(toIndex).graId));
+        if (wire.fromPort < 0 || wire.fromPort >= fromInfo.terminals.size() || wire.toPort < 0 ||
+            wire.toPort >= toInfo.terminals.size()) {
+            fail(failures, QString::fromUtf8("连线 %1 的端口号超出端子表").arg(wire.id));
+        }
+    }
+    return *failures == before;
+}
+
+// 按种类的默认尺寸，把图形放进一个格子里，保持比例；母线太扁时保底一个可见的高度。
+QRectF fitInCell(const QSizeF &size, const QRectF &cell)
+{
+    qreal scale = qMin(cell.width() / size.width(), cell.height() / size.height());
+    qreal w = size.width() * scale;
+    qreal h = size.height() * scale;
+    if (h < 8.0) {
+        h = 8.0;
+    }
+    return QRectF(cell.center().x() - w / 2.0, cell.center().y() - h / 2.0, w, h);
+}
+
+bool writeGallery(const QString &path)
+{
+    const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
+    const int labelWidth = 220;
+    const int cellWidth = 120;
+    const int headerHeight = 44;
+    const int rowHeight = 120;
+    const int voltageRows = 2;
+    const int rows = kinds.size() + voltageRows;
+    QImage image(labelWidth + kStateCount * cellWidth + 2 * kMargin,
+                 headerHeight + rows * rowHeight + 2 * kMargin, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    SymbolLook look;
+    painter.setPen(Qt::black);
+    for (int s = 0; s < kStateCount; ++s) {
+        const QRectF header(kMargin + labelWidth + s * cellWidth, kMargin, cellWidth, headerHeight);
+        painter.drawText(header, Qt::AlignCenter, stateName(kAllStates[s]));
+    }
+    for (int r = 0; r < rows; ++r) {
+        const qreal top = kMargin + headerHeight + r * rowHeight;
+        if (r < kinds.size()) {
+            const SymbolKindInfo &info = kinds.at(r);
+            const QRectF label(kMargin, top + 8, labelWidth - 12, rowHeight - 16);
+            SymbolRenderer::paintName(&painter, label,
+                                      info.name + QString::fromLatin1("  (%1)").arg(static_cast<int>(info.kind)), look);
+            for (int s = 0; s < kStateCount; ++s) {
+                const QRectF cell(kMargin + labelWidth + s * cellWidth, top, cellWidth, rowHeight);
+                SymbolRenderer::paint(&painter, info.kind, kAllStates[s], fitInCell(info.size, cell.adjusted(8, 8, -8, -8)), look);
+            }
+        } else {
+            // 母线按额定电压着色：110 kV 与 10 kV 各一行，只画常态。
+            const double kv = r == kinds.size() ? 110.0 : 10.0;
+            const SymbolKindInfo bus = SymbolKindTable::info(arp::symbols::SymbolKindBusbar);
+            const QRectF label(kMargin, top + 8, labelWidth - 12, rowHeight - 16);
+            SymbolRenderer::paintName(&painter, label,
+                                      QString::fromUtf8("母线 %1 kV").arg(kv, 0, 'f', 0), look);
+            SymbolLook voltageLook = look;
+            voltageLook.voltageKv = kv;
+            const QRectF cell(kMargin + labelWidth, top, cellWidth, rowHeight);
+            SymbolRenderer::paint(&painter, bus.kind, SymbolState::Normal, fitInCell(bus.size, cell.adjusted(8, 8, -8, -8)), voltageLook);
+        }
+    }
+    painter.end();
+    return image.save(path, "PNG");
+}
+
+bool writeMainWiring(const QString &path)
+{
+    arp::canvas::CanvasDocument document;
+    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    arp::canvas::WiringScene scene;
+    scene.setDocument(&document);
+
+    // 截图里给断路器和隔离开关摆出合、分两种位置，便于看出合红分绿。分段与 II 段的隔离开关取分位。
+    const QList<arp::canvas::CanvasElement> &elements = document.sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const arp::canvas::CanvasElement &e = elements.at(i);
+        const bool isSwitch = e.graId == arp::symbols::SymbolKindBreaker ||
+                              e.graId == arp::symbols::SymbolKindDisconnector;
+        if (!isSwitch) {
+            continue;
+        }
+        const bool tie = e.label.endsWith(QString::fromLatin1("31")) || e.label.endsWith(QString::fromLatin1("32")) ||
+                         e.label.endsWith(QString::fromLatin1("61")) || e.label.endsWith(QString::fromLatin1("62")) ||
+                         e.label == QString::fromLatin1("QF21") || e.label == QString::fromLatin1("QS22");
+        scene.setElementState(e.id, tie ? SymbolState::Open : SymbolState::Closed);
+    }
+
+    arp::canvas::WiringCanvasView view;
+    view.setWiringScene(&scene);
+    view.resize(1280, 960);
+    view.show();
+    view.fitInView(scene.itemsBoundingRect().adjusted(-40.0, -40.0, 40.0, 40.0), Qt::KeepAspectRatio);
+    for (int i = 0; i < 3; ++i) {
+        QCoreApplication::processEvents();
+    }
+    const QPixmap pixmap = view.grab();
+    view.hide();
+    return pixmap.save(path, "PNG");
+}
+
+void printUsage()
+{
+    out() << QString::fromUtf8("用法：%1 [--snap <目录>] [--help] [--version]\n").arg(kProgram);
+    out() << QString::fromUtf8("  无参数：运行自检，通过返回 0。\n");
+    out() << QString::fromUtf8("  --snap <目录>：另外在目录里输出 symbols_gallery.png 与 main_wiring.png。\n");
+    out().flush();
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    const QStringList args = QCoreApplication::arguments();
+
+    bool snap = false;
+    QString snapDir;
+    for (int i = 1; i < args.size(); ++i) {
+        const QString &arg = args.at(i);
+        if (arg == QString::fromLatin1("--help")) {
+            printUsage();
+            return 0;
+        }
+        if (arg == QString::fromLatin1("--version")) {
+            out() << kProgram << " 1.0\n";
+            out().flush();
+            return 0;
+        }
+        if (arg == QString::fromLatin1("--snap")) {
+            if (i + 1 >= args.size()) {
+                err() << kProgram << QString::fromUtf8(": --snap 需要目录参数\n");
+                err().flush();
+                return 2;
+            }
+            snap = true;
+            snapDir = args.at(++i);
+            continue;
+        }
+        err() << kProgram << QString::fromUtf8(": 未知参数 ") << arg << "\n";
+        err().flush();
+        return 2;
+    }
+
+    int failures = 0;
+    checkTable(&failures);
+    checkGallery(&failures);
+    checkSample(&failures);
+    if (failures != 0) {
+        out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
+        out().flush();
+        return 1;
+    }
+    arp::canvas::CanvasDocument sample;
+    arp::canvas::MockCanvasData::fillSampleDocument(&sample);
+    out() << QString::fromUtf8("图元种类 %1 个，每个种类 %2 个状态均已画出，合红分绿与端子检查通过；"
+                               "样例图元 %3 个，连线 %4 条。\n")
+                 .arg(SymbolKindTable::all().size())
+                 .arg(kStateCount)
+                 .arg(sample.sceneData().elements().size())
+                 .arg(sample.sceneData().wires().size());
+    out().flush();
+
+    if (snap) {
+        QDir dir(snapDir);
+        if (!dir.mkpath(QStringLiteral("."))) {
+            err() << kProgram << QString::fromUtf8(": 无法创建目录 ") << snapDir << "\n";
+            err().flush();
+            return 1;
+        }
+        const QString gallery = dir.filePath(QStringLiteral("symbols_gallery.png"));
+        const QString wiring = dir.filePath(QStringLiteral("main_wiring.png"));
+        if (!writeGallery(gallery)) {
+            err() << kProgram << QString::fromUtf8(": 写入失败 ") << gallery << "\n";
+            err().flush();
+            return 1;
+        }
+        if (!writeMainWiring(wiring)) {
+            err() << kProgram << QString::fromUtf8(": 写入失败 ") << wiring << "\n";
+            err().flush();
+            return 1;
+        }
+        out() << gallery << "\n" << wiring << "\n";
+        out().flush();
+    }
+    return 0;
+}
