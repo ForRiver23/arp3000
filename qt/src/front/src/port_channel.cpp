@@ -136,8 +136,8 @@ bool PortChannel::dualRequested() const
 {
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool asked = binding.doubleNet != 0 || binding.bDoubleNet != 0;
-    return asked && !m_config.port.net.primaryAddr.isEmpty() &&
-           !m_config.port.net.backupAddr.isEmpty();
+    return asked && !m_config.port.net.PARANETADDR.isEmpty() &&
+           !m_config.port.net.PARANETADDRB.isEmpty();
 }
 
 RtdbSink* PortChannel::sink() const
@@ -161,7 +161,7 @@ bool PortChannel::createTransports(QString* error)
     if (m_transports[0] != nullptr) {
         return true;
     }
-    if (m_config.port.portType != 2) {
+    if (m_config.port.PORTTYPE != 2) {
         *error = name() + QStringLiteral(" 不是网口，前置进程只驱动网口规约");
         return false;
     }
@@ -171,16 +171,16 @@ bool PortChannel::createTransports(QString* error)
 
     // 每侧端口：有 RTUNITINFO 的 PORTA、PORTB 就用它，否则用 PARANETPORT。与 DualNetPath::portFor
     // 一致。
-    const int portA = binding.portA > 0 ? binding.portA : net.paraNetPort;
+    const int portA = binding.portA > 0 ? binding.portA : net.PARANETPORT;
     TcpClientTransport* sideA = new TcpClientTransport(this);
-    sideA->setEndpoint(net.primaryAddr, portA);
+    sideA->setEndpoint(net.PARANETADDR, portA);
     sideA->setReconnectIntervalMs(kReconnectMs);
     m_transports[0] = sideA;
 
     if (dual) {
-        const int portB = binding.portB > 0 ? binding.portB : net.paraNetPort;
+        const int portB = binding.portB > 0 ? binding.portB : net.PARANETPORT;
         TcpClientTransport* sideB = new TcpClientTransport(this);
-        sideB->setEndpoint(net.backupAddr, portB);
+        sideB->setEndpoint(net.PARANETADDRB, portB);
         sideB->setReconnectIntervalMs(kReconnectMs);
         m_transports[1] = sideB;
     }
@@ -231,7 +231,7 @@ void PortChannel::rebuildSession()
 
 QString PortChannel::name() const
 {
-    return QStringLiteral("端口 %1").arg(static_cast<qlonglong>(m_config.port.portId));
+    return QStringLiteral("端口 %1").arg(static_cast<qlonglong>(m_config.port.PORTID));
 }
 
 void PortChannel::onDriverLinkState(int state)

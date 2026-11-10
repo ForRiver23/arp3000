@@ -146,10 +146,10 @@ const char* DualNetPath::columnFor(int side) const
 const QString& DualNetPath::addressFor(int side) const
 {
     if (side == NetSideB) {
-        return link_.backupAddr;
+        return link_.PARANETADDRB;
     }
     if (side == NetSideA) {
-        return link_.primaryAddr;
+        return link_.PARANETADDR;
     }
     return kEmptyAddress;
 }
@@ -162,7 +162,7 @@ int DualNetPath::portFor(int side) const
     if (side == NetSideB && binding_.portB > 0) {
         return binding_.portB;
     }
-    return link_.paraNetPort;
+    return link_.PARANETPORT;
 }
 
 qint64 DualNetPath::protocolsId() const

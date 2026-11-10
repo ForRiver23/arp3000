@@ -16,8 +16,8 @@ struct CanFrame {
     bool remote;
     quint8 dlc;
     quint8 data[8];
-    int paraCanMode;
-    int paraCanSpeed;
+    int PARACANMODE;
+    int PARACANSPEED;
     PointRole role;
     int channel;
     SessionError error;

@@ -46,6 +46,22 @@ private:
     StatusTone m_tone;
 };
 
+/*
+ * 自动换行的说明文字。宽度变化时把最小高度设成换行后需要的高度，
+ * 所以放进滚动区或窄侧栏也不会被截掉（QScrollArea 不按 heightForWidth 分配高度）。
+ */
+class WrapLabel : public QLabel {
+public:
+    explicit WrapLabel(const QString &text = QString(), QWidget *parent = nullptr);
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void changeEvent(QEvent *event) override;
+
+private:
+    void fitHeight();
+};
+
 /* 带标题的面板：标题在上，内容放进 bodyLayout()。 */
 class Panel : public QFrame {
 public:

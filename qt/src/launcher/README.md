@@ -52,7 +52,10 @@ ready_text=ARP_READY         ; 子进程 stdout 出现这一行即就绪
 
 - 非预期退出（包括启动失败）后，在 `restart_window_ms` 窗口内统计重启次数。次数少于 `restart_limit` 时，等 `base * 2^n` 毫秒（不超过 `max`）再拉起：1 秒、2 秒、4 秒……
 - 窗口内次数达到 `restart_limit`，进程标记 `failed`，停掉所有依赖它的下游（标记 `blocked`）。
-- 停止（`stopAll`，收到 SIGINT、SIGTERM 时调用）：逆序，先 `terminate`，等 `stop_timeout_ms`，超时 `kill`。Windows 上控制台程序的 `terminate` 可能无效，此时靠超时后的 `kill` 结束。停止之后不再重启任何进程。
+- 停止（`stopAll`，收到 SIGINT、SIGTERM 时调用）：逆序。每个进程先请求优雅退出，等 `stop_timeout_ms`，超时 `kill`。停止之后不再重启任何进程。
+  - Unix：请求优雅退出就是发 SIGTERM（`terminate`）。
+  - Windows：子进程用 `CREATE_NEW_PROCESS_GROUP` 启动，并继承 arp_launcher 的控制台（Qt 默认的隐藏新控制台会让控制台事件送不到子进程，所以去掉了那几个标志）。请求优雅退出就是给它的进程组发 `CTRL_BREAK_EVENT`。子进程收到后应该收尾退出。没有控制台、发送失败时回落到 `terminate`，Qt 对控制台程序的 `terminate` 基本无效，最终靠 `kill`。
+  - 子进程要优雅退出，就在 SIGTERM（Unix）或 `CTRL_BREAK_EVENT`（Windows）上收尾，不要忽略它们。
 
 ## 日志
 
@@ -66,19 +69,22 @@ ready_text=ARP_READY         ; 子进程 stdout 出现这一行即就绪
 协议（UTF-8，LF）：
 
 ```text
-arp_launcher_status 1
-<进程名>\t<状态>\t<重启次数>\t<运行毫秒>\t<上次退出码>\t<原因>
+arp_launcher_status 2
+<进程名>\t<状态>\t<进程号>\t<重启次数>\t<运行毫秒>\t<上次退出码>\t<原因>
 ...
 end
 ```
 
+- `进程号`：仅 `starting`、`ready` 且进程确实在运行时是正整数，其余为 `-`。
 - `状态`：`pending`（未启动）、`starting`（已拉起，未就绪）、`ready`（就绪）、`restarting`（等退避）、`failed`（超限）、`stopped`（已停止）、`blocked`（上游失败）。
 - `运行毫秒`：仅 `starting`、`ready` 时非零。
 - `上次退出码`：从未退出过为 `-`；启动失败记为 `-1`。
 - `原因`：没有时为 `-`。
 - 进程顺序与配置里的段顺序一致（按段名排序）。
 
-客户端：`arp::launcher::readStatus(name, timeoutMs, &lines, &error)`，`lines` 每行一个进程，格式同上，不含协议头和 `end`。
+客户端：`arp::launcher::readStatus(name, timeoutMs, &lines, &error)`，`lines` 每行一个进程，格式同上，不含协议头和 `end`。读取时同时接受版本 1 的快照（`arp_launcher_status 1`，没有进程号字段）：读出来统一成版本 2 的字段，进程号补 `-`。
+
+版本变更记录：版本 1 → 2：每行加进程号字段（第三列）。
 
 L4 的 `ProcessStatusSource` 按这个协议取数即可。字段的名字和顺序如果要改，先改这里，再改 `Launcher::statusLines`。
 

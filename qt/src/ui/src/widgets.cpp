@@ -11,6 +11,7 @@
 #include <QHeaderView>
 #include <QMessageBox>
 #include <QPalette>
+#include <QResizeEvent>
 #include <QCoreApplication>
 
 namespace arp {
@@ -72,6 +73,36 @@ void StatusLabel::setTone(StatusTone tone, bool unrestored)
     palette.setColor(QPalette::Window, StatusColors::background(tone, unrestored));
     palette.setColor(QPalette::WindowText, StatusColors::foreground(tone, unrestored));
     setPalette(palette);
+}
+
+WrapLabel::WrapLabel(const QString &text, QWidget *parent)
+    : QLabel(text, parent)
+{
+    setWordWrap(true);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+}
+
+void WrapLabel::resizeEvent(QResizeEvent *event)
+{
+    QLabel::resizeEvent(event);
+    fitHeight();
+}
+
+void WrapLabel::changeEvent(QEvent *event)
+{
+    QLabel::changeEvent(event);
+    if (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange) {
+        fitHeight();
+    }
+}
+
+void WrapLabel::fitHeight()
+{
+    // 文字改了也要跟着变：setText 会触发重新布局和 resize，从而回到这里。
+    const int needed = heightForWidth(qMax(1, width()));
+    if (needed > 0 && needed != minimumHeight()) {
+        setMinimumHeight(needed);
+    }
 }
 
 StatusTone StatusLabel::tone() const

@@ -25,7 +25,7 @@ add_library(arp_config STATIC
 
 target_include_directories(arp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(arp_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_config PUBLIC arp_db arp_model arp_acquire Qt5::Core)
+target_link_libraries(arp_config PUBLIC arp_db arp_model arp_acquire arp_operate_hmi Qt5::Core)
 set_target_properties(arp_config PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON

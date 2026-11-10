@@ -4,19 +4,19 @@ namespace arp {
 namespace protocol {
 
 CommPortLink::CommPortLink()
-    : portId(0)
-    , portLogicId(0)
-    , ifOpened(0)
-    , portUsage(0)
-    , nodeAliaId(0)
-    , siteId(0)
-    , portInSectId(0)
-    , slavePortInSectId(0)
-    , mainSlave(0)
-    , portType(0)
-    , portProtocolId(0)
-    , pollingIntv(0)
-    , idleIntv(0)
+    : PORTID(0)
+    , PORTLOGICID(0)
+    , IFOPENED(0)
+    , PORTUSAGE(0)
+    , NODEALIAID(0)
+    , SITEID(0)
+    , PORTINSECTID(0)
+    , SLAVEPORTINSECTID(0)
+    , MAINSLAVE(0)
+    , PORTTYPE(0)
+    , PORTPROTOCOLID(0)
+    , POLLINGINTV(0)
+    , IDLEINTV(0)
     , serial()
     , net()
     , can()
@@ -25,13 +25,13 @@ CommPortLink::CommPortLink()
 
 SerialParity serialParity(const SerialLink& link)
 {
-    if (link.paraAsynCheckBit == 0) {
+    if (link.PARAASYNCHECKBIT == 0) {
         return SerialParityNone;
     }
-    if (link.paraAsynCheckBit == 1) {
+    if (link.PARAASYNCHECKBIT == 1) {
         return SerialParityOdd;
     }
-    if (link.paraAsynCheckBit == 2) {
+    if (link.PARAASYNCHECKBIT == 2) {
         return SerialParityEven;
     }
     return SerialParityUnspecified;
@@ -39,13 +39,13 @@ SerialParity serialParity(const SerialLink& link)
 
 bool serialLinkUsable(const SerialLink& link)
 {
-    if (link.paraAsynBaud <= 0) {
+    if (link.PARAASYNBAUD <= 0) {
         return false;
     }
-    if (link.paraAsynDataBit < 5 || link.paraAsynDataBit > 8) {
+    if (link.PARAASYNDATABIT < 5 || link.PARAASYNDATABIT > 8) {
         return false;
     }
-    if (link.paraAsynStopBit != 1 && link.paraAsynStopBit != 2) {
+    if (link.PARAASYNSTOPBIT != 1 && link.PARAASYNSTOPBIT != 2) {
         return false;
     }
     return true;
@@ -53,7 +53,7 @@ bool serialLinkUsable(const SerialLink& link)
 
 bool netLinkUsable(const NetLink& link)
 {
-    if (link.paraNetPort <= 0 || link.paraNetPort > 65535) {
+    if (link.PARANETPORT <= 0 || link.PARANETPORT > 65535) {
         return false;
     }
     return !link.activeAddress().isEmpty();
@@ -61,22 +61,22 @@ bool netLinkUsable(const NetLink& link)
 
 bool canLinkUsable(const CanLink& link)
 {
-    return link.paraCanSpeed > 0;
+    return link.PARACANSPEED > 0;
 }
 
 bool commPortOpen(const CommPortLink& port)
 {
-    return port.ifOpened != 0;
+    return port.IFOPENED != 0;
 }
 
-int canIdentifierBits(int paraCanMode)
+int canIdentifierBits(int PARACANMODE)
 {
-    return paraCanMode == 0 ? 11 : 29;
+    return PARACANMODE == 0 ? 11 : 29;
 }
 
-quint32 canIdentifierMask(int paraCanMode)
+quint32 canIdentifierMask(int PARACANMODE)
 {
-    return paraCanMode == 0 ? static_cast<quint32>(0x7FF) : static_cast<quint32>(0x1FFFFFFF);
+    return PARACANMODE == 0 ? static_cast<quint32>(0x7FF) : static_cast<quint32>(0x1FFFFFFF);
 }
 
 }  // namespace protocol
