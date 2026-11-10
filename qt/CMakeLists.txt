@@ -7,6 +7,12 @@ project(arp3000 LANGUAGES CXX)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
+# 各模块的自检程序随顶层一起编，并在各自目录里用 add_test 注册。ctest 在构建目录下运行。
+option(ARP_BUILD_TESTS "编入各模块的自检程序并注册成 CTest" ON)
+if(ARP_BUILD_TESTS)
+    enable_testing()
+endif()
+
 add_executable(arp3000 src/main.cpp)
 target_link_libraries(arp3000 Qt5::Core)
 

@@ -43,3 +43,7 @@ qt\tools\run-msvc.bat qt\build-msvc\src\protocol\arp_protocol_sim_smoke.exe
 - 每个任务开始前先 `git merge product/integration`，拿到已验收的别人的工作。
 - 在自己的分支上提交，提交说明一句话讲清改了什么。不 push，不改 `main`，不改 `product/integration`。
 - 新功能要带可自动运行的自检（独立可执行文件或 `--check`，返回 0 表示通过），并在报告里贴出实际运行输出。没跑过的不要说通过。
+
+## 自检注册
+
+顶层有 `ARP_BUILD_TESTS`（缺省 ON）并已 `enable_testing()`。各分道在自己模块的 `CMakeLists.txt` 里：自检目标用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，并 `add_test(NAME <模块>_<名字> COMMAND <目标> [参数])`。有界面的自检用 `--check` 且必须自己退出，不能停在事件循环里。
