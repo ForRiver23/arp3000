@@ -37,5 +37,5 @@ target_link_libraries(arp_commcfg
 
 if(ARP_BUILD_DEMOS AND ARP_COMMcfg_STANDALONE)
     add_executable(arp_commcfg_demo commcfg_standalone_main.cpp)
-    target_link_libraries(arp_commcfg_demo PRIVATE arp_commcfg)
+    target_link_libraries(arp_commcfg_demo PRIVATE arp_commcfg arp_core)
 endif()
