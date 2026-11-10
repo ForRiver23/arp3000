@@ -4,9 +4,8 @@
 #include <QCoreApplication>
 #include <QString>
 
-/* Chinese source strings for every user-visible studio phrase.
- * lupdate records StudioUi::tr calls into qt/i18n/arp3000_*.ts.
- * zh_CN is the default. en_US is a translation catalog.
+/* 可见文案的 tr() 源串直接写简体中文。没有装上译文时，界面就是这些源串。
+ * qt/i18n 里的 en_US 目录只是可选英文，不是中文的显示路径。
  */
 class StudioUi {
     Q_DECLARE_TR_FUNCTIONS(StudioUi)

@@ -94,15 +94,19 @@ bool StudioI18n::setLanguage(const QString& code) {
     if (app != nullptr) {
         app->removeTranslator(&m_translator);
     }
-    const bool loaded = loadCatalog(normalized);
-    m_language = normalized;
+    /* 中文源串自己就能显示。不加载 zh_CN 目录，避免缺文件或旧译文改掉界面。 */
+    bool english = false;
+    if (normalized == QLatin1String("en_US")) {
+        english = loadCatalog(normalized);
+    }
+    m_language = english ? QString::fromLatin1("en_US") : QString::fromLatin1("zh_CN");
     QSettings settings;
     settings.setValue(QLatin1String(kLanguageKey), m_language);
     settings.sync();
-    if (loaded && app != nullptr) {
+    if (english && app != nullptr) {
         app->installTranslator(&m_translator);
     } else {
         notifyLanguageChange();
     }
-    return loaded;
+    return normalized == QLatin1String("zh_CN") || english;
 }

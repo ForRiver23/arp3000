@@ -108,27 +108,27 @@ void linkExternalModules(StudioStore* store) {
 
 #if ARP_STUDIO_CALL_MODEL
     arp_studio_import_model(&sink);
-    notes.append(QString::fromLatin1("arp_model"));
+    notes.append(StudioUi::tr("已接入模型"));
 #elif ARP_STUDIO_HAS_MODEL
-    notes.append(StudioUi::tr("已包含 arp_model 头文件"));
+    notes.append(StudioUi::tr("已包含模型头文件"));
 #endif
 #if ARP_STUDIO_CALL_ACQUIRE
     arp_studio_import_acquire(&sink);
-    notes.append(QString::fromLatin1("arp_acquire"));
+    notes.append(StudioUi::tr("已接入采集"));
 #elif ARP_STUDIO_HAS_ACQUIRE
-    notes.append(StudioUi::tr("已包含 arp_acquire 头文件"));
+    notes.append(StudioUi::tr("已包含采集头文件"));
 #endif
 #if ARP_STUDIO_CALL_STANDBY
     arp_studio_import_standby(&sink);
-    notes.append(QString::fromLatin1("arp_standby"));
+    notes.append(StudioUi::tr("已接入主备"));
 #elif ARP_STUDIO_HAS_STANDBY
-    notes.append(StudioUi::tr("已包含 arp_standby 头文件"));
+    notes.append(StudioUi::tr("已包含主备头文件"));
 #endif
 #if ARP_STUDIO_CALL_DB
     arp_studio_import_db(&sink);
-    notes.append(QString::fromLatin1("arp_db"));
+    notes.append(StudioUi::tr("已接入数据库"));
 #elif ARP_STUDIO_HAS_DB
-    notes.append(StudioUi::tr("已包含 arp_db 头文件"));
+    notes.append(StudioUi::tr("已包含数据库头文件"));
 #endif
 
     if (notes.isEmpty()) {

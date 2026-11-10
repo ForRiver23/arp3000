@@ -7,8 +7,9 @@
 
 class QCoreApplication;
 
-/* Loads qt/i18n/arp3000_<locale>.qm. Default locale is zh_CN.
- * The choice is stored in QSettings (ui/language), not in SQL.
+/* 中文是源串，不靠 arp3000_zh_CN.qm。
+ * 只有切到英文时才加载 arp3000_en_US.qm；文件缺失就留在中文。
+ * 选择写在 QSettings 的 ui/language，不写 SQL。
  */
 class StudioI18n : public QObject {
     Q_OBJECT
