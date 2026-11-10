@@ -64,4 +64,20 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_compile_options(arp_protocol_roundtrip PRIVATE -Wall -Wextra -Werror)
     endif()
     add_test(NAME protocol_roundtrip COMMAND arp_protocol_roundtrip)
+
+    add_executable(arp_protocol_sim_smoke
+        tests/sim_smoke.cpp
+        tests/sim_peer.cpp
+    )
+    target_include_directories(arp_protocol_sim_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arp_protocol_sim_smoke PRIVATE arp_protocol)
+    set_target_properties(arp_protocol_sim_smoke PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(arp_protocol_sim_smoke PRIVATE -Wall -Wextra -Werror)
+    endif()
+    add_test(NAME protocol_sim_smoke COMMAND arp_protocol_sim_smoke)
 endif()
