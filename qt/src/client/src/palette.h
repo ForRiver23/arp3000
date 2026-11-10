@@ -10,7 +10,7 @@ class QWidget;
 namespace arp {
 namespace client {
 
-/* 零 QSS：只用 Fusion、QPalette、字体和边距。颜色与字号只在这里定义，界面文件不写色值。 */
+/* 零 QSS：只用 Fusion、QPalette、字体和边距。颜色、字号、间距都转接 arp_ui 的共享定义，界面文件不写色值。 */
 class Palette {
 public:
     static QColor paper();

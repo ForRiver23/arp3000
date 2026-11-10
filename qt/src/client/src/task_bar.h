@@ -1,0 +1,142 @@
+#ifndef ARP_CLIENT_TASK_BAR_H
+#define ARP_CLIENT_TASK_BAR_H
+
+#include "arp/realtime/live_data_source.h"
+#include "arp/ui/session.h"
+#include "memory_user_directory.h"
+
+#include <QList>
+#include <QString>
+#include <QWidget>
+
+#include <memory>
+
+class QAction;
+class QLabel;
+class QMenu;
+class QSize;
+class QTimer;
+class QToolButton;
+
+namespace arp {
+
+class RealtimeWindow;
+
+namespace db {
+class Database;
+}
+
+namespace canvas {
+class SldRefresher;
+struct RuntimeCatalog;
+}
+
+namespace client {
+
+class AlarmWindow;
+class DbAlarmFeed;
+class LoginDialog;
+class SldView;
+
+/* 运行主程序的主窗口：停靠在屏幕底部的任务栏，管登录、系统菜单、进程状态、告警灯和时钟。
+ * 主接线图窗口和告警窗都是它拥有的独立顶层窗口；主接线图窗口只显示图元和实时动画。
+ * 登录状态由 arp::ui::Session 持有，用户来自 MemoryUserDirectory。 */
+class TaskBar : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit TaskBar(QWidget *parent = nullptr);
+    ~TaskBar() override;
+
+    SldView *sldView() const;
+    /* 按主屏可用区域摆放：任务栏贴底，主接线图占满任务栏上方。 */
+    void placeOnScreen();
+    /* 截图用：屏幕按 pixels 物理像素计，摆放方式同 placeOnScreen，窗口不上屏。 */
+    void placeForSnap(const QSize &pixels);
+    /* 显示任务栏和主接线图；有未复归告警时同时弹出告警窗。 */
+    void showAll();
+    /* 把主接线图和任务栏按屏幕上的位置拼成一张图；有告警窗时另给告警窗的图。 */
+    bool saveSnap(const QString &file, QString *alarmFile, QString *error);
+
+    bool isLoggedIn() const;
+    bool alarmWindowVisible() const;
+    bool hasUnrestoredAlarm() const;
+    bool loginWith(const QString &personName, const QString &password, QString *error);
+    void logout();
+    /* 「组态工具」菜单项是否可用：登录后才可用。 */
+    bool studioActionEnabled() const;
+    /* 启动组态工具 arp_studio。未登录返回 false；自检时只判断门槛，不真的启动进程。 */
+    bool launchStudio();
+    bool openRealtime();
+    void showSld();
+    /* 进程守护的状态套接字名，缺省 arp_launcher_status。 */
+    void setStatusName(const QString &statusName);
+    /* 启动组态工具时传给它的配置库文件。 */
+    void setDbConfig(const QString &dbConfig);
+    QString processText() const;
+
+    /* 接入实时库实例：主接线图由刷新器驱动。未调用时保持样例数据模式。 */
+    void attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog);
+    /* 用任意数据源驱动主接线图（实时库或测试用的内存数据源）。 */
+    void attachSource(arp::realtime::LiveDataSource *source, const arp::canvas::RuntimeCatalog &catalog);
+    /* 确认图元的变位：写确认队列，确认人为当前登录用户，未登录用「值班员」。 */
+    bool confirmSwitch(const QString &elementId);
+    bool isSwitchUnconfirmed(const QString &elementId) const;
+    /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
+    void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
+
+private slots:
+    void onSwitchClicked(const QString &elementId);
+    void onAlarmPoll();
+    void onAlarmAckRequested(const QList<qint64> &eventIds);
+    void onSessionClicked();
+    void onLoginRequested();
+    void onLaunchStudio();
+    void onOpenRealtime();
+    void onShowSld();
+    void onShowAlarms();
+    void onExit();
+    void onClockTick();
+    void onStatusTick();
+
+private:
+    TaskBar(const TaskBar &) = delete;
+    TaskBar &operator=(const TaskBar &) = delete;
+
+    void buildBar();
+    QMenu *buildSystemMenu();
+    void prepareWindow(QWidget *window) const;
+    void refreshSessionUi();
+    void refreshAlarmChrome();
+    // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
+    void showAlarmWindow();
+    bool inCheck() const;
+
+    SldView *m_sld;
+    AlarmWindow *m_alarms;
+    LoginDialog *m_login;
+    arp::RealtimeWindow *m_realtime;
+    QToolButton *m_systemButton;
+    QLabel *m_userLabel;
+    QToolButton *m_sessionButton;
+    QLabel *m_processLabel;
+    QToolButton *m_alarmButton;
+    QLabel *m_clockLabel;
+    QAction *m_studioAction;
+    QAction *m_exitAction;
+    QTimer *m_statusTimer;
+    QTimer *m_alarmTimer;
+    std::unique_ptr<DbAlarmFeed> m_alarmFeed;
+    arp::canvas::SldRefresher *m_refresher;
+    arp::realtime::RtdbLiveDataSource m_live;
+    QString m_instance;
+    QString m_statusName;
+    QString m_dbConfig;
+    arp::ui::Session m_session;
+    MemoryUserDirectory m_directory;
+};
+
+} // namespace client
+} // namespace arp
+
+#endif

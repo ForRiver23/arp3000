@@ -237,7 +237,17 @@ void AlarmWindow::loadSampleAlarms()
 
 void AlarmWindow::onAckAll()
 {
+    QList<qint64> ids;
+    const QList<AlarmEvent> events = m_model->visibleEvents();
+    for (int i = 0; i < events.size(); ++i) {
+        if (!events.at(i).acked) {
+            ids.append(events.at(i).id);
+        }
+    }
     m_model->ackAllVisible();
+    if (!ids.isEmpty()) {
+        emit ackRequested(ids);
+    }
 }
 
 void AlarmWindow::onPauseToggled(bool paused)
@@ -293,9 +303,16 @@ void AlarmWindow::onCategoryClicked()
 
 void AlarmWindow::onRowActivated(const QModelIndex &index)
 {
-    if (index.isValid()) {
-        m_model->ackRow(index.row());
+    if (!index.isValid()) {
+        return;
     }
+    const QList<AlarmEvent> events = m_model->visibleEvents();
+    if (index.row() < 0 || index.row() >= events.size() || events.at(index.row()).acked) {
+        return;
+    }
+    const qint64 id = events.at(index.row()).id;
+    m_model->ackRow(index.row());
+    emit ackRequested(QList<qint64>() << id);
 }
 
 void AlarmWindow::refreshCounts()

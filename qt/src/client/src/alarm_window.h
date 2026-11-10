@@ -46,6 +46,10 @@ public:
     void loadSampleAlarms();
     AlarmModel *model() const { return m_model; }
 
+signals:
+    /* 用户确认了这些未确认的事件（确定所有、双击）。模型已更新；由主窗口把 COS 写进确认队列。 */
+    void ackRequested(const QList<qint64> &eventIds);
+
 private slots:
     void onAckAll();
     void onPauseToggled(bool paused);

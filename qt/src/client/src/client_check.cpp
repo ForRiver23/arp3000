@@ -6,8 +6,8 @@
 #include "arp/realtime/live_data_source.h"
 #include "arp/canvas/sld_binding.h"
 #include "process_status_source.h"
-#include "run_window.h"
 #include "sld_view.h"
+#include "task_bar.h"
 
 #include "realtime_page.h"
 
@@ -15,10 +15,14 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QAbstractButton>
 #include <QDialog>
 #include <QLabel>
 #include <QList>
+#include <QMenuBar>
 #include <QPalette>
+#include <QRect>
+#include <QSize>
 #include <QStringList>
 #include <QTextStream>
 
@@ -35,75 +39,90 @@ bool failWith(QString *error, const QString &text)
     return false;
 }
 
-bool checkStartup(RunWindow *window, QString *error)
+/* 启动：主接线图是独立的顶层窗口，只显示图元（不含按钮和菜单）；没有对话框；
+ * 有未复归告警时告警窗已弹出、任务栏的告警灯已上色。 */
+bool checkStartup(TaskBar *bar, QString *error)
 {
-    if (window->windowTitle() != QObject::tr("主接线图")) {
-        return failWith(error, QObject::tr("启动后不是主接线图"));
-    }
-    const SldView *sld = window->findChild<SldView *>(QStringLiteral("sld.view"));
-    if (sld == nullptr) {
-        return failWith(error, QObject::tr("缺少主接线图"));
+    const SldView *sld = bar->sldView();
+    if (sld == nullptr || !sld->isWindow() || sld->windowTitle() != QObject::tr("主接线图")) {
+        return failWith(error, QObject::tr("主接线图不是独立窗口"));
     }
     if (sld->itemCount() <= 0) {
         return failWith(error, QObject::tr("主接线图没有图元"));
     }
-    const QList<QDialog *> dialogs = window->findChildren<QDialog *>();
+    if (!sld->findChildren<QAbstractButton *>().isEmpty() || !sld->findChildren<QMenuBar *>().isEmpty()) {
+        return failWith(error, QObject::tr("主接线图窗口里有按钮或菜单"));
+    }
+    const QList<QDialog *> dialogs = bar->findChildren<QDialog *>();
     for (int i = 0; i < dialogs.size(); ++i) {
         if (dialogs.at(i)->isVisible()) {
             return failWith(error, QObject::tr("启动时弹出了对话框"));
         }
     }
-    if (!window->hasUnrestoredAlarm() || !window->alarmWindowVisible()) {
+    if (!bar->hasUnrestoredAlarm() || !bar->alarmWindowVisible()) {
         return failWith(error, QObject::tr("有未复归告警时未打开告警窗口"));
     }
-    // 底栏「告警」是可点击的按钮（用于重新打开告警弹窗），按文字色核对上色。
-    const QWidget *alarm = window->findChild<QWidget *>(QStringLiteral("legend.alarm"));
-    if (alarm == nullptr || alarm->palette().color(QPalette::WindowText) != Palette::alarmFg()
-        || alarm->palette().color(QPalette::ButtonText) != Palette::alarmFg()) {
-        return failWith(error, QObject::tr("有未复归告警时底栏告警未上色"));
+    const QWidget *alarm = bar->findChild<QWidget *>(QStringLiteral("taskbar.alarm"));
+    if (alarm == nullptr || alarm->palette().color(QPalette::ButtonText) != Palette::alarmFg()) {
+        return failWith(error, QObject::tr("有未复归告警时任务栏告警灯未上色"));
     }
     return true;
 }
 
-bool checkEditGate(RunWindow *window, QString *error)
+/* 版面：任务栏贴在屏幕底部、与屏幕同宽，主接线图占满任务栏上方，两者不重叠。 */
+bool checkLayout(TaskBar *bar, const QSize &screen, QString *error)
 {
-    if (window->isLoggedIn() || window->editActionEnabled()) {
-        return failWith(error, QObject::tr("未登录即可编辑"));
+    const QRect sld = bar->sldView()->geometry();
+    const QRect strip = bar->geometry();
+    if (strip.width() != screen.width() || sld.width() != screen.width() || strip.top() != sld.bottom() + 1
+        || strip.bottom() != screen.height() - 1 || sld.top() != 0) {
+        return failWith(error, QObject::tr("任务栏和主接线图的摆放不对"));
     }
-    if (window->openEdit()) {
-        return failWith(error, QObject::tr("未登录直接进入了画面编辑"));
-    }
-    const QWidget *editWindow = window->findChild<QWidget *>(QStringLiteral("edit.window"));
-    if (editWindow != nullptr && editWindow->isVisible()) {
-        return failWith(error, QObject::tr("未登录显示了编辑窗"));
+    if (strip.height() <= 0 || strip.height() * 10 > screen.height()) {
+        return failWith(error, QObject::tr("任务栏高度不合适：%1").arg(strip.height()));
     }
     return true;
 }
 
-bool checkLoginAndEdit(RunWindow *window, QString *error)
+/* 组态工具的门槛：未登录时菜单项不可用，也打不开。 */
+bool checkStudioGate(TaskBar *bar, QString *error)
+{
+    if (bar->isLoggedIn() || bar->studioActionEnabled()) {
+        return failWith(error, QObject::tr("未登录即可打开组态工具"));
+    }
+    if (bar->launchStudio()) {
+        return failWith(error, QObject::tr("未登录直接启动了组态工具"));
+    }
+    return true;
+}
+
+bool checkLoginAndStudio(TaskBar *bar, QString *error)
 {
     QString loginError;
-    if (!window->loginWith(QObject::tr("维护"), QString(), &loginError)) {
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError)) {
         return failWith(error, loginError.isEmpty() ? QObject::tr("维护登录失败") : loginError);
     }
     QApplication::processEvents();
-    if (!window->isLoggedIn() || !window->editActionEnabled()) {
-        return failWith(error, QObject::tr("登录后菜单仍不能编辑"));
+    if (!bar->isLoggedIn() || !bar->studioActionEnabled()) {
+        return failWith(error, QObject::tr("登录后组态工具仍不可用"));
     }
-    if (!window->openEdit()) {
-        return failWith(error, QObject::tr("登录后无法打开画面编辑"));
+    if (!bar->launchStudio()) {
+        return failWith(error, QObject::tr("登录后无法打开组态工具"));
     }
-    QApplication::processEvents();
+    const QLabel *user = bar->findChild<QLabel *>(QStringLiteral("taskbar.user"));
+    if (user == nullptr || !user->text().contains(QObject::tr("维护"))) {
+        return failWith(error, QObject::tr("任务栏没有显示当前用户"));
+    }
     return true;
 }
 
-bool checkRealtime(RunWindow *window, QString *error)
+bool checkRealtime(TaskBar *bar, QString *error)
 {
-    if (!window->openRealtime()) {
+    if (!bar->openRealtime()) {
         return failWith(error, QObject::tr("无法打开实时数据"));
     }
     QApplication::processEvents();
-    const arp::RealtimeWindow *rt = window->findChild<arp::RealtimeWindow *>();
+    const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
     if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 6) {
         return failWith(error, QObject::tr("实时页不是六页"));
     }
@@ -115,8 +134,8 @@ bool checkRealtime(RunWindow *window, QString *error)
             return failWith(error, QObject::tr("实时页签名不符：") + rt->page()->tabTitle(i));
         }
     }
-    if (rt->isActiveWindow() && window->windowTitle() != QObject::tr("主接线图")) {
-        return failWith(error, QObject::tr("主窗口标题被实时页替换"));
+    if (bar->sldView()->windowTitle() != QObject::tr("主接线图")) {
+        return failWith(error, QObject::tr("主接线图标题被实时页替换"));
     }
     return true;
 }
@@ -159,7 +178,7 @@ bool checkAlarmCategory(QString *error)
 
 /* 进程状态：快照解析要过；连不上守护进程时必须返回空快照和错误，不能给假状态。
  * 用本进程独有的套接字名，不会误连到真正在运行的 arp_launcher。 */
-bool checkProcessStatus(QString *error)
+bool checkProcessStatus(TaskBar *bar, QString *error)
 {
     QList<ProcessEntry> entries;
     const QStringList good = QStringList()
@@ -180,6 +199,10 @@ bool checkProcessStatus(QString *error)
     if (isolated.fetch(&entries, &fetchError) || !entries.isEmpty() || fetchError.isEmpty()) {
         return failWith(error, QObject::tr("守护进程未运行时不应给出状态"));
     }
+    /* 任务栏用的也是本进程独有的名字，应显示同一个原因，不显示假状态。 */
+    if (bar->processText() != fetchError) {
+        return failWith(error, QObject::tr("任务栏的进程状态不是守护进程给出的原因：%1").arg(bar->processText()));
+    }
     return true;
 }
 
@@ -198,9 +221,9 @@ public:
 };
 
 /* 单击确认：样例里 844 的变位未确认，模拟单击它，确认队列里应有这一条，确认人为未登录时的「值班员」。 */
-bool checkSwitchConfirm(RunWindow *window, QString *error)
+bool checkSwitchConfirm(TaskBar *bar, QString *error)
 {
-    SldView *sld = window->findChild<SldView *>(QStringLiteral("sld.view"));
+    SldView *sld = bar->sldView();
     if (sld == nullptr) {
         return failWith(error, QObject::tr("缺少主接线图"));
     }
@@ -216,7 +239,7 @@ bool checkSwitchConfirm(RunWindow *window, QString *error)
         return failWith(error, QObject::tr("样例里没有 844 的遥信绑定"));
     }
     /* 未登录时确认人用「值班员」，这里先退出登录。 */
-    window->logout();
+    bar->logout();
     static RecordingLiveSource source;
     arp::realtime::LivePoint point;
     point.value = 1.0;
@@ -224,14 +247,14 @@ bool checkSwitchConfirm(RunWindow *window, QString *error)
     point.timeTag = QDateTime::currentMSecsSinceEpoch();
     point.unacked = true;
     source.setDigital(4, point);
-    window->attachSource(&source, arp::canvas::RuntimeCatalog());
+    bar->attachSource(&source, arp::canvas::RuntimeCatalog());
     QApplication::processEvents();
-    if (!window->isSwitchUnconfirmed(elementId)) {
+    if (!bar->isSwitchUnconfirmed(elementId)) {
         return failWith(error, QObject::tr("变位未确认的开关没有标为未确认"));
     }
     /* 模拟单击：与场景发出的选择变化走同一条信号。 */
     sld->elementClicked(elementId);
-    if (window->isSwitchUnconfirmed(elementId)) {
+    if (bar->isSwitchUnconfirmed(elementId)) {
         return failWith(error, QObject::tr("单击确认后仍为未确认"));
     }
     if (source.m_acknowledged != QList<qint64>() << 4
@@ -241,10 +264,11 @@ bool checkSwitchConfirm(RunWindow *window, QString *error)
     return true;
 }
 
-bool checkNoStyleSheet(RunWindow *window, QString *error)
+bool checkNoStyleSheet(TaskBar *bar, QString *error)
 {
-    const arp::RealtimeWindow *rt = window->findChild<arp::RealtimeWindow *>();
-    if (!window->styleSheet().isEmpty() || !qApp->styleSheet().isEmpty()
+    const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
+    if (!bar->styleSheet().isEmpty() || !bar->sldView()->styleSheet().isEmpty()
+        || !qApp->styleSheet().isEmpty()
         || rt == nullptr || !rt->styleSheet().isEmpty() || !rt->page()->styleSheet().isEmpty()) {
         return failWith(error, QObject::tr("界面使用了样式表"));
     }
@@ -256,20 +280,24 @@ bool checkNoStyleSheet(RunWindow *window, QString *error)
 int runClientCheck()
 {
     QApplication::instance()->setProperty("arp.client.check", true);
-    RunWindow window;
-    window.show();
+    const QSize screen(1920, 1080);
+    TaskBar bar;
+    bar.setStatusName(QStringLiteral("arp_client_check_%1").arg(QCoreApplication::applicationPid()));
+    bar.placeForSnap(screen);
+    bar.showAll();
     QApplication::processEvents();
 
     QString error;
-    const bool passed = checkStartup(&window, &error)
-        && checkEditGate(&window, &error)
-        && checkLoginAndEdit(&window, &error)
-        && checkRealtime(&window, &error)
-        && checkNoStyleSheet(&window, &error)
-        && checkSwitchConfirm(&window, &error)
+    const bool passed = checkStartup(&bar, &error)
+        && checkLayout(&bar, screen, &error)
+        && checkStudioGate(&bar, &error)
+        && checkLoginAndStudio(&bar, &error)
+        && checkRealtime(&bar, &error)
+        && checkNoStyleSheet(&bar, &error)
+        && checkSwitchConfirm(&bar, &error)
         && checkUserDirectory(&error)
         && checkAlarmCategory(&error)
-        && checkProcessStatus(&error);
+        && checkProcessStatus(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");

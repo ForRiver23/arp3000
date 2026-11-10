@@ -1,119 +1,85 @@
 #include "palette.h"
 
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
+#include "arp/ui/status_tone.h"
+
 #include <QApplication>
-#include <QFont>
-#include <QFontDatabase>
 #include <QPalette>
-#include <QStringList>
-#include <QStyle>
-#include <QStyleFactory>
 #include <QWidget>
 
 namespace arp {
 namespace client {
 
+// 颜色、字体、间距都取自 arp_ui 的共享定义（深色监控风），这里只做转接，不另写色值。
 QColor Palette::paper()
 {
-    return QColor(239, 237, 230);
+    return ui::Palette::window();
 }
 
 QColor Palette::surface()
 {
-    return QColor(247, 245, 240);
+    return ui::Palette::base();
 }
 
 QColor Palette::altRow()
 {
-    return QColor(237, 233, 225);
+    return ui::Palette::button();
 }
 
 QColor Palette::ink()
 {
-    return QColor(44, 42, 38);
+    return ui::Palette::text();
 }
 
 QColor Palette::alarmBg()
 {
-    return QColor(244, 214, 212);
+    return ui::StatusColors::background(ui::StatusTone::Alarm, true);
 }
 
 QColor Palette::alarmFg()
 {
-    return QColor(142, 28, 28);
+    return ui::StatusColors::foreground(ui::StatusTone::Alarm, true);
 }
 
 QColor Palette::lowBg()
 {
-    return QColor(243, 226, 196);
+    return ui::StatusColors::background(ui::StatusTone::LowAlarm, true);
 }
 
 QColor Palette::lowFg()
 {
-    return QColor(122, 74, 0);
+    return ui::StatusColors::foreground(ui::StatusTone::LowAlarm, true);
 }
 
 QColor Palette::maintBg()
 {
-    return QColor(213, 220, 227);
+    return ui::StatusColors::background(ui::StatusTone::Maintenance, true);
 }
 
 QColor Palette::maintFg()
 {
-    return QColor(61, 82, 102);
+    return ui::StatusColors::foreground(ui::StatusTone::Maintenance, true);
 }
 
 int Palette::gap()
 {
-    return 4;
+    return ui::Metrics::gap();
 }
 
 QString Palette::fontFamily()
 {
-    const QStringList preferred = QStringList()
-        << QString::fromLatin1("WenQuanYi Micro Hei")
-        << QString::fromLatin1("Noto Sans CJK SC")
-        << QString::fromLatin1("Droid Sans Fallback");
-    const QStringList have = QFontDatabase().families();
-    for (int i = 0; i < preferred.size(); ++i) {
-        if (have.contains(preferred.at(i))) {
-            return preferred.at(i);
-        }
-    }
-    return QString::fromLatin1("Sans Serif");
+    return ui::Metrics::fontFamily();
 }
 
 void Palette::apply(QApplication *app)
 {
-    if (app == 0) {
-        return;
-    }
-    QStyle *fusion = QStyleFactory::create(QString::fromLatin1("Fusion"));
-    if (fusion != 0) {
-        app->setStyle(fusion);
-    }
-    QFont font(fontFamily());
-    font.setPointSize(10);
-    font.setStyleHint(QFont::SansSerif, QFont::PreferAntialias);
-    app->setFont(font);
-
-    QPalette palette = app->palette();
-    palette.setColor(QPalette::Window, paper());
-    palette.setColor(QPalette::WindowText, ink());
-    palette.setColor(QPalette::Base, surface());
-    palette.setColor(QPalette::AlternateBase, altRow());
-    palette.setColor(QPalette::Text, ink());
-    palette.setColor(QPalette::Button, surface());
-    palette.setColor(QPalette::ButtonText, ink());
-    palette.setColor(QPalette::ToolTipBase, surface());
-    palette.setColor(QPalette::ToolTipText, ink());
-    palette.setColor(QPalette::Highlight, QColor(216, 211, 198));
-    palette.setColor(QPalette::HighlightedText, ink());
-    app->setPalette(palette);
+    ui::Palette::apply(app);
 }
 
 void Palette::tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
 {
-    if (widget == 0) {
+    if (widget == nullptr) {
         return;
     }
     if (!on) {
