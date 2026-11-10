@@ -11,7 +11,8 @@ namespace rtdb {
 //   进程内：open() 在本进程的一块内存里建库，供单进程自检和本地试验。
 //   跨进程：createShared() 由宿主进程（arp_rtdbmng）建共享段并常驻；
 //           attachShared() 由其他进程附着。段名 arp3000.<实例名>.rtdb，
-//           互斥锁是同名加 .lock 的 QSystemSemaphore。实例名不写死站名。
+//           互斥锁是段内的锁字，带持锁者进程号和心跳计数。持锁者死掉时，
+//           等待方在超时后接管并修复段，见 rtdb_shm_layout.h。实例名不写死站名。
 //
 // 遥测点值用 RTANALOG 已有列，遥信和 SOE 点值用 RTDIGITAL 已有列：
 //   REALVALUE       值
@@ -116,6 +117,9 @@ public:
 
     // open、createShared、attachShared 成功后是共享内存字节数，close 之后为 0。
     std::uint32_t sharedBytes() const;
+
+    // 共享段被接管的次数。持锁者死掉、心跳停了，等待方接管时加一，用于告警。
+    std::uint32_t takeoverCount() const;
 
     // 写入遥测断面，并压入遥测队列。
     WriteStatus writeYc(const AnalogValue &value);
