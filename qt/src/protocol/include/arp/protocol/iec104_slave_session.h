@@ -78,11 +78,15 @@ public:
     // 命令的确认（positive）或否定确认，对单点、双点命令和对时都适用。
     SessionError confirmCommand(const Iec104SlaveCommand& command, bool positive, qint64 nowMs,
                                 QVector<QByteArray>* out);
+    // 命令的激活终止（COT 10）：设备执行完后用。positive 为 false 时是否定。
+    SessionError terminateCommand(const Iec104SlaveCommand& command, bool positive, qint64 nowMs,
+                                  QVector<QByteArray>* out);
 
     bool started() const;
 
 private:
     SessionError encodePoint(const Iec104SlavePoint& point, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError commandReply(const Iec104SlaveCommand& command, quint8 cot, qint64 nowMs, QVector<QByteArray>* out);
     void resetSession();
     void appendOutgoing(QVector<QByteArray>* out);
 

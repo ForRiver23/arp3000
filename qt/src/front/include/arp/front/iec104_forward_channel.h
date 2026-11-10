@@ -39,6 +39,10 @@ public:
     // 当前连着的主站数。
     int connectionCount() const;
 
+public slots:
+    // 设备的遥控结果，签名与 PortChannel::controlFinished 相同。只处理本通道等待结果的遥控。
+    void onControlFinished(qint64 ctrlSignalId, int controlStep, int result);
+
 private slots:
     void onNewConnection();
     void onSocketReadyRead();
@@ -57,6 +61,15 @@ private:
         bool invalid;
     };
 
+    // 等设备结果的遥控。选择等结果后回 ACTCON；执行写入即回 ACTCON，结果到达后回 ACTTERM；超时按否定回复。
+    struct PendingControl {
+        QTcpSocket* socket;
+        protocol::Iec104SlaveCommand command;
+        qint64 ctrlSignalId;
+        int controlStep;
+        qint64 deadlineMs;
+    };
+
     int indexOfSocket(QObject* socket) const;
     bool readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point, double* value,
                    bool* invalid) const;
@@ -68,6 +81,8 @@ private:
     void resendSoePoints(qint64 now);
     void sendChangeToStarted(const protocol::Iec104SlavePoint& point, qint64 now);
     const PointBinding* findSoePoint(qint64 signalId) const;
+    void expireControls(qint64 now);
+    void finishControl(const PendingControl& pending, bool success, qint64 now);
 
     PortConfig m_config;
     rtdb::RtdbMng* m_db;
@@ -79,6 +94,7 @@ private:
     protocol::CommPortLink m_sessionPort;
     // SOE 的只读游标：start 时定在末尾，之后只读新记录，不消费 scada 的 SOE 队列。
     rtdb::QueueCursor m_soeCursor;
+    QVector<PendingControl> m_pending;
 };
 
 }  // namespace front

@@ -151,6 +151,8 @@ arp::front::PortConfig forwardConfig()
     config.port = arp::front::checkPortFor(0, 104);
     config.commonAddress = kCommonAddress;
     config.kind = arp::front::PortKind::Iec104;
+    // 等设备结果的超时：测试用短值，超时场景很快出结果。
+    config.controlTimeoutMs = 600;
 
     arp::front::PointBinding analog;
     analog.role = arp::protocol::RoleAnalog;
@@ -323,26 +325,30 @@ bool runCheck()
     }
     arp::front::writeStdout(QStringLiteral("forward: SOE cursor lost, snapshot of SOE point resent\n"));
 
-    // 4. 遥控选择：确认，并写一条选择阶段的命令进命令队列。
+    // 4. 遥控选择：写一条选择阶段的命令进命令队列；设备结果到达后才确认（ACTCON）。
     const int confirmBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
     master.session().encodeSingleCommand(kControlIoa, kScoSelectOn, kCotActivation, now, &frame);
     master.send(frame);
+    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+    if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
+        return fail("遥控选择没有写进命令队列");
+    }
+    if (countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false) != confirmBefore) {
+        return fail("遥控选择在设备结果到达前就确认了");
+    }
+    channel.onControlFinished(kControlSignal, arp::scada::control_phase::Selected, arp::scada::control_result::Success);
     if (!pumpUntil([&master, confirmBefore]() {
             return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false)
                 > confirmBefore;
         }, kWaitMs)) {
-        return fail("遥控选择没有得到确认");
-    }
-    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
-    if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
-        return fail("遥控选择没有写进命令队列");
+        return fail("遥控选择的设备结果没有确认（ACTCON）");
     }
     if (command.CTRLSIGNALID != kControlSignal || command.controlStep != arp::scada::control_phase::Selected
         || command.OPERTYPE != arp::scada::oper_type::Close) {
         return fail("命令队列里的遥控选择阶段不对");
     }
 
-    // 5. 遥控执行：确认，并写一条执行阶段的命令。
+    // 5. 遥控执行：写入即回 ACTCON（正），设备结果到达后回 ACTTERM（正）。
     const int executeBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
     master.session().encodeSingleCommand(kControlIoa, kScoExecuteOn, kCotActivation, now, &frame);
     master.send(frame);
@@ -358,7 +364,35 @@ bool runCheck()
     if (command.controlStep != arp::scada::control_phase::Executing) {
         return fail("命令队列里的遥控执行阶段不对");
     }
-    arp::front::writeStdout(QStringLiteral("forward: control select and execute written to command queue, confirmed\n"));
+    const int termBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false);
+    channel.onControlFinished(kControlSignal, arp::scada::control_phase::Executing, arp::scada::control_result::Success);
+    if (!pumpUntil([&master, termBefore]() {
+            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false) > termBefore;
+        }, kWaitMs)) {
+        return fail("遥控执行的设备结果没有激活终止（ACTTERM）");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: select confirmed on device result, execute confirmed on write and terminated with ACTTERM on result\n"));
+
+    // 5b. 遥控执行超时：设备没有结果，超过遥控超时后回否定的激活终止（ACTTERM 负）。
+    master.session().encodeSingleCommand(kControlIoa, kScoSelectOn, kCotActivation, now, &frame);
+    master.send(frame);
+    if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
+        return fail("超时场景的选择没有写进命令队列");
+    }
+    channel.onControlFinished(kControlSignal, arp::scada::control_phase::Selected, arp::scada::control_result::Success);
+    master.session().encodeSingleCommand(kControlIoa, kScoExecuteOn, kCotActivation, now, &frame);
+    master.send(frame);
+    if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
+        return fail("超时场景的执行没有写进命令队列");
+    }
+    const int negativeBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, true);
+    if (!pumpUntil([&master, negativeBefore]() {
+            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, true) > negativeBefore;
+        }, kWaitMs)) {
+        return fail("遥控执行超时没有回否定的激活终止（ACTTERM）");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: execute without device result terminated negatively (ACTTERM) on timeout\n"));
+    arp::front::writeStdout(QStringLiteral("forward: control select and execute written to command queue\n"));
 
     // 6. 不存在的点号：否定确认，队列里不写命令。
     frame.clear();
