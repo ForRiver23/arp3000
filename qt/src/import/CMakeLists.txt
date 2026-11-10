@@ -55,7 +55,8 @@ endif()
 
 target_compile_features(arp_import PUBLIC cxx_std_11)
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+# 演示程序：只在 ARP_BUILD_DEMOS 下编。
+if(ARP_BUILD_DEMOS)
     add_executable(arp_import_demo demo/import_demo_main.cpp)
     target_link_libraries(arp_import_demo PRIVATE arp_import)
 endif()
