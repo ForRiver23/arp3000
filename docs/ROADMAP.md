@@ -11,8 +11,15 @@
 | L1 前置通讯 | `qt/src/protocol` `qt/src/proto_debug` `qt/src/proto_page` `qt/src/commcfg`，新建 `qt/src/front` | 规约会话跑在真实 TCP / 串口上，`arp_front` 前置进程 |
 | L2 平台运行 | `qt/src/netbus` `qt/src/rtdb` `qt/src/scada` `qt/src/standby` `qt/src/dbsync` `qt/src/dbmodify` | 跨进程实时库、真实网络总线、SCADA 进程、主备与改库同步 |
 | L3 数据配置 | `qt/src/operate` `qt/src/model` `qt/src/acquire` `qt/src/import` `qt/src/dbcfg` `qt/src/dbmaint` `qt/src/studio` `db/` | 真实库读写、配置装载库、维护工具接真库 |
-| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report` | 运行主程序 `arp_client` 接实时数据，画面/报表接真库 |
+| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report`，新建 `qt/src/ui` | 单一入口 `arp_client` 的界面框架和公共样式库，接实时数据，画面/报表接真库 |
 | L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/`，新建 `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
+
+## 界面框架决定（2026-11-10 用户确认）
+
+- **单一入口 `arp_client`**：启动进主接线图。维护配置（原 studio 各页）、画面编辑、报表、库配置/库维护、导入、通讯配置、报文监视都作为登录后从菜单打开的页面，挂进同一程序。studio 壳不再单独当主程序。
+- **零 QSS**：全部模块改用 Fusion + 共享 QPalette + 统一字号/间距，去掉各模块自己的 `.qss` 和 `setStyleSheet`。公共样式和公共控件放 `qt/src/ui`（库 `arp_ui`，L4 拥有）。
+- **深色监控风**：深色背景、高对比；正常/告警/检修/越限/通讯中断等状态色在 `arp_ui` 统一定义，告警色只在未复归时使用。
+- 各分道在自己的模块里删 QSS、改用 `arp_ui`；`arp_client` 的挂页接口由 L4 定义，页面本身仍归原分道。
 
 ## 里程碑
 
@@ -29,13 +36,14 @@
 - L3-2 配置装载库 `arp_config`：经 `arp_db` C ABI 把厂站、间隔、设备、装置、四遥、端口表装成 `arp_model` 结构。
 - L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
 - L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
-- L4-2 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
+- L4-2 界面框架：`arp_ui`（深色 QPalette、字号间距、状态色、公共表格/工具条/对话框）+ `arp_client` 单一入口框架和挂页接口；随后各分道的页面去 QSS 并挂入。
+- L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
 - L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
 
 ### M3 运行闭环
 
 - L2-3 `scada` 进程：消费实时库队列，变位/SOE/越限写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG`；遥控经命令队列。
-- L4-3 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
+- L4-4 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
 - L5-3 `arp_launcher`：先总线、再实时库、再按 autostart 配置拉起其余进程，崩溃重启。
 - L3-3 维护工具（dbcfg、dbmaint、studio、import）接真库。
 

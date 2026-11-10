@@ -7,7 +7,5 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# MSVC 没有 C++11 档位，最低是 C++14。源码仍按 C++11 写，C++11 锁定以 Linux g++ 为准；
-# 各模块的版本守卫在 MSVC 上只拒绝 C++17 及以上。中文 tr() 源串是 UTF-8，必须加 /utf-8。
-# 本文件在 project() 之前 include，那时 MSVC 变量还没有值，所以用生成器表达式。
-add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/utf-8;/Zc:__cplusplus;/EHsc>")
+# MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 /std，缺省就是 C++14）。源码仍按 C++11 写，
+# C++11 锁定以 GCC/Clang 为准；各模块的版本守卫在 MSVC 上只拒绝 C++17 及以上。
