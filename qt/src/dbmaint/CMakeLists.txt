@@ -40,7 +40,7 @@ set(ARP_DBMAINT_SOURCES
 
 add_library(arp_dbmaint STATIC ${ARP_DBMAINT_SOURCES})
 target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets)
+target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db)
 arp_dbmaint_cxx11(arp_dbmaint)
 
 add_executable(arp_dbmaint_demo
@@ -66,4 +66,15 @@ arp_dbmaint_reject_sql(arp_dbmaint_demo)
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME dbmaint_selfcheck COMMAND arp_dbmaint_demo --self-test)
     set_tests_properties(dbmaint_selfcheck PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # SQLite 自检：经 arp_db_sqlite 在临时库上建表、写示例数据、跑维护流程。驱动不存在时不注册。
+    if(TARGET arp_db_sqlite)
+        add_dependencies(arp_dbmaint_demo arp_db_sqlite)
+        get_filename_component(ARP_DBMAINT_SQLITE_SCHEMA
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+        add_test(NAME dbmaint_sqlite
+            COMMAND arp_dbmaint_demo --self-test-sqlite
+                $<TARGET_FILE:arp_db_sqlite> ${ARP_DBMAINT_SQLITE_SCHEMA})
+        set_tests_properties(dbmaint_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()

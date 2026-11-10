@@ -88,12 +88,12 @@ bool sessionReady(Session *session, QString *errorMessage)
     return true;
 }
 
-QString cleanupWhere(const CleanupSpec &spec, const QString &cutoff)
+QString cleanupWhere(const CleanupSpec &spec, const QString &cutoff, SqlDialect dialect)
 {
     if (spec.kind == CleanupCatalogOnly || spec.timeColumn == 0 || spec.timeColumn[0] == '\0') {
         return QString();
     }
-    const QString older = olderThanClause(QString::fromLatin1(spec.timeColumn), cutoff);
+    const QString older = olderThanClause(QString::fromLatin1(spec.timeColumn), cutoff, dialect);
     if (older.isEmpty()) {
         return QString();
     }
@@ -168,8 +168,7 @@ bool loadTableRows(const QString &text,
                 && (parsed.at(r).at(c).isNull || parsed.at(r).at(c).text.isEmpty())) {
                 return setError(errorMessage, trLine("主键不能为空"));
             }
-            QString literal;
-            if (!sqlLiteral(parsed.at(r).at(c), kinds.at(c), &literal, errorMessage)) {
+            if (!checkValue(parsed.at(r).at(c), kinds.at(c), errorMessage)) {
                 return false;
             }
         }
@@ -251,7 +250,8 @@ bool writeCfgVersion(Session *session,
     QVector<SqlValue> values;
     values << SqlValue::fromText(version) << SqlValue::fromText(when.trimmed());
     QString sql;
-    if (!updateStatement(QString::fromLatin1("SYSINFOTABLE"), columns, kinds, values, idWhere(id), &sql,
+    if (!updateStatement(QString::fromLatin1("SYSINFOTABLE"), columns, kinds, values, session->dialect(),
+                         idWhere(id), &sql,
                          errorMessage)) {
         return false;
     }
@@ -282,7 +282,8 @@ bool writeDbVersion(Session *session,
     QVector<SqlValue> values;
     values << SqlValue::fromText(flag) << SqlValue::fromText(when.trimmed()) << SqlValue::fromText(result);
     QString sql;
-    if (!updateStatement(QString::fromLatin1("DBMODIFYVERSION"), columns, kinds, values, idWhere(id), &sql,
+    if (!updateStatement(QString::fromLatin1("DBMODIFYVERSION"), columns, kinds, values, session->dialect(),
+                         idWhere(id), &sql,
                          errorMessage)) {
         return false;
     }
@@ -307,7 +308,8 @@ bool writeRetention(Session *session, const QString &id, const QString &years, Q
     QVector<SqlValue> values;
     values << SqlValue::fromText(years);
     QString sql;
-    if (!updateStatement(QString::fromLatin1("SYSINFOTABLE"), columns, kinds, values, idWhere(id), &sql,
+    if (!updateStatement(QString::fromLatin1("SYSINFOTABLE"), columns, kinds, values, session->dialect(),
+                         idWhere(id), &sql,
                          errorMessage)) {
         return false;
     }
@@ -367,7 +369,7 @@ bool previewCleanup(Session *session, const QDate &today, CleanupPlan *plan, QSt
         item.deleteCount = 0;
         item.selectable = false;
         if (plan->canDelete && specs[i].kind != CleanupCatalogOnly) {
-            const QString where = cleanupWhere(specs[i], plan->cutoff);
+            const QString where = cleanupWhere(specs[i], plan->cutoff, session->dialect());
             if (where.isEmpty()) {
                 return setError(errorMessage, trLine("无法生成清理条件"));
             }
@@ -418,7 +420,7 @@ bool runCleanup(Session *session,
         if (!listed) {
             return setError(errorMessage, trLine("清理列表和预览不一致，请重新预览"));
         }
-        const QString where = cleanupWhere(*spec, plan.cutoff);
+        const QString where = cleanupWhere(*spec, plan.cutoff, session->dialect());
         const QString sql = deleteStatement(tables.at(i), where);
         if (sql.isEmpty()) {
             return setError(errorMessage, trLine("无法生成清理语句"));

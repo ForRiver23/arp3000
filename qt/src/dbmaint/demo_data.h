@@ -6,7 +6,7 @@
 namespace arp {
 namespace dbmaint {
 
-bool seedDemo(MemorySession *session, QString *errorMessage);
+bool seedDemo(Session *session, QString *errorMessage);
 
 } // namespace dbmaint
 } // namespace arp

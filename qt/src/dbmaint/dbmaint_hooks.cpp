@@ -166,7 +166,7 @@ bool ConfigTableHooks::importRows(Session *session,
             return setError(errorMessage, trLine("写入列和值的数量不一致"));
         }
         QString sql;
-        if (!insertStatement(spec->sqlName, columns, kinds, rows.at(r), &sql, errorMessage)) {
+        if (!insertStatement(spec->sqlName, columns, kinds, rows.at(r), session->dialect(), &sql, errorMessage)) {
             return false;
         }
         if (!session->exec(sql, errorMessage)) {

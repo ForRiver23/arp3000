@@ -107,14 +107,22 @@ QString cutoffIso(int years, const QDate &today)
     return day.toString(QString::fromLatin1("yyyy-MM-dd")) + QString::fromLatin1(" 00:00:00");
 }
 
-QString olderThanClause(const QString &column, const QString &cutoff)
+/* Oracle 用 TO_DATE；SQLite 里日期存的是 YYYY-MM-DD HH24:MI:SS 文本，直接写字符串字面量。 */
+QString dateLiteral(const QString &normalized, SqlDialect dialect)
+{
+    if (dialect == SqlDialectSqlite) {
+        return QLatin1Char('\'') + normalized + QLatin1Char('\'');
+    }
+    return QString::fromLatin1("TO_DATE('") + normalized + QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')");
+}
+
+QString olderThanClause(const QString &column, const QString &cutoff, SqlDialect dialect)
 {
     const QString quoted = quoteIdent(column);
     if (quoted.isEmpty() || cutoff.isEmpty()) {
         return QString();
     }
-    return quoted + QString::fromLatin1(" < TO_DATE('") + cutoff
-        + QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')");
+    return quoted + QString::fromLatin1(" < ") + dateLiteral(cutoff, dialect);
 }
 
 QString countStatement(const QString &table, const QString &whereClause)
@@ -161,7 +169,13 @@ QString selectStatement(const QString &table, const QStringList &columns, const 
     return sql;
 }
 
-bool sqlLiteral(const SqlValue &value, int kind, QString *literal, QString *errorMessage)
+bool checkValue(const SqlValue &value, int kind, QString *errorMessage)
+{
+    QString literal;
+    return sqlLiteral(value, kind, SqlDialectOracle, &literal, errorMessage);
+}
+
+bool sqlLiteral(const SqlValue &value, int kind, SqlDialect dialect, QString *literal, QString *errorMessage)
 {
     if (literal == 0) {
         return setError(errorMessage, trLine("语句输出为空"));
@@ -182,8 +196,7 @@ bool sqlLiteral(const SqlValue &value, int kind, QString *literal, QString *erro
         if (!normalizeDateTime(value.text, &normalized, errorMessage)) {
             return false;
         }
-        *literal = QString::fromLatin1("TO_DATE('") + normalized
-            + QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')");
+        *literal = dateLiteral(normalized, dialect);
         return true;
     }
     *literal = sqlText(value.text);
@@ -194,6 +207,7 @@ bool insertStatement(const QString &table,
                      const QStringList &columns,
                      const QVector<int> &kinds,
                      const QVector<SqlValue> &values,
+                     SqlDialect dialect,
                      QString *sql,
                      QString *errorMessage)
 {
@@ -212,7 +226,7 @@ bool insertStatement(const QString &table,
             return setError(errorMessage, trLine("列名不能用于语句"));
         }
         QString literal;
-        if (!sqlLiteral(values.at(i), kinds.at(i), &literal, errorMessage)) {
+        if (!sqlLiteral(values.at(i), kinds.at(i), dialect, &literal, errorMessage)) {
             return false;
         }
         quotedColumns.append(quoted);
@@ -230,6 +244,7 @@ bool updateStatement(const QString &table,
                      const QStringList &columns,
                      const QVector<int> &kinds,
                      const QVector<SqlValue> &values,
+                     SqlDialect dialect,
                      const QString &whereClause,
                      QString *sql,
                      QString *errorMessage)
@@ -251,7 +266,7 @@ bool updateStatement(const QString &table,
             return setError(errorMessage, trLine("列名不能用于语句"));
         }
         QString literal;
-        if (!sqlLiteral(values.at(i), kinds.at(i), &literal, errorMessage)) {
+        if (!sqlLiteral(values.at(i), kinds.at(i), dialect, &literal, errorMessage)) {
             return false;
         }
         assigns.append(quoted + QString::fromLatin1(" = ") + literal);
