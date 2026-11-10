@@ -275,7 +275,7 @@ void checkExample(Tally *tally, const QString &examplePath) {
 int main(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
-    arp::core::Cli cli("arp_launcher_config_check", "arp_launcher_config_check 开发版",
+    arp::core::Cli cli("arp_launcher_config_check",
                        "用法：arp_launcher_config_check [示例配置文件]");
     int exitCode = arp::core::kExitOk;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {

@@ -16,6 +16,8 @@ add_library(arp_core STATIC
 target_include_directories(arp_core
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        # 生成的 arp/core/version.h（顶层 CMake 配置时生成）。
+        $<BUILD_INTERFACE:${ARP_GENERATED_DIR}>
 )
 
 set_target_properties(arp_core PROPERTIES

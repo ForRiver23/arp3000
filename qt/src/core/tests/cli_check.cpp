@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "arp/core/cli.h"
+#include "arp/core/version.h"
 
 namespace {
 
@@ -57,7 +58,6 @@ Invocation invoke(const std::vector<std::string> &args, std::vector<std::string>
 }
 
 const char kProgram[] = "arp_core_cli_check";
-const char kVersion[] = "arp_core_cli_check 开发版";
 const char kUsage[] = "用法：arp_core_cli_check [选项]";
 
 // Cli 不可复制，所以由调用方原地构造，再用这个函数声明选项。
@@ -70,7 +70,7 @@ void runChecks(Tally *tally) {
     std::vector<std::string> keep;
 
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "--help"), &keep, &cli);
         expect(tally, r.action == arp::core::CliAction::Exit && r.exitCode == 0,
@@ -80,15 +80,21 @@ void runChecks(Tally *tally) {
         expect(tally, r.err.empty(), "--help 不写 stderr");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "--version"), &keep, &cli);
         expect(tally, r.action == arp::core::CliAction::Exit && r.exitCode == 0,
                "--version 应退出并返回 0");
-        expect(tally, r.out == "arp_core_cli_check 开发版\n", "--version 输出整行到 stdout");
+        // 「程序名 版本」开头；有提交号时后面是「 (提交号)」。
+        const std::string expected =
+            std::string("arp_core_cli_check ") + arp::core::versionString();
+        expect(tally,
+               r.out.compare(0, expected.size(), expected) == 0 && r.out.size() > expected.size() &&
+                   r.out[expected.size()] == (arp::core::buildCommit().empty() ? '\n' : ' '),
+               "--version 输出「程序名 版本」，有提交号时带「 (提交号)」");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         std::vector<std::string> args;
         args.push_back("--config");
@@ -101,7 +107,7 @@ void runChecks(Tally *tally) {
         expect(tally, !cli.has("missing"), "没出现的选项 has 为假");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "--config=b.ini"), &keep, &cli);
         expect(tally, r.action == arp::core::CliAction::Run, "--name=value 应继续运行");
@@ -109,7 +115,7 @@ void runChecks(Tally *tally) {
     }
     {
         // GNU 约定：带值选项取下一个参数，即使它以 -- 开头。
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         std::vector<std::string> args;
         args.push_back("--config");
@@ -120,7 +126,7 @@ void runChecks(Tally *tally) {
         expect(tally, !cli.has("check"), "值不被当成选项");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "--bogus"), &keep, &cli);
         expect(tally, r.action == arp::core::CliAction::Exit && r.exitCode == arp::core::kExitUsage,
@@ -131,21 +137,21 @@ void runChecks(Tally *tally) {
         expect(tally, r.out.empty(), "用法错误不写 stdout");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "--config"), &keep, &cli);
         expect(tally, r.exitCode == arp::core::kExitUsage && contains(r.err, "需要一个值"),
                "缺值报用法错误");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "--check=1"), &keep, &cli);
         expect(tally, r.exitCode == arp::core::kExitUsage && contains(r.err, "不带值"),
                "无值选项带了值报用法错误");
     }
     {
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "-x"), &keep, &cli);
         expect(tally, r.exitCode == arp::core::kExitUsage && contains(r.err, "'-x'"),
@@ -153,7 +159,7 @@ void runChecks(Tally *tally) {
     }
     {
         // "--" 之后全部是非选项，即使以 -- 开头。
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         std::vector<std::string> args;
         args.push_back("--");
@@ -169,7 +175,7 @@ void runChecks(Tally *tally) {
     }
     {
         // 非选项参数与选项混排。
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         std::vector<std::string> args;
         args.push_back("x");
@@ -185,7 +191,7 @@ void runChecks(Tally *tally) {
     }
     {
         // 单独的 "-" 是非选项（常用来表示标准输入）。
-        arp::core::Cli cli(kProgram, kVersion, kUsage);
+        arp::core::Cli cli(kProgram, kUsage);
         addStandardOptions(&cli);
         const Invocation r = invoke(std::vector<std::string>(1, "-"), &keep, &cli);
         expect(tally,
@@ -198,7 +204,7 @@ void runChecks(Tally *tally) {
 }  // namespace
 
 int main(int argc, char *argv[]) {
-    arp::core::Cli cli(kProgram, kVersion, kUsage);
+    arp::core::Cli cli(kProgram, kUsage);
     addStandardOptions(&cli);
     int exitCode = arp::core::kExitOk;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
