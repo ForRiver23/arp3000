@@ -1,0 +1,99 @@
+#ifndef ARP_CONFIG_TABLE_SPECS_H
+#define ARP_CONFIG_TABLE_SPECS_H
+
+#include "front_tables.h"
+#include "primary_equipment.h"
+#include "signal_calc.h"
+#include "unit_device.h"
+
+#include <QDateTime>
+#include <QString>
+#include <QStringList>
+#include <QtGlobal>
+
+#include <cstddef>
+#include <vector>
+
+namespace arp {
+namespace config {
+
+/* 整数列：导出里是 NUMBER，模型里是 qint64。 */
+template <typename Row>
+struct IntColumn {
+    const char *name;
+    qint64 Row::*field;
+};
+
+/* 实数列：模型里是 double。 */
+template <typename Row>
+struct RealColumn {
+    const char *name;
+    double Row::*field;
+};
+
+/* 文本列：模型里是 QString。 */
+template <typename Row>
+struct TextColumn {
+    const char *name;
+    QString Row::*field;
+};
+
+/* 时间列：模型里是 QDateTime。 */
+template <typename Row>
+struct TimeColumn {
+    const char *name;
+    QDateTime Row::*field;
+};
+
+/*
+ * 一张表的装载规格。SELECT 的列顺序固定为：整数、实数、文本、时间。
+ * 解码时按同一顺序取值，所以 selectColumns() 和解码不会错位。
+ */
+template <typename Row>
+struct TableSpec {
+    const char *tableName = "";
+    const char *keyName = "";
+    std::vector<IntColumn<Row>> ints;
+    std::vector<RealColumn<Row>> reals;
+    std::vector<TextColumn<Row>> texts;
+    std::vector<TimeColumn<Row>> times;
+
+    int columnCount() const
+    {
+        return static_cast<int>(ints.size() + reals.size() + texts.size() + times.size());
+    }
+
+    QStringList selectColumns() const
+    {
+        QStringList names;
+        for (std::size_t i = 0; i < ints.size(); ++i) {
+            names << QString::fromLatin1(ints[i].name);
+        }
+        for (std::size_t i = 0; i < reals.size(); ++i) {
+            names << QString::fromLatin1(reals[i].name);
+        }
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            names << QString::fromLatin1(texts[i].name);
+        }
+        for (std::size_t i = 0; i < times.size(); ++i) {
+            names << QString::fromLatin1(times[i].name);
+        }
+        return names;
+    }
+};
+
+TableSpec<arp::CFGSITE> cfgSiteSpec();
+TableSpec<arp::CFGBAY> cfgBaySpec();
+TableSpec<arp::CFGEQUIP> cfgEquipSpec();
+TableSpec<arp::RTUNITINFO> rtUnitInfoSpec();
+TableSpec<arp::RTANALOG> rtAnalogSpec();
+TableSpec<arp::RTDIGITAL> rtDigitalSpec();
+TableSpec<arp::RTCONTROL> rtControlSpec();
+TableSpec<arp::RTPOWER> rtPowerSpec();
+TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec();
+TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec();
+
+} // namespace config
+} // namespace arp
+
+#endif

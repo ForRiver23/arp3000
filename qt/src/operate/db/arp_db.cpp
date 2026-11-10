@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QHash>
+#include <QStringList>
 #include <QTextStream>
 
 #include <cstdlib>
@@ -128,6 +129,10 @@ bool parseIniFile(const QString &path, ArpDbConfig *config, QString *errorMessag
 
     for (int i = 0; i < kIniKeyCount; ++i) {
         const QString key = QLatin1String(kIniKeys[i]);
+        /* password_env 可以不写。不用口令的库（如 SQLite）不需要它。 */
+        if (key == QLatin1String("password_env")) {
+            continue;
+        }
         if (!values.contains(key)) {
             return setError(errorMessage, QString::fromUtf8("缺少配置项: %1").arg(key));
         }
@@ -146,7 +151,7 @@ bool parseIniFile(const QString &path, ArpDbConfig *config, QString *errorMessag
     if (parsed.library.isEmpty()) {
         return setError(errorMessage, QString::fromUtf8("配置项 library 为空"));
     }
-    if (!isEnvName(parsed.passwordEnv)) {
+    if (!parsed.passwordEnv.isEmpty() && !isEnvName(parsed.passwordEnv)) {
         return setError(errorMessage, QString::fromUtf8("password_env 不是合法的环境变量名"));
     }
 
@@ -186,6 +191,39 @@ bool apiComplete(const ArpDbApi *api) {
         && api->exec != 0
         && api->query != 0
         && api->last_error != 0;
+}
+
+/* 按行切脚本：跳过空行和 -- 注释，语句以行末分号结束。一行不允许放两条语句。 */
+bool splitScript(const QString &path, QStringList *statements, QString *errorMessage) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return setError(errorMessage, QString::fromUtf8("无法读取脚本: %1").arg(path));
+    }
+    const QString text = QString::fromUtf8(file.readAll());
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    QString current;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString line = lines.at(i).trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1String("--"))) {
+            continue;
+        }
+        const bool ends = line.endsWith(QLatin1Char(';'));
+        const QString body = ends ? line.left(line.size() - 1) : line;
+        if (body.contains(QLatin1Char(';'))) {
+            return setError(errorMessage, QString::fromUtf8("脚本第 %1 行有多条语句").arg(i + 1));
+        }
+        if (ends) {
+            current += body;
+            statements->append(current.trimmed());
+            current.clear();
+        } else {
+            current += body + QLatin1Char(' ');
+        }
+    }
+    if (!current.trimmed().isEmpty()) {
+        return setError(errorMessage, QString::fromUtf8("脚本末尾语句缺少分号"));
+    }
+    return true;
 }
 
 } // namespace
@@ -311,10 +349,15 @@ bool ArpDb::open(QString *errorMessage) {
         return setError(errorMessage, QString::fromUtf8("需要先创建 QCoreApplication"));
     }
 
-    const QByteArray envName = m_passwordEnv.toUtf8();
-    const char *password = std::getenv(envName.constData());
-    if (password == 0) {
-        return setError(errorMessage, QString::fromUtf8("未设置环境变量: %1").arg(m_passwordEnv));
+    /* password_env 为空时口令是空串。写了名字时，该变量必须已设置。 */
+    static const char kNoPassword[] = "";
+    const char *password = kNoPassword;
+    if (!m_passwordEnv.isEmpty()) {
+        const QByteArray envName = m_passwordEnv.toUtf8();
+        password = std::getenv(envName.constData());
+        if (password == 0) {
+            return setError(errorMessage, QString::fromUtf8("未设置环境变量: %1").arg(m_passwordEnv));
+        }
     }
 
     if (m_connection != 0) {
@@ -394,6 +437,24 @@ bool ArpDb::exec(const QString &sql, QString *errorMessage) {
     }
     if (errorMessage != 0) {
         errorMessage->clear();
+    }
+    return true;
+}
+
+bool ArpDb::execScript(const QString &path, int *statementCount, QString *errorMessage) {
+    QStringList statements;
+    if (!splitScript(path, &statements, errorMessage)) {
+        return false;
+    }
+    for (int i = 0; i < statements.size(); ++i) {
+        if (!exec(statements.at(i), errorMessage)) {
+            *errorMessage = QString::fromUtf8("第 %1 条语句失败: %2 (%3)")
+                                .arg(QString::number(i + 1), statements.at(i).left(60), *errorMessage);
+            return false;
+        }
+    }
+    if (statementCount != 0) {
+        *statementCount = statements.size();
     }
     return true;
 }

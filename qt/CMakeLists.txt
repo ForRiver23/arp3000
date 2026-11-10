@@ -113,3 +113,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/realtime/CMakeLists.txt)
     add_subdirectory(src/realtime)
 endif()
+
+# 配置装载库依赖 arp_db、arp_model、arp_acquire，放在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/config/CMakeLists.txt)
+    add_subdirectory(src/config)
+endif()
