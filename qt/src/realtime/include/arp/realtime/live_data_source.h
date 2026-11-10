@@ -24,6 +24,8 @@ public:
 
     virtual bool analog(qint64 signalId, LivePoint *out) const = 0;
     virtual bool digital(qint64 signalId, LivePoint *out) const = 0;
+    /* 数据源是否可用：内存实现恒为真；实时库实现为已附着。 */
+    virtual bool connected() const = 0;
 };
 
 class MemoryLiveDataSource : public LiveDataSource {
@@ -35,6 +37,7 @@ public:
 
     bool analog(qint64 signalId, LivePoint *out) const override;
     bool digital(qint64 signalId, LivePoint *out) const override;
+    bool connected() const override;
 
 private:
     QMap<qint64, LivePoint> m_analog;
@@ -51,6 +54,7 @@ public:
 
     bool analog(qint64 signalId, LivePoint *out) const override;
     bool digital(qint64 signalId, LivePoint *out) const override;
+    bool connected() const override;
 
 private:
     bool m_attached;

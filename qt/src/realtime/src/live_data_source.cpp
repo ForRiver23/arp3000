@@ -49,6 +49,16 @@ LiveDataSource::~LiveDataSource()
 {
 }
 
+bool MemoryLiveDataSource::connected() const
+{
+    return true;
+}
+
+bool RtdbLiveDataSource::connected() const
+{
+    return m_attached;
+}
+
 MemoryLiveDataSource::MemoryLiveDataSource()
 {
 }

@@ -1,0 +1,174 @@
+#include "arp_canvas/sld_decision.h"
+
+#include <QtGlobal>
+
+#include <cmath>
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+const qint64 kMinStaleMs = 10000;
+const int kStaleCycles = 3;
+
+QString formatValue(double value, int decimals)
+{
+    return QString::number(value, 'f', decimals);
+}
+
+} // namespace
+
+DisplayState::DisplayState()
+    : position(SwitchPosition::Unknown),
+      credibility(Credibility::Normal),
+      grey(false),
+      blink(false),
+      visible(true),
+      lampOn(false),
+      tagged(false),
+      overLimit(false),
+      morphFileId(0)
+{
+}
+
+bool DisplayState::operator==(const DisplayState &other) const
+{
+    return elementId == other.elementId && position == other.position
+        && credibility == other.credibility && grey == other.grey && blink == other.blink
+        && visible == other.visible && lampOn == other.lampOn && tagged == other.tagged
+        && overLimit == other.overLimit && morphFileId == other.morphFileId
+        && fillColor == other.fillColor && text == other.text;
+}
+
+bool DisplayState::operator!=(const DisplayState &other) const
+{
+    return !(*this == other);
+}
+
+SwitchReading::SwitchReading()
+    : doublePoint(false),
+      closedBit(false),
+      openBit(false)
+{
+}
+
+TelemetryReading::TelemetryReading()
+    : hasValue(false),
+      value(0.0),
+      credibility(Credibility::Normal),
+      overTop(false),
+      overBottom(false),
+      flashFlag(false),
+      decimals(2)
+{
+}
+
+TelemetryDisplay::TelemetryDisplay()
+    : grey(false),
+      overLimit(false),
+      flash(false)
+{
+}
+
+Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 timeTag,
+                          qint64 nowMs, int periodMs)
+{
+    if (!connected) {
+        return Credibility::Disconnected;
+    }
+    if (!present || status != 0) {
+        return Credibility::Invalid;
+    }
+    const qint64 limit = qMax<qint64>(kStaleCycles * static_cast<qint64>(periodMs), kMinStaleMs);
+    if (nowMs - timeTag > limit) {
+        return Credibility::Stale;
+    }
+    return Credibility::Normal;
+}
+
+DisplayState decideSwitch(const QString &elementId, Credibility credibility,
+                          const SwitchReading &reading, bool unconfirmedChange,
+                          bool tagged, const DecisionStateEffect &effect)
+{
+    DisplayState state;
+    state.elementId = elementId;
+    state.credibility = credibility;
+    state.tagged = tagged;
+    state.morphFileId = effect.morphFileId;
+    if (credibility != Credibility::Normal) {
+        /* 第 3 节第 1 条：断链、品质无效、过期 → 灰色，不闪。策略不能覆盖。 */
+        state.grey = true;
+        state.position = SwitchPosition::Unknown;
+        state.visible = true;
+        state.morphFileId = 0;
+        return state;
+    }
+    state.visible = effect.visible;
+    if (reading.doublePoint && reading.closedBit == reading.openBit) {
+        /* 第 3 节第 2 条：双点 00 或 11 → 不定，闪烁。 */
+        state.position = SwitchPosition::Indeterminate;
+        state.blink = true;
+        return state;
+    }
+    /* 第 3 节第 3 条：合 → 红，分 → 绿。颜色由显示层按位置取，这里只给位置。 */
+    state.position = reading.closedBit ? SwitchPosition::Closed : SwitchPosition::Open;
+    /* 第 3 节第 4 条：变位未确认时在位置颜色上闪烁，直到确认。 */
+    state.blink = unconfirmedChange;
+    return state;
+}
+
+DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
+                             const QList<DecisionStateEffect> &states)
+{
+    DisplayState state;
+    state.elementId = elementId;
+    state.credibility = credibility;
+    if (credibility != Credibility::Normal) {
+        /* 第 4 节：断链、品质无效、过期优先于策略，显示灰色。 */
+        state.grey = true;
+        state.visible = true;
+        return state;
+    }
+    int index = 3;
+    if (value == 0 || value == 1 || value == 2) {
+        index = value;
+    }
+    if (index >= states.size()) {
+        return state;
+    }
+    const DecisionStateEffect &effect = states.at(index);
+    state.visible = effect.visible;
+    state.fillColor = effect.fillColor;
+    state.blink = effect.blink;
+    state.lampOn = effect.lampOn;
+    state.morphFileId = effect.morphFileId;
+    if (index == 3) {
+        state.grey = true;
+    }
+    return state;
+}
+
+TelemetryDisplay decideTelemetry(const TelemetryReading &reading)
+{
+    TelemetryDisplay display;
+    const bool nonNormal = reading.credibility != Credibility::Normal;
+    if (!reading.hasValue) {
+        /* 第 5 节：无数据显示「--」。 */
+        display.text = QStringLiteral("--");
+        display.grey = nonNormal;
+        return display;
+    }
+    display.text = formatValue(reading.value, reading.decimals);
+    if (nonNormal) {
+        /* 第 5 节：品质无效、过期、断链显示最后一次的值，灰色。 */
+        display.grey = true;
+        return display;
+    }
+    display.overLimit = reading.overTop || reading.overBottom;
+    display.flash = display.overLimit && reading.flashFlag;
+    return display;
+}
+
+} // namespace canvas
+} // namespace arp

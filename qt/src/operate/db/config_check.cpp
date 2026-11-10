@@ -232,8 +232,9 @@ bool checkFailedReloadKeepsSession(const QString &probePath) {
 
 int main(int argc, char **argv) {
     QCoreApplication application(argc, argv);
-    /* 选项由 arp_core 的 Cli 处理：--help、--version 输出到 stdout，用法错误返回 2。 */
-    arp::core::Cli cli(std::string("arp_db_config_check"), std::string("arp_db_config_check 1.0"),
+    /* 选项由 arp_core 的 Cli 处理：--help、--version 输出到 stdout，用法错误返回 2。
+     * 版本号取自统一版本来源（arp/core/version.h），这里不再写死。 */
+    arp::core::Cli cli(std::string("arp_db_config_check"),
                        std::string("用法: arp_db_config_check <ini> <probe>"));
     int exitCode = 0;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {

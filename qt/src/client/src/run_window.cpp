@@ -6,6 +6,8 @@
 #include "sld_view.h"
 
 #include "arp_canvas/canvas_window.h"
+#include "arp_canvas/sld_binding.h"
+#include "arp_canvas/sld_refresher.h"
 #include "realtime_page.h"
 
 #include <QAction>
@@ -42,7 +44,8 @@ RunWindow::RunWindow(QWidget *parent)
       m_menuButton(nullptr),
       m_realtimeButton(nullptr),
       m_taskMenu(nullptr),
-      m_editAction(nullptr)
+      m_editAction(nullptr),
+      m_refresher(nullptr)
 {
     setObjectName(QStringLiteral("run.window"));
     setWindowTitle(tr("主接线图"));
@@ -267,6 +270,25 @@ bool RunWindow::openEdit()
 void RunWindow::onOpenRealtime()
 {
     openRealtime();
+}
+
+void RunWindow::attachLive(const QString &instanceName)
+{
+    m_instance = instanceName;
+    QString error;
+    /* 附着失败时界面显示断链，刷新器每 2 s 重试。 */
+    m_live.attach(instanceName, &error);
+    m_refresher = new arp::canvas::SldRefresher(this);
+    m_refresher->setSource(&m_live);
+    m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(),
+                                                          arp::canvas::RuntimeCatalog()));
+    m_refresher->setReattach([this]() {
+        QString retryError;
+        return m_live.attach(m_instance, &retryError);
+    });
+    connect(m_refresher, &arp::canvas::SldRefresher::stateChanged, m_sld,
+            &SldView::applyDisplayState);
+    m_refresher->start();
 }
 
 bool RunWindow::openRealtime()

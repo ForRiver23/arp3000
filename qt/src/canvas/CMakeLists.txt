@@ -54,6 +54,9 @@ set(ARP_CANVAS_HEADERS
     include/arp_canvas/decision_signal_panel.h
     include/arp_canvas/decision_appearance.h
     include/arp_canvas/symbol_canvas_display_link.h
+    include/arp_canvas/sld_decision.h
+    include/arp_canvas/sld_binding.h
+    include/arp_canvas/sld_refresher.h
 )
 
 set(ARP_CANVAS_SOURCES
@@ -79,6 +82,9 @@ set(ARP_CANVAS_SOURCES
     src/decision_policy_codec.cpp
     src/decision_signal_panel.cpp
     src/decision_appearance.cpp
+    src/sld_decision.cpp
+    src/sld_binding.cpp
+    src/sld_refresher.cpp
 )
 
 add_library(arp_canvas STATIC
@@ -93,7 +99,7 @@ target_include_directories(arp_canvas
 # 图元形状、端子与颜色来自 arp_symbols 和 arp_ui，画布只负责摆放、连线和选择。
 target_link_libraries(arp_canvas
     PUBLIC Qt5::Core Qt5::Widgets arp_symbols
-    PRIVATE arp_hisstore_core
+    PRIVATE arp_hisstore_core arp_realtime
 )
 
 target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
@@ -101,4 +107,19 @@ target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wal
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_canvas_demo demo/main.cpp)
     target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)
+endif()
+
+# 运行画面自检：决策真值表、REMARK 往返、刷新器（含子进程 arp_rtdbmng 写值）与 2000 点耗时。
+add_executable(arp_canvas_runtime_check tests/runtime_check.cpp)
+target_compile_options(arp_canvas_runtime_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+set_target_properties(arp_canvas_runtime_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_realtime arp_rtdb Qt5::Core)
+add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
+if(ARP_BUILD_TESTS)
+    add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)
+    set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
