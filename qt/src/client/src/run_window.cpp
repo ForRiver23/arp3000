@@ -272,7 +272,7 @@ void RunWindow::onOpenRealtime()
     openRealtime();
 }
 
-void RunWindow::attachLive(const QString &instanceName)
+void RunWindow::attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog)
 {
     m_instance = instanceName;
     QString error;
@@ -280,8 +280,7 @@ void RunWindow::attachLive(const QString &instanceName)
     m_live.attach(instanceName, &error);
     m_refresher = new arp::canvas::SldRefresher(this);
     m_refresher->setSource(&m_live);
-    m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(),
-                                                          arp::canvas::RuntimeCatalog()));
+    m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));
     m_refresher->setReattach([this]() {
         QString retryError;
         return m_live.attach(m_instance, &retryError);

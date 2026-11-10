@@ -631,13 +631,18 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     wirePtBay(&b);
     wireStationServiceBay(&b);
 
-    // 110 kV 断路器 844 绑定它的位置遥信，样例绑点随图元保存。
+    // 每个开关绑定它的位置遥信。5133 是双点：这里绑定 YX 22，合位点 29 与分位点 30 在库里（见 tests/station_fixture.sql）。
     const QList<RtDigitalRow> digital = sampleDigitalRows();
-    const SampleDevice *breaker = findDevice(QStringLiteral("844"));
-    const RtDigitalRow *position = breaker != 0 ? positionRowOf(digital, breaker->equipId) : 0;
-    if (position != 0) {
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &d = kDevices[i];
+        const bool isSwitch = d.kind == sym::SymbolKindBreaker
+            || d.kind == sym::SymbolKindDisconnector || d.kind == sym::SymbolKindEarthingSwitch;
+        const RtDigitalRow *position = isSwitch ? positionRowOf(digital, d.equipId) : 0;
+        if (position == 0) {
+            continue;
+        }
         PointBinding binding;
-        binding.elementId = b.idOf(QStringLiteral("844"));
+        binding.elementId = b.idOf(QString::fromLatin1(d.key));
         binding.tableKind = PointTableKind::RtDigital;
         binding.signalId = position->YXSIGNALID;
         binding.signalName = position->YXSIGNALNAME;
@@ -645,6 +650,28 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
         binding.equipId = position->EQUIPID;
         binding.unitId = position->UNITID;
         binding.unitModelId = position->UNITMODELID;
+        data.setBinding(binding);
+    }
+
+    // 遥测显示：#1 主变油面温度 1、110 kV 线路 PT Ua、35 kV 母线 Ua、站用变 Ia（遥测 1、5、13、46）。
+    struct TelemetryBinding {
+        const char *key;
+        qint64 ycId;
+    };
+    const TelemetryBinding telemetry[] = {
+        {"MAIN1", 1}, {"PT110", 5}, {"PT35", 13}, {"TR1", 46},
+    };
+    for (int i = 0; i < int(sizeof(telemetry) / sizeof(telemetry[0])); ++i) {
+        const SampleDevice *device = findDevice(QString::fromLatin1(telemetry[i].key));
+        if (device == 0) {
+            continue;
+        }
+        PointBinding binding;
+        binding.elementId = b.idOf(QString::fromLatin1(telemetry[i].key));
+        binding.tableKind = PointTableKind::RtAnalog;
+        binding.signalId = telemetry[i].ycId;
+        binding.pointId = telemetry[i].ycId;
+        binding.equipId = device->equipId;
         data.setBinding(binding);
     }
 
