@@ -651,5 +651,102 @@ TableSpec<arp::SYSINFOTABLE> sysInfoSpec() {
     return spec;
 }
 
+// 表 PICFILEINFO，主键 PICID。画面内容 PICCONTENT、QTCONTENT 按字节装载。
+TableSpec<arp::PICFILEINFO> picFileInfoSpec() {
+    TableSpec<arp::PICFILEINFO> spec;
+    spec.tableName = "PICFILEINFO";
+    spec.keyName = "PICID";
+    spec.ints = {
+        {"PICID", &arp::PICFILEINFO::PICID},
+        {"SITEID", &arp::PICFILEINFO::SITEID},
+        {"PICTYPE", &arp::PICFILEINFO::PICTYPE}
+    };
+    spec.texts = {
+        {"PICFILENAME", &arp::PICFILEINFO::PICFILENAME},
+        {"PICVERSIONINFO", &arp::PICFILEINFO::PICVERSIONINFO}
+    };
+    spec.times = {
+        {"LASTSAVETIME", &arp::PICFILEINFO::LASTSAVETIME}
+    };
+    spec.blobs = {
+        {"PICCONTENT", &arp::PICFILEINFO::PICCONTENT},
+        {"QTCONTENT", &arp::PICFILEINFO::QTCONTENT}
+    };
+    return spec;
+}
+
+// 表 SYMBOLFILEINFO，主键 GRAID。图元文件信息。
+TableSpec<ConfigSymbolFile> symbolFileInfoSpec() {
+    TableSpec<ConfigSymbolFile> spec;
+    spec.tableName = "SYMBOLFILEINFO";
+    spec.keyName = "GRAID";
+    spec.ints = {
+        {"GRAID", &ConfigSymbolFile::GRAID},
+        {"FILEID", &ConfigSymbolFile::FILEID},
+        {"GRATYPE", &ConfigSymbolFile::GRATYPE},
+        {"GRPID", &ConfigSymbolFile::GRPID}
+    };
+    spec.texts = {
+        {"GRANAME", &ConfigSymbolFile::GRANAME},
+        {"REMARK", &ConfigSymbolFile::REMARK}
+    };
+    return spec;
+}
+
+// 表 SYMBOLGRPINFO，主键 GRPID。符号组。
+TableSpec<ConfigSymbolGroup> symbolGrpInfoSpec() {
+    TableSpec<ConfigSymbolGroup> spec;
+    spec.tableName = "SYMBOLGRPINFO";
+    spec.keyName = "GRPID";
+    spec.ints = {
+        {"GRPID", &ConfigSymbolGroup::GRPID}
+    };
+    spec.texts = {
+        {"GRPNAME", &ConfigSymbolGroup::GRPNAME},
+        {"REMARK", &ConfigSymbolGroup::REMARK}
+    };
+    return spec;
+}
+
+// 表 SYMBOLGRPPOLICYINFO，主键 ID。符号组策略；REMARK 在本库里保存策略编码，L4 按它查策略。
+TableSpec<ConfigSymbolPolicy> symbolGrpPolicyInfoSpec() {
+    TableSpec<ConfigSymbolPolicy> spec;
+    spec.tableName = "SYMBOLGRPPOLICYINFO";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &ConfigSymbolPolicy::ID},
+        {"GRPID", &ConfigSymbolPolicy::GRPID},
+        {"POLID", &ConfigSymbolPolicy::POLID}
+    };
+    spec.texts = {
+        {"REMARK", &ConfigSymbolPolicy::REMARK}
+    };
+    return spec;
+}
+
+// 表 SIGNDATA，主键 LOCALID。当前挂牌。
+TableSpec<arp::SIGNDATA> signDataSpec() {
+    TableSpec<arp::SIGNDATA> spec;
+    spec.tableName = "SIGNDATA";
+    spec.keyName = "LOCALID";
+    spec.ints = {
+        {"LOCALID", &arp::SIGNDATA::LOCALID},
+        {"REMOTEID", &arp::SIGNDATA::REMOTEID},
+        {"SIGNINDEX", &arp::SIGNDATA::SIGNINDEX},
+        {"SIGNTYPE", &arp::SIGNDATA::SIGNTYPE},
+        {"POINTX", &arp::SIGNDATA::POINTX},
+        {"POINTY", &arp::SIGNDATA::POINTY},
+        {"TEXTCOLOR", &arp::SIGNDATA::TEXTCOLOR},
+        {"BACKCOLOR", &arp::SIGNDATA::BACKCOLOR},
+        {"SHOWTEXT", &arp::SIGNDATA::SHOWTEXT},
+        {"NOACTIVE", &arp::SIGNDATA::NOACTIVE}
+    };
+    spec.texts = {
+        {"PICNAME", &arp::SIGNDATA::PICNAME},
+        {"TEXTNAME", &arp::SIGNDATA::TEXTNAME}
+    };
+    return spec;
+}
+
 } // namespace config
 } // namespace arp
