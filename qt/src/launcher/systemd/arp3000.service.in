@@ -1,0 +1,22 @@
+# systemd 单元模板。安装到 share/arp3000/systemd/arp3000.service.in，不会自动启用。
+# 用 arp_launcher --print-service-unit --prefix <安装根> 生成真正的单元文件（替换 @PREFIX@、@SERVICE_NAME@）。
+# 安装根下要有 bin/arp_launcher 与 conf/launcher.ini；路径不要有空格。
+# 启用（需要管理员）：生成文件后 cp 到 /etc/systemd/system/，systemctl daemon-reload，systemctl enable --now arp3000。
+
+[Unit]
+Description=arp3000 进程守护（@SERVICE_NAME@）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@PREFIX@
+ExecStart=@PREFIX@/bin/arp_launcher --config @PREFIX@/conf/launcher.ini
+# 停止时 systemd 发 SIGTERM，launcher 逆序停止所有进程；超时后 systemd 再 SIGKILL。
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

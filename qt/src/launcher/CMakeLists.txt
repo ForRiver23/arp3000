@@ -16,15 +16,22 @@ add_library(arp_launcher_engine STATIC
     include/arp/launcher/config.h
     include/arp/launcher/launcher.h
     include/arp/launcher/status_server.h
+    include/arp/launcher/service.h
     src/config.cpp
     src/launcher.cpp
     src/status_server.cpp
+    src/service.cpp
 )
 
 target_include_directories(arp_launcher_engine
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
+
+if(WIN32)
+    # 服务控制管理器的注册、分派 API 在 advapi32 里。
+    target_link_libraries(arp_launcher_engine PRIVATE advapi32)
+endif()
 
 target_link_libraries(arp_launcher_engine
     PUBLIC
@@ -72,4 +79,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_EXTENSIONS OFF
     )
     add_test(NAME launcher_run COMMAND arp_launcher_run_check)
+
+    add_executable(arp_launcher_service_check tests/service_check.cpp)
+    target_link_libraries(arp_launcher_service_check PRIVATE arp_launcher_engine arp_core Qt5::Core)
+    set_target_properties(arp_launcher_service_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    add_test(NAME launcher_service
+             COMMAND arp_launcher_service_check ${CMAKE_CURRENT_SOURCE_DIR}/systemd/arp3000.service.in)
 endif()

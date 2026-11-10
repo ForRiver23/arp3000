@@ -93,6 +93,18 @@ function(arp_products_install)
         install(FILES "${_launcher_ini}" DESTINATION conf)
     endif()
 
+    # 前置配置样例。现场复制为 conf/front.ini 后填本机的网口地址与设备名。
+    set(_front_ini "${ARP_QT_ROOT}/src/front/conf/front.ini.example")
+    if(EXISTS "${_front_ini}")
+        install(FILES "${_front_ini}" DESTINATION conf)
+    endif()
+
+    # systemd 单元模板：不自动启用，用 arp_launcher --print-service-unit 生成真正的单元文件。
+    set(_systemd_unit "${ARP_QT_ROOT}/src/launcher/systemd/arp3000.service.in")
+    if(EXISTS "${_systemd_unit}")
+        install(FILES "${_systemd_unit}" DESTINATION share/arp3000/systemd)
+    endif()
+
     # 建表脚本：每个方言目录下的 01_schema.sql。以后 sqlite/ 入树会自动带上。
     file(GLOB _schemas "${ARP_REPO_ROOT}/db/ghlxagc-scada/*/01_schema.sql")
     foreach(_f IN LISTS _schemas)

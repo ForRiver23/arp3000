@@ -41,6 +41,20 @@ jobs:
       - name: Run ctest
         run: sh qt/tools/test-linux.sh
 
+      # PR 时打 TGZ 并上传，保留 7 天（私有仓库省存储）。
+      - name: Package (TGZ)
+        if: github.event_name == 'pull_request'
+        run: cd qt/build-linux && cpack -G TGZ -C Release
+
+      - name: Upload Linux package
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arp3000-linux-x86_64
+          path: qt/build-linux/arp3000-*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
       # 只报告不拦截：只检查本 PR 相对基线改动的文件。旧代码的问题留给规范化整理。
       - name: Conventions (changed files only, report only)
         if: github.event_name == 'pull_request'
@@ -101,3 +115,21 @@ jobs:
         run: |
           call qt\tools\test-msvc.bat
           if errorlevel 1 exit /b 1
+
+      # PR 时打 ZIP 并上传，保留 7 天（私有仓库省存储）。
+      - name: Package (ZIP)
+        if: github.event_name == 'pull_request'
+        shell: cmd
+        run: |
+          cd qt\build-msvc
+          cpack -G ZIP -C Release
+          if errorlevel 1 exit /b 1
+
+      - name: Upload Windows package
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: arp3000-win64
+          path: qt/build-msvc/arp3000-*.zip
+          retention-days: 7
+          if-no-files-found: error
