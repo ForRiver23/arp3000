@@ -115,9 +115,9 @@ if (point != nullptr && point->isNull(QStringLiteral("REALVALUE"))) {
 - 转换失败时整次装载失败，错误信息形如：`装载 RTANALOG 失败：主键 YCSIGNALID=1 的列 REALVALUE 不是有效的数值：'xyz'`。
 - 装载失败时快照不完整，不要使用。`load` 不会修改数据库。
 
-## 不装载的列
+## 二进制列
 
-- `RTUNITINFO.YCYXCHANNELLINKEDINFO`（BLOB）。驱动的 C ABI 目前按文本传出，遇到 0 字节会截断，所以不装载，字段保持默认。等 ABI 带长度的接口再补。
+`RTUNITINFO.YCYXCHANNELLINKEDINFO` 是 BLOB。版本 2 的 ABI 按原始字节读回，含 0 字节也完整。空二进制和 NULL 分开：空二进制的 `isNull` 为假，`bytes()` 为空。
 
 ## 每张表读哪些列
 
