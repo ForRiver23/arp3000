@@ -113,7 +113,7 @@ QWidget* createMessageMount(QWidget* parent) {
 
 QWidget* createPortMount(QWidget* parent) {
 #if ARP_STUDIO_HAS_COMMCFG
-    return embedPage(parent, "page.ports", new commcfg::CommCfgPage(parent));
+    return embedPage(parent, "page.ports", new arp::commcfg::CommCfgPage(parent));
 #else
     return new StudioMountHost(MountPorts, "page.ports", parent);
 #endif

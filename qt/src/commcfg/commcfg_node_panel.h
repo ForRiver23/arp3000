@@ -12,6 +12,7 @@ class QCheckBox;
 class QLabel;
 class QLineEdit;
 
+namespace arp {
 namespace commcfg {
 
 class CommCfgNodePanel : public QWidget
@@ -46,5 +47,6 @@ private:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_NODE_PANEL_H

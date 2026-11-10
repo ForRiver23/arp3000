@@ -1,6 +1,7 @@
 #include "commcfg_unit_table_model.h"
 #include "commcfg_field_names.h"
 
+namespace arp {
 namespace commcfg {
 
 enum UnitColumn {
@@ -251,3 +252,4 @@ bool CommCfgUnitTableModel::setData(const QModelIndex &index, const QVariant &va
 }
 
 } // namespace commcfg
+} // namespace arp

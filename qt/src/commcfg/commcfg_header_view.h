@@ -4,6 +4,7 @@
 #include <QHeaderView>
 #include <QVector>
 
+namespace arp {
 namespace commcfg {
 
 /* 表头只画中文 DisplayRole。列宽至少容下全文；面板够宽时摊开，不够才横向滚动。 */
@@ -34,5 +35,6 @@ private:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_HEADER_VIEW_H

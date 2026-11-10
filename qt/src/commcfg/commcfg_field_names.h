@@ -3,6 +3,7 @@
 
 #include <Qt>
 
+namespace arp {
 namespace commcfg {
 
 /* 仅供模型内部绑定。界面表头读 DisplayRole，不读这个角色。 */
@@ -61,5 +62,6 @@ const char kSysInfoANetYxId[] = "ANETYXID";
 const char kSysInfoBNetYxId[] = "BNETYXID";
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_FIELD_NAMES_H

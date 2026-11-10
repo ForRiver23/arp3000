@@ -12,6 +12,7 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+namespace arp {
 namespace commcfg {
 
 CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
@@ -204,3 +205,4 @@ void CommCfgNodePanel::updateStatusHint()
 }
 
 } // namespace commcfg
+} // namespace arp

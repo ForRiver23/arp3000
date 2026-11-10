@@ -2,6 +2,7 @@
 
 #include <QComboBox>
 
+namespace arp {
 namespace commcfg {
 
 CommCfgProtocolDelegate::CommCfgProtocolDelegate(QObject *parent)
@@ -46,3 +47,4 @@ void CommCfgProtocolDelegate::setModelData(QWidget *editor, QAbstractItemModel *
 }
 
 } // namespace commcfg
+} // namespace arp
