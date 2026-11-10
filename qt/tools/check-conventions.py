@@ -21,7 +21,8 @@
 字符编码与换行：
   bom           文本文件带 UTF-8 BOM
   utf8          文本文件不是合法 UTF-8
-  eol           换行不对：仓库内非 .bat 文本应为 LF，.bat 应为 CRLF
+  eol           换行不对：仓库内非 .bat 文本应为 LF
+  bat-crlf      .bat 文件里有单独的 LF 行：.bat 必须整个是 CRLF（cmd 读 LF 的中文 rem 行会出错）
   codec-api     使用 fromLocal8Bit / toLocal8Bit / QTextCodec / MultiByteToWideChar
                 （只允许 qt/src/core/ 里的公共工具用）
   qtextstream   构造了 QTextStream，但文件里没有 setCodec（同样豁免 qt/src/core/）
@@ -61,6 +62,7 @@ CATEGORIES = [
     ("bom", "BOM"),
     ("utf8", "非UTF-8"),
     ("eol", "换行"),
+    ("bat-crlf", "bat换行"),
     ("codec-api", "编码API"),
     ("qtextstream", "QTextStream"),
     ("arp-type", "Arp前缀类型"),
@@ -300,9 +302,11 @@ def check_encoding(data, rel, mod, ext, eol_index, issues):
     crlf = data.count(b"\r\n")
     lf_only = data.count(b"\n") - crlf
     if ext == ".bat":
+        # cmd 读 LF 换行的中文 rem 行会出错（「'xxx' is not recognized」），所以 bat 必须整个是 CRLF。
         if lf_only:
-            issues.append(Issue(mod, "eol", rel, 1,
-                                "bat 应为 CRLF，工作区有 %d 行是单独的 LF" % lf_only))
+            issues.append(Issue(mod, "bat-crlf", rel, 1,
+                                "bat 必须是 CRLF，工作区有 %d 行是单独的 LF（cmd 会把中文 rem 行解析坏）"
+                                % lf_only))
         return
     eol = eol_index.get(rel)
     if eol in ("crlf", "mixed") or (eol is None and crlf):
