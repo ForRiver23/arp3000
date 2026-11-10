@@ -289,3 +289,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(arp_studio_main PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   target_compile_options(arp_login_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 endif()
+
+# 自检：arp_studio_main --check 自己退出，返回 0 表示通过。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  add_test(NAME arp_studio_check COMMAND arp_studio_main --check)
+  set_tests_properties(arp_studio_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

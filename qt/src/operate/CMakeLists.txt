@@ -58,6 +58,7 @@ endfunction()
 arp_add_sql_driver(arp_db_mysql arp_db_mysql)
 arp_add_sql_driver(arp_db_oracle arp_db_oracle)
 arp_add_sql_driver(arp_db_dameng arp_db_dameng)
+arp_add_sql_driver(arp_db_sqlite arp_db_sqlite)
 
 # 版本探针只给配置检查用，不是数据库驱动，也不链 Sql。
 add_library(arp_db_version_probe MODULE db/version_probe.cpp)
@@ -73,18 +74,37 @@ if(UNIX AND NOT APPLE)
 endif()
 arp_use_cxx11(arp_db_version_probe)
 
-add_executable(arp_db_config_check db/config_check.cpp)
-target_link_libraries(arp_db_config_check PRIVATE arp_db Qt5::Core)
-add_dependencies(arp_db_config_check arp_db_version_probe)
-arp_use_cxx11(arp_db_config_check)
-
 add_executable(arp_db_load_example db/load_example.cpp)
 target_link_libraries(arp_db_load_example PRIVATE arp_db Qt5::Core)
 arp_use_cxx11(arp_db_load_example)
 
-enable_testing()
-add_test(
-    NAME arp_db_config_check
-    COMMAND arp_db_config_check
-        ${CMAKE_CURRENT_SOURCE_DIR}/db/database.ini.example
-        $<TARGET_FILE:arp_db_version_probe>)
+# 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        enable_testing()
+    endif()
+
+    add_executable(arp_db_config_check db/config_check.cpp)
+    target_link_libraries(arp_db_config_check PRIVATE arp_db Qt5::Core)
+    add_dependencies(arp_db_config_check arp_db_version_probe)
+    arp_use_cxx11(arp_db_config_check)
+    add_test(
+        NAME arp_db_config_check
+        COMMAND arp_db_config_check
+            ${CMAKE_CURRENT_SOURCE_DIR}/db/database.ini.example
+            $<TARGET_FILE:arp_db_version_probe>)
+
+    # SQLite 端到端自检：在临时目录建库，经 QLibrary 加载 arp_db_sqlite 走 C ABI。
+    get_filename_component(ARP_DB_SQLITE_SCHEMA
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+    add_executable(arp_db_sqlite_check tests/sqlite_check.cpp)
+    target_link_libraries(arp_db_sqlite_check PRIVATE arp_db Qt5::Core)
+    add_dependencies(arp_db_sqlite_check arp_db_sqlite)
+    arp_use_cxx11(arp_db_sqlite_check)
+    add_test(
+        NAME arp_db_sqlite_check
+        COMMAND arp_db_sqlite_check
+            $<TARGET_FILE:arp_db_sqlite>
+            ${ARP_DB_SQLITE_SCHEMA}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/synthetic_fixture.sql)
+endif()
