@@ -24,6 +24,7 @@
 | `modbus_rtu_port_channel.h` | Modbus RTU 端口（串口）：轮询方式与 Modbus TCP 相同，传输是串口。 |
 | `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级数据召唤。 |
 | `iec103_port_channel.h` | IEC 103 串口端口：先复位链路，再总召唤一次，之后每周期召唤一级数据；遥信（类型 1、2）和遥测（类型 9）按 FUN*256+INF 找点。 |
+| `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；断面变化以 COT 3 上送，总召唤回全部点，遥控写入实时库命令队列。 |
 | `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。 |
 | `front_runtime.h` | 装配：附着实时库，读配置，为每个支持的端口建通道并启动。 |
 | `front_log.h` | 日志：一行一条，带毫秒时间，UTF-8。信息写 stdout，错误写 stderr。 |
@@ -60,6 +61,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达。总超时 60 秒。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
+| `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |
 
 `arp_front_io` 这个库名是因为 `arp_front` 留给前置进程。
 
@@ -68,8 +70,30 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 - OPERTYPE 为 oper_type::Stop（急停）时，当前按分处理，未确认。待 scada 与 L1 确认急停的下发方式后再改。
 - IEC 103 串口已驱动，点号为 FUN*256+INF；本端口不做遥控下行。Modbus RTU 已驱动。
 - PORTPROTOCOLID 取值 3（Modbus RTU）和 103（IEC 103）没有在仓库里核对过（仓库不含 STDPROTOCOL 行数据），待与现场库核对。
-- 103 双串口（B 侧）的接线已写，自检只跑单侧；配置里 103 点按 FUN、INF 绑定的路径没有自检覆盖。
+- 103 双串口（B 侧）没有切换自检，只有 Modbus RTU 的双串口切换有自检。
+- 103 点的绑定函数 `pointBindingOf` 有自检覆盖（经通道取到遥测、遥信）；RTANALOG、RTDIGITAL 的 FUN、INF 列装入配置来源还没有自检，前置测试库里没有 103 端口。
+- 调度转发的转发表（CFGDIAODU、CFGDIAODUSIG）还没有装入：转发通道目前由调用方给出 PortConfig（点、遥控、监听口），`FrontRuntime` 尚未装配它。
+- 调度转发不做遥测换算（YCPTORCT、SCALE、YCOFF、YCRANGE、YCSCOPE），转发的是断面值；SOE 转发（YXSOETRANSFER）第一版不做，需要实时库提供不消费的 SOE 读游标（归 L2）。
+- 调度遥控写入命令队列后对主站确认；遥控结果（ACTTERM）在 scada 的遥控结果队列里，本通道不消费该队列，所以不回 ACTTERM。
+- 对时命令（C_CS_NA_1）按否定确认处理，不改本机时钟。
 - 双网的工作侧按先连上的一侧确定。双网切换、会话重建都在自检里验证过；重建只在所有侧断开或会话超时后发生。
 - 一侧断开走另一侧，两侧都断开后，驱动丢弃会话并用新会话重连，序号复位。
 - 实时库队列满时整笔拒绝，前置进程只计数，不重试。消费者（L2 的 scada）需要及时取走队列。
 - `CFGCOMMPORT` 等参数结构的字段仍是 camelCase（如 `paraAsynBaud`），按规范应改成原列名大写，计划在 L1-3 切到 `arp_config` 的结构时一起做。
+
+## 待现场确认的假定
+
+以下取值或映射在仓库里没有行数据可核对，集中标出，现场确认后只改这些地方。
+
+| 项目 | 现在的取值 | 位置 | 证据 |
+| --- | --- | --- | --- |
+| Modbus RTU 的 PORTPROTOCOLID | 3 | `kProtocolIdModbusRtu`（port_config.h） | 假定。仓库无 STDPROTOCOL 行数据，NS3000 的 oradbupdate.xml 只有建表。 |
+| IEC 103 的 PORTPROTOCOLID | 103 | `kProtocolIdIec103`（port_config.h） | 假定，同上。 |
+| 转发行到实时库点（c） | (UNITID, CHANNELID) 对应 RTANALOG、RTDIGITAL 的 (UNITID, SEQINNODE) | 待装入转发表时实现 | 假定，与 Modbus 点绑定用 SEQINNODE 一致。原系统字符串里没有直接证据。 |
+| 调度侧信息体地址（b） | DDSEQID | 待装入转发表时实现 | 字段名 `fYCDdSq`（遥测的调度序号）和界面文字「信息序号」。HTSEQID 不用。DDFUN、DDINF 只给 103 调度用，104 不用。 |
+| 信号类型 SIGTYPE（a） | 不用于分类 | — | 枚举名 SIG_TYPE_YC、YK、YM、YS、YX 在原系统字符串里，数值只在代码里，字符串扫描拿不到。分类改由 (UNITID, CHANNELID) 落在哪张断面表决定。 |
+| 换算列（d） | 不换算 | — | 界面标签：遥测变比（YCPTORCT）、遥测标度（SCALE）、遥测偏移（YCOFF）、遥测量程、遥测死区；EditYCSCOPE 与 EditYCRANGEEDIT 两者的标签在字符串里的位置互换，对应关系待确认。换算公式没找到。 |
+| 子站监听口（e） | CFGCOMMPORT 的 PARANETPORT，经 SLAVEPORTINSECTID 找到该行 | 待装入转发表时实现；本版由调用方给 PortConfig | 界面「挂接的从端口」「连接的从端口」「网络端口号」，字段名 `nSlavePortSeqInSect`。 |
+| SOE 转发 YXSOETRANSFER | 第一版不做 | — | 界面「SOE转发标志」（CYxSOEFlagDialog）。 |
+
+证据来自原系统 libCommCfg 的字符串扫描（只读，不执行），没有把站名、地址、二进制放进仓库。
