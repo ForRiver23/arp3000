@@ -10,16 +10,18 @@ namespace rtdb {
 // rtdbmng 实时库。两种后端，接口相同：
 //   进程内：open() 在本进程的一块内存里建库，供单进程自检和本地试验。
 //   跨进程：createShared() 由宿主进程（arp_rtdbmng）建共享段并常驻；
-//           attachShared() 由其他进程附着。段名 arp3000.<实例名>.rtdb，
+//           attachShared() 由其他进程附着。段名 arp3000.<实例名>.rtdb。
 //           互斥锁是段内的锁字，带持锁者进程号和心跳计数。持锁者死掉时，
 //           等待方在超时后接管并修复段，见 rtdb_shm_layout.h。实例名不写死站名。
 //
-// 遥测点值用 RTANALOG 已有列，遥信和 SOE 点值用 RTDIGITAL 已有列：
+// 遥测点值用 RTANALOG 已有列，遥信和 SOE 点值用 RTDIGITAL 已有列，遥脉用 RTPOWER 已有列：
 //   REALVALUE       值
 //   STATUS          品质
 //   CURRENTTIMETAG  时间。原列是 DATE，这里按 Unix 纪元毫秒存放。
-// 主键是 YCSIGNALID、YXSIGNALID。
+// 主键是 YCSIGNALID、YXSIGNALID、YMSIGNALID。
 // 命令队列用 RTCONTROL 已有列：CTRLSIGNALID、CONTROLTYPE、OPERTYPE、SETTINGVALUE。
+// controlStep 是进程间消息字段（选择、执行、撤销），不是数据库列；取值见 scada 的 records.h。
+// 遥控结果队列的字段：CTRLSIGNALID、controlStep、resultCode（取值同样见 records.h）、CURRENTTIMETAG。
 //
 // 断面按主键覆盖，记录保留到 close。队列是先进先出。
 // 队列已满时这一笔整笔拒绝，断面和队列都保持原样。
@@ -34,14 +36,15 @@ enum WriteStatus {
     kNoMemory = 6,
     kNoSegment = 7,    // attachShared：共享段不存在，宿主未启动或实例名不对
     kBadLayout = 8,    // attachShared：版本、容量头或布局校验不过
-    kSystemError = 9   // 共享段或跨进程锁的系统调用失败
+    kSystemError = 9   // 共享段系统调用失败，或加锁超时
 };
 
 enum QueueKind {
     kQueueYc = 0,
     kQueueYx = 1,
     kQueueSoe = 2,
-    kQueueCommand = 3
+    kQueueCommand = 3,
+    kQueueControlResult = 4
 };
 
 // 断面槽数和队列深度。0 表示这块不接收对应数据。负值会被 open 拒绝。
@@ -52,6 +55,8 @@ struct Capacity {
     int yxQueue;
     int soeQueue;
     int commandQueue;
+    int powerPoints;
+    int controlResultQueue;
 
     Capacity()
         : analogPoints(0)
@@ -60,6 +65,8 @@ struct Capacity {
         , yxQueue(0)
         , soeQueue(0)
         , commandQueue(0)
+        , powerPoints(0)
+        , controlResultQueue(0)
     {
     }
 };
@@ -85,11 +92,29 @@ struct SoeValue {
     std::int64_t CURRENTTIMETAG;
 };
 
+struct PowerValue {
+    std::int64_t YMSIGNALID;
+    double REALVALUE;
+    std::int64_t STATUS;
+    std::int64_t CURRENTTIMETAG;
+};
+
 struct CommandValue {
     std::int64_t CTRLSIGNALID;
     std::int64_t CONTROLTYPE;
     std::int64_t OPERTYPE;
     double SETTINGVALUE;
+    // 控制阶段：选择、执行、撤销。进程间消息字段，不是数据库列。
+    std::int64_t controlStep;
+};
+
+// 遥控结果。前置执行完一个阶段后写入，scada 取出后写 HTOPERATIONLOG。
+// resultCode 的取值由 scada 的 records.h 定义，这里只存整数。
+struct ControlResult {
+    std::int64_t CTRLSIGNALID;
+    std::int64_t controlStep;
+    std::int64_t resultCode;
+    std::int64_t CURRENTTIMETAG;
 };
 
 // 整个进程共用 instance() 持有的那一个库句柄。
@@ -105,7 +130,7 @@ public:
     // 进程内后端。
     WriteStatus open(const Capacity &capacity);
 
-    // 跨进程后端。宿主调用一次：建段、写布局头、建锁。
+    // 跨进程后端。宿主调用一次：建段、写布局头。
     WriteStatus createShared(const std::string &instanceName, const Capacity &capacity);
     // 其他进程调用：只附着已有段，校验版本、容量头和布局，不创建。
     WriteStatus attachShared(const std::string &instanceName);
@@ -129,29 +154,37 @@ public:
     WriteStatus writeSoe(const SoeValue &value);
     // 只压入命令队列。
     WriteStatus writeCommand(const CommandValue &value);
+    // 写入遥脉断面。遥脉没有队列，只有断面。
+    WriteStatus writePower(const PowerValue &value);
+    // 只压入遥控结果队列。
+    WriteStatus writeControlResult(const ControlResult &value);
 
     bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
     bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;
+    bool readPower(std::int64_t ymSignalId, PowerValue *out) const;
 
     bool popYc(AnalogValue *out);
     bool popYx(DigitalValue *out);
     bool popSoe(SoeValue *out);
     bool popCommand(CommandValue *out);
+    bool popControlResult(ControlResult *out);
 
     int queueCount(QueueKind kind) const;
     int ycCount() const;
     int yxCount() const;
     int soeCount() const;
     int commandCount() const;
+    int controlResultCount() const;
     int analogCount() const;
     int digitalCount() const;
+    int powerCount() const;
 
 private:
     RtdbMng();
     RtdbMng(const RtdbMng &) = delete;
     RtdbMng &operator=(const RtdbMng &) = delete;
 
-    // 调用方须已持有互斥量（跨进程后端还须持有跨进程锁）。
+    // 调用方须已持有互斥量（跨进程后端还须持有段内的锁）。
     bool usable() const;
 
     struct Impl;

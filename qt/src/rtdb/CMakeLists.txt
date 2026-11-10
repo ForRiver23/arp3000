@@ -62,6 +62,8 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     # 跨进程自检：父进程启动自身的 --child 子进程去附着。
     add_executable(arp_rtdb_ipc_check tests/ipc_check.cpp)
+    # 版本不符的检查要改段头，所以要看到 src/ 下的内部布局头。
+    target_include_directories(arp_rtdb_ipc_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(arp_rtdb_ipc_check PRIVATE arp_rtdb Qt5::Core)
     set_target_properties(arp_rtdb_ipc_check PROPERTIES
         CXX_STANDARD 11

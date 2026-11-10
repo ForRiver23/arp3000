@@ -20,6 +20,14 @@
 - 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
 - 附着失败：段不存在返回 `kNoSegment`；布局版本、容量头、队列头对不上返回 `kBadLayout`。
 - 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
+- 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID）：
+  前置写 `writePower`，历史存储与界面用 `readPower`；只有断面，没有队列。宿主参数 `--power <n>`。
+- 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
+  取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
+  这个字段是进程间消息字段，不是数据库列。
+- 遥控结果（队列 `writeControlResult` / `popControlResult`）：`CTRLSIGNALID`、`controlStep`、
+  `resultCode`（整数，取值见 scada 的 `records.h`）、`CURRENTTIMETAG`。前置写，scada 取出后写 HTOPERATIONLOG。
+  宿主参数 `--control-result-queue <n>`。
 
 ## 对应的表和列
 
@@ -31,15 +39,17 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 2）
+## 共享段布局（版本 3）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
+版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段。
+版本不符的段一律返回 `kBadLayout`。
 
-1. 头 88 字节：魔数、版本、头长、总长；容量头（断面槽数、四条队列深度）；已占用槽数；
+1. 头 112 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、五条队列深度）；已占用槽数；
    各区偏移；锁字 `lockOwner`（持锁进程号，0 为空闲）；心跳计数 `lockBeat`；
    接管次数 `takeoverCount`；最近被接管的进程号 `lastTakeoverPid`。
-2. 遥测槽表、遥信槽表（每槽 40 字节）。
-3. 遥测、遥信、SOE、命令四条队列，每条是 16 字节队列头加记录数组。
+2. 遥测槽表、遥信槽表（每槽 40 字节），遥脉槽表（每槽 40 字节）。
+3. 遥测、遥信、SOE、命令、遥控结果五条队列，每条是 16 字节队列头加记录数组。
 
 附着时在锁内读头：用容量头重算布局，与头里的偏移和总长逐项比对；队列头的容量、计数、
 读写指针都要在范围内。版本 1 的段（没有锁字）一律拒绝。

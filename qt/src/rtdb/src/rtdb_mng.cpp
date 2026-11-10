@@ -35,6 +35,7 @@ namespace {
 
 using shm::AnalogSlot;
 using shm::DigitalSlot;
+using shm::PowerSlot;
 using shm::QueueHeader;
 using shm::ShmHeader;
 using shm::kMagic;
@@ -50,10 +51,12 @@ struct Layout {
     std::uint32_t total;
     std::uint32_t analogOffset;
     std::uint32_t digitalOffset;
+    std::uint32_t powerOffset;
     std::uint32_t ycOffset;
     std::uint32_t yxOffset;
     std::uint32_t soeOffset;
     std::uint32_t cmdOffset;
+    std::uint32_t controlResultOffset;
 };
 
 static_assert(std::is_trivial<QueueHeader>::value, "QueueHeader");
@@ -66,6 +69,8 @@ static_assert(std::is_trivial<SoeValue>::value, "SoeValue");
 static_assert(sizeof(SoeValue) % 8 == 0, "SoeValue size");
 static_assert(std::is_trivial<CommandValue>::value, "CommandValue");
 static_assert(sizeof(CommandValue) % 8 == 0, "CommandValue size");
+static_assert(sizeof(PowerValue) % 8 == 0, "PowerValue size");
+static_assert(sizeof(ControlResult) % 8 == 0, "ControlResult size");
 static_assert(alignof(AnalogSlot) <= 8, "AnalogSlot align");
 static_assert(alignof(DigitalSlot) <= 8, "DigitalSlot align");
 
@@ -236,21 +241,27 @@ bool plan(const Capacity &capacity, Layout *layout)
     std::uint64_t yxBytes = 0;
     std::uint64_t soeBytes = 0;
     std::uint64_t cmdBytes = 0;
+    std::uint64_t powerBytes = 0;
+    std::uint64_t controlResultBytes = 0;
     if (!tableBytes(capacity.analogPoints, sizeof(AnalogSlot), &analogBytes)
         || !tableBytes(capacity.digitalPoints, sizeof(DigitalSlot), &digitalBytes)
+        || !tableBytes(capacity.powerPoints, sizeof(PowerSlot), &powerBytes)
         || !queueBytes<AnalogValue>(capacity.ycQueue, &ycBytes)
         || !queueBytes<DigitalValue>(capacity.yxQueue, &yxBytes)
         || !queueBytes<SoeValue>(capacity.soeQueue, &soeBytes)
-        || !queueBytes<CommandValue>(capacity.commandQueue, &cmdBytes)) {
+        || !queueBytes<CommandValue>(capacity.commandQueue, &cmdBytes)
+        || !queueBytes<ControlResult>(capacity.controlResultQueue, &controlResultBytes)) {
         return false;
     }
     std::uint64_t cursor = sizeof(ShmHeader);
     if (!place(&cursor, analogBytes, &layout->analogOffset)
         || !place(&cursor, digitalBytes, &layout->digitalOffset)
+        || !place(&cursor, powerBytes, &layout->powerOffset)
         || !place(&cursor, ycBytes, &layout->ycOffset)
         || !place(&cursor, yxBytes, &layout->yxOffset)
         || !place(&cursor, soeBytes, &layout->soeOffset)
-        || !place(&cursor, cmdBytes, &layout->cmdOffset)) {
+        || !place(&cursor, cmdBytes, &layout->cmdOffset)
+        || !place(&cursor, controlResultBytes, &layout->controlResultOffset)) {
         return false;
     }
     layout->total = static_cast<std::uint32_t>(cursor);
@@ -283,6 +294,9 @@ int depthOf(unsigned char *block, QueueKind kind)
     case kQueueCommand:
         offset = header->cmdOffset;
         break;
+    case kQueueControlResult:
+        offset = header->controlResultOffset;
+        break;
     }
     return static_cast<int>(queueAt(block, offset)->count);
 }
@@ -314,6 +328,12 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     initQueue(block, layout.yxOffset, capacity.yxQueue);
     initQueue(block, layout.soeOffset, capacity.soeQueue);
     initQueue(block, layout.cmdOffset, capacity.commandQueue);
+    header->powerCapacity = static_cast<std::uint32_t>(capacity.powerPoints);
+    header->powerCount = 0;
+    header->powerOffset = layout.powerOffset;
+    header->controlResultCapacity = static_cast<std::uint32_t>(capacity.controlResultQueue);
+    header->controlResultOffset = layout.controlResultOffset;
+    initQueue(block, layout.controlResultOffset, capacity.controlResultQueue);
 }
 
 bool fitsInt(std::uint32_t value)
@@ -329,6 +349,9 @@ bool layoutMatches(const ShmHeader *header)
         || !fitsInt(header->soeCapacity) || !fitsInt(header->commandCapacity)) {
         return false;
     }
+    if (!fitsInt(header->powerCapacity) || !fitsInt(header->controlResultCapacity)) {
+        return false;
+    }
     Capacity capacity;
     capacity.analogPoints = static_cast<int>(header->analogCapacity);
     capacity.digitalPoints = static_cast<int>(header->digitalCapacity);
@@ -336,6 +359,8 @@ bool layoutMatches(const ShmHeader *header)
     capacity.yxQueue = static_cast<int>(header->yxCapacity);
     capacity.soeQueue = static_cast<int>(header->soeCapacity);
     capacity.commandQueue = static_cast<int>(header->commandCapacity);
+    capacity.powerPoints = static_cast<int>(header->powerCapacity);
+    capacity.controlResultQueue = static_cast<int>(header->controlResultCapacity);
     Layout expected;
     std::memset(&expected, 0, sizeof(expected));
     if (!plan(capacity, &expected)) {
@@ -344,26 +369,31 @@ bool layoutMatches(const ShmHeader *header)
     if (expected.total != header->totalBytes
         || expected.analogOffset != header->analogOffset
         || expected.digitalOffset != header->digitalOffset
+        || expected.powerOffset != header->powerOffset
         || expected.ycOffset != header->ycOffset
         || expected.yxOffset != header->yxOffset
         || expected.soeOffset != header->soeOffset
-        || expected.cmdOffset != header->cmdOffset) {
+        || expected.cmdOffset != header->cmdOffset
+        || expected.controlResultOffset != header->controlResultOffset) {
         return false;
     }
     return header->analogCount <= header->analogCapacity
-        && header->digitalCount <= header->digitalCapacity;
+        && header->digitalCount <= header->digitalCapacity
+        && header->powerCount <= header->powerCapacity;
 }
 
 // 四条队列头的容量要与容量头一致，计数和读写指针都要在范围内。
 bool queuesMatch(unsigned char *block, const ShmHeader *header)
 {
-    const std::uint32_t offsets[4] = {
-        header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset
+    const std::uint32_t offsets[5] = {
+        header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
+        header->controlResultOffset
     };
-    const std::uint32_t capacities[4] = {
-        header->ycCapacity, header->yxCapacity, header->soeCapacity, header->commandCapacity
+    const std::uint32_t capacities[5] = {
+        header->ycCapacity, header->yxCapacity, header->soeCapacity, header->commandCapacity,
+        header->controlResultCapacity
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         const QueueHeader *queue = queueAt(block, offsets[i]);
         if (queue->capacity != capacities[i] || queue->count > queue->capacity) {
             return false;
@@ -488,12 +518,21 @@ int repairAfterTakeover(unsigned char *block)
         }
     }
     header->digitalCount = used;
+    PowerSlot *power = reinterpret_cast<PowerSlot *>(block + header->powerOffset);
+    used = 0;
+    for (std::uint32_t i = 0; i < header->powerCapacity; ++i) {
+        if (power[i].occupied != 0) {
+            used += 1;
+        }
+    }
+    header->powerCount = used;
 
-    const std::uint32_t offsets[4] = {
-        header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset
+    const std::uint32_t offsets[5] = {
+        header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
+        header->controlResultOffset
     };
     int reset = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         QueueHeader *queue = queueAt(block, offsets[i]);
         if (!queueConsistent(queue)) {
             queue->head = 0;
@@ -1055,6 +1094,107 @@ int RtdbMng::digitalCount() const
         return 0;
     }
     return static_cast<int>(shmHeader(impl_->block)->digitalCount);
+}
+
+WriteStatus RtdbMng::writePower(const PowerValue &value)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
+    bool found = false;
+    PowerSlot *slot = probe(table,
+                            header->powerCapacity,
+                            value.YMSIGNALID,
+                            &PowerSlot::YMSIGNALID,
+                            &found);
+    if (!found && slot == nullptr) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YMSIGNALID = value.YMSIGNALID;
+        header->powerCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    return kOk;
+}
+
+bool RtdbMng::readPower(std::int64_t ymSignalId, PowerValue *out) const
+{
+    if (out == nullptr) {
+        return false;
+    }
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
+    bool found = false;
+    const PowerSlot *slot = probe(table,
+                                  header->powerCapacity,
+                                  ymSignalId,
+                                  &PowerSlot::YMSIGNALID,
+                                  &found);
+    if (!found || slot == nullptr) {
+        return false;
+    }
+    out->YMSIGNALID = slot->YMSIGNALID;
+    out->REALVALUE = slot->REALVALUE;
+    out->STATUS = slot->STATUS;
+    out->CURRENTTIMETAG = slot->CURRENTTIMETAG;
+    return true;
+}
+
+WriteStatus RtdbMng::writeControlResult(const ControlResult &value)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    QueueHeader *queue = queueAt(impl_->block, header->controlResultOffset);
+    if (queueFull(queue)) {
+        return kQueueFull;
+    }
+    queuePush(queue, recordsAt<ControlResult>(impl_->block, header->controlResultOffset), value);
+    return kOk;
+}
+
+bool RtdbMng::popControlResult(ControlResult *out)
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    return queuePop<ControlResult>(impl_->block, shmHeader(impl_->block)->controlResultOffset,
+                                   out);
+}
+
+int RtdbMng::controlResultCount() const
+{
+    return queueCount(kQueueControlResult);
+}
+
+int RtdbMng::powerCount() const
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return static_cast<int>(shmHeader(impl_->block)->powerCount);
 }
 
 } // namespace rtdb

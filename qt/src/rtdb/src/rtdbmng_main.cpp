@@ -112,6 +112,16 @@ void addHostOptions(QCommandLineParser *parser)
         QStringLiteral("n"),
         QStringLiteral("256")));
     parser->addOption(QCommandLineOption(
+        QStringLiteral("power"),
+        QCoreApplication::translate("main", "遥脉断面槽数，缺省 256"),
+        QStringLiteral("n"),
+        QStringLiteral("256")));
+    parser->addOption(QCommandLineOption(
+        QStringLiteral("control-result-queue"),
+        QCoreApplication::translate("main", "遥控结果队列深度，缺省 256"),
+        QStringLiteral("n"),
+        QStringLiteral("256")));
+    parser->addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
@@ -167,7 +177,9 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
         || !readCount(parser, "yc-queue", &options->capacity.ycQueue)
         || !readCount(parser, "yx-queue", &options->capacity.yxQueue)
         || !readCount(parser, "soe-queue", &options->capacity.soeQueue)
-        || !readCount(parser, "command-queue", &options->capacity.commandQueue)) {
+        || !readCount(parser, "command-queue", &options->capacity.commandQueue)
+        || !readCount(parser, "power", &options->capacity.powerPoints)
+        || !readCount(parser, "control-result-queue", &options->capacity.controlResultQueue)) {
         return false;
     }
     bool runOk = false;

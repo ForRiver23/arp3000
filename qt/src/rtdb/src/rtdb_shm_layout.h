@@ -4,8 +4,11 @@
 // 共享段的固定布局。只在本模块内部使用：rtdb_mng.cpp 按它读写段，
 // 故障注入自检也直接按它改段内的锁字和队列头，模拟持锁者崩溃。
 //
-// 布局版本 2：头里加了持锁者进程号（lockOwner）、心跳计数（lockBeat）
-// 和接管记录（takeoverCount、lastTakeoverPid）。版本不符的段一律拒绝附着。
+// 布局版本历史：
+//   1  最初的断面与四条队列，锁是 QSystemSemaphore，不在段内。
+//   2  头里加了锁字 lockOwner、心跳 lockBeat，以及接管记录 takeoverCount、lastTakeoverPid。
+//   3  加遥脉断面（RTPOWER）和遥控结果队列；命令记录加控制阶段字段 controlStep。
+// 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
 
@@ -17,9 +20,8 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 2u;
+const std::uint32_t kVersion = 3u;
 
-// 头的前 18 个字段和版本 1 相同；末尾的锁与接管字段替换了原来的保留字。
 struct ShmHeader {
     std::uint32_t magic;
     std::uint32_t version;
@@ -46,6 +48,13 @@ struct ShmHeader {
     // 接管次数，以及最近一次被接管的持锁进程号。接管时写，用于告警。
     std::uint32_t takeoverCount;
     std::uint32_t lastTakeoverPid;
+    // 版本 3：遥脉断面与遥控结果队列。
+    std::uint32_t powerCapacity;
+    std::uint32_t powerCount;
+    std::uint32_t powerOffset;
+    std::uint32_t controlResultCapacity;
+    std::uint32_t controlResultOffset;
+    std::uint32_t reserved;
 };
 
 struct QueueHeader {
@@ -73,11 +82,22 @@ struct DigitalSlot {
     std::int64_t CURRENTTIMETAG;
 };
 
+// 遥脉断面槽。字段沿用 RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG。
+struct PowerSlot {
+    std::uint32_t occupied;
+    std::uint32_t reserved;
+    std::int64_t YMSIGNALID;
+    double REALVALUE;
+    std::int64_t STATUS;
+    std::int64_t CURRENTTIMETAG;
+};
+
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 88, "ShmHeader size is part of the layout");
+static_assert(sizeof(ShmHeader) == 112, "ShmHeader size is part of the layout");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
 static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");
+static_assert(sizeof(PowerSlot) % 8 == 0, "PowerSlot size");
 
 } // namespace shm
 } // namespace rtdb
