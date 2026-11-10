@@ -128,13 +128,15 @@ void FrontProcessCheck::onPoll()
         chooseActiveSide();
         writeStdout(QStringLiteral(
             "数据：遥测 3001 = 1000，遥信 2001 = 合，Modbus 遥信 4001 = 合，遥测 5001 = 100\n"));
+        // 发送和核对用同一个时刻，不能各读一次时钟。
+        const QDateTime soeTime = QDateTime::currentDateTimeUtc();
         const bool sent =
-            m_active->sendSinglePointTime(kIecPointSoe, true, QDateTime::currentDateTimeUtc());
+            m_active->sendSinglePointTime(kIecPointSoe, true, soeTime);
         if (!sent) {
             finish(false, QStringLiteral("对端无法发出带时标变位"));
             return;
         }
-        m_soeTime = QDateTime::currentDateTimeUtc();
+        m_soeTime = soeTime;
         m_stage = Stage::WaitSoe;
     } else if (m_stage == Stage::WaitSoe) {
         if (checkSoe()) {

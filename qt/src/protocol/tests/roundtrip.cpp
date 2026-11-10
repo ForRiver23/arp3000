@@ -1,6 +1,8 @@
+#include "arp/protocol/cp56time.h"
 #include "arp/protocol/protocol.h"
 
 #include <QtCore/QDate>
+#include <QtCore/QDateTime>
 #include <QtCore/QTime>
 
 #include <cstdio>
@@ -1178,6 +1180,48 @@ static void testDualNet()
     }
 }
 
+// CP56Time2a 毫秒边界：编码再解码必须逐位还原同一时刻（毫秒、秒、分、日、年、闰日、2000 和 2099 两端）。
+// 本地时间输入也按同一时刻比较。每个日期的一分钟内全部 60000 个毫秒值都走一遍。
+static void checkCp56Round(const QDateTime& when, const char* what)
+{
+    quint8 raw[7];
+    QDateTime back;
+    CHECK(arp::protocol::encodeCp56(when, raw) == arp::protocol::SessionOk);
+    CHECK(arp::protocol::decodeCp56(raw, &back, 0) == arp::protocol::SessionOk);
+    if (back.toMSecsSinceEpoch() != when.toMSecsSinceEpoch()) {
+        std::fprintf(stderr, "cp56 %s: %s != %s\n", what, qPrintable(back.toString(Qt::ISODateWithMs)),
+                     qPrintable(when.toString(Qt::ISODateWithMs)));
+        CHECK(false);
+    }
+}
+
+static void testCp56Boundaries()
+{
+    const int before = g_fails;
+    const QDate days[] = {QDate(2020, 1, 2), QDate(2020, 12, 31), QDate(2024, 2, 29), QDate(2000, 1, 1),
+                          QDate(2099, 12, 31)};
+    for (unsigned d = 0; d < sizeof(days) / sizeof(days[0]); ++d) {
+        for (int ms = 0; ms < 60000; ++ms) {
+            const QTime clock(23, 59, ms / 1000, ms % 1000);
+            checkCp56Round(QDateTime(days[d], clock, Qt::UTC), "minute sweep");
+        }
+    }
+    // 固定边界点：000、999、跨秒、跨分、跨日、跨年、闰日。
+    checkCp56Round(QDateTime(QDate(2020, 1, 2), QTime(8, 4, 5, 0), Qt::UTC), "000 ms");
+    checkCp56Round(QDateTime(QDate(2020, 1, 2), QTime(8, 4, 5, 999), Qt::UTC), "999 ms");
+    checkCp56Round(QDateTime(QDate(2020, 1, 2), QTime(8, 4, 59, 999), Qt::UTC), "second rollover");
+    checkCp56Round(QDateTime(QDate(2020, 1, 2), QTime(8, 5, 0, 0), Qt::UTC), "minute rollover");
+    checkCp56Round(QDateTime(QDate(2020, 1, 2), QTime(23, 59, 59, 999), Qt::UTC), "day rollover");
+    checkCp56Round(QDateTime(QDate(2021, 1, 1), QTime(0, 0, 0, 0), Qt::UTC), "year rollover");
+    checkCp56Round(QDateTime(QDate(2000, 1, 1), QTime(0, 0, 0, 0), Qt::UTC), "year 2000");
+    checkCp56Round(QDateTime(QDate(2099, 12, 31), QTime(23, 59, 59, 999), Qt::UTC), "year 2099");
+    // 本地时间输入：编码按 UTC 处理，解码后是同一时刻。
+    checkCp56Round(QDateTime(QDate(2026, 11, 10), QTime(10, 30, 15, 123)), "local time");
+    if (g_fails == before) {
+        std::printf("CP56Time2a boundary round-trip ok\n");
+    }
+}
+
 int main()
 {
 #if !defined(_MSC_VER)  /* MSVC 最低是 C++14，C++11 锁定由 g++ 检查 */
@@ -1189,6 +1233,7 @@ int main()
     testTcp();
     testCan();
     testDualNet();
+    testCp56Boundaries();
     if (g_fails != 0) {
         std::fprintf(stderr, "%d checks failed\n", g_fails);
         return 1;
