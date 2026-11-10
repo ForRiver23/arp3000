@@ -177,7 +177,13 @@ MSVC 查不出 GCC 才报的问题（例如 `-Wreorder`、未使用变量），�
 
 准备：
 
-- 环境变量 `ARP_GCC`：本机 g++ 的完整路径（例如 MinGW-w64 的 `g++.exe`）。不写进仓库。
+- 环境变量 `ARP_GCC`：本机 `g++.exe` 的完整路径。不写进仓库，只在本机的 shell 里设：
+
+  ```powershell
+  $env:ARP_GCC = '<完整路径>\g++.exe'
+  ```
+
+  找 g++.exe：用 winget 装的话，WinLibs 的包名是 `BrechtSanders.WinLibs.POSIX.UCRT`，里面是 `mingw64\bin\g++.exe`；LLVM-MinGW 的包名是 `MartinStorsjo.LLVM-MinGW.UCRT`，里面是 `bin\g++.exe`。两者都在 `%LOCALAPPDATA%\Microsoft\WinGet\Packages` 下，按包名找。两者都用 MinGW 的 g++，都定义 `_WIN32`，所以只查得到 Windows 一侧（见 CLAUDE.md）。
 - 环境变量 `ARP_QT_DIR`（可选）：Qt 5 前缀，其下的 `include` 作为 `-isystem`。编译数据库里已有 Qt 的包含目录，通常不需要。
 - 构建目录里要有 `compile_commands.json`：顶层 CMake 已打开 `CMAKE_EXPORT_COMPILE_COMMANDS`，用 `build-msvc.bat` 配置一次就有了。
 

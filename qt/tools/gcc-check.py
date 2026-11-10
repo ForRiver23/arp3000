@@ -10,7 +10,7 @@ MSVC 本机查不出的问题（例如 -Wreorder、-Wunused 之类 GCC 才报的
   缺省构建目录 qt/build-msvc，缺省检查全部模块。模块名是 qt/src 下的目录名，还可以是 tests。
 
 环境变量（都不写进仓库）：
-  ARP_GCC     本机 g++ 的完整路径（例如 MinGW-w64 的 g++.exe）。必须设置。
+  ARP_GCC     本机 g++.exe 的完整路径（WinLibs 或 LLVM-MinGW 都可以，见 qt/BUILD.md）。必须设置。
   ARP_QT_DIR  Qt 5 msvc2019_64 前缀。其下 include 目录作为 -isystem 加入。可选，设了才加。
 
 前提：构建目录里有 compile_commands.json（顶层 CMake 打开了 CMAKE_EXPORT_COMPILE_COMMANDS）。
@@ -178,7 +178,14 @@ def main(argv):
 
     gcc = os.environ.get("ARP_GCC", "")
     if not gcc or not os.path.isfile(gcc):
-        print("gcc-check.py: 请用 ARP_GCC 指向本机的 g++ 完整路径", file=sys.stderr)
+        if not gcc:
+            print("gcc-check.py: 没有设置 ARP_GCC。", file=sys.stderr)
+        else:
+            print("gcc-check.py: ARP_GCC 指向的不是文件：%s" % gcc, file=sys.stderr)
+        print("  把它设成本机 g++.exe 的完整路径（路径不写进仓库）。例如 PowerShell：", file=sys.stderr)
+        print("    $env:ARP_GCC = '<某处>\\bin\\g++.exe'", file=sys.stderr)
+        print("  g++.exe 可以是 WinLibs（mingw64\\bin）或 LLVM-MinGW（bin）里的，见 qt/BUILD.md。",
+              file=sys.stderr)
         return 2
     qt_dir = os.environ.get("ARP_QT_DIR", "")
     qt_include = os.path.join(qt_dir, "include") if qt_dir else ""
