@@ -60,7 +60,9 @@ TelemetryReading::TelemetryReading()
       overTop(false),
       overBottom(false),
       flashFlag(false),
-      decimals(2)
+      decimals(2),
+      breakLimitKnown(false),
+      breakLimit(0)
 {
 }
 
@@ -165,7 +167,14 @@ TelemetryDisplay decideTelemetry(const TelemetryReading &reading)
         display.grey = true;
         return display;
     }
-    display.overLimit = reading.overTop || reading.overBottom;
+    bool overTop = reading.overTop;
+    bool overBottom = reading.overBottom;
+    if (reading.breakLimitKnown) {
+        /* scada 的越限区：1 上限、3 上上限算上限越限；2 下限、4 下下限算下限越限；0 正常、5 变化不算越限。 */
+        overTop = reading.breakLimit == 1 || reading.breakLimit == 3;
+        overBottom = reading.breakLimit == 2 || reading.breakLimit == 4;
+    }
+    display.overLimit = overTop || overBottom;
     display.flash = display.overLimit && reading.flashFlag;
     return display;
 }
