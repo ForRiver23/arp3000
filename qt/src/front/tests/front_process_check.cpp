@@ -116,8 +116,14 @@ void FrontProcessCheck::onPoll()
     if (m_stage == Stage::Done || m_stage == Stage::Failed) {
         return;
     }
+    m_frontOutput.append(m_front.readAllStandardOutput());
     drainQueues();
     if (m_stage == Stage::WaitData && dataReady()) {
+        if (!m_frontOutput.contains("ARP_READY\n")) {
+            finish(false, QStringLiteral("前置进程没有打印 ARP_READY"));
+            return;
+        }
+        writeStdout(QStringLiteral("前置进程就绪：ARP_READY\n"));
         chooseActiveSide();
         writeStdout(QStringLiteral(
             "数据：遥测 3001 = 1000，遥信 2001 = 合，Modbus 遥信 4001 = 合，遥测 5001 = 100\n"));

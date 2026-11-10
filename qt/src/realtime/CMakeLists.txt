@@ -43,7 +43,7 @@ set_target_properties(arp_realtime PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_realtime PUBLIC Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_realtime PUBLIC Qt5::Widgets Qt5::Core arp_ui)
 
 add_executable(arp_realtime_demo
     demo/main.cpp

@@ -50,6 +50,20 @@ protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, q
     return iec104()->feed(bytes, nowMs, netSide);
 }
 
+bool Iec104FrontDriver::singleCommand(quint32 pointId, quint8 sco, quint8 cot) {
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec104()->encodeSingleCommand(pointId, sco, cot, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec104FrontDriver::doubleCommand(quint32 pointId, quint8 dco, quint8 cot) {
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec104()->encodeDoubleCommand(pointId, dco, cot, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
 void Iec104FrontDriver::takeQueued(QVector<QByteArray>* frames, QVector<int>* sides)
 {
     if (frames != nullptr && sides != nullptr) {

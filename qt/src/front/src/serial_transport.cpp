@@ -94,9 +94,9 @@ void SerialTransport::open()
     }
 
     m_port->setPortName(m_device);
-    m_port->setBaudRate(m_link.paraAsynBaud);
-    m_port->setDataBits(dataBitsOf(m_link.paraAsynDataBit));
-    m_port->setStopBits(stopBitsOf(m_link.paraAsynStopBit));
+    m_port->setBaudRate(m_link.PARAASYNBAUD);
+    m_port->setDataBits(dataBitsOf(m_link.PARAASYNDATABIT));
+    m_port->setStopBits(stopBitsOf(m_link.PARAASYNSTOPBIT));
     m_port->setParity(parity);
     m_port->setFlowControl(QSerialPort::NoFlowControl);
     if (!m_port->open(QIODevice::ReadWrite)) {

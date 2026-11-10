@@ -30,6 +30,9 @@ add_library(arp_front_io STATIC
     include/arp/front/iec104_port_channel.h
     include/arp/front/modbus_tcp_port_channel.h
     include/arp/front/front_runtime.h
+    include/arp/front/config_port_source.h
+    include/arp/front/control_codes.h
+    include/arp/front/control_dispatcher.h
     src/byte_transport.cpp
     src/tcp_client_transport.cpp
     src/serial_transport.cpp
@@ -45,6 +48,8 @@ add_library(arp_front_io STATIC
     src/iec104_port_channel.cpp
     src/modbus_tcp_port_channel.cpp
     src/front_runtime.cpp
+    src/control_dispatcher.cpp
+    src/config_port_source.cpp
 )
 
 target_include_directories(arp_front_io
@@ -56,6 +61,7 @@ target_link_libraries(arp_front_io
     PUBLIC
         arp_protocol
         arp_rtdb
+        arp_config
         Qt5::Core
         Qt5::Network
         Qt5::SerialPort
@@ -162,4 +168,35 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME front_process COMMAND arp_front_process_check)
     set_tests_properties(front_process PROPERTIES TIMEOUT 90)
+endif()
+
+# 遥控下行自检：进程内实时库加 IEC 104 仿真对端，核对选择、执行、超时、撤销。ctest 名 front_control。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_control_check
+        tests/control_check.cpp
+        tests/peer_server.h
+        tests/peer_server.cpp
+        tests/check_config.h
+        tests/check_config.cpp
+    )
+    target_link_libraries(arp_front_control_check
+        PRIVATE
+            arp_front_io
+            arp_protocol_sim_peer
+            arp_rtdb
+    )
+    target_compile_definitions(arp_front_control_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_control_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_control_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_control COMMAND arp_front_control_check)
 endif()

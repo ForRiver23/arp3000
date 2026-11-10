@@ -1,0 +1,50 @@
+#ifndef ARP_SYMBOLS_SYMBOL_KIND_INFO_H
+#define ARP_SYMBOLS_SYMBOL_KIND_INFO_H
+
+#include "arp/symbols/symbol_kind.h"
+
+#include <QList>
+#include <QPointF>
+#include <QSizeF>
+#include <QString>
+#include <QVector>
+
+namespace arp {
+namespace symbols {
+
+// 端子：接线点在包围盒内的归一化坐标（左上为 0,0，右下为 1,1），以及元件向外的单位方向。
+// 连线从端子沿 dir 方向伸出一小段，再正交走线，所以 dir 必须是轴向的单位向量。
+struct SymbolTerminal
+{
+    QPointF pos;
+    QPointF dir;
+};
+
+// 一个图元种类的全部静态信息。这是图元种类的唯一定义：编号、名称、默认尺寸、端子、状态数都在这里。
+struct SymbolKindInfo
+{
+    SymbolKind kind = SymbolKindNone; // 种类，即 SYMBOLFILEINFO.GRAID
+    int graType = 0;                  // SYMBOLFILEINFO.GRATYPE，目录项为 0
+    qint64 grpId = 0;                 // SYMBOLFILEINFO.GRPID
+    QString name;                     // SYMBOLFILEINFO.GRANAME 缺省名称，中文，直接展示
+    QString remark;                   // SYMBOLFILEINFO.REMARK 缺省备注
+    QString shortName;                // STDEQUIPTYPE.SHORTOFEQUIPTYPECONTRON 缺省简称，空表示无
+    QSizeF size;                      // 默认包围盒，场景单位
+    int stateCount = 1;               // 状态数：有分、合、不定三个位置态的为 3，其余为 1
+    QVector<SymbolTerminal> terminals; // 端子表，下标即画布连线里的端口号。无电气连接的图元为空
+};
+
+class SymbolKindTable
+{
+public:
+    // 全部种类，顺序稳定，与 SYMBOLFILEINFO 的目录顺序一致。
+    static QList<SymbolKindInfo> all();
+    // 查不到时返回 kind 为 SymbolKindNone 的空项。
+    static SymbolKindInfo info(SymbolKind kind);
+    static bool contains(SymbolKind kind);
+};
+
+} // namespace symbols
+} // namespace arp
+
+#endif

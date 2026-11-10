@@ -3,6 +3,8 @@
 #include "binding_model.h"
 #include "command_trace_model.h"
 #include "realtime_style.h"
+
+#include "arp/ui/widgets.h"
 #include "realtime_table_model.h"
 
 #include <QAbstractItemView>
@@ -86,10 +88,8 @@ void fitColumns(QTableView *view)
 
 QLabel *makeHint(const QString &text, QWidget *parent)
 {
-    QLabel *label = new QLabel(text, parent);
-    label->setWordWrap(true);
-    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    return label;
+    // 侧栏在 QScrollArea 里，普通换行 QLabel 会被压扁；WrapLabel 按换行后的高度撑开。
+    return new arp::ui::WrapLabel(text, parent);
 }
 
 QWidget *markLine(const QString &mark, const QString &text, QWidget *parent)
@@ -547,11 +547,9 @@ void RealtimePage::fillContextColumn(QVBoxLayout *layout)
     layout->addWidget(markLine(QStringLiteral("▼"), tr("超下限"), parent));
 
     for (int line = 0; line < 5; ++line) {
-        QLabel *queue = new QLabel(parent);
+        QLabel *queue = new arp::ui::WrapLabel(QString(), parent);
         queue->setObjectName(QStringLiteral("queueLabel"));
         queue->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        queue->setWordWrap(true);
-        queue->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         queueLabels_.append(queue);
         layout->addWidget(queue);
     }
@@ -583,9 +581,8 @@ void RealtimePage::fillActions(QVBoxLayout *layout)
     layout->addWidget(executeButton_);
     layout->addWidget(cancelButton_);
 
-    commandHint_ = new QLabel(tr("未选择遥控。"), body);
+    commandHint_ = new arp::ui::WrapLabel(tr("未选择遥控。"), body);
     commandHint_->setObjectName(QStringLiteral("commandHint"));
-    commandHint_->setWordWrap(true);
     layout->addWidget(commandHint_);
 }
 

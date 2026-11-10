@@ -1,0 +1,41 @@
+# arp_symbols（图符库）
+
+图元种类与目录、矢量绘制、端子、画布显示策略。种类定义只在本库一处，画布和 draw 都从这里取。
+
+## 对应的表
+
+- `SYMBOLFILEINFO`：GRAID（种类）、GRATYPE（图形类型码）、GRPID、GRANAME、REMARK、FILEID。
+- `SYMBOLGRPINFO`、`SYMBOLGRPPOLICYINFO`：符号组与画布显示策略。
+- `STDEQUIPTYPE`：一次与新能源种类对应的设备类型行（EQUIPTYPEID 与 GRATYPE 取同值）。
+
+导出里这些表没有数据行，编号以 `include/arp/symbols/symbol_kind.h` 为准，与 draw 样例、画布调色板的写库取值一致。
+
+## 编号约定
+
+- 种类 `SymbolKind` 的取值就是 `SYMBOLFILEINFO.GRAID`。形状图元的 GRATYPE 与之同值：断路器 1、隔离开关 2、……、有载调压 54。
+- 新能源沿用 draw 的 13 到 18，汇流箱沿用目录已有的 26。
+- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004、运行状态 5001、5002、四遥显示 6001 到 6003，GRATYPE 为 0。
+
+## 目标清单
+
+- `arp_symbols`：静态库，公开头文件在 `include/arp/symbols/`。
+- `arp_symbols_gallery_check`（ctest `symbols_gallery`）：遍历全部种类与状态，断言图形非空、合红分绿、端子在包围盒内；检查样例主接线图的端口号与图元不重叠。
+  `--snap <目录>` 另外输出 `symbols_gallery.png` 与 `main_wiring.png`。截图用 `QT_QPA_PLATFORM=windows`。
+
+## 公开接口
+
+- `SymbolKindTable`：种类表。`info(kind)` 返回名称、GRATYPE、GRPID、默认尺寸、状态数、端子表。
+- `SymbolTerminal`：端子的归一化坐标（包围盒内 0 到 1）和向外的轴向单位方向。连线从端子伸出后正交走线。
+- `SymbolRenderer`：`paint(painter, kind, state, rect, look)` 画图形；`paintName` 画名称标注，名称与图形分开，由调用方决定是否显示。
+- `SymbolState`：常态、分、合、不定、检修、通讯中断。只影响绘制，不入库。不定态只画黄色一帧，闪烁由调用方的时钟控制。
+- `SymbolCatalog`、`SymbolCanvasDisplay`：分组、策略和库行的派生。
+
+## 颜色
+
+图元颜色从 `arp_ui` 取：墨色、合红、分绿、不定黄在 `SymbolColors`；检修与通讯中断取 `StatusColors`。电压等级配色见 `qt/src/ui/README.md`。
+
+## 源码
+
+- `include/arp/symbols/`：对外头文件。
+- `src/`：实现。`symbol_kind_info.cpp` 是种类表的唯一定义；`symbol_shapes_*.cpp` 是各类图形。
+- `tests/`：自检。

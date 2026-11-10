@@ -296,6 +296,79 @@ bool checkErrorPath(arp::ArpDb &db, QString *error) {
     return true;
 }
 
+bool expectTrue(bool ok, const char *label, QString *error) {
+    if (ok) {
+        return true;
+    }
+    *error = QString::fromUtf8("%1: 条件不成立").arg(QString::fromUtf8(label));
+    return false;
+}
+
+/* 版本 2：参数绑定与二进制往返。单引号、问号、中文、0 字节、空串、空二进制、NULL 都要分得开。 */
+bool checkBinaryAndParams(arp::ArpDb &db, QString *error) {
+    if (db.apiVersion() != 2) {
+        *error = QStringLiteral("驱动应当报告 ABI 版本 2，实际 %1").arg(db.apiVersion());
+        return false;
+    }
+    QString sqlError;
+    if (!db.exec(QStringLiteral("CREATE TABLE ABI_CHECK_SCRATCH (ID INTEGER, T TEXT, B BLOB)"),
+                 &sqlError)) {
+        *error = QStringLiteral("建临时表失败: %1").arg(sqlError);
+        return false;
+    }
+    const QString insertSql =
+        QStringLiteral("INSERT INTO ABI_CHECK_SCRATCH (ID, T, B) VALUES (?, ?, ?)");
+    QList<DbParam> first;
+    first << DbParam::integerParam(1) << DbParam::text(QString::fromUtf8("O'Brien 测试 ?"))
+          << DbParam::bytes(QByteArray::fromHex("00ff0001"));
+    QList<DbParam> second;
+    second << DbParam::integerParam(2) << DbParam::text(QString()) << DbParam::bytes(QByteArray());
+    QList<DbParam> third;
+    third << DbParam::integerParam(3) << DbParam::nullParam() << DbParam::nullParam();
+    if (!db.execParams(insertSql, first, error) || !db.execParams(insertSql, second, error)
+        || !db.execParams(insertSql, third, error)) {
+        *error = QStringLiteral("参数化写入失败: %1").arg(*error);
+        return false;
+    }
+    const QString selectSql = QStringLiteral("SELECT T, B FROM ABI_CHECK_SCRATCH WHERE ID = ?");
+    QList<DbRow> rows;
+    QList<DbParam> key;
+    key << DbParam::integerParam(1);
+    if (!db.queryRows(selectSql, key, &rows, error) || rows.size() != 1) {
+        *error = QStringLiteral("读第 1 行失败: %1").arg(*error);
+        return false;
+    }
+    if (!expectTrue(rows.at(0).at(0).isText()
+                        && rows.at(0).at(0).text() == QString::fromUtf8("O'Brien 测试 ?"),
+                    "文本原样读回", error)
+        || !expectTrue(rows.at(0).at(1).isBytes()
+                           && rows.at(0).at(1).bytes() == QByteArray::fromHex("00ff0001"),
+                       "含 0 字节的二进制原样读回", error)) {
+        return false;
+    }
+    key.clear();
+    key << DbParam::integerParam(2);
+    if (!db.queryRows(selectSql, key, &rows, error) || rows.size() != 1
+        || !expectTrue(rows.at(0).at(0).isText() && rows.at(0).at(0).text().isEmpty(),
+                       "空串是文本而不是 NULL", error)
+        || !expectTrue(rows.at(0).at(1).isBytes() && rows.at(0).at(1).bytes().isEmpty(),
+                       "空二进制是二进制而不是 NULL", error)) {
+        return false;
+    }
+    key.clear();
+    key << DbParam::integerParam(3);
+    if (!db.queryRows(selectSql, key, &rows, error) || rows.size() != 1
+        || !expectTrue(rows.at(0).at(0).isNull() && rows.at(0).at(1).isNull(), "NULL 读回为 NULL",
+                       error)) {
+        return false;
+    }
+    if (!db.exec(QStringLiteral("DROP TABLE ABI_CHECK_SCRATCH"), &sqlError)) {
+        *error = QStringLiteral("删临时表失败: %1").arg(sqlError);
+        return false;
+    }
+    return true;
+}
+
 /* 写了 password_env 而变量未设置：打开必须失败，错误信息里要有变量名。 */
 bool checkMissingPasswordVariable(const QString &driverPath,
                                   const QString &dbPath,
@@ -338,6 +411,7 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
         || !buildSchema(db, schemaPath, &error)
         || !loadFixture(db, fixturePath, &error)
         || !checkErrorPath(db, &error)
+        || !checkBinaryAndParams(db, &error)
         || !checkMissingPasswordVariable(driverPath, dbPath, iniPath, &error)) {
         return fail(error);
     }

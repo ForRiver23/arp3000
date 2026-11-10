@@ -11,7 +11,7 @@
 | L1 前置通讯 | `qt/src/protocol` `qt/src/proto_debug` `qt/src/proto_page` `qt/src/commcfg`，新建 `qt/src/front` | 规约会话跑在真实 TCP / 串口上，`arp_front` 前置进程 |
 | L2 平台运行 | `qt/src/netbus` `qt/src/rtdb` `qt/src/scada` `qt/src/standby` `qt/src/dbsync` `qt/src/dbmodify` | 跨进程实时库、真实网络总线、SCADA 进程、主备与改库同步 |
 | L3 数据配置 | `qt/src/operate` `qt/src/model` `qt/src/acquire` `qt/src/import` `qt/src/dbcfg` `qt/src/dbmaint` `qt/src/studio` `db/`，新建 `qt/src/config` | 真实库读写、配置装载库、维护工具接真库 |
-| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report`，新建 `qt/src/ui` | 单一入口 `arp_client` 的界面框架和公共样式库，接实时数据，画面/报表接真库 |
+| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report` `qt/src/ui` 的非视觉部分 | 实时数据源、挂页与权限机制、进程状态、样例站数据；**界面与显示（配色、版面、图元画法、观感）由 Opus 设计和实现**，规范见 `docs/ui/sld-style.md` |
 | L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/` 仓库根的 `.clang-format` `.editorconfig` `.gitattributes`，新建 `qt/src/core` `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
 
 ## 界面框架决定（2026-11-10 用户确认）
@@ -20,6 +20,13 @@
 - **零 QSS**：全部模块改用 Fusion + 共享 QPalette + 统一字号/间距，去掉各模块自己的 `.qss` 和 `setStyleSheet`。公共样式和公共控件放 `qt/src/ui`（库 `arp_ui`，L4 拥有）。
 - **深色监控风**：深色背景、高对比；正常/告警/检修/越限/通讯中断等状态色在 `arp_ui` 统一定义，告警色只在未复归时使用。
 - 各分道在自己的模块里删 QSS、改用 `arp_ui`；`arp_client` 的挂页接口由 L4 定义，页面本身仍归原分道。
+
+## 历史存储决定（2026-11-10 用户确认）
+
+- **登记**：`HTDAYSTORE.STOREMODE` 区分存储粒度。`STOREMODE=1` 分钟级，`STOREPERIOD` 单位为分钟；`STOREMODE=2` 秒级，`STOREPERIOD` 单位为秒。同一个点可以同时有分钟级和秒级两条登记（各自的 `ID` 就是 `HTDAYSTORE_DATA.LINKID`）。
+- **都写数据库**，以后可能迁到时序数据库：存储后端做成接口（现在是经 `arp_db` 的关系库实现），查询层与后端无关；每个后端都要通过同一套一致性测试。
+- **查询必须准确**：缺省无损——秒级按采样周期取实时库断面，值或品质变化就记一个变化点（毫秒时标、原值、品质），不做死区过滤；查询按「阶梯保持」语义还原，范围查询、某时刻取值、最大/最小/首/末/时间加权平均都可与原始数据逐点核对。
+- **清理**：提供按存储粒度和截止时间清理的接口；秒级缺省保留 3 年（可配置），分钟级缺省长期保留。
 
 ## 里程碑
 

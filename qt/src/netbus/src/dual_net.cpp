@@ -58,17 +58,50 @@ int DualNetPath::planeIndex(NetPlane plane) {
     return -1;
 }
 
+DualNetPath::Link* DualNetPath::linkAt(BusKind bus, NetPlane plane) {
+    const int busSlot = slot(bus);
+    const int planeSlot = planeIndex(plane);
+    if (busSlot < 0 || planeSlot < 0) {
+        return 0;
+    }
+    return &link_[busSlot][planeSlot];
+}
+
+const DualNetPath::Link* DualNetPath::linkAt(BusKind bus, NetPlane plane) const {
+    const int busSlot = slot(bus);
+    const int planeSlot = planeIndex(plane);
+    if (busSlot < 0 || planeSlot < 0) {
+        return 0;
+    }
+    return &link_[busSlot][planeSlot];
+}
+
+bool DualNetPath::layoutEnables(NetPlane plane) const {
+    if (plane == kNetA) {
+        return layout_ != kNetLayoutSingleB;
+    }
+    if (plane == kNetB) {
+        return layout_ != kNetLayoutSingleA;
+    }
+    return false;
+}
+
 void DualNetPath::applyLayout() {
-    const bool enableA = layout_ != kNetLayoutSingleB;
-    const bool enableB = layout_ != kNetLayoutSingleA;
     for (int bus = 0; bus < 2; ++bus) {
-        link_[bus][0].enabled = enableA;
-        link_[bus][1].enabled = enableB;
-        if (!enableA) {
-            link_[bus][0].missed = 0;
-        }
-        if (!enableB) {
-            link_[bus][1].missed = 0;
+        for (int plane = 0; plane < 2; ++plane) {
+            const NetPlane current = (plane == 0) ? kNetA : kNetB;
+            Link& candidate = link_[bus][plane];
+            const bool enabled = layoutEnables(current);
+            if (!enabled && candidate.enabled) {
+                // 被停用的链路不带着旧故障状态回来，重新启用时从干净状态开始。
+                candidate.fault = false;
+                candidate.pinned = false;
+                candidate.heard = false;
+            }
+            candidate.enabled = enabled;
+            if (!enabled) {
+                candidate.missed = 0;
+            }
         }
     }
 }
@@ -136,94 +169,91 @@ bool DualNetPath::setUseFloatIp(int value) {
     return true;
 }
 
-bool DualNetPath::keepalive(BusKind bus, NetPlane plane) {
-    const int busSlot = slot(bus);
-    const int planeSlot = planeIndex(plane);
-    if (busSlot < 0 || planeSlot < 0) {
+bool DualNetPath::noteHeard(BusKind bus, NetPlane plane) {
+    Link* candidate = linkAt(bus, plane);
+    if (candidate == 0 || !candidate->enabled) {
         return false;
     }
-    Link& link = link_[busSlot][planeSlot];
-    if (!link.enabled || link.fault) {
-        return false;
-    }
-    link.missed = 0;
-    return true;
+    candidate->heard = true;
+    candidate->missed = 0;
+    return tryRecover(candidate);
 }
 
-int DualNetPath::tick(BusKind bus) {
-    const int busSlot = slot(bus);
-    if (busSlot < 0) {
-        return 0;
-    }
-    int newly = 0;
-    for (int plane = 0; plane < 2; ++plane) {
-        Link& link = link_[busSlot][plane];
-        if (!link.enabled || link.fault) {
-            continue;
-        }
-        link.missed += 1;
-        if (link.missed >= kMissLimit) {
-            link.fault = true;
-            newly += 1;
-        }
-    }
-    if (newly > 0) {
-        recompute();
-    }
-    return newly;
-}
-
-bool DualNetPath::failPlane(NetPlane plane) {
-    const int planeSlot = planeIndex(plane);
-    if (planeSlot < 0) {
+bool DualNetPath::missTick(BusKind bus, NetPlane plane) {
+    Link* candidate = linkAt(bus, plane);
+    if (candidate == 0 || !candidate->enabled || candidate->fault) {
         return false;
     }
-    bool changed = false;
+    candidate->missed += 1;
+    return candidate->missed >= kMissLimit;
+}
+
+bool DualNetPath::setOutbound(BusKind bus, NetPlane plane, bool up) {
+    Link* candidate = linkAt(bus, plane);
+    if (candidate == 0) {
+        return false;
+    }
+    candidate->outUp = up;
+    return up && tryRecover(candidate);
+}
+
+bool DualNetPath::outboundUp(BusKind bus, NetPlane plane) const {
+    const Link* candidate = linkAt(bus, plane);
+    return candidate != 0 && candidate->outUp;
+}
+
+void DualNetPath::clearOutbound() {
     for (int bus = 0; bus < 2; ++bus) {
-        Link& link = link_[bus][planeSlot];
-        if (!link.enabled || link.fault) {
-            continue;
+        for (int plane = 0; plane < 2; ++plane) {
+            link_[bus][plane].outUp = true;
         }
-        link.fault = true;
-        changed = true;
     }
-    if (!changed) {
+}
+
+bool DualNetPath::faultLink(BusKind bus, NetPlane plane, bool pinned) {
+    Link* candidate = linkAt(bus, plane);
+    if (candidate == 0 || !candidate->enabled) {
         return false;
     }
+    if (candidate->fault) {
+        // 已经因传输原因故障时，人工切网要把它钉住，否则下一次连通会被自动恢复。
+        if (pinned) {
+            candidate->pinned = true;
+        }
+        return false;
+    }
+    candidate->fault = true;
+    candidate->pinned = pinned;
+    candidate->heard = false;
+    candidate->missed = 0;
     recompute();
     return true;
 }
 
 bool DualNetPath::recoverPlane(NetPlane plane) {
-    const int planeSlot = planeIndex(plane);
-    if (planeSlot < 0) {
-        return false;
-    }
     bool changed = false;
-    for (int bus = 0; bus < 2; ++bus) {
-        Link& link = link_[bus][planeSlot];
-        if (!link.enabled || !link.fault) {
+    const BusKind buses[2] = {kBusTcp, kBusUdp};
+    for (int i = 0; i < 2; ++i) {
+        Link* candidate = linkAt(buses[i], plane);
+        if (candidate == 0 || !candidate->enabled) {
             continue;
         }
-        link.fault = false;
-        link.missed = 0;
-        changed = true;
+        if (candidate->fault || candidate->pinned) {
+            candidate->fault = false;
+            candidate->pinned = false;
+            candidate->missed = 0;
+            changed = true;
+        }
     }
-    if (!changed) {
-        return false;
+    if (changed) {
+        recompute();
     }
-    recompute();
-    return true;
+    return changed;
 }
 
 bool DualNetPath::busPlaneUp(BusKind bus, NetPlane plane) const {
-    const int busSlot = slot(bus);
-    const int planeSlot = planeIndex(plane);
-    if (busSlot < 0 || planeSlot < 0) {
-        return false;
-    }
-    const Link& link = link_[busSlot][planeSlot];
-    return link.enabled && !link.fault;
+    const Link* candidate = linkAt(bus, plane);
+    return candidate != 0 && candidate->enabled && !candidate->fault;
 }
 
 bool DualNetPath::linkUp(BusKind bus) const {
@@ -237,8 +267,22 @@ void DualNetPath::sendMask(BusKind bus, bool* useA, bool* useB) const {
     if (useA == 0 || useB == 0) {
         return;
     }
-    *useA = busPlaneUp(bus, kNetA);
-    *useB = busPlaneUp(bus, kNetB);
+    *useA = busPlaneUp(bus, kNetA) && outboundUp(bus, kNetA);
+    *useB = busPlaneUp(bus, kNetB) && outboundUp(bus, kNetB);
+}
+
+bool DualNetPath::tryRecover(Link* candidate) {
+    // 人工切网不自动恢复。传输原因的故障要等套接字连通且收过对端的帧。
+    if (!candidate->enabled || !candidate->fault || candidate->pinned) {
+        return false;
+    }
+    if (!candidate->outUp || !candidate->heard) {
+        return false;
+    }
+    candidate->fault = false;
+    candidate->missed = 0;
+    recompute();
+    return true;
 }
 
 DualNetStatus DualNetPath::status() const {

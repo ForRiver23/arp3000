@@ -8,7 +8,9 @@
 namespace arp {
 namespace netbus {
 
-// 进程间收发。管理、TCP、UDP 三路都用内存队列模拟，不打开套接字。
+// 进程间收发。管理总线始终是进程内队列。TCP、UDP 两路在 startTransport 之后走真实套接字：
+// 每个平面各一组，TCP 用 QTcpServer / QTcpSocket，UDP 用 QUdpSocket。未启动传输时两路仍用
+// 进程内队列模拟，行为与之前一致。
 //
 // 启动关系：先 netbusmng、nb_tcp、nb_udp，再由实时库拉起业务。
 // 构造 NetBus 时登记这三个进程，并对 nb_tcp、nb_udp 做 A/B 双通道建连。
@@ -16,7 +18,9 @@ namespace netbus {
 //
 // 双网是默认，不是可选项。A/B 地址同时生效，两平面并行收发。
 // A 或 B 单网故障时切到另一平面，已入队的报文继续可收，链路不断。
-// 单网退化通过 setLayout 配置。保活超时与 failNet 走同一条故障切换。
+// 单网退化通过 setLayout 配置。保活超时、套接字断开与 failNet 走同一条故障入口：
+// 搬走排队报文、更新卡与占用状态。人工 failNet 之后不会自动恢复，要调用 recoverNet；
+// 保活超时与套接字断开导致的故障，在套接字重新连通且收到对端帧之后自动恢复。
 // 每个数据平面按 CFGCOMMPORT.BOUNDNET 绑定，地址只保留字段名，不写节点 IP。
 //
 // 不做完整主备选举。HOSTSLAVEPROP、MAINSLAVESTATUS 只保存主备模块写入的值，
@@ -24,6 +28,14 @@ namespace netbus {
 // 及 CARD1YXID、CARD2YXID 对应遥信，RTUNITINFO 的 ACHANNELUSINGYXID、
 // BCHANNELUSINGYXID 对应占用值，SYSINFOTABLE 的 NETMODE、ANETYXID、BNETYXID。
 // 不新造表，不新造列，不新建规约类。
+//
+// 真实传输：同一平面的 TCP 与 UDP 共用一个端口号（两者端口空间互不相干）。
+// 同一报文经 A、B 两平面各发一份，接收端按发送序号去重，只交付一次。
+
+// 心跳周期的缺省值与允许范围，单位毫秒。超时为 keepaliveMissLimit() 个周期。
+const int kDefaultHeartbeatMs = 500;
+const int kHeartbeatMsMin = 20;
+const int kHeartbeatMsMax = 60000;
 
 enum BusKind {
     kBusManagement = 0,
@@ -184,6 +196,45 @@ struct Message {
     }
 };
 
+// 一个平面的真实地址。字段名对应导出里已有的列，取值由配置装载给出。
+// 地址列是 VARCHAR2，这里也用字符串，由传输层解析。
+struct PlaneAddress {
+    bool configured;
+    QString localAddress;  // 对应 CFGCOMMPORT.PARANETADDR（A）、PARANETADDRB（B）
+    int localPort;         // 对应 CFGCOMMPORT.PARANETPORT
+    QString peerAddress;   // 对应 RTNODEINFO.NODEIP1（A）、NODEIP2（B）
+    int peerPort;          // 对应对端节点端口表的 PARANETPORT
+
+    PlaneAddress()
+        : configured(false)
+        , localPort(0)
+        , peerPort(0) {
+    }
+};
+
+// 真实传输参数。planes 按 NetPlane 下标排列。平面是否打开还要看 setLayout 的单双网配置。
+struct TransportParams {
+    PlaneAddress planes[2];
+    int heartbeatMs;
+
+    TransportParams()
+        : heartbeatMs(kDefaultHeartbeatMs) {
+    }
+};
+
+// 某个（总线, 平面）的收发计数，供通讯监视与自检使用。
+struct LinkCounters {
+    unsigned long long sent;        // 写出的数据帧数
+    unsigned long long received;    // 收到的数据帧数（去重之前）
+    unsigned long long duplicates;  // 收到后被去重丢弃的数据帧数
+
+    LinkCounters()
+        : sent(0)
+        , received(0)
+        , duplicates(0) {
+    }
+};
+
 // 节点双网与主备角色的内存快照。列名都来自已有表。
 struct DualNetStatus {
     bool roleSet;
@@ -276,15 +327,34 @@ public:
     bool setLayout(NetLayout layout);
     bool setUseFloatIp(int value);
 
+    // 收到对端帧时调用：保活计数清零；故障链路满足条件时自动恢复。返回链路当前是否可用。
     bool keepalive(BusKind bus, NetPlane plane);
+    // 未启动真实传输时由调用方按保活周期调用，返回本次新超时的平面数。
+    // 启动真实传输后保活由内部定时器推进，本函数返回 0。
     int tickKeepalive(BusKind bus);
+    // 人工切网：两路总线的该平面都故障，不会被自动恢复。
     bool failNet(NetPlane plane);
+    // 人工恢复：清除人工切网与故障标记。
     bool recoverNet(NetPlane plane);
 
     bool planeUp(BusKind bus, NetPlane plane) const;
     bool linkUp(BusKind bus) const;
     DualNetStatus status() const;
     bool roleAgreesWithDualNet() const;
+
+    // 真实传输。需在创建 NetBus 的线程内调用：套接字与定时器归该线程，靠它的事件循环派发。
+    // 只对 TCP、UDP 两路生效。单双网布局要求打开的平面必须配置了可用地址，缺一个就整体拒绝启动。
+    // 收发两端都要 registerProcess 登记进程名；接收端只投递给本机已登记的进程。
+    bool startTransport(const TransportParams& params);
+    void stopTransport();
+    bool transportRunning() const;
+    // 物理拔插某个平面的全部套接字，用于检修和拔网线演示。拔出后不自动重连，插回后自动重连。
+    bool disconnectPlane(NetPlane plane);
+    bool connectPlane(NetPlane plane);
+    // 套接字层面是否已连通，诊断用。与逻辑平面状态 planeUp 分开：保活超时时套接字可能仍连着。
+    // UDP 没有连接，这里表示套接字已绑定。
+    bool transportConnected(BusKind bus, NetPlane plane) const;
+    LinkCounters linkCounters(BusKind bus, NetPlane plane) const;
 
     bool send(const QString& fromProcess,
               const QString& toProcess,

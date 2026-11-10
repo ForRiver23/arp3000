@@ -3,10 +3,12 @@
 
 #include "front_tables.h"
 #include "history_tables.h"
+#include "sysinfo_types.h"
 #include "primary_equipment.h"
 #include "signal_calc.h"
 #include "unit_device.h"
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -46,6 +48,13 @@ struct TimeColumn {
     QDateTime Row::*field;
 };
 
+/* 二进制列：模型里是 QByteArray。版本 2 的 ABI 按原始字节传出，0 字节不截断。 */
+template <typename Row>
+struct BlobColumn {
+    const char *name;
+    QByteArray Row::*field;
+};
+
 /*
  * 一张表的装载规格。SELECT 的列顺序固定为：整数、实数、文本、时间。
  * 解码时按同一顺序取值，所以 selectColumns() 和解码不会错位。
@@ -58,10 +67,12 @@ struct TableSpec {
     std::vector<RealColumn<Row>> reals;
     std::vector<TextColumn<Row>> texts;
     std::vector<TimeColumn<Row>> times;
+    std::vector<BlobColumn<Row>> blobs;
 
     int columnCount() const
     {
-        return static_cast<int>(ints.size() + reals.size() + texts.size() + times.size());
+        return static_cast<int>(ints.size() + reals.size() + texts.size() + times.size()
+                                + blobs.size());
     }
 
     QStringList selectColumns() const
@@ -79,6 +90,9 @@ struct TableSpec {
         for (std::size_t i = 0; i < times.size(); ++i) {
             names << QString::fromLatin1(times[i].name);
         }
+        for (std::size_t i = 0; i < blobs.size(); ++i) {
+            names << QString::fromLatin1(blobs[i].name);
+        }
         return names;
     }
 };
@@ -94,6 +108,7 @@ TableSpec<arp::RTPOWER> rtPowerSpec();
 TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec();
 TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec();
 TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec();
+TableSpec<arp::SYSINFOTABLE> sysInfoSpec();
 
 } // namespace config
 } // namespace arp

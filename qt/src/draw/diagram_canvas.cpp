@@ -1,6 +1,7 @@
 #include "diagram_canvas.h"
 
-#include "symbol_kind.h"
+#include "arp/symbols/symbol_kind.h"
+#include "sig_type.h"
 #include "symbol_painter.h"
 
 #include <QMouseEvent>
@@ -98,7 +99,7 @@ QRectF DiagramCanvas::itemRect(const Item& item) const {
                    picture.top() + picture.height() * item.y / 1000.0);
     qreal width = 0;
     qreal height = 0;
-    if (item.graType == draw::GraBusbar) {
+    if (item.graType == arp::symbols::SymbolKindBusbar) {
         width = picture.width() * 0.78;
         height = picture.height() * 0.05;
         if (height < 8.0) {
@@ -120,7 +121,7 @@ QRectF DiagramCanvas::itemRect(const Item& item) const {
 void DiagramCanvas::paintSymbol(QPainter* painter, const Item& item, const QRectF& box) const {
     const QString name = QString::fromUtf8(item.name.data(), static_cast<int>(item.name.size()));
     QString hint;
-    if (item.graId == draw::kGraRemoteControl) {
+    if (item.graId == arp::symbols::SymbolKindRemoteControl) {
         hint = tr("仅形状与绑定，不执行");
     }
     if (draw::SymbolPainter::paintCatalog(painter, box, item.graId, name, hint)) {

@@ -6,6 +6,7 @@
 
 // 图符库元数据列定义，与 db/ghlxagc-scada/source/oracle_structure.sql 一致。
 // 仅用 SYMBOLFILEINFO、SYMBOLGRPINFO、SYMBOLGRPPOLICYINFO、STDEQUIPTYPE 已有列；不扩展 DDL。
+// 数据库导出里没有这些表的数据行，取值以 symbol_kind.h 的种类编号为准。
 
 namespace arp
 {

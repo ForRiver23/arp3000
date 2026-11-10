@@ -1,7 +1,8 @@
 #ifndef ARP_SYMBOLS_SYMBOL_CATALOG_H
 #define ARP_SYMBOLS_SYMBOL_CATALOG_H
 
-#include "symbol_tables.h"
+#include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_tables.h"
 
 #include <QCoreApplication>
 #include <QList>
@@ -12,7 +13,8 @@ namespace arp
 namespace symbols
 {
 
-// 内置行业一次图元与新能源图元分组、命名及元数据目录（无画布、无绑点、无导入）。
+// 内置图元目录：分组、策略、STDEQUIPTYPE 与 SYMBOLFILEINFO 的缺省行。全部行由 SymbolKindTable 派生，
+// 种类定义只在 symbol_kind_info.cpp 一处。无画布、无绑点、无导入。
 // 界面文案走 tr()（源字符串为英文，译文由 studio 的 qt/i18n/ 维护）。
 // GRANAME、EQUIPTYPENAME 等描述列由调用方原样展示，不经 tr、不建翻译表。
 class SymbolCatalog
