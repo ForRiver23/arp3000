@@ -136,9 +136,15 @@ bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
     if (!config::ConfigLoader().load(db, &snapshot, error)) {
         return false;
     }
+    // 遥控确认超时取自 SYSINFOTABLE.OPERTIMEOUT（秒）；没有系统参数行时用缺省值。
+    qint64 seconds = 0;
+    const int timeoutMs = config::operateTimeoutSeconds(snapshot, &seconds)
+        ? static_cast<int>(seconds * 1000)
+        : kDefaultOperTimeoutMs;
     QVector<PortConfig> result;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
         result.append(portConfigOf(snapshot, snapshot.ports.at(i).row));
+        result.last().controlTimeoutMs = timeoutMs;
     }
     *ports = result;
     return true;
