@@ -7,6 +7,9 @@ project(arp3000 LANGUAGES CXX)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
+# 编译器选项放在目标之前，子目录才能继承。MSVC 与 GCC/Clang 在该文件里分开。
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/compiler_flags.cmake")
+
 add_executable(arp3000 src/main.cpp)
 target_link_libraries(arp3000 Qt5::Core)
 
