@@ -64,6 +64,10 @@ private:
     void writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
     void answerGeneralInterrogation(int index, quint8 qoi);
     void handleCommand(int index, const protocol::Iec104SlaveCommand& command);
+    void forwardSoe(qint64 now);
+    void resendSoePoints(qint64 now);
+    void sendChangeToStarted(const protocol::Iec104SlavePoint& point, qint64 now);
+    const PointBinding* findSoePoint(qint64 signalId) const;
 
     PortConfig m_config;
     rtdb::RtdbMng* m_db;
@@ -73,6 +77,8 @@ private:
     QVector<PointState> m_states;
     // 子站会话用的端口：与配置相同，但 PARANETPORT 是实际监听的端口（配置为 0 时由系统选）。
     protocol::CommPortLink m_sessionPort;
+    // SOE 的只读游标：start 时定在末尾，之后只读新记录，不消费 scada 的 SOE 队列。
+    rtdb::QueueCursor m_soeCursor;
 };
 
 }  // namespace front

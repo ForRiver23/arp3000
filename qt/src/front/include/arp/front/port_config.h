@@ -25,8 +25,9 @@ struct PointBinding {
     protocol::PointRole role;  // RoleDigital 为遥信，RoleAnalog 为遥测
     int pointId;               // IEC 104 为信息体地址 POINTID；Modbus 为通道号 SEQINNODE
     qint64 signalId;           // 遥信为 YXSIGNALID，遥测为 YCSIGNALID
+    bool soeTransfer;          // 遥信是否转发 SOE（转发表 YXSOETRANSFER 为真），只对遥信有效
 
-    PointBinding() : role(protocol::RoleNone), pointId(0), signalId(0) {}
+    PointBinding() : role(protocol::RoleNone), pointId(0), signalId(0), soeTransfer(false) {}
 };
 
 // 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。

@@ -161,6 +161,7 @@ arp::front::PortConfig forwardConfig()
     digital.role = arp::protocol::RoleDigital;
     digital.pointId = kDigitalIoa;
     digital.signalId = kDigitalSignal;
+    digital.soeTransfer = true;
     config.points.append(digital);
 
     arp::front::ControlBinding control;
@@ -279,6 +280,48 @@ bool runCheck()
         return fail("遥测变化没有以 COT 3 上送");
     }
     arp::front::writeStdout(QStringLiteral("forward: change reported with COT 3, analog 13.0\n"));
+
+    // 3b. SOE：转发 SOE 的遥信变位，经 SOE 队列以带时标的单点（M_SP_TB_1，COT 3）上送，时标与 SOE 记录一致。
+    const qint64 soeTag = QDateTime::currentMSecsSinceEpoch();
+    arp::rtdb::SoeValue soe = arp::rtdb::SoeValue();
+    soe.YXSIGNALID = kDigitalSignal;
+    soe.REALVALUE = 1.0;
+    soe.CURRENTTIMETAG = soeTag;
+    if (db.writeSoe(soe) != arp::rtdb::kOk) {
+        return fail("写入 SOE 记录失败");
+    }
+    const auto soeSent = [&master, soeTag]() {
+        const QVector<arp::protocol::Iec104Apdu> &list = master.apdus();
+        for (int i = 0; i < list.size(); ++i) {
+            const arp::protocol::Iec104Apdu &apdu = list.at(i);
+            if (apdu.format == arp::protocol::Iec104FormatI && apdu.typeId == arp::protocol::M_SP_TB_1
+                && apdu.cot == kCotSpontaneous && apdu.pointId == kDigitalIoa && apdu.hasTime
+                && apdu.absoluteTime.toMSecsSinceEpoch() == soeTag) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!pumpUntil(soeSent, kWaitMs)) {
+        return fail("SOE 没有以带时标的单点（M_SP_TB_1）上送");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: SOE sent as M_SP_TB_1 with the record's time tag\n"));
+
+    // 3c. SOE 游标落后：写记录不读，把 SOE 队列写满并被覆盖，游标读到跳过条数；写日志，并对 SOE 转发点补发断面。
+    const int snapshotBefore = countI(master.apdus(), arp::protocol::M_SP_NA_1, kDigitalIoa, kCotSpontaneous, false);
+    for (int i = 0; i < 70; ++i) {
+        soe.CURRENTTIMETAG = soeTag + i + 1;
+        db.writeSoe(soe);
+        arp::rtdb::SoeValue drained = arp::rtdb::SoeValue();
+        db.popSoe(&drained);
+    }
+    if (!pumpUntil([&master, snapshotBefore]() {
+            return countI(master.apdus(), arp::protocol::M_SP_NA_1, kDigitalIoa, kCotSpontaneous, false)
+                > snapshotBefore;
+        }, kWaitMs)) {
+        return fail("SOE 游标落后后没有对 SOE 转发点补发断面");
+    }
+    arp::front::writeStdout(QStringLiteral("forward: SOE cursor lost, snapshot of SOE point resent\n"));
 
     // 4. 遥控选择：确认，并写一条选择阶段的命令进命令队列。
     const int confirmBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
