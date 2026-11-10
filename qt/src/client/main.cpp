@@ -9,7 +9,7 @@ int main(int argc, char **argv)
 {
     QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("arp_run_demo"));
+    app.setApplicationName(QStringLiteral("arp_client"));
     run_palette::apply(&app);
 
     const QStringList args = app.arguments();
@@ -18,7 +18,8 @@ int main(int argc, char **argv)
             return runMainProgramCheck();
         }
         if (args.at(i) == QLatin1String("--help")) {
-            QTextStream(stdout) << QStringLiteral("用法：arp_run_demo [--check]\n");
+            QTextStream(stdout) << QStringLiteral("用法：arp_client [--check]\n"
+                                                  "  --check  离屏自检，通过返回 0\n");
             return 0;
         }
     }

@@ -26,3 +26,8 @@ void SldView::loadSampleStation()
     arp::canvas::MockCanvasData::fillSampleDocument(&m_document);
     m_scene->setDocument(&m_document);
 }
+
+int SldView::itemCount() const
+{
+    return m_scene != 0 ? m_scene->items().size() : 0;
+}

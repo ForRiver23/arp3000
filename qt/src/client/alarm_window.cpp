@@ -62,45 +62,34 @@ bool AlarmWindow::hasUnrestored() const
 
 void AlarmWindow::loadSampleAlarms()
 {
-    m_table->setRowCount(0);
-    struct Row {
-        const char *object;
-        const char *event;
-        int unrestored;
-        const char *value;
-    };
-    const Row rows[] = {
-        {"线路电流", "越上限", 1, "▲ 420 安"},
-        {"10 千伏 I 母电压", "越下限", 1, "▼ 9.6 千伏"},
-        {"系统频率", "越上限", 0, "50.0 赫兹"},
-    };
-    const int count = int(sizeof(rows) / sizeof(rows[0]));
-    m_table->setRowCount(count);
-    for (int i = 0; i < count; ++i) {
-        const bool open = rows[i].unrestored == 1;
-        QTableWidgetItem *object = new QTableWidgetItem(tr(rows[i].object));
-        QTableWidgetItem *event = new QTableWidgetItem(tr(rows[i].event));
-        QTableWidgetItem *state = new QTableWidgetItem(open ? tr("未复归") : tr("已恢复"));
-        QTableWidgetItem *value = new QTableWidgetItem(tr(rows[i].value));
-        state->setData(Qt::UserRole, rows[i].unrestored);
-        if (open) {
-            const QColor bg = QString::fromUtf8(rows[i].event).contains(QString::fromUtf8("下限"))
-                                  ? run_palette::lowBg()
-                                  : run_palette::alarmBg();
-            const QColor fg = QString::fromUtf8(rows[i].event).contains(QString::fromUtf8("下限"))
-                                  ? run_palette::lowFg()
-                                  : run_palette::alarmFg();
-            event->setBackground(bg);
-            event->setForeground(fg);
-            state->setBackground(bg);
-            state->setForeground(fg);
-            value->setBackground(bg);
-            value->setForeground(fg);
-        }
-        m_table->setItem(i, 0, object);
-        m_table->setItem(i, 1, event);
-        m_table->setItem(i, 2, state);
-        m_table->setItem(i, 3, value);
-    }
+    /* 内存样例。中文源串必须写成 tr() 字面量，lupdate 才能抽取。 */
+    m_table->setRowCount(3);
+    setSampleRow(0, tr("线路电流"), tr("越上限"), true, false, tr("▲ 420 安"));
+    setSampleRow(1, tr("10 千伏 I 母电压"), tr("越下限"), true, true, tr("▼ 9.6 千伏"));
+    setSampleRow(2, tr("系统频率"), tr("越上限"), false, false, tr("50.0 赫兹"));
     m_table->resizeColumnsToContents();
+}
+
+void AlarmWindow::setSampleRow(int row, const QString &object, const QString &event,
+                               bool open, bool low, const QString &value)
+{
+    QTableWidgetItem *objectItem = new QTableWidgetItem(object);
+    QTableWidgetItem *eventItem = new QTableWidgetItem(event);
+    QTableWidgetItem *stateItem = new QTableWidgetItem(open ? tr("未复归") : tr("已恢复"));
+    QTableWidgetItem *valueItem = new QTableWidgetItem(value);
+    stateItem->setData(Qt::UserRole, open ? 1 : 0);
+    if (open) {
+        const QColor bg = low ? run_palette::lowBg() : run_palette::alarmBg();
+        const QColor fg = low ? run_palette::lowFg() : run_palette::alarmFg();
+        eventItem->setBackground(bg);
+        eventItem->setForeground(fg);
+        stateItem->setBackground(bg);
+        stateItem->setForeground(fg);
+        valueItem->setBackground(bg);
+        valueItem->setForeground(fg);
+    }
+    m_table->setItem(row, 0, objectItem);
+    m_table->setItem(row, 1, eventItem);
+    m_table->setItem(row, 2, stateItem);
+    m_table->setItem(row, 3, valueItem);
 }

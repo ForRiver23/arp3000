@@ -229,7 +229,7 @@ bool RunWindow::loginWith(const QString &personName, const QString &password, QS
 {
     const QString name = personName.trimmed();
     const bool needPassword = name == tr("值班员");
-    if (name != tr("维护") && name != tr("监视") && name != tr("值班员")) {
+    if (name != tr("维护") && name != tr("监视") && !needPassword) {
         if (error != 0) {
             *error = tr("用户不存在");
         }
@@ -241,11 +241,21 @@ bool RunWindow::loginWith(const QString &personName, const QString &password, QS
         }
         return false;
     }
-    if (needPassword && password != QStringLiteral("1234")) {
-        if (error != 0) {
-            *error = tr("口令不正确");
+    if (needPassword) {
+        /* 内存样例的口令不进仓库，只从环境变量给；M3 接 CFGSYSUSER 后删除这一段。 */
+        const QString sample = QString::fromLocal8Bit(qgetenv("ARP_CLIENT_SAMPLE_PASSWORD"));
+        if (sample.isEmpty()) {
+            if (error != 0) {
+                *error = tr("值班员口令未配置：请设置环境变量 ARP_CLIENT_SAMPLE_PASSWORD");
+            }
+            return false;
         }
-        return false;
+        if (password != sample) {
+            if (error != 0) {
+                *error = tr("口令不正确");
+            }
+            return false;
+        }
     }
     m_loggedIn = true;
     m_userName = name;

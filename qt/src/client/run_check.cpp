@@ -1,13 +1,17 @@
 #include "run_check.h"
 
 #include "run_window.h"
+#include "sld_view.h"
 
 #include "realtime_page.h"
 
 #include <QApplication>
+#include <QColor>
 #include <QDialog>
 #include <QLabel>
+#include <QPalette>
 #include <QPushButton>
+#include <QStringList>
 #include <QTabWidget>
 #include <cstdio>
 
@@ -31,8 +35,12 @@ int runMainProgramCheck()
     if (window.windowTitle() != QObject::tr("主接线图")) {
         return fail(QObject::tr("启动后不是主接线图"));
     }
-    if (window.findChild<QWidget *>(QStringLiteral("sld.view")) == 0) {
+    const SldView *sld = window.findChild<SldView *>(QStringLiteral("sld.view"));
+    if (sld == 0) {
         return fail(QObject::tr("缺少主接线图"));
+    }
+    if (sld->itemCount() <= 0) {
+        return fail(QObject::tr("主接线图没有图元"));
     }
     const QList<QDialog *> dialogs = window.findChildren<QDialog *>();
     for (int i = 0; i < dialogs.size(); ++i) {

@@ -113,3 +113,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/realtime/CMakeLists.txt)
     add_subdirectory(src/realtime)
 endif()
+
+# 运行主程序 arp_client 链 arp_canvas 与 arp_realtime，必须排在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/client/CMakeLists.txt)
+    add_subdirectory(src/client)
+endif()

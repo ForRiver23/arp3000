@@ -15,6 +15,9 @@ public:
     void loadSampleAlarms();
 
 private:
+    void setSampleRow(int row, const QString &object, const QString &event,
+                      bool open, bool low, const QString &value);
+
     QTableWidget *m_table;
 };
 

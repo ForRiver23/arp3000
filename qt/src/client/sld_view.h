@@ -13,6 +13,7 @@ class SldView : public QWidget {
 public:
     explicit SldView(QWidget *parent = 0);
     void loadSampleStation();
+    int itemCount() const;
 
 private:
     arp::canvas::CanvasDocument m_document;
