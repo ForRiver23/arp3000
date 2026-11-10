@@ -66,19 +66,22 @@ ready_text=ARP_READY         ; 子进程 stdout 出现这一行即就绪
 协议（UTF-8，LF）：
 
 ```text
-arp_launcher_status 1
-<进程名>\t<状态>\t<重启次数>\t<运行毫秒>\t<上次退出码>\t<原因>
+arp_launcher_status 2
+<进程名>\t<状态>\t<进程号>\t<重启次数>\t<运行毫秒>\t<上次退出码>\t<原因>
 ...
 end
 ```
 
+- `进程号`：仅 `starting`、`ready` 且进程确实在运行时是正整数，其余为 `-`。
 - `状态`：`pending`（未启动）、`starting`（已拉起，未就绪）、`ready`（就绪）、`restarting`（等退避）、`failed`（超限）、`stopped`（已停止）、`blocked`（上游失败）。
 - `运行毫秒`：仅 `starting`、`ready` 时非零。
 - `上次退出码`：从未退出过为 `-`；启动失败记为 `-1`。
 - `原因`：没有时为 `-`。
 - 进程顺序与配置里的段顺序一致（按段名排序）。
 
-客户端：`arp::launcher::readStatus(name, timeoutMs, &lines, &error)`，`lines` 每行一个进程，格式同上，不含协议头和 `end`。
+客户端：`arp::launcher::readStatus(name, timeoutMs, &lines, &error)`，`lines` 每行一个进程，格式同上，不含协议头和 `end`。读取时同时接受版本 1 的快照（`arp_launcher_status 1`，没有进程号字段）：读出来统一成版本 2 的字段，进程号补 `-`。
+
+版本变更记录：版本 1 → 2：每行加进程号字段（第三列）。
 
 L4 的 `ProcessStatusSource` 按这个协议取数即可。字段的名字和顺序如果要改，先改这里，再改 `Launcher::statusLines`。
 

@@ -1,10 +1,11 @@
 // 进程状态查询：本地套接字（Linux 上是 Unix 域套接字，Windows 上是命名管道）。
 //
 // 只读：客户端连上来，服务端写一份快照然后断开，客户端不能发命令。
-// 协议（UTF-8 文本，LF 换行）：
-//   arp_launcher_status 1
-//   <Launcher::statusLines() 的每一行>
+// 协议版本 2（UTF-8 文本，LF 换行）：
+//   arp_launcher_status 2
+//   <Launcher::statusLines() 的每一行：name state pid restarts uptime_ms last_exit reason>
 //   end
+// readStatus 同时接受版本 1（没有 pid 字段），读出来统一成版本 2 的字段，pid 为 "-"。
 // 套接字名由调用方决定。正式运行用配置里的 status_name；自检必须用每次运行唯一的名字，
 // 见 CLAUDE.md「自检隔离」。
 

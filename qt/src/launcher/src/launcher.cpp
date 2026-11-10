@@ -13,6 +13,10 @@ namespace launcher {
 namespace {
 
 const char kLauncherLogName[] = "arp_launcher.log";
+
+// 子进程的进程号。Qt 5.15 的 processId() 在各平台都返回 qint64（Windows 上就是 PROCESS_INFORMATION
+// 的 dwProcessId），这里只做一次显式转换。
+qint64 pidOf(const QProcess *process) { return static_cast<qint64>(process->processId()); }
 // 终止后的 kill 等待时间。kill 之后进程必然结束，这里只是防止永远阻塞。
 const int kKillWaitMs = 5000;
 
@@ -455,9 +459,12 @@ QStringList Launcher::statusLines() const {
         const bool running =
             rt->state == ProcessState::Starting || rt->state == ProcessState::Ready;
         const qint64 uptime = running ? now - rt->startedAt : 0;
+        const bool hasProcess =
+            running && rt->process != nullptr && rt->process->state() != QProcess::NotRunning;
         QStringList fields;
-        fields << rt->spec.name << stateName(rt->state) << QString::number(rt->restarts)
-               << QString::number(uptime)
+        fields << rt->spec.name << stateName(rt->state)
+               << (hasProcess ? QString::number(pidOf(rt->process)) : QStringLiteral("-"))
+               << QString::number(rt->restarts) << QString::number(uptime)
                << (rt->hasExited ? QString::number(rt->lastExit) : QStringLiteral("-"))
                << (rt->reason.isEmpty() ? QStringLiteral("-") : rt->reason);
         lines.append(fields.join(QStringLiteral("\t")));

@@ -23,7 +23,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QByteArray>
 #include <QEventLoop>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QRandomGenerator>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -163,6 +166,15 @@ void scenarioOrderAndStop(Tally *tally, const QString &logDir) {
         20000);
     expect(tally, allReady, QStringLiteral("场景A：三个进程都就绪"));
 
+    // 运行中的进程有进程号（大于 0），停止后不再有。
+    const QStringList runningLines = launcher.statusLines();
+    bool allHavePid = runningLines.size() == 3;
+    for (int i = 0; allHavePid && i < runningLines.size(); ++i) {
+        const QStringList fields = runningLines.at(i).split(QLatin1Char('\t'));
+        allHavePid = fields.size() == 7 && fields.at(2).toLongLong() > 0;
+    }
+    expect(tally, allHavePid, QStringLiteral("场景A：运行中的进程状态行带正的进程号"));
+
     QStringList events = launcher.events();
     expect(tally,
            before(events, QStringLiteral("start alpha"), QStringLiteral("start beta")) &&
@@ -244,15 +256,63 @@ void scenarioCrashAndFail(Tally *tally, const QString &logDir) {
     if (lines.size() == 2) {
         const QStringList xFields = lines.at(0).split(QLatin1Char('\t'));
         const QStringList yFields = lines.at(1).split(QLatin1Char('\t'));
+        // 版本 2 字段：name state pid restarts uptime_ms last_exit reason。
         expect(tally,
-               xFields.size() == 6 && xFields.at(0) == QStringLiteral("xcrash") &&
+               xFields.size() == 7 && xFields.at(0) == QStringLiteral("xcrash") &&
                    xFields.at(1) == QStringLiteral("failed") &&
-                   xFields.at(2) == QStringLiteral("2") && xFields.at(4) == QStringLiteral("3"),
-               QStringLiteral("场景B：xcrash 快照：failed，重启 2 次，最后退出码 3"));
+                   xFields.at(2) == QStringLiteral("-") && xFields.at(3) == QStringLiteral("2") &&
+                   xFields.at(5) == QStringLiteral("3"),
+               QStringLiteral("场景B：xcrash 快照：failed、无进程号、重启 2 次、最后退出码 3"));
         expect(tally,
-               yFields.size() == 6 && yFields.at(0) == QStringLiteral("ydown") &&
-                   yFields.at(1) == QStringLiteral("blocked"),
-               QStringLiteral("场景B：ydown 快照：blocked"));
+               yFields.size() == 7 && yFields.at(0) == QStringLiteral("ydown") &&
+                   yFields.at(1) == QStringLiteral("blocked") &&
+                   yFields.at(2) == QStringLiteral("-"),
+               QStringLiteral("场景B：ydown 快照：blocked、无进程号"));
+    }
+}
+
+// 场景 C：读取器兼容版本 1 的快照。本地服务端只回放一份固定的版本 1 文本。
+void scenarioV1Compat(Tally *tally) {
+    const QString socketName = QStringLiteral("arp_launcher_run_check_v1_%1_%2")
+                                   .arg(QCoreApplication::applicationPid())
+                                   .arg(QRandomGenerator::global()->generate());
+    QLocalServer::removeServer(socketName);
+    QLocalServer server;
+    expect(tally, server.listen(socketName),
+           QStringLiteral("场景C：监听套接字 ") + server.errorString());
+    const QByteArray v1Snapshot = QByteArrayLiteral(
+        "arp_launcher_status 1\n"
+        "alpha\tready\t0\t10\t-\t-\n"
+        "end\n");
+    QObject::connect(&server, &QLocalServer::newConnection, [&server, v1Snapshot]() {
+        while (server.hasPendingConnections()) {
+            QLocalSocket *socket = server.nextPendingConnection();
+            socket->write(v1Snapshot);
+            socket->disconnectFromServer();
+            QObject::connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        }
+    });
+
+    std::atomic<bool> finished(false);
+    bool readOk = false;
+    QStringList lines;
+    QString readError;
+    std::thread client([&]() {
+        readOk = arp::launcher::readStatus(socketName, 10000, &lines, &readError);
+        finished = true;
+    });
+    waitUntil([&finished]() { return finished.load(); }, 20000);
+    client.join();
+
+    expect(tally, readOk && lines.size() == 1,
+           QStringLiteral("场景C：读取版本 1 快照 ") + readError);
+    if (readOk && lines.size() == 1) {
+        const QStringList fields = lines.at(0).split(QLatin1Char('\t'));
+        expect(tally,
+               fields.size() == 7 && fields.at(0) == QStringLiteral("alpha") &&
+                   fields.at(1) == QStringLiteral("ready") && fields.at(2) == QStringLiteral("-") &&
+                   fields.at(3) == QStringLiteral("0") && fields.at(4) == QStringLiteral("10"),
+               QStringLiteral("场景C：版本 1 的行补上进程号 '-'，统一成 7 个字段"));
     }
 }
 
@@ -282,6 +342,7 @@ int main(int argc, char *argv[]) {
     }
     scenarioOrderAndStop(&tally, QDir(dir.path()).filePath(QStringLiteral("order")));
     scenarioCrashAndFail(&tally, QDir(dir.path()).filePath(QStringLiteral("crash")));
+    scenarioV1Compat(&tally);
 
     std::cout << "arp_launcher_run_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
               << " 项\n";
