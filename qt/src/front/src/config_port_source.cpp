@@ -67,23 +67,6 @@ protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
     return binding;
 }
 
-// 点号按规约取：IEC 104 为 POINTID，IEC 103 为 FUN、INF 合成的 iec103PointKey，其余为 SEQINNODE。
-PointBinding pointOf(protocol::PointRole role, PortKind kind, qint64 pointId, qint64 seqInNode,
-                     qint64 fun, qint64 inf, qint64 signalId)
-{
-    PointBinding point;
-    point.role = role;
-    if (kind == PortKind::Iec104) {
-        point.pointId = static_cast<int>(pointId);
-    } else if (kind == PortKind::Iec103) {
-        point.pointId = iec103PointKey(fun, inf);
-    } else {
-        point.pointId = static_cast<int>(seqInNode);
-    }
-    point.signalId = signalId;
-    return point;
-}
-
 PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::CFGCOMMPORT &row)
 {
     PortConfig config;
@@ -103,13 +86,13 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::C
     const QList<const config::ConfigRow<RTANALOG> *> analogs = config::analogsOfUnit(snapshot, unitId);
     for (int i = 0; i < analogs.size(); ++i) {
         const RTANALOG &point = analogs.at(i)->row;
-        config.points.append(pointOf(protocol::RoleAnalog, config.kind, point.POINTID, point.SEQINNODE,
+        config.points.append(pointBindingOf(protocol::RoleAnalog, config.kind, point.POINTID, point.SEQINNODE,
                                      point.FUN, point.INF, point.YCSIGNALID));
     }
     const QList<const config::ConfigRow<RTDIGITAL> *> digitals = config::digitalsOfUnit(snapshot, unitId);
     for (int i = 0; i < digitals.size(); ++i) {
         const RTDIGITAL &point = digitals.at(i)->row;
-        config.points.append(pointOf(protocol::RoleDigital, config.kind, point.POINTID, point.SEQINNODE,
+        config.points.append(pointBindingOf(protocol::RoleDigital, config.kind, point.POINTID, point.SEQINNODE,
                                      point.FUN, point.INF, point.YXSIGNALID));
     }
     const QList<const config::ConfigRow<RTCONTROL> *> controls = config::controlsOfUnit(snapshot, unitId);

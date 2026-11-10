@@ -74,16 +74,11 @@ arp::front::PortConfig iec103PortConfig()
     config.timeout.ackTimeoutMs = 300;
     config.timeout.retryLimit = 2;
 
-    arp::front::PointBinding digital;
-    digital.role = arp::protocol::RoleDigital;
-    digital.pointId = arp::front::iec103PointKey(kDigitalFun, kDigitalInf);
-    digital.signalId = kDigitalSignal;
-    config.points.append(digital);
-    arp::front::PointBinding analog;
-    analog.role = arp::protocol::RoleAnalog;
-    analog.pointId = arp::front::iec103PointKey(kAnalogFun, kAnalogInf);
-    analog.signalId = kAnalogSignal;
-    config.points.append(analog);
+    // 与配置来源相同的绑定函数：点号由 FUN、INF 合成，通道按同一个点号找到遥信、遥测。
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleDigital, arp::front::PortKind::Iec103, 0, 0,
+                                                    kDigitalFun, kDigitalInf, kDigitalSignal));
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleAnalog, arp::front::PortKind::Iec103, 0, 0,
+                                                    kAnalogFun, kAnalogInf, kAnalogSignal));
     return config;
 }
 

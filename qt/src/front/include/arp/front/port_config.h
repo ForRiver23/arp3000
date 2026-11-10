@@ -67,6 +67,23 @@ inline int iec103PointKey(qint64 fun, qint64 inf)
     return static_cast<int>(fun * 256 + inf);
 }
 
+// 一个点的绑定：点号按规约取。IEC 104 为 POINTID，IEC 103 为 FUN、INF 合成的 iec103PointKey，其余规约为 SEQINNODE。
+inline PointBinding pointBindingOf(protocol::PointRole role, PortKind kind, qint64 pointId, qint64 seqInNode,
+                                   qint64 fun, qint64 inf, qint64 signalId)
+{
+    PointBinding point;
+    point.role = role;
+    if (kind == PortKind::Iec104) {
+        point.pointId = static_cast<int>(pointId);
+    } else if (kind == PortKind::Iec103) {
+        point.pointId = iec103PointKey(fun, inf);
+    } else {
+        point.pointId = static_cast<int>(seqInNode);
+    }
+    point.signalId = signalId;
+    return point;
+}
+
 inline PortKind portKindOf(qint64 protocolId)
 {
     if (protocolId == 104) {
