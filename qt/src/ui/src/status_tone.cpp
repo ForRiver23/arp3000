@@ -58,5 +58,47 @@ QColor StatusColors::foreground(StatusTone tone, bool unrestored)
     return normalForeground();
 }
 
+QColor StatusColors::paperBackground(StatusTone tone, bool unrestored)
+{
+    const QColor normal(255, 255, 255);
+    if ((tone == StatusTone::Alarm || tone == StatusTone::LowAlarm) && !unrestored) {
+        return normal;
+    }
+    switch (tone) {
+    case StatusTone::Alarm:
+        return QColor(255, 214, 214);
+    case StatusTone::LowAlarm:
+        return QColor(255, 236, 179);
+    case StatusTone::Maintenance:
+        return QColor(214, 230, 247);
+    case StatusTone::CommBreak:
+        return QColor(228, 224, 236);
+    case StatusTone::Normal:
+        break;
+    }
+    return normal;
+}
+
+QColor StatusColors::paperForeground(StatusTone tone, bool unrestored)
+{
+    const QColor normal(0, 0, 0);
+    if ((tone == StatusTone::Alarm || tone == StatusTone::LowAlarm) && !unrestored) {
+        return normal;
+    }
+    switch (tone) {
+    case StatusTone::Alarm:
+        return QColor(170, 0, 0);
+    case StatusTone::LowAlarm:
+        return QColor(122, 78, 0);
+    case StatusTone::Maintenance:
+        return QColor(20, 70, 130);
+    case StatusTone::CommBreak:
+        return QColor(80, 60, 110);
+    case StatusTone::Normal:
+        break;
+    }
+    return normal;
+}
+
 } // namespace ui
 } // namespace arp

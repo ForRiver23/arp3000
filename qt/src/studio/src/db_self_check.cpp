@@ -1,0 +1,205 @@
+#include "db_self_check.h"
+
+#include "arp/db/database.h"
+#include "arp/studio/record_buffer.h"
+#include "arp/studio/schema.h"
+#include "arp/studio/studio_store.h"
+#include "synthetic_fixture.h"
+
+#include <QFile>
+#include <QIODevice>
+#include <QScopedPointer>
+#include <QString>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <QUndoCommand>
+
+namespace arp {
+namespace studio {
+
+namespace {
+
+int failWith(const QString &text) {
+    QTextStream err(stderr);
+    err.setCodec("UTF-8");
+    err << QStringLiteral("arp_studio: DB_SELF_CHECK_FAIL ") << text << QStringLiteral("\n");
+    return 1;
+}
+
+/* 逐表逐格比较两份缓存，返回第一处不同的位置；相同返回空串。 */
+QString firstDifference(const StudioStore &left, const StudioStore &right) {
+    const QVector<TableDef> &tables = studioTables();
+    for (int t = 0; t < tables.size(); ++t) {
+        const TableDef &def = tables.at(t);
+        if (left.rowCount(def.name) != right.rowCount(def.name)) {
+            return QStringLiteral("%1 行数").arg(def.name);
+        }
+        for (int row = 0; row < left.rowCount(def.name); ++row) {
+            for (int c = 0; c < def.columns.size(); ++c) {
+                if (left.cell(def.name, row, c) != right.cell(def.name, row, c)) {
+                    return QStringLiteral("%1 第 %2 行 %3").arg(def.name).arg(row).arg(def.columns.at(c).name);
+                }
+            }
+        }
+    }
+    return QString();
+}
+
+int countWhere(const StudioStore &store, const QString &table, const QString &column, const QString &value) {
+    int count = 0;
+    for (int r = 0; r < store.rowCount(table); ++r) {
+        count += sameKey(store.cell(table, r, column), value) ? 1 : 0;
+    }
+    return count;
+}
+
+bool checkStore(const QString &iniPath, QString *failure) {
+    QString error;
+    StudioStore store;
+    if (!store.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("接库失败: ") + error;
+        return false;
+    }
+    if (!store.dbBacked() || store.rowCount(QStringLiteral("CFGSITE")) != 0) {
+        *failure = QStringLiteral("新库应为空且处于接库状态");
+        return false;
+    }
+    if (!fillSyntheticFixture(&store, &error)) {
+        *failure = QStringLiteral("合成数据写库失败: ") + error;
+        return false;
+    }
+    StudioStore reopened;
+    if (!reopened.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("重新接库失败: ") + error;
+        return false;
+    }
+    const QString diff = firstDifference(store, reopened);
+    if (!diff.isEmpty()) {
+        *failure = QStringLiteral("读回的数据与写入时不一致: ") + diff;
+        return false;
+    }
+
+    const QString site = QStringLiteral("CFGSITE");
+    RecordRow row = reopened.blankRow(site);
+    const QString newId = reopened.suggestId(site);
+    row[reopened.columnIndex(site, QStringLiteral("SITEID"))] = newId;
+    row[reopened.columnIndex(site, QStringLiteral("SITENAME"))] = QStringLiteral("合成测试站二");
+    row[reopened.columnIndex(site, QStringLiteral("SITETYPE"))] = QStringLiteral("0");
+    if (!reopened.insertRow(site, row, &error)) {
+        *failure = QStringLiteral("新增厂站失败: ") + error;
+        return false;
+    }
+    if (reopened.insertRow(site, row, &error)) {
+        *failure = QStringLiteral("重复主键没有被拒绝");
+        return false;
+    }
+    if (reopened.removeRow(site, reopened.findRow(site, QStringLiteral("SITEID"), QStringLiteral("1")), &error)) {
+        *failure = QStringLiteral("仍被间隔引用的厂站没有被拒绝删除");
+        return false;
+    }
+    StudioStore afterInsert;
+    if (!afterInsert.connectDb(iniPath, &error) ||
+        afterInsert.findRow(site, QStringLiteral("SITEID"), newId) < 0) {
+        *failure = QStringLiteral("新增没有写进库");
+        return false;
+    }
+    return true;
+}
+
+/* 点表页的写回：副本里增、改、删，保存后从库里重读核对；撤销命令在保存前生效。 */
+bool checkBuffer(const QString &iniPath, QString *failure) {
+    QString error;
+    StudioStore store;
+    if (!store.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("接库失败: ") + error;
+        return false;
+    }
+    const QString analog = QStringLiteral("RTANALOG");
+    RecordBuffer buffer(&store, analog, QStringLiteral("UNITID"), QStringLiteral("1"));
+    const int before = buffer.count();
+    if (before != 2) {
+        *failure = QStringLiteral("装置 1 应有 2 个遥测，实际 %1").arg(before);
+        return false;
+    }
+    QHash<QString, QString> defaults;
+    defaults.insert(QStringLiteral("UNITID"), QStringLiteral("1"));
+    defaults.insert(QStringLiteral("SITEID"), QStringLiteral("1"));
+    QScopedPointer<QUndoCommand> insert(RecordBuffer::makeInsert(&buffer, before, buffer.newRow(defaults)));
+    insert->redo();
+    const int nameColumn = buffer.definition()->indexOf(QStringLiteral("YCSIGNALNAME"));
+    QScopedPointer<QUndoCommand> rename(
+        RecordBuffer::makeSetCell(&buffer, before, nameColumn, QStringLiteral("合成新增遥测")));
+    rename->redo();
+    const QString removedKey = buffer.keyOf(0);
+    QScopedPointer<QUndoCommand> remove(RecordBuffer::makeRemove(&buffer, 0));
+    remove->redo();
+    if (!buffer.isModified() || !buffer.save(&error)) {
+        *failure = QStringLiteral("点表写回失败: ") + error;
+        return false;
+    }
+    StudioStore reopened;
+    if (!reopened.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("写回后重新接库失败: ") + error;
+        return false;
+    }
+    if (countWhere(reopened, analog, QStringLiteral("UNITID"), QStringLiteral("1")) != before ||
+        reopened.findRow(analog, QStringLiteral("YCSIGNALID"), removedKey) >= 0 ||
+        reopened.findRow(analog, QStringLiteral("YCSIGNALNAME"), QStringLiteral("合成新增遥测")) < 0) {
+        *failure = QStringLiteral("点表写回的增、改、删没有全部落库");
+        return false;
+    }
+    /* 模板点表不在库里：不写，也不建表。 */
+    QVector<RecordRow> points;
+    points.append(RecordRow(unitModelPointTable().columns.size()));
+    if (reopened.saveModelPoints(QStringLiteral("ARP_CHECK_NO_SUCH_MODEL"), points, &error)) {
+        *failure = QStringLiteral("库里没有的模板点表应拒绝写入");
+        return false;
+    }
+    QVector<RecordRow> probe;
+    if (reopened.loadModelPoints(QStringLiteral("ARP_CHECK_NO_SUCH_MODEL"), &probe, &error)) {
+        *failure = QStringLiteral("拒绝写入后不应建出模板点表");
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return failWith(QStringLiteral("无法建临时目录"));
+    }
+    const QString dbPath = dir.filePath(QStringLiteral("studio.db"));
+    const QString iniPath = dir.filePath(QStringLiteral("studio.ini"));
+    QFile ini(iniPath);
+    if (!ini.open(QIODevice::WriteOnly)) {
+        return failWith(QStringLiteral("无法写入临时配置"));
+    }
+    ini.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                  .arg(driverPath, dbPath)
+                  .toUtf8());
+    ini.close();
+
+    QString error;
+    {
+        arp::db::Database builder;
+        int statements = 0;
+        if (!builder.loadFromIni(iniPath, &error) || !builder.open(&error) ||
+            !builder.execScript(schemaPath, &statements, &error)) {
+            return failWith(QStringLiteral("建库失败: ") + error);
+        }
+        builder.close();
+    }
+    QString failure;
+    if (!checkStore(iniPath, &failure) || !checkBuffer(iniPath, &failure)) {
+        return failWith(failure);
+    }
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("DB_SELF_CHECK_OK\n");
+    return 0;
+}
+
+}  // namespace studio
+}  // namespace arp

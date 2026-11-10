@@ -1,5 +1,5 @@
 @echo off
-rem 构建整树，用 cpack 生成 ZIP（内容就是安装布局），解压到暂存目录，再用解压出来的 bin 运行 arp_studio_main --check（offscreen）。
+rem 构建整树，用 cpack 生成 ZIP（内容就是安装布局），解压到暂存目录，再用解压出来的 bin 运行 arp_studio --check（offscreen）。
 rem 用法：qt\tools\package-msvc.bat [暂存目录] [构建目录]
 rem 缺省暂存目录 qt\build-msvc\stage，缺省构建目录 qt\build-msvc。ZIP 落在构建目录里，名字是 arp3000-<版本>-win64.zip。
 rem 环境变量与 build-msvc.bat 相同：ARP_QT_DIR（Qt 5 msvc2019_64 前缀）、ARP_VCVARS（vcvars64.bat）。
@@ -40,7 +40,7 @@ if "%APP%"=="" ( echo extracted tree not found in %STAGE% & exit /b 1 )
 rem 4. 只用解压出来的 bin 运行，PATH 里不放 Qt 的 bin，证明产物自给自足。
 set "PATH=%APP%\bin;%SystemRoot%\System32;%SystemRoot%"
 set "QT_QPA_PLATFORM=offscreen"
-"%APP%\bin\arp_studio_main.exe" --check
+"%APP%\bin\arp_studio.exe" --check
 set "RC=%errorlevel%"
-echo arp_studio_main --check exit=%RC% zip=%ZIP% tree=%APP%
+echo arp_studio --check exit=%RC% zip=%ZIP% tree=%APP%
 exit /b %RC%

@@ -1,0 +1,94 @@
+#ifndef ARP_STUDIO_RECORD_GRID_H
+#define ARP_STUDIO_RECORD_GRID_H
+
+#include <QByteArray>
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <QWidget>
+
+#include <functional>
+
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QSortFilterProxyModel;
+class QTableView;
+class QUndoStack;
+
+namespace arp {
+namespace studio {
+
+class RecordBuffer;
+class RecordModel;
+
+/*
+ * 一张点表的表格：上面是筛选（列 + 关键字），下面是可排序的表格，右上角是行数。
+ * 增、删、改、复制行都经撤销栈；保存由所在的页统一做。
+ */
+class RecordGrid : public QWidget {
+    Q_OBJECT
+public:
+    RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent = nullptr);
+
+    RecordBuffer *buffer() const;
+    RecordModel *model() const;
+    QTableView *view() const;
+
+    void setEditable(bool editable);
+    /* 新增行时的缺省列值，例如装置页给 UNITID、SITEID、BAYID。 */
+    void setRowDefaults(const QHash<QString, QString> &defaults);
+
+    void addRow();
+    void copyRows();
+    void removeRows();
+    void editRecord();
+    bool exportCsv(const QString &path, QString *error) const;
+
+    QString selectionText() const;
+    void pasteText(const QString &text);
+    void clearSelectedCells();
+    void selectAll();
+
+    /* 选中主键为 key 的行；行不在当前筛选里时先清掉筛选。 */
+    bool focusKey(const QString &key);
+    QString currentKey() const;
+    QList<int> selectedLines() const;
+    QHash<QString, QString> rowDefaults() const;
+
+    /* 接受从导航树拖来的 mimeType 数据（见 drag_mime.h），放下时交给 handler。只在可编辑时接受。 */
+    typedef std::function<void(const QByteArray &data)> DropHandler;
+    void acceptDrops(const QString &mimeType, const DropHandler &handler);
+
+signals:
+    void selectionChanged();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private slots:
+    void onFilterChanged();
+    void updateCount();
+
+private:
+    int lineOfProxyRow(int row) const;
+    int proxyRowOfLine(int line) const;
+
+    QString m_dropMime;
+    DropHandler m_dropHandler;
+
+    RecordBuffer *m_buffer;
+    QUndoStack *m_undo;
+    RecordModel *m_model;
+    QSortFilterProxyModel *m_proxy;
+    QTableView *m_view;
+    QComboBox *m_filterColumn;
+    QLineEdit *m_filterText;
+    QLabel *m_count;
+    QHash<QString, QString> m_defaults;
+};
+
+}  // namespace studio
+}  // namespace arp
+
+#endif

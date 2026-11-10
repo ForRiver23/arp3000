@@ -19,8 +19,10 @@ add_library(arp_ui STATIC
     src/user_directory.cpp
     src/page_registry.cpp
     src/widgets.cpp
+    src/login_dialog.cpp
     include/arp/ui/session_publisher.h
     include/arp/ui/session_subscriber.h
+    include/arp/ui/login_dialog.h
 )
 
 target_include_directories(arp_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

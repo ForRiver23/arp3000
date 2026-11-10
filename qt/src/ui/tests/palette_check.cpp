@@ -36,6 +36,17 @@ void checkPalette()
     expect(palette.color(QPalette::Inactive, QPalette::Highlight) != palette.color(QPalette::Active, QPalette::Highlight),
            "非活动组选中色与活动组不同");
     expect(qApp->styleSheet().isEmpty(), "全程无样式表");
+
+    const QPalette paper = Palette::paperPalette();
+    expect(paper.color(QPalette::Active, QPalette::Base) == QColor(255, 255, 255), "纸面底色为白");
+    expect(paper.color(QPalette::Active, QPalette::Text) == QColor(0, 0, 0), "纸面字色为黑");
+    expect(paper.color(QPalette::Disabled, QPalette::Text) != paper.color(QPalette::Active, QPalette::Text),
+           "纸面禁用组字色与活动组不同");
+    using arp::ui::StatusColors;
+    using arp::ui::StatusTone;
+    expect(StatusColors::paperBackground(StatusTone::Alarm, true).lightness() > 160, "纸面告警底色是浅色");
+    expect(StatusColors::paperBackground(StatusTone::Alarm, false) == QColor(255, 255, 255),
+           "纸面已恢复告警退回白底");
 }
 
 void checkStatusColors()

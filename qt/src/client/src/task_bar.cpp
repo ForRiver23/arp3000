@@ -130,7 +130,7 @@ QString studioProgramPath()
     if (QFileInfo::exists(installed)) {
         return installed;
     }
-    const QString built = QFileInfo(dir.filePath(withExeSuffix(QStringLiteral("../studio/arp_studio_main")))).absoluteFilePath();
+    const QString built = QFileInfo(dir.filePath(withExeSuffix(QStringLiteral("../studio/arp_studio")))).absoluteFilePath();
     if (QFileInfo::exists(built)) {
         return built;
     }

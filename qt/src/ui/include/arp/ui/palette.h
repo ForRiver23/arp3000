@@ -23,6 +23,12 @@ public:
     static QColor highlight();
     static QColor muted();
     static QColor accent();
+
+    /* 白底黑字的纸面调色板：组态工具、任务栏、实时数据窗口用。画面画布另用黑底，不随它。 */
+    static QPalette paperPalette();
+    static void applyPaper(QApplication *app);
+    static QColor paperHighlight();
+    static QColor paperMuted();
 };
 
 } // namespace ui

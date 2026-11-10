@@ -19,6 +19,10 @@ class StatusColors {
 public:
     static QColor background(StatusTone tone, bool unrestored);
     static QColor foreground(StatusTone tone, bool unrestored);
+
+    /* 白底界面（Palette::paperPalette）上的同一组状态色：浅底深字。 */
+    static QColor paperBackground(StatusTone tone, bool unrestored);
+    static QColor paperForeground(StatusTone tone, bool unrestored);
 };
 
 } // namespace ui

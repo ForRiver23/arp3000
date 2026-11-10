@@ -108,5 +108,78 @@ void Palette::apply(QApplication *app)
     Metrics::applyFont(app);
 }
 
+QColor Palette::paperHighlight()
+{
+    return QColor(204, 228, 247);
+}
+
+QColor Palette::paperMuted()
+{
+    return QColor(110, 110, 110);
+}
+
+QPalette Palette::paperPalette()
+{
+    QPalette palette;
+    const QColor white(255, 255, 255);
+    const QColor black(0, 0, 0);
+    const QColor face(240, 240, 240);
+    const QColor disabledText(150, 150, 150);
+
+    struct Entry {
+        QPalette::ColorRole role;
+        QColor active;
+    };
+    const Entry entries[] = {
+        {QPalette::Window, face},
+        {QPalette::WindowText, black},
+        {QPalette::Base, white},
+        {QPalette::AlternateBase, QColor(246, 246, 246)},
+        {QPalette::Text, black},
+        {QPalette::Button, face},
+        {QPalette::ButtonText, black},
+        {QPalette::BrightText, white},
+        {QPalette::Highlight, paperHighlight()},
+        {QPalette::HighlightedText, black},
+        {QPalette::ToolTipBase, QColor(255, 255, 225)},
+        {QPalette::ToolTipText, black},
+        {QPalette::PlaceholderText, paperMuted()},
+        {QPalette::Link, QColor(0, 84, 166)},
+        {QPalette::LinkVisited, QColor(102, 51, 153)},
+        {QPalette::Light, white},
+        {QPalette::Midlight, QColor(227, 227, 227)},
+        {QPalette::Mid, QColor(180, 180, 180)},
+        {QPalette::Dark, QColor(160, 160, 160)},
+        {QPalette::Shadow, QColor(105, 105, 105)},
+    };
+    const int count = int(sizeof(entries) / sizeof(entries[0]));
+    for (int i = 0; i < count; ++i) {
+        palette.setColor(QPalette::Active, entries[i].role, entries[i].active);
+        palette.setColor(QPalette::Inactive, entries[i].role, entries[i].active);
+        palette.setColor(QPalette::Disabled, entries[i].role, entries[i].active);
+    }
+    palette.setColor(QPalette::Inactive, QPalette::Highlight, QColor(225, 225, 225));
+    palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor(225, 225, 225));
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::Text, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::HighlightedText, disabledText);
+    palette.setColor(QPalette::Disabled, QPalette::Base, face);
+    return palette;
+}
+
+void Palette::applyPaper(QApplication *app)
+{
+    if (app == nullptr) {
+        return;
+    }
+    QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"));
+    if (fusion != nullptr) {
+        app->setStyle(fusion);
+    }
+    app->setPalette(paperPalette());
+    Metrics::applyFont(app);
+}
+
 } // namespace ui
 } // namespace arp

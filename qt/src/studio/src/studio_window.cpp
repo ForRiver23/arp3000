@@ -1,0 +1,911 @@
+#include "studio_window.h"
+
+#include "arp/core/version.h"
+#include "arp/db/database.h"
+#include "arp/studio/message_log.h"
+#include "arp/studio/navigator_section.h"
+#include "arp/studio/studio_context.h"
+#include "arp/studio/studio_registry.h"
+#include "arp/studio/studio_store.h"
+#include "arp/ui/metrics.h"
+#include "studio_ui.h"
+
+#include <QAction>
+#include <QCloseEvent>
+#include <QDockWidget>
+#include <QFontMetrics>
+#include <QFrame>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QTableView>
+#include <QToolBar>
+#include <QToolBox>
+#include <QUndoGroup>
+#include <QUndoStack>
+
+namespace arp {
+namespace studio {
+
+namespace {
+
+const char kGeometryKey[] = "frame/geometry";
+const char kStateKey[] = "frame/state";
+QString frameModule() {
+    return StudioUi::tr("外框");
+}
+
+QFrame *statusSeparator(QWidget *parent) {
+    QFrame *line = new QFrame(parent);
+    line->setFrameShape(QFrame::VLine);
+    line->setFrameShadow(QFrame::Sunken);
+    return line;
+}
+
+QString roleText(arp::ui::Role role) {
+    switch (role) {
+    case arp::ui::Role::Maintenance:
+        return StudioUi::tr("维护");
+    case arp::ui::Role::Operator:
+        return StudioUi::tr("值班员");
+    case arp::ui::Role::Monitor:
+        return StudioUi::tr("监视");
+    case arp::ui::Role::Anonymous:
+        break;
+    }
+    return StudioUi::tr("匿名");
+}
+
+}  // namespace
+
+StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWidget *parent)
+    : QMainWindow(parent),
+      m_registry(registry),
+      m_context(context),
+      m_tabs(new QTabWidget(this)),
+      m_toolbox(nullptr),
+      m_navDock(nullptr),
+      m_propDock(nullptr),
+      m_logDock(nullptr),
+      m_propStack(nullptr),
+      m_propBlank(nullptr),
+      m_logView(nullptr),
+      m_undoGroup(new QUndoGroup(this)),
+      m_commonBar(nullptr),
+      m_chromePage(nullptr),
+      m_closeAnswer(CloseAnswer::Ask),
+      m_closePrompts(0),
+      m_persistLayout(true) {
+    setObjectName(QStringLiteral("studio.frame"));
+    setWindowTitle(StudioUi::tr("组态工具"));
+    setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowTabbedDocks);
+
+    m_tabs->setObjectName(QStringLiteral("studio.documents"));
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_tabs->setDocumentMode(true);
+    m_tabs->setUsesScrollButtons(true);
+    m_tabs->setElideMode(Qt::ElideNone);
+    setCentralWidget(m_tabs);
+
+    buildActions();
+    buildMenus();
+    buildToolBars();
+    buildDocks();
+    buildStatusBar();
+
+    connect(m_tabs, &QTabWidget::currentChanged, this, &StudioWindow::onCurrentTabChanged);
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, &StudioWindow::onTabCloseRequested);
+    connect(m_context, &StudioContext::openRequested, this, &StudioWindow::onOpenRequested);
+    connect(m_context, &StudioContext::sessionChanged, this, &StudioWindow::onSessionChanged);
+    connect(m_undoGroup, &QUndoGroup::cleanChanged, this, &StudioWindow::updateEditActions);
+    connect(m_undoGroup, &QUndoGroup::indexChanged, this, &StudioWindow::updateEditActions);
+
+    const QFontMetrics metrics(font());
+    resize(metrics.averageCharWidth() * 200, metrics.height() * 52);
+    onSessionChanged();
+    updateEditActions();
+    updateStatus();
+}
+
+StudioWindow::~StudioWindow() {
+    detachPageChrome();
+}
+
+void StudioWindow::buildActions() {
+    m_newAction = new QAction(StudioUi::tr("新建(&N)"), this);
+    m_newAction->setShortcut(QKeySequence::New);
+    m_openAction = new QAction(StudioUi::tr("打开(&O)"), this);
+    m_openAction->setShortcut(QKeySequence::Open);
+    m_openAction->setToolTip(StudioUi::tr("打开配置导航里选中的节点"));
+    m_saveAction = new QAction(StudioUi::tr("保存(&S)"), this);
+    m_saveAction->setShortcut(QKeySequence::Save);
+    m_saveAllAction = new QAction(StudioUi::tr("全部保存(&L)"), this);
+    m_saveAllAction->setShortcut(QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_S));
+    m_closeAction = new QAction(StudioUi::tr("关闭(&C)"), this);
+    m_closeAction->setShortcut(QKeySequence::Close);
+    m_loginAction = new QAction(StudioUi::tr("登录(&I)…"), this);
+    m_logoutAction = new QAction(StudioUi::tr("注销(&U)"), this);
+    m_exitAction = new QAction(StudioUi::tr("退出(&X)"), this);
+    m_exitAction->setShortcut(QKeySequence::Quit);
+
+    m_undoAction = m_undoGroup->createUndoAction(this, StudioUi::tr("撤销"));
+    m_undoAction->setShortcut(QKeySequence::Undo);
+    m_redoAction = m_undoGroup->createRedoAction(this, StudioUi::tr("重做"));
+    m_redoAction->setShortcut(QKeySequence::Redo);
+    m_cutAction = new QAction(StudioUi::tr("剪切(&T)"), this);
+    m_cutAction->setShortcut(QKeySequence::Cut);
+    m_copyAction = new QAction(StudioUi::tr("复制(&C)"), this);
+    m_copyAction->setShortcut(QKeySequence::Copy);
+    m_pasteAction = new QAction(StudioUi::tr("粘贴(&P)"), this);
+    m_pasteAction->setShortcut(QKeySequence::Paste);
+    m_deleteAction = new QAction(StudioUi::tr("删除(&D)"), this);
+    m_deleteAction->setShortcut(QKeySequence::Delete);
+    m_selectAllAction = new QAction(StudioUi::tr("全选(&A)"), this);
+    m_selectAllAction->setShortcut(QKeySequence::SelectAll);
+
+    m_checkAction = new QAction(StudioUi::tr("检查当前页(&K)"), this);
+    m_checkAction->setShortcut(QKeySequence(Qt::Key_F7));
+    m_checkAllAction = new QAction(StudioUi::tr("检查全部打开的页(&A)"), this);
+    m_reloadAction = new QAction(StudioUi::tr("重新读取配置库(&R)"), this);
+    m_clearLogAction = new QAction(StudioUi::tr("清空信息输出(&E)"), this);
+    m_aboutAction = new QAction(StudioUi::tr("关于组态工具(&A)"), this);
+
+    const QList<QAction *> all = QList<QAction *>()
+                                 << m_newAction << m_openAction << m_saveAction << m_saveAllAction
+                                 << m_closeAction << m_cutAction << m_copyAction << m_pasteAction
+                                 << m_deleteAction << m_selectAllAction << m_checkAction;
+    for (int i = 0; i < all.size(); ++i) {
+        all.at(i)->setShortcutContext(Qt::WindowShortcut);
+    }
+
+    connect(m_newAction, &QAction::triggered, this, [this]() {
+        if (currentPage() != nullptr && currentPage()->supportsEdit(EditAction::New)) {
+            currentPage()->triggerEdit(EditAction::New);
+        }
+    });
+    connect(m_openAction, &QAction::triggered, this, &StudioWindow::onOpenSelected);
+    connect(m_saveAction, &QAction::triggered, this, &StudioWindow::saveCurrent);
+    connect(m_saveAllAction, &QAction::triggered, this, &StudioWindow::saveAll);
+    connect(m_closeAction, &QAction::triggered, this, [this]() {
+        if (currentPage() != nullptr) {
+            closePage(currentPage());
+        }
+    });
+    connect(m_loginAction, &QAction::triggered, this, &StudioWindow::loginRequested);
+    connect(m_logoutAction, &QAction::triggered, this, &StudioWindow::logoutRequested);
+    connect(m_exitAction, &QAction::triggered, this, &QWidget::close);
+
+    struct EditBinding {
+        QAction *action;
+        EditAction edit;
+    };
+    const EditBinding bindings[] = {
+        {m_cutAction, EditAction::Cut},       {m_copyAction, EditAction::Copy},
+        {m_pasteAction, EditAction::Paste},   {m_deleteAction, EditAction::Delete},
+        {m_selectAllAction, EditAction::SelectAll},
+    };
+    for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
+        const EditAction edit = bindings[i].edit;
+        connect(bindings[i].action, &QAction::triggered, this, [this, edit]() {
+            ConfigPage *page = currentPage();
+            if (page != nullptr && page->supportsEdit(edit)) {
+                page->triggerEdit(edit);
+            }
+        });
+    }
+    connect(m_checkAction, &QAction::triggered, this, &StudioWindow::checkCurrent);
+    connect(m_checkAllAction, &QAction::triggered, this, &StudioWindow::checkAll);
+    connect(m_reloadAction, &QAction::triggered, this, [this]() {
+        QString error;
+        if (m_context->store()->reload(&error)) {
+            m_context->report(MessageLevel::Info, frameModule(), StudioUi::tr("已重新读取配置库"));
+        } else {
+            m_context->report(MessageLevel::Error, frameModule(), error);
+        }
+    });
+    connect(m_clearLogAction, &QAction::triggered, this, [this]() { m_context->messages()->clear(); });
+    connect(m_aboutAction, &QAction::triggered, this, [this]() {
+        QMessageBox::about(this, StudioUi::tr("关于组态工具"),
+                           StudioUi::tr("组态工具 arp_studio %1\n数据库组态、图形组态、通讯组态、"
+                                        "程序化操作组态与系统维护。")
+                               .arg(QString::fromLatin1(ARP_CORE_VERSION_STRING)));
+    });
+}
+
+void StudioWindow::buildMenus() {
+    m_fileMenu = menuBar()->addMenu(StudioUi::tr("文件(&F)"));
+    m_fileMenu->addAction(m_newAction);
+    m_fileMenu->addAction(m_openAction);
+    m_fileMenu->addAction(m_saveAction);
+    m_fileMenu->addAction(m_saveAllAction);
+    m_fileMenu->addAction(m_closeAction);
+    m_fileMenu->addSeparator();
+    m_fileMenu->addAction(m_loginAction);
+    m_fileMenu->addAction(m_logoutAction);
+    m_fileMenu->addSeparator();
+    m_fileMenu->addAction(m_exitAction);
+
+    m_editMenu = menuBar()->addMenu(StudioUi::tr("编辑(&E)"));
+    m_editMenu->addAction(m_undoAction);
+    m_editMenu->addAction(m_redoAction);
+    m_editMenu->addSeparator();
+    m_editMenu->addAction(m_cutAction);
+    m_editMenu->addAction(m_copyAction);
+    m_editMenu->addAction(m_pasteAction);
+    m_editMenu->addAction(m_deleteAction);
+    m_editMenu->addSeparator();
+    m_editMenu->addAction(m_selectAllAction);
+
+    m_viewMenu = menuBar()->addMenu(StudioUi::tr("视图(&V)"));
+    m_insertMenu = menuBar()->addMenu(StudioUi::tr("插入(&I)"));
+    m_arrangeMenu = menuBar()->addMenu(StudioUi::tr("排列(&A)"));
+    m_insertMenu->setObjectName(QStringLiteral("menu.insert"));
+    m_arrangeMenu->setObjectName(QStringLiteral("menu.arrange"));
+    m_insertMenu->menuAction()->setVisible(false);
+    m_arrangeMenu->menuAction()->setVisible(false);
+
+    m_toolsMenu = menuBar()->addMenu(StudioUi::tr("工具(&T)"));
+    m_toolsMenu->addAction(m_reloadAction);
+    m_toolsMenu->addAction(m_clearLogAction);
+
+    m_checkMenu = menuBar()->addMenu(StudioUi::tr("检查(&K)"));
+    m_checkMenu->addAction(m_checkAction);
+    m_checkMenu->addAction(m_checkAllAction);
+
+    m_windowMenu = menuBar()->addMenu(StudioUi::tr("窗口(&W)"));
+    connect(m_windowMenu, &QMenu::aboutToShow, this, &StudioWindow::rebuildWindowMenu);
+    rebuildWindowMenu();
+
+    m_helpMenu = menuBar()->addMenu(StudioUi::tr("帮助(&H)"));
+    m_helpMenu->addAction(m_aboutAction);
+}
+
+void StudioWindow::buildToolBars() {
+    m_commonBar = addToolBar(StudioUi::tr("常用"));
+    m_commonBar->setObjectName(QStringLiteral("toolbar.common"));
+    m_commonBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_commonBar->addAction(m_newAction);
+    m_commonBar->addAction(m_openAction);
+    m_commonBar->addAction(m_saveAction);
+    m_commonBar->addSeparator();
+    m_commonBar->addAction(m_undoAction);
+    m_commonBar->addAction(m_redoAction);
+    m_commonBar->addSeparator();
+    m_commonBar->addAction(m_cutAction);
+    m_commonBar->addAction(m_copyAction);
+    m_commonBar->addAction(m_pasteAction);
+    m_commonBar->addAction(m_deleteAction);
+    m_commonBar->addSeparator();
+    m_commonBar->addAction(m_checkAction);
+    addToolBarBreak(Qt::TopToolBarArea);
+}
+
+void StudioWindow::buildDocks() {
+    const QFontMetrics metrics(font());
+    const int gap = arp::ui::Metrics::gap();
+
+    m_toolbox = new QToolBox;
+    m_toolbox->setObjectName(QStringLiteral("studio.navigator"));
+    const QList<NavigatorSection *> sections = m_registry->sections();
+    for (int i = 0; i < sections.size(); ++i) {
+        QWidget *widget = sections.at(i)->createWidget(m_context, m_toolbox);
+        if (widget == nullptr) {
+            continue;
+        }
+        widget->setContentsMargins(gap, gap, gap, gap);
+        m_toolbox->addItem(widget, sections.at(i)->title());
+        m_sections.append(qMakePair(sections.at(i), widget));
+    }
+    m_navDock = new QDockWidget(StudioUi::tr("配置导航"), this);
+    m_navDock->setObjectName(QStringLiteral("dock.navigator"));
+    m_navDock->setWidget(m_toolbox);
+    m_navDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    m_toolbox->setMinimumWidth(metrics.averageCharWidth() * 30);
+    addDockWidget(Qt::LeftDockWidgetArea, m_navDock);
+
+    m_propStack = new QStackedWidget;
+    m_propStack->setObjectName(QStringLiteral("studio.properties"));
+    m_propBlank = new QWidget(m_propStack);
+    m_propStack->addWidget(m_propBlank);
+    m_propStack->setMinimumWidth(metrics.averageCharWidth() * 32);
+    m_propDock = new QDockWidget(StudioUi::tr("属性"), this);
+    m_propDock->setObjectName(QStringLiteral("dock.properties"));
+    m_propDock->setWidget(m_propStack);
+    m_propDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    addDockWidget(Qt::RightDockWidgetArea, m_propDock);
+
+    m_logView = new QTableView;
+    m_logView->setObjectName(QStringLiteral("studio.messages"));
+    m_logView->setModel(m_context->messages());
+    m_logView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_logView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_logView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_logView->setWordWrap(false);
+    m_logView->verticalHeader()->setVisible(false);
+    m_logView->verticalHeader()->setDefaultSectionSize(arp::ui::Metrics::rowHeight(metrics));
+    m_logView->horizontalHeader()->setStretchLastSection(true);
+    m_logView->horizontalHeader()->resizeSection(MessageLog::ColumnSequence,
+                                                 metrics.averageCharWidth() * 7);
+    m_logView->horizontalHeader()->resizeSection(
+        MessageLog::ColumnTime, metrics.horizontalAdvance(QStringLiteral("00:00:00")) + gap * 4);
+    m_logView->horizontalHeader()->resizeSection(
+        MessageLog::ColumnLevel, metrics.horizontalAdvance(StudioUi::tr("警告")) + gap * 6);
+    m_logView->horizontalHeader()->resizeSection(MessageLog::ColumnModule,
+                                                 metrics.averageCharWidth() * 16);
+    m_logView->setMinimumHeight(arp::ui::Metrics::rowHeight(metrics) * 6);
+    connect(m_logView, &QAbstractItemView::doubleClicked, this,
+            [this](const QModelIndex &index) { activateMessage(index.row()); });
+    connect(m_context->messages(), &MessageLog::appended, m_logView, [this](int) {
+        m_logView->scrollToBottom();
+    });
+    m_logDock = new QDockWidget(StudioUi::tr("信息输出"), this);
+    m_logDock->setObjectName(QStringLiteral("dock.messages"));
+    m_logDock->setWidget(m_logView);
+    m_logDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    addDockWidget(Qt::BottomDockWidgetArea, m_logDock);
+    setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
+
+    m_viewMenu->addAction(m_navDock->toggleViewAction());
+    m_viewMenu->addAction(m_propDock->toggleViewAction());
+    m_viewMenu->addAction(m_logDock->toggleViewAction());
+    m_viewMenu->addAction(m_commonBar->toggleViewAction());
+}
+
+void StudioWindow::buildStatusBar() {
+    m_dbLabel = new QLabel(this);
+    m_userLabel = new QLabel(this);
+    m_hintLabel = new QLabel(this);
+    m_modifiedLabel = new QLabel(this);
+    m_dbLabel->setObjectName(QStringLiteral("status.database"));
+    m_userLabel->setObjectName(QStringLiteral("status.user"));
+    m_hintLabel->setObjectName(QStringLiteral("status.hint"));
+    m_modifiedLabel->setObjectName(QStringLiteral("status.modified"));
+    const int gap = arp::ui::Metrics::gap();
+    QLabel *const labels[] = {m_dbLabel, m_userLabel, m_hintLabel, m_modifiedLabel};
+    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
+        labels[i]->setContentsMargins(gap, 0, gap, 0);
+    }
+    statusBar()->addWidget(m_dbLabel);
+    statusBar()->addWidget(statusSeparator(this));
+    statusBar()->addWidget(m_userLabel);
+    statusBar()->addWidget(statusSeparator(this));
+    statusBar()->addWidget(m_hintLabel, 1);
+    statusBar()->addPermanentWidget(statusSeparator(this));
+    statusBar()->addPermanentWidget(m_modifiedLabel);
+}
+
+ConfigPage *StudioWindow::findPage(const QString &pageKey) const {
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        ConfigPage *page = qobject_cast<ConfigPage *>(m_tabs->widget(i));
+        if (page != nullptr && page->pageKey() == pageKey) {
+            return page;
+        }
+    }
+    return nullptr;
+}
+
+ConfigPage *StudioWindow::openPage(const QString &pageKey) {
+    ConfigPage *existing = findPage(pageKey);
+    if (existing != nullptr) {
+        m_tabs->setCurrentWidget(existing);
+        return existing;
+    }
+    QString error;
+    ConfigPage *page = m_registry->createPage(pageKey, m_context, m_tabs, &error);
+    if (page == nullptr) {
+        m_context->report(MessageLevel::Error, frameModule(),
+                          StudioUi::tr("打不开 %1：%2").arg(pageKey, error));
+        return nullptr;
+    }
+    attachPage(page);
+    return page;
+}
+
+void StudioWindow::attachPage(ConfigPage *page) {
+    page->setEditable(m_context->canEdit());
+    if (page->undoStack() != nullptr) {
+        m_undoGroup->addStack(page->undoStack());
+    }
+    connect(page, &ConfigPage::modifiedChanged, this, &StudioWindow::onPageModified);
+    connect(page, &ConfigPage::titleChanged, this, &StudioWindow::onPageTitle);
+    connect(page, &ConfigPage::editStateChanged, this, &StudioWindow::updateEditActions);
+    connect(page, &ConfigPage::statusHintChanged, this, &StudioWindow::updateStatus);
+    const int index = m_tabs->addTab(page, tabText(page));
+    m_tabs->setTabToolTip(index, page->pageKey());
+    m_tabs->setCurrentIndex(index);
+}
+
+QString StudioWindow::tabText(ConfigPage *page) const {
+    return page->isModified() ? page->pageTitle() + QStringLiteral(" *") : page->pageTitle();
+}
+
+void StudioWindow::refreshTabText(ConfigPage *page) {
+    const int index = m_tabs->indexOf(page);
+    if (index >= 0) {
+        m_tabs->setTabText(index, tabText(page));
+    }
+}
+
+ConfigPage *StudioWindow::currentPage() const {
+    return qobject_cast<ConfigPage *>(m_tabs->currentWidget());
+}
+
+QList<ConfigPage *> StudioWindow::pages() const {
+    QList<ConfigPage *> result;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        ConfigPage *page = qobject_cast<ConfigPage *>(m_tabs->widget(i));
+        if (page != nullptr) {
+            result.append(page);
+        }
+    }
+    return result;
+}
+
+int StudioWindow::askSave(ConfigPage *page) {
+    ++m_closePrompts;
+    switch (m_closeAnswer) {
+    case CloseAnswer::Save:
+        return QMessageBox::Save;
+    case CloseAnswer::Discard:
+        return QMessageBox::Discard;
+    case CloseAnswer::Cancel:
+        return QMessageBox::Cancel;
+    case CloseAnswer::Ask:
+        break;
+    }
+    QMessageBox box(this);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(StudioUi::tr("组态工具"));
+    box.setText(StudioUi::tr("「%1」有未保存的修改。").arg(page->pageTitle()));
+    QPushButton *save = box.addButton(StudioUi::tr("保存"), QMessageBox::AcceptRole);
+    QPushButton *discard = box.addButton(StudioUi::tr("不保存"), QMessageBox::DestructiveRole);
+    box.addButton(StudioUi::tr("取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(save);
+    box.exec();
+    if (box.clickedButton() == save) {
+        return QMessageBox::Save;
+    }
+    if (box.clickedButton() == discard) {
+        return QMessageBox::Discard;
+    }
+    return QMessageBox::Cancel;
+}
+
+bool StudioWindow::closePage(ConfigPage *page) {
+    if (page == nullptr) {
+        return true;
+    }
+    if (page->isModified()) {
+        const int answer = askSave(page);
+        if (answer == QMessageBox::Cancel) {
+            return false;
+        }
+        if (answer == QMessageBox::Save) {
+            QString error;
+            if (!page->save(&error)) {
+                m_context->report(MessageLevel::Error, frameModule(),
+                                  StudioUi::tr("「%1」保存失败：%2").arg(page->pageTitle(), error),
+                                  page->pageKey());
+                return false;
+            }
+        }
+    }
+    if (m_chromePage == page) {
+        detachPageChrome();
+    }
+    if (page->undoStack() != nullptr) {
+        m_undoGroup->removeStack(page->undoStack());
+    }
+    m_tabs->removeTab(m_tabs->indexOf(page));
+    page->deleteLater();
+    updateEditActions();
+    updateStatus();
+    return true;
+}
+
+bool StudioWindow::closeAllPages() {
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        if (!closePage(all.at(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool StudioWindow::saveCurrent() {
+    ConfigPage *page = currentPage();
+    if (page == nullptr || !page->isModified()) {
+        return true;
+    }
+    QString error;
+    if (!page->save(&error)) {
+        m_context->report(MessageLevel::Error, frameModule(),
+                          StudioUi::tr("「%1」保存失败：%2").arg(page->pageTitle(), error),
+                          page->pageKey());
+        return false;
+    }
+    m_context->report(MessageLevel::Info, frameModule(),
+                      StudioUi::tr("「%1」已保存").arg(page->pageTitle()), page->pageKey());
+    return true;
+}
+
+bool StudioWindow::saveAll() {
+    bool ok = true;
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        if (!all.at(i)->isModified()) {
+            continue;
+        }
+        QString error;
+        if (all.at(i)->save(&error)) {
+            m_context->report(MessageLevel::Info, frameModule(),
+                              StudioUi::tr("「%1」已保存").arg(all.at(i)->pageTitle()), all.at(i)->pageKey());
+        } else {
+            ok = false;
+            m_context->report(MessageLevel::Error, frameModule(),
+                              StudioUi::tr("「%1」保存失败：%2").arg(all.at(i)->pageTitle(), error),
+                              all.at(i)->pageKey());
+        }
+    }
+    return ok;
+}
+
+void StudioWindow::checkCurrent() {
+    if (currentPage() != nullptr) {
+        currentPage()->runCheck(m_context);
+    }
+}
+
+void StudioWindow::checkAll() {
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        all.at(i)->runCheck(m_context);
+    }
+}
+
+bool StudioWindow::activateMessage(int row) {
+    const MessageEntry &entry = m_context->messages()->entry(row);
+    if (entry.pageKey.isEmpty()) {
+        return false;
+    }
+    ConfigPage *page = openPage(entry.pageKey);
+    if (page == nullptr) {
+        return false;
+    }
+    if (!entry.objectKey.isEmpty()) {
+        page->focusObject(entry.objectKey);
+    }
+    return true;
+}
+
+void StudioWindow::setCloseAnswer(CloseAnswer answer) {
+    m_closeAnswer = answer;
+}
+
+CloseAnswer StudioWindow::closeAnswer() const {
+    return m_closeAnswer;
+}
+
+int StudioWindow::closePromptCount() const {
+    return m_closePrompts;
+}
+
+void StudioWindow::setPersistLayout(bool persist) {
+    m_persistLayout = persist;
+}
+
+void StudioWindow::restoreLayout() {
+    if (!m_persistLayout) {
+        return;
+    }
+    QSettings settings;
+    restoreGeometry(settings.value(QLatin1String(kGeometryKey)).toByteArray());
+    restoreState(settings.value(QLatin1String(kStateKey)).toByteArray());
+}
+
+QToolBox *StudioWindow::navigator() const {
+    return m_toolbox;
+}
+
+QTabWidget *StudioWindow::documentTabs() const {
+    return m_tabs;
+}
+
+QTableView *StudioWindow::messageView() const {
+    return m_logView;
+}
+
+QDockWidget *StudioWindow::propertyDock() const {
+    return m_propDock;
+}
+
+QMenu *StudioWindow::pageMenuSlot(PageMenu which) const {
+    switch (which) {
+    case PageMenu::Insert:
+        return m_insertMenu;
+    case PageMenu::Arrange:
+        return m_arrangeMenu;
+    case PageMenu::View:
+        return m_viewMenu;
+    }
+    return nullptr;
+}
+
+QToolBar *StudioWindow::commonToolBar() const {
+    return m_commonBar;
+}
+
+QList<QToolBar *> StudioWindow::activePageToolBars() const {
+    return m_pageBars;
+}
+
+QAction *StudioWindow::editAction(EditAction action) const {
+    switch (action) {
+    case EditAction::New:
+        return m_newAction;
+    case EditAction::Cut:
+        return m_cutAction;
+    case EditAction::Copy:
+        return m_copyAction;
+    case EditAction::Paste:
+        return m_pasteAction;
+    case EditAction::Delete:
+        return m_deleteAction;
+    case EditAction::SelectAll:
+        return m_selectAllAction;
+    }
+    return nullptr;
+}
+
+QAction *StudioWindow::undoAction() const {
+    return m_undoAction;
+}
+
+QAction *StudioWindow::redoAction() const {
+    return m_redoAction;
+}
+
+QAction *StudioWindow::saveAction() const {
+    return m_saveAction;
+}
+
+QLabel *StudioWindow::hintLabel() const {
+    return m_hintLabel;
+}
+
+int StudioWindow::sectionCount() const {
+    return m_sections.size();
+}
+
+QString StudioWindow::sectionTitle(int index) const {
+    return index >= 0 && index < m_sections.size() ? m_sections.at(index).first->title() : QString();
+}
+
+QWidget *StudioWindow::sectionWidget(int index) const {
+    return index >= 0 && index < m_sections.size() ? m_sections.at(index).second : nullptr;
+}
+
+void StudioWindow::closeEvent(QCloseEvent *event) {
+    if (!closeAllPages()) {
+        event->ignore();
+        return;
+    }
+    if (m_persistLayout) {
+        QSettings settings;
+        settings.setValue(QLatin1String(kGeometryKey), saveGeometry());
+        settings.setValue(QLatin1String(kStateKey), saveState());
+    }
+    event->accept();
+}
+
+void StudioWindow::onOpenRequested(const QString &pageKey) {
+    openPage(pageKey);
+}
+
+void StudioWindow::onOpenSelected() {
+    const int index = m_toolbox->currentIndex();
+    if (index < 0 || index >= m_sections.size()) {
+        return;
+    }
+    const QString key = m_sections.at(index).first->selectedPageKey(m_sections.at(index).second);
+    if (key.isEmpty()) {
+        m_context->report(MessageLevel::Info, frameModule(),
+                          StudioUi::tr("先在配置导航里选中要打开的节点"));
+        return;
+    }
+    openPage(key);
+}
+
+void StudioWindow::detachPageChrome() {
+    for (int i = 0; i < m_pageBars.size(); ++i) {
+        removeToolBar(m_pageBars.at(i));
+        m_pageBars.at(i)->setParent(m_chromePage);
+        m_pageBars.at(i)->hide();
+    }
+    m_pageBars.clear();
+    for (int i = 0; i < m_pageViewActions.size(); ++i) {
+        m_viewMenu->removeAction(m_pageViewActions.at(i));
+    }
+    m_pageViewActions.clear();
+    m_insertMenu->clear();
+    m_arrangeMenu->clear();
+    m_insertMenu->menuAction()->setVisible(false);
+    m_arrangeMenu->menuAction()->setVisible(false);
+    if (m_propStack != nullptr) {
+        QWidget *shown = m_propStack->currentWidget();
+        if (shown != nullptr && shown != m_propBlank) {
+            m_propStack->removeWidget(shown);
+            shown->setParent(m_chromePage);
+            shown->hide();
+        }
+        m_propStack->setCurrentWidget(m_propBlank);
+    }
+    m_chromePage = nullptr;
+}
+
+void StudioWindow::attachPageChrome(ConfigPage *page) {
+    m_chromePage = page;
+    if (page == nullptr) {
+        return;
+    }
+    m_pageBars = page->pageToolBars();
+    for (int i = 0; i < m_pageBars.size(); ++i) {
+        addToolBar(Qt::TopToolBarArea, m_pageBars.at(i));
+        m_pageBars.at(i)->show();
+    }
+    const PageMenu which[] = {PageMenu::Insert, PageMenu::Arrange};
+    QMenu *targets[] = {m_insertMenu, m_arrangeMenu};
+    for (int i = 0; i < 2; ++i) {
+        QMenu *menu = page->pageMenu(which[i]);
+        if (menu != nullptr && !menu->actions().isEmpty()) {
+            targets[i]->addActions(menu->actions());
+            targets[i]->menuAction()->setVisible(true);
+        }
+    }
+    QMenu *view = page->pageMenu(PageMenu::View);
+    if (view != nullptr && !view->actions().isEmpty()) {
+        m_pageViewActions.append(m_viewMenu->addSeparator());
+        const QList<QAction *> actions = view->actions();
+        m_viewMenu->addActions(actions);
+        m_pageViewActions.append(actions);
+    }
+    QWidget *properties = page->propertyWidget();
+    if (properties != nullptr) {
+        m_propStack->addWidget(properties);
+        m_propStack->setCurrentWidget(properties);
+        properties->show();
+    }
+}
+
+void StudioWindow::onCurrentTabChanged(int index) {
+    Q_UNUSED(index);
+    ConfigPage *page = currentPage();
+    if (page == m_chromePage) {
+        return;
+    }
+    detachPageChrome();
+    attachPageChrome(page);
+    m_undoGroup->setActiveStack(page == nullptr ? nullptr : page->undoStack());
+    updateEditActions();
+    updateStatus();
+}
+
+void StudioWindow::onTabCloseRequested(int index) {
+    closePage(qobject_cast<ConfigPage *>(m_tabs->widget(index)));
+}
+
+void StudioWindow::onPageModified() {
+    ConfigPage *page = qobject_cast<ConfigPage *>(sender());
+    if (page != nullptr) {
+        refreshTabText(page);
+    }
+    updateEditActions();
+    updateStatus();
+}
+
+void StudioWindow::onPageTitle() {
+    ConfigPage *page = qobject_cast<ConfigPage *>(sender());
+    if (page != nullptr) {
+        refreshTabText(page);
+    }
+}
+
+void StudioWindow::onSessionChanged() {
+    const bool editable = m_context->canEdit();
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        all.at(i)->setEditable(editable);
+    }
+    const bool loggedIn = m_context->session().isLoggedIn();
+    m_loginAction->setEnabled(!loggedIn);
+    m_logoutAction->setEnabled(loggedIn && m_context->sessionOrigin() == SessionOrigin::Local);
+    updateEditActions();
+    updateStatus();
+}
+
+void StudioWindow::updateEditActions() {
+    ConfigPage *page = currentPage();
+    m_newAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::New));
+    m_saveAction->setEnabled(page != nullptr && page->isModified() && page->isEditable());
+    bool anyModified = false;
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        anyModified = anyModified || all.at(i)->isModified();
+    }
+    m_saveAllAction->setEnabled(anyModified && m_context->canEdit());
+    m_closeAction->setEnabled(page != nullptr);
+    m_cutAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::Cut));
+    m_copyAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::Copy));
+    m_pasteAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::Paste));
+    m_deleteAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::Delete));
+    m_selectAllAction->setEnabled(page != nullptr && page->supportsEdit(EditAction::SelectAll));
+    m_checkAction->setEnabled(page != nullptr);
+    m_checkAllAction->setEnabled(page != nullptr);
+    m_reloadAction->setEnabled(m_context->database() != nullptr && !anyModified);
+    setWindowModified(anyModified);
+    setWindowTitle(anyModified ? StudioUi::tr("组态工具 *") : StudioUi::tr("组态工具"));
+}
+
+void StudioWindow::updateStatus() {
+    arp::db::Database *db = m_context->database();
+    m_dbLabel->setText(db != nullptr ? StudioUi::tr("配置库：%1 %2").arg(db->driver(), db->databaseName())
+                                     : StudioUi::tr("未接配置库：显示合成数据，不写库"));
+    const arp::ui::Session &session = m_context->session();
+    if (!session.isLoggedIn()) {
+        m_userLabel->setText(StudioUi::tr("未登录（只读）"));
+    } else {
+        const QString origin = m_context->sessionOrigin() == SessionOrigin::Taskbar
+                                   ? StudioUi::tr("，任务栏登录")
+                                   : QString();
+        m_userLabel->setText(StudioUi::tr("当前用户：%1（%2%3）%4")
+                                 .arg(session.userName(), roleText(session.role()), origin,
+                                      m_context->canEdit() ? QString() : StudioUi::tr(" 只读")));
+    }
+    ConfigPage *page = currentPage();
+    m_hintLabel->setText(page == nullptr ? QString() : page->statusHint());
+    m_modifiedLabel->setText(page != nullptr && page->isModified() ? StudioUi::tr("已修改")
+                                                                    : StudioUi::tr("未修改"));
+}
+
+void StudioWindow::rebuildWindowMenu() {
+    m_windowMenu->clear();
+    const QList<ConfigPage *> all = pages();
+    for (int i = 0; i < all.size(); ++i) {
+        ConfigPage *page = all.at(i);
+        QAction *action = m_windowMenu->addAction(tabText(page));
+        action->setCheckable(true);
+        action->setChecked(page == currentPage());
+        connect(action, &QAction::triggered, this, [this, page]() { m_tabs->setCurrentWidget(page); });
+    }
+    if (!all.isEmpty()) {
+        m_windowMenu->addSeparator();
+    }
+    QAction *closeAll = m_windowMenu->addAction(StudioUi::tr("关闭全部"));
+    QAction *closeOthers = m_windowMenu->addAction(StudioUi::tr("关闭其他"));
+    closeAll->setEnabled(!all.isEmpty());
+    closeOthers->setEnabled(all.size() > 1);
+    connect(closeAll, &QAction::triggered, this, &StudioWindow::closeAllPages);
+    connect(closeOthers, &QAction::triggered, this, [this]() {
+        ConfigPage *keep = currentPage();
+        const QList<ConfigPage *> list = pages();
+        for (int i = 0; i < list.size(); ++i) {
+            if (list.at(i) != keep && !closePage(list.at(i))) {
+                return;
+            }
+        }
+    });
+}
+
+}  // namespace studio
+}  // namespace arp

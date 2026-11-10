@@ -1,0 +1,31 @@
+#ifndef ARP_STUDIO_NAVIGATOR_SECTION_H
+#define ARP_STUDIO_NAVIGATOR_SECTION_H
+
+#include <QString>
+
+class QWidget;
+
+namespace arp {
+namespace studio {
+
+class StudioContext;
+
+/*
+ * 左侧配置导航的一个分区，对应 QToolBox 的一页。
+ * 分区控件要打开文档时调用 StudioContext::requestOpen(pageKey)，外框按 pageKey 找工厂建页。
+ */
+class NavigatorSection {
+public:
+    virtual ~NavigatorSection();
+
+    virtual QString title() const = 0;
+    virtual QWidget *createWidget(StudioContext *context, QWidget *parent) = 0;
+
+    /* 常用工具条的「打开」按导航里当前选中的节点打开；没有选中可打开的节点时返回空串。 */
+    virtual QString selectedPageKey(QWidget *widget) const;
+};
+
+}  // namespace studio
+}  // namespace arp
+
+#endif

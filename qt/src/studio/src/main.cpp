@@ -1,0 +1,165 @@
+#include "arp/core/version.h"
+#include "arp/ui/palette.h"
+#include "db_self_check.h"
+#include "studio_app.h"
+#include "studio_check.h"
+#include "studio_i18n.h"
+#include "studio_snap.h"
+#include "studio_window.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QSize>
+#include <QStringList>
+#include <QTextStream>
+
+namespace {
+
+void printHelp() {
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral(
+        "用法：arp_studio [选项]\n"
+        "组态工具：左边配置导航（数据库组态、图形组态、通讯组态、程序化操作组态、系统维护），\n"
+        "中间文档页签，右边属性，下面信息输出。\n"
+        "\n"
+        "选项：\n"
+        "  --db-config <ini>          连接配置库；口令只从环境变量 ARP_DB_PASSWORD 读。\n"
+        "                             不给时显示合成数据，修改不写库\n"
+        "  --session-channel <名字>   任务栏登录共享通道名，缺省 arp_session_<操作系统用户名>\n"
+        "  --check                    自检：建好外框、逐类打开页面、撤销、关闭询问、信息输出定位，然后退出\n"
+        "  --check-db <驱动库> <建表脚本>  经 arp_db_sqlite 在临时库上自检数据层，然后退出\n"
+        "  --snap <文件>              后台静默截图（窗口不上屏）：整窗存为 <文件>，各页另存\n"
+        "                             <文件>-page-<序号>.png，然后退出\n"
+        "  --snap-size <宽x高>        与 --snap 同用，缺省 1920x1080\n"
+        "  --help                     显示本帮助并退出\n"
+        "  --version                  显示版本并退出\n");
+}
+
+void printVersion() {
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("arp_studio ") << QString::fromLatin1(ARP_CORE_VERSION_STRING);
+    const QString commit = QString::fromLatin1(ARP_CORE_BUILD_COMMIT);
+    if (!commit.isEmpty()) {
+        out << QStringLiteral(" (") << commit << QStringLiteral(")");
+    }
+    out << QStringLiteral("\n");
+}
+
+void printError(const QString &text) {
+    QTextStream err(stderr);
+    err.setCodec("UTF-8");
+    err << QStringLiteral("arp_studio: ") << text << QStringLiteral("\n");
+}
+
+bool takeValue(const QStringList &args, int *index, QString *value, const QString &missing) {
+    if (*index + 1 >= args.size()) {
+        printError(missing);
+        return false;
+    }
+    *index += 1;
+    *value = args.at(*index);
+    return true;
+}
+
+bool parseSize(const QString &text, QSize *size) {
+    const QStringList parts = text.toLower().split(QLatin1Char('x'));
+    const int width = parts.size() == 2 ? parts.at(0).toInt() : 0;
+    const int height = parts.size() == 2 ? parts.at(1).toInt() : 0;
+    if (width < 320 || height < 240) {
+        return false;
+    }
+    *size = QSize(width, height);
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+    QApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("arp3000"));
+    QCoreApplication::setApplicationName(QStringLiteral("arp_studio"));
+    arp::ui::Palette::applyPaper(&app);
+    arp::studio::StudioI18n::install(&app);
+
+    QString dbConfig;
+    QString channel;
+    QString snapFile;
+    QSize snapSize(1920, 1080);
+    const QStringList args = QCoreApplication::arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        const QString arg = args.at(i);
+        QString value;
+        if (arg == QLatin1String("--help")) {
+            printHelp();
+            return 0;
+        }
+        if (arg == QLatin1String("--version")) {
+            printVersion();
+            return 0;
+        }
+        if (arg == QLatin1String("--check")) {
+            return arp::studio::runStudioCheck();
+        }
+        if (arg == QLatin1String("--check-db")) {
+            if (i + 2 >= args.size()) {
+                printError(QStringLiteral("--check-db 需要驱动库和建表脚本两个参数"));
+                return 2;
+            }
+            return arp::studio::runStudioDbSelfCheck(args.at(i + 1), args.at(i + 2));
+        }
+        if (arg == QLatin1String("--db-config")) {
+            if (!takeValue(args, &i, &dbConfig, QStringLiteral("--db-config 需要配置文件路径"))) {
+                return 2;
+            }
+            continue;
+        }
+        if (arg == QLatin1String("--session-channel")) {
+            if (!takeValue(args, &i, &channel, QStringLiteral("--session-channel 需要通道名"))) {
+                return 2;
+            }
+            continue;
+        }
+        if (arg == QLatin1String("--snap")) {
+            if (!takeValue(args, &i, &snapFile, QStringLiteral("--snap 需要输出文件路径"))) {
+                return 2;
+            }
+            continue;
+        }
+        if (arg == QLatin1String("--snap-size")) {
+            if (!takeValue(args, &i, &value, QStringLiteral("--snap-size 需要「宽x高」，例如 1920x1080")) ||
+                !parseSize(value, &snapSize)) {
+                printError(QStringLiteral("--snap-size 需要「宽x高」，例如 1920x1080"));
+                return 2;
+            }
+            continue;
+        }
+        printError(QStringLiteral("未知选项：") + arg + QStringLiteral("（用 --help 查看用法）"));
+        return 2;
+    }
+
+    if (!snapFile.isEmpty()) {
+        return arp::studio::runStudioSnap(snapFile, snapSize);
+    }
+
+    arp::studio::StudioApp studio;
+    QString error;
+    if (!dbConfig.isEmpty()) {
+        if (!studio.openDatabase(dbConfig, &error)) {
+            printError(QStringLiteral("无法连接配置库：") + error);
+            return 1;
+        }
+    } else if (!studio.loadFixture(&error)) {
+        printError(QStringLiteral("合成数据装入失败：") + error);
+        return 1;
+    }
+    studio.registerModules();
+    arp::studio::StudioWindow *window = studio.createWindow();
+    window->restoreLayout();
+    studio.startSessionChannel(channel);
+    window->show();
+    return app.exec();
+}
