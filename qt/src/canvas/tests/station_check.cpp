@@ -1,0 +1,194 @@
+#include "arp_canvas/canvas_document.h"
+#include "arp_canvas/mock_canvas_data.h"
+#include "arp_canvas/runtime_catalog_loader.h"
+#include "arp_canvas/sld_binding.h"
+#include "arp_canvas/sld_refresher.h"
+
+#include "arp/realtime/live_data_source.h"
+#include "arp/rtdb/rtdb_mng.h"
+#include "arp_db.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QProcess>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTextStream>
+#include <QThread>
+
+namespace {
+
+namespace rtdb = arp::rtdb;
+using namespace arp::canvas;
+
+QTextStream &errorStream()
+{
+    static QTextStream stream(stderr);
+    stream.setCodec("UTF-8");
+    return stream;
+}
+
+int failures = 0;
+
+void expect(bool condition, const QString &what)
+{
+    if (!condition) {
+        errorStream() << QStringLiteral("arp_canvas_station_check: 失败 ") << what << QStringLiteral("\n");
+        errorStream().flush();
+        ++failures;
+    }
+}
+
+/* 用 arp_db_sqlite 建一个临时库：先执行建库脚本，再执行合成夹具。 */
+bool buildDatabase(const QString &driver, const QString &schema, const QString &fixture,
+                   const QString &dir, arp::ArpDb *db, QString *error)
+{
+    const QString ini = dir + QStringLiteral("/station.ini");
+    const QString dbPath = dir + QStringLiteral("/station.sqlite");
+    QFile file(ini);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *error = QStringLiteral("无法写入临时配置");
+        return false;
+    }
+    file.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                   .arg(driver, dbPath).toUtf8());
+    file.close();
+    int statements = 0;
+    return db->loadFromIni(ini, error) && db->open(error)
+        && db->execScript(schema, &statements, error)
+        && db->execScript(fixture, &statements, error);
+}
+
+const ElementBinding *findBinding(const QList<ElementBinding> &bindings, RuntimeKind kind,
+                                  bool (*match)(const ElementBinding &))
+{
+    for (int i = 0; i < bindings.size(); ++i) {
+        if (bindings.at(i).kind == kind && match(bindings.at(i))) {
+            return &bindings.at(i);
+        }
+    }
+    return nullptr;
+}
+
+bool isBreaker844(const ElementBinding &b) { return b.closedPointId == 4; }
+bool isBreaker5133(const ElementBinding &b) { return b.doublePoint && b.closedPointId == 29 && b.openPointId == 30; }
+bool isMainTransformer(const ElementBinding &b) { return b.analogPointId == 1; }
+
+void writeYx(qint64 id, double value, qint64 timeTag)
+{
+    rtdb::DigitalValue yx;
+    yx.YXSIGNALID = id;
+    yx.REALVALUE = value;
+    yx.STATUS = 0;
+    yx.CURRENTTIMETAG = timeTag;
+    rtdb::RtdbMng::instance().writeYx(yx);
+}
+
+void writeYc(qint64 id, double value, qint64 timeTag)
+{
+    rtdb::AnalogValue yc;
+    yc.YCSIGNALID = id;
+    yc.REALVALUE = value;
+    yc.STATUS = 0;
+    yc.CURRENTTIMETAG = timeTag;
+    rtdb::RtdbMng::instance().writeYc(yc);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    if (args.size() < 5) {
+        expect(false, QStringLiteral("参数：驱动路径 建库脚本 合成夹具 arp_rtdbmng 路径"));
+        return 1;
+    }
+    QTemporaryDir dir;
+    QString error;
+    arp::ArpDb db;
+    expect(dir.isValid(), QStringLiteral("临时目录"));
+    expect(buildDatabase(args.at(1), args.at(2), args.at(3), dir.path(), &db, &error),
+           QStringLiteral("建库与合成夹具：") + error);
+
+    RuntimeCatalog catalog;
+    expect(loadRuntimeCatalog(db, &catalog, &error), QStringLiteral("装入运行目录：") + error);
+    expect(catalog.digital.value(22).pointType == 2 && catalog.digital.value(22).closedPointId == 29
+               && catalog.digital.value(22).openPointId == 30,
+           "5133 双点：POINTTYPE=2，合位点 29，分位点 30");
+    expect(catalog.analog.value(1).hasTop && catalog.analog.value(1).top == 100.0,
+           "遥测 1 的告警上限从配置库装入");
+    db.close();
+
+    arp::canvas::CanvasDocument document;
+    MockCanvasData::fillSampleDocument(&document);
+    const QList<ElementBinding> bindings = compileBindings(document.sceneData(), catalog);
+    const ElementBinding *breaker = findBinding(bindings, RuntimeKind::Switch, isBreaker844);
+    const ElementBinding *dual = findBinding(bindings, RuntimeKind::Switch, isBreaker5133);
+    const ElementBinding *transformer = findBinding(bindings, RuntimeKind::Telemetry, isMainTransformer);
+    expect(breaker != nullptr, "844 绑定为开关");
+    expect(dual != nullptr, "5133 绑定为双点开关");
+    expect(transformer != nullptr, "#1 主变绑定为遥测");
+    if (breaker == nullptr || dual == nullptr || transformer == nullptr) {
+        return 1;
+    }
+
+    const QString instance = QStringLiteral("station_check_%1").arg(QCoreApplication::applicationPid());
+    QProcess host;
+    host.start(args.at(4), QStringList() << QStringLiteral("--instance") << instance
+                                         << QStringLiteral("--run-for-ms") << QStringLiteral("20000"));
+    expect(host.waitForStarted(5000), "宿主进程启动");
+    arp::realtime::RtdbLiveDataSource source;
+    QElapsedTimer wait;
+    wait.start();
+    while (!source.attach(instance, &error) && wait.elapsed() < 8000) {
+        QThread::msleep(50);
+    }
+    expect(source.isAttached(), QStringLiteral("附着共享段：") + error);
+    if (source.isAttached()) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (qint64 id = 1; id <= 30; ++id) {
+            writeYx(id, id == 4 || id == 29 ? 1.0 : 0.0, now);
+        }
+        writeYc(1, 25.5, now);
+        for (qint64 id = 2; id <= 49; ++id) {
+            writeYc(id, 0.0, now);
+        }
+
+        SldRefresher refresher;
+        refresher.setSource(&source);
+        refresher.setBindings(bindings);
+        refresher.refreshAt(now);
+        expect(refresher.stateOf(breaker->elementId).position == SwitchPosition::Closed,
+               "844 合位显示为合");
+        expect(refresher.stateOf(dual->elementId).position == SwitchPosition::Closed,
+               "5133 合位点为 1、分位点为 0 时显示为合");
+        expect(refresher.stateOf(transformer->elementId).text == QStringLiteral("25.50"),
+               "遥测显示 25.50");
+
+        writeYx(29, 0.0, now + 1);
+        refresher.refreshAt(now + 1);
+        expect(refresher.stateOf(dual->elementId).position == SwitchPosition::Indeterminate,
+               "5133 两位都为 0 时为不定");
+        expect(refresher.stateOf(dual->elementId).blink, "不定态闪烁");
+
+        writeYc(1, 150.0, now + 2);
+        refresher.refreshAt(now + 2);
+        expect(refresher.stateOf(transformer->elementId).overLimit, "遥测 150 超过上限 100 显示越限");
+    }
+    rtdb::RtdbMng::instance().close();
+    if (!host.waitForFinished(25000)) {
+        host.kill();
+        host.waitForFinished(3000);
+    }
+    if (failures != 0) {
+        return 1;
+    }
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("arp_canvas_station_check: 通过\n");
+    out.flush();
+    return 0;
+}
