@@ -54,6 +54,8 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 - 库 `arp_<模块>`；产品程序 `arp_<名字>`（`arp_client`、`arp_front`、`arp_rtdbmng`、`arp_launcher`）。
 - 自检程序 `arp_<模块>_<内容>_check`，ctest 名 `<模块>_<内容>`；演示程序 `arp_<模块>_demo`。所有目标都以 `arp_` 开头。
 
+**Python 脚本**（`db/**/tools/`、`qt/tools/`）：按 PEP 8，函数和变量用 `snake_case`；文件读写显式 `encoding='utf-8'`；支持 `--help`、`--version`。
+
 **代码组织**：
 - `#include` 顺序：本文件对应头文件、本项目头文件、Qt、标准库，组间空一行。
 - 头文件里不写 `using namespace`；能前置声明的不 include。
