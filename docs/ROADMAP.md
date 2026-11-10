@@ -12,7 +12,7 @@
 | L2 平台运行 | `qt/src/netbus` `qt/src/rtdb` `qt/src/scada` `qt/src/standby` `qt/src/dbsync` `qt/src/dbmodify` | 跨进程实时库、真实网络总线、SCADA 进程、主备与改库同步 |
 | L3 数据配置 | `qt/src/operate` `qt/src/model` `qt/src/acquire` `qt/src/import` `qt/src/dbcfg` `qt/src/dbmaint` `qt/src/studio` `db/` | 真实库读写、配置装载库、维护工具接真库 |
 | L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report`，新建 `qt/src/ui` | 单一入口 `arp_client` 的界面框架和公共样式库，接实时数据，画面/报表接真库 |
-| L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/`，新建 `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
+| L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/` 仓库根的 `.clang-format` `.editorconfig` `.gitattributes`，新建 `qt/src/core` `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
 
 ## 界面框架决定（2026-11-10 用户确认）
 
@@ -31,6 +31,8 @@
 - **L4-1** 主程序入树：`qt/src/client` 去掉沙箱绝对路径，链树内 `arp_canvas` / `arp_realtime`，目标改名 `arp_client`，MSVC 可编，`--check` 通过。
 - **L5-1** 测试与脚本：顶层把现有自检可执行文件和 `--check` 注册成 CTest，`ctest` 在 MSVC 上全绿或列出失败原因。
 
+- **L5-1b** 规范与编码基础设施：`.clang-format`、`.editorconfig`、`.gitattributes`（核对 `git add --renormalize .` 不产生改动）；公共库 `arp_core`（`arp/core/text.h` 用 C++11 `std::wstring_convert` 做 UTF-8 与宽字符互转、Windows 控制台 UTF-8；`arp/core/cli.h` 按 GNU 约定处理 `--help`、`--version` 和错误输出）；`check-conventions.py` 加编码检查（非 UTF-8、BOM、CRLF、`fromLocal8Bit`、`QTextCodec`）。
+
 ### M2 接口打通
 
 - L3-2 配置装载库 `arp_config`：经 `arp_db` C ABI 把厂站、间隔、设备、装置、四遥、端口表装成 `arp_model` 结构。
@@ -40,7 +42,7 @@
 - L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
 - L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
 
-- **各分道规范化整理**（M1 交付后、在本分道没有进行中的功能改动时做，只改结构和名字，不改行为）：命名空间统一为 `arp::<模块>`，头文件守卫、成员变量 `m_`、目标名 `arp_<模块>_<内容>_check`，对外头文件移到 `include/arp/<模块>/`。每个模块整理完自检全部照常通过。
+- **各分道规范化整理**（M1 交付后、在本分道没有进行中的功能改动时做，只改结构和名字，不改行为）：命名空间统一为 `arp::<模块>`，头文件守卫、成员变量 `m_`、目标名 `arp_<模块>_<内容>_check`，对外头文件移到 `include/arp/<模块>/`；产品和自检程序改用 `arp_core` 的命令行与编码工具，去掉 `fromLocal8Bit`。每个模块整理完自检全部照常通过。
 
 ### M3 运行闭环
 
