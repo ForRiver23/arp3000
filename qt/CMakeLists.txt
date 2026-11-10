@@ -133,3 +133,7 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/client/CMakeLists.txt)
     add_subdirectory(src/client)
 endif()
+
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/front/CMakeLists.txt)
+    add_subdirectory(src/front)
+endif()
