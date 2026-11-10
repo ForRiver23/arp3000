@@ -262,9 +262,12 @@ endif()
 
 add_custom_target(arp_studio_translations DEPENDS ${ARP_STUDIO_QM_FILES})
 
-add_executable(arp_studio_main main.cpp self_check.cpp)
+add_executable(arp_studio_main main.cpp self_check.cpp db_self_check.cpp)
 add_executable(arp_login_demo login_demo.cpp)
 add_dependencies(arp_studio_main arp_studio_translations)
+if(TARGET arp_db)
+  target_link_libraries(arp_studio_main PRIVATE arp_db)
+endif()
 add_custom_command(TARGET arp_studio_main POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_studio_main>/i18n"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_studio_main>/i18n")
@@ -294,4 +297,14 @@ endif()
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_test(NAME studio_shell COMMAND arp_studio_main --check)
   set_tests_properties(studio_shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+  # 接库自检：经 arp_db_sqlite 在临时库上跑 StudioStore。驱动不存在时不注册。
+  if(TARGET arp_db_sqlite)
+    add_dependencies(arp_studio_main arp_db_sqlite)
+    get_filename_component(ARP_STUDIO_SQLITE_SCHEMA
+      "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+    add_test(NAME studio_sqlite
+      COMMAND arp_studio_main --check-db $<TARGET_FILE:arp_db_sqlite> ${ARP_STUDIO_SQLITE_SCHEMA})
+    set_tests_properties(studio_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
 endif()

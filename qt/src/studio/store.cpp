@@ -1,11 +1,14 @@
 #include "store.h"
 
+#include "arp_db.h"
 #include "column_labels.h"
 #include "field_rules.h"
 #include "module_link.h"
 #include "sample_data.h"
 #include "schema.h"
 #include "studio_ui.h"
+
+#include <QStringList>
 
 namespace {
 
@@ -20,17 +23,72 @@ bool sameId(const QString& left, const QString& right) {
     return left.trimmed() == right.trimmed();
 }
 
+QString quoteName(const QString& name) {
+    return QLatin1Char('"') + name + QLatin1Char('"');
+}
+
+bool isSqliteDriver(const arp::ArpDb* db) {
+    return db != nullptr && db->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0;
+}
+
+/* 占位符的写法：Oracle 的日期要 TO_DATE 指定格式，SQLite 直接存文本。 */
+QString valueSql(const arp::ArpDb* db, const ColumnDef& column, const QString& value) {
+    if (column.kind != ColumnKind::Date || isSqliteDriver(db) || value.isEmpty()) {
+        return QString(QLatin1Char('?'));
+    }
+    const QString format = value.size() > 10 ? QString::fromLatin1("YYYY-MM-DD HH24:MI:SS")
+                                             : QString::fromLatin1("YYYY-MM-DD");
+    return QString::fromLatin1("TO_DATE(?, '") + format + QString::fromLatin1("')");
+}
+
+/* 空值：可空列写 NULL；非空列写空串。BLOB 列按 UTF-8 字节写，读回也按 UTF-8。 */
+arp::DbParam paramOf(const ColumnDef& column, const QString& value) {
+    if (value.isEmpty() && !column.notNull) {
+        return arp::DbParam::nullParam();
+    }
+    if (column.kind == ColumnKind::Blob) {
+        return arp::DbParam::bytes(value.toUtf8());
+    }
+    return arp::DbParam::text(value);
+}
+
+QString textOf(const arp::DbValue& value) {
+    if (value.isNull()) {
+        return QString();
+    }
+    if (value.isBytes()) {
+        return QString::fromUtf8(value.bytes());
+    }
+    return value.text();
+}
+
 }  // namespace
 
 StudioStore::StudioStore(QObject* parent)
     : QObject(parent),
       m_silent(false),
       m_externalTouches(0),
-      m_externalMessage(false) {
+      m_externalMessage(false),
+      m_arpDb(nullptr) {
     m_source = StudioUi::tr("内存示例");
 }
 
+StudioStore::~StudioStore() {
+    disconnectDb();
+}
+
+bool StudioStore::dbBacked() const {
+    return m_arpDb != nullptr && m_arpDb->isOpen();
+}
+
 bool StudioStore::loadInitial(QString* error) {
+    if (dbBacked()) {
+        m_silent = true;
+        const bool ok = loadTablesFromDb(error);
+        m_silent = false;
+        notifyChanged();
+        return ok;
+    }
     m_silent = true;
     m_rows.clear();
     m_messages.clear();
@@ -246,6 +304,9 @@ bool StudioStore::insertRow(const QString& table, const QVector<QString>& input,
     if (!validate(table, input, -1, &normalized, error)) {
         return false;
     }
+    if (dbBacked() && !dbInsert(table, normalized, error)) {
+        return false;
+    }
     m_rows[table].append(normalized);
     notifyChanged();
     return true;
@@ -261,6 +322,13 @@ bool StudioStore::updateRow(const QString& table, int index, const QVector<QStri
     QVector<QString> normalized;
     if (!validate(table, input, index, &normalized, error)) {
         return false;
+    }
+    if (dbBacked()) {
+        const TableDef* def = findTable(table);
+        const QString oldId = def == nullptr ? QString() : cell(table, index, def->primaryKey);
+        if (!dbUpdate(table, oldId, normalized, error)) {
+            return false;
+        }
     }
     m_rows[table][index] = normalized;
     notifyChanged();
@@ -334,6 +402,13 @@ bool StudioStore::removeRow(const QString& table, int index, QString* error) {
     if (!canRemove(table, index, error)) {
         return false;
     }
+    if (dbBacked()) {
+        const TableDef* def = findTable(table);
+        const QString id = def == nullptr ? QString() : cell(table, index, def->primaryKey);
+        if (!dbDelete(table, id, error)) {
+            return false;
+        }
+    }
     m_rows[table].removeAt(index);
     notifyChanged();
     return true;
@@ -371,6 +446,9 @@ bool StudioStore::appendSample(const QString& table, const QVector<QString>& inp
             }
             return false;
         }
+    }
+    if (dbBacked() && !dbInsert(table, values, error)) {
+        return false;
     }
     m_rows[table].append(values);
     return true;
@@ -452,12 +530,31 @@ bool StudioStore::swapHostSlave(int nodeRow, QString* error) {
     if (current == QLatin1String("1")) {
         next = QString::fromLatin1("0");
     }
+    QVector<QString> nodeNext = m_rows[table][nodeRow];
+    QVector<QString> peerNext;
     if (peer >= 0) {
-        const QString peerRole = cell(table, peer, role);
-        m_rows[table][nodeRow][role] = peerRole;
-        m_rows[table][peer][role] = current;
+        peerNext = m_rows[table][peer];
+        nodeNext[role] = peerNext[role];
+        peerNext[role] = current;
     } else {
-        m_rows[table][nodeRow][role] = next;
+        nodeNext[role] = next;
+    }
+    if (dbBacked()) {
+        const TableDef* def = findTable(table);
+        const QString pkName = def == nullptr ? QString() : def->primaryKey;
+        const QString nodeId = cell(table, nodeRow, pkName);
+        if (!dbUpdate(table, nodeId, nodeNext, error)) {
+            return false;
+        }
+        if (peer >= 0 && !dbUpdate(table, cell(table, peer, pkName), peerNext, error)) {
+            QString ignored;
+            dbUpdate(table, nodeId, m_rows[table][nodeRow], &ignored);
+            return false;
+        }
+    }
+    m_rows[table][nodeRow] = nodeNext;
+    if (peer >= 0) {
+        m_rows[table][peer] = peerNext;
     }
     notifyChanged();
     return true;
@@ -484,6 +581,10 @@ int StudioStore::externalAddRow(const QString& table) {
     if (findTable(table) == nullptr) {
         return -1;
     }
+    /* 接库后外部模块只能读，不能直接改缓存，否则和库里的数据对不上。 */
+    if (dbBacked()) {
+        return -1;
+    }
     if (!m_replaced.contains(table)) {
         m_rows[table].clear();
         m_replaced.insert(table);
@@ -494,6 +595,9 @@ int StudioStore::externalAddRow(const QString& table) {
 }
 
 int StudioStore::externalSetCell(const QString& table, int row, const QString& column, const QString& value) {
+    if (dbBacked()) {
+        return -1;
+    }
     const int index = columnIndex(table, column);
     if (index < 0 || row < 0 || row >= rowCount(table)) {
         return -1;
@@ -527,4 +631,138 @@ void StudioStore::notifyChanged() {
     if (!m_silent) {
         emit changed();
     }
+}
+
+bool StudioStore::connectDb(const QString& iniPath, QString* error) {
+    disconnectDb();
+    arp::ArpDb* db = new arp::ArpDb();
+    if (!db->loadFromIni(iniPath, error) || !db->open(error)) {
+        delete db;
+        return false;
+    }
+    m_arpDb = db;
+    m_db.driver = db->driver();
+    m_db.library = db->libraryName();
+    m_db.host = db->host();
+    m_db.port = QString::number(db->port());
+    m_db.databaseName = db->databaseName();
+    m_db.user = db->user();
+    m_silent = true;
+    const bool ok = loadTablesFromDb(error);
+    m_silent = false;
+    if (!ok) {
+        disconnectDb();
+        notifyChanged();
+        return false;
+    }
+    m_source = StudioUi::tr("数据库：%1").arg(db->databaseName());
+    notifyChanged();
+    return true;
+}
+
+void StudioStore::disconnectDb() {
+    if (m_arpDb == nullptr) {
+        return;
+    }
+    m_arpDb->close();
+    delete m_arpDb;
+    m_arpDb = nullptr;
+    m_source = StudioUi::tr("内存示例");
+}
+
+bool StudioStore::loadTablesFromDb(QString* error) {
+    if (!dbBacked()) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("数据库未连接");
+        }
+        return false;
+    }
+    QHash<QString, QVector<QVector<QString> > > loaded;
+    const QVector<TableDef>& tables = studioTables();
+    for (int t = 0; t < tables.size(); ++t) {
+        const TableDef& def = tables.at(t);
+        QStringList names;
+        for (int c = 0; c < def.columns.size(); ++c) {
+            names.append(quoteName(def.columns.at(c).name));
+        }
+        const QString sql = QString::fromLatin1("SELECT ") + names.join(QString::fromLatin1(", "))
+            + QString::fromLatin1(" FROM ") + quoteName(def.name)
+            + QString::fromLatin1(" ORDER BY ") + quoteName(def.primaryKey);
+        QList<arp::DbRow> rows;
+        if (!m_arpDb->queryRows(sql, QList<arp::DbParam>(), &rows, error)) {
+            return false;
+        }
+        QVector<QVector<QString> > values;
+        for (int r = 0; r < rows.size(); ++r) {
+            QVector<QString> line;
+            for (int c = 0; c < def.columns.size(); ++c) {
+                line.append(c < rows.at(r).size() ? textOf(rows.at(r).at(c)) : QString());
+            }
+            values.append(line);
+        }
+        loaded.insert(def.name, values);
+    }
+    m_rows = loaded;
+    return true;
+}
+
+bool StudioStore::dbInsert(const QString& table, const QVector<QString>& values, QString* error) {
+    const TableDef* def = findTable(table);
+    if (def == nullptr || values.size() != def->columns.size()) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("记录与表的列不一致");
+        }
+        return false;
+    }
+    QStringList names;
+    QStringList marks;
+    QList<arp::DbParam> params;
+    for (int c = 0; c < def->columns.size(); ++c) {
+        const ColumnDef& column = def->columns.at(c);
+        names.append(quoteName(column.name));
+        marks.append(valueSql(m_arpDb, column, values.at(c)));
+        params.append(paramOf(column, values.at(c)));
+    }
+    const QString sql = QString::fromLatin1("INSERT INTO ") + quoteName(table)
+        + QString::fromLatin1(" (") + names.join(QString::fromLatin1(", "))
+        + QString::fromLatin1(") VALUES (") + marks.join(QString::fromLatin1(", ")) + QString::fromLatin1(")");
+    return m_arpDb->execParams(sql, params, error);
+}
+
+bool StudioStore::dbUpdate(const QString& table, const QString& oldId, const QVector<QString>& values,
+                           QString* error) {
+    const TableDef* def = findTable(table);
+    if (def == nullptr || values.size() != def->columns.size()) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("记录与表的列不一致");
+        }
+        return false;
+    }
+    QStringList assigns;
+    QList<arp::DbParam> params;
+    for (int c = 0; c < def->columns.size(); ++c) {
+        const ColumnDef& column = def->columns.at(c);
+        assigns.append(quoteName(column.name) + QString::fromLatin1(" = ") + valueSql(m_arpDb, column, values.at(c)));
+        params.append(paramOf(column, values.at(c)));
+    }
+    params.append(arp::DbParam::text(oldId));
+    const QString sql = QString::fromLatin1("UPDATE ") + quoteName(table)
+        + QString::fromLatin1(" SET ") + assigns.join(QString::fromLatin1(", "))
+        + QString::fromLatin1(" WHERE ") + quoteName(def->primaryKey) + QString::fromLatin1(" = ?");
+    return m_arpDb->execParams(sql, params, error);
+}
+
+bool StudioStore::dbDelete(const QString& table, const QString& id, QString* error) {
+    const TableDef* def = findTable(table);
+    if (def == nullptr) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("未知表");
+        }
+        return false;
+    }
+    const QString sql = QString::fromLatin1("DELETE FROM ") + quoteName(table)
+        + QString::fromLatin1(" WHERE ") + quoteName(def->primaryKey) + QString::fromLatin1(" = ?");
+    QList<arp::DbParam> params;
+    params.append(arp::DbParam::text(id));
+    return m_arpDb->execParams(sql, params, error);
 }

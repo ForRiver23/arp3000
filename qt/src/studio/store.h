@@ -27,12 +27,23 @@ struct DbSettings {
     QString user;
 };
 
+namespace arp {
+class ArpDb;
+}
+
 class StudioStore : public QObject {
     Q_OBJECT
 public:
     explicit StudioStore(QObject* parent = nullptr);
+    ~StudioStore();
 
+    /* 没接库时装内存示例；接库后从库里读各表。 */
     bool loadInitial(QString* error);
+
+    /* 接库：ini 里写驱动、库和库名，口令只从 ARP_DB_PASSWORD 读。接上后增删改先写库，写成功才改缓存。 */
+    bool connectDb(const QString& iniPath, QString* error);
+    void disconnectDb();
+    bool dbBacked() const;
 
     int columnIndex(const QString& table, const QString& column) const;
     int rowCount(const QString& table) const;
@@ -75,6 +86,10 @@ private:
     QVector<QString> scrubRow(const QString& table, const QVector<QString>& input) const;
     bool hasReference(const QString& table, const QString& column, const QString& id) const;
     void notifyChanged();
+    bool loadTablesFromDb(QString* error);
+    bool dbInsert(const QString& table, const QVector<QString>& values, QString* error);
+    bool dbUpdate(const QString& table, const QString& oldId, const QVector<QString>& values, QString* error);
+    bool dbDelete(const QString& table, const QString& id, QString* error);
 
     QHash<QString, QVector<QVector<QString> > > m_rows;
     QVector<MessageRecord> m_messages;
@@ -84,6 +99,7 @@ private:
     QSet<QString> m_replaced;
     int m_externalTouches;
     bool m_externalMessage;
+    arp::ArpDb* m_arpDb;
 };
 
 #endif
