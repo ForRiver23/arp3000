@@ -25,7 +25,7 @@
 
 ### M1 各分道独立打底（互不依赖，可并行）
 
-- **L1-1** 传输适配：`QTcpSocket` / `QTcpServer` 与 `QSerialPort` 驱动现有 `Session`（onTick、收发、超时重发）。IEC 104 主站与 Modbus TCP 主站在回环 TCP 上对 `tests/sim_peer` 跑通。
+- ✅ **L1-1** 传输适配：`QTcpSocket` / `QTcpServer` 与 `QSerialPort` 驱动现有 `Session`（onTick、收发、超时重发）。IEC 104 主站与 Modbus TCP 主站在回环 TCP 上对 `tests/sim_peer` 跑通。
 - ✅ **L2-1** 跨进程实时库：在 `rtdb_mng.h` 现有接口下增加 `QSharedMemory` + `QSystemSemaphore` 实现，`rtdbmng` 进程建段，另一进程读写断面与四条队列。
 - ✅ **L3-1** 本地开发库：新增 SQLite 方言脚本 `db/ghlxagc-scada/sqlite/01_schema.sql`（只做类型翻译，表列与导出一致）和 `arp_db_sqlite` 驱动（同一 C ABI，内部用 `QSQLITE`）；合成测试夹具放测试目录，明确是合成数据。
 - ✅ **L4-1** 主程序入树：`qt/src/client` 去掉沙箱绝对路径，链树内 `arp_canvas` / `arp_realtime`，目标改名 `arp_client`，MSVC 可编，`--check` 通过。

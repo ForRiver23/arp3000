@@ -75,13 +75,13 @@ set ARP_VCVARS=<vcvars64.bat 完整路径>
 
 ```bat
 qt\tools\build-msvc.bat
-qt\tools\build-msvc.bat qt\build-msvc arp_protocol arp_protocol_sim_smoke
+qt\tools\build-msvc.bat qt\build-msvc arp_front_io arp_front_loopback_check
 ```
 
 运行程序（自动把 Qt bin 放进 PATH；无界面自检先 `set QT_QPA_PLATFORM=offscreen`）：
 
 ```bat
-qt\tools\run-msvc.bat qt\build-msvc\src\protocol\arp_protocol_sim_smoke.exe
+qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 ```
 
 总是从 `qt/` 顶层配置构建，不要单独 `cmake -S src/xxx`（单独配置拿不到全树的 `/utf-8` 等设置）。
@@ -96,4 +96,4 @@ qt\tools\run-msvc.bat qt\build-msvc\src\protocol\arp_protocol_sim_smoke.exe
 
 ## 自检注册
 
-顶层有 `ARP_BUILD_TESTS`（缺省 ON）并已 `enable_testing()`。各分道在自己模块的 `CMakeLists.txt` 里：自检目标用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，并 `add_test(NAME <模块>_<名字> COMMAND <目标> [参数])`。有界面的自检用 `--check` 且必须自己退出，不能停在事件循环里。
+顶层有 `ARP_BUILD_TESTS`（缺省 ON）并已 `enable_testing()`。各分道在自己模块的 `CMakeLists.txt` 里：自检目标用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，并 `add_test(NAME <模块>_<名字> COMMAND <目标> [参数])`。有界面的自检用 `--check` 且必须自己退出，不能停在事件循环里。无界面自检缺省用 `offscreen` 平台；Windows 上 `offscreen` 没有字库，需要量测文字或截图的自检在 `WIN32` 下用 `windows` 平台（ctest 的 `ENVIRONMENT` 里设）。
