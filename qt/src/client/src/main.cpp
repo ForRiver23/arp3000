@@ -191,6 +191,7 @@ int main(int argc, char **argv)
         bar.attachLive(instance, catalog);
     }
     if (db.isOpen()) {
+        bar.useDatabaseUsers(&db);
         bar.attachAlarmFeed(&db, catalog, alarmPollMs);
     }
 

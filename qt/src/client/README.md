@@ -10,7 +10,7 @@
 
 当前界面数据全部来自内存样例，尚未读取任何表。规划：
 
-- `CFGSYSUSER`：登录核对（L4-4 接入，替换内存用户）。
+- `CFGSYSUSER`、`CFGSYSUSERGROUP`：给了 `--db-config` 时登录按库里的用户核对（`arp::operate::DbUserDirectory`）；没连库时只有内存样例用户（开发和自检用）。
 - `PICFILEINFO`、`SYMBOLFILEINFO`：画面装载（L4-4）。
 - 实时数据不直接读表，经 `arp_realtime` 的实时库接入（L4-3）。
 

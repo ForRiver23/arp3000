@@ -4,6 +4,7 @@
 #include "alarm_model.h"
 #include "alarm_window.h"
 #include "login_dialog.h"
+#include "memory_user_directory.h"
 #include "palette.h"
 #include "process_status_source.h"
 #include "sld_view.h"
@@ -11,6 +12,7 @@
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
+#include "arp/operate/db_user_directory.h"
 #include "arp/ui/widgets.h"
 #include "realtime_page.h"
 
@@ -108,7 +110,8 @@ TaskBar::TaskBar(QWidget *parent)
       m_statusTimer(nullptr),
       m_alarmTimer(nullptr),
       m_refresher(nullptr),
-      m_statusName(QString::fromLatin1(kDefaultStatusName))
+      m_statusName(QString::fromLatin1(kDefaultStatusName)),
+      m_directory(new MemoryUserDirectory)
 {
     setObjectName(QStringLiteral("taskbar"));
     setWindowTitle(tr("任务栏"));
@@ -397,7 +400,7 @@ void TaskBar::onSessionClicked()
         prepareWindow(m_login);
         connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
     }
-    m_login->setUsers(m_directory.users());
+    m_login->setUsers(m_directory->users());
     m_login->show();
     m_login->raise();
     m_login->activateWindow();
@@ -421,12 +424,22 @@ void TaskBar::onLoginRequested()
 bool TaskBar::loginWith(const QString &personName, const QString &password, QString *error)
 {
     ui::Role role = ui::Role::Anonymous;
-    if (!m_directory.authenticate(personName, password, &role, error)) {
+    if (!m_directory->authenticate(personName, password, &role, error)) {
         return false;
     }
     m_session.begin(personName.trimmed(), role);
     refreshSessionUi();
     return true;
+}
+
+void TaskBar::useDatabaseUsers(arp::db::Database *db)
+{
+    if (db == nullptr || !db->isOpen()) {
+        return;
+    }
+    // 换用户来源时先注销，免得沿用另一个来源核对过的身份。
+    logout();
+    m_directory.reset(new arp::operate::DbUserDirectory(db));
 }
 
 void TaskBar::logout()

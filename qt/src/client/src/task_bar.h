@@ -3,7 +3,6 @@
 
 #include "arp/realtime/live_data_source.h"
 #include "arp/ui/session.h"
-#include "memory_user_directory.h"
 
 #include <QList>
 #include <QString>
@@ -26,6 +25,10 @@ namespace db {
 class Database;
 }
 
+namespace ui {
+class UserDirectory;
+}
+
 namespace canvas {
 class SldRefresher;
 struct RuntimeCatalog;
@@ -40,7 +43,8 @@ class SldView;
 
 /* 运行主程序的主窗口：停靠在屏幕底部的任务栏，管登录、系统菜单、进程状态、告警灯和时钟。
  * 主接线图窗口和告警窗都是它拥有的独立顶层窗口；主接线图窗口只显示图元和实时动画。
- * 登录状态由 arp::ui::Session 持有，用户来自 MemoryUserDirectory。 */
+ * 登录状态由 arp::ui::Session 持有。连了配置库时用户来自 CFGSYSUSER（DbUserDirectory），
+ * 没连库时只有内存样例用户（开发和自检用）。 */
 class TaskBar : public QWidget {
     Q_OBJECT
 
@@ -82,6 +86,8 @@ public:
     /* 确认图元的变位：写确认队列，确认人为当前登录用户，未登录用「值班员」。 */
     bool confirmSwitch(const QString &elementId);
     bool isSwitchUnconfirmed(const QString &elementId) const;
+    /* 登录改用库里的用户（CFGSYSUSER）。库由调用方持有，必须已打开并比任务栏活得久。 */
+    void useDatabaseUsers(arp::db::Database *db);
     /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
     void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
 
@@ -133,7 +139,7 @@ private:
     QString m_statusName;
     QString m_dbConfig;
     arp::ui::Session m_session;
-    MemoryUserDirectory m_directory;
+    std::unique_ptr<arp::ui::UserDirectory> m_directory;
 };
 
 } // namespace client
