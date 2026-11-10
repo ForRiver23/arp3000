@@ -104,6 +104,11 @@ void noteDeadline(qint64 candidate, qint64* best)
     }
 }
 
+QString ctrlText(const char* source)
+{
+    return ScadaRuntime::tr(source);
+}
+
 }  // namespace
 
 class ScadaRuntime::Private {
@@ -200,6 +205,7 @@ private:
     HtBreakLimitLog makeLimit(const AnalogSlot& slot, int type, qint64 start, qint64 end, qint64 recovered,
         double breakValue, double recoverValue) ;
     QString rejectReason(const RtControl& row, const ControlCommand& command) const;
+    bool takeExpired(qint64 id, qint64 when, HtOperationLog* out);
     HtOperationLog makeOper(const RtControl* row, const ControlCommand& command, bool ok, const QString& result,
         qint64 when);
     HtOperationLog makeSessionOper(const Session& session, bool ok, const QString& result, qint64 when);
@@ -683,47 +689,47 @@ RtControl ScadaRuntime::Private::control(qint64 id) const
 QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command) const
 {
     if (sys.REMOTELOCALLOCK != 0) {
-        return QString::fromUtf8(u8"就地闭锁");
+        return ctrlText("就地闭锁");
     }
     if (sys.WFLOCK != 0) {
-        return QString::fromUtf8(u8"五防闭锁");
+        return ctrlText("五防闭锁");
     }
     if (command.OPERTYPE != oper_type::Trip && command.OPERTYPE != oper_type::Close
         && command.OPERTYPE != oper_type::Stop) {
-        return QString::fromUtf8(u8"操作类型无效");
+        return ctrlText("操作类型无效");
     }
     if (command.OPERTYPE == oper_type::Stop && row.YKALLOWSTOP == 0) {
-        return QString::fromUtf8(u8"急停未允许");
+        return ctrlText("急停未允许");
     }
     if ((sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0) && !command.operatorChecked) {
-        return QString::fromUtf8(u8"未经操作人确认");
+        return ctrlText("未经操作人确认");
     }
     if ((sys.YKMON != 0 || sys.YTYKMONPERSONCHECK != 0) && !command.supervisorChecked) {
-        return QString::fromUtf8(u8"未经监护人确认");
+        return ctrlText("未经监护人确认");
     }
     if (row.CONDITIONEXPID != 0 && row.CONDITIONEXPID != -1 && !command.conditionPassed) {
-        return QString::fromUtf8(u8"条件不满足");
+        return ctrlText("条件不满足");
     }
     if (row.NEEDWFCHECK != 0) {
         if (!command.wfAvailable) {
             if (row.WFINVALIDYK == 0) {
-                return QString::fromUtf8(u8"五防无效");
+                return ctrlText("五防无效");
             }
         } else if (!command.wfCheckPassed) {
-            return QString::fromUtf8(u8"五防校验未过");
+            return ctrlText("五防校验未过");
         }
     }
     if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop) {
         const bool forceOk = command.force && sys.FORCEOPENORCLOSECHECK != 0;
         if (!forceOk) {
             if (!command.hasDigital) {
-                return QString::fromUtf8(u8"缺少位置遥信");
+                return ctrlText("缺少位置遥信");
             }
             if (command.OPERTYPE == oper_type::Close && command.REALVALUE == yx_value::Close) {
-                return QString::fromUtf8(u8"状态不需操作");
+                return ctrlText("状态不需操作");
             }
             if (command.OPERTYPE == oper_type::Trip && command.REALVALUE == yx_value::Open) {
-                return QString::fromUtf8(u8"状态不需操作");
+                return ctrlText("状态不需操作");
             }
         }
     }
@@ -769,15 +775,36 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     return log;
 }
 
+bool ScadaRuntime::Private::takeExpired(qint64 id, qint64 when, HtOperationLog* out)
+{
+    auto it = sessions.find(id);
+    if (it == sessions.end() || it.value().deadlineMs > when) {
+        return false;
+    }
+    const Session session = it.value();
+    sessions.remove(id);
+    const QString result = session.phase == control_phase::Executing ? ctrlText("执行超时") : ctrlText("选择超时");
+    if (out) {
+        *out = makeSessionOper(session, false, result, when);
+    }
+    emit self->controlTimedOut(session.CTRLSIGNALID);
+    reschedule();
+    return true;
+}
+
 HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    HtOperationLog expired;
+    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+        return expired;
+    }
     auto it = controlRows.find(command.CTRLSIGNALID);
     if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
-        return makeOper(0, command, false, QString::fromUtf8(u8"信号不存在"), when);
+        return makeOper(0, command, false, ctrlText("信号不存在"), when);
     }
     if (sessions.contains(command.CTRLSIGNALID)) {
-        return makeOper(&it.value(), command, false, QString::fromUtf8(u8"已在选择或执行"), when);
+        return makeOper(&it.value(), command, false, ctrlText("已在选择或执行"), when);
     }
     const QString reason = rejectReason(it.value(), command);
     if (!reason.isEmpty()) {
@@ -794,22 +821,26 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     sessions.insert(command.CTRLSIGNALID, session);
     it.value().OPERTYPE = command.OPERTYPE;
     reschedule();
-    return makeOper(&it.value(), command, true, QString::fromUtf8(u8"选择成功"), when);
+    return makeOper(&it.value(), command, true, ctrlText("选择成功"), when);
 }
 
 HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    HtOperationLog expired;
+    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+        return expired;
+    }
     auto it = controlRows.find(command.CTRLSIGNALID);
     if (command.CTRLSIGNALID <= 0 || it == controlRows.end()) {
-        return makeOper(0, command, false, QString::fromUtf8(u8"信号不存在"), when);
+        return makeOper(0, command, false, ctrlText("信号不存在"), when);
     }
     auto sessionIt = sessions.find(command.CTRLSIGNALID);
     if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Selected) {
-        return makeOper(&it.value(), command, false, QString::fromUtf8(u8"未选择"), when);
+        return makeOper(&it.value(), command, false, ctrlText("未选择"), when);
     }
     if (sessionIt.value().OPERTYPE != command.OPERTYPE) {
-        return makeOper(&it.value(), command, false, QString::fromUtf8(u8"操作类型不一致"), when);
+        return makeOper(&it.value(), command, false, ctrlText("操作类型不一致"), when);
     }
     const QString reason = rejectReason(it.value(), command);
     if (!reason.isEmpty()) {
@@ -822,25 +853,33 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
         sessionIt.value().OPERVALUE = command.OPERVALUE;
     }
     reschedule();
-    return makeOper(&it.value(), command, true, QString::fromUtf8(u8"执行已下发"), when);
+    return makeOper(&it.value(), command, true, ctrlText("执行已下发"), when);
 }
 
 HtOperationLog ScadaRuntime::Private::cancel(const ControlCommand& command)
 {
     const qint64 when = nowMs();
+    HtOperationLog expired;
+    if (takeExpired(command.CTRLSIGNALID, when, &expired)) {
+        return expired;
+    }
     auto it = controlRows.find(command.CTRLSIGNALID);
     const RtControl* row = it == controlRows.end() ? 0 : &it.value();
     if (!sessions.contains(command.CTRLSIGNALID)) {
-        return makeOper(row, command, false, QString::fromUtf8(u8"未选择"), when);
+        return makeOper(row, command, false, ctrlText("未选择"), when);
     }
     sessions.remove(command.CTRLSIGNALID);
     reschedule();
-    return makeOper(row, command, true, QString::fromUtf8(u8"撤销"), when);
+    return makeOper(row, command, true, ctrlText("撤销"), when);
 }
 
 HtOperationLog ScadaRuntime::Private::confirm(qint64 id, bool deviceOk)
 {
     const qint64 when = nowMs();
+    HtOperationLog expired;
+    if (takeExpired(id, when, &expired)) {
+        return expired;
+    }
     auto sessionIt = sessions.find(id);
     if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Executing) {
         HtOperationLog log;
@@ -848,16 +887,16 @@ HtOperationLog ScadaRuntime::Private::confirm(qint64 id, bool deviceOk)
         log.LOCALID = ++operSeq;
         log.CTRLSIGID = id;
         log.STARTTIME = when;
-        log.OPERATIONRESULT = QString::fromUtf8(u8"未执行");
+        log.OPERATIONRESULT = ctrlText("未执行");
         return log;
     }
     const Session session = sessionIt.value();
     sessions.remove(id);
     reschedule();
     if (deviceOk) {
-        return makeSessionOper(session, true, QString::fromUtf8(u8"执行成功"), when);
+        return makeSessionOper(session, true, ctrlText("执行成功"), when);
     }
-    return makeSessionOper(session, false, QString::fromUtf8(u8"装置拒绝"), when);
+    return makeSessionOper(session, false, ctrlText("装置拒绝"), when);
 }
 
 int ScadaRuntime::Private::controlPhase(qint64 id) const
@@ -937,13 +976,10 @@ ScadaEvents ScadaRuntime::Private::poll()
         }
     }
     for (int i = 0; i < dueIds.size(); ++i) {
-        const Session session = sessions.value(dueIds.at(i));
-        sessions.remove(dueIds.at(i));
-        const QString result = session.phase == control_phase::Executing
-            ? QString::fromUtf8(u8"执行超时")
-            : QString::fromUtf8(u8"选择超时");
-        events.controls.append(makeSessionOper(session, false, result, now));
-        emit self->controlTimedOut(session.CTRLSIGNALID);
+        HtOperationLog expired;
+        if (takeExpired(dueIds.at(i), now, &expired)) {
+            events.controls.append(expired);
+        }
     }
 
     reschedule();

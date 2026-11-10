@@ -7,6 +7,9 @@ project(arp3000 LANGUAGES CXX)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
+# 编译器选项放在目标之前，子目录才能继承。MSVC 与 GCC/Clang 在该文件里分开。
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/compiler_flags.cmake")
+
 # 各模块的自检程序随顶层一起编，并在各自目录里用 add_test 注册。ctest 在构建目录下运行。
 option(ARP_BUILD_TESTS "编入各模块的自检程序并注册成 CTest" ON)
 if(ARP_BUILD_TESTS)
