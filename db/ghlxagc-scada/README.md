@@ -4,19 +4,20 @@ NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考�
 
 事实来源是 [`source/oracle_structure.sql`](source/oracle_structure.sql)：140 张表、103 个主键、159 个列缺省、2 个视图。没有行数据、库链接和口令。安装目录 `NS3000-S_V2.01beta/` 被 gitignore，二进制、节点 IP 和现场站名数据不进入仓库。
 
-三套脚本只做类型和语法翻译。表名、列名、列顺序、空值属性和主键与导出一致。源库没有外键，脚本里也不建外键。
+四套脚本只做类型和语法翻译。表名、列名、列顺序、空值属性和主键与导出一致。源库没有外键，脚本里也不建外键。
 
 | 脚本 | 库 |
 | --- | --- |
 | [`oracle/01_schema.sql`](oracle/01_schema.sql) | Oracle |
 | [`dameng/01_schema.sql`](dameng/01_schema.sql) | 达梦 DM8 |
 | [`mysql/01_schema.sql`](mysql/01_schema.sql) | MySQL 8，InnoDB，utf8mb4 |
+| [`sqlite/01_schema.sql`](sqlite/01_schema.sql) | SQLite 3，本地开发库，由 [`tools/build_sqlite_schema.py`](tools/build_sqlite_schema.py) 生成 |
 
 在目标模式 `GHLXAGC` 下执行。脚本不建用户，不写口令。MySQL 脚本会创建数据库 `GHLXAGC`。
 
 ## 规模
 
-导出 140 张表。`ISA300BAK` 是 Oracle Data Pump 的主表，三套脚本都去掉它。业务表 139 张。
+导出 140 张表。`ISA300BAK` 是 Oracle Data Pump 的主表，四套脚本都去掉它。业务表 139 张。
 
 主键 103 个，都在这 139 张表上。`WFSIGMAP`、`WFTICKETTEMPLATEPARA` 的主键在导出里没有约束名，脚本保持不命名。其余主键沿用原约束名。
 
@@ -26,16 +27,37 @@ NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考�
 
 ## 类型
 
-| Oracle | 达梦 DM8 | MySQL 8 |
-| --- | --- | --- |
-| `VARCHAR2(n)` | `VARCHAR(n)` | `VARCHAR(n)` |
-| `NVARCHAR2(n)` | `NVARCHAR(n)` | `VARCHAR(n)` |
-| `NUMBER` | `NUMBER` | `DECIMAL(38,10)` |
-| `NUMBER(p,s)` | `NUMBER(p,s)` | `DECIMAL(p,s)` |
-| `NUMBER(*,0)` | `NUMBER(38,0)` | `DECIMAL(38,0)` |
-| `FLOAT(126)` | `FLOAT(126)` | `DECIMAL(38,10)` |
-| `DATE` | `DATE`（含时间） | `DATETIME` |
-| `BLOB` | `BLOB` | `LONGBLOB` |
+| Oracle | 达梦 DM8 | MySQL 8 | SQLite 3 |
+| --- | --- | --- | --- |
+| `VARCHAR2(n)` | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)` |
+| `NVARCHAR2(n)` | `NVARCHAR(n)` | `VARCHAR(n)` | `NVARCHAR(n)` |
+| `CHAR(1)` | `CHAR(1)` | `CHAR(1)` | `CHAR(1)` |
+| `NUMBER` | `NUMBER` | `DECIMAL(38,10)` | `NUMERIC` |
+| `NUMBER(p,s)` | `NUMBER(p,s)` | `DECIMAL(p,s)` | `NUMERIC(p,s)` |
+| `NUMBER(*,0)` | `NUMBER(38,0)` | `DECIMAL(38,0)` | `NUMERIC(38,0)` |
+| `FLOAT(126)` | `FLOAT(126)` | `DECIMAL(38,10)` | `REAL` |
+| `DATE` | `DATE`（含时间） | `DATETIME` | `DATETIME` |
+| `BLOB` | `BLOB` | `LONGBLOB` | `BLOB` |
+
+SQLite 的列按声明类型名决定亲和性，不校验长度和精度。`VARCHAR`、`NVARCHAR`、`CHAR` 得到文本亲和性，`NUMERIC` 得到数值亲和性，`REAL` 是 8 字节双精度浮点，所以 `FLOAT(126)` 的精度低于 Oracle，超过双精度的十进制位会丢失。`DATETIME` 按文本存放，格式由写入方决定。
+
+## SQLite 脚本
+
+[`sqlite/01_schema.sql`](sqlite/01_schema.sql) 是本地开发库用的，由 [`tools/build_sqlite_schema.py`](tools/build_sqlite_schema.py) 从 `source/oracle_structure.sql` 生成，不手改。
+
+- 主键写成表内的 `CONSTRAINT ... PRIMARY KEY`，因为 SQLite 不支持 `ALTER TABLE ... ADD CONSTRAINT`。约束名沿用导出。
+- 视图去掉 `WITH READ ONLY`。SQLite 视图本身只读，没有 `INSTEAD OF` 触发器时不能写。
+- 空值属性与导出一致。38 个主键列在导出里没有 `NOT NULL`。Oracle 主键隐含非空，SQLite 的非整数主键允许 NULL，唯一约束对 NULL 不生效。这 38 列是已知差异，没有改成非空。
+- 驱动 `arp_db_sqlite` 每次 exec 只执行一条语句，脚本要逐条执行。
+
+生成和核对：
+
+```
+python db/ghlxagc-scada/tools/build_sqlite_schema.py          生成 sqlite/01_schema.sql
+python db/ghlxagc-scada/tools/build_sqlite_schema.py --check  核对源与现有脚本一致，并在内存 sqlite3 里逐表核对列、NOT NULL、缺省值、主键
+```
+
+核对用的是 Python 标准库的 `sqlite3`，不需要装其他包。
 
 `FLOAT(126)` 在 Oracle 里是 `NUMBER` 的子类型。MySQL 用 `DECIMAL(38,10)` 保留十进制精度。`BLOB` 译成 `LONGBLOB`，避免 MySQL 的 `BLOB`（64KB）截断波形、画面和 ICD。
 
@@ -198,4 +220,4 @@ AGVC：`AGVCADJUSTOBJ`、`HTAGVCFILE`。
 
 ## 核对
 
-上面各节出现的业务表合起来是 139 张。`ISA300BAK` 不在其中。三套 `CREATE TABLE` 各 139 条，没有 `FOREIGN KEY`。
+上面各节出现的业务表合起来是 139 张。`ISA300BAK` 不在其中。四套 `CREATE TABLE` 各 139 条，没有 `FOREIGN KEY`。SQLite 脚本由上面的工具核对，C++ 自检 `arp_db_sqlite_check`（ctest 名 `db_sqlite`）也在库里核对 139 张表和 2 个视图。

@@ -22,6 +22,9 @@
 
 #include <cstdio>
 
+namespace arp {
+namespace db {
+
 namespace {
 
 /* SQL NULL 在结果里写成这个标记，和空串区分开。 */
@@ -160,15 +163,7 @@ bool expectRows(arp::ArpDb &db,
 
 } // namespace
 
-int main(int argc, char **argv) {
-    QCoreApplication application(argc, argv);
-    if (argc != 4) {
-        std::fprintf(stderr, "用法: arp_db_sqlite_check <驱动路径> <01_schema.sql> <synthetic_fixture.sql>\n");
-        return 1;
-    }
-    const QString driverPath = QString::fromLocal8Bit(argv[1]);
-    const QString schemaPath = QString::fromLocal8Bit(argv[2]);
-    const QString fixturePath = QString::fromLocal8Bit(argv[3]);
+int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath) {
 
     /* SQLite 不用口令，但 ArpDb::open 要求 password_env 指向的变量已设置。未设置时放占位值，驱动忽略它。 */
     if (!qEnvironmentVariableIsSet("ARP_DB_PASSWORD")) {
@@ -279,6 +274,23 @@ int main(int argc, char **argv) {
     }
 
     db.close();
-    std::printf("arp_db_sqlite_check ok\n");
     return 0;
+}
+
+} // namespace db
+} // namespace arp
+
+int main(int argc, char **argv) {
+    QCoreApplication application(argc, argv);
+    if (argc != 4) {
+        std::fprintf(stderr, "用法: arp_db_sqlite_check <驱动路径> <01_schema.sql> <synthetic_fixture.sql>\n");
+        return 1;
+    }
+    const int rc = arp::db::runSqliteCheck(QString::fromLocal8Bit(argv[1]),
+                                           QString::fromLocal8Bit(argv[2]),
+                                           QString::fromLocal8Bit(argv[3]));
+    if (rc == 0) {
+        std::printf("arp_db_sqlite_check ok\n");
+    }
+    return rc;
 }

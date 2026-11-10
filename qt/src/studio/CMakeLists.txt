@@ -292,6 +292,6 @@ endif()
 
 # 自检：arp_studio_main --check 自己退出，返回 0 表示通过。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  add_test(NAME arp_studio_check COMMAND arp_studio_main --check)
-  set_tests_properties(arp_studio_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  add_test(NAME studio_shell COMMAND arp_studio_main --check)
+  set_tests_properties(studio_shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

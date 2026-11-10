@@ -64,6 +64,6 @@ arp_dbmaint_reject_sql(arp_dbmaint_demo)
 
 # 自检：arp_dbmaint_demo --self-test 自己退出，返回 0 表示通过。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    add_test(NAME arp_dbmaint_self_test COMMAND arp_dbmaint_demo --self-test)
-    set_tests_properties(arp_dbmaint_self_test PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME dbmaint_selfcheck COMMAND arp_dbmaint_demo --self-test)
+    set_tests_properties(dbmaint_selfcheck PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

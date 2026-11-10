@@ -4,7 +4,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(arp_operate LANGUAGES CXX)
 endif()
 
-# 操作模块：控制、人机、统一数据库接口和三个驱动。
+# 操作模块：控制、人机、统一数据库接口和四个驱动。
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -22,7 +22,7 @@ function(arp_use_cxx11 target_name)
     target_compile_options(${target_name} PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 endfunction()
 
-# Sql 只进三个驱动。下面三个库只链接 Core。
+# Sql 只进四个驱动。下面三个库只链接 Core。
 add_library(arp_operate_control STATIC control/type_anchor.cpp)
 target_include_directories(arp_operate_control PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/control)
 target_link_libraries(arp_operate_control PUBLIC Qt5::Core)
@@ -89,7 +89,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_dependencies(arp_db_config_check arp_db_version_probe)
     arp_use_cxx11(arp_db_config_check)
     add_test(
-        NAME arp_db_config_check
+        NAME db_config
         COMMAND arp_db_config_check
             ${CMAKE_CURRENT_SOURCE_DIR}/db/database.ini.example
             $<TARGET_FILE:arp_db_version_probe>)
@@ -102,7 +102,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_dependencies(arp_db_sqlite_check arp_db_sqlite)
     arp_use_cxx11(arp_db_sqlite_check)
     add_test(
-        NAME arp_db_sqlite_check
+        NAME db_sqlite
         COMMAND arp_db_sqlite_check
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_DB_SQLITE_SCHEMA}
