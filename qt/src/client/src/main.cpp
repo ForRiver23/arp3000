@@ -2,8 +2,8 @@
 #include "palette.h"
 #include "run_window.h"
 
-#include "arp_canvas/mock_canvas_data.h"
-#include "arp_canvas/runtime_catalog_loader.h"
+#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/runtime_catalog_loader.h"
 #include "arp_db.h"
 
 #include <QApplication>

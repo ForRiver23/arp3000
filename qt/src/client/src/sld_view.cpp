@@ -1,6 +1,6 @@
 #include "sld_view.h"
 
-#include "arp_canvas/mock_canvas_data.h"
+#include "arp/canvas/mock_canvas_data.h"
 
 #include <QFont>
 #include <QGraphicsView>

@@ -1,8 +1,8 @@
-#include "arp_canvas/mock_canvas_data.h"
+#include "arp/canvas/mock_canvas_data.h"
 
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
-#include "arp_canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_i18n.h"
 #include "sample_layout.h"
 
 #include <QDateTime>

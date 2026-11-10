@@ -1,4 +1,4 @@
-#include "arp_canvas/wiring_canvas_view.h"
+#include "arp/canvas/wiring_canvas_view.h"
 
 #include <QDragEnterEvent>
 #include <QDropEvent>

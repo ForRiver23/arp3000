@@ -1,8 +1,8 @@
-#include "arp_canvas/canvas_document.h"
-#include "arp_canvas/mock_canvas_data.h"
-#include "arp_canvas/runtime_catalog_loader.h"
-#include "arp_canvas/sld_binding.h"
-#include "arp_canvas/sld_refresher.h"
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/runtime_catalog_loader.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
 
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"

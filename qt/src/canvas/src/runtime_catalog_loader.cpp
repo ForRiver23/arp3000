@@ -1,4 +1,4 @@
-#include "arp_canvas/runtime_catalog_loader.h"
+#include "arp/canvas/runtime_catalog_loader.h"
 
 #include "arp/config/config_loader.h"
 #include "arp/config/config_snapshot.h"

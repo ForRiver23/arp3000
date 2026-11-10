@@ -1,6 +1,6 @@
-#include "arp_canvas/canvas_scene_data.h"
+#include "arp/canvas/canvas_scene_data.h"
 
-#include "arp_canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_i18n.h"
 
 #include <QDataStream>
 

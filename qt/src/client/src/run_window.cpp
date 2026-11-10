@@ -5,9 +5,9 @@
 #include "palette.h"
 #include "sld_view.h"
 
-#include "arp_canvas/canvas_window.h"
-#include "arp_canvas/sld_binding.h"
-#include "arp_canvas/sld_refresher.h"
+#include "arp/canvas/canvas_window.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
 #include "realtime_page.h"
 
 #include <QAction>

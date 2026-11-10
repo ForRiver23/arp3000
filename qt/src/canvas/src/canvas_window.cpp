@@ -1,6 +1,6 @@
-#include "arp_canvas/canvas_window.h"
+#include "arp/canvas/canvas_window.h"
 
-#include "arp_canvas/mock_canvas_data.h"
+#include "arp/canvas/mock_canvas_data.h"
 
 #include <QAction>
 #include <QMenuBar>

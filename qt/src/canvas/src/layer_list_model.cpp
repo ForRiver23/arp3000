@@ -1,6 +1,6 @@
-#include "arp_canvas/layer_list_model.h"
+#include "arp/canvas/layer_list_model.h"
 
-#include "arp_canvas/canvas_document.h"
+#include "arp/canvas/canvas_document.h"
 
 #include <QUuid>
 

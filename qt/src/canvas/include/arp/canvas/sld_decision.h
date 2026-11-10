@@ -1,7 +1,7 @@
 #ifndef ARP_CANVAS_SLD_DECISION_H
 #define ARP_CANVAS_SLD_DECISION_H
 
-#include "arp_canvas/decision_policy_codec.h"
+#include "arp/canvas/decision_policy_codec.h"
 
 #include <QColor>
 #include <QList>

@@ -1,4 +1,4 @@
-#include "arp_canvas/decision_policy_codec.h"
+#include "arp/canvas/decision_policy_codec.h"
 
 namespace arp {
 namespace canvas {

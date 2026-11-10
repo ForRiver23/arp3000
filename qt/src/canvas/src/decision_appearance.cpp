@@ -1,6 +1,6 @@
-#include "arp_canvas/decision_appearance.h"
+#include "arp/canvas/decision_appearance.h"
 
-#include "arp_canvas/symbol_canvas_display_link.h"
+#include "arp/canvas/symbol_canvas_display_link.h"
 
 namespace arp {
 namespace canvas {

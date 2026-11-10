@@ -1,7 +1,7 @@
-#include "arp_canvas/canvas_save_service.h"
+#include "arp/canvas/canvas_save_service.h"
 
-#include "arp_canvas/canvas_i18n.h"
-#include "arp_canvas/decision_policy_codec.h"
+#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/decision_policy_codec.h"
 
 #include <QDateTime>
 

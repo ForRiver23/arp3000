@@ -1,7 +1,7 @@
-#include "arp_canvas/point_bind_panel.h"
+#include "arp/canvas/point_bind_panel.h"
 
-#include "arp_canvas/canvas_document.h"
-#include "arp_canvas/wiring_scene.h"
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/wiring_scene.h"
 
 #include "arp/symbols/symbol_kind.h"
 

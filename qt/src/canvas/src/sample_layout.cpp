@@ -1,6 +1,6 @@
 #include "sample_layout.h"
 
-#include "arp_canvas/wiring_scene.h"
+#include "arp/canvas/wiring_scene.h"
 
 #include <QMap>
 

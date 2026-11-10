@@ -1,6 +1,6 @@
-#include "arp_canvas/sld_binding.h"
+#include "arp/canvas/sld_binding.h"
 
-#include "arp_canvas/sld_decision.h"
+#include "arp/canvas/sld_decision.h"
 
 namespace arp {
 namespace canvas {
