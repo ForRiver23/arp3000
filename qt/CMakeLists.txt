@@ -16,8 +16,22 @@ if(ARP_BUILD_TESTS)
     enable_testing()
 endif()
 
+# 演示程序（各模块的 *_demo、*_editor 等）是否编入。模块目录读取这个变量决定是否创建演示目标。
+# 产品安装不含演示，与这个开关无关。
+option(ARP_BUILD_DEMOS "编入各模块的演示程序" ON)
+
 add_executable(arp3000 src/main.cpp)
 target_link_libraries(arp3000 Qt5::Core)
+
+if(ARP_BUILD_TESTS)
+    # 顶层自检：arp3000 输出一行 C++11。MSVC 上源码仍按 C++11 写，输出不变。
+    add_test(NAME arp3000_cxx11 COMMAND arp3000)
+    set_tests_properties(arp3000_cxx11 PROPERTIES PASS_REGULAR_EXPRESSION "C\\+\\+11")
+endif()
+
+# 产品清单、安装布局、windeployqt。安装段在整个 qt/ 配置结束时计算，放在这里不影响末尾追加的模块块。
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/products.cmake")
+arp_products_schedule()
 
 # 模块可以晚于顶层落地。只有该目录自己的 CMakeLists.txt 已存在时才纳入构建。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)

@@ -1,0 +1,113 @@
+# 产品清单与安装布局。由 qt/CMakeLists.txt 在 find_package(Qt5) 之后 include，
+# 然后调用 arp_products_schedule()。
+#
+# 为什么用 DEFER：产品目标要等各模块 add_subdirectory 之后才存在。安装段排到整个 qt/ 配置
+# 结束时才计算，所以模块分道在 CMakeLists.txt 末尾追加自己的块，产品目标也不会被漏掉。
+# cmake_language(DEFER) 需要 CMake 3.19。更低版本只给一条警告，不做安装规则，构建不受影响。
+#
+# 安装布局（CMAKE_INSTALL_PREFIX 下）：
+#   bin/                 产品程序、数据库驱动（运行时 QLibrary 按名加载）、Qt 运行库（Windows 上 windeployqt）
+#   bin/i18n/            qt/i18n/*.qm（StudioI18n 找的是可执行文件旁的 i18n）
+#   conf/                database.ini.example（取 operate/db 那份，arp_db 的主样例）
+#   share/arp3000/db/    db/ghlxagc-scada/<方言>/01_schema.sql 与 README.md
+# 演示程序（arp_*_demo、arp_*_app 等）不安装。
+
+get_filename_component(ARP_QT_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+get_filename_component(ARP_REPO_ROOT "${ARP_QT_ROOT}/.." ABSOLUTE)
+
+# 产品程序。目标不存在时（模块还没入树）跳过并提示，不报错。
+set(ARP_PRODUCT_TARGETS
+    arp_studio_main
+    arp_client)
+
+# 数据库驱动。MODULE 库，运行时由 QLibrary 按名字加载，与产品程序同装到 bin/。
+# arp_db_sqlite 由 L3-1 新增，入树前这一项会被跳过。
+set(ARP_DRIVER_TARGETS
+    arp_db_mysql
+    arp_db_oracle
+    arp_db_dameng
+    arp_db_sqlite)
+
+function(arp_products_schedule)
+    if(CMAKE_VERSION VERSION_LESS 3.19)
+        message(WARNING "CMake ${CMAKE_VERSION} 早于 3.19，跳过产品安装规则（需要 cmake_language(DEFER)）。")
+        return()
+    endif()
+
+    # windeployqt 找在 Qt5Core 同一前缀的 bin 里；找不到再从 PATH 找。
+    if(WIN32)
+        get_filename_component(_arp_qt_bin "${Qt5Core_DIR}/../../../bin" ABSOLUTE)
+        find_program(ARP_WINDEPLOYQT NAMES windeployqt HINTS "${_arp_qt_bin}")
+    endif()
+
+    cmake_language(DEFER DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" CALL arp_products_install)
+endfunction()
+
+function(arp_products_install)
+    set(_products)
+    foreach(_t IN LISTS ARP_PRODUCT_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _products ${_t})
+        else()
+            message(STATUS "安装：产品目标 ${_t} 尚未入树，跳过")
+        endif()
+    endforeach()
+
+    set(_drivers)
+    foreach(_t IN LISTS ARP_DRIVER_TARGETS)
+        if(TARGET ${_t})
+            list(APPEND _drivers ${_t})
+        else()
+            message(STATUS "安装：驱动目标 ${_t} 尚未入树，跳过")
+        endif()
+    endforeach()
+
+    if(_products)
+        install(TARGETS ${_products} RUNTIME DESTINATION bin)
+    endif()
+    if(_drivers)
+        install(TARGETS ${_drivers} RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
+    endif()
+
+    # 译文：只装 .qm。.ts 是编辑源，不进安装目录。
+    file(GLOB _qm "${ARP_QT_ROOT}/i18n/*.qm")
+    if(_qm)
+        install(FILES ${_qm} DESTINATION bin/i18n)
+    endif()
+
+    # 连接样例。
+    set(_ini "${ARP_QT_ROOT}/src/operate/db/database.ini.example")
+    if(EXISTS "${_ini}")
+        install(FILES "${_ini}" DESTINATION conf)
+    endif()
+
+    # 建表脚本：每个方言目录下的 01_schema.sql。以后 sqlite/ 入树会自动带上。
+    file(GLOB _schemas "${ARP_REPO_ROOT}/db/ghlxagc-scada/*/01_schema.sql")
+    foreach(_f IN LISTS _schemas)
+        get_filename_component(_dialect "${_f}" DIRECTORY)
+        get_filename_component(_dialect "${_dialect}" NAME)
+        install(FILES "${_f}" DESTINATION share/arp3000/db/${_dialect})
+    endforeach()
+    set(_db_readme "${ARP_REPO_ROOT}/db/ghlxagc-scada/README.md")
+    if(EXISTS "${_db_readme}")
+        install(FILES "${_db_readme}" DESTINATION share/arp3000/db)
+    endif()
+
+    # Windows：安装后在 bin 里跑 windeployqt，让安装目录可以直接运行。
+    if(WIN32)
+        set(_wd_names)
+        foreach(_t IN LISTS _products)
+            list(APPEND _wd_names "${_t}.exe")
+        endforeach()
+        foreach(_t IN LISTS _drivers)
+            list(APPEND _wd_names "${_t}.dll")
+        endforeach()
+        if(NOT ARP_WINDEPLOYQT)
+            message(WARNING "找不到 windeployqt：安装目录不会带 Qt 运行库，不能直接运行。把 Qt 的 bin 放进 PATH，或用 -DARP_WINDEPLOYQT=<路径> 指定。")
+        elseif(_wd_names)
+            install(CODE "set(ARP_WD_TOOL \"${ARP_WINDEPLOYQT}\")")
+            install(CODE "set(ARP_WD_NAMES \"${_wd_names}\")")
+            install(SCRIPT "${ARP_QT_ROOT}/cmake/windeployqt_install.cmake")
+        endif()
+    endif()
+endfunction()
