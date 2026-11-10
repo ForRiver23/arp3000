@@ -1,7 +1,7 @@
 #ifndef ARP_PROTO_DEBUG_DEBUG_RING_BUFFER_H
 #define ARP_PROTO_DEBUG_DEBUG_RING_BUFFER_H
 
-#include "debug_filter.h"
+#include "arp/proto_debug/debug_filter.h"
 
 #include <QMutex>
 #include <QVector>

@@ -1,4 +1,4 @@
-#include "proto_debug.h"
+#include "arp/proto_debug/proto_debug.h"
 
 #include <QCoreApplication>
 #include <QStringList>

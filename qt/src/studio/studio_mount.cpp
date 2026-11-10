@@ -9,7 +9,7 @@
 #include <QVBoxLayout>
 
 #if ARP_STUDIO_HAS_PROTO_PAGE
-#include "proto_monitor_page.h"
+#include "arp/proto_page/proto_monitor_page.h"
 #endif
 #if ARP_STUDIO_HAS_COMMCFG
 #include "commcfg_page.h"

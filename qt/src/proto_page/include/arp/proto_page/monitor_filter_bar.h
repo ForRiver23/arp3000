@@ -3,7 +3,7 @@
 
 #include <QWidget>
 
-#include "monitor_view_filter.h"
+#include "arp/proto_page/monitor_view_filter.h"
 
 class QComboBox;
 class QGridLayout;

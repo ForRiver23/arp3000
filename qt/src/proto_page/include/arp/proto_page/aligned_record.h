@@ -8,7 +8,7 @@
 #include <QVector>
 
 #if defined(ARP_PROTO_PAGE_USE_PROTO_DEBUG)
-#include "monitor_types.h"
+#include "arp/proto_debug/monitor_types.h"
 #endif
 
 namespace arp {

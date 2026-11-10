@@ -1,4 +1,4 @@
-#include "debug_ring_buffer.h"
+#include "arp/proto_debug/debug_ring_buffer.h"
 
 #include <QMutexLocker>
 

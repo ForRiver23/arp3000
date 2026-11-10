@@ -1,4 +1,4 @@
-#include "schema_columns.h"
+#include "arp/proto_debug/schema_columns.h"
 
 #include <cstring>
 

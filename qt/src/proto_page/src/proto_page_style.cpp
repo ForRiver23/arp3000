@@ -1,4 +1,4 @@
-#include "proto_page_style.h"
+#include "arp/proto_page/proto_page_style.h"
 
 #include <QWidget>
 

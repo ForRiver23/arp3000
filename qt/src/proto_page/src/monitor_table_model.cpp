@@ -1,6 +1,6 @@
-#include "monitor_table_model.h"
+#include "arp/proto_page/monitor_table_model.h"
 
-#include "proto_page_ui.h"
+#include "arp/proto_page/proto_page_ui.h"
 
 #include <QApplication>
 #include <QFontMetrics>

@@ -1,4 +1,4 @@
-#include "aligned_record.h"
+#include "arp/proto_page/aligned_record.h"
 
 namespace arp {
 namespace proto_page {
