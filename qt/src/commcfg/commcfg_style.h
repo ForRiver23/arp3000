@@ -1,5 +1,5 @@
-#ifndef COMMCFG_STYLE_H
-#define COMMCFG_STYLE_H
+#ifndef ARP_COMMCFG_STYLE_H
+#define ARP_COMMCFG_STYLE_H
 
 #include <QColor>
 #include <QString>
@@ -43,4 +43,4 @@ public:
 
 } // namespace commcfg
 
-#endif // COMMCFG_STYLE_H
+#endif // ARP_COMMCFG_STYLE_H

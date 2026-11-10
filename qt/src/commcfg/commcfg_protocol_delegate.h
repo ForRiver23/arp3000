@@ -1,5 +1,5 @@
-#ifndef COMMCFG_PROTOCOL_DELEGATE_H
-#define COMMCFG_PROTOCOL_DELEGATE_H
+#ifndef ARP_COMMCFG_PROTOCOL_DELEGATE_H
+#define ARP_COMMCFG_PROTOCOL_DELEGATE_H
 
 #include <QStyledItemDelegate>
 
@@ -26,4 +26,4 @@ private:
 
 } // namespace commcfg
 
-#endif // COMMCFG_PROTOCOL_DELEGATE_H
+#endif // ARP_COMMCFG_PROTOCOL_DELEGATE_H
