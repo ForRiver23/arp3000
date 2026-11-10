@@ -27,6 +27,59 @@ typedef std::codecvt_utf8_utf16<wchar_t> WideCodec;
 typedef std::codecvt_utf8<wchar_t> WideCodec;
 #endif
 
+// 按 RFC 3629 检查 UTF-8 字节序列：不接受截断的序列、过长编码、代理区码位、超过 U+10FFFF 的码位、
+// 非法续字节。两个平台用这同一套规则，不依赖标准库怎么处理这些输入（libstdc++ 对截断序列不抛异常）。
+bool isValidUtf8(const std::string &bytes) {
+    const std::string::size_type size = bytes.size();
+    std::string::size_type i = 0;
+    while (i < size) {
+        const unsigned char lead = static_cast<unsigned char>(bytes[i]);
+        if (lead < 0x80) {
+            ++i;
+            continue;
+        }
+        std::string::size_type trailing = 0;
+        unsigned int code = 0;
+        unsigned int minimum = 0;
+        if (lead >= 0xC2 && lead <= 0xDF) {
+            trailing = 1;
+            code = lead & 0x1Fu;
+            minimum = 0x80u;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            trailing = 2;
+            code = lead & 0x0Fu;
+            minimum = 0x800u;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            trailing = 3;
+            code = lead & 0x07u;
+            minimum = 0x10000u;
+        } else {
+            return false;  // 续字节开头（0x80 到 0xC1），或者 0xF5 到 0xFF。
+        }
+        if (i + trailing >= size) {
+            return false;  // 序列被截断。
+        }
+        for (std::string::size_type k = 1; k <= trailing; ++k) {
+            const unsigned char byte = static_cast<unsigned char>(bytes[i + k]);
+            if ((byte & 0xC0u) != 0x80u) {
+                return false;  // 续字节不对。
+            }
+            code = (code << 6) | (byte & 0x3Fu);
+        }
+        if (code < minimum) {
+            return false;  // 过长编码。
+        }
+        if (code >= 0xD800u && code <= 0xDFFFu) {
+            return false;  // 编码进来的代理项。
+        }
+        if (code > 0x10FFFFu) {
+            return false;
+        }
+        i += trailing + 1;
+    }
+    return true;
+}
+
 // 宽字符串是否是合法的 Unicode：没有孤立代理项，没有超出 U+10FFFF 的码位。
 // 在两个平台上用同一套规则判断，不依赖标准库对非法码位的处理。
 bool isValidWide(const std::wstring &wide) {
@@ -67,6 +120,10 @@ bool isValidWide(const std::wstring &wide) {
 
 bool utf8ToWide(const std::string &utf8, std::wstring *wide) {
     if (wide == nullptr) {
+        return false;
+    }
+    if (!isValidUtf8(utf8)) {
+        // 先校验再转换：标准库的转换器对部分非法输入的行为因实现而异。
         return false;
     }
     std::wstring converted;
