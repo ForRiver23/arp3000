@@ -4,6 +4,7 @@
 #include "arp/config/config_row.h"
 
 #include "front_tables.h"
+#include "history_tables.h"
 #include "primary_equipment.h"
 #include "signal_calc.h"
 #include "unit_device.h"
@@ -28,6 +29,7 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::RTPOWER>> powers;
     QList<ConfigRow<arp::acquire::CFGCOMMPORT>> ports;
     QList<ConfigRow<arp::acquire::CFGSECTION>> sections;
+    QList<ConfigRow<arp::acquire::HTDAYSTORE>> dayStores;
 };
 
 } // namespace config

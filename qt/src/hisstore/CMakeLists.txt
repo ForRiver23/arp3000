@@ -1,0 +1,70 @@
+cmake_minimum_required(VERSION 3.5)
+
+# 本目录可单独配置。被上级 add_subdirectory 引入时不再调用 project()。
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(arp_hisstore LANGUAGES CXX)
+endif()
+
+set(CMAKE_CXX_STANDARD 11)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_AUTOMOC OFF)
+
+find_package(Qt5 REQUIRED COMPONENTS Core)
+
+# 历史存储核心库。产品程序 arp_hisstore 与自检共用它。
+# 库名不能是 arp_hisstore，那是产品程序的目标名。
+add_library(arp_hisstore_core STATIC
+    src/curve_codec.cpp
+    src/clock.cpp
+    src/day_record.cpp
+    src/history_writer.cpp
+    src/recorder.cpp
+    include/arp/hisstore/curve_codec.h
+    include/arp/hisstore/clock.h
+    include/arp/hisstore/day_record.h
+    include/arp/hisstore/history_writer.h
+    include/arp/hisstore/recorder.h)
+
+target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db Qt5::Core)
+set_target_properties(arp_hisstore_core PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+target_compile_options(arp_hisstore_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+
+# 产品程序：历史存储进程。
+add_executable(arp_hisstore src/hisstore_main.cpp)
+target_link_libraries(arp_hisstore PRIVATE arp_hisstore_core arp_config arp_db arp_rtdb Qt5::Core)
+set_target_properties(arp_hisstore PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+
+# 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        enable_testing()
+    endif()
+
+    get_filename_component(ARP_HISSTORE_SCHEMA
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
+
+    add_executable(arp_hisstore_check tests/hisstore_check.cpp)
+    target_link_libraries(arp_hisstore_check PRIVATE arp_hisstore_core arp_rtdb arp_scada_run arp_db Qt5::Core)
+    set_target_properties(arp_hisstore_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    add_dependencies(arp_hisstore_check arp_rtdbmng arp_hisstore arp_db_sqlite)
+    add_test(
+        NAME hisstore
+        COMMAND arp_hisstore_check
+            $<TARGET_FILE:arp_rtdbmng>
+            $<TARGET_FILE:arp_hisstore>
+            $<TARGET_FILE:arp_db_sqlite>
+            ${ARP_HISSTORE_SCHEMA}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/hisstore_fixture.sql)
+endif()

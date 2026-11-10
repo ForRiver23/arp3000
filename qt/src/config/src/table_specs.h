@@ -2,6 +2,7 @@
 #define ARP_CONFIG_TABLE_SPECS_H
 
 #include "front_tables.h"
+#include "history_tables.h"
 #include "primary_equipment.h"
 #include "signal_calc.h"
 #include "unit_device.h"
@@ -92,6 +93,7 @@ TableSpec<arp::RTCONTROL> rtControlSpec();
 TableSpec<arp::RTPOWER> rtPowerSpec();
 TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec();
 TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec();
+TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec();
 
 } // namespace config
 } // namespace arp
