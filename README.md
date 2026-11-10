@@ -43,7 +43,7 @@ arp3000/
 | | `standby` `dbsync` `dbmodify` | 主备、配置库同步、在线改库 |
 | | `hisstore` | 历史存储进程 `arp_hisstore`：按 `HTDAYSTORE` 登记写 `HTDAYSTORE_DATA` |
 | | `launcher` | 进程守护 `arp_launcher`：按依赖启动、崩溃重启、状态查询 |
-| 人机界面 | `client` | 运行主程序 `arp_client`（单一入口，启动进主接线图） |
+| 人机界面 | `client` | 运行主程序 `arp_client`（底部任务栏管登录和菜单，主接线图窗口只显示） |
 | | `ui` `symbols` | 公共样式（零 QSS、深色）与矢量图元库 |
 | | `canvas` `draw` `realtime` `report` | 接线画布、图形组态、实时数据、报表 |
 | 维护工具 | `studio` `dbcfg` `dbmaint` `import` | 维护配置、库配置、库维护、外部工程导入 |

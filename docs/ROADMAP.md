@@ -14,12 +14,26 @@
 | L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report` `qt/src/ui` 的非视觉部分 | 实时数据源、挂页与权限机制、进程状态、样例站数据；**界面与显示（配色、版面、图元画法、观感）由 Opus 设计和实现**，规范见 `docs/ui/sld-style.md` |
 | L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/` 仓库根的 `.clang-format` `.editorconfig` `.gitattributes`，新建 `qt/src/core` `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
 
-## 界面框架决定（2026-11-10 用户确认）
+## 界面框架决定（2026-11-10 用户确认，同日调整）
 
-- **单一入口 `arp_client`**：启动进主接线图。维护配置（原 studio 各页）、画面编辑、报表、库配置/库维护、导入、通讯配置、报文监视都作为登录后从菜单打开的页面，挂进同一程序。studio 壳不再单独当主程序。
-- **零 QSS**：全部模块改用 Fusion + 共享 QPalette + 统一字号/间距，去掉各模块自己的 `.qss` 和 `setStyleSheet`。公共样式和公共控件放 `qt/src/ui`（库 `arp_ui`，L4 拥有）。
-- **深色监控风**：深色背景、高对比；正常/告警/检修/越限/通讯中断等状态色在 `arp_ui` 统一定义，告警色只在未复归时使用。
-- 各分道在自己的模块里删 QSS、改用 `arp_ui`；`arp_client` 的挂页接口由 L4 定义，页面本身仍归原分道。
+- **运行与组态分成两个程序**：
+  - `arp_client` 只做运行监视，由三个顶层窗口组成：
+    - **底部任务栏**是程序主窗口，停靠在屏幕底部，管登录/注销、系统菜单、进程状态、告警灯、时钟。系统菜单打开主接线图、告警窗、实时数据，并启动组态工具。
+    - **主接线图窗口**只显示图元和实时动画，不放菜单、按钮、状态栏。单击图元只用于变位确认。
+    - **告警窗**是独立弹窗。
+  - `arp_studio`「组态工具」在一个程序里完成全部组态，统一框架见 [docs/ui/studio-frame.md](ui/studio-frame.md)：
+    - 配置导航：数据库组态、图形组态、通讯组态、程序化操作组态、系统维护；
+    - 文档页签、信息输出、状态栏。
+    - 图形编辑只保留 `arp_canvas` 一套，`arp_draw` 退役。
+    - `arp_client` 不再内嵌画面编辑。
+- **零 QSS**：
+  - 全部模块改用 Fusion、共享 QPalette、统一字号和间距，去掉各模块自己的 `.qss` 和 `setStyleSheet`。
+  - 公共样式和公共控件放在 `qt/src/ui`（库 `arp_ui`）。
+- **深色监控风**：
+  - 运行和组态共用同一套深色 QPalette，画布都是黑底。
+  - 正常、告警、检修、越限、通讯中断等状态色在 `arp_ui` 统一定义。
+  - 告警色只在未复归时使用。
+- **分工**：外框、版面、配色、图元画法由 Opus 设计实现。各模块的页面仍归原分道，按 Opus 定义的页面接口挂入。
 
 ## 历史存储决定（2026-11-10 用户确认）
 
@@ -46,7 +60,7 @@
 - ✅ **L3-3 历史存储进程 `arp_hisstore`**（对应 NS3000 的 `hisdatatodbserver`）：附着实时库，按 `HTDAYSTORE` 登记（`SIGTYPE` 1 遥测、3 遥脉，`STOREPERIOD` 周期）采样，按日统计写 `HTDAYSTORE_DATA`（主键 `LINKID`+`YMD`，最大/最小及其时间、平均、累计、峰谷、整点值、曲线），与报表读历史用同一套曲线编码。
 - L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
 - ✅ L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
-- L4-2 界面框架：`arp_ui`（深色 QPalette、字号间距、状态色、公共表格/工具条/对话框）+ `arp_client` 单一入口框架和挂页接口；随后各分道的页面去 QSS 并挂入。
+- L4-2 界面框架：`arp_ui`（深色 QPalette、字号间距、状态色、公共表格/工具条/对话框）+ `arp_client` 运行框架（底部任务栏、主接线图窗口、告警窗）；组态工具 `arp_studio` 统一框架见 docs/ui/studio-frame.md，各分道的页面去 QSS 后挂入。
 - L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
 - L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
 
