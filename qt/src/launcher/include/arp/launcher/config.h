@@ -20,6 +20,7 @@ struct ProcessSpec {
     QStringList args;       // 命令行参数，配置里用空格分隔。
     QStringList dependsOn;  // 依赖的进程名：这些进程就绪后才启动本进程。
     bool autostart;         // 由 launcher 自动拉起。
+    bool optional;          // 可选：程序没有安装时不报错，只标为 blocked，依赖它的进程也不启动。
     int restartLimit;       // restart_window_ms 之内允许的重启次数，超过就标记失败。
     int readyMs;            // 存活这么久也算就绪（子进程没有打印就绪行时用）。
     QString readyText;      // 子进程 stdout 里出现这一行即算就绪，缺省 ARP_READY。
@@ -27,12 +28,13 @@ struct ProcessSpec {
 
 // 整个 launcher 的配置。
 struct LauncherConfig {
-    QString logDir;                // 绝对路径（读配置时相对配置文件目录解析）。
-    int stopTimeoutMs;             // 逆序停止时，terminate 之后等这么久再 kill。
-    int backoffBaseMs;             // 崩溃重启的第一次退避。
-    int backoffMaxMs;              // 退避上限。
-    int restartWindowMs;           // 统计重启次数的时间窗口。
-    QString statusName;            // 状态查询用的本地套接字名。
+    QString logDir;       // 绝对路径（读配置时相对配置文件目录解析）。
+    QString workDir;      // 子进程的工作目录，绝对路径。缺省是配置文件目录的上一级（安装根）。
+    int stopTimeoutMs;    // 逆序停止时，terminate 之后等这么久再 kill。
+    int backoffBaseMs;    // 崩溃重启的第一次退避。
+    int backoffMaxMs;     // 退避上限。
+    int restartWindowMs;  // 统计重启次数的时间窗口。
+    QString statusName;   // 状态查询用的本地套接字名。
     QList<ProcessSpec> processes;  // 按配置文件里的段顺序排列。
 };
 

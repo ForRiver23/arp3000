@@ -1,7 +1,10 @@
 #ifndef ARP_CLIENT_LOGIN_DIALOG_H
 #define ARP_CLIENT_LOGIN_DIALOG_H
 
+#include "arp/ui/user_directory.h"
+
 #include <QDialog>
+#include <QList>
 #include <QString>
 
 class QComboBox;
@@ -20,6 +23,7 @@ public:
 
     QString personName() const;
     QString password() const;
+    void setUsers(const QList<arp::ui::UserRecord> &users);
     void clearSecret();
     void reload();
 
@@ -34,6 +38,7 @@ private:
     QComboBox *m_user;
     QLineEdit *m_password;
     QLabel *m_state;
+    QList<arp::ui::UserRecord> m_users;
 };
 
 } // namespace client
