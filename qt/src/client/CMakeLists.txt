@@ -24,6 +24,7 @@ add_executable(arp_client
     src/login_dialog.cpp
     src/palette.cpp
     src/process_status_source.cpp
+    src/memory_user_directory.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

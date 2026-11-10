@@ -10,28 +10,18 @@
 
 #include <QAction>
 #include <QApplication>
-#include <QByteArray>
 #include <QColor>
 #include <QDockWidget>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
 
+#include "arp/ui/widgets.h"
+
 namespace arp {
 namespace client {
-
-namespace {
-
-/* 内存样例的值班员口令只从环境变量读，不进仓库；M3 接 CFGSYSUSER 后删除。 */
-QString sampleOperatorPassword()
-{
-    return QString::fromUtf8(qgetenv("ARP_CLIENT_SAMPLE_PASSWORD"));
-}
-
-} // namespace
 
 RunWindow::RunWindow(QWidget *parent)
     : QMainWindow(parent),
@@ -52,8 +42,7 @@ RunWindow::RunWindow(QWidget *parent)
       m_menuButton(nullptr),
       m_realtimeButton(nullptr),
       m_taskMenu(nullptr),
-      m_editAction(nullptr),
-      m_loggedIn(false)
+      m_editAction(nullptr)
 {
     setObjectName(QStringLiteral("run.window"));
     setWindowTitle(tr("主接线图"));
@@ -76,7 +65,7 @@ RunWindow::RunWindow(QWidget *parent)
 
 bool RunWindow::isLoggedIn() const
 {
-    return m_loggedIn;
+    return m_session.isLoggedIn();
 }
 
 bool RunWindow::alarmWindowVisible() const
@@ -156,23 +145,24 @@ void RunWindow::buildTaskbar()
 
 void RunWindow::refreshSessionUi()
 {
+    const bool loggedIn = m_session.isLoggedIn();
     if (m_sessionLabel != nullptr) {
-        m_sessionLabel->setText(m_loggedIn ? tr("当前用户 %1").arg(m_userName) : tr("未登录"));
+        m_sessionLabel->setText(loggedIn ? tr("当前用户 %1").arg(m_session.userName()) : tr("未登录"));
     }
     if (m_loginButton != nullptr) {
-        m_loginButton->setEnabled(!m_loggedIn);
+        m_loginButton->setEnabled(!loggedIn);
     }
     if (m_logoutButton != nullptr) {
-        m_logoutButton->setEnabled(m_loggedIn);
+        m_logoutButton->setEnabled(loggedIn);
     }
     if (m_menuButton != nullptr) {
-        m_menuButton->setEnabled(m_loggedIn);
+        m_menuButton->setEnabled(loggedIn);
     }
     if (m_editAction != nullptr) {
-        m_editAction->setEnabled(m_loggedIn);
-        m_editAction->setVisible(m_loggedIn);
+        m_editAction->setEnabled(loggedIn);
+        m_editAction->setVisible(loggedIn);
     }
-    if (m_taskMenu != nullptr && !m_loggedIn) {
+    if (m_taskMenu != nullptr && !loggedIn) {
         m_taskMenu->hide();
     }
 }
@@ -202,7 +192,7 @@ void RunWindow::onLoginClicked()
         m_login = new LoginDialog(this);
         connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
     }
-    m_login->reload();
+    m_login->setUsers(m_directory.users());
     m_login->show();
     m_login->raise();
     m_login->activateWindow();
@@ -222,12 +212,7 @@ void RunWindow::onLoginRequested()
     const bool ok = loginWith(m_login->personName(), m_login->password(), &error);
     m_login->clearSecret();
     if (!ok) {
-        QMessageBox box(this);
-        box.setIcon(QMessageBox::Warning);
-        box.setWindowTitle(tr("登录"));
-        box.setText(error);
-        box.addButton(tr("确定"), QMessageBox::AcceptRole);
-        box.exec();
+        ui::Notice::warning(this, tr("登录"), error);
         return;
     }
     m_login->hide();
@@ -235,45 +220,18 @@ void RunWindow::onLoginRequested()
 
 bool RunWindow::loginWith(const QString &personName, const QString &password, QString *error)
 {
-    const QString name = personName.trimmed();
-    const bool needPassword = name == tr("值班员");
-    if (name != tr("维护") && name != tr("监视") && !needPassword) {
-        if (error != nullptr) {
-            *error = tr("用户不存在");
-        }
+    ui::Role role = ui::Role::Anonymous;
+    if (!m_directory.authenticate(personName, password, &role, error)) {
         return false;
     }
-    if (!needPassword && !password.isEmpty()) {
-        if (error != nullptr) {
-            *error = tr("该用户未设置口令");
-        }
-        return false;
-    }
-    if (needPassword) {
-        const QString sample = sampleOperatorPassword();
-        if (sample.isEmpty()) {
-            if (error != nullptr) {
-                *error = tr("值班员口令未配置：请设置环境变量 ARP_CLIENT_SAMPLE_PASSWORD");
-            }
-            return false;
-        }
-        if (password != sample) {
-            if (error != nullptr) {
-                *error = tr("口令不正确");
-            }
-            return false;
-        }
-    }
-    m_loggedIn = true;
-    m_userName = name;
+    m_session.begin(personName.trimmed(), role);
     refreshSessionUi();
     return true;
 }
 
 void RunWindow::logout()
 {
-    m_loggedIn = false;
-    m_userName.clear();
+    m_session.end();
     if (m_editWindow != nullptr) {
         m_editWindow->hide();
     }
@@ -287,15 +245,10 @@ void RunWindow::onEditDrawing()
 
 bool RunWindow::openEdit()
 {
-    if (!m_loggedIn) {
+    if (!m_session.isLoggedIn()) {
         /* 自检时不弹框，结果只由返回值体现。 */
         if (!QApplication::instance()->property("arp.client.check").toBool()) {
-            QMessageBox box(this);
-            box.setIcon(QMessageBox::Warning);
-            box.setWindowTitle(tr("画面编辑"));
-            box.setText(tr("请先从底栏登录后再打开画面编辑。"));
-            box.addButton(tr("确定"), QMessageBox::AcceptRole);
-            box.exec();
+            ui::Notice::warning(this, tr("画面编辑"), tr("请先从底栏登录后再打开画面编辑。"));
         }
         return false;
     }

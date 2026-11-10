@@ -1,5 +1,6 @@
 #include "client_check.h"
 
+#include "memory_user_directory.h"
 #include "palette.h"
 #include "process_status_source.h"
 #include "run_window.h"
@@ -115,6 +116,29 @@ bool checkRealtime(RunWindow *window, QString *error)
     return true;
 }
 
+/* 用户目录：维护无口令可登录并得到维护角色；无口令用户给口令被拒；不存在的用户被拒；
+ * 值班员在环境变量未设时不能登录。 */
+bool checkUserDirectory(QString *error)
+{
+    const MemoryUserDirectory directory;
+    arp::ui::Role role = arp::ui::Role::Anonymous;
+    QString detail;
+    if (!directory.authenticate(QObject::tr("维护"), QString(), &role, &detail)
+        || role != arp::ui::Role::Maintenance) {
+        return failWith(error, QObject::tr("维护用户无口令登录失败"));
+    }
+    if (directory.authenticate(QObject::tr("维护"), QStringLiteral("not-a-password"), &role, &detail)) {
+        return failWith(error, QObject::tr("无口令用户接受了口令"));
+    }
+    if (directory.authenticate(QObject::tr("不存在的用户"), QString(), &role, &detail)) {
+        return failWith(error, QObject::tr("不存在的用户被接受"));
+    }
+    if (directory.authenticate(QObject::tr("值班员"), QStringLiteral("not-a-password"), &role, &detail)) {
+        return failWith(error, QObject::tr("值班员口令错误时被接受"));
+    }
+    return true;
+}
+
 /* 进程状态：快照解析要过；连不上守护进程时必须返回空快照和错误，不能给假状态。
  * 用本进程独有的套接字名，不会误连到真正在运行的 arp_launcher。 */
 bool checkProcessStatus(QString *error)
@@ -166,6 +190,7 @@ int runClientCheck()
         && checkLoginAndEdit(&window, &error)
         && checkRealtime(&window, &error)
         && checkNoStyleSheet(&window, &error)
+        && checkUserDirectory(&error)
         && checkProcessStatus(&error);
 
     QTextStream out(stdout);
