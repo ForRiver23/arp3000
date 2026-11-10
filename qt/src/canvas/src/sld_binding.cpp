@@ -44,13 +44,21 @@ AnalogLimits::AnalogLimits()
 {
 }
 
+TagMark::TagMark()
+    : x(0.0),
+      y(0.0),
+      signType(0)
+{
+}
+
 ElementBinding::ElementBinding()
     : kind(RuntimeKind::Unbound),
       doublePoint(false),
       closedPointId(0),
       openPointId(0),
       analogPointId(0),
-      tagPointId(0)
+      tagPointId(0),
+      staticTagged(false)
 {
 }
 
@@ -102,6 +110,12 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
         }
         if (catalog.tagPointByElement.contains(element.id)) {
             binding.tagPointId = catalog.tagPointByElement.value(element.id);
+        }
+        for (int m = 0; m < catalog.tagMarks.size(); ++m) {
+            const TagMark &mark = catalog.tagMarks.at(m);
+            if (qAbs(mark.x - element.x) <= 0.5 && qAbs(mark.y - element.y) <= 0.5) {
+                binding.staticTagged = true;
+            }
         }
         if (catalog.remarkByPolicy.contains(element.decision.POLID)) {
             binding.states = DecisionPolicyCodec::decodeRemarkV2(

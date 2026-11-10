@@ -47,8 +47,14 @@ public:
     bool editActionEnabled() const;
     /* 接入实时库实例：主接线图由刷新器驱动，运行目录由配置库装入。未调用时保持样例数据模式。 */
     void attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog);
+    /* 用任意数据源驱动主接线图（实时库或测试用的内存数据源）。 */
+    void attachSource(arp::realtime::LiveDataSource *source, const arp::canvas::RuntimeCatalog &catalog);
+    /* 确认图元的变位：写确认队列，确认人为当前登录用户，未登录用「值班员」。 */
+    bool confirmSwitch(const QString &elementId);
+    bool isSwitchUnconfirmed(const QString &elementId) const;
 
 private slots:
+    void onSwitchClicked(const QString &elementId);
     void onLoginClicked();
     void onLogoutClicked();
     void onLoginRequested();

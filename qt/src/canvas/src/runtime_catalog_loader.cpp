@@ -3,13 +3,15 @@
 #include "arp/config/config_loader.h"
 #include "arp/config/config_snapshot.h"
 #include "arp/config/config_row.h"
+#include "arp/config/config_symbol_rows.h"
 
 namespace arp {
 namespace canvas {
 
 namespace {
 
-RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot)
+RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
+                                   const QString &pictureName)
 {
     RuntimeCatalog catalog;
     for (int i = 0; i < snapshot.digitals.size(); ++i) {
@@ -33,12 +35,31 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot)
         }
         catalog.analog.insert(row.row.YCSIGNALID, limits);
     }
+    /* 策略按 POLID 取 REMARK；多个符号组用同一 POLID 时后读到的覆盖前者（待确认）。 */
+    for (int i = 0; i < snapshot.symbolPolicies.size(); ++i) {
+        const arp::config::ConfigSymbolPolicy &policy = snapshot.symbolPolicies.at(i).row;
+        catalog.remarkByPolicy.insert(policy.POLID, policy.REMARK);
+    }
+    /* 挂牌：只取本画面的行，NOACTIVE 非零表示已停用。 */
+    for (int i = 0; i < snapshot.signs.size(); ++i) {
+        const arp::SIGNDATA &sign = snapshot.signs.at(i).row;
+        if (sign.PICNAME != pictureName || sign.NOACTIVE != 0) {
+            continue;
+        }
+        TagMark mark;
+        mark.x = static_cast<double>(sign.POINTX);
+        mark.y = static_cast<double>(sign.POINTY);
+        mark.signType = sign.SIGNTYPE;
+        mark.text = sign.TEXTNAME;
+        catalog.tagMarks.append(mark);
+    }
     return catalog;
 }
 
 } // namespace
 
-bool loadRuntimeCatalog(arp::db::ArpDb &db, RuntimeCatalog *out, QString *error)
+bool loadRuntimeCatalog(arp::db::ArpDb &db, const QString &pictureName, RuntimeCatalog *out,
+                        QString *error)
 {
     if (out == nullptr) {
         return false;
@@ -48,7 +69,7 @@ bool loadRuntimeCatalog(arp::db::ArpDb &db, RuntimeCatalog *out, QString *error)
     if (!loader.load(db, &snapshot, error)) {
         return false;
     }
-    *out = catalogFromSnapshot(snapshot);
+    *out = catalogFromSnapshot(snapshot, pictureName);
     return true;
 }
 

@@ -273,8 +273,9 @@ DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connect
         }
         arp::realtime::LivePoint tag;
         bool tagPresent = false;
-        const bool tagged = binding.tagPointId > 0
+        const bool tagByPoint = binding.tagPointId > 0
             && digitalPoint(binding.tagPointId, &tag, &tagPresent) && tag.value > 0.5;
+        const bool tagged = binding.staticTagged || tagByPoint;
         int stateIndex = 2;
         if (reading.closedBit) {
             stateIndex = 1;

@@ -38,6 +38,10 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
 
+signals:
+    /* 单击图元时发出（由场景的选择变化转出）。elementId 为空表示取消选择。 */
+    void elementClicked(const QString &elementId);
+
 private:
     void fitDiagram();
 

@@ -2,6 +2,7 @@
 #include "palette.h"
 #include "run_window.h"
 
+#include "arp_canvas/mock_canvas_data.h"
 #include "arp_canvas/runtime_catalog_loader.h"
 #include "arp_db.h"
 
@@ -137,7 +138,8 @@ int main(int argc, char **argv)
             arp::db::ArpDb db;
             QString dbError;
             if (!db.loadFromIni(dbConfig, &dbError) || !db.open(&dbError)
-                || !arp::canvas::loadRuntimeCatalog(db, &catalog, &dbError)) {
+                || !arp::canvas::loadRuntimeCatalog(db, arp::canvas::MockCanvasData::pictureFileName(),
+                                                    &catalog, &dbError)) {
                 printError(QStringLiteral("装入运行目录失败：") + dbError);
                 return 1;
             }

@@ -72,6 +72,18 @@ const ElementBinding *findBinding(const QList<ElementBinding> &bindings, Runtime
     return nullptr;
 }
 
+/* 样例里绑定某个遥信点的图元编号。 */
+QString elementOfYx(const CanvasSceneData &scene, qint64 yxId)
+{
+    const QList<PointBinding> &all = scene.bindings();
+    for (int i = 0; i < all.size(); ++i) {
+        if (all.at(i).tableKind == PointTableKind::RtDigital && all.at(i).signalId == yxId) {
+            return all.at(i).elementId;
+        }
+    }
+    return QString();
+}
+
 bool isBreaker844(const ElementBinding &b) { return b.closedPointId == 4; }
 bool isBreaker5133(const ElementBinding &b) { return b.doublePoint && b.closedPointId == 29 && b.openPointId == 30; }
 bool isMainTransformer(const ElementBinding &b) { return b.analogPointId == 1; }
@@ -117,7 +129,12 @@ int main(int argc, char **argv)
            QStringLiteral("建库与合成夹具：") + error);
 
     RuntimeCatalog catalog;
-    expect(loadRuntimeCatalog(db, &catalog, &error), QStringLiteral("装入运行目录：") + error);
+    expect(loadRuntimeCatalog(db, MockCanvasData::pictureFileName(), &catalog, &error),
+           QStringLiteral("装入运行目录：") + error);
+    expect(catalog.remarkByPolicy.value(1).startsWith(QStringLiteral("v2;")),
+           "策略 REMARK 版本 2 从配置库装入");
+    expect(catalog.tagMarks.size() == 1 && catalog.tagMarks.at(0).x == 9999.0,
+           "挂牌只取本画面、未停用的行");
     expect(catalog.digital.value(22).pointType == 2 && catalog.digital.value(22).closedPointId == 29
                && catalog.digital.value(22).openPointId == 30,
            "5133 双点：POINTTYPE=2，合位点 29，分位点 30");
@@ -127,6 +144,20 @@ int main(int argc, char **argv)
 
     arp::canvas::CanvasDocument document;
     MockCanvasData::fillSampleDocument(&document);
+    /* 测试数据：844 挂上策略 1（合位时隐藏并替换为图形 77）；5150 放到挂牌标志的位置上。
+     * 样例版面的坐标由 Opus 定，这里只为了让挂牌匹配。 */
+    const QString breakerId = elementOfYx(document.sceneData(), 4);
+    const QString tagId = elementOfYx(document.sceneData(), 27);
+    QList<CanvasElement> &elements = document.sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements[i].id == breakerId) {
+            elements[i].decision.POLID = 1;
+        }
+        if (elements[i].id == tagId) {
+            elements[i].x = 9999.0;
+            elements[i].y = 9999.0;
+        }
+    }
     const QList<ElementBinding> bindings = compileBindings(document.sceneData(), catalog);
     const ElementBinding *breaker = findBinding(bindings, RuntimeKind::Switch, isBreaker844);
     const ElementBinding *dual = findBinding(bindings, RuntimeKind::Switch, isBreaker5133);
@@ -180,6 +211,17 @@ int main(int argc, char **argv)
         writeYc(1, 150.0, now + 2, 1);
         refresher.refreshAt(now + 2);
         expect(refresher.stateOf(transformer->elementId).overLimit, "遥测 150 超过上限 100 显示越限");
+
+        /* 策略驱动：844 合位时策略把它隐藏并替换为图形 77；开关类不接受颜色覆盖。 */
+        const DisplayState breakerState = refresher.stateOf(breaker->elementId);
+        expect(!breakerState.visible && breakerState.morphFileId == 77,
+               "策略：合位时隐藏并替换为图形 77");
+        expect(!breakerState.tagged, "844 没有挂牌");
+        /* 挂牌：5150 的位置与本画面挂牌标志重合，标志为真，位置与颜色不变。 */
+        const DisplayState tagState = refresher.stateOf(tagId);
+        expect(tagState.tagged, "5150 与挂牌标志重合时挂牌");
+        expect(tagState.position == SwitchPosition::Open && !tagState.grey,
+               "挂牌不改位置与颜色");
     }
     rtdb::RtdbMng::instance().close();
     if (!host.waitForFinished(25000)) {
