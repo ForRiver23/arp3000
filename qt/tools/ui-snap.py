@@ -76,8 +76,16 @@ def file_name(app, size_text, scale):
     return "snap-%s-%s-s%s.png" % (app, size_text.lower(), scale)
 
 
-def alarm_name(main_name):
-    return main_name[: -len(".png")] + "-alarm.png"
+# 主截图之外必须另外写出的一张图：运行程序是告警窗，组态工具是第 1 个文档页。
+EXTRA_SHOTS = {"arp_client": ("-alarm.png", "告警窗"), "arp_studio": ("-page-1.png", "文档页")}
+
+
+def extra_shot(app):
+    return EXTRA_SHOTS.get(app, EXTRA_SHOTS["arp_client"])
+
+
+def alarm_name(main_name, app="arp_client"):
+    return main_name[: -len(".png")] + extra_shot(app)[0]
 
 
 def shot(kind, file, ok, reason, want, actual):
@@ -98,15 +106,15 @@ def check_main(path, name, size, process_error):
     return shot("main", name, True, "", want, actual)
 
 
-def check_alarm(path, name, process_error):
+def check_alarm(path, name, process_error, label="告警窗"):
     want = "必须存在，非空"
     if process_error:
         return shot("alarm", name, False, process_error, want, None)
     if not os.path.isfile(path):
-        return shot("alarm", name, False, "没有写出告警窗截图", want, None)
+        return shot("alarm", name, False, "没有写出%s截图" % label, want, None)
     actual = png_size(path)
     if actual is None or actual[0] <= 0 or actual[1] <= 0 or os.path.getsize(path) == 0:
-        return shot("alarm", name, False, "告警窗截图为空或不是 PNG", want, actual)
+        return shot("alarm", name, False, "%s截图为空或不是 PNG" % label, want, actual)
     return shot("alarm", name, True, "", want, actual)
 
 
@@ -115,7 +123,7 @@ def run_one(exe, out_dir, app, size_text, scale, platform, timeout):
     size = parse_size(size_text)
     name = file_name(app, size_text, scale)
     main_png = os.path.join(out_dir, name)
-    alarm_png = os.path.join(out_dir, alarm_name(name))
+    alarm_png = os.path.join(out_dir, alarm_name(name, app))
     for stale in (main_png, alarm_png):
         if os.path.isfile(stale):
             os.remove(stale)  # 旧文件不能冒充这次的结果。
@@ -145,7 +153,7 @@ def run_one(exe, out_dir, app, size_text, scale, platform, timeout):
 
     shots = [
         check_main(main_png, name, size, process_error),
-        check_alarm(alarm_png, alarm_name(name), process_error),
+        check_alarm(alarm_png, alarm_name(name, app), process_error, extra_shot(app)[1]),
     ]
     return {"app": app, "size": size_text, "scale": scale, "shots": shots}
 
@@ -157,7 +165,7 @@ def card(item, shot_item):
         got = "实际 %dx%d" % shot_item["actual"]
     else:
         got = "实际 无法读取"
-    kind = "主截图" if shot_item["kind"] == "main" else "告警窗"
+    kind = "主截图" if shot_item["kind"] == "main" else extra_shot(item["app"])[1]
     title = "%s · 缩放 %s · %s" % (item["size"], item["scale"], kind)
     return ('<figure%s><a href="%s"><img src="%s" alt="%s"></a>'
             "<figcaption>%s<br>%s · %s<br>%s</figcaption></figure>" % (

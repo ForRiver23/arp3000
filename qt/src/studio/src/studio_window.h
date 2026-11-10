@@ -62,6 +62,8 @@ public:
     /* 是否用 QSettings 记住和恢复版面；自检、截图时关掉，结果不受本机设置影响。 */
     void setPersistLayout(bool persist);
     void restoreLayout();
+    /* 小屏或大缩放时收拢停靠窗：放不下宽度就把属性栏叠到配置导航里成页签，放不下高度再把信息输出也叠过去。 */
+    void adaptToScreen(const QSize &available);
 
     QToolBox *navigator() const;
     QTabWidget *documentTabs() const;

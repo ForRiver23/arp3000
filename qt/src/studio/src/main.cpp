@@ -9,6 +9,8 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QSize>
 #include <QStringList>
 #include <QTextStream>
@@ -159,6 +161,9 @@ int main(int argc, char **argv) {
     studio.registerModules();
     arp::studio::StudioWindow *window = studio.createWindow();
     window->restoreLayout();
+    if (QGuiApplication::primaryScreen() != nullptr) {
+        window->adaptToScreen(QGuiApplication::primaryScreen()->availableGeometry().size());
+    }
     studio.startSessionChannel(channel);
     window->show();
     return app.exec();

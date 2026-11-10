@@ -4,6 +4,7 @@
 #include "studio_app.h"
 #include "studio_window.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -47,9 +48,13 @@ int runStudioSnap(const QString &file, const QSize &size) {
     StudioWindow *window = app.createWindow();
     window->setPersistLayout(false);
     window->setAttribute(Qt::WA_DontShowOnScreen, true);
-    window->setGeometry(0, 0, size.width(), size.height());
+    /* size 是屏幕的物理像素；逻辑尺寸要除以设备像素比，截出的图才正好是 size（同 arp_client）。 */
+    const qreal ratio = qApp->devicePixelRatio();
+    const QRect logical(0, 0, qRound(size.width() / ratio), qRound(size.height() / ratio));
+    window->adaptToScreen(logical.size());
+    window->setGeometry(logical);
     window->show();
-    window->setGeometry(0, 0, size.width(), size.height());
+    window->setGeometry(logical);
     app.login(QStringLiteral("维护"), QString(), &error);
 
     /* 每类页开一个代表页：画面编辑页最后打开，整窗截图停在它上面，导航也切到图形组态。 */
@@ -67,6 +72,11 @@ int runStudioSnap(const QString &file, const QSize &size) {
             window->navigator()->setCurrentIndex(i);
         }
     }
+    settle();
+    /* 页都开好后再按屏幕收拢一次：画面页的最小尺寸比空外框大。 */
+    window->adaptToScreen(logical.size());
+    settle();
+    window->setGeometry(logical);
     settle();
 
     if (!window->grab().save(file, "PNG")) {

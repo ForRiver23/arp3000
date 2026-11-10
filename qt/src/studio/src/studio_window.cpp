@@ -17,10 +17,12 @@
 #include <QFrame>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLayout>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -316,10 +318,16 @@ void StudioWindow::buildDocks() {
     m_propStack->setObjectName(QStringLiteral("studio.properties"));
     m_propBlank = new QWidget(m_propStack);
     m_propStack->addWidget(m_propBlank);
-    m_propStack->setMinimumWidth(metrics.averageCharWidth() * 32);
+    /* 属性栏的内容放进滚动区：内容再宽也不撑大窗口，窄屏时出滚动条。 */
+    QScrollArea *propScroll = new QScrollArea;
+    propScroll->setObjectName(QStringLiteral("studio.propertiesScroll"));
+    propScroll->setWidget(m_propStack);
+    propScroll->setWidgetResizable(true);
+    propScroll->setFrameShape(QFrame::NoFrame);
+    propScroll->setMinimumWidth(metrics.averageCharWidth() * 32);
     m_propDock = new QDockWidget(StudioUi::tr("属性"), this);
     m_propDock->setObjectName(QStringLiteral("dock.properties"));
-    m_propDock->setWidget(m_propStack);
+    m_propDock->setWidget(propScroll);
     m_propDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
     addDockWidget(Qt::RightDockWidgetArea, m_propDock);
 
@@ -341,7 +349,7 @@ void StudioWindow::buildDocks() {
         MessageLog::ColumnLevel, metrics.horizontalAdvance(StudioUi::tr("警告")) + gap * 6);
     m_logView->horizontalHeader()->resizeSection(MessageLog::ColumnModule,
                                                  metrics.averageCharWidth() * 16);
-    m_logView->setMinimumHeight(arp::ui::Metrics::rowHeight(metrics) * 6);
+    m_logView->setMinimumHeight(arp::ui::Metrics::rowHeight(metrics) * 4);
     connect(m_logView, &QAbstractItemView::doubleClicked, this,
             [this](const QModelIndex &index) { activateMessage(index.row()); });
     connect(m_context->messages(), &MessageLog::appended, m_logView, [this](int) {
@@ -374,6 +382,8 @@ void StudioWindow::buildStatusBar() {
     QLabel *const labels[] = {m_dbLabel, m_userLabel, m_hintLabel, m_modifiedLabel};
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
         labels[i]->setContentsMargins(gap, 0, gap, 0);
+        /* 窄屏时状态栏的字可以截短，不能把整个窗口撑得比屏幕宽。 */
+        labels[i]->setMinimumWidth(1);
     }
     statusBar()->addWidget(m_dbLabel);
     statusBar()->addWidget(statusSeparator(this));
@@ -612,6 +622,25 @@ void StudioWindow::restoreLayout() {
     QSettings settings;
     restoreGeometry(settings.value(QLatin1String(kGeometryKey)).toByteArray());
     restoreState(settings.value(QLatin1String(kStateKey)).toByteArray());
+}
+
+void StudioWindow::adaptToScreen(const QSize &available) {
+    layout()->activate();
+    if (minimumSizeHint().width() > available.width()) {
+        tabifyDockWidget(m_navDock, m_propDock);
+        m_navDock->raise();
+        layout()->invalidate();
+        layout()->activate();
+    }
+    if (minimumSizeHint().height() > available.height()) {
+        removeDockWidget(m_logDock);
+        addDockWidget(Qt::LeftDockWidgetArea, m_logDock);
+        m_logDock->show();
+        tabifyDockWidget(m_navDock, m_logDock);
+        m_navDock->raise();
+        layout()->invalidate();
+        layout()->activate();
+    }
 }
 
 QToolBox *StudioWindow::navigator() const {
