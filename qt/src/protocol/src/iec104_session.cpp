@@ -59,7 +59,8 @@ SessionError writeHeader(QByteArray* asdu, quint16 commonAddress, bool commonSet
     if (!commonSet) {
         return SessionNotConfigured;
     }
-    if (cot > 63) {
+    // COT 字节 7 位：bit6 为否定确认（P/N），bit7 为测试位，其余 6 位是传送原因。
+    if (cot > 0x7F) {
         return SessionRejected;
     }
     if (checkPoint && pointId > 0xFFFFFFu) {
