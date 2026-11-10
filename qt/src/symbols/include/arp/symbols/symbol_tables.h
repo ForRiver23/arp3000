@@ -1,6 +1,8 @@
 #ifndef ARP_SYMBOLS_SYMBOL_TABLES_H
 #define ARP_SYMBOLS_SYMBOL_TABLES_H
 
+#include "primary_equipment.h"
+
 #include <QString>
 #include <QtGlobal>
 
@@ -22,17 +24,7 @@ struct SYMBOLFILEINFO
     qint64 GRPID = 0; // NUMBER，可空。所属符号组标识。
 };
 
-// 标准设备类型。表 STDEQUIPTYPE。
-struct STDEQUIPTYPE
-{
-    qint64 EQUIPTYPEID = 0; // NUMBER，不可空，主键。设备类型标识。
-    QString EQUIPTYPENAME; // VARCHAR2(80)，不可空。设备类型名称。
-    QString TAGINFO; // VARCHAR2(80)，可空。标签。
-    qint64 ISPRINT = 0; // NUMBER，可空。是否打印。
-    qint64 ISDOWNTOKEY = 0; // NUMBER，可空。是否下装到钥匙。
-    qint64 ISGENBAYLAYERRULE = 0; // NUMBER，可空。是否生成间隔层规则。
-    QString SHORTOFEQUIPTYPECONTRON; // VARCHAR2(31)，可空。设备类型简称。列名保持库中原文。
-};
+// STDEQUIPTYPE 的表结构以 model 为准（arp::STDEQUIPTYPE，primary_equipment.h），这里不再重复定义。
 
 // 符号组。表 SYMBOLGRPINFO。
 struct SYMBOLGRPINFO

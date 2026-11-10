@@ -43,13 +43,46 @@ class StubSource : public arp::realtime::LiveDataSource {
 public:
     StubSource() : m_connected(true) {}
     void setConnected(bool connected) { m_connected = connected; }
-    void setDigital(qint64 id, double value, qint64 status, qint64 timeTag)
+    void setDigital(qint64 id, double value, qint64 status, qint64 timeTag, bool unacked = false)
     {
         arp::realtime::LivePoint p;
         p.value = value;
         p.status = status;
         p.timeTag = timeTag;
+        p.unacked = unacked;
         m_digital.insert(id, p);
+    }
+    void analogBatch(const QList<qint64> &ids, QList<arp::realtime::LivePoint> *out,
+                     QList<bool> *found) const override
+    {
+        out->clear();
+        found->clear();
+        for (int i = 0; i < ids.size(); ++i) {
+            arp::realtime::LivePoint p;
+            const bool here = analog(ids.at(i), &p);
+            out->append(p);
+            found->append(here);
+        }
+    }
+    void digitalBatch(const QList<qint64> &ids, QList<arp::realtime::LivePoint> *out,
+                      QList<bool> *found) const override
+    {
+        out->clear();
+        found->clear();
+        for (int i = 0; i < ids.size(); ++i) {
+            arp::realtime::LivePoint p;
+            const bool here = digital(ids.at(i), &p);
+            out->append(p);
+            found->append(here);
+        }
+    }
+    bool acknowledge(qint64 yxSignalId, qint64, const QString &) override
+    {
+        if (!m_digital.contains(yxSignalId)) return false;
+        arp::realtime::LivePoint p = m_digital.value(yxSignalId);
+        p.unacked = false;
+        m_digital.insert(yxSignalId, p);
+        return true;
     }
     void setAnalog(qint64 id, double value, qint64 status, qint64 timeTag)
     {
@@ -232,12 +265,13 @@ void checkRefresherMemory()
     refresher.setBindings(QList<ElementBinding>() << sw);
     refresher.refreshAt(5000);
     expect(refresher.stateOf(QStringLiteral("sw1")).position == SwitchPosition::Closed, "首次刷新得到合位");
-    source.setDigital(1001, 0.0, 0, 6000);
+    source.setDigital(1001, 0.0, 0, 6000, true);
     refresher.refreshAt(6000);
     DisplayState s = refresher.stateOf(QStringLiteral("sw1"));
-    expect(s.position == SwitchPosition::Open && s.blink, "变位后为分，且未确认时闪烁");
-    refresher.confirmChange(QStringLiteral("sw1"));
-    expect(!refresher.stateOf(QStringLiteral("sw1")).blink, "确认后停止闪烁");
+    expect(s.position == SwitchPosition::Open && s.blink, "变位后为分，断面未确认时闪烁");
+    expect(refresher.confirmChange(QStringLiteral("sw1"), QStringLiteral("值班员")),
+           "确认写入确认队列");
+    expect(!refresher.stateOf(QStringLiteral("sw1")).blink, "断面清除未确认后停止闪烁");
     source.setConnected(false);
     refresher.refreshAt(6100);
     expect(refresher.stateOf(QStringLiteral("sw1")).grey, "断链后全部为灰");
@@ -303,13 +337,25 @@ void checkSharedRoundTrip(const QString &hostExe)
                "子进程写合位后，刷新器得到合位");
         yx.REALVALUE = 0.0;
         yx.CURRENTTIMETAG = now + 1;
-        rtdb::RtdbMng::instance().writeYx(yx);
+        /* 未确认标志是 scada 回写的断面字段，测试里用同一条回写路径（updateYxImage）代替 scada。 */
+        yx.unacked = 1;
+        rtdb::RtdbMng::instance().updateYxImage(yx);
         refresher.refreshAt(now + 1);
         expect(refresher.stateOf(QStringLiteral("cb1")).position == SwitchPosition::Open,
                "子进程写分位后，图元变为分位");
-        expect(refresher.stateOf(QStringLiteral("cb1")).blink, "分位变位未确认时闪烁");
-        refresher.confirmChange(QStringLiteral("cb1"));
-        expect(!refresher.stateOf(QStringLiteral("cb1")).blink, "确认后不再闪烁");
+        expect(refresher.stateOf(QStringLiteral("cb1")).blink, "分位变位断面未确认时闪烁");
+        expect(refresher.confirmChange(QStringLiteral("cb1"), QStringLiteral("值班员")),
+               "确认写入确认队列");
+        rtdb::AckValue ack;
+        const bool popped = rtdb::RtdbMng::instance().popAck(&ack);
+        expect(popped && ack.YXSIGNALID == 1001 && ack.CURRENTTIMETAG == now + 1
+                   && QString::fromUtf8(ack.ackPerson) == QStringLiteral("值班员"),
+               "确认队列里是遥信号、变位时标与确认人");
+        /* 没有 scada 在线时由测试代替它清断面的 unacked。 */
+        yx.unacked = 0;
+        rtdb::RtdbMng::instance().updateYxImage(yx);
+        refresher.refreshAt(now + 1);
+        expect(!refresher.stateOf(QStringLiteral("cb1")).blink, "断面清除未确认后不再闪烁");
         yx.CURRENTTIMETAG = now - 60000;
         rtdb::RtdbMng::instance().writeYx(yx);
         refresher.refreshAt(now);

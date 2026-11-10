@@ -86,14 +86,17 @@ void writeYx(qint64 id, double value, qint64 timeTag)
     rtdb::RtdbMng::instance().writeYx(yx);
 }
 
-void writeYc(qint64 id, double value, qint64 timeTag)
+/* breakLimit 是 scada 判出的越限区（1 上限、2 下限，0 正常）；这里代替 scada 写入断面。 */
+void writeYc(qint64 id, double value, qint64 timeTag, qint64 breakLimit = 0)
 {
     rtdb::AnalogValue yc;
     yc.YCSIGNALID = id;
     yc.REALVALUE = value;
     yc.STATUS = 0;
     yc.CURRENTTIMETAG = timeTag;
-    rtdb::RtdbMng::instance().writeYc(yc);
+    yc.BREAKLIMIT = breakLimit;
+    /* BREAKLIMIT 是 scada 回写的断面字段，这里用 updateYcImage 代替 scada 写入。 */
+    rtdb::RtdbMng::instance().updateYcImage(yc);
 }
 
 } // namespace
@@ -174,7 +177,7 @@ int main(int argc, char **argv)
                "5133 两位都为 0 时为不定");
         expect(refresher.stateOf(dual->elementId).blink, "不定态闪烁");
 
-        writeYc(1, 150.0, now + 2);
+        writeYc(1, 150.0, now + 2, 1);
         refresher.refreshAt(now + 2);
         expect(refresher.stateOf(transformer->elementId).overLimit, "遥测 150 超过上限 100 显示越限");
     }

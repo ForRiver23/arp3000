@@ -4,24 +4,22 @@
 #include "arp_canvas/sld_binding.h"
 #include "arp_canvas/sld_decision.h"
 
+#include "arp/realtime/live_data_source.h"
+
 #include <QHash>
 #include <QList>
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QTimer>
 
 #include <functional>
 
 namespace arp {
-namespace realtime {
-class LiveDataSource;
-}
-
 namespace canvas {
 
-/* 画面刷新器：按绑定表从数据源读点，经决策器得到每个图元的 DisplayState，只对变化的图元发信号。
- * 周期 250–5000 ms，缺省 1000 ms；闪烁相位 500 ms；断链每 2 s 尝试重附着。 */
+/* 画面刷新器：每个周期对数据源做一次遥信批量读和一次遥测批量读，经决策器得到每个图元的 DisplayState，
+ * 只对变化的图元发信号。变位未确认标志读断面的 unacked；确认写确认队列，不在客户端记录。
+ * 周期 250–5000 ms，缺省 1000 ms；闪烁相位 500 ms；断链每 2 s 重附着。 */
 class SldRefresher : public QObject {
     Q_OBJECT
 
@@ -41,8 +39,9 @@ public:
     /* 立即刷新一次。nowMs 由调用方给出，便于自检；周期定时器使用当前时间。 */
     void refreshAt(qint64 nowMs);
 
-    /* 确认变位：之后该图元不再闪烁，直到下一次变位。 */
-    void confirmChange(const QString &elementId);
+    /* 确认图元的变位：把它的遥信点写入确认队列（合位点与分位点都确认）。
+     * 返回是否全部排队成功；成功后下一次刷新看到断面的 unacked 已被 scada 清掉。 */
+    bool confirmChange(const QString &elementId, const QString &person);
 
     bool flashPhase() const;
     bool connected() const;
@@ -60,16 +59,20 @@ private slots:
     void onReattach();
 
 private:
-    DisplayState decideOne(const ElementBinding &binding, bool connected, qint64 nowMs);
-    DisplayState decideSwitchElement(const ElementBinding &binding, bool connected, qint64 nowMs);
-    DisplayState decideIndicatorElement(const ElementBinding &binding, bool connected, qint64 nowMs);
-    DisplayState decideTelemetryElement(const ElementBinding &binding, bool connected, qint64 nowMs);
+    void collectIds();
+    void readPoints(bool connected);
+    DisplayState decideOne(const ElementBinding &binding, bool connected, qint64 nowMs) const;
+    bool digitalPoint(qint64 id, arp::realtime::LivePoint *point, bool *present) const;
 
     arp::realtime::LiveDataSource *m_source;
     QList<ElementBinding> m_bindings;
+    QList<qint64> m_digitalIds;
+    QList<qint64> m_analogIds;
+    QHash<qint64, arp::realtime::LivePoint> m_digital;
+    QHash<qint64, bool> m_digitalFound;
+    QHash<qint64, arp::realtime::LivePoint> m_analog;
+    QHash<qint64, bool> m_analogFound;
     QHash<QString, DisplayState> m_last;
-    QHash<QString, SwitchPosition> m_knownPosition;
-    QSet<QString> m_unconfirmed;
     std::function<bool()> m_reattach;
     int m_periodMs;
     bool m_flashPhase;

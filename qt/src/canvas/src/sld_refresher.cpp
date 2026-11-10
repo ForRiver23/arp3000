@@ -1,8 +1,7 @@
 #include "arp_canvas/sld_refresher.h"
 
-#include "arp/realtime/live_data_source.h"
-
 #include <QDateTime>
+#include <QSet>
 #include <QtGlobal>
 
 namespace arp {
@@ -64,8 +63,56 @@ void SldRefresher::setBindings(const QList<ElementBinding> &bindings)
 {
     m_bindings = bindings;
     m_last.clear();
-    m_knownPosition.clear();
-    m_unconfirmed.clear();
+    collectIds();
+}
+
+void SldRefresher::collectIds()
+{
+    /* 每个周期按点去重后整批读，一次加锁，不逐图元读。 */
+    QSet<qint64> digital;
+    QSet<qint64> analog;
+    for (int i = 0; i < m_bindings.size(); ++i) {
+        const ElementBinding &b = m_bindings.at(i);
+        if (b.kind == RuntimeKind::Switch || b.kind == RuntimeKind::Indicator) {
+            if (b.closedPointId > 0) digital.insert(b.closedPointId);
+            if (b.doublePoint && b.openPointId > 0) digital.insert(b.openPointId);
+            if (b.tagPointId > 0) digital.insert(b.tagPointId);
+        } else if (b.kind == RuntimeKind::Telemetry && b.analogPointId > 0) {
+            analog.insert(b.analogPointId);
+        }
+    }
+    m_digitalIds = digital.toList();
+    m_analogIds = analog.toList();
+}
+
+void SldRefresher::readPoints(bool connected)
+{
+    m_digital.clear();
+    m_digitalFound.clear();
+    m_analog.clear();
+    m_analogFound.clear();
+    if (m_source == nullptr || !connected) {
+        return;
+    }
+    QList<arp::realtime::LivePoint> points;
+    QList<bool> found;
+    m_source->digitalBatch(m_digitalIds, &points, &found);
+    for (int i = 0; i < m_digitalIds.size() && i < points.size(); ++i) {
+        m_digital.insert(m_digitalIds.at(i), points.at(i));
+        m_digitalFound.insert(m_digitalIds.at(i), found.at(i));
+    }
+    m_source->analogBatch(m_analogIds, &points, &found);
+    for (int i = 0; i < m_analogIds.size() && i < points.size(); ++i) {
+        m_analog.insert(m_analogIds.at(i), points.at(i));
+        m_analogFound.insert(m_analogIds.at(i), found.at(i));
+    }
+}
+
+bool SldRefresher::digitalPoint(qint64 id, arp::realtime::LivePoint *point, bool *present) const
+{
+    *present = m_digitalFound.value(id, false);
+    *point = m_digital.value(id);
+    return *present;
 }
 
 void SldRefresher::setPeriodMs(int periodMs)
@@ -107,6 +154,7 @@ void SldRefresher::refreshAt(qint64 nowMs)
         m_connected = connected;
         emit connectionChanged(connected);
     }
+    readPoints(connected);
     for (int i = 0; i < m_bindings.size(); ++i) {
         const ElementBinding &binding = m_bindings.at(i);
         if (binding.kind == RuntimeKind::Unbound) {
@@ -121,10 +169,41 @@ void SldRefresher::refreshAt(qint64 nowMs)
     }
 }
 
-void SldRefresher::confirmChange(const QString &elementId)
+bool SldRefresher::confirmChange(const QString &elementId, const QString &person)
 {
-    m_unconfirmed.remove(elementId);
-    refreshAt(m_lastNowMs);
+    if (m_source == nullptr) {
+        return false;
+    }
+    for (int i = 0; i < m_bindings.size(); ++i) {
+        const ElementBinding &b = m_bindings.at(i);
+        if (b.elementId != elementId) {
+            continue;
+        }
+        if (b.kind != RuntimeKind::Switch && b.kind != RuntimeKind::Indicator) {
+            return false;
+        }
+        QList<qint64> points;
+        points.append(b.closedPointId);
+        if (b.doublePoint && b.openPointId > 0) {
+            points.append(b.openPointId);
+        }
+        bool queued = true;
+        for (int k = 0; k < points.size(); ++k) {
+            arp::realtime::LivePoint point;
+            bool present = false;
+            if (!digitalPoint(points.at(k), &point, &present) || !present) {
+                queued = false;
+                continue;
+            }
+            /* 只确认断面里仍未确认的点；已确认的点不再排队。 */
+            if (point.unacked && !m_source->acknowledge(points.at(k), point.timeTag, person)) {
+                queued = false;
+            }
+        }
+        refreshAt(m_lastNowMs);
+        return queued;
+    }
+    return false;
 }
 
 bool SldRefresher::flashPhase() const
@@ -167,113 +246,80 @@ void SldRefresher::onReattach()
     }
 }
 
-DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connected, qint64 nowMs)
+DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connected,
+                                     qint64 nowMs) const
 {
-    switch (binding.kind) {
-    case RuntimeKind::Switch:
-        return decideSwitchElement(binding, connected, nowMs);
-    case RuntimeKind::Indicator:
-        return decideIndicatorElement(binding, connected, nowMs);
-    case RuntimeKind::Telemetry:
-        return decideTelemetryElement(binding, connected, nowMs);
-    case RuntimeKind::Unbound:
-        break;
-    }
     DisplayState state;
     state.elementId = binding.elementId;
-    return state;
-}
-
-DisplayState SldRefresher::decideSwitchElement(const ElementBinding &binding, bool connected,
-                                               qint64 nowMs)
-{
-    arp::realtime::LivePoint closed;
-    const bool closedPresent = m_source->digital(binding.closedPointId, &closed);
-    Credibility credibility = credibilityOf(connected, closedPresent, closed.status, closed.timeTag,
+    if (binding.kind == RuntimeKind::Switch) {
+        arp::realtime::LivePoint closed;
+        bool closedPresent = false;
+        digitalPoint(binding.closedPointId, &closed, &closedPresent);
+        Credibility credibility = credibilityOf(connected, closedPresent, closed.status,
+                                                closed.timeTag, nowMs, m_periodMs);
+        bool unacked = closed.unacked;
+        SwitchReading reading;
+        reading.doublePoint = binding.doublePoint;
+        reading.closedBit = closedPresent && closed.value > 0.5;
+        reading.openBit = !reading.closedBit;
+        if (binding.doublePoint) {
+            arp::realtime::LivePoint open;
+            bool openPresent = false;
+            digitalPoint(binding.openPointId, &open, &openPresent);
+            credibility = worse(credibility, credibilityOf(connected, openPresent, open.status,
+                                                           open.timeTag, nowMs, m_periodMs));
+            reading.openBit = openPresent && open.value > 0.5;
+            unacked = unacked || open.unacked;
+        }
+        arp::realtime::LivePoint tag;
+        bool tagPresent = false;
+        const bool tagged = binding.tagPointId > 0
+            && digitalPoint(binding.tagPointId, &tag, &tagPresent) && tag.value > 0.5;
+        int stateIndex = 2;
+        if (reading.closedBit) {
+            stateIndex = 1;
+        } else if (!(binding.doublePoint && reading.closedBit == reading.openBit)) {
+            stateIndex = 0;
+        }
+        DecisionStateEffect effect;
+        if (stateIndex < binding.states.size()) {
+            effect = binding.states.at(stateIndex);
+        }
+        return decideSwitch(binding.elementId, credibility, reading, unacked, tagged, effect);
+    }
+    if (binding.kind == RuntimeKind::Indicator) {
+        arp::realtime::LivePoint point;
+        bool present = false;
+        digitalPoint(binding.closedPointId, &point, &present);
+        const Credibility credibility = credibilityOf(connected, present, point.status,
+                                                      point.timeTag, nowMs, m_periodMs);
+        const int value = present ? static_cast<int>(qRound(point.value)) : -1;
+        return decideIndicator(binding.elementId, credibility, value, binding.states);
+    }
+    if (binding.kind == RuntimeKind::Telemetry) {
+        arp::realtime::LivePoint point;
+        const bool present = m_analogFound.value(binding.analogPointId, false);
+        point = m_analog.value(binding.analogPointId);
+        TelemetryReading reading;
+        reading.hasValue = present;
+        reading.value = point.value;
+        reading.credibility = credibilityOf(connected, present, point.status, point.timeTag,
                                             nowMs, m_periodMs);
-    SwitchReading reading;
-    reading.doublePoint = binding.doublePoint;
-    reading.closedBit = closedPresent && closed.value > 0.5;
-    reading.openBit = !reading.closedBit;
-    if (binding.doublePoint) {
-        arp::realtime::LivePoint open;
-        const bool openPresent = m_source->digital(binding.openPointId, &open);
-        credibility = worse(credibility, credibilityOf(connected, openPresent, open.status,
-                                                       open.timeTag, nowMs, m_periodMs));
-        reading.openBit = openPresent && open.value > 0.5;
+        /* 越限：断面的 BREAKLIMIT 优先；没有时用告警限值比较作后备。 */
+        reading.breakLimitKnown = present && point.hasBreakLimit;
+        reading.breakLimit = point.breakLimit;
+        reading.overTop = present && binding.limits.hasTop && point.value > binding.limits.top;
+        reading.overBottom = present && binding.limits.hasBottom
+            && point.value < binding.limits.bottom;
+        /* ALARMFLASHFLAG 不在断面结构里，待接入后再传入；现在越限不闪。 */
+        reading.flashFlag = false;
+        const TelemetryDisplay display = decideTelemetry(reading);
+        state.credibility = reading.credibility;
+        state.text = display.text;
+        state.grey = display.grey;
+        state.overLimit = display.overLimit;
+        state.blink = display.flash;
     }
-
-    arp::realtime::LivePoint tag;
-    const bool tagged = binding.tagPointId > 0 && m_source->digital(binding.tagPointId, &tag)
-        && tag.value > 0.5;
-
-    /* 变位：已知位置为合或分，新位置与之不同，则记为未确认，直到确认。 */
-    if (credibility == Credibility::Normal) {
-        SwitchPosition position = SwitchPosition::Indeterminate;
-        if (reading.doublePoint && reading.closedBit == reading.openBit) {
-            position = SwitchPosition::Indeterminate;
-        } else {
-            position = reading.closedBit ? SwitchPosition::Closed : SwitchPosition::Open;
-        }
-        const SwitchPosition known = m_knownPosition.value(binding.elementId, SwitchPosition::Unknown);
-        if (known != SwitchPosition::Unknown && known != position
-            && position != SwitchPosition::Indeterminate) {
-            m_unconfirmed.insert(binding.elementId);
-        }
-        if (position != SwitchPosition::Indeterminate) {
-            m_knownPosition.insert(binding.elementId, position);
-        }
-    }
-
-    int stateIndex = 2;
-    if (credibility == Credibility::Normal) {
-        stateIndex = reading.closedBit ? 1 : 0;
-        if (reading.doublePoint && reading.closedBit == reading.openBit) {
-            stateIndex = 2;
-        }
-    }
-    DecisionStateEffect effect;
-    if (stateIndex < binding.states.size()) {
-        effect = binding.states.at(stateIndex);
-    }
-    return decideSwitch(binding.elementId, credibility, reading,
-                        m_unconfirmed.contains(binding.elementId), tagged, effect);
-}
-
-DisplayState SldRefresher::decideIndicatorElement(const ElementBinding &binding, bool connected,
-                                                  qint64 nowMs)
-{
-    arp::realtime::LivePoint point;
-    const bool present = m_source->digital(binding.closedPointId, &point);
-    const Credibility credibility = credibilityOf(connected, present, point.status, point.timeTag,
-                                                  nowMs, m_periodMs);
-    const int value = present ? static_cast<int>(qRound(point.value)) : -1;
-    return decideIndicator(binding.elementId, credibility, value, binding.states);
-}
-
-DisplayState SldRefresher::decideTelemetryElement(const ElementBinding &binding, bool connected,
-                                                  qint64 nowMs)
-{
-    arp::realtime::LivePoint point;
-    const bool present = m_source->analog(binding.analogPointId, &point);
-    TelemetryReading reading;
-    reading.hasValue = present;
-    reading.value = point.value;
-    reading.credibility = credibilityOf(connected, present, point.status, point.timeTag, nowMs,
-                                        m_periodMs);
-    reading.overTop = present && binding.limits.hasTop && point.value > binding.limits.top;
-    reading.overBottom = present && binding.limits.hasBottom && point.value < binding.limits.bottom;
-    /* ALARMFLASHFLAG 不在实时库断面结构里，待接入后再传入；现在越限不闪。 */
-    reading.flashFlag = false;
-    const TelemetryDisplay display = decideTelemetry(reading);
-
-    DisplayState state;
-    state.elementId = binding.elementId;
-    state.credibility = reading.credibility;
-    state.text = display.text;
-    state.grey = display.grey;
-    state.overLimit = display.overLimit;
-    state.blink = display.flash;
     return state;
 }
 

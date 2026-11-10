@@ -21,7 +21,7 @@ add_library(arp_symbols STATIC
 )
 
 target_include_directories(arp_symbols PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(arp_symbols PUBLIC arp_ui Qt5::Core Qt5::Gui Qt5::Widgets)
+target_link_libraries(arp_symbols PUBLIC arp_ui arp_model Qt5::Core Qt5::Gui Qt5::Widgets)
 target_compile_options(arp_symbols PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_symbols PROPERTIES
     CXX_STANDARD 11

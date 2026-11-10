@@ -59,7 +59,8 @@ struct SwitchReading {
     bool openBit;
 };
 
-/* 遥测读数与显示结果。 */
+/* 遥测读数与显示结果。越限优先用断面的 BREAKLIMIT（breakLimitKnown 为真时），
+ * 没有断面越限状态时才用 overTop、overBottom 这两个限值比较结果作后备。 */
 struct TelemetryReading {
     TelemetryReading();
 
@@ -70,6 +71,8 @@ struct TelemetryReading {
     bool overBottom;
     bool flashFlag;
     int decimals;
+    bool breakLimitKnown;
+    qint64 breakLimit;
 };
 
 struct TelemetryDisplay {
