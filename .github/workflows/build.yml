@@ -19,7 +19,10 @@ jobs:
     name: Linux (g++, Qt 5)
     runs-on: ubuntu-24.04
     steps:
+      # 完整历史：规范检查要和 PR 的基线分支比较，需要基线分支的提交。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install build dependencies
         run: |
@@ -37,6 +40,12 @@ jobs:
 
       - name: Run ctest
         run: sh qt/tools/test-linux.sh
+
+      # 只报告不拦截：只检查本 PR 相对基线改动的文件。旧代码的问题留给规范化整理。
+      - name: Conventions (changed files only, report only)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python3 qt/tools/check-conventions.py --strict-new --base origin/${{ github.base_ref }}
 
   windows:
     name: Windows (MSVC 2019, Qt 5.15.2)
