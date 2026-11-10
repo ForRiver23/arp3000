@@ -48,6 +48,8 @@ public:
     bool connectDb(const QString& iniPath, QString* error);
     void disconnectDb();
     bool dbBacked() const;
+    /* 接上的 ArpDb，不转让所有权；没有接库时为空。导入等模块用它接同一个库。 */
+    arp::ArpDb* database() const;
 
     int columnIndex(const QString& table, const QString& column) const;
     int rowCount(const QString& table) const;

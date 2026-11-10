@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QCoreApplication>
 
+#include <cstdio>
+
 namespace studio = arp::studio;
 
 int main(int argc, char** argv) {
@@ -42,7 +44,21 @@ int main(int argc, char** argv) {
         return studio::runStudioSelfCheck(snap);
     }
 
-    studio::StudioWindow window;
+    /* --db-config <ini>：启动即接库，界面数据来自这个库；接库失败时不显示窗口，返回 1。 */
+    QString dbConfig;
+    const int cfgPos = args.indexOf(QString::fromLatin1("--db-config"));
+    if (cfgPos >= 0) {
+        if (cfgPos + 1 >= args.size()) {
+            std::fprintf(stderr, "用法: arp_studio_main --db-config <ini>\n");
+            return 2;
+        }
+        dbConfig = args.at(cfgPos + 1);
+    }
+    studio::StudioWindow window(dbConfig);
+    if (!window.dbConnectError().isEmpty()) {
+        std::fprintf(stderr, "无法连接数据库: %s\n", window.dbConnectError().toUtf8().constData());
+        return 1;
+    }
     window.show();
     return app.exec();
 }

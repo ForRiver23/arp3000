@@ -84,6 +84,10 @@ bool StudioStore::dbBacked() const {
     return m_arpDb != nullptr && m_arpDb->isOpen();
 }
 
+arp::ArpDb* StudioStore::database() const {
+    return dbBacked() ? m_arpDb : nullptr;
+}
+
 bool StudioStore::loadInitial(QString* error) {
     if (dbBacked()) {
         m_silent = true;

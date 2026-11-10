@@ -4,6 +4,7 @@
 #include "sample_data.h"
 #include "schema.h"
 #include "store.h"
+#include "studio_window.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -104,6 +105,14 @@ int runChecks(const QString& iniPath, const QString& schemaPath, QString* failur
     const QString site = QLatin1String("CFGSITE");
     const QString pk = QLatin1String("SITEID");
     const QString nameColumn = QLatin1String("SITENAME");
+    /* 带库配置启动的窗口：接库后界面的数据源就是这个库，行数应与直接接库一致。 */
+    StudioWindow window(iniPath);
+    if (!window.dbConnectError().isEmpty() || window.store() == nullptr || !window.store()->dbBacked()
+        || window.store()->rowCount(site) != reopened.rowCount(site)) {
+        *failure = QString::fromUtf8("带库配置启动的窗口没有用到库里的数据");
+        return 1;
+    }
+
     const int before = reopened.rowCount(site);
     QVector<QString> row = reopened.blankRow(site);
     const QString newId = reopened.suggestId(site);
