@@ -1,6 +1,6 @@
 # 报文监视页。被上层 add_subdirectory 引入时不再声明嵌套工程。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  cmake_minimum_required(VERSION 3.5)
+  cmake_minimum_required(VERSION 3.16)
   project(arp_proto_page LANGUAGES CXX)
 endif()
 
@@ -66,15 +66,8 @@ else()
   target_compile_options(arp_proto_page PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  set(_arp_proto_page_demo_default ON)
-else()
-  set(_arp_proto_page_demo_default OFF)
-endif()
-
-option(ARP_PROTO_PAGE_DEMO "Build message monitor page demo" ${_arp_proto_page_demo_default})
-
-if(ARP_PROTO_PAGE_DEMO)
+# 演示程序只在 ARP_BUILD_DEMOS 下编。
+if(ARP_BUILD_DEMOS)
   enable_testing()
   add_executable(arp_proto_page_demo demo_main.cpp)
   target_link_libraries(arp_proto_page_demo PRIVATE arp_proto_page)
@@ -87,5 +80,5 @@ if(ARP_PROTO_PAGE_DEMO)
   if(NOT MSVC)
     target_compile_options(arp_proto_page_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
   endif()
-  add_test(NAME arp_proto_page_smoke COMMAND arp_proto_page_demo --smoke)
+  add_test(NAME proto_page_smoke COMMAND arp_proto_page_demo --smoke)
 endif()
