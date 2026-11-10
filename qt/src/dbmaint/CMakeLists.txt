@@ -43,14 +43,6 @@ target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db)
 arp_dbmaint_cxx11(arp_dbmaint)
 
-add_executable(arp_dbmaint_demo
-    demo_main.cpp
-    demo_data.cpp
-    self_check.cpp
-)
-target_link_libraries(arp_dbmaint_demo PRIVATE arp_dbmaint Qt5::Core Qt5::Widgets)
-arp_dbmaint_cxx11(arp_dbmaint_demo)
-
 function(arp_dbmaint_reject_sql target_name)
     get_target_property(_libs ${target_name} LINK_LIBRARIES)
     string(TOLOWER "${_libs}" _lower)
@@ -60,20 +52,39 @@ function(arp_dbmaint_reject_sql target_name)
 endfunction()
 
 arp_dbmaint_reject_sql(arp_dbmaint)
-arp_dbmaint_reject_sql(arp_dbmaint_demo)
 
-# 自检：arp_dbmaint_demo --self-test 自己退出，返回 0 表示通过。
+# 演示程序：只在 ARP_BUILD_DEMOS 下编，不承载自检。
+if(ARP_BUILD_DEMOS)
+    add_executable(arp_dbmaint_demo
+        demo_main.cpp
+        demo_data.cpp
+    )
+    target_link_libraries(arp_dbmaint_demo PRIVATE arp_dbmaint Qt5::Core Qt5::Widgets)
+    arp_dbmaint_cxx11(arp_dbmaint_demo)
+    arp_dbmaint_reject_sql(arp_dbmaint_demo)
+endif()
+
+# 自检程序：维护流程和界面的自检，与演示分开编。arp_dbmaint_flow_check --self-test 返回 0 表示通过。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    add_test(NAME dbmaint_selfcheck COMMAND arp_dbmaint_demo --self-test)
+    add_executable(arp_dbmaint_flow_check
+        tests/flow_check_main.cpp
+        self_check.cpp
+        demo_data.cpp
+    )
+    target_link_libraries(arp_dbmaint_flow_check PRIVATE arp_dbmaint Qt5::Core Qt5::Widgets)
+    arp_dbmaint_cxx11(arp_dbmaint_flow_check)
+    arp_dbmaint_reject_sql(arp_dbmaint_flow_check)
+
+    add_test(NAME dbmaint_selfcheck COMMAND arp_dbmaint_flow_check --self-test)
     set_tests_properties(dbmaint_selfcheck PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # SQLite 自检：经 arp_db_sqlite 在临时库上建表、写示例数据、跑维护流程。驱动不存在时不注册。
     if(TARGET arp_db_sqlite)
-        add_dependencies(arp_dbmaint_demo arp_db_sqlite)
+        add_dependencies(arp_dbmaint_flow_check arp_db_sqlite)
         get_filename_component(ARP_DBMAINT_SQLITE_SCHEMA
             "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
         add_test(NAME dbmaint_sqlite
-            COMMAND arp_dbmaint_demo --self-test-sqlite
+            COMMAND arp_dbmaint_flow_check --self-test-sqlite
                 $<TARGET_FILE:arp_db_sqlite> ${ARP_DBMAINT_SQLITE_SCHEMA})
         set_tests_properties(dbmaint_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()

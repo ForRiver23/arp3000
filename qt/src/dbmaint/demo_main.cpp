@@ -1,7 +1,6 @@
 #include "dbmaint_style.h"
 #include "dbmaint_window.h"
 #include "demo_data.h"
-#include "self_check.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -86,30 +85,12 @@ int main(int argc, char **argv)
     arp::dbmaint::DbMaintStyle::apply(&app);
     qRegisterMetaType<QVector<QStringList> >("QVector<QStringList>");
 
-    bool selfTest = false;
     QString shotDir;
-    QString sqliteDriver;
-    QString sqliteSchema;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromUtf8(argv[i]);
-        if (arg == QLatin1String("--self-test")) {
-            selfTest = true;
-        } else if (arg == QLatin1String("--self-test-sqlite")) {
-            if (i + 2 >= argc) {
-                std::fprintf(stderr, "用法: arp_dbmaint_demo --self-test-sqlite <驱动路径> <01_schema.sql>\n");
-                return 2;
-            }
-            sqliteDriver = QString::fromUtf8(argv[++i]);
-            sqliteSchema = QString::fromUtf8(argv[++i]);
-        } else if (arg == QLatin1String("--screenshot-dir") && i + 1 < argc) {
+        if (arg == QLatin1String("--screenshot-dir") && i + 1 < argc) {
             shotDir = QString::fromUtf8(argv[++i]);
         }
-    }
-    if (!sqliteDriver.isEmpty()) {
-        return arp::dbmaint::runSqliteSelfCheck(sqliteDriver, sqliteSchema);
-    }
-    if (selfTest) {
-        return arp::dbmaint::runSelfCheck();
     }
 
     arp::dbmaint::MemorySession session;
