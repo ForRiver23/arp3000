@@ -23,6 +23,16 @@
 - `arp_canvas_demo`：画面编辑演示（独立配置时编入）。
 - `arp_canvas_runtime_check`（ctest `canvas_runtime`）：决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`。
 - `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果。
+- `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 版本 9 往返。
+
+## 编辑命令层
+
+- `scene_edit`：不带撤销的纯修改函数，作用于 `CanvasSceneData`。包括移动、旋转 90 度、翻转、缩放、母线拉长、样式、对齐（6 种）、等距分布、等宽等高、层次（4 种）、组合、锁定、删除、图层、剪贴板、查找。尺寸语义：`(x, y)` 为未旋转外框左上角，宽取 `width`、其次母线 `length`、最后缺省 40。
+- `scene_editor`：`SceneEditor` 持有 `QUndoStack`，每次修改入一条 `SceneEditCommand`。命令保存修改前后的整份画面（数据隐式共享，入栈开销小），撤销和重做整体替换。没有改动时不入栈。
+- `scene_association`：绑点的类型检查（`bindingAllowed`）、绑点与决策信号的写入（`applyPointBinding`、`applyDecisionSignal`，由 `PointBindPanel`、`DecisionSignalPanel` 调用）、关联检查（`checkAssociations`）。点表索引 `PointIndex` 由调用方装入，检查时不访问数据库。
+- 关联检查只报四类：未关联、点不存在、同一点被多个开关关联、遥控与同装置遥信不在同一间隔（同一装置号下，间隔号不同即为问题，记在遥控图元上）。
+- 未完成：线宽、线色、线型、填充色、字体等样式字段，以及图元的显示变换（旋转、翻转、缩放的绘制）由画布视图实现，依赖 L6 的外观规范；`WiringScene` 仍用自己的 `nextElementId()`，接入编辑器时要改用 `freshElementId()`，否则两边的 id 会冲突。
+- QTCONTENT 格式版本 9：图元增加 `width`、`height`、`rotation`、`flipX`、`flipY`、`groupId`、`locked`，版本 8 及以下仍可读。
 
 ## 合成夹具
 

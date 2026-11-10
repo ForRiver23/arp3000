@@ -1,0 +1,85 @@
+#ifndef ARP_CANVAS_SCENE_EDITOR_H
+#define ARP_CANVAS_SCENE_EDITOR_H
+
+#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/element_decision.h"
+#include "arp/canvas/scene_edit.h"
+
+#include <QObject>
+#include <QSizeF>
+#include <QStringList>
+
+#include <functional>
+
+class QUndoStack;
+
+namespace arp {
+namespace canvas {
+
+/* 画布编辑器：所有修改都经过这里，每次修改入一条撤销记录。
+ * 修改没有改动任何内容时（锁定的图元、重复的设置）不入栈，撤销栈保持原样。 */
+class SceneEditor : public QObject {
+    Q_OBJECT
+
+public:
+    explicit SceneEditor(CanvasSceneData *data, QObject *parent = 0);
+
+    CanvasSceneData *data() const;
+    QUndoStack *undoStack() const;
+    qreal gridStep() const;
+    void setGridStep(qreal step);
+
+    bool move(const QStringList &ids, qreal dx, qreal dy);
+    /* 方向键每次 1 格，Shift 加方向键 10 格，由调用方给出格数。 */
+    bool nudge(const QStringList &ids, int cellsX, int cellsY);
+    bool rotate90(const QStringList &ids);
+    bool flip(const QStringList &ids, bool horizontal);
+    bool scale(const QString &id, const QSizeF &size);
+    bool stretchBus(const QString &id, qreal length);
+    bool setStyle(const QString &id, const ElementStyle &style);
+    /* 返回新图元的 id，失败返回空串。 */
+    QString addElement(const CanvasElement &element);
+    bool deleteElements(const QStringList &ids);
+    SceneClip copy(const QStringList &ids) const;
+    /* 剪切：复制到 clip 后删除。 */
+    bool cut(const QStringList &ids, SceneClip *clip);
+    /* 粘贴：整体偏移一格。 */
+    bool paste(const SceneClip &clip);
+
+    bool align(const QStringList &ids, AlignMode mode);
+    bool distribute(const QStringList &ids, bool horizontal);
+    bool equalSize(const QStringList &ids, bool width);
+    bool restack(const QStringList &ids, RestackMode mode);
+    bool group(const QStringList &ids);
+    bool ungroup(const QStringList &ids);
+    bool setLocked(const QStringList &ids, bool locked);
+
+    /* 返回新图层的 id，失败返回空串。 */
+    QString addLayer(const QString &name);
+    bool renameLayer(const QString &layerId, const QString &name);
+    bool removeLayer(const QString &layerId);
+    bool setLayerVisible(const QString &layerId, bool visible);
+    bool setLayerLocked(const QString &layerId, bool locked);
+    bool moveToLayer(const QStringList &ids, const QString &layerId);
+
+    /* 拖放关联：先做类型检查，不合适则返回假并把原因写到 reason。 */
+    bool bindPoint(const QString &elementId, const PointBinding &binding, QString *reason);
+    bool clearBinding(const QString &elementId);
+    bool setDecisionSignal(const QString &elementId, const ElementDecisionConfig &decision, const PointBinding &binding);
+
+signals:
+    /* 数据改动、撤销或重做后发出，画布据此重建图元。 */
+    void changed();
+
+private:
+    bool runEdit(const QString &text, const std::function<int(CanvasSceneData &)> &edit);
+
+    CanvasSceneData *m_data;
+    QUndoStack *m_stack;
+    qreal m_gridStep;
+};
+
+} // namespace canvas
+} // namespace arp
+
+#endif

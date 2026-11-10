@@ -242,13 +242,8 @@ void SameModelCopyPanel::onPreview()
     previewModel_->setRows(rows);
     previewReady_ = true;
     previewTargetId_ = targetId;
-    int missing = 0;
-    for (int i = 0; i < rows.size(); ++i) {
-        if (!rows.at(i).ok) {
-            ++missing;
-        }
-    }
-  if (missing > 0) {
+    const int missing = countMissingRemapRows(rows);
+    if (missing > 0) {
         previewSummary_->setText(tr("目标上有 %1 行映射缺失（见红色行）。")
                                      .arg(missing));
     } else if (rows.isEmpty()) {
@@ -271,11 +266,9 @@ void SameModelCopyPanel::onConfirm()
         return;
     }
     const QList<SameModelRemapRow> rows = previewModel_->rows();
-    for (int i = 0; i < rows.size(); ++i) {
-        if (!rows.at(i).ok) {
-            QMessageBox::warning(this, tr("粘贴已阻止"), tr("确认前请先补齐目标上缺失的点。"));
-            return;
-        }
+    if (countMissingRemapRows(rows) > 0) {
+        QMessageBox::warning(this, tr("粘贴已阻止"), tr("确认前请先补齐目标上缺失的点。"));
+        return;
     }
     QString error;
     if (!copyService_.applyCopy(document_, template_, targetId, rows, QPointF(160.0, 40.0), &error)) {

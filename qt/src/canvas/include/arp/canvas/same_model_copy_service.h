@@ -56,6 +56,18 @@ struct SameModelRemapRow {
     QString errorText;
 };
 
+/* 映射缺失的行数。大于零时粘贴被阻止，预览和确认都用它判断。 */
+inline int countMissingRemapRows(const QList<SameModelRemapRow> &rows)
+{
+    int missing = 0;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (!rows.at(i).ok) {
+            ++missing;
+        }
+    }
+    return missing;
+}
+
 class SameModelCopyService {
 public:
     SameModelCopyService();

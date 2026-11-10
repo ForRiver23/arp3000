@@ -38,6 +38,15 @@ struct CanvasElement {
     double lowVoltageKv = 0.0;
     bool handcart = false;
     qreal length = 0.0;
+    // 编辑属性（格式版本 9 起）。width、height 为 0 时取缺省尺寸；rotation 为 0、90、180、270；
+    // groupId 为空即不在组内；locked 为真时编辑命令不改动该图元。
+    qreal width = 0.0;
+    qreal height = 0.0;
+    int rotation = 0;
+    bool flipX = false;
+    bool flipY = false;
+    QString groupId;
+    bool locked = false;
 };
 
 struct CanvasWire {
