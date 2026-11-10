@@ -1,0 +1,104 @@
+#ifndef ARP_CANVAS_SLD_DECISION_H
+#define ARP_CANVAS_SLD_DECISION_H
+
+#include "arp_canvas/decision_policy_codec.h"
+
+#include <QColor>
+#include <QList>
+#include <QString>
+
+namespace arp {
+namespace canvas {
+
+/* RTDIGITAL.POINTTYPE 中表示双点遥信的取值。待用户确认，确认前只在这里定义，别处不写魔数。 */
+const qint64 kDoublePointType = 2;
+
+/* 可信度。优先级：断链 > 品质无效 > 过期 > 正常。非正常一律显示灰色且不闪。 */
+enum class Credibility {
+    Normal,
+    Invalid,
+    Stale,
+    Disconnected
+};
+
+/* 开关位置。Unknown 只用于非正常可信度，此时不表示任何位置。 */
+enum class SwitchPosition {
+    Unknown,
+    Open,
+    Closed,
+    Indeterminate
+};
+
+/* 一个图元在某一刻的显示状态。颜色和闪烁样式由显示层决定，这里只给语义和策略结果。 */
+struct DisplayState {
+    DisplayState();
+
+    QString elementId;
+    SwitchPosition position;
+    Credibility credibility;
+    bool grey;
+    bool blink;
+    bool visible;
+    bool lampOn;
+    bool tagged;
+    bool overLimit;
+    qint64 morphFileId;
+    QColor fillColor;
+    QString text;
+
+    bool operator==(const DisplayState &other) const;
+    bool operator!=(const DisplayState &other) const;
+};
+
+/* 开关的遥信读数：单点时 closedBit 即合位，openBit 为 !closedBit；双点时两位分别来自合位点与分位点。 */
+struct SwitchReading {
+    SwitchReading();
+
+    bool doublePoint;
+    bool closedBit;
+    bool openBit;
+};
+
+/* 遥测读数与显示结果。 */
+struct TelemetryReading {
+    TelemetryReading();
+
+    bool hasValue;
+    double value;
+    Credibility credibility;
+    bool overTop;
+    bool overBottom;
+    bool flashFlag;
+    int decimals;
+};
+
+struct TelemetryDisplay {
+    TelemetryDisplay();
+
+    QString text;
+    bool grey;
+    bool overLimit;
+    bool flash;
+};
+
+/* 可信度判定。connected 为假时是断链；没有点是品质无效；品质非零是品质无效；
+ * 时标距现在超过 max(3 × 周期, 10 s) 是过期。 */
+Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 timeTag,
+                          qint64 nowMs, int periodMs);
+
+/* 开关类（sld-runtime 第 3 节）。effect 只用它的 visible 与 morphFileId，颜色不由策略决定。 */
+DisplayState decideSwitch(const QString &elementId, Credibility credibility,
+                          const SwitchReading &reading, bool unconfirmedChange,
+                          bool tagged, const DecisionStateEffect &effect);
+
+/* 非开关类（sld-runtime 第 4 节）。value 为 0、1、2（不定），其它值按品质无效处理。states 为版本 2 的四个状态。 */
+DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
+                             const QList<DecisionStateEffect> &states);
+
+/* 遥测显示（sld-runtime 第 5 节）。 */
+TelemetryDisplay decideTelemetry(const TelemetryReading &reading);
+
+} // namespace canvas
+} // namespace arp
+
+#endif

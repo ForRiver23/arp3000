@@ -1,7 +1,8 @@
 // arp_symbols_gallery_check：图元库自检与对照图输出。
 //
 // 不带参数：检查种类表、每个种类在每个状态下都画出了图形、合红分绿、端子在包围盒内，
-// 并检查样例主接线图的端口号与图元不重叠。通过返回 0，自己退出，不进入事件循环。
+// 并检查样例主接线图（测试光伏电站）的图元数、连线数、点表行数、跳转按钮和端口号。
+// 样例坐标按规范填 0，版面由视觉规范定，所以这里不检查图元重叠。通过返回 0，自己退出，不进入事件循环。
 // --snap <目录>：另外输出 symbols_gallery.png（全部图元 × 全部状态）和 main_wiring.png（样例主接线图）。
 // 自检用 QT_QPA_PLATFORM=offscreen；截图用 QT_QPA_PLATFORM=windows，离屏平台没有字库。
 
@@ -286,36 +287,112 @@ int indexOfElement(const QList<arp::canvas::CanvasElement> &elements, const QStr
     return -1;
 }
 
-// 样例主接线图：端口号在图元端子表内，相邻图元的包围盒不重叠。
+// 样例主接线图的期望数量。改样例数据时同步更新这里。
+const int kSampleElementCount = 44;
+const int kSampleWireCount = 43;
+const int kSampleAnalogCount = 49;
+const int kSampleDigitalCount = 28;
+const int kSampleControlCount = 10;
+const int kSampleJumpCount = 7;
+const int kSampleClosedCount = 12;
+const int kSampleOpenCount = 10;
+
+// 样例点表行数与跳转按钮：按期望数量核对，跳转目标必须留空。
+bool checkSamplePoints(int *failures)
+{
+    const int before = *failures;
+    QList<arp::canvas::RtAnalogRow> analog;
+    QList<arp::canvas::RtDigitalRow> digital;
+    QList<arp::canvas::RtControlRow> control;
+    QList<arp::canvas::RtPowerRow> power;
+    QList<arp::canvas::ArpSetRow> set;
+    arp::canvas::MockCanvasData::fillSamplePointTables(&analog, &digital, &control, &power, &set);
+    if (analog.size() != kSampleAnalogCount || digital.size() != kSampleDigitalCount ||
+        control.size() != kSampleControlCount) {
+        fail(failures, QString::fromUtf8("样例点表行数不符：遥测 ") + QString::number(analog.size()) +
+                           QString::fromUtf8(" 遥信 ") + QString::number(digital.size()) +
+                           QString::fromUtf8(" 遥控 ") + QString::number(control.size()));
+    }
+
+    const QList<arp::canvas::SampleJumpButton> jumps = arp::canvas::MockCanvasData::sampleJumpButtons();
+    if (jumps.size() != kSampleJumpCount) {
+        fail(failures, QString::fromUtf8("样例跳转按钮数量不符：") + QString::number(jumps.size()));
+    }
+    for (int i = 0; i < jumps.size(); ++i) {
+        if (jumps.at(i).targetId != 0) {
+            fail(failures, QString::fromUtf8("跳转按钮目标应留空：") + jumps.at(i).buttonName);
+        }
+    }
+    return *failures == before;
+}
+
+// 样例初始状态的分布：合位 12、分位 10、不定 1（5133）、通讯中断 2（511、5110）、检修挂牌 1（5150）。
+bool checkSampleStates(int *failures)
+{
+    const int before = *failures;
+    arp::canvas::CanvasDocument document;
+    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    const QMap<QString, SymbolState> states =
+        arp::canvas::MockCanvasData::sampleElementStates(document.sceneData());
+    int open = 0;
+    int closed = 0;
+    int indeterminate = 0;
+    int commBreak = 0;
+    int maintenance = 0;
+    for (QMap<QString, SymbolState>::const_iterator it = states.constBegin(); it != states.constEnd(); ++it) {
+        switch (it.value()) {
+        case SymbolState::Open:
+            ++open;
+            break;
+        case SymbolState::Closed:
+            ++closed;
+            break;
+        case SymbolState::Indeterminate:
+            ++indeterminate;
+            break;
+        case SymbolState::CommBreak:
+            ++commBreak;
+            break;
+        case SymbolState::Maintenance:
+            ++maintenance;
+            break;
+        default:
+            break;
+        }
+    }
+    if (closed != kSampleClosedCount || open != kSampleOpenCount || indeterminate != 1 || commBreak != 2 ||
+        maintenance != 1) {
+        fail(failures, QString::fromUtf8("样例设备状态分布不符：合 ") + QString::number(closed) +
+                           QString::fromUtf8(" 分 ") + QString::number(open) +
+                           QString::fromUtf8(" 不定 ") + QString::number(indeterminate) +
+                           QString::fromUtf8(" 通讯中断 ") + QString::number(commBreak) +
+                           QString::fromUtf8(" 检修挂牌 ") + QString::number(maintenance));
+    }
+    return *failures == before;
+}
+
+// 样例主接线图：图元数、连线数、每个图元的种类有效，端口号在图元端子表内。
+// 坐标按规范为 0，这里不做图元重叠检查。
 bool checkSample(int *failures)
 {
     const int before = *failures;
     arp::canvas::CanvasDocument document;
     arp::canvas::MockCanvasData::fillSampleDocument(&document);
     const arp::canvas::CanvasSceneData &data = document.sceneData();
-    if (data.elements().size() < 40) {
-        fail(failures, QString::fromUtf8("样例图元数量不足：") + QString::number(data.elements().size()));
+    if (data.elements().size() != kSampleElementCount) {
+        fail(failures, QString::fromUtf8("样例图元数量应为 ") + QString::number(kSampleElementCount) +
+                           QString::fromUtf8("，实际 ") + QString::number(data.elements().size()));
     }
-    if (data.wires().size() < 30) {
-        fail(failures, QString::fromUtf8("样例连线数量不足：") + QString::number(data.wires().size()));
+    if (data.wires().size() != kSampleWireCount) {
+        fail(failures, QString::fromUtf8("样例连线数量应为 ") + QString::number(kSampleWireCount) +
+                           QString::fromUtf8("，实际 ") + QString::number(data.wires().size()));
     }
 
     const QList<arp::canvas::CanvasElement> &elements = data.elements();
-    QList<QRectF> boxes;
     for (int i = 0; i < elements.size(); ++i) {
         const SymbolKindInfo info = SymbolKindTable::info(static_cast<SymbolKind>(elements.at(i).graId));
         if (info.kind == arp::symbols::SymbolKindNone) {
             fail(failures, QString::fromUtf8("样例图元编号不在种类表内：") + elements.at(i).label);
-            boxes.append(QRectF());
-            continue;
-        }
-        boxes.append(QRectF(elements.at(i).x, elements.at(i).y, info.size.width(), info.size.height()));
-    }
-    for (int i = 0; i < boxes.size(); ++i) {
-        for (int j = i + 1; j < boxes.size(); ++j) {
-            if (!boxes.at(i).intersected(boxes.at(j)).isEmpty()) {
-                fail(failures, QString::fromUtf8("样例图元重叠：") + elements.at(i).label + " / " + elements.at(j).label);
-            }
         }
     }
 
@@ -404,19 +481,10 @@ bool writeMainWiring(const QString &path)
     arp::canvas::WiringScene scene;
     scene.setDocument(&document);
 
-    // 截图里给断路器和隔离开关摆出合、分两种位置，便于看出合红分绿。分段与 II 段的隔离开关取分位。
-    const QList<arp::canvas::CanvasElement> &elements = document.sceneData().elements();
-    for (int i = 0; i < elements.size(); ++i) {
-        const arp::canvas::CanvasElement &e = elements.at(i);
-        const bool isSwitch = e.graId == arp::symbols::SymbolKindBreaker ||
-                              e.graId == arp::symbols::SymbolKindDisconnector;
-        if (!isSwitch) {
-            continue;
-        }
-        const bool tie = e.label.endsWith(QString::fromLatin1("31")) || e.label.endsWith(QString::fromLatin1("32")) ||
-                         e.label.endsWith(QString::fromLatin1("61")) || e.label.endsWith(QString::fromLatin1("62")) ||
-                         e.label == QString::fromLatin1("QF21") || e.label == QString::fromLatin1("QS22");
-        scene.setElementState(e.id, tie ? SymbolState::Open : SymbolState::Closed);
+    // 截图按样例的初始位置态着色：合红分绿，不定、检修挂牌、通讯中断各有对应的颜色。
+    const QMap<QString, SymbolState> states = arp::canvas::MockCanvasData::sampleElementStates(document.sceneData());
+    for (QMap<QString, SymbolState>::const_iterator it = states.constBegin(); it != states.constEnd(); ++it) {
+        scene.setElementState(it.key(), it.value());
     }
 
     arp::canvas::WiringCanvasView view;
@@ -479,6 +547,8 @@ int main(int argc, char **argv)
     checkTable(&failures);
     checkGallery(&failures);
     checkSample(&failures);
+    checkSamplePoints(&failures);
+    checkSampleStates(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

@@ -58,6 +58,8 @@ struct RtDigitalRow {
     qint64 UNITID = 0;
     qint64 UNITMODELID = 0;
     qint64 POINTID = 0;
+    qint64 REALVALUE = 0;
+    qint64 STATUS = 0;
 };
 
 struct RtControlRow {
