@@ -1,4 +1,5 @@
 #include "arp/netbus/net_bus.h"
+#include "arp/core/cli.h"
 
 #include <cstdio>
 
@@ -121,7 +122,12 @@ void bothSidesDown() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char *argv[]) {
+    arp::core::Cli cli("arp_netbus_dual_net_check", "用法：arp_netbus_dual_net_check [选项]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
     failOneSide(arp::netbus::kNetA);
     failOneSide(arp::netbus::kNetB);
     bothSidesDown();
