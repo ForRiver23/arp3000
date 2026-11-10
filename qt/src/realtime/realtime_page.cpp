@@ -39,6 +39,7 @@ const int kCenterMin = 240;
 
 void configureTable(QTableView *view)
 {
+    styleRealtimeTable(view);
     view->setAlternatingRowColors(true);
     view->setSelectionBehavior(QAbstractItemView::SelectRows);
     view->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -133,7 +134,6 @@ RealtimePage::RealtimePage(QWidget *parent)
       fitTries_(0)
 {
     setObjectName(QStringLiteral("realtimePage"));
-    setStyleSheet(realtimeStyleSheet());
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     tabs_->setObjectName(QStringLiteral("realtimeTabs"));
     tabs_->setDocumentMode(false);
@@ -572,6 +572,9 @@ void RealtimePage::fillActions(QVBoxLayout *layout)
     selectButton_->setObjectName(QStringLiteral("selectButton"));
     executeButton_->setObjectName(QStringLiteral("executeButton"));
     cancelButton_->setObjectName(QStringLiteral("cancelButton"));
+    styleRealtimeButton(selectButton_, RealtimeButtonRole::Select);
+    styleRealtimeButton(executeButton_, RealtimeButtonRole::Execute);
+    styleRealtimeButton(cancelButton_, RealtimeButtonRole::Cancel);
     selectButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     executeButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     cancelButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);

@@ -1,32 +1,73 @@
-#ifndef ARP_RUN_PALETTE_H
-#define ARP_RUN_PALETTE_H
+#include "palette.h"
 
 #include <QApplication>
-#include <QColor>
 #include <QFont>
 #include <QFontDatabase>
 #include <QPalette>
+#include <QStringList>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QWidget>
 
-/* Native Fusion + QPalette only. No QSS, no setStyleSheet. */
-namespace run_palette {
+namespace arp {
+namespace client {
 
-inline QColor paper() { return QColor(239, 237, 230); }
-inline QColor surface() { return QColor(247, 245, 240); }
-inline QColor altRow() { return QColor(237, 233, 225); }
-inline QColor ink() { return QColor(44, 42, 38); }
-inline QColor muted() { return QColor(92, 88, 80); }
-inline QColor alarmBg() { return QColor(244, 214, 212); }
-inline QColor alarmFg() { return QColor(142, 28, 28); }
-inline QColor lowBg() { return QColor(243, 226, 196); }
-inline QColor lowFg() { return QColor(122, 74, 0); }
-inline QColor maintBg() { return QColor(213, 220, 227); }
-inline QColor maintFg() { return QColor(61, 82, 102); }
-inline int gap() { return 4; }
+QColor Palette::paper()
+{
+    return QColor(239, 237, 230);
+}
 
-inline QString fontFamily()
+QColor Palette::surface()
+{
+    return QColor(247, 245, 240);
+}
+
+QColor Palette::altRow()
+{
+    return QColor(237, 233, 225);
+}
+
+QColor Palette::ink()
+{
+    return QColor(44, 42, 38);
+}
+
+QColor Palette::alarmBg()
+{
+    return QColor(244, 214, 212);
+}
+
+QColor Palette::alarmFg()
+{
+    return QColor(142, 28, 28);
+}
+
+QColor Palette::lowBg()
+{
+    return QColor(243, 226, 196);
+}
+
+QColor Palette::lowFg()
+{
+    return QColor(122, 74, 0);
+}
+
+QColor Palette::maintBg()
+{
+    return QColor(213, 220, 227);
+}
+
+QColor Palette::maintFg()
+{
+    return QColor(61, 82, 102);
+}
+
+int Palette::gap()
+{
+    return 4;
+}
+
+QString Palette::fontFamily()
 {
     const QStringList preferred = QStringList()
         << QString::fromLatin1("WenQuanYi Micro Hei")
@@ -41,7 +82,7 @@ inline QString fontFamily()
     return QString::fromLatin1("Sans Serif");
 }
 
-inline void apply(QApplication *app)
+void Palette::apply(QApplication *app)
 {
     if (app == 0) {
         return;
@@ -70,7 +111,7 @@ inline void apply(QApplication *app)
     app->setPalette(palette);
 }
 
-inline void tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
+void Palette::tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
 {
     if (widget == 0) {
         return;
@@ -89,6 +130,5 @@ inline void tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
     widget->update();
 }
 
-} // namespace run_palette
-
-#endif
+} // namespace client
+} // namespace arp

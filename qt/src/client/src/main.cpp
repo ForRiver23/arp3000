@@ -1,0 +1,71 @@
+#include "client_check.h"
+#include "palette.h"
+#include "run_window.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QStringList>
+#include <QTextStream>
+
+namespace {
+
+const char kVersion[] = "0.1.0";
+
+void printHelp()
+{
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("用法：arp_client [选项]\n"
+                          "运行主程序：启动即显示主接线图。\n"
+                          "\n"
+                          "选项：\n"
+                          "  --check     离屏自检，核对界面后自行退出，通过返回 0\n"
+                          "  --help      显示本帮助并退出\n"
+                          "  --version   显示版本并退出\n");
+}
+
+void printVersion()
+{
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("arp_client ") << QString::fromLatin1(kVersion) << QStringLiteral("\n");
+}
+
+void printError(const QString &text)
+{
+    QTextStream err(stderr);
+    err.setCodec("UTF-8");
+    err << QStringLiteral("arp_client: ") << text << QStringLiteral("\n");
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    QApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("arp_client"));
+    arp::client::Palette::apply(&app);
+
+    const QStringList args = QCoreApplication::arguments();
+    for (int i = 1; i < args.size(); ++i) {
+        const QString arg = args.at(i);
+        if (arg == QLatin1String("--check")) {
+            return arp::client::runClientCheck();
+        }
+        if (arg == QLatin1String("--help")) {
+            printHelp();
+            return 0;
+        }
+        if (arg == QLatin1String("--version")) {
+            printVersion();
+            return 0;
+        }
+        printError(QStringLiteral("未知选项：") + arg + QStringLiteral("（用 --help 查看用法）"));
+        return 2;
+    }
+
+    arp::client::RunWindow window;
+    window.show();
+    return app.exec();
+}

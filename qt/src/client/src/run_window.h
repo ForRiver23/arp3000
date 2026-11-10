@@ -1,11 +1,9 @@
-#ifndef ARP_RUN_WINDOW_H
-#define ARP_RUN_WINDOW_H
+#ifndef ARP_CLIENT_RUN_WINDOW_H
+#define ARP_CLIENT_RUN_WINDOW_H
 
 #include <QMainWindow>
+#include <QString>
 
-class AlarmWindow;
-class LoginDialog;
-class SldView;
 class QAction;
 class QDockWidget;
 class QLabel;
@@ -13,22 +11,27 @@ class QMenu;
 class QPushButton;
 
 namespace arp {
-class RealtimeWindow;
-}
 
-namespace arp {
+class RealtimeWindow;
+
 namespace canvas {
 class CanvasWindow;
 }
-}
 
+namespace client {
+
+class AlarmWindow;
+class LoginDialog;
+class SldView;
+
+/* 运行主程序的主窗口：居中是主接线图，底栏是登录、菜单、实时数据和状态，告警窗口在右侧。 */
 class RunWindow : public QMainWindow {
     Q_OBJECT
+
 public:
-    explicit RunWindow(QWidget *parent = 0);
+    explicit RunWindow(QWidget *parent = nullptr);
 
     bool isLoggedIn() const;
-    QString currentUser() const;
     bool alarmWindowVisible() const;
     bool hasUnrestoredAlarm() const;
     bool loginWith(const QString &personName, const QString &password, QString *error);
@@ -45,6 +48,9 @@ private slots:
     void onOpenRealtime();
 
 private:
+    RunWindow(const RunWindow &) = delete;
+    RunWindow &operator=(const RunWindow &) = delete;
+
     void buildTaskbar();
     void refreshSessionUi();
     void refreshAlarmChrome();
@@ -70,5 +76,8 @@ private:
     bool m_loggedIn;
     QString m_userName;
 };
+
+} // namespace client
+} // namespace arp
 
 #endif

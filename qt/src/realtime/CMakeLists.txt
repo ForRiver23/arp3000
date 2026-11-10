@@ -56,3 +56,16 @@ set_target_properties(arp_realtime_demo PROPERTIES
     AUTOMOC ON
 )
 target_link_libraries(arp_realtime_demo PRIVATE arp_realtime)
+
+# --check 自己退出，不进入事件循环。
+# 自检要量文字宽高。MSVC 上的离屏平台没有字库，量出的尺寸不可信，所以 Windows 上改用本机平台。
+if(ARP_BUILD_TESTS)
+    if(WIN32)
+        set(ARP_REALTIME_CHECK_PLATFORM windows)
+    else()
+        set(ARP_REALTIME_CHECK_PLATFORM offscreen)
+    endif()
+    add_test(NAME realtime_check COMMAND arp_realtime_demo --check)
+    set_tests_properties(realtime_check PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=${ARP_REALTIME_CHECK_PLATFORM}")
+endif()

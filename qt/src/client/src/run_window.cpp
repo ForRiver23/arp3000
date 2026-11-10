@@ -2,7 +2,7 @@
 
 #include "alarm_window.h"
 #include "login_dialog.h"
-#include "run_palette.h"
+#include "palette.h"
 #include "sld_view.h"
 
 #include "arp_canvas/canvas_window.h"
@@ -10,6 +10,8 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QByteArray>
+#include <QColor>
 #include <QDockWidget>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -17,28 +19,40 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QStatusBar>
-#include <QVBoxLayout>
+
+namespace arp {
+namespace client {
+
+namespace {
+
+/* 内存样例的值班员口令只从环境变量读，不进仓库；M3 接 CFGSYSUSER 后删除。 */
+QString sampleOperatorPassword()
+{
+    return QString::fromUtf8(qgetenv("ARP_CLIENT_SAMPLE_PASSWORD"));
+}
+
+} // namespace
 
 RunWindow::RunWindow(QWidget *parent)
     : QMainWindow(parent),
-      m_sld(0),
-      m_alarms(0),
-      m_alarmDock(0),
-      m_login(0),
-      m_editWindow(0),
-      m_realtime(0),
-      m_sessionLabel(0),
-      m_historyLabel(0),
-      m_calcLabel(0),
-      m_legendNormal(0),
-      m_legendAlarm(0),
-      m_legendMaint(0),
-      m_loginButton(0),
-      m_logoutButton(0),
-      m_menuButton(0),
-      m_realtimeButton(0),
-      m_taskMenu(0),
-      m_editAction(0),
+      m_sld(nullptr),
+      m_alarms(nullptr),
+      m_alarmDock(nullptr),
+      m_login(nullptr),
+      m_editWindow(nullptr),
+      m_realtime(nullptr),
+      m_sessionLabel(nullptr),
+      m_historyLabel(nullptr),
+      m_calcLabel(nullptr),
+      m_legendNormal(nullptr),
+      m_legendAlarm(nullptr),
+      m_legendMaint(nullptr),
+      m_loginButton(nullptr),
+      m_logoutButton(nullptr),
+      m_menuButton(nullptr),
+      m_realtimeButton(nullptr),
+      m_taskMenu(nullptr),
+      m_editAction(nullptr),
       m_loggedIn(false)
 {
     setObjectName(QStringLiteral("run.window"));
@@ -65,24 +79,19 @@ bool RunWindow::isLoggedIn() const
     return m_loggedIn;
 }
 
-QString RunWindow::currentUser() const
-{
-    return m_userName;
-}
-
 bool RunWindow::alarmWindowVisible() const
 {
-    return m_alarmDock != 0 && m_alarmDock->isVisible();
+    return m_alarmDock != nullptr && m_alarmDock->isVisible();
 }
 
 bool RunWindow::hasUnrestoredAlarm() const
 {
-    return m_alarms != 0 && m_alarms->hasUnrestored();
+    return m_alarms != nullptr && m_alarms->hasUnrestored();
 }
 
 bool RunWindow::editActionEnabled() const
 {
-    return m_editAction != 0 && m_editAction->isEnabled();
+    return m_editAction != nullptr && m_editAction->isEnabled();
 }
 
 void RunWindow::buildTaskbar()
@@ -90,8 +99,8 @@ void RunWindow::buildTaskbar()
     QWidget *bar = new QWidget(this);
     bar->setObjectName(QStringLiteral("taskbar"));
     QHBoxLayout *layout = new QHBoxLayout(bar);
-    layout->setContentsMargins(4, 4, 4, 4);
-    layout->setSpacing(4);
+    layout->setContentsMargins(Palette::gap(), Palette::gap(), Palette::gap(), Palette::gap());
+    layout->setSpacing(Palette::gap());
 
     m_sessionLabel = new QLabel(tr("未登录"), bar);
     m_sessionLabel->setObjectName(QStringLiteral("taskbar.session"));
@@ -147,24 +156,23 @@ void RunWindow::buildTaskbar()
 
 void RunWindow::refreshSessionUi()
 {
-    if (m_sessionLabel != 0) {
-        m_sessionLabel->setText(m_loggedIn ? tr("当前用户 %1").arg(m_userName)
-                                           : tr("未登录"));
+    if (m_sessionLabel != nullptr) {
+        m_sessionLabel->setText(m_loggedIn ? tr("当前用户 %1").arg(m_userName) : tr("未登录"));
     }
-    if (m_loginButton != 0) {
+    if (m_loginButton != nullptr) {
         m_loginButton->setEnabled(!m_loggedIn);
     }
-    if (m_logoutButton != 0) {
+    if (m_logoutButton != nullptr) {
         m_logoutButton->setEnabled(m_loggedIn);
     }
-    if (m_menuButton != 0) {
+    if (m_menuButton != nullptr) {
         m_menuButton->setEnabled(m_loggedIn);
     }
-    if (m_editAction != 0) {
+    if (m_editAction != nullptr) {
         m_editAction->setEnabled(m_loggedIn);
         m_editAction->setVisible(m_loggedIn);
     }
-    if (m_taskMenu != 0 && !m_loggedIn) {
+    if (m_taskMenu != nullptr && !m_loggedIn) {
         m_taskMenu->hide();
     }
 }
@@ -172,25 +180,25 @@ void RunWindow::refreshSessionUi()
 void RunWindow::refreshAlarmChrome()
 {
     const bool open = hasUnrestoredAlarm();
-    if (m_alarmDock != 0) {
+    if (m_alarmDock != nullptr) {
         m_alarmDock->setVisible(open);
         if (open) {
             m_alarmDock->show();
             m_alarmDock->raise();
         }
     }
-    run_palette::tone(m_legendNormal, run_palette::paper(), run_palette::ink(), true);
-    run_palette::tone(m_legendMaint, run_palette::maintBg(), run_palette::maintFg(), true);
+    Palette::tone(m_legendNormal, Palette::paper(), Palette::ink(), true);
+    Palette::tone(m_legendMaint, Palette::maintBg(), Palette::maintFg(), true);
     if (open) {
-        run_palette::tone(m_legendAlarm, run_palette::alarmBg(), run_palette::alarmFg(), true);
+        Palette::tone(m_legendAlarm, Palette::alarmBg(), Palette::alarmFg(), true);
     } else {
-        run_palette::tone(m_legendAlarm, QColor(), QColor(), false);
+        Palette::tone(m_legendAlarm, QColor(), QColor(), false);
     }
 }
 
 void RunWindow::onLoginClicked()
 {
-    if (m_login == 0) {
+    if (m_login == nullptr) {
         m_login = new LoginDialog(this);
         connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
     }
@@ -207,7 +215,7 @@ void RunWindow::onLogoutClicked()
 
 void RunWindow::onLoginRequested()
 {
-    if (m_login == 0) {
+    if (m_login == nullptr) {
         return;
     }
     QString error;
@@ -229,23 +237,32 @@ bool RunWindow::loginWith(const QString &personName, const QString &password, QS
 {
     const QString name = personName.trimmed();
     const bool needPassword = name == tr("值班员");
-    if (name != tr("维护") && name != tr("监视") && name != tr("值班员")) {
-        if (error != 0) {
+    if (name != tr("维护") && name != tr("监视") && !needPassword) {
+        if (error != nullptr) {
             *error = tr("用户不存在");
         }
         return false;
     }
     if (!needPassword && !password.isEmpty()) {
-        if (error != 0) {
+        if (error != nullptr) {
             *error = tr("该用户未设置口令");
         }
         return false;
     }
-    if (needPassword && password != QStringLiteral("1234")) {
-        if (error != 0) {
-            *error = tr("口令不正确");
+    if (needPassword) {
+        const QString sample = sampleOperatorPassword();
+        if (sample.isEmpty()) {
+            if (error != nullptr) {
+                *error = tr("值班员口令未配置：请设置环境变量 ARP_CLIENT_SAMPLE_PASSWORD");
+            }
+            return false;
         }
-        return false;
+        if (password != sample) {
+            if (error != nullptr) {
+                *error = tr("口令不正确");
+            }
+            return false;
+        }
     }
     m_loggedIn = true;
     m_userName = name;
@@ -257,7 +274,7 @@ void RunWindow::logout()
 {
     m_loggedIn = false;
     m_userName.clear();
-    if (m_editWindow != 0) {
+    if (m_editWindow != nullptr) {
         m_editWindow->hide();
     }
     refreshSessionUi();
@@ -271,7 +288,8 @@ void RunWindow::onEditDrawing()
 bool RunWindow::openEdit()
 {
     if (!m_loggedIn) {
-        if (!QApplication::instance()->property("arp.run.check").toBool()) {
+        /* 自检时不弹框，结果只由返回值体现。 */
+        if (!QApplication::instance()->property("arp.client.check").toBool()) {
             QMessageBox box(this);
             box.setIcon(QMessageBox::Warning);
             box.setWindowTitle(tr("画面编辑"));
@@ -281,7 +299,7 @@ bool RunWindow::openEdit()
         }
         return false;
     }
-    if (m_editWindow == 0) {
+    if (m_editWindow == nullptr) {
         m_editWindow = new arp::canvas::CanvasWindow(this);
         m_editWindow->setObjectName(QStringLiteral("edit.window"));
         m_editWindow->setWindowTitle(tr("画面编辑"));
@@ -300,7 +318,7 @@ void RunWindow::onOpenRealtime()
 
 bool RunWindow::openRealtime()
 {
-    if (m_realtime == 0) {
+    if (m_realtime == nullptr) {
         m_realtime = new arp::RealtimeWindow(this);
         m_realtime->setObjectName(QStringLiteral("realtime.window"));
         m_realtime->setWindowFlags(Qt::Window);
@@ -310,3 +328,6 @@ bool RunWindow::openRealtime()
     m_realtime->activateWindow();
     return true;
 }
+
+} // namespace client
+} // namespace arp

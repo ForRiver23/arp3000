@@ -70,13 +70,14 @@ int main(int argc, char **argv)
     QString shotDir;
     const QStringList args = application.arguments();
     for (int i = 1; i < args.size(); ++i) {
-        if (args.at(i) == QLatin1String("--self-check")) {
+        if (args.at(i) == QLatin1String("--self-check") || args.at(i) == QLatin1String("--check")) {
             selfCheck = true;
         } else if (args.at(i) == QLatin1String("--screenshot-dir") && i + 1 < args.size()) {
             shotDir = args.at(i + 1);
             ++i;
         } else if (args.at(i) == QLatin1String("--help")) {
-            QTextStream(stdout) << QStringLiteral("用法：arp_realtime_demo [--self-check] [--screenshot-dir 目录]\n");
+            QTextStream(stdout) << QStringLiteral("用法：arp_realtime_demo [--check] [--screenshot-dir 目录]\n"
+                                                  "  --check  离屏自检，自己退出，通过返回 0（别名 --self-check）\n");
             return 0;
         }
     }

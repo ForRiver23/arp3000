@@ -8,11 +8,14 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace client {
+
 LoginDialog::LoginDialog(QWidget *parent)
     : QDialog(parent),
-      m_user(0),
-      m_password(0),
-      m_state(0)
+      m_user(nullptr),
+      m_password(nullptr),
+      m_state(nullptr)
 {
     setObjectName(QStringLiteral("login.dialog"));
     setWindowTitle(tr("登录"));
@@ -60,31 +63,32 @@ LoginDialog::LoginDialog(QWidget *parent)
 
 QString LoginDialog::personName() const
 {
-    return m_user != 0 ? m_user->currentText() : QString();
+    return m_user != nullptr ? m_user->currentText() : QString();
 }
 
 QString LoginDialog::password() const
 {
-    return m_password != 0 ? m_password->text() : QString();
+    return m_password != nullptr ? m_password->text() : QString();
 }
 
 void LoginDialog::clearSecret()
 {
-    if (m_password != 0) {
+    if (m_password != nullptr) {
         m_password->clear();
     }
 }
 
 void LoginDialog::reload()
 {
-    if (m_user == 0) {
+    if (m_user == nullptr) {
         return;
     }
     m_user->blockSignals(true);
     m_user->clear();
-    m_user->addItem(tr("维护"), QString());
-    m_user->addItem(tr("监视"), QString());
-    m_user->addItem(tr("值班员"), QStringLiteral("1234"));
+    /* 数据项只表示“是否需要口令”，口令本身不放在界面里。 */
+    m_user->addItem(tr("维护"), false);
+    m_user->addItem(tr("监视"), false);
+    m_user->addItem(tr("值班员"), true);
     m_user->blockSignals(false);
     clearSecret();
     onUserChanged();
@@ -92,14 +96,17 @@ void LoginDialog::reload()
 
 void LoginDialog::onUserChanged()
 {
-    if (m_state == 0 || m_user == 0) {
+    if (m_state == nullptr || m_user == nullptr) {
         return;
     }
-    const QString secret = m_user->currentData().toString();
-    m_state->setText(secret.isEmpty() ? tr("口令未设置") : tr("口令已设置"));
+    const bool needsSecret = m_user->currentData().toBool();
+    m_state->setText(needsSecret ? tr("口令已设置") : tr("口令未设置"));
 }
 
 void LoginDialog::onSubmit()
 {
     emit loginRequested();
 }
+
+} // namespace client
+} // namespace arp

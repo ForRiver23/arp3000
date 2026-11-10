@@ -11,7 +11,7 @@
 namespace arp {
 namespace canvas {
 
-class PointBinding;
+struct PointBinding;
 
 enum class PointTableKind {
     RtAnalog = 0,
