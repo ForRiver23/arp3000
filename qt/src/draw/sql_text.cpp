@@ -78,7 +78,11 @@ std::string sql_date(const std::string& stamp) {
 std::string now_stamp() {
     std::time_t now = std::time(0);
     std::tm parts;
+#if defined(_WIN32)
+    gmtime_s(&parts, &now);
+#else
     gmtime_r(&now, &parts);
+#endif
     char buf[32];
     if (std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &parts) == 0) {
         return "2026-11-09 00:00:00";

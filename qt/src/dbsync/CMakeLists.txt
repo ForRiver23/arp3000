@@ -40,8 +40,8 @@ set_target_properties(arp_dbsync_memory_once PROPERTIES
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(arp_dbsync PRIVATE -Wall -Wextra -pedantic)
-    target_compile_options(arp_dbsync_memory_once PRIVATE -Wall -Wextra -pedantic)
+    target_compile_options(arp_dbsync PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
+    target_compile_options(arp_dbsync_memory_once PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
 endif()
 
 enable_testing()
