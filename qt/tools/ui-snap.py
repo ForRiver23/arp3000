@@ -48,6 +48,12 @@ def primary_screen_size():
         import ctypes
 
         user32 = ctypes.windll.user32
+        # 不声明 DPI 感知时 GetSystemMetrics 返回缩放后的逻辑尺寸（例如 150% 下 2560x1600 变成 1707x1067），
+        # 而渲染像素是按物理像素算的，必须取物理尺寸。
+        try:
+            user32.SetProcessDPIAware()
+        except AttributeError:
+            pass
         return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     except (OSError, AttributeError):
         return None
