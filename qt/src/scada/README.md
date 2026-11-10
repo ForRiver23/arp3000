@@ -27,7 +27,12 @@
 | 越限（HtBreakLimitLog） | HTBREAKLIMITLOG | LOCALID、REMOTEID、SIGTYPE、SIGNALID、SIGNALNAME、BREAKLIMITTYPE、STARTTIME、ENDTIME、LIMITVALUE、BREAKVALUE、RECOVERD、FLAGACK、SITEID、BAYID、EQUIPID、RECOVERVALUE。RECOVERD 为 0 且 ENDTIME 为 0 时 ENDTIME 写 SQL NULL |
 | 遥控（HtOperationLog） | HTOPERATIONLOG | LOCALID、REMOTEID、CTRLSIGID、CTRLSIGNAME、CTRLTYPE、OPERTYPE、OPERVALUE、STARTTIME、OPERATIONRESULT、FLAGACK |
 
-时标按运行库给出的值原样写入，单位以运行库为准（毫秒）。这一点和库里 DATETIME 列的存法还要与 L3 的数据库适配层对齐。
+### 时标与参数绑定
+
+- 写库用 `arp_db` 的参数绑定（`execParams`），语句里的值都是 `?` 占位符，不拼接字符串。
+- `DATETIME` 列绑定为文本，格式 `yyyy-MM-dd HH:mm:ss.zzz`，本地时间。毫秒保留在文本里。运行库的时标是 Unix 纪元毫秒，写入时按本地时区换算。
+- 同时带毫秒列的表（HTCOSLOG 的 `MSEC`、HTSOELOG 的 `STARTMS`）另写整数毫秒，便于按毫秒筛选；HTBREAKLIMITLOG、HTOPERATIONLOG 没有毫秒列，只靠文本里的毫秒。
+- L3 的数据库适配层按这个约定读写 DATETIME，若改成其他格式，需要同时改 `ScadaEventStore::dateTime`。
 
 ### 本地序号 HTLOCALID
 
@@ -35,7 +40,9 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 
 ### 库断开
 
-事件先进内存缓冲，按加入顺序执行。遇到第一条失败就停，失败的那条和后面的留在缓冲里，每秒重连一次，恢复后从断点继续。已知限制：进程退出时还没写进库的缓冲会丢失。
+事件先进内存缓冲，按加入顺序执行。遇到第一条失败就停，失败的那条和后面的留在缓冲里，每秒重连一次，恢复后从断点继续。
+
+缓冲同时落地到本机文件（`--spool-file`，缺省是数据库配置文件旁边的 `arp_scada_spool.json`）。写库前先落地，部分成功后重写，全部写完后删除。文件里除了语句，还有四个序号。进程被强制结束后，下次启动先读这个文件，把语句放回缓冲最前面，序号取文件与库的较大者，再照常写库。落地用 `QSaveFile`，写途中被杀，旧文件仍完整。
 
 ### 遥控约定
 
@@ -43,6 +50,16 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - scada 经运行库状态机处理。通过的阶段写进遥控下行队列 `writeControlDown`，前置用 `popControlDown` 取走下发。
 - 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
 - 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
+
+### 变位未确认与确认
+
+- 变位时 scada 把遥信断面的 `unacked` 置 1，记下这条变位在 HTCOSLOG 里的 LOCALID。`unacked` 是进程间字段，不是数据库列。
+- 人机写确认队列 `writeAck`（`AckValue`：YXSIGNALID、CURRENTTIMETAG、ackPerson，确认人为 UTF-8，超过 63 字节截断）。scada 取出后清断面的 `unacked`，并把对应的 HTCOSLOG 行写成 `FLAGACK = 1`、`ACKPERSON` 为确认人。
+- 没有对应未确认变位的确认只清断面标志，不写库。
+
+### 越限状态回写
+
+越限状态（RTANALOG.BREAKLIMIT）由运行库按死区维护，scada 把它回写到遥测断面的 `BREAKLIMIT` 字段。这是进程间字段，不是数据库列。
 - 操作员身份与条件检查：当前按已核对处理（`operatorChecked`、`supervisorChecked` 置真）。人机接入后改为真实核对。
 
 ### 自检

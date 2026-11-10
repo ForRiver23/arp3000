@@ -3,39 +3,54 @@
 
 #include "arp/scada/records.h"
 
+#include "arp_db.h"
+
+#include <QJsonArray>
+#include <QList>
 #include <QString>
-#include <QStringList>
 
 namespace arp {
-class ArpDb;
-
 namespace scada {
 
-// 事件入库的缓冲。运行库产生的事件先排成 SQL 放进内存，按加入的顺序执行。
+// 事件入库的缓冲。运行库产生的事件先排成带绑定参数的语句放进内存，按加入的顺序执行。
 // 遇到第一条失败就停下：失败的那条和后面的都留在缓冲里，等库恢复后从它继续，不丢也不乱序。
 class ScadaEventStore {
 public:
+    struct Statement {
+        QString sql;
+        QList<arp::DbParam> params;
+    };
+
     ScadaEventStore();
 
     void addCos(const HtCosLog &row);
     void addSoe(const HtSoeLog &row);
     void addLimit(const HtBreakLimitLog &row);
     void addOperation(const HtOperationLog &row);
+    // 变位确认：把 HTCOSLOG 中 LOCALID 为指定值的行标记为已确认，确认人写入 ACKPERSON。
+    void addAck(qint64 localId, const QString &person);
     // 把四个序号推进到 HTLOCALID 的对应列（COSID、SOEID、OVERLIMITID、OPERATIONID）。
     void addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper);
 
     // 按顺序执行缓冲。全部成功返回 true；否则返回 false，error 是失败的那条的原因。
     bool flush(ArpDb *db, QString *error);
     int pending() const;
+    // 启动时把落地文件里的语句放回缓冲最前面，它们比之后产生的事件更早。
+    void prepend(const QList<Statement> &statements);
+    const QList<Statement> &statements() const;
 
-    // 字符串字面量。单引号加倍，控制字符换成空格，两端加单引号。
-    static QString literal(const QString &text);
+    // 缓冲与 JSON 互转，供落地到本机文件。参数的种类与取值都保留，恢复后语义不变。
+    QJsonArray toJson() const;
+    static bool fromJson(const QJsonArray &array, QList<Statement> *out);
+
+    // DATETIME 列的绑定值：本地时间，文本格式 yyyy-MM-dd HH:mm:ss.zzz，毫秒保留在文本里。
+    static arp::DbParam dateTime(qint64 epochMs);
 
 private:
-    QStringList m_statements;
+    QList<Statement> m_statements;
 };
 
-} // namespace scada
-} // namespace arp
+}  // namespace scada
+}  // namespace arp
 
 #endif

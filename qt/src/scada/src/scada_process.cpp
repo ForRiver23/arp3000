@@ -9,6 +9,11 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QThread>
 
 #include <algorithm>
@@ -123,6 +128,10 @@ int ScadaProcess::run()
         std::fprintf(stderr, "arp_scada: cannot read HTLOCALID: %s\n", utf8(error).c_str());
         return 5;
     }
+    if (!loadSpool(&error)) {
+        std::fprintf(stderr, "arp_scada: cannot replay spool: %s\n", utf8(error).c_str());
+        return 6;
+    }
 
     std::printf("arp_scada instance=%s\nARP_READY\n", m_options.instance.toUtf8().constData());
     std::fflush(stdout);
@@ -220,6 +229,7 @@ void ScadaProcess::tick()
 {
     pumpDigital();
     pumpAnalog();
+    pumpAcks();
     pumpCommands();
     pumpResults();
     recordEvents(m_runtime.poll());
@@ -243,11 +253,16 @@ void ScadaProcess::pumpDigital()
             continue;
         }
         // 断面只回写运行库算出的品质和值，不进队列，避免 scada 再消费自己写的数据。
+        // 变位后置未确认标志，记下这条变位的 LOCALID，确认时据此标记 HTCOSLOG 行。
+        for (const HtCosLog &row : result.cos) {
+            m_unacked.insert(value.YXSIGNALID, row.LOCALID);
+        }
         rtdb::DigitalValue image;
         image.YXSIGNALID = value.YXSIGNALID;
         image.REALVALUE = static_cast<double>(result.row.REALVALUE);
         image.STATUS = result.row.STATUS;
         image.CURRENTTIMETAG = value.CURRENTTIMETAG;
+        image.unacked = m_unacked.contains(value.YXSIGNALID) ? 1 : 0;
         realtime.updateYxImage(image);
         ScadaEvents events;
         events.cos = result.cos;
@@ -292,10 +307,35 @@ void ScadaProcess::pumpAnalog()
         image.REALVALUE = result.row.REALVALUE;
         image.STATUS = result.row.STATUS;
         image.CURRENTTIMETAG = value.CURRENTTIMETAG;
+        // 越限状态由运行库按死区维护在 row.BREAKLIMIT 上，断面照此回写。
+        image.BREAKLIMIT = result.row.BREAKLIMIT;
         realtime.updateYcImage(image);
         ScadaEvents events;
         events.limits = result.limits;
         recordEvents(events);
+    }
+}
+
+void ScadaProcess::pumpAcks()
+{
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    rtdb::AckValue ack;
+    while (realtime.popAck(&ack)) {
+        const qint64 yxId = ack.YXSIGNALID;
+        const char *end = std::find(ack.ackPerson, ack.ackPerson + sizeof(ack.ackPerson), '\0');
+        const QString person = QString::fromUtf8(ack.ackPerson,
+                                                 static_cast<int>(end - ack.ackPerson));
+        const auto it = m_unacked.find(yxId);
+        if (it != m_unacked.end()) {
+            m_store.addAck(it.value(), person);
+            m_unacked.erase(it);
+        }
+        // 清未确认标志，断面上的值与品质保持不变。
+        rtdb::DigitalValue current;
+        if (realtime.readYx(yxId, &current)) {
+            current.unacked = 0;
+            realtime.updateYxImage(current);
+        }
     }
 }
 
@@ -395,6 +435,67 @@ void ScadaProcess::trackSequence(qint64 localId, qint64 *current)
     }
 }
 
+bool ScadaProcess::loadSpool(QString *error)
+{
+    if (m_options.spoolPath.isEmpty() || !QFile::exists(m_options.spoolPath)) {
+        return true;
+    }
+    QFile file(m_options.spoolPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = QStringLiteral("cannot open %1").arg(m_options.spoolPath);
+        return false;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    file.close();
+    if (!document.isObject()) {
+        *error = QStringLiteral("spool file is not a JSON object");
+        return false;
+    }
+    const QJsonObject root = document.object();
+    QList<ScadaEventStore::Statement> statements;
+    if (!ScadaEventStore::fromJson(root[QStringLiteral("statements")].toArray(), &statements)) {
+        *error = QStringLiteral("spool file holds a malformed statement");
+        return false;
+    }
+    // 落地文件里记的序号可能比库里的新：没写进库的那部分序号也要留着，不能重排。
+    const QJsonObject sequences = root[QStringLiteral("sequences")].toObject();
+    m_seqCos = std::max(m_seqCos, sequences[QStringLiteral("cos")].toString().toLongLong());
+    m_seqSoe = std::max(m_seqSoe, sequences[QStringLiteral("soe")].toString().toLongLong());
+    m_seqLimit = std::max(m_seqLimit, sequences[QStringLiteral("limit")].toString().toLongLong());
+    m_seqOper = std::max(m_seqOper, sequences[QStringLiteral("oper")].toString().toLongLong());
+    m_store.prepend(statements);
+    m_runtime.setSequences(m_seqCos, m_seqSoe, m_seqLimit, m_seqOper);
+    return true;
+}
+
+void ScadaProcess::writeSpool()
+{
+    if (m_options.spoolPath.isEmpty() || m_store.pending() == 0) {
+        return;
+    }
+    QJsonObject sequences;
+    sequences[QStringLiteral("cos")] = QString::number(m_seqCos);
+    sequences[QStringLiteral("soe")] = QString::number(m_seqSoe);
+    sequences[QStringLiteral("limit")] = QString::number(m_seqLimit);
+    sequences[QStringLiteral("oper")] = QString::number(m_seqOper);
+    QJsonObject root;
+    root[QStringLiteral("sequences")] = sequences;
+    root[QStringLiteral("statements")] = m_store.toJson();
+    // QSaveFile 先写临时文件再换名，进程在写的途中被杀，旧文件仍完整。
+    QSaveFile file(m_options.spoolPath);
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+        file.commit();
+    }
+}
+
+void ScadaProcess::removeSpool()
+{
+    if (!m_options.spoolPath.isEmpty() && QFile::exists(m_options.spoolPath)) {
+        QFile::remove(m_options.spoolPath);
+    }
+}
+
 void ScadaProcess::flushEvents()
 {
     if (m_seqCos != m_seqSavedCos || m_seqSoe != m_seqSavedSoe
@@ -406,13 +507,23 @@ void ScadaProcess::flushEvents()
         m_seqSavedOper = m_seqOper;
     }
     if (m_store.pending() == 0) {
+        removeSpool();
         return;
     }
+    // 先落地再写库：写库途中进程被强制结束，事件仍在文件里，下次启动补写。
+    writeSpool();
     QString error;
     if (m_store.flush(&m_db, &error)) {
         m_dbOk = true;
+        if (m_store.pending() == 0) {
+            removeSpool();
+        } else {
+            writeSpool();
+        }
         return;
     }
+    // 部分成功时已写入库的语句要从落地文件里去掉，否则补写会重复插入。
+    writeSpool();
     if (m_dbOk) {
         std::fprintf(stderr, "arp_scada: database write failed, events kept in memory: %s\n",
                      utf8(error).c_str());
