@@ -37,6 +37,9 @@ public:
     /* 历史存储登记（HTDAYSTORE）。按主键 ID 升序。 */
     bool loadDayStores(arp::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
                        QString *error) const;
+    /* 系统运行参数（SYSINFOTABLE）。 */
+    bool loadSysInfo(arp::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
+                     QString *error) const;
 };
 
 } // namespace config

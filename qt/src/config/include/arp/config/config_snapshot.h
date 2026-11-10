@@ -5,6 +5,7 @@
 
 #include "front_tables.h"
 #include "history_tables.h"
+#include "sysinfo_types.h"
 #include "primary_equipment.h"
 #include "signal_calc.h"
 #include "unit_device.h"
@@ -30,6 +31,8 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::acquire::CFGCOMMPORT>> ports;
     QList<ConfigRow<arp::acquire::CFGSECTION>> sections;
     QList<ConfigRow<arp::acquire::HTDAYSTORE>> dayStores;
+    /* 系统运行参数，单行（ID 为主键）。前置和 scada 的遥控超时都读这里的 OPERTIMEOUT。 */
+    QList<ConfigRow<arp::SYSINFOTABLE>> sysInfo;
 };
 
 } // namespace config

@@ -244,6 +244,18 @@ bool expectLoadFails(arp::ArpDb &db, const char *label, const QStringList &mustC
     return true;
 }
 
+/* 系统运行参数：单行，遥控超时由 operateTimeoutSeconds 唯一给出。 */
+bool checkSysInfo(const ConfigSnapshot &s, QString *error) {
+    qint64 seconds = 0;
+    return expectInt(s.sysInfo.size(), 1, "SYSINFOTABLE 行数", error)
+        && expectTrue(sysInfoOf(s) != nullptr, "sysInfoOf 应能取到系统参数", error)
+        && expectInt(s.sysInfo.at(0).row.OPERTIMEOUT, 30, "遥控超时 OPERTIMEOUT", error)
+        && expectTrue(operateTimeoutSeconds(s, &seconds) && seconds == 30,
+                      "operateTimeoutSeconds 应给出 30", error)
+        && expectInt(s.sysInfo.at(0).row.ANETYXID, 1, "ANETYXID", error)
+        && expectInt(s.sysInfo.at(0).row.BNETYXID, 2, "BNETYXID", error);
+}
+
 /* 写入装置 1 的二进制列，参数绑定，然后装载回来核对。 */
 bool setUnitBlob(arp::ArpDb &db, const DbParam &value, QString *error) {
     QList<DbParam> params;
@@ -355,13 +367,23 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     }
 
     ConfigLoader loader;
+    /* 系统运行参数：合成的一行，遥控超时 30 秒。SERVERMODE 与 CONTROLSTATE 是非空无缺省列。 */
+    QList<DbParam> sysParams;
+    sysParams << DbParam::integerParam(1) << DbParam::integerParam(0) << DbParam::integerParam(0)
+              << DbParam::integerParam(30) << DbParam::integerParam(1) << DbParam::integerParam(2);
+    if (!db.execParams(QStringLiteral("INSERT INTO \"SYSINFOTABLE\" (\"ID\", \"SERVERMODE\", "
+                                      "\"CONTROLSTATE\", \"OPERTIMEOUT\", \"ANETYXID\", \"BNETYXID\") "
+                                      "VALUES (?, ?, ?, ?, ?, ?)"), sysParams, &error)) {
+        return fail(QString::fromUtf8("写入系统参数失败: %1").arg(error));
+    }
     ConfigSnapshot snapshot;
     if (!loader.load(db, &snapshot, &error)) {
         return fail(QString::fromUtf8("装载失败: %1").arg(error));
     }
     if (!checkCounts(snapshot, &error) || !checkValues(snapshot, &error)
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
-        || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)) {
+        || !checkSysInfo(snapshot, &error) || !checkBinaryColumn(db, &error)
+        || !checkTypeErrors(db, &error)) {
         return fail(error);
     }
     db.close();

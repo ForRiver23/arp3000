@@ -215,7 +215,13 @@ bool ConfigLoader::load(arp::ArpDb &db, ConfigSnapshot *out, QString *error) con
         && loadPowers(db, &out->powers, error)
         && loadPorts(db, &out->ports, error)
         && loadSections(db, &out->sections, error)
-        && loadDayStores(db, &out->dayStores, error);
+        && loadDayStores(db, &out->dayStores, error)
+        && loadSysInfo(db, &out->sysInfo, error);
+}
+
+bool ConfigLoader::loadSysInfo(arp::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
+                               QString *error) const {
+    return loadTable(db, sysInfoSpec(), out, error);
 }
 
 bool ConfigLoader::loadDayStores(arp::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,

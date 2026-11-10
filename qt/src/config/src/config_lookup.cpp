@@ -74,6 +74,19 @@ const ConfigRow<arp::acquire::CFGSECTION> *findSection(const ConfigSnapshot &sna
     return firstWhere(snapshot.sections, &arp::acquire::CFGSECTION::SECTID, sectId);
 }
 
+const ConfigRow<arp::SYSINFOTABLE> *sysInfoOf(const ConfigSnapshot &snapshot) {
+    return snapshot.sysInfo.isEmpty() ? nullptr : &snapshot.sysInfo.at(0);
+}
+
+bool operateTimeoutSeconds(const ConfigSnapshot &snapshot, qint64 *seconds) {
+    const ConfigRow<arp::SYSINFOTABLE> *info = sysInfoOf(snapshot);
+    if (info == nullptr || seconds == nullptr) {
+        return false;
+    }
+    *seconds = info->row.OPERTIMEOUT;
+    return true;
+}
+
 QList<const ConfigRow<arp::CFGBAY> *> baysOfSite(const ConfigSnapshot &snapshot, qint64 siteId) {
     return listWhere(snapshot.bays, &arp::CFGBAY::SITEID, siteId);
 }
