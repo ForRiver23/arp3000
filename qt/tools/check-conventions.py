@@ -12,6 +12,12 @@
   qss           存在 .qss 样式表文件
   stylesheet    调用了 setStyleSheet
 
+命名（CLAUDE.md「不重复 arp 前缀」）：
+  arp-type      qt/src 下 class、struct、enum、union、typedef、using 的名字以 Arp 开头。
+                命名空间 arp:: 已表明归属。C ABI 头、extern "C" 块和 EXEMPT_TYPE_NAMES 里的名字豁免。
+  arp-file      qt/src 下文件名以 arp_ 开头。C ABI 头（EXEMPT_C_ABI_HEADERS）豁免。
+  以上两类在 WARN_ONLY 里：只告警，不计入失败。L3、L4 改完后从 WARN_ONLY 删掉，就会让检查失败。
+
 字符编码与换行：
   bom           文本文件带 UTF-8 BOM
   utf8          文本文件不是合法 UTF-8
@@ -57,6 +63,8 @@ CATEGORIES = [
     ("eol", "换行"),
     ("codec-api", "编码API"),
     ("qtextstream", "QTextStream"),
+    ("arp-type", "Arp前缀类型"),
+    ("arp-file", "arp_文件名"),
 ]
 LABELS = dict(CATEGORIES)
 
@@ -90,6 +98,22 @@ QTEXTSTREAM_NEW_RE = re.compile(r"(?<!class )\bQTextStream\s*(?:\w+\s*)?[({;=]")
 SETCODEC_RE = re.compile(r"\bsetCodec\s*\(")
 # 输出形如：i/lf    w/crlf  attr/text eol=lf\t路径。attr 段在有 .gitattributes 时不是空的。
 EOL_LINE_RE = re.compile(r"^i/(\S+)\s+w/\S+\s+attr/[^\t]*\t(.+)$")
+TAG_TYPE_RE = re.compile(r"\b(?:class|struct|union|enum)\s+(?:(?:class|struct)\s+)?(\w+)")
+TYPEDEF_KW_RE = re.compile(r"\btypedef\b")
+TYPEDEF_FN_RE = re.compile(r"\(\s*\*\s*(\w+)\s*\)")
+ARRAY_RE = re.compile(r"\[[^\]]*\]")
+USING_ALIAS_RE = re.compile(r"\busing\s+(\w+)\s*=")
+USING_DECL_RE = re.compile(r"\busing\s+(?:\w+::)+(\w+)\s*;")
+# strip_cpp 之后字符串内容变成空格，所以 extern "C" 写成 extern " "{。
+EXTERN_C_RE = re.compile(r'\bextern\s+"\s*"\s*\{')
+
+# 命名检查的豁免：C ABI 的头文件和类型保留 Arp / arp_ 前缀（CLAUDE.md「不重复 arp 前缀」）。
+# arp_db_api.h 是 C ABI 头，studio_link_api.h 是声明 ArpStudioSink 的 C 头。
+EXEMPT_C_ABI_HEADERS = frozenset(["arp_db_api.h", "studio_link_api.h"])
+# 表名行结构：表名 ARPSET 本身带 ARP，行结构跟着表名走。
+EXEMPT_TYPE_NAMES = frozenset(["ArpSetRow"])
+# 只告警、不计入失败的类别。L3、L4 改完后从这里删掉，它们就会让检查失败。
+WARN_ONLY = frozenset(["arp-type", "arp-file"])
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -327,6 +351,97 @@ def check_codec(text, rel, mod, issues):
                             "构造了 QTextStream，但文件里没有 setCodec(\"UTF-8\")"))
 
 
+def extern_c_ranges(text):
+    """extern "C" { ... } 块的字符区间 [(起, 止)]。text 是 strip_cpp 之后的文本。"""
+    ranges = []
+    for m in EXTERN_C_RE.finditer(text):
+        depth = 0
+        end = len(text)
+        for j in range(m.end() - 1, len(text)):
+            if text[j] == "{":
+                depth += 1
+            elif text[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        ranges.append((m.start(), end))
+    return ranges
+
+
+def typedef_statements(text):
+    """每条 typedef 语句：[(偏移, 正文)]。正文是 typedef 之后到顶层分号之前的部分（可含花括号）。"""
+    out = []
+    for m in TYPEDEF_KW_RE.finditer(text):
+        depth = 0
+        for j in range(m.end(), len(text)):
+            ch = text[j]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            elif ch == ";" and depth == 0:
+                out.append((m.start(), text[m.end():j]))
+                break
+    return out
+
+
+def declared_names(text):
+    """C++ 类型声明的名字：[(偏移, 名字, 种类)]。种类是 type、typedef 或 using。"""
+    names = []
+    for m in TAG_TYPE_RE.finditer(text):
+        names.append((m.start(1), m.group(1), "type"))
+    for offset, seg in typedef_statements(text):
+        if "{" in seg:
+            # typedef struct { ... } 名字;：名字在最后一个 } 之后。
+            words = re.findall(r"\w+", seg[seg.rfind("}") + 1:])
+        else:
+            fn = TYPEDEF_FN_RE.search(seg)
+            if fn:
+                names.append((offset, fn.group(1), "typedef"))
+                continue
+            words = re.findall(r"\w+", ARRAY_RE.sub("", seg))
+        if words:
+            names.append((offset, words[-1], "typedef"))
+    for m in USING_ALIAS_RE.finditer(text):
+        names.append((m.start(1), m.group(1), "using"))
+    for m in USING_DECL_RE.finditer(text):
+        names.append((m.start(1), m.group(1), "using"))
+    return names
+
+
+KIND_LABELS = {"type": "类型", "typedef": "typedef", "using": "using"}
+
+
+def check_arp_names(text, rel, mod, issues):
+    """qt/src 下类型名不以 Arp 开头。C ABI 头、extern "C" 块和 EXEMPT_TYPE_NAMES 豁免。"""
+    if not rel.startswith("qt/src/") or os.path.basename(rel) in EXEMPT_C_ABI_HEADERS:
+        return
+    c_ranges = extern_c_ranges(text)
+    seen = set()
+    for offset, name, kind in declared_names(text):
+        if not name.startswith("Arp") or name in EXEMPT_TYPE_NAMES:
+            continue
+        if any(lo <= offset <= hi for lo, hi in c_ranges):
+            continue
+        if (offset, name) in seen:
+            continue
+        seen.add((offset, name))
+        issues.append(Issue(mod, "arp-type", rel, line_of(text, offset),
+                            "%s '%s' 以 Arp 开头：命名空间 arp:: 已表明归属，去掉前缀"
+                            % (KIND_LABELS[kind], name)))
+
+
+def check_arp_file(rel, mod, issues):
+    """qt/src 下文件名不以 arp_ 开头。C ABI 头豁免。"""
+    base = os.path.basename(rel)
+    if not rel.startswith("qt/src/") or base in EXEMPT_C_ABI_HEADERS:
+        return
+    if base.startswith("arp_"):
+        issues.append(Issue(mod, "arp-file", rel, 1,
+                            "文件名 '%s' 以 arp_ 开头：目录已表明模块，去掉前缀" % base))
+
+
 def changed_files(base):
     """相对基线有改动的文件：工作区相对基线的改动，加上未跟踪的新文件。返回仓库相对路径集合。
     拿不到（没有 git，或基线不存在）时返回 None。"""
@@ -429,10 +544,13 @@ def main(argv):
             text = strip_cpp(data.decode("utf-8", errors="replace").lstrip("﻿"))
             check_code(text, rel, mod, ext, issues)
             check_codec(text, rel, mod, issues)
+            check_arp_names(text, rel, mod, issues)
+            check_arp_file(rel, mod, issues)
 
     if not issues:
         print("规范检查：扫描 %d 个文件，未发现问题。" % scanned)
         return 0
+    fatal = [it for it in issues if it.cat not in WARN_ONLY]
 
     by_mod = {}
     for item in issues:
@@ -454,8 +572,13 @@ def main(argv):
         print("  %-16s 合计 %3d   %s" % (mod, len(by_mod[mod]), "  ".join(cells)))
 
     print("")
-    print("共扫描 %d 个文件，%d 个问题，涉及 %d 个模块。" % (scanned, len(issues), len(by_mod)))
-    return 1
+    if fatal:
+        print("共扫描 %d 个文件，%d 个问题（其中 %d 个计入失败），涉及 %d 个模块。"
+              % (scanned, len(issues), len(fatal), len(by_mod)))
+        return 1
+    print("共扫描 %d 个文件，%d 项告警，没有计入失败的问题（WARN_ONLY：%s）。"
+          % (scanned, len(issues), "、".join(sorted(WARN_ONLY))))
+    return 0
 
 
 if __name__ == "__main__":

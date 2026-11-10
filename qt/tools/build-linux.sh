@@ -4,7 +4,8 @@
 # 缺省构建目录是 qt/build-linux（被 .gitignore 的 qt/build-*/ 忽略）。
 # 环境变量（都可不设）：
 #   ARP_QT_DIR  Qt 5 前缀，其下应有 lib/cmake/Qt5。系统包能找到时不设。
-#   ARP_CXX     C++ 编译器，缺省 g++。
+#   ARP_CXX         C++ 编译器，缺省 g++。
+#   ARP_CMAKE_ARGS  追加给 cmake 配置的参数，例如 -DARP_BUILD_DEMOS=ON（按空格拆开）。
 # 总是从 qt/ 顶层配置，不要单独 cmake -S src/xxx。
 set -eu
 
@@ -17,11 +18,14 @@ if [ $# -gt 0 ]; then
     shift
 fi
 cxx=${ARP_CXX:-g++}
+extra=${ARP_CMAKE_ARGS:-}
 
 if [ -n "${ARP_QT_DIR:-}" ]; then
-    cmake -S "$qt_root" -B "$build" -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_PREFIX_PATH="$ARP_QT_DIR"
+    # shellcheck disable=SC2086
+    cmake -S "$qt_root" -B "$build" -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_PREFIX_PATH="$ARP_QT_DIR" $extra
 else
-    cmake -S "$qt_root" -B "$build" -DCMAKE_CXX_COMPILER="$cxx"
+    # shellcheck disable=SC2086
+    cmake -S "$qt_root" -B "$build" -DCMAKE_CXX_COMPILER="$cxx" $extra
 fi
 
 if [ $# -eq 0 ]; then

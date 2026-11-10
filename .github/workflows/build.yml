@@ -61,6 +61,30 @@ jobs:
         continue-on-error: true
         run: python3 qt/tools/check-conventions.py --strict-new --base origin/${{ github.base_ref }}
 
+  # 演示程序缺省不编（ARP_BUILD_DEMOS=OFF）。这里打开一次，编整树并跑 ctest，
+  # 让 proto_page_smoke 等只在演示开关下存在的自检仍被 CI 覆盖。
+  linux-demos:
+    name: Linux demos (g++, ARP_BUILD_DEMOS=ON)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake \
+            qtbase5-dev libqt5serialport5-dev qttools5-dev-tools \
+            libqt5sql5-sqlite fonts-wqy-microhei
+
+      - name: Configure and build the qt tree with demos
+        env:
+          ARP_CXX: g++
+          ARP_CMAKE_ARGS: -DARP_BUILD_DEMOS=ON
+        run: sh qt/tools/build-linux.sh qt/build-linux-demos
+
+      - name: Run ctest with demos
+        run: sh qt/tools/test-linux.sh qt/build-linux-demos
+
   windows:
     name: Windows (MSVC 2019, Qt 5.15.2)
     runs-on: windows-2022

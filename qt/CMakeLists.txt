@@ -38,8 +38,9 @@ if(ARP_BUILD_TESTS)
 endif()
 
 # 演示程序（各模块的 *_demo、*_editor 等）是否编入。模块目录读取这个变量决定是否创建演示目标。
+# 缺省 OFF：日常构建不编演示。CI 的 linux-demos 作业打开它编一次并跑 ctest（含 proto_page_smoke）。
 # 产品安装不含演示，与这个开关无关。
-option(ARP_BUILD_DEMOS "编入各模块的演示程序" ON)
+option(ARP_BUILD_DEMOS "编入各模块的演示程序" OFF)
 
 # 顶层自检程序：输出产品名和 C++11，并支持 --help、--version。ctest 名仍是 arp3000_cxx11。
 add_executable(arp_cxx11_check src/main.cpp)
