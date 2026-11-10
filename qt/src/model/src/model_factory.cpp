@@ -1,8 +1,8 @@
-#include "record.h"
+#include "arp/model/record.h"
 
-#include "primary_equipment.h"
-#include "unit_device.h"
-#include "signal_calc.h"
+#include "arp/model/primary_equipment.h"
+#include "arp/model/unit_device.h"
+#include "arp/model/signal_calc.h"
 
 namespace arp
 {

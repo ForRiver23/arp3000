@@ -1,7 +1,7 @@
 #ifndef ARP_SYMBOLS_SYMBOL_TABLES_H
 #define ARP_SYMBOLS_SYMBOL_TABLES_H
 
-#include "primary_equipment.h"
+#include "arp/model/primary_equipment.h"
 
 #include <QString>
 #include <QtGlobal>

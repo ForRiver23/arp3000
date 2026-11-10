@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_model
-    model_factory.cpp
+    src/model_factory.cpp
 )
 
 set_target_properties(arp_model PROPERTIES
@@ -22,7 +22,7 @@ set_target_properties(arp_model PROPERTIES
 )
 
 target_include_directories(arp_model PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(arp_model PUBLIC Qt5::Core)

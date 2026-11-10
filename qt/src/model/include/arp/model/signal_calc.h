@@ -1,7 +1,7 @@
 #ifndef ARP_MODEL_SIGNAL_CALC_H
 #define ARP_MODEL_SIGNAL_CALC_H
 
-#include "record.h"
+#include "arp/model/record.h"
 
 #include <QString>
 #include <QDateTime>
