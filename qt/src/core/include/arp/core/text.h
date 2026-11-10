@@ -8,6 +8,7 @@
 #define ARP_CORE_TEXT_H
 
 #include <string>
+#include <vector>
 
 namespace arp {
 namespace core {
@@ -19,6 +20,12 @@ bool utf8ToWide(const std::string &utf8, std::wstring *wide);
 // 把宽字符串转成 UTF-8。出现孤立代理项、超过 U+10FFFF 的码位时返回 false。
 // 各平台对这两类输入的行为由这里统一，不依赖标准库实现。
 bool wideToUtf8(const std::wstring &wide, std::string *utf8);
+
+// 取得进程的命令行参数，转成 UTF-8。Windows 上 main 的 argv 是本地代码页，中文路径会乱码，
+// 所以这里改用 GetCommandLineW + CommandLineToArgvW 取宽字符参数，再转 UTF-8。
+// 参数个数与 argc 对不上时（例如调用方给的不是进程自己的 argv），或者转换失败，退回 argv。
+// 其他平台直接返回 argv 的内容。argc 为 0 时返回空表。
+std::vector<std::string> utf8Arguments(int argc, char *argv[]);
 
 // 把控制台的输入、输出代码页设为 UTF-8，之后 printf、cout 写出的 UTF-8 字节能正确显示。
 // 只在 Windows 上生效；其他平台什么也不做并返回 true。

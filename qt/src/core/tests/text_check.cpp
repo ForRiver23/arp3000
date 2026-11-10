@@ -93,6 +93,15 @@ void runChecks(Tally *tally) {
     expect(tally, !arp::core::utf8ToWide("abc", nullptr), "utf8ToWide 空输出指针");
     expect(tally, !arp::core::wideToUtf8(L"abc", nullptr), "wideToUtf8 空输出指针");
 
+    // 参数表：个数对不上进程命令行时退回 argv，内容原样保留（中文参数也一样）。
+    char programName[] = "arp_core_text_check";
+    char chineseArg[] = "\xE4\xB8\xAD\xE6\x96\x87";
+    char *fakeArgv[] = {programName, chineseArg, nullptr};
+    const std::vector<std::string> args = arp::core::utf8Arguments(2, fakeArgv);
+    expect(tally, args.size() == 2 && args[0] == "arp_core_text_check" && args[1] == "\xE4\xB8\xAD\xE6\x96\x87",
+           "utf8Arguments 取得 UTF-8 参数");
+    expect(tally, arp::core::utf8Arguments(0, nullptr).empty(), "utf8Arguments 空参数表");
+
     // 控制台设置只要能调用、返回布尔即可：CTest 下进程可能没有控制台，返回 false 也是合法的。
     const bool consoleOk = arp::core::setupConsoleUtf8();
     std::cout << "控制台 UTF-8 设置：" << (consoleOk ? "成功" : "未生效（无控制台）") << "\n";
