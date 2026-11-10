@@ -58,7 +58,7 @@ bool ModbusTcpPortChannel::buildSession()
     connect(m_modbusDriver, SIGNAL(messageReceived(arp::protocol::ModbusMessage)), this,
             SLOT(onMessage(arp::protocol::ModbusMessage)));
 
-    const int pollMs = portConfig().port.pollingIntv;
+    const int pollMs = portConfig().port.POLLINGINTV;
     m_pollTimer.setInterval(pollMs > 0 ? pollMs : kDefaultPollMs);
     m_pollTimer.start();
     m_controlTimer.start();

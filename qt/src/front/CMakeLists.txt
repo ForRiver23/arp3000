@@ -30,6 +30,7 @@ add_library(arp_front_io STATIC
     include/arp/front/iec104_port_channel.h
     include/arp/front/modbus_tcp_port_channel.h
     include/arp/front/front_runtime.h
+    include/arp/front/config_port_source.h
     include/arp/front/control_codes.h
     include/arp/front/control_dispatcher.h
     src/byte_transport.cpp
@@ -48,6 +49,7 @@ add_library(arp_front_io STATIC
     src/modbus_tcp_port_channel.cpp
     src/front_runtime.cpp
     src/control_dispatcher.cpp
+    src/config_port_source.cpp
 )
 
 target_include_directories(arp_front_io
@@ -59,6 +61,7 @@ target_link_libraries(arp_front_io
     PUBLIC
         arp_protocol
         arp_rtdb
+        arp_config
         Qt5::Core
         Qt5::Network
         Qt5::SerialPort

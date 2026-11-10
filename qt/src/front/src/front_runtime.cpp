@@ -54,7 +54,7 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
             channel = new ModbusTcpPortChannel(config, m_sink, this);
         } else {
             logInfo(QStringLiteral("端口 %1 的规约暂不支持，已跳过")
-                        .arg(static_cast<qlonglong>(config.port.portId)));
+                        .arg(static_cast<qlonglong>(config.port.PORTID)));
             continue;
         }
         QString channelError;
