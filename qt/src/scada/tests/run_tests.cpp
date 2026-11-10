@@ -496,6 +496,52 @@ void testControlTimeout()
     CHECK(runtime.execute(command).OPERATIONRESULT == zh("未选择"));
 }
 
+void testControlDeadlineGatesExecute()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.setNowMs(1000);
+    RtControl row;
+    row.CTRLSIGNALID = 40;
+    runtime.setControl(row);
+    ControlCommand command = closeCmd(40);
+
+    CHECK(runtime.select(command).ok);
+    runtime.setNowMs(16000);
+    HtOperationLog lateExecute = runtime.execute(command);
+    CHECK(!lateExecute.ok);
+    CHECK(lateExecute.OPERATIONRESULT == zh("选择超时"));
+    CHECK(lateExecute.OPERTYPE == oper_type::Close);
+    CHECK(runtime.controlPhase(40) == control_phase::Idle);
+
+    CHECK(runtime.select(command).ok);
+    runtime.setNowMs(31000);
+    HtOperationLog lateCancel = runtime.cancel(command);
+    CHECK(!lateCancel.ok);
+    CHECK(lateCancel.OPERATIONRESULT == zh("选择超时"));
+    CHECK(runtime.controlPhase(40) == control_phase::Idle);
+
+    runtime.setNowMs(40000);
+    CHECK(runtime.select(command).ok);
+    CHECK(runtime.execute(command).ok);
+    runtime.setNowMs(55000);
+    HtOperationLog lateConfirm = runtime.confirm(40, true);
+    CHECK(!lateConfirm.ok);
+    CHECK(lateConfirm.OPERATIONRESULT == zh("执行超时"));
+    CHECK(runtime.controlPhase(40) == control_phase::Idle);
+
+    runtime.setNowMs(60000);
+    CHECK(runtime.select(command).ok);
+    runtime.setNowMs(74999);
+    HtOperationLog issued = runtime.execute(command);
+    CHECK(issued.ok);
+    CHECK(issued.OPERATIONRESULT == zh("执行已下发"));
+    CHECK(runtime.controlPhase(40) == control_phase::Executing);
+    CHECK(runtime.cancel(command).OPERATIONRESULT == zh("撤销"));
+    CHECK(runtime.controlPhase(40) == control_phase::Idle);
+}
+
 void testControlTimer()
 {
     using namespace arp::scada;
@@ -534,6 +580,7 @@ int main(int argc, char** argv)
     testAnalogDelayChangeAndQuality();
     testControl();
     testControlTimeout();
+    testControlDeadlineGatesExecute();
     testControlTimer();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
