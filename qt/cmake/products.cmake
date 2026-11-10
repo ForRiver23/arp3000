@@ -8,8 +8,10 @@
 # 安装布局（CMAKE_INSTALL_PREFIX 下）：
 #   bin/                 产品程序、数据库驱动（运行时 QLibrary 按名加载）、Qt 运行库（Windows 上 windeployqt）
 #   bin/i18n/            qt/i18n/*.qm（StudioI18n 找的是可执行文件旁的 i18n）
+#   bin/platforms/       Windows 上的 qoffscreen.dll（无界面自检用）
 #   conf/                database.ini.example（取 operate/db 那份，arp_db 的主样例）
-#   share/arp3000/db/    db/ghlxagc-scada/<方言>/01_schema.sql 与 README.md
+#   share/arp3000/db/    db/ghlxagc-scada/<方言>/01_schema.sql、README.md
+#   share/arp3000/db/source/  oracle_structure.sql（表结构的权威来源）
 # 演示程序（arp_*_demo、arp_*_app 等）不安装。
 
 get_filename_component(ARP_QT_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
@@ -46,6 +48,9 @@ endfunction()
 function(arp_products_install)
     set(_products)
     foreach(_t IN LISTS ARP_PRODUCT_TARGETS)
+        if(_t MATCHES "_demo$|_check$")
+            message(FATAL_ERROR "产品清单里不能有演示或自检目标：${_t}")
+        endif()
         if(TARGET ${_t})
             list(APPEND _products ${_t})
         else()
@@ -93,8 +98,24 @@ function(arp_products_install)
         install(FILES "${_db_readme}" DESTINATION share/arp3000/db)
     endif()
 
+    # 结构源：studio 无界面自检按 db/ghlxagc-scada/source/oracle_structure.sql 比对表结构，
+    # 装上它，安装目录里的自检才能做同样的比对。
+    set(_structure "${ARP_REPO_ROOT}/db/ghlxagc-scada/source/oracle_structure.sql")
+    if(EXISTS "${_structure}")
+        install(FILES "${_structure}" DESTINATION share/arp3000/db/source)
+    endif()
+
     # Windows：安装后在 bin 里跑 windeployqt，让安装目录可以直接运行。
     if(WIN32)
+        # windeployqt 只带 qwindows 平台插件。无界面自检用 QT_QPA_PLATFORM=offscreen，要补 offscreen 插件。
+        get_filename_component(_arp_qt_prefix "${Qt5Core_DIR}/../../.." ABSOLUTE)
+        set(_offscreen "${_arp_qt_prefix}/plugins/platforms/qoffscreen.dll")
+        if(EXISTS "${_offscreen}")
+            install(FILES "${_offscreen}" DESTINATION bin/platforms)
+        else()
+            message(WARNING "没找到 Qt 的 offscreen 平台插件 ${_offscreen}，安装目录不能用 offscreen 跑 --check。")
+        endif()
+
         set(_wd_names)
         foreach(_t IN LISTS _products)
             list(APPEND _wd_names "${_t}.exe")

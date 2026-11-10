@@ -6,18 +6,21 @@
 
 ## 依赖
 
-需要 CMake 3.16 或更新（`src/commcfg`、`src/scada` 写了 3.16；顶层最低仍是 3.5）、支持 C++11 的 g++，以及 Qt 5 的 Core、Widgets、Sql。
+需要 CMake 3.16 或更新（`src/commcfg`、`src/scada` 写了 3.16；顶层最低仍是 3.5）。安装规则（`cmake/products.cmake`）用 `cmake_language(DEFER)`，需要 CMake 3.19；更低版本配置时给一条警告并跳过安装规则，构建不受影响。
 
-Debian/Ubuntu：
+还需要支持 C++11 的 g++（Linux）或 Visual Studio 2022 的 C++ 工具集（Windows），以及 Qt 5 的 Core、Gui、Widgets、Sql、Network、SerialPort。
+
+Debian/Ubuntu（与 CI 相同的包）：
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y build-essential cmake qtbase5-dev
+sudo apt-get install -y build-essential cmake qtbase5-dev libqt5network5-dev \
+  libqt5sql5-dev libqt5serialport5-dev qttools5-dev-tools
 ```
 
-`qtbase5-dev` 提供 Core、Widgets 和 Sql。本目录在 `qt/`。
+本目录在 `qt/`。
 
-## 一次配置整个 qt 树
+## 一次配置整个 qt 树（Linux）
 
 在 `qt/` 下。本沙箱的 `/usr/bin/c++` 指向 Clang，链接时找不到 `libstdc++`，所以指定 `g++`：
 
@@ -39,15 +42,24 @@ cmake --build build
 
 使用 Ninja 时加上 `-G Ninja`，构建命令仍然是 `cmake --build build`。
 
-顶层 `arp3000` 只链接 `Qt5::Core`，用来确认 C++11 锁定。Widgets 模块在各自的 `CMakeLists.txt` 里 `find_package(Qt5 REQUIRED COMPONENTS Widgets)`。有对应 `CMakeLists.txt` 的目录才会被 `add_subdirectory`。
+也可以用脚本，缺省构建目录是 `qt/build-linux`（已被 gitignore）：
 
-配置成功后，Widgets 壳在：
+```bash
+sh qt/tools/build-linux.sh                 # 整树
+sh qt/tools/build-linux.sh qt/build-linux arp_db_mysql   # 指定目录和目标
+```
+
+环境变量：`ARP_QT_DIR`（可选，Qt 5 前缀，其下有 `lib/cmake/Qt5`；系统包能找到时不设）、`ARP_CXX`（可选，缺省 `g++`）。
+
+顶层 `arp_arp3000_cxx11_check` 只链接 `Qt5::Core`，用来确认 C++11 锁定。Widgets 模块在各自的 `CMakeLists.txt` 里 `find_package(Qt5 REQUIRED COMPONENTS Widgets)`。有对应 `CMakeLists.txt` 的目录才会被 `add_subdirectory`。
+
+配置成功后，产品程序（当前是维护配置壳）在：
 
 ```bash
 ./build/src/studio/arp_studio_main
 ```
 
-`arp3000` 在 `./build/arp3000`。它打印两行后退出：
+顶层的自检程序 `arp_arp3000_cxx11_check` 在 `./build/arp_arp3000_cxx11_check`（Windows 上是 `.exe`）。它打印两行后退出，`--help`、`--version` 输出到 stdout 并返回 0，未知选项输出到 stderr 并返回 2：
 
 ```text
 arp3000
@@ -55,6 +67,100 @@ C++11
 ```
 
 顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
+
+## Windows（MSVC）
+
+环境：Visual Studio 2022（C++ 工具集）、Qt 5.15.2 msvc2019_64、CMake 3.19 或更新、Ninja。两个环境变量只在本机 shell 里给，值不进仓库：
+
+- `ARP_QT_DIR`：Qt 5 msvc2019_64 前缀，其下有 `lib\cmake\Qt5`。
+- `ARP_VCVARS`：`vcvars64.bat` 的完整路径。
+
+```bat
+set ARP_QT_DIR=<Qt 5 msvc2019_64 前缀>
+set ARP_VCVARS=<vcvars64.bat 完整路径>
+qt\tools\build-msvc.bat
+```
+
+脚本都在 `qt\tools\`，都从 `qt\` 顶层配置，缺省构建目录 `qt\build-msvc`（已被 gitignore）：
+
+| 脚本 | 用途 |
+| --- | --- |
+| `build-msvc.bat [构建目录] [目标 ...]` | 配置（Ninja，Release）并构建，`-k 0` 出错后继续 |
+| `test-msvc.bat [构建目录] [ctest 参数 ...]` | 把 Qt bin 放进 PATH，设 `QT_QPA_PLATFORM=offscreen`，在构建目录跑 `ctest --output-on-failure`，返回 ctest 的退出码 |
+| `run-msvc.bat <exe> [参数 ...]` | 把 Qt bin 放进 PATH 后运行一个程序 |
+| `package-msvc.bat [暂存目录] [构建目录]` | 构建整树，`cmake --install` 到暂存目录（缺省 `qt\build-msvc\stage`），再用只含暂存目录 bin 的 PATH 运行 `arp_studio_main --check` |
+
+运行程序（自动把 Qt bin 放进 PATH；无界面自检先 `set QT_QPA_PLATFORM=offscreen`）：
+
+```bat
+qt\tools\run-msvc.bat qt\build-msvc\src\protocol\arp_protocol_sim_smoke.exe
+```
+
+只编某几个目标，例如协议模拟：
+
+```bat
+qt\tools\build-msvc.bat qt\build-msvc arp_protocol arp_protocol_sim_smoke
+```
+
+### MSVC 与 C++11
+
+MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 `/std`，MSVC 缺省就是 C++14）。源码仍按 C++11 写，C++11 的锁定以 g++ 为准：
+
+- `cmake/cxx11.cmake` 只放 C++11 三项（`CMAKE_CXX_STANDARD`、`REQUIRED`、`EXTENSIONS OFF`），在 `project()` 之前 `include`。
+- `cmake/compiler_flags.cmake` 放编译器选项，在 `project()` 之后 `include`：MSVC 加 `/utf-8`（源码和 `tr()` 串是 UTF-8）；GCC/Clang 加 `-Wall -Wextra`，并用 `-include cmake/cxx11_check.h` 检查 `__cplusplus == 201103L`。这个检查只给 GCC/Clang，MSVC 的 `__cplusplus` 不会报 `201103L`。
+- `src/main.cpp` 在 MSVC 上不做 `static_assert`，因为 MSVC 的 `__cplusplus` 不等于 C++11；模块里的版本守卫在 MSVC 上只拒绝 C++17 及以上。
+
+总是从 `qt/` 顶层配置构建，不要单独 `cmake -S src/xxx`：单独配置拿不到全树的 `/utf-8` 等设置。
+
+## 测试（CTest）
+
+顶层 `ARP_BUILD_TESTS`（缺省 ON）打开 `enable_testing()`。各模块的自检程序在模块自己的 `CMakeLists.txt` 里注册，用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，`add_test(NAME <模块>_<内容> ...)`。顶层自己注册：
+
+- `arp3000_cxx11`：运行 `arp_arp3000_cxx11_check`，`PASS_REGULAR_EXPRESSION` 核对输出含 `C++11`。
+
+运行：
+
+```bash
+sh qt/tools/test-linux.sh                    # 缺省 qt/build-linux
+sh qt/tools/test-linux.sh qt/build-linux -R protocol -V
+```
+
+```bat
+qt\tools\test-msvc.bat
+qt\tools\test-msvc.bat qt\build-msvc -R protocol -V
+```
+
+两个脚本都先设 `QT_QPA_PLATFORM=offscreen`，只跑测试不构建，构建目录里没有 `CTestTestfile.cmake` 时返回 2。有界面的自检用 `--check`，并且必须自己退出，不能停在事件循环里。
+
+## 安装与打包
+
+安装布局由 `cmake/products.cmake` 集中决定，`cmake --install <构建目录> --prefix <安装目录>`：
+
+| 安装目录 | 内容 |
+| --- | --- |
+| `bin/` | 产品程序（`arp_studio_main`，以及入树后的 `arp_client`）；运行时用 QLibrary 按名加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`，以及入树后的 `arp_db_sqlite`，与程序同目录 |
+| `bin/i18n/` | `qt/i18n/*.qm`。`StudioI18n` 先找可执行文件旁的 `i18n`，与 `qt/i18n/README.md` 一致 |
+| `conf/` | `database.ini.example`，取 `qt/src/operate/db/` 那一份（`arp_db` 的主样例） |
+| `share/arp3000/db/<方言>/` | `db/ghlxagc-scada/<方言>/01_schema.sql`；`share/arp3000/db/README.md` |
+
+产品清单是 `ARP_PRODUCT_TARGETS`，驱动清单是 `ARP_DRIVER_TARGETS`，都用 `if(TARGET)` 判断：目标还没入树就跳过，不报错。清单里出现 `_demo` 或 `_check` 结尾的名字会直接报错，演示和自检不安装。
+
+安装段在整个 `qt/` 配置结束时才计算（`cmake_language(DEFER)`），所以模块分道在 `CMakeLists.txt` 末尾追加的 `add_subdirectory` 块也会被看见。
+
+Windows 上安装后会在安装目录的 `bin` 里运行 `windeployqt`，让 Qt 运行库、平台插件和 Sql 驱动插件就位，安装目录可以直接运行。`windeployqt.exe` 在 Qt 5 前缀的 `bin` 里找，找不到给一条警告，安装目录不带 Qt 运行库。
+
+Windows 打包：
+
+```bat
+qt\tools\package-msvc.bat
+qt\tools\package-msvc.bat D:\stage-out qt\build-msvc
+```
+
+第一条用缺省暂存目录 `qt\build-msvc\stage`。脚本依次：构建整树、安装到暂存目录、用 PATH 只含暂存目录 `bin` 的环境运行 `arp_studio_main.exe --check`（offscreen），返回它的退出码。这样能证明安装结果不靠构建目录和 Qt 的 PATH 也能跑。
+
+## 演示开关
+
+`-DARP_BUILD_DEMOS=OFF` 表示不编入各模块的演示程序（`arp_*_demo`、演示窗口、编辑器等）。顶层只声明这个开关，各模块目录读取它决定是否创建演示目标；开关接入哪些模块由各分道完成，未接入前 `OFF` 不会减少目标。产品安装本来就不含演示，与这个开关无关。
 
 ## Widgets 演示目标
 
@@ -91,19 +197,18 @@ cmake -S . -B build -DCMAKE_CXX_COMPILER=g++ -DARP_PROTO_PAGE_DEMO=ON
 cmake --build build --target arp_proto_page_demo
 ```
 
-## C++11
+## 编码与规范检查
 
-语言标准在 `cmake/cxx11.cmake`，顶层在 `project()` 之前 `include`。全树锁定 ISO C++11：
+源码、脚本、SQL、文档、`.ts`：UTF-8 无 BOM、LF 换行；`.bat` 用 CRLF。跨平台文本转换只走 `arp/core/text.h`，不用 `fromLocal8Bit` / `toLocal8Bit`、`QTextCodec`、`MultiByteToWideChar`；`QTextStream` 构造后要 `setCodec("UTF-8")`。
 
-| 变量 | 值 |
-| --- | --- |
-| `CMAKE_CXX_STANDARD` | `11` |
-| `CMAKE_CXX_STANDARD_REQUIRED` | `ON` |
-| `CMAKE_CXX_EXTENSIONS` | `OFF` |
+只读检查，不改任何文件：
 
-这三项是普通 `set`，配置阶段优先于命令行 `-D`，因此不会被抬到 C++14/17，也不会变成 `gnu++11`。源码保持 C++11：可以用 `nullptr`、`override`、`auto`、范围 for、`enum class`、`std::unique_ptr`（用 `reset(new T)` 创建）。不要使用 `std::make_unique`、`std::optional`、`std::variant`、`std::string_view`、结构化绑定。
+```bash
+python3 qt/tools/check-conventions.py                 # 扫描 qt/src、qt/cmake、qt/tools、qt/tests 和 qt/CMakeLists.txt
+python3 qt/tools/check-conventions.py qt/src/protocol  # 只查指定目录
+```
 
-`src/main.cpp` 用 `static_assert` 确认 `__cplusplus` 落在 C++11。
+它检查 CMake 目标是否以 `arp_` 开头、头文件守卫是否以 `ARP_` 开头、`#pragma once`、全局命名空间里的类、文件名是否 snake_case、`.qss` 与 `setStyleSheet`，以及编码（BOM、非 UTF-8、换行）、跨编码 API 和 `QTextStream` 的 `setCodec`。输出按模块汇总，有问题返回 1。换行的判断以 git 索引为准，所以 Windows 上 `core.autocrlf` 检出的 CRLF 不算问题。
 
 ## 数据库口令
 
@@ -122,6 +227,20 @@ export ARP_DB_PASSWORD
 ```
 
 该命令只声明变量名。口令由操作者在 shell 里另行提供。
+
+## C++11
+
+语言标准在 `cmake/cxx11.cmake`，顶层在 `project()` 之前 `include`。全树锁定 ISO C++11：
+
+| 变量 | 值 |
+| --- | --- |
+| `CMAKE_CXX_STANDARD` | `11` |
+| `CMAKE_CXX_STANDARD_REQUIRED` | `ON` |
+| `CMAKE_CXX_EXTENSIONS` | `OFF` |
+
+这三项是普通 `set`，配置阶段优先于命令行 `-D`，因此不会被抬到 C++14/17，也不会变成 `gnu++11`。源码保持 C++11：可以用 `nullptr`、`override`、`auto`、范围 for、`enum class`、`std::unique_ptr`（用 `reset(new T)` 创建）。不要使用 `std::make_unique`、`std::optional`、`std::variant`、`std::string_view`、结构化绑定。
+
+`src/main.cpp` 在 GCC/Clang 上用 `static_assert` 确认 `__cplusplus` 落在 C++11；MSVC 见上一节。
 
 ## 执行 MySQL 结构脚本
 

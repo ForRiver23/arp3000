@@ -1,0 +1,31 @@
+#!/bin/sh
+# 在 Linux 上用 g++ 配置并构建整个 qt 树（C++11，Qt 5）。
+# 用法：qt/tools/build-linux.sh [构建目录] [目标 ...]
+# 缺省构建目录是 qt/build-linux（被 .gitignore 的 qt/build-*/ 忽略）。
+# 环境变量（都可不设）：
+#   ARP_QT_DIR  Qt 5 前缀，其下应有 lib/cmake/Qt5。系统包能找到时不设。
+#   ARP_CXX     C++ 编译器，缺省 g++。
+# 总是从 qt/ 顶层配置，不要单独 cmake -S src/xxx。
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+qt_root=$(cd "$here/.." && pwd)
+
+build="$qt_root/build-linux"
+if [ $# -gt 0 ]; then
+    build=$1
+    shift
+fi
+cxx=${ARP_CXX:-g++}
+
+if [ -n "${ARP_QT_DIR:-}" ]; then
+    cmake -S "$qt_root" -B "$build" -DCMAKE_CXX_COMPILER="$cxx" -DCMAKE_PREFIX_PATH="$ARP_QT_DIR"
+else
+    cmake -S "$qt_root" -B "$build" -DCMAKE_CXX_COMPILER="$cxx"
+fi
+
+if [ $# -eq 0 ]; then
+    cmake --build "$build" --parallel
+else
+    cmake --build "$build" --parallel --target "$@"
+fi
