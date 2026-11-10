@@ -43,6 +43,7 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 **命名**：
 - 命名空间 `arp::<模块>`，模块名与目录名一致（`arp::front`、`arp::rtdb`、`arp::ui`）。不放全局命名空间，不另起 `draw_style`、`run_palette` 之类顶层命名空间。
 - 类型（类、结构、枚举、typedef）`PascalCase`；函数、方法、局部变量、参数 `camelCase`。
+- **不重复 arp 前缀**：命名空间 `arp::` 和目录 `arp/<模块>/` 已经表明归属，C++ 类型名和文件名不再加 `Arp` / `arp_`（`arp::db::Database`，不写 `arp::db::ArpDb`；`include/arp/db/database.h`，不写 `arp_db.h`）。只在没有命名空间的层面保留前缀：CMake 目标 `arp_*`（目标名全局平铺，也是可执行文件名）、宏和头文件守卫 `ARP_*`、C ABI 的类型和函数（`ArpDbApi`、`arp_db_*`）。表名本身带 ARP 的（`ARPSET`）按表名走。
 - 成员变量 `m_camelCase`；结构体里的公开数据字段不加前缀。
 - **对应数据库列的字段保持原列名大写**（`YXSIGNALID`、`CURRENTTIMETAG`），不改写成 camelCase。
 - 常量 `kPascalCase`（`static const` / `constexpr`）。枚举优先 `enum class Xxx { Aaa, Bbb }`；要按整数存进数据库列的用普通 `enum`，值带类型名前缀（`RoleMaster`）。
