@@ -142,3 +142,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/config/CMakeLists.txt)
     add_subdirectory(src/config)
 endif()
+
+# 历史存储进程依赖 arp_config、arp_rtdb、arp_scada_run、arp_db，放在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hisstore/CMakeLists.txt)
+    add_subdirectory(src/hisstore)
+endif()

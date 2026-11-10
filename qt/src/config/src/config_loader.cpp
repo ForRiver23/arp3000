@@ -220,7 +220,13 @@ bool ConfigLoader::load(arp::ArpDb &db, ConfigSnapshot *out, QString *error) con
         && loadControls(db, &out->controls, error)
         && loadPowers(db, &out->powers, error)
         && loadPorts(db, &out->ports, error)
-        && loadSections(db, &out->sections, error);
+        && loadSections(db, &out->sections, error)
+        && loadDayStores(db, &out->dayStores, error);
+}
+
+bool ConfigLoader::loadDayStores(arp::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
+                                 QString *error) const {
+    return loadTable(db, htDayStoreSpec(), out, error);
 }
 
 bool ConfigLoader::loadSites(arp::ArpDb &db, QList<ConfigRow<arp::CFGSITE>> *out,

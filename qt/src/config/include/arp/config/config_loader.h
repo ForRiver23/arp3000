@@ -34,6 +34,9 @@ public:
                    QString *error) const;
     bool loadSections(arp::ArpDb &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,
                       QString *error) const;
+    /* 历史存储登记（HTDAYSTORE）。按主键 ID 升序。 */
+    bool loadDayStores(arp::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
+                       QString *error) const;
 };
 
 } // namespace config

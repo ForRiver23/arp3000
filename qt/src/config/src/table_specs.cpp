@@ -501,5 +501,26 @@ TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec() {
     return spec;
 }
 
+// 表 HTDAYSTORE，主键 ID。
+TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec() {
+    TableSpec<arp::acquire::HTDAYSTORE> spec;
+    spec.tableName = "HTDAYSTORE";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::HTDAYSTORE::ID},
+        {"SIGTYPE", &arp::acquire::HTDAYSTORE::SIGTYPE},
+        {"SIGID", &arp::acquire::HTDAYSTORE::SIGID},
+        {"STOREMODE", &arp::acquire::HTDAYSTORE::STOREMODE},
+        {"STOREPERIOD", &arp::acquire::HTDAYSTORE::STOREPERIOD}
+    };
+    spec.texts = {
+        {"SIGNAME", &arp::acquire::HTDAYSTORE::SIGNAME},
+        {"SITENAME", &arp::acquire::HTDAYSTORE::SITENAME},
+        {"BAYNAME", &arp::acquire::HTDAYSTORE::BAYNAME},
+        {"EQUIPNAME", &arp::acquire::HTDAYSTORE::EQUIPNAME}
+    };
+    return spec;
+}
+
 } // namespace config
 } // namespace arp
