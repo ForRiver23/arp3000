@@ -22,6 +22,10 @@ public:
     rtdb::WriteStatus writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
                                std::int64_t timeMs);
 
+    // 遥控结果：CTRLSIGNALID、controlStep、resultCode（取值见 scada 的 records.h）、时间。
+    rtdb::WriteStatus writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
+                                         std::int64_t resultCode, std::int64_t timeMs);
+
     // 被拒绝（队列满、库未附着等）的写入次数。
     int rejectedCount() const;
 

@@ -38,6 +38,17 @@ rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std:
     return recordStatus(m_db->writeSoe(soe));
 }
 
+rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
+                                               std::int64_t resultCode, std::int64_t timeMs)
+{
+    rtdb::ControlResult result;
+    result.CTRLSIGNALID = ctrlSignalId;
+    result.controlStep = controlStep;
+    result.resultCode = resultCode;
+    result.CURRENTTIMETAG = timeMs;
+    return recordStatus(m_db->writeControlResult(result));
+}
+
 int RtdbSink::rejectedCount() const
 {
     return m_rejected;

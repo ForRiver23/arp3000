@@ -31,7 +31,6 @@ add_library(arp_front_io STATIC
     include/arp/front/modbus_tcp_port_channel.h
     include/arp/front/front_runtime.h
     include/arp/front/config_port_source.h
-    include/arp/front/control_codes.h
     include/arp/front/control_dispatcher.h
     src/byte_transport.cpp
     src/tcp_client_transport.cpp
@@ -62,6 +61,7 @@ target_link_libraries(arp_front_io
         arp_protocol
         arp_rtdb
         arp_config
+        arp_scada_run
         Qt5::Core
         Qt5::Network
         Qt5::SerialPort

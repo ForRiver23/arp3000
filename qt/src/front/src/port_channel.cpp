@@ -118,8 +118,12 @@ const ControlBinding* PortChannel::findControl(qint64 ctrlSignalId) const {
     return nullptr;
 }
 
-void PortChannel::reportControl(qint64 ctrlSignalId, int operType, int result) {
-    emit controlFinished(ctrlSignalId, operType, result);
+void PortChannel::reportControl(qint64 ctrlSignalId, int controlStep, int result) {
+    emit controlFinished(ctrlSignalId, controlStep, result);
+    if (m_sink != nullptr) {
+        m_sink->writeControlResult(ctrlSignalId, controlStep, result,
+                                   QDateTime::currentMSecsSinceEpoch());
+    }
 }
 
 const PortConfig& PortChannel::portConfig() const
