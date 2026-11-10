@@ -194,32 +194,55 @@ bool apiComplete(const ArpDbApi *api) {
         && api->last_error != 0;
 }
 
-/* 按行切脚本：跳过空行和 -- 注释，语句以行末分号结束。一行不允许放两条语句。 */
+/*
+ * 切脚本：语句以不在单引号里的分号结束。单引号内的分号原样保留，'' 是引号转义。
+ * 行首的 -- 是注释（不在引号里时）。一行可以有多条语句。引号没闭合或末尾缺分号都报错。
+ */
 bool splitScript(const QString &path, QStringList *statements, QString *errorMessage) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         return setError(errorMessage, QString::fromUtf8("无法读取脚本: %1").arg(path));
     }
     const QString text = QString::fromUtf8(file.readAll());
-    const QStringList lines = text.split(QLatin1Char('\n'));
+    const int size = text.size();
     QString current;
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString line = lines.at(i).trimmed();
-        if (line.isEmpty() || line.startsWith(QLatin1String("--"))) {
+    bool inQuote = false;
+    bool lineHead = true;
+    for (int i = 0; i < size; ++i) {
+        const QChar c = text.at(i);
+        if (!inQuote && lineHead && c == QLatin1Char('-') && i + 1 < size
+            && text.at(i + 1) == QLatin1Char('-')) {
+            while (i + 1 < size && text.at(i + 1) != QLatin1Char('\n')) {
+                ++i;
+            }
             continue;
         }
-        const bool ends = line.endsWith(QLatin1Char(';'));
-        const QString body = ends ? line.left(line.size() - 1) : line;
-        if (body.contains(QLatin1Char(';'))) {
-            return setError(errorMessage, QString::fromUtf8("脚本第 %1 行有多条语句").arg(i + 1));
+        if (c == QLatin1Char('\n')) {
+            current += inQuote ? c : QLatin1Char(' ');
+            lineHead = true;
+            continue;
         }
-        if (ends) {
-            current += body;
+        if (c == QLatin1Char('\'')) {
+            if (inQuote && i + 1 < size && text.at(i + 1) == QLatin1Char('\'')) {
+                current += QLatin1String("''");
+                ++i;
+                lineHead = false;
+                continue;
+            }
+            inQuote = !inQuote;
+        } else if (!inQuote && c == QLatin1Char(';')) {
             statements->append(current.trimmed());
             current.clear();
-        } else {
-            current += body + QLatin1Char(' ');
+            lineHead = true;
+            continue;
         }
+        if (!c.isSpace()) {
+            lineHead = false;
+        }
+        current += c;
+    }
+    if (inQuote) {
+        return setError(errorMessage, QString::fromUtf8("脚本里有没闭合的单引号"));
     }
     if (!current.trimmed().isEmpty()) {
         return setError(errorMessage, QString::fromUtf8("脚本末尾语句缺少分号"));

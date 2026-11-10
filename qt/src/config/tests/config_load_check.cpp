@@ -470,6 +470,41 @@ bool checkDecisionColumns(arp::db::Database &db, QString *error) {
         && expectInt(yc->row.ALARMFLASHFLAG, 1, "遥测 ALARMFLASHFLAG", error);
 }
 
+/*
+ * 脚本切分：引号里的分号要原样保留，'' 是转义的引号，多行字符串里的分号也一样。
+ * 写一个临时脚本，经 execScript 执行，再从 SYMBOLGRPPOLICYINFO 装载回来核对 REMARK。
+ */
+bool checkSemicolonScript(arp::db::Database &db, const QString &scriptPath, QString *error) {
+    QFile file(scriptPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        *error = QStringLiteral("无法写入临时脚本");
+        return false;
+    }
+    file.write(QString::fromUtf8(
+                   "-- 合成脚本：引号里的分号和转义的引号要原样保留。\n"
+                   "INSERT INTO \"SYMBOLGRPPOLICYINFO\" (\"ID\", \"GRPID\", \"POLID\", \"REMARK\") "
+                   "VALUES (2, 1, 8, 'P;08 ''x''');\n"
+                   "INSERT INTO \"SYMBOLGRPPOLICYINFO\" (\"ID\", \"GRPID\", \"POLID\", \"REMARK\") "
+                   "VALUES (3, 1, 9, 'line one;\n"
+                   "line two');\n").toUtf8());
+    file.close();
+    int statements = 0;
+    if (!db.execScript(scriptPath, &statements, error)) {
+        return false;
+    }
+    if (!expectInt(statements, 2, "脚本语句数", error)) {
+        return false;
+    }
+    ConfigLoader loader;
+    QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> rows;
+    if (!loader.loadSymbolPolicies(db, &rows, error)) {
+        return false;
+    }
+    return expectInt(rows.size(), 3, "策略行数", error)
+        && expectText(rows.at(1).row.REMARK, QString::fromUtf8("P;08 'x'"), "引号里的分号", error)
+        && expectText(rows.at(2).row.REMARK, QString::fromUtf8("line one;\nline two"), "多行字符串里的分号", error);
+}
+
 } // namespace
 
 int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
@@ -509,7 +544,8 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
         || !checkSysInfo(snapshot, &error) || !checkRuntimeTables(snapshot, &error)
         || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
-        || !checkDecisionColumns(db, &error)) {
+        || !checkDecisionColumns(db, &error)
+        || !checkSemicolonScript(db, QDir(tempDir.path()).filePath(QStringLiteral("semicolon.sql")), &error)) {
         return fail(error);
     }
     db.close();
