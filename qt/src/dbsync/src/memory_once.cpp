@@ -1,5 +1,6 @@
 #include "arp/dbsync/memory_channel.h"
 #include "arp/dbsync/sync_engine.h"
+#include "arp/core/cli.h"
 
 #include <iostream>
 
@@ -483,8 +484,13 @@ void rejectOversize(Check* check)
 
 } // namespace
 
-int main()
+int main(int argc, char *argv[])
 {
+    arp::core::Cli cli("arp_dbsync_memory_check", "用法：arp_dbsync_memory_check [选项]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
     Check check;
     catchUp(&check);
     runtimeStatusWins(&check);

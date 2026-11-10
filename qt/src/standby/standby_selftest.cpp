@@ -1,4 +1,5 @@
 #include "standby_machine.h"
+#include "arp/core/cli.h"
 
 #include <QCoreApplication>
 #include <QString>
@@ -552,6 +553,11 @@ bool runCase(const char *name, bool (*fn)())
 
 int main(int argc, char **argv)
 {
+    arp::core::Cli cli("arp_standby_selftest_check", "用法：arp_standby_selftest_check [选项]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
     QCoreApplication app(argc, argv);
     (void)app;
     int failed = 0;

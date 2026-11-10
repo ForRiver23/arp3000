@@ -42,7 +42,7 @@ target_compile_options(arp_scada_run PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   enable_testing()
   add_executable(arp_scada_run_check tests/run_tests.cpp)
-  target_link_libraries(arp_scada_run_check PRIVATE arp_scada_run)
+  target_link_libraries(arp_scada_run_check PRIVATE arp_scada_run arp_core)
   set_target_properties(arp_scada_run_check PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON

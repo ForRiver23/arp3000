@@ -45,6 +45,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_standby_selftest_check
         PRIVATE
             arp_standby
+            arp_core
     )
 
     set_target_properties(arp_standby_selftest_check PROPERTIES

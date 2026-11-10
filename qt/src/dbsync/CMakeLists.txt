@@ -38,7 +38,7 @@ endif()
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_dbsync_memory_check src/memory_once.cpp)
-    target_link_libraries(arp_dbsync_memory_check PRIVATE arp_dbsync)
+    target_link_libraries(arp_dbsync_memory_check PRIVATE arp_dbsync arp_core)
     set_target_properties(arp_dbsync_memory_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
