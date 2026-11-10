@@ -30,10 +30,12 @@ add_library(arp_realtime STATIC
     realtime_page.cpp
     realtime_self_check.h
     realtime_self_check.cpp
+    src/live_data_source.cpp
 )
 
 target_include_directories(arp_realtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_compile_options(arp_realtime PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
@@ -44,6 +46,7 @@ set_target_properties(arp_realtime PROPERTIES
     AUTOMOC ON
 )
 target_link_libraries(arp_realtime PUBLIC Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_realtime PRIVATE arp_rtdb)
 
 add_executable(arp_realtime_demo
     demo/main.cpp
@@ -68,4 +71,20 @@ if(ARP_BUILD_TESTS)
     add_test(NAME realtime_check COMMAND arp_realtime_demo --check)
     set_tests_properties(realtime_check PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=${ARP_REALTIME_CHECK_PLATFORM}")
+endif()
+
+# 数据源自检：内存实现 + 实时库实现。实时库一侧由子进程 arp_rtdbmng 建段，本进程附着后写入、读回。
+add_executable(arp_realtime_live_check tests/live_data_source_check.cpp)
+target_compile_options(arp_realtime_live_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+set_target_properties(arp_realtime_live_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(arp_realtime_live_check PRIVATE arp_realtime arp_rtdb Qt5::Core)
+add_dependencies(arp_realtime_live_check arp_rtdbmng)
+
+if(ARP_BUILD_TESTS)
+    add_test(NAME realtime_live COMMAND arp_realtime_live_check $<TARGET_FILE:arp_rtdbmng>)
+    set_tests_properties(realtime_live PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
