@@ -3,8 +3,8 @@
 
 #include "arp/config/config_row.h"
 
-#include "front_tables.h"
-#include "history_tables.h"
+#include "arp/acquire/front_tables.h"
+#include "arp/acquire/history_tables.h"
 #include "sysinfo_types.h"
 #include "arp/model/primary_equipment.h"
 #include "arp/model/signal_calc.h"

@@ -1,4 +1,4 @@
-#include "acquire_tables.h"
+#include "arp/acquire/acquire_tables.h"
 
 namespace arp {
 namespace acquire {
