@@ -34,12 +34,12 @@ class AlarmFeed {
 public:
     virtual ~AlarmFeed();
 
-    /* 取上次之后的新事件，按各表的 LOCALID 增量。 */
+    /* 取上次之后的新事件，按各表的增量游标（LOCALID 或 ID）。 */
     virtual QList<AlarmEvent> poll() = 0;
 };
 
-/* 从 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG 增量读取。
- * COS 确认写确认队列（与主接线图的单击确认走同一条路）。 */
+/* 从事件表增量读取：COS、SOE、越限、操作记录、保护事件、VQC、系统错误、五防操作票。
+ * 只有 COS 写确认回去（确认队列）；其它表只改告警模型，不写回。 */
 class DbAlarmFeed : public AlarmFeed {
 public:
     /* signalTypeByYx 为 RTDIGITAL.ALARMSIGNALTYPE 的映射，没有键的遥信视为空值。 */
@@ -48,7 +48,7 @@ public:
 
     QList<AlarmEvent> poll() override;
 
-    /* 确认一条 COS：写确认队列。localId 是 HTCOSLOG.LOCALID（即事件的 id 去掉表标记后的值）。 */
+    /* 确认一条 COS：写确认队列。eventId 是 poll 给出的事件 id；非 COS 或未知返回 false。 */
     bool acknowledgeCos(qint64 eventId, const QString &person);
 
 private:
@@ -57,6 +57,15 @@ private:
         qint64 timeTag;
     };
 
+    void pollCos(QList<AlarmEvent> *out);
+    void pollSoe(QList<AlarmEvent> *out);
+    void pollBreakLimit(QList<AlarmEvent> *out);
+    void pollOperation(QList<AlarmEvent> *out);
+    void pollProtection(QList<AlarmEvent> *out);
+    void pollVqc(QList<AlarmEvent> *out);
+    void pollSysError(QList<AlarmEvent> *out);
+    void pollTickets(QList<AlarmEvent> *out);
+
     arp::db::ArpDb *m_db;
     QHash<qint64, int> m_signalTypes;
     arp::realtime::LiveDataSource *m_ackSource;
@@ -64,6 +73,11 @@ private:
     qint64 m_lastSoe;
     qint64 m_lastBreakLimit;
     qint64 m_lastOperation;
+    qint64 m_lastProtection;
+    qint64 m_lastVqc;
+    qint64 m_lastSysError;
+    qint64 m_lastExecTicket;
+    qint64 m_lastHistTicket;
     QHash<qint64, CosRef> m_cos;
 };
 

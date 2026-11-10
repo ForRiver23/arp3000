@@ -48,6 +48,8 @@ struct RuntimeCatalog {
     QHash<QString, qint64> tagPointByElement;
     /* 本画面的挂牌标志。图元的挂牌位置与标志坐标重合（容差 0.5）即挂牌，不依赖遥信点。 */
     QList<TagMark> tagMarks;
+    /* RTDIGITAL.ALARMSIGNALTYPE：遥信的告警信号类型（事故、预告、告知）。没有键即空值，只进 COS。 */
+    QHash<qint64, int> alarmSignalTypeByYx;
 };
 
 enum class RuntimeKind {

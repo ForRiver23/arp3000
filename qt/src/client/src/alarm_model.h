@@ -71,6 +71,9 @@ public:
 
     void ackRow(int row);
     void ackAllVisible();
+    /* 按事件 id 找可见行，找不到返回 -1；idAtRow 反过来，越界返回 0。 */
+    int rowOfId(qint64 id) const;
+    qint64 idAtRow(int row) const;
 
     // 计数按分类；Overview 汇总全部。暂停期间待插入的事件也计入未确认。
     int unackedCount(AlarmCategory category) const;

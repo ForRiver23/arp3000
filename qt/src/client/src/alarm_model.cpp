@@ -185,7 +185,12 @@ void AlarmModel::sort(int column, Qt::SortOrder order)
 
 void AlarmModel::addEvent(AlarmEvent event)
 {
-    event.id = m_nextId++;
+    /* 调用方给了 id 就保留（告警流用表的 LOCALID 派生，便于确认时找回），没给才由模型编号。 */
+    if (event.id == 0) {
+        event.id = m_nextId++;
+    } else if (event.id >= m_nextId) {
+        m_nextId = event.id + 1;
+    }
     if (m_paused) {
         m_pending.append(event);
         emit countsChanged();
@@ -221,6 +226,24 @@ void AlarmModel::setFilter(AlarmCategory category)
     rebuildVisible();
     endResetModel();
     emit countsChanged();
+}
+
+int AlarmModel::rowOfId(qint64 id) const
+{
+    for (int row = 0; row < m_visible.size(); ++row) {
+        if (m_all.at(m_visible.at(row)).id == id) {
+            return row;
+        }
+    }
+    return -1;
+}
+
+qint64 AlarmModel::idAtRow(int row) const
+{
+    if (row < 0 || row >= m_visible.size()) {
+        return 0;
+    }
+    return m_all.at(m_visible.at(row)).id;
 }
 
 void AlarmModel::ackRow(int row)

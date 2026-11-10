@@ -1,0 +1,145 @@
+#include "alarm_feed.h"
+#include "alarm_model.h"
+
+#include "arp/realtime/live_data_source.h"
+#include "arp_db.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+namespace {
+
+QTextStream &errorStream()
+{
+    static QTextStream stream(stderr);
+    stream.setCodec("UTF-8");
+    return stream;
+}
+
+int failures = 0;
+
+void expect(bool condition, const QString &what)
+{
+    if (!condition) {
+        errorStream() << QStringLiteral("arp_client_alarm_check: 失败 ") << what << QStringLiteral("\n");
+        errorStream().flush();
+        ++failures;
+    }
+}
+
+/* 用 arp_db_sqlite 建临时库：先建库脚本，再执行告警合成夹具。 */
+bool buildDatabase(const QString &driver, const QString &schema, const QString &fixture,
+                   const QString &dir, arp::db::ArpDb *db, QString *error)
+{
+    const QString ini = dir + QStringLiteral("/alarm.ini");
+    const QString dbPath = dir + QStringLiteral("/alarm.sqlite");
+    QFile file(ini);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *error = QStringLiteral("无法写入临时配置");
+        return false;
+    }
+    file.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                   .arg(driver, dbPath).toUtf8());
+    file.close();
+    int statements = 0;
+    return db->loadFromIni(ini, error) && db->open(error)
+        && db->execScript(schema, &statements, error)
+        && db->execScript(fixture, &statements, error);
+}
+
+const arp::client::AlarmEvent *findEvent(const QList<arp::client::AlarmEvent> &events, qint64 id)
+{
+    for (int i = 0; i < events.size(); ++i) {
+        if (events.at(i).id == id) {
+            return &events.at(i);
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    if (args.size() < 4) {
+        expect(false, QStringLiteral("参数：驱动路径 建库脚本 告警夹具"));
+        return 1;
+    }
+    QTemporaryDir dir;
+    arp::db::ArpDb db;
+    QString error;
+    expect(dir.isValid(), QStringLiteral("临时目录"));
+    expect(buildDatabase(args.at(1), args.at(2), args.at(3), dir.path(), &db, &error),
+           QStringLiteral("建库与告警夹具：") + error);
+
+    /* 遥信 4 的告警信号类型为事故，归「事故」页签；遥信 27 没有类型，只进 COS。 */
+    QHash<qint64, int> signalTypes;
+    signalTypes.insert(4, arp::client::kSignalTypeAccident);
+    arp::realtime::MemoryLiveDataSource ackSource;
+    arp::realtime::LivePoint point;
+    point.value = 0.0;
+    point.timeTag = 1700000000000LL;
+    ackSource.setDigital(27, point);
+    arp::client::DbAlarmFeed feed(&db, signalTypes, &ackSource);
+
+    const QList<arp::client::AlarmEvent> first = feed.poll();
+    expect(first.size() == 10, QStringLiteral("第一次读到 10 条，实际 %1").arg(first.size()));
+    const arp::client::AlarmEvent *cosAccident = findEvent(first, 11);
+    const arp::client::AlarmEvent *cosPlain = findEvent(first, 21);
+    expect(cosAccident != nullptr && cosAccident->category == arp::client::AlarmCategory::Accident,
+           "COS 行的信号类型为事故时进「事故」页签");
+    expect(cosPlain != nullptr && cosPlain->category == arp::client::AlarmCategory::Cos,
+           "COS 行没有信号类型时只进 COS");
+    expect(findEvent(first, 12) != nullptr
+               && findEvent(first, 12)->category == arp::client::AlarmCategory::Soe, "SOE 进 SOE");
+    expect(findEvent(first, 13) != nullptr
+               && findEvent(first, 13)->category == arp::client::AlarmCategory::OverLimit, "越限进越限告警");
+    expect(findEvent(first, 14) != nullptr
+               && findEvent(first, 14)->category == arp::client::AlarmCategory::Operation, "操作记录进操作记录");
+    expect(findEvent(first, 15) != nullptr
+               && findEvent(first, 15)->category == arp::client::AlarmCategory::Protection, "保护事件进保护");
+    expect(findEvent(first, 16) != nullptr
+               && findEvent(first, 16)->category == arp::client::AlarmCategory::Vqc, "VQC 进 VQC");
+    expect(findEvent(first, 17) != nullptr
+               && findEvent(first, 17)->category == arp::client::AlarmCategory::SystemComm, "系统错误进系统通讯");
+    expect(findEvent(first, 18) != nullptr
+               && findEvent(first, 18)->category == arp::client::AlarmCategory::Wufang, "执行中的操作票进五防");
+    expect(findEvent(first, 19) != nullptr
+               && findEvent(first, 19)->category == arp::client::AlarmCategory::Wufang, "完成的操作票进五防");
+
+    /* 增量：第二次没有新行；插入一条 COS 后第三次只拿到它。 */
+    expect(feed.poll().isEmpty(), "没有新行时第二次为空");
+    expect(db.exec(QStringLiteral("INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"MSEC\", \"SITEID\", "
+                                  "\"FLAGACK\", \"YXID\", \"YXNAME\", \"STARTTIME\") VALUES (3, 0, 0, 1, 0, 27, "
+                                  "'5150 位置', '2026-11-10 09:01:00')"),
+                   &error),
+           QStringLiteral("插入新的 COS 行：") + error);
+    const QList<arp::client::AlarmEvent> third = feed.poll();
+    expect(third.size() == 1 && third.at(0).id == 31, "第三次只拿到新插入的那一行");
+
+    /* 确认：COS 写确认队列（这里是内存数据源记录的确认）；非 COS 不写回。 */
+    expect(feed.acknowledgeCos(31, QStringLiteral("值班员")), "COS 确认写入确认队列");
+    expect(!feed.acknowledgeCos(31, QStringLiteral("值班员")), "同一条 COS 不会重复确认");
+    expect(!feed.acknowledgeCos(12, QStringLiteral("值班员")), "SOE 不写确认队列");
+
+    /* 告警模型：事件 id 原样保留，用它能找回同一行。 */
+    arp::client::AlarmModel model;
+    model.addEvent(third.at(0));
+    expect(model.rowOfId(31) >= 0 && model.idAtRow(model.rowOfId(31)) == 31,
+           "告警模型按事件 id 找回同一行");
+
+    db.close();
+    if (failures != 0) {
+        return 1;
+    }
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("arp_client_alarm_check: 通过\n");
+    out.flush();
+    return 0;
+}

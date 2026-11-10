@@ -22,6 +22,11 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
         info.closedPointId = row.isNull(QStringLiteral("CLOSEPOINTID")) ? 0 : row.row.CLOSEPOINTID;
         info.openPointId = row.isNull(QStringLiteral("OPENPOINTID")) ? 0 : row.row.OPENPOINTID;
         catalog.digital.insert(row.row.YXSIGNALID, info);
+        /* ALARMSIGNALTYPE 可空；空值不进告警的三个页签。 */
+        if (!row.isNull(QStringLiteral("ALARMSIGNALTYPE"))) {
+            catalog.alarmSignalTypeByYx.insert(row.row.YXSIGNALID,
+                                               static_cast<int>(row.row.ALARMSIGNALTYPE));
+        }
     }
     for (int i = 0; i < snapshot.analogs.size(); ++i) {
         const arp::config::ConfigRow<arp::RTANALOG> &row = snapshot.analogs.at(i);
