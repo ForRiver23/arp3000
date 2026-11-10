@@ -27,7 +27,6 @@
 namespace {
 
 const char kProgramName[] = "arp_front";
-const char kProgramVersion[] = "0.1";
 
 // 帮助和版本按 UTF-8 写出。
 void printUtf8(FILE *stream, const QString &text)
@@ -55,8 +54,8 @@ int main(int argc, char *argv[])
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
 
-    arp::core::Cli cli(kProgramName, std::string(kProgramName) + " " + kProgramVersion,
-                       "用法：arp_front [选项]");
+    // 版本号取自统一版本来源 arp/core/version.h（Cli 两参数形式）。
+    arp::core::Cli cli(kProgramName, "用法：arp_front [选项]");
     cli.addOption("instance", true, "实时库实例名，必填。");
     cli.addOption("config", true, "本机配置文件（不用数据库时）。缺省 conf/front.ini。");
     cli.addOption("db", true, "arp_db 配置文件。给出时端口配置从数据库装载。");

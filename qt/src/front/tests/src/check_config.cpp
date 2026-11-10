@@ -80,7 +80,7 @@ void writeStderrLine(const QString& text)
 
 bool parseCheckArguments(const char *program, const char *usage, int *exitCode)
 {
-    arp::core::Cli cli(program, std::string(program) + " 0.1", usage);
+    arp::core::Cli cli(program, usage);
     std::vector<std::string> args;
     const QStringList qtArgs = QCoreApplication::arguments();
     for (int i = 0; i < qtArgs.size(); ++i) {

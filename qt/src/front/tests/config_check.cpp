@@ -206,7 +206,7 @@ int main(int argc, char *argv[])
 {
     arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
-    arp::core::Cli cli("arp_front_config_check", "arp_front_config_check 0.1", "用法：arp_front_config_check [选项]");
+    arp::core::Cli cli("arp_front_config_check", "用法：arp_front_config_check [选项]");
     std::vector<std::string> args;
     const QStringList qtArgs = QCoreApplication::arguments();
     for (int i = 0; i < qtArgs.size(); ++i) {
