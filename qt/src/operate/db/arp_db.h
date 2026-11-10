@@ -9,6 +9,7 @@
  * driver 只作为配置记录，不参与选择库，也不传给 open。
  * 再次 loadFromIni 只有在新库加载成功后才替换当前会话。
  * 口令在 open 时从 password_env 命名的环境变量读取，不写入口令值。
+ * password_env 不写或为空时口令是空串，供不用口令的库（SQLite）使用；写了名字而变量未设置则报错。
  * 调用 open 之前需要已经创建 QCoreApplication。
  * 本类不是线程安全的。
  */
@@ -49,6 +50,8 @@ public:
     bool isOpen() const;
 
     bool exec(const QString &sql, QString *errorMessage);
+    /* 逐条执行一个脚本文件。每条语句以行末分号结束，空行和 -- 注释跳过。statementCount 可为空。 */
+    bool execScript(const QString &path, int *statementCount, QString *errorMessage);
     bool query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage);
 
     QString driver() const;
