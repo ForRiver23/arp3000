@@ -5,7 +5,6 @@
 #include "arp/front/modbus_rtu_front_driver.h"
 #include "arp/front/rtdb_sink.h"
 #include "arp/protocol/modbus_rtu_session.h"
-#include "arp/protocol/modbus_rtu_session.h"
 
 #include <QtCore/QDateTime>
 
