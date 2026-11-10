@@ -36,9 +36,9 @@
 ### M2 接口打通
 
 - ✅ L3-2 配置装载库 `arp_config`：经 `arp_db` C ABI 把厂站、间隔、设备、装置、四遥、端口表装成 `arp_model` 结构。
-- **L3-3 历史存储进程 `arp_hisstore`**（对应 NS3000 的 `hisdatatodbserver`）：附着实时库，按 `HTDAYSTORE` 登记（`SIGTYPE` 1 遥测、3 遥脉，`STOREPERIOD` 周期）采样，按日统计写 `HTDAYSTORE_DATA`（主键 `LINKID`+`YMD`，最大/最小及其时间、平均、累计、峰谷、整点值、曲线），与报表读历史用同一套曲线编码。
+- ✅ **L3-3 历史存储进程 `arp_hisstore`**（对应 NS3000 的 `hisdatatodbserver`）：附着实时库，按 `HTDAYSTORE` 登记（`SIGTYPE` 1 遥测、3 遥脉，`STOREPERIOD` 周期）采样，按日统计写 `HTDAYSTORE_DATA`（主键 `LINKID`+`YMD`，最大/最小及其时间、平均、累计、峰谷、整点值、曲线），与报表读历史用同一套曲线编码。
 - L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
-- L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
+- ✅ L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
 - L4-2 界面框架：`arp_ui`（深色 QPalette、字号间距、状态色、公共表格/工具条/对话框）+ `arp_client` 单一入口框架和挂页接口；随后各分道的页面去 QSS 并挂入。
 - L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
 - L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
