@@ -285,7 +285,7 @@ set_target_properties(arp_login_demo PROPERTIES
   CXX_EXTENSIONS OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(arp_studio PRIVATE -Wall -Wextra)
-  target_compile_options(arp_studio_main PRIVATE -Wall -Wextra)
-  target_compile_options(arp_login_demo PRIVATE -Wall -Wextra)
+  target_compile_options(arp_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  target_compile_options(arp_studio_main PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  target_compile_options(arp_login_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 endif()

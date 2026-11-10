@@ -21,7 +21,7 @@ add_executable(arp_run_demo
     run_check.cpp
 )
 target_include_directories(arp_run_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_options(arp_run_demo PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(arp_run_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_run_demo PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
