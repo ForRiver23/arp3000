@@ -8,10 +8,10 @@ class QApplication;
 
 namespace arp {
 
-QColor realtimeNormalBackground();
 QColor realtimeAlarmBackground();
-QColor realtimeNormalForeground();
 QColor realtimeAlarmForeground();
+QColor realtimeLowAlarmBackground();
+QColor realtimeLowAlarmForeground();
 QString realtimeStyleSheet();
 void applyRealtimeChrome(QApplication *application);
 

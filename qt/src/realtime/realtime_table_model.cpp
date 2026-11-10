@@ -26,13 +26,45 @@ QString formatReal(double value)
 bool tintColumn(TableKind kind, const char *name)
 {
     if (kind == TableKind::Analog) {
-        return qstrcmp(name, "REALVALUE") == 0 || qstrcmp(name, "BREAKLIMIT") == 0;
+        return qstrcmp(name, "REALVALUE") == 0
+            || qstrcmp(name, "BREAKLIMIT") == 0
+            || qstrcmp(name, "STATUS") == 0;
+    }
+    if (kind == TableKind::Digital || kind == TableKind::Power) {
+        return qstrcmp(name, "STATUS") == 0;
     }
     if (kind == TableKind::BreakLimit) {
         return qstrcmp(name, "EVENTNAME") == 0
             || qstrcmp(name, "BREAKVALUE") == 0
-            || qstrcmp(name, "RECOVERD") == 0
-            || qstrcmp(name, "FLAGACK") == 0;
+            || qstrcmp(name, "BREAKLIMITTYPE") == 0;
+    }
+    return false;
+}
+
+bool yesNoColumn(const char *name)
+{
+    static const char *const kNames[] = {
+        "ALARMAVAILBLE",
+        "ALARMFLASHFLAG",
+        "CHANGELESSONFLAG",
+        "ALARMFLAGOPEN",
+        "ALARMFLAGCLOSE",
+        "FILTERCOS",
+        "FILTERSOE",
+        "REALARMFLAG",
+        "SMSSENDFLAG",
+        "DELAYALARMONFLAG",
+        "FILTERALARMONFLAG",
+        "NEEDCHECKSTATE",
+        "NEEDWFCHECK",
+        "YKALLOWSTOP",
+        "WFINVALIDYK"
+    };
+    const int count = int(sizeof(kNames) / sizeof(kNames[0]));
+    for (int i = 0; i < count; ++i) {
+        if (qstrcmp(name, kNames[i]) == 0) {
+            return true;
+        }
     }
     return false;
 }
@@ -89,14 +121,24 @@ QVariant RealtimeTableModel::data(const QModelIndex &index, int role) const
         return int(Qt::AlignLeft | Qt::AlignVCenter);
     }
     if (role == Qt::BackgroundRole || role == Qt::ForegroundRole) {
-        if (!tintColumn(kind_, tableSpec(kind_).columns[column].name)) {
+        const char *name = tableSpec(kind_).columns[column].name;
+        if (!tintColumn(kind_, name)) {
             return QVariant();
         }
-        const bool alarm = tintAlarm(row);
-        if (role == Qt::BackgroundRole) {
-            return QBrush(alarm ? realtimeAlarmBackground() : realtimeNormalBackground());
+        AlarmTone tone = AlarmTone::None;
+        if (qstrcmp(name, "STATUS") == 0) {
+            tone = qualityBad(row) ? AlarmTone::High : AlarmTone::None;
+        } else {
+            tone = alarmTone(row);
         }
-        return QBrush(alarm ? realtimeAlarmForeground() : realtimeNormalForeground());
+        if (tone == AlarmTone::None) {
+            return QVariant();
+        }
+        const bool low = tone == AlarmTone::Low;
+        if (role == Qt::BackgroundRole) {
+            return QBrush(low ? realtimeLowAlarmBackground() : realtimeAlarmBackground());
+        }
+        return QBrush(low ? realtimeLowAlarmForeground() : realtimeAlarmForeground());
     }
     return QVariant();
 }
@@ -160,10 +202,26 @@ QString RealtimeTableModel::displayText(int row, int column) const
         return time.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     }
     if (field.kind == ColumnKind::Real) {
-        return formatReal(value.toDouble());
+        QString text = formatReal(value.toDouble());
+        if (qstrcmp(field.name, "REALVALUE") == 0
+            || qstrcmp(field.name, "CUMULATEVALUE") == 0
+            || qstrcmp(field.name, "BREAKVALUE") == 0) {
+            const QString unit = unitText(row);
+            if (!unit.isEmpty()) {
+                text = tr("%1 %2").arg(text, unit);
+            }
+        }
+        if (qstrcmp(field.name, "REALVALUE") == 0 || qstrcmp(field.name, "BREAKVALUE") == 0) {
+            text = withAlarmMark(text, alarmTone(row));
+        }
+        return text;
     }
     if (field.kind == ColumnKind::Text) {
-        return value.toString();
+        QString text = value.toString();
+        if (qstrcmp(field.name, "EVENTNAME") == 0) {
+            text = withAlarmMark(text, alarmTone(row));
+        }
+        return text;
     }
     const qint64 number = value.toLongLong();
     if (qstrcmp(field.name, "FLAGACK") == 0) {
@@ -182,18 +240,108 @@ QString RealtimeTableModel::displayText(int row, int column) const
             return tr("已恢复");
         }
     }
+    if (qstrcmp(field.name, "STATUS") == 0) {
+        if (number == 0) {
+            return tr("正常");
+        }
+        return tr("▲ 异常");
+    }
+    if (qstrcmp(field.name, "BREAKLIMIT") == 0) {
+        if (number == 0) {
+            return tr("否");
+        }
+        if (alarmTone(row) == AlarmTone::Low) {
+            return tr("▼ 超下限");
+        }
+        return tr("▲ 越上限");
+    }
+    if (qstrcmp(field.name, "BREAKLIMITTYPE") == 0) {
+        if (number == 1) {
+            return tr("越上限");
+        }
+        if (number == 2) {
+            return tr("超下限");
+        }
+    }
+    if (yesNoColumn(field.name) && (number == 0 || number == 1)) {
+        return number == 0 ? tr("否") : tr("是");
+    }
     return QString::number(number);
 }
 
-bool RealtimeTableModel::tintAlarm(int row) const
+RealtimeTableModel::AlarmTone RealtimeTableModel::alarmTone(int row) const
 {
     if (kind_ == TableKind::Analog) {
-        return store_->cellByName(kind_, row, "BREAKLIMIT").toLongLong() != 0;
+        if (store_->cellByName(kind_, row, "BREAKLIMIT").toLongLong() == 0) {
+            return AlarmTone::None;
+        }
+        const double value = store_->cellByName(kind_, row, "REALVALUE").toDouble();
+        const double bottom = store_->cellByName(kind_, row, "ALARMBOTTOM").toDouble();
+        const double lowLow = store_->cellByName(kind_, row, "ALARMLOWBOTTOM").toDouble();
+        if (value < bottom || (lowLow > 0.0 && value <= lowLow)) {
+            return AlarmTone::Low;
+        }
+        return AlarmTone::High;
     }
     if (kind_ == TableKind::BreakLimit) {
-        return store_->cellByName(kind_, row, "RECOVERD").toLongLong() == 0;
+        if (store_->cellByName(kind_, row, "RECOVERD").toLongLong() != 0) {
+            return AlarmTone::None;
+        }
+        const int type = store_->cellByName(kind_, row, "BREAKLIMITTYPE").toInt();
+        const QString event = store_->cellByName(kind_, row, "EVENTNAME").toString();
+        if (type == 2 || event.contains(QStringLiteral("下限"))) {
+            return AlarmTone::Low;
+        }
+        return AlarmTone::High;
     }
-    return false;
+    return AlarmTone::None;
+}
+
+bool RealtimeTableModel::qualityBad(int row) const
+{
+    if (kind_ != TableKind::Analog && kind_ != TableKind::Digital && kind_ != TableKind::Power) {
+        return false;
+    }
+    return store_->cellByName(kind_, row, "STATUS").toLongLong() != 0;
+}
+
+QString RealtimeTableModel::unitText(int row) const
+{
+    QString property;
+    if (kind_ == TableKind::Analog) {
+        property = store_->cellByName(kind_, row, "YCPROPERTYNAME").toString();
+    } else if (kind_ == TableKind::Power) {
+        property = store_->cellByName(kind_, row, "YMSIGNALNAME").toString();
+    } else if (kind_ == TableKind::BreakLimit) {
+        property = store_->cellByName(kind_, row, "SIGNALNAME").toString();
+    }
+    if (property.contains(QStringLiteral("电量"))) {
+        return tr("千瓦时");
+    }
+    if (property.contains(QStringLiteral("电压"))) {
+        return tr("千伏");
+    }
+    if (property.contains(QStringLiteral("电流"))) {
+        return tr("安");
+    }
+    if (property.contains(QStringLiteral("有功"))) {
+        return tr("兆瓦");
+    }
+    if (property.contains(QStringLiteral("频率"))) {
+        return tr("赫兹");
+    }
+    return QString();
+}
+
+QString RealtimeTableModel::withAlarmMark(const QString &text, AlarmTone tone) const
+{
+    if (tone == AlarmTone::Low) {
+        return tr("▼ %1").arg(text);
+    }
+    if (tone == AlarmTone::High) {
+        return tr("▲ %1").arg(text);
+    }
+    return text;
 }
 
 } // namespace arp
