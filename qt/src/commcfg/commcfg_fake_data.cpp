@@ -1,5 +1,6 @@
 #include "commcfg_fake_data.h"
 
+namespace arp {
 namespace commcfg {
 
 CommCfgSnapshot buildFakeCommCfgSnapshot()
@@ -158,3 +159,4 @@ CommCfgSnapshot buildFakeCommCfgSnapshot()
 }
 
 } // namespace commcfg
+} // namespace arp

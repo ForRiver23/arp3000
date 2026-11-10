@@ -10,6 +10,7 @@ class QLayout;
 class QTableView;
 class QWidget;
 
+namespace arp {
 namespace commcfg {
 
 enum CommCfgTone {
@@ -42,5 +43,6 @@ public:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_STYLE_H

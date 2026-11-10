@@ -1,6 +1,7 @@
 #include "commcfg_port_table_model.h"
 #include "commcfg_field_names.h"
 
+namespace arp {
 namespace commcfg {
 
 enum PortColumn {
@@ -317,3 +318,4 @@ int CommCfgPortTableModel::protocolColumnIndex() const
 }
 
 } // namespace commcfg
+} // namespace arp

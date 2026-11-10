@@ -3,6 +3,7 @@
 
 #include <QStyledItemDelegate>
 
+namespace arp {
 namespace commcfg {
 
 class CommCfgProtocolDelegate : public QStyledItemDelegate
@@ -25,5 +26,6 @@ private:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_PROTOCOL_DELEGATE_H

@@ -20,6 +20,7 @@
 #include <QTableView>
 #include <QVBoxLayout>
 
+namespace arp {
 namespace commcfg {
 
 CommCfgPage::CommCfgPage(QWidget *parent)
@@ -196,3 +197,4 @@ void CommCfgPage::onPortModelChanged(int index)
 }
 
 } // namespace commcfg
+} // namespace arp

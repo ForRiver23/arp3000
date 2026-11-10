@@ -11,6 +11,7 @@ class QTableView;
 class QComboBox;
 class QLabel;
 
+namespace arp {
 namespace commcfg {
 
 class CommCfgPortTableModel;
@@ -53,5 +54,6 @@ private:
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_PAGE_H

@@ -12,6 +12,7 @@
 #include <QStyleFactory>
 #include <QTableView>
 
+namespace arp {
 namespace commcfg {
 
 namespace {
@@ -243,3 +244,4 @@ void CommCfgStyle::applyTone(QWidget *widget, CommCfgTone tone)
 }
 
 } // namespace commcfg
+} // namespace arp

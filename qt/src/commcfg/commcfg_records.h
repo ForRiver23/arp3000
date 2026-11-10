@@ -4,6 +4,7 @@
 #include <QString>
 #include <QVector>
 
+namespace arp {
 namespace commcfg {
 
 struct ProtocolRow {
@@ -91,5 +92,6 @@ struct CommCfgSnapshot {
 };
 
 } // namespace commcfg
+} // namespace arp
 
 #endif // ARP_COMMCFG_RECORDS_H

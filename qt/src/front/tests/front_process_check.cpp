@@ -21,14 +21,10 @@ const int kPollMs = 100;
 const char kProcessCheckName[] = "arp_front_process_check";
 
 // 配置里的端口和信号号。与下面写入 front.ini 的内容一致。
-const int kIecPointDigital = 1001;
 const int kIecPointSoe = 1002;
-const int kIecPointAnalog = 1003;
 const qint64 kSignalDigital = 2001;
 const qint64 kSignalSoe = 2002;
 const qint64 kSignalAnalog = 3001;
-const int kModbusPointDigital = 19;
-const int kModbusPointAnalog = 0;
 const qint64 kSignalModbusDigital = 4001;
 const qint64 kSignalModbusAnalog = 5001;
 const double kExpectedAnalog = 1000.0;

@@ -7,6 +7,7 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+namespace arp {
 namespace commcfg {
 
 CommCfgSysNetPanel::CommCfgSysNetPanel(QWidget *parent)
@@ -107,3 +108,4 @@ void CommCfgSysNetPanel::updateHint()
 }
 
 } // namespace commcfg
+} // namespace arp
