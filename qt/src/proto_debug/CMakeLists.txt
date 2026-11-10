@@ -40,16 +40,11 @@ else()
   target_compile_options(arp_proto_debug PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
 endif()
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  set(_arp_proto_debug_selfcheck_default ON)
-else()
-  set(_arp_proto_debug_selfcheck_default OFF)
-endif()
-
-option(ARP_PROTO_DEBUG_SELFCHECK "编译报文监视自检程序" ${_arp_proto_debug_selfcheck_default})
-
-if(ARP_PROTO_DEBUG_SELFCHECK)
-  enable_testing()
+# 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，单独配置本目录时也编入，并注册成 CTest。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    enable_testing()
+  endif()
   add_executable(arp_proto_debug_selfcheck selfcheck.cpp)
   target_link_libraries(arp_proto_debug_selfcheck PRIVATE arp_proto_debug)
   set_target_properties(arp_proto_debug_selfcheck PROPERTIES

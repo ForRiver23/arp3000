@@ -51,8 +51,25 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"
     target_compile_options(arp_protocol PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
 endif()
 
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    enable_testing()
+# 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，单独配置本目录时也编入，并在这里注册成 CTest。
+# sim_peer 是进程内仿真对端，sim_smoke 与 front 的回环自检共用它。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        enable_testing()
+    endif()
+
+    add_library(arp_protocol_sim_peer STATIC tests/sim_peer.cpp)
+    target_include_directories(arp_protocol_sim_peer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(arp_protocol_sim_peer PUBLIC arp_protocol)
+    set_target_properties(arp_protocol_sim_peer PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(arp_protocol_sim_peer PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+
     add_executable(arp_protocol_roundtrip tests/roundtrip.cpp)
     target_link_libraries(arp_protocol_roundtrip PRIVATE arp_protocol)
     set_target_properties(arp_protocol_roundtrip PROPERTIES
@@ -65,12 +82,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME protocol_roundtrip COMMAND arp_protocol_roundtrip)
 
-    add_executable(arp_protocol_sim_smoke
-        tests/sim_smoke.cpp
-        tests/sim_peer.cpp
-    )
-    target_include_directories(arp_protocol_sim_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_link_libraries(arp_protocol_sim_smoke PRIVATE arp_protocol)
+    add_executable(arp_protocol_sim_smoke tests/sim_smoke.cpp)
+    target_link_libraries(arp_protocol_sim_smoke PRIVATE arp_protocol arp_protocol_sim_peer)
     set_target_properties(arp_protocol_sim_smoke PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
