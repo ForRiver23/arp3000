@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
 add_library(arp_standby STATIC
     standby_machine.cpp
@@ -60,4 +60,29 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     enable_testing()
     add_test(NAME standby_selftest COMMAND arp_standby_selftest_check)
+endif()
+
+# 主备节点：StandbyMachine 接 netbus 真实传输与实时库断面同步。
+add_library(arp_standby_pair STATIC
+    src/standby_pair_node.cpp
+    src/standby_pair_node.h
+)
+target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(arp_standby_pair PUBLIC arp_standby arp_netbus arp_rtdb Qt5::Core Qt5::Network)
+set_target_properties(arp_standby_pair PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_standby_pair_check tests/pair_check.cpp)
+    target_link_libraries(arp_standby_pair_check PRIVATE arp_standby_pair arp_core Qt5::Network)
+    set_target_properties(arp_standby_pair_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    add_test(NAME standby_pair COMMAND arp_standby_pair_check)
+    set_tests_properties(standby_pair PROPERTIES TIMEOUT 120)
 endif()
