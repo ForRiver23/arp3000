@@ -1,0 +1,45 @@
+# arp3000 产品路线
+
+集成分支：`product/integration`（基于 #25 tip `285f98d`，已并入 #22、#28、#29、#30、#31 和沙箱主程序 `qt/src/client`）。`main` 与 #25 不动。
+
+分工：Opus 负责规划、派发、验收（审代码、整树构建、跑自检、合入集成分支）。五个常驻 Haiku 分道各管一块，同一分道的后续任务和返工都交给同一个分道。
+
+## 分道与目录归属
+
+| 分道 | 拥有的目录 | 目标 |
+| --- | --- | --- |
+| L1 前置通讯 | `qt/src/protocol` `qt/src/proto_debug` `qt/src/proto_page` `qt/src/commcfg`，新建 `qt/src/front` | 规约会话跑在真实 TCP / 串口上，`arp_front` 前置进程 |
+| L2 平台运行 | `qt/src/netbus` `qt/src/rtdb` `qt/src/scada` `qt/src/standby` `qt/src/dbsync` `qt/src/dbmodify` | 跨进程实时库、真实网络总线、SCADA 进程、主备与改库同步 |
+| L3 数据配置 | `qt/src/operate` `qt/src/model` `qt/src/acquire` `qt/src/import` `qt/src/dbcfg` `qt/src/dbmaint` `qt/src/studio` `db/` | 真实库读写、配置装载库、维护工具接真库 |
+| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report` | 运行主程序 `arp_client` 接实时数据，画面/报表接真库 |
+| L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/`，新建 `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
+
+## 里程碑
+
+### M1 各分道独立打底（互不依赖，可并行）
+
+- **L1-1** 传输适配：`QTcpSocket` / `QTcpServer` 与 `QSerialPort` 驱动现有 `Session`（onTick、收发、超时重发）。IEC 104 主站与 Modbus TCP 主站在回环 TCP 上对 `tests/sim_peer` 跑通。
+- **L2-1** 跨进程实时库：在 `rtdb_mng.h` 现有接口下增加 `QSharedMemory` + `QSystemSemaphore` 实现，`rtdbmng` 进程建段，另一进程读写断面与四条队列。
+- **L3-1** 本地开发库：新增 SQLite 方言脚本 `db/ghlxagc-scada/sqlite/01_schema.sql`（只做类型翻译，表列与导出一致）和 `arp_db_sqlite` 驱动（同一 C ABI，内部用 `QSQLITE`）；合成测试夹具放测试目录，明确是合成数据。
+- **L4-1** 主程序入树：`qt/src/client` 去掉沙箱绝对路径，链树内 `arp_canvas` / `arp_realtime`，目标改名 `arp_client`，MSVC 可编，`--check` 通过。
+- **L5-1** 测试与脚本：顶层把现有自检可执行文件和 `--check` 注册成 CTest，`ctest` 在 MSVC 上全绿或列出失败原因。
+
+### M2 接口打通
+
+- L3-2 配置装载库 `arp_config`：经 `arp_db` C ABI 把厂站、间隔、设备、装置、四遥、端口表装成 `arp_model` 结构。
+- L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
+- L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
+- L4-2 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
+- L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
+
+### M3 运行闭环
+
+- L2-3 `scada` 进程：消费实时库队列，变位/SOE/越限写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG`；遥控经命令队列。
+- L4-3 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
+- L5-3 `arp_launcher`：先总线、再实时库、再按 autostart 配置拉起其余进程，崩溃重启。
+- L3-3 维护工具（dbcfg、dbmaint、studio、import）接真库。
+
+### M4 历史与报表、主备
+
+- 历史存储写 `HTDAYSTORE_DATA`，报表运行读真历史。
+- 主备与改库同步走真实网络总线。

@@ -48,7 +48,7 @@ target_compile_definitions(arp_protocol
 )
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(arp_protocol PRIVATE -Wall -Wextra -Werror)
+    target_compile_options(arp_protocol PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
 endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -61,7 +61,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_EXTENSIONS OFF
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(arp_protocol_roundtrip PRIVATE -Wall -Wextra -Werror)
+        target_compile_options(arp_protocol_roundtrip PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
     add_test(NAME protocol_roundtrip COMMAND arp_protocol_roundtrip)
 
@@ -77,7 +77,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_EXTENSIONS OFF
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(arp_protocol_sim_smoke PRIVATE -Wall -Wextra -Werror)
+        target_compile_options(arp_protocol_sim_smoke PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
     add_test(NAME protocol_sim_smoke COMMAND arp_protocol_sim_smoke)
 endif()

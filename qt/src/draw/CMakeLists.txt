@@ -31,7 +31,7 @@ function(arp_draw_use_cxx11 target_name)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(${target_name} PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
     endif()
 endfunction()
 

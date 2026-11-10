@@ -93,7 +93,7 @@ target_link_libraries(arp_canvas
     PUBLIC Qt5::Core Qt5::Widgets
 )
 
-target_compile_options(arp_canvas PRIVATE -Wall -Wextra)
+target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_canvas_demo demo/main.cpp)

@@ -36,7 +36,7 @@ target_include_directories(arp_realtime PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-target_compile_options(arp_realtime PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(arp_realtime PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_realtime PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
@@ -48,7 +48,7 @@ target_link_libraries(arp_realtime PUBLIC Qt5::Widgets Qt5::Core)
 add_executable(arp_realtime_demo
     demo/main.cpp
 )
-target_compile_options(arp_realtime_demo PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(arp_realtime_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_realtime_demo PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
