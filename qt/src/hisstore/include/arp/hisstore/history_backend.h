@@ -1,0 +1,65 @@
+#ifndef ARP_HISSTORE_HISTORY_BACKEND_H
+#define ARP_HISSTORE_HISTORY_BACKEND_H
+
+#include "arp/hisstore/day_record.h"
+#include "arp/hisstore/history_point.h"
+
+#include <QList>
+#include <QString>
+#include <QtGlobal>
+
+namespace arp {
+namespace hisstore {
+
+/*
+ * 一个存储段：某个 LINKID、某个粒度、从 startMs 起的一天（分钟级）或一小时（秒级）。
+ * points 是段内的变化点，按时间升序。段的第一个点在 startMs，承接段开始前的值；
+ * 所以查询只需要读当前段和前一段，不需要更早的数据。
+ * 分钟级：periodMs 是时段长度，每个时段都有一个点（缺数的时段是 NaN 且品质无效）。
+ * stats 是写库时随段保存的统计，供快速汇总，精确查询不依赖它。
+ */
+struct Segment {
+    qint64 linkId;
+    int storeMode;
+    qint64 startMs;
+    qint64 periodMs;
+    QList<HistoryPoint> points;
+    DayStats stats;
+
+    Segment();
+};
+
+/*
+ * 存储后端接口。关系库、内存和以后的时序数据库都实现这个接口，
+ * 查询层（HistoryQuery）只通过它读数据，所以查询结果与后端无关。
+ * 每个后端都必须通过 hisstore_query 自检里的同一套一致性测试。
+ *
+ * 语义：
+ *  - writeSegment 按 (linkId, storeMode, startMs) 覆盖同一段。
+ *  - readSegments 返回与 [fromMs, toMs) 有交的段，按 startMs 升序，段内点保持原样。
+ *  - purgeBefore 删除结束时间不晚于 cutoffMs 的段，只删 storeMode 对应的段。deleted 为删除行数。
+ */
+class HistoryBackend {
+public:
+    virtual ~HistoryBackend();
+
+    virtual bool writeSegment(const Segment &segment, QString *error) = 0;
+    virtual bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                              QList<Segment> *out, QString *error) = 0;
+    virtual bool purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted, QString *error) = 0;
+    /* 连接断开后重连。没有连接概念的后端直接返回真。 */
+    virtual bool reconnect(QString *error) = 0;
+    virtual QString backendName() const = 0;
+
+protected:
+    HistoryBackend();
+
+private:
+    HistoryBackend(const HistoryBackend &) = delete;
+    HistoryBackend &operator=(const HistoryBackend &) = delete;
+};
+
+} // namespace hisstore
+} // namespace arp
+
+#endif

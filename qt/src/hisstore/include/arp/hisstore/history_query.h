@@ -1,0 +1,50 @@
+#ifndef ARP_HISSTORE_HISTORY_QUERY_H
+#define ARP_HISSTORE_HISTORY_QUERY_H
+
+#include "arp/hisstore/history_aggregate.h"
+#include "arp/hisstore/history_backend.h"
+
+#include <QList>
+#include <QString>
+
+namespace arp {
+namespace hisstore {
+
+/*
+ * 历史查询，与存储后端无关。只通过 HistoryBackend::readSegments 读数据。
+ *
+ * 语义（阶梯保持）：每个变化点的值保持到下一个点。
+ *  - valueAt(t)：t 时刻之前（含 t）最后一个点。found 为假表示之前没有任何点。
+ *    返回的点的 quality 可能是不可用品质，调用方用 isGoodPoint 判断。
+ *  - rawRange(t1, t2)：区间开头是 t1 时刻的值（带上 t1 之前的最后一个点，时间记为 t1），
+ *    之后是 (t1, t2) 内的全部变化点。这样不需要读前面的数据就能还原整段。
+ *  - aggregate(t1, t2)：见 HistoryAggregate。invalid 返回区间内不可用的时间段。
+ *
+ * 边界：区间 [t1, t2) 与段边界无关。查询读取 t1 所在段和前一段，
+ * 因为每段开头都有承接前值的点（分钟级每个时段都有点，秒级段的第一个点在段起点），
+ * 所以只回溯一段就够。t1 之前两段以外的值不会被查到。
+ */
+class HistoryQuery {
+public:
+    explicit HistoryQuery(HistoryBackend *backend);
+
+    bool valueAt(qint64 linkId, int storeMode, qint64 timeMs, HistoryPoint *out, bool *found,
+                 QString *error);
+
+    bool rawRange(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                  QList<HistoryPoint> *out, QString *error);
+
+    bool aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                   HistoryAggregate *out, QList<TimeInterval> *invalid, QString *error);
+
+private:
+    bool collect(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                 QList<HistoryPoint> *points, QString *error);
+
+    HistoryBackend *m_backend;
+};
+
+} // namespace hisstore
+} // namespace arp
+
+#endif

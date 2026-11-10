@@ -51,6 +51,60 @@ bool CurveCodec::decode(const QByteArray &blob, QList<double> *values) {
     return true;
 }
 
+QByteArray CurveCodec::encodeChanges(const QList<HistoryPoint> &points, qint64 baseMs) {
+    QByteArray blob;
+    QDataStream stream(&blob, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_0);
+    stream << static_cast<qint32>(kMagic);
+    stream << static_cast<qint32>(kVersionChanges);
+    stream << static_cast<qint32>(points.size());
+    for (int i = 0; i < points.size(); ++i) {
+        const HistoryPoint &point = points.at(i);
+        const qint64 offset = point.timeMs - baseMs;
+        if (offset < 0 || offset > 0x7fffffffLL) {
+            return QByteArray();
+        }
+        stream << static_cast<qint32>(offset);
+        stream << point.value;
+        stream << static_cast<qint32>(point.quality);
+    }
+    return blob;
+}
+
+bool CurveCodec::decodeChanges(const QByteArray &blob, qint64 baseMs, QList<HistoryPoint> *points) {
+    if (points == nullptr) {
+        return false;
+    }
+    QDataStream stream(blob);
+    stream.setVersion(QDataStream::Qt_5_0);
+    qint32 magic = 0;
+    qint32 version = 0;
+    qint32 count = 0;
+    stream >> magic >> version >> count;
+    if (stream.status() != QDataStream::Ok || magic != kMagic || version != kVersionChanges) {
+        return false;
+    }
+    if (count < 0 || count > kMaxPoints) {
+        return false;
+    }
+    QList<HistoryPoint> decoded;
+    for (qint32 i = 0; i < count; ++i) {
+        qint32 offset = 0;
+        double value = 0.0;
+        qint32 quality = 0;
+        stream >> offset >> value >> quality;
+        if (stream.status() != QDataStream::Ok || offset < 0) {
+            return false;
+        }
+        decoded.append(HistoryPoint(baseMs + offset, value, quality));
+    }
+    if (!stream.atEnd()) {
+        return false;
+    }
+    *points = decoded;
+    return true;
+}
+
 double CurveCodec::missingValue() {
     return qQNaN();
 }

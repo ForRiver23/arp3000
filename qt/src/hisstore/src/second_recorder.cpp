@@ -1,0 +1,230 @@
+#include "arp/hisstore/second_recorder.h"
+
+#include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/history_aggregate.h"
+#include "arp/hisstore/store_units.h"
+
+#include <QtGlobal>
+
+namespace arp {
+namespace hisstore {
+
+namespace {
+
+const qint64 kMsPerHour = 3600000;
+
+/* 段内的聚合转成段的统计。SUMVALUE 是时间加权的积分，单位为值·小时。 */
+DayStats statsOf(const HistoryAggregate &aggregate) {
+    DayStats stats;
+    stats.hasValue = aggregate.hasValue;
+    stats.maxValue = aggregate.maxValue;
+    stats.minValue = aggregate.minValue;
+    stats.maxTimeMs = aggregate.maxTimeMs;
+    stats.minTimeMs = aggregate.minTimeMs;
+    stats.avgValue = aggregate.avgValue;
+    if (aggregate.hasValue) {
+        stats.sumValue = aggregate.avgValue * static_cast<double>(aggregate.validMs)
+                         / static_cast<double>(kMsPerHour);
+    }
+    return stats;
+}
+
+} // namespace
+
+SecondRecorder::Hour::Hour()
+    : dirty(false)
+{
+}
+
+SecondRecorder::Channel::Channel()
+    : hasSample(false)
+    , lastSampleMs(0)
+    , hasLast(false)
+{
+}
+
+SecondRecorder::SecondRecorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryBackend *backend,
+                               double deadband)
+    : m_clock(clock)
+    , m_rtdb(rtdb)
+    , m_backend(backend)
+    , m_deadband(deadband)
+    , m_currentHour(0)
+{
+}
+
+bool SecondRecorder::addPoint(const StorePoint &point, QString *error) {
+    if (point.periodMs <= 0 || point.periodMs % 1000 != 0
+        || 3600 % (point.periodMs / 1000) != 0) {
+        if (error != nullptr) {
+            *error = QStringLiteral("秒级存储周期 %1 毫秒不能整除一小时").arg(point.periodMs);
+        }
+        return false;
+    }
+    Channel channel;
+    channel.point = point;
+    m_channels.append(channel);
+    return true;
+}
+
+SecondRecorder::Hour *SecondRecorder::hourOf(Channel *channel, qint64 hourStart) {
+    QMap<qint64, Hour>::iterator it = channel->hours.find(hourStart);
+    if (it == channel->hours.end()) {
+        Hour hour;
+        if (channel->hasLast) {
+            hour.points.append(HistoryPoint(hourStart, channel->last.value, channel->last.quality));
+        }
+        hour.dirty = true;
+        it = channel->hours.insert(hourStart, hour);
+    }
+    return &it.value();
+}
+
+bool SecondRecorder::sameValue(double a, double b) const {
+    if (CurveCodec::isMissing(a) && CurveCodec::isMissing(b)) {
+        return true;
+    }
+    if (CurveCodec::isMissing(a) || CurveCodec::isMissing(b)) {
+        return false;
+    }
+    if (a == b) {
+        return true;
+    }
+    return m_deadband > 0.0 && qAbs(a - b) <= m_deadband;
+}
+
+void SecondRecorder::tick() {
+    const qint64 now = m_clock.nowMs();
+    m_currentHour = segmentStartOf(kStoreSecond, now);
+    for (int i = 0; i < m_channels.size(); ++i) {
+        Channel &channel = m_channels[i];
+        if (channel.hasSample && now - channel.lastSampleMs < channel.point.periodMs) {
+            continue;
+        }
+        rtdb::AnalogValue sample;
+        if (!m_rtdb->readYc(channel.point.sigId, &sample)) {
+            continue;
+        }
+        channel.hasSample = true;
+        channel.lastSampleMs = now;
+        const double value = sample.REALVALUE;
+        const qint64 quality = sample.STATUS;
+        const bool changed = !channel.hasLast || quality != channel.last.quality
+                             || !sameValue(value, channel.last.value);
+        if (!changed) {
+            continue;
+        }
+        Hour *hour = hourOf(&channel, m_currentHour);
+        const HistoryPoint point(now, value, quality);
+        if (!hour->points.isEmpty() && hour->points.last().timeMs == now) {
+            hour->points[hour->points.size() - 1] = point;
+        } else {
+            hour->points.append(point);
+        }
+        hour->dirty = true;
+        channel.last = point;
+        channel.hasLast = true;
+    }
+}
+
+bool SecondRecorder::writeDirty(Channel *channel, QString *error) {
+    bool ok = true;
+    QMap<qint64, Hour>::iterator it = channel->hours.begin();
+    while (it != channel->hours.end()) {
+        Hour &hour = it.value();
+        const qint64 hourStart = it.key();
+        if (hour.dirty) {
+            Segment segment;
+            segment.linkId = channel->point.linkId;
+            segment.storeMode = kStoreSecond;
+            segment.startMs = hourStart;
+            segment.periodMs = 0;
+            segment.points = hour.points;
+            QList<TimeInterval> invalid;
+            const HistoryAggregate aggregate =
+                aggregatePoints(hour.points, hourStart, hourStart + kMsPerHour, &invalid);
+            segment.stats = statsOf(aggregate);
+            QString writeError;
+            bool written = m_backend->writeSegment(segment, &writeError);
+            if (!written && m_backend->reconnect(&writeError)) {
+                written = m_backend->writeSegment(segment, &writeError);
+            }
+            if (written) {
+                hour.dirty = false;
+            } else {
+                ok = false;
+                if (error != nullptr) {
+                    *error = writeError;
+                }
+            }
+        }
+        if (!hour.dirty && hourStart != m_currentHour) {
+            it = channel->hours.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return ok;
+}
+
+bool SecondRecorder::flush(QString *error) {
+    bool ok = true;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        if (!writeDirty(&m_channels[i], error)) {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+bool SecondRecorder::restoreCurrentHour(QString *error) {
+    const qint64 now = m_clock.nowMs();
+    m_currentHour = segmentStartOf(kStoreSecond, now);
+    bool ok = true;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        Channel &channel = m_channels[i];
+        QList<Segment> segments;
+        if (!m_backend->readSegments(channel.point.linkId, kStoreSecond, m_currentHour - kMsPerHour,
+                                     now + 1, &segments, error)) {
+            ok = false;
+            continue;
+        }
+        channel.hasLast = false;
+        for (int s = 0; s < segments.size(); ++s) {
+            const QList<HistoryPoint> &points = segments.at(s).points;
+            for (int p = 0; p < points.size(); ++p) {
+                if (points.at(p).timeMs <= now) {
+                    channel.last = points.at(p);
+                    channel.hasLast = true;
+                }
+            }
+            if (segments.at(s).startMs == m_currentHour) {
+                Hour hour;
+                hour.points = points;
+                hour.dirty = false;
+                channel.hours.insert(m_currentHour, hour);
+            }
+        }
+    }
+    return ok;
+}
+
+int SecondRecorder::pointCount() const {
+    return m_channels.size();
+}
+
+int SecondRecorder::pendingHourCount() const {
+    int pending = 0;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        const QMap<qint64, Hour> &hours = m_channels.at(i).hours;
+        for (QMap<qint64, Hour>::const_iterator it = hours.begin(); it != hours.end(); ++it) {
+            if (it.value().dirty) {
+                ++pending;
+            }
+        }
+    }
+    return pending;
+}
+
+} // namespace hisstore
+} // namespace arp

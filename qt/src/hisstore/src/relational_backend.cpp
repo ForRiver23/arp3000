@@ -1,0 +1,258 @@
+#include "arp/hisstore/relational_backend.h"
+
+#include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/day_record.h"
+#include "arp/hisstore/store_units.h"
+
+#include "arp_db.h"
+
+#include "arp/scada/quality.h"
+
+#include <QDateTime>
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+namespace arp {
+namespace hisstore {
+
+namespace {
+
+const char kTable[] = "HTDAYSTORE_DATA";
+const qint64 kMsPerMinute = 60000;
+const qint64 kMsPerDay = 86400000;
+
+bool isOracleLike(const QString &driver) {
+    return driver == QLatin1String("oracle") || driver == QLatin1String("dameng");
+}
+
+/* 日期占位符：oracle、dameng 需要 TO_DATE 转换，其他驱动接受文本。 */
+QString dateSlot(bool oracleLike) {
+    return oracleLike ? QStringLiteral("TO_DATE(?,'YYYY-MM-DD HH24:MI:SS')") : QStringLiteral("?");
+}
+
+DbParam dateParamOf(qint64 ms) {
+    return DbParam::text(QDateTime::fromMSecsSinceEpoch(ms)
+                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+}
+
+DbParam numberParam(double value, bool has) {
+    if (!has || qIsNaN(value)) {
+        return DbParam::nullParam();
+    }
+    return DbParam::realParam(value);
+}
+
+/* 读回的日期文本：ISO 或 yyyy-MM-dd HH:mm:ss。解析不了返回 0。 */
+qint64 parseDateText(const QString &text) {
+    QDateTime when = QDateTime::fromString(text, Qt::ISODate);
+    if (!when.isValid()) {
+        when = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    }
+    return when.isValid() ? when.toMSecsSinceEpoch() : 0;
+}
+
+double numberOf(const DbValue &cell) {
+    bool ok = false;
+    const double value = cell.text().toDouble(&ok);
+    return ok ? value : 0.0;
+}
+
+QString rowKeyPredicate(bool oracleLike) {
+    return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dateSlot(oracleLike);
+}
+
+/* 段的 CURVEVALUE 解出时段数组：版本 1，缺数为 NaN。 */
+QList<HistoryPoint> minutePoints(const QByteArray &blob, qint64 startMs, qint64 *periodMs) {
+    QList<HistoryPoint> points;
+    QList<double> slotValues;
+    *periodMs = 0;
+    if (blob.isEmpty() || !CurveCodec::decode(blob, &slotValues) || slotValues.isEmpty()) {
+        return points;
+    }
+    *periodMs = kMsPerDay / slotValues.size();
+    for (int i = 0; i < slotValues.size(); ++i) {
+        const qint64 at = startMs + static_cast<qint64>(i) * (*periodMs);
+        if (CurveCodec::isMissing(slotValues.at(i))) {
+            points.append(HistoryPoint(at, CurveCodec::missingValue(), scada::quality::Invalid));
+        } else {
+            points.append(HistoryPoint(at, slotValues.at(i), 0));
+        }
+    }
+    return points;
+}
+
+} // namespace
+
+RelationalBackend::RelationalBackend(arp::ArpDb *db)
+    : m_db(db)
+{
+}
+
+bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
+    const bool oracleLike = isOracleLike(m_db->driver());
+    const bool minute = segment.storeMode == kStoreMinute;
+    DbParam curve = DbParam::nullParam();
+    DbParam clock = DbParam::nullParam();
+    if (minute) {
+        if (segment.periodMs <= 0 || kMsPerDay % segment.periodMs != 0) {
+            *error = QStringLiteral("分钟级段的时段长度不合法: %1").arg(segment.periodMs);
+            return false;
+        }
+        DayRecord day(segment.startMs, static_cast<int>(segment.periodMs / kMsPerMinute));
+        QList<double> slotValues;
+        for (int i = 0; i < day.slotCount(); ++i) {
+            slotValues.append(CurveCodec::missingValue());
+        }
+        for (int i = 0; i < segment.points.size(); ++i) {
+            const HistoryPoint &point = segment.points.at(i);
+            const qint64 offset = point.timeMs - segment.startMs;
+            if (offset < 0 || offset % segment.periodMs != 0) {
+                continue;
+            }
+            const qint64 index = offset / segment.periodMs;
+            if (index < slotValues.size() && isGoodPoint(point)) {
+                slotValues[static_cast<int>(index)] = point.value;
+            }
+        }
+        if (!day.restoreSlots(slotValues)) {
+            *error = QStringLiteral("分钟级段的时段数不对");
+            return false;
+        }
+        curve = DbParam::bytes(day.curveBlob());
+        clock = DbParam::bytes(day.clockBlob());
+    } else {
+        const QByteArray blob = CurveCodec::encodeChanges(segment.points, segment.startMs);
+        if (blob.isEmpty()) {
+            *error = QStringLiteral("秒级段有变化点超出一小时范围");
+            return false;
+        }
+        curve = DbParam::bytes(blob);
+    }
+
+    const DayStats &stats = segment.stats;
+    const DbParam maxValue = numberParam(stats.maxValue, stats.hasValue);
+    const DbParam minValue = numberParam(stats.minValue, stats.hasValue);
+    const DbParam maxTime = stats.hasValue ? dateParamOf(stats.maxTimeMs) : DbParam::nullParam();
+    const DbParam minTime = stats.hasValue ? dateParamOf(stats.minTimeMs) : DbParam::nullParam();
+    const DbParam avgValue = numberParam(stats.avgValue, stats.hasValue);
+    const DbParam sumValue = numberParam(stats.sumValue, stats.hasValue);
+    const QString table = QString::fromLatin1(kTable);
+    const QString predicate = rowKeyPredicate(oracleLike);
+    const DbParam ymd = dateParamOf(segment.startMs);
+
+    QList<DbRow> counted;
+    QList<DbParam> keyParams;
+    keyParams << DbParam::integerParam(segment.linkId) << ymd;
+    if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2").arg(table, predicate),
+                         keyParams, &counted, error)) {
+        return false;
+    }
+    const bool exists = !counted.isEmpty() && counted.at(0).at(0).text() != QLatin1String("0");
+
+    QString sql;
+    QList<DbParam> params;
+    if (exists) {
+        sql = QStringLiteral("UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
+                             "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
+                             "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
+                             "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = NULL, \"CURVEVALUE\" = ? "
+                             "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
+                  .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+        params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
+               << maxValue << minValue << clock << curve
+               << DbParam::integerParam(segment.linkId) << ymd;
+    } else {
+        sql = QStringLiteral("INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
+                             "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
+                             "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
+                             "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
+                             "NULL, ?)")
+                  .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+        params << DbParam::integerParam(segment.linkId) << DbParam::integerParam(segment.linkId)
+               << ymd << maxValue << minValue << maxTime << minTime << avgValue << sumValue
+               << maxValue << minValue << clock << curve;
+    }
+    return m_db->execParams(sql, params, error);
+}
+
+bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                                     QList<Segment> *out, QString *error) {
+    out->clear();
+    const bool oracleLike = isOracleLike(m_db->driver());
+    const qint64 lowStart = segmentStartOf(storeMode, fromMs);
+    const QString sql = QStringLiteral(
+        "SELECT \"YMD\", \"MAXVALUE\", \"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", "
+        "\"SUMVALUE\", \"CURVEVALUE\" FROM \"%1\" WHERE \"LINKID\" = ? AND \"YMD\" >= %2 "
+        "AND \"YMD\" <= %3 ORDER BY \"YMD\"")
+        .arg(QString::fromLatin1(kTable), dateSlot(oracleLike), dateSlot(oracleLike));
+    /* 段起点是整秒。起点 < toMs 等价于 起点 <= toMs - 1 毫秒，文本格式只到秒，取 toMs - 1 再截断。 */
+    QList<DbParam> params;
+    params << DbParam::integerParam(linkId) << dateParamOf(lowStart) << dateParamOf(toMs - 1);
+    QList<DbRow> rows;
+    if (!m_db->queryRows(sql, params, &rows, error)) {
+        return false;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        Segment segment;
+        segment.linkId = linkId;
+        segment.storeMode = storeMode;
+        segment.startMs = parseDateText(row.at(0).text());
+        if (!row.at(1).isNull()) {
+            segment.stats.hasValue = true;
+            segment.stats.maxValue = numberOf(row.at(1));
+            segment.stats.minValue = numberOf(row.at(2));
+            segment.stats.maxTimeMs = parseDateText(row.at(3).text());
+            segment.stats.minTimeMs = parseDateText(row.at(4).text());
+            segment.stats.avgValue = numberOf(row.at(5));
+            segment.stats.sumValue = numberOf(row.at(6));
+        }
+        const DbValue &curve = row.at(7);
+        if (storeMode == kStoreMinute) {
+            segment.points = minutePoints(curve.bytes(), segment.startMs, &segment.periodMs);
+        } else if (!curve.isNull() && !CurveCodec::decodeChanges(curve.bytes(), segment.startMs,
+                                                                 &segment.points)) {
+            *error = QStringLiteral("秒级段的曲线不是版本 2 的格式（%1）").arg(row.at(0).text());
+            return false;
+        }
+        out->append(segment);
+    }
+    return true;
+}
+
+bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted,
+                                    QString *error) {
+    const bool oracleLike = isOracleLike(m_db->driver());
+    /* 段结束不晚于 cutoffMs 的段：起点不晚于 cutoffMs - 段长。 */
+    const qint64 threshold = cutoffMs - segmentLengthMs(storeMode);
+    const QString where = QStringLiteral(
+        "\"YMD\" <= %1 AND \"LINKID\" IN (SELECT \"ID\" FROM \"HTDAYSTORE\" WHERE \"STOREMODE\" = ?)")
+        .arg(dateSlot(oracleLike));
+    QList<DbParam> params;
+    params << dateParamOf(threshold) << DbParam::integerParam(storeMode);
+    QList<DbRow> counted;
+    if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
+                             .arg(QString::fromLatin1(kTable), where),
+                         params, &counted, error)) {
+        return false;
+    }
+    if (deleted != nullptr) {
+        *deleted = counted.isEmpty() ? 0 : counted.at(0).at(0).text().toLongLong();
+    }
+    return m_db->execParams(QStringLiteral("DELETE FROM \"%1\" WHERE %2")
+                                .arg(QString::fromLatin1(kTable), where),
+                            params, error);
+}
+
+bool RelationalBackend::reconnect(QString *error) {
+    m_db->close();
+    return m_db->open(error);
+}
+
+QString RelationalBackend::backendName() const {
+    return QStringLiteral("relational");
+}
+
+} // namespace hisstore
+} // namespace arp
