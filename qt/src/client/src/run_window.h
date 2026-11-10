@@ -9,7 +9,6 @@
 #include <QString>
 
 class QAction;
-class QDockWidget;
 class QLabel;
 class QMenu;
 class QPushButton;
@@ -63,10 +62,11 @@ private:
     void buildTaskbar();
     void refreshSessionUi();
     void refreshAlarmChrome();
+    // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
+    void showAlarmWindow();
 
     SldView *m_sld;
     AlarmWindow *m_alarms;
-    QDockWidget *m_alarmDock;
     LoginDialog *m_login;
     arp::canvas::CanvasWindow *m_editWindow;
     arp::RealtimeWindow *m_realtime;
@@ -74,7 +74,7 @@ private:
     QLabel *m_historyLabel;
     QLabel *m_calcLabel;
     QLabel *m_legendNormal;
-    QLabel *m_legendAlarm;
+    QPushButton *m_legendAlarm;
     QLabel *m_legendMaint;
     QPushButton *m_loginButton;
     QPushButton *m_logoutButton;

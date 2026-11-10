@@ -8,6 +8,8 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QPixmap>
+#include <QRegularExpression>
+#include <QSize>
 #include <QStringList>
 #include <QTimer>
 #include <QTextStream>
@@ -29,7 +31,8 @@ void printHelp()
                           "  --version   显示版本并退出\n"
                           "  --instance <实例名>  接入实时库，主接线图由刷新器驱动\n"
                           "  --db-config <ini>    与 --instance 同用：运行目录从配置库装入\n"
-                          "  --snap <文件>        按 1920×1080 打开，首次刷新后把主接线图存成 PNG 并退出（界面验收用）\n");
+                          "  --snap <文件>        打开主窗口，首次刷新后把整个窗口存成 PNG 并退出（界面验收用）\n"
+                          "  --snap-size <宽x高>  与 --snap 同用，窗口尺寸，缺省 1920x1080\n");
 }
 
 void printVersion()
@@ -67,6 +70,7 @@ int main(int argc, char **argv)
     QString instance;
     QString dbConfig;
     QString snapFile;
+    QSize snapSize(1920, 1080);
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
         const QString arg = args.at(i);
@@ -95,6 +99,18 @@ int main(int argc, char **argv)
                 return 2;
             }
             dbConfig = args.at(++i);
+            continue;
+        }
+        if (arg == QLatin1String("--snap-size")) {
+            const QStringList wh = i + 1 < args.size() ? args.at(i + 1).split(QLatin1Char('x')) : QStringList();
+            const int w = wh.size() == 2 ? wh.at(0).toInt() : 0;
+            const int h = wh.size() == 2 ? wh.at(1).toInt() : 0;
+            if (w < 320 || h < 240) {
+                printError(QStringLiteral("--snap-size 需要「宽x高」，例如 1920x1080"));
+                return 2;
+            }
+            snapSize = QSize(w, h);
+            ++i;
             continue;
         }
         if (arg == QLatin1String("--snap")) {
@@ -130,16 +146,24 @@ int main(int argc, char **argv)
         window.attachLive(instance, catalog);
     }
     if (!snapFile.isEmpty()) {
-        window.resize(1920, 1080);
+        window.resize(snapSize);
     }
     window.show();
     printReady();
     if (!snapFile.isEmpty()) {
         // 等一个半刷新周期，让刷新器至少推一次状态，再截主接线图。
         QTimer::singleShot(1500, &app, [&window, &app, snapFile]() {
-            QWidget *sld = window.findChild<QWidget *>(QStringLiteral("sld.view"));
-            const QPixmap shot = sld != nullptr ? sld->grab() : window.grab();
-            const bool saved = shot.save(snapFile, "PNG");
+            // 截整个主窗口（含底栏），用于多分辨率下核对字体、间距、控件宽高；
+            // 告警弹窗开着时另存一张「<文件名>-alarm.png」。
+            const bool saved = window.grab().save(snapFile, "PNG");
+            QWidget *alarm = window.findChild<QWidget *>(QStringLiteral("alarm.window"));
+            if (saved && alarm != nullptr && alarm->isVisible()) {
+                QString alarmFile = snapFile;
+                alarmFile.replace(QRegularExpression(QStringLiteral("\\.png$"),
+                                                     QRegularExpression::CaseInsensitiveOption),
+                                  QStringLiteral("-alarm.png"));
+                alarm->grab().save(alarmFile, "PNG");
+            }
             if (!saved) {
                 printError(QStringLiteral("无法写入截图：") + snapFile);
             }

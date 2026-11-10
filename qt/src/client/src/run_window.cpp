@@ -29,7 +29,6 @@ RunWindow::RunWindow(QWidget *parent)
     : QMainWindow(parent),
       m_sld(nullptr),
       m_alarms(nullptr),
-      m_alarmDock(nullptr),
       m_login(nullptr),
       m_editWindow(nullptr),
       m_realtime(nullptr),
@@ -53,12 +52,14 @@ RunWindow::RunWindow(QWidget *parent)
     m_sld = new SldView(this);
     setCentralWidget(m_sld);
 
+    // 告警窗：独立的顶层弹窗（用户要求与主接线图解耦）。父对象只用于随主窗口关闭，
+    // 不嵌入主窗口版面；尺寸按字体量出，不写死像素，多分辨率下一致。
     m_alarms = new AlarmWindow(this);
-    m_alarmDock = new QDockWidget(tr("告警窗口"), this);
-    m_alarmDock->setObjectName(QStringLiteral("alarm.dock"));
-    m_alarmDock->setWidget(m_alarms);
-    m_alarmDock->setAllowedAreas(Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
-    addDockWidget(Qt::RightDockWidgetArea, m_alarmDock);
+    m_alarms->setObjectName(QStringLiteral("alarm.window"));
+    m_alarms->setWindowFlags(Qt::Window);
+    m_alarms->setWindowTitle(tr("告警窗口"));
+    const QFontMetrics alarmMetrics(m_alarms->font());
+    m_alarms->resize(alarmMetrics.averageCharWidth() * 96, alarmMetrics.height() * 18);
 
     buildTaskbar();
     refreshSessionUi();
@@ -73,7 +74,7 @@ bool RunWindow::isLoggedIn() const
 
 bool RunWindow::alarmWindowVisible() const
 {
-    return m_alarmDock != nullptr && m_alarmDock->isVisible();
+    return m_alarms != nullptr && m_alarms->isVisible();
 }
 
 bool RunWindow::hasUnrestoredAlarm() const
@@ -123,8 +124,11 @@ void RunWindow::buildTaskbar()
 
     m_legendNormal = new QLabel(tr("正常"), bar);
     m_legendNormal->setObjectName(QStringLiteral("legend.normal"));
-    m_legendAlarm = new QLabel(tr("告警"), bar);
+    // 底栏「告警」可点击，随时重新打开告警弹窗；上色规则不变（仅有未复归告警时上色）。
+    m_legendAlarm = new QPushButton(tr("告警"), bar);
     m_legendAlarm->setObjectName(QStringLiteral("legend.alarm"));
+    m_legendAlarm->setFlat(true);
+    connect(m_legendAlarm, &QPushButton::clicked, this, &RunWindow::showAlarmWindow);
     m_legendMaint = new QLabel(tr("检修"), bar);
     m_legendMaint->setObjectName(QStringLiteral("legend.maintenance"));
 
@@ -173,12 +177,9 @@ void RunWindow::refreshSessionUi()
 void RunWindow::refreshAlarmChrome()
 {
     const bool open = hasUnrestoredAlarm();
-    if (m_alarmDock != nullptr) {
-        m_alarmDock->setVisible(open);
-        if (open) {
-            m_alarmDock->show();
-            m_alarmDock->raise();
-        }
+    // 有未复归告警时自动弹出；没有时不强行关闭，由值班员自己关。
+    if (open && m_alarms != nullptr && !m_alarms->isVisible()) {
+        showAlarmWindow();
     }
     Palette::tone(m_legendNormal, Palette::paper(), Palette::ink(), true);
     Palette::tone(m_legendMaint, Palette::maintBg(), Palette::maintFg(), true);
@@ -187,6 +188,28 @@ void RunWindow::refreshAlarmChrome()
     } else {
         Palette::tone(m_legendAlarm, QColor(), QColor(), false);
     }
+}
+
+void RunWindow::showAlarmWindow()
+{
+    if (m_alarms == nullptr) {
+        return;
+    }
+    if (!m_alarms->isVisible()) {
+        // 首次弹出放在主窗口右下角，留出边距；之后保持值班员拖到的位置。
+        const QRect host = frameGeometry();
+        const int margin = fontMetrics().height();
+        QPoint at(host.right() - m_alarms->width() - margin, host.bottom() - m_alarms->height() - margin * 3);
+        if (at.x() < host.left()) {
+            at.setX(host.left());
+        }
+        if (at.y() < host.top()) {
+            at.setY(host.top());
+        }
+        m_alarms->move(at);
+    }
+    m_alarms->show();
+    m_alarms->raise();
 }
 
 void RunWindow::onLoginClicked()

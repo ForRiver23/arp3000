@@ -126,6 +126,9 @@ void Palette::tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
     QPalette palette = QApplication::palette();
     palette.setColor(QPalette::Window, bg);
     palette.setColor(QPalette::WindowText, fg);
+    // 底栏「告警」是可点击的扁平按钮，文字走 ButtonText，底色走 Window（autoFillBackground）。
+    palette.setColor(QPalette::Button, bg);
+    palette.setColor(QPalette::ButtonText, fg);
     widget->setPalette(palette);
     widget->update();
 }

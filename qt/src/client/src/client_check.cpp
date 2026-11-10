@@ -52,9 +52,10 @@ bool checkStartup(RunWindow *window, QString *error)
     if (!window->hasUnrestoredAlarm() || !window->alarmWindowVisible()) {
         return failWith(error, QObject::tr("有未复归告警时未打开告警窗口"));
     }
-    const QLabel *alarm = window->findChild<QLabel *>(QStringLiteral("legend.alarm"));
-    if (alarm == nullptr
-        || alarm->palette().color(QPalette::WindowText) != Palette::alarmFg()) {
+    // 底栏「告警」是可点击的按钮（用于重新打开告警弹窗），按文字色核对上色。
+    const QWidget *alarm = window->findChild<QWidget *>(QStringLiteral("legend.alarm"));
+    if (alarm == nullptr || alarm->palette().color(QPalette::WindowText) != Palette::alarmFg()
+        || alarm->palette().color(QPalette::ButtonText) != Palette::alarmFg()) {
         return failWith(error, QObject::tr("有未复归告警时底栏告警未上色"));
     }
     return true;
