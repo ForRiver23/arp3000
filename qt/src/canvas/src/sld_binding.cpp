@@ -1,0 +1,118 @@
+#include "arp_canvas/sld_binding.h"
+
+#include "arp_canvas/sld_decision.h"
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+/* 图形种类编号：断路器 1、隔离开关 2、接地刀闸 3。手车也是断路器。 */
+const int kBreakerGraId = 1;
+const int kIsolatorGraId = 2;
+const int kEarthingGraId = 3;
+
+bool isSwitchGraId(qint64 graId)
+{
+    return graId == kBreakerGraId || graId == kIsolatorGraId || graId == kEarthingGraId;
+}
+
+QList<DecisionStateEffect> defaultStates()
+{
+    QList<DecisionStateEffect> states;
+    for (int i = 0; i < 4; ++i) {
+        states.append(DecisionStateEffect());
+    }
+    states[2].blink = true;
+    return states;
+}
+
+} // namespace
+
+DigitalPointInfo::DigitalPointInfo()
+    : pointType(0),
+      closedPointId(0),
+      openPointId(0)
+{
+}
+
+AnalogLimits::AnalogLimits()
+    : hasTop(false),
+      top(0.0),
+      hasBottom(false),
+      bottom(0.0)
+{
+}
+
+ElementBinding::ElementBinding()
+    : kind(RuntimeKind::Unbound),
+      doublePoint(false),
+      closedPointId(0),
+      openPointId(0),
+      analogPointId(0),
+      tagPointId(0)
+{
+}
+
+QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog)
+{
+    QList<ElementBinding> bindings;
+    const QList<CanvasElement> &elements = scene.elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const CanvasElement &element = elements.at(i);
+        ElementBinding binding;
+        binding.elementId = element.id;
+
+        /* 点来源：优先画面里的测点绑定（PointBinding），没有则用图元的决策配置。 */
+        qint64 digitalId = 0;
+        qint64 analogId = 0;
+        const PointBinding *point = scene.bindingForElement(element.id);
+        if (point != nullptr && point->tableKind == PointTableKind::RtDigital) {
+            digitalId = point->signalId;
+        }
+        if (point != nullptr && point->tableKind == PointTableKind::RtAnalog) {
+            analogId = point->signalId;
+        }
+        if (digitalId == 0 && element.decision.signalKind == PointTableKind::RtDigital) {
+            digitalId = element.decision.signalId;
+        }
+        if (analogId == 0 && element.decision.signalKind == PointTableKind::RtAnalog) {
+            analogId = element.decision.signalId;
+        }
+
+        if (analogId > 0) {
+            binding.kind = RuntimeKind::Telemetry;
+            binding.analogPointId = analogId;
+            if (catalog.analog.contains(analogId)) {
+                const AnalogLimits limits = catalog.analog.value(analogId);
+                binding.limits = limits;
+            }
+        } else if (digitalId > 0) {
+            binding.kind = isSwitchGraId(element.graId) ? RuntimeKind::Switch
+                                                       : RuntimeKind::Indicator;
+            binding.closedPointId = digitalId;
+            if (catalog.digital.contains(digitalId)) {
+                const DigitalPointInfo info = catalog.digital.value(digitalId);
+                if (info.pointType == kDoublePointType) {
+                    binding.doublePoint = true;
+                    binding.closedPointId = info.closedPointId;
+                    binding.openPointId = info.openPointId;
+                }
+            }
+        }
+        if (catalog.tagPointByElement.contains(element.id)) {
+            binding.tagPointId = catalog.tagPointByElement.value(element.id);
+        }
+        if (catalog.remarkByPolicy.contains(element.decision.POLID)) {
+            binding.states = DecisionPolicyCodec::decodeRemarkV2(
+                catalog.remarkByPolicy.value(element.decision.POLID));
+        } else {
+            binding.states = defaultStates();
+        }
+        bindings.append(binding);
+    }
+    return bindings;
+}
+
+} // namespace canvas
+} // namespace arp
