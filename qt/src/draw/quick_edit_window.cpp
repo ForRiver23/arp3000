@@ -24,6 +24,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSizePolicy>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShowEvent>
@@ -32,6 +33,7 @@
 #include <QTableView>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <cstring>
@@ -55,7 +57,59 @@ public:
     }
 };
 
-// resizeColumnsToContents 只按表头定宽。列宽取表头、单元格 sizeHint 和正文里的较大值，之后不随视口收缩。
+// 窄栏装不下整列时，把列缩进视口并靠省略号显示，完整文字留在 tooltip。
+void clampTableToViewport(QTableView* view) {
+    if (!view || !view->model() || !view->viewport()) {
+        return;
+    }
+    QHeaderView* header = view->horizontalHeader();
+    if (!header) {
+        return;
+    }
+    const int columns = view->model()->columnCount();
+    if (columns <= 0 || columns > 16) {
+        return;
+    }
+    int current[16];
+    int sum = 0;
+    for (int column = 0; column < columns; ++column) {
+        current[column] = header->sectionSize(column);
+        sum += current[column];
+    }
+    const int viewW = view->viewport()->width();
+    if (viewW < 48 || sum <= viewW) {
+        return;
+    }
+    const int floor = 16;
+    int widths[16];
+    int assigned = 0;
+    for (int column = 0; column < columns; ++column) {
+        int width = current[column] * viewW / sum;
+        if (width < floor) {
+            width = floor;
+        }
+        widths[column] = width;
+        assigned += width;
+    }
+    if (assigned > viewW) {
+        return;
+    }
+    int leftover = viewW - assigned;
+    for (int column = 0; column < columns && leftover > 0; ++column) {
+        const int room = current[column] - widths[column];
+        if (room <= 0) {
+            continue;
+        }
+        const int add = room < leftover ? room : leftover;
+        widths[column] += add;
+        leftover -= add;
+    }
+    for (int column = 0; column < columns; ++column) {
+        header->resizeSection(column, widths[column]);
+    }
+}
+
+// resizeColumnsToContents 只按表头定宽。列宽取表头、单元格 sizeHint 和正文里的较大值；视口更窄时改为省略。
 void fitTableColumns(QTableView* view) {
     if (!view || !view->model()) {
         return;
@@ -90,6 +144,7 @@ void fitTableColumns(QTableView* view) {
         }
         header->resizeSection(column, width);
     }
+    clampTableToViewport(view);
 }
 
 void tightenLayout(QLayout* layout, int margin, int spacing) {
@@ -104,9 +159,9 @@ void tightenForm(QFormLayout* form) {
     if (!form) {
         return;
     }
-    form->setContentsMargins(2, 2, 2, 2);
+    form->setContentsMargins(4, 4, 4, 4);
     form->setHorizontalSpacing(4);
-    form->setVerticalSpacing(1);
+    form->setVerticalSpacing(4);
 }
 
 void packVertical(QSplitter* split, int topPercent) {
@@ -172,12 +227,82 @@ void pinFormTextWidth(QWidget* formHost) {
         if (!box || box->title().isEmpty()) {
             continue;
         }
-        const int textWidth = QFontMetrics(box->font()).horizontalAdvance(box->title()) + 16;
+        const int textWidth = QFontMetrics(box->font()).horizontalAdvance(box->title()) + 32;
         const int floor = qMax(textWidth, box->minimumSizeHint().width());
         if (floor > box->minimumWidth()) {
             box->setMinimumWidth(floor);
         }
+        box->setToolTip(box->title());
+        box->setAlignment(Qt::AlignLeft);
     }
+}
+
+void pinGroupTitle(QGroupBox* box) {
+    if (!box || box->title().isEmpty()) {
+        return;
+    }
+    box->setAlignment(Qt::AlignLeft);
+    box->setToolTip(box->title());
+    const int textWidth = QFontMetrics(box->font()).horizontalAdvance(box->title()) + 32;
+    if (textWidth > box->minimumWidth()) {
+        box->setMinimumWidth(textWidth);
+    }
+}
+
+void tipFormLabels(QFormLayout* form) {
+    if (!form) {
+        return;
+    }
+    for (int row = 0; row < form->rowCount(); ++row) {
+        QLayoutItem* item = form->itemAt(row, QFormLayout::LabelRole);
+        QLabel* label = item ? qobject_cast<QLabel*>(item->widget()) : 0;
+        if (!label || label->text().isEmpty()) {
+            continue;
+        }
+        label->setToolTip(label->text());
+        const int textWidth = label->fontMetrics().horizontalAdvance(label->text());
+        if (textWidth > label->minimumWidth()) {
+            label->setMinimumWidth(textWidth);
+        }
+    }
+}
+
+bool groupTitleDrawn(QGroupBox* box, QString* error) {
+    if (!box || box->title().isEmpty()) {
+        if (error) {
+            *error = QuickEditWindow::tr("分组标题缺失");
+        }
+        return false;
+    }
+    const QFontMetrics metrics(box->font());
+    const int textWidth = metrics.horizontalAdvance(box->title());
+    if (box->width() < textWidth + 8 || box->height() < metrics.height()) {
+        if (error) {
+            *error = QuickEditWindow::tr("分组标题被裁切 ") + box->title();
+        }
+        return false;
+    }
+    const QImage image = box->grab().toImage();
+    const int band = qMin(metrics.height() + 6, image.height());
+    const int left = 4;
+    const int right = qMin(image.width(), left + textWidth + 16);
+    int dark = 0;
+    if (!image.isNull() && band > 0 && right > left) {
+        for (int y = 0; y < band; ++y) {
+            for (int x = left; x < right; ++x) {
+                if (qGray(image.pixel(x, y)) < 96) {
+                    ++dark;
+                }
+            }
+        }
+    }
+    if (dark < 12) {
+        if (error) {
+            *error = QuickEditWindow::tr("分组标题被裁切 ") + box->title();
+        }
+        return false;
+    }
+    return true;
 }
 
 void fitAttributeHost(QScrollArea* scroll) {
@@ -480,7 +605,7 @@ public:
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role) const {
-        if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
+        if (orientation != Qt::Horizontal || (role != Qt::DisplayRole && role != Qt::ToolTipRole)) {
             return QVariant();
         }
         switch (section) {
@@ -509,7 +634,7 @@ public:
         if (role == Qt::TextAlignmentRole) {
             return int(Qt::AlignVCenter | Qt::AlignLeft);
         }
-        if (role != Qt::DisplayRole) {
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
             return QVariant();
         }
         switch (index.column()) {
@@ -581,7 +706,7 @@ public:
     }
 
     QVariant headerData(int section, Qt::Orientation orientation, int role) const {
-        if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
+        if (orientation != Qt::Horizontal || (role != Qt::DisplayRole && role != Qt::ToolTipRole)) {
             return QVariant();
         }
         switch (section) {
@@ -613,7 +738,7 @@ public:
         if (role == Qt::TextAlignmentRole) {
             return int(Qt::AlignVCenter | Qt::AlignLeft);
         }
-        if (role != Qt::DisplayRole) {
+        if (role != Qt::DisplayRole && role != Qt::ToolTipRole) {
             return QVariant();
         }
         switch (index.column()) {
@@ -659,6 +784,7 @@ QuickEditWindow::QuickEditWindow(arp_db::Session& session, QWidget* parent)
       pointCombo_(0),
       attrForm_(0),
       logView_(0),
+      logToggle_(0),
       statusLabel_(0),
       havePicture_(false),
       pictureRow_(-1),
@@ -682,7 +808,7 @@ void QuickEditWindow::buildUi() {
     QWidget* central = new QWidget(this);
     central->setObjectName("quickEdit");
     QVBoxLayout* root = new QVBoxLayout(central);
-    tightenLayout(root, 0, 0);
+    tightenLayout(root, 4, 4);
 
     QMenu* fileMenu = menuBar()->addMenu(tr("文件"));
     QAction* saveAction = fileMenu->addAction(tr("保存写回"));
@@ -696,8 +822,8 @@ void QuickEditWindow::buildUi() {
     toolBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
     toolBar->setContentsMargins(0, 0, 0, 0);
     if (toolBar->layout()) {
-        toolBar->layout()->setContentsMargins(2, 0, 2, 0);
-        toolBar->layout()->setSpacing(2);
+        toolBar->layout()->setContentsMargins(4, 0, 4, 0);
+        toolBar->layout()->setSpacing(4);
     }
     toolBar->addAction(saveAction);
     toolBar->addAction(reloadAction);
@@ -715,8 +841,12 @@ void QuickEditWindow::buildUi() {
         tables[i]->setEditTriggers(QAbstractItemView::NoEditTriggers);
         tables[i]->setAlternatingRowColors(true);
         tables[i]->verticalHeader()->hide();
-        tables[i]->setTextElideMode(Qt::ElideNone);
+        tables[i]->setTextElideMode(Qt::ElideRight);
         tables[i]->setWordWrap(false);
+        const int rowHeight = tables[i]->fontMetrics().height() + 6;
+        tables[i]->verticalHeader()->setDefaultSectionSize(rowHeight);
+        tables[i]->verticalHeader()->setMinimumSectionSize(rowHeight);
+        tables[i]->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         tables[i]->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
         tables[i]->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         tables[i]->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -725,7 +855,7 @@ void QuickEditWindow::buildUi() {
         tables[i]->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         tables[i]->setMinimumHeight(0);
         QHeaderView* header = tables[i]->horizontalHeader();
-        header->setTextElideMode(Qt::ElideNone);
+        header->setTextElideMode(Qt::ElideRight);
         header->setStretchLastSection(false);
         header->setSectionResizeMode(QHeaderView::Interactive);
         header->setMinimumSectionSize(24);
@@ -737,7 +867,8 @@ void QuickEditWindow::buildUi() {
     library_->setIconSize(QSize(40, 40));
     library_->setFrameShape(QFrame::NoFrame);
     library_->setSpacing(0);
-    library_->setTextElideMode(Qt::ElideNone);
+    library_->setTextElideMode(Qt::ElideRight);
+    library_->setWordWrap(false);
     library_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
     library_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     library_->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -748,11 +879,12 @@ void QuickEditWindow::buildUi() {
 
     canvas_ = new DiagramCanvas(central);
     QLabel* canvasHint = new QLabel(tr("选中图元后改绑定和常用属性。拖动只改画面内容，保存才写回。"), central);
+    canvasHint->setObjectName("canvasHint");
     canvasHint->setWordWrap(true);
     canvasHint->setMargin(0);
-    canvasHint->setContentsMargins(2, 0, 2, 0);
-    canvasHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
-    canvasHint->setMaximumHeight(canvasHint->fontMetrics().lineSpacing() * 2);
+    canvasHint->setContentsMargins(4, 0, 4, 0);
+    canvasHint->setToolTip(canvasHint->text());
+    canvasHint->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
 
     picNameLabel_ = new QLabel(central);
     fileNameLabel_ = new QLabel(central);
@@ -781,6 +913,7 @@ void QuickEditWindow::buildUi() {
     pictureForm->addRow(tr("备注"), remarkEdit_);
     pictureForm->addRow(tr("类型"), typeEdit_);
     pictureForm->addRow(tr("版本"), versionEdit_);
+    tipFormLabels(pictureForm);
 
     QGroupBox* bindBox = new QGroupBox(tr("图元绑定"), central);
     QFormLayout* bindForm = new QFormLayout(bindBox);
@@ -789,6 +922,7 @@ void QuickEditWindow::buildUi() {
     bindForm->addRow(tr("图元"), symbolCombo_);
     bindForm->addRow(tr("四遥"), sigCombo_);
     bindForm->addRow(tr("测点"), pointCombo_);
+    tipFormLabels(bindForm);
 
     QGroupBox* attrBox = new QGroupBox(tr("常用属性"), central);
     attrForm_ = new QFormLayout(attrBox);
@@ -797,7 +931,7 @@ void QuickEditWindow::buildUi() {
 
     QWidget* formHost = new QWidget(central);
     QVBoxLayout* formLayout = new QVBoxLayout(formHost);
-    tightenLayout(formLayout, 0, 2);
+    tightenLayout(formLayout, 4, 4);
     formLayout->addWidget(pictureBox);
     formLayout->addWidget(bindBox);
     formLayout->addWidget(attrBox);
@@ -811,6 +945,8 @@ void QuickEditWindow::buildUi() {
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setWidget(formHost);
+    scroll->viewport()->setAutoFillBackground(false);
+    formHost->setAutoFillBackground(false);
     scroll->setMinimumWidth(0);
     scroll->setMinimumHeight(0);
     scroll->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
@@ -822,27 +958,29 @@ void QuickEditWindow::buildUi() {
     logView_->setReadOnly(true);
     logView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
-    QWidget* picturePane = new QWidget(central);
+    QGroupBox* picturePane = new QGroupBox(tr("画面"), central);
+    picturePane->setObjectName("pictureListBox");
     QVBoxLayout* pictureLayout = new QVBoxLayout(picturePane);
     tightenLayout(pictureLayout, 0, 0);
-    QLabel* pictureTitle = new QLabel(tr("画面"), picturePane);
-    pictureTitle->setMargin(0);
-    pictureLayout->addWidget(pictureTitle);
     pictureLayout->addWidget(pictureView_, 1);
+    pinGroupTitle(picturePane);
+    picturePane->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
-    QWidget* libraryPane = new QWidget(central);
+    QGroupBox* libraryPane = new QGroupBox(tr("图元库"), central);
+    libraryPane->setObjectName("libraryBox");
     QVBoxLayout* libraryLayout = new QVBoxLayout(libraryPane);
     tightenLayout(libraryLayout, 0, 0);
-    QLabel* libraryTitle = new QLabel(tr("图元库"), libraryPane);
-    libraryTitle->setMargin(0);
-    libraryLayout->addWidget(libraryTitle);
     libraryLayout->addWidget(library_, 1);
+    pinGroupTitle(libraryPane);
+    libraryPane->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
     QWidget* canvasPane = new QWidget(central);
     QVBoxLayout* canvasLayout = new QVBoxLayout(canvasPane);
-    tightenLayout(canvasLayout, 0, 0);
+    tightenLayout(canvasLayout, 4, 4);
     QLabel* canvasTitle = new QLabel(tr("接线"), canvasPane);
     canvasTitle->setMargin(0);
+    canvasTitle->setToolTip(canvasTitle->text());
+    canvasTitle->setMinimumWidth(canvasTitle->fontMetrics().horizontalAdvance(canvasTitle->text()));
     canvasLayout->addWidget(canvasTitle);
     canvasLayout->addWidget(canvasHint);
     canvas_->setMinimumSize(canvas_->sizeHint());
@@ -861,33 +999,41 @@ void QuickEditWindow::buildUi() {
     canvasScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     canvasLayout->addWidget(canvasScroll, 1);
 
-    QWidget* elementPane = new QWidget(central);
+    QGroupBox* elementPane = new QGroupBox(tr("画面图元"), central);
+    elementPane->setObjectName("elementBox");
     QVBoxLayout* elementLayout = new QVBoxLayout(elementPane);
     tightenLayout(elementLayout, 0, 0);
-    QLabel* elementTitle = new QLabel(tr("画面图元"), elementPane);
-    elementTitle->setMargin(0);
-    elementLayout->addWidget(elementTitle);
     elementLayout->addWidget(elementView_, 1);
+    pinGroupTitle(elementPane);
+    elementPane->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
     QWidget* editorPane = new QWidget(central);
     QVBoxLayout* editorLayout = new QVBoxLayout(editorPane);
     tightenLayout(editorLayout, 0, 0);
     editorLayout->addWidget(scroll, 1);
+    editorPane->setMinimumWidth(0);
+    editorPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 
     QWidget* logPane = new QWidget(central);
+    logPane->setObjectName("writeLogPane");
     QVBoxLayout* logLayout = new QVBoxLayout(logPane);
     tightenLayout(logLayout, 0, 0);
-    QLabel* logTitle = new QLabel(tr("写回记录"), logPane);
-    logTitle->setMargin(0);
-    logLayout->addWidget(logTitle);
-    logLayout->addWidget(logView_, 1);
-
-    picturePane->setMinimumWidth(0);
-    libraryPane->setMinimumWidth(0);
-    editorPane->setMinimumWidth(0);
-    picturePane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-    libraryPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-    editorPane->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+    logToggle_ = new QToolButton(logPane);
+    logToggle_->setObjectName("writeLogToggle");
+    logToggle_->setText(tr("写回记录"));
+    logToggle_->setToolTip(tr("写回记录"));
+    logToggle_->setCheckable(true);
+    logToggle_->setChecked(false);
+    logToggle_->setAutoRaise(true);
+    logToggle_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    logToggle_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    logToggle_->setMinimumHeight(logToggle_->fontMetrics().height() + 6);
+    logView_->setMaximumHeight(120);
+    logView_->setMinimumHeight(0);
+    logView_->setVisible(false);
+    logLayout->addWidget(logToggle_);
+    logLayout->addWidget(logView_);
+    logPane->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
 
     QSplitter* left = new QSplitter(Qt::Vertical, central);
     left->setObjectName("librarySplit");
@@ -901,7 +1047,16 @@ void QuickEditWindow::buildUi() {
     left->setOpaqueResize(true);
     left->setHandleWidth(4);
     left->setContentsMargins(0, 0, 0, 0);
-    left->setMinimumWidth(0);
+    left->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+
+    QWidget* leftHost = new QWidget(central);
+    leftHost->setObjectName("libraryColumn");
+    leftHost->setMinimumWidth(160);
+    leftHost->setMaximumWidth(260);
+    leftHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    QVBoxLayout* leftHostLayout = new QVBoxLayout(leftHost);
+    tightenLayout(leftHostLayout, 0, 0);
+    leftHostLayout->addWidget(left);
 
     QSplitter* center = new QSplitter(Qt::Vertical, central);
     center->setObjectName("canvasSplit");
@@ -920,34 +1075,41 @@ void QuickEditWindow::buildUi() {
     right->setObjectName("attrSplit");
     right->addWidget(editorPane);
     right->addWidget(logPane);
-    right->setStretchFactor(0, 3);
-    right->setStretchFactor(1, 1);
+    right->setStretchFactor(0, 1);
+    right->setStretchFactor(1, 0);
     right->setChildrenCollapsible(true);
     right->setCollapsible(0, true);
     right->setCollapsible(1, true);
     right->setOpaqueResize(true);
     right->setHandleWidth(4);
     right->setContentsMargins(0, 0, 0, 0);
-    right->setMinimumWidth(0);
+    right->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+
+    QWidget* rightHost = new QWidget(central);
+    rightHost->setObjectName("attrColumn");
+    rightHost->setMinimumWidth(200);
+    rightHost->setMaximumWidth(320);
+    rightHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    QVBoxLayout* rightHostLayout = new QVBoxLayout(rightHost);
+    tightenLayout(rightHostLayout, 0, 0);
+    rightHostLayout->addWidget(right);
 
     QSplitter* outer = new QSplitter(Qt::Horizontal, central);
     outer->setObjectName("drawSplit");
-    outer->addWidget(left);
+    outer->addWidget(leftHost);
     outer->addWidget(center);
-    outer->addWidget(right);
+    outer->addWidget(rightHost);
     outer->setStretchFactor(0, 0);
     outer->setStretchFactor(1, 1);
     outer->setStretchFactor(2, 0);
-    outer->setChildrenCollapsible(true);
-    outer->setCollapsible(0, true);
+    outer->setChildrenCollapsible(false);
+    outer->setCollapsible(0, false);
     outer->setCollapsible(1, false);
-    outer->setCollapsible(2, true);
+    outer->setCollapsible(2, false);
     outer->setOpaqueResize(true);
     outer->setHandleWidth(4);
     outer->setContentsMargins(0, 0, 0, 0);
-    left->setMinimumWidth(0);
     center->setMinimumWidth(0);
-    right->setMinimumWidth(0);
 
     ContentScrollArea* pageScroll = new ContentScrollArea(central);
     pageScroll->setObjectName("pageScroll");
@@ -980,7 +1142,9 @@ void QuickEditWindow::buildUi() {
     connect(remarkEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
     connect(typeEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
     connect(versionEdit_, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
-    setStatus(tr("内存库可替换为 arp_db::Session::exec。保存后走 DBMODIFYVERSION。"), "statusMaintain");
+    connect(logToggle_, &QToolButton::toggled, this, &QuickEditWindow::onWriteLogToggled);
+    onWriteLogToggled(false);
+    setStatus(tr("就绪。保存后写回画面。"), "statusNormal");
 }
 
 void QuickEditWindow::showEvent(QShowEvent* event) {
@@ -995,7 +1159,15 @@ void QuickEditWindow::showEvent(QShowEvent* event) {
         }
         splitPacked_ = true;
         packSplitters();
+        fitTableColumns(pictureView_);
+        fitTableColumns(elementView_);
     });
+}
+
+void QuickEditWindow::resizeEvent(QResizeEvent* event) {
+    QMainWindow::resizeEvent(event);
+    fitTableColumns(pictureView_);
+    fitTableColumns(elementView_);
 }
 
 void QuickEditWindow::packSplitters() {
@@ -1008,19 +1180,29 @@ void QuickEditWindow::packSplitters() {
     if (total < 240) {
         return;
     }
-    int leftW = 168;
-    int rightW = 188;
-    if (leftW + rightW > total * 2 / 5) {
-        leftW = total * 16 / 100;
-        rightW = total * 18 / 100;
+    int leftW = 200;
+    int rightW = 260;
+    if (leftW + rightW >= total) {
+        leftW = 160;
+        rightW = 200;
+    }
+    if (leftW + rightW > total) {
+        leftW = total > 0 ? total / 2 : 0;
+        rightW = total - leftW;
+    }
+    if (leftW < 0) {
+        leftW = 0;
+    }
+    if (rightW < 0) {
+        rightW = 0;
     }
     const int centerW = total - leftW - rightW;
     QList<int> widths;
     widths << leftW << centerW << rightW;
     outer->setSizes(widths);
-    QSplitter* pictureSplit = qobject_cast<QSplitter*>(outer->widget(0));
-    QSplitter* canvasSplit = qobject_cast<QSplitter*>(outer->widget(1));
-    QSplitter* attrSplit = qobject_cast<QSplitter*>(outer->widget(2));
+    QSplitter* pictureSplit = findChild<QSplitter*>("librarySplit");
+    QSplitter* canvasSplit = findChild<QSplitter*>("canvasSplit");
+    QSplitter* attrSplit = findChild<QSplitter*>("attrSplit");
     int pictureNeed = 72;
     if (pictureView_ && pictureView_->model()) {
         const int rows = pictureView_->model()->rowCount();
@@ -1031,12 +1213,28 @@ void QuickEditWindow::packSplitters() {
                                    ? pictureNeed * 100 / pictureSplit->height()
                                    : 28);
     packVertical(canvasSplit, 76);
-    int attrNeed = 160;
-    QScrollArea* attrScroll = findChild<QScrollArea*>("attrScroll");
-    if (attrScroll && attrScroll->widget()) {
-        attrNeed = attrScroll->widget()->sizeHint().height() + 4;
+    if (attrSplit && attrSplit->count() == 2 && attrSplit->height() > 80) {
+        QWidget* logPane = attrSplit->widget(1);
+        int logH = logPane ? logPane->maximumHeight() : 28;
+        if (logH < 24) {
+            logH = 24;
+        }
+        if (logH > 120) {
+            logH = 120;
+        }
+        const int totalV = attrSplit->height() - attrSplit->handleWidth();
+        int top = totalV - logH;
+        if (top < 48) {
+            top = 48;
+            logH = totalV - top;
+        }
+        if (logH < 0) {
+            logH = 0;
+        }
+        QList<int> logSizes;
+        logSizes << top << logH;
+        attrSplit->setSizes(logSizes);
     }
-    packVertical(attrSplit, attrSplit && attrSplit->height() > 0 ? attrNeed * 100 / attrSplit->height() : 70);
 }
 
 void QuickEditWindow::setStatus(const QString& text, const QString& role) {
@@ -1044,6 +1242,50 @@ void QuickEditWindow::setStatus(const QString& text, const QString& role) {
     statusLabel_->setText(text);
     statusLabel_->style()->unpolish(statusLabel_);
     statusLabel_->style()->polish(statusLabel_);
+}
+
+void QuickEditWindow::onWriteLogToggled(bool open) {
+    if (!logView_ || !logToggle_) {
+        return;
+    }
+    logView_->setMaximumHeight(120);
+    logView_->setVisible(open);
+    logToggle_->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+    QWidget* pane = findChild<QWidget*>("writeLogPane");
+    if (!pane) {
+        return;
+    }
+    const int header = qMax(logToggle_->sizeHint().height(), logToggle_->minimumHeight());
+    const int collapsed = qMax(header, logToggle_->fontMetrics().height() + 6);
+    pane->setMinimumHeight(qMin(collapsed, 120));
+    pane->setMaximumHeight(open ? 120 : qMin(collapsed, 120));
+    QSplitter* attrSplit = findChild<QSplitter*>("attrSplit");
+    if (!attrSplit || attrSplit->count() != 2 || attrSplit->height() < 80) {
+        return;
+    }
+    int logH = pane->maximumHeight();
+    const int total = attrSplit->height() - attrSplit->handleWidth();
+    if (logH > total - 48) {
+        logH = qMax(24, total - 48);
+    }
+    QList<int> sizes;
+    sizes << (total - logH) << logH;
+    attrSplit->setSizes(sizes);
+}
+
+void QuickEditWindow::refreshChoiceTips() {
+    if (symbolCombo_) {
+        symbolCombo_->setToolTip(symbolCombo_->currentText());
+    }
+    if (pointCombo_) {
+        pointCombo_->setToolTip(pointCombo_->currentText());
+    }
+    if (!sigCombo_) {
+        return;
+    }
+    const QString hint = tr("遥调写入已有点表 ARPSET（遥设）");
+    const QString current = sigCombo_->currentText();
+    sigCombo_->setToolTip(current.isEmpty() ? hint : current + QString("\n") + hint);
 }
 
 void QuickEditWindow::appendTrace(const std::vector<draw::ExecTrace>& trace) {
@@ -1083,9 +1325,13 @@ void QuickEditWindow::rebuildLibrary() {
         } else if (symbols[i].grpId == draw::kGrpFourRemote) {
             group = tr("四遥显示");
         }
-        QString tip = group + QString("  ") + utf8(symbols[i].remark);
+        QString tip = graName + QString("\n") + group;
+        const QString remark = utf8(symbols[i].remark);
+        if (!remark.isEmpty()) {
+            tip += QString("\n") + remark;
+        }
         if (!hint.isEmpty() && !tip.contains(hint)) {
-            tip += QString("  ") + hint;
+            tip += QString("\n") + hint;
         }
         item->setToolTip(tip);
         symbolCombo_->addItem(graName, symbols[i].graId);
@@ -1093,6 +1339,7 @@ void QuickEditWindow::rebuildLibrary() {
             symbolCombo_->setItemData(symbolCombo_->count() - 1, tip, Qt::ToolTipRole);
         }
     }
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::reloadViews() {
@@ -1138,8 +1385,11 @@ void QuickEditWindow::showPicture(int row) {
     shownSig_ = 0;
     shownSignal_ = 0;
     picNameLabel_->setText(utf8(editing_.picName));
+    picNameLabel_->setToolTip(picNameLabel_->text());
     fileNameLabel_->setText(utf8(editing_.picFileName));
+    fileNameLabel_->setToolTip(fileNameLabel_->text());
     siteLabel_->setText(QString::number(editing_.siteId));
+    siteLabel_->setToolTip(siteLabel_->text());
     remarkEdit_->setText(utf8(editing_.remark));
     typeEdit_->setText(QString::number(editing_.scenePicType));
     versionEdit_->setText(utf8(editing_.picVersion));
@@ -1199,6 +1449,7 @@ void QuickEditWindow::refillPoints(int sigType, int signalId) {
     } else if (pointCombo_->count() > 0) {
         pointCombo_->setCurrentIndex(0);
     }
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::refillAttributes() {
@@ -1227,16 +1478,29 @@ void QuickEditWindow::refillAttributes() {
             }
         }
         for (int i = 0; attrs[i].column; ++i) {
+            const QString caption = attributeCaption(attrs[i].column);
+            QLabel* captionLabel = new QLabel(caption, attrForm_->parentWidget());
+            captionLabel->setToolTip(caption);
+            const int captionWidth = captionLabel->fontMetrics().horizontalAdvance(caption);
+            if (captionWidth > captionLabel->minimumWidth()) {
+                captionLabel->setMinimumWidth(captionWidth);
+            }
             QLineEdit* edit = new QLineEdit(attrForm_->parentWidget());
             edit->setObjectName(QString("attr_") + attrs[i].column);
+            connect(edit, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
+            connect(edit, &QLineEdit::textChanged, edit, [edit, caption](const QString& text) {
+                edit->setToolTip(text.isEmpty() ? caption : caption + QString("\n") + text);
+            });
             std::map<std::string, std::string>::const_iterator found = values.find(attrs[i].column);
             if (found != values.end()) {
                 edit->setText(utf8(found->second));
+            } else {
+                edit->setToolTip(caption);
             }
-            connect(edit, &QLineEdit::textChanged, this, &QuickEditWindow::onMetaEdited);
-            attrForm_->addRow(attributeCaption(attrs[i].column), edit);
+            attrForm_->addRow(captionLabel, edit);
         }
     }
+    tipFormLabels(attrForm_);
     fitAttributeHost(findChild<QScrollArea*>("attrScroll"));
 }
 
@@ -1324,6 +1588,7 @@ void QuickEditWindow::showElement(int row) {
     refillAttributes();
     canvas_->setSelectedElemId(element.elemId);
     filling_ = false;
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::onPictureChanged(const QModelIndex& current, const QModelIndex&) {
@@ -1370,6 +1635,7 @@ void QuickEditWindow::onSymbolChanged(int) {
     dirty_ = true;
     refreshElementRow();
     refreshCanvas();
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::onSigTypeChanged(int) {
@@ -1389,6 +1655,7 @@ void QuickEditWindow::onSigTypeChanged(int) {
     filling_ = false;
     dirty_ = true;
     refreshElementRow();
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::onPointChanged(int) {
@@ -1403,6 +1670,7 @@ void QuickEditWindow::onPointChanged(int) {
     refillAttributes();
     dirty_ = true;
     refreshElementRow();
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::onLibraryActivated(QListWidgetItem* item) {
@@ -1416,6 +1684,7 @@ void QuickEditWindow::onLibraryActivated(QListWidgetItem* item) {
     dirty_ = true;
     refreshElementRow();
     refreshCanvas();
+    refreshChoiceTips();
 }
 
 void QuickEditWindow::onCanvasActivated(int elemId) {
@@ -1441,6 +1710,15 @@ void QuickEditWindow::onCanvasMoved(int elemId, int x, int y) {
 }
 
 void QuickEditWindow::onMetaEdited() {
+    if (remarkEdit_) {
+        remarkEdit_->setToolTip(remarkEdit_->text());
+    }
+    if (typeEdit_) {
+        typeEdit_->setToolTip(typeEdit_->text());
+    }
+    if (versionEdit_) {
+        versionEdit_->setToolTip(versionEdit_->text());
+    }
     if (!filling_) {
         dirty_ = true;
     }
@@ -1486,13 +1764,12 @@ void QuickEditWindow::onSave() {
     }
     appendTrace(result.trace);
     if (!result.changed) {
-        setStatus(tr("没有改动，未写版本通道"), "statusMaintain");
+        setStatus(tr("没有改动，未写回。"), "statusMaintain");
         return;
     }
     dirty_ = false;
     reloadViews();
-    setStatus(tr("已写回。版本通道 修改标志=") + QString::number(result.version.modifyFlag) +
-                  tr(" 库版本=") + utf8(result.version.dbVersion) + tr(" 修改结果=") +
+    setStatus(tr("已写回。修改标志=") + QString::number(result.version.modifyFlag) + tr("，修改结果=") +
                   QString::number(result.version.modifyResult),
               "statusNormal");
 }
@@ -1524,6 +1801,39 @@ bool QuickEditWindow::smoke(QString* error) {
     if (pictureModel_->rowCount() < 1) {
         if (error) {
             *error = QuickEditWindow::tr("没有样例画面");
+        }
+        return false;
+    }
+    if (statusLabel_->text().contains(QString("arp_db")) || statusLabel_->text().contains(QString("DBMODIFYVERSION")) ||
+        statusLabel_->text().contains(QString("Session::exec"))) {
+        if (error) {
+            *error = tr("底栏仍是开发者语句");
+        }
+        return false;
+    }
+    QLayout* rootLayout = centralWidget() ? centralWidget()->layout() : 0;
+    const QMargins rootMargins = rootLayout ? rootLayout->contentsMargins() : QMargins();
+    if (!rootLayout || rootLayout->spacing() != 4 || rootMargins.left() != 4 || rootMargins.top() != 4 ||
+        rootMargins.right() != 4 || rootMargins.bottom() != 4) {
+        if (error) {
+            *error = tr("根边距不是 4");
+        }
+        return false;
+    }
+    const int rowH = pictureView_->fontMetrics().height() + 6;
+    if (pictureView_->verticalHeader()->defaultSectionSize() != rowH ||
+        elementView_->verticalHeader()->defaultSectionSize() != rowH) {
+        if (error) {
+            *error = tr("表行高不对");
+        }
+        return false;
+    }
+    QWidget* logPane = findChild<QWidget*>("writeLogPane");
+    QToolButton* logToggle = findChild<QToolButton*>("writeLogToggle");
+    if (!logView_ || !logView_->isHidden() || logView_->maximumHeight() != 120 || !logPane ||
+        logPane->maximumHeight() > 120 || !logToggle || logToggle->isChecked() || logToggle->text() != tr("写回记录")) {
+        if (error) {
+            *error = tr("写回记录没有默认折叠");
         }
         return false;
     }
@@ -1589,7 +1899,9 @@ bool QuickEditWindow::smoke(QString* error) {
     }
     scale->setText("2.5");
     onSave();
-    if (!statusLabel_->text().contains(utf8("修改标志=1")) || !statusLabel_->text().contains(utf8("修改结果=0"))) {
+    if (!statusLabel_->text().contains(utf8("修改标志=1")) || !statusLabel_->text().contains(utf8("修改结果=0")) ||
+        statusLabel_->text().contains(QString("版本通道")) || statusLabel_->text().contains(QString("DBMODIFYVERSION")) ||
+        statusLabel_->text().contains(QString("Session::exec"))) {
         if (error) {
             *error = statusLabel_->text();
         }
@@ -1612,7 +1924,9 @@ bool QuickEditWindow::smoke(QString* error) {
         return false;
     }
     onSave();
-    if (!statusLabel_->text().contains(utf8("没有改动"))) {
+    if (!statusLabel_->text().contains(utf8("没有改动")) || statusLabel_->text().contains(QString("版本通道")) ||
+        statusLabel_->text().contains(QString("DBMODIFYVERSION")) ||
+        statusLabel_->text().contains(QString("Session::exec"))) {
         if (error) {
             *error = statusLabel_->text();
         }
@@ -1630,17 +1944,68 @@ bool QuickEditWindow::smoke(QString* error) {
         canvasShot.save(QString("/tmp/arp-draw-canvas-%1.png").arg(row + 1));
     }
     QSplitter* wideSplit = findChild<QSplitter*>("drawSplit");
-    if (!wideSplit || wideSplit->count() != 3 || !wideSplit->isCollapsible(0) || wideSplit->isCollapsible(1) ||
-        !wideSplit->isCollapsible(2) || !wideSplit->handle(0) || !wideSplit->handle(2)) {
+    if (!wideSplit || wideSplit->count() != 3 || wideSplit->handleWidth() != 4 || !wideSplit->handle(1) ||
+        !wideSplit->handle(2) || wideSplit->isCollapsible(0) || wideSplit->isCollapsible(1) ||
+        wideSplit->isCollapsible(2)) {
         if (error) {
-            *error = tr("图元库或属性不能拖动折叠");
+            *error = tr("三栏分割不对");
+        }
+        return false;
+    }
+    QWidget* leftPane = wideSplit->widget(0);
+    QWidget* rightPane = wideSplit->widget(2);
+    if (!leftPane || !rightPane || leftPane->minimumWidth() != 160 || leftPane->maximumWidth() != 260 ||
+        rightPane->minimumWidth() != 200 || rightPane->maximumWidth() != 320) {
+        if (error) {
+            *error = tr("侧栏宽度不在范围内");
         }
         return false;
     }
     const QList<int> paneWidths = wideSplit->sizes();
-    if (paneWidths.size() != 3 || paneWidths.at(1) <= paneWidths.at(0) + paneWidths.at(2)) {
+    if (paneWidths.size() != 3 || paneWidths.at(0) < 160 || paneWidths.at(0) > 260 || paneWidths.at(2) < 200 ||
+        paneWidths.at(2) > 320 || paneWidths.at(1) <= paneWidths.at(0) + paneWidths.at(2)) {
         if (error) {
             *error = tr("主画布占比不够");
+        }
+        return false;
+    }
+    resize(1680, 900);
+    QApplication::processEvents();
+    const QList<int> grown = wideSplit->sizes();
+    if (grown.size() != 3 || grown.at(0) < 160 || grown.at(0) > 260 || grown.at(2) < 200 || grown.at(2) > 320 ||
+        grown.at(1) <= paneWidths.at(1) || grown.at(0) > paneWidths.at(0) + 4 || grown.at(2) > paneWidths.at(2) + 4) {
+        if (error) {
+            *error = tr("三栏拉伸不对");
+        }
+        return false;
+    }
+    const int shownRow = pictureView_->fontMetrics().height() + 6;
+    if ((pictureView_->model()->rowCount() > 0 && pictureView_->rowHeight(0) != shownRow) ||
+        (elementView_->model()->rowCount() > 0 && elementView_->rowHeight(0) != shownRow)) {
+        if (error) {
+            *error = tr("表行高不对");
+        }
+        return false;
+    }
+    QList<QGroupBox*> chromeBoxes;
+    chromeBoxes << findChild<QGroupBox*>("pictureListBox") << findChild<QGroupBox*>("libraryBox")
+                << findChild<QGroupBox*>("elementBox");
+    const QList<QGroupBox*> allBoxes = findChildren<QGroupBox*>();
+    for (int i = 0; i < allBoxes.size(); ++i) {
+        QGroupBox* box = allBoxes.at(i);
+        if (box && (box->title() == tr("图元绑定") || box->title() == tr("常用属性"))) {
+            chromeBoxes << box;
+        }
+    }
+    for (int i = 0; i < chromeBoxes.size(); ++i) {
+        if (!groupTitleDrawn(chromeBoxes.at(i), error)) {
+            return false;
+        }
+    }
+    if (!logToggle || !logToggle->isVisible() ||
+        logToggle->width() < logToggle->fontMetrics().horizontalAdvance(logToggle->text())) {
+        if (error) {
+            *error = tr("写回记录标题被裁切");
         }
         return false;
     }
@@ -1657,14 +2022,24 @@ bool QuickEditWindow::smoke(QString* error) {
         }
         return false;
     }
+    QLabel* canvasHint = findChild<QLabel*>("canvasHint");
+    if (!canvasHint || !canvasHint->toolTip().contains(tr("保存才写回")) ||
+        canvasHint->height() + 2 < canvasHint->sizeHint().height()) {
+        if (error) {
+            *error = tr("提示被裁切");
+        }
+        return false;
+    }
     QTableView* headerViews[2] = {pictureView_, elementView_};
     for (int viewIndex = 0; viewIndex < 2; ++viewIndex) {
         QTableView* view = headerViews[viewIndex];
         QFontMetrics metrics(view->horizontalHeader()->font());
         for (int column = 0; column < view->model()->columnCount(); ++column) {
             const QString title = view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+            const QString tip = view->model()->headerData(column, Qt::Horizontal, Qt::ToolTipRole).toString();
             const int need = metrics.horizontalAdvance(title) + 16;
-            if (view->horizontalHeader()->sectionSize(column) < need) {
+            const bool elided = view->horizontalHeader()->textElideMode() != Qt::ElideNone && tip.contains(title);
+            if (view->horizontalHeader()->sectionSize(column) < need && !elided) {
                 if (error) {
                     *error = tr("表头被裁切 ") + title;
                 }
@@ -1723,10 +2098,22 @@ bool QuickEditWindow::smoke(QString* error) {
         }
     }
     if (pictureView_->columnWidth(remarkColumn) < remarkTextWidth) {
-        if (error) {
-            *error = tr("备注列被裁切");
+        bool tipped = true;
+        for (int row = 0; row < pictureModel_->rowCount(); ++row) {
+            const QString remarkText =
+                pictureModel_->data(pictureModel_->index(row, remarkColumn), Qt::DisplayRole).toString();
+            const QString tip = pictureModel_->data(pictureModel_->index(row, remarkColumn), Qt::ToolTipRole).toString();
+            if (pictureView_->columnWidth(remarkColumn) < remarkMetrics.horizontalAdvance(remarkText) &&
+                !tip.contains(remarkText)) {
+                tipped = false;
+            }
         }
-        return false;
+        if (!tipped || pictureView_->textElideMode() == Qt::ElideNone) {
+            if (error) {
+                *error = tr("备注列被裁切");
+            }
+            return false;
+        }
     }
     int pictureColumns = 0;
     for (int column = 0; column < pictureModel_->columnCount(); ++column) {
