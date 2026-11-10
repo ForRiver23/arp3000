@@ -505,6 +505,80 @@ bool checkSemicolonScript(arp::db::Database &db, const QString &scriptPath, QStr
         && expectText(rows.at(2).row.REMARK, QString::fromUtf8("line one;\nline two"), "多行字符串里的分号", error);
 }
 
+/* 调度转发表：两行调度通道、三行转发信号，合成数据。 */
+bool insertDispatchRows(arp::db::Database &db, QString *error) {
+    const QString dispatchSql = QStringLiteral(
+        "INSERT INTO \"CFGDIAODU\" (\"DIAODUID\", \"SITEID\", \"NODEALIAID\", \"DDNO\", \"SECTALIAID\", "
+        "\"MASTERPORTINSECTID\", \"SLAVEPORTINSECTID\", \"MASTERSTATIONID\", \"SLAVESTATIONID\", \"NUMYC_A\", "
+        "\"NUMYC_B\", \"NUMYC_C\", \"NUMYX_SP\", \"NUMYX_DP\", \"NUMYX_EV\", \"ISUSED\", \"PROTOCOLID\", "
+        "\"IFFROMHT\", \"RES\") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    QList<DbParam> first;
+    first << DbParam::integerParam(1) << DbParam::integerParam(1) << DbParam::integerParam(1)
+          << DbParam::integerParam(7) << DbParam::integerParam(2) << DbParam::integerParam(3)
+          << DbParam::integerParam(4) << DbParam::integerParam(5) << DbParam::integerParam(6)
+          << DbParam::integerParam(8) << DbParam::integerParam(9) << DbParam::integerParam(10)
+          << DbParam::integerParam(11) << DbParam::integerParam(12) << DbParam::integerParam(13)
+          << DbParam::integerParam(1) << DbParam::integerParam(104) << DbParam::integerParam(0)
+          << DbParam::text(QStringLiteral("合成保留"));
+    if (!db.execParams(dispatchSql, first, error)) {
+        return false;
+    }
+    QList<DbParam> second;
+    second << DbParam::integerParam(2) << DbParam::integerParam(1) << DbParam::integerParam(1)
+           << DbParam::integerParam(8) << DbParam::integerParam(2) << DbParam::integerParam(3)
+           << DbParam::integerParam(4) << DbParam::integerParam(5) << DbParam::integerParam(6)
+           << DbParam::integerParam(8) << DbParam::integerParam(9) << DbParam::integerParam(10)
+           << DbParam::integerParam(11) << DbParam::integerParam(12) << DbParam::integerParam(13)
+           << DbParam::integerParam(0) << DbParam::integerParam(104) << DbParam::integerParam(0)
+           << DbParam::nullParam();
+    if (!db.execParams(dispatchSql, second, error)) {
+        return false;
+    }
+    const QString signalSql = QStringLiteral(
+        "INSERT INTO \"CFGDIAODUSIG\" (\"ID\", \"SITEID\", \"NODEALIAID\", \"DDSEQID\", \"HTSEQID\", "
+        "\"SIGTYPE\", \"DDNO\", \"UNITID\", \"CHANNELID\", \"CHANNELNAME\", \"UNITNAME\", \"VALIDFLAG\", "
+        "\"SCALE\", \"MMSVARNAME\", \"DDFUN\", \"DDINF\", \"UNITLOGICID\", \"SIGSUBTYPE\", \"CPUADR\", "
+        "\"YCPTORCT\", \"YCOFF\", \"YCRANGE\", \"YCSCOPE\", \"YXSOETRANSFER\", \"LOCKSVG\") "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    for (int id = 1; id <= 3; ++id) {
+        QList<DbParam> sig;
+        sig << DbParam::integerParam(id) << DbParam::integerParam(1) << DbParam::integerParam(1)
+            << DbParam::integerParam(1000 + id) << DbParam::integerParam(2000 + id)
+            << DbParam::integerParam(id == 2 ? 2 : 1) << DbParam::integerParam(7)
+            << DbParam::integerParam(1) << DbParam::integerParam(id)
+            << DbParam::text(QString::fromUtf8("合成通道%1").arg(id))
+            << DbParam::text(QStringLiteral("合成装置1")) << DbParam::integerParam(1)
+            << DbParam::realParam(id == 2 ? 0.5 : (id == 1 ? 1.5 : 2.0))
+            << DbParam::text(QStringLiteral("合成变量")) << DbParam::integerParam(0)
+            << DbParam::integerParam(0) << DbParam::integerParam(1) << DbParam::integerParam(0)
+            << DbParam::integerParam(0) << DbParam::realParam(1.25) << DbParam::realParam(0.5)
+            << DbParam::realParam(100.0) << DbParam::integerParam(1) << DbParam::integerParam(0)
+            << DbParam::integerParam(0);
+        if (!db.execParams(signalSql, sig, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 调度转发表装入后核对行数、主键顺序和关键列（含 NULL 与实数）。 */
+bool checkDispatchTables(const ConfigSnapshot &s, QString *error) {
+    return expectInt(s.dispatches.size(), 2, "CFGDIAODU 行数", error)
+        && expectInt(s.dispatchSignals.size(), 3, "CFGDIAODUSIG 行数", error)
+        && expectInt(s.dispatches.at(0).row.DIAODUID, 1, "调度通道 1 标识", error)
+        && expectInt(s.dispatches.at(0).row.DDNO, 7, "调度通道 1 调度编号", error)
+        && expectInt(s.dispatches.at(0).row.MASTERSTATIONID, 5, "调度通道 1 主站", error)
+        && expectInt(s.dispatches.at(0).row.PROTOCOLID, 104, "调度通道 1 规约", error)
+        && expectText(s.dispatches.at(0).row.RES, QStringLiteral("合成保留"), "调度通道 1 保留字段", error)
+        && expectInt(s.dispatches.at(1).row.ISUSED, 0, "调度通道 2 未启用", error)
+        && expectTrue(s.dispatches.at(1).isNull(QStringLiteral("RES")), "调度通道 2 保留字段为 NULL", error)
+        && expectInt(s.dispatchSignals.at(0).row.DDSEQID, 1001, "转发信号 1 调度点序号", error)
+        && expectText(s.dispatchSignals.at(1).row.CHANNELNAME, QStringLiteral("合成通道2"), "转发信号 2 通道名", error)
+        && expectInt(s.dispatchSignals.at(1).row.SIGTYPE, 2, "转发信号 2 信号类型", error)
+        && expectReal(s.dispatchSignals.at(0).row.SCALE, 1.5, "转发信号 1 标度", error)
+        && expectReal(s.dispatchSignals.at(2).row.YCRANGE, 100.0, "转发信号 3 量程", error);
+}
+
 } // namespace
 
 int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
@@ -536,6 +610,9 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     if (!insertRuntimeRows(db, &error)) {
         return fail(QString::fromUtf8("写入运行决策表失败: %1").arg(error));
     }
+    if (!insertDispatchRows(db, &error)) {
+        return fail(QString::fromUtf8("写入调度转发表失败: %1").arg(error));
+    }
     ConfigSnapshot snapshot;
     if (!loader.load(db, &snapshot, &error)) {
         return fail(QString::fromUtf8("装载失败: %1").arg(error));
@@ -543,6 +620,7 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     if (!checkCounts(snapshot, &error) || !checkValues(snapshot, &error)
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
         || !checkSysInfo(snapshot, &error) || !checkRuntimeTables(snapshot, &error)
+        || !checkDispatchTables(snapshot, &error)
         || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
         || !checkDecisionColumns(db, &error)
         || !checkSemicolonScript(db, QDir(tempDir.path()).filePath(QStringLiteral("semicolon.sql")), &error)) {

@@ -748,5 +748,82 @@ TableSpec<arp::SIGNDATA> signDataSpec() {
     return spec;
 }
 
+// 表 CFGDIAODU，主键 DIAODUID。调度通道。
+TableSpec<arp::acquire::CFGDIAODU> dispatchSpec() {
+    TableSpec<arp::acquire::CFGDIAODU> spec;
+    spec.tableName = "CFGDIAODU";
+    spec.keyName = "DIAODUID";
+    spec.ints = {
+        {"DIAODUID", &arp::acquire::CFGDIAODU::DIAODUID},
+        {"SITEID", &arp::acquire::CFGDIAODU::SITEID},
+        {"NODEALIAID", &arp::acquire::CFGDIAODU::NODEALIAID},
+        {"DDNO", &arp::acquire::CFGDIAODU::DDNO},
+        {"SECTALIAID", &arp::acquire::CFGDIAODU::SECTALIAID},
+        {"MASTERPORTINSECTID", &arp::acquire::CFGDIAODU::MASTERPORTINSECTID},
+        {"SLAVEPORTINSECTID", &arp::acquire::CFGDIAODU::SLAVEPORTINSECTID},
+        {"MASTERSTATIONID", &arp::acquire::CFGDIAODU::MASTERSTATIONID},
+        {"SLAVESTATIONID", &arp::acquire::CFGDIAODU::SLAVESTATIONID},
+        {"NUMYC_A", &arp::acquire::CFGDIAODU::NUMYC_A},
+        {"NUMYC_B", &arp::acquire::CFGDIAODU::NUMYC_B},
+        {"NUMYC_C", &arp::acquire::CFGDIAODU::NUMYC_C},
+        {"NUMYX_SP", &arp::acquire::CFGDIAODU::NUMYX_SP},
+        {"NUMYX_DP", &arp::acquire::CFGDIAODU::NUMYX_DP},
+        {"NUMYX_EV", &arp::acquire::CFGDIAODU::NUMYX_EV},
+        {"ISUSED", &arp::acquire::CFGDIAODU::ISUSED},
+        {"PROTOCOLID", &arp::acquire::CFGDIAODU::PROTOCOLID},
+        {"IFFROMHT", &arp::acquire::CFGDIAODU::IFFROMHT}
+    };
+
+    spec.texts = {
+        {"RES", &arp::acquire::CFGDIAODU::RES}
+    };
+
+    return spec;
+}
+
+
+// 表 CFGDIAODUSIG，主键 ID。调度转发信号。
+TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec() {
+    TableSpec<arp::acquire::CFGDIAODUSIG> spec;
+    spec.tableName = "CFGDIAODUSIG";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::CFGDIAODUSIG::ID},
+        {"SITEID", &arp::acquire::CFGDIAODUSIG::SITEID},
+        {"NODEALIAID", &arp::acquire::CFGDIAODUSIG::NODEALIAID},
+        {"DDSEQID", &arp::acquire::CFGDIAODUSIG::DDSEQID},
+        {"HTSEQID", &arp::acquire::CFGDIAODUSIG::HTSEQID},
+        {"SIGTYPE", &arp::acquire::CFGDIAODUSIG::SIGTYPE},
+        {"DDNO", &arp::acquire::CFGDIAODUSIG::DDNO},
+        {"UNITID", &arp::acquire::CFGDIAODUSIG::UNITID},
+        {"CHANNELID", &arp::acquire::CFGDIAODUSIG::CHANNELID},
+        {"VALIDFLAG", &arp::acquire::CFGDIAODUSIG::VALIDFLAG},
+        {"DDFUN", &arp::acquire::CFGDIAODUSIG::DDFUN},
+        {"DDINF", &arp::acquire::CFGDIAODUSIG::DDINF},
+        {"UNITLOGICID", &arp::acquire::CFGDIAODUSIG::UNITLOGICID},
+        {"SIGSUBTYPE", &arp::acquire::CFGDIAODUSIG::SIGSUBTYPE},
+        {"CPUADR", &arp::acquire::CFGDIAODUSIG::CPUADR},
+        {"YCSCOPE", &arp::acquire::CFGDIAODUSIG::YCSCOPE},
+        {"YXSOETRANSFER", &arp::acquire::CFGDIAODUSIG::YXSOETRANSFER},
+        {"LOCKSVG", &arp::acquire::CFGDIAODUSIG::LOCKSVG}
+    };
+
+    spec.reals = {
+        {"SCALE", &arp::acquire::CFGDIAODUSIG::SCALE},
+        {"YCPTORCT", &arp::acquire::CFGDIAODUSIG::YCPTORCT},
+        {"YCOFF", &arp::acquire::CFGDIAODUSIG::YCOFF},
+        {"YCRANGE", &arp::acquire::CFGDIAODUSIG::YCRANGE}
+    };
+
+    spec.texts = {
+        {"CHANNELNAME", &arp::acquire::CFGDIAODUSIG::CHANNELNAME},
+        {"UNITNAME", &arp::acquire::CFGDIAODUSIG::UNITNAME},
+        {"MMSVARNAME", &arp::acquire::CFGDIAODUSIG::MMSVARNAME}
+    };
+
+    return spec;
+}
+
+
 } // namespace config
 } // namespace arp

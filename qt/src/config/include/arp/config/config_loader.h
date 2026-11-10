@@ -49,6 +49,11 @@ public:
     bool loadSymbolPolicies(arp::db::Database &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
                             QString *error) const;
     bool loadSigns(arp::db::Database &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const;
+    /* 调度转发表（CFGDIAODU、CFGDIAODUSIG）。 */
+    bool loadDispatches(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODU>> *out,
+                        QString *error) const;
+    bool loadDispatchSignals(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> *out,
+                             QString *error) const;
 };
 
 } // namespace config
