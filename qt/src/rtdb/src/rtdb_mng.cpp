@@ -862,10 +862,12 @@ std::uint32_t RtdbMng::sharedBytes() const
     return impl_->bytes;
 }
 
+// 接管次数只在持锁时写入，这里读的时候不抢锁。抢锁读会在持锁者长时间不放时超时，
+// 返回 0，把「读不到」和「次数为 0」混在一起。对齐的 32 位读取是原子的，最多滞后一次接管。
 std::uint32_t RtdbMng::takeoverCount() const
 {
-    Impl::Access access(impl_);
-    if (!access.held() || !usable()) {
+    QMutexLocker locker(&impl_->mutex);
+    if (!impl_->shared || !usable()) {
         return 0;
     }
     return shmHeader(impl_->block)->takeoverCount;
