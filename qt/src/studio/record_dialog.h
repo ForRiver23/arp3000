@@ -8,6 +8,9 @@ class QCheckBox;
 class QComboBox;
 class QLineEdit;
 class QWidget;
+namespace arp {
+namespace studio {
+
 class StudioStore;
 
 class RecordDialog : public QDialog {
@@ -40,5 +43,9 @@ private:
     QVector<QWidget*> m_editors;
     QVector<QCheckBox*> m_clears;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

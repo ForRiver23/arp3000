@@ -3,6 +3,13 @@
 
 #include <QString>
 
+namespace arp {
+namespace studio {
+
 int runStudioSelfCheck(const QString& snapDir);
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

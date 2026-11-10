@@ -6,6 +6,9 @@
 #include <QTranslator>
 
 class QCoreApplication;
+namespace arp {
+namespace studio {
+
 
 /* 中文是源串，不靠 arp3000_zh_CN.qm。
  * 只有切到英文时才加载 arp3000_en_US.qm；文件缺失就留在中文。
@@ -29,5 +32,9 @@ private:
     QTranslator m_translator;
     QString m_language;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

@@ -37,6 +37,9 @@
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 enum ItemRole {
@@ -954,3 +957,7 @@ void StudioWindow::retranslate() {
     pushSelection();
     applyMenu();
 }
+
+}  // namespace studio
+}  // namespace arp
+

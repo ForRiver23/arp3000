@@ -3,6 +3,9 @@
 
 #include <QString>
 
+namespace arp {
+namespace studio {
+
 class StudioStore;
 
 struct StudioLoginResult {
@@ -22,5 +25,9 @@ StudioLoginResult authenticateUser(StudioStore* store, const QString& personName
 
 /* 可选写入 USERLOGINFO、HTUSERLOG 里已有的列。没有这两张表时不新建。 */
 void noteLogin(StudioStore* store, const StudioLoginResult& result);
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

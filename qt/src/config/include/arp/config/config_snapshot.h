@@ -9,6 +9,9 @@
 #include "primary_equipment.h"
 #include "signal_calc.h"
 #include "unit_device.h"
+#include "picture_types.h"
+#include "sign_types.h"
+#include "arp/config/config_symbol_rows.h"
 
 #include <QList>
 
@@ -33,6 +36,12 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::acquire::HTDAYSTORE>> dayStores;
     /* 系统运行参数，单行（ID 为主键）。前置和 scada 的遥控超时都读这里的 OPERTIMEOUT。 */
     QList<ConfigRow<arp::SYSINFOTABLE>> sysInfo;
+    /* 运行决策用的表：画面文件（内容按字节装载）、图元文件、符号组、符号组策略、当前挂牌。 */
+    QList<ConfigRow<arp::PICFILEINFO>> pictures;
+    QList<ConfigRow<ConfigSymbolFile>> symbolFiles;
+    QList<ConfigRow<ConfigSymbolGroup>> symbolGroups;
+    QList<ConfigRow<ConfigSymbolPolicy>> symbolPolicies;
+    QList<ConfigRow<arp::SIGNDATA>> signs;
 };
 
 } // namespace config

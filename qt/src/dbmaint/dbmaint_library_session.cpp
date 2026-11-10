@@ -61,7 +61,7 @@ bool LibrarySession::open(QString *errorMessage)
     }
     /* 先查口令变量，免得驱动库没装时报错信息里看不到它。 */
     if (!d->config.passwordEnv.isEmpty()
-        && !qEnvironmentVariableIsSet(d->config.passwordEnv.toLocal8Bit().constData())) {
+        && !qEnvironmentVariableIsSet(d->config.passwordEnv.toUtf8().constData())) {
         if (errorMessage != 0) {
             *errorMessage = QString::fromUtf8("未设置环境变量: %1").arg(d->config.passwordEnv);
         }

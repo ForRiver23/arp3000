@@ -2,6 +2,9 @@
 
 #include "studio_ui.h"
 
+namespace arp {
+namespace studio {
+
 QString columnLabel(const QString& column) {
     if (column == QLatin1String("SITEID")) {
         return StudioUi::tr("厂站编号");
@@ -990,3 +993,7 @@ QString tableLabel(const QString& table) {
     }
     return StudioUi::tr("未命名表");
 }
+
+}  // namespace studio
+}  // namespace arp
+

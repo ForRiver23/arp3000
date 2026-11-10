@@ -2,6 +2,9 @@
 
 #include "studio_ui.h"
 
+namespace arp {
+namespace studio {
+
 bool isPasswordColumn(const QString& table, const QString& column) {
     return table == QLatin1String("CFGSYSUSER") && column == QLatin1String("PASSWORD");
 }
@@ -137,3 +140,7 @@ QStringList studioMessageCategories() {
     categories << StudioUi::tr("原始数据");
     return categories;
 }
+
+}  // namespace studio
+}  // namespace arp
+

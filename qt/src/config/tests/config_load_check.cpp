@@ -348,6 +348,128 @@ bool checkTypeErrors(arp::ArpDb &db, QString *error) {
     return true;
 }
 
+/* 运行决策用的表各写一行合成数据。画面内容含 0 字节，按字节绑定写入。 */
+bool insertRuntimeRows(arp::ArpDb &db, QString *error) {
+    QList<DbParam> picture;
+    picture << DbParam::integerParam(1) << DbParam::text(QStringLiteral("合成画面1.svg"))
+            << DbParam::text(QStringLiteral("v1")) << DbParam::text(QStringLiteral("2026-11-09 09:30:00"))
+            << DbParam::bytes(QByteArray::fromHex("0000ff0102")) << DbParam::integerParam(1)
+            << DbParam::integerParam(0) << DbParam::bytes(QString::fromUtf8("合成画面").toUtf8());
+    if (!db.execParams(QStringLiteral("INSERT INTO \"PICFILEINFO\" (\"PICID\", \"PICFILENAME\", "
+                                      "\"PICVERSIONINFO\", \"LASTSAVETIME\", \"PICCONTENT\", \"SITEID\", "
+                                      "\"PICTYPE\", \"QTCONTENT\") VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
+                       picture, error)) {
+        return false;
+    }
+    QList<DbParam> group;
+    group << DbParam::integerParam(1) << DbParam::text(QStringLiteral("合成符号组"))
+          << DbParam::text(QStringLiteral("合成备注"));
+    if (!db.execParams(QStringLiteral("INSERT INTO \"SYMBOLGRPINFO\" (\"GRPID\", \"GRPNAME\", \"REMARK\") "
+                                      "VALUES (?, ?, ?)"), group, error)) {
+        return false;
+    }
+    QList<DbParam> graphic;
+    graphic << DbParam::integerParam(1) << DbParam::text(QStringLiteral("合成图元"))
+            << DbParam::text(QStringLiteral("合成图元备注")) << DbParam::integerParam(0)
+            << DbParam::integerParam(1) << DbParam::integerParam(1);
+    if (!db.execParams(QStringLiteral("INSERT INTO \"SYMBOLFILEINFO\" (\"GRAID\", \"GRANAME\", \"REMARK\", "
+                                      "\"FILEID\", \"GRATYPE\", \"GRPID\") VALUES (?, ?, ?, ?, ?, ?)"),
+                       graphic, error)) {
+        return false;
+    }
+    QList<DbParam> policy;
+    policy << DbParam::integerParam(1) << DbParam::integerParam(1) << DbParam::integerParam(7)
+           << DbParam::text(QStringLiteral("P-07"));
+    if (!db.execParams(QStringLiteral("INSERT INTO \"SYMBOLGRPPOLICYINFO\" (\"ID\", \"GRPID\", \"POLID\", "
+                                      "\"REMARK\") VALUES (?, ?, ?, ?)"), policy, error)) {
+        return false;
+    }
+    QList<DbParam> sign;
+    sign << DbParam::integerParam(1) << DbParam::integerParam(0) << DbParam::integerParam(0)
+         << DbParam::text(QStringLiteral("合成挂牌图")) << DbParam::integerParam(1)
+         << DbParam::integerParam(10) << DbParam::integerParam(20) << DbParam::integerParam(0)
+         << DbParam::integerParam(0) << DbParam::text(QStringLiteral("合成挂牌"))
+         << DbParam::integerParam(1) << DbParam::integerParam(0);
+    return db.execParams(QStringLiteral("INSERT INTO \"SIGNDATA\" (\"LOCALID\", \"REMOTEID\", \"SIGNINDEX\", "
+                                        "\"PICNAME\", \"SIGNTYPE\", \"POINTX\", \"POINTY\", \"TEXTCOLOR\", "
+                                        "\"BACKCOLOR\", \"TEXTNAME\", \"SHOWTEXT\", \"NOACTIVE\") "
+                                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"), sign, error);
+}
+
+/* 新增五张表：每张一行，核对行数、关键字段、策略编码和画面的二进制内容。 */
+bool checkRuntimeTables(const ConfigSnapshot &s, QString *error) {
+    return expectInt(s.pictures.size(), 1, "PICFILEINFO 行数", error)
+        && expectInt(s.symbolFiles.size(), 1, "SYMBOLFILEINFO 行数", error)
+        && expectInt(s.symbolGroups.size(), 1, "SYMBOLGRPINFO 行数", error)
+        && expectInt(s.symbolPolicies.size(), 1, "SYMBOLGRPPOLICYINFO 行数", error)
+        && expectInt(s.signs.size(), 1, "SIGNDATA 行数", error)
+        && expectTrue(s.pictures.at(0).row.PICCONTENT == QByteArray::fromHex("0000ff0102"),
+                      "画面内容含 0 字节应原样装载", error)
+        && expectTrue(s.pictures.at(0).row.QTCONTENT == QString::fromUtf8("合成画面").toUtf8(),
+                      "画面 QT 内容应原样装载", error)
+        && expectText(s.pictures.at(0).row.LASTSAVETIME.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")),
+                      QStringLiteral("2026-11-09 09:30:00"), "画面保存时间", error)
+        && expectText(s.pictures.at(0).row.PICFILENAME, QStringLiteral("合成画面1.svg"), "画面文件名", error)
+        && expectText(s.symbolFiles.at(0).row.GRANAME, QStringLiteral("合成图元"), "图元名", error)
+        && expectInt(s.symbolFiles.at(0).row.GRPID, 1, "图元所属符号组", error)
+        && expectText(s.symbolGroups.at(0).row.GRPNAME, QStringLiteral("合成符号组"), "符号组名", error)
+        && expectText(s.symbolPolicies.at(0).row.REMARK, QStringLiteral("P-07"), "策略编码", error)
+        && expectInt(s.symbolPolicies.at(0).row.POLID, 7, "策略标识", error)
+        && expectText(s.signs.at(0).row.PICNAME, QStringLiteral("合成挂牌图"), "挂牌图名", error)
+        && expectInt(s.signs.at(0).row.POINTX, 10, "挂牌 X", error)
+        && expectInt(s.signs.at(0).row.POINTY, 20, "挂牌 Y", error)
+        && expectInt(s.signs.at(0).row.NOACTIVE, 0, "挂牌未激活标志", error);
+}
+
+/*
+ * 遥信的分合闸点、遥测的限值和死区、闪烁标志：先经参数绑定写一组数，再装载回来核对。
+ * 这一段放在最后跑，前面的核对不受影响。
+ */
+bool checkDecisionColumns(arp::ArpDb &db, QString *error) {
+    QList<DbParam> digital;
+    digital << DbParam::integerParam(2) << DbParam::integerParam(101) << DbParam::integerParam(102)
+            << DbParam::integerParam(1);
+    if (!db.execParams(QStringLiteral("UPDATE \"RTDIGITAL\" SET \"POINTTYPE\" = ?, \"CLOSEPOINTID\" = ?, "
+                                      "\"OPENPOINTID\" = ? WHERE \"YXSIGNALID\" = ?"), digital, error)) {
+        return false;
+    }
+    QList<DbParam> analog;
+    analog << DbParam::realParam(80.5) << DbParam::realParam(1.5) << DbParam::realParam(10.0)
+           << DbParam::realParam(0.5) << DbParam::realParam(95.0) << DbParam::realParam(0.25)
+           << DbParam::realParam(2.0) << DbParam::realParam(0.75) << DbParam::integerParam(1)
+           << DbParam::integerParam(1);
+    if (!db.execParams(QStringLiteral("UPDATE \"RTANALOG\" SET \"ALARMTOP\" = ?, \"ALARMTOPDEATH\" = ?, "
+                                      "\"ALARMBOTTOM\" = ?, \"ALARMBOTTOMDEATH\" = ?, \"ALARMHITOP\" = ?, "
+                                      "\"ALARMHITOPDEATH\" = ?, \"ALARMLOWBOTTOM\" = ?, "
+                                      "\"ALARMLOWBOTTOMDEATH\" = ?, \"ALARMFLASHFLAG\" = ? "
+                                      "WHERE \"YCSIGNALID\" = ?"), analog, error)) {
+        return false;
+    }
+    ConfigLoader loader;
+    ConfigSnapshot s;
+    if (!loader.load(db, &s, error)) {
+        return false;
+    }
+    const ConfigRow<arp::RTDIGITAL> *yx = findDigital(s, 1);
+    const ConfigRow<arp::RTANALOG> *yc = findAnalog(s, 1);
+    if (yx == nullptr || yc == nullptr) {
+        *error = QStringLiteral("装载后找不到遥信 1 或遥测 1");
+        return false;
+    }
+    return expectInt(yx->row.POINTTYPE, 2, "遥信 POINTTYPE", error)
+        && expectInt(yx->row.CLOSEPOINTID, 101, "遥信 CLOSEPOINTID", error)
+        && expectInt(yx->row.OPENPOINTID, 102, "遥信 OPENPOINTID", error)
+        && expectReal(yc->row.ALARMTOP, 80.5, "遥测 ALARMTOP", error)
+        && expectReal(yc->row.ALARMTOPDEATH, 1.5, "遥测 ALARMTOPDEATH", error)
+        && expectReal(yc->row.ALARMBOTTOM, 10.0, "遥测 ALARMBOTTOM", error)
+        && expectReal(yc->row.ALARMBOTTOMDEATH, 0.5, "遥测 ALARMBOTTOMDEATH", error)
+        && expectReal(yc->row.ALARMHITOP, 95.0, "遥测 ALARMHITOP", error)
+        && expectReal(yc->row.ALARMHITOPDEATH, 0.25, "遥测 ALARMHITOPDEATH", error)
+        && expectReal(yc->row.ALARMLOWBOTTOM, 2.0, "遥测 ALARMLOWBOTTOM", error)
+        && expectReal(yc->row.ALARMLOWBOTTOMDEATH, 0.75, "遥测 ALARMLOWBOTTOMDEATH", error)
+        && expectInt(yc->row.ALARMFLASHFLAG, 1, "遥测 ALARMFLASHFLAG", error);
+}
+
 } // namespace
 
 int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
@@ -376,14 +498,18 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
                                       "VALUES (?, ?, ?, ?, ?, ?)"), sysParams, &error)) {
         return fail(QString::fromUtf8("写入系统参数失败: %1").arg(error));
     }
+    if (!insertRuntimeRows(db, &error)) {
+        return fail(QString::fromUtf8("写入运行决策表失败: %1").arg(error));
+    }
     ConfigSnapshot snapshot;
     if (!loader.load(db, &snapshot, &error)) {
         return fail(QString::fromUtf8("装载失败: %1").arg(error));
     }
     if (!checkCounts(snapshot, &error) || !checkValues(snapshot, &error)
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
-        || !checkSysInfo(snapshot, &error) || !checkBinaryColumn(db, &error)
-        || !checkTypeErrors(db, &error)) {
+        || !checkSysInfo(snapshot, &error) || !checkRuntimeTables(snapshot, &error)
+        || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
+        || !checkDecisionColumns(db, &error)) {
         return fail(error);
     }
     db.close();

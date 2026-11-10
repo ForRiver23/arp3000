@@ -13,6 +13,9 @@
 
 #include <cstdio>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 /* 合成测试数据：站名、主机值都是虚构的，只写进临时 SQLite 库。 */
@@ -208,3 +211,7 @@ int runStudioDbSelfCheck(const QString& driverPath, const QString& schemaPath) {
     std::printf("DB_SELF_CHECK_OK\n");
     return 0;
 }
+
+}  // namespace studio
+}  // namespace arp
+

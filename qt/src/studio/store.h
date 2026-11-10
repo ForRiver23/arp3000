@@ -9,6 +9,13 @@
 #include <QString>
 #include <QVector>
 
+namespace arp {
+class ArpDb;
+}
+
+namespace arp {
+namespace studio {
+
 struct MessageRecord {
     QString timeText;
     QString direction;
@@ -27,9 +34,6 @@ struct DbSettings {
     QString user;
 };
 
-namespace arp {
-class ArpDb;
-}
 
 class StudioStore : public QObject {
     Q_OBJECT
@@ -101,5 +105,8 @@ private:
     bool m_externalMessage;
     arp::ArpDb* m_arpDb;
 };
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

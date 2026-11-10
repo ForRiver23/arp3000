@@ -21,6 +21,9 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 class FieldScroll : public QScrollArea {
@@ -297,3 +300,7 @@ int RecordDialog::editIndex() const {
 QVector<QString> RecordDialog::values() const {
     return m_result;
 }
+
+}  // namespace studio
+}  // namespace arp
+

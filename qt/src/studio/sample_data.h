@@ -3,8 +3,15 @@
 
 #include <QString>
 
+namespace arp {
+namespace studio {
+
 class StudioStore;
 
 bool fillSampleData(StudioStore* store, QString* error);
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

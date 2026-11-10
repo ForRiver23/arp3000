@@ -41,6 +41,9 @@
 
 #include <cstdio>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 int fail(const QString& text) {
@@ -1050,3 +1053,7 @@ int runStudioSelfCheck(const QString& snapDir) {
     std::fprintf(stdout, "SELF_CHECK_OK\n");
     return 0;
 }
+
+}  // namespace studio
+}  // namespace arp
+

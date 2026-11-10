@@ -24,6 +24,9 @@
 #include "realtime_page.h"
 #endif
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 enum MountKind {
@@ -142,3 +145,7 @@ QWidget* createRealtimeMount(QWidget* parent) {
     return new StudioMountHost(MountRealtime, "page.realtime", parent);
 #endif
 }
+
+}  // namespace studio
+}  // namespace arp
+

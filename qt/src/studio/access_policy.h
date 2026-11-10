@@ -3,6 +3,9 @@
 
 #include <QString>
 
+namespace arp {
+namespace studio {
+
 class StudioStore;
 
 /* 与右侧 QStackedWidget 的顺序一致。 */
@@ -41,5 +44,9 @@ QString studioPageTitle(int page);
  * 对象级权限（站、间隔、点）不在这里实现。
  */
 MenuGrant resolveMenu(const StudioStore* store, const QString& personId);
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

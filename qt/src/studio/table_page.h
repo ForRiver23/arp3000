@@ -10,6 +10,9 @@ class QLabel;
 class QPushButton;
 class QTableView;
 class QTabWidget;
+namespace arp {
+namespace studio {
+
 class RecordDialog;
 class RecordModel;
 class StudioStore;
@@ -71,5 +74,9 @@ private:
     QTabWidget* m_tabs;
     QVector<TablePage*> m_pages;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

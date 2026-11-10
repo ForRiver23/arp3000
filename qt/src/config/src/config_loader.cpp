@@ -216,12 +216,41 @@ bool ConfigLoader::load(arp::ArpDb &db, ConfigSnapshot *out, QString *error) con
         && loadPorts(db, &out->ports, error)
         && loadSections(db, &out->sections, error)
         && loadDayStores(db, &out->dayStores, error)
-        && loadSysInfo(db, &out->sysInfo, error);
+        && loadSysInfo(db, &out->sysInfo, error)
+        && loadPictures(db, &out->pictures, error)
+        && loadSymbolFiles(db, &out->symbolFiles, error)
+        && loadSymbolGroups(db, &out->symbolGroups, error)
+        && loadSymbolPolicies(db, &out->symbolPolicies, error)
+        && loadSigns(db, &out->signs, error);
 }
 
 bool ConfigLoader::loadSysInfo(arp::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
                                QString *error) const {
     return loadTable(db, sysInfoSpec(), out, error);
+}
+
+bool ConfigLoader::loadPictures(arp::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO>> *out,
+                                QString *error) const {
+    return loadTable(db, picFileInfoSpec(), out, error);
+}
+
+bool ConfigLoader::loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolFile>> *out,
+                                   QString *error) const {
+    return loadTable(db, symbolFileInfoSpec(), out, error);
+}
+
+bool ConfigLoader::loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolGroup>> *out,
+                                    QString *error) const {
+    return loadTable(db, symbolGrpInfoSpec(), out, error);
+}
+
+bool ConfigLoader::loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolPolicy>> *out,
+                                      QString *error) const {
+    return loadTable(db, symbolGrpPolicyInfoSpec(), out, error);
+}
+
+bool ConfigLoader::loadSigns(arp::ArpDb &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const {
+    return loadTable(db, signDataSpec(), out, error);
 }
 
 bool ConfigLoader::loadDayStores(arp::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,

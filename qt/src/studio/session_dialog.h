@@ -7,6 +7,9 @@
 class QComboBox;
 class QLabel;
 class QLineEdit;
+namespace arp {
+namespace studio {
+
 class StudioStore;
 
 class SessionDialog : public QDialog {
@@ -46,5 +49,9 @@ private:
     QLineEdit* m_password;
     QLabel* m_state;
 };
+
+
+}  // namespace studio
+}  // namespace arp
 
 #endif

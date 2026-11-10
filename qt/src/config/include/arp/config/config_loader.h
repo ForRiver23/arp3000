@@ -14,7 +14,7 @@ namespace config {
 
 /*
  * 配置装载：经 arp::ArpDb 读一次性配置表，装成模型结构。
- * 列集合与模型字段一一对应，列名保持原大写；BLOB 列不装载（见 README）。
+ * 列集合与模型字段一一对应，列名保持原大写；BLOB 列按字节装载（需要版本 2 的驱动，见 README）。
  * 失败时返回 false，error 里有表名、主键、列名和原始文本；此时 out 的内容不完整，不要使用。
  * 本类没有状态，多次调用互不影响。
  */
@@ -40,6 +40,15 @@ public:
     /* 系统运行参数（SYSINFOTABLE）。 */
     bool loadSysInfo(arp::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
                      QString *error) const;
+    /* 运行决策用：画面文件（PICFILEINFO，内容按字节）、图元文件、符号组、符号组策略、当前挂牌。 */
+    bool loadPictures(arp::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO>> *out, QString *error) const;
+    bool loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolFile>> *out,
+                         QString *error) const;
+    bool loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolGroup>> *out,
+                          QString *error) const;
+    bool loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<ConfigSymbolPolicy>> *out,
+                            QString *error) const;
+    bool loadSigns(arp::ArpDb &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const;
 };
 
 } // namespace config

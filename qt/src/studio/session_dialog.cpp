@@ -16,6 +16,9 @@
 #include <QSizePolicy>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 class LoginHint : public QLabel {
@@ -312,3 +315,7 @@ void SessionDialog::refreshState() {
         m_state->setText(StudioUi::tr("口令已设置"));
     }
 }
+
+}  // namespace studio
+}  // namespace arp
+

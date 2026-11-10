@@ -13,6 +13,9 @@
 #include <QStyleFactory>
 #include <QTableView>
 
+namespace arp {
+namespace studio {
+
 int StudioStyle::pointSize() {
     return 10;
 }
@@ -223,3 +226,7 @@ void StudioStyle::applyTone(QWidget* widget, StudioTone tone) {
     }
     widget->update();
 }
+
+}  // namespace studio
+}  // namespace arp
+

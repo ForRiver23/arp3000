@@ -20,6 +20,9 @@
 #include "arp_db.h"
 #endif
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 int addRow(void* ctx, const char* tableName) {
@@ -142,3 +145,7 @@ void linkExternalModules(StudioStore* store) {
     store->setSourceText(text);
     Q_UNUSED(sink);
 }
+
+}  // namespace studio
+}  // namespace arp
+

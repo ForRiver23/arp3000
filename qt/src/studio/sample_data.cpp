@@ -5,6 +5,9 @@
 #include "store.h"
 #include "studio_ui.h"
 
+namespace arp {
+namespace studio {
+
 namespace {
 
 bool setColumn(QVector<QString>* row, const TableDef* def, const char* name,
@@ -292,3 +295,7 @@ bool fillSampleData(StudioStore* store, QString* error) {
     }
     return true;
 }
+
+}  // namespace studio
+}  // namespace arp
+
