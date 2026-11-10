@@ -10,6 +10,7 @@ find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets)
 add_library(arp_ui STATIC
     src/palette.cpp
     src/status_tone.cpp
+    src/symbol_colors.cpp
     src/metrics.cpp
     src/session.cpp
     src/user_directory.cpp

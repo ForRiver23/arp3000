@@ -3,6 +3,7 @@
 #include "arp/ui/palette.h"
 #include "arp/ui/session.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
 #include <QFontMetrics>
@@ -82,6 +83,20 @@ void checkRegistry()
     expect(registry.pages().size() == 1, "页数正确");
 }
 
+void checkSymbolColors()
+{
+    using arp::ui::SymbolColors;
+    expect(SymbolColors::closed() != SymbolColors::open(), "合位与分位颜色不同");
+    expect(SymbolColors::indeterminate() != SymbolColors::closed(), "不定态与合位颜色不同");
+    expect(SymbolColors::ink(true) != SymbolColors::ink(false), "深底与浅底墨色不同");
+    const double levels[] = {1000.0, 500.0, 220.0, 110.0, 66.0, 35.0, 10.0, 0.4};
+    for (int i = 0; i < 8; ++i) {
+        expect(SymbolColors::hasVoltage(levels[i]), "电压等级有配色");
+    }
+    expect(!SymbolColors::hasVoltage(330.0), "表外电压等级无配色");
+    expect(SymbolColors::voltage(110.0) != SymbolColors::voltage(10.0), "110 kV 与 10 kV 配色不同");
+}
+
 void checkMetrics()
 {
     const QFont font;
@@ -101,6 +116,7 @@ int main(int argc, char **argv)
     checkSession();
     checkRegistry();
     checkMetrics();
+    checkSymbolColors();
     if (failures != 0) {
         return 1;
     }

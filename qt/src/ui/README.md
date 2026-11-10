@@ -15,6 +15,8 @@
 
 - `Palette`：深色监控风调色板，覆盖全部角色和 Active / Inactive / Disabled 三组。`Palette::apply(app)` 设置 Fusion 与调色板。
 - `StatusTone` / `StatusColors`：正常、告警、超下限、检修、通讯中断。告警类只在未复归时着色，已恢复时退回正常色。
+- `SymbolColors`：图元墨色（深底、浅底两套）、合位红、分位绿、不定黄，以及按电压等级的母线配色。合、分、不定是遥信位置色，不走 `StatusTone`。
+- 电压等级配色（1000、500、220、110、66、35、10、0.4 kV）：来源：本项目约定，非数据库列。`STDVOLTAGETYPE` 只有 `VOLTAGEID`、`VOLTAGENAME`、`TAGINFO`，没有颜色列，所以这组颜色由本库定义。
 - `Metrics`：字体族（微软雅黑优先）、正文字号 10pt、间距 4、行高 = 字高 + 6。全程序只在这里定义字号。
 - `Role` / `Session`：匿名、监视、值班员、维护四个角色，`Session::allows(required)` 判断页面是否可见或可创建。
 - `UserDirectory`：用户目录接口，只定义接口。内存样例实现在 `arp_client`，接入配置库后换成数据库实现。
