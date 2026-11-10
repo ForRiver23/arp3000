@@ -67,7 +67,7 @@ if(ARP_BUILD_TESTS OR ARP_NETBUS_STANDALONE)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
-    target_link_libraries(arp_netbus_dual_net_check PRIVATE arp_netbus)
+    target_link_libraries(arp_netbus_dual_net_check PRIVATE arp_netbus arp_core)
     add_test(NAME netbus_dual_net COMMAND arp_netbus_dual_net_check)
 
     # 真实传输自检：双平面收发、去重、断开与恢复、保活超时、跨进程收发。总时限 30 秒。

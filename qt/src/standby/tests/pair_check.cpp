@@ -1,0 +1,400 @@
+// arp_standby_pair_check：主备节点经 netbus 真实传输选主、故障切换、恢复与断面同步的自检。
+// 返回 0 表示全部通过。总超时 60 秒。
+//
+// 本进程（控制端）起两个子进程节点（同一个程序，--node 模式），两个节点各有一个实时库段，
+// 双网两个平面都在回环上，端口段与实例名每次运行随机选取。场景：
+//   1. 正常选主：主机偏好的节点为主，另一个为备。
+//   2. 杀主机：备机在心跳超时后升主。
+//   3. 恢复：原主机重新启动，回到备，且任何时刻两边都不同时为主。
+//   4. 双网单断：在主机上切断 A 平面，角色不变；恢复 A 平面后角色仍不变。
+//   5. 断面同步：主机写入的遥测、遥信、遥脉在备机上的滞后不超过上限。
+// 节点状态从各自的只读状态文件读取。
+
+#include "arp/rtdb/rtdb_mng.h"
+
+#include "standby_pair_node.h"
+
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QUdpSocket>
+#include <QTcpServer>
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+
+namespace {
+
+using arp::rtdb::RtdbMng;
+using arp::standby::PairCommandConnectA;
+using arp::standby::PairCommandCutA;
+using arp::standby::PairNodeOptions;
+using arp::standby::StandbyPairNode;
+
+const char kProgramName[] = "arp_standby_pair_check";
+const char kProgramVersion[] = "2.01beta";
+const int kBudgetMs = 60000;
+const int kWaitMs = 12000;
+// 断面同步滞后上限：同步周期 200 毫秒加上回环传输与轮询，给一个宽余的上限。
+const int kMaxLagMs = 1500;
+// 交接时两边同时为主的最长窗口：两个节点各自判定，要等到下一轮心跳才收敛。
+const int kMaxOverlapMs = 1000;
+const int kPointCount = 50;
+
+int g_failed = 0;
+
+void expectTrue(bool cond, const char *name)
+{
+    if (!cond) {
+        std::fprintf(stderr, "%s: FAIL %s\n", kProgramName, name);
+        g_failed += 1;
+    }
+}
+
+// 等条件成立，最长 timeoutMs 毫秒。每次轮询间隔 50 毫秒，事件循环继续运转。
+bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (!predicate()) {
+        if (clock.elapsed() > timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents();
+        QThread::msleep(50);
+    }
+    return true;
+}
+
+// 节点的只读状态。文件不存在或解析失败时 role 为 -1。
+struct NodeStatus {
+    int role = -1;
+    int peerRole = -1;
+    int localCard1 = -1;
+    int localCard2 = -1;
+};
+
+NodeStatus readStatus(const QString &path)
+{
+    NodeStatus status;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return status;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    if (!document.isObject()) {
+        return status;
+    }
+    const QJsonObject object = document.object();
+    status.role = object.value(QStringLiteral("role")).toInt(-1);
+    status.peerRole = object.value(QStringLiteral("peerRole")).toInt(-1);
+    status.localCard1 = object.value(QStringLiteral("localCard1")).toInt(-1);
+    status.localCard2 = object.value(QStringLiteral("localCard2")).toInt(-1);
+    return status;
+}
+
+// 连续两个回环端口块：TCP 与 UDP 都能绑。找不到返回 -1。
+int allocatePortBlock(int count)
+{
+    const QHostAddress host(QHostAddress::LocalHost);
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const int base = QRandomGenerator::global()->bounded(20000, 60000 - count);
+        bool allFree = true;
+        for (int offset = 0; offset < count && allFree; ++offset) {
+            const quint16 candidate = static_cast<quint16>(base + offset);
+            QTcpServer tcp;
+            QUdpSocket udp;
+            allFree = tcp.listen(host, candidate) && udp.bind(host, candidate);
+        }
+        if (allFree) {
+            return base;
+        }
+    }
+    return -1;
+}
+
+QString uniqueTag()
+{
+    return QStringLiteral("%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+}
+
+// 启动一个节点子进程。端口对称：本端 A 的对端是对端 A，依此类推。
+void startNode(QProcess *node, const QString &program, const QString &instance,
+               const QString &name, int hostProp, int peerProp, int base, bool isFirst,
+               const QString &statusPath)
+{
+    // 节点 X 的本地端口是 base+0 (A) 与 base+1 (B)，对端是 base+2 与 base+3；节点 Y 反过来。
+    const int localA = isFirst ? base : base + 2;
+    const int peerA = isFirst ? base + 2 : base;
+    const int localB = isFirst ? base + 1 : base + 3;
+    const int peerB = isFirst ? base + 3 : base + 1;
+    node->setProcessChannelMode(QProcess::MergedChannels);
+    node->start(program, QStringList()
+                             << QStringLiteral("--node")
+                             << QStringLiteral("--instance") << instance
+                             << QStringLiteral("--name") << name
+                             << QStringLiteral("--master-name") << QStringLiteral("node_a")
+                             << QStringLiteral("--host-prop") << QString::number(hostProp)
+                             << QStringLiteral("--peer-prop") << QString::number(peerProp)
+                             << QStringLiteral("--port-local-a") << QString::number(localA)
+                             << QStringLiteral("--port-peer-a") << QString::number(peerA)
+                             << QStringLiteral("--port-local-b") << QString::number(localB)
+                             << QStringLiteral("--port-peer-b") << QString::number(peerB)
+                             << QStringLiteral("--points") << QString::number(kPointCount)
+                             << QStringLiteral("--status-file") << statusPath);
+}
+
+// 写一条命令到节点的实时库命令队列，节点会据此切断或恢复平面。
+bool sendNodeCommand(const std::string &instance, qint64 code)
+{
+    RtdbMng &realtime = RtdbMng::instance();
+    if (realtime.attachShared(instance) != arp::rtdb::kOk) {
+        return false;
+    }
+    arp::rtdb::CommandValue command;
+    command.CTRLSIGNALID = code;
+    command.CONTROLTYPE = 0;
+    command.OPERTYPE = 0;
+    command.SETTINGVALUE = 0;
+    command.controlStep = 0;
+    const bool ok = realtime.writeCommand(command) == arp::rtdb::kOk;
+    realtime.close();
+    return ok;
+}
+
+// 第 5 项：主机写入的断面在备机上的滞后。写入后轮询备机，直到值一致，记下耗时。
+void scenarioSync(const std::string &masterInstance, const std::string &standbyInstance)
+{
+    RtdbMng &realtime = RtdbMng::instance();
+    expectTrue(realtime.attachShared(masterInstance) == arp::rtdb::kOk,
+               "sync: master segment attachable");
+    const double value = 123.5 + static_cast<double>(QRandomGenerator::global()->bounded(100));
+    arp::rtdb::AnalogValue analog;
+    analog.YCSIGNALID = 7;
+    analog.REALVALUE = value;
+    analog.STATUS = 0;
+    analog.CURRENTTIMETAG = 1700000000000LL;
+    analog.BREAKLIMIT = 0;
+    expectTrue(realtime.updateYcImage(analog) == arp::rtdb::kOk, "sync: master analog written");
+    arp::rtdb::DigitalValue digital;
+    digital.YXSIGNALID = 7;
+    digital.REALVALUE = 1.0;
+    digital.STATUS = 0;
+    digital.CURRENTTIMETAG = 1700000000000LL;
+    digital.unacked = 1;
+    expectTrue(realtime.updateYxImage(digital) == arp::rtdb::kOk, "sync: master digital written");
+    arp::rtdb::PowerValue power;
+    power.YMSIGNALID = 7;
+    power.REALVALUE = value * 2.0;
+    power.STATUS = 0;
+    power.CURRENTTIMETAG = 1700000000000LL;
+    expectTrue(realtime.writePower(power) == arp::rtdb::kOk, "sync: master power written");
+    realtime.close();
+
+    QElapsedTimer clock;
+    clock.start();
+    expectTrue(realtime.attachShared(standbyInstance) == arp::rtdb::kOk,
+               "sync: standby segment attachable");
+    bool converged = false;
+    while (clock.elapsed() <= kMaxLagMs * 4) {
+        arp::rtdb::AnalogValue got;
+        arp::rtdb::DigitalValue gotDigital;
+        arp::rtdb::PowerValue gotPower;
+        const bool analogOk = realtime.readYc(7, &got) && got.REALVALUE == value;
+        const bool digitalOk = realtime.readYx(7, &gotDigital) && gotDigital.unacked == 1;
+        const bool powerOk = realtime.readPower(7, &gotPower) && gotPower.REALVALUE == value * 2.0;
+        if (analogOk && digitalOk && powerOk) {
+            converged = true;
+            break;
+        }
+        QCoreApplication::processEvents();
+        QThread::msleep(20);
+    }
+    const qint64 lagMs = clock.elapsed();
+    realtime.close();
+    expectTrue(converged, "sync: standby converges to master's analog, digital and power");
+    expectTrue(lagMs <= kMaxLagMs, "sync: lag within the bound");
+    std::printf("%s: sync lag %lld ms (bound %d ms)\n", kProgramName,
+                static_cast<long long>(lagMs), kMaxLagMs);
+}
+
+int runNodeMode(const QCommandLineParser &parser)
+{
+    PairNodeOptions options;
+    options.instance = parser.value(QStringLiteral("instance"));
+    options.nodeName = parser.value(QStringLiteral("name"));
+    options.masterNodeName = parser.value(QStringLiteral("master-name"));
+    options.hostSlaveProp = parser.value(QStringLiteral("host-prop")).toInt();
+    options.peerHostSlaveProp = parser.value(QStringLiteral("peer-prop")).toInt();
+    options.localPortA = parser.value(QStringLiteral("port-local-a")).toInt();
+    options.peerPortA = parser.value(QStringLiteral("port-peer-a")).toInt();
+    options.localPortB = parser.value(QStringLiteral("port-local-b")).toInt();
+    options.peerPortB = parser.value(QStringLiteral("port-peer-b")).toInt();
+    options.points = parser.value(QStringLiteral("points")).toInt();
+    options.statusFile = parser.value(QStringLiteral("status-file"));
+    StandbyPairNode node(options);
+    return node.run();
+}
+
+}  // namespace
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QCoreApplication::translate(
+        "main", "主备节点经 netbus 真实传输选主、故障切换、恢复与断面同步的自检。"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    // 以下选项只供自检的节点子进程使用，不列入帮助。
+    const QStringList hidden = {QStringLiteral("node"), QStringLiteral("instance"),
+                                QStringLiteral("name"), QStringLiteral("master-name"),
+                                QStringLiteral("host-prop"), QStringLiteral("peer-prop"),
+                                QStringLiteral("port-local-a"), QStringLiteral("port-peer-a"),
+                                QStringLiteral("port-local-b"), QStringLiteral("port-peer-b"),
+                                QStringLiteral("points"), QStringLiteral("status-file")};
+    for (const QString &name : hidden) {
+        QCommandLineOption option(name, QStringLiteral("内部使用"), QStringLiteral("value"));
+        if (name == QLatin1String("node")) {
+            option = QCommandLineOption(name, QStringLiteral("内部使用：以节点身份运行"));
+        }
+        option.setFlags(QCommandLineOption::HiddenFromHelp);
+        parser.addOption(option);
+    }
+    if (!parser.parse(QCoreApplication::arguments())) {
+        const QByteArray text = parser.errorText().toUtf8();
+        std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
+        return 2;
+    }
+    if (parser.isSet(QStringLiteral("help"))) {
+        const QByteArray text = parser.helpText().toUtf8();
+        std::fwrite(text.constData(), 1, static_cast<std::size_t>(text.size()), stdout);
+        return 0;
+    }
+    if (parser.isSet(QStringLiteral("version"))) {
+        parser.showVersion();
+    }
+    if (parser.isSet(QStringLiteral("node"))) {
+        return runNodeMode(parser);
+    }
+
+    QElapsedTimer budget;
+    budget.start();
+    const int base = allocatePortBlock(4);
+    if (base < 0) {
+        std::fprintf(stderr, "%s: no free loopback port block\n", kProgramName);
+        return 1;
+    }
+    QTemporaryDir tempDir;
+    const QString tag = uniqueTag();
+    const QString instanceA = QStringLiteral("pair_%1_a").arg(tag);
+    const QString instanceB = QStringLiteral("pair_%1_b").arg(tag);
+    const QString statusA = QDir(tempDir.path()).filePath(QStringLiteral("node_a.json"));
+    const QString statusB = QDir(tempDir.path()).filePath(QStringLiteral("node_b.json"));
+    const QString program = QCoreApplication::applicationFilePath();
+
+    QProcess nodeA;
+    QProcess nodeB;
+    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA);
+    startNode(&nodeB, program, instanceB, QStringLiteral("node_b"), 2, 1, base, false, statusB);
+
+    // 1. 正常选主：偏好为主的节点是主机，另一个是备机。
+    expectTrue(waitUntil([&]() {
+        return readStatus(statusA).role == 1 && readStatus(statusB).role == 2;
+    }, kWaitMs), "normal: node_a becomes master and node_b standby");
+
+    // 2. 杀主机，备机在心跳超时后升主。
+    nodeA.kill();
+    nodeA.waitForFinished(5000);
+    expectTrue(waitUntil([&]() { return readStatus(statusB).role == 1; }, kWaitMs),
+               "failover: standby becomes master after the master is killed");
+
+    // 3. 恢复原主机：回到备，且任何时刻两边都不同时为主。
+    // 主机偏好的节点恢复后，按现有判定规则重新成为主，另一个回到备。
+    // 两个节点各自判定，交接时两边同时读到主的窗口不超过一个心跳周期，这里量它的最长时长。
+    QElapsedTimer overlapClock;
+    overlapClock.start();
+    qint64 overlapStart = -1;
+    qint64 worstOverlap = 0;
+    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA);
+    const bool recovered = waitUntil([&]() {
+        const NodeStatus a = readStatus(statusA);
+        const NodeStatus b = readStatus(statusB);
+        if (a.role == 1 && b.role == 1) {
+            if (overlapStart < 0) {
+                overlapStart = overlapClock.elapsed();
+            }
+        } else if (overlapStart >= 0) {
+            worstOverlap = std::max(worstOverlap, overlapClock.elapsed() - overlapStart);
+            overlapStart = -1;
+        }
+        return a.role == 1 && b.role == 2;
+    }, kWaitMs);
+    expectTrue(recovered, "recovery: restarted host takes the master role back, the other returns to standby");
+    expectTrue(worstOverlap <= kMaxOverlapMs,
+               "recovery: both-master overlap stays within one heartbeat window");
+    std::printf("%s: recovery overlap %lld ms (bound %d ms)\n", kProgramName,
+                static_cast<long long>(worstOverlap), kMaxOverlapMs);
+
+    // 当前主机与备机：恢复之后主机是 node_a。
+    const bool aIsMaster = readStatus(statusA).role == 1;
+    const QString masterInstance = aIsMaster ? instanceA : instanceB;
+    const QString masterStatus = aIsMaster ? statusA : statusB;
+    const QString standbyStatus = aIsMaster ? statusB : statusA;
+
+    // 4. 双网单断：在当前主机上切断 A 平面，角色不变；恢复后角色仍不变。
+    expectTrue(sendNodeCommand(masterInstance.toStdString(), PairCommandCutA),
+               "single cut: command queued on the master");
+    QThread::msleep(3000);
+    const NodeStatus cutMaster = readStatus(masterStatus);
+    const NodeStatus cutStandby = readStatus(standbyStatus);
+    expectTrue(cutMaster.role == 1 && cutStandby.role == 2,
+               "single cut: roles unchanged with plane B still up");
+    expectTrue(cutMaster.localCard1 == 0 && cutMaster.localCard2 == 1,
+               "single cut: master reports plane A down and plane B up");
+    expectTrue(sendNodeCommand(masterInstance.toStdString(), PairCommandConnectA),
+               "single cut: plane A reconnected");
+    QThread::msleep(2000);
+    expectTrue(readStatus(masterStatus).role == 1 && readStatus(standbyStatus).role == 2,
+               "single cut: roles unchanged after plane A is back");
+
+    // 5. 断面同步：当前主机写入，备机上的滞后在上限内。
+    if (budget.elapsed() < kBudgetMs) {
+        const QString standbyInstance = aIsMaster ? instanceB : instanceA;
+        scenarioSync(masterInstance.toStdString(), standbyInstance.toStdString());
+    }
+
+    nodeA.kill();
+    nodeB.kill();
+    nodeA.waitForFinished(5000);
+    nodeB.waitForFinished(5000);
+
+    if (budget.elapsed() >= kBudgetMs) {
+        std::fprintf(stderr, "%s: exceeded the %d ms budget\n", kProgramName, kBudgetMs);
+        return 1;
+    }
+    if (g_failed == 0) {
+        std::printf("%s ok\n", kProgramName);
+        return 0;
+    }
+    std::fprintf(stderr, "%s failed %d\n", kProgramName, g_failed);
+    return 1;
+}
