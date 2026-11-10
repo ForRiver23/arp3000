@@ -183,6 +183,22 @@ bool MemoryBus::send(const Message& message) {
     return true;
 }
 
+bool MemoryBus::deliverWire(NetPlane plane, const Message& message) {
+    const int slot = planeSlot(plane);
+    if (slot < 0 || message.toProcess.isEmpty()) {
+        return false;
+    }
+    // 接收端只投递给本机已登记的进程，未登记的报文直接丢弃。
+    if (!processes_.contains(message.toProcess)) {
+        return false;
+    }
+    if (depth(slot, message.toProcess) >= kInboxCapacity) {
+        return false;
+    }
+    enqueueCopy(slot, plane, message, message.sequence);
+    return true;
+}
+
 bool MemoryBus::receive(const QString& processName, Message* message) {
     if (message == 0 || processName.isEmpty()) {
         return false;
@@ -193,9 +209,9 @@ bool MemoryBus::receive(const QString& processName, Message* message) {
     if (dual_ == 0) {
         return false;
     }
-    bool useA = false;
-    bool useB = false;
-    dual_->sendMask(kind_, &useA, &useB);
+    // 接收只看逻辑平面状态：套接字暂时断开时，收件箱里已有的报文仍要能取出。
+    const bool useA = dual_->busPlaneUp(kind_, kNetA);
+    const bool useB = dual_->busPlaneUp(kind_, kNetB);
     if (useA && dequeue(0, processName, message)) {
         dropSeq(1, processName, message->sequence);
         return true;
