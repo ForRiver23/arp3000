@@ -56,6 +56,11 @@ struct PortConfig {
         : commonAddress(0), slaveAddress(0), controlTimeoutMs(kDefaultOperTimeoutMs), kind(PortKind::Unsupported) {}
 };
 
+// 待现场确认：串口规约的 PORTPROTOCOLID 取值。仓库不含 STDPROTOCOL 行数据（NS3000 的 oradbupdate.xml 只有建表），
+// 这两个值是假定的。与现场库核对后只改这里。104 和 502 已确认，不在此列。
+const qint64 kProtocolIdModbusRtu = 3;  // 待现场确认
+const qint64 kProtocolIdIec103 = 103;   // 待现场确认
+
 // IEC 103 的点号：FUN*256+INF。FUN、INF 各一字节，合成后在点表里唯一定位。
 inline int iec103PointKey(qint64 fun, qint64 inf)
 {
@@ -70,10 +75,10 @@ inline PortKind portKindOf(qint64 protocolId)
     if (protocolId == 502) {
         return PortKind::ModbusTcp;
     }
-    if (protocolId == 3) {
+    if (protocolId == kProtocolIdModbusRtu) {
         return PortKind::ModbusRtu;
     }
-    if (protocolId == 103) {
+    if (protocolId == kProtocolIdIec103) {
         return PortKind::Iec103;
     }
     return PortKind::Unsupported;

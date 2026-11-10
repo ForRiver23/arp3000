@@ -97,6 +97,12 @@ void Session::setDualNet(const DualNetBinding& binding)
     m_dual.reset(m_port.net, m_dualBinding);
 }
 
+void Session::setSerialDualNet(const DualNetBinding& binding)
+{
+    m_dual.setSerialSides(true);
+    setDualNet(binding);
+}
+
 const DualNetPath& Session::dualNet() const
 {
     return m_dual;
@@ -181,6 +187,18 @@ SessionTick Session::tickRetransmit(qint64 nowMs)
     tick.error = SessionOk;
     QByteArray frame;
     const WaitPoll poll = pollOutstanding(nowMs, &frame);
+    if (m_dualBound && m_dual.enabled()) {
+        // 双网：重发走当前的发送侧；超时后切到另一侧再发，另一侧也切不过去才判会话超时。
+        if (poll == WaitResend) {
+            appendTransmit(&tick, frame);
+        } else if (poll == WaitExhausted && !recoverFromTimeout(frame, nowMs, &tick)) {
+            setLinkState(LinkStateTimeout);
+            setLastError(SessionRetryExceeded);
+            tick.error = SessionRetryExceeded;
+            tick.linkState = LinkStateTimeout;
+        }
+        return tick;
+    }
     if (poll == WaitResend) {
         tick.sendFrames.append(frame);
     } else if (poll == WaitExhausted) {

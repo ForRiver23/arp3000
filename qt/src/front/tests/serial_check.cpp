@@ -47,7 +47,7 @@ bool fail(const char *step)
 arp::front::PortConfig rtuPortConfig()
 {
     arp::front::PortConfig config;
-    config.port = arp::front::checkPortFor(0, 3);
+    config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdModbusRtu);
     // 串口端口：类型 1，串口参数来自 CFGCOMMPORT 的 PARAASYN* 列（这里是合成值）。
     config.port.PORTTYPE = 1;
     config.port.POLLINGINTV = 20;
@@ -164,6 +164,99 @@ bool runCheck()
     return true;
 }
 
+// 双串口切换：A、B 两侧各一条内存线路，各接一个仿真 RTU 对端。A 侧对端静默并断开后，会话切到 B 侧，数据继续更新。
+bool runDualCheck()
+{
+    arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+    arp::front::PortConfig config = rtuPortConfig();
+    config.binding.doubleNet = 1;
+    config.deviceNameB = QStringLiteral("synthetic-serial-b");
+
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport peerSideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport peerSideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &peerSideA);
+    arp::front::MemoryByteTransport::pair(&sideB, &peerSideB);
+    arp::protocol::test::ModbusSimPeer peerA(1);
+    arp::protocol::test::ModbusSimPeer peerB(1);
+    bool silentA = false;
+    int requestsA = 0;
+    int requestsB = 0;
+    QObject::connect(&peerSideA, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        ++requestsA;
+        if (silentA) {
+            return;
+        }
+        QByteArray reply;
+        peerA.replyRtu(bytes, &reply);
+        if (!reply.isEmpty()) {
+            peerSideA.write(reply);
+        }
+    });
+    QObject::connect(&peerSideB, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray &bytes) {
+        ++requestsB;
+        QByteArray reply;
+        peerB.replyRtu(bytes, &reply);
+        if (!reply.isEmpty()) {
+            peerSideB.write(reply);
+        }
+    });
+
+    // 只认本次启动之后的新值，避免把第一阶段留下的断面当成本阶段的结果。
+    arp::rtdb::AnalogValue startValue = arp::rtdb::AnalogValue();
+    db.readYc(kAnalogSignal, &startValue);
+    const qint64 startTag = startValue.CURRENTTIMETAG;
+
+    arp::front::RtdbSink sink(&db);
+    arp::front::ModbusRtuPortChannel channel(config, &sink);
+    channel.setTransports(&sideA, &sideB);
+    sideA.open();
+    peerSideA.open();
+    sideB.open();
+    peerSideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        arp::front::writeErrorLine(kSerialCheckName, error);
+        return false;
+    }
+
+    // 1. 两侧都连上后，数据更新。
+    const auto fresh = [&db, startTag]() {
+        arp::rtdb::AnalogValue analog;
+        arp::rtdb::DigitalValue digital;
+        return db.readYc(kAnalogSignal, &analog) && analog.CURRENTTIMETAG > startTag
+            && analog.REALVALUE == 100.0 && db.readYx(kDigitalSignal, &digital) && digital.REALVALUE == 1.0;
+    };
+    if (!pumpUntil(fresh, kWaitMs)) {
+        return fail("双串口：两侧连上后数据没有更新");
+    }
+
+    // 2. A 侧对端静默并断开：会话切到 B 侧，数据继续经 B 侧更新。
+    arp::rtdb::AnalogValue before = arp::rtdb::AnalogValue();
+    db.readYc(kAnalogSignal, &before);
+    const int requestsBBefore = requestsB;
+    silentA = true;
+    sideA.close();
+    const auto switched = [&db, &before, &requestsB, requestsBBefore]() {
+        arp::rtdb::AnalogValue now;
+        return requestsB > requestsBBefore && db.readYc(kAnalogSignal, &now)
+            && now.CURRENTTIMETAG > before.CURRENTTIMETAG;
+    };
+    if (!pumpUntil(switched, kWaitMs)) {
+        arp::front::writeErrorLine(kSerialCheckName,
+                                   QStringLiteral("双串口：A 侧断开后数据没有经 B 侧更新（A 侧请求 %1 次，B 侧请求 %2 次）")
+                                       .arg(requestsA)
+                                       .arg(requestsB));
+        return false;
+    }
+    channel.stop();
+    arp::front::writeStdout(QStringLiteral("serial dual: side A up then closed, data continues on side B (A requests %1, B requests %2)\n")
+                                .arg(requestsA)
+                                .arg(requestsB));
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char *argv[])
@@ -177,6 +270,9 @@ int main(int argc, char *argv[])
     if (!runCheck()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: front serial check (Modbus RTU over memory transport, timeout and rebuild)\n"));
+    if (!runDualCheck()) {
+        return 1;
+    }
+    arp::front::writeStdout(QStringLiteral("PASS: front serial check (Modbus RTU over memory transport, timeout, rebuild and dual serial switch)\n"));
     return 0;
 }

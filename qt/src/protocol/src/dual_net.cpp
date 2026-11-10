@@ -17,6 +17,7 @@ bool portOk(int port)
 DualNetPath::DualNetPath()
     : m_link()
     , m_binding()
+    , m_serialSides(false)
     , m_enabled(false)
     , m_mode(DualRunSingle)
     , m_active(NetSideA)
@@ -92,7 +93,16 @@ int DualNetPath::active() const
 
 bool DualNetPath::sideConfigured(int side) const
 {
+    if (m_serialSides) {
+        return side == NetSideA || side == NetSideB;
+    }
     return !addressFor(side).isEmpty() && portOk(portFor(side));
+}
+
+void DualNetPath::setSerialSides(bool serial)
+{
+    m_serialSides = serial;
+    refreshMode();
 }
 
 bool DualNetPath::sideUp(int side) const

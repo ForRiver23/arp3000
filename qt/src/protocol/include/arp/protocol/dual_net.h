@@ -56,6 +56,8 @@ public:
 
     void reset(const NetLink& link, const DualNetBinding& binding);
     void updateLink(const NetLink& link);
+    // 串口双侧：A、B 两侧没有网址，两侧都视为已配置，可用性由各侧传输决定。
+    void setSerialSides(bool serial);
 
     bool enabled() const;
     DualRunMode mode() const;
@@ -91,6 +93,7 @@ private:
 
     NetLink m_link;
     DualNetBinding m_binding;
+    bool m_serialSides;
     bool m_enabled;
     DualRunMode m_mode;
     int m_active;
