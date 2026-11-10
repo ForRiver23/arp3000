@@ -4,6 +4,7 @@
 // 用法：arp_front_config_check（路径由构建系统给）。全部通过返回 0。
 
 #include "arp/front/config_port_source.h"
+#include "arp/front/ini_port_config_source.h"
 #include "arp/front/port_config.h"
 
 #include "arp/config/config_loader.h"
@@ -14,6 +15,8 @@
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QStringList>
+#include <QtCore/QTextStream>
 
 #include <cstdio>
 
@@ -112,6 +115,40 @@ bool checkPorts(const QVector<arp::front::PortConfig> &ports, qint64 timeoutMs)
     return true;
 }
 
+// 本机 ini 来源的一个小用例：一个 104 端口段，带点和遥控，不走数据库。
+bool checkIniCase(const QString &dir)
+{
+    const QString path = QDir(dir).filePath(QStringLiteral("front_ini_case.ini"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        return fail("无法写入 ini 用例");
+    }
+    const QChar nl(QLatin1Char(10));
+    QStringList lines;
+    lines << QStringLiteral("[CFGCOMMPORT.1]") << QStringLiteral("PORTID=1")
+          << QStringLiteral("PORTPROTOCOLID=104") << QStringLiteral("PORTTYPE=2")
+          << QStringLiteral("PARANETPORT=2404") << QStringLiteral("PARANETADDR=ini-addr")
+          << QStringLiteral("COMMONADDRESS=7") << QStringLiteral("YX.1001=2001")
+          << QStringLiteral("YC.1003=3001") << QStringLiteral("YK.7001=2010");
+    QTextStream out(&file);
+    out.setCodec("UTF-8");
+    out << lines.join(nl) << nl;
+    file.close();
+
+    arp::front::IniPortConfigSource source(path);
+    QString error;
+    QVector<arp::front::PortConfig> ports;
+    if (!source.load(&ports, &error) || ports.size() != 1) {
+        return fail("ini 用例装载失败");
+    }
+    const arp::front::PortConfig &port = ports.at(0);
+    if (port.kind != arp::front::PortKind::Iec104 || port.points.size() != 2
+        || port.controls.size() != 1 || port.controls.at(0).pointId != 2010 || port.commonAddress != 7) {
+        return fail("ini 用例的端口、点或遥控不对");
+    }
+    return true;
+}
+
 bool runCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath)
 {
     QTemporaryDir tempDir;
@@ -150,6 +187,9 @@ bool runCheck(const QString &driverPath, const QString &schemaPath, const QStrin
     QVector<arp::front::PortConfig> ports;
     if (!source.load(&ports, &error)) {
         std::fprintf(stderr, "%s: %s\n", kCheckName, error.toUtf8().constData());
+        return false;
+    }
+    if (!checkIniCase(tempDir.path())) {
         return false;
     }
     return checkPorts(ports, seconds * 1000);
