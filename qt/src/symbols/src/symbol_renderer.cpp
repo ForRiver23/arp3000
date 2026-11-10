@@ -23,6 +23,14 @@ bool isSecondaryKind(SymbolKind kind)
            kind == SymbolKindSoftStrap || kind == SymbolKindHardStrap;
 }
 
+QColor voltageColor(double kv)
+{
+    if (kv > 0.0 && ui::SymbolColors::hasVoltage(kv)) {
+        return ui::SymbolColors::voltage(kv);
+    }
+    return QColor();
+}
+
 // 检修挂牌：右上角一块小牌。颜色取检修色，牌边用墨色。
 void paintMaintenanceTag(detail::ShapeContext &ctx)
 {
@@ -56,13 +64,20 @@ void SymbolRenderer::paint(QPainter *painter,
         painter->restore();
         return;
     }
-    detail::ShapeContext ctx(painter, rect, state, look.onDark);
+    // 黑底时所有一次设备按电压着色；浅色底只有母线着色（在 paintBusbar 里处理）。
+    QColor lineColor;
+    QColor lowSideColor;
+    if (look.onDark) {
+        lineColor = voltageColor(look.voltageKv);
+        lowSideColor = voltageColor(look.lowVoltageKv > 0.0 ? look.lowVoltageKv : look.voltageKv);
+    }
+    detail::ShapeContext ctx(painter, rect, state, look.onDark, lineColor, lowSideColor);
     if (isCurveKind(kind)) {
         detail::paintCurveShape(ctx, kind);
     } else if (isSecondaryKind(kind)) {
         detail::paintSecondaryShape(ctx, kind);
     } else {
-        detail::paintPrimaryShape(ctx, kind, look.voltageKv);
+        detail::paintPrimaryShape(ctx, kind, look);
     }
     if (state == SymbolState::Maintenance && kind != SymbolKindBusbar) {
         paintMaintenanceTag(ctx);

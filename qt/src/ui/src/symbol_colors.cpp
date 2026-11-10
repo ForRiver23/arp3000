@@ -14,16 +14,18 @@ struct VoltageEntry {
     int blue;
 };
 
-// 本项目约定的电压等级配色，不是数据库列。颜色之间相差较大，且避开合、分、不定三色。
+// 电压等级配色，按 docs/ui/sld-style.md 第 3 节。不是数据库列：STDVOLTAGETYPE 只有
+// VOLTAGEID、VOLTAGENAME、TAGINFO。110kV 红、35kV 黄取自用户给的参考画面；
+// 其余等级待用户确认，确认前统一用青色，避免看起来像已定稿。
 const VoltageEntry kVoltageTable[] = {
-    {1000.0, 150, 100, 220},
-    {500.0, 210, 90, 170},
-    {220.0, 235, 135, 60},
-    {110.0, 70, 160, 220},
-    {66.0, 90, 200, 180},
-    {35.0, 120, 130, 220},
-    {10.0, 200, 170, 100},
-    {0.4, 160, 160, 165},
+    {1000.0, 0, 255, 255},
+    {500.0, 0, 255, 255},
+    {220.0, 0, 255, 255},
+    {110.0, 255, 0, 0},
+    {66.0, 0, 255, 255},
+    {35.0, 255, 255, 0},
+    {10.0, 0, 255, 255},
+    {0.4, 0, 255, 255},
 };
 
 const int kVoltageCount = int(sizeof(kVoltageTable) / sizeof(kVoltageTable[0]));
@@ -50,19 +52,21 @@ QColor SymbolColors::wire(bool onDark)
     return onDark ? QColor(140, 200, 160) : QColor(34, 110, 70);
 }
 
+// 红合绿分，与参考画面一致；纯色，保证在黑底上醒目。
 QColor SymbolColors::closed()
 {
-    return QColor(224, 64, 56);
+    return QColor(255, 0, 0);
 }
 
 QColor SymbolColors::open()
 {
-    return QColor(46, 170, 90);
+    return QColor(0, 255, 0);
 }
 
+// 不定态用品红：黄色已经是 35kV 的电压色，不能再表示状态。
 QColor SymbolColors::indeterminate()
 {
-    return QColor(240, 200, 40);
+    return QColor(255, 0, 255);
 }
 
 bool SymbolColors::hasVoltage(double kv)

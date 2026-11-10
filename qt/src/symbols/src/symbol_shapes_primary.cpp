@@ -15,21 +15,35 @@ namespace {
 
 const qreal kPi = 3.141592653589793;
 
-// 断路器：合位实心方块、分位空心方块，颜色取位置色（合红、分绿）。
-void paintBreaker(ShapeContext &ctx)
+// 断路器：窄高矩形，宽:高约 1:3（docs/ui/sld-style.md 第 4 节）。合、分、不定都是实心，
+// 颜色取位置色（合红、分绿、不定品红）；无位置（常态、检修、通讯中断）画空心框。
+// 手车开关在上下引线上各加一个开口向外的尖角触头。
+void paintBreaker(ShapeContext &ctx, bool handcart)
 {
     const QColor ink = ctx.ink();
     const QColor pos = ctx.position();
-    ctx.line(50, 0, 50, 30, ink);
-    ctx.line(50, 70, 50, 100, ink);
-    const bool solid = ctx.state() == SymbolState::Closed || ctx.state() == SymbolState::Indeterminate;
+    const qreal top = handcart ? 20 : 16;
+    const qreal bottom = handcart ? 80 : 84;
+    const qreal half = (bottom - top) / 6.0;
+    ctx.line(50, 0, 50, top, ink);
+    ctx.line(50, bottom, 50, 100, ink);
+    const bool solid = ctx.state() == SymbolState::Closed || ctx.state() == SymbolState::Open ||
+                       ctx.state() == SymbolState::Indeterminate;
     if (solid) {
-        ctx.fillRect(30, 30, 40, 40, pos);
+        ctx.fillRect(50 - half, top, half * 2, bottom - top, pos);
     }
-    ctx.rect(30, 30, 40, 40, pos);
+    ctx.rect(50 - half, top, half * 2, bottom - top, pos);
+    if (handcart) {
+        QVector<QPointF> upper;
+        upper << QPointF(40, 12) << QPointF(50, 4) << QPointF(60, 12);
+        ctx.polyline(upper, ink);
+        QVector<QPointF> lower;
+        lower << QPointF(40, 88) << QPointF(50, 96) << QPointF(60, 88);
+        ctx.polyline(lower, ink);
+    }
 }
 
-// 隔离开关：上端固定触头，下端动触刀。合位刀片竖直，分位刀片斜开。
+// 隔离开关：上端固定触头，下端动触刀。合位刀片竖直，分位刀片斜开约 30°。刀片取位置色。
 void paintDisconnector(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
@@ -39,7 +53,7 @@ void paintDisconnector(ShapeContext &ctx)
     ctx.line(50, 71, 50, 100, ink);
     ctx.circle(50, 68, 3, ink);
     if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 76, 40, pos, 1.2);
+        ctx.line(50, 68, 66, 40, pos, 1.2);
     } else {
         ctx.line(50, 68, 50, 36, pos, 1.2);
     }
@@ -54,7 +68,7 @@ void paintEarthingSwitch(ShapeContext &ctx)
     ctx.line(38, 36, 62, 36, ink);
     ctx.circle(50, 68, 3, ink);
     if (ctx.state() == SymbolState::Open) {
-        ctx.line(50, 68, 76, 40, pos, 1.2);
+        ctx.line(50, 68, 66, 40, pos, 1.2);
     } else {
         ctx.line(50, 68, 50, 36, pos, 1.2);
     }
@@ -64,13 +78,15 @@ void paintEarthingSwitch(ShapeContext &ctx)
     ctx.line(44, 92, 56, 92, ink);
 }
 
-// 双绕组变压器：两个相交的圆，上为高压，下为低压。
-void paintTransformer2(ShapeContext &ctx, const QColor &ink)
+// 双绕组变压器：两个相交的圆，上为高压、下为低压，各取本侧电压色。
+void paintTransformer2(ShapeContext &ctx)
 {
-    ctx.line(50, 0, 50, 19, ink);
-    ctx.circle(50, 38, 19, ink);
-    ctx.circle(50, 62, 19, ink);
-    ctx.line(50, 81, 50, 100, ink);
+    const QColor high = ctx.ink();
+    const QColor low = ctx.lowSideInk();
+    ctx.line(50, 0, 50, 19, high);
+    ctx.circle(50, 38, 19, high);
+    ctx.circle(50, 62, 19, low);
+    ctx.line(50, 81, 50, 100, low);
 }
 
 void paintTransformer3(ShapeContext &ctx)
@@ -88,8 +104,7 @@ void paintTransformer3(ShapeContext &ctx)
 void paintBusbar(ShapeContext &ctx, double voltageKv)
 {
     QColor color = ctx.ink();
-    const bool statusOverlay = ctx.state() == SymbolState::Maintenance ||
-                               ctx.state() == SymbolState::CommBreak;
+    const bool statusOverlay = ctx.state() == SymbolState::CommBreak;
     if (!statusOverlay && voltageKv > 0.0 && ui::SymbolColors::hasVoltage(voltageKv)) {
         color = ui::SymbolColors::voltage(voltageKv);
     }
@@ -311,28 +326,29 @@ void paintGroundWire(ShapeContext &ctx)
 // 站用变：双绕组变压器加一个低压引出的小方块，表示站用负荷。
 void paintStationTransformer(ShapeContext &ctx)
 {
-    const QColor ink = ctx.ink();
-    paintTransformer2(ctx, ink);
-    ctx.line(69, 62, 82, 62, ink);
-    ctx.rect(82, 57, 10, 10, ink);
+    const QColor low = ctx.lowSideInk();
+    paintTransformer2(ctx);
+    ctx.line(69, 62, 82, 62, low);
+    ctx.rect(82, 57, 10, 10, low);
 }
 
 // 接地变：双绕组变压器，低压中性点接地。
 void paintGroundingTransformer(ShapeContext &ctx)
 {
-    const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 19, ink);
-    ctx.circle(50, 38, 19, ink);
-    ctx.circle(50, 62, 19, ink);
-    ctx.line(50, 81, 50, 86, ink);
-    earthSymbol(ctx, 86, ink);
+    const QColor high = ctx.ink();
+    const QColor low = ctx.lowSideInk();
+    ctx.line(50, 0, 50, 19, high);
+    ctx.circle(50, 38, 19, high);
+    ctx.circle(50, 62, 19, low);
+    ctx.line(50, 81, 50, 86, low);
+    earthSymbol(ctx, 86, low);
 }
 
 // 有载调压：双绕组变压器加一个斜箭头，表示分接头可调。
 void paintOltcTransformer(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    paintTransformer2(ctx, ink);
+    paintTransformer2(ctx);
     ctx.line(66, 36, 80, 36, ink);
     ctx.line(80, 36, 80, 18, ink);
     ctx.line(80, 18, 72, 28, ink);
@@ -341,11 +357,11 @@ void paintOltcTransformer(ShapeContext &ctx)
 
 } // namespace
 
-void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, double voltageKv)
+void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look)
 {
     switch (kind) {
     case SymbolKindBreaker:
-        paintBreaker(ctx);
+        paintBreaker(ctx, look.handcart);
         break;
     case SymbolKindDisconnector:
         paintDisconnector(ctx);
@@ -354,13 +370,13 @@ void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, double voltageKv)
         paintEarthingSwitch(ctx);
         break;
     case SymbolKindTransformer2:
-        paintTransformer2(ctx, ctx.ink());
+        paintTransformer2(ctx);
         break;
     case SymbolKindTransformer3:
         paintTransformer3(ctx);
         break;
     case SymbolKindBusbar:
-        paintBusbar(ctx, voltageKv);
+        paintBusbar(ctx, look.voltageKv);
         break;
     case SymbolKindCurrentTransformer:
         paintCurrentTransformer(ctx);

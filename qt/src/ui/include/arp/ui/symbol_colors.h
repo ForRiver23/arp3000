@@ -7,7 +7,7 @@ namespace arp {
 namespace ui {
 
 /* 图元与连线的颜色，只在这里定义，绘制代码不写色值。
- * 合、分、不定三色是遥信位置色：合闸红、分闸绿、不定黄，与 StatusTone 的告警类无关。
+ * 合、分、不定三色是遥信位置色：合闸红、分闸绿、不定品红，与 StatusTone 的告警类无关。
  * 电压等级配色不是数据库列。STDVOLTAGETYPE 只有 VOLTAGEID、VOLTAGENAME、TAGINFO，没有颜色列，
  * 这一组颜色是本项目约定。 */
 class SymbolColors {
