@@ -81,7 +81,7 @@ endif()
 if(ARP_BUILD_DEMOS)
   enable_testing()
   add_executable(arp_proto_page_demo demo/demo_main.cpp)
-  target_link_libraries(arp_proto_page_demo PRIVATE arp_proto_page)
+  target_link_libraries(arp_proto_page_demo PRIVATE arp_proto_page arp_core)
   set_target_properties(arp_proto_page_demo PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
