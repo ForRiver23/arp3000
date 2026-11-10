@@ -9,6 +9,7 @@
 
 #include "arp_db.h"
 
+#include <QHash>
 #include <QString>
 
 namespace arp {
@@ -17,6 +18,8 @@ namespace scada {
 struct ScadaOptions {
     QString instance;
     QString dbConfigPath;
+    // 未写入库的缓冲落地到这个文件。进程被强制结束后，下次启动先从它补写。
+    QString spoolPath;
     qint64 runForMs = 0;
 };
 
@@ -41,6 +44,10 @@ private:
     void pumpAnalog();
     void pumpCommands();
     void pumpResults();
+    void pumpAcks();
+    bool loadSpool(QString *error);
+    void writeSpool();
+    void removeSpool();
     void recordEvents(const ScadaEvents &events);
     void recordOperation(const HtOperationLog &log);
     void flushEvents();
@@ -63,6 +70,8 @@ private:
     qint64 m_seqSavedOper;
     qint64 m_lastRetryMs;
     bool m_dbOk;
+    // 未确认的变位：遥信点 YXSIGNALID 到它最近一条 HTCOSLOG 行的 LOCALID。
+    QHash<qint64, qint64> m_unacked;
 };
 
 }  // namespace scada

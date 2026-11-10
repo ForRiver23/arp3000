@@ -1,5 +1,6 @@
 #include "arp/scada/quality.h"
 #include "arp/scada/runtime.h"
+#include "arp/core/cli.h"
 
 #include <QCoreApplication>
 #include <QEventLoop>
@@ -572,6 +573,11 @@ void testControlTimer()
 
 int main(int argc, char** argv)
 {
+    arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
     QCoreApplication app(argc, argv);
     testEngineer();
     testDigitalChange();

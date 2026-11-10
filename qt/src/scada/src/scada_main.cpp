@@ -6,6 +6,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QStringList>
 
 #include <csignal>
@@ -77,6 +78,10 @@ int main(int argc, char *argv[])
         QCoreApplication::translate("main", "数据库连接配置文件（ini），口令只从环境变量读取"),
         QStringLiteral("file")));
     parser.addOption(QCommandLineOption(
+        QStringLiteral("spool-file"),
+        QCoreApplication::translate("main", "未写入库的事件落地文件；缺省放在数据库配置文件旁边"),
+        QStringLiteral("file")));
+    parser.addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
@@ -97,6 +102,11 @@ int main(int argc, char *argv[])
     arp::scada::ScadaOptions options;
     options.instance = parser.value(QStringLiteral("instance"));
     options.dbConfigPath = parser.value(QStringLiteral("db-config"));
+    options.spoolPath = parser.value(QStringLiteral("spool-file"));
+    if (options.spoolPath.isEmpty()) {
+        options.spoolPath = QFileInfo(options.dbConfigPath).absolutePath()
+                            + QStringLiteral("/arp_scada_spool.json");
+    }
     bool runOk = false;
     options.runForMs = parser.value(QStringLiteral("run-for-ms")).toLongLong(&runOk);
     if (options.instance.isEmpty() || options.dbConfigPath.isEmpty() || !runOk

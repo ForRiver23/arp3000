@@ -28,12 +28,14 @@
 #include <QThread>
 
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <string>
 
 namespace {
 
 using arp::ArpDb;
+using arp::rtdb::AckValue;
 using arp::rtdb::AnalogValue;
 using arp::rtdb::CommandValue;
 using arp::rtdb::ControlResult;
@@ -226,6 +228,11 @@ void scenarioEvents(RtdbMng &front, ArpDb *verifier, qint64 yxId, qint64 ycId, d
         expectTrue(limits.first()[2].toLongLong() != 0, "limit row carries a limit type");
     }
 
+    // 越限状态回写到遥测断面：越限时 BREAKLIMIT 非零。
+    AnalogValue limitImage{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYc(ycId, &limitImage), "front reads analog image back");
+    expectTrue(limitImage.BREAKLIMIT != 0, "analog image carries the break-limit state");
+
     // 断面回写：最后一次写入的是 0，运行库的值与段里读回的一致。
     DigitalValue image{0, 0.0, 0, 0};
     expectTrue(front.readYx(yxId, &image), "front reads yx image back");
@@ -339,6 +346,100 @@ void scenarioOutage(RtdbMng &front, ArpDb *verifier, qint64 yxId, const QString 
     }
 }
 
+// 第 5 项：变位后遥信断面带未确认标志；人机写确认，scada 清标志并把 HTCOSLOG 行标为已确认。
+void scenarioAck(RtdbMng &front, ArpDb *verifier, qint64 yxId)
+{
+    DigitalValue image{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &image), "ack: yx image present");
+    expectEq(image.unacked, 1, "change leaves the point unacknowledged");
+
+    AckValue ack;
+    std::memset(&ack, 0, sizeof(ack));
+    ack.YXSIGNALID = yxId;
+    ack.CURRENTTIMETAG = 1700000030000LL;
+    std::strncpy(ack.ackPerson, "tester", sizeof(ack.ackPerson) - 1);
+    expectStatus(front.writeAck(ack), kOk, "ack: confirmation queued");
+
+    expectTrue(waitUntil([&]() {
+        QList<QStringList> rows;
+        return runQuery(verifier,
+                        QStringLiteral("SELECT FLAGACK, ACKPERSON FROM HTCOSLOG WHERE YXID = %1 "
+                                       "ORDER BY LOCALID DESC LIMIT 1")
+                            .arg(yxId),
+                        &rows)
+               && !rows.isEmpty() && rows.first()[0] == QStringLiteral("1")
+               && rows.first()[1] == QStringLiteral("tester");
+    }, kWaitMs), "last change row is acknowledged by tester");
+    expectTrue(waitUntil([&]() {
+        DigitalValue now{0, 0.0, 0, 0, 0};
+        return front.readYx(yxId, &now) && now.unacked == 0;
+    }, kWaitMs), "unacked flag is cleared on the image");
+}
+
+// 启动 arp_scada，等它打印 ARP_READY。进程对象可以重复使用。
+bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
+                const QString &instance)
+{
+    scada->setProcessChannelMode(QProcess::MergedChannels);
+    scada->start(paths.scada, QStringList() << QStringLiteral("--instance") << instance
+                                            << QStringLiteral("--db-config") << iniPath);
+    QByteArray output;
+    return scada->waitForStarted(kStartTimeoutMs)
+           && waitForToken(scada, QByteArrayLiteral("ARP_READY"), &output, kStartTimeoutMs);
+}
+
+// 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
+void scenarioSpool(RtdbMng &front, ArpDb *verifier, QProcess *scada, const Paths &paths,
+                   const QString &iniPath, const QString &instance, const QString &spoolPath,
+                   qint64 yxId)
+{
+    const qint64 before = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
+    ArpDb blocker;
+    QString error;
+    expectTrue(blocker.loadFromIni(iniPath, &error) && blocker.open(&error),
+               "spool: second connection opened");
+    expectTrue(blocker.exec(QStringLiteral("BEGIN EXCLUSIVE"), &error),
+               "spool: exclusive lock taken");
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000040000LL, 0}), kOk,
+                 "spool: yx change 0");
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000041000LL, 0}), kOk,
+                 "spool: yx change 1");
+    expectTrue(waitUntil([&]() { return QFile::exists(spoolPath); }, kWaitMs),
+               "spool: buffered events reached the local file");
+
+    // 强制结束：不跑收尾，缓冲只剩落地文件。
+    scada->kill();
+    scada->waitForFinished(5000);
+    expectTrue(blocker.exec(QStringLiteral("COMMIT"), &error), "spool: lock released");
+    expectTrue(startScada(scada, paths, iniPath, instance), "spool: scada restarted");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), QString()) > before;
+    }, kWaitMs), "spool: buffered events replayed after restart");
+    expectTrue(waitUntil([&]() { return !QFile::exists(spoolPath); }, kWaitMs),
+               "spool: file removed once replayed");
+
+    QList<QStringList> rows;
+    const bool queried = waitUntil([&]() {
+        RowSet set;
+        QString queryError;
+        const bool ok = verifier->query(QStringLiteral("SELECT COUNT(*), MIN(LOCALID), "
+                                                       "MAX(LOCALID), COUNT(DISTINCT LOCALID) "
+                                                       "FROM HTCOSLOG"),
+                                        onRow, &set, &queryError);
+        rows = set.rows;
+        return ok && !rows.isEmpty();
+    }, kWaitMs);
+    expectTrue(queried, "spool: sequence readable after replay");
+    if (queried) {
+        const qint64 count = rows.first()[0].toLongLong();
+        const qint64 first = rows.first()[1].toLongLong();
+        const qint64 last = rows.first()[2].toLongLong();
+        expectEq(rows.first()[3].toLongLong(), count, "spool: no duplicate LOCALID after replay");
+        expectEq(last - first + 1, count, "spool: LOCALID has no gap after replay");
+    }
+    blocker.close();
+}
+
 void printUsage()
 {
     std::printf("usage: arp_scada_process_check --host <arp_rtdbmng> --scada <arp_scada> "
@@ -407,6 +508,8 @@ int main(int argc, char *argv[])
     }
     const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("scada_check.db"));
     const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("db.ini"));
+    // arp_scada 缺省把落地文件放在数据库配置文件旁边，这里取同一个位置。
+    const QString spoolPath = QDir(tempDir.path()).filePath(QStringLiteral("arp_scada_spool.json"));
     writeIni(iniPath, paths.driver, dbPath);
 
     // 建库：先用本进程连上临时库，执行结构脚本与合成夹具。
@@ -502,6 +605,9 @@ int main(int argc, char *argv[])
         scenarioEvents(front, &verifier, yxId, ycId, limit);
     }
     if (g_clock.elapsed() < kBudgetMs) {
+        scenarioAck(front, &verifier, yxId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
         scenarioControl(front, &verifier, ctrlId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
@@ -509,6 +615,9 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioOutage(front, &verifier, yxId, iniPath);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioSpool(front, &verifier, &scada, paths, iniPath, instance, spoolPath, yxId);
     }
 
     front.close();

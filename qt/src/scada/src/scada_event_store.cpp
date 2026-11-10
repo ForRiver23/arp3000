@@ -1,28 +1,52 @@
 #include "scada_event_store.h"
 
-#include "arp_db.h"
+#include <QDateTime>
+#include <QJsonObject>
+#include <QStringList>
 
 namespace arp {
 namespace scada {
 namespace {
 
-QString number(qint64 value)
+using Statement = ScadaEventStore::Statement;
+
+// 列名沿 oracle_structure.sql 的原大写写法，取值全部走绑定参数。
+Statement insertRow(const char *table, const QStringList &columns, const QList<DbParam> &params)
 {
-    return QString::number(value);
+    QStringList marks;
+    for (int i = 0; i < columns.size(); ++i) {
+        marks << QStringLiteral("?");
+    }
+    Statement statement;
+    statement.sql = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
+                        .arg(QString::fromLatin1(table),
+                             columns.join(QStringLiteral(", ")),
+                             marks.join(QStringLiteral(", ")));
+    statement.params = params;
+    return statement;
 }
 
-QString real(double value)
+QJsonObject encodeParam(const DbParam &param)
 {
-    return QString::number(value, 'g', 17);
+    QJsonObject object;
+    object[QStringLiteral("k")] = static_cast<int>(param.kind);
+    object[QStringLiteral("d")] = QString::fromLatin1(param.data.toBase64());
+    object[QStringLiteral("i")] = QString::number(param.integer);
+    object[QStringLiteral("r")] = QString::number(param.real, 'g', 17);
+    return object;
 }
 
-// 列名与值一一对应，列名沿 oracle_structure.sql 的原大写写法。
-QString insertInto(const char *table, const QStringList &columns, const QStringList &values)
+bool decodeParam(const QJsonObject &object, DbParam *out)
 {
-    return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
-        .arg(QString::fromLatin1(table),
-             columns.join(QStringLiteral(", ")),
-             values.join(QStringLiteral(", ")));
+    const int kind = object[QStringLiteral("k")].toInt(-1);
+    if (kind < static_cast<int>(DbParam::Null) || kind > static_cast<int>(DbParam::Real)) {
+        return false;
+    }
+    out->kind = static_cast<DbParam::Kind>(kind);
+    out->data = QByteArray::fromBase64(object[QStringLiteral("d")].toString().toLatin1());
+    out->integer = object[QStringLiteral("i")].toString().toLongLong();
+    out->real = object[QStringLiteral("r")].toString().toDouble();
+    return true;
 }
 
 }  // namespace
@@ -31,89 +55,115 @@ ScadaEventStore::ScadaEventStore()
 {
 }
 
-QString ScadaEventStore::literal(const QString &text)
+DbParam ScadaEventStore::dateTime(qint64 epochMs)
 {
-    QString out;
-    out.reserve(text.size() + 2);
-    out.append(QLatin1Char('\''));
-    for (const QChar ch : text) {
-        if (ch.unicode() < 0x20) {
-            out.append(QLatin1Char(' '));
-        } else if (ch == QLatin1Char('\'')) {
-            out.append(QStringLiteral("''"));
-        } else {
-            out.append(ch);
-        }
-    }
-    out.append(QLatin1Char('\''));
-    return out;
+    return DbParam::text(QDateTime::fromMSecsSinceEpoch(epochMs)
+                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
 }
 
 void ScadaEventStore::addCos(const HtCosLog &row)
 {
-    // 运行库不携带站名、间隔名、设备名，HTCOSLOG 的这三列留空。
-    m_statements << insertInto(
+    // 运行库不携带站名、间隔名、设备名，HTCOSLOG 的这三列不写。
+    m_statements << insertRow(
         "HTCOSLOG",
         QStringList() << "LOCALID" << "REMOTEID" << "YXID" << "YXNAME" << "OLDVALUE"
                       << "NEWVALUE" << "STARTTIME" << "MSEC" << "SITEID" << "BAYID"
                       << "EQUIPID" << "FLAGACK",
-        QStringList() << number(row.LOCALID) << number(row.REMOTEID) << number(row.YXID)
-                      << literal(row.YXNAME) << number(row.OLDVALUE) << number(row.NEWVALUE)
-                      << number(row.STARTTIME) << number(row.MSEC) << number(row.SITEID)
-                      << number(row.BAYID) << number(row.EQUIPID) << number(row.FLAGACK));
+        QList<DbParam>() << DbParam::integerParam(row.LOCALID)
+                         << DbParam::integerParam(row.REMOTEID)
+                         << DbParam::integerParam(row.YXID) << DbParam::text(row.YXNAME)
+                         << DbParam::integerParam(row.OLDVALUE)
+                         << DbParam::integerParam(row.NEWVALUE)
+                         << dateTime(row.STARTTIME) << DbParam::integerParam(row.MSEC)
+                         << DbParam::integerParam(row.SITEID)
+                         << DbParam::integerParam(row.BAYID)
+                         << DbParam::integerParam(row.EQUIPID)
+                         << DbParam::integerParam(row.FLAGACK));
 }
 
 void ScadaEventStore::addSoe(const HtSoeLog &row)
 {
-    m_statements << insertInto(
+    m_statements << insertRow(
         "HTSOELOG",
         QStringList() << "LOCALID" << "REMOTEID" << "YXID" << "YXNAME" << "VALUETYPE"
                       << "EVENTNAME" << "STARTTIME" << "STARTMS" << "FLAGACK" << "SITEID"
                       << "BAYID" << "EQUIPID",
-        QStringList() << number(row.LOCALID) << number(row.REMOTEID) << number(row.YXID)
-                      << literal(row.YXNAME) << number(row.VALUETYPE)
-                      << literal(row.EVENTNAME) << number(row.STARTTIME)
-                      << number(row.STARTMS) << number(row.FLAGACK) << number(row.SITEID)
-                      << number(row.BAYID) << number(row.EQUIPID));
+        QList<DbParam>() << DbParam::integerParam(row.LOCALID)
+                         << DbParam::integerParam(row.REMOTEID)
+                         << DbParam::integerParam(row.YXID) << DbParam::text(row.YXNAME)
+                         << DbParam::integerParam(row.VALUETYPE)
+                         << DbParam::text(row.EVENTNAME) << dateTime(row.STARTTIME)
+                         << DbParam::integerParam(row.STARTMS)
+                         << DbParam::integerParam(row.FLAGACK)
+                         << DbParam::integerParam(row.SITEID)
+                         << DbParam::integerParam(row.BAYID)
+                         << DbParam::integerParam(row.EQUIPID));
 }
 
 void ScadaEventStore::addLimit(const HtBreakLimitLog &row)
 {
     // RECOVERD 为 0 且 ENDTIME 为 0 时，ENDTIME 表示未结束，写 SQL NULL。
     const bool open = row.RECOVERD == 0 && row.ENDTIME == 0;
-    const QString endTime = open ? QStringLiteral("NULL") : number(row.ENDTIME);
-    m_statements << insertInto(
+    m_statements << insertRow(
         "HTBREAKLIMITLOG",
         QStringList() << "LOCALID" << "REMOTEID" << "SIGTYPE" << "SIGNALID" << "SIGNALNAME"
                       << "BREAKLIMITTYPE" << "STARTTIME" << "ENDTIME" << "LIMITVALUE"
                       << "BREAKVALUE" << "RECOVERD" << "FLAGACK" << "SITEID" << "BAYID"
                       << "EQUIPID" << "RECOVERVALUE",
-        QStringList() << number(row.LOCALID) << number(row.REMOTEID) << number(row.SIGTYPE)
-                      << number(row.SIGNALID) << literal(row.SIGNALNAME)
-                      << number(row.BREAKLIMITTYPE) << number(row.STARTTIME) << endTime
-                      << real(row.LIMITVALUE) << real(row.BREAKVALUE) << number(row.RECOVERD)
-                      << number(row.FLAGACK) << number(row.SITEID) << number(row.BAYID)
-                      << number(row.EQUIPID) << real(row.RECOVERVALUE));
+        QList<DbParam>() << DbParam::integerParam(row.LOCALID)
+                         << DbParam::integerParam(row.REMOTEID)
+                         << DbParam::integerParam(row.SIGTYPE)
+                         << DbParam::integerParam(row.SIGNALID) << DbParam::text(row.SIGNALNAME)
+                         << DbParam::integerParam(row.BREAKLIMITTYPE)
+                         << dateTime(row.STARTTIME)
+                         << (open ? DbParam::nullParam() : dateTime(row.ENDTIME))
+                         << DbParam::realParam(row.LIMITVALUE)
+                         << DbParam::realParam(row.BREAKVALUE)
+                         << DbParam::integerParam(row.RECOVERD)
+                         << DbParam::integerParam(row.FLAGACK)
+                         << DbParam::integerParam(row.SITEID)
+                         << DbParam::integerParam(row.BAYID)
+                         << DbParam::integerParam(row.EQUIPID)
+                         << DbParam::realParam(row.RECOVERVALUE));
 }
 
 void ScadaEventStore::addOperation(const HtOperationLog &row)
 {
-    m_statements << insertInto(
+    m_statements << insertRow(
         "HTOPERATIONLOG",
         QStringList() << "LOCALID" << "REMOTEID" << "CTRLSIGID" << "CTRLSIGNAME" << "CTRLTYPE"
                       << "OPERTYPE" << "OPERVALUE" << "STARTTIME" << "OPERATIONRESULT"
                       << "FLAGACK",
-        QStringList() << number(row.LOCALID) << number(row.REMOTEID) << number(row.CTRLSIGID)
-                      << literal(row.CTRLSIGNAME) << number(row.CTRLTYPE)
-                      << number(row.OPERTYPE) << real(row.OPERVALUE) << number(row.STARTTIME)
-                      << literal(row.OPERATIONRESULT) << number(row.FLAGACK));
+        QList<DbParam>() << DbParam::integerParam(row.LOCALID)
+                         << DbParam::integerParam(row.REMOTEID)
+                         << DbParam::integerParam(row.CTRLSIGID)
+                         << DbParam::text(row.CTRLSIGNAME) << DbParam::integerParam(row.CTRLTYPE)
+                         << DbParam::integerParam(row.OPERTYPE)
+                         << DbParam::realParam(row.OPERVALUE) << dateTime(row.STARTTIME)
+                         << DbParam::text(row.OPERATIONRESULT)
+                         << DbParam::integerParam(row.FLAGACK));
+}
+
+void ScadaEventStore::addAck(qint64 localId, const QString &person)
+{
+    Statement statement;
+    statement.sql = QStringLiteral(
+        "UPDATE HTCOSLOG SET FLAGACK = ?, ACKPERSON = ? WHERE LOCALID = ? AND REMOTEID = 0");
+    statement.params = QList<DbParam>() << DbParam::integerParam(1) << DbParam::text(person)
+                                        << DbParam::integerParam(localId);
+    m_statements << statement;
 }
 
 void ScadaEventStore::addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper)
 {
-    m_statements << QStringLiteral(
-        "UPDATE HTLOCALID SET COSID = %1, SOEID = %2, OVERLIMITID = %3, OPERATIONID = %4")
-        .arg(number(cos), number(soe), number(limit), number(oper));
+    Statement statement;
+    statement.sql = QStringLiteral(
+        "UPDATE HTLOCALID SET COSID = ?, SOEID = ?, OVERLIMITID = ?, OPERATIONID = ?");
+    statement.params = QList<DbParam>() << DbParam::integerParam(cos)
+                                        << DbParam::integerParam(soe)
+                                        << DbParam::integerParam(limit)
+                                        << DbParam::integerParam(oper);
+    m_statements << statement;
 }
 
 bool ScadaEventStore::flush(ArpDb *db, QString *error)
@@ -126,7 +176,8 @@ bool ScadaEventStore::flush(ArpDb *db, QString *error)
     }
     while (!m_statements.isEmpty()) {
         QString message;
-        if (!db->exec(m_statements.first(), &message)) {
+        const Statement &statement = m_statements.first();
+        if (!db->execParams(statement.sql, statement.params, &message)) {
             if (error != nullptr) {
                 *error = message;
             }
@@ -140,6 +191,62 @@ bool ScadaEventStore::flush(ArpDb *db, QString *error)
 int ScadaEventStore::pending() const
 {
     return m_statements.size();
+}
+
+void ScadaEventStore::prepend(const QList<Statement> &statements)
+{
+    m_statements = statements + m_statements;
+}
+
+const QList<ScadaEventStore::Statement> &ScadaEventStore::statements() const
+{
+    return m_statements;
+}
+
+QJsonArray ScadaEventStore::toJson() const
+{
+    QJsonArray array;
+    for (const Statement &statement : m_statements) {
+        QJsonObject object;
+        object[QStringLiteral("sql")] = statement.sql;
+        QJsonArray params;
+        for (const DbParam &param : statement.params) {
+            params.append(encodeParam(param));
+        }
+        object[QStringLiteral("params")] = params;
+        array.append(object);
+    }
+    return array;
+}
+
+bool ScadaEventStore::fromJson(const QJsonArray &array, QList<Statement> *out)
+{
+    if (out == nullptr) {
+        return false;
+    }
+    QList<Statement> decoded;
+    for (const QJsonValue &item : array) {
+        if (!item.isObject()) {
+            return false;
+        }
+        const QJsonObject object = item.toObject();
+        Statement statement;
+        statement.sql = object[QStringLiteral("sql")].toString();
+        const QJsonArray params = object[QStringLiteral("params")].toArray();
+        for (const QJsonValue &value : params) {
+            DbParam param;
+            if (!value.isObject() || !decodeParam(value.toObject(), &param)) {
+                return false;
+            }
+            statement.params << param;
+        }
+        if (statement.sql.isEmpty()) {
+            return false;
+        }
+        decoded << statement;
+    }
+    *out = decoded;
+    return true;
 }
 
 }  // namespace scada

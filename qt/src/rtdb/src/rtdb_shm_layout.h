@@ -7,7 +7,9 @@
 // 布局版本历史：
 //   1  最初的断面与四条队列，锁是 QSystemSemaphore，不在段内。
 //   2  头里加了锁字 lockOwner、心跳 lockBeat，以及接管记录 takeoverCount、lastTakeoverPid。
-//   3  加遥脉断面（RTPOWER）和遥控结果队列；命令记录加控制阶段字段 controlStep。
+//   3  加遥脉断面（RTPOWER）和遥控结果队列；命令记录加控制阶段字段 controlStep；
+//      加遥控下行队列。
+//   4  遥测断面加越限状态 BREAKLIMIT；遥信断面加变位未确认标志 unacked；加确认队列。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -20,7 +22,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 3u;
+const std::uint32_t kVersion = 4u;
 
 struct ShmHeader {
     std::uint32_t magic;
@@ -57,6 +59,9 @@ struct ShmHeader {
     // 遥控下行队列：scada 通过状态机的命令写进来，前置取走下发。
     std::uint32_t controlDownCapacity;
     std::uint32_t controlDownOffset;
+    // 版本 4：确认队列。人机写入变位确认，scada 消费。
+    std::uint32_t ackCapacity;
+    std::uint32_t ackOffset;
     std::uint32_t reserved;
 };
 
@@ -74,6 +79,8 @@ struct AnalogSlot {
     double REALVALUE;
     std::int64_t STATUS;
     std::int64_t CURRENTTIMETAG;
+    // 越限状态（RTANALOG.BREAKLIMIT）。scada 判越限时写。
+    std::int64_t BREAKLIMIT;
 };
 
 struct DigitalSlot {
@@ -83,6 +90,8 @@ struct DigitalSlot {
     double REALVALUE;
     std::int64_t STATUS;
     std::int64_t CURRENTTIMETAG;
+    // 变位未确认标志。scada 变位时置 1，收到确认后清 0。进程间字段，不是数据库列。
+    std::int64_t unacked;
 };
 
 // 遥脉断面槽。字段沿用 RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG。
@@ -96,7 +105,7 @@ struct PowerSlot {
 };
 
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 120, "ShmHeader size is part of the layout");
+static_assert(sizeof(ShmHeader) == 128, "ShmHeader size is part of the layout");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
 static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");

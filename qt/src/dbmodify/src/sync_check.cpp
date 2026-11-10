@@ -3,6 +3,7 @@
 #endif
 
 #include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/core/cli.h"
 
 #include <QDate>
 #include <QDateTime>
@@ -88,7 +89,12 @@ const TableModifyTimeRow* findTable(const SyncResult& synced, qint64 tableId) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char *argv[]) {
+    arp::core::Cli cli("arp_dbmodify_sync_check", "用法：arp_dbmodify_sync_check [选项]");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
     DbModifyServer server;
     expect(server.currentVersion() == 0, "empty version is 0");
 

@@ -1,6 +1,6 @@
 # arp_dbsync：配置侧主备库同步。可单独配置，也可被上级 add_subdirectory。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    cmake_minimum_required(VERSION 3.5)
+    cmake_minimum_required(VERSION 3.10)
     if(DEFINED CMAKE_CXX_STANDARD AND NOT CMAKE_CXX_STANDARD EQUAL 11)
         message(FATAL_ERROR "arp_dbsync forbids C++14/17; CMAKE_CXX_STANDARD must be 11")
     endif()
@@ -38,7 +38,7 @@ endif()
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_dbsync_memory_check src/memory_once.cpp)
-    target_link_libraries(arp_dbsync_memory_check PRIVATE arp_dbsync)
+    target_link_libraries(arp_dbsync_memory_check PRIVATE arp_dbsync arp_core)
     set_target_properties(arp_dbsync_memory_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON

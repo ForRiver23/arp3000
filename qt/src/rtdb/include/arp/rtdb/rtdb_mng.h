@@ -46,7 +46,8 @@ enum QueueKind {
     kQueueSoe = 2,
     kQueueCommand = 3,
     kQueueControlResult = 4,
-    kQueueControlDown = 5
+    kQueueControlDown = 5,
+    kQueueAck = 6
 };
 
 // 断面槽数和队列深度。0 表示这块不接收对应数据。负值会被 open 拒绝。
@@ -60,6 +61,7 @@ struct Capacity {
     int powerPoints;
     int controlResultQueue;
     int controlDownQueue;
+    int ackQueue;
 
     Capacity()
         : analogPoints(0)
@@ -71,22 +73,28 @@ struct Capacity {
         , powerPoints(0)
         , controlResultQueue(0)
         , controlDownQueue(0)
+        , ackQueue(0)
     {
     }
 };
 
+// 遥测断面值。BREAKLIMIT 是越限状态（RTANALOG 已有列），由 scada 判越限时写入断面。
 struct AnalogValue {
     std::int64_t YCSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
     std::int64_t CURRENTTIMETAG;
+    std::int64_t BREAKLIMIT;
 };
 
+// 遥信断面值。unacked 是变位未确认标志（进程间字段，不是数据库列）：
+// scada 变位时置 1，收到确认后清 0。前置写 writeYx 时不改它。
 struct DigitalValue {
     std::int64_t YXSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
     std::int64_t CURRENTTIMETAG;
+    std::int64_t unacked;
 };
 
 struct SoeValue {
@@ -119,6 +127,14 @@ struct ControlResult {
     std::int64_t controlStep;
     std::int64_t resultCode;
     std::int64_t CURRENTTIMETAG;
+};
+
+// 变位确认。人机写入，scada 消费：清除遥信断面上的未确认标志，并把对应 HTCOSLOG 行的
+// FLAGACK、ACKPERSON 写库。ackPerson 是确认人的 UTF-8 字节，超过 63 字节截断。
+struct AckValue {
+    std::int64_t YXSIGNALID;
+    std::int64_t CURRENTTIMETAG;
+    char ackPerson[64];
 };
 
 // 整个进程共用 instance() 持有的那一个库句柄。
@@ -164,9 +180,12 @@ public:
     WriteStatus writeControlResult(const ControlResult &value);
     // 遥控下行：scada 把通过状态机的阶段命令写进下行队列，前置取走下发。
     WriteStatus writeControlDown(const CommandValue &value);
-    // 只更新断面，不进队列。scada 把品质回写到段里时用，避免自己消费自己写的数据。
+    // 只更新断面，不进队列。scada 把品质、越限状态、未确认标志回写到段里时用，
+    // 避免自己消费自己写的数据。
     WriteStatus updateYcImage(const AnalogValue &value);
     WriteStatus updateYxImage(const DigitalValue &value);
+    // 变位确认：人机写入，scada 消费。
+    WriteStatus writeAck(const AckValue &value);
 
     bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
     bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;
@@ -190,6 +209,7 @@ public:
     bool popCommand(CommandValue *out);
     bool popControlResult(ControlResult *out);
     bool popControlDown(CommandValue *out);
+    bool popAck(AckValue *out);
 
     int queueCount(QueueKind kind) const;
     int ycCount() const;
@@ -198,6 +218,7 @@ public:
     int commandCount() const;
     int controlResultCount() const;
     int controlDownCount() const;
+    int ackCount() const;
     int analogCount() const;
     int digitalCount() const;
     int powerCount() const;
