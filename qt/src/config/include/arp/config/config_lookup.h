@@ -28,6 +28,15 @@ const ConfigRow<arp::acquire::CFGSECTION> *findSection(const ConfigSnapshot &sna
                                                        qint64 sectId);
 
 /*
+ * 系统运行参数的唯一入口：装载到 SYSINFOTABLE 的第一行，没有则返回空指针。
+ * 遥控超时 OPERTIMEOUT 的单位是秒，库缺省 15。
+ */
+const ConfigRow<arp::SYSINFOTABLE> *sysInfoOf(const ConfigSnapshot &snapshot);
+
+/* 遥控超时秒数（SYSINFOTABLE.OPERTIMEOUT）。没有系统参数行时返回假。 */
+bool operateTimeoutSeconds(const ConfigSnapshot &snapshot, qint64 *seconds);
+
+/*
  * 按上级取子集，结果保持快照里的顺序（主键升序）。
  * 层级：厂站 -> 间隔（CFGBAY.SITEID）-> 设备（CFGEQUIP.BAYID）；
  * 厂站 -> 装置（RTUNITINFO.SITEID）-> 四遥和遥脉（各表的 UNITID）。

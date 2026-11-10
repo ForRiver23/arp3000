@@ -3,6 +3,7 @@
 
 #include "front_tables.h"
 #include "history_tables.h"
+#include "sysinfo_types.h"
 #include "primary_equipment.h"
 #include "signal_calc.h"
 #include "unit_device.h"
@@ -107,6 +108,7 @@ TableSpec<arp::RTPOWER> rtPowerSpec();
 TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec();
 TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec();
 TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec();
+TableSpec<arp::SYSINFOTABLE> sysInfoSpec();
 
 } // namespace config
 } // namespace arp
