@@ -52,7 +52,10 @@ ready_text=ARP_READY         ; 子进程 stdout 出现这一行即就绪
 
 - 非预期退出（包括启动失败）后，在 `restart_window_ms` 窗口内统计重启次数。次数少于 `restart_limit` 时，等 `base * 2^n` 毫秒（不超过 `max`）再拉起：1 秒、2 秒、4 秒……
 - 窗口内次数达到 `restart_limit`，进程标记 `failed`，停掉所有依赖它的下游（标记 `blocked`）。
-- 停止（`stopAll`，收到 SIGINT、SIGTERM 时调用）：逆序，先 `terminate`，等 `stop_timeout_ms`，超时 `kill`。Windows 上控制台程序的 `terminate` 可能无效，此时靠超时后的 `kill` 结束。停止之后不再重启任何进程。
+- 停止（`stopAll`，收到 SIGINT、SIGTERM 时调用）：逆序。每个进程先请求优雅退出，等 `stop_timeout_ms`，超时 `kill`。停止之后不再重启任何进程。
+  - Unix：请求优雅退出就是发 SIGTERM（`terminate`）。
+  - Windows：子进程用 `CREATE_NEW_PROCESS_GROUP` 启动，并继承 arp_launcher 的控制台（Qt 默认的隐藏新控制台会让控制台事件送不到子进程，所以去掉了那几个标志）。请求优雅退出就是给它的进程组发 `CTRL_BREAK_EVENT`。子进程收到后应该收尾退出。没有控制台、发送失败时回落到 `terminate`，Qt 对控制台程序的 `terminate` 基本无效，最终靠 `kill`。
+  - 子进程要优雅退出，就在 SIGTERM（Unix）或 `CTRL_BREAK_EVENT`（Windows）上收尾，不要忽略它们。
 
 ## 日志
 

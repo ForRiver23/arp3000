@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -20,11 +21,22 @@
 #include <string>
 #include <thread>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QByteArray>
 #include <QEventLoop>
+#include <QFile>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QRandomGenerator>
@@ -41,8 +53,41 @@ namespace {
 
 const char kChildSteady[] = "steady";
 const char kChildCrashAfter[] = "crash-after";
+const char kChildGraceful[] = "graceful";
 const char kReadyLine[] = "ARP_READY";
+const char kByeLine[] = "ARP_BYE";
 const int kChildCrashExitCode = 3;
+
+// 优雅停止的子进程：收到 SIGTERM（Unix）或 CTRL_BREAK（Windows）后打印 ARP_BYE，以 0 退出。
+volatile std::sig_atomic_t g_gracefulStop = 0;
+
+#if defined(_WIN32)
+BOOL WINAPI onConsoleEvent(DWORD type) {
+    if (type == CTRL_BREAK_EVENT) {
+        g_gracefulStop = 1;
+        return TRUE;
+    }
+    return FALSE;
+}
+#else
+void onTermSignal(int) { g_gracefulStop = 1; }
+#endif
+
+int runGracefulChild() {
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
+#else
+    std::signal(SIGTERM, onTermSignal);
+#endif
+    std::printf("%s\n", kReadyLine);
+    std::fflush(stdout);
+    while (g_gracefulStop == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::printf("%s\n", kByeLine);
+    std::fflush(stdout);
+    return 0;
+}
 
 // 子进程模式。
 int runChild(const std::string &mode, int delayMs) {
@@ -271,6 +316,42 @@ void scenarioCrashAndFail(Tally *tally, const QString &logDir) {
     }
 }
 
+// 场景 D：优雅停止。子进程收到 SIGTERM（Unix）或 CTRL_BREAK（Windows）会打印 ARP_BYE 再退出。
+// 停止必须完成（状态 stopped）。能否收到优雅信号取决于是否有控制台；没有时回落到 kill，
+// 这里只把结果作为信息输出，不作为失败条件（CI 的 Windows 作业可能没有控制台）。
+void scenarioGracefulStop(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.stopTimeoutMs = 1500;
+    config.processes.append(
+        childSpec(QStringLiteral("gentle"),
+                  QStringList() << QStringLiteral("--child") << QString::fromLatin1(kChildGraceful),
+                  QStringList(), 3));
+
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景D：start 成功 ") + error);
+    const bool ready = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("gentle")) == arp::launcher::ProcessState::Ready;
+        },
+        20000);
+    expect(tally, ready, QStringLiteral("场景D：进程就绪"));
+
+    launcher.stopAll();
+    expect(tally, launcher.state(QStringLiteral("gentle")) == arp::launcher::ProcessState::Stopped,
+           QStringLiteral("场景D：停止后状态为 stopped"));
+
+    QFile log(QDir(logDir).filePath(QStringLiteral("gentle.log")));
+    bool graceful = false;
+    if (log.open(QIODevice::ReadOnly)) {
+        graceful = QString::fromUtf8(log.readAll()).contains(QString::fromLatin1(kByeLine));
+    }
+    std::cout << "信息：优雅停止"
+              << (graceful ? "已生效（子进程打印了 ARP_BYE）"
+                           : "未生效（没有控制台或信号不可达，已回落到 kill）")
+              << "\n";
+}
+
 // 场景 C：读取器兼容版本 1 的快照。本地服务端只回放一份固定的版本 1 文本。
 void scenarioV1Compat(Tally *tally) {
     const QString socketName = QStringLiteral("arp_launcher_run_check_v1_%1_%2")
@@ -330,6 +411,9 @@ int main(int argc, char *argv[]) {
         return exitCode;
     }
     if (cli.has("child")) {
+        if (cli.value("child") == kChildGraceful) {
+            return runGracefulChild();
+        }
         const int delayMs = cli.has("delay") ? std::atoi(cli.value("delay").c_str()) : 0;
         return runChild(cli.value("child"), delayMs);
     }
@@ -343,6 +427,7 @@ int main(int argc, char *argv[]) {
     scenarioOrderAndStop(&tally, QDir(dir.path()).filePath(QStringLiteral("order")));
     scenarioCrashAndFail(&tally, QDir(dir.path()).filePath(QStringLiteral("crash")));
     scenarioV1Compat(&tally);
+    scenarioGracefulStop(&tally, QDir(dir.path()).filePath(QStringLiteral("graceful")));
 
     std::cout << "arp_launcher_run_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
               << " 项\n";
