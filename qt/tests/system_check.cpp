@@ -386,7 +386,7 @@ int main(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
     arp::core::Cli cli(
-        "arp_system_check", "arp_system_check 开发版",
+        "arp_system_check",
         "用法：arp_system_check <arp_rtdbmng> <arp_front> <arp_hisstore> <arp_db_sqlite> "
         "<01_schema.sql> <synthetic_fixture.sql> <hisstore_fixture.sql>");
     int exitCode = arp::core::kExitOk;

@@ -1,7 +1,7 @@
 @echo off
-rem 构建整树，cmake --install 到暂存目录，再用暂存目录自己的 bin 运行 arp_studio_main --check（offscreen）。
+rem 构建整树，用 cpack 生成 ZIP（内容就是安装布局），解压到暂存目录，再用解压出来的 bin 运行 arp_studio_main --check（offscreen）。
 rem 用法：qt\tools\package-msvc.bat [暂存目录] [构建目录]
-rem 缺省暂存目录 qt\build-msvc\stage，缺省构建目录 qt\build-msvc。
+rem 缺省暂存目录 qt\build-msvc\stage，缺省构建目录 qt\build-msvc。ZIP 落在构建目录里，名字是 arp3000-<版本>-win64.zip。
 rem 环境变量与 build-msvc.bat 相同：ARP_QT_DIR（Qt 5 msvc2019_64 前缀）、ARP_VCVARS（vcvars64.bat）。
 setlocal
 if "%ARP_QT_DIR%"=="" ( echo ARP_QT_DIR is not set & exit /b 2 )
@@ -19,14 +19,28 @@ rem 1. 构建整树（与 build-msvc.bat 同一套配置）
 call "%~dp0build-msvc.bat" "%B%"
 if errorlevel 1 ( echo build failed & exit /b 1 )
 
-rem 2. 安装到暂存目录。安装规则见 qt\cmake\products.cmake。
-cmake --install "%B%" --prefix "%STAGE%"
-if errorlevel 1 ( echo install failed & exit /b 1 )
+rem 2. 用 cpack 生成 ZIP。安装规则见 qt\cmake\products.cmake，CPack 配置见 qt\CMakeLists.txt。
+pushd "%B%"
+cpack -G ZIP -C Release
+set "PACK_RC=%errorlevel%"
+popd
+if not "%PACK_RC%"=="0" ( echo cpack failed & exit /b 1 )
 
-rem 3. 只用暂存目录的 bin 运行，PATH 里不放 Qt 的 bin，证明安装结果自给自足。
-set "PATH=%STAGE%\bin;%SystemRoot%\System32;%SystemRoot%"
+rem 3. 解压 ZIP 到暂存目录：验证的是产物本身，不是另外一次安装。
+set "ZIP="
+for %%F in ("%B%\arp3000-*-win64.zip") do set "ZIP=%%~fF"
+if "%ZIP%"=="" ( echo no arp3000 ZIP in %B% & exit /b 1 )
+if not exist "%STAGE%" mkdir "%STAGE%"
+tar -xf "%ZIP%" -C "%STAGE%"
+if errorlevel 1 ( echo unzip failed & exit /b 1 )
+set "APP="
+for /d %%D in ("%STAGE%\arp3000-*-win64") do set "APP=%%~fD"
+if "%APP%"=="" ( echo extracted tree not found in %STAGE% & exit /b 1 )
+
+rem 4. 只用解压出来的 bin 运行，PATH 里不放 Qt 的 bin，证明产物自给自足。
+set "PATH=%APP%\bin;%SystemRoot%\System32;%SystemRoot%"
 set "QT_QPA_PLATFORM=offscreen"
-"%STAGE%\bin\arp_studio_main.exe" --check
+"%APP%\bin\arp_studio_main.exe" --check
 set "RC=%errorlevel%"
-echo arp_studio_main --check exit=%RC% stage=%STAGE%
+echo arp_studio_main --check exit=%RC% zip=%ZIP% tree=%APP%
 exit /b %RC%

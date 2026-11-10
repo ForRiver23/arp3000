@@ -32,8 +32,7 @@ int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("arp_launcher"));
 
-    arp::core::Cli cli("arp_launcher", "arp_launcher 开发版",
-                       "用法：arp_launcher [--config 文件] [--check]");
+    arp::core::Cli cli("arp_launcher", "用法：arp_launcher [--config 文件] [--check]");
     cli.addOption("config", true, "配置文件，缺省是安装目录的 conf/launcher.ini");
     cli.addOption("check", false, "只检查配置，不启动进程");
     int exitCode = arp::core::kExitOk;

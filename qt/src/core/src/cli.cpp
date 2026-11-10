@@ -1,6 +1,7 @@
 #include "arp/core/cli.h"
 
 #include "arp/core/text.h"
+#include "arp/core/version.h"
 
 #include <cstddef>
 #include <iostream>
@@ -16,12 +17,8 @@ const char kVersionName[] = "version";
 
 }  // namespace
 
-Cli::Cli(const std::string &program, const std::string &version, const std::string &usage)
-    : m_program(program),
-      m_version(version),
-      m_usage(usage),
-      m_out(&std::cout),
-      m_err(&std::cerr) {}
+Cli::Cli(const std::string &program, const std::string &usage)
+    : m_program(program), m_usage(usage), m_out(&std::cout), m_err(&std::cerr) {}
 
 void Cli::addOption(const std::string &name, bool takesValue, const std::string &help) {
     if (name == kHelpName || name == kVersionName) {
@@ -102,7 +99,12 @@ CliAction Cli::parse(const std::vector<std::string> &args, int *exitCode) {
                 *exitCode = kExitUsage;
                 return CliAction::Exit;
             }
-            *m_out << m_version << "\n";
+            // 「程序名 版本 (提交号)」；取不到提交号时只有「程序名 版本」。
+            *m_out << m_program << " " << versionString();
+            if (!buildCommit().empty()) {
+                *m_out << " (" << buildCommit() << ")";
+            }
+            *m_out << "\n";
             *exitCode = kExitOk;
             return CliAction::Exit;
         }

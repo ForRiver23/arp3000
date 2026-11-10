@@ -98,7 +98,9 @@ void runChecks(Tally *tally) {
     char chineseArg[] = "\xE4\xB8\xAD\xE6\x96\x87";
     char *fakeArgv[] = {programName, chineseArg, nullptr};
     const std::vector<std::string> args = arp::core::utf8Arguments(2, fakeArgv);
-    expect(tally, args.size() == 2 && args[0] == "arp_core_text_check" && args[1] == "\xE4\xB8\xAD\xE6\x96\x87",
+    expect(tally,
+           args.size() == 2 && args[0] == "arp_core_text_check" &&
+               args[1] == "\xE4\xB8\xAD\xE6\x96\x87",
            "utf8Arguments 取得 UTF-8 参数");
     expect(tally, arp::core::utf8Arguments(0, nullptr).empty(), "utf8Arguments 空参数表");
 
@@ -110,8 +112,7 @@ void runChecks(Tally *tally) {
 }  // namespace
 
 int main(int argc, char *argv[]) {
-    arp::core::Cli cli("arp_core_text_check", "arp_core_text_check 开发版",
-                       "用法：arp_core_text_check");
+    arp::core::Cli cli("arp_core_text_check", "用法：arp_core_text_check");
     int exitCode = arp::core::kExitOk;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
