@@ -2,6 +2,7 @@
  * arp_db_sqlite_check：SQLite 驱动的端到端自检。
  *
  * 用法：arp_db_sqlite_check <arp_db_sqlite 驱动路径> <01_schema.sql> <synthetic_fixture.sql>
+ *       arp_db_sqlite_check --help | --version
  *
  * 流程：在临时目录写一份 ini，用 arp::ArpDb 经 QLibrary 加载驱动并走 C ABI，
  * 逐条执行建库脚本，核对 139 张表和 2 个视图，再写入合成夹具并查询核对。
@@ -30,12 +31,40 @@ namespace {
 /* SQL NULL 在结果里写成这个标记，和空串区分开。 */
 const char kNullMarker[] = "<NULL>";
 
-/* 建库脚本应当有 139 张表和 2 个视图，每个都是一条语句。 */
+/* 建库脚本：139 张表加 2 个视图，每个都是一条语句。 */
 const int kSchemaStatements = 141;
 
+/* 合成夹具：站 1、间隔 2、设备 3、装置 1、遥测 3、遥信 2、遥控 1、端口 1，共 14 条。 */
+const int kFixtureStatements = 14;
+
+const char kProgramName[] = "arp_db_sqlite_check";
+const char kVersionText[] = "arp_db_sqlite_check 1.0";
+
+/* 一条查询及其期望结果。每行的列用 | 连接，SQL NULL 写成 <NULL>。 */
+struct Expectation {
+    QString label;
+    QString sql;
+    QStringList rows;
+};
+
+Expectation expect(const QString &label, const QString &sql, const QStringList &rows) {
+    Expectation item;
+    item.label = label;
+    item.sql = sql;
+    item.rows = rows;
+    return item;
+}
+
+/* 错误写到 stderr，格式为「程序名: 内容」。 */
 int fail(const QString &message) {
-    std::fprintf(stderr, "arp_db_sqlite_check 失败: %s\n", message.toUtf8().constData());
+    std::fprintf(stderr, "%s: %s\n", kProgramName, message.toUtf8().constData());
     return 1;
+}
+
+void printUsage() {
+    std::printf("用法: arp_db_sqlite_check <驱动路径> <01_schema.sql> <synthetic_fixture.sql>\n"
+                "      arp_db_sqlite_check --help | --version\n"
+                "在临时目录建 SQLite 库，经 C ABI 加载驱动，执行建库脚本和合成夹具并核对。\n");
 }
 
 bool writeIni(const QString &path,
@@ -60,7 +89,7 @@ bool writeIni(const QString &path,
     return true;
 }
 
-/* 按行读脚本：跳过空行和 -- 注释，语句以行末分号结束。脚本里不允许一行放两条语句。 */
+/* 按行读脚本：跳过空行和 -- 注释，语句以行末分号结束。一行不允许放两条语句。 */
 bool splitStatements(const QString &path, QStringList *statements, QString *error) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
@@ -96,6 +125,7 @@ bool splitStatements(const QString &path, QStringList *statements, QString *erro
     return true;
 }
 
+/* C ABI 的 exec 一次只跑一条语句，所以脚本要在这里拆开逐条执行。 */
 bool runScript(arp::ArpDb &db, const QString &path, int *count, QString *error) {
     QStringList statements;
     if (!splitStatements(path, &statements, error)) {
@@ -118,12 +148,12 @@ int collectRow(void *userData,
                const char *const *values) {
     (void)columnNames;
     QList<QStringList> *rows = static_cast<QList<QStringList> *>(userData);
-    if (columnCount <= 0 || values == 0) {
+    if (columnCount <= 0 || values == nullptr) {
         return 0;
     }
     QStringList row;
     for (int i = 0; i < columnCount; ++i) {
-        if (values[i] == 0) {
+        if (values[i] == nullptr) {
             row << QString::fromLatin1(kNullMarker);
         } else {
             row << QString::fromUtf8(values[i]);
@@ -138,24 +168,159 @@ bool queryRows(arp::ArpDb &db, const QString &sql, QList<QStringList> *rows, QSt
     return db.query(sql, collectRow, rows, error);
 }
 
-/* 每行的列用 | 连接，逐行比较。 */
-bool expectRows(arp::ArpDb &db,
-                const QString &label,
-                const QString &sql,
-                const QStringList &expected,
-                QString *error) {
+bool checkExpectation(arp::ArpDb &db, const Expectation &item, QString *error) {
     QList<QStringList> rows;
-    if (!queryRows(db, sql, &rows, error)) {
-        *error = QString::fromUtf8("%1: 查询失败 %2").arg(label, *error);
+    if (!queryRows(db, item.sql, &rows, error)) {
+        *error = QString::fromUtf8("%1: 查询失败 %2").arg(item.label, *error);
         return false;
     }
     QStringList got;
     for (int i = 0; i < rows.size(); ++i) {
         got << rows.at(i).join(QLatin1String("|"));
     }
-    if (got != expected) {
+    if (got != item.rows) {
         *error = QString::fromUtf8("%1: 期望 [%2]，实际 [%3]")
-                     .arg(label, expected.join(QLatin1String(", ")), got.join(QLatin1String(", ")));
+                     .arg(item.label,
+                          item.rows.join(QLatin1String(", ")),
+                          got.join(QLatin1String(", ")));
+        return false;
+    }
+    return true;
+}
+
+bool checkAll(arp::ArpDb &db, const QList<Expectation> &items, QString *error) {
+    for (int i = 0; i < items.size(); ++i) {
+        if (!checkExpectation(db, items.at(i), error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 结构核对：139 张业务表、2 个视图，ISA300BAK 已去掉。 */
+QList<Expectation> schemaExpectations() {
+    QList<Expectation> items;
+    items.append(expect(QStringLiteral("表数"),
+                        QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"),
+                        QStringList() << QStringLiteral("139")));
+    items.append(expect(QStringLiteral("视图数"),
+                        QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'"),
+                        QStringList() << QStringLiteral("2")));
+    items.append(expect(QStringLiteral("视图名"),
+                        QStringLiteral("SELECT name FROM sqlite_master "
+                                       "WHERE type = 'view' ORDER BY name"),
+                        QStringList() << QStringLiteral("ANALOGLINKVIEW")
+                                      << QStringLiteral("POWERLINKVIEW")));
+    items.append(expect(QStringLiteral("ISA300BAK 已去掉"),
+                        QStringLiteral("SELECT COUNT(*) FROM sqlite_master "
+                                       "WHERE name = 'ISA300BAK'"),
+                        QStringList() << QStringLiteral("0")));
+    return items;
+}
+
+/* 夹具核对：行数、文本、数值和 SQL NULL 都经 C ABI 传出。 */
+QList<Expectation> fixtureExpectations() {
+    QList<Expectation> items;
+    items.append(expect(QStringLiteral("站"),
+                        QStringLiteral("SELECT SITENAME FROM CFGSITE"),
+                        QStringList() << QString::fromUtf8("测试站")));
+    items.append(expect(QStringLiteral("间隔"),
+                        QStringLiteral("SELECT BAYNAME FROM CFGBAY ORDER BY BAYID"),
+                        QStringList() << QString::fromUtf8("测试间隔1")
+                                      << QString::fromUtf8("测试间隔2")));
+    items.append(expect(QStringLiteral("间隔的 NULL 与空串"),
+                        QStringLiteral("SELECT BAYID, BAYNAME, PT, BREAKEROPENALARMMSG "
+                                       "FROM CFGBAY ORDER BY BAYID"),
+                        QStringList() << QString::fromUtf8("1|测试间隔1|<NULL>|")
+                                      << QString::fromUtf8("2|测试间隔2|10|<NULL>")));
+    items.append(expect(QStringLiteral("设备数"),
+                        QStringLiteral("SELECT COUNT(*) FROM CFGEQUIP"),
+                        QStringList() << QStringLiteral("3")));
+    items.append(expect(QStringLiteral("装置"),
+                        QStringLiteral("SELECT UNITNAME FROM RTUNITINFO"),
+                        QStringList() << QString::fromUtf8("测试装置1")));
+    items.append(expect(QStringLiteral("遥测与数值"),
+                        QStringLiteral("SELECT YCSIGNALNAME, REALVALUE FROM RTANALOG "
+                                       "ORDER BY YCSIGNALID"),
+                        QStringList() << QString::fromUtf8("测试遥测1|12.5")
+                                      << QString::fromUtf8("测试遥测2|<NULL>")
+                                      << QString::fromUtf8("测试遥测3|<NULL>")));
+    items.append(expect(QStringLiteral("遥信"),
+                        QStringLiteral("SELECT YXSIGNALNAME FROM RTDIGITAL "
+                                       "ORDER BY YXSIGNALID"),
+                        QStringList() << QString::fromUtf8("测试遥信1")
+                                      << QString::fromUtf8("测试遥信2")));
+    items.append(expect(QStringLiteral("遥控"),
+                        QStringLiteral("SELECT CTRLSIGNALNAME FROM RTCONTROL"),
+                        QStringList() << QString::fromUtf8("测试遥控1")));
+    items.append(expect(QStringLiteral("通信端口"),
+                        QStringLiteral("SELECT PORTNAME FROM CFGCOMMPORT"),
+                        QStringList() << QString::fromUtf8("测试端口1")));
+    items.append(expect(QStringLiteral("视图可查询"),
+                        QStringLiteral("SELECT COUNT(*) FROM ANALOGLINKVIEW"),
+                        QStringList() << QStringLiteral("0")));
+    return items;
+}
+
+/* 在临时目录写 ini，经 QLibrary 加载驱动，打开库。 */
+bool openDatabase(arp::ArpDb &db,
+                  const QString &driverPath,
+                  const QString &dbPath,
+                  const QString &iniPath,
+                  QString *error) {
+    if (!writeIni(iniPath, driverPath, dbPath, error)) {
+        return false;
+    }
+    if (!db.loadFromIni(iniPath, error)) {
+        return false;
+    }
+    if (db.driver() != QLatin1String("sqlite") || db.libraryName() != driverPath) {
+        *error = QStringLiteral("加载的驱动信息不对");
+        return false;
+    }
+    return db.open(error);
+}
+
+bool buildSchema(arp::ArpDb &db, const QString &schemaPath, QString *error) {
+    int statements = 0;
+    if (!runScript(db, schemaPath, &statements, error)) {
+        *error = QStringLiteral("建库脚本: ") + *error;
+        return false;
+    }
+    if (statements != kSchemaStatements) {
+        *error = QString::fromUtf8("建库脚本语句数 %1，期望 %2")
+                     .arg(statements)
+                     .arg(kSchemaStatements);
+        return false;
+    }
+    return checkAll(db, schemaExpectations(), error);
+}
+
+bool loadFixture(arp::ArpDb &db, const QString &fixturePath, QString *error) {
+    int statements = 0;
+    if (!runScript(db, fixturePath, &statements, error)) {
+        *error = QStringLiteral("合成夹具: ") + *error;
+        return false;
+    }
+    if (statements != kFixtureStatements) {
+        *error = QString::fromUtf8("合成夹具语句数 %1，期望 %2")
+                     .arg(statements)
+                     .arg(kFixtureStatements);
+        return false;
+    }
+    return checkAll(db, fixtureExpectations(), error);
+}
+
+/* 出错路径：查不存在的表必须失败，并且给出错误文本。 */
+bool checkErrorPath(arp::ArpDb &db, QString *error) {
+    QList<QStringList> unused;
+    QString message;
+    if (queryRows(db, QStringLiteral("SELECT * FROM NO_SUCH_TABLE_FOR_CHECK"), &unused, &message)) {
+        *error = QStringLiteral("查询不存在的表应当失败");
+        return false;
+    }
+    if (message.isEmpty()) {
+        *error = QStringLiteral("查询失败时没有错误文本");
         return false;
     }
     return true;
@@ -164,8 +329,8 @@ bool expectRows(arp::ArpDb &db,
 } // namespace
 
 int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath) {
-
-    /* SQLite 不用口令，但 ArpDb::open 要求 password_env 指向的变量已设置。未设置时放占位值，驱动忽略它。 */
+    /* SQLite 不用口令，但 ArpDb::open 要求 password_env 指向的变量已设置。
+       未设置时放一个占位值，驱动忽略它。 */
     if (!qEnvironmentVariableIsSet("ARP_DB_PASSWORD")) {
         qputenv("ARP_DB_PASSWORD", QByteArray("unused-by-sqlite"));
     }
@@ -177,104 +342,38 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
     const QString dbPath = QDir(tempDir.path()).filePath(QStringLiteral("synthetic_arp.sqlite"));
     const QString iniPath = QDir(tempDir.path()).filePath(QStringLiteral("sqlite_check.ini"));
 
-    QString error;
-    if (!writeIni(iniPath, driverPath, dbPath, &error)) {
-        return fail(error);
-    }
-
     arp::ArpDb db;
-    if (!db.loadFromIni(iniPath, &error)) {
+    QString error;
+    if (!openDatabase(db, driverPath, dbPath, iniPath, &error)
+        || !buildSchema(db, schemaPath, &error)
+        || !loadFixture(db, fixturePath, &error)
+        || !checkErrorPath(db, &error)) {
         return fail(error);
     }
-    if (db.driver() != QLatin1String("sqlite") || db.libraryName() != driverPath) {
-        return fail(QStringLiteral("加载的驱动信息不对"));
-    }
-    if (!db.open(&error)) {
-        return fail(error);
-    }
-
-    int statements = 0;
-    if (!runScript(db, schemaPath, &statements, &error)) {
-        return fail(QStringLiteral("建库脚本: ") + error);
-    }
-    if (statements != kSchemaStatements) {
-        return fail(QString::fromUtf8("建库脚本语句数 %1，期望 %2").arg(statements).arg(kSchemaStatements));
-    }
-
-    /* 结构核对：139 张业务表、2 个视图，ISA300BAK 不在库里。 */
-    if (!expectRows(db, QStringLiteral("表数"),
-                    QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"),
-                    QStringList() << QStringLiteral("139"), &error)
-        || !expectRows(db, QStringLiteral("视图数"),
-                       QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'view'"),
-                       QStringList() << QStringLiteral("2"), &error)
-        || !expectRows(db, QStringLiteral("视图名"),
-                       QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name"),
-                       QStringList() << QStringLiteral("ANALOGLINKVIEW") << QStringLiteral("POWERLINKVIEW"),
-                       &error)
-        || !expectRows(db, QStringLiteral("ISA300BAK 已去掉"),
-                       QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE name = 'ISA300BAK'"),
-                       QStringList() << QStringLiteral("0"), &error)) {
-        return fail(error);
-    }
-
-    /* 写入合成夹具。 */
-    int fixtureStatements = 0;
-    if (!runScript(db, fixturePath, &fixtureStatements, &error)) {
-        return fail(QStringLiteral("合成夹具: ") + error);
-    }
-    if (fixtureStatements != 14) {
-        return fail(QString::fromUtf8("合成夹具语句数 %1，期望 14").arg(fixtureStatements));
-    }
-
-    /* 夹具核对：行数、文本、数值和 SQL NULL 都经 C ABI 传出。 */
-    if (!expectRows(db, QStringLiteral("站"),
-                    QStringLiteral("SELECT SITENAME FROM CFGSITE"),
-                    QStringList() << QString::fromUtf8("测试站"), &error)
-        || !expectRows(db, QStringLiteral("间隔"),
-                       QStringLiteral("SELECT BAYNAME FROM CFGBAY ORDER BY BAYID"),
-                       QStringList() << QString::fromUtf8("测试间隔1") << QString::fromUtf8("测试间隔2"), &error)
-        || !expectRows(db, QStringLiteral("间隔 NULL 与空串"),
-                       QStringLiteral("SELECT BAYID, BAYNAME, PT, BREAKEROPENALARMMSG FROM CFGBAY ORDER BY BAYID"),
-                       QStringList() << QString::fromUtf8("1|测试间隔1|<NULL>|")
-                                     << QString::fromUtf8("2|测试间隔2|10|<NULL>"), &error)
-        || !expectRows(db, QStringLiteral("设备数"),
-                       QStringLiteral("SELECT COUNT(*) FROM CFGEQUIP"),
-                       QStringList() << QStringLiteral("3"), &error)
-        || !expectRows(db, QStringLiteral("装置"),
-                       QStringLiteral("SELECT UNITNAME FROM RTUNITINFO"),
-                       QStringList() << QString::fromUtf8("测试装置1"), &error)
-        || !expectRows(db, QStringLiteral("遥测与数值"),
-                       QStringLiteral("SELECT YCSIGNALNAME, REALVALUE FROM RTANALOG ORDER BY YCSIGNALID"),
-                       QStringList() << QString::fromUtf8("测试遥测1|12.5")
-                                     << QString::fromUtf8("测试遥测2|<NULL>")
-                                     << QString::fromUtf8("测试遥测3|<NULL>"), &error)
-        || !expectRows(db, QStringLiteral("遥信"),
-                       QStringLiteral("SELECT YXSIGNALNAME FROM RTDIGITAL ORDER BY YXSIGNALID"),
-                       QStringList() << QString::fromUtf8("测试遥信1") << QString::fromUtf8("测试遥信2"), &error)
-        || !expectRows(db, QStringLiteral("遥控"),
-                       QStringLiteral("SELECT CTRLSIGNALNAME FROM RTCONTROL"),
-                       QStringList() << QString::fromUtf8("测试遥控1"), &error)
-        || !expectRows(db, QStringLiteral("通信端口"),
-                       QStringLiteral("SELECT PORTNAME FROM CFGCOMMPORT"),
-                       QStringList() << QString::fromUtf8("测试端口1"), &error)
-        || !expectRows(db, QStringLiteral("视图可查询"),
-                       QStringLiteral("SELECT COUNT(*) FROM ANALOGLINKVIEW"),
-                       QStringList() << QStringLiteral("0"), &error)) {
-        return fail(error);
-    }
-
-    /* 出错路径：查不存在的表必须失败，并给出错误文本。 */
-    QList<QStringList> unused;
-    if (queryRows(db, QStringLiteral("SELECT * FROM NO_SUCH_TABLE_FOR_CHECK"), &unused, &error)) {
-        return fail(QStringLiteral("查询不存在的表应当失败"));
-    }
-    if (error.isEmpty()) {
-        return fail(QStringLiteral("查询失败时没有错误文本"));
-    }
-
     db.close();
     return 0;
+}
+
+/* 命令行入口的逻辑。--help、--version 输出到 stdout 并返回 0。 */
+int runSqliteCheckMain(const QStringList &args) {
+    for (int i = 1; i < args.size(); ++i) {
+        if (args.at(i) == QLatin1String("--help")) {
+            printUsage();
+            return 0;
+        }
+        if (args.at(i) == QLatin1String("--version")) {
+            std::printf("%s\n", kVersionText);
+            return 0;
+        }
+    }
+    if (args.size() != 4) {
+        return fail(QStringLiteral("参数个数不对，用 --help 查看用法"));
+    }
+    const int rc = runSqliteCheck(args.at(1), args.at(2), args.at(3));
+    if (rc == 0) {
+        std::printf("arp_db_sqlite_check ok\n");
+    }
+    return rc;
 }
 
 } // namespace db
@@ -282,15 +381,5 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
 
 int main(int argc, char **argv) {
     QCoreApplication application(argc, argv);
-    if (argc != 4) {
-        std::fprintf(stderr, "用法: arp_db_sqlite_check <驱动路径> <01_schema.sql> <synthetic_fixture.sql>\n");
-        return 1;
-    }
-    const int rc = arp::db::runSqliteCheck(QString::fromLocal8Bit(argv[1]),
-                                           QString::fromLocal8Bit(argv[2]),
-                                           QString::fromLocal8Bit(argv[3]));
-    if (rc == 0) {
-        std::printf("arp_db_sqlite_check ok\n");
-    }
-    return rc;
+    return arp::db::runSqliteCheckMain(QCoreApplication::arguments());
 }

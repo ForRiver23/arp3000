@@ -36,8 +36,12 @@ TYPE_RE = re.compile(r"^([A-Z0-9_]+)(?:\(([^)]*)\))?$")
 SIZED_CHAR_MAP = {"VARCHAR2": "VARCHAR", "NVARCHAR2": "NVARCHAR", "CHAR": "CHAR"}
 
 
+PROGRAM_NAME = "build_sqlite_schema.py"
+PROGRAM_VERSION = "build_sqlite_schema.py 1.0"
+
+
 def fail(message):
-    sys.stderr.write("错误: " + message + "\n")
+    sys.stderr.write(PROGRAM_NAME + ": " + message + "\n")
     raise SystemExit(1)
 
 
@@ -285,8 +289,9 @@ def verify_with_sqlite(text, tables, views, summary):
         "SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name"))
     want_tables, want_views = expected_pragma(tables, views)
     if table_names != sorted(want_tables):
-        fail("表集合不一致: 多出 %s，缺少 %s" % (
-            sorted(set(table_names) - set(want_tables)), sorted(set(want_tables) - set(table_names))))
+        extra = sorted(set(table_names) - set(want_tables))
+        missing = sorted(set(want_tables) - set(table_names))
+        fail("表集合不一致: 多出 %s，缺少 %s" % (extra, missing))
     if view_names != sorted(want_views):
         fail("视图集合不一致: %s" % view_names)
     if "ISA300BAK" in table_names:
@@ -341,13 +346,14 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="生成 SQLite 方言脚本并核对")
+    parser = argparse.ArgumentParser(prog=PROGRAM_NAME, description="生成 SQLite 方言脚本并核对")
     parser.add_argument("--check", action="store_true", help="只核对，不写文件")
+    parser.add_argument("--version", action="version", version=PROGRAM_VERSION)
     args = parser.parse_args(argv)
 
     if not SOURCE.exists():
         fail("找不到源文件: " + str(SOURCE))
-    source_text = SOURCE.read_text(encoding="utf-8-sig")
+    source_text = SOURCE.read_text(encoding="utf-8")
     claimed, tables, views = parse_source(source_text)
     text, summary = render_sql(tables, views, claimed)
 
