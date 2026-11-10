@@ -1180,7 +1180,9 @@ static void testDualNet()
 
 int main()
 {
+#if !defined(_MSC_VER)  /* MSVC 最低是 C++14，C++11 锁定由 g++ 检查 */
     static_assert(__cplusplus == 201103L, "roundtrip is C++11");
+#endif
     test103();
     test104();
     testRtu();

@@ -36,7 +36,7 @@ set_target_properties(arp_scada_run PROPERTIES
   POSITION_INDEPENDENT_CODE ON
 )
 
-target_compile_options(arp_scada_run PRIVATE -Wall -Wextra)
+target_compile_options(arp_scada_run PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   enable_testing()
@@ -48,6 +48,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     CXX_EXTENSIONS OFF
     AUTOMOC OFF
   )
-  target_compile_options(arp_scada_run_tests PRIVATE -Wall -Wextra)
+  target_compile_options(arp_scada_run_tests PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   add_test(NAME arp_scada_run_tests COMMAND arp_scada_run_tests)
 endif()
