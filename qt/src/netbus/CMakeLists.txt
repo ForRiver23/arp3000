@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.10)
 
 # standalone 守卫：只有本目录作为顶层工程配置时才调用 project()。
 # 被 add_subdirectory 接入时，CMAKE_SOURCE_DIR 是上层源码根，不得嵌套 project()。

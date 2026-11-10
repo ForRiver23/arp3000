@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QFontMetrics>
 #include <QString>
+#include <QWidget>
 
 #include <cstdio>
 
@@ -97,6 +98,49 @@ void checkSymbolColors()
     expect(SymbolColors::voltage(110.0) != SymbolColors::voltage(10.0), "110 kV 与 10 kV 配色不同");
 }
 
+void checkGatedCreate()
+{
+    using arp::ui::PageRegistry;
+    using arp::ui::PageSpec;
+    using arp::ui::Role;
+    using arp::ui::Session;
+    PageRegistry registry;
+    PageSpec open;
+    open.id = QStringLiteral("realtime.six");
+    open.menuGroup = QStringLiteral("监控");
+    open.menuTitle = QStringLiteral("实时数据");
+    open.requiredRole = Role::Anonymous;
+    open.create = [](QWidget *parent) -> QWidget * { return new QWidget(parent); };
+    PageSpec maintenance = open;
+    maintenance.id = QStringLiteral("canvas.edit");
+    maintenance.requiredRole = Role::Maintenance;
+    registry.add(open);
+    registry.add(maintenance);
+
+    Session anonymous;
+    QString error;
+    expect(registry.visibleTo(anonymous).size() == 1, "匿名只看到匿名页");
+    expect(registry.create(QStringLiteral("realtime.six"), anonymous, nullptr, &error) != nullptr,
+           "匿名页可创建");
+    expect(registry.create(QStringLiteral("canvas.edit"), anonymous, nullptr, &error) == nullptr
+               && !error.isEmpty(), "匿名强行创建维护页被拒");
+    expect(registry.create(QStringLiteral("no.such"), anonymous, nullptr, &error) == nullptr,
+           "未知页面不创建");
+
+    Session monitor;
+    monitor.begin(QStringLiteral("监视"), Role::Monitor);
+    expect(registry.visibleTo(monitor).size() == 1, "监视角色看不到维护页");
+    expect(registry.create(QStringLiteral("canvas.edit"), monitor, nullptr, &error) == nullptr,
+           "监视角色强行创建维护页被拒");
+
+    Session maint;
+    maint.begin(QStringLiteral("维护"), Role::Maintenance);
+    expect(registry.visibleTo(maint).size() == 2, "维护角色看到全部页");
+    QWidget *page = registry.create(QStringLiteral("canvas.edit"), maint, nullptr, &error);
+    expect(page != nullptr, "维护角色可创建维护页");
+    delete page;
+}
+
 void checkMetrics()
 {
     const QFont font;
@@ -116,6 +160,7 @@ int main(int argc, char **argv)
     checkSession();
     checkRegistry();
     checkMetrics();
+    checkGatedCreate();
     checkSymbolColors();
     if (failures != 0) {
         return 1;

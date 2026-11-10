@@ -1,0 +1,283 @@
+// arp_rtdb_lock_check：共享段持锁超时与接管的故障注入自检。返回 0 表示全部通过。
+//
+// 父进程建实例并写数据，三个场景依次用子进程持锁，子进程按段内布局直接操作锁字：
+//   1. 持锁者活着、只是慢（持锁 1.5 秒后放锁）：父进程等待后写入成功，不发生接管。
+//   2. 持锁者崩溃，且队列写到一半（尾指针动了、计数没动）：父进程接管，队列被修复，
+//      接管次数加一。
+//   3. 持锁者活着却一直不放（持锁 6 秒，超过等待上限）：父进程写入失败返回 kSystemError，
+//      活着的持锁者不被接管。
+// --hold、--crash 是子进程模式，只在本自检内部使用。
+
+#include "arp/rtdb/rtdb_mng.h"
+#include "rtdb_shm_layout.h"
+
+#include <QByteArray>
+#include <QCommandLineOption>
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QSharedMemory>
+#include <QString>
+#include <QStringList>
+#include <QThread>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+namespace {
+
+using arp::rtdb::AnalogValue;
+using arp::rtdb::Capacity;
+using arp::rtdb::RtdbMng;
+using arp::rtdb::WriteStatus;
+using arp::rtdb::kOk;
+using arp::rtdb::kSystemError;
+namespace shm = arp::rtdb::shm;
+
+const char kProgramName[] = "arp_rtdb_lock_check";
+const char kProgramVersion[] = "2.01beta";
+const int kHoldSlowMs = 1500;
+const int kHoldHungMs = 6000;
+const int kChildWaitMs = 15000;
+
+int g_failed = 0;
+
+void expectTrue(bool cond, const char *name)
+{
+    if (!cond) {
+        std::fprintf(stderr, "%s: FAIL %s\n", kProgramName, name);
+        g_failed += 1;
+    }
+}
+
+void expectEq(long long actual, long long expected, const char *name)
+{
+    if (actual != expected) {
+        std::fprintf(stderr, "%s: FAIL %s actual=%lld expected=%lld\n",
+                     kProgramName, name, actual, expected);
+        g_failed += 1;
+    }
+}
+
+void expectStatus(WriteStatus actual, WriteStatus expected, const char *name)
+{
+    expectEq(static_cast<long long>(actual), static_cast<long long>(expected), name);
+}
+
+Capacity checkCapacity()
+{
+    Capacity capacity;
+    capacity.analogPoints = 8;
+    capacity.digitalPoints = 4;
+    capacity.ycQueue = 8;
+    capacity.yxQueue = 4;
+    capacity.soeQueue = 4;
+    capacity.commandQueue = 4;
+    return capacity;
+}
+
+AnalogValue makeYc(std::int64_t id, double value, std::int64_t time)
+{
+    AnalogValue v;
+    v.YCSIGNALID = id;
+    v.REALVALUE = value;
+    v.STATUS = 0;
+    v.CURRENTTIMETAG = time;
+    return v;
+}
+
+QString segmentKey(const QString &instance)
+{
+    return QStringLiteral("arp3000.%1.rtdb").arg(instance);
+}
+
+// 子进程：附着段，按布局持锁。crash 为真时在队列里做出半截写入，然后直接结束，不放锁。
+// 否则持锁 holdMs 毫秒后正常放锁。拿到锁之后在标准输出打一行 HELD。
+int runHolder(const QString &instance, bool crash, int holdMs)
+{
+    QSharedMemory segment;
+    segment.setKey(segmentKey(instance));
+    if (!segment.attach()) {
+        std::fprintf(stderr, "%s: child attach failed\n", kProgramName);
+        return 2;
+    }
+    shm::ShmHeader *header = static_cast<shm::ShmHeader *>(segment.data());
+    const int me = static_cast<int>(QCoreApplication::applicationPid());
+    if (!header->lockOwner.testAndSetOrdered(0, me)) {
+        std::fprintf(stderr, "%s: child could not take the lock\n", kProgramName);
+        return 3;
+    }
+    header->lockBeat.fetchAndAddOrdered(1);
+    if (crash) {
+        // 模拟写队列写到一半：尾指针先前进，计数还没加。
+        unsigned char *base = static_cast<unsigned char *>(segment.data());
+        shm::QueueHeader *yc = reinterpret_cast<shm::QueueHeader *>(base + header->ycOffset);
+        yc->tail = (yc->tail + 1) % yc->capacity;
+        std::printf("HELD\n");
+        std::fflush(stdout);
+        // 直接结束进程：不跑析构，不放锁。
+        std::_Exit(0);
+    }
+    std::printf("HELD\n");
+    std::fflush(stdout);
+    QThread::msleep(static_cast<unsigned long>(holdMs));
+    header->lockBeat.fetchAndAddOrdered(1);
+    header->lockOwner.testAndSetOrdered(me, 0);
+    segment.detach();
+    return 0;
+}
+
+void startHolder(QProcess *child, const QString &instance, bool crash, int holdMs)
+{
+    child->setProcessChannelMode(QProcess::MergedChannels);
+    QStringList args;
+    args << QStringLiteral("--hold") << instance << QStringLiteral("--hold-ms")
+         << QString::number(holdMs);
+    if (crash) {
+        args << QStringLiteral("--crash");
+    }
+    child->start(QCoreApplication::applicationFilePath(), args);
+}
+
+// 等子进程输出 HELD，说明它已经持锁。子进程先退出也算失败。
+bool waitForHeld(QProcess *child)
+{
+    QByteArray output;
+    QElapsedTimer clock;
+    clock.start();
+    while (!output.contains("HELD")) {
+        if (clock.elapsed() > kChildWaitMs) {
+            return false;
+        }
+        child->waitForReadyRead(50);
+        output += child->readAllStandardOutput();
+        if (child->state() == QProcess::NotRunning) {
+            output += child->readAllStandardOutput();
+            return output.contains("HELD");
+        }
+    }
+    return true;
+}
+
+// 场景 1：持锁者活着、慢。写入等它放锁后成功，不接管。
+void scenarioSlowHolder(RtdbMng &db, const QString &instance)
+{
+    QProcess child;
+    startHolder(&child, instance, false, kHoldSlowMs);
+    expectTrue(waitForHeld(&child), "slow holder took the lock");
+    expectStatus(db.writeYc(makeYc(3, 3.0, 300)), kOk, "slow holder: write waits and succeeds");
+    expectEq(db.takeoverCount(), 0, "slow holder is not taken over");
+    expectTrue(child.waitForFinished(kChildWaitMs), "slow holder exits");
+    expectEq(child.exitCode(), 0, "slow holder exit code");
+}
+
+// 场景 2：持锁者崩溃，队列写到一半。接管、修复、告警计数加一，之后写入成功。
+void scenarioCrashedHolder(RtdbMng &db, const QString &instance)
+{
+    QProcess child;
+    startHolder(&child, instance, true, 0);
+    expectTrue(waitForHeld(&child), "crashing holder took the lock");
+    expectTrue(child.waitForFinished(kChildWaitMs), "crashing holder is gone");
+    expectStatus(db.writeYc(makeYc(4, 4.0, 400)), kOk, "crashed holder: takeover then write");
+    expectEq(db.takeoverCount(), 1, "crashed holder: one takeover recorded");
+    // 写到一半的队列被清空，之前的 1、2、3 都丢了，只剩刚写进去的 4。
+    expectEq(db.ycCount(), 1, "crashed holder: inconsistent yc queue was reset");
+    expectEq(db.analogCount(), 4, "crashed holder: analog count recounted");
+    AnalogValue out = makeYc(0, 0.0, 0);
+    expectTrue(db.popYc(&out), "crashed holder: the new point is queued");
+    expectEq(out.YCSIGNALID, 4, "crashed holder: queued point id");
+}
+
+// 场景 3：持锁者活着却不放。写入等到上限后失败，且不接管。持锁者放锁后写入恢复正常。
+void scenarioHungHolder(RtdbMng &db, const QString &instance)
+{
+    QProcess child;
+    startHolder(&child, instance, false, kHoldHungMs);
+    expectTrue(waitForHeld(&child), "hung holder took the lock");
+    expectStatus(db.writeYc(makeYc(5, 5.0, 500)), kSystemError,
+                 "hung holder: write gives up after the wait limit");
+    expectEq(db.takeoverCount(), 1, "hung holder is alive, so it is not taken over");
+    expectTrue(child.waitForFinished(kChildWaitMs), "hung holder finishes");
+    expectStatus(db.writeYc(makeYc(5, 5.0, 500)), kOk,
+                 "after the holder released, write succeeds");
+    expectEq(db.takeoverCount(), 1, "takeover count unchanged after normal release");
+}
+
+int runParent()
+{
+    // 进程号加随机后缀，自检隔离：同一台机器上多个 worktree 会同时跑 ctest。
+    const QString instance = QStringLiteral("lock_check_%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+    RtdbMng &db = RtdbMng::instance();
+    expectStatus(db.createShared(instance.toStdString(), checkCapacity()), kOk,
+                 "parent create shared segment");
+    if (g_failed != 0) {
+        db.close();
+        return 1;
+    }
+    expectStatus(db.writeYc(makeYc(1, 1.0, 100)), kOk, "parent write before scenarios");
+    expectStatus(db.writeYc(makeYc(2, 2.0, 200)), kOk, "parent write before scenarios");
+    scenarioSlowHolder(db, instance);
+    scenarioCrashedHolder(db, instance);
+    scenarioHungHolder(db, instance);
+    db.close();
+    if (g_failed == 0) {
+        std::printf("%s ok\n", kProgramName);
+        return 0;
+    }
+    std::fprintf(stderr, "%s failed %d\n", kProgramName, g_failed);
+    return 1;
+}
+
+} // namespace
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
+
+    QCommandLineParser parser;
+    parser.setApplicationDescription(QCoreApplication::translate(
+        "main", "共享段持锁超时与接管的故障注入自检。通过返回 0。"));
+    parser.addHelpOption();
+    parser.addVersionOption();
+    // 以下选项只供自检的子进程使用，不列入帮助。
+    QCommandLineOption holdOption(QStringLiteral("hold"),
+                                  QStringLiteral("内部使用：以持锁者身份运行"),
+                                  QStringLiteral("instance"));
+    holdOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    QCommandLineOption holdMsOption(QStringLiteral("hold-ms"),
+                                    QStringLiteral("内部使用：持锁毫秒数"),
+                                    QStringLiteral("ms"));
+    holdMsOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    QCommandLineOption crashOption(QStringLiteral("crash"),
+                                   QStringLiteral("内部使用：持锁后崩溃，不放锁"));
+    crashOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    parser.addOption(holdOption);
+    parser.addOption(holdMsOption);
+    parser.addOption(crashOption);
+    if (!parser.parse(QCoreApplication::arguments())) {
+        const QByteArray text = parser.errorText().toUtf8();
+        std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
+        return 2;
+    }
+    if (parser.isSet(QStringLiteral("help"))) {
+        const QByteArray text = parser.helpText().toUtf8();
+        std::fwrite(text.constData(), 1, static_cast<std::size_t>(text.size()), stdout);
+        return 0;
+    }
+    if (parser.isSet(QStringLiteral("version"))) {
+        parser.showVersion();
+    }
+    if (parser.isSet(holdOption)) {
+        const int holdMs = parser.value(holdMsOption).toInt();
+        return runHolder(parser.value(holdOption), parser.isSet(crashOption), holdMs);
+    }
+    return runParent();
+}

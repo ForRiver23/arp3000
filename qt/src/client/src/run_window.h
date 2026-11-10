@@ -1,6 +1,9 @@
 #ifndef ARP_CLIENT_RUN_WINDOW_H
 #define ARP_CLIENT_RUN_WINDOW_H
 
+#include "arp/ui/session.h"
+#include "memory_user_directory.h"
+
 #include <QMainWindow>
 #include <QString>
 
@@ -24,7 +27,8 @@ class AlarmWindow;
 class LoginDialog;
 class SldView;
 
-/* 运行主程序的主窗口：居中是主接线图，底栏是登录、菜单、实时数据和状态，告警窗口在右侧。 */
+/* 运行主程序的主窗口：居中是主接线图，底栏是登录、菜单、实时数据和状态，告警窗口在右侧。
+ * 登录状态由 arp::ui::Session 持有，用户来自 MemoryUserDirectory。 */
 class RunWindow : public QMainWindow {
     Q_OBJECT
 
@@ -73,8 +77,8 @@ private:
     QPushButton *m_realtimeButton;
     QMenu *m_taskMenu;
     QAction *m_editAction;
-    bool m_loggedIn;
-    QString m_userName;
+    arp::ui::Session m_session;
+    MemoryUserDirectory m_directory;
 };
 
 } // namespace client

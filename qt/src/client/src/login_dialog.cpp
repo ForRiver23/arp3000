@@ -61,6 +61,12 @@ LoginDialog::LoginDialog(QWidget *parent)
     reload();
 }
 
+void LoginDialog::setUsers(const QList<arp::ui::UserRecord> &users)
+{
+    m_users = users;
+    reload();
+}
+
 QString LoginDialog::personName() const
 {
     return m_user != nullptr ? m_user->currentText() : QString();
@@ -86,9 +92,9 @@ void LoginDialog::reload()
     m_user->blockSignals(true);
     m_user->clear();
     /* 数据项只表示“是否需要口令”，口令本身不放在界面里。 */
-    m_user->addItem(tr("维护"), false);
-    m_user->addItem(tr("监视"), false);
-    m_user->addItem(tr("值班员"), true);
+    for (int i = 0; i < m_users.size(); ++i) {
+        m_user->addItem(m_users.at(i).name, m_users.at(i).passwordRequired);
+    }
     m_user->blockSignals(false);
     clearSecret();
     onUserChanged();

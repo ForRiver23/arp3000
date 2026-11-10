@@ -6,6 +6,7 @@
 // 子进程退出后，父进程逐项核对：值、品质、时间戳、先进先出顺序、队列满拒绝。
 
 #include "arp/rtdb/rtdb_mng.h"
+#include "rtdb_shm_layout.h"
 
 #include <QByteArray>
 #include <QCommandLineOption>
@@ -13,6 +14,8 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QRandomGenerator>
+#include <QSharedMemory>
 #include <QStringList>
 
 #include <cstddef>
@@ -29,6 +32,9 @@ using arp::rtdb::DigitalValue;
 using arp::rtdb::RtdbMng;
 using arp::rtdb::SoeValue;
 using arp::rtdb::WriteStatus;
+using arp::rtdb::ControlResult;
+using arp::rtdb::PowerValue;
+using arp::rtdb::kBadLayout;
 using arp::rtdb::kNoSegment;
 using arp::rtdb::kOk;
 using arp::rtdb::kQueueFull;
@@ -114,6 +120,8 @@ Capacity checkCapacity()
     capacity.soeQueue = 16;
     // 命令队列只有 4 条，用来验证满了之后整笔拒绝。
     capacity.commandQueue = 4;
+    capacity.powerPoints = 8;
+    capacity.controlResultQueue = 4;
     return capacity;
 }
 
@@ -157,6 +165,8 @@ CommandValue makeCommand(std::int64_t ctrlId,
     v.CONTROLTYPE = controlType;
     v.OPERTYPE = operType;
     v.SETTINGVALUE = setting;
+    // 子进程发的命令都处于选择阶段，父进程核对这个字段。
+    v.controlStep = 1;
     return v;
 }
 
@@ -252,6 +262,45 @@ int writeCommands(RtdbMng &db)
     return code;
 }
 
+PowerValue makePower(std::int64_t id, double value, std::int64_t status, std::int64_t time)
+{
+    PowerValue v;
+    v.YMSIGNALID = id;
+    v.REALVALUE = value;
+    v.STATUS = status;
+    v.CURRENTTIMETAG = time;
+    return v;
+}
+
+ControlResult makeResult(std::int64_t ctrlId,
+                         std::int64_t controlStep,
+                         std::int64_t resultCode,
+                         std::int64_t time)
+{
+    ControlResult v;
+    v.CTRLSIGNALID = ctrlId;
+    v.controlStep = controlStep;
+    v.resultCode = resultCode;
+    v.CURRENTTIMETAG = time;
+    return v;
+}
+
+// 遥脉断面和遥控结果：子进程写一个遥脉点，并写同一个命令的选择与执行两条结果。
+int writePowerAndResults(RtdbMng &db)
+{
+    int code = kChildOk;
+    if (db.writePower(makePower(700, 12.5, 0x20, kChildYxTime + 9)) != kOk) {
+        std::fprintf(stderr, "%s: child writePower failed\n", kProgramName);
+        code = kChildWriteFailed;
+    }
+    if (db.writeControlResult(makeResult(301, 1, 0, kChildYxTime + 10)) != kOk
+        || db.writeControlResult(makeResult(301, 2, 0, kChildYxTime + 11)) != kOk) {
+        std::fprintf(stderr, "%s: child writeControlResult failed\n", kProgramName);
+        code = kChildWriteFailed;
+    }
+    return code;
+}
+
 int runChild(const std::string &instance)
 {
     RtdbMng &db = RtdbMng::instance();
@@ -263,6 +312,7 @@ int runChild(const std::string &instance)
     code = firstFailure(code, writeTelemetry(db));
     code = firstFailure(code, writeStatusAndSoe(db));
     code = firstFailure(code, writeCommands(db));
+    code = firstFailure(code, writePowerAndResults(db));
     db.close();
     return code;
 }
@@ -355,6 +405,49 @@ void verifyStatusAndSoe()
     expectTrue(!db.popSoe(&s), "soe queue drained");
 }
 
+void verifyPowerAndResults()
+{
+    RtdbMng &db = RtdbMng::instance();
+    PowerValue p = makePower(0, 0.0, 0, 0);
+    expectTrue(db.readPower(700, &p), "power point present");
+    expectDouble(p.REALVALUE, 12.5, "power value");
+    expectEq(p.STATUS, 0x20, "power status");
+    expectEq(p.CURRENTTIMETAG, kChildYxTime + 9, "power time");
+    expectEq(db.powerCount(), 1, "power image count");
+
+    expectEq(db.controlResultCount(), 2, "control result depth");
+    ControlResult r = makeResult(0, 0, 0, 0);
+    expectTrue(db.popControlResult(&r), "pop select control result");
+    expectEq(r.CTRLSIGNALID, 301, "control result id");
+    expectEq(r.controlStep, 1, "control result select step");
+    expectEq(r.CURRENTTIMETAG, kChildYxTime + 10, "control result time");
+    expectTrue(db.popControlResult(&r), "pop execute control result");
+    expectEq(r.controlStep, 2, "control result execute step");
+    expectTrue(!db.popControlResult(&r), "control result queue drained");
+}
+
+// 布局版本不符的段必须拒绝附着（kBadLayout），版本恢复后又能附着。
+// 本进程的创建方要先释放映射，段靠一个额外的句柄保活，才能改它的头再附着。
+void verifyVersionMismatch(const QString &instance)
+{
+    RtdbMng &db = RtdbMng::instance();
+    QSharedMemory keeper;
+    keeper.setKey(QStringLiteral("arp3000.%1.rtdb").arg(instance));
+    expectTrue(keeper.attach(), "version check: segment kept alive for patching");
+    db.close();
+    arp::rtdb::shm::ShmHeader *header =
+        static_cast<arp::rtdb::shm::ShmHeader *>(keeper.data());
+    const std::uint32_t current = header->version;
+    header->version = current - 1;
+    expectStatus(db.attachShared(instance.toStdString()), kBadLayout,
+                 "older layout version is refused");
+    header->version = current;
+    expectStatus(db.attachShared(instance.toStdString()), kOk,
+                 "restored layout version attaches");
+    db.close();
+    keeper.detach();
+}
+
 void verifyCommands()
 {
     RtdbMng &db = RtdbMng::instance();
@@ -371,6 +464,7 @@ void verifyCommands()
         expectEq(c.CTRLSIGNALID, 300 + i, "command fifo id");
         expectEq(c.CONTROLTYPE, 3, "command control type");
         expectEq(c.OPERTYPE, 1 + (i % 2), "command oper type");
+        expectEq(c.controlStep, 1, "command control step");
         expectDouble(c.SETTINGVALUE, -1.5 * i, "command setting");
     }
     // 第五条被拒的 304 不在队列里，也不能被补进来。
@@ -414,8 +508,10 @@ int runChildProcess(const QString &instance, const QElapsedTimer &clock)
 int runParent(const QElapsedTimer &clock)
 {
     RtdbMng &db = RtdbMng::instance();
-    const QString instance = QStringLiteral("ipc_check_%1")
-        .arg(QCoreApplication::applicationPid());
+    // 进程号加随机后缀，自检隔离：同一台机器上多个 worktree 会同时跑 ctest。
+    const QString instance = QStringLiteral("ipc_check_%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
     const std::string name = instance.toStdString();
 
     // 不存在的段不能附着。
@@ -439,6 +535,8 @@ int runParent(const QElapsedTimer &clock)
     verifyTelemetry();
     verifyStatusAndSoe();
     verifyCommands();
+    verifyPowerAndResults();
+    verifyVersionMismatch(instance);
 
     db.close();
     if (g_failed == 0) {

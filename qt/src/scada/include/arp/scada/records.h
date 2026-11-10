@@ -35,11 +35,34 @@ enum Value {
 };
 }
 
+// 控制阶段，写入实时库命令记录的 controlStep。进程间消息字段，不是数据库列。
 namespace control_phase {
 enum Value {
     Idle = 0,
     Selected = 1,
-    Executing = 2
+    Executing = 2,
+    Cancel = 3
+};
+}
+
+// 控制类型，对应 RTCONTROL.CONTROLTYPE。导出和已有代码里都没有现成取值，
+// 这里是 L2 定的约定，待 L1 与前置确认后不再变动。
+namespace control_type {
+enum Value {
+    SinglePoint = 0,
+    DoublePoint = 1,
+    ModbusCoil = 2,
+    ModbusRegister = 3
+};
+}
+
+// 遥控结果码，写入遥控结果队列的 resultCode。写 HTOPERATIONLOG 时按这里翻译成文字。
+namespace control_result {
+enum Value {
+    Success = 0,
+    Rejected = 1,
+    Timeout = 2,
+    NotSelected = 3
 };
 }
 
