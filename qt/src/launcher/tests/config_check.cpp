@@ -198,6 +198,37 @@ void checkPrograms(Tally *tally, const QString &dir) {
            QStringLiteral("找不到的程序解析为空串"));
 }
 
+void checkOptionalAndWorkDir(Tally *tally, const QString &dir) {
+    const QString path = writeIni(dir, QStringLiteral("optional.ini"),
+                                  QStringLiteral("[launcher]\nworkdir=..\n"
+                                                 "[o]\nprogram=no_such_optional_program_for_check\n"
+                                                 "optional=true\n"));
+    arp::launcher::LauncherConfig config;
+    QStringList errors;
+    expect(tally, arp::launcher::loadConfig(path, &config, &errors) && errors.isEmpty(),
+           QStringLiteral("optional 与 workdir 能读出来"));
+    expect(tally, config.processes.size() == 1 && config.processes.at(0).optional,
+           QStringLiteral("optional=true 读成 optional"));
+    expect(tally, checkConfig(config, QStringList(), true).isEmpty(),
+           QStringLiteral("可选程序没有安装时不报错"));
+    expect(tally,
+           QDir::isAbsolutePath(config.workDir) &&
+               QDir::cleanPath(config.workDir) ==
+                   QDir::cleanPath(QDir(dir).absoluteFilePath(QStringLiteral(".."))),
+           QStringLiteral("workdir=.. 相对配置文件目录解析成绝对路径"));
+
+    const QString defaults =
+        writeIni(dir, QStringLiteral("workdefault.ini"), QStringLiteral("[d]\nprogram=x\n"));
+    arp::launcher::LauncherConfig plain;
+    QStringList plainErrors;
+    arp::launcher::loadConfig(defaults, &plain, &plainErrors);
+    expect(tally,
+           !plain.processes.isEmpty() && !plain.processes.at(0).optional &&
+               QDir::cleanPath(plain.workDir) ==
+                   QDir::cleanPath(QDir(dir).absoluteFilePath(QStringLiteral(".."))),
+           QStringLiteral("缺省 optional=false，缺省 workdir 是配置文件目录的上一级"));
+}
+
 void checkBadNumber(Tally *tally, const QString &dir) {
     const QString path = writeIni(dir, QStringLiteral("badnumber.ini"),
                                   QStringLiteral("[n]\nprogram=x\nrestart_limit=abc\n"));
@@ -265,6 +296,7 @@ int main(int argc, char *argv[]) {
     checkBadName(&tally, dir.path());
     checkAutostartDependency(&tally, dir.path());
     checkPrograms(&tally, dir.path());
+    checkOptionalAndWorkDir(&tally, dir.path());
     checkBadNumber(&tally, dir.path());
     checkBadBool(&tally, dir.path());
     checkMissingFile(&tally, dir.path());

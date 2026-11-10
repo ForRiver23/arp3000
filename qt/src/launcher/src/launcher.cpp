@@ -195,6 +195,13 @@ void Launcher::scheduleStart() {
         if (rt == nullptr || rt->state != ProcessState::Pending) {
             continue;
         }
+        if (rt->spec.optional && resolveProgram(rt->spec.program, m_searchDirs).isEmpty()) {
+            // 可选程序没有安装：不重试，标为 blocked，依赖它的进程也不启动。
+            rt->state = ProcessState::Blocked;
+            rt->reason = QStringLiteral("可选程序 %1 未安装").arg(rt->spec.program);
+            addEvent(QStringLiteral("blocked %1 %2").arg(rt->spec.name, rt->reason));
+            continue;
+        }
         QString blockedBy;
         bool depsReady = true;
         for (int d = 0; d < rt->spec.dependsOn.size(); ++d) {
@@ -295,6 +302,9 @@ void Launcher::startProcess(Runtime *rt) {
         args->flags |= CREATE_NEW_PROCESS_GROUP;
     });
 #endif
+    if (!m_config.workDir.isEmpty()) {
+        process->setWorkingDirectory(m_config.workDir);
+    }
     process->start(program, rt->spec.args);
 }
 
