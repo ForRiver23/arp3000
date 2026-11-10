@@ -1,4 +1,4 @@
-#include "run_check.h"
+#include "client_check.h"
 
 #include "run_window.h"
 #include "sld_view.h"
@@ -9,11 +9,14 @@
 #include <QColor>
 #include <QDialog>
 #include <QLabel>
+#include <QList>
 #include <QPalette>
-#include <QPushButton>
 #include <QStringList>
-#include <QTabWidget>
+
 #include <cstdio>
+
+namespace arp {
+namespace client {
 
 namespace {
 
@@ -25,9 +28,10 @@ int fail(const QString &text)
 
 } // namespace
 
-int runMainProgramCheck()
+int runClientCheck()
 {
-    QApplication::instance()->setProperty("arp.run.check", true);
+    /* 自检时不弹出需要人工确认的消息框，未登录编辑的结果由返回值体现。 */
+    QApplication::instance()->setProperty("arp.client.check", true);
     RunWindow window;
     window.show();
     QApplication::processEvents();
@@ -57,8 +61,8 @@ int runMainProgramCheck()
     if (window.openEdit()) {
         return fail(QObject::tr("未登录直接进入了画面编辑"));
     }
-    if (window.findChild<QWidget *>(QStringLiteral("edit.window")) != 0
-        && window.findChild<QWidget *>(QStringLiteral("edit.window"))->isVisible()) {
+    const QWidget *editWindow = window.findChild<QWidget *>(QStringLiteral("edit.window"));
+    if (editWindow != 0 && editWindow->isVisible()) {
         return fail(QObject::tr("未登录显示了编辑窗"));
     }
 
@@ -79,7 +83,7 @@ int runMainProgramCheck()
         return fail(QObject::tr("无法打开实时数据"));
     }
     QApplication::processEvents();
-    arp::RealtimeWindow *rt = window.findChild<arp::RealtimeWindow *>();
+    const arp::RealtimeWindow *rt = window.findChild<arp::RealtimeWindow *>();
     if (rt == 0 || rt->page() == 0 || rt->page()->tabCount() != 6) {
         return fail(QObject::tr("实时页不是六页"));
     }
@@ -94,12 +98,12 @@ int runMainProgramCheck()
     if (rt->isActiveWindow() && window.windowTitle() != QObject::tr("主接线图")) {
         return fail(QObject::tr("主窗口标题被实时页替换"));
     }
-    if (!window.styleSheet().isEmpty() || !qApp->styleSheet().isEmpty()
+    if (!window.styleSheet().isEmpty() || !QApplication::instance()->styleSheet().isEmpty()
         || !rt->styleSheet().isEmpty() || !rt->page()->styleSheet().isEmpty()) {
         return fail(QObject::tr("界面使用了样式表"));
     }
 
-    QLabel *alarm = window.findChild<QLabel *>(QStringLiteral("legend.alarm"));
+    const QLabel *alarm = window.findChild<QLabel *>(QStringLiteral("legend.alarm"));
     if (alarm == 0 || alarm->palette().color(QPalette::WindowText) != QColor(142, 28, 28)) {
         return fail(QObject::tr("有未复归告警时底栏告警未上色"));
     }
@@ -107,3 +111,6 @@ int runMainProgramCheck()
     std::fprintf(stdout, "SELF_CHECK_OK\n");
     return 0;
 }
+
+} // namespace client
+} // namespace arp
