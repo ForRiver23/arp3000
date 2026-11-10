@@ -1,6 +1,6 @@
 # arp_dbsync：配置侧主备库同步。可单独配置，也可被上级 add_subdirectory。
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    cmake_minimum_required(VERSION 3.5)
+    cmake_minimum_required(VERSION 3.10)
     if(DEFINED CMAKE_CXX_STANDARD AND NOT CMAKE_CXX_STANDARD EQUAL 11)
         message(FATAL_ERROR "arp_dbsync forbids C++14/17; CMAKE_CXX_STANDARD must be 11")
     endif()

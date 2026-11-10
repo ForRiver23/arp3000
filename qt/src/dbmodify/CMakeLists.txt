@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.10)
 
 # 只有本目录作为顶层工程配置时才调用 project()。
 # 被 add_subdirectory 接入时不得再嵌套一层工程。
