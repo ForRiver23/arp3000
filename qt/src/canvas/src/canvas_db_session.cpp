@@ -12,6 +12,16 @@
 namespace arp {
 namespace canvas {
 
+namespace {
+
+// 与 mock_canvas_data.cpp 的样例点号对应：110 kV 线路 PT 的 Ua，以及 844 的 Ia；
+// 远方就地用 844 的位置遥信（样例 YX 号 4）。装置 B 的测点号与样例分开。
+const qint64 kDemoVoltageYcId = 5;
+const qint64 kDemoCurrentYcId = 9;
+const qint64 kDemoRemoteLocalYxId = 4;
+
+} // namespace
+
 ICanvasDbSession::~ICanvasDbSession() {}
 
 MockCanvasDbSession::MockCanvasDbSession() : opened_(false) {}
@@ -114,17 +124,9 @@ void MockCanvasDbSession::seedDefaults()
     MockCanvasData::fillSamplePointTables(&analogRows_, &digitalRows_, &controlRows_, &powerRows_, &setRows_);
 
     for (int i = 0; i < analogRows_.size(); ++i) {
-        if (analogRows_[i].YCSIGNALID == 10001) {
-            analogRows_[i].EQUIPID = 100;
-            analogRows_[i].UNITID = 1001;
-            analogRows_[i].UNITMODELID = 501;
+        if (analogRows_[i].YCSIGNALID == kDemoVoltageYcId) {
             analogRows_[i].STOREMODE = 1;
             analogRows_[i].STOREPERIOD = 60;
-        }
-        if (analogRows_[i].YCSIGNALID == 10002) {
-            analogRows_[i].EQUIPID = 100;
-            analogRows_[i].UNITID = 1001;
-            analogRows_[i].UNITMODELID = 501;
         }
     }
     RtAnalogRow analogB;
@@ -140,11 +142,6 @@ void MockCanvasDbSession::seedDefaults()
     analogB.STOREPERIOD = 60;
     analogRows_.append(analogB);
 
-    for (int i = 0; i < digitalRows_.size(); ++i) {
-        digitalRows_[i].EQUIPID = 100;
-        digitalRows_[i].UNITID = 1001;
-        digitalRows_[i].UNITMODELID = 501;
-    }
     RtDigitalRow digitalB;
     digitalB.YXSIGNALID = 20011;
     digitalB.YXSIGNALNAME = canvasTr("示例遥信 装置B");
@@ -156,10 +153,6 @@ void MockCanvasDbSession::seedDefaults()
     digitalB.POINTID = 1;
     digitalRows_.append(digitalB);
 
-    if (!digitalRows_.isEmpty()) {
-        digitalRows_[0].EQUIPID = 100;
-    }
-
     QList<double> curveValues;
     for (int i = 0; i < 12; ++i) {
         curveValues.append(40.0 + i * 2.5);
@@ -169,7 +162,7 @@ void MockCanvasDbSession::seedDefaults()
     QList<HtDayStoreDataRow> dayRows;
     HtDayStoreDataRow dayA;
     dayA.ID = 1;
-    dayA.LINKID = 10001;
+    dayA.LINKID = kDemoVoltageYcId;
     dayA.YMD = QDate::currentDate();
     dayA.MAXVALUE = 95.0;
     dayA.MINVALUE = 12.0;
@@ -228,11 +221,6 @@ void MockCanvasDbSession::seedDefaults()
     setRows_.append(setB);
 
     for (int i = 0; i < controlRows_.size(); ++i) {
-        if (controlRows_.at(i).CTRLSIGNALID == 30001) {
-            controlRows_[i].UNITID = 1001;
-            controlRows_[i].UNITMODELID = 501;
-            controlRows_[i].CLOSEPOINTID = 1;
-        }
         controlRows_[i].CLOSEDESCRIPTION = canvasTr("合闸");
         controlRows_[i].TRIPDESCRIPTION = canvasTr("分闸");
         controlRows_[i].hasSettingValue = true;
@@ -240,12 +228,12 @@ void MockCanvasDbSession::seedDefaults()
     }
 
     for (int i = 0; i < analogRows_.size(); ++i) {
-        if (analogRows_[i].YCSIGNALID == 10001) {
+        if (analogRows_[i].YCSIGNALID == kDemoVoltageYcId) {
             analogRows_[i].REALVALUE = 110.5;
             analogRows_[i].SIGUNITNAMEID = 1;
             analogRows_[i].STATUS = 0;
             analogRows_[i].valueUnitName = canvasTr("千伏");
-        } else if (analogRows_[i].YCSIGNALID == 10002) {
+        } else if (analogRows_[i].YCSIGNALID == kDemoCurrentYcId) {
             analogRows_[i].REALVALUE = 36.2;
             analogRows_[i].SIGUNITNAMEID = 2;
             analogRows_[i].STATUS = 0;
@@ -261,7 +249,7 @@ void MockCanvasDbSession::seedDefaults()
     // 远方就地：SYSINFOTABLE.REMOTELOCALYXID / REMOTELOCALLOCK。
     // 遥控权限：YKOPERCHECK、YKMON、CFGSYSUSER.ALLOWOPER / ALLOWMON。
     // 遥调权限：YTOPERCHECK、YTMON、YSOPERCHECK、YSMON。
-    sysInfo_.remoteLocalYxId = 20001;
+    sysInfo_.remoteLocalYxId = kDemoRemoteLocalYxId;
     sysInfo_.remoteLocalLock = 1;
     sysInfo_.ykOperCheck = true;
     sysInfo_.ykMon = true;

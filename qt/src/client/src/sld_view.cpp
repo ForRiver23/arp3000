@@ -30,6 +30,12 @@ void SldView::loadSampleStation()
 {
     arp::canvas::MockCanvasData::fillSampleDocument(&m_document);
     m_scene->setDocument(&m_document);
+    const QMap<QString, arp::symbols::SymbolState> states =
+        arp::canvas::MockCanvasData::sampleElementStates(m_document.sceneData());
+    for (QMap<QString, arp::symbols::SymbolState>::const_iterator it = states.constBegin();
+         it != states.constEnd(); ++it) {
+        m_scene->setElementState(it.key(), it.value());
+    }
 }
 
 int SldView::itemCount() const

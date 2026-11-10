@@ -1,14 +1,24 @@
 #ifndef ARP_CANVAS_MOCK_CANVAS_DATA_H
 #define ARP_CANVAS_MOCK_CANVAS_DATA_H
 
+#include "arp/symbols/symbol_kind.h"
 #include "canvas_document.h"
 #include "signal_point_records.h"
 
 #include <QList>
+#include <QMap>
+#include <QString>
 
 namespace arp {
 namespace canvas {
 
+// 样例主接线图上的跳转按钮。目标尚未确定，targetId 为 0。
+struct SampleJumpButton {
+    QString buttonName;
+    qint64 targetId = 0;
+};
+
+// 合成样例：测试光伏电站（合成样例，不对应任何现场站）。
 class MockCanvasData {
 public:
     static void fillSampleDocument(CanvasDocument *document);
@@ -17,6 +27,9 @@ public:
                                       QList<RtControlRow> *control,
                                       QList<RtPowerRow> *power,
                                       QList<ArpSetRow> *set);
+    // 样例各图元的初始位置态，键为图元 id；只用于画面，不入库。
+    static QMap<QString, symbols::SymbolState> sampleElementStates(const CanvasSceneData &data);
+    static QList<SampleJumpButton> sampleJumpButtons();
 };
 
 } // namespace canvas
