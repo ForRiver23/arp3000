@@ -2,8 +2,14 @@ name: build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+# 同一分支的新推送会取消还在跑的旧运行，省分钟数。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -18,9 +24,11 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
+          # Network、Sql 的开发头在 qtbase5-dev 里；QSQLITE 插件给 db_sqlite 与配置自检用；
+          # 界面自检量测文字需要中文字体（qt/i18n/README.md 写的是文泉驿微米黑）。
           sudo apt-get install -y build-essential cmake \
-            qtbase5-dev libqt5network5-dev libqt5sql5-dev \
-            libqt5serialport5-dev qttools5-dev-tools
+            qtbase5-dev libqt5serialport5-dev qttools5-dev-tools \
+            libqt5sql5-sqlite fonts-wqy-microhei
 
       - name: Configure and build the qt tree
         env:
@@ -41,7 +49,6 @@ jobs:
         with:
           version: '5.15.2'
           arch: win64_msvc2019_64
-          modules: qtserialport
           cache: true
 
       - name: Locate Qt prefix and vcvars64.bat
