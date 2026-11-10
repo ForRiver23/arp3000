@@ -1,0 +1,48 @@
+; arp_launcher 配置样例。复制为安装目录的 conf/launcher.ini 后按现场修改。
+; 仓库里不放 launcher.ini 本身，现场的地址、站名不进仓库。
+;
+; 段名就是进程名：只允许字母、数字、下划线。
+; program   可执行文件名（在 arp_launcher 同目录或 PATH 里找），或绝对路径。autostart=false 时可以留空。
+; depends   依赖的进程名，逗号分隔。依赖的进程就绪后，本进程才启动。
+; autostart 是否由 arp_launcher 自动拉起。自启动进程不能依赖非自启动进程。
+; restart_limit  restart_window_ms 之内允许的重启次数，超过就标记 failed，并停掉下游。
+; ready_ms  子进程没有打印就绪行时，存活这么久（毫秒）算就绪。
+; ready_text  子进程 stdout 打印这一行（子串）即就绪，缺省 ARP_READY。
+;
+; 就绪约定：受管程序启动完成后往 stdout 打印一行 ARP_READY（UTF-8，LF 结尾）。
+; 没有打印的程序靠 ready_ms 判定。
+
+[launcher]
+log_dir=logs
+stop_timeout_ms=5000
+backoff_base_ms=1000
+backoff_max_ms=60000
+restart_window_ms=600000
+status_name=arp_launcher_status
+
+; 总线（netbus）占位：进程形态由 L2 定，定下来之前不自动启动，program 留空。
+[netbus]
+autostart=false
+
+[arp_rtdbmng]
+program=arp_rtdbmng
+restart_limit=5
+ready_ms=1000
+
+[arp_front]
+program=arp_front
+depends=arp_rtdbmng
+restart_limit=5
+ready_ms=1000
+
+[arp_scada]
+program=arp_scada
+depends=arp_rtdbmng
+restart_limit=5
+ready_ms=1000
+
+[arp_client]
+program=arp_client
+depends=arp_rtdbmng
+restart_limit=3
+ready_ms=3000

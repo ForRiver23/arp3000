@@ -1,0 +1,526 @@
+// 表结构装载规格：每张表的列、类型和模型字段一一对应。
+// 字段名、顺序与 qt/src/model、qt/src/acquire 的结构体一致，列与导出一致。
+// 改了模型字段时同步改这里，并跑 arp_config_load_check（它核对列数和查询结果）。
+
+#include "table_specs.h"
+
+namespace arp {
+namespace config {
+
+// 表 CFGSITE，主键 SITEID。
+TableSpec<arp::CFGSITE> cfgSiteSpec() {
+    TableSpec<arp::CFGSITE> spec;
+    spec.tableName = "CFGSITE";
+    spec.keyName = "SITEID";
+    spec.ints = {
+        {"SITEID", &arp::CFGSITE::SITEID},
+        {"SITETYPE", &arp::CFGSITE::SITETYPE},
+        {"SITEPARA", &arp::CFGSITE::SITEPARA}
+    };
+    spec.texts = {
+        {"SITENAME", &arp::CFGSITE::SITENAME},
+        {"GDJNAME", &arp::CFGSITE::GDJNAME}
+    };
+    return spec;
+}
+
+// 表 CFGBAY，主键 BAYID。
+TableSpec<arp::CFGBAY> cfgBaySpec() {
+    TableSpec<arp::CFGBAY> spec;
+    spec.tableName = "CFGBAY";
+    spec.keyName = "BAYID";
+    spec.ints = {
+        {"BAYID", &arp::CFGBAY::BAYID},
+        {"SITEID", &arp::CFGBAY::SITEID},
+        {"ABNORMALFLASHFLAG", &arp::CFGBAY::ABNORMALFLASHFLAG},
+        {"BAYWFLOCKYXID", &arp::CFGBAY::BAYWFLOCKYXID}
+    };
+    spec.reals = {
+        {"PT", &arp::CFGBAY::PT},
+        {"CT", &arp::CFGBAY::CT}
+    };
+    spec.texts = {
+        {"BAYNAME", &arp::CFGBAY::BAYNAME},
+        {"BREAKEROPENALARMMSG", &arp::CFGBAY::BREAKEROPENALARMMSG}
+    };
+    return spec;
+}
+
+// 表 CFGEQUIP，主键 EQUIPID。
+TableSpec<arp::CFGEQUIP> cfgEquipSpec() {
+    TableSpec<arp::CFGEQUIP> spec;
+    spec.tableName = "CFGEQUIP";
+    spec.keyName = "EQUIPID";
+    spec.ints = {
+        {"EQUIPID", &arp::CFGEQUIP::EQUIPID},
+        {"BAYID", &arp::CFGEQUIP::BAYID},
+        {"SEQINBAY", &arp::CFGEQUIP::SEQINBAY},
+        {"EQUIPTYPE", &arp::CFGEQUIP::EQUIPTYPE},
+        {"CLOSETOTALSUM", &arp::CFGEQUIP::CLOSETOTALSUM},
+        {"TRIPTOTALSUM", &arp::CFGEQUIP::TRIPTOTALSUM},
+        {"FAULTTRIPTOTALSUM", &arp::CFGEQUIP::FAULTTRIPTOTALSUM},
+        {"CHECKSUM", &arp::CFGEQUIP::CHECKSUM},
+        {"SN", &arp::CFGEQUIP::SN},
+        {"CLOSESUM", &arp::CFGEQUIP::CLOSESUM},
+        {"TRIPSUM", &arp::CFGEQUIP::TRIPSUM},
+        {"FAULTTRIPSUM", &arp::CFGEQUIP::FAULTTRIPSUM},
+        {"ABNORMALFLASHFLAG", &arp::CFGEQUIP::ABNORMALFLASHFLAG},
+        {"VOLTID", &arp::CFGEQUIP::VOLTID},
+        {"PROPERTY", &arp::CFGEQUIP::PROPERTY},
+        {"STATEYXID", &arp::CFGEQUIP::STATEYXID},
+        {"SHOWRUNTIMELINKYCID", &arp::CFGEQUIP::SHOWRUNTIMELINKYCID},
+        {"REALTIMEINSPECTONFLAG", &arp::CFGEQUIP::REALTIMEINSPECTONFLAG},
+        {"EQUIPRUNWARNTIME", &arp::CFGEQUIP::EQUIPRUNWARNTIME},
+        {"EQUIPRUNWARNLINKYXID", &arp::CFGEQUIP::EQUIPRUNWARNLINKYXID},
+        {"ACCUMULATERUNTIME", &arp::CFGEQUIP::ACCUMULATERUNTIME},
+        {"LASTSTATISTICEQUIPSTATE", &arp::CFGEQUIP::LASTSTATISTICEQUIPSTATE},
+        {"SPECIALDXEQUIPID", &arp::CFGEQUIP::SPECIALDXEQUIPID},
+        {"RELATEDDKEQUIPID", &arp::CFGEQUIP::RELATEDDKEQUIPID},
+        {"MAINEQUIPFLAG", &arp::CFGEQUIP::MAINEQUIPFLAG},
+        {"PATROLEQUIPFLAG", &arp::CFGEQUIP::PATROLEQUIPFLAG},
+        {"LINKUNITID", &arp::CFGEQUIP::LINKUNITID}
+    };
+    spec.texts = {
+        {"EQUIPNAME", &arp::CFGEQUIP::EQUIPNAME},
+        {"EQUIPMONLABEL", &arp::CFGEQUIP::EQUIPMONLABEL},
+        {"EQUIPDISPLABEL", &arp::CFGEQUIP::EQUIPDISPLABEL},
+        {"PRODUCER", &arp::CFGEQUIP::PRODUCER},
+        {"MODEL", &arp::CFGEQUIP::MODEL},
+        {"WFEQUIPSN", &arp::CFGEQUIP::WFEQUIPSN},
+        {"APPENDINFO1", &arp::CFGEQUIP::APPENDINFO1},
+        {"APPENDINFO2", &arp::CFGEQUIP::APPENDINFO2}
+    };
+    spec.times = {
+        {"USINGSTARTTIME", &arp::CFGEQUIP::USINGSTARTTIME},
+        {"FACTORYDATE", &arp::CFGEQUIP::FACTORYDATE},
+        {"LASTCHECKTIME", &arp::CFGEQUIP::LASTCHECKTIME},
+        {"LASTSTATISTICTIME", &arp::CFGEQUIP::LASTSTATISTICTIME}
+    };
+    return spec;
+}
+
+// 表 RTUNITINFO，主键 UNITID。
+TableSpec<arp::RTUNITINFO> rtUnitInfoSpec() {
+    TableSpec<arp::RTUNITINFO> spec;
+    spec.tableName = "RTUNITINFO";
+    spec.keyName = "UNITID";
+    spec.ints = {
+        {"UNITID", &arp::RTUNITINFO::UNITID},
+        {"SITEID", &arp::RTUNITINFO::SITEID},
+        {"BAYID", &arp::RTUNITINFO::BAYID},
+        {"NODEALIAID", &arp::RTUNITINFO::NODEALIAID},
+        {"PORTLOGICID", &arp::RTUNITINFO::PORTLOGICID},
+        {"MAINPORTINSECTID", &arp::RTUNITINFO::MAINPORTINSECTID},
+        {"SLAVEPORTINSECTID", &arp::RTUNITINFO::SLAVEPORTINSECTID},
+        {"COMMADDR", &arp::RTUNITINFO::COMMADDR},
+        {"UNITINNODESEQID", &arp::RTUNITINFO::UNITINNODESEQID},
+        {"UNITPARA", &arp::RTUNITINFO::UNITPARA},
+        {"UNITMODELID", &arp::RTUNITINFO::UNITMODELID},
+        {"UNITOPERPROP", &arp::RTUNITINFO::UNITOPERPROP},
+        {"RETURNTYPE", &arp::RTUNITINFO::RETURNTYPE},
+        {"ONLINESTATUS", &arp::RTUNITINFO::ONLINESTATUS},
+        {"OFFLINETIMES", &arp::RTUNITINFO::OFFLINETIMES},
+        {"AYXID", &arp::RTUNITINFO::AYXID},
+        {"BYXID", &arp::RTUNITINFO::BYXID},
+        {"AYXSTATUS", &arp::RTUNITINFO::AYXSTATUS},
+        {"BYXSTAUTS", &arp::RTUNITINFO::BYXSTAUTS},
+        {"POWERON", &arp::RTUNITINFO::POWERON},
+        {"FILTERYX", &arp::RTUNITINFO::FILTERYX},
+        {"DOUBLENET", &arp::RTUNITINFO::DOUBLENET},
+        {"PORTA", &arp::RTUNITINFO::PORTA},
+        {"PORTB", &arp::RTUNITINFO::PORTB},
+        {"TCPORUDP", &arp::RTUNITINFO::TCPORUDP},
+        {"PROTOCOL", &arp::RTUNITINFO::PROTOCOL},
+        {"ACHANNELUSINGYXID", &arp::RTUNITINFO::ACHANNELUSINGYXID},
+        {"BCHANNELUSINGYXID", &arp::RTUNITINFO::BCHANNELUSINGYXID},
+        {"CYXID", &arp::RTUNITINFO::CYXID},
+        {"CYXSTATUS", &arp::RTUNITINFO::CYXSTATUS},
+        {"PORTC", &arp::RTUNITINFO::PORTC},
+        {"CCHANNELUSINGYXID", &arp::RTUNITINFO::CCHANNELUSINGYXID},
+        {"SECTID", &arp::RTUNITINFO::SECTID},
+        {"LAYERTYPE", &arp::RTUNITINFO::LAYERTYPE},
+        {"UNITLOGICID", &arp::RTUNITINFO::UNITLOGICID},
+        {"GETWAVEWAY", &arp::RTUNITINFO::GETWAVEWAY},
+        {"CRCLCK", &arp::RTUNITINFO::CRCLCK},
+        {"CRCIDX", &arp::RTUNITINFO::CRCIDX},
+        {"CFGCHECKRESULT", &arp::RTUNITINFO::CFGCHECKRESULT},
+        {"PARALLELCONTROLSET", &arp::RTUNITINFO::PARALLELCONTROLSET},
+        {"PARALLELCONTROLNUM", &arp::RTUNITINFO::PARALLELCONTROLNUM},
+        {"PARALLELSETNUM", &arp::RTUNITINFO::PARALLELSETNUM}
+    };
+    spec.texts = {
+        {"UNITNAME", &arp::RTUNITINFO::UNITNAME},
+        {"IPA", &arp::RTUNITINFO::IPA},
+        {"IPB", &arp::RTUNITINFO::IPB},
+        {"RES", &arp::RTUNITINFO::RES},
+        {"STRFILTERYX", &arp::RTUNITINFO::STRFILTERYX},
+        {"IPC", &arp::RTUNITINFO::IPC},
+        {"WAVEDIR", &arp::RTUNITINFO::WAVEDIR},
+        {"UNITLOGICNAME", &arp::RTUNITINFO::UNITLOGICNAME},
+        {"UNITMAINORSLAVESIGNALINFO", &arp::RTUNITINFO::UNITMAINORSLAVESIGNALINFO},
+        {"IEDNAME", &arp::RTUNITINFO::IEDNAME},
+        {"RESINFO", &arp::RTUNITINFO::RESINFO}
+    };
+    spec.times = {
+        {"ONLINESTARTTIME", &arp::RTUNITINFO::ONLINESTARTTIME}
+    };
+    // 二进制列不装载，保持模型默认值：YCYXCHANNELLINKEDINFO。见 README。
+    return spec;
+}
+
+// 表 RTANALOG，主键 YCSIGNALID。
+TableSpec<arp::RTANALOG> rtAnalogSpec() {
+    TableSpec<arp::RTANALOG> spec;
+    spec.tableName = "RTANALOG";
+    spec.keyName = "YCSIGNALID";
+    spec.ints = {
+        {"YCSIGNALID", &arp::RTANALOG::YCSIGNALID},
+        {"SITEID", &arp::RTANALOG::SITEID},
+        {"BAYID", &arp::RTANALOG::BAYID},
+        {"EQUIPID", &arp::RTANALOG::EQUIPID},
+        {"PROPERTY", &arp::RTANALOG::PROPERTY},
+        {"SIGNALGRADE", &arp::RTANALOG::SIGNALGRADE},
+        {"TYPE", &arp::RTANALOG::TYPE},
+        {"NODEALIAID", &arp::RTANALOG::NODEALIAID},
+        {"UNITID", &arp::RTANALOG::UNITID},
+        {"UNITMODELID", &arp::RTANALOG::UNITMODELID},
+        {"POINTID", &arp::RTANALOG::POINTID},
+        {"ALARMAVAILBLE", &arp::RTANALOG::ALARMAVAILBLE},
+        {"ALARMGRADE", &arp::RTANALOG::ALARMGRADE},
+        {"ALARMPICID", &arp::RTANALOG::ALARMPICID},
+        {"ALARMFLASHFLAG", &arp::RTANALOG::ALARMFLASHFLAG},
+        {"SIGUNITNAMEID", &arp::RTANALOG::SIGUNITNAMEID},
+        {"CALCID", &arp::RTANALOG::CALCID},
+        {"STOREMODE", &arp::RTANALOG::STOREMODE},
+        {"STOREPERIOD", &arp::RTANALOG::STOREPERIOD},
+        {"SEQINNODE", &arp::RTANALOG::SEQINNODE},
+        {"STATUS", &arp::RTANALOG::STATUS},
+        {"BREAKLIMIT", &arp::RTANALOG::BREAKLIMIT},
+        {"ABNORMALTIMES", &arp::RTANALOG::ABNORMALTIMES},
+        {"LINKCTRLID", &arp::RTANALOG::LINKCTRLID},
+        {"ALARMDELAYTIMER", &arp::RTANALOG::ALARMDELAYTIMER},
+        {"CHANGELESSONFLAG", &arp::RTANALOG::CHANGELESSONFLAG},
+        {"UNITLOGICID", &arp::RTANALOG::UNITLOGICID},
+        {"FUN", &arp::RTANALOG::FUN},
+        {"INF", &arp::RTANALOG::INF},
+        {"CPUADR", &arp::RTANALOG::CPUADR},
+        {"LINKYSID", &arp::RTANALOG::LINKYSID}
+    };
+    spec.reals = {
+        {"ALARMTOP", &arp::RTANALOG::ALARMTOP},
+        {"ALARMTOPDEATH", &arp::RTANALOG::ALARMTOPDEATH},
+        {"ALARMBOTTOM", &arp::RTANALOG::ALARMBOTTOM},
+        {"ALARMBOTTOMDEATH", &arp::RTANALOG::ALARMBOTTOMDEATH},
+        {"ALARMHITOP", &arp::RTANALOG::ALARMHITOP},
+        {"ALARMHITOPDEATH", &arp::RTANALOG::ALARMHITOPDEATH},
+        {"ALARMLOWBOTTOM", &arp::RTANALOG::ALARMLOWBOTTOM},
+        {"ALARMLOWBOTTOMDEATH", &arp::RTANALOG::ALARMLOWBOTTOMDEATH},
+        {"ALARMCHANGEVALUE", &arp::RTANALOG::ALARMCHANGEVALUE},
+        {"PTORCT", &arp::RTANALOG::PTORCT},
+        {"TIMESPARA", &arp::RTANALOG::TIMESPARA},
+        {"ADDPARA", &arp::RTANALOG::ADDPARA},
+        {"SENSITY", &arp::RTANALOG::SENSITY},
+        {"VALUEOLD", &arp::RTANALOG::VALUEOLD},
+        {"REALVALUE", &arp::RTANALOG::REALVALUE},
+        {"DVALUE", &arp::RTANALOG::DVALUE},
+        {"SCALE", &arp::RTANALOG::SCALE},
+        {"SCOPE", &arp::RTANALOG::SCOPE},
+        {"YCMAXVALUE", &arp::RTANALOG::YCMAXVALUE},
+        {"LOWVOLTRATING", &arp::RTANALOG::LOWVOLTRATING}
+    };
+    spec.texts = {
+        {"YCSIGNALNAME", &arp::RTANALOG::YCSIGNALNAME},
+        {"YCPROPERTYNAME", &arp::RTANALOG::YCPROPERTYNAME},
+        {"MMSVARNAME", &arp::RTANALOG::MMSVARNAME},
+        {"YCSN", &arp::RTANALOG::YCSN},
+        {"SHORTADDR61850", &arp::RTANALOG::SHORTADDR61850}
+    };
+    spec.times = {
+        {"CURRENTTIMETAG", &arp::RTANALOG::CURRENTTIMETAG}
+    };
+    return spec;
+}
+
+// 表 RTDIGITAL，主键 YXSIGNALID。
+TableSpec<arp::RTDIGITAL> rtDigitalSpec() {
+    TableSpec<arp::RTDIGITAL> spec;
+    spec.tableName = "RTDIGITAL";
+    spec.keyName = "YXSIGNALID";
+    spec.ints = {
+        {"YXSIGNALID", &arp::RTDIGITAL::YXSIGNALID},
+        {"SITEID", &arp::RTDIGITAL::SITEID},
+        {"BAYID", &arp::RTDIGITAL::BAYID},
+        {"EQUIPID", &arp::RTDIGITAL::EQUIPID},
+        {"PROPERTY", &arp::RTDIGITAL::PROPERTY},
+        {"TYPE", &arp::RTDIGITAL::TYPE},
+        {"NODEALIAID", &arp::RTDIGITAL::NODEALIAID},
+        {"UNITID", &arp::RTDIGITAL::UNITID},
+        {"UNITMODELID", &arp::RTDIGITAL::UNITMODELID},
+        {"POINTTYPE", &arp::RTDIGITAL::POINTTYPE},
+        {"POINTID", &arp::RTDIGITAL::POINTID},
+        {"CLOSEPOINTID", &arp::RTDIGITAL::CLOSEPOINTID},
+        {"OPENPOINTID", &arp::RTDIGITAL::OPENPOINTID},
+        {"CTRLBYTE", &arp::RTDIGITAL::CTRLBYTE},
+        {"ALARMFLAGOPEN", &arp::RTDIGITAL::ALARMFLAGOPEN},
+        {"ALARMFLAGCLOSE", &arp::RTDIGITAL::ALARMFLAGCLOSE},
+        {"ALARMOPENPICID", &arp::RTDIGITAL::ALARMOPENPICID},
+        {"ALARMCLOSEPICID", &arp::RTDIGITAL::ALARMCLOSEPICID},
+        {"LINKCTRLID", &arp::RTDIGITAL::LINKCTRLID},
+        {"CALCID", &arp::RTDIGITAL::CALCID},
+        {"SEQINNODE", &arp::RTDIGITAL::SEQINNODE},
+        {"CLOSESEQINNODE", &arp::RTDIGITAL::CLOSESEQINNODE},
+        {"OPENSEQINNODE", &arp::RTDIGITAL::OPENSEQINNODE},
+        {"VALUEOLD", &arp::RTDIGITAL::VALUEOLD},
+        {"REALVALUE", &arp::RTDIGITAL::REALVALUE},
+        {"DVALUE", &arp::RTDIGITAL::DVALUE},
+        {"STATUS", &arp::RTDIGITAL::STATUS},
+        {"ABNORMALTIMES", &arp::RTDIGITAL::ABNORMALTIMES},
+        {"ALWAYSONOFF", &arp::RTDIGITAL::ALWAYSONOFF},
+        {"OPENALWAYSONOFF", &arp::RTDIGITAL::OPENALWAYSONOFF},
+        {"CLOSEALWAYSONOFF", &arp::RTDIGITAL::CLOSEALWAYSONOFF},
+        {"FILTERCOS", &arp::RTDIGITAL::FILTERCOS},
+        {"FILTERSOE", &arp::RTDIGITAL::FILTERSOE},
+        {"REALARMFLAG", &arp::RTDIGITAL::REALARMFLAG},
+        {"SMSSENDFLAG", &arp::RTDIGITAL::SMSSENDFLAG},
+        {"KEEPFROMCLOSETOOTHER", &arp::RTDIGITAL::KEEPFROMCLOSETOOTHER},
+        {"KEEPFROMOPENTOOTHER", &arp::RTDIGITAL::KEEPFROMOPENTOOTHER},
+        {"SETVALUE", &arp::RTDIGITAL::SETVALUE},
+        {"WFSTATUS", &arp::RTDIGITAL::WFSTATUS},
+        {"ALARMSIGNALTYPE", &arp::RTDIGITAL::ALARMSIGNALTYPE},
+        {"ALARMDELAYTIMER", &arp::RTDIGITAL::ALARMDELAYTIMER},
+        {"ALARMTRIGGER", &arp::RTDIGITAL::ALARMTRIGGER},
+        {"NOFILTERSETTINGCOUNT", &arp::RTDIGITAL::NOFILTERSETTINGCOUNT},
+        {"COUNTSHOWLINKYCID", &arp::RTDIGITAL::COUNTSHOWLINKYCID},
+        {"DELAYALARMONFLAG", &arp::RTDIGITAL::DELAYALARMONFLAG},
+        {"FILTERALARMONFLAG", &arp::RTDIGITAL::FILTERALARMONFLAG},
+        {"RELATIONFAULTYX", &arp::RTDIGITAL::RELATIONFAULTYX},
+        {"SPECCOMPSIGID", &arp::RTDIGITAL::SPECCOMPSIGID},
+        {"UNITLOGICID", &arp::RTDIGITAL::UNITLOGICID},
+        {"FUN", &arp::RTDIGITAL::FUN},
+        {"INF", &arp::RTDIGITAL::INF},
+        {"CLOSEFUN", &arp::RTDIGITAL::CLOSEFUN},
+        {"CLOSEINF", &arp::RTDIGITAL::CLOSEINF},
+        {"OPENFUN", &arp::RTDIGITAL::OPENFUN},
+        {"OPENINF", &arp::RTDIGITAL::OPENINF},
+        {"CPUADR", &arp::RTDIGITAL::CPUADR},
+        {"CLOSECPUADR", &arp::RTDIGITAL::CLOSECPUADR},
+        {"OPENCPUADR", &arp::RTDIGITAL::OPENCPUADR}
+    };
+    spec.texts = {
+        {"YXSIGNALNAME", &arp::RTDIGITAL::YXSIGNALNAME},
+        {"ALARMOPENMSG", &arp::RTDIGITAL::ALARMOPENMSG},
+        {"ALARMCLOSEMSG", &arp::RTDIGITAL::ALARMCLOSEMSG},
+        {"ALARMCLOSECLOSEMSG", &arp::RTDIGITAL::ALARMCLOSECLOSEMSG},
+        {"ALARMOPENOPENMSG", &arp::RTDIGITAL::ALARMOPENOPENMSG},
+        {"MMSVARNAME", &arp::RTDIGITAL::MMSVARNAME},
+        {"SHORTADDR61850", &arp::RTDIGITAL::SHORTADDR61850}
+    };
+    spec.times = {
+        {"CURRENTTIMETAG", &arp::RTDIGITAL::CURRENTTIMETAG}
+    };
+    return spec;
+}
+
+// 表 RTCONTROL，主键 CTRLSIGNALID。
+TableSpec<arp::RTCONTROL> rtControlSpec() {
+    TableSpec<arp::RTCONTROL> spec;
+    spec.tableName = "RTCONTROL";
+    spec.keyName = "CTRLSIGNALID";
+    spec.ints = {
+        {"CTRLSIGNALID", &arp::RTCONTROL::CTRLSIGNALID},
+        {"SITEID", &arp::RTCONTROL::SITEID},
+        {"BAYID", &arp::RTCONTROL::BAYID},
+        {"EQUIPID", &arp::RTCONTROL::EQUIPID},
+        {"NODEALIAID", &arp::RTCONTROL::NODEALIAID},
+        {"UNITID", &arp::RTCONTROL::UNITID},
+        {"UNITMODELID", &arp::RTCONTROL::UNITMODELID},
+        {"CLOSEPOINTID", &arp::RTCONTROL::CLOSEPOINTID},
+        {"TRIPPOINTID", &arp::RTCONTROL::TRIPPOINTID},
+        {"STOPPOINTID", &arp::RTCONTROL::STOPPOINTID},
+        {"CONTROLTYPE", &arp::RTCONTROL::CONTROLTYPE},
+        {"OPERTYPE", &arp::RTCONTROL::OPERTYPE},
+        {"CONDITIONEXPID", &arp::RTCONTROL::CONDITIONEXPID},
+        {"CLOSESEQINNODE", &arp::RTCONTROL::CLOSESEQINNODE},
+        {"TRIPSEQINNODE", &arp::RTCONTROL::TRIPSEQINNODE},
+        {"STOPSEQINNODE", &arp::RTCONTROL::STOPSEQINNODE},
+        {"NEEDCHECKSTATE", &arp::RTCONTROL::NEEDCHECKSTATE},
+        {"NEEDWFCHECK", &arp::RTCONTROL::NEEDWFCHECK},
+        {"YKALLOWSTOP", &arp::RTCONTROL::YKALLOWSTOP},
+        {"WFINVALIDYK", &arp::RTCONTROL::WFINVALIDYK},
+        {"CHANNELTYPE", &arp::RTCONTROL::CHANNELTYPE},
+        {"UNITLOGICID", &arp::RTCONTROL::UNITLOGICID},
+        {"CLOSEFUN", &arp::RTCONTROL::CLOSEFUN},
+        {"CLOSEINF", &arp::RTCONTROL::CLOSEINF},
+        {"TRIPFUN", &arp::RTCONTROL::TRIPFUN},
+        {"TRIPINF", &arp::RTCONTROL::TRIPINF},
+        {"STOPFUN", &arp::RTCONTROL::STOPFUN},
+        {"STOPINF", &arp::RTCONTROL::STOPINF},
+        {"CLOSECPUADR", &arp::RTCONTROL::CLOSECPUADR},
+        {"TRIPCPUADR", &arp::RTCONTROL::TRIPCPUADR},
+        {"STOPCPUADR", &arp::RTCONTROL::STOPCPUADR},
+        {"CLOSERULEID", &arp::RTCONTROL::CLOSERULEID},
+        {"TRIPRULEID", &arp::RTCONTROL::TRIPRULEID}
+    };
+    spec.reals = {
+        {"SETTINGVALUE", &arp::RTCONTROL::SETTINGVALUE}
+    };
+    spec.texts = {
+        {"CTRLSIGNALNAME", &arp::RTCONTROL::CTRLSIGNALNAME},
+        {"CLOSEDESCRIPTION", &arp::RTCONTROL::CLOSEDESCRIPTION},
+        {"TRIPDESCRIPTION", &arp::RTCONTROL::TRIPDESCRIPTION},
+        {"MMSVARNAME", &arp::RTCONTROL::MMSVARNAME},
+        {"SHORTADDR61850", &arp::RTCONTROL::SHORTADDR61850},
+        {"YTSTOPMMSVARNAME", &arp::RTCONTROL::YTSTOPMMSVARNAME}
+    };
+    return spec;
+}
+
+// 表 RTPOWER，主键 YMSIGNALID。
+TableSpec<arp::RTPOWER> rtPowerSpec() {
+    TableSpec<arp::RTPOWER> spec;
+    spec.tableName = "RTPOWER";
+    spec.keyName = "YMSIGNALID";
+    spec.ints = {
+        {"YMSIGNALID", &arp::RTPOWER::YMSIGNALID},
+        {"SITEID", &arp::RTPOWER::SITEID},
+        {"BAYID", &arp::RTPOWER::BAYID},
+        {"EQUIPID", &arp::RTPOWER::EQUIPID},
+        {"NODEALIAID", &arp::RTPOWER::NODEALIAID},
+        {"UNITID", &arp::RTPOWER::UNITID},
+        {"UNITMODELID", &arp::RTPOWER::UNITMODELID},
+        {"POINTID", &arp::RTPOWER::POINTID},
+        {"PROPERTY", &arp::RTPOWER::PROPERTY},
+        {"TYPE", &arp::RTPOWER::TYPE},
+        {"SIGUNITNAMEID", &arp::RTPOWER::SIGUNITNAMEID},
+        {"CALCID", &arp::RTPOWER::CALCID},
+        {"STOREMODE", &arp::RTPOWER::STOREMODE},
+        {"STOREPERIOD", &arp::RTPOWER::STOREPERIOD},
+        {"SEQINNODE", &arp::RTPOWER::SEQINNODE},
+        {"STATUS", &arp::RTPOWER::STATUS},
+        {"UNITLOGICID", &arp::RTPOWER::UNITLOGICID}
+    };
+    spec.reals = {
+        {"INITVALUE", &arp::RTPOWER::INITVALUE},
+        {"MAXVALUE", &arp::RTPOWER::MAXVALUE},
+        {"PTORCT", &arp::RTPOWER::PTORCT},
+        {"TIMESPARA", &arp::RTPOWER::TIMESPARA},
+        {"ADDPARA", &arp::RTPOWER::ADDPARA},
+        {"SENSITY", &arp::RTPOWER::SENSITY},
+        {"VALUEOLD", &arp::RTPOWER::VALUEOLD},
+        {"REALVALUE", &arp::RTPOWER::REALVALUE},
+        {"DVALUE", &arp::RTPOWER::DVALUE},
+        {"CUMULATEVALUE", &arp::RTPOWER::CUMULATEVALUE},
+        {"SCALE", &arp::RTPOWER::SCALE}
+    };
+    spec.texts = {
+        {"YMSIGNALNAME", &arp::RTPOWER::YMSIGNALNAME},
+        {"MMSVARNAME", &arp::RTPOWER::MMSVARNAME},
+        {"SHORTADDR61850", &arp::RTPOWER::SHORTADDR61850}
+    };
+    spec.times = {
+        {"CURRENTTIMETAG", &arp::RTPOWER::CURRENTTIMETAG}
+    };
+    return spec;
+}
+
+// 表 CFGSECTION，主键 SECTID。
+TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec() {
+    TableSpec<arp::acquire::CFGSECTION> spec;
+    spec.tableName = "CFGSECTION";
+    spec.keyName = "SECTID";
+    spec.ints = {
+        {"SECTID", &arp::acquire::CFGSECTION::SECTID},
+        {"SECTALIAID", &arp::acquire::CFGSECTION::SECTALIAID},
+        {"SECTMODELID", &arp::acquire::CFGSECTION::SECTMODELID},
+        {"SITEID", &arp::acquire::CFGSECTION::SITEID},
+        {"NODEALIAID", &arp::acquire::CFGSECTION::NODEALIAID},
+        {"SEQINNODE", &arp::acquire::CFGSECTION::SEQINNODE},
+        {"SECTTYPE", &arp::acquire::CFGSECTION::SECTTYPE},
+        {"SECTPARA", &arp::acquire::CFGSECTION::SECTPARA}
+    };
+    spec.texts = {
+        {"SECTNAME", &arp::acquire::CFGSECTION::SECTNAME},
+        {"SECTALIANAME", &arp::acquire::CFGSECTION::SECTALIANAME},
+        {"STRIPA1", &arp::acquire::CFGSECTION::STRIPA1},
+        {"STRIPA2", &arp::acquire::CFGSECTION::STRIPA2},
+        {"STRIPA3", &arp::acquire::CFGSECTION::STRIPA3},
+        {"STRIPA4", &arp::acquire::CFGSECTION::STRIPA4},
+        {"STRIPB1", &arp::acquire::CFGSECTION::STRIPB1},
+        {"STRIPB2", &arp::acquire::CFGSECTION::STRIPB2},
+        {"STRIPB3", &arp::acquire::CFGSECTION::STRIPB3},
+        {"STRIPB4", &arp::acquire::CFGSECTION::STRIPB4},
+        {"STRIPINF", &arp::acquire::CFGSECTION::STRIPINF}
+    };
+    return spec;
+}
+
+// 表 CFGCOMMPORT，主键 PORTID。
+TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec() {
+    TableSpec<arp::acquire::CFGCOMMPORT> spec;
+    spec.tableName = "CFGCOMMPORT";
+    spec.keyName = "PORTID";
+    spec.ints = {
+        {"PORTID", &arp::acquire::CFGCOMMPORT::PORTID},
+        {"PORTLOGICID", &arp::acquire::CFGCOMMPORT::PORTLOGICID},
+        {"IFOPENED", &arp::acquire::CFGCOMMPORT::IFOPENED},
+        {"PORTUSAGE", &arp::acquire::CFGCOMMPORT::PORTUSAGE},
+        {"NODEALIAID", &arp::acquire::CFGCOMMPORT::NODEALIAID},
+        {"SITEID", &arp::acquire::CFGCOMMPORT::SITEID},
+        {"PORTINSECTID", &arp::acquire::CFGCOMMPORT::PORTINSECTID},
+        {"SLAVEPORTINSECTID", &arp::acquire::CFGCOMMPORT::SLAVEPORTINSECTID},
+        {"MAINSLAVE", &arp::acquire::CFGCOMMPORT::MAINSLAVE},
+        {"PORTTYPE", &arp::acquire::CFGCOMMPORT::PORTTYPE},
+        {"PORTPROTOCOLID", &arp::acquire::CFGCOMMPORT::PORTPROTOCOLID},
+        {"PARAASYNMODE", &arp::acquire::CFGCOMMPORT::PARAASYNMODE},
+        {"PARAASYNBAUD", &arp::acquire::CFGCOMMPORT::PARAASYNBAUD},
+        {"PARAASYNDATABIT", &arp::acquire::CFGCOMMPORT::PARAASYNDATABIT},
+        {"PARAASYNSTOPBIT", &arp::acquire::CFGCOMMPORT::PARAASYNSTOPBIT},
+        {"PARAASYNCHECKBIT", &arp::acquire::CFGCOMMPORT::PARAASYNCHECKBIT},
+        {"PARANETPORT", &arp::acquire::CFGCOMMPORT::PARANETPORT},
+        {"PARANETSPEED", &arp::acquire::CFGCOMMPORT::PARANETSPEED},
+        {"PARANETRUNMODE", &arp::acquire::CFGCOMMPORT::PARANETRUNMODE},
+        {"PARACANMODE", &arp::acquire::CFGCOMMPORT::PARACANMODE},
+        {"PARACANSPEED", &arp::acquire::CFGCOMMPORT::PARACANSPEED},
+        {"SECTID", &arp::acquire::CFGCOMMPORT::SECTID},
+        {"BOUNDNET", &arp::acquire::CFGCOMMPORT::BOUNDNET},
+        {"IFUSEFLOATIP", &arp::acquire::CFGCOMMPORT::IFUSEFLOATIP},
+        {"POLLINGINTV", &arp::acquire::CFGCOMMPORT::POLLINGINTV},
+        {"IDLEINTV", &arp::acquire::CFGCOMMPORT::IDLEINTV}
+    };
+    spec.texts = {
+        {"PORTNAME", &arp::acquire::CFGCOMMPORT::PORTNAME},
+        {"PORTALIANAMEQ", &arp::acquire::CFGCOMMPORT::PORTALIANAMEQ},
+        {"PARANETADDR", &arp::acquire::CFGCOMMPORT::PARANETADDR},
+        {"PARANETMASK", &arp::acquire::CFGCOMMPORT::PARANETMASK},
+        {"PARANETGATE", &arp::acquire::CFGCOMMPORT::PARANETGATE},
+        {"PARANETADDRB", &arp::acquire::CFGCOMMPORT::PARANETADDRB},
+        {"RES", &arp::acquire::CFGCOMMPORT::RES},
+        {"PORTDESCRIPTION", &arp::acquire::CFGCOMMPORT::PORTDESCRIPTION},
+        {"RESINFO", &arp::acquire::CFGCOMMPORT::RESINFO}
+    };
+    return spec;
+}
+
+// 表 HTDAYSTORE，主键 ID。
+TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec() {
+    TableSpec<arp::acquire::HTDAYSTORE> spec;
+    spec.tableName = "HTDAYSTORE";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::HTDAYSTORE::ID},
+        {"SIGTYPE", &arp::acquire::HTDAYSTORE::SIGTYPE},
+        {"SIGID", &arp::acquire::HTDAYSTORE::SIGID},
+        {"STOREMODE", &arp::acquire::HTDAYSTORE::STOREMODE},
+        {"STOREPERIOD", &arp::acquire::HTDAYSTORE::STOREPERIOD}
+    };
+    spec.texts = {
+        {"SIGNAME", &arp::acquire::HTDAYSTORE::SIGNAME},
+        {"SITENAME", &arp::acquire::HTDAYSTORE::SITENAME},
+        {"BAYNAME", &arp::acquire::HTDAYSTORE::BAYNAME},
+        {"EQUIPNAME", &arp::acquire::HTDAYSTORE::EQUIPNAME}
+    };
+    return spec;
+}
+
+} // namespace config
+} // namespace arp

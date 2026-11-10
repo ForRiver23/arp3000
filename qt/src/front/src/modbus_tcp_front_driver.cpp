@@ -6,10 +6,10 @@ namespace arp {
 namespace front {
 
 ModbusTcpFrontDriver::ModbusTcpFrontDriver(protocol::ModbusTcpSession* session,
-                                           ByteTransport* transport, QObject* parent)
-    : SessionDriver(session, transport, parent)
-{
-}
+                                           ByteTransport* transportA, ByteTransport* transportB,
+                                           QObject* parent)
+    : SessionDriver(session, transportA, transportB, parent)
+{}
 
 protocol::ModbusTcpSession* ModbusTcpFrontDriver::modbusTcp() const
 {
@@ -23,10 +23,11 @@ bool ModbusTcpFrontDriver::sendRequest(const protocol::ModbusRequest& request)
     return writeEncoded(error, frame);
 }
 
-protocol::SessionError ModbusTcpFrontDriver::feedSession(const QByteArray& bytes, qint64)
+protocol::SessionError ModbusTcpFrontDriver::feedSession(const QByteArray& bytes, qint64,
+                                                         int netSide)
 {
     // Modbus TCP 的会话超时由 onTick 处理，feed 不需要时间。
-    return modbusTcp()->feed(bytes, protocol::NetSideNone);
+    return modbusTcp()->feed(bytes, netSide);
 }
 
 void ModbusTcpFrontDriver::afterFeed()

@@ -1,0 +1,260 @@
+#include "arp/front/port_channel.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QTimer>
+
+#include "arp/front/front_log.h"
+#include "arp/front/rtdb_sink.h"
+#include "arp/front/session_driver.h"
+#include "arp/front/tcp_client_transport.h"
+#include "arp/protocol/dual_net.h"
+
+namespace arp {
+namespace front {
+
+namespace {
+
+// 断线后传输按这个间隔重连。
+const int kReconnectMs = 1000;
+
+QString linkStateName(int state)
+{
+    switch (state) {
+        case protocol::LinkStateDown:
+            return QStringLiteral("断开");
+        case protocol::LinkStateOpening:
+            return QStringLiteral("建立中");
+        case protocol::LinkStateUp:
+            return QStringLiteral("已连接");
+        case protocol::LinkStateStopped:
+            return QStringLiteral("已停止");
+        case protocol::LinkStateTimeout:
+            return QStringLiteral("超时");
+        default:
+            return QStringLiteral("未知");
+    }
+}
+
+QString sideName(int netSide)
+{
+    return netSide == protocol::NetSideB ? QStringLiteral("B") : QStringLiteral("A");
+}
+
+}  // namespace
+
+PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent)
+    : QObject(parent),
+      m_driver(nullptr),
+      m_config(config),
+      m_sink(sink),
+      m_transports{nullptr, nullptr},
+      m_running(false),
+      m_rebuildPending(false),
+      m_rebuilds(0)
+{}
+
+PortChannel::~PortChannel()
+{
+    delete m_driver;
+    m_driver = nullptr;
+}
+
+bool PortChannel::start(QString* error)
+{
+    if (m_running) {
+        return true;
+    }
+    if (!createTransports(error)) {
+        return false;
+    }
+    m_running = true;
+    if (!buildSession()) {
+        *error = name() + QStringLiteral(" 无法建立会话");
+        m_running = false;
+        return false;
+    }
+    connectDriver();
+    m_driver->start();
+    return true;
+}
+
+void PortChannel::stop()
+{
+    m_running = false;
+    if (m_driver != nullptr) {
+        m_driver->stop();
+    }
+}
+
+const PortConfig& PortChannel::config() const
+{
+    return m_config;
+}
+
+int PortChannel::linkState() const
+{
+    return m_driver != nullptr ? m_driver->linkState() : static_cast<int>(protocol::LinkStateDown);
+}
+
+int PortChannel::rebuildCount() const
+{
+    return m_rebuilds;
+}
+
+void PortChannel::onLinkUp() {}
+
+const PortConfig& PortChannel::portConfig() const
+{
+    return m_config;
+}
+
+ByteTransport* PortChannel::transport(int netSide) const
+{
+    return m_transports[netSide == protocol::NetSideB ? 1 : 0];
+}
+
+bool PortChannel::dualRequested() const
+{
+    const protocol::DualNetBinding& binding = m_config.binding;
+    const bool asked = binding.doubleNet != 0 || binding.bDoubleNet != 0;
+    return asked && !m_config.port.net.primaryAddr.isEmpty() &&
+           !m_config.port.net.backupAddr.isEmpty();
+}
+
+RtdbSink* PortChannel::sink() const
+{
+    return m_sink;
+}
+
+const PointBinding* PortChannel::findPoint(protocol::PointRole role, int pointId) const
+{
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        const PointBinding& point = m_config.points.at(i);
+        if (point.role == role && point.pointId == pointId) {
+            return &point;
+        }
+    }
+    return nullptr;
+}
+
+bool PortChannel::createTransports(QString* error)
+{
+    if (m_transports[0] != nullptr) {
+        return true;
+    }
+    if (m_config.port.portType != 2) {
+        *error = name() + QStringLiteral(" 不是网口，前置进程只驱动网口规约");
+        return false;
+    }
+    const protocol::NetLink& net = m_config.port.net;
+    const protocol::DualNetBinding& binding = m_config.binding;
+    const bool dual = dualRequested();
+
+    // 每侧端口：有 RTUNITINFO 的 PORTA、PORTB 就用它，否则用 PARANETPORT。与 DualNetPath::portFor
+    // 一致。
+    const int portA = binding.portA > 0 ? binding.portA : net.paraNetPort;
+    TcpClientTransport* sideA = new TcpClientTransport(this);
+    sideA->setEndpoint(net.primaryAddr, portA);
+    sideA->setReconnectIntervalMs(kReconnectMs);
+    m_transports[0] = sideA;
+
+    if (dual) {
+        const int portB = binding.portB > 0 ? binding.portB : net.paraNetPort;
+        TcpClientTransport* sideB = new TcpClientTransport(this);
+        sideB->setEndpoint(net.backupAddr, portB);
+        sideB->setReconnectIntervalMs(kReconnectMs);
+        m_transports[1] = sideB;
+    }
+    return true;
+}
+
+void PortChannel::connectDriver()
+{
+    connect(m_driver, SIGNAL(linkStateChanged(int)), this, SLOT(onDriverLinkState(int)));
+    connect(m_driver, SIGNAL(sideChanged(int, bool)), this, SLOT(onDriverSideChanged(int, bool)));
+    connect(m_driver, SIGNAL(sessionErrorRaised(int)), this, SLOT(onDriverSessionError(int)));
+    connect(m_driver, SIGNAL(transportError(int, QString)), this,
+            SLOT(onDriverTransportError(int, QString)));
+    connect(m_driver, SIGNAL(transportDisconnected()), this, SLOT(onDriverTransportDisconnected()));
+    connect(m_driver, SIGNAL(yxWritesReady(QVector<arp::protocol::YxFieldWrite>)), this,
+            SLOT(onDriverYxWrites(QVector<arp::protocol::YxFieldWrite>)));
+}
+
+void PortChannel::scheduleRebuild()
+{
+    if (m_rebuildPending) {
+        return;
+    }
+    m_rebuildPending = true;
+    // 不在驱动自己的信号回调里删除驱动，等本轮事件处理完再重建。
+    QTimer::singleShot(0, this, SLOT(rebuildSession()));
+}
+
+void PortChannel::rebuildSession()
+{
+    m_rebuildPending = false;
+    if (!m_running) {
+        return;
+    }
+    delete m_driver;
+    m_driver = nullptr;
+    destroySession();
+    ++m_rebuilds;
+    if (!buildSession()) {
+        logError(name() + QStringLiteral(" 重建会话失败"));
+        m_running = false;
+        return;
+    }
+    connectDriver();
+    logInfo(name() + QStringLiteral(" 会话已重建，序号复位"));
+    m_driver->start();
+}
+
+QString PortChannel::name() const
+{
+    return QStringLiteral("端口 %1").arg(static_cast<qlonglong>(m_config.port.portId));
+}
+
+void PortChannel::onDriverLinkState(int state)
+{
+    logInfo(name() + QStringLiteral(" 链路状态：") + linkStateName(state));
+    if (state == protocol::LinkStateUp) {
+        onLinkUp();
+    } else if (state == protocol::LinkStateTimeout) {
+        scheduleRebuild();
+    }
+}
+
+void PortChannel::onDriverSideChanged(int netSide, bool up)
+{
+    logInfo(name() + QStringLiteral(" 网%1 ").arg(sideName(netSide)) +
+            (up ? QStringLiteral("连上") : QStringLiteral("断开")));
+}
+
+void PortChannel::onDriverSessionError(int error)
+{
+    logError(name() + QStringLiteral(" 会话错误 %1").arg(error));
+}
+
+void PortChannel::onDriverTransportError(int netSide, const QString& text)
+{
+    logError(name() + QStringLiteral(" 网%1 传输错误：%2").arg(sideName(netSide)).arg(text));
+}
+
+void PortChannel::onDriverTransportDisconnected()
+{
+    // 所有侧都断开后会话已经不能用，丢弃并在传输重连后用新会话开始。
+    scheduleRebuild();
+}
+
+void PortChannel::onDriverYxWrites(const QVector<protocol::YxFieldWrite>& writes)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < writes.size(); ++i) {
+        const protocol::YxFieldWrite& write = writes.at(i);
+        m_sink->writeDigital(write.yxSignalId, write.realValue, write.status, now);
+    }
+}
+
+}  // namespace front
+}  // namespace arp

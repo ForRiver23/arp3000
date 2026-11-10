@@ -1,21 +1,21 @@
 #include "arp/front/tcp_client_transport.h"
 
-#include "arp/protocol/port_link.h"
-
 #include <QtNetwork/QTcpSocket>
+
+#include "arp/protocol/port_link.h"
 
 namespace arp {
 namespace front {
 
 TcpClientTransport::TcpClientTransport(QObject* parent)
-    : ByteTransport(parent)
-    , m_socket(new QTcpSocket(this))
-    , m_reconnectTimer()
-    , m_address()
-    , m_port(0)
-    , m_reconnectMs(kDefaultReconnectMs)
-    , m_wanted(false)
-    , m_opened(false)
+    : ByteTransport(parent),
+      m_socket(new QTcpSocket(this)),
+      m_reconnectTimer(),
+      m_address(),
+      m_port(0),
+      m_reconnectMs(kDefaultReconnectMs),
+      m_wanted(false),
+      m_opened(false)
 {
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));

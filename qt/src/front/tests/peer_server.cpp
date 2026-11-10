@@ -1,13 +1,13 @@
 #include "peer_server.h"
 
-#include "check_config.h"
-#include "sim_peer.h"
-
 #include <QtCore/QDateTime>
 #include <QtCore/QVector>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpServer>
 #include <QtNetwork/QTcpSocket>
+
+#include "check_config.h"
+#include "sim_peer.h"
 
 namespace arp {
 namespace front {
@@ -20,13 +20,15 @@ const int kMbapHeaderSize = 6;
 }  // namespace
 
 PeerServer::PeerServer(Kind kind, QObject* parent)
-    : QObject(parent)
-    , m_kind(kind)
-    , m_server(new QTcpServer(this))
-    , m_socket(nullptr)
-    , m_iec104(nullptr)
-    , m_modbusTcp(nullptr)
-    , m_rx()
+    : QObject(parent),
+      m_kind(kind),
+      m_server(new QTcpServer(this)),
+      m_socket(nullptr),
+      m_iec104(nullptr),
+      m_modbusTcp(nullptr),
+      m_rx(),
+      m_bytesReceived(0),
+      m_framesSent(0)
 {
     connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
 }
@@ -74,6 +76,7 @@ void PeerServer::onReadyRead()
         return;
     }
     const QByteArray bytes = m_socket->readAll();
+    m_bytesReceived += bytes.size();
     if (m_kind == Kind::Iec104) {
         answerIec104(bytes);
     } else {
@@ -100,7 +103,7 @@ void PeerServer::answerIec104(const QByteArray& bytes)
         writeStderrLine(QStringLiteral("peer: iec104 reply error %1").arg(static_cast<int>(error)));
     }
     for (int i = 0; i < replies.size(); ++i) {
-        m_socket->write(replies.at(i));
+        writeFrame(replies.at(i));
     }
 }
 
@@ -109,8 +112,8 @@ void PeerServer::answerModbusTcp(const QByteArray& bytes)
     // Modbus TCP 按 MBAP 长度字段切帧，一帧一帧交给仿真对端。
     m_rx.append(bytes);
     while (m_rx.size() >= kMbapHeaderSize) {
-        const int length = (static_cast<int>(static_cast<quint8>(m_rx.at(4))) << 8)
-            | static_cast<int>(static_cast<quint8>(m_rx.at(5)));
+        const int length = (static_cast<int>(static_cast<quint8>(m_rx.at(4))) << 8) |
+                           static_cast<int>(static_cast<quint8>(m_rx.at(5)));
         if (length < 2) {
             m_rx.clear();
             return;
@@ -128,7 +131,51 @@ void PeerServer::answerModbusTcp(const QByteArray& bytes)
                                 .arg(static_cast<int>(error)));
             continue;
         }
-        m_socket->write(reply);
+        writeFrame(reply);
+    }
+}
+
+void PeerServer::closeServer()
+{
+    m_server->close();
+    if (m_socket != nullptr) {
+        m_socket->abort();
+    }
+}
+
+bool PeerServer::sendSinglePointTime(quint32 pointId, bool on, const QDateTime& time)
+{
+    if (m_iec104 == nullptr || m_socket == nullptr) {
+        return false;
+    }
+    QVector<QByteArray> frames;
+    const protocol::SessionError error = m_iec104->emitSinglePointTime(
+        pointId, on, time, QDateTime::currentMSecsSinceEpoch(), &frames);
+    if (error != protocol::SessionOk) {
+        writeStderrLine(
+            QStringLiteral("peer: spontaneous single point error %1").arg(static_cast<int>(error)));
+        return false;
+    }
+    for (int i = 0; i < frames.size(); ++i) {
+        writeFrame(frames.at(i));
+    }
+    return true;
+}
+
+qint64 PeerServer::bytesReceived() const
+{
+    return m_bytesReceived;
+}
+
+int PeerServer::framesSent() const
+{
+    return m_framesSent;
+}
+
+void PeerServer::writeFrame(const QByteArray& frame)
+{
+    if (m_socket != nullptr && m_socket->write(frame) >= 0) {
+        ++m_framesSent;
     }
 }
 

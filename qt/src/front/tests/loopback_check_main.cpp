@@ -1,11 +1,11 @@
 // arp_front_loopback_check 的入口。命令行约定遵循 GNU：--help 与 --version 输出到 stdout 并返回 0；
 // 未知选项写到 stderr 并返回 2；检查失败返回 1。
 
-#include "check_config.h"
-#include "loopback_check.h"
-
 #include <QtCore/QCoreApplication>
 #include <QtCore/QStringList>
+
+#include "check_config.h"
+#include "loopback_check.h"
 
 namespace {
 
@@ -26,8 +26,8 @@ QString helpText()
 
 QString versionText()
 {
-    return QString::fromLatin1(arp::front::kCheckProgramName) + QStringLiteral(" ")
-        + QString::fromLatin1(arp::front::kCheckVersion) + QStringLiteral("\n");
+    return QString::fromLatin1(arp::front::kCheckProgramName) + QStringLiteral(" ") +
+           QString::fromLatin1(arp::front::kCheckVersion) + QStringLiteral("\n");
 }
 
 }  // namespace
