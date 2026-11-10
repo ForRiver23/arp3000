@@ -16,7 +16,7 @@
 ## 公开接口
 
 ```cpp
-namespace arp { class ArpDb; }
+namespace arp { namespace db { class ArpDb; } }
 namespace arp { namespace config {
 
 template <typename Row> struct ConfigRow {
@@ -40,8 +40,8 @@ struct ConfigSnapshot {
 
 class ConfigLoader {
 public:
-    bool load(arp::ArpDb &db, ConfigSnapshot *out, QString *error) const;
-    bool loadSites(arp::ArpDb &db, QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const;
+    bool load(arp::db::ArpDb &db, ConfigSnapshot *out, QString *error) const;
+    bool loadSites(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const;
     // 另有 loadBays、loadEquips、loadUnits、loadAnalogs、loadDigitals、loadControls、
     // loadPowers、loadPorts、loadSections、loadDayStores（HTDAYSTORE），签名同上。
 };
@@ -90,7 +90,7 @@ QList<const ConfigRow<arp::RTPOWER> *> powersOfUnit(const ConfigSnapshot &s, qin
 #include "arp/config/config_lookup.h"
 #include "arp_db.h"
 
-arp::ArpDb db;
+arp::db::ArpDb db;
 QString error;
 if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
     return; // error 里有原因

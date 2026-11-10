@@ -298,9 +298,9 @@ int collectRowsV2(void *userData,
 
 } // namespace
 
-const char ArpDb::kExampleIniPath[] = "qt/src/operate/db/database.ini.example";
+const char arp::db::ArpDb::kExampleIniPath[] = "qt/src/operate/db/database.ini.example";
 
-ArpDb::ArpDb()
+arp::db::ArpDb::ArpDb()
     : m_library(0)
     , m_api(0)
     , m_apiV2(0)
@@ -310,11 +310,11 @@ ArpDb::ArpDb()
     , m_loaded(false) {
 }
 
-ArpDb::~ArpDb() {
+arp::db::ArpDb::~ArpDb() {
     releaseSession();
 }
 
-void ArpDb::releaseSession() {
+void arp::db::ArpDb::releaseSession() {
     close();
     if (m_api != 0 && m_api->destroy != 0) {
         ArpDbApi *api = m_api;
@@ -329,22 +329,22 @@ void ArpDb::releaseSession() {
     m_loaded = false;
 }
 
-void ArpDb::close() {
+void arp::db::ArpDb::close() {
     if (m_api != 0 && m_connection != 0 && m_api->close != 0) {
         m_api->close(m_api, m_connection);
     }
     m_connection = 0;
 }
 
-bool ArpDb::loadConfig(const QString &iniPath, ArpDbConfig *config, QString *errorMessage) {
+bool arp::db::ArpDb::loadConfig(const QString &iniPath, ArpDbConfig *config, QString *errorMessage) {
     return parseIniFile(iniPath, config, errorMessage);
 }
 
-bool ArpDb::loadFromIni(const QString &iniPath, QString *errorMessage) {
+bool arp::db::ArpDb::loadFromIni(const QString &iniPath, QString *errorMessage) {
     return loadFromIni(iniPath, QString(), errorMessage);
 }
 
-bool ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QString *errorMessage) {
+bool arp::db::ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QString *errorMessage) {
     ArpDbConfig config;
     if (!parseIniFile(iniPath, &config, errorMessage)) {
         return false;
@@ -430,7 +430,7 @@ bool ArpDb::loadFromIni(const QString &iniPath, const QString &libraryDir, QStri
     return true;
 }
 
-bool ArpDb::open(QString *errorMessage) {
+bool arp::db::ArpDb::open(QString *errorMessage) {
     if (!m_loaded || m_api == 0 || m_api->open == 0) {
         return setError(errorMessage, QString::fromUtf8("数据库模块尚未加载"));
     }
@@ -500,11 +500,11 @@ bool ArpDb::open(QString *errorMessage) {
     return true;
 }
 
-bool ArpDb::isOpen() const {
+bool arp::db::ArpDb::isOpen() const {
     return m_connection != 0;
 }
 
-bool ArpDb::exec(const QString &sql, QString *errorMessage) {
+bool arp::db::ArpDb::exec(const QString &sql, QString *errorMessage) {
     if (!m_loaded || m_api == 0 || m_connection == 0 || m_api->exec == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
     }
@@ -530,7 +530,7 @@ bool ArpDb::exec(const QString &sql, QString *errorMessage) {
     return true;
 }
 
-bool ArpDb::execScript(const QString &path, int *statementCount, QString *errorMessage) {
+bool arp::db::ArpDb::execScript(const QString &path, int *statementCount, QString *errorMessage) {
     QStringList statements;
     if (!splitScript(path, &statements, errorMessage)) {
         return false;
@@ -548,11 +548,11 @@ bool ArpDb::execScript(const QString &path, int *statementCount, QString *errorM
     return true;
 }
 
-int ArpDb::apiVersion() const {
+int arp::db::ArpDb::apiVersion() const {
     return m_loaded ? m_apiVersion : 0;
 }
 
-bool ArpDb::execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage) {
+bool arp::db::ArpDb::execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage) {
     if (!m_loaded || m_connection == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
     }
@@ -583,7 +583,7 @@ bool ArpDb::execParams(const QString &sql, const QList<DbParam> &params, QString
     return true;
 }
 
-bool ArpDb::queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
+bool arp::db::ArpDb::queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
                       QString *errorMessage) {
     if (rows == 0) {
         return setError(errorMessage, QString::fromUtf8("结果为空指针"));
@@ -700,7 +700,7 @@ DbParam DbParam::realParam(double value) {
     return out;
 }
 
-bool ArpDb::query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage) {
+bool arp::db::ArpDb::query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage) {
     if (!m_loaded || m_api == 0 || m_connection == 0 || m_api->query == 0) {
         return setError(errorMessage, QString::fromUtf8("连接未打开"));
     }
@@ -729,31 +729,31 @@ bool ArpDb::query(const QString &sql, ArpDbRowCallback callback, void *userData,
     return true;
 }
 
-QString ArpDb::driver() const {
+QString arp::db::ArpDb::driver() const {
     return m_driver;
 }
 
-QString ArpDb::libraryName() const {
+QString arp::db::ArpDb::libraryName() const {
     return m_libraryName;
 }
 
-QString ArpDb::host() const {
+QString arp::db::ArpDb::host() const {
     return m_host;
 }
 
-int ArpDb::port() const {
+int arp::db::ArpDb::port() const {
     return m_port;
 }
 
-QString ArpDb::databaseName() const {
+QString arp::db::ArpDb::databaseName() const {
     return m_database;
 }
 
-QString ArpDb::user() const {
+QString arp::db::ArpDb::user() const {
     return m_user;
 }
 
-QString ArpDb::passwordEnv() const {
+QString arp::db::ArpDb::passwordEnv() const {
     return m_passwordEnv;
 }
 

@@ -179,7 +179,7 @@ bool decodeRow(const TableSpec<Row> &spec, const DbRow &row, ConfigRow<Row> *out
 
 /* 读一张表：按主键升序，逐行解码。版本 2 的驱动是必需的。 */
 template <typename Row>
-bool loadTable(arp::ArpDb &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>> *out,
+bool loadTable(arp::db::ArpDb &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>> *out,
                QString *error) {
     out->clear();
     const QString table = QString::fromLatin1(spec.tableName);
@@ -204,7 +204,7 @@ bool loadTable(arp::ArpDb &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>>
 
 } // namespace
 
-bool ConfigLoader::load(arp::ArpDb &db, ConfigSnapshot *out, QString *error) const {
+bool ConfigLoader::load(arp::db::ArpDb &db, ConfigSnapshot *out, QString *error) const {
     return loadSites(db, &out->sites, error)
         && loadBays(db, &out->bays, error)
         && loadEquips(db, &out->equips, error)
@@ -224,86 +224,86 @@ bool ConfigLoader::load(arp::ArpDb &db, ConfigSnapshot *out, QString *error) con
         && loadSigns(db, &out->signs, error);
 }
 
-bool ConfigLoader::loadSysInfo(arp::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
+bool ConfigLoader::loadSysInfo(arp::db::ArpDb &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
                                QString *error) const {
     return loadTable(db, sysInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadPictures(arp::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO>> *out,
+bool ConfigLoader::loadPictures(arp::db::ArpDb &db, QList<ConfigRow<arp::PICFILEINFO>> *out,
                                 QString *error) const {
     return loadTable(db, picFileInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSymbolFiles(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLFILEINFO>> *out,
+bool ConfigLoader::loadSymbolFiles(arp::db::ArpDb &db, QList<ConfigRow<arp::SYMBOLFILEINFO>> *out,
                                    QString *error) const {
     return loadTable(db, symbolFileInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSymbolGroups(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPINFO>> *out,
+bool ConfigLoader::loadSymbolGroups(arp::db::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPINFO>> *out,
                                     QString *error) const {
     return loadTable(db, symbolGrpInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSymbolPolicies(arp::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
+bool ConfigLoader::loadSymbolPolicies(arp::db::ArpDb &db, QList<ConfigRow<arp::SYMBOLGRPPOLICYINFO>> *out,
                                       QString *error) const {
     return loadTable(db, symbolGrpPolicyInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadSigns(arp::ArpDb &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const {
+bool ConfigLoader::loadSigns(arp::db::ArpDb &db, QList<ConfigRow<arp::SIGNDATA>> *out, QString *error) const {
     return loadTable(db, signDataSpec(), out, error);
 }
 
-bool ConfigLoader::loadDayStores(arp::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
+bool ConfigLoader::loadDayStores(arp::db::ArpDb &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
                                  QString *error) const {
     return loadTable(db, htDayStoreSpec(), out, error);
 }
 
-bool ConfigLoader::loadSites(arp::ArpDb &db, QList<ConfigRow<arp::CFGSITE>> *out,
+bool ConfigLoader::loadSites(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGSITE>> *out,
                              QString *error) const {
     return loadTable(db, cfgSiteSpec(), out, error);
 }
 
-bool ConfigLoader::loadBays(arp::ArpDb &db, QList<ConfigRow<arp::CFGBAY>> *out,
+bool ConfigLoader::loadBays(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGBAY>> *out,
                             QString *error) const {
     return loadTable(db, cfgBaySpec(), out, error);
 }
 
-bool ConfigLoader::loadEquips(arp::ArpDb &db, QList<ConfigRow<arp::CFGEQUIP>> *out,
+bool ConfigLoader::loadEquips(arp::db::ArpDb &db, QList<ConfigRow<arp::CFGEQUIP>> *out,
                               QString *error) const {
     return loadTable(db, cfgEquipSpec(), out, error);
 }
 
-bool ConfigLoader::loadUnits(arp::ArpDb &db, QList<ConfigRow<arp::RTUNITINFO>> *out,
+bool ConfigLoader::loadUnits(arp::db::ArpDb &db, QList<ConfigRow<arp::RTUNITINFO>> *out,
                              QString *error) const {
     return loadTable(db, rtUnitInfoSpec(), out, error);
 }
 
-bool ConfigLoader::loadAnalogs(arp::ArpDb &db, QList<ConfigRow<arp::RTANALOG>> *out,
+bool ConfigLoader::loadAnalogs(arp::db::ArpDb &db, QList<ConfigRow<arp::RTANALOG>> *out,
                                QString *error) const {
     return loadTable(db, rtAnalogSpec(), out, error);
 }
 
-bool ConfigLoader::loadDigitals(arp::ArpDb &db, QList<ConfigRow<arp::RTDIGITAL>> *out,
+bool ConfigLoader::loadDigitals(arp::db::ArpDb &db, QList<ConfigRow<arp::RTDIGITAL>> *out,
                                 QString *error) const {
     return loadTable(db, rtDigitalSpec(), out, error);
 }
 
-bool ConfigLoader::loadControls(arp::ArpDb &db, QList<ConfigRow<arp::RTCONTROL>> *out,
+bool ConfigLoader::loadControls(arp::db::ArpDb &db, QList<ConfigRow<arp::RTCONTROL>> *out,
                                 QString *error) const {
     return loadTable(db, rtControlSpec(), out, error);
 }
 
-bool ConfigLoader::loadPowers(arp::ArpDb &db, QList<ConfigRow<arp::RTPOWER>> *out,
+bool ConfigLoader::loadPowers(arp::db::ArpDb &db, QList<ConfigRow<arp::RTPOWER>> *out,
                               QString *error) const {
     return loadTable(db, rtPowerSpec(), out, error);
 }
 
-bool ConfigLoader::loadPorts(arp::ArpDb &db, QList<ConfigRow<arp::acquire::CFGCOMMPORT>> *out,
+bool ConfigLoader::loadPorts(arp::db::ArpDb &db, QList<ConfigRow<arp::acquire::CFGCOMMPORT>> *out,
                              QString *error) const {
     return loadTable(db, cfgCommPortSpec(), out, error);
 }
 
-bool ConfigLoader::loadSections(arp::ArpDb &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,
+bool ConfigLoader::loadSections(arp::db::ArpDb &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,
                                 QString *error) const {
     return loadTable(db, cfgSectionSpec(), out, error);
 }

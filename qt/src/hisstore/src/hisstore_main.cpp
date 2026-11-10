@@ -281,7 +281,7 @@ int runHisstore(const Options &options) {
         return kExitAttach;
     }
 
-    ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     if (!db.loadFromIni(options.dbConfig, &error) || !db.open(&error)) {
         logWarning(QStringLiteral("数据库不可用: %1").arg(error));

@@ -164,7 +164,7 @@ int collectRow(void *userData, int columnCount, const char *const *columnNames,
 }
 
 // 在 HTDAYSTORE_DATA 里找点 1 的最大值是 1000 的行。
-bool historyHasAnalog(arp::ArpDb &db, bool *found) {
+bool historyHasAnalog(arp::db::ArpDb &db, bool *found) {
     QList<QStringList> rows;
     QString error;
     if (!db.query(QStringLiteral("SELECT LINKID, MAXVALUE FROM HTDAYSTORE_DATA WHERE LINKID = 1"),
@@ -181,7 +181,7 @@ bool historyHasAnalog(arp::ArpDb &db, bool *found) {
 }
 
 // 执行一条 COUNT(*) 查询，返回计数；查询失败返回 -1。
-qint64 countRows(arp::ArpDb &db, const QString &sql) {
+qint64 countRows(arp::db::ArpDb &db, const QString &sql) {
     QList<QStringList> rows;
     QString error;
     if (!db.query(sql, collectRow, &rows, &error) || rows.isEmpty() || rows.at(0).isEmpty()) {
@@ -240,7 +240,7 @@ int runFlow(const Paths &paths, Tally *tally) {
     const bool written = writeText(frontIniPath, frontIni(peerA->port(), peerB->port())) &&
                          writeText(databaseIniPath, databaseIni(paths.sqlDriver, databaseFile));
     expect(tally, written, QStringLiteral("写出 front.ini 与 database.ini"));
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     int statements = 0;
     const bool built = written && db.loadFromIni(databaseIniPath, &error) && db.open(&error) &&
@@ -341,7 +341,7 @@ int runFlow(const Paths &paths, Tally *tally) {
 
     // 5. 历史库：hisstore 把断面统计进 HTDAYSTORE_DATA。
     step(QStringLiteral("核对 HTDAYSTORE_DATA 中点 1 的统计行"));
-    arp::ArpDb historyDb;
+    arp::db::ArpDb historyDb;
     const bool historyOpen =
         historyDb.loadFromIni(databaseIniPath, &error) && historyDb.open(&error);
     bool historyFound = false;

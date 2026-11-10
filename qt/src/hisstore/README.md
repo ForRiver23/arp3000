@@ -95,7 +95,7 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 
 实现：
 
-- `RelationalBackend`：经 `arp::ArpDb`，全部参数化（ABI 版本 2），日期占位符在 oracle、dameng 下是 `TO_DATE(?, ...)`。清理只删 `HTDAYSTORE` 中对应 `STOREMODE` 的 `LINKID`。
+- `RelationalBackend`：经 `arp::db::ArpDb`，全部参数化（ABI 版本 2），日期占位符在 oracle、dameng 下是 `TO_DATE(?, ...)`。清理只删 `HTDAYSTORE` 中对应 `STOREMODE` 的 `LINKID`。
 - `MemoryBackend`：进程内存，用于自检和离线试验。
 
 **时序数据库迁移要点**：新后端实现这三个操作和 `reconnect`。段的语义（段起点承接、变化点、分钟级每个时段都有点）已经在接口注释里写明，新后端必须让 `hisstore_query` 自检通过：同一套标准答案，查询结果与参考实现逐点、逐聚合按位一致。

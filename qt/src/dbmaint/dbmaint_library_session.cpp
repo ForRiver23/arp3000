@@ -8,11 +8,11 @@
 namespace arp {
 namespace dbmaint {
 
-/* 会话走 arp::ArpDb：驱动库、C ABI 和口令读取都在 arp_db 里。这里只管配置与会话生命周期。 */
+/* 会话走 arp::db::ArpDb：驱动库、C ABI 和口令读取都在 arp_db 里。这里只管配置与会话生命周期。 */
 struct LibrarySession::Data {
     QString iniPath;
     arp::ArpDbConfig config;
-    arp::ArpDb *db;
+    arp::db::ArpDb *db;
 
     Data()
         : db(0)
@@ -35,7 +35,7 @@ bool LibrarySession::loadIni(const QString &iniPath, QString *errorMessage)
 {
     close();
     arp::ArpDbConfig config;
-    if (!arp::ArpDb::loadConfig(iniPath, &config, errorMessage)) {
+    if (!arp::db::ArpDb::loadConfig(iniPath, &config, errorMessage)) {
         return false;
     }
     /* 口令只允许从 ARP_DB_PASSWORD 读，错误信息里不带变量的值。 */
@@ -67,7 +67,7 @@ bool LibrarySession::open(QString *errorMessage)
         }
         return false;
     }
-    arp::ArpDb *db = new arp::ArpDb();
+    arp::db::ArpDb *db = new arp::db::ArpDb();
     if (!db->loadFromIni(d->iniPath, errorMessage) || !db->open(errorMessage)) {
         delete db;
         return false;

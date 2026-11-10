@@ -128,7 +128,7 @@ bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
     if (ports == nullptr) {
         return false;
     }
-    ArpDb db;
+    arp::db::ArpDb db;
     if (!db.loadFromIni(m_dbIniPath, error) || !db.open(error)) {
         return false;
     }

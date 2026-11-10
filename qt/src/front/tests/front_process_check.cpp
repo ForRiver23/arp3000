@@ -196,7 +196,7 @@ bool FrontProcessCheck::writeConfig()
         << "user=\n";
     file.close();
 
-    arp::ArpDb db;
+    arp::db::ArpDb db;
     QString error;
     if (!db.loadFromIni(m_iniPath, &error) || !db.open(&error)) {
         writeErrorLine(kProcessCheckName, error);

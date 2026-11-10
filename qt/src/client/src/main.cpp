@@ -134,7 +134,7 @@ int main(int argc, char **argv)
         arp::canvas::RuntimeCatalog catalog;
         if (!dbConfig.isEmpty()) {
             /* 运行目录来自配置库；装入失败直接报错退出，不退回样例目录。 */
-            arp::ArpDb db;
+            arp::db::ArpDb db;
             QString dbError;
             if (!db.loadFromIni(dbConfig, &dbError) || !db.open(&dbError)
                 || !arp::canvas::loadRuntimeCatalog(db, &catalog, &dbError)) {

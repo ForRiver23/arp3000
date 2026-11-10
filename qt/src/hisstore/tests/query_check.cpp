@@ -484,7 +484,7 @@ bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString
     return true;
 }
 
-bool openDatabase(arp::ArpDb &db, const QString &driverPath, const QString &schemaPath,
+bool openDatabase(arp::db::ArpDb &db, const QString &driverPath, const QString &schemaPath,
                   const QString &dir, QString *error) {
     const QString iniPath = QDir(dir).filePath(QStringLiteral("query.ini"));
     const QString dbPath = QDir(dir).filePath(QStringLiteral("query.sqlite"));
@@ -535,7 +535,7 @@ int runQueryCheck(const QStringList &args) {
         if (!dir.isValid()) {
             return fail(QStringLiteral("无法创建临时目录"));
         }
-        arp::ArpDb db;
+        arp::db::ArpDb db;
         if (!openDatabase(db, driverPath, schemaPath, dir.path(), &error)) {
             return fail(QStringLiteral("建库失败: %1").arg(error));
         }

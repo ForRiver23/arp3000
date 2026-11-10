@@ -63,7 +63,7 @@ QString firstDifference(const StudioStore& left, const StudioStore& right) {
 int runChecks(const QString& iniPath, const QString& schemaPath, QString* failure) {
     QString error;
     {
-        arp::ArpDb builder;
+        arp::db::ArpDb builder;
         int statements = 0;
         if (!builder.loadFromIni(iniPath, &error) || !builder.open(&error)
             || !builder.execScript(schemaPath, &statements, &error)) {
