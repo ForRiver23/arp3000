@@ -49,7 +49,7 @@
 
 - L2-3 `arp_scada` 进程：消费实时库队列，更新断面；变位、SOE、越限、操作事件写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG` `HTOPERATIONLOG`（本地序号走 `HTLOCALID`）；遥控经命令队列。
 - L4-4 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
-- L5-3 `arp_launcher`：先总线、再实时库、再按 autostart 配置拉起其余进程，崩溃重启。
+- ✅ L5-2/L5-3 `arp_launcher`：先总线、再实时库、再按 autostart 配置拉起其余进程，崩溃重启。
 - L3-3 维护工具（dbcfg、dbmaint、studio、import）接真库。
 
 ### M4 历史与报表、主备
