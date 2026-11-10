@@ -2,13 +2,16 @@
 #define ARP_RTDB_RTDB_MNG_H
 
 #include <cstdint>
+#include <string>
 
 namespace arp {
 namespace rtdb {
 
-// rtdbmng 的进程内共享内存。
-// 遥测、遥信、SOE、命令四条队列对应 interProcessConfig.xml 的队列概念，
-// 数据放在本进程的一块内存里。容量由 open 的运行参数决定。
+// rtdbmng 实时库。两种后端，接口相同：
+//   进程内：open() 在本进程的一块内存里建库，供单进程自检和本地试验。
+//   跨进程：createShared() 由宿主进程（arp_rtdbmng）建共享段并常驻；
+//           attachShared() 由其他进程附着。段名 arp3000.<实例名>.rtdb，
+//           互斥锁是同名加 .lock 的 QSystemSemaphore。实例名不写死站名。
 //
 // 遥测点值用 RTANALOG 已有列，遥信和 SOE 点值用 RTDIGITAL 已有列：
 //   REALVALUE       值
@@ -27,7 +30,10 @@ enum WriteStatus {
     kNoSlot = 3,
     kQueueFull = 4,
     kAlreadyOpen = 5,
-    kNoMemory = 6
+    kNoMemory = 6,
+    kNoSegment = 7,    // attachShared：共享段不存在，宿主未启动或实例名不对
+    kBadLayout = 8,    // attachShared：版本、容量头或布局校验不过
+    kSystemError = 9   // 共享段或跨进程锁的系统调用失败
 };
 
 enum QueueKind {
@@ -85,18 +91,30 @@ struct CommandValue {
     double SETTINGVALUE;
 };
 
-// 整个进程共用 instance() 持有的那一块内存。
+// 整个进程共用 instance() 持有的那一个库句柄。
 class RtdbMng {
 public:
     static RtdbMng &instance();
 
     ~RtdbMng();
 
+    // 实例名只允许 1 到 64 个字符：字母、数字、下划线、连字符。
+    static bool validInstanceName(const std::string &instanceName);
+
+    // 进程内后端。
     WriteStatus open(const Capacity &capacity);
+
+    // 跨进程后端。宿主调用一次：建段、写布局头、建锁。
+    WriteStatus createShared(const std::string &instanceName, const Capacity &capacity);
+    // 其他进程调用：只附着已有段，校验版本、容量头和布局，不创建。
+    WriteStatus attachShared(const std::string &instanceName);
+
+    // 释放本进程的映射。宿主释放后，段在最后一个附着者分离时由系统回收。
     void close();
     bool isOpen() const;
+    bool isShared() const;
 
-    // open 之后是共享内存字节数，close 之后为 0。
+    // open、createShared、attachShared 成功后是共享内存字节数，close 之后为 0。
     std::uint32_t sharedBytes() const;
 
     // 写入遥测断面，并压入遥测队列。
@@ -129,7 +147,7 @@ private:
     RtdbMng(const RtdbMng &) = delete;
     RtdbMng &operator=(const RtdbMng &) = delete;
 
-    // 调用方须已持有互斥量。
+    // 调用方须已持有互斥量（跨进程后端还须持有跨进程锁）。
     bool usable() const;
 
     struct Impl;

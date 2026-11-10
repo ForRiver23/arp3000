@@ -1,11 +1,16 @@
 #include "arp/rtdb/rtdb_mng.h"
 
-#include <cstring>
-#include <new>
-#include <type_traits>
-
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSharedMemory>
+#include <QString>
+#include <QSystemSemaphore>
+
+#include <cstddef>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <type_traits>
 
 namespace arp {
 namespace rtdb {
@@ -13,13 +18,22 @@ namespace {
 
 const std::uint32_t kMagic = 0x52544442u;
 const std::uint32_t kVersion = 1u;
+const std::size_t kMaxInstanceName = 64;
 
+// 固定布局的头。进程内块和共享段用同一份布局。
+// 容量头记录断面槽数和四条队列深度。附着方据此重算布局，
+// 再与头里记录的偏移和总长逐项比对，不一致就拒绝附着。
 struct ShmHeader {
     std::uint32_t magic;
     std::uint32_t version;
+    std::uint32_t headerBytes;
     std::uint32_t totalBytes;
     std::uint32_t analogCapacity;
     std::uint32_t digitalCapacity;
+    std::uint32_t ycCapacity;
+    std::uint32_t yxCapacity;
+    std::uint32_t soeCapacity;
+    std::uint32_t commandCapacity;
     std::uint32_t analogCount;
     std::uint32_t digitalCount;
     std::uint32_t analogOffset;
@@ -28,7 +42,7 @@ struct ShmHeader {
     std::uint32_t yxOffset;
     std::uint32_t soeOffset;
     std::uint32_t cmdOffset;
-    std::uint32_t reserved;
+    std::uint32_t reserved[2];
 };
 
 struct QueueHeader {
@@ -68,7 +82,7 @@ struct Layout {
 
 static_assert(std::is_trivial<ShmHeader>::value, "ShmHeader");
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) % 8 == 0, "ShmHeader size");
+static_assert(sizeof(ShmHeader) == 80, "ShmHeader size is part of the layout");
 static_assert(std::is_trivial<QueueHeader>::value, "QueueHeader");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(std::is_trivial<AnalogValue>::value, "AnalogValue");
@@ -164,19 +178,19 @@ std::uint32_t slotIndex(std::int64_t id, std::uint32_t capacity)
 
 // 无删除。遇到空槽即可确定主键不在表中。
 template <typename Slot, typename Bare = typename std::remove_const<Slot>::type>
-Slot *probe(Slot *slots,
+Slot *probe(Slot *table,
             std::uint32_t capacity,
             std::int64_t id,
             std::int64_t Bare::*key,
             bool *found)
 {
     *found = false;
-    if (capacity == 0 || slots == nullptr) {
+    if (capacity == 0 || table == nullptr) {
         return nullptr;
     }
     std::uint32_t index = slotIndex(id, capacity);
     for (std::uint32_t n = 0; n < capacity; ++n) {
-        Slot *slot = &slots[index];
+        Slot *slot = &table[index];
         if (slot->occupied == 0) {
             return slot;
         }
@@ -287,7 +301,7 @@ void initQueue(unsigned char *base, std::uint32_t offset, int capacity)
 int depthOf(unsigned char *block, QueueKind kind)
 {
     const ShmHeader *header = shmHeader(block);
-    std::uint32_t offset = 0;
+    std::uint32_t offset = header->ycOffset;
     switch (kind) {
     case kQueueYc:
         offset = header->ycOffset;
@@ -302,21 +316,23 @@ int depthOf(unsigned char *block, QueueKind kind)
         offset = header->cmdOffset;
         break;
     }
-    if (offset == 0 && kind != kQueueYc && kind != kQueueYx && kind != kQueueSoe
-        && kind != kQueueCommand) {
-        return 0;
-    }
     return static_cast<int>(queueAt(block, offset)->count);
 }
 
+// 按布局写入头并清空队列。调用方须已持有锁，且整块已清零。
 void publish(unsigned char *block, const Capacity &capacity, const Layout &layout)
 {
     ShmHeader *header = shmHeader(block);
     header->magic = kMagic;
     header->version = kVersion;
+    header->headerBytes = static_cast<std::uint32_t>(sizeof(ShmHeader));
     header->totalBytes = layout.total;
     header->analogCapacity = static_cast<std::uint32_t>(capacity.analogPoints);
     header->digitalCapacity = static_cast<std::uint32_t>(capacity.digitalPoints);
+    header->ycCapacity = static_cast<std::uint32_t>(capacity.ycQueue);
+    header->yxCapacity = static_cast<std::uint32_t>(capacity.yxQueue);
+    header->soeCapacity = static_cast<std::uint32_t>(capacity.soeQueue);
+    header->commandCapacity = static_cast<std::uint32_t>(capacity.commandQueue);
     header->analogCount = 0;
     header->digitalCount = 0;
     header->analogOffset = layout.analogOffset;
@@ -325,11 +341,91 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->yxOffset = layout.yxOffset;
     header->soeOffset = layout.soeOffset;
     header->cmdOffset = layout.cmdOffset;
-    header->reserved = 0;
+    header->reserved[0] = 0;
+    header->reserved[1] = 0;
     initQueue(block, layout.ycOffset, capacity.ycQueue);
     initQueue(block, layout.yxOffset, capacity.yxQueue);
     initQueue(block, layout.soeOffset, capacity.soeQueue);
     initQueue(block, layout.cmdOffset, capacity.commandQueue);
+}
+
+bool fitsInt(std::uint32_t value)
+{
+    return value <= static_cast<std::uint32_t>(std::numeric_limits<int>::max());
+}
+
+// 容量头重算出的布局必须与头里记录的总长、偏移一致，已占用槽数不能超过槽数。
+bool layoutMatches(const ShmHeader *header)
+{
+    if (!fitsInt(header->analogCapacity) || !fitsInt(header->digitalCapacity)
+        || !fitsInt(header->ycCapacity) || !fitsInt(header->yxCapacity)
+        || !fitsInt(header->soeCapacity) || !fitsInt(header->commandCapacity)) {
+        return false;
+    }
+    Capacity capacity;
+    capacity.analogPoints = static_cast<int>(header->analogCapacity);
+    capacity.digitalPoints = static_cast<int>(header->digitalCapacity);
+    capacity.ycQueue = static_cast<int>(header->ycCapacity);
+    capacity.yxQueue = static_cast<int>(header->yxCapacity);
+    capacity.soeQueue = static_cast<int>(header->soeCapacity);
+    capacity.commandQueue = static_cast<int>(header->commandCapacity);
+    Layout expected;
+    std::memset(&expected, 0, sizeof(expected));
+    if (!plan(capacity, &expected)) {
+        return false;
+    }
+    if (expected.total != header->totalBytes
+        || expected.analogOffset != header->analogOffset
+        || expected.digitalOffset != header->digitalOffset
+        || expected.ycOffset != header->ycOffset
+        || expected.yxOffset != header->yxOffset
+        || expected.soeOffset != header->soeOffset
+        || expected.cmdOffset != header->cmdOffset) {
+        return false;
+    }
+    return header->analogCount <= header->analogCapacity
+        && header->digitalCount <= header->digitalCapacity;
+}
+
+// 四条队列头的容量要与容量头一致，计数和读写指针都要在范围内。
+bool queuesMatch(unsigned char *block, const ShmHeader *header)
+{
+    const std::uint32_t offsets[4] = {
+        header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset
+    };
+    const std::uint32_t capacities[4] = {
+        header->ycCapacity, header->yxCapacity, header->soeCapacity, header->commandCapacity
+    };
+    for (int i = 0; i < 4; ++i) {
+        const QueueHeader *queue = queueAt(block, offsets[i]);
+        if (queue->capacity != capacities[i] || queue->count > queue->capacity) {
+            return false;
+        }
+        if (queue->capacity != 0
+            && (queue->head >= queue->capacity || queue->tail >= queue->capacity)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 附着时的头校验。mappedBytes 是段的实际大小。调用方须已持有跨进程锁。
+// 版本、魔数、头长、布局和队列头都要对得上，否则拒绝附着。
+bool headerUsable(unsigned char *block, std::uint64_t mappedBytes)
+{
+    if (block == nullptr || mappedBytes < sizeof(ShmHeader)) {
+        return false;
+    }
+    const ShmHeader *header = shmHeader(block);
+    if (header->magic != kMagic
+        || header->version != kVersion
+        || header->headerBytes != sizeof(ShmHeader)) {
+        return false;
+    }
+    if (header->totalBytes < sizeof(ShmHeader) || header->totalBytes > mappedBytes) {
+        return false;
+    }
+    return layoutMatches(header) && queuesMatch(block, header);
 }
 
 void loadAnalog(const AnalogSlot *slot, AnalogValue *out)
@@ -348,13 +444,56 @@ void loadDigital(const DigitalSlot *slot, DigitalValue *out)
     out->CURRENTTIMETAG = slot->CURRENTTIMETAG;
 }
 
+// 跨进程共享段名与锁名。段名 arp3000.<实例名>.rtdb，锁名在其后加 .lock。
+QString segmentName(const std::string &instanceName)
+{
+    return QStringLiteral("arp3000.") + QString::fromStdString(instanceName)
+        + QStringLiteral(".rtdb");
+}
+
 } // namespace
 
 struct RtdbMng::Impl {
+    // 每次访问前后的守卫：先进程内 QMutex，共享后端再持有跨进程锁。
+    // 锁获取失败时 held() 为 false，调用方直接返回错误，不碰共享数据。
+    class Access {
+    public:
+        explicit Access(Impl *impl)
+            : m_impl(impl)
+            , m_held(false)
+        {
+            m_impl->mutex.lock();
+            m_held = (m_impl->lock == nullptr) || m_impl->lock->acquire();
+        }
+
+        ~Access()
+        {
+            if (m_held && m_impl->lock != nullptr) {
+                m_impl->lock->release();
+            }
+            m_impl->mutex.unlock();
+        }
+
+        bool held() const
+        {
+            return m_held;
+        }
+
+    private:
+        Access(const Access &) = delete;
+        Access &operator=(const Access &) = delete;
+
+        Impl *m_impl;
+        bool m_held;
+    };
+
     Impl()
-        : block(nullptr)
+        : mutex()
+        , block(nullptr)
         , bytes(0)
         , open(false)
+        , shared(false)
+        , lock(nullptr)
     {
     }
 
@@ -363,19 +502,29 @@ struct RtdbMng::Impl {
         release();
     }
 
+    // 释放本进程持有的块或映射。调用方须已持有 mutex。
     void release()
     {
-        unsigned char *old = block;
+        if (shared) {
+            segment.detach();
+            delete lock;
+            lock = nullptr;
+        } else {
+            delete [] block;
+        }
         block = nullptr;
         bytes = 0;
         open = false;
-        delete [] old;
+        shared = false;
     }
 
     QMutex mutex;
     unsigned char *block;
     std::uint32_t bytes;
     bool open;
+    bool shared;
+    QSharedMemory segment;
+    QSystemSemaphore *lock;
 };
 
 RtdbMng &RtdbMng::instance()
@@ -393,6 +542,22 @@ RtdbMng::~RtdbMng()
 {
     delete impl_;
     impl_ = nullptr;
+}
+
+bool RtdbMng::validInstanceName(const std::string &instanceName)
+{
+    if (instanceName.empty() || instanceName.size() > kMaxInstanceName) {
+        return false;
+    }
+    for (std::size_t i = 0; i < instanceName.size(); ++i) {
+        const char c = instanceName[i];
+        const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool digit = (c >= '0' && c <= '9');
+        if (!letter && !digit && c != '_' && c != '-') {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool RtdbMng::usable() const
@@ -424,6 +589,105 @@ WriteStatus RtdbMng::open(const Capacity &capacity)
     impl_->block = block;
     impl_->bytes = layout.total;
     impl_->open = true;
+    impl_->shared = false;
+    return kOk;
+}
+
+WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacity &capacity)
+{
+    if (!validInstanceName(instanceName)) {
+        return kBadArgument;
+    }
+    Layout layout;
+    std::memset(&layout, 0, sizeof(layout));
+    if (!plan(capacity, &layout)
+        || !fitsInt(layout.total)) {
+        return kBadArgument;
+    }
+    const QString name = segmentName(instanceName);
+    // 锁在段创建之前就绪。创建段、清零、写头都在锁内完成，
+    // 附着方拿到锁时要么看不到段，要么看到写完的头。
+    QSystemSemaphore *lock = new (std::nothrow)
+        QSystemSemaphore(name + QStringLiteral(".lock"), 1);
+    if (lock == nullptr) {
+        return kNoMemory;
+    }
+    QMutexLocker locker(&impl_->mutex);
+    if (impl_->open) {
+        delete lock;
+        return kAlreadyOpen;
+    }
+    if (!lock->acquire()) {
+        delete lock;
+        return kSystemError;
+    }
+    impl_->segment.setKey(name);
+    if (!impl_->segment.create(static_cast<int>(layout.total))) {
+        const bool exists = impl_->segment.error() == QSharedMemory::AlreadyExists;
+        lock->release();
+        delete lock;
+        return exists ? kAlreadyOpen : kSystemError;
+    }
+    unsigned char *block = static_cast<unsigned char *>(impl_->segment.data());
+    if (block == nullptr) {
+        impl_->segment.detach();
+        lock->release();
+        delete lock;
+        return kSystemError;
+    }
+    std::memset(block, 0, layout.total);
+    publish(block, capacity, layout);
+    lock->release();
+    impl_->block = block;
+    impl_->bytes = layout.total;
+    impl_->open = true;
+    impl_->shared = true;
+    impl_->lock = lock;
+    return kOk;
+}
+
+WriteStatus RtdbMng::attachShared(const std::string &instanceName)
+{
+    if (!validInstanceName(instanceName)) {
+        return kBadArgument;
+    }
+    const QString name = segmentName(instanceName);
+    QMutexLocker locker(&impl_->mutex);
+    if (impl_->open) {
+        return kAlreadyOpen;
+    }
+    impl_->segment.setKey(name);
+    if (!impl_->segment.attach()) {
+        const bool missing = impl_->segment.error() == QSharedMemory::NotFound;
+        return missing ? kNoSegment : kSystemError;
+    }
+    QSystemSemaphore *lock = new (std::nothrow)
+        QSystemSemaphore(name + QStringLiteral(".lock"), 1);
+    if (lock == nullptr) {
+        impl_->segment.detach();
+        return kNoMemory;
+    }
+    if (!lock->acquire()) {
+        impl_->segment.detach();
+        delete lock;
+        return kSystemError;
+    }
+    unsigned char *block = static_cast<unsigned char *>(impl_->segment.data());
+    const int size = impl_->segment.size();
+    const std::uint64_t mapped = size > 0 ? static_cast<std::uint64_t>(size) : 0;
+    const bool valid = headerUsable(block, mapped);
+    const std::uint32_t total = valid ? shmHeader(block)->totalBytes : 0;
+    lock->release();
+    if (!valid) {
+        impl_->segment.detach();
+        delete lock;
+        return kBadLayout;
+    }
+    impl_->block = block;
+    impl_->bytes = total;
+    impl_->open = true;
+    impl_->shared = true;
+    impl_->lock = lock;
     return kOk;
 }
 
@@ -435,14 +699,26 @@ void RtdbMng::close()
 
 bool RtdbMng::isOpen() const
 {
-    QMutexLocker locker(&impl_->mutex);
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return false;
+    }
     return usable();
+}
+
+bool RtdbMng::isShared() const
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return false;
+    }
+    return impl_->shared && usable();
 }
 
 std::uint32_t RtdbMng::sharedBytes() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return 0;
     }
     return impl_->bytes;
@@ -450,7 +726,10 @@ std::uint32_t RtdbMng::sharedBytes() const
 
 WriteStatus RtdbMng::writeYc(const AnalogValue &value)
 {
-    QMutexLocker locker(&impl_->mutex);
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
     if (!usable()) {
         return kNotOpen;
     }
@@ -484,7 +763,10 @@ WriteStatus RtdbMng::writeYc(const AnalogValue &value)
 
 WriteStatus RtdbMng::writeYx(const DigitalValue &value)
 {
-    QMutexLocker locker(&impl_->mutex);
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
     if (!usable()) {
         return kNotOpen;
     }
@@ -517,7 +799,10 @@ WriteStatus RtdbMng::writeYx(const DigitalValue &value)
 
 WriteStatus RtdbMng::writeSoe(const SoeValue &value)
 {
-    QMutexLocker locker(&impl_->mutex);
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
     if (!usable()) {
         return kNotOpen;
     }
@@ -532,7 +817,10 @@ WriteStatus RtdbMng::writeSoe(const SoeValue &value)
 
 WriteStatus RtdbMng::writeCommand(const CommandValue &value)
 {
-    QMutexLocker locker(&impl_->mutex);
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
     if (!usable()) {
         return kNotOpen;
     }
@@ -550,8 +838,8 @@ bool RtdbMng::readYc(std::int64_t ycSignalId, AnalogValue *out) const
     if (out == nullptr) {
         return false;
     }
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return false;
     }
     ShmHeader *header = shmHeader(impl_->block);
@@ -573,8 +861,8 @@ bool RtdbMng::readYx(std::int64_t yxSignalId, DigitalValue *out) const
     if (out == nullptr) {
         return false;
     }
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return false;
     }
     ShmHeader *header = shmHeader(impl_->block);
@@ -593,8 +881,8 @@ bool RtdbMng::readYx(std::int64_t yxSignalId, DigitalValue *out) const
 
 bool RtdbMng::popYc(AnalogValue *out)
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return false;
     }
     return queuePop<AnalogValue>(impl_->block, shmHeader(impl_->block)->ycOffset, out);
@@ -602,8 +890,8 @@ bool RtdbMng::popYc(AnalogValue *out)
 
 bool RtdbMng::popYx(DigitalValue *out)
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return false;
     }
     return queuePop<DigitalValue>(impl_->block, shmHeader(impl_->block)->yxOffset, out);
@@ -611,8 +899,8 @@ bool RtdbMng::popYx(DigitalValue *out)
 
 bool RtdbMng::popSoe(SoeValue *out)
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return false;
     }
     return queuePop<SoeValue>(impl_->block, shmHeader(impl_->block)->soeOffset, out);
@@ -620,8 +908,8 @@ bool RtdbMng::popSoe(SoeValue *out)
 
 bool RtdbMng::popCommand(CommandValue *out)
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return false;
     }
     return queuePop<CommandValue>(impl_->block, shmHeader(impl_->block)->cmdOffset, out);
@@ -629,8 +917,8 @@ bool RtdbMng::popCommand(CommandValue *out)
 
 int RtdbMng::queueCount(QueueKind kind) const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return 0;
     }
     return depthOf(impl_->block, kind);
@@ -638,44 +926,28 @@ int RtdbMng::queueCount(QueueKind kind) const
 
 int RtdbMng::ycCount() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
-        return 0;
-    }
-    return depthOf(impl_->block, kQueueYc);
+    return queueCount(kQueueYc);
 }
 
 int RtdbMng::yxCount() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
-        return 0;
-    }
-    return depthOf(impl_->block, kQueueYx);
+    return queueCount(kQueueYx);
 }
 
 int RtdbMng::soeCount() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
-        return 0;
-    }
-    return depthOf(impl_->block, kQueueSoe);
+    return queueCount(kQueueSoe);
 }
 
 int RtdbMng::commandCount() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
-        return 0;
-    }
-    return depthOf(impl_->block, kQueueCommand);
+    return queueCount(kQueueCommand);
 }
 
 int RtdbMng::analogCount() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return 0;
     }
     return static_cast<int>(shmHeader(impl_->block)->analogCount);
@@ -683,8 +955,8 @@ int RtdbMng::analogCount() const
 
 int RtdbMng::digitalCount() const
 {
-    QMutexLocker locker(&impl_->mutex);
-    if (!usable()) {
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
         return 0;
     }
     return static_cast<int>(shmHeader(impl_->block)->digitalCount);

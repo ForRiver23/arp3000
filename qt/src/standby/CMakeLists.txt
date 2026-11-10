@@ -36,24 +36,27 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(arp_standby PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
 endif()
 
-add_executable(arp_standby_selftest
-    standby_selftest.cpp
-)
+# 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_standby_selftest_check
+        standby_selftest.cpp
+    )
 
-target_link_libraries(arp_standby_selftest
-    PRIVATE
-        arp_standby
-)
+    target_link_libraries(arp_standby_selftest_check
+        PRIVATE
+            arp_standby
+    )
 
-set_target_properties(arp_standby_selftest PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+    set_target_properties(arp_standby_selftest_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(arp_standby_selftest PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(arp_standby_selftest_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
+    endif()
+
+    enable_testing()
+    add_test(NAME standby_selftest COMMAND arp_standby_selftest_check)
 endif()
-
-enable_testing()
-add_test(NAME arp_standby_selftest COMMAND arp_standby_selftest)
