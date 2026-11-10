@@ -28,8 +28,8 @@ PeerServer::PeerServer(Kind kind, QObject* parent)
       m_modbusTcp(nullptr),
       m_rx(),
       m_bytesReceived(0),
-      m_framesSent(0),
-      m_silent(false)
+      m_silent(false),
+      m_framesSent(0)
 {
     connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
 }

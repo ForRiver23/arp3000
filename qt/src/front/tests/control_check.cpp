@@ -156,8 +156,8 @@ bool runCheck()
         writeErrorLine(kControlCheckName, error);
         return false;
     }
-    const int up = static_cast<int>(protocol::LinkStateUp);
-    if (!pumpUntil([&channel, up]() { return channel.linkState() == up; }, kLinkWaitMs)) {
+    if (!pumpUntil([&channel]() { return channel.linkState() == static_cast<int>(protocol::LinkStateUp); },
+                   kLinkWaitMs)) {
         writeErrorLine(kControlCheckName, QStringLiteral("链路没有建立"));
         return false;
     }
