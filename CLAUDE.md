@@ -12,6 +12,24 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 - **不写本机路径**进仓库。本机路径只通过环境变量给（见下）。
 - 跨平台：Windows MSVC 与 Linux g++ 都要能编。GCC 专用警告参数用 `"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>"` 这样的生成器表达式；不要用 `gmtime_r`、`__attribute__` 这类单平台接口而不加分支。
 
+## 编码原则与参考规范
+
+三大原则：**可读性、一致性、可维护性**。规则冲突时的优先级：与所在模块现有写法一致 > 本文件 > 外部规范。
+
+- **基线是 Google C++ Style Guide**：头文件自包含、守卫、include 顺序、能前置声明就不 include；单参数构造函数写 `explicit`，覆盖写 `override`，禁止拷贝写 `= delete`；用 `nullptr`，不用宏常量；整数宽度要对得上数据库列时用 `qint64`/`<cstdint>`；不让异常跨过模块边界；函数过长（约 40 行以上）先考虑拆分。
+- **有意偏离 Google 的地方**（因为整套代码基于 Qt，与 Qt API 保持一致）：函数和方法用 `camelCase`，成员变量用 `m_camelCase`，缩进 4 空格，行宽 100，允许 Qt 容器、`QString`、信号槽。
+- **命令行程序遵循 GNU Coding Standards 的约定**：产品程序和自检程序都支持 `--help`（输出到 stdout，返回 0）和 `--version`；长选项写成 `--xxx-yyy`；错误信息写到 stderr，格式为 `程序名: 内容`，有文件位置时为 `程序名: 文件:行: 内容`；成功返回 0，失败返回非 0。
+- **格式化**：仓库根的 `.clang-format`（基于 Google，按上面的偏离调整）。只格式化自己改动的行（`git clang-format`），不整文件重排别人的代码。
+
+## 字符编码
+
+- 源码、脚本、SQL、文档、`.ts`：**UTF-8 无 BOM、LF 换行**（`.bat` 用 CRLF）。目前仓库的文本文件全部满足，保持住。
+- 程序内部文本一律 UTF-8：Qt 代码用 `QString`，与字节互转只用 `QString::fromUtf8` / `toUtf8`；非 Qt 代码（C ABI、纯 C++ 库）用 `std::string` 装 UTF-8。
+- 跨平台转换**只在系统边界做，并且只走一个公共工具**：`arp_core` 的 `arp/core/text.h`。它用 C++11 标准库 `<codecvt>`/`<locale>` 的 `std::wstring_convert` 做 UTF-8 与宽字符互转（Windows 上 `wchar_t` 是 UTF-16，用 `codecvt_utf8_utf16<wchar_t>`；Linux 上是 UTF-32，用 `codecvt_utf8<wchar_t>`），并负责把 Windows 控制台输出设成 UTF-8。
+- 其他地方不要用 `fromLocal8Bit` / `toLocal8Bit`、`QTextCodec::setCodecForLocale`、`MultiByteToWideChar`。命令行参数在 Qt 程序里用 `QCoreApplication::arguments()`。
+- Qt 5 的 `QTextStream` 缺省按本地编码（中文 Windows 上是 GBK），读写文本文件和控制台输出时必须 `setCodec("UTF-8")`。
+- 数据库连接字符集用 UTF-8（MySQL `utf8mb4`；Oracle、达梦按驱动设 UTF-8 客户端字符集）；C ABI 上的文本是 UTF-8（`arp_db_api.h` 已规定）。
+
 ## 代码结构与命名规范
 
 验收按这一节逐条检查。新写和改动的代码必须符合；旧代码里不符合的，等本分道的「规范化整理」任务统一改，不要在功能任务里顺手大面积改名。
