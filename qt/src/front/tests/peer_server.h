@@ -2,6 +2,7 @@
 #define ARP_FRONT_PEER_SERVER_H
 
 #include <QtCore/QByteArray>
+#include <QtCore/QDateTime>
 #include <QtCore/QObject>
 
 class QTcpServer;
@@ -12,8 +13,8 @@ namespace protocol {
 namespace test {
 class Iec104SimPeer;
 class ModbusSimPeer;
-}
-}
+}  // namespace test
+}  // namespace protocol
 
 namespace front {
 
@@ -22,16 +23,20 @@ namespace front {
 class PeerServer : public QObject {
     Q_OBJECT
 public:
-    enum class Kind {
-        Iec104,
-        ModbusTcp
-    };
+    enum class Kind { Iec104, ModbusTcp };
 
     PeerServer(Kind kind, QObject* parent = nullptr);
     virtual ~PeerServer();
 
     bool listen();
     quint16 port() const;
+    // 关闭监听并断开当前连接。用于模拟一侧网络断开。
+    void closeServer();
+    // IEC 104 对端自发一条带时标的单点变位（COT 3）。没有连接或不是 IEC 104 时返回 false。
+    bool sendSinglePointTime(quint32 pointId, bool on, const QDateTime& time);
+    // 收到的字节数与发出的帧数，用来判断数据从哪一侧走。
+    qint64 bytesReceived() const;
+    int framesSent() const;
 
 private slots:
     void onNewConnection();
@@ -42,6 +47,7 @@ private:
     void answerIec104(const QByteArray& bytes);
     void answerModbusTcp(const QByteArray& bytes);
     void deletePeer();
+    void writeFrame(const QByteArray& frame);
 
     Kind m_kind;
     QTcpServer* m_server;
@@ -49,6 +55,8 @@ private:
     protocol::test::Iec104SimPeer* m_iec104;
     protocol::test::ModbusSimPeer* m_modbusTcp;
     QByteArray m_rx;
+    qint64 m_bytesReceived;
+    int m_framesSent;
 };
 
 }  // namespace front

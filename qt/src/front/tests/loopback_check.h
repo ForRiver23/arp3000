@@ -1,18 +1,18 @@
 #ifndef ARP_FRONT_LOOPBACK_CHECK_H
 #define ARP_FRONT_LOOPBACK_CHECK_H
 
-#include "arp/protocol/iec104_session.h"
-
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
 
+#include "arp/protocol/iec104_session.h"
+
 namespace arp {
 namespace protocol {
 class ModbusTcpSession;
 struct ModbusMessage;
-}
+}  // namespace protocol
 
 namespace front {
 
@@ -42,17 +42,10 @@ private slots:
     void onModbusNext();
     void onAllDone();
     void onSessionError(int error);
-    void onTransportError(const QString& text);
+    void onTransportError(int netSide, const QString& text);
 
 private:
-    enum class Stage {
-        IecWaitEnd,
-        IecVerify,
-        ModbusHolding,
-        ModbusInput,
-        Done,
-        Failed
-    };
+    enum class Stage { IecWaitEnd, IecVerify, ModbusHolding, ModbusInput, Done, Failed };
 
     void configureLinks();
     void fail(const QString& reason);

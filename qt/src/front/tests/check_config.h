@@ -1,11 +1,11 @@
 #ifndef ARP_FRONT_CHECK_CONFIG_H
 #define ARP_FRONT_CHECK_CONFIG_H
 
-#include "arp/protocol/port_link.h"
-#include "arp/protocol/types.h"
-
 #include <QtCore/QString>
 #include <QtGlobal>
+
+#include "arp/protocol/port_link.h"
+#include "arp/protocol/types.h"
 
 namespace arp {
 namespace front {
@@ -34,6 +34,8 @@ protocol::CommPortLink checkPortFor(quint16 serverPort, qint64 protocolId);
 void writeStdout(const QString& text);
 // 错误信息写到 stderr，格式为「程序名: 内容」。
 void writeStderrLine(const QString& text);
+// 同上，程序名由调用方给。
+void writeErrorLine(const char* program, const QString& text);
 
 }  // namespace front
 }  // namespace arp

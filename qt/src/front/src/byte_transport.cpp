@@ -3,15 +3,9 @@
 namespace arp {
 namespace front {
 
-ByteTransport::ByteTransport(QObject* parent)
-    : QObject(parent)
-    , m_errorText()
-{
-}
+ByteTransport::ByteTransport(QObject* parent) : QObject(parent), m_errorText() {}
 
-ByteTransport::~ByteTransport()
-{
-}
+ByteTransport::~ByteTransport() {}
 
 QString ByteTransport::errorText() const
 {

@@ -70,27 +70,27 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_compile_options(arp_protocol_sim_peer PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
 
-    add_executable(arp_protocol_roundtrip tests/roundtrip.cpp)
-    target_link_libraries(arp_protocol_roundtrip PRIVATE arp_protocol)
-    set_target_properties(arp_protocol_roundtrip PROPERTIES
+    add_executable(arp_protocol_roundtrip_check tests/roundtrip.cpp)
+    target_link_libraries(arp_protocol_roundtrip_check PRIVATE arp_protocol)
+    set_target_properties(arp_protocol_roundtrip_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(arp_protocol_roundtrip PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+        target_compile_options(arp_protocol_roundtrip_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
-    add_test(NAME protocol_roundtrip COMMAND arp_protocol_roundtrip)
+    add_test(NAME protocol_roundtrip COMMAND arp_protocol_roundtrip_check)
 
-    add_executable(arp_protocol_sim_smoke tests/sim_smoke.cpp)
-    target_link_libraries(arp_protocol_sim_smoke PRIVATE arp_protocol arp_protocol_sim_peer)
-    set_target_properties(arp_protocol_sim_smoke PROPERTIES
+    add_executable(arp_protocol_sim_check tests/sim_smoke.cpp)
+    target_link_libraries(arp_protocol_sim_check PRIVATE arp_protocol arp_protocol_sim_peer)
+    set_target_properties(arp_protocol_sim_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(arp_protocol_sim_smoke PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+        target_compile_options(arp_protocol_sim_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
-    add_test(NAME protocol_sim_smoke COMMAND arp_protocol_sim_smoke)
+    add_test(NAME protocol_sim COMMAND arp_protocol_sim_check)
 endif()

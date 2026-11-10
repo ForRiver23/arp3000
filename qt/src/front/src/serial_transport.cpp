@@ -9,14 +9,14 @@ namespace {
 QSerialPort::DataBits dataBitsOf(int bits)
 {
     switch (bits) {
-    case 5:
-        return QSerialPort::Data5;
-    case 6:
-        return QSerialPort::Data6;
-    case 7:
-        return QSerialPort::Data7;
-    default:
-        return QSerialPort::Data8;
+        case 5:
+            return QSerialPort::Data5;
+        case 6:
+            return QSerialPort::Data6;
+        case 7:
+            return QSerialPort::Data7;
+        default:
+            return QSerialPort::Data8;
     }
 }
 
@@ -29,14 +29,11 @@ QSerialPort::StopBits stopBitsOf(int bits)
 }  // namespace
 
 SerialTransport::SerialTransport(QObject* parent)
-    : ByteTransport(parent)
-    , m_port(new QSerialPort(this))
-    , m_device()
-    , m_link()
+    : ByteTransport(parent), m_port(new QSerialPort(this)), m_device(), m_link()
 {
     connect(m_port, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
-    connect(m_port, SIGNAL(error(QSerialPort::SerialPortError)),
-            this, SLOT(onError(QSerialPort::SerialPortError)));
+    connect(m_port, SIGNAL(error(QSerialPort::SerialPortError)), this,
+            SLOT(onError(QSerialPort::SerialPortError)));
 }
 
 SerialTransport::~SerialTransport()
@@ -82,18 +79,18 @@ void SerialTransport::open()
 
     QSerialPort::Parity parity = QSerialPort::NoParity;
     switch (protocol::serialParity(m_link)) {
-    case protocol::SerialParityNone:
-        parity = QSerialPort::NoParity;
-        break;
-    case protocol::SerialParityOdd:
-        parity = QSerialPort::OddParity;
-        break;
-    case protocol::SerialParityEven:
-        parity = QSerialPort::EvenParity;
-        break;
-    default:
-        setErrorText(tr("串口校验取值不认识，拒绝打开"));
-        return;
+        case protocol::SerialParityNone:
+            parity = QSerialPort::NoParity;
+            break;
+        case protocol::SerialParityOdd:
+            parity = QSerialPort::OddParity;
+            break;
+        case protocol::SerialParityEven:
+            parity = QSerialPort::EvenParity;
+            break;
+        default:
+            setErrorText(tr("串口校验取值不认识，拒绝打开"));
+            return;
     }
 
     m_port->setPortName(m_device);

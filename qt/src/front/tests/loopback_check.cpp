@@ -1,15 +1,14 @@
 #include "loopback_check.h"
 
+#include <QtCore/QCoreApplication>
+
 #include "arp/front/iec104_front_driver.h"
 #include "arp/front/modbus_tcp_front_driver.h"
 #include "arp/front/tcp_client_transport.h"
 #include "arp/protocol/modbus_rtu_session.h"
+#include "arp/protocol/modbus_tcp_session.h"
 #include "check_config.h"
 #include "peer_server.h"
-
-#include "arp/protocol/modbus_tcp_session.h"
-
-#include <QtCore/QCoreApplication>
 
 namespace arp {
 namespace front {
@@ -47,35 +46,37 @@ const protocol::Iec104Apdu* findIec104(const QVector<protocol::Iec104Apdu>& apdu
 }  // namespace
 
 LoopbackCheck::LoopbackCheck(QObject* parent)
-    : QObject(parent)
-    , m_iecPeer(new PeerServer(PeerServer::Kind::Iec104, this))
-    , m_modbusPeer(new PeerServer(PeerServer::Kind::ModbusTcp, this))
-    , m_iecSession(new protocol::Iec104Session(iec104CheckName()))
-    , m_modbusSession(new protocol::ModbusTcpSession(modbusTcpCheckName()))
-    , m_iecTransport(new TcpClientTransport(this))
-    , m_modbusTransport(new TcpClientTransport(this))
-    , m_iecDriver(new Iec104FrontDriver(m_iecSession, m_iecTransport, this))
-    , m_modbusDriver(new ModbusTcpFrontDriver(m_modbusSession, m_modbusTransport, this))
-    , m_timeout()
-    , m_stage(Stage::IecWaitEnd)
-    , m_giSent(false)
-    , m_iecApdus()
+    : QObject(parent),
+      m_iecPeer(new PeerServer(PeerServer::Kind::Iec104, this)),
+      m_modbusPeer(new PeerServer(PeerServer::Kind::ModbusTcp, this)),
+      m_iecSession(new protocol::Iec104Session(iec104CheckName())),
+      m_modbusSession(new protocol::ModbusTcpSession(modbusTcpCheckName())),
+      m_iecTransport(new TcpClientTransport(this)),
+      m_modbusTransport(new TcpClientTransport(this)),
+      m_iecDriver(new Iec104FrontDriver(m_iecSession, m_iecTransport, nullptr, this)),
+      m_modbusDriver(new ModbusTcpFrontDriver(m_modbusSession, m_modbusTransport, nullptr, this)),
+      m_timeout(),
+      m_stage(Stage::IecWaitEnd),
+      m_giSent(false),
+      m_iecApdus()
 {
     m_timeout.setSingleShot(true);
     m_timeout.setInterval(kCheckTotalTimeoutMs);
     connect(&m_timeout, SIGNAL(timeout()), this, SLOT(onTimeout()));
 
     connect(m_iecDriver, SIGNAL(linkStateChanged(int)), this, SLOT(onIecLinkChanged(int)));
-    connect(m_iecDriver, SIGNAL(apduReceived(arp::protocol::Iec104Apdu)),
-            this, SLOT(onIecApdu(arp::protocol::Iec104Apdu)));
+    connect(m_iecDriver, SIGNAL(apduReceived(arp::protocol::Iec104Apdu)), this,
+            SLOT(onIecApdu(arp::protocol::Iec104Apdu)));
     connect(m_iecDriver, SIGNAL(sessionErrorRaised(int)), this, SLOT(onSessionError(int)));
-    connect(m_iecDriver, SIGNAL(transportError(QString)), this, SLOT(onTransportError(QString)));
+    connect(m_iecDriver, SIGNAL(transportError(int, QString)), this,
+            SLOT(onTransportError(int, QString)));
 
     connect(m_modbusDriver, SIGNAL(transportOpened()), this, SLOT(onModbusOpened()));
-    connect(m_modbusDriver, SIGNAL(messageReceived(arp::protocol::ModbusMessage)),
-            this, SLOT(onModbusMessage(arp::protocol::ModbusMessage)));
+    connect(m_modbusDriver, SIGNAL(messageReceived(arp::protocol::ModbusMessage)), this,
+            SLOT(onModbusMessage(arp::protocol::ModbusMessage)));
     connect(m_modbusDriver, SIGNAL(sessionErrorRaised(int)), this, SLOT(onSessionError(int)));
-    connect(m_modbusDriver, SIGNAL(transportError(QString)), this, SLOT(onTransportError(QString)));
+    connect(m_modbusDriver, SIGNAL(transportError(int, QString)), this,
+            SLOT(onTransportError(int, QString)));
 }
 
 LoopbackCheck::~LoopbackCheck()
@@ -134,10 +135,10 @@ void LoopbackCheck::onSessionError(int error)
     fail(QStringLiteral("session reported error %1").arg(error));
 }
 
-void LoopbackCheck::onTransportError(const QString& text)
+void LoopbackCheck::onTransportError(int netSide, const QString& text)
 {
     // 只作诊断输出；是否失败由会话结果和超时决定。
-    writeStderrLine(QStringLiteral("note: transport: ") + text);
+    writeStderrLine(QStringLiteral("note: side %1 transport: %2").arg(netSide).arg(text));
 }
 
 void LoopbackCheck::onIecLinkChanged(int state)
@@ -161,9 +162,9 @@ void LoopbackCheck::onIecApdu(const protocol::Iec104Apdu& apdu)
         return;
     }
     m_iecApdus.append(apdu);
-    const bool isGiEnd = apdu.format == protocol::Iec104FormatI
-        && apdu.typeId == protocol::C_IC_NA_1
-        && apdu.cot == kCotActivationTermination;
+    const bool isGiEnd = apdu.format == protocol::Iec104FormatI &&
+                         apdu.typeId == protocol::C_IC_NA_1 &&
+                         apdu.cot == kCotActivationTermination;
     if (isGiEnd) {
         // 结束帧之后不再接收，核对放到下一轮事件循环里做，避免在收包回调中关闭链路。
         m_stage = Stage::IecVerify;
@@ -209,8 +210,8 @@ bool LoopbackCheck::checkGiConfirm()
 bool LoopbackCheck::checkDigitalPoint()
 {
     const protocol::Iec104Apdu* digital = findIec104(m_iecApdus, protocol::M_SP_NA_1, 20);
-    if (digital == nullptr || digital->pointId != kDigitalPointId
-        || digital->role != protocol::RoleDigital) {
+    if (digital == nullptr || digital->pointId != kDigitalPointId ||
+        digital->role != protocol::RoleDigital) {
         fail(QStringLiteral("digital point 1001 is missing or has the wrong role"));
         return false;
     }
@@ -220,16 +221,16 @@ bool LoopbackCheck::checkDigitalPoint()
         fail(QStringLiteral("digital point 1001 is not 'on' with valid quality"));
         return false;
     }
-    writeStdout(QStringLiteral("iec104: digital point %1 = on, quality valid\n")
-                    .arg(kDigitalPointId));
+    writeStdout(
+        QStringLiteral("iec104: digital point %1 = on, quality valid\n").arg(kDigitalPointId));
     return true;
 }
 
 bool LoopbackCheck::checkAnalogPoint()
 {
     const protocol::Iec104Apdu* analog = findIec104(m_iecApdus, protocol::M_ME_NA_1, 20);
-    if (analog == nullptr || analog->pointId != kAnalogPointId
-        || analog->role != protocol::RoleAnalog) {
+    if (analog == nullptr || analog->pointId != kAnalogPointId ||
+        analog->role != protocol::RoleAnalog) {
         fail(QStringLiteral("analog point 1003 is missing or has the wrong role"));
         return false;
     }
@@ -267,11 +268,8 @@ bool LoopbackCheck::sendHoldingRead()
 {
     protocol::ModbusRequest request;
     const protocol::SessionError bound = protocol::ModbusRtuSession::bindRead(
-        protocol::ModbusRtuSession::analogPoint(0, 501),
-        protocol::ModbusReadHoldingRegisters,
-        static_cast<quint8>(kCheckModbusSlave),
-        static_cast<quint16>(kHoldingCount),
-        &request);
+        protocol::ModbusRtuSession::analogPoint(0, 501), protocol::ModbusReadHoldingRegisters,
+        static_cast<quint8>(kCheckModbusSlave), static_cast<quint16>(kHoldingCount), &request);
     if (bound != protocol::SessionOk) {
         return false;
     }
@@ -283,10 +281,8 @@ bool LoopbackCheck::sendInputRead()
     protocol::ModbusRequest request;
     const protocol::SessionError bound = protocol::ModbusRtuSession::bindRead(
         protocol::ModbusRtuSession::powerPoint(kInputChannel, 602),
-        protocol::ModbusReadInputRegisters,
-        static_cast<quint8>(kCheckModbusSlave),
-        static_cast<quint16>(1),
-        &request);
+        protocol::ModbusReadInputRegisters, static_cast<quint8>(kCheckModbusSlave),
+        static_cast<quint16>(1), &request);
     if (bound != protocol::SessionOk) {
         return false;
     }
@@ -314,8 +310,8 @@ bool LoopbackCheck::checkHoldingRegisters(const protocol::ModbusMessage& message
         fail(QStringLiteral("holding register read returned an error or exception"));
         return false;
     }
-    if (message.function != protocol::ModbusReadHoldingRegisters
-        || message.registers.size() != kHoldingCount) {
+    if (message.function != protocol::ModbusReadHoldingRegisters ||
+        message.registers.size() != kHoldingCount) {
         fail(QStringLiteral("holding register read returned the wrong function or count"));
         return false;
     }
@@ -378,8 +374,8 @@ void LoopbackCheck::onAllDone()
     m_timeout.stop();
     m_iecDriver->stop();
     m_modbusDriver->stop();
-    writeStdout(QStringLiteral(
-        "PASS: front loopback check (IEC 60870-5-104 and Modbus TCP over TCP)\n"));
+    writeStdout(
+        QStringLiteral("PASS: front loopback check (IEC 60870-5-104 and Modbus TCP over TCP)\n"));
     QCoreApplication::exit(0);
 }
 

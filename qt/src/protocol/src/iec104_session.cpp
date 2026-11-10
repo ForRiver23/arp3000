@@ -904,6 +904,11 @@ QVector<QByteArray> Iec104Session::pullOutgoing()
     return pending;
 }
 
+void Iec104Session::takeOutgoing(QVector<QByteArray>* frames, QVector<int>* sides)
+{
+    drainOutgoing(frames, sides);
+}
+
 bool Iec104Session::hasOutstanding() const
 {
     return uWait_ || !pendingI_.isEmpty();

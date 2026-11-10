@@ -21,3 +21,6 @@ qt/build-*/
 
 # Claude Code agent worktrees
 .claude/worktrees/
+
+# 前置进程的本机配置（网口地址、串口设备名）。仓库只提交 front.ini.example。
+qt/src/front/conf/front.ini

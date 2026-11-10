@@ -1,10 +1,10 @@
 #ifndef ARP_FRONT_TCP_CLIENT_TRANSPORT_H
 #define ARP_FRONT_TCP_CLIENT_TRANSPORT_H
 
-#include "arp/front/byte_transport.h"
-
 #include <QtCore/QString>
 #include <QtCore/QTimer>
+
+#include "arp/front/byte_transport.h"
 
 class QTcpSocket;
 

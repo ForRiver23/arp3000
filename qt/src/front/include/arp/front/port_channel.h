@@ -1,0 +1,84 @@
+#ifndef ARP_FRONT_PORT_CHANNEL_H
+#define ARP_FRONT_PORT_CHANNEL_H
+
+#include <QtCore/QObject>
+#include <QtCore/QString>
+#include <QtCore/QVector>
+
+#include "arp/front/port_config.h"
+
+namespace arp {
+namespace protocol {
+struct YxFieldWrite;
+}
+
+namespace front {
+
+class ByteTransport;
+class RtdbSink;
+class SessionDriver;
+
+// 一个端口的通道：按端口配置建 A/B 两侧的 TCP 传输，建会话和驱动，并把驱动的结果写实时库。
+// 双网时一侧断开由会话切到另一侧，并写日志。所有侧都断开、或会话重试耗尽时，
+// 丢弃旧会话、重建一个新会话（序号复位），传输继续按重连间隔重连。
+// 子类负责具体规约：建会话和驱动（buildSession），释放会话（destroySession），链路建立后的动作（onLinkUp）。
+class PortChannel : public QObject {
+    Q_OBJECT
+public:
+    PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);
+    virtual ~PortChannel();
+
+    // 建传输和会话，然后启动。只检查配置和传输，网络连接在后台进行。
+    bool start(QString* error);
+    void stop();
+
+    const PortConfig& config() const;
+    // 驱动报告的链路状态（protocol::LinkState 的原始值）。未启动时为 LinkStateDown。
+    int linkState() const;
+    // 会话被重建的次数，自检用。
+    int rebuildCount() const;
+
+protected:
+    // 建会话和驱动，设置 m_driver。失败返回 false。
+    virtual bool buildSession() = 0;
+    // 释放子类持有的会话对象。调用时驱动已经删除。
+    virtual void destroySession() = 0;
+    // 链路变为 Up 时调用，例如 IEC 104 在这里发总召唤。
+    virtual void onLinkUp();
+
+    const PortConfig& portConfig() const;
+    ByteTransport* transport(int netSide) const;
+    // 配置要求双网，并且 A、B 两侧的地址都有。
+    bool dualRequested() const;
+    RtdbSink* sink() const;
+    const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
+    QString name() const;
+
+    SessionDriver* m_driver;
+
+private slots:
+    void onDriverLinkState(int state);
+    void onDriverSideChanged(int netSide, bool up);
+    void onDriverSessionError(int error);
+    void onDriverTransportError(int netSide, const QString& text);
+    void onDriverTransportDisconnected();
+    void onDriverYxWrites(const QVector<arp::protocol::YxFieldWrite>& writes);
+    void rebuildSession();
+
+private:
+    bool createTransports(QString* error);
+    void connectDriver();
+    void scheduleRebuild();
+
+    PortConfig m_config;
+    RtdbSink* m_sink;
+    ByteTransport* m_transports[2];
+    bool m_running;
+    bool m_rebuildPending;
+    int m_rebuilds;
+};
+
+}  // namespace front
+}  // namespace arp
+
+#endif
