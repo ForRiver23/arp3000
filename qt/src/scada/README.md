@@ -8,3 +8,43 @@
 - 遥控对 `RTCONTROL` 做选择、执行、撤销。超时把 `SYSINFOTABLE.OPERTIMEOUT` 的秒换算成毫秒，由 `QTimer` 或整数毫秒时钟结算；到时后再执行或撤销都不再下发
 
 本目录被 `add_subdirectory` 接入时不再调用 `project()`。一次接线拓扑和独立控制过程表不在本库实现，进行中的遥控只留在进程内存里。
+
+## arp_scada 进程
+
+产品程序，附着实时库，消费遥测、遥信、SOE 队列，结果回写断面，事件入库，处理遥控。
+
+- 命令：`arp_scada --instance <实例名> --db-config <ini> [--run-for-ms <ms>]`，另有 `--help`、`--version`。
+- 启动顺序：附着实时库（最长等 20 秒）→ 连数据库 → 用 arp_config 装载点表和限值 → 从 HTLOCALID 与各事件表装入序号。全部完成后标准输出一行 `ARP_READY`。
+- 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。
+- 点表：`ScadaConfigSource` 经 arp_config 的 `ConfigLoader` 读出 RTANALOG、RTDIGITAL、RTCONTROL，映射运行库用到的列。SYSINFOTABLE 还没进 arp_config，`OPERTIMEOUT` 暂用缺省 15 秒，待 L3 补齐。
+
+### 事件到表列
+
+| 运行库输出 | 表 | 列对应 |
+| --- | --- | --- |
+| 变位（HtCosLog） | HTCOSLOG | LOCALID、REMOTEID（写 0）、YXID、YXNAME、OLDVALUE、NEWVALUE、STARTTIME、MSEC、SITEID、BAYID、EQUIPID、FLAGACK。SITENAME、BAYNAME、EQUIPNAME 运行库不携带，留空 |
+| SOE（HtSoeLog） | HTSOELOG | LOCALID、REMOTEID、YXID、YXNAME、VALUETYPE、EVENTNAME、STARTTIME、STARTMS、FLAGACK、SITEID、BAYID、EQUIPID |
+| 越限（HtBreakLimitLog） | HTBREAKLIMITLOG | LOCALID、REMOTEID、SIGTYPE、SIGNALID、SIGNALNAME、BREAKLIMITTYPE、STARTTIME、ENDTIME、LIMITVALUE、BREAKVALUE、RECOVERD、FLAGACK、SITEID、BAYID、EQUIPID、RECOVERVALUE。RECOVERD 为 0 且 ENDTIME 为 0 时 ENDTIME 写 SQL NULL |
+| 遥控（HtOperationLog） | HTOPERATIONLOG | LOCALID、REMOTEID、CTRLSIGID、CTRLSIGNAME、CTRLTYPE、OPERTYPE、OPERVALUE、STARTTIME、OPERATIONRESULT、FLAGACK |
+
+时标按运行库给出的值原样写入，单位以运行库为准（毫秒）。这一点和库里 DATETIME 列的存法还要与 L3 的数据库适配层对齐。
+
+### 本地序号 HTLOCALID
+
+HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的最大 LOCALID。启动时取 HTLOCALID 与各事件表 `MAX(LOCALID)` 的较大者装入运行库，之后每批写库后 `UPDATE HTLOCALID` 推进。HTLOCALID 没有行时插入一行零值。
+
+### 库断开
+
+事件先进内存缓冲，按加入顺序执行。遇到第一条失败就停，失败的那条和后面的留在缓冲里，每秒重连一次，恢复后从断点继续。已知限制：进程退出时还没写进库的缓冲会丢失。
+
+### 遥控约定
+
+- 人机请求：经命令队列 `writeCommand` 进入，`CommandValue` 的字段为 CTRLSIGNALID、CONTROLTYPE、OPERTYPE（`oper_type`：0 分、1 合、2 急停）、SETTINGVALUE、controlStep（`control_phase`：1 选择、2 执行、3 撤销）。
+- scada 经运行库状态机处理。通过的阶段写进遥控下行队列 `writeControlDown`，前置用 `popControlDown` 取走下发。
+- 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
+- 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
+- 操作员身份与条件检查：当前按已核对处理（`operatorChecked`、`supervisorChecked` 置真）。人机接入后改为真实核对。
+
+### 自检
+
+`arp_scada_process_check`（ctest `scada_process`）：用临时 SQLite 库（`01_schema.sql` 与 `synthetic_fixture.sql`，全部合成数据），起 `arp_rtdbmng` 与 `arp_scada`。核对：遥信变位、SOE、越限进库的行和列值；遥控选择、执行下行；前置回执后的 HTOPERATIONLOG；HTLOCALID 与事件表序号一致且无断号；库被独占锁住时事件留在缓冲，放锁后补写，无重复、无断号。

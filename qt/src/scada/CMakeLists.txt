@@ -52,3 +52,39 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   target_compile_options(arp_scada_run_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   add_test(NAME scada_run COMMAND arp_scada_run_check)
 endif()
+
+# 产品程序 arp_scada：附着实时库，消费四遥队列，判断、入库、处理遥控。
+add_executable(arp_scada
+  src/scada_main.cpp
+  src/scada_process.cpp
+  src/scada_config_source.cpp
+  src/scada_event_store.cpp
+)
+target_include_directories(arp_scada PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(arp_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb Qt5::Core)
+set_target_properties(arp_scada PROPERTIES
+  CXX_STANDARD 11
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+)
+
+# 端到端自检：临时 SQLite 库 + 宿主 + arp_scada 子进程。驱动、宿主和脚本路径由 CTest 传入。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  enable_testing()
+  add_executable(arp_scada_process_check tests/process_check.cpp)
+  target_include_directories(arp_scada_process_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(arp_scada_process_check PRIVATE arp_db arp_rtdb Qt5::Core)
+  set_target_properties(arp_scada_process_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+  )
+  add_dependencies(arp_scada_process_check arp_scada arp_rtdbmng arp_db_sqlite)
+  add_test(NAME scada_process COMMAND arp_scada_process_check
+    --host $<TARGET_FILE:arp_rtdbmng>
+    --scada $<TARGET_FILE:arp_scada>
+    --driver $<TARGET_FILE:arp_db_sqlite>
+    --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+    --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
+  set_tests_properties(scada_process PROPERTIES TIMEOUT 120)
+endif()
