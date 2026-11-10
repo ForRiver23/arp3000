@@ -5,6 +5,8 @@
 #include "arp/ui/status_tone.h"
 
 #include <QApplication>
+#include <QFont>
+#include <QFontDatabase>
 #include <QPalette>
 #include <QWidget>
 
@@ -93,9 +95,10 @@ QPalette barPalette()
     return palette;
 }
 
+/* 时钟按 NS3000 任务栏的样子：黑底亮绿字。 */
 QColor clockInk()
 {
-    return QColor(0, 153, 0);
+    return QColor(0, 230, 0);
 }
 
 void Palette::apply(QApplication *app)
@@ -119,10 +122,15 @@ void Palette::applyClock(QWidget *widget)
         return;
     }
     QPalette palette = barPalette();
+    palette.setColor(QPalette::Window, QColor(0, 0, 0));
     palette.setColor(QPalette::WindowText, clockInk());
     palette.setColor(QPalette::Text, clockInk());
-    widget->setAutoFillBackground(false);
+    widget->setAutoFillBackground(true);
     widget->setPalette(palette);
+    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    font.setBold(true);
+    font.setPointSize(ui::Metrics::bodyPointSize() + 2);
+    widget->setFont(font);
     widget->update();
 }
 

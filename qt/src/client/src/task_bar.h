@@ -8,6 +8,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <functional>
 #include <memory>
 
 class QAction;
@@ -26,6 +27,8 @@ class Database;
 }
 
 namespace ui {
+class LoginDialog;
+class SessionPublisher;
 class UserDirectory;
 }
 
@@ -38,13 +41,13 @@ namespace client {
 
 class AlarmWindow;
 class DbAlarmFeed;
-class LoginDialog;
 class SldView;
 
-/* 运行主程序的主窗口：停靠在屏幕底部的任务栏，管登录、系统菜单、进程状态、告警灯和时钟。
+/* 运行主程序的主窗口：停靠在屏幕底部的任务栏，版式同 NS3000：左边「开始」菜单和快捷按钮，
+ * 中间信息区（最新告警），右边当前用户、安全运行天数、进程状态、告警灯和时钟。
  * 主接线图窗口和告警窗都是它拥有的独立顶层窗口；主接线图窗口只显示图元和实时动画。
- * 登录状态由 arp::ui::Session 持有。连了配置库时用户来自 CFGSYSUSER（DbUserDirectory），
- * 没连库时只有内存样例用户（开发和自检用）。 */
+ * 登录状态由 arp::ui::Session 持有，登录有效时长到了自动注销，并经登录共享通道发布给组态工具。
+ * 连了配置库时用户来自 CFGSYSUSER（DbUserDirectory），没连库时只有内存样例用户（开发和自检用）。 */
 class TaskBar : public QWidget {
     Q_OBJECT
 
@@ -86,8 +89,18 @@ public:
     /* 确认图元的变位：写确认队列，确认人为当前登录用户，未登录用「值班员」。 */
     bool confirmSwitch(const QString &elementId);
     bool isSwitchUnconfirmed(const QString &elementId) const;
-    /* 登录改用库里的用户（CFGSYSUSER）。库由调用方持有，必须已打开并比任务栏活得久。 */
+    /* 登录改用库里的用户（CFGSYSUSER）。库由调用方持有，必须已打开并比任务栏活得久。
+     * 同时读 SYSINFOTABLE.NORMALDAYS 显示安全运行天数。 */
     void useDatabaseUsers(arp::db::Database *db);
+    /* 登录共享通道名；空串用缺省通道名。启动组态工具时把它带过去。 */
+    void setSessionChannel(const QString &channel);
+    QString sessionChannel() const;
+    /* 登录有效时长（分钟），到时自动注销。 */
+    void setLoginMinutes(int minutes);
+    int loginMinutes() const;
+    /* 信息区当前显示的文字（最新一条告警）。 */
+    QString messageText() const;
+    QMenu *startMenu() const;
     /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
     void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
 
@@ -101,6 +114,8 @@ private slots:
     void onOpenRealtime();
     void onShowSld();
     void onShowAlarms();
+    void onOpenReport();
+    void onOpenProtocol();
     void onExit();
     void onClockTick();
     void onStatusTick();
@@ -110,28 +125,40 @@ private:
     TaskBar &operator=(const TaskBar &) = delete;
 
     void buildBar();
-    QMenu *buildSystemMenu();
+    QMenu *buildStartMenu();
     void prepareWindow(QWidget *window) const;
     void refreshSessionUi();
     void refreshAlarmChrome();
+    void publishSession();
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
     void showAlarmWindow();
     bool inCheck() const;
+    QWidget *toolWindow(QWidget **slot, const QString &title, const std::function<QWidget *()> &create);
 
     SldView *m_sld;
     AlarmWindow *m_alarms;
-    LoginDialog *m_login;
+    arp::ui::LoginDialog *m_login;
     arp::RealtimeWindow *m_realtime;
-    QToolButton *m_systemButton;
+    QWidget *m_reportWindow;
+    QWidget *m_protocolWindow;
+    QToolButton *m_startButton;
+    QMenu *m_startMenu;
+    QLabel *m_menuBanner;
+    QLabel *m_messageLabel;
     QLabel *m_userLabel;
-    QToolButton *m_sessionButton;
+    QLabel *m_safeLabel;
     QLabel *m_processLabel;
     QToolButton *m_alarmButton;
     QLabel *m_clockLabel;
     QAction *m_studioAction;
+    QAction *m_loginAction;
     QAction *m_exitAction;
     QTimer *m_statusTimer;
     QTimer *m_alarmTimer;
+    QTimer *m_loginTimer;
+    arp::ui::SessionPublisher *m_publisher;
+    QString m_sessionChannel;
+    int m_loginMinutes;
     std::unique_ptr<DbAlarmFeed> m_alarmFeed;
     arp::canvas::SldRefresher *m_refresher;
     arp::realtime::RtdbLiveDataSource m_live;

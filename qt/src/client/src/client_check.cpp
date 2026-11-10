@@ -10,9 +10,15 @@
 #include "task_bar.h"
 
 #include "realtime_page.h"
+#include "arp/ui/session_subscriber.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QColor>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QMenu>
+#include <QRegularExpression>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QAbstractButton>
@@ -264,6 +270,66 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     return true;
 }
 
+/* 开始菜单（NS3000 版式）：横幅、系统运行、应用功能、维护工具、调试工具、用户登录、退出系统。 */
+bool checkStartMenu(TaskBar *bar, QString *error)
+{
+    const QList<QAction *> actions = bar->startMenu()->actions();
+    QStringList titles;
+    for (int i = 0; i < actions.size(); ++i) {
+        if (!actions.at(i)->isSeparator() && !actions.at(i)->text().isEmpty()) {
+            titles.append(actions.at(i)->text());
+        }
+    }
+    const QStringList wanted = QStringList() << QObject::tr("系统运行") << QObject::tr("应用功能")
+                                             << QObject::tr("维护工具") << QObject::tr("调试工具");
+    for (int i = 0; i < wanted.size(); ++i) {
+        if (!titles.contains(wanted.at(i))) {
+            return failWith(error, QObject::tr("开始菜单缺少 %1").arg(wanted.at(i)));
+        }
+    }
+    if (!titles.contains(QObject::tr("退出系统"))
+        || (!titles.contains(QObject::tr("用户登录")) && !titles.contains(QObject::tr("用户注销")))) {
+        return failWith(error, QObject::tr("开始菜单缺少登录或退出"));
+    }
+    const QLabel *clock = bar->findChild<QLabel *>(QStringLiteral("taskbar.clock"));
+    if (clock == nullptr || !QRegularExpression(QStringLiteral("^\\d{2}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"))
+                                 .match(clock->text()).hasMatch()) {
+        return failWith(error, QObject::tr("时钟格式不是 yy-MM-dd HH:mm:ss"));
+    }
+    return true;
+}
+
+/* 登录共享：订阅方连上任务栏的通道，登录后收到用户，注销后收到未登录。 */
+bool checkSessionPublish(TaskBar *bar, QString *error)
+{
+    arp::ui::SessionSubscriber subscriber;
+    subscriber.setChannelName(bar->sessionChannel());
+    subscriber.start();
+    QString loginError;
+    bar->logout();
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError)) {
+        return failWith(error, loginError);
+    }
+    QElapsedTimer timer;
+    timer.start();
+    while (!subscriber.session().isLoggedIn() && timer.elapsed() < 3000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    if (subscriber.session().userName() != QObject::tr("维护")) {
+        return failWith(error, QObject::tr("组态工具一侧没有收到任务栏的登录"));
+    }
+    bar->logout();
+    timer.restart();
+    while (subscriber.session().isLoggedIn() && timer.elapsed() < 3000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    if (subscriber.session().isLoggedIn()) {
+        return failWith(error, QObject::tr("任务栏注销后组态工具一侧仍是登录状态"));
+    }
+    bar->loginWith(QObject::tr("维护"), QString(), &loginError);
+    return true;
+}
+
 bool checkNoStyleSheet(TaskBar *bar, QString *error)
 {
     const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
@@ -292,6 +358,8 @@ int runClientCheck()
         && checkLayout(&bar, screen, &error)
         && checkStudioGate(&bar, &error)
         && checkLoginAndStudio(&bar, &error)
+        && checkStartMenu(&bar, &error)
+        && checkSessionPublish(&bar, &error)
         && checkRealtime(&bar, &error)
         && checkNoStyleSheet(&bar, &error)
         && checkSwitchConfirm(&bar, &error)

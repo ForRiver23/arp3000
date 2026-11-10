@@ -38,6 +38,8 @@ void printHelp()
                           "                         口令只从环境变量 ARP_DB_PASSWORD 读\n"
                           "  --alarm-poll-ms <毫秒> 告警事件表的读取周期，缺省 2000\n"
                           "  --status-name <名字>   进程守护的状态套接字名，缺省 arp_launcher_status\n"
+                          "  --session-channel <名字> 登录共享通道名（组态工具从这里拿到登录身份），\n"
+                          "                         缺省 arp_session_<操作系统用户名>\n"
                           "  --snap <文件>          后台静默截图（窗口不上屏）：首次刷新后把主接线图和任务栏\n"
                           "                         按屏幕位置拼成一张 PNG，告警窗开着时另存 <文件>-alarm.png，然后退出\n"
                           "  --snap-size <宽x高>    与 --snap 同用，屏幕的物理像素，缺省 1920x1080；\n"
@@ -91,6 +93,7 @@ int main(int argc, char **argv)
     QString instance;
     QString dbConfig;
     QString statusName;
+    QString sessionChannel;
     QString snapFile;
     QSize snapSize(1920, 1080);
     int alarmPollMs = kDefaultAlarmPollMs;
@@ -117,6 +120,12 @@ int main(int argc, char **argv)
         }
         if (arg == QLatin1String("--db-config")) {
             if (!takeValue(args, &i, &dbConfig, QStringLiteral("--db-config 需要配置文件路径"))) {
+                return 2;
+            }
+            continue;
+        }
+        if (arg == QLatin1String("--session-channel")) {
+            if (!takeValue(args, &i, &sessionChannel, QStringLiteral("--session-channel 需要通道名"))) {
                 return 2;
             }
             continue;
@@ -173,6 +182,7 @@ int main(int argc, char **argv)
     arp::canvas::RuntimeCatalog catalog;
     arp::client::TaskBar bar;
     bar.setDbConfig(dbConfig);
+    bar.setSessionChannel(sessionChannel);
     if (!statusName.isEmpty()) {
         bar.setStatusName(statusName);
     }

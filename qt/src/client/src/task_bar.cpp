@@ -3,7 +3,6 @@
 #include "alarm_feed.h"
 #include "alarm_model.h"
 #include "alarm_window.h"
-#include "login_dialog.h"
 #include "memory_user_directory.h"
 #include "palette.h"
 #include "process_status_source.h"
@@ -13,8 +12,14 @@
 #include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
 #include "arp/operate/db_user_directory.h"
+#include "arp/proto_page/proto_monitor_page.h"
+#include "arp/ui/login_dialog.h"
+#include "arp/ui/palette.h"
+#include "arp/ui/session_channel.h"
+#include "arp/ui/session_publisher.h"
 #include "arp/ui/widgets.h"
 #include "realtime_page.h"
+#include "report_page.h"
 
 #include <QAction>
 #include <QApplication>
@@ -34,8 +39,11 @@
 #include <QScreen>
 #include <QSize>
 #include <QStringList>
+#include <QStyle>
 #include <QTimer>
 #include <QToolButton>
+#include <QVBoxLayout>
+#include <QWidgetAction>
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
@@ -48,6 +56,7 @@ namespace {
 
 const int kClockTickMs = 1000;
 const int kStatusPollMs = 2000;
+const int kDefaultLoginMinutes = 24 * 60;
 const char kDefaultStatusName[] = "arp_launcher_status";
 const char kStudioProgram[] = "arp_studio";
 
@@ -57,6 +66,18 @@ QToolButton *barButton(const QString &text, const QString &name, QWidget *parent
     button->setText(text);
     button->setObjectName(name);
     button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    button->setAutoRaise(true);
+    return button;
+}
+
+/* 快捷按钮：图标加提示文字，和「开始」菜单里的同名项做同一件事。 */
+QToolButton *quickButton(QStyle::StandardPixmap icon, const QString &tip, const QString &name, QWidget *parent)
+{
+    QToolButton *button = new QToolButton(parent);
+    button->setObjectName(name);
+    button->setIcon(parent->style()->standardIcon(icon));
+    button->setToolTip(tip);
+    button->setAutoRaise(true);
     return button;
 }
 
@@ -145,16 +166,25 @@ TaskBar::TaskBar(QWidget *parent)
       m_alarms(nullptr),
       m_login(nullptr),
       m_realtime(nullptr),
-      m_systemButton(nullptr),
+      m_reportWindow(nullptr),
+      m_protocolWindow(nullptr),
+      m_startButton(nullptr),
+      m_startMenu(nullptr),
+      m_menuBanner(nullptr),
+      m_messageLabel(nullptr),
       m_userLabel(nullptr),
-      m_sessionButton(nullptr),
+      m_safeLabel(nullptr),
       m_processLabel(nullptr),
       m_alarmButton(nullptr),
       m_clockLabel(nullptr),
       m_studioAction(nullptr),
+      m_loginAction(nullptr),
       m_exitAction(nullptr),
       m_statusTimer(nullptr),
       m_alarmTimer(nullptr),
+      m_loginTimer(new QTimer(this)),
+      m_publisher(new arp::ui::SessionPublisher(this)),
+      m_loginMinutes(kDefaultLoginMinutes),
       m_refresher(nullptr),
       m_statusName(QString::fromLatin1(kDefaultStatusName)),
       m_directory(new MemoryUserDirectory)
@@ -180,6 +210,9 @@ TaskBar::TaskBar(QWidget *parent)
     const QFontMetrics alarmMetrics(m_alarms->font());
     m_alarms->resize(alarmMetrics.averageCharWidth() * 130, alarmMetrics.height() * 24);
     prepareWindow(m_alarms);
+
+    m_loginTimer->setSingleShot(true);
+    connect(m_loginTimer, &QTimer::timeout, this, &TaskBar::logout);
 
     buildBar();
     refreshSessionUi();
@@ -223,15 +256,46 @@ void TaskBar::buildBar()
     layout->setContentsMargins(gap, gap / 2, gap, gap / 2);
     layout->setSpacing(gap);
 
-    m_systemButton = barButton(tr("系统"), QStringLiteral("taskbar.system"), this);
-    m_systemButton->setPopupMode(QToolButton::InstantPopup);
-    m_systemButton->setMenu(buildSystemMenu());
+    m_startButton = barButton(tr("开始"), QStringLiteral("taskbar.start"), this);
+    m_startButton->setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
+    m_startButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    QFont startFont = m_startButton->font();
+    startFont.setBold(true);
+    startFont.setItalic(true);
+    m_startButton->setFont(startFont);
+    m_startMenu = buildStartMenu();
+    /* 菜单从按钮上方弹出，像开始菜单；不挂在按钮上，按钮就不画下拉箭头。 */
+    connect(m_startButton, &QToolButton::clicked, this, [this]() {
+        const QPoint corner = m_startButton->mapToGlobal(QPoint(0, 0));
+        m_startMenu->popup(QPoint(corner.x(), corner.y() - m_startMenu->sizeHint().height()));
+    });
+
+    QToolButton *sld = quickButton(QStyle::SP_DesktopIcon, tr("主接线图"), QStringLiteral("taskbar.quick.sld"), this);
+    QToolButton *alarms =
+        quickButton(QStyle::SP_MessageBoxWarning, tr("告警窗"), QStringLiteral("taskbar.quick.alarm"), this);
+    QToolButton *realtime =
+        quickButton(QStyle::SP_FileDialogDetailedView, tr("实时数据"), QStringLiteral("taskbar.quick.realtime"), this);
+    QToolButton *studio =
+        quickButton(QStyle::SP_FileDialogContentsView, tr("组态工具"), QStringLiteral("taskbar.quick.studio"), this);
+    connect(sld, &QToolButton::clicked, this, &TaskBar::onShowSld);
+    connect(alarms, &QToolButton::clicked, this, &TaskBar::onShowAlarms);
+    connect(realtime, &QToolButton::clicked, this, &TaskBar::onOpenRealtime);
+    connect(studio, &QToolButton::clicked, this, &TaskBar::onLaunchStudio);
+
+    // 信息区：最新一条告警，两行，像 NS3000 任务栏中间的提示框。
+    m_messageLabel = new QLabel(this);
+    m_messageLabel->setObjectName(QStringLiteral("taskbar.message"));
+    m_messageLabel->setFrameShape(QFrame::Box);
+    m_messageLabel->setWordWrap(true);
+    m_messageLabel->setMinimumWidth(fontMetrics().averageCharWidth() * 40);
+    m_messageLabel->setMaximumHeight(fontMetrics().height() * 2 + gap);
+    m_messageLabel->setText(tr("没有新的告警信息"));
 
     m_userLabel = new QLabel(this);
     m_userLabel->setObjectName(QStringLiteral("taskbar.user"));
-    m_sessionButton = barButton(tr("登录"), QStringLiteral("taskbar.session"), this);
-    connect(m_sessionButton, &QToolButton::clicked, this, &TaskBar::onSessionClicked);
-
+    m_safeLabel = new QLabel(this);
+    m_safeLabel->setObjectName(QStringLiteral("taskbar.safe"));
+    m_safeLabel->hide();
     m_processLabel = new QLabel(this);
     m_processLabel->setObjectName(QStringLiteral("taskbar.process"));
     m_processLabel->setAutoFillBackground(true);
@@ -240,16 +304,22 @@ void TaskBar::buildBar()
     connect(m_alarmButton, &QToolButton::clicked, this, &TaskBar::onShowAlarms);
     m_clockLabel = new QLabel(this);
     m_clockLabel->setObjectName(QStringLiteral("taskbar.clock"));
+    m_clockLabel->setContentsMargins(gap, 0, gap, 0);
 
-    layout->addWidget(m_systemButton);
+    layout->addWidget(m_startButton);
+    layout->addWidget(barSeparator(this));
+    layout->addWidget(sld);
+    layout->addWidget(alarms);
+    layout->addWidget(realtime);
+    layout->addWidget(studio);
+    layout->addWidget(barSeparator(this));
+    layout->addWidget(m_messageLabel, 1);
     layout->addWidget(barSeparator(this));
     layout->addWidget(m_userLabel);
-    layout->addWidget(m_sessionButton);
-    layout->addStretch(1);
+    layout->addWidget(m_safeLabel);
     layout->addWidget(m_processLabel);
     layout->addWidget(barSeparator(this));
     layout->addWidget(m_alarmButton);
-    layout->addWidget(barSeparator(this));
     layout->addWidget(m_clockLabel);
 
     Palette::applyBar(this);
@@ -262,34 +332,76 @@ void TaskBar::buildBar()
         }
         Palette::applyBar(children.at(i));
     }
+    QPalette message = m_messageLabel->palette();
+    message.setColor(QPalette::WindowText, QColor(0, 0, 160));
+    m_messageLabel->setPalette(message);
     Palette::applyClock(m_clockLabel);
 }
 
-QMenu *TaskBar::buildSystemMenu()
+QMenu *TaskBar::buildStartMenu()
 {
     QMenu *menu = new QMenu(this);
     menu->setObjectName(QStringLiteral("taskbar.menu"));
 
-    QAction *sld = menu->addAction(tr("主接线图"));
+    // 菜单顶上的横幅：当前用户或「用户未登录」。
+    m_menuBanner = new QLabel(menu);
+    m_menuBanner->setObjectName(QStringLiteral("taskbar.banner"));
+    const int gap = Palette::gap();
+    m_menuBanner->setContentsMargins(gap * 3, gap * 2, gap * 6, gap * 2);
+    m_menuBanner->setAutoFillBackground(true);
+    QPalette banner = m_menuBanner->palette();
+    banner.setColor(QPalette::Window, ui::Palette::accent());
+    banner.setColor(QPalette::WindowText, QColor(255, 255, 255));
+    m_menuBanner->setPalette(banner);
+    QFont bannerFont = m_menuBanner->font();
+    bannerFont.setBold(true);
+    bannerFont.setItalic(true);
+    bannerFont.setPointSize(bannerFont.pointSize() + 2);
+    m_menuBanner->setFont(bannerFont);
+    QWidgetAction *bannerAction = new QWidgetAction(menu);
+    bannerAction->setDefaultWidget(m_menuBanner);
+    menu->addAction(bannerAction);
+
+    QMenu *running = menu->addMenu(style()->standardIcon(QStyle::SP_MediaPlay), tr("系统运行"));
+    QAction *sld = running->addAction(tr("主接线图"));
     sld->setObjectName(QStringLiteral("menu.sld"));
     connect(sld, &QAction::triggered, this, &TaskBar::onShowSld);
-    QAction *alarms = menu->addAction(tr("告警窗"));
+    QAction *alarms = running->addAction(tr("告警窗"));
     alarms->setObjectName(QStringLiteral("menu.alarm"));
     connect(alarms, &QAction::triggered, this, &TaskBar::onShowAlarms);
-    QAction *realtime = menu->addAction(tr("实时数据"));
+    QAction *realtime = running->addAction(tr("实时数据"));
     realtime->setObjectName(QStringLiteral("menu.realtime"));
     connect(realtime, &QAction::triggered, this, &TaskBar::onOpenRealtime);
 
-    menu->addSeparator();
-    m_studioAction = menu->addAction(tr("组态工具"));
+    QMenu *apps = menu->addMenu(style()->standardIcon(QStyle::SP_FileDialogListView), tr("应用功能"));
+    QAction *report = apps->addAction(tr("报表"));
+    report->setObjectName(QStringLiteral("menu.report"));
+    connect(report, &QAction::triggered, this, &TaskBar::onOpenReport);
+
+    QMenu *maintenance = menu->addMenu(style()->standardIcon(QStyle::SP_DialogApplyButton), tr("维护工具"));
+    m_studioAction = maintenance->addAction(tr("组态工具"));
     m_studioAction->setObjectName(QStringLiteral("menu.studio"));
     connect(m_studioAction, &QAction::triggered, this, &TaskBar::onLaunchStudio);
 
+    QMenu *debugging = menu->addMenu(style()->standardIcon(QStyle::SP_BrowserReload), tr("调试工具"));
+    QAction *protocol = debugging->addAction(tr("报文监视"));
+    protocol->setObjectName(QStringLiteral("menu.protocol"));
+    connect(protocol, &QAction::triggered, this, &TaskBar::onOpenProtocol);
+
     menu->addSeparator();
-    m_exitAction = menu->addAction(tr("退出"));
+    m_loginAction = menu->addAction(style()->standardIcon(QStyle::SP_DialogYesButton), tr("用户登录"));
+    m_loginAction->setObjectName(QStringLiteral("menu.login"));
+    connect(m_loginAction, &QAction::triggered, this, &TaskBar::onSessionClicked);
+    menu->addSeparator();
+    m_exitAction = menu->addAction(style()->standardIcon(QStyle::SP_DialogCloseButton), tr("退出系统"));
     m_exitAction->setObjectName(QStringLiteral("menu.exit"));
     connect(m_exitAction, &QAction::triggered, this, &TaskBar::onExit);
     return menu;
+}
+
+QMenu *TaskBar::startMenu() const
+{
+    return m_startMenu;
 }
 
 void TaskBar::placeOnScreen()
@@ -320,6 +432,16 @@ void TaskBar::showAll()
     refreshAlarmChrome();
     onStatusTick();
     m_statusTimer->start();
+    /* 自检和截图用带进程号的通道名，同一台机上同时运行的客户端不会抢同一个通道。 */
+    const bool offline = inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
+    if (offline && m_sessionChannel.isEmpty()) {
+        m_sessionChannel = QStringLiteral("arp_client_check_%1").arg(QCoreApplication::applicationPid());
+    }
+    QString error;
+    if (!m_publisher->listen(m_sessionChannel, &error)) {
+        m_messageLabel->setText(tr("登录共享通道不可用：%1").arg(error));
+    }
+    publishSession();
 }
 
 bool TaskBar::saveSnap(const QString &file, QString *alarmFile, QString *error)
@@ -383,6 +505,11 @@ QString TaskBar::processText() const
     return m_processLabel->text();
 }
 
+QString TaskBar::messageText() const
+{
+    return m_messageLabel->text();
+}
+
 void TaskBar::setStatusName(const QString &statusName)
 {
     m_statusName = statusName;
@@ -393,13 +520,39 @@ void TaskBar::setDbConfig(const QString &dbConfig)
     m_dbConfig = dbConfig;
 }
 
+void TaskBar::setSessionChannel(const QString &channel)
+{
+    m_sessionChannel = channel;
+}
+
+QString TaskBar::sessionChannel() const
+{
+    return m_publisher->channelName();
+}
+
+void TaskBar::setLoginMinutes(int minutes)
+{
+    m_loginMinutes = minutes > 0 ? minutes : kDefaultLoginMinutes;
+}
+
+int TaskBar::loginMinutes() const
+{
+    return m_loginMinutes;
+}
+
 void TaskBar::refreshSessionUi()
 {
     const bool loggedIn = m_session.isLoggedIn();
     m_userLabel->setText(loggedIn ? tr("当前用户 %1").arg(m_session.userName()) : tr("未登录"));
-    m_sessionButton->setText(loggedIn ? tr("注销") : tr("登录"));
+    m_menuBanner->setText(loggedIn ? m_session.userName() : tr("用户未登录"));
+    m_loginAction->setText(loggedIn ? tr("用户注销") : tr("用户登录"));
     m_studioAction->setEnabled(loggedIn);
     m_exitAction->setEnabled(true);
+}
+
+void TaskBar::publishSession()
+{
+    m_publisher->publish(m_session);
 }
 
 void TaskBar::refreshAlarmChrome()
@@ -452,11 +605,12 @@ void TaskBar::onSessionClicked()
         return;
     }
     if (m_login == nullptr) {
-        m_login = new LoginDialog(this);
+        m_login = new ui::LoginDialog(this);
         prepareWindow(m_login);
-        connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
+        connect(m_login, &ui::LoginDialog::loginRequested, this, &TaskBar::onLoginRequested);
     }
     m_login->setUsers(m_directory->users());
+    m_login->setDurationMinutes(m_loginMinutes);
     showInFront(m_login);
 }
 
@@ -466,10 +620,11 @@ void TaskBar::onLoginRequested()
         return;
     }
     QString error;
-    const bool ok = loginWith(m_login->personName(), m_login->password(), &error);
+    setLoginMinutes(m_login->durationMinutes());
+    const bool ok = loginWith(m_login->userName(), m_login->password(), &error);
     m_login->clearSecret();
     if (!ok) {
-        ui::Notice::warning(this, tr("登录"), error);
+        m_login->showError(error);
         return;
     }
     m_login->hide();
@@ -482,7 +637,10 @@ bool TaskBar::loginWith(const QString &personName, const QString &password, QStr
         return false;
     }
     m_session.begin(personName.trimmed(), role);
+    /* 登录有效时长到了自动注销（登录窗口右边的时长选项）。 */
+    m_loginTimer->start(m_loginMinutes * 60 * 1000);
     refreshSessionUi();
+    publishSession();
     return true;
 }
 
@@ -494,12 +652,22 @@ void TaskBar::useDatabaseUsers(arp::db::Database *db)
     // 换用户来源时先注销，免得沿用另一个来源核对过的身份。
     logout();
     m_directory.reset(new arp::operate::DbUserDirectory(db));
+    /* 安全运行天数取 SYSINFOTABLE.NORMALDAYS（NS3000 任务栏右边的「安全 N 天」）。 */
+    QList<DbRow> rows;
+    QString error;
+    if (db->queryRows(QStringLiteral("SELECT \"NORMALDAYS\" FROM \"SYSINFOTABLE\""), QList<DbParam>(), &rows, &error) &&
+        !rows.isEmpty() && !rows.first().isEmpty() && !rows.first().first().isNull()) {
+        m_safeLabel->setText(tr("安全 %1 天").arg(rows.first().first().text()));
+        m_safeLabel->show();
+    }
 }
 
 void TaskBar::logout()
 {
+    m_loginTimer->stop();
     m_session.end();
     refreshSessionUi();
+    publishSession();
 }
 
 bool TaskBar::launchStudio()
@@ -524,6 +692,9 @@ bool TaskBar::launchStudio()
     if (!m_dbConfig.isEmpty()) {
         arguments << QStringLiteral("--db-config") << m_dbConfig;
     }
+    if (m_publisher->channelName() != ui::defaultSessionChannelName()) {
+        arguments << QStringLiteral("--session-channel") << m_publisher->channelName();
+    }
     if (!QProcess::startDetached(program, arguments)) {
         ui::Notice::warning(this, tr("组态工具"),
                             tr("无法启动组态工具：%1").arg(QDir::toNativeSeparators(program)));
@@ -537,15 +708,41 @@ void TaskBar::onLaunchStudio()
     launchStudio();
 }
 
+QWidget *TaskBar::toolWindow(QWidget **slot, const QString &title, const std::function<QWidget *()> &create)
+{
+    if (*slot == nullptr) {
+        *slot = create();
+        (*slot)->setParent(this, Qt::Window);
+        (*slot)->setWindowTitle(title);
+        const QFontMetrics metrics((*slot)->font());
+        (*slot)->resize(metrics.averageCharWidth() * 150, metrics.height() * 40);
+        prepareWindow(*slot);
+    }
+    showInFront(*slot);
+    return *slot;
+}
+
+void TaskBar::onOpenReport()
+{
+    toolWindow(&m_reportWindow, tr("报表"), []() -> QWidget * { return new arp::report::ReportPage; });
+}
+
+void TaskBar::onOpenProtocol()
+{
+    toolWindow(&m_protocolWindow, tr("报文监视"),
+               []() -> QWidget * { return new arp::proto_page::ProtoMonitorPage; });
+}
+
 void TaskBar::onExit()
 {
     QApplication::closeAllWindows();
     QApplication::quit();
 }
 
+/* 时钟的写法同 NS3000 任务栏：年取两位，黑底绿字。 */
 void TaskBar::onClockTick()
 {
-    m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss")));
+    m_clockLabel->setText(QDateTime::currentDateTime().toString(QStringLiteral("yy-MM-dd HH:mm:ss")));
 }
 
 /* 进程状态只显示守护进程报告的内容；取不到就显示原因，不显示假状态。 */
@@ -646,6 +843,11 @@ void TaskBar::onAlarmPoll()
         m_alarms->model()->addEvent(events.at(i));
     }
     if (!events.isEmpty()) {
+        const AlarmEvent &last = events.last();
+        m_messageLabel->setText(tr("%1  %2 %3 %4")
+                                    .arg(last.time.toString(QStringLiteral("MM-dd HH:mm:ss")), last.siteName,
+                                         last.bayName, last.text)
+                                    .simplified());
         refreshAlarmChrome();
     }
 }
