@@ -227,3 +227,11 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME front_config COMMAND arp_front_config_check)
 endif()
+
+# 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。
+target_link_libraries(arp_front PRIVATE arp_core)
+foreach(front_check arp_front_loopback_check arp_front_process_check arp_front_control_check arp_front_config_check)
+    if(TARGET ${front_check})
+        target_link_libraries(${front_check} PRIVATE arp_core)
+    endif()
+endforeach()

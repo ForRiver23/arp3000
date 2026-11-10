@@ -30,6 +30,9 @@ protocol::ProtocolName modbusTcpCheckName();
 // 主站与对端共用的网口配置。地址取回环地址，PARANETPORT 取服务端实际监听的端口。
 protocol::CommPortLink checkPortFor(quint16 serverPort, qint64 protocolId);
 
+// 自检程序的命令行：--help、--version、未知选项都由 arp_core 的 Cli 处理。返回 true 表示可以继续运行。
+bool parseCheckArguments(const char *program, const char *usage, int *exitCode);
+
 // 控制台输出统一按 UTF-8 写出（QTextStream 必须设编码，见 CLAUDE.md 字符编码）。
 void writeStdout(const QString& text);
 // 错误信息写到 stderr，格式为「程序名: 内容」。
