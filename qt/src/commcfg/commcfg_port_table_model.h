@@ -1,5 +1,5 @@
-#ifndef COMMCFG_PORT_TABLE_MODEL_H
-#define COMMCFG_PORT_TABLE_MODEL_H
+#ifndef ARP_COMMCFG_PORT_TABLE_MODEL_H
+#define ARP_COMMCFG_PORT_TABLE_MODEL_H
 
 #include <QAbstractTableModel>
 #include <QVector>
@@ -38,4 +38,4 @@ private:
 
 } // namespace commcfg
 
-#endif // COMMCFG_PORT_TABLE_MODEL_H
+#endif // ARP_COMMCFG_PORT_TABLE_MODEL_H

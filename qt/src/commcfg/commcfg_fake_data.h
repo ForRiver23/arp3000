@@ -1,5 +1,5 @@
-#ifndef COMMCFG_FAKE_DATA_H
-#define COMMCFG_FAKE_DATA_H
+#ifndef ARP_COMMCFG_FAKE_DATA_H
+#define ARP_COMMCFG_FAKE_DATA_H
 
 #include "commcfg_records.h"
 
@@ -9,4 +9,4 @@ CommCfgSnapshot buildFakeCommCfgSnapshot();
 
 } // namespace commcfg
 
-#endif // COMMCFG_FAKE_DATA_H
+#endif // ARP_COMMCFG_FAKE_DATA_H

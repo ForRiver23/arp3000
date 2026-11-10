@@ -1,5 +1,5 @@
-#ifndef COMMCFG_RECORDS_H
-#define COMMCFG_RECORDS_H
+#ifndef ARP_COMMCFG_RECORDS_H
+#define ARP_COMMCFG_RECORDS_H
 
 #include <QString>
 #include <QVector>
@@ -92,4 +92,4 @@ struct CommCfgSnapshot {
 
 } // namespace commcfg
 
-#endif // COMMCFG_RECORDS_H
+#endif // ARP_COMMCFG_RECORDS_H

@@ -1,5 +1,5 @@
-#ifndef COMMCFG_FIELD_NAMES_H
-#define COMMCFG_FIELD_NAMES_H
+#ifndef ARP_COMMCFG_FIELD_NAMES_H
+#define ARP_COMMCFG_FIELD_NAMES_H
 
 #include <Qt>
 
@@ -62,4 +62,4 @@ const char kSysInfoBNetYxId[] = "BNETYXID";
 
 } // namespace commcfg
 
-#endif // COMMCFG_FIELD_NAMES_H
+#endif // ARP_COMMCFG_FIELD_NAMES_H

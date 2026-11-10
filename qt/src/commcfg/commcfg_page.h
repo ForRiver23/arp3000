@@ -1,5 +1,5 @@
-#ifndef COMMCFG_PAGE_H
-#define COMMCFG_PAGE_H
+#ifndef ARP_COMMCFG_PAGE_H
+#define ARP_COMMCFG_PAGE_H
 
 #include <QShowEvent>
 #include <QSize>
@@ -54,4 +54,4 @@ private:
 
 } // namespace commcfg
 
-#endif // COMMCFG_PAGE_H
+#endif // ARP_COMMCFG_PAGE_H

@@ -1,5 +1,5 @@
-#ifndef COMMCFG_HEADER_VIEW_H
-#define COMMCFG_HEADER_VIEW_H
+#ifndef ARP_COMMCFG_HEADER_VIEW_H
+#define ARP_COMMCFG_HEADER_VIEW_H
 
 #include <QHeaderView>
 #include <QVector>
@@ -35,4 +35,4 @@ private:
 
 } // namespace commcfg
 
-#endif // COMMCFG_HEADER_VIEW_H
+#endif // ARP_COMMCFG_HEADER_VIEW_H
