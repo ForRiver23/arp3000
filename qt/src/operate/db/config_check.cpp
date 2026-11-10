@@ -1,6 +1,9 @@
 #include "arp_db.h"
 
+#include "arp/core/cli.h"
+
 #include <QCoreApplication>
+#include <QStringList>
 #include <QDir>
 #include <QFile>
 #include <QtGlobal>
@@ -229,13 +232,21 @@ bool checkFailedReloadKeepsSession(const QString &probePath) {
 
 int main(int argc, char **argv) {
     QCoreApplication application(argc, argv);
-    (void)application;
-    if (argc < 3) {
-        std::fprintf(stderr, "用法: arp_db_config_check <ini> <probe>\n");
-        return 1;
+    /* 选项由 arp_core 的 Cli 处理：--help、--version 输出到 stdout，用法错误返回 2。 */
+    arp::core::Cli cli(std::string("arp_db_config_check"), std::string("arp_db_config_check 1.0"),
+                       std::string("用法: arp_db_config_check <ini> <probe>"));
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
     }
-    QString iniPath = QString::fromLocal8Bit(argv[1]);
-    QString probePath = QString::fromLocal8Bit(argv[2]);
+    if (cli.positional().size() != 2) {
+        std::fprintf(stderr, "arp_db_config_check: 需要两个参数 <ini> <probe>，用 --help 查看用法\n");
+        return arp::core::kExitUsage;
+    }
+    /* 位置参数在选项之后，取命令行的最后两个。 */
+    const QStringList args = QCoreApplication::arguments();
+    const QString iniPath = args.at(args.size() - 2);
+    const QString probePath = args.at(args.size() - 1);
     if (!checkExample(iniPath) || !checkMissingFile() || !checkInlinePasswordRejected()
         || !checkMissingLibrary() || !checkVersionMismatch(probePath)
         || !checkPasswordComesFromEnv(probePath) || !checkFailedReloadKeepsSession(probePath)) {

@@ -54,6 +54,9 @@ struct ShmHeader {
     std::uint32_t powerOffset;
     std::uint32_t controlResultCapacity;
     std::uint32_t controlResultOffset;
+    // 遥控下行队列：scada 通过状态机的命令写进来，前置取走下发。
+    std::uint32_t controlDownCapacity;
+    std::uint32_t controlDownOffset;
     std::uint32_t reserved;
 };
 
@@ -93,7 +96,7 @@ struct PowerSlot {
 };
 
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 112, "ShmHeader size is part of the layout");
+static_assert(sizeof(ShmHeader) == 120, "ShmHeader size is part of the layout");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
 static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");

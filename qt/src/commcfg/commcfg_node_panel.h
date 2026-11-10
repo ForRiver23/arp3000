@@ -1,5 +1,5 @@
-#ifndef COMMCFG_NODE_PANEL_H
-#define COMMCFG_NODE_PANEL_H
+#ifndef ARP_COMMCFG_NODE_PANEL_H
+#define ARP_COMMCFG_NODE_PANEL_H
 
 #include <QWidget>
 
@@ -47,4 +47,4 @@ private:
 
 } // namespace commcfg
 
-#endif // COMMCFG_NODE_PANEL_H
+#endif // ARP_COMMCFG_NODE_PANEL_H

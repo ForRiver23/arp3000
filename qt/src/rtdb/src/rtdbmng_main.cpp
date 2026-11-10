@@ -122,6 +122,11 @@ void addHostOptions(QCommandLineParser *parser)
         QStringLiteral("n"),
         QStringLiteral("256")));
     parser->addOption(QCommandLineOption(
+        QStringLiteral("control-down-queue"),
+        QCoreApplication::translate("main", "遥控下行队列深度，缺省 256"),
+        QStringLiteral("n"),
+        QStringLiteral("256")));
+    parser->addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
@@ -179,7 +184,8 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
         || !readCount(parser, "soe-queue", &options->capacity.soeQueue)
         || !readCount(parser, "command-queue", &options->capacity.commandQueue)
         || !readCount(parser, "power", &options->capacity.powerPoints)
-        || !readCount(parser, "control-result-queue", &options->capacity.controlResultQueue)) {
+        || !readCount(parser, "control-result-queue", &options->capacity.controlResultQueue)
+        || !readCount(parser, "control-down-queue", &options->capacity.controlDownQueue)) {
         return false;
     }
     bool runOk = false;
