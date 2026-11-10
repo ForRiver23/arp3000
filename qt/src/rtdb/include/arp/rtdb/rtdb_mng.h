@@ -163,6 +163,9 @@ public:
     WriteStatus writeControlResult(const ControlResult &value);
     // 遥控下行：scada 把通过状态机的阶段命令写进下行队列，前置取走下发。
     WriteStatus writeControlDown(const CommandValue &value);
+    // 只更新断面，不进队列。scada 把品质回写到段里时用，避免自己消费自己写的数据。
+    WriteStatus updateYcImage(const AnalogValue &value);
+    WriteStatus updateYxImage(const DigitalValue &value);
 
     bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
     bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;

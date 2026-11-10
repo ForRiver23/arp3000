@@ -1109,6 +1109,68 @@ int RtdbMng::digitalCount() const
     return static_cast<int>(shmHeader(impl_->block)->digitalCount);
 }
 
+WriteStatus RtdbMng::updateYcImage(const AnalogValue &value)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    bool found = false;
+    AnalogSlot *slot = probe(analogSlots(header),
+                             header->analogCapacity,
+                             value.YCSIGNALID,
+                             &AnalogSlot::YCSIGNALID,
+                             &found);
+    if (!found && slot == nullptr) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YCSIGNALID = value.YCSIGNALID;
+        header->analogCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    return kOk;
+}
+
+WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    bool found = false;
+    DigitalSlot *slot = probe(digitalSlots(header),
+                              header->digitalCapacity,
+                              value.YXSIGNALID,
+                              &DigitalSlot::YXSIGNALID,
+                              &found);
+    if (!found && slot == nullptr) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YXSIGNALID = value.YXSIGNALID;
+        header->digitalCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    return kOk;
+}
+
 WriteStatus RtdbMng::writePower(const PowerValue &value)
 {
     Impl::Access access(impl_);
