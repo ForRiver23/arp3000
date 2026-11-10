@@ -2,7 +2,6 @@
 
 #include <QtCore/QTextStream>
 #include <QtNetwork/QHostAddress>
-
 #include <cstdio>
 
 namespace arp {
@@ -69,8 +68,13 @@ void writeStdout(const QString& text)
 
 void writeStderrLine(const QString& text)
 {
-    writeTo(stderr, QString::fromLatin1(kCheckProgramName) + QStringLiteral(": ") + text
-                        + QStringLiteral("\n"));
+    writeErrorLine(kCheckProgramName, text);
+}
+
+void writeErrorLine(const char* program, const QString& text)
+{
+    writeTo(stderr,
+            QString::fromLatin1(program) + QStringLiteral(": ") + text + QStringLiteral("\n"));
 }
 
 }  // namespace front

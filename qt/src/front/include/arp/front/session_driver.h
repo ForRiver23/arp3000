@@ -1,12 +1,12 @@
 #ifndef ARP_FRONT_SESSION_DRIVER_H
 #define ARP_FRONT_SESSION_DRIVER_H
 
-#include "arp/front/byte_transport.h"
-#include "arp/protocol/types.h"
-
 #include <QtCore/QObject>
 #include <QtCore/QTimer>
 #include <QtCore/QVector>
+
+#include "arp/front/byte_transport.h"
+#include "arp/protocol/types.h"
 
 namespace arp {
 namespace protocol {
@@ -67,7 +67,8 @@ signals:
 
 protected:
     // 把收到的字节交给具体会话。netSide 是字节来自的网侧。
-    virtual protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs, int netSide) = 0;
+    virtual protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs,
+                                               int netSide) = 0;
     // 取走会话内部排队、还没发出的帧和它们的网侧。默认没有。
     virtual void takeQueued(QVector<QByteArray>* frames, QVector<int>* sides);
     // 每次 feedSession 之后调用。默认什么也不做。

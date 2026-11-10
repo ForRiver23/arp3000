@@ -15,8 +15,7 @@ const int kActivationCot = 6;
 Iec104FrontDriver::Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transportA,
                                      ByteTransport* transportB, QObject* parent)
     : SessionDriver(session, transportA, transportB, parent)
-{
-}
+{}
 
 protocol::Iec104Session* Iec104FrontDriver::iec104() const
 {
@@ -45,7 +44,8 @@ bool Iec104FrontDriver::generalInterrogation(quint8 qoi)
     return writeEncoded(error, frame);
 }
 
-protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, qint64 nowMs, int netSide)
+protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, qint64 nowMs,
+                                                      int netSide)
 {
     return iec104()->feed(bytes, nowMs, netSide);
 }

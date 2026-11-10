@@ -45,19 +45,19 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     enable_testing()
   endif()
-  add_executable(arp_proto_debug_selfcheck selfcheck.cpp)
-  target_link_libraries(arp_proto_debug_selfcheck PRIVATE arp_proto_debug)
-  set_target_properties(arp_proto_debug_selfcheck PROPERTIES
+  add_executable(arp_proto_debug_monitor_check selfcheck.cpp)
+  target_link_libraries(arp_proto_debug_monitor_check PRIVATE arp_proto_debug)
+  set_target_properties(arp_proto_debug_monitor_check PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
   )
-  target_compile_definitions(arp_proto_debug_selfcheck PRIVATE
+  target_compile_definitions(arp_proto_debug_monitor_check PRIVATE
     QT_NO_CAST_FROM_ASCII
     QT_NO_CAST_TO_ASCII
   )
   if(NOT MSVC)
-    target_compile_options(arp_proto_debug_selfcheck PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    target_compile_options(arp_proto_debug_monitor_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
   endif()
-  add_test(NAME arp_proto_debug_selfcheck COMMAND arp_proto_debug_selfcheck)
+  add_test(NAME proto_debug_monitor COMMAND arp_proto_debug_monitor_check)
 endif()

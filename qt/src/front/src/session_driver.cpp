@@ -1,9 +1,9 @@
 #include "arp/front/session_driver.h"
 
+#include <QtCore/QDateTime>
+
 #include "arp/protocol/dual_net.h"
 #include "arp/protocol/session.h"
-
-#include <QtCore/QDateTime>
 
 namespace arp {
 namespace front {
@@ -19,15 +19,15 @@ int sideIndexOf(int netSide)
 
 SessionDriver::SessionDriver(protocol::Session* session, ByteTransport* transportA,
                              ByteTransport* transportB, QObject* parent)
-    : QObject(parent)
-    , m_session(session)
-    , m_transports{transportA, transportB}
-    , m_sideOpen{false, false}
-    , m_tickTimer()
-    , m_tickMs(kDefaultTickMs)
-    , m_running(false)
-    , m_started(false)
-    , m_lastState(protocol::LinkStateDown)
+    : QObject(parent),
+      m_session(session),
+      m_transports{transportA, transportB},
+      m_sideOpen{false, false},
+      m_tickTimer(),
+      m_tickMs(kDefaultTickMs),
+      m_running(false),
+      m_started(false),
+      m_lastState(protocol::LinkStateDown)
 {
     m_tickTimer.setInterval(m_tickMs);
     connect(&m_tickTimer, SIGNAL(timeout()), this, SLOT(onTick()));
@@ -40,11 +40,18 @@ SessionDriver::SessionDriver(protocol::Session* session, ByteTransport* transpor
         }
         const int side = sides[i];
         connect(transport, &ByteTransport::bytesReceived, this,
-                [this, side](const QByteArray& bytes) { onBytes(side, bytes); });
-        connect(transport, &ByteTransport::opened, this, [this, side]() { handleSideOpened(side); });
-        connect(transport, &ByteTransport::disconnected, this, [this, side]() { handleSideClosed(side); });
-        connect(transport, &ByteTransport::errorOccurred, this,
-                [this, side](const QString& text) { emit transportError(side, text); });
+                [this, side](const QByteArray& bytes) {
+                    onBytes(side, bytes);
+                });
+        connect(transport, &ByteTransport::opened, this, [this, side]() {
+            handleSideOpened(side);
+        });
+        connect(transport, &ByteTransport::disconnected, this, [this, side]() {
+            handleSideClosed(side);
+        });
+        connect(transport, &ByteTransport::errorOccurred, this, [this, side](const QString& text) {
+            emit transportError(side, text);
+        });
     }
 }
 
@@ -133,13 +140,9 @@ void SessionDriver::takeQueued(QVector<QByteArray>* frames, QVector<int>* sides)
     }
 }
 
-void SessionDriver::afterFeed()
-{
-}
+void SessionDriver::afterFeed() {}
 
-void SessionDriver::onOpened()
-{
-}
+void SessionDriver::onOpened() {}
 
 bool SessionDriver::writeFrame(const QByteArray& frame, int netSide)
 {

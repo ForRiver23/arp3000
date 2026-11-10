@@ -7,7 +7,7 @@ namespace arp {
 namespace protocol {
 class Iec104Session;
 struct Iec104Apdu;
-}
+}  // namespace protocol
 
 namespace front {
 

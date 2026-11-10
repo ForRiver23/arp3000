@@ -8,7 +8,7 @@ namespace protocol {
 class ModbusRtuSession;
 struct ModbusRequest;
 struct ModbusMessage;
-}
+}  // namespace protocol
 
 namespace front {
 

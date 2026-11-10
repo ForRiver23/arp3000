@@ -1,11 +1,11 @@
 #ifndef ARP_FRONT_SERIAL_TRANSPORT_H
 #define ARP_FRONT_SERIAL_TRANSPORT_H
 
-#include "arp/front/byte_transport.h"
-#include "arp/protocol/port_link.h"
-
 #include <QtCore/QString>
 #include <QtSerialPort/QSerialPort>
+
+#include "arp/front/byte_transport.h"
+#include "arp/protocol/port_link.h"
 
 namespace arp {
 namespace front {

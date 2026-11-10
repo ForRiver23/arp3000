@@ -9,8 +9,7 @@ ModbusRtuFrontDriver::ModbusRtuFrontDriver(protocol::ModbusRtuSession* session,
                                            ByteTransport* transportA, ByteTransport* transportB,
                                            QObject* parent)
     : SessionDriver(session, transportA, transportB, parent)
-{
-}
+{}
 
 protocol::ModbusRtuSession* ModbusRtuFrontDriver::modbusRtu() const
 {
