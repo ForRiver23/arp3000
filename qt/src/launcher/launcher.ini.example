@@ -54,12 +54,11 @@ depends=arp_rtdbmng
 restart_limit=5
 ready_ms=1000
 
-; SCADA 进程：还没有可执行文件，optional 所以安装时不存在也不影响启动。
+; SCADA 进程：消费实时库的遥信、SOE、遥测，写 HTCOSLOG、HTSOELOG 等事件表（库表对应见 qt/src/scada/README.md）。
 [arp_scada]
 program=arp_scada
-args=--instance main
+args=--instance main --db-config conf/database.ini
 depends=arp_rtdbmng,arp_front
-optional=true
 restart_limit=5
 ready_ms=1000
 

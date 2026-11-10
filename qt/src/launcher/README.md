@@ -51,7 +51,7 @@ optional=false               ; true：程序没安装不报错，标为 blocked�
 | `arp_rtdbmng` | `--instance main` | — | 实时库，先于其他所有进程 |
 | `arp_front` | `--instance main --config conf/front.ini` | rtdbmng | 前置通讯，`front.ini` 由现场提供 |
 | `arp_hisstore` | `--instance main --db-config conf/database.ini` | rtdbmng | 历史存储，连数据库 |
-| `arp_scada` | `--instance main` | rtdbmng、front | `optional=true`：还没有可执行文件，缺失时标为 blocked |
+| `arp_scada` | `--instance main --db-config conf/database.ini` | rtdbmng、front | SCADA：写 HTCOSLOG、HTSOELOG 等事件表。是必需进程，不是 optional |
 | `arp_client` | （无） | rtdbmng | 运行主程序。目前只接受 `--check`、`--help`、`--version`，还没有 `--instance`；接入实时库后补 args |
 
 `netbus` 是占位段（`autostart=false`，没有 `program`），总线进程形态定下来后再补。`--db-config` 指向的数据库配置只放口令的环境变量名，口令从 `ARP_DB_PASSWORD` 读。
