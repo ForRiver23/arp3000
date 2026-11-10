@@ -137,8 +137,7 @@ QString databaseIni(const QString &library, const QString &databaseFile) {
     QStringList lines;
     lines << QStringLiteral("driver=sqlite") << QStringLiteral("library=%1").arg(library)
           << QStringLiteral("host=") << QStringLiteral("port=0")
-          << QStringLiteral("database=%1").arg(databaseFile) << QStringLiteral("user=")
-          << QStringLiteral("password_env=ARP_DB_PASSWORD");
+          << QStringLiteral("database=%1").arg(databaseFile) << QStringLiteral("user=");
     return lines.join(QStringLiteral("\n")) + QStringLiteral("\n");
 }
 
@@ -407,10 +406,6 @@ int main(int argc, char *argv[]) {
     paths.schemaSql = QString::fromStdString(args[4]);
     paths.operateFixture = QString::fromStdString(args[5]);
     paths.hisstoreFixture = QString::fromStdString(args[6]);
-
-    // arp_db 要求口令环境变量存在，即使是 SQLite 合成库（它没有口令）。这里只给一个占位值，
-    // 子进程继承这个环境，不写进任何配置文件。
-    qputenv("ARP_DB_PASSWORD", QByteArray("synthetic-sqlite-no-password"));
 
     Tally tally = {0, 0};
     const int rc = runFlow(paths, &tally);
