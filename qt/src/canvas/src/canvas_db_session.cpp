@@ -4,6 +4,8 @@
 #include "arp_canvas/mock_canvas_data.h"
 #include "arp_canvas/symbol_canvas_display_link.h"
 
+#include "arp/hisstore/curve_codec.h"
+
 #include <QDataStream>
 #include <QDateTime>
 
@@ -158,15 +160,11 @@ void MockCanvasDbSession::seedDefaults()
         digitalRows_[0].EQUIPID = 100;
     }
 
-    QByteArray curveBlob;
-    {
-        QDataStream stream(&curveBlob, QIODevice::WriteOnly);
-        stream.setVersion(QDataStream::Qt_5_0);
-        stream << static_cast<qint32>(12);
-        for (int i = 0; i < 12; ++i) {
-            stream << static_cast<double>(40.0 + i * 2.5);
-        }
+    QList<double> curveValues;
+    for (int i = 0; i < 12; ++i) {
+        curveValues.append(40.0 + i * 2.5);
     }
+    const QByteArray curveBlob = arp::hisstore::CurveCodec::encode(curveValues);
 
     QList<HtDayStoreDataRow> dayRows;
     HtDayStoreDataRow dayA;

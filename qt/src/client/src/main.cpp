@@ -31,6 +31,15 @@ void printVersion()
     out << QStringLiteral("arp_client ") << QString::fromLatin1(kVersion) << QStringLiteral("\n");
 }
 
+/* 主窗口显示后打印一行就绪标记，供 arp_launcher 判定就绪（UTF-8，LF 结尾）。 */
+void printReady()
+{
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("ARP_READY\n");
+    out.flush();
+}
+
 void printError(const QString &text)
 {
     QTextStream err(stderr);
@@ -67,5 +76,6 @@ int main(int argc, char **argv)
 
     arp::client::RunWindow window;
     window.show();
+    printReady();
     return app.exec();
 }

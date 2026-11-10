@@ -2,6 +2,7 @@
 #define ARP_UI_PAGE_REGISTRY_H
 
 #include "arp/ui/role.h"
+#include "arp/ui/session.h"
 
 #include <QList>
 #include <QString>
@@ -31,6 +32,13 @@ public:
     bool add(const PageSpec &spec);
     const PageSpec *find(const QString &id) const;
     QList<PageSpec> pages() const;
+
+    /* 会话允许看到的页（菜单只列这些）。 */
+    QList<PageSpec> visibleTo(const Session &session) const;
+
+    /* 按 id 创建页。id 不存在、权限不足或工厂返回空时返回 nullptr，并在 error 给出原因。 */
+    QWidget *create(const QString &id, const Session &session, QWidget *parent,
+                    QString *error) const;
 
 private:
     QList<PageSpec> m_pages;
