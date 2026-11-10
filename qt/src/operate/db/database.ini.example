@@ -4,9 +4,9 @@
 ; oracle 使用 driver=oracle，library=arp_db_oracle
 ; dameng 使用 driver=dameng，library=arp_db_dameng
 ; sqlite 本地开发库使用 driver=sqlite，library=arp_db_sqlite。database 填库文件路径，host、user 留空。
-; sqlite 不用口令，但 open 要求 password_env 指向的变量已设置，驱动忽略它的值。
+; sqlite 不用口令：去掉 password_env 一行，或把它留空。写了名字而变量未设置时打开会报错。
 ; library 可以是库名，也可以是绝对路径。
-; 口令不写在本文件中，只从 password_env 指向的环境变量读取。
+; 口令不写在本文件中，只从 password_env 指向的环境变量读取。password_env 留空时口令为空。
 ; host、database、user 由部署时填写。port 为 0 表示打开时不指定端口。
 
 driver=mysql

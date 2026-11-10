@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.16)
 
 # 在 project() 之前锁定 C++11，之后创建的目标都继承该标准。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cxx11.cmake")
@@ -20,19 +20,24 @@ endif()
 # 产品安装不含演示，与这个开关无关。
 option(ARP_BUILD_DEMOS "编入各模块的演示程序" ON)
 
-# 顶层自检程序：输出产品名和 C++11。目标名按规范是 arp_<模块>_<内容>_check，模块取 arp3000。
-add_executable(arp_arp3000_cxx11_check src/main.cpp)
-target_link_libraries(arp_arp3000_cxx11_check Qt5::Core)
+# 顶层自检程序：输出产品名和 C++11，并支持 --help、--version。ctest 名仍是 arp3000_cxx11。
+add_executable(arp_cxx11_check src/main.cpp)
+target_link_libraries(arp_cxx11_check Qt5::Core)
 
 if(ARP_BUILD_TESTS)
     # 顶层自检：输出一行 C++11。MSVC 上源码仍按 C++11 写，输出不变。
-    add_test(NAME arp3000_cxx11 COMMAND arp_arp3000_cxx11_check)
+    add_test(NAME arp3000_cxx11 COMMAND arp_cxx11_check)
     set_tests_properties(arp3000_cxx11 PROPERTIES PASS_REGULAR_EXPRESSION "C\\+\\+11")
 endif()
 
 # 产品清单、安装布局、windeployqt。安装段在整个 qt/ 配置结束时计算，放在这里不影响末尾追加的模块块。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/products.cmake")
 arp_products_schedule()
+
+# 公共库 arp_core 不依赖 Qt，排在所有模块之前，各模块都可以链它。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/core/CMakeLists.txt)
+    add_subdirectory(src/core)
+endif()
 
 # 模块可以晚于顶层落地。只有该目录自己的 CMakeLists.txt 已存在时才纳入构建。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)
@@ -136,4 +141,19 @@ endif()
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/front/CMakeLists.txt)
     add_subdirectory(src/front)
+endif()
+
+# 进程拉起与守护 arp_launcher：依赖 arp_core 的命令行约定，排在 core 之后即可。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/CMakeLists.txt)
+    add_subdirectory(src/launcher)
+endif()
+
+# 配置装载库依赖 arp_db、arp_model、arp_acquire，放在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/config/CMakeLists.txt)
+    add_subdirectory(src/config)
+endif()
+
+# 历史存储进程依赖 arp_config、arp_rtdb、arp_scada_run、arp_db，放在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/hisstore/CMakeLists.txt)
+    add_subdirectory(src/hisstore)
 endif()

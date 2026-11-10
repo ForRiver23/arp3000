@@ -2,14 +2,12 @@
 #include <QStringList>
 #include <QTextStream>
 
-int main(int argc, char* argv[])
-{
+int main(int argc, char *argv[]) {
     QCoreApplication application(argc, argv);
     application.setApplicationName(QStringLiteral("arp3000"));
 
-#if !defined(_MSC_VER)  /* MSVC 最低是 C++14，C++11 锁定由 g++ 检查 */
-    static_assert(__cplusplus >= 201103L && __cplusplus < 201402L,
-                  "arp3000 is locked to C++11");
+#if !defined(_MSC_VER) /* MSVC 最低是 C++14，C++11 锁定由 g++ 检查 */
+    static_assert(__cplusplus >= 201103L && __cplusplus < 201402L, "arp3000 is locked to C++11");
 #endif
 
     QTextStream output(stdout);
@@ -17,7 +15,8 @@ int main(int argc, char* argv[])
     QTextStream errors(stderr);
     errors.setCodec("UTF-8");
 
-    // GNU 约定：--help、--version 输出到 stdout 并返回 0；未知选项输出到 stderr，格式为「程序名: 内容」。
+    // GNU 约定：--help、--version 输出到 stdout 并返回 0；未知选项输出到 stderr，格式为「程序名:
+    // 内容」。
     const QStringList args = application.arguments();
     for (int i = 1; i < args.size(); ++i) {
         const QString arg = args.at(i);

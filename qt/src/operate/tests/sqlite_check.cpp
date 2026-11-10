@@ -34,8 +34,8 @@ const char kNullMarker[] = "<NULL>";
 /* 建库脚本：139 张表加 2 个视图，每个都是一条语句。 */
 const int kSchemaStatements = 141;
 
-/* 合成夹具：站 1、间隔 2、设备 3、装置 1、遥测 3、遥信 2、遥控 1、端口 1，共 14 条。 */
-const int kFixtureStatements = 14;
+/* 合成夹具：站 1、间隔 2、设备 3、装置 1、遥测 3、遥信 2、遥控 1、遥脉 1、分段 1、端口 1，共 16 条。 */
+const int kFixtureStatements = 16;
 
 const char kProgramName[] = "arp_db_sqlite_check";
 const char kVersionText[] = "arp_db_sqlite_check 1.0";
@@ -67,9 +67,11 @@ void printUsage() {
                 "在临时目录建 SQLite 库，经 C ABI 加载驱动，执行建库脚本和合成夹具并核对。\n");
 }
 
+/* passwordEnv 为空时 ini 里不写 password_env 行，用来覆盖「不写口令也能打开」。 */
 bool writeIni(const QString &path,
               const QString &library,
               const QString &database,
+              const QString &passwordEnv,
               QString *error) {
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -83,63 +85,17 @@ bool writeIni(const QString &path,
     body += QLatin1String("port=0\n");
     body += QLatin1String("database=") + database + QLatin1Char('\n');
     body += QLatin1String("user=\n");
-    body += QLatin1String("password_env=ARP_DB_PASSWORD\n");
+    if (!passwordEnv.isEmpty()) {
+        body += QLatin1String("password_env=") + passwordEnv + QLatin1Char('\n');
+    }
     file.write(body.toUtf8());
     file.close();
     return true;
 }
 
-/* 按行读脚本：跳过空行和 -- 注释，语句以行末分号结束。一行不允许放两条语句。 */
-bool splitStatements(const QString &path, QStringList *statements, QString *error) {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        *error = QString::fromUtf8("无法读取脚本: %1").arg(path);
-        return false;
-    }
-    const QString text = QString::fromUtf8(file.readAll());
-    const QStringList lines = text.split(QLatin1Char('\n'));
-    QString current;
-    for (int i = 0; i < lines.size(); ++i) {
-        const QString line = lines.at(i).trimmed();
-        if (line.isEmpty() || line.startsWith(QLatin1String("--"))) {
-            continue;
-        }
-        const bool ends = line.endsWith(QLatin1Char(';'));
-        const QString body = ends ? line.left(line.size() - 1) : line;
-        if (body.contains(QLatin1Char(';'))) {
-            *error = QString::fromUtf8("脚本第 %1 行有多条语句").arg(i + 1);
-            return false;
-        }
-        if (ends) {
-            current += body;
-            statements->append(current.trimmed());
-            current.clear();
-        } else {
-            current += body + QLatin1Char(' ');
-        }
-    }
-    if (!current.trimmed().isEmpty()) {
-        *error = QString::fromUtf8("脚本末尾语句缺少分号");
-        return false;
-    }
-    return true;
-}
-
-/* C ABI 的 exec 一次只跑一条语句，所以脚本要在这里拆开逐条执行。 */
+/* C ABI 的 exec 一次只跑一条语句，脚本拆分和逐条执行由 ArpDb::execScript 完成。 */
 bool runScript(arp::ArpDb &db, const QString &path, int *count, QString *error) {
-    QStringList statements;
-    if (!splitStatements(path, &statements, error)) {
-        return false;
-    }
-    for (int i = 0; i < statements.size(); ++i) {
-        if (!db.exec(statements.at(i), error)) {
-            *error = QString::fromUtf8("第 %1 条语句失败: %2 (%3)")
-                         .arg(QString::number(i + 1), statements.at(i).left(60), *error);
-            return false;
-        }
-    }
-    *count = statements.size();
-    return true;
+    return db.execScript(path, count, error);
 }
 
 int collectRow(void *userData,
@@ -281,7 +237,7 @@ bool openDatabase(arp::ArpDb &db,
                   const QString &dbPath,
                   const QString &iniPath,
                   QString *error) {
-    if (!writeIni(iniPath, driverPath, dbPath, error)) {
+    if (!writeIni(iniPath, driverPath, dbPath, QString(), error)) {
         return false;
     }
     if (!db.loadFromIni(iniPath, error)) {
@@ -340,15 +296,35 @@ bool checkErrorPath(arp::ArpDb &db, QString *error) {
     return true;
 }
 
+/* 写了 password_env 而变量未设置：打开必须失败，错误信息里要有变量名。 */
+bool checkMissingPasswordVariable(const QString &driverPath,
+                                  const QString &dbPath,
+                                  const QString &iniPath,
+                                  QString *error) {
+    const QString variable = QStringLiteral("ARP_DB_SQLITE_CHECK_UNSET");
+    const QByteArray variableName = variable.toUtf8();
+    qunsetenv(variableName.constData());
+    if (!writeIni(iniPath, driverPath, dbPath, variable, error)) {
+        return false;
+    }
+    arp::ArpDb db;
+    if (!db.loadFromIni(iniPath, error)) {
+        return false;
+    }
+    if (db.open(error)) {
+        *error = QStringLiteral("写了 password_env 但变量未设置时不应打开");
+        return false;
+    }
+    if (!error->contains(variable)) {
+        *error = QStringLiteral("打开失败的错误信息里没有变量名: ") + *error;
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath) {
-    /* SQLite 不用口令，但 ArpDb::open 要求 password_env 指向的变量已设置。
-       未设置时放一个占位值，驱动忽略它。 */
-    if (!qEnvironmentVariableIsSet("ARP_DB_PASSWORD")) {
-        qputenv("ARP_DB_PASSWORD", QByteArray("unused-by-sqlite"));
-    }
-
     QTemporaryDir tempDir;
     if (!tempDir.isValid()) {
         return fail(QStringLiteral("无法创建临时目录"));
@@ -361,7 +337,8 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
     if (!openDatabase(db, driverPath, dbPath, iniPath, &error)
         || !buildSchema(db, schemaPath, &error)
         || !loadFixture(db, fixturePath, &error)
-        || !checkErrorPath(db, &error)) {
+        || !checkErrorPath(db, &error)
+        || !checkMissingPasswordVariable(driverPath, dbPath, iniPath, &error)) {
         return fail(error);
     }
     db.close();

@@ -51,7 +51,7 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 - Qt 信号、槽 `camelCase`；槽不加 `on` 前缀以外的花样，界面事件槽用 `onXxx`。
 
 **CMake 目标**：
-- 库 `arp_<模块>`；产品程序 `arp_<名字>`（`arp_client`、`arp_front`、`arp_rtdbmng`、`arp_launcher`）。
+- 库 `arp_<模块>`；产品程序 `arp_<名字>`（`arp_client`、`arp_front`、`arp_rtdbmng`、`arp_launcher`）。模块里有与模块同名的产品程序时，库名加后缀说明它是什么：缺省 `arp_<模块>_core`，确有更贴切的名字可以用（如 `arp_front_io`）。
 - 自检程序 `arp_<模块>_<内容>_check`，ctest 名 `<模块>_<内容>`；演示程序 `arp_<模块>_demo`。所有目标都以 `arp_` 开头。
 
 **Python 脚本**（`db/**/tools/`、`qt/tools/`）：按 PEP 8，函数和变量用 `snake_case`；文件读写显式 `encoding='utf-8'`；支持 `--help`、`--version`。
@@ -75,13 +75,13 @@ set ARP_VCVARS=<vcvars64.bat 完整路径>
 
 ```bat
 qt\tools\build-msvc.bat
-qt\tools\build-msvc.bat qt\build-msvc arp_protocol arp_protocol_sim_smoke
+qt\tools\build-msvc.bat qt\build-msvc arp_front_io arp_front_loopback_check
 ```
 
 运行程序（自动把 Qt bin 放进 PATH；无界面自检先 `set QT_QPA_PLATFORM=offscreen`）：
 
 ```bat
-qt\tools\run-msvc.bat qt\build-msvc\src\protocol\arp_protocol_sim_smoke.exe
+qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 ```
 
 总是从 `qt/` 顶层配置构建，不要单独 `cmake -S src/xxx`（单独配置拿不到全树的 `/utf-8` 等设置）。
@@ -96,4 +96,6 @@ qt\tools\run-msvc.bat qt\build-msvc\src\protocol\arp_protocol_sim_smoke.exe
 
 ## 自检注册
 
-顶层有 `ARP_BUILD_TESTS`（缺省 ON）并已 `enable_testing()`。各分道在自己模块的 `CMakeLists.txt` 里：自检目标用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，并 `add_test(NAME <模块>_<名字> COMMAND <目标> [参数])`。有界面的自检用 `--check` 且必须自己退出，不能停在事件循环里。
+顶层有 `ARP_BUILD_TESTS`（缺省 ON）并已 `enable_testing()`。各分道在自己模块的 `CMakeLists.txt` 里：自检目标用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，并 `add_test(NAME <模块>_<名字> COMMAND <目标> [参数])`。有界面的自检用 `--check` 且必须自己退出，不能停在事件循环里。无界面自检缺省用 `offscreen` 平台；Windows 上 `offscreen` 没有字库，需要量测文字或截图的自检在 `WIN32` 下用 `windows` 平台（ctest 的 `ENVIRONMENT` 里设）。
+
+**自检隔离**：多个 worktree 会在同一台机器上同时跑 ctest。自检用到的机器级资源——共享内存段和信号量的实例名、TCP/UDP 端口、本地套接字名、临时文件和目录——每次运行都必须唯一（实例名带进程号和随机后缀，端口用 0 让系统分配或随机选取后重试，文件用 `QTemporaryDir`），不允许写死。自检结束时释放这些资源，异常退出也不能影响下一次运行。
