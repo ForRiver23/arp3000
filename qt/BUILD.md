@@ -159,6 +159,18 @@ qt\tools\package-msvc.bat D:\stage-out qt\build-msvc
 
 第一条用缺省暂存目录 `qt\build-msvc\stage`。脚本依次：构建整树、安装到暂存目录、用 PATH 只含暂存目录 `bin` 的环境运行 `arp_studio_main.exe --check`（offscreen），返回它的退出码。这样能证明安装结果不靠构建目录和 Qt 的 PATH 也能跑。
 
+## 进程守护 arp_launcher
+
+产品程序 `arp_launcher`（`qt/src/launcher`，细节见该目录的 README.md）：按依赖顺序拉起自启动进程，崩溃后指数退避重启，超限标记失败并停掉下游，收到 SIGINT 或 SIGTERM 后逆序停止。
+
+配置是安装目录的 `conf/launcher.ini`，仓库只有 `launcher.ini.example`（安装时装到 `conf/launcher.ini.example`）。只检查配置、不启动：
+
+```bat
+bin\arp_launcher.exe --config conf\launcher.ini --check
+```
+
+自检：`launcher_config`（配置读取与检查）、`launcher_run`（用本程序的 `--child` 模式作为受管子进程，验证依赖顺序、就绪后启动下游、逆序停止、退避重启、超限停下游、状态套接字查询）。两者都用每次运行唯一的套接字名和 `QTemporaryDir`。
+
 ## 演示开关
 
 `-DARP_BUILD_DEMOS=OFF` 表示不编入各模块的演示程序（`arp_*_demo`、演示窗口、编辑器等）。顶层只声明这个开关，各模块目录读取它决定是否创建演示目标；开关接入哪些模块由各分道完成，未接入前 `OFF` 不会减少目标。产品安装本来就不含演示，与这个开关无关。

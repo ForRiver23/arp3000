@@ -1,0 +1,289 @@
+// arp_launcher_run_check：拉起与守护的运行时自检（ctest launcher_run）。
+//
+// 受管子进程就是本程序自己，用 --child 模式运行：
+//   --child steady                    打印就绪行，然后一直运行
+//   --child crash-after --delay N     打印就绪行，运行 N 毫秒后以 3 退出
+//
+// 场景 A：依赖顺序启动，下游在上游就绪后才启动，逆序停止。
+// 场景 B：崩溃后按指数退避重启（50、100 毫秒），窗口内超过 restart_limit 标记失败，
+//         并停掉下游；同时通过状态套接字读一份快照。
+//
+// 状态套接字名每次运行唯一（进程号加随机数），临时目录用 QTemporaryDir（CLAUDE.md「自检隔离」）。
+// 支持 --help、--version。
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <iostream>
+#include <string>
+#include <thread>
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QRandomGenerator>
+#include <QStringList>
+#include <QTemporaryDir>
+
+#include "arp/core/cli.h"
+#include "arp/core/text.h"
+#include "arp/launcher/config.h"
+#include "arp/launcher/launcher.h"
+#include "arp/launcher/status_server.h"
+
+namespace {
+
+const char kChildSteady[] = "steady";
+const char kChildCrashAfter[] = "crash-after";
+const char kReadyLine[] = "ARP_READY";
+const int kChildCrashExitCode = 3;
+
+// 子进程模式。
+int runChild(const std::string &mode, int delayMs) {
+    std::printf("%s\n", kReadyLine);
+    std::fflush(stdout);
+    if (mode == kChildCrashAfter) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+        return kChildCrashExitCode;
+    }
+    while (true) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+struct Tally {
+    int passed;
+    int failed;
+};
+
+void expect(Tally *tally, bool ok, const QString &what) {
+    if (ok) {
+        ++tally->passed;
+    } else {
+        ++tally->failed;
+        std::cerr << "FAIL: " << what.toUtf8().constData() << "\n";
+    }
+}
+
+int indexOf(const QStringList &items, const QString &text) {
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i) == text) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// first 在 second 之前出现，且两者都出现过。
+bool before(const QStringList &events, const QString &first, const QString &second) {
+    const int a = indexOf(events, first);
+    const int b = indexOf(events, second);
+    return a >= 0 && b >= 0 && a < b;
+}
+
+bool anyStartsWith(const QStringList &items, const QString &prefix) {
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i).startsWith(prefix)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 驱动事件循环直到条件成立或超时。状态推进、状态套接字的连接都在事件循环里完成。
+bool waitUntil(const std::function<bool()> &condition, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition()) {
+        if (timer.elapsed() >= timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+arp::launcher::LauncherConfig baseConfig(const QString &logDir) {
+    arp::launcher::LauncherConfig config;
+    config.logDir = logDir;
+    config.stopTimeoutMs = 300;
+    config.backoffBaseMs = 50;
+    config.backoffMaxMs = 2000;
+    config.restartWindowMs = 600000;
+    config.statusName = QString();
+    return config;
+}
+
+arp::launcher::ProcessSpec childSpec(const QString &name, const QStringList &args,
+                                     const QStringList &dependsOn, int restartLimit) {
+    arp::launcher::ProcessSpec spec;
+    spec.name = name;
+    spec.program = QCoreApplication::applicationFilePath();
+    spec.args = args;
+    spec.dependsOn = dependsOn;
+    spec.autostart = true;
+    spec.restartLimit = restartLimit;
+    spec.readyMs = 3000;
+    spec.readyText = QString::fromLatin1(kReadyLine);
+    return spec;
+}
+
+QStringList steadyArgs() {
+    return QStringList() << QStringLiteral("--child") << QString::fromLatin1(kChildSteady);
+}
+
+QStringList crashArgs(int delayMs) {
+    return QStringList() << QStringLiteral("--child") << QString::fromLatin1(kChildCrashAfter)
+                         << QStringLiteral("--delay") << QString::number(delayMs);
+}
+
+// 场景 A：alpha <- beta <- gamma 依次启动，就绪后下游才启动；停止时逆序。
+void scenarioOrderAndStop(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(childSpec(QStringLiteral("alpha"), steadyArgs(), QStringList(), 3));
+    config.processes.append(childSpec(QStringLiteral("beta"), steadyArgs(),
+                                      QStringList() << QStringLiteral("alpha"), 3));
+    config.processes.append(childSpec(QStringLiteral("gamma"), steadyArgs(),
+                                      QStringList() << QStringLiteral("beta"), 3));
+
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景A：start 成功 ") + error);
+
+    const bool allReady = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("alpha")) == arp::launcher::ProcessState::Ready &&
+                   launcher.state(QStringLiteral("beta")) == arp::launcher::ProcessState::Ready &&
+                   launcher.state(QStringLiteral("gamma")) == arp::launcher::ProcessState::Ready;
+        },
+        20000);
+    expect(tally, allReady, QStringLiteral("场景A：三个进程都就绪"));
+
+    QStringList events = launcher.events();
+    expect(tally,
+           before(events, QStringLiteral("start alpha"), QStringLiteral("start beta")) &&
+               before(events, QStringLiteral("start beta"), QStringLiteral("start gamma")),
+           QStringLiteral("场景A：按依赖顺序启动"));
+    expect(tally,
+           before(events, QStringLiteral("ready alpha"), QStringLiteral("start beta")) &&
+               before(events, QStringLiteral("ready beta"), QStringLiteral("start gamma")),
+           QStringLiteral("场景A：下游在上游就绪后才启动"));
+
+    launcher.stopAll();
+    events = launcher.events();
+    expect(tally,
+           before(events, QStringLiteral("stopped gamma"), QStringLiteral("stopped beta")) &&
+               before(events, QStringLiteral("stopped beta"), QStringLiteral("stopped alpha")),
+           QStringLiteral("场景A：逆序停止"));
+    expect(tally,
+           launcher.state(QStringLiteral("alpha")) == arp::launcher::ProcessState::Stopped &&
+               launcher.state(QStringLiteral("beta")) == arp::launcher::ProcessState::Stopped &&
+               launcher.state(QStringLiteral("gamma")) == arp::launcher::ProcessState::Stopped,
+           QStringLiteral("场景A：停止后三个进程都是 stopped"));
+}
+
+// 场景 B：xcrash 就绪后 300 毫秒崩溃，restart_limit 为 2；ydown 依赖它。
+void scenarioCrashAndFail(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(childSpec(QStringLiteral("xcrash"), crashArgs(300), QStringList(), 2));
+    config.processes.append(childSpec(QStringLiteral("ydown"), steadyArgs(),
+                                      QStringList() << QStringLiteral("xcrash"), 3));
+
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景B：start 成功 ") + error);
+
+    const bool failed = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("xcrash")) == arp::launcher::ProcessState::Failed;
+        },
+        30000);
+    expect(tally, failed,
+           QStringLiteral("场景B：窗口内超过 restart_limit 后 xcrash 标记为 failed"));
+    expect(tally, launcher.state(QStringLiteral("ydown")) == arp::launcher::ProcessState::Blocked,
+           QStringLiteral("场景B：下游 ydown 被停掉，状态为 blocked"));
+
+    const QStringList events = launcher.events();
+    expect(tally, before(events, QStringLiteral("ready xcrash"), QStringLiteral("start ydown")),
+           QStringLiteral("场景B：ydown 在 xcrash 就绪后启动"));
+    expect(tally,
+           before(events, QStringLiteral("restart xcrash delay=50"),
+                  QStringLiteral("restart xcrash delay=100")) &&
+               before(events, QStringLiteral("restart xcrash delay=100"),
+                      QStringLiteral("failed xcrash")),
+           QStringLiteral("场景B：退避按 50、100 毫秒指数增长，然后 failed"));
+    expect(tally, anyStartsWith(events, QStringLiteral("blocked ydown ")),
+           QStringLiteral("场景B：有 ydown 被停掉的事件"));
+
+    // 状态套接字：名字每次运行唯一。客户端在工作线程里阻塞读取，主线程继续跑事件循环来应答。
+    const QString socketName = QStringLiteral("arp_launcher_run_check_%1_%2")
+                                   .arg(QCoreApplication::applicationPid())
+                                   .arg(QRandomGenerator::global()->generate());
+    arp::launcher::StatusServer server(&launcher);
+    expect(tally, server.listen(socketName, &error),
+           QStringLiteral("场景B：状态套接字监听 ") + error);
+
+    std::atomic<bool> finished(false);
+    bool readOk = false;
+    QStringList lines;
+    QString readError;
+    std::thread client([&]() {
+        readOk = arp::launcher::readStatus(socketName, 10000, &lines, &readError);
+        finished = true;
+    });
+    waitUntil([&finished]() { return finished.load(); }, 20000);
+    client.join();
+    server.close();
+
+    expect(tally, readOk && lines.size() == 2,
+           QStringLiteral("场景B：状态快照读出两行 ") + readError);
+    if (lines.size() == 2) {
+        const QStringList xFields = lines.at(0).split(QLatin1Char('\t'));
+        const QStringList yFields = lines.at(1).split(QLatin1Char('\t'));
+        expect(tally,
+               xFields.size() == 6 && xFields.at(0) == QStringLiteral("xcrash") &&
+                   xFields.at(1) == QStringLiteral("failed") &&
+                   xFields.at(2) == QStringLiteral("2") && xFields.at(4) == QStringLiteral("3"),
+               QStringLiteral("场景B：xcrash 快照：failed，重启 2 次，最后退出码 3"));
+        expect(tally,
+               yFields.size() == 6 && yFields.at(0) == QStringLiteral("ydown") &&
+                   yFields.at(1) == QStringLiteral("blocked"),
+               QStringLiteral("场景B：ydown 快照：blocked"));
+    }
+}
+
+}  // namespace
+
+int main(int argc, char *argv[]) {
+    arp::core::setupConsoleUtf8();
+    QCoreApplication app(argc, argv);
+    arp::core::Cli cli("arp_launcher_run_check", "arp_launcher_run_check 开发版",
+                       "用法：arp_launcher_run_check");
+    cli.addOption("child", true, "内部用：作为受管子进程运行，取值 steady 或 crash-after");
+    cli.addOption("delay", true, "内部用：crash-after 在就绪后等待的毫秒数");
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    if (cli.has("child")) {
+        const int delayMs = cli.has("delay") ? std::atoi(cli.value("delay").c_str()) : 0;
+        return runChild(cli.value("child"), delayMs);
+    }
+
+    Tally tally = {0, 0};
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        std::cerr << "FAIL: 无法创建临时目录\n";
+        return arp::core::kExitFailure;
+    }
+    scenarioOrderAndStop(&tally, QDir(dir.path()).filePath(QStringLiteral("order")));
+    scenarioCrashAndFail(&tally, QDir(dir.path()).filePath(QStringLiteral("crash")));
+
+    std::cout << "arp_launcher_run_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
+              << " 项\n";
+    return tally.failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
+}
