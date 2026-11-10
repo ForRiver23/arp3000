@@ -16,15 +16,16 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
 add_executable(arp_client
-    main.cpp
-    run_window.cpp
-    sld_view.cpp
-    alarm_window.cpp
-    login_dialog.cpp
-    run_check.cpp
+    src/main.cpp
+    src/client_check.cpp
+    src/run_window.cpp
+    src/sld_view.cpp
+    src/alarm_window.cpp
+    src/login_dialog.cpp
+    src/palette.cpp
 )
 
-target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(arp_client PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_client PROPERTIES
     CXX_STANDARD 11

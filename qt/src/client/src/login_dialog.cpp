@@ -8,11 +8,14 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace client {
+
 LoginDialog::LoginDialog(QWidget *parent)
     : QDialog(parent),
-      m_user(0),
-      m_password(0),
-      m_state(0)
+      m_user(nullptr),
+      m_password(nullptr),
+      m_state(nullptr)
 {
     setObjectName(QStringLiteral("login.dialog"));
     setWindowTitle(tr("登录"));
@@ -60,24 +63,24 @@ LoginDialog::LoginDialog(QWidget *parent)
 
 QString LoginDialog::personName() const
 {
-    return m_user != 0 ? m_user->currentText() : QString();
+    return m_user != nullptr ? m_user->currentText() : QString();
 }
 
 QString LoginDialog::password() const
 {
-    return m_password != 0 ? m_password->text() : QString();
+    return m_password != nullptr ? m_password->text() : QString();
 }
 
 void LoginDialog::clearSecret()
 {
-    if (m_password != 0) {
+    if (m_password != nullptr) {
         m_password->clear();
     }
 }
 
 void LoginDialog::reload()
 {
-    if (m_user == 0) {
+    if (m_user == nullptr) {
         return;
     }
     m_user->blockSignals(true);
@@ -93,7 +96,7 @@ void LoginDialog::reload()
 
 void LoginDialog::onUserChanged()
 {
-    if (m_state == 0 || m_user == 0) {
+    if (m_state == nullptr || m_user == nullptr) {
         return;
     }
     const bool needsSecret = m_user->currentData().toBool();
@@ -104,3 +107,6 @@ void LoginDialog::onSubmit()
 {
     emit loginRequested();
 }
+
+} // namespace client
+} // namespace arp

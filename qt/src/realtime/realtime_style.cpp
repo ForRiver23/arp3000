@@ -67,16 +67,16 @@ void styleRealtimeButton(QPushButton *button, RealtimeButtonRole role)
     QPalette palette = button->palette();
     QFont font = button->font();
     switch (role) {
-    case RealtimeSelectButton:
+    case RealtimeButtonRole::Select:
         palette.setColor(QPalette::ButtonText, QColor(31, 78, 121));
         font.setBold(true);
         break;
-    case RealtimeExecuteButton:
+    case RealtimeButtonRole::Execute:
         palette.setColor(QPalette::Button, QColor(31, 78, 121));
         palette.setColor(QPalette::ButtonText, QColor(255, 255, 255));
         font.setBold(true);
         break;
-    case RealtimeCancelButton:
+    case RealtimeButtonRole::Cancel:
         palette.setColor(QPalette::Button, QColor(255, 253, 248));
         palette.setColor(QPalette::ButtonText, QColor(107, 74, 18));
         break;

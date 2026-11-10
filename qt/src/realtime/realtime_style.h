@@ -16,10 +16,10 @@ QColor realtimeAlarmForeground();
 QColor realtimeLowAlarmBackground();
 QColor realtimeLowAlarmForeground();
 
-enum RealtimeButtonRole {
-    RealtimeSelectButton,
-    RealtimeExecuteButton,
-    RealtimeCancelButton
+enum class RealtimeButtonRole {
+    Select,
+    Execute,
+    Cancel
 };
 
 void applyRealtimeChrome(QApplication *application);

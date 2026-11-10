@@ -1,7 +1,12 @@
 #include "sld_view.h"
 
 #include "arp_canvas/mock_canvas_data.h"
+
+#include <QGraphicsView>
 #include <QVBoxLayout>
+
+namespace arp {
+namespace client {
 
 SldView::SldView(QWidget *parent)
     : QWidget(parent),
@@ -29,5 +34,8 @@ void SldView::loadSampleStation()
 
 int SldView::itemCount() const
 {
-    return m_scene != 0 ? m_scene->items().size() : 0;
+    return m_scene != nullptr ? m_scene->items().size() : 0;
 }
+
+} // namespace client
+} // namespace arp

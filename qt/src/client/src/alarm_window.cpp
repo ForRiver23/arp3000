@@ -1,16 +1,21 @@
 #include "alarm_window.h"
 
-#include "run_palette.h"
+#include "palette.h"
 
 #include <QAbstractItemView>
+#include <QColor>
 #include <QHeaderView>
 #include <QLabel>
+#include <QStringList>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+namespace arp {
+namespace client {
+
 AlarmWindow::AlarmWindow(QWidget *parent)
     : QWidget(parent),
-      m_table(0)
+      m_table(nullptr)
 {
     setObjectName(QStringLiteral("alarm.window"));
     setWindowTitle(tr("告警窗口"));
@@ -33,7 +38,7 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     m_table->setAlternatingRowColors(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(run_palette::gap(), run_palette::gap(), run_palette::gap(), run_palette::gap());
+    root->setContentsMargins(Palette::gap(), Palette::gap(), Palette::gap(), Palette::gap());
     root->addWidget(caption);
     root->addWidget(m_table, 1);
 
@@ -42,13 +47,13 @@ AlarmWindow::AlarmWindow(QWidget *parent)
 
 int AlarmWindow::unrestoredCount() const
 {
-    if (m_table == 0) {
+    if (m_table == nullptr) {
         return 0;
     }
     int count = 0;
     for (int row = 0; row < m_table->rowCount(); ++row) {
-        QTableWidgetItem *item = m_table->item(row, 2);
-        if (item != 0 && item->data(Qt::UserRole).toInt() == 1) {
+        const QTableWidgetItem *item = m_table->item(row, 2);
+        if (item != nullptr && item->data(Qt::UserRole).toInt() == 1) {
             ++count;
         }
     }
@@ -79,8 +84,8 @@ void AlarmWindow::setSampleRow(int row, const QString &object, const QString &ev
     QTableWidgetItem *valueItem = new QTableWidgetItem(value);
     stateItem->setData(Qt::UserRole, open ? 1 : 0);
     if (open) {
-        const QColor bg = low ? run_palette::lowBg() : run_palette::alarmBg();
-        const QColor fg = low ? run_palette::lowFg() : run_palette::alarmFg();
+        const QColor bg = low ? Palette::lowBg() : Palette::alarmBg();
+        const QColor fg = low ? Palette::lowFg() : Palette::alarmFg();
         eventItem->setBackground(bg);
         eventItem->setForeground(fg);
         stateItem->setBackground(bg);
@@ -93,3 +98,6 @@ void AlarmWindow::setSampleRow(int row, const QString &object, const QString &ev
     m_table->setItem(row, 2, stateItem);
     m_table->setItem(row, 3, valueItem);
 }
+
+} // namespace client
+} // namespace arp

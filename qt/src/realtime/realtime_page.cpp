@@ -572,9 +572,9 @@ void RealtimePage::fillActions(QVBoxLayout *layout)
     selectButton_->setObjectName(QStringLiteral("selectButton"));
     executeButton_->setObjectName(QStringLiteral("executeButton"));
     cancelButton_->setObjectName(QStringLiteral("cancelButton"));
-    styleRealtimeButton(selectButton_, RealtimeSelectButton);
-    styleRealtimeButton(executeButton_, RealtimeExecuteButton);
-    styleRealtimeButton(cancelButton_, RealtimeCancelButton);
+    styleRealtimeButton(selectButton_, RealtimeButtonRole::Select);
+    styleRealtimeButton(executeButton_, RealtimeButtonRole::Execute);
+    styleRealtimeButton(cancelButton_, RealtimeButtonRole::Cancel);
     selectButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     executeButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     cancelButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
