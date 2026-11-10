@@ -82,6 +82,7 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::C
     PortConfig config;
     config.port = portLinkOf(row);
     config.kind = portKindOf(row.PORTPROTOCOLID);
+    config.deviceName = row.PORTNAME;
     config.binding = kNoBinding;
     const config::ConfigRow<RTUNITINFO> *unit = unitOfPort(snapshot, row.PORTLOGICID);
     if (unit == nullptr) {

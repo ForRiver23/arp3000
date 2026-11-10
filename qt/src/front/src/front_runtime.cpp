@@ -4,6 +4,7 @@
 #include "arp/front/front_log.h"
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/modbus_tcp_port_channel.h"
+#include "arp/front/modbus_rtu_port_channel.h"
 #include "arp/front/rtdb_sink.h"
 #include "arp/rtdb/rtdb_mng.h"
 
@@ -52,6 +53,8 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
             channel = new Iec104PortChannel(config, m_sink, this);
         } else if (config.kind == PortKind::ModbusTcp) {
             channel = new ModbusTcpPortChannel(config, m_sink, this);
+        } else if (config.kind == PortKind::ModbusRtu) {
+            channel = new ModbusRtuPortChannel(config, m_sink, this);
         } else {
             logInfo(QStringLiteral("端口 %1 的规约暂不支持，已跳过")
                         .arg(static_cast<qlonglong>(config.port.PORTID)));

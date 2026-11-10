@@ -39,6 +39,9 @@ public:
     // 会话被重建的次数，自检用。
     int rebuildCount() const;
 
+    // 测试用：替换 A、B 两侧的传输（如内存传输），必须在 start 之前调用。
+    void setTransports(ByteTransport* sideA, ByteTransport* sideB);
+
     // 处理一条遥控命令。返回 false 表示本端口不支持这种遥控，调用方记日志。
     // 结果不在返回值里，而是通过 controlFinished 发出，可能在本函数返回之后才发。
     virtual bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command);
@@ -59,7 +62,7 @@ protected:
 
     const PortConfig& portConfig() const;
     ByteTransport* transport(int netSide) const;
-    // 配置要求双网，并且 A、B 两侧的地址都有。
+    // 网口：配置要求双网，并且 A、B 两侧的地址都有。串口：配置要求双网，并且给出了 B 侧设备名。
     bool dualRequested() const;
     RtdbSink* sink() const;
     const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
