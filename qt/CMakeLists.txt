@@ -143,6 +143,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/front/CMakeLists.txt)
     add_subdirectory(src/front)
 endif()
 
+# 进程拉起与守护 arp_launcher：依赖 arp_core 的命令行约定，排在 core 之后即可。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/launcher/CMakeLists.txt)
+    add_subdirectory(src/launcher)
+endif()
+
 # 配置装载库依赖 arp_db、arp_model、arp_acquire，放在它们之后。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/config/CMakeLists.txt)
     add_subdirectory(src/config)
