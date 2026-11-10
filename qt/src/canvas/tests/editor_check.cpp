@@ -1,0 +1,518 @@
+#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_association.h"
+#include "arp/canvas/scene_edit.h"
+#include "arp/canvas/scene_editor.h"
+
+#include <QCoreApplication>
+#include <QTextStream>
+#include <QUndoStack>
+
+#include <functional>
+
+using namespace arp::canvas;
+
+namespace {
+
+QTextStream &errorStream()
+{
+    static QTextStream stream(stderr);
+    stream.setCodec("UTF-8");
+    return stream;
+}
+
+int failures = 0;
+
+void expect(bool condition, const QString &what)
+{
+    if (!condition) {
+        errorStream() << QStringLiteral("arp_canvas_editor_check: 失败 ") << what << QStringLiteral("\n");
+        errorStream().flush();
+        ++failures;
+    }
+}
+
+QStringList idList(const QString &a, const QString &b = QString(), const QString &c = QString())
+{
+    QStringList out;
+    out << a;
+    if (!b.isEmpty()) {
+        out << b;
+    }
+    if (!c.isEmpty()) {
+        out << c;
+    }
+    return out;
+}
+
+bool sameElement(const CanvasElement &a, const CanvasElement &b)
+{
+    return a.id == b.id && a.layerId == b.layerId && a.kind == b.kind && a.label == b.label && a.x == b.x
+           && a.y == b.y && a.equipId == b.equipId && a.graId == b.graId && a.voltageKv == b.voltageKv
+           && a.lowVoltageKv == b.lowVoltageKv && a.handcart == b.handcart && a.length == b.length
+           && a.width == b.width && a.height == b.height && a.rotation == b.rotation && a.flipX == b.flipX
+           && a.flipY == b.flipY && a.groupId == b.groupId && a.locked == b.locked
+           && a.decision.signalKind == b.decision.signalKind && a.decision.signalId == b.decision.signalId
+           && a.decision.GRPID == b.decision.GRPID && a.decision.POLID == b.decision.POLID
+           && a.decision.symbolFileId == b.decision.symbolFileId
+           && a.decision.policyRowId == b.decision.policyRowId;
+}
+
+/* 逐项比较：图层、图元、连线、绑点。不一致时 diff 写出第一处差异。 */
+bool sameScene(const CanvasSceneData &a, const CanvasSceneData &b, QString *diff)
+{
+    if (a.layers().size() != b.layers().size()) {
+        *diff = QStringLiteral("图层数量");
+        return false;
+    }
+    for (int i = 0; i < a.layers().size(); ++i) {
+        const CanvasLayer &x = a.layers().at(i);
+        const CanvasLayer &y = b.layers().at(i);
+        if (x.id != y.id || x.name != y.name || x.visible != y.visible || x.locked != y.locked
+            || x.zOrder != y.zOrder) {
+            *diff = QStringLiteral("图层 ") + x.id;
+            return false;
+        }
+    }
+    if (a.elements().size() != b.elements().size()) {
+        *diff = QStringLiteral("图元数量");
+        return false;
+    }
+    for (int i = 0; i < a.elements().size(); ++i) {
+        if (!sameElement(a.elements().at(i), b.elements().at(i))) {
+            *diff = QStringLiteral("图元 ") + a.elements().at(i).id;
+            return false;
+        }
+    }
+    if (a.wires().size() != b.wires().size()) {
+        *diff = QStringLiteral("连线数量");
+        return false;
+    }
+    for (int i = 0; i < a.wires().size(); ++i) {
+        const CanvasWire &x = a.wires().at(i);
+        const CanvasWire &y = b.wires().at(i);
+        if (x.id != y.id || x.layerId != y.layerId || x.fromElementId != y.fromElementId
+            || x.fromPort != y.fromPort || x.toElementId != y.toElementId || x.toPort != y.toPort) {
+            *diff = QStringLiteral("连线 ") + x.id;
+            return false;
+        }
+    }
+    if (a.bindings().size() != b.bindings().size()) {
+        *diff = QStringLiteral("绑点数量");
+        return false;
+    }
+    for (int i = 0; i < a.bindings().size(); ++i) {
+        const PointBinding &x = a.bindings().at(i);
+        const PointBinding &y = b.bindings().at(i);
+        if (x.elementId != y.elementId || x.tableKind != y.tableKind || x.signalId != y.signalId
+            || x.signalName != y.signalName || x.pointId != y.pointId || x.equipId != y.equipId
+            || x.unitId != y.unitId || x.unitModelId != y.unitModelId) {
+            *diff = QStringLiteral("绑点 ") + x.elementId;
+            return false;
+        }
+    }
+    return true;
+}
+
+CanvasElement makeElement(const QString &id,
+                          const QString &layerId,
+                          qint64 graId,
+                          const QString &label,
+                          qreal x,
+                          qreal y,
+                          qint64 equipId)
+{
+    CanvasElement element;
+    element.id = id;
+    element.layerId = layerId;
+    element.kind = QStringLiteral("sym");
+    element.label = label;
+    element.x = x;
+    element.y = y;
+    element.graId = graId;
+    element.equipId = equipId;
+    return element;
+}
+
+PointBinding makeBinding(const QString &elementId,
+                         PointTableKind kind,
+                         qint64 signalId,
+                         const QString &name,
+                         qint64 equipId)
+{
+    PointBinding binding;
+    binding.elementId = elementId;
+    binding.tableKind = kind;
+    binding.signalId = signalId;
+    binding.signalName = name;
+    binding.pointId = signalId;
+    binding.equipId = equipId;
+    return binding;
+}
+
+/* 测试画面：两个图层，六个图元（开关、遥控、遥测、母线），五条绑点，一条连线。
+ * 部分图元带有宽高、旋转、翻转、组号，使往返检查覆盖新增字段。 */
+CanvasSceneData buildScene()
+{
+    CanvasSceneData doc;
+    doc.ensureDefaultLayers();
+    CanvasLayer upper;
+    upper.id = QStringLiteral("layer-b");
+    upper.name = QStringLiteral("设备层");
+    upper.zOrder = 1;
+    doc.layers().append(upper);
+
+    const QString base = QStringLiteral("layer-default");
+    doc.elements().append(makeElement("el-1", base, 1, QStringLiteral("断路器 A"), 0, 0, 5));
+    doc.elements().append(makeElement("el-2", base, 2, QStringLiteral("隔离 B"), 0, 100, 5));
+    doc.elements().append(makeElement("el-3", base, 1, QStringLiteral("断路器 C"), 200, 0, 7));
+    doc.elements().append(makeElement("el-4", base, 6002, QStringLiteral("遥控 D"), 200, 100, 5));
+    doc.elements().append(makeElement("el-5", base, 6001, QStringLiteral("遥测 E"), 40, 200, 0));
+    doc.elements().append(makeElement("el-6", upper.id, 6, QStringLiteral("母线 F"), 0, 300, 0));
+    doc.elements()[5].length = 200.0;
+    doc.elements()[4].width = 80.0;
+    doc.elements()[4].height = 40.0;
+    doc.elements()[1].flipX = true;
+    doc.elements()[2].rotation = 270;
+    doc.elements()[3].groupId = QStringLiteral("grp-1");
+
+    CanvasWire wire;
+    wire.id = QStringLiteral("wire-1");
+    wire.layerId = base;
+    wire.fromElementId = QStringLiteral("el-1");
+    wire.toElementId = QStringLiteral("el-2");
+    doc.wires().append(wire);
+
+    doc.bindings().append(makeBinding("el-1", PointTableKind::RtDigital, 101, QStringLiteral("断路器A 位置"), 5));
+    doc.bindings().append(makeBinding("el-2", PointTableKind::RtDigital, 102, QStringLiteral("隔离B 位置"), 5));
+    doc.bindings().append(makeBinding("el-3", PointTableKind::RtDigital, 103, QStringLiteral("断路器C 位置"), 7));
+    doc.bindings().append(makeBinding("el-4", PointTableKind::RtControl, 201, QStringLiteral("遥控D"), 5));
+    doc.bindings().append(makeBinding("el-5", PointTableKind::RtAnalog, 301, QStringLiteral("遥测E 电压"), 0));
+    return doc;
+}
+
+/* 点表索引：遥信 101、102、104 在间隔 1，103 在间隔 2；遥控 201 在间隔 1；遥测 301 在间隔 1。 */
+PointIndex buildIndex()
+{
+    PointIndex index;
+    index.addPoint(PointTableKind::RtDigital, 101, 1);
+    index.addPoint(PointTableKind::RtDigital, 102, 1);
+    index.addPoint(PointTableKind::RtDigital, 103, 2);
+    index.addPoint(PointTableKind::RtDigital, 104, 1);
+    index.addPoint(PointTableKind::RtControl, 201, 1);
+    index.addPoint(PointTableKind::RtAnalog, 301, 1);
+    return index;
+}
+
+/* 执行一条命令：应当改动画面、入栈一次；撤销、重做、再撤销后都逐项回到期望状态。 */
+void checkCommand(SceneEditor &editor, const QString &name, const std::function<bool()> &operation)
+{
+    QUndoStack *stack = editor.undoStack();
+    const CanvasSceneData before = *editor.data();
+    const int position = stack->index();
+    const bool ok = operation();
+    expect(ok, name + QStringLiteral("：执行应当改动画面"));
+    if (!ok) {
+        return;
+    }
+    const CanvasSceneData after = *editor.data();
+    QString diff;
+    expect(stack->index() == position + 1, name + QStringLiteral("：入栈一次"));
+    expect(!sameScene(before, after, &diff), name + QStringLiteral("：确有改动"));
+
+    stack->undo();
+    expect(sameScene(*editor.data(), before, &diff), name + QStringLiteral("：撤销后逐项回到修改前 ") + diff);
+    stack->redo();
+    expect(sameScene(*editor.data(), after, &diff), name + QStringLiteral("：重做后逐项回到修改后 ") + diff);
+    stack->undo();
+    expect(sameScene(*editor.data(), before, &diff), name + QStringLiteral("：再次撤销 ") + diff);
+}
+
+/* 不应改动的操作：返回假、不入栈、画面不变。 */
+void checkRejected(SceneEditor &editor, const QString &name, const std::function<bool()> &operation)
+{
+    QUndoStack *stack = editor.undoStack();
+    const CanvasSceneData before = *editor.data();
+    const int position = stack->index();
+    expect(!operation(), name + QStringLiteral("：应当拒绝或无改动"));
+    expect(stack->index() == position, name + QStringLiteral("：不入栈"));
+    QString diff;
+    expect(sameScene(*editor.data(), before, &diff), name + QStringLiteral("：画面不变 ") + diff);
+}
+
+void testGrid()
+{
+    const QPointF snapped = snapToGrid(QPointF(13, 17), 10);
+    expect(snapped == QPointF(10, 20), QStringLiteral("吸附：13,17 到 10 格对齐为 10,20"));
+    expect(snapToGrid(QPointF(-6, 4), 10) == QPointF(-10, 0), QStringLiteral("吸附：负坐标四舍五入"));
+    expect(snapToGrid(QPointF(13, 17), 0) == QPointF(13, 17), QStringLiteral("吸附：步长为零不吸附"));
+}
+
+void testCommands()
+{
+    CanvasSceneData doc = buildScene();
+    SceneEditor editor(&doc);
+
+    checkCommand(editor, QStringLiteral("移动"),
+                 [&]() { return editor.move(idList("el-1", "el-2"), 25, 5); });
+    checkCommand(editor, QStringLiteral("微调一格"), [&]() { return editor.nudge(idList("el-1"), 1, 0); });
+    checkCommand(editor, QStringLiteral("微调十格"), [&]() { return editor.nudge(idList("el-1"), 0, 10); });
+    checkCommand(editor, QStringLiteral("旋转 90 度"), [&]() { return editor.rotate90(idList("el-1", "el-6")); });
+    checkCommand(editor, QStringLiteral("水平翻转"), [&]() { return editor.flip(idList("el-1"), true); });
+    checkCommand(editor, QStringLiteral("垂直翻转"), [&]() { return editor.flip(idList("el-3"), false); });
+    checkCommand(editor, QStringLiteral("缩放"), [&]() { return editor.scale("el-1", QSizeF(60, 30)); });
+    checkCommand(editor, QStringLiteral("母线拉长"), [&]() { return editor.stretchBus("el-6", 320); });
+    checkRejected(editor, QStringLiteral("非母线拉长被拒绝"), [&]() { return editor.stretchBus("el-1", 320); });
+
+    checkCommand(editor, QStringLiteral("修改样式"), [&]() -> bool {
+        ElementStyle style;
+        style.label = QStringLiteral("断路器 A1");
+        style.voltageKv = 110.0;
+        style.lowVoltageKv = 10.0;
+        style.handcart = true;
+        return editor.setStyle("el-1", style);
+    });
+
+    for (int mode = 0; mode < 6; ++mode) {
+        const AlignMode alignMode = static_cast<AlignMode>(mode);
+        checkCommand(editor, QStringLiteral("对齐 %1").arg(mode),
+                     [&editor, alignMode]() { return editor.align(idList("el-1", "el-2", "el-3"), alignMode); });
+    }
+    checkCommand(editor, QStringLiteral("水平等距"),
+                 [&]() { return editor.distribute(idList("el-1", "el-5", "el-3"), true); });
+    checkCommand(editor, QStringLiteral("垂直等距"),
+                 [&]() { return editor.distribute(idList("el-1", "el-2", "el-4"), false); });
+    checkCommand(editor, QStringLiteral("等宽"),
+                 [&]() { return editor.equalSize(idList("el-1", "el-3", "el-5"), true); });
+    checkRejected(editor, QStringLiteral("等高无变化不入栈"),
+                  [&]() { return editor.equalSize(idList("el-1", "el-3", "el-5"), false); });
+
+    checkCommand(editor, QStringLiteral("置于顶层"),
+                 [&]() { return editor.restack(idList("el-1"), RestackMode::ToFront); });
+    checkCommand(editor, QStringLiteral("置于底层"),
+                 [&]() { return editor.restack(idList("el-6"), RestackMode::ToBack); });
+    checkCommand(editor, QStringLiteral("上移一层"), [&]() { return editor.restack(idList("el-1"), RestackMode::Up); });
+    checkCommand(editor, QStringLiteral("下移一层"),
+                 [&]() { return editor.restack(idList("el-6"), RestackMode::Down); });
+    checkRejected(editor, QStringLiteral("已在底层下移无变化"),
+                  [&]() { return editor.restack(idList("el-1"), RestackMode::Down); });
+
+    checkCommand(editor, QStringLiteral("组合"), [&]() { return editor.group(idList("el-1", "el-2")); });
+    checkCommand(editor, QStringLiteral("取消组合"), [&]() { return editor.ungroup(idList("el-4")); });
+    checkRejected(editor, QStringLiteral("无组时取消组合"), [&]() { return editor.ungroup(idList("el-1")); });
+
+    checkCommand(editor, QStringLiteral("添加图元"), [&]() -> bool {
+        CanvasElement element = makeElement(QString(), QStringLiteral("layer-default"), 1,
+                                            QStringLiteral("新断路器"), 400, 0, 0);
+        return editor.addElement(element) == QStringLiteral("el-7");
+    });
+    checkCommand(editor, QStringLiteral("删除"), [&]() { return editor.deleteElements(idList("el-1")); });
+
+    SceneClip clip = editor.copy(idList("el-1", "el-2"));
+    expect(clip.elements.size() == 2 && clip.wires.size() == 1 && clip.bindings.size() == 2,
+           QStringLiteral("复制带出图元、连线与绑点"));
+    checkCommand(editor, QStringLiteral("粘贴"), [&]() { return editor.paste(clip); });
+
+    checkCommand(editor, QStringLiteral("设置绑点"), [&]() -> bool {
+        QString reason;
+        return editor.bindPoint("el-1", makeBinding("el-1", PointTableKind::RtDigital, 104,
+                                                    QStringLiteral("断路器A 合位"), 5),
+                                &reason);
+    });
+    checkCommand(editor, QStringLiteral("清除绑点"), [&]() { return editor.clearBinding("el-2"); });
+    checkCommand(editor, QStringLiteral("决策信号"), [&]() -> bool {
+        ElementDecisionConfig decision;
+        decision.signalKind = PointTableKind::RtAnalog;
+        decision.signalId = 301;
+        decision.GRPID = 6;
+        decision.POLID = 1;
+        return editor.setDecisionSignal("el-5", decision,
+                                        makeBinding(QString(), PointTableKind::RtAnalog, 301,
+                                                    QStringLiteral("遥测E 电压"), 0));
+    });
+
+    checkCommand(editor, QStringLiteral("新建图层"),
+                 [&]() { return !editor.addLayer(QStringLiteral("图层 2")).isEmpty(); });
+    checkCommand(editor, QStringLiteral("重命名图层"),
+                 [&]() { return editor.renameLayer(QStringLiteral("layer-b"), QStringLiteral("辅助层")); });
+    checkCommand(editor, QStringLiteral("移到图层"),
+                 [&]() { return editor.moveToLayer(idList("el-1"), QStringLiteral("layer-b")); });
+    checkCommand(editor, QStringLiteral("隐藏图层"),
+                 [&]() { return editor.setLayerVisible(QStringLiteral("layer-b"), false); });
+    checkCommand(editor, QStringLiteral("删除图层"),
+                 [&]() { return editor.removeLayer(QStringLiteral("layer-b")); });
+
+    checkCommand(editor, QStringLiteral("锁定"), [&]() { return editor.setLocked(idList("el-1"), true); });
+    checkCommand(editor, QStringLiteral("锁定图层"),
+                 [&]() { return editor.setLayerLocked(QStringLiteral("layer-default"), true); });
+
+    /* 锁定后的图元和图层不能改。 */
+    expect(editor.setLocked(idList("el-1"), true), QStringLiteral("锁定 el-1 入栈"));
+    checkRejected(editor, QStringLiteral("锁定图元不能移动"), [&]() { return editor.move(idList("el-1"), 5, 5); });
+    editor.undoStack()->undo();
+    expect(editor.setLayerLocked(QStringLiteral("layer-default"), true), QStringLiteral("锁定图层入栈"));
+    checkRejected(editor, QStringLiteral("锁定图层上的图元不能移动"),
+                  [&]() { return editor.move(idList("el-2"), 5, 5); });
+    editor.undoStack()->undo();
+}
+
+void testClipboard()
+{
+    CanvasSceneData source = buildScene();
+    SceneEditor sourceEditor(&source);
+    const SceneClip clip = sourceEditor.copy(idList("el-1", "el-2"));
+
+    /* 粘贴到另一个画面：绑点随图元带过去，连线端点改为新 id。 */
+    CanvasSceneData target;
+    target.ensureDefaultLayers();
+    SceneEditor targetEditor(&target);
+    expect(targetEditor.paste(clip), QStringLiteral("跨画面粘贴"));
+    expect(target.elements().size() == 2, QStringLiteral("跨画面粘贴两个图元"));
+    expect(target.bindings().size() == 2, QStringLiteral("跨画面粘贴带过绑点"));
+    expect(target.wires().size() == 1, QStringLiteral("跨画面粘贴带过连线"));
+    if (target.elements().size() == 2 && target.wires().size() == 1) {
+        const QString newFrom = target.elements().at(0).id;
+        const QString newTo = target.elements().at(1).id;
+        expect(target.wires().at(0).fromElementId == newFrom && target.wires().at(0).toElementId == newTo,
+               QStringLiteral("连线端点改为粘贴后的图元 id"));
+        const PointBinding *binding = target.bindingForElement(newFrom);
+        expect(binding != 0 && binding->signalId == 101 && binding->tableKind == PointTableKind::RtDigital,
+               QStringLiteral("绑点的点号保持不变"));
+    }
+
+    /* 同一画面粘贴：新 id，偏移一格，原图元不动。 */
+    const QString originalFirst = source.elements().at(0).id;
+    const qreal originalX = source.elements().at(0).x;
+    expect(sourceEditor.paste(clip), QStringLiteral("同画面粘贴"));
+    expect(source.elements().size() == 8, QStringLiteral("同画面粘贴后共 8 个图元"));
+    expect(source.elements().at(0).id == originalFirst && source.elements().at(0).x == originalX,
+           QStringLiteral("粘贴不改动原图元"));
+    const CanvasElement &pasted = source.elements().at(6);
+    expect(pasted.id != originalFirst && pasted.x == originalX + sourceEditor.gridStep(),
+           QStringLiteral("粘贴偏移一格且换新 id"));
+
+    /* 剪切：复制到剪贴板后删除，撤销恢复。 */
+    SceneClip cutClip;
+    expect(sourceEditor.cut(idList("el-3"), &cutClip) && cutClip.elements.size() == 1,
+           QStringLiteral("剪切带出图元"));
+    expect(source.bindingForElement("el-3") == 0, QStringLiteral("剪切删去绑点"));
+    sourceEditor.undoStack()->undo();
+    expect(source.bindingForElement("el-3") != 0, QStringLiteral("撤销剪切恢复绑点"));
+}
+
+void testFindAndBind()
+{
+    CanvasSceneData doc = buildScene();
+    SceneEditor editor(&doc);
+
+    const QStringList byLabel = findElementsByName(doc, QStringLiteral("断路器"));
+    expect(byLabel == QStringList() << "el-1" << "el-3", QStringLiteral("按名称查找图元标签"));
+    expect(findElementsByName(doc, QStringLiteral("断路器A 位置")) == QStringList("el-1"),
+           QStringLiteral("按名称查找绑定点的名称"));
+    expect(findElementsByName(doc, QStringLiteral("  ")).isEmpty(), QStringLiteral("空查找无结果"));
+    expect(findElementsByPoint(doc, PointTableKind::RtDigital, 102) == QStringList("el-2"),
+           QStringLiteral("按点号查找图元"));
+
+    QString reason;
+    expect(!editor.bindPoint("el-5", makeBinding("el-5", PointTableKind::RtDigital, 104,
+                                                 QStringLiteral("某遥信"), 0), &reason),
+           QStringLiteral("遥测图元不接受遥信"));
+    expect(!reason.isEmpty(), QStringLiteral("类型不符时给出原因"));
+    expect(!editor.bindPoint("el-4", makeBinding("el-4", PointTableKind::RtAnalog, 301,
+                                                 QStringLiteral("遥测"), 0), &reason),
+           QStringLiteral("遥控图元不接受遥测"));
+    expect(editor.bindPoint("el-1", makeBinding("el-1", PointTableKind::RtDigital, 104,
+                                                QStringLiteral("断路器A 合位"), 5), &reason),
+           QStringLiteral("开关图元接受遥信"));
+    editor.undoStack()->undo();
+    expect(editor.bindPoint("el-5", makeBinding("el-5", PointTableKind::RtAnalog, 301,
+                                                QStringLiteral("遥测E 电压"), 0), &reason) == false,
+           QStringLiteral("绑定相同点不入栈"));
+}
+
+void testAssociation()
+{
+    CanvasSceneData doc = buildScene();
+    SceneEditor editor(&doc);
+    const PointIndex index = buildIndex();
+
+    QList<AssociationIssue> issues = checkAssociations(doc, index);
+    expect(issues.isEmpty(), QStringLiteral("干净画面没有关联问题"));
+
+    /* 未关联：开关图元 el-2 解除绑定。 */
+    expect(editor.clearBinding("el-2"), QStringLiteral("清除 el-2 绑定"));
+    issues = checkAssociations(doc, index);
+    expect(issues.size() == 1 && issues.at(0).problem == AssociationProblem::Unbound
+               && issues.at(0).elementId == QStringLiteral("el-2"),
+           QStringLiteral("检出未关联图元 el-2"));
+    editor.undoStack()->undo();
+
+    /* 点不存在：遥测 el-5 绑到点表里没有的遥测 999。 */
+    QString reason;
+    expect(editor.bindPoint("el-5", makeBinding("el-5", PointTableKind::RtAnalog, 999,
+                                                QStringLiteral("遥测 999"), 0), &reason),
+           QStringLiteral("绑定到点表外的遥测"));
+    issues = checkAssociations(doc, index);
+    expect(issues.size() == 1 && issues.at(0).problem == AssociationProblem::PointMissing
+               && issues.at(0).elementId == QStringLiteral("el-5"),
+           QStringLiteral("检出点号不存在 el-5"));
+    editor.undoStack()->undo();
+
+    /* 同一点被多个开关图元关联：el-3 也绑遥信 101。 */
+    expect(editor.bindPoint("el-3", makeBinding("el-3", PointTableKind::RtDigital, 101,
+                                                QStringLiteral("断路器A 位置"), 5), &reason),
+           QStringLiteral("el-3 绑到遥信 101"));
+    issues = checkAssociations(doc, index);
+    int shared = 0;
+    bool sharedHasFirst = false;
+    bool sharedHasThird = false;
+    for (int i = 0; i < issues.size(); ++i) {
+        if (issues.at(i).problem == AssociationProblem::PointSharedBySwitches) {
+            ++shared;
+            sharedHasFirst = sharedHasFirst || issues.at(i).elementId == QStringLiteral("el-1");
+            sharedHasThird = sharedHasThird || issues.at(i).elementId == QStringLiteral("el-3");
+        }
+    }
+    expect(shared == 2 && sharedHasFirst && sharedHasThird, QStringLiteral("检出同一点被多个开关关联"));
+    editor.undoStack()->undo();
+
+    /* 遥控与同装置遥信不在同一间隔：遥控 201 改到间隔 2。 */
+    PointIndex moved = buildIndex();
+    moved.addPoint(PointTableKind::RtControl, 201, 2);
+    issues = checkAssociations(doc, moved);
+    expect(issues.size() == 1 && issues.at(0).problem == AssociationProblem::ControlSignalBayMismatch
+               && issues.at(0).elementId == QStringLiteral("el-4"),
+           QStringLiteral("检出遥控与遥信不在同一间隔 el-4"));
+}
+
+void testRoundTrip()
+{
+    CanvasSceneData doc = buildScene();
+    const QByteArray bytes = doc.toQtContent();
+    CanvasSceneData loaded;
+    QString error;
+    expect(loaded.loadFromQtContent(bytes, &error), QStringLiteral("格式版本 9 读回：") + error);
+    QString diff;
+    expect(sameScene(doc, loaded, &diff), QStringLiteral("读回后逐项一致 ") + diff);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    testGrid();
+    testCommands();
+    testClipboard();
+    testFindAndBind();
+    testAssociation();
+    testRoundTrip();
+
+    if (failures != 0) {
+        return 1;
+    }
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("arp_canvas_editor_check: 通过\n");
+    out.flush();
+    return 0;
+}

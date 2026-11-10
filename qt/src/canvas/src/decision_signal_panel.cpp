@@ -1,6 +1,7 @@
 #include "arp/canvas/decision_signal_panel.h"
 
 #include "arp/canvas/decision_appearance.h"
+#include "arp/canvas/scene_association.h"
 #include "arp/canvas/symbol_canvas_display_link.h"
 
 #include <QComboBox>
@@ -244,31 +245,23 @@ void DecisionSignalPanel::onApply()
         return;
     }
     const qint64 grpId = grpCombo_->currentData().toLongLong();
-    QList<CanvasElement> &elements = document_->sceneData().elements();
-    for (int i = 0; i < elements.size(); ++i) {
-        if (elements[i].id != selectedId_) {
-            continue;
-        }
-        ElementDecisionConfig &d = elements[i].decision;
-        d.signalKind = static_cast<PointTableKind>(signalKindCombo_->currentData().toInt());
-        d.signalId = signalCombo_->currentData().toLongLong();
-        d.GRPID = grpId;
-        d.POLID = 0;
-        d.policyRowId = 0;
-        qint64 fileOff = 0;
-        qint64 fileOn = 0;
-        fileIdsForGroup(grpId, &fileOff, &fileOn);
-        d.symbolFileId = fileOn;
+    ElementDecisionConfig d;
+    d.signalKind = static_cast<PointTableKind>(signalKindCombo_->currentData().toInt());
+    d.signalId = signalCombo_->currentData().toLongLong();
+    d.GRPID = grpId;
+    d.POLID = 0;
+    d.policyRowId = 0;
+    qint64 fileOff = 0;
+    qint64 fileOn = 0;
+    fileIdsForGroup(grpId, &fileOff, &fileOn);
+    d.symbolFileId = fileOn;
 
-        PointBinding binding;
-        binding.elementId = selectedId_;
-        binding.tableKind = d.signalKind;
-        binding.signalId = d.signalId;
-        db_->lookupBindingMeta(d.signalKind, d.signalId, &binding.equipId, &binding.pointId, &binding.unitId,
-                               &binding.unitModelId);
-        document_->sceneData().setBinding(binding);
-        break;
-    }
+    PointBinding binding;
+    binding.tableKind = d.signalKind;
+    binding.signalId = d.signalId;
+    db_->lookupBindingMeta(d.signalKind, d.signalId, &binding.equipId, &binding.pointId, &binding.unitId,
+                           &binding.unitModelId);
+    applyDecisionSignal(document_->sceneData(), selectedId_, d, binding);
     reloadPolicySummary();
     previewHint_->setText(tr("信号引用已保存。外观使用变色、闪烁、显隐和多态。"));
 }

@@ -1,6 +1,7 @@
 #include "arp/canvas/point_bind_panel.h"
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/scene_association.h"
 #include "arp/canvas/wiring_scene.h"
 
 #include "arp/symbols/symbol_kind.h"
@@ -938,20 +939,7 @@ void PointBindPanel::onApplyBinding()
     binding.signalName = signalName;
     binding.pointId = pointId;
     pickerModel_->fetchEquipMeta(index.row(), &binding.equipId, &binding.unitId, &binding.unitModelId);
-    document_->sceneData().setBinding(binding);
-
-    QList<CanvasElement> &elements = document_->sceneData().elements();
-    for (int i = 0; i < elements.size(); ++i) {
-        if (elements[i].id == selectedElementId_) {
-            if (kind == PointTableKind::NodeStatus || kind == PointTableKind::UnitStatus
-                || kind == PointTableKind::SysInfo) {
-                elements[i].equipId = 0;
-            } else {
-                elements[i].equipId = binding.equipId;
-            }
-            break;
-        }
-    }
+    applyPointBinding(document_->sceneData(), binding);
     refreshBindingLabel();
     if (scene_ != 0) {
         scene_->rebuildFromDocument();

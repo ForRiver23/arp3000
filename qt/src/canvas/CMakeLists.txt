@@ -57,6 +57,10 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/sld_decision.h
     include/arp/canvas/sld_binding.h
     include/arp/canvas/sld_refresher.h
+    include/arp/canvas/scene_edit.h
+    include/arp/canvas/scene_edit_command.h
+    include/arp/canvas/scene_editor.h
+    include/arp/canvas/scene_association.h
 )
 
 set(ARP_CANVAS_SOURCES
@@ -87,6 +91,10 @@ set(ARP_CANVAS_SOURCES
     src/sld_binding.cpp
     src/sld_refresher.cpp
     src/runtime_catalog_loader.cpp
+    src/scene_edit.cpp
+    src/scene_edit_command.cpp
+    src/scene_editor.cpp
+    src/scene_association.cpp
 )
 
 add_library(arp_canvas STATIC
@@ -124,6 +132,20 @@ add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
 if(ARP_BUILD_TESTS)
     add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)
     set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# 画布编辑命令层自检：每个命令执行、撤销、重做后逐项回到期望状态；关联检查逐项发现问题。
+add_executable(arp_canvas_editor_check tests/editor_check.cpp)
+target_compile_options(arp_canvas_editor_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+set_target_properties(arp_canvas_editor_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(arp_canvas_editor_check PRIVATE arp_canvas Qt5::Core)
+if(ARP_BUILD_TESTS)
+    add_test(NAME canvas_editor COMMAND arp_canvas_editor_check)
+    set_tests_properties(canvas_editor PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # 样例站自检：临时 SQLite 库（建库脚本加合成夹具）→ 运行目录 → 样例站绑定 → 子进程 arp_rtdbmng 写值 → 刷新器。

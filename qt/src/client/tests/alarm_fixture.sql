@@ -1,6 +1,6 @@
 -- 合成测试数据，不是现场数据。测试光伏电站（合成样例，不对应任何现场站）。
 -- 站名、间隔名、设备名、点名都是虚构的，只用于 arp_client_alarm_check。
--- 先执行 db/ghlxagc-scada/sqlite/01_schema.sql，再执行本文件。每行一条语句，语句内不含分号。
+-- 先执行 db/ghlxagc-scada/sqlite/01_schema.sql，再执行本文件。每行一条语句；引号内的分号允许，脚本切分认引号。
 -- COS 两行：遥信 4 的 ALARMSIGNALTYPE 在测试里设为事故（归「事故」页签），遥信 27 不设（只进 COS）。
 INSERT INTO "HTCOSLOG" ("LOCALID", "REMOTEID", "SITENAME", "BAYNAME", "EQUIPNAME", "YXID", "YXNAME", "OLDVALUE", "NEWVALUE", "STARTTIME", "BAYID", "EQUIPID", "MSEC", "SITEID", "FLAGACK", "ACKPERSON") VALUES (1, 0, '测试光伏电站', '测试间隔1', '测试断路器844', 4, '844 位置', 0, 1, '2026-11-10 09:00:00', 1, 5, 120, 1, 0, ''), (2, 0, '测试光伏电站', '测试间隔1', '测试接地刀闸5150', 27, '5150 位置', 1, 0, '2026-11-10 09:00:01', 1, 36, 80, 1, 0, '');
 INSERT INTO "HTSOELOG" ("LOCALID", "REMOTEID", "SITENAME", "BAYNAME", "EQUIPNAME", "YXID", "YXNAME", "EVENTNAME", "STARTTIME", "STARTMS", "FLAGACK", "SITEID", "BAYID", "EQUIPID") VALUES (1, 0, '测试光伏电站', '测试间隔1', '测试断路器844', 4, '844 位置', '分合闸', '2026-11-10 09:00:02', 5, 0, 1, 1, 5);
