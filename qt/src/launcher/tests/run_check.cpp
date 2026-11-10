@@ -15,6 +15,11 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -54,6 +59,7 @@ namespace {
 const char kChildSteady[] = "steady";
 const char kChildCrashAfter[] = "crash-after";
 const char kChildGraceful[] = "graceful";
+const char kChildCrlf[] = "crlf";
 const char kReadyLine[] = "ARP_READY";
 const char kByeLine[] = "ARP_BYE";
 const int kChildCrashExitCode = 3;
@@ -87,6 +93,20 @@ int runGracefulChild() {
     std::printf("%s\n", kByeLine);
     std::fflush(stdout);
     return 0;
+}
+
+// CRLF 行尾的就绪行：二进制写出 "ARP_READY\r\n"，不依赖平台的文本模式换行转换。
+// 引擎要把行尾的 \r 去掉再比较，所以这一行仍然算就绪。
+int runCrlfChild() {
+#if defined(_WIN32)
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    const char kCrlfReady[] = "ARP_READY\r\n";
+    std::fwrite(kCrlfReady, 1, sizeof(kCrlfReady) - 1, stdout);
+    std::fflush(stdout);
+    while (true) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
 }
 
 // 子进程模式。
@@ -352,6 +372,38 @@ void scenarioGracefulStop(Tally *tally, const QString &logDir) {
               << "\n";
 }
 
+// 场景 E：就绪行带 CRLF 行尾也判定为就绪。ready_ms 设得很大，所以只能靠就绪行转为 ready。
+void scenarioCrlfReady(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(
+        childSpec(QStringLiteral("crlf"),
+                  QStringList() << QStringLiteral("--child") << QString::fromLatin1(kChildCrlf),
+                  QStringList(), 3));
+    config.processes.last().readyMs = 60000;
+
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景E：start 成功 ") + error);
+    const bool ready = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("crlf")) == arp::launcher::ProcessState::Ready;
+        },
+        10000);
+    expect(tally, ready,
+           QStringLiteral("场景E：ARP_READY\\r\\n 的就绪行判定为就绪（不等 ready_ms）"));
+    launcher.stopAll();
+
+    // 日志里的行不带 \r：行尾的回车已经去掉。
+    QFile log(QDir(logDir).filePath(QStringLiteral("crlf.log")));
+    QString content;
+    if (log.open(QIODevice::ReadOnly)) {
+        content = QString::fromUtf8(log.readAll());
+    }
+    expect(tally,
+           content.contains(QStringLiteral("ARP_READY")) && !content.contains(QLatin1Char('\r')),
+           QStringLiteral("日志里的就绪行没有残留 \\r"));
+}
+
 // 场景 C：读取器兼容版本 1 的快照。本地服务端只回放一份固定的版本 1 文本。
 void scenarioV1Compat(Tally *tally) {
     const QString socketName = QStringLiteral("arp_launcher_run_check_v1_%1_%2")
@@ -402,8 +454,7 @@ void scenarioV1Compat(Tally *tally) {
 int main(int argc, char *argv[]) {
     arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
-    arp::core::Cli cli("arp_launcher_run_check", "arp_launcher_run_check 开发版",
-                       "用法：arp_launcher_run_check");
+    arp::core::Cli cli("arp_launcher_run_check", "用法：arp_launcher_run_check");
     cli.addOption("child", true, "内部用：作为受管子进程运行，取值 steady 或 crash-after");
     cli.addOption("delay", true, "内部用：crash-after 在就绪后等待的毫秒数");
     int exitCode = arp::core::kExitOk;
@@ -413,6 +464,9 @@ int main(int argc, char *argv[]) {
     if (cli.has("child")) {
         if (cli.value("child") == kChildGraceful) {
             return runGracefulChild();
+        }
+        if (cli.value("child") == kChildCrlf) {
+            return runCrlfChild();
         }
         const int delayMs = cli.has("delay") ? std::atoi(cli.value("delay").c_str()) : 0;
         return runChild(cli.value("child"), delayMs);
@@ -428,6 +482,7 @@ int main(int argc, char *argv[]) {
     scenarioCrashAndFail(&tally, QDir(dir.path()).filePath(QStringLiteral("crash")));
     scenarioV1Compat(&tally);
     scenarioGracefulStop(&tally, QDir(dir.path()).filePath(QStringLiteral("graceful")));
+    scenarioCrlfReady(&tally, QDir(dir.path()).filePath(QStringLiteral("crlf")));
 
     std::cout << "arp_launcher_run_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
               << " 项\n";

@@ -4,8 +4,8 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp_canvas/canvas_i18n.h"
 
-#include <QStringList>
-#include <QUuid>
+#include <QDateTime>
+#include <QHash>
 
 namespace sym = arp::symbols;
 
@@ -14,43 +14,264 @@ namespace canvas {
 
 namespace {
 
-// 合成样例：一座 110/10 kV 变电站的示意，只为演示图元与连线，不对应任何现场站。
-// 布局：母线长 480（图元默认长度），两段母线各占一侧，中间留 120 作为分段联络的走线位置。
-// 竖向元件的端口：0 为上，1 为下。母线端口：0 左端，1 右端，2 到 6 为上侧分接，7 到 11 为下侧分接，
-// 分接点依次取 0.1、0.3、0.5、0.7、0.9 处。
+// 合成样例：测试光伏电站。110 kV 进线经 #1 主变（两卷、有载调压）接 35 kV I 母，母线下方是光伏集电线、
+// #1 SVG 和站用变，以及 35 kV 母线 PT。站名、间隔、设备编号、点号都是样例自拟的，合成样例，不对应任何现场站。
+//
+// 编号体系与 operate/tests/synthetic_fixture.sql 相同：SITEID 为 1；BAYID、EQUIPID 为样例内唯一的整数；
+// RTDIGITAL、RTANALOG、RTCONTROL、RTPOWER、ARPSET 各表的信号号从 1 连续编号，POINTID 与信号号同值。
+// 一个间隔配一台测控装置，UNITID 与 BAYID 同号。设备编号（如 8442）只在下面的设备表里出现一次。
+//
+// 坐标：按项目负责人的要求全部填 0，版面由视觉规范定，这里不算布局。
+// 端口：竖向元件 0 为上、1 为下；母线 0 左端、1 右端、2 到 6 为上侧分接、7 到 11 为下侧分接。
+// 一个端口可以接多条连线，表示 T 接，接地刀闸和避雷器从相邻的段上分出。
 
-const qreal kBus110Top = 240.0;
-const qreal kBus10Top = 624.0;
-const qreal kBusHeight = 12.0;
-const qreal kBusILeft = -540.0;
-const qreal kBusIILeft = 60.0;
-const qreal kColumnLeft = -300.0;
-const qreal kColumnRight = 300.0;
-const qreal kColumnTie = 0.0;
-const qreal kGap = 12.0;
-// 110 kV 分段的走线从母线下方起排，离开母线一段距离，避免与母线端口的伸出段挤在一起。
-const qreal kTieOffset = 22.0;
+const int kSiteId = 1;
+const qint64 kUnitModelId = 1;
 
 const int kPortTop = 0;
 const int kPortBottom = 1;
-const int kBusRightPort = 1;
-const int kBusTopMid = 4;
-const int kBusBottomFirst = 7;
-const int kBusBottomMid = 9;
+const int kBusLeftEnd = 0;
+const int kBusRightEnd = 1;
+const int kBusTopIncoming = 2;  // 501 进线接母线的上侧分接。
+const int kBusTopStation = 3;   // 站用变接母线的上侧分接；下侧分接已由集电线和 SVG 等占满。
+const int kBusBottomFirst = 7;  // 下侧分接 7 到 11 依次接 #1 到 #5 集电线。
 
-struct ChainItem {
+// 双位遥信两位取值（写入 REALVALUE）：01 分，10 合，11 为不定，00 也按不定处理。
+const int kPosNone = -1;
+const int kPosOpen = 1;
+const int kPosClosed = 2;
+const int kPosIndeterminate = 3;
+
+// 遥信 STATUS 为 1 表示品质无效，即该间隔的装置通讯中断，画面显示为灰。
+const qint64 kStatusInvalid = 1;
+
+// 合成样例设备表：一行一台设备，或一个只有量测的对象（避雷器、PT、主变、SVG、站用变）。
+// key 是样例内查找键；code 是现场编号式的设备号，没有编号的为空串，此时用 name 作为显示名。
+// bayId 为间隔号，同时作为测控装置 UNITID。
+// position 为位置态（见上）；control 表示有遥控；maintenance 表示检修挂牌（单独的遥信点）；
+// commBreak 表示所在装置通讯中断，该设备的遥信、量测品质无效。
+struct SampleDevice {
+    const char *key;
+    const char *code;
+    const char *name;
     sym::SymbolKind kind;
-    QString kindName;
-    QString label;
+    qint64 equipId;
+    qint64 bayId;
+    int position;
+    bool control;
+    bool maintenance;
+    bool commBreak;
 };
 
-ChainItem item(sym::SymbolKind kind, const QString &kindName, const QString &label)
+// 设备清单（按间隔排列）。间隔：1 110 kV 出线；2 #1 主变；3 501 进线（已在母线的上侧接入，见 wireMainAndIncoming）；
+// 4 到 8 为 #1 到 #5 光伏集电线；9 为 #1 SVG；10 为 35 kV 母线 PT；11 为 #1 接地站用变。
+//
+// 初始状态：大部分断路器合位；分位有 515 和各接地刀闸；不定态为 5133（双位 11）；
+// 通讯中断为 511 和 5110（间隔 8 的装置离线）；检修挂牌为 5150。
+const SampleDevice kDevices[] = {
+    {"PT110", "", "线路 PT", sym::SymbolKindVoltageTransformer, 1, 1, kPosNone, false, false, false},
+    {"LA110", "", "线路侧避雷器", sym::SymbolKindArrester, 2, 1, kPosNone, false, false, false},
+    {"8440", "8440", "", sym::SymbolKindEarthingSwitch, 3, 1, kPosOpen, false, false, false},
+    {"8442", "8442", "", sym::SymbolKindDisconnector, 4, 1, kPosClosed, false, false, false},
+    {"844", "844", "", sym::SymbolKindBreaker, 5, 1, kPosClosed, true, false, false},
+    {"84420", "84420", "", sym::SymbolKindEarthingSwitch, 6, 1, kPosOpen, false, false, false},
+    {"8441", "8441", "", sym::SymbolKindDisconnector, 7, 1, kPosClosed, false, false, false},
+    {"84410", "84410", "", sym::SymbolKindEarthingSwitch, 8, 1, kPosOpen, false, false, false},
+    {"84400", "84400", "", sym::SymbolKindEarthingSwitch, 9, 1, kPosOpen, false, false, false},
+    {"MAIN1", "", "#1 主变", sym::SymbolKindOltcTransformer, 10, 2, kPosNone, false, false, false},
+    {"501", "501", "", sym::SymbolKindBreaker, 11, 3, kPosClosed, true, false, false},
+    {"503", "503", "", sym::SymbolKindBreaker, 12, 4, kPosClosed, true, false, false},
+    {"5030", "5030", "", sym::SymbolKindEarthingSwitch, 13, 4, kPosOpen, false, false, false},
+    {"LA_C1", "", "#1 光伏集电线避雷器", sym::SymbolKindArrester, 14, 4, kPosNone, false, false, false},
+    {"505", "505", "", sym::SymbolKindBreaker, 15, 5, kPosClosed, true, false, false},
+    {"5050", "5050", "", sym::SymbolKindEarthingSwitch, 16, 5, kPosOpen, false, false, false},
+    {"LA_C2", "", "#2 光伏集电线避雷器", sym::SymbolKindArrester, 17, 5, kPosNone, false, false, false},
+    {"507", "507", "", sym::SymbolKindBreaker, 18, 6, kPosClosed, true, false, false},
+    {"5070", "5070", "", sym::SymbolKindEarthingSwitch, 19, 6, kPosOpen, false, false, false},
+    {"LA_C3", "", "#3 光伏集电线避雷器", sym::SymbolKindArrester, 20, 6, kPosNone, false, false, false},
+    {"509", "509", "", sym::SymbolKindBreaker, 21, 7, kPosClosed, true, false, false},
+    {"5090", "5090", "", sym::SymbolKindEarthingSwitch, 22, 7, kPosOpen, false, false, false},
+    {"LA_C4", "", "#4 光伏集电线避雷器", sym::SymbolKindArrester, 23, 7, kPosNone, false, false, false},
+    {"511", "511", "", sym::SymbolKindBreaker, 24, 8, kPosClosed, true, false, true},
+    {"5110", "5110", "", sym::SymbolKindEarthingSwitch, 25, 8, kPosOpen, false, false, true},
+    {"513", "513", "", sym::SymbolKindBreaker, 26, 9, kPosClosed, true, false, false},
+    {"5130", "5130", "", sym::SymbolKindDisconnector, 27, 9, kPosClosed, false, false, false},
+    {"5133", "5133", "", sym::SymbolKindDisconnector, 28, 9, kPosIndeterminate, false, false, false},
+    {"51330", "51330", "", sym::SymbolKindEarthingSwitch, 29, 9, kPosOpen, false, false, false},
+    {"5135", "5135", "", sym::SymbolKindBreaker, 30, 9, kPosClosed, true, false, false},
+    {"SVG1", "", "#1 SVG", sym::SymbolKindSvg, 31, 9, kPosNone, false, false, false},
+    {"5003", "5003", "", sym::SymbolKindDisconnector, 32, 10, kPosClosed, false, false, false},
+    {"PT35", "", "35kV 母线 PT", sym::SymbolKindVoltageTransformer, 33, 10, kPosNone, false, false, false},
+    {"LA35", "", "35kV 母线避雷器", sym::SymbolKindArrester, 34, 10, kPosNone, false, false, false},
+    {"515", "515", "", sym::SymbolKindBreaker, 35, 11, kPosOpen, true, false, false},
+    {"5150", "5150", "", sym::SymbolKindEarthingSwitch, 36, 11, kPosClosed, false, true, false},
+    {"TR1", "", "#1 接地站用变", sym::SymbolKindStationTransformer, 37, 11, kPosNone, false, false, false},
+};
+const int kDeviceCount = int(sizeof(kDevices) / sizeof(kDevices[0]));
+
+// 量测项：名称和单位。名称中文或 Ua 之类的代号，直接作为源串。
+struct SampleMeasure {
+    const char *name;
+    const char *unit;
+};
+
+const SampleMeasure kMainXfmrMeasures[] = {
+    {"油面温度 1", "℃"},
+    {"油面温度 2", "℃"},
+    {"绕组温度", "℃"},
+    {"档位", ""},
+};
+const SampleMeasure kLineVoltageMeasures[] = {
+    {"Ua", "kV"},
+    {"Ub", "kV"},
+    {"Uc", "kV"},
+    {"Uab", "kV"},
+};
+const SampleMeasure kBusVoltageMeasures[] = {
+    {"Ua", "kV"},
+    {"Ub", "kV"},
+    {"Uc", "kV"},
+    {"Uab", "kV"},
+    {"Fr", "Hz"},
+};
+// 集电线、501、SVG、站用变间隔的 Ia、P、Q、COS。
+const SampleMeasure kBayPowerMeasures[] = {
+    {"Ia", "A"},
+    {"P", "kW"},
+    {"Q", "kvar"},
+    {"COS", ""},
+};
+
+struct SampleMeasureGroup {
+    const char *hostKey;  // 量测对象（设备表的 key）。
+    const SampleMeasure *items;
+    int count;
+};
+
+// 量测分组：#1 主变；110 kV 侧电压挂线路 PT、电流功率挂 844；35 kV 母线挂母线 PT；各间隔挂本间隔断路器或本体。
+const SampleMeasureGroup kMeasureGroups[] = {
+    {"MAIN1", kMainXfmrMeasures, 4},
+    {"PT110", kLineVoltageMeasures, 4},
+    {"844", kBayPowerMeasures, 4},
+    {"PT35", kBusVoltageMeasures, 5},
+    {"503", kBayPowerMeasures, 4},
+    {"505", kBayPowerMeasures, 4},
+    {"507", kBayPowerMeasures, 4},
+    {"509", kBayPowerMeasures, 4},
+    {"511", kBayPowerMeasures, 4},
+    {"501", kBayPowerMeasures, 4},
+    {"SVG1", kBayPowerMeasures, 4},
+    {"TR1", kBayPowerMeasures, 4},
+};
+const int kMeasureGroupCount = int(sizeof(kMeasureGroups) / sizeof(kMeasureGroups[0]));
+
+// 光伏集电线：断路器、线路侧接地刀闸、避雷器、馈线箭头。#5 只有断路器和接地刀闸（按清单，无避雷器和馈线）。
+struct CollectorBay {
+    const char *breakerKey;
+    const char *earthKey;
+    const char *arresterKey;  // 空串表示没有。
+    const char *feederKey;    // 空串表示没有。
+    int tap;
+};
+
+const CollectorBay kCollectorBays[] = {
+    {"503", "5030", "LA_C1", "FDR_C1", kBusBottomFirst},
+    {"505", "5050", "LA_C2", "FDR_C2", kBusBottomFirst + 1},
+    {"507", "5070", "LA_C3", "FDR_C3", kBusBottomFirst + 2},
+    {"509", "5090", "LA_C4", "FDR_C4", kBusBottomFirst + 3},
+    {"511", "5110", "", "", kBusBottomFirst + 4},
+};
+const int kCollectorBayCount = int(sizeof(kCollectorBays) / sizeof(kCollectorBays[0]));
+
+// 样例跳转按钮名称，目标留空。
+const char *const kJumpButtonNames[] = {
+    "#1光伏集电线",
+    "#1SVG",
+    "35kV母线PT",
+    "#1接地站用变",
+    "110kV出线",
+    "#1主变",
+    "400V",
+};
+
+const SampleDevice *findDevice(const QString &key)
 {
-    ChainItem c;
-    c.kind = kind;
-    c.kindName = kindName;
-    c.label = label;
-    return c;
+    for (int i = 0; i < kDeviceCount; ++i) {
+        if (QString::fromLatin1(kDevices[i].key) == key) {
+            return &kDevices[i];
+        }
+    }
+    return 0;
+}
+
+const SampleDevice *deviceOfEquip(qint64 equipId)
+{
+    if (equipId == 0) {
+        return 0;
+    }
+    for (int i = 0; i < kDeviceCount; ++i) {
+        if (kDevices[i].equipId == equipId) {
+            return &kDevices[i];
+        }
+    }
+    return 0;
+}
+
+// 图元上显示的编号：有编号的显示设备号，没有的显示名称。
+QString deviceLabel(const SampleDevice &d)
+{
+    if (d.code[0] != '\0') {
+        return QString::fromLatin1(d.code);
+    }
+    return canvasTr(d.name);
+}
+
+QString kindText(sym::SymbolKind kind)
+{
+    switch (kind) {
+    case sym::SymbolKindBreaker:
+        return canvasTr("断路器");
+    case sym::SymbolKindDisconnector:
+        return canvasTr("隔离开关");
+    case sym::SymbolKindEarthingSwitch:
+        return canvasTr("接地刀闸");
+    case sym::SymbolKindArrester:
+        return canvasTr("避雷器");
+    case sym::SymbolKindVoltageTransformer:
+        return canvasTr("电压互感器");
+    case sym::SymbolKindOltcTransformer:
+        return canvasTr("有载调压变压器");
+    case sym::SymbolKindStationTransformer:
+        return canvasTr("站用变");
+    case sym::SymbolKindSvg:
+        return canvasTr("SVG");
+    case sym::SymbolKindFeeder:
+        return canvasTr("馈线");
+    case sym::SymbolKindBusbar:
+        return canvasTr("母线");
+    default:
+        return sym::SymbolKindTable::info(kind).name;
+    }
+}
+
+sym::SymbolState stateOf(const SampleDevice &d)
+{
+    if (d.maintenance) {
+        return sym::SymbolState::Maintenance;
+    }
+    if (d.commBreak) {
+        return sym::SymbolState::CommBreak;
+    }
+    if (d.position == kPosOpen) {
+        return sym::SymbolState::Open;
+    }
+    if (d.position == kPosClosed) {
+        return sym::SymbolState::Closed;
+    }
+    if (d.position == kPosIndeterminate) {
+        return sym::SymbolState::Indeterminate;
+    }
+    return sym::SymbolState::Normal;
 }
 
 class SampleBuilder {
@@ -60,69 +281,285 @@ public:
     {
     }
 
-    // 竖向元件，cx 为中心横坐标，top 为顶边。返回元素 id。
-    QString vertical(sym::SymbolKind kind, const QString &kindName, const QString &label, qreal cx, qreal top)
-    {
-        const sym::SymbolKindInfo info = sym::SymbolKindTable::info(kind);
-        return add(kind, kindName, label, cx - info.size.width() / 2.0, top);
-    }
-
-    // 母线，left 为左端，top 为顶边。
-    QString bus(const QString &kindName, const QString &label, qreal left, qreal top)
-    {
-        return add(sym::SymbolKindBusbar, kindName, label, left, top);
-    }
-
-    // 竖向串联：相邻元件留 12 的间隔，自上而下排列，把元素 id 依次放进 ids。
-    void chain(qreal cx, qreal top, const QList<ChainItem> &items, QStringList *ids)
-    {
-        qreal y = top;
-        for (int i = 0; i < items.size(); ++i) {
-            const ChainItem &c = items.at(i);
-            ids->append(vertical(c.kind, c.kindName, c.label, cx, y));
-            y += sym::SymbolKindTable::info(c.kind).size.height() + kGap;
-        }
-    }
-
-    void wire(const QString &fromId, int fromPort, const QString &toId, int toPort)
-    {
-        CanvasWire w;
-        w.id = QString::fromLatin1("wire-%1").arg(++m_serial);
-        w.layerId = m_layerId;
-        w.fromElementId = fromId;
-        w.fromPort = fromPort;
-        w.toElementId = toId;
-        w.toPort = toPort;
-        m_data->wires().append(w);
-    }
-
-    // 按顺序把相邻元件连起来。
-    void wireChain(const QStringList &ids)
-    {
-        for (int i = 0; i + 1 < ids.size(); ++i) {
-            wire(ids.at(i), kPortBottom, ids.at(i + 1), kPortTop);
-        }
-    }
-
-private:
-    QString add(sym::SymbolKind kind, const QString &kindName, const QString &label, qreal x, qreal y)
+    // 放一个图元，坐标填 0。key 是样例内查找键，连线用它找到图元 id。
+    void place(const QString &key, sym::SymbolKind kind, const QString &label, qint64 equipId)
     {
         CanvasElement e;
         e.id = QString::fromLatin1("el-%1-%2").arg(static_cast<int>(kind)).arg(++m_serial);
         e.layerId = m_layerId;
-        e.kind = kindName;
+        e.kind = kindText(kind);
         e.label = label;
+        e.equipId = equipId;
         e.graId = static_cast<qint64>(kind);
-        e.x = x;
-        e.y = y;
+        e.x = 0.0;
+        e.y = 0.0;
         m_data->elements().append(e);
-        return e.id;
+        m_ids.insert(key, e.id);
     }
 
+    void wire(const QString &fromKey, int fromPort, const QString &toKey, int toPort)
+    {
+        CanvasWire w;
+        w.id = QString::fromLatin1("wire-%1").arg(++m_serial);
+        w.layerId = m_layerId;
+        w.fromElementId = m_ids.value(fromKey);
+        w.fromPort = fromPort;
+        w.toElementId = m_ids.value(toKey);
+        w.toPort = toPort;
+        m_data->wires().append(w);
+    }
+
+    QString idOf(const QString &key) const
+    {
+        return m_ids.value(key);
+    }
+
+private:
     CanvasSceneData *m_data;
     QString m_layerId;
     int m_serial;
+    QHash<QString, QString> m_ids;
 };
+
+void placeDevices(SampleBuilder *b)
+{
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &d = kDevices[i];
+        b->place(QString::fromLatin1(d.key), d.kind, deviceLabel(d), d.equipId);
+    }
+}
+
+// 没有设备号、不属于设备表的图元：线路、母线、光伏集电线馈线、400V 出口。
+void placeFrame(SampleBuilder *b)
+{
+    b->place(QStringLiteral("LINE110"), sym::SymbolKindFeeder, canvasTr("110kV 线路"), 0);
+    b->place(QStringLiteral("BUS35"), sym::SymbolKindBusbar, canvasTr("35kV I 母"), 0);
+    b->place(QStringLiteral("FDR_C1"), sym::SymbolKindFeeder, canvasTr("#1 光伏集电线"), 0);
+    b->place(QStringLiteral("FDR_C2"), sym::SymbolKindFeeder, canvasTr("#2 光伏集电线"), 0);
+    b->place(QStringLiteral("FDR_C3"), sym::SymbolKindFeeder, canvasTr("#3 光伏集电线"), 0);
+    b->place(QStringLiteral("FDR_C4"), sym::SymbolKindFeeder, canvasTr("#4 光伏集电线"), 0);
+    b->place(QStringLiteral("FDR_400V"), sym::SymbolKindFeeder, canvasTr("400V 出口 515-D0"), 0);
+}
+
+// 110 kV 出线：线路 → 8442 → 844 → 8441 → #1 主变高压侧。线路侧避雷器、线路 PT、各段接地刀闸从分支上接出。
+void wireLine110(SampleBuilder *b)
+{
+    b->wire(QStringLiteral("LINE110"), kPortBottom, QStringLiteral("8442"), kPortTop);
+    b->wire(QStringLiteral("8442"), kPortBottom, QStringLiteral("844"), kPortTop);
+    b->wire(QStringLiteral("844"), kPortBottom, QStringLiteral("8441"), kPortTop);
+    b->wire(QStringLiteral("8441"), kPortBottom, QStringLiteral("MAIN1"), kPortTop);
+    b->wire(QStringLiteral("LINE110"), kPortBottom, QStringLiteral("LA110"), kPortTop);
+    b->wire(QStringLiteral("LINE110"), kPortBottom, QStringLiteral("PT110"), kPortTop);
+    b->wire(QStringLiteral("LINE110"), kPortBottom, QStringLiteral("8440"), kPortTop);
+    b->wire(QStringLiteral("8442"), kPortBottom, QStringLiteral("84420"), kPortTop);
+    b->wire(QStringLiteral("844"), kPortTop, QStringLiteral("84400"), kPortTop);
+    b->wire(QStringLiteral("8441"), kPortTop, QStringLiteral("84410"), kPortTop);
+}
+
+// #1 主变低压侧经 501 进线断路器接 35 kV I 母。
+void wireMainAndIncoming(SampleBuilder *b)
+{
+    b->wire(QStringLiteral("MAIN1"), kPortBottom, QStringLiteral("501"), kPortTop);
+    b->wire(QStringLiteral("501"), kPortBottom, QStringLiteral("BUS35"), kBusTopIncoming);
+}
+
+// 光伏集电线：母线下侧分接 → 断路器 → 线路侧接地刀闸、避雷器、馈线箭头。
+void wireCollectors(SampleBuilder *b)
+{
+    for (int i = 0; i < kCollectorBayCount; ++i) {
+        const CollectorBay &c = kCollectorBays[i];
+        const QString breaker = QString::fromLatin1(c.breakerKey);
+        b->wire(QStringLiteral("BUS35"), c.tap, breaker, kPortTop);
+        b->wire(breaker, kPortBottom, QString::fromLatin1(c.earthKey), kPortTop);
+        if (c.arresterKey[0] != '\0') {
+            b->wire(breaker, kPortBottom, QString::fromLatin1(c.arresterKey), kPortTop);
+        }
+        if (c.feederKey[0] != '\0') {
+            b->wire(breaker, kPortBottom, QString::fromLatin1(c.feederKey), kPortTop);
+        }
+    }
+}
+
+// #1 SVG：513 → 5130 → 5133 → 5135 → SVG 本体，51330 接在 5133 段上。
+void wireSvgBay(SampleBuilder *b)
+{
+    b->wire(QStringLiteral("BUS35"), kBusLeftEnd, QStringLiteral("513"), kPortTop);
+    b->wire(QStringLiteral("513"), kPortBottom, QStringLiteral("5130"), kPortTop);
+    b->wire(QStringLiteral("5130"), kPortBottom, QStringLiteral("5133"), kPortTop);
+    b->wire(QStringLiteral("5133"), kPortBottom, QStringLiteral("5135"), kPortTop);
+    b->wire(QStringLiteral("5135"), kPortBottom, QStringLiteral("SVG1"), kPortTop);
+    b->wire(QStringLiteral("5133"), kPortBottom, QStringLiteral("51330"), kPortTop);
+}
+
+// 35 kV 母线 PT：5003 → 母线 PT，避雷器从 5003 段上分出。
+void wirePtBay(SampleBuilder *b)
+{
+    b->wire(QStringLiteral("BUS35"), kBusRightEnd, QStringLiteral("5003"), kPortTop);
+    b->wire(QStringLiteral("5003"), kPortBottom, QStringLiteral("PT35"), kPortTop);
+    b->wire(QStringLiteral("5003"), kPortBottom, QStringLiteral("LA35"), kPortTop);
+}
+
+// #1 接地站用变：515 → 站用变 → 400V 出口 515-D0，5150 接在 515 下方的段上。
+void wireStationServiceBay(SampleBuilder *b)
+{
+    b->wire(QStringLiteral("BUS35"), kBusTopStation, QStringLiteral("515"), kPortTop);
+    b->wire(QStringLiteral("515"), kPortBottom, QStringLiteral("5150"), kPortTop);
+    b->wire(QStringLiteral("515"), kPortBottom, QStringLiteral("TR1"), kPortTop);
+    b->wire(QStringLiteral("TR1"), kPortBottom, QStringLiteral("FDR_400V"), kPortTop);
+}
+
+// 点表的一行公共字段：间隔、设备、装置、测点号。
+void fillDigitalCommon(RtDigitalRow *row, qint64 signalId, const SampleDevice &d)
+{
+    row->YXSIGNALID = signalId;
+    row->SITEID = kSiteId;
+    row->BAYID = d.bayId;
+    row->EQUIPID = d.equipId;
+    row->UNITID = d.bayId;
+    row->UNITMODELID = kUnitModelId;
+    row->POINTID = signalId;
+}
+
+QList<RtAnalogRow> sampleAnalogRows()
+{
+    QList<RtAnalogRow> rows;
+    qint64 ycId = 0;
+    for (int g = 0; g < kMeasureGroupCount; ++g) {
+        const SampleMeasureGroup &group = kMeasureGroups[g];
+        const SampleDevice *host = findDevice(QString::fromLatin1(group.hostKey));
+        if (host == 0) {
+            continue;
+        }
+        for (int i = 0; i < group.count; ++i) {
+            const SampleMeasure &item = group.items[i];
+            RtAnalogRow row;
+            row.YCSIGNALID = ++ycId;
+            row.YCSIGNALNAME = canvasTr("%1 %2").arg(deviceLabel(*host)).arg(canvasTr(item.name));
+            row.SITEID = kSiteId;
+            row.BAYID = host->bayId;
+            row.EQUIPID = host->equipId;
+            row.UNITID = host->bayId;
+            row.UNITMODELID = kUnitModelId;
+            row.POINTID = ycId;
+            row.STATUS = host->commBreak ? kStatusInvalid : 0;
+            row.valueUnitName = QString::fromUtf8(item.unit);
+            rows.append(row);
+        }
+    }
+    return rows;
+}
+
+QList<RtDigitalRow> sampleDigitalRows()
+{
+    QList<RtDigitalRow> rows;
+    // 全站事故总是站级信号，不挂间隔和设备，信号号 1。
+    RtDigitalRow station;
+    station.YXSIGNALID = 1;
+    station.YXSIGNALNAME = canvasTr("全站事故总");
+    station.SITEID = kSiteId;
+    station.POINTID = 1;
+    station.REALVALUE = 0;
+    rows.append(station);
+
+    qint64 yxId = 1;
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &d = kDevices[i];
+        const QString label = deviceLabel(d);
+        if (d.position != kPosNone) {
+            RtDigitalRow row;
+            fillDigitalCommon(&row, ++yxId, d);
+            row.YXSIGNALNAME = canvasTr("%1 位置").arg(label);
+            row.REALVALUE = d.position;
+            row.STATUS = d.commBreak ? kStatusInvalid : 0;
+            rows.append(row);
+        }
+        if (d.maintenance) {
+            RtDigitalRow row;
+            fillDigitalCommon(&row, ++yxId, d);
+            row.YXSIGNALNAME = canvasTr("%1 检修挂牌").arg(label);
+            row.REALVALUE = 1;
+            rows.append(row);
+        }
+    }
+    return rows;
+}
+
+QList<RtControlRow> sampleControlRows()
+{
+    QList<RtControlRow> rows;
+    qint64 ykId = 0;
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &d = kDevices[i];
+        if (!d.control) {
+            continue;
+        }
+        RtControlRow row;
+        row.CTRLSIGNALID = ++ykId;
+        row.CTRLSIGNALNAME = canvasTr("%1 遥控").arg(deviceLabel(d));
+        row.SITEID = kSiteId;
+        row.BAYID = d.bayId;
+        row.EQUIPID = d.equipId;
+        row.UNITID = d.bayId;
+        row.UNITMODELID = kUnitModelId;
+        row.CLOSEPOINTID = ykId;
+        row.CLOSEDESCRIPTION = canvasTr("合闸");
+        row.TRIPDESCRIPTION = canvasTr("分闸");
+        rows.append(row);
+    }
+    return rows;
+}
+
+// 遥脉、遥设沿用原样例各一点，挂在 844 和 #1 主变上。
+QList<RtPowerRow> samplePowerRows()
+{
+    QList<RtPowerRow> rows;
+    const SampleDevice *breaker = findDevice(QStringLiteral("844"));
+    if (breaker == 0) {
+        return rows;
+    }
+    RtPowerRow row;
+    row.YMSIGNALID = 1;
+    row.YMSIGNALNAME = canvasTr("844 上网电量");
+    row.SITEID = kSiteId;
+    row.BAYID = breaker->bayId;
+    row.EQUIPID = breaker->equipId;
+    row.UNITID = breaker->bayId;
+    row.UNITMODELID = kUnitModelId;
+    row.POINTID = 1;
+    rows.append(row);
+    return rows;
+}
+
+QList<ArpSetRow> sampleSetRows()
+{
+    QList<ArpSetRow> rows;
+    const SampleDevice *xfmr = findDevice(QStringLiteral("MAIN1"));
+    if (xfmr == 0) {
+        return rows;
+    }
+    ArpSetRow row;
+    row.YSSIGNALID = 1;
+    row.YSSIGNALNAME = canvasTr("#1 主变 档位设定");
+    row.SITEID = kSiteId;
+    row.BAYID = xfmr->bayId;
+    row.EQUIPID = xfmr->equipId;
+    row.UNITID = xfmr->bayId;
+    row.UNITMODELID = kUnitModelId;
+    row.POINTID = 1;
+    rows.append(row);
+    return rows;
+}
+
+// 取某设备的位置遥信行。站级的全站事故总不挂设备，不会被匹配到。
+const RtDigitalRow *positionRowOf(const QList<RtDigitalRow> &rows, qint64 equipId)
+{
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).EQUIPID == equipId) {
+            return &rows.at(i);
+        }
+    }
+    return 0;
+}
 
 } // namespace
 
@@ -133,62 +570,19 @@ void MockCanvasData::fillSamplePointTables(QList<RtAnalogRow> *analog,
                                            QList<ArpSetRow> *set)
 {
     if (analog != 0) {
-        analog->clear();
-        RtAnalogRow row;
-        row.YCSIGNALID = 10001;
-        row.YCSIGNALNAME = canvasTr("示例遥测A");
-        row.SITEID = 1;
-        row.BAYID = 10;
-        row.EQUIPID = 100;
-        row.POINTID = 1;
-        analog->append(row);
-        row.YCSIGNALID = 10002;
-        row.YCSIGNALNAME = canvasTr("示例遥测B");
-        row.POINTID = 2;
-        analog->append(row);
+        *analog = sampleAnalogRows();
     }
     if (digital != 0) {
-        digital->clear();
-        RtDigitalRow row;
-        row.YXSIGNALID = 20001;
-        row.YXSIGNALNAME = canvasTr("示例遥信 合位");
-        row.SITEID = 1;
-        row.BAYID = 10;
-        row.EQUIPID = 100;
-        row.POINTID = 1;
-        digital->append(row);
+        *digital = sampleDigitalRows();
     }
     if (control != 0) {
-        control->clear();
-        RtControlRow row;
-        row.CTRLSIGNALID = 30001;
-        row.CTRLSIGNALNAME = canvasTr("示例遥控 跳闸");
-        row.SITEID = 1;
-        row.BAYID = 10;
-        row.EQUIPID = 100;
-        control->append(row);
+        *control = sampleControlRows();
     }
     if (power != 0) {
-        power->clear();
-        RtPowerRow row;
-        row.YMSIGNALID = 40001;
-        row.YMSIGNALNAME = canvasTr("示例遥脉 电量");
-        row.SITEID = 1;
-        row.BAYID = 10;
-        row.EQUIPID = 100;
-        row.POINTID = 1;
-        power->append(row);
+        *power = samplePowerRows();
     }
     if (set != 0) {
-        set->clear();
-        ArpSetRow row;
-        row.YSSIGNALID = 50001;
-        row.YSSIGNALNAME = canvasTr("示例遥设");
-        row.SITEID = 1;
-        row.BAYID = 10;
-        row.EQUIPID = 100;
-        row.POINTID = 1;
-        set->append(row);
+        *set = sampleSetRows();
     }
 }
 
@@ -200,15 +594,15 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
 
     PicFileInfo pic;
     pic.picId = 9001;
-    pic.picFileName = QString::fromLatin1("wiring_demo.wir");
+    pic.picFileName = QString::fromLatin1("pv_station_sample.wir");
     pic.picVersionInfo = QString::fromLatin1("v1");
     pic.lastSaveTime = QDateTime::currentDateTimeUtc();
-    pic.siteId = 1;
+    pic.siteId = kSiteId;
     pic.picType = 1;
 
     SceneFileInfo scene;
     scene.picId = pic.picId;
-    scene.picName = canvasTr("示例主接线图");
+    scene.picName = canvasTr("测试光伏电站主接线图（合成样例，不对应任何现场站）");
     scene.remark = canvasTr("合成样例，不对应任何现场站");
     scene.fileId = 1;
     scene.picType = pic.picType;
@@ -228,147 +622,62 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     data.ensureDefaultLayers();
 
     SampleBuilder b(&data);
-    const qreal busBottom = kBus110Top + kBusHeight;
-    const qreal stationTop = busBottom + kGap;
+    placeDevices(&b);
+    placeFrame(&b);
+    wireLine110(&b);
+    wireMainAndIncoming(&b);
+    wireCollectors(&b);
+    wireSvgBay(&b);
+    wirePtBay(&b);
+    wireStationServiceBay(&b);
 
-    // 110 kV 母线 I、II 段。
-    const QString bus110I = b.bus(canvasTr("母线"), canvasTr("110kV I段"), kBusILeft, kBus110Top);
-    const QString bus110II = b.bus(canvasTr("母线"), canvasTr("110kV II段"), kBusIILeft, kBus110Top);
-
-    // 两回 110 kV 进线：馈线（箭头指向站内）、隔离开关、断路器、隔离开关，接到母线上侧分接。
-    QStringList line1;
-    b.chain(kColumnLeft, 0.0,
-            QList<ChainItem>()
-                << item(sym::SymbolKindFeeder, canvasTr("馈线"), canvasTr("110kV 进线1"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS11"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF11"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS12")),
-            &line1);
-    b.wireChain(line1);
-    b.wire(line1.last(), kPortBottom, bus110I, kBusTopMid);
-
-    QStringList line2;
-    b.chain(kColumnRight, 0.0,
-            QList<ChainItem>()
-                << item(sym::SymbolKindFeeder, canvasTr("馈线"), canvasTr("110kV 进线2"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS21"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF21"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS22")),
-            &line2);
-    b.wireChain(line2);
-    b.wire(line2.last(), kPortBottom, bus110II, kBusTopMid);
-
-    // 110 kV 分段：母线 I 右端向下经隔离开关、断路器、隔离开关，连到母线 II 下侧分接。
-    QStringList tie110;
-    b.chain(kColumnTie, kBus110Top + kTieOffset,
-            QList<ChainItem>()
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS31"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF31"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS32")),
-            &tie110);
-    b.wire(bus110I, kBusRightPort, tie110.first(), kPortTop);
-    b.wireChain(tie110);
-    b.wire(tie110.last(), kPortBottom, bus110II, kBusBottomFirst);
-
-    // 两台主变。各自从 110 kV 母线下侧分接，经隔离开关、断路器、电流互感器接入变压器，
-    // 低压侧经断路器、隔离开关接到 10 kV 母线上侧分接。
-    QStringList t1;
-    b.chain(kColumnLeft, stationTop,
-            QList<ChainItem>()
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS41"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF41"))
-                << item(sym::SymbolKindCurrentTransformer, canvasTr("电流互感器"), canvasTr("TA1"))
-                << item(sym::SymbolKindTransformer2, canvasTr("双绕组变压器"), canvasTr("T1 110/10kV"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF4L"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS4L")),
-            &t1);
-    b.wire(bus110I, kBusBottomMid, t1.first(), kPortTop);
-    b.wireChain(t1);
-
-    QStringList t2;
-    b.chain(kColumnRight, stationTop,
-            QList<ChainItem>()
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS51"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF51"))
-                << item(sym::SymbolKindCurrentTransformer, canvasTr("电流互感器"), canvasTr("TA2"))
-                << item(sym::SymbolKindTransformer2, canvasTr("双绕组变压器"), canvasTr("T2 110/10kV"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF5L"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS5L")),
-            &t2);
-    b.wire(bus110II, kBusBottomMid, t2.first(), kPortTop);
-    b.wireChain(t2);
-
-    // 10 kV 母线 I、II 段。
-    const qreal bus10Bottom = kBus10Top + kBusHeight;
-    const qreal feederTop = bus10Bottom + kGap;
-    const QString bus10I = b.bus(canvasTr("母线"), canvasTr("10kV I段"), kBusILeft, kBus10Top);
-    const QString bus10II = b.bus(canvasTr("母线"), canvasTr("10kV II段"), kBusIILeft, kBus10Top);
-    b.wire(t1.last(), kPortBottom, bus10I, kBusTopMid);
-    b.wire(t2.last(), kPortBottom, bus10II, kBusTopMid);
-
-    // 10 kV 分段。
-    QStringList tie10;
-    b.chain(kColumnTie, feederTop,
-            QList<ChainItem>()
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS61"))
-                << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF61"))
-                << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS62")),
-            &tie10);
-    b.wire(bus10I, kBusRightPort, tie10.first(), kPortTop);
-    b.wireChain(tie10);
-    b.wire(tie10.last(), kPortBottom, bus10II, kBusBottomFirst);
-
-    // 10 kV 出线：母线 I 三回加一组电容器，母线 II 四回。每回为隔离开关、断路器、馈线（或电容器）。
-    struct Bay {
-        qreal cx;
-        bool onBusI;
-        int port;
-        bool capacitor;
-        QString name;
-    };
-    const Bay bays[] = {
-        {-492.0, true, kBusBottomFirst, false, QString::fromLatin1("1")},
-        {-396.0, true, kBusBottomFirst + 1, false, QString::fromLatin1("2")},
-        {-204.0, true, kBusBottomFirst + 3, true, QString::fromLatin1("C")},
-        {-108.0, true, kBusBottomFirst + 4, false, QString::fromLatin1("3")},
-        {204.0, false, kBusBottomFirst + 1, false, QString::fromLatin1("4")},
-        {300.0, false, kBusBottomFirst + 2, false, QString::fromLatin1("5")},
-        {396.0, false, kBusBottomFirst + 3, false, QString::fromLatin1("6")},
-        {492.0, false, kBusBottomFirst + 4, false, QString::fromLatin1("7")},
-    };
-    const int bayCount = int(sizeof(bays) / sizeof(bays[0]));
-    for (int i = 0; i < bayCount; ++i) {
-        const Bay &bay = bays[i];
-        const ChainItem last = bay.capacitor
-            ? item(sym::SymbolKindCapacitor, canvasTr("电容器"), canvasTr("电容器组"))
-            : item(sym::SymbolKindFeeder, canvasTr("馈线"), canvasTr("10kV 馈线") + bay.name);
-        QStringList ids;
-        b.chain(bay.cx, feederTop,
-                QList<ChainItem>()
-                    << item(sym::SymbolKindDisconnector, canvasTr("隔离开关"), canvasTr("QS") + bay.name)
-                    << item(sym::SymbolKindBreaker, canvasTr("断路器"), canvasTr("QF") + bay.name)
-                    << last,
-                &ids);
-        b.wire(bay.onBusI ? bus10I : bus10II, bay.port, ids.first(), kPortTop);
-        b.wireChain(ids);
+    // 110 kV 断路器 844 绑定它的位置遥信，样例绑点随图元保存。
+    const QList<RtDigitalRow> digital = sampleDigitalRows();
+    const SampleDevice *breaker = findDevice(QStringLiteral("844"));
+    const RtDigitalRow *position = breaker != 0 ? positionRowOf(digital, breaker->equipId) : 0;
+    if (position != 0) {
+        PointBinding binding;
+        binding.elementId = b.idOf(QStringLiteral("844"));
+        binding.tableKind = PointTableKind::RtDigital;
+        binding.signalId = position->YXSIGNALID;
+        binding.signalName = position->YXSIGNALNAME;
+        binding.pointId = position->POINTID;
+        binding.equipId = position->EQUIPID;
+        binding.unitId = position->UNITID;
+        binding.unitModelId = position->UNITMODELID;
+        data.setBinding(binding);
     }
-
-    // 110 kV 进线 1 的断路器绑定遥信 20001（合位），样例绑点随图元保存。
-    PointBinding binding;
-    binding.elementId = line1.at(2);
-    binding.tableKind = PointTableKind::RtDigital;
-    binding.signalId = 20001;
-    binding.signalName = canvasTr("示例遥信 合位");
-    binding.pointId = 1;
-    binding.equipId = 100;
-    binding.unitId = 1001;
-    binding.unitModelId = 501;
-    data.setBinding(binding);
 
     pic.qtContent = data.toQtContent();
 
     QString error;
     document->loadFromRecords(pic, scene, engineer, &error);
+}
+
+QMap<QString, sym::SymbolState> MockCanvasData::sampleElementStates(const CanvasSceneData &data)
+{
+    QMap<QString, sym::SymbolState> states;
+    const QList<CanvasElement> &elements = data.elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const SampleDevice *d = deviceOfEquip(elements.at(i).equipId);
+        if (d != 0) {
+            states.insert(elements.at(i).id, stateOf(*d));
+        }
+    }
+    return states;
+}
+
+QList<SampleJumpButton> MockCanvasData::sampleJumpButtons()
+{
+    QList<SampleJumpButton> buttons;
+    const int count = int(sizeof(kJumpButtonNames) / sizeof(kJumpButtonNames[0]));
+    for (int i = 0; i < count; ++i) {
+        SampleJumpButton button;
+        button.buttonName = canvasTr(kJumpButtonNames[i]);
+        button.targetId = 0;
+        buttons.append(button);
+    }
+    return buttons;
 }
 
 } // namespace canvas

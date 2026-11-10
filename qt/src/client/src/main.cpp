@@ -21,7 +21,8 @@ void printHelp()
                           "选项：\n"
                           "  --check     离屏自检，核对界面后自行退出，通过返回 0\n"
                           "  --help      显示本帮助并退出\n"
-                          "  --version   显示版本并退出\n");
+                          "  --version   显示版本并退出\n"
+                          "  --instance <实例名>  接入实时库，主接线图由刷新器驱动\n");
 }
 
 void printVersion()
@@ -56,6 +57,7 @@ int main(int argc, char **argv)
     app.setApplicationName(QStringLiteral("arp_client"));
     arp::client::Palette::apply(&app);
 
+    QString instance;
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
         const QString arg = args.at(i);
@@ -70,11 +72,22 @@ int main(int argc, char **argv)
             printVersion();
             return 0;
         }
+        if (arg == QLatin1String("--instance")) {
+            if (i + 1 >= args.size()) {
+                printError(QStringLiteral("--instance 需要实例名"));
+                return 2;
+            }
+            instance = args.at(++i);
+            continue;
+        }
         printError(QStringLiteral("未知选项：") + arg + QStringLiteral("（用 --help 查看用法）"));
         return 2;
     }
 
     arp::client::RunWindow window;
+    if (!instance.isEmpty()) {
+        window.attachLive(instance);
+    }
     window.show();
     printReady();
     return app.exec();

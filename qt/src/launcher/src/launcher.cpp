@@ -320,7 +320,9 @@ void Launcher::readOutput(Runtime *rt, bool fromStderr) {
     while (newline >= 0) {
         QByteArray line = pending.left(newline);
         pending.remove(0, newline + 1);
-        if (line.endsWith('\r')) {
+        // 去掉行尾所有的 \r：Windows 上子进程的 stdout 是文本模式，LF 会变成 CRLF，
+        // 而文本模式下 "\n" 之前再输出 "\r" 时还会变成 "\r\r\n"。两种行尾都按同一行处理。
+        while (line.endsWith('\r')) {
             line.chop(1);
         }
         writeProcessLine(rt, line);

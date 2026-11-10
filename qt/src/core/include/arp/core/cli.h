@@ -36,9 +36,11 @@ enum class CliAction { Run, Exit };
 
 class Cli {
 public:
-    // program 是错误信息里的程序名；version 是 --version 输出的整行；
+    // program 是程序名：出现在错误信息「程序名: 内容」里，也是 --version 输出的开头。
     // usage 是 --help 开头的用法行，例如「用法：arp_xxx [选项]」。
-    Cli(const std::string &program, const std::string &version, const std::string &usage);
+    // 版本号和提交号来自 arp/core/version.h（由顶层 CMake 生成），--version 输出「程序名 版本
+    // (提交号)」。
+    Cli(const std::string &program, const std::string &usage);
 
     // 声明一个长选项。名字 help、version 由库占用，声明它们会被忽略。
     void addOption(const std::string &name, bool takesValue, const std::string &help);
@@ -74,7 +76,6 @@ private:
     void writeUsageError(const std::string &message) const;
 
     std::string m_program;
-    std::string m_version;
     std::string m_usage;
     std::vector<CliOption> m_options;
     std::map<std::string, std::string> m_values;

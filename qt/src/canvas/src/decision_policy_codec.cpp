@@ -106,6 +106,33 @@ bool DecisionPolicyCodec::decodeRemark(const QString &remark, int state, Decisio
     return false;
 }
 
+QString DecisionPolicyCodec::encodeRemarkV2(const QList<DecisionStateEffect> &states)
+{
+    QString out = QStringLiteral("v2");
+    for (int i = 0; i < states.size() && i < 4; ++i) {
+        out += QLatin1Char(';') + formatState(i, states.at(i));
+    }
+    return out;
+}
+
+QList<DecisionStateEffect> DecisionPolicyCodec::decodeRemarkV2(const QString &remark)
+{
+    QList<DecisionStateEffect> states;
+    for (int state = 0; state < 4; ++state) {
+        DecisionStateEffect effect;
+        if (!decodeRemark(remark, state, &effect)) {
+            /* 缺的状态：2 不定闪烁；3 品质无效灰色。 */
+            if (state == 2) {
+                effect.blink = true;
+            } else if (state == 3) {
+                effect.fillColor = QColor(138, 144, 153);
+            }
+        }
+        states.append(effect);
+    }
+    return states;
+}
+
 QString DecisionPolicyCodec::sqlEscapeRemark(const QString &remark)
 {
     QString escaped = remark;

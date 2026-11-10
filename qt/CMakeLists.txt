@@ -3,7 +3,25 @@ cmake_minimum_required(VERSION 3.16)
 # 在 project() 之前锁定 C++11，之后创建的目标都继承该标准。
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/cxx11.cmake")
 
-project(arp3000 LANGUAGES CXX)
+project(arp3000 VERSION 0.1.0 LANGUAGES CXX)
+
+# 版本只有一个来源：上面的 VERSION。提交号配置时从 git 取（短哈希，工作区有改动带 -dirty）；
+# 取不到（没有 git、不是仓库）就只用版本号。生成的 arp/core/version.h 在构建目录的 generated/ 下。
+# 改了提交后要重新配置（cmake 再跑一次）才会刷新提交号。
+execute_process(
+    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" describe --always --dirty --abbrev=7
+    OUTPUT_VARIABLE ARP_BUILD_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE ARP_GIT_RESULT
+    ERROR_QUIET)
+if(NOT ARP_GIT_RESULT EQUAL 0)
+    set(ARP_BUILD_COMMIT "")
+endif()
+set(ARP_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core/include/arp/core/version.h.in"
+    "${ARP_GENERATED_DIR}/arp/core/version.h"
+    @ONLY)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
@@ -22,7 +40,7 @@ option(ARP_BUILD_DEMOS "编入各模块的演示程序" ON)
 
 # 顶层自检程序：输出产品名和 C++11，并支持 --help、--version。ctest 名仍是 arp3000_cxx11。
 add_executable(arp_cxx11_check src/main.cpp)
-target_link_libraries(arp_cxx11_check Qt5::Core)
+target_link_libraries(arp_cxx11_check PRIVATE arp_core Qt5::Core)
 
 if(ARP_BUILD_TESTS)
     # 顶层自检：输出一行 C++11。MSVC 上源码仍按 C++11 写，输出不变。
@@ -167,3 +185,21 @@ endif()
 if(ARP_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
+
+# 打包：CPack 生成 Windows ZIP、Linux TGZ。内容就是安装布局（cmake/products.cmake 的 install 规则），
+# 顶层目录名是 arp3000-<版本>-<平台>。在构建目录里执行 cpack -C Release 生成。
+if(WIN32)
+    set(ARP_PLATFORM_TAG "win64")
+    set(CPACK_GENERATOR "ZIP")
+else()
+    set(ARP_PLATFORM_TAG "linux-x86_64")
+    set(CPACK_GENERATOR "TGZ")
+endif()
+set(CPACK_PACKAGE_NAME "arp3000")
+set(CPACK_PACKAGE_VENDOR "arp3000")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "arp3000 厂站 SCADA（Qt 5 重写）")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_FILE_NAME "arp3000-${PROJECT_VERSION}-${ARP_PLATFORM_TAG}")
+set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+set(CPACK_STRIP_FILES OFF)
+include(CPack)

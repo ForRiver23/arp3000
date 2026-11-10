@@ -1,0 +1,25 @@
+// 版本信息。由 qt/CMakeLists.txt 在配置时从 version.h.in 生成，不要手改。
+// 版本号只有一个来源：顶层 project(arp3000 VERSION ...)。提交号来自 git describe，取不到时为空串。
+// 生成的文件在构建目录的 generated/arp/core/version.h，arp_core 的公开包含目录里有它。
+
+#ifndef ARP_CORE_VERSION_H
+#define ARP_CORE_VERSION_H
+
+#include <string>
+
+#define ARP_CORE_VERSION_STRING "@PROJECT_VERSION@"
+#define ARP_CORE_BUILD_COMMIT "@ARP_BUILD_COMMIT@"
+
+namespace arp {
+namespace core {
+
+// 版本号，例如 0.1.0。
+inline std::string versionString() { return std::string(ARP_CORE_VERSION_STRING); }
+
+// 构建时的 git 描述（短提交号，工作区有未提交改动时带 -dirty）。取不到时是空串。
+inline std::string buildCommit() { return std::string(ARP_CORE_BUILD_COMMIT); }
+
+}  // namespace core
+}  // namespace arp
+
+#endif  // ARP_CORE_VERSION_H

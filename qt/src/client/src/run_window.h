@@ -1,6 +1,7 @@
 #ifndef ARP_CLIENT_RUN_WINDOW_H
 #define ARP_CLIENT_RUN_WINDOW_H
 
+#include "arp/realtime/live_data_source.h"
 #include "arp/ui/session.h"
 #include "memory_user_directory.h"
 
@@ -19,6 +20,7 @@ class RealtimeWindow;
 
 namespace canvas {
 class CanvasWindow;
+class SldRefresher;
 }
 
 namespace client {
@@ -43,6 +45,8 @@ public:
     bool openEdit();
     bool openRealtime();
     bool editActionEnabled() const;
+    /* 接入实时库实例：主接线图由刷新器驱动。未调用时保持样例数据模式。 */
+    void attachLive(const QString &instanceName);
 
 private slots:
     void onLoginClicked();
@@ -77,6 +81,9 @@ private:
     QPushButton *m_realtimeButton;
     QMenu *m_taskMenu;
     QAction *m_editAction;
+    arp::canvas::SldRefresher *m_refresher;
+    arp::realtime::RtdbLiveDataSource m_live;
+    QString m_instance;
     arp::ui::Session m_session;
     MemoryUserDirectory m_directory;
 };
