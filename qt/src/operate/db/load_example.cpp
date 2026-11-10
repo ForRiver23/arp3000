@@ -22,10 +22,12 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    const QString iniPath = QString::fromLocal8Bit(argv[1]);
+    /* 命令行参数用 QCoreApplication::arguments()，不用 argv 的本地编码。 */
+    const QStringList args = QCoreApplication::arguments();
+    const QString iniPath = args.at(1);
     QString libraryDir;
     if (argc == 3) {
-        libraryDir = QString::fromLocal8Bit(argv[2]);
+        libraryDir = args.at(2);
     }
 
     arp::ArpDb db;

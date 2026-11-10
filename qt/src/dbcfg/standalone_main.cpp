@@ -54,10 +54,10 @@ int main(int argc, char *argv[])
     if (!libraryDir.isEmpty()) {
         page->setLibraryDir(libraryDir);
     } else {
-        const QString sibling = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(
-            QStringLiteral(".."));
-        if (QFileInfo::exists(sibling)) {
-            page->setLibraryDir(sibling);
+        /* 驱动库与程序放在同一目录（安装到 bin/ 后）；不再往上找 ..。 */
+        const QString binDir = QCoreApplication::applicationDirPath();
+        if (QFileInfo::exists(binDir)) {
+            page->setLibraryDir(binDir);
         }
     }
     window.setCentralWidget(page);

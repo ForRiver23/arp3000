@@ -583,6 +583,9 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
         QString output;
         if (!runToEnd(hisstoreExe, hisArgs, &output, &error)) {
             code = fail(error);
+        } else if (!output.split(QLatin1Char('\n')).contains(QStringLiteral("ARP_READY"))
+                   && !output.split(QLatin1Char('\n')).contains(QStringLiteral("ARP_READY\r"))) {
+            code = fail(QStringLiteral("进程输出里没有 ARP_READY 行: %1").arg(output));
         } else if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
             code = fail(error);
         } else if (!checkStoredRows(db, &error) || !checkSecondAndPowerRows(db, &error)) {

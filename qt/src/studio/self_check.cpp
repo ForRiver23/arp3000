@@ -204,14 +204,21 @@ QString compareSqlFile(const QString& path) {
 }
 
 QString findSql() {
+    /* 源码树里找；安装后找 <安装根>/share/arp3000/db/ghlxagc-scada/source/。 */
+    const QString relative = QString::fromLatin1("db/ghlxagc-scada/source/oracle_structure.sql");
+    const QString installed = QString::fromLatin1("share/arp3000/db/ghlxagc-scada/source/oracle_structure.sql");
     QStringList starts;
     starts << QDir::currentPath() << QCoreApplication::applicationDirPath();
     for (int s = 0; s < starts.size(); ++s) {
         QDir dir(starts.at(s));
         for (int i = 0; i < 8; ++i) {
-            const QString candidate = dir.filePath(QString::fromLatin1("db/ghlxagc-scada/source/oracle_structure.sql"));
+            const QString candidate = dir.filePath(relative);
             if (QFile::exists(candidate)) {
                 return candidate;
+            }
+            const QString shared = dir.filePath(installed);
+            if (QFile::exists(shared)) {
+                return shared;
             }
             if (!dir.cdUp()) {
                 break;

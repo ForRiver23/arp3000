@@ -85,7 +85,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
 
     add_executable(arp_db_config_check db/config_check.cpp)
-    target_link_libraries(arp_db_config_check PRIVATE arp_db Qt5::Core)
+    target_link_libraries(arp_db_config_check PRIVATE arp_db arp_core Qt5::Core)
     add_dependencies(arp_db_config_check arp_db_version_probe)
     arp_use_cxx11(arp_db_config_check)
     add_test(

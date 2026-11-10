@@ -305,6 +305,9 @@ int runHisstore(const Options &options) {
     Recorder minute(clock, &rtdb, &backend);
     SecondRecorder second(clock, &rtdb, &backend, options.secondDeadband);
     addPoints(rows, &minute, &second);
+    /* 就绪约定：附着、连库、登记都完成后，打印一行 ARP_READY 并刷新（见 qt/src/launcher/README.md）。 */
+    printLine(stdout, QStringLiteral("ARP_READY"));
+    std::fflush(stdout);
     if (minute.pointCount() + second.pointCount() == 0) {
         logWarning(QStringLiteral("没有可存储的点，仍按时运行，直到退出"));
     }
