@@ -1,0 +1,312 @@
+#include "run_window.h"
+
+#include "alarm_window.h"
+#include "login_dialog.h"
+#include "run_palette.h"
+#include "sld_view.h"
+
+#include "arp_canvas/canvas_window.h"
+#include "realtime_page.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QDockWidget>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QStatusBar>
+#include <QVBoxLayout>
+
+RunWindow::RunWindow(QWidget *parent)
+    : QMainWindow(parent),
+      m_sld(0),
+      m_alarms(0),
+      m_alarmDock(0),
+      m_login(0),
+      m_editWindow(0),
+      m_realtime(0),
+      m_sessionLabel(0),
+      m_historyLabel(0),
+      m_calcLabel(0),
+      m_legendNormal(0),
+      m_legendAlarm(0),
+      m_legendMaint(0),
+      m_loginButton(0),
+      m_logoutButton(0),
+      m_menuButton(0),
+      m_realtimeButton(0),
+      m_taskMenu(0),
+      m_editAction(0),
+      m_loggedIn(false)
+{
+    setObjectName(QStringLiteral("run.window"));
+    setWindowTitle(tr("主接线图"));
+
+    m_sld = new SldView(this);
+    setCentralWidget(m_sld);
+
+    m_alarms = new AlarmWindow(this);
+    m_alarmDock = new QDockWidget(tr("告警窗口"), this);
+    m_alarmDock->setObjectName(QStringLiteral("alarm.dock"));
+    m_alarmDock->setWidget(m_alarms);
+    m_alarmDock->setAllowedAreas(Qt::RightDockWidgetArea | Qt::BottomDockWidgetArea);
+    addDockWidget(Qt::RightDockWidgetArea, m_alarmDock);
+
+    buildTaskbar();
+    refreshSessionUi();
+    refreshAlarmChrome();
+    resize(1180, 720);
+}
+
+bool RunWindow::isLoggedIn() const
+{
+    return m_loggedIn;
+}
+
+QString RunWindow::currentUser() const
+{
+    return m_userName;
+}
+
+bool RunWindow::alarmWindowVisible() const
+{
+    return m_alarmDock != 0 && m_alarmDock->isVisible();
+}
+
+bool RunWindow::hasUnrestoredAlarm() const
+{
+    return m_alarms != 0 && m_alarms->hasUnrestored();
+}
+
+bool RunWindow::editActionEnabled() const
+{
+    return m_editAction != 0 && m_editAction->isEnabled();
+}
+
+void RunWindow::buildTaskbar()
+{
+    QWidget *bar = new QWidget(this);
+    bar->setObjectName(QStringLiteral("taskbar"));
+    QHBoxLayout *layout = new QHBoxLayout(bar);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(4);
+
+    m_sessionLabel = new QLabel(tr("未登录"), bar);
+    m_sessionLabel->setObjectName(QStringLiteral("taskbar.session"));
+    m_loginButton = new QPushButton(tr("登录"), bar);
+    m_loginButton->setObjectName(QStringLiteral("taskbar.login"));
+    m_logoutButton = new QPushButton(tr("退出登录"), bar);
+    m_logoutButton->setObjectName(QStringLiteral("taskbar.logout"));
+
+    m_taskMenu = new QMenu(bar);
+    m_editAction = m_taskMenu->addAction(tr("画面编辑"));
+    m_editAction->setObjectName(QStringLiteral("menu.edit.drawing"));
+    connect(m_editAction, SIGNAL(triggered()), this, SLOT(onEditDrawing()));
+
+    m_menuButton = new QPushButton(tr("菜单"), bar);
+    m_menuButton->setObjectName(QStringLiteral("taskbar.menu"));
+    m_menuButton->setMenu(m_taskMenu);
+
+    m_realtimeButton = new QPushButton(tr("实时数据"), bar);
+    m_realtimeButton->setObjectName(QStringLiteral("taskbar.realtime"));
+    connect(m_loginButton, SIGNAL(clicked(bool)), this, SLOT(onLoginClicked()));
+    connect(m_logoutButton, SIGNAL(clicked(bool)), this, SLOT(onLogoutClicked()));
+    connect(m_realtimeButton, SIGNAL(clicked(bool)), this, SLOT(onOpenRealtime()));
+
+    m_historyLabel = new QLabel(tr("历史存储：后台运行"), bar);
+    m_historyLabel->setObjectName(QStringLiteral("taskbar.history"));
+    m_calcLabel = new QLabel(tr("计算引擎：后台运行"), bar);
+    m_calcLabel->setObjectName(QStringLiteral("taskbar.calc"));
+
+    m_legendNormal = new QLabel(tr("正常"), bar);
+    m_legendNormal->setObjectName(QStringLiteral("legend.normal"));
+    m_legendAlarm = new QLabel(tr("告警"), bar);
+    m_legendAlarm->setObjectName(QStringLiteral("legend.alarm"));
+    m_legendMaint = new QLabel(tr("检修"), bar);
+    m_legendMaint->setObjectName(QStringLiteral("legend.maintenance"));
+
+    layout->addWidget(m_sessionLabel);
+    layout->addWidget(m_loginButton);
+    layout->addWidget(m_logoutButton);
+    layout->addWidget(m_menuButton);
+    layout->addWidget(m_realtimeButton);
+    layout->addSpacing(12);
+    layout->addWidget(m_historyLabel);
+    layout->addWidget(m_calcLabel);
+    layout->addStretch(1);
+    layout->addWidget(m_legendNormal);
+    layout->addWidget(m_legendAlarm);
+    layout->addWidget(m_legendMaint);
+
+    QStatusBar *status = statusBar();
+    status->setSizeGripEnabled(true);
+    status->addPermanentWidget(bar, 1);
+}
+
+void RunWindow::refreshSessionUi()
+{
+    if (m_sessionLabel != 0) {
+        m_sessionLabel->setText(m_loggedIn ? tr("当前用户 %1").arg(m_userName)
+                                           : tr("未登录"));
+    }
+    if (m_loginButton != 0) {
+        m_loginButton->setEnabled(!m_loggedIn);
+    }
+    if (m_logoutButton != 0) {
+        m_logoutButton->setEnabled(m_loggedIn);
+    }
+    if (m_menuButton != 0) {
+        m_menuButton->setEnabled(m_loggedIn);
+    }
+    if (m_editAction != 0) {
+        m_editAction->setEnabled(m_loggedIn);
+        m_editAction->setVisible(m_loggedIn);
+    }
+    if (m_taskMenu != 0 && !m_loggedIn) {
+        m_taskMenu->hide();
+    }
+}
+
+void RunWindow::refreshAlarmChrome()
+{
+    const bool open = hasUnrestoredAlarm();
+    if (m_alarmDock != 0) {
+        m_alarmDock->setVisible(open);
+        if (open) {
+            m_alarmDock->show();
+            m_alarmDock->raise();
+        }
+    }
+    run_palette::tone(m_legendNormal, run_palette::paper(), run_palette::ink(), true);
+    run_palette::tone(m_legendMaint, run_palette::maintBg(), run_palette::maintFg(), true);
+    if (open) {
+        run_palette::tone(m_legendAlarm, run_palette::alarmBg(), run_palette::alarmFg(), true);
+    } else {
+        run_palette::tone(m_legendAlarm, QColor(), QColor(), false);
+    }
+}
+
+void RunWindow::onLoginClicked()
+{
+    if (m_login == 0) {
+        m_login = new LoginDialog(this);
+        connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
+    }
+    m_login->reload();
+    m_login->show();
+    m_login->raise();
+    m_login->activateWindow();
+}
+
+void RunWindow::onLogoutClicked()
+{
+    logout();
+}
+
+void RunWindow::onLoginRequested()
+{
+    if (m_login == 0) {
+        return;
+    }
+    QString error;
+    const bool ok = loginWith(m_login->personName(), m_login->password(), &error);
+    m_login->clearSecret();
+    if (!ok) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(tr("登录"));
+        box.setText(error);
+        box.addButton(tr("确定"), QMessageBox::AcceptRole);
+        box.exec();
+        return;
+    }
+    m_login->hide();
+}
+
+bool RunWindow::loginWith(const QString &personName, const QString &password, QString *error)
+{
+    const QString name = personName.trimmed();
+    const bool needPassword = name == tr("值班员");
+    if (name != tr("维护") && name != tr("监视") && name != tr("值班员")) {
+        if (error != 0) {
+            *error = tr("用户不存在");
+        }
+        return false;
+    }
+    if (!needPassword && !password.isEmpty()) {
+        if (error != 0) {
+            *error = tr("该用户未设置口令");
+        }
+        return false;
+    }
+    if (needPassword && password != QStringLiteral("1234")) {
+        if (error != 0) {
+            *error = tr("口令不正确");
+        }
+        return false;
+    }
+    m_loggedIn = true;
+    m_userName = name;
+    refreshSessionUi();
+    return true;
+}
+
+void RunWindow::logout()
+{
+    m_loggedIn = false;
+    m_userName.clear();
+    if (m_editWindow != 0) {
+        m_editWindow->hide();
+    }
+    refreshSessionUi();
+}
+
+void RunWindow::onEditDrawing()
+{
+    openEdit();
+}
+
+bool RunWindow::openEdit()
+{
+    if (!m_loggedIn) {
+        if (!QApplication::instance()->property("arp.run.check").toBool()) {
+            QMessageBox box(this);
+            box.setIcon(QMessageBox::Warning);
+            box.setWindowTitle(tr("画面编辑"));
+            box.setText(tr("请先从底栏登录后再打开画面编辑。"));
+            box.addButton(tr("确定"), QMessageBox::AcceptRole);
+            box.exec();
+        }
+        return false;
+    }
+    if (m_editWindow == 0) {
+        m_editWindow = new arp::canvas::CanvasWindow(this);
+        m_editWindow->setObjectName(QStringLiteral("edit.window"));
+        m_editWindow->setWindowTitle(tr("画面编辑"));
+        m_editWindow->setWindowFlags(Qt::Window);
+    }
+    m_editWindow->show();
+    m_editWindow->raise();
+    m_editWindow->activateWindow();
+    return true;
+}
+
+void RunWindow::onOpenRealtime()
+{
+    openRealtime();
+}
+
+bool RunWindow::openRealtime()
+{
+    if (m_realtime == 0) {
+        m_realtime = new arp::RealtimeWindow(this);
+        m_realtime->setObjectName(QStringLiteral("realtime.window"));
+        m_realtime->setWindowFlags(Qt::Window);
+    }
+    m_realtime->show();
+    m_realtime->raise();
+    m_realtime->activateWindow();
+    return true;
+}

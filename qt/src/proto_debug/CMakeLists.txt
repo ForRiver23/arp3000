@@ -37,7 +37,7 @@ target_compile_definitions(arp_proto_debug PRIVATE
 if(MSVC)
   target_compile_options(arp_proto_debug PRIVATE /W4)
 else()
-  target_compile_options(arp_proto_debug PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_compile_options(arp_proto_debug PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
 endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -62,7 +62,7 @@ if(ARP_PROTO_DEBUG_SELFCHECK)
     QT_NO_CAST_TO_ASCII
   )
   if(NOT MSVC)
-    target_compile_options(arp_proto_debug_selfcheck PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(arp_proto_debug_selfcheck PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
   endif()
   add_test(NAME arp_proto_debug_selfcheck COMMAND arp_proto_debug_selfcheck)
 endif()

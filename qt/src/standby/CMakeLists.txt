@@ -33,7 +33,7 @@ set_target_properties(arp_standby PROPERTIES
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(arp_standby PRIVATE -Wall -Wextra -pedantic)
+    target_compile_options(arp_standby PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
 endif()
 
 add_executable(arp_standby_selftest
@@ -52,7 +52,7 @@ set_target_properties(arp_standby_selftest PROPERTIES
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(arp_standby_selftest PRIVATE -Wall -Wextra -pedantic)
+    target_compile_options(arp_standby_selftest PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
 endif()
 
 enable_testing()

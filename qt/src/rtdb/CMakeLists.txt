@@ -31,7 +31,7 @@ set_target_properties(arp_rtdb PROPERTIES
 )
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    target_compile_options(arp_rtdb PRIVATE -Wall -Wextra -pedantic -Werror)
+    target_compile_options(arp_rtdb PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
 endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -43,6 +43,6 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_EXTENSIONS OFF
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-        target_compile_options(arp_rtdb_selftest PRIVATE -Wall -Wextra -pedantic -Werror)
+        target_compile_options(arp_rtdb_selftest PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
     endif()
 endif()
