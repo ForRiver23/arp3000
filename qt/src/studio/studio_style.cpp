@@ -206,7 +206,6 @@ void StudioStyle::applyTone(QWidget* widget, StudioTone tone) {
     if (tone == StudioTone::None) {
         widget->setProperty("tone", QString());
         widget->setAutoFillBackground(false);
-        widget->setPalette(QApplication::palette());
     } else {
         widget->setProperty("tone", toneKey(tone));
         widget->setAutoFillBackground(true);
@@ -218,6 +217,9 @@ void StudioStyle::applyTone(QWidget* widget, StudioTone tone) {
     if (widget->style() != nullptr) {
         widget->style()->unpolish(widget);
         widget->style()->polish(widget);
+    }
+    if (tone == StudioTone::None) {
+        widget->setPalette(QApplication::palette());
     }
     widget->update();
 }
