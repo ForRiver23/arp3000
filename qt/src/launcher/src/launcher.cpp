@@ -8,11 +8,41 @@
 #include <QProcess>
 #include <QTimer>
 
+#if defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace arp {
 namespace launcher {
 namespace {
 
 const char kLauncherLogName[] = "arp_launcher.log";
+
+// 子进程的进程号。Qt 5.15 的 processId() 在各平台都返回 qint64（Windows 上就是 PROCESS_INFORMATION
+// 的 dwProcessId），这里只做一次显式转换。
+qint64 pidOf(const QProcess *process) { return static_cast<qint64>(process->processId()); }
+
+// 请求子进程优雅退出（之后的等待与 kill 由调用方负责）。
+// Windows：子进程用 CREATE_NEW_PROCESS_GROUP 启动，给它的进程组发
+// CTRL_BREAK_EVENT，子进程可以收到并 收尾。没有控制台时发送会失败，回落到 terminate（Qt
+// 对控制台程序的 terminate 基本无效，最终靠 kill）。 其他平台：terminate 即 SIGTERM。
+void requestGracefulStop(QProcess *process) {
+#if defined(Q_OS_WIN)
+    const DWORD group = static_cast<DWORD>(process->processId());
+    if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) == FALSE) {
+        process->terminate();
+    }
+#else
+    process->terminate();
+#endif
+}
+
 // 终止后的 kill 等待时间。kill 之后进程必然结束，这里只是防止永远阻塞。
 const int kKillWaitMs = 5000;
 
@@ -255,6 +285,16 @@ void Launcher::startProcess(Runtime *rt) {
     rt->reason.clear();
     rt->readyTimer->start(rt->spec.readyMs);
     addEvent(QStringLiteral("start %1").arg(name));
+#if defined(Q_OS_WIN)
+    // 子进程放进新的进程组：停止时可以只给它发 CTRL_BREAK，不影响 arp_launcher 自己和其他进程。
+    // Qt 默认给子进程一个隐藏的新控制台，CTRL_BREAK 从 arp_launcher 的控制台发不过去。
+    // 去掉这几个标志，子进程继承 arp_launcher 的控制台，再放进新的进程组。
+    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
+        args->flags &=
+            ~static_cast<unsigned long>(CREATE_NO_WINDOW | CREATE_NEW_CONSOLE | DETACHED_PROCESS);
+        args->flags |= CREATE_NEW_PROCESS_GROUP;
+    });
+#endif
     process->start(program, rt->spec.args);
 }
 
@@ -409,7 +449,7 @@ void Launcher::terminateProcess(Runtime *rt) {
     if (process == nullptr || process->state() == QProcess::NotRunning) {
         return;
     }
-    process->terminate();
+    requestGracefulStop(process);
     if (!process->waitForFinished(m_config.stopTimeoutMs)) {
         process->kill();
         process->waitForFinished(kKillWaitMs);
@@ -455,9 +495,12 @@ QStringList Launcher::statusLines() const {
         const bool running =
             rt->state == ProcessState::Starting || rt->state == ProcessState::Ready;
         const qint64 uptime = running ? now - rt->startedAt : 0;
+        const bool hasProcess =
+            running && rt->process != nullptr && rt->process->state() != QProcess::NotRunning;
         QStringList fields;
-        fields << rt->spec.name << stateName(rt->state) << QString::number(rt->restarts)
-               << QString::number(uptime)
+        fields << rt->spec.name << stateName(rt->state)
+               << (hasProcess ? QString::number(pidOf(rt->process)) : QStringLiteral("-"))
+               << QString::number(rt->restarts) << QString::number(uptime)
                << (rt->hasExited ? QString::number(rt->lastExit) : QStringLiteral("-"))
                << (rt->reason.isEmpty() ? QStringLiteral("-") : rt->reason);
         lines.append(fields.join(QStringLiteral("\t")));
