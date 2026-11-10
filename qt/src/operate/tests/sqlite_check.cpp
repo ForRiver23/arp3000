@@ -168,6 +168,19 @@ bool queryRows(arp::ArpDb &db, const QString &sql, QList<QStringList> *rows, QSt
     return db.query(sql, collectRow, rows, error);
 }
 
+/* 逐项按下标比较。QStringList 的 operator!= 在 MSVC 的 STL 下会报弃用警告。 */
+bool sameRows(const QStringList &a, const QStringList &b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (int i = 0; i < a.size(); ++i) {
+        if (a.at(i) != b.at(i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool checkExpectation(arp::ArpDb &db, const Expectation &item, QString *error) {
     QList<QStringList> rows;
     if (!queryRows(db, item.sql, &rows, error)) {
@@ -178,7 +191,7 @@ bool checkExpectation(arp::ArpDb &db, const Expectation &item, QString *error) {
     for (int i = 0; i < rows.size(); ++i) {
         got << rows.at(i).join(QLatin1String("|"));
     }
-    if (got != item.rows) {
+    if (!sameRows(got, item.rows)) {
         *error = QString::fromUtf8("%1: 期望 [%2]，实际 [%3]")
                      .arg(item.label,
                           item.rows.join(QLatin1String(", ")),
@@ -315,7 +328,8 @@ bool loadFixture(arp::ArpDb &db, const QString &fixturePath, QString *error) {
 bool checkErrorPath(arp::ArpDb &db, QString *error) {
     QList<QStringList> unused;
     QString message;
-    if (queryRows(db, QStringLiteral("SELECT * FROM NO_SUCH_TABLE_FOR_CHECK"), &unused, &message)) {
+    const QString missingTable = QStringLiteral("SELECT * FROM NO_SUCH_TABLE_FOR_CHECK");
+    if (queryRows(db, missingTable, &unused, &message)) {
         *error = QStringLiteral("查询不存在的表应当失败");
         return false;
     }
