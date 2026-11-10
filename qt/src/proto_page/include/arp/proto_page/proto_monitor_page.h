@@ -3,7 +3,7 @@
 
 #include <QWidget>
 
-#include "aligned_record.h"
+#include "arp/proto_page/aligned_record.h"
 
 class QShowEvent;
 class QTableView;

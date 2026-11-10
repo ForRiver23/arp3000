@@ -1,4 +1,4 @@
-#include "record_bridge.h"
+#include "arp/proto_page/record_bridge.h"
 
 namespace arp {
 namespace proto_page {

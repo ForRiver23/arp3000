@@ -1,6 +1,6 @@
-#include "dual_net_status_bar.h"
+#include "arp/proto_page/dual_net_status_bar.h"
 
-#include "proto_page_ui.h"
+#include "arp/proto_page/proto_page_ui.h"
 
 #include <QFontMetrics>
 #include <QHBoxLayout>

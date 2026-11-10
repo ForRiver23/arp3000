@@ -1,6 +1,6 @@
-#include "demo_seed_data.h"
+#include "arp/proto_page/demo_seed_data.h"
 
-#include "record_bridge.h"
+#include "arp/proto_page/record_bridge.h"
 
 #include <QDateTime>
 

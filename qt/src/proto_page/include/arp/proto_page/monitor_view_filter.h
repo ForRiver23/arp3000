@@ -1,7 +1,7 @@
 #ifndef ARP_PROTO_PAGE_MONITOR_VIEW_FILTER_H
 #define ARP_PROTO_PAGE_MONITOR_VIEW_FILTER_H
 
-#include "aligned_record.h"
+#include "arp/proto_page/aligned_record.h"
 
 namespace arp {
 namespace proto_page {

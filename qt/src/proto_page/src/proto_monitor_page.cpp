@@ -1,12 +1,12 @@
-#include "proto_monitor_page.h"
+#include "arp/proto_page/proto_monitor_page.h"
 
-#include "demo_seed_data.h"
-#include "dual_net_status_bar.h"
-#include "monitor_filter_bar.h"
-#include "monitor_table_model.h"
-#include "monitor_view_filter.h"
-#include "proto_page_style.h"
-#include "record_bridge.h"
+#include "arp/proto_page/demo_seed_data.h"
+#include "arp/proto_page/dual_net_status_bar.h"
+#include "arp/proto_page/monitor_filter_bar.h"
+#include "arp/proto_page/monitor_table_model.h"
+#include "arp/proto_page/monitor_view_filter.h"
+#include "arp/proto_page/proto_page_style.h"
+#include "arp/proto_page/record_bridge.h"
 
 #include <QAbstractItemView>
 #include <QHeaderView>

@@ -1,6 +1,6 @@
-#include "monitor_filter_bar.h"
+#include "arp/proto_page/monitor_filter_bar.h"
 
-#include "proto_page_ui.h"
+#include "arp/proto_page/proto_page_ui.h"
 
 #include <QComboBox>
 #include <QFontMetrics>

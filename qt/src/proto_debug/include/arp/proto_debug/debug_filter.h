@@ -1,7 +1,7 @@
 #ifndef ARP_PROTO_DEBUG_DEBUG_FILTER_H
 #define ARP_PROTO_DEBUG_DEBUG_FILTER_H
 
-#include "monitor_types.h"
+#include "arp/proto_debug/monitor_types.h"
 
 namespace arp {
 namespace proto_debug {
