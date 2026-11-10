@@ -20,13 +20,13 @@ endif()
 # 产品安装不含演示，与这个开关无关。
 option(ARP_BUILD_DEMOS "编入各模块的演示程序" ON)
 
-# 顶层自检程序：输出产品名和 C++11。目标名按规范是 arp_<模块>_<内容>_check，模块取 arp3000。
-add_executable(arp_arp3000_cxx11_check src/main.cpp)
-target_link_libraries(arp_arp3000_cxx11_check Qt5::Core)
+# 顶层自检程序：输出产品名和 C++11，并支持 --help、--version。ctest 名仍是 arp3000_cxx11。
+add_executable(arp_cxx11_check src/main.cpp)
+target_link_libraries(arp_cxx11_check Qt5::Core)
 
 if(ARP_BUILD_TESTS)
     # 顶层自检：输出一行 C++11。MSVC 上源码仍按 C++11 写，输出不变。
-    add_test(NAME arp3000_cxx11 COMMAND arp_arp3000_cxx11_check)
+    add_test(NAME arp3000_cxx11 COMMAND arp_cxx11_check)
     set_tests_properties(arp3000_cxx11 PROPERTIES PASS_REGULAR_EXPRESSION "C\\+\\+11")
 endif()
 
