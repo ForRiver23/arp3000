@@ -47,15 +47,10 @@ Invocation invoke(const std::vector<std::string> &args, std::vector<std::string>
     for (std::size_t i = 0; i < args.size(); ++i) {
         keep->push_back(args[i]);
     }
-    std::vector<char *> argv;
-    for (std::size_t i = 0; i < keep->size(); ++i) {
-        argv.push_back(&(*keep)[i][0]);
-    }
-    argv.push_back(nullptr);
-
+    // 直接用 UTF-8 参数表解析，不经过进程命令行，自检的结果与被测进程怎么启动无关。
     Invocation result;
     result.exitCode = -1;
-    result.action = cli->parse(static_cast<int>(keep->size()), &argv[0], &result.exitCode);
+    result.action = cli->parse(*keep, &result.exitCode);
     result.out = out.str();
     result.err = err.str();
     return result;

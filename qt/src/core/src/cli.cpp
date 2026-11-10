@@ -1,5 +1,7 @@
 #include "arp/core/cli.h"
 
+#include "arp/core/text.h"
+
 #include <cstddef>
 #include <iostream>
 #include <ostream>
@@ -48,12 +50,16 @@ void Cli::writeUsageError(const std::string &message) const {
 }
 
 CliAction Cli::parse(int argc, char *argv[], int *exitCode) {
+    return parse(utf8Arguments(argc, argv), exitCode);
+}
+
+CliAction Cli::parse(const std::vector<std::string> &args, int *exitCode) {
     m_values.clear();
     m_positional.clear();
 
     bool endOfOptions = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i] == nullptr ? std::string() : std::string(argv[i]);
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        const std::string &arg = args[i];
 
         if (endOfOptions || arg.empty() || arg[0] != '-' || arg == "-") {
             m_positional.push_back(arg);
@@ -119,10 +125,10 @@ CliAction Cli::parse(int argc, char *argv[], int *exitCode) {
 
         if (hasInline) {
             m_values[name] = inlineValue;
-        } else if (i + 1 < argc) {
+        } else if (i + 1 < args.size()) {
             // 与 GNU getopt 一致：带值选项总是取下一个参数，即使它以 -- 开头。
             ++i;
-            m_values[name] = argv[i] == nullptr ? std::string() : std::string(argv[i]);
+            m_values[name] = args[i];
         } else {
             writeUsageError("选项 '--" + name + "' 需要一个值");
             *exitCode = kExitUsage;

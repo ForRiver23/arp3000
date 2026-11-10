@@ -26,6 +26,11 @@ set_target_properties(arp_core PROPERTIES
 
 target_compile_options(arp_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
 
+# Windows 上 utf8Arguments 用 CommandLineToArgvW，在 shell32 里。
+if(WIN32)
+    target_link_libraries(arp_core PRIVATE shell32)
+endif()
+
 # 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，并注册成 CTest：core_text、core_cli。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_core_text_check tests/text_check.cpp)
