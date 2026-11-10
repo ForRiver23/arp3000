@@ -12,9 +12,9 @@ const int kActivationCot = 6;
 
 }  // namespace
 
-Iec104FrontDriver::Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transport,
-                                     QObject* parent)
-    : SessionDriver(session, transport, parent)
+Iec104FrontDriver::Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transportA,
+                                     ByteTransport* transportB, QObject* parent)
+    : SessionDriver(session, transportA, transportB, parent)
 {
 }
 
@@ -45,15 +45,15 @@ bool Iec104FrontDriver::generalInterrogation(quint8 qoi)
     return writeEncoded(error, frame);
 }
 
-protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, qint64 nowMs)
+protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, qint64 nowMs, int netSide)
 {
-    return iec104()->feed(bytes, nowMs, protocol::NetSideNone);
+    return iec104()->feed(bytes, nowMs, netSide);
 }
 
-void Iec104FrontDriver::takeQueued(QVector<QByteArray>* frames)
+void Iec104FrontDriver::takeQueued(QVector<QByteArray>* frames, QVector<int>* sides)
 {
-    if (frames != nullptr) {
-        *frames = iec104()->pullOutgoing();
+    if (frames != nullptr && sides != nullptr) {
+        iec104()->takeOutgoing(frames, sides);
     }
 }
 

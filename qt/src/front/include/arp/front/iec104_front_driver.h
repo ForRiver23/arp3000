@@ -16,8 +16,8 @@ namespace front {
 class Iec104FrontDriver : public SessionDriver {
     Q_OBJECT
 public:
-    Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transport,
-                      QObject* parent = nullptr);
+    Iec104FrontDriver(protocol::Iec104Session* session, ByteTransport* transportA,
+                      ByteTransport* transportB, QObject* parent = nullptr);
 
     protocol::Iec104Session* iec104() const;
 
@@ -30,8 +30,8 @@ signals:
     void apduReceived(const arp::protocol::Iec104Apdu& apdu);
 
 protected:
-    protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs) override;
-    void takeQueued(QVector<QByteArray>* frames) override;
+    protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs, int netSide) override;
+    void takeQueued(QVector<QByteArray>* frames, QVector<int>* sides) override;
     void afterFeed() override;
     void onOpened() override;
 };

@@ -54,8 +54,8 @@ LoopbackCheck::LoopbackCheck(QObject* parent)
     , m_modbusSession(new protocol::ModbusTcpSession(modbusTcpCheckName()))
     , m_iecTransport(new TcpClientTransport(this))
     , m_modbusTransport(new TcpClientTransport(this))
-    , m_iecDriver(new Iec104FrontDriver(m_iecSession, m_iecTransport, this))
-    , m_modbusDriver(new ModbusTcpFrontDriver(m_modbusSession, m_modbusTransport, this))
+    , m_iecDriver(new Iec104FrontDriver(m_iecSession, m_iecTransport, nullptr, this))
+    , m_modbusDriver(new ModbusTcpFrontDriver(m_modbusSession, m_modbusTransport, nullptr, this))
     , m_timeout()
     , m_stage(Stage::IecWaitEnd)
     , m_giSent(false)
@@ -69,13 +69,13 @@ LoopbackCheck::LoopbackCheck(QObject* parent)
     connect(m_iecDriver, SIGNAL(apduReceived(arp::protocol::Iec104Apdu)),
             this, SLOT(onIecApdu(arp::protocol::Iec104Apdu)));
     connect(m_iecDriver, SIGNAL(sessionErrorRaised(int)), this, SLOT(onSessionError(int)));
-    connect(m_iecDriver, SIGNAL(transportError(QString)), this, SLOT(onTransportError(QString)));
+    connect(m_iecDriver, SIGNAL(transportError(int,QString)), this, SLOT(onTransportError(int,QString)));
 
     connect(m_modbusDriver, SIGNAL(transportOpened()), this, SLOT(onModbusOpened()));
     connect(m_modbusDriver, SIGNAL(messageReceived(arp::protocol::ModbusMessage)),
             this, SLOT(onModbusMessage(arp::protocol::ModbusMessage)));
     connect(m_modbusDriver, SIGNAL(sessionErrorRaised(int)), this, SLOT(onSessionError(int)));
-    connect(m_modbusDriver, SIGNAL(transportError(QString)), this, SLOT(onTransportError(QString)));
+    connect(m_modbusDriver, SIGNAL(transportError(int,QString)), this, SLOT(onTransportError(int,QString)));
 }
 
 LoopbackCheck::~LoopbackCheck()
@@ -134,10 +134,10 @@ void LoopbackCheck::onSessionError(int error)
     fail(QStringLiteral("session reported error %1").arg(error));
 }
 
-void LoopbackCheck::onTransportError(const QString& text)
+void LoopbackCheck::onTransportError(int netSide, const QString& text)
 {
     // 只作诊断输出；是否失败由会话结果和超时决定。
-    writeStderrLine(QStringLiteral("note: transport: ") + text);
+    writeStderrLine(QStringLiteral("note: side %1 transport: %2").arg(netSide).arg(text));
 }
 
 void LoopbackCheck::onIecLinkChanged(int state)

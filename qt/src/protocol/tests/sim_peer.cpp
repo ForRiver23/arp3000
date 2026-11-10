@@ -223,6 +223,24 @@ SessionError Iec104SimPeer::reply(const QByteArray& bytes, int netSide, qint64 n
     return fed;
 }
 
+SessionError Iec104SimPeer::emitSinglePointTime(quint32 pointId, bool on, const QDateTime& time, qint64 nowMs,
+                                                QVector<QByteArray>* out)
+{
+    if (out == 0 || session_ == 0) {
+        return SessionRejected;
+    }
+    out->clear();
+    QByteArray frame;
+    const SessionError error =
+        session_->encodeSinglePointTime(pointId, makeSiq(on, false), time, 3, nowMs, &frame);
+    if (error != SessionOk) {
+        return error;
+    }
+    out->append(frame);
+    appendOutgoing(out);
+    return SessionOk;
+}
+
 ModbusSimPeer::ModbusSimPeer(quint8 slaveAddress)
     : slaveAddress_(slaveAddress)
     , coils_(kMapSize, 0)

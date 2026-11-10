@@ -16,8 +16,8 @@ namespace front {
 class ModbusRtuFrontDriver : public SessionDriver {
     Q_OBJECT
 public:
-    ModbusRtuFrontDriver(protocol::ModbusRtuSession* session, ByteTransport* transport,
-                         QObject* parent = nullptr);
+    ModbusRtuFrontDriver(protocol::ModbusRtuSession* session, ByteTransport* transportA,
+                         ByteTransport* transportB, QObject* parent = nullptr);
 
     protocol::ModbusRtuSession* modbusRtu() const;
 
@@ -27,7 +27,7 @@ signals:
     void messageReceived(const arp::protocol::ModbusMessage& message);
 
 protected:
-    protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs) override;
+    protocol::SessionError feedSession(const QByteArray& bytes, qint64 nowMs, int netSide) override;
     void afterFeed() override;
 };
 

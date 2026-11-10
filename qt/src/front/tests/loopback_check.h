@@ -42,7 +42,7 @@ private slots:
     void onModbusNext();
     void onAllDone();
     void onSessionError(int error);
-    void onTransportError(const QString& text);
+    void onTransportError(int netSide, const QString& text);
 
 private:
     enum class Stage {

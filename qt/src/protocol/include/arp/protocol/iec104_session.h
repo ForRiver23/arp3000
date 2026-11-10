@@ -123,6 +123,8 @@ public:
     SessionError feed(const QByteArray& bytes, qint64 nowMs, int netSide = NetSideNone);
     bool takeApdu(Iec104Apdu* out);
     QVector<QByteArray> pullOutgoing();
+    // 取走排队帧并带上网侧（双网时每帧走哪一侧），与 SessionTick 的 netSides 对齐。
+    void takeOutgoing(QVector<QByteArray>* frames, QVector<int>* sides);
     SessionTick onTick(qint64 nowMs) override;
     SessionTick notePathDown(int netSide, qint64 nowMs) override;
     bool hasOutstanding() const override;

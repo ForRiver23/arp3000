@@ -6,8 +6,9 @@ namespace arp {
 namespace front {
 
 ModbusRtuFrontDriver::ModbusRtuFrontDriver(protocol::ModbusRtuSession* session,
-                                           ByteTransport* transport, QObject* parent)
-    : SessionDriver(session, transport, parent)
+                                           ByteTransport* transportA, ByteTransport* transportB,
+                                           QObject* parent)
+    : SessionDriver(session, transportA, transportB, parent)
 {
 }
 
@@ -23,8 +24,9 @@ bool ModbusRtuFrontDriver::sendRequest(const protocol::ModbusRequest& request)
     return writeEncoded(error, frame);
 }
 
-protocol::SessionError ModbusRtuFrontDriver::feedSession(const QByteArray& bytes, qint64)
+protocol::SessionError ModbusRtuFrontDriver::feedSession(const QByteArray& bytes, qint64, int)
 {
+    // 串口只有一条链路，网侧不参与报文判断。
     return modbusRtu()->feed(bytes);
 }
 

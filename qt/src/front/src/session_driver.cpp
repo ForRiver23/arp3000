@@ -1,5 +1,6 @@
 #include "arp/front/session_driver.h"
 
+#include "arp/protocol/dual_net.h"
 #include "arp/protocol/session.h"
 
 #include <QtCore/QDateTime>
@@ -7,22 +8,44 @@
 namespace arp {
 namespace front {
 
-SessionDriver::SessionDriver(protocol::Session* session, ByteTransport* transport, QObject* parent)
+namespace {
+
+int sideIndexOf(int netSide)
+{
+    return netSide == protocol::NetSideB ? 1 : 0;
+}
+
+}  // namespace
+
+SessionDriver::SessionDriver(protocol::Session* session, ByteTransport* transportA,
+                             ByteTransport* transportB, QObject* parent)
     : QObject(parent)
     , m_session(session)
-    , m_transport(transport)
+    , m_transports{transportA, transportB}
+    , m_sideOpen{false, false}
     , m_tickTimer()
     , m_tickMs(kDefaultTickMs)
     , m_running(false)
-    , m_transportUp(false)
+    , m_started(false)
     , m_lastState(protocol::LinkStateDown)
 {
     m_tickTimer.setInterval(m_tickMs);
     connect(&m_tickTimer, SIGNAL(timeout()), this, SLOT(onTick()));
-    connect(m_transport, SIGNAL(bytesReceived(QByteArray)), this, SLOT(onBytes(QByteArray)));
-    connect(m_transport, SIGNAL(opened()), this, SLOT(onTransportOpened()));
-    connect(m_transport, SIGNAL(disconnected()), this, SLOT(onTransportDisconnected()));
-    connect(m_transport, SIGNAL(errorOccurred(QString)), this, SLOT(onTransportError(QString)));
+
+    const int sides[2] = {protocol::NetSideA, protocol::NetSideB};
+    for (int i = 0; i < 2; ++i) {
+        ByteTransport* transport = m_transports[i];
+        if (transport == nullptr) {
+            continue;
+        }
+        const int side = sides[i];
+        connect(transport, &ByteTransport::bytesReceived, this,
+                [this, side](const QByteArray& bytes) { onBytes(side, bytes); });
+        connect(transport, &ByteTransport::opened, this, [this, side]() { handleSideOpened(side); });
+        connect(transport, &ByteTransport::disconnected, this, [this, side]() { handleSideClosed(side); });
+        connect(transport, &ByteTransport::errorOccurred, this,
+                [this, side](const QString& text) { emit transportError(side, text); });
+    }
 }
 
 SessionDriver::~SessionDriver()
@@ -48,14 +71,30 @@ void SessionDriver::start()
     }
     m_running = true;
     m_tickTimer.start();
-    m_transport->open();
+    const int sides[2] = {protocol::NetSideA, protocol::NetSideB};
+    for (int i = 0; i < 2; ++i) {
+        ByteTransport* transport = m_transports[i];
+        if (transport == nullptr) {
+            continue;
+        }
+        if (transport->isOpen()) {
+            handleSideOpened(sides[i]);
+        } else {
+            transport->open();
+        }
+    }
 }
 
 void SessionDriver::stop()
 {
     m_running = false;
     m_tickTimer.stop();
-    m_transport->close();
+    for (int i = 0; i < 2; ++i) {
+        if (m_transports[i] != nullptr) {
+            m_transports[i]->close();
+        }
+    }
+    m_started = false;
     checkLinkState();
 }
 
@@ -69,9 +108,14 @@ protocol::Session* SessionDriver::session() const
     return m_session;
 }
 
-ByteTransport* SessionDriver::transport() const
+ByteTransport* SessionDriver::transport(int netSide) const
 {
-    return m_transport;
+    return m_transports[sideIndexOf(netSide)];
+}
+
+bool SessionDriver::sideOpen(int netSide) const
+{
+    return m_sideOpen[sideIndexOf(netSide)];
 }
 
 int SessionDriver::linkState() const
@@ -79,10 +123,13 @@ int SessionDriver::linkState() const
     return m_lastState;
 }
 
-void SessionDriver::takeQueued(QVector<QByteArray>* frames)
+void SessionDriver::takeQueued(QVector<QByteArray>* frames, QVector<int>* sides)
 {
     if (frames != nullptr) {
         frames->clear();
+    }
+    if (sides != nullptr) {
+        sides->clear();
     }
 }
 
@@ -94,16 +141,21 @@ void SessionDriver::onOpened()
 {
 }
 
-bool SessionDriver::writeFrame(const QByteArray& frame)
+bool SessionDriver::writeFrame(const QByteArray& frame, int netSide)
 {
-    return m_transport->write(frame) >= 0;
+    ByteTransport* target = transport(netSide);
+    if (target == nullptr) {
+        target = transport(protocol::NetSideA);
+    }
+    return target != nullptr && target->write(frame) >= 0;
 }
 
-bool SessionDriver::writeFrames(const QVector<QByteArray>& frames)
+bool SessionDriver::writeFrames(const QVector<QByteArray>& frames, const QVector<int>& sides)
 {
     bool all = true;
     for (int i = 0; i < frames.size(); ++i) {
-        if (!writeFrame(frames.at(i))) {
+        const int side = i < sides.size() ? sides.at(i) : protocol::NetSideNone;
+        if (!writeFrame(frames.at(i), side)) {
             all = false;
         }
     }
@@ -116,15 +168,29 @@ bool SessionDriver::writeEncoded(protocol::SessionError error, const QByteArray&
         reportSessionError(error);
         return false;
     }
-    return writeFrame(frame);
+    if (!dualEnabled()) {
+        return writeFrame(frame, protocol::NetSideNone);
+    }
+    const QVector<int> sides = m_session->transmitSides();
+    if (sides.isEmpty()) {
+        return false;
+    }
+    bool all = true;
+    for (int i = 0; i < sides.size(); ++i) {
+        if (!writeFrame(frame, sides.at(i))) {
+            all = false;
+        }
+    }
+    return all;
 }
 
 void SessionDriver::flushQueued()
 {
     QVector<QByteArray> frames;
-    takeQueued(&frames);
+    QVector<int> sides;
+    takeQueued(&frames, &sides);
     if (!frames.isEmpty()) {
-        writeFrames(frames);
+        writeFrames(frames, sides);
     }
 }
 
@@ -140,10 +206,20 @@ qint64 SessionDriver::nowMs() const
     return QDateTime::currentMSecsSinceEpoch();
 }
 
+bool SessionDriver::dualEnabled() const
+{
+    return m_session->dualNet().enabled();
+}
+
+bool SessionDriver::anySideOpen() const
+{
+    return m_sideOpen[0] || m_sideOpen[1];
+}
+
 int SessionDriver::effectiveState() const
 {
-    // 传输没有连上时，会话里残留的状态不再有效。
-    if (!m_transportUp) {
+    // 没有会话在运行时（所有侧都断开），会话里残留的状态不再有效。
+    if (!m_started) {
         return static_cast<int>(protocol::LinkStateDown);
     }
     return static_cast<int>(m_session->linkState());
@@ -158,44 +234,75 @@ void SessionDriver::checkLinkState()
     }
 }
 
-void SessionDriver::onTick()
+void SessionDriver::writeTick(const protocol::SessionTick& tick)
 {
-    const protocol::SessionTick tick = m_session->onTick(nowMs());
-    writeFrames(tick.sendFrames);
     if (!tick.yxWrites.isEmpty()) {
         emit yxWritesReady(tick.yxWrites);
     }
+    writeFrames(tick.sendFrames, tick.netSides);
     reportSessionError(tick.error);
+}
+
+void SessionDriver::onTick()
+{
+    writeTick(m_session->onTick(nowMs()));
     flushQueued();
     checkLinkState();
 }
 
-void SessionDriver::onBytes(const QByteArray& bytes)
+void SessionDriver::onBytes(int netSide, const QByteArray& bytes)
 {
-    reportSessionError(feedSession(bytes, nowMs()));
+    reportSessionError(feedSession(bytes, nowMs(), netSide));
     afterFeed();
     flushQueued();
     checkLinkState();
 }
 
-void SessionDriver::onTransportOpened()
+void SessionDriver::handleSideOpened(int netSide)
 {
-    m_transportUp = true;
-    onOpened();
+    const int index = sideIndexOf(netSide);
+    if (m_sideOpen[index]) {
+        return;
+    }
+    m_sideOpen[index] = true;
+    emit sideChanged(netSide, true);
+
+    const qint64 now = nowMs();
+    if (dualEnabled()) {
+        writeTick(m_session->notePathUp(netSide, now));
+        // 另一侧还没连上时先按断开告诉会话，否则会话会把帧发到没有连接的一侧。
+        const int other = protocol::DualNetPath::other(netSide);
+        if (m_transports[sideIndexOf(other)] != nullptr && !m_sideOpen[sideIndexOf(other)]) {
+            writeTick(m_session->notePathDown(other, now));
+        }
+    }
+    if (!m_started) {
+        m_started = true;
+        onOpened();
+        emit transportOpened();
+    }
+    flushQueued();
     checkLinkState();
-    emit transportOpened();
 }
 
-void SessionDriver::onTransportDisconnected()
+void SessionDriver::handleSideClosed(int netSide)
 {
-    m_transportUp = false;
-    checkLinkState();
-    emit transportDisconnected();
-}
+    const int index = sideIndexOf(netSide);
+    if (!m_sideOpen[index]) {
+        return;
+    }
+    m_sideOpen[index] = false;
+    emit sideChanged(netSide, false);
 
-void SessionDriver::onTransportError(const QString& text)
-{
-    emit transportError(text);
+    if (dualEnabled()) {
+        writeTick(m_session->notePathDown(netSide, nowMs()));
+    }
+    if (!anySideOpen() && m_started) {
+        m_started = false;
+        emit transportDisconnected();
+    }
+    flushQueued();
+    checkLinkState();
 }
 
 }  // namespace front
