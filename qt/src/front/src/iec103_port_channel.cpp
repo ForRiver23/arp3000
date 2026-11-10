@@ -39,7 +39,7 @@ bool Iec103PortChannel::buildSession()
 {
     protocol::ProtocolName name;
     name.protocolsId = portConfig().binding.protocolsId;
-    name.protocolId = 103;
+    name.protocolId = kProtocolIdIec103;
     name.protocolName = QString::fromLatin1("IEC 60870-5-103");
     name.realProtocolId = QString::fromLatin1("IEC103");
     name.tagInfo = QString::fromLatin1("103");
@@ -50,7 +50,7 @@ bool Iec103PortChannel::buildSession()
     m_iec103->setCommPort(portConfig().port);
     m_iec103->setTimeoutConfig(portConfig().timeout);
     if (dualRequested()) {
-        m_iec103->setDualNet(portConfig().binding);
+        m_iec103->setSerialDualNet(portConfig().binding);
     }
     m_iec103Driver = new Iec103FrontDriver(m_iec103, transport(protocol::NetSideA),
                                            transport(protocol::NetSideB), this);
@@ -79,7 +79,8 @@ void Iec103PortChannel::onPollTimer()
     if (m_iec103Driver == nullptr || m_iec103->hasOutstanding()) {
         return;
     }
-    if (!m_iec103Driver->sideOpen(protocol::NetSideA)) {
+    // 任一侧连上就可以轮询，会话按双网语义选择发送侧。
+    if (!m_iec103Driver->sideOpen(protocol::NetSideA) && !m_iec103Driver->sideOpen(protocol::NetSideB)) {
         return;
     }
     // 每次只发一条请求，等它被应答或超时后再发下一条：复位、总召唤、然后一级数据召唤。

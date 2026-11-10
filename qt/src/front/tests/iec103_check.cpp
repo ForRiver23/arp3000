@@ -58,7 +58,7 @@ bool fail(const char *step)
 arp::front::PortConfig iec103PortConfig()
 {
     arp::front::PortConfig config;
-    config.port = arp::front::checkPortFor(0, 103);
+    config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
     // 串口端口：类型 1，串口参数来自 CFGCOMMPORT 的 PARAASYN* 列（这里是合成值）。
     config.port.PORTTYPE = 1;
     config.port.POLLINGINTV = kPollMs;
@@ -74,23 +74,18 @@ arp::front::PortConfig iec103PortConfig()
     config.timeout.ackTimeoutMs = 300;
     config.timeout.retryLimit = 2;
 
-    arp::front::PointBinding digital;
-    digital.role = arp::protocol::RoleDigital;
-    digital.pointId = arp::front::iec103PointKey(kDigitalFun, kDigitalInf);
-    digital.signalId = kDigitalSignal;
-    config.points.append(digital);
-    arp::front::PointBinding analog;
-    analog.role = arp::protocol::RoleAnalog;
-    analog.pointId = arp::front::iec103PointKey(kAnalogFun, kAnalogInf);
-    analog.signalId = kAnalogSignal;
-    config.points.append(analog);
+    // 与配置来源相同的绑定函数：点号由 FUN、INF 合成，通道按同一个点号找到遥信、遥测。
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleDigital, arp::front::PortKind::Iec103, 0, 0,
+                                                    kDigitalFun, kDigitalInf, kDigitalSignal));
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleAnalog, arp::front::PortKind::Iec103, 0, 0,
+                                                    kAnalogFun, kAnalogInf, kAnalogSignal));
     return config;
 }
 
 arp::protocol::ProtocolName peerName()
 {
     arp::protocol::ProtocolName name;
-    name.protocolId = 103;
+    name.protocolId = arp::front::kProtocolIdIec103;
     name.protocolName = QString::fromLatin1("IEC 60870-5-103");
     name.realProtocolId = QString::fromLatin1("IEC103");
     name.tagInfo = QString::fromLatin1("103");

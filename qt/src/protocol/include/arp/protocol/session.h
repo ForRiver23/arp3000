@@ -30,6 +30,8 @@ public:
 
     // 绑定已有端口的 A/B 和已有卡、通道遥信。不新建规约。
     void setDualNet(const DualNetBinding& binding);
+    // 串口双侧（A、B 两个串口）：两侧没有网址，可用性由传输决定。等同 setDualNet，但两侧按串口处理。
+    void setSerialDualNet(const DualNetBinding& binding);
     const DualNetPath& dualNet() const;
     DualNetPath& dualNet();
     QVector<int> transmitSides() const;

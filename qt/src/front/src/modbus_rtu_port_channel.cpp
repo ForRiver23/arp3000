@@ -44,7 +44,7 @@ bool ModbusRtuPortChannel::buildSession()
 {
     protocol::ProtocolName name;
     name.protocolsId = portConfig().binding.protocolsId;
-    name.protocolId = 3;
+    name.protocolId = kProtocolIdModbusRtu;
     name.protocolName = QString::fromLatin1("Modbus RTU");
     name.realProtocolId = QString::fromLatin1("MODBUS-RTU");
     name.tagInfo = QString::fromLatin1("RTU");
@@ -53,7 +53,7 @@ bool ModbusRtuPortChannel::buildSession()
     m_modbus->setCommPort(portConfig().port);
     m_modbus->setTimeoutConfig(portConfig().timeout);
     if (dualRequested()) {
-        m_modbus->setDualNet(portConfig().binding);
+        m_modbus->setSerialDualNet(portConfig().binding);
     }
     m_modbusDriver = new ModbusRtuFrontDriver(m_modbus, transport(protocol::NetSideA),
                                               transport(protocol::NetSideB), this);
@@ -84,7 +84,8 @@ void ModbusRtuPortChannel::onPollTimer()
     if (m_modbusDriver == nullptr || points.isEmpty() || m_modbus->hasOutstanding()) {
         return;
     }
-    if (!m_modbusDriver->sideOpen(protocol::NetSideA)) {
+    // 任一侧连上就可以轮询，会话按双网语义选择发送侧。
+    if (!m_modbusDriver->sideOpen(protocol::NetSideA) && !m_modbusDriver->sideOpen(protocol::NetSideB)) {
         return;
     }
     const PointBinding& point = points.at(m_nextPoint % points.size());

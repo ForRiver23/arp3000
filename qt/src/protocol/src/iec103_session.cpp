@@ -675,25 +675,7 @@ bool Iec103Session::takeFrame(Iec103Frame* out)
 
 SessionTick Iec103Session::onTick(qint64 nowMs)
 {
-    if (!dualNet().enabled()) {
-        return tickRetransmit(nowMs);
-    }
-    QByteArray frame;
-    const WaitPoll poll = pollOutstanding(nowMs, &frame);
-    SessionTick tick;
-    tick.error = SessionOk;
-    tick.linkState = linkState();
-    if (poll == WaitResend) {
-        appendTransmit(&tick, frame);
-    } else if (poll == WaitExhausted) {
-        if (!recoverFromTimeout(frame, nowMs, &tick)) {
-            setLinkState(LinkStateTimeout);
-            setLastError(SessionRetryExceeded);
-            tick.error = SessionRetryExceeded;
-            tick.linkState = LinkStateTimeout;
-        }
-    }
-    return tick;
+    return tickRetransmit(nowMs);
 }
 
 }  // namespace protocol

@@ -22,6 +22,7 @@ add_library(arp_protocol
     src/cp56time.cpp
     src/iec103_session.cpp
     src/iec104_session.cpp
+    src/iec104_slave_session.cpp
     src/modbus_codec.cpp
     src/modbus_rtu_session.cpp
     src/modbus_tcp_session.cpp

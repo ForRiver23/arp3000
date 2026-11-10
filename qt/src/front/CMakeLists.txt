@@ -31,6 +31,7 @@ add_library(arp_front_io STATIC
     include/arp/front/iec104_port_channel.h
     include/arp/front/iec103_front_driver.h
     include/arp/front/iec103_port_channel.h
+    include/arp/front/iec104_forward_channel.h
     include/arp/front/modbus_tcp_port_channel.h
     include/arp/front/modbus_rtu_port_channel.h
     include/arp/front/front_runtime.h
@@ -52,6 +53,7 @@ add_library(arp_front_io STATIC
     src/iec104_port_channel.cpp
     src/iec103_front_driver.cpp
     src/iec103_port_channel.cpp
+    src/iec104_forward_channel.cpp
     src/modbus_tcp_port_channel.cpp
     src/modbus_rtu_port_channel.cpp
     src/front_runtime.cpp
@@ -278,6 +280,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME front_iec103 COMMAND arp_front_iec103_check)
     set_tests_properties(front_iec103 PROPERTIES TIMEOUT 60)
+endif()
+
+# 调度转发自检：进程内实时库，IEC 104 子站（PARANETPORT 由系统选）对一个 104 主站，核对总召唤、变化上送、遥控选择和执行写入命令队列、未配置点否定确认。ctest 名 front_forward。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_forward_check tests/forward_check.cpp)
+    target_link_libraries(arp_front_forward_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_forward_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_forward_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_forward_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_forward COMMAND arp_front_forward_check)
+    set_tests_properties(front_forward PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。
