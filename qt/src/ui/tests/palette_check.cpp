@@ -6,6 +6,7 @@
 #include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
+#include <QColor>
 #include <QFontMetrics>
 #include <QString>
 #include <QWidget>
@@ -90,11 +91,18 @@ void checkSymbolColors()
     expect(SymbolColors::closed() != SymbolColors::open(), "合位与分位颜色不同");
     expect(SymbolColors::indeterminate() != SymbolColors::closed(), "不定态与合位颜色不同");
     expect(SymbolColors::ink(true) != SymbolColors::ink(false), "深底与浅底墨色不同");
-    const double levels[] = {1000.0, 500.0, 220.0, 110.0, 66.0, 35.0, 10.0, 0.4};
-    for (int i = 0; i < 8; ++i) {
+    const double levels[] = {1000.0, 800.0, 750.0, 500.0, 330.0, 220.0, 110.0, 66.0, 60.0,
+                             35.0, 20.0, 10.0, 6.0, 0.4};
+    for (unsigned i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
         expect(SymbolColors::hasVoltage(levels[i]), "电压等级有配色");
     }
-    expect(!SymbolColors::hasVoltage(330.0), "表外电压等级无配色");
+    expect(!SymbolColors::hasVoltage(154.0), "表外电压等级无配色");
+    // 有 RGB 出处的几级按 DL/T 1230 送审稿逐值核对（docs/ui/sld-style.md 第 3 节）。
+    expect(SymbolColors::voltage(500.0) == QColor(255, 0, 0), "500 kV 为红");
+    expect(SymbolColors::voltage(220.0) == QColor(128, 0, 128), "220 kV 为紫");
+    expect(SymbolColors::voltage(110.0) == QColor(240, 65, 85), "110 kV 为朱红");
+    expect(SymbolColors::voltage(35.0) == QColor(255, 255, 0), "35 kV 为鲜黄");
+    expect(SymbolColors::voltage(750.0) == QColor(250, 128, 10), "750 kV 为橙");
     expect(SymbolColors::voltage(110.0) != SymbolColors::voltage(10.0), "110 kV 与 10 kV 配色不同");
 }
 

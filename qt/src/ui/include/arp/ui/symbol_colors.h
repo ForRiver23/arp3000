@@ -19,7 +19,7 @@ public:
     static QColor open();
     static QColor indeterminate();
 
-    // 额定电压（千伏）对应的母线颜色。只对 1000、500、220、110、66、35、10、0.4 有定义。
+    // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。
     static bool hasVoltage(double kv);
     static QColor voltage(double kv);
 };
