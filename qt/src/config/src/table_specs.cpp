@@ -164,7 +164,9 @@ TableSpec<arp::RTUNITINFO> rtUnitInfoSpec() {
     spec.times = {
         {"ONLINESTARTTIME", &arp::RTUNITINFO::ONLINESTARTTIME}
     };
-    // 二进制列不装载，保持模型默认值：YCYXCHANNELLINKEDINFO。见 README。
+    spec.blobs = {
+        {"YCYXCHANNELLINKEDINFO", &arp::RTUNITINFO::YCYXCHANNELLINKEDINFO}
+    };
     return spec;
 }
 

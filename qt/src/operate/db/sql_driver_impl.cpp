@@ -4,6 +4,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QMetaType>
 #include <QSqlRecord>
 #include <QString>
 #include <QVariant>
@@ -18,7 +19,7 @@ static_assert(ARP_DB_API_VERSION == 1, "arp_db ABI version is 1");
 namespace {
 
 struct ApiState {
-    ArpDbApi api;
+    ArpDbApiV2 api;
     QByteArray lastError;
     QVector<ArpDbConnection *> connections;
     QString driverTag;
@@ -397,13 +398,198 @@ extern "C" int apiQuery(ArpDbApi *api,
     }
 }
 
+/* 版本 2 的参数绑定：参数类型与 arp_db_api.h 中的常量一一对应。 */
+QVariant variantOf(const ArpDbParam &param) {
+    switch (param.type) {
+    case ARP_DB_PARAM_TEXT:
+        return QVariant(QString::fromUtf8(static_cast<const char *>(param.data),
+                                          static_cast<int>(param.length)));
+    case ARP_DB_PARAM_BYTES:
+        return QVariant(QByteArray(static_cast<const char *>(param.data),
+                                   static_cast<int>(param.length)));
+    case ARP_DB_PARAM_INTEGER:
+        return QVariant(static_cast<qlonglong>(param.integer));
+    case ARP_DB_PARAM_REAL:
+        return QVariant(param.real);
+    default:
+        return QVariant();
+    }
+}
+
+/* 占位符 ? 按位置绑定。参数个数必须等于占位符个数，由 Qt 检查。 */
+bool bindAll(QSqlQuery *query, const ArpDbParam *params, int count) {
+    for (int i = 0; i < count; ++i) {
+        query->bindValue(i, variantOf(params[i]));
+    }
+    return true;
+}
+
+int execParamsImpl(ApiState *state,
+                   ArpDbConnection *connection,
+                   const char *sql,
+                   const ArpDbParam *params,
+                   int count) {
+    ConnectionState *conn = findConnection(state, connection, false);
+    if (conn == 0) {
+        setError(state, QString::fromUtf8("连接未打开"), QString());
+        return ARP_DB_ERR_CLOSED;
+    }
+    if (sql == 0 || sql[0] == '\0' || count < 0 || (count > 0 && params == 0)) {
+        setError(state, QString::fromUtf8("SQL 或参数为空"), conn->password);
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    if (!QSqlDatabase::contains(conn->name)) {
+        setError(state, QString::fromUtf8("连接已关闭"), conn->password);
+        return ARP_DB_ERR_CLOSED;
+    }
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    QSqlQuery query(db);
+    if (!query.prepare(QString::fromUtf8(sql))) {
+        const QString err = query.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("准备语句失败") : err, conn->password);
+        return ARP_DB_ERR_EXEC;
+    }
+    bindAll(&query, params, count);
+    if (!query.exec()) {
+        const QString err = query.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("执行失败") : err, conn->password);
+        return ARP_DB_ERR_EXEC;
+    }
+    state->lastError.clear();
+    return ARP_DB_OK;
+}
+
+int queryParamsImpl(ApiState *state,
+                    ArpDbConnection *connection,
+                    const char *sql,
+                    const ArpDbParam *params,
+                    int count,
+                    ArpDbRowCallbackV2 callback,
+                    void *userData) {
+    ConnectionState *conn = findConnection(state, connection, false);
+    if (conn == 0) {
+        setError(state, QString::fromUtf8("连接未打开"), QString());
+        return ARP_DB_ERR_CLOSED;
+    }
+    if (callback == 0 || sql == 0 || sql[0] == '\0' || count < 0 || (count > 0 && params == 0)) {
+        setError(state, QString::fromUtf8("SQL、参数或回调为空"), conn->password);
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    if (!QSqlDatabase::contains(conn->name)) {
+        setError(state, QString::fromUtf8("连接已关闭"), conn->password);
+        return ARP_DB_ERR_CLOSED;
+    }
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    QSqlQuery query(db);
+    query.setForwardOnly(true);
+    if (!query.prepare(QString::fromUtf8(sql))) {
+        const QString err = query.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("准备语句失败") : err, conn->password);
+        return ARP_DB_ERR_QUERY;
+    }
+    bindAll(&query, params, count);
+    if (!query.exec()) {
+        const QString err = query.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("查询失败") : err, conn->password);
+        return ARP_DB_ERR_QUERY;
+    }
+
+    const QSqlRecord record = query.record();
+    const int columnCount = record.count();
+    QVector<QByteArray> names(columnCount);
+    QVector<const char *> namePtrs(columnCount);
+    for (int i = 0; i < columnCount; ++i) {
+        names[i] = record.fieldName(i).toUtf8();
+        namePtrs[i] = names[i].constData();
+    }
+
+    while (query.next()) {
+        /* 一行的字节保存在 cells 里，值指向这里的数据，回调结束后释放。 */
+        QVector<QByteArray> cells(columnCount);
+        QVector<ArpDbValue> values(columnCount);
+        for (int column = 0; column < columnCount; ++column) {
+            ArpDbValue &value = values[column];
+            value.type = ARP_DB_VALUE_NULL;
+            value.reserved = 0;
+            value.length = 0;
+            value.data = 0;
+            /* SQL NULL 是无效的 QVariant。空二进制也会被 isNull 判为空，所以不用 isNull。 */
+            const QVariant variant = query.value(column);
+            const bool binary = variant.userType() == QMetaType::QByteArray;
+            /*
+             * SQLite 上 SQL NULL 的 userType 是 QString，空二进制的 userType 是 QByteArray，
+             * 两者的 isNull() 都为真。所以只有非二进制的 null 才算 NULL。
+             */
+            if (query.isNull(column) && !binary) {
+                continue;
+            }
+            cells[column] = binary ? variant.toByteArray() : variant.toString().toUtf8();
+            value.type = binary ? ARP_DB_VALUE_BYTES : ARP_DB_VALUE_TEXT;
+            value.length = static_cast<size_t>(cells[column].size());
+            value.data = cells[column].constData();
+        }
+        const int stop = callback(userData, columnCount,
+                                  columnCount > 0 ? namePtrs.constData() : 0,
+                                  columnCount > 0 ? values.constData() : 0);
+        if (stop != 0) {
+            break;
+        }
+    }
+    state->lastError.clear();
+    return ARP_DB_OK;
+}
+
+extern "C" int apiExecParams(ArpDbApiV2 *api,
+                             ArpDbConnection *connection,
+                             const char *sql,
+                             const ArpDbParam *params,
+                             int32_t paramCount) {
+    ApiState *state = stateFrom(&api->base);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return execParamsImpl(state, connection, sql, params, paramCount);
+    } catch (const std::exception &ex) {
+        setError(state, QString::fromUtf8(ex.what()), QString());
+        return ARP_DB_ERR_EXEC;
+    } catch (...) {
+        setError(state, QString::fromUtf8("执行异常"), QString());
+        return ARP_DB_ERR_EXEC;
+    }
+}
+
+extern "C" int apiQueryParams(ArpDbApiV2 *api,
+                              ArpDbConnection *connection,
+                              const char *sql,
+                              const ArpDbParam *params,
+                              int32_t paramCount,
+                              ArpDbRowCallbackV2 callback,
+                              void *userData) {
+    ApiState *state = stateFrom(&api->base);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return queryParamsImpl(state, connection, sql, params, paramCount, callback, userData);
+    } catch (const std::exception &ex) {
+        setError(state, QString::fromUtf8(ex.what()), QString());
+        return ARP_DB_ERR_QUERY;
+    } catch (...) {
+        setError(state, QString::fromUtf8("查询异常"), QString());
+        return ARP_DB_ERR_QUERY;
+    }
+}
+
 } // namespace
 
+/* 版本 1 与版本 2 都从这里取表。版本 2 的表以版本 1 的表开头，两者是同一块内存。 */
 ArpDbApi *arp_sql_driver_create(int requestedVersion,
                                 const char *driverTag,
                                 const char *qtDriver,
                                 const char *odbcDriver) {
-    if (requestedVersion != ARP_DB_API_VERSION || driverTag == 0 || qtDriver == 0) {
+    if ((requestedVersion != ARP_DB_API_VERSION && requestedVersion != ARP_DB_API_VERSION_2)
+        || driverTag == 0 || qtDriver == 0) {
         return 0;
     }
     if (driverTag[0] == '\0' || qtDriver[0] == '\0') {
@@ -416,14 +602,16 @@ ArpDbApi *arp_sql_driver_create(int requestedVersion,
         if (odbcDriver != 0) {
             state->odbcDriver = QString::fromLatin1(odbcDriver);
         }
-        state->api.destroy = apiDestroy;
-        state->api.open = apiOpen;
-        state->api.close = apiClose;
-        state->api.exec = apiExec;
-        state->api.query = apiQuery;
-        state->api.last_error = apiLastError;
-        state->api.impl = state;
-        return &state->api;
+        state->api.base.destroy = apiDestroy;
+        state->api.base.open = apiOpen;
+        state->api.base.close = apiClose;
+        state->api.base.exec = apiExec;
+        state->api.base.query = apiQuery;
+        state->api.base.last_error = apiLastError;
+        state->api.base.impl = state;
+        state->api.exec_params = apiExecParams;
+        state->api.query_params = apiQueryParams;
+        return &state->api.base;
     } catch (...) {
         return 0;
     }
