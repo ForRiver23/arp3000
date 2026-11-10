@@ -41,8 +41,8 @@
 #include "arp/launcher/launcher.h"
 #include "arp/launcher/status_server.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/front/testing/peer_server.h"
 #include "arp_db.h"
-#include "peer_server.h"
 
 namespace {
 
