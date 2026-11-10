@@ -7,17 +7,6 @@ namespace test {
 
 namespace {
 
-bool isUControl(const QByteArray& frame, quint8 control)
-{
-    return frame.size() >= 6
-        && static_cast<quint8>(frame.at(0)) == 0x68
-        && static_cast<quint8>(frame.at(1)) == 0x04
-        && static_cast<quint8>(frame.at(2)) == control
-        && static_cast<quint8>(frame.at(3)) == 0
-        && static_cast<quint8>(frame.at(4)) == 0
-        && static_cast<quint8>(frame.at(5)) == 0;
-}
-
 const int kMapSize = 64;
 
 }  // namespace
@@ -87,158 +76,73 @@ SessionError Iec103SimPeer::reply(const QByteArray& bytes, int netSide, QVector<
     return fed;
 }
 
-Iec104SimPeer::Iec104SimPeer(const ProtocolName& name, const CommPortLink& port, quint16 commonAddress)
-    : m_name(name)
-    , m_port(port)
-    , m_commonAddress(commonAddress)
-    , m_session(0)
+namespace {
+
+// 仿真对端的总召唤数据：一个单点（1001，合）和一个归一化值（1003，1000）。
+QVector<Iec104SlavePoint> simInterrogationPoints()
 {
-    resetSession();
+    QVector<Iec104SlavePoint> points;
+    Iec104SlavePoint digital;
+    digital.pointId = 1001;
+    digital.kind = Iec104PointSingle;
+    digital.on = true;
+    points.append(digital);
+    Iec104SlavePoint analog;
+    analog.pointId = 1003;
+    analog.kind = Iec104PointNormalized;
+    analog.normalized = 1000;
+    points.append(analog);
+    return points;
 }
+
+}  // namespace
+
+// 对端的协议行为由生产子站会话 Iec104SlaveSession 提供，这里只补测试数据：总召唤回固定两个点，命令按成功确认。
+Iec104SimPeer::Iec104SimPeer(const ProtocolName& name, const CommPortLink& port, quint16 commonAddress)
+    : m_slave(new Iec104SlaveSession(name, port, commonAddress))
+{}
 
 Iec104SimPeer::~Iec104SimPeer()
 {
-    delete m_session;
-    m_session = 0;
-}
-
-void Iec104SimPeer::resetSession()
-{
-    delete m_session;
-    m_session = new Iec104Session(m_name);
-    m_session->setCommPort(m_port);
-    m_session->setCommonAddress(m_commonAddress);
-}
-
-void Iec104SimPeer::appendOutgoing(QVector<QByteArray>* out)
-{
-    const QVector<QByteArray> queued = m_session->pullOutgoing();
-    for (int i = 0; i < queued.size(); ++i) {
-        out->append(queued.at(i));
-    }
-}
-
-SessionError Iec104SimPeer::emitGi(quint8 qoi, qint64 nowMs, QVector<QByteArray>* out)
-{
-    QByteArray confirm;
-    SessionError error = m_session->encodeGeneralInterrogation(qoi, 7, nowMs, &confirm);
-    if (error != SessionOk) {
-        return error;
-    }
-    out->append(confirm);
-    QByteArray digital;
-    error = m_session->encodeSinglePoint(1001, makeSiq(true, false), 20, nowMs, &digital);
-    if (error != SessionOk) {
-        return error;
-    }
-    out->append(digital);
-    QByteArray analog;
-    error = m_session->encodeNormalized(1003, 1000, makeQds(false, false), 20, nowMs, &analog);
-    if (error != SessionOk) {
-        return error;
-    }
-    out->append(analog);
-    QByteArray end;
-    error = m_session->encodeGeneralInterrogation(qoi, 10, nowMs, &end);
-    if (error != SessionOk) {
-        return error;
-    }
-    out->append(end);
-    appendOutgoing(out);
-    return SessionOk;
-}
-
-SessionError Iec104SimPeer::emitConfirm(const Iec104Apdu& request, qint64 nowMs, QVector<QByteArray>* out)
-{
-    QByteArray frame;
-    SessionError error = SessionRejected;
-    if (request.typeId == C_SC_NA_1) {
-        error = m_session->encodeSingleCommand(request.pointId, request.infoByte, 7, nowMs, &frame);
-    } else if (request.typeId == C_DC_NA_1) {
-        error = m_session->encodeDoubleCommand(request.pointId, request.infoByte, 7, nowMs, &frame);
-    } else if (request.typeId == C_CS_NA_1) {
-        error = m_session->encodeTimeSync(request.absoluteTime, 7, nowMs, &frame);
-    } else {
-        return SessionOk;
-    }
-    if (error != SessionOk) {
-        return error;
-    }
-    out->append(frame);
-    appendOutgoing(out);
-    return SessionOk;
+    delete m_slave;
+    m_slave = 0;
 }
 
 SessionError Iec104SimPeer::reply(const QByteArray& bytes, int netSide, qint64 nowMs, QVector<QByteArray>* out)
 {
-    if (out == 0 || m_session == 0) {
+    if (out == 0 || m_slave == 0) {
         return SessionRejected;
     }
-    out->clear();
-    if (isUControl(bytes, Iec104StartDtAct)) {
-        resetSession();
-        QByteArray confirm;
-        const SessionError error = m_session->encodeStartDtCon(nowMs, &confirm);
-        if (error != SessionOk) {
-            return error;
-        }
-        out->append(confirm);
-        return SessionOk;
-    }
-    const SessionError fed = m_session->feed(bytes, nowMs, netSide);
+    const SessionError fed = m_slave->feed(bytes, nowMs, netSide, out);
     if (fed != SessionOk && fed != SessionNeedMore) {
-        appendOutgoing(out);
         return fed;
     }
-    Iec104Apdu apdu;
-    while (m_session->takeApdu(&apdu)) {
-        if (apdu.error != SessionOk) {
-            continue;
+    Iec104SlaveEvent event;
+    while (m_slave->takeEvent(&event)) {
+        QVector<QByteArray> frames;
+        SessionError error = SessionOk;
+        if (event.kind == Iec104EventGi) {
+            error = m_slave->answerGeneralInterrogation(event.qoi, simInterrogationPoints(), nowMs, &frames);
+        } else if (event.kind == Iec104EventCommand || event.kind == Iec104EventTimeSync) {
+            error = m_slave->confirmCommand(event.command, true, nowMs, &frames);
         }
-        if (apdu.format == Iec104FormatU && apdu.uControl == Iec104StopDtAct) {
-            QByteArray confirm;
-            const SessionError error = m_session->encodeStopDtCon(nowMs, &confirm);
-            if (error != SessionOk) {
-                return error;
-            }
-            out->append(confirm);
-            continue;
-        }
-        if (apdu.format != Iec104FormatI) {
-            continue;
-        }
-        if (apdu.typeId == C_IC_NA_1) {
-            const SessionError error = emitGi(apdu.infoByte, nowMs, out);
-            if (error != SessionOk) {
-                return error;
-            }
-            continue;
-        }
-        const SessionError error = emitConfirm(apdu, nowMs, out);
         if (error != SessionOk) {
             return error;
         }
+        for (int i = 0; i < frames.size(); ++i) {
+            out->append(frames.at(i));
+        }
     }
-    appendOutgoing(out);
     return fed;
 }
 
 SessionError Iec104SimPeer::emitSinglePointTime(quint32 pointId, bool on, const QDateTime& time, qint64 nowMs,
                                                 QVector<QByteArray>* out)
 {
-    if (out == 0 || m_session == 0) {
+    if (out == 0 || m_slave == 0) {
         return SessionRejected;
     }
-    out->clear();
-    QByteArray frame;
-    const SessionError error =
-        m_session->encodeSinglePointTime(pointId, makeSiq(on, false), time, 3, nowMs, &frame);
-    if (error != SessionOk) {
-        return error;
-    }
-    out->append(frame);
-    appendOutgoing(out);
-    return SessionOk;
+    return m_slave->sendSinglePointTime(pointId, on, time, nowMs, out);
 }
 
 ModbusSimPeer::ModbusSimPeer(quint8 slaveAddress)
