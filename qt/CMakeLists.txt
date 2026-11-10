@@ -39,6 +39,11 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/model/CMakeLists.txt)
     add_subdirectory(src/model)
 endif()
 
+# arp_ui 是共享界面库，canvas、symbols、realtime、client 都要链它，所以排在 model 之后、其余界面模块之前。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/ui/CMakeLists.txt)
+    add_subdirectory(src/ui)
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/acquire/CMakeLists.txt)
     add_subdirectory(src/acquire)
 endif()
