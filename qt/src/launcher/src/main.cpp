@@ -130,7 +130,6 @@ int main(int argc, char *argv[]) {
         return arp::core::kExitUsage;
     }
 #endif
-    const bool asService = cli.has("service");
 
     const QStringList searchDirs = QStringList() << appDir;
     arp::launcher::LauncherConfig config;
@@ -190,6 +189,7 @@ int main(int argc, char *argv[]) {
     std::atomic<bool> dispatcherFailed(false);
     QString dispatcherError;
     std::thread dispatcher;
+    const bool asService = cli.has("service");
     if (asService) {
         dispatcher = std::thread([&dispatcherFailed, &dispatcherError, serviceName]() {
             QString startError;
