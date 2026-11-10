@@ -3,7 +3,8 @@
 #include "draw_repository.h"
 #include "draw_schema.h"
 #include "sql_text.h"
-#include "symbol_kind.h"
+#include "arp/symbols/symbol_kind.h"
+#include "sig_type.h"
 
 #include <map>
 #include <sstream>
@@ -154,37 +155,37 @@ bool seed_sample(arp_db::Session& session, std::string* error) {
 
     const int primary = 1;
     const int energy = 2;
-    if (!insert_symbol(session, GraBreaker, GraBreaker, primary, "断路器", "一次设备", error) ||
-        !insert_symbol(session, GraDisconnector, GraDisconnector, primary, "隔离开关", "一次设备", error) ||
-        !insert_symbol(session, GraEarthingSwitch, GraEarthingSwitch, primary, "接地刀闸", "一次设备", error) ||
-        !insert_symbol(session, GraTransformer2, GraTransformer2, primary, "双绕组变压器", "一次设备", error) ||
-        !insert_symbol(session, GraTransformer3, GraTransformer3, primary, "三绕组变压器", "一次设备", error) ||
-        !insert_symbol(session, GraBusbar, GraBusbar, primary, "母线", "一次设备", error) ||
-        !insert_symbol(session, GraCurrentTransformer, GraCurrentTransformer, primary, "电流互感器", "一次设备", error) ||
-        !insert_symbol(session, GraVoltageTransformer, GraVoltageTransformer, primary, "电压互感器", "一次设备", error) ||
-        !insert_symbol(session, GraArrester, GraArrester, primary, "避雷器", "一次设备", error) ||
-        !insert_symbol(session, GraCapacitor, GraCapacitor, primary, "电容器", "一次设备", error) ||
-        !insert_symbol(session, GraReactor, GraReactor, primary, "电抗器", "一次设备", error) ||
-        !insert_symbol(session, GraGenerator, GraGenerator, primary, "发电机", "一次设备", error) ||
-        !insert_symbol(session, GraPhotovoltaic, GraPhotovoltaic, energy, "光伏", "光伏方阵", error) ||
-        !insert_symbol(session, GraWind, GraWind, energy, "风电", "风力发电机", error) ||
-        !insert_symbol(session, GraStorage, GraStorage, energy, "储能", "储能电池", error) ||
-        !insert_symbol(session, GraInverter, GraInverter, energy, "逆变器", "直交变换", error) ||
-        !insert_symbol(session, GraSvg, GraSvg, energy, "SVG", "静止无功发生器", error) ||
-        !insert_symbol(session, GraBoxTransformer, GraBoxTransformer, energy, "箱变", "箱式变压器", error) ||
-        !insert_symbol(session, kGraRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", error) ||
-        !insert_symbol(session, kGraNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", error) ||
-        !insert_symbol(session, kGraAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", error) ||
-        !insert_symbol(session, kGraRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", error) ||
-        !insert_symbol(session, kGraSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", error) ||
-        !insert_symbol(session, kGraDcPanel, kGraDcPanel, primary, "直流屏", "一次设备", error) ||
-        !insert_symbol(session, kGraFeeder, kGraFeeder, primary, "馈线", "一次设备", error) ||
-        !insert_symbol(session, kGraBayDoor, kGraBayDoor, primary, "网门", "开/闭", error) ||
-        !insert_symbol(session, kGraGroundWire, kGraGroundWire, primary, "地线", "与接地刀闸分开", error) ||
-        !insert_symbol(session, kGraStationTransformer, kGraStationTransformer, primary, "站用变", "绕组数为 2", error) ||
-        !insert_symbol(session, kGraGroundingTransformer, kGraGroundingTransformer, primary, "接地变", "绕组数为 2",
+    if (!insert_symbol(session, arp::symbols::SymbolKindBreaker, arp::symbols::SymbolKindBreaker, primary, "断路器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindDisconnector, arp::symbols::SymbolKindDisconnector, primary, "隔离开关", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindEarthingSwitch, arp::symbols::SymbolKindEarthingSwitch, primary, "接地刀闸", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindTransformer2, arp::symbols::SymbolKindTransformer2, primary, "双绕组变压器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindTransformer3, arp::symbols::SymbolKindTransformer3, primary, "三绕组变压器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindBusbar, arp::symbols::SymbolKindBusbar, primary, "母线", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindCurrentTransformer, arp::symbols::SymbolKindCurrentTransformer, primary, "电流互感器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindVoltageTransformer, arp::symbols::SymbolKindVoltageTransformer, primary, "电压互感器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindArrester, arp::symbols::SymbolKindArrester, primary, "避雷器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindCapacitor, arp::symbols::SymbolKindCapacitor, primary, "电容器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindReactor, arp::symbols::SymbolKindReactor, primary, "电抗器", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindGenerator, arp::symbols::SymbolKindGenerator, primary, "发电机", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindPhotovoltaic, arp::symbols::SymbolKindPhotovoltaic, energy, "光伏", "光伏方阵", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindWind, arp::symbols::SymbolKindWind, energy, "风电", "风力发电机", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindStorage, arp::symbols::SymbolKindStorage, energy, "储能", "储能电池", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindInverter, arp::symbols::SymbolKindInverter, energy, "逆变器", "直交变换", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindSvg, arp::symbols::SymbolKindSvg, energy, "SVG", "静止无功发生器", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindBoxTransformer, arp::symbols::SymbolKindBoxTransformer, energy, "箱变", "箱式变压器", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindRemoteLocal, 0, arp::symbols::kGrpRunStatus, "远方就地", "远方/就地", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindNetStatus, 0, arp::symbols::kGrpRunStatus, "网络状态", "断线/正常", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindAnalogDisplay, 0, arp::symbols::kGrpFourRemote, "遥测显示", "实时值、单位和品质", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindRemoteControl, 0, arp::symbols::kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindSetpoint, 0, arp::symbols::kGrpFourRemote, "遥调", "设定/升/降", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindDcPanel, arp::symbols::SymbolKindDcPanel, primary, "直流屏", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindFeeder, arp::symbols::SymbolKindFeeder, primary, "馈线", "一次设备", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindBayDoor, arp::symbols::SymbolKindBayDoor, primary, "网门", "开/闭", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindGroundWire, arp::symbols::SymbolKindGroundWire, primary, "地线", "与接地刀闸分开", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindStationTransformer, arp::symbols::SymbolKindStationTransformer, primary, "站用变", "绕组数为 2", error) ||
+        !insert_symbol(session, arp::symbols::SymbolKindGroundingTransformer, arp::symbols::SymbolKindGroundingTransformer, primary, "接地变", "绕组数为 2",
                        error) ||
-        !insert_symbol(session, kGraOltcTransformer, kGraOltcTransformer, primary, "有载调压", "绕组数为 2", error)) {
+        !insert_symbol(session, arp::symbols::SymbolKindOltcTransformer, arp::symbols::SymbolKindOltcTransformer, primary, "有载调压", "绕组数为 2", error)) {
         return false;
     }
 
@@ -300,30 +301,30 @@ bool seed_sample(arp_db::Session& session, std::string* error) {
     }
 
     std::vector<ElementBind> primaryBay;
-    primaryBay.push_back(elem(1, GraBusbar, SigNone, 0, 500, 70));
-    primaryBay.push_back(elem(2, GraDisconnector, SigNone, 0, 150, 230));
-    primaryBay.push_back(elem(3, GraBreaker, SigYx, 201, 150, 450));
-    primaryBay.push_back(elem(4, GraEarthingSwitch, SigNone, 0, 150, 690));
-    primaryBay.push_back(elem(5, GraCurrentTransformer, SigYc, 101, 380, 250));
-    primaryBay.push_back(elem(6, GraVoltageTransformer, SigNone, 0, 380, 520));
-    primaryBay.push_back(elem(7, GraTransformer2, SigNone, 0, 620, 250));
-    primaryBay.push_back(elem(8, GraTransformer3, SigNone, 0, 620, 520));
-    primaryBay.push_back(elem(9, GraGenerator, SigNone, 0, 620, 790));
-    primaryBay.push_back(elem(10, GraArrester, SigNone, 0, 860, 230));
-    primaryBay.push_back(elem(11, GraCapacitor, SigNone, 0, 860, 450));
-    primaryBay.push_back(elem(12, GraReactor, SigNone, 0, 860, 690));
+    primaryBay.push_back(elem(1, arp::symbols::SymbolKindBusbar, SigNone, 0, 500, 70));
+    primaryBay.push_back(elem(2, arp::symbols::SymbolKindDisconnector, SigNone, 0, 150, 230));
+    primaryBay.push_back(elem(3, arp::symbols::SymbolKindBreaker, SigYx, 201, 150, 450));
+    primaryBay.push_back(elem(4, arp::symbols::SymbolKindEarthingSwitch, SigNone, 0, 150, 690));
+    primaryBay.push_back(elem(5, arp::symbols::SymbolKindCurrentTransformer, SigYc, 101, 380, 250));
+    primaryBay.push_back(elem(6, arp::symbols::SymbolKindVoltageTransformer, SigNone, 0, 380, 520));
+    primaryBay.push_back(elem(7, arp::symbols::SymbolKindTransformer2, SigNone, 0, 620, 250));
+    primaryBay.push_back(elem(8, arp::symbols::SymbolKindTransformer3, SigNone, 0, 620, 520));
+    primaryBay.push_back(elem(9, arp::symbols::SymbolKindGenerator, SigNone, 0, 620, 790));
+    primaryBay.push_back(elem(10, arp::symbols::SymbolKindArrester, SigNone, 0, 860, 230));
+    primaryBay.push_back(elem(11, arp::symbols::SymbolKindCapacitor, SigNone, 0, 860, 450));
+    primaryBay.push_back(elem(12, arp::symbols::SymbolKindReactor, SigNone, 0, 860, 690));
     if (!insert_picture(session, 1, "样例画面", 1, primaryBay, error)) {
         return false;
     }
 
     std::vector<ElementBind> energyBay;
-    energyBay.push_back(elem(1, GraBusbar, SigNone, 0, 500, 80));
-    energyBay.push_back(elem(2, GraPhotovoltaic, SigYc, 102, 200, 320));
-    energyBay.push_back(elem(3, GraInverter, SigYk, 301, 200, 680));
-    energyBay.push_back(elem(4, GraWind, SigYx, 202, 500, 320));
-    energyBay.push_back(elem(5, GraStorage, SigYs, 401, 500, 700));
-    energyBay.push_back(elem(6, GraSvg, SigYs, 402, 800, 320));
-    energyBay.push_back(elem(7, GraBoxTransformer, SigNone, 0, 800, 700));
+    energyBay.push_back(elem(1, arp::symbols::SymbolKindBusbar, SigNone, 0, 500, 80));
+    energyBay.push_back(elem(2, arp::symbols::SymbolKindPhotovoltaic, SigYc, 102, 200, 320));
+    energyBay.push_back(elem(3, arp::symbols::SymbolKindInverter, SigYk, 301, 200, 680));
+    energyBay.push_back(elem(4, arp::symbols::SymbolKindWind, SigYx, 202, 500, 320));
+    energyBay.push_back(elem(5, arp::symbols::SymbolKindStorage, SigYs, 401, 500, 700));
+    energyBay.push_back(elem(6, arp::symbols::SymbolKindSvg, SigYs, 402, 800, 320));
+    energyBay.push_back(elem(7, arp::symbols::SymbolKindBoxTransformer, SigNone, 0, 800, 700));
     if (!insert_picture(session, 2, "样例画面二", 2, energyBay, error)) {
         return false;
     }
