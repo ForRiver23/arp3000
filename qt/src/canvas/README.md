@@ -14,6 +14,8 @@
 
 - `kDoublePointType = 2`（`sld_decision.h`）：`RTDIGITAL.POINTTYPE` 中表示双点遥信的取值。待用户确认，确认前只在这一处定义。
 - 双点的两位来自 `CLOSEPOINTID`（合位）与 `OPENPOINTID`（分位），10 为合、01 为分、00 与 11 为不定。
+- 线索（组态工具「信号属性」的选项）：单点、合成双点、实双点、整型遥信，对应 `POINTTYPE`。双点有「合成双点」和「实双点」两种，两种的数值约定未确认，`kDoublePointType = 2` 只是暂定。
+- `RTDIGITAL.ALARMSIGNALTYPE` 的取值（待现场确认，暂定 0 事故、1 预告、2 告知，集中在告警流的一处常量）。空值不进事故、预告、告知三个页签，只进 COS。
 
 ## 目标清单
 

@@ -1,5 +1,6 @@
 #include "client_check.h"
 
+#include "alarm_feed.h"
 #include "memory_user_directory.h"
 #include "palette.h"
 #include "arp/realtime/live_data_source.h"
@@ -143,6 +144,19 @@ bool checkUserDirectory(QString *error)
     return true;
 }
 
+/* 告警分类：遥信的信号类型只有三个进页签（事故、预告、告知），空值与其它值只进 COS。 */
+bool checkAlarmCategory(QString *error)
+{
+    if (categoryOfCos(false, 0) != AlarmCategory::Cos
+        || categoryOfCos(true, kSignalTypeAccident) != AlarmCategory::Accident
+        || categoryOfCos(true, kSignalTypeForecast) != AlarmCategory::Forecast
+        || categoryOfCos(true, kSignalTypeNotice) != AlarmCategory::Notice
+        || categoryOfCos(true, 7) != AlarmCategory::Cos) {
+        return failWith(error, QObject::tr("告警信号类型分类不对"));
+    }
+    return true;
+}
+
 /* 进程状态：快照解析要过；连不上守护进程时必须返回空快照和错误，不能给假状态。
  * 用本进程独有的套接字名，不会误连到真正在运行的 arp_launcher。 */
 bool checkProcessStatus(QString *error)
@@ -254,6 +268,7 @@ int runClientCheck()
         && checkNoStyleSheet(&window, &error)
         && checkSwitchConfirm(&window, &error)
         && checkUserDirectory(&error)
+        && checkAlarmCategory(&error)
         && checkProcessStatus(&error);
 
     QTextStream out(stdout);

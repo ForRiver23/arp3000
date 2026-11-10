@@ -26,6 +26,7 @@ add_executable(arp_client
     src/palette.cpp
     src/process_status_source.cpp
     src/memory_user_directory.cpp
+    src/alarm_feed.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
