@@ -5,8 +5,9 @@
 #include "run_palette.h"
 #include "sld_view.h"
 
-#include "arp_canvas/canvas_window.h"
+#include "quick_edit_window.h"
 #include "realtime_page.h"
+#include "sample_seed.h"
 
 #include <QAction>
 #include <QApplication>
@@ -19,12 +20,15 @@
 #include <QStatusBar>
 #include <QVBoxLayout>
 
+#include <string>
+
 RunWindow::RunWindow(QWidget *parent)
     : QMainWindow(parent),
       m_sld(0),
       m_alarms(0),
       m_alarmDock(0),
       m_login(0),
+      m_editSession(0),
       m_editWindow(0),
       m_realtime(0),
       m_sessionLabel(0),
@@ -80,9 +84,36 @@ bool RunWindow::hasUnrestoredAlarm() const
     return m_alarms != 0 && m_alarms->hasUnrestored();
 }
 
+RunWindow::~RunWindow()
+{
+    closeEditWindow();
+}
+
+bool RunWindow::menuButtonEnabled() const
+{
+    return m_menuButton != 0 && m_menuButton->isEnabled();
+}
+
 bool RunWindow::editActionEnabled() const
 {
     return m_editAction != 0 && m_editAction->isEnabled();
+}
+
+bool RunWindow::editActionVisible() const
+{
+    return m_editAction != 0 && m_editAction->isVisible();
+}
+
+void RunWindow::closeEditWindow()
+{
+    if (m_editWindow != 0) {
+        delete m_editWindow;
+        m_editWindow = 0;
+    }
+    if (m_editSession != 0) {
+        delete m_editSession;
+        m_editSession = 0;
+    }
 }
 
 void RunWindow::buildTaskbar()
@@ -158,14 +189,11 @@ void RunWindow::refreshSessionUi()
         m_logoutButton->setEnabled(m_loggedIn);
     }
     if (m_menuButton != 0) {
-        m_menuButton->setEnabled(m_loggedIn);
+        m_menuButton->setEnabled(true);
     }
     if (m_editAction != 0) {
-        m_editAction->setEnabled(m_loggedIn);
-        m_editAction->setVisible(m_loggedIn);
-    }
-    if (m_taskMenu != 0 && !m_loggedIn) {
-        m_taskMenu->hide();
+        m_editAction->setEnabled(true);
+        m_editAction->setVisible(true);
     }
 }
 
@@ -281,8 +309,13 @@ bool RunWindow::openEdit()
         }
         return false;
     }
+    if (m_editSession == 0) {
+        m_editSession = arp_db::open_session();
+        std::string seedError;
+        draw::seed_sample(*m_editSession, &seedError);
+    }
     if (m_editWindow == 0) {
-        m_editWindow = new arp::canvas::CanvasWindow(this);
+        m_editWindow = new QuickEditWindow(*m_editSession, this);
         m_editWindow->setObjectName(QStringLiteral("edit.window"));
         m_editWindow->setWindowTitle(tr("画面编辑"));
         m_editWindow->setWindowFlags(Qt::Window);

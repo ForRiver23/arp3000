@@ -5,6 +5,7 @@
 
 class AlarmWindow;
 class LoginDialog;
+class QuickEditWindow;
 class SldView;
 class QAction;
 class QDockWidget;
@@ -16,16 +17,15 @@ namespace arp {
 class RealtimeWindow;
 }
 
-namespace arp {
-namespace canvas {
-class CanvasWindow;
-}
+namespace arp_db {
+class Session;
 }
 
 class RunWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit RunWindow(QWidget *parent = 0);
+    ~RunWindow();
 
     bool isLoggedIn() const;
     QString currentUser() const;
@@ -35,7 +35,9 @@ public:
     void logout();
     bool openEdit();
     bool openRealtime();
+    bool menuButtonEnabled() const;
     bool editActionEnabled() const;
+    bool editActionVisible() const;
 
 private slots:
     void onLoginClicked();
@@ -48,12 +50,14 @@ private:
     void buildTaskbar();
     void refreshSessionUi();
     void refreshAlarmChrome();
+    void closeEditWindow();
 
     SldView *m_sld;
     AlarmWindow *m_alarms;
     QDockWidget *m_alarmDock;
     LoginDialog *m_login;
-    arp::canvas::CanvasWindow *m_editWindow;
+    arp_db::Session *m_editSession;
+    QuickEditWindow *m_editWindow;
     arp::RealtimeWindow *m_realtime;
     QLabel *m_sessionLabel;
     QLabel *m_historyLabel;
