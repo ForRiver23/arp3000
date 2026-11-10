@@ -6,6 +6,7 @@
 class QApplication;
 class QPushButton;
 class QTableView;
+class QWidget;
 
 namespace arp {
 
@@ -23,6 +24,7 @@ enum class RealtimeButtonRole {
 };
 
 void applyRealtimeChrome(QApplication *application);
+void applyRealtimePaper(QWidget *root);
 void styleRealtimeTable(QTableView *view);
 void styleRealtimeButton(QPushButton *button, RealtimeButtonRole role);
 

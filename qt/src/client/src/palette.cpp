@@ -72,9 +72,58 @@ QString Palette::fontFamily()
     return ui::Metrics::fontFamily();
 }
 
+QPalette barPalette()
+{
+    QPalette palette;
+    const QColor white(255, 255, 255);
+    const QColor black(0, 0, 0);
+    palette.setColor(QPalette::Window, white);
+    palette.setColor(QPalette::WindowText, black);
+    palette.setColor(QPalette::Base, white);
+    palette.setColor(QPalette::AlternateBase, white);
+    palette.setColor(QPalette::Text, black);
+    palette.setColor(QPalette::Button, white);
+    palette.setColor(QPalette::ButtonText, black);
+    palette.setColor(QPalette::Highlight, QColor(220, 220, 220));
+    palette.setColor(QPalette::HighlightedText, black);
+    palette.setColor(QPalette::Mid, QColor(180, 180, 180));
+    palette.setColor(QPalette::Dark, QColor(160, 160, 160));
+    palette.setColor(QPalette::Light, white);
+    palette.setColor(QPalette::Shadow, QColor(180, 180, 180));
+    return palette;
+}
+
+QColor clockInk()
+{
+    return QColor(0, 153, 0);
+}
+
 void Palette::apply(QApplication *app)
 {
     ui::Palette::apply(app);
+}
+
+void Palette::applyBar(QWidget *widget)
+{
+    if (widget == nullptr) {
+        return;
+    }
+    widget->setAutoFillBackground(true);
+    widget->setPalette(barPalette());
+    widget->update();
+}
+
+void Palette::applyClock(QWidget *widget)
+{
+    if (widget == nullptr) {
+        return;
+    }
+    QPalette palette = barPalette();
+    palette.setColor(QPalette::WindowText, clockInk());
+    palette.setColor(QPalette::Text, clockInk());
+    widget->setAutoFillBackground(false);
+    widget->setPalette(palette);
+    widget->update();
 }
 
 void Palette::tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
@@ -83,9 +132,8 @@ void Palette::tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on)
         return;
     }
     if (!on) {
+        applyBar(widget);
         widget->setAutoFillBackground(false);
-        widget->setPalette(QApplication::palette());
-        widget->update();
         return;
     }
     widget->setAutoFillBackground(true);

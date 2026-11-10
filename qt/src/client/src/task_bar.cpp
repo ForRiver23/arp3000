@@ -37,6 +37,10 @@
 #include <QTimer>
 #include <QToolButton>
 
+#if defined(Q_OS_WIN)
+#include <qt_windows.h>
+#endif
+
 namespace arp {
 namespace client {
 
@@ -82,13 +86,55 @@ QString faultText(const QString &state)
     return QString();
 }
 
+QString withExeSuffix(const QString &path)
+{
+#if defined(Q_OS_WIN)
+    return path + QStringLiteral(".exe");
+#else
+    return path;
+#endif
+}
+
+/* 任务栏置顶后，作为它子窗口的主接线图在 Windows 上也会变成置顶，全屏后盖住告警窗、实时数据和组态工具。
+ * 显示前解除这个所有关系，任务栏仍置顶，画面窗口可以互相切换。 */
+void releaseTopmostOwner(QWidget *window)
+{
+#if defined(Q_OS_WIN)
+    if (window == nullptr) {
+        return;
+    }
+    HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    SetWindowLongPtr(hwnd, GWLP_HWNDPARENT, 0);
+    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#else
+    Q_UNUSED(window);
+#endif
+}
+
+void showInFront(QWidget *window)
+{
+    if (window == nullptr) {
+        return;
+    }
+    window->show();
+    releaseTopmostOwner(window);
+    window->raise();
+    window->activateWindow();
+}
+
 QString studioProgramPath()
 {
-    QString path = QDir(QCoreApplication::applicationDirPath()).filePath(QString::fromLatin1(kStudioProgram));
-#if defined(Q_OS_WIN)
-    path += QStringLiteral(".exe");
-#endif
-    return path;
+    const QDir dir(QCoreApplication::applicationDirPath());
+    const QString installed = dir.filePath(withExeSuffix(QString::fromLatin1(kStudioProgram)));
+    if (QFileInfo::exists(installed)) {
+        return installed;
+    }
+    const QString built = QFileInfo(dir.filePath(withExeSuffix(QStringLiteral("../studio/arp_studio_main")))).absoluteFilePath();
+    if (QFileInfo::exists(built)) {
+        return built;
+    }
+    return installed;
 }
 
 } // namespace
@@ -205,6 +251,18 @@ void TaskBar::buildBar()
     layout->addWidget(m_alarmButton);
     layout->addWidget(barSeparator(this));
     layout->addWidget(m_clockLabel);
+
+    Palette::applyBar(this);
+    const QList<QWidget *> children = findChildren<QWidget *>();
+    for (int i = 0; i < children.size(); ++i) {
+        QFrame *line = qobject_cast<QFrame *>(children.at(i));
+        if (line != nullptr && line->frameShape() == QFrame::VLine) {
+            line->setPalette(palette());
+            continue;
+        }
+        Palette::applyBar(children.at(i));
+    }
+    Palette::applyClock(m_clockLabel);
 }
 
 QMenu *TaskBar::buildSystemMenu()
@@ -258,6 +316,7 @@ void TaskBar::showAll()
 {
     show();
     m_sld->show();
+    releaseTopmostOwner(m_sld);
     refreshAlarmChrome();
     onStatusTick();
     m_statusTimer->start();
@@ -340,7 +399,7 @@ void TaskBar::refreshSessionUi()
     m_userLabel->setText(loggedIn ? tr("当前用户 %1").arg(m_session.userName()) : tr("未登录"));
     m_sessionButton->setText(loggedIn ? tr("注销") : tr("登录"));
     m_studioAction->setEnabled(loggedIn);
-    m_exitAction->setEnabled(loggedIn);
+    m_exitAction->setEnabled(true);
 }
 
 void TaskBar::refreshAlarmChrome()
@@ -368,8 +427,7 @@ void TaskBar::showAlarmWindow()
         at.setY(qMax(at.y(), host.top()));
         m_alarms->move(at);
     }
-    m_alarms->show();
-    m_alarms->raise();
+    showInFront(m_alarms);
 }
 
 void TaskBar::onShowAlarms()
@@ -379,9 +437,7 @@ void TaskBar::onShowAlarms()
 
 void TaskBar::showSld()
 {
-    m_sld->show();
-    m_sld->raise();
-    m_sld->activateWindow();
+    showInFront(m_sld);
 }
 
 void TaskBar::onShowSld()
@@ -401,9 +457,7 @@ void TaskBar::onSessionClicked()
         connect(m_login, SIGNAL(loginRequested()), this, SLOT(onLoginRequested()));
     }
     m_login->setUsers(m_directory->users());
-    m_login->show();
-    m_login->raise();
-    m_login->activateWindow();
+    showInFront(m_login);
 }
 
 void TaskBar::onLoginRequested()
@@ -485,9 +539,8 @@ void TaskBar::onLaunchStudio()
 
 void TaskBar::onExit()
 {
-    if (m_session.isLoggedIn()) {
-        close();
-    }
+    QApplication::closeAllWindows();
+    QApplication::quit();
 }
 
 void TaskBar::onClockTick()
@@ -540,9 +593,7 @@ bool TaskBar::openRealtime()
         m_realtime->setWindowFlags(Qt::Window);
         prepareWindow(m_realtime);
     }
-    m_realtime->show();
-    m_realtime->raise();
-    m_realtime->activateWindow();
+    showInFront(m_realtime);
     return true;
 }
 

@@ -475,7 +475,12 @@ QScrollArea *RealtimePage::makeColumn(QWidget *parent, int minWidth, int maxWidt
     QWidget *body = new QWidget(parent);
     body->setObjectName(objectName + QStringLiteral("Body"));
     QPalette palette = body->palette();
-    palette.setColor(QPalette::Window, QColor(247, 249, 251));
+    palette.setColor(QPalette::Window, QColor(255, 255, 255));
+    palette.setColor(QPalette::WindowText, QColor(0, 0, 0));
+    palette.setColor(QPalette::Base, QColor(255, 255, 255));
+    palette.setColor(QPalette::Text, QColor(0, 0, 0));
+    palette.setColor(QPalette::Button, QColor(255, 255, 255));
+    palette.setColor(QPalette::ButtonText, QColor(0, 0, 0));
     body->setAutoFillBackground(true);
     body->setPalette(palette);
     *layout = new QVBoxLayout(body);
@@ -705,6 +710,7 @@ RealtimeWindow::RealtimeWindow(QWidget *parent)
     area->setFrameShape(QFrame::NoFrame);
     area->setWidget(page_);
     setCentralWidget(area);
+    applyRealtimePaper(this);
     setWindowTitle(tr("实时数据"));
     setObjectName(QStringLiteral("realtimeWindow"));
     resize(1280, 800);
