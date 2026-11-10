@@ -201,7 +201,7 @@ bool StudioStore::validate(const QString& table, const QVector<QString>& input, 
         } else if (column.kind == ColumnKind::Date) {
             if (!isDateText(text)) {
                 if (error != nullptr) {
-                    *error = StudioUi::tr("字段 %1 的日期格式应为 YYYY-MM-DD HH:MM:SS").arg(columnLabel(column.name));
+                    *error = StudioUi::tr("字段 %1 的日期格式不正确").arg(columnLabel(column.name));
                 }
                 return false;
             }

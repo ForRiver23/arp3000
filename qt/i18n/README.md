@@ -1,29 +1,31 @@
 # 界面语言
 
-维护壳的可见文字用中文做 `tr()` 源文。启动时用 `QTranslator` 加载 `qt/i18n` 里的目录。默认语言是 `zh_CN`，界面显示中文。`en_US` 只是语言切换用的英文译文。
+维护壳的可见文字用简体中文做 `tr()` 源文。没有装上译文时，界面就是这些中文源文，不依赖 `.qm`。
+
+`arp3000_zh_CN.qm` 不作为中文的显示路径。只有设置里选了英文，并且找得到 `arp3000_en_US.qm` 时，才装上这一份可选英文目录。找不到时留在中文，不把语言记成英文。
 
 ## 目录
 
-- `qt/i18n/arp3000_zh_CN.ts` / `arp3000_zh_CN.qm`
-- `qt/i18n/arp3000_en_US.ts` / `arp3000_en_US.qm`
+- `qt/i18n/arp3000_zh_CN.ts` / `arp3000_zh_CN.qm`：与中文源文相同，程序不靠它显示中文
+- `qt/i18n/arp3000_en_US.ts` / `arp3000_en_US.qm`：可选英文
 
-程序按这个顺序找 `.qm`：可执行文件旁的 `i18n`、可执行文件所在目录，再从当前目录和可执行文件目录向上找 `qt/i18n`。
+找英文目录的顺序：可执行文件旁的 `i18n`、可执行文件所在目录，再从当前目录和可执行文件目录向上找 `qt/i18n`。
 
 ## 切换
 
-设置菜单里的语言一项写入 `QSettings`，组织名 `arp3000`，应用名 `studio`，键 `ui/language`，值为 `zh_CN` 或 `en_US`。不写 SQL，也不建语言表。
+设置菜单里的语言一项写入 `QSettings`，组织名 `arp3000`，应用名 `studio`，键 `ui/language`，值为 `zh_CN` 或 `en_US`。默认 `zh_CN`。不写 SQL，也不建语言表。
 
-源文是中文，默认 `zh_CN`。`zh_CN` 的译文与中文源文相同。`en_US` 的译文是英文。其它界面线程用同一套目录，字符串放进 `tr()` 或 `QCoreApplication::translate`，不要写死在无法抽取的包装函数里。
+其它界面把字符串放进 `tr()` 或 `QCoreApplication::translate`，源串直接写中文。
 
-更新目录：
+更新目录（某个目录还不在这棵树里时，从命令里拿掉它）：
 
 ```
-lupdate qt/src/studio qt/src/proto_page qt/src/commcfg qt/src/dbcfg qt/src/dbmaint qt/src/realtime -ts qt/i18n/arp3000_zh_CN.ts qt/i18n/arp3000_en_US.ts
+lupdate qt/src/studio -ts qt/i18n/arp3000_zh_CN.ts qt/i18n/arp3000_en_US.ts -no-obsolete
 lrelease qt/i18n/arp3000_zh_CN.ts -qm qt/i18n/arp3000_zh_CN.qm
 lrelease qt/i18n/arp3000_en_US.ts -qm qt/i18n/arp3000_en_US.qm
 ```
 
-某个目录还不在这棵树里时，从命令里拿掉它。`lupdate` 不会在每次编译时自动跑。
+`lupdate` 不会在每次编译时自动跑。编译时如果找得到 `lrelease`，会重新打出 `.qm`。
 
 ## 布局
 

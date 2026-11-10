@@ -1,1352 +1,3049 @@
-<?xml version="1.0" encoding="utf-8"?>
+<?xml version='1.0' encoding='utf-8'?>
 <!DOCTYPE TS>
 <TS version="2.1" language="zh_CN">
 <context>
     <name>StudioUi</name>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="20"/>
-        <location filename="../src/studio/access_page.cpp" line="60"/>
-        <source>登录后按 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY 的已有列切换功能菜单。</source>
-        <translation>登录后按 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY 的已有列切换功能菜单。</translation>
+        <location filename="../src/studio/access_page.cpp" line="20" />
+        <location filename="../src/studio/access_page.cpp" line="60" />
+        <source>登录后按用户、用户组和标准组权限的已有列切换功能菜单。</source>
+        <translation>登录后按用户、用户组和标准组权限的已有列切换功能菜单。</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="25"/>
-        <location filename="../src/studio/access_page.cpp" line="82"/>
-        <location filename="../src/studio/studio_window.cpp" line="103"/>
-        <location filename="../src/studio/studio_window.cpp" line="387"/>
+        <location filename="../src/studio/access_page.cpp" line="25" />
+        <location filename="../src/studio/access_page.cpp" line="82" />
+        <location filename="../src/studio/login_demo.cpp" line="42" />
+        <location filename="../src/studio/studio_window.cpp" line="109" />
+        <location filename="../src/studio/studio_window.cpp" line="438" />
         <source>未登录</source>
         <translation>未登录</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="34"/>
-        <location filename="../src/studio/access_page.cpp" line="63"/>
-        <location filename="../src/studio/self_check.cpp" line="344"/>
+        <location filename="../src/studio/access_page.cpp" line="34" />
+        <location filename="../src/studio/access_page.cpp" line="63" />
+        <location filename="../src/studio/self_check.cpp" line="394" />
         <source>对象级权限未实现：不按厂站、间隔、设备或点过滤。监视权限位和五防权限位只作为页面开关。</source>
         <translation>对象级权限未实现：不按厂站、间隔、设备或点过滤。监视权限位和五防权限位只作为页面开关。</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="41"/>
-        <location filename="../src/studio/access_page.cpp" line="70"/>
+        <location filename="../src/studio/access_page.cpp" line="41" />
+        <location filename="../src/studio/access_page.cpp" line="70" />
         <source>当前用户</source>
         <translation>当前用户</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="42"/>
-        <location filename="../src/studio/access_page.cpp" line="73"/>
+        <location filename="../src/studio/access_page.cpp" line="42" />
+        <location filename="../src/studio/access_page.cpp" line="73" />
         <source>菜单</source>
         <translation>菜单</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="84"/>
-        <source>PERSONID=%1</source>
-        <translation>PERSONID=%1</translation>
+        <location filename="../src/studio/access_page.cpp" line="84" />
+        <source>人员编号=%1</source>
+        <translation>人员编号=%1</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="90"/>
-        <location filename="../src/studio/self_check.cpp" line="290"/>
+        <location filename="../src/studio/access_page.cpp" line="90" />
+        <location filename="../src/studio/self_check.cpp" line="315" />
         <source>：</source>
         <translation>：</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="92"/>
-        <location filename="../src/studio/self_check.cpp" line="376"/>
-        <location filename="../src/studio/self_check.cpp" line="395"/>
-        <location filename="../src/studio/self_check.cpp" line="396"/>
+        <location filename="../src/studio/access_page.cpp" line="92" />
+        <location filename="../src/studio/self_check.cpp" line="427" />
+        <location filename="../src/studio/self_check.cpp" line="446" />
+        <location filename="../src/studio/self_check.cpp" line="447" />
         <source>隐藏</source>
         <translation>隐藏</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="94"/>
-        <location filename="../src/studio/self_check.cpp" line="336"/>
-        <location filename="../src/studio/self_check.cpp" line="339"/>
-        <location filename="../src/studio/self_check.cpp" line="394"/>
+        <location filename="../src/studio/access_page.cpp" line="94" />
+        <location filename="../src/studio/self_check.cpp" line="386" />
+        <location filename="../src/studio/self_check.cpp" line="389" />
+        <location filename="../src/studio/self_check.cpp" line="445" />
         <source>可见，可改</source>
         <translation>可见，可改</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_page.cpp" line="96"/>
-        <location filename="../src/studio/self_check.cpp" line="337"/>
-        <location filename="../src/studio/self_check.cpp" line="338"/>
-        <location filename="../src/studio/self_check.cpp" line="374"/>
-        <location filename="../src/studio/self_check.cpp" line="375"/>
+        <location filename="../src/studio/access_page.cpp" line="96" />
+        <location filename="../src/studio/self_check.cpp" line="387" />
+        <location filename="../src/studio/self_check.cpp" line="388" />
+        <location filename="../src/studio/self_check.cpp" line="425" />
+        <location filename="../src/studio/self_check.cpp" line="426" />
         <source>可见，只读</source>
         <translation>可见，只读</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="42"/>
-        <location filename="../src/studio/self_check.cpp" line="319"/>
-        <location filename="../src/studio/self_check.cpp" line="573"/>
-        <location filename="../src/studio/session_dialog.cpp" line="163"/>
+        <location filename="../src/studio/field_rules.cpp" line="42" />
+        <location filename="../src/studio/self_check.cpp" line="344" />
+        <location filename="../src/studio/self_check.cpp" line="673" />
+        <location filename="../src/studio/session_dialog.cpp" line="52" />
+        <location filename="../src/studio/session_dialog.cpp" line="204" />
         <source>未设置</source>
         <translation>未设置</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="44"/>
-        <location filename="../src/studio/self_check.cpp" line="681"/>
+        <location filename="../src/studio/field_rules.cpp" line="44" />
+        <location filename="../src/studio/self_check.cpp" line="784" />
         <source>已设置</source>
         <translation>已设置</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="95"/>
-        <location filename="../src/studio/record_dialog.cpp" line="131"/>
+        <location filename="../src/studio/field_rules.cpp" line="95" />
+        <location filename="../src/studio/record_dialog.cpp" line="134" />
         <source>二进制</source>
         <translation>二进制</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="99"/>
-        <location filename="../src/studio/record_dialog.cpp" line="44"/>
+        <location filename="../src/studio/field_rules.cpp" line="99" />
+        <location filename="../src/studio/record_dialog.cpp" line="47" />
         <source>1 串口</source>
         <translation>1 串口</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="102"/>
-        <location filename="../src/studio/record_dialog.cpp" line="45"/>
+        <location filename="../src/studio/field_rules.cpp" line="102" />
+        <location filename="../src/studio/record_dialog.cpp" line="48" />
         <source>2 网口</source>
         <translation>2 网口</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="105"/>
-        <location filename="../src/studio/record_dialog.cpp" line="46"/>
-        <source>3 CAN</source>
-        <translation>3 CAN</translation>
+        <location filename="../src/studio/field_rules.cpp" line="105" />
+        <location filename="../src/studio/record_dialog.cpp" line="49" />
+        <source>3 控制器局域网</source>
+        <translation>3 控制器局域网</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="110"/>
+        <location filename="../src/studio/field_rules.cpp" line="110" />
         <source>1 主机</source>
         <translation>1 主机</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="113"/>
+        <location filename="../src/studio/field_rules.cpp" line="113" />
         <source>0 备机</source>
         <translation>0 备机</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="118"/>
+        <location filename="../src/studio/field_rules.cpp" line="118" />
         <source>1 双网</source>
         <translation>1 双网</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="121"/>
+        <location filename="../src/studio/field_rules.cpp" line="121" />
         <source>0 单网</source>
         <translation>0 单网</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="129"/>
+        <location filename="../src/studio/column_labels.cpp" line="959" />
+        <location filename="../src/studio/field_rules.cpp" line="129" />
         <source>遥测</source>
         <translation>遥测</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="130"/>
+        <location filename="../src/studio/column_labels.cpp" line="962" />
+        <location filename="../src/studio/field_rules.cpp" line="130" />
         <source>遥信</source>
         <translation>遥信</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="131"/>
+        <location filename="../src/studio/column_labels.cpp" line="965" />
+        <source>遥控</source>
+        <translation>遥控</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="968" />
+        <location filename="../src/studio/field_rules.cpp" line="131" />
         <source>遥脉</source>
         <translation>遥脉</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="132"/>
+        <location filename="../src/studio/field_rules.cpp" line="132" />
         <source>命令</source>
         <translation>命令</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="133"/>
+        <location filename="../src/studio/field_rules.cpp" line="133" />
         <source>变位</source>
         <translation>变位</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="135"/>
+        <location filename="../src/studio/field_rules.cpp" line="134" />
+        <source>事件顺序</source>
+        <translation>事件顺序</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/field_rules.cpp" line="135" />
         <source>自检</source>
         <translation>自检</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="136"/>
+        <location filename="../src/studio/field_rules.cpp" line="136" />
         <source>保护事件</source>
         <translation>保护事件</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="137"/>
+        <location filename="../src/studio/field_rules.cpp" line="137" />
         <source>原始数据</source>
         <translation>原始数据</translation>
     </message>
     <message>
-        <location filename="../src/studio/field_rules.cpp" line="134"/>
-        <source>SOE</source>
-        <translation>SOE</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/sample_data.cpp" line="47"/>
+        <location filename="../src/studio/sample_data.cpp" line="47" />
         <source>缺少点表</source>
         <translation>缺少点表</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="218"/>
-        <source>CAN</source>
-        <translation>CAN</translation>
+        <location filename="../src/studio/sample_data.cpp" line="218" />
+        <source>控制器局域网</source>
+        <translation>控制器局域网</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="220"/>
+        <location filename="../src/studio/sample_data.cpp" line="220" />
         <source>串口</source>
         <translation>串口</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="222"/>
+        <location filename="../src/studio/sample_data.cpp" line="222" />
         <source>网口</source>
         <translation>网口</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="270"/>
-        <location filename="../src/studio/sample_data.cpp" line="273"/>
-        <location filename="../src/studio/self_check.cpp" line="303"/>
-        <location filename="../src/studio/self_check.cpp" line="306"/>
-        <location filename="../src/studio/self_check.cpp" line="399"/>
-        <location filename="../src/studio/self_check.cpp" line="457"/>
+        <location filename="../src/studio/sample_data.cpp" line="270" />
+        <location filename="../src/studio/sample_data.cpp" line="273" />
+        <location filename="../src/studio/self_check.cpp" line="328" />
+        <location filename="../src/studio/self_check.cpp" line="331" />
+        <location filename="../src/studio/self_check.cpp" line="350" />
+        <location filename="../src/studio/self_check.cpp" line="450" />
+        <location filename="../src/studio/self_check.cpp" line="508" />
         <source>维护</source>
         <translation>维护</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="271"/>
-        <location filename="../src/studio/sample_data.cpp" line="274"/>
-        <location filename="../src/studio/sample_data.cpp" line="276"/>
-        <location filename="../src/studio/self_check.cpp" line="349"/>
+        <location filename="../src/studio/sample_data.cpp" line="271" />
+        <location filename="../src/studio/sample_data.cpp" line="274" />
+        <location filename="../src/studio/sample_data.cpp" line="276" />
+        <location filename="../src/studio/self_check.cpp" line="351" />
+        <location filename="../src/studio/self_check.cpp" line="399" />
         <source>监视</source>
         <translation>监视</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="272"/>
-        <location filename="../src/studio/sample_data.cpp" line="275"/>
-        <location filename="../src/studio/sample_data.cpp" line="277"/>
-        <location filename="../src/studio/self_check.cpp" line="379"/>
-        <location filename="../src/studio/self_check.cpp" line="465"/>
+        <location filename="../src/studio/sample_data.cpp" line="272" />
+        <location filename="../src/studio/sample_data.cpp" line="275" />
+        <location filename="../src/studio/sample_data.cpp" line="277" />
+        <location filename="../src/studio/self_check.cpp" line="352" />
+        <location filename="../src/studio/self_check.cpp" line="430" />
+        <location filename="../src/studio/self_check.cpp" line="516" />
         <source>标准</source>
         <translation>标准</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="286"/>
+        <location filename="../src/studio/sample_data.cpp" line="286" />
         <source>上行</source>
         <translation>上行</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="286"/>
+        <location filename="../src/studio/sample_data.cpp" line="286" />
         <source>下行</source>
         <translation>下行</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="287"/>
+        <location filename="../src/studio/sample_data.cpp" line="287" />
         <source>前置</source>
         <translation>前置</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="287"/>
+        <location filename="../src/studio/sample_data.cpp" line="287" />
         <source>采集</source>
         <translation>采集</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="288"/>
-        <source>A网</source>
-        <translation>A网</translation>
+        <location filename="../src/studio/sample_data.cpp" line="288" />
+        <source>甲网</source>
+        <translation>甲网</translation>
     </message>
     <message>
-        <location filename="../src/studio/sample_data.cpp" line="288"/>
-        <source>B网</source>
-        <translation>B网</translation>
+        <location filename="../src/studio/sample_data.cpp" line="288" />
+        <source>乙网</source>
+        <translation>乙网</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="45"/>
+        <location filename="../src/studio/self_check.cpp" line="404" />
+        <location filename="../src/studio/self_check.cpp" line="705" />
+        <location filename="../src/studio/self_check.cpp" line="727" />
+        <location filename="../src/studio/studio_window.cpp" line="51" />
         <source>（</source>
         <translation>（</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="45"/>
+        <location filename="../src/studio/self_check.cpp" line="404" />
+        <location filename="../src/studio/self_check.cpp" line="705" />
+        <location filename="../src/studio/self_check.cpp" line="727" />
+        <location filename="../src/studio/studio_window.cpp" line="51" />
         <source>）</source>
         <translation>）</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="89"/>
-        <location filename="../src/studio/studio_window.cpp" line="91"/>
-        <location filename="../src/studio/studio_window.cpp" line="761"/>
-        <location filename="../src/studio/studio_window.cpp" line="764"/>
+        <location filename="../src/studio/studio_window.cpp" line="95" />
+        <location filename="../src/studio/studio_window.cpp" line="97" />
+        <location filename="../src/studio/studio_window.cpp" line="812" />
+        <location filename="../src/studio/studio_window.cpp" line="815" />
         <source>维护配置</source>
         <translation>维护配置</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="107"/>
-        <location filename="../src/studio/studio_window.cpp" line="161"/>
-        <location filename="../src/studio/studio_window.cpp" line="783"/>
-        <location filename="../src/studio/studio_window.cpp" line="819"/>
+        <location filename="../src/studio/studio_window.cpp" line="113" />
+        <location filename="../src/studio/studio_window.cpp" line="209" />
+        <location filename="../src/studio/studio_window.cpp" line="834" />
+        <location filename="../src/studio/studio_window.cpp" line="870" />
         <source>退出登录</source>
         <translation>退出登录</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="121"/>
-        <location filename="../src/studio/studio_window.cpp" line="126"/>
-        <location filename="../src/studio/studio_window.cpp" line="772"/>
-        <location filename="../src/studio/studio_window.cpp" line="775"/>
+        <location filename="../src/studio/studio_window.cpp" line="136" />
+        <location filename="../src/studio/studio_window.cpp" line="141" />
+        <location filename="../src/studio/studio_window.cpp" line="823" />
+        <location filename="../src/studio/studio_window.cpp" line="826" />
         <source>厂站 / 间隔 / 设备 / 装置</source>
         <translation>厂站 / 间隔 / 设备 / 装置</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="151"/>
-        <location filename="../src/studio/studio_window.cpp" line="154"/>
-        <location filename="../src/studio/studio_window.cpp" line="799"/>
-        <location filename="../src/studio/studio_window.cpp" line="827"/>
+        <location filename="../src/studio/studio_window.cpp" line="189" />
+        <location filename="../src/studio/studio_window.cpp" line="202" />
+        <location filename="../src/studio/studio_window.cpp" line="850" />
+        <location filename="../src/studio/studio_window.cpp" line="878" />
         <source>页面</source>
         <translation>页面</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="156"/>
-        <location filename="../src/studio/studio_window.cpp" line="803"/>
+        <location filename="../src/studio/login_demo.cpp" line="34" />
+        <location filename="../src/studio/studio_window.cpp" line="204" />
+        <location filename="../src/studio/studio_window.cpp" line="854" />
         <source>文件</source>
         <translation>文件</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="164"/>
-        <location filename="../src/studio/studio_window.cpp" line="823"/>
+        <location filename="../src/studio/login_demo.cpp" line="39" />
+        <location filename="../src/studio/studio_window.cpp" line="212" />
+        <location filename="../src/studio/studio_window.cpp" line="874" />
         <source>退出</source>
         <translation>退出</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="167"/>
-        <location filename="../src/studio/studio_window.cpp" line="807"/>
+        <location filename="../src/studio/login_demo.cpp" line="86" />
+        <location filename="../src/studio/session_auth.cpp" line="57" />
+        <location filename="../src/studio/session_auth.cpp" line="122" />
+        <location filename="../src/studio/session_auth.cpp" line="132" />
+        <source>登录失败</source>
+        <translation>登录失败</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_window.cpp" line="215" />
+        <location filename="../src/studio/studio_window.cpp" line="858" />
         <source>设置</source>
         <translation>设置</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="169"/>
-        <location filename="../src/studio/studio_window.cpp" line="811"/>
+        <location filename="../src/studio/studio_window.cpp" line="217" />
+        <location filename="../src/studio/studio_window.cpp" line="862" />
         <source>语言</source>
         <translation>语言</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="171"/>
-        <location filename="../src/studio/studio_window.cpp" line="834"/>
+        <location filename="../src/studio/studio_window.cpp" line="219" />
+        <location filename="../src/studio/studio_window.cpp" line="885" />
         <source>中文</source>
         <translation>中文</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="176"/>
-        <location filename="../src/studio/studio_window.cpp" line="839"/>
+        <location filename="../src/studio/studio_window.cpp" line="224" />
+        <location filename="../src/studio/studio_window.cpp" line="890" />
         <source>英文</source>
         <translation>英文</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="212"/>
-        <location filename="../src/studio/studio_window.cpp" line="787"/>
+        <location filename="../src/studio/studio_window.cpp" line="280" />
+        <location filename="../src/studio/studio_window.cpp" line="838" />
         <source>正常</source>
         <translation>正常</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="214"/>
-        <location filename="../src/studio/studio_window.cpp" line="791"/>
+        <location filename="../src/studio/studio_window.cpp" line="282" />
+        <location filename="../src/studio/studio_window.cpp" line="842" />
         <source>告警</source>
         <translation>告警</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="216"/>
-        <location filename="../src/studio/studio_window.cpp" line="795"/>
+        <location filename="../src/studio/studio_window.cpp" line="284" />
+        <location filename="../src/studio/studio_window.cpp" line="846" />
         <source>检修</source>
         <translation>检修</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="275"/>
+        <location filename="../src/studio/session_auth.cpp" line="97" />
+        <location filename="../src/studio/session_auth.cpp" line="110" />
         <source>没有这个用户</source>
         <translation>没有这个用户</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="283"/>
+        <location filename="../src/studio/session_auth.cpp" line="142" />
         <source>该用户未设置口令</source>
         <translation>该用户未设置口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="290"/>
+        <location filename="../src/studio/session_auth.cpp" line="149" />
         <source>请输入口令</source>
         <translation>请输入口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="389"/>
-        <source>当前用户 PERSONID=%1</source>
-        <translation>当前用户 PERSONID=%1</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/studio_window.cpp" line="391"/>
+        <location filename="../src/studio/login_demo.cpp" line="93" />
+        <location filename="../src/studio/studio_window.cpp" line="442" />
         <source>当前用户 %1</source>
         <translation>当前用户 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="455"/>
-        <location filename="../src/studio/studio_window.cpp" line="849"/>
-        <source>一次设备：维护 CFGSITE、CFGBAY、CFGEQUIP，字段名与列名一致。</source>
-        <translation>一次设备：维护 CFGSITE、CFGBAY、CFGEQUIP，字段名与列名一致。</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/studio_window.cpp" line="461"/>
+        <location filename="../src/studio/studio_window.cpp" line="512" />
         <source>四遥点表按当前装置过滤。</source>
         <translation>四遥点表按当前装置过滤。</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="474"/>
-        <location filename="../src/studio/studio_window.cpp" line="852"/>
-        <source>用户维护 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY。PASSWORD 只显示已设置或未设置。</source>
-        <translation>用户维护 CFGSYSUSER、CFGSYSUSERGROUP、STDUSERGROUPAUTHORITY。PASSWORD 只显示已设置或未设置。</translation>
+        <location filename="../src/studio/column_labels.cpp" line="7" />
+        <source>厂站编号</source>
+        <translation>厂站编号</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="507"/>
+        <location filename="../src/studio/column_labels.cpp" line="10" />
+        <source>厂站名称</source>
+        <translation>厂站名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="13" />
+        <source>厂站类型</source>
+        <translation>厂站类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="16" />
+        <source>厂站参数</source>
+        <translation>厂站参数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="19" />
+        <source>供电局名称</source>
+        <translation>供电局名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="22" />
+        <source>间隔编号</source>
+        <translation>间隔编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="25" />
+        <source>间隔名称</source>
+        <translation>间隔名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="28" />
+        <source>异常闪烁</source>
+        <translation>异常闪烁</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="31" />
+        <source>电压变比</source>
+        <translation>电压变比</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="34" />
+        <source>电流变比</source>
+        <translation>电流变比</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="37" />
+        <source>开关分闸告警报文</source>
+        <translation>开关分闸告警报文</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="40" />
+        <source>间隔五防闭锁遥信</source>
+        <translation>间隔五防闭锁遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="43" />
+        <source>设备编号</source>
+        <translation>设备编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="46" />
+        <source>设备名称</source>
+        <translation>设备名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="49" />
+        <source>间隔内序号</source>
+        <translation>间隔内序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="52" />
+        <source>设备类型</source>
+        <translation>设备类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="55" />
+        <source>设备监控标签</source>
+        <translation>设备监控标签</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="58" />
+        <source>设备调度标签</source>
+        <translation>设备调度标签</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="61" />
+        <source>合闸总次数</source>
+        <translation>合闸总次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="64" />
+        <source>分闸总次数</source>
+        <translation>分闸总次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="67" />
+        <source>故障跳闸总次数</source>
+        <translation>故障跳闸总次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="70" />
+        <source>检修次数</source>
+        <translation>检修次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="73" />
+        <source>投运时间</source>
+        <translation>投运时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="76" />
+        <source>制造厂家</source>
+        <translation>制造厂家</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="79" />
+        <source>型号</source>
+        <translation>型号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="82" />
+        <source>出厂编号</source>
+        <translation>出厂编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="85" />
+        <source>出厂日期</source>
+        <translation>出厂日期</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="88" />
+        <source>合闸次数</source>
+        <translation>合闸次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="91" />
+        <source>分闸次数</source>
+        <translation>分闸次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="94" />
+        <source>故障跳闸次数</source>
+        <translation>故障跳闸次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="97" />
+        <source>最近检修时间</source>
+        <translation>最近检修时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="100" />
+        <source>电压等级</source>
+        <translation>电压等级</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="103" />
+        <source>属性</source>
+        <translation>属性</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="106" />
+        <source>五防设备编号</source>
+        <translation>五防设备编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="109" />
+        <source>状态遥信</source>
+        <translation>状态遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="112" />
+        <source>运行时间关联遥测</source>
+        <translation>运行时间关联遥测</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="115" />
+        <source>实时巡检投入</source>
+        <translation>实时巡检投入</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="118" />
+        <source>设备运行告警时限</source>
+        <translation>设备运行告警时限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="121" />
+        <source>运行告警关联遥信</source>
+        <translation>运行告警关联遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="124" />
+        <source>累计运行时间</source>
+        <translation>累计运行时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="127" />
+        <source>最近统计时间</source>
+        <translation>最近统计时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="130" />
+        <source>最近统计设备状态</source>
+        <translation>最近统计设备状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="133" />
+        <source>附加信息一</source>
+        <translation>附加信息一</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="136" />
+        <source>附加信息二</source>
+        <translation>附加信息二</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="139" />
+        <source>特殊地线设备</source>
+        <translation>特殊地线设备</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="142" />
+        <source>关联地刀设备</source>
+        <translation>关联地刀设备</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="145" />
+        <source>主设备标志</source>
+        <translation>主设备标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="148" />
+        <source>巡视设备标志</source>
+        <translation>巡视设备标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="151" />
+        <source>关联装置</source>
+        <translation>关联装置</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="154" />
+        <source>装置编号</source>
+        <translation>装置编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="157" />
+        <source>装置名称</source>
+        <translation>装置名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="160" />
+        <source>节点别名编号</source>
+        <translation>节点别名编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="163" />
+        <source>端口逻辑编号</source>
+        <translation>端口逻辑编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="166" />
+        <source>主端口序号</source>
+        <translation>主端口序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="169" />
+        <source>从端口序号</source>
+        <translation>从端口序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="172" />
+        <source>通信地址</source>
+        <translation>通信地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="175" />
+        <source>节点内装置序号</source>
+        <translation>节点内装置序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="178" />
+        <source>装置参数</source>
+        <translation>装置参数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="181" />
+        <source>装置型号编号</source>
+        <translation>装置型号编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="184" />
+        <source>装置操作属性</source>
+        <translation>装置操作属性</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="187" />
+        <source>返回类型</source>
+        <translation>返回类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="190" />
+        <source>在线状态</source>
+        <translation>在线状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="193" />
+        <source>在线开始时间</source>
+        <translation>在线开始时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="196" />
+        <source>离线次数</source>
+        <translation>离线次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="199" />
+        <source>甲侧遥信</source>
+        <translation>甲侧遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="202" />
+        <source>乙侧遥信</source>
+        <translation>乙侧遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="205" />
+        <source>甲侧遥信状态</source>
+        <translation>甲侧遥信状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="208" />
+        <source>乙侧遥信状态</source>
+        <translation>乙侧遥信状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="211" />
+        <source>上电</source>
+        <translation>上电</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="214" />
+        <source>过滤遥信</source>
+        <translation>过滤遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="220" />
+        <source>甲网地址</source>
+        <translation>甲网地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="223" />
+        <source>乙网地址</source>
+        <translation>乙网地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="226" />
+        <source>甲网端口</source>
+        <translation>甲网端口</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="229" />
+        <source>乙网端口</source>
+        <translation>乙网端口</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="232" />
+        <source>传输协议</source>
+        <translation>传输协议</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="235" />
+        <location filename="../src/studio/column_labels.cpp" line="977" />
+        <source>规约</source>
+        <translation>规约</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="238" />
+        <source>甲通道使用遥信</source>
+        <translation>甲通道使用遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="241" />
+        <source>乙通道使用遥信</source>
+        <translation>乙通道使用遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="244" />
+        <source>保留</source>
+        <translation>保留</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="247" />
+        <source>过滤遥信串</source>
+        <translation>过滤遥信串</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="250" />
+        <source>丙侧遥信</source>
+        <translation>丙侧遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="253" />
+        <source>丙网地址</source>
+        <translation>丙网地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="256" />
+        <source>丙侧遥信状态</source>
+        <translation>丙侧遥信状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="259" />
+        <source>丙网端口</source>
+        <translation>丙网端口</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="262" />
+        <source>丙通道使用遥信</source>
+        <translation>丙通道使用遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="265" />
+        <source>遥测遥信通道关联</source>
+        <translation>遥测遥信通道关联</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="268" />
+        <source>区段编号</source>
+        <translation>区段编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="271" />
+        <source>层类型</source>
+        <translation>层类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="274" />
+        <source>录波目录</source>
+        <translation>录波目录</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="277" />
+        <source>装置逻辑编号</source>
+        <translation>装置逻辑编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="280" />
+        <source>装置逻辑名称</source>
+        <translation>装置逻辑名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="283" />
+        <source>装置主从信号</source>
+        <translation>装置主从信号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="286" />
+        <source>录波获取方式</source>
+        <translation>录波获取方式</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="289" />
+        <source>智能装置名称</source>
+        <translation>智能装置名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="292" />
+        <source>校验闭锁</source>
+        <translation>校验闭锁</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="295" />
+        <source>校验序号</source>
+        <translation>校验序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="298" />
+        <source>配置检查结果</source>
+        <translation>配置检查结果</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="301" />
+        <source>保留信息</source>
+        <translation>保留信息</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="304" />
+        <source>并列控制设置</source>
+        <translation>并列控制设置</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="307" />
+        <source>并列控制数量</source>
+        <translation>并列控制数量</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="310" />
+        <source>并列设置数量</source>
+        <translation>并列设置数量</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="313" />
+        <source>遥测编号</source>
+        <translation>遥测编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="316" />
+        <source>遥测名称</source>
+        <translation>遥测名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="319" />
+        <source>信号等级</source>
+        <translation>信号等级</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="322" />
+        <source>类型</source>
+        <translation>类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="325" />
+        <source>点号</source>
+        <translation>点号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="328" />
+        <source>告警有效</source>
+        <translation>告警有效</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="331" />
+        <source>告警上限</source>
+        <translation>告警上限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="334" />
+        <source>告警上限死区</source>
+        <translation>告警上限死区</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="337" />
+        <source>告警下限</source>
+        <translation>告警下限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="340" />
+        <source>告警下限死区</source>
+        <translation>告警下限死区</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="343" />
+        <source>告警等级</source>
+        <translation>告警等级</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="346" />
+        <source>告警上上限</source>
+        <translation>告警上上限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="349" />
+        <source>告警上上限死区</source>
+        <translation>告警上上限死区</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="352" />
+        <source>告警下下限</source>
+        <translation>告警下下限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="355" />
+        <source>告警下下限死区</source>
+        <translation>告警下下限死区</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="358" />
+        <source>告警变化量</source>
+        <translation>告警变化量</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="361" />
+        <source>告警画面</source>
+        <translation>告警画面</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="364" />
+        <source>告警闪烁</source>
+        <translation>告警闪烁</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="367" />
+        <source>变比</source>
+        <translation>变比</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="370" />
+        <source>倍率</source>
+        <translation>倍率</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="373" />
+        <source>加系数</source>
+        <translation>加系数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="376" />
+        <source>单位</source>
+        <translation>单位</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="379" />
+        <source>灵敏度</source>
+        <translation>灵敏度</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="382" />
+        <source>计算编号</source>
+        <translation>计算编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="385" />
+        <source>存储方式</source>
+        <translation>存储方式</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="388" />
+        <source>存储周期</source>
+        <translation>存储周期</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="391" />
+        <source>节点内序号</source>
+        <translation>节点内序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="394" />
+        <source>原值</source>
+        <translation>原值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="397" />
+        <source>实时值</source>
+        <translation>实时值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="400" />
+        <source>差值</source>
+        <translation>差值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="403" />
+        <location filename="../src/studio/self_check.cpp" line="370" />
+        <location filename="../src/studio/session_dialog.cpp" line="63" />
+        <location filename="../src/studio/session_dialog.cpp" line="119" />
+        <location filename="../src/studio/session_dialog.cpp" line="133" />
+        <source>状态</source>
+        <translation>状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="406" />
+        <source>越限</source>
+        <translation>越限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="409" />
+        <source>异常次数</source>
+        <translation>异常次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="412" />
+        <source>当前时标</source>
+        <translation>当前时标</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="415" />
+        <source>关联遥控</source>
+        <translation>关联遥控</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="418" />
+        <source>标度</source>
+        <translation>标度</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="421" />
+        <source>量程</source>
+        <translation>量程</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="424" />
+        <source>遥测满量程</source>
+        <translation>遥测满量程</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="427" />
+        <source>遥测属性名称</source>
+        <translation>遥测属性名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="430" />
+        <source>告警延时</source>
+        <translation>告警延时</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="433" />
+        <source>低电压额定值</source>
+        <translation>低电压额定值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="436" />
+        <source>变化率投入</source>
+        <translation>变化率投入</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="439" />
+        <source>变量名</source>
+        <translation>变量名</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="442" />
+        <source>功能类型</source>
+        <translation>功能类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="445" />
+        <source>信息序号</source>
+        <translation>信息序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="448" />
+        <source>遥测序号</source>
+        <translation>遥测序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="451" />
+        <source>处理器地址</source>
+        <translation>处理器地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="454" />
+        <source>关联遥设</source>
+        <translation>关联遥设</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="457" />
+        <source>短地址</source>
+        <translation>短地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="460" />
+        <source>遥信编号</source>
+        <translation>遥信编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="463" />
+        <source>遥信名称</source>
+        <translation>遥信名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="466" />
+        <source>点类型</source>
+        <translation>点类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="469" />
+        <source>合点号</source>
+        <translation>合点号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="472" />
+        <source>分点号</source>
+        <translation>分点号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="475" />
+        <source>控制字</source>
+        <translation>控制字</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="478" />
+        <source>分告警标志</source>
+        <translation>分告警标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="481" />
+        <source>合告警标志</source>
+        <translation>合告警标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="484" />
+        <source>分告警画面</source>
+        <translation>分告警画面</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="487" />
+        <source>合告警画面</source>
+        <translation>合告警画面</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="490" />
+        <source>分告警报文</source>
+        <translation>分告警报文</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="493" />
+        <source>合告警报文</source>
+        <translation>合告警报文</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="496" />
+        <source>合位节点内序号</source>
+        <translation>合位节点内序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="499" />
+        <source>分位节点内序号</source>
+        <translation>分位节点内序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="502" />
+        <source>常开常闭</source>
+        <translation>常开常闭</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="505" />
+        <source>分位常开常闭</source>
+        <translation>分位常开常闭</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="508" />
+        <source>合位常开常闭</source>
+        <translation>合位常开常闭</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="511" />
+        <source>合到合告警报文</source>
+        <translation>合到合告警报文</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="514" />
+        <source>分到分告警报文</source>
+        <translation>分到分告警报文</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="517" />
+        <source>过滤变位</source>
+        <translation>过滤变位</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="520" />
+        <source>过滤事件</source>
+        <translation>过滤事件</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="523" />
+        <source>再告警标志</source>
+        <translation>再告警标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="526" />
+        <source>短信发送</source>
+        <translation>短信发送</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="529" />
+        <source>合位保持到其他</source>
+        <translation>合位保持到其他</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="532" />
+        <source>分位保持到其他</source>
+        <translation>分位保持到其他</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="535" />
+        <source>设定值</source>
+        <translation>设定值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="538" />
+        <source>五防状态</source>
+        <translation>五防状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="541" />
+        <source>告警信号类型</source>
+        <translation>告警信号类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="544" />
+        <source>告警触发</source>
+        <translation>告警触发</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="547" />
+        <source>不过滤设定次数</source>
+        <translation>不过滤设定次数</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="550" />
+        <source>计数显示关联遥测</source>
+        <translation>计数显示关联遥测</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="553" />
+        <source>延时告警投入</source>
+        <translation>延时告警投入</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="556" />
+        <source>过滤告警投入</source>
+        <translation>过滤告警投入</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="559" />
+        <source>关联故障遥信</source>
+        <translation>关联故障遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="562" />
+        <source>特殊比较信号</source>
+        <translation>特殊比较信号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="565" />
+        <source>合功能类型</source>
+        <translation>合功能类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="568" />
+        <source>合信息序号</source>
+        <translation>合信息序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="571" />
+        <source>分功能类型</source>
+        <translation>分功能类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="574" />
+        <source>分信息序号</source>
+        <translation>分信息序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="577" />
+        <source>合处理器地址</source>
+        <translation>合处理器地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="580" />
+        <source>分处理器地址</source>
+        <translation>分处理器地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="583" />
+        <source>遥控编号</source>
+        <translation>遥控编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="586" />
+        <source>遥控名称</source>
+        <translation>遥控名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="589" />
+        <source>跳点号</source>
+        <translation>跳点号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="592" />
+        <source>停点号</source>
+        <translation>停点号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="595" />
+        <source>控制类型</source>
+        <translation>控制类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="598" />
+        <source>操作类型</source>
+        <translation>操作类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="601" />
+        <source>条件表达式</source>
+        <translation>条件表达式</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="604" />
+        <source>合描述</source>
+        <translation>合描述</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="607" />
+        <source>跳描述</source>
+        <translation>跳描述</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="610" />
+        <source>整定值</source>
+        <translation>整定值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="613" />
+        <source>跳节点内序号</source>
+        <translation>跳节点内序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="616" />
+        <source>停节点内序号</source>
+        <translation>停节点内序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="619" />
+        <source>需要核对状态</source>
+        <translation>需要核对状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="622" />
+        <source>需要五防校验</source>
+        <translation>需要五防校验</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="625" />
+        <source>遥控允许急停</source>
+        <translation>遥控允许急停</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="628" />
+        <source>五防无效遥控</source>
+        <translation>五防无效遥控</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="631" />
+        <source>通道类型</source>
+        <translation>通道类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="634" />
+        <source>跳功能类型</source>
+        <translation>跳功能类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="637" />
+        <source>跳信息序号</source>
+        <translation>跳信息序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="640" />
+        <source>停功能类型</source>
+        <translation>停功能类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="643" />
+        <source>停信息序号</source>
+        <translation>停信息序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="646" />
+        <source>跳处理器地址</source>
+        <translation>跳处理器地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="649" />
+        <source>停处理器地址</source>
+        <translation>停处理器地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="652" />
+        <source>合规则</source>
+        <translation>合规则</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="655" />
+        <source>跳规则</source>
+        <translation>跳规则</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="658" />
+        <source>遥调急停变量名</source>
+        <translation>遥调急停变量名</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="661" />
+        <source>遥脉编号</source>
+        <translation>遥脉编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="664" />
+        <source>遥脉名称</source>
+        <translation>遥脉名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="667" />
+        <source>初始值</source>
+        <translation>初始值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="670" />
+        <source>最大值</source>
+        <translation>最大值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="673" />
+        <source>累计值</source>
+        <translation>累计值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="676" />
+        <source>遥设编号</source>
+        <translation>遥设编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="679" />
+        <source>遥设名称</source>
+        <translation>遥设名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="682" />
+        <source>需要核对值</source>
+        <translation>需要核对值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="685" />
+        <source>端口编号</source>
+        <translation>端口编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="688" />
+        <source>是否打开</source>
+        <translation>是否打开</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="691" />
+        <source>端口用途</source>
+        <translation>端口用途</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="694" />
+        <source>端口序号</source>
+        <translation>端口序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="697" />
+        <source>主从</source>
+        <translation>主从</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="700" />
+        <source>端口名称</source>
+        <translation>端口名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="703" />
+        <source>端口别名</source>
+        <translation>端口别名</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="706" />
+        <source>端口类型</source>
+        <translation>端口类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="709" />
+        <source>端口规约</source>
+        <translation>端口规约</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="712" />
+        <source>串口模式</source>
+        <translation>串口模式</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="715" />
+        <source>串口波特率</source>
+        <translation>串口波特率</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="718" />
+        <source>串口数据位</source>
+        <translation>串口数据位</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="721" />
+        <source>串口停止位</source>
+        <translation>串口停止位</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="724" />
+        <source>串口校验位</source>
+        <translation>串口校验位</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="727" />
+        <source>网络端口</source>
+        <translation>网络端口</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="730" />
+        <source>网络地址</source>
+        <translation>网络地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="733" />
+        <source>网络掩码</source>
+        <translation>网络掩码</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="736" />
+        <source>网络网关</source>
+        <translation>网络网关</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="739" />
+        <source>网络速率</source>
+        <translation>网络速率</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="742" />
+        <source>网络运行方式</source>
+        <translation>网络运行方式</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="745" />
+        <source>控制器局域网模式</source>
+        <translation>控制器局域网模式</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="748" />
+        <source>控制器局域网速率</source>
+        <translation>控制器局域网速率</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="751" />
+        <source>乙网网络地址</source>
+        <translation>乙网网络地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="754" />
+        <source>端口说明</source>
+        <translation>端口说明</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="757" />
+        <source>绑定网络</source>
+        <translation>绑定网络</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="760" />
+        <source>使用浮动地址</source>
+        <translation>使用浮动地址</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="763" />
+        <source>轮询间隔</source>
+        <translation>轮询间隔</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="766" />
+        <source>空闲间隔</source>
+        <translation>空闲间隔</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="769" />
+        <source>编号</source>
+        <translation>编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="772" />
+        <source>规约编号</source>
+        <translation>规约编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="775" />
+        <source>规约名称</source>
+        <translation>规约名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="778" />
+        <source>实际规约编号</source>
+        <translation>实际规约编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="781" />
+        <source>节点编号</source>
+        <translation>节点编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="784" />
+        <source>节点名称</source>
+        <translation>节点名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="787" />
+        <source>节点别名</source>
+        <translation>节点别名</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="790" />
+        <source>节点类型</source>
+        <translation>节点类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="793" />
+        <source>节点地址一</source>
+        <translation>节点地址一</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="796" />
+        <source>节点地址二</source>
+        <translation>节点地址二</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="799" />
+        <source>主备属性</source>
+        <translation>主备属性</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="802" />
+        <source>主从状态</source>
+        <translation>主从状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="805" />
+        <source>节点状态</source>
+        <translation>节点状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="808" />
+        <source>网卡一状态</source>
+        <translation>网卡一状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="811" />
+        <source>网卡二状态</source>
+        <translation>网卡二状态</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="814" />
+        <source>网卡一遥信</source>
+        <translation>网卡一遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="817" />
+        <source>网卡二遥信</source>
+        <translation>网卡二遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="820" />
+        <source>版本信息</source>
+        <translation>版本信息</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="823" />
+        <source>对时基准</source>
+        <translation>对时基准</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="826" />
+        <source>有卫星对时</source>
+        <translation>有卫星对时</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="829" />
+        <source>有打印</source>
+        <translation>有打印</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="832" />
+        <source>有电压无功</source>
+        <translation>有电压无功</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="835" />
+        <source>有小电流</source>
+        <translation>有小电流</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="838" />
+        <source>关联装置编号</source>
+        <translation>关联装置编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="841" />
+        <source>有备用卫星对时</source>
+        <translation>有备用卫星对时</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="844" />
+        <source>规约类型</source>
+        <translation>规约类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="847" />
+        <source>双网标志</source>
+        <translation>双网标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="850" />
+        <source>对时类型</source>
+        <translation>对时类型</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="853" />
+        <source>节点地址三</source>
+        <translation>节点地址三</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="856" />
+        <source>网卡三遥信</source>
+        <translation>网卡三遥信</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="859" />
+        <source>服务器连接远动</source>
+        <translation>服务器连接远动</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="862" />
+        <source>双主或主备</source>
+        <translation>双主或主备</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="865" />
+        <source>初始化时间</source>
+        <translation>初始化时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="868" />
+        <source>使用全部时钟</source>
+        <translation>使用全部时钟</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="871" />
+        <source>时钟信息文件</source>
+        <translation>时钟信息文件</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="874" />
+        <source>切换信息文件</source>
+        <translation>切换信息文件</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="877" />
+        <source>主备标志</source>
+        <translation>主备标志</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="880" />
+        <source>主端口在区段序号</source>
+        <translation>主端口在区段序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="883" />
+        <source>从端口在区段序号</source>
+        <translation>从端口在区段序号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="886" />
+        <source>人员编号</source>
+        <translation>人员编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="889" />
+        <source>人员名称</source>
+        <translation>人员名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="892" />
+        <source>用户组编号</source>
+        <translation>用户组编号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="895" />
+        <source>用户权限</source>
+        <translation>用户权限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="901" />
+        <source>工号</source>
+        <translation>工号</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="904" />
+        <source>用户角色</source>
+        <translation>用户角色</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="907" />
+        <source>五防权限</source>
+        <translation>五防权限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="910" />
+        <source>允许操作</source>
+        <translation>允许操作</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="913" />
+        <source>允许监视</source>
+        <translation>允许监视</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="916" />
+        <source>监视权限基值</source>
+        <translation>监视权限基值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="919" />
+        <source>五防权限基值</source>
+        <translation>五防权限基值</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="922" />
+        <source>五防权限扩展</source>
+        <translation>五防权限扩展</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="925" />
+        <source>监视权限扩展</source>
+        <translation>监视权限扩展</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="928" />
+        <source>用户组名称</source>
+        <translation>用户组名称</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="931" />
+        <source>用户组权限</source>
+        <translation>用户组权限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="934" />
+        <source>相同权限</source>
+        <translation>相同权限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="937" />
+        <source>超级用户组</source>
+        <translation>超级用户组</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="940" />
+        <source>组权限</source>
+        <translation>组权限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="942" />
+        <location filename="../src/studio/self_check.cpp" line="615" />
+        <source>未命名字段</source>
+        <translation>未命名字段</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="947" />
+        <location filename="../src/studio/self_check.cpp" line="404" />
+        <location filename="../src/studio/self_check.cpp" line="705" />
+        <location filename="../src/studio/studio_window.cpp" line="159" />
+        <location filename="../src/studio/studio_window.cpp" line="558" />
         <source>厂站</source>
         <translation>厂站</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="520"/>
+        <location filename="../src/studio/column_labels.cpp" line="950" />
+        <location filename="../src/studio/studio_window.cpp" line="571" />
         <source>间隔</source>
         <translation>间隔</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="534"/>
+        <location filename="../src/studio/column_labels.cpp" line="953" />
+        <location filename="../src/studio/studio_window.cpp" line="585" />
         <source>设备</source>
         <translation>设备</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="553"/>
-        <location filename="../src/studio/studio_window.cpp" line="574"/>
+        <location filename="../src/studio/column_labels.cpp" line="956" />
+        <location filename="../src/studio/self_check.cpp" line="727" />
+        <location filename="../src/studio/studio_window.cpp" line="604" />
+        <location filename="../src/studio/studio_window.cpp" line="625" />
         <source>装置</source>
         <translation>装置</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="654"/>
-        <source>当前装置 UNITID=%1</source>
-        <translation>当前装置 UNITID=%1</translation>
+        <location filename="../src/studio/column_labels.cpp" line="971" />
+        <source>遥设</source>
+        <translation>遥设</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="658"/>
+        <location filename="../src/studio/column_labels.cpp" line="980" />
+        <source>节点</source>
+        <translation>节点</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="986" />
+        <source>用户组</source>
+        <translation>用户组</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="989" />
+        <source>标准组权限</source>
+        <translation>标准组权限</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/column_labels.cpp" line="991" />
+        <location filename="../src/studio/self_check.cpp" line="609" />
+        <source>未命名表</source>
+        <translation>未命名表</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_window.cpp" line="709" />
         <source>当前设备未关联装置</source>
         <translation>当前设备未关联装置</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="660"/>
-        <source>当前设备关联装置 UNITID=%1</source>
-        <translation>当前设备关联装置 UNITID=%1</translation>
+        <location filename="../src/studio/studio_window.cpp" line="440" />
+        <source>当前用户 人员编号=%1</source>
+        <translation>当前用户 人员编号=%1</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="663"/>
+        <location filename="../src/studio/studio_window.cpp" line="506" />
+        <location filename="../src/studio/studio_window.cpp" line="901" />
+        <source>一次设备：维护厂站、间隔、设备。表头用中文，数据仍对应原列。</source>
+        <translation>一次设备：维护厂站、间隔、设备。表头用中文，数据仍对应原列。</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_window.cpp" line="525" />
+        <location filename="../src/studio/studio_window.cpp" line="904" />
+        <source>用户维护用户、用户组和标准组权限。口令只显示已设置或未设置。</source>
+        <translation>用户维护用户、用户组和标准组权限。口令只显示已设置或未设置。</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_window.cpp" line="705" />
+        <source>当前装置 %1</source>
+        <translation>当前装置 %1</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_window.cpp" line="711" />
+        <source>当前设备关联装置 %1</source>
+        <translation>当前设备关联装置 %1</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_window.cpp" line="714" />
         <source>当前间隔下的装置，共 %1 个</source>
         <translation>当前间隔下的装置，共 %1 个</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="666"/>
+        <location filename="../src/studio/studio_window.cpp" line="717" />
         <source>当前厂站下的装置，共 %1 个</source>
         <translation>当前厂站下的装置，共 %1 个</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="668"/>
+        <location filename="../src/studio/studio_window.cpp" line="719" />
         <source>未选择装置，显示全部点</source>
         <translation>未选择装置，显示全部点</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="681"/>
+        <location filename="../src/studio/studio_window.cpp" line="732" />
         <source>厂站 %1</source>
         <translation>厂站 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="684"/>
+        <location filename="../src/studio/studio_window.cpp" line="735" />
         <source>间隔 %1</source>
         <translation>间隔 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="687"/>
+        <location filename="../src/studio/studio_window.cpp" line="738" />
         <source>设备 %1</source>
         <translation>设备 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="690"/>
+        <location filename="../src/studio/studio_window.cpp" line="741" />
         <source>装置 %1</source>
         <translation>装置 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="693"/>
+        <location filename="../src/studio/studio_window.cpp" line="744" />
         <source>当前：未选择</source>
         <translation>当前：未选择</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="695"/>
+        <location filename="../src/studio/studio_window.cpp" line="746" />
         <source> / </source>
         <translation> / </translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="695"/>
+        <location filename="../src/studio/studio_window.cpp" line="746" />
         <source>当前：</source>
         <translation>当前：</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_window.cpp" line="697"/>
+        <location filename="../src/studio/studio_window.cpp" line="748" />
         <source>数据来源：</source>
         <translation>数据来源：</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="86"/>
+        <location filename="../src/studio/access_policy.cpp" line="86" />
         <source>一次设备</source>
         <translation>一次设备</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="88"/>
+        <location filename="../src/studio/access_policy.cpp" line="88" />
         <source>四遥点表</source>
         <translation>四遥点表</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="90"/>
-        <location filename="../src/studio/studio_mount.cpp" line="71"/>
+        <location filename="../src/studio/access_policy.cpp" line="90" />
+        <location filename="../src/studio/column_labels.cpp" line="974" />
+        <location filename="../src/studio/studio_mount.cpp" line="71" />
         <source>前置端口</source>
         <translation>前置端口</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="92"/>
+        <location filename="../src/studio/access_policy.cpp" line="92" />
         <source>节点与主备</source>
         <translation>节点与主备</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="94"/>
-        <location filename="../src/studio/studio_mount.cpp" line="68"/>
+        <location filename="../src/studio/access_policy.cpp" line="94" />
+        <location filename="../src/studio/studio_mount.cpp" line="68" />
         <source>报文监视</source>
         <translation>报文监视</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="96"/>
-        <location filename="../src/studio/session_dialog.cpp" line="42"/>
-        <location filename="../src/studio/session_dialog.cpp" line="92"/>
+        <location filename="../src/studio/access_policy.cpp" line="96" />
+        <location filename="../src/studio/column_labels.cpp" line="983" />
+        <location filename="../src/studio/self_check.cpp" line="368" />
+        <location filename="../src/studio/session_dialog.cpp" line="61" />
+        <location filename="../src/studio/session_dialog.cpp" line="116" />
+        <location filename="../src/studio/session_dialog.cpp" line="131" />
         <source>用户</source>
         <translation>用户</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="98"/>
+        <location filename="../src/studio/access_policy.cpp" line="98" />
         <source>权限</source>
         <translation>权限</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="100"/>
-        <location filename="../src/studio/studio_mount.cpp" line="74"/>
+        <location filename="../src/studio/access_policy.cpp" line="100" />
+        <location filename="../src/studio/studio_mount.cpp" line="74" />
         <source>数据库</source>
         <translation>数据库</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="102"/>
-        <location filename="../src/studio/self_check.cpp" line="543"/>
-        <location filename="../src/studio/self_check.cpp" line="773"/>
-        <location filename="../src/studio/studio_mount.cpp" line="77"/>
+        <location filename="../src/studio/access_policy.cpp" line="102" />
+        <location filename="../src/studio/self_check.cpp" line="594" />
+        <location filename="../src/studio/studio_mount.cpp" line="77" />
         <source>数据库维护</source>
         <translation>数据库维护</translation>
     </message>
     <message>
-        <location filename="../src/studio/access_policy.cpp" line="104"/>
-        <location filename="../src/studio/self_check.cpp" line="546"/>
-        <location filename="../src/studio/self_check.cpp" line="774"/>
-        <location filename="../src/studio/studio_mount.cpp" line="80"/>
+        <location filename="../src/studio/access_policy.cpp" line="104" />
+        <location filename="../src/studio/self_check.cpp" line="597" />
+        <location filename="../src/studio/studio_mount.cpp" line="80" />
         <source>实时数据</source>
         <translation>实时数据</translation>
     </message>
     <message>
-        <location filename="../src/studio/module_link.cpp" line="113"/>
-        <source>已包含 arp_model 头文件</source>
-        <translation>已包含 arp_model 头文件</translation>
+        <location filename="../src/studio/module_link.cpp" line="111" />
+        <source>已接入模型</source>
+        <translation>已接入模型</translation>
     </message>
     <message>
-        <location filename="../src/studio/module_link.cpp" line="119"/>
-        <source>已包含 arp_acquire 头文件</source>
-        <translation>已包含 arp_acquire 头文件</translation>
+        <location filename="../src/studio/module_link.cpp" line="113" />
+        <source>已包含模型头文件</source>
+        <translation>已包含模型头文件</translation>
     </message>
     <message>
-        <location filename="../src/studio/module_link.cpp" line="125"/>
-        <source>已包含 arp_standby 头文件</source>
-        <translation>已包含 arp_standby 头文件</translation>
+        <location filename="../src/studio/module_link.cpp" line="117" />
+        <source>已接入采集</source>
+        <translation>已接入采集</translation>
     </message>
     <message>
-        <location filename="../src/studio/module_link.cpp" line="131"/>
-        <source>已包含 arp_db 头文件</source>
-        <translation>已包含 arp_db 头文件</translation>
+        <location filename="../src/studio/module_link.cpp" line="119" />
+        <source>已包含采集头文件</source>
+        <translation>已包含采集头文件</translation>
     </message>
     <message>
-        <location filename="../src/studio/module_link.cpp" line="140"/>
+        <location filename="../src/studio/module_link.cpp" line="123" />
+        <source>已接入主备</source>
+        <translation>已接入主备</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/module_link.cpp" line="125" />
+        <source>已包含主备头文件</source>
+        <translation>已包含主备头文件</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/module_link.cpp" line="129" />
+        <source>已接入数据库</source>
+        <translation>已接入数据库</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/module_link.cpp" line="131" />
+        <source>已包含数据库头文件</source>
+        <translation>已包含数据库头文件</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/module_link.cpp" line="140" />
         <source>；数据仍用内存示例</source>
         <translation>；数据仍用内存示例</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="32"/>
-        <location filename="../src/studio/node_page.cpp" line="125"/>
+        <location filename="../src/studio/node_page.cpp" line="32" />
+        <location filename="../src/studio/node_page.cpp" line="125" />
         <source>只显示主备角色、双网和网卡状态，并可对调主机与备机。节点地址不在本页显示，也不写入。</source>
         <translation>只显示主备角色、双网和网卡状态，并可对调主机与备机。节点地址不在本页显示，也不写入。</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="55"/>
-        <location filename="../src/studio/node_page.cpp" line="128"/>
-        <location filename="../src/studio/node_page.cpp" line="214"/>
+        <location filename="../src/studio/node_page.cpp" line="55" />
+        <location filename="../src/studio/node_page.cpp" line="128" />
+        <location filename="../src/studio/node_page.cpp" line="217" />
         <source>主备对调</source>
         <translation>主备对调</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="63"/>
-        <location filename="../src/studio/node_page.cpp" line="137"/>
+        <location filename="../src/studio/node_page.cpp" line="63" />
+        <location filename="../src/studio/node_page.cpp" line="137" />
         <source>角色</source>
         <translation>角色</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="64"/>
-        <location filename="../src/studio/node_page.cpp" line="140"/>
-        <location filename="../src/studio/node_page.cpp" line="174"/>
+        <location filename="../src/studio/column_labels.cpp" line="217" />
+        <location filename="../src/studio/node_page.cpp" line="64" />
+        <location filename="../src/studio/node_page.cpp" line="140" />
+        <location filename="../src/studio/node_page.cpp" line="177" />
         <source>双网</source>
         <translation>双网</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="65"/>
-        <location filename="../src/studio/node_page.cpp" line="143"/>
+        <location filename="../src/studio/node_page.cpp" line="65" />
+        <location filename="../src/studio/node_page.cpp" line="143" />
         <source>网卡1</source>
         <translation>网卡1</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="66"/>
-        <location filename="../src/studio/node_page.cpp" line="146"/>
+        <location filename="../src/studio/node_page.cpp" line="66" />
+        <location filename="../src/studio/node_page.cpp" line="146" />
         <source>网卡2</source>
         <translation>网卡2</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="155"/>
-        <location filename="../src/studio/node_page.cpp" line="156"/>
-        <location filename="../src/studio/node_page.cpp" line="157"/>
-        <location filename="../src/studio/node_page.cpp" line="158"/>
+        <location filename="../src/studio/node_page.cpp" line="158" />
+        <location filename="../src/studio/node_page.cpp" line="159" />
+        <location filename="../src/studio/node_page.cpp" line="160" />
+        <location filename="../src/studio/node_page.cpp" line="161" />
         <source>未选择</source>
         <translation>未选择</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="167"/>
+        <location filename="../src/studio/node_page.cpp" line="170" />
         <source>主机</source>
         <translation>主机</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="169"/>
+        <location filename="../src/studio/node_page.cpp" line="172" />
         <source>备机</source>
         <translation>备机</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="176"/>
+        <location filename="../src/studio/node_page.cpp" line="179" />
         <source>单网</source>
         <translation>单网</translation>
     </message>
     <message>
-        <location filename="../src/studio/node_page.cpp" line="216"/>
-        <location filename="../src/studio/record_dialog.cpp" line="170"/>
-        <location filename="../src/studio/record_dialog.cpp" line="253"/>
-        <location filename="../src/studio/studio_window.cpp" line="333"/>
-        <location filename="../src/studio/table_page.cpp" line="212"/>
-        <location filename="../src/studio/table_page.cpp" line="226"/>
-        <location filename="../src/studio/table_page.cpp" line="240"/>
-        <location filename="../src/studio/table_page.cpp" line="254"/>
-        <location filename="../src/studio/table_page.cpp" line="264"/>
-        <location filename="../src/studio/table_page.cpp" line="283"/>
+        <location filename="../src/studio/login_demo.cpp" line="87" />
+        <location filename="../src/studio/node_page.cpp" line="219" />
+        <location filename="../src/studio/record_dialog.cpp" line="173" />
+        <location filename="../src/studio/record_dialog.cpp" line="282" />
+        <location filename="../src/studio/studio_window.cpp" line="384" />
+        <location filename="../src/studio/table_page.cpp" line="216" />
+        <location filename="../src/studio/table_page.cpp" line="230" />
+        <location filename="../src/studio/table_page.cpp" line="244" />
+        <location filename="../src/studio/table_page.cpp" line="258" />
+        <location filename="../src/studio/table_page.cpp" line="268" />
+        <location filename="../src/studio/table_page.cpp" line="287" />
         <source>确定</source>
         <translation>确定</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="87"/>
+        <location filename="../src/studio/record_dialog.cpp" line="90" />
+        <location filename="../src/studio/record_dialog.cpp" line="254" />
         <source>新增 %1</source>
         <translation>新增 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="87"/>
+        <location filename="../src/studio/record_dialog.cpp" line="90" />
+        <location filename="../src/studio/record_dialog.cpp" line="254" />
         <source>修改 %1</source>
         <translation>修改 %1</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="114"/>
+        <location filename="../src/studio/record_dialog.cpp" line="117" />
         <source>留空则不修改，不回显原值</source>
         <translation>留空则不修改，不回显原值</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="116"/>
+        <location filename="../src/studio/record_dialog.cpp" line="119" />
         <source>清除口令</source>
         <translation>清除口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="127"/>
+        <location filename="../src/studio/record_dialog.cpp" line="130" />
         <source>不写入地址</source>
         <translation>不写入地址</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="171"/>
-        <location filename="../src/studio/session_dialog.cpp" line="48"/>
-        <location filename="../src/studio/session_dialog.cpp" line="84"/>
-        <location filename="../src/studio/table_page.cpp" line="273"/>
+        <location filename="../src/studio/record_dialog.cpp" line="162" />
+        <location filename="../src/studio/record_dialog.cpp" line="270" />
+        <source>日期时间</source>
+        <translation>日期时间</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/record_dialog.cpp" line="174" />
+        <location filename="../src/studio/session_dialog.cpp" line="69" />
+        <location filename="../src/studio/session_dialog.cpp" line="71" />
+        <location filename="../src/studio/session_dialog.cpp" line="108" />
+        <location filename="../src/studio/table_page.cpp" line="277" />
         <source>取消</source>
         <translation>取消</translation>
     </message>
     <message>
-        <location filename="../src/studio/record_dialog.cpp" line="251"/>
-        <location filename="../src/studio/table_page.cpp" line="210"/>
-        <location filename="../src/studio/table_page.cpp" line="238"/>
+        <location filename="../src/studio/record_dialog.cpp" line="280" />
+        <location filename="../src/studio/table_page.cpp" line="214" />
+        <location filename="../src/studio/table_page.cpp" line="242" />
         <source>无法保存</source>
         <translation>无法保存</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="114"/>
+        <location filename="../src/studio/self_check.cpp" line="118" />
         <source>无法读取列定义</source>
         <translation>无法读取列定义</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="136"/>
+        <location filename="../src/studio/self_check.cpp" line="140" />
         <source>列定义无法解析</source>
         <translation>列定义无法解析</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="174"/>
+        <location filename="../src/studio/self_check.cpp" line="178" />
         <source>结构文件缺少表 </source>
         <translation>结构文件缺少表 </translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="177"/>
+        <location filename="../src/studio/self_check.cpp" line="181" />
         <source> 列数不一致</source>
         <translation> 列数不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="184"/>
+        <location filename="../src/studio/self_check.cpp" line="188" />
         <source> 与结构文件不一致</source>
         <translation> 与结构文件不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="189"/>
+        <location filename="../src/studio/self_check.cpp" line="193" />
         <source> 默认值不一致</source>
         <translation> 默认值不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="192"/>
+        <location filename="../src/studio/self_check.cpp" line="196" />
         <source> 多出了默认值</source>
         <translation> 多出了默认值</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="300"/>
+        <location filename="../src/studio/self_check.cpp" line="258" />
+        <location filename="../src/studio/self_check.cpp" line="271" />
+        <location filename="../src/studio/self_check.cpp" line="610" />
+        <location filename="../src/studio/self_check.cpp" line="616" />
+        <location filename="../src/studio/self_check.cpp" line="650" />
+        <location filename="../src/studio/self_check.cpp" line="658" />
+        <source>表头仍显示列名</source>
+        <translation>表头仍显示列名</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="325" />
         <source>没有的人</source>
         <translation>没有的人</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="301"/>
+        <location filename="../src/studio/self_check.cpp" line="326" />
         <source>不存在的用户登录成功</source>
         <translation>不存在的用户登录成功</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="304"/>
+        <location filename="../src/studio/self_check.cpp" line="329" />
         <source>未设置口令却接受了输入</source>
         <translation>未设置口令却接受了输入</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="312"/>
+        <location filename="../src/studio/self_check.cpp" line="337" />
         <source>缺少登录</source>
         <translation>缺少登录</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="320"/>
+        <location filename="../src/studio/self_check.cpp" line="345" />
         <source>登录框回显了口令</source>
         <translation>登录框回显了口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="333"/>
+        <location filename="../src/studio/self_check.cpp" line="354" />
+        <source>登录用户不完整</source>
+        <translation>登录用户不完整</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="361" />
+        <location filename="../src/studio/self_check.cpp" line="371" />
+        <source>登录框裁切了字段</source>
+        <translation>登录框裁切了字段</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="383" />
         <source>维护用户看不到全部菜单</source>
         <translation>维护用户看不到全部菜单</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="340"/>
+        <location filename="../src/studio/self_check.cpp" line="390" />
         <source>维护用户的菜单结果不对</source>
         <translation>维护用户的菜单结果不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="345"/>
+        <location filename="../src/studio/self_check.cpp" line="395" />
         <source>没有写明对象级权限缺口</source>
         <translation>没有写明对象级权限缺口</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="355"/>
+        <location filename="../src/studio/self_check.cpp" line="406" />
         <source>菜单隔离按对象过滤了厂站树</source>
         <translation>菜单隔离按对象过滤了厂站树</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="361"/>
+        <location filename="../src/studio/self_check.cpp" line="412" />
         <source>监视用户看到了不该进入的菜单</source>
         <translation>监视用户看到了不该进入的菜单</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="365"/>
+        <location filename="../src/studio/self_check.cpp" line="416" />
         <source>监视用户缺少监视菜单</source>
         <translation>监视用户缺少监视菜单</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="372"/>
+        <location filename="../src/studio/self_check.cpp" line="423" />
         <source>只读用户仍可修改</source>
         <translation>只读用户仍可修改</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="377"/>
+        <location filename="../src/studio/self_check.cpp" line="428" />
         <source>监视用户的菜单结果不对</source>
         <translation>监视用户的菜单结果不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="389"/>
-        <source>标准组没有按 STDUSERGROUPAUTHORITY 隔离菜单</source>
-        <translation>标准组没有按 STDUSERGROUPAUTHORITY 隔离菜单</translation>
+        <location filename="../src/studio/self_check.cpp" line="440" />
+        <source>标准组没有按标准组权限隔离菜单</source>
+        <translation>标准组没有按标准组权限隔离菜单</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="392"/>
+        <location filename="../src/studio/self_check.cpp" line="491" />
+        <source>不应读取告警方案表</source>
+        <translation>不应读取告警方案表</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="549" />
+        <source>未使用融合风格</source>
+        <translation>未使用融合风格</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="566" />
+        <source>大表不应使用旧式表格</source>
+        <translation>大表不应使用旧式表格</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="569" />
+        <source>缺少表格视图</source>
+        <translation>缺少表格视图</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="605" />
+        <source>厂站表列数不对</source>
+        <translation>厂站表列数不对</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="632" />
+        <location filename="../src/studio/self_check.cpp" line="636" />
+        <location filename="../src/studio/self_check.cpp" line="641" />
+        <source>表头没有绑定原列</source>
+        <translation>表头没有绑定原列</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="674" />
+        <source>口令未显示为未设置</source>
+        <translation>口令未显示为未设置</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="785" />
+        <source>口令未显示为已设置</source>
+        <translation>口令未显示为已设置</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="882" />
+        <location filename="../src/studio/self_check.cpp" line="897" />
+        <source>中文界面没有保持运行画面边界</source>
+        <translation>中文界面没有保持运行画面边界</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="886" />
+        <location filename="../src/studio/self_check.cpp" line="890" />
+        <source>英文界面没有切换运行画面边界</source>
+        <translation>英文界面没有切换运行画面边界</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="443" />
         <source>标准组不能维护前置端口</source>
         <translation>标准组不能维护前置端口</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="397"/>
+        <location filename="../src/studio/self_check.cpp" line="448" />
         <source>标准组的菜单结果不对</source>
         <translation>标准组的菜单结果不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="404"/>
+        <location filename="../src/studio/self_check.cpp" line="455" />
         <source>维护用户不能修改</source>
         <translation>维护用户不能修改</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="435"/>
+        <location filename="../src/studio/self_check.cpp" line="486" />
         <source>示例数据没有打开</source>
         <translation>示例数据没有打开</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="440"/>
-        <source>不应读取 ALARMSCHEME</source>
-        <translation>不应读取 ALARMSCHEME</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="447"/>
+        <location filename="../src/studio/self_check.cpp" line="498" />
         <source> 含有地址</source>
         <translation> 含有地址</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="454"/>
+        <location filename="../src/studio/self_check.cpp" line="505" />
         <source>示例里写了站名</source>
         <translation>示例里写了站名</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="458"/>
+        <location filename="../src/studio/self_check.cpp" line="509" />
         <source>示例里写了口令</source>
         <translation>示例里写了口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="470"/>
+        <location filename="../src/studio/self_check.cpp" line="521" />
         <source>标准组权限没有落到已有列</source>
         <translation>标准组权限没有落到已有列</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="475"/>
+        <location filename="../src/studio/self_check.cpp" line="526" />
         <source>示例里写了节点地址</source>
         <translation>示例里写了节点地址</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="491"/>
+        <location filename="../src/studio/self_check.cpp" line="542" />
         <source>没有界面风格</source>
         <translation>没有界面风格</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="498"/>
-        <source>未使用 Fusion</source>
-        <translation>未使用 Fusion</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="502"/>
+        <location filename="../src/studio/self_check.cpp" line="553" />
         <source>字体或字号不统一</source>
         <translation>字体或字号不统一</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="507"/>
+        <location filename="../src/studio/self_check.cpp" line="558" />
         <source>样式表缺少语义色</source>
         <translation>样式表缺少语义色</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="512"/>
+        <location filename="../src/studio/self_check.cpp" line="563" />
         <source>页面数量不对</source>
         <translation>页面数量不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="515"/>
-        <source>大表不应使用 QTableWidget</source>
-        <translation>大表不应使用 QTableWidget</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="518"/>
-        <source>缺少 QTableView</source>
-        <translation>缺少 QTableView</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="538"/>
+        <location filename="../src/studio/self_check.cpp" line="589" />
         <source>页面没有组装完整</source>
         <translation>页面没有组装完整</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="541"/>
+        <location filename="../src/studio/self_check.cpp" line="592" />
         <source>端口编辑器不完整</source>
         <translation>端口编辑器不完整</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="544"/>
+        <location filename="../src/studio/self_check.cpp" line="595" />
         <source>数据库维护的中文标签缺失</source>
         <translation>数据库维护的中文标签缺失</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="547"/>
-        <location filename="../src/studio/self_check.cpp" line="775"/>
+        <location filename="../src/studio/self_check.cpp" line="598" />
+        <location filename="../src/studio/self_check.cpp" line="904" />
         <source>实时数据的中文标签缺失</source>
         <translation>实时数据的中文标签缺失</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="551"/>
-        <location filename="../src/studio/self_check.cpp" line="708"/>
-        <location filename="../src/studio/self_check.cpp" line="720"/>
+        <location filename="../src/studio/self_check.cpp" line="602" />
+        <location filename="../src/studio/self_check.cpp" line="821" />
+        <location filename="../src/studio/self_check.cpp" line="833" />
         <source>出现了不允许的操作</source>
         <translation>出现了不允许的操作</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="554"/>
-        <source>CFGSITE 列数不对</source>
-        <translation>CFGSITE 列数不对</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="558"/>
-        <source>字段名与列名不一致</source>
-        <translation>字段名与列名不一致</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="561"/>
+        <location filename="../src/studio/self_check.cpp" line="661" />
         <source>四遥列数不对</source>
         <translation>四遥列数不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="564"/>
+        <location filename="../src/studio/self_check.cpp" line="664" />
         <source>节点列数不对</source>
         <translation>节点列数不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="569"/>
+        <location filename="../src/studio/self_check.cpp" line="669" />
         <source>节点页显示了地址列</source>
         <translation>节点页显示了地址列</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="574"/>
-        <source>PASSWORD 未显示为未设置</source>
-        <translation>PASSWORD 未显示为未设置</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="581"/>
+        <location filename="../src/studio/self_check.cpp" line="682" />
         <source>标准权限表不对</source>
         <translation>标准权限表不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="592"/>
+        <location filename="../src/studio/self_check.cpp" line="693" />
         <source>缺少正常、告警、检修图例</source>
         <translation>缺少正常、告警、检修图例</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="597"/>
+        <location filename="../src/studio/self_check.cpp" line="698" />
         <source>告警色不一致</source>
         <translation>告警色不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="602"/>
+        <location filename="../src/studio/self_check.cpp" line="703" />
         <source>缺少厂站树</source>
         <translation>缺少厂站树</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="607"/>
+        <location filename="../src/studio/self_check.cpp" line="709" />
         <source>树里没有厂站</source>
         <translation>树里没有厂站</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="613"/>
+        <location filename="../src/studio/self_check.cpp" line="715" />
         <source>设备表没有示例</source>
         <translation>设备表没有示例</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="621"/>
+        <location filename="../src/studio/self_check.cpp" line="723" />
         <source>设备状态颜色不一致</source>
         <translation>设备状态颜色不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="627"/>
+        <location filename="../src/studio/self_check.cpp" line="730" />
         <source>树里没有装置</source>
         <translation>树里没有装置</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="632"/>
+        <location filename="../src/studio/self_check.cpp" line="735" />
         <source>四遥没有按当前装置过滤</source>
         <translation>四遥没有按当前装置过滤</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="639"/>
+        <location filename="../src/studio/self_check.cpp" line="742" />
         <source>缺少主备对调</source>
         <translation>缺少主备对调</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="645"/>
+        <location filename="../src/studio/self_check.cpp" line="748" />
         <source>主备角色没有对调</source>
         <translation>主备角色没有对调</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="648"/>
+        <location filename="../src/studio/self_check.cpp" line="751" />
         <source>对调角色时写入了地址</source>
         <translation>对调角色时写入了地址</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="658"/>
+        <location filename="../src/studio/self_check.cpp" line="761" />
         <source>口令编辑框回显了原值</source>
         <translation>口令编辑框回显了原值</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="667"/>
+        <location filename="../src/studio/self_check.cpp" line="770" />
         <source>保存后仍回显口令</source>
         <translation>保存后仍回显口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="672"/>
+        <location filename="../src/studio/self_check.cpp" line="775" />
         <source>口令被写入记录</source>
         <translation>口令被写入记录</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="679"/>
+        <location filename="../src/studio/self_check.cpp" line="782" />
         <source>口令标记不正确</source>
         <translation>口令标记不正确</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="682"/>
-        <source>PASSWORD 未显示为已设置</source>
-        <translation>PASSWORD 未显示为已设置</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="685"/>
+        <location filename="../src/studio/self_check.cpp" line="788" />
         <source>内存里保留了口令</source>
         <translation>内存里保留了口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="690"/>
+        <location filename="../src/studio/self_check.cpp" line="793" />
         <source>空口令通过了已设置用户</source>
         <translation>空口令通过了已设置用户</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="697"/>
+        <location filename="../src/studio/self_check.cpp" line="800" />
         <source>登录输入被写入记录</source>
         <translation>登录输入被写入记录</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="704"/>
+        <location filename="../src/studio/self_check.cpp" line="809" />
+        <source>口令写入了设置</source>
+        <translation>口令写入了设置</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="817" />
         <source>数据库挂载点接受口令输入</source>
         <translation>数据库挂载点接受口令输入</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="714"/>
-        <location filename="../src/studio/self_check.cpp" line="726"/>
+        <location filename="../src/studio/self_check.cpp" line="827" />
+        <location filename="../src/studio/self_check.cpp" line="839" />
         <source>发送</source>
         <translation>发送</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="714"/>
-        <location filename="../src/studio/self_check.cpp" line="726"/>
+        <location filename="../src/studio/self_check.cpp" line="827" />
+        <location filename="../src/studio/self_check.cpp" line="839" />
         <source>构造</source>
         <translation>构造</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="714"/>
+        <location filename="../src/studio/self_check.cpp" line="827" />
         <source>组帧</source>
         <translation>组帧</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="715"/>
+        <location filename="../src/studio/self_check.cpp" line="828" />
         <source>下发</source>
         <translation>下发</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="715"/>
-        <location filename="../src/studio/self_check.cpp" line="726"/>
+        <location filename="../src/studio/self_check.cpp" line="828" />
+        <location filename="../src/studio/self_check.cpp" line="839" />
         <source>运行画面</source>
         <translation>运行画面</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="716"/>
-        <location filename="../src/studio/self_check.cpp" line="727"/>
+        <location filename="../src/studio/self_check.cpp" line="829" />
+        <location filename="../src/studio/self_check.cpp" line="840" />
         <source>组态保存</source>
         <translation>组态保存</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="716"/>
-        <location filename="../src/studio/self_check.cpp" line="727"/>
+        <location filename="../src/studio/self_check.cpp" line="829" />
+        <location filename="../src/studio/self_check.cpp" line="840" />
         <source>主备库同步</source>
         <translation>主备库同步</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="717"/>
-        <location filename="../src/studio/self_check.cpp" line="728"/>
+        <location filename="../src/studio/self_check.cpp" line="830" />
+        <location filename="../src/studio/self_check.cpp" line="841" />
         <source>导入</source>
         <translation>导入</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="717"/>
-        <location filename="../src/studio/self_check.cpp" line="728"/>
+        <location filename="../src/studio/self_check.cpp" line="830" />
+        <location filename="../src/studio/self_check.cpp" line="841" />
         <source>导出</source>
         <translation>导出</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="718"/>
-        <location filename="../src/studio/self_check.cpp" line="729"/>
+        <location filename="../src/studio/self_check.cpp" line="831" />
+        <location filename="../src/studio/self_check.cpp" line="842" />
         <source>升级</source>
         <translation>升级</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="718"/>
-        <location filename="../src/studio/self_check.cpp" line="729"/>
+        <location filename="../src/studio/self_check.cpp" line="831" />
+        <location filename="../src/studio/self_check.cpp" line="842" />
         <source>备份</source>
         <translation>备份</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="719"/>
-        <location filename="../src/studio/self_check.cpp" line="730"/>
+        <location filename="../src/studio/self_check.cpp" line="832" />
+        <location filename="../src/studio/self_check.cpp" line="843" />
         <source>清理</source>
         <translation>清理</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="731"/>
+        <location filename="../src/studio/self_check.cpp" line="844" />
         <source>菜单里出现了不允许的操作</source>
         <translation>菜单里出现了不允许的操作</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="740"/>
+        <location filename="../src/studio/self_check.cpp" line="853" />
         <source>样式散落在窗体上</source>
         <translation>样式散落在窗体上</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="745"/>
+        <location filename="../src/studio/self_check.cpp" line="858" />
         <source>分割比例不对</source>
         <translation>分割比例不对</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="747"/>
+        <location filename="../src/studio/self_check.cpp" line="873" />
+        <source>停靠把页面裁切了</source>
+        <translation>停靠把页面裁切了</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/self_check.cpp" line="875" />
         <source>内存</source>
         <translation>内存</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="748"/>
+        <location filename="../src/studio/self_check.cpp" line="876" />
         <source>没有标明内存示例</source>
         <translation>没有标明内存示例</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="751"/>
-        <location filename="../src/studio/self_check.cpp" line="771"/>
-        <location filename="../src/studio/studio_window.cpp" line="93"/>
-        <location filename="../src/studio/studio_window.cpp" line="768"/>
+        <location filename="../src/studio/self_check.cpp" line="881" />
+        <location filename="../src/studio/self_check.cpp" line="901" />
+        <location filename="../src/studio/studio_window.cpp" line="99" />
+        <location filename="../src/studio/studio_window.cpp" line="819" />
         <source>运行画面不在本模块</source>
         <translation>运行画面不在本模块</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="753"/>
-        <location filename="../src/studio/self_check.cpp" line="768"/>
-        <source>zh_CN 目录没有翻译运行画面边界</source>
-        <translation>zh_CN 目录没有翻译运行画面边界</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="757"/>
-        <location filename="../src/studio/self_check.cpp" line="761"/>
-        <source>en_US 没有恢复英文边界</source>
-        <translation>en_US 没有恢复英文边界</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/self_check.cpp" line="765"/>
+        <location filename="../src/studio/self_check.cpp" line="894" />
         <source>语言没有写入设置</source>
         <translation>语言没有写入设置</translation>
     </message>
     <message>
-        <location filename="../src/studio/self_check.cpp" line="800"/>
+        <location filename="../src/studio/self_check.cpp" line="929" />
         <source>缺少导航</source>
         <translation>缺少导航</translation>
     </message>
     <message>
-        <location filename="../src/studio/session_dialog.cpp" line="24"/>
-        <location filename="../src/studio/session_dialog.cpp" line="46"/>
-        <location filename="../src/studio/session_dialog.cpp" line="73"/>
-        <location filename="../src/studio/session_dialog.cpp" line="80"/>
-        <location filename="../src/studio/studio_window.cpp" line="105"/>
-        <location filename="../src/studio/studio_window.cpp" line="158"/>
-        <location filename="../src/studio/studio_window.cpp" line="331"/>
-        <location filename="../src/studio/studio_window.cpp" line="779"/>
-        <location filename="../src/studio/studio_window.cpp" line="815"/>
+        <location filename="../src/studio/login_demo.cpp" line="28" />
+        <location filename="../src/studio/login_demo.cpp" line="36" />
+        <location filename="../src/studio/login_demo.cpp" line="44" />
+        <location filename="../src/studio/login_demo.cpp" line="85" />
+        <location filename="../src/studio/self_check.cpp" line="353" />
+        <location filename="../src/studio/session_auth.cpp" line="87" />
+        <location filename="../src/studio/session_dialog.cpp" line="26" />
+        <location filename="../src/studio/session_dialog.cpp" line="65" />
+        <location filename="../src/studio/session_dialog.cpp" line="67" />
+        <location filename="../src/studio/session_dialog.cpp" line="97" />
+        <location filename="../src/studio/session_dialog.cpp" line="104" />
+        <location filename="../src/studio/studio_window.cpp" line="111" />
+        <location filename="../src/studio/studio_window.cpp" line="206" />
+        <location filename="../src/studio/studio_window.cpp" line="382" />
+        <location filename="../src/studio/studio_window.cpp" line="830" />
+        <location filename="../src/studio/studio_window.cpp" line="866" />
         <source>登录</source>
         <translation>登录</translation>
     </message>
     <message>
-        <location filename="../src/studio/session_dialog.cpp" line="27"/>
-        <location filename="../src/studio/session_dialog.cpp" line="76"/>
+        <location filename="../src/studio/session_dialog.cpp" line="29" />
+        <location filename="../src/studio/session_dialog.cpp" line="100" />
+        <location filename="../src/studio/session_dialog.cpp" line="135" />
         <source>未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。</source>
         <translation>未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。</translation>
     </message>
     <message>
-        <location filename="../src/studio/session_dialog.cpp" line="43"/>
-        <location filename="../src/studio/session_dialog.cpp" line="95"/>
-        <source>口令状态</source>
-        <translation>口令状态</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/session_dialog.cpp" line="44"/>
-        <location filename="../src/studio/session_dialog.cpp" line="98"/>
+        <location filename="../src/studio/column_labels.cpp" line="898" />
+        <location filename="../src/studio/self_check.cpp" line="369" />
+        <location filename="../src/studio/session_dialog.cpp" line="62" />
+        <location filename="../src/studio/session_dialog.cpp" line="122" />
+        <location filename="../src/studio/session_dialog.cpp" line="132" />
         <source>口令</source>
         <translation>口令</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="29"/>
-        <location filename="../src/studio/store.cpp" line="43"/>
-        <location filename="../src/studio/store.cpp" line="54"/>
+        <location filename="../src/studio/store.cpp" line="30" />
+        <location filename="../src/studio/store.cpp" line="44" />
+        <location filename="../src/studio/store.cpp" line="55" />
         <source>内存示例</source>
         <translation>内存示例</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="157"/>
+        <location filename="../src/studio/store.cpp" line="158" />
         <source>未知表</source>
         <translation>未知表</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="163"/>
+        <location filename="../src/studio/store.cpp" line="164" />
         <source>字段数量与列不一致</source>
         <translation>字段数量与列不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="175"/>
-        <location filename="../src/studio/store.cpp" line="210"/>
+        <location filename="../src/studio/store.cpp" line="176" />
+        <location filename="../src/studio/store.cpp" line="211" />
         <source>字段 %1 不能为空</source>
         <translation>字段 %1 不能为空</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="184"/>
+        <location filename="../src/studio/store.cpp" line="185" />
         <source>字段 %1 不是数字</source>
         <translation>字段 %1 不是数字</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="193"/>
+        <location filename="../src/studio/store.cpp" line="194" />
         <source>字段 %1 不是整数</source>
         <translation>字段 %1 不是整数</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="203"/>
-        <source>字段 %1 的日期格式应为 YYYY-MM-DD HH:MM:SS</source>
-        <translation>字段 %1 的日期格式应为 YYYY-MM-DD HH:MM:SS</translation>
+        <location filename="../src/studio/store.cpp" line="204" />
+        <source>字段 %1 的日期格式不正确</source>
+        <translation>字段 %1 的日期格式不正确</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="216"/>
+        <location filename="../src/studio/store.cpp" line="217" />
         <source>字段 %1 超出长度 %2</source>
         <translation>字段 %1 超出长度 %2</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="232"/>
+        <location filename="../src/studio/store.cpp" line="233" />
         <source>主键 %1 的值已存在</source>
         <translation>主键 %1 的值已存在</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="256"/>
-        <location filename="../src/studio/store.cpp" line="287"/>
+        <location filename="../src/studio/store.cpp" line="257" />
+        <location filename="../src/studio/store.cpp" line="288" />
         <source>记录不存在</source>
         <translation>记录不存在</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="325"/>
+        <location filename="../src/studio/store.cpp" line="326" />
         <source>该记录仍被其他记录引用，不能删除。</source>
         <translation>该记录仍被其他记录引用，不能删除。</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="345"/>
+        <location filename="../src/studio/store.cpp" line="346" />
         <source>示例记录与 %1 的列不一致</source>
         <translation>示例记录与 %1 的列不一致</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="355"/>
+        <location filename="../src/studio/store.cpp" line="356" />
         <source>示例主键重复</source>
         <translation>示例主键重复</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="369"/>
+        <location filename="../src/studio/store.cpp" line="370" />
         <source>示例字段 %1 不是数字</source>
         <translation>示例字段 %1 不是数字</translation>
     </message>
     <message>
-        <location filename="../src/studio/store.cpp" line="431"/>
+        <location filename="../src/studio/store.cpp" line="432" />
         <source>请先选择节点</source>
         <translation>请先选择节点</translation>
     </message>
     <message>
-        <location filename="../src/studio/studio_mount.cpp" line="69"/>
-        <source>挂自 arp_proto_page。本壳不实现报文监视。</source>
-        <translation>挂自 arp_proto_page。本壳不实现报文监视。</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/studio_mount.cpp" line="72"/>
-        <source>挂自 arp_commcfg。本壳不实现前置端口页。</source>
-        <translation>挂自 arp_commcfg。本壳不实现前置端口页。</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/studio_mount.cpp" line="75"/>
-        <source>挂自 arp_dbcfg。本壳不实现数据库页。</source>
-        <translation>挂自 arp_dbcfg。本壳不实现数据库页。</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/studio_mount.cpp" line="78"/>
-        <source>挂自 arp_dbmaint。本壳不实现导入、导出、升级、备份或清理。</source>
-        <translation>挂自 arp_dbmaint。本壳不实现导入、导出、升级、备份或清理。</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/studio_mount.cpp" line="81"/>
-        <source>挂自 arp_realtime。本壳不实现六个页签。</source>
-        <translation>挂自 arp_realtime。本壳不实现六个页签。</translation>
-    </message>
-    <message>
-        <location filename="../src/studio/table_page.cpp" line="41"/>
-        <location filename="../src/studio/table_page.cpp" line="120"/>
+        <location filename="../src/studio/table_page.cpp" line="42" />
+        <location filename="../src/studio/table_page.cpp" line="121" />
         <source>新增</source>
         <translation>新增</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="42"/>
-        <location filename="../src/studio/table_page.cpp" line="123"/>
-        <location filename="../src/studio/table_page.cpp" line="224"/>
+        <location filename="../src/studio/table_page.cpp" line="43" />
+        <location filename="../src/studio/table_page.cpp" line="124" />
+        <location filename="../src/studio/table_page.cpp" line="228" />
         <source>修改</source>
         <translation>修改</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="43"/>
-        <location filename="../src/studio/table_page.cpp" line="126"/>
-        <location filename="../src/studio/table_page.cpp" line="252"/>
-        <location filename="../src/studio/table_page.cpp" line="272"/>
+        <location filename="../src/studio/table_page.cpp" line="44" />
+        <location filename="../src/studio/table_page.cpp" line="127" />
+        <location filename="../src/studio/table_page.cpp" line="256" />
+        <location filename="../src/studio/table_page.cpp" line="276" />
         <source>删除</source>
         <translation>删除</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="132"/>
+        <location filename="../src/studio/table_page.cpp" line="136" />
         <source>共 %1 条</source>
         <translation>共 %1 条</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="225"/>
-        <location filename="../src/studio/table_page.cpp" line="253"/>
+        <location filename="../src/studio/table_page.cpp" line="229" />
+        <location filename="../src/studio/table_page.cpp" line="257" />
         <source>请先选择记录</source>
         <translation>请先选择记录</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="262"/>
-        <location filename="../src/studio/table_page.cpp" line="281"/>
+        <location filename="../src/studio/table_page.cpp" line="266" />
+        <location filename="../src/studio/table_page.cpp" line="285" />
         <source>不能删除</source>
         <translation>不能删除</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="270"/>
+        <location filename="../src/studio/table_page.cpp" line="274" />
         <source>确认删除</source>
         <translation>确认删除</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="271"/>
+        <location filename="../src/studio/table_page.cpp" line="275" />
         <source>确定删除这条记录？</source>
         <translation>确定删除这条记录？</translation>
     </message>
     <message>
-        <location filename="../src/studio/table_page.cpp" line="291"/>
+        <location filename="../src/studio/table_page.cpp" line="295" />
         <source>没有可保存的内容</source>
         <translation>没有可保存的内容</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_mount.cpp" line="69" />
+        <source>报文监视由外部页面提供。本壳不实现报文监视。</source>
+        <translation>报文监视由外部页面提供。本壳不实现报文监视。</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_mount.cpp" line="72" />
+        <source>前置端口由外部页面提供。本壳不实现前置端口页。</source>
+        <translation>前置端口由外部页面提供。本壳不实现前置端口页。</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_mount.cpp" line="75" />
+        <source>连库由外部页面提供。本壳不实现数据库页。</source>
+        <translation>连库由外部页面提供。本壳不实现数据库页。</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_mount.cpp" line="78" />
+        <source>数据库维护由外部页面提供。本壳不实现导入、导出、升级、备份或清理。</source>
+        <translation>数据库维护由外部页面提供。本壳不实现导入、导出、升级、备份或清理。</translation>
+    </message>
+    <message>
+        <location filename="../src/studio/studio_mount.cpp" line="81" />
+        <source>实时数据由外部页面提供。本壳不实现六个页签。</source>
+        <translation>实时数据由外部页面提供。本壳不实现六个页签。</translation>
     </message>
 </context>
 </TS>

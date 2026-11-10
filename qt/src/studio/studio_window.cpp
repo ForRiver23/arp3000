@@ -101,11 +101,13 @@ StudioWindow::StudioWindow(QWidget* parent)
     QWidget* heading = new QWidget(this);
     QVBoxLayout* headingLayout = new QVBoxLayout(heading);
     StudioStyle::polish(headingLayout);
+    headingLayout->setContentsMargins(2, 2, 2, 0);
     headingLayout->addWidget(title);
     headingLayout->addWidget(boundary);
     QWidget* sessionRow = new QWidget(heading);
     QHBoxLayout* sessionLayout = new QHBoxLayout(sessionRow);
     StudioStyle::polish(sessionLayout);
+    sessionLayout->setContentsMargins(0, 0, 0, 0);
     m_session = new QLabel(StudioUi::tr("未登录"), sessionRow);
     m_session->setObjectName(QString::fromLatin1("session.user"));
     QPushButton* loginButton = new QPushButton(StudioUi::tr("登录"), sessionRow);
@@ -138,6 +140,8 @@ StudioWindow::StudioWindow(QWidget* parent)
     QWidget* treePane = new QWidget(this);
     QVBoxLayout* treeLayout = new QVBoxLayout(treePane);
     StudioStyle::polish(treeLayout);
+    treePane->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+    m_tree->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     QLabel* treeCaption = new QLabel(StudioUi::tr("厂站 / 间隔 / 设备 / 装置"), treePane);
     treeCaption->setObjectName(QString::fromLatin1("tree.caption"));
     treeCaption->setWordWrap(true);
@@ -151,6 +155,9 @@ StudioWindow::StudioWindow(QWidget* parent)
     QWidget* right = new QWidget(this);
     QVBoxLayout* rightLayout = new QVBoxLayout(right);
     StudioStyle::polish(rightLayout);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    right->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_stack->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     rightLayout->addWidget(heading);
     rightLayout->addWidget(m_stack, 1);
 
@@ -171,8 +178,10 @@ StudioWindow::StudioWindow(QWidget* parent)
     m_splitter->addWidget(treePane);
     m_splitter->addWidget(right);
     m_splitter->setStretchFactor(0, 1);
-    m_splitter->setStretchFactor(1, 3);
+    m_splitter->setStretchFactor(1, 4);
     m_splitter->setChildrenCollapsible(false);
+    m_splitter->setHandleWidth(4);
+    m_splitter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_splitter->setMinimumWidth(treeMin + pageMin);
     m_splitter->setMinimumHeight(pageMinHeight);
 
@@ -183,6 +192,7 @@ StudioWindow::StudioWindow(QWidget* parent)
     shellScroll->setAlignment(Qt::AlignLeft | Qt::AlignTop);
     shellScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     shellScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    shellScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     shellScroll->setWidget(m_splitter);
     setCentralWidget(shellScroll);
 
@@ -237,7 +247,7 @@ StudioWindow::StudioWindow(QWidget* parent)
         button->setObjectName(QString::fromLatin1(names[i]));
         button->setCheckable(true);
         button->setProperty("pageIndex", i);
-        button->setMinimumWidth(StudioStyle::textWidth(studioPageTitle(i)) + StudioStyle::gap() * 4);
+        button->setMinimumWidth(StudioStyle::textWidth(studioPageTitle(i)) + StudioStyle::gap() * 2);
         button->setMinimumHeight(row);
         button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
         connect(button, SIGNAL(clicked(bool)), this, SLOT(onShowPage()));
@@ -252,7 +262,7 @@ StudioWindow::StudioWindow(QWidget* parent)
     }
     navLayout->addStretch(1);
     const int barExtent = qMax(1, bar->style()->pixelMetric(QStyle::PM_ScrollBarExtent));
-    const int barHeight = row + barExtent + StudioStyle::gap();
+    const int barHeight = row + barExtent;
     QScrollArea* navScroll = new QScrollArea(bar);
     navScroll->setObjectName(QString::fromLatin1("nav.scroll"));
     navScroll->setFrameShape(QFrame::NoFrame);
@@ -266,7 +276,12 @@ StudioWindow::StudioWindow(QWidget* parent)
     navScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     bar->addWidget(navScroll);
     bar->setMinimumHeight(barHeight);
-    bar->setMaximumHeight(barHeight + StudioStyle::gap());
+    bar->setMaximumHeight(barHeight);
+    bar->setContentsMargins(0, 0, 0, 0);
+    if (bar->layout() != nullptr) {
+        bar->layout()->setContentsMargins(0, 0, 0, 0);
+        bar->layout()->setSpacing(0);
+    }
 
     m_source = new QLabel(this);
     m_current = new QLabel(this);
@@ -277,6 +292,7 @@ StudioWindow::StudioWindow(QWidget* parent)
     QWidget* legend = new QWidget(this);
     QHBoxLayout* legendLayout = new QHBoxLayout(legend);
     StudioStyle::polish(legendLayout);
+    legendLayout->setContentsMargins(0, 0, 0, 0);
     QLabel* normal = new QLabel(StudioUi::tr("正常"), legend);
     normal->setObjectName(QString::fromLatin1("legend.normal"));
     QLabel* alarm = new QLabel(StudioUi::tr("告警"), legend);
@@ -892,7 +908,7 @@ void StudioWindow::retranslate() {
     }
     for (int i = 0; i < m_nav.size() && i < kStudioPageCount; ++i) {
         m_nav.at(i)->setText(studioPageTitle(i));
-        m_nav.at(i)->setMinimumWidth(StudioStyle::textWidth(studioPageTitle(i)) + StudioStyle::gap() * 4);
+        m_nav.at(i)->setMinimumWidth(StudioStyle::textWidth(studioPageTitle(i)) + StudioStyle::gap() * 2);
         if (i < m_navActions.size()) {
             m_navActions.at(i)->setText(studioPageTitle(i));
         }

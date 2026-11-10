@@ -215,7 +215,7 @@ bool fillSampleData(StudioStore* store, QString* error) {
         const char* types[] = {"1", "2", "3"};
         const char* protocols[] = {"103", "104", "3"};
         for (int i = 0; i < 3; ++i) {
-            QString portName = StudioUi::tr("CAN");
+            QString portName = StudioUi::tr("控制器局域网");
             if (i == 0) {
                 portName = StudioUi::tr("串口");
             } else if (i == 1) {
@@ -285,7 +285,7 @@ bool fillSampleData(StudioStore* store, QString* error) {
         message.timeText = QString::fromLatin1("2026-01-01 08:00:%1").arg(i, 2, 10, QLatin1Char('0'));
         message.direction = (i % 2 == 0) ? StudioUi::tr("上行") : StudioUi::tr("下行");
         message.moduleName = (i % 2 == 0) ? StudioUi::tr("前置") : StudioUi::tr("采集");
-        message.netName = (i % 2 == 0) ? StudioUi::tr("A网") : StudioUi::tr("B网");
+        message.netName = (i % 2 == 0) ? StudioUi::tr("甲网") : StudioUi::tr("乙网");
         message.category = categories.at(i);
         message.hexText = QString::fromLatin1("0%1 00 01 02").arg(i);
         store->appendMessage(message);
