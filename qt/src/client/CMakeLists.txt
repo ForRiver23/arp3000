@@ -19,10 +19,10 @@ add_executable(arp_client
     src/main.cpp
     src/client_check.cpp
     src/task_bar.cpp
+    src/task_button.cpp
     src/sld_view.cpp
     src/alarm_model.cpp
     src/alarm_window.cpp
-    src/login_dialog.cpp
     src/palette.cpp
     src/process_status_source.cpp
     src/memory_user_directory.cpp

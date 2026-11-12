@@ -39,7 +39,8 @@ void printHelp()
                           "  --alarm-poll-ms <毫秒> 告警事件表的读取周期，缺省 2000\n"
                           "  --status-name <名字>   进程守护的状态套接字名，缺省 arp_launcher_status\n"
                           "  --snap <文件>          后台静默截图（窗口不上屏）：首次刷新后把主接线图和任务栏\n"
-                          "                         按屏幕位置拼成一张 PNG，告警窗开着时另存 <文件>-alarm.png，然后退出\n"
+                          "                         按屏幕位置拼成一张 PNG，告警窗开着时另存 <文件>-alarm.png；\n"
+                          "                         再打开登录框和实时数据，另存 <文件>-login.png、<文件>-realtime.png，然后退出\n"
                           "  --snap-size <宽x高>    与 --snap 同用，屏幕的物理像素，缺省 1920x1080；\n"
                           "                         截图尺寸就是它，缩放比例由 QT_SCALE_FACTOR 决定\n");
 }
@@ -205,8 +206,11 @@ int main(int argc, char **argv)
     if (!snapFile.isEmpty()) {
         QTimer::singleShot(kSnapDelayMs, &app, [&bar, &app, snapFile]() {
             QString alarmFile;
+            QStringList windowFiles;
             QString error;
-            const bool saved = bar.saveSnap(snapFile, &alarmFile, &error);
+            // 先截首屏（主接线图 + 任务栏 + 告警窗），再打开登录框和实时数据各截一张。
+            const bool saved = bar.saveSnap(snapFile, &alarmFile, &error)
+                && bar.saveWindowSnaps(snapFile, &windowFiles, &error);
             if (!saved) {
                 printError(error);
             }

@@ -15,7 +15,6 @@ class QLabel;
 class QMenu;
 class QSize;
 class QTimer;
-class QToolButton;
 
 namespace arp {
 
@@ -26,6 +25,8 @@ class Database;
 }
 
 namespace ui {
+class LoginDialog;
+class StatusLamp;
 class UserDirectory;
 }
 
@@ -38,10 +39,13 @@ namespace client {
 
 class AlarmWindow;
 class DbAlarmFeed;
-class LoginDialog;
 class SldView;
+class TaskButton;
+class UserBadge;
 
 /* 运行主程序的主窗口：停靠在屏幕底部的任务栏，管登录、系统菜单、进程状态、告警灯和时钟。
+ * 版面见 docs/ui/runtime-shell.md 第 2 节：左边「系统」开始按钮和窗口按钮，右边是当前用户、
+ * 进程状态、告警灯和两行时钟。
  * 主接线图窗口和告警窗都是它拥有的独立顶层窗口；主接线图窗口只显示图元和实时动画。
  * 登录状态由 arp::ui::Session 持有。连了配置库时用户来自 CFGSYSUSER（DbUserDirectory），
  * 没连库时只有内存样例用户（开发和自检用）。 */
@@ -61,12 +65,16 @@ public:
     void showAll();
     /* 把主接线图和任务栏按屏幕上的位置拼成一张图；有告警窗时另给告警窗的图。 */
     bool saveSnap(const QString &file, QString *alarmFile, QString *error);
+    /* 截图用：打开登录框和实时数据窗口，分别存成 <file>-login.png、<file>-realtime.png。 */
+    bool saveWindowSnaps(const QString &file, QStringList *written, QString *error);
 
     bool isLoggedIn() const;
     bool alarmWindowVisible() const;
     bool hasUnrestoredAlarm() const;
     bool loginWith(const QString &personName, const QString &password, QString *error);
     void logout();
+    /* 打开登录框（未登录时任务栏「登录」按钮的动作）。 */
+    ui::LoginDialog *openLoginDialog();
     /* 「组态工具」菜单项是否可用：登录后才可用。 */
     bool studioActionEnabled() const;
     /* 启动组态工具 arp_studio。未登录返回 false；自检时只判断门槛，不真的启动进程。 */
@@ -91,10 +99,15 @@ public:
     /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
     void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
 
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private slots:
     void onSwitchClicked(const QString &elementId);
     void onAlarmPoll();
     void onAlarmAckRequested(const QList<qint64> &eventIds);
+    void onAlarmCountsChanged();
     void onSessionClicked();
     void onLoginRequested();
     void onLaunchStudio();
@@ -111,23 +124,32 @@ private:
 
     void buildBar();
     QMenu *buildSystemMenu();
+    QWidget *buildClock();
     void prepareWindow(QWidget *window) const;
     void refreshSessionUi();
     void refreshAlarmChrome();
+    void refreshWindowButtons();
+    void watchWindow(QWidget *window);
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
     void showAlarmWindow();
     bool inCheck() const;
 
     SldView *m_sld;
     AlarmWindow *m_alarms;
-    LoginDialog *m_login;
+    ui::LoginDialog *m_login;
     arp::RealtimeWindow *m_realtime;
-    QToolButton *m_systemButton;
+    TaskButton *m_systemButton;
+    TaskButton *m_sldButton;
+    TaskButton *m_realtimeButton;
+    UserBadge *m_badge;
     QLabel *m_userLabel;
-    QToolButton *m_sessionButton;
+    QLabel *m_roleLabel;
+    TaskButton *m_sessionButton;
+    ui::StatusLamp *m_processLamp;
     QLabel *m_processLabel;
-    QToolButton *m_alarmButton;
+    TaskButton *m_alarmButton;
     QLabel *m_clockLabel;
+    QLabel *m_dateLabel;
     QAction *m_studioAction;
     QAction *m_exitAction;
     QTimer *m_statusTimer;

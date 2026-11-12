@@ -1,26 +1,35 @@
 #include "client_check.h"
 
 #include "alarm_feed.h"
+#include "alarm_window.h"
 #include "memory_user_directory.h"
 #include "palette.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/canvas/sld_binding.h"
+#include "arp/ui/login_dialog.h"
+#include "arp/ui/widgets.h"
 #include "process_status_source.h"
 #include "sld_view.h"
 #include "task_bar.h"
+#include "task_button.h"
 
 #include "realtime_page.h"
 
+#include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
-#include <QAbstractButton>
 #include <QDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QList>
+#include <QMenu>
 #include <QMenuBar>
 #include <QPalette>
+#include <QPushButton>
 #include <QRect>
 #include <QSize>
 #include <QStringList>
@@ -84,6 +93,117 @@ bool checkLayout(TaskBar *bar, const QSize &screen, QString *error)
     return true;
 }
 
+/* 任务栏外观（docs/ui/runtime-shell.md 第 2 节）：开始按钮带系统菜单，窗口按钮标出已打开的窗口，
+ * 告警灯写明未确认条数并闪烁，进程状态取不到时用通讯中断的灰灯，两行时钟，控件都没被挤小。 */
+bool checkTaskbarChrome(TaskBar *bar, QString *error)
+{
+    const TaskButton *system = bar->findChild<TaskButton *>(QStringLiteral("taskbar.system"));
+    if (system == nullptr || system->kind() != TaskButton::Kind::Start || system->menu() == nullptr) {
+        return failWith(error, QObject::tr("任务栏缺少系统菜单"));
+    }
+    const char *items[] = {"menu.sld", "menu.alarm", "menu.realtime", "menu.studio", "menu.exit"};
+    for (int i = 0; i < 5; ++i) {
+        if (system->menu()->findChild<QAction *>(QString::fromLatin1(items[i])) == nullptr
+            && bar->findChild<QAction *>(QString::fromLatin1(items[i])) == nullptr) {
+            return failWith(error, QObject::tr("系统菜单缺少 %1").arg(QString::fromLatin1(items[i])));
+        }
+    }
+    const TaskButton *sldButton = bar->findChild<TaskButton *>(QStringLiteral("taskbar.window.sld"));
+    const TaskButton *rtButton = bar->findChild<TaskButton *>(QStringLiteral("taskbar.window.realtime"));
+    if (sldButton == nullptr || rtButton == nullptr || !sldButton->isActive() || rtButton->isActive()) {
+        return failWith(error, QObject::tr("窗口按钮没有标出已打开的窗口"));
+    }
+    const TaskButton *alarm = bar->findChild<TaskButton *>(QStringLiteral("taskbar.alarm"));
+    const AlarmWindow *alarms = bar->findChild<AlarmWindow *>(QStringLiteral("alarm.window"));
+    if (alarm == nullptr || alarms == nullptr || !alarm->hasLamp() || !alarm->lampBlinking()
+        || !alarm->text().contains(QString::number(alarms->unrestoredCount()))) {
+        return failWith(error, QObject::tr("告警灯没有写明未确认条数或没有闪烁"));
+    }
+    const arp::ui::StatusLamp *lamp = bar->findChild<arp::ui::StatusLamp *>(QStringLiteral("taskbar.process.lamp"));
+    if (lamp == nullptr || lamp->tone() != arp::ui::StatusTone::CommBreak) {
+        return failWith(error, QObject::tr("进程守护未运行时进程灯不是通讯中断色"));
+    }
+    const QLabel *clock = bar->findChild<QLabel *>(QStringLiteral("taskbar.clock"));
+    const QLabel *date = bar->findChild<QLabel *>(QStringLiteral("taskbar.date"));
+    if (clock == nullptr || date == nullptr || clock->text().count(QLatin1Char(':')) != 2
+        || !date->text().contains(QObject::tr("星期"))) {
+        return failWith(error, QObject::tr("任务栏时钟不是时间加日期星期两行"));
+    }
+    const QList<QWidget *> parts = bar->findChildren<QWidget *>();
+    for (int i = 0; i < parts.size(); ++i) {
+        QWidget *part = parts.at(i);
+        if (part->parentWidget() != bar && part->parentWidget() != clock->parentWidget()) {
+            continue;
+        }
+        if (!part->isVisible() || part->isWindow()) {
+            continue;
+        }
+        const QRect inBar(part->mapTo(bar, QPoint(0, 0)), part->size());
+        if (!bar->rect().contains(inBar) || part->width() < part->minimumSizeHint().width()) {
+            return failWith(error, QObject::tr("任务栏控件被裁切：%1").arg(part->objectName()));
+        }
+    }
+    return true;
+}
+
+/* 登录框：从任务栏打开，在主接线图中央；未设置口令的用户口令框置灰；
+ * 核对失败时原因写在框内、口令清空、框不关；成功后关框，任务栏换成用户名和「注销」。 */
+bool checkLoginDialog(TaskBar *bar, QString *error)
+{
+    QAbstractButton *session = bar->findChild<QAbstractButton *>(QStringLiteral("taskbar.session"));
+    if (session == nullptr || session->text() != QObject::tr("登录")) {
+        return failWith(error, QObject::tr("任务栏缺少登录按钮"));
+    }
+    session->click();
+    QApplication::processEvents();
+    arp::ui::LoginDialog *dialog = bar->findChild<arp::ui::LoginDialog *>(QStringLiteral("login.dialog"));
+    if (dialog == nullptr || !dialog->isVisible()) {
+        return failWith(error, QObject::tr("单击登录没有打开登录框"));
+    }
+    if (!bar->sldView()->geometry().contains(dialog->geometry().center())) {
+        return failWith(error, QObject::tr("登录框不在主接线图中央"));
+    }
+    QComboBox *user = dialog->findChild<QComboBox *>(QStringLiteral("login.user"));
+    QLineEdit *password = dialog->findChild<QLineEdit *>(QStringLiteral("login.password"));
+    QLabel *detail = dialog->findChild<QLabel *>(QStringLiteral("login.detail"));
+    if (user == nullptr || password == nullptr || detail == nullptr
+        || user->findText(QObject::tr("维护")) < 0 || user->findText(QObject::tr("值班员")) < 0) {
+        return failWith(error, QObject::tr("登录框用户不全"));
+    }
+    user->setCurrentIndex(user->findText(QObject::tr("值班员")));
+    if (!password->isEnabled() || password->echoMode() != QLineEdit::Password
+        || !detail->text().contains(QObject::tr("值班"))) {
+        return failWith(error, QObject::tr("已设置口令的用户不能输入口令或没有写明角色"));
+    }
+    password->setText(QStringLiteral("not-the-password"));
+    QPushButton *submit = dialog->findChild<QPushButton *>(QStringLiteral("login.submit"));
+    if (submit == nullptr) {
+        return failWith(error, QObject::tr("登录框缺少登录按钮"));
+    }
+    submit->click();
+    QApplication::processEvents();
+    if (bar->isLoggedIn() || !dialog->isVisible() || dialog->errorText().isEmpty() || !password->text().isEmpty()) {
+        return failWith(error, QObject::tr("口令错误时没有在框内写明原因或没有清空口令"));
+    }
+    user->setCurrentIndex(user->findText(QObject::tr("维护")));
+    if (password->isEnabled() || !dialog->errorText().isEmpty()) {
+        return failWith(error, QObject::tr("未设置口令的用户口令框没有置灰，或改选用户后仍留着失败原因"));
+    }
+    submit->click();
+    QApplication::processEvents();
+    const QLabel *name = bar->findChild<QLabel *>(QStringLiteral("taskbar.user"));
+    if (!bar->isLoggedIn() || dialog->isVisible() || name == nullptr || name->text() != QObject::tr("维护")
+        || session->text() != QObject::tr("注销")) {
+        return failWith(error, QObject::tr("登录成功后任务栏没有换成用户名和注销"));
+    }
+    session->click();
+    QApplication::processEvents();
+    if (bar->isLoggedIn() || session->text() != QObject::tr("登录")) {
+        return failWith(error, QObject::tr("注销后没有回到未登录"));
+    }
+    return true;
+}
+
 /* 组态工具的门槛：未登录时菜单项不可用，也打不开。 */
 bool checkStudioGate(TaskBar *bar, QString *error)
 {
@@ -136,6 +256,10 @@ bool checkRealtime(TaskBar *bar, QString *error)
     }
     if (bar->sldView()->windowTitle() != QObject::tr("主接线图")) {
         return failWith(error, QObject::tr("主接线图标题被实时页替换"));
+    }
+    const TaskButton *rtButton = bar->findChild<TaskButton *>(QStringLiteral("taskbar.window.realtime"));
+    if (rtButton == nullptr || !rtButton->isActive()) {
+        return failWith(error, QObject::tr("打开实时数据后窗口按钮没有标出"));
     }
     return true;
 }
@@ -272,6 +396,12 @@ bool checkNoStyleSheet(TaskBar *bar, QString *error)
         || rt == nullptr || !rt->styleSheet().isEmpty() || !rt->page()->styleSheet().isEmpty()) {
         return failWith(error, QObject::tr("界面使用了样式表"));
     }
+    const QList<QWidget *> widgets = bar->findChildren<QWidget *>();
+    for (int i = 0; i < widgets.size(); ++i) {
+        if (!widgets.at(i)->styleSheet().isEmpty()) {
+            return failWith(error, QObject::tr("界面使用了样式表：%1").arg(widgets.at(i)->objectName()));
+        }
+    }
     return true;
 }
 
@@ -290,7 +420,9 @@ int runClientCheck()
     QString error;
     const bool passed = checkStartup(&bar, &error)
         && checkLayout(&bar, screen, &error)
+        && checkTaskbarChrome(&bar, &error)
         && checkStudioGate(&bar, &error)
+        && checkLoginDialog(&bar, &error)
         && checkLoginAndStudio(&bar, &error)
         && checkRealtime(&bar, &error)
         && checkNoStyleSheet(&bar, &error)
