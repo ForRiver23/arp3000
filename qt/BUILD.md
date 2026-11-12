@@ -139,6 +139,19 @@ mysql --default-character-set=utf8mb4 --user="$MYSQL_USER" -p \
 
 `MYSQL_USER` 只是本机环境里的账号名，不要写进仓库。
 
+## 分钟级数据性能
+
+10 万个遥测、每个测点一天 1440 个分钟值，存储周期 60 秒。模拟器是开源库 libmodbus 3.1.11 的 Modbus TCP 从站，源码不进本仓库。采集使用本仓库的 Modbus TCP 编解码，曲线写入 SQLite 的 `HTDAYSTORE` / `HTDAYSTORE_DATA`。`CURVEVALUE` 与画面曲线相同，是 Qt 5.0 的 `QDataStream` 大端格式。
+
+一张 Modbus 表放不下 10 万个寄存器，所以前一半用功能码 3，后一半用功能码 4，从站号都是 1。脚本只在本机回环上监听。
+
+```bash
+qt/src/acquire/minute_perf/run_minute_perf.sh
+qt/src/acquire/minute_perf/run_minute_perf.sh 2000 3
+```
+
+第一行是完整的 10 万点、1440 分钟。第二行是较短的核对。库文件、模拟器和结果库都在 `/tmp`，不提交。
+
 ## 其他系统
 
 本测试环境是 Linux。在别的系统上仍用 Qt 5、C++11，并把 `CMAKE_PREFIX_PATH` 指到那台机器自己的 Qt 5 前缀。不要把本机安装路径、口令、地址或站名写进仓库。
