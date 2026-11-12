@@ -38,6 +38,7 @@
 #include <QPixmap>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QSize>
 #include <QStringList>
@@ -234,6 +235,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_alarmButton(nullptr),
       m_clockLabel(nullptr),
       m_dateLabel(nullptr),
+      m_compact(0),
       m_studioAction(nullptr),
       m_exitAction(nullptr),
       m_statusTimer(nullptr),
@@ -310,7 +312,8 @@ void TaskBar::buildBar()
 {
     const int gap = ui::Metrics::gap();
     QHBoxLayout *layout = new QHBoxLayout(this);
-    // 顶边留一像素给分隔线。
+    // 顶边留一像素给分隔线。宽度跟屏幕走，不让版面把窗口撑得比屏幕还宽；放不下时由 fitToWidth 收起。
+    layout->setSizeConstraint(QLayout::SetNoConstraint);
     layout->setContentsMargins(gap * 2, gap + 1, gap * 2, gap);
     layout->setSpacing(gap * 2);
 
@@ -447,6 +450,41 @@ void TaskBar::paintEvent(QPaintEvent *event)
     painter.fillRect(rect(), shade);
     painter.setPen(ui::Palette::border());
     painter.drawLine(0, 0, width() - 1, 0);
+}
+
+void TaskBar::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    fitToWidth();
+}
+
+void TaskBar::fitToWidth()
+{
+    const int kDeepest = 5;
+    int level = 0;
+    applyCompact(level);
+    layout()->invalidate();
+    while (level < kDeepest && layout()->minimumSize().width() > width()) {
+        ++level;
+        applyCompact(level);
+        layout()->invalidate();
+    }
+}
+
+void TaskBar::applyCompact(int level)
+{
+    m_compact = level;
+    const bool windowText = level < 1;
+    TaskButton *windows[] = {m_sldButton, m_realtimeButton};
+    for (int i = 0; i < 2; ++i) {
+        windows[i]->setTextShown(windowText);
+        windows[i]->setToolTip(windowText ? QString() : windows[i]->text());
+    }
+    m_processLabel->setVisible(level < 2);
+    m_userLabel->setVisible(level < 3);
+    m_roleLabel->setVisible(level < 3);
+    m_dateLabel->setVisible(level < 4);
+    m_systemButton->setTextShown(level < 5);
 }
 
 bool TaskBar::eventFilter(QObject *watched, QEvent *event)
@@ -815,6 +853,7 @@ void TaskBar::onClockTick()
     m_clockLabel->setText(now.toString(QStringLiteral("hh:mm:ss")));
     m_dateLabel->setText(now.toString(QStringLiteral("yyyy-MM-dd")) + QLatin1Char(' ')
                          + weekdayName(now.date().dayOfWeek()));
+    m_clockLabel->setToolTip(m_dateLabel->text());
 }
 
 /* 进程状态只显示守护进程报告的内容；取不到就显示原因，不显示假状态。 */
@@ -829,6 +868,7 @@ void TaskBar::onStatusTick()
         m_processLabel->setToolTip(tr("取不到进程守护的状态：%1").arg(error));
         setInk(m_processLabel, ui::Palette::muted());
         m_processLamp->setTone(ui::StatusTone::CommBreak, true);
+        m_processLamp->setToolTip(m_processLabel->toolTip());
         return;
     }
     int ready = 0;
@@ -863,6 +903,8 @@ void TaskBar::onStatusTick()
         setInk(m_processLabel, ui::Palette::text());
         m_processLamp->setTone(ui::StatusTone::Normal, true);
     }
+    // 窄屏时进程状态只留灯，文字和逐个进程的状态都在灯的提示里。
+    m_processLamp->setToolTip(m_processLabel->text() + QLatin1Char('\n') + lines.join(QLatin1Char('\n')));
 }
 
 void TaskBar::onOpenRealtime()

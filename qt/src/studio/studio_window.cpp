@@ -32,6 +32,7 @@
 #include <QPolygonF>
 #include <QProxyStyle>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSet>
 #include <QSettings>
 #include <QShowEvent>
@@ -545,10 +546,18 @@ void StudioWindow::buildNavigator() {
         heads.at(i)->setStyle(tabStyle);
         heads.at(i)->setAttribute(Qt::WA_Hover, true);
     }
+    // 五个分区标题加展开的一页有固定的最小高度；放进可纵向滚动的区里，矮屏幕上停靠窗还能缩。
     const QFontMetrics metrics(font());
-    m_navigator->setMinimumWidth(metrics.averageCharWidth() * 26);
+    QScrollArea* navigatorScroll = new QScrollArea(m_navigatorDock);
+    navigatorScroll->setObjectName(QString::fromLatin1("navigator.scroll"));
+    navigatorScroll->setFrameShape(QFrame::NoFrame);
+    navigatorScroll->setWidgetResizable(true);
+    navigatorScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navigatorScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    navigatorScroll->setMinimumWidth(metrics.averageCharWidth() * 26);
+    navigatorScroll->setWidget(m_navigator);
     m_navigatorDock->setTitleBarWidget(new DockTitle(m_navigatorDock, m_navigatorDock));
-    m_navigatorDock->setWidget(m_navigator);
+    m_navigatorDock->setWidget(navigatorScroll);
     addDockWidget(Qt::LeftDockWidgetArea, m_navigatorDock);
     m_viewMenu->addAction(m_navigatorDock->toggleViewAction());
     m_navigatorDock->toggleViewAction()->setObjectName(QString::fromLatin1("action.viewNavigator"));
@@ -611,6 +620,9 @@ void StudioWindow::buildCentral() {
     m_central->addWidget(m_welcome);
     m_central->addWidget(m_documents);
     m_central->setCurrentWidget(m_welcome);
+    // 文档区的最窄、最矮按字体给定，不随最大的一页（如前置端口）撑大整窗；矮屏幕上页内自己收紧。
+    const QFontMetrics metrics(font());
+    m_central->setMinimumSize(metrics.averageCharWidth() * 30, arp::ui::Metrics::rowHeight(metrics) * 4);
     setCentralWidget(m_central);
 }
 
@@ -631,6 +643,7 @@ void StudioWindow::buildOutput() {
     m_outputView->setColumnWidth(OutputModel::ColumnTime, StudioStyle::textWidth(QStringLiteral("00:00:00")) + pad);
     m_outputView->setColumnWidth(OutputModel::ColumnLevel, StudioStyle::textWidth(StudioUi::tr("警告")) + pad * 2);
     m_outputView->setColumnWidth(OutputModel::ColumnModule, metrics.averageCharWidth() * 14 + pad);
+    m_outputView->setMinimumHeight(arp::ui::Metrics::rowHeight(metrics) * 3);
     connect(m_outputView, SIGNAL(doubleClicked(QModelIndex)), this, SLOT(onOutputActivated(QModelIndex)));
     connect(m_output, &QAbstractItemModel::rowsInserted, m_outputView, &QTableView::scrollToBottom);
     m_outputDock->setTitleBarWidget(new DockTitle(m_outputDock, m_outputDock));
@@ -655,6 +668,8 @@ void StudioWindow::buildStatusBar() {
     QLabel* parts[] = {m_source, m_userStatus, m_pageStatus, m_current};
     for (int i = 0; i < 4; ++i) {
         parts[i]->setMargin(arp::ui::Metrics::gap());
+        // 窗口窄时这几项先让位（文字从右边截掉），右侧的状态图例保持完整。
+        parts[i]->setMinimumWidth(1);
         if (i > 0) {
             statusBar()->addWidget(statusDivider(this));
         }
@@ -663,6 +678,7 @@ void StudioWindow::buildStatusBar() {
 
     QWidget* legend = new QWidget(this);
     legend->setObjectName(QString::fromLatin1("status.legend"));
+    legend->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
     QHBoxLayout* layout = new QHBoxLayout(legend);
     layout->setContentsMargins(0, 0, arp::ui::Metrics::gap(), 0);
     layout->setSpacing(arp::ui::Metrics::gap() * 3);

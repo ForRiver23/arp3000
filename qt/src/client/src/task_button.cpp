@@ -35,7 +35,8 @@ TaskButton::TaskButton(Kind kind, const QString &text, QWidget *parent)
       m_filled(false),
       m_hasLamp(false),
       m_lampBlinking(false),
-      m_lampLit(true)
+      m_lampLit(true),
+      m_textShown(true)
 {
     setText(text);
     setToolButtonStyle(Qt::ToolButtonTextOnly);
@@ -127,6 +128,20 @@ bool TaskButton::lampBlinking() const
     return m_hasLamp && m_lampBlinking;
 }
 
+void TaskButton::setTextShown(bool shown)
+{
+    if (m_textShown != shown) {
+        m_textShown = shown;
+        updateGeometry();
+        update();
+    }
+}
+
+bool TaskButton::textShown() const
+{
+    return m_textShown;
+}
+
 int TaskButton::padding() const
 {
     return ui::Metrics::gap() * 3;
@@ -141,13 +156,18 @@ QSize TaskButton::sizeHint() const
 {
     const QFontMetrics metrics(font());
     const int gap = ui::Metrics::gap();
-    int width = padding() * 2 + advance(metrics, text());
+    int width = padding() * 2 + (m_textShown ? advance(metrics, text()) : 0);
+    int marks = 0;
     if (m_hasLamp) {
-        width += ui::StatusLamp::diameterFor(metrics) + gap * 2;
+        width += ui::StatusLamp::diameterFor(metrics);
+        ++marks;
     }
     if (m_glyph != Glyph::None) {
-        width += glyphSize() + gap * 2;
+        width += glyphSize();
+        ++marks;
     }
+    // 图形、灯和文字之间各隔两格；只剩图形或灯时不再留尾部的间隔。
+    width += gap * 2 * (m_textShown ? marks : qMax(0, marks - 1));
     if (menu() != nullptr) {
         width += gap * 3;
     }
@@ -272,10 +292,12 @@ void TaskButton::paintEvent(QPaintEvent *event)
         paintGlyph(&painter, QRectF(x, middle - size / 2.0, size, size), glyphInk);
         x += size + gap * 2;
     }
-    painter.setPen(ink);
-    painter.setFont(font());
-    const QRectF textBox(x, 0, width() - x - padding(), height());
-    painter.drawText(textBox, Qt::AlignLeft | Qt::AlignVCenter, text());
+    if (m_textShown) {
+        painter.setPen(ink);
+        painter.setFont(font());
+        const QRectF textBox(x, 0, width() - x - padding(), height());
+        painter.drawText(textBox, Qt::AlignLeft | Qt::AlignVCenter, text());
+    }
     if (menu() != nullptr) {
         // 菜单向上弹出：右侧一个朝上的小三角。
         const qreal size = gap * 1.5;

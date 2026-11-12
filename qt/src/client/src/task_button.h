@@ -35,6 +35,9 @@ public:
     void clearLamp();
     bool hasLamp() const;
     bool lampBlinking() const;
+    // 窄屏时只画图形或灯，文字移到提示里。
+    void setTextShown(bool shown);
+    bool textShown() const;
 
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -55,6 +58,7 @@ private:
     bool m_hasLamp;
     bool m_lampBlinking;
     bool m_lampLit;
+    bool m_textShown;
     QColor m_lampColor;
     QBasicTimer m_blink;
 };

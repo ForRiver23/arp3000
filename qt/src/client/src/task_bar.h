@@ -13,6 +13,7 @@
 class QAction;
 class QLabel;
 class QMenu;
+class QResizeEvent;
 class QSize;
 class QTimer;
 
@@ -101,6 +102,7 @@ public:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
@@ -130,6 +132,10 @@ private:
     void refreshAlarmChrome();
     void refreshWindowButtons();
     void watchWindow(QWidget *window);
+    /* 窄屏时依次收起：窗口按钮只留图形、进程状态只留灯、用户只留头像、时钟只留时分秒、「系统」只留图形。
+     * 收起的文字都在提示里。 */
+    void fitToWidth();
+    void applyCompact(int level);
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
     void showAlarmWindow();
     bool inCheck() const;
@@ -150,6 +156,7 @@ private:
     TaskButton *m_alarmButton;
     QLabel *m_clockLabel;
     QLabel *m_dateLabel;
+    int m_compact;
     QAction *m_studioAction;
     QAction *m_exitAction;
     QTimer *m_statusTimer;
