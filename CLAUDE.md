@@ -93,7 +93,7 @@ qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 
 - **不要起子代理。** 每条分道的全部任务都由该分道的常驻代理自己完成，不委派给新的代理（用户要求，避免缓存和费用浪费）。
 - **唯一例外：界面分道 L6。** 用户允许主线另开一路 Opus 子代理协助界面开发，分支 `lane/l6-ui`。它同样常驻、复用，它自己也不再起子代理。
-- **界面与显示由 Opus 设计和实现**：配色、版面、图元画法、观感验收归 Opus，规范见 `docs/ui/sld-style.md`、`docs/ui/studio-frame.md`；分道不改这些，只做非视觉部分。
+- **界面与显示由 Opus 设计和实现**：配色、版面、图元画法、观感验收归 Opus，规范见 `docs/ui/sld-style.md`、`docs/ui/runtime-shell.md`、`docs/ui/studio-frame.md`；分道不改这些，只做非视觉部分。
 - 每条分道只改自己拥有的目录（见 ROADMAP）。需要别的分道的接口时，先在自己目录里定义最小接口或适配层，并在报告里写明需要对方提供什么，不要直接改对方目录。
 - `qt/CMakeLists.txt` 归工程化分道。其他分道只允许**追加**自己新目录的 `if(EXISTS ...) add_subdirectory(...) endif()` 块。
 - 每个任务开始前先 `git merge product/integration`，拿到已验收的别人的工作。

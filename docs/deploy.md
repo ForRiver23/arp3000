@@ -8,7 +8,7 @@
 
 | 路径（相对安装根） | 内容 |
 | --- | --- |
-| `bin/` | 产品程序：`arp_launcher`（进程守护）、`arp_client`（运行主程序）、`arp_studio_main`（维护配置壳）；运行时加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`、`arp_db_sqlite`；Windows 上还有 windeployqt 部署的 Qt 运行库 |
+| `bin/` | 产品程序：`arp_launcher`（进程守护）、`arp_client`（运行主程序）、`arp_studio`（组态工具）；运行时加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`、`arp_db_sqlite`；Windows 上还有 windeployqt 部署的 Qt 运行库 |
 | `bin/i18n/` | 界面译文 `arp3000_zh_CN.qm`、`arp3000_en_US.qm` |
 | `bin/platforms/` | Windows 上的 offscreen 平台插件（无界面自检用） |
 | `conf/` | 现场配置：`launcher.ini`、`front.ini`、`database.ini`，以及对应的 `.example` 样例。日志也写在这里（`conf/logs/`） |
@@ -86,7 +86,7 @@ password_env=ARP_DB_PASSWORD
 - **达梦（DM）**：用达梦的客户端执行 `share/arp3000/db/dameng/01_schema.sql`，客户端字符集 UTF-8。
 - **SQLite**（开发与自检）：`share/arp3000/db/sqlite/01_schema.sql` 用于本地开发库。现场不用 SQLite。
 
-脚本只建结构。运行库需要的点表、限值等配置数据由现场通过维护配置壳（`arp_studio_main` 的各配置页）填写。仓库里的合成夹具（`*_fixture.sql`）只给开发与自检用，现场不导入。
+脚本只建结构。运行库需要的点表、限值等配置数据由现场通过组态工具（`arp_studio` 的各配置页）填写。仓库里的合成夹具（`*_fixture.sql`）只给开发与自检用，现场不导入。
 
 ## 口令环境变量
 

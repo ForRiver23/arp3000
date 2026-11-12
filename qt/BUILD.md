@@ -53,10 +53,10 @@ sh qt/tools/build-linux.sh qt/build-linux arp_db_mysql   # 指定目录和目标
 
 顶层 `arp_cxx11_check` 只链接 `Qt5::Core`，用来确认 C++11 锁定。Widgets 模块在各自的 `CMakeLists.txt` 里 `find_package(Qt5 REQUIRED COMPONENTS Widgets)`。有对应 `CMakeLists.txt` 的目录才会被 `add_subdirectory`。
 
-配置成功后，产品程序（当前是维护配置壳）在：
+配置成功后，组态工具在：
 
 ```bash
-./build/src/studio/arp_studio_main
+./build/src/studio/arp_studio
 ```
 
 顶层的自检程序 `arp_cxx11_check` 在 `./build/arp_cxx11_check`（Windows 上是 `.exe`）。它打印两行后退出，`--help`、`--version` 输出到 stdout 并返回 0，未知选项输出到 stderr 并返回 2：
@@ -66,7 +66,7 @@ arp3000
 C++11
 ```
 
-顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
+顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio_core`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
 
 ## Windows（MSVC）
 
@@ -88,7 +88,7 @@ qt\tools\build-msvc.bat
 | `build-msvc.bat [构建目录] [目标 ...]` | 配置（Ninja，Release）并构建，`-k 0` 出错后继续 |
 | `test-msvc.bat [构建目录] [ctest 参数 ...]` | 把 Qt bin 放进 PATH，设 `QT_QPA_PLATFORM=offscreen`，在构建目录跑 `ctest --output-on-failure`，返回 ctest 的退出码 |
 | `run-msvc.bat <exe> [参数 ...]` | 把 Qt bin 放进 PATH 后运行一个程序 |
-| `package-msvc.bat [暂存目录] [构建目录]` | 构建整树，`cmake --install` 到暂存目录（缺省 `qt\build-msvc\stage`），再用只含暂存目录 bin 的 PATH 运行 `arp_studio_main --check` |
+| `package-msvc.bat [暂存目录] [构建目录]` | 构建整树，`cmake --install` 到暂存目录（缺省 `qt\build-msvc\stage`），再用只含暂存目录 bin 的 PATH 运行 `arp_studio --check` |
 
 运行程序（自动把 Qt bin 放进 PATH；无界面自检先 `set QT_QPA_PLATFORM=offscreen`）：
 
@@ -139,7 +139,7 @@ qt\tools\test-msvc.bat qt\build-msvc -R protocol -V
 
 | 安装目录 | 内容 |
 | --- | --- |
-| `bin/` | 产品程序（`arp_studio_main`，以及入树后的 `arp_client`）；运行时用 QLibrary 按名加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`，以及入树后的 `arp_db_sqlite`，与程序同目录 |
+| `bin/` | 产品程序（`arp_studio` 组态工具、`arp_client` 运行主程序、`arp_launcher`）；运行时用 QLibrary 按名加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`，以及入树后的 `arp_db_sqlite`，与程序同目录 |
 | `bin/i18n/` | `qt/i18n/*.qm`。`StudioI18n` 先找可执行文件旁的 `i18n`，与 `qt/i18n/README.md` 一致 |
 | `conf/` | `database.ini.example`，取 `qt/src/operate/db/` 那一份（`arp_db` 的主样例） |
 | `share/arp3000/db/<方言>/` | `db/ghlxagc-scada/<方言>/01_schema.sql`；`share/arp3000/db/README.md` |
@@ -157,7 +157,7 @@ qt\tools\package-msvc.bat
 qt\tools\package-msvc.bat D:\stage-out qt\build-msvc
 ```
 
-第一条用缺省暂存目录 `qt\build-msvc\stage`。脚本依次：构建整树、安装到暂存目录、用 PATH 只含暂存目录 `bin` 的环境运行 `arp_studio_main.exe --check`（offscreen），返回它的退出码。这样能证明安装结果不靠构建目录和 Qt 的 PATH 也能跑。
+第一条用缺省暂存目录 `qt\build-msvc\stage`。脚本依次：构建整树、安装到暂存目录、用 PATH 只含暂存目录 `bin` 的环境运行 `arp_studio.exe --check`（offscreen），返回它的退出码。这样能证明安装结果不靠构建目录和 Qt 的 PATH 也能跑。
 
 ## 进程守护 arp_launcher
 
@@ -203,11 +203,11 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 
 ## Widgets 演示目标
 
-这些目标链接 `Qt5::Widgets`。`arp_studio_main`、`arp_dbmaint_demo` 和 `arp_realtime_demo` 在 `qt/` 顶层配置时就会生成。其余只在该目录自己作为 CMake 源码根时生成（`CMAKE_SOURCE_DIR` 等于该目录）。
+这些目标链接 `Qt5::Widgets`。`arp_studio`、`arp_dbmaint_demo` 和 `arp_realtime_demo` 在 `qt/` 顶层配置时就会生成。其余只在该目录自己作为 CMake 源码根时生成（`CMAKE_SOURCE_DIR` 等于该目录）。
 
 | 目标 | 配置目录 | 说明 |
 | --- | --- | --- |
-| `arp_studio_main` | `qt/` | 维护配置壳。顶层构建即生成 |
+| `arp_studio` | `qt/` | 组态工具（docs/ui/studio-frame.md）。顶层构建即生成 |
 | `arp_proto_page_demo` | `qt/src/proto_page` | 报文监视页。单独配置时默认打开；也可在顶层加 `-DARP_PROTO_PAGE_DEMO=ON` |
 | `arp_import_demo` | `qt/src/import` | 外部工程导入向导 |
 | `arp_canvas_demo` | `qt/src/canvas` | 接线画布 |

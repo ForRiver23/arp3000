@@ -1,6 +1,6 @@
 # 界面语言
 
-维护壳的可见文字用简体中文做 `tr()` 源文。没有装上译文时，界面就是这些中文源文，不依赖 `.qm`。
+组态工具和共享界面库 `arp_ui` 的可见文字用简体中文做 `tr()` 源文。没有装上译文时，界面就是这些中文源文，不依赖 `.qm`。
 
 `arp3000_zh_CN.qm` 不作为中文的显示路径。只有设置里选了英文，并且找得到 `arp3000_en_US.qm` 时，才装上这一份可选英文目录。找不到时留在中文，不把语言记成英文。
 
@@ -13,14 +13,14 @@
 
 ## 切换
 
-设置菜单里的语言一项写入 `QSettings`，组织名 `arp3000`，应用名 `studio`，键 `ui/language`，值为 `zh_CN` 或 `en_US`。默认 `zh_CN`。不写 SQL，也不建语言表。
+组态工具「视图」菜单里的「语言」写入 `QSettings`，组织名 `arp3000`，应用名 `studio`，键 `ui/language`，值为 `zh_CN` 或 `en_US`。默认 `zh_CN`。不写 SQL，也不建语言表。
 
 其它界面把字符串放进 `tr()` 或 `QCoreApplication::translate`，源串直接写中文。
 
 更新目录（某个目录还不在这棵树里时，从命令里拿掉它）：
 
 ```
-lupdate qt/src/studio -ts qt/i18n/arp3000_zh_CN.ts qt/i18n/arp3000_en_US.ts -no-obsolete
+lupdate qt/src/studio qt/src/ui -ts qt/i18n/arp3000_zh_CN.ts qt/i18n/arp3000_en_US.ts -no-obsolete
 lrelease qt/i18n/arp3000_zh_CN.ts -qm qt/i18n/arp3000_zh_CN.qm
 lrelease qt/i18n/arp3000_en_US.ts -qm qt/i18n/arp3000_en_US.qm
 ```
