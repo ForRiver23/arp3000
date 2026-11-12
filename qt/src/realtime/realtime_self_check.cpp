@@ -832,6 +832,7 @@ int runRealtimeSelfCheck()
     checkWindow(&errors);
 
     QTextStream out(stdout);
+    out.setCodec("UTF-8");
     if (!errors.isEmpty()) {
         for (int i = 0; i < errors.size(); ++i) {
             out << errors.at(i) << '\n';

@@ -32,7 +32,9 @@ int saveShots(arp::RealtimeWindow *window, const QString &directory)
         }
         const QString path = directory + QLatin1Char('/') + QString::fromLatin1(names[index]) + QStringLiteral(".png");
         if (!window->grab().save(path)) {
-            QTextStream(stderr) << QStringLiteral("截图失败 ") << path << '\n';
+            QTextStream err(stderr);
+            err.setCodec("UTF-8");
+            err << QStringLiteral("截图失败 ") << path << '\n';
             return 1;
         }
     }
@@ -76,8 +78,10 @@ int main(int argc, char **argv)
             shotDir = args.at(i + 1);
             ++i;
         } else if (args.at(i) == QLatin1String("--help")) {
-            QTextStream(stdout) << QStringLiteral("用法：arp_realtime_demo [--check] [--screenshot-dir 目录]\n"
-                                                  "  --check  离屏自检，自己退出，通过返回 0（别名 --self-check）\n");
+            QTextStream out(stdout);
+            out.setCodec("UTF-8");
+            out << QStringLiteral("用法：arp_realtime_demo [--check] [--screenshot-dir 目录]\n"
+                                  "  --check  离屏自检，自己退出，通过返回 0（别名 --self-check）\n");
             return 0;
         }
     }
