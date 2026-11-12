@@ -14,6 +14,10 @@
 #include "table_page.h"
 #include "studio_ui.h"
 
+#include "arp/ui/login_dialog.h"
+#include "arp/ui/palette.h"
+#include "arp/ui/widgets.h"
+
 #include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
@@ -21,22 +25,25 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDir>
+#include <QDockWidget>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QListWidgetItem>
+#include <QMenu>
 #include <QPushButton>
 #include <QFormLayout>
 #include <QPoint>
 #include <QRect>
 #include <QSettings>
-#include <QScrollArea>
-#include <QScrollBar>
-#include <QSplitter>
 #include <QToolBar>
 #include <QStackedWidget>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTableWidget>
+#include <QToolBox>
 #include <QTreeWidget>
 
 #include <cstdio>
@@ -309,21 +316,6 @@ int countTree(QTreeWidget* tree) {
     return total;
 }
 
-bool navShown(QWidget* window, const char* name) {
-    QWidget* widget = window->findChild<QWidget*>(QString::fromLatin1(name));
-    return widget != nullptr && widget->isVisible();
-}
-
-bool actionShown(QWidget* window, const char* name) {
-    QAction* action = window->findChild<QAction*>(QString::fromLatin1(name));
-    return action != nullptr && action->isVisible();
-}
-
-bool buttonEnabled(QWidget* window, const char* name) {
-    QPushButton* button = window->findChild<QPushButton*>(QString::fromLatin1(name));
-    return button != nullptr && button->isEnabled();
-}
-
 QString grantLine(int page, const QString& state) {
     return studioPageTitle(page) + StudioUi::tr("：") + state;
 }
@@ -333,7 +325,92 @@ bool summaryHas(QWidget* window, const QString& line) {
     return summary != nullptr && summary->text().contains(line);
 }
 
-QString checkMenus(StudioWindow* window) {
+bool buttonEnabled(QWidget* window, const char* name) {
+    QPushButton* button = window->findChild<QPushButton*>(QString::fromLatin1(name));
+    return button != nullptr && button->isEnabled();
+}
+
+void settle() {
+    for (int i = 0; i < 4; ++i) {
+        QApplication::processEvents();
+    }
+}
+
+/* 外框（docs/ui/studio-frame.md 第 2 节）：标题、五个菜单、常用工具条、左侧配置导航五个分区、
+ * 中间可关闭可拖动的文档页签、底部五列信息输出、状态栏。 */
+QString checkFrame(StudioWindow* window) {
+    if (window->windowTitle() != StudioUi::tr("组态工具")) {
+        return StudioUi::tr("窗口标题不是组态工具");
+    }
+    const char* menus[] = {"menu.file", "menu.edit", "menu.view", "menu.window", "menu.help"};
+    const char* titles[] = {"文件(&F)", "编辑(&E)", "视图(&V)", "窗口(&W)", "帮助(&H)"};
+    for (int i = 0; i < 5; ++i) {
+        QMenu* menu = window->findChild<QMenu*>(QString::fromLatin1(menus[i]));
+        if (menu == nullptr || menu->title() != QString::fromUtf8(titles[i])) {
+            return StudioUi::tr("缺少菜单 ") + QString::fromUtf8(titles[i]);
+        }
+    }
+    QToolBar* bar = window->findChild<QToolBar*>(QString::fromLatin1("toolbar.common"));
+    const char* tools[] = {"action.login", "action.logout", "action.add", "action.edit", "action.remove", "action.close"};
+    if (bar == nullptr || bar->isMovable()) {
+        return StudioUi::tr("缺少常用工具条");
+    }
+    for (int i = 0; i < 6; ++i) {
+        QAction* action = window->findChild<QAction*>(QString::fromLatin1(tools[i]));
+        if (action == nullptr || !bar->actions().contains(action)) {
+            return StudioUi::tr("常用工具条缺少 ") + QString::fromLatin1(tools[i]);
+        }
+    }
+    QMainWindow* main = window;
+    QDockWidget* navigatorDock = window->findChild<QDockWidget*>(QString::fromLatin1("dock.navigator"));
+    QDockWidget* outputDock = window->findChild<QDockWidget*>(QString::fromLatin1("dock.output"));
+    if (navigatorDock == nullptr || outputDock == nullptr
+        || main->dockWidgetArea(navigatorDock) != Qt::LeftDockWidgetArea
+        || main->dockWidgetArea(outputDock) != Qt::BottomDockWidgetArea
+        || navigatorDock->windowTitle() != StudioUi::tr("配置导航")
+        || outputDock->windowTitle() != StudioUi::tr("信息输出")) {
+        return StudioUi::tr("配置导航或信息输出没有停在左侧和底部");
+    }
+    QToolBox* navigator = window->findChild<QToolBox*>(QString::fromLatin1("navigator"));
+    const char* sections[] = {"数据库组态", "图形组态", "通讯组态", "程序化操作组态", "系统维护"};
+    if (navigator == nullptr || navigator->count() != 5) {
+        return StudioUi::tr("配置导航不是五个分区");
+    }
+    for (int i = 0; i < 5; ++i) {
+        if (navigator->itemText(i) != QString::fromUtf8(sections[i])) {
+            return StudioUi::tr("配置导航分区不符：") + navigator->itemText(i);
+        }
+    }
+    QLabel* graphics = window->findChild<QLabel*>(QString::fromLatin1("nav.notice.1"));
+    QLabel* sequence = window->findChild<QLabel*>(QString::fromLatin1("nav.notice.3"));
+    if (graphics == nullptr || graphics->text().isEmpty() || sequence == nullptr || sequence->text().isEmpty()) {
+        return StudioUi::tr("还没有页面的分区没有写明原因");
+    }
+    QTabWidget* documents = window->findChild<QTabWidget*>(QString::fromLatin1("documents"));
+    if (documents == nullptr || !documents->tabsClosable() || !documents->isMovable()) {
+        return StudioUi::tr("文档页签不能关闭或拖动");
+    }
+    QTableView* output = window->findChild<QTableView*>(QString::fromLatin1("output.view"));
+    const char* columns[] = {"序号", "时间", "级别", "模块", "信息内容"};
+    if (output == nullptr || output->model() == nullptr || output->model()->columnCount() != 5) {
+        return StudioUi::tr("信息输出不是五列");
+    }
+    for (int i = 0; i < 5; ++i) {
+        if (output->model()->headerData(i, Qt::Horizontal).toString() != QString::fromUtf8(columns[i])) {
+            return StudioUi::tr("信息输出列名不符");
+        }
+    }
+    if (window->statusBar() == nullptr
+        || window->findChild<QLabel*>(QString::fromLatin1("status.source")) == nullptr
+        || window->findChild<QLabel*>(QString::fromLatin1("status.user")) == nullptr
+        || window->findChild<QLabel*>(QString::fromLatin1("status.page")) == nullptr) {
+        return StudioUi::tr("状态栏不全");
+    }
+    return QString();
+}
+
+/* 未登录：欢迎页给出「登录」，导航各组写明登录后才显示；登录框的字段、文案、顺序和口令处理。 */
+QString checkLogin(StudioWindow* window) {
     QString error;
     if (window->loginWith(StudioUi::tr("没有的人"), QString(), &error)) {
         return StudioUi::tr("不存在的用户登录成功");
@@ -341,24 +418,28 @@ QString checkMenus(StudioWindow* window) {
     if (window->loginWith(StudioUi::tr("维护"), QLatin1String("x"), &error)) {
         return StudioUi::tr("未设置口令却接受了输入");
     }
-    if (!window->loginWith(StudioUi::tr("维护"), QString(), &error)) {
-        return error;
+    if (window->isLoggedIn() || window->currentPage() != -1 || window->openPageCount() != 0) {
+        return StudioUi::tr("未登录时打开了页面");
     }
-    QApplication::processEvents();
-    QPushButton* loginButton = window->findChild<QPushButton*>(QString::fromLatin1("session.login"));
-    if (loginButton == nullptr) {
-        return StudioUi::tr("缺少登录");
+    QStackedWidget* central = window->findChild<QStackedWidget*>(QString::fromLatin1("central.stack"));
+    QWidget* welcome = window->findChild<QWidget*>(QString::fromLatin1("page.welcome"));
+    QPushButton* welcomeLogin = window->findChild<QPushButton*>(QString::fromLatin1("welcome.login"));
+    QLabel* empty = window->findChild<QLabel*>(QString::fromLatin1("nav.empty.0"));
+    if (central == nullptr || central->currentWidget() != welcome || welcomeLogin == nullptr
+        || !welcomeLogin->isVisible() || empty == nullptr || empty->isHidden() || empty->text().isEmpty()) {
+        return StudioUi::tr("未登录时没有欢迎页、登录入口或导航说明");
     }
-    loginButton->click();
-    QApplication::processEvents();
+    welcomeLogin->click();
+    settle();
+    QDialog* dialog = window->findChild<QDialog*>(QString::fromLatin1("login.dialog"));
     QLineEdit* password = window->findChild<QLineEdit*>(QString::fromLatin1("login.password"));
     QLabel* state = window->findChild<QLabel*>(QString::fromLatin1("login.state"));
-    if (password == nullptr || state == nullptr || !password->text().isEmpty()
-        || password->echoMode() != QLineEdit::Password) {
+    if (dialog == nullptr || !dialog->isVisible() || password == nullptr || state == nullptr
+        || !password->text().isEmpty() || password->echoMode() != QLineEdit::Password) {
         return StudioUi::tr("登录框回显了口令");
     }
-    if (state->text() != StudioUi::tr("口令未设置")) {
-        return StudioUi::tr("登录没有写明口令未设置");
+    if (state->text() != StudioUi::tr("口令未设置") || password->isEnabled()) {
+        return StudioUi::tr("登录没有写明口令未设置，或口令框没有置灰");
     }
     QComboBox* usersBox = window->findChild<QComboBox*>(QString::fromLatin1("login.user"));
     QPushButton* submit = window->findChild<QPushButton*>(QString::fromLatin1("login.submit"));
@@ -369,8 +450,7 @@ QString checkMenus(StudioWindow* window) {
         || submit->text() != StudioUi::tr("登录")) {
         return StudioUi::tr("登录用户不完整");
     }
-    QDialog* dialog = window->findChild<QDialog*>(QString::fromLatin1("login.dialog"));
-    if (dialog == nullptr || dialog->minimumWidth() < usersBox->minimumWidth()
+    if (dialog->minimumWidth() < usersBox->minimumWidth()
         || password->minimumWidth() < StudioStyle::fieldWidth()
         || dialog->width() < dialog->minimumWidth()
         || dialog->height() < dialog->minimumHeight()) {
@@ -382,14 +462,16 @@ QString checkMenus(StudioWindow* window) {
     QWidget* stateLabel = form == nullptr ? nullptr : form->labelForField(state);
     QPushButton* cancel = dialog->findChild<QPushButton*>(QString::fromLatin1("login.cancel"));
     QLabel* hint = dialog->findChild<QLabel*>(QString::fromLatin1("login.hint"));
+    QLabel* detail = dialog->findChild<QLabel*>(QString::fromLatin1("login.detail"));
     if (userLabel == nullptr || passwordLabel == nullptr || stateLabel == nullptr
-        || cancel == nullptr || hint == nullptr
+        || cancel == nullptr || hint == nullptr || detail == nullptr
         || static_cast<QLabel*>(userLabel)->text() != QString::fromUtf8("用户")
         || static_cast<QLabel*>(passwordLabel)->text() != QString::fromUtf8("口令")
         || static_cast<QLabel*>(stateLabel)->text() != QString::fromUtf8("状态")
         || submit->text() != QString::fromUtf8("登录")
         || cancel->text() != QString::fromUtf8("取消")
-        || hint->text() != QString::fromUtf8("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。")) {
+        || hint->text() != QString::fromUtf8("未设置口令的用户留空。已设置口令时需要输入，输入不回显，也不写入记录。")
+        || !detail->text().contains(QString::fromUtf8("用户组"))) {
         return StudioUi::tr("登录框裁切了字段");
     }
     QWidget* pieces[] = {
@@ -402,11 +484,7 @@ QString checkMenus(StudioWindow* window) {
             return StudioUi::tr("登录框裁切了字段");
         }
     }
-    if (static_cast<QLabel*>(userLabel)->width() < StudioStyle::textWidth(QString::fromUtf8("用户"))
-        || static_cast<QLabel*>(passwordLabel)->width() < StudioStyle::textWidth(QString::fromUtf8("口令"))
-        || static_cast<QLabel*>(stateLabel)->width() < StudioStyle::textWidth(QString::fromUtf8("状态"))
-        || usersBox->width() < StudioStyle::fieldWidth()
-        || password->width() < StudioStyle::fieldWidth()) {
+    if (usersBox->width() < StudioStyle::fieldWidth() || password->width() < StudioStyle::fieldWidth()) {
         return StudioUi::tr("登录框裁切了字段");
     }
     const int userY = userLabel->mapTo(dialog, QPoint(0, 0)).y();
@@ -416,16 +494,26 @@ QString checkMenus(StudioWindow* window) {
     if (!(userY < passwordY && passwordY < stateY && stateY < submitY)) {
         return StudioUi::tr("登录框裁切了字段");
     }
-    if (dialog != nullptr) {
-        dialog->hide();
+    // 从登录框登录「维护」：框关闭，第一个可见页自动打开。
+    usersBox->setCurrentIndex(usersBox->findText(StudioUi::tr("维护")));
+    submit->click();
+    settle();
+    if (!window->isLoggedIn() || dialog->isVisible() || window->currentPage() != PagePrimary
+        || central->currentWidget() == welcome) {
+        return StudioUi::tr("登录后没有关框并打开第一个可见页");
     }
-    const char* navNames[] = {
-        "nav.primary", "nav.points", "nav.ports", "nav.nodes",
-        "nav.messages", "nav.users", "nav.access", "nav.database",
-        "nav.dbmaint", "nav.realtime"
-    };
+    return QString();
+}
+
+/* 菜单隔离：维护看到全部页，监视只读，标准组只有前置端口和权限；权限变了已打开的页随即关闭。 */
+QString checkMenus(StudioWindow* window) {
+    QString error;
+    if (!window->loginWith(StudioUi::tr("维护"), QString(), &error)) {
+        return error;
+    }
+    settle();
     for (int i = 0; i < kStudioPageCount; ++i) {
-        if (!navShown(window, navNames[i])) {
+        if (!window->pageAvailable(i)) {
             return StudioUi::tr("维护用户看不到全部菜单");
         }
     }
@@ -440,25 +528,29 @@ QString checkMenus(StudioWindow* window) {
         || gap->text() != StudioUi::tr("对象级权限未实现：不按厂站、间隔、设备或点过滤。监视权限位和五防权限位只作为页面开关。")) {
         return StudioUi::tr("没有写明对象级权限缺口");
     }
+    window->openPage(PagePrimary);
+    window->openPage(PageUsers);
     QTreeWidget* tree = window->findChild<QTreeWidget*>(QString::fromLatin1("tree.assets"));
     const int treeCount = countTree(tree);
     if (!window->loginWith(StudioUi::tr("监视"), QString(), &error)) {
         return error;
     }
-    QApplication::processEvents();
+    settle();
     if (tree == nullptr || countTree(tree) != treeCount
         || tree->findItems(StudioUi::tr("厂站") + StudioUi::tr("（") + QLatin1String("1") + StudioUi::tr("）"),
                Qt::MatchContains | Qt::MatchRecursive).isEmpty()) {
         return StudioUi::tr("菜单隔离按对象过滤了厂站树");
     }
-    if (navShown(window, "nav.primary") || navShown(window, "nav.users")
-        || navShown(window, "nav.database") || navShown(window, "nav.dbmaint")
-        || navShown(window, "nav.ports")
-        || actionShown(window, "menu.users")) {
+    if (window->pageAvailable(PagePrimary) || window->pageAvailable(PageUsers)
+        || window->pageAvailable(PageDatabase) || window->pageAvailable(PageDbMaint)
+        || window->pageAvailable(PagePorts)) {
         return StudioUi::tr("监视用户看到了不该进入的菜单");
     }
-    if (!navShown(window, "nav.points") || !navShown(window, "nav.messages")
-        || !navShown(window, "nav.access") || !navShown(window, "nav.realtime")) {
+    if (window->isPageOpen(PagePrimary) || window->isPageOpen(PageUsers) || window->openPage(PageUsers)) {
+        return StudioUi::tr("权限变了，监视用户仍能看到维护页");
+    }
+    if (!window->pageAvailable(PagePoints) || !window->pageAvailable(PageMessages)
+        || !window->pageAvailable(PageAccess) || !window->pageAvailable(PageRealtime)) {
         return StudioUi::tr("监视用户缺少监视菜单");
     }
     QWidget* monitorDatabase = window->findChild<QWidget*>(QString::fromLatin1("page.database"));
@@ -468,6 +560,15 @@ QString checkMenus(StudioWindow* window) {
         || (monitorDbMaint != nullptr && monitorDbMaint->isEnabled())) {
         return StudioUi::tr("只读用户仍可修改");
     }
+    window->openPage(PagePoints);
+    QAction* add = window->findChild<QAction*>(QString::fromLatin1("action.add"));
+    if (add == nullptr || add->isEnabled()) {
+        return StudioUi::tr("只读页上编辑菜单仍可用");
+    }
+    QLabel* pageStatus = window->findChild<QLabel*>(QString::fromLatin1("status.page"));
+    if (pageStatus == nullptr || !pageStatus->text().contains(StudioUi::tr("只读"))) {
+        return StudioUi::tr("状态栏没有写明当前页只读");
+    }
     if (!summaryHas(window, grantLine(PagePoints, StudioUi::tr("可见，只读")))
         || !summaryHas(window, grantLine(PageRealtime, StudioUi::tr("可见，只读")))
         || !summaryHas(window, grantLine(PagePrimary, StudioUi::tr("隐藏")))) {
@@ -476,14 +577,18 @@ QString checkMenus(StudioWindow* window) {
     if (!window->loginWith(StudioUi::tr("标准"), QString(), &error)) {
         return error;
     }
-    QApplication::processEvents();
+    settle();
     QWidget* standardPorts = window->findChild<QWidget*>(QString::fromLatin1("page.ports"));
-    if (!navShown(window, "nav.ports") || !navShown(window, "nav.access")
-        || navShown(window, "nav.primary") || navShown(window, "nav.points")
-        || navShown(window, "nav.messages") || navShown(window, "nav.users")
-        || navShown(window, "nav.nodes") || navShown(window, "nav.database")
-        || navShown(window, "nav.dbmaint") || navShown(window, "nav.realtime")) {
+    if (!window->pageAvailable(PagePorts) || !window->pageAvailable(PageAccess)
+        || window->pageAvailable(PagePrimary) || window->pageAvailable(PagePoints)
+        || window->pageAvailable(PageMessages) || window->pageAvailable(PageUsers)
+        || window->pageAvailable(PageNodes) || window->pageAvailable(PageDatabase)
+        || window->pageAvailable(PageDbMaint) || window->pageAvailable(PageRealtime)) {
         return StudioUi::tr("标准组没有按标准组权限隔离菜单");
+    }
+    QLabel* databaseEmpty = window->findChild<QLabel*>(QString::fromLatin1("nav.empty.0"));
+    if (databaseEmpty == nullptr || databaseEmpty->text() != StudioUi::tr("当前用户没有这一组的权限。")) {
+        return StudioUi::tr("没有权限的分区没有写明原因");
     }
     if (standardPorts == nullptr || !standardPorts->isEnabled()) {
         return StudioUi::tr("标准组不能维护前置端口");
@@ -496,10 +601,89 @@ QString checkMenus(StudioWindow* window) {
     if (!window->loginWith(StudioUi::tr("维护"), QString(), &error)) {
         return error;
     }
-    QApplication::processEvents();
+    settle();
     if (!buttonEnabled(window, "add.RTANALOG") || !buttonEnabled(window, "node.swap")) {
         return StudioUi::tr("维护用户不能修改");
     }
+    return QString();
+}
+
+/* 文档页签：导航单击打开、重复打开只切换、关闭后回到欢迎页；信息输出记下打开的页，双击能回到出处；
+ * 厂站树双击装置打开四遥点表；编辑菜单只在可改的表格页可用。 */
+QString checkDocuments(StudioWindow* window) {
+    window->closeAllPages();
+    settle();
+    QStackedWidget* central = window->findChild<QStackedWidget*>(QString::fromLatin1("central.stack"));
+    QWidget* welcome = window->findChild<QWidget*>(QString::fromLatin1("page.welcome"));
+    if (central == nullptr || central->currentWidget() != welcome || window->openPageCount() != 0) {
+        return StudioUi::tr("关闭全部页后没有回到欢迎页");
+    }
+    QListWidget* system = window->findChild<QListWidget*>(QString::fromLatin1("nav.list.4"));
+    QListWidgetItem* usersItem = nullptr;
+    for (int i = 0; system != nullptr && i < system->count(); ++i) {
+        if (system->item(i)->text() == studioPageTitle(PageUsers)) {
+            usersItem = system->item(i);
+        }
+    }
+    if (usersItem == nullptr || usersItem->isHidden()) {
+        return StudioUi::tr("系统维护分区缺少用户");
+    }
+    emit system->itemClicked(usersItem);
+    settle();
+    if (window->currentPage() != PageUsers || window->openPageCount() != 1) {
+        return StudioUi::tr("单击导航没有打开页面");
+    }
+    emit system->itemClicked(usersItem);
+    if (window->openPageCount() != 1) {
+        return StudioUi::tr("重复打开了同一页");
+    }
+    QAction* add = window->findChild<QAction*>(QString::fromLatin1("action.add"));
+    QAction* closeAction = window->findChild<QAction*>(QString::fromLatin1("action.close"));
+    if (add == nullptr || !add->isEnabled() || closeAction == nullptr || !closeAction->isEnabled()) {
+        return StudioUi::tr("可改的表格页上编辑菜单不可用");
+    }
+    window->openPage(PageAccess);
+    if (add->isEnabled()) {
+        return StudioUi::tr("权限页上编辑菜单仍可用");
+    }
+    QTreeWidget* tree = window->findChild<QTreeWidget*>(QString::fromLatin1("tree.assets"));
+    const QList<QTreeWidgetItem*> units = tree == nullptr ? QList<QTreeWidgetItem*>()
+        : tree->findItems(StudioUi::tr("装置"), Qt::MatchContains | Qt::MatchRecursive);
+    if (units.isEmpty()) {
+        return StudioUi::tr("树里没有装置");
+    }
+    emit tree->itemActivated(units.first(), 0);
+    settle();
+    if (window->currentPage() != PagePoints) {
+        return StudioUi::tr("双击装置没有打开四遥点表");
+    }
+    OutputModel* output = window->output();
+    int pointsRow = -1;
+    for (int row = 0; row < output->rowCount(); ++row) {
+        if (output->entryAt(row).page == PagePoints) {
+            pointsRow = row;
+        }
+    }
+    if (pointsRow < 0 || !output->entryAt(pointsRow).text.contains(studioPageTitle(PagePoints))) {
+        return StudioUi::tr("打开页面没有写进信息输出");
+    }
+    window->closePage(PagePoints);
+    if (window->isPageOpen(PagePoints) || !window->activateOutput(pointsRow) || window->currentPage() != PagePoints) {
+        return StudioUi::tr("信息输出双击不能回到出处");
+    }
+    if (window->openPageCount() != 3) {
+        return StudioUi::tr("打开的页数不对：%1").arg(window->openPageCount());
+    }
+    window->openPage(PageUsers);
+    QAction* closeOthers = window->findChild<QAction*>(QString::fromLatin1("action.closeOthers"));
+    if (closeOthers == nullptr || !closeOthers->isEnabled()) {
+        return StudioUi::tr("关闭其他页不可用");
+    }
+    closeOthers->trigger();
+    if (window->openPageCount() != 1 || window->currentPage() != PageUsers) {
+        return StudioUi::tr("关闭其他页没有只留当前页");
+    }
+    window->openPage(PagePrimary);
     return QString();
 }
 
@@ -582,31 +766,27 @@ int runStudioSelfCheck(const QString& snapDir) {
     }
 
     window.show();
-    QApplication::processEvents();
+    settle();
 
-    if (QApplication::style() == nullptr) {
-        return fail(StudioUi::tr("没有界面风格"));
-    }
-    const QString styleClass = QString::fromLatin1(QApplication::style()->metaObject()->className());
-    const bool fusionBase = styleClass.contains(QLatin1String("Fusion"));
-    const bool styleSheetOverFusion = StudioStyle::fusionApplied()
-        && styleClass.contains(QLatin1String("StyleSheet"));
-    if (!fusionBase && !styleSheetOverFusion) {
+    if (QApplication::style() == nullptr
+        || !QString::fromLatin1(QApplication::style()->metaObject()->className()).contains(QLatin1String("Fusion"))
+        || !StudioStyle::fusionApplied()) {
         return fail(StudioUi::tr("未使用融合风格"));
     }
     if (QApplication::font().pointSize() != StudioStyle::pointSize()
         || QApplication::font().family() != StudioStyle::fontFamily()) {
         return fail(StudioUi::tr("字体或字号不统一"));
     }
-    if (!qApp->styleSheet().contains(StudioStyle::background(StudioTone::Alarm).name())
-        || !qApp->styleSheet().contains(StudioStyle::background(StudioTone::Normal).name())
-        || !qApp->styleSheet().contains(StudioStyle::background(StudioTone::Maintenance).name())) {
-        return fail(StudioUi::tr("样式表缺少语义色"));
+    if (!qApp->styleSheet().isEmpty()) {
+        return fail(StudioUi::tr("程序使用了样式表"));
+    }
+    if (QApplication::palette().color(QPalette::Window) != arp::ui::Palette::window()) {
+        return fail(StudioUi::tr("没有用共享的深色调色板"));
     }
 
-    QStackedWidget* stack = window.findChild<QStackedWidget*>(QString::fromLatin1("pages.stack"));
-    if (stack == nullptr || stack->count() != kStudioPageCount) {
-        return fail(StudioUi::tr("页面数量不对"));
+    const QString frameError = checkFrame(&window);
+    if (!frameError.isEmpty()) {
+        return fail(frameError);
     }
     if (!window.findChildren<QTableWidget*>().isEmpty()) {
         return fail(StudioUi::tr("大表不应使用旧式表格"));
@@ -626,21 +806,23 @@ int runStudioSelfCheck(const QString& snapDir) {
     QWidget* database = window.findChild<QWidget*>(QString::fromLatin1("page.database"));
     QWidget* dbmaint = window.findChild<QWidget*>(QString::fromLatin1("page.dbmaint"));
     QWidget* realtime = window.findChild<QWidget*>(QString::fromLatin1("page.realtime"));
-    QPushButton* dbmaintNav = window.findChild<QPushButton*>(QString::fromLatin1("nav.dbmaint"));
-    QPushButton* realtimeNav = window.findChild<QPushButton*>(QString::fromLatin1("nav.realtime"));
     if (sites == nullptr || analogs == nullptr || digitals == nullptr || users == nullptr
         || equips == nullptr || nodes == nullptr || messages == nullptr || ports == nullptr
-        || database == nullptr || dbmaint == nullptr || dbmaintNav == nullptr
-        || realtime == nullptr || realtimeNav == nullptr) {
+        || database == nullptr || dbmaint == nullptr || realtime == nullptr) {
         return fail(StudioUi::tr("页面没有组装完整"));
+    }
+    for (int i = 0; i < kStudioPageCount; ++i) {
+        if (window.pageWidget(i) == nullptr || StudioWindow::sectionOfPage(i) < 0) {
+            return fail(StudioUi::tr("有页面不在任何导航分区里"));
+        }
     }
     if (window.findChild<TablePage*>(QString::fromLatin1("page.CFGCOMMPORT")) != nullptr) {
         return fail(StudioUi::tr("端口编辑器不完整"));
     }
-    if (dbmaintNav->text() != StudioUi::tr("数据库维护")) {
+    if (studioPageTitle(PageDbMaint) != StudioUi::tr("数据库维护")) {
         return fail(StudioUi::tr("数据库维护的中文标签缺失"));
     }
-    if (realtimeNav->text() != StudioUi::tr("实时数据")) {
+    if (studioPageTitle(PageRealtime) != StudioUi::tr("实时数据")) {
         return fail(StudioUi::tr("实时数据的中文标签缺失"));
     }
     if (!realtime->findChildren<QTabWidget*>().isEmpty()
@@ -727,23 +909,35 @@ int runStudioSelfCheck(const QString& snapDir) {
         || !headerProblem(standard->model()).isEmpty()) {
         return fail(StudioUi::tr("标准权限表不对"));
     }
+
+    const QString loginError = checkLogin(&window);
+    if (!loginError.isEmpty()) {
+        return fail(loginError);
+    }
     const QString menuError = checkMenus(&window);
     if (!menuError.isEmpty()) {
         return fail(menuError);
     }
+    const QString documentError = checkDocuments(&window);
+    if (!documentError.isEmpty()) {
+        return fail(documentError);
+    }
 
+    // 状态图例：正常绿灯、检修蓝灯常亮；告警灯只在有未复归告警时变红并闪烁，复归后灭成灰色。
     QLabel* normal = window.findChild<QLabel*>(QString::fromLatin1("legend.normal"));
     QLabel* alarm = window.findChild<QLabel*>(QString::fromLatin1("legend.alarm"));
     QLabel* maintenance = window.findChild<QLabel*>(QString::fromLatin1("legend.maintenance"));
-    if (normal == nullptr || alarm == nullptr || maintenance == nullptr) {
-        return fail(StudioUi::tr("缺少正常、告警、检修图例"));
-    }
-    if (normal->text() != StudioUi::tr("正常") || alarm->text() != StudioUi::tr("告警")
+    arp::ui::StatusLamp* normalLamp = window.findChild<arp::ui::StatusLamp*>(QString::fromLatin1("legend.normal.lamp"));
+    arp::ui::StatusLamp* alarmLamp = window.findChild<arp::ui::StatusLamp*>(QString::fromLatin1("legend.alarm.lamp"));
+    arp::ui::StatusLamp* maintenanceLamp =
+        window.findChild<arp::ui::StatusLamp*>(QString::fromLatin1("legend.maintenance.lamp"));
+    if (normal == nullptr || alarm == nullptr || maintenance == nullptr || normalLamp == nullptr
+        || alarmLamp == nullptr || maintenanceLamp == nullptr
+        || normal->text() != StudioUi::tr("正常") || alarm->text() != StudioUi::tr("告警")
         || maintenance->text() != StudioUi::tr("检修")) {
         return fail(StudioUi::tr("缺少正常、告警、检修图例"));
     }
-    if (normal->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Normal)
-        || maintenance->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Maintenance)) {
+    if (normalLamp->tone() != arp::ui::StatusTone::Normal || maintenanceLamp->tone() != arp::ui::StatusTone::Maintenance) {
         return fail(StudioUi::tr("告警色不一致"));
     }
     int flashingRow = -1;
@@ -754,9 +948,8 @@ int runStudioSelfCheck(const QString& snapDir) {
             break;
         }
     }
-    if (flashingRow < 0
-        || alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)
-        || alarm->property("tone").toString() != StudioStyle::toneKey(StudioTone::Alarm)) {
+    if (flashingRow < 0 || alarmLamp->tone() != arp::ui::StatusTone::Alarm || !alarmLamp->isBlinking()
+        || alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)) {
         return fail(StudioUi::tr("有未复归告警时未用告警色"));
     }
     const TableDef* equipDef = findTable(QLatin1String("CFGEQUIP"));
@@ -770,15 +963,15 @@ int runStudioSelfCheck(const QString& snapDir) {
     if (!store->updateRow(QLatin1String("CFGEQUIP"), flashingRow, flashing, &flashError)) {
         return fail(flashError);
     }
-    if (alarm->palette().color(QPalette::Window) == StudioStyle::background(StudioTone::Alarm)
-        || alarm->property("tone").toString() == StudioStyle::toneKey(StudioTone::Alarm)) {
+    if (alarmLamp->isBlinking() || alarmLamp->tone() == arp::ui::StatusTone::Alarm
+        || alarm->palette().color(QPalette::Window) == StudioStyle::background(StudioTone::Alarm)) {
         return fail(StudioUi::tr("没有未复归告警时仍用了告警色"));
     }
     flashing[flashColumn] = QString::fromLatin1("1");
     if (!store->updateRow(QLatin1String("CFGEQUIP"), flashingRow, flashing, &flashError)) {
         return fail(flashError);
     }
-    if (alarm->palette().color(QPalette::Window) != StudioStyle::background(StudioTone::Alarm)) {
+    if (!alarmLamp->isBlinking() || alarmLamp->tone() != arp::ui::StatusTone::Alarm) {
         return fail(StudioUi::tr("有未复归告警时未用告警色"));
     }
 
@@ -798,12 +991,11 @@ int runStudioSelfCheck(const QString& snapDir) {
     if (flagColumn < 0 || equips->model()->rowCount() < 2) {
         return fail(StudioUi::tr("设备表没有示例"));
     }
-    const QColor normalCell = equips->model()->data(
-        equips->model()->index(0, flagColumn), Qt::BackgroundRole).value<QColor>();
+    // 正常不着色，异常用告警色。
+    const QVariant normalCell = equips->model()->data(equips->model()->index(0, flagColumn), Qt::BackgroundRole);
     const QColor alarmCell = equips->model()->data(
         equips->model()->index(1, flagColumn), Qt::BackgroundRole).value<QColor>();
-    if (normalCell != StudioStyle::background(StudioTone::Normal)
-        || alarmCell != StudioStyle::background(StudioTone::Alarm)) {
+    if (normalCell.isValid() || alarmCell != StudioStyle::background(StudioTone::Alarm)) {
         return fail(StudioUi::tr("设备状态颜色不一致"));
     }
 
@@ -868,37 +1060,50 @@ int runStudioSelfCheck(const QString& snapDir) {
         if (users->model()->data(users->model()->index(0, passColumn), Qt::DisplayRole).toString() != StudioUi::tr("已设置")) {
             return fail(StudioUi::tr("口令未显示为已设置"));
         }
-        QPushButton* loginAgain = window.findChild<QPushButton*>(QString::fromLatin1("session.login"));
-        if (loginAgain == nullptr) {
-            return fail(StudioUi::tr("缺少登录"));
-        }
-        loginAgain->click();
+        window.openLoginDialog();
         QApplication::processEvents();
         QLabel* stateNow = window.findChild<QLabel*>(QString::fromLatin1("login.state"));
         QLineEdit* passwordNow = window.findChild<QLineEdit*>(QString::fromLatin1("login.password"));
+        QComboBox* userNow = window.findChild<QComboBox*>(QString::fromLatin1("login.user"));
+        if (userNow != nullptr) {
+            userNow->setCurrentIndex(userNow->findText(QLatin1String("1")));
+        }
         if (stateNow == nullptr || passwordNow == nullptr || !passwordNow->text().isEmpty()
-            || passwordNow->echoMode() != QLineEdit::Password
+            || passwordNow->echoMode() != QLineEdit::Password || !passwordNow->isEnabled()
             || stateNow->text() != StudioUi::tr("口令已设置")) {
             return fail(StudioUi::tr("登录没有写明口令已设置"));
         }
-        QDialog* loginDialog = window.findChild<QDialog*>(QString::fromLatin1("login.dialog"));
-        if (loginDialog != nullptr) {
-            loginDialog->hide();
+        // 已设口令却留空：原因写在登录框里，框不关。
+        passwordNow->clear();
+        QPushButton* submitNow = window.findChild<QPushButton*>(QString::fromLatin1("login.submit"));
+        if (submitNow != nullptr) {
+            submitNow->click();
         }
+        QApplication::processEvents();
+        arp::ui::LoginDialog* loginDialog = window.findChild<arp::ui::LoginDialog*>(QString::fromLatin1("login.dialog"));
+        if (loginDialog == nullptr || !loginDialog->isVisible() || loginDialog->errorText().isEmpty()) {
+            return fail(StudioUi::tr("口令为空时没有在登录框里写明原因"));
+        }
+        loginDialog->hide();
         if (storeHasSecret(store, secret)) {
             return fail(StudioUi::tr("内存里保留了口令"));
         }
         const QString typed = QString::fromLatin1("typed-once");
-        QString loginError;
-        if (window.loginWith(QLatin1String("1"), QString(), &loginError)) {
+        QString loginError2;
+        if (window.loginWith(QLatin1String("1"), QString(), &loginError2)) {
             return fail(StudioUi::tr("空口令通过了已设置用户"));
         }
-        if (!window.loginWith(QLatin1String("1"), typed, &loginError)) {
-            return fail(loginError);
+        if (!window.loginWith(QLatin1String("1"), typed, &loginError2)) {
+            return fail(loginError2);
         }
         if (storeHasSecret(store, typed)
             || store->cell(QLatin1String("CFGSYSUSER"), 0, QLatin1String("PASSWORD")) != passwordMark()) {
             return fail(StudioUi::tr("登录输入被写入记录"));
+        }
+        for (int row = 0; row < window.output()->rowCount(); ++row) {
+            if (window.output()->entryAt(row).text.contains(typed) || window.output()->entryAt(row).text.contains(secret)) {
+                return fail(StudioUi::tr("口令写进了信息输出"));
+            }
         }
         QSettings settings;
         const QStringList keys = settings.allKeys();
@@ -954,79 +1159,42 @@ int runStudioSelfCheck(const QString& snapDir) {
             return fail(StudioUi::tr("样式散落在窗体上"));
         }
     }
-    QSplitter* split = window.findChild<QSplitter*>(QString::fromLatin1("split.main"));
-    if (split == nullptr || split->sizes().size() != 2 || split->sizes().at(0) >= split->sizes().at(1)) {
-        return fail(StudioUi::tr("分割比例不对"));
-    }
-    QScrollArea* navScroll = window.findChild<QScrollArea*>(QString::fromLatin1("nav.scroll"));
-    QScrollArea* shellScroll = window.findChild<QScrollArea*>(QString::fromLatin1("shell.scroll"));
-    QToolBar* navBar = window.findChild<QToolBar*>(QString::fromLatin1("nav.bar"));
-    QWidget* treeSide = split->widget(0);
-    QWidget* pageSide = split->widget(1);
-    if (navScroll == nullptr || shellScroll == nullptr || navBar == nullptr
-        || treeSide == nullptr || pageSide == nullptr
-        || navScroll->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff
-        || shellScroll->widget() != split
-        || navBar->minimumHeight() < 1
-        || treeSide->minimumWidth() < 1
-        || pageSide->minimumWidth() < 1
-        || pageSide->minimumWidth() <= treeSide->minimumWidth()) {
-        return fail(StudioUi::tr("停靠把页面裁切了"));
-    }
-    const QSize view = shellScroll->viewport()->size();
-    if (view.width() > 1 && view.height() > 1
-        && (split->width() + 1 < view.width() || split->height() + 1 < view.height())) {
-        return fail(StudioUi::tr("主内容没有占满窗口"));
-    }
-    const QSize opened = window.size();
-    window.resize(qMax(1, treeSide->minimumWidth() / 2), qMax(1, pageSide->minimumHeight() / 2));
-    QApplication::processEvents();
-    const bool scrolls = shellScroll->horizontalScrollBar()->maximum() > 0
-        || shellScroll->verticalScrollBar()->maximum() > 0;
-    window.resize(opened);
-    QApplication::processEvents();
-    if (!scrolls) {
-        return fail(StudioUi::tr("缩小后不能滚动"));
-    }
     if (!store->dataSourceText().contains(StudioUi::tr("内存"))) {
         return fail(StudioUi::tr("没有标明内存示例"));
     }
-    const QString boundaryZh = QString::fromUtf8("运行画面不在本模块");
-    QLabel* boundary = window.findChild<QLabel*>(QString::fromLatin1("boundary.client"));
-    if (boundary == nullptr || boundary->text() != boundaryZh
-        || StudioUi::tr("运行画面不在本模块") != boundaryZh) {
-        return fail(StudioUi::tr("中文界面没有保持运行画面边界"));
+    QLabel* source = window.findChild<QLabel*>(QString::fromLatin1("status.source"));
+    if (source == nullptr || !source->text().contains(StudioUi::tr("内存"))) {
+        return fail(StudioUi::tr("状态栏没有标明内存示例"));
     }
+
+    // 语言：切到英文时外框标题和分区名换成英文目录里的译文，写进设置；切回中文后恢复。
+    QToolBox* navigator = window.findChild<QToolBox*>(QString::fromLatin1("navigator"));
     if (StudioI18n::instance() == nullptr
         || !StudioI18n::instance()->setLanguage(QLatin1String("en_US"))) {
-        return fail(StudioUi::tr("英文界面没有切换运行画面边界"));
+        return fail(StudioUi::tr("英文界面没有切换"));
     }
     QApplication::processEvents();
-    if (boundary->text() != QLatin1String("Runtime displays are outside this module")) {
-        return fail(StudioUi::tr("英文界面没有切换运行画面边界"));
+    if (window.windowTitle() != QLatin1String("Configuration Studio") || navigator == nullptr
+        || navigator->itemText(SectionSystem) != QLatin1String("System Maintenance")) {
+        return fail(StudioUi::tr("英文界面没有切换"));
     }
     QSettings settings;
     if (settings.value(QLatin1String("ui/language")).toString() != QLatin1String("en_US")) {
         return fail(StudioUi::tr("语言没有写入设置"));
     }
     if (!StudioI18n::instance()->setLanguage(QLatin1String("zh_CN"))) {
-        return fail(StudioUi::tr("中文界面没有保持运行画面边界"));
+        return fail(StudioUi::tr("中文界面没有恢复"));
     }
     QApplication::processEvents();
-    if (boundary->text() != boundaryZh
-        || StudioUi::tr("运行画面不在本模块") != boundaryZh
-        || dbmaintNav->text() != QString::fromUtf8("数据库维护")
-        || realtimeNav->text() != QString::fromUtf8("实时数据")) {
-        return fail(StudioUi::tr("实时数据的中文标签缺失"));
+    if (window.windowTitle() != QString::fromUtf8("组态工具")
+        || navigator->itemText(SectionSystem) != QString::fromUtf8("系统维护")
+        || studioPageTitle(PageDbMaint) != QString::fromUtf8("数据库维护")
+        || studioPageTitle(PageRealtime) != QString::fromUtf8("实时数据")) {
+        return fail(StudioUi::tr("中文界面没有恢复"));
     }
 
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
-        const char* navNames[] = {
-            "nav.primary", "nav.points", "nav.ports", "nav.nodes",
-            "nav.messages", "nav.users", "nav.access", "nav.database",
-            "nav.dbmaint", "nav.realtime"
-        };
         const QString fileNames[] = {
             QString::fromLatin1("01-primary.png"),
             QString::fromLatin1("02-points.png"),
@@ -1039,15 +1207,19 @@ int runStudioSelfCheck(const QString& snapDir) {
             QString::fromLatin1("09-dbmaint.png"),
             QString::fromLatin1("10-realtime.png")
         };
+        QString snapError;
+        window.loginWith(QLatin1String("1"), QString::fromLatin1("typed-once"), &snapError);
         for (int i = 0; i < kStudioPageCount; ++i) {
-            QPushButton* button = window.findChild<QPushButton*>(QString::fromLatin1(navNames[i]));
-            if (button == nullptr) {
+            if (!window.openPage(i)) {
                 return fail(StudioUi::tr("缺少导航"));
             }
-            button->click();
-            QApplication::processEvents();
+            settle();
             window.grab().save(QDir(snapDir).filePath(fileNames[i]));
         }
+        window.closeAllPages();
+        window.logout();
+        settle();
+        window.grab().save(QDir(snapDir).filePath(QString::fromLatin1("00-welcome.png")));
     }
 
     std::fprintf(stdout, "SELF_CHECK_OK\n");
@@ -1056,4 +1228,3 @@ int runStudioSelfCheck(const QString& snapDir) {
 
 }  // namespace studio
 }  // namespace arp
-

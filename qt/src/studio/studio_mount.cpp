@@ -4,8 +4,12 @@
 #include "studio_style.h"
 #include "studio_ui.h"
 
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
+
 #include <QEvent>
 #include <QLabel>
+#include <QPalette>
 #include <QVBoxLayout>
 
 #if ARP_STUDIO_HAS_PROTO_PAGE
@@ -47,8 +51,12 @@ public:
         setObjectName(QString::fromLatin1(objectName));
         m_heading = new QLabel(this);
         m_heading->setWordWrap(true);
+        m_heading->setFont(arp::ui::Metrics::font(arp::ui::Metrics::titlePointSize(), true));
         m_body = new QLabel(this);
         m_body->setWordWrap(true);
+        QPalette bodyPalette = m_body->palette();
+        bodyPalette.setColor(QPalette::WindowText, arp::ui::Palette::muted());
+        m_body->setPalette(bodyPalette);
         QVBoxLayout* layout = new QVBoxLayout(this);
         StudioStyle::polish(layout);
         layout->addWidget(m_heading);

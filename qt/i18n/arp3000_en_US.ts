@@ -3045,5 +3045,494 @@
         <source>实时数据由外部页面提供。本壳不实现六个页签。</source>
         <translation>实时数据由外部页面提供。本壳不实现六个页签。</translation>
     </message>
+    <message>
+        <source>窗口(&amp;W)</source>
+        <translation>&amp;Window</translation>
+    </message>
+    <message>
+        <source>帮助(&amp;H)</source>
+        <translation>&amp;Help</translation>
+    </message>
+    <message>
+        <source>注销</source>
+        <translation>Log out</translation>
+    </message>
+    <message>
+        <source>在当前表新增一条记录（Insert）</source>
+        <translation>Add a record to the current table (Insert)</translation>
+    </message>
+    <message>
+        <source>修改当前表选中的记录（F2）</source>
+        <translation>Edit the selected record (F2)</translation>
+    </message>
+    <message>
+        <source>删除当前表选中的记录（Delete）</source>
+        <translation>Delete the selected record (Delete)</translation>
+    </message>
+    <message>
+        <source>关闭当前页</source>
+        <translation>Close page</translation>
+    </message>
+    <message>
+        <source>关闭其他页</source>
+        <translation>Close other pages</translation>
+    </message>
+    <message>
+        <source>关闭全部页</source>
+        <translation>Close all pages</translation>
+    </message>
+    <message>
+        <source>清空信息输出</source>
+        <translation>Clear output</translation>
+    </message>
+    <message>
+        <source>常用工具条</source>
+        <translation>Standard toolbar</translation>
+    </message>
+    <message>
+        <source>数据来源：%1</source>
+        <translation>Data source: %1</translation>
+    </message>
+    <message>
+        <source>无法连接数据库：%1</source>
+        <translation>Cannot connect to the database: %1</translation>
+    </message>
+    <message>
+        <source>数据库组态</source>
+        <translation>Database Configuration</translation>
+    </message>
+    <message>
+        <source>图形组态</source>
+        <translation>Graphics Configuration</translation>
+    </message>
+    <message>
+        <source>通讯组态</source>
+        <translation>Communication Configuration</translation>
+    </message>
+    <message>
+        <source>程序化操作组态</source>
+        <translation>Sequence Control Configuration</translation>
+    </message>
+    <message>
+        <source>系统维护</source>
+        <translation>System Maintenance</translation>
+    </message>
+    <message>
+        <source>画面编辑器还没有挂入组态工具。挂入后在这里按图形、信号、设备、模板列出画面和图元。</source>
+        <translation>The display editor is not part of the studio yet. Once added, displays and symbols are listed here by graphics, signals, equipment and templates.</translation>
+    </message>
+    <message>
+        <source>操作票组态还没有提供。提供后在这里列出操作票和票项。</source>
+        <translation>Sequence tickets are not available yet. Once added, tickets and steps are listed here.</translation>
+    </message>
+    <message>
+        <source>登录失败：%1</source>
+        <translation>Login failed: %1</translation>
+    </message>
+    <message>
+        <source>已登录：%1，可见 %2 页，其中可改 %3 页</source>
+        <translation>Logged in: %1, %2 pages visible, %3 editable</translation>
+    </message>
+    <message>
+        <source>已注销</source>
+        <translation>Logged out</translation>
+    </message>
+    <message>
+        <source>打开「%1」</source>
+        <translation>Opened "%1"</translation>
+    </message>
+    <message>
+        <source>当前用户不能打开「%1」</source>
+        <translation>The current user cannot open "%1"</translation>
+    </message>
+    <message>
+        <source>关于组态工具</source>
+        <translation>About Configuration Studio</translation>
+    </message>
+    <message>
+        <source>arp3000 组态工具：在一个程序里完成数据库、通讯和系统维护的组态。
+运行画面在运行主程序里，不在本程序。
+数据来源：%1</source>
+        <translation>arp3000 Configuration Studio: database, communication and system maintenance configuration in one program.
+Runtime displays are in the runtime client, not here.
+Data source: %1</translation>
+    </message>
+    <message>
+        <source>当前页：无</source>
+        <translation>Page: none</translation>
+    </message>
+    <message>
+        <source>当前页：%1 · %2</source>
+        <translation>Page: %1 · %2</translation>
+    </message>
+    <message>
+        <source>可改</source>
+        <translation>editable</translation>
+    </message>
+    <message>
+        <source>登录后按用户组权限，在左侧「配置导航」里列出可以打开的配置页。</source>
+        <translation>After login, the Navigator on the left lists the pages your user group may open.</translation>
+    </message>
+    <message>
+        <source>从左侧「配置导航」选择要打开的页；双击厂站树的节点，直接打开对应的表。</source>
+        <translation>Choose a page in the Navigator on the left, or double-click a node in the station tree to open its table.</translation>
+    </message>
+    <message>
+        <source>登录后显示这一组的配置页。</source>
+        <translation>Log in to see the pages in this group.</translation>
+    </message>
+    <message>
+        <source>权限变化，已关闭「%1」</source>
+        <translation>Permissions changed; closed "%1"</translation>
+    </message>
+    <message>
+        <source>有未复归的告警（设备或间隔的异常闪烁标志）</source>
+        <translation>Unrestored alarms (equipment or bay flash flag)</translation>
+    </message>
+    <message>
+        <source>没有未复归的告警</source>
+        <translation>No unrestored alarms</translation>
+    </message>
+    <message>
+        <source>文件(&amp;F)</source>
+        <translation>&amp;File</translation>
+    </message>
+    <message>
+        <source>编辑(&amp;E)</source>
+        <translation>&amp;Edit</translation>
+    </message>
+    <message>
+        <source>视图(&amp;V)</source>
+        <translation>&amp;View</translation>
+    </message>
+    <message>
+        <source>组态工具</source>
+        <translation>Configuration Studio</translation>
+    </message>
+    <message>
+        <source>窗口标题不是组态工具</source>
+        <translation>窗口标题不是组态工具</translation>
+    </message>
+    <message>
+        <source>缺少菜单 </source>
+        <translation>缺少菜单 </translation>
+    </message>
+    <message>
+        <source>缺少常用工具条</source>
+        <translation>缺少常用工具条</translation>
+    </message>
+    <message>
+        <source>常用工具条缺少 </source>
+        <translation>常用工具条缺少 </translation>
+    </message>
+    <message>
+        <source>配置导航</source>
+        <translation>Navigator</translation>
+    </message>
+    <message>
+        <source>信息输出</source>
+        <translation>Output</translation>
+    </message>
+    <message>
+        <source>配置导航或信息输出没有停在左侧和底部</source>
+        <translation>配置导航或信息输出没有停在左侧和底部</translation>
+    </message>
+    <message>
+        <source>配置导航不是五个分区</source>
+        <translation>配置导航不是五个分区</translation>
+    </message>
+    <message>
+        <source>配置导航分区不符：</source>
+        <translation>配置导航分区不符：</translation>
+    </message>
+    <message>
+        <source>还没有页面的分区没有写明原因</source>
+        <translation>还没有页面的分区没有写明原因</translation>
+    </message>
+    <message>
+        <source>文档页签不能关闭或拖动</source>
+        <translation>文档页签不能关闭或拖动</translation>
+    </message>
+    <message>
+        <source>信息输出不是五列</source>
+        <translation>信息输出不是五列</translation>
+    </message>
+    <message>
+        <source>信息输出列名不符</source>
+        <translation>信息输出列名不符</translation>
+    </message>
+    <message>
+        <source>状态栏不全</source>
+        <translation>状态栏不全</translation>
+    </message>
+    <message>
+        <source>未登录时打开了页面</source>
+        <translation>未登录时打开了页面</translation>
+    </message>
+    <message>
+        <source>未登录时没有欢迎页、登录入口或导航说明</source>
+        <translation>未登录时没有欢迎页、登录入口或导航说明</translation>
+    </message>
+    <message>
+        <source>口令未设置</source>
+        <translation>No password set</translation>
+    </message>
+    <message>
+        <source>登录没有写明口令未设置，或口令框没有置灰</source>
+        <translation>登录没有写明口令未设置，或口令框没有置灰</translation>
+    </message>
+    <message>
+        <source>登录后没有关框并打开第一个可见页</source>
+        <translation>登录后没有关框并打开第一个可见页</translation>
+    </message>
+    <message>
+        <source>权限变了，监视用户仍能看到维护页</source>
+        <translation>权限变了，监视用户仍能看到维护页</translation>
+    </message>
+    <message>
+        <source>只读页上编辑菜单仍可用</source>
+        <translation>只读页上编辑菜单仍可用</translation>
+    </message>
+    <message>
+        <source>只读</source>
+        <translation>read-only</translation>
+    </message>
+    <message>
+        <source>状态栏没有写明当前页只读</source>
+        <translation>状态栏没有写明当前页只读</translation>
+    </message>
+    <message>
+        <source>当前用户没有这一组的权限。</source>
+        <translation>The current user has no access to this group.</translation>
+    </message>
+    <message>
+        <source>没有权限的分区没有写明原因</source>
+        <translation>没有权限的分区没有写明原因</translation>
+    </message>
+    <message>
+        <source>关闭全部页后没有回到欢迎页</source>
+        <translation>关闭全部页后没有回到欢迎页</translation>
+    </message>
+    <message>
+        <source>系统维护分区缺少用户</source>
+        <translation>系统维护分区缺少用户</translation>
+    </message>
+    <message>
+        <source>单击导航没有打开页面</source>
+        <translation>单击导航没有打开页面</translation>
+    </message>
+    <message>
+        <source>重复打开了同一页</source>
+        <translation>重复打开了同一页</translation>
+    </message>
+    <message>
+        <source>可改的表格页上编辑菜单不可用</source>
+        <translation>可改的表格页上编辑菜单不可用</translation>
+    </message>
+    <message>
+        <source>权限页上编辑菜单仍可用</source>
+        <translation>权限页上编辑菜单仍可用</translation>
+    </message>
+    <message>
+        <source>双击装置没有打开四遥点表</source>
+        <translation>双击装置没有打开四遥点表</translation>
+    </message>
+    <message>
+        <source>打开页面没有写进信息输出</source>
+        <translation>打开页面没有写进信息输出</translation>
+    </message>
+    <message>
+        <source>信息输出双击不能回到出处</source>
+        <translation>信息输出双击不能回到出处</translation>
+    </message>
+    <message>
+        <source>打开的页数不对：%1</source>
+        <translation>打开的页数不对：%1</translation>
+    </message>
+    <message>
+        <source>关闭其他页不可用</source>
+        <translation>关闭其他页不可用</translation>
+    </message>
+    <message>
+        <source>关闭其他页没有只留当前页</source>
+        <translation>关闭其他页没有只留当前页</translation>
+    </message>
+    <message>
+        <source>程序使用了样式表</source>
+        <translation>程序使用了样式表</translation>
+    </message>
+    <message>
+        <source>没有用共享的深色调色板</source>
+        <translation>没有用共享的深色调色板</translation>
+    </message>
+    <message>
+        <source>有页面不在任何导航分区里</source>
+        <translation>有页面不在任何导航分区里</translation>
+    </message>
+    <message>
+        <source>有未复归告警时未用告警色</source>
+        <translation>有未复归告警时未用告警色</translation>
+    </message>
+    <message>
+        <source>没有未复归告警时仍用了告警色</source>
+        <translation>没有未复归告警时仍用了告警色</translation>
+    </message>
+    <message>
+        <source>口令已设置</source>
+        <translation>Password set</translation>
+    </message>
+    <message>
+        <source>登录没有写明口令已设置</source>
+        <translation>登录没有写明口令已设置</translation>
+    </message>
+    <message>
+        <source>口令为空时没有在登录框里写明原因</source>
+        <translation>口令为空时没有在登录框里写明原因</translation>
+    </message>
+    <message>
+        <source>口令写进了信息输出</source>
+        <translation>口令写进了信息输出</translation>
+    </message>
+    <message>
+        <source>状态栏没有标明内存示例</source>
+        <translation>状态栏没有标明内存示例</translation>
+    </message>
+    <message>
+        <source>英文界面没有切换</source>
+        <translation>英文界面没有切换</translation>
+    </message>
+    <message>
+        <source>中文界面没有恢复</source>
+        <translation>中文界面没有恢复</translation>
+    </message>
+    <message>
+        <source>人员编号 %1</source>
+        <translation>Person %1</translation>
+    </message>
+    <message>
+        <source>用户组：%1</source>
+        <translation>Group: %1</translation>
+    </message>
+    <message>
+        <source>arp3000 组态工具</source>
+        <translation>arp3000 Configuration Studio</translation>
+    </message>
+    <message>
+        <source>登录后按用户组权限显示可以打开和修改的配置页。</source>
+        <translation>After login, pages are shown and editable according to your user group.</translation>
+    </message>
+    <message>
+        <source>数据库：%1</source>
+        <translation>Database: %1</translation>
+    </message>
+    <message>
+        <source>数据库未连接</source>
+        <translation>Database not connected</translation>
+    </message>
+    <message>
+        <source>记录与表的列不一致</source>
+        <translation>记录与表的列不一致</translation>
+    </message>
+    <message>
+        <source>序号</source>
+        <translation>No.</translation>
+    </message>
+    <message>
+        <source>时间</source>
+        <translation>Time</translation>
+    </message>
+    <message>
+        <source>级别</source>
+        <translation>Level</translation>
+    </message>
+    <message>
+        <source>模块</source>
+        <translation>Module</translation>
+    </message>
+    <message>
+        <source>信息内容</source>
+        <translation>Message</translation>
+    </message>
+    <message>
+        <source>警告</source>
+        <translation>Warning</translation>
+    </message>
+    <message>
+        <source>错误</source>
+        <translation>Error</translation>
+    </message>
+    <message>
+        <source>提示</source>
+        <translation>Info</translation>
+    </message>
+</context>
+<context>
+    <name>arp::ui::LoginDialog</name>
+    <message>
+        <source>登录</source>
+        <translation>Log in</translation>
+    </message>
+    <message>
+        <source>未设置口令的用户留空。已设置口令时需要输入，输入不回显。</source>
+        <translation>Leave empty for users without a password. Users with a password must enter it; input is not echoed.</translation>
+    </message>
+    <message>
+        <source>用户</source>
+        <translation>User</translation>
+    </message>
+    <message>
+        <source>口令</source>
+        <translation>Password</translation>
+    </message>
+    <message>
+        <source>状态</source>
+        <translation>State</translation>
+    </message>
+    <message>
+        <source>取消</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>口令未设置</source>
+        <translation>No password set</translation>
+    </message>
+    <message>
+        <source>口令已设置</source>
+        <translation>Password set</translation>
+    </message>
+    <message>
+        <source>输入口令</source>
+        <translation>Enter password</translation>
+    </message>
+    <message>
+        <source>未设置口令，直接登录</source>
+        <translation>No password; log in directly</translation>
+    </message>
+</context>
+<context>
+    <name>arp::ui::Notice</name>
+    <message>
+        <source>确定</source>
+        <translation>OK</translation>
+    </message>
+</context>
+<context>
+    <name>arp::ui::Role</name>
+    <message>
+        <source>监视</source>
+        <translation>Monitor</translation>
+    </message>
+    <message>
+        <source>值班</source>
+        <translation>Operator</translation>
+    </message>
+    <message>
+        <source>维护</source>
+        <translation>Maintenance</translation>
+    </message>
+    <message>
+        <source>未登录</source>
+        <translation>Not logged in</translation>
+    </message>
 </context>
 </TS>

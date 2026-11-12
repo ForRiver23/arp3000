@@ -12,7 +12,6 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -83,12 +82,7 @@ private slots:
         const StudioLoginResult result = authenticateUser(m_store, m_login->personName(), typed);
         m_login->clearSecret();
         if (!result.accepted) {
-            QMessageBox box(this);
-            box.setIcon(QMessageBox::Warning);
-            box.setWindowTitle(StudioUi::tr("登录"));
-            box.setText(result.error.isEmpty() ? StudioUi::tr("登录失败") : result.error);
-            box.addButton(StudioUi::tr("确定"), QMessageBox::AcceptRole);
-            box.exec();
+            m_login->showError(result.error.isEmpty() ? StudioUi::tr("登录失败") : result.error);
             return;
         }
         noteLogin(m_store, result);

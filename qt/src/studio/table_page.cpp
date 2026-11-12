@@ -8,11 +8,14 @@
 #include "studio_style.h"
 #include "studio_ui.h"
 
+#include "arp/ui/palette.h"
+
 #include <QDialog>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPalette>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTableView>
@@ -91,6 +94,14 @@ void TablePage::setWritable(bool writable) {
     if (m_remove != nullptr) {
         m_remove->setEnabled(writable);
     }
+}
+
+bool TablePage::isWritable() const {
+    return m_writable;
+}
+
+QString TablePage::tableName() const {
+    return m_table;
 }
 
 RecordModel* TablePage::model() const {
@@ -317,12 +328,22 @@ PageSet::PageSet(const QString& hint, QWidget* parent)
       m_hint(nullptr),
       m_tabs(nullptr) {
     m_hint = new QLabel(hint, this);
+    m_hint->setObjectName(QString::fromLatin1("pageset.hint"));
     m_hint->setWordWrap(true);
+    QPalette hintPalette = m_hint->palette();
+    hintPalette.setColor(QPalette::WindowText, arp::ui::Palette::muted());
+    m_hint->setPalette(hintPalette);
     m_tabs = new QTabWidget(this);
+    m_tabs->setDocumentMode(true);
+    connect(m_tabs, SIGNAL(currentChanged(int)), this, SIGNAL(currentTableChanged()));
     QVBoxLayout* root = new QVBoxLayout(this);
     StudioStyle::polish(root);
     root->addWidget(m_hint);
     root->addWidget(m_tabs, 1);
+}
+
+TablePage* PageSet::currentTable() const {
+    return qobject_cast<TablePage*>(m_tabs->currentWidget());
 }
 
 TablePage* PageSet::addTable(StudioStore* store, const QString& table, int filterMode) {

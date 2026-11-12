@@ -24,13 +24,18 @@ public:
 
     void setContext(const AssetSelection& selection, const UnitScope& scope);
     void setWritable(bool writable);
+    bool isWritable() const;
+    QString tableName() const;
     RecordModel* model() const;
     bool commitDialog(RecordDialog* dialog, QString* error);
 
-private slots:
+public slots:
+    /* 组态工具的「编辑」菜单和常用工具条也转到这三个动作。 */
     void onAdd();
     void onEdit();
     void onRemove();
+
+private slots:
     void onStoreChanged();
 
 protected:
@@ -65,6 +70,10 @@ public:
     void setContext(const AssetSelection& selection, const UnitScope& scope);
     void setWritable(bool writable);
     void setHint(const QString& hint);
+    TablePage* currentTable() const;
+
+signals:
+    void currentTableChanged();
 
 protected:
     void changeEvent(QEvent* event) override;

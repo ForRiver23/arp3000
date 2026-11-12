@@ -19,12 +19,11 @@ enum class StudioTone {
     Maintenance = 3
 };
 
-/* Shared QSS and layout for the shell and for arp_proto_page, arp_commcfg, arp_dbcfg.
- * Apply once on QApplication. Pages call polish() on each QLayout, prepareView() on
- * each QTableView, and applyTone() for normal / alarm / maintenance.
- * Do not call setStyleSheet on a page, and do not set a fixed width on text.
- * Font, point size, spacing, and the three status colors are defined only here.
- * The font is one that can draw Chinese.
+/* 组态工具的外观转接 arp_ui（零 QSS，docs/ui/studio-frame.md 第 2 节）：
+ * Fusion、共享深色 QPalette、统一字体字号和间距，状态色取 arp::ui::StatusColors。
+ * 在 QApplication 上调用一次 apply()。页面对每个 QLayout 调 polish()，对每个 QTableView 调 prepareView()，
+ * 状态着色用 applyTone()。不对页面调用 setStyleSheet，不给文字控件设固定宽度。
+ * 「正常」不着色：background(Normal) 与 foreground(Normal) 返回无效色，单元格和标签保持调色板原色。
  */
 class StudioStyle {
 public:
@@ -43,7 +42,6 @@ public:
     static void polish(QLayout* layout);
     static void prepareView(QTableView* view);
     static void applyTone(QWidget* widget, StudioTone tone);
-    static QString styleSheet();
 };
 
 

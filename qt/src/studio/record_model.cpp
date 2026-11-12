@@ -185,13 +185,11 @@ QVariant RecordModel::data(const QModelIndex& index, int role) const {
     }
     if (role == Qt::BackgroundRole || role == Qt::ForegroundRole) {
         const StudioTone tone = toneForCell(column.name, stored);
-        if (tone == StudioTone::None) {
+        const QColor color = role == Qt::BackgroundRole ? StudioStyle::background(tone) : StudioStyle::foreground(tone);
+        if (!color.isValid()) {
             return QVariant();
         }
-        if (role == Qt::BackgroundRole) {
-            return StudioStyle::background(tone);
-        }
-        return StudioStyle::foreground(tone);
+        return color;
     }
     if (role == Qt::TextAlignmentRole) {
         if (column.kind == ColumnKind::Number) {

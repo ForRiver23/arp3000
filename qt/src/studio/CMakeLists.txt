@@ -14,6 +14,11 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 
+# 外观来自共享界面库 arp_ui（零 QSS）。从 qt/ 顶层配置时它已在树里；单独配置本目录时从旁边引入。
+if(NOT TARGET arp_ui)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../ui" "${CMAKE_BINARY_DIR}/ext_arp_ui")
+endif()
+
 find_program(ARP_STUDIO_LRELEASE lrelease)
 
 include(CheckCXXSourceCompiles)
@@ -203,76 +208,77 @@ set(ARP_STUDIO_SOURCES
   access_page.cpp
   session_dialog.cpp
   session_auth.cpp
+  output_model.cpp
   studio_window.cpp)
 
-add_library(arp_studio STATIC ${ARP_STUDIO_SOURCES})
-target_include_directories(arp_studio PUBLIC
+add_library(arp_studio_core STATIC ${ARP_STUDIO_SOURCES})
+target_include_directories(arp_studio_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(arp_studio PUBLIC Qt5::Widgets Qt5::Core)
-set_target_properties(arp_studio PROPERTIES
+target_link_libraries(arp_studio_core PUBLIC Qt5::Widgets Qt5::Core arp_ui)
+set_target_properties(arp_studio_core PROPERTIES
   CXX_STANDARD 11
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF
   POSITION_INDEPENDENT_CODE ON)
 
 if(ARP_STUDIO_HAS_MODEL)
-  target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_MODEL_DIR}")
+  target_include_directories(arp_studio_core PRIVATE "${ARP_STUDIO_MODEL_DIR}")
 endif()
 if(ARP_STUDIO_HAS_ACQUIRE)
-  target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_ACQUIRE_DIR}")
+  target_include_directories(arp_studio_core PRIVATE "${ARP_STUDIO_ACQUIRE_DIR}")
 endif()
 if(ARP_STUDIO_HAS_STANDBY)
-  target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_STANDBY_DIR}")
+  target_include_directories(arp_studio_core PRIVATE "${ARP_STUDIO_STANDBY_DIR}")
 endif()
 if(ARP_STUDIO_HAS_DB)
-  target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_DB_DIR}")
+  target_include_directories(arp_studio_core PRIVATE "${ARP_STUDIO_DB_DIR}")
 endif()
 if(ARP_STUDIO_HAS_OPERATE_DB)
-  target_include_directories(arp_studio PRIVATE "${ARP_STUDIO_OPERATE_DB_DIR}")
+  target_include_directories(arp_studio_core PRIVATE "${ARP_STUDIO_OPERATE_DB_DIR}")
 endif()
 
 if(TARGET arp_model)
-  target_link_libraries(arp_studio PUBLIC arp_model)
+  target_link_libraries(arp_studio_core PUBLIC arp_model)
 endif()
 if(TARGET arp_acquire)
-  target_link_libraries(arp_studio PUBLIC arp_acquire)
+  target_link_libraries(arp_studio_core PUBLIC arp_acquire)
 endif()
 if(TARGET arp_standby)
-  target_link_libraries(arp_studio PUBLIC arp_standby)
+  target_link_libraries(arp_studio_core PUBLIC arp_standby)
 endif()
 if(TARGET arp_db)
-  target_link_libraries(arp_studio PUBLIC arp_db)
+  target_link_libraries(arp_studio_core PUBLIC arp_db)
 endif()
 if(TARGET arp_proto_page)
-  target_link_libraries(arp_studio PUBLIC arp_proto_page)
+  target_link_libraries(arp_studio_core PUBLIC arp_proto_page)
 endif()
 if(TARGET arp_commcfg)
-  target_link_libraries(arp_studio PUBLIC arp_commcfg)
+  target_link_libraries(arp_studio_core PUBLIC arp_commcfg)
 endif()
 if(TARGET arp_dbcfg)
-  target_link_libraries(arp_studio PUBLIC arp_dbcfg)
+  target_link_libraries(arp_studio_core PUBLIC arp_dbcfg)
 endif()
 if(TARGET arp_dbmaint)
-  target_link_libraries(arp_studio PUBLIC arp_dbmaint)
+  target_link_libraries(arp_studio_core PUBLIC arp_dbmaint)
 endif()
 if(TARGET arp_realtime)
-  target_link_libraries(arp_studio PUBLIC arp_realtime)
+  target_link_libraries(arp_studio_core PUBLIC arp_realtime)
 endif()
 
 add_custom_target(arp_studio_translations DEPENDS ${ARP_STUDIO_QM_FILES})
 
-add_executable(arp_studio_main main.cpp self_check.cpp db_self_check.cpp)
+add_executable(arp_studio main.cpp self_check.cpp db_self_check.cpp)
 add_executable(arp_login_demo login_demo.cpp)
-add_dependencies(arp_studio_main arp_studio_translations)
+add_dependencies(arp_studio arp_studio_translations)
 if(TARGET arp_db)
-  target_link_libraries(arp_studio_main PRIVATE arp_db)
+  target_link_libraries(arp_studio PRIVATE arp_db)
 endif()
-add_custom_command(TARGET arp_studio_main POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_studio_main>/i18n"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_studio_main>/i18n")
-target_link_libraries(arp_studio_main PRIVATE arp_studio)
-set_target_properties(arp_studio_main PROPERTIES
+add_custom_command(TARGET arp_studio POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_studio>/i18n"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_studio>/i18n")
+target_link_libraries(arp_studio PRIVATE arp_studio_core)
+set_target_properties(arp_studio PROPERTIES
   CXX_STANDARD 11
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
@@ -281,30 +287,30 @@ add_dependencies(arp_login_demo arp_studio_translations)
 add_custom_command(TARGET arp_login_demo POST_BUILD
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_login_demo>/i18n"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_login_demo>/i18n")
-target_link_libraries(arp_login_demo PRIVATE arp_studio)
+target_link_libraries(arp_login_demo PRIVATE arp_studio_core)
 set_target_properties(arp_login_demo PROPERTIES
   CXX_STANDARD 11
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(arp_studio_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   target_compile_options(arp_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-  target_compile_options(arp_studio_main PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   target_compile_options(arp_login_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 endif()
 
-# 自检：arp_studio_main --check 自己退出，返回 0 表示通过。
+# 自检：arp_studio --check 自己退出，返回 0 表示通过。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  add_test(NAME studio_shell COMMAND arp_studio_main --check)
+  add_test(NAME studio_shell COMMAND arp_studio --check)
   set_tests_properties(studio_shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
   # 接库自检：经 arp_db_sqlite 在临时库上跑 StudioStore。驱动不存在时不注册。
   if(TARGET arp_db_sqlite)
-    add_dependencies(arp_studio_main arp_db_sqlite)
+    add_dependencies(arp_studio arp_db_sqlite)
     get_filename_component(ARP_STUDIO_SQLITE_SCHEMA
       "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
     add_test(NAME studio_sqlite
-      COMMAND arp_studio_main --check-db $<TARGET_FILE:arp_db_sqlite> ${ARP_STUDIO_SQLITE_SCHEMA})
+      COMMAND arp_studio --check-db $<TARGET_FILE:arp_db_sqlite> ${ARP_STUDIO_SQLITE_SCHEMA})
     set_tests_properties(studio_sqlite PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   endif()
 endif()

@@ -19,7 +19,7 @@ get_filename_component(ARP_REPO_ROOT "${ARP_QT_ROOT}/.." ABSOLUTE)
 
 # 产品程序。目标不存在时（模块还没入树）跳过并提示，不报错。
 set(ARP_PRODUCT_TARGETS
-    arp_studio_main
+    arp_studio
     arp_client
     arp_launcher)
 
