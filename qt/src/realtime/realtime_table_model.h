@@ -21,6 +21,13 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const;
     Qt::ItemFlags flags(const QModelIndex &index) const;
 
+    /* 页头摘要用：越限（遥测越限或越限记录未恢复）的行数、品质异常（STATUS 非 0）的行数。 */
+    int alarmRowCount() const;
+    int invalidRowCount() const;
+    /* 这一页有没有越限、品质的概念（遥控、计算量没有）。 */
+    bool hasAlarmColumn() const;
+    bool hasQualityColumn() const;
+
 public slots:
     void onRowUpdated(int tableKind, int row);
 

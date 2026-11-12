@@ -125,12 +125,14 @@ QVariant RealtimeTableModel::data(const QModelIndex &index, int role) const
         if (!tintColumn(kind_, name)) {
             return QVariant();
         }
-        AlarmTone tone = AlarmTone::None;
         if (qstrcmp(name, "STATUS") == 0) {
-            tone = qualityBad(row) ? AlarmTone::High : AlarmTone::None;
-        } else {
-            tone = alarmTone(row);
+            // 品质异常不是越限：用通讯中断的灰紫色，与主接线图「品质无效显示灰色」一致。
+            if (!qualityBad(row)) {
+                return QVariant();
+            }
+            return QBrush(role == Qt::BackgroundRole ? realtimeInvalidBackground() : realtimeInvalidForeground());
         }
+        const AlarmTone tone = alarmTone(row);
         if (tone == AlarmTone::None) {
             return QVariant();
         }
@@ -170,6 +172,38 @@ Qt::ItemFlags RealtimeTableModel::flags(const QModelIndex &index) const
         return Qt::NoItemFlags;
     }
     return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+}
+
+int RealtimeTableModel::alarmRowCount() const
+{
+    int count = 0;
+    for (int row = 0; row < rowCount(); ++row) {
+        if (alarmTone(row) != AlarmTone::None) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int RealtimeTableModel::invalidRowCount() const
+{
+    int count = 0;
+    for (int row = 0; row < rowCount(); ++row) {
+        if (qualityBad(row)) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool RealtimeTableModel::hasAlarmColumn() const
+{
+    return kind_ == TableKind::Analog || kind_ == TableKind::BreakLimit;
+}
+
+bool RealtimeTableModel::hasQualityColumn() const
+{
+    return kind_ == TableKind::Analog || kind_ == TableKind::Digital || kind_ == TableKind::Power;
 }
 
 void RealtimeTableModel::onRowUpdated(int tableKind, int row)
@@ -244,7 +278,7 @@ QString RealtimeTableModel::displayText(int row, int column) const
         if (number == 0) {
             return tr("正常");
         }
-        return tr("▲ 异常");
+        return tr("■ 异常");
     }
     if (qstrcmp(field.name, "BREAKLIMIT") == 0) {
         if (number == 0) {
