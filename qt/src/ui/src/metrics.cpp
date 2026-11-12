@@ -30,9 +30,27 @@ int Metrics::bodyPointSize()
     return 10;
 }
 
+int Metrics::smallPointSize()
+{
+    return 9;
+}
+
+int Metrics::titlePointSize()
+{
+    return 13;
+}
+
 int Metrics::gap()
 {
     return 4;
+}
+
+QFont Metrics::font(int pointSize, bool bold)
+{
+    QFont font = QApplication::font();
+    font.setPointSize(pointSize);
+    font.setBold(bold);
+    return font;
 }
 
 int Metrics::rowHeight(const QFontMetrics &metrics)

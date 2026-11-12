@@ -19,6 +19,8 @@ class StatusColors {
 public:
     static QColor background(StatusTone tone, bool unrestored);
     static QColor foreground(StatusTone tone, bool unrestored);
+    // 状态灯的灯色：正常绿、告警红、超下限琥珀、检修蓝、通讯中断灰。告警类已恢复时回到正常绿。
+    static QColor lamp(StatusTone tone, bool unrestored);
 };
 
 } // namespace ui

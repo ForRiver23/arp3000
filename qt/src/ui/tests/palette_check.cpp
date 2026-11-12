@@ -1,13 +1,18 @@
+#include "arp/ui/login_dialog.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/page_registry.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/session.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
+#include "arp/ui/widgets.h"
 
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
 #include <QFontMetrics>
+#include <QLabel>
+#include <QLineEdit>
 #include <QString>
 #include <QWidget>
 
@@ -156,6 +161,66 @@ void checkMetrics()
     expect(arp::ui::Metrics::rowHeight(metrics) == metrics.height() + 6, "行高 = 字高 + 6");
     expect(arp::ui::Metrics::gap() == 4, "间距为 4");
     expect(arp::ui::Metrics::bodyPointSize() == 10, "正文字号为 10pt");
+    expect(arp::ui::Metrics::smallPointSize() < arp::ui::Metrics::bodyPointSize()
+               && arp::ui::Metrics::titlePointSize() > arp::ui::Metrics::bodyPointSize(),
+           "辅助字号小于正文、标题字号大于正文");
+    expect(arp::ui::Metrics::font(arp::ui::Metrics::titlePointSize(), true).bold(), "标题字体加粗");
+}
+
+void checkLamp()
+{
+    using arp::ui::StatusColors;
+    using arp::ui::StatusLamp;
+    using arp::ui::StatusTone;
+    expect(StatusColors::lamp(StatusTone::Alarm, true) != StatusColors::lamp(StatusTone::Normal, true),
+           "告警灯与正常灯颜色不同");
+    expect(StatusColors::lamp(StatusTone::Alarm, false) == StatusColors::lamp(StatusTone::Normal, true),
+           "已恢复告警的灯退回正常色");
+    expect(StatusColors::lamp(StatusTone::CommBreak, true) != StatusColors::lamp(StatusTone::Normal, true),
+           "通讯中断灯与正常灯颜色不同");
+    StatusLamp lamp;
+    lamp.setTone(StatusTone::Alarm, true);
+    expect(lamp.color() == StatusColors::lamp(StatusTone::Alarm, true), "状态灯取告警灯色");
+    expect(lamp.isLit() && !lamp.isBlinking(), "不闪时常亮");
+    lamp.setBlinking(true);
+    expect(lamp.isBlinking() && lamp.isLit(), "开始闪烁时先亮");
+    lamp.setBlinking(false);
+    expect(!lamp.isBlinking() && lamp.isLit(), "停止闪烁后常亮");
+    expect(lamp.sizeHint().width() > 0 && lamp.sizeHint().width() == lamp.sizeHint().height(), "灯是正圆");
+}
+
+void checkLoginDialog()
+{
+    using arp::ui::LoginChoice;
+    using arp::ui::LoginDialog;
+    LoginDialog dialog;
+    QList<LoginChoice> choices;
+    const LoginChoice open = {QStringLiteral("a"), QStringLiteral("维护"), QStringLiteral("角色：维护"), false};
+    const LoginChoice locked = {QStringLiteral("b"), QStringLiteral("值班员"), QStringLiteral("角色：值班"), true};
+    choices << open << locked;
+    dialog.setChoices(choices);
+    QLineEdit *password = dialog.findChild<QLineEdit *>(QStringLiteral("login.password"));
+    QLabel *state = dialog.findChild<QLabel *>(QStringLiteral("login.state"));
+    QComboBox *user = dialog.findChild<QComboBox *>(QStringLiteral("login.user"));
+    expect(password != nullptr && state != nullptr && user != nullptr, "登录框控件齐全");
+    if (password == nullptr || state == nullptr || user == nullptr) {
+        return;
+    }
+    expect(password->echoMode() == QLineEdit::Password, "口令不回显");
+    expect(!password->isEnabled() && state->text() == QStringLiteral("口令未设置"), "未设置口令时口令框置灰");
+    user->setCurrentIndex(1);
+    expect(password->isEnabled() && state->text() == QStringLiteral("口令已设置"), "已设置口令时口令框可输入");
+    expect(dialog.currentKey() == QVariant(QStringLiteral("b")) && dialog.personName() == QStringLiteral("值班员"),
+           "当前用户按 key 和名字取出");
+    password->setText(QStringLiteral("typed"));
+    dialog.showError(QStringLiteral("口令不正确"));
+    expect(dialog.errorText() == QStringLiteral("口令不正确") && dialog.password().isEmpty(),
+           "核对失败写在框内并清空口令");
+    dialog.setChoices(choices);
+    expect(dialog.currentKey() == QVariant(QStringLiteral("b")), "换用户列表后保持原来的选中");
+    expect(dialog.errorText().isEmpty(), "换用户列表后清掉失败原因");
+    expect(dialog.minimumWidth() >= user->minimumWidth(), "登录框不裁切字段");
+    expect(dialog.styleSheet().isEmpty(), "登录框无样式表");
 }
 
 } // namespace
@@ -170,6 +235,8 @@ int main(int argc, char **argv)
     checkMetrics();
     checkGatedCreate();
     checkSymbolColors();
+    checkLamp();
+    checkLoginDialog();
     if (failures != 0) {
         return 1;
     }

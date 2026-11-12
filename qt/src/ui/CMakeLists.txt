@@ -8,14 +8,17 @@ endif()
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets)
 
 add_library(arp_ui STATIC
+    include/arp/ui/login_dialog.h
     src/palette.cpp
     src/status_tone.cpp
     src/symbol_colors.cpp
     src/metrics.cpp
+    src/role.cpp
     src/session.cpp
     src/user_directory.cpp
     src/page_registry.cpp
     src/widgets.cpp
+    src/login_dialog.cpp
 )
 
 target_include_directories(arp_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -25,6 +28,7 @@ set_target_properties(arp_ui PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
+    AUTOMOC ON
 )
 
 if(ARP_BUILD_TESTS)

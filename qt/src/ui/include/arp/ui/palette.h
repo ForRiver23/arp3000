@@ -23,6 +23,12 @@ public:
     static QColor highlight();
     static QColor muted();
     static QColor accent();
+    // 比窗口底色略亮的一层：任务栏、页头、工具条、信息条的底色。
+    static QColor panel();
+    // 分隔线和面板描边。
+    static QColor border();
+    // 当前项指示（选中页签下划线、打开窗口的标记、焦点条）。
+    static QColor accentBright();
 };
 
 } // namespace ui

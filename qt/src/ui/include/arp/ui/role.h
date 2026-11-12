@@ -1,6 +1,8 @@
 #ifndef ARP_UI_ROLE_H
 #define ARP_UI_ROLE_H
 
+#include <QString>
+
 namespace arp {
 namespace ui {
 
@@ -16,6 +18,9 @@ inline int roleRank(Role role)
 {
     return static_cast<int>(role);
 }
+
+// 角色在界面上的名称（登录框、任务栏）。
+QString roleTitle(Role role);
 
 } // namespace ui
 } // namespace arp

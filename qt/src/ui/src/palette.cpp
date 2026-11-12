@@ -43,6 +43,21 @@ QColor Palette::accent()
     return QColor(45, 95, 143);
 }
 
+QColor Palette::panel()
+{
+    return QColor(36, 44, 54);
+}
+
+QColor Palette::border()
+{
+    return QColor(52, 64, 77);
+}
+
+QColor Palette::accentBright()
+{
+    return QColor(78, 150, 222);
+}
+
 QPalette Palette::monitorPalette()
 {
     QPalette palette;

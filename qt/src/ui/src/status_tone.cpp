@@ -58,5 +58,25 @@ QColor StatusColors::foreground(StatusTone tone, bool unrestored)
     return normalForeground();
 }
 
+QColor StatusColors::lamp(StatusTone tone, bool unrestored)
+{
+    if ((tone == StatusTone::Alarm || tone == StatusTone::LowAlarm) && !unrestored) {
+        tone = StatusTone::Normal;
+    }
+    switch (tone) {
+    case StatusTone::Alarm:
+        return QColor(240, 72, 72);
+    case StatusTone::LowAlarm:
+        return QColor(236, 172, 58);
+    case StatusTone::Maintenance:
+        return QColor(86, 156, 226);
+    case StatusTone::CommBreak:
+        return QColor(128, 136, 148);
+    case StatusTone::Normal:
+        break;
+    }
+    return QColor(64, 190, 108);
+}
+
 } // namespace ui
 } // namespace arp

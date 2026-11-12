@@ -3,11 +3,14 @@
 
 #include "arp/ui/status_tone.h"
 
+#include <QBasicTimer>
 #include <QFrame>
 #include <QLabel>
 #include <QPushButton>
 #include <QTableView>
 
+class QPainter;
+class QRectF;
 class QVBoxLayout;
 
 namespace arp {
@@ -70,6 +73,41 @@ public:
 
 private:
     QVBoxLayout *m_body;
+};
+
+/*
+ * 圆形状态灯。灯色取 StatusColors::lamp；闪烁按 1 Hz（亮、暗各 500 ms），
+ * 用于未确认的告警，与主接线图的闪烁频率一致。直径按字高量出，不写死像素。
+ */
+class StatusLamp : public QWidget {
+public:
+    explicit StatusLamp(QWidget *parent = nullptr);
+
+    void setTone(StatusTone tone, bool unrestored = true);
+    StatusTone tone() const;
+    QColor color() const;
+    void setBlinking(bool blinking);
+    bool isBlinking() const;
+    // 闪烁时当前相位是否亮；不闪时总是亮。
+    bool isLit() const;
+
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+    // 别的控件（任务栏按钮、页签）画同一种灯时用这里，保证外观一致。
+    static void paintLamp(QPainter *painter, const QRectF &rect, const QColor &color, bool lit);
+    static int diameterFor(const QFontMetrics &metrics);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void timerEvent(QTimerEvent *event) override;
+
+private:
+    StatusTone m_tone;
+    bool m_unrestored;
+    bool m_blinking;
+    bool m_lit;
+    QBasicTimer m_timer;
 };
 
 /* 统一的提示框，替代各处零散的 QMessageBox 调用。 */
