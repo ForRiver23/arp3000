@@ -156,7 +156,6 @@ private:
     TaskButton *m_alarmButton;
     QLabel *m_clockLabel;
     QLabel *m_dateLabel;
-    int m_compact;
     QAction *m_studioAction;
     QAction *m_exitAction;
     QTimer *m_statusTimer;

@@ -41,7 +41,6 @@
 #include <QStatusBar>
 #include <QStyleFactory>
 #include <QStyleOptionToolBox>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
 #include <QToolBar>

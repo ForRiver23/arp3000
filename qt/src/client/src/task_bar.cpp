@@ -235,7 +235,6 @@ TaskBar::TaskBar(QWidget *parent)
       m_alarmButton(nullptr),
       m_clockLabel(nullptr),
       m_dateLabel(nullptr),
-      m_compact(0),
       m_studioAction(nullptr),
       m_exitAction(nullptr),
       m_statusTimer(nullptr),
@@ -473,7 +472,6 @@ void TaskBar::fitToWidth()
 
 void TaskBar::applyCompact(int level)
 {
-    m_compact = level;
     const bool windowText = level < 1;
     TaskButton *windows[] = {m_sldButton, m_realtimeButton};
     for (int i = 0; i < 2; ++i) {
