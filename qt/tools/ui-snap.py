@@ -11,13 +11,16 @@
 QT_QPA_PLATFORM 缺省 windows。
 
 每个组合的输出（都在 out 目录下）：
-    <png>                       主截图：主接线图和任务栏按屏幕位置拼成的一张图
-    <png 去扩展名>-alarm.png    告警窗截图，告警窗开着时才有（样例数据下总是开着）
+    <png>                       主截图：arp_client 是主接线图和任务栏按屏幕位置拼成的一张图，
+                                arp_studio 是组态工具外框整窗
+    <png 去扩展名>-alarm.png    告警窗（arp_client；告警窗开着时才有，样例数据下总是开着）
+    <png 去扩展名>-login.png    登录框（arp_client、arp_studio）
+    <png 去扩展名>-realtime.png 实时数据窗口（arp_client）
 文件名含程序名、尺寸和缩放，例如 snap-arp_client-1920x1080-s1.25.png。
 
 校验：
 - 主截图：PNG 尺寸与 W x H 每边相差不超过 1 像素。
-- 告警窗截图：必须存在，是合法 PNG 且非空。
+- 附图（告警窗、登录框、实时数据，按程序见 EXTRA_SHOTS）：必须存在，是合法 PNG 且非空。
 - 进程退出码非 0，或任何一张图不合格，都算失败。
 矩阵全部运行，不按屏幕大小跳过任何组合。
 失败的图在 index.html 里标红，并写出实际尺寸。index.html 每个程序占一栏。
@@ -41,6 +44,9 @@ import sys
 DEFAULT_APPS = ["arp_client"]
 # 程序名 → 构建目录下的模块目录。新程序在这里加一行。
 APP_DIRS = {"arp_client": "client", "arp_studio": "studio"}
+# 程序名 → 主截图之外还要有的附图（文件名后缀），说明见 EXTRA_TITLES。
+EXTRA_SHOTS = {"arp_client": ["alarm", "login", "realtime"], "arp_studio": ["login"]}
+EXTRA_TITLES = {"main": "主截图", "alarm": "告警窗", "login": "登录框", "realtime": "实时数据"}
 DEFAULT_SIZES = ["1280x720", "1366x768", "1920x1080", "2560x1440", "3840x2160"]
 DEFAULT_SCALES = ["1", "1.25", "1.5", "2"]
 # 每次运行都显式设定，覆盖机器上的 Qt 环境变量。
@@ -76,8 +82,8 @@ def file_name(app, size_text, scale):
     return "snap-%s-%s-s%s.png" % (app, size_text.lower(), scale)
 
 
-def alarm_name(main_name):
-    return main_name[: -len(".png")] + "-alarm.png"
+def extra_name(main_name, kind):
+    return main_name[: -len(".png")] + "-%s.png" % kind
 
 
 def shot(kind, file, ok, reason, want, actual):
@@ -98,25 +104,26 @@ def check_main(path, name, size, process_error):
     return shot("main", name, True, "", want, actual)
 
 
-def check_alarm(path, name, process_error):
+def check_extra(kind, path, name, process_error):
     want = "必须存在，非空"
+    title = EXTRA_TITLES.get(kind, kind)
     if process_error:
-        return shot("alarm", name, False, process_error, want, None)
+        return shot(kind, name, False, process_error, want, None)
     if not os.path.isfile(path):
-        return shot("alarm", name, False, "没有写出告警窗截图", want, None)
+        return shot(kind, name, False, "没有写出%s截图" % title, want, None)
     actual = png_size(path)
     if actual is None or actual[0] <= 0 or actual[1] <= 0 or os.path.getsize(path) == 0:
-        return shot("alarm", name, False, "告警窗截图为空或不是 PNG", want, actual)
-    return shot("alarm", name, True, "", want, actual)
+        return shot(kind, name, False, "%s截图为空或不是 PNG" % title, want, actual)
+    return shot(kind, name, True, "", want, actual)
 
 
 def run_one(exe, out_dir, app, size_text, scale, platform, timeout):
-    """运行一个组合，返回 {app, size, scale, shots}，每个组合两张图。"""
+    """运行一个组合，返回 {app, size, scale, shots}：主截图加 EXTRA_SHOTS 里的附图。"""
     size = parse_size(size_text)
     name = file_name(app, size_text, scale)
     main_png = os.path.join(out_dir, name)
-    alarm_png = os.path.join(out_dir, alarm_name(name))
-    for stale in (main_png, alarm_png):
+    extras = EXTRA_SHOTS.get(app, [])
+    for stale in [main_png] + [os.path.join(out_dir, extra_name(name, kind)) for kind in extras]:
         if os.path.isfile(stale):
             os.remove(stale)  # 旧文件不能冒充这次的结果。
 
@@ -143,10 +150,10 @@ def run_one(exe, out_dir, app, size_text, scale, platform, timeout):
     except OSError as err:
         process_error = "无法运行 %s：%s" % (app, err)
 
-    shots = [
-        check_main(main_png, name, size, process_error),
-        check_alarm(alarm_png, alarm_name(name), process_error),
-    ]
+    shots = [check_main(main_png, name, size, process_error)]
+    for kind in extras:
+        extra = extra_name(name, kind)
+        shots.append(check_extra(kind, os.path.join(out_dir, extra), extra, process_error))
     return {"app": app, "size": size_text, "scale": scale, "shots": shots}
 
 
@@ -157,7 +164,7 @@ def card(item, shot_item):
         got = "实际 %dx%d" % shot_item["actual"]
     else:
         got = "实际 无法读取"
-    kind = "主截图" if shot_item["kind"] == "main" else "告警窗"
+    kind = EXTRA_TITLES.get(shot_item["kind"], shot_item["kind"])
     title = "%s · 缩放 %s · %s" % (item["size"], item["scale"], kind)
     return ('<figure%s><a href="%s"><img src="%s" alt="%s"></a>'
             "<figcaption>%s<br>%s · %s<br>%s</figcaption></figure>" % (
