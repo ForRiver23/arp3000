@@ -155,8 +155,8 @@ void CommCfgNodePanel::loadNode(int row)
     const RtNodeInfoRow &node = m_snapshot->nodes.at(row);
 
     m_nodeName->setText(node.nodeName);
-    m_nodeIp1->setText(tr("占位"));
-    m_nodeIp2->setText(tr("占位"));
+    m_nodeIp1->setText(tr("未设置"));
+    m_nodeIp2->setText(tr("未设置"));
 
     m_bDoubleNet->blockSignals(true);
     m_card1Status->blockSignals(true);

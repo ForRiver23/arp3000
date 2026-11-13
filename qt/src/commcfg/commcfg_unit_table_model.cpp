@@ -74,7 +74,7 @@ QVariant CommCfgUnitTableModel::data(const QModelIndex &index, int role) const
         case ColIpA:
         case ColIpB:
             if (role == Qt::DisplayRole) {
-                return tr("占位");
+                return tr("未设置");
             }
             return QString();
         case ColPortA:
