@@ -8,6 +8,7 @@
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
 #include "arp/canvas/sld_binding.h"
+#include "arp/canvas/wiring_scene.h"
 #include "arp/launcher/status_server.h"
 #include "process_guard.h"
 #include "sld_view.h"
@@ -17,6 +18,10 @@
 #include "arp/ui/session_subscriber.h"
 
 #include <QAction>
+#include <QStyleOptionGraphicsItem>
+#include <QSet>
+#include <QPainter>
+#include <QImage>
 #include <QApplication>
 #include <QColor>
 #include <QElapsedTimer>
@@ -41,6 +46,8 @@
 #include <QThread>
 #include <QWidgetAction>
 
+#include <functional>
+
 namespace arp {
 namespace client {
 
@@ -54,8 +61,9 @@ bool failWith(QString *error, const QString &text)
     return false;
 }
 
-/* 启动：主接线图是独立的顶层窗口，只显示图元（不含按钮和菜单）；没有对话框；
- * 有未复归告警时告警窗已弹出、任务栏的告警灯已上色。 */
+/* 启动：主接线图是独立的顶层窗口，只显示图元（不含菜单；唯一的按钮是通讯中断提示里的「定位」，
+ * 用户 2026-11-13 要求，平时收起）；没有对话框；有未复归告警时告警窗已弹出、任务栏的告警灯已上色。
+ */
 bool checkStartup(TaskBar *bar, QString *error)
 {
     const SldView *sld = bar->sldView();
@@ -65,7 +73,11 @@ bool checkStartup(TaskBar *bar, QString *error)
     if (sld->itemCount() <= 0) {
         return failWith(error, QObject::tr("主接线图没有图元"));
     }
-    if (!sld->findChildren<QAbstractButton *>().isEmpty() || !sld->findChildren<QMenuBar *>().isEmpty()) {
+    const QList<QAbstractButton *> buttons = sld->findChildren<QAbstractButton *>();
+    const bool onlyLocate =
+        buttons.isEmpty() ||
+        (buttons.size() == 1 && buttons.first()->objectName() == QLatin1String("sld.locate"));
+    if (!onlyLocate || !sld->findChildren<QMenuBar *>().isEmpty()) {
         return failWith(error, QObject::tr("主接线图窗口里有按钮或菜单"));
     }
     const QList<QDialog *> dialogs = bar->findChildren<QDialog *>();
@@ -300,6 +312,8 @@ bool checkProcessGuard(TaskBar *bar, QString *error) {
 /* 记录确认写入的内存数据源：确认队列在这里就是确认记录列表。 */
 class RecordingLiveSource : public arp::realtime::MemoryLiveDataSource {
 public:
+    RecordingLiveSource() : m_connected(true) {}
+
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override
     {
         m_acknowledged.append(yxSignalId);
@@ -307,9 +321,50 @@ public:
         return MemoryLiveDataSource::acknowledge(yxSignalId, timeTag, person);
     }
 
+    /* 自检里模拟整库断链。 */
+    bool connected() const override { return m_connected; }
+
     QList<qint64> m_acknowledged;
     QStringList m_persons;
+    bool m_connected;
 };
+
+RecordingLiveSource &liveSource() {
+    static RecordingLiveSource source;
+    return source;
+}
+
+bool waitUntil(const std::function<bool()> &done, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!done() && timer.elapsed() < timeoutMs) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    return done();
+}
+
+/* 图元单独画一张图，数图形一圈（白底块的范围）里纯白的像素；名称的白字不算。 */
+int whitePixels(arp::canvas::NodeGraphicsItem *node) {
+    QGraphicsItem *item = node;
+    const QRectF bounds = item->boundingRect();
+    const QRect block =
+        node->symbolRect().adjusted(-4.0, -4.0, 4.0, 4.0).translated(-bounds.topLeft()).toRect();
+    QImage image(bounds.size().toSize() + QSize(2, 2), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    painter.translate(-bounds.topLeft());
+    QStyleOptionGraphicsItem option;
+    option.exposedRect = bounds;
+    item->paint(&painter, &option, nullptr);
+    painter.end();
+    int white = 0;
+    for (int y = qMax(0, block.top()); y <= qMin(image.height() - 1, block.bottom()); ++y) {
+        for (int x = qMax(0, block.left()); x <= qMin(image.width() - 1, block.right()); ++x) {
+            white += image.pixel(x, y) == qRgb(255, 255, 255) ? 1 : 0;
+        }
+    }
+    return white;
+}
 
 /* 单击确认：样例里 844 的变位未确认，模拟单击它，确认队列里应有这一条，确认人为未登录时的「值班员」。 */
 bool checkSwitchConfirm(TaskBar *bar, QString *error)
@@ -338,7 +393,7 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     }
     /* 未登录时确认人用「值班员」，这里先退出登录。 */
     bar->logout();
-    static RecordingLiveSource source;
+    RecordingLiveSource &source = liveSource();
     arp::realtime::LivePoint point;
     point.value = 1.0;
     point.status = 0;
@@ -366,6 +421,107 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     if (source.m_acknowledged != QList<qint64>() << 4
         || source.m_persons.size() != 1 || source.m_persons.at(0) != QObject::tr("值班员")) {
         return failWith(error, QObject::tr("确认队列里没有这条确认"));
+    }
+    return true;
+}
+
+/* 通讯中断（sld-runtime 第 2～5 节）：只有遥信 4
+ * 有值时其余关联的点都中断，画面顶部显示点数和「定位」，
+ * 定位依次跳到中断的图元；开关画在白底块上，数值量显示 ***；全部恢复后提示收起；一个遥测品质无效时
+ * 提示 1 个点；整库断链时只显示「实时数据中断」。 */
+bool checkInterruption(TaskBar *bar, QString *error) {
+    SldView *sld = bar->sldView();
+    RecordingLiveSource &source = liveSource();
+    const QList<arp::canvas::ElementBinding> bindings =
+        arp::canvas::compileBindings(sld->document().sceneData(), arp::canvas::RuntimeCatalog());
+    QSet<qint64> digital;
+    QSet<qint64> analog;
+    QString switchId;
+    QString valueId;
+    for (int i = 0; i < bindings.size(); ++i) {
+        const arp::canvas::ElementBinding &b = bindings.at(i);
+        if (b.kind == arp::canvas::RuntimeKind::Switch ||
+            b.kind == arp::canvas::RuntimeKind::Indicator) {
+            digital.insert(b.closedPointId);
+            if (b.kind == arp::canvas::RuntimeKind::Switch && b.closedPointId != 4 &&
+                switchId.isEmpty()) {
+                switchId = b.elementId;
+            }
+        } else if (b.kind == arp::canvas::RuntimeKind::Telemetry) {
+            analog.insert(b.analogPointId);
+            valueId = valueId.isEmpty() ? b.elementId : valueId;
+        }
+    }
+    const int expected = digital.size() + analog.size() - (digital.contains(4) ? 1 : 0);
+    const QString notice = QObject::tr("本画面 %1 个点通讯中断").arg(expected);
+    if (!waitUntil(
+            [sld, notice]() {
+                return sld->interruptNoticeVisible() && sld->interruptNoticeText() == notice;
+            },
+            3000)) {
+        return failWith(error, QObject::tr("部分点读不到时画面顶部没有「%1」：%2")
+                                   .arg(notice, sld->interruptNoticeText()));
+    }
+    const QString first = sld->locateNextInterrupted();
+    const QString second = sld->locateNextInterrupted();
+    if (first.isEmpty() || second.isEmpty() || first == second || sld->framedElement() != second) {
+        return failWith(error,
+                        QObject::tr("「定位」没有依次框出中断的图元：%1、%2").arg(first, second));
+    }
+    arp::canvas::NodeGraphicsItem *breaker = sld->nodeOf(switchId);
+    if (breaker == nullptr || !breaker->displayState().interrupted || whitePixels(breaker) < 30) {
+        return failWith(error, QObject::tr("通讯中断的开关没有画在白底块上"));
+    }
+    arp::canvas::NodeGraphicsItem *value = sld->nodeOf(valueId);
+    if (value == nullptr || value->displayState().text != QStringLiteral("***")) {
+        return failWith(error, QObject::tr("通讯中断的数值量没有显示 ***"));
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    arp::realtime::LivePoint fresh;
+    fresh.value = 0.0;
+    fresh.status = 0;
+    fresh.timeTag = now;
+    for (QSet<qint64>::const_iterator it = digital.constBegin(); it != digital.constEnd(); ++it) {
+        if (*it != 4) {
+            source.setDigital(*it, fresh);
+        }
+    }
+    fresh.value = 12.5;
+    for (QSet<qint64>::const_iterator it = analog.constBegin(); it != analog.constEnd(); ++it) {
+        source.setAnalog(*it, fresh);
+    }
+    if (!waitUntil([sld]() { return !sld->interruptNoticeVisible(); }, 3000)) {
+        return failWith(error, QObject::tr("全部恢复后通讯中断提示没有收起"));
+    }
+    if (whitePixels(breaker) > 0 || breaker->displayState().interrupted) {
+        return failWith(error, QObject::tr("恢复后开关还画着白底块"));
+    }
+    fresh.status = 1;
+    source.setAnalog(*analog.constBegin(), fresh);
+    const QString one = QObject::tr("本画面 1 个点通讯中断");
+    if (!waitUntil(
+            [sld, one]() {
+                return sld->interruptNoticeVisible() && sld->interruptNoticeText() == one;
+            },
+            3000)) {
+        return failWith(
+            error,
+            QObject::tr("一个遥测品质无效时没有「%1」：%2").arg(one, sld->interruptNoticeText()));
+    }
+    source.m_connected = false;
+    if (!waitUntil(
+            [sld]() { return sld->offlineNoticeVisible() && !sld->interruptNoticeVisible(); },
+            3000)) {
+        return failWith(error, QObject::tr("整库断链时没有只显示「实时数据中断」"));
+    }
+    source.m_connected = true;
+    fresh.status = 0;
+    fresh.timeTag = QDateTime::currentMSecsSinceEpoch();
+    source.setAnalog(*analog.constBegin(), fresh);
+    if (!waitUntil(
+            [sld]() { return !sld->offlineNoticeVisible() && !sld->interruptNoticeVisible(); },
+            4000)) {
+        return failWith(error, QObject::tr("重新连上后提示没有收起"));
     }
     return true;
 }
@@ -485,8 +641,9 @@ int runClientCheck()
                         checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error) &&
                         checkStartMenu(&bar, &error) && checkSessionPublish(&bar, &error) &&
                         checkRealtime(&bar, &error) && checkUnifiedUi(&bar, &error) &&
-                        checkSwitchConfirm(&bar, &error) && checkUserDirectory(&error) &&
-                        checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
+                        checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error) &&
+                        checkUserDirectory(&error) && checkAlarmCategory(&error) &&
+                        checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");

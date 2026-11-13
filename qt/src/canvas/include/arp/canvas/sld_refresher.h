@@ -10,6 +10,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include <functional>
@@ -47,11 +48,17 @@ public:
     bool connected() const;
     DisplayState stateOf(const QString &elementId) const;
     int bindingCount() const;
+    /* 本画面通讯中断（断链、品质无效、过期）的点数（遥信、遥测各按点号去重）和通讯中断的图元，
+     * 图元按画面里的次序，画面上的「定位」依次跳过去。 */
+    int interruptedPointCount() const;
+    QStringList interruptedElements() const;
 
 signals:
     void stateChanged(const arp::canvas::DisplayState &state);
     void flashPhaseChanged(bool phase);
     void connectionChanged(bool connected);
+    /* 中断的点数或图元变了。 */
+    void interruptionChanged(int points, const QStringList &elements);
 
 private slots:
     void onCycle();
@@ -64,6 +71,7 @@ private:
     DisplayState decideOne(const ElementBinding &binding, bool connected, qint64 nowMs) const;
     DisplayState decideBound(const ElementBinding &binding, bool connected, qint64 nowMs) const;
     bool digitalPoint(qint64 id, arp::realtime::LivePoint *point, bool *present) const;
+    int countInterruptedPoints(bool connected, qint64 nowMs) const;
 
     arp::realtime::LiveDataSource *m_source;
     QList<ElementBinding> m_bindings;
@@ -74,6 +82,8 @@ private:
     QHash<qint64, arp::realtime::LivePoint> m_analog;
     QHash<qint64, bool> m_analogFound;
     QHash<QString, DisplayState> m_last;
+    int m_interruptedPoints;
+    QStringList m_interruptedElements;
     std::function<bool()> m_reattach;
     int m_periodMs;
     bool m_flashPhase;

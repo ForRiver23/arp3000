@@ -223,7 +223,7 @@ int main(int argc, char **argv)
         /* 挂牌：5150 的位置与本画面挂牌标志重合，标志为真，位置与颜色不变。 */
         const DisplayState tagState = refresher.stateOf(tagId);
         expect(tagState.tagged, "5150 与挂牌标志重合时挂牌");
-        expect(tagState.position == SwitchPosition::Open && !tagState.grey,
+        expect(tagState.position == SwitchPosition::Open && !tagState.interrupted,
                "挂牌不改位置与颜色");
     }
     rtdb::RtdbMng::instance().close();

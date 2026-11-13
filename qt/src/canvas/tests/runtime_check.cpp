@@ -141,13 +141,21 @@ void checkSwitchTable()
     DecisionStateEffect hidden;
     hidden.visible = false;
     const QString id = QStringLiteral("cb1");
-    /* 第 3 节第 1 条：断链、品质无效、过期 → 灰色、不闪。 */
+    /* 第 3 节第 1 条：断链、品质无效、过期 → 通讯中断提示（白底块），按最后的位置画，不闪。 */
     DisplayState s = decideSwitch(id, Credibility::Disconnected, single(true), false, false, shown);
-    expect(s.grey && !s.blink && s.position == SwitchPosition::Unknown, "断链为灰、不闪");
+    expect(s.interrupted && !s.blink && s.position == SwitchPosition::Closed,
+           "断链：白底块上画最后的合位，不闪");
     s = decideSwitch(id, Credibility::Invalid, single(true), true, false, shown);
-    expect(s.grey && !s.blink, "品质无效为灰、不闪（优先于变位闪烁）");
+    expect(s.interrupted && !s.blink && !s.unconfirmed, "品质无效：白底块、不闪（优先于变位闪烁）");
     s = decideSwitch(id, Credibility::Stale, single(false), false, false, shown);
-    expect(s.grey && s.position == SwitchPosition::Unknown, "过期为灰");
+    expect(s.interrupted && s.position == SwitchPosition::Open, "过期：白底块上画最后的分位");
+    SwitchReading missing = single(true);
+    missing.present = false;
+    s = decideSwitch(id, Credibility::Invalid, missing, false, false, shown);
+    expect(s.interrupted && s.position == SwitchPosition::Unknown, "读不到点：白底块，不画位置");
+    s = decideSwitch(id, Credibility::Stale, doubled(true, true), false, false, shown);
+    expect(s.interrupted && s.position == SwitchPosition::Indeterminate && !s.blink,
+           "过期的双点 11：不定、不闪");
     /* 第 3 节第 2 条：双点 00、11 → 不定、闪烁。 */
     s = decideSwitch(id, Credibility::Normal, doubled(false, false), false, false, shown);
     expect(s.position == SwitchPosition::Indeterminate && s.blink, "双点 00 为不定并闪");
@@ -159,7 +167,7 @@ void checkSwitchTable()
     s = decideSwitch(id, Credibility::Normal, doubled(false, true), false, false, shown);
     expect(s.position == SwitchPosition::Open && !s.blink, "双点 01 为分，不闪");
     s = decideSwitch(id, Credibility::Normal, single(true), false, false, shown);
-    expect(s.position == SwitchPosition::Closed && !s.grey, "单点合");
+    expect(s.position == SwitchPosition::Closed && !s.interrupted, "单点合");
     s = decideSwitch(id, Credibility::Normal, single(false), false, false, shown);
     expect(s.position == SwitchPosition::Open, "单点分");
     /* 第 3 节第 4 条：变位未确认闪烁。 */
@@ -167,7 +175,8 @@ void checkSwitchTable()
     expect(s.position == SwitchPosition::Closed && s.blink, "变位未确认时位置颜色上闪烁");
     /* 第 3 节第 5 条：挂牌不改位置。 */
     s = decideSwitch(id, Credibility::Normal, single(true), false, true, shown);
-    expect(s.tagged && s.position == SwitchPosition::Closed && !s.grey, "挂牌只标志，不改位置");
+    expect(s.tagged && s.position == SwitchPosition::Closed && !s.interrupted,
+           "挂牌只标志，不改位置");
     /* 策略只能控显隐和替换，不能覆盖颜色（开关类无颜色字段）。 */
     DecisionStateEffect colored;
     colored.fillColor = QColor(255, 0, 255);
@@ -177,7 +186,7 @@ void checkSwitchTable()
     s = decideSwitch(id, Credibility::Normal, single(true), false, false, hidden);
     expect(!s.visible, "策略可以隐藏开关");
     s = decideSwitch(id, Credibility::Stale, single(true), false, false, hidden);
-    expect(s.visible && s.grey, "非正常时仍可见（灰色）");
+    expect(s.visible && s.interrupted, "通讯中断时仍可见（白底块）");
 }
 
 void checkIndicatorTable()
@@ -190,15 +199,19 @@ void checkIndicatorTable()
     states[2].blink = true;
     const QString id = QStringLiteral("lamp1");
     DisplayState s = decideIndicator(id, Credibility::Normal, 1, states);
-    expect(s.fillColor == QColor(200, 0, 0) && s.lampOn && !s.grey, "非开关状态 1 按策略着色、灯亮");
+    expect(s.fillColor == QColor(200, 0, 0) && s.lampOn && !s.interrupted,
+           "非开关状态 1 按策略着色、灯亮");
     s = decideIndicator(id, Credibility::Normal, 2, states);
-    expect(s.blink && !s.grey, "非开关状态 2（不定）闪烁");
+    expect(s.blink && !s.interrupted, "非开关状态 2（不定）闪烁");
     s = decideIndicator(id, Credibility::Normal, 9, states);
-    expect(s.grey, "非开关取值越界按品质无效灰色");
+    expect(s.interrupted && !s.fillColor.isValid(), "非开关取值越界按品质无效：白底块");
     s = decideIndicator(id, Credibility::Disconnected, 1, states);
-    expect(s.grey && !s.fillColor.isValid() && !s.blink, "断链优先于策略，显示灰色");
+    expect(s.interrupted && !s.fillColor.isValid() && !s.blink && s.lampOn,
+           "断链优先于策略：白底块，灯按最后的值");
     s = decideIndicator(id, Credibility::Stale, 1, states);
-    expect(s.grey, "过期优先于策略");
+    expect(s.interrupted && s.visible, "过期优先于策略：白底块");
+    s = decideIndicator(id, Credibility::Invalid, -1, states);
+    expect(s.interrupted && !s.lampOn, "读不到点：白底块，灯不亮");
 }
 
 void checkTelemetryTable()
@@ -206,14 +219,21 @@ void checkTelemetryTable()
     TelemetryReading r;
     r.hasValue = false;
     TelemetryDisplay d = decideTelemetry(r);
-    expect(d.text == QStringLiteral("--") && !d.grey, "无数据显示 --");
+    expect(d.text == QStringLiteral("--") && !d.interrupted, "无数据显示 --");
     r.hasValue = true;
     r.value = 12.5;
     d = decideTelemetry(r);
-    expect(d.text == QStringLiteral("12.50") && !d.grey && !d.overLimit, "正常值按两位小数，不着色");
+    expect(d.text == QStringLiteral("12.50") && !d.interrupted && !d.overLimit,
+           "正常值按两位小数，不着色");
     r.credibility = Credibility::Stale;
     d = decideTelemetry(r);
-    expect(d.text == QStringLiteral("12.50") && d.grey, "过期显示最后一次的值，灰色");
+    expect(d.text == QStringLiteral("***") && d.interrupted, "过期显示 ***，不显示最后的值");
+    r.credibility = Credibility::Disconnected;
+    r.hasValue = false;
+    d = decideTelemetry(r);
+    expect(d.text == QStringLiteral("***") && d.interrupted, "断链显示 ***");
+    r.hasValue = true;
+    r.credibility = Credibility::Normal;
     r.credibility = Credibility::Normal;
     r.overTop = true;
     d = decideTelemetry(r);
@@ -364,8 +384,59 @@ void checkRefresherMemory()
     expect(!refresher.stateOf(QStringLiteral("sw1")).blink, "断面清除未确认后停止闪烁");
     source.setConnected(false);
     refresher.refreshAt(6100);
-    expect(refresher.stateOf(QStringLiteral("sw1")).grey, "断链后全部为灰");
+    expect(refresher.stateOf(QStringLiteral("sw1")).interrupted, "断链后全部为通讯中断");
     expect(!refresher.connected(), "断链状态可查");
+}
+
+/* 画面上的中断提示：本画面多少个点通讯中断、哪些图元，依次定位；点恢复后数目随之变。 */
+void checkInterruptionCount() {
+    StubSource source;
+    source.setDigital(1001, 1.0, 0, 5000);
+    source.setAnalog(3001, 5.0, 1, 5000);
+    QList<ElementBinding> bindings;
+    ElementBinding sw;
+    sw.elementId = QStringLiteral("sw");
+    sw.kind = RuntimeKind::Switch;
+    sw.closedPointId = 1001;
+    ElementBinding lamp;
+    lamp.elementId = QStringLiteral("lamp");
+    lamp.kind = RuntimeKind::Indicator;
+    lamp.closedPointId = 2001;
+    ElementBinding value;
+    value.elementId = QStringLiteral("value");
+    value.kind = RuntimeKind::Telemetry;
+    value.analogPointId = 3001;
+    ElementBinding twin = lamp;
+    twin.elementId = QStringLiteral("twin");
+    bindings << sw << lamp << value << twin;
+    for (int i = 0; i < bindings.size(); ++i) {
+        for (int k = 0; k < 4; ++k) {
+            bindings[i].states.append(DecisionStateEffect());
+        }
+    }
+    SldRefresher refresher;
+    int signalled = 0;
+    QObject::connect(&refresher, &SldRefresher::interruptionChanged,
+                     [&signalled](int, const QStringList &) { ++signalled; });
+    refresher.setSource(&source);
+    refresher.setBindings(bindings);
+    refresher.refreshAt(5000);
+    expect(refresher.interruptedPointCount() == 2,
+           "读不到的遥信 2001 和品质无效的遥测 3001 共 2 个点中断（同一点只算一次）");
+    expect(refresher.interruptedElements() == QStringList() << QStringLiteral("lamp")
+                                                            << QStringLiteral("value")
+                                                            << QStringLiteral("twin"),
+           "中断的图元按画面次序列出");
+    expect(signalled == 1, "中断有变化时发一次信号");
+    expect(refresher.stateOf(QStringLiteral("value")).text == QStringLiteral("***"),
+           "中断的数值量显示 ***");
+    source.setDigital(2001, 0.0, 0, 6000);
+    source.setAnalog(3001, 5.0, 0, 6000);
+    source.setDigital(1001, 1.0, 0, 6000);
+    refresher.refreshAt(6000);
+    expect(refresher.interruptedPointCount() == 0 && refresher.interruptedElements().isEmpty() &&
+               signalled == 2,
+           "全部恢复后没有中断");
 }
 
 void checkPerformance()
@@ -445,7 +516,7 @@ void checkScenePerformance() {
         DisplayState state;
         state.elementId = QStringLiteral("e%1").arg(i);
         state.credibility = Credibility::Disconnected;
-        state.grey = true;
+        state.interrupted = true;
         state.blink = i % 2 == 0;
         scene.applyDisplayState(state);
     }
@@ -599,7 +670,8 @@ void checkSharedRoundTrip(const QString &hostExe)
         yx.CURRENTTIMETAG = now - 60000;
         rtdb::RtdbMng::instance().writeYx(yx);
         refresher.refreshAt(now);
-        expect(refresher.stateOf(QStringLiteral("cb1")).grey, "时标过期的遥信显示为灰色");
+        expect(refresher.stateOf(QStringLiteral("cb1")).interrupted,
+               "时标过期的遥信按通讯中断显示");
     }
     rtdb::RtdbMng::instance().close();
     if (!host.waitForFinished(20000)) {
@@ -621,6 +693,7 @@ int main(int argc, char **argv)
     checkAnalogText();
     checkHideLink();
     checkRefresherMemory();
+    checkInterruptionCount();
     checkPerformance();
     checkScenePerformance();
     checkToolTips();

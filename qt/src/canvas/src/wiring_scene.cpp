@@ -350,10 +350,7 @@ symbols::SymbolState NodeGraphicsItem::shownState() const
     if (!hasDisplay_) {
         return symbolState_;
     }
-    // 可信度不正常（断链、品质无效、过期）一律灰，优先于位置（sld-runtime 第 3 节第 1 条）。
-    if (display_.grey || display_.credibility != Credibility::Normal) {
-        return symbols::SymbolState::CommBreak;
-    }
+    // 通讯中断时照样按最后的位置、灯的亮灭画，提示靠白底块（sld-runtime 第 3、4 节）。
     if (info_.kind == symbols::SymbolKindSignalLamp) {
         // 信号灯：动作（灯亮）为红，复归为绿（sld-style 第 8 节）。
         return display_.lampOn ? symbols::SymbolState::Closed : symbols::SymbolState::Open;
@@ -381,9 +378,18 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     symbols::SymbolLook look = look_;
     look.onDark = true;
     look.tagged = look_.tagged || (hasDisplay_ && display_.tagged);
-    // 显示策略的背景决策（底色）和颜色决策（图形颜色）；灰色（不可信）时不用，开关类的颜色不由策略定。
-    const bool policyColors =
-        hasDisplay_ && !display_.grey && display_.credibility == Credibility::Normal;
+    // 通讯中断提示（sld-runtime 第 3、4 节）：开关和状态信号画在白底块上，底块比图形大一圈，不闪；
+    // 数值量只把数换成 ***（第 5 节）。
+    const bool interrupted = hasDisplay_ && display_.interrupted;
+    if (interrupted && display_.text.isEmpty()) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(arp::ui::SymbolColors::interruptedBlock());
+        painter->drawRect(body.adjusted(-4.0, -4.0, 4.0, 4.0));
+        // 白底块上按浅底画：线条用深色墨，合红分绿不变；黄、青这些电压色在白底上看不清。
+        look.onDark = false;
+    }
+    // 显示策略的背景决策（底色）和颜色决策（图形颜色）；通讯中断时不用，开关类的颜色不由策略定。
+    const bool policyColors = hasDisplay_ && !interrupted;
     if (policyColors && display_.fillColor.isValid()) {
         painter->setPen(Qt::NoPen);
         painter->setBrush(display_.fillColor);
@@ -414,17 +420,16 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         painter->setFont(font);
     }
     if (hasDisplay_ && !display_.text.isEmpty()) {
-        // 遥测值（sld-runtime 第 5 节）：正常白字；不可信灰字保留最后值；越限反色，只在越限未复归时。
+        // 遥测值（sld-runtime 第 5 节）：白字；通讯中断时是 ***；越限反色，只在越限未复归时。
         const QRectF box = valueRect();
-        const bool credible = !display_.grey && display_.credibility == Credibility::Normal;
-        if (display_.overLimit && credible) {
+        if (display_.overLimit && !interrupted) {
             const qreal w = QFontMetricsF(font).horizontalAdvance(display_.text) + 8.0;
             painter->setPen(Qt::NoPen);
             painter->setBrush(arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true));
             painter->drawRect(QRectF(box.left(), box.top(), w, box.height()));
             painter->setPen(QColor(0, 0, 0));
         } else {
-            painter->setPen(credible ? QColor(255, 255, 255) : QColor(128, 128, 128));
+            painter->setPen(QColor(255, 255, 255));
         }
         painter->drawText(box.adjusted(4.0, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, display_.text);
     }

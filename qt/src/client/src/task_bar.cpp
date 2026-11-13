@@ -793,6 +793,8 @@ void TaskBar::attachSource(arp::realtime::LiveDataSource *source, const arp::can
     connect(m_refresher, &arp::canvas::SldRefresher::stateChanged, m_sld, &SldView::applyDisplayState);
     connect(m_refresher, &arp::canvas::SldRefresher::flashPhaseChanged, m_sld, &SldView::setFlashPhase);
     connect(m_refresher, &arp::canvas::SldRefresher::connectionChanged, m_sld, &SldView::setConnected);
+    connect(m_refresher, &arp::canvas::SldRefresher::interruptionChanged, m_sld,
+            &SldView::setInterruption);
     connect(m_sld, SIGNAL(elementClicked(QString)), this, SLOT(onSwitchClicked(QString)));
     m_refresher->start();
 }

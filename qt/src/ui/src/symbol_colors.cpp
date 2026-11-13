@@ -76,6 +76,11 @@ QColor SymbolColors::indeterminate()
     return QColor(255, 0, 255);
 }
 
+// 白底块：黑画布上一眼看得出，与合红、分绿、不定品红、电压色都不混。
+QColor SymbolColors::interruptedBlock() { return QColor(255, 255, 255); }
+
+QColor SymbolColors::locateFrame() { return QColor(255, 255, 255); }
+
 bool SymbolColors::hasVoltage(double kv)
 {
     return findVoltage(kv) != nullptr;
