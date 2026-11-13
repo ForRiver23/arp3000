@@ -23,7 +23,7 @@
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
 #include "realtime_page.h"
-#include "report_page.h"
+#include "arp/report/report_page.h"
 
 #include <QAction>
 #include <QApplication>
