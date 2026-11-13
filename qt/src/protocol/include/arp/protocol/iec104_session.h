@@ -19,10 +19,16 @@ enum Iec104Type {
     M_ME_NA_1 = 9,    // 归一化，信息体地址 = RTANALOG.POINTID 或 RTPOWER.POINTID
     M_ME_NB_1 = 11,   // 标度化
     M_ME_NC_1 = 13,   // 短浮点
+    M_IT_NA_1 = 15,   // 累计量，信息体地址 = RTPOWER.POINTID
     M_SP_TB_1 = 30,   // 带时标单点
     C_SC_NA_1 = 45,   // 单命令，信息体地址 = RTCONTROL 的 CLOSE/TRIP/STOP POINTID
     C_DC_NA_1 = 46,   // 双命令
+    C_RC_NA_1 = 47,   // 升降命令
+    C_SE_NA_1 = 48,   // 归一化遥设，信息体地址 = ARPSET.POINTID
+    C_SE_NB_1 = 49,   // 标度化遥设
+    C_SE_NC_1 = 50,   // 短浮点遥设
     C_IC_NA_1 = 100,  // 总召唤
+    C_CI_NA_1 = 101,  // 计数量召唤
     C_CS_NA_1 = 103   // 对时
 };
 
@@ -56,6 +62,8 @@ struct Iec104Apdu {
     bool hasInteger;
     float realValue;
     bool hasReal;
+    qint32 counterValue;
+    bool hasCounter;
     bool hasTime;
     QDateTime absoluteTime;
     QByteArray asdu;
@@ -114,10 +122,16 @@ public:
     SessionError encodeNormalized(quint32 pointId, qint16 value, quint8 qds, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeScaled(quint32 pointId, qint16 value, quint8 qds, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeShortFloat(quint32 pointId, float value, quint8 qds, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeIntegratedTotal(quint32 pointId, qint32 value, quint8 sequenceQuality, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeSinglePointTime(quint32 pointId, quint8 siq, const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeSingleCommand(quint32 pointId, quint8 sco, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeDoubleCommand(quint32 pointId, quint8 dco, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeRegulatingStep(quint32 pointId, quint8 rco, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeNormalizedSetpoint(quint32 pointId, qint16 value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeScaledSetpoint(quint32 pointId, qint16 value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeShortFloatSetpoint(quint32 pointId, float value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeGeneralInterrogation(quint8 qoi, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeCounterInterrogation(quint8 qcc, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeTimeSync(const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out);
 
     SessionError feed(const QByteArray& bytes, qint64 nowMs, int netSide = NetSideNone);

@@ -1,5 +1,7 @@
 #include "login_dialog.h"
 
+#include "palette.h"
+
 #include <QComboBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -19,7 +21,7 @@ LoginDialog::LoginDialog(QWidget *parent)
 {
     setObjectName(QStringLiteral("login.dialog"));
     setWindowTitle(tr("登录"));
-    setModal(true);
+    setModal(false);
 
     QLabel *hint = new QLabel(tr("未设置口令的用户留空。已设置口令时需要输入，输入不回显。"), this);
     hint->setObjectName(QStringLiteral("login.hint"));
@@ -57,6 +59,12 @@ LoginDialog::LoginDialog(QWidget *parent)
     root->addWidget(hint);
     root->addLayout(form);
     root->addLayout(buttons);
+
+    Palette::applyBar(this);
+    const QList<QWidget *> children = findChildren<QWidget *>();
+    for (int i = 0; i < children.size(); ++i) {
+        Palette::applyBar(children.at(i));
+    }
 
     reload();
 }

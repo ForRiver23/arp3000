@@ -27,6 +27,8 @@ public:
 
     static QString fontFamily();
     static void apply(QApplication *app);
+    static void applyBar(QWidget *widget);
+    static void applyClock(QWidget *widget);
     static void tone(QWidget *widget, const QColor &bg, const QColor &fg, bool on);
 };
 

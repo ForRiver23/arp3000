@@ -518,11 +518,13 @@ void checkWindow(QStringList *errors)
         fail(errors, QStringLiteral("遥控按钮缺失"));
     } else {
         const QColor executeFill = executeButton->palette().color(QPalette::Button);
-        if (executeFill != QColor(31, 78, 121) || !executeButton->font().bold()) {
-            fail(errors, QStringLiteral("执行按钮不是主按钮样式"));
+        const QColor executeText = executeButton->palette().color(QPalette::ButtonText);
+        if (executeFill != QColor(255, 255, 255) || executeText != QColor(0, 0, 0)
+            || !executeButton->font().bold()) {
+            fail(errors, QStringLiteral("执行按钮不是白底黑字"));
         }
-        if (cancelButton->palette().color(QPalette::Button) == executeFill
-            || cancelButton->font().bold()) {
+        if (cancelButton->font().bold()
+            || cancelButton->palette().color(QPalette::ButtonText) != QColor(0, 0, 0)) {
             fail(errors, QStringLiteral("执行和撤销样式没有分开"));
         }
     }

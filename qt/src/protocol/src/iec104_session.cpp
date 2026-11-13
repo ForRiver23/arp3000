@@ -44,11 +44,19 @@ int elementSize(int typeId)
     case M_ME_NB_1:
         return 3;
     case M_ME_NC_1:
+    case C_SE_NC_1:
+    case M_IT_NA_1:
         return 5;
     case M_SP_TB_1:
         return 8;
     case C_CS_NA_1:
         return 7;
+    case C_RC_NA_1:
+    case C_CI_NA_1:
+        return 1;
+    case C_SE_NA_1:
+    case C_SE_NB_1:
+        return 3;
     default:
         return -1;
     }
@@ -156,12 +164,50 @@ void parseInformation(Iec104Apdu* apdu)
     }
     case C_SC_NA_1:
     case C_DC_NA_1:
+    case C_RC_NA_1:
         apdu->role = RoleCommand;
         apdu->infoByte = at8(asdu, base);
         apdu->hasInfoByte = true;
         break;
+    case C_SE_NA_1:
+    case C_SE_NB_1: {
+        apdu->role = RoleSetpoint;
+        const quint8 raw[2] = {at8(asdu, base), at8(asdu, base + 1)};
+        apdu->integerValue = static_cast<qint16>(readU16le(raw));
+        apdu->hasInteger = true;
+        apdu->infoByte = at8(asdu, base + 2);
+        apdu->hasInfoByte = true;
+        break;
+    }
+    case C_SE_NC_1: {
+        apdu->role = RoleSetpoint;
+        const quint32 bits = static_cast<quint32>(at8(asdu, base))
+            | (static_cast<quint32>(at8(asdu, base + 1)) << 8)
+            | (static_cast<quint32>(at8(asdu, base + 2)) << 16)
+            | (static_cast<quint32>(at8(asdu, base + 3)) << 24);
+        float value = 0.0f;
+        std::memcpy(&value, &bits, sizeof(value));
+        apdu->realValue = value;
+        apdu->hasReal = true;
+        apdu->infoByte = at8(asdu, base + 4);
+        apdu->hasInfoByte = true;
+        break;
+    }
+    case M_IT_NA_1: {
+        apdu->role = RolePower;
+        const quint32 bits = static_cast<quint32>(at8(asdu, base))
+            | (static_cast<quint32>(at8(asdu, base + 1)) << 8)
+            | (static_cast<quint32>(at8(asdu, base + 2)) << 16)
+            | (static_cast<quint32>(at8(asdu, base + 3)) << 24);
+        apdu->counterValue = static_cast<qint32>(bits);
+        apdu->hasCounter = true;
+        apdu->infoByte = at8(asdu, base + 4);
+        apdu->hasInfoByte = true;
+        break;
+    }
     case C_IC_NA_1:
-        apdu->role = RoleNone;
+    case C_CI_NA_1:
+        apdu->role = apdu->typeId == C_CI_NA_1 ? RolePower : RoleNone;
         apdu->infoByte = at8(asdu, base);
         apdu->hasInfoByte = true;
         break;
@@ -207,6 +253,8 @@ Iec104Apdu::Iec104Apdu()
     , hasInteger(false)
     , realValue(0.0f)
     , hasReal(false)
+    , counterValue(0)
+    , hasCounter(false)
     , hasTime(false)
     , absoluteTime()
     , asdu()
@@ -579,6 +627,24 @@ SessionError Iec104Session::encodeShortFloat(quint32 pointId, float value, quint
     return encodeInformation(asdu, nowMs, out);
 }
 
+SessionError Iec104Session::encodeIntegratedTotal(quint32 pointId, qint32 value, quint8 sequenceQuality, quint8 cot, qint64 nowMs, QByteArray* out)
+{
+    const SessionError point = checkPoint(pointId);
+    if (point != SessionOk) {
+        setLastError(point);
+        return point;
+    }
+    QByteArray asdu;
+    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_IT_NA_1, cot, pointId, true);
+    if (header != SessionOk) {
+        setLastError(header);
+        return header;
+    }
+    appendU32le(&asdu, static_cast<quint32>(value));
+    appendByte(&asdu, sequenceQuality);
+    return encodeInformation(asdu, nowMs, out);
+}
+
 SessionError Iec104Session::encodeSinglePointTime(quint32 pointId, quint8 siq, const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out)
 {
     const SessionError point = checkPoint(pointId);
@@ -639,6 +705,79 @@ SessionError Iec104Session::encodeDoubleCommand(quint32 pointId, quint8 dco, qui
     return encodeInformation(asdu, nowMs, out);
 }
 
+SessionError Iec104Session::encodeRegulatingStep(quint32 pointId, quint8 rco, quint8 cot, qint64 nowMs, QByteArray* out)
+{
+    const SessionError point = checkPoint(pointId);
+    if (point != SessionOk) {
+        setLastError(point);
+        return point;
+    }
+    QByteArray asdu;
+    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_RC_NA_1, cot, pointId, true);
+    if (header != SessionOk) {
+        setLastError(header);
+        return header;
+    }
+    appendByte(&asdu, rco);
+    return encodeInformation(asdu, nowMs, out);
+}
+
+SessionError Iec104Session::encodeNormalizedSetpoint(quint32 pointId, qint16 value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out)
+{
+    const SessionError point = checkPoint(pointId);
+    if (point != SessionOk) {
+        setLastError(point);
+        return point;
+    }
+    QByteArray asdu;
+    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SE_NA_1, cot, pointId, true);
+    if (header != SessionOk) {
+        setLastError(header);
+        return header;
+    }
+    appendU16le(&asdu, static_cast<quint16>(value));
+    appendByte(&asdu, qos);
+    return encodeInformation(asdu, nowMs, out);
+}
+
+SessionError Iec104Session::encodeScaledSetpoint(quint32 pointId, qint16 value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out)
+{
+    const SessionError point = checkPoint(pointId);
+    if (point != SessionOk) {
+        setLastError(point);
+        return point;
+    }
+    QByteArray asdu;
+    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SE_NB_1, cot, pointId, true);
+    if (header != SessionOk) {
+        setLastError(header);
+        return header;
+    }
+    appendU16le(&asdu, static_cast<quint16>(value));
+    appendByte(&asdu, qos);
+    return encodeInformation(asdu, nowMs, out);
+}
+
+SessionError Iec104Session::encodeShortFloatSetpoint(quint32 pointId, float value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out)
+{
+    const SessionError point = checkPoint(pointId);
+    if (point != SessionOk) {
+        setLastError(point);
+        return point;
+    }
+    QByteArray asdu;
+    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SE_NC_1, cot, pointId, true);
+    if (header != SessionOk) {
+        setLastError(header);
+        return header;
+    }
+    quint32 bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendU32le(&asdu, bits);
+    appendByte(&asdu, qos);
+    return encodeInformation(asdu, nowMs, out);
+}
+
 SessionError Iec104Session::encodeGeneralInterrogation(quint8 qoi, quint8 cot, qint64 nowMs, QByteArray* out)
 {
     QByteArray asdu;
@@ -648,6 +787,18 @@ SessionError Iec104Session::encodeGeneralInterrogation(quint8 qoi, quint8 cot, q
         return header;
     }
     appendByte(&asdu, qoi);
+    return encodeInformation(asdu, nowMs, out);
+}
+
+SessionError Iec104Session::encodeCounterInterrogation(quint8 qcc, quint8 cot, qint64 nowMs, QByteArray* out)
+{
+    QByteArray asdu;
+    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_CI_NA_1, cot, 0, false);
+    if (header != SessionOk) {
+        setLastError(header);
+        return header;
+    }
+    appendByte(&asdu, qcc);
     return encodeInformation(asdu, nowMs, out);
 }
 

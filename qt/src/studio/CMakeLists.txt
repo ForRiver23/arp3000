@@ -263,7 +263,6 @@ endif()
 add_custom_target(arp_studio_translations DEPENDS ${ARP_STUDIO_QM_FILES})
 
 add_executable(arp_studio_main main.cpp self_check.cpp db_self_check.cpp)
-add_executable(arp_login_demo login_demo.cpp)
 add_dependencies(arp_studio_main arp_studio_translations)
 if(TARGET arp_db)
   target_link_libraries(arp_studio_main PRIVATE arp_db)
@@ -277,20 +276,26 @@ set_target_properties(arp_studio_main PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF)
 
-add_dependencies(arp_login_demo arp_studio_translations)
-add_custom_command(TARGET arp_login_demo POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_login_demo>/i18n"
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_login_demo>/i18n")
-target_link_libraries(arp_login_demo PRIVATE arp_studio)
-set_target_properties(arp_login_demo PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF)
+# 登录演示。缺省整树构建不编，打开 ARP_BUILD_DEMOS 才编。
+if(ARP_BUILD_DEMOS)
+  add_executable(arp_login_demo login_demo.cpp)
+  add_dependencies(arp_login_demo arp_studio_translations)
+  add_custom_command(TARGET arp_login_demo POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_login_demo>/i18n"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ARP_STUDIO_QM_FILES} "$<TARGET_FILE_DIR:arp_login_demo>/i18n")
+  target_link_libraries(arp_login_demo PRIVATE arp_studio)
+  set_target_properties(arp_login_demo PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(arp_login_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  endif()
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(arp_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   target_compile_options(arp_studio_main PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-  target_compile_options(arp_login_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 endif()
 
 # 自检：arp_studio_main --check 自己退出，返回 0 表示通过。

@@ -38,6 +38,7 @@ Iec104SlavePoint::Iec104SlavePoint()
     , on(false)
     , normalized(0)
     , shortFloat(0)
+    , counter(0)
     , invalid(false)
 {}
 
@@ -47,6 +48,10 @@ Iec104SlaveCommand::Iec104SlaveCommand()
     , infoByte(0)
     , select(false)
     , on(false)
+    , integerValue(0)
+    , hasInteger(false)
+    , realValue(0)
+    , hasReal(false)
 {}
 
 Iec104SlaveEvent::Iec104SlaveEvent()
@@ -140,13 +145,19 @@ SessionError Iec104SlaveSession::feed(const QByteArray& bytes, qint64 nowMs, int
             m_events.append(event);
             continue;
         }
-        if (apdu.typeId == C_SC_NA_1 || apdu.typeId == C_DC_NA_1 || apdu.typeId == C_CS_NA_1) {
+        if (apdu.typeId == C_SC_NA_1 || apdu.typeId == C_DC_NA_1 || apdu.typeId == C_RC_NA_1
+            || apdu.typeId == C_SE_NA_1 || apdu.typeId == C_SE_NB_1 || apdu.typeId == C_SE_NC_1
+            || apdu.typeId == C_CI_NA_1 || apdu.typeId == C_CS_NA_1) {
             Iec104SlaveEvent event;
             event.kind = apdu.typeId == C_CS_NA_1 ? Iec104EventTimeSync : Iec104EventCommand;
             event.command.typeId = apdu.typeId;
             event.command.pointId = apdu.pointId;
             event.command.infoByte = apdu.infoByte;
             event.command.absoluteTime = apdu.absoluteTime;
+            event.command.integerValue = apdu.integerValue;
+            event.command.hasInteger = apdu.hasInteger;
+            event.command.realValue = apdu.realValue;
+            event.command.hasReal = apdu.hasReal;
             event.command.select = (apdu.infoByte & kSelectBit) != 0;
             if (apdu.typeId == C_SC_NA_1) {
                 event.command.on = (apdu.infoByte & kScsOn) != 0;
@@ -260,6 +271,16 @@ SessionError Iec104SlaveSession::commandReply(const Iec104SlaveCommand& command,
         error = m_session->encodeSingleCommand(command.pointId, command.infoByte, cot, nowMs, &frame);
     } else if (command.typeId == C_DC_NA_1) {
         error = m_session->encodeDoubleCommand(command.pointId, command.infoByte, cot, nowMs, &frame);
+    } else if (command.typeId == C_RC_NA_1) {
+        error = m_session->encodeRegulatingStep(command.pointId, command.infoByte, cot, nowMs, &frame);
+    } else if (command.typeId == C_SE_NA_1) {
+        error = m_session->encodeNormalizedSetpoint(command.pointId, command.integerValue, command.infoByte, cot, nowMs, &frame);
+    } else if (command.typeId == C_SE_NB_1) {
+        error = m_session->encodeScaledSetpoint(command.pointId, command.integerValue, command.infoByte, cot, nowMs, &frame);
+    } else if (command.typeId == C_SE_NC_1) {
+        error = m_session->encodeShortFloatSetpoint(command.pointId, command.realValue, command.infoByte, cot, nowMs, &frame);
+    } else if (command.typeId == C_CI_NA_1) {
+        error = m_session->encodeCounterInterrogation(command.infoByte, cot, nowMs, &frame);
     } else if (command.typeId == C_CS_NA_1) {
         error = m_session->encodeTimeSync(command.absoluteTime, cot, nowMs, &frame);
     } else {
@@ -284,6 +305,8 @@ SessionError Iec104SlaveSession::encodePoint(const Iec104SlavePoint& point, quin
     case Iec104PointShortFloat:
         return m_session->encodeShortFloat(point.pointId, point.shortFloat, makeQds(false, point.invalid), cot, nowMs,
                                            out);
+    case Iec104PointIntegrated:
+        return m_session->encodeIntegratedTotal(point.pointId, point.counter, point.invalid ? 0x80 : 0, cot, nowMs, out);
     }
     return SessionRejected;
 }

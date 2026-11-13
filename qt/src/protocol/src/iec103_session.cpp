@@ -181,9 +181,43 @@ SessionError Iec103Session::requireAsdu() const
     return SessionOk;
 }
 
+bool knownPrimaryFc(quint8 functionCode)
+{
+    switch (functionCode) {
+    case Iec103FcReset:
+    case Iec103FcResetUser:
+    case Iec103FcUserData:
+    case Iec103FcUserDataNoReply:
+    case Iec103FcRequestLinkStatus:
+    case Iec103FcClass1:
+    case Iec103FcClass2:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool knownSecondaryFc(quint8 functionCode)
+{
+    switch (functionCode) {
+    case Iec103SecAck:
+    case Iec103SecNack:
+    case Iec103SecUserData:
+    case Iec103SecNoData:
+    case Iec103SecLinkStatus:
+        return true;
+    default:
+        return false;
+    }
+}
+
 SessionError Iec103Session::sendPrimary(quint8 functionCode, bool fcv, const QByteArray& asdu, qint64 nowMs, QByteArray* out)
 {
     if (out == 0) {
+        return SessionRejected;
+    }
+    if (!knownPrimaryFc(functionCode)) {
+        setLastError(SessionRejected);
         return SessionRejected;
     }
     const SessionError ready = asdu.isEmpty() ? requireLink() : requireAsdu();
@@ -331,6 +365,10 @@ SessionError Iec103Session::encodeGeneralCommand(int fun, int inf, quint8 dco, q
 
 SessionError Iec103Session::encodeSecondaryFixed(quint8 functionCode, bool acd, bool dfc, QByteArray* out)
 {
+    if (!knownSecondaryFc(functionCode)) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
     quint8 control = static_cast<quint8>(functionCode & 0x0F);
     if (acd) {
         control = static_cast<quint8>(control | 0x20);
@@ -365,7 +403,7 @@ SessionError Iec103Session::encodeDigitalStatus(int fun, int inf, quint8 dpi, co
         appendByte(&asdu, cp32[i]);
     }
     appendByte(&asdu, sin);
-    return sendSecondary(0x08, asdu, out);
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
 }
 
 SessionError Iec103Session::encodeProtectionEvent(int fun, int inf, quint8 dpi, quint16 relativeTime, quint16 faultNumber,
@@ -395,7 +433,7 @@ SessionError Iec103Session::encodeProtectionEvent(int fun, int inf, quint8 dpi, 
         appendByte(&asdu, cp32[i]);
     }
     appendByte(&asdu, sin);
-    return sendSecondary(0x08, asdu, out);
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
 }
 
 SessionError Iec103Session::encodeAnalog(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out)
@@ -413,7 +451,55 @@ SessionError Iec103Session::encodeAnalog(int fun, int inf, int measurand, bool e
     appendByte(&asdu, static_cast<quint8>(fun));
     appendByte(&asdu, static_cast<quint8>(inf));
     appendU16le(&asdu, mea);
-    return sendSecondary(0x08, asdu, out);
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
+}
+
+SessionError Iec103Session::encodeMeasurandI(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out)
+{
+    if (!fitsOctet(fun) || !fitsOctet(inf)) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    const quint16 mea = packMeasurandChecked(measurand, errorBit, 0);
+    QByteArray asdu;
+    appendByte(&asdu, static_cast<quint8>(Iec103MeasurandI));
+    appendByte(&asdu, 0x81);
+    appendByte(&asdu, cot);
+    appendByte(&asdu, m_commonAddress);
+    appendByte(&asdu, static_cast<quint8>(fun));
+    appendByte(&asdu, static_cast<quint8>(inf));
+    appendU16le(&asdu, mea);
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
+}
+
+SessionError Iec103Session::encodeMeasurandRelative(int fun, int inf, int measurand, quint16 relativeTime, quint16 faultNumber,
+                                                   const QDateTime& time, quint8 cot, QByteArray* out)
+{
+    if (!fitsOctet(fun) || !fitsOctet(inf)) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    quint8 cp32[4];
+    const SessionError timeError = encodeCp32(time, cp32);
+    if (timeError != SessionOk) {
+        setLastError(timeError);
+        return timeError;
+    }
+    const quint16 mea = packMeasurandChecked(measurand, false, 0);
+    QByteArray asdu;
+    appendByte(&asdu, static_cast<quint8>(Iec103MeasurandRelative));
+    appendByte(&asdu, 0x81);
+    appendByte(&asdu, cot);
+    appendByte(&asdu, m_commonAddress);
+    appendByte(&asdu, static_cast<quint8>(fun));
+    appendByte(&asdu, static_cast<quint8>(inf));
+    appendU16le(&asdu, mea);
+    appendU16le(&asdu, relativeTime);
+    appendU16le(&asdu, faultNumber);
+    for (int i = 0; i < 4; ++i) {
+        appendByte(&asdu, cp32[i]);
+    }
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
 }
 
 SessionError Iec103Session::encodeInterrogationEnd(quint8 scn, quint8 cot, QByteArray* out)
@@ -426,7 +512,7 @@ SessionError Iec103Session::encodeInterrogationEnd(quint8 scn, quint8 cot, QByte
     appendByte(&asdu, 255);
     appendByte(&asdu, 0);
     appendByte(&asdu, scn);
-    return sendSecondary(0x08, asdu, out);
+    return sendSecondary(static_cast<quint8>(Iec103SecUserData), asdu, out);
 }
 
 void Iec103Session::fillControl(Iec103Frame* frame)
@@ -484,7 +570,7 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
             return;
         }
         frame->hasCp32 = true;
-    } else if (frame->typeId == Iec103Measurand) {
+    } else if (frame->typeId == Iec103MeasurandI || frame->typeId == Iec103Measurand) {
         if (asdu.size() < 8) {
             frame->error = SessionBadLength;
             return;
@@ -493,6 +579,26 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         const quint8 rawBytes[2] = {at8(asdu, 6), at8(asdu, 7)};
         frame->measurand = unpackMeasurand(readU16le(rawBytes), &frame->measurandOverflow, &frame->measurandError);
         frame->measurandValid = true;
+    } else if (frame->typeId == Iec103MeasurandRelative) {
+        if (asdu.size() < 16) {
+            frame->error = SessionBadLength;
+            return;
+        }
+        frame->role = RoleAnalog;
+        const quint8 rawBytes[2] = {at8(asdu, 6), at8(asdu, 7)};
+        frame->measurand = unpackMeasurand(readU16le(rawBytes), &frame->measurandOverflow, &frame->measurandError);
+        frame->measurandValid = true;
+        const quint8 ret[2] = {at8(asdu, 8), at8(asdu, 9)};
+        const quint8 fan[2] = {at8(asdu, 10), at8(asdu, 11)};
+        frame->relativeTime = readU16le(ret);
+        frame->faultNumber = readU16le(fan);
+        const quint8 cp32[4] = {at8(asdu, 12), at8(asdu, 13), at8(asdu, 14), at8(asdu, 15)};
+        const SessionError timeError = decodeCp32(cp32, &frame->millisecond, &frame->minute, &frame->hour, &frame->timeInvalid);
+        if (timeError != SessionOk) {
+            frame->error = timeError;
+            return;
+        }
+        frame->hasCp32 = true;
     } else if (frame->typeId == Iec103GeneralCommand) {
         if (asdu.size() < 8) {
             frame->error = SessionBadLength;
