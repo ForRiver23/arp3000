@@ -112,6 +112,7 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
 | arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建 |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
+| arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
 自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。
 
