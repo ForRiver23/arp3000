@@ -20,6 +20,7 @@
 #include <csignal>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace arp {
 namespace scada {
@@ -27,6 +28,9 @@ namespace {
 
 const int kStartupTimeoutMs = 30000;
 const qint64 kReconnectIntervalMs = 1000;
+// 遥测、遥信队列每批出队的条数。一批的回写在一次加锁里做完，持锁几十微秒，
+// 不超过实时库抢锁时先重试的 50 微秒。
+const int kPumpBatch = 256;
 
 // 停止标志。信号处理函数只能写 sig_atomic_t，主循环看到后收尾退出。
 volatile std::sig_atomic_t g_stopRequested = 0;
@@ -239,35 +243,45 @@ void ScadaProcess::tick()
 void ScadaProcess::pumpDigital()
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    rtdb::DigitalValue value;
-    while (realtime.popYx(&value)) {
-        DigitalSample sample;
-        sample.hasValue = true;
-        sample.REALVALUE = static_cast<qint64>(value.REALVALUE);
-        sample.hasStatus = true;
-        sample.STATUS = value.STATUS;
-        sample.timeMs = value.CURRENTTIMETAG;
-        sample.soe = false;
-        const DigitalUpdateResult result = m_runtime.applyDigital(value.YXSIGNALID, sample);
-        if (!result.found) {
-            continue;
+    // 成批出队、成批回写：一批只加两次锁，不是每条两次。
+    std::vector<rtdb::DigitalValue> values;
+    std::vector<rtdb::DigitalValue> images;
+    for (;;) {
+        values.clear();
+        if (realtime.popYxBatch(&values, kPumpBatch) == 0) {
+            break;
         }
-        // 断面只回写运行库算出的品质和值，不进队列，避免 scada 再消费自己写的数据。
-        // 变位后置未确认标志，记下这条变位的 LOCALID，确认时据此标记 HTCOSLOG 行。
-        for (const HtCosLog &row : result.cos) {
-            m_unacked.insert(value.YXSIGNALID, row.LOCALID);
+        images.clear();
+        for (const rtdb::DigitalValue &value : values) {
+            DigitalSample sample;
+            sample.hasValue = true;
+            sample.REALVALUE = static_cast<qint64>(value.REALVALUE);
+            sample.hasStatus = true;
+            sample.STATUS = value.STATUS;
+            sample.timeMs = value.CURRENTTIMETAG;
+            sample.soe = false;
+            const DigitalUpdateResult result = m_runtime.applyDigital(value.YXSIGNALID, sample);
+            if (!result.found) {
+                continue;
+            }
+            // 断面只回写运行库算出的品质和值，不进队列，避免 scada 再消费自己写的数据。
+            // 变位后置未确认标志，记下这条变位的 LOCALID，确认时据此标记 HTCOSLOG 行。
+            for (const HtCosLog &row : result.cos) {
+                m_unacked.insert(value.YXSIGNALID, row.LOCALID);
+            }
+            rtdb::DigitalValue image;
+            image.YXSIGNALID = value.YXSIGNALID;
+            image.REALVALUE = static_cast<double>(result.row.REALVALUE);
+            image.STATUS = result.row.STATUS;
+            image.CURRENTTIMETAG = value.CURRENTTIMETAG;
+            image.unacked = m_unacked.contains(value.YXSIGNALID) ? 1 : 0;
+            images.push_back(image);
+            ScadaEvents events;
+            events.cos = result.cos;
+            events.soe = result.soe;
+            recordEvents(events);
         }
-        rtdb::DigitalValue image;
-        image.YXSIGNALID = value.YXSIGNALID;
-        image.REALVALUE = static_cast<double>(result.row.REALVALUE);
-        image.STATUS = result.row.STATUS;
-        image.CURRENTTIMETAG = value.CURRENTTIMETAG;
-        image.unacked = m_unacked.contains(value.YXSIGNALID) ? 1 : 0;
-        realtime.updateYxImage(image);
-        ScadaEvents events;
-        events.cos = result.cos;
-        events.soe = result.soe;
-        recordEvents(events);
+        realtime.updateYxImages(images);
     }
 
     rtdb::SoeValue soe;
@@ -290,29 +304,40 @@ void ScadaProcess::pumpDigital()
 void ScadaProcess::pumpAnalog()
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    rtdb::AnalogValue value;
-    while (realtime.popYc(&value)) {
-        AnalogSample sample;
-        sample.hasValue = true;
-        sample.REALVALUE = value.REALVALUE;
-        sample.hasStatus = true;
-        sample.STATUS = value.STATUS;
-        sample.timeMs = value.CURRENTTIMETAG;
-        const AnalogUpdateResult result = m_runtime.applyAnalog(value.YCSIGNALID, sample);
-        if (!result.found) {
-            continue;
+    std::vector<rtdb::AnalogValue> values;
+    std::vector<rtdb::AnalogValue> images;
+    for (;;) {
+        values.clear();
+        if (realtime.popYcBatch(&values, kPumpBatch) == 0) {
+            break;
         }
-        rtdb::AnalogValue image;
-        image.YCSIGNALID = value.YCSIGNALID;
-        image.REALVALUE = result.row.REALVALUE;
-        image.STATUS = result.row.STATUS;
-        image.CURRENTTIMETAG = value.CURRENTTIMETAG;
-        // 越限状态由运行库按死区维护在 row.BREAKLIMIT 上，断面照此回写。
-        image.BREAKLIMIT = result.row.BREAKLIMIT;
-        realtime.updateYcImage(image);
-        ScadaEvents events;
-        events.limits = result.limits;
-        recordEvents(events);
+        images.clear();
+        for (const rtdb::AnalogValue &value : values) {
+            AnalogSample sample;
+            sample.hasValue = true;
+            sample.REALVALUE = value.REALVALUE;
+            sample.hasStatus = true;
+            sample.STATUS = value.STATUS;
+            sample.timeMs = value.CURRENTTIMETAG;
+            const AnalogUpdateResult result = m_runtime.applyAnalog(value.YCSIGNALID, sample);
+            if (!result.found) {
+                continue;
+            }
+            rtdb::AnalogValue image;
+            image.YCSIGNALID = value.YCSIGNALID;
+            image.REALVALUE = result.row.REALVALUE;
+            image.STATUS = result.row.STATUS;
+            image.CURRENTTIMETAG = value.CURRENTTIMETAG;
+            // 越限状态由运行库按死区维护在 row.BREAKLIMIT 上，断面照此回写。
+            image.BREAKLIMIT = result.row.BREAKLIMIT;
+            images.push_back(image);
+            if (!result.limits.isEmpty()) {
+                ScadaEvents events;
+                events.limits = result.limits;
+                recordEvents(events);
+            }
+        }
+        realtime.updateYcImages(images);
     }
 }
 

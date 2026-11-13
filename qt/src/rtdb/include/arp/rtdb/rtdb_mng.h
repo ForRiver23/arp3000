@@ -195,6 +195,10 @@ public:
     // 避免自己消费自己写的数据。
     WriteStatus updateYcImage(const AnalogValue &value);
     WriteStatus updateYxImage(const DigitalValue &value);
+    // 一次加锁按顺序回写多条断面，每条的语义同 updateYcImage / updateYxImage。
+    // 返回写成的条数；槽满写不进的那条跳过。加锁超时或未打开时返回 0。
+    int updateYcImages(const std::vector<AnalogValue> &values);
+    int updateYxImages(const std::vector<DigitalValue> &values);
     // 变位确认：人机写入，scada 消费。
     WriteStatus writeAck(const AckValue &value);
 
@@ -221,6 +225,10 @@ public:
     bool popControlResult(ControlResult *out);
     bool popControlDown(CommandValue *out);
     bool popAck(AckValue *out);
+    // 一次加锁最多取出 maxCount 条，按先进先出追加到 out 末尾，返回取出的条数。
+    // 成批消费时比逐条 popYc / popYx 少加锁。队列空、加锁超时或未打开时返回 0。
+    int popYcBatch(std::vector<AnalogValue> *out, int maxCount);
+    int popYxBatch(std::vector<DigitalValue> *out, int maxCount);
 
     // 只读游标：读者各自保存 QueueCursor，读取不动 head 与 count，不影响出队。
     // cursorAtEnd 返回当前末尾：之后入队的才读得到。游标默认构造时位于最老的位置（0）。

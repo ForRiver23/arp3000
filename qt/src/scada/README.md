@@ -15,7 +15,7 @@
 
 - 命令：`arp_scada --instance <实例名> --db-config <ini> [--run-for-ms <ms>]`，另有 `--help`、`--version`。
 - 启动顺序：附着实时库（最长等 20 秒）→ 连数据库 → 用 arp_config 装载点表和限值 → 从 HTLOCALID 与各事件表装入序号。全部完成后标准输出一行 `ARP_READY`。
-- 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。
+- 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。遥测、遥信队列每批取 256 条（`popYcBatch`、`popYxBatch`），一批的断面在一次加锁里回写（`updateYcImages`、`updateYxImages`）。
 - 点表：`ScadaConfigSource` 经 arp_config 的 `ConfigLoader` 读出 RTANALOG、RTDIGITAL、RTCONTROL，映射运行库用到的列。SYSINFOTABLE 还没进 arp_config，`OPERTIMEOUT` 暂用缺省 15 秒，待 L3 补齐。
 
 ### 事件到表列
