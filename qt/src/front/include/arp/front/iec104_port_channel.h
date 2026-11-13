@@ -38,6 +38,7 @@ protected:
 private slots:
     void onApdu(const arp::protocol::Iec104Apdu& apdu);
     void onControlTimer();
+    void onPeriodTimer();
 
 private:
     // 已发出、等待确认的遥控。
@@ -80,9 +81,16 @@ private:
 
     protocol::Iec104Session* m_iec104;
     Iec104FrontDriver* m_iecDriver;
+    void sendPeriodic(qint64 nowMs, bool firstAfterLinkUp);
+
     PendingControl m_pending;
     Selection m_selection;
     QTimer m_controlTimer;
+    // 周期总召、电能召唤、对时（GIPERIOD、CIPERIOD、CSPERIOD）的下一次时间，0 表示不发。
+    QTimer m_periodTimer;
+    qint64 m_nextGiMs;
+    qint64 m_nextCiMs;
+    qint64 m_nextCsMs;
 };
 
 }  // namespace front

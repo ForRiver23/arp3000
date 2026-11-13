@@ -8,6 +8,7 @@
 #include "arp/front/serial_transport.h"
 #include "arp/front/session_driver.h"
 #include "arp/front/tcp_client_transport.h"
+#include "arp/front/tcp_server_transport.h"
 #include "arp/protocol/dual_net.h"
 
 namespace arp {
@@ -159,6 +160,10 @@ ByteTransport* PortChannel::transport(int netSide) const
 
 bool PortChannel::dualRequested() const
 {
+    if (forwardReceiver()) {
+        // 正向隔离只用 A 网一侧。
+        return false;
+    }
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool asked = binding.doubleNet != 0 || binding.bDoubleNet != 0;
     if (m_config.port.PORTTYPE != 2) {
@@ -214,6 +219,13 @@ bool PortChannel::createTransports(QString* error)
         return true;
     }
     const protocol::NetLink& net = m_config.port.net;
+    if (forwardReceiver()) {
+        // 正向隔离的接收方：隔离装置只许高安全区一侧发起连接，这边监听 PARANETPORT。
+        TcpServerTransport* server = new TcpServerTransport(this);
+        server->setListenPort(net.PARANETPORT);
+        m_transports[0] = server;
+        return true;
+    }
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool dual = dualRequested();
 
@@ -283,6 +295,12 @@ void PortChannel::rebuildSession()
     connectDriver();
     logInfo(name() + QStringLiteral(" 会话已重建，序号复位"));
     m_driver->start();
+}
+
+bool PortChannel::forwardReceiver() const
+{
+    return m_config.kind == PortKind::Iec104 && m_config.iec104.isolation == Isolation::Forward
+           && m_config.port.PORTTYPE == 2;
 }
 
 QString PortChannel::name() const

@@ -144,6 +144,9 @@ Iec104Session::Iec104Session(const ProtocolName& name)
     , m_commonSet(false)
     , m_controlled(false)
     , m_timeSpec(Qt::UTC)
+    , m_direction(Iec104Duplex)
+    , m_oneWayTimeoutMs(180000)
+    , m_sequenceGaps(0)
     , m_k(12)
     , m_w(8)
     , m_vs(0)
@@ -200,6 +203,30 @@ void Iec104Session::setTimeSpec(Qt::TimeSpec timeSpec)
 Qt::TimeSpec Iec104Session::timeSpec() const
 {
     return m_timeSpec;
+}
+
+void Iec104Session::setDirection(Iec104Direction direction)
+{
+    m_direction = direction;
+    if (direction == Iec104SendOnly) {
+        // 对端不会回 STARTDT 确认，连上就算启动。
+        setLinkState(LinkStateUp);
+    }
+}
+
+Iec104Direction Iec104Session::direction() const
+{
+    return m_direction;
+}
+
+void Iec104Session::setOneWayTimeoutMs(int ms)
+{
+    m_oneWayTimeoutMs = ms > 0 ? ms : 180000;
+}
+
+int Iec104Session::sequenceGaps() const
+{
+    return m_sequenceGaps;
 }
 
 SessionError Iec104Session::setWindow(int k, int w)
@@ -340,6 +367,11 @@ SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowM
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
+    if (m_direction != Iec104Duplex) {
+        // 单向链路上没有 U 帧：发送方不等确认，接收方从不发帧。
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
     QByteArray frame;
     const SessionError built = buildU(control, &frame);
     if (built != SessionOk) {
@@ -394,11 +426,11 @@ SessionError Iec104Session::encodeInformation(const QByteArray& asdu, qint64 now
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
-    if (linkState() != LinkStateUp) {
+    if (linkState() != LinkStateUp || m_direction == Iec104ReceiveOnly) {
         setLastError(SessionRejected);
         return SessionRejected;
     }
-    if (m_pendingI.size() >= m_k) {
+    if (m_direction == Iec104Duplex && m_pendingI.size() >= m_k) {
         setLastError(SessionBusy);
         return SessionBusy;
     }
@@ -409,6 +441,12 @@ SessionError Iec104Session::encodeInformation(const QByteArray& asdu, qint64 now
         return built;
     }
     *out = frame;
+    if (m_direction == Iec104SendOnly) {
+        // 只发：没有确认会来，不记未确认帧，k 窗口不阻塞，t1 也无从算起。
+        m_vs = (m_vs + 1) & 0x7FFF;
+        setLastError(SessionOk);
+        return SessionOk;
+    }
     PendingI item;
     item.ns = m_vs;
     item.asdu = asdu;
@@ -701,6 +739,28 @@ void Iec104Session::parseI(const quint8* frame, int size, qint64 nowMs, Iec104Ap
         queueS(nowMs);
     }
     // ASDU 内容解不开只影响本帧，序号照常前进，后续帧不受连累。
+    decodeAsdu(frame, size, apdu);
+    if (apdu->error == SessionOk && linkState() != LinkStateUp) {
+        // 未启动（或已停止）时对端不该发 I 帧；序号照收，内容不用。
+        apdu->error = SessionRejected;
+    }
+}
+
+void Iec104Session::parseOneWayI(const quint8* frame, int size, Iec104Apdu* apdu)
+{
+    apdu->format = Iec104FormatI;
+    apdu->sendSeq = readSequence(frame[2], frame[3]);
+    apdu->recvSeq = readSequence(frame[4], frame[5]);
+    // 只收：发送方从不等确认，中途重连也不会通知这边，序号只用来统计跳号。
+    if (apdu->sendSeq != m_vr) {
+        ++m_sequenceGaps;
+    }
+    m_vr = (apdu->sendSeq + 1) & 0x7FFF;
+    decodeAsdu(frame, size, apdu);
+}
+
+void Iec104Session::decodeAsdu(const quint8* frame, int size, Iec104Apdu* apdu)
+{
     apdu->asdu = QByteArray(reinterpret_cast<const char*>(frame + kApciSize), size - kApciSize);
     Iec104AsduHeader header;
     const SessionError decoded = decodeIec104Asdu(frame + kApciSize, size - kApciSize, m_timeSpec,
@@ -718,9 +778,6 @@ void Iec104Session::parseI(const quint8* frame, int size, qint64 nowMs, Iec104Ap
     apdu->role = roleOf(header.typeId);
     if (decoded == SessionBadLength) {
         apdu->error = SessionBadLength;
-    } else if (linkState() != LinkStateUp) {
-        // 未启动（或已停止）时对端不该发 I 帧；序号照收，内容不用。
-        apdu->error = SessionRejected;
     }
     copyFirstObject(apdu);
 }
@@ -784,6 +841,18 @@ void Iec104Session::parseApdu(const quint8* frame, int size, qint64 nowMs)
 {
     Iec104Apdu apdu;
     const quint8 c0 = frame[2];
+    if (m_direction == Iec104ReceiveOnly) {
+        // 只收：收到任何帧都说明链路通着；U、S 帧不回也不处理。
+        setLinkState(LinkStateUp);
+        if ((c0 & 0x01) == 0 && size > kApciSize) {
+            parseOneWayI(frame, size, &apdu);
+        } else {
+            apdu.format = (c0 & 0x03) == 0x01 ? Iec104FormatS : Iec104FormatU;
+            apdu.uControl = apdu.format == Iec104FormatU ? c0 : 0;
+        }
+        pushApdu(&apdu);
+        return;
+    }
     const quint8 c1 = frame[3];
     const quint8 c2 = frame[4];
     const quint8 c3 = frame[5];
@@ -824,6 +893,12 @@ SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs, int netS
     if (!acceptSide(netSide)) {
         setLastError(SessionUnexpected);
         return SessionUnexpected;
+    }
+    if (m_direction == Iec104SendOnly) {
+        // 只发：反方向不该有应用层报文（隔离装置也不会放过来），收到的字节一律丢弃。
+        m_rx.clear();
+        setLastError(SessionOk);
+        return SessionOk;
     }
     if (linkState() == LinkStateTimeout) {
         // 连接已判断开，等上层重连换新会话；残留字节不再解释。
@@ -1012,6 +1087,18 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
     SessionTick tick;
     tick.error = SessionOk;
     const TimeoutConfig& timing = timeoutConfig();
+    if (m_direction != Iec104Duplex) {
+        // 单向链路不用 t1、t2、t3。只收方式下太久收不到帧只报通信中断，不断开。
+        if (m_direction == Iec104ReceiveOnly && linkState() == LinkStateUp && m_activityKnown
+            && deadlineReached(nowMs, m_lastActivityMs, m_oneWayTimeoutMs)) {
+            setLinkState(LinkStateDown);
+            setLastError(SessionTimeout);
+        }
+        flushHeld(nowMs);
+        drainOutgoing(&tick.sendFrames, &tick.netSides);
+        tick.linkState = linkState();
+        return tick;
+    }
     if (linkState() != LinkStateTimeout) {
         // t1：U 帧激活或最早的未确认 I 帧超时，按规约关闭连接（双网切换方式下切到备用侧）。
         const bool uExpired = m_uWait && deadlineReached(nowMs, m_uSentAtMs, timing.ackTimeoutMs);

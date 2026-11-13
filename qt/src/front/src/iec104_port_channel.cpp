@@ -39,19 +39,27 @@ const int kCotUnknownFirst = 44;
 const int kCotUnknownLast = 47;
 // 控制超时的检查间隔（毫秒）。
 const int kControlTickMs = 100;
+// 周期召唤与对时的检查间隔（毫秒）。
+const int kPeriodTickMs = 200;
 
 }  // namespace
 
 Iec104PortChannel::Iec104PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent)
-    : PortChannel(config, sink, parent)
-    , m_iec104(nullptr)
-    , m_iecDriver(nullptr)
-    , m_pending()
-    , m_selection()
-    , m_controlTimer()
+    : PortChannel(config, sink, parent),
+      m_iec104(nullptr),
+      m_iecDriver(nullptr),
+      m_pending(),
+      m_selection(),
+      m_controlTimer(),
+      m_periodTimer(),
+      m_nextGiMs(0),
+      m_nextCiMs(0),
+      m_nextCsMs(0)
 {
     m_controlTimer.setInterval(kControlTickMs);
     connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
+    m_periodTimer.setInterval(kPeriodTickMs);
+    connect(&m_periodTimer, SIGNAL(timeout()), this, SLOT(onPeriodTimer()));
 }
 
 Iec104PortChannel::~Iec104PortChannel()
@@ -73,6 +81,13 @@ bool Iec104PortChannel::buildSession()
     m_iec104->setCommonAddress(static_cast<quint16>(portConfig().commonAddress));
     // t1/t2/t3 取端口配置（缺省 15/10/20 秒，与规约推荐值一致）。
     m_iec104->setTimeoutConfig(portConfig().timeout);
+    const Iec104Options& options = portConfig().iec104;
+    m_iec104->setTimeSpec(options.cp56Local ? Qt::LocalTime : Qt::UTC);
+    if (forwardReceiver()) {
+        // 正向隔离的接收方：只收，不发 STARTDT、S 帧、召唤、对时，超时只报通信中断。
+        m_iec104->setDirection(protocol::Iec104ReceiveOnly);
+        m_iec104->setOneWayTimeoutMs(options.oneWayTimeoutSec * 1000);
+    }
     if (dualRequested()) {
         m_iec104->setDualNet(portConfig().binding);
     }
@@ -89,12 +104,17 @@ bool Iec104PortChannel::buildSession()
     m_pending = PendingControl();
     m_selection = Selection();
     m_controlTimer.start();
+    m_nextGiMs = 0;
+    m_nextCiMs = 0;
+    m_nextCsMs = 0;
+    m_periodTimer.start();
     return true;
 }
 
 void Iec104PortChannel::destroySession()
 {
     m_controlTimer.stop();
+    m_periodTimer.stop();
     delete m_iec104;
     m_iec104 = nullptr;
     m_iecDriver = nullptr;
@@ -102,9 +122,44 @@ void Iec104PortChannel::destroySession()
 
 void Iec104PortChannel::onLinkUp()
 {
-    if (m_iecDriver != nullptr
-        && !m_iecDriver->generalInterrogation(static_cast<quint8>(kStationGiQualifier))) {
-        logError(QStringLiteral("总召唤无法发出"));
+    if (m_iecDriver == nullptr || forwardReceiver()) {
+        return;
+    }
+    sendPeriodic(QDateTime::currentMSecsSinceEpoch(), true);
+}
+
+void Iec104PortChannel::onPeriodTimer()
+{
+    if (m_iecDriver == nullptr || forwardReceiver() || linkState() != protocol::LinkStateUp) {
+        return;
+    }
+    sendPeriodic(QDateTime::currentMSecsSinceEpoch(), false);
+}
+
+// 链路建立（或子站初始化结束）时先总召；电能召唤、对时周期不为 0 时也先发一次。之后各按周期发。
+void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
+{
+    const Iec104Options& options = portConfig().iec104;
+    const qint64 giMs = static_cast<qint64>(iec104GiPeriodSec(options, false)) * 1000;
+    const qint64 ciMs = static_cast<qint64>(iec104CiPeriodSec(options)) * 1000;
+    const qint64 csMs = static_cast<qint64>(iec104CsPeriodSec(options)) * 1000;
+    if (firstAfterLinkUp || (m_nextGiMs > 0 && nowMs >= m_nextGiMs)) {
+        if (!m_iecDriver->generalInterrogation(static_cast<quint8>(kStationGiQualifier))) {
+            logError(name() + QStringLiteral(" 总召唤无法发出"));
+        }
+        m_nextGiMs = giMs > 0 ? nowMs + giMs : 0;
+    }
+    if (ciMs > 0 && (firstAfterLinkUp || (m_nextCiMs > 0 && nowMs >= m_nextCiMs))) {
+        if (!m_iecDriver->counterInterrogation(static_cast<quint8>(options.qcc))) {
+            logError(name() + QStringLiteral(" 电能召唤无法发出"));
+        }
+        m_nextCiMs = nowMs + ciMs;
+    }
+    if (csMs > 0 && (firstAfterLinkUp || (m_nextCsMs > 0 && nowMs >= m_nextCsMs))) {
+        if (!m_iecDriver->clockSync(QDateTime::currentDateTime())) {
+            logError(name() + QStringLiteral(" 对时无法发出"));
+        }
+        m_nextCsMs = nowMs + csMs;
     }
 }
 

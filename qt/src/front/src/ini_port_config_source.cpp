@@ -99,6 +99,22 @@ void readDualNet(const QSettings& settings, PortConfig* config)
     binding.portB = static_cast<int>(readInt(settings, "PORTB", 0));
 }
 
+// IEC 104 的本机键。取值不认识时按缺省，并不报错：这些键都有安全的缺省。
+void readIec104Options(const QSettings& settings, Iec104Options* options)
+{
+    const QString isolation = readText(settings, "ISOLATION").trimmed().toUpper();
+    options->isolation =
+        isolation == QStringLiteral("FORWARD") ? Isolation::Forward : Isolation::None;
+    options->giPeriodSec = static_cast<int>(readInt(settings, "GIPERIOD", -1));
+    options->ciPeriodSec = static_cast<int>(readInt(settings, "CIPERIOD", -1));
+    options->csPeriodSec = static_cast<int>(readInt(settings, "CSPERIOD", -1));
+    options->qcc = static_cast<int>(readInt(settings, "QCC", 5)) & 0xFF;
+    options->cp56Local =
+        readText(settings, "CP56TIMEBASE").trimmed().toUpper() == QStringLiteral("LOCAL");
+    const qint64 timeout = readInt(settings, "ONEWAYTIMEOUT", 180);
+    options->oneWayTimeoutSec = timeout > 0 ? static_cast<int>(timeout) : 180;
+}
+
 // 读一个端口段。段内键名即列名，缺省值取 CFGCOMMPORT 常见取值。
 bool readSection(QSettings* settings, const QString& group, PortConfig* config, QString* error)
 {
@@ -123,6 +139,7 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     config->commonAddress = static_cast<int>(readInt(*settings, "COMMONADDRESS", 1));
     config->slaveAddress = static_cast<int>(readInt(*settings, "SLAVEADDRESS", 1));
     config->kind = portKindOf(port.PORTPROTOCOLID);
+    readIec104Options(*settings, &config->iec104);
 
     bool ok = true;
     const QStringList keys = settings->allKeys();
@@ -172,6 +189,36 @@ bool IniPortConfigSource::load(QVector<PortConfig>* ports, QString* error) const
         result.append(config);
     }
     *ports = result;
+    return true;
+}
+
+LocalKeyOverlaySource::LocalKeyOverlaySource(const PortConfigSource& inner, const QString& iniPath)
+    : m_inner(inner),
+      m_iniPath(iniPath)
+{
+}
+
+bool LocalKeyOverlaySource::load(QVector<PortConfig>* ports, QString* error) const
+{
+    if (!m_inner.load(ports, error)) {
+        return false;
+    }
+    if (m_iniPath.isEmpty() || !QFileInfo(m_iniPath).exists()) {
+        return true;
+    }
+    QSettings settings(m_iniPath, QSettings::IniFormat);
+    settings.setIniCodec("UTF-8");
+    for (int i = 0; i < ports->size(); ++i) {
+        PortConfig& config = (*ports)[i];
+        const QString group = QString::fromLatin1(kSectionPrefix)
+                              + QString::number(static_cast<qlonglong>(config.port.PORTID));
+        if (!settings.childGroups().contains(group)) {
+            continue;
+        }
+        settings.beginGroup(group);
+        readIec104Options(settings, &config.iec104);
+        settings.endGroup();
+    }
     return true;
 }
 

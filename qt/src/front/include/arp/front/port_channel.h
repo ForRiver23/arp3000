@@ -70,6 +70,8 @@ protected:
     ByteTransport* transport(int netSide) const;
     // 网口：配置要求双网，并且 A、B 两侧的地址都有。串口：配置要求双网，并且给出了 B 侧设备名。
     bool dualRequested() const;
+    // IEC 104 网口配了正向隔离（ISOLATION=FORWARD）：本端是只收的接收方，监听而不连出。
+    bool forwardReceiver() const;
     RtdbSink* sink() const;
     const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
     QString name() const;

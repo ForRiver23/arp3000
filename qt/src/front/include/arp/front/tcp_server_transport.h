@@ -1,0 +1,48 @@
+#ifndef ARP_FRONT_TCP_SERVER_TRANSPORT_H
+#define ARP_FRONT_TCP_SERVER_TRANSPORT_H
+
+#include "arp/front/byte_transport.h"
+
+class QTcpServer;
+class QTcpSocket;
+
+namespace arp {
+namespace front {
+
+// TCP 服务端传输（经正向隔离装置的接收方用：隔离装置只许高安全区一侧发起连接，低安全区一侧只能监听）。
+// open() 开始监听；同一时间只用一个连接，新连接来了直接替换旧连接（发送方重连时旧连接可能还没被发现断开），
+// 替换时不发 disconnected。唯一的连接断开时发 disconnected，照常监听等下一次连接。
+// 监听端口为 0 时由系统选，第一次监听后记住实际端口，之后重新监听仍用它。
+class TcpServerTransport : public ByteTransport {
+    Q_OBJECT
+public:
+    explicit TcpServerTransport(QObject* parent = nullptr);
+    virtual ~TcpServerTransport();
+
+    // 监听端口，对应 CFGCOMMPORT.PARANETPORT。
+    void setListenPort(int port);
+    // 实际监听的端口；没在监听时为 0。
+    quint16 listenPort() const;
+
+    void open() override;
+    void close() override;
+    bool isOpen() const override;
+    qint64 write(const QByteArray& bytes) override;
+
+private slots:
+    void onNewConnection();
+    void onReadyRead();
+    void onDisconnected();
+
+private:
+    void dropSocket();
+
+    QTcpServer* m_server;
+    QTcpSocket* m_socket;
+    int m_port;
+};
+
+}  // namespace front
+}  // namespace arp
+
+#endif

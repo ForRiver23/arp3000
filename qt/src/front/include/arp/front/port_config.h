@@ -30,6 +30,51 @@ struct PointBinding {
     PointBinding() : role(protocol::RoleNone), pointId(0), signalId(0), soeTransfer(false) {}
 };
 
+// 横向单向隔离方式（本机键 ISOLATION）。表里没有对应的列，见 README「IEC 104 正向隔离」。
+enum class Isolation { None, Forward };
+
+// IEC 104 端口的本机键：隔离方式、周期召唤与对时、CP56 时基。周期单位秒，0 表示不发，
+// -1 表示没配、按角色取缺省（见 iec104GiPeriodSec 等）。
+struct Iec104Options {
+    Isolation isolation;   // ISOLATION
+    int giPeriodSec;       // GIPERIOD
+    int ciPeriodSec;       // CIPERIOD
+    int csPeriodSec;       // CSPERIOD
+    int qcc;               // QCC，电能召唤限定词
+    bool cp56Local;        // CP56TIMEBASE=LOCAL
+    int oneWayTimeoutSec;  // ONEWAYTIMEOUT
+
+    Iec104Options()
+        : isolation(Isolation::None),
+          giPeriodSec(-1),
+          ciPeriodSec(-1),
+          csPeriodSec(-1),
+          qcc(5),
+          cp56Local(false),
+          oneWayTimeoutSec(180)
+    {
+    }
+};
+
+// 缺省周期（用户确认的现场常值）：主站总召 15 分钟、电能召唤 15 分钟、对时 1 小时；正向子站全数据 60 秒。
+inline int iec104GiPeriodSec(const Iec104Options& options, bool forwardSender)
+{
+    if (options.giPeriodSec >= 0) {
+        return options.giPeriodSec;
+    }
+    return forwardSender ? 60 : 900;
+}
+
+inline int iec104CiPeriodSec(const Iec104Options& options)
+{
+    return options.ciPeriodSec >= 0 ? options.ciPeriodSec : 900;
+}
+
+inline int iec104CsPeriodSec(const Iec104Options& options)
+{
+    return options.csPeriodSec >= 0 ? options.csPeriodSec : 3600;
+}
+
 // 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
 struct ControlBinding {
     qint64 ctrlSignalId;
@@ -52,6 +97,7 @@ struct PortConfig {
     protocol::TimeoutConfig timeout;  // 应答超时与重发次数，规约会话使用
     int controlTimeoutMs;  // 选择、执行、撤销等待对端确认的时间
     PortKind kind;
+    Iec104Options iec104;  // IEC 104 端口的本机键
 
     PortConfig()
         : commonAddress(0), slaveAddress(0), controlTimeoutMs(kDefaultOperTimeoutMs), kind(PortKind::Unsupported) {}
