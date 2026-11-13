@@ -401,6 +401,7 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理，状态机只判阶段。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
+    control.CONTROLTYPE = command.CONTROLTYPE;
     control.OPERTYPE = command.OPERTYPE;
     control.hasOperValue = true;
     control.OPERVALUE = command.SETTINGVALUE;

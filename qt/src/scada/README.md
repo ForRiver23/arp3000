@@ -52,6 +52,25 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
 - 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
 
+### IEC 104 设点与步调节（control_type 4–7）
+
+设点、步调节在 RTCONTROL 里配一行，CONTROLTYPE 取下表的值；选择、执行、撤销、超时、结果回写与遥控完全相同。
+命令记录（`rtdb::CommandValue`）只用已有字段：
+
+| CONTROLTYPE | ASDU | OPERTYPE | SETTINGVALUE |
+| --- | --- | --- | --- |
+| 4 `SetpointNormalized` | C_SE_NA_1(48) 归一化 | 一律 1（合） | [-1, 1 - 2^-15] |
+| 5 `SetpointScaled` | C_SE_NB_1(49) 标度化 | 一律 1（合） | [-32768, 32767] 内的整数 |
+| 6 `SetpointFloat` | C_SE_NC_1(50) 短浮点 | 一律 1（合） | 有限值，绝对值不超过 float 最大值 |
+| 7 `RegulatingStep` | C_RC_NA_1(47) 步调节 | 1 升一档（RCS=2），0 降一档（RCS=1），2 急停（要 YKALLOWSTOP） | 不用 |
+
+- 请求与 RTCONTROL 行之一是 4–7 时，两边 CONTROLTYPE 必须相同，否则「控制类型不一致」；请求不给类型（运行库内部调用，`ControlCommand::CONTROLTYPE = -1`）时按行处理。
+- 设定值超出范围在选择时拒绝（「设定值超出范围」），不下发；执行带的值与选择时不同也拒绝（「设定值与选择时不一致」）。
+- 设点、步调节不查位置遥信（NEEDCHECKSTATE 只管开关合分）。
+- scada 把通过状态机的阶段原样写进遥控下行队列（CONTROLTYPE、OPERTYPE、SETTINGVALUE、controlStep 不改），前置按 CONTROLTYPE 选 ASDU，信息体地址用前置自己的绑定；选择对应 S/E=1，执行对应 S/E=0，撤销对应停止激活。
+- 前置回执照旧写 `writeControlResult`（`control_result`），scada 确认后写 HTOPERATIONLOG，OPERVALUE 是设定值，CTRLTYPE 是 CONTROLTYPE。
+- ARPSET（遥设表）的点还没有进 arp_config；在那之前，要下发的遥设点在 RTCONTROL 里各配一行。
+
 ### 变位未确认与确认
 
 - 变位时 scada 把遥信断面的 `unacked` 置 1，记下这条变位在 HTCOSLOG 里的 LOCALID。`unacked` 是进程间字段，不是数据库列。

@@ -789,6 +789,19 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     if (command.OPERTYPE == oper_type::Stop && row.YKALLOWSTOP == 0) {
         return ctrlText("急停未允许");
     }
+    if ((control_type::isRegulating(row.CONTROLTYPE) || control_type::isRegulating(command.CONTROLTYPE))
+        && command.CONTROLTYPE >= 0 && command.CONTROLTYPE != row.CONTROLTYPE) {
+        return ctrlText("控制类型不一致");
+    }
+    if (control_type::isSetpoint(row.CONTROLTYPE)) {
+        if (command.OPERTYPE != oper_type::Close) {
+            return ctrlText("操作类型无效");
+        }
+        const double value = command.hasOperValue ? command.OPERVALUE : row.SETTINGVALUE;
+        if (!control_type::settingInRange(row.CONTROLTYPE, value)) {
+            return ctrlText("设定值超出范围");
+        }
+    }
     if ((sys.YKOPERCHECK != 0 || sys.YTYKOPERPERSONCHECK != 0) && !command.operatorChecked) {
         return ctrlText("未经操作人确认");
     }
@@ -807,7 +820,8 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
             return ctrlText("五防校验未过");
         }
     }
-    if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop) {
+    if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop
+        && !control_type::isRegulating(row.CONTROLTYPE)) {
         const bool forceOk = command.force && sys.FORCEOPENORCLOSECHECK != 0;
         if (!forceOk) {
             if (!command.hasDigital) {
@@ -929,6 +943,11 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     }
     if (sessionIt.value().OPERTYPE != command.OPERTYPE) {
         return makeOper(&it.value(), command, false, ctrlText("操作类型不一致"), when);
+    }
+    // 设点：执行的值必须与选择时相同，不能在选择后换值。
+    if (control_type::isSetpoint(it.value().CONTROLTYPE) && command.hasOperValue
+        && command.OPERVALUE != sessionIt.value().OPERVALUE) {
+        return makeOper(&it.value(), command, false, ctrlText("设定值与选择时不一致"), when);
     }
     const QString reason = rejectReason(it.value(), command);
     if (!reason.isEmpty()) {
