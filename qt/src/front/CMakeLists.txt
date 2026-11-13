@@ -38,9 +38,11 @@ add_library(arp_front_io STATIC
     include/arp/front/config_port_source.h
     include/arp/front/control_dispatcher.h
     include/arp/front/frame_note.h
+    include/arp/front/tcp_server_transport.h
     include/arp/front/front_monitor.h
     src/byte_transport.cpp
     src/tcp_client_transport.cpp
+    src/tcp_server_transport.cpp
     src/serial_transport.cpp
     src/memory_byte_transport.cpp
     src/session_driver.cpp
@@ -365,6 +367,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME front_iec104_e2e COMMAND arp_front_iec104_e2e_check)
     set_tests_properties(front_iec104_e2e PROPERTIES TIMEOUT 60)
+endif()
+
+# IEC 104 隔离方式与周期召唤：本机回环的转发中继模拟链路（正向隔离时丢弃反方向报文），端口 0。ctest 名 front_iec104_isolation。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_iec104_isolation_check tests/iec104_isolation_check.cpp)
+    target_link_libraries(arp_front_iec104_isolation_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_iec104_isolation_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_iec104_isolation_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_iec104_isolation_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_iec104_isolation COMMAND arp_front_iec104_isolation_check)
+    set_tests_properties(front_iec104_isolation PROPERTIES TIMEOUT 60)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。

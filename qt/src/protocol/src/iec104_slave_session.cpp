@@ -226,6 +226,11 @@ void Iec104SlaveSession::setTimeSpec(Qt::TimeSpec timeSpec)
     m_session.setTimeSpec(timeSpec);
 }
 
+void Iec104SlaveSession::setDirection(Iec104Direction direction)
+{
+    m_session.setDirection(direction);
+}
+
 bool Iec104SlaveSession::started() const
 {
     return m_session.linkState() == LinkStateUp;

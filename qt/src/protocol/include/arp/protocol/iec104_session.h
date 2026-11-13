@@ -26,6 +26,11 @@ enum Iec104UControl {
 // 收到的一个 APDU。I 帧的 objects 是 ASDU 里按 VSQ 数目与 SQ 位取出的全部信息体；
 // pointId、infoByte 等单值字段是第一个信息体的拷贝，给只关心单个信息体的调用方用。
 // error 只说明本帧的内容能不能用：序号已经按 APCI 记账，ASDU 解不开不影响后续帧。
+// 链路方向。单向用于经电力专用正向隔离装置的链路（见 front/README.md）：发送方只发 I 帧，不发也不等
+// STARTDT、S 帧、TESTFR，不用 k、t1、t2、t3；接收方只收，不检查 N(S)，从不发帧，
+// 一段时间收不到帧只把链路状态置回 LinkStateDown（通信中断），不断开连接。
+enum Iec104Direction { Iec104Duplex = 0, Iec104SendOnly = 1, Iec104ReceiveOnly = 2 };
+
 struct Iec104Apdu {
     SessionError error;
     Iec104Format format;
@@ -107,6 +112,13 @@ public:
     // CP56Time2a 的时基，缺省 Qt::UTC。国内装置和调度多按北京时间填时标，此时设 Qt::LocalTime。
     void setTimeSpec(Qt::TimeSpec timeSpec);
     Qt::TimeSpec timeSpec() const;
+    // 链路方向，缺省双向。设为只发时链路立即算启动。
+    void setDirection(Iec104Direction direction);
+    Iec104Direction direction() const;
+    // 只收方式下多久收不到帧判通信中断，缺省 180 秒。
+    void setOneWayTimeoutMs(int ms);
+    // 只收方式下 N(S) 不连续的次数（只计数，不断链）。
+    int sequenceGaps() const;
     SessionError setWindow(int k, int w);
     int sendWindow() const;
     int recvWindow() const;
@@ -175,6 +187,8 @@ private:
     void parseApdu(const quint8* frame, int size, qint64 nowMs);
     void parseI(const quint8* frame, int size, qint64 nowMs, Iec104Apdu* apdu);
     void parseU(quint8 control, qint64 nowMs, Iec104Apdu* apdu);
+    void parseOneWayI(const quint8* frame, int size, Iec104Apdu* apdu);
+    void decodeAsdu(const quint8* frame, int size, Iec104Apdu* apdu);
     void pushApdu(Iec104Apdu* apdu);
     void queueFrame(const QByteArray& frame);
     void drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sides);
@@ -190,6 +204,9 @@ private:
     bool m_commonSet;
     bool m_controlled;
     Qt::TimeSpec m_timeSpec;
+    Iec104Direction m_direction;
+    int m_oneWayTimeoutMs;
+    int m_sequenceGaps;
     int m_k;
     int m_w;
     int m_vs;

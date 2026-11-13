@@ -95,6 +95,8 @@ public:
     void setTimeoutConfig(const TimeoutConfig& config);
     SessionError setWindow(int k, int w);
     void setTimeSpec(Qt::TimeSpec timeSpec);
+    // 正向隔离的发送方设为 Iec104SendOnly：只发，连上即算启动，不等确认（见 Iec104Direction）。
+    void setDirection(Iec104Direction direction);
 
     // 收到主站的字节。应答帧追加到 out；需要上层处理的进事件队列。
     SessionError feed(const QByteArray& bytes, qint64 nowMs, int netSide, QVector<QByteArray>* out);

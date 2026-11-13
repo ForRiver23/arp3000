@@ -584,6 +584,83 @@ void testSlaveSoe()
     }
 }
 
+// 正向隔离：发送方只发（不等 STARTDT、N(R) 恒 0、k 不阻塞、t1/t3 不断链），接收方只收
+// （不检查 N(S)、从不发帧、超时只报通信中断）。
+void testOneWay()
+{
+    Iec104SlaveSession sender(name104(), netPort(), 1);
+    sender.setTimeoutConfig(timing(1000, 500, 2000));
+    sender.setDirection(Iec104SendOnly);
+    CHECK(sender.started());
+    QVector<Iec104SlavePoint> points;
+    for (int i = 1; i <= 3; ++i) {
+        Iec104SlavePoint point;
+        point.pointId = static_cast<quint32>(i);
+        point.on = i != 2;
+        points.append(point);
+    }
+    QVector<QByteArray> out;
+    CHECK(sender.answerGeneralInterrogation(20, points, 0, &out) == SessionOk);
+    CHECK(out.size() == 3);
+    if (out.size() == 3) {
+        CHECK_FRAME(out.at(0), "68 0E 00 00 00 00 64 01 07 00 01 00 00 00 00 14");
+        CHECK_FRAME(out.at(1), "68 10 02 00 00 00 01 83 14 00 01 00 01 00 00 01 00 01");
+        CHECK_FRAME(out.at(2), "68 0E 04 00 00 00 64 01 0A 00 01 00 00 00 00 14");
+    }
+    // 30 个变化远超 k=12，一个不压；第 30 个的 N(S)=32，控制域 40 00 00 00。
+    int sent = 0;
+    QByteArray last;
+    for (int i = 0; i < 30; ++i) {
+        Iec104SlavePoint change;
+        change.pointId = 7;
+        change.on = (i % 2) == 0;
+        CHECK(sender.sendChange(change, 1, &out) == SessionOk);
+        sent += out.size();
+        if (!out.isEmpty()) {
+            last = out.last();
+        }
+    }
+    CHECK(sent == 30);
+    CHECK_FRAME(last, "68 0E 40 00 00 00 01 01 03 00 01 00 07 00 00 00");
+    // 远超 t1、t3 也不断链、不发 TESTFR；反方向来的字节丢弃，不回任何帧。
+    QVector<QByteArray> ticked;
+    CHECK(sender.onTick(100000, &ticked) == SessionOk && ticked.isEmpty()
+          && !sender.connectionLost());
+    sender.feed(hex("68 04 07 00 00 00 68 04 01 00 02 00"), 100001, NetSideNone, &out);
+    Iec104SlaveEvent event;
+    CHECK(out.isEmpty() && !sender.takeEvent(&event));
+
+    Iec104Session receiver(name104());
+    receiver.setCommPort(netPort());
+    receiver.setCommonAddress(1);
+    receiver.setDirection(Iec104ReceiveOnly);
+    receiver.setOneWayTimeoutMs(1000);
+    QByteArray frame;
+    CHECK(receiver.encodeStartDt(0, &frame) == SessionRejected);
+    CHECK(receiver.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionRejected);
+    CHECK(receiver.linkState() == LinkStateDown);
+    // N(S) 0、5、6：跳号只计数，三帧内容都用；TESTFR 激活不回。
+    CHECK(receiver.feed(hex("68 0E 00 00 00 00 01 01 03 00 01 00 01 00 00 01"
+                            "68 0E 0A 00 00 00 01 01 03 00 01 00 02 00 00 01"
+                            "68 04 43 00 00 00"
+                            "68 0E 0C 00 00 00 01 01 03 00 01 00 03 00 00 00"),
+                        10)
+          == SessionOk);
+    int good = 0;
+    Iec104Apdu apdu;
+    while (receiver.takeApdu(&apdu)) {
+        good += apdu.format == Iec104FormatI && apdu.error == SessionOk ? 1 : 0;
+    }
+    CHECK(good == 3 && receiver.sequenceGaps() == 1);
+    CHECK(receiver.linkState() == LinkStateUp && receiver.pullOutgoing().isEmpty());
+    const SessionTick quiet = receiver.onTick(1009);
+    CHECK(quiet.sendFrames.isEmpty() && quiet.linkState == LinkStateUp);
+    const SessionTick lost = receiver.onTick(1010);
+    CHECK(lost.sendFrames.isEmpty() && lost.linkState == LinkStateDown);
+    receiver.feed(hex("68 0E 0E 00 00 00 01 01 03 00 01 00 04 00 00 01"), 2000);
+    CHECK(receiver.linkState() == LinkStateUp);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -603,6 +680,7 @@ int main(int argc, char* argv[])
     testSlaveInterrogation();
     testSlaveCommands();
     testSlaveSoe();
+    testOneWay();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;

@@ -92,9 +92,11 @@ int main(int argc, char *argv[])
     arp::front::IniPortConfigSource iniSource(configIni);
     arp::front::ConfigPortSource dbSource(dbIni);
     const bool fromDb = !dbIni.isEmpty();
-    const arp::front::PortConfigSource &source = fromDb
-        ? static_cast<const arp::front::PortConfigSource &>(dbSource)
-        : static_cast<const arp::front::PortConfigSource &>(iniSource);
+    // 从数据库装载时，表里没有的本机键（IEC 104 的隔离方式、周期、时基）从 front.ini 叠加。
+    arp::front::LocalKeyOverlaySource overlaySource(dbSource, configIni);
+    const arp::front::PortConfigSource& source =
+        fromDb ? static_cast<const arp::front::PortConfigSource&>(overlaySource)
+               : static_cast<const arp::front::PortConfigSource&>(iniSource);
 
     arp::front::FrontRuntime runtime;
     QString error;

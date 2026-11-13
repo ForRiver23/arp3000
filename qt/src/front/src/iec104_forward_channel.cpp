@@ -22,23 +22,32 @@ const int kSoeBatch = 256;
 const int kIec104ProtocolId = 104;
 // 站召唤的询问标识。
 const quint8 kStationQoi = 20;
+// 正向隔离发送方断开或连不上后的重连间隔（毫秒）。
+const int kReconnectMs = 1000;
 
 }  // namespace
 
-Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbMng* db, QObject* parent)
-    : QObject(parent)
-    , m_config(config)
-    , m_db(db)
-    , m_server()
-    , m_scanTimer()
-    , m_links()
-    , m_states()
-    , m_sessionPort()
-    , m_soeCursor()
+Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbMng* db,
+                                           QObject* parent)
+    : QObject(parent),
+      m_config(config),
+      m_db(db),
+      m_server(),
+      m_scanTimer(),
+      m_links(),
+      m_states(),
+      m_sessionPort(),
+      m_soeCursor(),
+      m_pending(),
+      m_connecting(0),
+      m_reconnectTimer(),
+      m_nextPushMs(0)
 {
     m_scanTimer.setInterval(kScanMs);
     connect(&m_scanTimer, SIGNAL(timeout()), this, SLOT(onScanTimer()));
     connect(&m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
 }
 
 Iec104ForwardChannel::~Iec104ForwardChannel()
@@ -48,20 +57,24 @@ Iec104ForwardChannel::~Iec104ForwardChannel()
 
 bool Iec104ForwardChannel::start(QString* error)
 {
-    if (m_server.isListening()) {
+    if (m_server.isListening() || m_scanTimer.isActive()) {
         return true;
     }
     if (m_db == 0) {
         *error = QStringLiteral("调度转发没有实时库句柄");
         return false;
     }
-    const int port = m_config.port.net.PARANETPORT;
-    if (!m_server.listen(QHostAddress::Any, static_cast<quint16>(port))) {
-        *error = QStringLiteral("调度转发监听端口 %1 失败：%2").arg(port).arg(m_server.errorString());
-        return false;
-    }
     m_sessionPort = m_config.port;
-    m_sessionPort.net.PARANETPORT = m_server.serverPort();
+    if (!forwardSender()) {
+        const int port = m_config.port.net.PARANETPORT;
+        if (!m_server.listen(QHostAddress::Any, static_cast<quint16>(port))) {
+            *error = QStringLiteral("调度转发监听端口 %1 失败：%2")
+                         .arg(port)
+                         .arg(m_server.errorString());
+            return false;
+        }
+        m_sessionPort.net.PARANETPORT = m_server.serverPort();
+    }
     m_states.clear();
     for (int i = 0; i < m_config.points.size(); ++i) {
         PointState state;
@@ -72,12 +85,18 @@ bool Iec104ForwardChannel::start(QString* error)
     }
     m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     m_scanTimer.start();
+    if (forwardSender()) {
+        onReconnectTimer();
+    }
     return true;
 }
 
 void Iec104ForwardChannel::stop()
 {
     m_scanTimer.stop();
+    m_reconnectTimer.stop();
+    delete m_connecting;
+    m_connecting = 0;
     for (int i = 0; i < m_links.size(); ++i) {
         delete m_links.at(i).session;
         delete m_links.at(i).socket;
@@ -107,25 +126,95 @@ int Iec104ForwardChannel::indexOfSocket(QObject* socket) const
     return -1;
 }
 
+bool Iec104ForwardChannel::forwardSender() const
+{
+    return m_config.iec104.isolation == Isolation::Forward;
+}
+
 void Iec104ForwardChannel::onNewConnection()
 {
     while (m_server.hasPendingConnections()) {
         QTcpSocket* socket = m_server.nextPendingConnection();
         socket->setParent(this);
-        protocol::ProtocolName name;
-        name.protocolId = kIec104ProtocolId;
-        name.protocolName = QString::fromLatin1("IEC 60870-5-104");
-        name.realProtocolId = QString::fromLatin1("IEC104");
-        name.tagInfo = QString::fromLatin1("104");
-        Link link;
-        link.socket = socket;
-        link.session = new protocol::Iec104SlaveSession(name, m_sessionPort,
-                                                        static_cast<quint16>(m_config.commonAddress));
-        link.session->setTimeoutConfig(m_config.timeout);
-        m_links.append(link);
-        connect(socket, SIGNAL(readyRead()), this, SLOT(onSocketReadyRead()));
-        connect(socket, SIGNAL(disconnected()), this, SLOT(onSocketDisconnected()));
+        addLink(socket);
     }
+}
+
+void Iec104ForwardChannel::onReconnectTimer()
+{
+    if (!m_scanTimer.isActive() || m_connecting != 0 || !m_links.isEmpty()) {
+        return;
+    }
+    m_connecting = new QTcpSocket(this);
+    connect(m_connecting, SIGNAL(connected()), this, SLOT(onClientConnected()));
+    connect(m_connecting, SIGNAL(error(QAbstractSocket::SocketError)), this, SLOT(onClientError()));
+    m_connecting->connectToHost(m_config.port.net.PARANETADDR,
+                                static_cast<quint16>(m_config.port.net.PARANETPORT));
+}
+
+void Iec104ForwardChannel::onClientConnected()
+{
+    QTcpSocket* socket = m_connecting;
+    m_connecting = 0;
+    if (socket == 0) {
+        return;
+    }
+    socket->disconnect(this);
+    addLink(socket);
+    logInfo(QStringLiteral("调度转发（正向隔离）已连上 %1:%2，开始上送")
+                .arg(m_config.port.net.PARANETADDR)
+                .arg(m_config.port.net.PARANETPORT));
+    pushRound(QDateTime::currentMSecsSinceEpoch());
+}
+
+void Iec104ForwardChannel::onClientError()
+{
+    QTcpSocket* socket = qobject_cast<QTcpSocket*>(sender());
+    if (socket == 0 || socket != m_connecting) {
+        return;
+    }
+    m_connecting = 0;
+    socket->disconnect(this);
+    socket->deleteLater();
+    scheduleReconnect();
+}
+
+void Iec104ForwardChannel::scheduleReconnect()
+{
+    if (forwardSender() && m_scanTimer.isActive() && !m_reconnectTimer.isActive()) {
+        m_reconnectTimer.start(kReconnectMs);
+    }
+}
+
+// 正向隔离：主动送一轮全数据，等同于应答一次站召唤。
+void Iec104ForwardChannel::pushRound(qint64 now)
+{
+    for (int l = 0; l < m_links.size(); ++l) {
+        answerGeneralInterrogation(l, kStationQoi);
+    }
+    const qint64 periodMs = static_cast<qint64>(iec104GiPeriodSec(m_config.iec104, true)) * 1000;
+    m_nextPushMs = periodMs > 0 ? now + periodMs : 0;
+}
+
+void Iec104ForwardChannel::addLink(QTcpSocket* socket)
+{
+    protocol::ProtocolName name;
+    name.protocolId = kIec104ProtocolId;
+    name.protocolName = QString::fromLatin1("IEC 60870-5-104");
+    name.realProtocolId = QString::fromLatin1("IEC104");
+    name.tagInfo = QString::fromLatin1("104");
+    Link link;
+    link.socket = socket;
+    link.session = new protocol::Iec104SlaveSession(name, m_sessionPort,
+                                                    static_cast<quint16>(m_config.commonAddress));
+    link.session->setTimeoutConfig(m_config.timeout);
+    link.session->setTimeSpec(m_config.iec104.cp56Local ? Qt::LocalTime : Qt::UTC);
+    if (forwardSender()) {
+        link.session->setDirection(protocol::Iec104SendOnly);
+    }
+    m_links.append(link);
+    connect(socket, SIGNAL(readyRead()), this, SLOT(onSocketReadyRead()));
+    connect(socket, SIGNAL(disconnected()), this, SLOT(onSocketDisconnected()));
 }
 
 void Iec104ForwardChannel::onSocketReadyRead()
@@ -195,6 +284,7 @@ void Iec104ForwardChannel::onSocketDisconnected()
     delete m_links.at(index).session;
     m_links.remove(index);
     socket->deleteLater();
+    scheduleReconnect();
 }
 
 bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point, double* value,
@@ -392,6 +482,9 @@ void Iec104ForwardChannel::onScanTimer()
         changes.append(point);
     }
     sendChangesToStarted(changes, now);
+    if (forwardSender() && m_nextPushMs > 0 && now >= m_nextPushMs) {
+        pushRound(now);
+    }
     tickLinks(now);
 }
 
