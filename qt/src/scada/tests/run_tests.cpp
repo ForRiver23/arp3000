@@ -543,6 +543,83 @@ void testControlDeadlineGatesExecute()
     CHECK(runtime.controlPhase(40) == control_phase::Idle);
 }
 
+// IEC 104 设点与步调节：类型约定、取值范围、选择与执行同值、类型一致、不查位置遥信。
+void testSetpointAndStep()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.setNowMs(1000);
+    RtControl setpoint;
+    setpoint.CTRLSIGNALID = 50;
+    setpoint.CONTROLTYPE = control_type::SetpointScaled;
+    setpoint.NEEDCHECKSTATE = 1;
+    runtime.setControl(setpoint);
+    RtControl normalized;
+    normalized.CTRLSIGNALID = 51;
+    normalized.CONTROLTYPE = control_type::SetpointNormalized;
+    runtime.setControl(normalized);
+    RtControl step;
+    step.CTRLSIGNALID = 52;
+    step.CONTROLTYPE = control_type::RegulatingStep;
+    step.NEEDCHECKSTATE = 1;
+    runtime.setControl(step);
+
+    ControlCommand command = closeCmd(50);
+    command.CONTROLTYPE = control_type::SetpointScaled;
+    command.hasOperValue = true;
+    command.OPERVALUE = 40000;
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("设定值超出范围"));
+    command.OPERVALUE = 12.5;
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("设定值超出范围"));
+    command.OPERVALUE = -1200;
+    command.OPERTYPE = oper_type::Trip;
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("操作类型无效"));
+    command.OPERTYPE = oper_type::Close;
+    command.CONTROLTYPE = control_type::SetpointFloat;
+    CHECK(runtime.select(command).OPERATIONRESULT == zh("控制类型不一致"));
+    command.CONTROLTYPE = control_type::SetpointScaled;
+    // NEEDCHECKSTATE 只管开关，设点不要位置遥信。
+    const HtOperationLog selected = runtime.select(command);
+    CHECK(selected.ok);
+    CHECK(selected.CTRLTYPE == control_type::SetpointScaled);
+    CHECK(selected.OPERVALUE == -1200);
+    command.OPERVALUE = -1100;
+    CHECK(runtime.execute(command).OPERATIONRESULT == zh("设定值与选择时不一致"));
+    CHECK(runtime.controlPhase(50) == control_phase::Selected);
+    command.OPERVALUE = -1200;
+    const HtOperationLog issued = runtime.execute(command);
+    CHECK(issued.ok);
+    CHECK(issued.OPERVALUE == -1200);
+    const HtOperationLog done = runtime.confirm(50, true);
+    CHECK(done.ok && done.OPERVALUE == -1200 && done.CTRLTYPE == control_type::SetpointScaled);
+
+    ControlCommand ratio = closeCmd(51);
+    ratio.hasOperValue = true;
+    ratio.OPERVALUE = 1.0;
+    CHECK(runtime.select(ratio).OPERATIONRESULT == zh("设定值超出范围"));
+    ratio.OPERVALUE = -1.0;
+    CHECK(runtime.select(ratio).ok);
+    CHECK(runtime.cancel(ratio).ok);
+
+    // 步调节：合升、分降，不查位置遥信；遥控请求类型对不上时拒绝。
+    ControlCommand raise = closeCmd(52);
+    raise.CONTROLTYPE = control_type::RegulatingStep;
+    CHECK(runtime.select(raise).ok);
+    CHECK(runtime.execute(raise).ok);
+    CHECK(runtime.confirm(52, true).ok);
+    ControlCommand lower = closeCmd(52);
+    lower.OPERTYPE = oper_type::Trip;
+    lower.CONTROLTYPE = control_type::DoublePoint;
+    CHECK(runtime.select(lower).OPERATIONRESULT == zh("控制类型不一致"));
+    lower.CONTROLTYPE = -1;
+    CHECK(runtime.select(lower).ok);
+
+    CHECK(control_type::settingInRange(control_type::SetpointNormalized, 1.0 - 1.0 / 32768.0));
+    CHECK(!control_type::settingInRange(control_type::SetpointFloat, 1e39));
+    CHECK(control_type::settingInRange(control_type::SinglePoint, 1e39));
+}
+
 void testControlTimer()
 {
     using namespace arp::scada;
@@ -567,6 +644,12 @@ void testControlTimer()
     loop.exec();
     CHECK(timed);
     CHECK(runtime.controlPhase(3) == control_phase::Idle);
+    // 定时器到时结算的超时记录不丢，下一次 poll 交给调用方写 HTOPERATIONLOG。
+    const ScadaEvents later = runtime.poll();
+    CHECK(later.controls.size() == 1);
+    CHECK(!later.controls.isEmpty() && later.controls.at(0).CTRLSIGID == 3
+          && later.controls.at(0).OPERATIONRESULT == zh("选择超时"));
+    CHECK(runtime.poll().controls.isEmpty());
 }
 
 }  // namespace
@@ -588,6 +671,7 @@ int main(int argc, char** argv)
     testControlTimeout();
     testControlDeadlineGatesExecute();
     testControlTimer();
+    testSetpointAndStep();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;

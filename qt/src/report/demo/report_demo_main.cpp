@@ -16,13 +16,14 @@
 
 int main(int argc, char *argv[])
 {
-    QApplication app(argc, argv);
+    /* 先解析选项再建 QApplication：--help、--version 在没有显示的机器上也能用。 */
     arp::core::Cli cli("arp_report_demo", "用法：arp_report_demo [--db-config <ini>]");
     cli.addOption("db-config", true, "配置库连接 ini；不给时只在内存里编辑");
     int exitCode = 0;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
     }
+    QApplication app(argc, argv);
     arp::db::Database db;
     arp::db::Database *connected = nullptr;
     if (cli.has("db-config")) {

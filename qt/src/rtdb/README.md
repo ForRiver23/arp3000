@@ -2,7 +2,7 @@
 
 ## 用途
 
-保存遥测、遥信断面，并提供遥测、遥信、SOE、命令、遥控结果、遥控下行、确认七条先进先出队列。
+保存遥测、遥信断面，并提供遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉八条先进先出队列。
 前置进程写入四遥，SCADA 进程消费队列，人机界面读断面。
 
 两种后端，接口相同：
@@ -18,10 +18,17 @@
   段建好后先打印一行实例信息，再打印 `ARP_READY`（启动器的就绪约定）。
 - 上游前置：`attachShared(实例名)` 后写四遥，队列满时整笔拒绝，断面不变。
 - 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
+- 成批接口：`popYcBatch`、`popYxBatch` 一次加锁最多取 n 条；`updateYcImages`、`updateYxImages` 一次加锁按顺序回写多条断面（每条语义同 `updateYcImage`、`updateYxImage`）。arp_scada 每批 256 条，10 万条每秒时 scada 每轮花在实时库上的时间 p50 从 1.1 毫秒降到 0.17 毫秒。
 - 附着失败：段不存在返回 `kNoSegment`；布局版本、容量头、队列头对不上返回 `kBadLayout`。
 - 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
-- 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID）：
-  前置写 `writePower`，历史存储与界面用 `readPower`；只有断面，没有队列。宿主参数 `--power <n>`。
+- 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID），宿主参数 `--power <n>`：
+  - 前置收到累计量（IEC 104 的 M_IT_NA_1(15)、M_IT_TB_1(37) 等）时调 `writeYm(PowerValue)`：写断面并压入遥脉队列。
+    与 `writeYc` 相同，队列满时整笔拒绝（`kQueueFull`），断面也不改；宿主参数 `--ym-queue <n>`（缺省 256）。
+    `CURRENTTIMETAG` 按 Unix 纪元毫秒，`STATUS` 用与遥测相同的品质位（`arp/scada/quality.h`）。
+  - scada 每轮用 `popYmBatch` 取空遥脉队列（遥脉暂无运行库规则，只取空，免得队列满后前置写不进断面）。
+  - 历史存储（`HTDAYSTORE.SIGTYPE = 3`）与界面用 `readPower` / `readPowerBatch` 读断面；转发用游标
+    `cursorAtEnd(kQueueYm)`、`readYmSince` 按读者位置读变化，不影响 scada 出队。
+  - `writePower` 只写断面、不进队列，保留给双机同步回写断面与没有配遥脉队列的场合。
 - 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
   取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
   这个字段是进程间消息字段，不是数据库列。
@@ -47,7 +54,7 @@
 - 段头的 `pushed` 是累计入队数。第 p 条记录存在第 `p % capacity` 槽，最老仍有效的序号是 `pushed - capacity`。
   读者落后到已被覆盖时，把跳过的条数写进 `*lost`，再从最老的有效一条读起。`*lost` 每次调用先清零，只反映本次。
 - 游标超过当前入队数（例如段被重建）时钳到末尾。读取在段锁内完成，加锁超时返回 0 条，游标不动。
-- `cursorAtEnd` 只支持遥测、遥信、SOE 三种队列，其他种类返回 0。
+- `cursorAtEnd` 只支持遥测、遥信、SOE、遥脉四种队列，其他种类返回 0。遥脉用 `readYmSince`。
 
 ## 对应的表和列
 
@@ -59,22 +66,23 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 6）
+## 共享段布局（版本 7）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
 4 遥测断面加越限状态 BREAKLIMIT，遥信断面加未确认标志 unacked，加确认队列和遥控下行队列；
-5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍。
+5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍；
+7 加遥脉队列，头从 128 字节变为 136 字节。
 版本不符的段一律返回 `kBadLayout`。
 
-1. 头 128 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、七条队列深度）；已占用槽数；
+1. 头 136 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、八条队列深度）；已占用槽数；
    各区偏移；锁字 `lockOwner`（持锁进程号，0 为空闲）；心跳计数 `lockBeat`；
    接管次数 `takeoverCount`；最近被接管的进程号 `lastTakeoverPid`。
 2. 遥测槽表、遥信槽表（每槽 48 字节，遥测含 BREAKLIMIT，遥信含 unacked），遥脉槽表（每槽 40 字节）。
    槽表按主键散列、开放寻址，实际槽数是容量头里点数上限（`--analog`、`--digital`、`--power`）的两倍：
    表装满时探测链很长（10 万点、槽数等于点数时 readYc 的 p99.9 约 100 微秒），留一半空槽后约 0.4 微秒。
    点数上限不变：已占用槽数到了上限，新点照旧返回 `kNoSlot`。
-3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认七条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
+3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉八条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
 
 附着时在锁内读头：用容量头重算布局，与头里的偏移和总长逐项比对；队列头的容量、计数、
 读写指针都要在范围内。版本 1 的段（没有锁字）一律拒绝。

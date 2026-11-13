@@ -4,8 +4,9 @@
 //     再按每批 1024 个调用 readYcBatch，重复 R 轮。报告每次调用耗时的分位数和吞吐。
 //     核对：出队顺序、值与写入一致，回写的品质读得回来。
 // 二、共享段，三个进程同时跑 S 秒：
-//     本进程建段，扮演 scada：每 20 毫秒把遥测队列取空，每条都回写断面（与 arp_scada 的
-//     pumpAnalog 一样）；
+//     本进程建段，扮演 scada：每 20 毫秒把遥测队列取空，每条都回写断面。缺省与 arp_scada 的
+//     pumpAnalog 一样每批 256 条（popYcBatch、updateYcImages），--consumer-batch 1 改为逐条
+//     popYc、updateYcImage；
 //     子进程 --role writer 扮演前置：每秒把 N 个点各写一次 writeYc，均匀铺开；队列满被拒的那条
 //     记为拒绝，不重试（前置的 RtdbSink 也是丢弃）；
 //     子进程 --role reader 扮演历史存储：每秒逐点 readYc 读一遍断面。
@@ -145,6 +146,7 @@ struct Options {
     int rounds = 3;
     int queue = 0;
     int slotCount = 0;
+    int consumerBatch = 256;
     bool inprocOnly = false;
     std::string role;
     std::string instance;
@@ -402,8 +404,8 @@ void runShared(Options options)
         expect(false, "createShared status " + std::to_string(created));
         return;
     }
-    std::printf("== shared points=%d slots=%d queue=%d seconds=%d\n", n, options.slotCount,
-                options.queue, options.seconds);
+    std::printf("== shared points=%d slots=%d queue=%d seconds=%d consumerBatch=%d\n", n,
+                options.slotCount, options.queue, options.seconds, options.consumerBatch);
     std::fflush(stdout);
 
     QProcess writer;
@@ -424,6 +426,8 @@ void runShared(Options options)
     std::vector<std::int64_t> e2eNs, popNs, updateNs, tickNs;
     e2eNs.reserve(static_cast<std::size_t>(n) * options.seconds);
     std::vector<double> lastValue(static_cast<std::size_t>(n) + 1, -1.0);
+    std::vector<AnalogValue> batch;
+    std::vector<AnalogValue> images;
     std::int64_t popped = 0;
     int maxDepth = 0;
     QByteArray writerOutput;
@@ -432,24 +436,50 @@ void runShared(Options options)
         const int depth = db.queueCount(kQueueYc);
         maxDepth = std::max(maxDepth, depth);
         const std::int64_t tickStart = steadyNs();
-        for (;;) {
-            AnalogValue value;
-            std::int64_t t0 = steadyNs();
-            if (!db.popYc(&value)) {
-                break;
+        if (options.consumerBatch <= 1) {
+            for (;;) {
+                AnalogValue value;
+                std::int64_t t0 = steadyNs();
+                if (!db.popYc(&value)) {
+                    break;
+                }
+                const std::int64_t t1 = steadyNs();
+                popNs.push_back(t1 - t0);
+                e2eNs.push_back(t1 - value.CURRENTTIMETAG);
+                AnalogValue image = value;
+                image.STATUS = 0;
+                t0 = steadyNs();
+                db.updateYcImage(image);
+                updateNs.push_back(steadyNs() - t0);
+                if (value.YCSIGNALID >= 1 && value.YCSIGNALID <= n) {
+                    lastValue[static_cast<std::size_t>(value.YCSIGNALID)] = value.REALVALUE;
+                }
+                popped += 1;
             }
-            const std::int64_t t1 = steadyNs();
-            popNs.push_back(t1 - t0);
-            e2eNs.push_back(t1 - value.CURRENTTIMETAG);
-            AnalogValue image = value;
-            image.STATUS = 0;
-            t0 = steadyNs();
-            db.updateYcImage(image);
-            updateNs.push_back(steadyNs() - t0);
-            if (value.YCSIGNALID >= 1 && value.YCSIGNALID <= n) {
-                lastValue[static_cast<std::size_t>(value.YCSIGNALID)] = value.REALVALUE;
+        } else {
+            for (;;) {
+                batch.clear();
+                std::int64_t t0 = steadyNs();
+                if (db.popYcBatch(&batch, options.consumerBatch) == 0) {
+                    break;
+                }
+                const std::int64_t t1 = steadyNs();
+                popNs.push_back(t1 - t0);
+                images.clear();
+                for (std::size_t i = 0; i < batch.size(); ++i) {
+                    const AnalogValue &value = batch[i];
+                    e2eNs.push_back(t1 - value.CURRENTTIMETAG);
+                    images.push_back(value);
+                    images.back().STATUS = 0;
+                    if (value.YCSIGNALID >= 1 && value.YCSIGNALID <= n) {
+                        lastValue[static_cast<std::size_t>(value.YCSIGNALID)] = value.REALVALUE;
+                    }
+                }
+                t0 = steadyNs();
+                db.updateYcImages(images);
+                updateNs.push_back(steadyNs() - t0);
+                popped += static_cast<std::int64_t>(batch.size());
             }
-            popped += 1;
         }
         tickNs.push_back(steadyNs() - tickStart);
         QCoreApplication::processEvents();
@@ -472,8 +502,11 @@ void runShared(Options options)
     std::fwrite(writerOutput.constData(), 1, static_cast<std::size_t>(writerOutput.size()), stdout);
     std::fwrite(readerOutput.constData(), 1, static_cast<std::size_t>(readerOutput.size()), stdout);
     std::printf("%-28s %s\n", "shared.e2e(write->pop)", percentiles(&e2eNs).c_str());
-    std::printf("%-28s %s\n", "shared.scada.popYc", percentiles(&popNs).c_str());
-    std::printf("%-28s %s\n", "shared.scada.updateYcImage", percentiles(&updateNs).c_str());
+    const char *popName = options.consumerBatch <= 1 ? "shared.scada.popYc" : "shared.scada.popYcBatch";
+    const char *updateName
+        = options.consumerBatch <= 1 ? "shared.scada.updateYcImage" : "shared.scada.updateYcImages";
+    std::printf("%-28s %s\n", popName, percentiles(&popNs).c_str());
+    std::printf("%-28s %s\n", updateName, percentiles(&updateNs).c_str());
     std::printf("%-28s %s maxDepth=%d\n", "shared.scada.drainTick", percentiles(&tickNs).c_str(),
                 maxDepth);
     std::fflush(stdout);
@@ -526,6 +559,8 @@ int main(int argc, char *argv[])
     cli.addOption("rounds", true, "进程内一节重复的轮数，缺省 3");
     cli.addOption("queue", true, "遥测队列深度，缺省为点数的一半（至少 1024）");
     cli.addOption("slots", true, "遥测断面槽数，缺省等于点数（arp_rtdbmng --analog 按点数给时）");
+    cli.addOption("consumer-batch", true,
+                  "scada 每批出队与回写的条数，缺省 256（与 arp_scada 相同）；1 为逐条");
     cli.addOption("inproc-only", false, "只跑进程内一节");
     cli.addOption("role", true, "内部使用：子进程角色 writer 或 reader");
     cli.addOption("instance", true, "内部使用：子进程附着的实例名");
@@ -536,7 +571,8 @@ int main(int argc, char *argv[])
     Options options;
     if (!readInt(cli, "points", 1, &options.points) || !readInt(cli, "seconds", 1, &options.seconds)
         || !readInt(cli, "rounds", 1, &options.rounds) || !readInt(cli, "queue", 1, &options.queue)
-        || !readInt(cli, "slots", 1, &options.slotCount)) {
+        || !readInt(cli, "slots", 1, &options.slotCount)
+        || !readInt(cli, "consumer-batch", 1, &options.consumerBatch)) {
         return arp::core::kExitUsage;
     }
     if (options.queue == 0) {

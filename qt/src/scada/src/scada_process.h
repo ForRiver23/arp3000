@@ -42,6 +42,7 @@ private:
     void tick();
     void pumpDigital();
     void pumpAnalog();
+    void pumpPower();
     void pumpCommands();
     void pumpResults();
     void pumpAcks();

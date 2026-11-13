@@ -53,6 +53,7 @@ using arp::rtdb::AnalogValue;
 using arp::rtdb::Capacity;
 using arp::rtdb::CommandValue;
 using arp::rtdb::DigitalValue;
+using arp::rtdb::PowerValue;
 using arp::rtdb::RtdbMng;
 using arp::rtdb::SoeValue;
 using arp::rtdb::WriteStatus;
@@ -83,6 +84,7 @@ AnalogValue makeYc(std::int64_t id, double realValue, std::int64_t status, std::
     value.REALVALUE = realValue;
     value.STATUS = status;
     value.CURRENTTIMETAG = timeTag;
+    value.BREAKLIMIT = 0;
     return value;
 }
 
@@ -93,6 +95,7 @@ DigitalValue makeYx(std::int64_t id, double realValue, std::int64_t status, std:
     value.REALVALUE = realValue;
     value.STATUS = status;
     value.CURRENTTIMETAG = timeTag;
+    value.unacked = 0;
     return value;
 }
 
@@ -521,6 +524,105 @@ void testBatchRead()
     db.close();
 }
 
+// 成批出队与成批回写：顺序、条数上限、与逐条接口一致，槽满的那条跳过。
+void testBatchPopAndImages()
+{
+    RtdbMng &db = RtdbMng::instance();
+    reopen(capOf(4, 4, 8, 8, 1, 1), "batch pop open");
+    for (int i = 0; i < 6; ++i) {
+        expectStatus(db.writeYc(makeYc(i % 3 + 1, i * 1.5, 0, 100 + i)), kOk, "batch pop yc write");
+        expectStatus(db.writeYx(makeYx(i % 2 + 1, i % 2, 0, 200 + i)), kOk, "batch pop yx write");
+    }
+    std::vector<AnalogValue> analogs;
+    expectEq(db.popYcBatch(&analogs, 4), 4, "batch pop honours maxCount");
+    expectEq(db.popYcBatch(&analogs, 100), 2, "batch pop takes the rest");
+    expectEq(db.popYcBatch(&analogs, 100), 0, "batch pop on empty queue");
+    expectEq(static_cast<int>(analogs.size()), 6, "batch pop appends");
+    bool ordered = true;
+    for (int i = 0; i < 6; ++i) {
+        ordered = ordered && analogs[i].YCSIGNALID == i % 3 + 1 && analogs[i].REALVALUE == i * 1.5
+            && analogs[i].CURRENTTIMETAG == 100 + i;
+    }
+    expectTrue(ordered, "batch pop keeps FIFO order");
+    std::vector<DigitalValue> digitals;
+    expectEq(db.popYxBatch(&digitals, 10), 6, "batch pop yx");
+    expectTrue(digitals.size() == 6 && digitals[5].CURRENTTIMETAG == 205, "batch pop yx order");
+
+    std::vector<AnalogValue> images;
+    images.push_back(makeYc(1, 7.0, 0x80, 300));
+    images.push_back(makeYc(1, 8.0, 0x40, 301));
+    images.push_back(makeYc(4, 9.0, 0, 302));
+    images.push_back(makeYc(5, 1.0, 0, 303));
+    images.back().BREAKLIMIT = 2;
+    images[1].BREAKLIMIT = 1;
+    // 已有 1、2、3 号点，4 号占第 4 个位置，5 号超过上限被跳过。
+    expectEq(db.updateYcImages(images), 3, "batch image update count");
+    AnalogValue yc = makeYc(0, 0.0, 0, 0);
+    expectTrue(db.readYc(1, &yc) && yc.REALVALUE == 8.0 && yc.STATUS == 0x40 && yc.BREAKLIMIT == 1,
+               "batch image update keeps the last value");
+    expectTrue(db.readYc(4, &yc) && yc.REALVALUE == 9.0, "batch image update adds a point");
+    expectTrue(!db.readYc(5, &yc), "batch image update skips a point over the limit");
+    expectEq(db.ycCount(), 0, "batch image update does not queue");
+    std::vector<DigitalValue> yxImages;
+    yxImages.push_back(makeYx(2, 1.0, 0, 400));
+    yxImages.back().unacked = 1;
+    expectEq(db.updateYxImages(yxImages), 1, "batch yx image update count");
+    DigitalValue yx = makeYx(0, 0.0, 0, 0);
+    expectTrue(db.readYx(2, &yx) && yx.unacked == 1 && yx.CURRENTTIMETAG == 400,
+               "batch yx image update fields");
+    db.close();
+    std::vector<AnalogValue> none;
+    expectEq(db.popYcBatch(&none, 4), 0, "batch pop when closed");
+    expectEq(db.updateYcImages(images), 0, "batch image update when closed");
+}
+
+// 遥脉队列：writeYm 同时写断面与队列，队列满时整笔拒绝、断面不改；出队、成批出队、游标。
+void testYmQueue()
+{
+    RtdbMng &db = RtdbMng::instance();
+    Capacity capacity = capOf(1, 1, 1, 1, 1, 1);
+    capacity.powerPoints = 2;
+    capacity.ymQueue = 3;
+    reopen(capacity, "ym open");
+    PowerValue power;
+    power.YMSIGNALID = 7;
+    power.STATUS = 0;
+    for (int i = 0; i < 3; ++i) {
+        power.REALVALUE = 100.0 + i;
+        power.CURRENTTIMETAG = 1000 + i;
+        expectStatus(db.writeYm(power), kOk, "ym write");
+    }
+    expectEq(db.ymCount(), 3, "ym depth");
+    expectEq(db.queueCount(arp::rtdb::kQueueYm), 3, "ym depth by kind");
+    power.REALVALUE = 999.0;
+    expectStatus(db.writeYm(power), kQueueFull, "ym full rejects");
+    PowerValue image;
+    expectTrue(db.readPower(7, &image) && image.REALVALUE == 102.0,
+               "ym full leaves the image unchanged");
+    arp::rtdb::QueueCursor cursor;
+    std::vector<PowerValue> seen;
+    std::uint64_t lost = 0;
+    expectEq(db.readYmSince(&cursor, &seen, 10, &lost), 3, "ym cursor reads");
+    PowerValue first;
+    expectTrue(db.popYm(&first) && first.REALVALUE == 100.0, "ym pop FIFO");
+    std::vector<PowerValue> rest;
+    expectEq(db.popYmBatch(&rest, 10), 2, "ym batch pop");
+    expectTrue(rest.size() == 2 && rest[1].CURRENTTIMETAG == 1002, "ym batch order");
+    power.YMSIGNALID = 8;
+    expectStatus(db.writeYm(power), kOk, "ym second point");
+    power.YMSIGNALID = 9;
+    expectStatus(db.writeYm(power), kNoSlot, "ym point over the limit");
+    expectStatus(db.writePower(power), kNoSlot, "power point over the limit");
+    db.close();
+    Capacity noQueue = capOf(1, 1, 1, 1, 1, 1);
+    noQueue.powerPoints = 2;
+    reopen(noQueue, "ym no queue open");
+    power.YMSIGNALID = 7;
+    expectStatus(db.writeYm(power), kQueueFull, "ym without queue");
+    expectStatus(db.writePower(power), kOk, "power image without queue");
+    db.close();
+}
+
 // 跨进程后端的入口检查。真正的跨进程读写在 arp_rtdb_ipc_check 里做。
 void testSharedGuards()
 {
@@ -557,6 +659,8 @@ int main(int argc, char *argv[])
     testConcurrent();
     testSharedGuards();
     testBatchRead();
+    testBatchPopAndImages();
+    testYmQueue();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");

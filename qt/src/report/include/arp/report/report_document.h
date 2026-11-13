@@ -23,6 +23,12 @@ public:
 
     ReportDocument();
 
+    /*
+     * 新建报表的起始版面：纵向时间轴，第一行是表头，A 列是一个周期的时间单元格
+     * （日报 0～23 时、月报 1～31 日、年报 1～12 月），最后一行留作合计。
+     */
+    static ReportDocument startingLayout(int reportType, const QString &name);
+
     void clear();
 
     REPORTINFOU &meta() { return m_meta; }

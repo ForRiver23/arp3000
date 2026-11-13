@@ -27,6 +27,25 @@ ReportDocument::ReportDocument()
     resize(kDefaultRows, kDefaultCols);
 }
 
+ReportDocument ReportDocument::startingLayout(int reportType, const QString &name)
+{
+    ReportDocument doc;
+    doc.m_meta.REPORTNAME = name;
+    doc.m_meta.REPORTTYPE = reportType;
+    doc.setTimeAxisOrientation(kTimeAxisVertical);
+    const int slotCount = doc.reportType() == kReportTypeMonthly ? 31
+                      : doc.reportType() == kReportTypeYearly ? 12 : 24;
+    doc.resize(slotCount + 2, kDefaultCols);
+    doc.cellAt(0, 0).text = QObject::tr("时间");
+    for (int i = 0; i < slotCount; ++i) {
+        ReportCell &cell = doc.cellAt(1 + i, 0);
+        cell.cellType = kCellTypeTimeLabel;
+        cell.offsetTime = i;
+    }
+    doc.cellAt(slotCount + 1, 0).text = QObject::tr("合计");
+    return doc;
+}
+
 void ReportDocument::clear()
 {
     *this = ReportDocument();
@@ -96,14 +115,7 @@ void ReportDocument::clearRunResults()
 
 QString ReportDocument::reportPeriodLabel() const
 {
-    switch (reportType()) {
-    case kReportTypeMonthly:
-        return QObject::tr("月报");
-    case kReportTypeYearly:
-        return QObject::tr("年报");
-    default:
-        return QObject::tr("日报");
-    }
+    return reportTypeTitle(reportType());
 }
 
 } // namespace report

@@ -1,5 +1,7 @@
 #include "arp/report/report_cell.h"
 
+#include <QObject>
+
 #include <cmath>
 
 namespace arp {
@@ -41,6 +43,38 @@ bool ReportCell::parseCellRef(const QString &ref, int *rowOut, int *colOut)
     *colOut = col - 1;
     *rowOut = row - 1;
     return true;
+}
+
+QString reportTypeTitle(int reportType)
+{
+    switch (reportType) {
+    case kReportTypeMonthly:
+        return QObject::tr("月报");
+    case kReportTypeYearly:
+        return QObject::tr("年报");
+    default:
+        return QObject::tr("日报");
+    }
+}
+
+QString valueTypeTitle(int valueType)
+{
+    switch (valueType) {
+    case kValueTypeMax:
+        return QObject::tr("最大");
+    case kValueTypeMin:
+        return QObject::tr("最小");
+    case kValueTypeAvg:
+        return QObject::tr("平均");
+    case kValueTypeSum:
+        return QObject::tr("累计");
+    case kValueTypeCurvePoint:
+        return QObject::tr("曲线点");
+    case kValueTypeRealtime:
+        return QObject::tr("时刻值");
+    default:
+        return QObject::tr("取值类型 %1").arg(valueType);
+    }
 }
 
 double roundReportNumber(double value, int digits)

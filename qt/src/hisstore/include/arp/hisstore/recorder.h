@@ -35,7 +35,8 @@ bool readStoreSample(rtdb::RtdbMng *rtdb, qint64 sigType, qint64 sigId, double *
  * 分钟级采样与写库。每个点每天一个段，段内每个时段一个点（缺数的时段是 NaN 且品质无效）。
  * tick() 按时钟的当前时间读实时库断面，有效的值进入当天的时段。
  * 品质不可用的断面不进入统计，时段保持缺数。
- * flush() 把有改动的日段写进后端，失败时重连一次再写，仍失败就保留待写状态。
+ * flush() 把有改动的日段成批（每批 kWriteBatch 段，HistoryBackend::writeSegments）写进后端，
+ * 失败时重连一次再写，仍失败就保留这一批的待写状态，接着写下一批。
  * 已经结束、写过的旧日从内存移除。
  */
 class Recorder {
@@ -62,7 +63,8 @@ private:
     };
 
     DayRecord *dayOf(PointState *state, qint64 dayStartMs);
-    bool writeDirty(PointState *state, QString *error);
+    bool writeBatch(const QList<Segment> &batch, const QList<DayRecord *> &owners,
+                    QString *error);
 
     Clock m_clock;
     rtdb::RtdbMng *m_rtdb;

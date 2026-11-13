@@ -53,6 +53,8 @@ const qint64 kLockWaitMs = 3000;
 // 抢不到锁时先让出处理器重试这么久，再退到每次睡 200 微秒。持锁的临界区一般只有几百纳秒，
 // 直接去睡要多等两三百微秒（前置、scada、历史存储同时读写时 p99.9 都是这个数）。
 const qint64 kLockSpinNs = 50000;
+// 段内队列的条数：遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉。
+const int kQueueCount = 8;
 
 struct Layout {
     std::uint32_t total;
@@ -66,6 +68,7 @@ struct Layout {
     std::uint32_t controlResultOffset;
     std::uint32_t controlDownOffset;
     std::uint32_t ackOffset;
+    std::uint32_t ymOffset;
 };
 
 static_assert(std::is_trivial<QueueHeader>::value, "QueueHeader");
@@ -79,6 +82,7 @@ static_assert(sizeof(SoeValue) % 8 == 0, "SoeValue size");
 static_assert(std::is_trivial<CommandValue>::value, "CommandValue");
 static_assert(sizeof(CommandValue) % 8 == 0, "CommandValue size");
 static_assert(sizeof(PowerValue) % 8 == 0, "PowerValue size");
+static_assert(std::is_trivial<PowerValue>::value, "PowerValue");
 static_assert(sizeof(ControlResult) % 8 == 0, "ControlResult size");
 static_assert(sizeof(AckValue) % 8 == 0, "AckValue size");
 static_assert(alignof(AnalogSlot) <= 8, "AnalogSlot align");
@@ -301,6 +305,7 @@ bool plan(const Capacity &capacity, Layout *layout)
     std::uint64_t controlResultBytes = 0;
     std::uint64_t controlDownBytes = 0;
     std::uint64_t ackBytes = 0;
+    std::uint64_t ymBytes = 0;
     if (!tableBytes(capacity.analogPoints, sizeof(AnalogSlot), &analogBytes)
         || !tableBytes(capacity.digitalPoints, sizeof(DigitalSlot), &digitalBytes)
         || !tableBytes(capacity.powerPoints, sizeof(PowerSlot), &powerBytes)
@@ -310,7 +315,8 @@ bool plan(const Capacity &capacity, Layout *layout)
         || !queueBytes<CommandValue>(capacity.commandQueue, &cmdBytes)
         || !queueBytes<ControlResult>(capacity.controlResultQueue, &controlResultBytes)
         || !queueBytes<CommandValue>(capacity.controlDownQueue, &controlDownBytes)
-        || !queueBytes<AckValue>(capacity.ackQueue, &ackBytes)) {
+        || !queueBytes<AckValue>(capacity.ackQueue, &ackBytes)
+        || !queueBytes<PowerValue>(capacity.ymQueue, &ymBytes)) {
         return false;
     }
     std::uint64_t cursor = sizeof(ShmHeader);
@@ -323,7 +329,8 @@ bool plan(const Capacity &capacity, Layout *layout)
         || !place(&cursor, cmdBytes, &layout->cmdOffset)
         || !place(&cursor, controlResultBytes, &layout->controlResultOffset)
         || !place(&cursor, controlDownBytes, &layout->controlDownOffset)
-        || !place(&cursor, ackBytes, &layout->ackOffset)) {
+        || !place(&cursor, ackBytes, &layout->ackOffset)
+        || !place(&cursor, ymBytes, &layout->ymOffset)) {
         return false;
     }
     layout->total = static_cast<std::uint32_t>(cursor);
@@ -365,6 +372,9 @@ int depthOf(unsigned char *block, QueueKind kind)
         break;
     case kQueueAck:
         offset = header->ackOffset;
+        break;
+    case kQueueYm:
+        offset = header->ymOffset;
         break;
     }
     return static_cast<int>(queueAt(block, offset)->count);
@@ -409,6 +419,10 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->ackCapacity = static_cast<std::uint32_t>(capacity.ackQueue);
     header->ackOffset = layout.ackOffset;
     initQueue(block, layout.ackOffset, capacity.ackQueue);
+    header->ymCapacity = static_cast<std::uint32_t>(capacity.ymQueue);
+    header->ymOffset = layout.ymOffset;
+    initQueue(block, layout.ymOffset, capacity.ymQueue);
+    header->reserved = 0;
 }
 
 bool fitsInt(std::uint32_t value)
@@ -425,7 +439,8 @@ bool layoutMatches(const ShmHeader *header)
         return false;
     }
     if (!fitsInt(header->powerCapacity) || !fitsInt(header->controlResultCapacity)
-        || !fitsInt(header->controlDownCapacity) || !fitsInt(header->ackCapacity)) {
+        || !fitsInt(header->controlDownCapacity) || !fitsInt(header->ackCapacity)
+        || !fitsInt(header->ymCapacity)) {
         return false;
     }
     Capacity capacity;
@@ -439,6 +454,7 @@ bool layoutMatches(const ShmHeader *header)
     capacity.controlResultQueue = static_cast<int>(header->controlResultCapacity);
     capacity.controlDownQueue = static_cast<int>(header->controlDownCapacity);
     capacity.ackQueue = static_cast<int>(header->ackCapacity);
+    capacity.ymQueue = static_cast<int>(header->ymCapacity);
     Layout expected;
     std::memset(&expected, 0, sizeof(expected));
     if (!plan(capacity, &expected)) {
@@ -454,7 +470,8 @@ bool layoutMatches(const ShmHeader *header)
         || expected.cmdOffset != header->cmdOffset
         || expected.controlResultOffset != header->controlResultOffset
         || expected.controlDownOffset != header->controlDownOffset
-        || expected.ackOffset != header->ackOffset) {
+        || expected.ackOffset != header->ackOffset
+        || expected.ymOffset != header->ymOffset) {
         return false;
     }
     return header->analogCount <= header->analogCapacity
@@ -465,15 +482,16 @@ bool layoutMatches(const ShmHeader *header)
 // 四条队列头的容量要与容量头一致，计数和读写指针都要在范围内。
 bool queuesMatch(unsigned char *block, const ShmHeader *header)
 {
-    const std::uint32_t offsets[7] = {
+    const std::uint32_t offsets[kQueueCount] = {
         header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
-        header->controlResultOffset, header->controlDownOffset, header->ackOffset
+        header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset
     };
-    const std::uint32_t capacities[7] = {
+    const std::uint32_t capacities[kQueueCount] = {
         header->ycCapacity, header->yxCapacity, header->soeCapacity, header->commandCapacity,
-        header->controlResultCapacity, header->controlDownCapacity, header->ackCapacity
+        header->controlResultCapacity, header->controlDownCapacity, header->ackCapacity,
+        header->ymCapacity
     };
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < kQueueCount; ++i) {
         const QueueHeader *queue = queueAt(block, offsets[i]);
         if (queue->capacity != capacities[i] || queue->count > queue->capacity) {
             return false;
@@ -682,12 +700,12 @@ int repairAfterTakeover(unsigned char *block)
     }
     header->powerCount = used;
 
-    const std::uint32_t offsets[7] = {
+    const std::uint32_t offsets[kQueueCount] = {
         header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
-        header->controlResultOffset, header->controlDownOffset, header->ackOffset
+        header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset
     };
     int reset = 0;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < kQueueCount; ++i) {
         QueueHeader *queue = queueAt(block, offsets[i]);
         if (!queueConsistent(queue)) {
             // 清空时 head 与 tail 停在 pushed 对 capacity 取模的位置，游标的槽位对应关系不变。
@@ -766,6 +784,68 @@ void releaseShared(unsigned char *block, int owner)
     ShmHeader *header = shmHeader(block);
     header->lockBeat.fetchAndAddOrdered(1);
     header->lockOwner.testAndSetOrdered(owner, 0);
+}
+
+// 只改断面，不进队列（updateYcImage 与成批回写共用）。调用方须已持有锁。
+WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value)
+{
+    bool found = false;
+    AnalogSlot *slot = probe(analogSlots(header),
+                             tableSlots(header->analogCapacity),
+                             value.YCSIGNALID,
+                             &AnalogSlot::YCSIGNALID,
+                             &found);
+    if (!found && (slot == nullptr || header->analogCount >= header->analogCapacity)) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YCSIGNALID = value.YCSIGNALID;
+        header->analogCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    slot->BREAKLIMIT = value.BREAKLIMIT;
+    return kOk;
+}
+
+WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value)
+{
+    bool found = false;
+    DigitalSlot *slot = probe(digitalSlots(header),
+                              tableSlots(header->digitalCapacity),
+                              value.YXSIGNALID,
+                              &DigitalSlot::YXSIGNALID,
+                              &found);
+    if (!found && (slot == nullptr || header->digitalCount >= header->digitalCapacity)) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YXSIGNALID = value.YXSIGNALID;
+        header->digitalCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    slot->unacked = value.unacked;
+    return kOk;
+}
+
+// 一次最多取出 maxCount 条追加到 out。调用方须已持有锁，out 已预留空间。
+template <typename T>
+int popInto(unsigned char *base, std::uint32_t offset, std::vector<T> *out, int maxCount)
+{
+    int count = 0;
+    T value;
+    while (count < maxCount && queuePop<T>(base, offset, &value)) {
+        out->push_back(value);
+        count += 1;
+    }
+    return count;
 }
 
 } // namespace
@@ -1318,6 +1398,33 @@ bool RtdbMng::popYx(DigitalValue *out)
     return queuePop<DigitalValue>(impl_->block, shmHeader(impl_->block)->yxOffset, out);
 }
 
+int RtdbMng::popYcBatch(std::vector<AnalogValue> *out, int maxCount)
+{
+    if (out == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    // 先在锁外预留空间，锁内只做拷贝。
+    out->reserve(out->size() + static_cast<std::size_t>(maxCount));
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return popInto(impl_->block, shmHeader(impl_->block)->ycOffset, out, maxCount);
+}
+
+int RtdbMng::popYxBatch(std::vector<DigitalValue> *out, int maxCount)
+{
+    if (out == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->reserve(out->size() + static_cast<std::size_t>(maxCount));
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return popInto(impl_->block, shmHeader(impl_->block)->yxOffset, out, maxCount);
+}
+
 bool RtdbMng::popSoe(SoeValue *out)
 {
     Impl::Access access(impl_);
@@ -1392,27 +1499,7 @@ WriteStatus RtdbMng::updateYcImage(const AnalogValue &value)
     if (!usable()) {
         return kNotOpen;
     }
-    ShmHeader *header = shmHeader(impl_->block);
-    bool found = false;
-    AnalogSlot *slot = probe(analogSlots(header),
-                             tableSlots(header->analogCapacity),
-                             value.YCSIGNALID,
-                             &AnalogSlot::YCSIGNALID,
-                             &found);
-    if (!found && (slot == nullptr || header->analogCount >= header->analogCapacity)) {
-        return kNoSlot;
-    }
-    if (!found) {
-        slot->occupied = 1;
-        slot->reserved = 0;
-        slot->YCSIGNALID = value.YCSIGNALID;
-        header->analogCount += 1;
-    }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
-    slot->BREAKLIMIT = value.BREAKLIMIT;
-    return kOk;
+    return storeYcImage(shmHeader(impl_->block), value);
 }
 
 WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
@@ -1424,27 +1511,45 @@ WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
     if (!usable()) {
         return kNotOpen;
     }
+    return storeYxImage(shmHeader(impl_->block), value);
+}
+
+int RtdbMng::updateYcImages(const std::vector<AnalogValue> &values)
+{
+    if (values.empty()) {
+        return 0;
+    }
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
     ShmHeader *header = shmHeader(impl_->block);
-    bool found = false;
-    DigitalSlot *slot = probe(digitalSlots(header),
-                              tableSlots(header->digitalCapacity),
-                              value.YXSIGNALID,
-                              &DigitalSlot::YXSIGNALID,
-                              &found);
-    if (!found && (slot == nullptr || header->digitalCount >= header->digitalCapacity)) {
-        return kNoSlot;
+    int written = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (storeYcImage(header, values[i]) == kOk) {
+            written += 1;
+        }
     }
-    if (!found) {
-        slot->occupied = 1;
-        slot->reserved = 0;
-        slot->YXSIGNALID = value.YXSIGNALID;
-        header->digitalCount += 1;
+    return written;
+}
+
+int RtdbMng::updateYxImages(const std::vector<DigitalValue> &values)
+{
+    if (values.empty()) {
+        return 0;
     }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
-    slot->unacked = value.unacked;
-    return kOk;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    int written = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (storeYxImage(header, values[i]) == kOk) {
+            written += 1;
+        }
+    }
+    return written;
 }
 
 WriteStatus RtdbMng::writePower(const PowerValue &value)
@@ -1617,6 +1722,9 @@ QueueCursor RtdbMng::cursorAtEnd(QueueKind kind) const
     case kQueueSoe:
         offset = header->soeOffset;
         break;
+    case kQueueYm:
+        offset = header->ymOffset;
+        break;
     default:
         return cursor;
     }
@@ -1693,6 +1801,93 @@ int RtdbMng::readYxSince(QueueCursor *cursor,
 int RtdbMng::ackCount() const
 {
     return queueCount(kQueueAck);
+}
+
+WriteStatus RtdbMng::writeYm(const PowerValue &value)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    QueueHeader *queue = queueAt(impl_->block, header->ymOffset);
+    PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
+    bool found = false;
+    PowerSlot *slot = probe(table,
+                            tableSlots(header->powerCapacity),
+                            value.YMSIGNALID,
+                            &PowerSlot::YMSIGNALID,
+                            &found);
+    if (!found && (slot == nullptr || header->powerCount >= header->powerCapacity)) {
+        return kNoSlot;
+    }
+    // 背压与 writeYc 相同：队列没有空位时，断面也不改。
+    if (queueFull(queue)) {
+        return kQueueFull;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YMSIGNALID = value.YMSIGNALID;
+        header->powerCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    queuePush(queue, recordsAt<PowerValue>(impl_->block, header->ymOffset), value);
+    return kOk;
+}
+
+bool RtdbMng::popYm(PowerValue *out)
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    return queuePop<PowerValue>(impl_->block, shmHeader(impl_->block)->ymOffset, out);
+}
+
+int RtdbMng::popYmBatch(std::vector<PowerValue> *out, int maxCount)
+{
+    if (out == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->reserve(out->size() + static_cast<std::size_t>(maxCount));
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return popInto(impl_->block, shmHeader(impl_->block)->ymOffset, out, maxCount);
+}
+
+int RtdbMng::readYmSince(QueueCursor *cursor,
+                         std::vector<PowerValue> *out,
+                         int maxCount,
+                         std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), PowerValue());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->ymOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
+}
+
+int RtdbMng::ymCount() const
+{
+    return queueCount(kQueueYm);
 }
 
 int RtdbMng::powerCount() const

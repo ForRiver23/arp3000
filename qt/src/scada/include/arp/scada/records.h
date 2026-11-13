@@ -5,6 +5,8 @@
 #include <QVector>
 #include <QtGlobal>
 
+#include <cmath>
+
 namespace arp {
 namespace scada {
 
@@ -47,13 +49,58 @@ enum Value {
 
 // 控制类型，对应 RTCONTROL.CONTROLTYPE。导出和已有代码里都没有现成取值，
 // 这里是 L2 定的约定，待 L1 与前置确认后不再变动。
+//
+// 4 到 7 是 IEC 104 的设点与步调节。设点、步调节都在 RTCONTROL 里配一行（CONTROLTYPE 取下面的值），
+// 走与遥控相同的选择、执行、撤销、超时和 HTOPERATIONLOG；命令记录（rtdb::CommandValue）的约定：
+//   SetpointNormalized(4)  C_SE_NA_1(48) 归一化设定值：SETTINGVALUE 在 [-1, 1 - 2^-15] 内。
+//   SetpointScaled(5)      C_SE_NB_1(49) 标度化设定值：SETTINGVALUE 是 [-32768, 32767] 内的整数。
+//   SetpointFloat(6)       C_SE_NC_1(50) 短浮点设定值：SETTINGVALUE 是有限值，绝对值不超过 float 的最大值。
+//   RegulatingStep(7)      C_RC_NA_1(47) 步调节：OPERTYPE 合(1) 升一档（RCS=2），分(0) 降一档（RCS=1）；
+//                          急停(2) 与遥控一样要 YKALLOWSTOP。SETTINGVALUE 不用。
+// 设点命令的 OPERTYPE 一律写合(1)，设定值放 SETTINGVALUE（RTCONTROL 同名列）。选择与执行要带同一个值，
+// 执行时值变了拒绝。设点、步调节不查位置遥信（NEEDCHECKSTATE 只管开关的合分状态）。
+// 请求与 RTCONTROL 行之一是设点或步调节时，两边的 CONTROLTYPE 必须相同；scada 把请求原样下发给前置，
+// 前置按 CONTROLTYPE 选 ASDU，信息体地址按前置自己的绑定（CLOSEPOINTID 等）。
 namespace control_type {
 enum Value {
     SinglePoint = 0,
     DoublePoint = 1,
     ModbusCoil = 2,
-    ModbusRegister = 3
+    ModbusRegister = 3,
+    SetpointNormalized = 4,
+    SetpointScaled = 5,
+    SetpointFloat = 6,
+    RegulatingStep = 7
 };
+
+inline bool isSetpoint(qint64 type)
+{
+    return type == SetpointNormalized || type == SetpointScaled || type == SetpointFloat;
+}
+
+// 设点或步调节：不按开关处理的控制类型。
+inline bool isRegulating(qint64 type)
+{
+    return isSetpoint(type) || type == RegulatingStep;
+}
+
+// 设定值在该设点类型的取值范围内。非设点类型返回真。
+inline bool settingInRange(qint64 type, double value)
+{
+    if (!std::isfinite(value)) {
+        return !isSetpoint(type);
+    }
+    switch (type) {
+    case SetpointNormalized:
+        return value >= -1.0 && value <= 1.0 - 1.0 / 32768.0;
+    case SetpointScaled:
+        return value >= -32768.0 && value <= 32767.0 && std::floor(value) == value;
+    case SetpointFloat:
+        return std::fabs(value) <= 3.4028234663852886e38;
+    default:
+        return true;
+    }
+}
 }
 
 // 遥控结果码，写入遥控结果队列的 resultCode。写 HTOPERATIONLOG 时按这里翻译成文字。
@@ -293,6 +340,8 @@ struct AnalogSample {
 
 struct ControlCommand {
     qint64 CTRLSIGNALID = 0;
+    // 请求里的控制类型（control_type）。-1 表示没给，按 RTCONTROL 行处理。
+    qint64 CONTROLTYPE = -1;
     qint64 OPERTYPE = oper_type::Close;
     bool hasOperValue = false;
     double OPERVALUE = 0;
