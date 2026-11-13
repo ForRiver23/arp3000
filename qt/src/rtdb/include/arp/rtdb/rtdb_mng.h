@@ -47,7 +47,8 @@ enum QueueKind {
     kQueueCommand = 3,
     kQueueControlResult = 4,
     kQueueControlDown = 5,
-    kQueueAck = 6
+    kQueueAck = 6,
+    kQueueYm = 7
 };
 
 // 断面槽数和队列深度。0 表示这块不接收对应数据。负值会被 open 拒绝。
@@ -62,6 +63,8 @@ struct Capacity {
     int controlResultQueue;
     int controlDownQueue;
     int ackQueue;
+    // 遥脉（累计量，RTPOWER）队列深度。0 表示不接收 writeYm，只能用 writePower 写断面。
+    int ymQueue;
 
     Capacity()
         : analogPoints(0)
@@ -74,6 +77,7 @@ struct Capacity {
         , controlResultQueue(0)
         , controlDownQueue(0)
         , ackQueue(0)
+        , ymQueue(0)
     {
     }
 };
@@ -185,8 +189,12 @@ public:
     WriteStatus writeSoe(const SoeValue &value);
     // 只压入命令队列。
     WriteStatus writeCommand(const CommandValue &value);
-    // 写入遥脉断面。遥脉没有队列，只有断面。
+    // 只写入遥脉断面，不进队列（双机同步回写断面时用）。
     WriteStatus writePower(const PowerValue &value);
+    // 写入遥脉断面，并压入遥脉队列：前置收到累计量（IEC 104 的 M_IT_NA_1、M_IT_TB_1 等）时用，
+    // 与 writeYc 一样，队列满时整笔拒绝（kQueueFull），断面也不改。未配置遥脉队列时同样是 kQueueFull，
+    // 这时改用 writePower。scada 消费队列，历史存储照旧用 readPower 读断面。
+    WriteStatus writeYm(const PowerValue &value);
     // 只压入遥控结果队列。
     WriteStatus writeControlResult(const ControlResult &value);
     // 遥控下行：scada 把通过状态机的阶段命令写进下行队列，前置取走下发。
@@ -229,6 +237,9 @@ public:
     // 成批消费时比逐条 popYc / popYx 少加锁。队列空、加锁超时或未打开时返回 0。
     int popYcBatch(std::vector<AnalogValue> *out, int maxCount);
     int popYxBatch(std::vector<DigitalValue> *out, int maxCount);
+    // 遥脉队列，语义同 popYc、popYcBatch。
+    bool popYm(PowerValue *out);
+    int popYmBatch(std::vector<PowerValue> *out, int maxCount);
 
     // 只读游标：读者各自保存 QueueCursor，读取不动 head 与 count，不影响出队。
     // cursorAtEnd 返回当前末尾：之后入队的才读得到。游标默认构造时位于最老的位置（0）。
@@ -240,6 +251,8 @@ public:
                     std::uint64_t *lost) const;
     int readYxSince(QueueCursor *cursor, std::vector<DigitalValue> *out, int maxCount,
                     std::uint64_t *lost) const;
+    int readYmSince(QueueCursor *cursor, std::vector<PowerValue> *out, int maxCount,
+                    std::uint64_t *lost) const;
 
     int queueCount(QueueKind kind) const;
     int ycCount() const;
@@ -249,6 +262,7 @@ public:
     int controlResultCount() const;
     int controlDownCount() const;
     int ackCount() const;
+    int ymCount() const;
     int analogCount() const;
     int digitalCount() const;
     int powerCount() const;

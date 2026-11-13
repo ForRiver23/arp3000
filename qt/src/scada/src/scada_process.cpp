@@ -233,6 +233,7 @@ void ScadaProcess::tick()
 {
     pumpDigital();
     pumpAnalog();
+    pumpPower();
     pumpAcks();
     pumpCommands();
     pumpResults();
@@ -341,6 +342,21 @@ void ScadaProcess::pumpAnalog()
     }
 }
 
+void ScadaProcess::pumpPower()
+{
+    // 遥脉（RTPOWER 累计量）还没有运行库规则：越限、变位都不适用，断面已经由前置的 writeYm 写好，
+    // 历史存储按断面采样（SIGTYPE 3）。这里取空遥脉队列，免得队列满后前置写不进断面。
+    // 以后要做电度越限、换表或倒走告警时在这里接运行库。
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    std::vector<rtdb::PowerValue> values;
+    for (;;) {
+        values.clear();
+        if (realtime.popYmBatch(&values, kPumpBatch) == 0) {
+            break;
+        }
+    }
+}
+
 void ScadaProcess::pumpAcks()
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
@@ -385,6 +401,7 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理，状态机只判阶段。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
+    control.CONTROLTYPE = command.CONTROLTYPE;
     control.OPERTYPE = command.OPERTYPE;
     control.hasOperValue = true;
     control.OPERVALUE = command.SETTINGVALUE;
