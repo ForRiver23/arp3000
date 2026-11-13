@@ -16,9 +16,11 @@ add_library(arp_standby STATIC
     standby_machine.cpp
 )
 
+# include/arp/standby/column_values.h：主备与改库同步共用的列取值，dbsync、dbmodify 也包含它。
 target_include_directories(arp_standby
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
 target_link_libraries(arp_standby

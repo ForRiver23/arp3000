@@ -18,9 +18,11 @@ add_library(arp_dbmodify STATIC
     src/dbmodifyserver.cpp
 )
 
+# MODIFYFLAG、MODIFYRESULT 的取值只在 standby 的 arp/standby/column_values.h 定义一次（只是头文件）。
 target_include_directories(arp_dbmodify
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/../standby/include
 )
 
 target_link_libraries(arp_dbmodify

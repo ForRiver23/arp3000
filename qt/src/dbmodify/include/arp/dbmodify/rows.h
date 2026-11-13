@@ -1,6 +1,8 @@
 #ifndef ARP_DBMODIFY_ROWS_H
 #define ARP_DBMODIFY_ROWS_H
 
+#include "arp/standby/column_values.h"
+
 #include <QDateTime>
 #include <QString>
 #include <QVector>
@@ -39,9 +41,10 @@ static const int kCfgModifyLogResChars = 80;
 static const int kTableNameChars = 80;
 
 // 写入已有列 DBMODIFYVERSION.MODIFYFLAG / MODIFYRESULT 的取值，不是新列。
+// 取值统一定义在 arp/standby/column_values.h（与 dbsync 读的一致，待现场确认）。
 // 同步次序以 RTMODIFYONLINE.UPDATEDBVERSION 为准。
-static const qint64 kDbModifyFlagPublished = 1;
-static const qint64 kDbModifyResultSuccess = 0;
+static const qint64 kDbModifyFlagPublished = standby::kModifyFlagPublished;
+static const qint64 kDbModifyResultSuccess = standby::kModifyResultSuccess;
 
 // CFGMODIFYINDEXLOG
 struct CfgModifyIndexLogRow {

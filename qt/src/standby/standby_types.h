@@ -9,6 +9,8 @@
 // 1 表示主机、在线、双机或双网中的“是”，0 表示否或离线，2 表示备机。
 // 约定之外的值不当作主机，也不当作在线。
 
+#include "arp/standby/column_values.h"
+
 #include <QtGlobal>
 #include <QString>
 
@@ -55,21 +57,21 @@ enum PairStyle {
 
 // RTNODEINFO.HOSTSLAVEPROP
 enum HostSlavePropCode {
-    HostPropMaster = 1,
-    HostPropStandby = 2
+    HostPropMaster = kHostSlavePropMaster,
+    HostPropStandby = kHostSlavePropStandby
 };
 
 // RTNODEINFO.MAINSLAVESTATUS。双主冲突没有单独的库取值，写出时用 0。
 enum MainSlaveStatusCode {
-    MainSlaveStatusUnknown = 0,
-    MainSlaveStatusMaster = 1,
-    MainSlaveStatusStandby = 2
+    MainSlaveStatusUnknown = kMainSlaveStatusUnknown,
+    MainSlaveStatusMaster = kMainSlaveStatusMaster,
+    MainSlaveStatusStandby = kMainSlaveStatusStandby
 };
 
 // RTNODEINFO.NODESTATUS
 enum NodeStatusCode {
-    NodeStatusOffline = 0,
-    NodeStatusOnline = 1
+    NodeStatusOffline = kNodeStatusOffline,
+    NodeStatusOnline = kNodeStatusOnline
 };
 
 // RTNODEINFO.CARD1STATUS / CARD2STATUS
