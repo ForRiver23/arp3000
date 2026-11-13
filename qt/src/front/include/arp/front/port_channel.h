@@ -2,6 +2,7 @@
 #define ARP_FRONT_PORT_CHANNEL_H
 
 #include <QtCore/QByteArray>
+#include <QtCore/QHash>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QVector>
@@ -91,6 +92,8 @@ private:
     void scheduleRebuild();
 
     PortConfig m_config;
+    // 按（角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
+    QHash<qint64, int> m_pointIndex;
     RtdbSink* m_sink;
     ByteTransport* m_transports[2];
     bool m_running;

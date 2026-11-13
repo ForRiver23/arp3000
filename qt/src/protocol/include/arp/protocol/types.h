@@ -48,7 +48,7 @@ enum PointRole {
 
 // IEC 60870-5-104 的 t1/t2/t3，以及其他规约的应答超时与重发。
 // ackTimeoutMs = t1，ackDelayMs = t2，idleTimeoutMs = t3。
-// retryLimit 是首次发送之后允许的重发次数。
+// retryLimit 是首次发送之后允许的重发次数；IEC 104 按规约 t1 超时即关闭连接，不用 retryLimit。
 struct TimeoutConfig {
     int ackTimeoutMs;
     int retryLimit;
@@ -117,6 +117,9 @@ struct SessionTick {
     QVector<QByteArray> sendFrames;
     QVector<int> netSides; // 与 sendFrames 对齐；单网时为空
     QVector<YxFieldWrite> yxWrites;
+    // 会话要求上层断开并重连的网侧（如 IEC 104 切网后出故障的一侧）。单网关闭连接用
+    // LinkStateTimeout 表示。
+    QVector<int> closeSides;
 
     SessionTick()
         : error(SessionOk)

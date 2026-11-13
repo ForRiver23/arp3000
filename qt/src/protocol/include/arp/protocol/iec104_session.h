@@ -2,6 +2,7 @@
 #define ARP_PROTOCOL_IEC104_SESSION_H
 
 #include "arp/protocol/cp56time.h"
+#include "arp/protocol/iec104_asdu.h"
 #include "arp/protocol/session.h"
 
 namespace arp {
@@ -13,25 +14,6 @@ enum Iec104Format {
     Iec104FormatU = 2
 };
 
-enum Iec104Type {
-    M_SP_NA_1 = 1,    // 单点，信息体地址 = RTDIGITAL.POINTID
-    M_DP_NA_1 = 3,    // 双点，信息体地址 = RTDIGITAL.POINTID
-    M_ME_NA_1 = 9,    // 归一化，信息体地址 = RTANALOG.POINTID 或 RTPOWER.POINTID
-    M_ME_NB_1 = 11,   // 标度化
-    M_ME_NC_1 = 13,   // 短浮点
-    M_IT_NA_1 = 15,   // 累计量，信息体地址 = RTPOWER.POINTID
-    M_SP_TB_1 = 30,   // 带时标单点
-    C_SC_NA_1 = 45,   // 单命令，信息体地址 = RTCONTROL 的 CLOSE/TRIP/STOP POINTID
-    C_DC_NA_1 = 46,   // 双命令
-    C_RC_NA_1 = 47,   // 升降命令
-    C_SE_NA_1 = 48,   // 归一化遥设，信息体地址 = ARPSET.POINTID
-    C_SE_NB_1 = 49,   // 标度化遥设
-    C_SE_NC_1 = 50,   // 短浮点遥设
-    C_IC_NA_1 = 100,  // 总召唤
-    C_CI_NA_1 = 101,  // 计数量召唤
-    C_CS_NA_1 = 103   // 对时
-};
-
 enum Iec104UControl {
     Iec104StartDtAct = 0x07,
     Iec104StartDtCon = 0x0B,
@@ -41,6 +23,9 @@ enum Iec104UControl {
     Iec104TestFrCon = 0x83
 };
 
+// 收到的一个 APDU。I 帧的 objects 是 ASDU 里按 VSQ 数目与 SQ 位取出的全部信息体；
+// pointId、infoByte 等单值字段是第一个信息体的拷贝，给只关心单个信息体的调用方用。
+// error 只说明本帧的内容能不能用：序号已经按 APCI 记账，ASDU 解不开不影响后续帧。
 struct Iec104Apdu {
     SessionError error;
     Iec104Format format;
@@ -67,6 +52,10 @@ struct Iec104Apdu {
     bool hasTime;
     QDateTime absoluteTime;
     QByteArray asdu;
+    bool sequence;    // VSQ 的 SQ 位
+    int objectCount;  // VSQ 的数目
+    bool knownType;   // 类型标识本模块认识（objects 才有内容）
+    QVector<Iec104Object> objects;
 
     Iec104Apdu();
 };
@@ -97,13 +86,27 @@ inline quint8 makeDco(quint8 dcs, bool select)
 }
 
 // IEC 60870-5-104。APCI 启动字符 0x68。公共地址 2 字节，信息体地址 3 字节，传送原因 2 字节。
-// 收到 TESTFR 激活且链路已启动时，确认帧进入 pullOutgoing / onTick。
+// 链路规则按 IEC 60870-5-104 第 5 节：
+//   - 收到 TESTFR 激活一律回确认（启动与停止状态都回），确认帧进入 pullOutgoing / onTick；
+//   - 收到的 I 帧 N(S) 与 V(R) 不符、或 N(R) 不在已发未确认的范围内，属于序号错，按规约关闭连接；
+//   - 发出的 I 帧或 U 帧激活在 t1 内没有确认，同样关闭连接，不重发
+//     （重发同一 N(S) 对端会判序号错）；
+//   - t2 内或收满 w 个 I 帧就回 S 帧；t3 内没收到任何帧就发 TESTFR。
+// 关闭连接表现为链路状态 LinkStateTimeout；双网切换方式下改为切到备用侧重新 STARTDT，
+// 并在 SessionTick::closeSides 里要求上层断开出故障的一侧（重连后两端序号都从 0 开始）。
 class Iec104Session : public Session {
 public:
     explicit Iec104Session(const ProtocolName& name);
 
     void setCommonAddress(quint16 address);
     quint16 commonAddress() const;
+    // 被控站（子站）角色：收到 STARTDT、STOPDT 激活时自动回确认并切换启动状态。
+    // 缺省是控制站（主站）。
+    void setControlledStation(bool controlled);
+    bool controlledStation() const;
+    // CP56Time2a 的时基，缺省 Qt::UTC。国内装置和调度多按北京时间填时标，此时设 Qt::LocalTime。
+    void setTimeSpec(Qt::TimeSpec timeSpec);
+    Qt::TimeSpec timeSpec() const;
     SessionError setWindow(int k, int w);
     int sendWindow() const;
     int recvWindow() const;
@@ -133,6 +136,18 @@ public:
     SessionError encodeGeneralInterrogation(quint8 qoi, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeCounterInterrogation(quint8 qcc, quint8 cot, qint64 nowMs, QByteArray* out);
     SessionError encodeTimeSync(const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out);
+    SessionError encodeReadCommand(quint32 pointId, qint64 nowMs, QByteArray* out);
+    // 按类型编一个只含一个信息体的 ASDU 并立即发出（受 k 窗口限制）。
+    SessionError encodeObject(int typeId, quint8 cot, const Iec104Object& object, qint64 nowMs,
+                              QByteArray* out);
+
+    // 排队发送一个已经组好的 ASDU：链路启动且 k 窗口有空位时按序发出，否则留在队列里，
+    // 收到确认或 STARTDT 后由 feed / onTick 接着发（帧进入 pullOutgoing / onTick）。
+    // 队列满返回 SessionBusy。
+    SessionError queueAsdu(const QByteArray& asdu, qint64 nowMs);
+    int queuedAsduCount() const;
+    // 已发出、还没被对端确认的 I 帧数。
+    int unackedCount() const;
 
     SessionError feed(const QByteArray& bytes, qint64 nowMs, int netSide = NetSideNone);
     bool takeApdu(Iec104Apdu* out);
@@ -153,14 +168,19 @@ private:
 
     SessionError encodeU(quint8 control, bool activation, qint64 nowMs, QByteArray* out);
     SessionError encodeInformation(const QByteArray& asdu, qint64 nowMs, QByteArray* out);
-    SessionError checkPoint(quint32 pointId) const;
     void touch(qint64 nowMs);
     void queueS(qint64 nowMs);
+    bool ackValid(int recvSeq) const;
     void ackThrough(int recvSeq);
-    void parseApdu(const QByteArray& frame, qint64 nowMs);
+    void parseApdu(const quint8* frame, int size, qint64 nowMs);
+    void parseI(const quint8* frame, int size, qint64 nowMs, Iec104Apdu* apdu);
+    void parseU(quint8 control, qint64 nowMs, Iec104Apdu* apdu);
+    void pushApdu(Iec104Apdu* apdu);
     void queueFrame(const QByteArray& frame);
     void drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sides);
     bool failover(qint64 nowMs, QVector<YxFieldWrite>* writes);
+    void failLink(qint64 nowMs, SessionError reason);
+    void dropLink(SessionError reason);
     void flushHeld(qint64 nowMs);
     static SessionError buildU(quint8 control, QByteArray* out);
     static SessionError buildS(int recvSeq, QByteArray* out);
@@ -168,6 +188,8 @@ private:
 
     quint16 m_commonAddress;
     bool m_commonSet;
+    bool m_controlled;
+    Qt::TimeSpec m_timeSpec;
     int m_k;
     int m_w;
     int m_vs;
@@ -176,17 +198,21 @@ private:
     bool m_t2Armed;
     qint64 m_t2StartMs;
     bool m_activityKnown;
-    qint64 m_lastActivityMs;
+    qint64 m_lastActivityMs;  // 最近一次收到帧的时间，t3 从这里算
     bool m_uWait;
     quint8 m_uControl;
     QByteArray m_uFrame;
     qint64 m_uSentAtMs;
     int m_uAttempts;
     QVector<PendingI> m_pendingI;
-    QVector<QByteArray> m_heldAsdu;
+    QVector<QByteArray> m_heldAsdu;  // 等窗口或等 STARTDT 的 ASDU
     QVector<Iec104Apdu> m_apdus;
+    int m_apduHead;  // takeApdu 已取到的位置，避免逐个从队首删除
     QVector<QByteArray> m_outgoing;
     QVector<int> m_outgoingSides;
+    QVector<YxFieldWrite> m_pendingWrites;  // feed 里发生切网时的回写，下一次 onTick 带出
+    QVector<int> m_closeSides;  // 要求上层断开重连的网侧，下一次 onTick 带出
+    int m_failCount;  // 链路判故障的次数，feed 用它发现本帧导致了断开或切网
     QByteArray m_rx;
 };
 

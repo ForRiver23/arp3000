@@ -18,6 +18,11 @@ namespace {
 // 断线后传输按这个间隔重连。
 const int kReconnectMs = 1000;
 
+qint64 pointKey(protocol::PointRole role, int pointId)
+{
+    return (static_cast<qint64>(role) << 32) | static_cast<quint32>(pointId);
+}
+
 QString linkStateName(int state)
 {
     switch (state) {
@@ -47,12 +52,19 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
     : QObject(parent),
       m_driver(nullptr),
       m_config(config),
+      m_pointIndex(),
       m_sink(sink),
       m_transports{nullptr, nullptr},
       m_running(false),
       m_rebuildPending(false),
       m_rebuilds(0)
-{}
+{
+    // 同一角色同一点号配了多次时取第一条，与原来的线性查找一致。
+    for (int i = m_config.points.size() - 1; i >= 0; --i) {
+        const PointBinding& point = m_config.points.at(i);
+        m_pointIndex.insert(pointKey(point.role, point.pointId), i);
+    }
+}
 
 PortChannel::~PortChannel()
 {
@@ -164,13 +176,12 @@ RtdbSink* PortChannel::sink() const
 
 const PointBinding* PortChannel::findPoint(protocol::PointRole role, int pointId) const
 {
-    for (int i = 0; i < m_config.points.size(); ++i) {
-        const PointBinding& point = m_config.points.at(i);
-        if (point.role == role && point.pointId == pointId) {
-            return &point;
-        }
+    const QHash<qint64, int>::const_iterator found =
+        m_pointIndex.constFind(pointKey(role, pointId));
+    if (found == m_pointIndex.constEnd()) {
+        return nullptr;
     }
-    return nullptr;
+    return &m_config.points.at(found.value());
 }
 
 void PortChannel::setTransports(ByteTransport* sideA, ByteTransport* sideB)
@@ -253,6 +264,12 @@ void PortChannel::rebuildSession()
     m_rebuildPending = false;
     if (!m_running) {
         return;
+    }
+    if (m_driver != nullptr) {
+        // 会话判超时或序号错时连接可能还连着：先断开再重连，两端序号才一起从 0 开始。
+        // 断开前先解除信号，免得断开通知再排一次重建。
+        disconnect(m_driver, nullptr, this, nullptr);
+        m_driver->stop();
     }
     delete m_driver;
     m_driver = nullptr;

@@ -572,10 +572,12 @@ static void test104()
     shortTimeout(&starter);
     QByteArray firstStart;
     CHECK(starter.encodeStartDt(0, &firstStart) == SessionOk);
-    SessionTick startRetry = starter.onTick(100);
-    CHECK(startRetry.sendFrames.size() == 1);
-    CHECK(startRetry.sendFrames.at(0) == firstStart);
-    SessionTick startFail = starter.onTick(200);
+    // IEC 60870-5-104 第 5.2 节：U 帧激活在 t1 内没有确认就关闭连接，不重发。
+    SessionTick startWait = starter.onTick(99);
+    CHECK(startWait.sendFrames.isEmpty());
+    CHECK(startWait.linkState == LinkStateOpening);
+    SessionTick startFail = starter.onTick(100);
+    CHECK(startFail.sendFrames.isEmpty());
     CHECK(startFail.error == SessionRetryExceeded);
     CHECK(startFail.linkState == LinkStateTimeout);
 
@@ -590,12 +592,15 @@ static void test104()
     CHECK(sender.setWindow(1, 8) == SessionOk);
     QByteArray blocked;
     CHECK(sender.encodeSinglePoint(8, 1, 3, 0, &blocked) == SessionBusy);
-    SessionTick iRetry = sender.onTick(100);
-    CHECK(iRetry.sendFrames.size() == 1);
-    CHECK(iRetry.sendFrames.at(0) == once);
-    SessionTick iFail = sender.onTick(200);
+    // I 帧在 t1 内没有确认同样关闭连接：用同一 N(S) 重发，对端会判序号错。
+    SessionTick iWait = sender.onTick(99);
+    CHECK(iWait.sendFrames.isEmpty());
+    CHECK(iWait.error == SessionOk);
+    SessionTick iFail = sender.onTick(100);
+    CHECK(iFail.sendFrames.isEmpty());
     CHECK(iFail.error == SessionRetryExceeded);
     CHECK(iFail.linkState == LinkStateTimeout);
+    CHECK(!sender.hasOutstanding());
 
     Iec104Session idle(master.protocolName());
     idle.setCommPort(port);

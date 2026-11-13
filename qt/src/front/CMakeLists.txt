@@ -340,6 +340,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_tests_properties(front_forward PROPERTIES TIMEOUT 60)
 endif()
 
+# IEC 104 主站对子站端到端联调：生产主站端口通道对生产调度转发子站，本机回环 TCP，端口 0 由系统选。ctest 名 front_iec104_e2e。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_iec104_e2e_check tests/iec104_e2e_check.cpp)
+    target_link_libraries(arp_front_iec104_e2e_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_iec104_e2e_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_iec104_e2e_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_iec104_e2e_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_iec104_e2e COMMAND arp_front_iec104_e2e_check)
+    set_tests_properties(front_iec104_e2e PROPERTIES TIMEOUT 60)
+endif()
+
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。
 target_link_libraries(arp_front PRIVATE arp_core)
 foreach(front_check arp_front_loopback_check arp_front_process_check arp_front_control_check arp_front_config_check)
