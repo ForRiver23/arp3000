@@ -64,6 +64,8 @@ endif()
 
 # 主备节点：StandbyMachine 接 netbus 真实传输与实时库断面同步。
 add_library(arp_standby_pair STATIC
+    src/image_sync.cpp
+    src/image_sync.h
     src/standby_pair_node.cpp
     src/standby_pair_node.h
 )
@@ -84,5 +86,17 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_EXTENSIONS OFF
     )
     add_test(NAME standby_pair COMMAND arp_standby_pair_check)
+
+    # 双机实时断面同步：增量 + 分片校核。ctest 跑短模式（5000 点、6 秒）；
+    # 完整规模用 --points 100000（10 万点、每秒 10 万条变化）手动跑。
+    add_executable(arp_standby_sync_check tests/sync_check.cpp)
+    target_link_libraries(arp_standby_sync_check PRIVATE arp_standby_pair arp_core Qt5::Network)
+    set_target_properties(arp_standby_sync_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    add_test(NAME standby_sync COMMAND arp_standby_sync_check)
+    set_tests_properties(standby_sync PROPERTIES TIMEOUT 180)
     set_tests_properties(standby_pair PROPERTIES TIMEOUT 120)
 endif()

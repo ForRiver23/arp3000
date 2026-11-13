@@ -3,11 +3,11 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QCoreApplication>
-#include <QDataStream>
 #include <QElapsedTimer>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRandomGenerator>
 #include <QSaveFile>
 #include <QStringList>
 #include <QThread>
@@ -21,13 +21,11 @@ namespace {
 
 const char kBusName[] = "standby_node";
 const char kHeartbeatTag[] = "HB";
-const char kSnapshotTag[] = "SN";
 const qint64 kHeartbeatPeriodMs = 200;
-const qint64 kSyncPeriodMs = 200;
 const qint64 kStartWaitMs = 2000;
 const int kHeartbeatTimeoutMs = 1000;
-// 一帧的正文上限。断面快照超过它时整帧不发，并在标准错误给出原因。
-const int kMaxFrameBytes = 59000;
+// 同步计数在状态文件里至少每秒刷新一次，自检据此算带宽。
+const qint64 kStatusPeriodMs = 1000;
 
 RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2)
 {
@@ -119,12 +117,14 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     : m_options(options)
     , m_machine()
     , m_bus()
+    , m_sync()
+    , m_syncRole(RoleUnknown)
+    , m_lastStatusMs(-kStatusPeriodMs)
     , m_localInfo()
     , m_peerInfo()
     , m_started(false)
     , m_peerSeen(false)
     , m_lastHeartbeatMs(-kHeartbeatPeriodMs)
-    , m_lastSyncMs(-kSyncPeriodMs)
     , m_lastStatusKey()
     , m_card1(CardStatusOnline)
     , m_card2(CardStatusOnline)
@@ -132,6 +132,42 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_cutB(false)
     , m_stopRequested(false)
 {
+}
+
+PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &arguments)
+{
+    PairNodeOptions options;
+    for (int i = 0; i + 1 < arguments.size(); ++i) {
+        const QString &name = arguments.at(i);
+        const QString &value = arguments.at(i + 1);
+        if (name == QLatin1String("--instance")) {
+            options.instance = value;
+        } else if (name == QLatin1String("--name")) {
+            options.nodeName = value;
+        } else if (name == QLatin1String("--master-name")) {
+            options.masterNodeName = value;
+        } else if (name == QLatin1String("--host-prop")) {
+            options.hostSlaveProp = value.toInt();
+        } else if (name == QLatin1String("--peer-prop")) {
+            options.peerHostSlaveProp = value.toInt();
+        } else if (name == QLatin1String("--port-local-a")) {
+            options.localPortA = value.toInt();
+        } else if (name == QLatin1String("--port-peer-a")) {
+            options.peerPortA = value.toInt();
+        } else if (name == QLatin1String("--port-local-b")) {
+            options.localPortB = value.toInt();
+        } else if (name == QLatin1String("--port-peer-b")) {
+            options.peerPortB = value.toInt();
+        } else if (name == QLatin1String("--points")) {
+            options.points = value.toInt();
+        } else if (name == QLatin1String("--status-file")) {
+            options.statusFile = value;
+        } else {
+            continue;
+        }
+        i += 1;
+    }
+    return options;
 }
 
 StandbyPairNode::~StandbyPairNode()
@@ -214,6 +250,9 @@ void StandbyPairNode::handleCommands()
         case PairCommandStop:
             m_stopRequested = true;
             break;
+        case PairCommandDropSyncFrames:
+            m_sync.dropNextFrames(5);
+            break;
         default:
             break;
         }
@@ -248,142 +287,35 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
             }
             m_machine.markHeartbeat(MachineSidePeer, nowMs);
             m_peerSeen = true;
-        } else if (payload.startsWith(kSnapshotTag)) {
-            // 主机发来的断面只在备机上写进本地实时库。
-            if (m_machine.localRole() != RoleMaster) {
-                applySnapshot(payload.mid(2));
-            }
+        } else if (ImageSync::isSyncMessage(payload)) {
+            m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
         }
     }
 }
 
-void StandbyPairNode::publishSnapshot()
+void StandbyPairNode::followRole()
 {
-    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    std::vector<std::int64_t> ids;
-    for (int i = 1; i <= m_options.points; ++i) {
-        ids.push_back(static_cast<std::int64_t>(i));
-    }
-    std::vector<rtdb::AnalogValue> analog;
-    std::vector<rtdb::DigitalValue> digital;
-    std::vector<rtdb::PowerValue> power;
-    std::vector<bool> analogFound;
-    std::vector<bool> digitalFound;
-    std::vector<bool> powerFound;
-    realtime.readYcBatch(ids, &analog, &analogFound);
-    realtime.readYxBatch(ids, &digital, &digitalFound);
-    realtime.readPowerBatch(ids, &power, &powerFound);
-
-    QByteArray body;
-    QDataStream out(&body, QIODevice::WriteOnly);
-    out.setVersion(QDataStream::Qt_5_15);
-    qint32 analogCount = 0;
-    for (std::size_t i = 0; i < analog.size(); ++i) {
-        analogCount += analogFound[i] ? 1 : 0;
-    }
-    out << analogCount;
-    for (std::size_t i = 0; i < analog.size(); ++i) {
-        if (analogFound[i]) {
-            out << static_cast<qint64>(analog[i].YCSIGNALID) << analog[i].REALVALUE
-                << static_cast<qint64>(analog[i].STATUS)
-                << static_cast<qint64>(analog[i].CURRENTTIMETAG)
-                << static_cast<qint64>(analog[i].BREAKLIMIT);
-        }
-    }
-    qint32 digitalCount = 0;
-    for (std::size_t i = 0; i < digital.size(); ++i) {
-        digitalCount += digitalFound[i] ? 1 : 0;
-    }
-    out << digitalCount;
-    for (std::size_t i = 0; i < digital.size(); ++i) {
-        if (digitalFound[i]) {
-            out << static_cast<qint64>(digital[i].YXSIGNALID) << digital[i].REALVALUE
-                << static_cast<qint64>(digital[i].STATUS)
-                << static_cast<qint64>(digital[i].CURRENTTIMETAG)
-                << static_cast<qint64>(digital[i].unacked);
-        }
-    }
-    qint32 powerCount = 0;
-    for (std::size_t i = 0; i < power.size(); ++i) {
-        powerCount += powerFound[i] ? 1 : 0;
-    }
-    out << powerCount;
-    for (std::size_t i = 0; i < power.size(); ++i) {
-        if (powerFound[i]) {
-            out << static_cast<qint64>(power[i].YMSIGNALID) << power[i].REALVALUE
-                << static_cast<qint64>(power[i].STATUS)
-                << static_cast<qint64>(power[i].CURRENTTIMETAG);
-        }
-    }
-    if (body.size() + 2 > kMaxFrameBytes) {
-        std::fprintf(stderr, "arp_standby_node: snapshot too large for one frame: %d bytes\n",
-                     body.size() + 2);
+    // 断面同步跟着判定结果走：本机为主就开一个新纪元发增量，否则当备机收。
+    const int role = static_cast<int>(m_machine.localRole());
+    const int syncRole = role == RoleMaster ? RoleMaster : RoleStandby;
+    if (syncRole == m_syncRole) {
         return;
     }
-    const QString name = QString::fromLatin1(kBusName);
-    m_bus.send(name, name, netbus::kBusTcp, netbus::NodeEndpoint::fieldNamePlaceholder(),
-               QByteArray(kSnapshotTag) + body);
-}
-
-void StandbyPairNode::applySnapshot(const QByteArray &body)
-{
-    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    QDataStream in(body);
-    in.setVersion(QDataStream::Qt_5_15);
-    qint32 analogCount = 0;
-    in >> analogCount;
-    for (qint32 i = 0; i < analogCount && in.status() == QDataStream::Ok; ++i) {
-        qint64 id = 0;
-        double value = 0;
-        qint64 status = 0;
-        qint64 time = 0;
-        qint64 breakLimit = 0;
-        in >> id >> value >> status >> time >> breakLimit;
-        rtdb::AnalogValue image;
-        image.YCSIGNALID = id;
-        image.REALVALUE = value;
-        image.STATUS = status;
-        image.CURRENTTIMETAG = time;
-        image.BREAKLIMIT = breakLimit;
-        realtime.updateYcImage(image);
-    }
-    qint32 digitalCount = 0;
-    in >> digitalCount;
-    for (qint32 i = 0; i < digitalCount && in.status() == QDataStream::Ok; ++i) {
-        qint64 id = 0;
-        double value = 0;
-        qint64 status = 0;
-        qint64 time = 0;
-        qint64 unacked = 0;
-        in >> id >> value >> status >> time >> unacked;
-        rtdb::DigitalValue image;
-        image.YXSIGNALID = id;
-        image.REALVALUE = value;
-        image.STATUS = status;
-        image.CURRENTTIMETAG = time;
-        image.unacked = unacked;
-        realtime.updateYxImage(image);
-    }
-    qint32 powerCount = 0;
-    in >> powerCount;
-    for (qint32 i = 0; i < powerCount && in.status() == QDataStream::Ok; ++i) {
-        qint64 id = 0;
-        double value = 0;
-        qint64 status = 0;
-        qint64 time = 0;
-        in >> id >> value >> status >> time;
-        rtdb::PowerValue power;
-        power.YMSIGNALID = id;
-        power.REALVALUE = value;
-        power.STATUS = status;
-        power.CURRENTTIMETAG = time;
-        realtime.writePower(power);
+    m_syncRole = syncRole;
+    if (syncRole == RoleMaster) {
+        quint64 epoch = 0;
+        while (epoch == 0) {
+            epoch = QRandomGenerator::global()->generate64();
+        }
+        m_sync.becomeMaster(epoch);
+    } else {
+        m_sync.becomeStandby();
     }
 }
 
-void StandbyPairNode::writeStatus()
+void StandbyPairNode::writeStatus(qint64 nowMs)
 {
-    // 只在内容变化时重写，文件内容始终是最近一次的角色与网卡状态。
+    // 角色或网卡变化时立即重写，否则每秒刷新一次同步计数。
     const QString key = QStringLiteral("%1 %2 %3 %4 %5 %6")
                             .arg(static_cast<int>(m_machine.localRole()))
                             .arg(static_cast<int>(m_machine.peerRole()))
@@ -391,10 +323,11 @@ void StandbyPairNode::writeStatus()
                             .arg(m_card2)
                             .arg(m_machine.switchRecords().size())
                             .arg(m_started ? 1 : 0);
-    if (key == m_lastStatusKey) {
+    if (key == m_lastStatusKey && nowMs - m_lastStatusMs < kStatusPeriodMs) {
         return;
     }
     m_lastStatusKey = key;
+    m_lastStatusMs = nowMs;
     // 只读状态：启动器与人机读这个文件，节点只写不读。
     QJsonObject status;
     status[QStringLiteral("name")] = m_options.nodeName;
@@ -405,6 +338,35 @@ void StandbyPairNode::writeStatus()
     status[QStringLiteral("switches")] = m_machine.switchRecords().size();
     status[QStringLiteral("started")] = m_started;
     status[QStringLiteral("hostSlaveProp")] = m_options.hostSlaveProp;
+    // 断面同步计数（64 位计数按字符串写，JSON 的数值是双精度）。
+    const ImageSyncStats &sync = m_sync.stats();
+    QJsonObject syncObject;
+    syncObject[QStringLiteral("epoch")] = QString::number(sync.epoch);
+    syncObject[QStringLiteral("framesSent")] = QString::number(sync.framesSent);
+    syncObject[QStringLiteral("bytesSent")] = QString::number(sync.bytesSent);
+    syncObject[QStringLiteral("deltaRecords")] = QString::number(sync.deltaRecords);
+    syncObject[QStringLiteral("checkFrames")] = QString::number(sync.checkFrames);
+    syncObject[QStringLiteral("resentFrames")] = QString::number(sync.resentFrames);
+    syncObject[QStringLiteral("fullPasses")] = QString::number(sync.fullPasses);
+    syncObject[QStringLiteral("ackedSeq")] = QString::number(sync.ackedSeq);
+    syncObject[QStringLiteral("framesApplied")] = QString::number(sync.framesApplied);
+    syncObject[QStringLiteral("recordsApplied")] = QString::number(sync.recordsApplied);
+    syncObject[QStringLiteral("duplicateFrames")] = QString::number(sync.duplicateFrames);
+    syncObject[QStringLiteral("gapRequests")] = QString::number(sync.gapRequests);
+    syncObject[QStringLiteral("jumps")] = QString::number(sync.jumps);
+    syncObject[QStringLiteral("corrections")] = QString::number(sync.corrections);
+    syncObject[QStringLiteral("appliedSeq")] = QString::number(sync.appliedSeq);
+    syncObject[QStringLiteral("epochsSeen")] = QString::number(sync.epochsSeen);
+    syncObject[QStringLiteral("scans")] = QString::number(sync.scans);
+    syncObject[QStringLiteral("scanTotalUs")] = QString::number(sync.scanTotalUs);
+    syncObject[QStringLiteral("scanMaxUs")] = QString::number(sync.scanMaxUs);
+    const netbus::LinkCounters a = m_bus.linkCounters(netbus::kBusTcp, netbus::kNetA);
+    const netbus::LinkCounters b = m_bus.linkCounters(netbus::kBusTcp, netbus::kNetB);
+    syncObject[QStringLiteral("busReceivedA")] = QString::number(a.received);
+    syncObject[QStringLiteral("busReceivedB")] = QString::number(b.received);
+    syncObject[QStringLiteral("busDuplicatesA")] = QString::number(a.duplicates);
+    syncObject[QStringLiteral("busDuplicatesB")] = QString::number(b.duplicates);
+    status[QStringLiteral("sync")] = syncObject;
     QSaveFile file(m_options.statusFile);
     if (file.open(QIODevice::WriteOnly)) {
         file.write(QJsonDocument(status).toJson(QJsonDocument::Compact));
@@ -419,6 +381,13 @@ int StandbyPairNode::run()
         return 2;
     }
     setupMachine();
+    std::vector<qint64> ids;
+    for (int i = 1; i <= m_options.points; ++i) {
+        ids.push_back(i);
+    }
+    m_sync.setIds(ImageAnalog, ids);
+    m_sync.setIds(ImageDigital, ids);
+    m_sync.setIds(ImagePower, ids);
     startNetwork();
     std::printf("arp_standby_node name=%s\nARP_READY\n", m_options.nodeName.toUtf8().constData());
     std::fflush(stdout);
@@ -445,12 +414,14 @@ int StandbyPairNode::run()
         if (m_started) {
             m_machine.tick(now);
         }
-        if (m_started && m_machine.localRole() == RoleMaster
-            && now - m_lastSyncMs >= kSyncPeriodMs) {
-            publishSnapshot();
-            m_lastSyncMs = now;
+        followRole();
+        const QString name = QString::fromLatin1(kBusName);
+        if (m_syncRole == RoleMaster) {
+            m_sync.masterTick(now, &m_bus, name);
+        } else {
+            m_sync.standbyTick(now, &m_bus, name);
         }
-        writeStatus();
+        writeStatus(now);
         QCoreApplication::processEvents();
         QThread::msleep(20);
     }
