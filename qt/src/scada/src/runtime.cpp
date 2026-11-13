@@ -112,6 +112,14 @@ QString ctrlText(const char* source)
     return ScadaRuntime::tr(source);
 }
 
+void appendEvents(ScadaEvents* to, const ScadaEvents& from)
+{
+    to->cos += from.cos;
+    to->soe += from.soe;
+    to->limits += from.limits;
+    to->controls += from.controls;
+}
+
 }  // namespace
 
 class ScadaRuntime::Private {
@@ -209,6 +217,8 @@ public:
     std::set<std::pair<qint64, qint64>> analogDue;
     // QTimer 当前对准的到期时间，-1 表示没有启动。到期时间没变就不重启定时器。
     qint64 armedMs;
+    // 定时器触发时结算出的事件，留到下一次 poll 一起返回，不丢。
+    ScadaEvents carried;
     qint64 cosSeq;
     qint64 soeSeq;
     qint64 limitSeq;
@@ -1108,7 +1118,7 @@ void ScadaRuntime::onTick()
     if (!d_ || d_->manualClock) {
         return;
     }
-    d_->poll();
+    appendEvents(&d_->carried, d_->poll());
 }
 
 void ScadaRuntime::setNowMs(qint64 nowMs)
@@ -1231,7 +1241,16 @@ void ScadaRuntime::setSequences(qint64 lastCos, qint64 lastSoe, qint64 lastLimit
 
 ScadaEvents ScadaRuntime::poll()
 {
-    return d_->poll();
+    const ScadaEvents fresh = d_->poll();
+    if (d_->carried.cos.isEmpty() && d_->carried.soe.isEmpty() && d_->carried.limits.isEmpty()
+        && d_->carried.controls.isEmpty()) {
+        return fresh;
+    }
+    // 定时器先结算的事件更早，排在前面。
+    ScadaEvents out = d_->carried;
+    d_->carried = ScadaEvents();
+    appendEvents(&out, fresh);
+    return out;
 }
 
 }  // namespace scada
