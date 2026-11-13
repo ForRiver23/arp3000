@@ -13,7 +13,6 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
-class QFontComboBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -40,63 +39,6 @@ class StorePointCatalog;
 struct SameModelTemplate;
 struct SameModelRemapRow;
 
-/*
- * 图元属性窗（双击图元弹出）的内容：选中图元的名称、位置、尺寸、方向、锁定、电压，图形样式和遥测显示格式，
- * 以及当前关联的点（只看和清除；关联从左侧「信号」页签把点拖到图元上）。
- */
-class ElementPanel : public QWidget {
-public:
-    ElementPanel(SceneEditor *editor, EditorScene *scene, StorePointCatalog *catalog,
-                 arp::studio::StudioContext *context, QWidget *parent = nullptr);
-    void refresh();
-    void setEditable(bool editable);
-
-private:
-    void build();
-    QWidget *buildBindingGroup(QWidget *parent);
-    void describeBinding(const QString &elementId);
-    void apply(const QString &text, const std::function<void(CanvasElement &)> &change);
-    void chooseColor(bool fill);
-    QString selectedId() const;
-
-    SceneEditor *m_editor;
-    EditorScene *m_scene;
-    StorePointCatalog *m_catalog;
-    arp::studio::StudioContext *m_context;
-    bool m_updating;
-    bool m_editable;
-    QLabel *m_summary;
-    QLabel *m_binding;
-    QPushButton *m_clearBinding;
-    QWidget *m_form;
-    QLineEdit *m_label;
-    QLabel *m_kind;
-    QDoubleSpinBox *m_x;
-    QDoubleSpinBox *m_y;
-    QDoubleSpinBox *m_width;
-    QDoubleSpinBox *m_height;
-    QComboBox *m_rotation;
-    QCheckBox *m_flipX;
-    QCheckBox *m_flipY;
-    QCheckBox *m_locked;
-    QDoubleSpinBox *m_voltage;
-    QCheckBox *m_handcart;
-    QToolButton *m_lineColor;
-    QDoubleSpinBox *m_lineWidth;
-    QComboBox *m_lineStyle;
-    QCheckBox *m_filled;
-    QToolButton *m_fillColor;
-    QFontComboBox *m_font;
-    QSpinBox *m_fontSize;
-    QCheckBox *m_bold;
-    QCheckBox *m_italic;
-    QCheckBox *m_underline;
-    QComboBox *m_align;
-    QLineEdit *m_format;
-    QComboBox *m_target;
-    QLineEdit *m_image;
-};
-
 /* 图层窗（「画面」菜单的「图层…」）：新建、重命名、删除，显示或隐藏，锁定，把选中图元移到某层，选新图元放哪一层。 */
 class LayerPanel : public QWidget {
 public:
@@ -114,25 +56,42 @@ private:
     QList<QPushButton *> m_buttons;
 };
 
-/* 画面属性窗（双击画面空白处、「画面属性…」）：画面尺寸、背景色、网格间距、网格显示与吸附。 */
+/* 画面属性（双击画面空白处、「画面属性…」）：画面尺寸、背景色、网格间距、网格显示与吸附。
+ * 改的是一份副本，commit() 作为一条撤销命令写进画面。 */
 class PicturePropsPanel : public QWidget {
 public:
     PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent = nullptr);
+    /* 从画面重新读副本。 */
     void refresh();
     void setEditable(bool editable);
+    /* 副本写进画面；没有改动返回 false。 */
+    bool commit();
 
 private:
-    void apply(const std::function<void(CanvasPictureProps &)> &change);
+    void collect();
 
     SceneEditor *m_editor;
     EditorScene *m_scene;
-    bool m_updating;
+    CanvasPictureProps m_props;
     QDoubleSpinBox *m_width;
     QDoubleSpinBox *m_height;
     QToolButton *m_background;
     QDoubleSpinBox *m_grid;
     QCheckBox *m_gridVisible;
     QCheckBox *m_snap;
+};
+
+/* 画面属性窗：模态，确定、取消、应用；「应用」是一条可撤销的命令，不关窗。 */
+class PicturePropsDialog : public QDialog {
+public:
+    PicturePropsDialog(SceneEditor *editor, EditorScene *scene, QWidget *parent);
+    PicturePropsPanel *panel() const;
+    /* 从画面重新读一遍再打开（模态，不阻塞事件循环）。 */
+    void present(bool editable);
+
+private:
+    PicturePropsPanel *m_panel;
+    QPushButton *m_apply;
 };
 
 /*

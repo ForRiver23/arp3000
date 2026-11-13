@@ -22,8 +22,6 @@
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
-#include <QFileDialog>
-#include <QFontComboBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -34,7 +32,6 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
-#include <QScrollArea>
 #include <QSpinBox>
 #include <QTableView>
 #include <QTableWidget>
@@ -49,15 +46,6 @@ namespace {
 
 QString trPanel(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePanels", text);
-}
-
-CanvasElement *findElement(CanvasSceneData &data, const QString &id) {
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == id) {
-            return &data.elements()[i];
-        }
-    }
-    return nullptr;
 }
 
 QDoubleSpinBox *spin(QWidget *parent, double low, double high, int decimals) {
@@ -82,394 +70,7 @@ void paintSwatch(QToolButton *button, const QColor &color) {
     button->setToolTip(color.isValid() ? color.name() : trPanel("缺省"));
 }
 
-QWidget *scrolled(QWidget *body, QWidget *parent) {
-    QScrollArea *area = new QScrollArea(parent);
-    area->setWidget(body);
-    area->setWidgetResizable(true);
-    area->setFrameShape(QFrame::NoFrame);
-    return area;
-}
-
 }  // namespace
-
-ElementPanel::ElementPanel(SceneEditor *editor, EditorScene *scene, StorePointCatalog *catalog,
-                           arp::studio::StudioContext *context, QWidget *parent)
-    : QWidget(parent),
-      m_editor(editor),
-      m_scene(scene),
-      m_catalog(catalog),
-      m_context(context),
-      m_updating(false),
-      m_editable(false),
-      m_binding(nullptr),
-      m_clearBinding(nullptr) {
-    build();
-    refresh();
-}
-
-/* 关联只在这里看和清除：改关联是从左侧「信号」页签把点拖到图元上。 */
-QWidget *ElementPanel::buildBindingGroup(QWidget *parent) {
-    QGroupBox *group = new QGroupBox(trPanel("关联"), parent);
-    m_binding = new QLabel(group);
-    m_binding->setObjectName(QStringLiteral("element.binding"));
-    m_binding->setWordWrap(true);
-    m_binding->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_clearBinding = new QPushButton(trPanel("清除关联"), group);
-    m_clearBinding->setObjectName(QStringLiteral("element.clearBinding"));
-    QHBoxLayout *buttons = new QHBoxLayout;
-    buttons->addWidget(m_clearBinding);
-    buttons->addStretch(1);
-    QVBoxLayout *layout = new QVBoxLayout(group);
-    layout->addWidget(m_binding);
-    layout->addLayout(buttons);
-    layout->addWidget(new arp::ui::WrapLabel(
-        trPanel("要关联或改关联，从左侧「信号」页签把点拖到这个图元上。"), group));
-    connect(m_clearBinding, &QPushButton::clicked, this, [this]() {
-        const QString id = selectedId();
-        if (m_editable && !id.isEmpty()) {
-            m_editor->clearBinding(id);
-        }
-    });
-    return group;
-}
-
-void ElementPanel::describeBinding(const QString &elementId) {
-    const PointBinding *binding = m_scene->document()->sceneData().bindingForElement(elementId);
-    if (binding == nullptr || binding->signalId <= 0) {
-        m_binding->setText(trPanel("还没有关联。"));
-        m_clearBinding->setVisible(false);
-        return;
-    }
-    m_clearBinding->setVisible(true);
-    QString detail = trPanel("%1 %2：%3")
-                         .arg(pointTableTitle(binding->tableKind))
-                         .arg(binding->signalId)
-                         .arg(m_catalog->signalName(binding->tableKind, binding->signalId));
-    if (binding->tableKind == PointTableKind::RtDigital) {
-        const DigitalPointInfo info = m_catalog->runtimeCatalog().digital.value(binding->signalId);
-        detail += trPanel("\n点类型 %1；合位点 %2，分位点 %3（在装置页的遥信表里修改）")
-                      .arg(info.pointType)
-                      .arg(info.closedPointId)
-                      .arg(info.openPointId);
-    } else if (binding->tableKind == PointTableKind::RtAnalog) {
-        const AnalogLimits limits = m_catalog->runtimeCatalog().analog.value(binding->signalId);
-        detail += trPanel("\n上限 %1，下限 %2")
-                      .arg(limits.hasTop ? QString::number(limits.top) : trPanel("无"))
-                      .arg(limits.hasBottom ? QString::number(limits.bottom) : trPanel("无"));
-    } else if (binding->tableKind == PointTableKind::RtControl) {
-        detail += trPanel("\n控制点 %1").arg(binding->pointId);
-    }
-    m_binding->setText(detail);
-}
-
-void ElementPanel::build() {
-    const int gap = arp::ui::Metrics::gap();
-    m_summary = new QLabel(this);
-    m_summary->setWordWrap(true);
-    m_form = new QWidget(this);
-    QVBoxLayout *formRoot = new QVBoxLayout(m_form);
-    formRoot->setContentsMargins(0, 0, 0, 0);
-    formRoot->setSpacing(gap * 2);
-
-    QGroupBox *basic = new QGroupBox(trPanel("图元"), m_form);
-    QFormLayout *basicForm = new QFormLayout(basic);
-    m_label = new QLineEdit(basic);
-    m_kind = new QLabel(basic);
-    m_x = spin(basic, -100000.0, 100000.0, 1);
-    m_y = spin(basic, -100000.0, 100000.0, 1);
-    m_width = spin(basic, 0.0, 100000.0, 1);
-    m_height = spin(basic, 0.0, 100000.0, 1);
-    m_width->setSpecialValueText(trPanel("缺省"));
-    m_height->setSpecialValueText(trPanel("缺省"));
-    m_rotation = new QComboBox(basic);
-    m_rotation->addItems(QStringList() << QStringLiteral("0°") << QStringLiteral("90°") << QStringLiteral("180°")
-                                       << QStringLiteral("270°"));
-    m_flipX = new QCheckBox(trPanel("水平翻转"), basic);
-    m_flipY = new QCheckBox(trPanel("垂直翻转"), basic);
-    m_locked = new QCheckBox(trPanel("锁定"), basic);
-    m_voltage = spin(basic, 0.0, 1000.0, 1);
-    m_voltage->setSuffix(QStringLiteral(" kV"));
-    m_voltage->setSpecialValueText(trPanel("不着色"));
-    m_handcart = new QCheckBox(trPanel("手车开关"), basic);
-    QHBoxLayout *flips = new QHBoxLayout;
-    flips->addWidget(m_flipX);
-    flips->addWidget(m_flipY);
-    flips->addWidget(m_locked);
-    flips->addStretch(1);
-    basicForm->addRow(trPanel("名称"), m_label);
-    basicForm->addRow(trPanel("种类"), m_kind);
-    basicForm->addRow(trPanel("X"), m_x);
-    basicForm->addRow(trPanel("Y"), m_y);
-    basicForm->addRow(trPanel("宽"), m_width);
-    basicForm->addRow(trPanel("高"), m_height);
-    basicForm->addRow(trPanel("旋转"), m_rotation);
-    basicForm->addRow(QString(), flips);
-    basicForm->addRow(trPanel("电压等级"), m_voltage);
-    basicForm->addRow(QString(), m_handcart);
-
-    QGroupBox *style = new QGroupBox(trPanel("样式"), m_form);
-    QFormLayout *styleForm = new QFormLayout(style);
-    m_lineColor = new QToolButton(style);
-    m_lineWidth = spin(style, 0.0, 20.0, 1);
-    m_lineStyle = new QComboBox(style);
-    m_lineStyle->addItems(QStringList() << trPanel("实线") << trPanel("虚线") << trPanel("点线"));
-    m_filled = new QCheckBox(trPanel("填充"), style);
-    m_fillColor = new QToolButton(style);
-    m_font = new QFontComboBox(style);
-    m_fontSize = new QSpinBox(style);
-    m_fontSize->setRange(0, 200);
-    m_fontSize->setSpecialValueText(trPanel("缺省"));
-    m_bold = new QCheckBox(trPanel("粗体"), style);
-    m_italic = new QCheckBox(trPanel("斜体"), style);
-    m_underline = new QCheckBox(trPanel("下划线"), style);
-    m_align = new QComboBox(style);
-    m_align->addItem(trPanel("左对齐"), int(Qt::AlignLeft | Qt::AlignVCenter));
-    m_align->addItem(trPanel("居中"), int(Qt::AlignCenter));
-    m_align->addItem(trPanel("右对齐"), int(Qt::AlignRight | Qt::AlignVCenter));
-    m_format = new QLineEdit(style);
-    m_format->setPlaceholderText(QStringLiteral("##.####"));
-    m_target = new QComboBox(style);
-    m_image = new QLineEdit(style);
-    QHBoxLayout *fill = new QHBoxLayout;
-    fill->addWidget(m_filled);
-    fill->addWidget(m_fillColor);
-    fill->addStretch(1);
-    QHBoxLayout *fontStyle = new QHBoxLayout;
-    fontStyle->addWidget(m_bold);
-    fontStyle->addWidget(m_italic);
-    fontStyle->addWidget(m_underline);
-    fontStyle->addStretch(1);
-    QPushButton *browse = new QPushButton(trPanel("选择…"), style);
-    QHBoxLayout *image = new QHBoxLayout;
-    image->addWidget(m_image, 1);
-    image->addWidget(browse);
-    styleForm->addRow(trPanel("线色"), m_lineColor);
-    styleForm->addRow(trPanel("线宽"), m_lineWidth);
-    styleForm->addRow(trPanel("线型"), m_lineStyle);
-    styleForm->addRow(QString(), fill);
-    styleForm->addRow(trPanel("字体"), m_font);
-    styleForm->addRow(trPanel("字号"), m_fontSize);
-    styleForm->addRow(QString(), fontStyle);
-    styleForm->addRow(trPanel("文字对齐"), m_align);
-    styleForm->addRow(trPanel("显示格式"), m_format);
-    styleForm->addRow(trPanel("跳转画面"), m_target);
-    styleForm->addRow(trPanel("图片"), image);
-
-    formRoot->addWidget(basic);
-    formRoot->addWidget(buildBindingGroup(m_form));
-    formRoot->addWidget(style);
-    formRoot->addStretch(1);
-
-    QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(gap, gap, gap, gap);
-    root->setSpacing(gap);
-    root->addWidget(m_summary);
-    root->addWidget(scrolled(m_form, this), 1);
-
-    connect(m_label, &QLineEdit::editingFinished, this, [this]() {
-        const QString text = m_label->text();
-        apply(trPanel("修改名称"), [text](CanvasElement &e) { e.label = text; });
-    });
-    const struct {
-        QDoubleSpinBox *box;
-        int field;
-    } spins[] = {{m_x, 0}, {m_y, 1}, {m_width, 2}, {m_height, 3}, {m_voltage, 4}, {m_lineWidth, 5}};
-    for (size_t i = 0; i < sizeof(spins) / sizeof(spins[0]); ++i) {
-        const int field = spins[i].field;
-        connect(spins[i].box, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this,
-                [this, field](double value) {
-                    apply(trPanel("修改属性"), [field, value](CanvasElement &e) {
-                        switch (field) {
-                        case 0: e.x = value; break;
-                        case 1: e.y = value; break;
-                        case 2: e.width = value; break;
-                        case 3: e.height = value; break;
-                        case 4: e.voltageKv = value; break;
-                        default: e.style.lineWidth = value; break;
-                        }
-                    });
-                });
-    }
-    connect(m_rotation, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [this](int index) {
-        apply(trPanel("旋转"), [index](CanvasElement &e) { e.rotation = index * 90; });
-    });
-    const struct {
-        QCheckBox *box;
-        int field;
-    } checks[] = {{m_flipX, 0}, {m_flipY, 1},   {m_locked, 2},   {m_handcart, 3},
-                  {m_filled, 4}, {m_bold, 5}, {m_italic, 6}, {m_underline, 7}};
-    for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); ++i) {
-        const int field = checks[i].field;
-        connect(checks[i].box, &QCheckBox::toggled, this, [this, field](bool on) {
-            apply(trPanel("修改属性"), [field, on](CanvasElement &e) {
-                switch (field) {
-                case 0: e.flipX = on; break;
-                case 1: e.flipY = on; break;
-                case 2: e.locked = on; break;
-                case 3: e.handcart = on; break;
-                case 4: e.style.filled = on; break;
-                case 5: e.style.bold = on; break;
-                case 6: e.style.italic = on; break;
-                default: e.style.underline = on; break;
-                }
-            });
-        });
-    }
-    connect(m_lineStyle, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [this](int index) {
-        apply(trPanel("修改线型"), [index](CanvasElement &e) { e.style.lineStyle = index + 1; });
-    });
-    connect(m_align, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [this](int index) {
-        const int align = m_align->itemData(index).toInt();
-        apply(trPanel("修改对齐"), [align](CanvasElement &e) { e.style.textAlign = align; });
-    });
-    connect(m_font, &QFontComboBox::currentFontChanged, this, [this](const QFont &font) {
-        const QString family = font.family();
-        apply(trPanel("修改字体"), [family](CanvasElement &e) { e.style.fontFamily = family; });
-    });
-    connect(m_fontSize, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this, [this](int size) {
-        apply(trPanel("修改字号"), [size](CanvasElement &e) { e.style.fontPointSize = size; });
-    });
-    connect(m_format, &QLineEdit::editingFinished, this, [this]() {
-        const QString format = m_format->text().trimmed();
-        apply(trPanel("修改显示格式"), [format](CanvasElement &e) { e.style.valueFormat = format; });
-    });
-    connect(m_target, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, [this](int index) {
-        const qint64 target = m_target->itemData(index).toLongLong();
-        apply(trPanel("修改跳转画面"), [target](CanvasElement &e) { e.style.targetPicId = target; });
-    });
-    connect(m_image, &QLineEdit::editingFinished, this, [this]() {
-        const QString path = m_image->text().trimmed();
-        apply(trPanel("修改图片"), [path](CanvasElement &e) { e.style.imagePath = path; });
-    });
-    connect(browse, &QPushButton::clicked, this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(this, trPanel("选择图片"), QString(),
-                                                          trPanel("图片 (*.png *.jpg *.bmp *.svg)"));
-        if (!path.isEmpty()) {
-            m_image->setText(path);
-            apply(trPanel("修改图片"), [path](CanvasElement &e) { e.style.imagePath = path; });
-        }
-    });
-    connect(m_lineColor, &QToolButton::clicked, this, [this]() { chooseColor(false); });
-    connect(m_fillColor, &QToolButton::clicked, this, [this]() { chooseColor(true); });
-}
-
-QString ElementPanel::selectedId() const {
-    const QStringList ids = m_scene->selectedIds();
-    return ids.size() == 1 ? ids.first() : QString();
-}
-
-void ElementPanel::apply(const QString &text, const std::function<void(CanvasElement &)> &change) {
-    const QString id = selectedId();
-    if (m_updating || !m_editable || id.isEmpty()) {
-        return;
-    }
-    m_editor->edit(text, [id, change](CanvasSceneData &d) -> int {
-        CanvasElement *e = findElement(d, id);
-        if (e == nullptr) {
-            return 0;
-        }
-        const CanvasElement before = *e;
-        change(*e);
-        CanvasSceneData probe;
-        probe.elements().append(before);
-        CanvasSceneData after;
-        after.elements().append(*e);
-        return probe.toQtContent() == after.toQtContent() ? 0 : 1;
-    });
-}
-
-void ElementPanel::chooseColor(bool fill) {
-    const QString id = selectedId();
-    if (id.isEmpty() || !m_editable) {
-        return;
-    }
-    const QColor color = QColorDialog::getColor(Qt::white, this, fill ? trPanel("填充色") : trPanel("线色"));
-    if (!color.isValid()) {
-        return;
-    }
-    apply(fill ? trPanel("修改填充色") : trPanel("修改线色"), [fill, color](CanvasElement &e) {
-        if (fill) {
-            e.style.fillColor = color;
-            e.style.filled = true;
-        } else {
-            e.style.lineColor = color;
-        }
-    });
-}
-
-void ElementPanel::setEditable(bool editable) {
-    m_editable = editable;
-    m_form->setEnabled(editable);
-}
-
-void ElementPanel::refresh() {
-    const QStringList ids = m_scene->selectedIds();
-    m_updating = true;
-    if (ids.size() != 1) {
-        m_summary->setText(
-            ids.isEmpty()
-                ? trPanel("在画布上双击一个图元，这里显示它的属性。")
-                : trPanel("选中了 %1 个图元。对齐、分布、组合在「排列」菜单里。").arg(ids.size()));
-        m_form->setVisible(false);
-        m_updating = false;
-        return;
-    }
-    const CanvasSceneData &data = m_scene->document()->sceneData();
-    const CanvasElement *element = nullptr;
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == ids.first()) {
-            element = &data.elements().at(i);
-        }
-    }
-    if (element == nullptr) {
-        m_form->setVisible(false);
-        m_updating = false;
-        return;
-    }
-    m_form->setVisible(true);
-    m_summary->setText(trPanel("图元 %1").arg(element->id));
-    m_label->setText(element->label);
-    const QString shape = shapeKindOf(*element);
-    m_kind->setText(shape.isEmpty() ? QStringLiteral("%1（%2）")
-                                          .arg(symbols::SymbolKindTable::info(
-                                                   static_cast<symbols::SymbolKind>(element->graId)).name)
-                                          .arg(element->graId)
-                                    : trPanel("基本图形 %1").arg(shape));
-    m_x->setValue(element->x);
-    m_y->setValue(element->y);
-    m_width->setValue(element->width);
-    m_height->setValue(element->height);
-    m_rotation->setCurrentIndex((element->rotation / 90) % 4);
-    m_flipX->setChecked(element->flipX);
-    m_flipY->setChecked(element->flipY);
-    m_locked->setChecked(element->locked);
-    m_voltage->setValue(element->voltageKv);
-    m_handcart->setChecked(element->handcart);
-    paintSwatch(m_lineColor, element->style.lineColor);
-    m_lineWidth->setValue(element->style.lineWidth);
-    m_lineStyle->setCurrentIndex(qBound(0, element->style.lineStyle - 1, 2));
-    m_filled->setChecked(element->style.filled);
-    paintSwatch(m_fillColor, element->style.fillColor);
-    if (!element->style.fontFamily.isEmpty()) {
-        m_font->setCurrentFont(QFont(element->style.fontFamily));
-    }
-    m_fontSize->setValue(element->style.fontPointSize);
-    m_bold->setChecked(element->style.bold);
-    m_italic->setChecked(element->style.italic);
-    m_underline->setChecked(element->style.underline);
-    m_align->setCurrentIndex(qMax(0, m_align->findData(element->style.textAlign)));
-    m_format->setText(element->style.valueFormat);
-    m_target->clear();
-    m_target->addItem(trPanel("不跳转"), qint64(0));
-    const QList<PictureEntry> pictures = PictureRepository::of(m_context)->pictures();
-    for (int i = 0; i < pictures.size(); ++i) {
-        m_target->addItem(pictures.at(i).name, pictures.at(i).picId);
-    }
-    m_target->setCurrentIndex(qMax(0, m_target->findData(element->style.targetPicId)));
-    m_image->setText(element->style.imagePath);
-    describeBinding(element->id);
-    m_updating = false;
-}
 
 LayerPanel::LayerPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     : QWidget(parent), m_editor(editor), m_scene(scene), m_updating(false), m_table(new QTableWidget(this)) {
@@ -577,7 +178,7 @@ void LayerPanel::setEditable(bool editable) {
 }
 
 PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
-    : QWidget(parent), m_editor(editor), m_scene(scene), m_updating(false) {
+    : QWidget(parent), m_editor(editor), m_scene(scene) {
     const int gap = arp::ui::Metrics::gap();
     m_width = spin(this, 0.0, 100000.0, 0);
     m_height = spin(this, 0.0, 100000.0, 0);
@@ -595,51 +196,89 @@ PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QW
     form->addRow(trPanel("网格间距"), m_grid);
     form->addRow(QString(), m_gridVisible);
     form->addRow(QString(), m_snap);
-    connect(m_width, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this,
-            [this](double v) { apply([v](CanvasPictureProps &p) { p.width = v; }); });
-    connect(m_height, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this,
-            [this](double v) { apply([v](CanvasPictureProps &p) { p.height = v; }); });
-    connect(m_grid, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged), this,
-            [this](double v) { apply([v](CanvasPictureProps &p) { p.gridStep = v; }); });
-    connect(m_gridVisible, &QCheckBox::toggled, this,
-            [this](bool on) { apply([on](CanvasPictureProps &p) { p.gridVisible = on; }); });
-    connect(m_snap, &QCheckBox::toggled, this,
-            [this](bool on) { apply([on](CanvasPictureProps &p) { p.snapToGrid = on; }); });
+    m_width->setObjectName(QStringLiteral("picture.width"));
+    m_height->setObjectName(QStringLiteral("picture.height"));
+    m_grid->setObjectName(QStringLiteral("picture.grid"));
     connect(m_background, &QToolButton::clicked, this, [this]() {
         const QColor color = QColorDialog::getColor(Qt::black, this, trPanel("背景色"));
         if (color.isValid()) {
-            apply([color](CanvasPictureProps &p) { p.background = color; });
+            m_props.background = color;
+            paintSwatch(m_background, color);
         }
     });
     refresh();
 }
 
-void PicturePropsPanel::apply(const std::function<void(CanvasPictureProps &)> &change) {
-    if (m_updating) {
-        return;
+void PicturePropsPanel::collect() {
+    m_props.width = m_width->value();
+    m_props.height = m_height->value();
+    m_props.gridStep = m_grid->value();
+    m_props.gridVisible = m_gridVisible->isChecked();
+    m_props.snapToGrid = m_snap->isChecked();
+}
+
+bool PicturePropsPanel::commit() {
+    if (!isEnabled()) {
+        return false;
     }
-    m_editor->edit(trPanel("画面属性"), [change](CanvasSceneData &d) -> int {
+    collect();
+    const CanvasPictureProps props = m_props;
+    return m_editor->edit(trPanel("修改画面属性"), [props](CanvasSceneData &d) -> int {
         const CanvasPictureProps before = d.props();
-        change(d.props());
-        const CanvasPictureProps &after = d.props();
-        return before.width != after.width || before.height != after.height ||
-                       before.background != after.background || before.gridStep != after.gridStep ||
-                       before.gridVisible != after.gridVisible || before.snapToGrid != after.snapToGrid
+        d.props() = props;
+        return before.width != props.width || before.height != props.height ||
+                       before.background != props.background || before.gridStep != props.gridStep ||
+                       before.gridVisible != props.gridVisible ||
+                       before.snapToGrid != props.snapToGrid
                    ? 1
                    : 0;
     });
 }
 
 void PicturePropsPanel::refresh() {
-    m_updating = true;
-    const CanvasPictureProps &props = m_scene->document()->sceneData().props();
-    m_width->setValue(props.width);
-    m_height->setValue(props.height);
-    paintSwatch(m_background, props.background);
-    m_grid->setValue(props.gridStep);
-    m_gridVisible->setChecked(props.gridVisible);
-    m_snap->setChecked(props.snapToGrid);
-    m_updating = false;
+    m_props = m_scene->document()->sceneData().props();
+    m_width->setValue(m_props.width);
+    m_height->setValue(m_props.height);
+    paintSwatch(m_background, m_props.background);
+    m_grid->setValue(m_props.gridStep);
+    m_gridVisible->setChecked(m_props.gridVisible);
+    m_snap->setChecked(m_props.snapToGrid);
+}
+
+PicturePropsDialog::PicturePropsDialog(SceneEditor *editor, EditorScene *scene, QWidget *parent)
+    : QDialog(parent), m_panel(new PicturePropsPanel(editor, scene, this)), m_apply(nullptr) {
+    setObjectName(QStringLiteral("picture.propsDialog"));
+    setWindowTitle(trPanel("画面属性"));
+    // 模态：开着时不能动画布（用户 2026-11-13 要求）。
+    setWindowModality(Qt::WindowModal);
+    QDialogButtonBox *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::Apply, this);
+    buttons->button(QDialogButtonBox::Ok)->setText(trPanel("确定"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trPanel("取消"));
+    m_apply = buttons->button(QDialogButtonBox::Apply);
+    m_apply->setText(trPanel("应用"));
+    m_apply->setObjectName(QStringLiteral("picture.propsApply"));
+    const int gap = arp::ui::Metrics::gap();
+    QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    root->setSpacing(gap * 2);
+    root->addWidget(m_panel, 1);
+    root->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, this, [this]() {
+        m_panel->commit();
+        accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(m_apply, &QPushButton::clicked, this, [this]() { m_panel->commit(); });
+}
+
+PicturePropsPanel *PicturePropsDialog::panel() const { return m_panel; }
+
+void PicturePropsDialog::present(bool editable) {
+    m_panel->refresh();
+    m_panel->setEditable(editable);
+    m_apply->setEnabled(editable);
+    open();
 }
 
 void PicturePropsPanel::setEditable(bool editable) {

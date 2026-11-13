@@ -11,6 +11,7 @@
 #include "arp/ui/tool_bar.h"
 #include "editor_scene.h"
 #include "editor_view.h"
+#include "element_dialog.h"
 #include "panel_dialog.h"
 #include "picture_panels.h"
 #include "arp/canvas/picture_repository.h"
@@ -143,24 +144,16 @@ PicturePage::~PicturePage() {
     disconnect(m_scene, nullptr, this, nullptr);
     disconnect(m_editor->undoStack(), nullptr, this, nullptr);
     disconnect(m_editor, nullptr, this, nullptr);
-    delete m_elementDialog;
+    delete m_elementDialog.data();
     delete m_layerDialog;
     delete m_propsDialog;
     delete m_previewDialog;
     delete m_catalog;
 }
 
-/* 画面页不占右侧属性栏，四块属性各放进一个弹出窗。 */
+/* 画面页不占右侧属性栏：画面属性、图层、运行预览各是一个弹出窗，图元属性窗双击时现建。 */
 void PicturePage::buildPanels() {
-    m_elementPanel = new ElementPanel(m_editor, m_scene, m_catalog, m_context, nullptr);
-    m_elementDialog = new PanelDialog(m_elementPanel, 64, 40, this);
-    m_elementDialog->setObjectName(QStringLiteral("picture.elementDialog"));
-    setElementDialogTitle(QString());
-
-    m_propsPanel = new PicturePropsPanel(m_editor, m_scene, nullptr);
-    m_propsDialog = new PanelDialog(m_propsPanel, 48, 16, this);
-    m_propsDialog->setObjectName(QStringLiteral("picture.propsDialog"));
-    m_propsDialog->setWindowTitle(trPage("画面属性"));
+    m_propsDialog = new PicturePropsDialog(m_editor, m_scene, this);
 
     m_layerPanel = new LayerPanel(m_editor, m_scene, nullptr);
     m_layerDialog = new PanelDialog(m_layerPanel, 48, 24, this);
@@ -173,14 +166,8 @@ void PicturePage::buildPanels() {
     m_previewDialog->setWindowTitle(trPage("运行预览"));
 }
 
-void PicturePage::setElementDialogTitle(const QString &caption) {
-    m_elementDialog->setWindowTitle(caption.isEmpty() ? trPage("图元属性")
-                                                      : trPage("图元属性 - %1").arg(caption));
-}
-
 void PicturePage::showPictureProperties() {
-    m_propsPanel->refresh();
-    m_propsDialog->present();
+    m_propsDialog->present(isEditable() && !m_previewPanel->isActive());
 }
 
 void PicturePage::showLayers() {
@@ -188,29 +175,25 @@ void PicturePage::showLayers() {
     m_layerDialog->present();
 }
 
-QString PicturePage::elementCaption(const QString &elementId) const {
-    const QList<CanvasElement> &elements = m_document.sceneData().elements();
-    for (int i = 0; i < elements.size(); ++i) {
-        if (elements.at(i).id == elementId) {
-            return elements.at(i).label.isEmpty() ? elementId : elements.at(i).label;
-        }
-    }
-    return QString();
-}
-
 QRectF PicturePage::elementRect(const QString &elementId) const {
     return m_scene->elementRect(elementId);
 }
 
+/* 每次双击现建一个属性窗（种类不同，页签和分组不同），模态打开，关掉就删。 */
 bool PicturePage::showElementProperties(const QString &elementId) {
-    const QString caption = elementCaption(elementId);
-    if (caption.isEmpty()) {
+    bool found = false;
+    for (int i = 0; i < m_document.sceneData().elements().size() && !found; ++i) {
+        found = m_document.sceneData().elements().at(i).id == elementId;
+    }
+    if (!found) {
         return false;
     }
     m_scene->selectIds(QStringList() << elementId);
-    m_elementPanel->refresh();
-    setElementDialogTitle(caption);
-    m_elementDialog->present();
+    delete m_elementDialog.data();
+    m_elementDialog = new ElementDialog(m_editor, m_scene, m_catalog, m_context, elementId,
+                                        isEditable() && !m_previewPanel->isActive(), this);
+    m_elementDialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    m_elementDialog->open();
     return true;
 }
 
@@ -537,7 +520,8 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
     } else if (shape == QLatin1String("button")) {
         element.label = trPage("按钮");
     } else if (shape == QLatin1String("analog")) {
-        element.style.valueFormat = QStringLiteral("##.##");
+        element.style.valueFormat = QStringLiteral("d+.dd");
+        element.style.textAlign = Qt::AlignRight | Qt::AlignVCenter;
     }
     const QString id = m_editor->addElement(element);
     if (!id.isEmpty()) {
@@ -743,9 +727,7 @@ void PicturePage::setEditable(bool editable) {
     ConfigPage::setEditable(editable);
     const bool live = editable && !m_previewPanel->isActive();
     m_scene->setEditable(live);
-    m_elementPanel->setEditable(live);
     m_layerPanel->setEditable(live);
-    m_propsPanel->setEditable(live);
     for (int i = 0; i < m_editActions.size(); ++i) {
         m_editActions.at(i)->setEnabled(live);
     }
@@ -775,18 +757,12 @@ void PicturePage::onEditorChanged() {
     if (!m_previewPanel->isActive()) {
         m_scene->rebuild();
     }
-    m_elementPanel->refresh();
     m_layerPanel->refresh();
-    m_propsPanel->refresh();
     emit editStateChanged();
     emit statusHintChanged();
 }
 
-/* 属性窗开着时跟着选中的图元走。 */
 void PicturePage::onSelectionChanged() {
-    m_elementPanel->refresh();
-    const QStringList ids = m_scene->selectedIds();
-    setElementDialogTitle(ids.size() == 1 ? elementCaption(ids.first()) : QString());
     emit editStateChanged();
     emit statusHintChanged();
 }

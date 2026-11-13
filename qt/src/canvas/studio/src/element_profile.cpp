@@ -1,0 +1,232 @@
+#include "element_profile.h"
+
+#include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_kind_info.h"
+
+#include <QCoreApplication>
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+QString trProfile(const char *text) {
+    return QCoreApplication::translate("arp::canvas::ElementProfile", text);
+}
+
+bool isSwitch(qint64 graId) {
+    return graId == symbols::SymbolKindBreaker || graId == symbols::SymbolKindDisconnector ||
+           graId == symbols::SymbolKindEarthingSwitch;
+}
+
+bool isTransformer(qint64 graId) {
+    return graId == symbols::SymbolKindTransformer2 || graId == symbols::SymbolKindTransformer3 ||
+           graId == symbols::SymbolKindBoxTransformer ||
+           graId == symbols::SymbolKindStationTransformer ||
+           graId == symbols::SymbolKindOltcTransformer;
+}
+
+bool isEquipment(qint64 graId) {
+    const symbols::SymbolKindInfo info =
+        symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId));
+    return info.kind != symbols::SymbolKindNone &&
+           (info.grpId == symbols::kGrpPrimary || info.grpId == symbols::kGrpNewEnergy);
+}
+
+/* 二次和状态类图元：名称、图形、一个关联、隐藏关联。 */
+ElementProfile secondary(const QString &key, const QString &title,
+                         const QList<PropertyTab> &decisions, const QString &linkTitle,
+                         const QList<PointTableKind> &kinds, bool buttons) {
+    ElementProfile profile;
+    profile.key = key;
+    profile.title = title;
+    profile.tabs << PropertyTab::Basic << decisions;
+    profile.groups << PropertyGroup::Naming << PropertyGroup::Graphic << PropertyGroup::Link
+                   << PropertyGroup::HideLink;
+    profile.linkTitle = linkTitle;
+    profile.linkPath = LinkPath::SiteUnitBaySignal;
+    profile.linkKinds = kinds;
+    profile.graphicButtons = buttons;
+    return profile;
+}
+
+/* 基本图形（@shape:）的属性窗。 */
+ElementProfile shapeProfile(const QString &shape) {
+    ElementProfile profile;
+    profile.key = shape;
+    profile.tabs << PropertyTab::Basic;
+    profile.graphicButtons = false;
+    if (shape == QLatin1String("analog")) {
+        profile.key = QStringLiteral("analog");
+        profile.title = trProfile("数值量");
+        profile.tabs << PropertyTab::DisplayDecision << PropertyTab::BackgroundDecision;
+        profile.groups << PropertyGroup::Value << PropertyGroup::Graphic << PropertyGroup::Link
+                       << PropertyGroup::HideLink;
+        profile.linkTitle = trProfile("数据关联");
+        profile.linkPath = LinkPath::SiteUnitBaySignal;
+        profile.linkKinds << PointTableKind::RtAnalog;
+        profile.graphicButtons = true;
+        return profile;
+    }
+    if (shape == QLatin1String("text")) {
+        profile.title = trProfile("文字");
+        profile.groups << PropertyGroup::Text << PropertyGroup::Graphic << PropertyGroup::HideLink;
+        profile.graphicButtons = true;
+        return profile;
+    }
+    if (shape == QLatin1String("button")) {
+        profile.title = trProfile("画面跳转按钮");
+        profile.groups << PropertyGroup::Jump << PropertyGroup::Graphic << PropertyGroup::HideLink;
+        profile.graphicButtons = true;
+        return profile;
+    }
+    if (shape == QLatin1String("image")) {
+        profile.title = trProfile("图片");
+        profile.groups << PropertyGroup::Image << PropertyGroup::Graphic << PropertyGroup::HideLink;
+        return profile;
+    }
+    const struct {
+        const char *shape;
+        const char *title;
+    } titles[] = {{"line", "直线"},          {"polyline", "折线"}, {"rect", "矩形"},
+                  {"roundrect", "圆角矩形"}, {"ellipse", "椭圆"},  {"arc", "圆弧"},
+                  {"polygon", "多边形"}};
+    profile.title = trProfile("图形");
+    for (size_t i = 0; i < sizeof(titles) / sizeof(titles[0]); ++i) {
+        if (shape == QLatin1String(titles[i].shape)) {
+            profile.title = trProfile(titles[i].title);
+        }
+    }
+    profile.tabs << PropertyTab::ColorDecision;
+    profile.groups << PropertyGroup::Stroke << PropertyGroup::Graphic << PropertyGroup::HideLink;
+    return profile;
+}
+
+}  // namespace
+
+ElementProfile elementProfile(const CanvasElement &element) {
+    const QString shape = shapeKindOf(element);
+    if (!shape.isEmpty()) {
+        return shapeProfile(shape);
+    }
+    const qint64 graId = element.graId;
+    const QList<PointTableKind> digital = QList<PointTableKind>() << PointTableKind::RtDigital;
+    if (isEquipment(graId)) {
+        // 照 NS3000「设备」属性窗的截图：四个页签，基本属性页四组。
+        ElementProfile profile;
+        profile.key = QStringLiteral("device");
+        profile.title = trProfile("设备");
+        profile.tabs << PropertyTab::Basic << PropertyTab::SymbolDecision
+                     << PropertyTab::ColorDecision << PropertyTab::BackgroundDecision;
+        profile.groups << PropertyGroup::Device << PropertyGroup::Graphic << PropertyGroup::Link
+                       << PropertyGroup::HideLink;
+        profile.linkTitle = trProfile("设备关联");
+        profile.linkPath = LinkPath::SiteBaySignal;
+        profile.switchKind = isSwitch(graId);
+        profile.transformer = isTransformer(graId);
+        profile.handcart = graId == symbols::SymbolKindBreaker;
+        profile.linkKinds = profile.switchKind ? digital
+                                               : QList<PointTableKind>()
+                                                     << PointTableKind::RtDigital
+                                                     << PointTableKind::RtAnalog;
+        return profile;
+    }
+    switch (graId) {
+        case symbols::SymbolKindAnalogDisplay:
+            return shapeProfile(QStringLiteral("analog"));
+        case symbols::SymbolKindSignalLamp:
+            return secondary(QStringLiteral("lamp"), trProfile("信号灯"),
+                             QList<PropertyTab>()
+                                 << PropertyTab::ColorDecision << PropertyTab::BackgroundDecision,
+                             trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindAnnunciatorPanel:
+            return secondary(QStringLiteral("annunciator"), trProfile("光字牌"),
+                             QList<PropertyTab>()
+                                 << PropertyTab::ColorDecision << PropertyTab::BackgroundDecision,
+                             trProfile("信号关联"), digital, true);
+        case symbols::SymbolKindSoftStrap:
+            return secondary(QStringLiteral("softStrap"), trProfile("软压板"),
+                             QList<PropertyTab>()
+                                 << PropertyTab::SymbolDecision << PropertyTab::BackgroundDecision,
+                             trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindHardStrap:
+            return secondary(QStringLiteral("hardStrap"), trProfile("硬压板"),
+                             QList<PropertyTab>()
+                                 << PropertyTab::SymbolDecision << PropertyTab::BackgroundDecision,
+                             trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindRemoteLocal:
+            return secondary(QStringLiteral("remoteLocal"), trProfile("远方就地"),
+                             QList<PropertyTab>() << PropertyTab::SymbolDecision,
+                             trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindNetStatus:
+            // 节点状态、装置状态不在四遥点表里，「数据库链接」不能选，从「信号」页签拖上来。
+            return secondary(QStringLiteral("netStatus"), trProfile("网络状态"),
+                             QList<PropertyTab>() << PropertyTab::ColorDecision,
+                             trProfile("状态关联"), QList<PointTableKind>(), false);
+        case symbols::SymbolKindRemoteControl:
+            return secondary(QStringLiteral("control"), trProfile("遥控"), QList<PropertyTab>(),
+                             trProfile("控制关联"),
+                             QList<PointTableKind>() << PointTableKind::RtControl, true);
+        case symbols::SymbolKindSetpoint:
+            return secondary(QStringLiteral("setpoint"), trProfile("遥调"), QList<PropertyTab>(),
+                             trProfile("设定关联"),
+                             QList<PointTableKind>()
+                                 << PointTableKind::RtControl << PointTableKind::ArpSet,
+                             true);
+        case symbols::SymbolKindRealtimeCurve:
+            return secondary(QStringLiteral("realtimeCurve"), trProfile("实时曲线"),
+                             QList<PropertyTab>(), trProfile("曲线关联"),
+                             QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+        case symbols::SymbolKindHistCurve:
+            return secondary(QStringLiteral("historyCurve"), trProfile("历史曲线"),
+                             QList<PropertyTab>(), trProfile("曲线关联"),
+                             QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+        case symbols::SymbolKindStatChart:
+            return secondary(QStringLiteral("statChart"), trProfile("统计图"), QList<PropertyTab>(),
+                             trProfile("曲线关联"),
+                             QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+        default:
+            break;
+    }
+    ElementProfile profile;
+    profile.key = QStringLiteral("element");
+    profile.title = trProfile("图元");
+    profile.tabs << PropertyTab::Basic;
+    profile.groups << PropertyGroup::Naming << PropertyGroup::Graphic << PropertyGroup::HideLink;
+    return profile;
+}
+
+QString propertyTabTitle(PropertyTab tab) {
+    switch (tab) {
+        case PropertyTab::Basic:
+            return trProfile("基本属性");
+        case PropertyTab::SymbolDecision:
+            return trProfile("图符决策");
+        case PropertyTab::ColorDecision:
+            return trProfile("颜色决策");
+        case PropertyTab::BackgroundDecision:
+            return trProfile("背景决策");
+        case PropertyTab::DisplayDecision:
+            return trProfile("显示决策");
+    }
+    return QString();
+}
+
+QString propertyTabKey(PropertyTab tab) {
+    switch (tab) {
+        case PropertyTab::Basic:
+            return QStringLiteral("basic");
+        case PropertyTab::SymbolDecision:
+            return QStringLiteral("symbol");
+        case PropertyTab::ColorDecision:
+            return QStringLiteral("color");
+        case PropertyTab::BackgroundDecision:
+            return QStringLiteral("background");
+        case PropertyTab::DisplayDecision:
+            return QStringLiteral("display");
+    }
+    return QString();
+}
+
+}  // namespace canvas
+}  // namespace arp

@@ -251,6 +251,91 @@ void checkRemark()
     expect(old.at(1).fillColor == QColor(255, 0, 0) && old.at(1).blink, "版本 1 的状态 1 照旧可读");
     expect(old.at(2).blink && !old.at(2).fillColor.isValid(), "版本 1 缺的状态 2 补为闪烁");
     expect(old.at(3).fillColor.isValid() && old.at(3).visible, "版本 1 缺的状态 3 补为灰色");
+    // 颜色决策的图形颜色：只在设了时写出「s=」，往返不丢；没设的状态编码不变。
+    states[0].strokeColor = QColor(0, 160, 255);
+    const QString withStroke = DecisionPolicyCodec::encodeRemarkV2(states);
+    const QList<DecisionStateEffect> stroked = DecisionPolicyCodec::decodeRemarkV2(withStroke);
+    expect(withStroke.contains(QStringLiteral(",s=00a0ff")) &&
+               stroked.at(0).strokeColor == QColor(0, 160, 255) &&
+               !stroked.at(1).strokeColor.isValid(),
+           "图形颜色往返");
+    expect(!v2.contains(QStringLiteral("s=")), "没设图形颜色时编码与原来一样");
+    const DisplayState lit =
+        decideIndicator(QStringLiteral("lamp"), Credibility::Normal, 0, stroked);
+    expect(lit.strokeColor == QColor(0, 160, 255), "非开关类的显示状态带图形颜色");
+}
+
+/* 数值量的显示格式：d+.dd、前后缀、正负号、不显示数值；运行时的遥测文字按图元上的格式拼。 */
+void checkAnalogText() {
+    AnalogTextFormat format;
+    format.format = QStringLiteral("d+.dd");
+    expect(formatAnalogText(12.345, format) == QStringLiteral("12.35"),
+           "d+.dd 把 12.345 显示成 12.35");
+    expect(formatAnalogText(-12.345, format) == QStringLiteral("-12.35"), "负数带「-」");
+    format.showMinus = false;
+    expect(formatAnalogText(-12.345, format) == QStringLiteral("12.35"), "不显示「-」时显示绝对值");
+    format.showPlus = true;
+    expect(formatAnalogText(3.0, format) == QStringLiteral("+3.00"), "显示「+」时正数带「+」");
+    expect(formatAnalogText(-0.001, format) == QStringLiteral("0.00"), "舍入成 0 的不带符号");
+    format.prefix = QStringLiteral("P=");
+    format.suffix = QStringLiteral("MW");
+    format.showPlus = false;
+    expect(formatAnalogText(1.5, format) == QStringLiteral("P=1.50MW"), "前缀、后缀");
+    format.showValue = false;
+    expect(formatAnalogText(1.5, format) == QStringLiteral("P=MW"), "不显示数值时只有前后缀");
+    AnalogTextFormat padded;
+    padded.format = QStringLiteral("ddd.d");
+    expect(formatAnalogText(7.25, padded) == QStringLiteral("007.3"), "ddd.d 整数位补足三位");
+    padded.format = QStringLiteral("##.##");
+    expect(formatAnalogText(7.256, padded) == QStringLiteral("07.26"), "旧写法 ##.## 照读");
+    expect(!analogFormatValid(QStringLiteral("x.yy")) &&
+               analogFormatDecimals(QStringLiteral("d+.ddd")) == 3,
+           "格式校验与小数位");
+
+    TelemetryReading reading;
+    reading.hasValue = true;
+    reading.value = 12.345;
+    reading.textFormat.format = QStringLiteral("d+.dd");
+    reading.textFormat.suffix = QStringLiteral("kV");
+    expect(decideTelemetry(reading).text == QStringLiteral("12.35kV"),
+           "运行时遥测文字按图元上的格式");
+    TelemetryReading plain;
+    plain.hasValue = true;
+    plain.value = 1.0;
+    expect(decideTelemetry(plain).text == QStringLiteral("1.00"), "没配格式时仍是两位小数");
+}
+
+/* 隐藏关联：遥信为 1 时图元不显示，为 0 时照常；画面里改过的策略在库里没有时用画面里的副本。 */
+void checkHideLink() {
+    CanvasSceneData scene;
+    CanvasElement lamp;
+    lamp.id = QStringLiteral("lamp");
+    lamp.graId = 4002;
+    lamp.hideLink.tableKind = PointTableKind::RtDigital;
+    lamp.hideLink.signalId = 2002;
+    QList<DecisionStateEffect> states;
+    for (int i = 0; i < 4; ++i) states.append(DecisionStateEffect());
+    states[1].fillColor = QColor(10, 20, 30);
+    lamp.decision.signalKind = PointTableKind::RtDigital;
+    lamp.decision.signalId = 2001;
+    lamp.decision.POLID = 77;
+    lamp.decision.remark = DecisionPolicyCodec::encodeRemarkV2(states);
+    scene.elements().append(lamp);
+    const QList<ElementBinding> bindings = compileBindings(scene, RuntimeCatalog());
+    expect(bindings.size() == 1 && bindings.first().hidePointId == 2002, "隐藏关联编进绑定表");
+    expect(bindings.first().states.at(1).fillColor == QColor(10, 20, 30),
+           "库里没有的策略用画面里的副本");
+    StubSource source;
+    source.setDigital(2001, 1.0, 0, 5000);
+    source.setDigital(2002, 0.0, 0, 5000);
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(bindings);
+    refresher.refreshAt(5000);
+    expect(refresher.stateOf(QStringLiteral("lamp")).visible, "隐藏关联为 0 时显示");
+    source.setDigital(2002, 1.0, 0, 6000);
+    refresher.refreshAt(6000);
+    expect(!refresher.stateOf(QStringLiteral("lamp")).visible, "隐藏关联为 1 时不显示");
 }
 
 void checkRefresherMemory()
@@ -533,6 +618,8 @@ int main(int argc, char **argv)
     checkTelemetryTable();
     checkCredibility();
     checkRemark();
+    checkAnalogText();
+    checkHideLink();
     checkRefresherMemory();
     checkPerformance();
     checkScenePerformance();

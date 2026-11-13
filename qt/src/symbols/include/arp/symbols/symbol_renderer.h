@@ -3,6 +3,7 @@
 
 #include "arp/symbols/symbol_kind.h"
 
+#include <QColor>
 #include <QRectF>
 #include <QString>
 
@@ -26,6 +27,8 @@ struct SymbolLook
     double lowVoltageKv;
     // 手车开关：断路器上下各画一个开口向外的尖角触头。只对断路器生效。
     bool handcart;
+    // 图形颜色：有效时盖过电压色和墨色（显示策略的颜色决策）。开关类不用它，红合绿分不变。
+    QColor inkOverride;
     // 挂牌：在图形右上角叠标志牌，不改图形颜色（docs/ui/sld-runtime.md 第 3 节）。
     // 与开关位置同时显示；SymbolState::Maintenance 也画同一块牌，用于没有位置信息的场合。
     bool tagged;

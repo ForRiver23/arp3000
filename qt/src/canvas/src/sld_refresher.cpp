@@ -80,6 +80,9 @@ void SldRefresher::collectIds()
         } else if (b.kind == RuntimeKind::Telemetry && b.analogPointId > 0) {
             analog.insert(b.analogPointId);
         }
+        if (b.hidePointId > 0) {
+            digital.insert(b.hidePointId);
+        }
     }
     m_digitalIds = digital.toList();
     m_analogIds = analog.toList();
@@ -246,9 +249,23 @@ void SldRefresher::onReattach()
     }
 }
 
+/* 隐藏关联的遥信为 1（合）时图元不显示，其余照决策结果；读不到这个点时照常显示。 */
 DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connected,
-                                     qint64 nowMs) const
-{
+                                     qint64 nowMs) const {
+    DisplayState state = decideBound(binding, connected, nowMs);
+    if (binding.hidePointId > 0) {
+        arp::realtime::LivePoint hide;
+        bool present = false;
+        if (digitalPoint(binding.hidePointId, &hide, &present) && present && hide.value > 0.5) {
+            state.elementId = binding.elementId;
+            state.visible = false;
+        }
+    }
+    return state;
+}
+
+DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected,
+                                       qint64 nowMs) const {
     DisplayState state;
     state.elementId = binding.elementId;
     if (binding.kind == RuntimeKind::Switch) {
@@ -314,6 +331,7 @@ DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connect
             && point.value < binding.limits.bottom;
         /* ALARMFLASHFLAG 不在断面结构里，待接入后再传入；现在越限不闪。 */
         reading.flashFlag = false;
+        reading.textFormat = binding.textFormat;
         const TelemetryDisplay display = decideTelemetry(reading);
         state.credibility = reading.credibility;
         state.text = display.text;

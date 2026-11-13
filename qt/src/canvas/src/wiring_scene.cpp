@@ -381,6 +381,17 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     symbols::SymbolLook look = look_;
     look.onDark = true;
     look.tagged = look_.tagged || (hasDisplay_ && display_.tagged);
+    // 显示策略的背景决策（底色）和颜色决策（图形颜色）；灰色（不可信）时不用，开关类的颜色不由策略定。
+    const bool policyColors =
+        hasDisplay_ && !display_.grey && display_.credibility == Credibility::Normal;
+    if (policyColors && display_.fillColor.isValid()) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(display_.fillColor);
+        painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
+    }
+    if (policyColors && display_.strokeColor.isValid() && info_.stateCount < 3) {
+        look.inkOverride = display_.strokeColor;
+    }
     symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), shownState(), body, look);
 
     QFont font = painter->font();
@@ -581,6 +592,7 @@ void WiringScene::rebuildFromDocument()
         look.lowVoltageKv = element.lowVoltageKv;
         look.handcart = element.handcart;
         node->setLook(look, element.length);
+        node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
         node->setRuntime(runtimeLook_);
         node->setToolTip(toolTipFor(element));
         addItem(node);
