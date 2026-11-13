@@ -2,18 +2,14 @@
 
 Qt 5 Widgets report editor and runner. Persistence uses existing `REPORTMODEL`, `REPORTINFO`, `REPORTINFOU`, `REPORTFILEINFO`, `REPORTFILEINFOU`, `CELLINFO`, `CELLINFOU`, `RPTTIMECELL`, `RPTTIMECELLU`, `WEBREPORT` only (no `para_*` tables). Database I/O is injected through `operate/db`; password is read only from environment variable `ARP_DB_PASSWORD`.
 
-## Build
+## 目录
 
-Standalone:
+- `include/arp/report/`：对外头文件，别的模块用 `#include "arp/report/xxx.h"`。
+- `src/`：实现。`demo/`：演示程序 `arp_report_demo`，只在 `ARP_BUILD_DEMOS` 下编。
 
-```bash
-cd qt/src/report
-cmake -S . -B build
-cmake --build build
-./build/arp_report_demo
-```
+## 构建
 
-Top-level `qt/CMakeLists.txt` may add this directory when present.
+从 `qt/` 顶层配置，目标 `arp_report`（库）、`arp_report_demo`（演示，需 `-DARP_BUILD_DEMOS=ON`）。
 
 ## Modes
 
