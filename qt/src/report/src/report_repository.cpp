@@ -351,8 +351,8 @@ bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QSt
 
     QStringList notes;
     if (metaRows.size() > 1) {
-        notes.append(QObject::tr("%1 里报表 %2 有 %3 行，用第一行。")
-                         .arg(metaTable(legacy)).arg(reportId).arg(metaRows.size()));
+        notes.append(
+            QObject::tr("报表 %1 有 %2 行，用第一行。").arg(reportId).arg(metaRows.size()));
     }
     document->clear();
     const DbRow &metaRow = metaRows.first();
@@ -381,8 +381,10 @@ bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QSt
         const int row = static_cast<int>(dbInteger(cellRows.at(i).at(3)));
         const int col = static_cast<int>(dbInteger(cellRows.at(i).at(2)));
         if (!document->contains(row, col)) {
-            notes.append(QObject::tr("跳过坐标越界的单元格：CELLID %1，第 %2 行第 %3 列。")
-                             .arg(dbInteger(cellRows.at(i).at(0))).arg(row).arg(col));
+            notes.append(QObject::tr("跳过坐标越界的单元格：编号 %1，第 %2 行第 %3 列。")
+                             .arg(dbInteger(cellRows.at(i).at(0)))
+                             .arg(row)
+                             .arg(col));
             continue;
         }
         ReportCell &cell = document->cellAt(row, col);
@@ -396,7 +398,7 @@ bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QSt
         const int row = static_cast<int>(dbInteger(timeRows.at(i).at(2)));
         const int col = static_cast<int>(dbInteger(timeRows.at(i).at(3)));
         if (!document->contains(row, col)) {
-            notes.append(QObject::tr("跳过坐标越界的时间单元格：TIMECELLID %1。")
+            notes.append(QObject::tr("跳过坐标越界的时间单元格：编号 %1。")
                              .arg(dbInteger(timeRows.at(i).at(0))));
             continue;
         }
@@ -415,7 +417,7 @@ bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QSt
         cell.timeCellId = legacy ? 0 : dbInteger(timeRows.at(i).at(0));
     }
     if (legacy) {
-        notes.append(QObject::tr("报表 %1 来自旧表 REPORTINFO，保存时写进 REPORTINFOU。").arg(reportId));
+        notes.append(QObject::tr("报表 %1 来自旧版，保存时按新格式写入。").arg(reportId));
     }
     if (warnings != nullptr) {
         *warnings = notes;
@@ -430,7 +432,7 @@ QStringList ReportRepository::validate(const ReportDocument &document)
     if (name.isEmpty()) {
         problems.append(QObject::tr("报表名称不能为空。"));
     } else if (document.meta().REPORTNAME.toUtf8().size() > kReportNameBytes) {
-        problems.append(QObject::tr("报表名称超过 REPORTINFOU.REPORTNAME 的 %1 字节。").arg(kReportNameBytes));
+        problems.append(QObject::tr("报表名称超过 %1 字节。").arg(kReportNameBytes));
     }
     for (int row = 0; row < document.rowCount(); ++row) {
         for (int col = 0; col < document.colCount(); ++col) {
@@ -440,8 +442,10 @@ QStringList ReportRepository::validate(const ReportDocument &document)
             }
             const int length = cellComment(cell).size();
             if (length > kCommentChars) {
-                problems.append(QObject::tr("单元格 %1 的内容有 %2 个字符，超过 CELLINFOU.COMMENT1 的 %3 个字符。")
-                                    .arg(cell.cellKey()).arg(length).arg(kCommentChars));
+                problems.append(QObject::tr("单元格 %1 的内容有 %2 个字符，超过 %3 个字符。")
+                                    .arg(cell.cellKey())
+                                    .arg(length)
+                                    .arg(kCommentChars));
             }
             if (cell.signalName.size() > kNameChars || cell.bayName.size() > kNameChars
                 || cell.equipName.size() > kNameChars) {
