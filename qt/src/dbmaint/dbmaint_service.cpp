@@ -481,7 +481,7 @@ bool runImport(Session *session,
                QString *errorMessage)
 {
     if (hooks == 0) {
-        return setError(errorMessage, trLine("没有导入回调"));
+        return setError(errorMessage, trLine("导入暂不可用"));
     }
     QString text;
     if (!readTextFile(path, &text, errorMessage)) {
@@ -532,7 +532,7 @@ bool runExport(Session *session,
                QString *errorMessage)
 {
     if (hooks == 0) {
-        return setError(errorMessage, trLine("没有导出回调"));
+        return setError(errorMessage, trLine("导出暂不可用"));
     }
     return hooks->exportTable(session, table.trimmed().toUpper(), path, progress, summary, errorMessage);
 }
