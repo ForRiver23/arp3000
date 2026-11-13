@@ -223,13 +223,22 @@ Slot *probe(Slot *table,
     return nullptr;
 }
 
+// 断面槽表的实际槽数是点数上限的两倍。开放寻址的表装满时探测链很长（10 万点、槽数等于点数时，
+// 一次查找最坏要扫几万个槽，p99.9 上百微秒），留一半空槽后平均一两次探测就找到。
+// 点数上限仍是容量头里的值：已占用槽数到了上限，新点照旧返回 kNoSlot。
+// 点数不超过 int 的最大值（layoutMatches 与 plan 都检查），乘 2 不会溢出 uint32。
+std::uint32_t tableSlots(std::uint32_t points)
+{
+    return points * 2u;
+}
+
 bool tableBytes(int count, std::uint64_t stride, std::uint64_t *out)
 {
     if (count < 0 || out == nullptr) {
         return false;
     }
     const std::uint64_t limit = ~static_cast<std::uint64_t>(0);
-    const std::uint64_t n = static_cast<std::uint64_t>(count);
+    const std::uint64_t n = tableSlots(static_cast<std::uint32_t>(count));
     if (stride != 0 && n > limit / stride) {
         return false;
     }
@@ -647,7 +656,7 @@ int repairAfterTakeover(unsigned char *block)
     }
     AnalogSlot *analog = analogSlots(header);
     std::uint32_t used = 0;
-    for (std::uint32_t i = 0; i < header->analogCapacity; ++i) {
+    for (std::uint32_t i = 0; i < tableSlots(header->analogCapacity); ++i) {
         if (analog[i].occupied != 0) {
             used += 1;
         }
@@ -655,7 +664,7 @@ int repairAfterTakeover(unsigned char *block)
     header->analogCount = used;
     DigitalSlot *digital = digitalSlots(header);
     used = 0;
-    for (std::uint32_t i = 0; i < header->digitalCapacity; ++i) {
+    for (std::uint32_t i = 0; i < tableSlots(header->digitalCapacity); ++i) {
         if (digital[i].occupied != 0) {
             used += 1;
         }
@@ -663,7 +672,7 @@ int repairAfterTakeover(unsigned char *block)
     header->digitalCount = used;
     PowerSlot *power = reinterpret_cast<PowerSlot *>(block + header->powerOffset);
     used = 0;
-    for (std::uint32_t i = 0; i < header->powerCapacity; ++i) {
+    for (std::uint32_t i = 0; i < tableSlots(header->powerCapacity); ++i) {
         if (power[i].occupied != 0) {
             used += 1;
         }
@@ -1031,11 +1040,11 @@ WriteStatus RtdbMng::writeYc(const AnalogValue &value)
     QueueHeader *queue = queueAt(impl_->block, header->ycOffset);
     bool found = false;
     AnalogSlot *slot = probe(analogSlots(header),
-                             header->analogCapacity,
+                             tableSlots(header->analogCapacity),
                              value.YCSIGNALID,
                              &AnalogSlot::YCSIGNALID,
                              &found);
-    if (!found && slot == nullptr) {
+    if (!found && (slot == nullptr || header->analogCount >= header->analogCapacity)) {
         return kNoSlot;
     }
     // 背压：队列没有空位时，断面也不改。
@@ -1068,11 +1077,11 @@ WriteStatus RtdbMng::writeYx(const DigitalValue &value)
     QueueHeader *queue = queueAt(impl_->block, header->yxOffset);
     bool found = false;
     DigitalSlot *slot = probe(digitalSlots(header),
-                              header->digitalCapacity,
+                              tableSlots(header->digitalCapacity),
                               value.YXSIGNALID,
                               &DigitalSlot::YXSIGNALID,
                               &found);
-    if (!found && slot == nullptr) {
+    if (!found && (slot == nullptr || header->digitalCount >= header->digitalCapacity)) {
         return kNoSlot;
     }
     if (queueFull(queue)) {
@@ -1139,7 +1148,7 @@ bool RtdbMng::readYc(std::int64_t ycSignalId, AnalogValue *out) const
     ShmHeader *header = shmHeader(impl_->block);
     bool found = false;
     const AnalogSlot *slot = probe(analogSlots(header),
-                                   header->analogCapacity,
+                                   tableSlots(header->analogCapacity),
                                    ycSignalId,
                                    &AnalogSlot::YCSIGNALID,
                                    &found);
@@ -1162,7 +1171,7 @@ bool RtdbMng::readYx(std::int64_t yxSignalId, DigitalValue *out) const
     ShmHeader *header = shmHeader(impl_->block);
     bool found = false;
     const DigitalSlot *slot = probe(digitalSlots(header),
-                                    header->digitalCapacity,
+                                    tableSlots(header->digitalCapacity),
                                     yxSignalId,
                                     &DigitalSlot::YXSIGNALID,
                                     &found);
@@ -1191,7 +1200,7 @@ int RtdbMng::readYcBatch(const std::vector<std::int64_t> &ids,
     for (std::size_t i = 0; i < ids.size(); ++i) {
         bool hit = false;
         const AnalogSlot *slot = probe(analogSlots(header),
-                                       header->analogCapacity,
+                                       tableSlots(header->analogCapacity),
                                        ids[i],
                                        &AnalogSlot::YCSIGNALID,
                                        &hit);
@@ -1222,7 +1231,7 @@ int RtdbMng::readYxBatch(const std::vector<std::int64_t> &ids,
     for (std::size_t i = 0; i < ids.size(); ++i) {
         bool hit = false;
         const DigitalSlot *slot = probe(digitalSlots(header),
-                                        header->digitalCapacity,
+                                        tableSlots(header->digitalCapacity),
                                         ids[i],
                                         &DigitalSlot::YXSIGNALID,
                                         &hit);
@@ -1254,7 +1263,7 @@ int RtdbMng::readPowerBatch(const std::vector<std::int64_t> &ids,
     for (std::size_t i = 0; i < ids.size(); ++i) {
         bool hit = false;
         const PowerSlot *slot = probe(table,
-                                      header->powerCapacity,
+                                      tableSlots(header->powerCapacity),
                                       ids[i],
                                       &PowerSlot::YMSIGNALID,
                                       &hit);
@@ -1366,11 +1375,11 @@ WriteStatus RtdbMng::updateYcImage(const AnalogValue &value)
     ShmHeader *header = shmHeader(impl_->block);
     bool found = false;
     AnalogSlot *slot = probe(analogSlots(header),
-                             header->analogCapacity,
+                             tableSlots(header->analogCapacity),
                              value.YCSIGNALID,
                              &AnalogSlot::YCSIGNALID,
                              &found);
-    if (!found && slot == nullptr) {
+    if (!found && (slot == nullptr || header->analogCount >= header->analogCapacity)) {
         return kNoSlot;
     }
     if (!found) {
@@ -1398,11 +1407,11 @@ WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
     ShmHeader *header = shmHeader(impl_->block);
     bool found = false;
     DigitalSlot *slot = probe(digitalSlots(header),
-                              header->digitalCapacity,
+                              tableSlots(header->digitalCapacity),
                               value.YXSIGNALID,
                               &DigitalSlot::YXSIGNALID,
                               &found);
-    if (!found && slot == nullptr) {
+    if (!found && (slot == nullptr || header->digitalCount >= header->digitalCapacity)) {
         return kNoSlot;
     }
     if (!found) {
@@ -1431,11 +1440,11 @@ WriteStatus RtdbMng::writePower(const PowerValue &value)
     PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
     bool found = false;
     PowerSlot *slot = probe(table,
-                            header->powerCapacity,
+                            tableSlots(header->powerCapacity),
                             value.YMSIGNALID,
                             &PowerSlot::YMSIGNALID,
                             &found);
-    if (!found && slot == nullptr) {
+    if (!found && (slot == nullptr || header->powerCount >= header->powerCapacity)) {
         return kNoSlot;
     }
     if (!found) {
@@ -1463,7 +1472,7 @@ bool RtdbMng::readPower(std::int64_t ymSignalId, PowerValue *out) const
     PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
     bool found = false;
     const PowerSlot *slot = probe(table,
-                                  header->powerCapacity,
+                                  tableSlots(header->powerCapacity),
                                   ymSignalId,
                                   &PowerSlot::YMSIGNALID,
                                   &found);

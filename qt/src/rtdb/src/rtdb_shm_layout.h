@@ -11,6 +11,7 @@
 //      加遥控下行队列。
 //   4  遥测断面加越限状态 BREAKLIMIT；遥信断面加变位未确认标志 unacked；加确认队列。
 //   5  队列头加累计入队数 pushed，供只读游标（按读者位置读，不消费）使用。
+//   6  断面槽表的实际槽数改为点数上限（容量头）的两倍，点数上限另按已占用槽数检查。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -23,7 +24,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 5u;
+const std::uint32_t kVersion = 6u;
 
 struct ShmHeader {
     std::uint32_t magic;
