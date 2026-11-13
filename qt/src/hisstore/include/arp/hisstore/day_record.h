@@ -51,11 +51,14 @@ public:
 
     /*
      * 记一次采样。nowMs 不在本日返回 false。
-     * 有效且不是 NaN 的采样定第一次出现时的时段值。无论有效与否，都把日记录标记为待写。
+     * 有效且不是 NaN 的采样定第一次出现时的时段值。
+     * 只在两种情况下把日记录标记为待写：本日第一次采样（这一天要有一行，即使全是缺数），
+     * 或者某个时段的值刚定下来。时段值定下后同一时段的采样不改变内容，不再重写这一行，
+     * 所以写库的行数是「每个周期每点一行」，而不是「每次写库每点一行」。
      */
     bool addSample(qint64 nowMs, double value, bool valid);
 
-    /* 从库里恢复曲线，点数必须等于 slotCount()。恢复后的记录是已写入的，不待写。 */
+    /* 从库里恢复曲线，点数必须等于 slotCount()。恢复后的记录是已写入的，不待写，库里已有这一行。 */
     bool restoreSlots(const QList<double> &slots);
 
     DayStats stats() const;
@@ -70,6 +73,8 @@ private:
     int m_periodMinutes;
     QList<double> m_slots;
     bool m_dirty;
+    /* 本日已经采样过（或已从库里恢复），库里应当有这一行。 */
+    bool m_sampled;
 };
 
 } // namespace hisstore
