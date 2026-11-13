@@ -7,6 +7,9 @@
 #include <QTimer>
 
 #include <cmath>
+#include <set>
+#include <utility>
+#include <vector>
 
 namespace arp {
 namespace scada {
@@ -133,6 +136,8 @@ public:
         bool debounceSoe = false;
         QVector<DelayedCos> delayedCos;
         QVector<DelayedSoe> delayedSoe;
+        // 本点在定时索引里的键（最早到期的毫秒），-1 表示不在索引里。
+        qint64 dueMs = -1;
     };
     struct AnalogSlot {
         RtAnalog row;
@@ -141,6 +146,7 @@ public:
         int delayZone = break_limit::Normal;
         qint64 delayDeadlineMs = 0;
         qint64 violationStartMs = 0;
+        qint64 dueMs = -1;
     };
     struct Session {
         qint64 CTRLSIGNALID = 0;
@@ -159,7 +165,12 @@ public:
     void useSystemClock();
     qint64 operTimeoutMs() const;
     void reschedule();
-    qint64 earliest(qint64 now) const;
+    qint64 earliest() const;
+    qint64 digitalDeadline(const DigitalSlot& slot) const;
+    void scheduleDigital(qint64 id, DigitalSlot& slot);
+    void scheduleAnalog(qint64 id, AnalogSlot& slot);
+    void pollDigital(DigitalSlot& slot, qint64 now, ScadaEvents* events);
+    void pollAnalog(AnalogSlot& slot, qint64 now, ScadaEvents* events);
 
     void setDigital(const RtDigital& row);
     bool hasDigital(qint64 id) const;
@@ -192,6 +203,12 @@ public:
     QHash<qint64, AnalogSlot> analogs;
     QHash<qint64, RtControl> controlRows;
     QHash<qint64, Session> sessions;
+    // 定时索引：(到期毫秒, 点号)。有防抖、告警延迟或长期不变定时的点各占一项，键是它最早的
+    // 到期时间。改动一个点后只重算这一个点，所以排定时和 poll 都不用遍历全部点。
+    std::set<std::pair<qint64, qint64>> digitalDue;
+    std::set<std::pair<qint64, qint64>> analogDue;
+    // QTimer 当前对准的到期时间，-1 表示没有启动。到期时间没变就不重启定时器。
+    qint64 armedMs;
     qint64 cosSeq;
     qint64 soeSeq;
     qint64 limitSeq;
@@ -217,6 +234,7 @@ ScadaRuntime::Private::Private(ScadaRuntime* owner)
     , manualClock(false)
     , manualNow(0)
     , operTimeoutOverrideMs(-1)
+    , armedMs(-1)
     , cosSeq(0)
     , soeSeq(0)
     , limitSeq(0)
@@ -240,6 +258,7 @@ void ScadaRuntime::Private::setNowMs(qint64 ms)
     manualClock = true;
     manualNow = ms;
     tick->stop();
+    armedMs = -1;
 }
 
 void ScadaRuntime::Private::useSystemClock()
@@ -256,38 +275,72 @@ qint64 ScadaRuntime::Private::operTimeoutMs() const
     return secondsToMs(sys.OPERTIMEOUT);
 }
 
-qint64 ScadaRuntime::Private::earliest(qint64 now) const
+qint64 ScadaRuntime::Private::digitalDeadline(const DigitalSlot& slot) const
 {
-    Q_UNUSED(now);
     qint64 best = -1;
-    for (auto it = digitals.constBegin(); it != digitals.constEnd(); ++it) {
-        const DigitalSlot& slot = it.value();
-        if (slot.debounceOn) {
-            noteDeadline(slot.debounceDeadlineMs, &best);
+    if (slot.debounceOn) {
+        noteDeadline(slot.debounceDeadlineMs, &best);
+    }
+    for (int i = 0; i < slot.delayedCos.size(); ++i) {
+        noteDeadline(slot.delayedCos.at(i).deadlineMs, &best);
+    }
+    for (int i = 0; i < slot.delayedSoe.size(); ++i) {
+        noteDeadline(slot.delayedSoe.at(i).deadlineMs, &best);
+    }
+    if (slot.seen && slot.row.ALWAYSONOFF != 0 && !slot.alwaysFired) {
+        qint64 hold = 0;
+        if (slot.row.REALVALUE == yx_value::Open) {
+            hold = secondsToMs(slot.row.OPENALWAYSONOFF);
+        } else if (slot.row.REALVALUE == yx_value::Close) {
+            hold = secondsToMs(slot.row.CLOSEALWAYSONOFF);
         }
-        for (int i = 0; i < slot.delayedCos.size(); ++i) {
-            noteDeadline(slot.delayedCos.at(i).deadlineMs, &best);
-        }
-        for (int i = 0; i < slot.delayedSoe.size(); ++i) {
-            noteDeadline(slot.delayedSoe.at(i).deadlineMs, &best);
-        }
-        if (slot.seen && slot.row.ALWAYSONOFF != 0 && !slot.alwaysFired) {
-            qint64 hold = 0;
-            if (slot.row.REALVALUE == yx_value::Open) {
-                hold = secondsToMs(slot.row.OPENALWAYSONOFF);
-            } else if (slot.row.REALVALUE == yx_value::Close) {
-                hold = secondsToMs(slot.row.CLOSEALWAYSONOFF);
-            }
-            if (hold > 0) {
-                noteDeadline(slot.lastAcceptMs + hold, &best);
-            }
+        if (hold > 0) {
+            noteDeadline(slot.lastAcceptMs + hold, &best);
         }
     }
-    for (auto it = analogs.constBegin(); it != analogs.constEnd(); ++it) {
-        if (it.value().delayOn) {
-            noteDeadline(it.value().delayDeadlineMs, &best);
-        }
+    return best;
+}
+
+void ScadaRuntime::Private::scheduleDigital(qint64 id, DigitalSlot& slot)
+{
+    const qint64 due = digitalDeadline(slot);
+    if (due == slot.dueMs) {
+        return;
     }
+    if (slot.dueMs >= 0) {
+        digitalDue.erase(std::make_pair(slot.dueMs, id));
+    }
+    slot.dueMs = due;
+    if (due >= 0) {
+        digitalDue.insert(std::make_pair(due, id));
+    }
+}
+
+void ScadaRuntime::Private::scheduleAnalog(qint64 id, AnalogSlot& slot)
+{
+    const qint64 due = slot.delayOn && slot.delayDeadlineMs >= 0 ? slot.delayDeadlineMs : -1;
+    if (due == slot.dueMs) {
+        return;
+    }
+    if (slot.dueMs >= 0) {
+        analogDue.erase(std::make_pair(slot.dueMs, id));
+    }
+    slot.dueMs = due;
+    if (due >= 0) {
+        analogDue.insert(std::make_pair(due, id));
+    }
+}
+
+qint64 ScadaRuntime::Private::earliest() const
+{
+    qint64 best = -1;
+    if (!digitalDue.empty()) {
+        noteDeadline(digitalDue.begin()->first, &best);
+    }
+    if (!analogDue.empty()) {
+        noteDeadline(analogDue.begin()->first, &best);
+    }
+    // 进行中的遥控只有几个，直接看。
     for (auto it = sessions.constBegin(); it != sessions.constEnd(); ++it) {
         noteDeadline(it.value().deadlineMs, &best);
     }
@@ -298,11 +351,16 @@ void ScadaRuntime::Private::reschedule()
 {
     if (manualClock) {
         tick->stop();
+        armedMs = -1;
         return;
     }
-    const qint64 next = earliest(nowMs());
+    const qint64 next = earliest();
     if (next < 0) {
         tick->stop();
+        armedMs = -1;
+        return;
+    }
+    if (next == armedMs && tick->isActive()) {
         return;
     }
     qint64 wait = next - nowMs();
@@ -313,6 +371,7 @@ void ScadaRuntime::Private::reschedule()
         wait = 2000000000LL;
     }
     tick->start(static_cast<int>(wait));
+    armedMs = next;
 }
 
 void ScadaRuntime::Private::setDigital(const RtDigital& row)
@@ -320,11 +379,16 @@ void ScadaRuntime::Private::setDigital(const RtDigital& row)
     if (row.YXSIGNALID <= 0) {
         return;
     }
+    const auto old = digitals.constFind(row.YXSIGNALID);
+    if (old != digitals.constEnd() && old.value().dueMs >= 0) {
+        digitalDue.erase(std::make_pair(old.value().dueMs, row.YXSIGNALID));
+    }
     DigitalSlot slot;
     slot.row = row;
     slot.seen = row.CURRENTTIMETAG != 0;
     slot.lastAcceptMs = slot.seen ? row.CURRENTTIMETAG : 0;
-    digitals.insert(row.YXSIGNALID, slot);
+    DigitalSlot& stored = digitals.insert(row.YXSIGNALID, slot).value();
+    scheduleDigital(row.YXSIGNALID, stored);
     reschedule();
 }
 
@@ -444,6 +508,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
         }
         row.CURRENTTIMETAG = when;
         out.row = row;
+        scheduleDigital(id, slot);
         reschedule();
         return out;
     }
@@ -455,6 +520,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
             acceptDigital(slot, sample.REALVALUE, when, true, &out.cos, &out.soe, &out.valueChanged);
         }
         out.row = row;
+        scheduleDigital(id, slot);
         reschedule();
         return out;
     }
@@ -474,6 +540,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
             slot.debounceDeadlineMs = when + keepMs;
             slot.debounceSoe = sample.soe;
             out.row = row;
+            scheduleDigital(id, slot);
             reschedule();
             return out;
         }
@@ -481,6 +548,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
         slot.debounceTimeMs = when;
         if (when < slot.debounceDeadlineMs) {
             out.row = row;
+            scheduleDigital(id, slot);
             reschedule();
             return out;
         }
@@ -491,6 +559,7 @@ DigitalUpdateResult ScadaRuntime::Private::applyDigital(qint64 id, const Digital
 
     acceptDigital(slot, sample.REALVALUE, when, sample.soe, &out.cos, &out.soe, &out.valueChanged);
     out.row = slot.row;
+    scheduleDigital(id, slot);
     reschedule();
     return out;
 }
@@ -499,6 +568,10 @@ void ScadaRuntime::Private::setAnalog(const RtAnalog& row)
 {
     if (row.YCSIGNALID <= 0) {
         return;
+    }
+    const auto old = analogs.constFind(row.YCSIGNALID);
+    if (old != analogs.constEnd() && old.value().dueMs >= 0) {
+        analogDue.erase(std::make_pair(old.value().dueMs, row.YCSIGNALID));
     }
     AnalogSlot slot;
     slot.row = row;
@@ -609,6 +682,7 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
     if (!sample.hasValue) {
         row.CURRENTTIMETAG = when;
         out.row = row;
+        scheduleAnalog(id, slot);
         reschedule();
         return out;
     }
@@ -617,6 +691,7 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
         slot.delayOn = false;
         row.CURRENTTIMETAG = when;
         out.row = row;
+        scheduleAnalog(id, slot);
         reschedule();
         return out;
     }
@@ -624,6 +699,7 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
         slot.delayOn = false;
         row.CURRENTTIMETAG = when;
         out.row = row;
+        scheduleAnalog(id, slot);
         reschedule();
         return out;
     }
@@ -633,6 +709,7 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
     if (slot.seen && row.SENSITY > 0.0 && std::fabs(sample.REALVALUE - row.REALVALUE) < row.SENSITY) {
         row.CURRENTTIMETAG = when;
         out.row = row;
+        scheduleAnalog(id, slot);
         reschedule();
         return out;
     }
@@ -658,6 +735,7 @@ AnalogUpdateResult ScadaRuntime::Private::applyAnalog(qint64 id, const AnalogSam
     }
     considerLimit(slot, when, &out.limits);
     out.row = row;
+    scheduleAnalog(id, slot);
     reschedule();
     return out;
 }
@@ -908,76 +986,101 @@ int ScadaRuntime::Private::controlPhase(qint64 id) const
     return it.value().phase;
 }
 
+void ScadaRuntime::Private::pollDigital(DigitalSlot& slot, qint64 now, ScadaEvents* events)
+{
+    if (slot.debounceOn && now >= slot.debounceDeadlineMs) {
+        const qint64 value = slot.debounceValue;
+        const qint64 when = slot.debounceTimeMs > 0 ? slot.debounceTimeMs : now;
+        const bool soe = slot.debounceSoe;
+        slot.debounceOn = false;
+        acceptDigital(slot, value, when, soe, &events->cos, &events->soe, 0);
+    }
+    QVector<DelayedCos> keepCos;
+    for (int i = 0; i < slot.delayedCos.size(); ++i) {
+        if (slot.delayedCos.at(i).deadlineMs <= now) {
+            events->cos.append(slot.delayedCos.at(i).log);
+        } else {
+            keepCos.append(slot.delayedCos.at(i));
+        }
+    }
+    slot.delayedCos = keepCos;
+    QVector<DelayedSoe> keepSoe;
+    for (int i = 0; i < slot.delayedSoe.size(); ++i) {
+        if (slot.delayedSoe.at(i).deadlineMs <= now) {
+            events->soe.append(slot.delayedSoe.at(i).log);
+        } else {
+            keepSoe.append(slot.delayedSoe.at(i));
+        }
+    }
+    slot.delayedSoe = keepSoe;
+    if (slot.seen && slot.row.ALWAYSONOFF != 0 && !slot.alwaysFired) {
+        qint64 hold = 0;
+        if (slot.row.REALVALUE == yx_value::Open) {
+            hold = secondsToMs(slot.row.OPENALWAYSONOFF);
+        } else if (slot.row.REALVALUE == yx_value::Close) {
+            hold = secondsToMs(slot.row.CLOSEALWAYSONOFF);
+        }
+        if (hold > 0 && now >= slot.lastAcceptMs + hold) {
+            slot.row.ABNORMALTIMES += 1;
+            slot.alwaysFired = true;
+        }
+    }
+}
+
+void ScadaRuntime::Private::pollAnalog(AnalogSlot& slot, qint64 now, ScadaEvents* events)
+{
+    if (!slot.delayOn || now < slot.delayDeadlineMs) {
+        return;
+    }
+    slot.delayOn = false;
+    if (slot.row.ALARMAVAILBLE == 0 || quality::suppressesAlarm(slot.row.STATUS)) {
+        return;
+    }
+    const int zone = stableZone(slot.row, slot.row.REALVALUE, slot.row.BREAKLIMIT);
+    if (zone != slot.row.BREAKLIMIT) {
+        commitZone(slot, zone, now, &events->limits);
+    }
+}
+
 ScadaEvents ScadaRuntime::Private::poll()
 {
     ScadaEvents events;
     const qint64 now = nowMs();
 
-    for (auto it = digitals.begin(); it != digitals.end(); ++it) {
-        DigitalSlot& slot = it.value();
-        if (slot.debounceOn && now >= slot.debounceDeadlineMs) {
-            const qint64 value = slot.debounceValue;
-            const qint64 when = slot.debounceTimeMs > 0 ? slot.debounceTimeMs : now;
-            const bool soe = slot.debounceSoe;
-            slot.debounceOn = false;
-            acceptDigital(slot, value, when, soe, &events.cos, &events.soe, 0);
+    // 只处理定时索引里已经到期的点；没到期的点处理了也什么都不做，跳过它们结果相同。
+    // 同一次 poll 里的事件按到期时间、再按点号排列。
+    std::vector<qint64> dueIds;
+    for (auto it = digitalDue.begin(); it != digitalDue.end() && it->first <= now; ++it) {
+        dueIds.push_back(it->second);
+    }
+    for (std::size_t i = 0; i < dueIds.size(); ++i) {
+        auto it = digitals.find(dueIds[i]);
+        if (it != digitals.end()) {
+            pollDigital(it.value(), now, &events);
+            scheduleDigital(dueIds[i], it.value());
         }
-        QVector<DelayedCos> keepCos;
-        for (int i = 0; i < slot.delayedCos.size(); ++i) {
-            if (slot.delayedCos.at(i).deadlineMs <= now) {
-                events.cos.append(slot.delayedCos.at(i).log);
-            } else {
-                keepCos.append(slot.delayedCos.at(i));
-            }
-        }
-        slot.delayedCos = keepCos;
-        QVector<DelayedSoe> keepSoe;
-        for (int i = 0; i < slot.delayedSoe.size(); ++i) {
-            if (slot.delayedSoe.at(i).deadlineMs <= now) {
-                events.soe.append(slot.delayedSoe.at(i).log);
-            } else {
-                keepSoe.append(slot.delayedSoe.at(i));
-            }
-        }
-        slot.delayedSoe = keepSoe;
-        if (slot.seen && slot.row.ALWAYSONOFF != 0 && !slot.alwaysFired) {
-            qint64 hold = 0;
-            if (slot.row.REALVALUE == yx_value::Open) {
-                hold = secondsToMs(slot.row.OPENALWAYSONOFF);
-            } else if (slot.row.REALVALUE == yx_value::Close) {
-                hold = secondsToMs(slot.row.CLOSEALWAYSONOFF);
-            }
-            if (hold > 0 && now >= slot.lastAcceptMs + hold) {
-                slot.row.ABNORMALTIMES += 1;
-                slot.alwaysFired = true;
-            }
+    }
+    dueIds.clear();
+    for (auto it = analogDue.begin(); it != analogDue.end() && it->first <= now; ++it) {
+        dueIds.push_back(it->second);
+    }
+    for (std::size_t i = 0; i < dueIds.size(); ++i) {
+        auto it = analogs.find(dueIds[i]);
+        if (it != analogs.end()) {
+            pollAnalog(it.value(), now, &events);
+            scheduleAnalog(dueIds[i], it.value());
         }
     }
 
-    for (auto it = analogs.begin(); it != analogs.end(); ++it) {
-        AnalogSlot& slot = it.value();
-        if (!slot.delayOn || now < slot.delayDeadlineMs) {
-            continue;
-        }
-        slot.delayOn = false;
-        if (slot.row.ALARMAVAILBLE == 0 || quality::suppressesAlarm(slot.row.STATUS)) {
-            continue;
-        }
-        const int zone = stableZone(slot.row, slot.row.REALVALUE, slot.row.BREAKLIMIT);
-        if (zone != slot.row.BREAKLIMIT) {
-            commitZone(slot, zone, now, &events.limits);
-        }
-    }
-
-    QVector<qint64> dueIds;
+    QVector<qint64> sessionIds;
     for (auto it = sessions.constBegin(); it != sessions.constEnd(); ++it) {
         if (it.value().deadlineMs <= now) {
-            dueIds.append(it.key());
+            sessionIds.append(it.key());
         }
     }
-    for (int i = 0; i < dueIds.size(); ++i) {
+    for (int i = 0; i < sessionIds.size(); ++i) {
         HtOperationLog expired;
-        if (takeExpired(dueIds.at(i), now, &expired)) {
+        if (takeExpired(sessionIds.at(i), now, &expired)) {
             events.controls.append(expired);
         }
     }
