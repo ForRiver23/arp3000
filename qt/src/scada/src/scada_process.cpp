@@ -233,6 +233,7 @@ void ScadaProcess::tick()
 {
     pumpDigital();
     pumpAnalog();
+    pumpPower();
     pumpAcks();
     pumpCommands();
     pumpResults();
@@ -338,6 +339,21 @@ void ScadaProcess::pumpAnalog()
             }
         }
         realtime.updateYcImages(images);
+    }
+}
+
+void ScadaProcess::pumpPower()
+{
+    // 遥脉（RTPOWER 累计量）还没有运行库规则：越限、变位都不适用，断面已经由前置的 writeYm 写好，
+    // 历史存储按断面采样（SIGTYPE 3）。这里取空遥脉队列，免得队列满后前置写不进断面。
+    // 以后要做电度越限、换表或倒走告警时在这里接运行库。
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    std::vector<rtdb::PowerValue> values;
+    for (;;) {
+        values.clear();
+        if (realtime.popYmBatch(&values, kPumpBatch) == 0) {
+            break;
+        }
     }
 }
 

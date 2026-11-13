@@ -6,6 +6,7 @@
 //   2. 遥控选择、执行经运行库下发（popControlDown），前置回执成功后写 HTOPERATIONLOG；
 //   3. HTLOCALID 序号递增且与事件表的最大序号一致；
 //   4. 库断开（本进程持有 EXCLUSIVE 锁）时事件留在内存缓冲，恢复后补写，序号连续，不丢。
+//   5. 遥脉：前置 writeYm 写累计量，scada 取空遥脉队列，断面是最后一条。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -40,6 +41,7 @@ using arp::rtdb::AnalogValue;
 using arp::rtdb::CommandValue;
 using arp::rtdb::ControlResult;
 using arp::rtdb::DigitalValue;
+using arp::rtdb::PowerValue;
 using arp::rtdb::RtdbMng;
 using arp::rtdb::SoeValue;
 using arp::rtdb::WriteStatus;
@@ -403,6 +405,37 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
 }
 
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
+// 遥脉：前置 writeYm 写 300 条累计量（多于缺省 256 的队列深度），scada 取空遥脉队列，
+// 前置才能一直写进去；断面是最后一条，队列最后为空。
+void scenarioPower(RtdbMng &front)
+{
+    const int total = 300;
+    int written = 0;
+    QElapsedTimer clock;
+    clock.start();
+    while (written < total && clock.elapsed() < kWaitMs) {
+        PowerValue power;
+        power.YMSIGNALID = 7;
+        power.REALVALUE = 1000.0 + written;
+        power.STATUS = 0;
+        power.CURRENTTIMETAG = 1700000100000LL + written;
+        const WriteStatus status = front.writeYm(power);
+        if (status == kOk) {
+            written += 1;
+        } else if (status == arp::rtdb::kQueueFull) {
+            QThread::msleep(5);
+        } else {
+            break;
+        }
+    }
+    expectEq(written, total, "front wrote every counter while scada drained the queue");
+    expectTrue(waitUntil([&]() { return front.ymCount() == 0; }, kWaitMs),
+               "scada drained the counter queue");
+    PowerValue image;
+    expectTrue(front.readPower(7, &image) && image.REALVALUE == 1000.0 + total - 1,
+               "counter image holds the last value");
+}
+
 void scenarioSpool(RtdbMng &front, arp::db::Database *verifier, QProcess *scada, const Paths &paths,
                    const QString &iniPath, const QString &instance, const QString &spoolPath,
                    qint64 yxId)
@@ -626,6 +659,9 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioSequences(&verifier);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioPower(front);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioOutage(front, &verifier, yxId, iniPath);
