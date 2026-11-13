@@ -9,6 +9,7 @@
 
 #include "report_types.h"
 
+#include <QString>
 #include <QtGlobal>
 
 namespace arp {
@@ -25,6 +26,22 @@ struct RPTTIMECELLU {
     qint64 CELLROW = 0;    // NUMBER，可空
     qint64 CELLCOL = 0;    // NUMBER，可空
     qint64 OFFSETTIME = 0; // NUMBER，可空
+};
+
+/*
+ * 历史存储登记（HTDAYSTORE），主键 ID，即 HTDAYSTORE_DATA.LINKID 与 CELLINFOU.LINKID。
+ * SIGTYPE：1 遥测、3 遥脉。STOREMODE：1 分钟级（STOREPERIOD 为分钟）、2 秒级（STOREPERIOD 为秒）。
+ */
+struct HTDAYSTORE {
+    qint64 ID = 0;          // NUMBER，不可空，主键
+    qint64 SIGTYPE = 0;     // NUMBER，可空
+    qint64 SIGID = 0;       // NUMBER，可空
+    QString SIGNAME;        // VARCHAR2(50)，可空
+    qint64 STOREMODE = 0;   // NUMBER，可空
+    qint64 STOREPERIOD = 0; // NUMBER，可空
+    QString SITENAME;       // VARCHAR2(50)，可空
+    QString BAYNAME;        // VARCHAR2(50)，可空
+    QString EQUIPNAME;      // VARCHAR2(50)，可空
 };
 
 } // namespace report
