@@ -33,6 +33,15 @@ QString dbNameList(const QStringList &names);
 /* n 个用逗号隔开的占位符。 */
 QString dbPlaceholders(int count);
 
+/*
+ * 日期列（DATE）的占位符与参数，与 hisstore 的写法一致：oracle、dameng 用 TO_DATE(?, ...)，
+ * 其他驱动直接接受 'yyyy-MM-dd HH:mm:ss' 文本。精度到秒，按本地时间。
+ */
+QString dbDateSlot(arp::db::Database *db);
+DbParam dbDateParam(qint64 ms);
+/* 读回的日期：ISO 或 yyyy-MM-dd HH:mm:ss，解析不了或为空时返回 0。 */
+qint64 dbDateMs(const DbValue &value);
+
 /* 没有连接或没打开时返回假并写 error。 */
 bool dbReady(arp::db::Database *db, QString *error);
 

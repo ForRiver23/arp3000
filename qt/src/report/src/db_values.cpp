@@ -1,5 +1,6 @@
 #include "db_values.h"
 
+#include <QDateTime>
 #include <QObject>
 
 #include <cmath>
@@ -88,6 +89,33 @@ QString dbPlaceholders(int count)
         marks.append(QStringLiteral("?"));
     }
     return marks.join(QStringLiteral(", "));
+}
+
+QString dbDateSlot(arp::db::Database *db)
+{
+    const QString driver = db->driver();
+    if (driver == QLatin1String("oracle") || driver == QLatin1String("dameng")) {
+        return QStringLiteral("TO_DATE(?, 'YYYY-MM-DD HH24:MI:SS')");
+    }
+    return QStringLiteral("?");
+}
+
+DbParam dbDateParam(qint64 ms)
+{
+    return DbParam::text(QDateTime::fromMSecsSinceEpoch(ms).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+}
+
+qint64 dbDateMs(const DbValue &value)
+{
+    if (value.isNull()) {
+        return 0;
+    }
+    const QString text = value.text().trimmed();
+    QDateTime when = QDateTime::fromString(text, Qt::ISODate);
+    if (!when.isValid()) {
+        when = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    }
+    return when.isValid() ? when.toMSecsSinceEpoch() : 0;
 }
 
 bool dbReady(arp::db::Database *db, QString *error)

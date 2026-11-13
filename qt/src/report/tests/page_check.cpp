@@ -173,6 +173,10 @@ void runChecks(ReportPage *page, arp::db::Database *db)
     expect(shown(page, 3, 2) == QStringLiteral("10.00") && shown(page, 25, 1) == QStringLiteral("123.00"),
            QStringLiteral("小时电量与全天最大"));
     expect(shown(page, 25, 2) == QStringLiteral("240.0"), QStringLiteral("公式对小时电量求和：") + shown(page, 25, 2));
+    qint64 archiveId = 0;
+    expect(page->archiveRun(&archiveId, &error) && archiveId == 1
+               && page->exportTitle() == QStringLiteral("新建日报 2026-01-10"),
+           QStringLiteral("运行结果存进 WEBREPORT，导出标题带周期：") + error);
 
     page->setEditMode();
     expect(page->saveReportAs(QStringLiteral("复制日报"), &error), QStringLiteral("另存为：") + error);
@@ -194,6 +198,7 @@ void runChecks(ReportPage *page, arp::db::Database *db)
 
     ReportPage offline;
     expect(offline.reportList().isEmpty() && !offline.saveReport(&error), QStringLiteral("没有配置库时保存报错不崩"));
+    expect(!offline.archiveRun(&archiveId, &error), QStringLiteral("没运行过不能存档"));
 }
 
 } // namespace
