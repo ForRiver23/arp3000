@@ -170,6 +170,11 @@ Iec104Session::Iec104Session(const ProtocolName& name)
     , m_pendingWrites()
     , m_closeSides()
     , m_failCount(0)
+    , m_standbyRx()
+    , m_standbyKnown(false)
+    , m_standbyWait(false)
+    , m_standbySentMs(0)
+    , m_standbyLastMs(0)
     , m_rx()
 {
 }
@@ -888,8 +893,93 @@ void Iec104Session::parseApdu(const quint8* frame, int size, qint64 nowMs)
     pushApdu(&apdu);
 }
 
+bool Iec104Session::switchingDual() const
+{
+    return dualNet().enabled() && dualNet().mode() == DualRunSwitch;
+}
+
+// 备用侧收到的字节：只认 TESTFR 确认（监视结果）和对端的 TESTFR 激活（回确认），其他不解释。
+void Iec104Session::feedStandby(const QByteArray& bytes, qint64 nowMs, int netSide)
+{
+    m_standbyRx.append(bytes);
+    const quint8* data = reinterpret_cast<const quint8*>(m_standbyRx.constData());
+    const int size = m_standbyRx.size();
+    int pos = 0;
+    while (pos < size) {
+        if (data[pos] != kStartByte || (size - pos >= 2 && data[pos + 1] < kMinLength)) {
+            ++pos;
+            continue;
+        }
+        if (size - pos < 2 || size - pos < 2 + data[pos + 1]) {
+            break;
+        }
+        const int length = data[pos + 1];
+        if (length == 4 && data[pos + 2] == Iec104TestFrCon) {
+            m_standbyWait = false;
+            m_standbyLastMs = nowMs;
+        } else if (length == 4 && data[pos + 2] == Iec104TestFrAct) {
+            QByteArray reply;
+            buildU(Iec104TestFrCon, &reply);
+            m_outgoing.append(reply);
+            m_outgoingSides.append(netSide);
+            m_standbyLastMs = nowMs;
+        }
+        pos += 2 + length;
+    }
+    if (pos >= size) {
+        m_standbyRx.clear();
+    } else if (pos > 0) {
+        m_standbyRx.remove(0, pos);
+    }
+}
+
+void Iec104Session::superviseStandby(qint64 nowMs)
+{
+    if (!switchingDual()) {
+        return;
+    }
+    const int standby = DualNetPath::other(dualNet().active());
+    if (!dualNet().sideUp(standby)) {
+        m_standbyKnown = false;
+        m_standbyWait = false;
+        m_standbyRx.clear();
+        return;
+    }
+    const TimeoutConfig& timing = timeoutConfig();
+    if (!m_standbyKnown) {
+        m_standbyKnown = true;
+        m_standbyLastMs = nowMs;
+    }
+    if (m_standbyWait && deadlineReached(nowMs, m_standbySentMs, timing.ackTimeoutMs)) {
+        // 备用侧测试帧 t1 内没有确认：判备用侧故障，回写通道状态，要求上层断开重连。
+        dualNetPath().markDown(standby);
+        m_pendingWrites += dualNetPath().takeWrites();
+        m_closeSides.append(standby);
+        m_standbyKnown = false;
+        m_standbyWait = false;
+        m_standbyRx.clear();
+        return;
+    }
+    if (!m_standbyWait && deadlineReached(nowMs, m_standbyLastMs, timing.idleTimeoutMs)) {
+        QByteArray test;
+        buildU(Iec104TestFrAct, &test);
+        m_outgoing.append(test);
+        m_outgoingSides.append(standby);
+        m_standbyWait = true;
+        m_standbySentMs = nowMs;
+        m_standbyLastMs = nowMs;
+    }
+}
+
 SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs, int netSide)
 {
+    // 双网切换方式下备用侧（仍连着）的字节只用于 TESTFR 监视。
+    if (m_direction == Iec104Duplex && switchingDual() && netSide != NetSideNone
+        && netSide != dualNet().active() && dualNet().sideUp(netSide)) {
+        feedStandby(bytes, nowMs, netSide);
+        setLastError(SessionOk);
+        return SessionOk;
+    }
     if (!acceptSide(netSide)) {
         setLastError(SessionUnexpected);
         return SessionUnexpected;
@@ -1038,6 +1128,10 @@ bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
     if (writes != 0) {
         *writes = dualNetPath().takeWrites();
     }
+    // 工作侧换了，备用侧监视重新开始（出故障的一侧重连上来后成为新的备用侧）。
+    m_standbyKnown = false;
+    m_standbyWait = false;
+    m_standbyRx.clear();
     m_pendingI.clear();
     m_uWait = false;
     m_uFrame.clear();
@@ -1114,6 +1208,7 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
             }
         }
     }
+    superviseStandby(nowMs);
     const LinkState state = linkState();
     if (state != LinkStateTimeout) {
         // t2：收到的 I 帧最迟 t2 内用 S 帧确认，与是否在等 U 帧确认无关。

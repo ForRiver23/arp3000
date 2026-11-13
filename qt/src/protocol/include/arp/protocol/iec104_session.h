@@ -99,6 +99,9 @@ inline quint8 makeDco(quint8 dcs, bool select)
 //   - t2 内或收满 w 个 I 帧就回 S 帧；t3 内没收到任何帧就发 TESTFR。
 // 关闭连接表现为链路状态 LinkStateTimeout；双网切换方式下改为切到备用侧重新 STARTDT，
 // 并在 SessionTick::closeSides 里要求上层断开出故障的一侧（重连后两端序号都从 0 开始）。
+// 双网切换方式下备用侧不传数据，只按 t3 发 TESTFR 监视：t1 内没有确认就判备用侧故障
+// （回写该侧的通道状态遥信），并要求上层断开重连。双网并行方式（两侧同发）与 104 一条连接
+// 一套序号的规则冲突，不支持，由上层按切换方式运行。
 class Iec104Session : public Session {
 public:
     explicit Iec104Session(const ProtocolName& name);
@@ -196,6 +199,9 @@ private:
     void failLink(qint64 nowMs, SessionError reason);
     void dropLink(SessionError reason);
     void flushHeld(qint64 nowMs);
+    bool switchingDual() const;
+    void feedStandby(const QByteArray& bytes, qint64 nowMs, int netSide);
+    void superviseStandby(qint64 nowMs);
     static SessionError buildU(quint8 control, QByteArray* out);
     static SessionError buildS(int recvSeq, QByteArray* out);
     static SessionError buildI(int sendSeq, int recvSeq, const QByteArray& asdu, QByteArray* out);
@@ -230,6 +236,12 @@ private:
     QVector<YxFieldWrite> m_pendingWrites;  // feed 里发生切网时的回写，下一次 onTick 带出
     QVector<int> m_closeSides;  // 要求上层断开重连的网侧，下一次 onTick 带出
     int m_failCount;  // 链路判故障的次数，feed 用它发现本帧导致了断开或切网
+    // 双网切换方式下备用侧的 TESTFR 监视。
+    QByteArray m_standbyRx;
+    bool m_standbyKnown;
+    bool m_standbyWait;
+    qint64 m_standbySentMs;
+    qint64 m_standbyLastMs;
     QByteArray m_rx;
 };
 
