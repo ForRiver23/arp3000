@@ -1,19 +1,22 @@
 #ifndef ARP_REPORT_REPORT_HISTORY_FETCHER_H
 #define ARP_REPORT_REPORT_HISTORY_FETCHER_H
 
-#include "arp/report/report_db_callbacks.h"
-#include "arp/report/report_document.h"
-
 #include <QDate>
 #include <QString>
 
 namespace arp {
+
+namespace db {
+class Database;
+}
+
 namespace report {
+
+struct ReportCell;
 
 struct HistorySample {
     bool ok;
     double value;
-    QString raw;
 
     HistorySample()
         : ok(false)
@@ -22,20 +25,15 @@ struct HistorySample {
     }
 };
 
+/* 从 HTDAYSTORE_DATA 的日统计列取一个单元格的值。 */
 class ReportHistoryFetcher {
 public:
-    explicit ReportHistoryFetcher(const ReportDbCallbacks *callbacks);
+    explicit ReportHistoryFetcher(arp::db::Database *db);
 
-    HistorySample fetchForCell(const ReportCell &cell, const REPORTINFOU &meta, const QDate &periodDate,
-                               QString *error) const;
-
-    HistorySample parseHistoryRow(int valueType, const QString &columnValue) const;
+    HistorySample fetchForCell(const ReportCell &cell, const QDate &periodDate, QString *error) const;
 
 private:
-    const ReportDbCallbacks *m_callbacks;
-
-    QString sqlForValueType(int valueType) const;
-    QString dateLiteral(const QDate &date) const;
+    arp::db::Database *m_db;
 };
 
 } // namespace report

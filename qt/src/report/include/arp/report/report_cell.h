@@ -2,26 +2,39 @@
 #define ARP_REPORT_REPORT_CELL_H
 
 #include "arp/report/report_constants.h"
-#include "arp/report/report_schema.h"
 
 #include <QString>
+#include <QVariantHash>
 
 namespace arp {
 namespace report {
 
+/*
+ * 报表的一个单元格。设计内容对应 CELLINFOU 一行（时间单元格对应 RPTTIMECELLU 一行），
+ * 运行结果只在内存里。
+ */
 struct ReportCell {
-    int row;
-    int col;
-    qint64 cellId;
-    int cellType;
-    int sigType;
-    int valueType;
-    qint64 signalId;
-    qint64 linkId;
-    qint64 offsetTime;
-    int decimalPlaces;
-    QString text;
-    QString formula;
+    int row;              // CELLINFOU.ROW1 / RPTTIMECELLU.CELLROW，从 0 起
+    int col;              // CELLINFOU.COL / RPTTIMECELLU.CELLCOL，从 0 起
+    qint64 cellId;        // CELLINFOU.CELLID，0 表示还没写进库
+    qint64 timeCellId;    // RPTTIMECELLU.TIMECELLID，0 表示还没写进库
+    int cellType;         // CELLINFOU.CELLTYPE
+    int sigType;          // CELLINFOU.SIGTYPE
+    int valueType;        // CELLINFOU.VALUETYPE
+    qint64 signalId;      // CELLINFOU.SIGNALID
+    qint64 linkId;        // CELLINFOU.LINKID，即 HTDAYSTORE.ID
+    qint64 offsetTime;    // CELLINFOU.OFFSETTIME；时间单元格是 RPTTIMECELLU.OFFSETTIME
+    int decimalPlaces;    // CELLINFOU.XIAOSHUWEI，库里为空时取库默认值 1
+    QString signalName;   // CELLINFOU.SIGNALNAME
+    QString bayName;      // CELLINFOU.BAYNAME
+    QString equipName;    // CELLINFOU.EQUIPNAME
+    QString text;         // CELLINFOU.COMMENT1（非公式单元格）
+    QString formula;      // CELLINFOU.COMMENT1（公式单元格）
+    /*
+     * 本模块不解释的 CELLINFOU 列（CELLVALUE、BAYID、EQUIPID、UP、LOW、ADDID）读出时的原值，
+     * 键是列名。保存时原样写回，空值仍为空，所以读进来再保存不丢列。
+     */
+    QVariantHash keptColumns;
     QString displayText;
     /* 运行结果的数值，不经过小数位舍入；公式引用它，不引用显示文字。 */
     double runValue;
@@ -35,6 +48,7 @@ struct ReportCell {
         : row(0)
         , col(0)
         , cellId(0)
+        , timeCellId(0)
         , cellType(kCellTypeText)
         , sigType(0)
         , valueType(kValueTypeRealtime)
@@ -63,6 +77,23 @@ struct ReportCell {
     QString cellKey() const
     {
         return colLetter(col) + QString::number(row + 1);
+    }
+
+    /* 设计内容是否为空：空的文本单元格不写进库。 */
+    bool isBlank() const
+    {
+        return cellType == kCellTypeText && text.isEmpty() && formula.isEmpty();
+    }
+
+    /* 清掉运行结果，设计内容不变。 */
+    void clearRun()
+    {
+        displayText.clear();
+        runValue = 0.0;
+        hasRunValue = false;
+        runMessage.clear();
+        missing = false;
+        hasError = false;
     }
 
     static QString colLetter(int colIndex);

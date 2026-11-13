@@ -1,286 +1,632 @@
 #include "arp/report/report_repository.h"
 
+#include "arp/report/report_constants.h"
+#include "arp/report/report_document.h"
+
+#include "db_values.h"
+
+#include <QHash>
 #include <QObject>
-#include <QVector>
+#include <QSet>
+
+#include <algorithm>
 
 namespace arp {
 namespace report {
 
 namespace {
 
-struct MetaQueryContext {
-    REPORTINFOU *meta;
-    bool found;
-};
+/* REPORTNAME 在 REPORTINFOU 是 VARCHAR2(480)，按字节计（UTF-8）。 */
+const int kReportNameBytes = 480;
+/* CELLINFOU.COMMENT1 是 NVARCHAR2(50)，SIGNALNAME、BAYNAME、EQUIPNAME 是 NVARCHAR2(80)，按字符计。 */
+const int kCommentChars = 50;
+const int kNameChars = 80;
 
-struct CellQueryContext {
-    QVector<CELLINFOU> *cells;
-};
-
-struct TimeCellQueryContext {
-    QVector<RPTTIMECELLU> *cells;
-};
-
-int metaQueryRow(void *context, int columnCount, const char *const *columnNames, const char *const *values)
+QStringList metaColumns()
 {
-    Q_UNUSED(columnCount);
-    MetaQueryContext *ctx = static_cast<MetaQueryContext *>(context);
-    if (ctx == 0 || values == 0) {
-        return 0;
-    }
-    for (int i = 0; columnNames != 0 && i < columnCount; ++i) {
-        const QString col = QString::fromUtf8(columnNames[i]).toUpper();
-        const QString val = values[i] == 0 ? QString() : QString::fromUtf8(values[i]);
-        if (col == QLatin1String("REPORTID")) {
-            ctx->meta->REPORTID = val.toLongLong();
-        } else if (col == QLatin1String("REPORTNAME")) {
-            ctx->meta->REPORTNAME = val;
-        } else if (col == QLatin1String("REPORTTYPE")) {
-            ctx->meta->REPORTTYPE = val.toLongLong();
-        } else if (col == QLatin1String("ROWDATA")) {
-            ctx->meta->ROWDATA = val.toLongLong();
-        } else if (col == QLatin1String("COLDATA")) {
-            ctx->meta->COLDATA = val.toLongLong();
-        } else if (col == QLatin1String("ROWQUERY")) {
-            ctx->meta->ROWQUERY = val.toLongLong();
-        } else if (col == QLatin1String("COLQUERY")) {
-            ctx->meta->COLQUERY = val.toLongLong();
-        } else if (col == QLatin1String("SITEID")) {
-            ctx->meta->SITEID = val.toLongLong();
-        }
-    }
-    ctx->found = true;
-    return 0;
+    return QStringList() << QStringLiteral("REPORTID") << QStringLiteral("REPORTNAME")
+                         << QStringLiteral("REPORTTYPE") << QStringLiteral("BASEDATE")
+                         << QStringLiteral("OFFSETTIME") << QStringLiteral("SITEID")
+                         << QStringLiteral("ROWDATA") << QStringLiteral("COLDATA")
+                         << QStringLiteral("ROWCAPTION") << QStringLiteral("COLCAPTION")
+                         << QStringLiteral("ROWQUERY") << QStringLiteral("COLQUERY")
+                         << QStringLiteral("ISQUERYSHOW") << QStringLiteral("ISAUTOPRINT")
+                         << QStringLiteral("PRINTTIME") << QStringLiteral("PRINTCOPIES")
+                         << QStringLiteral("REFRESHSEQCOL");
 }
 
-int cellQueryRow(void *context, int columnCount, const char *const *columnNames, const char *const *values)
+/* 本模块写的 REPORTINFOU 列；其余列原样保存在 keptMetaColumns 里。 */
+QSet<QString> managedMetaColumns()
 {
-    CellQueryContext *ctx = static_cast<CellQueryContext *>(context);
-    if (ctx == 0 || values == 0) {
-        return 0;
-    }
-    CELLINFOU row;
-    for (int i = 0; columnNames != 0 && i < columnCount; ++i) {
-        const QString col = QString::fromUtf8(columnNames[i]).toUpper();
-        const QString val = values[i] == 0 ? QString() : QString::fromUtf8(values[i]);
-        if (col == QLatin1String("CELLID")) {
-            row.CELLID = val.toLongLong();
-        } else if (col == QLatin1String("REPORTID")) {
-            row.REPORTID = val.toLongLong();
-        } else if (col == QLatin1String("COL")) {
-            row.COL = val.toLongLong();
-        } else if (col == QLatin1String("ROW1")) {
-            row.ROW1 = val.toLongLong();
-        } else if (col == QLatin1String("LINKID")) {
-            row.LINKID = val.toLongLong();
-        } else if (col == QLatin1String("CELLTYPE")) {
-            row.CELLTYPE = val.toLongLong();
-        } else if (col == QLatin1String("OFFSETTIME")) {
-            row.OFFSETTIME = val.toLongLong();
-        } else if (col == QLatin1String("VALUETYPE")) {
-            row.VALUETYPE = val.toLongLong();
-        } else if (col == QLatin1String("SIGNALID")) {
-            row.SIGNALID = val.toLongLong();
-        } else if (col == QLatin1String("SIGTYPE")) {
-            row.SIGTYPE = val.toLongLong();
-        } else if (col == QLatin1String("COMMENT1")) {
-            row.COMMENT1 = val;
-        } else if (col == QLatin1String("XIAOSHUWEI")) {
-            row.XIAOSHUWEI = val.toLongLong();
-        }
-    }
-    ctx->cells->append(row);
-    return 0;
+    return QSet<QString>() << QStringLiteral("REPORTID") << QStringLiteral("REPORTNAME")
+                           << QStringLiteral("REPORTTYPE") << QStringLiteral("ROWDATA")
+                           << QStringLiteral("COLDATA") << QStringLiteral("ROWQUERY")
+                           << QStringLiteral("COLQUERY");
 }
 
-int timeCellQueryRow(void *context, int columnCount, const char *const *columnNames, const char *const *values)
+/* CELLINFOU 的全部列，CELLID 在第 0 位、REPORTID 在第 1 位（syncRows 依赖这个顺序）。 */
+QStringList cellColumns(bool legacy)
 {
-    Q_UNUSED(columnCount);
-    TimeCellQueryContext *ctx = static_cast<TimeCellQueryContext *>(context);
-    if (ctx == 0 || values == 0) {
-        return 0;
+    QStringList columns;
+    columns << QStringLiteral("CELLID") << QStringLiteral("REPORTID") << QStringLiteral("COL")
+            << QStringLiteral("ROW1") << QStringLiteral("LINKID") << QStringLiteral("CELLTYPE")
+            << QStringLiteral("OFFSETTIME") << QStringLiteral("CELLVALUE")
+            << QStringLiteral("VALUETYPE") << QStringLiteral("BAYID") << QStringLiteral("EQUIPID")
+            << QStringLiteral("SIGNALID") << QStringLiteral("SIGTYPE") << QStringLiteral("BAYNAME")
+            << QStringLiteral("EQUIPNAME") << QStringLiteral("SIGNALNAME")
+            << QStringLiteral("COMMENT1") << QStringLiteral("UP") << QStringLiteral("LOW")
+            << QStringLiteral("ADDID");
+    if (!legacy) {
+        /* 旧表 CELLINFO 没有 XIAOSHUWEI。 */
+        columns << QStringLiteral("XIAOSHUWEI");
     }
-    RPTTIMECELLU row;
-    for (int i = 0; columnNames != 0 && i < columnCount; ++i) {
-        const QString col = QString::fromUtf8(columnNames[i]).toUpper();
-        const QString val = values[i] == 0 ? QString() : QString::fromUtf8(values[i]);
-        if (col == QLatin1String("TIMECELLID")) {
-            row.TIMECELLID = val.toLongLong();
-        } else if (col == QLatin1String("REPORTID")) {
-            row.REPORTID = val.toLongLong();
-        } else if (col == QLatin1String("CELLROW")) {
-            row.CELLROW = val.toLongLong();
-        } else if (col == QLatin1String("CELLCOL")) {
-            row.CELLCOL = val.toLongLong();
-        } else if (col == QLatin1String("OFFSETTIME")) {
-            row.OFFSETTIME = val.toLongLong();
-        }
-    }
-    ctx->cells->append(row);
-    return 0;
+    return columns;
 }
 
-} // namespace
-
-ReportRepository::ReportRepository(const ReportDbCallbacks *callbacks)
-    : m_callbacks(callbacks)
+/* 本模块不解释、原样写回的 CELLINFOU 列。 */
+QStringList keptCellColumns()
 {
+    return QStringList() << QStringLiteral("CELLVALUE") << QStringLiteral("BAYID")
+                         << QStringLiteral("EQUIPID") << QStringLiteral("UP") << QStringLiteral("LOW")
+                         << QStringLiteral("ADDID");
 }
 
-QString ReportRepository::sqlEscape(const QString &value) const
+QStringList timeColumns()
 {
-    QString out = value;
-    out.replace(QLatin1Char('\''), QString::fromUtf8("''"));
-    return out;
+    return QStringList() << QStringLiteral("TIMECELLID") << QStringLiteral("REPORTID")
+                         << QStringLiteral("CELLROW") << QStringLiteral("CELLCOL")
+                         << QStringLiteral("OFFSETTIME");
 }
 
-bool ReportRepository::loadMeta(qint64 reportId, REPORTINFOU *meta, QString *error) const
+QString metaTable(bool legacy)
 {
-    const QString sql = QString::fromUtf8(
-                            "SELECT REPORTID, REPORTNAME, REPORTTYPE, ROWDATA, COLDATA, ROWQUERY, COLQUERY, SITEID "
-                            "FROM REPORTINFOU WHERE REPORTID = %1")
-                            .arg(reportId);
-    MetaQueryContext ctx;
-    ctx.meta = meta;
-    ctx.found = false;
-    if (!reportDbQuery(m_callbacks, sql, metaQueryRow, error)) {
+    return legacy ? QStringLiteral("REPORTINFO") : QStringLiteral("REPORTINFOU");
+}
+
+QString cellTable(bool legacy)
+{
+    return legacy ? QStringLiteral("CELLINFO") : QStringLiteral("CELLINFOU");
+}
+
+QString timeTable(bool legacy)
+{
+    return legacy ? QStringLiteral("RPTTIMECELL") : QStringLiteral("RPTTIMECELLU");
+}
+
+QList<DbParam> idParam(qint64 id)
+{
+    return QList<DbParam>() << DbParam::integerParam(id);
+}
+
+bool selectByReport(arp::db::Database *db, const QString &table, const QStringList &columns,
+                    const QString &orderColumn, qint64 reportId, QList<DbRow> *rows, QString *error)
+{
+    const QString sql = QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ? ORDER BY %4")
+                            .arg(dbNameList(columns), dbName(table), dbName(QStringLiteral("REPORTID")),
+                                 dbName(orderColumn));
+    return db->queryRows(sql, idParam(reportId), rows, error);
+}
+
+/*
+ * 把一张子表里属于 reportId 的行同步成 rows：columns 第 0 列是行编号，第 1 列是 REPORTID，
+ * rows 的每一项与 columns 对齐。已有的行 UPDATE，新行 INSERT，rows 里没有的行 DELETE。
+ * 库里同一编号有多行（导出没有主键约束）时先删掉再插入一行。
+ */
+bool syncRows(arp::db::Database *db, const QString &table, const QStringList &columns,
+              qint64 reportId, const QList<QList<DbParam> > &rows, QString *error)
+{
+    const QString idColumn = columns.at(0);
+    const QString reportColumn = columns.at(1);
+    QList<DbRow> existingRows;
+    if (!db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ?")
+                           .arg(dbName(idColumn), dbName(table), dbName(reportColumn)),
+                       idParam(reportId), &existingRows, error)) {
         return false;
     }
-    if (!ctx.found) {
-        const QString modelSql = QString::fromUtf8(
-                                     "SELECT REPORTID, REPORTNAME, REPORTTYPE, ROWDATA, COLDATA, ROWQUERY, COLQUERY, SITEID "
-                                     "FROM REPORTMODEL WHERE REPORTID = %1")
-                                     .arg(reportId);
-        if (!reportDbQuery(m_callbacks, modelSql, metaQueryRow, error)) {
+    QHash<qint64, int> existing;
+    for (int i = 0; i < existingRows.size(); ++i) {
+        existing[dbInteger(existingRows.at(i).at(0))] += 1;
+    }
+    const QString deleteSql = QStringLiteral("DELETE FROM %1 WHERE %2 = ? AND %3 = ?")
+                                  .arg(dbName(table), dbName(reportColumn), dbName(idColumn));
+    QStringList assignments;
+    for (int i = 2; i < columns.size(); ++i) {
+        assignments.append(dbName(columns.at(i)) + QStringLiteral(" = ?"));
+    }
+    const QString updateSql = QStringLiteral("UPDATE %1 SET %2 WHERE %3 = ? AND %4 = ?")
+                                  .arg(dbName(table), assignments.join(QStringLiteral(", ")),
+                                       dbName(reportColumn), dbName(idColumn));
+    const QString insertSql = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
+                                  .arg(dbName(table), dbNameList(columns), dbPlaceholders(columns.size()));
+    QSet<qint64> kept;
+    for (int i = 0; i < rows.size(); ++i) {
+        const QList<DbParam> &row = rows.at(i);
+        const qint64 id = row.at(0).integer;
+        kept.insert(id);
+        const int count = existing.value(id);
+        if (count == 1) {
+            QList<DbParam> params = row.mid(2);
+            params << DbParam::integerParam(reportId) << DbParam::integerParam(id);
+            if (!db->execParams(updateSql, params, error)) {
+                return false;
+            }
+            continue;
+        }
+        if (count > 1) {
+            QList<DbParam> params;
+            params << DbParam::integerParam(reportId) << DbParam::integerParam(id);
+            if (!db->execParams(deleteSql, params, error)) {
+                return false;
+            }
+        }
+        if (!db->execParams(insertSql, row, error)) {
             return false;
         }
     }
-    return ctx.found;
-}
-
-bool ReportRepository::loadCells(qint64 reportId, QVector<CELLINFOU> *cells, QString *error) const
-{
-    const QString sql = QString::fromUtf8(
-                            "SELECT CELLID, REPORTID, COL, ROW1, LINKID, CELLTYPE, OFFSETTIME, "
-                            "VALUETYPE, SIGNALID, SIGTYPE, COMMENT1, XIAOSHUWEI "
-                            "FROM CELLINFOU WHERE REPORTID = %1")
-                            .arg(reportId);
-    CellQueryContext ctx;
-    ctx.cells = cells;
-    return reportDbQuery(m_callbacks, sql, cellQueryRow, error);
-}
-
-bool ReportRepository::loadTimeCells(qint64 reportId, QVector<RPTTIMECELLU> *cells, QString *error) const
-{
-    const QString sql = QString::fromUtf8(
-                            "SELECT TIMECELLID, REPORTID, CELLROW, CELLCOL, OFFSETTIME "
-                            "FROM RPTTIMECELLU WHERE REPORTID = %1")
-                            .arg(reportId);
-    TimeCellQueryContext ctx;
-    ctx.cells = cells;
-    return reportDbQuery(m_callbacks, sql, timeCellQueryRow, error);
-}
-
-bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QString *error) const
-{
-    if (document == 0) {
-        return false;
-    }
-    REPORTINFOU meta;
-    if (!loadMeta(reportId, &meta, error)) {
-        return false;
-    }
-    QVector<CELLINFOU> cells;
-    if (!loadCells(reportId, &cells, error)) {
-        return false;
-    }
-    QVector<RPTTIMECELLU> timeCells;
-    if (!loadTimeCells(reportId, &timeCells, error)) {
-        return false;
-    }
-    document->clear();
-    document->meta() = meta;
-    if (meta.ROWDATA > 0) {
-        document->setRowCount(static_cast<int>(meta.ROWDATA));
-    }
-    if (meta.COLDATA > 0) {
-        document->setColCount(static_cast<int>(meta.COLDATA));
-    }
-    document->fromCellInfoRows(cells);
-    document->timeCells() = timeCells;
-    if (meta.ROWQUERY > 0) {
-        document->setTimeAxisOrientation(kTimeAxisHorizontal);
-    } else if (meta.COLQUERY > 0) {
-        document->setTimeAxisOrientation(kTimeAxisVertical);
+    for (QHash<qint64, int>::const_iterator it = existing.constBegin(); it != existing.constEnd(); ++it) {
+        if (kept.contains(it.key())) {
+            continue;
+        }
+        QList<DbParam> params;
+        params << DbParam::integerParam(reportId) << DbParam::integerParam(it.key());
+        if (!db->execParams(deleteSql, params, error)) {
+            return false;
+        }
     }
     return true;
 }
 
-bool ReportRepository::saveReport(const ReportDocument &document, QString *error) const
+/* 写进 CELLINFOU 的单元格：非空、不是时间单元格（时间单元格写 RPTTIMECELLU）。 */
+bool storedInCellTable(const ReportCell &cell)
 {
-    const REPORTINFOU &meta = document.meta();
-    if (meta.REPORTID <= 0) {
-        if (error != 0) {
-            *error = QObject::tr("保存前必须有报表编号。");
-        }
-        return false;
+    return !cell.isBlank() && cell.cellType != kCellTypeTimeLabel;
+}
+
+QString cellComment(const ReportCell &cell)
+{
+    return cell.cellType == kCellTypeFormula ? cell.formula : cell.text;
+}
+
+void applyCellRow(const QStringList &columns, const DbRow &row, bool legacy, ReportCell *cell)
+{
+    QHash<QString, DbValue> values;
+    for (int i = 0; i < columns.size() && i < row.size(); ++i) {
+        values.insert(columns.at(i), row.at(i));
     }
-    if (m_callbacks != 0 && m_callbacks->beginBatch != 0) {
-        m_callbacks->beginBatch(m_callbacks->context);
+    CELLINFOU source;
+    source.CELLID = dbInteger(values.value(QStringLiteral("CELLID")));
+    source.LINKID = dbInteger(values.value(QStringLiteral("LINKID")));
+    source.CELLTYPE = dbInteger(values.value(QStringLiteral("CELLTYPE")));
+    source.OFFSETTIME = dbInteger(values.value(QStringLiteral("OFFSETTIME")));
+    source.VALUETYPE = dbInteger(values.value(QStringLiteral("VALUETYPE")));
+    source.SIGNALID = dbInteger(values.value(QStringLiteral("SIGNALID")));
+    source.SIGTYPE = dbInteger(values.value(QStringLiteral("SIGTYPE")));
+    source.BAYNAME = values.value(QStringLiteral("BAYNAME")).text();
+    source.EQUIPNAME = values.value(QStringLiteral("EQUIPNAME")).text();
+    source.SIGNALNAME = values.value(QStringLiteral("SIGNALNAME")).text();
+    source.COMMENT1 = values.value(QStringLiteral("COMMENT1")).text();
+    /* XIAOSHUWEI 的库默认值是 1；为空（或旧表没有这一列）时取 1，0 是整数显示。 */
+    const DbValue decimals = values.value(QStringLiteral("XIAOSHUWEI"));
+    source.XIAOSHUWEI = legacy || decimals.isNull() ? 1 : dbInteger(decimals);
+
+    cell->cellId = legacy ? 0 : source.CELLID;
+    cell->cellType = static_cast<int>(source.CELLTYPE);
+    cell->linkId = source.LINKID;
+    cell->offsetTime = source.OFFSETTIME;
+    cell->valueType = static_cast<int>(source.VALUETYPE);
+    cell->signalId = source.SIGNALID;
+    cell->sigType = static_cast<int>(source.SIGTYPE);
+    cell->bayName = source.BAYNAME;
+    cell->equipName = source.EQUIPNAME;
+    cell->signalName = source.SIGNALNAME;
+    cell->decimalPlaces = static_cast<int>(source.XIAOSHUWEI);
+    cell->text.clear();
+    cell->formula.clear();
+    if (cell->cellType == kCellTypeFormula) {
+        cell->formula = source.COMMENT1;
+    } else {
+        cell->text = source.COMMENT1;
     }
-    const QString metaSql = QString::fromUtf8(
-                                "UPDATE REPORTINFOU SET REPORTNAME='%1', REPORTTYPE=%2, ROWDATA=%3, COLDATA=%4, "
-                                "ROWQUERY=%5, COLQUERY=%6, SITEID=%7 WHERE REPORTID=%8")
-                                .arg(sqlEscape(meta.REPORTNAME))
-                                .arg(meta.REPORTTYPE)
-                                .arg(meta.ROWDATA)
-                                .arg(meta.COLDATA)
-                                .arg(meta.ROWQUERY)
-                                .arg(meta.COLQUERY)
-                                .arg(meta.SITEID)
-                                .arg(meta.REPORTID);
-    if (!reportDbExec(m_callbacks, metaSql, error)) {
-        if (m_callbacks != 0 && m_callbacks->endBatch != 0) {
-            m_callbacks->endBatch(m_callbacks->context, 0);
-        }
-        return false;
+    if (cell->cellType == kCellTypeTimeLabel) {
+        /* 时间单元格以 RPTTIMECELLU 为准，CELLINFOU 里的这一行保存时去掉。 */
+        cell->cellId = 0;
     }
-    const QString deleteCells = QString::fromUtf8("DELETE FROM CELLINFOU WHERE REPORTID=%1").arg(meta.REPORTID);
-    if (!reportDbExec(m_callbacks, deleteCells, error)) {
-        if (m_callbacks != 0 && m_callbacks->endBatch != 0) {
-            m_callbacks->endBatch(m_callbacks->context, 0);
-        }
-        return false;
+    cell->keptColumns.clear();
+    const QStringList kept = keptCellColumns();
+    for (int i = 0; i < kept.size(); ++i) {
+        cell->keptColumns.insert(kept.at(i), dbVariant(values.value(kept.at(i))));
     }
-    const QVector<CELLINFOU> rows = document.toCellInfoRows();
+}
+
+QList<DbParam> cellParams(const ReportCell &cell, qint64 reportId)
+{
+    QList<DbParam> params;
+    params << DbParam::integerParam(cell.cellId) << DbParam::integerParam(reportId)
+           << DbParam::integerParam(cell.col) << DbParam::integerParam(cell.row)
+           << DbParam::integerParam(cell.linkId) << DbParam::integerParam(cell.cellType)
+           << DbParam::integerParam(cell.offsetTime)
+           << dbParam(cell.keptColumns.value(QStringLiteral("CELLVALUE")))
+           << DbParam::integerParam(cell.valueType)
+           << dbParam(cell.keptColumns.value(QStringLiteral("BAYID")))
+           << dbParam(cell.keptColumns.value(QStringLiteral("EQUIPID")))
+           << DbParam::integerParam(cell.signalId) << DbParam::integerParam(cell.sigType)
+           << DbParam::text(cell.bayName) << DbParam::text(cell.equipName)
+           << DbParam::text(cell.signalName) << DbParam::text(cellComment(cell))
+           << dbParam(cell.keptColumns.value(QStringLiteral("UP")))
+           << dbParam(cell.keptColumns.value(QStringLiteral("LOW")))
+           << dbParam(cell.keptColumns.value(QStringLiteral("ADDID")))
+           << DbParam::integerParam(cell.decimalPlaces);
+    return params;
+}
+
+int maxIndex(const QList<DbRow> &rows, int column)
+{
+    int result = -1;
     for (int i = 0; i < rows.size(); ++i) {
-        const CELLINFOU &row = rows.at(i);
-        const QString insert = QString::fromUtf8(
-                                   "INSERT INTO CELLINFOU "
-                                   "(CELLID, REPORTID, COL, ROW1, LINKID, CELLTYPE, OFFSETTIME, VALUETYPE, "
-                                   "SIGNALID, SIGTYPE, COMMENT1, XIAOSHUWEI) "
-                                   "VALUES (%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,'%11',%12)")
-                                   .arg(row.CELLID)
-                                   .arg(row.REPORTID)
-                                   .arg(row.COL)
-                                   .arg(row.ROW1)
-                                   .arg(row.LINKID)
-                                   .arg(row.CELLTYPE)
-                                   .arg(row.OFFSETTIME)
-                                   .arg(row.VALUETYPE)
-                                   .arg(row.SIGNALID)
-                                   .arg(row.SIGTYPE)
-                                   .arg(sqlEscape(row.COMMENT1))
-                                   .arg(row.XIAOSHUWEI);
-        if (!reportDbExec(m_callbacks, insert, error)) {
-            if (m_callbacks != 0 && m_callbacks->endBatch != 0) {
-                m_callbacks->endBatch(m_callbacks->context, 0);
+        const qint64 value = dbInteger(rows.at(i).at(column));
+        if (value >= 0 && value < ReportDocument::kMaxRows) {
+            result = qMax(result, static_cast<int>(value));
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+ReportRepository::ReportRepository(arp::db::Database *db)
+    : m_db(db)
+{
+}
+
+bool ReportRepository::listReports(QList<ReportSummary> *out, QString *error) const
+{
+    out->clear();
+    if (!dbReady(m_db, error)) {
+        return false;
+    }
+    QSet<qint64> seen;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool legacy = pass == 1;
+        QList<DbRow> rows;
+        const QString sql = QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
+                                .arg(dbNameList(QStringList() << QStringLiteral("REPORTID")
+                                                              << QStringLiteral("REPORTNAME")
+                                                              << QStringLiteral("REPORTTYPE")),
+                                     dbName(metaTable(legacy)), dbName(QStringLiteral("REPORTID")));
+        if (!m_db->queryRows(sql, QList<DbParam>(), &rows, error)) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            ReportSummary summary;
+            summary.REPORTID = dbInteger(rows.at(i).at(0));
+            if (seen.contains(summary.REPORTID)) {
+                continue;
             }
+            seen.insert(summary.REPORTID);
+            summary.REPORTNAME = rows.at(i).at(1).text();
+            summary.REPORTTYPE = dbInteger(rows.at(i).at(2));
+            summary.legacy = legacy;
+            out->append(summary);
+        }
+    }
+    std::sort(out->begin(), out->end(), [](const ReportSummary &a, const ReportSummary &b) {
+        return a.REPORTID < b.REPORTID;
+    });
+    return true;
+}
+
+bool ReportRepository::loadReport(qint64 reportId, ReportDocument *document, QString *error,
+                                  QStringList *warnings) const
+{
+    if (!dbReady(m_db, error)) {
+        return false;
+    }
+    const QStringList meta = metaColumns();
+    QList<DbRow> metaRows;
+    bool legacy = false;
+    if (!selectByReport(m_db, metaTable(false), meta, QStringLiteral("REPORTID"), reportId, &metaRows,
+                        error)) {
+        return false;
+    }
+    if (metaRows.isEmpty()) {
+        legacy = true;
+        if (!selectByReport(m_db, metaTable(true), meta, QStringLiteral("REPORTID"), reportId,
+                            &metaRows, error)) {
             return false;
         }
     }
-    if (m_callbacks != 0 && m_callbacks->endBatch != 0) {
-        m_callbacks->endBatch(m_callbacks->context, 1);
+    if (metaRows.isEmpty()) {
+        *error = QObject::tr("报表 %1 不存在。").arg(reportId);
+        return false;
+    }
+    const QStringList cells = cellColumns(legacy);
+    QList<DbRow> cellRows;
+    QList<DbRow> timeRows;
+    if (!selectByReport(m_db, cellTable(legacy), cells, QStringLiteral("CELLID"), reportId, &cellRows,
+                        error)
+        || !selectByReport(m_db, timeTable(legacy), timeColumns(), QStringLiteral("TIMECELLID"),
+                           reportId, &timeRows, error)) {
+        return false;
+    }
+
+    QStringList notes;
+    if (metaRows.size() > 1) {
+        notes.append(QObject::tr("%1 里报表 %2 有 %3 行，用第一行。")
+                         .arg(metaTable(legacy)).arg(reportId).arg(metaRows.size()));
+    }
+    document->clear();
+    const DbRow &metaRow = metaRows.first();
+    const QSet<QString> managed = managedMetaColumns();
+    for (int i = 0; i < meta.size(); ++i) {
+        if (!managed.contains(meta.at(i))) {
+            document->keptMetaColumns().insert(meta.at(i), dbVariant(metaRow.at(i)));
+        }
+    }
+    REPORTINFOU &info = document->meta();
+    info.REPORTID = reportId;
+    info.REPORTNAME = metaRow.at(1).text();
+    info.REPORTTYPE = dbInteger(metaRow.at(2));
+    info.ROWQUERY = dbInteger(metaRow.at(10));
+    info.COLQUERY = dbInteger(metaRow.at(11));
+    const int rows = qMax(static_cast<int>(qBound<qint64>(0, dbInteger(metaRow.at(6)),
+                                                          ReportDocument::kMaxRows)),
+                          qMax(maxIndex(cellRows, 3), maxIndex(timeRows, 2)) + 1);
+    const int cols = qMax(static_cast<int>(qBound<qint64>(0, dbInteger(metaRow.at(7)),
+                                                          ReportDocument::kMaxCols)),
+                          qMax(maxIndex(cellRows, 2), maxIndex(timeRows, 3)) + 1);
+    document->resize(rows, cols);
+
+    QSet<QString> placed;
+    for (int i = 0; i < cellRows.size(); ++i) {
+        const int row = static_cast<int>(dbInteger(cellRows.at(i).at(3)));
+        const int col = static_cast<int>(dbInteger(cellRows.at(i).at(2)));
+        if (!document->contains(row, col)) {
+            notes.append(QObject::tr("跳过坐标越界的单元格：CELLID %1，第 %2 行第 %3 列。")
+                             .arg(dbInteger(cellRows.at(i).at(0))).arg(row).arg(col));
+            continue;
+        }
+        ReportCell &cell = document->cellAt(row, col);
+        if (placed.contains(cell.cellKey())) {
+            notes.append(QObject::tr("单元格 %1 有多行，用编号最大的一行。").arg(cell.cellKey()));
+        }
+        placed.insert(cell.cellKey());
+        applyCellRow(cells, cellRows.at(i), legacy, &cell);
+    }
+    for (int i = 0; i < timeRows.size(); ++i) {
+        const int row = static_cast<int>(dbInteger(timeRows.at(i).at(2)));
+        const int col = static_cast<int>(dbInteger(timeRows.at(i).at(3)));
+        if (!document->contains(row, col)) {
+            notes.append(QObject::tr("跳过坐标越界的时间单元格：TIMECELLID %1。")
+                             .arg(dbInteger(timeRows.at(i).at(0))));
+            continue;
+        }
+        ReportCell &cell = document->cellAt(row, col);
+        if (storedInCellTable(cell)) {
+            notes.append(QObject::tr("单元格 %1 同时是普通单元格和时间单元格，按时间单元格。")
+                             .arg(cell.cellKey()));
+        }
+        const int keepRow = cell.row;
+        const int keepCol = cell.col;
+        cell = ReportCell();
+        cell.row = keepRow;
+        cell.col = keepCol;
+        cell.cellType = kCellTypeTimeLabel;
+        cell.offsetTime = dbInteger(timeRows.at(i).at(4));
+        cell.timeCellId = legacy ? 0 : dbInteger(timeRows.at(i).at(0));
+    }
+    if (legacy) {
+        notes.append(QObject::tr("报表 %1 来自旧表 REPORTINFO，保存时写进 REPORTINFOU。").arg(reportId));
+    }
+    if (warnings != nullptr) {
+        *warnings = notes;
+    }
+    return true;
+}
+
+QStringList ReportRepository::validate(const ReportDocument &document)
+{
+    QStringList problems;
+    const QString name = document.meta().REPORTNAME.trimmed();
+    if (name.isEmpty()) {
+        problems.append(QObject::tr("报表名称不能为空。"));
+    } else if (document.meta().REPORTNAME.toUtf8().size() > kReportNameBytes) {
+        problems.append(QObject::tr("报表名称超过 REPORTINFOU.REPORTNAME 的 %1 字节。").arg(kReportNameBytes));
+    }
+    for (int row = 0; row < document.rowCount(); ++row) {
+        for (int col = 0; col < document.colCount(); ++col) {
+            const ReportCell &cell = document.cellAt(row, col);
+            if (!storedInCellTable(cell)) {
+                continue;
+            }
+            const int length = cellComment(cell).size();
+            if (length > kCommentChars) {
+                problems.append(QObject::tr("单元格 %1 的内容有 %2 个字符，超过 CELLINFOU.COMMENT1 的 %3 个字符。")
+                                    .arg(cell.cellKey()).arg(length).arg(kCommentChars));
+            }
+            if (cell.signalName.size() > kNameChars || cell.bayName.size() > kNameChars
+                || cell.equipName.size() > kNameChars) {
+                problems.append(QObject::tr("单元格 %1 的信号、间隔或设备名称超过 %2 个字符。")
+                                    .arg(cell.cellKey()).arg(kNameChars));
+            }
+        }
+    }
+    return problems;
+}
+
+bool ReportRepository::writeMeta(ReportDocument *document, QString *error) const
+{
+    const REPORTINFOU &info = document->meta();
+    QList<DbRow> counted;
+    if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM %1 WHERE %2 = ?")
+                             .arg(dbName(metaTable(false)), dbName(QStringLiteral("REPORTID"))),
+                         idParam(info.REPORTID), &counted, error)) {
+        return false;
+    }
+    const bool exists = !counted.isEmpty() && dbInteger(counted.at(0).at(0)) > 0;
+    const QStringList columns = metaColumns();
+    QList<DbParam> values;
+    for (int i = 0; i < columns.size(); ++i) {
+        const QString &column = columns.at(i);
+        if (column == QLatin1String("REPORTID")) {
+            values << DbParam::integerParam(info.REPORTID);
+        } else if (column == QLatin1String("REPORTNAME")) {
+            values << DbParam::text(info.REPORTNAME);
+        } else if (column == QLatin1String("REPORTTYPE")) {
+            values << DbParam::integerParam(info.REPORTTYPE);
+        } else if (column == QLatin1String("ROWDATA")) {
+            values << DbParam::integerParam(document->rowCount());
+        } else if (column == QLatin1String("COLDATA")) {
+            values << DbParam::integerParam(document->colCount());
+        } else if (column == QLatin1String("ROWQUERY")) {
+            values << DbParam::integerParam(info.ROWQUERY);
+        } else if (column == QLatin1String("COLQUERY")) {
+            values << DbParam::integerParam(info.COLQUERY);
+        } else {
+            values << dbParam(document->keptMetaColumns().value(column));
+        }
+    }
+    if (!exists) {
+        return m_db->execParams(QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
+                                    .arg(dbName(metaTable(false)), dbNameList(columns),
+                                         dbPlaceholders(columns.size())),
+                                values, error);
+    }
+    QStringList assignments;
+    for (int i = 1; i < columns.size(); ++i) {
+        assignments.append(dbName(columns.at(i)) + QStringLiteral(" = ?"));
+    }
+    QList<DbParam> params = values.mid(1);
+    params << DbParam::integerParam(info.REPORTID);
+    return m_db->execParams(QStringLiteral("UPDATE %1 SET %2 WHERE %3 = ?")
+                                .arg(dbName(metaTable(false)), assignments.join(QStringLiteral(", ")),
+                                     dbName(QStringLiteral("REPORTID"))),
+                            params, error);
+}
+
+bool ReportRepository::writeCells(ReportDocument *document, QString *error) const
+{
+    qint64 nextId = 0;
+    QSet<qint64> used;
+    QList<QList<DbParam> > rows;
+    for (int row = 0; row < document->rowCount(); ++row) {
+        for (int col = 0; col < document->colCount(); ++col) {
+            ReportCell &cell = document->cellAt(row, col);
+            if (!storedInCellTable(cell)) {
+                cell.cellId = 0;
+                continue;
+            }
+            /* 库里两行同号（导出没有主键约束）时，第二个单元格换新号，保存后每格一个编号。 */
+            if (cell.cellId <= 0 || used.contains(cell.cellId)) {
+                if (nextId == 0
+                    && !dbNextId(m_db, QStringList() << cellTable(false), QStringLiteral("CELLID"),
+                                 &nextId, error)) {
+                    return false;
+                }
+                cell.cellId = nextId++;
+            }
+            used.insert(cell.cellId);
+            rows.append(cellParams(cell, document->meta().REPORTID));
+        }
+    }
+    return syncRows(m_db, cellTable(false), cellColumns(false), document->meta().REPORTID, rows, error);
+}
+
+bool ReportRepository::writeTimeCells(ReportDocument *document, QString *error) const
+{
+    qint64 nextId = 0;
+    QSet<qint64> used;
+    QList<QList<DbParam> > rows;
+    for (int row = 0; row < document->rowCount(); ++row) {
+        for (int col = 0; col < document->colCount(); ++col) {
+            ReportCell &cell = document->cellAt(row, col);
+            if (cell.cellType != kCellTypeTimeLabel) {
+                cell.timeCellId = 0;
+                continue;
+            }
+            if (cell.timeCellId <= 0 || used.contains(cell.timeCellId)) {
+                if (nextId == 0
+                    && !dbNextId(m_db, QStringList() << timeTable(false), QStringLiteral("TIMECELLID"),
+                                 &nextId, error)) {
+                    return false;
+                }
+                cell.timeCellId = nextId++;
+            }
+            used.insert(cell.timeCellId);
+            QList<DbParam> params;
+            params << DbParam::integerParam(cell.timeCellId)
+                   << DbParam::integerParam(document->meta().REPORTID)
+                   << DbParam::integerParam(cell.row) << DbParam::integerParam(cell.col)
+                   << DbParam::integerParam(cell.offsetTime);
+            rows.append(params);
+        }
+    }
+    return syncRows(m_db, timeTable(false), timeColumns(), document->meta().REPORTID, rows, error);
+}
+
+bool ReportRepository::saveReport(ReportDocument *document, QString *error) const
+{
+    if (!dbReady(m_db, error)) {
+        return false;
+    }
+    const QStringList problems = validate(*document);
+    if (!problems.isEmpty()) {
+        *error = problems.join(QLatin1Char('\n'));
+        return false;
+    }
+    const bool isNew = document->meta().REPORTID <= 0;
+    if (isNew) {
+        qint64 nextId = 0;
+        if (!dbNextId(m_db, QStringList() << metaTable(false) << metaTable(true),
+                      QStringLiteral("REPORTID"), &nextId, error)) {
+            return false;
+        }
+        document->meta().REPORTID = nextId;
+    }
+    if (!writeMeta(document, error)) {
+        if (isNew) {
+            document->meta().REPORTID = 0;
+        }
+        return false;
+    }
+    return writeCells(document, error) && writeTimeCells(document, error);
+}
+
+bool ReportRepository::saveReportAs(ReportDocument *document, const QString &newName,
+                                    QString *error) const
+{
+    ReportDocument copy = *document;
+    copy.meta().REPORTID = 0;
+    copy.meta().REPORTNAME = newName;
+    for (int row = 0; row < copy.rowCount(); ++row) {
+        for (int col = 0; col < copy.colCount(); ++col) {
+            copy.cellAt(row, col).cellId = 0;
+            copy.cellAt(row, col).timeCellId = 0;
+        }
+    }
+    if (!saveReport(&copy, error)) {
+        return false;
+    }
+    *document = copy;
+    return true;
+}
+
+bool ReportRepository::deleteReport(qint64 reportId, QString *error) const
+{
+    if (!dbReady(m_db, error)) {
+        return false;
+    }
+    /* 先删单元格再删定义：中途失败时报表仍在清单里，可以再删一次。 */
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool legacy = pass == 1;
+        const QStringList tables = QStringList() << cellTable(legacy) << timeTable(legacy)
+                                                 << metaTable(legacy);
+        for (int i = 0; i < tables.size(); ++i) {
+            if (!m_db->execParams(QStringLiteral("DELETE FROM %1 WHERE %2 = ?")
+                                      .arg(dbName(tables.at(i)), dbName(QStringLiteral("REPORTID"))),
+                                  idParam(reportId), error)) {
+                return false;
+            }
+        }
     }
     return true;
 }

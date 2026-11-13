@@ -7,20 +7,24 @@
 namespace arp {
 namespace report {
 
+namespace {
+
+const int kDefaultRows = 24;
+const int kDefaultCols = 8;
+
+} // namespace
+
+/* qBound 按引用取参数，类内初始化的静态常量需要一处定义。 */
+const int ReportDocument::kMaxRows;
+const int ReportDocument::kMaxCols;
+
 ReportDocument::ReportDocument()
-    : m_rows(24)
-    , m_cols(8)
-    , m_timeAxis(kTimeAxisHorizontal)
+    : m_rows(0)
+    , m_cols(0)
 {
     m_meta.REPORTTYPE = kReportTypeDaily;
-    m_cells.resize(m_rows * m_cols);
-    for (int row = 0; row < m_rows; ++row) {
-        for (int col = 0; col < m_cols; ++col) {
-            ReportCell &cell = cellAt(row, col);
-            cell.row = row;
-            cell.col = col;
-        }
-    }
+    setTimeAxisOrientation(kTimeAxisHorizontal);
+    resize(kDefaultRows, kDefaultCols);
 }
 
 void ReportDocument::clear()
@@ -28,150 +32,75 @@ void ReportDocument::clear()
     *this = ReportDocument();
 }
 
-void ReportDocument::setRowCount(int rows)
+void ReportDocument::resize(int rows, int cols)
 {
-    if (rows < 1) {
-        rows = 1;
+    rows = qBound(1, rows, kMaxRows);
+    cols = qBound(1, cols, kMaxCols);
+    QVector<ReportCell> cells(rows * cols);
+    for (int row = 0; row < rows; ++row) {
+        for (int col = 0; col < cols; ++col) {
+            ReportCell &cell = cells[row * cols + col];
+            if (row < m_rows && col < m_cols) {
+                cell = m_cells.at(row * m_cols + col);
+            }
+            cell.row = row;
+            cell.col = col;
+        }
     }
-    const QVector<ReportCell> old = m_cells;
-    const int oldRows = m_rows;
-    const int oldCols = m_cols;
+    m_cells = cells;
     m_rows = rows;
-    m_cells.resize(m_rows * m_cols);
-    for (int row = 0; row < m_rows; ++row) {
-        for (int col = 0; col < m_cols; ++col) {
-            ReportCell &cell = cellAt(row, col);
-            cell.row = row;
-            cell.col = col;
-            if (row < oldRows && col < oldCols) {
-                cell = old.at(row * oldCols + col);
-            }
-        }
-    }
-    m_meta.ROWDATA = m_rows;
-}
-
-void ReportDocument::setColCount(int cols)
-{
-    if (cols < 1) {
-        cols = 1;
-    }
-    const QVector<ReportCell> old = m_cells;
-    const int oldRows = m_rows;
-    const int oldCols = m_cols;
     m_cols = cols;
-    m_cells.resize(m_rows * m_cols);
-    for (int row = 0; row < m_rows; ++row) {
-        for (int col = 0; col < m_cols; ++col) {
-            ReportCell &cell = cellAt(row, col);
-            cell.row = row;
-            cell.col = col;
-            if (row < oldRows && col < oldCols) {
-                cell = old.at(row * oldCols + col);
-            }
-        }
-    }
-    m_meta.COLDATA = m_cols;
+    m_meta.ROWDATA = rows;
+    m_meta.COLDATA = cols;
 }
 
-int ReportDocument::indexOf(int row, int col) const
+bool ReportDocument::contains(int row, int col) const
 {
-    return row * m_cols + col;
+    return row >= 0 && col >= 0 && row < m_rows && col < m_cols;
 }
 
 ReportCell &ReportDocument::cellAt(int row, int col)
 {
-    return m_cells[indexOf(row, col)];
+    return m_cells[row * m_cols + col];
 }
 
-const ReportCell ReportDocument::cellAt(int row, int col) const
+const ReportCell &ReportDocument::cellAt(int row, int col) const
 {
-    return m_cells.at(indexOf(row, col));
+    return m_cells.at(row * m_cols + col);
+}
+
+int ReportDocument::reportType() const
+{
+    const int type = static_cast<int>(m_meta.REPORTTYPE);
+    return type == kReportTypeMonthly || type == kReportTypeYearly ? type : kReportTypeDaily;
 }
 
 int ReportDocument::timeAxisOrientation() const
 {
-    return m_timeAxis;
+    return m_meta.COLQUERY > 0 && m_meta.ROWQUERY <= 0 ? kTimeAxisVertical : kTimeAxisHorizontal;
 }
 
 void ReportDocument::setTimeAxisOrientation(int orientation)
 {
-    m_timeAxis = orientation;
-    if (orientation == kTimeAxisHorizontal) {
-        m_meta.ROWQUERY = 1;
-        m_meta.COLQUERY = 0;
-    } else {
-        m_meta.ROWQUERY = 0;
-        m_meta.COLQUERY = 1;
-    }
+    const bool vertical = orientation == kTimeAxisVertical;
+    m_meta.ROWQUERY = vertical ? 0 : 1;
+    m_meta.COLQUERY = vertical ? 1 : 0;
 }
 
-void ReportDocument::fromCellInfoRows(const QVector<CELLINFOU> &rows)
+void ReportDocument::clearRunResults()
 {
-    for (int i = 0; i < rows.size(); ++i) {
-        const CELLINFOU &src = rows.at(i);
-        const int row = static_cast<int>(src.ROW1);
-        const int col = static_cast<int>(src.COL);
-        if (row < 0 || col < 0 || row >= m_rows || col >= m_cols) {
-            if (row + 1 > m_rows) {
-                setRowCount(row + 1);
-            }
-            if (col + 1 > m_cols) {
-                setColCount(col + 1);
-            }
-        }
-        ReportCell &cell = cellAt(static_cast<int>(src.ROW1), static_cast<int>(src.COL));
-        cell.cellId = src.CELLID;
-        cell.cellType = static_cast<int>(src.CELLTYPE);
-        cell.sigType = static_cast<int>(src.SIGTYPE);
-        cell.valueType = static_cast<int>(src.VALUETYPE);
-        cell.signalId = src.SIGNALID;
-        cell.linkId = src.LINKID;
-        cell.offsetTime = src.OFFSETTIME;
-        cell.decimalPlaces = static_cast<int>(src.XIAOSHUWEI > 0 ? src.XIAOSHUWEI : 1);
-        cell.text = src.COMMENT1;
-        if (cell.cellType == kCellTypeFormula) {
-            cell.formula = src.COMMENT1;
-        }
-    }
-}
-
-QVector<CELLINFOU> ReportDocument::toCellInfoRows() const
-{
-    QVector<CELLINFOU> rows;
-    qint64 nextId = 1;
     for (int i = 0; i < m_cells.size(); ++i) {
-        const ReportCell &cell = m_cells.at(i);
-        CELLINFOU row;
-        row.CELLID = cell.cellId > 0 ? cell.cellId : nextId++;
-        row.REPORTID = m_meta.REPORTID;
-        row.COL = cell.col;
-        row.ROW1 = cell.row;
-        row.LINKID = cell.linkId;
-        row.CELLTYPE = cell.cellType;
-        row.OFFSETTIME = cell.offsetTime;
-        row.VALUETYPE = cell.valueType;
-        row.SIGNALID = cell.signalId;
-        row.SIGTYPE = cell.sigType;
-        row.XIAOSHUWEI = cell.decimalPlaces;
-        if (cell.cellType == kCellTypeFormula) {
-            row.COMMENT1 = cell.formula;
-        } else {
-            row.COMMENT1 = cell.text;
-        }
-        rows.append(row);
+        m_cells[i].clearRun();
     }
-    return rows;
 }
 
 QString ReportDocument::reportPeriodLabel() const
 {
-    switch (static_cast<int>(m_meta.REPORTTYPE)) {
+    switch (reportType()) {
     case kReportTypeMonthly:
         return QObject::tr("月报");
     case kReportTypeYearly:
         return QObject::tr("年报");
-    case kReportTypeDaily:
     default:
         return QObject::tr("日报");
     }

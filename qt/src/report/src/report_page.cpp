@@ -92,14 +92,13 @@ void stackControl(QVBoxLayout *layout, QWidget *widget)
 
 ReportPage::ReportPage(QWidget *parent)
     : QWidget(parent)
-    , m_callbacks(0)
+    , m_db(nullptr)
     , m_editMode(true)
     , m_detailLock(false)
     , m_navLock(false)
 {
     setObjectName(QString::fromUtf8("ReportPage"));
-    m_document.meta().REPORTID = 1;
-    m_document.meta().REPORTNAME = QString::fromUtf8("示例日报");
+    m_document.meta().REPORTNAME = tr("新建报表");
     m_document.meta().REPORTTYPE = kReportTypeDaily;
     m_model.setDocument(&m_document);
     m_model.setMode(ReportGridModel::EditMode);
@@ -323,9 +322,9 @@ ReportPage::ReportPage(QWidget *parent)
     refreshModeUi();
 }
 
-void ReportPage::setDbCallbacks(const ReportDbCallbacks *callbacks)
+void ReportPage::setDatabase(arp::db::Database *db)
 {
-    m_callbacks = callbacks;
+    m_db = db;
 }
 
 ReportDocument *ReportPage::document()
@@ -562,7 +561,7 @@ bool ReportPage::confirmSave() const
     QMessageBox box(const_cast<ReportPage *>(this));
     box.setIcon(QMessageBox::Question);
     box.setWindowTitle(tr("确认保存"));
-    box.setText(tr("是否通过 operate/db 写回报表定义和单元格？"));
+    box.setText(tr("把报表定义和单元格写进配置库？"));
     box.setStandardButtons(QMessageBox::Yes | QMessageBox::No);
     box.setButtonText(QMessageBox::Yes, tr("是"));
     box.setButtonText(QMessageBox::No, tr("否"));
@@ -575,9 +574,9 @@ void ReportPage::onSaveClicked()
     if (!confirmSave()) {
         return;
     }
-    ReportRepository repo(m_callbacks);
+    ReportRepository repo(m_db);
     QString error;
-    if (!repo.saveReport(m_document, &error)) {
+    if (!repo.saveReport(&m_document, &error)) {
         showNotice(this, QMessageBox::Warning, tr("保存失败"), error);
         return;
     }
@@ -588,7 +587,7 @@ void ReportPage::onSaveClicked()
 void ReportPage::onRunClicked()
 {
     setRunMode();
-    ReportRunEngine engine(&m_document, m_callbacks);
+    ReportRunEngine engine(&m_document, m_db);
     QString error;
     const bool ok = engine.runForDate(m_runDate->date(), &error);
     m_model.refresh();
@@ -633,11 +632,11 @@ void ReportPage::onPrintClicked()
 
 void ReportPage::onLoadSample()
 {
-    if (m_callbacks == 0) {
-        showNotice(this, QMessageBox::Information, tr("加载"), tr("未注册数据库回调，使用内存布局。"));
+    if (m_db == nullptr || m_document.meta().REPORTID <= 0) {
+        showNotice(this, QMessageBox::Information, tr("加载"), tr("没有连接配置库，或当前报表还没保存过。"));
         return;
     }
-    ReportRepository repo(m_callbacks);
+    ReportRepository repo(m_db);
     QString error;
     if (!repo.loadReport(m_document.meta().REPORTID, &m_document, &error)) {
         showNotice(this, QMessageBox::Warning, tr("加载失败"), error);
@@ -647,10 +646,10 @@ void ReportPage::onLoadSample()
     refreshDetail();
 }
 
-ReportPage *createReportPage(QWidget *parent, const ReportDbCallbacks *callbacks)
+ReportPage *createReportPage(QWidget *parent, arp::db::Database *db)
 {
     ReportPage *page = new ReportPage(parent);
-    page->setDbCallbacks(callbacks);
+    page->setDatabase(db);
     return page;
 }
 
