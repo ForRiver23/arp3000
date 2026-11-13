@@ -10,6 +10,7 @@
 | `arp_hisstore_core` | 库 | | 存储段、曲线编码、统计、后端接口、查询、采样器 |
 | `arp_hisstore_check` | 自检 | `hisstore` | 单元核对，加一次完整的进程运行（分钟级、秒级、遥脉、清理） |
 | `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库和内存两个后端走同一套 |
+| `arp_hisstore_perf_check` | 性能基准 | `hisstore_perf`（短模式） | 外部时钟推进的分钟级与秒级采样、写库耗时；写完后按位核对查询结果与行数。完整规模 `--points 100000` |
 
 库名 `arp_hisstore_core` 与产品名 `arp_hisstore` 不同，这是约定。
 

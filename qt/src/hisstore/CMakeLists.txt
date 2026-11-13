@@ -92,4 +92,21 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         COMMAND arp_hisstore_query_check
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_HISSTORE_SCHEMA})
+
+    # 性能基准：分钟级与秒级采样、写库的耗时，写完后按位核对查询结果。
+    # ctest 跑短模式（2000 点、模拟 10 分钟）；完整规模用 --points 100000 手动跑。
+    add_executable(arp_hisstore_perf_check tests/perf_check.cpp)
+    target_link_libraries(arp_hisstore_perf_check PRIVATE arp_hisstore_core arp_rtdb arp_db arp_core Qt5::Core)
+    set_target_properties(arp_hisstore_perf_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(arp_hisstore_perf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    add_dependencies(arp_hisstore_perf_check arp_db_sqlite)
+    add_test(
+        NAME hisstore_perf
+        COMMAND arp_hisstore_perf_check
+            --driver $<TARGET_FILE:arp_db_sqlite>
+            --schema ${ARP_HISSTORE_SCHEMA})
+    set_tests_properties(hisstore_perf PROPERTIES TIMEOUT 300)
 endif()

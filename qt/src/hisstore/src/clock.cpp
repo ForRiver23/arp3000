@@ -6,7 +6,8 @@ namespace arp {
 namespace hisstore {
 
 Clock::Clock(bool accelerated, qint64 startMs, double scale)
-    : m_accelerated(accelerated)
+    : m_source(nullptr)
+    , m_accelerated(accelerated)
     , m_startMs(startMs)
     , m_scale(scale)
 {
@@ -21,7 +22,16 @@ Clock Clock::accelerated(qint64 startMs, double scale) {
     return Clock(true, startMs, scale);
 }
 
+Clock Clock::external(const qint64 *source) {
+    Clock clock(true, 0, 1.0);
+    clock.m_source = source;
+    return clock;
+}
+
 qint64 Clock::nowMs() const {
+    if (m_source != nullptr) {
+        return *m_source;
+    }
     if (!m_accelerated) {
         return QDateTime::currentMSecsSinceEpoch();
     }

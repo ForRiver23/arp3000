@@ -87,4 +87,22 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
     --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
   set_tests_properties(scada_process PROPERTIES TIMEOUT 120)
+
+  # 性能基准：运行库装载与判断，以及前置、宿主、arp_scada 三个进程的端到端时延。
+  # ctest 跑短模式（2000 点、2 秒）并核对正确性；完整规模用 --points 100000 手动跑。
+  add_executable(arp_scada_perf_check tests/perf_check.cpp)
+  target_link_libraries(arp_scada_perf_check PRIVATE arp_scada_run arp_rtdb arp_db arp_core Qt5::Core)
+  set_target_properties(arp_scada_perf_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+  )
+  target_compile_options(arp_scada_perf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  add_dependencies(arp_scada_perf_check arp_scada arp_rtdbmng arp_db_sqlite)
+  add_test(NAME scada_perf COMMAND arp_scada_perf_check
+    --host $<TARGET_FILE:arp_rtdbmng>
+    --scada $<TARGET_FILE:arp_scada>
+    --driver $<TARGET_FILE:arp_db_sqlite>
+    --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
+  set_tests_properties(scada_perf PROPERTIES TIMEOUT 300)
 endif()
