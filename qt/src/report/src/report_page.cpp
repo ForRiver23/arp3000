@@ -1,8 +1,10 @@
 #include "arp/report/report_page.h"
 
+#include "arp/report/report_archive.h"
 #include "arp/report/report_constants.h"
 #include "arp/report/report_exporter.h"
 #include "arp/report/report_history_reader.h"
+#include "arp/report/report_period.h"
 #include "arp/report/report_run_engine.h"
 #include "arp/report/report_signal_mapper.h"
 #include "arp/ui/icons.h"
@@ -114,6 +116,7 @@ ReportPage::ReportPage(QWidget *parent)
     : QWidget(parent)
     , m_db(nullptr)
     , m_modified(false)
+    , m_hasRun(false)
     , m_editMode(true)
     , m_detailLock(false)
 {
@@ -196,7 +199,9 @@ void ReportPage::buildToolbar()
     QMenu *exportMenu = new QMenu(exportButton);
     exportMenu->addAction(tr("CSV"), this, SLOT(onExportCsv()));
     exportMenu->addAction(tr("HTML"), this, SLOT(onExportHtml()));
-    exportMenu->addAction(tr("打印"), this, SLOT(onPrintClicked()));
+    exportMenu->addAction(tr("PDF（用于打印）"), this, SLOT(onExportPdf()));
+    exportMenu->addSeparator();
+    exportMenu->addAction(tr("存档到配置库"), this, SLOT(onArchiveClicked()));
     exportButton->setMenu(exportMenu);
     m_designButtons = new QWidget(toolbar);
     QHBoxLayout *designButtons = new QHBoxLayout(m_designButtons);
@@ -430,6 +435,7 @@ void ReportPage::setModified(bool modified)
 void ReportPage::replaceDocument(const ReportDocument &document, bool modified)
 {
     m_document = document;
+    m_hasRun = false;
     m_model.reload();
     setEditMode();
     syncHeader();
@@ -521,9 +527,30 @@ bool ReportPage::runReport(const QDate &date, QString *error)
     m_runDate->setDate(date);
     ReportRunEngine engine(&m_document, m_db);
     const bool ok = engine.run(date, error);
+    m_hasRun = true;
+    m_lastRunDate = date;
     setRunMode();
     emit runCompleted(ok);
     return ok;
+}
+
+bool ReportPage::archiveRun(qint64 *archiveId, QString *error)
+{
+    if (!m_hasRun) {
+        *error = tr("先运行报表再存档。");
+        return false;
+    }
+    ReportArchive archive(m_db);
+    return archive.archiveRun(m_document, ReportPeriod(m_document.reportType(), m_lastRunDate), archiveId, error);
+}
+
+QString ReportPage::exportTitle() const
+{
+    if (!m_hasRun || m_editMode) {
+        return m_document.meta().REPORTNAME;
+    }
+    return tr("%1 %2").arg(m_document.meta().REPORTNAME,
+                           ReportPeriod(m_document.reportType(), m_lastRunDate).title());
 }
 
 int ReportPage::mapSignals(const QRect &area, const QList<HTDAYSTORE> &registrations, int valueType)
@@ -943,17 +970,32 @@ void ReportPage::onExportHtml()
         return;
     }
     QString error;
-    if (!ReportExporter::exportHtml(m_document, !m_editMode, path, &error)) {
+    if (!ReportExporter::exportHtml(m_document, !m_editMode, exportTitle(), path, &error)) {
         showNotice(this, QMessageBox::Warning, tr("导出 HTML"), error);
     }
 }
 
-void ReportPage::onPrintClicked()
+void ReportPage::onExportPdf()
 {
-    QString error;
-    if (!ReportExporter::printViaHtmlPreview(m_document, !m_editMode, this, &error)) {
-        showNotice(this, QMessageBox::Warning, tr("打印"), error);
+    const QString path = askSavePath(this, tr("导出 PDF"), tr("PDF 文件 (*.pdf)"));
+    if (path.isEmpty()) {
+        return;
     }
+    QString error;
+    if (!ReportExporter::exportPdf(m_document, !m_editMode, exportTitle(), path, &error)) {
+        showNotice(this, QMessageBox::Warning, tr("导出 PDF"), error);
+    }
+}
+
+void ReportPage::onArchiveClicked()
+{
+    qint64 archiveId = 0;
+    QString error;
+    if (!archiveRun(&archiveId, &error)) {
+        showNotice(this, QMessageBox::Warning, tr("存档"), error);
+        return;
+    }
+    showNotice(this, QMessageBox::Information, tr("存档"), tr("运行结果已存档（WEBREPORT %1）。").arg(archiveId));
 }
 
 ReportPage *createReportPage(QWidget *parent, arp::db::Database *db)

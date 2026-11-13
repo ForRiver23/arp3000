@@ -20,6 +20,7 @@
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |
 | `arp_report_run_check` | 自检 | ctest `report_run` |
+| `arp_report_export_check` | 自检 | ctest `report_export` |
 | `arp_report_page_check` | 自检 | ctest `report_page`（`--check`）；不给 `--check` 时用合成库打开报表页窗口供手工查看 |
 
 ## 对应的表
@@ -31,6 +32,8 @@
 | `RPTTIMECELLU` | 时间单元格，读写 |
 | `REPORTINFO`、`CELLINFO`、`RPTTIMECELL` | 旧表，只读：U 表里没有的报表从这里读入，保存时以原编号写进 U 表；删除报表时一起删 |
 | `REPORTINFO1`、`REPORTMODEL` | 用途没有查证，不读不写 |
+| `WEBREPORT` | 运行结果存档，写和读：每次存档一行，`DATE_BEGIN`/`DATE_END` 是周期，`DATE_OPER` 是存档时间，`WEBFILE` 是运行结果的 HTML，`WEBCREATED=1`，`ERRCODE` 是缺数单元格个数。各列用法按列名推断，待现场确认 |
+| `REPORTFILEINFO`、`REPORTFILEINFOU` | 不读不写。看列（`FILENAME`、`VERSION`、`CONTENT`）像是原系统报表设计器的版面文件，格式未知；列宽、合并单元格等版面目前不保存 |
 | `HTDAYSTORE` | 历史登记，只读：信号单元格的 `LINKID` 就是它的 `ID` |
 | `HTDAYSTORE_DATA` | 历史数据，只读，经 hisstore 的 `RelationalBackend` 与 `HistoryQuery` 读（`CURVEVALUE` 用 `CurveCodec` 解码），不另写解码 |
 
@@ -82,6 +85,16 @@
 
 宿主接口：`new ReportPage` 后 `setDatabase`。`newReport`、`openReport`、`saveReport`、`saveReportAs`、`deleteReport`、`runReport`、`mapSignals`、`fillTimeAxis`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致。版面和外观等界面分道重新设计，控件现在只是按原版面简单摆放。
 
+## 导出与存档
+
+`ReportExporter`：运行模式导出运行结果（缺数为 `*`），编辑模式导出设计内容（公式原文、信号名·取值类型、时段）。
+
+- CSV：UTF-8 带 BOM（中文 Windows 的 Excel 靠它认出 UTF-8），行尾 CRLF，含逗号、引号、换行的字段按 RFC 4180 加引号。
+- HTML：整页，标题是「报表名 周期」，文字全部转义。
+- PDF：同一份 HTML 经 `QTextDocument` 画到 `QPdfWriter`（Qt Gui），A4 纵向。
+- 打印：Qt 的打印模块不在允许的模块里，打印用导出的 PDF。`REPORTINFOU` 的 `ISAUTOPRINT`、`PRINTTIME`、`PRINTCOPIES`（定时自动打印）没有实现，只原样保留。
+- 存档：`ReportArchive` 把运行结果写进 `WEBREPORT`，可按报表列出、按编号读回。
+
 ## 公式
 
 Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COMMENT1`（`CELLTYPE=1`）。
@@ -113,4 +126,5 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 | `arp_report_formula_check` | `report_formula` | 公式引擎与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、循环引用与长引用链 |
 | `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
 | `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩 |
+| `arp_report_export_check` | `report_export` | CSV（BOM、CRLF、加引号）、HTML（转义、标题、缺数）、PDF 文件头、写不了的路径报错；临时 SQLite 库上存档进 `WEBREPORT`、列出、读回 |
 | `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |

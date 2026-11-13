@@ -23,6 +23,7 @@ endfunction()
 
 # 报表编辑与运行库。外观用 arp_ui 的共享调色板，零 QSS。
 add_library(arp_report STATIC
+    src/report_archive.cpp
     src/report_cell.cpp
     src/db_values.cpp
     src/db_values.h
@@ -42,6 +43,7 @@ add_library(arp_report STATIC
     src/report_signal_mapper.cpp
     src/signal_picker_dialog.cpp
     src/signal_picker_dialog.h
+    include/arp/report/report_archive.h
     include/arp/report/report_cell.h
     include/arp/report/report_constants.h
     include/arp/report/report_document.h
@@ -109,4 +111,17 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME report_page
         COMMAND arp_report_page_check --check $<TARGET_FILE:arp_db_sqlite> ${ARP_REPORT_SQLITE_SCHEMA})
     set_tests_properties(report_page PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # 导出与存档自检：PDF 要排字，Windows 上 offscreen 没有字库，用 windows 平台。
+    add_executable(arp_report_export_check tests/export_check.cpp)
+    target_link_libraries(arp_report_export_check PRIVATE arp_report arp_core arp_db Qt5::Gui)
+    arp_report_use_cxx11(arp_report_export_check)
+    add_dependencies(arp_report_export_check arp_db_sqlite)
+    add_test(NAME report_export
+        COMMAND arp_report_export_check $<TARGET_FILE:arp_db_sqlite> ${ARP_REPORT_SQLITE_SCHEMA})
+    if(WIN32)
+        set_tests_properties(report_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    else()
+        set_tests_properties(report_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()

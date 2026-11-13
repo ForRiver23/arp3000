@@ -59,6 +59,10 @@ public:
     /* 删除当前报表（库里的），之后换成一张新日报。没保存过的报表只清空。 */
     bool deleteReport(QString *error);
     bool runReport(const QDate &date, QString *error);
+    /* 把最近一次运行的结果存进 WEBREPORT。还没运行过时返回假。 */
+    bool archiveRun(qint64 *archiveId, QString *error);
+    /* 导出的标题：报表名，运行后加上周期（如「电量日报 2026-01-10」）。 */
+    QString exportTitle() const;
 
     /* 把登记按时间轴方向铺到 area（x 列、y 行）上，返回铺了几格。见 ReportSignalMapper。 */
     int mapSignals(const QRect &area, const QList<HTDAYSTORE> &registrations, int valueType);
@@ -92,7 +96,8 @@ private slots:
     void onRunClicked();
     void onExportCsv();
     void onExportHtml();
-    void onPrintClicked();
+    void onExportPdf();
+    void onArchiveClicked();
     void onReportActivated(const QModelIndex &index);
     void onRefreshList();
     void onPickSignals();
@@ -126,6 +131,8 @@ private:
     arp::db::Database *m_db;
     QList<ReportSummary> m_reports;
     bool m_modified;
+    bool m_hasRun;
+    QDate m_lastRunDate;
     bool m_editMode;
     bool m_detailLock;
 
