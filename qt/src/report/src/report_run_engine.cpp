@@ -147,14 +147,13 @@ void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *first
                 continue;
             }
             if (!found) {
-                setMissing(&cell, QObject::tr("没有历史登记（LINKID %1，SIGID %2，SIGTYPE %3）。")
-                                      .arg(cell.linkId).arg(cell.signalId).arg(cell.sigType));
+                setMissing(&cell, QObject::tr("这个信号没有历史登记（登记号 %1，信号号 %2）。")
+                                      .arg(cell.linkId).arg(cell.signalId));
                 continue;
             }
             if (registration.STOREMODE != hisstore::kStoreMinute
                 && registration.STOREMODE != hisstore::kStoreSecond) {
-                setMissing(&cell, QObject::tr("登记 %1 的 STOREMODE 是 %2，不是分钟级或秒级。")
-                                      .arg(registration.ID).arg(registration.STOREMODE));
+                setMissing(&cell, QObject::tr("历史登记 %1 的存储方式不是分钟级或秒级。").arg(registration.ID));
                 continue;
             }
             Request request;
@@ -229,7 +228,7 @@ void ReportRunEngine::evaluate(const Request &request, ReportCell *cell, QString
     }
     if (request.valueType != kValueTypeMax && request.valueType != kValueTypeMin
         && request.valueType != kValueTypeAvg && request.valueType != kValueTypeSum) {
-        setMissing(cell, QObject::tr("不认识的取值类型 VALUETYPE=%1。").arg(request.valueType));
+        setMissing(cell, QObject::tr("不认识的取值类型（%1）。").arg(request.valueType));
         return;
     }
     if (request.endMs <= request.startMs) {

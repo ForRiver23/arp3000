@@ -27,6 +27,17 @@ rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, 
     return recordStatus(m_db->writeYx(digital));
 }
 
+rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, std::int64_t status,
+                                       std::int64_t timeMs)
+{
+    rtdb::PowerValue power;
+    power.YMSIGNALID = ymSignalId;
+    power.REALVALUE = value;
+    power.STATUS = status;
+    power.CURRENTTIMETAG = timeMs;
+    return recordStatus(m_db->writeYm(power));
+}
+
 rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
                                      std::int64_t timeMs)
 {

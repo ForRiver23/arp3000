@@ -19,6 +19,9 @@ public:
                                   std::int64_t timeMs);
     rtdb::WriteStatus writeDigital(std::int64_t yxSignalId, double value, std::int64_t status,
                                    std::int64_t timeMs);
+    // 累计量（遥脉，RTPOWER）：写断面并入遥脉队列。
+    rtdb::WriteStatus writePower(std::int64_t ymSignalId, double value, std::int64_t status,
+                                 std::int64_t timeMs);
     rtdb::WriteStatus writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
                                std::int64_t timeMs);
 

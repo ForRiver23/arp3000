@@ -71,7 +71,7 @@ ReportArchive::ReportArchive(arp::db::Database *db)
 }
 
 bool ReportArchive::archiveRun(const ReportDocument &document, const ReportPeriod &period, qint64 *archiveId,
-                               QString *error)
+                               QString *error, const QDateTime &operTime)
 {
     if (!dbReady(m_db, error)) {
         return false;
@@ -85,7 +85,7 @@ bool ReportArchive::archiveRun(const ReportDocument &document, const ReportPerio
                             .arg(dbName(QStringLiteral("WEBREPORT")), dbNameList(archiveColumns(true)), date);
     QList<DbParam> params;
     params << DbParam::integerParam(nextId) << DbParam::integerParam(document.meta().REPORTID)
-           << dbDateParam(QDateTime::currentMSecsSinceEpoch()) << dbDateParam(period.start().toMSecsSinceEpoch())
+           << dbDateParam(operTime.isValid() ? operTime.toMSecsSinceEpoch() : QDateTime::currentMSecsSinceEpoch()) << dbDateParam(period.start().toMSecsSinceEpoch())
            << dbDateParam(period.end().toMSecsSinceEpoch()) << DbParam::integerParam(missingCells(document))
            << DbParam::integerParam(1)
            << DbParam::bytes(ReportExporter::toHtml(document, true, titleOf(document, period)).toUtf8());

@@ -47,16 +47,16 @@ private:
         qint64 ctrlSignalId;
         int controlStep;
         int pointId;
-        bool doubleCommand;
+        int typeId;  // 发出的命令类型标识，确认帧要与它相同
         qint64 deadlineMs;
 
         PendingControl()
-            : active(false)
-            , ctrlSignalId(0)
-            , controlStep(0)
-            , pointId(0)
-            , doubleCommand(false)
-            , deadlineMs(0)
+            : active(false),
+              ctrlSignalId(0),
+              controlStep(0),
+              pointId(0),
+              typeId(0),
+              deadlineMs(0)
         {
         }
     };
@@ -73,11 +73,14 @@ private:
 
     bool sendControl(const ControlBinding& binding, const rtdb::CommandValue& command, int controlStep,
                      quint8 cot, bool select);
+    bool buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
+                      protocol::Iec104Object* object) const;
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);
     void writeObject(int typeId, const protocol::Iec104Object& object, qint64 nowMs);
     void writeDigital(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
     void writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
+    void writeCounter(const protocol::Iec104Object& object, qint64 timeMs);
 
     protocol::Iec104Session* m_iec104;
     Iec104FrontDriver* m_iecDriver;

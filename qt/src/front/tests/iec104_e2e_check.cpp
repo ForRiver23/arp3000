@@ -7,7 +7,10 @@
 //   2. 断面变化以 COT 3 上送到两个主站；
 //   3. SOE 转发点的变位以带时标单点上送，主站 SOE 队列里时标与原记录相同；
 //   4. 遥控：选择、执行（命令队列里的阶段正确，设备结果到达后主站拿到成功）、
-//      选择后撤销（DEACTCON）；子站没有的点号否定（COT 47），主站报拒绝，命令队列里没有命令。
+//      选择后撤销（DEACTCON）；子站没有的点号否定（COT 47），主站报拒绝，命令队列里没有命令；
+//   5. 设点（归一化、标度化、短浮点）与步调节（升、降）经主站下发、子站按约定写进命令队列，
+//      值与类型一致；超范围的设定值主站直接否定，不下发；
+//   6. 建链后的电能召唤：子站读遥脉断面以 COT 37 应答，主站写进自己的遥脉信号。
 // 全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
@@ -51,6 +54,14 @@ const qint64 kMasterAnalogBase[2] = {40000, 60000};
 const qint64 kForwardControlSignal = 8001;
 const qint64 kMasterControlSignal = 7001;
 const qint64 kMasterUnknownSignal = 7002;
+// 设点与步调节：点号 600..603 依次是归一化、标度化、短浮点、步调节；子站遥控信号 8600+n，主站 7600+n。
+const int kSetpointIoa = 600;
+const int kSetpointCount = 4;
+// 累计量：点号 25601..25603，子站遥脉信号 70000+点号，主站写回 71000+点号。
+const int kCounterIoa = 25601;
+const int kCounterCount = 3;
+const qint64 kSourcePowerBase = 70000;
+const qint64 kMasterPowerBase = 71000;
 
 bool pumpUntil(const std::function<bool()>& done, int timeoutMs)
 {
@@ -63,6 +74,11 @@ bool pumpUntil(const std::function<bool()>& done, int timeoutMs)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
     }
     return true;
+}
+
+void pumpFor(int ms)
+{
+    pumpUntil([]() { return false; }, ms);
 }
 
 bool fail(const QString& step)
@@ -126,6 +142,19 @@ arp::front::PortConfig forwardConfig()
     control.ctrlSignalId = kForwardControlSignal;
     control.pointId = kControlIoa;
     config.controls.append(control);
+    for (int i = 0; i < kSetpointCount; ++i) {
+        arp::front::ControlBinding setpoint;
+        setpoint.ctrlSignalId = 8600 + i;
+        setpoint.pointId = kSetpointIoa + i;
+        config.controls.append(setpoint);
+    }
+    for (int i = 0; i < kCounterCount; ++i) {
+        arp::front::PointBinding counter;
+        counter.role = arp::protocol::RolePower;
+        counter.pointId = kCounterIoa + i;
+        counter.signalId = kSourcePowerBase + kCounterIoa + i;
+        config.points.append(counter);
+    }
     return config;
 }
 
@@ -160,6 +189,19 @@ arp::front::PortConfig masterConfig(int which, quint16 port)
     unknown.ctrlSignalId = kMasterUnknownSignal;
     unknown.pointId = kUnknownControlIoa;
     config.controls.append(unknown);
+    for (int i = 0; i < kSetpointCount; ++i) {
+        arp::front::ControlBinding setpoint;
+        setpoint.ctrlSignalId = 7600 + i;
+        setpoint.pointId = kSetpointIoa + i;
+        config.controls.append(setpoint);
+    }
+    for (int i = 0; i < kCounterCount; ++i) {
+        arp::front::PointBinding counter;
+        counter.role = arp::protocol::RolePower;
+        counter.pointId = kCounterIoa + i;
+        counter.signalId = kMasterPowerBase + kCounterIoa + i;
+        config.points.append(counter);
+    }
     return config;
 }
 
@@ -173,6 +215,15 @@ bool writeSources(arp::rtdb::RtdbMng& db)
         digital.REALVALUE = sourceDigital(ioas.at(i));
         digital.CURRENTTIMETAG = now;
         if (db.writeYx(digital) != arp::rtdb::kOk) {
+            return false;
+        }
+    }
+    for (int i = 0; i < kCounterCount; ++i) {
+        arp::rtdb::PowerValue power = arp::rtdb::PowerValue();
+        power.YMSIGNALID = kSourcePowerBase + kCounterIoa + i;
+        power.REALVALUE = 123456 + i;
+        power.CURRENTTIMETAG = now;
+        if (db.writePower(power) != arp::rtdb::kOk) {
             return false;
         }
     }
@@ -292,6 +343,64 @@ public:
         return true;
     }
 
+    // 以「直接执行」下发一个设点或步调节，核对子站写进命令队列的记录，以及主站拿到的结果。
+    bool runSetpoint(int index, qint64 controlType, qint64 operType, double setting,
+                     const char* what)
+    {
+        arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+        command.CTRLSIGNALID = 7600 + index;
+        command.CONTROLTYPE = controlType;
+        command.OPERTYPE = operType;
+        command.SETTINGVALUE = setting;
+        command.controlStep = arp::scada::control_phase::Idle;
+        m_master.handleCommand(*m_master.findControl(command.CTRLSIGNALID), command);
+        arp::rtdb::CommandValue queued = arp::rtdb::CommandValue();
+        if (!pumpUntil([this, &queued]() { return m_db.popCommand(&queued); }, kWaitMs)) {
+            return fail(QStringLiteral("%1：没有写进命令队列").arg(QString::fromUtf8(what)));
+        }
+        if (queued.CTRLSIGNALID != 8600 + index || queued.CONTROLTYPE != controlType
+            || queued.OPERTYPE != operType || queued.SETTINGVALUE != setting
+            || queued.controlStep != arp::scada::control_phase::Executing) {
+            return fail(QStringLiteral("%1：命令队列里的记录不对（类型 %2 操作 %3 值 %4）")
+                            .arg(QString::fromUtf8(what))
+                            .arg(static_cast<qlonglong>(queued.CONTROLTYPE))
+                            .arg(static_cast<qlonglong>(queued.OPERTYPE))
+                            .arg(queued.SETTINGVALUE));
+        }
+        return expectOutcome(7600 + index, arp::scada::control_phase::Idle,
+                             arp::scada::control_result::Success, what);
+    }
+
+    bool runSetpoints()
+    {
+        namespace ct = arp::scada::control_type;
+        const qint64 close = arp::scada::oper_type::Close;
+        if (!runSetpoint(0, ct::SetpointNormalized, close, 0.5, "归一化设点")
+            || !runSetpoint(1, ct::SetpointScaled, close, -1234.0, "标度化设点")
+            || !runSetpoint(2, ct::SetpointFloat, close, 12.75, "短浮点设点")
+            || !runSetpoint(3, ct::RegulatingStep, close, 0.0, "步调节升")
+            || !runSetpoint(3, ct::RegulatingStep, arp::scada::oper_type::Trip, 0.0, "步调节降")) {
+            return false;
+        }
+        arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+        command.CTRLSIGNALID = 7600;
+        command.CONTROLTYPE = ct::SetpointNormalized;
+        command.OPERTYPE = close;
+        command.SETTINGVALUE = 1.5;
+        command.controlStep = arp::scada::control_phase::Idle;
+        m_master.handleCommand(*m_master.findControl(command.CTRLSIGNALID), command);
+        if (!expectOutcome(7600, arp::scada::control_phase::Idle,
+                           arp::scada::control_result::Rejected, "超范围设点")) {
+            return false;
+        }
+        pumpFor(300);
+        arp::rtdb::CommandValue stray = arp::rtdb::CommandValue();
+        if (m_db.popCommand(&stray)) {
+            return fail(QStringLiteral("超范围设点不应下发"));
+        }
+        return true;
+    }
+
     bool runControls()
     {
         using namespace arp::scada;
@@ -379,6 +488,8 @@ bool runCheck()
     capacity.soeQueue = 256;
     capacity.commandQueue = 64;
     capacity.controlResultQueue = 64;
+    capacity.powerPoints = 64;
+    capacity.ymQueue = 256;
     if (db.open(capacity) != arp::rtdb::kOk) {
         return fail(QStringLiteral("无法在进程内建实时库"));
     }
@@ -464,6 +575,32 @@ bool runCheck()
     arp::front::writeStdout(
         QStringLiteral("e2e: select, execute, select+cancel (DEACTCON) and unknown point (COT 47) "
                        "all as expected\n"));
+    if (!harness.runSetpoints()) {
+        return false;
+    }
+    arp::front::writeStdout(
+        QStringLiteral("e2e: setpoints (normalized, scaled, float) and step up/down "
+                       "queued as sent; out of range rejected\n"));
+
+    // 6. 建链后的电能召唤：主站写回的遥脉与子站源断面相同。
+    const bool counted = pumpUntil(
+        [&db]() {
+            for (int i = 0; i < kCounterCount; ++i) {
+                arp::rtdb::PowerValue power = arp::rtdb::PowerValue();
+                if (!db.readPower(kMasterPowerBase + kCounterIoa + i, &power)
+                    || power.REALVALUE != 123456 + i) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        kWaitMs);
+    if (!counted) {
+        return fail(QStringLiteral("电能召唤后主站的遥脉与子站不一致"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("e2e: counter interrogation wrote %1 counters through writeYm\n")
+            .arg(kCounterCount));
 
     masterA.stop();
     masterB.stop();

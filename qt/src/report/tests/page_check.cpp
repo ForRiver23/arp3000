@@ -55,7 +55,7 @@ void expect(bool condition, const QString &what)
 {
     ++g_checks;
     if (!condition) {
-        errorStream() << kProgram << ": 失败：" << what << "\n";
+        errorStream() << kProgram << QStringLiteral(": 失败：") << what << "\n";
         errorStream().flush();
         ++g_failures;
     }
@@ -185,9 +185,8 @@ void runChecks(ReportPage *page, arp::db::Database *db)
            QStringLiteral("另存为得到第二张报表"));
 
     expect(model->setData(model->index(0, 2), QString(60, QChar(0x5b57))), QStringLiteral("写一段 60 字的表头"));
-    expect(
-        !page->saveReport(&error) && error.contains(QStringLiteral("超过")) && page->isModified(),
-        QStringLiteral("超长内容拒绝保存，仍是未保存"));
+    expect(!page->saveReport(&error) && error.contains(QStringLiteral("最多 50 个字")) && page->isModified(),
+           QStringLiteral("超长内容拒绝保存，仍是未保存"));
     expect(page->deleteReport(&error), QStringLiteral("删除：") + error);
     expect(page->reportList().size() == 1 && page->reportList().first().REPORTID == 1,
            QStringLiteral("删除后清单只剩第一张"));
@@ -225,7 +224,7 @@ int main(int argc, char **argv)
     QString error;
     if (!dir.isValid()
         || !buildDatabase(args.at(args.size() - 2), args.at(args.size() - 1), dir.path(), &db, &error)) {
-        errorStream() << kProgram << ": 建临时库失败：" << error << "\n";
+        errorStream() << kProgram << QStringLiteral(": 建临时库失败：") << error << "\n";
         return 1;
     }
     arp::ui::Palette::applyPaper(&app);
@@ -244,7 +243,7 @@ int main(int argc, char **argv)
     }
     db.close();
     if (g_failures > 0) {
-        errorStream() << kProgram << ": " << g_failures << " 项失败，共 " << g_checks << " 项\n";
+        errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");
         return 1;
     }
     std::printf("%s: %d 项核对通过\n", kProgram, g_checks);

@@ -48,7 +48,7 @@ void expect(bool condition, const QString &what)
 {
     ++g_checks;
     if (!condition) {
-        errorStream() << kProgram << ": 失败：" << what << "\n";
+        errorStream() << kProgram << QStringLiteral(": 失败：") << what << "\n";
         errorStream().flush();
         ++g_failures;
     }
@@ -255,8 +255,8 @@ void checkValidation(arp::db::Database *db)
     ReportDocument doc;
     expect(repo.loadReport(1, &doc, &error), QStringLiteral("校验前读入：") + error);
     doc.cellAt(0, 1).text = QString(51, QChar(0x6587));
-    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("超过")),
-           QStringLiteral("51 个字符的内容拒绝保存并指出超长单元格：") + error);
+    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("最多 50 个字")),
+           QStringLiteral("51 个字符的内容拒绝保存并指出上限：") + error);
     expect(text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 0 AND COL = 1"))
                == QStringLiteral("有功"),
            QStringLiteral("拒绝保存时库不变"));
@@ -335,7 +335,7 @@ void checkDamagedRows(arp::db::Database *db)
     ReportDocument doc;
     QStringList warnings;
     expect(repo.loadReport(1, &doc, &error, &warnings), QStringLiteral("读入带坏行的报表：") + error);
-    expect(warnings.join(QLatin1Char(';')).contains(QStringLiteral("越界")),
+    expect(warnings.join(QLatin1Char(';')).contains(QStringLiteral("位置不对")),
            QStringLiteral("坐标越界的行被跳过并提示"));
     expect(doc.cellAt(5, 0).text == QStringLiteral("甲") && doc.cellAt(5, 1).text == QStringLiteral("乙"),
            QStringLiteral("同号的两行都读入"));
@@ -390,7 +390,7 @@ int main(int argc, char **argv)
     QString error;
     if (!dir.isValid() || !buildDatabase(args.at(args.size() - 2), args.at(args.size() - 1), dir.path(), &db,
                                          &error)) {
-        errorStream() << kProgram << ": 建临时库失败：" << error << "\n";
+        errorStream() << kProgram << QStringLiteral(": 建临时库失败：") << error << "\n";
         return 1;
     }
     checkNewAndReload(&db);
@@ -403,7 +403,7 @@ int main(int argc, char **argv)
     checkDelete(&db);
     db.close();
     if (g_failures > 0) {
-        errorStream() << kProgram << ": " << g_failures << " 项失败，共 " << g_checks << " 项\n";
+        errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");
         return 1;
     }
     std::printf("%s: %d 项核对通过\n", kProgram, g_checks);

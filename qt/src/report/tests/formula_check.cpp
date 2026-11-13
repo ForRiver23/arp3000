@@ -43,7 +43,7 @@ void expect(bool condition, const QString &what)
 {
     ++g_checks;
     if (!condition) {
-        errorStream() << kProgram << ": 失败：" << what << "\n";
+        errorStream() << kProgram << QStringLiteral(": 失败：") << what << "\n";
         errorStream().flush();
         ++g_failures;
     }
@@ -151,6 +151,11 @@ void checkFunctions()
     expectKind(&engine, QStringLiteral("=ABS(A1:A3)"), FormulaValue::Kind::Error);
     expectKind(&engine, QStringLiteral("=SUM(A1:A3"), FormulaValue::Kind::Error);
     expectKind(&engine, QStringLiteral("=FOO(1)"), FormulaValue::Kind::Error);
+    /* 公式在计算引擎的沙箱里执行：翻译只认 Excel 写法，碰不到 Lua 的库和内部函数。 */
+    expectKind(&engine, QStringLiteral("=OS(1)"), FormulaValue::Kind::Error);
+    expectKind(&engine, QStringLiteral("=__SCALAR(1)"), FormulaValue::Kind::Error);
+    expectKind(&engine, QStringLiteral("=A1+\"x\""), FormulaValue::Kind::Error);
+    expectNumber(&engine, QStringLiteral("=SUM(A1:A3000)"), 6.0);
     const FormulaValue iferror = engine.evaluate(QStringLiteral("=IFERROR(B1,0)"));
     expect(iferror.kind == FormulaValue::Kind::Error && iferror.message.contains(QStringLiteral("ISERROR")),
            QStringLiteral("IFERROR 不支持，并提示用 IF(ISERROR(...))"));
@@ -313,7 +318,7 @@ int main(int argc, char **argv)
     checkSheet();
     checkChains();
     if (g_failures > 0) {
-        errorStream() << kProgram << ": " << g_failures << " 项失败，共 " << g_checks << " 项\n";
+        errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");
         return 1;
     }
     std::printf("%s: %d 项核对通过\n", kProgram, g_checks);

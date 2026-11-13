@@ -5,6 +5,7 @@
 #include "arp/report/report_schema.h"
 
 #include <QString>
+#include <QTime>
 #include <QVariantHash>
 #include <QVector>
 
@@ -58,6 +59,20 @@ public:
     void setTimeAxisOrientation(int orientation);
 
     void clearRunResults();
+
+    /*
+     * 打印设置，存在本模块原样保留的 REPORTINFOU 列里（keptMetaColumns），没改过时空值仍为空。
+     *  - 份数 PRINTCOPIES：空或小于 1 时按 1 份；
+     *  - 自动打印 ISAUTOPRINT：1 为打开；
+     *  - 自动打印的时刻 PRINTTIME（FLOAT）：按 OLE 日期解读（自 1899-12-30 起的天数，小数部分是一天里的时刻），
+     *    只用小数部分；改时刻时保留整数部分。按列的类型和原系统的习惯推断，待现场确认。
+     */
+    int printCopies() const;
+    void setPrintCopies(int copies);
+    bool autoPrint() const;
+    void setAutoPrint(bool on);
+    QTime printTime() const;
+    void setPrintTime(const QTime &time);
 
     QString reportPeriodLabel() const;
 

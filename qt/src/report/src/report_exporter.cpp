@@ -3,16 +3,16 @@
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
 
+#include "paged_render.h"
+
 #include <QFile>
 #include <QMarginsF>
 #include <QObject>
 #include <QPageLayout>
 #include <QPageSize>
-#include <QPainter>
 #include <QPdfWriter>
 #include <QSaveFile>
 #include <QStringList>
-#include <QTextDocument>
 
 namespace arp {
 namespace report {
@@ -130,29 +130,13 @@ bool ReportExporter::exportPdf(const ReportDocument &document, bool runValues, c
     writer.setCreator(QStringLiteral("arp_report"));
     writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait, QMarginsF(15, 15, 15, 15),
                                      QPageLayout::Millimeter));
-    QTextDocument text;
-    text.setHtml(toHtml(document, runValues, title));
-    text.setPageSize(writer.pageLayout().paintRectPixels(writer.resolution()).size());
-    QPainter painter;
-    if (!painter.begin(&writer)) {
+    if (!renderPaged(toHtml(document, runValues, title), &writer, 1)) {
         if (error != nullptr) {
             *error = QObject::tr("无法写 PDF：%1").arg(filePath);
         }
         return false;
     }
-    /* 按页画：每页平移到该页的内容，裁到页面大小。 */
-    const QSizeF page = text.pageSize();
-    const int pages = text.pageCount();
-    for (int i = 0; i < pages; ++i) {
-        if (i > 0) {
-            writer.newPage();
-        }
-        painter.save();
-        painter.translate(0, -page.height() * i);
-        text.drawContents(&painter, QRectF(0, page.height() * i, page.width(), page.height()));
-        painter.restore();
-    }
-    return painter.end();
+    return true;
 }
 
 } // namespace report

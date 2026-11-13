@@ -257,9 +257,9 @@ void Iec104ForwardChannel::handleEvent(int index, const protocol::Iec104SlaveEve
             answerRead(index, event.command);
             return;
         case protocol::Iec104EventCounterInterrogation:
-            // 转发表没有累计量点（RTPOWER 不在实时库断面里），按规约回确认和结束，中间没有数据。
-            session->answerCounterInterrogation(
-                event.command.infoByte, QVector<protocol::Iec104SlavePoint>(), now, &frames);
+            // 转发表里的累计量点（RTPOWER）读遥脉断面，以 COT 37 应答。
+            session->answerCounterInterrogation(event.command.infoByte, counterPoints(), now,
+                                                &frames);
             break;
         default:
             // 本端不接受对时：否定确认，不改本机时钟。
@@ -303,6 +303,18 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec1
         *invalid = point->invalid;
         return true;
     }
+    if (binding.role == protocol::RolePower) {
+        rtdb::PowerValue power = rtdb::PowerValue();
+        if (!m_db->readPower(binding.signalId, &power)) {
+            return false;
+        }
+        point->kind = protocol::Iec104PointIntegrated;
+        point->counter = static_cast<qint32>(power.REALVALUE);
+        point->invalid = power.STATUS != 0;
+        *value = power.REALVALUE;
+        *invalid = point->invalid;
+        return true;
+    }
     if (binding.role == protocol::RoleAnalog) {
         rtdb::AnalogValue analog = rtdb::AnalogValue();
         if (!m_db->readYc(binding.signalId, &analog)) {
@@ -342,6 +354,10 @@ void Iec104ForwardChannel::answerGeneralInterrogation(int index, quint8 qoi)
     // 只有站召唤（QOI 20）回全部点；转发表没有分组，组召唤回确认和结束，中间没有数据。
     // 总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
     for (int i = 0; qoi == kStationQoi && i < m_config.points.size(); ++i) {
+        // 累计量不在总召唤里，由电能召唤取。
+        if (m_config.points.at(i).role == protocol::RolePower) {
+            continue;
+        }
         protocol::Iec104SlavePoint point;
         double value = 0.0;
         bool invalid = false;
@@ -353,6 +369,23 @@ void Iec104ForwardChannel::answerGeneralInterrogation(int index, quint8 qoi)
     QVector<QByteArray> frames;
     m_links.at(index).session->answerGeneralInterrogation(qoi, points, now, &frames);
     writeFrames(m_links.at(index).socket, frames);
+}
+
+QVector<protocol::Iec104SlavePoint> Iec104ForwardChannel::counterPoints() const
+{
+    QVector<protocol::Iec104SlavePoint> counters;
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        if (m_config.points.at(i).role != protocol::RolePower) {
+            continue;
+        }
+        protocol::Iec104SlavePoint point;
+        double value = 0.0;
+        bool invalid = false;
+        if (readPoint(m_config.points.at(i), &point, &value, &invalid)) {
+            counters.append(point);
+        }
+    }
+    return counters;
 }
 
 void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveCommand& command)
@@ -379,6 +412,54 @@ void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveComm
     writeFrames(m_links.at(index).socket, frames);
 }
 
+// 主站命令换成命令队列里的记录（约定见 scada 的 records.h）：类型取 control_type，操作取 oper_type，
+// 设定值放 SETTINGVALUE。不认识或越界返回假。
+bool Iec104ForwardChannel::commandValueOf(const protocol::Iec104SlaveCommand& command,
+                                          rtdb::CommandValue* value)
+{
+    namespace ct = scada::control_type;
+    value->OPERTYPE = command.on ? scada::oper_type::Close : scada::oper_type::Trip;
+    value->SETTINGVALUE = 0.0;
+    switch (command.typeId) {
+        case protocol::C_SC_NA_1:
+        case protocol::C_SC_TA_1:
+            value->CONTROLTYPE = ct::SinglePoint;
+            return true;
+        case protocol::C_DC_NA_1:
+        case protocol::C_DC_TA_1:
+            value->CONTROLTYPE = ct::DoublePoint;
+            return true;
+        case protocol::C_SE_NA_1:
+            // NVA 是 2^-15 为单位的定点数。
+            value->CONTROLTYPE = ct::SetpointNormalized;
+            value->SETTINGVALUE = command.integerValue / 32768.0;
+            break;
+        case protocol::C_SE_NB_1:
+            value->CONTROLTYPE = ct::SetpointScaled;
+            value->SETTINGVALUE = command.integerValue;
+            break;
+        case protocol::C_SE_NC_1:
+            value->CONTROLTYPE = ct::SetpointFloat;
+            value->SETTINGVALUE = command.realValue;
+            break;
+        case protocol::C_RC_NA_1: {
+            // RCS：2 升一档记合，1 降一档记分；0、3 不允许。
+            const int rcs = command.infoByte & 0x03;
+            if (rcs != 1 && rcs != 2) {
+                return false;
+            }
+            value->CONTROLTYPE = ct::RegulatingStep;
+            value->OPERTYPE = rcs == 2 ? scada::oper_type::Close : scada::oper_type::Trip;
+            return true;
+        }
+        default:
+            return false;
+    }
+    // 设点的 OPERTYPE 一律记合。
+    value->OPERTYPE = scada::oper_type::Close;
+    return ct::settingInRange(value->CONTROLTYPE, value->SETTINGVALUE);
+}
+
 void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveCommand& command)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -391,12 +472,9 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         writeFrames(m_links.at(index).socket, frames);
         return;
     }
-    const bool doubleCommand =
-        command.typeId == protocol::C_DC_NA_1 || command.typeId == protocol::C_DC_TA_1;
-    const bool singleCommand =
-        command.typeId == protocol::C_SC_NA_1 || command.typeId == protocol::C_SC_TA_1;
-    if (!doubleCommand && !singleCommand) {
-        // 遥设、升降、位串命令在转发表里没有绑定类型，只能否定；绝不能当成分合闸写进命令队列。
+    rtdb::CommandValue value = rtdb::CommandValue();
+    if (!commandValueOf(command, &value)) {
+        // 位串命令、步调节的不允许取值、设定值超出类型范围：否定，绝不写进命令队列。
         session->confirmCommand(command, false, now, &frames);
         writeFrames(m_links.at(index).socket, frames);
         return;
@@ -409,12 +487,7 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
     } else if (command.select) {
         controlStep = scada::control_phase::Selected;
     }
-    rtdb::CommandValue value = rtdb::CommandValue();
     value.CTRLSIGNALID = binding->ctrlSignalId;
-    value.CONTROLTYPE =
-        doubleCommand ? scada::control_type::DoublePoint : scada::control_type::SinglePoint;
-    value.OPERTYPE = command.on ? scada::oper_type::Close : scada::oper_type::Trip;
-    value.SETTINGVALUE = 0.0;
     value.controlStep = controlStep;
     if (m_db->writeCommand(value) != rtdb::kOk) {
         session->confirmCommand(command, false, now, &frames);
@@ -466,6 +539,10 @@ void Iec104ForwardChannel::onScanTimer()
         double value = 0.0;
         bool invalid = false;
         if (!readPoint(m_config.points.at(i), &point, &value, &invalid)) {
+            continue;
+        }
+        // 累计量按电能召唤上送，不按变化上送。
+        if (m_config.points.at(i).role == protocol::RolePower) {
             continue;
         }
         // 转发 SOE 的遥信由 SOE 队列上送（带时标），这里不再按变化上送，避免同一次变位发两条。

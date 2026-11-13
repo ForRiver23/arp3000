@@ -47,7 +47,7 @@ void expect(bool condition, const QString &what)
 {
     ++g_checks;
     if (!condition) {
-        errorStream() << kProgram << ": 失败：" << what << "\n";
+        errorStream() << kProgram << QStringLiteral(": 失败：") << what << "\n";
         errorStream().flush();
         ++g_failures;
     }
@@ -187,13 +187,13 @@ int main(int argc, char **argv)
     const QStringList args = QCoreApplication::arguments();
     QTemporaryDir dir;
     if (!dir.isValid()) {
-        errorStream() << kProgram << ": 无法建临时目录\n";
+        errorStream() << kProgram << QStringLiteral(": 无法建临时目录\n");
         return 1;
     }
     checkFiles(dir.path());
     checkArchive(args.at(args.size() - 2), args.at(args.size() - 1), dir.path());
     if (g_failures > 0) {
-        errorStream() << kProgram << ": " << g_failures << " 项失败，共 " << g_checks << " 项\n";
+        errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");
         return 1;
     }
     std::printf("%s: %d 项核对通过\n", kProgram, g_checks);
