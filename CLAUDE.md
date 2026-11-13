@@ -6,7 +6,7 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 
 - **表和列只来自** `db/ghlxagc-scada/source/oracle_structure.sql`。不新建表，不新造列，不建外键。内存结构的字段名与原列一致。导出缺口（如 `ALARMSCHEME`）只记录，不编列。
 - **C++11**：不用 `std::make_unique`、`std::optional`、`std::variant`、`std::string_view`、结构化绑定、泛型 lambda。`unique_ptr` 用 `reset(new T)`。Linux g++ 上是严格 C++11；MSVC 最低只有 C++14，版本守卫在 MSVC 上只拒绝 C++17+，但写法仍守 C++11。
-- **Qt 5 Widgets**，不用 Qt 6。可用模块：Core、Gui、Widgets、Sql、Network、SerialPort、Test。
+- **Qt 5 Widgets**，不用 Qt 6。可用模块：Core、Gui、Widgets、Sql、Network、SerialPort、Test、PrintSupport（报表与告警打印，用户 2026-11-13 放开）。
 - **界面文字**：中文写在 `tr()` / `QCoreApplication::translate` 里做源串，不写死在无法抽取的包装里。不给文字控件设固定宽度。
 - **界面只写给运行和维护人员看的话**（用户要求）：标签、提示、说明、状态栏、对话框里不出现表名和列名（`SYSINFOTABLE`、`HTDAYSTORE.SIGTYPE` 之类）、「见 README」、「推断」「待现场确认」「待接入」、开发阶段、实现方式（「不新建任务表」「版本通道」）这类开发说明。这些写进代码注释、模块 README 或 docs。界面上用业务名称（「系统参数」「历史登记」）。命令行程序的帮助与错误输出、自检输出不受此限。
 - **口令**只从环境变量 `ARP_DB_PASSWORD` 读。仓库、ini、命令行示例、界面默认值里都不出现口令、主机地址、节点 IP、现场站名。
