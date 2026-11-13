@@ -79,6 +79,9 @@ RecordPage::RecordPage(const QString &pageKey, const QString &title, const QStri
 }
 
 RecordPage::~RecordPage() {
+    // 撤销栈是本页的子对象，要到 QWidget 一层的析构才删；它析构时清空命令还会发 indexChanged，
+    // 那时本页已经拆了一半（连接要到 QObject 一层才自动断开）。先断开，不让槽落在半个对象上。
+    disconnect(m_undo, nullptr, this, nullptr);
     delete m_inspector;
 }
 

@@ -137,10 +137,12 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     });
 }
 
-/* 场景作为子对象析构时逐个删图元，删到选中的图元会发选择变化；先断开，
- * 免得回调到已经拆掉的弹出窗和点表目录。 */
+/* 场景作为子对象析构时逐个删图元，删到选中的图元会发选择变化；撤销栈析构时清空命令会发
+ * cleanChanged。先断开，免得回调到已经拆掉的弹出窗和点表目录，或经本页转发 modifiedChanged。 */
 PicturePage::~PicturePage() {
     disconnect(m_scene, nullptr, this, nullptr);
+    disconnect(m_editor->undoStack(), nullptr, this, nullptr);
+    disconnect(m_editor, nullptr, this, nullptr);
     delete m_elementDialog;
     delete m_layerDialog;
     delete m_propsDialog;
