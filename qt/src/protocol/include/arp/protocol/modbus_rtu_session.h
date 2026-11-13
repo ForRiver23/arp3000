@@ -60,6 +60,7 @@ private:
     Pending m_pending;
     QByteArray m_rx;
     QVector<ModbusMessage> m_messages;
+    int m_messageHead;  // takeMessage 已取到的位置，不逐个从队首删除
 };
 
 }  // namespace protocol

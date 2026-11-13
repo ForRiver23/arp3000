@@ -44,6 +44,22 @@ bool Iec104FrontDriver::generalInterrogation(quint8 qoi)
     return writeEncoded(error, frame);
 }
 
+bool Iec104FrontDriver::counterInterrogation(quint8 qcc)
+{
+    QByteArray frame;
+    const protocol::SessionError error = iec104()->encodeCounterInterrogation(
+        qcc, static_cast<quint8>(kActivationCot), nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec104FrontDriver::clockSync(const QDateTime& time)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec104()->encodeTimeSync(time, static_cast<quint8>(kActivationCot), nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
 protocol::SessionError Iec104FrontDriver::feedSession(const QByteArray& bytes, qint64 nowMs,
                                                       int netSide)
 {
@@ -81,7 +97,10 @@ void Iec104FrontDriver::afterFeed()
 
 void Iec104FrontDriver::onOpened()
 {
-    startDt();
+    // 单向链路（正向隔离）不发 STARTDT：只收方从不发帧。
+    if (iec104()->direction() == protocol::Iec104Duplex) {
+        startDt();
+    }
 }
 
 }  // namespace front

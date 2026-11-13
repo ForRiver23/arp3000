@@ -5,15 +5,25 @@ namespace protocol {
 
 SessionError encodeCp56(const QDateTime& time, quint8 out[7])
 {
+    return encodeCp56(time, Qt::UTC, out);
+}
+
+SessionError decodeCp56(const quint8 in[7], QDateTime* time, bool* invalid)
+{
+    return decodeCp56(in, Qt::UTC, time, invalid);
+}
+
+SessionError encodeCp56(const QDateTime& time, Qt::TimeSpec timeSpec, quint8 out[7])
+{
     if (out == 0 || !time.isValid()) {
         return SessionRejected;
     }
-    const QDateTime utc = time.toUTC();
-    if (!utc.isValid()) {
+    const QDateTime based = timeSpec == Qt::LocalTime ? time.toLocalTime() : time.toUTC();
+    if (!based.isValid()) {
         return SessionRejected;
     }
-    const QDate date = utc.date();
-    const QTime clock = utc.time();
+    const QDate date = based.date();
+    const QTime clock = based.time();
     if (date.year() < 2000 || date.year() > 2099) {
         return SessionRejected;
     }
@@ -32,7 +42,7 @@ SessionError encodeCp56(const QDateTime& time, quint8 out[7])
     return SessionOk;
 }
 
-SessionError decodeCp56(const quint8 in[7], QDateTime* time, bool* invalid)
+SessionError decodeCp56(const quint8 in[7], Qt::TimeSpec timeSpec, QDateTime* time, bool* invalid)
 {
     if (in == 0) {
         return SessionBadFrame;
@@ -56,7 +66,7 @@ SessionError decodeCp56(const quint8 in[7], QDateTime* time, bool* invalid)
         return SessionBadFrame;
     }
     if (time != 0) {
-        *time = QDateTime(date, clock, Qt::UTC);
+        *time = QDateTime(date, clock, timeSpec == Qt::LocalTime ? Qt::LocalTime : Qt::UTC);
     }
     return SessionOk;
 }

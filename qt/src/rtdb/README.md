@@ -2,7 +2,7 @@
 
 ## 用途
 
-保存遥测、遥信断面，并提供遥测、遥信、SOE、命令、遥控结果、遥控下行、确认七条先进先出队列。
+保存遥测、遥信断面，并提供遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉八条先进先出队列。
 前置进程写入四遥，SCADA 进程消费队列，人机界面读断面。
 
 两种后端，接口相同：
@@ -18,10 +18,17 @@
   段建好后先打印一行实例信息，再打印 `ARP_READY`（启动器的就绪约定）。
 - 上游前置：`attachShared(实例名)` 后写四遥，队列满时整笔拒绝，断面不变。
 - 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
+- 成批接口：`popYcBatch`、`popYxBatch` 一次加锁最多取 n 条；`updateYcImages`、`updateYxImages` 一次加锁按顺序回写多条断面（每条语义同 `updateYcImage`、`updateYxImage`）。arp_scada 每批 256 条，10 万条每秒时 scada 每轮花在实时库上的时间 p50 从 1.1 毫秒降到 0.17 毫秒。
 - 附着失败：段不存在返回 `kNoSegment`；布局版本、容量头、队列头对不上返回 `kBadLayout`。
 - 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
-- 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID）：
-  前置写 `writePower`，历史存储与界面用 `readPower`；只有断面，没有队列。宿主参数 `--power <n>`。
+- 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID），宿主参数 `--power <n>`：
+  - 前置收到累计量（IEC 104 的 M_IT_NA_1(15)、M_IT_TB_1(37) 等）时调 `writeYm(PowerValue)`：写断面并压入遥脉队列。
+    与 `writeYc` 相同，队列满时整笔拒绝（`kQueueFull`），断面也不改；宿主参数 `--ym-queue <n>`（缺省 256）。
+    `CURRENTTIMETAG` 按 Unix 纪元毫秒，`STATUS` 用与遥测相同的品质位（`arp/scada/quality.h`）。
+  - scada 每轮用 `popYmBatch` 取空遥脉队列（遥脉暂无运行库规则，只取空，免得队列满后前置写不进断面）。
+  - 历史存储（`HTDAYSTORE.SIGTYPE = 3`）与界面用 `readPower` / `readPowerBatch` 读断面；转发用游标
+    `cursorAtEnd(kQueueYm)`、`readYmSince` 按读者位置读变化，不影响 scada 出队。
+  - `writePower` 只写断面、不进队列，保留给双机同步回写断面与没有配遥脉队列的场合。
 - 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
   取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
   这个字段是进程间消息字段，不是数据库列。
@@ -47,7 +54,7 @@
 - 段头的 `pushed` 是累计入队数。第 p 条记录存在第 `p % capacity` 槽，最老仍有效的序号是 `pushed - capacity`。
   读者落后到已被覆盖时，把跳过的条数写进 `*lost`，再从最老的有效一条读起。`*lost` 每次调用先清零，只反映本次。
 - 游标超过当前入队数（例如段被重建）时钳到末尾。读取在段锁内完成，加锁超时返回 0 条，游标不动。
-- `cursorAtEnd` 只支持遥测、遥信、SOE 三种队列，其他种类返回 0。
+- `cursorAtEnd` 只支持遥测、遥信、SOE、遥脉四种队列，其他种类返回 0。遥脉用 `readYmSince`。
 
 ## 对应的表和列
 
@@ -59,19 +66,23 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 5）
+## 共享段布局（版本 7）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
 4 遥测断面加越限状态 BREAKLIMIT，遥信断面加未确认标志 unacked，加确认队列和遥控下行队列；
-5 队列头加累计入队数 `pushed`，供只读游标使用。
+5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍；
+7 加遥脉队列，头从 128 字节变为 136 字节。
 版本不符的段一律返回 `kBadLayout`。
 
-1. 头 128 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、七条队列深度）；已占用槽数；
+1. 头 136 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、八条队列深度）；已占用槽数；
    各区偏移；锁字 `lockOwner`（持锁进程号，0 为空闲）；心跳计数 `lockBeat`；
    接管次数 `takeoverCount`；最近被接管的进程号 `lastTakeoverPid`。
 2. 遥测槽表、遥信槽表（每槽 48 字节，遥测含 BREAKLIMIT，遥信含 unacked），遥脉槽表（每槽 40 字节）。
-3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认七条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
+   槽表按主键散列、开放寻址，实际槽数是容量头里点数上限（`--analog`、`--digital`、`--power`）的两倍：
+   表装满时探测链很长（10 万点、槽数等于点数时 readYc 的 p99.9 约 100 微秒），留一半空槽后约 0.4 微秒。
+   点数上限不变：已占用槽数到了上限，新点照旧返回 `kNoSlot`。
+3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉八条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
 
 附着时在锁内读头：用容量头重算布局，与头里的偏移和总长逐项比对；队列头的容量、计数、
 读写指针都要在范围内。版本 1 的段（没有锁字）一律拒绝。
@@ -79,6 +90,9 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 ## 锁与接管
 
 - 加锁：CAS 把锁字从 0 改成自己的进程号；每次加锁、解锁心跳计数加一。
+- 抢不到锁时先让出处理器重试 50 微秒（临界区一般只有几百纳秒），仍拿不到再进入下面每次睡 200 微秒的等待。
+  直接去睡时，前置、scada、历史存储同时读写，各接口的 p99.9 都在 270 微秒左右；先重试后降到几十微秒以内。
+- 写进锁字的进程号在建段、附着时取一次，不在每次加锁时调系统调用。
 - 等待：拿不到锁时，心跳不动超过 200 毫秒，且持锁进程已经不存在，才接管。
   进程是否存在用系统调用查（Windows 的进程句柄，POSIX 的 `kill(pid, 0)`）；
   查不清楚的按活着处理，宁可多等也不误接管。
@@ -88,6 +102,18 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 - 读取接管次数 `takeoverCount()` 不抢锁。抢锁读在持锁者长时间不放时会超时并返回 0，
   这会和「次数为 0」混在一起（rtdb_lock 在高负载下的失败原因）。其余读取接口仍按锁语义工作，
   持锁超时时返回空值，调用方要知道这一点。
+
+## 段的生命周期与残留段（Linux）
+
+- Windows：命名映射随最后一个句柄关闭由系统回收。宿主被强制结束、又没有别的进程附着时，段立即消失。
+- Linux（Qt 5 缺省的 System V 段）：段不随进程退出回收，宿主被强制结束后段还在，只是挂接数为 0。
+  为了与 Windows 行为一致：
+  - `attachShared` 附着上之后看段的挂接数（`shmctl IPC_STAT` 的 `shm_nattch`）：除本进程外无人挂接，
+    且段头已写好或建段进程已不在，就按残留处理，分离并返回 `kNoSegment`。分离后挂接数为 0，Qt 随即删除段。
+  - `createShared` 遇到同名段时同样判断，是残留就回收后再建；有进程挂接的段不动，仍返回 `kAlreadyOpen`。
+  - 建段进程还活着而段头没写好，是宿主正在建段，不算残留。
+- 残留段里 Qt 自己的锁（System V 信号量）由下一次同名 `createShared` 接管，宿主正常退出时一并删除。
+- 自检收尾都让宿主正常退出（Linux 发 SIGTERM），不留段和信号量。
 
 ## 目标清单
 
@@ -100,11 +126,14 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
 | arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建 |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
+| arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
 自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。
 
 ## 已知限制
 
-- 在 Windows 上验证；Linux 的 `kill` 分支只有代码，尚未在 Linux 上跑过。
+- 日常在 Windows 上验证；Linux（g++、Qt 5.15）上本模块自检也全部跑过，含 `kill(pid, 0)` 分支。
+- Linux 上段的键由 Qt 5 的键文件推出（`ftok(nativeKey, 'Q')`），残留判定依赖这一点；推出的段大小与本进程映射的
+  不一致时按查不清处理，不回收。Qt 以 `QT_POSIX_IPC` 构建（POSIX 共享内存）时没有挂接数，残留段不会自动回收。
 - 进程号被系统复用给另一个活着的进程时，接管会被拒绝，需要人工处理。这种情况极少。
 - 宿主退出后，已附着的进程仍保留旧映射，直到它们自己分离。

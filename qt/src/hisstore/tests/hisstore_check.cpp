@@ -30,6 +30,7 @@
 #include <QIODevice>
 #include <QList>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -214,8 +215,26 @@ bool checkDayRecord(QString *error) {
 
 /* ---------- 进程核对 ---------- */
 
+/* 实例名带进程号和随机后缀，多个 worktree 同时跑自检不撞名。 */
 QString uniqueInstance() {
-    return QStringLiteral("hischk%1").arg(QCoreApplication::applicationPid());
+    return QStringLiteral("hischk%1_%2")
+        .arg(QCoreApplication::applicationPid())
+        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+}
+
+/*
+ * 收尾停宿主。Linux 上被强制结束的宿主会留下 System V 段（下次同名建段才回收），
+ * 所以先发 SIGTERM，让它自己释放段；Windows 的命名映射随进程结束由系统回收，直接结束。
+ */
+void stopHost(QProcess *host) {
+#ifndef _WIN32
+    host->terminate();
+    if (host->waitForFinished(5000)) {
+        return;
+    }
+#endif
+    host->kill();
+    host->waitForFinished(5000);
 }
 
 bool runToEnd(const QString &exe, const QStringList &args, QString *output, QString *error) {
@@ -607,8 +626,7 @@ int runProcessChecks(const QString &rtdbExe, const QString &hisstoreExe, const Q
         db.close();
     }
     arp::rtdb::RtdbMng::instance().close();
-    rtdbProcess.kill();
-    rtdbProcess.waitForFinished(5000);
+    stopHost(&rtdbProcess);
     return code;
 }
 

@@ -28,6 +28,7 @@ class EditorScene : public WiringScene {
     Q_OBJECT
 public:
     EditorScene(CanvasDocument *document, SceneEditor *editor, QObject *parent = nullptr);
+    ~EditorScene() override;
 
     /* 从数据重建全部图元，保住选中。 */
     void rebuild();

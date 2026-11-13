@@ -21,6 +21,7 @@ add_library(arp_protocol
     src/dual_net.cpp
     src/cp56time.cpp
     src/iec103_session.cpp
+    src/iec104_asdu.cpp
     src/iec104_session.cpp
     src/iec104_slave_session.cpp
     src/modbus_codec.cpp
@@ -94,4 +95,30 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_compile_options(arp_protocol_sim_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
     add_test(NAME protocol_sim COMMAND arp_protocol_sim_check)
+
+    # IEC 104 一致性：期望字节按规约手算，不经本模块编码器生成。
+    add_executable(arp_protocol_iec104_vectors_check tests/iec104_vectors_check.cpp)
+    target_link_libraries(arp_protocol_iec104_vectors_check PRIVATE arp_protocol arp_core)
+    set_target_properties(arp_protocol_iec104_vectors_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(arp_protocol_iec104_vectors_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME protocol_iec104_vectors COMMAND arp_protocol_iec104_vectors_check)
+
+    # 103、Modbus RTU/TCP、CAN 的收帧：缓冲上限、突发、重新同步、MBAP 协议标识。期望字节手算。
+    add_executable(arp_protocol_framing_check tests/framing_check.cpp)
+    target_link_libraries(arp_protocol_framing_check PRIVATE arp_protocol arp_core)
+    set_target_properties(arp_protocol_framing_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(arp_protocol_framing_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME protocol_framing COMMAND arp_protocol_framing_check)
 endif()

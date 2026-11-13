@@ -1,6 +1,7 @@
 #include "arp/protocol/iec103_session.h"
 
 #include "byte_util.h"
+#include "receive_buffer.h"
 
 namespace arp {
 namespace protocol {
@@ -91,6 +92,7 @@ Iec103Session::Iec103Session(const ProtocolName& name)
     , m_commonAddressSet(false)
     , m_fcb(false)
     , m_frames()
+    , m_frameHead(0)
     , m_rx()
 {
 }
@@ -664,119 +666,110 @@ SessionError Iec103Session::feed(const QByteArray& bytes, int netSide)
         setLastError(SessionUnexpected);
         return SessionUnexpected;
     }
-    if (!bytes.isEmpty()) {
-        m_rx.append(bytes);
-    }
-    if (m_rx.size() > 512) {
-        m_rx.clear();
-        setLastError(SessionBadLength);
-        return SessionBadLength;
-    }
+    m_rx.append(bytes);
+    const int size = m_rx.size();
+    int pos = 0;
     SessionError status = SessionOk;
-    while (!m_rx.isEmpty()) {
-        const quint8 first = at8(m_rx, 0);
-        if (first == 0xE5) {
-            Iec103Frame frame;
-            frame.kind = Iec103FrameSingle;
-            if (m_frames.size() >= 32) {
-                m_frames.remove(0);
-            }
-            m_frames.append(frame);
-            noteResponse(frame);
-            m_rx.remove(0, 1);
-            continue;
+    while (pos < size) {
+        const int used = parseFrameAt(pos);
+        if (used == 0) {
+            status = SessionNeedMore;
+            break;
         }
-        if (first == 0x10) {
-            if (m_rx.size() < 5) {
-                status = SessionNeedMore;
-                break;
-            }
-            if (at8(m_rx, 4) != 0x16) {
-                m_rx.remove(0, 1);
-                continue;
-            }
-            Iec103Frame frame;
-            frame.kind = Iec103FrameFixed;
-            frame.control = at8(m_rx, 1);
-            frame.linkAddress = at8(m_rx, 2);
-            fillControl(&frame);
-            const quint8 sum = static_cast<quint8>(frame.control + frame.linkAddress);
-            if (sum != at8(m_rx, 3)) {
-                frame.error = SessionBadChecksum;
-            } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
-                frame.error = SessionUnexpected;
-            }
-            if (m_frames.size() >= 32) {
-                m_frames.remove(0);
-            }
-            m_frames.append(frame);
-            if (frame.error == SessionOk) {
-                noteResponse(frame);
-            }
-            m_rx.remove(0, 5);
-            continue;
-        }
-        if (first == 0x68) {
-            if (m_rx.size() < 4) {
-                status = SessionNeedMore;
-                break;
-            }
-            const quint8 length = at8(m_rx, 1);
-            if (length != at8(m_rx, 2) || at8(m_rx, 3) != 0x68 || length < 2) {
-                m_rx.remove(0, 1);
-                continue;
-            }
-            const int total = 6 + static_cast<int>(length);
-            if (m_rx.size() < total) {
-                status = SessionNeedMore;
-                break;
-            }
-            if (at8(m_rx, total - 1) != 0x16) {
-                m_rx.remove(0, 1);
-                continue;
-            }
-            Iec103Frame frame;
-            frame.kind = Iec103FrameVariable;
-            frame.control = at8(m_rx, 4);
-            frame.linkAddress = at8(m_rx, 5);
-            fillControl(&frame);
-            frame.asdu = m_rx.mid(6, length - 2);
-            unsigned sum = static_cast<unsigned>(frame.control) + frame.linkAddress;
-            for (int i = 0; i < frame.asdu.size(); ++i) {
-                sum += at8(frame.asdu, i);
-            }
-            const bool checksumOk = static_cast<quint8>(sum & 0xFF) == at8(m_rx, total - 2);
-            if (!checksumOk) {
-                frame.error = SessionBadChecksum;
-            } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
-                frame.error = SessionUnexpected;
-            } else {
-                decodeAsdu(&frame);
-            }
-            if (m_frames.size() >= 32) {
-                m_frames.remove(0);
-            }
-            const bool linkOk = checksumOk && frame.error != SessionUnexpected;
-            m_frames.append(frame);
-            if (linkOk && frame.error != SessionBadChecksum) {
-                noteResponse(m_frames.last());
-            }
-            m_rx.remove(0, total);
-            continue;
-        }
-        m_rx.remove(0, 1);
+        pos += used;
     }
+    consumeFront(&m_rx, pos);
     setLastError(status);
     return status;
 }
 
+int Iec103Session::parseFrameAt(int pos)
+{
+    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData()) + pos;
+    const int avail = m_rx.size() - pos;
+    const quint8 first = data[0];
+    if (first == 0xE5) {
+        Iec103Frame frame;
+        frame.kind = Iec103FrameSingle;
+        m_frames.append(frame);
+        noteResponse(frame);
+        return 1;
+    }
+    if (first == 0x10) {
+        if (avail < 5) {
+            return 0;
+        }
+        if (data[4] != 0x16) {
+            return 1;
+        }
+        Iec103Frame frame;
+        frame.kind = Iec103FrameFixed;
+        frame.control = data[1];
+        frame.linkAddress = data[2];
+        fillControl(&frame);
+        const quint8 sum = static_cast<quint8>(frame.control + frame.linkAddress);
+        if (sum != data[3]) {
+            frame.error = SessionBadChecksum;
+        } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
+            frame.error = SessionUnexpected;
+        }
+        m_frames.append(frame);
+        if (frame.error == SessionOk) {
+            noteResponse(frame);
+        }
+        return 5;
+    }
+    if (first == 0x68) {
+        if (avail < 4) {
+            return 0;
+        }
+        const quint8 length = data[1];
+        if (length != data[2] || data[3] != 0x68 || length < 2) {
+            return 1;
+        }
+        const int total = 6 + static_cast<int>(length);
+        if (avail < total) {
+            return 0;
+        }
+        if (data[total - 1] != 0x16) {
+            return 1;
+        }
+        Iec103Frame frame;
+        frame.kind = Iec103FrameVariable;
+        frame.control = data[4];
+        frame.linkAddress = data[5];
+        fillControl(&frame);
+        frame.asdu = m_rx.mid(pos + 6, length - 2);
+        unsigned sum = static_cast<unsigned>(frame.control) + frame.linkAddress;
+        for (int i = 0; i < frame.asdu.size(); ++i) {
+            sum += at8(frame.asdu, i);
+        }
+        const bool checksumOk = static_cast<quint8>(sum & 0xFF) == data[total - 2];
+        if (!checksumOk) {
+            frame.error = SessionBadChecksum;
+        } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
+            frame.error = SessionUnexpected;
+        } else {
+            decodeAsdu(&frame);
+        }
+        const bool linkOk = checksumOk && frame.error != SessionUnexpected;
+        m_frames.append(frame);
+        if (linkOk && frame.error != SessionBadChecksum) {
+            noteResponse(m_frames.last());
+        }
+        return total;
+    }
+    // 不是任何帧的起始字节：跳到下一个可能的起始字节（E5、10、68），不逐字节删除。
+    int skip = 1;
+    while (skip < avail && data[skip] != 0xE5 && data[skip] != 0x10 && data[skip] != 0x68) {
+        ++skip;
+    }
+    return skip;
+}
+
 bool Iec103Session::takeFrame(Iec103Frame* out)
 {
-    if (out == 0 || m_frames.isEmpty()) {
-        return false;
-    }
-    *out = m_frames.takeFirst();
-    return true;
+    return takeQueued(&m_frames, &m_frameHead, out);
 }
 
 SessionTick Iec103Session::onTick(qint64 nowMs)

@@ -10,6 +10,7 @@
 | `arp_hisstore_core` | 库 | | 存储段、曲线编码、统计、后端接口、查询、采样器 |
 | `arp_hisstore_check` | 自检 | `hisstore` | 单元核对，加一次完整的进程运行（分钟级、秒级、遥脉、清理） |
 | `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库和内存两个后端走同一套 |
+| `arp_hisstore_perf_check` | 性能基准 | `hisstore_perf`（短模式） | 外部时钟推进的分钟级与秒级采样、写库耗时；写完后按位核对查询结果与行数。完整规模 `--points 100000` |
 
 库名 `arp_hisstore_core` 与产品名 `arp_hisstore` 不同，这是约定。
 
@@ -120,6 +121,8 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 ## 写库与退出
 
 - 分钟级与秒级分别定时写库（`--flush-ms`、`--second-flush-ms`）。失败时先重连再写，仍失败就保留待写状态，内存里的数据不丢，下一次再写。
+- 分钟级的日段只在第一次采样、或某个时段的值定下来时才待写；时段值定下后同一时段的采样不再重写这一行。周期 5 分钟、每分钟写一次时，写的行数约为原来的五分之一。
+- 写库成批进行（每批 500 段，`HistoryBackend::writeSegments`），一批失败就整批保留待写，下次重写（写同一段是覆盖）。关系库后端在 sqlite 驱动上一批一个事务（`BEGIN`、`COMMIT`，失败 `ROLLBACK`）；其他驱动每条语句自动提交，与以前相同，因为 `arp_db` 的 ABI 还没有事务接口（oracle 的 Qt 驱动也不认 `BEGIN` 语句）。
 - 启动时读回当天的分钟级段和当前小时的秒级段，继续从那里记录，重启不会覆盖已写的部分。
 - 退出（信号或 `--run-for-ms`）时先写完内存里的数据再退出。
 

@@ -130,6 +130,7 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_card2(CardStatusOnline)
     , m_cutA(false)
     , m_cutB(false)
+    , m_stopRequested(false)
 {
 }
 
@@ -209,6 +210,9 @@ void StandbyPairNode::handleCommands()
         case PairCommandConnectB:
             m_cutB = false;
             m_bus.connectPlane(netbus::kNetB);
+            break;
+        case PairCommandStop:
+            m_stopRequested = true;
             break;
         default:
             break;
@@ -424,6 +428,9 @@ int StandbyPairNode::run()
     while (m_options.runForMs == 0 || clock.elapsed() < m_options.runForMs) {
         const qint64 now = clock.elapsed();
         handleCommands();
+        if (m_stopRequested) {
+            break;
+        }
         updateCards();
         if (now - m_lastHeartbeatMs >= kHeartbeatPeriodMs) {
             sendHeartbeat();

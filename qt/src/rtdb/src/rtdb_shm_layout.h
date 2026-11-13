@@ -11,6 +11,8 @@
 //      加遥控下行队列。
 //   4  遥测断面加越限状态 BREAKLIMIT；遥信断面加变位未确认标志 unacked；加确认队列。
 //   5  队列头加累计入队数 pushed，供只读游标（按读者位置读，不消费）使用。
+//   6  断面槽表的实际槽数改为点数上限（容量头）的两倍，点数上限另按已占用槽数检查。
+//   7  加遥脉队列（ymCapacity、ymOffset），头从 128 字节变为 136 字节。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -23,7 +25,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 5u;
+const std::uint32_t kVersion = 7u;
 
 struct ShmHeader {
     std::uint32_t magic;
@@ -63,6 +65,9 @@ struct ShmHeader {
     // 版本 4：确认队列。人机写入变位确认，scada 消费。
     std::uint32_t ackCapacity;
     std::uint32_t ackOffset;
+    // 版本 7：遥脉队列。前置写累计量（RTPOWER）时连同断面一起压入，scada 消费。
+    std::uint32_t ymCapacity;
+    std::uint32_t ymOffset;
     std::uint32_t reserved;
 };
 
@@ -109,7 +114,7 @@ struct PowerSlot {
 };
 
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 128, "ShmHeader size is part of the layout");
+static_assert(sizeof(ShmHeader) == 136, "ShmHeader size is part of the layout");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
 static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");

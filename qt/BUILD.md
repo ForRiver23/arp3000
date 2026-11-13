@@ -8,7 +8,7 @@
 
 需要 CMake 3.16 或更新（顶层 `cmake_minimum_required` 是 3.16；模块里仍有写 3.5 的，见「编码与规范」里的 cmake-min 检查）。安装规则（`cmake/products.cmake`）用 `cmake_language(DEFER)`，需要 CMake 3.19；更低版本配置时给一条警告并跳过安装规则，构建不受影响。
 
-还需要支持 C++11 的 g++（Linux）或 Visual Studio 2022 的 C++ 工具集（Windows），以及 Qt 5 的 Core、Gui、Widgets、Sql、Network、SerialPort。
+还需要支持 C++11 的 g++（Linux）或 Visual Studio 2022 的 C++ 工具集（Windows），以及 Qt 5 的 Core、Gui、Widgets、Sql、Network、SerialPort、PrintSupport。
 
 Debian/Ubuntu（与 CI 相同的包）：
 

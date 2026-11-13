@@ -210,6 +210,28 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     return m_db->execParams(sql, params, error);
 }
 
+bool RelationalBackend::writeSegments(const QList<Segment> &segments, QString *error) {
+    if (segments.size() < 2 || m_db->driver() != QLatin1String("sqlite")) {
+        return HistoryBackend::writeSegments(segments, error);
+    }
+    if (!m_db->exec(QStringLiteral("BEGIN"), error)) {
+        return false;
+    }
+    for (int i = 0; i < segments.size(); ++i) {
+        if (!writeSegment(segments.at(i), error)) {
+            QString ignored;
+            m_db->exec(QStringLiteral("ROLLBACK"), &ignored);
+            return false;
+        }
+    }
+    if (!m_db->exec(QStringLiteral("COMMIT"), error)) {
+        QString ignored;
+        m_db->exec(QStringLiteral("ROLLBACK"), &ignored);
+        return false;
+    }
+    return true;
+}
+
 bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                                      QList<Segment> *out, QString *error) {
     out->clear();

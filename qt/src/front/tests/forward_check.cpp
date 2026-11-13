@@ -15,6 +15,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
+#include <QtCore/QTimer>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpSocket>
 
@@ -38,10 +39,13 @@ const quint8 kCotActCon = 7;
 const quint8 kCotSpontaneous = 3;
 const quint8 kCotInterrogated = 20;
 const quint8 kCotActTerm = 10;
+const quint8 kCotUnknownObject = 47;
 const quint8 kQualifierStation = 20;
 const quint8 kScoSelectOn = 0x81;
 const quint8 kScoExecuteOn = 0x01;
 const int kWaitMs = 5000;
+// 测试主站驱动 t1/t2/t3 的间隔（毫秒）。
+const int kTickMs = 20;
 
 bool pumpUntil(const std::function<bool()> &done, int timeoutMs)
 {
@@ -62,12 +66,14 @@ bool fail(const char *step)
     return false;
 }
 
-// 主站侧：收到的 APDU 全部记下，供检查。
+// 主站侧：收到的 APDU 全部记下，供检查。像真实主站一样回 S 帧（收满 w 个立即回、t2 到期回），
+// 否则子站的 k 窗口满了只能排队，后面的应答都发不出来。
 class Master {
 public:
     Master(const arp::protocol::ProtocolName &name, const arp::protocol::CommPortLink &port)
         : m_session(name)
         , m_socket()
+        , m_tick()
         , m_apdus()
     {
         m_session.setCommPort(port);
@@ -79,7 +85,13 @@ public:
             while (m_session.takeApdu(&apdu)) {
                 m_apdus.append(apdu);
             }
+            writeAll(m_session.pullOutgoing());
         });
+        m_tick.setInterval(kTickMs);
+        QObject::connect(&m_tick, &QTimer::timeout, [this]() {
+            writeAll(m_session.onTick(QDateTime::currentMSecsSinceEpoch()).sendFrames);
+        });
+        m_tick.start();
     }
 
     QTcpSocket &socket()
@@ -103,8 +115,16 @@ public:
     }
 
 private:
+    void writeAll(const QVector<QByteArray> &frames)
+    {
+        for (int i = 0; i < frames.size(); ++i) {
+            m_socket.write(frames.at(i));
+        }
+    }
+
     arp::protocol::Iec104Session m_session;
     QTcpSocket m_socket;
+    QTimer m_tick;
     QVector<arp::protocol::Iec104Apdu> m_apdus;
 };
 
@@ -394,7 +414,7 @@ bool runCheck()
     arp::front::writeStdout(QStringLiteral("forward: execute without device result terminated negatively (ACTTERM) on timeout\n"));
     arp::front::writeStdout(QStringLiteral("forward: control select and execute written to command queue\n"));
 
-    // 6. 不存在的点号：否定确认，队列里不写命令。
+    // 6. 不存在的点号：否定确认（COT 47 信息体地址不认识），队列里不写命令。
     frame.clear();
     const arp::protocol::SessionError encoded =
         master.session().encodeSingleCommand(kUnknownIoa, kScoSelectOn, kCotActivation, now, &frame);
@@ -404,9 +424,13 @@ bool runCheck()
         return false;
     }
     master.send(frame);
-    if (!pumpUntil([&master]() {
-            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kUnknownIoa, kCotActCon, true) >= 1;
-        }, kWaitMs)) {
+    if (!pumpUntil(
+            [&master]() {
+                return countI(master.apdus(), arp::protocol::C_SC_NA_1, kUnknownIoa,
+                              kCotUnknownObject, true)
+                       >= 1;
+            },
+            kWaitMs)) {
         const QVector<arp::protocol::Iec104Apdu> &list = master.apdus();
         QString last;
         for (int i = qMax(0, list.size() - 4); i < list.size(); ++i) {

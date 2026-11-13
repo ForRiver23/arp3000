@@ -23,7 +23,8 @@ namespace hisstore {
  *
  * 每个整点一个段。段开头有一个承接点（时间为整点，值为整点前的最后一个值），
  * 所以查询只读当前段和前一段。段的统计 stats 在写库时按段内的点算出。
- * 当前小时每隔 flush 间隔写一次；重启时读回当前小时继续记录。
+ * 当前小时每隔 flush 间隔写一次，成批写（每批 500 段，HistoryBackend::writeSegments），
+ * 一批失败时重连一次再写，仍失败就保留这一批的待写状态；重启时读回当前小时继续记录。
  */
 class SecondRecorder {
 public:
@@ -63,7 +64,7 @@ private:
 
     Hour *hourOf(Channel *channel, qint64 hourStart);
     bool sameValue(double a, double b) const;
-    bool writeDirty(Channel *channel, QString *error);
+    bool writeBatch(const QList<Segment> &batch, const QList<Hour *> &owners, QString *error);
 
     Clock m_clock;
     rtdb::RtdbMng *m_rtdb;

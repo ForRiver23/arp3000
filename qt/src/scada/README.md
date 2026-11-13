@@ -15,7 +15,8 @@
 
 - 命令：`arp_scada --instance <实例名> --db-config <ini> [--run-for-ms <ms>]`，另有 `--help`、`--version`。
 - 启动顺序：附着实时库（最长等 20 秒）→ 连数据库 → 用 arp_config 装载点表和限值 → 从 HTLOCALID 与各事件表装入序号。全部完成后标准输出一行 `ARP_READY`。
-- 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。
+- 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。遥测、遥信队列每批取 256 条（`popYcBatch`、`popYxBatch`），一批的断面在一次加锁里回写（`updateYcImages`、`updateYxImages`）。
+- 遥脉（RTPOWER 累计量）：前置用 `writeYm` 写断面并入队，scada 每轮取空遥脉队列（`popYmBatch`）。遥脉暂无运行库规则（越限、变位不适用），断面由前置写好，历史存储按断面采样。
 - 点表：`ScadaConfigSource` 经 arp_config 的 `ConfigLoader` 读出 RTANALOG、RTDIGITAL、RTCONTROL，映射运行库用到的列。SYSINFOTABLE 还没进 arp_config，`OPERTIMEOUT` 暂用缺省 15 秒，待 L3 补齐。
 
 ### 事件到表列
@@ -51,6 +52,25 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
 - 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
 
+### IEC 104 设点与步调节（control_type 4–7）
+
+设点、步调节在 RTCONTROL 里配一行，CONTROLTYPE 取下表的值；选择、执行、撤销、超时、结果回写与遥控完全相同。
+命令记录（`rtdb::CommandValue`）只用已有字段：
+
+| CONTROLTYPE | ASDU | OPERTYPE | SETTINGVALUE |
+| --- | --- | --- | --- |
+| 4 `SetpointNormalized` | C_SE_NA_1(48) 归一化 | 一律 1（合） | [-1, 1 - 2^-15] |
+| 5 `SetpointScaled` | C_SE_NB_1(49) 标度化 | 一律 1（合） | [-32768, 32767] 内的整数 |
+| 6 `SetpointFloat` | C_SE_NC_1(50) 短浮点 | 一律 1（合） | 有限值，绝对值不超过 float 最大值 |
+| 7 `RegulatingStep` | C_RC_NA_1(47) 步调节 | 1 升一档（RCS=2），0 降一档（RCS=1），2 急停（要 YKALLOWSTOP） | 不用 |
+
+- 请求与 RTCONTROL 行之一是 4–7 时，两边 CONTROLTYPE 必须相同，否则「控制类型不一致」；请求不给类型（运行库内部调用，`ControlCommand::CONTROLTYPE = -1`）时按行处理。
+- 设定值超出范围在选择时拒绝（「设定值超出范围」），不下发；执行带的值与选择时不同也拒绝（「设定值与选择时不一致」）。
+- 设点、步调节不查位置遥信（NEEDCHECKSTATE 只管开关合分）。
+- scada 把通过状态机的阶段原样写进遥控下行队列（CONTROLTYPE、OPERTYPE、SETTINGVALUE、controlStep 不改），前置按 CONTROLTYPE 选 ASDU，信息体地址用前置自己的绑定；选择对应 S/E=1，执行对应 S/E=0，撤销对应停止激活。
+- 前置回执照旧写 `writeControlResult`（`control_result`），scada 确认后写 HTOPERATIONLOG，OPERVALUE 是设定值，CTRLTYPE 是 CONTROLTYPE。
+- ARPSET（遥设表）的点还没有进 arp_config；在那之前，要下发的遥设点在 RTCONTROL 里各配一行。
+
 ### 变位未确认与确认
 
 - 变位时 scada 把遥信断面的 `unacked` 置 1，记下这条变位在 HTCOSLOG 里的 LOCALID。`unacked` 是进程间字段，不是数据库列。
@@ -65,3 +85,11 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 ### 自检
 
 `arp_scada_process_check`（ctest `scada_process`）：用临时 SQLite 库（`01_schema.sql` 与 `synthetic_fixture.sql`，全部合成数据），起 `arp_rtdbmng` 与 `arp_scada`。核对：遥信变位、SOE、越限进库的行和列值；遥控选择、执行下行；前置回执后的 HTOPERATIONLOG；HTLOCALID 与事件表序号一致且无断号；库被独占锁住时事件留在缓冲，放锁后补写，无重复、无断号。
+
+### 性能基准
+
+`arp_scada_perf_check`（ctest `scada_perf`，短模式 2000 点、2 秒）：
+
+- 运行库：系统时钟下装载 N 个遥测、N/10 个遥信（十分之一配长期不变告警）的耗时；每次 `applyAnalog`、`applyDigital`、`poll` 的耗时分位数与吞吐。
+- 整个进程（给出 `--host`、`--scada`、`--driver`、`--schema` 时）：临时 SQLite 库里生成 N 个遥测、N/10 个遥信和 10 个探针遥测，起 `arp_rtdbmng` 与 `arp_scada`，本进程按每秒 N 条写遥测，量 scada 启动耗时、前置被拒条数、队列深度、探针越限从写入到断面 `BREAKLIMIT` 的端到端时延、scada CPU 占用；核对断面最后值、探针、HTBREAKLIMITLOG 行数。
+- 完整规模：`--points 100000`（厂站 10 万测点、秒级变化）。

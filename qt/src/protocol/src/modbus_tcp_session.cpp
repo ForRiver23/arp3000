@@ -2,9 +2,19 @@
 
 #include "byte_util.h"
 #include "modbus_codec.h"
+#include "receive_buffer.h"
 
 namespace arp {
 namespace protocol {
+
+namespace {
+
+// MBAP 头：事务号 2、协议标识 2、长度 2 字节，其后是单元标识。
+const int kMbapSize = 7;
+const int kMinMbapLength = 2;
+const int kMaxMbapLength = 254;
+
+}  // namespace
 
 ModbusTcpSession::ModbusTcpSession(const ProtocolName& name)
     : Session(name)
@@ -12,6 +22,7 @@ ModbusTcpSession::ModbusTcpSession(const ProtocolName& name)
     , m_nextTransaction(1)
     , m_rx()
     , m_messages()
+    , m_messageHead(0)
 {
 }
 
@@ -95,33 +106,34 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         setLastError(SessionUnexpected);
         return SessionUnexpected;
     }
-    if (!bytes.isEmpty()) {
-        m_rx.append(bytes);
-    }
-    if (m_rx.size() > 1024) {
-        m_rx.clear();
-        setLastError(SessionBadLength);
-        return SessionBadLength;
-    }
     if (!m_pending.active) {
         m_rx.clear();
         return SessionOk;
     }
-    while (m_rx.size() >= 6) {
-        const int length = (static_cast<int>(at8(m_rx, 4)) << 8) | at8(m_rx, 5);
-        if (length < 2 || length > 260) {
-            m_rx.remove(0, 1);
+    m_rx.append(bytes);
+    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData());
+    const int size = m_rx.size();
+    int pos = 0;
+    SessionError status = SessionOk;
+    bool answered = false;
+    while (!answered && size - pos >= kMbapSize) {
+        const quint8* head = data + pos;
+        // MBAP：协议标识必须为 0（Modbus）；长度 = 单元标识 1 字节 + PDU（1..253 字节）。
+        // 不像 MBAP 头的位置不是帧头，向后挪一字节再找。
+        const int protocolId = (static_cast<int>(head[2]) << 8) | head[3];
+        const int length = (static_cast<int>(head[4]) << 8) | head[5];
+        if (protocolId != 0 || length < kMinMbapLength || length > kMaxMbapLength) {
+            ++pos;
             continue;
         }
         const int total = 6 + length;
-        if (m_rx.size() < total) {
-            setLastError(SessionNeedMore);
-            return SessionNeedMore;
+        if (size - pos < total) {
+            break;
         }
-        const QByteArray one = m_rx.left(total);
-        m_rx.remove(0, total);
         ModbusMessage message;
-        const SessionError error = decodeFrame(one, true, m_pending.quantity, &message);
+        const SessionError error
+            = decodeFrame(m_rx.mid(pos, total), true, m_pending.quantity, &message);
+        pos += total;
         message.error = error;
         if (error == SessionOk && message.transactionId != m_pending.transactionId) {
             message.error = SessionTransactionMismatch;
@@ -130,36 +142,30 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         } else if (error == SessionOk && !message.exception && message.function != m_pending.function) {
             message.error = SessionUnexpected;
         }
-        if (m_messages.size() >= 32) {
-            m_messages.remove(0);
-        }
         if (message.error == SessionOk) {
             stamp(&message);
             m_messages.append(message);
             m_pending.active = false;
             clearRetransmit();
             setLinkState(LinkStateUp);
-            setLastError(SessionOk);
-            return SessionOk;
+            status = SessionOk;
+            answered = true;
+            break;
         }
         m_messages.append(message);
-        setLastError(message.error);
     }
-    if (m_rx.isEmpty()) {
-        setLastError(SessionOk);
-        return SessionOk;
+    consumeFront(&m_rx, pos);
+    if (!answered) {
+        // 错误的应答已经作为消息交出；这里只说缓冲里还有没有半帧。
+        status = m_rx.isEmpty() ? SessionOk : SessionNeedMore;
     }
-    setLastError(SessionNeedMore);
-    return SessionNeedMore;
+    setLastError(status);
+    return status;
 }
 
 bool ModbusTcpSession::takeMessage(ModbusMessage* out)
 {
-    if (out == 0 || m_messages.isEmpty()) {
-        return false;
-    }
-    *out = m_messages.takeFirst();
-    return true;
+    return takeQueued(&m_messages, &m_messageHead, out);
 }
 
 SessionTick ModbusTcpSession::onTick(qint64 nowMs)

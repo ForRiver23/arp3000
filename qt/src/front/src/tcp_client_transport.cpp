@@ -11,14 +11,18 @@ TcpClientTransport::TcpClientTransport(QObject* parent)
     : ByteTransport(parent),
       m_socket(new QTcpSocket(this)),
       m_reconnectTimer(),
+      m_connectTimer(),
       m_address(),
       m_port(0),
       m_reconnectMs(kDefaultReconnectMs),
+      m_connectTimeoutMs(kDefaultConnectTimeoutMs),
       m_wanted(false),
       m_opened(false)
 {
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
+    m_connectTimer.setSingleShot(true);
+    connect(&m_connectTimer, SIGNAL(timeout()), this, SLOT(onConnectTimeout()));
     connect(m_socket, SIGNAL(connected()), this, SLOT(onConnected()));
     connect(m_socket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
     connect(m_socket, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
@@ -29,6 +33,7 @@ TcpClientTransport::~TcpClientTransport()
 {
     m_wanted = false;
     m_reconnectTimer.stop();
+    m_connectTimer.stop();
 }
 
 void TcpClientTransport::setEndpoint(const QString& address, int port)
@@ -65,6 +70,16 @@ int TcpClientTransport::reconnectIntervalMs() const
     return m_reconnectMs;
 }
 
+void TcpClientTransport::setConnectTimeoutMs(int ms)
+{
+    m_connectTimeoutMs = ms;
+}
+
+int TcpClientTransport::connectTimeoutMs() const
+{
+    return m_connectTimeoutMs;
+}
+
 void TcpClientTransport::open()
 {
     m_wanted = true;
@@ -78,6 +93,7 @@ void TcpClientTransport::close()
 {
     m_wanted = false;
     m_reconnectTimer.stop();
+    m_connectTimer.stop();
     if (m_socket->state() != QAbstractSocket::UnconnectedState) {
         m_socket->abort();
     }
@@ -112,6 +128,9 @@ void TcpClientTransport::connectNow()
         return;
     }
     m_socket->connectToHost(m_address, static_cast<quint16>(m_port));
+    if (m_connectTimeoutMs > 0) {
+        m_connectTimer.start(m_connectTimeoutMs);
+    }
 }
 
 void TcpClientTransport::scheduleReconnect()
@@ -124,6 +143,7 @@ void TcpClientTransport::scheduleReconnect()
 
 void TcpClientTransport::onConnected()
 {
+    m_connectTimer.stop();
     m_opened = true;
     emit opened();
 }
@@ -152,6 +172,17 @@ void TcpClientTransport::onSocketError()
     if (m_socket->state() == QAbstractSocket::UnconnectedState) {
         scheduleReconnect();
     }
+}
+
+void TcpClientTransport::onConnectTimeout()
+{
+    if (m_opened || m_socket->state() == QAbstractSocket::ConnectedState) {
+        return;
+    }
+    setErrorText(tr("连接超时"));
+    emit errorOccurred(errorText());
+    m_socket->abort();
+    scheduleReconnect();
 }
 
 void TcpClientTransport::onReconnectTimer()
