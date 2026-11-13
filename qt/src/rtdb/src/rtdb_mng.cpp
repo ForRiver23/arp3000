@@ -50,6 +50,9 @@ const std::size_t kMaxInstanceName = 64;
 // 总等待超过 kLockWaitMs 仍拿不到锁，就放弃，写入返回 kSystemError。
 const qint64 kLockStaleMs = 200;
 const qint64 kLockWaitMs = 3000;
+// 抢不到锁时先让出处理器重试这么久，再退到每次睡 200 微秒。持锁的临界区一般只有几百纳秒，
+// 直接去睡要多等两三百微秒（前置、scada、历史存储同时读写时 p99.9 都是这个数）。
+const qint64 kLockSpinNs = 50000;
 
 struct Layout {
     std::uint32_t total;
@@ -717,8 +720,19 @@ void takeOver(unsigned char *block, int deadPid)
 bool acquireShared(unsigned char *block, int owner)
 {
     ShmHeader *header = shmHeader(block);
+    if (header->lockOwner.testAndSetOrdered(0, owner)) {
+        header->lockBeat.fetchAndAddOrdered(1);
+        return true;
+    }
     QElapsedTimer clock;
     clock.start();
+    while (clock.nsecsElapsed() < kLockSpinNs) {
+        QThread::yieldCurrentThread();
+        if (header->lockOwner.loadAcquire() == 0 && header->lockOwner.testAndSetOrdered(0, owner)) {
+            header->lockBeat.fetchAndAddOrdered(1);
+            return true;
+        }
+    }
     int lastBeat = header->lockBeat.loadAcquire();
     qint64 lastChange = 0;
     for (;;) {
@@ -764,13 +778,14 @@ struct RtdbMng::Impl {
         explicit Access(Impl *impl)
             : m_impl(impl)
             , m_held(false)
-            , m_owner(currentPid())
+            , m_owner(0)
         {
             m_impl->mutex.lock();
             if (!m_impl->shared) {
                 m_held = true;
                 return;
             }
+            m_owner = m_impl->pid;
             m_held = acquireShared(m_impl->block, m_owner);
         }
 
@@ -802,6 +817,7 @@ struct RtdbMng::Impl {
         , bytes(0)
         , open(false)
         , shared(false)
+        , pid(0)
     {
     }
 
@@ -829,6 +845,8 @@ struct RtdbMng::Impl {
     std::uint32_t bytes;
     bool open;
     bool shared;
+    // 写进锁字的进程号，建段、附着时取一次，免得每次加锁都做一次系统调用。
+    int pid;
     QSharedMemory segment;
 };
 
@@ -935,6 +953,7 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
     impl_->bytes = layout.total;
     impl_->open = true;
     impl_->shared = true;
+    impl_->pid = currentPid();
     return kOk;
 }
 
@@ -980,6 +999,7 @@ WriteStatus RtdbMng::attachShared(const std::string &instanceName)
     impl_->bytes = total;
     impl_->open = true;
     impl_->shared = true;
+    impl_->pid = currentPid();
     return kOk;
 }
 
