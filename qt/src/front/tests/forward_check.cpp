@@ -39,6 +39,7 @@ const quint8 kCotActCon = 7;
 const quint8 kCotSpontaneous = 3;
 const quint8 kCotInterrogated = 20;
 const quint8 kCotActTerm = 10;
+const quint8 kCotUnknownObject = 47;
 const quint8 kQualifierStation = 20;
 const quint8 kScoSelectOn = 0x81;
 const quint8 kScoExecuteOn = 0x01;
@@ -413,7 +414,7 @@ bool runCheck()
     arp::front::writeStdout(QStringLiteral("forward: execute without device result terminated negatively (ACTTERM) on timeout\n"));
     arp::front::writeStdout(QStringLiteral("forward: control select and execute written to command queue\n"));
 
-    // 6. 不存在的点号：否定确认，队列里不写命令。
+    // 6. 不存在的点号：否定确认（COT 47 信息体地址不认识），队列里不写命令。
     frame.clear();
     const arp::protocol::SessionError encoded =
         master.session().encodeSingleCommand(kUnknownIoa, kScoSelectOn, kCotActivation, now, &frame);
@@ -423,9 +424,13 @@ bool runCheck()
         return false;
     }
     master.send(frame);
-    if (!pumpUntil([&master]() {
-            return countI(master.apdus(), arp::protocol::C_SC_NA_1, kUnknownIoa, kCotActCon, true) >= 1;
-        }, kWaitMs)) {
+    if (!pumpUntil(
+            [&master]() {
+                return countI(master.apdus(), arp::protocol::C_SC_NA_1, kUnknownIoa,
+                              kCotUnknownObject, true)
+                       >= 1;
+            },
+            kWaitMs)) {
         const QVector<arp::protocol::Iec104Apdu> &list = master.apdus();
         QString last;
         for (int i = qMax(0, list.size() - 4); i < list.size(); ++i) {
