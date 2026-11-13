@@ -8,6 +8,7 @@
 //   3. 恢复：原主机重新启动，回到备，且任何时刻两边都不同时为主。
 //   4. 双网单断：在主机上切断 A 平面，角色不变；恢复 A 平面后角色仍不变。
 //   5. 断面同步：主机写入的遥测、遥信、遥脉在备机上的滞后不超过上限。
+//   6. 收尾：经命令队列让两个节点正常退出，两个实时库段都已释放。
 // 节点状态从各自的只读状态文件读取。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -41,6 +42,7 @@ namespace {
 using arp::rtdb::RtdbMng;
 using arp::standby::PairCommandConnectA;
 using arp::standby::PairCommandCutA;
+using arp::standby::PairCommandStop;
 using arp::standby::PairNodeOptions;
 using arp::standby::StandbyPairNode;
 
@@ -233,6 +235,32 @@ void scenarioSync(const std::string &masterInstance, const std::string &standbyI
                 static_cast<long long>(lagMs), kMaxLagMs);
 }
 
+// 收尾：经命令队列让节点正常退出，节点释放自己的实时库段。等不到才强制结束。
+// 强制结束在 Linux 上会留下 System V 段，所以只作后备。
+void stopNode(QProcess *node, const QString &instance)
+{
+    if (node->state() == QProcess::NotRunning) {
+        return;
+    }
+    if (!sendNodeCommand(instance.toStdString(), PairCommandStop)
+        || !node->waitForFinished(5000)) {
+        node->kill();
+        node->waitForFinished(5000);
+    }
+}
+
+// 节点正常退出后，它的段应当已经释放，再附着得到「段不存在」。
+// 停止命令没送到而走了强制结束时，Linux 上的残留段也由这次附着回收（见 rtdb 的 attachShared）。
+bool segmentReleased(const QString &instance)
+{
+    RtdbMng &realtime = RtdbMng::instance();
+    const arp::rtdb::WriteStatus status = realtime.attachShared(instance.toStdString());
+    if (status == arp::rtdb::kOk) {
+        realtime.close();
+    }
+    return status == arp::rtdb::kNoSegment;
+}
+
 int runNodeMode(const QCommandLineParser &parser)
 {
     PairNodeOptions options;
@@ -382,10 +410,10 @@ int main(int argc, char *argv[])
         scenarioSync(masterInstance.toStdString(), standbyInstance.toStdString());
     }
 
-    nodeA.kill();
-    nodeB.kill();
-    nodeA.waitForFinished(5000);
-    nodeB.waitForFinished(5000);
+    stopNode(&nodeA, instanceA);
+    stopNode(&nodeB, instanceB);
+    expectTrue(segmentReleased(instanceA) && segmentReleased(instanceB),
+               "cleanup: both nodes released their realtime segments");
 
     if (budget.elapsed() >= kBudgetMs) {
         std::fprintf(stderr, "%s: exceeded the %d ms budget\n", kProgramName, kBudgetMs);

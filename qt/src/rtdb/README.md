@@ -89,6 +89,18 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
   这会和「次数为 0」混在一起（rtdb_lock 在高负载下的失败原因）。其余读取接口仍按锁语义工作，
   持锁超时时返回空值，调用方要知道这一点。
 
+## 段的生命周期与残留段（Linux）
+
+- Windows：命名映射随最后一个句柄关闭由系统回收。宿主被强制结束、又没有别的进程附着时，段立即消失。
+- Linux（Qt 5 缺省的 System V 段）：段不随进程退出回收，宿主被强制结束后段还在，只是挂接数为 0。
+  为了与 Windows 行为一致：
+  - `attachShared` 附着上之后看段的挂接数（`shmctl IPC_STAT` 的 `shm_nattch`）：除本进程外无人挂接，
+    且段头已写好或建段进程已不在，就按残留处理，分离并返回 `kNoSegment`。分离后挂接数为 0，Qt 随即删除段。
+  - `createShared` 遇到同名段时同样判断，是残留就回收后再建；有进程挂接的段不动，仍返回 `kAlreadyOpen`。
+  - 建段进程还活着而段头没写好，是宿主正在建段，不算残留。
+- 残留段里 Qt 自己的锁（System V 信号量）由下一次同名 `createShared` 接管，宿主正常退出时一并删除。
+- 自检收尾都让宿主正常退出（Linux 发 SIGTERM），不留段和信号量。
+
 ## 目标清单
 
 | 目标 | 类别 | ctest 名 | 说明 |
@@ -100,11 +112,14 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
 | arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建 |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
+| arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
 自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。
 
 ## 已知限制
 
-- 在 Windows 上验证；Linux 的 `kill` 分支只有代码，尚未在 Linux 上跑过。
+- 日常在 Windows 上验证；Linux（g++、Qt 5.15）上本模块自检也全部跑过，含 `kill(pid, 0)` 分支。
+- Linux 上段的键由 Qt 5 的键文件推出（`ftok(nativeKey, 'Q')`），残留判定依赖这一点；推出的段大小与本进程映射的
+  不一致时按查不清处理，不回收。Qt 以 `QT_POSIX_IPC` 构建（POSIX 共享内存）时没有挂接数，残留段不会自动回收。
 - 进程号被系统复用给另一个活着的进程时，接管会被拒绝，需要人工处理。这种情况极少。
 - 宿主退出后，已附着的进程仍保留旧映射，直到它们自己分离。

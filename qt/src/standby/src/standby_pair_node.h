@@ -16,12 +16,14 @@
 namespace arp {
 namespace standby {
 
-// 本节点命令队列里 CTRLSIGNALID 的取值。
+// 本节点命令队列里 CTRLSIGNALID 的取值。Stop 让节点正常退出并释放实时库段：
+// Linux 上被强制结束的节点会留下 System V 段，自检收尾用它而不是 kill。
 enum PairCommand {
     PairCommandCutA = 1,
     PairCommandConnectA = 2,
     PairCommandCutB = 3,
-    PairCommandConnectB = 4
+    PairCommandConnectB = 4,
+    PairCommandStop = 5
 };
 
 struct PairNodeOptions {
@@ -78,6 +80,8 @@ private:
     // 本机网卡是否被命令切断（自检模拟网卡故障）。
     bool m_cutA;
     bool m_cutB;
+    // 收到停止命令后主循环退出。
+    bool m_stopRequested;
 };
 
 }  // namespace standby

@@ -76,6 +76,20 @@ void expectStatus(WriteStatus actual, WriteStatus expected, const char *name)
     expectEq(static_cast<long long>(actual), static_cast<long long>(expected), name);
 }
 
+// 收尾停宿主。Linux 上被强制结束的宿主会留下 System V 段（下次同名建段才回收），
+// 所以先发 SIGTERM，让它自己释放段；Windows 的命名映射随进程结束由系统回收，直接结束。
+void stopHost(QProcess *host)
+{
+#ifndef _WIN32
+    host->terminate();
+    if (host->waitForFinished(5000)) {
+        return;
+    }
+#endif
+    host->kill();
+    host->waitForFinished(5000);
+}
+
 // 查询结果：每行是一个字符串列表。
 struct RowSet {
     QList<QStringList> rows;
@@ -573,7 +587,7 @@ int main(int argc, char *argv[])
     QByteArray hostOutput;
     if (!host.waitForStarted(kStartTimeoutMs) || !waitForToken(&host, "ARP_READY", &hostOutput, kStartTimeoutMs)) {
         std::fprintf(stderr, "%s: host did not become ready\n", kProgramName);
-        host.kill();
+        stopHost(&host);
         return 1;
     }
 
@@ -588,7 +602,7 @@ int main(int argc, char *argv[])
         std::fprintf(stderr, "%s: scada did not become ready\n", kProgramName);
         std::fprintf(stderr, "%s", scadaOutput.constData());
         scada.kill();
-        host.kill();
+        stopHost(&host);
         return 1;
     }
 
@@ -624,8 +638,7 @@ int main(int argc, char *argv[])
     verifier.close();
     scada.kill();
     scada.waitForFinished(5000);
-    host.kill();
-    host.waitForFinished(5000);
+    stopHost(&host);
 
     if (g_clock.elapsed() >= kBudgetMs) {
         std::fprintf(stderr, "%s: exceeded the %d ms budget\n", kProgramName, kBudgetMs);
