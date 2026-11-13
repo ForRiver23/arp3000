@@ -594,7 +594,7 @@ bool ReportPage::refreshReportList(QString *error)
         const ReportSummary &summary = m_reports.at(i);
         QList<QStandardItem *> row;
         row << new QStandardItem(QString::number(summary.REPORTID))
-            << new QStandardItem(summary.legacy ? tr("%1（旧表）").arg(summary.REPORTNAME) : summary.REPORTNAME)
+            << new QStandardItem(summary.legacy ? tr("%1（旧版）").arg(summary.REPORTNAME) : summary.REPORTNAME)
             << new QStandardItem(reportTypeTitle(static_cast<int>(summary.REPORTTYPE)));
         row.first()->setData(summary.REPORTID, Qt::UserRole);
         m_listModel->appendRow(row);
@@ -931,7 +931,7 @@ void ReportPage::onPickSignals()
         return;
     }
     if (all.isEmpty()) {
-        showNotice(this, QMessageBox::Information, tr("选信号"), tr("HTDAYSTORE 里没有历史登记。"));
+        showNotice(this, QMessageBox::Information, tr("选信号"), tr("还没有登记历史存储的信号。"));
         return;
     }
     SignalPickerDialog dialog(all, this);
@@ -995,7 +995,7 @@ void ReportPage::onArchiveClicked()
         showNotice(this, QMessageBox::Warning, tr("存档"), error);
         return;
     }
-    showNotice(this, QMessageBox::Information, tr("存档"), tr("运行结果已存档（WEBREPORT %1）。").arg(archiveId));
+    showNotice(this, QMessageBox::Information, tr("存档"), tr("运行结果已存档，存档编号 %1。").arg(archiveId));
 }
 
 ReportPage *createReportPage(QWidget *parent, arp::db::Database *db)
