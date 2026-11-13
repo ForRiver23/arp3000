@@ -37,7 +37,7 @@ struct Segment {
  * 每个后端都必须通过 hisstore_query 自检里的同一套一致性测试。
  *
  * 语义：
- *  - writeSegment 按 (linkId, storeMode, startMs) 覆盖同一段。
+ *  - writeSegment 按 (linkId, storeMode, startMs) 覆盖同一段。writeSegments 是一批 writeSegment。
  *  - readSegments 返回与 [fromMs, toMs) 有交的段，按 startMs 升序，段内点保持原样。
  *  - purgeBefore 删除结束时间不晚于 cutoffMs 的段，只删 storeMode 对应的段。deleted 为删除行数。
  */
@@ -46,6 +46,12 @@ public:
     virtual ~HistoryBackend();
 
     virtual bool writeSegment(const Segment &segment, QString *error) = 0;
+    /*
+     * 一批段一起写，每段的语义同 writeSegment。返回假时调用方把整批都当作没写过，下次整批重写
+     * （写同一段是覆盖，已经写进去的部分再写一次结果不变）。缺省实现逐段调 writeSegment；
+     * 关系库后端在支持的驱动上把一批放进一个事务，一批只提交一次。
+     */
+    virtual bool writeSegments(const QList<Segment> &segments, QString *error);
     virtual bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                               QList<Segment> *out, QString *error) = 0;
     virtual bool purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted, QString *error) = 0;

@@ -408,14 +408,63 @@ bool checkAggregate(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t
 }
 
 /* 同一套测试：写入标准答案，逐点、逐聚合比对，再验证清理只删过期的秒级段。 */
+/*
+ * 成批写。atomic 为真的后端（sqlite 上的关系库，一批一个事务，会校验时段长度）：一批里有一段
+ * 不合法时整批返回假，一段也不留。然后两种后端都重写只含好段的一批，好段只有一份。
+ */
+bool checkBatchWrite(HistoryBackend *backend, const Truth &truth, bool atomic, const QString &label,
+                     QString *error) {
+    const qint64 linkId = 99;
+    Segment good = truth.segments.first();
+    good.linkId = linkId;
+    Segment bad = good;
+    bad.startMs += kMsPerDay;
+    bad.periodMs = 7;
+    QList<Segment> batch;
+    batch << good << bad;
+    QList<Segment> held;
+    if (atomic) {
+        QString ignored;
+        if (backend->writeSegments(batch, &ignored)) {
+            *error = QStringLiteral("%1: 含坏段的一批应当写失败").arg(label);
+            return false;
+        }
+        if (!backend->readSegments(linkId, kStoreMinute, good.startMs, good.startMs + kMsPerDay,
+                                   &held, error)) {
+            return false;
+        }
+        if (!held.isEmpty()) {
+            *error = QStringLiteral("%1: 写失败的一批留下了 %2 段").arg(label).arg(held.size());
+            return false;
+        }
+    }
+    batch.removeLast();
+    if (!backend->writeSegments(batch, error)
+        || !backend->readSegments(linkId, kStoreMinute, good.startMs, good.startMs + kMsPerDay,
+                                  &held, error)
+        || held.size() != 1) {
+        *error = QStringLiteral("%1: 重写一批后段数不对").arg(label);
+        return false;
+    }
+    return true;
+}
+
 bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString &label,
-              QString *error) {
-    for (int t = 0; t < truths.size(); ++t) {
-        for (int s = 0; s < truths.at(t).segments.size(); ++s) {
-            if (!backend->writeSegment(truths.at(t).segments.at(s), error)) {
-                *error = QStringLiteral("%1 写入失败: %2").arg(label, *error);
-                return false;
-            }
+              bool atomicBatch, QString *error) {
+    if (!checkBatchWrite(backend, truths.at(0), atomicBatch, label, error)) {
+        return false;
+    }
+    /* 分钟级逐段写，秒级成批写，两条路径都走到。 */
+    for (int s = 0; s < truths.at(0).segments.size(); ++s) {
+        if (!backend->writeSegment(truths.at(0).segments.at(s), error)) {
+            *error = QStringLiteral("%1 写入失败: %2").arg(label, *error);
+            return false;
+        }
+    }
+    for (int t = 1; t < truths.size(); ++t) {
+        if (!backend->writeSegments(truths.at(t).segments, error)) {
+            *error = QStringLiteral("%1 成批写入失败: %2").arg(label, *error);
+            return false;
         }
     }
     HistoryQuery query(backend);
@@ -540,14 +589,14 @@ int runQueryCheck(const QStringList &args) {
             return fail(QStringLiteral("建库失败: %1").arg(error));
         }
         RelationalBackend relational(&db);
-        if (!runSuite(&relational, truths, QStringLiteral("关系库后端"), &error)) {
+        if (!runSuite(&relational, truths, QStringLiteral("关系库后端"), true, &error)) {
             return fail(error);
         }
         db.close();
     }
     {
         MemoryBackend memory;
-        if (!runSuite(&memory, truths, QStringLiteral("内存后端"), &error)) {
+        if (!runSuite(&memory, truths, QStringLiteral("内存后端"), false, &error)) {
             return fail(error);
         }
     }

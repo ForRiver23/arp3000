@@ -12,6 +12,8 @@ namespace hisstore {
 namespace {
 
 const qint64 kMsPerHour = 3600000;
+/* 每批写库的段数，与分钟级相同。 */
+const int kWriteBatch = 500;
 
 /* 段内的聚合转成段的统计。SUMVALUE 是时间加权的积分，单位为值·小时。 */
 DayStats statsOf(const HistoryAggregate &aggregate) {
@@ -127,15 +129,40 @@ void SecondRecorder::tick() {
     }
 }
 
-bool SecondRecorder::writeDirty(Channel *channel, QString *error) {
+bool SecondRecorder::writeBatch(const QList<Segment> &batch, const QList<Hour *> &owners,
+                                QString *error) {
+    QString writeError;
+    bool written = m_backend->writeSegments(batch, &writeError);
+    if (!written && m_backend->reconnect(&writeError)) {
+        written = m_backend->writeSegments(batch, &writeError);
+    }
+    if (!written) {
+        if (error != nullptr) {
+            *error = writeError;
+        }
+        return false;
+    }
+    for (int i = 0; i < owners.size(); ++i) {
+        owners.at(i)->dirty = false;
+    }
+    return true;
+}
+
+bool SecondRecorder::flush(QString *error) {
     bool ok = true;
-    QMap<qint64, Hour>::iterator it = channel->hours.begin();
-    while (it != channel->hours.end()) {
-        Hour &hour = it.value();
-        const qint64 hourStart = it.key();
-        if (hour.dirty) {
+    QList<Segment> batch;
+    QList<Hour *> owners;
+    for (int i = 0; i < m_channels.size(); ++i) {
+        Channel &channel = m_channels[i];
+        for (QMap<qint64, Hour>::iterator it = channel.hours.begin(); it != channel.hours.end();
+             ++it) {
+            Hour &hour = it.value();
+            if (!hour.dirty) {
+                continue;
+            }
+            const qint64 hourStart = it.key();
             Segment segment;
-            segment.linkId = channel->point.linkId;
+            segment.linkId = channel.point.linkId;
             segment.storeMode = kStoreSecond;
             segment.startMs = hourStart;
             segment.periodMs = 0;
@@ -144,34 +171,28 @@ bool SecondRecorder::writeDirty(Channel *channel, QString *error) {
             const HistoryAggregate aggregate =
                 aggregatePoints(hour.points, hourStart, hourStart + kMsPerHour, &invalid);
             segment.stats = statsOf(aggregate);
-            QString writeError;
-            bool written = m_backend->writeSegment(segment, &writeError);
-            if (!written && m_backend->reconnect(&writeError)) {
-                written = m_backend->writeSegment(segment, &writeError);
+            batch.append(segment);
+            owners.append(&hour);
+            if (batch.size() >= kWriteBatch) {
+                ok = writeBatch(batch, owners, error) && ok;
+                batch.clear();
+                owners.clear();
             }
-            if (written) {
-                hour.dirty = false;
-            } else {
-                ok = false;
-                if (error != nullptr) {
-                    *error = writeError;
-                }
-            }
-        }
-        if (!hour.dirty && hourStart != m_currentHour) {
-            it = channel->hours.erase(it);
-        } else {
-            ++it;
         }
     }
-    return ok;
-}
-
-bool SecondRecorder::flush(QString *error) {
-    bool ok = true;
+    if (!batch.isEmpty()) {
+        ok = writeBatch(batch, owners, error) && ok;
+    }
+    /* 已经结束、写过的旧小时从内存移除。 */
     for (int i = 0; i < m_channels.size(); ++i) {
-        if (!writeDirty(&m_channels[i], error)) {
-            ok = false;
+        QMap<qint64, Hour> &hours = m_channels[i].hours;
+        QMap<qint64, Hour>::iterator it = hours.begin();
+        while (it != hours.end()) {
+            if (!it.value().dirty && it.key() != m_currentHour) {
+                it = hours.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
     return ok;

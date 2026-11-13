@@ -13,6 +13,8 @@ namespace hisstore {
 namespace {
 
 const qint64 kMsPerDay = 86400000;
+/* 每批写库的段数。关系库后端一批一个事务：批太小提交次数多，太大则一次失败要重写的多。 */
+const int kWriteBatch = 500;
 
 /* 一天的时段转成段的点：每个时段都有一个点。缺数的时段是 NaN，品质无效。 */
 Segment segmentOfDay(qint64 linkId, qint64 sigType, const DayRecord &day, qint64 periodMs) {
@@ -104,43 +106,59 @@ void Recorder::tick() {
 
 bool Recorder::flush(QString *error) {
     bool ok = true;
+    QList<Segment> batch;
+    QList<DayRecord *> owners;
     for (int i = 0; i < m_points.size(); ++i) {
-        if (!writeDirty(&m_points[i], error)) {
-            ok = false;
+        PointState &state = m_points[i];
+        for (QMap<qint64, DayRecord>::iterator it = state.days.begin(); it != state.days.end(); ++it) {
+            if (!it.value().dirty()) {
+                continue;
+            }
+            batch.append(segmentOfDay(state.point.linkId, state.point.sigType, it.value(),
+                                      state.point.periodMs));
+            owners.append(&it.value());
+            if (batch.size() >= kWriteBatch) {
+                ok = writeBatch(batch, owners, error) && ok;
+                batch.clear();
+                owners.clear();
+            }
+        }
+    }
+    if (!batch.isEmpty()) {
+        ok = writeBatch(batch, owners, error) && ok;
+    }
+    /* 已经结束、写过的旧日从内存移除。 */
+    for (int i = 0; i < m_points.size(); ++i) {
+        QMap<qint64, DayRecord> &days = m_points[i].days;
+        QMap<qint64, DayRecord>::iterator it = days.begin();
+        while (it != days.end()) {
+            if (!it.value().dirty() && it.key() != m_currentDayStart) {
+                it = days.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
     return ok;
 }
 
-bool Recorder::writeDirty(PointState *state, QString *error) {
-    bool ok = true;
-    QMap<qint64, DayRecord>::iterator it = state->days.begin();
-    while (it != state->days.end()) {
-        DayRecord &day = it.value();
-        if (day.dirty()) {
-            const qint64 periodMs = state->point.periodMs;
-            const Segment segment = segmentOfDay(state->point.linkId, state->point.sigType, day, periodMs);
-            QString writeError;
-            bool written = m_backend->writeSegment(segment, &writeError);
-            if (!written && m_backend->reconnect(&writeError)) {
-                written = m_backend->writeSegment(segment, &writeError);
-            }
-            if (written) {
-                day.markClean();
-            } else {
-                ok = false;
-                if (error != nullptr) {
-                    *error = writeError;
-                }
-            }
-        }
-        if (!day.dirty() && it.key() != m_currentDayStart) {
-            it = state->days.erase(it);
-        } else {
-            ++it;
-        }
+bool Recorder::writeBatch(const QList<Segment> &batch, const QList<DayRecord *> &owners,
+                          QString *error) {
+    QString writeError;
+    bool written = m_backend->writeSegments(batch, &writeError);
+    if (!written && m_backend->reconnect(&writeError)) {
+        written = m_backend->writeSegments(batch, &writeError);
     }
-    return ok;
+    if (!written) {
+        if (error != nullptr) {
+            *error = writeError;
+        }
+        return false;
+    }
+    for (int i = 0; i < owners.size(); ++i) {
+        owners.at(i)->markClean();
+    }
+    return true;
 }
 
 bool Recorder::restoreToday(QString *error) {
