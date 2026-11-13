@@ -15,7 +15,7 @@
 
 | 目标 | 类别 | 说明 |
 |------|------|------|
-| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_core`（只读用它的查询层） |
+| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_core`（只读用它的查询层）、`arp_calc`（公式） |
 | `arp_report_demo` | 演示 | `arp_report_demo [--db-config <ini>]`，独立窗口打开报表页 |
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |
@@ -99,6 +99,8 @@
 
 Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COMMENT1`（`CELLTYPE=1`）。
 
+由计算引擎 `arp_calc`（`qt/src/calc`，Lua 5.4 沙箱）执行：公式先翻译成 Lua，函数库与计算量共用一份。每个不同的公式在一次运行里只编译一次；求值前先取齐它引用的单元格和区域（引用其他公式单元格时在这里递归，带缓存和循环引用检测），再执行一次，Lua 执行不嵌套。
+
 - 运算符，优先级从高到低：负号、`^`、`* /`、`+ -`、比较 `= <> < > <= >=`（结果 1 或 0）。
 - 引用：`A1`、`$A$1`；区域 `A1:B3` 只能作函数参数。
 - 函数：`SUM` `AVERAGE` `MAX` `MIN` `COUNT` `IF` `AND` `OR` `NOT` `ISERROR` `ROUND` `ABS` `SQRT` `POWER` `MOD`。
@@ -123,7 +125,7 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 
 | 目标 | ctest 名 | 内容 |
 |------|----------|------|
-| `arp_report_formula_check` | `report_formula` | 公式引擎与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、循环引用与长引用链 |
+| `arp_report_formula_check` | `report_formula` | 公式（经 `arp_calc` 执行）与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、碰不到沙箱内部、循环引用与长引用链 |
 | `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
 | `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩 |
 | `arp_report_export_check` | `report_export` | CSV（BOM、CRLF、加引号）、HTML（转义、标题、缺数）、PDF 文件头、写不了的路径报错；临时 SQLite 库上存档进 `WEBREPORT`、列出、读回 |

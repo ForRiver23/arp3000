@@ -1,5 +1,7 @@
 #include "arp/report/report_cell.h"
 
+#include "arp/calc/excel_translator.h"
+
 #include <QObject>
 
 #include <cmath>
@@ -20,29 +22,8 @@ QString ReportCell::colLetter(int colIndex)
 
 bool ReportCell::parseCellRef(const QString &ref, int *rowOut, int *colOut)
 {
-    if (rowOut == nullptr || colOut == nullptr) {
-        return false;
-    }
-    /* 只认「字母在前、数字在后」：A1、ab12。列最多 3 个字母、行最多 7 位，防止溢出。 */
-    int i = 0;
-    int col = 0;
-    while (i < ref.size() && ref.at(i).unicode() < 128 && ref.at(i).isLetter()) {
-        col = col * 26 + (ref.at(i).toUpper().unicode() - static_cast<ushort>('A') + 1);
-        ++i;
-    }
-    const int letters = i;
-    int row = 0;
-    while (i < ref.size() && ref.at(i).unicode() < 128 && ref.at(i).isDigit()) {
-        row = row * 10 + (ref.at(i).unicode() - static_cast<ushort>('0'));
-        ++i;
-    }
-    const int digits = i - letters;
-    if (i != ref.size() || letters == 0 || letters > 3 || digits == 0 || digits > 7 || row == 0) {
-        return false;
-    }
-    *colOut = col - 1;
-    *rowOut = row - 1;
-    return true;
+    /* 引用的写法以计算引擎的公式翻译为准，两边认的引用一致。 */
+    return calc::ExcelTranslator::parseCellRef(ref, rowOut, colOut);
 }
 
 QString reportTypeTitle(int reportType)

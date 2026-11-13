@@ -62,7 +62,8 @@ add_library(arp_report STATIC
 target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # report_schema.h 用 operate/hmi 的 report_types.h，所以 arp_operate_hmi 是公开依赖。
 # 读历史用 hisstore 的查询层与关系库后端（只读），report_history_reader.h 用到它的聚合结构。
-target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_core Qt5::Core Qt5::Widgets)
+# 公式由 arp_calc（Lua 沙箱）执行，report_formula_engine.h 用到它的 Value。
+target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_core arp_calc Qt5::Core Qt5::Widgets)
 arp_report_use_cxx11(arp_report)
 
 # 演示程序只在 ARP_BUILD_DEMOS 下编。
