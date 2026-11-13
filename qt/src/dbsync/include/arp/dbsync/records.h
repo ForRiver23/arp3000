@@ -3,6 +3,8 @@
 
 #include "cxx11.h"
 
+#include "arp/standby/column_values.h"
+
 #include <QtGlobal>
 #include <QDateTime>
 #include <QString>
@@ -39,21 +41,21 @@ const int kModifyContentMax = 80;
 const int kModifyUserMax = 80;
 const int kSaveUserMax = 80;
 
-// 结构文件没有取值约束。下面是读取已有数值列的约定，不是新列。
-// HOSTSLAVEPROP：1 配置主机，2 配置备机。仅在 MAINSLAVESTATUS 为空时使用。
-// MAINSLAVESTATUS：1 运行主，0 运行备。空表示选举尚未写入。其它值无法判定。
+// 结构文件没有取值约束。取值统一定义在 arp/standby/column_values.h（待现场确认），这里只是别名。
+// HOSTSLAVEPROP：配置主机、配置备机。仅在 MAINSLAVESTATUS 为空时使用。
+// MAINSLAVESTATUS：运行主、运行备。空表示选举尚未写入；未定（0）和其它值无法判定，拒绝同步。
 // 运行状态有值时优先于配置属性。本模块不改这两列，也不做选举。
-const int kHostSlavePropHost = 1;
-const int kHostSlavePropSlave = 2;
-const int kMainSlaveStatusSlave = 0;
-const int kMainSlaveStatusMain = 1;
+const int kHostSlavePropHost = standby::kHostSlavePropMaster;
+const int kHostSlavePropSlave = standby::kHostSlavePropStandby;
+const int kMainSlaveStatusSlave = standby::kMainSlaveStatusStandby;
+const int kMainSlaveStatusMain = standby::kMainSlaveStatusMaster;
 
-// DBMODIFYVERSION：0 空闲，1 有未结束或刚完成的在线修改。
-// MODIFYRESULT：0 未成功，1 成功。MODIFYFLAG 为 1 时必须已成功才允许同步。
-const int kModifyFlagIdle = 0;
-const int kModifyFlagPending = 1;
-const int kModifyResultFailed = 0;
-const int kModifyResultSuccess = 1;
+// DBMODIFYVERSION.MODIFYFLAG：空闲、有未结束或刚完成的在线修改。
+// MODIFYRESULT：未成功、成功。MODIFYFLAG 为有修改时必须已成功才允许同步。
+const int kModifyFlagIdle = standby::kModifyFlagIdle;
+const int kModifyFlagPending = standby::kModifyFlagPublished;
+const int kModifyResultFailed = standby::kModifyResultFailed;
+const int kModifyResultSuccess = standby::kModifyResultSuccess;
 
 struct OptInt {
     bool present;

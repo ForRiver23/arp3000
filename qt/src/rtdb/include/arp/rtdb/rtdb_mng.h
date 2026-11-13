@@ -207,6 +207,8 @@ public:
     // 返回写成的条数；槽满写不进的那条跳过。加锁超时或未打开时返回 0。
     int updateYcImages(const std::vector<AnalogValue> &values);
     int updateYxImages(const std::vector<DigitalValue> &values);
+    // 遥脉断面成批写，每条语义同 writePower（只写断面，不进队列）。双机同步的备机用。
+    int writePowers(const std::vector<PowerValue> &values);
     // 变位确认：人机写入，scada 消费。
     WriteStatus writeAck(const AckValue &value);
 

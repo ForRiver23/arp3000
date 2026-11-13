@@ -18,9 +18,11 @@ add_library(arp_dbsync
     src/sync_engine.cpp
 )
 
+# 主备列取值只在 standby 的 arp/standby/column_values.h 定义一次（只是头文件，不链接 standby）。
 target_include_directories(arp_dbsync
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../standby/include>
 )
 
 target_link_libraries(arp_dbsync PUBLIC Qt5::Core)

@@ -620,6 +620,16 @@ void testYmQueue()
     power.YMSIGNALID = 7;
     expectStatus(db.writeYm(power), kQueueFull, "ym without queue");
     expectStatus(db.writePower(power), kOk, "power image without queue");
+    std::vector<PowerValue> powers;
+    powers.push_back(power);
+    powers.back().YMSIGNALID = 8;
+    powers.back().REALVALUE = 5.5;
+    powers.push_back(power);
+    powers.back().YMSIGNALID = 9;
+    expectEq(db.writePowers(powers), 1, "batch power write skips a point over the limit");
+    PowerValue eight;
+    expectTrue(db.readPower(8, &eight) && eight.REALVALUE == 5.5, "batch power write value");
+    expectEq(db.ymCount(), 0, "batch power write does not queue");
     db.close();
 }
 

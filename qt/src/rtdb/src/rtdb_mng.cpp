@@ -835,6 +835,32 @@ WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value)
     return kOk;
 }
 
+// 只改遥脉断面，不进队列（writePower 与成批写共用）。调用方须已持有锁。
+WriteStatus storePowerImage(unsigned char *block, const PowerValue &value)
+{
+    ShmHeader *header = shmHeader(block);
+    PowerSlot *table = reinterpret_cast<PowerSlot *>(block + header->powerOffset);
+    bool found = false;
+    PowerSlot *slot = probe(table,
+                            tableSlots(header->powerCapacity),
+                            value.YMSIGNALID,
+                            &PowerSlot::YMSIGNALID,
+                            &found);
+    if (!found && (slot == nullptr || header->powerCount >= header->powerCapacity)) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YMSIGNALID = value.YMSIGNALID;
+        header->powerCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    return kOk;
+}
+
 // 一次最多取出 maxCount 条追加到 out。调用方须已持有锁，out 已预留空间。
 template <typename T>
 int popInto(unsigned char *base, std::uint32_t offset, std::vector<T> *out, int maxCount)
@@ -1561,27 +1587,25 @@ WriteStatus RtdbMng::writePower(const PowerValue &value)
     if (!usable()) {
         return kNotOpen;
     }
-    ShmHeader *header = shmHeader(impl_->block);
-    PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
-    bool found = false;
-    PowerSlot *slot = probe(table,
-                            tableSlots(header->powerCapacity),
-                            value.YMSIGNALID,
-                            &PowerSlot::YMSIGNALID,
-                            &found);
-    if (!found && (slot == nullptr || header->powerCount >= header->powerCapacity)) {
-        return kNoSlot;
+    return storePowerImage(impl_->block, value);
+}
+
+int RtdbMng::writePowers(const std::vector<PowerValue> &values)
+{
+    if (values.empty()) {
+        return 0;
     }
-    if (!found) {
-        slot->occupied = 1;
-        slot->reserved = 0;
-        slot->YMSIGNALID = value.YMSIGNALID;
-        header->powerCount += 1;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
     }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
-    return kOk;
+    int written = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (storePowerImage(impl_->block, values[i]) == kOk) {
+            written += 1;
+        }
+    }
+    return written;
 }
 
 bool RtdbMng::readPower(std::int64_t ymSignalId, PowerValue *out) const

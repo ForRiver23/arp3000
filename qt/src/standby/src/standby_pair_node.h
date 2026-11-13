@@ -6,12 +6,15 @@
 // 双网两个平面各发一份，接收端去重。心跳带上角色与两张网卡的状态，供对端判定。
 // 命令通过本节点的实时库命令队列进来，用于切断或恢复某一平面（自检用）。
 
+#include "image_sync.h"
+#include "node_info_writer.h"
 #include "standby_machine.h"
 
 #include "arp/netbus/net_bus.h"
 
 #include <QByteArray>
 #include <QString>
+#include <QStringList>
 
 namespace arp {
 namespace standby {
@@ -23,7 +26,9 @@ enum PairCommand {
     PairCommandConnectA = 2,
     PairCommandCutB = 3,
     PairCommandConnectB = 4,
-    PairCommandStop = 5
+    PairCommandStop = 5,
+    // 自检用：备机丢掉接下来的 5 个断面同步数据帧，验证缺号请求与重发。
+    PairCommandDropSyncFrames = 6
 };
 
 struct PairNodeOptions {
@@ -40,8 +45,13 @@ struct PairNodeOptions {
     int localPortB = 0;
     int peerPortB = 0;
     // 断面同步的点数：遥测、遥信、遥脉各 points 个，ID 为 1..points。
+    // 站点配置接入后改为按点表给 ID。
     int points = 0;
     QString statusFile;
+    // 数据库配置（ini）。给出时把判定结果写回 RTNODEINFO 的本机与对端两行（按 NODENAME）。
+    QString dbConfig;
+    // 对端节点名（RTNODEINFO.NODENAME），写回对端那一行用。
+    QString peerName;
     qint64 runForMs = 0;
 };
 
@@ -49,6 +59,11 @@ class StandbyPairNode {
 public:
     explicit StandbyPairNode(const PairNodeOptions &options);
     ~StandbyPairNode();
+
+    // 自检的节点子进程共用的参数解析：--instance、--name、--master-name、--host-prop、--peer-prop、
+    // --port-local-a、--port-peer-a、--port-local-b、--port-peer-b、--points、--status-file、
+    // --db-config、--peer-name，每个都是「--名字 值」。不认识的参数跳过（自检自己的参数）。
+    static PairNodeOptions optionsFromArguments(const QStringList &arguments);
 
     // 启动并循环运行，返回进程退出码。
     int run();
@@ -61,19 +76,27 @@ private:
     void updateCards();
     void sendHeartbeat();
     void receiveMessages(qint64 nowMs);
-    void publishSnapshot();
-    void applySnapshot(const QByteArray &payload);
-    void writeStatus();
+    void followRole();
+    void writeNodeInfo(qint64 nowMs);
+    void writeStatus(qint64 nowMs);
 
     PairNodeOptions m_options;
     StandbyMachine m_machine;
     netbus::NetBus m_bus;
+    ImageSync m_sync;
+    NodeInfoWriter m_nodeInfo;
+    // 对端心跳最近一次到达的时刻与它报的网卡状态，写回对端那一行用。
+    qint64 m_lastPeerHeartbeatMs;
+    int m_peerCard1;
+    int m_peerCard2;
+    // 断面同步当前按哪个角色工作（Role），与判定结果不同时切换。
+    int m_syncRole;
+    qint64 m_lastStatusMs;
     RtNodeInfo m_localInfo;
     RtNodeInfo m_peerInfo;
     bool m_started;
     bool m_peerSeen;
     qint64 m_lastHeartbeatMs;
-    qint64 m_lastSyncMs;
     QString m_lastStatusKey;
     int m_card1;
     int m_card2;
