@@ -608,6 +608,25 @@ bool ReportRepository::saveReportAs(ReportDocument *document, const QString &new
     return true;
 }
 
+bool ReportRepository::autoPrintReportIds(QList<qint64> *out, QString *error) const
+{
+    out->clear();
+    if (!dbReady(m_db, error)) {
+        return false;
+    }
+    QList<DbRow> rows;
+    if (!m_db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ? ORDER BY %1")
+                             .arg(dbName(QStringLiteral("REPORTID")), dbName(metaTable(false)),
+                                  dbName(QStringLiteral("ISAUTOPRINT"))),
+                         idParam(1), &rows, error)) {
+        return false;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        out->append(dbInteger(rows.at(i).at(0)));
+    }
+    return true;
+}
+
 bool ReportRepository::deleteReport(qint64 reportId, QString *error) const
 {
     if (!dbReady(m_db, error)) {

@@ -1,0 +1,200 @@
+#include "arp/report/report_auto_printer.h"
+
+#include "arp/report/report_archive.h"
+#include "arp/report/report_constants.h"
+#include "arp/report/report_document.h"
+#include "arp/report/report_period.h"
+#include "arp/report/report_printer.h"
+#include "arp/report/report_repository.h"
+#include "arp/report/report_run_engine.h"
+
+#include <QDir>
+#include <QObject>
+#include <QPrinter>
+#include <QSettings>
+#include <QTimer>
+
+#include <memory>
+
+namespace arp {
+namespace report {
+
+namespace {
+
+const char kEnabledKey[] = "report/autoPrint";
+
+/* now 所在周期的起点：日报是当天 0 时，月报是当月 1 日，年报是当年 1 月 1 日。 */
+QDate currentPeriodStart(int reportType, const QDate &today)
+{
+    if (reportType == kReportTypeMonthly) {
+        return QDate(today.year(), today.month(), 1);
+    }
+    if (reportType == kReportTypeYearly) {
+        return QDate(today.year(), 1, 1);
+    }
+    return today;
+}
+
+/* 上一个完整周期里的一天（交给 ReportPeriod 定周期）。 */
+QDate previousPeriodDate(int reportType, const QDate &currentStart)
+{
+    if (reportType == kReportTypeMonthly) {
+        return currentStart.addMonths(-1);
+    }
+    if (reportType == kReportTypeYearly) {
+        return currentStart.addYears(-1);
+    }
+    return currentStart.addDays(-1);
+}
+
+} // namespace
+
+ReportAutoPrinter::ReportAutoPrinter(arp::db::Database *db, QObject *parent)
+    : QObject(parent)
+    , m_db(db)
+    , m_settings(nullptr)
+    , m_timer(new QTimer(this))
+{
+    connect(m_timer, SIGNAL(timeout()), this, SLOT(onTimer()));
+}
+
+ReportAutoPrinter::~ReportAutoPrinter()
+{
+}
+
+bool ReportAutoPrinter::isEnabledOnThisMachine(QSettings *settings)
+{
+    if (settings != nullptr) {
+        return settings->value(QLatin1String(kEnabledKey), false).toBool();
+    }
+    QSettings store;
+    return store.value(QLatin1String(kEnabledKey), false).toBool();
+}
+
+void ReportAutoPrinter::setEnabledOnThisMachine(bool enabled, QSettings *settings)
+{
+    if (settings != nullptr) {
+        settings->setValue(QLatin1String(kEnabledKey), enabled);
+        return;
+    }
+    QSettings store;
+    store.setValue(QLatin1String(kEnabledKey), enabled);
+}
+
+void ReportAutoPrinter::setPdfDirectory(const QString &directory)
+{
+    m_pdfDirectory = directory;
+}
+
+void ReportAutoPrinter::setSettings(QSettings *settings)
+{
+    m_settings = settings;
+}
+
+void ReportAutoPrinter::start(int intervalMs)
+{
+    m_timer->start(qMax(1000, intervalMs));
+}
+
+void ReportAutoPrinter::stop()
+{
+    m_timer->stop();
+}
+
+void ReportAutoPrinter::onTimer()
+{
+    checkNow(QDateTime::currentDateTime());
+}
+
+int ReportAutoPrinter::checkNow(const QDateTime &now, QStringList *messages)
+{
+    ReportRepository repo(m_db);
+    QList<qint64> ids;
+    QString error;
+    if (!repo.autoPrintReportIds(&ids, &error)) {
+        if (messages != nullptr) {
+            messages->append(error);
+        }
+        return 0;
+    }
+    int count = 0;
+    for (int i = 0; i < ids.size(); ++i) {
+        bool printed = false;
+        if (!printOne(ids.at(i), now, &error, &printed)) {
+            if (messages != nullptr) {
+                messages->append(QObject::tr("报表 %1：%2").arg(ids.at(i)).arg(error));
+            }
+            emit reportFailed(ids.at(i), error);
+        }
+        if (printed) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString *error, bool *printed)
+{
+    *printed = false;
+    ReportRepository repo(m_db);
+    ReportDocument document;
+    if (!repo.loadReport(reportId, &document, error)) {
+        return false;
+    }
+    if (!document.autoPrint()) {
+        return true;
+    }
+    const int type = document.reportType();
+    const QDate currentStart = currentPeriodStart(type, now.date());
+    const QDateTime due(currentStart, document.printTime());
+    if (now < due) {
+        return true;
+    }
+    const ReportPeriod period(type, previousPeriodDate(type, currentStart));
+    const QString key = QStringLiteral("%1/%2").arg(reportId).arg(period.start().toMSecsSinceEpoch());
+    if (m_done.contains(key)) {
+        return true;
+    }
+    /* 重启后靠报表存档判断：本周期有打印时刻之后的存档，就是打过了。 */
+    ReportArchive archive(m_db);
+    QList<WEBREPORT> archives;
+    if (!archive.listArchives(reportId, &archives, error)) {
+        return false;
+    }
+    for (int i = 0; i < archives.size(); ++i) {
+        if (archives.at(i).DATE_BEGIN == period.start() && archives.at(i).DATE_OPER >= due) {
+            m_done.insert(key);
+            return true;
+        }
+    }
+
+    ReportRunEngine engine(&document, m_db);
+    engine.setNow(now.toMSecsSinceEpoch());
+    QString runError;
+    engine.run(period.start().date(), &runError);
+    const QString title = QObject::tr("%1 %2").arg(document.meta().REPORTNAME, period.title());
+    QPrinter printer(QPrinter::HighResolution);
+    ReportPrinter::prepare(&printer, document, title, m_settings);
+    if (!m_pdfDirectory.isEmpty()) {
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(QDir(m_pdfDirectory)
+                                      .filePath(QStringLiteral("report-%1-%2.pdf")
+                                                    .arg(reportId)
+                                                    .arg(period.start().toString(QStringLiteral("yyyyMMdd")))));
+    }
+    if (!ReportPrinter::print(document, true, title, &printer, error)) {
+        return false;
+    }
+    m_done.insert(key);
+    *printed = true;
+    emit reportPrinted(reportId, title);
+    qint64 archiveId = 0;
+    if (!archive.archiveRun(document, period, &archiveId, error, now)) {
+        /* 已经打出来了，存档失败只报告，本进程里不会重打。 */
+        return false;
+    }
+    return true;
+}
+
+} // namespace report
+} // namespace arp

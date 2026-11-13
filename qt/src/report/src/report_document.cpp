@@ -4,6 +4,8 @@
 
 #include <QObject>
 
+#include <cmath>
+
 namespace arp {
 namespace report {
 
@@ -111,6 +113,49 @@ void ReportDocument::clearRunResults()
     for (int i = 0; i < m_cells.size(); ++i) {
         m_cells[i].clearRun();
     }
+}
+
+int ReportDocument::printCopies() const
+{
+    bool ok = false;
+    const double copies = m_keptMeta.value(QStringLiteral("PRINTCOPIES")).toString().toDouble(&ok);
+    return ok && copies >= 1.0 ? static_cast<int>(qMin(copies, 99.0)) : 1;
+}
+
+void ReportDocument::setPrintCopies(int copies)
+{
+    m_keptMeta.insert(QStringLiteral("PRINTCOPIES"), QString::number(qBound(1, copies, 99)));
+}
+
+bool ReportDocument::autoPrint() const
+{
+    return m_keptMeta.value(QStringLiteral("ISAUTOPRINT")).toString().toDouble() == 1.0;
+}
+
+void ReportDocument::setAutoPrint(bool on)
+{
+    m_keptMeta.insert(QStringLiteral("ISAUTOPRINT"), on ? QStringLiteral("1") : QStringLiteral("0"));
+}
+
+QTime ReportDocument::printTime() const
+{
+    bool ok = false;
+    const double days = m_keptMeta.value(QStringLiteral("PRINTTIME")).toString().toDouble(&ok);
+    if (!ok || !std::isfinite(days)) {
+        return QTime(0, 0);
+    }
+    const double fraction = days - std::floor(days);
+    const int seconds = qBound(0, static_cast<int>(std::floor(fraction * 86400.0 + 0.5)), 86399);
+    return QTime(0, 0).addSecs(seconds);
+}
+
+void ReportDocument::setPrintTime(const QTime &time)
+{
+    bool ok = false;
+    const double days = m_keptMeta.value(QStringLiteral("PRINTTIME")).toString().toDouble(&ok);
+    const double whole = ok && std::isfinite(days) ? std::floor(days) : 0.0;
+    const double value = whole + QTime(0, 0).secsTo(time) / 86400.0;
+    m_keptMeta.insert(QStringLiteral("PRINTTIME"), QString::number(value, 'g', 17));
 }
 
 QString ReportDocument::reportPeriodLabel() const

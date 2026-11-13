@@ -12,6 +12,8 @@
 #include <QWidget>
 
 class QComboBox;
+class QPrinter;
+class QSettings;
 class QDateEdit;
 class QLabel;
 class QLineEdit;
@@ -59,6 +61,13 @@ public:
     /* 删除当前报表（库里的），之后换成一张新日报。没保存过的报表只清空。 */
     bool deleteReport(QString *error);
     bool runReport(const QDate &date, QString *error);
+    /* 打印当前内容（运行模式打运行结果，编辑模式打设计内容）到准备好的打印机。 */
+    bool printTo(QPrinter *printer, QString *error);
+    /* 按本报表准备打印机：份数、文档名、本机记住的页面设置。 */
+    void preparePrinter(QPrinter *printer);
+    /* 本机设置（页面设置存在这里）。为空时用缺省的 QSettings。页面不拥有它。 */
+    void setSettings(QSettings *settings);
+
     /* 把最近一次运行的结果存进 WEBREPORT。还没运行过时返回假。 */
     bool archiveRun(qint64 *archiveId, QString *error);
     /* 导出的标题：报表名，运行后加上周期（如「电量日报 2026-01-10」）。 */
@@ -97,6 +106,10 @@ private slots:
     void onExportCsv();
     void onExportHtml();
     void onExportPdf();
+    void onPrintPreview();
+    void onPrintClicked();
+    void onPageSetup();
+    void onPrintSettings();
     void onArchiveClicked();
     void onReportActivated(const QModelIndex &index);
     void onRefreshList();
@@ -129,6 +142,7 @@ private:
     ReportDocument m_document;
     ReportGridModel m_model;
     arp::db::Database *m_db;
+    QSettings *m_settings;
     QList<ReportSummary> m_reports;
     bool m_modified;
     bool m_hasRun;
