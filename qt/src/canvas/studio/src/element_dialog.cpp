@@ -1129,9 +1129,24 @@ QString ElementDialog::linkPath(LinkSlot slot) const {
 
 void ElementDialog::refreshLinks() {
     for (int i = 0; i < kSlotCount; ++i) {
-        const QString path = linkPath(static_cast<LinkSlot>(i));
+        const LinkSlot slot = static_cast<LinkSlot>(i);
+        const QString path = linkPath(slot);
+        // 关联的点在库里找不到时（点删了或换了库），路径里缺厂站、间隔，另起一行说明。
+        PointTableKind kind = m_binding.tableKind;
+        qint64 signalId = m_hasBinding ? m_binding.signalId : 0;
+        if (slot == LinkSlot::Hide) {
+            kind = m_element.hideLink.tableKind;
+            signalId = m_element.hideLink.signalId;
+        } else if (slot == LinkSlot::Decision) {
+            kind = m_element.decision.signalKind;
+            signalId = m_element.decision.signalId;
+        }
+        PointPlace place;
+        const bool missing = signalId > 0 && !m_catalog->pointPlace(kind, signalId, &place);
+        const QString text =
+            missing ? path + QLatin1Char('\n') + trDialog("（配置库里找不到这个点）") : path;
         for (int k = 0; k < m_paths[i].size(); ++k) {
-            m_paths[i].at(k)->setPlainText(path);
+            m_paths[i].at(k)->setPlainText(text);
             m_disconnect[i].at(k)->setEnabled(!path.isEmpty());
         }
     }
