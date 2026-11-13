@@ -1,0 +1,747 @@
+diff --git a/qt/src/client/src/alarm_feed.cpp b/qt/src/client/src/alarm_feed.cpp
+index d31bf05..792b8e2 100644
+--- a/qt/src/client/src/alarm_feed.cpp
++++ b/qt/src/client/src/alarm_feed.cpp
+@@ -144,9 +144,9 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
+         const QDateTime time = timeOf(row.at(5), longOf(row.at(6)));
+         const QString text = spaced(textOf(row.at(2)), textOf(row.at(3)) + QStringLiteral(" -> ")
+                                                        + textOf(row.at(4)));
+-        const AlarmEvent event = makeEvent(localId, kCosTag, time, textOf(row.at(7)),
+-                                           textOf(row.at(8)), text,
+-                                           categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
++        AlarmEvent event = makeEvent(localId, kCosTag, time, textOf(row.at(7)), textOf(row.at(8)), text,
++                                     categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
++        event.signalId = yxId;
+         out->append(event);
+         CosRef ref;
+         ref.yxId = yxId;
+@@ -168,9 +168,11 @@ void DbAlarmFeed::pollSoe(QList<AlarmEvent> *out)
+     for (int i = 0; i < rows.size(); ++i) {
+         const DbRow &row = rows.at(i);
+         const qint64 localId = longOf(row.at(0));
+-        out->append(makeEvent(localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))),
+-                              textOf(row.at(6)), textOf(row.at(7)),
+-                              spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Soe));
++        AlarmEvent event = makeEvent(localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))), textOf(row.at(6)),
++                                     textOf(row.at(7)), spaced(textOf(row.at(2)), textOf(row.at(3))),
++                                     AlarmCategory::Soe);
++        event.signalId = longOf(row.at(1));
++        out->append(event);
+         m_lastSoe = qMax(m_lastSoe, localId);
+     }
+ }
+diff --git a/qt/src/client/src/alarm_model.cpp b/qt/src/client/src/alarm_model.cpp
+index b0dd360..536ad5a 100644
+--- a/qt/src/client/src/alarm_model.cpp
++++ b/qt/src/client/src/alarm_model.cpp
+@@ -260,6 +260,28 @@ void AlarmModel::ackRow(int row)
+     emit countsChanged();
+ }
+ 
++QList<qint64> AlarmModel::ackSignals(const QList<qint64> &signalIds)
++{
++    QList<qint64> acked;
++    QList<AlarmEvent> *lists[] = {&m_all, &m_pending};
++    for (int l = 0; l < 2; ++l) {
++        for (int i = 0; i < lists[l]->size(); ++i) {
++            AlarmEvent &event = (*lists[l])[i];
++            if (!event.acked && event.signalId > 0 && signalIds.contains(event.signalId)) {
++                event.acked = true;
++                acked.append(event.id);
++            }
++        }
++    }
++    if (!acked.isEmpty()) {
++        if (!m_visible.isEmpty()) {
++            emit dataChanged(index(0, 0), index(m_visible.size() - 1, ColCount - 1));
++        }
++        emit countsChanged();
++    }
++    return acked;
++}
++
+ void AlarmModel::ackAllVisible()
+ {
+     bool changed = false;
+diff --git a/qt/src/client/src/alarm_model.h b/qt/src/client/src/alarm_model.h
+index e3e360d..2c71393 100644
+--- a/qt/src/client/src/alarm_model.h
++++ b/qt/src/client/src/alarm_model.h
+@@ -42,6 +42,8 @@ struct AlarmEvent {
+     QString text;
+     AlarmCategory category = AlarmCategory::SystemComm;
+     bool acked = false;
++    /* 遥信变位、SOE 的遥信点号（HTCOSLOG.YXID、HTSOELOG.YXID）；点画面上的图元确认时按它找告警。 */
++    qint64 signalId = 0;
+ };
+ 
+ // 告警列表模型：全部事件、按分类过滤、确认、暂停、排序。界面只依赖它；
+@@ -71,6 +73,8 @@ public:
+ 
+     void ackRow(int row);
+     void ackAllVisible();
++    /* 这些遥信点的未确认告警（不论在不在当前分类）全部确认；返回确认了的事件号。 */
++    QList<qint64> ackSignals(const QList<qint64> &signalIds);
+     /* 按事件 id 找可见行，找不到返回 -1；idAtRow 反过来，越界返回 0。 */
+     int rowOfId(qint64 id) const;
+     qint64 idAtRow(int row) const;
+diff --git a/qt/src/client/src/alarm_settings_dialog.cpp b/qt/src/client/src/alarm_settings_dialog.cpp
+new file mode 100644
+index 0000000..57c6877
+--- /dev/null
++++ b/qt/src/client/src/alarm_settings_dialog.cpp
+@@ -0,0 +1,119 @@
++#include "alarm_settings_dialog.h"
++
++#include "arp/ui/metrics.h"
++#include "arp/ui/text_role.h"
++#include "arp/ui/widgets.h"
++
++#include <QCheckBox>
++#include <QDialogButtonBox>
++#include <QFileDialog>
++#include <QGridLayout>
++#include <QHBoxLayout>
++#include <QLabel>
++#include <QLineEdit>
++#include <QPushButton>
++#include <QSpinBox>
++#include <QVBoxLayout>
++
++namespace arp {
++namespace client {
++
++AlarmSettingsDialog::AlarmSettingsDialog(const AlarmSoundSettings &settings, QWidget *parent)
++    : QDialog(parent), m_settings(settings) {
++    setObjectName(QStringLiteral("alarm.settings"));
++    setWindowTitle(tr("告警声音与弹出"));
++    setModal(true);
++    const int gap = arp::ui::Metrics::gap();
++    QGridLayout *grid = new QGridLayout;
++    grid->setHorizontalSpacing(gap * 3);
++    grid->setVerticalSpacing(gap * 2);
++    const QStringList headers = QStringList() << tr("级别") << tr("响声") << tr("响几遍") << tr("声音文件")
++                                              << QString() << tr("自动弹出");
++    for (int c = 0; c < headers.size(); ++c) {
++        QLabel *head = new QLabel(headers.at(c), this);
++        arp::ui::TextRoles::apply(head, arp::ui::TextRole::Title);
++        grid->addWidget(head, 0, c);
++    }
++    const QList<SoundLevel> levels = AlarmSoundSettings::levels();
++    for (int i = 0; i < levels.size(); ++i) {
++        const LevelSetting setting = settings.level(levels.at(i));
++        Row row;
++        row.level = levels.at(i);
++        row.sound = new QCheckBox(this);
++        row.sound->setChecked(setting.sound);
++        row.repeat = new QSpinBox(this);
++        row.repeat->setRange(0, 20);
++        row.repeat->setSpecialValueText(tr("一直响到确认"));
++        row.repeat->setSuffix(tr(" 遍"));
++        row.repeat->setValue(setting.repeat);
++        row.file = new QLineEdit(setting.file, this);
++        row.file->setPlaceholderText(tr("内置提示音"));
++        row.popup = new QCheckBox(this);
++        row.popup->setChecked(setting.popup);
++        QPushButton *browse = new QPushButton(tr("选择…"), this);
++        const QString key = arp::soundplay::soundLevelKey(row.level);
++        row.sound->setObjectName(QStringLiteral("alarm.settings.sound.") + key);
++        row.repeat->setObjectName(QStringLiteral("alarm.settings.repeat.") + key);
++        row.file->setObjectName(QStringLiteral("alarm.settings.file.") + key);
++        row.popup->setObjectName(QStringLiteral("alarm.settings.popup.") + key);
++        grid->addWidget(new QLabel(soundLevelTitle(row.level), this), i + 1, 0);
++        grid->addWidget(row.sound, i + 1, 1);
++        grid->addWidget(row.repeat, i + 1, 2);
++        grid->addWidget(row.file, i + 1, 3);
++        grid->addWidget(browse, i + 1, 4);
++        grid->addWidget(row.popup, i + 1, 5);
++        QLineEdit *file = row.file;
++        connect(browse, &QPushButton::clicked, this, [this, file]() {
++            const QString path =
++                QFileDialog::getOpenFileName(this, tr("选择声音文件"), file->text(), tr("声音文件 (*.wav)"));
++            if (!path.isEmpty()) {
++                file->setText(path);
++            }
++        });
++        QSpinBox *repeat = row.repeat;
++        QLineEdit *edit = row.file;
++        connect(row.sound, &QCheckBox::toggled, this, [repeat, edit, browse](bool on) {
++            repeat->setEnabled(on);
++            edit->setEnabled(on);
++            browse->setEnabled(on);
++        });
++        repeat->setEnabled(setting.sound);
++        edit->setEnabled(setting.sound);
++        browse->setEnabled(setting.sound);
++        m_rows.append(row);
++    }
++    grid->setColumnStretch(3, 1);
++    arp::ui::WrapLabel *hint = new arp::ui::WrapLabel(
++        tr("确认告警（在告警窗确认，或点画面上的图元确认）后停止闪烁和响声。多级告警同时存在时按最高一级响。"
++           "设置只存在本机。"),
++        this);
++    arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
++    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
++    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
++    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
++    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
++    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
++    QVBoxLayout *root = new QVBoxLayout(this);
++    root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
++    root->setSpacing(gap * 3);
++    root->addLayout(grid);
++    root->addWidget(hint);
++    root->addWidget(buttons);
++}
++
++AlarmSoundSettings AlarmSettingsDialog::settings() const {
++    AlarmSoundSettings result = m_settings;
++    for (int i = 0; i < m_rows.size(); ++i) {
++        const Row &row = m_rows.at(i);
++        LevelSetting setting;
++        setting.sound = row.sound->isChecked();
++        setting.file = row.file->text().trimmed();
++        setting.repeat = row.repeat->value();
++        setting.popup = row.popup->isChecked();
++        result.setLevel(row.level, setting);
++    }
++    return result;
++}
++
++}  // namespace client
++}  // namespace arp
+diff --git a/qt/src/client/src/alarm_settings_dialog.h b/qt/src/client/src/alarm_settings_dialog.h
+new file mode 100644
+index 0000000..6d890a2
+--- /dev/null
++++ b/qt/src/client/src/alarm_settings_dialog.h
+@@ -0,0 +1,39 @@
++#ifndef ARP_CLIENT_ALARM_SETTINGS_DIALOG_H
++#define ARP_CLIENT_ALARM_SETTINGS_DIALOG_H
++
++#include "alarm_sound.h"
++
++#include <QDialog>
++#include <QList>
++
++class QCheckBox;
++class QLineEdit;
++class QSpinBox;
++
++namespace arp {
++namespace client {
++
++/* 告警窗「设置」：每一级的响不响、声音文件、响几遍、是否自动弹出告警窗。模态，确定后写本机的 ini。 */
++class AlarmSettingsDialog : public QDialog {
++    Q_OBJECT
++public:
++    AlarmSettingsDialog(const AlarmSoundSettings &settings, QWidget *parent = nullptr);
++    AlarmSoundSettings settings() const;
++
++private:
++    struct Row {
++        SoundLevel level;
++        QCheckBox *sound;
++        QLineEdit *file;
++        QSpinBox *repeat;
++        QCheckBox *popup;
++    };
++
++    AlarmSoundSettings m_settings;
++    QList<Row> m_rows;
++};
++
++}  // namespace client
++}  // namespace arp
++
++#endif
+diff --git a/qt/src/client/src/alarm_sound.cpp b/qt/src/client/src/alarm_sound.cpp
+new file mode 100644
+index 0000000..bac1604
+--- /dev/null
++++ b/qt/src/client/src/alarm_sound.cpp
+@@ -0,0 +1,238 @@
++#include "alarm_sound.h"
++
++#include <QCoreApplication>
++#include <QDir>
++#include <QFileInfo>
++#include <QSettings>
++
++namespace arp {
++namespace client {
++
++namespace {
++
++int indexOf(SoundLevel level) {
++    return qBound(0, static_cast<int>(level), 3);
++}
++
++}  // namespace
++
++SoundLevel soundLevelOf(AlarmCategory category) {
++    switch (category) {
++    case AlarmCategory::Accident:
++        return SoundLevel::Accident;
++    case AlarmCategory::Forecast:
++    case AlarmCategory::OverLimit:
++        return SoundLevel::Forecast;
++    case AlarmCategory::Notice:
++    case AlarmCategory::Cos:
++        return SoundLevel::Notice;
++    default:
++        break;
++    }
++    return SoundLevel::None;
++}
++
++QList<AlarmCategory> categoriesOf(SoundLevel level) {
++    QList<AlarmCategory> categories;
++    for (int i = 0; i < kAlarmCategoryCount; ++i) {
++        const AlarmCategory category = alarmCategoryAt(i);
++        if (category != AlarmCategory::Overview && soundLevelOf(category) == level) {
++            categories << category;
++        }
++    }
++    return categories;
++}
++
++QString soundLevelTitle(SoundLevel level) {
++    switch (level) {
++    case SoundLevel::Accident:
++        return QCoreApplication::translate("arp::client::AlarmSound", "事故");
++    case SoundLevel::Forecast:
++        return QCoreApplication::translate("arp::client::AlarmSound", "预告、越限");
++    case SoundLevel::Notice:
++        return QCoreApplication::translate("arp::client::AlarmSound", "告知、变位");
++    case SoundLevel::None:
++        break;
++    }
++    return QString();
++}
++
++AlarmSoundSettings::AlarmSoundSettings() : m_muted(false) {
++    const QList<SoundLevel> all = levels();
++    for (int i = 0; i < all.size(); ++i) {
++        m_levels[indexOf(all.at(i))] = defaults(all.at(i));
++    }
++}
++
++LevelSetting AlarmSoundSettings::defaults(SoundLevel level) {
++    LevelSetting setting;
++    if (level == SoundLevel::Accident) {
++        setting.sound = true;
++        setting.repeat = 0;
++        setting.popup = true;
++    } else if (level == SoundLevel::Forecast) {
++        setting.sound = true;
++        setting.repeat = 3;
++    }
++    return setting;
++}
++
++QList<SoundLevel> AlarmSoundSettings::levels() {
++    return QList<SoundLevel>() << SoundLevel::Accident << SoundLevel::Forecast << SoundLevel::Notice;
++}
++
++QString AlarmSoundSettings::defaultPath() {
++    const QDir bin(QCoreApplication::applicationDirPath());
++    return QDir::cleanPath(bin.absoluteFilePath(QStringLiteral("../conf/alarm_sound.ini")));
++}
++
++LevelSetting AlarmSoundSettings::level(SoundLevel level) const {
++    return m_levels[indexOf(level)];
++}
++
++void AlarmSoundSettings::setLevel(SoundLevel level, const LevelSetting &setting) {
++    m_levels[indexOf(level)] = setting;
++}
++
++bool AlarmSoundSettings::muted() const {
++    return m_muted;
++}
++
++void AlarmSoundSettings::setMuted(bool muted) {
++    m_muted = muted;
++}
++
++bool AlarmSoundSettings::load(const QString &path) {
++    if (!QFileInfo::exists(path)) {
++        return true;
++    }
++    QSettings ini(path, QSettings::IniFormat);
++    ini.setIniCodec("UTF-8");
++    const QList<SoundLevel> all = levels();
++    for (int i = 0; i < all.size(); ++i) {
++        const LevelSetting fallback = defaults(all.at(i));
++        ini.beginGroup(arp::soundplay::soundLevelKey(all.at(i)));
++        LevelSetting setting;
++        setting.sound = ini.value(QStringLiteral("sound"), fallback.sound).toBool();
++        setting.file = ini.value(QStringLiteral("file"), fallback.file).toString();
++        bool ok = false;
++        setting.repeat = ini.value(QStringLiteral("repeat"), fallback.repeat).toInt(&ok);
++        if (!ok || setting.repeat < 0) {
++            setting.repeat = fallback.repeat;
++        }
++        setting.popup = ini.value(QStringLiteral("popup"), fallback.popup).toBool();
++        ini.endGroup();
++        m_levels[indexOf(all.at(i))] = setting;
++    }
++    m_muted = ini.value(QStringLiteral("general/muted"), false).toBool();
++    return ini.status() == QSettings::NoError;
++}
++
++bool AlarmSoundSettings::save(const QString &path, QString *error) const {
++    QDir().mkpath(QFileInfo(path).absolutePath());
++    QSettings ini(path, QSettings::IniFormat);
++    ini.setIniCodec("UTF-8");
++    const QList<SoundLevel> all = levels();
++    for (int i = 0; i < all.size(); ++i) {
++        const LevelSetting &setting = m_levels[indexOf(all.at(i))];
++        ini.beginGroup(arp::soundplay::soundLevelKey(all.at(i)));
++        ini.setValue(QStringLiteral("sound"), setting.sound);
++        ini.setValue(QStringLiteral("file"), setting.file);
++        ini.setValue(QStringLiteral("repeat"), setting.repeat);
++        ini.setValue(QStringLiteral("popup"), setting.popup);
++        ini.endGroup();
++    }
++    ini.setValue(QStringLiteral("general/muted"), m_muted);
++    ini.sync();
++    if (ini.status() != QSettings::NoError) {
++        if (error != nullptr) {
++            *error = QCoreApplication::translate("arp::client::AlarmSound", "写不进 %1").arg(path);
++        }
++        return false;
++    }
++    return true;
++}
++
++SoundSink::~SoundSink() {}
++
++AlarmSoundController::AlarmSoundController(AlarmModel *model, AlarmSoundSettings *settings, SoundSink *sink,
++                                           QObject *parent)
++    : QObject(parent), m_model(model), m_settings(settings), m_sink(sink), m_playing(SoundLevel::None) {
++    connect(m_model, &AlarmModel::countsChanged, this, [this]() { onCountsChanged(); });
++    m_sink->send(arp::soundplay::SoundCommand::mute(m_settings->muted()));
++}
++
++int AlarmSoundController::unacked(SoundLevel level) const {
++    int count = 0;
++    const QList<AlarmCategory> categories = categoriesOf(level);
++    for (int i = 0; i < categories.size(); ++i) {
++        count += m_model->unackedCount(categories.at(i));
++    }
++    return count;
++}
++
++void AlarmSoundController::eventsArrived(const QList<AlarmEvent> &events) {
++    SoundLevel highest = SoundLevel::None;
++    bool popup = false;
++    for (int i = 0; i < events.size(); ++i) {
++        if (events.at(i).acked) {
++            continue;
++        }
++        const SoundLevel level = soundLevelOf(events.at(i).category);
++        if (level == SoundLevel::None) {
++            continue;
++        }
++        const LevelSetting setting = m_settings->level(level);
++        popup = popup || setting.popup;
++        if (setting.sound && static_cast<int>(level) > static_cast<int>(highest)) {
++            highest = level;
++        }
++    }
++    // 比正在响的低就不打断（事故响着时来了预告，事故接着响）。
++    if (highest != SoundLevel::None && !m_settings->muted() &&
++        static_cast<int>(highest) >= static_cast<int>(m_playing)) {
++        const LevelSetting setting = m_settings->level(highest);
++        m_sink->send(arp::soundplay::SoundCommand::play(highest, setting.repeat, setting.file));
++        m_playing = highest;
++    }
++    if (popup) {
++        emit popupRequested();
++    }
++}
++
++/* 正在响的那一级全部确认（在告警窗确认，或点画面上的图元确认）后停下。 */
++void AlarmSoundController::onCountsChanged() {
++    if (m_playing != SoundLevel::None && unacked(m_playing) == 0) {
++        m_sink->send(arp::soundplay::SoundCommand::stop());
++        m_playing = SoundLevel::None;
++    }
++}
++
++void AlarmSoundController::setMuted(bool muted) {
++    m_settings->setMuted(muted);
++    m_sink->send(arp::soundplay::SoundCommand::mute(muted));
++    if (muted) {
++        m_playing = SoundLevel::None;
++    }
++}
++
++bool AlarmSoundController::isMuted() const {
++    return m_settings->muted();
++}
++
++SoundLevel AlarmSoundController::playingLevel() const {
++    return m_playing;
++}
++
++bool AlarmSoundController::wantsPopup() const {
++    const QList<SoundLevel> all = AlarmSoundSettings::levels();
++    for (int i = 0; i < all.size(); ++i) {
++        if (m_settings->level(all.at(i)).popup && unacked(all.at(i)) > 0) {
++            return true;
++        }
++    }
++    return false;
++}
++
++}  // namespace client
++}  // namespace arp
+diff --git a/qt/src/client/src/alarm_sound.h b/qt/src/client/src/alarm_sound.h
+new file mode 100644
+index 0000000..e5fcfa3
+--- /dev/null
++++ b/qt/src/client/src/alarm_sound.h
+@@ -0,0 +1,99 @@
++#ifndef ARP_CLIENT_ALARM_SOUND_H
++#define ARP_CLIENT_ALARM_SOUND_H
++
++#include "alarm_model.h"
++#include "arp/soundplay/sound_command.h"
++
++#include <QList>
++#include <QObject>
++#include <QString>
++
++namespace arp {
++namespace client {
++
++typedef arp::soundplay::SoundLevel SoundLevel;
++
++/* 告警分类对应的声音级别（docs/ui/alarm-window.md 第 6 节）：事故 → 事故；预告、越限 → 预告；
++ * 告知和没有告警信号类型的遥信变位 → 告知；其余分类不响也不弹。 */
++SoundLevel soundLevelOf(AlarmCategory category);
++/* 一个声音级别包含的告警分类。 */
++QList<AlarmCategory> categoriesOf(SoundLevel level);
++QString soundLevelTitle(SoundLevel level);
++
++/* 一个级别的设置：响不响、声音文件（空为内置提示音）、响几遍（0 为一直响到确认）、自动弹出告警窗。 */
++struct LevelSetting {
++    bool sound = false;
++    QString file;
++    int repeat = 0;
++    bool popup = false;
++};
++
++/*
++ * 告警声音与弹窗的设置，存在本机 conf 目录的 alarm_sound.ini（不进数据库）。缺省：事故响、一直响到确认、
++ * 自动弹出；预告（含越限）响 3 遍、不弹；告知不响、不弹。
++ */
++class AlarmSoundSettings {
++public:
++    AlarmSoundSettings();
++
++    static LevelSetting defaults(SoundLevel level);
++    static QList<SoundLevel> levels();
++    /* <程序目录>/../conf/alarm_sound.ini。 */
++    static QString defaultPath();
++
++    LevelSetting level(SoundLevel level) const;
++    void setLevel(SoundLevel level, const LevelSetting &setting);
++    bool muted() const;
++    void setMuted(bool muted);
++
++    /* 文件不存在时保留缺省值，返回 true；读坏的项按缺省。 */
++    bool load(const QString &path);
++    bool save(const QString &path, QString *error) const;
++
++private:
++    LevelSetting m_levels[4];
++    bool m_muted;
++};
++
++/* 声音命令的去处：程序里是发给 arp_soundplay 的通道，自检里是记录。 */
++class SoundSink {
++public:
++    virtual ~SoundSink();
++    virtual void send(const arp::soundplay::SoundCommand &command) = 0;
++};
++
++/*
++ * 按告警决定响声和弹窗：新来的未确认告警里级别最高的那一级，开了声音就响（比正在响的低就不打断）；
++ * 正在响的那一级全部确认后停下；开了自动弹出就要求弹出告警窗。静音时停下，之后不再发 play，取消静音也不补响。
++ */
++class AlarmSoundController : public QObject {
++    Q_OBJECT
++public:
++    AlarmSoundController(AlarmModel *model, AlarmSoundSettings *settings, SoundSink *sink,
++                         QObject *parent = nullptr);
++
++    void eventsArrived(const QList<AlarmEvent> &events);
++    void setMuted(bool muted);
++    bool isMuted() const;
++    /* 正在响的级别；预告响完 3 遍后仍算在响，直到确认。 */
++    SoundLevel playingLevel() const;
++    /* 有没有开了自动弹出的级别还有未确认的告警。 */
++    bool wantsPopup() const;
++
++signals:
++    void popupRequested();
++
++private:
++    void onCountsChanged();
++    int unacked(SoundLevel level) const;
++
++    AlarmModel *m_model;
++    AlarmSoundSettings *m_settings;
++    SoundSink *m_sink;
++    SoundLevel m_playing;
++};
++
++}  // namespace client
++}  // namespace arp
++
++#endif
+diff --git a/qt/src/client/src/alarm_window.cpp b/qt/src/client/src/alarm_window.cpp
+index 5879123..4ecfbf6 100644
+--- a/qt/src/client/src/alarm_window.cpp
++++ b/qt/src/client/src/alarm_window.cpp
+@@ -8,6 +8,10 @@
+ #include <QAction>
+ #include <QBoxLayout>
+ #include <QFile>
++#include <QPageLayout>
++#include <QTextDocument>
++#include <QPrinter>
++#include <QPrintPreviewDialog>
+ #include <QFileDialog>
+ #include <QFontMetrics>
+ #include <QFrame>
+@@ -89,15 +93,15 @@ AlarmWindow::AlarmWindow(QWidget *parent)
+     m_pause = addTool(bar, ui::IconKind::Pause, tr("暂停"), tr("冻结列表，新告警只计数；再按一次继续"));
+     m_pause->setCheckable(true);
+     QAction *save = addTool(bar, ui::IconKind::Save, tr("保存"), tr("把当前列表导出为 CSV"));
+-    QAction *print = addTool(bar, ui::IconKind::Print, tr("打印"), tr("暂不可用"));
++    QAction *print = addTool(bar, ui::IconKind::Print, tr("打印"), tr("打印当前分类的告警列表（先预览）"));
+     QAction *history = addTool(bar, ui::IconKind::History, tr("历史查询"), tr("暂不可用"));
+-    QAction *settings = addTool(bar, ui::IconKind::Settings, tr("设置"), tr("暂不可用"));
++    QAction *settings = addTool(bar, ui::IconKind::Settings, tr("设置"), tr("各级告警的响声、次数和自动弹出"));
++    print->setObjectName(QStringLiteral("alarm.print"));
++    settings->setObjectName(QStringLiteral("alarm.settings"));
+     QAction *hide = addTool(bar, ui::IconKind::Hide, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
+     QAction *sort = addTool(bar, ui::IconKind::Sort, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
+     sort->setCheckable(true);
+-    print->setEnabled(false);
+     history->setEnabled(false);
+-    settings->setEnabled(false);
+     // 确认计数放在工具栏外、靠右，窗口窄时也不会被挤进工具栏的溢出菜单。
+     m_summary->setObjectName(QStringLiteral("alarm.summary"));
+     QWidget *top = new QWidget(this);
+@@ -110,6 +114,8 @@ AlarmWindow::AlarmWindow(QWidget *parent)
+     connect(ackAll, &QAction::triggered, this, &AlarmWindow::onAckAll);
+     connect(m_pause, &QAction::toggled, this, &AlarmWindow::onPauseToggled);
+     connect(save, &QAction::triggered, this, &AlarmWindow::onSave);
++    connect(print, &QAction::triggered, this, &AlarmWindow::onPrint);
++    connect(settings, &QAction::triggered, this, &AlarmWindow::settingsRequested);
+     connect(hide, &QAction::triggered, this, &QWidget::hide);
+     connect(sort, &QAction::toggled, this, &AlarmWindow::onSortToggled);
+ 
+@@ -195,6 +201,7 @@ void AlarmWindow::loadSampleAlarms()
+         {-3000, "HMI-1", QT_TR_NOOP("操作员站(1)与服务器(A)通讯中断"), AlarmCategory::SystemComm, false},
+         {-3000, "HMI-2", QT_TR_NOOP("操作员站(2)与服务器(A)通讯中断"), AlarmCategory::SystemComm, false},
+         {-3000, "SRV-B", QT_TR_NOOP("服务器(B)与服务器(A)通讯中断"), AlarmCategory::SystemComm, false},
++        {-2500, "503", QT_TR_NOOP("#1 光伏集电线 503 断路器 事故跳闸"), AlarmCategory::Accident, false},
+         {-2000, "503", QT_TR_NOOP("#1 光伏集电线 503 断路器 合→分"), AlarmCategory::Cos, false},
+         {-1999, "503", QT_TR_NOOP("#1 光伏集电线 503 断路器 分闸 SOE"), AlarmCategory::Soe, true},
+         {-1000, "35kV I 母", QT_TR_NOOP("35kV I 母 Uab 越上限 38.60kV"), AlarmCategory::OverLimit, false},
+@@ -257,6 +264,54 @@ void AlarmWindow::onSave()
+     }
+ }
+ 
++/* 打印的内容是一张表，按纸面排：标题写当前分类和打印时间，未确认的行加粗。 */
++QString AlarmWindow::printHtml() const
++{
++    QString html = QStringLiteral("<html><body><h3>%1</h3><p>%2</p>"
++                                  "<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\" width=\"100%\"><tr>")
++                       .arg(tr("告警列表（%1）").arg(alarmCategoryTitle(m_model->filter())).toHtmlEscaped(),
++                            tr("打印时间 %1").arg(QDateTime::currentDateTime().toString(
++                                QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
++    const QStringList headers = QStringList() << tr("状态") << tr("时间") << tr("厂站名") << tr("间隔名")
++                                              << tr("信息") << tr("类别");
++    for (int i = 0; i < headers.size(); ++i) {
++        html += QStringLiteral("<th>%1</th>").arg(headers.at(i).toHtmlEscaped());
++    }
++    html += QStringLiteral("</tr>");
++    const QList<AlarmEvent> events = m_model->visibleEvents();
++    for (int i = 0; i < events.size(); ++i) {
++        const AlarmEvent &e = events.at(i);
++        const QStringList cells = QStringList() << (e.acked ? tr("已确认") : tr("未确认")) << AlarmModel::timeText(e.time)
++                                                << e.siteName << e.bayName << e.text << alarmCategoryKind(e.category);
++        html += QStringLiteral("<tr>");
++        for (int c = 0; c < cells.size(); ++c) {
++            const QString cell = cells.at(c).toHtmlEscaped();
++            html += e.acked ? QStringLiteral("<td>%1</td>").arg(cell) : QStringLiteral("<td><b>%1</b></td>").arg(cell);
++        }
++        html += QStringLiteral("</tr>");
++    }
++    html += QStringLiteral("</table></body></html>");
++    return html;
++}
++
++void AlarmWindow::printTo(QPrinter *printer) const
++{
++    QTextDocument document;
++    document.setDefaultFont(font());
++    document.setHtml(printHtml());
++    document.print(printer);
++}
++
++void AlarmWindow::onPrint()
++{
++    QPrinter printer(QPrinter::HighResolution);
++    printer.setPageOrientation(QPageLayout::Landscape);
++    QPrintPreviewDialog preview(&printer, this);
++    preview.setWindowTitle(tr("打印告警列表"));
++    connect(&preview, &QPrintPreviewDialog::paintRequested, this, [this](QPrinter *target) { printTo(target); });
++    preview.exec();
++}
++
+ void AlarmWindow::onSortToggled(bool on)
+ {
+     m_table->setSortingEnabled(on);
+diff --git a/qt/src/client/src/alarm_window.h b/qt/src/client/src/alarm_window.h
+index ef4505c..aeac632 100644
+--- a/qt/src/client/src/alarm_window.h
++++ b/qt/src/client/src/alarm_window.h
+@@ -9,6 +9,7 @@
+ 
+ class QAction;
+ class QLabel;
++class QPrinter;
+ class QTableView;
+ 
+ namespace arp {
+@@ -50,15 +51,21 @@ public:
+     int unrestoredCount() const;
+     void loadSampleAlarms();
+     AlarmModel *model() const { return m_model; }
++    /* 打印当前分类的列表：标题、打印时间、表格（状态、时间、厂站名、间隔名、信息、类别）。 */
++    QString printHtml() const;
++    void printTo(QPrinter *printer) const;
+ 
+ signals:
+     /* 用户确认了这些未确认的事件（确定所有、双击）。模型已更新；由主窗口把 COS 写进确认队列。 */
+     void ackRequested(const QList<qint64> &eventIds);
++    /* 「设置」：由主窗口弹出声音与弹出的设置。 */
++    void settingsRequested();
+ 
+ private slots:
+     void onAckAll();
+     void onPauseToggled(bool paused);
+     void onSave();
++    void onPrint();
+     void onSortToggled(bool on);
+     void onCategoryClicked();
+     void onRowActivated(const QModelIndex &index);

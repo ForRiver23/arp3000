@@ -28,6 +28,8 @@ struct AnalogLimits {
     double top;
     bool hasBottom;
     double bottom;
+    /* RTANALOG.ALARMFLASHFLAG：越限时数值闪烁（告警分级：越限闪烁、响 3 遍）。 */
+    bool flash;
 };
 
 /* 挂牌标志（SIGNDATA 中本画面、未停用的行）。坐标是挂牌在画面上的位置。 */

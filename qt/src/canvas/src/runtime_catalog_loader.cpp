@@ -38,6 +38,7 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
             limits.top = row.row.ALARMTOP;
             limits.hasBottom = true;
             limits.bottom = row.row.ALARMBOTTOM;
+            limits.flash = row.row.ALARMFLASHFLAG != 0;
         }
         catalog.analog.insert(row.row.YCSIGNALID, limits);
         catalog.analogNames.insert(row.row.YCSIGNALID, row.row.YCSIGNALNAME);

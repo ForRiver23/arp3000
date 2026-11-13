@@ -37,12 +37,7 @@ DigitalPointInfo::DigitalPointInfo()
 }
 
 AnalogLimits::AnalogLimits()
-    : hasTop(false),
-      top(0.0),
-      hasBottom(false),
-      bottom(0.0)
-{
-}
+    : hasTop(false), top(0.0), hasBottom(false), bottom(0.0), flash(false) {}
 
 TagMark::TagMark()
     : x(0.0),
