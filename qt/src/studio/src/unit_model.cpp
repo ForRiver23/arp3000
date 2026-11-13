@@ -77,7 +77,7 @@ bool writeUnitModelFile(const QString &path, const RecordRow &model,
     const TableDef *modelDef = findTable(QStringLiteral("CFGUNITMODEL"));
     const TableDef &pointDef = unitModelPointTable();
     if (modelDef == nullptr || model.size() != modelDef->columns.size()) {
-        setError(error, StudioUi::tr("模板记录与 CFGUNITMODEL 的列不一致"));
+        setError(error, StudioUi::tr("模板记录与装置模板的字段不一致"));
         return false;
     }
     QSaveFile file(path);

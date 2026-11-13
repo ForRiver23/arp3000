@@ -434,7 +434,7 @@ bool StudioStore::removeRow(const QString &table, int index, QString *error) {
 bool StudioStore::appendFixture(const QString &table, const RecordRow &input, QString *error) {
     const TableDef *def = findTable(table);
     if (def == nullptr || input.size() != def->columns.size()) {
-        setError(error, StudioUi::tr("合成记录与 %1 的列不一致").arg(table));
+        setError(error, StudioUi::tr("示例记录与 %1 的列不一致").arg(table));
         return false;
     }
     for (int i = 0; i < def->columns.size(); ++i) {
@@ -444,7 +444,7 @@ bool StudioStore::appendFixture(const QString &table, const RecordRow &input, QS
             canonicalNumber(input.at(i), &ok);
         }
         if (!ok) {
-            setError(error, StudioUi::tr("合成记录 %1.%2 不是数字").arg(table, column.name));
+            setError(error, StudioUi::tr("示例记录中 %1 不是数字").arg(column.name));
             return false;
         }
     }
@@ -520,7 +520,8 @@ bool StudioStore::saveModelPoints(const QString &modelName, const QVector<Record
     QString probeError;
     if (!m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(modelName),
                                QList<arp::DbParam>(), &probe, &probeError)) {
-        setError(error, StudioUi::tr("库里没有模板点表 %1，按规定不建表：%2").arg(modelName, probeError));
+        setError(error,
+                 StudioUi::tr("库里没有模板点表 %1，不能自动新建：%2").arg(modelName, probeError));
         return false;
     }
     if (!m_database->execParams(QStringLiteral("DELETE FROM ") + quoteName(modelName),

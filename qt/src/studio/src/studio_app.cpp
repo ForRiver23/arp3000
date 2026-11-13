@@ -59,7 +59,7 @@ bool StudioApp::loadFixture(QString *error) {
         return false;
     }
     m_log.append(MessageLevel::Warning, appModule(),
-                 StudioUi::tr("没有连接配置库：界面显示合成数据，修改不写库。用 --db-config 指定配置库。"));
+                 StudioUi::tr("没有连接配置库：界面显示示例数据，修改不写库。"));
     return true;
 }
 
