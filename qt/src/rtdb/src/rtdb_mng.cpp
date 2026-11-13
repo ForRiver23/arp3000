@@ -768,6 +768,68 @@ void releaseShared(unsigned char *block, int owner)
     header->lockOwner.testAndSetOrdered(owner, 0);
 }
 
+// 只改断面，不进队列（updateYcImage 与成批回写共用）。调用方须已持有锁。
+WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value)
+{
+    bool found = false;
+    AnalogSlot *slot = probe(analogSlots(header),
+                             tableSlots(header->analogCapacity),
+                             value.YCSIGNALID,
+                             &AnalogSlot::YCSIGNALID,
+                             &found);
+    if (!found && (slot == nullptr || header->analogCount >= header->analogCapacity)) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YCSIGNALID = value.YCSIGNALID;
+        header->analogCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    slot->BREAKLIMIT = value.BREAKLIMIT;
+    return kOk;
+}
+
+WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value)
+{
+    bool found = false;
+    DigitalSlot *slot = probe(digitalSlots(header),
+                              tableSlots(header->digitalCapacity),
+                              value.YXSIGNALID,
+                              &DigitalSlot::YXSIGNALID,
+                              &found);
+    if (!found && (slot == nullptr || header->digitalCount >= header->digitalCapacity)) {
+        return kNoSlot;
+    }
+    if (!found) {
+        slot->occupied = 1;
+        slot->reserved = 0;
+        slot->YXSIGNALID = value.YXSIGNALID;
+        header->digitalCount += 1;
+    }
+    slot->REALVALUE = value.REALVALUE;
+    slot->STATUS = value.STATUS;
+    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    slot->unacked = value.unacked;
+    return kOk;
+}
+
+// 一次最多取出 maxCount 条追加到 out。调用方须已持有锁，out 已预留空间。
+template <typename T>
+int popInto(unsigned char *base, std::uint32_t offset, std::vector<T> *out, int maxCount)
+{
+    int count = 0;
+    T value;
+    while (count < maxCount && queuePop<T>(base, offset, &value)) {
+        out->push_back(value);
+        count += 1;
+    }
+    return count;
+}
+
 } // namespace
 
 struct RtdbMng::Impl {
@@ -1318,6 +1380,33 @@ bool RtdbMng::popYx(DigitalValue *out)
     return queuePop<DigitalValue>(impl_->block, shmHeader(impl_->block)->yxOffset, out);
 }
 
+int RtdbMng::popYcBatch(std::vector<AnalogValue> *out, int maxCount)
+{
+    if (out == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    // 先在锁外预留空间，锁内只做拷贝。
+    out->reserve(out->size() + static_cast<std::size_t>(maxCount));
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return popInto(impl_->block, shmHeader(impl_->block)->ycOffset, out, maxCount);
+}
+
+int RtdbMng::popYxBatch(std::vector<DigitalValue> *out, int maxCount)
+{
+    if (out == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->reserve(out->size() + static_cast<std::size_t>(maxCount));
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return popInto(impl_->block, shmHeader(impl_->block)->yxOffset, out, maxCount);
+}
+
 bool RtdbMng::popSoe(SoeValue *out)
 {
     Impl::Access access(impl_);
@@ -1392,27 +1481,7 @@ WriteStatus RtdbMng::updateYcImage(const AnalogValue &value)
     if (!usable()) {
         return kNotOpen;
     }
-    ShmHeader *header = shmHeader(impl_->block);
-    bool found = false;
-    AnalogSlot *slot = probe(analogSlots(header),
-                             tableSlots(header->analogCapacity),
-                             value.YCSIGNALID,
-                             &AnalogSlot::YCSIGNALID,
-                             &found);
-    if (!found && (slot == nullptr || header->analogCount >= header->analogCapacity)) {
-        return kNoSlot;
-    }
-    if (!found) {
-        slot->occupied = 1;
-        slot->reserved = 0;
-        slot->YCSIGNALID = value.YCSIGNALID;
-        header->analogCount += 1;
-    }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
-    slot->BREAKLIMIT = value.BREAKLIMIT;
-    return kOk;
+    return storeYcImage(shmHeader(impl_->block), value);
 }
 
 WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
@@ -1424,27 +1493,45 @@ WriteStatus RtdbMng::updateYxImage(const DigitalValue &value)
     if (!usable()) {
         return kNotOpen;
     }
+    return storeYxImage(shmHeader(impl_->block), value);
+}
+
+int RtdbMng::updateYcImages(const std::vector<AnalogValue> &values)
+{
+    if (values.empty()) {
+        return 0;
+    }
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
     ShmHeader *header = shmHeader(impl_->block);
-    bool found = false;
-    DigitalSlot *slot = probe(digitalSlots(header),
-                              tableSlots(header->digitalCapacity),
-                              value.YXSIGNALID,
-                              &DigitalSlot::YXSIGNALID,
-                              &found);
-    if (!found && (slot == nullptr || header->digitalCount >= header->digitalCapacity)) {
-        return kNoSlot;
+    int written = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (storeYcImage(header, values[i]) == kOk) {
+            written += 1;
+        }
     }
-    if (!found) {
-        slot->occupied = 1;
-        slot->reserved = 0;
-        slot->YXSIGNALID = value.YXSIGNALID;
-        header->digitalCount += 1;
+    return written;
+}
+
+int RtdbMng::updateYxImages(const std::vector<DigitalValue> &values)
+{
+    if (values.empty()) {
+        return 0;
     }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
-    slot->unacked = value.unacked;
-    return kOk;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    int written = 0;
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (storeYxImage(header, values[i]) == kOk) {
+            written += 1;
+        }
+    }
+    return written;
 }
 
 WriteStatus RtdbMng::writePower(const PowerValue &value)

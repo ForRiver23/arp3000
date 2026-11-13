@@ -567,6 +567,12 @@ void testControlTimer()
     loop.exec();
     CHECK(timed);
     CHECK(runtime.controlPhase(3) == control_phase::Idle);
+    // 定时器到时结算的超时记录不丢，下一次 poll 交给调用方写 HTOPERATIONLOG。
+    const ScadaEvents later = runtime.poll();
+    CHECK(later.controls.size() == 1);
+    CHECK(!later.controls.isEmpty() && later.controls.at(0).CTRLSIGID == 3
+          && later.controls.at(0).OPERATIONRESULT == zh("选择超时"));
+    CHECK(runtime.poll().controls.isEmpty());
 }
 
 }  // namespace
