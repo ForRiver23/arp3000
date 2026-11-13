@@ -65,3 +65,11 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 ### 自检
 
 `arp_scada_process_check`（ctest `scada_process`）：用临时 SQLite 库（`01_schema.sql` 与 `synthetic_fixture.sql`，全部合成数据），起 `arp_rtdbmng` 与 `arp_scada`。核对：遥信变位、SOE、越限进库的行和列值；遥控选择、执行下行；前置回执后的 HTOPERATIONLOG；HTLOCALID 与事件表序号一致且无断号；库被独占锁住时事件留在缓冲，放锁后补写，无重复、无断号。
+
+### 性能基准
+
+`arp_scada_perf_check`（ctest `scada_perf`，短模式 2000 点、2 秒）：
+
+- 运行库：系统时钟下装载 N 个遥测、N/10 个遥信（十分之一配长期不变告警）的耗时；每次 `applyAnalog`、`applyDigital`、`poll` 的耗时分位数与吞吐。
+- 整个进程（给出 `--host`、`--scada`、`--driver`、`--schema` 时）：临时 SQLite 库里生成 N 个遥测、N/10 个遥信和 10 个探针遥测，起 `arp_rtdbmng` 与 `arp_scada`，本进程按每秒 N 条写遥测，量 scada 启动耗时、前置被拒条数、队列深度、探针越限从写入到断面 `BREAKLIMIT` 的端到端时延、scada CPU 占用；核对断面最后值、探针、HTBREAKLIMITLOG 行数。
+- 完整规模：`--points 100000`（厂站 10 万测点、秒级变化）。
