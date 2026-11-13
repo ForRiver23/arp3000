@@ -255,8 +255,8 @@ void checkValidation(arp::db::Database *db)
     ReportDocument doc;
     expect(repo.loadReport(1, &doc, &error), QStringLiteral("校验前读入：") + error);
     doc.cellAt(0, 1).text = QString(51, QChar(0x6587));
-    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("超过")),
-           QStringLiteral("51 个字符的内容拒绝保存并指出超长单元格：") + error);
+    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("最多 50 个字")),
+           QStringLiteral("51 个字符的内容拒绝保存并指出上限：") + error);
     expect(text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 0 AND COL = 1"))
                == QStringLiteral("有功"),
            QStringLiteral("拒绝保存时库不变"));
@@ -335,7 +335,7 @@ void checkDamagedRows(arp::db::Database *db)
     ReportDocument doc;
     QStringList warnings;
     expect(repo.loadReport(1, &doc, &error, &warnings), QStringLiteral("读入带坏行的报表：") + error);
-    expect(warnings.join(QLatin1Char(';')).contains(QStringLiteral("越界")),
+    expect(warnings.join(QLatin1Char(';')).contains(QStringLiteral("位置不对")),
            QStringLiteral("坐标越界的行被跳过并提示"));
     expect(doc.cellAt(5, 0).text == QStringLiteral("甲") && doc.cellAt(5, 1).text == QStringLiteral("乙"),
            QStringLiteral("同号的两行都读入"));
