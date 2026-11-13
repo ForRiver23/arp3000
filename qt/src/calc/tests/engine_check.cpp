@@ -1,0 +1,343 @@
+/*
+ * arp_calc_engine_check：计算引擎的自检。
+ * 核对沙箱（os、io、require、字节码、dofile 等都被拒，内置表只读，脚本之间的全局变量互不影响）、
+ * 步数上限停下死循环、内存上限报错不崩且引擎仍可用、公共函数库逐项、缺数与品质、
+ * Excel 公式翻译、函数表与计算量接口，最后打印 10 万次求值的耗时。
+ */
+
+#include "arp/calc/calculation_program.h"
+#include "arp/calc/engine.h"
+#include "arp/calc/excel_translator.h"
+#include "arp/calc/point_source.h"
+#include "arp/core/cli.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QPair>
+#include <QString>
+#include <QTextStream>
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+using arp::calc::Engine;
+using arp::calc::PointType;
+using arp::calc::PointValue;
+using arp::calc::Value;
+
+const char kProgram[] = "arp_calc_engine_check";
+
+int g_failures = 0;
+int g_checks = 0;
+
+QTextStream &errorStream()
+{
+    static QTextStream stream(stderr);
+    stream.setCodec("UTF-8");
+    return stream;
+}
+
+void expect(bool condition, const QString &what)
+{
+    ++g_checks;
+    if (!condition) {
+        errorStream() << kProgram << ": 失败：" << what << "\n";
+        errorStream().flush();
+        ++g_failures;
+    }
+}
+
+/* 内存里的点表：遥测 1 = 60，遥测 2 品质无效，遥测 3 = 5，遥信 5 = 1，计算量 1 = 7。 */
+class TablePoints : public arp::calc::PointSource {
+public:
+    TablePoints()
+    {
+        add(PointType::Analog, 1, 60.0, 0, true);
+        add(PointType::Analog, 2, 99.0, 0x80, false);
+        add(PointType::Analog, 3, 5.0, 0, true);
+        add(PointType::Digital, 5, 1.0, 0, true);
+        add(PointType::Calculation, 1, 7.0, 0, true);
+    }
+
+    bool readPoint(PointType type, qint64 id, PointValue *out) override
+    {
+        const QPair<int, qint64> key(static_cast<int>(type), id);
+        if (!m_points.contains(key)) {
+            return false;
+        }
+        *out = m_points.value(key);
+        return true;
+    }
+
+private:
+    void add(PointType type, qint64 id, double value, qint64 quality, bool usable)
+    {
+        PointValue point;
+        point.value = value;
+        point.quality = quality;
+        point.usable = usable;
+        m_points.insert(QPair<int, qint64>(static_cast<int>(type), id), point);
+    }
+
+    QHash<QPair<int, qint64>, PointValue> m_points;
+};
+
+Value run(Engine *engine, const QString &source)
+{
+    QString error;
+    const int handle = engine->compileLua(source, &error);
+    if (handle == 0) {
+        return Value::makeError(error);
+    }
+    const Value value = engine->execute(handle);
+    engine->release(handle);
+    return value;
+}
+
+void expectNumber(Engine *engine, const QString &source, double expected)
+{
+    const Value value = run(engine, source);
+    expect(value.isNumber() && std::fabs(value.number - expected) < 1e-9,
+           QStringLiteral("%1 应为 %2，实际 %3 %4").arg(source).arg(expected).arg(value.number).arg(value.message));
+}
+
+void expectKind(Engine *engine, const QString &source, Value::Kind kind, const QString &messagePart = QString())
+{
+    const Value value = run(engine, source);
+    expect(value.kind == kind && (messagePart.isEmpty() || value.message.contains(messagePart)),
+           QStringLiteral("%1 的结果不对：类别 %2，%3").arg(source).arg(static_cast<int>(value.kind)).arg(value.message));
+}
+
+void checkSandbox(Engine *engine)
+{
+    const Value::Kind error = Value::Kind::Error;
+    expectKind(engine, QStringLiteral("os.execute('echo escaped')"), error);
+    expectKind(engine, QStringLiteral("io.open('/etc/passwd')"), error);
+    expectKind(engine, QStringLiteral("require('os')"), error);
+    expectKind(engine, QStringLiteral("package.loadlib('x', 'y')"), error);
+    expectKind(engine, QStringLiteral("debug.getinfo(1)"), error);
+    expectKind(engine, QStringLiteral("load(string.dump(function() end))"), error);
+    expectNumber(engine, QStringLiteral("local f, why = load('\\27LuaT\\0') return f == nil and 1 or 0"), 1.0);
+    expectNumber(engine, QStringLiteral("local f = load('return 1 + 1') return f()"), 2.0);
+    QString compileError;
+    expect(engine->compileLua(QString::fromLatin1("\x1bLuaT\x00\x19\x93", 9), &compileError) == 0
+               && !compileError.isEmpty(),
+           QStringLiteral("编译字节码被拒：") + compileError);
+    expectKind(engine, QStringLiteral("dofile('x')"), error);
+    expectKind(engine, QStringLiteral("loadfile('x')"), error);
+    expectKind(engine, QStringLiteral("collectgarbage('stop')"), error);
+    expectKind(engine, QStringLiteral("print(1)"), error);
+    expectKind(engine, QStringLiteral("pcall(function() end)"), error);
+    expectKind(engine, QStringLiteral("rawset(math, 'x', 1)"), error);
+    expectKind(engine, QStringLiteral("getmetatable('').__index"), error);
+    expectKind(engine, QStringLiteral("('abc'):find('b')"), error);
+    expectKind(engine, QStringLiteral("string.gsub('a', 'a', 'b')"), error);
+    expectKind(engine, QStringLiteral("coroutine.create(function() end)"), error);
+    expectKind(engine, QStringLiteral("math.floor = nil return 1"), error, QStringLiteral("不能修改"));
+    expectNumber(engine, QStringLiteral("return math.floor(2.5)"), 2.0);
+    expectNumber(engine, QStringLiteral("SUM = nil return 1"), 1.0);
+    expectNumber(engine, QStringLiteral("SUM(1, 2)"), 3.0);
+    expectNumber(engine, QStringLiteral("('ab'):rep(3):len()"), 6.0);
+}
+
+void checkLimits()
+{
+    Engine::Limits limits;
+    limits.maxSteps = 200000;
+    Engine engine(limits);
+    expectKind(&engine, QStringLiteral("while true do end"), Value::Kind::Error, QStringLiteral("步数上限"));
+    expectKind(&engine, QStringLiteral("local function f() return f() end return f()"), Value::Kind::Error,
+               QStringLiteral("步数上限"));
+    expectKind(&engine, QStringLiteral("local function f() return 1 + f() end return f()"), Value::Kind::Error);
+    expectNumber(&engine, QStringLiteral("1 + 1"), 2.0);
+
+    Engine::Limits small;
+    small.maxSteps = 1000000000;
+    small.maxMemoryBytes = 4 * 1024 * 1024;
+    Engine tight(small);
+    expect(tight.isReady(), QStringLiteral("4 MB 内存上限的引擎建得起来：") + tight.initError());
+    expectKind(&tight, QStringLiteral("#string.rep('x', 64 * 1024 * 1024)"), Value::Kind::Error,
+               QStringLiteral("内存上限"));
+    expectKind(&tight, QStringLiteral("local t = {} for i = 1, 10000000 do t[i] = i end return #t"),
+               Value::Kind::Error, QStringLiteral("内存上限"));
+    expectNumber(&tight, QStringLiteral("2 * 3"), 6.0);
+    expect(tight.memoryInUse() < small.maxMemoryBytes / 2, QStringLiteral("超限后内存收回"));
+}
+
+void checkLibrary(Engine *engine)
+{
+    expectNumber(engine, QStringLiteral("SUM(1, 2, 3)"), 6.0);
+    expectNumber(engine, QStringLiteral("SUM({1, 2, 3}, 4)"), 10.0);
+    expectKind(engine, QStringLiteral("SUM(1, MISSING)"), Value::Kind::Missing);
+    expectKind(engine, QStringLiteral("SUM()"), Value::Kind::Error, QStringLiteral("参数个数"));
+    expectNumber(engine, QStringLiteral("AVERAGE(2, 4)"), 3.0);
+    expectNumber(engine, QStringLiteral("AVG(2, 4, 6)"), 4.0);
+    expectNumber(engine, QStringLiteral("MAX(1, 5, 3)"), 5.0);
+    expectNumber(engine, QStringLiteral("MIN(4, -2, 3)"), -2.0);
+    expectNumber(engine, QStringLiteral("COUNT(1, MISSING, 3)"), 2.0);
+    expectNumber(engine, QStringLiteral("IF(GT(yc(1), 50), 1, 2)"), 1.0);
+    expectNumber(engine, QStringLiteral("IF(0, 1)"), 0.0);
+    expectNumber(engine, QStringLiteral("AND(1, 0)"), 0.0);
+    expectNumber(engine, QStringLiteral("OR(0, 1)"), 1.0);
+    expectNumber(engine, QStringLiteral("NOT(0)"), 1.0);
+    expectNumber(engine, QStringLiteral("ROUND(2.675, 2)"), 2.68);
+    expectNumber(engine, QStringLiteral("ROUND(-2.5, 0)"), -3.0);
+    expectNumber(engine, QStringLiteral("ROUND(1234, -2)"), 1200.0);
+    expectNumber(engine, QStringLiteral("ABS(-3)"), 3.0);
+    expectNumber(engine, QStringLiteral("MOD(-5, 3)"), 1.0);
+    expectNumber(engine, QStringLiteral("MOD(5.5, 2)"), 1.5);
+    expectKind(engine, QStringLiteral("MOD(5, 0)"), Value::Kind::Error, QStringLiteral("除数为零"));
+    expectKind(engine, QStringLiteral("SQRT(-1)"), Value::Kind::Error);
+    expectNumber(engine, QStringLiteral("POWER(2, 10)"), 1024.0);
+    expectNumber(engine, QStringLiteral("ISERROR(DIV(1, 0))"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(MISSING)"), 1.0);
+    expectNumber(engine, QStringLiteral("ISERROR(5)"), 0.0);
+    expectNumber(engine, QStringLiteral("EQ(ADD(0.1, 0.2), 0.3)"), 1.0);
+    expectKind(engine, QStringLiteral("DIV(1, 0)"), Value::Kind::Error, QStringLiteral("除数为零"));
+    expectKind(engine, QStringLiteral("ERROR('自定义原因')"), Value::Kind::Error, QStringLiteral("自定义原因"));
+
+    /* 取点：值带品质，找不到或品质不可用时是缺数，缺数参与 Lua 运算照样传播。 */
+    expectNumber(engine, QStringLiteral("yc(1) * 2 + yc(3)"), 125.0);
+    expectKind(engine, QStringLiteral("yc(2) * 2"), Value::Kind::Missing);
+    expectKind(engine, QStringLiteral("yc(99) + 1"), Value::Kind::Missing);
+    expectKind(engine, QStringLiteral("-yc(99)"), Value::Kind::Missing);
+    expectNumber(engine, QStringLiteral("select(2, yc(2))"), 128.0);
+    expectNumber(engine, QStringLiteral("ISMISSING(yc(2)) and 1 or 0"), 1.0);
+    expectNumber(engine, QStringLiteral("yx(5) == 1"), 1.0);
+    expectNumber(engine, QStringLiteral("calc(1) + 1"), 8.0);
+    expectNumber(engine, QStringLiteral("ISMISSING(calc(1) + ym(9)) and 1 or 0"), 1.0);
+    expectKind(engine, QStringLiteral("yc(99) > 1"), Value::Kind::Error, QStringLiteral("比较"));
+    expectKind(engine, QStringLiteral("local x = 1"), Value::Kind::Error, QStringLiteral("return"));
+    expectKind(engine, QStringLiteral("1 / 0"), Value::Kind::Error, QStringLiteral("有限"));
+    expectKind(engine, QStringLiteral("'abc'"), Value::Kind::Error);
+}
+
+void checkExcel(Engine *engine)
+{
+    arp::calc::ExcelTranslation translation;
+    QString error;
+    const int handle = engine->compileExcel(QStringLiteral("=SUM(A1:A3)*2+B1"), &translation, &error);
+    expect(handle > 0 && translation.ranges.size() == 1 && translation.cells.size() == 1
+               && translation.ranges.at(0).lastRow == 2 && translation.cells.at(0).col == 1,
+           QStringLiteral("Excel 公式翻译出一个区域、一个单元格：") + error);
+    QVector<Value> cells;
+    cells << Value::makeNumber(1.0);
+    QVector<QVector<Value> > ranges;
+    ranges << (QVector<Value>() << Value::makeNumber(1.0) << Value::makeNumber(2.0) << Value::makeBlank());
+    const Value value = engine->execute(handle, cells, ranges);
+    expect(value.isNumber() && value.number == 7.0, QStringLiteral("区域里的空白跳过：%1").arg(value.number));
+    ranges[0][2] = Value::makeMissing();
+    expect(engine->execute(handle, cells, ranges).kind == Value::Kind::Missing, QStringLiteral("区域里有缺数"));
+    ranges[0][2] = Value::makeError(QStringLiteral("上游错误"));
+    const Value upstream = engine->execute(handle, cells, ranges);
+    expect(upstream.kind == Value::Kind::Error && upstream.message == QStringLiteral("上游错误"),
+           QStringLiteral("传进去的错误原样传出"));
+    engine->release(handle);
+    expect(arp::calc::ExcelTranslator::translate(QStringLiteral("=A1+A1+$A$1")).cells.size() == 1,
+           QStringLiteral("同一个单元格只传一次"));
+    expect(engine->compileExcel(QStringLiteral("=1+"), nullptr, &error) == 0 && !error.isEmpty(),
+           QStringLiteral("语法错不编译：") + error);
+    const int unsupported = engine->compileExcel(QStringLiteral("=IFERROR(A1,0)"), nullptr, &error);
+    const Value hint = engine->execute(unsupported, QVector<Value>() << Value::makeNumber(1.0));
+    expect(hint.kind == Value::Kind::Error && hint.message.contains(QStringLiteral("ISERROR")),
+           QStringLiteral("IFERROR 提示用 ISERROR：") + hint.message);
+    engine->release(unsupported);
+}
+
+void checkPrograms(Engine *engine)
+{
+    QString error;
+    expect(engine->defineFunction(QStringLiteral("TWICE"), QStringLiteral("function(x) return MUL(x, 2) end"), &error),
+           QStringLiteral("定义函数：") + error);
+    expectNumber(engine, QStringLiteral("TWICE(yc(3))"), 10.0);
+    expect(!engine->defineFunction(QStringLiteral("SUM"), QStringLiteral("function() return 0 end"), &error),
+           QStringLiteral("不许覆盖内置函数"));
+    expect(!engine->defineFunction(QStringLiteral("1x"), QStringLiteral("function() return 0 end"), &error),
+           QStringLiteral("函数名不合法"));
+    expect(!engine->defineFunction(QStringLiteral("NOTFN"), QStringLiteral("1 + 1"), &error),
+           QStringLiteral("定义的不是函数"));
+
+    arp::calc::CalculationProgram program(engine);
+    expect(program.addFunction(QStringLiteral("SCALE"), QByteArray("function(x, k) return x * k end"), &error),
+           QStringLiteral("函数表一行：") + error);
+    expect(program.addCalculation(1, QByteArray("yc(1) + yc(3)"), &error)
+               && program.addCalculation(2, QByteArray("local a = yc(1)\nif a > 50 then return 1 end\nreturn 0"), &error)
+               && program.addCalculation(3, QByteArray("SCALE(yc(3), 3)"), &error),
+           QStringLiteral("计算量表达式与语句块：") + error);
+    expect(!program.addCalculation(4, QByteArray("yc(1) +"), &error) && error.contains(QStringLiteral("写法有错")),
+           QStringLiteral("写错的计算量不登记：") + error);
+    expect(program.addScript(10, QStringLiteral("local v = TWICE(calc(1))\nreturn v + 1"), &error),
+           QStringLiteral("脚本：") + error);
+    expect(program.calculationIds() == (QList<qint64>() << 1 << 2 << 3), QStringLiteral("登记了 3 个计算量"));
+    expect(program.evaluateCalculation(1).number == 65.0 && program.evaluateCalculation(2).number == 1.0
+               && program.evaluateCalculation(3).number == 15.0 && program.evaluateScript(10).number == 15.0,
+           QStringLiteral("计算量与脚本求值"));
+    expect(program.evaluateCalculation(99).kind == Value::Kind::Error, QStringLiteral("没登记的编号报错"));
+}
+
+void reportTiming(Engine *engine)
+{
+    const int rounds = 100000;
+    QString error;
+    const int lua = engine->compileLua(QStringLiteral("yc(1) * 2 + yc(3)"), &error);
+    QElapsedTimer timer;
+    timer.start();
+    Value last;
+    for (int i = 0; i < rounds; ++i) {
+        last = engine->execute(lua);
+    }
+    const qint64 luaMs = timer.elapsed();
+    expect(last.isNumber() && last.number == 125.0, QStringLiteral("计时循环的结果正确"));
+    engine->release(lua);
+
+    const int excel = engine->compileExcel(QStringLiteral("=SUM(A1:A3)*2+B1"), nullptr, &error);
+    const QVector<Value> cells = QVector<Value>() << Value::makeNumber(1.0);
+    QVector<QVector<Value> > ranges;
+    ranges << (QVector<Value>() << Value::makeNumber(1.0) << Value::makeNumber(2.0) << Value::makeNumber(3.0));
+    timer.restart();
+    for (int i = 0; i < rounds; ++i) {
+        last = engine->execute(excel, cells, ranges);
+    }
+    const qint64 excelMs = timer.elapsed();
+    expect(last.isNumber() && last.number == 13.0, QStringLiteral("Excel 计时循环的结果正确"));
+    engine->release(excel);
+    std::printf("%s: 10 万次求值：Lua 表达式 yc(1)*2+yc(3) 用时 %lld ms（每次 %.2f 微秒），"
+                "Excel 公式 =SUM(A1:A3)*2+B1 用时 %lld ms（每次 %.2f 微秒）\n",
+                kProgram, static_cast<long long>(luaMs), luaMs * 1000.0 / rounds,
+                static_cast<long long>(excelMs), excelMs * 1000.0 / rounds);
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    arp::core::Cli cli(kProgram, "用法：arp_calc_engine_check\n核对计算引擎的沙箱、上限、函数库和计算量接口，打印求值耗时。");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    if (!cli.positional().empty()) {
+        std::fprintf(stderr, "%s: 不接受位置参数，用 --help 查看用法\n", kProgram);
+        return arp::core::kExitUsage;
+    }
+    QCoreApplication app(argc, argv);
+    TablePoints points;
+    Engine engine;
+    expect(engine.isReady(), QStringLiteral("引擎建好：") + engine.initError());
+    engine.setPointSource(&points);
+    checkSandbox(&engine);
+    checkLimits();
+    checkLibrary(&engine);
+    checkExcel(&engine);
+    checkPrograms(&engine);
+    reportTiming(&engine);
+    if (g_failures > 0) {
+        errorStream() << kProgram << ": " << g_failures << " 项失败，共 " << g_checks << " 项\n";
+        return 1;
+    }
+    std::printf("%s: %d 项核对通过\n", kProgram, g_checks);
+    return 0;
+}

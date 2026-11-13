@@ -20,23 +20,34 @@ const int kScanMs = 100;
 const int kSoeBatch = 256;
 // 子站的规约名字，与主站侧一致，只用于会话内部标识。
 const int kIec104ProtocolId = 104;
+// 站召唤的询问标识。
+const quint8 kStationQoi = 20;
+// 正向隔离发送方断开或连不上后的重连间隔（毫秒）。
+const int kReconnectMs = 1000;
 
 }  // namespace
 
-Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbMng* db, QObject* parent)
-    : QObject(parent)
-    , m_config(config)
-    , m_db(db)
-    , m_server()
-    , m_scanTimer()
-    , m_links()
-    , m_states()
-    , m_sessionPort()
-    , m_soeCursor()
+Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbMng* db,
+                                           QObject* parent)
+    : QObject(parent),
+      m_config(config),
+      m_db(db),
+      m_server(),
+      m_scanTimer(),
+      m_links(),
+      m_states(),
+      m_sessionPort(),
+      m_soeCursor(),
+      m_pending(),
+      m_connecting(0),
+      m_reconnectTimer(),
+      m_nextPushMs(0)
 {
     m_scanTimer.setInterval(kScanMs);
     connect(&m_scanTimer, SIGNAL(timeout()), this, SLOT(onScanTimer()));
     connect(&m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
 }
 
 Iec104ForwardChannel::~Iec104ForwardChannel()
@@ -46,20 +57,24 @@ Iec104ForwardChannel::~Iec104ForwardChannel()
 
 bool Iec104ForwardChannel::start(QString* error)
 {
-    if (m_server.isListening()) {
+    if (m_server.isListening() || m_scanTimer.isActive()) {
         return true;
     }
     if (m_db == 0) {
         *error = QStringLiteral("调度转发没有实时库句柄");
         return false;
     }
-    const int port = m_config.port.net.PARANETPORT;
-    if (!m_server.listen(QHostAddress::Any, static_cast<quint16>(port))) {
-        *error = QStringLiteral("调度转发监听端口 %1 失败：%2").arg(port).arg(m_server.errorString());
-        return false;
-    }
     m_sessionPort = m_config.port;
-    m_sessionPort.net.PARANETPORT = m_server.serverPort();
+    if (!forwardSender()) {
+        const int port = m_config.port.net.PARANETPORT;
+        if (!m_server.listen(QHostAddress::Any, static_cast<quint16>(port))) {
+            *error = QStringLiteral("调度转发监听端口 %1 失败：%2")
+                         .arg(port)
+                         .arg(m_server.errorString());
+            return false;
+        }
+        m_sessionPort.net.PARANETPORT = m_server.serverPort();
+    }
     m_states.clear();
     for (int i = 0; i < m_config.points.size(); ++i) {
         PointState state;
@@ -70,12 +85,18 @@ bool Iec104ForwardChannel::start(QString* error)
     }
     m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     m_scanTimer.start();
+    if (forwardSender()) {
+        onReconnectTimer();
+    }
     return true;
 }
 
 void Iec104ForwardChannel::stop()
 {
     m_scanTimer.stop();
+    m_reconnectTimer.stop();
+    delete m_connecting;
+    m_connecting = 0;
     for (int i = 0; i < m_links.size(); ++i) {
         delete m_links.at(i).session;
         delete m_links.at(i).socket;
@@ -105,24 +126,95 @@ int Iec104ForwardChannel::indexOfSocket(QObject* socket) const
     return -1;
 }
 
+bool Iec104ForwardChannel::forwardSender() const
+{
+    return m_config.iec104.isolation == Isolation::Forward;
+}
+
 void Iec104ForwardChannel::onNewConnection()
 {
     while (m_server.hasPendingConnections()) {
         QTcpSocket* socket = m_server.nextPendingConnection();
         socket->setParent(this);
-        protocol::ProtocolName name;
-        name.protocolId = kIec104ProtocolId;
-        name.protocolName = QString::fromLatin1("IEC 60870-5-104");
-        name.realProtocolId = QString::fromLatin1("IEC104");
-        name.tagInfo = QString::fromLatin1("104");
-        Link link;
-        link.socket = socket;
-        link.session = new protocol::Iec104SlaveSession(name, m_sessionPort,
-                                                        static_cast<quint16>(m_config.commonAddress));
-        m_links.append(link);
-        connect(socket, SIGNAL(readyRead()), this, SLOT(onSocketReadyRead()));
-        connect(socket, SIGNAL(disconnected()), this, SLOT(onSocketDisconnected()));
+        addLink(socket);
     }
+}
+
+void Iec104ForwardChannel::onReconnectTimer()
+{
+    if (!m_scanTimer.isActive() || m_connecting != 0 || !m_links.isEmpty()) {
+        return;
+    }
+    m_connecting = new QTcpSocket(this);
+    connect(m_connecting, SIGNAL(connected()), this, SLOT(onClientConnected()));
+    connect(m_connecting, SIGNAL(error(QAbstractSocket::SocketError)), this, SLOT(onClientError()));
+    m_connecting->connectToHost(m_config.port.net.PARANETADDR,
+                                static_cast<quint16>(m_config.port.net.PARANETPORT));
+}
+
+void Iec104ForwardChannel::onClientConnected()
+{
+    QTcpSocket* socket = m_connecting;
+    m_connecting = 0;
+    if (socket == 0) {
+        return;
+    }
+    socket->disconnect(this);
+    addLink(socket);
+    logInfo(QStringLiteral("调度转发（正向隔离）已连上 %1:%2，开始上送")
+                .arg(m_config.port.net.PARANETADDR)
+                .arg(m_config.port.net.PARANETPORT));
+    pushRound(QDateTime::currentMSecsSinceEpoch());
+}
+
+void Iec104ForwardChannel::onClientError()
+{
+    QTcpSocket* socket = qobject_cast<QTcpSocket*>(sender());
+    if (socket == 0 || socket != m_connecting) {
+        return;
+    }
+    m_connecting = 0;
+    socket->disconnect(this);
+    socket->deleteLater();
+    scheduleReconnect();
+}
+
+void Iec104ForwardChannel::scheduleReconnect()
+{
+    if (forwardSender() && m_scanTimer.isActive() && !m_reconnectTimer.isActive()) {
+        m_reconnectTimer.start(kReconnectMs);
+    }
+}
+
+// 正向隔离：主动送一轮全数据，等同于应答一次站召唤。
+void Iec104ForwardChannel::pushRound(qint64 now)
+{
+    for (int l = 0; l < m_links.size(); ++l) {
+        answerGeneralInterrogation(l, kStationQoi);
+    }
+    const qint64 periodMs = static_cast<qint64>(iec104GiPeriodSec(m_config.iec104, true)) * 1000;
+    m_nextPushMs = periodMs > 0 ? now + periodMs : 0;
+}
+
+void Iec104ForwardChannel::addLink(QTcpSocket* socket)
+{
+    protocol::ProtocolName name;
+    name.protocolId = kIec104ProtocolId;
+    name.protocolName = QString::fromLatin1("IEC 60870-5-104");
+    name.realProtocolId = QString::fromLatin1("IEC104");
+    name.tagInfo = QString::fromLatin1("104");
+    Link link;
+    link.socket = socket;
+    link.session = new protocol::Iec104SlaveSession(name, m_sessionPort,
+                                                    static_cast<quint16>(m_config.commonAddress));
+    link.session->setTimeoutConfig(m_config.timeout);
+    link.session->setTimeSpec(m_config.iec104.cp56Local ? Qt::LocalTime : Qt::UTC);
+    if (forwardSender()) {
+        link.session->setDirection(protocol::Iec104SendOnly);
+    }
+    m_links.append(link);
+    connect(socket, SIGNAL(readyRead()), this, SLOT(onSocketReadyRead()));
+    connect(socket, SIGNAL(disconnected()), this, SLOT(onSocketDisconnected()));
 }
 
 void Iec104ForwardChannel::onSocketReadyRead()
@@ -135,24 +227,46 @@ void Iec104ForwardChannel::onSocketReadyRead()
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
-    const protocol::SessionError fed = session->feed(socket->readAll(), now, protocol::NetSideA, &frames);
-    if (fed != protocol::SessionOk && fed != protocol::SessionNeedMore) {
-        logError(QStringLiteral("调度转发会话错误 %1").arg(static_cast<int>(fed)));
-    }
+    const protocol::SessionError fed =
+        session->feed(socket->readAll(), now, protocol::NetSideA, &frames);
     writeFrames(socket, frames);
     protocol::Iec104SlaveEvent event;
     while (session->takeEvent(&event)) {
-        if (event.kind == protocol::Iec104EventGi) {
-            answerGeneralInterrogation(index, event.qoi);
-        } else if (event.kind == protocol::Iec104EventCommand) {
-            handleCommand(index, event.command);
-        } else {
-            // 本端不接受对时：否定确认，不改本机时钟。
-            QVector<QByteArray> reject;
-            session->confirmCommand(event.command, false, now, &reject);
-            writeFrames(socket, reject);
-        }
+        handleEvent(index, event, now);
     }
+    if (session->connectionLost()) {
+        // 序号错：按规约断开，主站重连后用新会话。
+        logError(QStringLiteral("调度转发会话错误 %1，断开主站连接").arg(static_cast<int>(fed)));
+        socket->abort();
+    }
+}
+
+void Iec104ForwardChannel::handleEvent(int index, const protocol::Iec104SlaveEvent& event,
+                                       qint64 now)
+{
+    protocol::Iec104SlaveSession* session = m_links.at(index).session;
+    QVector<QByteArray> frames;
+    switch (event.kind) {
+        case protocol::Iec104EventGi:
+            answerGeneralInterrogation(index, event.qoi);
+            return;
+        case protocol::Iec104EventCommand:
+            handleCommand(index, event.command);
+            return;
+        case protocol::Iec104EventRead:
+            answerRead(index, event.command);
+            return;
+        case protocol::Iec104EventCounterInterrogation:
+            // 转发表没有累计量点（RTPOWER 不在实时库断面里），按规约回确认和结束，中间没有数据。
+            session->answerCounterInterrogation(
+                event.command.infoByte, QVector<protocol::Iec104SlavePoint>(), now, &frames);
+            break;
+        default:
+            // 本端不接受对时：否定确认，不改本机时钟。
+            session->confirmCommand(event.command, false, now, &frames);
+            break;
+    }
+    writeFrames(m_links.at(index).socket, frames);
 }
 
 void Iec104ForwardChannel::onSocketDisconnected()
@@ -170,6 +284,7 @@ void Iec104ForwardChannel::onSocketDisconnected()
     delete m_links.at(index).session;
     m_links.remove(index);
     socket->deleteLater();
+    scheduleReconnect();
 }
 
 bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point, double* value,
@@ -224,7 +339,9 @@ void Iec104ForwardChannel::answerGeneralInterrogation(int index, quint8 qoi)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QVector<protocol::Iec104SlavePoint> points;
-    for (int i = 0; i < m_config.points.size(); ++i) {
+    // 只有站召唤（QOI 20）回全部点；转发表没有分组，组召唤回确认和结束，中间没有数据。
+    // 总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
+    for (int i = 0; qoi == kStationQoi && i < m_config.points.size(); ++i) {
         protocol::Iec104SlavePoint point;
         double value = 0.0;
         bool invalid = false;
@@ -232,51 +349,110 @@ void Iec104ForwardChannel::answerGeneralInterrogation(int index, quint8 qoi)
             continue;
         }
         points.append(point);
-        m_states[i].known = true;
-        m_states[i].value = value;
-        m_states[i].invalid = invalid;
     }
     QVector<QByteArray> frames;
     m_links.at(index).session->answerGeneralInterrogation(qoi, points, now, &frames);
     writeFrames(m_links.at(index).socket, frames);
 }
 
+void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveCommand& command)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    protocol::Iec104SlaveSession* session = m_links.at(index).session;
+    QVector<QByteArray> frames;
+    bool answered = false;
+    for (int i = 0; i < m_config.points.size() && !answered; ++i) {
+        if (m_config.points.at(i).pointId != static_cast<int>(command.pointId)) {
+            continue;
+        }
+        protocol::Iec104SlavePoint point;
+        double value = 0.0;
+        bool invalid = false;
+        if (readPoint(m_config.points.at(i), &point, &value, &invalid)) {
+            session->answerRead(point, now, &frames);
+            answered = true;
+        }
+    }
+    if (!answered) {
+        session->rejectCommand(command, protocol::Iec104CotUnknownObjectAddress, now, &frames);
+    }
+    writeFrames(m_links.at(index).socket, frames);
+}
+
 void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveCommand& command)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    bool written = false;
-    qint64 ctrlSignalId = 0;
-    const ControlBinding* binding = findControl(static_cast<int>(command.pointId));
-    if (binding != 0) {
-        ctrlSignalId = binding->ctrlSignalId;
-        // 选择、执行各写一条，控制阶段取 scada 的 control_phase；操作取 oper_type，类型取 control_type。
-        rtdb::CommandValue value = rtdb::CommandValue();
-        value.CTRLSIGNALID = binding->ctrlSignalId;
-        value.CONTROLTYPE = command.typeId == protocol::C_DC_NA_1 ? scada::control_type::DoublePoint
-                                                                  : scada::control_type::SinglePoint;
-        value.OPERTYPE = command.on ? scada::oper_type::Close : scada::oper_type::Trip;
-        value.SETTINGVALUE = 0.0;
-        value.controlStep = command.select ? scada::control_phase::Selected : scada::control_phase::Executing;
-        written = m_db->writeCommand(value) == rtdb::kOk;
-    }
+    protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
-    if (!written) {
-        m_links.at(index).session->confirmCommand(command, false, now, &frames);
-    } else {
-        if (!command.select) {
-            // 执行：写入即确认（ACTCON 正），设备结果到达后激活终止（ACTTERM）。
-            m_links.at(index).session->confirmCommand(command, true, now, &frames);
-        }
-        // 选择要等设备的结果才确认，所以这里只记下等待。
-        PendingControl pending;
-        pending.socket = m_links.at(index).socket;
-        pending.command = command;
-        pending.ctrlSignalId = ctrlSignalId;
-        pending.controlStep = command.select ? scada::control_phase::Selected : scada::control_phase::Executing;
-        pending.deadlineMs = now + m_config.controlTimeoutMs;
-        m_pending.append(pending);
+    const ControlBinding* binding = findControl(static_cast<int>(command.pointId));
+    if (binding == 0) {
+        // 点号不认识：COT 47，命令不进队列。
+        session->rejectCommand(command, protocol::Iec104CotUnknownObjectAddress, now, &frames);
+        writeFrames(m_links.at(index).socket, frames);
+        return;
     }
+    const bool doubleCommand =
+        command.typeId == protocol::C_DC_NA_1 || command.typeId == protocol::C_DC_TA_1;
+    const bool singleCommand =
+        command.typeId == protocol::C_SC_NA_1 || command.typeId == protocol::C_SC_TA_1;
+    if (!doubleCommand && !singleCommand) {
+        // 遥设、升降、位串命令在转发表里没有绑定类型，只能否定；绝不能当成分合闸写进命令队列。
+        session->confirmCommand(command, false, now, &frames);
+        writeFrames(m_links.at(index).socket, frames);
+        return;
+    }
+    // 选择、执行、撤销各写一条：控制阶段取 scada 的 control_phase，
+    // 操作取 oper_type，类型取 control_type。
+    int controlStep = scada::control_phase::Executing;
+    if (command.deactivate) {
+        controlStep = scada::control_phase::Cancel;
+    } else if (command.select) {
+        controlStep = scada::control_phase::Selected;
+    }
+    rtdb::CommandValue value = rtdb::CommandValue();
+    value.CTRLSIGNALID = binding->ctrlSignalId;
+    value.CONTROLTYPE =
+        doubleCommand ? scada::control_type::DoublePoint : scada::control_type::SinglePoint;
+    value.OPERTYPE = command.on ? scada::oper_type::Close : scada::oper_type::Trip;
+    value.SETTINGVALUE = 0.0;
+    value.controlStep = controlStep;
+    if (m_db->writeCommand(value) != rtdb::kOk) {
+        session->confirmCommand(command, false, now, &frames);
+        writeFrames(m_links.at(index).socket, frames);
+        return;
+    }
+    if (controlStep == scada::control_phase::Executing) {
+        // 执行：写入即确认（ACTCON 正），设备结果到达后激活终止（ACTTERM）。
+        session->confirmCommand(command, true, now, &frames);
+    }
+    // 选择、撤销要等设备的结果才确认，所以这里只记下等待。
+    PendingControl pending;
+    pending.socket = m_links.at(index).socket;
+    pending.command = command;
+    pending.ctrlSignalId = binding->ctrlSignalId;
+    pending.controlStep = controlStep;
+    pending.deadlineMs = now + m_config.controlTimeoutMs;
+    m_pending.append(pending);
     writeFrames(m_links.at(index).socket, frames);
+}
+
+void Iec104ForwardChannel::tickLinks(qint64 now)
+{
+    QVector<QTcpSocket*> lost;
+    for (int l = 0; l < m_links.size(); ++l) {
+        QVector<QByteArray> frames;
+        const protocol::SessionError error = m_links.at(l).session->onTick(now, &frames);
+        writeFrames(m_links.at(l).socket, frames);
+        if (error != protocol::SessionOk) {
+            logError(QStringLiteral("调度转发主站连接超时或序号错（错误 %1），断开")
+                         .arg(static_cast<int>(error)));
+            lost.append(m_links.at(l).socket);
+        }
+    }
+    // 断开会触发 onSocketDisconnected 改动连接表，放在遍历之后做。
+    for (int i = 0; i < lost.size(); ++i) {
+        lost.at(i)->abort();
+    }
 }
 
 void Iec104ForwardChannel::onScanTimer()
@@ -284,6 +460,7 @@ void Iec104ForwardChannel::onScanTimer()
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     forwardSoe(now);
     expireControls(now);
+    PointList changes;
     for (int i = 0; i < m_config.points.size(); ++i) {
         protocol::Iec104SlavePoint point;
         double value = 0.0;
@@ -302,15 +479,13 @@ void Iec104ForwardChannel::onScanTimer()
         state.known = true;
         state.value = value;
         state.invalid = invalid;
-        for (int l = 0; l < m_links.size(); ++l) {
-            if (!m_links.at(l).session->started()) {
-                continue;
-            }
-            QVector<QByteArray> frames;
-            m_links.at(l).session->sendChange(point, now, &frames);
-            writeFrames(m_links.at(l).socket, frames);
-        }
+        changes.append(point);
     }
+    sendChangesToStarted(changes, now);
+    if (forwardSender() && m_nextPushMs > 0 && now >= m_nextPushMs) {
+        pushRound(now);
+    }
+    tickLinks(now);
 }
 
 void Iec104ForwardChannel::forwardSoe(qint64 now)
@@ -324,22 +499,22 @@ void Iec104ForwardChannel::forwardSoe(qint64 now)
                      .arg(static_cast<qulonglong>(lost)));
         resendSoePoints(now);
     }
+    PointList events;
     for (std::size_t i = 0; i < records.size(); ++i) {
         const PointBinding* point = findSoePoint(records[i].YXSIGNALID);
         if (point == 0) {
             continue;
         }
-        const bool on = records[i].REALVALUE != 0.0;
-        const QDateTime time = QDateTime::fromMSecsSinceEpoch(records[i].CURRENTTIMETAG);
-        for (int l = 0; l < m_links.size(); ++l) {
-            if (!m_links.at(l).session->started()) {
-                continue;
-            }
-            QVector<QByteArray> frames;
-            m_links.at(l).session->sendSinglePointTime(static_cast<quint32>(point->pointId), on, time, now, &frames);
-            writeFrames(m_links.at(l).socket, frames);
-        }
+        protocol::Iec104SlavePoint event;
+        event.pointId = static_cast<quint32>(point->pointId);
+        event.kind = protocol::Iec104PointSingle;
+        event.on = records[i].REALVALUE != 0.0;
+        event.invalid = records[i].STATUS != 0;
+        event.hasTime = true;
+        event.time = QDateTime::fromMSecsSinceEpoch(records[i].CURRENTTIMETAG);
+        events.append(event);
     }
+    sendChangesToStarted(events, now);
 }
 
 void Iec104ForwardChannel::resendSoePoints(qint64 now)
@@ -358,18 +533,26 @@ void Iec104ForwardChannel::resendSoePoints(qint64 now)
         m_states[i].known = true;
         m_states[i].value = value;
         m_states[i].invalid = invalid;
-        sendChangeToStarted(point, now);
+        PointList one;
+        one.append(point);
+        sendChangesToStarted(one, now);
     }
 }
 
-void Iec104ForwardChannel::sendChangeToStarted(const protocol::Iec104SlavePoint& point, qint64 now)
+void Iec104ForwardChannel::sendChangesToStarted(const PointList& points, qint64 now)
 {
+    if (points.isEmpty()) {
+        return;
+    }
     for (int l = 0; l < m_links.size(); ++l) {
         if (!m_links.at(l).session->started()) {
             continue;
         }
         QVector<QByteArray> frames;
-        m_links.at(l).session->sendChange(point, now, &frames);
+        if (m_links.at(l).session->sendChanges(points, now, &frames) != protocol::SessionOk) {
+            logError(QStringLiteral("调度转发发送队列已满，主站长期不确认，丢弃 %1 个变化")
+                         .arg(points.size()));
+        }
         writeFrames(m_links.at(l).socket, frames);
     }
 }
@@ -421,7 +604,8 @@ void Iec104ForwardChannel::finishControl(const PendingControl& pending, bool suc
     }
     protocol::Iec104SlaveSession* session = m_links.at(index).session;
     QVector<QByteArray> frames;
-    if (pending.command.select) {
+    if (pending.command.select || pending.command.deactivate) {
+        // 选择回 ACTCON，撤销回 DEACTCON（COT 9），由会话按命令的传送原因决定。
         session->confirmCommand(pending.command, success, now, &frames);
     } else {
         session->terminateCommand(pending.command, success, now, &frames);

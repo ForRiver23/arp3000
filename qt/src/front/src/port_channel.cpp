@@ -8,6 +8,7 @@
 #include "arp/front/serial_transport.h"
 #include "arp/front/session_driver.h"
 #include "arp/front/tcp_client_transport.h"
+#include "arp/front/tcp_server_transport.h"
 #include "arp/protocol/dual_net.h"
 
 namespace arp {
@@ -17,6 +18,11 @@ namespace {
 
 // 断线后传输按这个间隔重连。
 const int kReconnectMs = 1000;
+
+qint64 pointKey(protocol::PointRole role, int pointId)
+{
+    return (static_cast<qint64>(role) << 32) | static_cast<quint32>(pointId);
+}
 
 QString linkStateName(int state)
 {
@@ -47,12 +53,19 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
     : QObject(parent),
       m_driver(nullptr),
       m_config(config),
+      m_pointIndex(),
       m_sink(sink),
       m_transports{nullptr, nullptr},
       m_running(false),
       m_rebuildPending(false),
       m_rebuilds(0)
-{}
+{
+    // 同一角色同一点号配了多次时取第一条，与原来的线性查找一致。
+    for (int i = m_config.points.size() - 1; i >= 0; --i) {
+        const PointBinding& point = m_config.points.at(i);
+        m_pointIndex.insert(pointKey(point.role, point.pointId), i);
+    }
+}
 
 PortChannel::~PortChannel()
 {
@@ -147,6 +160,10 @@ ByteTransport* PortChannel::transport(int netSide) const
 
 bool PortChannel::dualRequested() const
 {
+    if (forwardReceiver()) {
+        // 正向隔离只用 A 网一侧。
+        return false;
+    }
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool asked = binding.doubleNet != 0 || binding.bDoubleNet != 0;
     if (m_config.port.PORTTYPE != 2) {
@@ -164,13 +181,12 @@ RtdbSink* PortChannel::sink() const
 
 const PointBinding* PortChannel::findPoint(protocol::PointRole role, int pointId) const
 {
-    for (int i = 0; i < m_config.points.size(); ++i) {
-        const PointBinding& point = m_config.points.at(i);
-        if (point.role == role && point.pointId == pointId) {
-            return &point;
-        }
+    const QHash<qint64, int>::const_iterator found =
+        m_pointIndex.constFind(pointKey(role, pointId));
+    if (found == m_pointIndex.constEnd()) {
+        return nullptr;
     }
-    return nullptr;
+    return &m_config.points.at(found.value());
 }
 
 void PortChannel::setTransports(ByteTransport* sideA, ByteTransport* sideB)
@@ -203,6 +219,13 @@ bool PortChannel::createTransports(QString* error)
         return true;
     }
     const protocol::NetLink& net = m_config.port.net;
+    if (forwardReceiver()) {
+        // 正向隔离的接收方：隔离装置只许高安全区一侧发起连接，这边监听 PARANETPORT。
+        TcpServerTransport* server = new TcpServerTransport(this);
+        server->setListenPort(net.PARANETPORT);
+        m_transports[0] = server;
+        return true;
+    }
     const protocol::DualNetBinding& binding = m_config.binding;
     const bool dual = dualRequested();
 
@@ -254,6 +277,12 @@ void PortChannel::rebuildSession()
     if (!m_running) {
         return;
     }
+    if (m_driver != nullptr) {
+        // 会话判超时或序号错时连接可能还连着：先断开再重连，两端序号才一起从 0 开始。
+        // 断开前先解除信号，免得断开通知再排一次重建。
+        disconnect(m_driver, nullptr, this, nullptr);
+        m_driver->stop();
+    }
     delete m_driver;
     m_driver = nullptr;
     destroySession();
@@ -266,6 +295,12 @@ void PortChannel::rebuildSession()
     connectDriver();
     logInfo(name() + QStringLiteral(" 会话已重建，序号复位"));
     m_driver->start();
+}
+
+bool PortChannel::forwardReceiver() const
+{
+    return m_config.kind == PortKind::Iec104 && m_config.iec104.isolation == Isolation::Forward
+           && m_config.port.PORTTYPE == 2;
 }
 
 QString PortChannel::name() const

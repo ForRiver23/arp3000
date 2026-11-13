@@ -8,27 +8,41 @@
 namespace arp {
 namespace report {
 
+/*
+ * 报表网格的表格模型。编辑模式显示设计内容（公式原文、信号名与取值类型、时间单元格的时段），
+ * 运行模式显示运行结果（缺数为 *）。编辑时在格里输入：以 = 开头是公式，其余是文字；
+ * 在信号、时间单元格上输入会把它改成文字单元格。
+ */
 class ReportGridModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:
     enum Mode { EditMode, RunMode };
 
-    explicit ReportGridModel(QObject *parent = 0);
+    explicit ReportGridModel(QObject *parent = nullptr);
 
     void setDocument(ReportDocument *document);
     void setMode(Mode mode);
+    Mode mode() const { return m_mode; }
 
-    int rowCount(const QModelIndex &parent = QModelIndex()) const;
-    int columnCount(const QModelIndex &parent = QModelIndex()) const;
-    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const;
-    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const;
-    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole);
-    Qt::ItemFlags flags(const QModelIndex &index) const;
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override;
+    int columnCount(const QModelIndex &parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override;
+    bool setData(const QModelIndex &index, const QVariant &value, int role = Qt::EditRole) override;
+    Qt::ItemFlags flags(const QModelIndex &index) const override;
 
+    /* 文档内容或网格大小变了以后调用。 */
+    void reload();
     void refresh();
 
+signals:
+    /* 用户在格里改了内容。 */
+    void cellEdited(int row, int col);
+
 private:
+    QString designText(const ReportCell &cell) const;
+
     ReportDocument *m_document;
     Mode m_mode;
 };

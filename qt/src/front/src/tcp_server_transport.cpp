@@ -1,0 +1,124 @@
+#include "arp/front/tcp_server_transport.h"
+
+#include <QtNetwork/QHostAddress>
+#include <QtNetwork/QTcpServer>
+#include <QtNetwork/QTcpSocket>
+
+namespace arp {
+namespace front {
+
+TcpServerTransport::TcpServerTransport(QObject* parent)
+    : ByteTransport(parent),
+      m_server(new QTcpServer(this)),
+      m_socket(nullptr),
+      m_port(0)
+{
+    connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
+}
+
+TcpServerTransport::~TcpServerTransport()
+{
+    dropSocket();
+}
+
+void TcpServerTransport::setListenPort(int port)
+{
+    m_port = port;
+}
+
+quint16 TcpServerTransport::listenPort() const
+{
+    return m_server->isListening() ? m_server->serverPort() : 0;
+}
+
+void TcpServerTransport::open()
+{
+    if (m_server->isListening()) {
+        return;
+    }
+    if (m_port < 0 || m_port > 65535) {
+        setErrorText(tr("监听端口无效"));
+        emit errorOccurred(errorText());
+        return;
+    }
+    if (!m_server->listen(QHostAddress::Any, static_cast<quint16>(m_port))) {
+        setErrorText(m_server->errorString());
+        emit errorOccurred(errorText());
+        return;
+    }
+    m_port = m_server->serverPort();
+}
+
+void TcpServerTransport::close()
+{
+    m_server->close();
+    if (m_socket != nullptr) {
+        dropSocket();
+        emit disconnected();
+    }
+}
+
+bool TcpServerTransport::isOpen() const
+{
+    return m_socket != nullptr;
+}
+
+qint64 TcpServerTransport::write(const QByteArray& bytes)
+{
+    if (m_socket == nullptr) {
+        setErrorText(tr("没有连接，无法发送"));
+        return -1;
+    }
+    return m_socket->write(bytes);
+}
+
+void TcpServerTransport::onNewConnection()
+{
+    while (m_server->hasPendingConnections()) {
+        QTcpSocket* socket = m_server->nextPendingConnection();
+        const bool replacing = m_socket != nullptr;
+        dropSocket();
+        m_socket = socket;
+        connect(m_socket, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
+        connect(m_socket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
+        if (!replacing) {
+            emit opened();
+        }
+    }
+}
+
+void TcpServerTransport::onReadyRead()
+{
+    QTcpSocket* socket = qobject_cast<QTcpSocket*>(sender());
+    if (socket == nullptr || socket != m_socket) {
+        return;
+    }
+    const QByteArray bytes = socket->readAll();
+    if (!bytes.isEmpty()) {
+        emit bytesReceived(bytes);
+    }
+}
+
+void TcpServerTransport::onDisconnected()
+{
+    if (sender() != m_socket) {
+        return;
+    }
+    dropSocket();
+    emit disconnected();
+}
+
+void TcpServerTransport::dropSocket()
+{
+    if (m_socket == nullptr) {
+        return;
+    }
+    QTcpSocket* socket = m_socket;
+    m_socket = nullptr;
+    socket->disconnect(this);
+    socket->abort();
+    socket->deleteLater();
+}
+
+}  // namespace front
+}  // namespace arp

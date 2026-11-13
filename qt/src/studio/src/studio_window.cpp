@@ -987,8 +987,9 @@ void StudioWindow::updateEditActions() {
 
 void StudioWindow::updateStatus() {
     arp::db::Database *db = m_context->database();
-    m_dbLabel->setText(db != nullptr ? StudioUi::tr("配置库：%1 %2").arg(db->driver(), db->databaseName())
-                                     : StudioUi::tr("未接配置库：显示合成数据，不写库"));
+    m_dbLabel->setText(db != nullptr
+                           ? StudioUi::tr("配置库：%1 %2").arg(db->driver(), db->databaseName())
+                           : StudioUi::tr("未连接配置库：显示示例数据，不写库"));
     const arp::ui::Session &session = m_context->session();
     if (!session.isLoggedIn()) {
         m_userLabel->setText(StudioUi::tr("未登录（只读）"));

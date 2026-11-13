@@ -235,18 +235,20 @@ int runSelfCheck()
     rows.append(oneRow);
     expect(gap.importRows(&gapSession, QString::fromLatin1("CFGSITE"), columns, rows, 0, &summary, &error),
            "导入回调桩返回");
-    expect(summary.contains(trLine("回调桩")), "导入说明是回调桩");
+    expect(summary.contains(trLine("暂不可用")), "导入说明是回调桩");
     expect(gapSession.rowCount(QString::fromLatin1("CFGSITE")) == sitesBefore, "导入回调桩不写库");
     expect(gap.backup(&gapSession, QString(), 0, &summary, &error), "备份回调桩返回");
-    expect(summary.contains(trLine("回调桩")), "备份说明是回调桩");
+    expect(summary.contains(trLine("暂不可用")), "备份说明是回调桩");
     expect(gap.restore(&gapSession, QString(), 0, &summary, &error), "恢复回调桩返回");
     expect(gapSession.rowCount(QString::fromLatin1("ISA300BAK")) == jobsBefore, "备份回调桩不写作业表");
 
     ConfigTableHooks configHooks;
-    expect(configHooks.backupModeLabel().contains(trLine("回调桩")), "写入配置表时备份仍是回调桩");
+    expect(configHooks.backupModeLabel().contains(trLine("暂不可用")),
+           "写入配置表时备份仍是回调桩");
     const int jobsAtExport = session.rowCount(QString::fromLatin1("ISA300BAK"));
     expect(configHooks.backup(&session, QString(), 0, &summary, &error), "配置表钩子的备份回调");
-    expect(summary.contains(trLine("回调桩")) && session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
+    expect(summary.contains(trLine("暂不可用")) &&
+               session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
            "配置表钩子不写备份表");
     QString csvPath = QDir::tempPath() + QString::fromLatin1("/arp-dbmaint-site.csv");
     expect(configHooks.exportTable(&session, QString::fromLatin1("CFGSITE"), csvPath, 0, &summary, &error),

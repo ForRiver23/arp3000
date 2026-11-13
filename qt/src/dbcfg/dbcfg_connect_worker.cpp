@@ -28,7 +28,7 @@ void DbcfgConnectWorker::run()
         return;
     }
     if (error.isEmpty()) {
-        error = tr("连接失败。未改用其他驱动库。");
+        error = tr("连接失败，不会换用其他驱动库。");
     }
     emit finished(false, error);
 }

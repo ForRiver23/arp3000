@@ -3,6 +3,8 @@
 
 #include "arp/front/session_driver.h"
 
+#include <QtCore/QDateTime>
+
 namespace arp {
 namespace protocol {
 class Iec104Session;
@@ -25,6 +27,10 @@ public:
     bool stopDt();
     // 总召唤。qoi 是限定词，20 表示站总召唤。
     bool generalInterrogation(quint8 qoi);
+    // 电能召唤。qcc 是限定词，5 表示总请求。
+    bool counterInterrogation(quint8 qcc);
+    // 对时，时间按会话的 CP56 时基编码。
+    bool clockSync(const QDateTime& time);
     // 单点、双点遥控命令。sco、dco 为命令字节（含 S/E 选择位），cot 为传送原因：6 激活，8 撤销。
     bool singleCommand(quint32 pointId, quint8 sco, quint8 cot);
     bool doubleCommand(quint32 pointId, quint8 dco, quint8 cot);

@@ -30,8 +30,7 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
       previewHint_(new QLabel(this)),
       applyButton_(new QPushButton(tr("应用决策映射"), this)),
       previewButton_(new QPushButton(tr("预览状态"), this)),
-      saveButton_(new QPushButton(tr("经版本通道保存"), this))
-{
+      saveButton_(new QPushButton(tr("保存"), this)) {
     previewHint_->setWordWrap(true);
     policySummary_->setWordWrap(true);
     policySummary_->setMinimumHeight(fontMetrics().lineSpacing() * 2);
@@ -47,7 +46,7 @@ DecisionSignalPanel::DecisionSignalPanel(QWidget *parent)
     layout->setSizeConstraint(QLayout::SetMinimumSize);
     layout->setSpacing(6);
     layout->addWidget(new QLabel(tr("决策信号"), this));
-    layout->addWidget(new QLabel(tr("信号表"), this));
+    layout->addWidget(new QLabel(tr("信号"), this));
     layout->addWidget(signalKindCombo_);
     layout->addWidget(signalCombo_);
     layout->addWidget(new QLabel(tr("符号组"), this));
@@ -304,7 +303,7 @@ void DecisionSignalPanel::onSavePolicyRef()
         QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("已保存"), tr("画面内容已通过版本通道更新。"));
+    QMessageBox::information(this, tr("已保存"), tr("画面内容已更新。"));
 }
 
 } // namespace canvas

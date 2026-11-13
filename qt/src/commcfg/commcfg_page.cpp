@@ -181,7 +181,7 @@ void CommCfgPage::wirePortTable()
 void CommCfgPage::onPortModelChanged(int index)
 {
     if (index <= 0 || !m_snapshot.portModels.size()) {
-        m_portModelHint->setText(tr("选择端口模板可查看字段说明。地址列只显示「占位」。"));
+        m_portModelHint->setText(tr("选择端口模板可查看字段说明。"));
         return;
     }
     const int row = m_portModelCombo->itemData(index).toInt();
@@ -189,11 +189,10 @@ void CommCfgPage::onPortModelChanged(int index)
         return;
     }
     const PortModelRow &pm = m_snapshot.portModels.at(row);
-    m_portModelHint->setText(
-        tr("模板「%1」：类型 %2，规约号 %3。地址、掩码和网关不展示示例。")
-            .arg(pm.portName)
-            .arg(pm.portType)
-            .arg(pm.portProtocolId));
+    m_portModelHint->setText(tr("模板「%1」：类型 %2，规约号 %3。")
+                                 .arg(pm.portName)
+                                 .arg(pm.portType)
+                                 .arg(pm.portProtocolId));
 }
 
 } // namespace commcfg

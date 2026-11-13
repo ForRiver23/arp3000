@@ -286,7 +286,7 @@ void SameModelCopyPanel::onConfirm()
         QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("粘贴成功"), tr("绑点已通过版本通道写入。"));
+    QMessageBox::information(this, tr("粘贴成功"), tr("绑点已保存。"));
     emit copyApplied();
     refreshSourceEquips();
 }

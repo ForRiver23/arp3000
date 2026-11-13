@@ -1,9 +1,20 @@
 #include "arp/protocol/can_session.h"
 
 #include "byte_util.h"
+#include "receive_buffer.h"
+
+#include <cstring>
 
 namespace arp {
 namespace protocol {
+
+namespace {
+
+// 串行化的 CAN 帧：起始字节 CA、标志（bit0 扩展帧、bit1 远程帧）、4 字节标识、DLC，其后是数据。
+const quint8 kCanStart = 0xCA;
+const int kCanHeader = 7;
+
+}  // namespace
 
 CanFrame::CanFrame()
     : identifier(0)
@@ -26,6 +37,7 @@ CanSession::CanSession(const ProtocolName& name)
     , m_pendingId(0)
     , m_rx()
     , m_frames()
+    , m_frameHead(0)
 {
 }
 
@@ -95,47 +107,42 @@ SessionError CanSession::encode(const CanFrame& frame, qint64 nowMs, bool expect
 
 SessionError CanSession::feed(const QByteArray& bytes)
 {
-    if (!bytes.isEmpty()) {
-        m_rx.append(bytes);
-    }
-    if (m_rx.size() > 64) {
-        m_rx.clear();
-        setLastError(SessionBadLength);
-        return SessionBadLength;
-    }
+    m_rx.append(bytes);
+    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData());
+    const int size = m_rx.size();
+    int pos = 0;
     SessionError status = SessionOk;
-    while (!m_rx.isEmpty()) {
-        if (at8(m_rx, 0) != 0xCA) {
-            m_rx.remove(0, 1);
+    while (pos < size) {
+        if (data[pos] != kCanStart) {
+            // 找下一个帧头，不逐字节删除。
+            const void* next = std::memchr(data + pos, kCanStart, static_cast<size_t>(size - pos));
+            pos = next == 0 ? size : static_cast<int>(static_cast<const quint8*>(next) - data);
             continue;
         }
-        if (m_rx.size() < 7) {
+        if (size - pos < kCanHeader) {
             status = SessionNeedMore;
             break;
         }
-        const quint8 flags = at8(m_rx, 1);
-        const quint8 dlc = at8(m_rx, 6);
+        const quint8* head = data + pos;
+        const quint8 flags = head[1];
+        const quint8 dlc = head[6];
         if (dlc > 8) {
             CanFrame frame;
             frame.error = SessionBadLength;
             frame.dlc = dlc;
-            if (m_frames.size() >= 32) {
-                m_frames.remove(0);
-            }
             m_frames.append(frame);
-            m_rx.remove(0, 1);
+            ++pos;
             continue;
         }
         const bool remote = (flags & 0x02) != 0;
-        const int total = remote ? 7 : 7 + dlc;
-        if (m_rx.size() < total) {
+        const int total = remote ? kCanHeader : kCanHeader + dlc;
+        if (size - pos < total) {
             status = SessionNeedMore;
             break;
         }
-        const quint32 identifier = (static_cast<quint32>(at8(m_rx, 2)) << 24)
-            | (static_cast<quint32>(at8(m_rx, 3)) << 16)
-            | (static_cast<quint32>(at8(m_rx, 4)) << 8)
-            | static_cast<quint32>(at8(m_rx, 5));
+        const quint32 identifier
+            = (static_cast<quint32>(head[2]) << 24) | (static_cast<quint32>(head[3]) << 16)
+              | (static_cast<quint32>(head[4]) << 8) | static_cast<quint32>(head[5]);
         CanFrame frame;
         frame.identifier = identifier;
         frame.extended = (flags & 0x01) != 0;
@@ -143,7 +150,7 @@ SessionError CanSession::feed(const QByteArray& bytes)
         frame.dlc = dlc;
         if (!remote) {
             for (int i = 0; i < dlc; ++i) {
-                frame.data[i] = at8(m_rx, 7 + i);
+                frame.data[i] = head[kCanHeader + i];
             }
         }
         frame.PARACANMODE = commPort().can.PARACANMODE;
@@ -156,27 +163,21 @@ SessionError CanSession::feed(const QByteArray& bytes)
         } else if (!widthMatch) {
             frame.error = SessionRejected;
         }
-        if (m_frames.size() >= 32) {
-            m_frames.remove(0);
-        }
         m_frames.append(frame);
-        m_rx.remove(0, total);
+        pos += total;
         if (frame.error == SessionOk && hasOutstanding() && identifier == m_pendingId) {
             clearRetransmit();
             setLinkState(LinkStateUp);
         }
     }
+    consumeFront(&m_rx, pos);
     setLastError(status);
     return status;
 }
 
 bool CanSession::takeFrame(CanFrame* out)
 {
-    if (out == 0 || m_frames.isEmpty()) {
-        return false;
-    }
-    *out = m_frames.takeFirst();
-    return true;
+    return takeQueued(&m_frames, &m_frameHead, out);
 }
 
 SessionTick CanSession::onTick(qint64 nowMs)

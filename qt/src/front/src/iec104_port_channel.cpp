@@ -23,26 +23,43 @@ const int kSiqQualityMask = 0xF0;
 const int kQdsQualityMask = 0xF1;
 // SIQ 的 SPI 位是遥信值。
 const int kSpiMask = 0x01;
+// DIQ 的 DPI：1 分，2 合，0 中间状态，3 不定状态。
+const int kDpiMask = 0x03;
+const int kDpiOff = 1;
+const int kDpiOn = 2;
+// 双点处于中间或不定状态时，在 STATUS 上置 IV 位，值按分写，等到确定的分合位置再更新。
+const int kQualityInvalid = 0x80;
 // 传送原因：6 激活，8 撤销；对端确认为 7 激活确认，9 撤销确认。
 const int kCotActivation = 6;
 const int kCotDeactivation = 8;
 const int kCotActivationConfirm = 7;
 const int kCotDeactivationConfirm = 9;
+// 对端不认识类型、传送原因、公共地址、信息体地址（44..47），都按否定处理。
+const int kCotUnknownFirst = 44;
+const int kCotUnknownLast = 47;
 // 控制超时的检查间隔（毫秒）。
 const int kControlTickMs = 100;
+// 周期召唤与对时的检查间隔（毫秒）。
+const int kPeriodTickMs = 200;
 
 }  // namespace
 
 Iec104PortChannel::Iec104PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent)
-    : PortChannel(config, sink, parent)
-    , m_iec104(nullptr)
-    , m_iecDriver(nullptr)
-    , m_pending()
-    , m_selection()
-    , m_controlTimer()
+    : PortChannel(config, sink, parent),
+      m_iec104(nullptr),
+      m_iecDriver(nullptr),
+      m_pending(),
+      m_selection(),
+      m_controlTimer(),
+      m_periodTimer(),
+      m_nextGiMs(0),
+      m_nextCiMs(0),
+      m_nextCsMs(0)
 {
     m_controlTimer.setInterval(kControlTickMs);
     connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
+    m_periodTimer.setInterval(kPeriodTickMs);
+    connect(&m_periodTimer, SIGNAL(timeout()), this, SLOT(onPeriodTimer()));
 }
 
 Iec104PortChannel::~Iec104PortChannel()
@@ -62,6 +79,15 @@ bool Iec104PortChannel::buildSession()
     m_iec104 = new protocol::Iec104Session(name);
     m_iec104->setCommPort(portConfig().port);
     m_iec104->setCommonAddress(static_cast<quint16>(portConfig().commonAddress));
+    // t1/t2/t3 取端口配置（缺省 15/10/20 秒，与规约推荐值一致）。
+    m_iec104->setTimeoutConfig(portConfig().timeout);
+    const Iec104Options& options = portConfig().iec104;
+    m_iec104->setTimeSpec(options.cp56Local ? Qt::LocalTime : Qt::UTC);
+    if (forwardReceiver()) {
+        // 正向隔离的接收方：只收，不发 STARTDT、S 帧、召唤、对时，超时只报通信中断。
+        m_iec104->setDirection(protocol::Iec104ReceiveOnly);
+        m_iec104->setOneWayTimeoutMs(options.oneWayTimeoutSec * 1000);
+    }
     if (dualRequested()) {
         m_iec104->setDualNet(portConfig().binding);
     }
@@ -70,16 +96,25 @@ bool Iec104PortChannel::buildSession()
     m_driver = m_iecDriver;
     connect(m_iecDriver, SIGNAL(apduReceived(arp::protocol::Iec104Apdu)), this,
             SLOT(onApdu(arp::protocol::Iec104Apdu)));
-    // 重建会话时选择和待确认的遥控都作废，对端已经不认识它们。
+    // 重建会话时选择和待确认的遥控都作废，对端已经不认识它们。等确认的遥控按超时报结果，
+    // 不能悄悄丢掉：调用方还在等，而对端是否已经执行不得而知。
+    if (m_pending.active) {
+        finishControl(arp::scada::control_result::Timeout);
+    }
     m_pending = PendingControl();
     m_selection = Selection();
     m_controlTimer.start();
+    m_nextGiMs = 0;
+    m_nextCiMs = 0;
+    m_nextCsMs = 0;
+    m_periodTimer.start();
     return true;
 }
 
 void Iec104PortChannel::destroySession()
 {
     m_controlTimer.stop();
+    m_periodTimer.stop();
     delete m_iec104;
     m_iec104 = nullptr;
     m_iecDriver = nullptr;
@@ -87,9 +122,44 @@ void Iec104PortChannel::destroySession()
 
 void Iec104PortChannel::onLinkUp()
 {
-    if (m_iecDriver != nullptr
-        && !m_iecDriver->generalInterrogation(static_cast<quint8>(kStationGiQualifier))) {
-        logError(QStringLiteral("总召唤无法发出"));
+    if (m_iecDriver == nullptr || forwardReceiver()) {
+        return;
+    }
+    sendPeriodic(QDateTime::currentMSecsSinceEpoch(), true);
+}
+
+void Iec104PortChannel::onPeriodTimer()
+{
+    if (m_iecDriver == nullptr || forwardReceiver() || linkState() != protocol::LinkStateUp) {
+        return;
+    }
+    sendPeriodic(QDateTime::currentMSecsSinceEpoch(), false);
+}
+
+// 链路建立（或子站初始化结束）时先总召；电能召唤、对时周期不为 0 时也先发一次。之后各按周期发。
+void Iec104PortChannel::sendPeriodic(qint64 nowMs, bool firstAfterLinkUp)
+{
+    const Iec104Options& options = portConfig().iec104;
+    const qint64 giMs = static_cast<qint64>(iec104GiPeriodSec(options, false)) * 1000;
+    const qint64 ciMs = static_cast<qint64>(iec104CiPeriodSec(options)) * 1000;
+    const qint64 csMs = static_cast<qint64>(iec104CsPeriodSec(options)) * 1000;
+    if (firstAfterLinkUp || (m_nextGiMs > 0 && nowMs >= m_nextGiMs)) {
+        if (!m_iecDriver->generalInterrogation(static_cast<quint8>(kStationGiQualifier))) {
+            logError(name() + QStringLiteral(" 总召唤无法发出"));
+        }
+        m_nextGiMs = giMs > 0 ? nowMs + giMs : 0;
+    }
+    if (ciMs > 0 && (firstAfterLinkUp || (m_nextCiMs > 0 && nowMs >= m_nextCiMs))) {
+        if (!m_iecDriver->counterInterrogation(static_cast<quint8>(options.qcc))) {
+            logError(name() + QStringLiteral(" 电能召唤无法发出"));
+        }
+        m_nextCiMs = nowMs + ciMs;
+    }
+    if (csMs > 0 && (firstAfterLinkUp || (m_nextCsMs > 0 && nowMs >= m_nextCsMs))) {
+        if (!m_iecDriver->clockSync(QDateTime::currentDateTime())) {
+            logError(name() + QStringLiteral(" 对时无法发出"));
+        }
+        m_nextCsMs = nowMs + csMs;
     }
 }
 
@@ -190,11 +260,13 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
     }
     const bool typeMatches = m_pending.doubleCommand ? apdu.typeId == protocol::C_DC_NA_1
                                                      : apdu.typeId == protocol::C_SC_NA_1;
-    const bool isConfirm = apdu.cot == kCotActivationConfirm || apdu.cot == kCotDeactivationConfirm;
+    const bool unknown = apdu.cot >= kCotUnknownFirst && apdu.cot <= kCotUnknownLast;
+    const bool isConfirm =
+        apdu.cot == kCotActivationConfirm || apdu.cot == kCotDeactivationConfirm || unknown;
     if (!typeMatches || !isConfirm) {
         return;
     }
-    if (apdu.negativeConfirm) {
+    if (apdu.negativeConfirm || unknown) {
         m_selection.active = false;
         finishControl(arp::scada::control_result::Rejected);
         return;
@@ -213,48 +285,90 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
 
 void Iec104PortChannel::onApdu(const protocol::Iec104Apdu& apdu)
 {
-    if (apdu.format != protocol::Iec104FormatI) {
+    if (apdu.format != protocol::Iec104FormatI || apdu.error != protocol::SessionOk) {
         return;
     }
     if (apdu.typeId == protocol::C_SC_NA_1 || apdu.typeId == protocol::C_DC_NA_1) {
         onControlConfirm(apdu);
         return;
     }
+    if (apdu.typeId == protocol::M_EI_NA_1) {
+        // 子站重新初始化后断面可能全变了，按规约重新总召唤。
+        logInfo(name() + QStringLiteral(" 子站初始化结束，重新总召唤"));
+        onLinkUp();
+        return;
+    }
+    if (apdu.negativeConfirm) {
+        return;
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const qint64 timeMs = apdu.hasTime ? apdu.absoluteTime.toMSecsSinceEpoch() : now;
-    if (apdu.typeId == protocol::M_SP_NA_1 || apdu.typeId == protocol::M_SP_TB_1) {
-        writeDigitalApdu(apdu, timeMs);
-    } else if (apdu.typeId == protocol::M_ME_NA_1 || apdu.typeId == protocol::M_ME_NB_1
-               || apdu.typeId == protocol::M_ME_NC_1) {
-        writeAnalogApdu(apdu, timeMs);
+    for (int i = 0; i < apdu.objects.size(); ++i) {
+        writeObject(apdu.typeId, apdu.objects.at(i), now);
     }
 }
 
-void Iec104PortChannel::writeDigitalApdu(const protocol::Iec104Apdu& apdu, qint64 timeMs)
+void Iec104PortChannel::writeObject(int typeId, const protocol::Iec104Object& object, qint64 nowMs)
 {
-    const PointBinding* point = findPoint(protocol::RoleDigital, static_cast<int>(apdu.pointId));
+    // 时标不合法（IV 或字段越界）时按收到时间记，值照常写。
+    const qint64 timeMs = object.hasTime ? object.absoluteTime.toMSecsSinceEpoch() : nowMs;
+    switch (typeId) {
+        case protocol::M_SP_NA_1:
+        case protocol::M_SP_TB_1:
+        case protocol::M_DP_NA_1:
+        case protocol::M_DP_TB_1:
+            writeDigital(typeId, object, timeMs);
+            break;
+        case protocol::M_ME_NA_1:
+        case protocol::M_ME_NB_1:
+        case protocol::M_ME_NC_1:
+        case protocol::M_ME_ND_1:
+        case protocol::M_ME_TD_1:
+        case protocol::M_ME_TE_1:
+        case protocol::M_ME_TF_1:
+        case protocol::M_ST_NA_1:
+        case protocol::M_ST_TB_1:
+            writeAnalog(typeId, object, timeMs);
+            break;
+        default:
+            break;
+    }
+}
+
+void Iec104PortChannel::writeDigital(int typeId, const protocol::Iec104Object& object,
+                                     qint64 timeMs)
+{
+    const PointBinding* point = findPoint(protocol::RoleDigital, static_cast<int>(object.pointId));
     if (point == nullptr) {
         return;
     }
-    const double value = apdu.infoByte & kSpiMask;
-    const std::int64_t status = apdu.infoByte & kSiqQualityMask;
+    double value = object.infoByte & kSpiMask;
+    std::int64_t status = object.infoByte & kSiqQualityMask;
+    const bool doublePoint = typeId == protocol::M_DP_NA_1 || typeId == protocol::M_DP_TB_1;
+    if (doublePoint) {
+        const int dpi = object.infoByte & kDpiMask;
+        value = dpi == kDpiOn ? 1.0 : 0.0;
+        if (dpi != kDpiOn && dpi != kDpiOff) {
+            status |= kQualityInvalid;
+        }
+    }
     sink()->writeDigital(point->signalId, value, status, timeMs);
     // 带时标的遥信变位同时进 SOE 队列。总召唤里的遥信没有时标，只更新断面。
-    if (apdu.typeId == protocol::M_SP_TB_1) {
+    if (typeId == protocol::M_SP_TB_1 || typeId == protocol::M_DP_TB_1) {
         sink()->writeSoe(point->signalId, value, status, timeMs);
     }
 }
 
-void Iec104PortChannel::writeAnalogApdu(const protocol::Iec104Apdu& apdu, qint64 timeMs)
+void Iec104PortChannel::writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs)
 {
-    const PointBinding* point = findPoint(protocol::RoleAnalog, static_cast<int>(apdu.pointId));
+    const PointBinding* point = findPoint(protocol::RoleAnalog, static_cast<int>(object.pointId));
     if (point == nullptr) {
         return;
     }
-    const double value = apdu.typeId == protocol::M_ME_NC_1
-                             ? static_cast<double>(apdu.realValue)
-                             : static_cast<double>(apdu.integerValue);
-    const std::int64_t status = apdu.infoByte & kQdsQualityMask;
+    const double value = object.hasReal ? static_cast<double>(object.realValue)
+                                        : static_cast<double>(object.integerValue);
+    // M_ME_ND_1 没有品质字节，按有效处理。
+    const std::int64_t status =
+        typeId == protocol::M_ME_ND_1 ? 0 : (object.infoByte & kQdsQualityMask);
     sink()->writeAnalog(point->signalId, value, status, timeMs);
 }
 

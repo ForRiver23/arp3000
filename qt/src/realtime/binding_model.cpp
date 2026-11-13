@@ -86,7 +86,7 @@ QVariant BindingModel::headerData(int section, Qt::Orientation orientation, int 
     }
     switch (section) {
     case 0:
-        return role == Qt::DisplayRole ? tr("信号表") : tr("信号所在的实时表");
+        return role == Qt::DisplayRole ? tr("信号类别") : tr("信号所属的类别");
     case 1:
         return role == Qt::DisplayRole ? tr("信号标识") : tr("该表的信号标识");
     case 2:

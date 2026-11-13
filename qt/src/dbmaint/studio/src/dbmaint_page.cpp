@@ -56,7 +56,7 @@ public:
         } else {
             m_session.reset(new MemorySession);
             context->report(arp::studio::MessageLevel::Info, trMaint("数据库维护"),
-                            trMaint("没有连接配置库，数据库维护只对空的内存库操作"), pageKey());
+                            trMaint("没有连接配置库，数据库维护只在示例数据上操作"), pageKey());
         }
         m_window->setWindowFlags(Qt::Widget);
         m_window->setSession(m_session.get());

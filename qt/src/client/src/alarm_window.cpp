@@ -89,9 +89,9 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     m_pause = addTool(bar, ui::IconKind::Pause, tr("暂停"), tr("冻结列表，新告警只计数；再按一次继续"));
     m_pause->setCheckable(true);
     QAction *save = addTool(bar, ui::IconKind::Save, tr("保存"), tr("把当前列表导出为 CSV"));
-    QAction *print = addTool(bar, ui::IconKind::Print, tr("打印"), tr("待接入"));
-    QAction *history = addTool(bar, ui::IconKind::History, tr("历史查询"), tr("待接入"));
-    QAction *settings = addTool(bar, ui::IconKind::Settings, tr("设置"), tr("待接入"));
+    QAction *print = addTool(bar, ui::IconKind::Print, tr("打印"), tr("暂不可用"));
+    QAction *history = addTool(bar, ui::IconKind::History, tr("历史查询"), tr("暂不可用"));
+    QAction *settings = addTool(bar, ui::IconKind::Settings, tr("设置"), tr("暂不可用"));
     QAction *hide = addTool(bar, ui::IconKind::Hide, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
     QAction *sort = addTool(bar, ui::IconKind::Sort, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
     sort->setCheckable(true);
@@ -181,7 +181,7 @@ int AlarmWindow::unrestoredCount() const
 void AlarmWindow::loadSampleAlarms()
 {
     // 合成样例，站名、主机名都是虚构的，不对应任何现场站。中文源串写成 tr() 字面量，lupdate 才能抽取。
-    const QString site = tr("测试光伏电站");
+    const QString site = tr("示例光伏电站");
     const QDateTime base = QDateTime::currentDateTime();
     struct Row {
         qint64 offsetMs;

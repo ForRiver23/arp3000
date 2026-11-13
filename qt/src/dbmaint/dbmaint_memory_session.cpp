@@ -749,7 +749,7 @@ bool MemorySession::query(const QString &sql, RowCallback callback, void *userDa
         return setError(errorMessage, trLine("会话未打开"));
     }
     if (callback == 0) {
-        return setError(errorMessage, trLine("查询回调为空"));
+        return setError(errorMessage, trLine("查询无法执行"));
     }
     Parser parser(sql);
     Statement statement;

@@ -18,5 +18,14 @@ HistoryBackend::HistoryBackend() {
 HistoryBackend::~HistoryBackend() {
 }
 
+bool HistoryBackend::writeSegments(const QList<Segment> &segments, QString *error) {
+    for (int i = 0; i < segments.size(); ++i) {
+        if (!writeSegment(segments.at(i), error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace hisstore
 } // namespace arp

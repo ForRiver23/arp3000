@@ -1,118 +1,158 @@
 #include "arp/report/report_exporter.h"
 
 #include "arp/report/report_constants.h"
+#include "arp/report/report_document.h"
 
 #include <QFile>
+#include <QMarginsF>
 #include <QObject>
-#include <QMessageBox>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPainter>
+#include <QPdfWriter>
+#include <QSaveFile>
+#include <QStringList>
 #include <QTextDocument>
-#include <QTextStream>
-#include <QWidget>
 
 namespace arp {
 namespace report {
 
 namespace {
 
-QString cellText(const ReportCell &cell, bool runValues)
+QString csvField(const QString &text)
 {
-    if (runValues) {
-        return cell.runDisplay();
+    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"')) && !text.contains(QLatin1Char('\n'))
+        && !text.contains(QLatin1Char('\r'))) {
+        return text;
     }
-    if (cell.cellType == kCellTypeFormula && !cell.formula.isEmpty()) {
-        return cell.formula;
-    }
-    return cell.text;
+    QString quoted = text;
+    quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + quoted + QLatin1Char('"');
 }
 
-QString csvEscape(const QString &text)
+bool writeFile(const QString &filePath, const QByteArray &bytes, QString *error)
 {
-    QString out = text;
-    out.replace(QLatin1Char('"'), QString::fromUtf8("\"\""));
-    if (out.contains(QLatin1Char(',')) || out.contains(QLatin1Char('"'))) {
-        out = QLatin1Char('"') + out + QLatin1Char('"');
+    /* QSaveFile：写完才替换原文件，中途失败不留下半个文件。 */
+    QSaveFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        if (error != nullptr) {
+            *error = file.errorString();
+        }
+        return false;
     }
-    return out;
+    return true;
 }
 
 } // namespace
 
+QString ReportExporter::cellText(const ReportDocument &document, int row, int col, bool runValues)
+{
+    const ReportCell &cell = document.cellAt(row, col);
+    if (runValues) {
+        return cell.runDisplay();
+    }
+    switch (cell.cellType) {
+    case kCellTypeFormula:
+        return cell.formula;
+    case kCellTypeSignal:
+        return QObject::tr("%1·%2").arg(cell.signalName.isEmpty() ? QString::number(cell.linkId) : cell.signalName,
+                                         valueTypeTitle(cell.valueType));
+    case kCellTypeTimeLabel:
+        return QObject::tr("时段 %1").arg(cell.offsetTime);
+    default:
+        return cell.text;
+    }
+}
+
+QByteArray ReportExporter::toCsv(const ReportDocument &document, bool runValues)
+{
+    QByteArray out("\xEF\xBB\xBF");
+    for (int row = 0; row < document.rowCount(); ++row) {
+        QStringList fields;
+        for (int col = 0; col < document.colCount(); ++col) {
+            fields.append(csvField(cellText(document, row, col, runValues)));
+        }
+        out += fields.join(QLatin1Char(',')).toUtf8();
+        out += "\r\n";
+    }
+    return out;
+}
+
+QString ReportExporter::toHtml(const ReportDocument &document, bool runValues, const QString &title)
+{
+    QString html;
+    html += QStringLiteral("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>%1</title></head>\n<body>\n")
+                .arg(title.toHtmlEscaped());
+    html += QStringLiteral("<h3>%1</h3>\n").arg(title.toHtmlEscaped());
+    html += QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\">\n");
+    for (int row = 0; row < document.rowCount(); ++row) {
+        html += QStringLiteral("<tr>");
+        for (int col = 0; col < document.colCount(); ++col) {
+            const ReportCell &cell = document.cellAt(row, col);
+            const bool number = runValues
+                                && (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
+                                    || cell.cellType == kCellTypeStaticNumber);
+            html += number ? QStringLiteral("<td align=\"right\">") : QStringLiteral("<td>");
+            html += cellText(document, row, col, runValues).toHtmlEscaped();
+            html += QStringLiteral("</td>");
+        }
+        html += QStringLiteral("</tr>\n");
+    }
+    html += QStringLiteral("</table>\n</body></html>\n");
+    return html;
+}
+
 bool ReportExporter::exportCsv(const ReportDocument &document, bool runValues, const QString &filePath,
                                QString *error)
 {
-    QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error != 0) {
-            *error = file.errorString();
-        }
-        return false;
-    }
-    QTextStream stream(&file);
-    stream.setCodec("UTF-8");
-    for (int row = 0; row < document.rowCount(); ++row) {
-        QStringList cols;
-        for (int col = 0; col < document.colCount(); ++col) {
-            cols.append(csvEscape(cellText(document.cellAt(row, col), runValues)));
-        }
-        stream << cols.join(QLatin1String(",")) << QLatin1Char('\n');
-    }
-    return true;
+    return writeFile(filePath, toCsv(document, runValues), error);
 }
 
-bool ReportExporter::exportHtml(const ReportDocument &document, bool runValues, const QString &filePath,
-                                QString *error)
+bool ReportExporter::exportHtml(const ReportDocument &document, bool runValues, const QString &title,
+                                const QString &filePath, QString *error)
 {
-    QFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        if (error != 0) {
-            *error = file.errorString();
-        }
-        return false;
-    }
-    QTextStream stream(&file);
-    stream.setCodec("UTF-8");
-    stream << QString::fromUtf8("<html><head><meta charset=\"utf-8\"><title>报表</title></head><body><table border=\"1\">");
-    for (int row = 0; row < document.rowCount(); ++row) {
-        stream << QString::fromUtf8("<tr>");
-        for (int col = 0; col < document.colCount(); ++col) {
-            stream << QString::fromUtf8("<td>") << cellText(document.cellAt(row, col), runValues).toHtmlEscaped()
-                   << QString::fromUtf8("</td>");
-        }
-        stream << QString::fromUtf8("</tr>");
-    }
-    stream << QString::fromUtf8("</table></body></html>");
-    return true;
+    return writeFile(filePath, toHtml(document, runValues, title).toUtf8(), error);
 }
 
-bool ReportExporter::printViaHtmlPreview(const ReportDocument &document, bool runValues, QWidget *parent,
-                                         QString *error)
+bool ReportExporter::exportPdf(const ReportDocument &document, bool runValues, const QString &title,
+                               const QString &filePath, QString *error)
 {
-    QString tempError;
-    const QString path = QString::fromUtf8("/tmp/arp_report_print.html");
-    if (!exportHtml(document, runValues, path, &tempError)) {
-        if (error != 0) {
-            *error = tempError;
+    QFile probe(filePath);
+    if (!probe.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (error != nullptr) {
+            *error = probe.errorString();
         }
         return false;
     }
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        if (error != 0) {
-            *error = file.errorString();
+    probe.close();
+    QPdfWriter writer(filePath);
+    writer.setTitle(title);
+    writer.setCreator(QStringLiteral("arp_report"));
+    writer.setPageLayout(QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait, QMarginsF(15, 15, 15, 15),
+                                     QPageLayout::Millimeter));
+    QTextDocument text;
+    text.setHtml(toHtml(document, runValues, title));
+    text.setPageSize(writer.pageLayout().paintRectPixels(writer.resolution()).size());
+    QPainter painter;
+    if (!painter.begin(&writer)) {
+        if (error != nullptr) {
+            *error = QObject::tr("无法写 PDF：%1").arg(filePath);
         }
         return false;
     }
-    QTextDocument doc;
-    doc.setHtml(QString::fromUtf8(file.readAll()));
-    QMessageBox box(parent);
-    box.setIcon(QMessageBox::Information);
-    box.setWindowTitle(QObject::tr("打印"));
-    box.setText(QObject::tr("HTML 预览已就绪。请对导出文件使用系统打印：\n%1").arg(path));
-    box.setStandardButtons(QMessageBox::Ok);
-    box.setButtonText(QMessageBox::Ok, QObject::tr("确定"));
-    box.exec();
-    Q_UNUSED(doc);
-    return true;
+    /* 按页画：每页平移到该页的内容，裁到页面大小。 */
+    const QSizeF page = text.pageSize();
+    const int pages = text.pageCount();
+    for (int i = 0; i < pages; ++i) {
+        if (i > 0) {
+            writer.newPage();
+        }
+        painter.save();
+        painter.translate(0, -page.height() * i);
+        text.drawContents(&painter, QRectF(0, page.height() * i, page.width(), page.height()));
+        painter.restore();
+    }
+    return painter.end();
 }
 
 } // namespace report

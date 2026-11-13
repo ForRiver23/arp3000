@@ -9,6 +9,8 @@
 
 #include "report_types.h"
 
+#include <QByteArray>
+#include <QDateTime>
 #include <QString>
 #include <QtGlobal>
 
@@ -42,6 +44,22 @@ struct HTDAYSTORE {
     QString SITENAME;       // VARCHAR2(50)，可空
     QString BAYNAME;        // VARCHAR2(50)，可空
     QString EQUIPNAME;      // VARCHAR2(50)，可空
+};
+
+/*
+ * 报表运行结果的存档（WEBREPORT），主键 ID。本模块的用法（按列名推断，待现场确认）：
+ * 每次存档一行，DATE_BEGIN、DATE_END 是报表周期，DATE_OPER 是存档时间，WEBFILE 是运行结果的
+ * HTML（UTF-8），WEBCREATED 为 1 表示文件已生成，ERRCODE 是缺数单元格的个数（0 表示完整）。
+ */
+struct WEBREPORT {
+    qint64 ID = 0;         // NUMBER，不可空，主键
+    qint64 REPORTID = 0;   // NUMBER，可空
+    QDateTime DATE_OPER;   // DATE，可空
+    QDateTime DATE_BEGIN;  // DATE，可空
+    QDateTime DATE_END;    // DATE，可空
+    qint64 ERRCODE = 0;    // NUMBER，可空
+    qint64 WEBCREATED = 0; // NUMBER，可空
+    QByteArray WEBFILE;    // BLOB，可空
 };
 
 } // namespace report

@@ -9,13 +9,17 @@ namespace arp {
 namespace protocol {
 class Iec104Session;
 struct Iec104Apdu;
+struct Iec104Object;
 }  // namespace protocol
 
 namespace front {
 
 class Iec104FrontDriver;
 
-// IEC 60870-5-104 主站端口。链路建立后发站总召唤；收到的遥信、遥测和带时标的遥信变位写实时库。
+// IEC 60870-5-104 主站端口。链路建立后、以及子站报初始化结束（M_EI_NA_1）后发站总召唤；
+// 收到的 ASDU 按 VSQ 逐个信息体写实时库：单点、双点（带不带时标）写遥信，
+// 带时标的同时进 SOE 队列；
+// 归一化、标度化、短浮点、步位置（带不带时标）写遥测。累计量与位串没有实时库出口，暂不写。
 // 遥控按选择-执行（SBO）下发：选择为 S/E=1，激活（COT 6）；执行为 S/E=0；撤销为 S/E=0、COT 8。
 // 选择在 controlTimeoutMs 内有效，超时后执行被拒绝，选择清除。等待确认超过同样的时间判超时。
 class Iec104PortChannel : public PortChannel {
@@ -34,6 +38,7 @@ protected:
 private slots:
     void onApdu(const arp::protocol::Iec104Apdu& apdu);
     void onControlTimer();
+    void onPeriodTimer();
 
 private:
     // 已发出、等待确认的遥控。
@@ -70,14 +75,22 @@ private:
                      quint8 cot, bool select);
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);
-    void writeDigitalApdu(const protocol::Iec104Apdu& apdu, qint64 timeMs);
-    void writeAnalogApdu(const protocol::Iec104Apdu& apdu, qint64 timeMs);
+    void writeObject(int typeId, const protocol::Iec104Object& object, qint64 nowMs);
+    void writeDigital(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
+    void writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
 
     protocol::Iec104Session* m_iec104;
     Iec104FrontDriver* m_iecDriver;
+    void sendPeriodic(qint64 nowMs, bool firstAfterLinkUp);
+
     PendingControl m_pending;
     Selection m_selection;
     QTimer m_controlTimer;
+    // 周期总召、电能召唤、对时（GIPERIOD、CIPERIOD、CSPERIOD）的下一次时间，0 表示不发。
+    QTimer m_periodTimer;
+    qint64 m_nextGiMs;
+    qint64 m_nextCiMs;
+    qint64 m_nextCsMs;
 };
 
 }  // namespace front

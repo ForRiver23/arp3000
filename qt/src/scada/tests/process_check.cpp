@@ -6,6 +6,8 @@
 //   2. 遥控选择、执行经运行库下发（popControlDown），前置回执成功后写 HTOPERATIONLOG；
 //   3. HTLOCALID 序号递增且与事件表的最大序号一致；
 //   4. 库断开（本进程持有 EXCLUSIVE 锁）时事件留在内存缓冲，恢复后补写，序号连续，不丢。
+//   5. 遥脉：前置 writeYm 写累计量，scada 取空遥脉队列，断面是最后一条。
+//   6. 设点：超出范围的不下发；选择、执行原样下发 CONTROLTYPE、SETTINGVALUE，回执后 HTOPERATIONLOG 记值。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -40,6 +42,7 @@ using arp::rtdb::AnalogValue;
 using arp::rtdb::CommandValue;
 using arp::rtdb::ControlResult;
 using arp::rtdb::DigitalValue;
+using arp::rtdb::PowerValue;
 using arp::rtdb::RtdbMng;
 using arp::rtdb::SoeValue;
 using arp::rtdb::WriteStatus;
@@ -50,6 +53,7 @@ const char kProgramVersion[] = "2.01beta";
 const int kBudgetMs = 60000;
 const int kStartTimeoutMs = 20000;
 const int kWaitMs = 15000;
+const qint64 kSetpointId = 900;
 
 int g_failed = 0;
 QElapsedTimer g_clock;
@@ -283,6 +287,41 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
                "operation table grew");
 }
 
+// 设点：RTCONTROL 里 CONTROLTYPE=6（短浮点设点）的一行。超出范围的选择不下发；
+// 选择、执行原样下发 CONTROLTYPE 与 SETTINGVALUE，前置回执后 HTOPERATIONLOG 记下设定值。
+void scenarioSetpoint(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
+{
+    const double value = 12.75;
+    expectStatus(front.writeCommand(CommandValue{ctrlId, 6, 1, 1e39, 1}), kOk,
+                 "front: out-of-range setpoint select queued");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                       QStringLiteral("CTRLSIGID = %1").arg(ctrlId))
+               >= 1;
+    }, kWaitMs), "out-of-range setpoint logged");
+    expectEq(front.controlDownCount(), 0, "out-of-range setpoint is not sent down");
+    expectStatus(front.writeCommand(CommandValue{ctrlId, 6, 1, value, 1}), kOk,
+                 "front: setpoint select queued");
+    expectStatus(front.writeCommand(CommandValue{ctrlId, 6, 1, value, 2}), kOk,
+                 "front: setpoint execute queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 2; }, kWaitMs),
+               "downlink holds setpoint select and execute");
+    CommandValue down{0, 0, 0, 0.0, 0};
+    for (int step = 1; step <= 2; ++step) {
+        expectTrue(front.popControlDown(&down), "front pops setpoint step");
+        expectEq(down.controlStep, step, "setpoint downlink step");
+        expectEq(down.CONTROLTYPE, 6, "setpoint downlink keeps CONTROLTYPE");
+        expectTrue(down.SETTINGVALUE == value, "setpoint downlink keeps SETTINGVALUE");
+    }
+    expectStatus(front.writeControlResult(ControlResult{ctrlId, 2, 0, 1700000030000LL}), kOk,
+                 "front: setpoint result queued");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                       QStringLiteral("CTRLSIGID = %1 AND OPERVALUE = 12.75").arg(ctrlId))
+               >= 3;
+    }, kWaitMs), "setpoint select, execute and result logged with the value");
+}
+
 // 第 3 项：序号连续，HTLOCALID 与各表最大序号一致。
 void scenarioSequences(arp::db::Database *verifier)
 {
@@ -403,6 +442,37 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
 }
 
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
+// 遥脉：前置 writeYm 写 300 条累计量（多于缺省 256 的队列深度），scada 取空遥脉队列，
+// 前置才能一直写进去；断面是最后一条，队列最后为空。
+void scenarioPower(RtdbMng &front)
+{
+    const int total = 300;
+    int written = 0;
+    QElapsedTimer clock;
+    clock.start();
+    while (written < total && clock.elapsed() < kWaitMs) {
+        PowerValue power;
+        power.YMSIGNALID = 7;
+        power.REALVALUE = 1000.0 + written;
+        power.STATUS = 0;
+        power.CURRENTTIMETAG = 1700000100000LL + written;
+        const WriteStatus status = front.writeYm(power);
+        if (status == kOk) {
+            written += 1;
+        } else if (status == arp::rtdb::kQueueFull) {
+            QThread::msleep(5);
+        } else {
+            break;
+        }
+    }
+    expectEq(written, total, "front wrote every counter while scada drained the queue");
+    expectTrue(waitUntil([&]() { return front.ymCount() == 0; }, kWaitMs),
+               "scada drained the counter queue");
+    PowerValue image;
+    expectTrue(front.readPower(7, &image) && image.REALVALUE == 1000.0 + total - 1,
+               "counter image holds the last value");
+}
+
 void scenarioSpool(RtdbMng &front, arp::db::Database *verifier, QProcess *scada, const Paths &paths,
                    const QString &iniPath, const QString &instance, const QString &spoolPath,
                    qint64 yxId)
@@ -543,6 +613,16 @@ int main(int argc, char *argv[])
                               "ALARMTOPDEATH = 1 WHERE YCSIGNALID = (SELECT MIN(YCSIGNALID) FROM RTANALOG)"),
                           &error),
                "test enables one analog limit in the temporary database");
+    // 设点用的遥控行：短浮点设点（control_type::SetpointFloat = 6），只在本临时库里加。
+    expectTrue(setup.exec(QStringLiteral(
+                              "INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, "
+                              "EQUIPID, NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, "
+                              "STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, CLOSESEQINNODE, "
+                              "TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP) VALUES "
+                              "(%1, 'setpoint', 1, 1, 1, 1, 1, 1, 3, 0, 0, 6, 0, 0, 0, 0, 0, 0)")
+                              .arg(kSetpointId),
+                          &error),
+               "test adds a setpoint control row in the temporary database");
 
     // 从夹具取一个遥信点、一个带限值的遥测点、一个遥控点。
     QList<QStringList> digital;
@@ -625,7 +705,13 @@ int main(int argc, char *argv[])
         scenarioControl(front, &verifier, ctrlId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
+        scenarioSetpoint(front, &verifier, kSetpointId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
         scenarioSequences(&verifier);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioPower(front);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioOutage(front, &verifier, yxId, iniPath);

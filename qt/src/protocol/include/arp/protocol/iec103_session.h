@@ -127,6 +127,8 @@ private:
     void noteResponse(const Iec103Frame& frame);
     void decodeAsdu(Iec103Frame* frame) const;
     static void fillControl(Iec103Frame* frame);
+    // 从收缓冲的 pos 处解一帧，返回用掉的字节数；0 表示是一帧的前半截，等后续字节。
+    int parseFrameAt(int pos);
 
     quint8 m_linkAddress;
     quint8 m_commonAddress;
@@ -134,6 +136,7 @@ private:
     bool m_commonAddressSet;
     bool m_fcb;
     QVector<Iec103Frame> m_frames;
+    int m_frameHead;  // takeFrame 已取到的位置，不逐个从队首删除
     QByteArray m_rx;
 };
 

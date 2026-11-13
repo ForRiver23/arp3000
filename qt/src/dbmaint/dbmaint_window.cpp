@@ -531,7 +531,8 @@ void DbMaintWindow::start()
             m_pages->upgradePage.dbTime->setDateTime(dbTime);
         }
         m_pages->upgradePage.modifyResult->setText(fields.value(10));
-        m_pages->upgradePage.dbId->setText(hasDb ? tr("编号 %1").arg(fields.value(7)) : tr("没有改库版本行"));
+        m_pages->upgradePage.dbId->setText(hasDb ? tr("编号 %1").arg(fields.value(7))
+                                                 : tr("没有改库版本记录"));
         m_pages->cleanupPage.sysId = fields.value(1);
         if (!fields.value(5).isEmpty()) {
             m_pages->cleanupPage.years->setText(fields.value(5));
@@ -548,7 +549,7 @@ void DbMaintWindow::start()
                 if (canDelete == QLatin1String("1")) {
                     m_pages->cleanupPage.cutoff->setText(tr("早于 %1 的记录可以清理").arg(cutoff));
                 } else {
-                    m_pages->cleanupPage.cutoff->setText(tr("当前不会按年限删除"));
+                    m_pages->cleanupPage.cutoff->setText(tr("当前不按年限删除"));
                 }
                 QVector<CleanupModel::Row> rows;
                 const int count = titles.size();
@@ -594,8 +595,8 @@ void DbMaintWindow::showResult(QLabel *label, bool ok, const QString &text)
         return;
     }
     label->setText(text);
-    const bool warning = text.contains(tr("回调桩")) || text.contains(tr("不会删除")) || text.contains(tr("未配置"))
-        || text.contains(tr("已取消"));
+    const bool warning = text.contains(tr("暂不可用")) || text.contains(tr("不会删除")) ||
+                         text.contains(tr("未配置")) || text.contains(tr("已取消"));
     if (!ok && !warning) {
         ui::StatusColors::apply(label, ui::StatusTone::Alarm);
     } else if (warning) {
@@ -807,7 +808,7 @@ void DbMaintWindow::buildUi()
 
     QHBoxLayout *sessionRow = new QHBoxLayout();
     DbMaintStyle::polish(sessionRow);
-    m_pages->useMemory = makeButton(tr("内存会话"), false, root);
+    m_pages->useMemory = makeButton(tr("示例数据"), false, root);
     m_pages->iniPath = new QLineEdit(root);
     m_pages->iniPath->setPlaceholderText(tr("连接配置文件，口令不写在文件里"));
     m_pages->iniPath->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -823,7 +824,7 @@ void DbMaintWindow::buildUi()
     sessionRow->addWidget(m_pages->toggleNav);
     sessionRow->addWidget(m_pages->cancel);
     rootLayout->addLayout(sessionRow);
-    m_pages->sessionStatus = makeHint(tr("当前使用内存会话。口令只读取环境变量 ARP_DB_PASSWORD。"), root);
+    m_pages->sessionStatus = makeHint(tr("当前使用示例数据，不写库。"), root);
     rootLayout->addWidget(m_pages->sessionStatus);
 
     m_pages->splitter = new QSplitter(Qt::Horizontal, root);
@@ -871,7 +872,7 @@ void DbMaintWindow::buildUi()
     shell->setWidget(root);
     setCentralWidget(shell);
 
-    const QString fileHint = tr("文件第一行是库列名，表格里显示中文。不会新建导入或导出任务表。这不是外部工程的 ICD 或点表向导。");
+    const QString fileHint = tr("文件第一行是列名，表格里显示中文名称。");
 
     IoPage *ioPages[2] = {&m_pages->importPage, &m_pages->exportPage};
     const QString ioTitles[2] = {tr("配置库导入"), tr("配置库导出")};
@@ -882,7 +883,7 @@ void DbMaintWindow::buildUi()
         DbMaintStyle::polish(layout);
         layout->addWidget(makeTitle(ioTitles[pageIndex], page.root));
         layout->addWidget(makeHint(fileHint, page.root));
-        page.mode = makeHint(tr("等待回调"), page.root);
+        page.mode = makeHint(tr("暂不可用"), page.root);
         layout->addWidget(page.mode);
         QHBoxLayout *fileRow = new QHBoxLayout();
         DbMaintStyle::polish(fileRow);
@@ -950,9 +951,9 @@ void DbMaintWindow::buildUi()
         if (m_busy) {
             return;
         }
-        if (!confirmAction(tr("确认导入"),
-                           tr("按当前文件写入已有配置表，不会新建表。预览行数是 %1。")
-                               .arg(m_pages->importPage.total))) {
+        if (!confirmAction(
+                tr("确认导入"),
+                tr("按当前文件写入已有配置。预览行数是 %1。").arg(m_pages->importPage.total))) {
             return;
         }
         setBusy(true, 0);
@@ -981,9 +982,8 @@ void DbMaintWindow::buildUi()
     QVBoxLayout *upgradeLayout = new QVBoxLayout(upgrade.root);
     DbMaintStyle::polish(upgradeLayout);
     upgradeLayout->addWidget(makeTitle(tr("版本升级"), upgrade.root));
-    upgradeLayout->addWidget(makeHint(
-        tr("只改 SYSINFOTABLE 的配置版本、更新时间，以及 DBMODIFYVERSION 里已有的改库版本列。不新建版本表，也不改版本号列。"),
-        upgrade.root));
+    upgradeLayout->addWidget(
+        makeHint(tr("只更新配置版本和更新时间，以及改库版本。"), upgrade.root));
     QFormLayout *cfgForm = new QFormLayout();
     DbMaintStyle::polish(cfgForm);
     cfgForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
@@ -1045,7 +1045,7 @@ void DbMaintWindow::buildUi()
             showResult(m_pages->upgradePage.result, false, tr("没有可写回的系统信息"));
             return;
         }
-        if (!confirmAction(tr("确认写回配置版本"), tr("只更新配置版本和更新时间，不新建版本表。"))) {
+        if (!confirmAction(tr("确认写回配置版本"), tr("只更新配置版本和更新时间。"))) {
             return;
         }
         setBusy(true, 2);
@@ -1062,7 +1062,7 @@ void DbMaintWindow::buildUi()
             showResult(m_pages->upgradePage.result, false, tr("没有可写回的改库版本"));
             return;
         }
-        if (!confirmAction(tr("确认写回改库版本"), tr("只更新改库版本表已有列，不新建表。"))) {
+        if (!confirmAction(tr("确认写回改库版本"), tr("只更新改库版本。"))) {
             return;
         }
         setBusy(true, 2);
@@ -1081,7 +1081,7 @@ void DbMaintWindow::buildUi()
     backupLayout->addWidget(makeHint(
         tr("没有应用级备份表，也没有恢复日志表。下面只读已有的数据泵作业，备份和恢复按钮只走回调，不往作业表里写。"),
         backup.root));
-    backup.mode = makeHint(tr("等待回调"), backup.root);
+    backup.mode = makeHint(tr("暂不可用"), backup.root);
     backupLayout->addWidget(backup.mode);
     backup.model = new GridModel(backup.root);
     backup.view = new QTableView(backup.root);
@@ -1122,7 +1122,7 @@ void DbMaintWindow::buildUi()
         if (m_busy) {
             return;
         }
-        if (!confirmAction(tr("确认备份"), tr("将调用备份回调。没有应用级备份表时，默认不会写库。"))) {
+        if (!confirmAction(tr("确认备份"), tr("备份暂不可用，确认后不写库。"))) {
             return;
         }
         setBusy(true, 3);
@@ -1132,7 +1132,7 @@ void DbMaintWindow::buildUi()
         if (m_busy) {
             return;
         }
-        if (!confirmAction(tr("确认恢复"), tr("将调用恢复回调。没有恢复日志表时，默认不会写库。"))) {
+        if (!confirmAction(tr("确认恢复"), tr("恢复暂不可用，确认后不写库。"))) {
             return;
         }
         setBusy(true, 3);
@@ -1189,7 +1189,8 @@ void DbMaintWindow::buildUi()
             showResult(m_pages->cleanupPage.result, false, tr("没有可写回的系统信息，请先打开版本页读取"));
             return;
         }
-        if (!confirmAction(tr("确认写回保存年限"), tr("只更新历史数据保存年数，不新建表。写回后需要重新预览。"))) {
+        if (!confirmAction(tr("确认写回保存年限"),
+                           tr("只更新历史数据保存年数。写回后需要重新预览。"))) {
             return;
         }
         setBusy(true, 4);
@@ -1217,9 +1218,9 @@ void DbMaintWindow::buildUi()
     QVBoxLayout *historyLayout = new QVBoxLayout(history.root);
     DbMaintStyle::polish(historyLayout);
     historyLayout->addWidget(makeTitle(tr("历史记录"), history.root));
-    historyLayout->addWidget(makeHint(
-        tr("只读已有历史表，包括修改、登录、操作、退出、日存储、挂牌和变位。不新建履历表。在线改库记录只查看，不按年限删除。"),
-        history.root));
+    historyLayout->addWidget(makeHint(tr("只查看历史记录：修改、登录、操作、退出、日存储、挂牌和变"
+                                         "位。在线改库记录只查看，不按年限删除。"),
+                                      history.root));
     QHBoxLayout *historyRow = new QHBoxLayout();
     DbMaintStyle::polish(historyRow);
     history.table = new QComboBox(history.root);
