@@ -104,6 +104,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_EXTENSIONS OFF
     )
     add_test(NAME standby_sync COMMAND arp_standby_sync_check)
-    set_tests_properties(standby_sync PROPERTIES TIMEOUT 180)
+    # 并行跑时与别的自检争用网络资源，同步完全收不到（自检隔离缺陷，见 docs/handoff/perf.md），修好前串行跑。
+    set_tests_properties(standby_sync PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
     set_tests_properties(standby_pair PROPERTIES TIMEOUT 120)
 endif()
