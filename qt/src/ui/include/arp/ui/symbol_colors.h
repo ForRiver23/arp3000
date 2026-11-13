@@ -20,6 +20,10 @@ public:
     static QColor closed();
     static QColor open();
     static QColor indeterminate();
+    // 通讯中断提示的底块（白色），开关和状态信号画在它上面（docs/ui/sld-style.md 第 4 节）。
+    static QColor interruptedBlock();
+    // 画面上「定位」框出图元的框（白色，围在白底块外一圈）。
+    static QColor locateFrame();
 
     // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。
     static bool hasVoltage(double kv);

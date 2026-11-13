@@ -41,11 +41,11 @@ Credibility worse(Credibility a, Credibility b)
 SldRefresher::SldRefresher(QObject *parent)
     : QObject(parent),
       m_source(nullptr),
+      m_interruptedPoints(0),
       m_periodMs(kDefaultPeriodMs),
       m_flashPhase(false),
       m_connected(true),
-      m_lastNowMs(0)
-{
+      m_lastNowMs(0) {
     m_cycleTimer.setInterval(m_periodMs);
     connect(&m_cycleTimer, SIGNAL(timeout()), this, SLOT(onCycle()));
     m_flashTimer.setInterval(kFlashPeriodMs);
@@ -158,6 +158,7 @@ void SldRefresher::refreshAt(qint64 nowMs)
         emit connectionChanged(connected);
     }
     readPoints(connected);
+    QStringList interrupted;
     for (int i = 0; i < m_bindings.size(); ++i) {
         const ElementBinding &binding = m_bindings.at(i);
         if (binding.kind == RuntimeKind::Unbound) {
@@ -165,12 +166,48 @@ void SldRefresher::refreshAt(qint64 nowMs)
         }
         const DisplayState state = decideOne(binding, connected, nowMs);
         const QString key = binding.elementId;
+        if (state.interrupted && !interrupted.contains(key)) {
+            interrupted.append(key);
+        }
         if (!m_last.contains(key) || m_last.value(key) != state) {
             m_last.insert(key, state);
             emit stateChanged(state);
         }
     }
+    const int points = countInterruptedPoints(connected, nowMs);
+    if (points != m_interruptedPoints || interrupted != m_interruptedElements) {
+        m_interruptedPoints = points;
+        m_interruptedElements = interrupted;
+        emit interruptionChanged(points, interrupted);
+    }
 }
+
+/* 绑定表里的点（遥信按点号、遥测按点号去重）有几个可信度不正常。 */
+int SldRefresher::countInterruptedPoints(bool connected, qint64 nowMs) const {
+    int count = 0;
+    for (int i = 0; i < m_digitalIds.size(); ++i) {
+        arp::realtime::LivePoint point;
+        bool present = false;
+        digitalPoint(m_digitalIds.at(i), &point, &present);
+        if (credibilityOf(connected, present, point.status, point.timeTag, nowMs, m_periodMs) !=
+            Credibility::Normal) {
+            ++count;
+        }
+    }
+    for (int i = 0; i < m_analogIds.size(); ++i) {
+        const bool present = m_analogFound.value(m_analogIds.at(i), false);
+        const arp::realtime::LivePoint point = m_analog.value(m_analogIds.at(i));
+        if (credibilityOf(connected, present, point.status, point.timeTag, nowMs, m_periodMs) !=
+            Credibility::Normal) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int SldRefresher::interruptedPointCount() const { return m_interruptedPoints; }
+
+QStringList SldRefresher::interruptedElements() const { return m_interruptedElements; }
 
 bool SldRefresher::confirmChange(const QString &elementId, const QString &person)
 {
@@ -277,6 +314,7 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         bool unacked = closed.unacked;
         SwitchReading reading;
         reading.doublePoint = binding.doublePoint;
+        reading.present = closedPresent;
         reading.closedBit = closedPresent && closed.value > 0.5;
         reading.openBit = !reading.closedBit;
         if (binding.doublePoint) {
@@ -286,6 +324,7 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
             credibility = worse(credibility, credibilityOf(connected, openPresent, open.status,
                                                            open.timeTag, nowMs, m_periodMs));
             reading.openBit = openPresent && open.value > 0.5;
+            reading.present = closedPresent && openPresent;
             unacked = unacked || open.unacked;
         }
         arp::realtime::LivePoint tag;
@@ -335,7 +374,7 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         const TelemetryDisplay display = decideTelemetry(reading);
         state.credibility = reading.credibility;
         state.text = display.text;
-        state.grey = display.grey;
+        state.interrupted = display.interrupted;
         state.overLimit = display.overLimit;
         state.blink = display.flash;
     }

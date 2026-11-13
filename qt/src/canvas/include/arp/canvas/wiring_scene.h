@@ -143,6 +143,7 @@ public:
     void setRuntime(bool runtime);
     void setDisplayState(const DisplayState &state);
     bool hasDisplayState() const { return hasDisplay_; }
+    const DisplayState &displayState() const { return display_; }
     bool isBlinking() const { return hasDisplay_ && display_.blink; }
     void setFlashPhase(bool on);
 

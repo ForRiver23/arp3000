@@ -26,23 +26,21 @@ QString formatValue(double value, int decimals, AnalogTextFormat format) {
 DisplayState::DisplayState()
     : position(SwitchPosition::Unknown),
       credibility(Credibility::Normal),
-      grey(false),
+      interrupted(false),
       blink(false),
       unconfirmed(false),
       visible(true),
       lampOn(false),
       tagged(false),
       overLimit(false),
-      morphFileId(0)
-{
-}
+      morphFileId(0) {}
 
 bool DisplayState::operator==(const DisplayState &other) const
 {
     return elementId == other.elementId && position == other.position &&
-           credibility == other.credibility && grey == other.grey && blink == other.blink &&
-           unconfirmed == other.unconfirmed && visible == other.visible && lampOn == other.lampOn &&
-           tagged == other.tagged && overLimit == other.overLimit &&
+           credibility == other.credibility && interrupted == other.interrupted &&
+           blink == other.blink && unconfirmed == other.unconfirmed && visible == other.visible &&
+           lampOn == other.lampOn && tagged == other.tagged && overLimit == other.overLimit &&
            morphFileId == other.morphFileId && fillColor == other.fillColor &&
            strokeColor == other.strokeColor && text == other.text;
 }
@@ -53,11 +51,7 @@ bool DisplayState::operator!=(const DisplayState &other) const
 }
 
 SwitchReading::SwitchReading()
-    : doublePoint(false),
-      closedBit(false),
-      openBit(false)
-{
-}
+    : doublePoint(false), closedBit(false), openBit(false), present(true) {}
 
 TelemetryReading::TelemetryReading()
     : hasValue(false),
@@ -72,12 +66,7 @@ TelemetryReading::TelemetryReading()
 {
 }
 
-TelemetryDisplay::TelemetryDisplay()
-    : grey(false),
-      overLimit(false),
-      flash(false)
-{
-}
+TelemetryDisplay::TelemetryDisplay() : interrupted(false), overLimit(false), flash(false) {}
 
 Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 timeTag,
                           qint64 nowMs, int periodMs)
@@ -105,11 +94,18 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
     state.tagged = tagged;
     state.morphFileId = effect.morphFileId;
     if (credibility != Credibility::Normal) {
-        /* 第 3 节第 1 条：断链、品质无效、过期 → 灰色，不闪。策略不能覆盖。 */
-        state.grey = true;
-        state.position = SwitchPosition::Unknown;
+        /* 第 3 节第 1 条：断链、品质无效、过期 →
+         * 通讯中断提示：白底块上画最后的位置（没有值时不画位置）， 不闪。策略不能覆盖。 */
+        state.interrupted = true;
         state.visible = true;
         state.morphFileId = 0;
+        if (!reading.present) {
+            state.position = SwitchPosition::Unknown;
+        } else if (reading.doublePoint && reading.closedBit == reading.openBit) {
+            state.position = SwitchPosition::Indeterminate;
+        } else {
+            state.position = reading.closedBit ? SwitchPosition::Closed : SwitchPosition::Open;
+        }
         return state;
     }
     state.visible = effect.visible;
@@ -133,48 +129,47 @@ DisplayState decideIndicator(const QString &elementId, Credibility credibility, 
     DisplayState state;
     state.elementId = elementId;
     state.credibility = credibility;
-    if (credibility != Credibility::Normal) {
-        /* 第 4 节：断链、品质无效、过期优先于策略，显示灰色。 */
-        state.grey = true;
+    const bool known = value == 0 || value == 1 || value == 2;
+    if (credibility != Credibility::Normal || !known) {
+        /* 第 4 节：断链、品质无效、过期，或取值不是 0、1、2（按品质无效）→
+         * 通讯中断提示，优先于策略：
+         * 白底块上按最后的值画灯的亮灭和换的图符，不闪、不用策略的底色和图形颜色。 */
+        state.interrupted = true;
         state.visible = true;
+        if (known && value < states.size()) {
+            state.lampOn = states.at(value).lampOn;
+            state.morphFileId = states.at(value).morphFileId;
+        }
         return state;
     }
-    int index = 3;
-    if (value == 0 || value == 1 || value == 2) {
-        index = value;
-    }
-    if (index >= states.size()) {
+    if (value >= states.size()) {
         return state;
     }
-    const DecisionStateEffect &effect = states.at(index);
+    const DecisionStateEffect &effect = states.at(value);
     state.visible = effect.visible;
     state.fillColor = effect.fillColor;
     state.strokeColor = effect.strokeColor;
     state.blink = effect.blink;
     state.lampOn = effect.lampOn;
     state.morphFileId = effect.morphFileId;
-    if (index == 3) {
-        state.grey = true;
-    }
     return state;
 }
 
 TelemetryDisplay decideTelemetry(const TelemetryReading &reading)
 {
     TelemetryDisplay display;
-    const bool nonNormal = reading.credibility != Credibility::Normal;
+    if (reading.credibility != Credibility::Normal) {
+        /* 第 5 节：品质无效、过期、断链显示 ***，不再显示最后一次的值。 */
+        display.text = QStringLiteral("***");
+        display.interrupted = true;
+        return display;
+    }
     if (!reading.hasValue) {
         /* 第 5 节：无数据显示「--」。 */
         display.text = QStringLiteral("--");
-        display.grey = nonNormal;
         return display;
     }
     display.text = formatValue(reading.value, reading.decimals, reading.textFormat);
-    if (nonNormal) {
-        /* 第 5 节：品质无效、过期、断链显示最后一次的值，灰色。 */
-        display.grey = true;
-        return display;
-    }
     bool overTop = reading.overTop;
     bool overBottom = reading.overBottom;
     if (reading.breakLimitKnown) {

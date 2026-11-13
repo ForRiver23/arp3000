@@ -14,7 +14,9 @@ namespace canvas {
 /* RTDIGITAL.POINTTYPE 中表示双点遥信的取值。待用户确认，确认前只在这里定义，别处不写魔数。 */
 const qint64 kDoublePointType = 2;
 
-/* 可信度。优先级：断链 > 品质无效 > 过期 > 正常。非正常一律显示灰色且不闪。 */
+/* 可信度。优先级：断链 > 品质无效 > 过期 >
+ * 正常。非正常一律按通讯中断提示（开关和状态信号画在白底块上、 数值量显示
+ * ***），不闪（docs/ui/sld-runtime.md 第 3～5 节，用户 2026-11-13 要求）。 */
 enum class Credibility {
     Normal,
     Invalid,
@@ -37,7 +39,8 @@ struct DisplayState {
     QString elementId;
     SwitchPosition position;
     Credibility credibility;
-    bool grey;
+    /* 通讯中断（断链、品质无效、过期）：开关和状态信号在白底块上画最后的位置，数值量显示 ***。 */
+    bool interrupted;
     bool blink;
     /* 变位未确认：位置是合或分，且断面的未确认标志为真。单击确认时用它判断是否提示。 */
     bool unconfirmed;
@@ -55,13 +58,16 @@ struct DisplayState {
     bool operator!=(const DisplayState &other) const;
 };
 
-/* 开关的遥信读数：单点时 closedBit 即合位，openBit 为 !closedBit；双点时两位分别来自合位点与分位点。 */
+/* 开关的遥信读数：单点时 closedBit 即合位，openBit 为
+ * !closedBit；双点时两位分别来自合位点与分位点。 present
+ * 为假表示实时库里没有这个点（连最后的值也没有）。 */
 struct SwitchReading {
     SwitchReading();
 
     bool doublePoint;
     bool closedBit;
     bool openBit;
+    bool present;
 };
 
 /* 遥测读数与显示结果。越限优先用断面的 BREAKLIMIT（breakLimitKnown 为真时），
@@ -86,7 +92,7 @@ struct TelemetryDisplay {
     TelemetryDisplay();
 
     QString text;
-    bool grey;
+    bool interrupted;
     bool overLimit;
     bool flash;
 };
@@ -101,7 +107,8 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
                           const SwitchReading &reading, bool unconfirmedChange,
                           bool tagged, const DecisionStateEffect &effect);
 
-/* 非开关类（sld-runtime 第 4 节）。value 为 0、1、2（不定），其它值按品质无效处理。states 为版本 2 的四个状态。 */
+/* 非开关类（sld-runtime 第 4 节）。value 为 0、1、2（不定），其它值按品质无效处理（通讯中断提示）；
+ * 读不到点时传 -1。states 为版本 2 的四个状态。 */
 DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
                              const QList<DecisionStateEffect> &states);
 
