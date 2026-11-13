@@ -337,7 +337,7 @@ RealtimeWindow::RealtimeWindow(QWidget *parent)
         kind->setChecked(i == 0);
         kind->setEnabled(i == 0);
         if (i != 0) {
-            kind->setToolTip(tr("保护信息和系统表还没有接入实时数据窗口"));
+            kind->setToolTip(tr("保护信息和系统信息暂不在此窗口显示"));
         }
         kinds->addAction(kind);
     }
@@ -357,7 +357,7 @@ RealtimeWindow::RealtimeWindow(QWidget *parent)
     });
 
     // 状态栏：左边是实时库来源，右边是日期、时间和星期。
-    QLabel *source = new QLabel(tr("实时库：内存样例数据"), this);
+    QLabel *source = new QLabel(tr("数据来源：示例数据"), this);
     source->setObjectName(QStringLiteral("realtimeSource"));
     QLabel *clock = new QLabel(this);
     clock->setObjectName(QStringLiteral("realtimeClock"));

@@ -43,20 +43,11 @@ const TableSpec *configTable(const QString &table, QString *errorMessage)
 
 } // namespace
 
-QString SchemaGapHooks::importModeLabel() const
-{
-    return trLine("回调桩：没有导入任务表，确认后不写库");
-}
+QString SchemaGapHooks::importModeLabel() const { return trLine("导入暂不可用，确认后不写库"); }
 
-QString SchemaGapHooks::exportModeLabel() const
-{
-    return trLine("回调桩：没有导出任务表，确认后不写文件");
-}
+QString SchemaGapHooks::exportModeLabel() const { return trLine("导出暂不可用，确认后不写文件"); }
 
-QString SchemaGapHooks::backupModeLabel() const
-{
-    return trLine("回调桩：没有应用级备份表，也不写恢复日志");
-}
+QString SchemaGapHooks::backupModeLabel() const { return trLine("备份暂不可用，不写库"); }
 
 bool SchemaGapHooks::importRows(Session *session,
                                 const QString &table,
@@ -71,7 +62,7 @@ bool SchemaGapHooks::importRows(Session *session,
     Q_UNUSED(columns);
     Q_UNUSED(rows);
     Q_UNUSED(errorMessage);
-    const QString text = trLine("没有导入任务表，回调桩未写库");
+    const QString text = trLine("导入暂不可用，未写库");
     reportDone(progress, text);
     setSummary(summary, text);
     return true;
@@ -88,7 +79,7 @@ bool SchemaGapHooks::exportTable(Session *session,
     Q_UNUSED(table);
     Q_UNUSED(filePath);
     Q_UNUSED(errorMessage);
-    const QString text = trLine("没有导出任务表，回调桩未写文件");
+    const QString text = trLine("导出暂不可用，未写文件");
     reportDone(progress, text);
     setSummary(summary, text);
     return true;
@@ -103,7 +94,7 @@ bool SchemaGapHooks::backup(Session *session,
     Q_UNUSED(session);
     Q_UNUSED(note);
     Q_UNUSED(errorMessage);
-    const QString text = trLine("没有应用级备份表，回调桩未写库");
+    const QString text = trLine("备份暂不可用，未写库");
     reportDone(progress, text);
     setSummary(summary, text);
     return true;
@@ -118,7 +109,7 @@ bool SchemaGapHooks::restore(Session *session,
     Q_UNUSED(session);
     Q_UNUSED(note);
     Q_UNUSED(errorMessage);
-    const QString text = trLine("没有恢复日志表，回调桩未写库");
+    const QString text = trLine("恢复暂不可用，未写库");
     reportDone(progress, text);
     setSummary(summary, text);
     return true;

@@ -121,10 +121,9 @@ void ChartBindPanel::refreshUi()
         dataService_.loadStatisticPreview(element.chart, &series, &error);
     }
     if (!series.values.isEmpty()) {
-        previewLabel_->setText(
-            tr("预览：%1 个点%2")
-                .arg(series.values.size())
-                .arg(series.placeholder ? tr("（占位）") : QString()));
+        previewLabel_->setText(tr("预览：%1 个点%2")
+                                   .arg(series.values.size())
+                                   .arg(series.placeholder ? tr("（示例数据）") : QString()));
     }
 }
 

@@ -902,7 +902,7 @@ void QuickEditWindow::buildUi() {
     sigCombo_->addItem(tr("遥信"), draw::SigYx);
     sigCombo_->addItem(tr("遥控"), draw::SigYk);
     sigCombo_->addItem(tr("遥调"), draw::SigYs);
-    sigCombo_->setToolTip(tr("遥调写入已有点表 ARPSET（遥设）"));
+    sigCombo_->setToolTip(tr("遥调写入已有点表（遥设）"));
 
     QGroupBox* pictureBox = new QGroupBox(tr("画面"), central);
     QFormLayout* pictureForm = new QFormLayout(pictureBox);
@@ -1284,7 +1284,7 @@ void QuickEditWindow::refreshChoiceTips() {
     if (!sigCombo_) {
         return;
     }
-    const QString hint = tr("遥调写入已有点表 ARPSET（遥设）");
+    const QString hint = tr("遥调写入已有点表（遥设）");
     const QString current = sigCombo_->currentText();
     sigCombo_->setToolTip(current.isEmpty() ? hint : current + QString("\n") + hint);
 }

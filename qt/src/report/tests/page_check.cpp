@@ -185,8 +185,9 @@ void runChecks(ReportPage *page, arp::db::Database *db)
            QStringLiteral("另存为得到第二张报表"));
 
     expect(model->setData(model->index(0, 2), QString(60, QChar(0x5b57))), QStringLiteral("写一段 60 字的表头"));
-    expect(!page->saveReport(&error) && error.contains(QStringLiteral("COMMENT1")) && page->isModified(),
-           QStringLiteral("超长内容拒绝保存，仍是未保存"));
+    expect(
+        !page->saveReport(&error) && error.contains(QStringLiteral("超过")) && page->isModified(),
+        QStringLiteral("超长内容拒绝保存，仍是未保存"));
     expect(page->deleteReport(&error), QStringLiteral("删除：") + error);
     expect(page->reportList().size() == 1 && page->reportList().first().REPORTID == 1,
            QStringLiteral("删除后清单只剩第一张"));

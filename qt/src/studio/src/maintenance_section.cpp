@@ -95,9 +95,7 @@ public:
         other->bodyLayout()->addLayout(buttons);
         other->bodyLayout()->addWidget(m_result);
         other->bodyLayout()->addWidget(new arp::ui::WrapLabel(
-            StudioUi::tr("口令只从 ini 里 password_env 指定的环境变量读取（缺省 ARP_DB_PASSWORD），"
-                         "这里不输入口令。切换前先保存或关闭有修改的页。"),
-            other));
+            StudioUi::tr("口令不在这里输入。切换前先保存或关闭有修改的页。"), other));
 
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
@@ -131,12 +129,12 @@ private:
     void refreshCurrent() {
         arp::db::Database *db = m_context->database();
         if (db == nullptr) {
-            m_current->setText(StudioUi::tr("没有连接配置库。界面显示合成数据，不写库。"));
+            m_current->setText(StudioUi::tr("没有连接配置库，界面显示示例数据，不写库。"));
             return;
         }
-        m_current->setText(StudioUi::tr("驱动 %1，驱动库 %2，库 %3，用户 %4，口令变量 %5")
-                               .arg(db->driver(), db->libraryName(), db->databaseName(), db->user(),
-                                    db->passwordEnv()));
+        m_current->setText(
+            StudioUi::tr("驱动 %1，驱动库 %2，库 %3，用户 %4")
+                .arg(db->driver(), db->libraryName(), db->databaseName(), db->user()));
     }
 
     void testConnection() {

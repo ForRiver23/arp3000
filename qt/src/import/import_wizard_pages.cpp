@@ -22,7 +22,7 @@ QWizardPage *importWizardCreateFormatPage(ImportWizard *wizard)
 {
     QWizardPage *page = new QWizardPage();
     page->setTitle(wizard->tr("选择导入格式"));
-    page->setSubTitle(wizard->tr("支持 CSV、Excel（经 CSV）、ICD、CID"));
+    page->setSubTitle(wizard->tr("支持 CSV、Excel（另存为 CSV 后导入）、ICD、CID"));
     QVBoxLayout *layout = new QVBoxLayout(page);
     QLabel *title = new QLabel(wizard->tr("外部工程导入向导"), page);
     title->setObjectName(QStringLiteral("importTitle"));
@@ -128,7 +128,7 @@ QWizardPage *importWizardCreateCommitPage(
 {
     QWizardPage *page = new QWizardPage();
     page->setTitle(wizard->tr("写入配置库"));
-    page->setSubTitle(wizard->tr("经版本通道同步，失败自动回滚"));
+    page->setSubTitle(wizard->tr("同步到数据库，失败时自动回滚"));
 
     QVBoxLayout *layout = new QVBoxLayout(page);
     QProgressBar *progress = new QProgressBar(page);

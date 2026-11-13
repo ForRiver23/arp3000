@@ -47,10 +47,8 @@ void CanvasWindow::onOpenSample()
 void CanvasWindow::onAbout()
 {
     QMessageBox::information(
-        this,
-        tr("接线画布"),
-        tr("拖放图元、连线、图层，并绑定点表。\n"
-           "只使用已有画面字段，以及遥测、遥信、遥控、遥脉、遥设。"));
+        this, tr("接线画布"),
+        tr("拖放图元、连线、图层，并绑定点表（遥测、遥信、遥控、遥脉、遥设）。"));
 }
 
 } // namespace canvas

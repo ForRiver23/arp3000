@@ -388,7 +388,7 @@ void TaskWorker::commitBackup(QString note)
     }
     if (m_hooks == 0) {
         finish();
-        emit taskFailed(token, trLine("没有备份回调"));
+        emit taskFailed(token, trLine("备份暂不可用"));
         return;
     }
     WorkerProgress progress(this, m_cancel);
@@ -411,7 +411,7 @@ void TaskWorker::commitRestore(QString note)
     }
     if (m_hooks == 0) {
         finish();
-        emit taskFailed(token, trLine("没有恢复回调"));
+        emit taskFailed(token, trLine("恢复暂不可用"));
         return;
     }
     WorkerProgress progress(this, m_cancel);
@@ -466,7 +466,7 @@ void TaskWorker::useMemory()
     }
     m_planValid = false;
     finish();
-    emit taskMessage(token, true, trLine("已改用内存会话"));
+    emit taskMessage(token, true, trLine("已改用示例数据"));
 }
 
 } // namespace dbmaint

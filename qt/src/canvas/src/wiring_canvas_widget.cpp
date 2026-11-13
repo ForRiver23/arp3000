@@ -135,14 +135,13 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
       decisionPanel_(new DecisionSignalPanel(this)),
       palette_(new PaletteListWidget(this)),
       caption_(new QLabel(this)),
-      saveButton_(new QPushButton(tr("保存到数据库（版本通道）"), this)),
+      saveButton_(new QPushButton(tr("保存到数据库"), this)),
       splitter_(new QSplitter(Qt::Horizontal, this)),
       dbSession_(0),
       versionChannel_(0),
       saveService_(0),
       useOwnedMockDb_(false),
-      splitterSized_(false)
-{
+      splitterSized_(false) {
     buildUi();
     view_->setWiringScene(scene_);
     bindPanel_->setScene(scene_);
@@ -376,7 +375,7 @@ void WiringCanvasWidget::saveToDatabase()
         QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
-    QMessageBox::information(this, tr("保存成功"), tr("画面与绑点已通过版本通道写入。"));
+    QMessageBox::information(this, tr("保存成功"), tr("画面与绑点已保存。"));
 }
 
 void WiringCanvasWidget::onPaletteItemActivated(QListWidgetItem *item)

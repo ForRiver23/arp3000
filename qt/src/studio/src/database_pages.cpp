@@ -77,7 +77,7 @@ public:
         view->setEditTriggers(QAbstractItemView::NoEditTriggers);
         view->verticalHeader()->setDefaultSectionSize(arp::ui::Metrics::rowHeight(view->fontMetrics()));
         addTab(view, StudioUi::tr("模板点表"));
-        setNote(StudioUi::tr("模板点表的表名就是模板名称，点表只读。新建装置时选这个模板，按点表生成四遥点。"));
+        setNote(StudioUi::tr("模板点表只读。新建装置时选这个模板，按点表生成四遥点。"));
 
         QAction *exportAction = m_bar->addCommand(StudioUi::tr("导出模板…"), arp::ui::IconKind::Export);
         QAction *importAction = m_bar->addCommand(StudioUi::tr("从文件替换点表…"), arp::ui::IconKind::Import);
@@ -212,8 +212,6 @@ ConfigPage *createSysPage(const QString &key, StudioContext *context, QWidget *p
     form.title = title;
     RecordPage *page = new RecordPage(key, title, moduleName(), context, parent);
     page->addForm(form);
-    page->setNote(StudioUi::tr("参数取自 %1 的第一行。名称、单位和取值范围按 NS3000 组态工具查证，推断的项见 README。")
-                      .arg(form.table));
     return page;
 }
 

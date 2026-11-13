@@ -608,8 +608,8 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
 
     SceneFileInfo scene;
     scene.picId = pic.picId;
-    scene.picName = canvasTr("测试光伏电站主接线图（合成样例，不对应任何现场站）");
-    scene.remark = canvasTr("合成样例，不对应任何现场站");
+    scene.picName = canvasTr("示例光伏电站主接线图（示例数据，不对应任何现场站）");
+    scene.remark = canvasTr("示例数据，不对应任何现场站");
     scene.fileId = 1;
     scene.picType = pic.picType;
     scene.siteId = pic.siteId;
