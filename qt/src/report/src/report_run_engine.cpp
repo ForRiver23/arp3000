@@ -8,15 +8,15 @@
 namespace arp {
 namespace report {
 
-ReportRunEngine::ReportRunEngine(ReportDocument *document, const ReportDbCallbacks *callbacks)
+ReportRunEngine::ReportRunEngine(ReportDocument *document, arp::db::Database *db)
     : m_document(document)
-    , m_history(callbacks)
+    , m_history(db)
 {
 }
 
 void ReportRunEngine::fillSignalCells(const QDate &date, QString *error)
 {
-    if (m_document == 0) {
+    if (m_document == nullptr) {
         return;
     }
     for (int row = 0; row < m_document->rowCount(); ++row) {
@@ -25,7 +25,7 @@ void ReportRunEngine::fillSignalCells(const QDate &date, QString *error)
             if (cell.cellType != kCellTypeSignal) {
                 continue;
             }
-            const HistorySample sample = m_history.fetchForCell(cell, m_document->meta(), date, error);
+            const HistorySample sample = m_history.fetchForCell(cell, date, error);
             if (!sample.ok) {
                 cell.missing = true;
                 cell.displayText = QString::fromLatin1(kMissingDisplay);
@@ -41,23 +41,13 @@ void ReportRunEngine::fillSignalCells(const QDate &date, QString *error)
 
 bool ReportRunEngine::runForDate(const QDate &date, QString *error)
 {
-    if (m_document == 0) {
-        if (error != 0) {
+    if (m_document == nullptr) {
+        if (error != nullptr) {
             *error = QObject::tr("报表文档为空。");
         }
         return false;
     }
-    for (int row = 0; row < m_document->rowCount(); ++row) {
-        for (int col = 0; col < m_document->colCount(); ++col) {
-            ReportCell &cell = m_document->cellAt(row, col);
-            cell.displayText.clear();
-            cell.runValue = 0.0;
-            cell.hasRunValue = false;
-            cell.runMessage.clear();
-            cell.missing = false;
-            cell.hasError = false;
-        }
-    }
+    m_document->clearRunResults();
     fillSignalCells(date, error);
     ReportFormulaSheet sheet(m_document);
     sheet.evaluateAll();

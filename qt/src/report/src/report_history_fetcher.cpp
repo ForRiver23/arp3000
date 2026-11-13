@@ -1,137 +1,58 @@
 #include "arp/report/report_history_fetcher.h"
 
+#include "arp/report/report_cell.h"
 #include "arp/report/report_constants.h"
 
-#include <QObject>
+#include "db_values.h"
+
+#include <QDateTime>
+#include <QTime>
 
 namespace arp {
 namespace report {
 
 namespace {
 
-struct HistoryQueryContext {
-    ReportHistoryFetcher *fetcher;
-    int valueType;
-    HistorySample *out;
-    bool found;
-};
-
-int historyQueryRow(void *context, int columnCount, const char *const *columnNames,
-                    const char *const *values)
+QString statColumn(int valueType)
 {
-    Q_UNUSED(columnCount);
-    Q_UNUSED(columnNames);
-    HistoryQueryContext *ctx = static_cast<HistoryQueryContext *>(context);
-    if (ctx == 0 || ctx->found || values == 0 || values[0] == 0) {
-        return 0;
+    switch (valueType) {
+    case kValueTypeMax:
+        return QStringLiteral("MAXVALUE");
+    case kValueTypeMin:
+        return QStringLiteral("MINVALUE");
+    case kValueTypeSum:
+        return QStringLiteral("SUMVALUE");
+    default:
+        return QStringLiteral("AVGVALUE");
     }
-    *(ctx->out) = ctx->fetcher->parseHistoryRow(ctx->valueType, QString::fromUtf8(values[0]));
-    ctx->found = ctx->out->ok;
-    return 0;
-}
-
-QString escapeSqlLiteral(const QString &text)
-{
-    QString out = text;
-    out.replace(QLatin1Char('\''), QString::fromUtf8("''"));
-    return out;
 }
 
 } // namespace
 
-ReportHistoryFetcher::ReportHistoryFetcher(const ReportDbCallbacks *callbacks)
-    : m_callbacks(callbacks)
+ReportHistoryFetcher::ReportHistoryFetcher(arp::db::Database *db)
+    : m_db(db)
 {
 }
 
-QString ReportHistoryFetcher::dateLiteral(const QDate &date) const
-{
-    return QString::fromUtf8("DATE '%1'").arg(date.toString(QLatin1String("yyyy-MM-dd")));
-}
-
-QString ReportHistoryFetcher::sqlForValueType(int valueType) const
-{
-    switch (valueType) {
-    case kValueTypeMax:
-        return QString::fromUtf8("MAXVALUE");
-    case kValueTypeMin:
-        return QString::fromUtf8("MINVALUE");
-    case kValueTypeAvg:
-        return QString::fromUtf8("AVGVALUE");
-    case kValueTypeSum:
-        return QString::fromUtf8("SUMVALUE");
-    case kValueTypeCurvePoint:
-        return QString::fromUtf8("CURVEVALUE");
-    default:
-        return QString::fromUtf8("AVGVALUE");
-    }
-}
-
-HistorySample ReportHistoryFetcher::parseHistoryRow(int valueType, const QString &columnValue) const
+HistorySample ReportHistoryFetcher::fetchForCell(const ReportCell &cell, const QDate &periodDate,
+                                                 QString *error) const
 {
     HistorySample sample;
-    if (columnValue.isEmpty()) {
+    if (cell.cellType != kCellTypeSignal || cell.linkId <= 0 || !dbReady(m_db, error)) {
         return sample;
     }
-    if (valueType == kValueTypeCurvePoint) {
-        sample.raw = columnValue;
-        sample.ok = false;
+    const QString ymd = QDateTime(periodDate, QTime(0, 0)).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    QList<DbRow> rows;
+    QList<DbParam> params;
+    params << DbParam::integerParam(cell.linkId) << DbParam::text(ymd);
+    if (!m_db->queryRows(QStringLiteral("SELECT %1 FROM %2 WHERE %3 = ? AND %4 = ?")
+                             .arg(dbName(statColumn(cell.valueType)), dbName(QStringLiteral("HTDAYSTORE_DATA")),
+                                  dbName(QStringLiteral("LINKID")), dbName(QStringLiteral("YMD"))),
+                         params, &rows, error)) {
         return sample;
     }
-    bool parsed = false;
-    const double v = columnValue.toDouble(&parsed);
-    if (parsed) {
-        sample.ok = true;
-        sample.value = v;
-        sample.raw = columnValue;
-    }
-    return sample;
-}
-
-HistorySample ReportHistoryFetcher::fetchForCell(const ReportCell &cell, const REPORTINFOU &meta,
-                                                 const QDate &periodDate, QString *error) const
-{
-    HistorySample sample;
-    if (cell.cellType != kCellTypeSignal || cell.signalId <= 0) {
-        return sample;
-    }
-    if (m_callbacks == 0) {
-        if (error != 0) {
-            *error = QObject::tr("数据库不可用，无法取历史。");
-        }
-        return sample;
-    }
-
-    QString linkFilter;
-    if (cell.linkId > 0) {
-        linkFilter = QString::fromUtf8(" AND HTDAYSTORE.ID = %1").arg(cell.linkId);
-    } else {
-        linkFilter = QString::fromUtf8(" AND HTDAYSTORE.SIGID = %1 AND HTDAYSTORE.SIGTYPE = %2")
-                           .arg(cell.signalId)
-                           .arg(cell.sigType > 0 ? cell.sigType : kSigTypeAnalog);
-    }
-
-    const QString columnName = sqlForValueType(cell.valueType);
-    const QString ymd = dateLiteral(periodDate);
-
-    const QString sql = QString::fromUtf8(
-                            "SELECT %1 FROM HTDAYSTORE_DATA "
-                            "INNER JOIN HTDAYSTORE ON HTDAYSTORE_DATA.LINKID = HTDAYSTORE.ID "
-                            "WHERE HTDAYSTORE_DATA.YMD = %2%3")
-                            .arg(columnName, ymd, linkFilter);
-
-    HistoryQueryContext ctx;
-    ctx.fetcher = const_cast<ReportHistoryFetcher *>(this);
-    ctx.valueType = cell.valueType;
-    ctx.out = &sample;
-    ctx.found = false;
-
-    QString queryError;
-    if (!reportDbQuery(m_callbacks, sql, historyQueryRow, &queryError)) {
-        if (error != 0) {
-            *error = queryError;
-        }
-        return sample;
+    if (!rows.isEmpty()) {
+        sample.value = dbReal(rows.at(0).at(0), &sample.ok);
     }
     return sample;
 }

@@ -54,6 +54,9 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
         if (cell.cellType == kCellTypeFormula) {
             return cell.formula.isEmpty() ? cell.text : cell.formula;
         }
+        if (cell.cellType == kCellTypeSignal && cell.text.isEmpty()) {
+            return cell.signalName;
+        }
         return cell.text;
     }
     return QVariant();

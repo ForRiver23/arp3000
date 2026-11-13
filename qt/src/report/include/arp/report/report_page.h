@@ -1,7 +1,6 @@
 #ifndef ARP_REPORT_REPORT_PAGE_H
 #define ARP_REPORT_REPORT_PAGE_H
 
-#include "arp/report/report_db_callbacks.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_grid_model.h"
 
@@ -16,6 +15,11 @@ class QTableView;
 class QWidget;
 
 namespace arp {
+
+namespace db {
+class Database;
+}
+
 namespace report {
 
 class ReportPage : public QWidget {
@@ -24,7 +28,8 @@ class ReportPage : public QWidget {
 public:
     explicit ReportPage(QWidget *parent = 0);
 
-    void setDbCallbacks(const ReportDbCallbacks *callbacks);
+    /* 配置库连接。为空时只能在内存里编辑和运行（信号单元格显示缺数）。页面不拥有连接。 */
+    void setDatabase(arp::db::Database *db);
     ReportDocument *document();
     const ReportDocument *document() const;
 
@@ -58,7 +63,7 @@ private:
 
     ReportDocument m_document;
     ReportGridModel m_model;
-    const ReportDbCallbacks *m_callbacks;
+    arp::db::Database *m_db;
 
     QPushButton *m_editModeButton;
     QPushButton *m_runModeButton;
@@ -84,7 +89,7 @@ private:
     bool m_navLock;
 };
 
-ReportPage *createReportPage(QWidget *parent, const ReportDbCallbacks *callbacks);
+ReportPage *createReportPage(QWidget *parent, arp::db::Database *db);
 
 } // namespace report
 } // namespace arp

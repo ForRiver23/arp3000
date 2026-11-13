@@ -31,7 +31,7 @@ QVector<QRect> ReportSignalMapper::previewCells(const QRect &area, int bindingCo
 int ReportSignalMapper::applyBindings(ReportDocument *document, const QRect &area,
                                       const QVector<SignalBinding> &bindings, bool rowMajor)
 {
-    if (document == 0 || bindings.isEmpty() || !area.isValid()) {
+    if (document == nullptr || bindings.isEmpty() || !area.isValid()) {
         return 0;
     }
     const QVector<QRect> targets = previewCells(area, bindings.size(), rowMajor);
@@ -45,7 +45,7 @@ int ReportSignalMapper::applyBindings(ReportDocument *document, const QRect &are
         cell.sigType = binding.sigType;
         cell.valueType = binding.valueType;
         cell.linkId = binding.linkId;
-        cell.text = binding.signalName;
+        cell.signalName = binding.signalName;
     }
     return count;
 }

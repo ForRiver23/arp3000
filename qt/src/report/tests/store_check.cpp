@@ -1,0 +1,411 @@
+/*
+ * arp_report_store_check：报表定义存取的自检。
+ * 在临时目录建 SQLite 库（arp_db_sqlite + 01_schema.sql），经 arp::db::Database 走 C ABI，核对：
+ * 新报表 INSERT 与编号分配、读回一致、改动按行同步（CELLID 不变、去掉的行删除）、
+ * RPTTIMECELLU 写入、不解释的列原样保留（含 NULL）、COMMENT1 超长拒绝保存且库不变、
+ * 另存为、清单、旧表 REPORTINFO 读入后写进 U 表、坐标越界与重号行的处理、删除。
+ */
+
+#include "arp/core/cli.h"
+#include "arp/db/database.h"
+#include "arp/report/report_constants.h"
+#include "arp/report/report_document.h"
+#include "arp/report/report_repository.h"
+
+#include <QCoreApplication>
+#include <QFile>
+#include <QList>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+#include <cstdio>
+
+namespace {
+
+using arp::DbParam;
+using arp::DbRow;
+using arp::report::ReportCell;
+using arp::report::ReportDocument;
+using arp::report::ReportRepository;
+using arp::report::ReportSummary;
+
+const char kProgram[] = "arp_report_store_check";
+
+int g_failures = 0;
+int g_checks = 0;
+
+QTextStream &errorStream()
+{
+    static QTextStream stream(stderr);
+    stream.setCodec("UTF-8");
+    return stream;
+}
+
+void expect(bool condition, const QString &what)
+{
+    ++g_checks;
+    if (!condition) {
+        errorStream() << kProgram << ": 失败：" << what << "\n";
+        errorStream().flush();
+        ++g_failures;
+    }
+}
+
+bool buildDatabase(const QString &driver, const QString &schema, const QString &dir,
+                   arp::db::Database *db, QString *error)
+{
+    const QString ini = dir + QStringLiteral("/report.ini");
+    QFile file(ini);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *error = QStringLiteral("无法写入临时配置");
+        return false;
+    }
+    file.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                   .arg(driver, dir + QStringLiteral("/report.sqlite"))
+                   .toUtf8());
+    file.close();
+    int statements = 0;
+    return db->loadFromIni(ini, error) && db->open(error) && db->execScript(schema, &statements, error);
+}
+
+/* 一条只返回一个数的查询。 */
+qint64 number(arp::db::Database *db, const QString &sql, const QList<DbParam> &params = QList<DbParam>())
+{
+    QList<DbRow> rows;
+    QString error;
+    if (!db->queryRows(sql, params, &rows, &error) || rows.isEmpty() || rows.at(0).isEmpty()) {
+        expect(false, QStringLiteral("查询失败：%1 %2").arg(sql, error));
+        return -1;
+    }
+    return rows.at(0).at(0).text().toLongLong();
+}
+
+QString text(arp::db::Database *db, const QString &sql)
+{
+    QList<DbRow> rows;
+    QString error;
+    if (!db->queryRows(sql, QList<DbParam>(), &rows, &error) || rows.isEmpty()) {
+        expect(false, QStringLiteral("查询失败：%1 %2").arg(sql, error));
+        return QString();
+    }
+    return rows.at(0).at(0).isNull() ? QStringLiteral("<NULL>") : rows.at(0).at(0).text();
+}
+
+void exec(arp::db::Database *db, const QString &sql)
+{
+    QString error;
+    expect(db->exec(sql, &error), QStringLiteral("执行失败：%1 %2").arg(sql, error));
+}
+
+/* 日报样例：A 列时间（纵向时间轴），B 列一个信号，C 列公式，D 列数值。 */
+ReportDocument sampleDocument(const QString &name)
+{
+    ReportDocument doc;
+    doc.meta().REPORTNAME = name;
+    doc.meta().REPORTTYPE = arp::report::kReportTypeDaily;
+    doc.setTimeAxisOrientation(arp::report::kTimeAxisVertical);
+    doc.resize(6, 5);
+    doc.cellAt(0, 0).text = QStringLiteral("时间");
+    doc.cellAt(0, 1).text = QStringLiteral("负荷");
+    for (int hour = 0; hour < 3; ++hour) {
+        ReportCell &time = doc.cellAt(1 + hour, 0);
+        time.cellType = arp::report::kCellTypeTimeLabel;
+        time.offsetTime = hour;
+    }
+    ReportCell &signal = doc.cellAt(1, 1);
+    signal.cellType = arp::report::kCellTypeSignal;
+    signal.linkId = 7;
+    signal.signalId = 101;
+    signal.sigType = arp::report::kSigTypeAnalog;
+    signal.valueType = arp::report::kValueTypeAvg;
+    signal.signalName = QStringLiteral("1号主变有功");
+    signal.bayName = QStringLiteral("主变间隔");
+    signal.equipName = QStringLiteral("1号主变");
+    signal.decimalPlaces = 2;
+    ReportCell &formula = doc.cellAt(1, 2);
+    formula.cellType = arp::report::kCellTypeFormula;
+    formula.formula = QStringLiteral("=B2*2");
+    formula.decimalPlaces = 0;
+    ReportCell &value = doc.cellAt(1, 3);
+    value.cellType = arp::report::kCellTypeStaticNumber;
+    value.text = QStringLiteral("5");
+    return doc;
+}
+
+QString cellCount(qint64 reportId)
+{
+    return QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE REPORTID = %1").arg(reportId);
+}
+
+QString timeCount(qint64 reportId)
+{
+    return QStringLiteral("SELECT COUNT(*) FROM RPTTIMECELLU WHERE REPORTID = %1").arg(reportId);
+}
+
+void checkNewAndReload(arp::db::Database *db)
+{
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc = sampleDocument(QStringLiteral("测试日报"));
+    expect(repo.saveReport(&doc, &error), QStringLiteral("新报表保存：") + error);
+    expect(doc.meta().REPORTID == 1, QStringLiteral("空库里第一张报表编号为 1"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU")) == 1,
+           QStringLiteral("新报表 INSERT 进 REPORTINFOU（旧实现只做 UPDATE）"));
+    expect(number(db, QStringLiteral("SELECT COLQUERY FROM REPORTINFOU WHERE REPORTID = 1")) == 1
+               && number(db, QStringLiteral("SELECT ROWDATA FROM REPORTINFOU WHERE REPORTID = 1")) == 6,
+           QStringLiteral("REPORTINFOU 的网格大小与时间轴方向"));
+    expect(number(db, cellCount(1)) == 5, QStringLiteral("只写非空单元格：5 行 CELLINFOU"));
+    expect(number(db, timeCount(1)) == 3, QStringLiteral("时间单元格写进 RPTTIMECELLU：3 行"));
+    expect(number(db, QStringLiteral("SELECT COUNT(DISTINCT CELLID) FROM CELLINFOU")) == 5,
+           QStringLiteral("CELLID 不重复"));
+
+    ReportDocument loaded;
+    QStringList warnings;
+    expect(repo.loadReport(1, &loaded, &error, &warnings), QStringLiteral("读回：") + error);
+    expect(warnings.isEmpty(), QStringLiteral("读回没有警告：") + warnings.join(QLatin1Char(';')));
+    expect(loaded.meta().REPORTNAME == QStringLiteral("测试日报")
+               && loaded.timeAxisOrientation() == arp::report::kTimeAxisVertical
+               && loaded.rowCount() == 6 && loaded.colCount() == 5,
+           QStringLiteral("读回名称、时间轴、网格"));
+    const ReportCell &signal = loaded.cellAt(1, 1);
+    expect(signal.cellType == arp::report::kCellTypeSignal && signal.linkId == 7 && signal.signalId == 101
+               && signal.valueType == arp::report::kValueTypeAvg && signal.decimalPlaces == 2
+               && signal.signalName == QStringLiteral("1号主变有功")
+               && signal.bayName == QStringLiteral("主变间隔") && signal.cellId > 0,
+           QStringLiteral("读回信号单元格的全部列"));
+    expect(loaded.cellAt(1, 2).formula == QStringLiteral("=B2*2") && loaded.cellAt(1, 2).decimalPlaces == 0,
+           QStringLiteral("读回公式，小数位 0 不被改成 1"));
+    expect(loaded.cellAt(3, 0).cellType == arp::report::kCellTypeTimeLabel
+               && loaded.cellAt(3, 0).offsetTime == 2 && loaded.cellAt(3, 0).timeCellId > 0,
+           QStringLiteral("读回时间单元格的偏移"));
+    expect(loaded.cellAt(1, 3).text == QStringLiteral("5"), QStringLiteral("读回数值单元格"));
+
+    ReportDocument second = sampleDocument(QStringLiteral("第二张"));
+    expect(repo.saveReport(&second, &error), QStringLiteral("第二张保存：") + error);
+    expect(second.meta().REPORTID == 2, QStringLiteral("第二张报表编号为 2"));
+    expect(number(db, QStringLiteral("SELECT COUNT(DISTINCT CELLID) FROM CELLINFOU")) == 10,
+           QStringLiteral("两张报表的 CELLID 互不重复（旧实现每张都从 1 编起）"));
+}
+
+void checkUpdate(arp::db::Database *db)
+{
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc;
+    expect(repo.loadReport(1, &doc, &error), QStringLiteral("改动前读入：") + error);
+    const qint64 signalId = doc.cellAt(1, 1).cellId;
+    doc.cellAt(0, 1).text = QStringLiteral("有功");
+    doc.cellAt(1, 3).cellType = arp::report::kCellTypeText;
+    doc.cellAt(1, 3).text.clear();
+    doc.cellAt(4, 4).text = QStringLiteral("备注");
+    doc.cellAt(2, 0).offsetTime = 12;
+    expect(repo.saveReport(&doc, &error), QStringLiteral("改动后保存：") + error);
+    expect(number(db, cellCount(1)) == 5, QStringLiteral("清空 D2、新增 E5 后仍是 5 行"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 1 AND COL = 3"))
+               == 0,
+           QStringLiteral("清空的 D2 从 CELLINFOU 删除"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE CELLID = %1").arg(signalId)) == 1,
+           QStringLiteral("没改的单元格 CELLID 不变"));
+    expect(text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 0 AND COL = 1"))
+               == QStringLiteral("有功"),
+           QStringLiteral("改过的文字写回"));
+    expect(number(db, QStringLiteral("SELECT OFFSETTIME FROM RPTTIMECELLU WHERE REPORTID = 1 AND CELLROW = 2"))
+               == 12,
+           QStringLiteral("时间单元格偏移写回 RPTTIMECELLU"));
+    expect(number(db, timeCount(1)) == 3, QStringLiteral("时间单元格仍是 3 行"));
+}
+
+void checkKeptColumns(arp::db::Database *db)
+{
+    exec(db, QStringLiteral("UPDATE CELLINFOU SET BAYID = 33, UP = NULL, LOW = 7, CELLVALUE = 2.5 "
+                            "WHERE REPORTID = 1 AND ROW1 = 1 AND COL = 1"));
+    exec(db, QStringLiteral("UPDATE REPORTINFOU SET SITEID = 9, PRINTCOPIES = 2, ISAUTOPRINT = NULL, "
+                            "PRINTTIME = 0.25 WHERE REPORTID = 1"));
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc;
+    expect(repo.loadReport(1, &doc, &error), QStringLiteral("读入带不解释列的报表：") + error);
+    doc.meta().REPORTNAME = QStringLiteral("测试日报（改）");
+    expect(repo.saveReport(&doc, &error), QStringLiteral("保存带不解释列的报表：") + error);
+    const QString where = QStringLiteral(" FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 1 AND COL = 1");
+    expect(number(db, QStringLiteral("SELECT BAYID") + where) == 33
+               && number(db, QStringLiteral("SELECT LOW") + where) == 7
+               && text(db, QStringLiteral("SELECT UP") + where) == QStringLiteral("<NULL>")
+               && text(db, QStringLiteral("SELECT CELLVALUE") + where) == QStringLiteral("2.5"),
+           QStringLiteral("CELLINFOU 的 BAYID、LOW、CELLVALUE 原样保留，UP 仍为 NULL"));
+    expect(number(db, QStringLiteral("SELECT SITEID FROM REPORTINFOU WHERE REPORTID = 1")) == 9
+               && number(db, QStringLiteral("SELECT PRINTCOPIES FROM REPORTINFOU WHERE REPORTID = 1")) == 2
+               && text(db, QStringLiteral("SELECT ISAUTOPRINT FROM REPORTINFOU WHERE REPORTID = 1"))
+                      == QStringLiteral("<NULL>")
+               && text(db, QStringLiteral("SELECT PRINTTIME FROM REPORTINFOU WHERE REPORTID = 1"))
+                      == QStringLiteral("0.25"),
+           QStringLiteral("REPORTINFOU 的 SITEID、PRINTCOPIES、PRINTTIME 原样保留，ISAUTOPRINT 仍为 NULL"));
+    expect(text(db, QStringLiteral("SELECT REPORTNAME FROM REPORTINFOU WHERE REPORTID = 1"))
+               == QStringLiteral("测试日报（改）"),
+           QStringLiteral("改名写回"));
+}
+
+void checkValidation(arp::db::Database *db)
+{
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc;
+    expect(repo.loadReport(1, &doc, &error), QStringLiteral("校验前读入：") + error);
+    doc.cellAt(0, 1).text = QString(51, QChar(0x6587));
+    expect(!repo.saveReport(&doc, &error) && error.contains(QStringLiteral("COMMENT1")),
+           QStringLiteral("51 个字符的内容拒绝保存并指出 COMMENT1：") + error);
+    expect(text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 0 AND COL = 1"))
+               == QStringLiteral("有功"),
+           QStringLiteral("拒绝保存时库不变"));
+    doc.cellAt(0, 1).text = QString(50, QChar(0x6587));
+    doc.meta().REPORTNAME = QStringLiteral("  ");
+    expect(!repo.saveReport(&doc, &error), QStringLiteral("空名称拒绝保存"));
+    expect(ReportRepository::validate(sampleDocument(QStringLiteral("ok"))).isEmpty(),
+           QStringLiteral("样例报表通过校验"));
+}
+
+void checkSaveAsAndList(arp::db::Database *db)
+{
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc;
+    expect(repo.loadReport(1, &doc, &error), QStringLiteral("另存前读入：") + error);
+    const qint64 oldCellId = doc.cellAt(1, 1).cellId;
+    expect(repo.saveReportAs(&doc, QStringLiteral("另存日报"), &error), QStringLiteral("另存为：") + error);
+    expect(doc.meta().REPORTID == 3 && doc.cellAt(1, 1).cellId != oldCellId,
+           QStringLiteral("另存为得到新编号和新 CELLID"));
+    expect(number(db, cellCount(3)) == number(db, cellCount(1)) && number(db, timeCount(3)) == 3,
+           QStringLiteral("另存为复制全部单元格"));
+    expect(number(db, QStringLiteral("SELECT BAYID FROM CELLINFOU WHERE REPORTID = 3 AND ROW1 = 1 AND COL = 1"))
+               == 33,
+           QStringLiteral("另存为带上不解释的列"));
+    QList<ReportSummary> list;
+    expect(repo.listReports(&list, &error) && list.size() == 3, QStringLiteral("清单有 3 张报表：") + error);
+    expect(list.size() == 3 && list.at(2).REPORTNAME == QStringLiteral("另存日报") && !list.at(2).legacy,
+           QStringLiteral("清单按编号排序并带名称"));
+}
+
+void checkLegacy(arp::db::Database *db)
+{
+    exec(db, QStringLiteral("INSERT INTO REPORTINFO (REPORTID, REPORTNAME, REPORTTYPE, ROWDATA, COLDATA, "
+                            "ROWQUERY, COLQUERY, SITEID) VALUES (50, '旧日报', 2, 4, 3, 1, 0, 5)"));
+    exec(db, QStringLiteral("INSERT INTO CELLINFO (CELLID, REPORTID, COL, ROW1, CELLTYPE, COMMENT1) "
+                            "VALUES (1, 50, 0, 0, 0, '标题')"));
+    exec(db, QStringLiteral("INSERT INTO CELLINFO (CELLID, REPORTID, COL, ROW1, CELLTYPE, COMMENT1) "
+                            "VALUES (2, 50, 1, 1, 1, '=1+1')"));
+    exec(db, QStringLiteral("INSERT INTO RPTTIMECELL (TIMECELLID, REPORTID, CELLROW, CELLCOL, OFFSETTIME) "
+                            "VALUES (1, 50, 0, 2, 4)"));
+    ReportRepository repo(db);
+    QString error;
+    QList<ReportSummary> list;
+    expect(repo.listReports(&list, &error) && list.size() == 4 && list.last().REPORTID == 50
+               && list.last().legacy,
+           QStringLiteral("清单列出只在旧表里的报表"));
+    ReportDocument doc;
+    QStringList warnings;
+    expect(repo.loadReport(50, &doc, &error, &warnings), QStringLiteral("读入旧表报表：") + error);
+    expect(doc.meta().REPORTTYPE == arp::report::kReportTypeMonthly && doc.cellAt(0, 0).text == QStringLiteral("标题")
+               && doc.cellAt(1, 1).formula == QStringLiteral("=1+1") && doc.cellAt(1, 1).decimalPlaces == 1
+               && doc.cellAt(0, 2).cellType == arp::report::kCellTypeTimeLabel && doc.cellAt(0, 2).offsetTime == 4,
+           QStringLiteral("旧表的单元格、公式、时间单元格读入，小数位取默认 1"));
+    expect(!warnings.isEmpty() && warnings.last().contains(QStringLiteral("REPORTINFOU")),
+           QStringLiteral("读入旧表报表时提示保存会写进 U 表"));
+    expect(repo.saveReport(&doc, &error), QStringLiteral("旧表报表保存：") + error);
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU WHERE REPORTID = 50")) == 1
+               && number(db, cellCount(50)) == 2 && number(db, timeCount(50)) == 1
+               && number(db, QStringLiteral("SELECT SITEID FROM REPORTINFOU WHERE REPORTID = 50")) == 5,
+           QStringLiteral("旧表报表以原编号写进 U 表，SITEID 带过去"));
+    expect(repo.listReports(&list, &error) && list.size() == 4 && !list.last().legacy,
+           QStringLiteral("保存后清单里不再标旧表"));
+}
+
+void checkDamagedRows(arp::db::Database *db)
+{
+    exec(db, QStringLiteral("INSERT INTO CELLINFOU (CELLID, REPORTID, COL, ROW1, CELLTYPE, COMMENT1) "
+                            "VALUES (900, 1, 0, -1, 0, '越界')"));
+    exec(db, QStringLiteral("INSERT INTO CELLINFOU (CELLID, REPORTID, COL, ROW1, CELLTYPE, COMMENT1) "
+                            "VALUES (999, 1, 0, 5, 0, '甲')"));
+    exec(db, QStringLiteral("INSERT INTO CELLINFOU (CELLID, REPORTID, COL, ROW1, CELLTYPE, COMMENT1) "
+                            "VALUES (999, 1, 1, 5, 0, '乙')"));
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc;
+    QStringList warnings;
+    expect(repo.loadReport(1, &doc, &error, &warnings), QStringLiteral("读入带坏行的报表：") + error);
+    expect(warnings.join(QLatin1Char(';')).contains(QStringLiteral("越界")),
+           QStringLiteral("坐标越界的行被跳过并提示"));
+    expect(doc.cellAt(5, 0).text == QStringLiteral("甲") && doc.cellAt(5, 1).text == QStringLiteral("乙"),
+           QStringLiteral("同号的两行都读入"));
+    expect(repo.saveReport(&doc, &error), QStringLiteral("保存带坏行的报表：") + error);
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE CELLID = 900")) == 0,
+           QStringLiteral("越界的行保存后删除"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE CELLID = 999")) == 1
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU WHERE REPORTID = 1 AND ROW1 = 5")) == 2,
+           QStringLiteral("同号的两行保存后各有自己的编号"));
+}
+
+void checkDelete(arp::db::Database *db)
+{
+    ReportRepository repo(db);
+    QString error;
+    expect(repo.deleteReport(2, &error), QStringLiteral("删除报表 2：") + error);
+    expect(number(db, cellCount(2)) == 0 && number(db, timeCount(2)) == 0
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU WHERE REPORTID = 2")) == 0,
+           QStringLiteral("报表 2 的定义、单元格、时间单元格都删除"));
+    expect(repo.deleteReport(50, &error), QStringLiteral("删除报表 50：") + error);
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFO WHERE REPORTID = 50")) == 0
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFO WHERE REPORTID = 50")) == 0
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM RPTTIMECELL WHERE REPORTID = 50")) == 0,
+           QStringLiteral("旧表里的同号报表一起删除"));
+    QList<ReportSummary> list;
+    expect(repo.listReports(&list, &error) && list.size() == 2, QStringLiteral("删除后清单剩 2 张"));
+    ReportDocument doc;
+    expect(!repo.loadReport(2, &doc, &error) && error.contains(QStringLiteral("不存在")),
+           QStringLiteral("读不存在的报表报错"));
+    ReportRepository offline(nullptr);
+    expect(!offline.listReports(&list, &error), QStringLiteral("没有连接时报错而不是崩溃"));
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    arp::core::Cli cli(kProgram, "用法：arp_report_store_check <arp_db_sqlite 驱动> <01_schema.sql>\n"
+                                 "在临时 SQLite 库上核对报表定义的存取。");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    if (cli.positional().size() != 2) {
+        std::fprintf(stderr, "%s: 需要两个参数：驱动路径和建库脚本，用 --help 查看用法\n", kProgram);
+        return arp::core::kExitUsage;
+    }
+    const QStringList args = QCoreApplication::arguments();
+    QTemporaryDir dir;
+    arp::db::Database db;
+    QString error;
+    if (!dir.isValid() || !buildDatabase(args.at(args.size() - 2), args.at(args.size() - 1), dir.path(), &db,
+                                         &error)) {
+        errorStream() << kProgram << ": 建临时库失败：" << error << "\n";
+        return 1;
+    }
+    checkNewAndReload(&db);
+    checkUpdate(&db);
+    checkKeptColumns(&db);
+    checkValidation(&db);
+    checkSaveAsAndList(&db);
+    checkLegacy(&db);
+    checkDamagedRows(&db);
+    checkDelete(&db);
+    db.close();
+    if (g_failures > 0) {
+        errorStream() << kProgram << ": " << g_failures << " 项失败，共 " << g_checks << " 项\n";
+        return 1;
+    }
+    std::printf("%s: %d 项核对通过\n", kProgram, g_checks);
+    return 0;
+}
