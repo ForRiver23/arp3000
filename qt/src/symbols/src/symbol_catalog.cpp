@@ -59,14 +59,14 @@ QList<SYMBOLGRPINFO> SymbolCatalog::builtinGroups()
 
     SYMBOLGRPINFO primary;
     primary.GRPID = kGrpPrimary;
-    primary.GRPNAME = SymbolCatalog::tr("Primary equipment symbols");
+    primary.GRPNAME = SymbolCatalog::tr("一次设备");
     primary.REMARK = SymbolCatalog::tr(
         "Standard primary wiring symbols; GRATYPE equals GRAID for shape symbols");
     list.append(primary);
 
     SYMBOLGRPINFO newEnergy;
     newEnergy.GRPID = kGrpNewEnergy;
-    newEnergy.GRPNAME = SymbolCatalog::tr("New energy symbols");
+    newEnergy.GRPNAME = SymbolCatalog::tr("新能源");
     newEnergy.REMARK = SymbolCatalog::tr(
         "Photovoltaic, wind turbine, storage, and related new energy symbols");
     list.append(newEnergy);

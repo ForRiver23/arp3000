@@ -119,7 +119,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     target_link_libraries(arp_canvas_demo PRIVATE arp_canvas)
 endif()
 
-# 运行画面自检：决策真值表、REMARK 往返、刷新器（含子进程 arp_rtdbmng 写值）与 2000 点耗时。
+# 运行画面自检：决策真值表、REMARK 往返、刷新器（含子进程 arp_rtdbmng 写值）、2000 点耗时、
+# 3000 图元场景的建图、整屏变状态和闪烁耗时。
 add_executable(arp_canvas_runtime_check tests/runtime_check.cpp)
 target_compile_options(arp_canvas_runtime_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_canvas_runtime_check PROPERTIES
@@ -127,7 +128,7 @@ set_target_properties(arp_canvas_runtime_check PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
-target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_realtime arp_rtdb Qt5::Core)
+target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_realtime arp_rtdb Qt5::Widgets Qt5::Core)
 add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
 if(ARP_BUILD_TESTS)
     add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)
@@ -175,13 +176,17 @@ add_library(arp_canvas_studio STATIC
     studio/src/editor_scene.cpp
     studio/src/editor_view.h
     studio/src/editor_view.cpp
+    studio/src/panel_dialog.h
+    studio/src/panel_dialog.cpp
+    studio/src/symbol_palette.h
+    studio/src/symbol_palette.cpp
     studio/src/graphics_section.h
     studio/src/graphics_section.cpp
     studio/include/arp/canvas/picture_page.h
     studio/src/picture_page.cpp
     studio/src/picture_panels.h
     studio/src/picture_panels.cpp
-    studio/src/picture_repository.h
+    studio/include/arp/canvas/picture_repository.h
     studio/src/picture_repository.cpp
     studio/src/store_point_catalog.h
     studio/src/store_point_catalog.cpp

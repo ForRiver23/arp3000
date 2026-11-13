@@ -96,5 +96,10 @@ void SymbolRenderer::paintName(QPainter *painter,
     detail::drawFittedText(painter, rect, name, ui::SymbolColors::ink(look.onDark));
 }
 
+QRectF SymbolRenderer::nameBounds(const QRectF &rect, const QString &name, const QFont &base)
+{
+    return detail::fittedTextBounds(base, rect, name);
+}
+
 } // namespace symbols
 } // namespace arp

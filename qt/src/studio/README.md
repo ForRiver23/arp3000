@@ -8,18 +8,20 @@
 | --- | --- |
 | `arp_studio_core` | 静态库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow`、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的三个分区 |
 | `arp_studio` | 产品程序。`src/studio_modules.cpp` 显式调用各模块的 `registerStudio` |
-| ctest `studio_frame` | `arp_studio --check`：外框、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、任务栏登录共享 |
+| ctest `studio_frame` | `arp_studio --check`：外框、工具条只显示图标且悬停有文字、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、任务栏登录共享 |
+| ctest `studio_layout_1k100 … studio_layout_2k150` | `arp_studio --layout-check <宽x高>`：1920x1080、2560x1440 在 100%、125%、150% 缩放下打开各类页，逐页做版面检查（`arp_ui::LayoutAudit`：文字放得下、工具条不溢出、表格格子不截短） |
 | ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表 |
 
 各模块的注册函数（库名）：`arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）、`arp::import::registerStudio`（`arp_import_studio`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
 
 ## 命令行
 
-`arp_studio [--db-config <ini>] [--session-channel <名字>] [--check] [--check-db <驱动库> <建表脚本>] [--snap <文件> --snap-size <宽x高>] [--help] [--version]`
+`arp_studio [--db-config <ini>] [--session-channel <名字>] [--check] [--check-db <驱动库> <建表脚本>] [--snap <文件> --snap-size <宽x高>] [--layout-check <宽x高>] [--help] [--version]`
 
 - 不给 `--db-config` 时显示合成数据（名称都带「合成」），修改不写库，信息输出第一行会提示。
-- 身份：启动即订阅任务栏的登录共享通道（`arp::ui::SessionSubscriber`）；也可以「文件 → 登录」自己登录（接库时用 `DbUserDirectory`，合成数据时用 `StoreUserDirectory`，规则相同）。维护角色才能编辑，其余只读。
+- 身份：启动即订阅任务栏的登录共享通道（`arp::ui::SessionSubscriber`）；启动后 0.8 秒还没收到任务栏的登录就弹出登录框（取消则只读）；也可以「文件 → 登录」自己登录（接库时用 `DbUserDirectory`，合成数据时用 `StoreUserDirectory`，规则相同）。维护角色才能编辑，其余只读。
 - `--snap`：窗口不上屏，整窗存为 `<文件>`，每个打开的页另存 `<文件>-page-<序号>.png`。
+- `--layout-check <宽x高>`：同 `--snap` 打开各类页，逐页做版面检查，问题写到 stderr，通过返回 0。缩放用 `QT_SCALE_FACTOR` 给，同时设 `QT_ENABLE_HIGHDPI_SCALING=0`、`QT_FONT_DPI=96`。
 
 ## 对应的表
 

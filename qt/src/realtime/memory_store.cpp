@@ -39,11 +39,9 @@ MemoryStore::MemoryStore(QObject *parent)
       ycDropped_(0),
       yxDropped_(0),
       soeDropped_(0),
-      commandDropped_(0),
       ycCursor_(0),
       yxCursor_(0),
       soeCursor_(0),
-      nextToken_(1),
       hasLastSoe_(false),
       lastSoeId_(0),
       lastSoeValue_(0),
@@ -125,66 +123,8 @@ void MemoryStore::pump()
         const SoeQueueItem item = soe_.takeFirst();
         applySoe(item);
     }
-    if (!command_.isEmpty()) {
-        const CommandQueueItem item = command_.takeFirst();
-        for (int i = 0; i < trace_.size(); ++i) {
-            if (trace_[i].token == item.token) {
-                trace_[i].inQueue = false;
-                break;
-            }
-        }
-        emit commandTraceChanged();
-    }
     topUp();
     emit queuesChanged();
-}
-
-bool MemoryStore::submitCommand(int controlRow, CommandStep step, const QString &actionText)
-{
-    if (controlRow < 0 || controlRow >= rowCount(TableKind::Control)) {
-        return false;
-    }
-    if (command_.size() >= kQueueCap) {
-        ++commandDropped_;
-        emit queuesChanged();
-        return false;
-    }
-
-    CommandQueueItem item;
-    item.CTRLSIGNALID = cellByName(TableKind::Control, controlRow, "CTRLSIGNALID").toLongLong();
-    item.CTRLSIGNALNAME = cellByName(TableKind::Control, controlRow, "CTRLSIGNALNAME").toString();
-    item.actionText = actionText;
-    item.step = step;
-    item.CURRENTTIMETAG = QDateTime::currentDateTime();
-    item.token = nextToken_;
-    ++nextToken_;
-    command_.append(item);
-
-    CommandTraceRow trace;
-    trace.CTRLSIGNALID = item.CTRLSIGNALID;
-    trace.CTRLSIGNALNAME = item.CTRLSIGNALNAME;
-    trace.actionText = item.actionText;
-    trace.step = item.step;
-    trace.CURRENTTIMETAG = item.CURRENTTIMETAG;
-    trace.inQueue = true;
-    trace.token = item.token;
-    if (trace_.size() >= kQueueCap) {
-        trace_.remove(0);
-    }
-    trace_.append(trace);
-    emit commandTraceChanged();
-    emit queuesChanged();
-    return true;
-}
-
-int MemoryStore::commandTraceCount() const
-{
-    return trace_.size();
-}
-
-CommandTraceRow MemoryStore::commandTraceAt(int index) const
-{
-    return trace_.at(index);
 }
 
 QueueStats MemoryStore::stats() const
@@ -193,12 +133,10 @@ QueueStats MemoryStore::stats() const
     stats.ycDepth = yc_.size();
     stats.yxDepth = yx_.size();
     stats.soeDepth = soe_.size();
-    stats.commandDepth = command_.size();
     stats.cap = kQueueCap;
     stats.ycDropped = ycDropped_;
     stats.yxDropped = yxDropped_;
     stats.soeDropped = soeDropped_;
-    stats.commandDropped = commandDropped_;
     stats.hasLastSoe = hasLastSoe_;
     stats.lastSoeId = lastSoeId_;
     stats.lastSoeValue = lastSoeValue_;

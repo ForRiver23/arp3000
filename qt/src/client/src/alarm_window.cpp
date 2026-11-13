@@ -1,6 +1,11 @@
 #include "alarm_window.h"
 
+#include "arp/ui/icons.h"
+#include "arp/ui/status_tone.h"
+#include "arp/ui/tool_bar.h"
+
 #include <QAbstractItemView>
+#include <QAction>
 #include <QBoxLayout>
 #include <QFile>
 #include <QFileDialog>
@@ -10,37 +15,11 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPalette>
-#include <QStyle>
 #include <QTableView>
 #include <QTextStream>
-#include <QToolButton>
 
 namespace arp {
 namespace client {
-
-namespace {
-
-// 告警框沿用示例的浅色外观，单独设置调色板，不跟随运行程序的深色调色板（alarm-window.md 第 1 节）。
-QPalette alarmPalette()
-{
-    QPalette p;
-    p.setColor(QPalette::Window, QColor(240, 240, 240));
-    p.setColor(QPalette::WindowText, QColor(0, 0, 0));
-    p.setColor(QPalette::Base, QColor(255, 255, 255));
-    p.setColor(QPalette::AlternateBase, QColor(255, 255, 255));
-    p.setColor(QPalette::Text, QColor(0, 0, 0));
-    p.setColor(QPalette::Button, QColor(240, 240, 240));
-    p.setColor(QPalette::ButtonText, QColor(0, 0, 0));
-    p.setColor(QPalette::Highlight, QColor(204, 228, 247));
-    p.setColor(QPalette::HighlightedText, QColor(0, 0, 0));
-    p.setColor(QPalette::Mid, QColor(200, 200, 200));
-    return p;
-}
-
-const QColor kLampRed(230, 0, 0);
-const QColor kLampGreen(0, 200, 0);
-
-} // namespace
 
 AlarmCategoryTab::AlarmCategoryTab(AlarmCategory category, QWidget *parent)
     : QAbstractButton(parent),
@@ -85,7 +64,7 @@ void AlarmCategoryTab::paintEvent(QPaintEvent *event)
     const int lamp = fm.height() * 3 / 4;
     const QRect lampRect(r.left() + fm.averageCharWidth(), r.center().y() - lamp / 2, lamp, lamp);
     painter.setPen(Qt::NoPen);
-    painter.setBrush(m_alarming ? kLampRed : kLampGreen);
+    painter.setBrush(ui::StatusColors::lamp(m_alarming));
     painter.drawEllipse(lampRect);
     painter.setPen(palette().color(QPalette::ButtonText));
     painter.drawText(QRect(lampRect.right(), r.top(), r.right() - lampRect.right(), r.height()), Qt::AlignCenter,
@@ -100,38 +79,39 @@ AlarmWindow::AlarmWindow(QWidget *parent)
       m_pause(nullptr)
 {
     setObjectName(QStringLiteral("alarm.window"));
-    setPalette(alarmPalette());
-    setAutoFillBackground(true);
 
     // 工具栏：确定所有、暂停、保存、打印、历史查询、设置、隐藏、打开排序，右侧确认计数。
-    QWidget *bar = new QWidget(this);
-    bar->setObjectName(QStringLiteral("alarm.toolbar"));
-    QHBoxLayout *barLayout = new QHBoxLayout(bar);
-    barLayout->setContentsMargins(0, 0, 0, 0);
-    barLayout->setSpacing(fontMetrics().averageCharWidth());
-    QToolButton *ackAll = addTool(bar, QStyle::SP_DialogApplyButton, tr("确定所有"), tr("确认当前分类下全部未确认告警"));
-    m_pause = addTool(bar, QStyle::SP_MediaPause, tr("暂停"), tr("冻结列表，新告警只计数；再按一次继续"));
+    // 告警框按 NS3000 的样子图标旁带字（alarm-window.md 第 2 节），其余同统一工具条。
+    ui::ToolBar *bar = new ui::ToolBar(tr("告警框"), QStringLiteral("alarm.toolbar"), this);
+    bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    bar->setMovable(false);
+    QAction *ackAll = addTool(bar, ui::IconKind::AcknowledgeAll, tr("确定所有"), tr("确认当前分类下全部未确认告警"));
+    m_pause = addTool(bar, ui::IconKind::Pause, tr("暂停"), tr("冻结列表，新告警只计数；再按一次继续"));
     m_pause->setCheckable(true);
-    QToolButton *save = addTool(bar, QStyle::SP_DialogSaveButton, tr("保存"), tr("把当前列表导出为 CSV"));
-    QToolButton *print = addTool(bar, QStyle::SP_FileDialogDetailedView, tr("打印"), tr("待接入"));
-    QToolButton *history = addTool(bar, QStyle::SP_FileDialogContentsView, tr("历史查询"), tr("待接入"));
-    QToolButton *settings = addTool(bar, QStyle::SP_FileDialogInfoView, tr("设置"), tr("待接入"));
-    QToolButton *hide = addTool(bar, QStyle::SP_TitleBarMinButton, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
-    QToolButton *sort = addTool(bar, QStyle::SP_ArrowDown, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
+    QAction *save = addTool(bar, ui::IconKind::Save, tr("保存"), tr("把当前列表导出为 CSV"));
+    QAction *print = addTool(bar, ui::IconKind::Print, tr("打印"), tr("待接入"));
+    QAction *history = addTool(bar, ui::IconKind::History, tr("历史查询"), tr("待接入"));
+    QAction *settings = addTool(bar, ui::IconKind::Settings, tr("设置"), tr("待接入"));
+    QAction *hide = addTool(bar, ui::IconKind::Hide, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
+    QAction *sort = addTool(bar, ui::IconKind::Sort, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
     sort->setCheckable(true);
     print->setEnabled(false);
     history->setEnabled(false);
     settings->setEnabled(false);
+    // 确认计数放在工具栏外、靠右，窗口窄时也不会被挤进工具栏的溢出菜单。
     m_summary->setObjectName(QStringLiteral("alarm.summary"));
-    barLayout->addSpacing(fontMetrics().averageCharWidth() * 3);
-    barLayout->addWidget(m_summary);
-    barLayout->addStretch(1);
+    QWidget *top = new QWidget(this);
+    QHBoxLayout *topLayout = new QHBoxLayout(top);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->addWidget(bar);
+    topLayout->addStretch(1);
+    topLayout->addWidget(m_summary);
 
-    connect(ackAll, &QToolButton::clicked, this, &AlarmWindow::onAckAll);
-    connect(m_pause, &QToolButton::toggled, this, &AlarmWindow::onPauseToggled);
-    connect(save, &QToolButton::clicked, this, &AlarmWindow::onSave);
-    connect(hide, &QToolButton::clicked, this, &QWidget::hide);
-    connect(sort, &QToolButton::toggled, this, &AlarmWindow::onSortToggled);
+    connect(ackAll, &QAction::triggered, this, &AlarmWindow::onAckAll);
+    connect(m_pause, &QAction::toggled, this, &AlarmWindow::onPauseToggled);
+    connect(save, &QAction::triggered, this, &AlarmWindow::onSave);
+    connect(hide, &QAction::triggered, this, &QWidget::hide);
+    connect(sort, &QAction::toggled, this, &AlarmWindow::onSortToggled);
 
     // 表格：状态 | 时间 | 厂站名 | 间隔名 | 信息 | 类别；行高、列宽按字体量出。
     m_table->setObjectName(QStringLiteral("alarm.table"));
@@ -171,7 +151,7 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(ch, ch / 2, ch, ch / 2);
     root->setSpacing(ch / 2);
-    root->addWidget(bar);
+    root->addWidget(top);
     root->addWidget(m_table, 1);
     root->addWidget(tabs);
 
@@ -180,16 +160,12 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     refreshCounts();
 }
 
-QToolButton *AlarmWindow::addTool(QWidget *bar, int standardIcon, const QString &text, const QString &tip)
+QAction *AlarmWindow::addTool(ui::ToolBar *bar, ui::IconKind icon, const QString &text, const QString &tip)
 {
-    QToolButton *button = new QToolButton(bar);
-    button->setIcon(style()->standardIcon(static_cast<QStyle::StandardPixmap>(standardIcon)));
-    button->setText(text);
-    button->setToolTip(tip);
-    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    button->setAutoRaise(true);
-    bar->layout()->addWidget(button);
-    return button;
+    QAction *action = new QAction(text, this);
+    action->setToolTip(tip);
+    bar->addCommand(action, icon);
+    return action;
 }
 
 bool AlarmWindow::hasUnrestored() const
@@ -253,7 +229,7 @@ void AlarmWindow::onAckAll()
 void AlarmWindow::onPauseToggled(bool paused)
 {
     m_pause->setText(paused ? tr("继续") : tr("暂停"));
-    m_pause->setIcon(style()->standardIcon(paused ? QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
+    m_pause->setIcon(ui::Icons::icon(paused ? ui::IconKind::Preview : ui::IconKind::Pause));
     m_model->setPaused(paused);
 }
 

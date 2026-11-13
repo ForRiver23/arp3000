@@ -5,6 +5,7 @@
 #include "arp/ui/status_tone.h"
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QBoxLayout>
 #include <QColor>
 #include <QFont>
@@ -33,25 +34,39 @@ CommandButton::CommandButton(const QString &text, CommandRole role, QWidget *par
     : QPushButton(text, parent),
       m_role(role)
 {
-    QPalette palette = this->palette();
-    QFont boldFont = font();
+    applyRole(this, role);
+}
+
+void CommandButton::applyRole(QPushButton *button, CommandRole role)
+{
+    if (button == nullptr) {
+        return;
+    }
+    const QWidget *parent = button->parentWidget();
+    const QPalette inherited = parent != nullptr ? parent->palette() : QApplication::palette(button);
+    const bool paper = Palette::isPaper(inherited);
+    QPalette palette;
+    QFont font = button->font();
+    font.setBold(role != CommandRole::Cancel);
     switch (role) {
     case CommandRole::Primary:
-        palette.setColor(QPalette::Button, Palette::accent());
-        palette.setColor(QPalette::ButtonText, QColor(255, 255, 255));
-        boldFont.setBold(true);
+        palette.setColor(QPalette::Button, paper ? inherited.color(QPalette::Base) : Palette::accent());
+        palette.setColor(QPalette::ButtonText, paper ? inherited.color(QPalette::Text) : QColor(255, 255, 255));
         break;
     case CommandRole::Secondary:
-        palette.setColor(QPalette::ButtonText, QColor(158, 195, 230));
-        boldFont.setBold(true);
+        if (!paper) {
+            palette.setColor(QPalette::ButtonText, QColor(158, 195, 230));
+        }
         break;
     case CommandRole::Cancel:
-        palette.setColor(QPalette::Button, QColor(58, 47, 31));
-        palette.setColor(QPalette::ButtonText, QColor(255, 210, 122));
+        if (!paper) {
+            palette.setColor(QPalette::Button, QColor(58, 47, 31));
+            palette.setColor(QPalette::ButtonText, QColor(255, 210, 122));
+        }
         break;
     }
-    setPalette(palette);
-    setFont(boldFont);
+    button->setPalette(palette);
+    button->setFont(font);
 }
 
 CommandRole CommandButton::commandRole() const
@@ -69,10 +84,7 @@ StatusLabel::StatusLabel(const QString &text, QWidget *parent)
 void StatusLabel::setTone(StatusTone tone, bool unrestored)
 {
     m_tone = tone;
-    QPalette palette = this->palette();
-    palette.setColor(QPalette::Window, StatusColors::background(tone, unrestored));
-    palette.setColor(QPalette::WindowText, StatusColors::foreground(tone, unrestored));
-    setPalette(palette);
+    StatusColors::apply(this, tone, unrestored);
 }
 
 WrapLabel::WrapLabel(const QString &text, QWidget *parent)
@@ -151,6 +163,20 @@ void Notice::information(QWidget *parent, const QString &title, const QString &t
     box.setText(text);
     box.addButton(QCoreApplication::translate("arp::ui::Notice", "确定"), QMessageBox::AcceptRole);
     box.exec();
+}
+
+bool Notice::confirm(QWidget *parent, const QString &title, const QString &text)
+{
+    QMessageBox box(parent);
+    box.setIcon(QMessageBox::Question);
+    box.setWindowTitle(title);
+    box.setText(text);
+    QPushButton *ok = box.addButton(QCoreApplication::translate("arp::ui::Notice", "确定"), QMessageBox::AcceptRole);
+    QPushButton *cancel =
+        box.addButton(QCoreApplication::translate("arp::ui::Notice", "取消"), QMessageBox::RejectRole);
+    box.setDefaultButton(cancel);
+    box.exec();
+    return box.clickedButton() == ok;
 }
 
 } // namespace ui

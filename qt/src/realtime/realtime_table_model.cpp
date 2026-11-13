@@ -1,10 +1,12 @@
 #include "realtime_table_model.h"
 
 #include "memory_store.h"
-#include "realtime_style.h"
+#include "arp/ui/status_tone.h"
 
 #include <QBrush>
 #include <QColor>
+#include <QGuiApplication>
+#include <QPalette>
 
 namespace arp {
 
@@ -134,11 +136,12 @@ QVariant RealtimeTableModel::data(const QModelIndex &index, int role) const
         if (tone == AlarmTone::None) {
             return QVariant();
         }
-        const bool low = tone == AlarmTone::Low;
+        const ui::StatusTone status = tone == AlarmTone::Low ? ui::StatusTone::LowAlarm : ui::StatusTone::Alarm;
+        const QPalette palette = QGuiApplication::palette();
         if (role == Qt::BackgroundRole) {
-            return QBrush(low ? realtimeLowAlarmBackground() : realtimeAlarmBackground());
+            return QBrush(ui::StatusColors::background(palette, status, true));
         }
-        return QBrush(low ? realtimeLowAlarmForeground() : realtimeAlarmForeground());
+        return QBrush(ui::StatusColors::foreground(palette, status, true));
     }
     return QVariant();
 }

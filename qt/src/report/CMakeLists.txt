@@ -9,7 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC OFF)
-set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTORCC OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 
@@ -27,13 +27,11 @@ set(ARP_REPORT_SOURCES
     report_page.cpp
     report_public.cpp
     report_repository.cpp
-    report_theme.cpp
-    report.qrc
 )
 
 add_library(arp_report STATIC ${ARP_REPORT_SOURCES})
 target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(arp_report PUBLIC Qt5::Core Qt5::Widgets)
+target_link_libraries(arp_report PUBLIC arp_ui Qt5::Core Qt5::Widgets)
 
 function(arp_report_use_cxx11 target_name)
     set_target_properties(${target_name} PROPERTIES

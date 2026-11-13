@@ -32,9 +32,7 @@ namespace arp {
 namespace canvas {
 
 class CanvasDocument;
-class ChartBindPanel;
 class EditorScene;
-class PointBindPanel;
 class RemapPreviewModel;
 class SceneEditor;
 class SldRefresher;
@@ -42,26 +40,34 @@ class StorePointCatalog;
 struct SameModelTemplate;
 struct SameModelRemapRow;
 
-/* 属性栏「属性」页：选中图元的名称、位置、尺寸、方向、锁定、电压，以及图形样式和遥测显示格式。 */
+/*
+ * 图元属性窗（双击图元弹出）的内容：选中图元的名称、位置、尺寸、方向、锁定、电压，图形样式和遥测显示格式，
+ * 以及当前关联的点（只看和清除；关联从左侧「信号」页签把点拖到图元上）。
+ */
 class ElementPanel : public QWidget {
 public:
-    ElementPanel(SceneEditor *editor, EditorScene *scene, arp::studio::StudioContext *context,
-                 QWidget *parent = nullptr);
+    ElementPanel(SceneEditor *editor, EditorScene *scene, StorePointCatalog *catalog,
+                 arp::studio::StudioContext *context, QWidget *parent = nullptr);
     void refresh();
     void setEditable(bool editable);
 
 private:
     void build();
+    QWidget *buildBindingGroup(QWidget *parent);
+    void describeBinding(const QString &elementId);
     void apply(const QString &text, const std::function<void(CanvasElement &)> &change);
     void chooseColor(bool fill);
     QString selectedId() const;
 
     SceneEditor *m_editor;
     EditorScene *m_scene;
+    StorePointCatalog *m_catalog;
     arp::studio::StudioContext *m_context;
     bool m_updating;
     bool m_editable;
     QLabel *m_summary;
+    QLabel *m_binding;
+    QPushButton *m_clearBinding;
     QWidget *m_form;
     QLineEdit *m_label;
     QLabel *m_kind;
@@ -91,42 +97,7 @@ private:
     QLineEdit *m_image;
 };
 
-/*
- * 属性栏「关联」页：当前关联的点（遥测的单位与限值、遥信的合位点与分位点、单点或双点、遥控的控制点），
- * 清除关联，以及并入的 PointBindPanel（按点表选点）、ChartBindPanel（曲线）和「按间隔复制」。
- * 嵌入的面板直接改画面数据，这一页把它们的改动补成一条撤销命令。
- */
-class BindingPanel : public QWidget {
-public:
-    BindingPanel(SceneEditor *editor, EditorScene *scene, CanvasDocument *document, StorePointCatalog *catalog,
-                 arp::studio::StudioContext *context, const QString &pageKey, QWidget *parent = nullptr);
-    void refresh();
-    void setEditable(bool editable);
-    /* 把嵌入面板改过的数据作为一条命令入栈。撤销栈在基线之后动过（编辑器自己的修改、撤销、重做）时只重设基线。 */
-    void flush();
-    /* 以当前数据和撤销栈位置为基线。 */
-    void rebase();
-
-private:
-    void describe(const QString &elementId);
-
-    SceneEditor *m_editor;
-    EditorScene *m_scene;
-    CanvasDocument *m_document;
-    StorePointCatalog *m_catalog;
-    arp::studio::StudioContext *m_context;
-    QString m_pageKey;
-    QString m_elementId;
-    CanvasSceneData m_before;
-    int m_index;
-    QLabel *m_current;
-    QPushButton *m_clear;
-    QPushButton *m_copy;
-    PointBindPanel *m_points;
-    ChartBindPanel *m_chart;
-};
-
-/* 属性栏「图层」页：新建、重命名、删除，显示或隐藏，锁定，把选中图元移到某层，选新图元放哪一层。 */
+/* 图层窗（「画面」菜单的「图层…」）：新建、重命名、删除，显示或隐藏，锁定，把选中图元移到某层，选新图元放哪一层。 */
 class LayerPanel : public QWidget {
 public:
     LayerPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent = nullptr);
@@ -143,7 +114,7 @@ private:
     QList<QPushButton *> m_buttons;
 };
 
-/* 属性栏「画面」页：画面尺寸、背景色、网格间距、网格显示与吸附。 */
+/* 画面属性窗（双击画面空白处、「画面属性…」）：画面尺寸、背景色、网格间距、网格显示与吸附。 */
 class PicturePropsPanel : public QWidget {
 public:
     PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent = nullptr);

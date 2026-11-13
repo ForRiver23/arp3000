@@ -2,6 +2,7 @@
 #include "arp/proto_page/monitor_table_model.h"
 #include "arp/proto_page/proto_monitor_page.h"
 #include "arp/proto_page/proto_page_ui.h"
+#include "arp/ui/palette.h"
 
 #include <QApplication>
 #include <QStringList>
@@ -11,6 +12,7 @@
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    arp::ui::Palette::applyPaper(&app);
 
     arp::core::Cli cli("arp_proto_page_demo", "用法：arp_proto_page_demo [--smoke]");
     cli.addOption("smoke", false, "无界面自检：加载演示数据，表里有行则返回 0。");

@@ -17,13 +17,11 @@ find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
 set(_arp_proto_page_sources
   include/arp/proto_page/aligned_record.h
   include/arp/proto_page/demo_seed_data.h
-  include/arp/proto_page/dual_net_status_bar.h
   include/arp/proto_page/monitor_filter_bar.h
   include/arp/proto_page/monitor_table_model.h
   include/arp/proto_page/monitor_view_filter.h
   include/arp/proto_page/proto_monitor_page.h
   include/arp/proto_page/proto_page.h
-  include/arp/proto_page/proto_page_style.h
   include/arp/proto_page/proto_page_ui.h
   include/arp/proto_page/record_bridge.h
   src/aligned_record.cpp
@@ -31,9 +29,7 @@ set(_arp_proto_page_sources
   src/monitor_view_filter.cpp
   src/monitor_filter_bar.cpp
   src/monitor_table_model.cpp
-  src/dual_net_status_bar.cpp
   src/proto_monitor_page.cpp
-  src/proto_page_style.cpp
   src/demo_seed_data.cpp
   src/record_bridge.cpp
 )
@@ -44,7 +40,7 @@ target_include_directories(arp_proto_page PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(arp_proto_page PUBLIC Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_proto_page PUBLIC arp_ui Qt5::Widgets Qt5::Core)
 
 set_target_properties(arp_proto_page PROPERTIES
   CXX_STANDARD 11
@@ -57,24 +53,37 @@ target_compile_definitions(arp_proto_page PRIVATE
   QT_NO_CAST_TO_ASCII
 )
 
-if(TARGET arp_proto_debug)
-  target_link_libraries(arp_proto_page PUBLIC arp_proto_debug)
-  target_compile_definitions(arp_proto_page PUBLIC ARP_PROTO_PAGE_USE_PROTO_DEBUG=1)
-else()
-  set(_arp_proto_debug_dir "${CMAKE_CURRENT_SOURCE_DIR}/../proto_debug")
-  if(EXISTS "${_arp_proto_debug_dir}/CMakeLists.txt")
-    add_subdirectory("${_arp_proto_debug_dir}" arp_proto_debug_ephemeral)
-    if(TARGET arp_proto_debug)
-      target_link_libraries(arp_proto_page PUBLIC arp_proto_debug)
-      target_compile_definitions(arp_proto_page PUBLIC ARP_PROTO_PAGE_USE_PROTO_DEBUG=1)
-    endif()
-  endif()
+# 记录类型和监视通道都来自 arp_proto_debug。单独配置本目录时把旁边的 proto_debug 一起编进来。
+if(NOT TARGET arp_proto_debug)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../proto_debug" arp_proto_debug_ephemeral)
 endif()
+target_link_libraries(arp_proto_page PUBLIC arp_proto_debug)
 
 if(MSVC)
   target_compile_options(arp_proto_page PRIVATE /W4)
 else()
   target_compile_options(arp_proto_page PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+endif()
+
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  add_executable(arp_proto_page_check tests/proto_page_check.cpp)
+  target_link_libraries(arp_proto_page_check PRIVATE arp_proto_page arp_ui Qt5::Widgets)
+  set_target_properties(arp_proto_page_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+  )
+  target_compile_options(arp_proto_page_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  add_test(NAME proto_page_check COMMAND arp_proto_page_check --check)
+  # 自检量文字宽度：Windows 上 offscreen 没有字库，用 windows 平台（窗口不上屏）。
+  if(WIN32)
+    set_tests_properties(proto_page_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+  else()
+    set_tests_properties(proto_page_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  endif()
+  if(COMMAND arp_ui_add_layout_tests)
+    arp_ui_add_layout_tests(proto_page arp_proto_page_check)
+  endif()
 endif()
 
 # 演示程序只在 ARP_BUILD_DEMOS 下编。

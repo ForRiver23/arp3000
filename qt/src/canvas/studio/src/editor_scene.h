@@ -57,14 +57,22 @@ public:
     void dragResize(const QPointF &scenePos);
     void endResize();
 
+    /* scenePos 处最上面的图元，没有图元时为空。 */
+    QString elementIdAt(const QPointF &scenePos) const;
+
 signals:
     void selectionIdsChanged();
     void cursorMoved(const QPointF &scenePos);
+    /* 左键双击图元：图元已选中，画面页据此弹出图元属性窗。 */
+    void elementDoubleClicked(const QString &elementId);
+    /* 左键双击画面空白处：画面页据此弹出画面属性窗。 */
+    void backgroundDoubleClicked();
 
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
+    void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override;
     void drawBackground(QPainter *painter, const QRectF &rect) override;
 
 private slots:
@@ -73,6 +81,7 @@ private slots:
 private:
     void decorate();
     void updateHandles();
+    void placeHandles();
     QRectF resizeTarget(const QPointF &scenePos) const;
 
     CanvasDocument *m_document;

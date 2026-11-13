@@ -9,8 +9,10 @@
 
 #include <QAbstractTableModel>
 #include <QComboBox>
+#include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPalette>
 #include <QStyledItemDelegate>
 #include <QUndoStack>
 #include <QVBoxLayout>
@@ -36,6 +38,14 @@ public:
     }
 
     const ParamSpec &spec(int row) const { return m_specs.at(row); }
+    bool hasUnits() const {
+        for (int i = 0; i < m_specs.size(); ++i) {
+            if (!m_specs.at(i).unit.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
     int tableColumn(int row) const { return m_columns.at(row); }
     int rowOfColumn(int column) const { return m_columns.indexOf(column); }
     RecordBuffer *buffer() const { return m_buffer; }
@@ -89,6 +99,15 @@ public:
         }
         if (role == Qt::ToolTipRole && index.column() == ColumnName) {
             return item.column;
+        }
+        // 选项多的取值范围在窄屏上会被截短，悬停给出全文。
+        if (role == Qt::ToolTipRole && index.column() == ColumnRange) {
+            return rangeText(item, column);
+        }
+        // 单位和取值范围是说明，用弱化色，让眼睛落在名称和取值上。
+        if (role == Qt::ForegroundRole &&
+            (index.column() == ColumnUnit || index.column() == ColumnRange)) {
+            return QGuiApplication::palette().color(QPalette::PlaceholderText);
         }
         if (role == Qt::FontRole && index.column() == ColumnValue && m_buffer->count() > 0 &&
             m_buffer->cellChanged(0, m_columns.at(index.row()))) {
@@ -217,15 +236,21 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
     m_view->setModel(m_model);
     m_view->setItemDelegateForColumn(ParamFormModel::ColumnValue, new ParamDelegate(m_model, this));
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
-    m_view->horizontalHeader()->setSectionResizeMode(ParamFormModel::ColumnName,
-                                                     QHeaderView::ResizeToContents);
-    m_view->horizontalHeader()->setSectionResizeMode(ParamFormModel::ColumnValue,
-                                                     QHeaderView::Interactive);
-    m_view->horizontalHeader()->setSectionResizeMode(ParamFormModel::ColumnUnit,
-                                                     QHeaderView::ResizeToContents);
-    m_view->horizontalHeader()->setStretchLastSection(true);
-    m_view->horizontalHeader()->resizeSection(ParamFormModel::ColumnValue,
-                                              fontMetrics().averageCharWidth() * 28);
+    // 取值一列占余下的宽度，长文本参数编辑时也宽；整张表都没有单位时不留空的单位列；
+    // 取值范围按内容量宽，选项很多时封顶，悬停看全文。
+    QHeaderView *header = m_view->horizontalHeader();
+    header->setStretchLastSection(false);
+    header->setSectionResizeMode(ParamFormModel::ColumnName, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(ParamFormModel::ColumnValue, QHeaderView::Stretch);
+    header->setSectionResizeMode(ParamFormModel::ColumnUnit, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(ParamFormModel::ColumnRange, QHeaderView::Interactive);
+    m_view->setColumnHidden(ParamFormModel::ColumnUnit, !m_model->hasUnits());
+    const int rangeCap = fontMetrics().averageCharWidth() * 40;
+    const QAbstractItemView *items = m_view;
+    header->resizeSection(ParamFormModel::ColumnRange,
+                          qMin(qMax(items->sizeHintForColumn(ParamFormModel::ColumnRange),
+                                    header->sectionSizeHint(ParamFormModel::ColumnRange)),
+                               rangeCap));
     m_notice->setWordWrap(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);

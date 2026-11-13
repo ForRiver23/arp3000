@@ -12,14 +12,23 @@ class MonitorTableModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:
+    // 双网通道的六项各占一列，照原值列出（见 DualNetChannel），端口绑定写成 A网、B网；
+    // 解析是规约助记符的一行；十六进制原文放最后，随窗口伸缩。
     enum Column {
         kColTime = 0,
         kColDirection = 1,
         kColModule = 2,
-        kColDualNet = 3,
+        kColPort = 3,
         kColCategory = 4,
-        kColHex = 5,
-        kColCount = 6
+        kColDoubleNet = 5,
+        kColAbFlag = 6,
+        kColCard1Status = 7,
+        kColCard2Status = 8,
+        kColBoundNet = 9,
+        kColIfOpened = 10,
+        kColParse = 11,
+        kColHex = 12,
+        kColCount = 13
     };
 
     explicit MonitorTableModel(QObject* parent = 0);
@@ -31,9 +40,8 @@ public:
     Qt::ItemFlags flags(const QModelIndex& index) const;
 
     void replaceRecords(const MonitorRecordList& records);
-    void appendRecord(const MonitorRecord& record);
+    void appendRecords(const MonitorRecordList& records);
     MonitorRecord recordAt(int row) const;
-    DualNetChannel dualNetAt(int row) const;
 
     QString displayText(const MonitorRecord& record, int column) const;
 

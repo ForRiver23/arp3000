@@ -7,9 +7,11 @@
 #include "arp/canvas/sld_decision.h"
 #include "canvas_document.h"
 #include "decision_appearance.h"
+#include "signal_point_records.h"
 
 #include <QGraphicsItem>
 #include <QGraphicsScene>
+#include <QHash>
 #include <QMap>
 
 class QGraphicsLineItem;
@@ -63,6 +65,9 @@ public:
     void applyDisplayState(const DisplayState &state);
     // 全局闪烁相位（500 ms 翻转）。只重画正在闪烁的图元。
     void setFlashPhase(bool on);
+    // 信号描述（RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME 等），鼠标停在图元上时显示。
+    // 没给的点用画面里绑点时记下的名称。
+    void setPointNames(PointTableKind kind, const QHash<qint64, QString> &names);
 
 public slots:
     void deleteSelectedItems();
@@ -77,8 +82,17 @@ protected:
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 
 private:
+    friend class NodeGraphicsItem;
+    typedef QHash<QString, NodeGraphicsItem *> NodeIndex;
+
     void clearSceneItems();
     NodeGraphicsItem *findNode(const QString &elementId) const;
+    // 图元进出场景时由 NodeGraphicsItem 维护按图元号的索引。
+    void indexNode(NodeGraphicsItem *node);
+    void unindexNode(NodeGraphicsItem *node);
+    QString pointName(PointTableKind kind, qint64 signalId, const QString &fallback) const;
+    QString toolTipFor(const CanvasElement &element) const;
+    void refreshToolTips();
     QGraphicsPathItem *addWireItem(const CanvasWire &wire);
     QString nextElementId();
     QString nextWireId();
@@ -90,6 +104,9 @@ private:
     int wireStartPort_;
     QGraphicsLineItem *wireRubberBand_;
     QMap<QString, QGraphicsPathItem *> wireItems_;
+    // 运行刷新每次按图元号找图元，整屏变状态时逐个遍历场景会随图元数平方增长。
+    NodeIndex nodes_;
+    QHash<int, QHash<qint64, QString> > pointNames_;
     bool symbolNamesVisible_;
     int idCounter_;
     bool runtimeLook_;
@@ -101,8 +118,10 @@ private:
 class NodeGraphicsItem : public QGraphicsItem {
 public:
     NodeGraphicsItem(const QString &elementId, const QString &label, qint64 graId, QGraphicsItem *parent = 0);
+    ~NodeGraphicsItem() override;
 
     QRectF boundingRect() const override;
+    QPainterPath shape() const override;
 
     QString elementId() const { return elementId_; }
     qint64 graId() const { return graId_; }
@@ -139,6 +158,8 @@ protected:
 
 private:
     QRectF labelRect() const;
+    QRectF nameBounds() const;
+    void nameChanging();
     QString labelText() const;
     QRectF valueRect() const;
     symbols::SymbolState shownState() const;
@@ -163,6 +184,8 @@ private:
     bool hasDisplay_;
     DisplayState display_;
     bool flashOn_;
+    mutable QRectF nameBounds_;
+    mutable bool nameBoundsValid_;
 };
 
 } // namespace canvas

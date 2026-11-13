@@ -9,6 +9,12 @@ find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
 
 add_library(arp_ui STATIC
     src/palette.cpp
+    src/style.cpp
+    src/icons.cpp
+    icons/arp_ui_icons.qrc
+    src/text_role.cpp
+    src/tool_bar.cpp
+    src/layout_audit.cpp
     src/status_tone.cpp
     src/symbol_colors.cpp
     src/metrics.cpp
@@ -23,6 +29,8 @@ add_library(arp_ui STATIC
     include/arp/ui/session_publisher.h
     include/arp/ui/session_subscriber.h
     include/arp/ui/login_dialog.h
+    include/arp/ui/tool_bar.h
+    include/arp/ui/layout_audit.h
 )
 
 target_include_directories(arp_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -33,7 +41,34 @@ set_target_properties(arp_ui PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     AUTOMOC ON
+    AUTORCC ON
 )
+
+# 产品程序的启动图标：Windows 上把 icons/apps/<名字>.ico 编进可执行文件（资源 IDI_ICON1，资源管理器、
+# 任务栏和 Qt 的缺省窗口图标都取它）。.ico 由 arp_ui_icon_check --export-ico 从 icons/apps/<边长>/ 的 PNG
+# 生成后提交。
+# 函数是全局的，ui 之后配置的模块都能用：arp_ui_app_icon(arp_client client)。
+set_property(GLOBAL PROPERTY ARP_UI_APP_ICON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/icons/apps)
+function(arp_ui_app_icon target name)
+    if(NOT WIN32)
+        return()
+    endif()
+    get_property(dir GLOBAL PROPERTY ARP_UI_APP_ICON_DIR)
+    set(rc ${CMAKE_CURRENT_BINARY_DIR}/${target}_icon.rc)
+    file(GENERATE OUTPUT ${rc} CONTENT "IDI_ICON1 ICON \"${dir}/${name}.ico\"\n")
+    set_source_files_properties(${rc} PROPERTIES OBJECT_DEPENDS ${dir}/${name}.ico)
+    target_sources(${target} PRIVATE ${rc})
+endfunction()
+
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    # 图标自检：每种图标各边长的 PNG 齐全可读、尺寸对、互不相同，启动图标的 .ico 与 PNG 一致。
+    add_executable(arp_ui_icon_check tests/icon_check.cpp)
+    target_link_libraries(arp_ui_icon_check PRIVATE arp_ui)
+    set_target_properties(arp_ui_icon_check PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    target_compile_options(arp_ui_icon_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    add_test(NAME ui_icons COMMAND arp_ui_icon_check --ico-dir ${CMAKE_CURRENT_SOURCE_DIR}/icons/apps)
+    set_tests_properties(ui_icons PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 if(ARP_BUILD_TESTS)
     add_executable(arp_ui_palette_check tests/palette_check.cpp)
@@ -47,3 +82,34 @@ if(ARP_BUILD_TESTS)
     add_test(NAME ui_session COMMAND arp_ui_session_check)
     set_tests_properties(ui_session PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+# 版面检查的 ctest：<prefix>_layout_<屏幕><缩放>，1920x1080（1k）和 2560x1440（2k）各在 100%、125%、150%
+# 下跑一遍 target --layout-check <宽x高>（arp_ui::LayoutAudit）。量字要真字库：Windows 的 offscreen 没有字库，
+# 用 windows 平台（窗口不上屏）。关掉系统缩放、字体按 96 DPI，缩放只由 QT_SCALE_FACTOR 给，结果和跑测试的
+# 机器自己的显示设置无关。
+function(arp_ui_add_layout_tests prefix target)
+    if(WIN32)
+        set(platform windows)
+    else()
+        set(platform offscreen)
+    endif()
+    foreach(case 1k100 1k125 1k150 2k100 2k125 2k150)
+        string(SUBSTRING ${case} 0 2 screen)
+        string(SUBSTRING ${case} 2 3 percent)
+        if(screen STREQUAL "1k")
+            set(size 1920x1080)
+        else()
+            set(size 2560x1440)
+        endif()
+        if(percent STREQUAL "100")
+            set(scale 1)
+        elseif(percent STREQUAL "125")
+            set(scale 1.25)
+        else()
+            set(scale 1.5)
+        endif()
+        add_test(NAME ${prefix}_layout_${case} COMMAND ${target} --layout-check ${size})
+        set_tests_properties(${prefix}_layout_${case} PROPERTIES ENVIRONMENT
+            "QT_QPA_PLATFORM=${platform};QT_ENABLE_HIGHDPI_SCALING=0;QT_FONT_DPI=96;QT_SCALE_FACTOR=${scale}")
+    endforeach()
+endfunction()

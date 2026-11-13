@@ -30,6 +30,7 @@ MonitorViewFilter::MonitorViewFilter() {
 void MonitorViewFilter::clear() {
     direction = kViewFilterAny;
     module = kViewFilterAny;
+    portId = kViewFilterAny;
     boundNet = kViewFilterAny;
     card1Status = kViewFilterAny;
     card2Status = kViewFilterAny;
@@ -41,6 +42,9 @@ bool MonitorViewFilter::accept(const MonitorRecord& record) const {
         return false;
     }
     if (!matchIntFilter(module, static_cast<int>(record.module))) {
+        return false;
+    }
+    if (portId != kViewFilterAny && portId != record.endpoint.portId) {
         return false;
     }
     if (!matchStatusFilter(boundNet, record.dualNet.boundNet)) {

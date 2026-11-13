@@ -1,4 +1,4 @@
-#include "picture_repository.h"
+#include "arp/canvas/picture_repository.h"
 
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/mock_canvas_data.h"
@@ -6,7 +6,12 @@
 #include "arp/studio/studio_context.h"
 
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
 
 namespace arp {
 namespace canvas {
@@ -41,6 +46,10 @@ qint64 numberOf(const DbValue &value) {
 }
 
 const char kObjectName[] = "arp.canvas.pictureRepository";
+
+// 接线图文件头：「APIC」和文件格式版本。画面内容本身的版本在 QTCONTENT 里。
+const quint32 kFileMagic = 0x41504943;
+const quint32 kFileVersion = 1;
 
 }  // namespace
 
@@ -303,6 +312,63 @@ bool PictureRepository::duplicate(qint64 picId, const QString &name, qint64 *new
     }
     if (newId != nullptr) {
         *newId = id;
+    }
+    return true;
+}
+
+bool PictureRepository::exportToFile(qint64 picId, const QString &path, QString *error) const {
+    CanvasDocument source;
+    if (!load(picId, &source, error)) {
+        return false;
+    }
+    source.syncQtContentFromScene();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        setError(error, trRepo("无法写入 %1：%2").arg(QDir::toNativeSeparators(path), file.errorString()));
+        return false;
+    }
+    QDataStream out(&file);
+    out.setVersion(QDataStream::Qt_5_6);
+    out << kFileMagic << kFileVersion << entry(picId).name << source.picFile().qtContent;
+    if (out.status() != QDataStream::Ok || !file.commit()) {
+        setError(error, trRepo("无法写入 %1：%2").arg(QDir::toNativeSeparators(path), file.errorString()));
+        return false;
+    }
+    return true;
+}
+
+bool PictureRepository::importFromFile(const QString &path, qint64 siteId, qint64 *picId, QString *error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setError(error, trRepo("无法读取 %1：%2").arg(QDir::toNativeSeparators(path), file.errorString()));
+        return false;
+    }
+    QDataStream in(&file);
+    in.setVersion(QDataStream::Qt_5_6);
+    quint32 magic = 0;
+    quint32 version = 0;
+    QString name;
+    QByteArray content;
+    in >> magic >> version >> name >> content;
+    if (in.status() != QDataStream::Ok || magic != kFileMagic || version != kFileVersion) {
+        setError(error, trRepo("%1 不是接线图文件").arg(QDir::toNativeSeparators(path)));
+        return false;
+    }
+    CanvasSceneData scene;
+    QString why;
+    if (!scene.loadFromQtContent(content, &why)) {
+        setError(error, trRepo("%1 的画面内容解不开：%2").arg(QDir::toNativeSeparators(path), why));
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        name = QFileInfo(path).completeBaseName();
+    }
+    const qint64 id = nextId();
+    if (!insert(id, name.trimmed(), siteId, content, error)) {
+        return false;
+    }
+    if (picId != nullptr) {
+        *picId = id;
     }
     return true;
 }

@@ -7,7 +7,10 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
+#include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/tool_bar.h"
 #include "studio_ui.h"
 
 #include <QAction>
@@ -24,11 +27,13 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QShowEvent>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableView>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolBox>
 #include <QUndoGroup>
@@ -79,13 +84,16 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
       m_logDock(nullptr),
       m_propStack(nullptr),
       m_propBlank(nullptr),
+      m_propWanted(true),
       m_logView(nullptr),
       m_undoGroup(new QUndoGroup(this)),
       m_commonBar(nullptr),
       m_chromePage(nullptr),
       m_closeAnswer(CloseAnswer::Ask),
       m_closePrompts(0),
-      m_persistLayout(true) {
+      m_persistLayout(true),
+      m_layoutRestored(false),
+      m_dockSizesApplied(false) {
     setObjectName(QStringLiteral("studio.frame"));
     setWindowTitle(StudioUi::tr("组态工具"));
     setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowTabbedDocks);
@@ -272,23 +280,27 @@ void StudioWindow::buildMenus() {
 }
 
 void StudioWindow::buildToolBars() {
-    m_commonBar = addToolBar(StudioUi::tr("常用"));
-    m_commonBar->setObjectName(QStringLiteral("toolbar.common"));
-    m_commonBar->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    m_commonBar->addAction(m_newAction);
-    m_commonBar->addAction(m_openAction);
-    m_commonBar->addAction(m_saveAction);
-    m_commonBar->addSeparator();
-    m_commonBar->addAction(m_undoAction);
-    m_commonBar->addAction(m_redoAction);
-    m_commonBar->addSeparator();
-    m_commonBar->addAction(m_cutAction);
-    m_commonBar->addAction(m_copyAction);
-    m_commonBar->addAction(m_pasteAction);
-    m_commonBar->addAction(m_deleteAction);
-    m_commonBar->addSeparator();
-    m_commonBar->addAction(m_checkAction);
-    addToolBarBreak(Qt::TopToolBarArea);
+    using arp::ui::IconKind;
+    using arp::ui::Icons;
+    arp::ui::ToolBar *bar = new arp::ui::ToolBar(StudioUi::tr("常用"), QStringLiteral("toolbar.common"), this);
+    bar->addCommand(m_newAction, IconKind::New);
+    bar->addCommand(m_openAction, IconKind::Open);
+    bar->addCommand(m_saveAction, IconKind::Save);
+    bar->addSeparator();
+    // 撤销、重做的文字随命令变（「撤销 插入矩形」），只配图标，悬停提示交给 Qt 跟随文字。
+    m_undoAction->setIcon(Icons::icon(IconKind::Undo));
+    m_redoAction->setIcon(Icons::icon(IconKind::Redo));
+    bar->addAction(m_undoAction);
+    bar->addAction(m_redoAction);
+    bar->addSeparator();
+    bar->addCommand(m_cutAction, IconKind::Cut);
+    bar->addCommand(m_copyAction, IconKind::Copy);
+    bar->addCommand(m_pasteAction, IconKind::Paste);
+    bar->addCommand(m_deleteAction, IconKind::Delete);
+    bar->addSeparator();
+    bar->addCommand(m_checkAction, IconKind::Check);
+    addToolBar(bar);
+    m_commonBar = bar;
 }
 
 void StudioWindow::buildDocks() {
@@ -316,7 +328,11 @@ void StudioWindow::buildDocks() {
 
     m_propStack = new QStackedWidget;
     m_propStack->setObjectName(QStringLiteral("studio.properties"));
-    m_propBlank = new QWidget(m_propStack);
+    QLabel *blank = new QLabel(StudioUi::tr("当前页没有属性。"), m_propStack);
+    blank->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    blank->setMargin(gap);
+    arp::ui::TextRoles::apply(blank, arp::ui::TextRole::Hint);
+    m_propBlank = blank;
     m_propStack->addWidget(m_propBlank);
     /* 属性栏的内容放进滚动区：内容再宽也不撑大窗口，窄屏时出滚动条。 */
     QScrollArea *propScroll = new QScrollArea;
@@ -330,6 +346,9 @@ void StudioWindow::buildDocks() {
     m_propDock->setWidget(propScroll);
     m_propDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
     addDockWidget(Qt::RightDockWidgetArea, m_propDock);
+    m_propDock->installEventFilter(this);
+    connect(m_propDock->toggleViewAction(), &QAction::triggered, this,
+            [this](bool checked) { m_propWanted = checked; });
 
     m_logView = new QTableView;
     m_logView->setObjectName(QStringLiteral("studio.messages"));
@@ -350,6 +369,8 @@ void StudioWindow::buildDocks() {
     m_logView->horizontalHeader()->resizeSection(MessageLog::ColumnModule,
                                                  metrics.averageCharWidth() * 16);
     m_logView->setMinimumHeight(arp::ui::Metrics::rowHeight(metrics) * 4);
+    // 竖向不扩张：窗口变高时多出的高度全给文档区，信息输出保持原来的行数。
+    m_logView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     connect(m_logView, &QAbstractItemView::doubleClicked, this,
             [this](const QModelIndex &index) { activateMessage(index.row()); });
     connect(m_context->messages(), &MessageLog::appended, m_logView, [this](int) {
@@ -621,7 +642,27 @@ void StudioWindow::restoreLayout() {
     }
     QSettings settings;
     restoreGeometry(settings.value(QLatin1String(kGeometryKey)).toByteArray());
-    restoreState(settings.value(QLatin1String(kStateKey)).toByteArray());
+    m_layoutRestored = restoreState(settings.value(QLatin1String(kStateKey)).toByteArray());
+}
+
+void StudioWindow::showEvent(QShowEvent *event) {
+    QMainWindow::showEvent(event);
+    if (m_dockSizesApplied || m_layoutRestored) {
+        return;
+    }
+    m_dockSizesApplied = true;
+    // 没有记住的版面时，信息输出只占表头加六行：消息不多时不挤占文档区，拖大后由 QSettings 记住。
+    // 等首次显示的版面排定后再调，此前停靠区的尺寸还会被重排覆盖。
+    QTimer::singleShot(0, this, [this]() {
+        if (dockWidgetArea(m_logDock) != Qt::BottomDockWidgetArea) {
+            return;
+        }
+        const int row = arp::ui::Metrics::rowHeight(QFontMetrics(m_logView->font()));
+        const int titleBar = m_logDock->height() - m_logView->height();
+        const int height = titleBar + m_logView->horizontalHeader()->sizeHint().height() + row * 6
+                           + m_logView->frameWidth() * 2;
+        resizeDocks(QList<QDockWidget *>() << m_logDock, QList<int>() << height, Qt::Vertical);
+    });
 }
 
 void StudioWindow::adaptToScreen(const QSize &available) {
@@ -786,9 +827,46 @@ void StudioWindow::detachPageChrome() {
     m_chromePage = nullptr;
 }
 
+/* 当前页的工具条接在常用工具条后面；一行放不下时另起一行（docs/ui/studio-frame.md 第 2 节）。 */
+void StudioWindow::placePageToolBars() {
+    if (m_pageBars.isEmpty()) {
+        return;
+    }
+    int need = m_commonBar->isVisible() ? m_commonBar->sizeHint().width() : 0;
+    for (int i = 0; i < m_pageBars.size(); ++i) {
+        need += m_pageBars.at(i)->sizeHint().width();
+    }
+    const bool wrap = need > width();
+    QToolBar *first = m_pageBars.first();
+    if (wrap && !toolBarBreak(first)) {
+        insertToolBarBreak(first);
+    } else if (!wrap && toolBarBreak(first)) {
+        removeToolBarBreak(first);
+    }
+}
+
+void StudioWindow::resizeEvent(QResizeEvent *event) {
+    QMainWindow::resizeEvent(event);
+    placePageToolBars();
+}
+
+void StudioWindow::syncPropertyDock() {
+    const bool has = m_chromePage != nullptr && m_chromePage->propertyWidget() != nullptr;
+    m_propDock->setVisible(has && m_propWanted);
+}
+
+bool StudioWindow::eventFilter(QObject *watched, QEvent *event) {
+    // 点停靠窗标题上的关闭钮走 close()，不经过视图菜单的开关，在这里记下用户不要属性栏。
+    if (watched == m_propDock && event->type() == QEvent::Close) {
+        m_propWanted = false;
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
 void StudioWindow::attachPageChrome(ConfigPage *page) {
     m_chromePage = page;
     if (page == nullptr) {
+        syncPropertyDock();
         return;
     }
     m_pageBars = page->pageToolBars();
@@ -796,10 +874,7 @@ void StudioWindow::attachPageChrome(ConfigPage *page) {
         addToolBar(Qt::TopToolBarArea, m_pageBars.at(i));
         m_pageBars.at(i)->show();
     }
-    /* 当前页的工具条另起一行，在常用工具条下面（docs/ui/studio-frame.md 第 2 节的版面）。 */
-    if (!m_pageBars.isEmpty()) {
-        insertToolBarBreak(m_pageBars.first());
-    }
+    placePageToolBars();
     const PageMenu which[] = {PageMenu::Insert, PageMenu::Arrange};
     QMenu *targets[] = {m_insertMenu, m_arrangeMenu};
     for (int i = 0; i < 2; ++i) {
@@ -822,6 +897,7 @@ void StudioWindow::attachPageChrome(ConfigPage *page) {
         m_propStack->setCurrentWidget(properties);
         properties->show();
     }
+    syncPropertyDock();
 }
 
 void StudioWindow::onCurrentTabChanged(int index) {

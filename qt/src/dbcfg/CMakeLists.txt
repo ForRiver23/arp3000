@@ -23,7 +23,6 @@ function(arp_dbcfg_cxx11 target_name)
 endfunction()
 
 set(ARP_DBCFG_SOURCES
-    arp_dbcfg_styles.cpp
     dbcfg_schema.cpp
     dbcfg_column_header.cpp
     dbcfg_table_model.cpp
@@ -38,12 +37,16 @@ set(ARP_DBCFG_SOURCES
 
 add_library(arp_dbcfg STATIC ${ARP_DBCFG_SOURCES})
 target_include_directories(arp_dbcfg PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(arp_dbcfg PUBLIC Qt5::Core Qt5::Widgets)
+target_link_libraries(arp_dbcfg PUBLIC arp_ui Qt5::Core Qt5::Widgets)
 arp_dbcfg_cxx11(arp_dbcfg)
 
 if(ARP_DBCFG_STANDALONE)
     add_executable(arp_dbcfg_app standalone_main.cpp dbcfg_backend_arp.cpp)
     target_link_libraries(arp_dbcfg_app PRIVATE arp_dbcfg Qt5::Widgets)
+    # 函数在 src/ui 里定义，单独配置本目录时没有它。
+    if(COMMAND arp_ui_app_icon)
+        arp_ui_app_icon(arp_dbcfg_app dbcfg)
+    endif()
 
     set(ARP_OPERATE_DB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../operate/db")
     if(EXISTS "${ARP_OPERATE_DB_DIR}/arp_db.cpp")

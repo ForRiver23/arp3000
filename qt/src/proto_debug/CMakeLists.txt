@@ -8,20 +8,28 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Qt5 REQUIRED COMPONENTS Core)
+set(CMAKE_AUTOMOC ON)
 
+find_package(Qt5 REQUIRED COMPONENTS Core Network)
+
+# 监视通道（发布方、订阅方）走本地套接字，所以链 Qt5::Network。
 add_library(arp_proto_debug STATIC
+  include/arp/proto_debug/monitor_publisher.h
+  include/arp/proto_debug/monitor_subscriber.h
   src/schema_columns.cpp
   src/monitor_types.cpp
   src/debug_filter.cpp
   src/debug_ring_buffer.cpp
+  src/monitor_channel.cpp
+  src/monitor_publisher.cpp
+  src/monitor_subscriber.cpp
 )
 
 target_include_directories(arp_proto_debug PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
-target_link_libraries(arp_proto_debug PUBLIC Qt5::Core)
+target_link_libraries(arp_proto_debug PUBLIC Qt5::Core Qt5::Network)
 
 set_target_properties(arp_proto_debug PROPERTIES
   CXX_STANDARD 11

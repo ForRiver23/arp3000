@@ -47,6 +47,8 @@ public:
 
     /* 订阅任务栏的登录共享通道。channel 为空用缺省通道名。 */
     void startSessionChannel(const QString &channel);
+    /* 等任务栏的登录状态送到（waitMs）后仍未登录，就弹出登录框；取消则保持只读。 */
+    void askLoginWithoutSession(int waitMs);
     bool login(const QString &userName, const QString &password, QString *error);
     void logout();
 

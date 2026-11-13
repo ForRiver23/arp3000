@@ -1,6 +1,6 @@
 #include "arp/core/cli.h"
+#include "arp/ui/palette.h"
 #include "commcfg_page.h"
-#include "commcfg_style.h"
 
 #include <QApplication>
 #include <QStringList>
@@ -24,7 +24,7 @@ int main(int argc, char *argv[])
         return exitCode;
     }
 
-    arp::commcfg::CommCfgStyle::apply(&app);
+    arp::ui::Palette::applyPaper(&app);
 
     arp::commcfg::CommCfgPage page;
     page.setWindowTitle(QObject::tr("通讯配置"));

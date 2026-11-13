@@ -1,0 +1,100 @@
+#include "arp/proto_debug/monitor_channel.h"
+
+#include <QDataStream>
+#include <QIODevice>
+#include <QtEndian>
+
+#include <limits>
+
+namespace arp {
+namespace proto_debug {
+namespace {
+
+const quint8 kWireVersion = 1;
+const qint64 kNoTime = std::numeric_limits<qint64>::min();
+const int kProfileCount = kProfileDirectIec103 + 1;
+
+bool inRange(qint32 value, int count) {
+    return value >= 0 && value < count;
+}
+
+}  // namespace
+
+QString monitorChannelName(const QString& instanceName) {
+    return QStringLiteral("arp_monitor_") + instanceName;
+}
+
+QByteArray encodeRecord(const DebugRecord& record) {
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    out.setVersion(QDataStream::Qt_5_6);
+    const qint64 time = record.time.isValid() ? record.time.toMSecsSinceEpoch() : kNoTime;
+    out << kWireVersion << time << static_cast<qint32>(record.direction)
+        << static_cast<qint32>(record.module) << static_cast<qint32>(record.category);
+    const DualNetChannel& net = record.dualNet;
+    out << net.bDoubleNet << net.abFlag << net.card1Status << net.card2Status << net.boundNet
+        << net.ifOpened;
+    const PortNodeRef& end = record.endpoint;
+    out << end.portId << end.portLogicId << end.portInSectId << end.nodeId << end.nodeAliaId
+        << end.sectId << end.protocolId << end.portModelId;
+    out << record.raw << record.briefParse << record.parseOk << record.iec61850
+        << static_cast<qint32>(record.iec61850Item) << static_cast<qint32>(record.profile);
+    return bytes;
+}
+
+bool decodeRecord(const QByteArray& bytes, DebugRecord* record) {
+    if (record == nullptr) {
+        return false;
+    }
+    QDataStream in(bytes);
+    in.setVersion(QDataStream::Qt_5_6);
+    quint8 version = 0;
+    in >> version;
+    if (version != kWireVersion) {
+        return false;
+    }
+    DebugRecord decoded;
+    qint64 time = kNoTime;
+    qint32 direction = -1;
+    qint32 module = -1;
+    qint32 category = -1;
+    in >> time >> direction >> module >> category;
+    DualNetChannel& net = decoded.dualNet;
+    in >> net.bDoubleNet >> net.abFlag >> net.card1Status >> net.card2Status >> net.boundNet
+        >> net.ifOpened;
+    PortNodeRef& end = decoded.endpoint;
+    in >> end.portId >> end.portLogicId >> end.portInSectId >> end.nodeId >> end.nodeAliaId
+        >> end.sectId >> end.protocolId >> end.portModelId;
+    qint32 item = -1;
+    qint32 profile = -1;
+    in >> decoded.raw >> decoded.briefParse >> decoded.parseOk >> decoded.iec61850 >> item
+        >> profile;
+    if (in.status() != QDataStream::Ok || !in.atEnd()) {
+        return false;
+    }
+    if (!inRange(direction, 2) || !inRange(module, kModuleCount) || !inRange(category, kCatCount)
+        || !inRange(item, kIec61850DebugCount) || !inRange(profile, kProfileCount)) {
+        return false;
+    }
+    decoded.time = time == kNoTime ? QDateTime() : QDateTime::fromMSecsSinceEpoch(time, Qt::UTC);
+    decoded.direction = static_cast<MessageDirection>(direction);
+    decoded.module = static_cast<MonitorModule>(module);
+    decoded.category = static_cast<MessageCategory>(category);
+    decoded.iec61850Item = static_cast<Iec61850DebugItem>(item);
+    decoded.profile = static_cast<WatchProfile>(profile);
+    retainOriginal(&decoded);
+    *record = decoded;
+    return true;
+}
+
+QByteArray frameRecord(const DebugRecord& record) {
+    const QByteArray payload = encodeRecord(record);
+    QByteArray frame(4, '\0');
+    qToBigEndian<quint32>(static_cast<quint32>(payload.size()),
+                          reinterpret_cast<uchar*>(frame.data()));
+    frame.append(payload);
+    return frame;
+}
+
+}  // namespace proto_debug
+}  // namespace arp

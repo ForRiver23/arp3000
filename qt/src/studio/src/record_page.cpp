@@ -7,6 +7,7 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
 #include "column_labels.h"
 #include "field_rules.h"
@@ -82,14 +83,17 @@ RecordPage::~RecordPage() {
 }
 
 void RecordPage::buildToolBar() {
-    m_toolbar = new QToolBar(StudioUi::tr("记录"), this);
-    m_toolbar->setObjectName(QStringLiteral("toolbar.records"));
-    m_addAction = m_toolbar->addAction(StudioUi::tr("新增行"));
-    m_copyRowAction = m_toolbar->addAction(StudioUi::tr("复制行"));
-    m_removeAction = m_toolbar->addAction(StudioUi::tr("删除行"));
-    m_recordAction = m_toolbar->addAction(StudioUi::tr("记录详情"));
-    m_toolbar->addSeparator();
-    m_exportAction = m_toolbar->addAction(StudioUi::tr("导出 CSV"));
+    using arp::ui::IconKind;
+    arp::ui::ToolBar *bar = new arp::ui::ToolBar(StudioUi::tr("记录"), QStringLiteral("toolbar.records"), this);
+    m_addAction = bar->addCommand(StudioUi::tr("新增行"), IconKind::AddRow);
+    m_copyRowAction = bar->addCommand(StudioUi::tr("复制行"), IconKind::CopyRow);
+    m_removeAction = bar->addCommand(StudioUi::tr("删除行"), IconKind::RemoveRow);
+    m_recordAction = bar->addCommand(StudioUi::tr("记录详情"), IconKind::RecordDetail);
+    bar->addSeparator();
+    m_exportAction = bar->addCommand(StudioUi::tr("导出 CSV"), IconKind::Export);
+    // 页工具条由外框在本页到前台时挂上并显示；没挂上时不能作为本页的子控件露在页面左上角。
+    bar->hide();
+    m_toolbar = bar;
     connect(m_addAction, &QAction::triggered, this, [this]() { triggerEdit(EditAction::New); });
     connect(m_copyRowAction, &QAction::triggered, this, [this]() {
         if (currentGrid() != nullptr) {

@@ -5,11 +5,11 @@
  *   arp_dbmaint_flow_check --help | --version
  * 通过返回 0。命令行由 arp_core 的 Cli 解析。 */
 
-#include "dbmaint_style.h"
 #include "self_check.h"
 
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
+#include "arp/ui/palette.h"
 
 #include <QApplication>
 #include <QLocale>
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
 
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
-    arp::dbmaint::DbMaintStyle::apply(&app);
+    arp::ui::Palette::applyPaper(&app);
     qRegisterMetaType<QVector<QStringList> >("QVector<QStringList>");
 
     if (cli.has("self-test-sqlite")) {

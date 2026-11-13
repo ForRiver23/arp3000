@@ -5,6 +5,9 @@
 #include "dbmaint_style.h"
 #include "dbmaint_text.h"
 #include "dbmaint_worker.h"
+#include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -182,7 +185,7 @@ struct HistoryPage {
 QLabel *makeTitle(const QString &text, QWidget *parent)
 {
     QLabel *label = new QLabel(text, parent);
-    label->setProperty("role", QString::fromLatin1("title"));
+    ui::TextRoles::apply(label, ui::TextRole::Title);
     label->setWordWrap(true);
     return label;
 }
@@ -190,7 +193,7 @@ QLabel *makeTitle(const QString &text, QWidget *parent)
 QLabel *makeHint(const QString &text, QWidget *parent)
 {
     QLabel *label = new QLabel(text, parent);
-    label->setProperty("role", QString::fromLatin1("hint"));
+    ui::TextRoles::apply(label, ui::TextRole::Hint);
     label->setWordWrap(true);
     label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     return label;
@@ -199,7 +202,7 @@ QLabel *makeHint(const QString &text, QWidget *parent)
 QLabel *makeResult(QWidget *parent)
 {
     QLabel *label = new QLabel(parent);
-    label->setProperty("role", QString::fromLatin1("result"));
+    label->setMargin(DbMaintStyle::gap());
     label->setWordWrap(true);
     label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     return label;
@@ -209,7 +212,7 @@ QPushButton *makeButton(const QString &text, bool primary, QWidget *parent)
 {
     QPushButton *button = new QPushButton(text, parent);
     if (primary) {
-        button->setProperty("role", QString::fromLatin1("primary"));
+        ui::CommandButton::applyRole(button, ui::CommandRole::Primary);
     }
     button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     return button;
@@ -594,13 +597,11 @@ void DbMaintWindow::showResult(QLabel *label, bool ok, const QString &text)
     const bool warning = text.contains(tr("回调桩")) || text.contains(tr("不会删除")) || text.contains(tr("未配置"))
         || text.contains(tr("已取消"));
     if (!ok && !warning) {
-        DbMaintStyle::applyTone(label, ToneAlarm);
+        ui::StatusColors::apply(label, ui::StatusTone::Alarm);
     } else if (warning) {
-        DbMaintStyle::applyTone(label, ToneMaintenance);
-    } else if (ok) {
-        DbMaintStyle::applyTone(label, ToneNormal);
+        ui::StatusColors::apply(label, ui::StatusTone::LowAlarm);
     } else {
-        DbMaintStyle::applyTone(label, ToneNone);
+        ui::StatusColors::apply(label, ui::StatusTone::Normal);
     }
 }
 

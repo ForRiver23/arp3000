@@ -1,5 +1,7 @@
 #include "commcfg_node_panel.h"
 #include "commcfg_style.h"
+#include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
 
 #include <QCheckBox>
 #include <QGridLayout>
@@ -54,11 +56,11 @@ CommCfgNodePanel::CommCfgNodePanel(QWidget *parent)
     m_nodeIp1 = new QLineEdit(m_formBox);
     m_nodeIp1->setReadOnly(true);
     m_nodeIp1->setMinimumWidth(48);
-    m_nodeIp1->setProperty("role", QLatin1String("address"));
+    ui::TextRoles::apply(m_nodeIp1, ui::TextRole::Hint);
     m_nodeIp2 = new QLineEdit(m_formBox);
     m_nodeIp2->setReadOnly(true);
     m_nodeIp2->setMinimumWidth(48);
-    m_nodeIp2->setProperty("role", QLatin1String("address"));
+    ui::TextRoles::apply(m_nodeIp2, ui::TextRole::Hint);
     m_bDoubleNet = new QCheckBox(tr("双网"), m_formBox);
     m_card1Status = new QSpinBox(m_formBox);
     m_card1Status->setRange(0, 1);
@@ -197,11 +199,8 @@ void CommCfgNodePanel::updateStatusHint()
                               .arg(card1)
                               .arg(card2)
                               .arg(net));
-    CommCfgTone tone = CommCfgToneNormal;
-    if (node.card1Status == 0 || node.card2Status == 0) {
-        tone = CommCfgToneAlarm;
-    }
-    CommCfgStyle::applyTone(m_statusHint, tone);
+    const bool cardFault = node.card1Status == 0 || node.card2Status == 0;
+    ui::StatusColors::apply(m_statusHint, cardFault ? ui::StatusTone::Alarm : ui::StatusTone::Normal);
 }
 
 } // namespace commcfg

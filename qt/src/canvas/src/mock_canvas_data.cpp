@@ -669,6 +669,11 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
     const TelemetryBinding telemetry[] = {
         {"MAIN1", 1}, {"PT110", 5}, {"PT35", 13}, {"TR1", 46},
     };
+    QHash<qint64, QString> analogNames;
+    const QList<RtAnalogRow> analog = sampleAnalogRows();
+    for (int i = 0; i < analog.size(); ++i) {
+        analogNames.insert(analog.at(i).YCSIGNALID, analog.at(i).YCSIGNALNAME);
+    }
     for (int i = 0; i < int(sizeof(telemetry) / sizeof(telemetry[0])); ++i) {
         const SampleDevice *device = findDevice(QString::fromLatin1(telemetry[i].key));
         if (device == 0) {
@@ -678,6 +683,7 @@ void MockCanvasData::fillSampleDocument(CanvasDocument *document)
         binding.elementId = b.idOf(QString::fromLatin1(telemetry[i].key));
         binding.tableKind = PointTableKind::RtAnalog;
         binding.signalId = telemetry[i].ycId;
+        binding.signalName = analogNames.value(telemetry[i].ycId);
         binding.pointId = telemetry[i].ycId;
         binding.equipId = device->equipId;
         data.setBinding(binding);

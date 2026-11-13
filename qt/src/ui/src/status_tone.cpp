@@ -1,5 +1,10 @@
 #include "arp/ui/status_tone.h"
 
+#include "arp/ui/palette.h"
+
+#include <QApplication>
+#include <QWidget>
+
 namespace arp {
 namespace ui {
 
@@ -98,6 +103,48 @@ QColor StatusColors::paperForeground(StatusTone tone, bool unrestored)
         break;
     }
     return normal;
+}
+
+QColor StatusColors::background(const QPalette &palette, StatusTone tone, bool unrestored)
+{
+    return Palette::isPaper(palette) ? paperBackground(tone, unrestored) : background(tone, unrestored);
+}
+
+QColor StatusColors::foreground(const QPalette &palette, StatusTone tone, bool unrestored)
+{
+    return Palette::isPaper(palette) ? paperForeground(tone, unrestored) : foreground(tone, unrestored);
+}
+
+void StatusColors::apply(QWidget *widget, StatusTone tone, bool unrestored)
+{
+    if (widget == nullptr) {
+        return;
+    }
+    const bool plain = tone == StatusTone::Normal
+                       || ((tone == StatusTone::Alarm || tone == StatusTone::LowAlarm) && !unrestored);
+    if (plain) {
+        widget->setAutoFillBackground(false);
+        widget->setPalette(QPalette());
+        widget->update();
+        return;
+    }
+    const QWidget *parent = widget->parentWidget();
+    QPalette palette = parent != nullptr ? parent->palette() : QApplication::palette(widget);
+    const QColor back = background(palette, tone, unrestored);
+    const QColor fore = foreground(palette, tone, unrestored);
+    // 标签用 Window/WindowText，扁平按钮的字走 ButtonText、底走 Button。
+    palette.setColor(QPalette::Window, back);
+    palette.setColor(QPalette::Button, back);
+    palette.setColor(QPalette::WindowText, fore);
+    palette.setColor(QPalette::ButtonText, fore);
+    widget->setAutoFillBackground(true);
+    widget->setPalette(palette);
+    widget->update();
+}
+
+QColor StatusColors::lamp(bool alarming)
+{
+    return alarming ? QColor(230, 0, 0) : QColor(0, 200, 0);
 }
 
 } // namespace ui

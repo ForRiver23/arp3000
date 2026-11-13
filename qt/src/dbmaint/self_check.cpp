@@ -361,8 +361,13 @@ int runSelfCheck()
     window.resize(640, 260);
     QApplication::processEvents();
     expect(window.height() <= 260, "窗口可以缩到内容以下");
-    expect(shell != 0 && shell->verticalScrollBar()->maximum() > shell->verticalScrollBar()->minimum(),
-           "缩小窗口后可以纵向滚动");
+    /* 缩小后内容不能被截掉：外壳或当前页自己的滚动区总有一个能纵向滚动。去掉样式表后控件的最小高度
+     * 按字体量，外壳的内容能缩得更矮，多出来的由页内滚动区接住。 */
+    const bool shellScrolls =
+        shell != 0 && shell->verticalScrollBar()->maximum() > shell->verticalScrollBar()->minimum();
+    const bool pageScrolls =
+        pageScroll != 0 && pageScroll->verticalScrollBar()->maximum() > pageScroll->verticalScrollBar()->minimum();
+    expect(shellScrolls || pageScrolls, "缩小窗口后可以纵向滚动");
     QPushButton *toggle = 0;
     const QList<QPushButton *> buttons = window.findChildren<QPushButton *>();
     for (int i = 0; i < buttons.size(); ++i) {

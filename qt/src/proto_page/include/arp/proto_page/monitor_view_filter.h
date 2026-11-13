@@ -14,6 +14,7 @@ const int kViewFilterNotReported = -2;
 struct MonitorViewFilter {
     int direction;
     int module;
+    qint64 portId;  // CFGCOMMPORT.PORTID
     qint64 boundNet;
     qint64 card1Status;
     qint64 card2Status;

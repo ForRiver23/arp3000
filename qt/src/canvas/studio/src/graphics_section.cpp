@@ -6,16 +6,19 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
-#include "arp/symbols/symbol_catalog.h"
-#include "arp/symbols/symbol_kind_info.h"
 #include "arp/canvas/picture_page.h"
-#include "picture_repository.h"
+#include "arp/canvas/picture_repository.h"
+#include "symbol_palette.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHash>
 #include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QTreeWidget>
 
@@ -46,7 +49,7 @@ QHash<QString, QList<int> > groupRows(const arp::studio::StudioStore *store, con
     return groups;
 }
 
-/* 图形页签：厂站 → 画面。 */
+/* 图形页签：厂站 → 画面。新建、导入、导出接线图都在右键菜单里。 */
 class PictureTree : public arp::studio::NavigatorTree {
 public:
     PictureTree(arp::studio::StudioContext *context, QWidget *parent)
@@ -65,6 +68,70 @@ public:
     }
 
 private:
+    void createPicture(qint64 site) {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, trNav("新建接线图"), trNav("接线图名称"),
+                                                   QLineEdit::Normal, QString(), &ok);
+        qint64 id = 0;
+        QString error;
+        if (ok && !m_repository->create(name, site, &id, &error)) {
+            m_context->report(arp::studio::MessageLevel::Error, moduleName(), error);
+        } else if (ok) {
+            m_context->requestOpen(QStringLiteral("picture:%1").arg(id));
+        }
+    }
+
+    void importPicture(qint64 site) {
+        const QString path = QFileDialog::getOpenFileName(this, trNav("导入接线图"), lastDirectory(),
+                                                          fileFilter());
+        if (path.isEmpty()) {
+            return;
+        }
+        rememberDirectory(path);
+        qint64 id = 0;
+        QString error;
+        if (!m_repository->importFromFile(path, site, &id, &error)) {
+            m_context->report(arp::studio::MessageLevel::Error, moduleName(), error);
+            return;
+        }
+        m_context->report(arp::studio::MessageLevel::Info, moduleName(),
+                          trNav("已导入接线图「%1」").arg(m_repository->entry(id).name));
+        m_context->requestOpen(QStringLiteral("picture:%1").arg(id));
+    }
+
+    void exportPicture(qint64 picId) {
+        if (picId <= 0) {
+            return;
+        }
+        const QString name = m_repository->entry(picId).name;
+        const QString suggested = QDir(lastDirectory()).filePath(name + QStringLiteral(".arppic"));
+        const QString path = QFileDialog::getSaveFileName(this, trNav("导出接线图"), suggested, fileFilter());
+        if (path.isEmpty()) {
+            return;
+        }
+        rememberDirectory(path);
+        QString error;
+        if (!m_repository->exportToFile(picId, path, &error)) {
+            m_context->report(arp::studio::MessageLevel::Error, moduleName(), error);
+            return;
+        }
+        m_context->report(arp::studio::MessageLevel::Info, moduleName(),
+                          trNav("已导出接线图「%1」到 %2").arg(name, QDir::toNativeSeparators(path)));
+    }
+
+    static QString fileFilter() {
+        return trNav("接线图文件 (*.arppic)");
+    }
+
+    QString lastDirectory() const {
+        return m_lastDirectory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+                                         : m_lastDirectory;
+    }
+
+    void rememberDirectory(const QString &path) {
+        m_lastDirectory = QFileInfo(path).absolutePath();
+    }
+
     void rebuild() {
         const arp::studio::StudioStore *store = m_context->store();
         beginRebuild();
@@ -113,18 +180,12 @@ private:
             menu.addSeparator();
         }
         const qint64 site = siteOf(item);
-        edits << menu.addAction(trNav("新建画面…"), [this, site]() {
-            bool ok = false;
-            const QString name = QInputDialog::getText(this, trNav("新建画面"), trNav("画面名称"), QLineEdit::Normal,
-                                                       QString(), &ok);
-            qint64 id = 0;
-            QString error;
-            if (ok && !m_repository->create(name, site, &id, &error)) {
-                m_context->report(arp::studio::MessageLevel::Error, moduleName(), error);
-            } else if (ok) {
-                m_context->requestOpen(QStringLiteral("picture:%1").arg(id));
-            }
-        });
+        edits << menu.addAction(trNav("新建接线图…"), [this, site]() { createPicture(site); });
+        edits << menu.addAction(trNav("导入接线图…"), [this, site]() { importPicture(site); });
+        if (picId > 0) {
+            menu.addAction(trNav("导出接线图…"), [this, picId]() { exportPicture(picId); });
+        }
+        menu.addSeparator();
         if (picId > 0) {
             edits << menu.addAction(trNav("重命名…"), [this, picId]() {
                 bool ok = false;
@@ -168,6 +229,7 @@ private:
 
     arp::studio::StudioContext *m_context;
     PictureRepository *m_repository;
+    QString m_lastDirectory;
 };
 
 /* 信号页签：厂站 → 间隔 → 装置 → 遥测、遥信、遥控、遥调、遥脉、遥设 → 点。点可以拖到画布上。 */
@@ -314,54 +376,6 @@ private:
     arp::studio::StudioContext *m_context;
 };
 
-/* 模板页签：符号组 → 图元。库里有 SYMBOLGRPINFO、SYMBOLFILEINFO 的行就用库里的，否则用内置目录。 */
-class SymbolTree : public arp::studio::NavigatorTree {
-public:
-    SymbolTree(arp::studio::StudioContext *context, QWidget *parent) : NavigatorTree(context, parent) {
-        setObjectName(QStringLiteral("nav.symbols"));
-        setSearchPlaceholder(trNav("搜索图元名称"));
-        const arp::studio::StudioStore *store = context->store();
-        QList<QPair<qint64, QString> > groups;
-        QHash<qint64, QList<QPair<qint64, QString> > > symbolsOf;
-        if (store->rowCount(QStringLiteral("SYMBOLFILEINFO")) > 0) {
-            for (int r = 0; r < store->rowCount(QStringLiteral("SYMBOLGRPINFO")); ++r) {
-                groups.append(qMakePair(store->cell(QStringLiteral("SYMBOLGRPINFO"), r, QStringLiteral("GRPID")).toLongLong(),
-                                        store->cell(QStringLiteral("SYMBOLGRPINFO"), r, QStringLiteral("GRPNAME"))));
-            }
-            for (int r = 0; r < store->rowCount(QStringLiteral("SYMBOLFILEINFO")); ++r) {
-                symbolsOf[store->cell(QStringLiteral("SYMBOLFILEINFO"), r, QStringLiteral("GRPID")).toLongLong()].append(
-                    qMakePair(store->cell(QStringLiteral("SYMBOLFILEINFO"), r, QStringLiteral("GRAID")).toLongLong(),
-                              store->cell(QStringLiteral("SYMBOLFILEINFO"), r, QStringLiteral("GRANAME"))));
-            }
-        } else {
-            const QList<arp::SYMBOLGRPINFO> builtin = symbols::SymbolCatalog::builtinGroups();
-            for (int i = 0; i < builtin.size(); ++i) {
-                groups.append(qMakePair(builtin.at(i).GRPID, builtin.at(i).GRPNAME));
-                const QVector<arp::SYMBOLFILEINFO> files = symbols::SymbolCatalog::symbolsInGroup(builtin.at(i).GRPID);
-                for (int f = 0; f < files.size(); ++f) {
-                    symbolsOf[builtin.at(i).GRPID].append(qMakePair(files.at(f).GRAID, files.at(f).GRANAME));
-                }
-            }
-        }
-        for (int g = 0; g < groups.size(); ++g) {
-            QTreeWidgetItem *group = addNode(nullptr, caption(groups.at(g).second, QString::number(groups.at(g).first)),
-                                             QString(), QStringLiteral("sym.group:%1").arg(groups.at(g).first));
-            const QList<QPair<qint64, QString> > list = symbolsOf.value(groups.at(g).first);
-            for (int i = 0; i < list.size(); ++i) {
-                if (!symbols::SymbolKindTable::contains(static_cast<symbols::SymbolKind>(list.at(i).first))) {
-                    continue;
-                }
-                QTreeWidgetItem *item = addNode(group, list.at(i).second, QString(),
-                                                QStringLiteral("sym.kind:%1").arg(list.at(i).first));
-                item->setToolTip(0, QStringLiteral("GRAID %1").arg(list.at(i).first));
-                setDragData(item, QLatin1String(arp::studio::kSymbolMimeType),
-                            (QString::number(list.at(i).first) + QLatin1Char('|') + list.at(i).second).toUtf8());
-            }
-            group->setExpanded(true);
-        }
-    }
-};
-
 }  // namespace
 
 QString GraphicsSection::title() const {
@@ -375,7 +389,7 @@ QWidget *GraphicsSection::createWidget(arp::studio::StudioContext *context, QWid
     tabs->addTab(new PictureTree(context, tabs), trNav("图形"));
     tabs->addTab(new SignalTree(context, tabs), trNav("信号"));
     tabs->addTab(new EquipTree(context, tabs), trNav("设备"));
-    tabs->addTab(new SymbolTree(context, tabs), trNav("模板"));
+    tabs->addTab(new SymbolPalette(context, tabs), trNav("模板"));
     return tabs;
 }
 

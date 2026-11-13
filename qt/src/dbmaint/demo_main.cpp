@@ -1,6 +1,6 @@
-#include "dbmaint_style.h"
 #include "dbmaint_window.h"
 #include "demo_data.h"
+#include "arp/ui/palette.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -82,7 +82,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale(QLocale::Chinese, QLocale::China));
-    arp::dbmaint::DbMaintStyle::apply(&app);
+    arp::ui::Palette::applyPaper(&app);
     qRegisterMetaType<QVector<QStringList> >("QVector<QStringList>");
 
     QString shotDir;

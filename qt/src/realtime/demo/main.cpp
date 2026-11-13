@@ -1,6 +1,7 @@
 #include "realtime_page.h"
 #include "realtime_self_check.h"
-#include "realtime_style.h"
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 
 #include <QApplication>
 #include <QDir>
@@ -37,15 +38,6 @@ int saveShots(arp::RealtimeWindow *window, const QString &directory)
         }
     }
 
-    window->page()->selectFirstControlRow();
-    window->page()->submitCurrentCommand(arp::CommandStep::Select);
-    for (int i = 0; i < 4; ++i) {
-        QApplication::processEvents();
-    }
-    if (!window->grab().save(directory + QStringLiteral("/control-command.png"))) {
-        return 1;
-    }
-
     window->resize(480, 720);
     for (int i = 0; i < 4; ++i) {
         QApplication::processEvents();
@@ -60,11 +52,10 @@ int saveShots(arp::RealtimeWindow *window, const QString &directory)
 
 int main(int argc, char **argv)
 {
-    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+    arp::ui::Metrics::prepareHighDpi();
     QApplication application(argc, argv);
     application.setApplicationName(QStringLiteral("arp_realtime_demo"));
-    arp::applyRealtimeChrome(&application);
+    arp::ui::Palette::applyPaper(&application);
 
     bool selfCheck = false;
     QString shotDir;

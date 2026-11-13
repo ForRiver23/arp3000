@@ -40,7 +40,7 @@ set(ARP_DBMAINT_SOURCES
 
 add_library(arp_dbmaint STATIC ${ARP_DBMAINT_SOURCES})
 target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db)
+target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db arp_ui)
 arp_dbmaint_cxx11(arp_dbmaint)
 
 function(arp_dbmaint_reject_sql target_name)

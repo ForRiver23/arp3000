@@ -9,5 +9,8 @@
 #include "arp/proto_debug/monitor_types.h"
 #include "arp/proto_debug/debug_filter.h"
 #include "arp/proto_debug/debug_ring_buffer.h"
+#include "arp/proto_debug/monitor_channel.h"
+#include "arp/proto_debug/monitor_publisher.h"
+#include "arp/proto_debug/monitor_subscriber.h"
 
 #endif

@@ -146,11 +146,17 @@ void SessionDriver::onOpened() {}
 
 bool SessionDriver::writeFrame(const QByteArray& frame, int netSide)
 {
-    ByteTransport* target = transport(netSide);
+    int side = netSide == protocol::NetSideB ? protocol::NetSideB : protocol::NetSideA;
+    ByteTransport* target = transport(side);
     if (target == nullptr) {
-        target = transport(protocol::NetSideA);
+        side = protocol::NetSideA;
+        target = transport(side);
     }
-    return target != nullptr && target->write(frame) >= 0;
+    if (target == nullptr || target->write(frame) < 0) {
+        return false;
+    }
+    emit trafficObserved(true, side, frame);
+    return true;
 }
 
 bool SessionDriver::writeFrames(const QVector<QByteArray>& frames, const QVector<int>& sides)
@@ -255,6 +261,8 @@ void SessionDriver::onTick()
 
 void SessionDriver::onBytes(int netSide, const QByteArray& bytes)
 {
+    // 先报收到的字节，再交会话：会话随后发出的应答在监视里排在它后面。
+    emit trafficObserved(false, netSide, bytes);
     reportSessionError(feedSession(bytes, nowMs(), netSide));
     afterFeed();
     flushQueued();

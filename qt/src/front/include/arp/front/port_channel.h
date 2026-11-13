@@ -1,6 +1,7 @@
 #ifndef ARP_FRONT_PORT_CHANNEL_H
 #define ARP_FRONT_PORT_CHANNEL_H
 
+#include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QVector>
@@ -38,6 +39,8 @@ public:
     int linkState() const;
     // 会话被重建的次数，自检用。
     int rebuildCount() const;
+    // 网侧 A 或 B 的通断：-1 本端口没有这一侧，0 断开，1 连上。
+    int netSideState(int netSide) const;
 
     // 测试用：替换 A、B 两侧的传输（如内存传输），必须在 start 之前调用。
     void setTransports(ByteTransport* sideA, ByteTransport* sideB);
@@ -51,6 +54,8 @@ public:
 signals:
     // 一次遥控操作的结果：controlStep 为 arp::scada::control_phase::Selected 等，result 为 arp::scada::control_result 之一，同时写入遥控结果队列。
     void controlFinished(qint64 ctrlSignalId, int controlStep, int result);
+    // 驱动收发的字节，原样转出（见 SessionDriver::trafficObserved）。会话重建后照样转出。
+    void trafficObserved(bool sent, int netSide, const QByteArray& bytes);
 
 protected:
     // 建会话和驱动，设置 m_driver。失败返回 false。

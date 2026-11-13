@@ -117,6 +117,7 @@ set_target_properties(arp_studio PROPERTIES
   CXX_EXTENSIONS OFF
   AUTOMOC ON)
 add_dependencies(arp_studio arp_studio_translations)
+arp_ui_app_icon(arp_studio studio)
 if(ARP_STUDIO_QM_FILES)
   add_custom_command(TARGET arp_studio POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:arp_studio>/i18n"
@@ -131,6 +132,8 @@ if(ARP_BUILD_TESTS)
   else()
     set_tests_properties(studio_frame PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
   endif()
+  # 1920x1080、2560x1440 各缩放下的版面检查（studio_layout_*）。
+  arp_ui_add_layout_tests(studio arp_studio)
 
   # 数据层自检：经 arp_db_sqlite 在临时库上跑 StudioStore 与点表写回。驱动不存在时不注册。
   if(TARGET arp_db_sqlite)

@@ -11,33 +11,6 @@ QString trPage(const char* sourceText) {
     return context.tr(sourceText);
 }
 
-void appendField(QString* text, const char* labelKey, qint64 value) {
-    if (text == 0) {
-        return;
-    }
-    if (!text->isEmpty()) {
-        text->append(QLatin1Char(' '));
-    }
-    text->append(trPage(labelKey));
-    text->append(QLatin1Char('='));
-    if (value < 0) {
-        text->append(trPage("未上报"));
-        return;
-    }
-    text->append(QString::number(value));
-}
-
-QString formatDualNetFields(const DualNetChannel& channel) {
-    QString text;
-    appendField(&text, "双网", channel.bDoubleNet);
-    appendField(&text, "主备标志", channel.abFlag);
-    appendField(&text, "甲网通道", channel.card1Status);
-    appendField(&text, "乙网通道", channel.card2Status);
-    appendField(&text, "端口绑定", channel.boundNet);
-    appendField(&text, "端口打开", channel.ifOpened);
-    return text;
-}
-
 }  // namespace
 
 QString ProtoPageUi::moduleText(MonitorModule module) {
@@ -80,14 +53,12 @@ QString ProtoPageUi::categoryText(MessageCategory category) {
         return trPage("保护事件");
     case kCatRaw:
         return trPage("原始数据");
-#if defined(ARP_PROTO_PAGE_USE_PROTO_DEBUG)
-    case proto_debug::kCatDirectAChannelTest:
-        return trPage("甲网通道测试");
-    case proto_debug::kCatDirectBChannelTest:
-        return trPage("乙网通道测试");
-    case proto_debug::kCatDirectGeneral:
+    case kCatDirectAChannelTest:
+        return trPage("A网通道测试");
+    case kCatDirectBChannelTest:
+        return trPage("B网通道测试");
+    case kCatDirectGeneral:
         return trPage("一般数据");
-#endif
     default:
         break;
     }
@@ -110,29 +81,48 @@ QString ProtoPageUi::recordTimeText(const QDateTime& time) {
     if (!time.isValid()) {
         return trPage("时间无效");
     }
-    return time.toString(QLatin1String("yyyy-MM-dd HH:mm:ss.zzz"));
+    return time.toLocalTime().toString(QLatin1String("yyyy-MM-dd HH:mm:ss.zzz"));
 }
 
-QString ProtoPageUi::dualNetColumnText(const DualNetChannel& channel) {
-    return formatDualNetFields(channel);
+QString ProtoPageUi::dualNetValueText(qint64 value) {
+    if (value < 0) {
+        return trPage("未上报");
+    }
+    return QString::number(value);
 }
 
-QString ProtoPageUi::dualNetSummaryText(const DualNetChannel& channel) {
-    QString text = trPage("双网通道：");
-    text.append(formatDualNetFields(channel));
-    return text;
+QString ProtoPageUi::boundNetText(qint64 value) {
+    if (value == 1) {
+        return netName(1);
+    }
+    if (value == 2) {
+        return netName(2);
+    }
+    return dualNetValueText(value);
+}
+
+QString ProtoPageUi::netName(int net) {
+    return net == 2 ? trPage("B网") : trPage("A网");
+}
+
+QString ProtoPageUi::portText(qint64 portId) {
+    return portId < 0 ? QString() : QString::number(portId);
+}
+
+QString ProtoPageUi::parseText(const MonitorRecord& record) {
+    return record.parseOk ? record.briefParse : trPage("未解析");
+}
+
+QString ProtoPageUi::noSourceText() {
+    return trPage("未接入实时库，没有报文来源");
+}
+
+QString ProtoPageUi::sourceText(bool connected) {
+    return connected ? trPage("已连上前置进程") : trPage("前置进程未连上，每秒重试");
 }
 
 QString ProtoPageUi::demoWindowTitle() {
     return trPage("报文监视");
-}
-
-QString ProtoPageUi::dualNetBarTitle() {
-    return trPage("双网通道状态");
-}
-
-QString ProtoPageUi::noSelectionText() {
-    return trPage("未选择记录");
 }
 
 }  // namespace proto_page

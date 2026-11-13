@@ -77,14 +77,10 @@ int blockWidth(const QFontMetrics &metrics, const QString &text, int *linesOut)
     return widest;
 }
 
-} // namespace
-
-void drawFittedText(QPainter *painter, const QRectF &rect, const QString &text, const QColor &color)
+// 选字号、按需换行：font 带回选定的像素字号，返回实际要画的文字。
+QString fitText(const QRectF &rect, const QString &text, QFont *fontInOut)
 {
-    if (!painter || text.isEmpty() || rect.width() <= 4.0 || rect.height() <= 4.0) {
-        return;
-    }
-    QFont font = painter->font();
+    QFont &font = *fontInOut;
     int pixel = static_cast<int>(rect.height() * 0.62);
     const int widthCap = static_cast<int>(rect.width() * 0.5);
     if (pixel > widthCap) {
@@ -124,12 +120,34 @@ void drawFittedText(QPainter *painter, const QRectF &rect, const QString &text, 
             }
         }
     }
-    painter->save();
     font.setPixelSize(chosen);
+    return drawn;
+}
+
+} // namespace
+
+void drawFittedText(QPainter *painter, const QRectF &rect, const QString &text, const QColor &color)
+{
+    if (!painter || text.isEmpty() || rect.width() <= 4.0 || rect.height() <= 4.0) {
+        return;
+    }
+    QFont font = painter->font();
+    const QString drawn = fitText(rect, text, &font);
+    painter->save();
     painter->setFont(font);
     painter->setPen(color);
     painter->drawText(rect, Qt::AlignCenter, drawn);
     painter->restore();
+}
+
+QRectF fittedTextBounds(const QFont &base, const QRectF &rect, const QString &text)
+{
+    if (text.isEmpty() || rect.width() <= 4.0 || rect.height() <= 4.0) {
+        return QRectF();
+    }
+    QFont font = base;
+    const QString drawn = fitText(rect, text, &font);
+    return QFontMetricsF(font).boundingRect(rect, Qt::AlignCenter, drawn);
 }
 
 void drawCenterLabel(QPainter *painter, const QRectF &rect, const QString &text, const QColor &color)

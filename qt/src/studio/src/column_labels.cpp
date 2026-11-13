@@ -2,8 +2,25 @@
 
 #include "studio_ui.h"
 
+#include <QByteArray>
+
+#include <algorithm>
+
 namespace arp {
 namespace studio {
+
+namespace {
+
+struct ColumnWord {
+    const char *column;
+    const char *label;
+};
+
+const ColumnWord kColumnWords[] = {
+#include "column_label_table.inc"
+};
+
+}  // namespace
 
 QString columnLabel(const QString& column) {
     if (column == QLatin1String("SITEID")) {
@@ -199,16 +216,16 @@ QString columnLabel(const QString& column) {
         return StudioUi::tr("离线次数");
     }
     if (column == QLatin1String("AYXID")) {
-        return StudioUi::tr("甲侧遥信");
+        return StudioUi::tr("A 网遥信");
     }
     if (column == QLatin1String("BYXID")) {
-        return StudioUi::tr("乙侧遥信");
+        return StudioUi::tr("B 网遥信");
     }
     if (column == QLatin1String("AYXSTATUS")) {
-        return StudioUi::tr("甲侧遥信状态");
+        return StudioUi::tr("A 网遥信状态");
     }
     if (column == QLatin1String("BYXSTAUTS")) {
-        return StudioUi::tr("乙侧遥信状态");
+        return StudioUi::tr("B 网遥信状态");
     }
     if (column == QLatin1String("POWERON")) {
         return StudioUi::tr("上电");
@@ -220,16 +237,16 @@ QString columnLabel(const QString& column) {
         return StudioUi::tr("双网");
     }
     if (column == QLatin1String("IPA")) {
-        return StudioUi::tr("甲网地址");
+        return StudioUi::tr("A 网地址");
     }
     if (column == QLatin1String("IPB")) {
-        return StudioUi::tr("乙网地址");
+        return StudioUi::tr("B 网地址");
     }
     if (column == QLatin1String("PORTA")) {
-        return StudioUi::tr("甲网端口");
+        return StudioUi::tr("A 网端口");
     }
     if (column == QLatin1String("PORTB")) {
-        return StudioUi::tr("乙网端口");
+        return StudioUi::tr("B 网端口");
     }
     if (column == QLatin1String("TCPORUDP")) {
         return StudioUi::tr("传输协议");
@@ -238,10 +255,10 @@ QString columnLabel(const QString& column) {
         return StudioUi::tr("规约");
     }
     if (column == QLatin1String("ACHANNELUSINGYXID")) {
-        return StudioUi::tr("甲通道使用遥信");
+        return StudioUi::tr("A 网通道使用遥信");
     }
     if (column == QLatin1String("BCHANNELUSINGYXID")) {
-        return StudioUi::tr("乙通道使用遥信");
+        return StudioUi::tr("B 网通道使用遥信");
     }
     if (column == QLatin1String("RES")) {
         return StudioUi::tr("保留");
@@ -751,7 +768,7 @@ QString columnLabel(const QString& column) {
         return StudioUi::tr("控制器局域网速率");
     }
     if (column == QLatin1String("PARANETADDRB")) {
-        return StudioUi::tr("乙网网络地址");
+        return StudioUi::tr("B 网网络地址");
     }
     if (column == QLatin1String("PORTDESCRIPTION")) {
         return StudioUi::tr("端口说明");
@@ -960,7 +977,15 @@ QString columnLabel(const QString& column) {
     if (column == QLatin1String("ICDFILE")) {
         return StudioUi::tr("ICD 文件");
     }
-    /* 没有中文名的列直接显示原列名，不显示含糊的占位文字。 */
+    const QByteArray key = column.toLatin1();
+    const ColumnWord *end = kColumnWords + sizeof(kColumnWords) / sizeof(kColumnWords[0]);
+    const ColumnWord *found = std::lower_bound(
+        kColumnWords, end, key.constData(),
+        [](const ColumnWord &word, const char *name) { return qstrcmp(word.column, name) < 0; });
+    if (found != end && qstrcmp(found->column, key.constData()) == 0) {
+        return StudioUi::tr(found->label);
+    }
+    /* 词表里也没有的列直接显示原列名，不显示含糊的占位文字。 */
     return column;
 }
 

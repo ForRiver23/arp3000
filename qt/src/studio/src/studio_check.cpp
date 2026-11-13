@@ -1,8 +1,11 @@
 #include "studio_check.h"
 
+#include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/picture_page.h"
+#include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/wiring_scene.h"
 #include "arp/studio/config_page.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/symbols/symbol_kind.h"
@@ -19,20 +22,41 @@
 #include "unit_model.h"
 
 #include <QAbstractItemModel>
+#include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDialog>
+#include <QDockWidget>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QGraphicsItem>
+#include <QGraphicsScene>
+#include <QGraphicsSceneMouseEvent>
+#include <QGraphicsView>
+#include <QImage>
+#include <QPainter>
+#include <QStyleOptionGraphicsItem>
+#include <QLabel>
+#include <QLineEdit>
+#include <QLineF>
+#include <QListWidget>
+#include <QMimeData>
 #include <QMenuBar>
+#include <QMouseEvent>
+#include <QPushButton>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QMenu>
+#include <QToolBar>
 #include <QToolBox>
+#include <QToolButton>
 #include <QUndoStack>
 
 #include <functional>
+#include <typeinfo>
 
 namespace arp {
 namespace studio {
@@ -80,6 +104,31 @@ QString sampleKey(const QString &prefix) {
     return prefix + QStringLiteral(":1");
 }
 
+/* 工具条按钮只显示图标，悬停有文字（不带助记符 &）。 */
+void checkIconBar(QToolBar *bar, const QString &name) {
+    expect(bar != nullptr, QStringLiteral("有工具条：") + name);
+    if (bar == nullptr) {
+        return;
+    }
+    const QList<QAction *> actions = bar->actions();
+    int buttons = 0;
+    for (int i = 0; i < actions.size(); ++i) {
+        QAction *action = actions.at(i);
+        QToolButton *button = qobject_cast<QToolButton *>(bar->widgetForAction(action));
+        if (action->isSeparator() || button == nullptr) {
+            continue;
+        }
+        ++buttons;
+        const QString what = name + QStringLiteral("「") + action->text() + QStringLiteral("」");
+        expect(!action->icon().isNull(), QStringLiteral("有图标：") + what);
+        expect(button->toolButtonStyle() == Qt::ToolButtonIconOnly,
+               QStringLiteral("只显示图标：") + what);
+        expect(!action->toolTip().isEmpty() && !action->toolTip().contains(QLatin1Char('&')),
+               QStringLiteral("悬停有文字：") + what + QStringLiteral(" → ") + action->toolTip());
+    }
+    expect(buttons > 0, QStringLiteral("工具条有按钮：") + name);
+}
+
 void checkFrame(StudioWindow *window) {
     expect(window->windowTitle().startsWith(QStringLiteral("组态工具")), QStringLiteral("窗口标题是「组态工具」"));
     const QStringList wanted = QStringList()
@@ -104,6 +153,9 @@ void checkFrame(StudioWindow *window) {
     expect(window->messageView()->model()->columnCount() == 5, QStringLiteral("信息输出五列"));
     expect(!window->pageMenuSlot(PageMenu::Insert)->menuAction()->isVisible(),
            QStringLiteral("没有页时「插入」菜单隐藏"));
+    checkIconBar(window->commonToolBar(), QStringLiteral("常用工具条"));
+    expect(window->saveAction()->toolTip().startsWith(QStringLiteral("保存 (")),
+           QStringLiteral("「保存」悬停显示文字和快捷键：") + window->saveAction()->toolTip());
 }
 
 void checkOpenAll(StudioApp *app, StudioWindow *window) {
@@ -137,6 +189,7 @@ void checkLoginAndUndo(StudioApp *app, StudioWindow *window) {
         return;
     }
     expect(window->activePageToolBars().size() == 1, QStringLiteral("装置页激活时显示记录工具条"));
+    checkIconBar(window->activePageToolBars().value(0), QStringLiteral("记录工具条"));
     RecordGrid *analog = unit->grids().value(0);
     expect(analog != nullptr && analog->buffer()->table() == QLatin1String("RTANALOG"),
            QStringLiteral("装置页第一张点表是遥测"));
@@ -290,6 +343,8 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
                window->pageMenuSlot(PageMenu::Arrange)->menuAction()->isVisible(),
            QStringLiteral("画面页激活时显示「插入」「排列」"));
     expect(window->activePageToolBars().size() == 2, QStringLiteral("画面页有排列、视图两条工具条"));
+    checkIconBar(window->activePageToolBars().value(0), QStringLiteral("排列工具条"));
+    checkIconBar(window->activePageToolBars().value(1), QStringLiteral("画面视图工具条"));
 
     const int before = elementCount(page);
     const QString rect = page->insertShape(QStringLiteral("rect"), QPointF(100.0, 100.0));
@@ -366,6 +421,406 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     expect(again != nullptr && elementCount(again) == saved, QStringLiteral("关掉再打开，保存的图元都在"));
 }
 
+/* 画面页不占右侧属性栏，属性都在弹出窗里：双击空白处是画面属性，「图层…」是图层，
+ * 运行预览打开时弹出预览点表，关掉它就退出预览。 */
+void checkPicturePopups(StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    expect(page != nullptr, QStringLiteral("打开画面检查弹出窗"));
+    if (page == nullptr) {
+        return;
+    }
+    settle();
+    expect(page->propertyWidget() == nullptr && !window->propertyDock()->isVisible(),
+           QStringLiteral("画面页不显示右侧属性栏"));
+    QDialog *props = page->findChild<QDialog *>(QStringLiteral("picture.propsDialog"));
+    QDialog *layers = page->findChild<QDialog *>(QStringLiteral("picture.layerDialog"));
+    QDialog *preview = page->findChild<QDialog *>(QStringLiteral("picture.previewDialog"));
+    expect(props != nullptr && layers != nullptr && preview != nullptr && !props->isVisible() &&
+               !layers->isVisible() && !preview->isVisible(),
+           QStringLiteral("画面属性、图层、预览窗平时不显示"));
+    if (props == nullptr || layers == nullptr || preview == nullptr) {
+        return;
+    }
+    props->setAttribute(Qt::WA_DontShowOnScreen, true);
+    layers->setAttribute(Qt::WA_DontShowOnScreen, true);
+    preview->setAttribute(Qt::WA_DontShowOnScreen, true);
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    QGraphicsSceneMouseEvent click(QEvent::GraphicsSceneMouseDoubleClick);
+    click.setScenePos(view->sceneRect().topLeft() + QPointF(5.0, 5.0));
+    click.setButton(Qt::LeftButton);
+    click.setButtons(Qt::LeftButton);
+    QApplication::sendEvent(view->scene(), &click);
+    settle();
+    expect(props->isVisible(), QStringLiteral("双击画面空白处弹出画面属性窗"));
+    props->hide();
+    QAction *layerAction = page->findChild<QAction *>(QStringLiteral("picture.layers"));
+    if (layerAction != nullptr) {
+        layerAction->trigger();
+    }
+    settle();
+    expect(layers->isVisible(), QStringLiteral("「图层…」弹出图层窗"));
+    layers->hide();
+    page->setPreview(true);
+    settle();
+    expect(preview->isVisible(), QStringLiteral("打开运行预览时弹出预览点表"));
+    preview->reject();
+    settle();
+    expect(!page->isPreviewing() && !preview->isVisible(), QStringLiteral("关掉预览点表窗退出运行预览"));
+
+    const QList<QToolBar *> bars = window->activePageToolBars();
+    expect(!bars.isEmpty() && window->toolBarBreak(bars.first()) ==
+                                  (window->commonToolBar()->sizeHint().width() +
+                                       bars.first()->sizeHint().width() + bars.last()->sizeHint().width() >
+                                   window->width()),
+           QStringLiteral("页工具条放得下时接在常用工具条后面，放不下才另起一行"));
+
+    window->openPage(QStringLiteral("db.unit:1"));
+    settle();
+    expect(window->propertyDock()->isVisible(), QStringLiteral("装置页有记录详情，属性栏显示"));
+    window->openPage(QStringLiteral("picture:1"));
+    settle();
+    expect(!window->propertyDock()->isVisible(), QStringLiteral("切回画面页，属性栏收起"));
+}
+
+/* 图元属性：双击图元弹出属性窗，跟着选中的图元走；
+ * 关联靠把「信号」页签的点拖到图元上，属性窗里看得到关联，也能清除。 */
+void checkElementDialog(StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    expect(page != nullptr, QStringLiteral("打开画面检查图元属性窗"));
+    if (page == nullptr) {
+        return;
+    }
+    QDialog *dialog = page->findChild<QDialog *>(QStringLiteral("picture.elementDialog"));
+    expect(dialog != nullptr && !dialog->isVisible(), QStringLiteral("图元属性窗平时不显示"));
+    if (dialog == nullptr) {
+        return;
+    }
+    dialog->setAttribute(Qt::WA_DontShowOnScreen, true);
+    const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    QGraphicsSceneMouseEvent click(QEvent::GraphicsSceneMouseDoubleClick);
+    click.setScenePos(page->elementRect(breaker).center());
+    click.setButton(Qt::LeftButton);
+    click.setButtons(Qt::LeftButton);
+    if (view != nullptr && view->scene() != nullptr) {
+        QApplication::sendEvent(view->scene(), &click);
+    }
+    settle();
+    expect(dialog->isVisible() && page->selectedElements() == QStringList() << breaker,
+           QStringLiteral("双击断路器弹出它的属性窗"));
+
+    QLabel *binding = dialog->findChild<QLabel *>(QStringLiteral("element.binding"));
+    QPushButton *clear = dialog->findChild<QPushButton *>(QStringLiteral("element.clearBinding"));
+    expect(page->dropData(QLatin1String(kSignalMimeType),
+                          signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("2")),
+                          QPointF(), breaker),
+           QStringLiteral("遥信拖到断路器上关联"));
+    settle();
+    expect(binding != nullptr && binding->text().contains(QStringLiteral("遥信 2")),
+           QStringLiteral("属性窗里显示拖上去的关联：") +
+               (binding != nullptr ? binding->text() : QString()));
+    expect(clear != nullptr && clear->isVisible() && clear->isEnabled(),
+           QStringLiteral("属性窗里能清除关联"));
+    if (clear != nullptr) {
+        clear->click();
+        settle();
+    }
+    expect(page->document()->sceneData().bindingForElement(breaker) == nullptr,
+           QStringLiteral("清除关联后断路器没有关联"));
+    dialog->hide();
+    window->editAction(EditAction::SelectAll)->trigger();
+    settle();
+}
+
+/* 拖动和缩放时 QGraphicsView 只重画图元 boundingRect 盖住的地方；画出界的部分会留下拖影。
+ * 每个图元（含选中框、端子、名称）在几种缩放比下单独画一遍，画出的像素都要落在 boundingRect 里。 */
+void checkPaintBounds(StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    expect(page != nullptr, QStringLiteral("打开画面检查图元的绘制范围"));
+    if (page == nullptr) {
+        return;
+    }
+    QGraphicsScene *scene = page->findChild<QGraphicsView *>()->scene();
+    window->editAction(EditAction::SelectAll)->trigger();
+    settle();
+    const qreal zooms[] = {0.3, 1.0, 3.6};
+    QStringList outside;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        QGraphicsItem *item = items.at(i);
+        if (!item->isVisible() || (item->flags() & QGraphicsItem::ItemIgnoresTransformations)) {
+            continue;
+        }
+        for (size_t z = 0; z < sizeof(zooms) / sizeof(zooms[0]); ++z) {
+            const QTransform toDevice =
+                item->sceneTransform() * QTransform::fromScale(zooms[z], zooms[z]);
+            const QRect bounds = toDevice.mapRect(item->boundingRect()).toAlignedRect();
+            const int margin = 40;
+            QImage image(bounds.size() + QSize(margin * 2, margin * 2),
+                         QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setTransform(toDevice *
+                                 QTransform::fromTranslate(margin - bounds.left(), margin - bounds.top()));
+            QStyleOptionGraphicsItem option;
+            option.exposedRect = item->boundingRect();
+            item->paint(&painter, &option, nullptr);
+            painter.end();
+            // QGraphicsView 重画时四周多留 2 像素给抗锯齿。
+            const QRect allowed(margin - 2, margin - 2, bounds.width() + 4, bounds.height() + 4);
+            int stray = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    if (qAlpha(image.pixel(x, y)) > 0 && !allowed.contains(x, y)) {
+                        ++stray;
+                    }
+                }
+            }
+            if (stray > 0) {
+                outside << QStringLiteral("%1@%2:%3").arg(QLatin1String(typeid(*item).name()))
+                               .arg(zooms[z]).arg(stray);
+            }
+        }
+    }
+    expect(outside.isEmpty(), QStringLiteral("图元画出了 boundingRect（会留拖影）：") +
+                                  outside.join(QStringLiteral("，")));
+    page->selectElements(QStringList());
+
+}
+
+void sendMouse(QGraphicsView *view, QEvent::Type type, const QPointF &scenePos, Qt::MouseButtons buttons) {
+    const QPoint at = view->mapFromScene(scenePos);
+    QMouseEvent event(type, at, view->viewport()->mapToGlobal(at),
+                      type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &event);
+}
+
+/* 控制点外框：八个不随缩放变化的控制点所在位置的外接矩形。 */
+QRectF handleBox(QGraphicsScene *scene) {
+    QPointF low;
+    QPointF high;
+    int count = 0;
+    const QList<QGraphicsItem *> items = scene->items();
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i)->flags() & QGraphicsItem::ItemIgnoresTransformations) {
+            const QPointF p = items.at(i)->pos();
+            low = count == 0 ? p : QPointF(qMin(low.x(), p.x()), qMin(low.y(), p.y()));
+            high = count == 0 ? p : QPointF(qMax(high.x(), p.x()), qMax(high.y(), p.y()));
+            ++count;
+        }
+    }
+    return count == 8 ? QRectF(low, high) : QRectF();
+}
+
+/* 鼠标点文字图元选中它；拖动选中的图元时八个控制点跟着走，不留在原处。 */
+void checkPointerEditing(StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    QGraphicsView *view = page == nullptr ? nullptr : page->findChild<QGraphicsView *>();
+    expect(view != nullptr, QStringLiteral("打开画面检查鼠标编辑"));
+    if (view == nullptr) {
+        return;
+    }
+    const QString text = page->insertShape(QStringLiteral("text"), QPointF(600.0, 600.0));
+    settle();
+    const QPointF textCenter = page->elementRect(text).center();
+    page->selectElements(QStringList());
+    sendMouse(view, QEvent::MouseButtonPress, textCenter, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, textCenter, Qt::NoButton);
+    settle();
+    expect(page->selectedElements() == QStringList() << text, QStringLiteral("点文字图元选中它"));
+
+    // 字比框大：缺省框 100x24，换成长文字、大字号后，出框的字也点得中，外框跟着变大。
+    page->editor()->edit(QStringLiteral("改文字"), [text](arp::canvas::CanvasSceneData &d) -> int {
+        for (int i = 0; i < d.elements().size(); ++i) {
+            if (d.elements().at(i).id == text) {
+                d.elements()[i].label = QStringLiteral("一段比文字框长得多的说明文字");
+                d.elements()[i].style.fontPointSize = 20;
+                return 1;
+            }
+        }
+        return 0;
+    });
+    settle();
+    const QRectF grown = page->elementRect(text);
+    expect(grown.width() > 200.0 && grown.height() > 24.0,
+           QStringLiteral("文字框包住整段字：%1x%2").arg(grown.width()).arg(grown.height()));
+    const QPointF tail(grown.right() - 6.0, grown.center().y());
+    page->selectElements(QStringList());
+    sendMouse(view, QEvent::MouseButtonPress, tail, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, tail, Qt::NoButton);
+    settle();
+    expect(page->selectedElements() == QStringList() << text, QStringLiteral("点出框的字也选中文字图元"));
+
+    // 名称框里没有字的空白不算图元：「844」很短，名称框（图形右边 4 起、宽 96）右端是空的。
+    const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
+    const QList<QGraphicsItem *> all = view->scene()->items();
+    arp::canvas::NodeGraphicsItem *node = nullptr;
+    for (int i = 0; i < all.size() && node == nullptr; ++i) {
+        arp::canvas::NodeGraphicsItem *candidate = dynamic_cast<arp::canvas::NodeGraphicsItem *>(all.at(i));
+        if (candidate != nullptr && candidate->elementId() == breaker) {
+            node = candidate;
+        }
+    }
+    expect(node != nullptr, QStringLiteral("找到断路器图元"));
+    if (node != nullptr) {
+        const QRectF symbol = node->symbolRect();
+        expect(node->shape().contains(symbol.center()) &&
+                   !node->shape().contains(QPointF(symbol.right() + 4.0 + 94.0, symbol.center().y())),
+               QStringLiteral("断路器的命中范围是图形和名称的字，不含名称框右端的空白"));
+    }
+
+    page->selectElements(QStringList() << breaker);
+    settle();
+    const QRectF start = page->elementRect(breaker);
+    const QPointF grip = start.center();
+    sendMouse(view, QEvent::MouseButtonPress, grip, Qt::LeftButton);
+    for (int step = 1; step <= 4; ++step) {
+        sendMouse(view, QEvent::MouseMove, grip + QPointF(step * 10.0, step * 5.0), Qt::LeftButton);
+    }
+    const QRectF moved = page->elementRect(breaker);
+    const QRectF handles = handleBox(view->scene());
+    expect(moved.topLeft() != start.topLeft() && !handles.isNull() &&
+               QLineF(handles.topLeft(), moved.topLeft()).length() < 0.5 &&
+               QLineF(handles.bottomRight(), moved.bottomRight()).length() < 0.5,
+           QStringLiteral("拖动中控制点跟着图元走"));
+    sendMouse(view, QEvent::MouseButtonRelease, grip + QPointF(40.0, 20.0), Qt::NoButton);
+    settle();
+    expect(page->isModified(), QStringLiteral("拖动后画面有修改"));
+    window->undoAction()->trigger();
+    settle();
+}
+
+/* 「模板」页签是图元库：按符号组分段，每个图元一格预览图；段标题占一整行，图元格一行排几个；
+ * 搜索按名称筛；格子拖出去的数据放到画面上生成对应的图元。 */
+void checkSymbolPalette(StudioWindow *window) {
+    for (int i = 0; i < window->sectionCount(); ++i) {
+        if (window->sectionTitle(i) == QStringLiteral("图形组态")) {
+            window->navigator()->setCurrentIndex(i);
+        }
+    }
+    QTabWidget *tabs = window->findChild<QTabWidget *>(QStringLiteral("nav.graphics"));
+    QListWidget *list = window->findChild<QListWidget *>(QStringLiteral("nav.symbols.list"));
+    expect(tabs != nullptr && list != nullptr, QStringLiteral("模板页签是图元库"));
+    if (tabs == nullptr || list == nullptr) {
+        return;
+    }
+    tabs->setCurrentIndex(tabs->count() - 1);
+    settle();
+    int headers = 0;
+    int tiles = 0;
+    QStringList blank;
+    QListWidgetItem *firstHeader = nullptr;
+    QListWidgetItem *breaker = nullptr;
+    QList<QImage> previews;
+    for (int i = 0; i < list->count(); ++i) {
+        QListWidgetItem *item = list->item(i);
+        if (!(item->flags() & Qt::ItemIsDragEnabled)) {
+            ++headers;
+            firstHeader = firstHeader == nullptr ? item : firstHeader;
+            continue;
+        }
+        ++tiles;
+        if (item->text() == QStringLiteral("断路器")) {
+            breaker = item;
+        }
+        const QImage image = item->icon().pixmap(QSize(48, 48)).toImage();
+        int inked = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                inked += qAlpha(image.pixel(x, y)) > 64 ? 1 : 0;
+            }
+        }
+        if (inked < 20) {
+            blank << item->text();
+        }
+        if (!previews.contains(image)) {
+            previews.append(image);
+        }
+    }
+    expect(headers >= 4 && tiles >= 20, QStringLiteral("图元库有 %1 段、%2 个图元").arg(headers).arg(tiles));
+    expect(blank.isEmpty(), QStringLiteral("每个图元格都有预览图，空的：") + blank.join(QStringLiteral("、")));
+    expect(previews.size() * 10 >= tiles * 9, QStringLiteral("预览图各不相同"));
+    expect(firstHeader != nullptr && firstHeader->text() == QStringLiteral("一次设备"),
+           QStringLiteral("第一段是「一次设备」"));
+    if (firstHeader != nullptr && list->count() > 3) {
+        const QRect head = list->visualItemRect(firstHeader);
+        const QRect a = list->visualItemRect(list->item(1));
+        const QRect b = list->visualItemRect(list->item(2));
+        expect(head.width() * 2 > list->viewport()->width() && a.top() > head.top() && a.top() == b.top() &&
+                   b.left() > a.left(),
+               QStringLiteral("段标题占一行，图元格横着排"));
+    }
+    expect(breaker != nullptr, QStringLiteral("图元库里有断路器"));
+    if (breaker == nullptr) {
+        return;
+    }
+    QMimeData *mime = list->model()->mimeData(QModelIndexList() << list->model()->index(list->row(breaker), 0));
+    const QByteArray data = mime == nullptr ? QByteArray() : mime->data(QLatin1String(kSymbolMimeType));
+    delete mime;
+    expect(data == QByteArray::number(arp::symbols::SymbolKindBreaker) + "|" + QStringLiteral("断路器").toUtf8(),
+           QStringLiteral("拖出断路器的数据是「GRAID|名称」：") + QString::fromUtf8(data));
+
+    QLineEdit *search = window->findChild<QLineEdit *>(QStringLiteral("nav.symbols.search"));
+    if (search != nullptr) {
+        search->setText(QStringLiteral("断路器"));
+        int shown = 0;
+        for (int i = 0; i < list->count(); ++i) {
+            shown += list->item(i)->isHidden() ? 0 : 1;
+        }
+        expect(shown == 2 && !breaker->isHidden(), QStringLiteral("搜索「断路器」只剩它和它的段标题"));
+        search->clear();
+    }
+
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    if (page != nullptr) {
+        const int before = page->document()->sceneData().elements().size();
+        expect(page->dropData(QLatin1String(kSymbolMimeType), data, QPointF(700.0, 700.0), QString()) &&
+                   page->document()->sceneData().elements().size() == before + 1 &&
+                   page->document()->sceneData().elements().last().graId == arp::symbols::SymbolKindBreaker,
+               QStringLiteral("从图元库拖断路器到画面上"));
+        window->undoAction()->trigger();
+        settle();
+    }
+}
+
+/* 接线图的导入、导出（入口在图形页签的右键菜单）：导出的文件导入后是一幅新画面，图元一个不少；
+ * 不是接线图文件的拒绝导入，画面清单不变。 */
+void checkPictureFiles(StudioApp *app) {
+    arp::canvas::PictureRepository *repository = arp::canvas::PictureRepository::of(app->context());
+    QTemporaryDir dir;
+    const QString file = dir.filePath(QStringLiteral("主接线图.arppic"));
+    QString error;
+    expect(repository->exportToFile(1, file, &error), QStringLiteral("导出接线图：") + error);
+    const int before = repository->pictures().size();
+    qint64 imported = 0;
+    expect(repository->importFromFile(file, 1, &imported, &error) && imported > 1,
+           QStringLiteral("导入接线图：") + error);
+    expect(repository->pictures().size() == before + 1 &&
+               repository->entry(imported).name == repository->entry(1).name,
+           QStringLiteral("导入后多一幅同名画面"));
+    arp::canvas::CanvasDocument original;
+    arp::canvas::CanvasDocument copy;
+    expect(repository->load(1, &original, &error) && repository->load(imported, &copy, &error) &&
+               copy.sceneData().elements().size() == original.sceneData().elements().size() &&
+               copy.sceneData().wires().size() == original.sceneData().wires().size(),
+           QStringLiteral("导入的画面图元、连线与原画面一致：") + error);
+
+    const QString junk = dir.filePath(QStringLiteral("junk.arppic"));
+    QFile out(junk);
+    expect(out.open(QIODevice::WriteOnly) && out.write("not a picture") > 0,
+           QStringLiteral("写坏文件"));
+    out.close();
+    expect(!repository->importFromFile(junk, 1, &imported, &error) && !error.isEmpty() &&
+               repository->pictures().size() == before + 1,
+           QStringLiteral("不是接线图文件的拒绝导入"));
+}
+
 void checkTaskbarSession(StudioApp *app) {
     app->logout();
     const QString channel = QStringLiteral("arp_studio_check_%1_%2")
@@ -405,6 +860,12 @@ int runStudioCheck() {
     checkLoginAndUndo(&app, window);
     checkSaveAndLocate(&app, window);
     checkGraphics(&app, window);
+    checkElementDialog(window);
+    checkPicturePopups(window);
+    checkPointerEditing(window);
+    checkPaintBounds(window);
+    checkSymbolPalette(window);
+    checkPictureFiles(&app);
     checkTemplates(&app);
     checkTaskbarSession(&app);
 

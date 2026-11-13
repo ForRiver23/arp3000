@@ -19,7 +19,8 @@ public:
     explicit DataTable(QWidget *parent = nullptr);
 };
 
-/* 命令按钮的三种角色：主操作、次要操作、撤销。用底色和字色区分，不用 QSS。 */
+/* 命令按钮的三种角色：主操作、次要操作、撤销。用底色、字色和字重区分，不用 QSS。
+ * 纸面上主操作是白底黑字粗体（与灰底的普通按钮分开），次要操作粗体，撤销是普通字重。 */
 enum class CommandRole {
     Primary,
     Secondary,
@@ -30,6 +31,9 @@ class CommandButton : public QPushButton {
 public:
     CommandButton(const QString &text, CommandRole role, QWidget *parent = nullptr);
     CommandRole commandRole() const;
+
+    /* 已有的按钮（如 .ui 或旧代码里建的 QPushButton）按角色着色，角色可以随状态切换。 */
+    static void applyRole(QPushButton *button, CommandRole role);
 
 private:
     CommandRole m_role;
@@ -77,6 +81,8 @@ class Notice {
 public:
     static void warning(QWidget *parent, const QString &title, const QString &text);
     static void information(QWidget *parent, const QString &title, const QString &text);
+    /* 「确定 / 取消」二选一，缺省按钮是取消。按了确定返回 true。 */
+    static bool confirm(QWidget *parent, const QString &title, const QString &text);
 };
 
 } // namespace ui

@@ -1,0 +1,26 @@
+#ifndef ARP_UI_STYLE_H
+#define ARP_UI_STYLE_H
+
+#include <QProxyStyle>
+
+namespace arp {
+namespace ui {
+
+/*
+ * 各界面程序共用的控件画法：以 Fusion 为底，只改 Fusion 画得不合版式的地方，不用样式表。
+ *   - 分区标题（QToolBox 的页签，如组态工具的配置导航）：Fusion 画成带斜角的老式页签，
+ *     这里画成整行平底标题，左边是展开箭头（当前分区朝下、其余朝右），当前分区加粗，底边一条分隔线。
+ * Palette::apply / applyPaper 设置它。
+ */
+class Style : public QProxyStyle {
+public:
+    Style();
+
+    void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
+                     const QWidget *widget = nullptr) const override;
+};
+
+} // namespace ui
+} // namespace arp
+
+#endif

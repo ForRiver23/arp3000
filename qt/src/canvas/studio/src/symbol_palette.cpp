@@ -1,0 +1,269 @@
+#include "symbol_palette.h"
+
+#include "arp/studio/drag_mime.h"
+#include "arp/studio/studio_context.h"
+#include "arp/studio/studio_store.h"
+#include "arp/symbols/symbol_catalog.h"
+#include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
+#include "arp/ui/metrics.h"
+
+#include <QCoreApplication>
+#include <QFont>
+#include <QFontMetrics>
+#include <QHash>
+#include <QIcon>
+#include <QIconEngine>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMimeData>
+#include <QPainter>
+#include <QPair>
+#include <QPixmap>
+#include <QStyledItemDelegate>
+#include <QVBoxLayout>
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+QString trPalette(const char *text) {
+    return QCoreApplication::translate("arp::canvas::SymbolPalette", text);
+}
+
+/* 列表项上存的数据：段标题还是图元格，图元格的 GRAID 和名称。 */
+const int kHeaderRole = Qt::UserRole + 1;
+const int kGraIdRole = Qt::UserRole + 2;
+const int kNameRole = Qt::UserRole + 3;
+
+/* 按要的尺寸现画图元，任意缩放比都清楚。图形按设计尺寸的宽高比放在正中，四周留一成空。 */
+class SymbolIconEngine : public QIconEngine {
+public:
+    explicit SymbolIconEngine(symbols::SymbolKind kind) : m_kind(kind) {}
+
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
+        Q_UNUSED(state);
+        QSizeF design = symbols::SymbolKindTable::info(m_kind).size;
+        if (rect.isEmpty() || design.isEmpty()) {
+            return;
+        }
+        // 母线这类细长图元按原比例缩进格子就只剩一根细线；预览里长宽比最多 4:1。
+        const qreal kMaxAspect = 4.0;
+        design.setWidth(qMin(design.width(), design.height() * kMaxAspect));
+        design.setHeight(qMin(design.height(), design.width() * kMaxAspect));
+        const QRectF room = QRectF(rect).adjusted(rect.width() * 0.1, rect.height() * 0.1,
+                                                 -rect.width() * 0.1, -rect.height() * 0.1);
+        const qreal scale = qMin(room.width() / design.width(), room.height() / design.height());
+        QRectF target(QPointF(0.0, 0.0), design * scale);
+        target.moveCenter(room.center());
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        if (mode == QIcon::Disabled) {
+            painter->setOpacity(0.4);
+        }
+        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolState::Normal, target,
+                                       symbols::SymbolLook());
+        painter->restore();
+    }
+
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override {
+        if (size.isEmpty()) {
+            return QPixmap();
+        }
+        QPixmap result(size);
+        result.fill(Qt::transparent);
+        QPainter painter(&result);
+        paint(&painter, QRect(QPoint(0, 0), size), mode, state);
+        return result;
+    }
+
+    QIconEngine *clone() const override { return new SymbolIconEngine(m_kind); }
+
+private:
+    symbols::SymbolKind m_kind;
+};
+
+/* 段标题占满一整行，图元格大小一样。 */
+class TileDelegate : public QStyledItemDelegate {
+public:
+    TileDelegate(QListWidget *list, const QSize &tile) : QStyledItemDelegate(list), m_list(list), m_tile(tile) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        if (index.data(kHeaderRole).toBool()) {
+            const int width = m_list->viewport()->width() - 2 * m_list->spacing() - 1;
+            return QSize(qMax(width, m_tile.width()),
+                         QStyledItemDelegate::sizeHint(option, index).height() + arp::ui::Metrics::gap());
+        }
+        return m_tile;
+    }
+
+private:
+    QListWidget *m_list;
+    QSize m_tile;
+};
+
+/* 拖出去的数据和原来模板树一致：「GRAID|名称」。 */
+class TileList : public QListWidget {
+public:
+    explicit TileList(QWidget *parent) : QListWidget(parent) {}
+
+protected:
+    QStringList mimeTypes() const override {
+        return QStringList() << QLatin1String(arp::studio::kSymbolMimeType);
+    }
+
+    QMimeData *mimeData(const QList<QListWidgetItem *> items) const override {
+        if (items.isEmpty() || items.first()->data(kHeaderRole).toBool()) {
+            return nullptr;
+        }
+        QMimeData *mime = new QMimeData;
+        const QListWidgetItem *item = items.first();
+        mime->setData(QLatin1String(arp::studio::kSymbolMimeType),
+                      (QString::number(item->data(kGraIdRole).toLongLong()) + QLatin1Char('|') +
+                       item->data(kNameRole).toString())
+                          .toUtf8());
+        return mime;
+    }
+
+    void resizeEvent(QResizeEvent *event) override {
+        QListWidget::resizeEvent(event);
+        // 段标题的宽度跟着视口走，宽度变了要重新排。
+        doItemsLayout();
+    }
+};
+
+}  // namespace
+
+SymbolPalette::SymbolPalette(arp::studio::StudioContext *context, QWidget *parent)
+    : QWidget(parent), m_search(new QLineEdit(this)), m_list(new TileList(this)) {
+    setObjectName(QStringLiteral("nav.symbols"));
+    m_search->setObjectName(QStringLiteral("nav.symbols.search"));
+    m_search->setPlaceholderText(trPalette("搜索图元名称或编号"));
+    m_search->setClearButtonEnabled(true);
+    m_list->setObjectName(QStringLiteral("nav.symbols.list"));
+
+    // 格子大小按字体量：预览图三行字高，格宽再留出名称的余量。
+    const QFontMetrics metrics(font());
+    const int gap = arp::ui::Metrics::gap();
+    const int side = metrics.height() * 3;
+    const QSize tile(side + gap * 6, side + metrics.height() + gap * 3);
+    m_list->setViewMode(QListView::IconMode);
+    m_list->setMovement(QListView::Static);
+    m_list->setResizeMode(QListView::Adjust);
+    m_list->setFlow(QListView::LeftToRight);
+    m_list->setWrapping(true);
+    m_list->setWordWrap(false);
+    m_list->setTextElideMode(Qt::ElideRight);
+    m_list->setUniformItemSizes(false);
+    m_list->setSpacing(gap);
+    m_list->setIconSize(QSize(side, side));
+    m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_list->setDragEnabled(true);
+    m_list->setDragDropMode(QAbstractItemView::DragOnly);
+    m_list->setDefaultDropAction(Qt::CopyAction);
+    m_list->setItemDelegate(new TileDelegate(m_list, tile));
+
+    QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(gap);
+    root->addWidget(m_search);
+    root->addWidget(m_list, 1);
+
+    connect(m_search, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
+    fill(context);
+}
+
+QListWidget *SymbolPalette::list() const {
+    return m_list;
+}
+
+QLineEdit *SymbolPalette::searchBox() const {
+    return m_search;
+}
+
+void SymbolPalette::fill(arp::studio::StudioContext *context) {
+    const arp::studio::StudioStore *store = context->store();
+    QList<QPair<qint64, QString> > groups;
+    QHash<qint64, QList<QPair<qint64, QString> > > symbolsOf;
+    if (store->rowCount(QStringLiteral("SYMBOLFILEINFO")) > 0) {
+        for (int r = 0; r < store->rowCount(QStringLiteral("SYMBOLGRPINFO")); ++r) {
+            groups.append(qMakePair(
+                store->cell(QStringLiteral("SYMBOLGRPINFO"), r, QStringLiteral("GRPID")).toLongLong(),
+                store->cell(QStringLiteral("SYMBOLGRPINFO"), r, QStringLiteral("GRPNAME"))));
+        }
+        for (int r = 0; r < store->rowCount(QStringLiteral("SYMBOLFILEINFO")); ++r) {
+            symbolsOf[store->cell(QStringLiteral("SYMBOLFILEINFO"), r, QStringLiteral("GRPID")).toLongLong()]
+                .append(qMakePair(
+                    store->cell(QStringLiteral("SYMBOLFILEINFO"), r, QStringLiteral("GRAID")).toLongLong(),
+                    store->cell(QStringLiteral("SYMBOLFILEINFO"), r, QStringLiteral("GRANAME"))));
+        }
+    } else {
+        const QList<arp::SYMBOLGRPINFO> builtin = symbols::SymbolCatalog::builtinGroups();
+        for (int i = 0; i < builtin.size(); ++i) {
+            groups.append(qMakePair(builtin.at(i).GRPID, builtin.at(i).GRPNAME));
+            const QVector<arp::SYMBOLFILEINFO> files =
+                symbols::SymbolCatalog::symbolsInGroup(builtin.at(i).GRPID);
+            for (int f = 0; f < files.size(); ++f) {
+                symbolsOf[builtin.at(i).GRPID].append(qMakePair(files.at(f).GRAID, files.at(f).GRANAME));
+            }
+        }
+    }
+    QFont bold = font();
+    bold.setBold(true);
+    for (int g = 0; g < groups.size(); ++g) {
+        const QList<QPair<qint64, QString> > list = symbolsOf.value(groups.at(g).first);
+        QList<QListWidgetItem *> tiles;
+        for (int i = 0; i < list.size(); ++i) {
+            const symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(list.at(i).first);
+            if (!symbols::SymbolKindTable::contains(kind)) {
+                continue;
+            }
+            QListWidgetItem *item = new QListWidgetItem(QIcon(new SymbolIconEngine(kind)), list.at(i).second);
+            item->setData(kGraIdRole, list.at(i).first);
+            item->setData(kNameRole, list.at(i).second);
+            item->setToolTip(trPalette("%1（GRAID %2）\n拖到画布上放置").arg(list.at(i).second).arg(list.at(i).first));
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled);
+            tiles.append(item);
+        }
+        if (tiles.isEmpty()) {
+            continue;
+        }
+        QListWidgetItem *header = new QListWidgetItem(groups.at(g).second.trimmed().isEmpty()
+                                                          ? QString::number(groups.at(g).first)
+                                                          : groups.at(g).second.trimmed());
+        header->setData(kHeaderRole, true);
+        header->setData(Qt::TextAlignmentRole, int(Qt::AlignLeft | Qt::AlignBottom));
+        header->setFont(bold);
+        header->setFlags(Qt::ItemIsEnabled);
+        m_list->addItem(header);
+        for (int i = 0; i < tiles.size(); ++i) {
+            m_list->addItem(tiles.at(i));
+        }
+    }
+}
+
+/* 名称或 GRAID 含搜索词的图元留下；段里一个都不剩时段标题也收起。 */
+void SymbolPalette::applyFilter() {
+    const QString needle = m_search->text().trimmed();
+    QListWidgetItem *header = nullptr;
+    bool any = false;
+    for (int i = 0; i <= m_list->count(); ++i) {
+        QListWidgetItem *item = i < m_list->count() ? m_list->item(i) : nullptr;
+        if (item == nullptr || item->data(kHeaderRole).toBool()) {
+            if (header != nullptr) {
+                header->setHidden(!any);
+            }
+            header = item;
+            any = false;
+            continue;
+        }
+        const bool match = needle.isEmpty() || item->data(kNameRole).toString().contains(needle, Qt::CaseInsensitive) ||
+                           QString::number(item->data(kGraIdRole).toLongLong()) == needle;
+        item->setHidden(!match);
+        any = any || match;
+    }
+}
+
+}  // namespace canvas
+}  // namespace arp

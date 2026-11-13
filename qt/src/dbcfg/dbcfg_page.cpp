@@ -1,7 +1,7 @@
 #include "dbcfg_page.h"
 #include "dbcfg_browse_widget.h"
 #include "dbcfg_connection_widget.h"
-#include "arp_dbcfg_styles.h"
+#include "arp/ui/text_role.h"
 
 #include <QFrame>
 #include <QLabel>
@@ -19,7 +19,6 @@ DbcfgPage::DbcfgPage(QWidget *parent)
     , m_live(0)
     , m_connectionScroll(0) {
     setObjectName(QStringLiteral("arpDbcfgRoot"));
-    setStyleSheet(applicationStyleSheet());
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
     m_connection = new DbcfgConnectionWidget(this);
@@ -42,7 +41,7 @@ DbcfgPage::DbcfgPage(QWidget *parent)
     m_browse->setMinimumHeight(48);
 
     m_statusBar = new QLabel(this);
-    m_statusBar->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    ui::TextRoles::apply(m_statusBar, ui::TextRole::Hint);
     m_statusBar->setMargin(0);
     m_statusBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 

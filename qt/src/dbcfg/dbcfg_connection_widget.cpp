@@ -1,6 +1,8 @@
 #include "dbcfg_connection_widget.h"
 #include "dbcfg_connect_worker.h"
 #include "dbcfg_connection_ini.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
 
 #include <QComboBox>
 #include <QFileInfo>
@@ -36,13 +38,13 @@ DbcfgConnectionWidget::~DbcfgConnectionWidget()
 void DbcfgConnectionWidget::buildUi()
 {
     QLabel *title = new QLabel(tr("数据库连接"), this);
-    title->setProperty("class", QStringLiteral("arpDbcfgSectionTitle"));
+    ui::TextRoles::apply(title, ui::TextRole::Title);
 
     m_linkState = new QLabel(tr("连接状态：内存数据"), this);
-    m_linkState->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    ui::TextRoles::apply(m_linkState, ui::TextRole::Hint);
 
     m_iniLabel = new QLabel(this);
-    m_iniLabel->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    ui::TextRoles::apply(m_iniLabel, ui::TextRole::Hint);
     m_iniLabel->setWordWrap(true);
 
     m_driver = new QComboBox(this);
@@ -64,11 +66,11 @@ void DbcfgConnectionWidget::buildUi()
     m_passwordHint = new QLabel(tr("口令不在此显示，也不写入配置文件，仅使用环境变量 %1")
                                     .arg(QLatin1String(passwordEnvName())),
                                 this);
-    m_passwordHint->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    ui::TextRoles::apply(m_passwordHint, ui::TextRole::Hint);
     m_passwordHint->setWordWrap(true);
 
     QLabel *libraryHint = new QLabel(tr("按该驱动库加载，失败不改用其他库。"), this);
-    libraryHint->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    ui::TextRoles::apply(libraryHint, ui::TextRole::Hint);
     libraryHint->setWordWrap(true);
 
     QFormLayout *form = new QFormLayout();
@@ -86,7 +88,7 @@ void DbcfgConnectionWidget::buildUi()
     form->addRow(QString(), m_passwordHint);
 
     m_saveButton = new QPushButton(tr("保存配置"), this);
-    m_saveButton->setProperty("class", QStringLiteral("arpDbcfgPrimary"));
+    ui::CommandButton::applyRole(m_saveButton, ui::CommandRole::Primary);
     m_testButton = new QPushButton(tr("测试连接"), this);
 
     QHBoxLayout *actions = new QHBoxLayout();

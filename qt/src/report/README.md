@@ -63,6 +63,6 @@ This is **not** a full legacy 338-function pack.
 ## Library constraints
 
 - Target: `arp_report`
-- Links: `Qt5::Core`, `Qt5::Widgets` only
+- Links: `arp_ui`, `Qt5::Core`, `Qt5::Widgets`
 - Strings: 用户可见文案的 `tr()` 源串为中文，公式函数名仍为英文
-- QSS: `report_styles.qss` (studio-aligned)
+- 外观：零 QSS，用 `arp_ui` 的纸面调色板、`CommandButton` 角色、`StatusColors`、`TextRoles` 和 `Icons`

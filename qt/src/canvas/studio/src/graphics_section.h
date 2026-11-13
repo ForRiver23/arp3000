@@ -8,7 +8,7 @@ namespace canvas {
 
 /*
  * 配置导航的「图形组态」分区，四个页签和参考图一致：
- *   图形：画面树，按厂站分组（PICFILEINFO、SCENEFILEINFO），可新建、重命名、删除、复制画面；
+ *   图形：画面树，按厂站分组（PICFILEINFO、SCENEFILEINFO），右键新建、导入、导出接线图，重命名、删除、复制画面；
  *   信号：厂站 → 间隔 → 装置 → 遥测、遥信、遥控、遥调、遥脉、遥设，信号可以拖到画布上；
  *   设备：一次设备（CFGEQUIP），拖到画布上生成图元并带上设备关联；
  *   模板：图元库，按符号组分类（SYMBOLGRPINFO、SYMBOLFILEINFO，库里没有时用内置目录）。

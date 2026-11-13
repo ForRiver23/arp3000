@@ -1,15 +1,19 @@
 #include "arp/canvas/picture_page.h"
 
+#include "arp/canvas/chart_data_service.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/studio_context.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/tool_bar.h"
 #include "editor_scene.h"
 #include "editor_view.h"
+#include "panel_dialog.h"
 #include "picture_panels.h"
-#include "picture_repository.h"
+#include "arp/canvas/picture_repository.h"
 #include "store_point_catalog.h"
 
 #include <QAction>
@@ -17,13 +21,15 @@
 #include <QGridLayout>
 #include <QLineEdit>
 #include <QMenu>
-#include <QTabWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QUndoStack>
 
 namespace arp {
 namespace canvas {
+
+using arp::ui::IconKind;
+using arp::ui::Icons;
 
 namespace {
 
@@ -111,6 +117,9 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     connect(m_editor->undoStack(), &QUndoStack::cleanChanged, this,
             [this](bool clean) { emit modifiedChanged(!clean); });
     connect(m_scene, &EditorScene::selectionIdsChanged, this, &PicturePage::onSelectionChanged);
+    connect(m_scene, &EditorScene::elementDoubleClicked, this,
+            [this](const QString &id) { showElementProperties(id); });
+    connect(m_scene, &EditorScene::backgroundDoubleClicked, this, &PicturePage::showPictureProperties);
     connect(m_scene, &EditorScene::cursorMoved, this, &PicturePage::onCursorMoved);
     connect(m_view, &EditorView::nudgeRequested, this, &PicturePage::onNudge);
     connect(m_view, &EditorView::dropped, this,
@@ -128,24 +137,79 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     });
 }
 
+/* 场景作为子对象析构时逐个删图元，删到选中的图元会发选择变化；先断开，
+ * 免得回调到已经拆掉的弹出窗和点表目录。 */
 PicturePage::~PicturePage() {
-    delete m_properties;
+    disconnect(m_scene, nullptr, this, nullptr);
+    delete m_elementDialog;
+    delete m_layerDialog;
+    delete m_propsDialog;
+    delete m_previewDialog;
     delete m_catalog;
 }
 
+/* 画面页不占右侧属性栏，四块属性各放进一个弹出窗。 */
 void PicturePage::buildPanels() {
-    m_properties = new QTabWidget(nullptr);
-    m_properties->setObjectName(QStringLiteral("picture.properties"));
-    m_elementPanel = new ElementPanel(m_editor, m_scene, m_context, m_properties);
-    m_bindingPanel = new BindingPanel(m_editor, m_scene, &m_document, m_catalog, m_context, pageKey(), m_properties);
-    m_layerPanel = new LayerPanel(m_editor, m_scene, m_properties);
-    m_propsPanel = new PicturePropsPanel(m_editor, m_scene, m_properties);
-    m_previewPanel = new PreviewPanel(&m_document, m_scene, m_catalog, m_properties);
-    m_properties->addTab(m_elementPanel, trPage("属性"));
-    m_properties->addTab(m_bindingPanel, trPage("关联"));
-    m_properties->addTab(m_layerPanel, trPage("图层"));
-    m_properties->addTab(m_propsPanel, trPage("画面"));
-    m_properties->addTab(m_previewPanel, trPage("预览"));
+    m_elementPanel = new ElementPanel(m_editor, m_scene, m_catalog, m_context, nullptr);
+    m_elementDialog = new PanelDialog(m_elementPanel, 64, 40, this);
+    m_elementDialog->setObjectName(QStringLiteral("picture.elementDialog"));
+    setElementDialogTitle(QString());
+
+    m_propsPanel = new PicturePropsPanel(m_editor, m_scene, nullptr);
+    m_propsDialog = new PanelDialog(m_propsPanel, 48, 16, this);
+    m_propsDialog->setObjectName(QStringLiteral("picture.propsDialog"));
+    m_propsDialog->setWindowTitle(trPage("画面属性"));
+
+    m_layerPanel = new LayerPanel(m_editor, m_scene, nullptr);
+    m_layerDialog = new PanelDialog(m_layerPanel, 48, 24, this);
+    m_layerDialog->setObjectName(QStringLiteral("picture.layerDialog"));
+    m_layerDialog->setWindowTitle(trPage("图层"));
+
+    m_previewPanel = new PreviewPanel(&m_document, m_scene, m_catalog, nullptr);
+    m_previewDialog = new PanelDialog(m_previewPanel, 72, 28, this);
+    m_previewDialog->setObjectName(QStringLiteral("picture.previewDialog"));
+    m_previewDialog->setWindowTitle(trPage("运行预览"));
+}
+
+void PicturePage::setElementDialogTitle(const QString &caption) {
+    m_elementDialog->setWindowTitle(caption.isEmpty() ? trPage("图元属性")
+                                                      : trPage("图元属性 - %1").arg(caption));
+}
+
+void PicturePage::showPictureProperties() {
+    m_propsPanel->refresh();
+    m_propsDialog->present();
+}
+
+void PicturePage::showLayers() {
+    m_layerPanel->refresh();
+    m_layerDialog->present();
+}
+
+QString PicturePage::elementCaption(const QString &elementId) const {
+    const QList<CanvasElement> &elements = m_document.sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements.at(i).id == elementId) {
+            return elements.at(i).label.isEmpty() ? elementId : elements.at(i).label;
+        }
+    }
+    return QString();
+}
+
+QRectF PicturePage::elementRect(const QString &elementId) const {
+    return m_scene->elementRect(elementId);
+}
+
+bool PicturePage::showElementProperties(const QString &elementId) {
+    const QString caption = elementCaption(elementId);
+    if (caption.isEmpty()) {
+        return false;
+    }
+    m_scene->selectIds(QStringList() << elementId);
+    m_elementPanel->refresh();
+    setElementDialogTitle(caption);
+    m_elementDialog->present();
+    return true;
 }
 
 QAction *PicturePage::addArrange(QMenu *menu, QToolBar *bar, const QString &text, const std::function<void()> &run) {
@@ -159,10 +223,13 @@ QAction *PicturePage::addArrange(QMenu *menu, QToolBar *bar, const QString &text
 }
 
 void PicturePage::buildActions() {
-    m_arrangeBar = new QToolBar(trPage("排列"), this);
-    m_arrangeBar->setObjectName(QStringLiteral("toolbar.pictureArrange"));
-    m_viewBar = new QToolBar(trPage("画面视图"), this);
-    m_viewBar->setObjectName(QStringLiteral("toolbar.pictureView"));
+    m_arrangeBar =
+        new arp::ui::ToolBar(trPage("排列"), QStringLiteral("toolbar.pictureArrange"), this);
+    m_viewBar =
+        new arp::ui::ToolBar(trPage("画面视图"), QStringLiteral("toolbar.pictureView"), this);
+    // 页工具条由外框挂上时再显示，没挂上时不露在页面里。
+    m_arrangeBar->hide();
+    m_viewBar->hide();
     m_insertMenu = new QMenu(trPage("插入"), this);
     m_arrangeMenu = new QMenu(trPage("排列"), this);
     m_viewMenu = new QMenu(trPage("画面"), this);
@@ -190,20 +257,28 @@ void PicturePage::buildActions() {
     const struct {
         const char *text;
         AlignMode mode;
-    } aligns[] = {{"左对齐", AlignMode::Left},     {"右对齐", AlignMode::Right},
-                  {"上对齐", AlignMode::Top},      {"下对齐", AlignMode::Bottom},
-                  {"水平居中", AlignMode::HorizontalCenter}, {"垂直居中", AlignMode::VerticalCenter}};
+        IconKind icon;
+    } aligns[] = {{"左对齐", AlignMode::Left, IconKind::AlignLeft},
+                  {"右对齐", AlignMode::Right, IconKind::AlignRight},
+                  {"上对齐", AlignMode::Top, IconKind::AlignTop},
+                  {"下对齐", AlignMode::Bottom, IconKind::AlignBottom},
+                  {"水平居中", AlignMode::HorizontalCenter, IconKind::AlignHorizontalCenter},
+                  {"垂直居中", AlignMode::VerticalCenter, IconKind::AlignVerticalCenter}};
     for (size_t i = 0; i < sizeof(aligns) / sizeof(aligns[0]); ++i) {
         const AlignMode mode = aligns[i].mode;
-        addArrange(alignMenu, m_arrangeBar, trPage(aligns[i].text),
-                   [this, mode]() { m_editor->align(m_scene->selectedIds(), mode); });
+        QAction *action =
+            addArrange(alignMenu, m_arrangeBar, trPage(aligns[i].text),
+                       [this, mode]() { m_editor->align(m_scene->selectedIds(), mode); });
+        Icons::attach(action, aligns[i].icon);
     }
     m_arrangeBar->addSeparator();
     QMenu *spreadMenu = m_arrangeMenu->addMenu(trPage("分布与尺寸"));
-    addArrange(spreadMenu, m_arrangeBar, trPage("水平等距"),
-               [this]() { m_editor->distribute(m_scene->selectedIds(), true); });
-    addArrange(spreadMenu, m_arrangeBar, trPage("垂直等距"),
-               [this]() { m_editor->distribute(m_scene->selectedIds(), false); });
+    Icons::attach(addArrange(spreadMenu, m_arrangeBar, trPage("水平等距"),
+                             [this]() { m_editor->distribute(m_scene->selectedIds(), true); }),
+                  IconKind::DistributeHorizontal);
+    Icons::attach(addArrange(spreadMenu, m_arrangeBar, trPage("垂直等距"),
+                             [this]() { m_editor->distribute(m_scene->selectedIds(), false); }),
+                  IconKind::DistributeVertical);
     addArrange(spreadMenu, nullptr, trPage("等宽"), [this]() { m_editor->equalSize(m_scene->selectedIds(), true); });
     addArrange(spreadMenu, nullptr, trPage("等高"), [this]() { m_editor->equalSize(m_scene->selectedIds(), false); });
     QMenu *orderMenu = m_arrangeMenu->addMenu(trPage("层次"));
@@ -219,16 +294,25 @@ void PicturePage::buildActions() {
     }
     m_arrangeMenu->addSeparator();
     m_arrangeBar->addSeparator();
-    addArrange(m_arrangeMenu, m_arrangeBar, trPage("旋转 90°"), [this]() { m_editor->rotate90(m_scene->selectedIds()); });
-    addArrange(m_arrangeMenu, m_arrangeBar, trPage("水平翻转"),
-               [this]() { m_editor->flip(m_scene->selectedIds(), true); });
-    addArrange(m_arrangeMenu, m_arrangeBar, trPage("垂直翻转"),
-               [this]() { m_editor->flip(m_scene->selectedIds(), false); });
+    Icons::attach(addArrange(m_arrangeMenu, m_arrangeBar, trPage("旋转 90°"),
+                             [this]() { m_editor->rotate90(m_scene->selectedIds()); }),
+                  IconKind::Rotate);
+    Icons::attach(addArrange(m_arrangeMenu, m_arrangeBar, trPage("水平翻转"),
+                             [this]() { m_editor->flip(m_scene->selectedIds(), true); }),
+                  IconKind::FlipHorizontal);
+    Icons::attach(addArrange(m_arrangeMenu, m_arrangeBar, trPage("垂直翻转"),
+                             [this]() { m_editor->flip(m_scene->selectedIds(), false); }),
+                  IconKind::FlipVertical);
     m_arrangeMenu->addSeparator();
     addArrange(m_arrangeMenu, nullptr, trPage("组合"), [this]() { m_editor->group(m_scene->selectedIds()); });
     addArrange(m_arrangeMenu, nullptr, trPage("取消组合"), [this]() { m_editor->ungroup(m_scene->selectedIds()); });
     addArrange(m_arrangeMenu, nullptr, trPage("锁定"), [this]() { m_editor->setLocked(m_scene->selectedIds(), true); });
     addArrange(m_arrangeMenu, nullptr, trPage("解锁"), [this]() { m_editor->setLocked(m_scene->selectedIds(), false); });
+    m_arrangeMenu->addSeparator();
+    addArrange(m_arrangeMenu, nullptr, trPage("按间隔复制…"), [this]() {
+        SameModelCopyDialog dialog(m_editor, &m_document, m_catalog, this);
+        dialog.exec();
+    });
 
     QAction *zoomIn = m_viewMenu->addAction(trPage("放大"));
     zoomIn->setShortcut(QKeySequence::ZoomIn);
@@ -240,7 +324,10 @@ void PicturePage::buildActions() {
     m_snapAction = m_viewMenu->addAction(trPage("吸附"));
     m_rulerAction = m_viewMenu->addAction(trPage("标尺"));
     m_previewAction = m_viewMenu->addAction(trPage("运行预览"));
+    QAction *layers = m_viewMenu->addAction(trPage("图层…"));
+    layers->setObjectName(QStringLiteral("picture.layers"));
     QAction *props = m_viewMenu->addAction(trPage("画面属性…"));
+    props->setObjectName(QStringLiteral("picture.props"));
     m_gridAction->setCheckable(true);
     m_snapAction->setCheckable(true);
     m_rulerAction->setCheckable(true);
@@ -249,6 +336,14 @@ void PicturePage::buildActions() {
     m_snapAction->setChecked(m_scene->snapEnabled());
     m_rulerAction->setChecked(true);
     m_previewAction->setObjectName(QStringLiteral("picture.preview"));
+    Icons::attach(zoomIn, IconKind::ZoomIn);
+    Icons::attach(zoomOut, IconKind::ZoomOut);
+    Icons::attach(fit, IconKind::ZoomFit);
+    Icons::attach(actual, IconKind::ZoomActual);
+    Icons::attach(m_gridAction, IconKind::Grid);
+    Icons::attach(m_snapAction, IconKind::Snap);
+    Icons::attach(m_rulerAction, IconKind::Ruler);
+    Icons::attach(m_previewAction, IconKind::Preview);
     const QList<QAction *> viewActions = QList<QAction *>() << zoomIn << zoomOut << fit << actual << m_gridAction
                                                             << m_snapAction << m_rulerAction << m_previewAction;
     m_viewBar->addActions(viewActions);
@@ -274,14 +369,18 @@ void PicturePage::buildActions() {
         m_vRuler->setVisible(on);
     });
     connect(m_previewAction, &QAction::toggled, this, [this](bool on) {
-        m_bindingPanel->flush();
         m_previewPanel->setActive(on);
         if (on) {
-            m_properties->setCurrentWidget(m_previewPanel);
+            m_previewDialog->present();
+        } else {
+            m_previewDialog->hide();
         }
         setEditable(isEditable());
     });
-    connect(props, &QAction::triggered, this, [this]() { m_properties->setCurrentWidget(m_propsPanel); });
+    // 关掉预览点表窗就是退出运行预览。
+    connect(m_previewDialog, &QDialog::rejected, this, [this]() { m_previewAction->setChecked(false); });
+    connect(layers, &QAction::triggered, this, &PicturePage::showLayers);
+    connect(props, &QAction::triggered, this, &PicturePage::showPictureProperties);
 }
 
 bool PicturePage::isLoaded() const {
@@ -338,7 +437,6 @@ bool PicturePage::isModified() const {
 }
 
 bool PicturePage::save(QString *error) {
-    m_bindingPanel->flush();
     if (!m_repository->save(&m_document, error)) {
         return false;
     }
@@ -366,10 +464,6 @@ QMenu *PicturePage::pageMenu(arp::studio::PageMenu which) {
         return m_viewMenu;
     }
     return nullptr;
-}
-
-QWidget *PicturePage::propertyWidget() {
-    return m_properties;
 }
 
 bool PicturePage::supportsEdit(arp::studio::EditAction action) const {
@@ -542,9 +636,42 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
                           element);
         return false;
     }
+    if (kind == PointTableKind::RtAnalog) {
+        bindChartToAnalog(element);
+    }
     m_context->report(arp::studio::MessageLevel::Info, moduleName(),
                       trPage("图元 %1 关联到 %2").arg(element, binding.signalName), pageKey(), element);
     return true;
+}
+
+/* 遥测拖到曲线图元上：曲线的实时数据跟着这个遥测，历史曲线和统计图取它的第一条日存储。 */
+void PicturePage::bindChartToAnalog(const QString &elementId) {
+    const PointBinding *found = m_document.sceneData().bindingForElement(elementId);
+    if (found == nullptr || found->tableKind != PointTableKind::RtAnalog) {
+        return;
+    }
+    const PointBinding binding = *found;
+    const StorePointCatalog *catalog = m_catalog;
+    m_editor->edit(trPage("关联曲线"), [elementId, binding, catalog](CanvasSceneData &d) -> int {
+        for (int i = 0; i < d.elements().size(); ++i) {
+            CanvasElement &e = d.elements()[i];
+            if (e.id != elementId || e.chart.kind == ChartElementKind::None) {
+                continue;
+            }
+            if (!ChartDataService(catalog).bindRealtimeFromAnalog(&e, binding)) {
+                return 0;
+            }
+            if (e.chart.kind == ChartElementKind::HistoryCurve ||
+                e.chart.kind == ChartElementKind::StatisticChart) {
+                const QList<HtDayStoreDataRow> days = catalog->dayStoreForLink(e.chart.linkId);
+                if (!days.isEmpty()) {
+                    e.chart.dayStoreId = days.first().ID;
+                }
+            }
+            return 1;
+        }
+        return 0;
+    });
 }
 
 int PicturePage::findElements(const QString &text) {
@@ -607,7 +734,6 @@ void PicturePage::focusObject(const QString &objectKey) {
 
 void PicturePage::runCheck(arp::studio::StudioContext *context) {
     Q_UNUSED(context);
-    m_bindingPanel->flush();
     checkAssociations(true);
 }
 
@@ -616,7 +742,6 @@ void PicturePage::setEditable(bool editable) {
     const bool live = editable && !m_previewPanel->isActive();
     m_scene->setEditable(live);
     m_elementPanel->setEditable(live);
-    m_bindingPanel->setEditable(live);
     m_layerPanel->setEditable(live);
     m_propsPanel->setEditable(live);
     for (int i = 0; i < m_editActions.size(); ++i) {
@@ -640,7 +765,6 @@ QString PicturePage::statusHint() const {
 }
 
 void PicturePage::onEditorChanged() {
-    m_bindingPanel->rebase();
     m_editor->setGridStep(m_document.sceneData().props().gridStep);
     m_scene->setGridVisible(m_document.sceneData().props().gridVisible);
     m_scene->setSnapEnabled(m_document.sceneData().props().snapToGrid);
@@ -650,16 +774,17 @@ void PicturePage::onEditorChanged() {
         m_scene->rebuild();
     }
     m_elementPanel->refresh();
-    m_bindingPanel->refresh();
     m_layerPanel->refresh();
     m_propsPanel->refresh();
     emit editStateChanged();
     emit statusHintChanged();
 }
 
+/* 属性窗开着时跟着选中的图元走。 */
 void PicturePage::onSelectionChanged() {
     m_elementPanel->refresh();
-    m_bindingPanel->refresh();
+    const QStringList ids = m_scene->selectedIds();
+    setElementDialogTitle(ids.size() == 1 ? elementCaption(ids.first()) : QString());
     emit editStateChanged();
     emit statusHintChanged();
 }

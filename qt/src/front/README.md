@@ -26,7 +26,9 @@
 | `iec103_port_channel.h` | IEC 103 串口端口：先复位链路，再总召唤一次，之后每周期召唤一级数据；遥信（类型 1、2）和遥测（类型 9）按 FUN*256+INF 找点。 |
 | `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；断面变化以 COT 3 上送，总召唤回全部点，遥控写入实时库命令队列。 |
 | `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。 |
-| `front_runtime.h` | 装配：附着实时库，读配置，为每个支持的端口建通道并启动。 |
+| `frame_note.h` | 报文监视的切帧和归类：IEC 104、Modbus TCP、IEC 103 按帧头和长度切帧，Modbus RTU 整段一帧；每帧给出类别（遥测、遥信、变位、SOE、命令、自检……）和一行规约助记符解析。 |
+| `front_monitor.h` | 报文监视的前置一侧：各端口通道收发的报文封成 `proto_debug::DebugRecord`，经监视通道推给报文监视页。没有订阅方时什么也不做。 |
+| `front_runtime.h` | 装配：附着实时库，读配置，为每个支持的端口建通道并启动；各通道的收发接到报文监视通道。 |
 | `front_log.h` | 日志：一行一条，带毫秒时间，UTF-8。信息写 stdout，错误写 stderr。 |
 | `src/front_main.cpp` | 产品程序 `arp_front` 的入口。 |
 
@@ -51,14 +53,33 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 
 `STATUS` 为 0 表示品质有效。IEC 104 的品质取 SIQ 的 BL、SB、NT、IV 位，或 QDS 的 OV、BL、SB、NT、IV 位。
 
+## 报文监视
+
+`arp_front` 启动时在本地套接字 `proto_debug::monitorChannelName(实例名)`（即 `arp_monitor_<实例名>`）上监听，
+客户端「调试工具 → 报文监视」按 `--instance` 给的同一实例名订阅。会话驱动每写出一帧、每收到一段字节都发
+`trafficObserved`，端口通道原样转出，`FrontMonitor` 切帧、归类后推送。一条记录带：
+
+| 字段 | 取值 |
+| --- | --- |
+| 端口 | CFGCOMMPORT.PORTID；另带 PORTLOGICID、NODEALIAID、PORTPROTOCOLID，A 侧的板内端口号取 PORTINSECTID，B 侧取 SLAVEPORTINSECTID |
+| 端口绑定（boundNet） | 报文走的网侧：1 为 A 网，2 为 B 网，与 BOUNDNET 的取值一致 |
+| A网通道、B网通道（card1Status、card2Status） | 本端口 A、B 两侧传输的通断：1 连上，0 断开，没有这一侧为未上报 |
+| A/B网（bDoubleNet） | 端口装置的双网配置（DualNetBinding.bDoubleNet） |
+| 端口打开（ifOpened） | CFGCOMMPORT.IFOPENED |
+| 主备标志（abFlag） | 前置不知道，未上报 |
+
+监视通道打不开只写日志，前置照常运行。订阅方读得慢、积压超过 4 MB 时这一路暂时丢记录，不拖慢规约收发。
+调度转发（`iec104_forward_channel.h`）不走 `SessionDriver`，它的收发还没有接进报文监视。
+
 ## 目标清单
 
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
-| `arp_front_io` | 库 | | 传输、驱动、端口通道、写实时库。链 `arp_protocol`、`arp_rtdb`、Qt5 Core、Network、SerialPort。 |
+| `arp_front_io` | 库 | | 传输、驱动、端口通道、写实时库、报文监视推送。链 `arp_protocol`、`arp_rtdb`、`arp_proto_debug`、Qt5 Core、Network、SerialPort。 |
 | `arp_front` | 产品程序 | | 前置进程。`--instance` 必填，`--config` 缺省 `conf/front.ini`，`--run-for-ms` 缺省 0（一直运行），`--help`、`--version`。 |
 | `arp_front_loopback_check` | 自检 | `front_loopback` | 回环自检：IEC 104 STARTDT、总召唤、遥信遥测核对；Modbus TCP 读寄存器。 |
-| `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达。总超时 60 秒。 |
+| `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来。总超时 60 秒。 |
+| `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |

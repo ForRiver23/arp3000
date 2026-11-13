@@ -14,6 +14,9 @@ class QResizeEvent;
 class QShowEvent;
 
 namespace arp {
+namespace canvas {
+struct RuntimeCatalog;
+}
 namespace client {
 
 /* 运行态主接线图：复用 WiringCanvasView / WiringScene，只读展示，不含编辑侧栏。 */
@@ -32,6 +35,10 @@ public:
     void setFlashPhase(bool on);
     /* 实时库连接状态：断开时在画面顶部显示「实时数据中断」。 */
     void setConnected(bool connected);
+    /* 运行目录里的遥信、遥测描述，鼠标停在图元上时显示。 */
+    void setPointNames(const arp::canvas::RuntimeCatalog &catalog);
+    /* 图元的悬停提示，自检用。 */
+    QString toolTipOf(const QString &elementId) const;
     bool offlineNoticeVisible() const;
 
 protected:

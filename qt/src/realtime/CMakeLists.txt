@@ -22,10 +22,6 @@ add_library(arp_realtime STATIC
     realtime_table_model.cpp
     binding_model.h
     binding_model.cpp
-    command_trace_model.h
-    command_trace_model.cpp
-    realtime_style.h
-    realtime_style.cpp
     realtime_page.h
     realtime_page.cpp
     realtime_self_check.h

@@ -29,10 +29,18 @@
 - **零 QSS**：
   - 全部模块改用 Fusion、共享 QPalette、统一字号和间距，去掉各模块自己的 `.qss` 和 `setStyleSheet`。
   - 公共样式和公共控件放在 `qt/src/ui`（库 `arp_ui`）。
-- **深色监控风**：
-  - 运行和组态共用同一套深色 QPalette，画布都是黑底。
+- **纸面配色**（原定深色监控风，2026-11-10 用户改为白底黑字）：
+  - 运行和组态共用同一套纸面 QPalette（`arp_ui::Palette::applyPaper`），画布都是黑底。
+- **统一组件、统一方法**（2026-11-13 用户要求）：
+  - 颜色、字体、图标、工具条、状态提示、按钮角色、标题与说明文字只从 `arp_ui` 取，各模块不再各写一套样式（清单见 `qt/src/ui/README.md`「统一方法」）。
+  - 工具条按钮只显示图标，悬停显示文字和快捷键；图标由 `arp_ui::Icons` 用 QPainter 现画，不用 `QStyle` 标准图标。
   - 正常、告警、检修、越限、通讯中断等状态色在 `arp_ui` 统一定义。
   - 告警色只在未复归时使用。
+- **屏幕与缩放**（2026-11-13 用户要求核对 1k/2k）：
+  - 目标屏幕 1920x1080 和 2560x1440，系统缩放 100%、125%、150% 都要放得下：文字不截短、工具条不溢出、窗口不超出屏幕。
+  - 界面程序在建 `QApplication` 前调 `arp_ui::Metrics::prepareHighDpi()`，按系统缩放原样缩放（不取整：150% 不按 200% 画）。
+  - 尺寸按字体量（`fontMetrics`、`Metrics`），不给文字控件写死像素宽度。
+  - 由 ctest `client_layout_*`、`studio_layout_*` 守住（`--layout-check`，`arp_ui::LayoutAudit`）。
 - **分工**：外框、版面、配色、图元画法由 Opus 设计实现。各模块的页面仍归原分道，按 Opus 定义的页面接口挂入。
 
 ## 历史存储决定（2026-11-10 用户确认）
@@ -60,7 +68,7 @@
 - ✅ **L3-3 历史存储进程 `arp_hisstore`**（对应 NS3000 的 `hisdatatodbserver`）：附着实时库，按 `HTDAYSTORE` 登记（`SIGTYPE` 1 遥测、3 遥脉，`STOREPERIOD` 周期）采样，按日统计写 `HTDAYSTORE_DATA`（主键 `LINKID`+`YMD`，最大/最小及其时间、平均、累计、峰谷、整点值、曲线），与报表读历史用同一套曲线编码。
 - L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
 - ✅ L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
-- L4-2 界面框架：`arp_ui`（深色 QPalette、字号间距、状态色、公共表格/工具条/对话框）+ `arp_client` 运行框架（底部任务栏、主接线图窗口、告警窗）；组态工具 `arp_studio` 统一框架见 docs/ui/studio-frame.md，各分道的页面去 QSS 后挂入。
+- L4-2 界面框架：`arp_ui`（纸面 QPalette、字号间距、状态色、图标、公共表格/工具条/对话框）+ `arp_client` 运行框架（底部任务栏、主接线图窗口、告警窗）；组态工具 `arp_studio` 统一框架见 docs/ui/studio-frame.md，各分道的页面去 QSS 后挂入。
 - L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
 - L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
 

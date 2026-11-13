@@ -9,8 +9,10 @@
 
 #include <QCoreApplication>
 #include <QFont>
+#include <QFontMetricsF>
 #include <QGraphicsRectItem>
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsView>
 #include <QHash>
 #include <QPainter>
 #include <QPen>
@@ -129,20 +131,16 @@ public:
         : m_element(element), m_shape(shapeKindOf(element)) {
         setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
         setPos(element.x, element.y);
+        // 图元改了就整个重建，字的范围在这里量一次（boundingRect 调用极频繁）。
+        m_textBounds = measureText();
     }
 
     QString elementId() const { return m_element.id; }
 
+    /* 图元占的范围：存的外框；文字比外框大时连字一起算，选中框、控制点、鼠标命中都按它，
+     * 看得见的字都点得中，拖动时也不会把出框的字留在原处。 */
     QRectF body() const {
-        if (usesPoints(m_shape)) {
-            QRectF box;
-            const QVector<QPointF> points = shapePoints(m_element, m_shape);
-            for (int i = 0; i < points.size(); ++i) {
-                box = box.united(QRectF(points.at(i), QSizeF(0.001, 0.001)));
-            }
-            return box;
-        }
-        return QRectF(QPointF(0.0, 0.0), shapeSize(m_element, m_shape));
+        return m_textBounds.isEmpty() ? frame() : frame().united(m_textBounds);
     }
 
     QRectF boundingRect() const override {
@@ -159,7 +157,7 @@ public:
         pen.setCosmetic(style.lineWidth <= 1.0);
         painter->setPen(pen);
         painter->setBrush(style.filled && style.fillColor.isValid() ? QBrush(style.fillColor) : QBrush());
-        const QRectF r = body();
+        const QRectF r = frame();
         if (m_shape == QLatin1String("rect")) {
             painter->drawRect(r);
         } else if (m_shape == QLatin1String("roundrect")) {
@@ -185,19 +183,21 @@ public:
             painter->setBrush(style.filled && style.fillColor.isValid() ? QBrush(style.fillColor)
                                                                         : QBrush(QColor(48, 48, 48)));
             painter->drawRoundedRect(r, 4.0, 4.0);
-            paintText(painter, r, m_element.label, Qt::AlignCenter, ink);
         } else if (m_shape == QLatin1String("analog")) {
             painter->drawRect(r);
-            const QString format = style.valueFormat.isEmpty() ? QStringLiteral("##.##") : style.valueFormat;
-            paintText(painter, r.adjusted(4.0, 0.0, -4.0, 0.0), format, Qt::AlignRight | Qt::AlignVCenter, ink);
         }
-        if (m_shape == QLatin1String("text")) {
-            paintText(painter, r, m_element.label, style.textAlign, ink);
+        QRectF textRect;
+        int align = 0;
+        const QString text = textLayout(&textRect, &align);
+        if (!text.isEmpty()) {
+            painter->setFont(textFont());
+            painter->setPen(ink);
+            painter->drawText(textRect, align, text);
         }
         if (isSelected()) {
             painter->setPen(QPen(arp::ui::Palette::highlight().lighter(150), 1.0, Qt::DashLine));
             painter->setBrush(Qt::NoBrush);
-            painter->drawRect(r.adjusted(-3.0, -3.0, 3.0, 3.0));
+            painter->drawRect(body().adjusted(-3.0, -3.0, 3.0, 3.0));
         }
     }
 
@@ -213,20 +213,66 @@ protected:
     }
 
 private:
-    void paintText(QPainter *painter, const QRectF &rect, const QString &text, int align, const QColor &ink) {
+    /* 存的外框（直线类取顶点范围）。 */
+    QRectF frame() const {
+        if (usesPoints(m_shape)) {
+            QRectF box;
+            const QVector<QPointF> points = shapePoints(m_element, m_shape);
+            for (int i = 0; i < points.size(); ++i) {
+                box = box.united(QRectF(points.at(i), QSizeF(0.001, 0.001)));
+            }
+            return box;
+        }
+        return QRectF(QPointF(0.0, 0.0), shapeSize(m_element, m_shape));
+    }
+
+    /* 字号按场景单位给（磅数按 96 DPI 折成像素），量出来的范围和画出来的一致，不随屏幕 DPI 变。 */
+    QFont textFont() const {
         const ShapeStyle &style = m_element.style;
         QFont font(style.fontFamily.isEmpty() ? arp::ui::Metrics::fontFamily() : style.fontFamily);
-        font.setPointSizeF(style.fontPointSize > 0 ? style.fontPointSize : 12);
+        const int points = style.fontPointSize > 0 ? style.fontPointSize : 12;
+        font.setPixelSize(qMax(1, qRound(points * 96.0 / 72.0)));
         font.setBold(style.bold);
         font.setItalic(style.italic);
         font.setUnderline(style.underline);
-        painter->setFont(font);
-        painter->setPen(ink);
-        painter->drawText(rect, align, text);
+        return font;
+    }
+
+    /* 要画的字、画在哪个框里、怎么对齐；不画字的图形返回空串。 */
+    QString textLayout(QRectF *rect, int *align) const {
+        const QRectF r = frame();
+        if (m_shape == QLatin1String("text")) {
+            *rect = r;
+            *align = m_element.style.textAlign;
+            return m_element.label;
+        }
+        if (m_shape == QLatin1String("button")) {
+            *rect = r;
+            *align = Qt::AlignCenter;
+            return m_element.label;
+        }
+        if (m_shape == QLatin1String("analog")) {
+            *rect = r.adjusted(4.0, 0.0, -4.0, 0.0);
+            *align = Qt::AlignRight | Qt::AlignVCenter;
+            return m_element.style.valueFormat.isEmpty() ? QStringLiteral("##.##")
+                                                         : m_element.style.valueFormat;
+        }
+        return QString();
+    }
+
+    QRectF measureText() const {
+        QRectF rect;
+        int align = 0;
+        const QString text = textLayout(&rect, &align);
+        if (text.isEmpty()) {
+            return QRectF();
+        }
+        return QFontMetricsF(textFont()).boundingRect(rect, align, text);
     }
 
     CanvasElement m_element;
     QString m_shape;
+    QRectF m_textBounds;
 };
 
 /* 缩放控制点：八个，大小不随缩放变化。 */
@@ -278,6 +324,12 @@ EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject 
     setDocument(document);
     setDarkCanvas(true);
     connect(this, &QGraphicsScene::selectionChanged, this, &EditorScene::onSelectionChanged);
+    // 拖动中图元每动一步都会改数据；控制点不是图元的子项，要跟着挪，否则留在原处像拖影。
+    connect(this, &WiringScene::sceneMutated, this, [this]() {
+        if (m_dragging) {
+            placeHandles();
+        }
+    });
     decorate();
 }
 
@@ -490,16 +542,26 @@ void EditorScene::updateHandles() {
     if (element == nullptr || !arp::canvas::isEditable(m_document->sceneData(), *element)) {
         return;
     }
+    for (int i = 0; i < 8; ++i) {
+        ResizeHandle *handle = new ResizeHandle(this, i);
+        addItem(handle);
+        m_handles.append(handle);
+    }
+    placeHandles();
+}
+
+void EditorScene::placeHandles() {
+    const QStringList ids = selectedIds();
+    if (m_handles.size() != 8 || ids.size() != 1) {
+        return;
+    }
     const QRectF r = elementRect(ids.first());
     const QPointF points[] = {r.topLeft(),     QPointF(r.center().x(), r.top()), r.topRight(),
                               QPointF(r.right(), r.center().y()), r.bottomRight(),
                               QPointF(r.center().x(), r.bottom()), r.bottomLeft(),
                               QPointF(r.left(), r.center().y())};
     for (int i = 0; i < 8; ++i) {
-        ResizeHandle *handle = new ResizeHandle(this, i);
-        handle->setPos(points[i]);
-        addItem(handle);
-        m_handles.append(handle);
+        m_handles.at(i)->setPos(points[i]);
     }
 }
 
@@ -609,7 +671,10 @@ void EditorScene::endResize() {
 }
 
 void EditorScene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
-    QGraphicsItem *hit = itemAt(event->scenePos(), QTransform());
+    // 控制点不随缩放变大变小，命中要按视图的变换算；用单位变换时放大后控制点周围一大圈都算点中。
+    const QGraphicsView *view =
+        event->widget() == nullptr ? nullptr : qobject_cast<QGraphicsView *>(event->widget()->parentWidget());
+    QGraphicsItem *hit = itemAt(event->scenePos(), view == nullptr ? QTransform() : view->transform());
     if (dynamic_cast<ResizeHandle *>(hit) != nullptr) {
         QGraphicsScene::mousePressEvent(event);
         return;
@@ -625,6 +690,33 @@ void EditorScene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
     if (m_editable && m_document->sceneData().wires().size() != wires) {
         m_editor->commitLiveEdit(trScene("连线"), m_before);
     }
+}
+
+QString EditorScene::elementIdAt(const QPointF &scenePos) const {
+    const QList<QGraphicsItem *> hits = items(scenePos);
+    for (int i = 0; i < hits.size(); ++i) {
+        if (NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(hits.at(i))) {
+            return node->elementId();
+        }
+        if (ShapeItem *shape = dynamic_cast<ShapeItem *>(hits.at(i))) {
+            return shape->elementId();
+        }
+    }
+    return QString();
+}
+
+void EditorScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
+    const QString id =
+        event->button() == Qt::LeftButton ? elementIdAt(event->scenePos()) : QString();
+    if (id.isEmpty()) {
+        WiringScene::mouseDoubleClickEvent(event);
+        if (event->button() == Qt::LeftButton) {
+            emit backgroundDoubleClicked();
+        }
+        return;
+    }
+    selectIds(QStringList() << id);
+    emit elementDoubleClicked(id);
 }
 
 void EditorScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {

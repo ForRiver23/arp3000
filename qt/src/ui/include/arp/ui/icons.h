@@ -1,0 +1,105 @@
+#ifndef ARP_UI_ICONS_H
+#define ARP_UI_ICONS_H
+
+#include <QIcon>
+#include <QList>
+#include <QString>
+
+class QAction;
+
+namespace arp {
+namespace ui {
+
+/* 界面图标。图片是 src/ui/icons/<边长>/<名字>.png，每种图标各边长一张（见 Icons::sides()），
+ * 按纸面配色画好；禁用态由 Qt 按样式自动变灰（见 README「图标」）。 */
+enum class IconKind {
+    New,
+    Open,
+    Save,
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    Check,
+    AlignLeft,
+    AlignRight,
+    AlignTop,
+    AlignBottom,
+    AlignHorizontalCenter,
+    AlignVerticalCenter,
+    DistributeHorizontal,
+    DistributeVertical,
+    Rotate,
+    FlipHorizontal,
+    FlipVertical,
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    ZoomActual,
+    Grid,
+    Snap,
+    Ruler,
+    Preview,
+    AddRow,
+    CopyRow,
+    RemoveRow,
+    RecordDetail,
+    Export,
+    Import,
+    Reload,
+    AcknowledgeAll,
+    Pause,
+    Print,
+    History,
+    Settings,
+    Hide,
+    Sort,
+    Table,
+    Diagram,
+    Alarm,
+    Monitor,
+    Studio,
+    Apps,
+    User,
+    Power,
+};
+
+/* 产品程序的启动图标：可执行文件（Windows 资源 IDI_ICON1）、窗口和任务栏都用它。
+ * 图片是 src/ui/icons/apps/<边长>/<名字>.png（见 Icons::appSides()）；icons/apps/<名字>.ico 由
+ * arp_ui_icon_check --export-ico 从这些 PNG 生成。 */
+enum class AppIcon {
+    Client,
+    Studio,
+    Launcher,
+    DbConfig,
+};
+
+class Icons {
+public:
+    static QIcon icon(IconKind kind);
+    static QList<IconKind> all();
+    static QIcon appIcon(AppIcon kind);
+    static QList<AppIcon> allApps();
+    /* 提供图片的边长（像素），从小到大。 */
+    static QList<int> sides();
+    static QList<int> appSides();
+    /* 图片文件名（不带目录和扩展名）。 */
+    static QString fileName(IconKind kind);
+    static QString fileName(AppIcon kind);
+    /* 某个边长那张图片的资源路径（:/arp/ui/icons/...），可直接给 QImage、QPixmap 读。 */
+    static QString resource(IconKind kind, int side);
+    static QString resource(AppIcon kind, int side);
+
+    /* 工具条按钮只显示图标，鼠标悬停显示文字：给动作配图标，并把悬停提示设成
+     * 「文字（去掉助记符和省略号）+ 快捷键」。动作已有自定的提示时保留提示，只补快捷键。
+     * 文字会在运行中变的动作（如撤销、重做）只配图标，提示交给 Qt 跟随文字。 */
+    static void attach(QAction *action, IconKind kind);
+    static QString plainText(const QString &actionText);
+};
+
+} // namespace ui
+} // namespace arp
+
+#endif

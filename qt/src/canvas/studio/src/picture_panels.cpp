@@ -1,8 +1,6 @@
 #include "picture_panels.h"
 
 #include "arp/canvas/canvas_document.h"
-#include "arp/canvas/chart_bind_panel.h"
-#include "arp/canvas/point_bind_panel.h"
 #include "arp/canvas/same_model_copy_panel.h"
 #include "arp/canvas/same_model_copy_service.h"
 #include "arp/canvas/scene_edit.h"
@@ -14,7 +12,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/widgets.h"
 #include "editor_scene.h"
-#include "picture_repository.h"
+#include "arp/canvas/picture_repository.h"
 #include "store_point_catalog.h"
 
 #include <QCheckBox>
@@ -94,16 +92,74 @@ QWidget *scrolled(QWidget *body, QWidget *parent) {
 
 }  // namespace
 
-ElementPanel::ElementPanel(SceneEditor *editor, EditorScene *scene, arp::studio::StudioContext *context,
-                           QWidget *parent)
+ElementPanel::ElementPanel(SceneEditor *editor, EditorScene *scene, StorePointCatalog *catalog,
+                           arp::studio::StudioContext *context, QWidget *parent)
     : QWidget(parent),
       m_editor(editor),
       m_scene(scene),
+      m_catalog(catalog),
       m_context(context),
       m_updating(false),
-      m_editable(false) {
+      m_editable(false),
+      m_binding(nullptr),
+      m_clearBinding(nullptr) {
     build();
     refresh();
+}
+
+/* 关联只在这里看和清除：改关联是从左侧「信号」页签把点拖到图元上。 */
+QWidget *ElementPanel::buildBindingGroup(QWidget *parent) {
+    QGroupBox *group = new QGroupBox(trPanel("关联"), parent);
+    m_binding = new QLabel(group);
+    m_binding->setObjectName(QStringLiteral("element.binding"));
+    m_binding->setWordWrap(true);
+    m_binding->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_clearBinding = new QPushButton(trPanel("清除关联"), group);
+    m_clearBinding->setObjectName(QStringLiteral("element.clearBinding"));
+    QHBoxLayout *buttons = new QHBoxLayout;
+    buttons->addWidget(m_clearBinding);
+    buttons->addStretch(1);
+    QVBoxLayout *layout = new QVBoxLayout(group);
+    layout->addWidget(m_binding);
+    layout->addLayout(buttons);
+    layout->addWidget(new arp::ui::WrapLabel(
+        trPanel("要关联或改关联，从左侧「信号」页签把点拖到这个图元上。"), group));
+    connect(m_clearBinding, &QPushButton::clicked, this, [this]() {
+        const QString id = selectedId();
+        if (m_editable && !id.isEmpty()) {
+            m_editor->clearBinding(id);
+        }
+    });
+    return group;
+}
+
+void ElementPanel::describeBinding(const QString &elementId) {
+    const PointBinding *binding = m_scene->document()->sceneData().bindingForElement(elementId);
+    if (binding == nullptr || binding->signalId <= 0) {
+        m_binding->setText(trPanel("还没有关联。"));
+        m_clearBinding->setVisible(false);
+        return;
+    }
+    m_clearBinding->setVisible(true);
+    QString detail = trPanel("%1 %2：%3")
+                         .arg(pointTableTitle(binding->tableKind))
+                         .arg(binding->signalId)
+                         .arg(m_catalog->signalName(binding->tableKind, binding->signalId));
+    if (binding->tableKind == PointTableKind::RtDigital) {
+        const DigitalPointInfo info = m_catalog->runtimeCatalog().digital.value(binding->signalId);
+        detail += trPanel("\n点类型 %1；合位点 %2，分位点 %3（在装置页的遥信表里修改）")
+                      .arg(info.pointType)
+                      .arg(info.closedPointId)
+                      .arg(info.openPointId);
+    } else if (binding->tableKind == PointTableKind::RtAnalog) {
+        const AnalogLimits limits = m_catalog->runtimeCatalog().analog.value(binding->signalId);
+        detail += trPanel("\n上限 %1，下限 %2")
+                      .arg(limits.hasTop ? QString::number(limits.top) : trPanel("无"))
+                      .arg(limits.hasBottom ? QString::number(limits.bottom) : trPanel("无"));
+    } else if (binding->tableKind == PointTableKind::RtControl) {
+        detail += trPanel("\n控制点 %1").arg(binding->pointId);
+    }
+    m_binding->setText(detail);
 }
 
 void ElementPanel::build() {
@@ -200,6 +256,7 @@ void ElementPanel::build() {
     styleForm->addRow(trPanel("图片"), image);
 
     formRoot->addWidget(basic);
+    formRoot->addWidget(buildBindingGroup(m_form));
     formRoot->addWidget(style);
     formRoot->addStretch(1);
 
@@ -349,8 +406,10 @@ void ElementPanel::refresh() {
     const QStringList ids = m_scene->selectedIds();
     m_updating = true;
     if (ids.size() != 1) {
-        m_summary->setText(ids.isEmpty() ? trPanel("在画布上选中一个图元，这里显示它的属性。")
-                                         : trPanel("选中了 %1 个图元。对齐、分布、组合在「排列」菜单里。").arg(ids.size()));
+        m_summary->setText(
+            ids.isEmpty()
+                ? trPanel("在画布上双击一个图元，这里显示它的属性。")
+                : trPanel("选中了 %1 个图元。对齐、分布、组合在「排列」菜单里。").arg(ids.size()));
         m_form->setVisible(false);
         m_updating = false;
         return;
@@ -408,125 +467,8 @@ void ElementPanel::refresh() {
     }
     m_target->setCurrentIndex(qMax(0, m_target->findData(element->style.targetPicId)));
     m_image->setText(element->style.imagePath);
+    describeBinding(element->id);
     m_updating = false;
-}
-
-BindingPanel::BindingPanel(SceneEditor *editor, EditorScene *scene, CanvasDocument *document,
-                           StorePointCatalog *catalog, arp::studio::StudioContext *context, const QString &pageKey,
-                           QWidget *parent)
-    : QWidget(parent),
-      m_editor(editor),
-      m_scene(scene),
-      m_document(document),
-      m_catalog(catalog),
-      m_context(context),
-      m_pageKey(pageKey),
-      m_index(-1),
-      m_current(new QLabel(this)),
-      m_clear(new QPushButton(trPanel("清除关联"), this)),
-      m_copy(new QPushButton(trPanel("按间隔复制…"), this)),
-      m_points(new PointBindPanel(this)),
-      m_chart(new ChartBindPanel(this)) {
-    const int gap = arp::ui::Metrics::gap();
-    rebase();
-    m_current->setWordWrap(true);
-    m_current->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_points->setDocument(document);
-    m_points->setScene(scene);
-    m_points->setPointTables(catalog->analogRows(), catalog->digitalRows(), catalog->controlRows(),
-                             catalog->powerRows(), catalog->setRows());
-    m_chart->setContext(document, scene, catalog);
-    QHBoxLayout *buttons = new QHBoxLayout;
-    buttons->addWidget(m_clear);
-    buttons->addWidget(m_copy);
-    buttons->addStretch(1);
-    QWidget *body = new QWidget(this);
-    QVBoxLayout *bodyLayout = new QVBoxLayout(body);
-    bodyLayout->setContentsMargins(0, 0, 0, 0);
-    bodyLayout->setSpacing(gap * 2);
-    bodyLayout->addWidget(m_current);
-    bodyLayout->addLayout(buttons);
-    bodyLayout->addWidget(m_points, 1);
-    bodyLayout->addWidget(m_chart);
-    QVBoxLayout *root = new QVBoxLayout(this);
-    root->setContentsMargins(gap, gap, gap, gap);
-    root->addWidget(scrolled(body, this), 1);
-
-    connect(m_points, &PointBindPanel::bindingApplied, this, [this](const QString &) { flush(); });
-    connect(m_clear, &QPushButton::clicked, this, [this]() {
-        if (!m_elementId.isEmpty()) {
-            m_editor->clearBinding(m_elementId);
-        }
-    });
-    connect(m_copy, &QPushButton::clicked, this, [this]() {
-        flush();
-        SameModelCopyDialog dialog(m_editor, m_document, m_catalog, this);
-        dialog.exec();
-    });
-    refresh();
-}
-
-void BindingPanel::rebase() {
-    m_before = m_document->sceneData();
-    m_index = m_editor->undoStack()->index();
-}
-
-void BindingPanel::flush() {
-    if (m_editor->undoStack()->index() == m_index) {
-        m_editor->commitLiveEdit(trPanel("关联"), m_before);
-    }
-    rebase();
-}
-
-void BindingPanel::setEditable(bool editable) {
-    m_points->setEnabled(editable);
-    m_chart->setEnabled(editable);
-    m_clear->setEnabled(editable);
-    m_copy->setEnabled(editable);
-}
-
-void BindingPanel::refresh() {
-    flush();
-    const QStringList ids = m_scene->selectedIds();
-    m_elementId = ids.size() == 1 ? ids.first() : QString();
-    m_points->setSelectedElementId(m_elementId);
-    m_chart->setSelectedElementId(m_elementId);
-    describe(m_elementId);
-}
-
-void BindingPanel::describe(const QString &elementId) {
-    if (elementId.isEmpty()) {
-        m_current->setText(trPanel("选中一个图元后在这里看、改、清除关联。也可以把「信号」页签里的点直接拖到图元上。"));
-        m_clear->setVisible(false);
-        return;
-    }
-    const PointBinding *binding = m_document->sceneData().bindingForElement(elementId);
-    if (binding == nullptr || binding->signalId <= 0) {
-        m_current->setText(trPanel("图元 %1 还没有关联。").arg(elementId));
-        m_clear->setVisible(false);
-        return;
-    }
-    m_clear->setVisible(true);
-    QString detail = trPanel("关联 %1 %2：%3").arg(pointTableTitle(binding->tableKind))
-                         .arg(binding->signalId)
-                         .arg(m_catalog->signalName(binding->tableKind, binding->signalId));
-    if (binding->tableKind == PointTableKind::RtDigital) {
-        const RuntimeCatalog runtime = m_catalog->runtimeCatalog();
-        const DigitalPointInfo info = runtime.digital.value(binding->signalId);
-        detail += trPanel("\n点类型 %1；合位点 %2，分位点 %3（在装置页的遥信表里修改）")
-                      .arg(info.pointType)
-                      .arg(info.closedPointId)
-                      .arg(info.openPointId);
-    } else if (binding->tableKind == PointTableKind::RtAnalog) {
-        const RuntimeCatalog runtime = m_catalog->runtimeCatalog();
-        const AnalogLimits limits = runtime.analog.value(binding->signalId);
-        detail += trPanel("\n上限 %1，下限 %2；显示格式在「属性」页设置")
-                      .arg(limits.hasTop ? QString::number(limits.top) : trPanel("无"))
-                      .arg(limits.hasBottom ? QString::number(limits.bottom) : trPanel("无"));
-    } else if (binding->tableKind == PointTableKind::RtControl) {
-        detail += trPanel("\n控制点 %1").arg(binding->pointId);
-    }
-    m_current->setText(detail);
 }
 
 LayerPanel::LayerPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
@@ -738,7 +680,7 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
         const bool digital = m_table->item(item->row(), 1)->data(Qt::UserRole).toBool();
         setPointValue(digital, m_table->item(item->row(), 2)->text().toLongLong(), item->text().toDouble());
     });
-    m_hint->setText(trPanel("打开「运行预览」后，画面按 arp_client 的画法显示。改「值」一列看动画：遥信填 0 或 1。"));
+    m_hint->setText(trPanel("画面按 arp_client 的画法显示。改「值」一列看动画：遥信填 0 或 1。关掉本窗口即退出运行预览。"));
 }
 
 PreviewPanel::~PreviewPanel() {

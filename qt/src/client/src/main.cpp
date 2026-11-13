@@ -1,14 +1,18 @@
 #include "client_check.h"
-#include "palette.h"
+#include "process_guard.h"
 #include "task_bar.h"
 
 #include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/db/database.h"
+#include "arp/ui/icons.h"
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QSize>
 #include <QStringList>
 #include <QTimer>
@@ -25,25 +29,33 @@ void printHelp()
 {
     QTextStream out(stdout);
     out.setCodec("UTF-8");
-    out << QStringLiteral("用法：arp_client [选项]\n"
-                          "运行主程序：屏幕底部是任务栏（登录、系统菜单、进程状态、告警灯、时钟），\n"
-                          "上方是只显示图元和实时动画的主接线图。\n"
-                          "\n"
-                          "选项：\n"
-                          "  --check                离屏自检，核对界面后自行退出，通过返回 0\n"
-                          "  --help                 显示本帮助并退出\n"
-                          "  --version              显示版本并退出\n"
-                          "  --instance <实例名>    接入实时库，主接线图由刷新器驱动\n"
-                          "  --db-config <ini>      连接配置库：运行目录从库装入，告警窗从事件表取数；\n"
-                          "                         口令只从环境变量 ARP_DB_PASSWORD 读\n"
-                          "  --alarm-poll-ms <毫秒> 告警事件表的读取周期，缺省 2000\n"
-                          "  --status-name <名字>   进程守护的状态套接字名，缺省 arp_launcher_status\n"
-                          "  --session-channel <名字> 登录共享通道名（组态工具从这里拿到登录身份），\n"
-                          "                         缺省 arp_session_<操作系统用户名>\n"
-                          "  --snap <文件>          后台静默截图（窗口不上屏）：首次刷新后把主接线图和任务栏\n"
-                          "                         按屏幕位置拼成一张 PNG，告警窗开着时另存 <文件>-alarm.png，然后退出\n"
-                          "  --snap-size <宽x高>    与 --snap 同用，屏幕的物理像素，缺省 1920x1080；\n"
-                          "                         截图尺寸就是它，缩放比例由 QT_SCALE_FACTOR 决定\n");
+    out << QStringLiteral(
+        "用法：arp_client [选项]\n"
+        "运行主程序：屏幕底部是任务栏（开始菜单、快捷按钮、信息区、登录、告警灯、时钟），\n"
+        "上方是只显示图元和实时动画的主接线图。本机后台进程由任务栏按 launcher.ini\n"
+        "拉起和守护，退出系统时逆序停止。\n"
+        "\n"
+        "选项：\n"
+        "  --check                离屏自检，核对界面后自行退出，通过返回 0\n"
+        "  --layout-check <宽x高> "
+        "版面检查：按该屏幕物理像素摆好全部窗口（不上屏），找出文字放不下的\n"
+        "                         控件，通过返回 0；缩放由 QT_SCALE_FACTOR 决定\n"
+        "  --help                 显示本帮助并退出\n"
+        "  --version              显示版本并退出\n"
+        "  --instance <实例名>    接入实时库，主接线图由刷新器驱动\n"
+        "  --db-config <ini>      连接配置库：运行目录从库装入，告警窗从事件表取数；\n"
+        "                         口令只从环境变量 ARP_DB_PASSWORD 读\n"
+        "  --alarm-poll-ms <毫秒> 告警事件表的读取周期，缺省 2000\n"
+        "  --launcher-config <ini> 后台进程配置，缺省安装根的 "
+        "conf/launcher.ini（不存在就不拉起）；\n"
+        "                         本机已有 arp_launcher 守护时不重复拉起\n"
+        "  --session-channel <名字> 登录共享通道名（组态工具从这里拿到登录身份），\n"
+        "                         缺省 arp_session_<操作系统用户名>\n"
+        "  --snap <文件>          后台静默截图（窗口不上屏）：首次刷新后把主接线图和任务栏\n"
+        "                         按屏幕位置拼成一张 PNG，告警窗开着时另存 "
+        "<文件>-alarm.png，然后退出\n"
+        "  --snap-size <宽x高>    与 --snap 同用，屏幕的物理像素，缺省 1920x1080；\n"
+        "                         截图尺寸就是它，缩放比例由 QT_SCALE_FACTOR 决定\n");
 }
 
 void printVersion()
@@ -53,7 +65,7 @@ void printVersion()
     out << QStringLiteral("arp_client ") << QString::fromLatin1(kVersion) << QStringLiteral("\n");
 }
 
-/* 任务栏显示后打印一行就绪标记，供 arp_launcher 判定就绪（UTF-8，LF 结尾）。 */
+/* 任务栏显示后打印一行就绪标记（UTF-8，LF 结尾）：由 arp_launcher 拉起时它据此判定就绪。 */
 void printReady()
 {
     QTextStream out(stdout);
@@ -67,6 +79,18 @@ void printError(const QString &text)
     QTextStream err(stderr);
     err.setCodec("UTF-8");
     err << QStringLiteral("arp_client: ") << text << QStringLiteral("\n");
+}
+
+/* 「宽x高」形式的屏幕物理像素。 */
+bool parseScreenSize(const QString &value, QSize *size) {
+    const QStringList wh = value.split(QLatin1Char('x'));
+    const int w = wh.size() == 2 ? wh.at(0).toInt() : 0;
+    const int h = wh.size() == 2 ? wh.at(1).toInt() : 0;
+    if (w < 320 || h < 240) {
+        return false;
+    }
+    *size = QSize(w, h);
+    return true;
 }
 
 /* 取选项的值；缺值时报错。 */
@@ -85,14 +109,15 @@ bool takeValue(const QStringList &args, int *index, QString *value, const QStrin
 
 int main(int argc, char **argv)
 {
-    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+    arp::ui::Metrics::prepareHighDpi();
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("arp_client"));
-    arp::client::Palette::apply(&app);
+    QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Client));
+    arp::ui::Palette::applyPaper(&app);
 
     QString instance;
     QString dbConfig;
-    QString statusName;
+    QString launcherConfig;
     QString sessionChannel;
     QString snapFile;
     QSize snapSize(1920, 1080);
@@ -112,6 +137,18 @@ int main(int argc, char **argv)
             printVersion();
             return 0;
         }
+        if (arg == QLatin1String("--layout-check")) {
+            QSize screen;
+            if (!takeValue(args, &i, &value,
+                           QStringLiteral("--layout-check 需要「宽x高」，例如 1920x1080"))) {
+                return 2;
+            }
+            if (!parseScreenSize(value, &screen)) {
+                printError(QStringLiteral("--layout-check 需要「宽x高」，例如 1920x1080"));
+                return 2;
+            }
+            return arp::client::runClientLayoutCheck(screen);
+        }
         if (arg == QLatin1String("--instance")) {
             if (!takeValue(args, &i, &instance, QStringLiteral("--instance 需要实例名"))) {
                 return 2;
@@ -130,8 +167,9 @@ int main(int argc, char **argv)
             }
             continue;
         }
-        if (arg == QLatin1String("--status-name")) {
-            if (!takeValue(args, &i, &statusName, QStringLiteral("--status-name 需要套接字名"))) {
+        if (arg == QLatin1String("--launcher-config")) {
+            if (!takeValue(args, &i, &launcherConfig,
+                           QStringLiteral("--launcher-config 需要配置文件路径"))) {
                 return 2;
             }
             continue;
@@ -152,14 +190,10 @@ int main(int argc, char **argv)
             if (!takeValue(args, &i, &value, QStringLiteral("--snap-size 需要「宽x高」，例如 1920x1080"))) {
                 return 2;
             }
-            const QStringList wh = value.split(QLatin1Char('x'));
-            const int w = wh.size() == 2 ? wh.at(0).toInt() : 0;
-            const int h = wh.size() == 2 ? wh.at(1).toInt() : 0;
-            if (w < 320 || h < 240) {
+            if (!parseScreenSize(value, &snapSize)) {
                 printError(QStringLiteral("--snap-size 需要「宽x高」，例如 1920x1080"));
                 return 2;
             }
-            snapSize = QSize(w, h);
             continue;
         }
         if (arg == QLatin1String("--snap")) {
@@ -183,9 +217,6 @@ int main(int argc, char **argv)
     arp::client::TaskBar bar;
     bar.setDbConfig(dbConfig);
     bar.setSessionChannel(sessionChannel);
-    if (!statusName.isEmpty()) {
-        bar.setStatusName(statusName);
-    }
 
     if (!dbConfig.isEmpty()) {
         /* 运行目录来自配置库；装入失败直接报错退出，不退回样例目录。 */
@@ -211,6 +242,13 @@ int main(int argc, char **argv)
         bar.placeForSnap(snapSize);
     }
     bar.showAll();
+    /* 截图只看界面，不拉起后台进程。缺省配置不存在（开发机、纯监视站）时不守护。 */
+    const QString guardConfig =
+        launcherConfig.isEmpty() ? arp::client::ProcessGuard::defaultConfigPath() : launcherConfig;
+    if (snapFile.isEmpty() && (!launcherConfig.isEmpty() || QFileInfo::exists(guardConfig)) &&
+        !bar.startProcessGuard(guardConfig)) {
+        printError(bar.messageText());
+    }
     printReady();
     if (!snapFile.isEmpty()) {
         QTimer::singleShot(kSnapDelayMs, &app, [&bar, &app, snapFile]() {

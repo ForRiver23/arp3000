@@ -10,6 +10,7 @@
 #include "arp/db/database.h"
 #include "arp/front/testing/check_config.h"
 #include "arp/front/testing/peer_server.h"
+#include "arp/proto_debug/monitor_channel.h"
 
 namespace arp {
 namespace front {
@@ -55,13 +56,20 @@ FrontProcessCheck::FrontProcessCheck(QObject* parent)
       m_deadline(),
       m_stage(Stage::WaitRtdb),
       m_soeTime(),
-      m_ycTimeBeforeDrop(0)
+      m_ycTimeBeforeDrop(0),
+      m_monitor(),
+      m_monitorSeen(0),
+      m_monitorRecords(0)
 {
     m_poll.setInterval(kPollMs);
     connect(&m_poll, SIGNAL(timeout()), this, SLOT(onPoll()));
     m_deadline.setSingleShot(true);
     m_deadline.setInterval(kProcessCheckTimeoutMs);
     connect(&m_deadline, SIGNAL(timeout()), this, SLOT(onDeadline()));
+    connect(&m_monitor, &proto_debug::MonitorSubscriber::recordsReceived, this,
+            [this](const QVector<proto_debug::DebugRecord>& records) {
+                noteMonitorRecords(records);
+            });
 }
 
 FrontProcessCheck::~FrontProcessCheck()
@@ -115,7 +123,8 @@ void FrontProcessCheck::onPoll()
     }
     m_frontOutput.append(m_front.readAllStandardOutput());
     drainQueues();
-    if (m_stage == Stage::WaitData && dataReady()) {
+    // 报文监视已经收到记录再让对端发 SOE，这一帧才不会落在订阅连上之前。
+    if (m_stage == Stage::WaitData && dataReady() && m_monitorRecords > 0) {
         if (!m_frontOutput.contains("ARP_READY\n")) {
             finish(false, QStringLiteral("前置进程没有打印 ARP_READY"));
             return;
@@ -149,6 +158,13 @@ void FrontProcessCheck::onPoll()
         }
     } else if (m_stage == Stage::WaitFailover) {
         if (checkFailover()) {
+            m_stage = Stage::WaitMonitor;
+        }
+    } else if (m_stage == Stage::WaitMonitor) {
+        if ((m_monitorSeen & kSeenAll) == kSeenAll) {
+            writeStdout(QStringLiteral("报文监视：收到 %1 条，104 端口两侧收发、SOE 帧、"
+                                       "Modbus 请求和应答都在\n")
+                            .arg(m_monitorRecords));
             finish(true, QString());
         }
     }
@@ -156,7 +172,9 @@ void FrontProcessCheck::onPoll()
 
 void FrontProcessCheck::onDeadline()
 {
-    finish(false, QStringLiteral("总超时，停在阶段 %1").arg(static_cast<int>(m_stage)));
+    finish(false, QStringLiteral("总超时，停在阶段 %1；报文监视%2")
+                      .arg(static_cast<int>(m_stage))
+                      .arg(monitorMissing()));
 }
 
 bool FrontProcessCheck::attachRtdb()
@@ -236,6 +254,8 @@ void FrontProcessCheck::startFront()
     args << QStringLiteral("--instance") << m_instance << QStringLiteral("--db") << m_iniPath
          << QStringLiteral("--run-for-ms") << QString::fromLatin1(kChildRunMs);
     m_front.start(QString::fromLatin1(ARP_FRONT_PATH), args);
+    // 前置进程还没开始监听时订阅方自己重连。
+    m_monitor.start(proto_debug::monitorChannelName(m_instance));
 }
 
 bool FrontProcessCheck::dataReady() const
@@ -309,6 +329,51 @@ bool FrontProcessCheck::checkFailover()
     return true;
 }
 
+// 端口 1 是 IEC 104（A、B 两侧），端口 2 是 Modbus TCP，与 writeConfig 改的两行一致。
+void FrontProcessCheck::noteMonitorRecords(const QVector<proto_debug::DebugRecord>& records)
+{
+    for (int i = 0; i < records.size(); ++i) {
+        const proto_debug::DebugRecord& record = records.at(i);
+        ++m_monitorRecords;
+        const bool sent = record.direction == proto_debug::kDirSend;
+        if (record.endpoint.portId == 1 && record.endpoint.protocolId == kCheckIec104ProtocolId) {
+            m_monitorSeen |= sent ? kSeenIec104Sent : kSeenIec104Received;
+            m_monitorSeen |= record.dualNet.boundNet == 2 ? kSeenIec104SideB : kSeenIec104SideA;
+            if (!sent && record.category == proto_debug::kCatSoe
+                && record.briefParse.contains(QStringLiteral("M_SP_TB_1"))) {
+                m_monitorSeen |= kSeenSoe;
+            }
+        } else if (record.endpoint.portId == 2
+                   && record.endpoint.protocolId == kCheckModbusProtocolId
+                   && record.briefParse.startsWith(QStringLiteral("Modbus TCP"))) {
+            m_monitorSeen |= sent ? kSeenModbusRequest : kSeenModbusReply;
+        }
+    }
+}
+
+QString FrontProcessCheck::monitorMissing() const
+{
+    struct Item {
+        int bit;
+        const char* text;
+    };
+    static const Item kItems[] = {
+        {kSeenIec104Sent, "104 发送"},       {kSeenIec104Received, "104 接收"},
+        {kSeenIec104SideA, "104 A 网"},     {kSeenIec104SideB, "104 B 网"},
+        {kSeenSoe, "104 SOE 帧"},          {kSeenModbusRequest, "Modbus 请求"},
+        {kSeenModbusReply, "Modbus 应答"},
+    };
+    QStringList missing;
+    for (size_t i = 0; i < sizeof(kItems) / sizeof(kItems[0]); ++i) {
+        if ((m_monitorSeen & kItems[i].bit) == 0) {
+            missing << QString::fromUtf8(kItems[i].text);
+        }
+    }
+    return QStringLiteral("收到 %1 条，缺：%2")
+        .arg(m_monitorRecords)
+        .arg(missing.isEmpty() ? QStringLiteral("无") : missing.join(QStringLiteral("、")));
+}
+
 void FrontProcessCheck::finish(bool ok, const QString& reason)
 {
     if (m_stage == Stage::Done || m_stage == Stage::Failed) {
@@ -316,6 +381,7 @@ void FrontProcessCheck::finish(bool ok, const QString& reason)
     }
     m_poll.stop();
     m_deadline.stop();
+    m_monitor.stop();
     stopChildren();
     if (ok) {
         m_stage = Stage::Done;

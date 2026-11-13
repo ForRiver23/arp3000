@@ -1,9 +1,9 @@
 #include "arp/ui/palette.h"
 
 #include "arp/ui/metrics.h"
+#include "arp/ui/style.h"
 
 #include <QApplication>
-#include <QStyleFactory>
 
 namespace arp {
 namespace ui {
@@ -100,10 +100,7 @@ void Palette::apply(QApplication *app)
     if (app == nullptr) {
         return;
     }
-    QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"));
-    if (fusion != nullptr) {
-        app->setStyle(fusion);
-    }
+    app->setStyle(new Style);
     app->setPalette(monitorPalette());
     Metrics::applyFont(app);
 }
@@ -173,12 +170,24 @@ void Palette::applyPaper(QApplication *app)
     if (app == nullptr) {
         return;
     }
-    QStyle *fusion = QStyleFactory::create(QStringLiteral("Fusion"));
-    if (fusion != nullptr) {
-        app->setStyle(fusion);
-    }
+    app->setStyle(new Style);
     app->setPalette(paperPalette());
     Metrics::applyFont(app);
+}
+
+bool Palette::isPaper(const QPalette &palette)
+{
+    return palette.color(QPalette::Active, QPalette::Window).lightness() >= 128;
+}
+
+QColor Palette::clockFace()
+{
+    return QColor(0, 0, 0);
+}
+
+QColor Palette::clockInk()
+{
+    return QColor(0, 230, 0);
 }
 
 } // namespace ui

@@ -22,8 +22,7 @@ add_executable(arp_client
     src/sld_view.cpp
     src/alarm_model.cpp
     src/alarm_window.cpp
-    src/palette.cpp
-    src/process_status_source.cpp
+    src/process_guard.cpp
     src/memory_user_directory.cpp
     src/alarm_feed.cpp
 )
@@ -37,11 +36,14 @@ set_target_properties(arp_client PROPERTIES
     AUTOMOC ON
 )
 target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page Qt5::Widgets Qt5::Core)
+arp_ui_app_icon(arp_client client)
 
 # --check 在离屏平台下自己跑完并返回 0，不停在事件循环里。
 if(ARP_BUILD_TESTS)
     add_test(NAME client_check COMMAND arp_client --check)
     set_tests_properties(client_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # 1920x1080、2560x1440 各缩放下的版面检查（client_layout_*）。
+    arp_ui_add_layout_tests(client arp_client)
 endif()
 
 # 告警流自检：临时 SQLite 库建好 schema 与告警合成夹具，DbAlarmFeed 对 SQLite 读一次并核对增量。

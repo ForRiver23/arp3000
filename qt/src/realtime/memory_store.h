@@ -11,8 +11,8 @@
 
 namespace arp {
 
-// 内存队列，不是库表。字段沿用实时点上已有列，语义对应遥测、遥信、SOE、命令四队列。
-// 队列有上限。满了就丢掉新项，不无限增长。
+// 内存队列，不是库表。字段沿用实时点上已有列，语义对应遥测、遥信、SOE 三个队列。
+// 实时数据只看不控，这里没有命令队列。队列有上限。满了就丢掉新项，不无限增长。
 
 struct YcQueueItem {
     qint64 YCSIGNALID;
@@ -37,41 +37,14 @@ struct SoeQueueItem {
     int msec;
 };
 
-enum class CommandStep {
-    Select = 1,
-    Execute = 2,
-    Cancel = 3
-};
-
-struct CommandQueueItem {
-    qint64 CTRLSIGNALID;
-    QString CTRLSIGNALNAME;
-    QString actionText;
-    CommandStep step;
-    QDateTime CURRENTTIMETAG;
-    qint64 token;
-};
-
-struct CommandTraceRow {
-    qint64 CTRLSIGNALID;
-    QString CTRLSIGNALNAME;
-    QString actionText;
-    CommandStep step;
-    QDateTime CURRENTTIMETAG;
-    bool inQueue;
-    qint64 token;
-};
-
 struct QueueStats {
     int ycDepth;
     int yxDepth;
     int soeDepth;
-    int commandDepth;
     int cap;
     int ycDropped;
     int yxDropped;
     int soeDropped;
-    int commandDropped;
     bool hasLastSoe;
     qint64 lastSoeId;
     qint64 lastSoeValue;
@@ -105,16 +78,10 @@ public:
     bool enqueueYc(const YcQueueItem &item);
     void pump();
 
-    // 只入命令队列。不改遥控表，不写库，不代替运行侧执行。
-    bool submitCommand(int controlRow, CommandStep step, const QString &actionText);
-
-    int commandTraceCount() const;
-    CommandTraceRow commandTraceAt(int index) const;
     QueueStats stats() const;
 
 signals:
     void rowUpdated(int tableKind, int row);
-    void commandTraceChanged();
     void queuesChanged();
 
 private:
@@ -133,17 +100,13 @@ private:
     QVector<YcQueueItem> yc_;
     QVector<YxQueueItem> yx_;
     QVector<SoeQueueItem> soe_;
-    QVector<CommandQueueItem> command_;
-    QVector<CommandTraceRow> trace_;
     QString loadError_;
     int ycDropped_;
     int yxDropped_;
     int soeDropped_;
-    int commandDropped_;
     int ycCursor_;
     int yxCursor_;
     int soeCursor_;
-    qint64 nextToken_;
     bool hasLastSoe_;
     qint64 lastSoeId_;
     qint64 lastSoeValue_;

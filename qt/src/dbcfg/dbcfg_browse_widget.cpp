@@ -1,5 +1,7 @@
 #include "dbcfg_browse_widget.h"
 #include "dbcfg_write_worker.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
 
 #include <QComboBox>
 #include <QHeaderView>
@@ -27,10 +29,10 @@ DbcfgBrowseWidget::DbcfgBrowseWidget(QWidget *parent)
 void DbcfgBrowseWidget::buildUi()
 {
     QLabel *title = new QLabel(tr("数据浏览"), this);
-    title->setProperty("class", QStringLiteral("arpDbcfgSectionTitle"));
+    ui::TextRoles::apply(title, ui::TextRole::Title);
 
     m_backendLabel = new QLabel(this);
-    m_backendLabel->setProperty("class", QStringLiteral("arpDbcfgHint"));
+    ui::TextRoles::apply(m_backendLabel, ui::TextRole::Hint);
 
     m_tableCombo = new QComboBox(this);
     m_tableCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -38,7 +40,7 @@ void DbcfgBrowseWidget::buildUi()
 
     m_refreshButton = new QPushButton(tr("刷新"), this);
     m_writeButton = new QPushButton(tr("写回数据库"), this);
-    m_writeButton->setProperty("class", QStringLiteral("arpDbcfgPrimary"));
+    ui::CommandButton::applyRole(m_writeButton, ui::CommandRole::Primary);
 
     QHBoxLayout *toolbar = new QHBoxLayout();
     toolbar->setContentsMargins(0, 0, 0, 0);

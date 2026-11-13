@@ -9,6 +9,7 @@
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QPainter>
+#include <QStyle>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -31,7 +32,9 @@ EditorView::EditorView(EditorScene *scene, QWidget *parent)
     setDragMode(QGraphicsView::RubberBandDrag);
     setRubberBandSelectionMode(Qt::IntersectsItemShape);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
-    setViewportUpdateMode(QGraphicsView::SmartViewportUpdate);
+    // 系统缩放比是小数（如 150%）时，Qt 5 的局部重画按逻辑像素取整，盖不住图元原来占的设备像素，
+    // 拖动、缩放后留下残线和拖影；编辑画面整块重画。
+    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
     setAcceptDrops(true);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
@@ -55,12 +58,25 @@ void EditorView::zoomBy(qreal factor) {
     zoomTo(zoom() * factor);
 }
 
+/* 不用 fitInView：它按当前可视区算，滚动条一出一没可视区就变，又触发重新适合窗口，
+ * 两者来回触发停不下来。这里按「两条滚动条都在」的可视区算比例，滚动条怎么变比例都一样。 */
 void EditorView::fitToItems() {
     QRectF box = scene()->itemsBoundingRect();
     if (box.isEmpty()) {
         box = QRectF(0.0, 0.0, 1600.0, 900.0);
     }
-    fitInView(box.adjusted(-20.0, -20.0, 20.0, 20.0), Qt::KeepAspectRatio);
+    box.adjust(-20.0, -20.0, 20.0, 20.0);
+    const int bar = style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, this);
+    const QSize area = maximumViewportSize() - QSize(bar, bar);
+    if (area.width() <= 0 || area.height() <= 0) {
+        return;
+    }
+    const qreal scale = qBound(kMinZoom, qMin(area.width() / box.width(), area.height() / box.height()),
+                               kMaxZoom);
+    if (!qFuzzyCompare(scale, zoom())) {
+        setTransform(QTransform::fromScale(scale, scale));
+    }
+    centerOn(box.center());
     emit zoomChanged(zoom());
 }
 

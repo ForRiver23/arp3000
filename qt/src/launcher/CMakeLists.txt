@@ -51,6 +51,10 @@ target_compile_options(arp_launcher_engine PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MS
 # 产品程序。
 add_executable(arp_launcher src/main.cpp)
 target_link_libraries(arp_launcher PRIVATE arp_launcher_engine arp_core Qt5::Core Qt5::Network)
+# 启动图标只编进可执行文件（控制台程序没有窗口）；函数在 src/ui 里定义，单独配置本模块时没有它。
+if(COMMAND arp_ui_app_icon)
+    arp_ui_app_icon(arp_launcher launcher)
+endif()
 set_target_properties(arp_launcher PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON

@@ -54,7 +54,6 @@ private slots:
 private:
     void refreshModeUi();
     void refreshDetail();
-    void polishPrimary(QWidget *widget);
     bool confirmSave() const;
 
     ReportDocument m_document;

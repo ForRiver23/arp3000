@@ -41,11 +41,13 @@ namespace client {
 
 class AlarmWindow;
 class DbAlarmFeed;
+class ProcessGuard;
 class SldView;
 
 /* 运行主程序的主窗口：停靠在屏幕底部的任务栏，版式同 NS3000：左边「开始」菜单和快捷按钮，
- * 中间信息区（最新告警），右边当前用户、安全运行天数、进程状态、告警灯和时钟。
+ * 中间信息区（最新告警），右边当前用户、安全运行天数、告警灯和时钟。
  * 主接线图窗口和告警窗都是它拥有的独立顶层窗口；主接线图窗口只显示图元和实时动画。
+ * 本机后台进程由任务栏守护（ProcessGuard），任务栏上不另显示守护状态，后台进程出问题时进信息区。
  * 登录状态由 arp::ui::Session 持有，登录有效时长到了自动注销，并经登录共享通道发布给组态工具。
  * 连了配置库时用户来自 CFGSYSUSER（DbUserDirectory），没连库时只有内存样例用户（开发和自检用）。 */
 class TaskBar : public QWidget {
@@ -70,17 +72,20 @@ public:
     bool hasUnrestoredAlarm() const;
     bool loginWith(const QString &personName, const QString &password, QString *error);
     void logout();
-    /* 「组态工具」菜单项是否可用：登录后才可用。 */
+    /* 「维护工具 → 组态工具」菜单项是否可点。登录与否都可点，未登录时点了先弹登录框。 */
     bool studioActionEnabled() const;
-    /* 启动组态工具 arp_studio。未登录返回 false；自检时只判断门槛，不真的启动进程。 */
+    /* 启动组态工具 arp_studio。未登录时不启动、返回 false，先弹登录框，登录成功后接着启动；
+     * 自检时只判断门槛，不弹框、不真的启动进程。 */
     bool launchStudio();
+    /* 未登录时点了组态工具，正等着登录后接着打开。 */
+    bool studioLaunchPending() const;
     bool openRealtime();
     void showSld();
-    /* 进程守护的状态套接字名，缺省 arp_launcher_status。 */
-    void setStatusName(const QString &statusName);
+    /* 按 launcher.ini 拉起并守护本机后台进程。配置有问题时原因进信息区，返回 false。 */
+    bool startProcessGuard(const QString &configPath);
+    ProcessGuard *processGuard() const;
     /* 启动组态工具时传给它的配置库文件。 */
     void setDbConfig(const QString &dbConfig);
-    QString processText() const;
 
     /* 接入实时库实例：主接线图由刷新器驱动。未调用时保持样例数据模式。 */
     void attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog);
@@ -118,7 +123,6 @@ private slots:
     void onOpenProtocol();
     void onExit();
     void onClockTick();
-    void onStatusTick();
 
 private:
     TaskBar(const TaskBar &) = delete;
@@ -127,9 +131,11 @@ private:
     void buildBar();
     QMenu *buildStartMenu();
     void prepareWindow(QWidget *window) const;
+    void fitAboveBar(QWidget *window) const;
     void refreshSessionUi();
     void refreshAlarmChrome();
     void publishSession();
+    void openLogin();
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
     void showAlarmWindow();
     bool inCheck() const;
@@ -147,26 +153,25 @@ private:
     QLabel *m_messageLabel;
     QLabel *m_userLabel;
     QLabel *m_safeLabel;
-    QLabel *m_processLabel;
     QToolButton *m_alarmButton;
     QLabel *m_clockLabel;
     QAction *m_studioAction;
     QAction *m_loginAction;
     QAction *m_exitAction;
-    QTimer *m_statusTimer;
     QTimer *m_alarmTimer;
     QTimer *m_loginTimer;
     arp::ui::SessionPublisher *m_publisher;
+    ProcessGuard *m_guard;
     QString m_sessionChannel;
     int m_loginMinutes;
     std::unique_ptr<DbAlarmFeed> m_alarmFeed;
     arp::canvas::SldRefresher *m_refresher;
     arp::realtime::RtdbLiveDataSource m_live;
     QString m_instance;
-    QString m_statusName;
     QString m_dbConfig;
     arp::ui::Session m_session;
     std::unique_ptr<arp::ui::UserDirectory> m_directory;
+    bool m_studioAfterLogin;
 };
 
 } // namespace client

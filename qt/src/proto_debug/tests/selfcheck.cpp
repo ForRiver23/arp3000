@@ -1,6 +1,8 @@
 #include "arp/proto_debug/proto_debug.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QStringList>
 
 #include <cstdio>
@@ -330,6 +332,117 @@ void testSchema() {
     }
 }
 
+arp::proto_debug::DebugRecord wireSample(int index) {
+    using namespace arp::proto_debug;
+    DebugRecord record;
+    record.time = QDateTime::fromMSecsSinceEpoch(1700000000000LL + index, Qt::UTC);
+    record.direction = index % 2 == 0 ? kDirSend : kDirReceive;
+    record.module = kModuleFrontProtocol;
+    record.category = kCatSoe;
+    record.dualNet.bDoubleNet = 1;
+    record.dualNet.card1Status = 1;
+    record.dualNet.card2Status = 0;
+    record.dualNet.boundNet = 2;
+    record.dualNet.ifOpened = 1;
+    record.endpoint.portId = 7;
+    record.endpoint.protocolId = 104;
+    record.raw = QByteArray::fromHex("680e0000000001");
+    record.raw.append(static_cast<char>(index));
+    record.briefParse = QString::fromUtf8("104 I 帧 M_SP_TB_1");
+    record.parseOk = true;
+    return record;
+}
+
+// 线格式：往返一致，中文和原始字节不变；截断、版本不对、枚举越界都整条拒绝。
+void testWire() {
+    using namespace arp::proto_debug;
+    const DebugRecord sample = wireSample(3);
+    DebugRecord decoded;
+    expect(decodeRecord(encodeRecord(sample), &decoded), "wire round trip");
+    expect(decoded.time == sample.time, "wire time");
+    expect(decoded.direction == sample.direction, "wire direction");
+    expect(decoded.category == kCatSoe, "wire category");
+    expect(decoded.dualNet.boundNet == 2 && decoded.dualNet.card2Status == 0, "wire dual net");
+    expect(decoded.dualNet.abFlag == -1, "wire missing column stays -1");
+    expect(decoded.endpoint.portId == 7 && decoded.endpoint.protocolId == 104, "wire endpoint");
+    expect(decoded.raw == sample.raw, "wire raw");
+    expect(decoded.hexText == formatHex(sample.raw), "wire hex filled");
+    expect(decoded.briefParse == sample.briefParse && decoded.parseOk, "wire brief");
+
+    DebugRecord invalidTime = sample;
+    invalidTime.time = QDateTime();
+    expect(decodeRecord(encodeRecord(invalidTime), &decoded) && !decoded.time.isValid(),
+           "wire invalid time");
+
+    const QByteArray bytes = encodeRecord(sample);
+    DebugRecord untouched = wireSample(9);
+    expect(!decodeRecord(bytes.left(bytes.size() - 1), &untouched), "wire truncated");
+    expect(untouched.raw == wireSample(9).raw, "wire failure leaves record");
+    QByteArray badVersion = bytes;
+    badVersion[0] = static_cast<char>(99);
+    expect(!decodeRecord(badVersion, &untouched), "wire version");
+    QByteArray longer = bytes;
+    longer.append('x');
+    expect(!decodeRecord(longer, &untouched), "wire trailing bytes");
+    DebugRecord badCategory = sample;
+    badCategory.category = static_cast<MessageCategory>(kCatCount);
+    expect(!decodeRecord(encodeRecord(badCategory), &untouched), "wire category range");
+
+    const QByteArray frame = frameRecord(sample);
+    expect(frame.size() == bytes.size() + 4, "frame header size");
+    expect(static_cast<unsigned char>(frame.at(3)) == (bytes.size() & 0xFF), "frame length");
+    expect(monitorChannelName(QStringLiteral("main")) == QLatin1String("arp_monitor_main"),
+           "channel name");
+}
+
+// 发布方与订阅方走真实本地套接字。通道名带进程号和随机数，同机并行跑也不相撞。
+void testChannel() {
+    using namespace arp::proto_debug;
+    const QString name = QStringLiteral("arp_monitor_check_%1_%2")
+                             .arg(QCoreApplication::applicationPid())
+                             .arg(QRandomGenerator::global()->generate());
+    MonitorPublisher publisher;
+    QString error;
+    expect(publisher.listen(name, &error), "publisher listen");
+    expect(publisher.clientCount() == 0, "no client yet");
+    publisher.publish(wireSample(0));
+
+    MonitorSubscriber subscriber;
+    QVector<DebugRecord> received;
+    int connects = 0;
+    QObject::connect(&subscriber, &MonitorSubscriber::recordsReceived,
+                     [&received](const QVector<DebugRecord>& records) { received += records; });
+    QObject::connect(&subscriber, &MonitorSubscriber::connectedChanged,
+                     [&connects](bool connected) { connects += connected ? 1 : 0; });
+    subscriber.start(name);
+
+    QElapsedTimer clock;
+    clock.start();
+    while (publisher.clientCount() == 0 && clock.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(publisher.clientCount() == 1, "subscriber connected");
+    for (int i = 1; i <= 3; ++i) {
+        publisher.publish(wireSample(i));
+    }
+    while (received.size() < 3 && clock.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(subscriber.isConnected() && connects == 1, "subscriber state");
+    expect(received.size() == 3, "records received");
+    if (received.size() == 3) {
+        expect(received.at(0).raw == wireSample(1).raw, "first record");
+        expect(received.at(2).raw == wireSample(3).raw, "order kept");
+    }
+
+    publisher.close();
+    while (subscriber.isConnected() && clock.elapsed() < 8000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(!subscriber.isConnected(), "publisher gone");
+    subscriber.stop();
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -339,6 +452,8 @@ int main(int argc, char* argv[]) {
     testFilter();
     testBuffer();
     testSchema();
+    testWire();
+    testChannel();
     if (gFailures != 0) {
         std::fprintf(stderr, "failed %d\n", gFailures);
         return 1;

@@ -102,6 +102,14 @@ int PortChannel::rebuildCount() const
     return m_rebuilds;
 }
 
+int PortChannel::netSideState(int netSide) const
+{
+    if (transport(netSide) == nullptr) {
+        return -1;
+    }
+    return m_driver != nullptr && m_driver->sideOpen(netSide) ? 1 : 0;
+}
+
 void PortChannel::onLinkUp() {}
 
 bool PortChannel::handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) {
@@ -226,6 +234,8 @@ void PortChannel::connectDriver()
     connect(m_driver, SIGNAL(transportDisconnected()), this, SLOT(onDriverTransportDisconnected()));
     connect(m_driver, SIGNAL(yxWritesReady(QVector<arp::protocol::YxFieldWrite>)), this,
             SLOT(onDriverYxWrites(QVector<arp::protocol::YxFieldWrite>)));
+    connect(m_driver, SIGNAL(trafficObserved(bool, int, QByteArray)), this,
+            SIGNAL(trafficObserved(bool, int, QByteArray)));
 }
 
 void PortChannel::scheduleRebuild()

@@ -9,8 +9,9 @@ class QApplication;
 namespace arp {
 namespace ui {
 
-/* 深色监控风的共享调色板。Fusion + QPalette 覆盖全部角色和 Active / Inactive / Disabled 三组，
- * 替代各模块原来的 QSS。颜色只在这里定义，界面文件不写色值。 */
+/* 共享调色板。Fusion + QPalette 覆盖全部角色和 Active / Inactive / Disabled 三组，替代各模块原来的 QSS。
+ * 程序统一用纸面调色板（applyPaper）；深色一组（monitorPalette）留给深色底的场合。
+ * 颜色只在这里定义，界面文件不写色值。 */
 class Palette {
 public:
     static QPalette monitorPalette();
@@ -24,11 +25,19 @@ public:
     static QColor muted();
     static QColor accent();
 
-    /* 白底黑字的纸面调色板：组态工具、任务栏、实时数据窗口用。画面画布另用黑底，不随它。 */
+    /* 白底黑字的纸面调色板：组态工具和运行程序的全部窗口（任务栏、登录、告警窗、实时数据、报表、
+     * 报文监视）都用它。画面画布另用黑底，不随它。 */
     static QPalette paperPalette();
     static void applyPaper(QApplication *app);
     static QColor paperHighlight();
     static QColor paperMuted();
+
+    /* 浅底（纸面）还是深底。状态色、按钮角色、文字角色和图标按它取对应的一组颜色。 */
+    static bool isPaper(const QPalette &palette);
+
+    /* 运行任务栏的时钟：NS3000 任务栏的黑底亮绿字。 */
+    static QColor clockFace();
+    static QColor clockInk();
 };
 
 } // namespace ui

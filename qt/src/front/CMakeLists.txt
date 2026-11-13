@@ -37,6 +37,8 @@ add_library(arp_front_io STATIC
     include/arp/front/front_runtime.h
     include/arp/front/config_port_source.h
     include/arp/front/control_dispatcher.h
+    include/arp/front/frame_note.h
+    include/arp/front/front_monitor.h
     src/byte_transport.cpp
     src/tcp_client_transport.cpp
     src/serial_transport.cpp
@@ -59,6 +61,8 @@ add_library(arp_front_io STATIC
     src/front_runtime.cpp
     src/control_dispatcher.cpp
     src/config_port_source.cpp
+    src/frame_note.cpp
+    src/front_monitor.cpp
 )
 
 target_include_directories(arp_front_io
@@ -72,6 +76,7 @@ target_link_libraries(arp_front_io
         arp_rtdb
         arp_config
         arp_scada_run
+        arp_proto_debug
         Qt5::Core
         Qt5::Network
         Qt5::SerialPort
@@ -138,7 +143,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME front_loopback COMMAND arp_front_loopback_check)
 endif()
 
-# 端到端自检：起实时库宿主和前置进程，检查断面、SOE 和双网切换。ctest 名 front_process，总超时 60 秒。
+# 报文监视切帧与归类自检：只核对字节进、帧和解析出，不起进程。ctest 名 front_monitor。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_monitor_check tests/monitor_check.cpp)
+    target_link_libraries(arp_front_monitor_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_core
+    )
+    target_compile_definitions(arp_front_monitor_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_monitor_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_monitor_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_monitor COMMAND arp_front_monitor_check)
+endif()
+
+# 端到端自检：起实时库宿主和前置进程，检查断面、SOE、双网切换，以及报文监视通道收到两个端口的收发报文。
+# ctest 名 front_process，总超时 60 秒。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_front_process_check
         tests/front_process_check_main.cpp

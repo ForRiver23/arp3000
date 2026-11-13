@@ -64,6 +64,9 @@ signals:
     void transportError(int netSide, const QString& text);
     // 双网切换时会话给出的 YC/YX 回写，由调用方写实时库。
     void yxWritesReady(const QVector<arp::protocol::YxFieldWrite>& writes);
+    // 报文监视用：写出的一帧（sent 为真）或某一侧收到的一段字节。netSide 为 NetSideA 或
+    // NetSideB。收到的字节是传输一次交来的，可能含多帧或半帧。
+    void trafficObserved(bool sent, int netSide, const QByteArray& bytes);
 
 protected:
     // 把收到的字节交给具体会话。netSide 是字节来自的网侧。

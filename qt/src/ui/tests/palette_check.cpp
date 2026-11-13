@@ -1,14 +1,33 @@
+#include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/page_registry.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/session.h"
+#include "arp/ui/layout_audit.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/style.h"
 #include "arp/ui/symbol_colors.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/tool_bar.h"
+#include "arp/ui/widgets.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QColor>
+#include <QComboBox>
+#include <QCursor>
+#include <QElapsedTimer>
+#include <QEvent>
 #include <QFontMetrics>
+#include <QImage>
+#include <QKeySequence>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
 #include <QString>
+#include <QStyleOption>
+#include <QToolButton>
+#include <QToolTip>
 #include <QWidget>
 
 #include <cstdio>
@@ -160,6 +179,152 @@ void checkGatedCreate()
     delete page;
 }
 
+int inkedPixels(const QImage &image)
+{
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            if (qAlpha(image.pixel(x, y)) > 64) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+void checkIcons()
+{
+    using arp::ui::IconKind;
+    using arp::ui::Icons;
+    const QList<IconKind> kinds = Icons::all();
+    expect(kinds.size() == int(IconKind::Power) + 1, "每种图标都有画法");
+    QList<QImage> normals;
+    for (int i = 0; i < kinds.size(); ++i) {
+        const QIcon icon = Icons::icon(kinds.at(i));
+        const QImage normal = icon.pixmap(QSize(24, 24)).toImage();
+        const QImage disabled = icon.pixmap(QSize(24, 24), QIcon::Disabled).toImage();
+        const QImage small = icon.pixmap(QSize(16, 16)).toImage();
+        expect(!icon.isNull() && normal.size() == QSize(24, 24), "图标按要求的尺寸出图");
+        expect(inkedPixels(normal) > 24 && inkedPixels(small) > 12, "图标有笔画");
+        expect(inkedPixels(normal) < 24 * 24 * 9 / 10, "图标留有透明底，不是一整块");
+        expect(normal != disabled, "禁用态与正常态画法不同");
+        for (int j = 0; j < normals.size(); ++j) {
+            expect(normals.at(j) != normal, "图标两两不同");
+        }
+        normals.append(normal);
+    }
+
+    QAction plain(QStringLiteral("检查当前页(&K)"), nullptr);
+    plain.setShortcut(QKeySequence(Qt::Key_F7));
+    Icons::attach(&plain, IconKind::Check);
+    expect(!plain.icon().isNull(), "动作配上图标");
+    expect(plain.toolTip() == QStringLiteral("检查当前页 (%1)").arg(plain.shortcut().toString(QKeySequence::NativeText)),
+           "悬停提示是去掉助记符的文字加快捷键");
+    QAction custom(QStringLiteral("打开(&O)"), nullptr);
+    custom.setToolTip(QStringLiteral("打开选中的节点"));
+    Icons::attach(&custom, IconKind::Open);
+    expect(custom.toolTip() == QStringLiteral("打开选中的节点"), "已有自定提示时保留");
+    expect(Icons::plainText(QStringLiteral("导出模板…")) == QStringLiteral("导出模板"), "提示去掉省略号");
+    expect(Icons::plainText(QStringLiteral("A&&B(&X)")) == QStringLiteral("A&B"), "提示去掉助记符，保留 &&");
+}
+
+/* 统一组件：状态色、命令按钮、文字角色、工具条按调色板明暗取色，各模块不再自己写。 */
+void checkComponents()
+{
+    using arp::ui::CommandButton;
+    using arp::ui::CommandRole;
+    using arp::ui::IconKind;
+    using arp::ui::Palette;
+    using arp::ui::StatusColors;
+    using arp::ui::StatusTone;
+    using arp::ui::TextRole;
+    using arp::ui::TextRoles;
+    using arp::ui::ToolBar;
+
+    QWidget paper;
+    paper.setPalette(Palette::paperPalette());
+    QLabel label(&paper);
+    StatusColors::apply(&label, StatusTone::Alarm, true);
+    expect(label.palette().color(QPalette::Window) == StatusColors::paperBackground(StatusTone::Alarm, true)
+               && label.autoFillBackground(),
+           "纸面上的告警取纸面状态色");
+    StatusColors::apply(&label, StatusTone::Alarm, false);
+    expect(label.palette().color(QPalette::Window) == paper.palette().color(QPalette::Window)
+               && !label.autoFillBackground(),
+           "告警复归后恢复继承的底色");
+    QWidget dark;
+    dark.setPalette(Palette::monitorPalette());
+    QLabel darkLabel(&dark);
+    StatusColors::apply(&darkLabel, StatusTone::Alarm, true);
+    expect(darkLabel.palette().color(QPalette::Window) == StatusColors::background(StatusTone::Alarm, true),
+           "深色底上的告警取深色状态色");
+
+    QPushButton button(QStringLiteral("执行"), &paper);
+    CommandButton::applyRole(&button, CommandRole::Primary);
+    expect(button.font().bold() && button.palette().color(QPalette::Button) == QColor(255, 255, 255)
+               && button.palette().color(QPalette::ButtonText) == QColor(0, 0, 0),
+           "纸面主操作是白底黑字粗体");
+    CommandButton::applyRole(&button, CommandRole::Cancel);
+    expect(!button.font().bold() && button.palette().color(QPalette::Button) == paper.palette().color(QPalette::Button),
+           "撤销是普通按钮");
+
+    QLabel hint(&paper);
+    TextRoles::apply(&hint, TextRole::Hint);
+    expect(hint.palette().color(QPalette::WindowText) == Palette::paperMuted(), "说明文字用弱化色");
+    QLabel title(&paper);
+    TextRoles::apply(&title, TextRole::Title);
+    expect(title.font().bold(), "分节标题加粗");
+
+    ToolBar bar(QStringLiteral("测试"), QStringLiteral("toolbar.test"), &paper);
+    QAction *save = bar.addCommand(QStringLiteral("保存(&S)"), IconKind::Save);
+    QAction *kind = bar.addAction(QStringLiteral("四遥"));
+    QToolButton *saveButton = qobject_cast<QToolButton *>(bar.widgetForAction(save));
+    expect(saveButton != nullptr && saveButton->toolButtonStyle() == Qt::ToolButtonIconOnly && !save->icon().isNull()
+               && save->toolTip() == QStringLiteral("保存"),
+           "统一工具条：只显示图标，悬停是文字");
+    expect(kind->icon().isNull(), "没配图标的动作照常显示文字");
+
+    // 禁用的按钮悬停也要显示文字（Qt 自己不给禁用控件弹提示）。离屏平台下移光标不动真鼠标。
+    save->setEnabled(false);
+    paper.resize(300, 80);
+    paper.show();
+    QApplication::processEvents();
+    QCursor::setPos(saveButton->mapToGlobal(saveButton->rect().center()));
+    QEvent enter(QEvent::Enter);
+    QApplication::sendEvent(saveButton, &enter);
+    QElapsedTimer waited;
+    waited.start();
+    while (waited.elapsed() < 2000 && !QToolTip::isVisible()) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(QToolTip::isVisible() && QToolTip::text() == QStringLiteral("保存"), "禁用的工具条按钮悬停显示文字");
+    QToolTip::hideText();
+}
+
+/* 版面检查本身要能查出问题：放不下的标签、下拉框和超出屏幕的窗口要报，放得下的不报。 */
+void checkLayoutAudit()
+{
+    using arp::ui::LayoutAudit;
+    QWidget host;
+    host.resize(400, 200);
+    QLabel label(QStringLiteral("一段放不下的说明文字"), &host);
+    QComboBox combo(&host);
+    combo.addItem(QStringLiteral("时间轴横向"));
+    host.show();
+    QApplication::processEvents();
+
+    label.setGeometry(0, 0, label.sizeHint().width() / 2, label.sizeHint().height());
+    combo.setGeometry(0, 40, combo.minimumSizeHint().height(), combo.sizeHint().height());
+    const QStringList narrow = LayoutAudit::findProblems(&host, QSize(800, 600));
+    expect(narrow.size() == 2, "版面检查查出放不下的标签和下拉框");
+
+    label.resize(label.sizeHint());
+    combo.resize(combo.sizeHint());
+    expect(LayoutAudit::findProblems(&host, QSize(800, 600)).isEmpty(), "放得下时版面检查不报");
+    expect(LayoutAudit::findProblems(&host, QSize(300, 600)).size() == 1, "窗口超出屏幕要报");
+    host.hide();
+}
+
 void checkMetrics()
 {
     const QFont font;
@@ -171,6 +336,32 @@ void checkMetrics()
 
 } // namespace
 
+/* 分区标题（QToolBox 页签）是整行平底：未选中取按钮面，当前分区取 Midlight，底边一条 Mid 色分隔线。 */
+void checkStyle()
+{
+    expect(dynamic_cast<arp::ui::Style *>(qApp->style()) != nullptr, "applyPaper 设置 arp_ui 的 Style");
+    QImage image(120, 24, QImage::Format_ARGB32);
+    QStyleOptionToolBox option;
+    option.rect = image.rect();
+    option.palette = arp::ui::Palette::paperPalette();
+    option.state = QStyle::State_Enabled;
+    {
+        QPainter painter(&image);
+        qApp->style()->drawControl(QStyle::CE_ToolBoxTabShape, &option, &painter);
+    }
+    expect(image.pixelColor(60, 12) == option.palette.color(QPalette::Button),
+           "分区标题平底，底色取按钮面");
+    option.state |= QStyle::State_Selected;
+    {
+        QPainter painter(&image);
+        qApp->style()->drawControl(QStyle::CE_ToolBoxTabShape, &option, &painter);
+    }
+    expect(image.pixelColor(60, 12) == option.palette.color(QPalette::Midlight),
+           "当前分区底色略深");
+    expect(image.pixelColor(60, 23) == option.palette.color(QPalette::Mid),
+           "分区标题底边一条分隔线");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -181,6 +372,11 @@ int main(int argc, char **argv)
     checkMetrics();
     checkGatedCreate();
     checkSymbolColors();
+    arp::ui::Palette::applyPaper(&app);
+    checkStyle();
+    checkIcons();
+    checkComponents();
+    checkLayoutAudit();
     if (failures != 0) {
         return 1;
     }

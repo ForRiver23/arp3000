@@ -7,6 +7,7 @@
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/tool_bar.h"
 #include "column_labels.h"
 #include "studio_ui.h"
 #include "unit_model.h"
@@ -58,7 +59,7 @@ public:
         : RecordPage(pageKey, QString(), moduleName(), context, parent),
           m_modelId(keyOf(pageKey)),
           m_points(new QStandardItemModel(this)),
-          m_bar(new QToolBar(StudioUi::tr("模板"), this)),
+          m_bar(new arp::ui::ToolBar(StudioUi::tr("模板"), QStringLiteral("toolbar.unitModel"), this)),
           m_replace(nullptr) {
         setPageTitle(StudioUi::tr("模板 %1").arg(
             recordCaption(context->store(), QStringLiteral("CFGUNITMODEL"), m_modelId,
@@ -78,13 +79,13 @@ public:
         addTab(view, StudioUi::tr("模板点表"));
         setNote(StudioUi::tr("模板点表的表名就是模板名称，点表只读。新建装置时选这个模板，按点表生成四遥点。"));
 
-        m_bar->setObjectName(QStringLiteral("toolbar.unitModel"));
-        QAction *exportAction = m_bar->addAction(StudioUi::tr("导出模板…"));
-        QAction *importAction = m_bar->addAction(StudioUi::tr("从文件替换点表…"));
+        QAction *exportAction = m_bar->addCommand(StudioUi::tr("导出模板…"), arp::ui::IconKind::Export);
+        QAction *importAction = m_bar->addCommand(StudioUi::tr("从文件替换点表…"), arp::ui::IconKind::Import);
         importAction->setObjectName(QStringLiteral("action.replaceModelPoints"));
         connect(exportAction, &QAction::triggered, this, [this]() { onExport(); });
         connect(importAction, &QAction::triggered, this, [this]() { onReplacePoints(); });
         m_replace = importAction;
+        m_bar->hide();
         reloadPoints();
     }
 
@@ -175,7 +176,7 @@ private:
 
     QString m_modelId;
     QStandardItemModel *m_points;
-    QToolBar *m_bar;
+    arp::ui::ToolBar *m_bar;
     QAction *m_replace;
 };
 

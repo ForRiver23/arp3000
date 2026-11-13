@@ -11,6 +11,8 @@
 #include "studio_window.h"
 #include "synthetic_fixture.h"
 
+#include <QTimer>
+
 namespace arp {
 namespace studio {
 
@@ -80,6 +82,14 @@ void StudioApp::startSessionChannel(const QString &channel) {
     }
     m_subscriber->setChannelName(channel);
     m_subscriber->start();
+}
+
+void StudioApp::askLoginWithoutSession(int waitMs) {
+    QTimer::singleShot(waitMs, this, [this]() {
+        if (!m_context.session().isLoggedIn() && m_window) {
+            onLoginRequested();
+        }
+    });
 }
 
 arp::ui::UserDirectory *StudioApp::userDirectory() {

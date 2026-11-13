@@ -1,6 +1,7 @@
 #include "sld_view.h"
 
 #include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/sld_binding.h"
 
 #include <QFont>
 #include <QGraphicsView>
@@ -88,6 +89,23 @@ void SldView::setFlashPhase(bool on)
 void SldView::setConnected(bool connected)
 {
     m_offline->setVisible(!connected);
+}
+
+void SldView::setPointNames(const arp::canvas::RuntimeCatalog &catalog) {
+    m_scene->setPointNames(arp::canvas::PointTableKind::RtDigital, catalog.digitalNames);
+    m_scene->setPointNames(arp::canvas::PointTableKind::RtAnalog, catalog.analogNames);
+}
+
+QString SldView::toolTipOf(const QString &elementId) const {
+    const QList<QGraphicsItem *> all = m_scene->items();
+    for (int i = 0; i < all.size(); ++i) {
+        const arp::canvas::NodeGraphicsItem *node =
+            dynamic_cast<arp::canvas::NodeGraphicsItem *>(all.at(i));
+        if (node != nullptr && node->elementId() == elementId) {
+            return node->toolTip();
+        }
+    }
+    return QString();
 }
 
 bool SldView::offlineNoticeVisible() const

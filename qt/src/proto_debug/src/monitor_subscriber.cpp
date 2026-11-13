@@ -1,0 +1,122 @@
+#include "arp/proto_debug/monitor_subscriber.h"
+
+#include "arp/proto_debug/monitor_channel.h"
+
+#include <QLocalSocket>
+#include <QtEndian>
+
+namespace arp {
+namespace proto_debug {
+
+MonitorSubscriber::MonitorSubscriber(QObject* parent)
+    : QObject(parent),
+      m_socket(new QLocalSocket(this)),
+      m_retry(),
+      m_pending(),
+      m_channel(),
+      m_started(false),
+      m_connected(false) {
+    m_retry.setSingleShot(true);
+    m_retry.setInterval(kRetryIntervalMs);
+    connect(&m_retry, &QTimer::timeout, this, &MonitorSubscriber::tryConnect);
+    connect(m_socket, &QLocalSocket::connected, this, &MonitorSubscriber::onConnected);
+    connect(m_socket, &QLocalSocket::readyRead, this, &MonitorSubscriber::onReadyRead);
+    connect(m_socket, &QLocalSocket::disconnected, this, &MonitorSubscriber::onDisconnected);
+    connect(m_socket, SIGNAL(error(QLocalSocket::LocalSocketError)), this, SLOT(onSocketError()));
+}
+
+void MonitorSubscriber::start(const QString& channelName) {
+    m_channel = channelName;
+    m_started = true;
+    tryConnect();
+}
+
+void MonitorSubscriber::stop() {
+    m_started = false;
+    m_retry.stop();
+    m_socket->abort();
+    m_pending.clear();
+    setConnected(false);
+}
+
+QString MonitorSubscriber::channelName() const {
+    return m_channel;
+}
+
+bool MonitorSubscriber::isConnected() const {
+    return m_connected;
+}
+
+void MonitorSubscriber::tryConnect() {
+    if (!m_started) {
+        return;
+    }
+    if (m_socket->state() == QLocalSocket::UnconnectedState) {
+        m_socket->connectToServer(m_channel);
+    }
+}
+
+void MonitorSubscriber::onConnected() {
+    m_pending.clear();
+    setConnected(true);
+}
+
+void MonitorSubscriber::onReadyRead() {
+    m_pending.append(m_socket->readAll());
+    QVector<DebugRecord> records;
+    bool broken = false;
+    while (m_pending.size() >= 4) {
+        const quint32 length =
+            qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(m_pending.constData()));
+        if (length > static_cast<quint32>(kMaxWireRecordBytes)) {
+            broken = true;
+            break;
+        }
+        const int total = 4 + static_cast<int>(length);
+        if (m_pending.size() < total) {
+            break;
+        }
+        DebugRecord record;
+        if (decodeRecord(m_pending.mid(4, static_cast<int>(length)), &record)) {
+            records.append(record);
+        }
+        m_pending.remove(0, total);
+    }
+    if (!records.isEmpty()) {
+        emit recordsReceived(records);
+    }
+    if (broken) {
+        // 长度头对不上，后面的字节都无法分界，断开后重连从头开始。
+        m_socket->abort();
+    }
+}
+
+void MonitorSubscriber::onDisconnected() {
+    m_pending.clear();
+    setConnected(false);
+    scheduleRetry();
+}
+
+void MonitorSubscriber::onSocketError() {
+    if (m_socket->state() == QLocalSocket::UnconnectedState) {
+        setConnected(false);
+        scheduleRetry();
+    }
+}
+
+void MonitorSubscriber::setConnected(bool connected) {
+    if (m_connected == connected) {
+        return;
+    }
+    m_connected = connected;
+    emit connectedChanged(connected);
+}
+
+void MonitorSubscriber::scheduleRetry() {
+    if (m_started && !m_retry.isActive()) {
+        m_retry.start();
+    }
+}
+
+}  // namespace proto_debug
+}  // namespace arp

@@ -50,6 +50,9 @@ struct RuntimeCatalog {
     QList<TagMark> tagMarks;
     /* RTDIGITAL.ALARMSIGNALTYPE：遥信的告警信号类型（事故、预告、告知）。没有键即空值，只进 COS。 */
     QHash<qint64, int> alarmSignalTypeByYx;
+    /* RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME：鼠标停在图元上时显示的信号描述。 */
+    QHash<qint64, QString> digitalNames;
+    QHash<qint64, QString> analogNames;
 };
 
 enum class RuntimeKind {

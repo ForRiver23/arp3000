@@ -6,6 +6,7 @@
 #include <QRectF>
 #include <QString>
 
+class QFont;
 class QPainter;
 
 namespace arp {
@@ -48,6 +49,9 @@ public:
                           const QRectF &rect,
                           const QString &name,
                           const SymbolLook &look = SymbolLook());
+    // paintName 用 base 字体（画时是画笔的字体，一般就是程序字体）画出的文字实际占的矩形。
+    // 鼠标命中只认这块，不认 rect 里没有字的空白。
+    static QRectF nameBounds(const QRectF &rect, const QString &name, const QFont &base);
 
     // 是否为目录型标注图元（远方就地、遥测显示等）。
     static bool isCatalogMark(SymbolKind kind);

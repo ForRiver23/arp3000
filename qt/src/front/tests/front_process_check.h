@@ -7,6 +7,9 @@
 #include <QtCore/QString>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
+#include <QtCore/QVector>
+
+#include "arp/proto_debug/monitor_subscriber.h"
 
 namespace arp {
 namespace front {
@@ -15,10 +18,12 @@ class PeerServer;
 
 // arp_front_process_check：前置进程端到端自检。
 // 本进程起 arp_rtdbmng（临时实例名）和三个仿真对端：IEC 104 的 A、B 两侧各一个，Modbus TCP 一个。
-// 再起 arp_front 子进程，用临时 front.ini 指向这些对端。本进程附着实时库，依次核对：
+// 再起 arp_front 子进程，用临时 front.ini 指向这些对端。本进程附着实时库，并订阅前置进程的
+// 报文监视通道（通道名随临时实例名），依次核对：
 //   1. 总召后的遥测、遥信断面，以及 Modbus 轮询得到的遥信、遥测；
 //   2. 对端自发的带时标变位进入 SOE 队列，时标与内容一致；
-//   3. 断开工作侧（A 侧，若 A 为工作侧）后，数据经另一侧继续到达实时库。
+//   3. 断开工作侧（A 侧，若 A 为工作侧）后，数据经另一侧继续到达实时库；
+//   4. 报文监视收到两个端口的收发报文：104 端口两侧都有，SOE 那一帧归为 SOE，Modbus 请求和应答都有。
 // 总超时 60 秒，全部通过返回 0。
 class FrontProcessCheck : public QObject {
     Q_OBJECT
@@ -34,7 +39,19 @@ private slots:
     void onDeadline();
 
 private:
-    enum class Stage { WaitRtdb, WaitData, WaitSoe, WaitFailover, Done, Failed };
+    enum class Stage { WaitRtdb, WaitData, WaitSoe, WaitFailover, WaitMonitor, Done, Failed };
+
+    // 报文监视里见到的报文，按位记。
+    enum MonitorSeen {
+        kSeenIec104Sent = 1 << 0,
+        kSeenIec104Received = 1 << 1,
+        kSeenIec104SideA = 1 << 2,
+        kSeenIec104SideB = 1 << 3,
+        kSeenSoe = 1 << 4,
+        kSeenModbusRequest = 1 << 5,
+        kSeenModbusReply = 1 << 6,
+        kSeenAll = (1 << 7) - 1
+    };
 
     bool attachRtdb();
     bool startPeers();
@@ -45,6 +62,8 @@ private:
     bool checkSoe();
     void chooseActiveSide();
     bool checkFailover();
+    void noteMonitorRecords(const QVector<proto_debug::DebugRecord>& records);
+    QString monitorMissing() const;
     void finish(bool ok, const QString& reason);
     void stopChildren();
 
@@ -64,6 +83,9 @@ private:
     Stage m_stage;
     QDateTime m_soeTime;
     qint64 m_ycTimeBeforeDrop;
+    proto_debug::MonitorSubscriber m_monitor;
+    int m_monitorSeen;
+    int m_monitorRecords;
 };
 
 }  // namespace front

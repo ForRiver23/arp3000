@@ -1,0 +1,46 @@
+#ifndef ARP_PROTO_DEBUG_MONITOR_PUBLISHER_H
+#define ARP_PROTO_DEBUG_MONITOR_PUBLISHER_H
+
+#include "arp/proto_debug/monitor_types.h"
+
+#include <QList>
+#include <QObject>
+#include <QString>
+
+class QLocalServer;
+class QLocalSocket;
+
+namespace arp {
+namespace proto_debug {
+
+// 报文监视通道的发布方（前置进程一侧）：在本地套接字上监听，每条记录推给所有订阅方。
+// 订阅方读得慢、积压超过上限时，这一路暂时丢记录，不拖慢规约收发。
+class MonitorPublisher : public QObject {
+    Q_OBJECT
+
+public:
+    explicit MonitorPublisher(QObject* parent = nullptr);
+    ~MonitorPublisher() override;
+
+    // 上次异常退出留下的同名套接字会先清掉再监听。
+    bool listen(const QString& channelName, QString* error);
+    void close();
+    bool isListening() const;
+    QString channelName() const;
+
+    // 没有订阅方时 publish 什么也不做；调用方可以先看它，省掉拼记录。
+    int clientCount() const;
+    void publish(const DebugRecord& record);
+
+private slots:
+    void onNewConnection();
+
+private:
+    QLocalServer* m_server;
+    QList<QLocalSocket*> m_clients;
+};
+
+}  // namespace proto_debug
+}  // namespace arp
+
+#endif

@@ -13,6 +13,8 @@ class QAction;
 class QDockWidget;
 class QLabel;
 class QMenu;
+class QResizeEvent;
+class QShowEvent;
 class QStackedWidget;
 class QTabWidget;
 class QTableView;
@@ -31,8 +33,8 @@ class StudioRegistry;
 enum class CloseAnswer { Ask, Save, Discard, Cancel };
 
 /*
- * 组态工具的外框（docs/ui/studio-frame.md 第 2 节）：左侧配置导航、中间文档页签、右侧属性、
- * 底部信息输出、状态栏。文件、编辑、窗口、帮助是外框的；保存、撤销、复制等转给当前页；
+ * 组态工具的外框（docs/ui/studio-frame.md 第 2 节）：左侧配置导航、中间文档页签、右侧属性
+ * （当前页有属性时才显示）、底部信息输出、状态栏。文件、编辑、窗口、帮助是外框的；保存、撤销、复制等转给当前页；
  * 插入、排列和当前页工具条随页签切换。
  */
 class StudioWindow : public QMainWindow {
@@ -87,6 +89,9 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void onOpenRequested(const QString &pageKey);
@@ -109,6 +114,8 @@ private:
     void attachPage(ConfigPage *page);
     void detachPageChrome();
     void attachPageChrome(ConfigPage *page);
+    void placePageToolBars();
+    void syncPropertyDock();
     void refreshTabText(ConfigPage *page);
     QString tabText(ConfigPage *page) const;
     int askSave(ConfigPage *page);
@@ -123,6 +130,8 @@ private:
     QDockWidget *m_logDock;
     QStackedWidget *m_propStack;
     QWidget *m_propBlank;
+    /* 用户要不要属性栏（视图菜单、停靠窗的关闭钮）；当前页没有属性时不论如何都收起。 */
+    bool m_propWanted;
     QTableView *m_logView;
     QUndoGroup *m_undoGroup;
     QToolBar *m_commonBar;
@@ -169,6 +178,8 @@ private:
     CloseAnswer m_closeAnswer;
     int m_closePrompts;
     bool m_persistLayout;
+    bool m_layoutRestored;
+    bool m_dockSizesApplied;
 };
 
 }  // namespace studio

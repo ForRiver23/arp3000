@@ -2,10 +2,14 @@
 
 #include "alarm_feed.h"
 #include "memory_user_directory.h"
-#include "palette.h"
 #include "arp/realtime/live_data_source.h"
+#include "arp/ui/layout_audit.h"
+#include "arp/ui/palette.h"
+#include "arp/ui/status_tone.h"
+#include "arp/ui/tool_bar.h"
 #include "arp/canvas/sld_binding.h"
-#include "process_status_source.h"
+#include "arp/launcher/status_server.h"
+#include "process_guard.h"
 #include "sld_view.h"
 #include "task_bar.h"
 
@@ -17,6 +21,7 @@
 #include <QColor>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QMenu>
 #include <QRegularExpression>
 #include <QCoreApplication>
@@ -27,10 +32,14 @@
 #include <QList>
 #include <QMenuBar>
 #include <QPalette>
+#include <QRandomGenerator>
 #include <QRect>
 #include <QSize>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTextStream>
+#include <QThread>
+#include <QWidgetAction>
 
 namespace arp {
 namespace client {
@@ -69,15 +78,20 @@ bool checkStartup(TaskBar *bar, QString *error)
         return failWith(error, QObject::tr("有未复归告警时未打开告警窗口"));
     }
     const QWidget *alarm = bar->findChild<QWidget *>(QStringLiteral("taskbar.alarm"));
-    if (alarm == nullptr || alarm->palette().color(QPalette::ButtonText) != Palette::alarmFg()) {
+    const QColor alarmInk =
+        ui::StatusColors::foreground(QApplication::palette(), ui::StatusTone::Alarm, true);
+    if (alarm == nullptr || alarm->palette().color(QPalette::ButtonText) != alarmInk) {
         return failWith(error, QObject::tr("有未复归告警时任务栏告警灯未上色"));
     }
     return true;
 }
 
 /* 版面：任务栏贴在屏幕底部、与屏幕同宽，主接线图占满任务栏上方，两者不重叠。 */
-bool checkLayout(TaskBar *bar, const QSize &screen, QString *error)
-{
+bool checkLayout(TaskBar *bar, const QSize &pixels, QString *error) {
+    // pixels 是物理像素，窗口几何是逻辑像素：按设备像素比换算（同
+    // placeForSnap），与跑测试的机器的缩放无关。
+    const qreal ratio = qApp->devicePixelRatio();
+    const QSize screen(qRound(pixels.width() / ratio), qRound(pixels.height() / ratio));
     const QRect sld = bar->sldView()->geometry();
     const QRect strip = bar->geometry();
     if (strip.width() != screen.width() || sld.width() != screen.width() || strip.top() != sld.bottom() + 1
@@ -90,18 +104,22 @@ bool checkLayout(TaskBar *bar, const QSize &screen, QString *error)
     return true;
 }
 
-/* 组态工具的门槛：未登录时菜单项不可用，也打不开。 */
+/* 组态工具的门槛：未登录时「维护工具 → 组态工具」照样能点，但不启动进程，先转去登录。 */
 bool checkStudioGate(TaskBar *bar, QString *error)
 {
-    if (bar->isLoggedIn() || bar->studioActionEnabled()) {
-        return failWith(error, QObject::tr("未登录即可打开组态工具"));
+    if (bar->isLoggedIn() || !bar->studioActionEnabled()) {
+        return failWith(error, QObject::tr("未登录时维护工具里的组态工具点不了"));
     }
     if (bar->launchStudio()) {
         return failWith(error, QObject::tr("未登录直接启动了组态工具"));
     }
+    if (!bar->studioLaunchPending()) {
+        return failWith(error, QObject::tr("未登录点组态工具没有转去登录"));
+    }
     return true;
 }
 
+/* 接着门槛那一步：登录成功后组态工具接着打开（自检里不真的拉起进程）。 */
 bool checkLoginAndStudio(TaskBar *bar, QString *error)
 {
     QString loginError;
@@ -109,6 +127,9 @@ bool checkLoginAndStudio(TaskBar *bar, QString *error)
         return failWith(error, loginError.isEmpty() ? QObject::tr("维护登录失败") : loginError);
     }
     QApplication::processEvents();
+    if (bar->studioLaunchPending()) {
+        return failWith(error, QObject::tr("登录后没有接着打开组态工具"));
+    }
     if (!bar->isLoggedIn() || !bar->studioActionEnabled()) {
         return failWith(error, QObject::tr("登录后组态工具仍不可用"));
     }
@@ -182,36 +203,100 @@ bool checkAlarmCategory(QString *error)
     return true;
 }
 
-/* 进程状态：快照解析要过；连不上守护进程时必须返回空快照和错误，不能给假状态。
- * 用本进程独有的套接字名，不会误连到真正在运行的 arp_launcher。 */
-bool checkProcessStatus(TaskBar *bar, QString *error)
-{
-    QList<ProcessEntry> entries;
-    const QStringList good = QStringList()
-        << QStringLiteral("arp_launcher_status 1")
-        << QStringLiteral("sld\tready\t0\t120\t\t")
-        << QStringLiteral("end");
-    if (!LauncherStatusSource::parseLines(good, &entries, error)
-        || entries.size() != 1 || entries.at(0).state != QStringLiteral("ready")) {
-        return failWith(error, QObject::tr("状态快照解析不对"));
+/* 在另一个线程里按同一份配置再起一份守护，结果在线程结束后读。 */
+class GuardProbe : public QThread {
+public:
+    explicit GuardProbe(const QString &ini) : started(false), guarding(true), m_ini(ini) {}
+
+    bool started;
+    bool guarding;
+    QString error;
+
+protected:
+    void run() override {
+        ProcessGuard second;
+        started = second.start(m_ini, &error);
+        guarding = second.isGuarding();
     }
-    const QStringList bad = QStringList() << QStringLiteral("not_a_snapshot");
-    if (LauncherStatusSource::parseLines(bad, &entries, error)) {
-        return failWith(error, QObject::tr("格式不符的快照被接受"));
+
+private:
+    QString m_ini;
+};
+
+/* 进程守护由任务栏负责：任务栏上不显示守护状态；按 launcher.ini
+ * 拉起后台进程，配置里的任务栏自己跳过，
+ * 对它的依赖视为已满足；后台进程故障进信息区；同名状态套接字上已有守护时不重复拉起；停止后套接字关闭。
+ * 受守护的是一个拉不起来的假程序（普通文本文件），启动失败即判故障，不会真的拉起进程。
+ * 配置和日志放临时目录，套接字名带进程号和随机数（自检隔离）。 */
+bool checkProcessGuard(TaskBar *bar, QString *error) {
+    if (bar->findChild<QWidget *>(QStringLiteral("taskbar.process")) != nullptr) {
+        return failWith(error, QObject::tr("任务栏仍显示进程守护状态"));
     }
-    const LauncherStatusSource isolated(
-        QStringLiteral("arp_client_check_%1").arg(QCoreApplication::applicationPid()));
-    QString fetchError;
-    if (isolated.fetch(&entries, &fetchError) || !entries.isEmpty() || fetchError.isEmpty()) {
-        return failWith(error, QObject::tr("守护进程未运行时不应给出状态"));
+    QTemporaryDir dir;
+#if defined(Q_OS_WIN)
+    const QString fake = dir.filePath(QStringLiteral("fake_child.exe"));
+#else
+    const QString fake = dir.filePath(QStringLiteral("fake_child"));
+#endif
+    QFile fakeFile(fake);
+    if (!dir.isValid() || !fakeFile.open(QIODevice::WriteOnly) ||
+        fakeFile.write("not a program\n") < 0) {
+        return failWith(error, QObject::tr("无法准备临时目录"));
     }
-    /* 任务栏用的也是本进程独有的名字，应显示同一个原因，不显示假状态。 */
-    if (bar->processText() != fetchError) {
-        return failWith(error, QObject::tr("任务栏的进程状态不是守护进程给出的原因：%1").arg(bar->processText()));
+    fakeFile.close();
+    const QString statusName = QStringLiteral("arp_client_check_%1_%2")
+                                   .arg(QCoreApplication::applicationPid())
+                                   .arg(QRandomGenerator::global()->generate());
+    const QString ini = dir.filePath(QStringLiteral("launcher.ini"));
+    QFile iniFile(ini);
+    if (!iniFile.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return failWith(error, QObject::tr("无法写临时配置"));
+    }
+    QTextStream text(&iniFile);
+    text.setCodec("UTF-8");
+    text << "[launcher]\nlog_dir=logs\nworkdir=.\nstop_timeout_ms=300\nbackoff_base_ms=50\n"
+         << "backoff_max_ms=100\nrestart_window_ms=60000\nstatus_name=" << statusName << "\n\n"
+         << "[arp_client]\nprogram=" << QCoreApplication::applicationFilePath()
+         << "\nargs=--version\n\n"
+         << "[fake]\nprogram=" << fake << "\ndepends=arp_client\nrestart_limit=0\n";
+    text.flush();
+    iniFile.close();
+
+    if (!bar->startProcessGuard(ini)) {
+        return failWith(error, QObject::tr("后台进程没有拉起：%1").arg(bar->messageText()));
+    }
+    ProcessGuard *guard = bar->processGuard();
+    if (!guard->isGuarding() || guard->processNames() != QStringList(QStringLiteral("fake"))) {
+        return failWith(error, QObject::tr("配置里的任务栏自己没有跳过：%1")
+                                   .arg(guard->processNames().join(QLatin1Char(','))));
+    }
+    const QString expected = QObject::tr("后台进程 fake 故障");
+    QElapsedTimer waited;
+    waited.start();
+    while (waited.elapsed() < 5000 && !bar->messageText().startsWith(expected)) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    if (!bar->messageText().startsWith(expected)) {
+        return failWith(error, QObject::tr("后台进程故障没有进信息区：%1").arg(bar->messageText()));
+    }
+    // 第二份守护在另一个线程里探测：状态套接字由本线程的事件循环应答，同一线程里同步读会读不到。
+    GuardProbe probe(ini);
+    probe.start();
+    while (!probe.isFinished()) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    probe.wait();
+    if (!probe.started || probe.guarding) {
+        return failWith(error, QObject::tr("本机已有守护时又拉起了一份：%1").arg(probe.error));
+    }
+    guard->stop();
+    QStringList lines;
+    QString readError;
+    if (guard->isGuarding() || arp::launcher::readStatus(statusName, 500, &lines, &readError)) {
+        return failWith(error, QObject::tr("停止后守护仍在"));
     }
     return true;
 }
-
 /* 记录确认写入的内存数据源：确认队列在这里就是确认记录列表。 */
 class RecordingLiveSource : public arp::realtime::MemoryLiveDataSource {
 public:
@@ -234,15 +319,22 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
         return failWith(error, QObject::tr("缺少主接线图"));
     }
     QString elementId;
+    QString signalName;
     const QList<arp::canvas::PointBinding> &bindings = sld->document().sceneData().bindings();
     for (int i = 0; i < bindings.size(); ++i) {
         if (bindings.at(i).tableKind == arp::canvas::PointTableKind::RtDigital
             && bindings.at(i).signalId == 4) {
             elementId = bindings.at(i).elementId;
+            signalName = bindings.at(i).signalName;
         }
     }
     if (elementId.isEmpty()) {
         return failWith(error, QObject::tr("样例里没有 844 的遥信绑定"));
+    }
+    /* 鼠标停在图元上显示信号描述，不显示信号号。 */
+    if (signalName.isEmpty() || sld->toolTipOf(elementId) != signalName) {
+        return failWith(
+            error, QObject::tr("主接线图悬停提示不是信号描述：%1").arg(sld->toolTipOf(elementId)));
     }
     /* 未登录时确认人用「值班员」，这里先退出登录。 */
     bar->logout();
@@ -253,8 +345,16 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     point.timeTag = QDateTime::currentMSecsSinceEpoch();
     point.unacked = true;
     source.setDigital(4, point);
-    bar->attachSource(&source, arp::canvas::RuntimeCatalog());
+    /* 接入运行目录后用库里的描述（RTDIGITAL.YXSIGNALNAME）。 */
+    arp::canvas::RuntimeCatalog catalog;
+    catalog.digitalNames.insert(4, QStringLiteral("844 断路器位置"));
+    bar->attachSource(&source, catalog);
     QApplication::processEvents();
+    if (sld->toolTipOf(elementId) != catalog.digitalNames.value(4)) {
+        return failWith(
+            error,
+            QObject::tr("接入运行目录后悬停提示不是库里的描述：%1").arg(sld->toolTipOf(elementId)));
+    }
     if (!bar->isSwitchUnconfirmed(elementId)) {
         return failWith(error, QObject::tr("变位未确认的开关没有标为未确认"));
     }
@@ -330,13 +430,41 @@ bool checkSessionPublish(TaskBar *bar, QString *error)
     return true;
 }
 
-bool checkNoStyleSheet(TaskBar *bar, QString *error)
-{
-    const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
-    if (!bar->styleSheet().isEmpty() || !bar->sldView()->styleSheet().isEmpty()
-        || !qApp->styleSheet().isEmpty()
-        || rt == nullptr || !rt->styleSheet().isEmpty() || !rt->page()->styleSheet().isEmpty()) {
+/* 统一组件：报表、报文监视也打开后，全部窗口零样式表、整程序纸面调色板，工具条按钮都有悬停文字。 */
+bool checkUnifiedUi(TaskBar *bar, QString *error) {
+    const char *windows[] = {"menu.report", "menu.protocol"};
+    for (int i = 0; i < 2; ++i) {
+        QAction *open = bar->findChild<QAction *>(QLatin1String(windows[i]));
+        if (open == nullptr) {
+            return failWith(error, QObject::tr("开始菜单缺少：%1").arg(QLatin1String(windows[i])));
+        }
+        open->trigger();
+    }
+    QApplication::processEvents();
+    if (bar->findChild<arp::RealtimeWindow *>() == nullptr || !qApp->styleSheet().isEmpty()) {
         return failWith(error, QObject::tr("界面使用了样式表"));
+    }
+    const QWidgetList widgets = QApplication::allWidgets();
+    for (int i = 0; i < widgets.size(); ++i) {
+        if (!widgets.at(i)->styleSheet().isEmpty()) {
+            return failWith(error,
+                            QObject::tr("界面使用了样式表：%1").arg(widgets.at(i)->objectName()));
+        }
+        const ui::ToolBar *toolBar = qobject_cast<ui::ToolBar *>(widgets.at(i));
+        const QList<QAction *> actions =
+            toolBar != nullptr ? toolBar->actions() : QList<QAction *>();
+        for (int k = 0; k < actions.size(); ++k) {
+            const QString tip = actions.at(k)->toolTip();
+            const bool button = !actions.at(k)->isSeparator() &&
+                                qobject_cast<QWidgetAction *>(actions.at(k)) == nullptr;
+            if (button && (tip.isEmpty() || tip.contains(QLatin1Char('&')))) {
+                return failWith(
+                    error, QObject::tr("工具条按钮没有悬停文字：%1").arg(actions.at(k)->text()));
+            }
+        }
+    }
+    if (!ui::Palette::isPaper(qApp->palette())) {
+        return failWith(error, QObject::tr("运行程序没有用统一的纸面调色板"));
     }
     return true;
 }
@@ -348,24 +476,17 @@ int runClientCheck()
     QApplication::instance()->setProperty("arp.client.check", true);
     const QSize screen(1920, 1080);
     TaskBar bar;
-    bar.setStatusName(QStringLiteral("arp_client_check_%1").arg(QCoreApplication::applicationPid()));
     bar.placeForSnap(screen);
     bar.showAll();
     QApplication::processEvents();
 
     QString error;
-    const bool passed = checkStartup(&bar, &error)
-        && checkLayout(&bar, screen, &error)
-        && checkStudioGate(&bar, &error)
-        && checkLoginAndStudio(&bar, &error)
-        && checkStartMenu(&bar, &error)
-        && checkSessionPublish(&bar, &error)
-        && checkRealtime(&bar, &error)
-        && checkNoStyleSheet(&bar, &error)
-        && checkSwitchConfirm(&bar, &error)
-        && checkUserDirectory(&error)
-        && checkAlarmCategory(&error)
-        && checkProcessStatus(&bar, &error);
+    const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error) &&
+                        checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error) &&
+                        checkStartMenu(&bar, &error) && checkSessionPublish(&bar, &error) &&
+                        checkRealtime(&bar, &error) && checkUnifiedUi(&bar, &error) &&
+                        checkSwitchConfirm(&bar, &error) && checkUserDirectory(&error) &&
+                        checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");
@@ -376,6 +497,50 @@ int runClientCheck()
         return 1;
     }
     out << QStringLiteral("arp_client: 自检通过\n");
+    return 0;
+}
+
+int runClientLayoutCheck(const QSize &screen) {
+    // 截图模式：所有窗口不上屏；自检模式：不真的拉起组态工具、不弹提示框。
+    QApplication::instance()->setProperty("arp.client.snap", true);
+    QApplication::instance()->setProperty("arp.client.check", true);
+    TaskBar bar;
+    bar.placeForSnap(screen);
+    bar.showAll();
+    bar.openRealtime();
+    const char *windows[] = {"menu.alarm", "menu.report", "menu.protocol", "menu.login"};
+    for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); ++i) {
+        QAction *open = bar.findChild<QAction *>(QLatin1String(windows[i]));
+        if (open != nullptr) {
+            open->trigger();
+        }
+    }
+    for (int i = 0; i < 5; ++i) {
+        QApplication::processEvents();
+    }
+
+    const qreal ratio = qApp->devicePixelRatio();
+    const QSize logical(qRound(screen.width() / ratio), qRound(screen.height() / ratio));
+    QStringList problems;
+    const QWidgetList windowsShown = QApplication::topLevelWidgets();
+    for (int i = 0; i < windowsShown.size(); ++i) {
+        problems += ui::LayoutAudit::findProblems(windowsShown.at(i), logical);
+    }
+    const QString where =
+        QStringLiteral("%1x%2 缩放 %3").arg(screen.width()).arg(screen.height()).arg(ratio);
+    if (!problems.isEmpty()) {
+        QTextStream err(stderr);
+        err.setCodec("UTF-8");
+        for (int i = 0; i < problems.size(); ++i) {
+            err << QStringLiteral("arp_client: ") << where << QStringLiteral("：") << problems.at(i)
+                << QStringLiteral("\n");
+        }
+        err << QStringLiteral("arp_client: 版面检查发现 %1 处问题\n").arg(problems.size());
+        return 1;
+    }
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral("arp_client: 版面检查通过（%1）\n").arg(where);
     return 0;
 }
 

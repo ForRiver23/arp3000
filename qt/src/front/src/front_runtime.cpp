@@ -2,18 +2,25 @@
 
 #include "arp/front/control_dispatcher.h"
 #include "arp/front/front_log.h"
+#include "arp/front/front_monitor.h"
 #include "arp/front/iec103_port_channel.h"
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/modbus_tcp_port_channel.h"
 #include "arp/front/modbus_rtu_port_channel.h"
 #include "arp/front/rtdb_sink.h"
+#include "arp/proto_debug/monitor_channel.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 namespace arp {
 namespace front {
 
 FrontRuntime::FrontRuntime(QObject* parent)
-    : QObject(parent), m_sink(nullptr), m_dispatcher(nullptr), m_channels(), m_started(false)
+    : QObject(parent),
+      m_sink(nullptr),
+      m_dispatcher(nullptr),
+      m_monitor(nullptr),
+      m_channels(),
+      m_started(false)
 {}
 
 FrontRuntime::~FrontRuntime()
@@ -42,6 +49,16 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     }
     m_sink = new RtdbSink(&db);
     m_dispatcher = new ControlDispatcher(&db, this);
+    m_monitor = new FrontMonitor(this);
+    const QString monitorChannel = proto_debug::monitorChannelName(instanceName);
+    QString monitorError;
+    if (m_monitor->listen(monitorChannel, &monitorError)) {
+        logInfo(QStringLiteral("报文监视通道 %1").arg(monitorChannel));
+    } else {
+        logError(QStringLiteral("报文监视通道 %1 打不开，报文监视看不到本进程的报文：%2")
+                     .arg(monitorChannel)
+                     .arg(monitorError));
+    }
 
     QVector<PortConfig> ports;
     if (!source.load(&ports, error)) {
@@ -64,6 +81,7 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
             continue;
         }
         QString channelError;
+        m_monitor->watch(channel);
         if (channel->start(&channelError)) {
             m_channels.append(channel);
         } else {

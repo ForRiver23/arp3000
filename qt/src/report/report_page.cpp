@@ -5,7 +5,10 @@
 #include "report_export.h"
 #include "report_mapper.h"
 #include "report_repository.h"
-#include "report_theme.h"
+#include "arp/ui/icons.h"
+#include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
 
 #include <QComboBox>
 #include <QDateEdit>
@@ -115,16 +118,13 @@ ReportPage::ReportPage(QWidget *parent)
     m_periodCombo->addItem(tr("日报"), kReportTypeDaily);
     m_periodCombo->addItem(tr("月报"), kReportTypeMonthly);
     m_periodCombo->addItem(tr("年报"), kReportTypeYearly);
-    m_periodCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_periodCombo->setMinimumContentsLength(2);
-    m_periodCombo->setMaximumWidth(72);
+    // 宽度按选项文字量，不写死像素：字号和缩放变了也放得下（不给文字控件设固定宽度）。
+    m_periodCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
 
     m_axisCombo = new QComboBox(toolbar);
     m_axisCombo->addItem(tr("时间轴横向"), kTimeAxisHorizontal);
     m_axisCombo->addItem(tr("时间轴纵向"), kTimeAxisVertical);
-    m_axisCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_axisCombo->setMinimumContentsLength(4);
-    m_axisCombo->setMaximumWidth(96);
+    m_axisCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
 
     m_dateGroup = new QWidget(toolbar);
     QHBoxLayout *dateLayout = new QHBoxLayout(m_dateGroup);
@@ -134,7 +134,6 @@ ReportPage::ReportPage(QWidget *parent)
     m_runDate = new QDateEdit(QDate::currentDate(), m_dateGroup);
     m_runDate->setCalendarPopup(true);
     m_runDate->setDisplayFormat(QString::fromUtf8("yyyy-MM-dd"));
-    m_runDate->setMaximumWidth(104);
     dateLayout->addWidget(m_runDate);
 
     m_saveButton = new QPushButton(tr("保存"), toolbar);
@@ -142,6 +141,8 @@ ReportPage::ReportPage(QWidget *parent)
     QToolButton *exportButton = new QToolButton(toolbar);
     exportButton->setObjectName(QString::fromUtf8("ReportExport"));
     exportButton->setText(tr("导出"));
+    exportButton->setIcon(ui::Icons::icon(ui::IconKind::Export));
+    exportButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     exportButton->setPopupMode(QToolButton::InstantPopup);
     QMenu *exportMenu = new QMenu(exportButton);
     exportMenu->addAction(tr("CSV"), this, SLOT(onExportCsv()));
@@ -168,6 +169,7 @@ ReportPage::ReportPage(QWidget *parent)
 
     m_modeCaption = new QLabel(tr("当前：编辑"), sideBody);
     m_modeCaption->setObjectName(QString::fromUtf8("ReportModeCaption"));
+    ui::TextRoles::apply(m_modeCaption, ui::TextRole::Title);
     sideLayout->addWidget(m_modeCaption);
 
     QWidget *modeRow = new QWidget(sideBody);
@@ -221,6 +223,7 @@ ReportPage::ReportPage(QWidget *parent)
     centerLayout->setSpacing(4);
     m_sheetHint = new QLabel(tr("空表。输入文字，以 = 开头写公式。"), center);
     m_sheetHint->setObjectName(QString::fromUtf8("ReportEmpty"));
+    ui::TextRoles::apply(m_sheetHint, ui::TextRole::Hint);
     m_sheetHint->setWordWrap(false);
     m_sheetHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     centerLayout->addWidget(m_sheetHint);
@@ -252,6 +255,7 @@ ReportPage::ReportPage(QWidget *parent)
     detailLayout->addWidget(new QLabel(tr("属性"), detailBody));
     m_emptyHint = new QLabel(tr("未选择单元格。"), detailBody);
     m_emptyHint->setObjectName(QString::fromUtf8("ReportEmpty"));
+    ui::TextRoles::apply(m_emptyHint, ui::TextRole::Hint);
     m_emptyHint->setWordWrap(false);
     detailLayout->addWidget(m_emptyHint);
 
@@ -316,7 +320,6 @@ ReportPage::ReportPage(QWidget *parent)
             this, SLOT(onNavChanged(QModelIndex)));
     m_navView->selectRow(0);
 
-    applyStudioReportStyle(this);
     refreshModeUi();
 }
 
@@ -349,15 +352,6 @@ void ReportPage::setRunMode()
     refreshModeUi();
 }
 
-void ReportPage::polishPrimary(QWidget *widget)
-{
-    if (widget == 0 || widget->style() == 0) {
-        return;
-    }
-    widget->style()->unpolish(widget);
-    widget->style()->polish(widget);
-}
-
 void ReportPage::refreshModeUi()
 {
     m_editModeButton->setChecked(m_editMode);
@@ -369,12 +363,9 @@ void ReportPage::refreshModeUi()
     m_periodCombo->setEnabled(m_editMode);
     m_navView->setEnabled(m_editMode);
     m_dateGroup->setVisible(!m_editMode);
-    m_saveButton->setProperty("primary", m_editMode);
-    m_runButton->setProperty("primary", !m_editMode);
-    polishPrimary(m_saveButton);
-    polishPrimary(m_runButton);
-    polishPrimary(m_editModeButton);
-    polishPrimary(m_runModeButton);
+    // 当前模式下的主操作：编辑时是保存，运行时是运行（arp_ui 的统一按钮角色）。
+    ui::CommandButton::applyRole(m_saveButton, m_editMode ? ui::CommandRole::Primary : ui::CommandRole::Secondary);
+    ui::CommandButton::applyRole(m_runButton, m_editMode ? ui::CommandRole::Secondary : ui::CommandRole::Primary);
     m_table->setEditTriggers(m_editMode ? QAbstractItemView::AllEditTriggers
                                         : QAbstractItemView::NoEditTriggers);
     bool blank = true;
@@ -423,8 +414,7 @@ void ReportPage::refreshDetail()
     m_contentEdit->setText(content);
     m_contentEdit->setReadOnly(!m_editMode);
     m_runValueLabel->setText(shown.isEmpty() ? tr("空") : shown);
-    m_runValueLabel->setProperty("alarm", alarm);
-    polishPrimary(m_runValueLabel);
+    ui::StatusColors::apply(m_runValueLabel, ui::StatusTone::Alarm, alarm);
     m_typeCombo->blockSignals(false);
     m_contentEdit->blockSignals(false);
     m_detailLock = false;

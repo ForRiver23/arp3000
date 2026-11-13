@@ -32,10 +32,10 @@ target_include_directories(arp_commcfg PUBLIC
 )
 
 target_link_libraries(arp_commcfg
-    PUBLIC Qt5::Core Qt5::Widgets
+    PUBLIC arp_ui Qt5::Core Qt5::Widgets
 )
 
-if(ARP_BUILD_DEMOS AND ARP_COMMcfg_STANDALONE)
+if(ARP_BUILD_DEMOS)
     add_executable(arp_commcfg_demo commcfg_standalone_main.cpp)
     target_link_libraries(arp_commcfg_demo PRIVATE arp_commcfg arp_core)
 endif()

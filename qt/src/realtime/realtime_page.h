@@ -7,23 +7,17 @@
 #include <QMainWindow>
 #include <QWidget>
 
-class QComboBox;
-class QLabel;
-class QLineEdit;
-class QPushButton;
-class QScrollArea;
 class QShowEvent;
 class QSortFilterProxyModel;
-class QSplitter;
 class QTableView;
 class QTabWidget;
 class QTimer;
-class QVBoxLayout;
 
 namespace arp {
 
 class RealtimeTableModel;
 
+// 实时数据只看不控：六页都是表，遥控页也只列 RTCONTROL 的点，遥控从主接线图下发。
 class RealtimePage : public QWidget {
     Q_OBJECT
 
@@ -41,8 +35,6 @@ public:
     void setFilter(int index, const QString &text);
     int visibleRowCount(int index) const;
     int sourceRowCount(int index) const;
-    bool selectFirstControlRow();
-    bool submitCurrentCommand(CommandStep step);
     void setPumpEnabled(bool enabled);
     MemoryStore *store() const;
     QTableView *tableView(int index) const;
@@ -51,12 +43,6 @@ protected:
     void showEvent(QShowEvent *event);
 
 private slots:
-    void refreshQueues();
-    void refreshActions();
-    void onSelect();
-    void onExecute();
-    void onCancel();
-    void onCommandTraceChanged();
     void fitAfterShow();
 
 private:
@@ -65,34 +51,19 @@ private:
         RealtimeTableModel *model;
         QSortFilterProxyModel *proxy;
         QTableView *view;
-        QLineEdit *filter;
     };
 
-    QWidget *makePlainTab(int index, const QString &hint);
-    QWidget *makeControlTab(int index);
+    QWidget *makePlainTab(int index);
     QWidget *makeCalculationTab(int index);
-    QScrollArea *makeColumn(QWidget *parent, int minWidth, int maxWidth, const QString &objectName, QVBoxLayout **layout);
-    QSplitter *assembleColumns(QWidget *page, QWidget *center, QVBoxLayout **leftLayout, QVBoxLayout **rightLayout);
-    void fillFilterColumn(QVBoxLayout *layout, int index, const QString &hint);
-    void fillContextColumn(QVBoxLayout *layout);
-    void fillActions(QVBoxLayout *layout);
-    void polishSplitters();
     void applyRowHeight(QTableView *view);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
-    bool submitStep(CommandStep step);
 
     MemoryStore *store_;
     QTabWidget *tabs_;
     QTimer *timer_;
     QVector<Tab> tab_;
-    QVector<QLabel *> queueLabels_;
-    QComboBox *actionBox_;
-    QPushButton *selectButton_;
-    QPushButton *executeButton_;
-    QPushButton *cancelButton_;
-    QLabel *commandHint_;
-    QTableView *commandView_;
     QTableView *bindingView_;
+    QSortFilterProxyModel *bindingProxy_;
     bool pumpEnabled_;
     bool columnsFitted_;
     int fitTries_;

@@ -7,11 +7,16 @@
 #include <QList>
 #include <QWidget>
 
+class QAction;
 class QLabel;
 class QTableView;
-class QToolButton;
 
 namespace arp {
+namespace ui {
+class ToolBar;
+enum class IconKind;
+} // namespace ui
+
 namespace client {
 
 // 告警窗底部的分类页签：左侧状态灯（有未确认为红，否则绿）加分类名。
@@ -60,12 +65,12 @@ private slots:
     void refreshCounts();
 
 private:
-    QToolButton *addTool(QWidget *bar, int standardIcon, const QString &text, const QString &tip);
+    QAction *addTool(ui::ToolBar *bar, ui::IconKind icon, const QString &text, const QString &tip);
 
     AlarmModel *m_model;
     QTableView *m_table;
     QLabel *m_summary;
-    QToolButton *m_pause;
+    QAction *m_pause;
     QList<AlarmCategoryTab *> m_tabs;
 };
 

@@ -22,6 +22,7 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
         info.closedPointId = row.isNull(QStringLiteral("CLOSEPOINTID")) ? 0 : row.row.CLOSEPOINTID;
         info.openPointId = row.isNull(QStringLiteral("OPENPOINTID")) ? 0 : row.row.OPENPOINTID;
         catalog.digital.insert(row.row.YXSIGNALID, info);
+        catalog.digitalNames.insert(row.row.YXSIGNALID, row.row.YXSIGNALNAME);
         /* ALARMSIGNALTYPE 可空；空值不进告警的三个页签。 */
         if (!row.isNull(QStringLiteral("ALARMSIGNALTYPE"))) {
             catalog.alarmSignalTypeByYx.insert(row.row.YXSIGNALID,
@@ -39,6 +40,7 @@ RuntimeCatalog catalogFromSnapshot(const arp::config::ConfigSnapshot &snapshot,
             limits.bottom = row.row.ALARMBOTTOM;
         }
         catalog.analog.insert(row.row.YCSIGNALID, limits);
+        catalog.analogNames.insert(row.row.YCSIGNALID, row.row.YCSIGNALNAME);
     }
     /* 策略按 POLID 取 REMARK；多个符号组用同一 POLID 时后读到的覆盖前者（待确认）。 */
     for (int i = 0; i < snapshot.symbolPolicies.size(); ++i) {

@@ -1,4 +1,6 @@
 #include "arp/core/version.h"
+#include "arp/ui/icons.h"
+#include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "db_self_check.h"
 #include "studio_app.h"
@@ -29,11 +31,15 @@ void printHelp() {
         "  --db-config <ini>          连接配置库；口令只从环境变量 ARP_DB_PASSWORD 读。\n"
         "                             不给时显示合成数据，修改不写库\n"
         "  --session-channel <名字>   任务栏登录共享通道名，缺省 arp_session_<操作系统用户名>\n"
-        "  --check                    自检：建好外框、逐类打开页面、撤销、关闭询问、信息输出定位，然后退出\n"
+        "  --check                    "
+        "自检：建好外框、逐类打开页面、撤销、关闭询问、信息输出定位，然后退出\n"
         "  --check-db <驱动库> <建表脚本>  经 arp_db_sqlite 在临时库上自检数据层，然后退出\n"
         "  --snap <文件>              后台静默截图（窗口不上屏）：整窗存为 <文件>，各页另存\n"
         "                             <文件>-page-<序号>.png，然后退出\n"
         "  --snap-size <宽x高>        与 --snap 同用，缺省 1920x1080\n"
+        "  --layout-check <宽x高>     "
+        "版面检查：按该屏幕物理像素摆好外框、打开各类页（不上屏），找出文字\n"
+        "                             放不下的控件，通过返回 0；缩放由 QT_SCALE_FACTOR 决定\n"
         "  --help                     显示本帮助并退出\n"
         "  --version                  显示版本并退出\n");
 }
@@ -79,11 +85,11 @@ bool parseSize(const QString &text, QSize *size) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-    QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
+    arp::ui::Metrics::prepareHighDpi();
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("arp3000"));
     QCoreApplication::setApplicationName(QStringLiteral("arp_studio"));
+    QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Studio));
     arp::ui::Palette::applyPaper(&app);
     arp::studio::StudioI18n::install(&app);
 
@@ -131,6 +137,16 @@ int main(int argc, char **argv) {
             }
             continue;
         }
+        if (arg == QLatin1String("--layout-check")) {
+            QSize screen;
+            if (!takeValue(args, &i, &value,
+                           QStringLiteral("--layout-check 需要「宽x高」，例如 1920x1080")) ||
+                !parseSize(value, &screen)) {
+                printError(QStringLiteral("--layout-check 需要「宽x高」，例如 1920x1080"));
+                return 2;
+            }
+            return arp::studio::runStudioLayoutCheck(screen);
+        }
         if (arg == QLatin1String("--snap-size")) {
             if (!takeValue(args, &i, &value, QStringLiteral("--snap-size 需要「宽x高」，例如 1920x1080")) ||
                 !parseSize(value, &snapSize)) {
@@ -166,5 +182,8 @@ int main(int argc, char **argv) {
     }
     studio.startSessionChannel(channel);
     window->show();
+    // 任务栏已登录时，登录状态在这段时间里经共享通道送到，不再弹框；单独启动时直接请人登录，
+    // 免得整个界面都是只读的灰色。
+    studio.askLoginWithoutSession(800);
     return app.exec();
 }

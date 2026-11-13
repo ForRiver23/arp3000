@@ -140,6 +140,9 @@ int main(int argc, char **argv)
            "5133 双点：POINTTYPE=2，合位点 29，分位点 30");
     expect(catalog.analog.value(1).hasTop && catalog.analog.value(1).top == 100.0,
            "遥测 1 的告警上限从配置库装入");
+    expect(!catalog.digitalNames.value(22).isEmpty() && !catalog.analogNames.value(1).isEmpty(),
+           QStringLiteral("信号描述从配置库装入：遥信 22「%1」，遥测 1「%2」")
+               .arg(catalog.digitalNames.value(22), catalog.analogNames.value(1)));
     db.close();
 
     arp::canvas::CanvasDocument document;

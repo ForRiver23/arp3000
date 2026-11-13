@@ -1,12 +1,17 @@
+#include "arp/canvas/canvas_document.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/sld_refresher.h"
+#include "arp/canvas/wiring_scene.h"
 
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/symbols/symbol_kind.h"
 
+#include <QApplication>
 #include <QCoreApplication>
+#include <QGraphicsPathItem>
 #include <QColor>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -301,6 +306,156 @@ void checkPerformance()
     expect(elapsed <= 20, QStringLiteral("2000 点单次刷新耗时 %1 ms，超过 20 ms").arg(elapsed));
 }
 
+NodeGraphicsItem *nodeOf(const WiringScene &scene, const QString &elementId) {
+    const QList<QGraphicsItem *> all = scene.items();
+    for (int i = 0; i < all.size(); ++i) {
+        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
+        if (node != nullptr && node->elementId() == elementId) {
+            return node;
+        }
+    }
+    return nullptr;
+}
+
+QString toolTipOf(const WiringScene &scene, const QString &elementId) {
+    const NodeGraphicsItem *node = nodeOf(scene, elementId);
+    return node != nullptr ? node->toolTip() : QString();
+}
+
+/* 大站一屏：3000 个图元、2999 根连线。上电首刷、断链、复链时全部图元一起变状态，
+ * 场景按图元号找图元、重走连线都不能随图元数平方增长，否则这一下把界面线程卡住。 */
+void checkScenePerformance() {
+    const int count = 3000;
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const QString layer = data.layers().first().id;
+    for (int i = 0; i < count; ++i) {
+        CanvasElement element;
+        element.id = QStringLiteral("e%1").arg(i);
+        element.layerId = layer;
+        element.label = element.id;
+        element.graId = arp::symbols::SymbolKindBreaker;
+        element.x = (i % 60) * 40.0;
+        element.y = (i / 60) * 60.0;
+        data.elements().append(element);
+        if (i > 0) {
+            CanvasWire wire;
+            wire.id = QStringLiteral("w%1").arg(i);
+            wire.layerId = layer;
+            wire.fromElementId = QStringLiteral("e%1").arg(i - 1);
+            wire.fromPort = 1;
+            wire.toElementId = element.id;
+            wire.toPort = 0;
+            data.wires().append(wire);
+        }
+    }
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    QElapsedTimer timer;
+    timer.start();
+    scene.setDocument(&document);
+    const qint64 built = timer.restart();
+    for (int i = 0; i < count; ++i) {
+        DisplayState state;
+        state.elementId = QStringLiteral("e%1").arg(i);
+        state.credibility = Credibility::Disconnected;
+        state.grey = true;
+        state.blink = i % 2 == 0;
+        scene.applyDisplayState(state);
+    }
+    const qint64 applied = timer.restart();
+    scene.setFlashPhase(true);
+    const qint64 flashed = timer.elapsed();
+    int stated = 0;
+    int routed = 0;
+    const QList<QGraphicsItem *> all = scene.items();
+    for (int i = 0; i < all.size(); ++i) {
+        const NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
+        if (node != nullptr && node->hasDisplayState()) {
+            ++stated;
+        }
+        const QGraphicsPathItem *wire = dynamic_cast<QGraphicsPathItem *>(all.at(i));
+        if (wire != nullptr && wire->isVisible() && !wire->path().isEmpty()) {
+            ++routed;
+        }
+    }
+    expect(stated == count, QStringLiteral("全部图元收到状态：%1 / %2").arg(stated).arg(count));
+    expect(routed == count - 1,
+           QStringLiteral("全部连线按两端图元走线：%1 / %2").arg(routed).arg(count - 1));
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    out << QStringLiteral(
+               "arp_canvas_runtime_check: 3000 图元建图 %1 ms，全部变状态 %2 ms，闪烁翻转 %3 ms\n")
+               .arg(built)
+               .arg(applied)
+               .arg(flashed);
+    expect(built <= 1000, QStringLiteral("3000 图元建图耗时 %1 ms，超过 1000 ms").arg(built));
+    expect(applied <= 100,
+           QStringLiteral("3000 图元全部变状态耗时 %1 ms，超过 100 ms").arg(applied));
+    expect(flashed <= 50, QStringLiteral("3000 图元闪烁翻转耗时 %1 ms，超过 50 ms").arg(flashed));
+}
+
+/* 鼠标停在图元上显示信号描述：库里的描述优先，其次是绑点时记下的名称，都没有才给表和信号号。
+ * 图元移出场景后，按图元号找不到它（索引不留悬空指针）。 */
+void checkToolTips() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const QStringList ids = QStringList() << QStringLiteral("cb") << QStringLiteral("pt");
+    for (int i = 0; i < ids.size(); ++i) {
+        CanvasElement element;
+        element.id = ids.at(i);
+        element.layerId = data.layers().first().id;
+        element.label = ids.at(i);
+        element.graId = arp::symbols::SymbolKindBreaker;
+        element.x = i * 80.0;
+        data.elements().append(element);
+    }
+    PointBinding yx;
+    yx.elementId = QStringLiteral("cb");
+    yx.tableKind = PointTableKind::RtDigital;
+    yx.signalId = 104;
+    yx.signalName = QStringLiteral("画面里记下的名称");
+    data.setBinding(yx);
+    PointBinding yc;
+    yc.elementId = QStringLiteral("pt");
+    yc.tableKind = PointTableKind::RtAnalog;
+    yc.signalId = 7;
+    data.setBinding(yc);
+
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    expect(toolTipOf(scene, QStringLiteral("cb")) == QStringLiteral("画面里记下的名称"),
+           QStringLiteral("没有库里的描述时用绑点时的名称：") +
+               toolTipOf(scene, QStringLiteral("cb")));
+    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("遥测 7"),
+           QStringLiteral("都没有时给表和信号号：") + toolTipOf(scene, QStringLiteral("pt")));
+    QHash<qint64, QString> digitalNames;
+    digitalNames.insert(104, QStringLiteral("101 断路器合位"));
+    QHash<qint64, QString> analogNames;
+    analogNames.insert(7, QStringLiteral("35kV 母线 Ua"));
+    scene.setPointNames(PointTableKind::RtDigital, digitalNames);
+    scene.setPointNames(PointTableKind::RtAnalog, analogNames);
+    expect(toolTipOf(scene, QStringLiteral("cb")) == QStringLiteral("101 断路器合位"),
+           QStringLiteral("遥信图元显示库里的信号描述：") + toolTipOf(scene, QStringLiteral("cb")));
+    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("35kV 母线 Ua"),
+           QStringLiteral("遥测图元显示库里的信号描述：") + toolTipOf(scene, QStringLiteral("pt")));
+
+    NodeGraphicsItem *gone = nodeOf(scene, QStringLiteral("pt"));
+    scene.removeItem(gone);
+    delete gone;
+    DisplayState state;
+    state.elementId = QStringLiteral("pt");
+    state.text = QStringLiteral("35.1");
+    scene.applyDisplayState(state);
+    scene.setFlashPhase(false);
+    scene.rebuildFromDocument();
+    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("35kV 母线 Ua"),
+           "重建后图元回到场景且描述不丢");
+}
+
 void checkSharedRoundTrip(const QString &hostExe)
 {
     const QString instance = QStringLiteral("runtime_check_%1").arg(QCoreApplication::applicationPid());
@@ -372,7 +527,7 @@ void checkSharedRoundTrip(const QString &hostExe)
 
 int main(int argc, char **argv)
 {
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
     checkSwitchTable();
     checkIndicatorTable();
     checkTelemetryTable();
@@ -380,6 +535,8 @@ int main(int argc, char **argv)
     checkRemark();
     checkRefresherMemory();
     checkPerformance();
+    checkScenePerformance();
+    checkToolTips();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));
