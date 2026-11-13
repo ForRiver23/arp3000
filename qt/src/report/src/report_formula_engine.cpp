@@ -1,550 +1,613 @@
 #include "arp/report/report_formula_engine.h"
 
+#include "arp/report/report_cell.h"
+
 #include <QChar>
 #include <QObject>
-#include <QtMath>
+
+#include <cmath>
 
 namespace arp {
 namespace report {
 
+namespace {
+
+/* 括号与函数嵌套的上限。COMMENT1 只有 50 个字符，正常公式远到不了，只防止异常输入压爆栈。 */
+const int kMaxNestingDepth = 64;
+
+typedef FormulaValue::Kind Kind;
+
+/* 两个操作数中先出现的错误或缺数；都是数字时返回空指针。错误优先于缺数。 */
+const FormulaValue *firstProblem(const FormulaValue &a, const FormulaValue &b)
+{
+    if (a.kind == Kind::Error) {
+        return &a;
+    }
+    if (b.kind == Kind::Error) {
+        return &b;
+    }
+    if (a.kind != Kind::Number) {
+        return &a;
+    }
+    if (b.kind != Kind::Number) {
+        return &b;
+    }
+    return nullptr;
+}
+
+/* 区域外的单独操作数里，空白按缺数处理：直接引用空单元格不能当 0 参与计算。 */
+FormulaValue scalar(const FormulaValue &value)
+{
+    return value.kind == Kind::Blank ? FormulaValue::makeMissing() : value;
+}
+
+/* 比较用的相等：按量级取相对容差，避免 0.1+0.2 与 0.3 比不等。 */
+bool nearlyEqual(double a, double b)
+{
+    const double scale = qMax(1.0, qMax(std::fabs(a), std::fabs(b)));
+    return std::fabs(a - b) <= scale * 1e-12;
+}
+
+FormulaValue argumentCountError(const QString &name)
+{
+    return FormulaValue::makeError(QObject::tr("%1 的参数个数不对。").arg(name));
+}
+
+} // namespace
+
+FormulaValue::FormulaValue()
+    : kind(Kind::Missing)
+    , number(0.0)
+{
+}
+
+FormulaValue FormulaValue::makeNumber(double value)
+{
+    FormulaValue out;
+    out.kind = Kind::Number;
+    out.number = value;
+    return out;
+}
+
+FormulaValue FormulaValue::makeMissing()
+{
+    return FormulaValue();
+}
+
+FormulaValue FormulaValue::makeError(const QString &message)
+{
+    FormulaValue out;
+    out.kind = Kind::Error;
+    out.message = message;
+    return out;
+}
+
+FormulaValue FormulaValue::makeBlank()
+{
+    FormulaValue out;
+    out.kind = Kind::Blank;
+    return out;
+}
+
+FormulaCellSource::~FormulaCellSource()
+{
+}
+
 struct ReportFormulaEngine::ParseContext {
-    const QString *text;
+    QString text;
     int pos;
-    QString error;
+    int depth;
+
+    void skipSpaces()
+    {
+        while (pos < text.size() && text.at(pos).isSpace()) {
+            ++pos;
+        }
+    }
+
+    QChar peek()
+    {
+        skipSpaces();
+        return pos < text.size() ? text.at(pos) : QChar();
+    }
+
+    bool match(QChar ch)
+    {
+        if (peek() == ch) {
+            ++pos;
+            return true;
+        }
+        return false;
+    }
+
+    bool matchText(const char *token)
+    {
+        skipSpaces();
+        const QString expected = QString::fromLatin1(token);
+        if (text.midRef(pos, expected.size()) == expected) {
+            pos += expected.size();
+            return true;
+        }
+        return false;
+    }
 };
 
-ReportFormulaEngine::ReportFormulaEngine(const QHash<QString, ReportCell> *cells)
+ReportFormulaEngine::ReportFormulaEngine(FormulaCellSource *cells)
     : m_cells(cells)
 {
 }
 
 QStringList ReportFormulaEngine::supportedFunctions()
 {
-    return QStringList()
-        << QLatin1String("SUM")
-        << QLatin1String("AVERAGE")
-        << QLatin1String("MAX")
-        << QLatin1String("MIN")
-        << QLatin1String("COUNT")
-        << QLatin1String("IF")
-        << QLatin1String("ROUND")
-        << QLatin1String("ABS")
-        << QLatin1String("AND")
-        << QLatin1String("OR")
-        << QLatin1String("NOT")
-        << QLatin1String("SQRT")
-        << QLatin1String("POWER")
-        << QLatin1String("MOD");
+    return QStringList() << QLatin1String("SUM") << QLatin1String("AVERAGE")
+                         << QLatin1String("MAX") << QLatin1String("MIN")
+                         << QLatin1String("COUNT") << QLatin1String("IF")
+                         << QLatin1String("AND") << QLatin1String("OR")
+                         << QLatin1String("NOT") << QLatin1String("ISERROR")
+                         << QLatin1String("ROUND") << QLatin1String("ABS")
+                         << QLatin1String("SQRT") << QLatin1String("POWER")
+                         << QLatin1String("MOD");
 }
 
 QStringList ReportFormulaEngine::unsupportedFunctionsWithAlternatives()
 {
     return QStringList()
-        << QObject::tr("IFERROR：不支持。可改用 IF 分支；ISERROR 未在本批实现。")
-        << QObject::tr("SUMIFS：不支持。可用 SUM 与 IF 组合，或拆成多段 SUM 区域。")
-        << QObject::tr("COUNTIFS：不支持。可用 COUNT 与 IF 条件。")
-        << QObject::tr("AVERAGEIFS：不支持。可用辅助列再调用 AVERAGE。");
+           << QObject::tr("IFERROR：不支持。可改用 IF(ISERROR(表达式), 替代值, 表达式)。")
+           << QObject::tr("SUMIFS：不支持。可用 SUM 与 IF 组合，或拆成多段 SUM 区域。")
+           << QObject::tr("COUNTIFS：不支持。可用 COUNT 与 IF 条件。")
+           << QObject::tr("AVERAGEIFS：不支持。可用辅助列再调用 AVERAGE。");
 }
 
-void ReportFormulaEngine::skipSpaces(ParseContext *ctx) const
+FormulaValue ReportFormulaEngine::evaluate(const QString &expression) const
 {
-    while (ctx->pos < ctx->text->size() && ctx->text->at(ctx->pos).isSpace()) {
-        ++ctx->pos;
-    }
-}
-
-bool ReportFormulaEngine::match(ParseContext *ctx, QChar ch) const
-{
-    skipSpaces(ctx);
-    if (ctx->pos < ctx->text->size() && ctx->text->at(ctx->pos) == ch) {
-        ++ctx->pos;
-        return true;
-    }
-    return false;
-}
-
-QString ReportFormulaEngine::readIdentifier(ParseContext *ctx) const
-{
-    skipSpaces(ctx);
-    const int start = ctx->pos;
-    while (ctx->pos < ctx->text->size()) {
-        const QChar ch = ctx->text->at(ctx->pos);
-        if (ch.isLetter() || ch.isDigit() || ch == QLatin1Char('_')) {
-            ++ctx->pos;
-        } else {
-            break;
-        }
-    }
-    return ctx->text->mid(start, ctx->pos - start);
-}
-
-double ReportFormulaEngine::readNumber(ParseContext *ctx, bool *ok) const
-{
-    skipSpaces(ctx);
-    const int start = ctx->pos;
-    bool seenDot = false;
-    while (ctx->pos < ctx->text->size()) {
-        const QChar ch = ctx->text->at(ctx->pos);
-        if (ch.isDigit()) {
-            ++ctx->pos;
-        } else if (ch == QLatin1Char('.') && !seenDot) {
-            seenDot = true;
-            ++ctx->pos;
-        } else {
-            break;
-        }
-    }
-    const QString token = ctx->text->mid(start, ctx->pos - start);
-    if (token.isEmpty()) {
-        if (ok != 0) {
-            *ok = false;
-        }
-        return 0.0;
-    }
-    bool parsed = false;
-    const double value = token.toDouble(&parsed);
-    if (ok != 0) {
-        *ok = parsed;
-    }
-    return value;
-}
-
-FormulaValue ReportFormulaEngine::evaluate(const QString &expression, QString *detailError) const
-{
-    QString body = expression.trimmed();
-    if (body.startsWith(QLatin1Char('='))) {
-        body = body.mid(1).trimmed();
-    }
     ParseContext ctx;
-    ctx.text = &body;
+    ctx.text = expression.trimmed();
+    if (ctx.text.startsWith(QLatin1Char('='))) {
+        ctx.text = ctx.text.mid(1);
+    }
     ctx.pos = 0;
-    const FormulaValue result = parseExpression(&ctx);
-    skipSpaces(&ctx);
-    if (ctx.pos < body.size()) {
-        if (detailError != 0) {
-            *detailError = QObject::tr("第 %1 个位置出现意外记号。").arg(ctx.pos);
-        }
-        return FormulaValue::makeMissing();
+    ctx.depth = 0;
+    if (ctx.text.trimmed().isEmpty()) {
+        return FormulaValue::makeError(QObject::tr("公式为空。"));
     }
-  if (result.kind == FormulaValue::kError && detailError != 0) {
-        *detailError = result.text;
+    const FormulaValue result = parseComparison(&ctx);
+    ctx.skipSpaces();
+    if (result.kind != Kind::Error && ctx.pos < ctx.text.size()) {
+        return FormulaValue::makeError(QObject::tr("第 %1 个字符处有多余的内容。").arg(ctx.pos + 1));
     }
-    return result;
+    return scalar(result);
 }
 
-FormulaValue ReportFormulaEngine::parseExpression(ParseContext *ctx) const
+FormulaValue ReportFormulaEngine::parseComparison(ParseContext *ctx) const
 {
-    FormulaValue value = parseTerm(ctx);
-    while (true) {
-        skipSpaces(ctx);
-        if (ctx->pos >= ctx->text->size()) {
-            break;
+    FormulaValue left = parseAdditive(ctx);
+    for (;;) {
+        int op = 0;
+        if (ctx->matchText("<=")) {
+            op = 1;
+        } else if (ctx->matchText(">=")) {
+            op = 2;
+        } else if (ctx->matchText("<>")) {
+            op = 3;
+        } else if (ctx->match(QLatin1Char('<'))) {
+            op = 4;
+        } else if (ctx->match(QLatin1Char('>'))) {
+            op = 5;
+        } else if (ctx->match(QLatin1Char('='))) {
+            op = 6;
+        } else {
+            return left;
         }
-        const QChar op = ctx->text->at(ctx->pos);
+        const FormulaValue right = scalar(parseAdditive(ctx));
+        left = scalar(left);
+        const FormulaValue *problem = firstProblem(left, right);
+        if (problem != nullptr) {
+            left = *problem;
+            continue;
+        }
+        const double a = left.number;
+        const double b = right.number;
+        const bool equal = nearlyEqual(a, b);
+        bool result = false;
+        switch (op) {
+        case 1: result = a < b || equal; break;
+        case 2: result = a > b || equal; break;
+        case 3: result = !equal; break;
+        case 4: result = a < b && !equal; break;
+        case 5: result = a > b && !equal; break;
+        default: result = equal; break;
+        }
+        left = FormulaValue::makeNumber(result ? 1.0 : 0.0);
+    }
+}
+
+FormulaValue ReportFormulaEngine::parseAdditive(ParseContext *ctx) const
+{
+    FormulaValue left = parseTerm(ctx);
+    for (;;) {
+        const QChar op = ctx->peek();
         if (op != QLatin1Char('+') && op != QLatin1Char('-')) {
-            break;
+            return left;
         }
         ++ctx->pos;
-        const FormulaValue rhs = parseTerm(ctx);
-        if (value.kind == FormulaValue::kMissing || rhs.kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
+        const FormulaValue right = scalar(parseTerm(ctx));
+        left = scalar(left);
+        const FormulaValue *problem = firstProblem(left, right);
+        if (problem != nullptr) {
+            left = *problem;
+            continue;
         }
-        if (value.kind == FormulaValue::kError) {
-            return value;
-        }
-        if (rhs.kind == FormulaValue::kError) {
-            return rhs;
-        }
-        if (op == QLatin1Char('+')) {
-            value = FormulaValue::makeNumber(value.number + rhs.number);
-        } else {
-            value = FormulaValue::makeNumber(value.number - rhs.number);
-        }
+        left = FormulaValue::makeNumber(op == QLatin1Char('+') ? left.number + right.number
+                                                               : left.number - right.number);
     }
-    return value;
 }
 
 FormulaValue ReportFormulaEngine::parseTerm(ParseContext *ctx) const
 {
-    FormulaValue value = parseFactor(ctx);
-    while (true) {
-        skipSpaces(ctx);
-        if (ctx->pos >= ctx->text->size()) {
-            break;
-        }
-        const QChar op = ctx->text->at(ctx->pos);
+    FormulaValue left = parsePower(ctx);
+    for (;;) {
+        const QChar op = ctx->peek();
         if (op != QLatin1Char('*') && op != QLatin1Char('/')) {
-            break;
+            return left;
         }
         ++ctx->pos;
-        const FormulaValue rhs = parseFactor(ctx);
-        if (value.kind == FormulaValue::kMissing || rhs.kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        if (value.kind == FormulaValue::kError) {
-            return value;
-        }
-        if (rhs.kind == FormulaValue::kError) {
-            return rhs;
+        const FormulaValue right = scalar(parsePower(ctx));
+        left = scalar(left);
+        const FormulaValue *problem = firstProblem(left, right);
+        if (problem != nullptr) {
+            left = *problem;
+            continue;
         }
         if (op == QLatin1Char('*')) {
-            value = FormulaValue::makeNumber(value.number * rhs.number);
+            left = FormulaValue::makeNumber(left.number * right.number);
+        } else if (right.number == 0.0) {
+            left = FormulaValue::makeError(QObject::tr("除数为零。"));
         } else {
-            if (qFuzzyIsNull(rhs.number)) {
-                return FormulaValue::makeMissing();
-            }
-            value = FormulaValue::makeNumber(value.number / rhs.number);
+            left = FormulaValue::makeNumber(left.number / right.number);
         }
     }
-    return value;
 }
 
-FormulaValue ReportFormulaEngine::parseFactor(ParseContext *ctx) const
+FormulaValue ReportFormulaEngine::parsePower(ParseContext *ctx) const
 {
-    skipSpaces(ctx);
-    bool negative = false;
-    if (match(ctx, QLatin1Char('-'))) {
-        negative = true;
-    } else if (match(ctx, QLatin1Char('+'))) {
-        negative = false;
-    }
-    FormulaValue value = parsePrimary(ctx);
-    if (negative) {
-        if (value.kind == FormulaValue::kMissing) {
-            return value;
+    FormulaValue left = parseUnary(ctx);
+    while (ctx->match(QLatin1Char('^'))) {
+        const FormulaValue right = scalar(parseUnary(ctx));
+        left = scalar(left);
+        const FormulaValue *problem = firstProblem(left, right);
+        if (problem != nullptr) {
+            left = *problem;
+            continue;
         }
-        if (value.kind == FormulaValue::kError) {
-            return value;
-        }
-        value.number = -value.number;
+        const double result = std::pow(left.number, right.number);
+        left = std::isfinite(result) ? FormulaValue::makeNumber(result)
+                                     : FormulaValue::makeError(QObject::tr("乘方结果无效。"));
     }
-    return value;
+    return left;
+}
+
+FormulaValue ReportFormulaEngine::parseUnary(ParseContext *ctx) const
+{
+    if (ctx->match(QLatin1Char('-'))) {
+        FormulaValue value = scalar(parseUnary(ctx));
+        if (value.isNumber()) {
+            value.number = -value.number;
+        }
+        return value;
+    }
+    if (ctx->match(QLatin1Char('+'))) {
+        return scalar(parseUnary(ctx));
+    }
+    return parsePrimary(ctx);
+}
+
+bool ReportFormulaEngine::readReference(ParseContext *ctx, int *row, int *col) const
+{
+    ctx->skipSpaces();
+    const int start = ctx->pos;
+    QString token;
+    while (ctx->pos < ctx->text.size()) {
+        const QChar ch = ctx->text.at(ctx->pos);
+        if (!ch.isLetterOrNumber() && ch != QLatin1Char('$')) {
+            break;
+        }
+        token.append(ch);
+        ++ctx->pos;
+    }
+    token.remove(QLatin1Char('$'));
+    if (ReportCell::parseCellRef(token, row, col)) {
+        return true;
+    }
+    ctx->pos = start;
+    return false;
+}
+
+FormulaValue ReportFormulaEngine::referenceValue(const QString &reference) const
+{
+    int row = 0;
+    int col = 0;
+    QString plain = reference;
+    plain.remove(QLatin1Char('$'));
+    if (!ReportCell::parseCellRef(plain, &row, &col)) {
+        return FormulaValue::makeError(QObject::tr("无法识别：%1").arg(reference));
+    }
+    if (m_cells == nullptr) {
+        return FormulaValue::makeMissing();
+    }
+    return m_cells->cellValue(row, col);
 }
 
 FormulaValue ReportFormulaEngine::parsePrimary(ParseContext *ctx) const
 {
-    skipSpaces(ctx);
-    if (match(ctx, QLatin1Char('('))) {
-        const FormulaValue inner = parseExpression(ctx);
-        if (!match(ctx, QLatin1Char(')'))) {
-            ctx->error = QObject::tr("缺少右括号。");
-            return FormulaValue::makeError(ctx->error);
+    const QChar first = ctx->peek();
+    if (first.isNull()) {
+        return FormulaValue::makeError(QObject::tr("公式不完整。"));
+    }
+    if (first == QLatin1Char('(')) {
+        ++ctx->pos;
+        if (++ctx->depth > kMaxNestingDepth) {
+            return FormulaValue::makeError(QObject::tr("括号嵌套过深。"));
+        }
+        const FormulaValue inner = parseComparison(ctx);
+        --ctx->depth;
+        if (!ctx->match(QLatin1Char(')'))) {
+            return FormulaValue::makeError(QObject::tr("缺少右括号。"));
         }
         return inner;
     }
-
-    const int savedPos = ctx->pos;
-    bool numberOk = false;
-    const double number = readNumber(ctx, &numberOk);
-    if (numberOk) {
-        return FormulaValue::makeNumber(number);
-    }
-    ctx->pos = savedPos;
-
-    QString identifier = readIdentifier(ctx);
-    if (identifier.isEmpty()) {
-        return FormulaValue::makeError(QObject::tr("需要数字、单元格或函数。"));
-    }
-
-    if (match(ctx, QLatin1Char('('))) {
-        const QString upper = identifier.toUpper();
-        const QStringList blocked;
-        if (upper == QLatin1String("IFERROR") || upper == QLatin1String("SUMIFS")
-            || upper == QLatin1String("COUNTIFS") || upper == QLatin1String("AVERAGEIFS")) {
-            const QStringList alts = unsupportedFunctionsWithAlternatives();
-            QString hint = QObject::tr("%1 不支持。").arg(upper);
-            for (int i = 0; i < alts.size(); ++i) {
-                if (alts.at(i).startsWith(upper)) {
-                    hint = alts.at(i);
-                    break;
+    if (first.isDigit() || first == QLatin1Char('.')) {
+        const int start = ctx->pos;
+        while (ctx->pos < ctx->text.size()
+               && (ctx->text.at(ctx->pos).isDigit() || ctx->text.at(ctx->pos) == QLatin1Char('.'))) {
+            ++ctx->pos;
+        }
+        if (ctx->pos < ctx->text.size()
+            && (ctx->text.at(ctx->pos) == QLatin1Char('e') || ctx->text.at(ctx->pos) == QLatin1Char('E'))) {
+            int probe = ctx->pos + 1;
+            if (probe < ctx->text.size()
+                && (ctx->text.at(probe) == QLatin1Char('+') || ctx->text.at(probe) == QLatin1Char('-'))) {
+                ++probe;
+            }
+            if (probe < ctx->text.size() && ctx->text.at(probe).isDigit()) {
+                ctx->pos = probe;
+                while (ctx->pos < ctx->text.size() && ctx->text.at(ctx->pos).isDigit()) {
+                    ++ctx->pos;
                 }
             }
-            return FormulaValue::makeError(hint);
         }
-        const FormulaValue fnValue = parseFunction(ctx, upper);
-        if (!match(ctx, QLatin1Char(')'))) {
-            return FormulaValue::makeError(QObject::tr("函数后缺少右括号。"));
+        bool ok = false;
+        const double value = ctx->text.mid(start, ctx->pos - start).toDouble(&ok);
+        if (!ok) {
+            return FormulaValue::makeError(QObject::tr("数字写法不对。"));
         }
-        return fnValue;
+        return FormulaValue::makeNumber(value);
     }
-
-    int row = 0;
-    int col = 0;
-    if (!ReportCell::parseCellRef(identifier, &row, &col)) {
-        return FormulaValue::makeError(QObject::tr("单元格引用无效：%1").arg(identifier));
+    if (!first.isLetter() && first != QLatin1Char('$')) {
+        return FormulaValue::makeError(QObject::tr("第 %1 个字符处需要数字、单元格或函数。")
+                                           .arg(ctx->pos + 1));
     }
-    const QString key = ReportCell::colLetter(col) + QString::number(row + 1);
-    if (m_cells == 0 || !m_cells->contains(key)) {
-        return FormulaValue::makeMissing();
-    }
-    const ReportCell cell = m_cells->value(key);
-    if (cell.missing || cell.hasError) {
-        return FormulaValue::makeMissing();
-    }
-    if (cell.cellType == kCellTypeFormula && !cell.formula.isEmpty()) {
-        return evaluate(cell.formula, 0);
-    }
-    bool ok = false;
-    const double v = cell.displayText.toDouble(&ok);
-    if (!ok) {
-        ok = cell.text.toDouble(&ok);
-    }
-    if (!ok) {
-        return FormulaValue::makeMissing();
-    }
-    return FormulaValue::makeNumber(v);
-}
-
-QVector<FormulaValue> ReportFormulaEngine::parseArgList(ParseContext *ctx) const
-{
-    QVector<FormulaValue> args;
-    skipSpaces(ctx);
-    if (ctx->pos < ctx->text->size() && ctx->text->at(ctx->pos) == QLatin1Char(')')) {
-        return args;
-    }
-    for (;;) {
-        skipSpaces(ctx);
-        const int mark = ctx->pos;
-        QString token;
-        while (ctx->pos < ctx->text->size()) {
-            const QChar ch = ctx->text->at(ctx->pos);
-            if (ch.isLetterOrNumber() || ch == QLatin1Char(':') || ch == QLatin1Char('_')) {
-                token.append(ch);
-                ++ctx->pos;
-            } else {
-                break;
-            }
-        }
-        if (token.contains(QLatin1Char(':')) && parseRange(token, 0, 0, 0, 0)) {
-            args += collectRangeValues(token);
-        } else if (!token.isEmpty()) {
-            int dummyRow = 0;
-            int dummyCol = 0;
-            if (ReportCell::parseCellRef(token, &dummyRow, &dummyCol)) {
-                ctx->pos = mark;
-                args.append(parseExpression(ctx));
-            } else {
-                ctx->pos = mark;
-                args.append(parseExpression(ctx));
-            }
-        } else {
-            ctx->pos = mark;
-            args.append(parseExpression(ctx));
-        }
-        skipSpaces(ctx);
-        if (ctx->pos >= ctx->text->size() || ctx->text->at(ctx->pos) != QLatin1Char(',')) {
-            break;
-        }
+    const int start = ctx->pos;
+    while (ctx->pos < ctx->text.size()
+           && (ctx->text.at(ctx->pos).isLetterOrNumber() || ctx->text.at(ctx->pos) == QLatin1Char('$')
+               || ctx->text.at(ctx->pos) == QLatin1Char('_'))) {
         ++ctx->pos;
     }
-    return args;
+    const QString identifier = ctx->text.mid(start, ctx->pos - start);
+    if (ctx->match(QLatin1Char('('))) {
+        if (++ctx->depth > kMaxNestingDepth) {
+            return FormulaValue::makeError(QObject::tr("函数嵌套过深。"));
+        }
+        const FormulaValue value = parseFunctionCall(ctx, identifier.toUpper());
+        --ctx->depth;
+        return value;
+    }
+    if (ctx->peek() == QLatin1Char(':')) {
+        return FormulaValue::makeError(QObject::tr("区域 %1:… 只能用作函数参数。").arg(identifier));
+    }
+    return referenceValue(identifier);
 }
 
-FormulaValue ReportFormulaEngine::parseFunction(ParseContext *ctx, const QString &name) const
+bool ReportFormulaEngine::parseArgument(ParseContext *ctx, QVector<FormulaValue> *values,
+                                        bool *fromRange) const
 {
-    const QVector<FormulaValue> args = parseArgList(ctx);
-
-    if (name == QLatin1String("SUM")) {
-        double total = 0.0;
-        bool any = false;
-        for (int i = 0; i < args.size(); ++i) {
-            if (args.at(i).kind == FormulaValue::kMissing) {
-                return FormulaValue::makeMissing();
-            }
-            if (args.at(i).kind == FormulaValue::kError) {
-                return args.at(i);
-            }
-            total += args.at(i).number;
-            any = true;
+    *fromRange = false;
+    const int start = ctx->pos;
+    int row1 = 0;
+    int col1 = 0;
+    if (readReference(ctx, &row1, &col1) && ctx->match(QLatin1Char(':'))) {
+        int row2 = 0;
+        int col2 = 0;
+        if (!readReference(ctx, &row2, &col2)) {
+            values->append(FormulaValue::makeError(QObject::tr("区域的终点写法不对。")));
+            return false;
         }
-        return any ? FormulaValue::makeNumber(total) : FormulaValue::makeNumber(0.0);
-    }
-    if (name == QLatin1String("AVERAGE")) {
-        double total = 0.0;
-        int count = 0;
-        for (int i = 0; i < args.size(); ++i) {
-            if (args.at(i).kind == FormulaValue::kMissing) {
-                return FormulaValue::makeMissing();
-            }
-            if (args.at(i).kind == FormulaValue::kError) {
-                return args.at(i);
-            }
-            total += args.at(i).number;
-            ++count;
-        }
-        if (count == 0) {
-            return FormulaValue::makeMissing();
-        }
-        return FormulaValue::makeNumber(total / static_cast<double>(count));
-    }
-    if (name == QLatin1String("MAX") || name == QLatin1String("MIN")) {
-        bool any = false;
-        double result = 0.0;
-        for (int i = 0; i < args.size(); ++i) {
-            if (args.at(i).kind == FormulaValue::kMissing) {
-                return FormulaValue::makeMissing();
-            }
-            if (args.at(i).kind == FormulaValue::kError) {
-                return args.at(i);
-            }
-            if (!any) {
-                result = args.at(i).number;
-                any = true;
-            } else if (name == QLatin1String("MAX")) {
-                if (args.at(i).number > result) {
-                    result = args.at(i).number;
+        const QChar next = ctx->peek();
+        if (next == QLatin1Char(',') || next == QLatin1Char(')')) {
+            *fromRange = true;
+            for (int row = qMin(row1, row2); row <= qMax(row1, row2); ++row) {
+                for (int col = qMin(col1, col2); col <= qMax(col1, col2); ++col) {
+                    values->append(m_cells == nullptr ? FormulaValue::makeMissing()
+                                                      : m_cells->cellValue(row, col));
                 }
-            } else if (args.at(i).number < result) {
-                result = args.at(i).number;
             }
+            return true;
         }
-        return any ? FormulaValue::makeNumber(result) : FormulaValue::makeMissing();
-    }
-    if (name == QLatin1String("COUNT")) {
-        int count = 0;
-        for (int i = 0; i < args.size(); ++i) {
-            if (args.at(i).kind == FormulaValue::kNumber) {
-                ++count;
-            }
-        }
-        return FormulaValue::makeNumber(static_cast<double>(count));
-    }
-    if (name == QLatin1String("IF")) {
-        if (args.size() < 3) {
-            return FormulaValue::makeError(QObject::tr("IF 需要 3 个参数。"));
-        }
-        if (args.at(0).kind == FormulaValue::kMissing || args.at(1).kind == FormulaValue::kMissing
-            || args.at(2).kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        const bool cond = !qFuzzyIsNull(args.at(0).number);
-        return cond ? args.at(1) : args.at(2);
-    }
-    if (name == QLatin1String("ROUND")) {
-        if (args.isEmpty()) {
-            return FormulaValue::makeMissing();
-        }
-        if (args.at(0).kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        int digits = 0;
-        if (args.size() > 1 && args.at(1).kind == FormulaValue::kNumber) {
-            digits = static_cast<int>(args.at(1).number);
-        }
-        const double factor = qPow(10.0, static_cast<double>(digits));
-        return FormulaValue::makeNumber(qRound(args.at(0).number * factor) / factor);
-    }
-    if (name == QLatin1String("ABS")) {
-        if (args.isEmpty() || args.at(0).kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        return FormulaValue::makeNumber(qAbs(args.at(0).number));
-    }
-    if (name == QLatin1String("AND")) {
-        for (int i = 0; i < args.size(); ++i) {
-            if (args.at(i).kind == FormulaValue::kMissing) {
-                return FormulaValue::makeMissing();
-            }
-            if (qFuzzyIsNull(args.at(i).number)) {
-                return FormulaValue::makeNumber(0.0);
-            }
-        }
-        return FormulaValue::makeNumber(1.0);
-    }
-    if (name == QLatin1String("OR")) {
-        for (int i = 0; i < args.size(); ++i) {
-            if (args.at(i).kind == FormulaValue::kNumber && !qFuzzyIsNull(args.at(i).number)) {
-                return FormulaValue::makeNumber(1.0);
-            }
-        }
-        return FormulaValue::makeNumber(0.0);
-    }
-    if (name == QLatin1String("NOT")) {
-        if (args.isEmpty() || args.at(0).kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        return FormulaValue::makeNumber(qFuzzyIsNull(args.at(0).number) ? 1.0 : 0.0);
-    }
-    if (name == QLatin1String("SQRT")) {
-        if (args.isEmpty() || args.at(0).kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        if (args.at(0).number < 0.0) {
-            return FormulaValue::makeMissing();
-        }
-        return FormulaValue::makeNumber(qSqrt(args.at(0).number));
-    }
-    if (name == QLatin1String("POWER")) {
-        if (args.size() < 2) {
-            return FormulaValue::makeMissing();
-        }
-        if (args.at(0).kind == FormulaValue::kMissing || args.at(1).kind == FormulaValue::kMissing) {
-            return FormulaValue::makeMissing();
-        }
-        return FormulaValue::makeNumber(qPow(args.at(0).number, args.at(1).number));
-    }
-    if (name == QLatin1String("MOD")) {
-        if (args.size() < 2) {
-            return FormulaValue::makeMissing();
-        }
-        if (args.at(1).kind == FormulaValue::kNumber && qFuzzyIsNull(args.at(1).number)) {
-            return FormulaValue::makeMissing();
-        }
-        const qint64 a = static_cast<qint64>(args.at(0).number);
-        const qint64 b = static_cast<qint64>(args.at(1).number);
-        return FormulaValue::makeNumber(static_cast<double>(a % b));
-    }
-
-    return FormulaValue::makeError(QObject::tr("未知函数：%1").arg(name));
-}
-
-bool ReportFormulaEngine::parseRange(const QString &rangeRef, int *r1, int *c1, int *r2, int *c2) const
-{
-    const QStringList parts = rangeRef.split(QLatin1Char(':'));
-    if (parts.size() != 2) {
+        values->append(FormulaValue::makeError(QObject::tr("区域不能参与运算。")));
         return false;
     }
-    return ReportCell::parseCellRef(parts.at(0), r1, c1) && ReportCell::parseCellRef(parts.at(1), r2, c2);
+    ctx->pos = start;
+    values->append(scalar(parseComparison(ctx)));
+    return values->last().kind != Kind::Error || ctx->peek() == QLatin1Char(',')
+           || ctx->peek() == QLatin1Char(')');
 }
 
-QVector<FormulaValue> ReportFormulaEngine::collectRangeValues(const QString &rangeRef) const
+FormulaValue ReportFormulaEngine::parseFunctionCall(ParseContext *ctx, const QString &name) const
 {
-    QVector<FormulaValue> values;
-    int r1 = 0;
-    int c1 = 0;
-    int r2 = 0;
-    int c2 = 0;
-    if (!parseRange(rangeRef, &r1, &c1, &r2, &c2)) {
-        return values;
-    }
-    if (r1 > r2) {
-        qSwap(r1, r2);
-    }
-    if (c1 > c2) {
-        qSwap(c1, c2);
-    }
-    for (int row = r1; row <= r2; ++row) {
-        for (int col = c1; col <= c2; ++col) {
-            const QString key = ReportCell::colLetter(col) + QString::number(row + 1);
-            if (m_cells == 0 || !m_cells->contains(key)) {
-                values.append(FormulaValue::makeMissing());
+    /* 每个参数一组值：普通参数一个值，区域是区域内每个单元格的值。 */
+    QVector<QVector<FormulaValue> > args;
+    QVector<bool> ranges;
+    if (!ctx->match(QLatin1Char(')'))) {
+        for (;;) {
+            QVector<FormulaValue> values;
+            bool fromRange = false;
+            if (!parseArgument(ctx, &values, &fromRange)) {
+                return values.isEmpty() ? FormulaValue::makeError(QObject::tr("参数写法不对。"))
+                                        : values.last();
+            }
+            args.append(values);
+            ranges.append(fromRange);
+            if (ctx->match(QLatin1Char(','))) {
                 continue;
             }
-            const ReportCell cell = m_cells->value(key);
-            if (cell.missing || cell.hasError) {
-                values.append(FormulaValue::makeMissing());
-                continue;
+            if (ctx->match(QLatin1Char(')'))) {
+                break;
             }
-            bool ok = false;
-            const double v = cell.displayText.toDouble(&ok);
-            if (!ok) {
-                values.append(FormulaValue::makeMissing());
-            } else {
-                values.append(FormulaValue::makeNumber(v));
-            }
+            return FormulaValue::makeError(QObject::tr("%1 缺少右括号。").arg(name));
         }
     }
-    return values;
+
+    const QStringList alternatives = unsupportedFunctionsWithAlternatives();
+    for (int i = 0; i < alternatives.size(); ++i) {
+        if (alternatives.at(i).startsWith(name + QObject::tr("："))) {
+            return FormulaValue::makeError(alternatives.at(i));
+        }
+    }
+
+    /* 统计类函数：区域里的空白跳过；缺数、错误让结果成为缺数、错误，报表不拿残缺数据出数。 */
+    if (name == QLatin1String("SUM") || name == QLatin1String("AVERAGE")
+        || name == QLatin1String("MAX") || name == QLatin1String("MIN")
+        || name == QLatin1String("COUNT")) {
+        if (args.isEmpty()) {
+            return argumentCountError(name);
+        }
+        const bool count = name == QLatin1String("COUNT");
+        double total = 0.0;
+        double best = 0.0;
+        int numbers = 0;
+        FormulaValue problem;
+        bool hasProblem = false;
+        for (int i = 0; i < args.size(); ++i) {
+            for (int j = 0; j < args.at(i).size(); ++j) {
+                const FormulaValue &value = args.at(i).at(j);
+                if (value.kind == Kind::Blank) {
+                    continue;
+                }
+                if (value.kind != Kind::Number) {
+                    if (!hasProblem || value.kind == Kind::Error) {
+                        problem = value;
+                        hasProblem = true;
+                    }
+                    continue;
+                }
+                total += value.number;
+                if (numbers == 0 || (name == QLatin1String("MAX") && value.number > best)
+                    || (name == QLatin1String("MIN") && value.number < best)) {
+                    best = value.number;
+                }
+                ++numbers;
+            }
+        }
+        if (count) {
+            return FormulaValue::makeNumber(static_cast<double>(numbers));
+        }
+        if (hasProblem) {
+            return problem;
+        }
+        if (name == QLatin1String("SUM")) {
+            return FormulaValue::makeNumber(total);
+        }
+        if (numbers == 0) {
+            return name == QLatin1String("AVERAGE")
+                       ? FormulaValue::makeError(QObject::tr("AVERAGE 没有可平均的数。"))
+                       : FormulaValue::makeNumber(0.0);
+        }
+        return name == QLatin1String("AVERAGE")
+                   ? FormulaValue::makeNumber(total / static_cast<double>(numbers))
+                   : FormulaValue::makeNumber(best);
+    }
+
+    /* 其余函数的参数都是单个值，区域不能用。 */
+    QVector<FormulaValue> values;
+    for (int i = 0; i < args.size(); ++i) {
+        if (ranges.at(i)) {
+            return FormulaValue::makeError(QObject::tr("%1 的参数不能是区域。").arg(name));
+        }
+        values.append(args.at(i).first());
+    }
+
+    if (name == QLatin1String("ISERROR")) {
+        if (values.size() != 1) {
+            return argumentCountError(name);
+        }
+        return FormulaValue::makeNumber(values.at(0).isNumber() ? 0.0 : 1.0);
+    }
+    if (name == QLatin1String("IF")) {
+        if (values.size() < 2 || values.size() > 3) {
+            return argumentCountError(name);
+        }
+        if (!values.at(0).isNumber()) {
+            return values.at(0);
+        }
+        if (values.at(0).number != 0.0) {
+            return values.at(1);
+        }
+        return values.size() == 3 ? values.at(2) : FormulaValue::makeNumber(0.0);
+    }
+    if (name == QLatin1String("AND") || name == QLatin1String("OR")) {
+        if (values.isEmpty()) {
+            return argumentCountError(name);
+        }
+        bool result = name == QLatin1String("AND");
+        for (int i = 0; i < values.size(); ++i) {
+            if (!values.at(i).isNumber()) {
+                return values.at(i);
+            }
+            const bool truth = values.at(i).number != 0.0;
+            result = name == QLatin1String("AND") ? (result && truth) : (result || truth);
+        }
+        return FormulaValue::makeNumber(result ? 1.0 : 0.0);
+    }
+
+    const bool unary = name == QLatin1String("NOT") || name == QLatin1String("ABS")
+                       || name == QLatin1String("SQRT");
+    const bool binary = name == QLatin1String("ROUND") || name == QLatin1String("POWER")
+                        || name == QLatin1String("MOD");
+    if (!unary && !binary) {
+        return FormulaValue::makeError(QObject::tr("未知函数：%1").arg(name));
+    }
+    if (values.size() != (unary ? 1 : 2)) {
+        return argumentCountError(name);
+    }
+    for (int i = 0; i < values.size(); ++i) {
+        if (!values.at(i).isNumber()) {
+            return values.at(i);
+        }
+    }
+    const double a = values.at(0).number;
+    if (name == QLatin1String("NOT")) {
+        return FormulaValue::makeNumber(a == 0.0 ? 1.0 : 0.0);
+    }
+    if (name == QLatin1String("ABS")) {
+        return FormulaValue::makeNumber(std::fabs(a));
+    }
+    if (name == QLatin1String("SQRT")) {
+        return a < 0.0 ? FormulaValue::makeError(QObject::tr("SQRT 的参数为负。"))
+                       : FormulaValue::makeNumber(std::sqrt(a));
+    }
+    const double b = values.at(1).number;
+    if (name == QLatin1String("ROUND")) {
+        return FormulaValue::makeNumber(roundReportNumber(a, static_cast<int>(std::trunc(b))));
+    }
+    if (name == QLatin1String("POWER")) {
+        const double result = std::pow(a, b);
+        return std::isfinite(result) ? FormulaValue::makeNumber(result)
+                                     : FormulaValue::makeError(QObject::tr("乘方结果无效。"));
+    }
+    /* MOD：结果与除数同号，与 Excel 一致；不截成整数。 */
+    if (b == 0.0) {
+        return FormulaValue::makeError(QObject::tr("MOD 的除数为零。"));
+    }
+    return FormulaValue::makeNumber(a - b * std::floor(a / b));
 }
 
 } // namespace report

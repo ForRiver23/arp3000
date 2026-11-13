@@ -106,16 +106,6 @@ void ReportDocument::setTimeAxisOrientation(int orientation)
     }
 }
 
-QHash<QString, ReportCell> ReportDocument::cellMap() const
-{
-    QHash<QString, ReportCell> map;
-    for (int i = 0; i < m_cells.size(); ++i) {
-        const ReportCell &cell = m_cells.at(i);
-        map.insert(cell.cellKey(), cell);
-    }
-    return map;
-}
-
 void ReportDocument::fromCellInfoRows(const QVector<CELLINFOU> &rows)
 {
     for (int i = 0; i < rows.size(); ++i) {

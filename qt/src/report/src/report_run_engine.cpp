@@ -1,6 +1,7 @@
 #include "arp/report/report_run_engine.h"
 
 #include "arp/report/report_constants.h"
+#include "arp/report/report_formula_sheet.h"
 
 #include <QObject>
 
@@ -11,11 +12,6 @@ ReportRunEngine::ReportRunEngine(ReportDocument *document, const ReportDbCallbac
     : m_document(document)
     , m_history(callbacks)
 {
-}
-
-QString ReportRunEngine::formatNumber(double value, int decimals) const
-{
-    return QString::number(value, 'f', decimals > 0 ? decimals : 1);
 }
 
 void ReportRunEngine::fillSignalCells(const QDate &date, QString *error)
@@ -35,36 +31,9 @@ void ReportRunEngine::fillSignalCells(const QDate &date, QString *error)
                 cell.displayText = QString::fromLatin1(kMissingDisplay);
             } else {
                 cell.missing = false;
-                cell.displayText = formatNumber(sample.value, cell.decimalPlaces);
-            }
-        }
-    }
-}
-
-void ReportRunEngine::fillFormulaCells()
-{
-    if (m_document == 0) {
-        return;
-    }
-    const QHash<QString, ReportCell> map = m_document->cellMap();
-    ReportFormulaEngine engine(&map);
-    for (int row = 0; row < m_document->rowCount(); ++row) {
-        for (int col = 0; col < m_document->colCount(); ++col) {
-            ReportCell &cell = m_document->cellAt(row, col);
-            if (cell.cellType != kCellTypeFormula || cell.formula.trimmed().isEmpty()) {
-                continue;
-            }
-            QString detail;
-            const FormulaValue value = engine.evaluate(cell.formula, &detail);
-            if (value.kind == FormulaValue::kMissing) {
-                cell.hasError = true;
-                cell.displayText = QString::fromLatin1(kMissingDisplay);
-            } else if (value.kind == FormulaValue::kError) {
-                cell.hasError = true;
-                cell.displayText = QString::fromLatin1(kMissingDisplay);
-            } else {
-                cell.hasError = false;
-                cell.displayText = formatNumber(value.number, cell.decimalPlaces);
+                cell.hasRunValue = true;
+                cell.runValue = sample.value;
+                cell.displayText = formatReportNumber(sample.value, cell.decimalPlaces);
             }
         }
     }
@@ -82,12 +51,16 @@ bool ReportRunEngine::runForDate(const QDate &date, QString *error)
         for (int col = 0; col < m_document->colCount(); ++col) {
             ReportCell &cell = m_document->cellAt(row, col);
             cell.displayText.clear();
+            cell.runValue = 0.0;
+            cell.hasRunValue = false;
+            cell.runMessage.clear();
             cell.missing = false;
             cell.hasError = false;
         }
     }
     fillSignalCells(date, error);
-    fillFormulaCells();
+    ReportFormulaSheet sheet(m_document);
+    sheet.evaluateAll();
     return true;
 }
 

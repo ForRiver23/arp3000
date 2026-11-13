@@ -28,6 +28,7 @@ add_library(arp_report STATIC
     src/report_document.cpp
     src/report_exporter.cpp
     src/report_formula_engine.cpp
+    src/report_formula_sheet.cpp
     src/report_grid_model.cpp
     src/report_history_fetcher.cpp
     src/report_memory_db.cpp
@@ -42,6 +43,7 @@ add_library(arp_report STATIC
     include/arp/report/report_document.h
     include/arp/report/report_exporter.h
     include/arp/report/report_formula_engine.h
+    include/arp/report/report_formula_sheet.h
     include/arp/report/report_grid_model.h
     include/arp/report/report_history_fetcher.h
     include/arp/report/report_memory_db.h
@@ -60,4 +62,16 @@ if(ARP_BUILD_DEMOS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_report_demo demo/report_demo_main.cpp)
     target_link_libraries(arp_report_demo PRIVATE arp_report Qt5::Core Qt5::Widgets)
     arp_report_use_cxx11(arp_report_demo)
+endif()
+
+# 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+        enable_testing()
+    endif()
+
+    add_executable(arp_report_formula_check tests/formula_check.cpp)
+    target_link_libraries(arp_report_formula_check PRIVATE arp_report arp_core Qt5::Core)
+    arp_report_use_cxx11(arp_report_formula_check)
+    add_test(NAME report_formula COMMAND arp_report_formula_check)
 endif()

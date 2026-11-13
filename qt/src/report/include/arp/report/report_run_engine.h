@@ -2,7 +2,6 @@
 #define ARP_REPORT_REPORT_RUN_ENGINE_H
 
 #include "arp/report/report_document.h"
-#include "arp/report/report_formula_engine.h"
 #include "arp/report/report_history_fetcher.h"
 
 #include <QDate>
@@ -21,8 +20,6 @@ private:
     ReportHistoryFetcher m_history;
 
   void fillSignalCells(const QDate &date, QString *error);
-  void fillFormulaCells();
-  QString formatNumber(double value, int decimals) const;
 };
 
 } // namespace report

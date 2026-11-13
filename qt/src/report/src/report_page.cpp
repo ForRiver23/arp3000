@@ -413,7 +413,11 @@ void ReportPage::refreshDetail()
     m_typeCombo->setEnabled(m_editMode);
     m_contentEdit->setText(content);
     m_contentEdit->setReadOnly(!m_editMode);
-    m_runValueLabel->setText(shown.isEmpty() ? tr("空") : shown);
+    QString runText = shown.isEmpty() ? tr("空") : shown;
+    if (!cell.runMessage.isEmpty()) {
+        runText += tr("（%1）").arg(cell.runMessage);
+    }
+    m_runValueLabel->setText(runText);
     ui::StatusColors::apply(m_runValueLabel, ui::StatusTone::Alarm, alarm);
     m_typeCombo->blockSignals(false);
     m_contentEdit->blockSignals(false);

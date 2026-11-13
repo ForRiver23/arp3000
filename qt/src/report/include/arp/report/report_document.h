@@ -5,7 +5,6 @@
 #include "arp/report/report_schema.h"
 
 #include <QDate>
-#include <QHash>
 #include <QVector>
 
 namespace arp {
@@ -33,8 +32,6 @@ public:
 
     int timeAxisOrientation() const;
     void setTimeAxisOrientation(int orientation);
-
-    QHash<QString, ReportCell> cellMap() const;
 
     void fromCellInfoRows(const QVector<CELLINFOU> &rows);
     QVector<CELLINFOU> toCellInfoRows() const;
