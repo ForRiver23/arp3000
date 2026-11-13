@@ -443,6 +443,33 @@ void testChannel() {
     subscriber.stop();
 }
 
+// 订阅方先起、发布方后听（报文监视页先开、前置进程后起）：第一次连不上之后要按间隔重连上。
+void testLateListener() {
+    using namespace arp::proto_debug;
+    const QString name = QStringLiteral("arp_monitor_late_%1_%2")
+                             .arg(QCoreApplication::applicationPid())
+                             .arg(QRandomGenerator::global()->generate());
+    MonitorSubscriber subscriber;
+    subscriber.start(name);
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < 300) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(!subscriber.isConnected(), "late listener not yet up");
+    MonitorPublisher publisher;
+    QString error;
+    expect(publisher.listen(name, &error), "late publisher listen");
+    clock.restart();
+    while (publisher.clientCount() == 0
+           && clock.elapsed() < 3 * MonitorSubscriber::kRetryIntervalMs + 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(publisher.clientCount() == 1 && subscriber.isConnected(), "subscriber retries until listener");
+    subscriber.stop();
+    publisher.close();
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
@@ -454,6 +481,7 @@ int main(int argc, char* argv[]) {
     testSchema();
     testWire();
     testChannel();
+    testLateListener();
     if (gFailures != 0) {
         std::fprintf(stderr, "failed %d\n", gFailures);
         return 1;

@@ -98,10 +98,13 @@ void MonitorSubscriber::onDisconnected() {
 }
 
 void MonitorSubscriber::onSocketError() {
-    if (m_socket->state() == QLocalSocket::UnconnectedState) {
+    // 连不上时 Qt 先发错误信号、之后才把状态改成未连接，这里不能按状态决定是否重连，
+    // 否则发布方晚于订阅方起来（前置进程后起）时第一次失败后就再也不连。重连定时器到点时
+    // tryConnect 只在未连接状态下才真正去连。
+    if (m_socket->state() != QLocalSocket::ConnectedState) {
         setConnected(false);
-        scheduleRetry();
     }
+    scheduleRetry();
 }
 
 void MonitorSubscriber::setConnected(bool connected) {
