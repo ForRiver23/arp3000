@@ -40,7 +40,7 @@ void DbcfgConnectionWidget::buildUi()
     QLabel *title = new QLabel(tr("数据库连接"), this);
     ui::TextRoles::apply(title, ui::TextRole::Title);
 
-    m_linkState = new QLabel(tr("连接状态：内存数据"), this);
+    m_linkState = new QLabel(tr("连接状态：示例数据"), this);
     ui::TextRoles::apply(m_linkState, ui::TextRole::Hint);
 
     m_iniLabel = new QLabel(this);
@@ -69,7 +69,7 @@ void DbcfgConnectionWidget::buildUi()
     ui::TextRoles::apply(m_passwordHint, ui::TextRole::Hint);
     m_passwordHint->setWordWrap(true);
 
-    QLabel *libraryHint = new QLabel(tr("按该驱动库加载，失败不改用其他库。"), this);
+    QLabel *libraryHint = new QLabel(tr("按该驱动库加载，失败不换用其他库。"), this);
     ui::TextRoles::apply(libraryHint, ui::TextRole::Hint);
     libraryHint->setWordWrap(true);
 
@@ -112,7 +112,7 @@ void DbcfgConnectionWidget::buildUi()
     connect(m_testButton, SIGNAL(clicked()), this, SLOT(onTestClicked()));
 
     onDriverChanged(m_driver->currentIndex());
-    setLinkText(tr("连接状态：内存数据"));
+    setLinkText(tr("连接状态：示例数据"));
 }
 
 void DbcfgConnectionWidget::setBackend(DbCfgBackend *backend)
@@ -204,19 +204,19 @@ void DbcfgConnectionWidget::reloadFromBackend()
     const bool loaded = m_backend->loadConnectionFields(&fields, &error);
     if (!loaded) {
         applyFieldsToUi(defaultConnectionFields());
-        setLinkText(tr("连接状态：内存数据"));
+        setLinkText(tr("连接状态：示例数据"));
         if (!error.isEmpty()) {
             emit statusMessage(error);
         }
         return;
     }
     applyFieldsToUi(fields);
-    setLinkText(tr("连接状态：内存数据"));
+    setLinkText(tr("连接状态：示例数据"));
     if (m_iniPath.isEmpty() || !QFileInfo::exists(m_iniPath)) {
-        emit statusMessage(tr("配置文件不存在，已填入空连接。浏览使用内存数据。"));
+        emit statusMessage(tr("配置文件不存在，已填入空连接。浏览使用示例数据。"));
         return;
     }
-    emit statusMessage(tr("已加载连接配置。浏览使用内存数据，直到连接成功。"));
+    emit statusMessage(tr("已加载连接配置。浏览使用示例数据，直到连接成功。"));
 }
 
 void DbcfgConnectionWidget::onDriverChanged(int index)
@@ -321,8 +321,8 @@ void DbcfgConnectionWidget::onProbeFinished(bool success, const QString &message
     setBusy(false);
 
     if (canceled) {
-        setLinkText(tr("连接状态：内存数据"));
-        emit statusMessage(tr("连接已取消。浏览仍使用内存数据。"));
+        setLinkText(tr("连接状态：示例数据"));
+        emit statusMessage(tr("连接已取消。浏览仍使用示例数据。"));
         emit connectionFinished(false);
         return;
     }
@@ -332,10 +332,10 @@ void DbcfgConnectionWidget::onProbeFinished(bool success, const QString &message
         emit connectionFinished(true);
         return;
     }
-    setLinkText(tr("连接状态：内存数据"));
+    setLinkText(tr("连接状态：示例数据"));
     QString text = message;
-    if (!text.contains(tr("内存数据"))) {
-        text = tr("%1 未改用其他驱动库。浏览仍使用内存数据。").arg(message);
+    if (!text.contains(tr("示例数据"))) {
+        text = tr("%1 不会换用其他驱动库。浏览仍使用示例数据。").arg(message);
     }
     showError(text);
     emit connectionFinished(false);

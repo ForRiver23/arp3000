@@ -19,7 +19,7 @@ public:
 
     bool isLiveDatabase() const { return false; }
 
-    QString displayName() const { return dbcfgTr("内存假数据"); }
+    QString displayName() const { return dbcfgTr("示例数据"); }
 
     void setLocation(const QString &iniPath, const QString &libraryDir)
     {
@@ -64,7 +64,7 @@ public:
     bool testConnection(QString *errorMessage)
     {
         if (errorMessage != 0) {
-            *errorMessage = dbcfgTr("没有数据库驱动模块，不能连接驱动库。浏览仍使用内存数据。");
+            *errorMessage = dbcfgTr("没有数据库驱动模块，不能连接驱动库。浏览仍使用示例数据。");
         }
         return false;
     }

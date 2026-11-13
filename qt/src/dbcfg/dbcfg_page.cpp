@@ -104,7 +104,7 @@ void DbcfgPage::rebuildBackend()
     m_browse->setBackend(m_memory);
     m_connection->reloadFromBackend();
     m_browse->loadSchemaCatalog();
-    onStatusMessage(tr("数据库配置页已就绪。浏览使用内存数据，连接成功后改为数据库。"));
+    onStatusMessage(tr("数据库配置页已就绪。浏览使用示例数据，连接成功后改为数据库。"));
 }
 
 DbcfgConnectionWidget *DbcfgPage::connectionWidget() const
