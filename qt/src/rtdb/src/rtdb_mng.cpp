@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QSharedMemory>
@@ -20,6 +21,9 @@
 #include <windows.h>
 #else
 #include <signal.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <sys/types.h>
 #endif
 
 #include <cerrno>
@@ -542,6 +546,79 @@ bool processAlive(int pid)
 #endif
 }
 
+#ifndef _WIN32
+// Qt 5 在 Unix 上缺省用 System V 共享内存：键文件是 nativeKey()，段的键是 ftok(键文件, 'Q')。
+// 读段的挂接数和建段进程号。键文件不在、段不在、大小与本进程映射的不一致时返回假，按查不清处理。
+bool segmentStat(const QSharedMemory &segment, int *attached, int *creator)
+{
+    const QByteArray keyFile = QFile::encodeName(segment.nativeKey());
+    const key_t key = ::ftok(keyFile.constData(), 'Q');
+    if (key == static_cast<key_t>(-1)) {
+        return false;
+    }
+    const int id = ::shmget(key, 0, 0400);
+    if (id == -1) {
+        return false;
+    }
+    struct shmid_ds info;
+    if (::shmctl(id, IPC_STAT, &info) != 0) {
+        return false;
+    }
+    // 大小对得上才认作同一个段，Qt 换了键的算法时宁可查不清，也不误删。
+    if (static_cast<qint64>(info.shm_segsz) != static_cast<qint64>(segment.size())) {
+        return false;
+    }
+    *attached = static_cast<int>(info.shm_nattch);
+    *creator = static_cast<int>(info.shm_cpid);
+    return true;
+}
+#endif
+
+// 本进程刚附着上的段是不是无人使用的残留。
+// System V 段不随最后一个进程退出而回收：宿主被强制结束后段还在，挂接数为 0。
+// 残留的判据：除本进程外没有别的挂接，并且段头已经写好（宿主建完段后死掉），
+// 或者建段进程已经不在（建到一半被杀）。头没写好而建段进程还活着，是宿主正在建段，不算残留。
+// Windows 的命名映射随最后一个句柄关闭由系统回收，附着得上就说明有人持有，总是返回假。
+bool orphanedSegment(const QSharedMemory &segment)
+{
+#ifdef _WIN32
+    (void)segment;
+    return false;
+#else
+    int attached = 0;
+    int creator = 0;
+    if (!segmentStat(segment, &attached, &creator) || attached != 1) {
+        return false;
+    }
+    const ShmHeader *header = static_cast<const ShmHeader *>(segment.constData());
+    const bool published = header != nullptr
+        && segment.size() >= static_cast<int>(sizeof(ShmHeader)) && header->magic == kMagic;
+    return published || !processAlive(creator);
+#endif
+}
+
+// 宿主建段时遇到同名段：是无人使用的残留就回收并返回真，调用方再建一次。
+// 回收靠 Qt 自己的分离：最后一个挂接分离时 Qt 删除段和键文件。残留的 Qt 内部锁由随后的
+// create 接管（QSystemSemaphore::Create），宿主正常退出时一并删除。
+// 不是残留（有进程挂接）就只分离，段保持原样，宿主仍按同名已存在失败。Windows 上直接返回假。
+bool reclaimOrphan(QSharedMemory *segment)
+{
+#ifdef _WIN32
+    (void)segment;
+    return false;
+#else
+    if (!segment->attach()) {
+        return false;
+    }
+    const bool orphan = orphanedSegment(*segment);
+    segment->detach();
+    if (orphan) {
+        qWarning("arp_rtdb: reclaimed an orphaned shared segment left by a dead host");
+    }
+    return orphan;
+#endif
+}
+
 // 队列头是否自洽：tail 必须等于 head 加 count 再取模。
 // 写入和取出都是先动指针再动计数，崩溃在中间时这条关系会被打破。
 bool queueConsistent(const QueueHeader *queue)
@@ -828,7 +905,12 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
         return kAlreadyOpen;
     }
     impl_->segment.setKey(name);
-    if (!impl_->segment.create(static_cast<int>(layout.total))) {
+    bool created = impl_->segment.create(static_cast<int>(layout.total));
+    if (!created && impl_->segment.error() == QSharedMemory::AlreadyExists
+        && reclaimOrphan(&impl_->segment)) {
+        created = impl_->segment.create(static_cast<int>(layout.total));
+    }
+    if (!created) {
         return impl_->segment.error() == QSharedMemory::AlreadyExists ? kAlreadyOpen
                                                                       : kSystemError;
     }
@@ -866,6 +948,12 @@ WriteStatus RtdbMng::attachShared(const std::string &instanceName)
     if (block == nullptr || size < static_cast<int>(sizeof(ShmHeader))) {
         impl_->segment.detach();
         return kBadLayout;
+    }
+    // 无人使用的残留段（Linux 上宿主被强制结束后留下的）按段不存在处理，与 Windows 一致。
+    // 分离后挂接数为 0，Qt 随即删除它。
+    if (orphanedSegment(impl_->segment)) {
+        impl_->segment.detach();
+        return kNoSegment;
     }
     // 校验头要在锁内做，否则可能读到创建方写到一半的头。
     if (!acquireShared(block, currentPid())) {
