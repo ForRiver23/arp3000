@@ -44,6 +44,7 @@
 #include <QMimeData>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QPushButton>
 #include <QTabWidget>
 #include <QTableView>
@@ -65,6 +66,18 @@ namespace {
 
 int g_failures = 0;
 int g_passes = 0;
+int g_titleWarnings = 0;
+QtMessageHandler g_previousHandler = nullptr;
+
+/* 数一数 Qt 的「标题里没有 [*]」警告：外框用 setWindowModified 标记修改，标题必须带占位。 */
+void countTitleWarnings(QtMsgType type, const QMessageLogContext &context, const QString &text) {
+    if (type == QtWarningMsg && text.contains(QLatin1String("[*]"))) {
+        ++g_titleWarnings;
+    }
+    if (g_previousHandler != nullptr) {
+        g_previousHandler(type, context, text);
+    }
+}
 
 void expect(bool condition, const QString &what) {
     QTextStream err(stderr);
@@ -201,9 +214,11 @@ void checkLoginAndUndo(StudioApp *app, StudioWindow *window) {
     expect(unit->supportsEdit(EditAction::New), QStringLiteral("点表页支持新建行"));
     window->editAction(EditAction::New)->trigger();
     expect(analog->buffer()->count() == rows + 1 && unit->isModified(), QStringLiteral("新建行后页面已修改"));
+    expect(window->isWindowModified(), QStringLiteral("有页修改时外框标记已修改"));
     expect(window->undoAction()->isEnabled(), QStringLiteral("修改后「撤销」可用"));
     window->undoAction()->trigger();
     expect(analog->buffer()->count() == rows && !unit->isModified(), QStringLiteral("撤销后回到原样"));
+    expect(!window->isWindowModified(), QStringLiteral("撤销后外框不再标记已修改"));
     window->redoAction()->trigger();
     expect(analog->buffer()->count() == rows + 1, QStringLiteral("重做恢复新建的行"));
 
@@ -213,9 +228,15 @@ void checkLoginAndUndo(StudioApp *app, StudioWindow *window) {
            QStringLiteral("关闭有修改的页时询问，取消后页还在"));
     expect(window->closePromptCount() == prompts + 1, QStringLiteral("关闭时问过一次"));
     window->setCloseAnswer(CloseAnswer::Discard);
+    QPointer<RecordPage> closing(unit);
+    expect(closing->undoStack()->count() > 0, QStringLiteral("关闭前撤销栈里有命令"));
     expect(window->closePage(unit), QStringLiteral("选「不保存」后关闭"));
     settle();
     expect(window->findPage(QStringLiteral("db.unit:1")) == nullptr, QStringLiteral("页已关闭"));
+    // 程序里关掉的页由事件循环 deleteLater 删掉；自检没有事件循环，这里照样送一次。
+    // 撤销栈析构时清空命令还会发信号，页要先断开，否则落在拆了一半的页上。
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    expect(closing.isNull(), QStringLiteral("关闭的页已删掉（撤销栈里有命令也不出错）"));
     expect(app->store()->rowCount(QStringLiteral("RTANALOG")) == 3, QStringLiteral("不保存时缓存不变"));
     window->setCloseAnswer(CloseAnswer::Ask);
 }
@@ -844,6 +865,7 @@ void checkTaskbarSession(StudioApp *app) {
 }  // namespace
 
 int runStudioCheck() {
+    g_previousHandler = qInstallMessageHandler(countTitleWarnings);
     StudioApp app;
     QString error;
     expect(app.loadFixture(&error), QStringLiteral("合成数据：") + error);
@@ -871,6 +893,8 @@ int runStudioCheck() {
 
     window->setCloseAnswer(CloseAnswer::Discard);
     window->close();
+    expect(g_titleWarnings == 0,
+           QStringLiteral("标题带修改标记占位，没有「[*]」警告（%1 条）").arg(g_titleWarnings));
     QTextStream out(stdout);
     out.setCodec("UTF-8");
     out << QStringLiteral("arp_studio --check: %1 项通过，%2 项失败\n").arg(g_passes).arg(g_failures);
