@@ -106,6 +106,12 @@ struct ReportCell {
  */
 double roundReportNumber(double value, int digits);
 
+/* REPORTTYPE 在界面上的名称：日报、月报、年报。 */
+QString reportTypeTitle(int reportType);
+
+/* VALUETYPE 在界面上的名称：时刻值、最大、最小、平均、累计、曲线点。 */
+QString valueTypeTitle(int valueType);
+
 /* 运行显示的数字格式。decimals 是 CELLINFOU.XIAOSHUWEI，0 表示整数，超出 0～10 的按边界取。 */
 QString formatReportNumber(double value, int decimals);
 

@@ -20,6 +20,7 @@
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |
 | `arp_report_run_check` | 自检 | ctest `report_run` |
+| `arp_report_page_check` | 自检 | ctest `report_page`（`--check`）；不给 `--check` 时用合成库打开报表页窗口供手工查看 |
 
 ## 对应的表
 
@@ -69,6 +70,18 @@
 - **缺数**：没有登记、没有数据、品质不可用时显示 `*`，属性栏写出原因。数据库出错时其余单元格照常算完，`run` 返回假并给出第一条错误。
 - **读库次数**：每个登记按全部单元格的时段范围预读一次（`PrefetchBackend`），之后的查询在内存里做。
 
+## 报表页
+
+`ReportPage`：左边是配置库里的报表清单（`REPORTINFOU`，只在旧表里的标「旧表」），中间是网格，右边是单元格属性。
+
+- 编辑：新建（日报、月报、年报，起始版面是纵向时间轴、A 列一个周期的时间单元格）、在清单里双击打开、保存、另存为、删除；改名称、周期、时间轴方向。
+- 铺信号：选一块区域，「选信号铺到选区」从 `HTDAYSTORE` 的登记里选（可多选、可筛选）并选取值类型。纵向时间轴每个信号占一列，横向占一行。
+- 时间轴：「选区设为时间轴」把选区第一列（纵向）或第一行（横向）设成偏移 0、1、2… 的时间单元格。
+- 属性：类型、内容、取值类型、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、运行结果和缺数原因。
+- 运行：按日期运行（日期格式随周期），切到运行模式。换报表前有未保存的修改时询问「保存 / 不保存 / 取消」。
+
+宿主接口：`new ReportPage` 后 `setDatabase`。`newReport`、`openReport`、`saveReport`、`saveReportAs`、`deleteReport`、`runReport`、`mapSignals`、`fillTimeAxis`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致。版面和外观等界面分道重新设计，控件现在只是按原版面简单摆放。
+
 ## 公式
 
 Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COMMENT1`（`CELLTYPE=1`）。
@@ -99,4 +112,5 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 |------|----------|------|
 | `arp_report_formula_check` | `report_formula` | 公式引擎与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、循环引用与长引用链 |
 | `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
+| `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩 |
 | `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |
