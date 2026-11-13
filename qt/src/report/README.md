@@ -15,10 +15,11 @@
 
 | 目标 | 类别 | 说明 |
 |------|------|------|
-| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi` |
+| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_core`（只读用它的查询层） |
 | `arp_report_demo` | 演示 | `arp_report_demo [--db-config <ini>]`，独立窗口打开报表页 |
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |
+| `arp_report_run_check` | 自检 | ctest `report_run` |
 
 ## 对应的表
 
@@ -29,6 +30,8 @@
 | `RPTTIMECELLU` | 时间单元格，读写 |
 | `REPORTINFO`、`CELLINFO`、`RPTTIMECELL` | 旧表，只读：U 表里没有的报表从这里读入，保存时以原编号写进 U 表；删除报表时一起删 |
 | `REPORTINFO1`、`REPORTMODEL` | 用途没有查证，不读不写 |
+| `HTDAYSTORE` | 历史登记，只读：信号单元格的 `LINKID` 就是它的 `ID` |
+| `HTDAYSTORE_DATA` | 历史数据，只读，经 hisstore 的 `RelationalBackend` 与 `HistoryQuery` 读（`CURVEVALUE` 用 `CurveCodec` 解码），不另写解码 |
 
 编号：三张 U 表都没有主键约束。新报表的 `REPORTID` 取 `REPORTINFOU`、`REPORTINFO` 的最大值加一；新单元格的 `CELLID`、新时间单元格的 `TIMECELLID` 取各自表的最大值加一，全表唯一。读入时同一编号有两行的，保存时第二行换新号。
 
@@ -45,6 +48,26 @@
 | 数值 | 4 | `COMMENT1` |
 
 报表周期 `REPORTTYPE`：1 日报、2 月报、3 年报。时间轴：`ROWQUERY=1` 横向，`COLQUERY=1` 纵向。运行时缺数显示 `*`。
+
+## 运行
+
+`ReportRunEngine::run(date)` 运行 `date` 所在的周期，按本地时间：日报是那一天，月报是那一月，年报是那一年。
+
+- **时段**：时间单元格的 `OFFSETTIME` 是相对周期起点的偏移，单位日报为小时、月报为天、年报为月。偏移可以超出周期：日报的 24 是次日 0 时（常用于表底）。月报里超出本月天数的日子（2 月 29～31 日）不显示，对应的数据也为空。时间单元格显示 `08:00`、`5日`、`3月`。
+- **对齐**：时间轴纵向时，信号单元格取同一行的时间单元格；横向时取同一列的（先找左边或上边最近的）。时段偏移 = 时间单元格的 `OFFSETTIME` + 信号单元格自己的 `CELLINFOU.OFFSETTIME`（附加偏移，如 -24 表示前一天同一时刻）。没有对齐的时间单元格时，时段是整个周期（用于汇总行），自己的 `OFFSETTIME` 不用。
+- **登记**：`LINKID` 不为 0 时按 `HTDAYSTORE.ID`；为 0 时按 `SIGID`、`SIGTYPE` 找，同一个点有分钟级和秒级两条登记时用分钟级。
+- **取值**（`VALUETYPE`），语义与 hisstore 的查询一致（阶梯保持，只统计品质可用的时间）：
+
+  | `VALUETYPE` | 含义 |
+  |------|------|
+  | 0 时刻值、5 曲线点 | 时段起点的值，即起点之前最后一个点 |
+  | 1 最大、2 最小 | 时段内可用数据的最大、最小 |
+  | 3 平均 | 时段内的时间加权平均 |
+  | 4 累计 | 遥脉（`SIGTYPE=3`）是电量：时段终点与起点的表底之差；遥测是时间积分，单位为 值·小时 |
+
+- **现在**：晚于现在的时段不取数，显示为空（不是 `*`）；包含现在的时段只统计到现在。
+- **缺数**：没有登记、没有数据、品质不可用时显示 `*`，属性栏写出原因。数据库出错时其余单元格照常算完，`run` 返回假并给出第一条错误。
+- **读库次数**：每个登记按全部单元格的时段范围预读一次（`PrefetchBackend`），之后的查询在内存里做。
 
 ## 公式
 
@@ -75,4 +98,5 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 | 目标 | ctest 名 | 内容 |
 |------|----------|------|
 | `arp_report_formula_check` | `report_formula` | 公式引擎与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、循环引用与长引用链 |
+| `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
 | `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |

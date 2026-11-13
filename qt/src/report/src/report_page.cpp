@@ -589,7 +589,7 @@ void ReportPage::onRunClicked()
     setRunMode();
     ReportRunEngine engine(&m_document, m_db);
     QString error;
-    const bool ok = engine.runForDate(m_runDate->date(), &error);
+    const bool ok = engine.run(m_runDate->date(), &error);
     m_model.refresh();
     refreshDetail();
     emit runCompleted(ok);

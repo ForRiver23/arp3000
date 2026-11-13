@@ -1,0 +1,75 @@
+#ifndef ARP_REPORT_REPORT_HISTORY_READER_H
+#define ARP_REPORT_REPORT_HISTORY_READER_H
+
+#include "arp/hisstore/history_aggregate.h"
+#include "arp/report/report_schema.h"
+
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <QtGlobal>
+
+#include <memory>
+
+namespace arp {
+
+namespace db {
+class Database;
+}
+
+namespace hisstore {
+class HistoryQuery;
+class RelationalBackend;
+}
+
+namespace report {
+
+class PrefetchBackend;
+
+/*
+ * 报表读历史的适配层。登记从 HTDAYSTORE 读，数据经 hisstore 的 RelationalBackend
+ * 读 HTDAYSTORE_DATA（CURVEVALUE 用 hisstore 的 CurveCodec 解码），查询用 HistoryQuery
+ * 的阶梯保持语义，所以报表与画面、hisstore 的查询结果一致。本类只读，不写历史。
+ */
+class ReportHistoryReader {
+public:
+    explicit ReportHistoryReader(arp::db::Database *db);
+    ~ReportHistoryReader();
+
+    /* 全部登记，按 ID 排序。第一次调用时从库里读，之后用缓存。 */
+    bool registrations(QList<HTDAYSTORE> *out, QString *error);
+
+    /*
+     * 单元格对应的登记：linkId 不为 0 时按 HTDAYSTORE.ID 找；否则按 SIGID、SIGTYPE 找，
+     * 同一个点有分钟级和秒级两条登记时用分钟级（长期保留，适合报表）。found 为假表示没有登记。
+     */
+    bool resolve(qint64 linkId, qint64 signalId, int sigType, HTDAYSTORE *out, bool *found, QString *error);
+
+    /* 把 [fromMs, toMs) 要用的段一次读进来，之后的查询不再逐个时段读库。 */
+    bool prefetch(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs, QString *error);
+
+    /* timeMs 时刻的值（该时刻之前最后一个点）。没有点或品质不可用时 ok 为假。 */
+    bool valueAt(qint64 linkId, int storeMode, qint64 timeMs, double *value, bool *ok, QString *error);
+
+    /* [fromMs, toMs) 上的聚合：最大、最小、时间加权平均、可用时长。 */
+    bool aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                   hisstore::HistoryAggregate *out, QString *error);
+
+private:
+    ReportHistoryReader(const ReportHistoryReader &) = delete;
+    ReportHistoryReader &operator=(const ReportHistoryReader &) = delete;
+
+    bool loadRegistrations(QString *error);
+
+    arp::db::Database *m_db;
+    std::unique_ptr<hisstore::RelationalBackend> m_relational;
+    std::unique_ptr<PrefetchBackend> m_prefetch;
+    std::unique_ptr<hisstore::HistoryQuery> m_query;
+    bool m_loaded;
+    QList<HTDAYSTORE> m_registrations;
+};
+
+} // namespace report
+} // namespace arp
+
+#endif
