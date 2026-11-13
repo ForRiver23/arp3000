@@ -1,0 +1,67 @@
+# 交接：剩余工作总表（2026-11-13，额度暂停时）
+
+额度恢复后从这里接着做。各分道的细节在同目录的分道文件里：
+
+| 分道 | 文件 | 分支 | 负责的目录 | 模型（用户指定） |
+| --- | --- | --- | --- | --- |
+| 界面 L6 | [l6-ui.md](l6-ui.md) | `lane/l6-ui-dev` | ui、studio 外框、canvas、symbols、client、realtime 的视觉部分，docs/ui | Opus 5.5，effort xhigh |
+| 性能 / 平台 | [perf.md](perf.md) | `lane/perf` | rtdb、scada、hisstore、netbus、standby | Opus 5.5，effort xhigh |
+| 协议 | [protocol.md](protocol.md) | `lane/protocol` | protocol、front、proto_debug、commcfg（本轮另可在 config 里只增不改） | Opus |
+| 报表 / 计算 | 见下文「报表与计算」 | `lane/report` | report、calc、third_party | Opus |
+| 简单修改 | [cleanup.md](cleanup.md) | `lane/cleanup` | 按任务指定 | Haiku 5.5，effort xhigh |
+
+## 一、基线与流程
+
+- **基线是 `lane/l6-ui`**（用户指定）。各分道在自己的分支上做，主线（Opus）验收、整树构建、跑全部 ctest，通过后合入 `lane/l6-ui` 并推送。各分道不 push。
+- 合入时用「失败即停」的做法：合并冲突、构建失败或任何一项 ctest 失败都不推送。
+- 构建：`cmake -S qt -B <构建目录> -DCMAKE_CXX_COMPILER=g++`，`cmake --build <构建目录> -j3`，`QT_QPA_PLATFORM=offscreen ctest -j2 --timeout 400`。暂停时 `lane/l6-ui` 整树 92 项 ctest 全部通过。
+- 工作树：`/home/user/arp3000`（lane/l6-ui），`/home/user/arp3000-wt/{ui,perf,protocol,report,cleanup}`。容器回收后从 GitHub 重新克隆 `lane/l6-ui`，各分道从它重新开分支，按分道文件续做。
+- `product/integration` 停在 cd4f56b，已作为一次合并并入 lane/l6-ui；`main` 是更早的历史。
+
+## 二、用户已拍板的决定（按时间）
+
+- 冲突时以 product/integration 为准（客户端任务栏、登录框、实时窗口保持浅色纸面）；性能分支 minute-level-perf 不合；之后改为 **lane/l6-ui 是基线**。
+- 不频繁开子代理，用常驻代理续发消息；界面和性能用 Opus 5.5 xhigh，简单修改用 Haiku 5.5 xhigh。
+- 元件属性：双击打开，**模态**；按元件种类显示不同属性（「设备」「数值量」照 NS3000 截图）。
+- IEC 104：主站和子站都要产品可用；**正向隔离做，反向隔离不做**；正向周期上送用 COT 20；CP56 时标缺省 **UTC**；主站周期缺省总召 15 分、电能召唤 15 分、对时 1 小时；CHECKTIMEALIAFRONTER 不用。
+- 数据中断显示：开关和状态信号白底，数值量 `***`，画面提示加「定位」按钮（主接线图唯一的按钮）。
+- 分级告警：声音由独立进程 `arp_soundplay` 播放；事故长鸣到确认、预告和越限响 3 次、告知只闪不响。
+- 报表公式与计算量**共用 arp_calc，内核 Lua 5.4**（已入库，与官方源码逐字节一致）。
+- **放开 Qt PrintSupport**（报表、告警打印）；报表定时自动打印由 arp_client 承载。
+- 双机同步排给性能分道（①已完成）。
+- 五防：两种方式都支持（一体化 + 独立装置），校验加操作票全套；**安全兜底暂不改**（scada_process.cpp 把五防结果和操作人/监护人写死为通过，五防模块完成时一并换成真实结果）。
+- 界面只写给运行和维护人员看的话（已写进 CLAUDE.md）。
+- 系统维护拆成独立程序 `arp_maint`；悬停信息卡要做；界面任务顺序不变。
+- 人工置数：是否产生告警、转发调度是否带置数标识、重启/切换后是否保持，**三项都做成可配置**。
+- 元件与文字描述要分离。
+- 通讯组态树：通讯板卡下挂可增减的虚拟串口、虚拟网卡；串口配参数、规约、挂装置；网口配规约、端口、规约参数；采集为对下，监控为对上。
+
+## 三、等用户提供或确认
+
+1. 五防（qt/src/wf/README.md）：WFTYPE 取值与 WFINVALIDYK 含义；RULETYPE、WFEQUIPSN 与设备的对应、**WFEXP 规则原文样例**；独立五防装置用 SYSINFOTABLE 的 WF* 串口参数还是 WFHOSTCFG，**厂家与规约资料**；TICKETITEMFILEID 指向的文件表和格式；TICKETTYPE、EXECUTETYPE、OPERRESULT 取值。
+2. 原 NS3000 的取值约定：RTNODEINFO.MAINSLAVESTATUS（主备）、DBMODIFYVERSION.MODIFYRESULT（改库结果）——现场库几行数据即可（不含地址、站名）。
+3. 计算量：现场库 RTCALCULATION.EXPRESSION 原文样例（写 NS3000 语法到 Lua 的转换器用）。
+4. 主变低压侧电压等级原系统怎么存（CFGEQUIP 每台设备只有一个 VOLTID）。
+5. 属性对话框：遥控/遥设关联路径末段（暂「控制」「设定值」）、隐藏关联取值（暂 1 隐藏）、显示格式补 0 还是补空格、开关颜色决策只设显隐；其余元件对话框清单见 docs/ui/studio-frame.md 4.2（有原版截图可发来）。
+6. 通讯组态树的设计（协议分道写好后转用户确认）。
+7. 数据库维护的导入、导出、备份、恢复目前是空壳（界面写「暂不可用」），是否排进计划。
+
+## 四、报表与计算（报表分道已全部完成，代理空闲）
+
+已合入：目录整理、公式引擎重写（循环引用保护等 21 项问题已修）、存取走 arp_db、读真历史（日/月/年报）、报表页功能、导出 CSV/HTML/PDF、存档 WEBREPORT、打印与定时自动打印、arp_calc（Lua 沙箱、公共函数库、Excel 翻译）、报表公式改走 arp_calc。
+
+剩余与缺口：
+- 报表界面重新设计归界面分道（排在界面任务清单里）。
+- 客户端接报表（setDatabase、承载 ReportAutoPrinter）已排给简单修改分道。
+- arp_db 没有事务接口，报表保存不是原子的（按行比对写，不会整表清空）。
+- REPORTFILEINFO(U) 格式未知，列宽、合并单元格不保存；REPORTINFO1、REPORTMODEL、RULEINFO(U) 用途未查证。
+- PRINTTIME 按 OLE 日期取一天内时刻、WEBREPORT 各列用法、信号单元格 OFFSETTIME 当附加偏移：待现场确认。
+- hisstore 查询层建议拆成不链 rtdb、scada_run 的小库（性能分道）。
+- 实时计算进程（对应 NS3000 cal_analysis）接 arp_calc：做法见 qt/src/calc/README.md，尚未分派。
+
+## 五、其他遗留
+
+- 删除远端旧分支 `cursor/ui-login-realtime-studio-taskbar-e843`、`cursor/minute-level-perf-62b1` 被权限系统拦下，需用户在 GitHub 上删，或给会话加允许 `git push origin --delete` 的规则。
+- 中英文翻译（.ts）没有重新 lupdate，界面大改稳定后统一做。
+- 组态工具合成库与 canvas 示例画面的点不配套（属性对话框里厂站、间隔为空的原因）。
+- 历史数据查询、曲线查询的需求已写给界面分道（多点同屏、日期叠加对比、游标读数、统计、事件历史各类等），先出设计再实现。
