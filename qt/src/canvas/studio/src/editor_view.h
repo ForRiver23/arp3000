@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QGraphicsView>
 #include <QPointF>
+#include <QRect>
 #include <QString>
 #include <QWidget>
 
@@ -48,11 +49,14 @@ protected:
 
 private:
     void frameOnce();
+    void onRubberBandChanged(const QRect &band);
     QString acceptedMime(const QMimeData *mime) const;
     QString elementAt(const QPoint &viewPos) const;
 
     EditorScene *m_scene;
     bool m_framed;
+    /* 上一次画的框选框（视口坐标），框变了或松开时连同它一起重画。 */
+    QRect m_band;
 };
 
 /* 标尺：按视图当前的缩放和滚动标出场景坐标。 */

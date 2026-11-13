@@ -17,10 +17,13 @@ namespace front {
 
 // TCP 客户端传输（IEC 104 主站、Modbus TCP 主站用）。
 // open() 之后保持连接意图：断开或连接失败后，每隔重连间隔重连一次，直到 close()。
+// 一次连接在连接超时（IEC 104 的 t0，缺省 30 秒）内没连上就放弃，按重连间隔再试，
+// 不等操作系统几分钟的 SYN 超时。
 class TcpClientTransport : public ByteTransport {
     Q_OBJECT
 public:
     static const int kDefaultReconnectMs = 5000;
+    static const int kDefaultConnectTimeoutMs = 30000;
 
     explicit TcpClientTransport(QObject* parent = nullptr);
     virtual ~TcpClientTransport();
@@ -36,6 +39,9 @@ public:
     // 重连间隔（毫秒）。小于等于 0 表示断开后不自动重连。
     void setReconnectIntervalMs(int ms);
     int reconnectIntervalMs() const;
+    // 连接超时（毫秒）。小于等于 0 表示不限，由操作系统决定。
+    void setConnectTimeoutMs(int ms);
+    int connectTimeoutMs() const;
 
     void open() override;
     void close() override;
@@ -48,6 +54,7 @@ private slots:
     void onReadyRead();
     void onSocketError();
     void onReconnectTimer();
+    void onConnectTimeout();
 
 private:
     void connectNow();
@@ -55,9 +62,11 @@ private:
 
     QTcpSocket* m_socket;
     QTimer m_reconnectTimer;
+    QTimer m_connectTimer;
     QString m_address;
     int m_port;
     int m_reconnectMs;
+    int m_connectTimeoutMs;
     bool m_wanted;
     bool m_opened;
 };

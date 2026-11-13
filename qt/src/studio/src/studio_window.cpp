@@ -24,6 +24,7 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
@@ -95,7 +96,8 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
       m_layoutRestored(false),
       m_dockSizesApplied(false) {
     setObjectName(QStringLiteral("studio.frame"));
-    setWindowTitle(StudioUi::tr("组态工具"));
+    // [*] 是 Qt 的修改标记占位：setWindowModified(true) 时显示成「*」，否则不显示。
+    setWindowTitle(StudioUi::tr("组态工具[*]"));
     setDockOptions(QMainWindow::AnimatedDocks | QMainWindow::AllowTabbedDocks);
 
     m_tabs->setObjectName(QStringLiteral("studio.documents"));
@@ -126,8 +128,23 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
     updateStatus();
 }
 
+/* 页先于外框拆。页和它的撤销栈在析构中还会发信号（撤销栈清空命令、离开撤销组、页签切换），
+ * 这些信号连到外框的槽；外框若等 QWidget 一层的析构再连带删页，槽就落在拆了一半的外框上。
+ * 所以先断开页签、撤销组和各页到外框的连接，再在外框还完整时亲手删掉页（含已关闭、等 deleteLater
+ * 的）。 */
 StudioWindow::~StudioWindow() {
     detachPageChrome();
+    disconnect(m_tabs, nullptr, this, nullptr);
+    disconnect(m_undoGroup, nullptr, this, nullptr);
+    const QList<ConfigPage *> found = m_tabs->findChildren<ConfigPage *>();
+    QList<QPointer<ConfigPage> > owned;
+    for (int i = 0; i < found.size(); ++i) {
+        disconnect(found.at(i), nullptr, this, nullptr);
+        owned.append(found.at(i));
+    }
+    for (int i = 0; i < owned.size(); ++i) {
+        delete owned.at(i).data();
+    }
 }
 
 void StudioWindow::buildActions() {
@@ -966,7 +983,6 @@ void StudioWindow::updateEditActions() {
     m_checkAllAction->setEnabled(page != nullptr);
     m_reloadAction->setEnabled(m_context->database() != nullptr && !anyModified);
     setWindowModified(anyModified);
-    setWindowTitle(anyModified ? StudioUi::tr("组态工具 *") : StudioUi::tr("组态工具"));
 }
 
 void StudioWindow::updateStatus() {

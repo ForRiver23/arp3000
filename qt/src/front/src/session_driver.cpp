@@ -250,6 +250,15 @@ void SessionDriver::writeTick(const protocol::SessionTick& tick)
     }
     writeFrames(tick.sendFrames, tick.netSides);
     reportSessionError(tick.error);
+    // 会话要求断开的一侧（如 IEC 104 切网后出故障的一侧）：
+    // 断开后马上重连，对端那条连接的序号随之复位。
+    for (int i = 0; i < tick.closeSides.size(); ++i) {
+        ByteTransport* side = transport(tick.closeSides.at(i));
+        if (side != nullptr && m_running) {
+            side->close();
+            side->open();
+        }
+    }
 }
 
 void SessionDriver::onTick()

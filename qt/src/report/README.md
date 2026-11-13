@@ -1,68 +1,116 @@
-# arp_report
+# arp_report 报表
 
-Qt 5 Widgets report editor and runner. Persistence uses existing `REPORTMODEL`, `REPORTINFO`, `REPORTINFOU`, `REPORTFILEINFO`, `REPORTFILEINFOU`, `CELLINFO`, `CELLINFOU`, `RPTTIMECELL`, `RPTTIMECELLU`, `WEBREPORT` only (no `para_*` tables). Database I/O is injected through `operate/db`; password is read only from environment variable `ARP_DB_PASSWORD`.
+报表的设计（编辑）与运行：日报、月报、年报，单元格可以是文字、数值、公式、信号（取历史）和时间。
+设计存进配置库，运行时读历史库算出数值，可导出。数据库只经 `arp::db::Database`（`qt/src/operate/db`）读写，
+全部用绑定参数；口令只从环境变量 `ARP_DB_PASSWORD` 读（由 ini 的 `password_env` 指定）。
 
-## Build
+## 目录
 
-Standalone:
+- `include/arp/report/`：对外头文件，别的模块用 `#include "arp/report/xxx.h"`。
+- `src/`：实现（`db_values.h` 是内部工具）。`tests/`：自检。`demo/`：演示程序，只在 `ARP_BUILD_DEMOS` 下编。
 
-```bash
-cd qt/src/report
-cmake -S . -B build
-cmake --build build
-./build/arp_report_demo
-```
+外观：零 QSS，跟随 `arp_ui` 的共享调色板、`CommandButton` 角色、`StatusColors`、`TextRoles` 和 `Icons`，不自定颜色。
 
-Top-level `qt/CMakeLists.txt` may add this directory when present.
+## 目标
 
-## Modes
+| 目标 | 类别 | 说明 |
+|------|------|------|
+| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_core`（只读用它的查询层） |
+| `arp_report_demo` | 演示 | `arp_report_demo [--db-config <ini>]`，独立窗口打开报表页 |
+| `arp_report_formula_check` | 自检 | ctest `report_formula` |
+| `arp_report_store_check` | 自检 | ctest `report_store` |
+| `arp_report_run_check` | 自检 | ctest `report_run` |
+| `arp_report_page_check` | 自检 | ctest `report_page`（`--check`）；不给 `--check` 时用合成库打开报表页窗口供手工查看 |
 
-| Mode | Purpose |
-|------|---------|
-| Edit | Daily / monthly / yearly design, time axis horizontal or vertical, signal area mapping, formula text |
-| Run | Load history, evaluate formulas, show `*` for missing data, export and print |
+## 对应的表
 
-## Mapping table (code constants → schema)
+| 表 | 用法 |
+|----|------|
+| `REPORTINFOU` | 报表定义，读写。本模块写 `REPORTID`、`REPORTNAME`、`REPORTTYPE`、`ROWDATA`、`COLDATA`、`ROWQUERY`、`COLQUERY`；其余列（`SITEID`、`BASEDATE`、`OFFSETTIME`、`ROWCAPTION`、`COLCAPTION`、`ISQUERYSHOW`、`ISAUTOPRINT`、`PRINTTIME`、`PRINTCOPIES`、`REFRESHSEQCOL`）读出时的原值原样写回，空值仍为空 |
+| `CELLINFOU` | 单元格，读写。本模块不解释的 `CELLVALUE`、`BAYID`、`EQUIPID`、`UP`、`LOW`、`ADDID` 原样写回 |
+| `RPTTIMECELLU` | 时间单元格，读写 |
+| `REPORTINFO`、`CELLINFO`、`RPTTIMECELL` | 旧表，只读：U 表里没有的报表从这里读入，保存时以原编号写进 U 表；删除报表时一起删 |
+| `REPORTINFO1`、`REPORTMODEL` | 用途没有查证，不读不写 |
+| `HTDAYSTORE` | 历史登记，只读：信号单元格的 `LINKID` 就是它的 `ID` |
+| `HTDAYSTORE_DATA` | 历史数据，只读，经 hisstore 的 `RelationalBackend` 与 `HistoryQuery` 读（`CURVEVALUE` 用 `CurveCodec` 解码），不另写解码 |
 
-| Logical field | Table.column | Constant / note |
-|---------------|--------------|-----------------|
-| Report period | `REPORTINFOU.REPORTTYPE` | `kReportTypeDaily=1`, `kReportTypeMonthly=2`, `kReportTypeYearly=3` |
-| Time axis horizontal | `REPORTINFOU.ROWQUERY=1` | `kTimeAxisHorizontal` |
-| Time axis vertical | `REPORTINFOU.COLQUERY=1` | `kTimeAxisVertical` |
-| Text cell | `CELLINFOU.CELLTYPE` | `kCellTypeText=0` |
-| Formula cell | `CELLINFOU.CELLTYPE` + `COMMENT1` | `kCellTypeFormula=1`, text starts with `=` |
-| Signal cell | `CELLINFOU.CELLTYPE`, `SIGNALID`, `SIGTYPE`, `VALUETYPE`, `LINKID` | `kCellTypeSignal=2` |
-| Time label cell | `CELLINFOU.CELLTYPE` | `kCellTypeTimeLabel=3` |
-| Analog history | `HTDAYSTORE.SIGTYPE=1`, `HTDAYSTORE.SIGID` | `kSigTypeAnalog` |
-| Energy (kWh) history | `HTDAYSTORE.SIGTYPE=3` | `kSigTypePower` (view `POWERLINKVIEW`) |
-| History stat column | `HTDAYSTORE_DATA.*` | `VALUETYPE` → `MAXVALUE`/`MINVALUE`/`AVGVALUE`/`SUMVALUE`/`CURVEVALUE` |
-| Time offsets | `RPTTIMECELLU.OFFSETTIME` | paired with `CELLROW`/`CELLCOL` |
-| Missing display | run-time only | `*` (`kMissingDisplay`) |
+编号：三张 U 表都没有主键约束。新报表的 `REPORTID` 取 `REPORTINFOU`、`REPORTINFO` 的最大值加一；新单元格的 `CELLID`、新时间单元格的 `TIMECELLID` 取各自表的最大值加一，全表唯一。读入时同一编号有两行的，保存时第二行换新号。
 
-## Formula subset (batch 1)
+保存：先校验，`REPORTNAME` 为空或超过 480 字节（`VARCHAR2(480)`）、`COMMENT1` 超过 50 个字符（`NVARCHAR2(50)`）、`SIGNALNAME`/`BAYNAME`/`EQUIPNAME` 超过 80 个字符时一行都不写。`arp_db` 没有事务接口，保存不是原子的，所以按行比对：已有的行 UPDATE、新行 INSERT、去掉的行 DELETE，中途失败时每一行要么是旧内容要么是新内容。空的文本单元格不写。
 
-Supported (Excel 97 style):
+## 单元格
 
-- Arithmetic: `+ - * /` and parentheses
-- References: `A1`, ranges `A1:B3`
-- `SUM`, `AVERAGE`, `MAX`, `MIN`, `COUNT`
-- `IF`, `AND`, `OR`, `NOT`
-- `ROUND`, `ABS`, `SQRT`, `POWER`, `MOD`
+| 类别 | `CELLTYPE` | 存放 |
+|------|-----------|------|
+| 文本 | 0 | `COMMENT1` |
+| 公式 | 1 | `COMMENT1`，以 `=` 开头 |
+| 信号 | 2 | `LINKID`（`HTDAYSTORE.ID`）、`SIGNALID`、`SIGTYPE`、`VALUETYPE`、`SIGNALNAME`、`BAYNAME`、`EQUIPNAME`、`XIAOSHUWEI`（小数位，空时取库默认 1，0 表示整数） |
+| 时间 | 3 | 存 `RPTTIMECELLU`（`CELLROW`、`CELLCOL`、`OFFSETTIME`），不写 `CELLINFOU`；读入时 `CELLINFOU` 里 `CELLTYPE=3` 的行也认作时间单元格，保存后转到 `RPTTIMECELLU` |
+| 数值 | 4 | `COMMENT1` |
 
-Not supported (Excel 2007+), with alternatives:
+报表周期 `REPORTTYPE`：1 日报、2 月报、3 年报。时间轴：`ROWQUERY=1` 横向，`COLQUERY=1` 纵向。运行时缺数显示 `*`。
 
-| Function | Alternative |
-|----------|-------------|
-| `IFERROR` | `IF(ISERROR(expr), fallback, expr)` — `ISERROR` not in batch 1; use `IF` on known branches |
-| `SUMIFS` | multiple `SUM`/`IF` combinations on separate columns |
-| `COUNTIFS` | `COUNT` with explicit `IF` conditions |
-| `AVERAGEIFS` | helper column + `AVERAGE` |
+## 运行
 
-This is **not** a full legacy 338-function pack.
+`ReportRunEngine::run(date)` 运行 `date` 所在的周期，按本地时间：日报是那一天，月报是那一月，年报是那一年。
 
-## Library constraints
+- **时段**：时间单元格的 `OFFSETTIME` 是相对周期起点的偏移，单位日报为小时、月报为天、年报为月。偏移可以超出周期：日报的 24 是次日 0 时（常用于表底）。月报里超出本月天数的日子（2 月 29～31 日）不显示，对应的数据也为空。时间单元格显示 `08:00`、`5日`、`3月`。
+- **对齐**：时间轴纵向时，信号单元格取同一行的时间单元格；横向时取同一列的（先找左边或上边最近的）。时段偏移 = 时间单元格的 `OFFSETTIME` + 信号单元格自己的 `CELLINFOU.OFFSETTIME`（附加偏移，如 -24 表示前一天同一时刻）。没有对齐的时间单元格时，时段是整个周期（用于汇总行），自己的 `OFFSETTIME` 不用。
+- **登记**：`LINKID` 不为 0 时按 `HTDAYSTORE.ID`；为 0 时按 `SIGID`、`SIGTYPE` 找，同一个点有分钟级和秒级两条登记时用分钟级。
+- **取值**（`VALUETYPE`），语义与 hisstore 的查询一致（阶梯保持，只统计品质可用的时间）：
 
-- Target: `arp_report`
-- Links: `arp_ui`, `Qt5::Core`, `Qt5::Widgets`
-- Strings: 用户可见文案的 `tr()` 源串为中文，公式函数名仍为英文
-- 外观：零 QSS，用 `arp_ui` 的纸面调色板、`CommandButton` 角色、`StatusColors`、`TextRoles` 和 `Icons`
+  | `VALUETYPE` | 含义 |
+  |------|------|
+  | 0 时刻值、5 曲线点 | 时段起点的值，即起点之前最后一个点 |
+  | 1 最大、2 最小 | 时段内可用数据的最大、最小 |
+  | 3 平均 | 时段内的时间加权平均 |
+  | 4 累计 | 遥脉（`SIGTYPE=3`）是电量：时段终点与起点的表底之差；遥测是时间积分，单位为 值·小时 |
+
+- **现在**：晚于现在的时段不取数，显示为空（不是 `*`）；包含现在的时段只统计到现在。
+- **缺数**：没有登记、没有数据、品质不可用时显示 `*`，属性栏写出原因。数据库出错时其余单元格照常算完，`run` 返回假并给出第一条错误。
+- **读库次数**：每个登记按全部单元格的时段范围预读一次（`PrefetchBackend`），之后的查询在内存里做。
+
+## 报表页
+
+`ReportPage`：左边是配置库里的报表清单（`REPORTINFOU`，只在旧表里的标「旧表」），中间是网格，右边是单元格属性。
+
+- 编辑：新建（日报、月报、年报，起始版面是纵向时间轴、A 列一个周期的时间单元格）、在清单里双击打开、保存、另存为、删除；改名称、周期、时间轴方向。
+- 铺信号：选一块区域，「选信号铺到选区」从 `HTDAYSTORE` 的登记里选（可多选、可筛选）并选取值类型。纵向时间轴每个信号占一列，横向占一行。
+- 时间轴：「选区设为时间轴」把选区第一列（纵向）或第一行（横向）设成偏移 0、1、2… 的时间单元格。
+- 属性：类型、内容、取值类型、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、运行结果和缺数原因。
+- 运行：按日期运行（日期格式随周期），切到运行模式。换报表前有未保存的修改时询问「保存 / 不保存 / 取消」。
+
+宿主接口：`new ReportPage` 后 `setDatabase`。`newReport`、`openReport`、`saveReport`、`saveReportAs`、`deleteReport`、`runReport`、`mapSignals`、`fillTimeAxis`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致。版面和外观等界面分道重新设计，控件现在只是按原版面简单摆放。
+
+## 公式
+
+Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COMMENT1`（`CELLTYPE=1`）。
+
+- 运算符，优先级从高到低：负号、`^`、`* /`、`+ -`、比较 `= <> < > <= >=`（结果 1 或 0）。
+- 引用：`A1`、`$A$1`；区域 `A1:B3` 只能作函数参数。
+- 函数：`SUM` `AVERAGE` `MAX` `MIN` `COUNT` `IF` `AND` `OR` `NOT` `ISERROR` `ROUND` `ABS` `SQRT` `POWER` `MOD`。
+- 取值：
+  - 信号单元格取运行结果的原值（不经小数位舍入）；没有历史数据是缺数。
+  - 文本、数值单元格的内容能解析成数字就是数字。
+  - 直接引用空单元格或非数字文字得到缺数。区域里的空单元格和文字被统计函数跳过，与 Excel 一致。
+- 缺数与错误：任一参与运算的值缺数，结果缺数；语法错、除数为零、循环引用是错误。两者运行时都显示 `*`，属性栏写出原因。`ISERROR` 对两者都为真，`IF(ISERROR(B2), 0, B2)` 可把缺数换成 0。
+- `ROUND` 与显示的小数位都按 Excel 舍入：半数远离零，先按 15 位有效数字规整（2.675 保留两位得 2.68）。`MOD` 结果与除数同号，不截成整数。
+- 每个公式单元格只算一次；循环引用（`A1=B1`、`B1=A1`）和超过 256 层的引用链得到错误，不会无限递归。
+
+不支持（Excel 2007 以后）：
+
+| 函数 | 替代写法 |
+|------|----------|
+| `IFERROR` | `IF(ISERROR(表达式), 替代值, 表达式)` |
+| `SUMIFS` | 多段 `SUM`/`IF` 组合 |
+| `COUNTIFS` | `COUNT` 加 `IF` 条件 |
+| `AVERAGEIFS` | 辅助列再 `AVERAGE` |
+
+## 自检
+
+| 目标 | ctest 名 | 内容 |
+|------|----------|------|
+| `arp_report_formula_check` | `report_formula` | 公式引擎与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、循环引用与长引用链 |
+| `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
+| `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩 |
+| `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |

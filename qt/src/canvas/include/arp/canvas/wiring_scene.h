@@ -80,6 +80,8 @@ protected:
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
+    // 铺画布底色。局部重画时把重画区边上的设备像素整个盖住，见实现里的说明。
+    void drawBackground(QPainter *painter, const QRectF &rect) override;
 
 private:
     friend class NodeGraphicsItem;
