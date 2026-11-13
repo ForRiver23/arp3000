@@ -2,6 +2,9 @@
 
 #include "byte_util.h"
 #include "modbus_codec.h"
+#include "receive_buffer.h"
+
+#include <cstring>
 
 namespace arp {
 namespace protocol {
@@ -25,6 +28,7 @@ ModbusRtuSession::ModbusRtuSession(const ProtocolName& name)
     , m_pending()
     , m_rx()
     , m_messages()
+    , m_messageHead(0)
 {
 }
 
@@ -136,89 +140,76 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
 
 SessionError ModbusRtuSession::feed(const QByteArray& bytes)
 {
-    if (!bytes.isEmpty()) {
-        m_rx.append(bytes);
-    }
-    if (m_rx.size() > 512) {
-        m_rx.clear();
-        setLastError(SessionBadLength);
-        return SessionBadLength;
-    }
     if (!m_pending.active) {
+        // 没有在等应答时收到的字节（迟到的旧应答、线路噪声）都不用。
         m_rx.clear();
         return SessionOk;
     }
-    while (!m_rx.isEmpty()) {
-        if (m_rx.size() < 2) {
-            setLastError(SessionNeedMore);
-            return SessionNeedMore;
-        }
-        if (at8(m_rx, 0) != m_pending.slave) {
-            m_rx.remove(0, 1);
+    m_rx.append(bytes);
+    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData());
+    const int size = m_rx.size();
+    int pos = 0;
+    SessionError status = SessionNeedMore;
+    while (size - pos >= 2) {
+        if (data[pos] != m_pending.slave) {
+            // 找下一个本从站地址字节。
+            const void* next
+                = std::memchr(data + pos + 1, m_pending.slave, static_cast<size_t>(size - pos - 1));
+            pos = next == 0 ? size : static_cast<int>(static_cast<const quint8*>(next) - data);
             continue;
         }
-        const quint8 functionByte = at8(m_rx, 1);
+        const quint8 functionByte = data[pos + 1];
         const quint8 base = static_cast<quint8>(functionByte & 0x7F);
         int need = -1;
         if ((functionByte & 0x80) != 0 && base == static_cast<quint8>(m_pending.function)) {
             need = 5;
         } else if (functionByte == static_cast<quint8>(m_pending.function)) {
             if (functionByte <= ModbusReadInputRegisters) {
-                if (m_rx.size() < 3) {
-                    setLastError(SessionNeedMore);
-                    return SessionNeedMore;
+                if (size - pos < 3) {
+                    break;
                 }
-                need = 5 + at8(m_rx, 2);
+                need = 5 + data[pos + 2];
             } else {
                 need = 8;
             }
         }
         if (need < 5 || need > 256) {
-            m_rx.remove(0, 1);
+            ++pos;
             continue;
         }
-        if (m_rx.size() < need) {
-            setLastError(SessionNeedMore);
-            return SessionNeedMore;
+        if (size - pos < need) {
+            break;
         }
-        const QByteArray one = m_rx.left(need);
         ModbusMessage message;
-        const SessionError error = decodeFrame(one, true, m_pending.quantity, &message);
+        const SessionError error
+            = decodeFrame(m_rx.mid(pos, need), true, m_pending.quantity, &message);
         if (error == SessionBadChecksum) {
-            m_rx.remove(0, 1);
+            // 地址字节碰巧出现在噪声里：校验不对就从下一个字节接着找。
+            ++pos;
             continue;
         }
-        m_rx.remove(0, need);
+        pos += need;
         message.error = error;
         if (error != SessionOk) {
-            if (m_messages.size() >= 32) {
-                m_messages.remove(0);
-            }
             m_messages.append(message);
             continue;
         }
         stamp(&message);
-        if (m_messages.size() >= 32) {
-            m_messages.remove(0);
-        }
         m_messages.append(message);
         m_pending.active = false;
         clearRetransmit();
         setLinkState(LinkStateUp);
-        setLastError(SessionOk);
-        return SessionOk;
+        status = SessionOk;
+        break;
     }
-    setLastError(SessionNeedMore);
-    return SessionNeedMore;
+    consumeFront(&m_rx, pos);
+    setLastError(status);
+    return status;
 }
 
 bool ModbusRtuSession::takeMessage(ModbusMessage* out)
 {
-    if (out == 0 || m_messages.isEmpty()) {
-        return false;
-    }
-    *out = m_messages.takeFirst();
-    return true;
+    return takeQueued(&m_messages, &m_messageHead, out);
 }
 
 SessionTick ModbusRtuSession::onTick(qint64 nowMs)

@@ -39,6 +39,7 @@ private:
     quint32 m_pendingId;
     QByteArray m_rx;
     QVector<CanFrame> m_frames;
+    int m_frameHead;  // takeFrame 已取到的位置，不逐个从队首删除
 };
 
 }  // namespace protocol
