@@ -9,6 +9,7 @@
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QPainter>
+#include <QRegion>
 #include <QStyle>
 #include <QWheelEvent>
 
@@ -32,12 +33,32 @@ EditorView::EditorView(EditorScene *scene, QWidget *parent)
     setDragMode(QGraphicsView::RubberBandDrag);
     setRubberBandSelectionMode(Qt::IntersectsItemShape);
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
-    // 系统缩放比是小数（如 150%）时，Qt 5 的局部重画按逻辑像素取整，盖不住图元原来占的设备像素，
-    // 拖动、缩放后留下残线和拖影；编辑画面整块重画。
-    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    // 局部重画（Qt 缺省的 MinimalViewportUpdate）：大画面上拖动只重画变了的几块。小数缩放下重画区
+    // 边上的残线由场景铺底解决（WiringScene::drawBackground），框选框的边由 onRubberBandChanged
+    // 补画； 自检 canvas_repaint_* 逐像素比较局部重画与整幅重画。
+    setViewportUpdateMode(QGraphicsView::MinimalViewportUpdate);
     setAcceptDrops(true);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+    connect(
+        this, &QGraphicsView::rubberBandChanged, this,
+        [this](const QRect &band, const QPointF &, const QPointF &) { onRubberBandChanged(band); });
+}
+
+/* 框选框由 QGraphicsView 自己画，它按逻辑像素算重画区；系统缩放是小数时，框边落到重画区外面的
+ * 那半个设备像素没有重画，框缩小或松开后留下一道残边。旧框和新框各向外扩两个像素再补画一次。 */
+void EditorView::onRubberBandChanged(const QRect &band) {
+    QRegion dirty;
+    if (!m_band.isNull()) {
+        dirty += m_band.adjusted(-2, -2, 2, 2);
+    }
+    if (!band.isNull()) {
+        dirty += band.adjusted(-2, -2, 2, 2);
+    }
+    m_band = band;
+    if (!dirty.isEmpty()) {
+        viewport()->update(dirty);
+    }
 }
 
 qreal EditorView::zoom() const {
