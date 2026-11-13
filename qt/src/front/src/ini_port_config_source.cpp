@@ -13,6 +13,7 @@ const char kSectionPrefix[] = "CFGCOMMPORT.";
 const char kYxPrefix[] = "YX.";
 const char kYcPrefix[] = "YC.";
 const char kYkPrefix[] = "YK.";
+const char kYmPrefix[] = "YM.";
 
 qint64 readInt(const QSettings& settings, const char* key, qint64 fallback)
 {
@@ -28,6 +29,7 @@ QString readText(const QSettings& settings, const char* key)
 bool readPoint(const QSettings& settings, const QString& key, PortConfig* config, QString* error)
 {
     const bool isYx = key.startsWith(QString::fromLatin1(kYxPrefix));
+    const bool isYm = key.startsWith(QString::fromLatin1(kYmPrefix));
     const QString pointText = key.mid(3);
     bool pointOk = false;
     bool signalOk = false;
@@ -38,7 +40,7 @@ bool readPoint(const QSettings& settings, const QString& key, PortConfig* config
         return false;
     }
     PointBinding point;
-    point.role = isYx ? protocol::RoleDigital : protocol::RoleAnalog;
+    point.role = isYx ? protocol::RoleDigital : (isYm ? protocol::RolePower : protocol::RoleAnalog);
     point.pointId = pointId;
     point.signalId = signalId;
     config->points.append(point);
@@ -145,8 +147,9 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     const QStringList keys = settings->allKeys();
     for (int i = 0; ok && i < keys.size(); ++i) {
         const QString& key = keys.at(i);
-        if (key.startsWith(QString::fromLatin1(kYxPrefix)) ||
-            key.startsWith(QString::fromLatin1(kYcPrefix))) {
+        if (key.startsWith(QString::fromLatin1(kYxPrefix))
+            || key.startsWith(QString::fromLatin1(kYcPrefix))
+            || key.startsWith(QString::fromLatin1(kYmPrefix))) {
             ok = readPoint(*settings, key, config, error);
         } else if (key.startsWith(QString::fromLatin1(kYkPrefix))) {
             ok = readControl(*settings, key, config, error);

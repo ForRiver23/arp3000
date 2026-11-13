@@ -21,6 +21,8 @@ const int kStationGiQualifier = 20;
 // 品质为 0 表示有效，与 RTDIGITAL、RTANALOG 的 STATUS 列约定一致。
 const int kSiqQualityMask = 0xF0;
 const int kQdsQualityMask = 0xF1;
+// BCR 的品质位：IV、CA、CY。
+const int kBcrQualityMask = 0xE0;
 // SIQ 的 SPI 位是遥信值。
 const int kSpiMask = 0x01;
 // DIQ 的 DPI：1 分，2 合，0 中间状态，3 不定状态。
@@ -205,23 +207,64 @@ bool Iec104PortChannel::handleCommand(const ControlBinding& binding,
     return true;
 }
 
+// 按 RTCONTROL.CONTROLTYPE 选 ASDU（约定见 scada 的 records.h）：单点、双点遥控，设点三种，步调节。
+bool Iec104PortChannel::buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
+                                     protocol::Iec104Object* object) const
+{
+    namespace ct = arp::scada::control_type;
+    const bool close = command.OPERTYPE == arp::scada::oper_type::Close;
+    const quint8 selectBit = select ? 0x80 : 0x00;
+    if (ct::isSetpoint(command.CONTROLTYPE)
+        && !ct::settingInRange(command.CONTROLTYPE, command.SETTINGVALUE)) {
+        return false;
+    }
+    switch (command.CONTROLTYPE) {
+        case ct::DoublePoint:
+            // DCS：2 合，1 分；方向由 OPERTYPE 决定。
+            *typeId = protocol::C_DC_NA_1;
+            object->infoByte = protocol::makeDco(close ? 2 : 1, select);
+            return true;
+        case ct::SetpointNormalized:
+            // NVA = 值 × 2^15，取整到最近。范围已按约定核过，最大 1 - 2^-15 对应 32767。
+            *typeId = protocol::C_SE_NA_1;
+            object->integerValue = static_cast<qint16>(qRound(command.SETTINGVALUE * 32768.0));
+            object->infoByte = selectBit;
+            return true;
+        case ct::SetpointScaled:
+            *typeId = protocol::C_SE_NB_1;
+            object->integerValue = static_cast<qint16>(command.SETTINGVALUE);
+            object->infoByte = selectBit;
+            return true;
+        case ct::SetpointFloat:
+            *typeId = protocol::C_SE_NC_1;
+            object->realValue = static_cast<float>(command.SETTINGVALUE);
+            object->infoByte = selectBit;
+            return true;
+        case ct::RegulatingStep:
+            // RCS：2 升一档（合），1 降一档（分）；急停在步调节里没有编码，拒绝。
+            if (command.OPERTYPE == arp::scada::oper_type::Stop) {
+                return false;
+            }
+            *typeId = protocol::C_RC_NA_1;
+            object->infoByte = static_cast<quint8>((close ? 2 : 1) | selectBit);
+            return true;
+        default:
+            *typeId = protocol::C_SC_NA_1;
+            object->infoByte = protocol::makeSco(close, select);
+            return true;
+    }
+}
+
 bool Iec104PortChannel::sendControl(const ControlBinding& binding,
                                     const rtdb::CommandValue& command, int controlStep, quint8 cot,
                                     bool select)
 {
-    const bool doubleCmd = command.CONTROLTYPE == arp::scada::control_type::DoublePoint;
-    const quint32 pointId = static_cast<quint32>(binding.pointId);
-    bool sent = false;
-    if (doubleCmd) {
-        // DCS：1 分，2 合。其他取值按分处理。
-        // DCS：2 合，1 分；方向由 OPERTYPE 决定。
-        const quint8 dcs = command.OPERTYPE == arp::scada::oper_type::Close ? 2 : 1;
-        sent = m_iecDriver->doubleCommand(pointId, protocol::makeDco(dcs, select), cot);
-    } else {
-        const quint8 sco = protocol::makeSco(command.OPERTYPE == arp::scada::oper_type::Close, select);
-        sent = m_iecDriver->singleCommand(pointId, sco, cot);
-    }
-    if (!sent) {
+    int typeId = 0;
+    protocol::Iec104Object object;
+    object.pointId = static_cast<quint32>(binding.pointId);
+    if (!buildCommand(command, select, &typeId, &object)
+        || !m_iecDriver->command(typeId, object, cot)) {
+        // 设定值超出类型范围、步调节要急停，或发不出去：不等确认，直接否定。
         reportControl(command.CTRLSIGNALID, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
@@ -230,7 +273,7 @@ bool Iec104PortChannel::sendControl(const ControlBinding& binding,
     m_pending.ctrlSignalId = command.CTRLSIGNALID;
     m_pending.controlStep = controlStep;
     m_pending.pointId = binding.pointId;
-    m_pending.doubleCommand = doubleCmd;
+    m_pending.typeId = typeId;
     m_pending.deadlineMs = now + portConfig().controlTimeoutMs;
     return true;
 }
@@ -258,8 +301,7 @@ void Iec104PortChannel::onControlConfirm(const protocol::Iec104Apdu& apdu)
     if (!m_pending.active || apdu.pointId != static_cast<quint32>(m_pending.pointId)) {
         return;
     }
-    const bool typeMatches = m_pending.doubleCommand ? apdu.typeId == protocol::C_DC_NA_1
-                                                     : apdu.typeId == protocol::C_SC_NA_1;
+    const bool typeMatches = apdu.typeId == m_pending.typeId;
     const bool unknown = apdu.cot >= kCotUnknownFirst && apdu.cot <= kCotUnknownLast;
     const bool isConfirm =
         apdu.cot == kCotActivationConfirm || apdu.cot == kCotDeactivationConfirm || unknown;
@@ -288,7 +330,7 @@ void Iec104PortChannel::onApdu(const protocol::Iec104Apdu& apdu)
     if (apdu.format != protocol::Iec104FormatI || apdu.error != protocol::SessionOk) {
         return;
     }
-    if (apdu.typeId == protocol::C_SC_NA_1 || apdu.typeId == protocol::C_DC_NA_1) {
+    if (protocol::iec104IsCommand(apdu.typeId)) {
         onControlConfirm(apdu);
         return;
     }
@@ -329,6 +371,10 @@ void Iec104PortChannel::writeObject(int typeId, const protocol::Iec104Object& ob
         case protocol::M_ST_TB_1:
             writeAnalog(typeId, object, timeMs);
             break;
+        case protocol::M_IT_NA_1:
+        case protocol::M_IT_TB_1:
+            writeCounter(object, timeMs);
+            break;
         default:
             break;
     }
@@ -356,6 +402,17 @@ void Iec104PortChannel::writeDigital(int typeId, const protocol::Iec104Object& o
     if (typeId == protocol::M_SP_TB_1 || typeId == protocol::M_DP_TB_1) {
         sink()->writeSoe(point->signalId, value, status, timeMs);
     }
+}
+
+void Iec104PortChannel::writeCounter(const protocol::Iec104Object& object, qint64 timeMs)
+{
+    const PointBinding* point = findPoint(protocol::RolePower, static_cast<int>(object.pointId));
+    if (point == nullptr) {
+        return;
+    }
+    // BCR 第 5 字节：IV 0x80、CA 0x40（计数器调整过）、CY 0x20（溢出）作品质，低 5 位是顺序号。
+    const std::int64_t status = object.infoByte & kBcrQualityMask;
+    sink()->writePower(point->signalId, static_cast<double>(object.counterValue), status, timeMs);
 }
 
 void Iec104PortChannel::writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs)

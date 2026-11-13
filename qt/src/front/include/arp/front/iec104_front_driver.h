@@ -9,6 +9,7 @@ namespace arp {
 namespace protocol {
 class Iec104Session;
 struct Iec104Apdu;
+struct Iec104Object;
 }  // namespace protocol
 
 namespace front {
@@ -31,6 +32,8 @@ public:
     bool counterInterrogation(quint8 qcc);
     // 对时，时间按会话的 CP56 时基编码。
     bool clockSync(const QDateTime& time);
+    // 任一种命令（单点、双点、设点、步调节），信息元素在 object 里，cot 为 6 激活或 8 撤销。
+    bool command(int typeId, const protocol::Iec104Object& object, quint8 cot);
     // 单点、双点遥控命令。sco、dco 为命令字节（含 S/E 选择位），cot 为传送原因：6 激活，8 撤销。
     bool singleCommand(quint32 pointId, quint8 sco, quint8 cot);
     bool doubleCommand(quint32 pointId, quint8 dco, quint8 cot);

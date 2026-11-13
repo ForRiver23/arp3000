@@ -30,7 +30,8 @@ namespace front {
 // 主站的遥控（单命令、双命令，含带时标的）按 DDSEQID 找到遥控信号（ControlBinding），
 // 选择、执行、撤销各写一条进实时库命令队列，由 scada 与前置的既有流程处理：
 // 选择和撤销等设备结果后确认（撤销回 COT 9），执行写入即确认、结果到达后激活终止。
-// 点号不认识回 COT 47；遥设、升降等没有绑定类型的命令否定确认，不会被当成分合闸执行。
+// 设点三种和步调节按 scada 的 control_type 约定写进命令队列（越界否定）；位串命令否定；
+// 点号不认识回 COT 47。电能召唤读转发表里的累计量点（RTPOWER）应答。
 // 对时否定确认（本端不改系统时钟）。SOE 转发点的变位经 SOE 队列带时标上送。
 // 正向隔离（ISOLATION=FORWARD）时本端是只发的发送方：不监听，作为客户端连 PARANETADDR:PARANETPORT
 // （隔离装置内侧映射地址），断开后按间隔重连；连上立即送一轮总召数据（激活确认、COT 20、激活终止），
@@ -97,6 +98,9 @@ private:
     void answerRead(int index, const protocol::Iec104SlaveCommand& command);
     void handleEvent(int index, const protocol::Iec104SlaveEvent& event, qint64 now);
     void handleCommand(int index, const protocol::Iec104SlaveCommand& command);
+    static bool commandValueOf(const protocol::Iec104SlaveCommand& command,
+                               rtdb::CommandValue* value);
+    QVector<protocol::Iec104SlavePoint> counterPoints() const;
     void tickLinks(qint64 now);
     void forwardSoe(qint64 now);
     void resendSoePoints(qint64 now);

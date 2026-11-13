@@ -52,6 +52,14 @@ bool Iec104FrontDriver::counterInterrogation(quint8 qcc)
     return writeEncoded(error, frame);
 }
 
+bool Iec104FrontDriver::command(int typeId, const protocol::Iec104Object& object, quint8 cot)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec104()->encodeObject(typeId, cot, object, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
 bool Iec104FrontDriver::clockSync(const QDateTime& time)
 {
     QByteArray frame;

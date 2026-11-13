@@ -95,6 +95,13 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::C
         config.points.append(pointBindingOf(protocol::RoleDigital, config.kind, point.POINTID, point.SEQINNODE,
                                      point.FUN, point.INF, point.YXSIGNALID));
     }
+    // 累计量：RTPOWER 只有 POINTID，没有 SEQINNODE、FUN、INF，各规约都按 POINTID 绑定。
+    const QList<const config::ConfigRow<RTPOWER>*> powers = config::powersOfUnit(snapshot, unitId);
+    for (int i = 0; i < powers.size(); ++i) {
+        const RTPOWER& point = powers.at(i)->row;
+        config.points.append(pointBindingOf(protocol::RolePower, config.kind, point.POINTID,
+                                            point.POINTID, 0, 0, point.YMSIGNALID));
+    }
     const QList<const config::ConfigRow<RTCONTROL> *> controls = config::controlsOfUnit(snapshot, unitId);
     for (int i = 0; i < controls.size(); ++i) {
         const RTCONTROL &control = controls.at(i)->row;
