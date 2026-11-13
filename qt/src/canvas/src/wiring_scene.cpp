@@ -527,6 +527,25 @@ void WiringScene::setDarkCanvas(bool dark)
     rebuildFromDocument();
 }
 
+// 局部重画（拖动、框选）只重画变了的那几块。系统缩放是小数（125%、150%）时，重画区的边落在
+// 设备像素中间：开着抗锯齿的铺底只盖住边上像素的一部分，底下视口的纸面白底（QAbstractScrollArea
+// 先按 Base 色铺满）和图元原来留下的颜色就透出来，成了一道道半透的残线，拖动时就是「残影」。
+// 整幅重画时没有这样的边，所以只在局部重画里出现。铺底关掉抗锯齿，并向外多铺两个逻辑像素，
+// 实际范围由画笔的裁剪限在本次重画的设备像素里，边上的像素整个盖住，与整幅重画一致。
+void WiringScene::drawBackground(QPainter *painter, const QRectF &rect) {
+    const QBrush brush = backgroundBrush();
+    if (brush.style() == Qt::NoBrush) {
+        return;
+    }
+    const qreal zoom = painter->worldTransform().m11();
+    const qreal pad = 2.0 / (qAbs(zoom) > 0.0 ? qAbs(zoom) : 1.0);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    painter->setBrushOrigin(0, 0);
+    painter->fillRect(rect.adjusted(-pad, -pad, pad, pad), brush);
+    painter->restore();
+}
+
 void WiringScene::setDocument(CanvasDocument *document)
 {
     document_ = document;

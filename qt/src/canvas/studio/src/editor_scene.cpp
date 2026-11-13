@@ -333,6 +333,10 @@ EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject 
     decorate();
 }
 
+/* QGraphicsScene 的析构逐个删图元，删到选中的图元会发 selectionChanged；那时本场景已经拆到
+ * QGraphicsScene 一层（控制点表已销毁），连接要到 QObject 一层才自动断开。先断开自己连自己的槽。 */
+EditorScene::~EditorScene() { disconnect(this, nullptr, this, nullptr); }
+
 void EditorScene::rebuild() {
     const QStringList selected = selectedIds();
     m_rebuilding = true;
