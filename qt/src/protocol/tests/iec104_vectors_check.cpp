@@ -1,0 +1,612 @@
+// arp_protocol_iec104_vectors_check：IEC 60870-5-104 一致性自检。
+// 期望字节全部按 IEC 60870-5-101/104 的帧格式手算后写成十六进制常量，不经本仓库的编码器生成，
+// 主站和子站两边对称的错误也查得出来。覆盖：VSQ 数目与 SQ 位、各类型信息元素、品质位与 CP56Time2a、
+// 半帧与粘包、垃圾字节后重新同步、超过 1 KB 和 32 帧的突发、15 位序号回绕、N(S)/N(R) 错误断开、
+// t1/t2/t3 与 k/w、启动与停止状态下的 TESTFR，以及子站的启动、总召唤应答字节、k 窗口排队、
+// 撤销确认、未知类型/传送原因/公共地址的否定应答。全部通过返回 0。
+
+#include "arp/core/cli.h"
+#include "arp/protocol/iec104_session.h"
+#include "arp/protocol/iec104_slave_session.h"
+
+#include <QtCore/QByteArray>
+#include <QtCore/QDate>
+#include <QtCore/QDateTime>
+#include <QtCore/QTime>
+
+#include <cstdio>
+#include <iostream>
+
+namespace {
+
+using namespace arp::protocol;
+
+const char kProgram[] = "arp_protocol_iec104_vectors_check";
+int g_fails = 0;
+
+void fail(int line, const char* text)
+{
+    std::fprintf(stderr, "%s: iec104_vectors_check.cpp:%d: %s\n", kProgram, line, text);
+    ++g_fails;
+}
+
+#define CHECK(cond)                \
+    do {                           \
+        if (!(cond)) {             \
+            fail(__LINE__, #cond); \
+        }                          \
+    } while (0)
+
+// 十六进制常量转字节，空格只为好读。
+QByteArray hex(const char* text)
+{
+    return QByteArray::fromHex(QByteArray(text));
+}
+
+void checkFrame(int line, const QByteArray& got, const char* expected)
+{
+    const QByteArray want = hex(expected);
+    if (got != want) {
+        std::fprintf(stderr, "%s: iec104_vectors_check.cpp:%d: frame %s, want %s\n", kProgram, line,
+                     got.toHex(' ').constData(), want.toHex(' ').constData());
+        ++g_fails;
+    }
+}
+
+#define CHECK_FRAME(got, expected) checkFrame(__LINE__, (got), (expected))
+
+CommPortLink netPort()
+{
+    CommPortLink port;
+    port.IFOPENED = 1;
+    port.PORTPROTOCOLID = 104;
+    port.net.PARANETPORT = 2404;
+    port.net.PARANETADDR = QString::fromLatin1("caller-supplied");
+    return port;
+}
+
+ProtocolName name104()
+{
+    ProtocolName name;
+    name.protocolId = 104;
+    name.protocolName = QString::fromLatin1("IEC 60870-5-104");
+    return name;
+}
+
+TimeoutConfig timing(int t1, int t2, int t3)
+{
+    TimeoutConfig config;
+    config.ackTimeoutMs = t1;
+    config.ackDelayMs = t2;
+    config.idleTimeoutMs = t3;
+    return config;
+}
+
+// 已启动（收到 STARTDT 确认）的主站会话，公共地址 1。
+void startMaster(Iec104Session* master, const TimeoutConfig& config)
+{
+    master->setCommPort(netPort());
+    master->setCommonAddress(1);
+    master->setTimeoutConfig(config);
+    QByteArray start;
+    master->encodeStartDt(0, &start);
+    CHECK_FRAME(start, "68 04 07 00 00 00");
+    master->feed(hex("68 04 0B 00 00 00"), 0);
+    Iec104Apdu drop;
+    while (master->takeApdu(&drop)) {
+    }
+    master->pullOutgoing();
+}
+
+QVector<Iec104Apdu> takeAll(Iec104Session* session)
+{
+    QVector<Iec104Apdu> list;
+    Iec104Apdu apdu;
+    while (session->takeApdu(&apdu)) {
+        list.append(apdu);
+    }
+    return list;
+}
+
+// 按规约拼一个只带一个单点的 I 帧（M_SP_NA_1，COT 3，公共地址 1），N(S) 由参数给。
+QByteArray singlePointFrame(int ns, int nr, quint32 ioa, quint8 siq)
+{
+    QByteArray frame;
+    frame.append(static_cast<char>(0x68));
+    frame.append(static_cast<char>(14));
+    frame.append(static_cast<char>((ns << 1) & 0xFF));
+    frame.append(static_cast<char>((ns >> 7) & 0xFF));
+    frame.append(static_cast<char>((nr << 1) & 0xFF));
+    frame.append(static_cast<char>((nr >> 7) & 0xFF));
+    frame.append(hex("01 01 03 00 01 00"));
+    frame.append(static_cast<char>(ioa & 0xFF));
+    frame.append(static_cast<char>((ioa >> 8) & 0xFF));
+    frame.append(static_cast<char>((ioa >> 16) & 0xFF));
+    frame.append(static_cast<char>(siq));
+    return frame;
+}
+
+// 主站收的 8 帧，N(S) 0..7，N(R) 0。
+const char* const kMonitorFrames[] = {
+    // 0：总召唤应答，M_SP_NA_1，SQ=1，3 个单点，地址 1001 起（E9 03 00），合、分、合且无效。
+    "68 10 00 00 00 00 01 83 14 00 01 00 E9 03 00 01 00 81",
+    // 1：M_ME_NC_1，SQ=0，3 个短浮点，地址 16385、16400、70000；1.0 有效、-2.5 溢出、100.25 无效。
+    "68 22 02 00 00 00 0D 03 03 00 01 00 01 40 00 00 00 80 3F 00 10 40 00 00 00 20 C0 01"
+    " 70 11 01 00 80 C8 42 80",
+    // 2：M_DP_TB_1，地址 2001，合，2026-11-13 08:04:05.006（星期字段为 0）。
+    "68 15 04 00 00 00 1F 01 03 00 01 00 D1 07 00 02 8E 13 04 08 0D 0B 1A",
+    // 3：M_SP_TB_1，地址 5，合，时标 IV 置位且日、月为 0。
+    "68 15 06 00 00 00 1E 01 03 00 01 00 05 00 00 01 00 00 80 00 00 00 00",
+    // 4：M_ME_TF_1，地址 300，1.0，2026-01-02 03:04:05.678。
+    "68 19 08 00 00 00 24 01 03 00 01 00 2C 01 00 00 00 80 3F 00 2E 16 04 03 02 01 1A",
+    // 5：M_IT_NA_1，SQ=1，2 个累计量，地址 25601 起，123456 顺序号 1；-1 无效、顺序号 2；COT 37。
+    "68 17 0A 00 00 00 0F 82 25 00 01 00 01 64 00 40 E2 01 00 01 FF FF FF FF 82",
+    // 6：M_ST_NA_1，地址 7，VTI 0xFF（值 -1，瞬变）。
+    "68 0F 0C 00 00 00 05 01 03 00 01 00 07 00 00 FF 00",
+    // 7：M_ME_NA_1，VSQ 说 2 个、实际只有 1 个：长度不符，内容不用，序号照记。
+    "68 10 0E 00 00 00 09 02 03 00 01 00 01 00 00 00 40 00",
+};
+const int kMonitorFrameCount = 8;
+
+void checkMonitorDecoding(const QVector<Iec104Apdu>& list)
+{
+    CHECK(list.size() == kMonitorFrameCount);
+    if (list.size() != kMonitorFrameCount) {
+        return;
+    }
+    const Iec104Apdu& sp = list.at(0);
+    CHECK(sp.error == SessionOk && sp.typeId == M_SP_NA_1 && sp.sequence && sp.cot == 20);
+    CHECK(sp.objects.size() == 3);
+    if (sp.objects.size() == 3) {
+        CHECK(sp.objects.at(0).pointId == 1001 && sp.objects.at(0).infoByte == 0x01);
+        CHECK(sp.objects.at(1).pointId == 1002 && sp.objects.at(1).infoByte == 0x00);
+        CHECK(sp.objects.at(2).pointId == 1003 && sp.objects.at(2).infoByte == 0x81);
+    }
+    const Iec104Apdu& fl = list.at(1);
+    CHECK(fl.error == SessionOk && fl.typeId == M_ME_NC_1 && !fl.sequence
+          && fl.objects.size() == 3);
+    if (fl.objects.size() == 3) {
+        CHECK(fl.objects.at(0).pointId == 16385 && fl.objects.at(0).realValue == 1.0f);
+        CHECK(fl.objects.at(0).infoByte == 0x00);
+        CHECK(fl.objects.at(1).pointId == 16400 && fl.objects.at(1).realValue == -2.5f);
+        CHECK(fl.objects.at(1).infoByte == 0x01);
+        CHECK(fl.objects.at(2).pointId == 70000 && fl.objects.at(2).realValue == 100.25f);
+        CHECK(fl.objects.at(2).infoByte == 0x80);
+    }
+    const Iec104Apdu& dp = list.at(2);
+    CHECK(dp.error == SessionOk && dp.typeId == M_DP_TB_1 && dp.objects.size() == 1);
+    if (dp.objects.size() == 1) {
+        const Iec104Object& o = dp.objects.at(0);
+        CHECK(o.pointId == 2001 && (o.infoByte & 0x03) == 2 && o.hasTime && !o.timeInvalid);
+        CHECK(o.absoluteTime == QDateTime(QDate(2026, 11, 13), QTime(8, 4, 5, 6), Qt::UTC));
+    }
+    const Iec104Apdu& bad = list.at(3);
+    CHECK(bad.error == SessionOk && bad.objects.size() == 1);
+    if (bad.objects.size() == 1) {
+        CHECK(bad.objects.at(0).infoByte == 0x01 && !bad.objects.at(0).hasTime
+              && bad.objects.at(0).timeInvalid);
+    }
+    const Iec104Apdu& tf = list.at(4);
+    CHECK(tf.error == SessionOk && tf.typeId == M_ME_TF_1 && tf.objects.size() == 1);
+    if (tf.objects.size() == 1) {
+        CHECK(tf.objects.at(0).pointId == 300 && tf.objects.at(0).realValue == 1.0f);
+        CHECK(tf.objects.at(0).absoluteTime
+              == QDateTime(QDate(2026, 1, 2), QTime(3, 4, 5, 678), Qt::UTC));
+    }
+    const Iec104Apdu& it = list.at(5);
+    CHECK(it.error == SessionOk && it.typeId == M_IT_NA_1 && it.cot == 37
+          && it.objects.size() == 2);
+    if (it.objects.size() == 2) {
+        CHECK(it.objects.at(0).pointId == 25601 && it.objects.at(0).counterValue == 123456);
+        CHECK(it.objects.at(0).infoByte == 0x01);
+        CHECK(it.objects.at(1).pointId == 25602 && it.objects.at(1).counterValue == -1);
+        CHECK(it.objects.at(1).infoByte == 0x82);
+    }
+    const Iec104Apdu& st = list.at(6);
+    CHECK(st.error == SessionOk && st.objects.size() == 1);
+    if (st.objects.size() == 1) {
+        CHECK(st.objects.at(0).integerValue == -1 && st.objects.at(0).transient);
+    }
+    CHECK(list.at(7).error == SessionBadLength && list.at(7).objects.isEmpty());
+}
+
+QByteArray monitorStream()
+{
+    QByteArray stream;
+    for (int i = 0; i < kMonitorFrameCount; ++i) {
+        stream.append(hex(kMonitorFrames[i]));
+    }
+    return stream;
+}
+
+// 粘包：8 帧一次喂入；半帧：逐字节喂入；垃圾：帧前有乱码和假启动字符。
+void testMonitorDecoding()
+{
+    const TimeoutConfig slow = timing(100000, 100000, 100000);
+    Iec104Session sticky(name104());
+    startMaster(&sticky, slow);
+    CHECK(sticky.feed(monitorStream(), 10) == SessionOk);
+    checkMonitorDecoding(takeAll(&sticky));
+    CHECK(sticky.receiveSequence() == 8);
+    // 收满 w=8 个 I 帧立即回 S 帧，N(R)=8。
+    const QVector<QByteArray> acks = sticky.pullOutgoing();
+    CHECK(acks.size() == 1);
+    if (acks.size() == 1) {
+        CHECK_FRAME(acks.at(0), "68 04 01 00 10 00");
+    }
+
+    Iec104Session split(name104());
+    startMaster(&split, slow);
+    const QByteArray stream = monitorStream();
+    for (int i = 0; i < stream.size(); ++i) {
+        split.feed(stream.mid(i, 1), 10);
+    }
+    checkMonitorDecoding(takeAll(&split));
+
+    Iec104Session noisy(name104());
+    startMaster(&noisy, slow);
+    // 0x68 后长度 2、254 都不是合法 APDU，跳过这个启动字符继续找。
+    QByteArray garbage = hex("11 22 68 02 33 68 FE 44");
+    garbage.append(stream);
+    CHECK(noisy.feed(garbage, 10) == SessionOk);
+    checkMonitorDecoding(takeAll(&noisy));
+}
+
+// 一段 200 帧（3 KB）一次交来，以及按 1000 字节、4096 字节分段交来，都必须全部解出。
+void testBurst()
+{
+    const int frames = 200;
+    QByteArray stream;
+    for (int i = 0; i < frames; ++i) {
+        stream.append(
+            singlePointFrame(i, 0, static_cast<quint32>(100 + i), static_cast<quint8>(i & 1)));
+    }
+    const int chunks[] = {static_cast<int>(stream.size()), 1000, 4096, 7};
+    for (size_t c = 0; c < sizeof(chunks) / sizeof(chunks[0]); ++c) {
+        Iec104Session session(name104());
+        startMaster(&session, timing(100000, 100000, 100000));
+        CHECK(session.setWindow(12, 32767) == SessionOk);
+        int good = 0;
+        int ordered = 0;
+        for (int off = 0; off < stream.size(); off += chunks[c]) {
+            session.feed(stream.mid(off, chunks[c]), 10);
+            Iec104Apdu apdu;
+            while (session.takeApdu(&apdu)) {
+                if (apdu.error == SessionOk && apdu.objects.size() == 1) {
+                    if (apdu.objects.at(0).pointId == static_cast<quint32>(100 + good)) {
+                        ++ordered;
+                    }
+                    ++good;
+                }
+            }
+        }
+        if (good != frames || ordered != frames) {
+            std::fprintf(stderr, "%s: burst chunk %d decoded %d of %d (in order %d)\n", kProgram,
+                         chunks[c], good, frames, ordered);
+            ++g_fails;
+        }
+        CHECK(session.linkState() == LinkStateUp);
+    }
+}
+
+// 15 位序号回绕：收方向 N(S) 32767 之后是 0；发方向 N(S) 32767 的控制域是 FE FF，之后是 00 00。
+void testSequenceWrap()
+{
+    Iec104Session receiver(name104());
+    startMaster(&receiver, timing(100000, 100000, 100000));
+    CHECK(receiver.setWindow(12, 32767) == SessionOk);
+    QByteArray stream;
+    for (int ns = 0; ns < 32767; ++ns) {
+        stream.append(singlePointFrame(ns, 0, 1, 1));
+    }
+    receiver.feed(stream, 10);
+    takeAll(&receiver);
+    CHECK(receiver.receiveSequence() == 32767);
+    CHECK(receiver.feed(hex("68 0E FE FF 00 00 01 01 03 00 01 00 01 00 00 01"), 20) == SessionOk);
+    CHECK(receiver.receiveSequence() == 0);
+    CHECK(receiver.feed(hex("68 0E 00 00 00 00 01 01 03 00 01 00 01 00 00 00"), 30) == SessionOk);
+    CHECK(receiver.receiveSequence() == 1);
+    const QVector<Iec104Apdu> wrapped = takeAll(&receiver);
+    CHECK(wrapped.size() == 2 && wrapped.at(0).error == SessionOk
+          && wrapped.at(1).error == SessionOk);
+    CHECK(receiver.linkState() == LinkStateUp);
+
+    Iec104Session sender(name104());
+    startMaster(&sender, timing(100000, 100000, 100000));
+    QByteArray frame;
+    for (int i = 0; i < 32767; ++i) {
+        sender.encodeGeneralInterrogation(20, 6, 0, &frame);
+        if (i % 8 == 7) {
+            // 对端按 N(R) 确认；N(R) 用 15 位，左移一位放进两个字节。
+            const int nr = (i + 1) & 0x7FFF;
+            QByteArray ack = hex("68 04 01 00");
+            ack.append(static_cast<char>((nr << 1) & 0xFF));
+            ack.append(static_cast<char>((nr >> 7) & 0xFF));
+            sender.feed(ack, 0);
+        }
+    }
+    CHECK(sender.sendSequence() == 32767);
+    CHECK(sender.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionOk);
+    CHECK_FRAME(frame, "68 0E FE FF 00 00 64 01 06 00 01 00 00 00 00 14");
+    CHECK(sender.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionOk);
+    CHECK_FRAME(frame, "68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14");
+    // N(R)=0 确认到回绕前后的全部帧。
+    CHECK(sender.feed(hex("68 04 01 00 00 00"), 0) == SessionOk);
+    CHECK(sender.unackedCount() == 1);
+    CHECK(sender.feed(hex("68 04 01 00 02 00"), 0) == SessionOk);
+    CHECK(sender.unackedCount() == 0 && sender.linkState() == LinkStateUp);
+}
+
+// N(S) 不等于 V(R)、N(R) 确认了没发过的帧：按规约关闭连接，后面的字节不再解释。
+void testSequenceErrors()
+{
+    Iec104Session gap(name104());
+    startMaster(&gap, timing(100000, 100000, 100000));
+    CHECK(gap.feed(hex("68 0E 00 00 00 00 01 01 03 00 01 00 01 00 00 01"), 10) == SessionOk);
+    CHECK(gap.feed(hex("68 0E 04 00 00 00 01 01 03 00 01 00 01 00 00 01"
+                       "68 0E 02 00 00 00 01 01 03 00 01 00 01 00 00 01"),
+                   20)
+          == SessionUnexpected);
+    CHECK(gap.linkState() == LinkStateTimeout);
+    const QVector<Iec104Apdu> list = takeAll(&gap);
+    CHECK(list.size() == 2 && list.at(1).error == SessionUnexpected);
+
+    Iec104Session ack(name104());
+    startMaster(&ack, timing(100000, 100000, 100000));
+    QByteArray frame;
+    ack.encodeGeneralInterrogation(20, 6, 0, &frame);
+    // 只发了 N(S)=0 一帧，对端确认到 N(R)=2 不可能。
+    CHECK(ack.feed(hex("68 04 01 00 04 00"), 10) == SessionUnexpected);
+    CHECK(ack.linkState() == LinkStateTimeout);
+}
+
+// t1/t2/t3、k/w，以及停止状态下的 TESTFR。
+void testTimers()
+{
+    // t2：收到 I 帧 200 ms 内没有可捎带的 I 帧就回 S 帧。
+    Iec104Session t2(name104());
+    startMaster(&t2, timing(100000, 200, 100000));
+    t2.feed(singlePointFrame(0, 0, 1, 1), 10);
+    CHECK(t2.onTick(209).sendFrames.isEmpty());
+    const SessionTick acked = t2.onTick(210);
+    CHECK(acked.sendFrames.size() == 1);
+    if (acked.sendFrames.size() == 1) {
+        CHECK_FRAME(acked.sendFrames.at(0), "68 04 01 00 02 00");
+    }
+
+    // k=12：第 13 帧被拒；对端确认 5 帧（N(R)=5）后又能发 5 帧。
+    Iec104Session k(name104());
+    startMaster(&k, timing(100000, 100000, 100000));
+    QByteArray frame;
+    for (int i = 0; i < 12; ++i) {
+        CHECK(k.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionOk);
+    }
+    CHECK(k.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionBusy);
+    CHECK(k.feed(hex("68 04 01 00 0A 00"), 0) == SessionOk);
+    CHECK(k.unackedCount() == 7);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(k.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionOk);
+    }
+    CHECK(k.encodeGeneralInterrogation(20, 6, 0, &frame) == SessionBusy);
+
+    // t3：500 ms 没收到任何帧发 TESTFR；TESTFR 在 t1 内没确认就关闭连接。
+    Iec104Session t3(name104());
+    startMaster(&t3, timing(300, 100000, 500));
+    CHECK(t3.onTick(499).sendFrames.isEmpty());
+    const SessionTick tested = t3.onTick(500);
+    CHECK(tested.sendFrames.size() == 1);
+    if (tested.sendFrames.size() == 1) {
+        CHECK_FRAME(tested.sendFrames.at(0), "68 04 43 00 00 00");
+    }
+    CHECK(t3.onTick(799).linkState == LinkStateUp);
+    const SessionTick dead = t3.onTick(800);
+    CHECK(dead.error == SessionRetryExceeded && dead.linkState == LinkStateTimeout);
+
+    // 停止状态：对端的 TESTFR 激活照样确认，t3 照样发 TESTFR。
+    Iec104Session stopped(name104());
+    startMaster(&stopped, timing(100000, 100000, 500));
+    CHECK(stopped.encodeStopDt(0, &frame) == SessionOk);
+    CHECK_FRAME(frame, "68 04 13 00 00 00");
+    stopped.feed(hex("68 04 23 00 00 00"), 10);
+    CHECK(stopped.linkState() == LinkStateStopped);
+    stopped.feed(hex("68 04 43 00 00 00"), 20);
+    const QVector<QByteArray> answer = stopped.pullOutgoing();
+    CHECK(answer.size() == 1);
+    if (answer.size() == 1) {
+        CHECK_FRAME(answer.at(0), "68 04 83 00 00 00");
+    }
+    const SessionTick idle = stopped.onTick(520);
+    CHECK(idle.sendFrames.size() == 1);
+    if (idle.sendFrames.size() == 1) {
+        CHECK_FRAME(idle.sendFrames.at(0), "68 04 43 00 00 00");
+    }
+}
+
+QVector<QByteArray> slaveFeed(Iec104SlaveSession* slave, const char* bytes, qint64 nowMs,
+                              QVector<Iec104SlaveEvent>* events)
+{
+    QVector<QByteArray> out;
+    slave->feed(hex(bytes), nowMs, NetSideNone, &out);
+    Iec104SlaveEvent event;
+    while (slave->takeEvent(&event)) {
+        events->append(event);
+    }
+    return out;
+}
+
+// 子站：STARTDT 与总召唤在同一段里到达；总召唤应答的每个字节；k 窗口排队。
+void testSlaveInterrogation()
+{
+    Iec104SlaveSession slave(name104(), netPort(), 1);
+    slave.setTimeoutConfig(timing(100000, 100000, 100000));
+    QVector<Iec104SlaveEvent> events;
+    QVector<QByteArray> out = slaveFeed(&slave,
+                                        "68 04 07 00 00 00"
+                                        "68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14",
+                                        0, &events);
+    CHECK(out.size() == 1);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 04 0B 00 00 00");
+    }
+    CHECK(slave.started());
+    CHECK(events.size() == 1 && events.at(0).kind == Iec104EventGi && events.at(0).qoi == 20);
+
+    QVector<Iec104SlavePoint> points;
+    const quint32 singles[] = {3, 1, 10, 2};
+    const bool values[] = {true, true, true, false};
+    for (int i = 0; i < 4; ++i) {
+        Iec104SlavePoint point;
+        point.pointId = singles[i];
+        point.kind = Iec104PointSingle;
+        point.on = values[i];
+        points.append(point);
+    }
+    Iec104SlavePoint analog;
+    analog.pointId = 100;
+    analog.kind = Iec104PointShortFloat;
+    analog.shortFloat = 1.0f;
+    points.append(analog);
+    CHECK(slave.answerGeneralInterrogation(20, points, 1, &out) == SessionOk);
+    CHECK(out.size() == 5);
+    if (out.size() == 5) {
+        // 激活确认；单点 1..3 用 SQ=1；单点 10 单独一个 SQ=0；浮点 100；激活终止。N(R) 都是 1。
+        CHECK_FRAME(out.at(0), "68 0E 00 00 02 00 64 01 07 00 01 00 00 00 00 14");
+        CHECK_FRAME(out.at(1), "68 10 02 00 02 00 01 83 14 00 01 00 01 00 00 01 00 01");
+        CHECK_FRAME(out.at(2), "68 0E 04 00 02 00 01 01 14 00 01 00 0A 00 00 01");
+        CHECK_FRAME(out.at(3), "68 12 06 00 02 00 0D 01 14 00 01 00 64 00 00 00 00 80 3F 00");
+        CHECK_FRAME(out.at(4), "68 0E 08 00 02 00 64 01 0A 00 01 00 00 00 00 14");
+    }
+
+    // k=2：5 个 ASDU 先只发 2 个，主站每确认 2 个再发 2 个，激活终止最后一定发出。
+    Iec104SlaveSession narrow(name104(), netPort(), 1);
+    narrow.setTimeoutConfig(timing(100000, 100000, 100000));
+    CHECK(narrow.setWindow(2, 8) == SessionOk);
+    events.clear();
+    slaveFeed(&narrow, "68 04 07 00 00 00 68 0E 00 00 00 00 64 01 06 00 01 00 00 00 00 14", 0,
+              &events);
+    CHECK(narrow.answerGeneralInterrogation(20, points, 1, &out) == SessionOk);
+    CHECK(out.size() == 2 && narrow.queuedCount() == 3);
+    out = slaveFeed(&narrow, "68 04 01 00 04 00", 2, &events);
+    CHECK(out.size() == 2 && narrow.queuedCount() == 1);
+    out = slaveFeed(&narrow, "68 04 01 00 08 00", 3, &events);
+    CHECK(out.size() == 1 && narrow.queuedCount() == 0);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 0E 08 00 02 00 64 01 0A 00 01 00 00 00 00 14");
+    }
+}
+
+// 子站：撤销、遥设、未知类型、未知传送原因、公共地址不对；t2 回 S；STARTDT 不复位序号。
+void testSlaveCommands()
+{
+    Iec104SlaveSession slave(name104(), netPort(), 1);
+    slave.setTimeoutConfig(timing(100000, 200, 100000));
+    QVector<Iec104SlaveEvent> events;
+    slaveFeed(&slave, "68 04 07 00 00 00", 0, &events);
+
+    // 单命令撤销（COT 8），确认用 COT 9，镜像原 ASDU。
+    QVector<QByteArray> out
+        = slaveFeed(&slave, "68 0E 00 00 00 00 2D 01 08 00 01 00 03 00 00 00", 10, &events);
+    CHECK(events.size() == 1 && events.at(0).kind == Iec104EventCommand
+          && events.at(0).command.deactivate);
+    if (events.size() == 1) {
+        CHECK(slave.confirmCommand(events.at(0).command, true, 11, &out) == SessionOk);
+        CHECK(out.size() == 1);
+        if (out.size() == 1) {
+            CHECK_FRAME(out.at(0), "68 0E 00 00 02 00 2D 01 09 00 01 00 03 00 00 00");
+        }
+    }
+    events.clear();
+
+    // 短浮点遥设 12.5，地址 20：交给上层的是遥设，不是分合闸。
+    slaveFeed(&slave, "68 12 02 00 02 00 32 01 06 00 01 00 14 00 00 00 00 48 41 00", 20, &events);
+    CHECK(events.size() == 1 && events.at(0).command.typeId == C_SE_NC_1
+          && events.at(0).command.hasReal && events.at(0).command.realValue == 12.5f
+          && events.at(0).command.pointId == 20);
+    events.clear();
+
+    // 未知类型 127：COT 44 + P/N。
+    out = slaveFeed(&slave, "68 0E 04 00 02 00 7F 01 06 00 01 00 01 00 00 00", 30, &events);
+    CHECK(events.isEmpty() && out.size() == 1);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 0E 02 00 06 00 7F 01 6C 00 01 00 01 00 00 00");
+    }
+    // 总召唤用了传送原因 3：COT 45 + P/N。
+    out = slaveFeed(&slave, "68 0E 06 00 04 00 64 01 03 00 01 00 00 00 00 14", 40, &events);
+    CHECK(out.size() == 1);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 0E 04 00 08 00 64 01 6D 00 01 00 00 00 00 14");
+    }
+    // 公共地址 2：COT 46 + P/N。
+    out = slaveFeed(&slave, "68 0E 08 00 06 00 64 01 06 00 02 00 00 00 00 14", 50, &events);
+    CHECK(out.size() == 1);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 0E 06 00 0A 00 64 01 6E 00 02 00 00 00 00 14");
+    }
+    CHECK(events.isEmpty());
+
+    // 主站再发一帧，子站没有可捎带的 I 帧：t2 后回 S 帧，N(R)=6。
+    slaveFeed(&slave, "68 0E 0A 00 08 00 64 01 06 00 01 00 00 00 00 14", 60, &events);
+    events.clear();
+    QVector<QByteArray> ticked;
+    CHECK(slave.onTick(259, &ticked) == SessionOk && ticked.isEmpty());
+    CHECK(slave.onTick(260, &ticked) == SessionOk);
+    CHECK(ticked.size() == 1);
+    if (ticked.size() == 1) {
+        CHECK_FRAME(ticked.at(0), "68 04 01 00 0C 00");
+    }
+
+    // STOPDT、STARTDT 不复位序号：之后主站的 N(S)=6 照常接受。
+    out = slaveFeed(&slave, "68 04 13 00 00 00", 300, &events);
+    CHECK(out.size() == 1 && !slave.started());
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 04 23 00 00 00");
+    }
+    slaveFeed(&slave, "68 04 07 00 00 00", 310, &events);
+    CHECK(slave.started());
+    slaveFeed(&slave, "68 0E 0C 00 08 00 64 01 06 00 01 00 00 00 00 14", 320, &events);
+    CHECK(events.size() == 1 && events.at(0).kind == Iec104EventGi && !slave.connectionLost());
+}
+
+// 子站 SOE：M_SP_TB_1，时标 2026-11-13 08:04:05.006 UTC（星期五，日字节 0xAD）。
+void testSlaveSoe()
+{
+    Iec104SlaveSession slave(name104(), netPort(), 1);
+    QVector<Iec104SlaveEvent> events;
+    slaveFeed(&slave, "68 04 07 00 00 00", 0, &events);
+    QVector<QByteArray> out;
+    CHECK(slave.sendSinglePointTime(
+              5, true, QDateTime(QDate(2026, 11, 13), QTime(8, 4, 5, 6), Qt::UTC), 1, &out)
+          == SessionOk);
+    CHECK(out.size() == 1);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0),
+                    "68 15 00 00 00 00 1E 01 03 00 01 00 05 00 00 01 8E 13 04 08 AD 0B 1A");
+    }
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::Cli cli(kProgram,
+                       "用法：arp_protocol_iec104_vectors_check [选项]\n"
+                       "按手算字节向量核对 IEC 60870-5-104 主站与子站会话，全部通过返回 0。");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    testMonitorDecoding();
+    testBurst();
+    testSequenceWrap();
+    testSequenceErrors();
+    testTimers();
+    testSlaveInterrogation();
+    testSlaveCommands();
+    testSlaveSoe();
+    if (g_fails != 0) {
+        std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
+        return 1;
+    }
+    std::printf("IEC 60870-5-104 vectors ok\n");
+    return 0;
+}

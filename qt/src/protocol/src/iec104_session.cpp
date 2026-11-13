@@ -3,13 +3,20 @@
 #include "byte_util.h"
 
 #include <cstring>
+#include <utility>
 
 namespace arp {
 namespace protocol {
 
 namespace {
 
-static_assert(sizeof(float) == 4, "IEC 60870-5-104 short float is 32 bits");
+const quint8 kStartByte = 0x68;
+// APDU 长度字节：U、S 帧为 4，I 帧至少 4 + 6 字节 ASDU 头，最大 253。
+const int kMinLength = 4;
+const int kMaxLength = 253;
+const int kApciSize = 6;
+// 排队等发的 ASDU 上限。约 2 MB；再多说明对端长期不确认，交给上层处理。
+const int kMaxQueuedAsdu = 8192;
 
 bool knownU(quint8 control)
 {
@@ -31,203 +38,69 @@ void appendSequence(QByteArray* out, int sequence)
     appendByte(out, static_cast<quint8>((word >> 8) & 0xFF));
 }
 
-int elementSize(int typeId)
+PointRole roleOf(int typeId)
 {
     switch (typeId) {
     case M_SP_NA_1:
     case M_DP_NA_1:
-    case C_SC_NA_1:
-    case C_DC_NA_1:
-    case C_IC_NA_1:
-        return 1;
+    case M_SP_TB_1:
+    case M_DP_TB_1:
+    case M_BO_NA_1:
+    case M_BO_TB_1:
+        return RoleDigital;
+    case M_ST_NA_1:
+    case M_ST_TB_1:
     case M_ME_NA_1:
     case M_ME_NB_1:
-        return 3;
     case M_ME_NC_1:
-    case C_SE_NC_1:
+    case M_ME_ND_1:
+    case M_ME_TD_1:
+    case M_ME_TE_1:
+    case M_ME_TF_1:
+        return RoleAnalog;
     case M_IT_NA_1:
-        return 5;
-    case M_SP_TB_1:
-        return 8;
-    case C_CS_NA_1:
-        return 7;
-    case C_RC_NA_1:
+    case M_IT_TB_1:
     case C_CI_NA_1:
-        return 1;
-    case C_SE_NA_1:
-    case C_SE_NB_1:
-        return 3;
-    default:
-        return -1;
-    }
-}
-
-SessionError writeHeader(QByteArray* asdu, quint16 commonAddress, bool commonSet, quint8 typeId, quint8 cot, quint32 pointId, bool checkPoint)
-{
-    if (!commonSet) {
-        return SessionNotConfigured;
-    }
-    // COT 字节 7 位：bit6 为否定确认（P/N），bit7 为测试位，其余 6 位是传送原因。
-    if (cot > 0x7F) {
-        return SessionRejected;
-    }
-    if (checkPoint && pointId > 0xFFFFFFu) {
-        return SessionRejected;
-    }
-    appendByte(asdu, typeId);
-    appendByte(asdu, 1);
-    appendByte(asdu, cot);
-    appendByte(asdu, 0);
-    appendU16le(asdu, commonAddress);
-    appendByte(asdu, static_cast<quint8>(pointId & 0xFF));
-    appendByte(asdu, static_cast<quint8>((pointId >> 8) & 0xFF));
-    appendByte(asdu, static_cast<quint8>((pointId >> 16) & 0xFF));
-    return SessionOk;
-}
-
-void parseInformation(Iec104Apdu* apdu)
-{
-    const QByteArray& asdu = apdu->asdu;
-    if (asdu.size() < 6) {
-        apdu->error = SessionBadLength;
-        return;
-    }
-    apdu->typeId = at8(asdu, 0);
-    apdu->vsq = at8(asdu, 1);
-    apdu->cot = static_cast<quint8>(at8(asdu, 2) & 0x3F);
-    apdu->negativeConfirm = (at8(asdu, 2) & 0x40) != 0;
-    apdu->testBit = (at8(asdu, 2) & 0x80) != 0;
-    apdu->originator = at8(asdu, 3);
-    const quint8 ca[2] = {at8(asdu, 4), at8(asdu, 5)};
-    apdu->commonAddress = readU16le(ca);
-    if ((apdu->vsq & 0x7F) < 1) {
-        apdu->error = SessionBadLength;
-        return;
-    }
-    const int elem = elementSize(apdu->typeId);
-    if (elem < 0) {
-        return;
-    }
-    if (asdu.size() < 9 + elem) {
-        apdu->error = SessionBadLength;
-        return;
-    }
-    const quint8 ioa[3] = {at8(asdu, 6), at8(asdu, 7), at8(asdu, 8)};
-    apdu->pointId = readU24le(ioa);
-    const int base = 9;
-    switch (apdu->typeId) {
-    case M_SP_NA_1:
-    case M_DP_NA_1:
-        apdu->role = RoleDigital;
-        apdu->infoByte = at8(asdu, base);
-        apdu->hasInfoByte = true;
-        break;
-    case M_SP_TB_1: {
-        apdu->role = RoleDigital;
-        apdu->infoByte = at8(asdu, base);
-        apdu->hasInfoByte = true;
-        quint8 cp56[7];
-        for (int i = 0; i < 7; ++i) {
-            cp56[i] = at8(asdu, base + 1 + i);
-        }
-        const SessionError timeError = decodeCp56(cp56, &apdu->absoluteTime, 0);
-        if (timeError != SessionOk) {
-            apdu->error = timeError;
-            return;
-        }
-        apdu->hasTime = true;
-        break;
-    }
-    case M_ME_NA_1:
-    case M_ME_NB_1: {
-        apdu->role = RoleAnalog;
-        const quint8 raw[2] = {at8(asdu, base), at8(asdu, base + 1)};
-        apdu->integerValue = static_cast<qint16>(readU16le(raw));
-        apdu->hasInteger = true;
-        apdu->infoByte = at8(asdu, base + 2);
-        apdu->hasInfoByte = true;
-        break;
-    }
-    case M_ME_NC_1: {
-        apdu->role = RoleAnalog;
-        const quint32 bits = static_cast<quint32>(at8(asdu, base))
-            | (static_cast<quint32>(at8(asdu, base + 1)) << 8)
-            | (static_cast<quint32>(at8(asdu, base + 2)) << 16)
-            | (static_cast<quint32>(at8(asdu, base + 3)) << 24);
-        float value = 0.0f;
-        std::memcpy(&value, &bits, sizeof(value));
-        apdu->realValue = value;
-        apdu->hasReal = true;
-        apdu->infoByte = at8(asdu, base + 4);
-        apdu->hasInfoByte = true;
-        break;
-    }
+        return RolePower;
     case C_SC_NA_1:
     case C_DC_NA_1:
     case C_RC_NA_1:
-        apdu->role = RoleCommand;
-        apdu->infoByte = at8(asdu, base);
-        apdu->hasInfoByte = true;
-        break;
+    case C_SC_TA_1:
+    case C_DC_TA_1:
+    case C_RC_TA_1:
+    case C_BO_NA_1:
+    case C_BO_TA_1:
+        return RoleCommand;
     case C_SE_NA_1:
-    case C_SE_NB_1: {
-        apdu->role = RoleSetpoint;
-        const quint8 raw[2] = {at8(asdu, base), at8(asdu, base + 1)};
-        apdu->integerValue = static_cast<qint16>(readU16le(raw));
-        apdu->hasInteger = true;
-        apdu->infoByte = at8(asdu, base + 2);
-        apdu->hasInfoByte = true;
-        break;
-    }
-    case C_SE_NC_1: {
-        apdu->role = RoleSetpoint;
-        const quint32 bits = static_cast<quint32>(at8(asdu, base))
-            | (static_cast<quint32>(at8(asdu, base + 1)) << 8)
-            | (static_cast<quint32>(at8(asdu, base + 2)) << 16)
-            | (static_cast<quint32>(at8(asdu, base + 3)) << 24);
-        float value = 0.0f;
-        std::memcpy(&value, &bits, sizeof(value));
-        apdu->realValue = value;
-        apdu->hasReal = true;
-        apdu->infoByte = at8(asdu, base + 4);
-        apdu->hasInfoByte = true;
-        break;
-    }
-    case M_IT_NA_1: {
-        apdu->role = RolePower;
-        const quint32 bits = static_cast<quint32>(at8(asdu, base))
-            | (static_cast<quint32>(at8(asdu, base + 1)) << 8)
-            | (static_cast<quint32>(at8(asdu, base + 2)) << 16)
-            | (static_cast<quint32>(at8(asdu, base + 3)) << 24);
-        apdu->counterValue = static_cast<qint32>(bits);
-        apdu->hasCounter = true;
-        apdu->infoByte = at8(asdu, base + 4);
-        apdu->hasInfoByte = true;
-        break;
-    }
-    case C_IC_NA_1:
-    case C_CI_NA_1:
-        apdu->role = apdu->typeId == C_CI_NA_1 ? RolePower : RoleNone;
-        apdu->infoByte = at8(asdu, base);
-        apdu->hasInfoByte = true;
-        break;
-    case C_CS_NA_1: {
-        apdu->role = RoleNone;
-        quint8 cp56[7];
-        for (int i = 0; i < 7; ++i) {
-            cp56[i] = at8(asdu, base + i);
-        }
-        const SessionError timeError = decodeCp56(cp56, &apdu->absoluteTime, 0);
-        if (timeError != SessionOk) {
-            apdu->error = timeError;
-            return;
-        }
-        apdu->hasTime = true;
-        break;
-    }
+    case C_SE_NB_1:
+    case C_SE_NC_1:
+    case C_SE_TA_1:
+    case C_SE_TB_1:
+    case C_SE_TC_1:
+        return RoleSetpoint;
     default:
-        break;
+        return RoleNone;
     }
+}
+
+// 把第一个信息体抄到 APDU 的单值字段。
+void copyFirstObject(Iec104Apdu* apdu)
+{
+    if (apdu->objects.isEmpty()) {
+        return;
+    }
+    const Iec104Object& first = apdu->objects.at(0);
+    apdu->pointId = first.pointId;
+    apdu->infoByte = first.infoByte;
+    apdu->hasInfoByte = first.hasInfoByte;
+    apdu->integerValue = first.integerValue;
+    apdu->hasInteger = first.hasInteger;
+    apdu->realValue = first.realValue;
+    apdu->hasReal = first.hasReal;
+    apdu->counterValue = first.counterValue;
+    apdu->hasCounter = first.hasCounter;
+    apdu->hasTime = first.hasTime;
+    apdu->absoluteTime = first.absoluteTime;
 }
 
 }  // namespace
@@ -258,6 +131,10 @@ Iec104Apdu::Iec104Apdu()
     , hasTime(false)
     , absoluteTime()
     , asdu()
+    , sequence(false)
+    , objectCount(0)
+    , knownType(false)
+    , objects()
 {
 }
 
@@ -265,6 +142,8 @@ Iec104Session::Iec104Session(const ProtocolName& name)
     : Session(name)
     , m_commonAddress(0)
     , m_commonSet(false)
+    , m_controlled(false)
+    , m_timeSpec(Qt::UTC)
     , m_k(12)
     , m_w(8)
     , m_vs(0)
@@ -280,8 +159,14 @@ Iec104Session::Iec104Session(const ProtocolName& name)
     , m_uSentAtMs(0)
     , m_uAttempts(0)
     , m_pendingI()
+    , m_heldAsdu()
     , m_apdus()
+    , m_apduHead(0)
     , m_outgoing()
+    , m_outgoingSides()
+    , m_pendingWrites()
+    , m_closeSides()
+    , m_failCount(0)
     , m_rx()
 {
 }
@@ -295,6 +180,26 @@ void Iec104Session::setCommonAddress(quint16 address)
 quint16 Iec104Session::commonAddress() const
 {
     return m_commonAddress;
+}
+
+void Iec104Session::setControlledStation(bool controlled)
+{
+    m_controlled = controlled;
+}
+
+bool Iec104Session::controlledStation() const
+{
+    return m_controlled;
+}
+
+void Iec104Session::setTimeSpec(Qt::TimeSpec timeSpec)
+{
+    m_timeSpec = timeSpec == Qt::LocalTime ? Qt::LocalTime : Qt::UTC;
+}
+
+Qt::TimeSpec Iec104Session::timeSpec() const
+{
+    return m_timeSpec;
 }
 
 SessionError Iec104Session::setWindow(int k, int w)
@@ -327,15 +232,14 @@ int Iec104Session::receiveSequence() const
     return m_vr;
 }
 
-SessionError Iec104Session::checkPoint(quint32 pointId) const
+int Iec104Session::queuedAsduCount() const
 {
-    if (!m_commonSet) {
-        return SessionNotConfigured;
-    }
-    if (pointId > 0xFFFFFFu) {
-        return SessionRejected;
-    }
-    return SessionOk;
+    return m_heldAsdu.size();
+}
+
+int Iec104Session::unackedCount() const
+{
+    return m_pendingI.size();
 }
 
 SessionError Iec104Session::buildU(quint8 control, QByteArray* out)
@@ -344,7 +248,8 @@ SessionError Iec104Session::buildU(quint8 control, QByteArray* out)
         return SessionRejected;
     }
     QByteArray frame;
-    appendByte(&frame, 0x68);
+    frame.reserve(kApciSize);
+    appendByte(&frame, kStartByte);
     appendByte(&frame, 0x04);
     appendByte(&frame, control);
     appendByte(&frame, 0);
@@ -360,7 +265,8 @@ SessionError Iec104Session::buildS(int recvSeq, QByteArray* out)
         return SessionRejected;
     }
     QByteArray frame;
-    appendByte(&frame, 0x68);
+    frame.reserve(kApciSize);
+    appendByte(&frame, kStartByte);
     appendByte(&frame, 0x04);
     appendByte(&frame, 0x01);
     appendByte(&frame, 0x00);
@@ -374,11 +280,12 @@ SessionError Iec104Session::buildI(int sendSeq, int recvSeq, const QByteArray& a
     if (out == 0) {
         return SessionRejected;
     }
-    if (asdu.isEmpty() || asdu.size() + 4 > 253) {
+    if (asdu.isEmpty() || asdu.size() + 4 > kMaxLength) {
         return SessionBadLength;
     }
     QByteArray frame;
-    appendByte(&frame, 0x68);
+    frame.reserve(kApciSize + asdu.size());
+    appendByte(&frame, kStartByte);
     appendByte(&frame, static_cast<quint8>(4 + asdu.size()));
     appendSequence(&frame, sendSeq);
     appendSequence(&frame, recvSeq);
@@ -395,6 +302,7 @@ void Iec104Session::touch(qint64 nowMs)
 
 void Iec104Session::queueS(qint64 nowMs)
 {
+    Q_UNUSED(nowMs);
     QByteArray frame;
     if (buildS(m_vr, &frame) != SessionOk) {
         return;
@@ -402,20 +310,25 @@ void Iec104Session::queueS(qint64 nowMs)
     queueFrame(frame);
     m_t2Armed = false;
     m_recvSinceAck = 0;
-    touch(nowMs);
+}
+
+bool Iec104Session::ackValid(int recvSeq) const
+{
+    // N(R) 只能落在「最早未确认的 N(S)」到 V(S) 之间（含两端），按 15 位回绕计算。
+    const int base = m_pendingI.isEmpty() ? m_vs : m_pendingI.at(0).ns;
+    const int span = (m_vs - base) & 0x7FFF;
+    const int delta = (recvSeq - base) & 0x7FFF;
+    return delta <= span;
 }
 
 void Iec104Session::ackThrough(int recvSeq)
 {
-    QVector<PendingI> keep;
-    for (int i = 0; i < m_pendingI.size(); ++i) {
-        const int delta = (recvSeq - m_pendingI.at(i).ns) & 0x7FFF;
-        if (delta > 0 && delta < 0x4000) {
-            continue;
-        }
-        keep.append(m_pendingI.at(i));
+    if (m_pendingI.isEmpty()) {
+        return;
     }
-    m_pendingI = keep;
+    // 未确认的 I 帧序号连续，确认到 N(R) 就是从队首去掉 N(R) - 最早序号 个。
+    const int acked = (recvSeq - m_pendingI.at(0).ns) & 0x7FFF;
+    m_pendingI.remove(0, qMin(acked, m_pendingI.size()));
 }
 
 SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowMs, QByteArray* out)
@@ -438,7 +351,11 @@ SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowM
             setLastError(SessionBusy);
             return SessionBusy;
         }
-        if (control != Iec104StartDtAct && linkState() != LinkStateUp) {
+        // STOPDT 只在已启动时有意义；TESTFR 在启动、停止状态下都可以发；连接已判断开时都不发。
+        const bool allowed = control == Iec104StartDtAct
+                             || (control == Iec104StopDtAct && linkState() == LinkStateUp)
+                             || (control == Iec104TestFrAct && linkState() != LinkStateTimeout);
+        if (!allowed) {
             setLastError(SessionRejected);
             return SessionRejected;
         }
@@ -450,13 +367,15 @@ SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowM
         m_uAttempts = 1;
         if (control == Iec104StartDtAct) {
             setLinkState(LinkStateOpening);
+            // t3 从链路建立起算，对端一直不说话也能发现。
+            if (!m_activityKnown) {
+                touch(nowMs);
+            }
         }
-        touch(nowMs);
         setLastError(SessionOk);
         return SessionOk;
     }
     *out = frame;
-    touch(nowMs);
     if (control == Iec104StartDtCon) {
         setLinkState(LinkStateUp);
     } else if (control == Iec104StopDtCon) {
@@ -497,11 +416,31 @@ SessionError Iec104Session::encodeInformation(const QByteArray& asdu, qint64 now
     item.attempts = 1;
     m_pendingI.append(item);
     m_vs = (m_vs + 1) & 0x7FFF;
+    // I 帧带着 N(R)，等于确认了已收到的全部 I 帧。
     m_recvSinceAck = 0;
     m_t2Armed = false;
-    touch(nowMs);
     setLastError(SessionOk);
     return SessionOk;
+}
+
+SessionError Iec104Session::encodeObject(int typeId, quint8 cot, const Iec104Object& object,
+                                         qint64 nowMs, QByteArray* out)
+{
+    if (!m_commonSet) {
+        setLastError(SessionNotConfigured);
+        return SessionNotConfigured;
+    }
+    // COT 字节 7 位：bit6 为否定确认（P/N），bit7 为测试位，其余 6 位是传送原因。
+    if (cot > 0x7F || object.pointId > 0xFFFFFFu) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    Iec104AsduBuilder builder(typeId, cot, m_commonAddress, false, m_timeSpec);
+    if (!builder.append(object)) {
+        setLastError(SessionRejected);
+        return SessionRejected;
+    }
+    return encodeInformation(builder.asdu(), nowMs, out);
 }
 
 SessionError Iec104Session::encodeStartDt(qint64 nowMs, QByteArray* out)
@@ -536,380 +475,348 @@ SessionError Iec104Session::encodeTestFrCon(qint64 nowMs, QByteArray* out)
 
 SessionError Iec104Session::encodeSinglePoint(quint32 pointId, quint8 siq, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_SP_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, siq);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.infoByte = siq;
+    return encodeObject(M_SP_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeDoublePoint(quint32 pointId, quint8 diq, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_DP_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, diq);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.infoByte = diq;
+    return encodeObject(M_DP_NA_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeNormalized(quint32 pointId, qint16 value, quint8 qds, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeNormalized(quint32 pointId, qint16 value, quint8 qds, quint8 cot,
+                                             qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_ME_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendU16le(&asdu, static_cast<quint16>(value));
-    appendByte(&asdu, qds);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.integerValue = value;
+    object.infoByte = qds;
+    return encodeObject(M_ME_NA_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeScaled(quint32 pointId, qint16 value, quint8 qds, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeScaled(quint32 pointId, qint16 value, quint8 qds, quint8 cot,
+                                         qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_ME_NB_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendU16le(&asdu, static_cast<quint16>(value));
-    appendByte(&asdu, qds);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.integerValue = value;
+    object.infoByte = qds;
+    return encodeObject(M_ME_NB_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeShortFloat(quint32 pointId, float value, quint8 qds, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeShortFloat(quint32 pointId, float value, quint8 qds, quint8 cot,
+                                             qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_ME_NC_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    quint32 bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
-    appendByte(&asdu, static_cast<quint8>(bits & 0xFF));
-    appendByte(&asdu, static_cast<quint8>((bits >> 8) & 0xFF));
-    appendByte(&asdu, static_cast<quint8>((bits >> 16) & 0xFF));
-    appendByte(&asdu, static_cast<quint8>((bits >> 24) & 0xFF));
-    appendByte(&asdu, qds);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.realValue = value;
+    object.infoByte = qds;
+    return encodeObject(M_ME_NC_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeIntegratedTotal(quint32 pointId, qint32 value, quint8 sequenceQuality, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeIntegratedTotal(quint32 pointId, qint32 value,
+                                                  quint8 sequenceQuality, quint8 cot, qint64 nowMs,
+                                                  QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_IT_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendU32le(&asdu, static_cast<quint32>(value));
-    appendByte(&asdu, sequenceQuality);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.counterValue = value;
+    object.infoByte = sequenceQuality;
+    return encodeObject(M_IT_NA_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeSinglePointTime(quint32 pointId, quint8 siq, const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeSinglePointTime(quint32 pointId, quint8 siq,
+                                                  const QDateTime& time, quint8 cot, qint64 nowMs,
+                                                  QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    quint8 cp56[7];
-    const SessionError timeError = encodeCp56(time, cp56);
-    if (timeError != SessionOk) {
-        setLastError(timeError);
-        return timeError;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, M_SP_TB_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, siq);
-    for (int i = 0; i < 7; ++i) {
-        appendByte(&asdu, cp56[i]);
-    }
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.infoByte = siq;
+    object.absoluteTime = time;
+    return encodeObject(M_SP_TB_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeSingleCommand(quint32 pointId, quint8 sco, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SC_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, sco);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.infoByte = sco;
+    return encodeObject(C_SC_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeDoubleCommand(quint32 pointId, quint8 dco, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_DC_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, dco);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.infoByte = dco;
+    return encodeObject(C_DC_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeRegulatingStep(quint32 pointId, quint8 rco, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_RC_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, rco);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.infoByte = rco;
+    return encodeObject(C_RC_NA_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeNormalizedSetpoint(quint32 pointId, qint16 value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeNormalizedSetpoint(quint32 pointId, qint16 value, quint8 qos,
+                                                     quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SE_NA_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendU16le(&asdu, static_cast<quint16>(value));
-    appendByte(&asdu, qos);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.integerValue = value;
+    object.infoByte = qos;
+    return encodeObject(C_SE_NA_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeScaledSetpoint(quint32 pointId, qint16 value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeScaledSetpoint(quint32 pointId, qint16 value, quint8 qos,
+                                                 quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SE_NB_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendU16le(&asdu, static_cast<quint16>(value));
-    appendByte(&asdu, qos);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.integerValue = value;
+    object.infoByte = qos;
+    return encodeObject(C_SE_NB_1, cot, object, nowMs, out);
 }
 
-SessionError Iec104Session::encodeShortFloatSetpoint(quint32 pointId, float value, quint8 qos, quint8 cot, qint64 nowMs, QByteArray* out)
+SessionError Iec104Session::encodeShortFloatSetpoint(quint32 pointId, float value, quint8 qos,
+                                                     quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    const SessionError point = checkPoint(pointId);
-    if (point != SessionOk) {
-        setLastError(point);
-        return point;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_SE_NC_1, cot, pointId, true);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    quint32 bits = 0;
-    std::memcpy(&bits, &value, sizeof(bits));
-    appendU32le(&asdu, bits);
-    appendByte(&asdu, qos);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.pointId = pointId;
+    object.realValue = value;
+    object.infoByte = qos;
+    return encodeObject(C_SE_NC_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeGeneralInterrogation(quint8 qoi, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_IC_NA_1, cot, 0, false);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, qoi);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.infoByte = qoi;
+    return encodeObject(C_IC_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeCounterInterrogation(quint8 qcc, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_CI_NA_1, cot, 0, false);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    appendByte(&asdu, qcc);
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.infoByte = qcc;
+    return encodeObject(C_CI_NA_1, cot, object, nowMs, out);
 }
 
 SessionError Iec104Session::encodeTimeSync(const QDateTime& time, quint8 cot, qint64 nowMs, QByteArray* out)
 {
-    quint8 cp56[7];
-    const SessionError timeError = encodeCp56(time, cp56);
-    if (timeError != SessionOk) {
-        setLastError(timeError);
-        return timeError;
-    }
-    QByteArray asdu;
-    const SessionError header = writeHeader(&asdu, m_commonAddress, m_commonSet, C_CS_NA_1, cot, 0, false);
-    if (header != SessionOk) {
-        setLastError(header);
-        return header;
-    }
-    for (int i = 0; i < 7; ++i) {
-        appendByte(&asdu, cp56[i]);
-    }
-    return encodeInformation(asdu, nowMs, out);
+    Iec104Object object;
+    object.absoluteTime = time;
+    return encodeObject(C_CS_NA_1, cot, object, nowMs, out);
 }
 
-void Iec104Session::parseApdu(const QByteArray& frame, qint64 nowMs)
+SessionError Iec104Session::encodeReadCommand(quint32 pointId, qint64 nowMs, QByteArray* out)
+{
+    Iec104Object object;
+    object.pointId = pointId;
+    return encodeObject(C_RD_NA_1, Iec104CotRequest, object, nowMs, out);
+}
+
+SessionError Iec104Session::queueAsdu(const QByteArray& asdu, qint64 nowMs)
+{
+    if (!transportReady() || !m_commonSet) {
+        setLastError(SessionNotConfigured);
+        return SessionNotConfigured;
+    }
+    if (asdu.isEmpty() || asdu.size() > kIec104MaxAsdu) {
+        setLastError(SessionBadLength);
+        return SessionBadLength;
+    }
+    if (m_heldAsdu.size() >= kMaxQueuedAsdu) {
+        setLastError(SessionBusy);
+        return SessionBusy;
+    }
+    m_heldAsdu.append(asdu);
+    flushHeld(nowMs);
+    return SessionOk;
+}
+
+void Iec104Session::dropLink(SessionError reason)
+{
+    m_uWait = false;
+    m_uFrame.clear();
+    m_pendingI.clear();
+    m_heldAsdu.clear();
+    m_t2Armed = false;
+    m_recvSinceAck = 0;
+    setLinkState(LinkStateTimeout);
+    setLastError(reason);
+}
+
+void Iec104Session::failLink(qint64 nowMs, SessionError reason)
+{
+    ++m_failCount;
+    const bool switching = dualNet().enabled() && dualNet().mode() == DualRunSwitch;
+    const int failed = switching ? dualNet().active() : NetSideNone;
+    QVector<YxFieldWrite> writes;
+    const bool moved = failover(nowMs, &writes);
+    m_pendingWrites += writes;
+    if (switching) {
+        // 出故障的一侧要断开重连：对端在那条连接上的序号停在旧值，不重连就会判序号错。
+        m_closeSides.append(failed);
+    }
+    if (moved) {
+        setLastError(reason);
+        return;
+    }
+    dropLink(reason);
+}
+
+void Iec104Session::pushApdu(Iec104Apdu* apdu)
+{
+    // 移入队列，不拷贝信息体表和 ASDU 字节。
+    m_apdus.append(std::move(*apdu));
+}
+
+void Iec104Session::parseI(const quint8* frame, int size, qint64 nowMs, Iec104Apdu* apdu)
+{
+    apdu->format = Iec104FormatI;
+    apdu->sendSeq = readSequence(frame[2], frame[3]);
+    apdu->recvSeq = readSequence(frame[4], frame[5]);
+    // 序号先按 APCI 记账：N(S) 必须等于 V(R)，N(R) 必须在已发未确认的范围内，否则按规约关闭连接。
+    if (apdu->sendSeq != m_vr || !ackValid(apdu->recvSeq)) {
+        apdu->error = SessionUnexpected;
+        failLink(nowMs, SessionUnexpected);
+        return;
+    }
+    m_vr = (m_vr + 1) & 0x7FFF;
+    ackThrough(apdu->recvSeq);
+    ++m_recvSinceAck;
+    if (!m_t2Armed) {
+        m_t2Armed = true;
+        m_t2StartMs = nowMs;
+    }
+    if (m_recvSinceAck >= m_w) {
+        queueS(nowMs);
+    }
+    // ASDU 内容解不开只影响本帧，序号照常前进，后续帧不受连累。
+    apdu->asdu = QByteArray(reinterpret_cast<const char*>(frame + kApciSize), size - kApciSize);
+    Iec104AsduHeader header;
+    const SessionError decoded = decodeIec104Asdu(frame + kApciSize, size - kApciSize, m_timeSpec,
+                                                  &header, &apdu->objects);
+    apdu->typeId = header.typeId;
+    apdu->vsq = header.vsq;
+    apdu->cot = header.cot;
+    apdu->negativeConfirm = header.negative;
+    apdu->testBit = header.test;
+    apdu->originator = header.originator;
+    apdu->commonAddress = header.commonAddress;
+    apdu->sequence = header.sequence;
+    apdu->objectCount = header.count;
+    apdu->knownType = decoded != SessionUnexpected && header.typeId != 0;
+    apdu->role = roleOf(header.typeId);
+    if (decoded == SessionBadLength) {
+        apdu->error = SessionBadLength;
+    } else if (linkState() != LinkStateUp) {
+        // 未启动（或已停止）时对端不该发 I 帧；序号照收，内容不用。
+        apdu->error = SessionRejected;
+    }
+    copyFirstObject(apdu);
+}
+
+void Iec104Session::parseU(quint8 control, qint64 nowMs, Iec104Apdu* apdu)
+{
+    apdu->format = Iec104FormatU;
+    apdu->uControl = control;
+    QByteArray reply;
+    switch (control) {
+        case Iec104StartDtCon:
+            if (m_uWait && m_uControl == Iec104StartDtAct) {
+                m_uWait = false;
+                m_uFrame.clear();
+            }
+            setLinkState(LinkStateUp);
+            flushHeld(nowMs);
+            break;
+        case Iec104StopDtCon:
+            if (m_uWait && m_uControl == Iec104StopDtAct) {
+                m_uWait = false;
+                m_uFrame.clear();
+            }
+            setLinkState(LinkStateStopped);
+            break;
+        case Iec104TestFrCon:
+            if (m_uWait && m_uControl == Iec104TestFrAct) {
+                m_uWait = false;
+                m_uFrame.clear();
+            }
+            break;
+        case Iec104TestFrAct:
+            // 启动、停止状态都要回 TESTFR 确认，否则对端 t1 超时断开连接。
+            if (buildU(Iec104TestFrCon, &reply) == SessionOk) {
+                queueFrame(reply);
+            }
+            break;
+        case Iec104StartDtAct:
+            if (m_controlled && buildU(Iec104StartDtCon, &reply) == SessionOk) {
+                queueFrame(reply);
+                setLinkState(LinkStateUp);
+                flushHeld(nowMs);
+            }
+            break;
+        case Iec104StopDtAct:
+            if (m_controlled && buildU(Iec104StopDtCon, &reply) == SessionOk) {
+                // 先回已收 I 帧的确认，再回 STOPDT 确认。
+                if (m_recvSinceAck > 0) {
+                    queueS(nowMs);
+                }
+                queueFrame(reply);
+                setLinkState(LinkStateStopped);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+void Iec104Session::parseApdu(const quint8* frame, int size, qint64 nowMs)
 {
     Iec104Apdu apdu;
-    if (frame.size() < 6 || at8(frame, 0) != 0x68) {
-        apdu.error = SessionBadFrame;
-    } else {
-        const int length = at8(frame, 1);
-        const quint8 c0 = at8(frame, 2);
-        const quint8 c1 = at8(frame, 3);
-        const quint8 c2 = at8(frame, 4);
-        const quint8 c3 = at8(frame, 5);
-        if ((c0 & 0x01) == 0) {
+    const quint8 c0 = frame[2];
+    const quint8 c1 = frame[3];
+    const quint8 c2 = frame[4];
+    const quint8 c3 = frame[5];
+    if ((c0 & 0x01) == 0) {
+        if (size < kApciSize + 1) {
             apdu.format = Iec104FormatI;
-            apdu.sendSeq = readSequence(c0, c1);
-            apdu.recvSeq = readSequence(c2, c3);
-            if (length < 5 || frame.size() != 2 + length) {
-                apdu.error = SessionBadLength;
-            } else {
-                apdu.asdu = frame.mid(6, length - 4);
-                parseInformation(&apdu);
-                const bool sequenceOk = linkState() == LinkStateUp && apdu.sendSeq == m_vr;
-                if (apdu.error == SessionOk && !sequenceOk) {
-                    apdu.error = SessionUnexpected;
-                }
-                if (apdu.error == SessionOk) {
-                    m_vr = (m_vr + 1) & 0x7FFF;
-                    ackThrough(apdu.recvSeq);
-                    ++m_recvSinceAck;
-                    if (!m_t2Armed) {
-                        m_t2Armed = true;
-                        m_t2StartMs = nowMs;
-                    }
-                    if (m_recvSinceAck >= m_w) {
-                        queueS(nowMs);
-                    }
-                    touch(nowMs);
-                }
-            }
-        } else if ((c0 & 0x03) == 0x01) {
-            apdu.format = Iec104FormatS;
-            apdu.sendSeq = -1;
-            if (length != 4 || c0 != 0x01 || c1 != 0x00) {
-                apdu.error = SessionBadFrame;
-            } else {
-                apdu.recvSeq = readSequence(c2, c3);
-                ackThrough(apdu.recvSeq);
-                touch(nowMs);
-            }
+            apdu.error = SessionBadLength;
         } else {
-            apdu.format = Iec104FormatU;
-            apdu.sendSeq = -1;
-            apdu.recvSeq = -1;
-            if (length != 4 || c1 != 0 || c2 != 0 || c3 != 0 || !knownU(c0)) {
-                apdu.error = SessionBadFrame;
+            parseI(frame, size, nowMs, &apdu);
+        }
+    } else if ((c0 & 0x03) == 0x01) {
+        apdu.format = Iec104FormatS;
+        if (size != kApciSize || c0 != 0x01 || c1 != 0x00) {
+            apdu.error = SessionBadFrame;
+        } else {
+            apdu.recvSeq = readSequence(c2, c3);
+            if (!ackValid(apdu.recvSeq)) {
+                apdu.error = SessionUnexpected;
+                failLink(nowMs, SessionUnexpected);
             } else {
-                apdu.uControl = c0;
-                if (c0 == Iec104StartDtCon) {
-                    if (m_uWait && m_uControl == Iec104StartDtAct) {
-                        m_uWait = false;
-                        m_uFrame.clear();
-                    }
-                    setLinkState(LinkStateUp);
-                    flushHeld(nowMs);
-                } else if (c0 == Iec104StopDtCon) {
-                    if (m_uWait && m_uControl == Iec104StopDtAct) {
-                        m_uWait = false;
-                        m_uFrame.clear();
-                    }
-                    setLinkState(LinkStateStopped);
-                } else if (c0 == Iec104TestFrCon) {
-                    if (m_uWait && m_uControl == Iec104TestFrAct) {
-                        m_uWait = false;
-                        m_uFrame.clear();
-                    }
-                } else if (c0 == Iec104TestFrAct && linkState() == LinkStateUp) {
-                    QByteArray confirm;
-                    if (buildU(Iec104TestFrCon, &confirm) == SessionOk) {
-                        queueFrame(confirm);
-                    }
-                }
-                touch(nowMs);
+                ackThrough(apdu.recvSeq);
+                flushHeld(nowMs);
             }
         }
+    } else {
+        apdu.format = Iec104FormatU;
+        if (size != kApciSize || c1 != 0 || c2 != 0 || c3 != 0 || !knownU(c0)) {
+            apdu.error = SessionBadFrame;
+        } else {
+            parseU(c0, nowMs, &apdu);
+        }
     }
-    if (m_apdus.size() >= 32) {
-        m_apdus.remove(0);
-    }
-    m_apdus.append(apdu);
+    pushApdu(&apdu);
 }
 
 SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs, int netSide)
@@ -918,36 +825,59 @@ SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs, int netS
         setLastError(SessionUnexpected);
         return SessionUnexpected;
     }
+    if (linkState() == LinkStateTimeout) {
+        // 连接已判断开，等上层重连换新会话；残留字节不再解释。
+        m_rx.clear();
+        setLastError(SessionUnexpected);
+        return SessionUnexpected;
+    }
     if (!bytes.isEmpty()) {
         m_rx.append(bytes);
     }
-    if (m_rx.size() > 1024) {
-        m_rx.clear();
-        setLastError(SessionBadLength);
-        return SessionBadLength;
-    }
+    const quint8* data = reinterpret_cast<const quint8*>(m_rx.constData());
+    const int size = m_rx.size();
+    int pos = 0;
     SessionError status = SessionOk;
-    while (!m_rx.isEmpty()) {
-        if (at8(m_rx, 0) != 0x68) {
-            m_rx.remove(0, 1);
+    while (pos < size) {
+        if (data[pos] != kStartByte) {
+            // 垃圾字节：直接找下一个启动字符，不逐字节删除。
+            const void* next = std::memchr(data + pos, kStartByte, static_cast<size_t>(size - pos));
+            if (next == 0) {
+                pos = size;
+                break;
+            }
+            pos = static_cast<int>(static_cast<const quint8*>(next) - data);
             continue;
         }
-        if (m_rx.size() < 2) {
+        if (size - pos < 2) {
             status = SessionNeedMore;
             break;
         }
-        const int length = at8(m_rx, 1);
-        if (length < 4 || length > 253) {
-            m_rx.remove(0, 1);
+        const int length = data[pos + 1];
+        if (length < kMinLength || length > kMaxLength) {
+            ++pos;
             continue;
         }
-        if (m_rx.size() < 2 + length) {
+        if (size - pos < 2 + length) {
             status = SessionNeedMore;
             break;
         }
-        const QByteArray one = m_rx.left(2 + length);
-        m_rx.remove(0, 2 + length);
-        parseApdu(one, nowMs);
+        touch(nowMs);
+        const int failures = m_failCount;
+        parseApdu(data + pos, 2 + length, nowMs);
+        pos += 2 + length;
+        if (m_failCount != failures) {
+            // 序号错已判这条连接坏了（关闭或已切到备用侧），后面的字节属于坏连接，丢弃。
+            pos = size;
+            status = SessionUnexpected;
+            break;
+        }
+    }
+    // 剩下的最多是一帧的前半截（不超过 255 字节），一次性移走已处理部分。
+    if (pos >= size) {
+        m_rx.clear();
+    } else if (pos > 0) {
+        m_rx.remove(0, pos);
     }
     setLastError(status);
     return status;
@@ -955,10 +885,15 @@ SessionError Iec104Session::feed(const QByteArray& bytes, qint64 nowMs, int netS
 
 bool Iec104Session::takeApdu(Iec104Apdu* out)
 {
-    if (out == 0 || m_apdus.isEmpty()) {
+    if (out == 0 || m_apduHead >= m_apdus.size()) {
         return false;
     }
-    *out = m_apdus.takeFirst();
+    *out = std::move(m_apdus[m_apduHead]);
+    ++m_apduHead;
+    if (m_apduHead >= m_apdus.size()) {
+        m_apdus.clear();
+        m_apduHead = 0;
+    }
     return true;
 }
 
@@ -990,18 +925,19 @@ void Iec104Session::drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sid
 
 void Iec104Session::flushHeld(qint64 nowMs)
 {
-    const QVector<QByteArray> held = m_heldAsdu;
-    m_heldAsdu.clear();
-    for (int i = 0; i < held.size(); ++i) {
+    if (m_heldAsdu.isEmpty() || linkState() != LinkStateUp) {
+        return;
+    }
+    int sent = 0;
+    while (sent < m_heldAsdu.size() && m_pendingI.size() < m_k) {
         QByteArray frame;
-        if (encodeInformation(held.at(i), nowMs, &frame) != SessionOk) {
-            for (int j = i; j < held.size(); ++j) {
-                m_heldAsdu.append(held.at(j));
-            }
-            return;
+        if (encodeInformation(m_heldAsdu.at(sent), nowMs, &frame) != SessionOk) {
+            break;
         }
         queueFrame(frame);
+        ++sent;
     }
+    m_heldAsdu.remove(0, sent);
 }
 
 bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
@@ -1012,11 +948,16 @@ bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
     const int failed = dualNet().active();
     const int standby = DualNetPath::other(failed);
     const bool standbyUp = dualNet().sideUp(standby);
+    // 切网后按新连接重发：监视方向的数据和召唤照发；命令不重发，对端可能已经执行过，由上层按超时处理。
     QVector<QByteArray> held;
     if (standbyUp) {
         for (int i = 0; i < m_pendingI.size(); ++i) {
-            held.append(m_pendingI.at(i).asdu);
+            const QByteArray& asdu = m_pendingI.at(i).asdu;
+            if (!asdu.isEmpty() && !iec104IsCommand(static_cast<quint8>(asdu.at(0)))) {
+                held.append(asdu);
+            }
         }
+        held += m_heldAsdu;
     }
     dualNetPath().markDown(failed);
     if (writes != 0) {
@@ -1071,46 +1012,33 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
     SessionTick tick;
     tick.error = SessionOk;
     const TimeoutConfig& timing = timeoutConfig();
-    bool exhausted = false;
-    if (m_uWait && deadlineReached(nowMs, m_uSentAtMs, timing.ackTimeoutMs)) {
-        if (m_uAttempts > timing.retryLimit) {
-            exhausted = true;
-        } else {
-            ++m_uAttempts;
-            m_uSentAtMs = nowMs;
-            queueFrame(m_uFrame);
-            touch(nowMs);
-        }
-    }
-    if (!exhausted && linkState() != LinkStateTimeout && !m_pendingI.isEmpty()
-        && deadlineReached(nowMs, m_pendingI.at(0).sentAtMs, timing.ackTimeoutMs)) {
-        if (m_pendingI[0].attempts > timing.retryLimit) {
-            exhausted = true;
-        } else {
-            ++m_pendingI[0].attempts;
-            m_pendingI[0].sentAtMs = nowMs;
-            QByteArray frame;
-            if (buildI(m_pendingI[0].ns, m_vr, m_pendingI[0].asdu, &frame) == SessionOk) {
-                queueFrame(frame);
-                touch(nowMs);
+    if (linkState() != LinkStateTimeout) {
+        // t1：U 帧激活或最早的未确认 I 帧超时，按规约关闭连接（双网切换方式下切到备用侧）。
+        const bool uExpired = m_uWait && deadlineReached(nowMs, m_uSentAtMs, timing.ackTimeoutMs);
+        const bool iExpired
+            = !m_pendingI.isEmpty()
+              && deadlineReached(nowMs, m_pendingI.at(0).sentAtMs, timing.ackTimeoutMs);
+        if (uExpired || iExpired) {
+            // 半截帧属于出故障的连接，不能拼到新连接的字节前面。
+            m_rx.clear();
+            failLink(nowMs, SessionRetryExceeded);
+            if (linkState() == LinkStateTimeout) {
+                tick.error = SessionRetryExceeded;
             }
         }
     }
-    if (exhausted) {
-        if (!failover(nowMs, &tick.yxWrites)) {
-            m_uWait = false;
-            m_uFrame.clear();
-            m_pendingI.clear();
-            m_heldAsdu.clear();
-            setLinkState(LinkStateTimeout);
-            setLastError(SessionRetryExceeded);
-            tick.error = SessionRetryExceeded;
-        }
-    }
-    if (linkState() == LinkStateUp && !m_uWait) {
+    const LinkState state = linkState();
+    if (state != LinkStateTimeout) {
+        // t2：收到的 I 帧最迟 t2 内用 S 帧确认，与是否在等 U 帧确认无关。
         if (m_t2Armed && deadlineReached(nowMs, m_t2StartMs, timing.ackDelayMs)) {
             queueS(nowMs);
-        } else if (m_activityKnown && deadlineReached(nowMs, m_lastActivityMs, timing.idleTimeoutMs)) {
+        }
+        flushHeld(nowMs);
+        // t3：长时间没收到任何帧就发 TESTFR，启动和停止状态都发。
+        const bool testable = state == LinkStateUp || state == LinkStateStopped
+                              || (m_controlled && state == LinkStateDown);
+        if (testable && !m_uWait && m_activityKnown
+            && deadlineReached(nowMs, m_lastActivityMs, timing.idleTimeoutMs)) {
             QByteArray frame;
             if (encodeTestFr(nowMs, &frame) == SessionOk) {
                 queueFrame(frame);
@@ -1118,6 +1046,10 @@ SessionTick Iec104Session::onTick(qint64 nowMs)
         }
     }
     drainOutgoing(&tick.sendFrames, &tick.netSides);
+    tick.yxWrites = m_pendingWrites;
+    m_pendingWrites.clear();
+    tick.closeSides = m_closeSides;
+    m_closeSides.clear();
     tick.linkState = linkState();
     return tick;
 }
@@ -1133,13 +1065,9 @@ SessionTick Iec104Session::notePathDown(int netSide, qint64 nowMs)
         return tick;
     }
     if (dualNet().mode() == DualRunSwitch && netSide == dualNet().active()) {
+        m_rx.clear();
         if (!failover(nowMs, &tick.yxWrites)) {
-            m_uWait = false;
-            m_uFrame.clear();
-            m_pendingI.clear();
-            m_heldAsdu.clear();
-            setLinkState(LinkStateTimeout);
-            setLastError(SessionRetryExceeded);
+            dropLink(SessionRetryExceeded);
             tick.error = SessionRetryExceeded;
         }
         drainOutgoing(&tick.sendFrames, &tick.netSides);
@@ -1149,13 +1077,13 @@ SessionTick Iec104Session::notePathDown(int netSide, qint64 nowMs)
     dualNetPath().markDown(netSide);
     tick.yxWrites = dualNetPath().takeWrites();
     if (!dualNet().hasUpSide()) {
-        m_uWait = false;
-        m_uFrame.clear();
-        m_pendingI.clear();
-        m_heldAsdu.clear();
-        setLinkState(LinkStateTimeout);
-        setLastError(SessionRetryExceeded);
+        dropLink(SessionRetryExceeded);
         tick.error = SessionRetryExceeded;
+        tick.linkState = linkState();
+        return tick;
+    }
+    if (dualNet().mode() == DualRunSwitch) {
+        // 断开的是备用侧：工作侧照常，不重发。
         tick.linkState = linkState();
         return tick;
     }

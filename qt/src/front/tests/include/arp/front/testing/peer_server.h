@@ -4,6 +4,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QDateTime>
 #include <QtCore/QObject>
+#include <QtCore/QVector>
 
 class QTcpServer;
 class QTcpSocket;
@@ -36,7 +37,8 @@ public:
     bool sendSinglePointTime(quint32 pointId, bool on, const QDateTime& time);
     // 收到的字节数与发出的帧数，用来判断数据从哪一侧走。
     qint64 bytesReceived() const;
-    // 静默时对端照常接收并处理报文，但不再发出任何应答，用于模拟超时。
+    // 静默时对端照常接收并处理报文，应答先压住不发（像装置卡住，TCP 里的数据并不丢），
+    // 用于模拟超时；恢复时按序补发压住的帧，序号与对端保持一致。
     void setSilent(bool silent);
     int framesSent() const;
 
@@ -59,6 +61,7 @@ private:
     QByteArray m_rx;
     qint64 m_bytesReceived;
     bool m_silent;
+    QVector<QByteArray> m_held;
     int m_framesSent;
 };
 

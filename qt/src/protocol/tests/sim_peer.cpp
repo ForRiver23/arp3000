@@ -123,6 +123,9 @@ SessionError Iec104SimPeer::reply(const QByteArray& bytes, int netSide, qint64 n
         SessionError error = SessionOk;
         if (event.kind == Iec104EventGi) {
             error = m_slave->answerGeneralInterrogation(event.qoi, simInterrogationPoints(), nowMs, &frames);
+        } else if (event.kind == Iec104EventCounterInterrogation) {
+            error = m_slave->answerCounterInterrogation(
+                event.command.infoByte, QVector<Iec104SlavePoint>(), nowMs, &frames);
         } else if (event.kind == Iec104EventCommand || event.kind == Iec104EventTimeSync) {
             error = m_slave->confirmCommand(event.command, true, nowMs, &frames);
         }

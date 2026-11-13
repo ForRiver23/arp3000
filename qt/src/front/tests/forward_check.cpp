@@ -15,6 +15,7 @@
 #include <QtCore/QDateTime>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
+#include <QtCore/QTimer>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpSocket>
 
@@ -42,6 +43,8 @@ const quint8 kQualifierStation = 20;
 const quint8 kScoSelectOn = 0x81;
 const quint8 kScoExecuteOn = 0x01;
 const int kWaitMs = 5000;
+// 测试主站驱动 t1/t2/t3 的间隔（毫秒）。
+const int kTickMs = 20;
 
 bool pumpUntil(const std::function<bool()> &done, int timeoutMs)
 {
@@ -62,12 +65,14 @@ bool fail(const char *step)
     return false;
 }
 
-// 主站侧：收到的 APDU 全部记下，供检查。
+// 主站侧：收到的 APDU 全部记下，供检查。像真实主站一样回 S 帧（收满 w 个立即回、t2 到期回），
+// 否则子站的 k 窗口满了只能排队，后面的应答都发不出来。
 class Master {
 public:
     Master(const arp::protocol::ProtocolName &name, const arp::protocol::CommPortLink &port)
         : m_session(name)
         , m_socket()
+        , m_tick()
         , m_apdus()
     {
         m_session.setCommPort(port);
@@ -79,7 +84,13 @@ public:
             while (m_session.takeApdu(&apdu)) {
                 m_apdus.append(apdu);
             }
+            writeAll(m_session.pullOutgoing());
         });
+        m_tick.setInterval(kTickMs);
+        QObject::connect(&m_tick, &QTimer::timeout, [this]() {
+            writeAll(m_session.onTick(QDateTime::currentMSecsSinceEpoch()).sendFrames);
+        });
+        m_tick.start();
     }
 
     QTcpSocket &socket()
@@ -103,8 +114,16 @@ public:
     }
 
 private:
+    void writeAll(const QVector<QByteArray> &frames)
+    {
+        for (int i = 0; i < frames.size(); ++i) {
+            m_socket.write(frames.at(i));
+        }
+    }
+
     arp::protocol::Iec104Session m_session;
     QTcpSocket m_socket;
+    QTimer m_tick;
     QVector<arp::protocol::Iec104Apdu> m_apdus;
 };
 
