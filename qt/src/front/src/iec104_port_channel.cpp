@@ -91,7 +91,14 @@ bool Iec104PortChannel::buildSession()
         m_iec104->setOneWayTimeoutMs(options.oneWayTimeoutSec * 1000);
     }
     if (dualRequested()) {
-        m_iec104->setDualNet(portConfig().binding);
+        // 双网并行（两侧同发同收）要求两条连接共用一套 I 帧序号，与 104 一条连接一套序号的规则冲突，
+        // 不支持：配成并行的也按主备切换运行，备用侧只做 TESTFR 监视。
+        protocol::DualNetBinding binding = portConfig().binding;
+        if (binding.doubleMainOrMainSlave != 0) {
+            logInfo(PortChannel::name() + QStringLiteral(" 双网并行方式不适用于本规约，按主备切换运行"));
+            binding.doubleMainOrMainSlave = 0;
+        }
+        m_iec104->setDualNet(binding);
     }
     m_iecDriver = new Iec104FrontDriver(m_iec104, transport(protocol::NetSideA),
                                         transport(protocol::NetSideB), this);

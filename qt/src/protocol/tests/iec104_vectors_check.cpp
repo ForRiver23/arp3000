@@ -661,6 +661,58 @@ void testOneWay()
     CHECK(receiver.linkState() == LinkStateUp);
 }
 
+// 双网切换方式：工作侧 A 正常收发，备用侧 B 只按 t3 收发 TESTFR；B 的确认不影响 A；
+// B 在 t1 内不确认就判故障，回写 B 侧通道遥信（BYXID 置 0）并要求上层断开重连 B。
+void testStandbySupervision()
+{
+    Iec104Session session(name104());
+    CommPortLink port = netPort();
+    port.net.PARANETADDRB = QString::fromLatin1("caller-supplied");
+    session.setCommPort(port);
+    session.setCommonAddress(1);
+    session.setTimeoutConfig(timing(300, 100000, 1000));
+    DualNetBinding binding;
+    binding.doubleNet = 1;
+    binding.bDoubleNet = 1;
+    binding.protocolsId = 2;
+    binding.aYxId = 11;
+    binding.bYxId = 12;
+    session.setDualNet(binding);
+    session.dualNet().takeWrites();
+    session.notePathUp(NetSideA, 0);
+    session.notePathUp(NetSideB, 0);
+    QByteArray frame;
+    CHECK(session.encodeStartDt(0, &frame) == SessionOk);
+    CHECK(session.feed(hex("68 04 0B 00 00 00"), 0, NetSideA) == SessionOk);
+    session.onTick(0);
+    // t3 到期：工作侧 A 与备用侧 B 各发一个 TESTFR 激活。
+    const SessionTick tested = session.onTick(1000);
+    int onB = 0;
+    for (int i = 0; i < tested.sendFrames.size(); ++i) {
+        if (tested.netSides.at(i) == NetSideB) {
+            CHECK_FRAME(tested.sendFrames.at(i), "68 04 43 00 00 00");
+            ++onB;
+        }
+    }
+    CHECK(onB == 1);
+    // B 的确认只结束 B 的监视，A 照常（A 自己的 TESTFR 也确认掉）。
+    CHECK(session.feed(hex("68 04 83 00 00 00"), 1100, NetSideB) == SessionOk);
+    CHECK(session.feed(hex("68 04 83 00 00 00"), 1100, NetSideA) == SessionOk);
+    CHECK(session.onTick(1500).closeSides.isEmpty());
+    // 下一轮 B 不确认：t1（300 ms）后判 B 故障。
+    session.onTick(2100);
+    session.feed(hex("68 04 83 00 00 00"), 2150, NetSideA);
+    const SessionTick dead = session.onTick(2400);
+    CHECK(dead.closeSides.size() == 1 && dead.closeSides.at(0) == NetSideB);
+    bool bDown = false;
+    for (int i = 0; i < dead.yxWrites.size(); ++i) {
+        bDown
+            = bDown || (dead.yxWrites.at(i).yxSignalId == 12 && dead.yxWrites.at(i).realValue == 0);
+    }
+    CHECK(bDown);
+    CHECK(session.linkState() == LinkStateUp && session.dualNet().active() == NetSideA);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -681,6 +733,7 @@ int main(int argc, char* argv[])
     testSlaveCommands();
     testSlaveSoe();
     testOneWay();
+    testStandbySupervision();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;
