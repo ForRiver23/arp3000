@@ -118,6 +118,10 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_machine()
     , m_bus()
     , m_sync()
+    , m_nodeInfo()
+    , m_lastPeerHeartbeatMs(-1)
+    , m_peerCard1(CardStatusOffline)
+    , m_peerCard2(CardStatusOffline)
     , m_syncRole(RoleUnknown)
     , m_lastStatusMs(-kStatusPeriodMs)
     , m_localInfo()
@@ -162,6 +166,10 @@ PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &argumen
             options.points = value.toInt();
         } else if (name == QLatin1String("--status-file")) {
             options.statusFile = value;
+        } else if (name == QLatin1String("--db-config")) {
+            options.dbConfig = value;
+        } else if (name == QLatin1String("--peer-name")) {
+            options.peerName = value;
         } else {
             continue;
         }
@@ -281,16 +289,41 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
         if (payload.startsWith(kHeartbeatTag)) {
             const QStringList parts = QString::fromLatin1(payload).split(QLatin1Char(' '));
             if (parts.size() >= 4) {
-                m_peerInfo.card1Status = NumberField::of(parts.at(2).toInt());
-                m_peerInfo.card2Status = NumberField::of(parts.at(3).toInt());
+                m_peerCard1 = parts.at(2).toInt();
+                m_peerCard2 = parts.at(3).toInt();
+                m_peerInfo.card1Status = NumberField::of(m_peerCard1);
+                m_peerInfo.card2Status = NumberField::of(m_peerCard2);
                 m_machine.setPeerNode(m_peerInfo);
             }
+            m_lastPeerHeartbeatMs = nowMs;
             m_machine.markHeartbeat(MachineSidePeer, nowMs);
             m_peerSeen = true;
         } else if (ImageSync::isSyncMessage(payload)) {
             m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
         }
     }
+}
+
+void StandbyPairNode::writeNodeInfo(qint64 nowMs)
+{
+    if (!m_started || !m_nodeInfo.enabled()) {
+        return;
+    }
+    NodeInfoState local;
+    local.mainSlaveStatus = m_machine.suggestedMainSlaveStatus(MachineSideLocal);
+    local.nodeStatus = kNodeStatusOnline;
+    local.card1Status = m_card1;
+    local.card2Status = m_card2;
+    // 对端：心跳超时就记离线，运行主备记未定，网卡按最后一次心跳报的。
+    const bool peerAlive
+        = m_lastPeerHeartbeatMs >= 0 && nowMs - m_lastPeerHeartbeatMs <= kHeartbeatTimeoutMs;
+    NodeInfoState peer;
+    peer.mainSlaveStatus
+        = peerAlive ? m_machine.suggestedMainSlaveStatus(MachineSidePeer) : kMainSlaveStatusUnknown;
+    peer.nodeStatus = peerAlive ? kNodeStatusOnline : kNodeStatusOffline;
+    peer.card1Status = peerAlive ? m_peerCard1 : CardStatusOffline;
+    peer.card2Status = peerAlive ? m_peerCard2 : CardStatusOffline;
+    m_nodeInfo.update(m_options.nodeName, local, m_options.peerName, peer, nowMs);
 }
 
 void StandbyPairNode::followRole()
@@ -338,6 +371,8 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     status[QStringLiteral("switches")] = m_machine.switchRecords().size();
     status[QStringLiteral("started")] = m_started;
     status[QStringLiteral("hostSlaveProp")] = m_options.hostSlaveProp;
+    status[QStringLiteral("nodeInfoWrites")] = m_nodeInfo.writes();
+    status[QStringLiteral("nodeInfoFailures")] = m_nodeInfo.failures();
     // 断面同步计数（64 位计数按字符串写，JSON 的数值是双精度）。
     const ImageSyncStats &sync = m_sync.stats();
     QJsonObject syncObject;
@@ -381,6 +416,12 @@ int StandbyPairNode::run()
         return 2;
     }
     setupMachine();
+    QString dbError;
+    if (!m_nodeInfo.open(m_options.dbConfig, &dbError)) {
+        // 库暂时不通不影响主备判定，写回在主循环里隔一秒重试。
+        std::fprintf(stderr, "arp_standby_node: database not available yet: %s\n",
+                     dbError.toUtf8().constData());
+    }
     std::vector<qint64> ids;
     for (int i = 1; i <= m_options.points; ++i) {
         ids.push_back(i);
@@ -415,6 +456,7 @@ int StandbyPairNode::run()
             m_machine.tick(now);
         }
         followRole();
+        writeNodeInfo(now);
         const QString name = QString::fromLatin1(kBusName);
         if (m_syncRole == RoleMaster) {
             m_sync.masterTick(now, &m_bus, name);

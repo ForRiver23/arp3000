@@ -7,6 +7,7 @@
 // 命令通过本节点的实时库命令队列进来，用于切断或恢复某一平面（自检用）。
 
 #include "image_sync.h"
+#include "node_info_writer.h"
 #include "standby_machine.h"
 
 #include "arp/netbus/net_bus.h"
@@ -47,6 +48,10 @@ struct PairNodeOptions {
     // 站点配置接入后改为按点表给 ID。
     int points = 0;
     QString statusFile;
+    // 数据库配置（ini）。给出时把判定结果写回 RTNODEINFO 的本机与对端两行（按 NODENAME）。
+    QString dbConfig;
+    // 对端节点名（RTNODEINFO.NODENAME），写回对端那一行用。
+    QString peerName;
     qint64 runForMs = 0;
 };
 
@@ -56,8 +61,8 @@ public:
     ~StandbyPairNode();
 
     // 自检的节点子进程共用的参数解析：--instance、--name、--master-name、--host-prop、--peer-prop、
-    // --port-local-a、--port-peer-a、--port-local-b、--port-peer-b、--points、--status-file，
-    // 每个都是「--名字 值」。不认识的参数跳过（自检自己的参数）。
+    // --port-local-a、--port-peer-a、--port-local-b、--port-peer-b、--points、--status-file、
+    // --db-config、--peer-name，每个都是「--名字 值」。不认识的参数跳过（自检自己的参数）。
     static PairNodeOptions optionsFromArguments(const QStringList &arguments);
 
     // 启动并循环运行，返回进程退出码。
@@ -72,12 +77,18 @@ private:
     void sendHeartbeat();
     void receiveMessages(qint64 nowMs);
     void followRole();
+    void writeNodeInfo(qint64 nowMs);
     void writeStatus(qint64 nowMs);
 
     PairNodeOptions m_options;
     StandbyMachine m_machine;
     netbus::NetBus m_bus;
     ImageSync m_sync;
+    NodeInfoWriter m_nodeInfo;
+    // 对端心跳最近一次到达的时刻与它报的网卡状态，写回对端那一行用。
+    qint64 m_lastPeerHeartbeatMs;
+    int m_peerCard1;
+    int m_peerCard2;
     // 断面同步当前按哪个角色工作（Role），与判定结果不同时切换。
     int m_syncRole;
     qint64 m_lastStatusMs;

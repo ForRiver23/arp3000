@@ -15,6 +15,8 @@
 
 #include "standby_pair_node.h"
 
+#include "arp/db/database.h"
+
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -43,7 +45,6 @@ using arp::rtdb::RtdbMng;
 using arp::standby::PairCommandConnectA;
 using arp::standby::PairCommandCutA;
 using arp::standby::PairCommandStop;
-using arp::standby::PairNodeOptions;
 using arp::standby::StandbyPairNode;
 
 const char kProgramName[] = "arp_standby_pair_check";
@@ -138,7 +139,7 @@ QString uniqueTag()
 // 启动一个节点子进程。端口对称：本端 A 的对端是对端 A，依此类推。
 void startNode(QProcess *node, const QString &program, const QString &instance,
                const QString &name, int hostProp, int peerProp, int base, bool isFirst,
-               const QString &statusPath)
+               const QString &statusPath, const QString &dbConfig)
 {
     // 节点 X 的本地端口是 base+0 (A) 与 base+1 (B)，对端是 base+2 与 base+3；节点 Y 反过来。
     const int localA = isFirst ? base : base + 2;
@@ -158,7 +159,10 @@ void startNode(QProcess *node, const QString &program, const QString &instance,
                              << QStringLiteral("--port-local-b") << QString::number(localB)
                              << QStringLiteral("--port-peer-b") << QString::number(peerB)
                              << QStringLiteral("--points") << QString::number(kPointCount)
-                             << QStringLiteral("--status-file") << statusPath);
+                             << QStringLiteral("--status-file") << statusPath
+                             << QStringLiteral("--peer-name")
+                             << (isFirst ? QStringLiteral("node_b") : QStringLiteral("node_a"))
+                             << QStringLiteral("--db-config") << dbConfig);
 }
 
 // 写一条命令到节点的实时库命令队列，节点会据此切断或恢复平面。
@@ -261,22 +265,68 @@ bool segmentReleased(const QString &instance)
     return status == arp::rtdb::kNoSegment;
 }
 
-int runNodeMode(const QCommandLineParser &parser)
+int runNodeMode()
 {
-    PairNodeOptions options;
-    options.instance = parser.value(QStringLiteral("instance"));
-    options.nodeName = parser.value(QStringLiteral("name"));
-    options.masterNodeName = parser.value(QStringLiteral("master-name"));
-    options.hostSlaveProp = parser.value(QStringLiteral("host-prop")).toInt();
-    options.peerHostSlaveProp = parser.value(QStringLiteral("peer-prop")).toInt();
-    options.localPortA = parser.value(QStringLiteral("port-local-a")).toInt();
-    options.peerPortA = parser.value(QStringLiteral("port-peer-a")).toInt();
-    options.localPortB = parser.value(QStringLiteral("port-local-b")).toInt();
-    options.peerPortB = parser.value(QStringLiteral("port-peer-b")).toInt();
-    options.points = parser.value(QStringLiteral("points")).toInt();
-    options.statusFile = parser.value(QStringLiteral("status-file"));
-    StandbyPairNode node(options);
+    StandbyPairNode node(StandbyPairNode::optionsFromArguments(QCoreApplication::arguments()));
     return node.run();
+}
+
+// 节点的库：本机临时 SQLite 文件，结构脚本加两行 RTNODEINFO（合成数据）。两个节点各用各的库。
+bool makeNodeDatabase(const QString &dir, const QString &tag, const QString &driver,
+                      const QString &schema, QString *iniPath)
+{
+    *iniPath = QDir(dir).filePath(tag + QStringLiteral(".ini"));
+    QFile file(*iniPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return false;
+    }
+    QByteArray text;
+    text += "driver=sqlite\n";
+    text += "library=" + driver.toUtf8() + "\n";
+    text += "host=\nport=0\n";
+    text += "database=" + QDir(dir).filePath(tag + QStringLiteral(".db")).toUtf8() + "\n";
+    text += "user=\n";
+    file.write(text);
+    file.close();
+    arp::db::Database db;
+    QString error;
+    int statements = 0;
+    if (!db.loadFromIni(*iniPath, &error) || !db.open(&error)
+        || !db.execScript(schema, &statements, &error)) {
+        std::fprintf(stderr, "%s: %s\n", kProgramName, error.toUtf8().constData());
+        return false;
+    }
+    const QString insert = QStringLiteral(
+        "INSERT INTO RTNODEINFO (NODEID, NODENAME, NODEALIAID, NODEALIANAME, SITEID, NODETYPE, "
+        "HOSTSLAVEPROP, SERVERLINKYD) VALUES (?, ?, 1, ?, 1, 1, ?, 1)");
+    QList<arp::DbParam> rowA;
+    rowA << arp::DbParam::integerParam(1) << arp::DbParam::text(QStringLiteral("node_a"))
+         << arp::DbParam::text(QStringLiteral("node_a")) << arp::DbParam::integerParam(1);
+    QList<arp::DbParam> rowB;
+    rowB << arp::DbParam::integerParam(2) << arp::DbParam::text(QStringLiteral("node_b"))
+         << arp::DbParam::text(QStringLiteral("node_b")) << arp::DbParam::integerParam(2);
+    return db.execParams(insert, rowA, &error) && db.execParams(insert, rowB, &error);
+}
+
+// 读一个库里两行 RTNODEINFO 的 MAINSLAVESTATUS 与 NODESTATUS，拼成「a主备/a在线 b主备/b在线」。
+QString nodeRows(const QString &iniPath)
+{
+    arp::db::Database db;
+    QString error;
+    if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
+        return QString();
+    }
+    QList<arp::DbRow> rows;
+    if (!db.queryRows(QStringLiteral("SELECT NODENAME, MAINSLAVESTATUS, NODESTATUS FROM RTNODEINFO "
+                                     "ORDER BY NODENAME"),
+                      QList<arp::DbParam>(), &rows, &error)) {
+        return QString();
+    }
+    QStringList parts;
+    for (int i = 0; i < rows.size(); ++i) {
+        parts << QStringLiteral("%1/%2").arg(rows.at(i).at(1).text(), rows.at(i).at(2).text());
+    }
+    return parts.join(QLatin1Char(' '));
 }
 
 }  // namespace
@@ -292,13 +342,20 @@ int main(int argc, char *argv[])
         "main", "主备节点经 netbus 真实传输选主、故障切换、恢复与断面同步的自检。"));
     parser.addHelpOption();
     parser.addVersionOption();
+    parser.addOption(QCommandLineOption(QStringLiteral("driver"),
+                                        QStringLiteral("arp_db_sqlite 驱动路径；与 --schema 一起给出时核对 RTNODEINFO 写回"),
+                                        QStringLiteral("path")));
+    parser.addOption(QCommandLineOption(QStringLiteral("schema"),
+                                        QStringLiteral("SQLite 结构脚本 01_schema.sql"),
+                                        QStringLiteral("path")));
     // 以下选项只供自检的节点子进程使用，不列入帮助。
     const QStringList hidden = {QStringLiteral("node"), QStringLiteral("instance"),
                                 QStringLiteral("name"), QStringLiteral("master-name"),
                                 QStringLiteral("host-prop"), QStringLiteral("peer-prop"),
                                 QStringLiteral("port-local-a"), QStringLiteral("port-peer-a"),
                                 QStringLiteral("port-local-b"), QStringLiteral("port-peer-b"),
-                                QStringLiteral("points"), QStringLiteral("status-file")};
+                                QStringLiteral("points"), QStringLiteral("status-file"),
+                                QStringLiteral("db-config"), QStringLiteral("peer-name")};
     for (const QString &name : hidden) {
         QCommandLineOption option(name, QStringLiteral("内部使用"), QStringLiteral("value"));
         if (name == QLatin1String("node")) {
@@ -321,7 +378,7 @@ int main(int argc, char *argv[])
         parser.showVersion();
     }
     if (parser.isSet(QStringLiteral("node"))) {
-        return runNodeMode(parser);
+        return runNodeMode();
     }
 
     QElapsedTimer budget;
@@ -339,21 +396,46 @@ int main(int argc, char *argv[])
     const QString statusB = QDir(tempDir.path()).filePath(QStringLiteral("node_b.json"));
     const QString program = QCoreApplication::applicationFilePath();
 
+    // 给了驱动与结构脚本时，两个节点各用一个 SQLite 库，核对判定结果写回 RTNODEINFO。
+    QString iniA;
+    QString iniB;
+    const QString driver = parser.value(QStringLiteral("driver"));
+    const QString schema = parser.value(QStringLiteral("schema"));
+    const bool withDb = !driver.isEmpty() && !schema.isEmpty();
+    if (withDb) {
+        expectTrue(makeNodeDatabase(tempDir.path(), QStringLiteral("node_a"), driver, schema, &iniA)
+                       && makeNodeDatabase(tempDir.path(), QStringLiteral("node_b"), driver,
+                                           schema, &iniB),
+                   "node databases created");
+    }
+
     QProcess nodeA;
     QProcess nodeB;
-    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA);
-    startNode(&nodeB, program, instanceB, QStringLiteral("node_b"), 2, 1, base, false, statusB);
+    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA, iniA);
+    startNode(&nodeB, program, instanceB, QStringLiteral("node_b"), 2, 1, base, false, statusB, iniB);
 
     // 1. 正常选主：偏好为主的节点是主机，另一个是备机。
     expectTrue(waitUntil([&]() {
         return readStatus(statusA).role == 1 && readStatus(statusB).role == 2;
     }, kWaitMs), "normal: node_a becomes master and node_b standby");
+    // RTNODEINFO 写回：MAINSLAVESTATUS 主 1、备 2，NODESTATUS 在线 1（arp/standby/column_values.h）。
+    if (withDb) {
+        expectTrue(waitUntil([&]() {
+            return nodeRows(iniA) == QLatin1String("1/1 2/1") && nodeRows(iniB) == QLatin1String("1/1 2/1");
+        }, kWaitMs), "normal: both databases record node_a master and node_b standby");
+    }
 
     // 2. 杀主机，备机在心跳超时后升主。
     nodeA.kill();
     nodeA.waitForFinished(5000);
     expectTrue(waitUntil([&]() { return readStatus(statusB).role == 1; }, kWaitMs),
                "failover: standby becomes master after the master is killed");
+    if (withDb) {
+        expectTrue(waitUntil([&]() { return nodeRows(iniB) == QLatin1String("0/0 1/1"); }, kWaitMs),
+                   "failover: node_b's database records node_b master and node_a offline");
+        std::printf("%s: RTNODEINFO after failover %s\n", kProgramName,
+                    nodeRows(iniB).toUtf8().constData());
+    }
 
     // 3. 恢复原主机：回到备，且任何时刻两边都不同时为主。
     // 主机偏好的节点恢复后，按现有判定规则重新成为主，另一个回到备。
@@ -362,7 +444,7 @@ int main(int argc, char *argv[])
     overlapClock.start();
     qint64 overlapStart = -1;
     qint64 worstOverlap = 0;
-    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA);
+    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA, iniA);
     const bool recovered = waitUntil([&]() {
         const NodeStatus a = readStatus(statusA);
         const NodeStatus b = readStatus(statusB);
@@ -381,6 +463,11 @@ int main(int argc, char *argv[])
                "recovery: both-master overlap stays within one heartbeat window");
     std::printf("%s: recovery overlap %lld ms (bound %d ms)\n", kProgramName,
                 static_cast<long long>(worstOverlap), kMaxOverlapMs);
+    if (withDb) {
+        expectTrue(waitUntil([&]() {
+            return nodeRows(iniA) == QLatin1String("1/1 2/1") && nodeRows(iniB) == QLatin1String("1/1 2/1");
+        }, kWaitMs), "recovery: both databases record node_a master and node_b standby again");
+    }
 
     // 当前主机与备机：恢复之后主机是 node_a。
     const bool aIsMaster = readStatus(statusA).role == 1;

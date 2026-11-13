@@ -68,11 +68,13 @@ endif()
 add_library(arp_standby_pair STATIC
     src/image_sync.cpp
     src/image_sync.h
+    src/node_info_writer.cpp
+    src/node_info_writer.h
     src/standby_pair_node.cpp
     src/standby_pair_node.h
 )
 target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_standby_pair PUBLIC arp_standby arp_netbus arp_rtdb Qt5::Core Qt5::Network)
+target_link_libraries(arp_standby_pair PUBLIC arp_standby arp_netbus arp_rtdb arp_db Qt5::Core Qt5::Network)
 set_target_properties(arp_standby_pair PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
@@ -87,7 +89,10 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
-    add_test(NAME standby_pair COMMAND arp_standby_pair_check)
+    add_dependencies(arp_standby_pair_check arp_db_sqlite)
+    add_test(NAME standby_pair COMMAND arp_standby_pair_check
+        --driver $<TARGET_FILE:arp_db_sqlite>
+        --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
 
     # 双机实时断面同步：增量 + 分片校核。ctest 跑短模式（5000 点、6 秒）；
     # 完整规模用 --points 100000（10 万点、每秒 10 万条变化）手动跑。

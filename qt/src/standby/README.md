@@ -82,8 +82,14 @@
 
 ## 切换结果写回已有列
 
-判定结果保存在 `StandbyMachine` 内存里，与 RTNODEINFO 的 `HOSTSLAVEPROP`、`MAINSLAVESTATUS` 对应。
-写回数据库列需要数据库连接，本批没有接入。读取时以本只读状态文件为准，待 L3 的数据库适配层接入后补写。
+- 节点给了 `--db-config <ini>` 时，经 arp_db（参数绑定）把判定结果写回 RTNODEINFO，按 NODENAME 找行：
+  本机一行写 MAINSLAVESTATUS（判定的运行主备）、NODESTATUS（在线）、CARD1STATUS、CARD2STATUS；
+  对端一行（`--peer-name`）写本机对它的判断，心跳超时记 NODESTATUS 离线、MAINSLAVESTATUS 未定。
+  两台机器各用各的库时每个库都有完整的两行；共用一个库时两边稳定后写的值相同。
+- 值没变不写；写失败隔一秒重连再写，不阻塞判定。状态文件多两个计数 `nodeInfoWrites`、`nodeInfoFailures`。
+- 取值只在 `include/arp/standby/column_values.h` 定义（MAINSLAVESTATUS 1 主、2 备、0 未定；NODESTATUS 1 在线、0 离线），
+  dbsync、dbmodify 也从这里取。NS3000 原取值未知，**待现场确认**，确认后只改这一处。
+- 启动器和人机仍读只读状态文件。
 
 ## 已知限制
 
