@@ -207,3 +207,8 @@ set(CPACK_PACKAGE_FILE_NAME "arp3000-${PROJECT_VERSION}-${ARP_PLATFORM_TAG}")
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 set(CPACK_STRIP_FILES OFF)
 include(CPack)
+
+# 第三方源码（Lua 等），供 arp_calc 使用。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CMakeLists.txt)
+    add_subdirectory(third_party)
+endif()
