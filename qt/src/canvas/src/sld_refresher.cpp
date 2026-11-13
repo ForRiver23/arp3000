@@ -368,8 +368,8 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         reading.overTop = present && binding.limits.hasTop && point.value > binding.limits.top;
         reading.overBottom = present && binding.limits.hasBottom
             && point.value < binding.limits.bottom;
-        /* ALARMFLASHFLAG 不在断面结构里，待接入后再传入；现在越限不闪。 */
-        reading.flashFlag = false;
+        /* 越限闪不闪看 RTANALOG.ALARMFLASHFLAG（运行目录装入）。 */
+        reading.flashFlag = binding.limits.flash;
         reading.textFormat = binding.textFormat;
         const TelemetryDisplay display = decideTelemetry(reading);
         state.credibility = reading.credibility;

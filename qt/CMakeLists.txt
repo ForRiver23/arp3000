@@ -217,3 +217,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/calc/CMakeLists.txt)
     add_subdirectory(src/calc)
 endif()
+
+# 告警声音进程 arp_soundplay（L6 界面分道）：arp_client 经本地套接字发命令，声卡在运行时接。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/soundplay/CMakeLists.txt)
+    add_subdirectory(src/soundplay)
+endif()
