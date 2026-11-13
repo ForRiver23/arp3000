@@ -21,6 +21,7 @@
 | `arp_report_store_check` | 自检 | ctest `report_store` |
 | `arp_report_run_check` | 自检 | ctest `report_run` |
 | `arp_report_export_check` | 自检 | ctest `report_export` |
+| `arp_report_print_check` | 自检 | ctest `report_print` |
 | `arp_report_page_check` | 自检 | ctest `report_page`（`--check`）；不给 `--check` 时用合成库打开报表页窗口供手工查看 |
 
 ## 对应的表
@@ -92,8 +93,41 @@
 - CSV：UTF-8 带 BOM（中文 Windows 的 Excel 靠它认出 UTF-8），行尾 CRLF，含逗号、引号、换行的字段按 RFC 4180 加引号。
 - HTML：整页，标题是「报表名 周期」，文字全部转义。
 - PDF：同一份 HTML 经 `QTextDocument` 画到 `QPdfWriter`（Qt Gui），A4 纵向。
-- 打印：Qt 的打印模块不在允许的模块里，打印用导出的 PDF。`REPORTINFOU` 的 `ISAUTOPRINT`、`PRINTTIME`、`PRINTCOPIES`（定时自动打印）没有实现，只原样保留。
+- 打印：见下一节。
 - 存档：`ReportArchive` 把运行结果写进 `WEBREPORT`，可按报表列出、按编号读回。
+
+## 打印
+
+`ReportPrinter`（Qt PrintSupport）：内容与导出 HTML 相同，按打印机的可打印区域分页（字号按打印机分辨率换算）。
+
+- 报表页的「打印」菜单：打印预览、打印（选打印机）、页面设置、份数与自动打印。
+- 份数取 `REPORTINFOU.PRINTCOPIES`（空或小于 1 按 1 份）。打印机自己支持多份时交给打印机；不支持时（如输出到 PDF）逐份重复。Qt 5.15 的 `QTextDocument::print` 在 PDF 上不重复份数，所以分页与重复由本模块自己画（`src/paged_render.cpp`，导出 PDF 也用它）。
+- 页面设置（纸张、方向、边距）是本机的版面习惯，按报表编号存在 `QSettings`（`report/print/<编号>/…`），不进配置库：库里没有对应的列（`REPORTFILEINFOU` 的格式未知）。
+
+### 定时自动打印
+
+`ReportAutoPrinter` 按 `REPORTINFOU.ISAUTOPRINT`（1 为打开）和 `PRINTTIME` 定时打印：
+
+- **时刻**：`PRINTTIME` 是 `FLOAT`，按 OLE 日期解读（自 1899-12-30 起的天数，小数部分是一天里的时刻），只用小数部分；在界面上改时刻时保留整数部分。这是按列的类型和原系统的习惯推断的，待现场确认。
+- **打哪一期**：上一个完整周期。日报每天到时刻打前一天，月报每月 1 日到时刻打上个月，年报 1 月 1 日到时刻打上一年。程序晚于时刻启动时补打这一期（只补最近一期）。
+- **做法**：运行上一期（「现在」取检查时刻），按本机页面设置和份数打印，打完再把运行结果存进报表存档（`WEBREPORT`）。
+- **不重打**：同一进程里打过的不再打；重启后看报表存档，本期已有打印时刻之后的存档就算打过。打印失败不算打过，下次检查（缺省每分钟）再试。
+
+**由哪个进程触发：`arp_client`。** 理由：
+
+1. 打印机接在值班工作站上，打印要走工作站的桌面会话和打印队列（Windows 的后台打印、用户的打印机设置）；`arp_client` 在这些机器上常驻（底部任务栏就是它的主窗口）。
+2. 后台进程（`arp_scada`、`arp_hisstore`、`arp_front`、`arp_launcher`）可能跑在没有打印机、没有桌面会话的服务器上，常以服务方式运行，没法弹打印机或访问用户的打印队列；它们也不应链接界面和打印模块。
+3. 多台工作站同时开着 `arp_client` 时，只让一台承担自动打印，避免重复打印：本机设置 `report/autoPrint`（`ReportAutoPrinter::isEnabledOnThisMachine`），缺省关闭，在接打印机的那台值班机上打开。两台都打开时可能在同一分钟各打一份。
+
+`arp_client` 接入（归界面分道，本模块只提供类）：
+
+```cpp
+if (arp::report::ReportAutoPrinter::isEnabledOnThisMachine()) {
+    m_autoPrinter = new arp::report::ReportAutoPrinter(database, this);  // 配置库连接，客户端持有
+    connect(m_autoPrinter, &ReportAutoPrinter::reportFailed, ...);         // 写进告警或状态栏
+    m_autoPrinter->start();                                               // 每分钟检查一次
+}
+```
 
 ## 公式
 
@@ -129,4 +163,5 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 | `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
 | `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩 |
 | `arp_report_export_check` | `report_export` | CSV（BOM、CRLF、加引号）、HTML（转义、标题、缺数）、PDF 文件头、写不了的路径报错；临时 SQLite 库上存档进 `WEBREPORT`、列出、读回 |
+| `arp_report_print_check` | `report_print` | 不用真实打印机，打到 PDF：打印设置的存取与 OLE 日期换算、本机页面设置、两份的页数是一份的两倍、报表页的打印接口；定时自动打印——不到时间不打、到时间打上一期（日报、月报补打）、同一进程与重启后都不重打、第二天再打、没打开的不打、本机开关 |
 | `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |

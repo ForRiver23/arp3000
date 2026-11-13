@@ -11,7 +11,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTORCC OFF)
 
-find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
+find_package(Qt5 REQUIRED COMPONENTS Core Widgets PrintSupport)
 
 function(arp_report_use_cxx11 target_name)
     set_target_properties(${target_name} PROPERTIES
@@ -23,7 +23,10 @@ endfunction()
 
 # 报表编辑与运行库。外观用 arp_ui 的共享调色板，零 QSS。
 add_library(arp_report STATIC
+    src/paged_render.cpp
+    src/paged_render.h
     src/report_archive.cpp
+    src/report_auto_printer.cpp
     src/report_cell.cpp
     src/db_values.cpp
     src/db_values.h
@@ -36,6 +39,7 @@ add_library(arp_report STATIC
     src/prefetch_backend.h
     src/report_history_reader.cpp
     src/report_period.cpp
+    src/report_printer.cpp
     src/report_page.cpp
     src/report_public.cpp
     src/report_repository.cpp
@@ -44,6 +48,7 @@ add_library(arp_report STATIC
     src/signal_picker_dialog.cpp
     src/signal_picker_dialog.h
     include/arp/report/report_archive.h
+    include/arp/report/report_auto_printer.h
     include/arp/report/report_cell.h
     include/arp/report/report_constants.h
     include/arp/report/report_document.h
@@ -53,6 +58,7 @@ add_library(arp_report STATIC
     include/arp/report/report_grid_model.h
     include/arp/report/report_history_reader.h
     include/arp/report/report_period.h
+    include/arp/report/report_printer.h
     include/arp/report/report_page.h
     include/arp/report/report_public.h
     include/arp/report/report_repository.h
@@ -63,7 +69,8 @@ target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 # report_schema.h 用 operate/hmi 的 report_types.h，所以 arp_operate_hmi 是公开依赖。
 # 读历史用 hisstore 的查询层与关系库后端（只读），report_history_reader.h 用到它的聚合结构。
 # 公式由 arp_calc（Lua 沙箱）执行，report_formula_engine.h 用到它的 Value。
-target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_core arp_calc Qt5::Core Qt5::Widgets)
+target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_core arp_calc
+    Qt5::Core Qt5::Widgets Qt5::PrintSupport)
 arp_report_use_cxx11(arp_report)
 
 # 演示程序只在 ARP_BUILD_DEMOS 下编。
@@ -124,5 +131,19 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         set_tests_properties(report_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
     else()
         set_tests_properties(report_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+
+    # 打印与定时自动打印自检：打印都输出到 PDF，不用真实打印机。
+    add_executable(arp_report_print_check tests/print_check.cpp)
+    target_link_libraries(arp_report_print_check PRIVATE arp_report arp_hisstore_core arp_core arp_db
+        Qt5::Widgets Qt5::PrintSupport)
+    arp_report_use_cxx11(arp_report_print_check)
+    add_dependencies(arp_report_print_check arp_db_sqlite)
+    add_test(NAME report_print
+        COMMAND arp_report_print_check $<TARGET_FILE:arp_db_sqlite> ${ARP_REPORT_SQLITE_SCHEMA})
+    if(WIN32)
+        set_tests_properties(report_print PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    else()
+        set_tests_properties(report_print PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endif()

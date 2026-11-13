@@ -60,6 +60,9 @@ public:
 
     bool deleteReport(qint64 reportId, QString *error) const;
 
+    /* 打开了自动打印（ISAUTOPRINT = 1）的报表编号。 */
+    bool autoPrintReportIds(QList<qint64> *out, QString *error) const;
+
     /* 保存前的校验：名称为空、COMMENT1 超过 50 个字符等。返回空表示可以保存。 */
     static QStringList validate(const ReportDocument &document);
 

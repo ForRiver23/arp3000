@@ -5,6 +5,7 @@
 #include "arp/report/report_exporter.h"
 #include "arp/report/report_history_reader.h"
 #include "arp/report/report_period.h"
+#include "arp/report/report_printer.h"
 #include "arp/report/report_run_engine.h"
 #include "arp/report/report_signal_mapper.h"
 #include "arp/ui/icons.h"
@@ -15,9 +16,12 @@
 #include "signal_picker_dialog.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QDateEdit>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -27,6 +31,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPageSetupDialog>
+#include <QPrintDialog>
+#include <QPrintPreviewDialog>
+#include <QPrinter>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSizePolicy>
@@ -34,6 +42,7 @@
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QTableView>
+#include <QTimeEdit>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -115,6 +124,7 @@ QToolButton *toolButton(const QString &text, ui::IconKind icon, QWidget *parent)
 ReportPage::ReportPage(QWidget *parent)
     : QWidget(parent)
     , m_db(nullptr)
+    , m_settings(nullptr)
     , m_modified(false)
     , m_hasRun(false)
     , m_editMode(true)
@@ -203,6 +213,15 @@ void ReportPage::buildToolbar()
     exportMenu->addSeparator();
     exportMenu->addAction(tr("存档到配置库"), this, SLOT(onArchiveClicked()));
     exportButton->setMenu(exportMenu);
+    QToolButton *printButton = toolButton(tr("打印"), ui::IconKind::Print, toolbar);
+    printButton->setPopupMode(QToolButton::InstantPopup);
+    QMenu *printMenu = new QMenu(printButton);
+    printMenu->addAction(tr("打印预览…"), this, SLOT(onPrintPreview()));
+    printMenu->addAction(tr("打印…"), this, SLOT(onPrintClicked()));
+    printMenu->addAction(tr("页面设置…"), this, SLOT(onPageSetup()));
+    printMenu->addSeparator();
+    printMenu->addAction(tr("份数与自动打印…"), this, SLOT(onPrintSettings()));
+    printButton->setMenu(printMenu);
     m_designButtons = new QWidget(toolbar);
     QHBoxLayout *designButtons = new QHBoxLayout(m_designButtons);
     designButtons->setContentsMargins(0, 0, 0, 0);
@@ -216,6 +235,7 @@ void ReportPage::buildToolbar()
     bar->addWidget(m_runButton);
     bar->addWidget(m_designButtons);
     bar->addWidget(exportButton);
+    bar->addWidget(printButton);
     static_cast<QVBoxLayout *>(layout())->addWidget(toolbar);
 
     connect(m_nameEdit, SIGNAL(editingFinished()), this, SLOT(onNameEdited()));
@@ -532,6 +552,21 @@ bool ReportPage::runReport(const QDate &date, QString *error)
     setRunMode();
     emit runCompleted(ok);
     return ok;
+}
+
+void ReportPage::setSettings(QSettings *settings)
+{
+    m_settings = settings;
+}
+
+void ReportPage::preparePrinter(QPrinter *printer)
+{
+    ReportPrinter::prepare(printer, m_document, exportTitle(), m_settings);
+}
+
+bool ReportPage::printTo(QPrinter *printer, QString *error)
+{
+    return ReportPrinter::print(m_document, !m_editMode, exportTitle(), printer, error);
 }
 
 bool ReportPage::archiveRun(qint64 *archiveId, QString *error)
@@ -996,6 +1031,84 @@ void ReportPage::onArchiveClicked()
         return;
     }
     showNotice(this, QMessageBox::Information, tr("存档"), tr("运行结果已存档，存档编号 %1。").arg(archiveId));
+}
+
+void ReportPage::onPrintPreview()
+{
+    QPrinter printer(QPrinter::HighResolution);
+    preparePrinter(&printer);
+    QPrintPreviewDialog dialog(&printer, this);
+    dialog.setWindowTitle(tr("打印预览"));
+    connect(&dialog, &QPrintPreviewDialog::paintRequested, [this](QPrinter *target) {
+        QString error;
+        printTo(target, &error);
+    });
+    dialog.exec();
+}
+
+void ReportPage::onPrintClicked()
+{
+    QPrinter printer(QPrinter::HighResolution);
+    preparePrinter(&printer);
+    QPrintDialog dialog(&printer, this);
+    dialog.setWindowTitle(tr("打印"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    QString error;
+    if (!printTo(&printer, &error)) {
+        showNotice(this, QMessageBox::Warning, tr("打印"), error);
+    }
+}
+
+void ReportPage::onPageSetup()
+{
+    QPrinter printer(QPrinter::HighResolution);
+    preparePrinter(&printer);
+    QPageSetupDialog dialog(&printer, this);
+    dialog.setWindowTitle(tr("页面设置"));
+    if (dialog.exec() == QDialog::Accepted) {
+        ReportPrinter::savePageLayout(m_document.meta().REPORTID, printer.pageLayout(), m_settings);
+    }
+}
+
+void ReportPage::onPrintSettings()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("份数与自动打印"));
+    QFormLayout *form = new QFormLayout(&dialog);
+    QSpinBox *copies = new QSpinBox(&dialog);
+    copies->setRange(1, 99);
+    copies->setValue(m_document.printCopies());
+    QCheckBox *automatic = new QCheckBox(tr("到时间自动打印上一期"), &dialog);
+    automatic->setChecked(m_document.autoPrint());
+    QTimeEdit *time = new QTimeEdit(m_document.printTime(), &dialog);
+    time->setDisplayFormat(QStringLiteral("HH:mm"));
+    QLabel *hint = new QLabel(tr("日报每天、月报每月 1 日、年报每年 1 月 1 日到这个时间打印上一期，"
+                                 "由打开了自动打印的值班工作站负责。"),
+                              &dialog);
+    hint->setWordWrap(true);
+    ui::TextRoles::apply(hint, ui::TextRole::Hint);
+    form->addRow(tr("份数"), copies);
+    form->addRow(QString(), automatic);
+    form->addRow(tr("打印时间"), time);
+    form->addRow(hint);
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("确定"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(tr("取消"));
+    form->addRow(buttons);
+    connect(buttons, SIGNAL(accepted()), &dialog, SLOT(accept()));
+    connect(buttons, SIGNAL(rejected()), &dialog, SLOT(reject()));
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    if (copies->value() != m_document.printCopies() || automatic->isChecked() != m_document.autoPrint()
+        || time->time() != m_document.printTime()) {
+        m_document.setPrintCopies(copies->value());
+        m_document.setAutoPrint(automatic->isChecked());
+        m_document.setPrintTime(time->time());
+        setModified(true);
+    }
 }
 
 ReportPage *createReportPage(QWidget *parent, arp::db::Database *db)

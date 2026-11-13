@@ -26,9 +26,12 @@ class ReportArchive {
 public:
     explicit ReportArchive(arp::db::Database *db);
 
-    /* 存一次运行结果：WEBFILE 是 ReportExporter::toHtml 的运行结果。编号取 WEBREPORT.ID 最大值加一。 */
+    /*
+     * 存一次运行结果：WEBFILE 是 ReportExporter::toHtml 的运行结果。编号取 WEBREPORT.ID 最大值加一。
+     * operTime 是存档时间（DATE_OPER），无效时取当前时间。
+     */
     bool archiveRun(const ReportDocument &document, const ReportPeriod &period, qint64 *archiveId,
-                    QString *error);
+                    QString *error, const QDateTime &operTime = QDateTime());
 
     /* 某张报表的存档，按存档时间倒序，不带 WEBFILE。 */
     bool listArchives(qint64 reportId, QList<WEBREPORT> *out, QString *error);
