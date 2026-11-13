@@ -13,7 +13,8 @@ namespace protocol {
 enum Iec104PointKind {
     Iec104PointSingle = 0,
     Iec104PointNormalized = 1,
-    Iec104PointShortFloat = 2
+    Iec104PointShortFloat = 2,
+    Iec104PointIntegrated = 3
 };
 
 struct Iec104SlavePoint {
@@ -22,6 +23,7 @@ struct Iec104SlavePoint {
     bool on;           // 单点：合为 true
     qint16 normalized; // 归一化值
     float shortFloat;  // 短浮点值
+    qint32 counter;    // 累计量
     bool invalid;      // 品质无效
 
     Iec104SlavePoint();
@@ -31,10 +33,14 @@ struct Iec104SlavePoint {
 struct Iec104SlaveCommand {
     int typeId;              // C_SC_NA_1、C_DC_NA_1 或 C_CS_NA_1
     quint32 pointId;
-    quint8 infoByte;         // SCO 或 DCO 的字节
+    quint8 infoByte;         // SCO、DCO、RCO、QOS 或 QCC
     QDateTime absoluteTime;  // 对时命令的时间
     bool select;             // S/E 位为 1 表示选择
     bool on;                 // 合（单点 SCS 为 1，双点 DCS 为 2）
+    qint16 integerValue;     // 归一化或标度化遥设
+    bool hasInteger;
+    float realValue;         // 短浮点遥设
+    bool hasReal;
 
     Iec104SlaveCommand();
 };

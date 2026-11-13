@@ -29,6 +29,14 @@ inline void appendU16le(QByteArray* out, quint16 value)
     appendByte(out, static_cast<quint8>((value >> 8) & 0xFF));
 }
 
+inline void appendU32le(QByteArray* out, quint32 value)
+{
+    appendByte(out, static_cast<quint8>(value & 0xFF));
+    appendByte(out, static_cast<quint8>((value >> 8) & 0xFF));
+    appendByte(out, static_cast<quint8>((value >> 16) & 0xFF));
+    appendByte(out, static_cast<quint8>((value >> 24) & 0xFF));
+}
+
 inline quint16 readU16be(const quint8* data)
 {
     return static_cast<quint16>((static_cast<quint16>(data[0]) << 8) | data[1]);

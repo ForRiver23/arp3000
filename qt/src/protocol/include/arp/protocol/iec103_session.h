@@ -17,20 +17,33 @@ enum Iec103FrameKind {
 enum Iec103Type {
     Iec103TimeTagged = 1,             // 遥信，FUN/INF = RTDIGITAL.FUN / INF
     Iec103TimeTaggedRelative = 2,     // 保护事件，FUN/INF = RTDIGITAL.FUN / INF
+    Iec103MeasurandI = 3,             // 被测值 I，FUN/INF = RTANALOG.FUN / INF
+    Iec103MeasurandRelative = 4,      // 带相对时间的被测值
     Iec103TimeSync = 6,               // 对时
     Iec103GeneralInterrogation = 7,   // 总召唤
     Iec103InterrogationEnd = 8,
-    Iec103Measurand = 9,              // 遥测，FUN/INF = RTANALOG.FUN / INF
+    Iec103Measurand = 9,              // 被测值 II，FUN/INF = RTANALOG.FUN / INF
     Iec103GeneralCommand = 20         // 一般命令，FUN/INF = RTCONTROL 的 CLOSE/TRIP/STOP
 };
 
 // 主站功能码。非平衡链路，控制域 bit7 保持 0。
 enum Iec103PrimaryFc {
     Iec103FcReset = 0,
+    Iec103FcResetUser = 1,
     Iec103FcUserData = 3,
+    Iec103FcUserDataNoReply = 4,
     Iec103FcRequestLinkStatus = 9,
     Iec103FcClass1 = 10,  // 分类数据：一级用户数据
     Iec103FcClass2 = 11   // 分类数据：二级用户数据
+};
+
+// 子站功能码。控制域 bit7 为 0。
+enum Iec103SecondaryFc {
+    Iec103SecAck = 0,
+    Iec103SecNack = 1,
+    Iec103SecUserData = 8,
+    Iec103SecNoData = 9,
+    Iec103SecLinkStatus = 11
 };
 
 struct Iec103Frame {
@@ -97,6 +110,9 @@ public:
     SessionError encodeProtectionEvent(int fun, int inf, quint8 dpi, quint16 relativeTime, quint16 faultNumber,
                                        const QDateTime& time, quint8 sin, quint8 cot, QByteArray* out);
     SessionError encodeAnalog(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out);
+    SessionError encodeMeasurandI(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out);
+    SessionError encodeMeasurandRelative(int fun, int inf, int measurand, quint16 relativeTime, quint16 faultNumber,
+                                        const QDateTime& time, quint8 cot, QByteArray* out);
     SessionError encodeInterrogationEnd(quint8 scn, quint8 cot, QByteArray* out);
 
     SessionError feed(const QByteArray& bytes, int netSide = NetSideNone);

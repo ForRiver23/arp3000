@@ -267,6 +267,32 @@ static void test103()
     CHECK(!analogFrame.measurandOverflow);
     CHECK(!analogFrame.measurandError);
 
+    QByteArray measurandI;
+    CHECK(peer.encodeMeasurandI(160, 9, 50, false, 2, &measurandI) == SessionOk);
+    CHECK(link.feed(measurandI) == SessionOk);
+    Iec103Frame measurandIFrame;
+    CHECK(link.takeFrame(&measurandIFrame));
+    CHECK(measurandIFrame.typeId == Iec103MeasurandI);
+    CHECK(measurandIFrame.role == RoleAnalog);
+    CHECK(measurandIFrame.fun == 160);
+    CHECK(measurandIFrame.inf == 9);
+    CHECK(measurandIFrame.measurand == 50);
+
+    QByteArray measurandRel;
+    CHECK(peer.encodeMeasurandRelative(160, 10, 80, 12, 3, sampleTime(), 2, &measurandRel) == SessionOk);
+    CHECK(link.feed(measurandRel) == SessionOk);
+    Iec103Frame measurandRelFrame;
+    CHECK(link.takeFrame(&measurandRelFrame));
+    CHECK(measurandRelFrame.typeId == Iec103MeasurandRelative);
+    CHECK(measurandRelFrame.measurand == 80);
+    CHECK(measurandRelFrame.relativeTime == 12);
+    CHECK(measurandRelFrame.faultNumber == 3);
+    CHECK(measurandRelFrame.hasCp32);
+
+    QByteArray badFc;
+    CHECK(peer.encodeSecondaryFixed(2, false, false, &badFc) == SessionRejected);
+    CHECK(peer.encodeSecondaryFixed(Iec103SecAck, false, false, &badFc) == SessionOk);
+
     QByteArray end;
     CHECK(peer.encodeInterrogationEnd(5, 10, &end) == SessionOk);
     CHECK(link.feed(end) == SessionOk);
@@ -437,6 +463,69 @@ static void test104()
     CHECK(parsed.hasTime);
     CHECK(parsed.absoluteTime == sampleTime());
     CHECK(slave.receiveSequence() == 10);
+
+    Iec104Session more(master.protocolName());
+    Iec104Session morePeer(master.protocolName());
+    more.setCommPort(port);
+    morePeer.setCommPort(port);
+    more.setCommonAddress(7);
+    morePeer.setCommonAddress(7);
+    CHECK(more.setWindow(12, 8) == SessionOk);
+    QByteArray moreStart;
+    CHECK(more.encodeStartDt(0, &moreStart) == SessionOk);
+    CHECK(more.feed(QByteArray(reinterpret_cast<const char*>(startCon), 6), 0) == SessionOk);
+    CHECK(morePeer.encodeStartDtCon(0, &moreStart) == SessionOk);
+
+    QByteArray total;
+    CHECK(more.encodeIntegratedTotal(3001, 123456, 0x05, 3, 20, &total) == SessionOk);
+    QByteArray step;
+    CHECK(more.encodeRegulatingStep(2004, 0x81, 6, 21, &step) == SessionOk);
+    QByteArray setNorm;
+    CHECK(more.encodeNormalizedSetpoint(4001, 250, 0, 6, 22, &setNorm) == SessionOk);
+    QByteArray setScaled;
+    CHECK(more.encodeScaledSetpoint(4002, -8, 0x80, 6, 23, &setScaled) == SessionOk);
+    QByteArray setFloat;
+    CHECK(more.encodeShortFloatSetpoint(4003, 2.5f, 0, 6, 24, &setFloat) == SessionOk);
+    QByteArray counterGi;
+    CHECK(more.encodeCounterInterrogation(5, 6, 25, &counterGi) == SessionOk);
+
+    parsed = takeOne(&morePeer, total, 30);
+    CHECK(parsed.typeId == M_IT_NA_1);
+    CHECK(parsed.role == RolePower);
+    CHECK(parsed.pointId == 3001);
+    CHECK(parsed.hasCounter);
+    CHECK(parsed.counterValue == 123456);
+    CHECK(parsed.infoByte == 0x05);
+
+    parsed = takeOne(&morePeer, step, 31);
+    CHECK(parsed.typeId == C_RC_NA_1);
+    CHECK(parsed.role == RoleCommand);
+    CHECK(parsed.pointId == 2004);
+    CHECK(parsed.infoByte == 0x81);
+
+    parsed = takeOne(&morePeer, setNorm, 32);
+    CHECK(parsed.typeId == C_SE_NA_1);
+    CHECK(parsed.role == RoleSetpoint);
+    CHECK(parsed.pointId == 4001);
+    CHECK(parsed.hasInteger);
+    CHECK(parsed.integerValue == 250);
+
+    parsed = takeOne(&morePeer, setScaled, 33);
+    CHECK(parsed.typeId == C_SE_NB_1);
+    CHECK(parsed.integerValue == -8);
+    CHECK(parsed.infoByte == 0x80);
+
+    parsed = takeOne(&morePeer, setFloat, 34);
+    CHECK(parsed.typeId == C_SE_NC_1);
+    CHECK(parsed.hasReal);
+    CHECK(parsed.realValue == 2.5f);
+    CHECK(parsed.pointId == 4003);
+
+    parsed = takeOne(&morePeer, counterGi, 35);
+    CHECK(parsed.typeId == C_CI_NA_1);
+    CHECK(parsed.role == RolePower);
+    CHECK(parsed.infoByte == 5);
+    CHECK(parsed.pointId == 0);
 
     Iec104Session ackMaster(master.protocolName());
     ackMaster.setCommPort(port);
