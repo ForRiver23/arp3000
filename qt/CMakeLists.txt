@@ -212,3 +212,8 @@ include(CPack)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/CMakeLists.txt)
     add_subdirectory(third_party)
 endif()
+
+# 计算引擎 arp_calc（报表公式与计算量共用，内核是 third_party 的 Lua）。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/calc/CMakeLists.txt)
+    add_subdirectory(src/calc)
+endif()
