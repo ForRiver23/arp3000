@@ -61,6 +61,7 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/scene_edit_command.h
     include/arp/canvas/scene_editor.h
     include/arp/canvas/scene_association.h
+    include/arp/canvas/analog_text.h
 )
 
 set(ARP_CANVAS_SOURCES
@@ -95,6 +96,7 @@ set(ARP_CANVAS_SOURCES
     src/scene_edit_command.cpp
     src/scene_editor.cpp
     src/scene_association.cpp
+    src/analog_text.cpp
 )
 
 add_library(arp_canvas STATIC
@@ -178,6 +180,12 @@ add_library(arp_canvas_studio STATIC
     studio/src/editor_view.cpp
     studio/src/panel_dialog.h
     studio/src/panel_dialog.cpp
+    studio/src/element_profile.h
+    studio/src/element_profile.cpp
+    studio/src/element_dialog.h
+    studio/src/element_dialog.cpp
+    studio/src/signal_picker.h
+    studio/src/signal_picker.cpp
     studio/src/symbol_palette.h
     studio/src/symbol_palette.cpp
     studio/src/graphics_section.h

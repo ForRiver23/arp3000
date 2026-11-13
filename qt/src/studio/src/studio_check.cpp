@@ -1,5 +1,7 @@
 #include "studio_check.h"
 
+#include "arp/canvas/analog_text.h"
+#include "arp/ui/symbol_colors.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/picture_page.h"
@@ -23,6 +25,16 @@
 
 #include <QAbstractItemModel>
 #include <QAction>
+#include <QAbstractButton>
+#include <QTableWidget>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QGroupBox>
+#include <QTreeWidgetItemIterator>
+#include <QTreeWidget>
+#include <QPlainTextEdit>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -463,7 +475,6 @@ void checkPicturePopups(StudioWindow *window) {
     if (props == nullptr || layers == nullptr || preview == nullptr) {
         return;
     }
-    props->setAttribute(Qt::WA_DontShowOnScreen, true);
     layers->setAttribute(Qt::WA_DontShowOnScreen, true);
     preview->setAttribute(Qt::WA_DontShowOnScreen, true);
     QGraphicsView *view = page->findChild<QGraphicsView *>();
@@ -473,8 +484,28 @@ void checkPicturePopups(StudioWindow *window) {
     click.setButtons(Qt::LeftButton);
     QApplication::sendEvent(view->scene(), &click);
     settle();
-    expect(props->isVisible(), QStringLiteral("双击画面空白处弹出画面属性窗"));
-    props->hide();
+    expect(props->isVisible() && props->windowModality() != Qt::NonModal &&
+               props->parentWidget()->window() == window,
+           QStringLiteral("双击画面空白处弹出画面属性窗（模态）"));
+    QDoubleSpinBox *grid = props->findChild<QDoubleSpinBox *>(QStringLiteral("picture.grid"));
+    QPushButton *apply = props->findChild<QPushButton *>(QStringLiteral("picture.propsApply"));
+    const qreal step = page->document()->sceneData().props().gridStep;
+    if (grid != nullptr && apply != nullptr) {
+        grid->setValue(step + 5.0);
+        expect(page->document()->sceneData().props().gridStep == step,
+               QStringLiteral("画面属性改了不点应用不生效"));
+        apply->click();
+        settle();
+        expect(props->isVisible() && page->document()->sceneData().props().gridStep == step + 5.0,
+               QStringLiteral("画面属性「应用」写进画面，窗不关"));
+        window->undoAction()->trigger();
+        settle();
+        expect(page->document()->sceneData().props().gridStep == step,
+               QStringLiteral("撤销画面属性"));
+    }
+    expect(grid != nullptr && apply != nullptr, QStringLiteral("画面属性窗有网格间距和「应用」"));
+    props->reject();
+    settle();
     QAction *layerAction = page->findChild<QAction *>(QStringLiteral("picture.layers"));
     if (layerAction != nullptr) {
         layerAction->trigger();
@@ -504,53 +535,453 @@ void checkPicturePopups(StudioWindow *window) {
     expect(!window->propertyDock()->isVisible(), QStringLiteral("切回画面页，属性栏收起"));
 }
 
-/* 图元属性：双击图元弹出属性窗，跟着选中的图元走；
- * 关联靠把「信号」页签的点拖到图元上，属性窗里看得到关联，也能清除。 */
-void checkElementDialog(StudioWindow *window) {
+QDialog *openElementDialog(arp::canvas::PicturePage *page, const QString &id) {
+    page->showElementProperties(id);
+    settle();
+    QDialog *dialog = page->findChild<QDialog *>(QStringLiteral("element.dialog"));
+    return dialog != nullptr && dialog->isVisible() ? dialog : nullptr;
+}
+
+void closeDialog(QDialog *dialog) {
+    if (dialog != nullptr) {
+        dialog->reject();
+        settle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+}
+
+QStringList tabTitles(QDialog *dialog) {
+    QStringList titles;
+    QTabWidget *tabs = dialog == nullptr
+                           ? nullptr
+                           : dialog->findChild<QTabWidget *>(QStringLiteral("element.tabs"));
+    for (int i = 0; tabs != nullptr && i < tabs->count(); ++i) {
+        titles << tabs->tabText(i);
+    }
+    return titles;
+}
+
+QString groupTitle(QDialog *dialog, const char *name) {
+    QGroupBox *group = dialog->findChild<QGroupBox *>(QLatin1String(name));
+    return group == nullptr ? QString() : group->title();
+}
+
+QString pathOf(QDialog *dialog, const char *name) {
+    QPlainTextEdit *edit = dialog->findChild<QPlainTextEdit *>(QLatin1String(name));
+    return edit == nullptr ? QString() : edit->toPlainText();
+}
+
+void click(QDialog *dialog, const char *name) {
+    QAbstractButton *button = dialog->findChild<QAbstractButton *>(QLatin1String(name));
+    expect(button != nullptr && button->isEnabled(),
+           QStringLiteral("属性窗里有可按的「%1」").arg(QLatin1String(name)));
+    if (button != nullptr) {
+        button->click();
+        settle();
+    }
+}
+
+/* 「数据库链接」：选点窗是模态的，在里面按 厂站 → 间隔 → 装置 → 遥信/遥测 → 点 选中点号
+ * signalId，按确定。 */
+bool pickInDialog(QDialog *dialog, const char *connectButton, const QString &kindTitle,
+                  qint64 signalId) {
+    click(dialog, connectButton);
+    QDialog *picker = dialog->findChild<QDialog *>(QStringLiteral("signalPicker"));
+    expect(picker != nullptr && picker->isVisible() && picker->windowModality() != Qt::NonModal,
+           QStringLiteral("「数据库链接」弹出模态的选点窗"));
+    if (picker == nullptr) {
+        return false;
+    }
+    QTreeWidget *tree = picker->findChild<QTreeWidget *>(QStringLiteral("signalPicker.tree"));
+    bool chosen = false;
+    for (QTreeWidgetItemIterator it(tree); *it != nullptr && !chosen; ++it) {
+        QTreeWidgetItem *item = *it;
+        if (item->parent() != nullptr && item->parent()->text(0) == kindTitle &&
+            item->childCount() == 0 &&
+            item->text(0).startsWith(QString::number(signalId) + QStringLiteral("  "))) {
+            tree->setCurrentItem(item);
+            chosen = true;
+        }
+    }
+    expect(chosen, QStringLiteral("选点窗里有%1 %2").arg(kindTitle).arg(signalId));
+    picker->accept();
+    settle();
+    return chosen;
+}
+
+/* NS3000 的关联路径：表.厂站.间隔.信号.字段（设备），表.厂站.装置.间隔.信号.字段（数值量）。 */
+QString expectedPath(StudioApp *app, const QString &table, const char *key, const char *name,
+                     qint64 id, bool unit, const QString &tag) {
+    StudioStore *store = app->store();
+    const int row = store->findRow(table, QLatin1String(key), QString::number(id));
+    const QString site =
+        store->cell(QStringLiteral("CFGSITE"),
+                    store->findRow(QStringLiteral("CFGSITE"), QStringLiteral("SITEID"),
+                                   store->cell(table, row, QStringLiteral("SITEID"))),
+                    QStringLiteral("SITENAME"));
+    const QString bay =
+        store->cell(QStringLiteral("CFGBAY"),
+                    store->findRow(QStringLiteral("CFGBAY"), QStringLiteral("BAYID"),
+                                   store->cell(table, row, QStringLiteral("BAYID"))),
+                    QStringLiteral("BAYNAME"));
+    const QString unitName =
+        store->cell(QStringLiteral("RTUNITINFO"),
+                    store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"),
+                                   store->cell(table, row, QStringLiteral("UNITID"))),
+                    QStringLiteral("UNITNAME"));
+    QStringList parts;
+    parts << tag << site;
+    if (unit) {
+        parts << unitName;
+    }
+    parts << bay << store->cell(table, row, QLatin1String(name)) << QStringLiteral("实测值");
+    return parts.join(QLatin1Char('.'));
+}
+
+/* 把图元单独画一张图，数色调与 color 相近的像素（细线抗锯齿后很少有像素正好等于电压色，按色调比）。
+ */
+int pixelsOfHue(QGraphicsItem *item, const QColor &color) {
+    const QRectF bounds = item->boundingRect();
+    QImage image(bounds.size().toSize() * 2 + QSize(4, 4), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.scale(2.0, 2.0);
+    painter.translate(-bounds.topLeft());
+    QStyleOptionGraphicsItem option;
+    option.exposedRect = bounds;
+    item->paint(&painter, &option, nullptr);
+    painter.end();
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c = QColor::fromRgb(image.pixel(x, y));
+            if (c.saturation() > 120 && c.value() > 120 && qAbs(c.hue() - color.hue()) <= 12) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+/* 「设备」属性窗（一次设备，照 NS3000
+ * 原界面）：单击只选中不弹窗，双击弹出模态窗；四个页签、四个分组； 数据库链接写出 NS3000
+ * 的关联路径；应用是一条可撤销的命令；取消链接；电压等级改了图元跟着变色。 */
+void checkDeviceDialog(StudioApp *app, StudioWindow *window, arp::canvas::PicturePage *page) {
+    const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    const QPointF center = page->elementRect(breaker).center();
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setScenePos(center);
+    press.setButton(Qt::LeftButton);
+    press.setButtons(Qt::LeftButton);
+    QApplication::sendEvent(view->scene(), &press);
+    QGraphicsSceneMouseEvent release(QEvent::GraphicsSceneMouseRelease);
+    release.setScenePos(center);
+    release.setButton(Qt::LeftButton);
+    QApplication::sendEvent(view->scene(), &release);
+    settle();
+    QDialog *open = page->findChild<QDialog *>(QStringLiteral("element.dialog"));
+    expect((open == nullptr || !open->isVisible()) && page->selectedElements() == QStringList()
+                                                                                      << breaker,
+           QStringLiteral("单击图元只选中，不弹属性窗"));
+
+    QGraphicsSceneMouseEvent twice(QEvent::GraphicsSceneMouseDoubleClick);
+    twice.setScenePos(center);
+    twice.setButton(Qt::LeftButton);
+    twice.setButtons(Qt::LeftButton);
+    QApplication::sendEvent(view->scene(), &twice);
+    settle();
+    QDialog *dialog = page->findChild<QDialog *>(QStringLiteral("element.dialog"));
+    expect(dialog != nullptr && dialog->isVisible(), QStringLiteral("双击断路器弹出属性窗"));
+    if (dialog == nullptr) {
+        return;
+    }
+    expect(dialog->windowTitle() == QStringLiteral("设备"),
+           QStringLiteral("一次设备的属性窗标题是「设备」：") + dialog->windowTitle());
+    expect(dialog->windowModality() != Qt::NonModal && dialog->parentWidget() != nullptr &&
+               dialog->parentWidget()->window() == window,
+           QStringLiteral("属性窗是组态工具主窗口上的模态窗"));
+    expect(tabTitles(dialog) == QStringList()
+                                    << QStringLiteral("基本属性") << QStringLiteral("图符决策")
+                                    << QStringLiteral("颜色决策") << QStringLiteral("背景决策"),
+           QStringLiteral("「设备」四个页签：") + tabTitles(dialog).join(QLatin1Char(' ')));
+    expect(groupTitle(dialog, "group.device") == QStringLiteral("设备") &&
+               groupTitle(dialog, "group.graphic") == QStringLiteral("图形") &&
+               groupTitle(dialog, "group.link") == QStringLiteral("设备关联") &&
+               groupTitle(dialog, "group.hide") == QStringLiteral("隐藏关联"),
+           QStringLiteral("基本属性页四组：设备、图形、设备关联、隐藏关联"));
+    QDoubleSpinBox *x = dialog->findChild<QDoubleSpinBox *>(QStringLiteral("graphic.x"));
+    QSpinBox *opacity = dialog->findChild<QSpinBox *>(QStringLiteral("graphic.opacity"));
+    expect(x != nullptr && x->decimals() == 2 && opacity != nullptr && opacity->maximum() == 100,
+           QStringLiteral("图形组：坐标两位小数，透明度 0～100"));
+    QComboBox *voltage = dialog->findChild<QComboBox *>(QStringLiteral("device.voltage"));
+    expect(voltage != nullptr && voltage->findText(QStringLiteral("35kV")) > 0 &&
+               voltage->findText(QStringLiteral("110kV")) > 0 &&
+               voltage->itemText(0) == QStringLiteral("不着色"),
+           QStringLiteral("电压等级下拉框按配色表列出"));
+
+    const arp::canvas::PointBinding *found =
+        page->document()->sceneData().bindingForElement(breaker);
+    const qint64 before = found == nullptr ? 0 : found->signalId;
+    const qint64 target = before == 2 ? 3 : 2;
+    pickInDialog(dialog, "link.connect", QStringLiteral("遥信"), target);
+    const QString path = pathOf(dialog, "link.path");
+    const QString wanted = expectedPath(app, QStringLiteral("RTDIGITAL"), "YXSIGNALID",
+                                        "YXSIGNALNAME", target, false, QStringLiteral("RTDigital"));
+    expect(path == wanted && path.split(QLatin1Char('.')).size() == 5,
+           QStringLiteral("设备关联路径是「表.厂站.间隔.信号.实测值」：") + path +
+               QStringLiteral(" / ") + wanted);
+    QLineEdit *site = dialog->findChild<QLineEdit *>(QStringLiteral("device.site"));
+    expect(site != nullptr && site->isReadOnly() && !site->text().isEmpty() &&
+               path.section(QLatin1Char('.'), 1, 1) == site->text(),
+           QStringLiteral("厂站按关联点从库里取，只读"));
+    click(dialog, "element.apply");
+    found = page->document()->sceneData().bindingForElement(breaker);
+    expect(dialog->isVisible() && found != nullptr && found->signalId == target,
+           QStringLiteral("「应用」写进画面，窗不关"));
+    window->undoAction()->trigger();
+    settle();
+    found = page->document()->sceneData().bindingForElement(breaker);
+    expect((found == nullptr ? 0 : found->signalId) == before,
+           QStringLiteral("撤销「应用」回到原来的关联"));
+    window->redoAction()->trigger();
+    settle();
+    click(dialog, "link.disconnect");
+    expect(pathOf(dialog, "link.path").isEmpty(), QStringLiteral("「取消链接」清掉关联路径"));
+    click(dialog, "element.apply");
+    expect(page->document()->sceneData().bindingForElement(breaker) == nullptr,
+           QStringLiteral("取消链接应用后没有关联"));
+    window->undoAction()->trigger();
+    settle();
+    found = page->document()->sceneData().bindingForElement(breaker);
+    expect(found != nullptr && found->signalId == target, QStringLiteral("撤销取消链接，关联回来"));
+
+    // 电压等级换一档（原来是 110kV 就换成 35kV，否则换成 110kV）：图元按新电压的颜色画
+    // （编辑画布是黑底，一次设备取电压色）。
+    arp::canvas::NodeGraphicsItem *node = nullptr;
+    const QList<QGraphicsItem *> items = view->scene()->items();
+    for (int i = 0; i < items.size(); ++i) {
+        arp::canvas::NodeGraphicsItem *candidate =
+            dynamic_cast<arp::canvas::NodeGraphicsItem *>(items.at(i));
+        if (candidate != nullptr && candidate->elementId() == breaker) {
+            node = candidate;
+        }
+    }
+    const double oldKv = node == nullptr ? 0.0 : node->look().voltageKv;
+    const double newKv = qAbs(oldKv - 110.0) < 0.1 ? 35.0 : 110.0;
+    const QColor color = arp::ui::SymbolColors::voltage(newKv);
+    const int beforeHue = node == nullptr ? -1 : pixelsOfHue(node, color);
+    if (voltage != nullptr) {
+        voltage->setCurrentIndex(voltage->findText(arp::ui::SymbolColors::voltageName(newKv)));
+    }
+    click(dialog, "element.ok");
+    expect(!dialog->isVisible(), QStringLiteral("「确定」应用后关窗"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    node = nullptr;
+    const QList<QGraphicsItem *> rebuilt = view->scene()->items();
+    for (int i = 0; i < rebuilt.size(); ++i) {
+        arp::canvas::NodeGraphicsItem *candidate =
+            dynamic_cast<arp::canvas::NodeGraphicsItem *>(rebuilt.at(i));
+        if (candidate != nullptr && candidate->elementId() == breaker) {
+            node = candidate;
+        }
+    }
+    const int afterHue = node == nullptr ? 0 : pixelsOfHue(node, color);
+    expect(
+        node != nullptr && qAbs(node->look().voltageKv - newKv) < 0.1 && afterHue > 20 &&
+            beforeHue == 0,
+        QStringLiteral("电压等级从 %1kV 改成 %2kV 后断路器按新电压的颜色画（同色调像素 %3 → %4）")
+            .arg(oldKv)
+            .arg(newKv)
+            .arg(beforeHue)
+            .arg(afterHue));
+    window->undoAction()->trigger();
+    settle();
+
+    // 背景决策：合位闪烁，应用后策略写进画面（第 2 版编码），撤销后去掉。
+    dialog = openElementDialog(page, breaker);
+    QTabWidget *tabs = dialog == nullptr
+                           ? nullptr
+                           : dialog->findChild<QTabWidget *>(QStringLiteral("element.tabs"));
+    QTableWidget *background =
+        dialog == nullptr
+            ? nullptr
+            : dialog->findChild<QTableWidget *>(QStringLiteral("decision.background"));
+    expect(tabs != nullptr && background != nullptr && background->rowCount() == 4,
+           QStringLiteral("背景决策页按四个状态列出底色和闪烁"));
+    if (tabs != nullptr && background != nullptr) {
+        tabs->setCurrentIndex(3);
+        QWidget *cell = background->cellWidget(1, 1);
+        QCheckBox *blink = cell == nullptr ? nullptr : cell->findChild<QCheckBox *>();
+        if (blink != nullptr) {
+            blink->setChecked(!blink->isChecked());
+        }
+        click(dialog, "element.apply");
+        const arp::canvas::CanvasElement *element = nullptr;
+        for (int i = 0; i < page->document()->sceneData().elements().size(); ++i) {
+            if (page->document()->sceneData().elements().at(i).id == breaker) {
+                element = &page->document()->sceneData().elements().at(i);
+            }
+        }
+        expect(element != nullptr && element->decision.remark.startsWith(QStringLiteral("v2;")) &&
+                   element->decision.policyRowId > 0,
+               QStringLiteral("背景决策应用后策略写进画面（第 2 版编码）"));
+        window->undoAction()->trigger();
+        settle();
+        for (int i = 0; i < page->document()->sceneData().elements().size(); ++i) {
+            if (page->document()->sceneData().elements().at(i).id == breaker) {
+                element = &page->document()->sceneData().elements().at(i);
+            }
+        }
+        expect(element != nullptr && element->decision.remark.isEmpty(),
+               QStringLiteral("撤销后策略回到原样"));
+    }
+    closeDialog(dialog);
+}
+
+/* 「数值量」属性窗（遥测显示，照 NS3000 原界面）：三个页签、四组；显示格式
+ * d+.dd；勾掉显示数值不显示值； 数据关联路径是「表.厂站.装置.间隔.信号.实测值」。 */
+void checkAnalogDialog(StudioApp *app, StudioWindow *window, arp::canvas::PicturePage *page) {
+    const QString id = page->insertShape(QStringLiteral("analog"), QPointF(260.0, 120.0));
+    settle();
+    QDialog *dialog = openElementDialog(page, id);
+    expect(dialog != nullptr && dialog->windowTitle() == QStringLiteral("数值量"),
+           QStringLiteral("遥测文本框的属性窗标题是「数值量」"));
+    if (dialog == nullptr) {
+        return;
+    }
+    expect(tabTitles(dialog) == QStringList()
+                                    << QStringLiteral("基本属性") << QStringLiteral("显示决策")
+                                    << QStringLiteral("背景决策"),
+           QStringLiteral("「数值量」三个页签：") + tabTitles(dialog).join(QLatin1Char(' ')));
+    expect(
+        groupTitle(dialog, "group.value") == QStringLiteral("属性") &&
+            groupTitle(dialog, "group.graphic") == QStringLiteral("图形") &&
+            groupTitle(dialog, "group.link") == QStringLiteral("数据关联") &&
+            groupTitle(dialog, "group.hide") == QStringLiteral("隐藏关联") &&
+            dialog->findChild<QPushButton *>(QStringLiteral("graphic.stroke")) != nullptr &&
+            dialog->findChild<QPushButton *>(QStringLiteral("graphic.text")) != nullptr,
+        QStringLiteral("基本属性页四组：属性、图形（带设置图形、设置文字）、数据关联、隐藏关联"));
+    QLineEdit *format = dialog->findChild<QLineEdit *>(QStringLiteral("value.format"));
+    QCheckBox *showValue = dialog->findChild<QCheckBox *>(QStringLiteral("value.showValue"));
+    QLabel *sample = dialog->findChild<QLabel *>(QStringLiteral("value.sample"));
+    expect(format != nullptr && showValue != nullptr && sample != nullptr && showValue->isChecked(),
+           QStringLiteral("属性组有显示格式、显示数值（缺省勾选）和示例"));
+    if (format == nullptr || showValue == nullptr || sample == nullptr) {
+        closeDialog(dialog);
+        return;
+    }
+    format->setText(QStringLiteral("d+.dd"));
+    expect(sample->text().contains(QStringLiteral("「12.35」")),
+           QStringLiteral("d+.dd 把 12.345 显示成 12.35：") + sample->text());
+    showValue->setChecked(false);
+    expect(sample->text().contains(QStringLiteral("12.345 显示为「」")),
+           QStringLiteral("勾掉显示数值后不显示值：") + sample->text());
+    arp::canvas::AnalogTextFormat text;
+    text.format = QStringLiteral("d+.dd");
+    expect(arp::canvas::formatAnalogText(12.345, text) == QStringLiteral("12.35"),
+           QStringLiteral("运行时按 d+.dd 显示 12.35"));
+    text.showValue = false;
+    expect(arp::canvas::formatAnalogText(12.345, text).isEmpty(),
+           QStringLiteral("运行时不显示数值"));
+
+    pickInDialog(dialog, "link.connect", QStringLiteral("遥测"), 1);
+    const QString path = pathOf(dialog, "link.path");
+    const QString wanted = expectedPath(app, QStringLiteral("RTANALOG"), "YCSIGNALID",
+                                        "YCSIGNALNAME", 1, true, QStringLiteral("RTAnalog"));
+    expect(path == wanted && path.split(QLatin1Char('.')).size() == 6,
+           QStringLiteral("数据关联路径是「表.厂站.装置.间隔.信号.实测值」：") + path +
+               QStringLiteral(" / ") + wanted);
+    click(dialog, "element.ok");
+    const arp::canvas::PointBinding *binding = page->document()->sceneData().bindingForElement(id);
+    const arp::canvas::CanvasElement *element = nullptr;
+    for (int i = 0; i < page->document()->sceneData().elements().size(); ++i) {
+        if (page->document()->sceneData().elements().at(i).id == id) {
+            element = &page->document()->sceneData().elements().at(i);
+        }
+    }
+    expect(binding != nullptr && binding->signalId == 1 && element != nullptr &&
+               !element->style.showValue && element->style.valueFormat == QStringLiteral("d+.dd"),
+           QStringLiteral("数值量的格式、显示数值和关联写进画面"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    window->undoAction()->trigger();
+    window->undoAction()->trigger();
+    settle();
+}
+
+/* 每种图元双击打开自己的属性窗：标题、页签按种类。 */
+void checkDialogKinds(arp::canvas::PicturePage *page) {
+    struct Kind {
+        qint64 graId;
+        const char *shape;
+        const char *title;
+        int tabs;
+    };
+    const Kind kinds[] = {
+        {arp::symbols::SymbolKindBusbar, "", "设备", 4},
+        {arp::symbols::SymbolKindTransformer2, "", "设备", 4},
+        {arp::symbols::SymbolKindSignalLamp, "", "信号灯", 3},
+        {arp::symbols::SymbolKindAnnunciatorPanel, "", "光字牌", 3},
+        {arp::symbols::SymbolKindSoftStrap, "", "软压板", 3},
+        {arp::symbols::SymbolKindHardStrap, "", "硬压板", 3},
+        {arp::symbols::SymbolKindRemoteLocal, "", "远方就地", 2},
+        {arp::symbols::SymbolKindNetStatus, "", "网络状态", 2},
+        {arp::symbols::SymbolKindAnalogDisplay, "", "数值量", 3},
+        {arp::symbols::SymbolKindRemoteControl, "", "遥控", 1},
+        {arp::symbols::SymbolKindSetpoint, "", "遥调", 1},
+        {arp::symbols::SymbolKindRealtimeCurve, "", "实时曲线", 1},
+        {arp::symbols::SymbolKindHistCurve, "", "历史曲线", 1},
+        {arp::symbols::SymbolKindStatChart, "", "统计图", 1},
+        {0, "text", "文字", 1},
+        {0, "button", "画面跳转按钮", 1},
+        {0, "image", "图片", 1},
+        {0, "rect", "矩形", 2},
+        {0, "line", "直线", 2},
+        {0, "ellipse", "椭圆", 2},
+    };
+    QStringList wrong;
+    int inserted = 0;
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        const QPointF at(80.0 + 30.0 * k, 80.0);
+        const QString id = kinds[k].graId != 0
+                               ? page->insertSymbol(kinds[k].graId, QString(), at)
+                               : page->insertShape(QLatin1String(kinds[k].shape), at);
+        settle();
+        inserted += id.isEmpty() ? 0 : 1;
+        QDialog *dialog = openElementDialog(page, id);
+        const QStringList tabs = tabTitles(dialog);
+        if (dialog == nullptr || dialog->windowTitle() != QString::fromUtf8(kinds[k].title) ||
+            tabs.size() != kinds[k].tabs || tabs.value(0) != QStringLiteral("基本属性") ||
+            dialog->windowModality() == Qt::NonModal) {
+            wrong << QStringLiteral("%1→%2[%3]")
+                         .arg(QString::fromUtf8(kinds[k].title))
+                         .arg(dialog == nullptr ? QString() : dialog->windowTitle())
+                         .arg(tabs.join(QLatin1Char('/')));
+        }
+        closeDialog(dialog);
+    }
+    expect(wrong.isEmpty(), QStringLiteral("每种图元打开自己的属性窗（标题、页签），不对的：") +
+                                wrong.join(QStringLiteral("、")));
+    for (int i = 0; i < inserted; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+}
+
+void checkElementDialog(StudioApp *app, StudioWindow *window) {
     arp::canvas::PicturePage *page =
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
     expect(page != nullptr, QStringLiteral("打开画面检查图元属性窗"));
     if (page == nullptr) {
         return;
     }
-    QDialog *dialog = page->findChild<QDialog *>(QStringLiteral("picture.elementDialog"));
-    expect(dialog != nullptr && !dialog->isVisible(), QStringLiteral("图元属性窗平时不显示"));
-    if (dialog == nullptr) {
-        return;
-    }
-    dialog->setAttribute(Qt::WA_DontShowOnScreen, true);
-    const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
-    QGraphicsView *view = page->findChild<QGraphicsView *>();
-    QGraphicsSceneMouseEvent click(QEvent::GraphicsSceneMouseDoubleClick);
-    click.setScenePos(page->elementRect(breaker).center());
-    click.setButton(Qt::LeftButton);
-    click.setButtons(Qt::LeftButton);
-    if (view != nullptr && view->scene() != nullptr) {
-        QApplication::sendEvent(view->scene(), &click);
-    }
     settle();
-    expect(dialog->isVisible() && page->selectedElements() == QStringList() << breaker,
-           QStringLiteral("双击断路器弹出它的属性窗"));
-
-    QLabel *binding = dialog->findChild<QLabel *>(QStringLiteral("element.binding"));
-    QPushButton *clear = dialog->findChild<QPushButton *>(QStringLiteral("element.clearBinding"));
-    expect(page->dropData(QLatin1String(kSignalMimeType),
-                          signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("2")),
-                          QPointF(), breaker),
-           QStringLiteral("遥信拖到断路器上关联"));
-    settle();
-    expect(binding != nullptr && binding->text().contains(QStringLiteral("遥信 2")),
-           QStringLiteral("属性窗里显示拖上去的关联：") +
-               (binding != nullptr ? binding->text() : QString()));
-    expect(clear != nullptr && clear->isVisible() && clear->isEnabled(),
-           QStringLiteral("属性窗里能清除关联"));
-    if (clear != nullptr) {
-        clear->click();
-        settle();
-    }
-    expect(page->document()->sceneData().bindingForElement(breaker) == nullptr,
-           QStringLiteral("清除关联后断路器没有关联"));
-    dialog->hide();
+    expect(page->propertyWidget() == nullptr && !window->propertyDock()->isVisible(),
+           QStringLiteral("右侧栏不显示图元属性，画布占满"));
+    checkDeviceDialog(app, window, page);
+    checkAnalogDialog(app, window, page);
+    checkDialogKinds(page);
     window->editAction(EditAction::SelectAll)->trigger();
     settle();
 }
@@ -882,7 +1313,7 @@ int runStudioCheck() {
     checkLoginAndUndo(&app, window);
     checkSaveAndLocate(&app, window);
     checkGraphics(&app, window);
-    checkElementDialog(window);
+    checkElementDialog(&app, window);
     checkPicturePopups(window);
     checkPointerEditing(window);
     checkPaintBounds(window);

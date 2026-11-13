@@ -12,6 +12,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QSet>
 
 namespace arp {
 namespace canvas {
@@ -66,7 +67,7 @@ PictureRepository *PictureRepository::of(arp::studio::StudioContext *context) {
 }
 
 PictureRepository::PictureRepository(arp::studio::StudioContext *context)
-    : QObject(context), m_context(context) {
+    : QObject(context), m_context(context), m_lastPolicyRowId(0) {
     setObjectName(QLatin1String(kObjectName));
 }
 
@@ -188,9 +189,79 @@ bool PictureRepository::save(CanvasDocument *document, QString *error) {
     params.append(DbParam::bytes(document->picFile().qtContent));
     params.append(DbParam::text(nowText()));
     params.append(DbParam::integerParam(picId));
-    return db->execParams(QStringLiteral("UPDATE \"PICFILEINFO\" SET \"QTCONTENT\" = ?, \"LASTSAVETIME\" = ") +
-                              dateMark(db) + QStringLiteral(" WHERE \"PICID\" = ?"),
-                          params, error);
+    return db->execParams(
+               QStringLiteral("UPDATE \"PICFILEINFO\" SET \"QTCONTENT\" = ?, \"LASTSAVETIME\" = ") +
+                   dateMark(db) + QStringLiteral(" WHERE \"PICID\" = ?"),
+               params, error) &&
+           savePolicies(document->sceneData(), error);
+}
+
+/* 画面里改过的策略写回 SYMBOLGRPPOLICYINFO：有这一行就改 REMARK，没有就新加一行。绑定参数，不拼值。
+ */
+bool PictureRepository::savePolicies(const CanvasSceneData &scene, QString *error) {
+    arp::db::Database *db = database();
+    if (db == nullptr) {
+        return true;
+    }
+    QSet<qint64> written;
+    const QList<CanvasElement> &elements = scene.elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const ElementDecisionConfig &decision = elements.at(i).decision;
+        if (decision.remark.isEmpty() || decision.policyRowId <= 0 ||
+            written.contains(decision.policyRowId)) {
+            continue;
+        }
+        written.insert(decision.policyRowId);
+        QList<DbRow> rows;
+        QList<DbParam> key;
+        key << DbParam::integerParam(decision.policyRowId);
+        if (!db->queryRows(
+                QStringLiteral("SELECT \"ID\" FROM \"SYMBOLGRPPOLICYINFO\" WHERE \"ID\" = ?"), key,
+                &rows, error)) {
+            return false;
+        }
+        QList<DbParam> params;
+        if (rows.isEmpty()) {
+            params << DbParam::integerParam(decision.policyRowId)
+                   << DbParam::integerParam(decision.GRPID) << DbParam::integerParam(decision.POLID)
+                   << DbParam::text(decision.remark);
+            if (!db->execParams(
+                    QStringLiteral(
+                        "INSERT INTO \"SYMBOLGRPPOLICYINFO\" (\"ID\", \"GRPID\", \"POLID\", "
+                        "\"REMARK\") VALUES (?, ?, ?, ?)"),
+                    params, error)) {
+                return false;
+            }
+            continue;
+        }
+        params << DbParam::text(decision.remark) << DbParam::integerParam(decision.policyRowId);
+        if (!db->execParams(
+                QStringLiteral(
+                    "UPDATE \"SYMBOLGRPPOLICYINFO\" SET \"REMARK\" = ? WHERE \"ID\" = ?"),
+                params, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+qint64 PictureRepository::nextPolicyRowId(const CanvasSceneData &scene) const {
+    qint64 best = m_lastPolicyRowId;
+    const QList<CanvasElement> &elements = scene.elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        best = qMax(best, elements.at(i).decision.policyRowId);
+    }
+    arp::db::Database *db = database();
+    QList<DbRow> rows;
+    QString error;
+    if (db != nullptr &&
+        db->queryRows(QStringLiteral("SELECT MAX(\"ID\") FROM \"SYMBOLGRPPOLICYINFO\""),
+                      QList<DbParam>(), &rows, &error) &&
+        !rows.isEmpty() && !rows.first().isEmpty() && !rows.first().value(0).isNull()) {
+        best = qMax(best, numberOf(rows.first().value(0)));
+    }
+    m_lastPolicyRowId = best + 1;
+    return m_lastPolicyRowId;
 }
 
 qint64 PictureRepository::nextId() const {

@@ -191,7 +191,7 @@ public:
         const QString text = textLayout(&textRect, &align);
         if (!text.isEmpty()) {
             painter->setFont(textFont());
-            painter->setPen(ink);
+            painter->setPen(style.textColor.isValid() ? style.textColor : ink);
             painter->drawText(textRect, align, text);
         }
         if (isSelected()) {
@@ -252,10 +252,14 @@ private:
             return m_element.label;
         }
         if (m_shape == QLatin1String("analog")) {
+            // 编辑时显示格式本身，带上前后缀，对齐按属性窗里选的。
+            const ShapeStyle &style = m_element.style;
             *rect = r.adjusted(4.0, 0.0, -4.0, 0.0);
-            *align = Qt::AlignRight | Qt::AlignVCenter;
-            return m_element.style.valueFormat.isEmpty() ? QStringLiteral("##.##")
-                                                         : m_element.style.valueFormat;
+            *align =
+                style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter);
+            const QString format =
+                style.valueFormat.isEmpty() ? QStringLiteral("d+.dd") : style.valueFormat;
+            return style.prefix + (style.showValue ? format : QString()) + style.suffix;
         }
         return QString();
     }
@@ -389,6 +393,7 @@ void EditorScene::decorate() {
             node->setTransform(orientation(r, element->rotation, element->flipX, element->flipY, sx, sy));
         }
         shown->setVisible(visible);
+        shown->setOpacity(qBound(0, element->opacity, 100) / 100.0);
         shown->setZValue(z);
         shown->setFlag(QGraphicsItem::ItemIsMovable, movable);
         shown->setFlag(QGraphicsItem::ItemIsSelectable, visible);

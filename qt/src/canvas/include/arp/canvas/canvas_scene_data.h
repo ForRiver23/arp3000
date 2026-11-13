@@ -34,11 +34,22 @@ struct ShapeStyle {
     bool italic = false;
     bool underline = false;
     int textAlign = 0x0081;  // Qt::AlignLeft | Qt::AlignVCenter
-    QString valueFormat;     // 遥测数值框的显示格式，例如 ##.####
+    // 数值量（遥测数值框、GRAID 6001）的显示格式，例如 d+.dd（整数位不限、两位小数），见
+    // analog_text.h。
+    QString valueFormat;
     qint64 targetPicId = 0;  // 按钮跳转到的画面 PICID
     QString imagePath;       // 图片文件名
     qreal startAngle = 0.0;  // 圆弧起始角，度
     qreal spanAngle = 90.0;  // 圆弧张角，度
+    // 数值量的前缀、后缀和符号（格式版本 11 起）：showPlus 正数前加「+」，showMinus 负数显示「-」
+    // （不勾时显示绝对值），showValue 不勾时只显示前缀和后缀。
+    QString prefix;
+    QString suffix;
+    bool showPlus = false;
+    bool showMinus = true;
+    bool showValue = true;
+    // 文字颜色（格式版本 11 起），无效时用线色或画面的缺省墨色。
+    QColor textColor;
 };
 
 /* 画面属性（格式版本 10 起）。宽高为 0 时按图元范围取；背景色无效时用运行画面的黑底。 */
@@ -88,6 +99,10 @@ struct CanvasElement {
     // 基本图形（格式版本 10 起）：points 是相对 (x, y) 的顶点（直线、折线、多边形），style 是线、填充、文字样式。
     QVector<QPointF> points;
     ShapeStyle style;
+    // 格式版本 11 起：透明度 0～100（100 不透明）；隐藏关联是决定图元显隐的遥信（signalId 为 0
+    // 表示没有）， 运行时该遥信为 1（合）就不显示图元。elementId 不用。
+    int opacity = 100;
+    PointBinding hideLink;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

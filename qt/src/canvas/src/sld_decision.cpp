@@ -12,9 +12,13 @@ namespace {
 const qint64 kMinStaleMs = 10000;
 const int kStaleCycles = 3;
 
-QString formatValue(double value, int decimals)
-{
-    return QString::number(value, 'f', decimals);
+/* 图元没配显示格式时按位数拼一个 d+.dd 式的格式，前后缀和符号仍按图元上的配。 */
+QString formatValue(double value, int decimals, AnalogTextFormat format) {
+    if (format.format.trimmed().isEmpty()) {
+        format.format = decimals > 0 ? QStringLiteral("d+.") + QString(decimals, QLatin1Char('d'))
+                                     : QStringLiteral("d+");
+    }
+    return formatAnalogText(value, format);
 }
 
 } // namespace
@@ -35,11 +39,12 @@ DisplayState::DisplayState()
 
 bool DisplayState::operator==(const DisplayState &other) const
 {
-    return elementId == other.elementId && position == other.position
-        && credibility == other.credibility && grey == other.grey && blink == other.blink
-        && unconfirmed == other.unconfirmed && visible == other.visible && lampOn == other.lampOn && tagged == other.tagged
-        && overLimit == other.overLimit && morphFileId == other.morphFileId
-        && fillColor == other.fillColor && text == other.text;
+    return elementId == other.elementId && position == other.position &&
+           credibility == other.credibility && grey == other.grey && blink == other.blink &&
+           unconfirmed == other.unconfirmed && visible == other.visible && lampOn == other.lampOn &&
+           tagged == other.tagged && overLimit == other.overLimit &&
+           morphFileId == other.morphFileId && fillColor == other.fillColor &&
+           strokeColor == other.strokeColor && text == other.text;
 }
 
 bool DisplayState::operator!=(const DisplayState &other) const
@@ -144,6 +149,7 @@ DisplayState decideIndicator(const QString &elementId, Credibility credibility, 
     const DecisionStateEffect &effect = states.at(index);
     state.visible = effect.visible;
     state.fillColor = effect.fillColor;
+    state.strokeColor = effect.strokeColor;
     state.blink = effect.blink;
     state.lampOn = effect.lampOn;
     state.morphFileId = effect.morphFileId;
@@ -163,7 +169,7 @@ TelemetryDisplay decideTelemetry(const TelemetryReading &reading)
         display.grey = nonNormal;
         return display;
     }
-    display.text = formatValue(reading.value, reading.decimals);
+    display.text = formatValue(reading.value, reading.decimals, reading.textFormat);
     if (nonNormal) {
         /* 第 5 节：品质无效、过期、断链显示最后一次的值，灰色。 */
         display.grey = true;

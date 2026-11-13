@@ -62,6 +62,7 @@ private:
     void collectIds();
     void readPoints(bool connected);
     DisplayState decideOne(const ElementBinding &binding, bool connected, qint64 nowMs) const;
+    DisplayState decideBound(const ElementBinding &binding, bool connected, qint64 nowMs) const;
     bool digitalPoint(qint64 id, arp::realtime::LivePoint *point, bool *present) const;
 
     arp::realtime::LiveDataSource *m_source;

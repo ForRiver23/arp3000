@@ -338,5 +338,61 @@ QString StorePointCatalog::signalName(PointTableKind kind, qint64 signalId) cons
     return c == nullptr || row < 0 ? QString() : text(m_store, QLatin1String(c->table), row, c->name);
 }
 
+bool StorePointCatalog::pointPlace(PointTableKind kind, qint64 signalId, PointPlace *place) const {
+    const int row = rowOfSignal(m_store, kind, signalId);
+    const PointColumns *c = columnsOf(kind);
+    if (row < 0 || c == nullptr) {
+        return false;
+    }
+    const QString table = QLatin1String(c->table);
+    *place = PointPlace();
+    place->siteId = num(m_store, table, row, "SITEID");
+    place->bayId = num(m_store, table, row, "BAYID");
+    place->unitId = num(m_store, table, row, "UNITID");
+    place->equipId = num(m_store, table, row, "EQUIPID");
+    place->signalName = text(m_store, table, row, c->name);
+    const QString site = QStringLiteral("CFGSITE");
+    const QString bay = QStringLiteral("CFGBAY");
+    const QString unit = QStringLiteral("RTUNITINFO");
+    const int siteRow =
+        m_store->findRow(site, QStringLiteral("SITEID"), QString::number(place->siteId));
+    const int bayRow =
+        m_store->findRow(bay, QStringLiteral("BAYID"), QString::number(place->bayId));
+    const int unitRow =
+        m_store->findRow(unit, QStringLiteral("UNITID"), QString::number(place->unitId));
+    const int equipRow = m_store->findRow(QLatin1String(kEquip), QStringLiteral("EQUIPID"),
+                                          QString::number(place->equipId));
+    place->siteName = siteRow < 0 ? QString() : text(m_store, site, siteRow, "SITENAME");
+    place->bayName = bayRow < 0 ? QString() : text(m_store, bay, bayRow, "BAYNAME");
+    place->unitName = unitRow < 0 ? QString() : text(m_store, unit, unitRow, "UNITNAME");
+    place->equipName =
+        equipRow < 0 ? QString() : text(m_store, QLatin1String(kEquip), equipRow, "EQUIPNAME");
+    return true;
+}
+
+bool StorePointCatalog::equipPlace(qint64 equipId, PointPlace *place) const {
+    const QString equip = QLatin1String(kEquip);
+    const int row = m_store->findRow(equip, QStringLiteral("EQUIPID"), QString::number(equipId));
+    if (row < 0) {
+        return false;
+    }
+    *place = PointPlace();
+    place->equipId = equipId;
+    place->equipName = text(m_store, equip, row, "EQUIPNAME");
+    place->bayId = num(m_store, equip, row, "BAYID");
+    const QString bay = QStringLiteral("CFGBAY");
+    const int bayRow =
+        m_store->findRow(bay, QStringLiteral("BAYID"), QString::number(place->bayId));
+    if (bayRow >= 0) {
+        place->bayName = text(m_store, bay, bayRow, "BAYNAME");
+        place->siteId = num(m_store, bay, bayRow, "SITEID");
+        const QString site = QStringLiteral("CFGSITE");
+        const int siteRow =
+            m_store->findRow(site, QStringLiteral("SITEID"), QString::number(place->siteId));
+        place->siteName = siteRow < 0 ? QString() : text(m_store, site, siteRow, "SITENAME");
+    }
+    return true;
+}
+
 }  // namespace canvas
 }  // namespace arp

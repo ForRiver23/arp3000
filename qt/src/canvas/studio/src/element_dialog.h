@@ -1,0 +1,166 @@
+#ifndef ARP_CANVAS_ELEMENT_DIALOG_H
+#define ARP_CANVAS_ELEMENT_DIALOG_H
+
+#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/decision_policy_codec.h"
+#include "element_profile.h"
+
+#include <QDialog>
+#include <QList>
+#include <QSizeF>
+#include <QString>
+
+class QAbstractButton;
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
+class QGroupBox;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QPushButton;
+class QSpinBox;
+class QTabWidget;
+class QTableWidget;
+class QToolButton;
+
+namespace arp {
+namespace studio {
+class StudioContext;
+}
+
+namespace canvas {
+
+class CanvasDocument;
+class EditorScene;
+class SceneEditor;
+class StorePointCatalog;
+
+/* 属性窗里的三处关联：本图元的关联（设备关联、数据关联……）、隐藏关联、决策关联。 */
+enum class LinkSlot { Primary, Hide, Decision };
+
+/*
+ * 图元属性窗（双击图元弹出，模态）。标题、页签、分组按图元种类（element_profile.h）：一次设备是「设备」，
+ * 遥测显示是「数值量」，照 NS3000 原界面；其余种类同一风格。
+ * 窗里改的是一份副本：「应用」把副本作为一条撤销命令写进画面（不关窗），「确定」应用后关窗，「取消」丢掉副本。
+ * 关联用「数据库链接」从厂站 → 间隔 → 装置 → 点里选，「取消链接」清掉；路径照 NS3000
+ * 写成「表.厂站.间隔.信号.字段」。 决策页（图符、颜色、背景、显示）编辑同一份四状态策略，存进
+ * SYMBOLGRPPOLICYINFO.REMARK（第 2 版编码）： 应用时写进画面内容里的副本，保存画面时写回库。
+ */
+class ElementDialog : public QDialog {
+    Q_OBJECT
+public:
+    ElementDialog(SceneEditor *editor, EditorScene *scene, StorePointCatalog *catalog,
+                  arp::studio::StudioContext *context, const QString &elementId, bool editable,
+                  QWidget *parent);
+
+    QString elementId() const;
+    const ElementProfile &profile() const;
+    QTabWidget *tabs() const;
+
+    /* 把窗里的改动作为一条撤销命令写进画面；没有改动返回 false。 */
+    bool apply();
+    /* 关联一个点（「数据库链接」选好点后走这里，自检也直接用）。类型不合适时返回 false 并给出原因。
+     */
+    bool link(LinkSlot slot, PointTableKind kind, qint64 signalId, QString *reason);
+    void unlink(LinkSlot slot);
+    /* 关联路径，例如 RTDigital.<厂站>.<间隔>.<信号名>.实测值；没有关联时为空串。 */
+    QString linkPath(LinkSlot slot) const;
+    /* 「数值量」属性组的示例（12.345 和 -12.345 按当前设置的显示）。 */
+    QString valueSample(double value) const;
+
+    /* 关联路径的写法（静态，自检也用）。 */
+    static QString pathText(const StorePointCatalog *catalog, LinkPath style, PointTableKind kind,
+                            qint64 signalId, const QString &fallbackName);
+
+signals:
+    /* 「应用」或「确定」写进了画面。 */
+    void applied();
+
+private:
+    void load();
+    void build();
+    QWidget *buildBasicTab();
+    QWidget *buildDecisionTab(PropertyTab tab);
+    QGroupBox *buildDeviceGroup(QWidget *parent);
+    QGroupBox *buildValueGroup(QWidget *parent);
+    QGroupBox *buildNamingGroup(QWidget *parent);
+    QGroupBox *buildGraphicGroup(QWidget *parent);
+    QGroupBox *buildTextGroup(QWidget *parent);
+    QGroupBox *buildStrokeGroup(QWidget *parent);
+    QGroupBox *buildImageGroup(QWidget *parent);
+    QGroupBox *buildJumpGroup(QWidget *parent);
+    QGroupBox *buildLinkGroup(LinkSlot slot, const QString &title, QWidget *parent);
+    QComboBox *voltageCombo(double kv, QWidget *parent) const;
+    void editStroke();
+    void editText();
+    void pickSignal(LinkSlot slot);
+    void refreshLinks();
+    void refreshPlace();
+    void refreshSample();
+    void refreshStates();
+    void collect();
+    QList<PointTableKind> kindsFor(LinkSlot slot) const;
+    QString decisionRemark() const;
+
+    SceneEditor *m_editor;
+    EditorScene *m_scene;
+    StorePointCatalog *m_catalog;
+    arp::studio::StudioContext *m_context;
+    QString m_id;
+    bool m_editable;
+    ElementProfile m_profile;
+
+    // 副本：图元、它的测点绑定、四状态策略。
+    CanvasElement m_element;
+    PointBinding m_binding;
+    bool m_hasBinding;
+    QList<DecisionStateEffect> m_states;
+    bool m_statesTouched;
+    QSizeF m_size;
+    QSizeF m_baseSize;
+    bool m_loading;
+
+    QTabWidget *m_tabs;
+    QPushButton *m_applyButton;
+    QLineEdit *m_name;
+    QLineEdit *m_site;
+    QLineEdit *m_bay;
+    QComboBox *m_voltage;
+    QComboBox *m_lowVoltage;
+    QCheckBox *m_handcart;
+    QLineEdit *m_format;
+    QComboBox *m_align;
+    QLineEdit *m_prefix;
+    QLineEdit *m_suffix;
+    QCheckBox *m_showPlus;
+    QCheckBox *m_showMinus;
+    QCheckBox *m_showValue;
+    QLabel *m_sample;
+    QDoubleSpinBox *m_x;
+    QDoubleSpinBox *m_y;
+    QDoubleSpinBox *m_width;
+    QDoubleSpinBox *m_height;
+    QSpinBox *m_opacity;
+    QLineEdit *m_text;
+    QComboBox *m_textAlign;
+    QToolButton *m_lineColor;
+    QDoubleSpinBox *m_lineWidth;
+    QComboBox *m_lineStyle;
+    QCheckBox *m_filled;
+    QToolButton *m_fillColor;
+    QDoubleSpinBox *m_startAngle;
+    QDoubleSpinBox *m_spanAngle;
+    QLineEdit *m_image;
+    QComboBox *m_target;
+    // 三处关联（LinkSlot 为下标）的路径框和按钮；决策关联在每个决策页各有一份。
+    QList<QPlainTextEdit *> m_paths[3];
+    QList<QPushButton *> m_connect[3];
+    QList<QPushButton *> m_disconnect[3];
+    QList<QTableWidget *> m_stateTables;
+};
+
+}  // namespace canvas
+}  // namespace arp
+
+#endif

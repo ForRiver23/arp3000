@@ -6,6 +6,7 @@
 #include "arp/studio/config_page.h"
 
 #include <QPointF>
+#include <QPointer>
 #include <QRectF>
 #include <QString>
 #include <QStringList>
@@ -22,10 +23,10 @@ namespace canvas {
 
 class EditorScene;
 class EditorView;
-class ElementPanel;
+class ElementDialog;
 class LayerPanel;
 class PanelDialog;
-class PicturePropsPanel;
+class PicturePropsDialog;
 class PictureRepository;
 class PreviewPanel;
 class RulerBar;
@@ -35,8 +36,9 @@ class StorePointCatalog;
 /*
  * 画面编辑页（pageKey「picture:<PICID>」），docs/ui/studio-frame.md 第 4.2 节。
  * 只用 arp_canvas 一套：数据是 CanvasDocument，修改经 SceneEditor 入撤销栈，画在 EditorScene 上。
- * 不占右侧属性栏，画布占满文档区；属性都在弹出窗里：双击图元是图元属性，双击空白处是画面属性，
- * 「画面」菜单里有图层，打开运行预览时弹出预览点表。关联靠从左侧「信号」页签把点拖到图元上。
+ * 不占右侧属性栏，画布占满文档区。单击只选中，拖动只移动；双击图元弹出它的属性窗（按种类，模态），
+ * 双击空白处弹出画面属性（模态）；「画面」菜单里有图层，打开运行预览时弹出预览点表。
+ * 关联可以从左侧「信号」页签把点拖到图元上，也可以在属性窗里「数据库链接」。
  * 保存时写 PICFILEINFO.QTCONTENT 并自动做关联检查。
  */
 class PicturePage : public arp::studio::ConfigPage {
@@ -58,9 +60,10 @@ public:
 
     QStringList selectedElements() const;
     void selectElements(const QStringList &ids);
-    /* 选中图元并弹出它的属性窗（双击图元时走这里）。图元不存在时返回 false。 */
+    /* 选中图元并弹出它的属性窗（双击图元时走这里，模态，不阻塞事件循环）。图元不存在时返回 false。
+     */
     bool showElementProperties(const QString &elementId);
-    /* 弹出画面属性窗（双击空白处、「画面属性…」）和图层窗（「图层…」）。 */
+    /* 弹出画面属性窗（双击空白处、「画面属性…」，模态）和图层窗（「图层…」）。 */
     void showPictureProperties();
     void showLayers();
     /* 图元在场景里的外框；不存在时为空矩形。 */
@@ -100,8 +103,6 @@ private slots:
 private:
     void buildActions();
     void buildPanels();
-    QString elementCaption(const QString &elementId) const;
-    void setElementDialogTitle(const QString &caption);
     void bindChartToAnalog(const QString &elementId);
     QPointF insertPoint() const;
     QAction *addArrange(QMenu *menu, QToolBar *bar, const QString &text, const std::function<void()> &run);
@@ -117,12 +118,10 @@ private:
     EditorView *m_view;
     RulerBar *m_hRuler;
     RulerBar *m_vRuler;
-    ElementPanel *m_elementPanel;
-    PanelDialog *m_elementDialog;
+    QPointer<ElementDialog> m_elementDialog;
     LayerPanel *m_layerPanel;
     PanelDialog *m_layerDialog;
-    PicturePropsPanel *m_propsPanel;
-    PanelDialog *m_propsDialog;
+    PicturePropsDialog *m_propsDialog;
     PreviewPanel *m_previewPanel;
     PanelDialog *m_previewDialog;
     QToolBar *m_arrangeBar;

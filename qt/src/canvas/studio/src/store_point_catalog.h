@@ -20,6 +20,20 @@ namespace canvas {
 /* 点表表名与 PointTableKind 互换：RTANALOG、RTDIGITAL、RTCONTROL、RTPOWER、ARPSET。 */
 bool pointKindOfTable(const QString &table, PointTableKind *kind);
 
+/* 一个点在厂站里的位置：点表行的 SITEID、BAYID、UNITID、EQUIPID，名称取 CFGSITE.SITENAME、
+ * CFGBAY.BAYNAME、RTUNITINFO.UNITNAME、CFGEQUIP.EQUIPNAME。查不到的名称为空。 */
+struct PointPlace {
+    qint64 siteId = 0;
+    qint64 bayId = 0;
+    qint64 unitId = 0;
+    qint64 equipId = 0;
+    QString siteName;
+    QString bayName;
+    QString unitName;
+    QString equipName;
+    QString signalName;
+};
+
 /*
  * 画布面板要的点表目录，数据取自组态工具的配置库缓存（StudioStore）：一次设备 CFGEQUIP、
  * 设备类型 STDEQUIPTYPE、四遥点表，装置型号经 CFGEQUIP.LINKUNITID → RTUNITINFO.UNITMODELID。
@@ -54,6 +68,10 @@ public:
     RuntimeCatalog runtimeCatalog() const;
     /* 点的名称；没有返回空串。 */
     QString signalName(PointTableKind kind, qint64 signalId) const;
+    /* 点所在的厂站、间隔、装置、设备。点不在点表里时返回 false。 */
+    bool pointPlace(PointTableKind kind, qint64 signalId, PointPlace *place) const;
+    /* 设备所在的厂站和间隔（CFGEQUIP.BAYID → CFGBAY.SITEID）。设备不存在时返回 false。 */
+    bool equipPlace(qint64 equipId, PointPlace *place) const;
 
 private:
     const arp::studio::StudioStore *m_store;

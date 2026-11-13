@@ -1,6 +1,7 @@
 #ifndef ARP_CANVAS_SLD_DECISION_H
 #define ARP_CANVAS_SLD_DECISION_H
 
+#include "arp/canvas/analog_text.h"
 #include "arp/canvas/decision_policy_codec.h"
 
 #include <QColor>
@@ -45,7 +46,9 @@ struct DisplayState {
     bool tagged;
     bool overLimit;
     qint64 morphFileId;
+    /* 策略给的底色（背景决策）和图形颜色（颜色决策），无效色表示不改。 */
     QColor fillColor;
+    QColor strokeColor;
     QString text;
 
     bool operator==(const DisplayState &other) const;
@@ -75,6 +78,8 @@ struct TelemetryReading {
     int decimals;
     bool breakLimitKnown;
     qint64 breakLimit;
+    /* 图元上配的显示格式、前后缀和符号（数值量属性窗）；格式为空时按 decimals 位小数。 */
+    AnalogTextFormat textFormat;
 };
 
 struct TelemetryDisplay {

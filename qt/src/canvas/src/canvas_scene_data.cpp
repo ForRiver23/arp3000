@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 10;
+const quint32 CanvasSceneData::kFormatVersion = 11;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -33,6 +33,34 @@ void readStyle(QDataStream &stream, ShapeStyle *style)
     style->lineStyle = lineStyle;
     style->fontPointSize = pointSize;
     style->textAlign = align;
+}
+
+// 格式版本 11 加在每个元素末尾的部分：数值量的前后缀与符号、透明度、隐藏关联、画面里改过的策略。
+void writeElementV11(QDataStream &stream, const CanvasElement &element) {
+    const ShapeStyle &style = element.style;
+    stream << style.prefix << style.suffix << style.showPlus << style.showMinus << style.showValue
+           << style.textColor;
+    stream << static_cast<qint32>(element.opacity);
+    stream << static_cast<qint32>(element.hideLink.tableKind) << element.hideLink.signalId
+           << element.hideLink.signalName << element.hideLink.pointId << element.hideLink.equipId
+           << element.hideLink.unitId << element.hideLink.unitModelId;
+    stream << element.decision.remark;
+}
+
+void readElementV11(QDataStream &stream, CanvasElement *element) {
+    ShapeStyle &style = element->style;
+    stream >> style.prefix >> style.suffix >> style.showPlus >> style.showMinus >>
+        style.showValue >> style.textColor;
+    qint32 opacity = 100;
+    stream >> opacity;
+    element->opacity = opacity;
+    qint32 kind = 0;
+    stream >> kind >> element->hideLink.signalId >> element->hideLink.signalName >>
+        element->hideLink.pointId >> element->hideLink.equipId >> element->hideLink.unitId >>
+        element->hideLink.unitModelId;
+    element->hideLink.tableKind = static_cast<PointTableKind>(kind);
+    element->hideLink.elementId = element->id;
+    stream >> element->decision.remark;
 }
 
 } // namespace
@@ -175,6 +203,12 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
             stream >> element.points;
             readStyle(stream, &element.style);
         }
+        if (version >= 11) {
+            readElementV11(stream, &element);
+        } else if (shapeKindOf(element) == QLatin1String("analog")) {
+            // 第 11 版之前遥测数值框的对齐不能改，一律右对齐。
+            element.style.textAlign = Qt::AlignRight | Qt::AlignVCenter;
+        }
         elements_.append(element);
     }
 
@@ -250,6 +284,7 @@ QByteArray CanvasSceneData::toQtContent() const
                << element.flipY << element.groupId << element.locked;
         stream << element.points;
         writeStyle(stream, element.style);
+        writeElementV11(stream, element);
     }
 
     stream << static_cast<qint32>(wires_.size());

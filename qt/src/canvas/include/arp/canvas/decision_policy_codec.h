@@ -16,6 +16,8 @@ struct DecisionStateEffect {
     bool blink = false;
     bool lampOn = false;
     qint64 morphFileId = 0;
+    // 图形颜色（颜色决策）。编码里是「s=rrggbb」，只在设了时写出，旧的读法不认它也不出错。
+    QColor strokeColor;
 };
 
 class DecisionPolicyCodec {

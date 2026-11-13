@@ -10,13 +10,17 @@ QString formatState(int state, const DecisionStateEffect &effect)
     const QString color = effect.fillColor.isValid()
         ? effect.fillColor.name(QColor::HexRgb).mid(1)
         : QString::fromLatin1("none");
-    return QString::fromLatin1("%1|v=%2,c=%3,b=%4,l=%5,f=%6")
-        .arg(state)
-        .arg(effect.visible ? 1 : 0)
-        .arg(color)
-        .arg(effect.blink ? 1 : 0)
-        .arg(effect.lampOn ? 1 : 0)
-        .arg(effect.morphFileId);
+    QString text = QString::fromLatin1("%1|v=%2,c=%3,b=%4,l=%5,f=%6")
+                       .arg(state)
+                       .arg(effect.visible ? 1 : 0)
+                       .arg(color)
+                       .arg(effect.blink ? 1 : 0)
+                       .arg(effect.lampOn ? 1 : 0)
+                       .arg(effect.morphFileId);
+    if (effect.strokeColor.isValid()) {
+        text += QStringLiteral(",s=") + effect.strokeColor.name(QColor::HexRgb).mid(1);
+    }
+    return text;
 }
 
 bool parseIntField(const QString &token, const QString &key, int *value)
@@ -91,6 +95,8 @@ bool DecisionPolicyCodec::decodeRemark(const QString &remark, int state, Decisio
                 effect.lampOn = iv != 0;
             } else if (parseLongField(fields.at(f), QString::fromLatin1("f"), &lv)) {
                 effect.morphFileId = lv;
+            } else if (fields.at(f).startsWith(QLatin1String("s="))) {
+                effect.strokeColor = QColor(QString::fromLatin1("#") + fields.at(f).mid(2));
             } else if (fields.at(f).startsWith(QLatin1String("c="))) {
                 const QString hex = fields.at(f).mid(2);
                 if (hex == QLatin1String("none")) {

@@ -493,6 +493,35 @@ void testRoundTrip()
     expect(loaded.loadFromQtContent(bytes, &error), QStringLiteral("格式版本 9 读回：") + error);
     QString diff;
     expect(sameScene(doc, loaded, &diff), QStringLiteral("读回后逐项一致 ") + diff);
+
+    // 第 11 版：数值量的前后缀与符号、文字颜色、透明度、隐藏关联、画面里改过的策略。
+    CanvasSceneData v11;
+    CanvasElement analog;
+    analog.id = QStringLiteral("a1");
+    analog.kind = QStringLiteral("@shape:analog");
+    analog.style.valueFormat = QStringLiteral("d+.dd");
+    analog.style.prefix = QStringLiteral("P=");
+    analog.style.suffix = QStringLiteral("MW");
+    analog.style.showPlus = true;
+    analog.style.showMinus = false;
+    analog.style.showValue = false;
+    analog.style.textColor = QColor(1, 2, 3);
+    analog.opacity = 40;
+    analog.hideLink.tableKind = PointTableKind::RtDigital;
+    analog.hideLink.signalId = 9;
+    analog.hideLink.signalName = QStringLiteral("合成遥信");
+    analog.decision.remark = QStringLiteral("v2;0|v=1,c=none,b=0,l=0,f=0");
+    v11.elements().append(analog);
+    CanvasSceneData back;
+    expect(back.loadFromQtContent(v11.toQtContent(), &error) && back.elements().size() == 1,
+           QStringLiteral("格式版本 11 读回：") + error);
+    const CanvasElement &a = back.elements().first();
+    expect(a.style.prefix == QStringLiteral("P=") && a.style.suffix == QStringLiteral("MW") &&
+               a.style.showPlus && !a.style.showMinus && !a.style.showValue &&
+               a.style.textColor == QColor(1, 2, 3) && a.opacity == 40 &&
+               a.hideLink.signalId == 9 && a.hideLink.signalName == QStringLiteral("合成遥信") &&
+               a.decision.remark == analog.decision.remark,
+           QStringLiteral("第 11 版的字段逐项读回"));
 }
 
 } // namespace

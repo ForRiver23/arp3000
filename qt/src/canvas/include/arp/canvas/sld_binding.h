@@ -1,6 +1,7 @@
 #ifndef ARP_CANVAS_SLD_BINDING_H
 #define ARP_CANVAS_SLD_BINDING_H
 
+#include "arp/canvas/analog_text.h"
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/decision_policy_codec.h"
 
@@ -77,6 +78,10 @@ struct ElementBinding {
     bool staticTagged;
     AnalogLimits limits;
     QList<DecisionStateEffect> states;
+    /* 数值量的显示格式（图元属性窗里配的）。 */
+    AnalogTextFormat textFormat;
+    /* 隐藏关联的遥信点：为 1（合）时图元不显示。0 表示没有。 */
+    qint64 hidePointId;
 };
 
 /* 把画面内容编译成绑定表。图形种类 1、2、3（断路器、隔离开关、接地刀闸）为开关类。 */

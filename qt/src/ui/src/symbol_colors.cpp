@@ -90,5 +90,17 @@ QColor SymbolColors::voltage(double kv)
     return QColor(entry->red, entry->green, entry->blue);
 }
 
+QList<double> SymbolColors::voltageLevels() {
+    QList<double> levels;
+    for (int i = 0; i < kVoltageCount; ++i) {
+        levels.append(kVoltageTable[i].kv);
+    }
+    return levels;
+}
+
+QString SymbolColors::voltageName(double kv) {
+    return QString::number(kv, 'g', 6) + QStringLiteral("kV");
+}
+
 } // namespace ui
 } // namespace arp

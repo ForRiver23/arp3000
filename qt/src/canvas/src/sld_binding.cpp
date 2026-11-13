@@ -58,9 +58,8 @@ ElementBinding::ElementBinding()
       openPointId(0),
       analogPointId(0),
       tagPointId(0),
-      staticTagged(false)
-{
-}
+      staticTagged(false),
+      hidePointId(0) {}
 
 QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog)
 {
@@ -117,11 +116,20 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
                 binding.staticTagged = true;
             }
         }
+        /* 策略：库里的 SYMBOLGRPPOLICYINFO.REMARK
+         * 优先；库里还没有（画面里刚改、没保存）时用画面里的副本。 */
         if (catalog.remarkByPolicy.contains(element.decision.POLID)) {
             binding.states = DecisionPolicyCodec::decodeRemarkV2(
                 catalog.remarkByPolicy.value(element.decision.POLID));
+        } else if (!element.decision.remark.isEmpty()) {
+            binding.states = DecisionPolicyCodec::decodeRemarkV2(element.decision.remark);
         } else {
             binding.states = defaultStates();
+        }
+        binding.textFormat = analogTextFormatOf(element.style);
+        if (element.hideLink.signalId > 0 &&
+            element.hideLink.tableKind == PointTableKind::RtDigital) {
+            binding.hidePointId = element.hideLink.signalId;
         }
         bindings.append(binding);
     }

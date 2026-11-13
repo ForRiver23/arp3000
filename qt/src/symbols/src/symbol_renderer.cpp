@@ -71,6 +71,10 @@ void SymbolRenderer::paint(QPainter *painter,
         lineColor = voltageColor(look.voltageKv);
         lowSideColor = voltageColor(look.lowVoltageKv > 0.0 ? look.lowVoltageKv : look.voltageKv);
     }
+    if (look.inkOverride.isValid()) {
+        lineColor = look.inkOverride;
+        lowSideColor = look.inkOverride;
+    }
     detail::ShapeContext ctx(painter, rect, state, look.onDark, lineColor, lowSideColor);
     if (isCurveKind(kind)) {
         detail::paintCurveShape(ctx, kind);
