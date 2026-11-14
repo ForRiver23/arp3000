@@ -7,6 +7,8 @@
  *
  * 在临时目录建 SQLite 库，装合成五防配置（tests/wf_fixture.sql）。实时断面用模拟断面，遥控通道是
  * 记录命令的内存出口，遥控结果来自内存结果源（实时库的只读游标到位前的适配层）。核对：
+ *  - 五防闭锁投入（夹具 WFLOCK 1）与退出（违反规则照样下发，命令带不通过与规则号，提示照实、提醒色，
+ *    票项预演照样通过）；五防不可用而 WFINVALIDYK 为 1 时按设置允许；
  *  - 遥控确认对话框：一体化允许（选择、返校、执行，命令里的五防结果与人名）、一体化禁止（规则提示、
  *    不让选择、不下发）、人员核对（口令不对、监护人是本人）、没有五防（照旧下发，五防结果为未经五防）、
  *    独立装置方式下模拟五防机不应答（超时按不通过）、没有装置校验器（不可用）、读不回结果时不等返校；
@@ -29,6 +31,7 @@
 #include "arp/ui/palette.h"
 #include "arp/ui/session.h"
 #include "arp/ui/user_directory.h"
+#include "arp/ui/widgets.h"
 #include "arp/wf/device_checker.h"
 #include "arp/wf/simulated_device_driver.h"
 #include "arp/wf/simulated_host.h"
@@ -225,12 +228,26 @@ ControlTarget breaker() {
     return target;
 }
 
+arp::ui::StatusTone wfTone(const ControlDialog &dialog) {
+    const arp::ui::StatusLabel *label =
+        dialog.findChild<arp::ui::StatusLabel *>(QStringLiteral("control.wf"));
+    return label != nullptr ? label->tone() : arp::ui::StatusTone::Normal;
+}
+
+void fillPeople(Rig *rig, DutyPeopleBox *people) {
+    people->fill(rig->directory.password(QStringLiteral("值班甲")), QStringLiteral("值班乙"),
+                 rig->directory.password(QStringLiteral("值班乙")), QStringLiteral("维护丙"));
+}
+
 void checkAllowed(Rig *rig) {
     rig->writer->orders.clear();
     ControlDialog dialog(&rig->service, breaker());
     expect(
         dialog.operType() == wf::kOperTypeOpen && dialog.stage() == ControlDialog::Stage::Ready &&
-            dialog.wfText() == QStringLiteral("五防校验通过") && dialog.canSelect(),
+            dialog.lastCheck().permit == wf::Permit::Passed &&
+            dialog.wfText() == dialog.lastCheck().message &&
+            dialog.wfText().endsWith(QStringLiteral("五防校验通过")) &&
+            wfTone(dialog) == arp::ui::StatusTone::Normal && dialog.canSelect(),
         QStringLiteral("一体化允许：断路器在合位，缺省分闸，五防通过可以选择：") + dialog.wfText());
 
     QString error;
@@ -292,9 +309,11 @@ void checkDenied(Rig *rig) {
     ControlDialog dialog(&rig->service, breaker());
     expect(dialog.operType() == wf::kOperTypeClose &&
                dialog.stage() == ControlDialog::Stage::Blocked && !dialog.canSelect() &&
-               dialog.wfText().contains(QStringLiteral("接地刀闸在合位，不能合断路器")) &&
-               dialog.lastCheck().RULEID == 31,
-           QStringLiteral("一体化禁止：显示规则提示，不能选择：") + dialog.wfText());
+               dialog.wfText() == QStringLiteral("五防不通过：接地刀闸在合位，不能合断路器") &&
+               dialog.lastCheck().RULEID == 31 &&
+               dialog.lastCheck().permit == wf::Permit::Refused &&
+               wfTone(dialog) == arp::ui::StatusTone::Alarm,
+           QStringLiteral("闭锁投入、违反规则：照实提示、告警色，不能选择：") + dialog.wfText());
     QString error;
     dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
                           QStringLiteral("值班乙"),
@@ -311,7 +330,8 @@ void checkWithoutWf(Rig *rig) {
     rig->service.setTables(none);
     ControlDialog dialog(&rig->service, breaker());
     expect(dialog.stage() == ControlDialog::Stage::Ready &&
-               dialog.wfText().startsWith(QStringLiteral("不经五防")),
+               dialog.lastCheck().permit == wf::Permit::NotChecked &&
+               dialog.wfText() == QStringLiteral("本站不经五防"),
            QStringLiteral("没有五防：照旧可以遥控：") + dialog.wfText());
     QString error;
     dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
@@ -373,6 +393,82 @@ void checkDevice(Rig *rig) {
     }
     expect(rig->writer->orders.isEmpty(), QStringLiteral("独立装置方式下没有下发任何命令"));
     rig->service.setDeviceChecker(nullptr);
+    rig->service.setTables(rig->tables);
+}
+
+/* 五防闭锁退出（WFLOCK 为 0）：违反规则的遥控照样允许下发，提示照实写、用提醒色，命令带不通过和
+ * 规则号；违反规则的票项预演照样通过，提示写在该项上。 */
+void checkLockReleased(Rig *rig) {
+    rig->writer->orders.clear();
+    wf::WfTables released = rig->tables;
+    released.sysInfo[0].WFLOCK = 0;
+    rig->service.setTables(released);
+    rig->live.setDigital(3003, 1.0);
+    rig->live.setDigital(3001, 0.0);
+    {
+        ControlDialog dialog(&rig->service, breaker());
+        expect(
+            dialog.stage() == ControlDialog::Stage::Ready && dialog.canSelect() &&
+                dialog.lastCheck().permit == wf::Permit::LockReleased &&
+                dialog.wfText() == QStringLiteral("五防不通过（接地刀闸在合位，不能合断路器），"
+                                                  "五防闭锁已退出，仍允许下发") &&
+                wfTone(dialog) == arp::ui::StatusTone::LowAlarm,
+            QStringLiteral("闭锁退出：违反规则也能选择，提示照实、用提醒色：") + dialog.wfText());
+        QString error;
+        fillPeople(rig, dialog.people());
+        expect(dialog.select(&error) && rig->writer->orders.size() == 1 &&
+                   rig->writer->orders.at(0).first.wfResult == wf::WfResultRejected &&
+                   rig->writer->orders.at(0).first.wfRuleId == 31,
+               QStringLiteral("闭锁退出：下发的命令带五防不通过和规则号 31"));
+    }
+    resetLive(rig);
+    TicketWindow window(&rig->service);
+    QString error;
+    expect(window.newTicket(QStringLiteral("闭锁退出的票"), &error) > 0 &&
+               window.addOperation(203, wf::kOperTypeClose, &error) && window.rehearse(&error) &&
+               waitUntil(
+                   [&window]() { return window.summary().startsWith(QStringLiteral("预演通过")); }),
+           QStringLiteral("闭锁退出：违反规则的票项预演照样通过：") + window.summary() + error);
+    expect(window.itemResult(0).startsWith(QStringLiteral("预演通过：五防不通过（")) &&
+               window.itemResult(0).contains(QStringLiteral("隔离刀闸没有拉开，不能合接地刀闸")) &&
+               window.itemResult(0).contains(QStringLiteral("五防闭锁已退出")) &&
+               window.canExecute(),
+           QStringLiteral("闭锁退出：提示照实写在该项上，票可以执行：") + window.itemResult(0));
+    window.deleteTicket(&error);
+    rig->service.setTables(rig->tables);
+}
+
+/* 五防不可用、该遥控 WFINVALIDYK 非 0、闭锁投入：按设置允许，提醒色，命令带五防不可用；
+ * WFINVALIDYK 为 0 的遥控不允许，用通讯中断色。 */
+void checkBySetting(Rig *rig) {
+    rig->writer->orders.clear();
+    resetLive(rig);
+    wf::WfTables device = rig->tables;
+    device.sysInfo[0].WFTYPE = wf::kWfTypeDevice;
+    rig->service.setTables(device);
+    ControlTarget earth;
+    earth.CTRLSIGNALID = 4003;
+    {
+        ControlDialog dialog(&rig->service, earth);
+        expect(dialog.stage() == ControlDialog::Stage::Ready &&
+                   dialog.lastCheck().permit == wf::Permit::BySetting &&
+                   dialog.wfText() ==
+                       QStringLiteral("五防不可用（没有接入五防装置），按设置允许遥控") &&
+                   wfTone(dialog) == arp::ui::StatusTone::LowAlarm,
+               QStringLiteral("不可用、WFINVALIDYK=1：按设置允许：") + dialog.wfText());
+        QString error;
+        fillPeople(rig, dialog.people());
+        expect(dialog.select(&error) && rig->writer->orders.size() == 1 &&
+                   rig->writer->orders.at(0).first.wfResult == wf::WfResultUnavailable,
+               QStringLiteral("按设置允许：命令带五防不可用"));
+    }
+    {
+        ControlDialog dialog(&rig->service, breaker());
+        expect(dialog.stage() == ControlDialog::Stage::Blocked &&
+                   dialog.wfText() == QStringLiteral("五防不可用：没有接入五防装置") &&
+                   wfTone(dialog) == arp::ui::StatusTone::CommBreak,
+               QStringLiteral("不可用、WFINVALIDYK=0：不允许：") + dialog.wfText());
+    }
     rig->service.setTables(rig->tables);
 }
 
@@ -807,6 +903,8 @@ int main(int argc, char **argv) {
     checkDevice(&rig);
     checkNoResults(&rig);
     checkTickets(&rig);
+    checkLockReleased(&rig);
+    checkBySetting(&rig);
     checkRtdb(&rig, positional.at(4));
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);

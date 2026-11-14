@@ -39,12 +39,13 @@ void WfService::ModeChecker::check(const wf::OperationRequest &request, const wf
         m_owner->m_device->check(request, view, done);
         return;
     }
-    // 独立五防装置还没有厂家规约驱动：五防不可用，按不通过处理。
+    // 独立五防装置还没有厂家规约驱动：结论是五防不可用，是否允许下发由入口按闭锁和设置定。
     wf::CheckResult result;
     result.allowed = false;
     result.wfResult = wf::WfResultUnavailable;
     result.source = wf::CheckSource::Config;
-    result.message = trService("五防装置没有接入，五防不可用，按不通过处理");
+    result.message = trService("没有接入五防装置");
+    result.cause = result.message;
     done(result);
 }
 

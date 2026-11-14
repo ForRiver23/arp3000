@@ -4,6 +4,7 @@
 #include "duty_people.h"
 #include "wf_service.h"
 
+#include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/role.h"
 #include "arp/ui/session.h"
@@ -44,6 +45,7 @@ ControlDialog::ControlDialog(WfService *service, const ControlTarget &target, QW
       m_waitStep(0),
       m_mark(0),
       m_operGroup(nullptr),
+      m_wfIcon(nullptr),
       m_wfLabel(nullptr),
       m_detail(nullptr),
       m_people(nullptr),
@@ -127,14 +129,19 @@ void ControlDialog::build() {
 
     QGroupBox *wfBox = new QGroupBox(tr("五防"), this);
     QVBoxLayout *wfLayout = new QVBoxLayout(wfBox);
+    QHBoxLayout *wfRow = new QHBoxLayout();
+    m_wfIcon = new QLabel(wfBox);
+    m_wfIcon->setObjectName(QStringLiteral("control.wfIcon"));
     m_wfLabel = new ui::StatusLabel(QString(), wfBox);
     m_wfLabel->setObjectName(QStringLiteral("control.wf"));
     m_wfLabel->setWordWrap(true);
+    wfRow->addWidget(m_wfIcon, 0, Qt::AlignTop);
+    wfRow->addWidget(m_wfLabel, 1);
     m_detail = new ui::WrapLabel(QString(), wfBox);
     m_detail->setObjectName(QStringLiteral("control.wfDetail"));
     ui::TextRoles::apply(m_detail, ui::TextRole::Hint);
     m_detail->hide();
-    wfLayout->addWidget(m_wfLabel);
+    wfLayout->addLayout(wfRow);
     wfLayout->addWidget(m_detail);
     root->addWidget(wfBox);
 
@@ -224,6 +231,7 @@ void ControlDialog::startCheck(bool thenSelect) {
     setStage(Stage::Checking, thenSelect ? tr("正在五防校验，通过后下发选择…") : QString());
     m_wfLabel->setTone(ui::StatusTone::Normal);
     m_wfLabel->setText(tr("正在五防校验…"));
+    m_wfIcon->clear();
     m_detail->hide();
     QPointer<ControlDialog> self(this);
     m_service->gate()->check(request(), m_service->liveView(),
@@ -237,28 +245,36 @@ void ControlDialog::startCheck(bool thenSelect) {
 
 void ControlDialog::onChecked(const wf::CheckResult &result, bool thenSelect) {
     m_check = result;
-    QString text;
+    // 提示照入口给的写（docs/ui/wf-client.md 第 2 节）：颜色、图标按允许下发的缘由。按设置允许和闭锁
+    // 退出时允许下发，但五防没通过，用提醒色；不允许用告警色，五防不可用时用通讯中断色。
     ui::StatusTone tone = ui::StatusTone::Normal;
-    if (result.source == wf::CheckSource::NotChecked) {
-        text = tr("不经五防：%1").arg(result.message);
-    } else if (result.allowed) {
-        text = tr("五防校验通过");
-    } else if (result.wfResult == wf::WfResultUnavailable) {
-        text = tr("五防不可用，不能遥控：%1").arg(result.message);
-        tone = ui::StatusTone::CommBreak;
-    } else {
-        text = tr("五防不通过，不能遥控：%1").arg(result.message);
-        tone = ui::StatusTone::Alarm;
+    ui::IconKind icon = ui::IconKind::Check;
+    switch (result.permit) {
+        case wf::Permit::NotChecked:
+        case wf::Permit::Passed:
+            break;
+        case wf::Permit::BySetting:
+        case wf::Permit::LockReleased:
+            tone = ui::StatusTone::LowAlarm;
+            icon = ui::IconKind::Alarm;
+            break;
+        case wf::Permit::Refused:
+            tone = result.wfResult == wf::WfResultUnavailable ? ui::StatusTone::CommBreak
+                                                              : ui::StatusTone::Alarm;
+            icon = ui::IconKind::Alarm;
+            break;
     }
     m_wfLabel->setTone(tone);
-    m_wfLabel->setText(text);
+    m_wfLabel->setText(result.message);
+    const int side = fontMetrics().height();
+    m_wfIcon->setPixmap(ui::Icons::icon(icon).pixmap(side, side));
     // 规则写错之类的原因只给维护人员看。
     const ui::Session *session = m_service->session();
     const bool maintainer = session != nullptr && session->allows(ui::Role::Maintenance);
     m_detail->setText(tr("维护信息：%1").arg(result.detail));
     m_detail->setVisible(maintainer && !result.detail.isEmpty());
     if (!result.allowed) {
-        setStage(Stage::Blocked, tr("五防不通过，不下发"));
+        setStage(Stage::Blocked, tr("不允许下发"));
         return;
     }
     if (thenSelect) {
@@ -270,7 +286,7 @@ void ControlDialog::onChecked(const wf::CheckResult &result, bool thenSelect) {
 
 bool ControlDialog::select(QString *error) {
     if (m_stage != Stage::Ready) {
-        *error = m_stage == Stage::Blocked ? tr("五防不通过，不能遥控") : tr("现在不能选择");
+        *error = m_stage == Stage::Blocked ? tr("五防不允许下发") : tr("现在不能选择");
         return false;
     }
     if (m_service->writer() == nullptr) {
