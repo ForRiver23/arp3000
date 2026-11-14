@@ -10,8 +10,20 @@ const int kBindingColumns = 4;
 
 BindingModel::BindingModel(MemoryStore *store, QObject *parent)
     : QAbstractTableModel(parent),
+      store_(store),
       rows_(signalBindings(store))
 {
+    if (store_ != 0) {
+        connect(store_, &MemoryStore::tableReset, this, &BindingModel::reload);
+    }
+}
+
+// 点表整表换过（配置库装入），绑定按新的 CALCID 重新列。
+void BindingModel::reload()
+{
+    beginResetModel();
+    rows_ = signalBindings(store_);
+    endResetModel();
 }
 
 int BindingModel::rowCount(const QModelIndex &parent) const

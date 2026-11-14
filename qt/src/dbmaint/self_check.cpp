@@ -1,7 +1,6 @@
 #include "self_check.h"
 
 #include "demo_data.h"
-#include "dbmaint_hooks.h"
 #include "dbmaint_schema.h"
 #include "dbmaint_service.h"
 #include "dbmaint_sql.h"
@@ -9,9 +8,11 @@
 #include "dbmaint_style.h"
 #include "dbmaint_window.h"
 #include "dbmaint_worker.h"
+#include "arp/db/database.h"
 
 #include <QAtomicInt>
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDir>
@@ -151,7 +152,7 @@ int runSelfCheck()
     expect(upgrade.version == QLatin1String("7"), "版本号是 7");
     expect(upgrade.years == QLatin1String("2"), "保存年限是 2");
     expect(writeCfgVersion(&session, upgrade.sysId, QString::fromLatin1("9"),
-                           QString::fromLatin1("2026-11-09 09:30:00"), &error),
+                           QString::fromLatin1("2026-11-09 09:30:00"), QString(), &error),
            "写回配置版本");
     UpgradeView after;
     expect(loadUpgrade(&session, &after, &error), "再次读取版本");
@@ -159,7 +160,7 @@ int runSelfCheck()
     expect(after.updateTime == QLatin1String("2026-11-09 09:30:00"), "更新时间已写入");
     expect(after.version == QLatin1String("7"), "版本号列没有被改");
     expect(writeCfgVersion(&session, upgrade.sysId, QString::fromLatin1("abc"),
-                           QString::fromLatin1("2026-11-09 09:30:00"), &error) == false,
+                           QString::fromLatin1("2026-11-09 09:30:00"), QString(), &error) == false,
            "拒绝非数字配置版本");
 
     CleanupPlan plan;
@@ -222,62 +223,6 @@ int runSelfCheck()
     }
     expect(!onlineCleaned, "在线改库记录不按年限删除");
 
-    MemorySession gapSession;
-    expect(seedDemo(&gapSession, &error), "回调桩示例数据");
-    const int sitesBefore = gapSession.rowCount(QString::fromLatin1("CFGSITE"));
-    const int jobsBefore = gapSession.rowCount(QString::fromLatin1("ISA300BAK"));
-    SchemaGapHooks gap;
-    QStringList columns;
-    columns << QString::fromLatin1("SITEID") << QString::fromLatin1("SITENAME") << QString::fromLatin1("SITETYPE");
-    QVector<SqlValue> oneRow;
-    oneRow << SqlValue::fromText(QString::fromLatin1("8")) << SqlValue::fromText(trLine("另一示例"))
-           << SqlValue::fromText(QString::fromLatin1("0"));
-    QVector<QVector<SqlValue> > rows;
-    rows.append(oneRow);
-    expect(gap.importRows(&gapSession, QString::fromLatin1("CFGSITE"), columns, rows, 0, &summary, &error),
-           "导入回调桩返回");
-    expect(summary.contains(trLine("暂不可用")), "导入说明是回调桩");
-    expect(gapSession.rowCount(QString::fromLatin1("CFGSITE")) == sitesBefore, "导入回调桩不写库");
-    expect(gap.backup(&gapSession, QString(), 0, &summary, &error), "备份回调桩返回");
-    expect(summary.contains(trLine("暂不可用")), "备份说明是回调桩");
-    expect(gap.restore(&gapSession, QString(), 0, &summary, &error), "恢复回调桩返回");
-    expect(gapSession.rowCount(QString::fromLatin1("ISA300BAK")) == jobsBefore, "备份回调桩不写作业表");
-
-    ConfigTableHooks configHooks;
-    expect(configHooks.backupModeLabel().contains(trLine("暂不可用")),
-           "写入配置表时备份仍是回调桩");
-    const int jobsAtExport = session.rowCount(QString::fromLatin1("ISA300BAK"));
-    expect(configHooks.backup(&session, QString(), 0, &summary, &error), "配置表钩子的备份回调");
-    expect(summary.contains(trLine("暂不可用")) &&
-               session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
-           "配置表钩子不写备份表");
-    /* 导出文件放在本次运行独有的临时目录里，多个工作树同时跑自检不会互相覆盖。 */
-    QTemporaryDir csvDir;
-    expect(csvDir.isValid(), "建导出用的临时目录");
-    const QString csvPath = csvDir.filePath(QString::fromLatin1("site.csv"));
-    expect(configHooks.exportTable(&session, QString::fromLatin1("CFGSITE"), csvPath, 0, &summary, &error),
-           "导出已有厂站表");
-    QString csvText;
-    expect(readTextFile(csvPath, &csvText, &error), "读回导出文件");
-    expect(csvText.contains(QString::fromLatin1("SITEID")) && csvText.contains(trLine("示例厂站")),
-           "导出文件含原列名和示例厂站");
-    QFile extra(csvPath);
-    expect(extra.open(QIODevice::WriteOnly | QIODevice::Truncate), "重写导入文件");
-    extra.write("SITEID,SITENAME,SITETYPE\n9,示例厂站二,0\n");
-    extra.close();
-    QStringList importColumns;
-    QVector<QVector<SqlValue> > importRows;
-    expect(loadTableRows(QString::fromUtf8("SITEID,SITENAME,SITETYPE\n9,示例厂站二,0\n"),
-                         QString::fromLatin1("CFGSITE"), &importColumns, &importRows, &error),
-           "解析导入文件");
-    expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
-                                  &error),
-           "导入已有厂站表");
-    expect(session.rowCount(QString::fromLatin1("CFGSITE")) == 2, "厂站增加一行");
-    expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
-                                  &error) == false,
-           "主键重复被拒绝");
-
     const QByteArray savedPassword = qgetenv("ARP_DB_PASSWORD");
     qunsetenv("ARP_DB_PASSWORD");
     LibrarySession library;
@@ -317,12 +262,10 @@ int runSelfCheck()
     QFile::remove(missingIni);
 
     QAtomicInt cancel;
-    ConfigTableHooks workerHooks;
     MemorySession workerSession;
     expect(seedDemo(&workerSession, &error), "工作线程示例数据");
     TaskWorker worker(&cancel);
     worker.setSession(&workerSession);
-    worker.setHooks(&workerHooks);
     bool workerOk = false;
     QEventLoop loop;
     QObject holder;
@@ -381,6 +324,12 @@ int runSelfCheck()
         }
     }
     expect(toggle != 0, "有折叠导航");
+    QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
+    QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
+    QPushButton *importPreview = window.findChild<QPushButton *>(QStringLiteral("import.preview"));
+    expect(exportRun != 0 && backupRun != 0 && importPreview != 0 && !exportRun->isEnabled() &&
+               !backupRun->isEnabled() && !importPreview->isEnabled(),
+           "没接配置库时导出、导入、备份不可用");
     if (toggle != 0 && split != 0) {
         toggle->click();
         QApplication::processEvents();
@@ -435,14 +384,29 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     expect(upgrade.hasSys && upgrade.cfgVersion == QLatin1String("3") && upgrade.version == QLatin1String("7")
                && upgrade.years == QLatin1String("2"),
            "SQLite 配置版本、版本号和年限正确");
+    const int versionsBefore =
+        scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM RTMODIFYONLINE"));
     step(writeCfgVersion(&library, upgrade.sysId, QString::fromLatin1("9"),
-                         QString::fromLatin1("2026-11-09 09:30:00"), &error),
+                         QString::fromLatin1("2026-11-09 09:30:00"), QString::fromLatin1("自检维护"),
+                         &error),
          "SQLite 写回配置版本", error);
     UpgradeView after;
     step(loadUpgrade(&library, &after, &error), "SQLite 再次读取版本", error);
     expect(after.cfgVersion == QLatin1String("9") && after.updateTime == QLatin1String("2026-11-09 09:30:00")
                && after.version == QLatin1String("7"),
            "SQLite 配置版本和更新时间已写入");
+    /* 接库时写回系统参数经在线修改统一入口：多一个版本，明细指向系统参数这一行，改库版本标成已发布。 */
+    expect(scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM RTMODIFYONLINE")) == versionsBefore + 1
+               && scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE "
+                                                          "TABLENAME = 'SYSINFOTABLE' AND RECORDID = %1")
+                                          .arg(upgrade.sysId))
+                      == 1
+               && scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE "
+                                                          "MODIFYUSER = '自检维护' AND INDEXTYPE = 3"))
+                      == 1
+               && scalarInt(&library, QString::fromLatin1("SELECT MODIFYFLAG FROM DBMODIFYVERSION WHERE ID = 1"))
+                      == 1,
+           "SQLite 写回配置版本记了版本");
 
     CleanupPlan plan;
     step(previewCleanup(&library, QDate(2026, 11, 9), &plan, &error), "SQLite 清理预览", error);
@@ -469,7 +433,8 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     step(runCleanup(&library, plan, toDelete, 0, &summary, &error), "SQLite 执行清理", error);
     expect(rowCountOf(&library, "HTDAYSTORE_DATA") == 1, "SQLite 新日存储数据保留");
     expect(rowCountOf(&library, "HISSIGNDATA") == 1, "SQLite 未结束挂牌保留");
-    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 1, "SQLite 保存历史的索引保留");
+    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 2,
+           "SQLite 保存历史的索引保留（示例一行，写回配置版本记的一行）");
     expect(rowCountOf(&library, "HTCOSLOG") == 1, "SQLite 新变位保留");
     expect(rowCountOf(&library, "HTDAYSTORE") == 1, "SQLite 日存储定义保留");
 
@@ -479,6 +444,22 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
          "SQLite 读取变位记录", error);
     expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("YXNAME")),
            "SQLite 变位记录仍绑原列名");
+
+    /* 导入导出、备份恢复页接到配置库：厂站列表从库里读，操作按钮可用。 */
+    {
+        arp::db::Database database;
+        step(database.loadFromIni(ini, &error) && database.open(&error), "SQLite 另开一个连接给导出页", error);
+        DbMaintWindow window;
+        window.setDatabase(&database);
+        QComboBox *sites = window.findChild<QComboBox *>(QStringLiteral("export.site"));
+        QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
+        QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
+        expect(sites != 0 && sites->count() == 1 && exportRun != 0 && exportRun->isEnabled() && backupRun != 0 &&
+                   backupRun->isEnabled(),
+               "接库后导出页列出厂站，导出和备份可用");
+        window.setDatabase(0);
+        database.close();
+    }
 
     library.close();
     QFile::remove(ini);

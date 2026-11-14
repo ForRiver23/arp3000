@@ -6,10 +6,16 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QVector>
+
+#include <functional>
 
 namespace arp {
 namespace db {
 class Database;
+}
+namespace operate {
+struct OnlineModifyChange;
 }
 namespace studio {
 class StudioContext;
@@ -31,7 +37,9 @@ struct PictureEntry {
 };
 
 /*
- * 组态工具里的画面读写。接库时经 arp::db::Database 用绑定参数读写 PICFILEINFO 与 SCENEFILEINFO：
+ * 组态工具里的画面读写。接库时经 arp::db::Database 用绑定参数读写 PICFILEINFO 与 SCENEFILEINFO；
+ * 每次改库经在线修改统一入口（arp::operate::OnlineModifyLog）提交：画面行的改动与版本记录在一个事务里，
+ * 主备节点照版本同步（docs/data/online-modify.md）。
  * 画面内容写 QTCONTENT（arp_canvas 的格式），PICCONTENT 是 NS3000 原格式，不改写。
  * 没接库时用内存里的合成画面（MockCanvasData 的样例），修改不写库。
  * 每个 StudioContext 一份（of()），画面清单变化时发出 changed()。
@@ -71,7 +79,19 @@ private:
     void seedMemory();
     bool insert(qint64 picId, const QString &name, qint64 siteId, const QByteArray &content, QString *error);
     qint64 nextId() const;
-    bool savePolicies(const CanvasSceneData &scene, QString *error);
+    /* 画面里要写回的一条策略：policyRowId 那一行有没有，决定新加还是改。 */
+    struct PolicyWrite {
+        qint64 id;
+        qint64 grpId;
+        qint64 polId;
+        QString remark;
+        bool exists;
+    };
+    bool collectPolicies(const CanvasSceneData &scene, QList<PolicyWrite> *writes, QString *error) const;
+    bool writePolicies(const QList<PolicyWrite> &writes, QString *error);
+    bool commitChange(const QString &summary,
+                      const QVector<arp::operate::OnlineModifyChange> &changes,
+                      const std::function<bool(QString *)> &apply, QString *error);
 
     arp::studio::StudioContext *m_context;
     QList<PictureEntry> m_entries;

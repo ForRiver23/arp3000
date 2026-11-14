@@ -18,12 +18,14 @@ add_library(arp_config STATIC
     src/config_lookup.cpp
     src/comm_mount.cpp
     src/table_specs.cpp
+    src/config_values.cpp
     src/table_specs.h
     include/arp/config/config_row.h
     include/arp/config/config_snapshot.h
     include/arp/config/config_loader.h
     include/arp/config/config_lookup.h
-    include/arp/config/comm_mount.h)
+    include/arp/config/comm_mount.h
+    include/arp/config/config_values.h)
 
 target_include_directories(arp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(arp_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

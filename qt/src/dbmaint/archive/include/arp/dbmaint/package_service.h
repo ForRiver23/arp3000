@@ -28,6 +28,13 @@ struct PackageScope {
     bool includeCommon = false;  // 按厂站：同时带公共表（标准类型、图元库等，整表）
 };
 
+/* 厂站（编号与名称），给界面选「按厂站」用。 */
+struct SiteEntry {
+    qint64 id = 0;
+    QString name;
+};
+bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage);
+
 /* 按厂站导出时带的表（有厂站列的按厂站过滤，设备、与或分量、CVT 经上级带出）。 */
 QStringList siteScopeTables();
 /* 按厂站导出时可选带上的公共表（整表）。 */

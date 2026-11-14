@@ -4,7 +4,6 @@
 #include "arp/studio/config_page.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
-#include "dbmaint_hooks.h"
 #include "dbmaint_session.h"
 #include "dbmaint_window.h"
 
@@ -40,6 +39,7 @@ public:
                    ? SqlDialectSqlite
                    : SqlDialectOracle;
     }
+    arp::db::Database *database() const override { return m_database; }
 
 private:
     arp::db::Database *m_database;
@@ -60,14 +60,21 @@ public:
         }
         m_window->setWindowFlags(Qt::Widget);
         m_window->setSession(m_session.get());
-        m_window->setHooks(&m_hooks);
+        m_window->setDatabase(context->database());
+        /* 写回系统参数时，版本记录的修改人取组态工具当前登录的用户。 */
+        const auto followUser = [this, context]() {
+            const arp::ui::Session &session = context->session();
+            m_window->setOperatorName(session.isLoggedIn() ? session.userName() : QString());
+        };
+        followUser();
+        connect(context, &arp::studio::StudioContext::sessionChanged, this, followUser);
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
         root->addWidget(m_window);
         m_window->start();
     }
 
-    /* 窗口里的后台线程还在用会话和钩子，先删窗口再让成员析构。 */
+    /* 窗口里的后台线程还在用会话，先删窗口再让成员析构。 */
     ~DbMaintPage() override { delete m_window; }
 
     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
@@ -79,7 +86,6 @@ public:
 
 private:
     std::unique_ptr<Session> m_session;
-    ConfigTableHooks m_hooks;
     DbMaintWindow *m_window;
 };
 

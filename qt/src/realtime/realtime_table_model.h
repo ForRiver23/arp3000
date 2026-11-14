@@ -14,6 +14,9 @@ class RealtimeTableModel : public QAbstractTableModel {
     Q_OBJECT
 
 public:
+    // 遥信行的变位未确认标志（bool），取自断面；其余表、其余行给假。
+    static const int kUnackedRole = Qt::UserRole + 1;
+
     RealtimeTableModel(MemoryStore *store, TableKind kind, QObject *parent = 0);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const;
@@ -29,6 +32,8 @@ public:
 
 public slots:
     void onRowUpdated(int tableKind, int row);
+    void onTableAboutToReset(int tableKind);
+    void onTableReset(int tableKind);
 
 private:
     qint64 qualityOf(int row) const;
@@ -40,7 +45,7 @@ private:
     };
 
     // 遥测的越限状态：正常、越上限、越上上限、越下限、越下下限。
-    enum class LimitState { Normal = 0, High, HighHigh, Low, LowLow };
+    enum class LimitState { Normal = 0, High, HighHigh, Low, LowLow, Change };
 
     QString displayText(int row, int column) const;
     QString monitorReal(int row, const ColumnSpec &field, const QVariant &value) const;

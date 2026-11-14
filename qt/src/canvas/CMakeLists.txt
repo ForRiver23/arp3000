@@ -40,7 +40,6 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/wiring_canvas_widget.h
     include/arp/canvas/canvas_window.h
     include/arp/canvas/canvas_db_session.h
-    include/arp/canvas/canvas_version_channel.h
     include/arp/canvas/canvas_save_service.h
     include/arp/canvas/canvas_i18n.h
     include/arp/canvas/cfg_equip_records.h
@@ -83,7 +82,6 @@ set(ARP_CANVAS_SOURCES
     src/wiring_canvas_widget.cpp
     src/canvas_window.cpp
     src/canvas_db_session.cpp
-    src/canvas_version_channel.cpp
     src/canvas_save_service.cpp
     src/equip_point_catalog.cpp
     src/chart_data_service.cpp
@@ -213,7 +211,7 @@ target_include_directories(arp_canvas_studio
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src
 )
-target_link_libraries(arp_canvas_studio PUBLIC arp_canvas arp_studio_core arp_realtime arp_symbols arp_ui arp_db
+target_link_libraries(arp_canvas_studio PUBLIC arp_canvas arp_studio_core arp_realtime arp_symbols arp_ui arp_db arp_operate_modify
     Qt5::Widgets Qt5::Core)
 target_compile_options(arp_canvas_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 set_target_properties(arp_canvas_studio PROPERTIES

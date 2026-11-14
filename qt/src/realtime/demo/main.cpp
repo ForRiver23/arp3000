@@ -24,8 +24,8 @@ int saveShots(arp::RealtimeWindow *window, const QString &directory)
         QApplication::processEvents();
     }
 
-    const char *names[] = {"analog", "digital", "power", "control", "calc", "break"};
-    const int tabCount = window->page()->tabCount();
+    const char *names[] = {"analog", "digital", "power", "control", "calc", "break", "check"};
+    const int tabCount = qMin(window->page()->tabCount(), int(sizeof(names) / sizeof(names[0])));
     for (int index = 0; index < tabCount; ++index) {
         window->page()->setCurrentTab(index);
         for (int i = 0; i < 4; ++i) {
