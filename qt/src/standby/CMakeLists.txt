@@ -66,6 +66,8 @@ endif()
 
 # 主备节点：StandbyMachine 接 netbus 真实传输与实时库断面同步。
 add_library(arp_standby_pair STATIC
+    src/event_sync.cpp
+    src/event_sync.h
     src/image_sync.cpp
     src/image_sync.h
     src/modify_log_store.cpp
@@ -76,6 +78,8 @@ add_library(arp_standby_pair STATIC
     src/node_info_writer.h
     src/standby_pair_node.cpp
     src/standby_pair_node.h
+    src/state_relay.cpp
+    src/state_relay.h
 )
 target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # 改库同步：dbmodify 的在线改库日志经节点的 netbus 追平，dbsync 的版本通道核对与角色判定。
@@ -111,5 +115,22 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     )
     add_test(NAME standby_sync COMMAND arp_standby_sync_check)
     set_tests_properties(standby_sync PROPERTIES TIMEOUT 180)
+
+    # 双机事件与状态同步端到端：每台起 arp_rtdbmng、节点（--attach）、arp_scada，各用一个临时 SQLite 库。
+    add_executable(arp_standby_events_check tests/events_check.cpp)
+    target_link_libraries(arp_standby_events_check PRIVATE arp_standby_pair arp_core Qt5::Network)
+    set_target_properties(arp_standby_events_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    add_dependencies(arp_standby_events_check arp_db_sqlite arp_rtdbmng arp_scada)
+    add_test(NAME standby_events COMMAND arp_standby_events_check
+        --host $<TARGET_FILE:arp_rtdbmng>
+        --scada $<TARGET_FILE:arp_scada>
+        --driver $<TARGET_FILE:arp_db_sqlite>
+        --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+        --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
+    set_tests_properties(standby_events PROPERTIES TIMEOUT 200)
     set_tests_properties(standby_pair PROPERTIES TIMEOUT 120)
 endif()

@@ -6,11 +6,13 @@
 // 双网两个平面各发一份，接收端去重。心跳带上角色与两张网卡的状态，供对端判定。
 // 命令通过本节点的实时库命令队列进来，用于切断或恢复某一平面（自检用）。
 
+#include "event_sync.h"
 #include "image_sync.h"
 #include "modify_log_store.h"
 #include "modify_sync.h"
 #include "node_info_writer.h"
 #include "standby_machine.h"
+#include "state_relay.h"
 
 #include "arp/dbmodify/dbmodifyserver.h"
 #include "arp/netbus/net_bus.h"
@@ -117,9 +119,15 @@ private:
     ModifySync m_modify;
     // 给了 --db-config 时日志落库，重启后从库里装回。
     ModifyLogStore m_modifyStore;
-    // RTNODEINFO 写回、改库日志落库共用的一条连接（m_nodeInfo、m_modifyStore 持有它的指针）。
+    // RTNODEINFO 写回、改库日志落库、事件复制共用的一条连接（各自持有它的指针）。
     // 主循环单线程，事务不嵌套，一个节点占库的一条连接就够。
     arp::db::Database m_db;
+    // 事件行复制与确认对账（库到库），人机请求转发与人工状态同步（实时库到实时库）。
+    EventSync m_events;
+    StateRelay m_relay;
+    // 最近一次 dbsync::resolveNodeRoles 的结果：一主一备都判清了、本机是判定出的主。
+    bool m_rolesResolved;
+    bool m_localPrimary;
     QString m_lastCommitError;
     NodeInfoWriter m_nodeInfo;
     // 对端心跳最近一次到达的时刻与它报的网卡状态，写回对端那一行用。

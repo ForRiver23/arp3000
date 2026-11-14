@@ -11,10 +11,11 @@
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
 | `arp_standby` | 库 | | 主备判定（只依赖 Qt5::Core） |
-| `arp_standby_pair` | 库 | | 主备节点：netbus 心跳、断面同步、改库同步与落库、只读状态文件 |
+| `arp_standby_pair` | 库 | | 主备节点：netbus 心跳、断面同步、改库同步与落库、事件与状态同步、只读状态文件 |
 | `arp_standby_selftest_check` | 自检 | `standby_selftest` | 判定规则的单元自检 |
 | `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后、改库同步（追平、核对、落库、重启装回） |
 | `arp_standby_sync_check` | 自检与测量 | `standby_sync` | 断面同步：负载下的滞后与带宽、双网去重、丢帧重发、两边整表一致。完整规模 `--points 100000` |
+| `arp_standby_events_check` | 自检与测量 | `standby_events` | 事件与状态同步：每台起 arp_rtdbmng、节点（`--attach`）、arp_scada；事件复制、备机确认与置数转主机、杀主机后备机升主、原主机恢复 |
 
 ## 节点与报文
 
@@ -92,6 +93,52 @@ UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）
 - 同步的是改库日志本身；把 CFGMODIFYLOG 的修改内容应用到备机的配置表，要等 CONTENTBEFORE/CONTENTAFTER
   的格式确认。
 
+## 事件与状态同步
+
+scada 只在主机上产生事件（段头节点角色，见下节），备机的 scada 只取空队列。节点把主机产生的事件行、
+人工状态带到备机，把备机上的人机请求转给主机执行，备机升主后未确认的告警不丢、不重复。
+
+事件行复制（`src/event_sync.h`，报文正文首字节 `E`，给了 `--db-config` 才工作）：
+
+- 对应的表：HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG，只复制本站事件（REMOTEID = 0）。
+- 两个节点每 100 毫秒报告本机库里四张表各自的最大 LOCALID。角色判清（一主一备，`dbsync::resolveNodeRoles`，
+  与改库同步相同）时，LOCALID 大的一方把大于对端报告值的行按 LOCALID 升序发给小的一方，一条报文约 48 KB，
+  一次最多 4 条；对端应用后立即再报告，发送方接着发。平时是主机发给备机；备机升主期间新产生的行，原主机恢复后发回去。
+- 接收方插入前先查本机库里这段 LOCALID 已有的行，已有的跳过（两台共用一个库、重发、双主期间各自编过同号的行），
+  一批行一个 arp_db 事务。值按驱动读出的文本原样写回，两台要用同一种库。
+- 确认对账：备机每秒把本机库里未确认的变位行（HTCOSLOG.FLAGACK，最新的最多 1000 个）的 LOCALID 发给主机，
+  主机回其中已确认的行与 ACKPERSON，备机写成已确认。确认只增不减。
+- 角色判不清（双主、对端不在）时不复制。
+
+人机请求转发与人工状态（`src/state_relay.h`，报文正文首字节 `F`）：
+
+- 备机节点用只读游标（`readAckSince`、`readCommandSince`、`readManualSince`）读本机实时库的确认、遥控请求、
+  人工命令队列，原样转给主机节点，主机节点写进本机队列，由主机的 scada 执行。确认在主机写库后经上面的对账回到
+  备机库；遥控的 HTOPERATIONLOG 行随事件复制回来。节点自己的命令（`kNodeCommandStep`）不转。
+- 转进来的请求记下指纹，角色刚好翻转时不再转回去；备机刚成为备机时游标从队列末尾开始，只转之后的请求。
+- 主机每 250 毫秒列出本机断面上处于人工状态（置数、封锁）的点，有变化时、或每 5 秒发一次全表；备机按表设本机断面
+  的人工状态（值与品质由断面同步带过来）。点还没有断面时设不上，每 250 毫秒再对一次。升主后 scada 按断面上的人工状态
+  补人工点记录、从库里重装 LOCALID 序号（scada 一侧，见 qt/src/scada/README.md）。
+
+人机（告警窗）按 LOCALID 增量读库，升主后游标不变就不会重复弹出；人机连备机的实时库时，确认与遥控请求经上面的转发到主机。
+
+### 实测（4 核，本机回环，SQLite，`arp_standby_events_check`，7 次）
+
+| 项 | 数 |
+| --- | --- |
+| 19 条变位 + 1 条 SOE 复制到备机库 | 130–210 毫秒 |
+| 单条变位从前置写入到出现在备机库（10 个探针） | p50 98–111 毫秒，最大 112–155 毫秒（报告周期 100 毫秒） |
+| 备机上确认：主机库已确认 / 两库都已确认 | 48–73 毫秒 / 51–77 毫秒 |
+| 备机上置数：转给主机执行，人工状态回到两边断面 | 120–325 毫秒 |
+| 杀主机（节点与 scada）后备机升主 | 977–1053 毫秒；未确认告警保留，新变位序号接着编、不重复 |
+| 原主机重启后重新为主、两库一致 | 814–866 毫秒 |
+
+### 已知限制
+
+- scada 的确认只写变位行（HTCOSLOG），对账也只对这张表；SOE、越限、操作记录只复制行。
+- 双主期间两边各自编了同号的行时各自保留自己的，不合并；人机按 LOCALID 读库时会看到两边不同的内容。
+- 事件只在给了 `--db-config` 时复制；不给库的节点只做断面与人工状态同步。
+
 ## 实时库与节点角色
 
 - 节点缺省自己建实时库段（自检用）；`--attach` 时附着 arp_rtdbmng 已经建好的段（产品部署，与 scada 共用，最多等 20 秒）。
@@ -141,6 +188,9 @@ UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）
 | `hostSlaveProp` | 本机主备偏好 |
 | `sync` | 断面同步计数（见上） |
 | `modify` | 改库同步：`version`、`peerVersion`、`commits`、`snapshotsSent`、`chunksSent`、`snapshotsApplied`、`versionsApplied`、`applyErrors`、`checks`、`checkedVersion`、`channelEqual`（-1 未核对、0 不一致、1 一致）、`rolesReason`、`lastError`、`lastCommitError`；落库 `storeEnabled`、`storeReady`、`loadedVersion`、`persistedVersion`、`storeWrites`、`storeFailures`、`storeLastFlushUs`、`storeError` |
+| `events` | 事件复制：`localMax`、`peerMax`（四张表的最大 LOCALID，顺序 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG）、`rowsSent`、`rowsInserted`、`rowsSkipped`、`acksApplied`、`failures`、`lastError` |
+| `relay` | 请求转发与人工状态：`acksForwarded`、`commandsForwarded`、`manualForwarded`、`requestsInjected`、`holdListsSent`、`holdChanges` |
+| `rolesResolved` | 一主一备是否已判清（事件复制与转发只在判清时工作） |
 
 ## 切换结果写回已有列
 
