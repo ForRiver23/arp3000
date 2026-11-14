@@ -51,6 +51,12 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - scada 经运行库状态机处理。通过的阶段写进遥控下行队列 `writeControlDown`，前置用 `popControlDown` 取走下发。
 - 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
 - 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
+- 五防与操作人（rtdb 布局 10 起命令记录里的 `wfResult`、`wfRuleId`、`operatorName`、`supervisorName`、`ticketId`、`ticketItem`，
+  字段与客户端的填法见 qt/src/rtdb/README.md）：
+  - HTOPERATIONLOG 的 OPERATORNAME、SUPERVISORNAME 取命令里的人名（没带时为 SQL NULL）；票内遥控（`ticketId` 非 0）在
+    OPERATIONMSG 记「操作票 票号 第 项号 项」（表里没有票号列）。前置回执、超时的记录取最近一次选择或执行带来的人名与票号。
+  - 放行暂时仍按「五防通过、操作人与监护人已核对」处理，不看 `wfResult`：要等客户端把五防结果真正填进命令后才切换
+    （用户定的安全兜底）。
 
 ### IEC 104 设点与步调节（control_type 4–7）
 

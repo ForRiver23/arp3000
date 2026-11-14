@@ -881,6 +881,8 @@ void ScadaProcess::pumpResults()
 void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 {
     // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理，状态机只判阶段。
+    // 五防暂按通过放行：要等客户端把五防结果真正填进命令（rtdb 布局 10 的 wfResult）后才按它判
+    // （用户定的安全兜底，见 README「遥控约定」）。操作人、监护人、操作票取命令里的，照写 HTOPERATIONLOG。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
     control.CONTROLTYPE = command.CONTROLTYPE;
@@ -892,6 +894,12 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     control.conditionPassed = true;
     control.operatorChecked = true;
     control.supervisorChecked = true;
+    control.OPERATORNAME = QString::fromUtf8(
+        rtdb::utf8Field(command.operatorName, sizeof(command.operatorName)).c_str());
+    control.SUPERVISORNAME = QString::fromUtf8(
+        rtdb::utf8Field(command.supervisorName, sizeof(command.supervisorName)).c_str());
+    control.ticketId = command.ticketId;
+    control.ticketItem = command.ticketItem;
 
     HtOperationLog log;
     switch (static_cast<int>(command.controlStep)) {

@@ -112,6 +112,15 @@ QString ctrlText(const char* source)
     return ScadaRuntime::tr(source);
 }
 
+// 票内遥控在 OPERATIONMSG 里记票号与项号（HTOPERATIONLOG 没有票号列）；单项遥控为空。
+QString ticketText(qint64 ticketId, qint64 ticketItem)
+{
+    if (ticketId == 0) {
+        return QString();
+    }
+    return ScadaRuntime::tr("操作票 %1 第 %2 项").arg(ticketId).arg(ticketItem);
+}
+
 void appendEvents(ScadaEvents* to, const ScadaEvents& from)
 {
     to->cos += from.cos;
@@ -164,6 +173,11 @@ public:
         double OPERVALUE = 0;
         int phase = control_phase::Idle;
         qint64 deadlineMs = 0;
+        // 最近一次命令（选择或执行）带来的人名与操作票，前置回执、超时的记录照写。
+        QString OPERATORNAME;
+        QString SUPERVISORNAME;
+        qint64 ticketId = 0;
+        qint64 ticketItem = 0;
     };
 
     explicit Private(ScadaRuntime* owner);
@@ -857,6 +871,9 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
         log.OPERVALUE = command.OPERVALUE;
     }
     log.STARTTIME = when;
+    log.OPERATORNAME = command.OPERATORNAME;
+    log.SUPERVISORNAME = command.SUPERVISORNAME;
+    log.OPERATIONMSG = ticketText(command.ticketId, command.ticketItem);
     log.OPERATIONRESULT = result;
     return log;
 }
@@ -873,6 +890,9 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     log.OPERTYPE = session.OPERTYPE;
     log.OPERVALUE = session.OPERVALUE;
     log.STARTTIME = when;
+    log.OPERATORNAME = session.OPERATORNAME;
+    log.SUPERVISORNAME = session.SUPERVISORNAME;
+    log.OPERATIONMSG = ticketText(session.ticketId, session.ticketItem);
     log.OPERATIONRESULT = result;
     return log;
 }
@@ -920,6 +940,10 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     session.OPERVALUE = command.hasOperValue ? command.OPERVALUE : it.value().SETTINGVALUE;
     session.phase = control_phase::Selected;
     session.deadlineMs = when + operTimeoutMs();
+    session.OPERATORNAME = command.OPERATORNAME;
+    session.SUPERVISORNAME = command.SUPERVISORNAME;
+    session.ticketId = command.ticketId;
+    session.ticketItem = command.ticketItem;
     sessions.insert(command.CTRLSIGNALID, session);
     it.value().OPERTYPE = command.OPERTYPE;
     reschedule();
@@ -955,6 +979,10 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     }
     sessionIt.value().phase = control_phase::Executing;
     sessionIt.value().deadlineMs = when + operTimeoutMs();
+    sessionIt.value().OPERATORNAME = command.OPERATORNAME;
+    sessionIt.value().SUPERVISORNAME = command.SUPERVISORNAME;
+    sessionIt.value().ticketId = command.ticketId;
+    sessionIt.value().ticketItem = command.ticketItem;
     if (command.hasOperValue) {
         it.value().SETTINGVALUE = command.OPERVALUE;
         sessionIt.value().OPERVALUE = command.OPERVALUE;

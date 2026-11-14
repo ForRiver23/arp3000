@@ -3,7 +3,8 @@
 // 临时 SQLite 库由 01_schema.sql 与 synthetic_fixture.sql 建成（全部是合成数据）。
 // 起 arp_rtdbmng 与 arp_scada 两个子进程。本进程扮演前置与人机：
 //   1. 遥信变位、SOE、越限遥测写进实时库，核对 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG 行与列值；
-//   2. 遥控选择、执行经运行库下发（popControlDown），前置回执成功后写 HTOPERATIONLOG；
+//   2. 遥控选择、执行经运行库下发（popControlDown），前置回执成功后写 HTOPERATIONLOG，
+//      三行都记命令里的操作人、监护人与操作票；
 //   3. HTLOCALID 序号递增且与事件表的最大序号一致；
 //   4. 库断开（本进程持有 EXCLUSIVE 锁）时事件留在内存缓冲，恢复后补写，序号连续，不丢。
 //   5. 遥脉：前置 writeYm 写累计量，scada 取空遥脉队列，断面是最后一条。
@@ -283,10 +284,17 @@ CommandValue makeCommand(qint64 ctrlId, qint64 controlType, qint64 operType, dou
 void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString());
-    expectStatus(front.writeCommand(makeCommand(ctrlId, 0, 1, 1.0, 1)), kOk,
-                 "front: select command queued");
-    expectStatus(front.writeCommand(makeCommand(ctrlId, 0, 1, 1.0, 2)), kOk,
-                 "front: execute command queued");
+    // 人机带上操作人、监护人与操作票（五防结果填通过；放行暂不看它）。
+    CommandValue select = makeCommand(ctrlId, 0, 1, 1.0, 1);
+    select.wfResult = arp::rtdb::WfResultPassed;
+    arp::rtdb::copyUtf8Field("操作员甲", select.operatorName, sizeof(select.operatorName));
+    arp::rtdb::copyUtf8Field("监护人乙", select.supervisorName, sizeof(select.supervisorName));
+    select.ticketId = 21;
+    select.ticketItem = 4;
+    CommandValue execute = select;
+    execute.controlStep = 2;
+    expectStatus(front.writeCommand(select), kOk, "front: select command queued");
+    expectStatus(front.writeCommand(execute), kOk, "front: execute command queued");
 
     // 前置从下行队列取走阶段命令。
     CommandValue down = CommandValue();
@@ -307,6 +315,13 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
     }, kWaitMs), "operation rows written for select, execute and confirm");
     expectTrue(countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString()) > before,
                "operation table grew");
+    // 选择、执行、前置回执三行都记命令里的操作人、监护人和操作票。
+    const QString people = QStringLiteral(
+        "CTRLSIGID = %1 AND OPERATORNAME = '操作员甲' AND SUPERVISORNAME = '监护人乙' "
+        "AND OPERATIONMSG = '操作票 21 第 4 项'").arg(ctrlId);
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"), people) >= 3;
+    }, kWaitMs), "select, execute and confirm rows carry the operator, supervisor and ticket");
 }
 
 // 设点：RTCONTROL 里 CONTROLTYPE=6（短浮点设点）的一行。超出范围的选择不下发；
