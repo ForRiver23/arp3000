@@ -23,9 +23,6 @@ public:
     virtual ExecResult exec(const std::string& statement) = 0;
 };
 
-typedef Session* (*SessionFactory)();
-
-void set_session_factory(SessionFactory factory);
 Session* open_session();
 
 }
