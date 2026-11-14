@@ -166,8 +166,19 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
     for (const auto &control : snapshot.controls) {
         runtime->setControl(toControl(control));
     }
-    // SYSINFOTABLE 还没进 arp_config 时用运行库的缺省值（OPERTIMEOUT 15 秒）。
-    runtime->setSysInfo(SysInfo());
+    // 系统参数：现在只取是否有五防 ISWFEXIST 与五防闭锁 WFLOCK（第一行，空值按 0：没有、退出），
+    // 其余列仍用运行库的缺省值（OPERTIMEOUT 15 秒、操作人与监护人按人机已核对）。
+    SysInfo info;
+    if (!snapshot.sysInfo.isEmpty()) {
+        const auto &sys = snapshot.sysInfo.first();
+        if (!sys.isNull(QStringLiteral("ISWFEXIST"))) {
+            info.ISWFEXIST = sys.row.ISWFEXIST;
+        }
+        if (!sys.isNull(QStringLiteral("WFLOCK"))) {
+            info.WFLOCK = sys.row.WFLOCK;
+        }
+    }
+    runtime->setSysInfo(info);
     return true;
 }
 

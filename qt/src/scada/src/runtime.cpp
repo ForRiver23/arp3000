@@ -112,6 +112,17 @@ QString ctrlText(const char* source)
     return ScadaRuntime::tr(source);
 }
 
+// 放行时的说明（五防不可用、按设置允许）记在 OPERATIONMSG 前面，票号接在后面。
+HtOperationLog withNote(HtOperationLog log, const QString& note)
+{
+    if (!note.isEmpty()) {
+        log.OPERATIONMSG = log.OPERATIONMSG.isEmpty()
+            ? note
+            : note + ScadaRuntime::tr("；") + log.OPERATIONMSG;
+    }
+    return log;
+}
+
 // 票内遥控在 OPERATIONMSG 里记票号与项号（HTOPERATIONLOG 没有票号列）；单项遥控为空。
 QString ticketText(qint64 ticketId, qint64 ticketItem)
 {
@@ -245,7 +256,14 @@ private:
     void commitZone(AnalogSlot& slot, int zone, qint64 when, QVector<HtBreakLimitLog>* out);
     HtBreakLimitLog makeLimit(const AnalogSlot& slot, int type, qint64 start, qint64 end, qint64 recovered,
         double breakValue, double recoverValue) ;
-    QString rejectReason(const RtControl& row, const ControlCommand& command) const;
+    // 拒绝原因；五防拒绝时 detail 给出写进 OPERATIONMSG 的说明（违反的规则），其余拒绝不动它。
+    // 五防不可用而按设置放行时，note 给出写进 OPERATIONMSG 的说明（这时不拒绝）。
+    QString rejectReason(const RtControl& row, const ControlCommand& command, QString* detail,
+        QString* note) const;
+    QString wfVerdict(const RtControl& row, const ControlCommand& command, QString* detail,
+        QString* note) const;
+    HtOperationLog rejectOper(const RtControl& row, const ControlCommand& command, const QString& reason,
+        const QString& detail, qint64 when);
     bool takeExpired(qint64 id, qint64 when, HtOperationLog* out);
     HtOperationLog makeOper(const RtControl* row, const ControlCommand& command, bool ok, const QString& result,
         qint64 when);
@@ -788,13 +806,74 @@ RtControl ScadaRuntime::Private::control(qint64 id) const
     return it.value();
 }
 
-QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command) const
+// 五防放行的一处判断（用户 2026-11-14 定的统一规则，客户端、前置、scada 一致）：
+//   SYSINFOTABLE.ISWFEXIST 为 0（没有五防）或 RTCONTROL.NEEDWFCHECK 为 0：不查，放行。
+//   五防闭锁 SYSINFOTABLE.WFLOCK 是总开关。退出时都不拦，只把不通过、不可用照实记进 note
+//   （「五防不通过（违反五防规则 N：提示），五防闭锁已退出，未拦」），通过与未经五防不额外记。
+//   投入时按 wfResult：1 通过放行；3 不可用时 RTCONTROL.WFINVALIDYK 非 0（五防不可用时仍允许该遥控）放行，
+//   note 记「五防不可用，按设置允许」，为 0 拒「五防不可用」；2 不通过拒，detail 记规则号与提示；
+//   0 拒「未经五防」；其他值拒「五防结果无效」。
+// 放行返回空串。
+QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlCommand& command,
+    QString* detail, QString* note) const
+{
+    if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0) {
+        return QString();
+    }
+    QString violation;
+    if (command.wfResult == wf_result::Rejected) {
+        violation = command.wfRuleId != 0
+            ? ScadaRuntime::tr("违反五防规则 %1").arg(command.wfRuleId)
+            : ctrlText("违反五防规则");
+        if (!command.wfHint.isEmpty()) {
+            violation += ScadaRuntime::tr("：") + command.wfHint;
+        }
+    }
+    if (sys.WFLOCK == 0) {
+        switch (static_cast<int>(command.wfResult)) {
+        case wf_result::Passed:
+        case wf_result::Unchecked:
+            break;
+        case wf_result::Rejected:
+            *note = ScadaRuntime::tr("五防不通过（%1），五防闭锁已退出，未拦").arg(violation);
+            break;
+        case wf_result::Unavailable:
+            *note = ctrlText("五防不可用，五防闭锁已退出，未拦");
+            break;
+        default:
+            *note = ctrlText("五防结果无效，五防闭锁已退出，未拦");
+            break;
+        }
+        return QString();
+    }
+    switch (static_cast<int>(command.wfResult)) {
+    case wf_result::Passed:
+        return QString();
+    case wf_result::Unavailable:
+        if (row.WFINVALIDYK != 0) {
+            *note = ctrlText("五防不可用，按设置允许");
+            return QString();
+        }
+        return ctrlText("五防不可用");
+    case wf_result::Rejected:
+        *detail = violation;
+        return ctrlText("五防不通过");
+    case wf_result::Unchecked:
+        return ctrlText("未经五防");
+    default:
+        return ctrlText("五防结果无效");
+    }
+}
+
+QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command,
+    QString* detail, QString* note) const
 {
     if (sys.REMOTELOCALLOCK != 0) {
         return ctrlText("就地闭锁");
     }
-    if (sys.WFLOCK != 0) {
-        return ctrlText("五防闭锁");
+    const QString wf = wfVerdict(row, command, detail, note);
+    if (!wf.isEmpty()) {
+        return wf;
     }
     if (command.OPERTYPE != oper_type::Trip && command.OPERTYPE != oper_type::Close
         && command.OPERTYPE != oper_type::Stop) {
@@ -824,15 +903,6 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
     }
     if (row.CONDITIONEXPID != 0 && row.CONDITIONEXPID != -1 && !command.conditionPassed) {
         return ctrlText("条件不满足");
-    }
-    if (row.NEEDWFCHECK != 0) {
-        if (!command.wfAvailable) {
-            if (row.WFINVALIDYK == 0) {
-                return ctrlText("五防无效");
-            }
-        } else if (!command.wfCheckPassed) {
-            return ctrlText("五防校验未过");
-        }
     }
     if (row.NEEDCHECKSTATE != 0 && command.OPERTYPE != oper_type::Stop
         && !control_type::isRegulating(row.CONTROLTYPE)) {
@@ -877,6 +947,19 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     log.OPERATIONRESULT = result;
     log.ticketId = command.ticketId;
     log.ticketItem = command.ticketItem;
+    return log;
+}
+
+// 拒绝的记录：五防拒绝时 OPERATIONMSG 记违反的规则，票内遥控再接上票号与项号。
+HtOperationLog ScadaRuntime::Private::rejectOper(const RtControl& row, const ControlCommand& command,
+    const QString& reason, const QString& detail, qint64 when)
+{
+    HtOperationLog log = makeOper(&row, command, false, reason, when);
+    if (!detail.isEmpty()) {
+        log.OPERATIONMSG = log.OPERATIONMSG.isEmpty()
+            ? detail
+            : detail + ScadaRuntime::tr("；") + log.OPERATIONMSG;
+    }
     return log;
 }
 
@@ -934,9 +1017,11 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     if (sessions.contains(command.CTRLSIGNALID)) {
         return makeOper(&it.value(), command, false, ctrlText("已在选择或执行"), when);
     }
-    const QString reason = rejectReason(it.value(), command);
+    QString detail;
+    QString note;
+    const QString reason = rejectReason(it.value(), command, &detail, &note);
     if (!reason.isEmpty()) {
-        return makeOper(&it.value(), command, false, reason, when);
+        return rejectOper(it.value(), command, reason, detail, when);
     }
     Session session;
     session.CTRLSIGNALID = command.CTRLSIGNALID;
@@ -953,7 +1038,7 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     sessions.insert(command.CTRLSIGNALID, session);
     it.value().OPERTYPE = command.OPERTYPE;
     reschedule();
-    return makeOper(&it.value(), command, true, ctrlText("选择成功"), when);
+    return withNote(makeOper(&it.value(), command, true, ctrlText("选择成功"), when), note);
 }
 
 HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
@@ -979,9 +1064,11 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
         && command.OPERVALUE != sessionIt.value().OPERVALUE) {
         return makeOper(&it.value(), command, false, ctrlText("设定值与选择时不一致"), when);
     }
-    const QString reason = rejectReason(it.value(), command);
+    QString detail;
+    QString note;
+    const QString reason = rejectReason(it.value(), command, &detail, &note);
     if (!reason.isEmpty()) {
-        return makeOper(&it.value(), command, false, reason, when);
+        return rejectOper(it.value(), command, reason, detail, when);
     }
     sessionIt.value().phase = control_phase::Executing;
     sessionIt.value().deadlineMs = when + operTimeoutMs();
@@ -994,7 +1081,7 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
         sessionIt.value().OPERVALUE = command.OPERVALUE;
     }
     reschedule();
-    return makeOper(&it.value(), command, true, ctrlText("执行已下发"), when);
+    return withNote(makeOper(&it.value(), command, true, ctrlText("执行已下发"), when), note);
 }
 
 HtOperationLog ScadaRuntime::Private::cancel(const ControlCommand& command)

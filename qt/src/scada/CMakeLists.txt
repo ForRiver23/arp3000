@@ -61,9 +61,12 @@ add_executable(arp_scada
   src/scada_process.cpp
   src/scada_config_source.cpp
   src/scada_event_store.cpp
+  src/wf_rule_hint.cpp
+  src/wf_rule_hint.h
 )
 target_include_directories(arp_scada PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb Qt5::Core)
+# arp_wf：五防不通过时按规则号再求一次规则，取提示文字写进 HTOPERATIONLOG（wf_rule_hint.h）。
+target_link_libraries(arp_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb arp_wf Qt5::Core)
 set_target_properties(arp_scada PROPERTIES
   CXX_STANDARD 11
   CXX_STANDARD_REQUIRED ON

@@ -17,6 +17,8 @@
 //      出告警，事件名带置数标记。
 //   8. 节点角色：段头角色为备时变位不出事件、确认照常写库；由备变主后按断面重置运行库，
 //      之后的变位照常出事件，序号接着库里的编。
+//   9. 五防放行的统一规则（有无五防、闭锁投入与退出、NEEDWFCHECK 0 与 1、WFINVALIDYK）：被拒的不下发、
+//      记原因与违反的规则和提示；通过的、不查五防的照常下发；不可用按设置放行、闭锁退出放过的都写明。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -914,6 +916,156 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
     front.setNodeRole(arp::rtdb::NodeRoleUnknown);
 }
 
+// 第 9 项：五防放行（统一规则），系统参数与五防规则只在本临时库里加，每改一次重启 scada：
+//   有五防、闭锁投入：要经五防的遥控（NEEDWFCHECK = 1）结果不是通过的拒绝、不下发，HTOPERATIONLOG 记原因，
+//   不通过时 OPERATIONMSG 记违反的规则、规则的提示（按 arp_wf 的约定求出）与操作票；通过的照常下发；
+//   WFINVALIDYK = 1（五防不可用时仍允许）的遥控不可用时下发并写明，未经五防照样拒绝；NEEDWFCHECK = 0 的不查；
+//   闭锁退出：不拦，不通过照实写进记录；没有五防（ISWFEXIST = 0）：不查，记录不额外写。
+void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                    const Paths &paths, const QString &iniPath, const QString &instance,
+                    qint64 ctrlId, qint64 yxId)
+{
+    const qint64 allowId = 901;
+    const qint64 freeId = 902;
+    QString error;
+    const QString controlRow = QStringLiteral(
+        "INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, BAYID, EQUIPID, NODEALIAID, "
+        "UNITID, UNITMODELID, CLOSEPOINTID, TRIPPOINTID, STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, "
+        "CLOSESEQINNODE, TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, YKALLOWSTOP, WFINVALIDYK) "
+        "VALUES (%1, 'wf %1', 1, 1, 1, 1, 1, 1, 4, 0, 0, 1, 0, 0, 0, 0, %2, 0, %3)");
+    expectTrue(verifier->exec(QStringLiteral("INSERT INTO SYSINFOTABLE (SERVERMODE, CONTROLSTATE, "
+                                             "ISWFEXIST, WFLOCK) VALUES (0, 0, 1, 1)"),
+                              &error)
+                   && verifier->exec(QStringLiteral("UPDATE RTCONTROL SET NEEDWFCHECK = 1 WHERE "
+                                                    "CTRLSIGNALID = %1").arg(ctrlId),
+                                     &error)
+                   && verifier->exec(controlRow.arg(allowId).arg(1).arg(1), &error)
+                   && verifier->exec(controlRow.arg(freeId).arg(0).arg(0), &error),
+               "wf: five-prevention on, lock on and three controls set in the temporary database");
+    // 五防规则与提示（arp_wf 的约定）：规则 77 要遥信是 9（永远不满足），不满足时提示编码 5。
+    expectTrue(verifier->exec(QStringLiteral(
+                                  "INSERT INTO CFGWFRULE (ID, RULEID, SITEID, WFEQUIPSN, RULETYPE, "
+                                  "WFEXP, VALID) VALUES (1, 77, 1, 'wf77', 1, "
+                                  "'NEED(EQ(yx(%1), 9), 5)', 1)")
+                                  .arg(yxId),
+                              &error)
+                   && verifier->exec(QStringLiteral(
+                                         "INSERT INTO CFGWFRULEWARNINGTYPE (ID, WARNINGTYPEID, "
+                                         "WARNINGCODE, WARNINGINFO) VALUES (1, 1, 5, '接地刀闸未拉开')"),
+                                     &error),
+               "wf: rule 77 and its warning added in the temporary database");
+    const auto restart = [&](const char *name) {
+        scada->terminate();
+        scada->waitForFinished(5000);
+        expectTrue(startScada(scada, paths, iniPath, instance), name);
+    };
+    restart("wf: scada restarted with five-prevention and the lock on");
+
+    const auto send = [&front](qint64 id, qint64 step, qint64 wfResult, qint64 ruleId) {
+        CommandValue command = makeCommand(id, 0, 1, 1.0, step);
+        command.wfResult = wfResult;
+        command.wfRuleId = ruleId;
+        command.ticketId = ruleId != 0 ? 8 : 0;
+        command.ticketItem = ruleId != 0 ? 1 : 0;
+        arp::rtdb::copyUtf8Field("操作员甲", command.operatorName, sizeof(command.operatorName));
+        return front.writeCommand(command) == kOk;
+    };
+    const auto rows = [verifier](qint64 id, const QString &where) {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                       QStringLiteral("CTRLSIGID = %1 AND %2").arg(id).arg(where));
+    };
+    const auto logged = [&rows](qint64 id, const QString &where) {
+        return waitUntil([&]() { return rows(id, where) >= 1; }, kWaitMs);
+    };
+    CommandValue down = CommandValue();
+    // 选择下发了就撤销，留给下一项。
+    const auto sentDownThenCancel = [&](qint64 id, qint64 wfResult, const char *name) {
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.CTRLSIGNALID == id
+                       && down.controlStep == 1,
+                   name);
+        expectTrue(send(id, 3, wfResult, 0), "wf: cancel queued");
+        expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                       && front.popControlDown(&down) && down.controlStep == 3,
+                   "wf: cancel sent down");
+    };
+
+    // 1. 有五防、闭锁投入、要经五防的遥控：按结果判。
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 77), "wf: rejected select queued");
+    expectTrue(logged(ctrlId, QStringLiteral("OPERATIONRESULT = '五防不通过' AND OPERATIONMSG = "
+                                             "'违反五防规则 77：接地刀闸未拉开；操作票 8 第 1 项' "
+                                             "AND OPERATORNAME = '操作员甲'")),
+               "wf: rejected select logged with the violated rule, its warning and the ticket");
+    // 规则表里没有的规则号：只记规则号。
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 78), "wf: unknown rule select queued");
+    expectTrue(logged(ctrlId, QStringLiteral("OPERATIONRESULT = '五防不通过' AND OPERATIONMSG = "
+                                             "'违反五防规则 78；操作票 8 第 1 项'")),
+               "wf: a rule without a warning records the rule number only");
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultUnchecked, 0), "wf: unchecked select queued");
+    expectTrue(logged(ctrlId, QStringLiteral("OPERATIONRESULT = '未经五防'")),
+               "wf: unchecked select refused");
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultUnavailable, 0), "wf: unavailable select queued");
+    expectTrue(logged(ctrlId, QStringLiteral("OPERATIONRESULT = '五防不可用'")),
+               "wf: select refused while five-prevention is unavailable");
+    expectEq(front.controlDownCount(), 0, "wf: refused selects are not sent down");
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultPassed, 0), "wf: passed select queued");
+    sentDownThenCancel(ctrlId, arp::rtdb::WfResultPassed, "wf: passed select sent down");
+
+    // 2. WFINVALIDYK = 1：未经五防照样拒绝；五防不可用时按设置下发，记录写明。
+    expectTrue(send(allowId, 1, arp::rtdb::WfResultUnchecked, 0),
+               "wf: unchecked select on the allow-when-unavailable control queued");
+    expectTrue(logged(allowId, QStringLiteral("OPERATIONRESULT = '未经五防'")),
+               "wf: allow-when-unavailable control still refuses an unchecked select");
+    expectEq(front.controlDownCount(), 0, "wf: unchecked select is not sent down");
+    expectTrue(send(allowId, 1, arp::rtdb::WfResultUnavailable, 0),
+               "wf: unavailable select on the allow-when-unavailable control queued");
+    sentDownThenCancel(allowId, arp::rtdb::WfResultUnavailable,
+                       "wf: select sent down while five-prevention is unavailable");
+    expectTrue(logged(allowId, QStringLiteral("OPERATIONRESULT = '选择成功' AND OPERATIONMSG = "
+                                              "'五防不可用，按设置允许'")),
+               "wf: the operation row says five-prevention was unavailable and allowed by setting");
+
+    // 3. NEEDWFCHECK = 0 的遥控不查五防：不通过也下发，记录不额外写。
+    expectTrue(send(freeId, 1, arp::rtdb::WfResultRejected, 77),
+               "wf: rejected select on a control without five-prevention queued");
+    sentDownThenCancel(freeId, arp::rtdb::WfResultRejected,
+                       "wf: a control without five-prevention is sent down whatever the result");
+    expectTrue(logged(freeId, QStringLiteral("OPERATIONRESULT = '选择成功' AND OPERATIONMSG = "
+                                             "'操作票 8 第 1 项'")),
+               "wf: no five-prevention remark for a control without five-prevention");
+
+    // 4. 闭锁退出：不拦，不通过照实写进记录。
+    expectTrue(verifier->exec(QStringLiteral("UPDATE SYSINFOTABLE SET WFLOCK = 0"), &error),
+               "wf: lock switched off in the temporary database");
+    restart("wf: scada restarted with the lock off");
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 77),
+               "wf: rejected select with the lock off queued");
+    sentDownThenCancel(ctrlId, arp::rtdb::WfResultRejected,
+                       "wf: lock off sends a rejected select down");
+    expectTrue(logged(ctrlId, QStringLiteral(
+                                  "OPERATIONRESULT = '选择成功' AND OPERATIONMSG = "
+                                  "'五防不通过（违反五防规则 77：接地刀闸未拉开），五防闭锁已退出，"
+                                  "未拦；操作票 8 第 1 项'")),
+               "wf: lock off records the rejection it let through");
+
+    // 5. 没有五防（ISWFEXIST = 0）：闭锁投入也不查，记录不额外写。
+    expectTrue(verifier->exec(QStringLiteral("UPDATE SYSINFOTABLE SET ISWFEXIST = 0, WFLOCK = 1"),
+                              &error),
+               "wf: five-prevention switched off in the temporary database");
+    restart("wf: scada restarted without five-prevention");
+    const qint64 plainBefore = rows(ctrlId, QStringLiteral("OPERATIONRESULT = '选择成功' AND "
+                                                           "OPERATIONMSG = '操作票 8 第 1 项'"));
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 77),
+               "wf: rejected select without five-prevention queued");
+    sentDownThenCancel(ctrlId, arp::rtdb::WfResultRejected,
+                       "wf: without five-prevention a rejected select is sent down");
+    expectTrue(waitUntil([&]() {
+        return rows(ctrlId, QStringLiteral("OPERATIONRESULT = '选择成功' AND "
+                                           "OPERATIONMSG = '操作票 8 第 1 项'"))
+               == plainBefore + 1;
+    }, kWaitMs), "wf: without five-prevention the row has no five-prevention remark");
+}
+
 void printUsage()
 {
     std::printf("usage: arp_scada_process_check --host <arp_rtdbmng> --scada <arp_scada> "
@@ -1121,6 +1273,9 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioRole(front, &verifier, yxId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioWfLock(front, &verifier, &scada, paths, iniPath, instance, ctrlId, yxId);
     }
 
     front.close();

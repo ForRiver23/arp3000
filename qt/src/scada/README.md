@@ -62,8 +62,29 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
   字段与客户端的填法见 qt/src/rtdb/README.md）：
   - HTOPERATIONLOG 的 OPERATORNAME、SUPERVISORNAME 取命令里的人名（没带时为 SQL NULL）；票内遥控（`ticketId` 非 0）在
     OPERATIONMSG 记「操作票 票号 第 项号 项」（表里没有票号列）。前置回执、超时的记录取最近一次选择或执行带来的人名与票号。
-  - 放行暂时仍按「五防通过、操作人与监护人已核对」处理，不看 `wfResult`：要等客户端把五防结果真正填进命令后才切换
-    （用户定的安全兜底）。
+  - 放行按命令里的五防结果判（切换提交起；之前按「五防通过」放行）：
+    - 统一规则（用户 2026-11-14 定，客户端、前置、scada 一致）。scada 启动时从 SYSINFOTABLE 第一行读是否有五防
+      ISWFEXIST 与五防闭锁 WFLOCK（空值按 0）：
+      - ISWFEXIST 为 0，或该遥控 RTCONTROL.NEEDWFCHECK 为 0：不查五防，放行，记录不额外写。
+      - WFLOCK 是总开关。退出时都不拦，只把五防结果照实记进 OPERATIONMSG：不通过记「五防不通过（违反五防规则 N：提示），
+        五防闭锁已退出，未拦」，不可用记「五防不可用，五防闭锁已退出，未拦」，通过与未经五防不额外写。
+      - 投入时选择、执行按 `wfResult`：
+
+      | wfResult | 结果 |
+      | --- | --- |
+      | 1 通过 | 放行 |
+      | 3 不可用 | RTCONTROL.WFINVALIDYK 非 0（五防不可用时仍允许该遥控）时放行，OPERATIONMSG 记「五防不可用，按设置允许」；为 0 时拒「五防不可用」 |
+      | 2 不通过 | 拒「五防不通过」，OPERATIONMSG 记「违反五防规则 规则号：提示」 |
+      | 0 未经五防 | 拒「未经五防」 |
+      | 其他 | 拒「五防结果无效」 |
+
+      被拒的不下发；票内遥控在 OPERATIONMSG 后面接上票号。原来 WFLOCK 投入时所有遥控都拒绝（「五防闭锁」），
+      NEEDWFCHECK 的遥控另有一套判法，现在都按上面的规则，一处判断（运行库 `wfVerdict`）。
+    - 提示（CFGWFRULEWARNINGTYPE.WARNINGINFO）没有固定的对应列，按 arp_wf 的约定（`wf_convention.h`）由规则求值得出：
+      scada 启动时用 arp_wf 的 `WfConfigLoader` 装五防配置，拒绝时对当前断面把这条规则再求一次（`src/wf_rule_hint.h`），
+      不满足且给了提示编码时取对应的 WARNINGINFO；规则找不到、现在已满足、状态不明、规则有误或没有提示时只记规则号。
+    - 操作人、监护人仍按人机已核对处理。SYSINFOTABLE 的其余列（OPERTIMEOUT 等）仍用运行库的缺省值。
+    - 调度经 104 转发的遥控也经五防（用户确认）：前置的转发通道先校验再填 `wfResult`（协议分道），scada 同样按上表判。
 
 ### IEC 104 设点与步调节（control_type 4–7）
 

@@ -56,6 +56,13 @@ static_assert(static_cast<int>(rtdb::ManualStateNone) == static_cast<int>(manual
                          == static_cast<int>(manual_state::Blocked),
               "manual states differ between rtdb and scada");
 
+static_assert(static_cast<int>(rtdb::WfResultUnchecked) == static_cast<int>(wf_result::Unchecked)
+                  && static_cast<int>(rtdb::WfResultPassed) == static_cast<int>(wf_result::Passed)
+                  && static_cast<int>(rtdb::WfResultRejected) == static_cast<int>(wf_result::Rejected)
+                  && static_cast<int>(rtdb::WfResultUnavailable)
+                         == static_cast<int>(wf_result::Unavailable),
+              "five-prevention results differ between rtdb and scada");
+
 // 写进库的文字（HTOPERATIONLOG、事件名）。
 QString processText(const char *source)
 {
@@ -185,6 +192,12 @@ int ScadaProcess::run()
         std::fprintf(stderr, "arp_scada: cannot load configuration: %s\n",
                      utf8(error).c_str());
         return 4;
+    }
+    if (!m_wfHint.load(&m_db, &error)) {
+        // 五防配置装不上不挡启动：拒绝记录里只记规则号。
+        std::fprintf(stderr, "arp_scada: five-prevention rules not loaded, refusals record the rule "
+                             "number only: %s\n",
+                     utf8(error).c_str());
     }
     if (!seedSequences(&error)) {
         std::fprintf(stderr, "arp_scada: cannot read HTLOCALID: %s\n", utf8(error).c_str());
@@ -884,17 +897,21 @@ void ScadaProcess::pumpResults()
 
 void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 {
-    // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理，状态机只判阶段。
-    // 五防暂按通过放行：要等客户端把五防结果真正填进命令（rtdb 布局 10 的 wfResult）后才按它判
-    // （用户定的安全兜底，见 README「遥控约定」）。操作人、监护人、操作票取命令里的，照写 HTOPERATIONLOG。
+    // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理。
+    // 五防按命令里人机填的结果判（rtdb 布局 10 的 wfResult）：有五防且该遥控 NEEDWFCHECK 非 0 时，五防闭锁投入
+    // 按结果放行或拒绝，闭锁退出只记不拦（运行库 wfVerdict）。
+    // 操作人、监护人、操作票取命令里的，照写 HTOPERATIONLOG。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
     control.CONTROLTYPE = command.CONTROLTYPE;
     control.OPERTYPE = command.OPERTYPE;
     control.hasOperValue = true;
     control.OPERVALUE = command.SETTINGVALUE;
-    control.wfAvailable = true;
-    control.wfCheckPassed = true;
+    control.wfResult = command.wfResult;
+    control.wfRuleId = command.wfRuleId;
+    if (command.wfResult == wf_result::Rejected && command.wfRuleId != 0) {
+        control.wfHint = m_wfHint.hintFor(command.wfRuleId, &rtdb::RtdbMng::instance());
+    }
     control.conditionPassed = true;
     control.operatorChecked = true;
     control.supervisorChecked = true;

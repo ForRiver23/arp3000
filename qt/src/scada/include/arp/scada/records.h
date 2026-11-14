@@ -113,6 +113,16 @@ enum Value {
 };
 }
 
+// 人机随遥控命令带来的五防结果（取值与实时库命令记录的 WfResult 相同，scada_process.cpp 里核对）。
+namespace wf_result {
+enum Value {
+    Unchecked = 0,   // 未经五防：没有五防，或该遥控免校验
+    Passed = 1,
+    Rejected = 2,    // 不通过，违反的规则在 wfRuleId
+    Unavailable = 3  // 五防机超时、断线
+};
+}
+
 // 人工置数与封锁。取值与实时库的 ManualPointType、ManualAction、ManualState 相同
 // （arp/rtdb/rtdb_mng.h，scada 进程里有编译期核对）；运行库不依赖实时库，所以在这里另写一份。
 namespace manual_point {
@@ -347,6 +357,8 @@ inline double engineerFromRaw(const RtAnalog& row, double raw)
 struct SysInfo {
     qint64 OPERTIMEOUT = 15;
     qint64 REMOTELOCALLOCK = 0;
+    // 是否有五防（ISWFEXIST）与五防闭锁总开关（WFLOCK）：0 为没有、退出。
+    qint64 ISWFEXIST = 0;
     qint64 WFLOCK = 0;
     qint64 YKOPERCHECK = 0;
     qint64 YKMON = 0;
@@ -381,12 +393,16 @@ struct ControlCommand {
     double OPERVALUE = 0;
     bool hasDigital = false;
     qint64 REALVALUE = 0;
-    bool wfAvailable = true;
-    bool wfCheckPassed = false;
     bool conditionPassed = false;
     bool operatorChecked = false;
     bool supervisorChecked = false;
     bool force = false;
+    // 五防结果（wf_result）与不通过时违反的规则（CFGWFRULE.RULEID）。要经五防的遥控（有五防、闭锁投入、
+    // RTCONTROL.NEEDWFCHECK 非 0）按它放行，规则见 runtime.cpp 的 wfVerdict。
+    qint64 wfResult = wf_result::Unchecked;
+    qint64 wfRuleId = 0;
+    // 违反的规则的提示文字（CFGWFRULEWARNINGTYPE.WARNINGINFO），scada 进程按规则号求出；取不到时为空，只记规则号。
+    QString wfHint;
     // 操作人、监护人与操作票（人机随命令带来，scada 只照写 HTOPERATIONLOG）。单项遥控票号、项号为 0。
     QString OPERATORNAME;
     QString SUPERVISORNAME;
