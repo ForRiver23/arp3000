@@ -871,6 +871,44 @@ TableSpec<arp::acquire::YCDDSCOPEMODEL> dispatchScopeModelSpec() {
     return spec;
 }
 
+// 表 RTCALCULATION。导出里没有主键约束，按 CALCID 排序；表达式与中间码都是 BLOB。
+TableSpec<arp::RTCALCULATION> rtCalculationSpec() {
+    TableSpec<arp::RTCALCULATION> spec;
+    spec.tableName = "RTCALCULATION";
+    spec.keyName = "CALCID";
+    spec.ints = {
+        {"CALCID", &arp::RTCALCULATION::CALCID},
+        {"SITEID", &arp::RTCALCULATION::SITEID},
+        {"EQUIPID", &arp::RTCALCULATION::EQUIPID},
+        {"SIGNALTYPE", &arp::RTCALCULATION::SIGNALTYPE},
+        {"SIGNALID", &arp::RTCALCULATION::SIGNALID}
+    };
+    spec.blobs = {
+        {"EXPRESSION", &arp::RTCALCULATION::EXPRESSION},
+        {"MIDCODE", &arp::RTCALCULATION::MIDCODE},
+        {"EXPSHARE", &arp::RTCALCULATION::EXPSHARE},
+        {"SHAREMIDCODEUNIT", &arp::RTCALCULATION::SHAREMIDCODEUNIT},
+        {"EXPSPLIT", &arp::RTCALCULATION::EXPSPLIT},
+        {"SPLITMIDCODE", &arp::RTCALCULATION::SPLITMIDCODE},
+        {"SHAREMIDCODEHMI", &arp::RTCALCULATION::SHAREMIDCODEHMI}
+    };
+    return spec;
+}
+
+// 表 STDVALUNIT，主键 VALUNITID。遥测、遥脉的 SIGUNITNAMEID 指向这里。
+TableSpec<arp::STDVALUNIT> stdValUnitSpec() {
+    TableSpec<arp::STDVALUNIT> spec;
+    spec.tableName = "STDVALUNIT";
+    spec.keyName = "VALUNITID";
+    spec.ints = {
+        {"VALUNITID", &arp::STDVALUNIT::VALUNITID}
+    };
+    spec.texts = {
+        {"VALUNITNAME", &arp::STDVALUNIT::VALUNITNAME},
+        {"TAGINFO", &arp::STDVALUNIT::TAGINFO}
+    };
+    return spec;
+}
 
 } // namespace config
 } // namespace arp

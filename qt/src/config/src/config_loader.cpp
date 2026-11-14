@@ -274,6 +274,17 @@ bool ConfigLoader::loadDispatchScopeModels(arp::db::Database &db,
     return loadTable(db, dispatchScopeModelSpec(), out, error);
 }
 
+bool ConfigLoader::loadCalculations(arp::db::Database &db,
+                                    QList<ConfigRow<arp::RTCALCULATION>> *out,
+                                    QString *error) const {
+    return loadTable(db, rtCalculationSpec(), out, error);
+}
+
+bool ConfigLoader::loadValueUnits(arp::db::Database &db, QList<ConfigRow<arp::STDVALUNIT>> *out,
+                                  QString *error) const {
+    return loadTable(db, stdValUnitSpec(), out, error);
+}
+
 bool ConfigLoader::loadDayStores(arp::db::Database &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
                                  QString *error) const {
     return loadTable(db, htDayStoreSpec(), out, error);
