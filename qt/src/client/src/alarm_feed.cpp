@@ -144,9 +144,10 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
         const QDateTime time = timeOf(row.at(5), longOf(row.at(6)));
         const QString text = spaced(textOf(row.at(2)), textOf(row.at(3)) + QStringLiteral(" -> ")
                                                        + textOf(row.at(4)));
-        const AlarmEvent event = makeEvent(localId, kCosTag, time, textOf(row.at(7)),
-                                           textOf(row.at(8)), text,
-                                           categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
+        AlarmEvent event =
+            makeEvent(localId, kCosTag, time, textOf(row.at(7)), textOf(row.at(8)), text,
+                      categoryOfCos(hasType, hasType ? m_signalTypes.value(yxId) : 0));
+        event.signalId = yxId;
         out->append(event);
         CosRef ref;
         ref.yxId = yxId;
@@ -168,9 +169,11 @@ void DbAlarmFeed::pollSoe(QList<AlarmEvent> *out)
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         const qint64 localId = longOf(row.at(0));
-        out->append(makeEvent(localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))),
-                              textOf(row.at(6)), textOf(row.at(7)),
-                              spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Soe));
+        AlarmEvent event = makeEvent(
+            localId, kSoeTag, timeOf(row.at(4), longOf(row.at(5))), textOf(row.at(6)),
+            textOf(row.at(7)), spaced(textOf(row.at(2)), textOf(row.at(3))), AlarmCategory::Soe);
+        event.signalId = longOf(row.at(1));
+        out->append(event);
         m_lastSoe = qMax(m_lastSoe, localId);
     }
 }

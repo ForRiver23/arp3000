@@ -42,6 +42,8 @@ struct AlarmEvent {
     QString text;
     AlarmCategory category = AlarmCategory::SystemComm;
     bool acked = false;
+    /* 遥信变位、SOE 的遥信点号（HTCOSLOG.YXID、HTSOELOG.YXID）；点画面上的图元确认时按它找告警。 */
+    qint64 signalId = 0;
 };
 
 // 告警列表模型：全部事件、按分类过滤、确认、暂停、排序。界面只依赖它；
@@ -71,6 +73,8 @@ public:
 
     void ackRow(int row);
     void ackAllVisible();
+    /* 这些遥信点的未确认告警（不论在不在当前分类）全部确认；返回确认了的事件号。 */
+    QList<qint64> ackSignals(const QList<qint64> &signalIds);
     /* 按事件 id 找可见行，找不到返回 -1；idAtRow 反过来，越界返回 0。 */
     int rowOfId(qint64 id) const;
     qint64 idAtRow(int row) const;

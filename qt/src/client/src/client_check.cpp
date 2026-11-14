@@ -1,6 +1,10 @@
 #include "client_check.h"
 
 #include "alarm_feed.h"
+#include "alarm_model.h"
+#include "alarm_settings_dialog.h"
+#include "alarm_sound.h"
+#include "alarm_window.h"
 #include "memory_user_directory.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/ui/layout_audit.h"
@@ -44,6 +48,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
+#include <QToolButton>
 #include <QWidgetAction>
 
 #include <functional>
@@ -526,6 +531,93 @@ bool checkInterruption(TaskBar *bar, QString *error) {
     return true;
 }
 
+/* 记下任务栏发出的声音命令（编码后的一行）。 */
+class RecordingSoundSink : public SoundSink {
+public:
+    void send(const arp::soundplay::SoundCommand &command) override {
+        lines << QString::fromUtf8(command.encode()).trimmed();
+    }
+
+    QStringList lines;
+};
+
+/* 告警分级接到任务栏上（alarm-window.md 第 6 节）：来了事故（关联遥信
+ * 4）就响、告警灯闪、告警窗弹出；
+ * 在主接线图上点这个开关确认变位后，告警窗里这条事故一并确认，停响停闪；静音开关按下后不再响。 */
+bool checkAlarmSound(TaskBar *bar, QString *error) {
+    SldView *sld = bar->sldView();
+    AlarmWindow *window = bar->findChild<AlarmWindow *>(QStringLiteral("alarm.window"));
+    QToolButton *mute = bar->findChild<QToolButton *>(QStringLiteral("taskbar.mute"));
+    if (window == nullptr || mute == nullptr || mute->isChecked()) {
+        return failWith(error, QObject::tr("任务栏没有静音开关"));
+    }
+    QString elementId;
+    const QList<arp::canvas::PointBinding> &bindings = sld->document().sceneData().bindings();
+    for (int i = 0; i < bindings.size(); ++i) {
+        if (bindings.at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
+            bindings.at(i).signalId == 4) {
+            elementId = bindings.at(i).elementId;
+        }
+    }
+    /* 先把样例告警全部确认，告警窗收起，从安静状态开始。 */
+    window->model()->setFilter(AlarmCategory::Overview);
+    window->model()->ackAllVisible();
+    window->hide();
+    RecordingSoundSink sink;
+    bar->setSoundSink(&sink);
+    if (bar->alarmFlashing() || sink.lines != QStringList(QStringLiteral("mute off"))) {
+        return failWith(
+            error,
+            QObject::tr("全部确认后告警灯还在闪：%1").arg(sink.lines.join(QStringLiteral(" | "))));
+    }
+    sink.lines.clear();
+
+    RecordingLiveSource &source = liveSource();
+    arp::realtime::LivePoint point;
+    point.value = 0.0;
+    point.status = 0;
+    point.timeTag = QDateTime::currentMSecsSinceEpoch();
+    point.unacked = true;
+    source.setDigital(4, point);
+    if (!waitUntil([bar, elementId]() { return bar->isSwitchUnconfirmed(elementId); }, 3000)) {
+        return failWith(error, QObject::tr("开关变位没有标为未确认"));
+    }
+    AlarmEvent accident;
+    accident.id = 900001;
+    accident.time = QDateTime::currentDateTime();
+    accident.text = QObject::tr("844 断路器 事故跳闸");
+    accident.category = AlarmCategory::Accident;
+    accident.signalId = 4;
+    bar->deliverAlarms(QList<AlarmEvent>() << accident);
+    if (sink.lines != QStringList(QStringLiteral("play accident 0")) || !bar->alarmFlashing() ||
+        !bar->alarmWindowVisible()) {
+        return failWith(error, QObject::tr("来了事故没有长鸣、闪烁、弹出告警窗：%1")
+                                   .arg(sink.lines.join(QStringLiteral(" | "))));
+    }
+    sink.lines.clear();
+    if (!bar->confirmSwitch(elementId)) {
+        return failWith(error, QObject::tr("确认开关变位失败"));
+    }
+    if (sink.lines != QStringList(QStringLiteral("stop")) || bar->alarmFlashing() ||
+        window->model()->unackedCount(AlarmCategory::Accident) != 0) {
+        return failWith(error, QObject::tr("在画面上确认后事故没有停响停闪：%1")
+                                   .arg(sink.lines.join(QStringLiteral(" | "))));
+    }
+    sink.lines.clear();
+    mute->click();
+    accident.id = 900002;
+    bar->deliverAlarms(QList<AlarmEvent>() << accident);
+    if (sink.lines != QStringList(QStringLiteral("mute on")) || !bar->alarmFlashing()) {
+        return failWith(
+            error,
+            QObject::tr("静音后还在响或不闪：%1").arg(sink.lines.join(QStringLiteral(" | "))));
+    }
+    mute->click();
+    window->model()->ackAllVisible();
+    bar->setSoundSink(nullptr);
+    return true;
+}
+
 /* 开始菜单（NS3000 版式）：横幅、系统运行、应用功能、维护工具、调试工具、用户登录、退出系统。 */
 bool checkStartMenu(TaskBar *bar, QString *error)
 {
@@ -642,8 +734,8 @@ int runClientCheck()
                         checkStartMenu(&bar, &error) && checkSessionPublish(&bar, &error) &&
                         checkRealtime(&bar, &error) && checkUnifiedUi(&bar, &error) &&
                         checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error) &&
-                        checkUserDirectory(&error) && checkAlarmCategory(&error) &&
-                        checkProcessGuard(&bar, &error);
+                        checkAlarmSound(&bar, &error) && checkUserDirectory(&error) &&
+                        checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");
@@ -672,6 +764,10 @@ int runClientLayoutCheck(const QSize &screen) {
             open->trigger();
         }
     }
+    /* 告警窗「设置」是模态窗，自检里不 exec，单独建一个摆出来一起查。 */
+    AlarmSettingsDialog *soundSettings = new AlarmSettingsDialog(AlarmSoundSettings(), &bar);
+    soundSettings->setAttribute(Qt::WA_DontShowOnScreen, true);
+    soundSettings->show();
     for (int i = 0; i < 5; ++i) {
         QApplication::processEvents();
     }
