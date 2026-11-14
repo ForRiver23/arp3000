@@ -4,6 +4,8 @@
 #include <QtCore/QSettings>
 #include <QtCore/QStringList>
 
+#include <cstddef>
+
 namespace arp {
 namespace front {
 
@@ -102,20 +104,20 @@ void readDualNet(const QSettings& settings, PortConfig* config)
     binding.portB = static_cast<int>(readInt(settings, "PORTB", 0));
 }
 
-// IEC 104 的本机键。取值不认识时按缺省，并不报错：这些键都有安全的缺省。
+const char* const kIec104Keys[] = {"ISOLATION", "GIPERIOD",     "CIPERIOD",     "CSPERIOD",
+                                    "QCC",       "CP56TIMEBASE", "ONEWAYTIMEOUT"};
+
+// 当前段里出现的 IEC 104 键，交给 applyIec104Keys：没写的键不覆盖库里的取值。
 void readIec104Options(const QSettings& settings, Iec104Options* options)
 {
-    const QString isolation = readText(settings, "ISOLATION").trimmed().toUpper();
-    options->isolation =
-        isolation == QStringLiteral("FORWARD") ? Isolation::Forward : Isolation::None;
-    options->giPeriodSec = static_cast<int>(readInt(settings, "GIPERIOD", -1));
-    options->ciPeriodSec = static_cast<int>(readInt(settings, "CIPERIOD", -1));
-    options->csPeriodSec = static_cast<int>(readInt(settings, "CSPERIOD", -1));
-    options->qcc = static_cast<int>(readInt(settings, "QCC", 5)) & 0xFF;
-    options->cp56Local =
-        readText(settings, "CP56TIMEBASE").trimmed().toUpper() == QStringLiteral("LOCAL");
-    const qint64 timeout = readInt(settings, "ONEWAYTIMEOUT", 180);
-    options->oneWayTimeoutSec = timeout > 0 ? static_cast<int>(timeout) : 180;
+    QHash<QString, QString> keys;
+    for (std::size_t i = 0; i < sizeof(kIec104Keys) / sizeof(kIec104Keys[0]); ++i) {
+        const QString key = QString::fromLatin1(kIec104Keys[i]);
+        if (settings.contains(key)) {
+            keys.insert(key, settings.value(key).toString());
+        }
+    }
+    applyIec104Keys(keys, options);
 }
 
 // 调度转发通道段 [CFGDIAODU.<DIAODUID>] 的本机键。有键才覆盖库里装配出的值。
@@ -195,6 +197,41 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
 }
 
 }  // namespace
+
+void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options)
+{
+    const QString isolation = QStringLiteral("ISOLATION");
+    if (keys.contains(isolation)) {
+        options->isolation = keys.value(isolation).trimmed().toUpper() == QStringLiteral("FORWARD")
+                                 ? Isolation::Forward
+                                 : Isolation::None;
+    }
+    bool ok = false;
+    const int gi = keys.value(QStringLiteral("GIPERIOD")).toInt(&ok);
+    if (ok) {
+        options->giPeriodSec = gi;
+    }
+    const int ci = keys.value(QStringLiteral("CIPERIOD")).toInt(&ok);
+    if (ok) {
+        options->ciPeriodSec = ci;
+    }
+    const int cs = keys.value(QStringLiteral("CSPERIOD")).toInt(&ok);
+    if (ok) {
+        options->csPeriodSec = cs;
+    }
+    const int qcc = keys.value(QStringLiteral("QCC")).toInt(&ok);
+    if (ok) {
+        options->qcc = qcc & 0xFF;
+    }
+    const QString timeBase = QStringLiteral("CP56TIMEBASE");
+    if (keys.contains(timeBase)) {
+        options->cp56Local = keys.value(timeBase).trimmed().toUpper() == QStringLiteral("LOCAL");
+    }
+    const int oneWay = keys.value(QStringLiteral("ONEWAYTIMEOUT")).toInt(&ok);
+    if (ok && oneWay > 0) {
+        options->oneWayTimeoutSec = oneWay;
+    }
+}
 
 IniPortConfigSource::IniPortConfigSource(const QString& path) : m_path(path) {}
 

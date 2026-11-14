@@ -151,6 +151,13 @@ if (point != nullptr && point->isNull(QStringLiteral("REALVALUE"))) {
 
 图元三张表的行类型是 `arp::SYMBOLFILEINFO`、`arp::SYMBOLGRPINFO`、`arp::SYMBOLGRPPOLICYINFO`（`arp/symbols/symbol_tables.h`）。
 
+## 通讯组态的共用规则（comm_mount.h）
+
+- `portIndexOfUnit`：装置挂在哪个端口。先按 RTUNITINFO.PORTLOGICID 对 CFGCOMMPORT.PORTLOGICID，对不上再按
+  (NODEALIAID, SECTID, MAINPORTINSECTID) 对端口的 (NODEALIAID, SECTID, PORTINSECTID)。前置装配和组态工具都用它。
+- `resInfoValues`、`setResInfoValue`、`resInfoFits`：端口保留信息列 CFGCOMMPORT.RESINFO 里的规约参数，「键=值」分号隔开；
+  只改要改的键，其他内容原样保留；列宽 480 字节（按 UTF-8 字节数查）。
+
 ## 自检
 
 ```
