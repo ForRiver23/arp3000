@@ -3,6 +3,7 @@
 #include <atomic>
 #include <ctime>
 #include <cstdio>
+#include <cstring>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -633,6 +634,99 @@ void testYmQueue()
     db.close();
 }
 
+// 人工置数与封锁（布局 8）：人工操作队列先进先出、满时拒绝；人工状态非 0 的点，
+// 前置写入照常入队但不改断面；只写断面的接口不受约束；取消后前置写入恢复改断面；列出人工点。
+void testManual()
+{
+    using arp::rtdb::ManualCommand;
+    RtdbMng &db = RtdbMng::instance();
+    Capacity capacity = capOf(4, 4, 8, 8, 1, 1);
+    capacity.powerPoints = 4;
+    capacity.ymQueue = 8;
+    capacity.manualQueue = 2;
+    reopen(capacity, "manual open");
+
+    ManualCommand command;
+    std::memset(&command, 0, sizeof(command));
+    command.action = arp::rtdb::ManualActionSet;
+    command.pointType = arp::rtdb::ManualPointAnalog;
+    command.pointId = 11;
+    command.value = 42.5;
+    std::strcpy(command.operatorName, "op");
+    expectStatus(db.writeManual(command), kOk, "manual write 1");
+    command.action = arp::rtdb::ManualActionCancel;
+    expectStatus(db.writeManual(command), kOk, "manual write 2");
+    expectStatus(db.writeManual(command), kQueueFull, "manual queue full");
+    expectEq(db.manualCount(), 2, "manual depth");
+    ManualCommand out;
+    expectTrue(db.popManual(&out) && out.action == arp::rtdb::ManualActionSet
+                   && out.value == 42.5 && std::strcmp(out.operatorName, "op") == 0,
+               "manual pop FIFO");
+    expectTrue(db.popManual(&out) && out.action == arp::rtdb::ManualActionCancel,
+               "manual pop second");
+    expectTrue(!db.popManual(&out), "manual queue empty");
+
+    // 遥测：置数建槽，前置写入入队不改断面。
+    expectEq(db.manualState(arp::rtdb::ManualPointAnalog, 11), -1, "manual state of a missing point");
+    expectStatus(db.setManualYc(makeYc(11, 42.5, 0x20, 500), 3), kBadArgument,
+                 "manual state out of range");
+    expectStatus(db.setManualYc(makeYc(11, 42.5, 0x20, 500), arp::rtdb::ManualStateSet), kOk,
+                 "manual set analog");
+    expectEq(db.manualState(arp::rtdb::ManualPointAnalog, 11), arp::rtdb::ManualStateSet,
+             "manual state set");
+    expectStatus(db.writeYc(makeYc(11, 7.0, 0, 600)), kOk, "front write on a held analog");
+    AnalogValue analog;
+    expectTrue(db.readYc(11, &analog) && analog.REALVALUE == 42.5 && analog.STATUS == 0x20,
+               "held analog image unchanged by the front");
+    AnalogValue queued;
+    expectTrue(db.popYc(&queued) && queued.REALVALUE == 7.0, "front value still queued");
+    expectStatus(db.updateYcImage(makeYc(11, 43.0, 0x20, 700)), kOk, "image write on held point");
+    expectTrue(db.readYc(11, &analog) && analog.REALVALUE == 43.0
+                   && db.manualState(arp::rtdb::ManualPointAnalog, 11) == arp::rtdb::ManualStateSet,
+               "image-only write ignores the hold and keeps the state");
+
+    // 遥信封锁、遥脉置数。
+    expectStatus(db.writeYx(makeYx(21, 1.0, 0, 100)), kOk, "front digital");
+    DigitalValue digital;
+    db.readYx(21, &digital);
+    digital.STATUS |= 0x10;
+    expectStatus(db.setManualYx(digital, arp::rtdb::ManualStateBlocked), kOk, "manual block digital");
+    expectStatus(db.writeYx(makeYx(21, 0.0, 0, 200)), kOk, "front write on a blocked digital");
+    expectTrue(db.readYx(21, &digital) && digital.REALVALUE == 1.0 && digital.STATUS == 0x10,
+               "blocked digital image frozen");
+    PowerValue power;
+    power.YMSIGNALID = 31;
+    power.REALVALUE = 1000.0;
+    power.STATUS = 0x20;
+    power.CURRENTTIMETAG = 100;
+    expectStatus(db.setManualPower(power, arp::rtdb::ManualStateSet), kOk, "manual set power");
+    power.REALVALUE = 5.0;
+    power.STATUS = 0;
+    expectStatus(db.writeYm(power), kOk, "front write on a held power point");
+    PowerValue powerImage;
+    expectTrue(db.readPower(31, &powerImage) && powerImage.REALVALUE == 1000.0,
+               "held power image unchanged by the front");
+
+    std::vector<std::int64_t> ids;
+    std::vector<int> states;
+    expectEq(db.readManualPoints(arp::rtdb::ManualPointAnalog, &ids, &states), 1, "list analog");
+    expectTrue(ids.size() == 1 && ids[0] == 11 && states[0] == arp::rtdb::ManualStateSet,
+               "listed analog");
+    expectEq(db.readManualPoints(arp::rtdb::ManualPointDigital, &ids, &states), 1, "list digital");
+    expectTrue(states.size() == 1 && states[0] == arp::rtdb::ManualStateBlocked, "listed digital");
+    expectEq(db.readManualPoints(arp::rtdb::ManualPointPower, &ids, &states), 1, "list power");
+    expectEq(db.readManualPoints(9, &ids, &states), 0, "list of an unknown table");
+
+    // 取消：恢复值、状态清零，之后前置写入照常改断面。
+    expectStatus(db.setManualYc(makeYc(11, 7.0, 0, 600), arp::rtdb::ManualStateNone), kOk,
+                 "manual cancel analog");
+    expectStatus(db.writeYc(makeYc(11, 8.0, 0, 800)), kOk, "front write after cancel");
+    expectTrue(db.readYc(11, &analog) && analog.REALVALUE == 8.0, "front changes the image again");
+    expectEq(db.readManualPoints(arp::rtdb::ManualPointAnalog, &ids, &states), 0,
+             "no analog listed after cancel");
+    db.close();
+}
+
 // 跨进程后端的入口检查。真正的跨进程读写在 arp_rtdb_ipc_check 里做。
 void testSharedGuards()
 {
@@ -671,6 +765,7 @@ int main(int argc, char *argv[])
     testBatchRead();
     testBatchPopAndImages();
     testYmQueue();
+    testManual();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");

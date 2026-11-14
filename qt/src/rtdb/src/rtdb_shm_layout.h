@@ -13,6 +13,8 @@
 //   5  队列头加累计入队数 pushed，供只读游标（按读者位置读，不消费）使用。
 //   6  断面槽表的实际槽数改为点数上限（容量头）的两倍，点数上限另按已占用槽数检查。
 //   7  加遥脉队列（ymCapacity、ymOffset），头从 128 字节变为 136 字节。
+//   8  加人工操作队列（manualCapacity、manualOffset），头从 136 字节变为 144 字节；
+//      三张断面槽表的 reserved 改为人工状态 manual（0 无、1 置数、2 封锁）。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -25,7 +27,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 7u;
+const std::uint32_t kVersion = 8u;
 
 struct ShmHeader {
     std::uint32_t magic;
@@ -68,6 +70,9 @@ struct ShmHeader {
     // 版本 7：遥脉队列。前置写累计量（RTPOWER）时连同断面一起压入，scada 消费。
     std::uint32_t ymCapacity;
     std::uint32_t ymOffset;
+    // 版本 8：人工操作队列。人机写入置数、取消置数、封锁、解除封锁，scada 消费。
+    std::uint32_t manualCapacity;
+    std::uint32_t manualOffset;
     std::uint32_t reserved;
 };
 
@@ -83,7 +88,9 @@ struct QueueHeader {
 
 struct AnalogSlot {
     std::uint32_t occupied;
-    std::uint32_t reserved;
+    // 人工状态（ManualState）：0 无，1 置数，2 封锁。非 0 时前置的 writeYc、writeYx、writeYm
+    // 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
+    std::uint32_t manual;
     std::int64_t YCSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -94,7 +101,9 @@ struct AnalogSlot {
 
 struct DigitalSlot {
     std::uint32_t occupied;
-    std::uint32_t reserved;
+    // 人工状态（ManualState）：0 无，1 置数，2 封锁。非 0 时前置的 writeYc、writeYx、writeYm
+    // 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
+    std::uint32_t manual;
     std::int64_t YXSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -106,7 +115,9 @@ struct DigitalSlot {
 // 遥脉断面槽。字段沿用 RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG。
 struct PowerSlot {
     std::uint32_t occupied;
-    std::uint32_t reserved;
+    // 人工状态（ManualState）：0 无，1 置数，2 封锁。非 0 时前置的 writeYc、writeYx、writeYm
+    // 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
+    std::uint32_t manual;
     std::int64_t YMSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -114,7 +125,7 @@ struct PowerSlot {
 };
 
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 136, "ShmHeader size is part of the layout");
+static_assert(sizeof(ShmHeader) == 144, "ShmHeader size is part of the layout");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
 static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");

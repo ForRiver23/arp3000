@@ -112,6 +112,8 @@ private:
     ModifySync m_modify;
     // 给了 --db-config 时日志落库，重启后从库里装回。
     ModifyLogStore m_modifyStore;
+    // RTNODEINFO 写回与改库日志落库共用的一条连接（m_nodeInfo、m_modifyStore 持有它的指针）。
+    arp::db::Database m_db;
     QString m_lastCommitError;
     NodeInfoWriter m_nodeInfo;
     // 对端心跳最近一次到达的时刻与它报的网卡状态，写回对端那一行用。

@@ -48,7 +48,32 @@ enum QueueKind {
     kQueueControlResult = 4,
     kQueueControlDown = 5,
     kQueueAck = 6,
-    kQueueYm = 7
+    kQueueYm = 7,
+    kQueueManual = 8
+};
+
+// 人工置数与封锁。点表类型，同时是 ManualCommand::pointType 的取值。
+enum ManualPointType {
+    ManualPointAnalog = 1,   // 遥测（RTANALOG，YCSIGNALID）
+    ManualPointDigital = 2,  // 遥信，含双点（RTDIGITAL，YXSIGNALID）
+    ManualPointPower = 3     // 遥脉（RTPOWER，YMSIGNALID）
+};
+
+// 断面上一个点的人工状态，存在断面槽里。非 0 时前置的 writeYc、writeYx、writeYm 照常入队，
+// 但不改这个点的断面（不闪回现场值）；只写断面的接口（updateYcImage、writePower 等，scada 回写
+// 与双机同步用）不受它约束。
+enum ManualState {
+    ManualStateNone = 0,
+    ManualStateSet = 1,      // 置数：断面是人工值，品质带 Substituted（0x20）
+    ManualStateBlocked = 2   // 封锁：断面冻结在封锁时的值，品质带 Blocked（0x10）
+};
+
+// ManualCommand::action 的取值。
+enum ManualAction {
+    ManualActionSet = 1,      // 置数（值在 value）；已置数的点再置数改为新值
+    ManualActionCancel = 2,   // 取消置数，恢复最近的现场值与品质
+    ManualActionBlock = 3,    // 封锁：冻结当前值，不接收更新
+    ManualActionUnblock = 4   // 解除封锁，恢复最近的现场值与品质
 };
 
 // 断面槽数和队列深度。0 表示这块不接收对应数据。负值会被 open 拒绝。
@@ -65,6 +90,8 @@ struct Capacity {
     int ackQueue;
     // 遥脉（累计量，RTPOWER）队列深度。0 表示不接收 writeYm，只能用 writePower 写断面。
     int ymQueue;
+    // 人工操作（置数、封锁）队列深度。0 表示不接收 writeManual。
+    int manualQueue;
 
     Capacity()
         : analogPoints(0)
@@ -78,6 +105,7 @@ struct Capacity {
         , controlDownQueue(0)
         , ackQueue(0)
         , ymQueue(0)
+        , manualQueue(0)
     {
     }
 };
@@ -139,6 +167,23 @@ struct AckValue {
     std::int64_t YXSIGNALID;
     std::int64_t CURRENTTIMETAG;
     char ackPerson[64];
+};
+
+// 人工操作命令。人机写入（writeManual），scada 消费（popManual）后执行并写 HTOPERATIONLOG。
+// 字段约定只增不改；以后要加字段时在末尾追加并升布局版本。
+//   action          ManualAction
+//   pointType       ManualPointType
+//   pointId         YCSIGNALID、YXSIGNALID 或 YMSIGNALID
+//   value           置数值（只有置数用）。遥信是 0 到 3 的整数，取值与前置写 writeYx 的相同（单点、双点）
+//   CURRENTTIMETAG  操作时刻（Unix 纪元毫秒）；0 表示由 scada 取执行时刻
+//   operatorName    操作人，UTF-8，超过 63 字节截断，以 0 结尾
+struct ManualCommand {
+    std::int64_t action;
+    std::int64_t pointType;
+    std::int64_t pointId;
+    double value;
+    std::int64_t CURRENTTIMETAG;
+    char operatorName[64];
 };
 
 // 只读游标。每个读者自己保存一份，读取时不消费队列，scada 的出队照旧。
@@ -211,6 +256,19 @@ public:
     int writePowers(const std::vector<PowerValue> &values);
     // 变位确认：人机写入，scada 消费。
     WriteStatus writeAck(const AckValue &value);
+    // 人工置数与封锁：人机写入命令，scada 消费并执行。
+    WriteStatus writeManual(const ManualCommand &value);
+    // scada 执行人工操作时用：一次加锁写断面（点不在断面里时建槽）并设人工状态（ManualState）。
+    // 置数、封锁时 state 是 ManualStateSet / ManualStateBlocked；取消、解除时给恢复的值和 ManualStateNone。
+    WriteStatus setManualYc(const AnalogValue &value, int state);
+    WriteStatus setManualYx(const DigitalValue &value, int state);
+    WriteStatus setManualPower(const PowerValue &value, int state);
+    // 一个点的人工状态（ManualState）；点不在断面里、未打开或类型不对时返回 -1。
+    int manualState(int pointType, std::int64_t pointId) const;
+    // 列出一个点表里人工状态非 0 的点（遍历断面槽表）。ids、states 一一对应，返回点数。
+    // 值、品质与时标用 readYc / readYx / readPower 读；操作人与时刻在 scada 的本机记录和 HTOPERATIONLOG 里。
+    int readManualPoints(int pointType, std::vector<std::int64_t> *ids,
+                         std::vector<int> *states) const;
 
     bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
     bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;
@@ -242,6 +300,7 @@ public:
     // 遥脉队列，语义同 popYc、popYcBatch。
     bool popYm(PowerValue *out);
     int popYmBatch(std::vector<PowerValue> *out, int maxCount);
+    bool popManual(ManualCommand *out);
 
     // 只读游标：读者各自保存 QueueCursor，读取不动 head 与 count，不影响出队。
     // cursorAtEnd 返回当前末尾：之后入队的才读得到。游标默认构造时位于最老的位置（0）。
@@ -265,6 +324,7 @@ public:
     int controlDownCount() const;
     int ackCount() const;
     int ymCount() const;
+    int manualCount() const;
     int analogCount() const;
     int digitalCount() const;
     int powerCount() const;

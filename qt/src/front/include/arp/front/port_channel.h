@@ -25,6 +25,8 @@ class SessionDriver;
 // 双网时一侧断开由会话切到另一侧，并写日志。所有侧都断开、或会话重试耗尽时，
 // 丢弃旧会话、重建一个新会话（序号复位），传输继续按重连间隔重连。
 // 子类负责具体规约：建会话和驱动（buildSession），释放会话（destroySession），链路建立后的动作（onLinkUp）。
+// 通讯中断（会话超时或重试耗尽、所有侧断开、正向接收方太久收不到帧）时，本端口全部点的品质置 IV、值保持，
+// 一次中断只置一次；链路恢复后由总召唤、轮询写回有效值。界面的「通讯中断」显示靠这个品质。
 class PortChannel : public QObject {
     Q_OBJECT
 public:
@@ -76,6 +78,8 @@ protected:
     const PointBinding* findPoint(protocol::PointRole role, int pointId) const;
     QString name() const;
     void reportControl(qint64 ctrlSignalId, int controlStep, int result);
+    // 把一个点的品质置无效（值保持），子类用于单点的失败，如 Modbus 的异常应答。
+    void markPointInvalid(const PointBinding& point);
 
     SessionDriver* m_driver;
 
@@ -92,6 +96,7 @@ private:
     bool createTransports(QString* error);
     void connectDriver();
     void scheduleRebuild();
+    void invalidatePoints();
 
     PortConfig m_config;
     // 按（角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
@@ -101,6 +106,9 @@ private:
     bool m_running;
     bool m_rebuildPending;
     int m_rebuilds;
+    // 链路曾经建立过（之后变成断开才算中断），本次中断已经把点置了无效。
+    bool m_linkWasUp;
+    bool m_pointsInvalid;
 };
 
 }  // namespace front

@@ -3,6 +3,13 @@
 namespace arp {
 namespace front {
 
+namespace {
+
+// 品质无效位，与 IEC 104 品质描述和 scada 的 quality.h 一致。
+const std::int64_t kQualityInvalid = 0x80;
+
+}  // namespace
+
 RtdbSink::RtdbSink(rtdb::RtdbMng* db) : m_db(db), m_rejected(0) {}
 
 rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, std::int64_t status,
@@ -58,6 +65,27 @@ rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::i
     result.resultCode = resultCode;
     result.CURRENTTIMETAG = timeMs;
     return recordStatus(m_db->writeControlResult(result));
+}
+
+rtdb::WriteStatus RtdbSink::markInvalid(protocol::PointRole role, std::int64_t signalId,
+                                        std::int64_t timeMs)
+{
+    if (role == protocol::RoleAnalog) {
+        rtdb::AnalogValue analog = rtdb::AnalogValue();
+        m_db->readYc(signalId, &analog);
+        return writeAnalog(signalId, analog.REALVALUE, analog.STATUS | kQualityInvalid, timeMs);
+    }
+    if (role == protocol::RoleDigital) {
+        rtdb::DigitalValue digital = rtdb::DigitalValue();
+        m_db->readYx(signalId, &digital);
+        return writeDigital(signalId, digital.REALVALUE, digital.STATUS | kQualityInvalid, timeMs);
+    }
+    if (role == protocol::RolePower) {
+        rtdb::PowerValue power = rtdb::PowerValue();
+        m_db->readPower(signalId, &power);
+        return writePower(signalId, power.REALVALUE, power.STATUS | kQualityInvalid, timeMs);
+    }
+    return rtdb::kBadArgument;
 }
 
 int RtdbSink::rejectedCount() const
