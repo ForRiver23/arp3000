@@ -43,7 +43,8 @@ void DeviceChecker::check(const OperationRequest &request, const StateView &view
         result.allowed = false;
         result.wfResult = WfResultUnavailable;
         result.source = CheckSource::Disconnected;
-        result.message = tr("五防装置未连接，五防不可用，按不通过处理");
+        result.message = tr("五防装置没有连上");
+        result.cause = result.message;
         done(result);
         return;
     }
@@ -75,7 +76,8 @@ void DeviceChecker::sendNext() {
         result.allowed = false;
         result.wfResult = WfResultUnavailable;
         result.source = CheckSource::Disconnected;
-        result.message = tr("无法向五防装置发送请求，五防不可用，按不通过处理");
+        result.message = tr("无法向五防装置发送请求");
+        result.cause = result.message;
         failed.done(result);
     }
 }
@@ -118,7 +120,8 @@ void DeviceChecker::onDisconnected() {
     result.allowed = false;
     result.wfResult = WfResultUnavailable;
     result.source = CheckSource::Disconnected;
-    result.message = tr("与五防装置的连接中断，五防不可用，按不通过处理");
+    result.message = tr("与五防装置的连接中断");
+    result.cause = result.message;
     failAll(result);
 }
 
@@ -130,7 +133,8 @@ void DeviceChecker::onTimeout() {
     result.allowed = false;
     result.wfResult = WfResultUnavailable;
     result.source = CheckSource::Timeout;
-    result.message = tr("五防装置没有应答，五防不可用，按不通过处理");
+    result.message = tr("五防装置没有应答");
+    result.cause = result.message;
     finishCurrent(result);
 }
 
@@ -156,6 +160,7 @@ CheckResult DeviceChecker::resultOfAnswer(const DeviceAnswer &answer) const {
     } else {
         result.message = tr("五防装置禁止该操作");
     }
+    result.cause = result.message;
     return result;
 }
 

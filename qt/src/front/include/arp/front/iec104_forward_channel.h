@@ -18,6 +18,12 @@ namespace protocol {
 class Iec104SlaveSession;
 }  // namespace protocol
 
+namespace wf {
+class Checker;
+class StateView;
+struct CheckResult;
+}  // namespace wf
+
 namespace front {
 
 // 调度转发：IEC 60870-5-104 子站（服务端）。监听 PARANETPORT，
@@ -30,8 +36,13 @@ namespace front {
 // 每条连接按扫描周期驱动会话的 t1/t2/t3 与发送队列；
 // 会话判连接坏了（t1 超时、序号错）就断开，主站重连后从新会话开始。
 // 主站的遥控（单命令、双命令，含带时标的）按 DDSEQID 找到遥控信号（ControlBinding），
-// 选择、执行、撤销各写一条进实时库命令队列，由 scada 与前置的既有流程处理：
-// 选择和撤销等设备结果后确认（撤销回 COT 9），执行写入即确认、结果到达后激活终止。
+// 选择、执行先经五防入口（setWf，用户 2026-11-14 定：调度转发下来的遥控要经五防）：
+// 是否允许下发按 arp_wf 的统一规则（五防闭锁 WFLOCK 是总开关，见 wf_convention.h）：
+// 不允许的不写命令，直接否定确认（P/N=1），原因写日志；允许的照实带五防结果、
+// 操作人「调度：通道名」写进实时库命令队列。撤销不经五防，直接写。
+// 之后由 scada 与前置的既有流程处理：选择和撤销等设备结果后确认（撤销回 COT 9），
+// 执行写入即确认、结果到达后激活终止。scada 拒绝的（结果队列里 scada 写的结论，只读游标读，不出队）
+// 立即回否定：选择、撤销回否定确认，执行回否定的激活终止。
 // 设点三种和步调节按 scada 的 control_type 约定写进命令队列（越界否定）；位串命令否定；
 // 点号不认识回 COT 47。电能召唤读转发表里的累计量点（RTPOWER）应答。
 // 对时否定确认（本端不改系统时钟）。SOE 转发点的变位经 SOE 队列带时标上送。
@@ -51,6 +62,12 @@ public:
     // 当前连着的主站数。
     int connectionCount() const;
     const PortConfig& config() const;
+
+    // 调度遥控的五防入口：checker 一般是 arp_wf 的 Gate，view 是实时库断面，都不归本类所有。
+    // FrontRuntime 总会设上；没设时（单独测通道）不经五防，命令的五防结果记「未经五防」。
+    void setWf(wf::Checker* checker, const wf::StateView* view);
+    // 调度遥控命令里的操作人：「调度：」加调度通道名（挂接端口的 PORTNAME，没有时用调度通道号）。
+    QString operatorName() const;
 
 public slots:
     // 设备的遥控结果，签名与 PortChannel::controlFinished 相同。只处理本通道等待结果的遥控。
@@ -104,6 +121,12 @@ private:
     void answerRead(int index, const protocol::Iec104SlaveCommand& command);
     void handleEvent(int index, const protocol::Iec104SlaveEvent& event, qint64 now);
     void handleCommand(int index, const protocol::Iec104SlaveCommand& command);
+    // 五防校验之后：不允许下发回否定确认，允许就带上五防结果和操作人写进命令队列。
+    // socket 为空表示主站已断开。
+    void onWfChecked(QTcpSocket* socket, const protocol::Iec104SlaveCommand& command,
+                     const rtdb::CommandValue& value, const wf::CheckResult& result);
+    // scada 对调度遥控的拒绝、超时（结果队列里 scada 写的结论）：对应的等待项立即回否定。
+    void applyScadaConclusions(qint64 now);
     static bool commandValueOf(const protocol::Iec104SlaveCommand& command,
                                rtdb::CommandValue* value);
     QVector<protocol::Iec104SlavePoint> counterPoints() const;
@@ -126,6 +149,11 @@ private:
     // SOE 的只读游标：start 时定在末尾，之后只读新记录，不消费 scada 的 SOE 队列。
     rtdb::QueueCursor m_soeCursor;
     QVector<PendingControl> m_pending;
+    wf::Checker* m_wfChecker;
+    const wf::StateView* m_wfView;
+    QString m_operatorName;
+    // 结果队列的只读游标：start 时定在末尾，只看 scada 写的结论，不出队。
+    rtdb::QueueCursor m_resultCursor;
     // 正向隔离发送方：正在连的套接字（连上后转入 m_links）、重连定时、下一轮全数据的时间。
     QTcpSocket* m_connecting;
     QTimer m_reconnectTimer;

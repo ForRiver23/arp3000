@@ -119,6 +119,9 @@ struct PortConfig {
     qint64 DIAODUID;
     // 调度转发：人工置数的点上送时是否带置数标识（品质描述的 SB 位）。本机键 SBFLAG，缺省带。
     bool forwardSubstituted;
+    // 调度转发：调度通道的名字，取挂接端口的 CFGCOMMPORT.PORTNAME。
+    // 调度遥控的操作人写成「调度：名字」。
+    QString channelName;
 
     PortConfig()
         : commonAddress(0),

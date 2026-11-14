@@ -10,9 +10,14 @@
 //      人工置数的遥信调度一带 SB、调度二不带；
 //    - 组召唤（QOI 21）否定确认，不回数据；
 //    - 遥测越过满度以 COT 3 上送，码值截到满码值并置 OV；遥信品质变化（封锁）以 COT 3 上送；
-//    - 电能召唤回遥脉；遥控选择写进命令队列，信号号是 RTCONTROL 的，设备没有结果时超时否定；
+//    - 电能召唤回遥脉；
+//    - 遥控经五防（一体化、闭锁投入，规则要求遥信 2102 在分位才能合 7101）：
+//      允许时选择写进命令队列，信号号是 RTCONTROL 的，五防结果为通过、操作人为「调度：合成调度口1」，
+//      设备没有结果时超时否定；不允许时立即否定确认，命令队列里没有新命令；
 //    - 起 arp_scada，经人工操作队列（writeManual）真实置数一个遥测、一个遥信，封锁一个遥信：调度一收到 SB 或 BL，
-//      调度二（不带置数标识）收到的同一遥信没有 SB，值都对，都不置 IV。
+//      调度二（不带置数标识）收到的同一遥信没有 SB，值都对，都不置 IV；
+//    - scada 拒绝调度遥控时（另一个请求已选择了遥控 7102，scada 回「已在选择或执行」），
+//      前置按 scada 的结论立即回否定确认，不等设备超时。
 // 全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
@@ -43,8 +48,10 @@
 #include <QtNetwork/QTcpSocket>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <functional>
+#include <vector>
 
 namespace {
 
@@ -183,8 +190,8 @@ bool checkFirstDispatch(const PortConfig& one)
         return fail(QStringLiteral("调度一的端口、公共地址、规约或置数标识不对"));
     }
     // 5 个遥测、2 个遥信、1 个遥脉；无效行、类型不明行、同类序号重复行都不在。
-    if (one.points.size() != 8 || one.controls.size() != 1) {
-        return fail(QStringLiteral("调度一的转发点 %1 个、遥控 %2 个，应为 8 和 1")
+    if (one.points.size() != 8 || one.controls.size() != 2) {
+        return fail(QStringLiteral("调度一的转发点 %1 个、遥控 %2 个，应为 8 和 2")
                         .arg(one.points.size())
                         .arg(one.controls.size()));
     }
@@ -200,8 +207,13 @@ bool checkFirstDispatch(const PortConfig& one)
     if (yx == nullptr || yx->signalId != 2101
         || pointOf(one, arp::protocol::RoleDigital, 13) != nullptr || ym == nullptr
         || ym->signalId != 6101 || one.controls.at(0).ctrlSignalId != 7101
-        || one.controls.at(0).pointId != 31) {
+        || one.controls.at(0).pointId != 31 || one.controls.at(1).ctrlSignalId != 7102
+        || one.controls.at(1).pointId != 32) {
         return fail(QStringLiteral("调度一的遥信、遥脉或遥控装配不对"));
+    }
+    if (one.channelName != QStringLiteral("合成调度口1")) {
+        return fail(QStringLiteral("调度一的通道名应取挂接端口的名字，实际「%1」")
+                        .arg(one.channelName));
     }
     return true;
 }
@@ -228,7 +240,7 @@ bool checkLoaded(const QVector<PortConfig>& ports, const QVector<PortConfig>& fo
         return fail(QStringLiteral("调度二的端口、公共地址、置数标识或地址基数不对"));
     }
     arp::front::writeStdout(
-        QStringLiteral("dispatch: loaded 2 channels, 8+2 points, 1 control; "
+        QStringLiteral("dispatch: loaded 2 channels, 8+2 points, 2 controls; "
                        "dispatch ports kept out of acquisition\n"));
     return true;
 }
@@ -584,23 +596,61 @@ bool checkGroupAndChanges(Master& one)
     return true;
 }
 
-// 遥控选择：写进命令队列（信号号为 RTCONTROL 的 7101），没人给设备结果，超时后否定确认。
+// 遥控选择经五防。允许（遥信 2102 在分位）：写进命令队列，信号号为 RTCONTROL 的 7101，
+// 带五防结果和调度操作人，没人给设备结果，超时后否定确认。
+// 禁止（2102 在合位）：立即否定确认，命令队列里没有新命令。
 bool checkControl(Master& one)
 {
+    if (!writeDigital(2102, 0.0, 0)) {
+        return fail(QStringLiteral("写遥信 2102 失败"));
+    }
     one.selectSingle(31);
     arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
     if (!pumpUntil([&command]() { return arp::rtdb::RtdbMng::instance().popCommand(&command); },
                    kWaitMs)
         || command.CTRLSIGNALID != 7101
         || command.controlStep != arp::scada::control_phase::Selected) {
-        return fail(QStringLiteral("遥控选择没有按 RTCONTROL 7101 写进命令队列"));
+        return fail(QStringLiteral("五防允许的遥控选择没有按 RTCONTROL 7101 写进命令队列"));
+    }
+    const QString operatorName = QString::fromUtf8(
+        arp::rtdb::utf8Field(command.operatorName, sizeof(command.operatorName)).c_str());
+    if (command.wfResult != arp::rtdb::WfResultPassed || command.wfRuleId != 0
+        || operatorName != QStringLiteral("调度：合成调度口1") || command.supervisorName[0] != 0
+        || command.ticketId != 0 || command.ticketItem != 0) {
+        return fail(QStringLiteral("调度遥控命令的五防结果 %1、规则 %2 或操作人「%3」不对")
+                        .arg(static_cast<qlonglong>(command.wfResult))
+                        .arg(static_cast<qlonglong>(command.wfRuleId))
+                        .arg(operatorName));
     }
     if (!pumpUntil([&one]() { return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) >= 1; },
                    kWaitMs)) {
         return fail(QStringLiteral("没有设备结果的遥控选择应超时否定"));
     }
-    arp::front::writeStdout(
-        QStringLiteral("dispatch: control select queued for 7101, timed out negative\n"));
+    // 规则不满足：五防不通过，不写命令，立即否定确认（远早于 2 秒的设备超时）。
+    if (!writeDigital(2102, 1.0, 0)) {
+        return fail(QStringLiteral("写遥信 2102 失败"));
+    }
+    const int negatives = one.count(arp::protocol::C_SC_NA_1, kCotActCon, true);
+    QElapsedTimer timer;
+    timer.start();
+    one.selectSingle(31);
+    if (!pumpUntil(
+            [&one, negatives]() {
+                return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) > negatives;
+            },
+            kWaitMs)
+        || timer.elapsed() >= 1500) {
+        return fail(QStringLiteral("五防不通过的遥控选择应立即否定确认（用了 %1 毫秒）")
+                        .arg(timer.elapsed()));
+    }
+    pumpUntil([]() { return false; }, 300);
+    if (arp::rtdb::RtdbMng::instance().popCommand(&command)) {
+        return fail(QStringLiteral("五防不通过的遥控不应写进命令队列"));
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "dispatch: control select passes five-prevention into the queue for 7101 with wf result "
+        "and dispatch operator, timed out negative; rule violation answered negative at once, "
+        "nothing queued\n"));
     return true;
 }
 
@@ -708,6 +758,67 @@ bool checkManual(Master& one, Master& two, const QString& instance, const QStrin
     return true;
 }
 
+// scada 拒绝调度遥控：先像人机那样直接选择遥控 7102（不经五防），scada 开了会话等设备（没有采集口，
+// 等到超时）；
+// 再写一次同样的选择，看到 scada「已在选择或执行」的结论说明会话已开。这时调度选择 7102，scada
+// 同样拒绝，
+// 前置按 scada 的结论立即回否定确认，不等 2 秒的设备超时。
+bool checkScadaRefusal(Master& one, const QString& instance, const QString& dbIni,
+                       const QString& dir)
+{
+    ScadaHost scada;
+    if (!scada.start(instance, dbIni, dir)) {
+        return fail(QStringLiteral("scada 没有起来"));
+    }
+    arp::rtdb::RtdbMng& db = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::QueueCursor cursor = db.cursorAtEnd(arp::rtdb::kQueueControlResult);
+    arp::rtdb::CommandValue select = arp::rtdb::CommandValue();
+    select.CTRLSIGNALID = 7102;
+    select.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+    select.OPERTYPE = arp::scada::oper_type::Close;
+    select.controlStep = arp::scada::control_phase::Selected;
+    arp::rtdb::copyUtf8Field("dispatch-check", select.operatorName, sizeof(select.operatorName));
+    if (db.writeCommand(select) != arp::rtdb::kOk || db.writeCommand(select) != arp::rtdb::kOk) {
+        return fail(QStringLiteral("写命令队列失败"));
+    }
+    const bool refused = pumpUntil(
+        [&db, &cursor]() {
+            std::vector<arp::rtdb::ControlResult> rows;
+            std::uint64_t lost = 0;
+            db.readControlResultSince(&cursor, &rows, 16, &lost);
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                if (rows.at(i).source == arp::rtdb::ControlResultSourceScada
+                    && rows.at(i).CTRLSIGNALID == 7102
+                    && rows.at(i).resultCode == arp::scada::control_result::Rejected) {
+                    return true;
+                }
+            }
+            return false;
+        },
+        kWaitMs * 2);
+    if (!refused) {
+        return fail(QStringLiteral("scada 没有拒绝第二次选择 7102"));
+    }
+    // 让前置读过这条结论（扫描 100 毫秒一次），免得它被算到下面调度的选择上。
+    pumpUntil([]() { return false; }, 300);
+    const int negatives = one.count(arp::protocol::C_SC_NA_1, kCotActCon, true);
+    QElapsedTimer timer;
+    timer.start();
+    one.selectSingle(32);
+    if (!pumpUntil(
+            [&one, negatives]() {
+                return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) > negatives;
+            },
+            kWaitMs)
+        || timer.elapsed() >= 1500) {
+        return fail(QStringLiteral("scada 拒绝的调度遥控应立即否定确认（用了 %1 毫秒）")
+                        .arg(timer.elapsed()));
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "dispatch: control refused by scada answered negative from its conclusion\n"));
+    return true;
+}
+
 bool runEndToEnd(const QString& dbIni, const QString& frontIni)
 {
     RtdbHost host;
@@ -731,8 +842,10 @@ bool runEndToEnd(const QString& dbIni, const QString& frontIni)
     if (ok) {
         Master one(port1, kCommonAddress1);
         Master two(port2, kCommonAddress2);
+        const QString dir = QFileInfo(dbIni).absolutePath();
         ok = checkStation(one) && checkGroupAndChanges(one) && checkControl(one) && checkSecond(two)
-             && checkManual(one, two, host.instance(), dbIni, QFileInfo(dbIni).absolutePath());
+             && checkManual(one, two, host.instance(), dbIni, dir)
+             && checkScadaRefusal(one, host.instance(), dbIni, dir);
     }
     runtime.stop();
     arp::rtdb::RtdbMng::instance().close();

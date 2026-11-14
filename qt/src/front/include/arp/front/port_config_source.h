@@ -7,6 +7,10 @@
 #include "arp/front/port_config.h"
 
 namespace arp {
+namespace wf {
+struct WfTables;
+}
+
 namespace front {
 
 // 端口配置的来源：内存实现、读 front.ini 的实现、经 arp_config 读库的实现。
@@ -24,6 +28,16 @@ public:
     {
         forwards->clear();
         return load(ports, error);
+    }
+
+    // 五防配置（调度转发下来的遥控要经五防，用户 2026-11-14 定）。读库的来源装出 WfTables 返回真；
+    // 读不出返回假，error 给出原因，这时调度遥控一律按五防不可用处理。缺省（不读库的来源）返回假：
+    // 这类来源也没有调度转发通道。
+    virtual bool loadWfTables(wf::WfTables* tables, QString* error) const
+    {
+        Q_UNUSED(tables);
+        *error = QStringLiteral("端口配置不是从数据库装载的，读不到五防配置");
+        return false;
     }
 };
 

@@ -104,6 +104,8 @@ add_library(arp_front_io STATIC
     src/front_monitor.cpp
     src/dispatch_convention.cpp
     src/dispatch_forward_config.cpp
+    src/dispatch_wf.h
+    src/dispatch_wf.cpp
 )
 
 target_include_directories(arp_front_io
@@ -111,9 +113,11 @@ target_include_directories(arp_front_io
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
 
+# 调度遥控要经五防：arp_wf 只依赖 arp_front_transport（不依赖本库），不成环。
 target_link_libraries(arp_front_io
     PUBLIC
         arp_front_transport
+        arp_wf
         arp_protocol
         arp_rtdb
         arp_config

@@ -3,9 +3,13 @@
 #include "arp/front/dispatch_convention.h"
 #include "arp/front/front_log.h"
 #include "arp/scada/records.h"
+#include "arp/wf/checker.h"
+#include "arp/wf/control_sink.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QtCore/QDateTime>
 #include <QtCore/QHash>
+#include <QtCore/QPointer>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpSocket>
 
@@ -27,6 +31,8 @@ const int kIec104ProtocolId = 104;
 const quint8 kStationQoi = 20;
 // 正向隔离发送方断开或连不上后的重连间隔（毫秒）。
 const int kReconnectMs = 1000;
+// 每次扫描最多读的遥控结论条数。
+const int kResultBatch = 64;
 
 }  // namespace
 
@@ -42,6 +48,10 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
       m_sessionPort(),
       m_soeCursor(),
       m_pending(),
+      m_wfChecker(nullptr),
+      m_wfView(nullptr),
+      m_operatorName(),
+      m_resultCursor(),
       m_connecting(0),
       m_reconnectTimer(),
       m_nextPushMs(0)
@@ -51,6 +61,11 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
     connect(&m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
     m_reconnectTimer.setSingleShot(true);
     connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
+    const QString name =
+        m_config.channelName.isEmpty()
+            ? tr("调度通道 %1").arg(static_cast<qlonglong>(m_config.DIAODUID))
+            : m_config.channelName;
+    m_operatorName = tr("调度：%1").arg(name);
 }
 
 Iec104ForwardChannel::~Iec104ForwardChannel()
@@ -88,6 +103,7 @@ bool Iec104ForwardChannel::start(QString* error)
     }
     warnDuplicateAddresses();
     m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
+    m_resultCursor = m_db->cursorAtEnd(rtdb::kQueueControlResult);
     m_scanTimer.start();
     if (forwardSender()) {
         onReconnectTimer();
@@ -108,6 +124,17 @@ void Iec104ForwardChannel::stop()
     m_links.clear();
     m_pending.clear();
     m_server.close();
+}
+
+void Iec104ForwardChannel::setWf(wf::Checker* checker, const wf::StateView* view)
+{
+    m_wfChecker = checker;
+    m_wfView = view;
+}
+
+QString Iec104ForwardChannel::operatorName() const
+{
+    return m_operatorName;
 }
 
 quint16 Iec104ForwardChannel::listenPort() const
@@ -578,24 +605,94 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
     }
     value.CTRLSIGNALID = binding->ctrlSignalId;
     value.controlStep = controlStep;
-    if (m_db->writeCommand(value) != rtdb::kOk) {
-        session->confirmCommand(command, false, now, &frames);
-        writeFrames(m_links.at(index).socket, frames);
+    QTcpSocket* socket = m_links.at(index).socket;
+    if (controlStep == scada::control_phase::Cancel || m_wfChecker == nullptr
+        || m_wfView == nullptr) {
+        // 撤销只让设备放弃这次选择，不经五防；没设五防入口时（单独测通道）也不经五防。
+        wf::CheckResult unchecked;
+        unchecked.allowed = true;
+        unchecked.wfResult = wf::WfResultNotChecked;
+        unchecked.source = wf::CheckSource::NotChecked;
+        onWfChecked(socket, command, value, unchecked);
         return;
     }
+    wf::OperationRequest request;
+    request.CTRLSIGNALID = value.CTRLSIGNALID;
+    request.OPERTYPE = value.OPERTYPE;
+    request.operatorName = m_operatorName;
+    // 独立五防装置的结果在事件循环里才回来：那时主站可能已经断开，通道也可能已经停了。
+    QPointer<Iec104ForwardChannel> self(this);
+    QPointer<QTcpSocket> link(socket);
+    m_wfChecker->check(request, *m_wfView,
+                       [self, link, command, value](const wf::CheckResult& result) {
+                           if (!self.isNull()) {
+                               self->onWfChecked(link.data(), command, value, result);
+                           }
+                       });
+}
+
+void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
+                                       const protocol::Iec104SlaveCommand& command,
+                                       const rtdb::CommandValue& value,
+                                       const wf::CheckResult& result)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const int index = socket == nullptr ? -1 : indexOfSocket(socket);
+    if (index < 0) {
+        logInfo(QStringLiteral("调度遥控五防校验完时主站已断开，不再下发（信号 %1）")
+                    .arg(static_cast<qlonglong>(value.CTRLSIGNALID)));
+        return;
+    }
+    protocol::Iec104SlaveSession* session = m_links.at(index).session;
+    QVector<QByteArray> frames;
+    if (!result.allowed) {
+        logError(QStringLiteral("调度遥控不允许下发，回否定确认（信号 %1）：%2")
+                     .arg(static_cast<qlonglong>(value.CTRLSIGNALID))
+                     .arg(result.message));
+        session->confirmCommand(command, false, now, &frames);
+        writeFrames(socket, frames);
+        return;
+    }
+    if (result.permit == wf::Permit::BySetting || result.permit == wf::Permit::LockReleased) {
+        // 五防没通过却允许下发（按设置允许、五防闭锁已退出）：照实记下，命令照实带五防结果。
+        logInfo(QStringLiteral("调度遥控：%1（信号 %2）")
+                    .arg(result.message)
+                    .arg(static_cast<qlonglong>(value.CTRLSIGNALID)));
+    }
+    // 命令里的五防结果与人员按 arp_wf 的 controlOrderOf 填：调度遥控没有监护人、票号、项号。
+    wf::OperationRequest request;
+    request.CTRLSIGNALID = value.CTRLSIGNALID;
+    request.OPERTYPE = value.OPERTYPE;
+    request.operatorName = m_operatorName;
+    const wf::ControlOrder order = wf::controlOrderOf(request, result);
+    rtdb::CommandValue filled = value;
+    filled.wfResult = order.wfResult;
+    filled.wfRuleId = order.wfRuleId;
+    rtdb::copyUtf8Field(order.operatorName.toUtf8().toStdString(), filled.operatorName,
+                        sizeof(filled.operatorName));
+    rtdb::copyUtf8Field(order.supervisorName.toUtf8().toStdString(), filled.supervisorName,
+                        sizeof(filled.supervisorName));
+    filled.ticketId = order.ticketId;
+    filled.ticketItem = order.ticketItem;
+    if (m_db->writeCommand(filled) != rtdb::kOk) {
+        session->confirmCommand(command, false, now, &frames);
+        writeFrames(socket, frames);
+        return;
+    }
+    const int controlStep = static_cast<int>(filled.controlStep);
     if (controlStep == scada::control_phase::Executing) {
         // 执行：写入即确认（ACTCON 正），设备结果到达后激活终止（ACTTERM）。
         session->confirmCommand(command, true, now, &frames);
     }
     // 选择、撤销要等设备的结果才确认，所以这里只记下等待。
     PendingControl pending;
-    pending.socket = m_links.at(index).socket;
+    pending.socket = socket;
     pending.command = command;
-    pending.ctrlSignalId = binding->ctrlSignalId;
+    pending.ctrlSignalId = filled.CTRLSIGNALID;
     pending.controlStep = controlStep;
     pending.deadlineMs = now + m_config.controlTimeoutMs;
     m_pending.append(pending);
-    writeFrames(m_links.at(index).socket, frames);
+    writeFrames(socket, frames);
 }
 
 void Iec104ForwardChannel::tickLinks(qint64 now)
@@ -621,6 +718,7 @@ void Iec104ForwardChannel::onScanTimer()
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     forwardSoe(now);
+    applyScadaConclusions(now);
     expireControls(now);
     PointList changes;
     for (int i = 0; i < m_config.points.size(); ++i) {
@@ -739,6 +837,49 @@ void Iec104ForwardChannel::onControlFinished(qint64 ctrlSignalId, int controlSte
         m_pending.remove(i);
         finishControl(pending, result == scada::control_result::Success, QDateTime::currentMSecsSinceEpoch());
         return;
+    }
+}
+
+void Iec104ForwardChannel::applyScadaConclusions(qint64 now)
+{
+    std::vector<rtdb::ControlResult> rows;
+    for (;;) {
+        rows.clear();
+        std::uint64_t lost = 0;
+        const int got = m_db->readControlResultSince(&m_resultCursor, &rows, kResultBatch, &lost);
+        if (lost != 0) {
+            logError(QStringLiteral("调度转发读遥控结论落后，跳过 %1 条")
+                         .arg(static_cast<qulonglong>(lost)));
+        }
+        for (std::size_t r = 0; r < rows.size(); ++r) {
+            const rtdb::ControlResult& row = rows.at(r);
+            // 只看 scada 的拒绝、超时；成功仍以设备的结果为准。票内遥控（带票号）不是调度的。
+            // 结论没有请求编号，按信号与阶段对最早的等待项：
+            // 同一遥控同时有人机请求时可能对错（见 README）。
+            if (row.source != rtdb::ControlResultSourceScada
+                || row.resultCode == scada::control_result::Success || row.ticketId != 0
+                || row.ticketItem != 0) {
+                continue;
+            }
+            for (int i = 0; i < m_pending.size(); ++i) {
+                const PendingControl pending = m_pending.at(i);
+                if (pending.ctrlSignalId != row.CTRLSIGNALID
+                    || pending.controlStep != static_cast<int>(row.controlStep)) {
+                    continue;
+                }
+                m_pending.remove(i);
+                logError(QStringLiteral("调度遥控被拒绝，回否定（信号 %1，阶段 %2）：%3")
+                             .arg(static_cast<qlonglong>(row.CTRLSIGNALID))
+                             .arg(static_cast<int>(row.controlStep))
+                             .arg(QString::fromUtf8(
+                                 rtdb::utf8Field(row.reason, sizeof(row.reason)).c_str())));
+                finishControl(pending, false, now);
+                break;
+            }
+        }
+        if (got < kResultBatch) {
+            break;
+        }
     }
 }
 
