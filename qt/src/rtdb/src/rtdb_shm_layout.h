@@ -28,7 +28,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 10u;
+const std::uint32_t kVersion = 11u;
 
 struct ShmHeader {
     std::uint32_t magic;

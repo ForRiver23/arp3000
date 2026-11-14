@@ -59,7 +59,7 @@ rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std:
 rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
                                                std::int64_t resultCode, std::int64_t timeMs)
 {
-    rtdb::ControlResult result;
+    rtdb::ControlResult result = rtdb::ControlResult();
     result.CTRLSIGNALID = ctrlSignalId;
     result.controlStep = controlStep;
     result.resultCode = resultCode;

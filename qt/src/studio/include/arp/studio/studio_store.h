@@ -1,6 +1,8 @@
 #ifndef ARP_STUDIO_STUDIO_STORE_H
 #define ARP_STUDIO_STUDIO_STORE_H
 
+#include "arp/operate/online_modify.h"
+
 #include <QHash>
 #include <QObject>
 #include <QString>
@@ -23,6 +25,10 @@ typedef QVector<QString> RecordRow;
  * 接库后先写库、写成功才改缓存；没有接库时只改缓存（自检和截图用合成数据）。
  * 所有写库语句都用绑定参数。BLOB 列和 CFGSYSUSER.PASSWORD 只读，更新时不写回，
  * 免得经 QString 往返改坏二进制内容或口令。
+ *
+ * 一次保存（beginBatch 到 endBatch，或批量以外的单次增删改）是一个 arp_db 事务，结束时经在线修改
+ * 统一入口（arp::operate::OnlineModifyLog）记一个版本，主备节点照版本同步。保存中任何一步失败，
+ * 整次回滚、不记版本，缓存从库里重读，与库一致。合成数据（appendFixture）不记版本。
  */
 class StudioStore : public QObject {
     Q_OBJECT
@@ -39,6 +45,8 @@ public:
     arp::db::Database *database() const;
     /* 从库里重读全部表；没有接库时什么也不做并返回 true。 */
     bool reload(QString *error);
+    /* 改库的人，记进版本记录。空时记「组态工具」。StudioContext 换身份时设置。 */
+    void setOperatorName(const QString &name);
 
     int columnIndex(const QString &table, const QString &column) const;
     int rowCount(const QString &table) const;
@@ -74,9 +82,11 @@ public:
     /* 整表替换一个模板的点表。接库时这张表必须已经在库里：按规定不建表，没有就报错。 */
     bool saveModelPoints(const QString &modelName, const QVector<RecordRow> &rows, QString *error);
 
-    /* 一次批量修改结束后通知一次，避免每行都刷新界面。 */
+    /* 一次保存：开事务；批量里的改动攒着，最外层 endBatch 时一次记版本、提交，并只通知一次界面。
+     * 批量里有一步失败，endBatch 整次回滚、重读缓存，返回假，error 是第一步失败的原因。
+     * 内层 endBatch 只减层数，返回到目前为止有没有失败。 */
     void beginBatch();
-    void endBatch();
+    bool endBatch(QString *error = nullptr);
 
 signals:
     void changed();
@@ -86,6 +96,18 @@ private:
     StudioStore &operator=(const StudioStore &) = delete;
 
     bool hasReference(const QString &table, const QString &column, const QString &id) const;
+    // 批量里一步的结果：失败记下第一次的原因；成功且写了库时记下这一条改动。
+    bool noteStep(bool ok, bool wrote, const QString &failure);
+    bool finishSingle(bool ok, QString *error);
+    void recordChange(const arp::operate::OnlineModifyChange &change);
+    bool commitVersion(QString *error);
+    bool doInsert(const QString &table, const RecordRow &input, QString *error);
+    bool doUpdate(const QString &table, int index, const RecordRow &input, QString *error);
+    bool doUpdateCells(const QString &table, int index, const QHash<QString, QString> &values,
+                       QString *error);
+    bool doRemove(const QString &table, int index, QString *error);
+    bool doSaveModelPoints(const QString &modelName, const QVector<RecordRow> &rows,
+                           QString *error);
     void notifyChanged();
     bool loadTables(QHash<QString, QVector<RecordRow> > *loaded, QString *error) const;
     bool dbInsert(const QString &table, const RecordRow &values, QString *error);
@@ -99,6 +121,13 @@ private:
     arp::db::Database *m_ownedDatabase;
     int m_batchDepth;
     bool m_batchDirty;
+    // 当前这次保存：自己开的事务、有没有写过库、第一次失败的原因、要记进版本的改动。
+    bool m_ownTransaction;
+    bool m_batchWrote;
+    bool m_batchFailed;
+    QString m_batchError;
+    QVector<arp::operate::OnlineModifyChange> m_pending;
+    QString m_operatorName;
 };
 
 /* 两个主键值是否相同：都是整数时按值比较（"007" 等于 "7"），否则按去空白后的文本比较。 */

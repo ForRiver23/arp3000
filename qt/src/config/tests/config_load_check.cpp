@@ -680,7 +680,8 @@ bool checkSetpointTypeError(arp::db::Database &db, QString *error) {
     return true;
 }
 
-/* 计算量与量纲：单独的装载函数（不在 load() 里）；按列名取值给出类型、NULL 和不认识的列。 */
+/* 计算量、自定义函数与量纲：单独的装载函数（不在 load() 里）；
+ * 按列名取值给出类型、NULL 和不认识的列。 */
 bool checkCalculationsAndUnits(arp::db::Database &db, const ConfigSnapshot &s, QString *error) {
     QString sqlError;
     if (!db.exec(QStringLiteral("INSERT INTO \"STDVALUNIT\" (\"VALUNITID\", \"VALUNITNAME\") "
@@ -696,10 +697,34 @@ bool checkCalculationsAndUnits(arp::db::Database &db, const ConfigSnapshot &s, Q
         *error = QString::fromUtf8("写入计算量与量纲失败: %1").arg(sqlError);
         return false;
     }
+    /* 自定义函数：两行倒着插，一行表达式是带 0 字节的二进制，一行表达式和说明是 NULL。 */
+    if (!db.execParams(QStringLiteral("INSERT INTO \"FUNCTABLE\" (\"FUNCID\", \"NAME\", \"VARTYPE\", "
+                                      "\"DATATYPE\", \"EXPRESSION\") VALUES (12, '合成函数二', 'x', 1, ?)"),
+                       QList<DbParam>() << DbParam::bytes(QByteArray("f\0x", 3)), &sqlError)
+        || !db.exec(QStringLiteral("INSERT INTO \"FUNCTABLE\" (\"FUNCID\", \"NAME\") VALUES (11, '合成函数一')"),
+                    &sqlError)) {
+        *error = QString::fromUtf8("写入自定义函数失败: %1").arg(sqlError);
+        return false;
+    }
     ConfigLoader loader;
     QList<ConfigRow<arp::RTCALCULATION>> calcs;
     QList<ConfigRow<arp::STDVALUNIT>> units;
-    if (!loader.loadCalculations(db, &calcs, error) || !loader.loadValueUnits(db, &units, error)) {
+    QList<ConfigRow<arp::FUNCTABLE>> functions;
+    if (!loader.loadCalculations(db, &calcs, error) || !loader.loadValueUnits(db, &units, error)
+        || !loader.loadFunctions(db, &functions, error)) {
+        return false;
+    }
+    if (!expectInt(functions.size(), 2, "FUNCTABLE 行数", error)
+        || !expectInt(functions.at(0).row.FUNCID, 11, "自定义函数按 FUNCID 升序", error)
+        || !expectText(functions.at(1).row.NAME, QStringLiteral("合成函数二"), "函数 12 名", error)
+        || !expectInt(functions.at(1).row.DATATYPE, 1, "函数 12 返回值类型", error)
+        || !expectTrue(functions.at(1).row.EXPRESSION == QByteArray("f\0x", 3)
+                           && !functions.at(1).isNull(QStringLiteral("EXPRESSION")),
+                       "函数表达式按字节装载", error)
+        || !expectTrue(functions.at(0).isNull(QStringLiteral("EXPRESSION"))
+                           && functions.at(0).isNull(QStringLiteral("EXPLAIN"))
+                           && functions.at(0).row.EXPRESSION.isEmpty(),
+                       "函数 11 的表达式、说明为 NULL", error)) {
         return false;
     }
     if (!expectInt(calcs.size(), 1, "RTCALCULATION 行数", error)

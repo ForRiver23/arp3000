@@ -280,6 +280,11 @@ bool ConfigLoader::loadCalculations(arp::db::Database &db,
     return loadTable(db, rtCalculationSpec(), out, error);
 }
 
+bool ConfigLoader::loadFunctions(arp::db::Database &db, QList<ConfigRow<arp::FUNCTABLE>> *out,
+                                 QString *error) const {
+    return loadTable(db, funcTableSpec(), out, error);
+}
+
 bool ConfigLoader::loadValueUnits(arp::db::Database &db, QList<ConfigRow<arp::STDVALUNIT>> *out,
                                   QString *error) const {
     return loadTable(db, stdValUnitSpec(), out, error);

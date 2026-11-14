@@ -10,6 +10,26 @@
 | 报表 / 计算 | 见下文「报表与计算」 | `lane/report` | report、calc、third_party | Opus |
 | 简单修改 | [cleanup.md](cleanup.md) | `lane/cleanup` | 按任务指定 | Haiku 5.5，effort xhigh |
 
+## 〇″、当前状态（2026-11-14 晚）
+
+- 基线 `lane/l6-ui` = 1c09cac（rtdb 布局 11），整树 119 项 ctest -j2 全过，已推送。本轮合入：界面（调色板、电压等级自动识别、
+  通讯中断按 0x80、四份设计稿）、简单修改（警告、死代码、报表自动打印出错处理）、数据（dbmaint 三页、实时窗口接真实数据、
+  对点页、arp_operate_modify 统一提交入口与 StudioStore 接入、FUNCTABLE 装载）、性能（事件同步、附着竞争、hisstore 分摊写库、
+  arp_rtcalc、备机运行中装入新版本、命令带五防字段、遥控结论游标）、协议（arp_wf 五防框架：模拟五防机、合成规则、操作票）。
+- **暂缓的分支** `lane/perf-wf-switch`（89e7c6a 放行切换、04c970e 规则提示写操作记录）：等界面分道把五防结果填进命令后一起合。
+- **进行中**：界面分道做五防客户端（遥控确认对话框经 Gate、操作票界面、ControlSink 接遥控结论游标）。其余分道空闲。
+- **system_flow** 出现过一次收尾挂起（之后 5 次整树全过）。d3a08fd 已让自检停进程前先分离实时库、总结行立即刷出；整树跑时用
+  scratchpad `fd/watch.sh` 盯它超过 60 秒就取 gdb 栈。
+- **等用户答复（新增）**：
+  1. 五防：WFINVALIDYK 读「免校验」还是「五防不可用时仍允许」（两种改法见 docs/handoff/perf.md）；WFLOCK 退出时是否放行
+     不通过的遥控；调度 104 遥控要不要经五防；WFEXP 样例、RULETYPE/VALID、规则与提示的对应、CLOSERULEID/TRIPRULEID、
+     SITEID；独立装置串口还是 WFHOSTCFG 及厂家规约；TICKETITEMFILEID；各票取值（详见 qt/src/wf/README.md）。
+  2. 计算：RTCALCULATION/FUNCTABLE.EXPRESSION 原文样例，SIGNALTYPE/SIGNALID 含义，RTSCRIPTEXPRESSINFO，计算结果品质是否继承输入标志。
+  3. scada 是否读 SYSINFOTABLE 其余参数（OPERTIMEOUT、YKOPERCHECK 等）。
+  4. 在线修改：CONTENTBEFORE/AFTER 格式、表号、MODIFYTYPE/DBTYPE/INDEXTYPE、SAVEHISTORY；包导入是否记修改；删建装置按点记还是按表记。
+  5. 界面：四份设计稿（docs/ui/rpt-window.md、protocol-monitor.md、history-query.md、curve-query.md）末节的问题；主变低压侧
+     电压原系统怎么存；非标电压是否就近着色；逆变器是否分两侧；溢出、检修位不再算通讯中断是否同意。
+
 ## 〇′、第二次恢复（2026-11-14）
 
 - `front_dispatch` 偶发失败查清：与 e016f58 无关，是附着方在 arp_rtdbmng 建段前轮询 `QSharedMemory::attach()`，

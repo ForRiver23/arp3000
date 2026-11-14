@@ -184,13 +184,28 @@ struct CommandValue {
     std::int64_t ticketItem;
 };
 
-// 遥控结果。前置执行完一个阶段后写入，scada 取出后写 HTOPERATIONLOG。
-// resultCode 的取值由 scada 的 records.h 定义，这里只存整数。
+// ControlResult::source 的取值：结果队列里有两种记录。
+enum ControlResultSource {
+    ControlResultSourceFront = 0,  // 前置：装置对一个阶段的回执，scada 取出后确认、写 HTOPERATIONLOG
+    ControlResultSourceScada = 1   // scada：每条遥控请求的结论，给人机、操作票用只读游标读（scada 自己取到时跳过）
+};
+
+// 遥控结果（结果队列 writeControlResult / popControlResult / readControlResultSince）。
+// resultCode 的取值由 scada 的 records.h 的 control_result 定义（0 成功、1 拒绝、2 超时、3 未选择），这里只存整数。
+// 字段约定只增不改；布局 11 起在末尾追加：
+//   source                ControlResultSource；前置写的是 0
+//   ticketId、ticketItem   票内遥控的票号与项号：scada 写的取自命令，前置写的为 0
+//   reason                结论文字（即 HTOPERATIONLOG.OPERATIONRESULT），UTF-8，超过 63 字节在字符边界截断，以 0 结尾
+// 写结果时整条先值初始化（ControlResult result = ControlResult();）。
 struct ControlResult {
     std::int64_t CTRLSIGNALID;
     std::int64_t controlStep;
     std::int64_t resultCode;
     std::int64_t CURRENTTIMETAG;
+    std::int64_t source;
+    std::int64_t ticketId;
+    std::int64_t ticketItem;
+    char reason[64];
 };
 
 // 变位确认。人机写入，scada 消费：清除遥信断面上的未确认标志，并把对应 HTCOSLOG 行的
@@ -355,6 +370,10 @@ public:
                          std::uint64_t *lost) const;
     int readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *out, int maxCount,
                         std::uint64_t *lost) const;
+    // 结果队列的只读游标：人机、操作票读 scada 写的遥控结论（source 为 ControlResultSourceScada），
+    // 不影响 scada 出队。用法见 README「遥控结果给人机」。
+    int readControlResultSince(QueueCursor *cursor, std::vector<ControlResult> *out, int maxCount,
+                               std::uint64_t *lost) const;
     int readSoeSince(QueueCursor *cursor, std::vector<SoeValue> *out, int maxCount,
                      std::uint64_t *lost) const;
     int readYcSince(QueueCursor *cursor, std::vector<AnalogValue> *out, int maxCount,

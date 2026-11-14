@@ -377,9 +377,9 @@ bool importUnitModel(StudioContext *context, const QString &path, QString *newMo
     const QString id = store->suggestId(QStringLiteral("CFGUNITMODEL"));
     model[def->indexOf(def->primaryKey)] = id;
     store->beginBatch();
-    const bool ok = store->saveModelPoints(name, file.points, error) &&
-                    store->insertRow(QStringLiteral("CFGUNITMODEL"), model, error);
-    store->endBatch();
+    bool ok = store->saveModelPoints(name, file.points, error) &&
+              store->insertRow(QStringLiteral("CFGUNITMODEL"), model, error);
+    ok = store->endBatch(error) && ok;
     if (ok && newModelId != nullptr) {
         *newModelId = id;
     }

@@ -874,6 +874,10 @@ void ScadaProcess::pumpResults()
 {
     rtdb::ControlResult result;
     while (rtdb::RtdbMng::instance().popControlResult(&result)) {
+        // 自己写的结论只给人机读，取到时跳过。
+        if (result.source == rtdb::ControlResultSourceScada) {
+            continue;
+        }
         handleResult(result);
     }
 }
@@ -900,6 +904,12 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         rtdb::utf8Field(command.supervisorName, sizeof(command.supervisorName)).c_str());
     control.ticketId = command.ticketId;
     control.ticketItem = command.ticketItem;
+    LastControl &last = m_lastControls[command.CTRLSIGNALID];
+    last.OPERTYPE = command.OPERTYPE;
+    last.OPERATORNAME = control.OPERATORNAME;
+    last.SUPERVISORNAME = control.SUPERVISORNAME;
+    last.ticketId = command.ticketId;
+    last.ticketItem = command.ticketItem;
 
     HtOperationLog log;
     switch (static_cast<int>(command.controlStep)) {
@@ -915,20 +925,92 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     default:
         return;
     }
+    const qint64 step = log.controlStep != 0 ? log.controlStep : command.controlStep;
+    bool sentDown = false;
     if (log.ok) {
         // 通过状态机的阶段交给前置下发。队列满时这一条不下发，结果仍写 HTOPERATIONLOG。
         rtdb::CommandValue down = command;
-        if (rtdb::RtdbMng::instance().writeControlDown(down) != rtdb::kOk) {
+        sentDown = rtdb::RtdbMng::instance().writeControlDown(down) == rtdb::kOk;
+        if (!sentDown) {
             std::fprintf(stderr, "arp_scada: control downlink queue is full\n");
         }
     }
     recordOperation(log);
+    // 给人机的结论：被拒（含会话超时）、撤销立即给；选择、执行下发了就等前置的回执再给。
+    if (!log.ok || command.controlStep == control_phase::Cancel) {
+        publishLog(log, step);
+    } else if (!sentDown) {
+        publishOutcome(command.CTRLSIGNALID, step, control_result::Rejected, command.ticketId,
+                       command.ticketItem, processText("遥控下行队列满"),
+                       QDateTime::currentMSecsSinceEpoch());
+    }
 }
 
+// 前置的回执：执行的回执结束这条遥控（执行成功或装置拒绝）；选择的回执成功时只给人机结论
+// （选择成功已在请求时记过），失败时结束会话并记「装置拒绝选择」；撤销的回执不再记（撤销在请求时已记、已给结论）。
 void ScadaProcess::handleResult(const rtdb::ControlResult &result)
 {
     const bool deviceOk = result.resultCode == control_result::Success;
-    recordOperation(m_runtime.confirm(result.CTRLSIGNALID, deviceOk));
+    const qint64 id = result.CTRLSIGNALID;
+    if (result.controlStep == control_phase::Selected) {
+        const LastControl last = m_lastControls.value(id);
+        if (deviceOk) {
+            publishOutcome(id, control_phase::Selected, control_result::Success, last.ticketId,
+                           last.ticketItem, processText("选择成功"), result.CURRENTTIMETAG);
+            return;
+        }
+        ControlCommand control;
+        control.CTRLSIGNALID = id;
+        control.OPERTYPE = last.OPERTYPE;
+        control.OPERATORNAME = last.OPERATORNAME;
+        control.SUPERVISORNAME = last.SUPERVISORNAME;
+        control.ticketId = last.ticketId;
+        control.ticketItem = last.ticketItem;
+        HtOperationLog log = m_runtime.cancel(control);
+        if (log.ok) {
+            log.ok = false;
+            log.OPERATIONRESULT = processText("装置拒绝选择");
+        }
+        recordOperation(log);
+        publishLog(log, control_phase::Selected);
+        return;
+    }
+    if (result.controlStep == control_phase::Cancel) {
+        return;
+    }
+    const HtOperationLog log = m_runtime.confirm(id, deviceOk);
+    recordOperation(log);
+    if (result.controlStep == control_phase::Executing) {
+        publishLog(log, control_phase::Executing);
+    }
+}
+
+void ScadaProcess::publishLog(const HtOperationLog &log, qint64 step)
+{
+    const qint64 code = log.ok ? control_result::Success
+                               : (log.timedOut ? control_result::Timeout : control_result::Rejected);
+    publishOutcome(log.CTRLSIGID, log.controlStep != 0 ? log.controlStep : step, code, log.ticketId,
+                   log.ticketItem, log.OPERATIONRESULT, log.STARTTIME);
+}
+
+void ScadaProcess::publishOutcome(qint64 ctrlSignalId, qint64 step, qint64 resultCode,
+                                  qint64 ticketId, qint64 ticketItem, const QString &reason,
+                                  qint64 when)
+{
+    rtdb::ControlResult outcome = rtdb::ControlResult();
+    outcome.CTRLSIGNALID = ctrlSignalId;
+    outcome.controlStep = step;
+    outcome.resultCode = resultCode;
+    outcome.CURRENTTIMETAG = when;
+    outcome.source = rtdb::ControlResultSourceScada;
+    outcome.ticketId = ticketId;
+    outcome.ticketItem = ticketItem;
+    rtdb::copyUtf8Field(std::string(reason.toUtf8().constData()), outcome.reason,
+                        sizeof(outcome.reason));
+    if (rtdb::RtdbMng::instance().writeControlResult(outcome) != rtdb::kOk) {
+        std::fprintf(stderr, "arp_scada: control result queue is full, conclusion for %lld lost\n",
+                     static_cast<long long>(ctrlSignalId));
+    }
 }
 
 void ScadaProcess::recordEvents(const ScadaEvents &events)
@@ -947,6 +1029,8 @@ void ScadaProcess::recordEvents(const ScadaEvents &events)
     }
     for (const HtOperationLog &row : events.controls) {
         recordOperation(row);
+        // 运行库结算的遥控（选择、执行超时）同样给人机一条结论。
+        publishLog(row, row.controlStep);
     }
 }
 

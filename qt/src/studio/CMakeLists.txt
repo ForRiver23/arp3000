@@ -93,7 +93,7 @@ add_library(arp_studio_core STATIC
 target_include_directories(arp_studio_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_operate_users Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_operate_users arp_operate_modify Qt5::Widgets Qt5::Core)
 target_compile_options(arp_studio_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 set_target_properties(arp_studio_core PROPERTIES
   CXX_STANDARD 11

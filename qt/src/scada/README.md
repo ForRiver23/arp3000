@@ -49,8 +49,15 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 
 - 人机请求：经命令队列 `writeCommand` 进入，`CommandValue` 的字段为 CTRLSIGNALID、CONTROLTYPE、OPERTYPE（`oper_type`：0 分、1 合、2 急停）、SETTINGVALUE、controlStep（`control_phase`：1 选择、2 执行、3 撤销）。
 - scada 经运行库状态机处理。通过的阶段写进遥控下行队列 `writeControlDown`，前置用 `popControlDown` 取走下发。
-- 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
+- 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后按阶段处理：
+  执行的回执确认这次遥控，写 HTOPERATIONLOG（执行成功、装置拒绝）；选择的回执成功时不另记（请求时已记「选择成功」），
+  失败时结束会话、记「装置拒绝选择」；撤销的回执不另记。原来选择、撤销的回执都会多记一行「未执行」，已去掉。
 - 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
+- 遥控结论给人机（rtdb 布局 11）：scada 把每条遥控请求的结论写进结果队列（`source` 为 `ControlResultSourceScada`，
+  带命令里的票号、项号，`reason` 是 OPERATIONRESULT 的文字），人机和操作票用只读游标 `readControlResultSince` 读，
+  读法见 qt/src/rtdb/README.md「遥控结果给人机」。被拒（含会话超时、下行队列满）立即给；撤销立即给；选择、执行下发了的
+  等前置回执再给（选择回执成功给「选择成功」，执行回执给执行成功或装置拒绝）；运行库结算的超时给超时结论。
+  scada 自己取到这些记录时跳过。
 - 五防与操作人（rtdb 布局 10 起命令记录里的 `wfResult`、`wfRuleId`、`operatorName`、`supervisorName`、`ticketId`、`ticketItem`，
   字段与客户端的填法见 qt/src/rtdb/README.md）：
   - HTOPERATIONLOG 的 OPERATORNAME、SUPERVISORNAME 取命令里的人名（没带时为 SQL NULL）；票内遥控（`ticketId` 非 0）在

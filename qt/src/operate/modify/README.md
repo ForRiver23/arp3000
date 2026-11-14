@@ -22,7 +22,7 @@
 ## 调用方
 
 canvas/studio 的 `PictureRepository`（画面新建、保存、复制、导入、改名、删除），dbmaint 的系统参数写回
-（配置版本、历史数据保存年数）。
+（配置版本、历史数据保存年数），studio 的 `StudioStore`（数据库组态的每次保存，调用方自己开事务）。
 
 ## 自检
 

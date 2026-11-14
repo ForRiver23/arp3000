@@ -4,7 +4,8 @@
 // 起 arp_rtdbmng 与 arp_scada 两个子进程。本进程扮演前置与人机：
 //   1. 遥信变位、SOE、越限遥测写进实时库，核对 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG 行与列值；
 //   2. 遥控选择、执行经运行库下发（popControlDown），前置回执成功后写 HTOPERATIONLOG，
-//      三行都记命令里的操作人、监护人与操作票；
+//      三行都记命令里的操作人、监护人与操作票；人机用结果队列的只读游标读到 scada 的结论
+//      （选择成功、执行成功、没选择就执行被拒、装置拒绝选择），带票号与文字；选择的回执不再记「未执行」；
 //   3. HTLOCALID 序号递增且与事件表的最大序号一致；
 //   4. 库断开（本进程持有 EXCLUSIVE 锁）时事件留在内存缓冲，恢复后补写，序号连续，不丢。
 //   5. 遥脉：前置 writeYm 写累计量，scada 取空遥脉队列，断面是最后一条。
@@ -281,9 +282,46 @@ CommandValue makeCommand(qint64 ctrlId, qint64 controlType, qint64 operType, dou
 }
 
 // 第 2 项：遥控选择、执行经运行库下发；前置回执成功后写 HTOPERATIONLOG。
+// 前置的回执（装置对一个阶段的结果）。
+ControlResult makeReceipt(qint64 ctrlId, qint64 step, qint64 resultCode, qint64 when)
+{
+    ControlResult receipt = ControlResult();
+    receipt.CTRLSIGNALID = ctrlId;
+    receipt.controlStep = step;
+    receipt.resultCode = resultCode;
+    receipt.CURRENTTIMETAG = when;
+    return receipt;
+}
+
+// 人机的只读游标：等 scada 写出 (ctrlId, step) 的下一条结论（前置的回执跳过）。
+bool nextOutcome(RtdbMng &front, arp::rtdb::QueueCursor *cursor, qint64 ctrlId, qint64 step,
+                 ControlResult *out)
+{
+    return waitUntil([&]() {
+        std::vector<ControlResult> results;
+        std::uint64_t lost = 0;
+        front.readControlResultSince(cursor, &results, 32, &lost);
+        for (const ControlResult &result : results) {
+            if (result.source == arp::rtdb::ControlResultSourceScada
+                && result.CTRLSIGNALID == ctrlId && result.controlStep == step) {
+                *out = result;
+                return true;
+            }
+        }
+        return false;
+    }, kWaitMs);
+}
+
+std::string reasonOf(const ControlResult &result)
+{
+    return arp::rtdb::utf8Field(result.reason, sizeof(result.reason));
+}
+
 void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString());
+    // 人机先把游标放到结果队列末尾，之后 scada 写的结论都读得到。
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
     // 人机带上操作人、监护人与操作票（五防结果填通过；放行暂不看它）。
     CommandValue select = makeCommand(ctrlId, 0, 1, 1.0, 1);
     select.wfResult = arp::rtdb::WfResultPassed;
@@ -294,24 +332,35 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
     CommandValue execute = select;
     execute.controlStep = 2;
     expectStatus(front.writeCommand(select), kOk, "front: select command queued");
-    expectStatus(front.writeCommand(execute), kOk, "front: execute command queued");
 
-    // 前置从下行队列取走阶段命令。
+    // 前置取走选择，回执装置选择成功；人机读到选择成功的结论（带票号、项号）。
     CommandValue down = CommandValue();
-    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 2; }, kWaitMs),
-               "downlink holds select and execute");
-    expectTrue(front.popControlDown(&down), "front pops select step");
-    expectEq(down.controlStep, 1, "downlink carries select step");
-    expectTrue(front.popControlDown(&down), "front pops execute step");
-    expectEq(down.controlStep, 2, "downlink carries execute step");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down) && down.controlStep == 1,
+               "downlink carries the select step");
+    expectStatus(front.writeControlResult(makeReceipt(ctrlId, 1, 0, 1700000009000LL)), kOk,
+                 "front: select receipt queued");
+    ControlResult outcome = ControlResult();
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 1, &outcome)
+                   && outcome.resultCode == 0 && outcome.ticketId == 21
+                   && outcome.ticketItem == 4 && reasonOf(outcome) == "选择成功",
+               "client reads the select conclusion with the ticket");
+
+    expectStatus(front.writeCommand(execute), kOk, "front: execute command queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down) && down.controlStep == 2,
+               "downlink carries the execute step");
 
     // 前置回执：设备执行成功。
-    expectStatus(front.writeControlResult(ControlResult{ctrlId, 2, 0, 1700000010000LL}), kOk,
+    expectStatus(front.writeControlResult(makeReceipt(ctrlId, 2, 0, 1700000010000LL)), kOk,
                  "front: control result queued");
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 2, &outcome) && outcome.resultCode == 0
+                   && outcome.ticketId == 21 && reasonOf(outcome) == "执行成功",
+               "client reads the execute conclusion");
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
                        QStringLiteral("CTRLSIGID = %1").arg(ctrlId))
-               >= 2;
+               >= 3;
     }, kWaitMs), "operation rows written for select, execute and confirm");
     expectTrue(countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString()) > before,
                "operation table grew");
@@ -322,6 +371,32 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTOPERATIONLOG"), people) >= 3;
     }, kWaitMs), "select, execute and confirm rows carry the operator, supervisor and ticket");
+
+    // 没选择就执行：scada 拒绝，人机立即读到拒绝的结论。
+    expectStatus(front.writeCommand(execute), kOk, "front: execute without select queued");
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 2, &outcome) && outcome.resultCode == 1
+                   && reasonOf(outcome) == "未选择",
+               "client reads the refusal of an execute without select");
+
+    // 装置拒绝选择：会话结束，记「装置拒绝选择」，人机读到拒绝；之后的执行按未选择拒绝。
+    expectStatus(front.writeCommand(select), kOk, "front: second select queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down),
+               "second select sent down");
+    expectStatus(front.writeControlResult(makeReceipt(ctrlId, 1, 1, 1700000011000LL)), kOk,
+                 "front: device refuses the select");
+    expectTrue(nextOutcome(front, &cursor, ctrlId, 1, &outcome) && outcome.resultCode == 1
+                   && reasonOf(outcome) == "装置拒绝选择",
+               "client reads the device refusal of the select");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                       QStringLiteral("CTRLSIGID = %1 AND OPERATIONRESULT = '装置拒绝选择'")
+                           .arg(ctrlId))
+               >= 1;
+    }, kWaitMs), "device refusal of the select logged");
+    expectEq(countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                     QStringLiteral("OPERATIONRESULT = '未执行'")),
+             0, "select receipts and scada's own conclusions do not log 'not executed'");
 }
 
 // 设点：RTCONTROL 里 CONTROLTYPE=6（短浮点设点）的一行。超出范围的选择不下发；
@@ -350,7 +425,7 @@ void scenarioSetpoint(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId
         expectEq(down.CONTROLTYPE, 6, "setpoint downlink keeps CONTROLTYPE");
         expectTrue(down.SETTINGVALUE == value, "setpoint downlink keeps SETTINGVALUE");
     }
-    expectStatus(front.writeControlResult(ControlResult{ctrlId, 2, 0, 1700000030000LL}), kOk,
+    expectStatus(front.writeControlResult(makeReceipt(ctrlId, 2, 0, 1700000030000LL)), kOk,
                  "front: setpoint result queued");
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),

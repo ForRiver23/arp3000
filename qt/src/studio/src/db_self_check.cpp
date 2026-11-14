@@ -1,7 +1,13 @@
 #include "db_self_check.h"
 
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/picture_repository.h"
+#include "arp/canvas/runtime_catalog_loader.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
+#include "arp/realtime/live_data_source.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
@@ -10,7 +16,9 @@
 #include "sample_alignment_check.h"
 #include "synthetic_fixture.h"
 
+#include <QDateTime>
 #include <QFile>
+#include <QSet>
 #include <QIODevice>
 #include <QScopedPointer>
 #include <QString>
@@ -49,6 +57,19 @@ QString firstDifference(const StudioStore &left, const StudioStore &right) {
     return QString();
 }
 
+/* 库里一条计数查询的结果；查不出来是 -1。 */
+qint64 countIn(arp::db::Database *db, const QString &sql) {
+    QList<DbRow> rows;
+    QString ignored;
+    return db != nullptr && db->queryRows(sql, QList<DbParam>(), &rows, &ignored) && !rows.isEmpty()
+               ? rows.first().first().text().toLongLong()
+               : -1;
+}
+
+qint64 versionsIn(arp::db::Database *db) {
+    return countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG"));
+}
+
 int countWhere(const StudioStore &store, const QString &table, const QString &column, const QString &value) {
     int count = 0;
     for (int r = 0; r < store.rowCount(table); ++r) {
@@ -72,6 +93,10 @@ bool checkStore(const QString &iniPath, QString *failure) {
         *failure = QStringLiteral("合成数据写库失败: ") + error;
         return false;
     }
+    if (versionsIn(store.database()) != 0) {
+        *failure = QStringLiteral("合成数据不该记版本");
+        return false;
+    }
     StudioStore reopened;
     if (!reopened.connectDb(iniPath, &error)) {
         *failure = QStringLiteral("重新接库失败: ") + error;
@@ -93,12 +118,43 @@ bool checkStore(const QString &iniPath, QString *failure) {
     row[reopened.columnIndex(site, QStringLiteral("SITEID"))] = newId;
     row[reopened.columnIndex(site, QStringLiteral("SITENAME"))] = QStringLiteral("合成测试站二");
     row[reopened.columnIndex(site, QStringLiteral("SITETYPE"))] = QStringLiteral("0");
+    reopened.setOperatorName(QStringLiteral("合成维护"));
     if (!reopened.insertRow(site, row, &error)) {
         *failure = QStringLiteral("新增厂站失败: ") + error;
         return false;
     }
+    arp::db::Database *db = reopened.database();
+    if (versionsIn(db) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE TABLENAME = 'CFGSITE' AND "
+                                   "MODIFYTYPE = 1 AND RECORDID = %1").arg(newId)) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE MODIFYUSER = '合成维护' "
+                                   "AND INDEXTYPE = 1")) != 1) {
+        *failure = QStringLiteral("新增厂站没有记成一个版本");
+        return false;
+    }
     if (reopened.insertRow(site, row, &error)) {
         *failure = QStringLiteral("重复主键没有被拒绝");
+        return false;
+    }
+    if (versionsIn(db) != 1) {
+        *failure = QStringLiteral("被拒绝的新增也记了版本");
+        return false;
+    }
+    /* 一次保存里第二步失败：第一步回滚，不记版本，缓存照库重读，与库一致。 */
+    RecordRow good = row;
+    const QString goodId = reopened.suggestId(site);
+    good[reopened.columnIndex(site, QStringLiteral("SITEID"))] = goodId;
+    reopened.beginBatch();
+    const bool first = reopened.insertRow(site, good, &error);
+    const bool second = reopened.insertRow(site, row, &error);
+    QString batchError;
+    const bool saved = reopened.endBatch(&batchError);
+    StudioStore fresh;
+    if (!first || second || saved || batchError.isEmpty() || versionsIn(db) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGSITE WHERE SITEID = %1").arg(goodId)) != 0 ||
+        reopened.findRow(site, QStringLiteral("SITEID"), goodId) >= 0 || !fresh.connectDb(iniPath, &error) ||
+        !firstDifference(reopened, fresh).isEmpty()) {
+        *failure = QStringLiteral("失败的保存没有整次回滚或缓存与库不一致: ") + batchError;
         return false;
     }
     if (reopened.removeRow(site, reopened.findRow(site, QStringLiteral("SITEID"), QStringLiteral("1")), &error)) {
@@ -142,8 +198,18 @@ bool checkBuffer(const QString &iniPath, QString *failure) {
     const QString removedKey = buffer.keyOf(0);
     QScopedPointer<QUndoCommand> remove(RecordBuffer::makeRemove(&buffer, 0));
     remove->redo();
+    const qint64 versionsBefore = versionsIn(store.database());
     if (!buffer.isModified() || !buffer.save(&error)) {
         *failure = QStringLiteral("点表写回失败: ") + error;
+        return false;
+    }
+    /* 点表页一次保存（删一行，加一行并改了它的名字）记一个版本、两条明细。 */
+    const qint64 modifiedAt = versionsBefore + 1;
+    if (versionsIn(store.database()) != modifiedAt ||
+        countIn(store.database(), QStringLiteral("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE "
+                                                 "UPDATEDBVERSION = %1 AND TABLENAME = 'RTANALOG'")
+                                      .arg(modifiedAt)) != 2) {
+        *failure = QStringLiteral("点表页一次保存没有记成一个版本两条明细");
         return false;
     }
     StudioStore reopened;
@@ -172,6 +238,78 @@ bool checkBuffer(const QString &iniPath, QString *failure) {
     return true;
 }
 
+/* 合成库里离线装置（RTUNITINFO.ONLINESTATUS 为 0）所在间隔的点品质带无效位：把库里的值和品质原样
+ * 放进数据源，按合成主接线图的绑定判一次，通讯中断的图元正好是这些间隔里的，且不是空的。 */
+bool checkOfflineBay(const QString &iniPath, QString *failure) {
+    QString error;
+    StudioStore store;
+    arp::canvas::RuntimeCatalog catalog;
+    if (!store.connectDb(iniPath, &error) ||
+        !arp::canvas::loadRuntimeCatalog(*store.database(), arp::canvas::MockCanvasData::pictureFileName(),
+                                         &catalog, &error)) {
+        *failure = QStringLiteral("装运行目录失败: ") + error;
+        return false;
+    }
+    QSet<qint64> offlineBays;
+    const QString units = QStringLiteral("RTUNITINFO");
+    for (int r = 0; r < store.rowCount(units); ++r) {
+        if (store.cell(units, r, QStringLiteral("ONLINESTATUS")).toLongLong() == 0) {
+            offlineBays.insert(store.cell(units, r, QStringLiteral("BAYID")).toLongLong());
+        }
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    arp::realtime::MemoryLiveDataSource source;
+    const QString tables[] = {QStringLiteral("RTDIGITAL"), QStringLiteral("RTANALOG")};
+    for (int t = 0; t < 2; ++t) {
+        const QString idColumn = t == 0 ? QStringLiteral("YXSIGNALID") : QStringLiteral("YCSIGNALID");
+        for (int r = 0; r < store.rowCount(tables[t]); ++r) {
+            arp::realtime::LivePoint point;
+            point.value = store.cell(tables[t], r, QStringLiteral("REALVALUE")).toDouble();
+            point.status = store.cell(tables[t], r, QStringLiteral("STATUS")).toLongLong();
+            point.timeTag = now;
+            const qint64 id = store.cell(tables[t], r, idColumn).toLongLong();
+            if (t == 0) {
+                source.setDigital(id, point);
+            } else {
+                source.setAnalog(id, point);
+            }
+        }
+    }
+    arp::canvas::CanvasDocument document;
+    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    const QList<arp::canvas::ElementBinding> bindings =
+        arp::canvas::compileBindings(document.sceneData(), catalog);
+    arp::canvas::SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(bindings);
+    refresher.refreshAt(now);
+    /* 图元的点落在离线间隔里就该中断，否则不该。 */
+    QStringList expected;
+    for (int i = 0; i < bindings.size(); ++i) {
+        const arp::canvas::ElementBinding &binding = bindings.at(i);
+        const qint64 points[] = {binding.closedPointId, binding.openPointId};
+        bool offline = binding.analogPointId > 0 &&
+                       offlineBays.contains(catalog.analogPlaces.value(binding.analogPointId).bayId);
+        for (int p = 0; p < 2; ++p) {
+            offline = offline || (points[p] > 0 &&
+                                  offlineBays.contains(catalog.digitalPlaces.value(points[p]).bayId));
+        }
+        if (offline) {
+            expected.append(binding.elementId);
+        }
+    }
+    QStringList interrupted = refresher.interruptedElements();
+    interrupted.sort();
+    expected.sort();
+    if (offlineBays.isEmpty() || expected.isEmpty() || interrupted != expected) {
+        *failure = QStringLiteral("离线间隔在主接线图上没有显示通讯中断：应 %1 个，实际 %2 个")
+                       .arg(expected.size())
+                       .arg(interrupted.size());
+        return false;
+    }
+    return true;
+}
+
 /* 画面的新建、改名、删除经在线修改统一入口：每次一个版本，画面行和场景行各一条明细，
  * 修改人是登录用户，来源是画面（INDEXTYPE 2）。 */
 bool checkPictureVersions(const QString &iniPath, QString *failure) {
@@ -195,7 +333,7 @@ bool checkPictureVersions(const QString &iniPath, QString *failure) {
                    ? rows.first().first().text().toLongLong()
                    : -1;
     };
-    const qint64 before = count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG"));
+    const qint64 before = count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE INDEXTYPE = 2"));
     qint64 picId = 0;
     if (!pictures->create(QStringLiteral("合成画面"), 1, &picId, &error) ||
         !pictures->rename(picId, QStringLiteral("合成画面二"), &error) || !pictures->remove(picId, &error)) {
@@ -245,8 +383,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
         builder.close();
     }
     QString failure;
-    if (!checkStore(iniPath, &failure) || !checkBuffer(iniPath, &failure) ||
-        !checkPictureVersions(iniPath, &failure)) {
+    if (!checkStore(iniPath, &failure) || !checkOfflineBay(iniPath, &failure) ||
+        !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);
