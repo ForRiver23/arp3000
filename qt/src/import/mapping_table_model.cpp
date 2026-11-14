@@ -34,7 +34,7 @@ int MappingTableModel::columnCount(const QModelIndex &parent) const
 
 QVariant MappingTableModel::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid() || mapper_ == 0 || role != Qt::DisplayRole && role != Qt::EditRole) {
+    if (!index.isValid() || mapper_ == 0 || (role != Qt::DisplayRole && role != Qt::EditRole)) {
         return QVariant();
     }
     const QStringList cols = mapper_->sourceColumns();
