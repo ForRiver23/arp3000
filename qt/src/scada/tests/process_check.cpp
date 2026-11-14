@@ -18,7 +18,7 @@
 //   8. 节点角色：段头角色为备时变位不出事件、确认照常写库；由备变主后按断面重置运行库，
 //      之后的变位照常出事件，序号接着库里的编。
 //   9. 五防闭锁投入后重启 scada：五防结果不是通过的遥控拒绝、不下发，记原因与违反的规则；
-//      通过的、免校验的照常下发。
+//      通过的照常下发；五防不可用时 WFINVALIDYK 非 0 的遥控按设置下发并写明。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -919,12 +919,13 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
 // 第 9 项：五防闭锁投入（SYSINFOTABLE.WFLOCK = 1，只在本临时库里加一行）后重启 scada：命令里的五防结果
 // 不是通过的拒绝、不下发，HTOPERATIONLOG 记原因，不通过时 OPERATIONMSG 记违反的规则、规则的提示
 // （按 arp_wf 的约定求出，规则与提示也只在临时库里加）与操作票；
-// 通过的照常下发；免校验的遥控（RTCONTROL.WFINVALIDYK = 1）不带五防结果也下发。
+// 通过的照常下发；RTCONTROL.WFINVALIDYK = 1（五防不可用时仍允许）的遥控在五防不可用时下发、记录写明，
+// 未经五防的照样拒绝。
 void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
                     const Paths &paths, const QString &iniPath, const QString &instance,
                     qint64 ctrlId, qint64 yxId)
 {
-    const qint64 exemptId = 901;
+    const qint64 allowId = 901;
     QString error;
     expectTrue(verifier->exec(QStringLiteral("INSERT INTO SYSINFOTABLE (SERVERMODE, CONTROLSTATE, "
                                              "WFLOCK) VALUES (0, 0, 1)"),
@@ -937,9 +938,10 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
                                   "CLOSESEQINNODE, TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, "
                                   "YKALLOWSTOP, WFINVALIDYK) VALUES (%1, 'reset', 1, 1, 1, 1, 1, 1, "
                                   "4, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)")
-                                  .arg(exemptId),
+                                  .arg(allowId),
                               &error),
-               "wf: exempt control row added in the temporary database");
+               "wf: control allowed when five-prevention is unavailable added in the temporary "
+               "database");
     // 五防规则与提示（arp_wf 的约定）：规则 77 要遥信是 9（永远不满足），不满足时提示编码 5。
     expectTrue(verifier->exec(QStringLiteral(
                                   "INSERT INTO CFGWFRULE (ID, RULEID, SITEID, WFEQUIPSN, RULETYPE, "
@@ -1001,14 +1003,31 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
                    && front.popControlDown(&down) && down.controlStep == 3,
                "wf: cancel sent down");
 
-    expectTrue(send(exemptId, 1, arp::rtdb::WfResultUnchecked, 0), "wf: exempt select queued");
+    // WFINVALIDYK = 1：未经五防照样拒绝；五防不可用时按设置下发，记录写明。
+    const auto allowLogged = [verifier, allowId](const QString &where) {
+        return waitUntil([&]() {
+            return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                           QStringLiteral("CTRLSIGID = %1 AND %2").arg(allowId).arg(where))
+                   >= 1;
+        }, kWaitMs);
+    };
+    expectTrue(send(allowId, 1, arp::rtdb::WfResultUnchecked, 0),
+               "wf: unchecked select on the allow-when-unavailable control queued");
+    expectTrue(allowLogged(QStringLiteral("OPERATIONRESULT = '未经五防'")),
+               "wf: allow-when-unavailable control still refuses an unchecked select");
+    expectEq(front.controlDownCount(), 0, "wf: unchecked select is not sent down");
+    expectTrue(send(allowId, 1, arp::rtdb::WfResultUnavailable, 0),
+               "wf: unavailable select on the allow-when-unavailable control queued");
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
-                   && front.popControlDown(&down) && down.CTRLSIGNALID == exemptId,
-               "wf: exempt control sent down without a five-prevention result");
-    expectTrue(send(exemptId, 3, arp::rtdb::WfResultUnchecked, 0), "wf: exempt cancel queued");
+                   && front.popControlDown(&down) && down.CTRLSIGNALID == allowId,
+               "wf: select sent down while five-prevention is unavailable");
+    expectTrue(allowLogged(QStringLiteral("OPERATIONRESULT = '选择成功' AND OPERATIONMSG = "
+                                          "'五防不可用，按设置允许'")),
+               "wf: the operation row says five-prevention was unavailable and allowed by setting");
+    expectTrue(send(allowId, 3, arp::rtdb::WfResultUnavailable, 0), "wf: cancel queued");
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
                    && front.popControlDown(&down),
-               "wf: exempt cancel sent down");
+               "wf: cancel sent down");
 }
 
 void printUsage()

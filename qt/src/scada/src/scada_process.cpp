@@ -898,8 +898,8 @@ void ScadaProcess::pumpResults()
 void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
 {
     // 操作员身份和条件由人机在下发请求时已经核对，这里按已核对处理。
-    // 五防按命令里人机填的结果判（rtdb 布局 10 的 wfResult）：五防闭锁投入时不是通过、又不是免校验的拒绝；
-    // RTCONTROL.NEEDWFCHECK 的行要求通过（五防不可用时 WFINVALIDYK 免校验的放行）。
+    // 五防按命令里人机填的结果判（rtdb 布局 10 的 wfResult）：要经五防的遥控（WFLOCK 投入，或 NEEDWFCHECK 非 0）
+    // 通过放行，不可用时按 WFINVALIDYK 放行或拒绝，其余拒绝（运行库 wfVerdict）。
     // 操作人、监护人、操作票取命令里的，照写 HTOPERATIONLOG。
     ControlCommand control;
     control.CTRLSIGNALID = command.CTRLSIGNALID;
@@ -912,8 +912,6 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     if (command.wfResult == wf_result::Rejected && command.wfRuleId != 0) {
         control.wfHint = m_wfHint.hintFor(command.wfRuleId, &rtdb::RtdbMng::instance());
     }
-    control.wfAvailable = command.wfResult != wf_result::Unavailable;
-    control.wfCheckPassed = command.wfResult == wf_result::Passed;
     control.conditionPassed = true;
     control.operatorChecked = true;
     control.supervisorChecked = true;

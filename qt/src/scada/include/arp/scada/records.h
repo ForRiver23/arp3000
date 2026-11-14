@@ -391,14 +391,12 @@ struct ControlCommand {
     double OPERVALUE = 0;
     bool hasDigital = false;
     qint64 REALVALUE = 0;
-    bool wfAvailable = true;
-    bool wfCheckPassed = false;
     bool conditionPassed = false;
     bool operatorChecked = false;
     bool supervisorChecked = false;
     bool force = false;
-    // 五防结果（wf_result）与不通过时违反的规则（CFGWFRULE.RULEID）。五防闭锁投入（SYSINFOTABLE.WFLOCK）时
-    // 不是通过、又不是免校验（RTCONTROL.WFINVALIDYK）的一律拒绝。
+    // 五防结果（wf_result）与不通过时违反的规则（CFGWFRULE.RULEID）。要经五防的遥控（五防闭锁 WFLOCK 投入，
+    // 或 RTCONTROL.NEEDWFCHECK 非 0）按它放行，规则见 runtime.cpp 的 wfVerdict。
     qint64 wfResult = wf_result::Unchecked;
     qint64 wfRuleId = 0;
     // 违反的规则的提示文字（CFGWFRULEWARNINGTYPE.WARNINGINFO），scada 进程按规则号求出；取不到时为空，只记规则号。
