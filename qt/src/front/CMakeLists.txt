@@ -347,6 +347,34 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_tests_properties(front_iec103_link PROPERTIES TIMEOUT 60)
 endif()
 
+# 通讯中断与异常应答的品质、Modbus RTU 写命令的发送时机：内存传输对仿真 RTU 对端、回环 TCP 对 104 仿真子站。ctest 名 front_link_quality。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_link_quality_check tests/link_quality_check.cpp)
+    target_link_libraries(arp_front_link_quality_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_protocol_sim_peer
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_link_quality_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_link_quality_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_link_quality_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_link_quality COMMAND arp_front_link_quality_check)
+    set_tests_properties(front_link_quality PROPERTIES TIMEOUT 60)
+endif()
+
 # 调度转发自检：进程内实时库，IEC 104 子站（PARANETPORT 由系统选）对一个 104 主站，核对总召唤、变化上送、遥控选择和执行写入命令队列、未配置点否定确认。ctest 名 front_forward。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_front_forward_check tests/forward_check.cpp)

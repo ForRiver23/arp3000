@@ -40,7 +40,7 @@ import sys
 
 DEFAULT_APPS = ["arp_client"]
 # 程序名 → 构建目录下的模块目录。新程序在这里加一行。
-APP_DIRS = {"arp_client": "client", "arp_studio": "studio"}
+APP_DIRS = {"arp_client": "client", "arp_studio": "studio", "arp_maint": "maint"}
 DEFAULT_SIZES = ["1280x720", "1366x768", "1920x1080", "2560x1440", "3840x2160"]
 DEFAULT_SCALES = ["1", "1.25", "1.5", "2"]
 # 每次运行都显式设定，覆盖机器上的 Qt 环境变量。
@@ -77,7 +77,8 @@ def file_name(app, size_text, scale):
 
 
 # 主截图之外必须另外写出的一张图：运行程序是告警窗，组态工具是第 1 个文档页。
-EXTRA_SHOTS = {"arp_client": ("-alarm.png", "告警窗"), "arp_studio": ("-page-1.png", "文档页")}
+EXTRA_SHOTS = {"arp_client": ("-alarm.png", "告警窗"), "arp_studio": ("-page-1.png", "文档页"),
+               "arp_maint": ("-page-1.png", "文档页")}
 
 
 def extra_shot(app):

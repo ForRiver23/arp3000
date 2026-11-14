@@ -143,6 +143,13 @@ int main(int argc, char **argv)
     expect(!catalog.digitalNames.value(22).isEmpty() && !catalog.analogNames.value(1).isEmpty(),
            QStringLiteral("信号描述从配置库装入：遥信 22「%1」，遥测 1「%2」")
                .arg(catalog.digitalNames.value(22), catalog.analogNames.value(1)));
+    /* 悬停信息卡用的名称：厂站名、点所在的厂站间隔、遥测单位（STDVALUNIT）、遥设描述（ARPSET）。 */
+    expect(catalog.siteNames.value(1) == QStringLiteral("测试光伏电站") &&
+               catalog.digitalPlaces.value(4).siteId == 1 &&
+               catalog.digitalPlaces.value(4).bayId == 1 &&
+               catalog.analogUnits.value(1) == QStringLiteral("℃") &&
+               catalog.setNames.value(1) == QStringLiteral("测试遥设 SVG 无功目标"),
+           QStringLiteral("信息卡用的厂站、间隔、单位、遥设描述从配置库装入"));
     db.close();
 
     arp::canvas::CanvasDocument document;

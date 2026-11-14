@@ -137,6 +137,11 @@ void addHostOptions(QCommandLineParser *parser)
         QStringLiteral("n"),
         QStringLiteral("256")));
     parser->addOption(QCommandLineOption(
+        QStringLiteral("manual-queue"),
+        QCoreApplication::translate("main", "人工操作（置数、封锁）队列深度，缺省 64"),
+        QStringLiteral("n"),
+        QStringLiteral("64")));
+    parser->addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
@@ -197,7 +202,8 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
         || !readCount(parser, "control-result-queue", &options->capacity.controlResultQueue)
         || !readCount(parser, "control-down-queue", &options->capacity.controlDownQueue)
         || !readCount(parser, "ack-queue", &options->capacity.ackQueue)
-        || !readCount(parser, "ym-queue", &options->capacity.ymQueue)) {
+        || !readCount(parser, "ym-queue", &options->capacity.ymQueue)
+        || !readCount(parser, "manual-queue", &options->capacity.manualQueue)) {
         return false;
     }
     bool runOk = false;

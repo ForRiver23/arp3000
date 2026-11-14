@@ -20,6 +20,7 @@ class QGraphicsPathItem;
 namespace arp {
 namespace canvas {
 
+class NameLabelItem;
 class NodeGraphicsItem;
 
 class WiringScene : public QGraphicsScene {
@@ -46,9 +47,12 @@ public:
     // 图元的显示状态（合、分、不定、检修、通讯中断）。只影响绘制，不入库；实时数据接入后由调用方设置。
     void setElementState(const QString &elementId, symbols::SymbolState state);
 
-    // 名称标注开关。关闭后只画图形，名称不画。
+    // 名称标注开关。关闭后只画图形，名称不画（名称标注是单独的 NameLabelItem，见
+    // name_label_item.h）。
     void setSymbolNamesVisible(bool visible);
     bool symbolNamesVisible() const { return symbolNamesVisible_; }
+    // 图元的名称标注；没有这个图元或它是基本图形时为空。
+    NameLabelItem *nameLabelOf(const QString &elementId) const;
 
     void applyDecisionPreview(const QString &elementId, const DecisionPreviewStyle &style);
     void clearDecisionPreview(const QString &elementId);
@@ -84,10 +88,15 @@ protected:
     void drawBackground(QPainter *painter, const QRectF &rect) override;
 
 private:
+    friend class NameLabelItem;
     friend class NodeGraphicsItem;
     typedef QHash<QString, NodeGraphicsItem *> NodeIndex;
 
     void clearSceneItems();
+    // 按图元数据建一个图元和它的名称标注（基本图形没有名称标注），加进场景。
+    NodeGraphicsItem *addNode(const CanvasElement &element);
+    // 编辑画面上单独拖动了名称标注：把偏移写回画面数据。
+    void syncNameLabel(const QString &elementId, const NameLabel &label);
     NodeGraphicsItem *findNode(const QString &elementId) const;
     // 图元进出场景时由 NodeGraphicsItem 维护按图元号的索引。
     void indexNode(NodeGraphicsItem *node);
@@ -116,7 +125,8 @@ private:
     bool darkCanvas_;
 };
 
-// 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable，名称单独画在图形右侧。
+// 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable；名称是单独的
+// NameLabelItem（不随图元旋转、缩放），图元移动、变形、显隐时由这里通知它。
 class NodeGraphicsItem : public QGraphicsItem {
 public:
     NodeGraphicsItem(const QString &elementId, const QString &label, qint64 graId, QGraphicsItem *parent = 0);
@@ -134,6 +144,9 @@ public:
     void setSymbolState(symbols::SymbolState state);
     symbols::SymbolState symbolState() const { return symbolState_; }
     void setNameVisible(bool visible);
+    NameLabelItem *nameLabel() const { return nameLabel_; }
+    // 名称标注要写的字：名称，编辑时加上决策预览的标记（ON、替换图元号）。
+    QString labelText() const;
 
     // 显示属性：电压等级、手车等（来自 CanvasElement）。length 大于 0 时横向图元（母线）按它伸长。
     void setLook(const symbols::SymbolLook &look, qreal length);
@@ -146,9 +159,12 @@ public:
     const DisplayState &displayState() const { return display_; }
     bool isBlinking() const { return hasDisplay_ && display_.blink; }
     void setFlashPhase(bool on);
+    bool flashOn() const { return flashOn_; }
 
     // 图形在图元坐标里的矩形，左上角为原点。
     QRectF symbolRect() const;
+    // 图形在场景里的外框（含旋转、缩放）。
+    QRectF sceneSymbolRect() const;
     int portCount() const;
     QPointF portScenePos(int portIndex) const;
     // 端子向外的单位方向，场景坐标。图元没有旋转，所以就是端子表里的方向。
@@ -160,11 +176,9 @@ protected:
     QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 private:
-    QRectF labelRect() const;
-    QRectF nameBounds() const;
-    void nameChanging();
-    QString labelText() const;
-    QRectF valueRect() const;
+    friend class NameLabelItem;
+
+    void attachNameLabel(NameLabelItem *label);
     symbols::SymbolState shownState() const;
     void paintRuntime(QPainter *painter);
 
@@ -187,8 +201,7 @@ private:
     bool hasDisplay_;
     DisplayState display_;
     bool flashOn_;
-    mutable QRectF nameBounds_;
-    mutable bool nameBoundsValid_;
+    NameLabelItem *nameLabel_;
 };
 
 } // namespace canvas

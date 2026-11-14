@@ -1,6 +1,7 @@
 #include "arp/canvas/picture_page.h"
 
 #include "arp/canvas/chart_data_service.h"
+#include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
 #include "arp/studio/drag_mime.h"
@@ -12,6 +13,7 @@
 #include "editor_scene.h"
 #include "editor_view.h"
 #include "element_dialog.h"
+#include "label_dialog.h"
 #include "panel_dialog.h"
 #include "picture_panels.h"
 #include "arp/canvas/picture_repository.h"
@@ -121,6 +123,8 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     connect(m_scene, &EditorScene::elementDoubleClicked, this,
             [this](const QString &id) { showElementProperties(id); });
     connect(m_scene, &EditorScene::backgroundDoubleClicked, this, &PicturePage::showPictureProperties);
+    connect(m_scene, &EditorScene::nameLabelDoubleClicked, this,
+            [this](const QString &id) { showLabelProperties(id); });
     connect(m_scene, &EditorScene::cursorMoved, this, &PicturePage::onCursorMoved);
     connect(m_view, &EditorView::nudgeRequested, this, &PicturePage::onNudge);
     connect(m_view, &EditorView::dropped, this,
@@ -145,6 +149,7 @@ PicturePage::~PicturePage() {
     disconnect(m_editor->undoStack(), nullptr, this, nullptr);
     disconnect(m_editor, nullptr, this, nullptr);
     delete m_elementDialog.data();
+    delete m_labelDialog.data();
     delete m_layerDialog;
     delete m_propsDialog;
     delete m_previewDialog;
@@ -194,6 +199,27 @@ bool PicturePage::showElementProperties(const QString &elementId) {
                                         isEditable() && !m_previewPanel->isActive(), this);
     m_elementDialog->setAttribute(Qt::WA_DeleteOnClose, true);
     m_elementDialog->open();
+    return true;
+}
+
+bool PicturePage::showLabelProperties(const QString &elementId) {
+    bool found = false;
+    for (int i = 0; i < m_document.sceneData().elements().size() && !found; ++i) {
+        found = m_document.sceneData().elements().at(i).id == elementId;
+    }
+    if (!found) {
+        return false;
+    }
+    QPointF offset;
+    const NameLabelItem *label = m_scene->nameLabelOf(elementId);
+    if (label != nullptr && label->node() != nullptr) {
+        offset = label->pos() - label->node()->pos();
+    }
+    delete m_labelDialog.data();
+    m_labelDialog = new LabelDialog(m_editor, elementId, offset,
+                                    isEditable() && !m_previewPanel->isActive(), this);
+    m_labelDialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    m_labelDialog->open();
     return true;
 }
 

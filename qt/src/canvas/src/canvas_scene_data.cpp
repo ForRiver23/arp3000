@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 11;
+const quint32 CanvasSceneData::kFormatVersion = 12;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -61,6 +61,22 @@ void readElementV11(QDataStream &stream, CanvasElement *element) {
     element->hideLink.tableKind = static_cast<PointTableKind>(kind);
     element->hideLink.elementId = element->id;
     stream >> element->decision.remark;
+}
+
+// 格式版本 12 加在每个元素末尾的部分：名称标注的位置、显隐和字体。
+void writeElementV12(QDataStream &stream, const CanvasElement &element) {
+    const NameLabel &label = element.nameLabel;
+    stream << label.placed << label.dx << label.dy << label.hidden << label.styled
+           << label.fontFamily << static_cast<qint32>(label.fontPointSize) << label.bold
+           << label.italic << label.color;
+}
+
+void readElementV12(QDataStream &stream, CanvasElement *element) {
+    NameLabel &label = element->nameLabel;
+    qint32 pointSize = 0;
+    stream >> label.placed >> label.dx >> label.dy >> label.hidden >> label.styled >>
+        label.fontFamily >> pointSize >> label.bold >> label.italic >> label.color;
+    label.fontPointSize = pointSize;
 }
 
 } // namespace
@@ -209,6 +225,10 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
             // 第 11 版之前遥测数值框的对齐不能改，一律右对齐。
             element.style.textAlign = Qt::AlignRight | Qt::AlignVCenter;
         }
+        // 第 12 版之前没有名称标注的位置，读进来是自动摆放（sld-style 第 6 节）。
+        if (version >= 12) {
+            readElementV12(stream, &element);
+        }
         elements_.append(element);
     }
 
@@ -285,6 +305,7 @@ QByteArray CanvasSceneData::toQtContent() const
         stream << element.points;
         writeStyle(stream, element.style);
         writeElementV11(stream, element);
+        writeElementV12(stream, element);
     }
 
     stream << static_cast<qint32>(wires_.size());

@@ -53,8 +53,8 @@ const qint64 kLockWaitMs = 3000;
 // 抢不到锁时先让出处理器重试这么久，再退到每次睡 200 微秒。持锁的临界区一般只有几百纳秒，
 // 直接去睡要多等两三百微秒（前置、scada、历史存储同时读写时 p99.9 都是这个数）。
 const qint64 kLockSpinNs = 50000;
-// 段内队列的条数：遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉。
-const int kQueueCount = 8;
+// 段内队列的条数：遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作。
+const int kQueueCount = 9;
 
 struct Layout {
     std::uint32_t total;
@@ -69,6 +69,7 @@ struct Layout {
     std::uint32_t controlDownOffset;
     std::uint32_t ackOffset;
     std::uint32_t ymOffset;
+    std::uint32_t manualOffset;
 };
 
 static_assert(std::is_trivial<QueueHeader>::value, "QueueHeader");
@@ -85,6 +86,8 @@ static_assert(sizeof(PowerValue) % 8 == 0, "PowerValue size");
 static_assert(std::is_trivial<PowerValue>::value, "PowerValue");
 static_assert(sizeof(ControlResult) % 8 == 0, "ControlResult size");
 static_assert(sizeof(AckValue) % 8 == 0, "AckValue size");
+static_assert(std::is_trivial<ManualCommand>::value, "ManualCommand");
+static_assert(sizeof(ManualCommand) % 8 == 0, "ManualCommand size");
 static_assert(alignof(AnalogSlot) <= 8, "AnalogSlot align");
 static_assert(alignof(DigitalSlot) <= 8, "DigitalSlot align");
 
@@ -306,6 +309,7 @@ bool plan(const Capacity &capacity, Layout *layout)
     std::uint64_t controlDownBytes = 0;
     std::uint64_t ackBytes = 0;
     std::uint64_t ymBytes = 0;
+    std::uint64_t manualBytes = 0;
     if (!tableBytes(capacity.analogPoints, sizeof(AnalogSlot), &analogBytes)
         || !tableBytes(capacity.digitalPoints, sizeof(DigitalSlot), &digitalBytes)
         || !tableBytes(capacity.powerPoints, sizeof(PowerSlot), &powerBytes)
@@ -316,7 +320,8 @@ bool plan(const Capacity &capacity, Layout *layout)
         || !queueBytes<ControlResult>(capacity.controlResultQueue, &controlResultBytes)
         || !queueBytes<CommandValue>(capacity.controlDownQueue, &controlDownBytes)
         || !queueBytes<AckValue>(capacity.ackQueue, &ackBytes)
-        || !queueBytes<PowerValue>(capacity.ymQueue, &ymBytes)) {
+        || !queueBytes<PowerValue>(capacity.ymQueue, &ymBytes)
+        || !queueBytes<ManualCommand>(capacity.manualQueue, &manualBytes)) {
         return false;
     }
     std::uint64_t cursor = sizeof(ShmHeader);
@@ -330,7 +335,8 @@ bool plan(const Capacity &capacity, Layout *layout)
         || !place(&cursor, controlResultBytes, &layout->controlResultOffset)
         || !place(&cursor, controlDownBytes, &layout->controlDownOffset)
         || !place(&cursor, ackBytes, &layout->ackOffset)
-        || !place(&cursor, ymBytes, &layout->ymOffset)) {
+        || !place(&cursor, ymBytes, &layout->ymOffset)
+        || !place(&cursor, manualBytes, &layout->manualOffset)) {
         return false;
     }
     layout->total = static_cast<std::uint32_t>(cursor);
@@ -375,6 +381,9 @@ int depthOf(unsigned char *block, QueueKind kind)
         break;
     case kQueueYm:
         offset = header->ymOffset;
+        break;
+    case kQueueManual:
+        offset = header->manualOffset;
         break;
     }
     return static_cast<int>(queueAt(block, offset)->count);
@@ -422,6 +431,9 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->ymCapacity = static_cast<std::uint32_t>(capacity.ymQueue);
     header->ymOffset = layout.ymOffset;
     initQueue(block, layout.ymOffset, capacity.ymQueue);
+    header->manualCapacity = static_cast<std::uint32_t>(capacity.manualQueue);
+    header->manualOffset = layout.manualOffset;
+    initQueue(block, layout.manualOffset, capacity.manualQueue);
     header->reserved = 0;
 }
 
@@ -440,7 +452,7 @@ bool layoutMatches(const ShmHeader *header)
     }
     if (!fitsInt(header->powerCapacity) || !fitsInt(header->controlResultCapacity)
         || !fitsInt(header->controlDownCapacity) || !fitsInt(header->ackCapacity)
-        || !fitsInt(header->ymCapacity)) {
+        || !fitsInt(header->ymCapacity) || !fitsInt(header->manualCapacity)) {
         return false;
     }
     Capacity capacity;
@@ -455,6 +467,7 @@ bool layoutMatches(const ShmHeader *header)
     capacity.controlDownQueue = static_cast<int>(header->controlDownCapacity);
     capacity.ackQueue = static_cast<int>(header->ackCapacity);
     capacity.ymQueue = static_cast<int>(header->ymCapacity);
+    capacity.manualQueue = static_cast<int>(header->manualCapacity);
     Layout expected;
     std::memset(&expected, 0, sizeof(expected));
     if (!plan(capacity, &expected)) {
@@ -471,7 +484,8 @@ bool layoutMatches(const ShmHeader *header)
         || expected.controlResultOffset != header->controlResultOffset
         || expected.controlDownOffset != header->controlDownOffset
         || expected.ackOffset != header->ackOffset
-        || expected.ymOffset != header->ymOffset) {
+        || expected.ymOffset != header->ymOffset
+        || expected.manualOffset != header->manualOffset) {
         return false;
     }
     return header->analogCount <= header->analogCapacity
@@ -484,12 +498,13 @@ bool queuesMatch(unsigned char *block, const ShmHeader *header)
 {
     const std::uint32_t offsets[kQueueCount] = {
         header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
-        header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset
+        header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset,
+        header->manualOffset
     };
     const std::uint32_t capacities[kQueueCount] = {
         header->ycCapacity, header->yxCapacity, header->soeCapacity, header->commandCapacity,
         header->controlResultCapacity, header->controlDownCapacity, header->ackCapacity,
-        header->ymCapacity
+        header->ymCapacity, header->manualCapacity
     };
     for (int i = 0; i < kQueueCount; ++i) {
         const QueueHeader *queue = queueAt(block, offsets[i]);
@@ -702,7 +717,8 @@ int repairAfterTakeover(unsigned char *block)
 
     const std::uint32_t offsets[kQueueCount] = {
         header->ycOffset, header->yxOffset, header->soeOffset, header->cmdOffset,
-        header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset
+        header->controlResultOffset, header->controlDownOffset, header->ackOffset, header->ymOffset,
+        header->manualOffset
     };
     int reset = 0;
     for (int i = 0; i < kQueueCount; ++i) {
@@ -800,7 +816,7 @@ WriteStatus storeYcImage(ShmHeader *header, const AnalogValue &value)
     }
     if (!found) {
         slot->occupied = 1;
-        slot->reserved = 0;
+        slot->manual = 0;
         slot->YCSIGNALID = value.YCSIGNALID;
         header->analogCount += 1;
     }
@@ -824,7 +840,7 @@ WriteStatus storeYxImage(ShmHeader *header, const DigitalValue &value)
     }
     if (!found) {
         slot->occupied = 1;
-        slot->reserved = 0;
+        slot->manual = 0;
         slot->YXSIGNALID = value.YXSIGNALID;
         header->digitalCount += 1;
     }
@@ -851,7 +867,7 @@ WriteStatus storePowerImage(unsigned char *block, const PowerValue &value)
     }
     if (!found) {
         slot->occupied = 1;
-        slot->reserved = 0;
+        slot->manual = 0;
         slot->YMSIGNALID = value.YMSIGNALID;
         header->powerCount += 1;
     }
@@ -870,6 +886,51 @@ int popInto(unsigned char *base, std::uint32_t offset, std::vector<T> *out, int 
     while (count < maxCount && queuePop<T>(base, offset, &value)) {
         out->push_back(value);
         count += 1;
+    }
+    return count;
+}
+
+bool validManualState(int state)
+{
+    return state == ManualStateNone || state == ManualStateSet || state == ManualStateBlocked;
+}
+
+// 一个点的人工状态。点不在断面里返回 -1。调用方须已持有锁。
+int manualStateOf(unsigned char *block, int pointType, std::int64_t pointId)
+{
+    ShmHeader *header = shmHeader(block);
+    bool found = false;
+    if (pointType == ManualPointAnalog) {
+        const AnalogSlot *slot = probe(analogSlots(header), tableSlots(header->analogCapacity),
+                                       pointId, &AnalogSlot::YCSIGNALID, &found);
+        return found && slot != nullptr ? static_cast<int>(slot->manual) : -1;
+    }
+    if (pointType == ManualPointDigital) {
+        const DigitalSlot *slot = probe(digitalSlots(header), tableSlots(header->digitalCapacity),
+                                        pointId, &DigitalSlot::YXSIGNALID, &found);
+        return found && slot != nullptr ? static_cast<int>(slot->manual) : -1;
+    }
+    if (pointType == ManualPointPower) {
+        PowerSlot *table = reinterpret_cast<PowerSlot *>(block + header->powerOffset);
+        const PowerSlot *slot = probe(table, tableSlots(header->powerCapacity), pointId,
+                                      &PowerSlot::YMSIGNALID, &found);
+        return found && slot != nullptr ? static_cast<int>(slot->manual) : -1;
+    }
+    return -1;
+}
+
+// 遍历一张槽表，收集人工状态非 0 的点。
+template <typename Slot>
+int collectManual(const Slot *table, std::uint32_t slotCount, std::int64_t Slot::*key,
+                  std::vector<std::int64_t> *ids, std::vector<int> *states)
+{
+    int count = 0;
+    for (std::uint32_t i = 0; i < slotCount; ++i) {
+        if (table[i].occupied != 0 && table[i].manual != ManualStateNone) {
+            ids->push_back(table[i].*key);
+            states->push_back(static_cast<int>(table[i].manual));
+            count += 1;
+        }
     }
     return count;
 }
@@ -1179,13 +1240,16 @@ WriteStatus RtdbMng::writeYc(const AnalogValue &value)
     }
     if (!found) {
         slot->occupied = 1;
-        slot->reserved = 0;
+        slot->manual = 0;
         slot->YCSIGNALID = value.YCSIGNALID;
         header->analogCount += 1;
     }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    // 置数、封锁中的点：现场值照常入队（scada 记下最近现场值），断面不动。
+    if (slot->manual == ManualStateNone) {
+        slot->REALVALUE = value.REALVALUE;
+        slot->STATUS = value.STATUS;
+        slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    }
     queuePush(queue, recordsAt<AnalogValue>(impl_->block, header->ycOffset), value);
     return kOk;
 }
@@ -1215,13 +1279,15 @@ WriteStatus RtdbMng::writeYx(const DigitalValue &value)
     }
     if (!found) {
         slot->occupied = 1;
-        slot->reserved = 0;
+        slot->manual = 0;
         slot->YXSIGNALID = value.YXSIGNALID;
         header->digitalCount += 1;
     }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    if (slot->manual == ManualStateNone) {
+        slot->REALVALUE = value.REALVALUE;
+        slot->STATUS = value.STATUS;
+        slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    }
     queuePush(queue, recordsAt<DigitalValue>(impl_->block, header->yxOffset), value);
     return kOk;
 }
@@ -1854,13 +1920,15 @@ WriteStatus RtdbMng::writeYm(const PowerValue &value)
     }
     if (!found) {
         slot->occupied = 1;
-        slot->reserved = 0;
+        slot->manual = 0;
         slot->YMSIGNALID = value.YMSIGNALID;
         header->powerCount += 1;
     }
-    slot->REALVALUE = value.REALVALUE;
-    slot->STATUS = value.STATUS;
-    slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    if (slot->manual == ManualStateNone) {
+        slot->REALVALUE = value.REALVALUE;
+        slot->STATUS = value.STATUS;
+        slot->CURRENTTIMETAG = value.CURRENTTIMETAG;
+    }
     queuePush(queue, recordsAt<PowerValue>(impl_->block, header->ymOffset), value);
     return kOk;
 }
@@ -1921,6 +1989,150 @@ int RtdbMng::powerCount() const
         return 0;
     }
     return static_cast<int>(shmHeader(impl_->block)->powerCount);
+}
+
+WriteStatus RtdbMng::writeManual(const ManualCommand &value)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    QueueHeader *queue = queueAt(impl_->block, header->manualOffset);
+    if (queueFull(queue)) {
+        return kQueueFull;
+    }
+    queuePush(queue, recordsAt<ManualCommand>(impl_->block, header->manualOffset), value);
+    return kOk;
+}
+
+bool RtdbMng::popManual(ManualCommand *out)
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return false;
+    }
+    return queuePop<ManualCommand>(impl_->block, shmHeader(impl_->block)->manualOffset, out);
+}
+
+int RtdbMng::manualCount() const
+{
+    return queueCount(kQueueManual);
+}
+
+WriteStatus RtdbMng::setManualYc(const AnalogValue &value, int state)
+{
+    if (!validManualState(state)) {
+        return kBadArgument;
+    }
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    const WriteStatus status = storeYcImage(header, value);
+    if (status != kOk) {
+        return status;
+    }
+    bool found = false;
+    AnalogSlot *slot = probe(analogSlots(header), tableSlots(header->analogCapacity),
+                             value.YCSIGNALID, &AnalogSlot::YCSIGNALID, &found);
+    slot->manual = static_cast<std::uint32_t>(state);
+    return kOk;
+}
+
+WriteStatus RtdbMng::setManualYx(const DigitalValue &value, int state)
+{
+    if (!validManualState(state)) {
+        return kBadArgument;
+    }
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    const WriteStatus status = storeYxImage(header, value);
+    if (status != kOk) {
+        return status;
+    }
+    bool found = false;
+    DigitalSlot *slot = probe(digitalSlots(header), tableSlots(header->digitalCapacity),
+                              value.YXSIGNALID, &DigitalSlot::YXSIGNALID, &found);
+    slot->manual = static_cast<std::uint32_t>(state);
+    return kOk;
+}
+
+WriteStatus RtdbMng::setManualPower(const PowerValue &value, int state)
+{
+    if (!validManualState(state)) {
+        return kBadArgument;
+    }
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    const WriteStatus status = storePowerImage(impl_->block, value);
+    if (status != kOk) {
+        return status;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    PowerSlot *table = reinterpret_cast<PowerSlot *>(impl_->block + header->powerOffset);
+    bool found = false;
+    PowerSlot *slot = probe(table, tableSlots(header->powerCapacity), value.YMSIGNALID,
+                            &PowerSlot::YMSIGNALID, &found);
+    slot->manual = static_cast<std::uint32_t>(state);
+    return kOk;
+}
+
+int RtdbMng::manualState(int pointType, std::int64_t pointId) const
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return -1;
+    }
+    return manualStateOf(impl_->block, pointType, pointId);
+}
+
+int RtdbMng::readManualPoints(int pointType, std::vector<std::int64_t> *ids,
+                              std::vector<int> *states) const
+{
+    if (ids == nullptr || states == nullptr) {
+        return 0;
+    }
+    ids->clear();
+    states->clear();
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    if (pointType == ManualPointAnalog) {
+        return collectManual(analogSlots(header), tableSlots(header->analogCapacity),
+                             &AnalogSlot::YCSIGNALID, ids, states);
+    }
+    if (pointType == ManualPointDigital) {
+        return collectManual(digitalSlots(header), tableSlots(header->digitalCapacity),
+                             &DigitalSlot::YXSIGNALID, ids, states);
+    }
+    if (pointType == ManualPointPower) {
+        const PowerSlot *table
+            = reinterpret_cast<const PowerSlot *>(impl_->block + header->powerOffset);
+        return collectManual(table, tableSlots(header->powerCapacity), &PowerSlot::YMSIGNALID,
+                             ids, states);
+    }
+    return 0;
 }
 
 } // namespace rtdb

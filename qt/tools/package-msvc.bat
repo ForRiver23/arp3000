@@ -43,4 +43,8 @@ set "QT_QPA_PLATFORM=offscreen"
 "%APP%\bin\arp_studio.exe" --check
 set "RC=%errorlevel%"
 echo arp_studio --check exit=%RC% zip=%ZIP% tree=%APP%
+if not "%RC%"=="0" exit /b %RC%
+"%APP%\bin\arp_maint.exe" --check
+set "RC=%errorlevel%"
+echo arp_maint --check exit=%RC%
 exit /b %RC%

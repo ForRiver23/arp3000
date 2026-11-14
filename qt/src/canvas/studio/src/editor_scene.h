@@ -60,6 +60,8 @@ public:
 
     /* scenePos 处最上面的图元，没有图元时为空。 */
     QString elementIdAt(const QPointF &scenePos) const;
+    /* scenePos 处最上面的是名称标注时，返回它所属的图元；否则为空。 */
+    QString nameLabelAt(const QPointF &scenePos) const;
 
 signals:
     void selectionIdsChanged();
@@ -68,6 +70,8 @@ signals:
     void elementDoubleClicked(const QString &elementId);
     /* 左键双击画面空白处：画面页据此弹出画面属性窗。 */
     void backgroundDoubleClicked();
+    /* 左键双击图元的名称标注：画面页据此弹出文字属性窗。 */
+    void nameLabelDoubleClicked(const QString &elementId);
 
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override;

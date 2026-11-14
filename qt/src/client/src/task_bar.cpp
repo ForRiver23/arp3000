@@ -67,7 +67,6 @@ const int kClockTickMs = 1000;
 /* 告警灯闪烁的半周期，与主接线图的闪烁相位一致。 */
 const int kAlarmFlashMs = 500;
 const int kDefaultLoginMinutes = 24 * 60;
-const char kStudioProgram[] = "arp_studio";
 
 QToolButton *barButton(const QString &text, const QString &name, QWidget *parent)
 {
@@ -124,14 +123,17 @@ void showInFront(QWidget *window)
     window->activateWindow();
 }
 
-QString studioProgramPath()
-{
+/* 维护工具（组态工具 arp_studio、系统维护 arp_maint）的可执行文件：安装后与任务栏同在 bin/；
+ * 构建目录里在兄弟模块目录（../studio、../maint）。 */
+QString toolProgramPath(const QString &program, const QString &buildDir) {
     const QDir dir(QCoreApplication::applicationDirPath());
-    const QString installed = dir.filePath(withExeSuffix(QString::fromLatin1(kStudioProgram)));
+    const QString installed = dir.filePath(withExeSuffix(program));
     if (QFileInfo::exists(installed)) {
         return installed;
     }
-    const QString built = QFileInfo(dir.filePath(withExeSuffix(QStringLiteral("../studio/arp_studio")))).absoluteFilePath();
+    const QString built =
+        QFileInfo(dir.filePath(withExeSuffix(QStringLiteral("../%1/%2").arg(buildDir, program))))
+            .absoluteFilePath();
     if (QFileInfo::exists(built)) {
         return built;
     }
@@ -158,6 +160,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_muteButton(nullptr),
       m_clockLabel(nullptr),
       m_studioAction(nullptr),
+      m_maintAction(nullptr),
       m_loginAction(nullptr),
       m_exitAction(nullptr),
       m_alarmTimer(nullptr),
@@ -172,7 +175,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_sound(nullptr),
       m_refresher(nullptr),
       m_directory(new MemoryUserDirectory),
-      m_studioAfterLogin(false),
+      m_pendingTool(Tool::None),
       m_reportDb(nullptr),
       m_reportSettings(nullptr),
       m_reportPrinter(nullptr) {
@@ -227,6 +230,20 @@ TaskBar::TaskBar(QWidget *parent)
     connect(m_alarms, &AlarmWindow::settingsRequested, this, &TaskBar::onAlarmSettings);
     m_flashTimer->setInterval(kAlarmFlashMs);
     connect(m_flashTimer, &QTimer::timeout, this, &TaskBar::onAlarmFlash);
+    // 悬停信息卡上的未确认告警与告警窗同源（按图元关联的遥信找）。
+    m_sld->setAlarmLookup([this](const QList<qint64> &signalIds) {
+        QList<arp::canvas::ElementAlarmInfo> alarms;
+        const QList<AlarmEvent> events = m_alarms->model()->unackedOfSignals(signalIds);
+        for (int i = 0; i < events.size(); ++i) {
+            arp::canvas::ElementAlarmInfo alarm;
+            alarm.level = alarmCategoryTitle(events.at(i).category);
+            alarm.time = events.at(i).time;
+            alarm.text = events.at(i).text;
+            alarm.accident = events.at(i).category == AlarmCategory::Accident;
+            alarms.append(alarm);
+        }
+        return alarms;
+    });
 
     buildBar();
     refreshSessionUi();
@@ -396,6 +413,9 @@ QMenu *TaskBar::buildStartMenu()
     m_studioAction = maintenance->addAction(tr("组态工具"));
     m_studioAction->setObjectName(QStringLiteral("menu.studio"));
     connect(m_studioAction, &QAction::triggered, this, &TaskBar::onLaunchStudio);
+    m_maintAction = maintenance->addAction(tr("系统维护"));
+    m_maintAction->setObjectName(QStringLiteral("menu.maint"));
+    connect(m_maintAction, &QAction::triggered, this, [this]() { launchMaint(); });
 
     QMenu *debugging = menu->addMenu(ui::Icons::icon(ui::IconKind::Monitor), tr("调试工具"));
     QAction *protocol = debugging->addAction(tr("报文监视"));
@@ -493,6 +513,28 @@ bool TaskBar::saveSnap(const QString &file, QString *alarmFile, QString *error)
             *alarmFile = name;
         }
     }
+    return saveCardSnap(file, error);
+}
+
+/* 截图时另存一张悬停信息卡：画面里第一个有关联的图元，存为 <文件>-card.png。 */
+bool TaskBar::saveCardSnap(const QString &file, QString *error) {
+    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (!m_sld->showCardFor(elements.at(i).id, m_sld->mapToGlobal(QPoint(0, 0)))) {
+            continue;
+        }
+        QWidget *card = m_sld->findChild<QWidget *>(QStringLiteral("sld.card"));
+        QString name = file;
+        name.replace(QRegularExpression(QStringLiteral("\\.png$"),
+                                        QRegularExpression::CaseInsensitiveOption),
+                     QStringLiteral("-card.png"));
+        const bool saved = card != nullptr && card->grab().save(name, "PNG");
+        m_sld->hideCard();
+        if (!saved && error != nullptr) {
+            *error = tr("无法写入截图：%1").arg(name);
+        }
+        return saved;
+    }
     return true;
 }
 
@@ -516,10 +558,7 @@ bool TaskBar::studioActionEnabled() const
     return m_studioAction->isEnabled();
 }
 
-bool TaskBar::studioLaunchPending() const
-{
-    return m_studioAfterLogin;
-}
+bool TaskBar::studioLaunchPending() const { return m_pendingTool == Tool::Studio; }
 
 QString TaskBar::messageText() const
 {
@@ -692,7 +731,7 @@ void TaskBar::onSessionClicked()
         logout();
         return;
     }
-    m_studioAfterLogin = false;
+    m_pendingTool = Tool::None;
     openLogin();
 }
 
@@ -703,7 +742,7 @@ void TaskBar::openLogin()
         prepareWindow(m_login);
         connect(m_login, &ui::LoginDialog::loginRequested, this, &TaskBar::onLoginRequested);
         // 取消登录就不再接着打开组态工具。
-        connect(m_login, &QDialog::rejected, this, [this]() { m_studioAfterLogin = false; });
+        connect(m_login, &QDialog::rejected, this, [this]() { m_pendingTool = Tool::None; });
     }
     m_login->setUsers(m_directory->users());
     m_login->setDurationMinutes(m_loginMinutes);
@@ -737,8 +776,8 @@ bool TaskBar::loginWith(const QString &personName, const QString &password, QStr
     m_loginTimer->start(m_loginMinutes * 60 * 1000);
     refreshSessionUi();
     publishSession();
-    if (m_studioAfterLogin) {
-        launchStudio();
+    if (m_pendingTool != Tool::None) {
+        launchTool(m_pendingTool);
     }
     return true;
 }
@@ -769,25 +808,42 @@ void TaskBar::logout()
     publishSession();
 }
 
-bool TaskBar::launchStudio()
-{
+bool TaskBar::launchStudio() { return launchTool(Tool::Studio); }
+
+bool TaskBar::launchMaint() { return launchTool(Tool::Maint); }
+
+bool TaskBar::maintLaunchPending() const { return m_pendingTool == Tool::Maint; }
+
+/* 打开维护工具：没登录先弹登录框，登录成功后由 loginWith 接着打开；系统维护只给维护角色。
+ * 自检只核对门槛，不真的拉起进程。配置库和登录共享通道带过去。 */
+bool TaskBar::launchTool(Tool tool) {
+    const bool maint = tool == Tool::Maint;
+    const QString title = maint ? tr("系统维护") : tr("组态工具");
     if (!m_session.isLoggedIn()) {
-        /* 没登录先弹登录框，登录成功后由 loginWith 接着打开。 */
-        m_studioAfterLogin = true;
+        m_pendingTool = tool;
         if (!inCheck()) {
             openLogin();
         }
         return false;
     }
-    m_studioAfterLogin = false;
-    /* 自检只核对门槛，不真的拉起进程。 */
+    m_pendingTool = Tool::None;
+    if (maint && m_session.role() != ui::Role::Maintenance) {
+        if (!inCheck()) {
+            ui::Notice::warning(
+                this, title,
+                tr("%1 没有系统维护权限，请用维护用户登录。").arg(m_session.userName()));
+        }
+        return false;
+    }
     if (inCheck()) {
         return true;
     }
-    const QString program = studioProgramPath();
+    const QString program =
+        maint ? toolProgramPath(QStringLiteral("arp_maint"), QStringLiteral("maint"))
+              : toolProgramPath(QStringLiteral("arp_studio"), QStringLiteral("studio"));
     if (!QFileInfo::exists(program)) {
-        ui::Notice::warning(this, tr("组态工具"),
-                            tr("找不到组态工具：%1").arg(QDir::toNativeSeparators(program)));
+        ui::Notice::warning(this, title,
+                            tr("找不到%1：%2").arg(title, QDir::toNativeSeparators(program)));
         return false;
     }
     QStringList arguments;
@@ -798,8 +854,8 @@ bool TaskBar::launchStudio()
         arguments << QStringLiteral("--session-channel") << m_publisher->channelName();
     }
     if (!QProcess::startDetached(program, arguments)) {
-        ui::Notice::warning(this, tr("组态工具"),
-                            tr("无法启动组态工具：%1").arg(QDir::toNativeSeparators(program)));
+        ui::Notice::warning(this, title,
+                            tr("无法启动%1：%2").arg(title, QDir::toNativeSeparators(program)));
         return false;
     }
     return true;
@@ -930,6 +986,7 @@ void TaskBar::attachSource(arp::realtime::LiveDataSource *source, const arp::can
     m_refresher->setSource(source);
     m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));
     m_sld->setPointNames(catalog);
+    m_sld->setRefresher(m_refresher);
     connect(m_refresher, &arp::canvas::SldRefresher::stateChanged, m_sld, &SldView::applyDisplayState);
     connect(m_refresher, &arp::canvas::SldRefresher::flashPhaseChanged, m_sld, &SldView::setFlashPhase);
     connect(m_refresher, &arp::canvas::SldRefresher::connectionChanged, m_sld, &SldView::setConnected);

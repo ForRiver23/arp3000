@@ -12,6 +12,7 @@
 #include "arp/ui/symbol_colors.h"
 #include "arp/ui/text_role.h"
 #include "arp/ui/widgets.h"
+#include "color_swatch.h"
 #include "editor_scene.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
@@ -119,27 +120,6 @@ QDoubleSpinBox *coordinate(QWidget *parent, double low, double high) {
     box->setDecimals(2);
     box->setKeyboardTracking(false);
     return box;
-}
-
-QPixmap swatch(const QFontMetrics &metrics, const QColor &color) {
-    const int side = metrics.height();
-    QPixmap pixmap(side * 2, side);
-    pixmap.fill(color.isValid() ? color : QColor(0, 0, 0, 0));
-    QPainter painter(&pixmap);
-    painter.setPen(QColor(128, 128, 128));
-    painter.drawRect(0, 0, pixmap.width() - 1, pixmap.height() - 1);
-    if (!color.isValid()) {
-        painter.drawLine(0, pixmap.height() - 1, pixmap.width() - 1, 0);
-    }
-    return pixmap;
-}
-
-void paintSwatch(QToolButton *button, const QColor &color, const QString &none) {
-    const QPixmap pixmap = swatch(button->fontMetrics(), color);
-    button->setIcon(QIcon(pixmap));
-    button->setIconSize(pixmap.size());
-    button->setText(color.isValid() ? color.name() : none);
-    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 }
 
 QWidget *scrolled(QWidget *body, QWidget *parent) {
@@ -425,7 +405,7 @@ QComboBox *ElementDialog::voltageCombo(double kv, QWidget *parent) const {
     const QList<double> levels = arp::ui::SymbolColors::voltageLevels();
     for (int i = 0; i < levels.size(); ++i) {
         combo->addItem(
-            QIcon(swatch(combo->fontMetrics(), arp::ui::SymbolColors::voltage(levels.at(i)))),
+            QIcon(colorSwatch(combo->fontMetrics(), arp::ui::SymbolColors::voltage(levels.at(i)))),
             arp::ui::SymbolColors::voltageName(levels.at(i)), levels.at(i));
     }
     int index = 0;

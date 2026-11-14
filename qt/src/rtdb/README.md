@@ -42,6 +42,18 @@
 - 变位确认（队列 `writeAck` / `popAck`，记录 `AckValue`）：人机写入，scada 消费。scada 清除遥信断面上的
   未确认标志，并把对应 HTCOSLOG 行的 FLAGACK、ACKPERSON 写库。`ackPerson` 是确认人的 UTF-8 字节，超过 63 字节截断。
   宿主参数 `--ack-queue <n>`。
+- 人工置数与封锁（队列 `writeManual` / `popManual`，记录 `ManualCommand`）：人机写入，scada 消费并执行，
+  写 HTOPERATIONLOG。记录字段（只增不改，以后加字段在末尾追加并升布局版本）：
+  `action`（`ManualAction`：1 置数、2 取消置数、3 封锁、4 解除封锁）、`pointType`（`ManualPointType`：1 遥测、
+  2 遥信、3 遥脉）、`pointId`（YCSIGNALID、YXSIGNALID、YMSIGNALID）、`value`（置数值；遥信是 0 到 3 的整数，
+  取值与前置写 writeYx 的相同）、`CURRENTTIMETAG`（操作时刻，纪元毫秒，0 表示由 scada 取执行时刻）、
+  `operatorName`（操作人 UTF-8，超过 63 字节截断）。宿主参数 `--manual-queue <n>`（缺省 64）。
+- 断面槽里的人工状态（`ManualState`：0 无、1 置数、2 封锁）：scada 执行人工操作时用 `setManualYc`、`setManualYx`、
+  `setManualPower` 一次加锁写断面并设状态。状态非 0 的点，前置的 `writeYc`、`writeYx`、`writeYm` 照常入队
+  （scada 记下最近现场值），但不改断面，断面上不会闪回现场值；只写断面的接口（`updateYcImage`、`writePower` 等，
+  scada 回写与双机同步用）不受约束。置数、封锁期间前置写遥脉必须用 `writeYm`。
+- 查询人工点：`manualState(类型, ID)` 查一个点，`readManualPoints(类型, &ids, &states)` 列出一个点表里全部置数、
+  封锁的点（遍历槽表）；值、品质（置数带 Substituted 0x20，封锁带 Blocked 0x10）、时标照常用 `readYc` 等读。
 
 ## 只读游标
 
@@ -66,23 +78,23 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 7）
+## 共享段布局（版本 8）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
 4 遥测断面加越限状态 BREAKLIMIT，遥信断面加未确认标志 unacked，加确认队列和遥控下行队列；
 5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍；
-7 加遥脉队列，头从 128 字节变为 136 字节。
+7 加遥脉队列，头从 128 字节变为 136 字节；8 加人工操作队列，头变为 144 字节，三张槽表的 reserved 改为人工状态。
 版本不符的段一律返回 `kBadLayout`。
 
-1. 头 136 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、八条队列深度）；已占用槽数；
+1. 头 144 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、九条队列深度）；已占用槽数；
    各区偏移；锁字 `lockOwner`（持锁进程号，0 为空闲）；心跳计数 `lockBeat`；
    接管次数 `takeoverCount`；最近被接管的进程号 `lastTakeoverPid`。
 2. 遥测槽表、遥信槽表（每槽 48 字节，遥测含 BREAKLIMIT，遥信含 unacked），遥脉槽表（每槽 40 字节）。
    槽表按主键散列、开放寻址，实际槽数是容量头里点数上限（`--analog`、`--digital`、`--power`）的两倍：
    表装满时探测链很长（10 万点、槽数等于点数时 readYc 的 p99.9 约 100 微秒），留一半空槽后约 0.4 微秒。
    点数上限不变：已占用槽数到了上限，新点照旧返回 `kNoSlot`。
-3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉八条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
+3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作九条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
 
 附着时在锁内读头：用容量头重算布局，与头里的偏移和总长逐项比对；队列头的容量、计数、
 读写指针都要在范围内。版本 1 的段（没有锁字）一律拒绝。

@@ -12,6 +12,7 @@
  */
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_editor.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/core/version.h"
@@ -243,6 +244,24 @@ void checkElementDrags(Bench *bench) {
     }
 }
 
+/* 名称标注是单独的项（sld-style 第 6 节）：单独拖动名称，名称的字不能留在原处。 */
+void checkLabelDrags(Bench *bench) {
+    const qint64 kinds[] = {arp::symbols::SymbolKindBreaker, arp::symbols::SymbolKindBusbar,
+                            arp::symbols::SymbolKindFeeder};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        const QString id = bench->firstOfKind(kinds[k]);
+        NameLabelItem *label = id.isEmpty() ? nullptr : bench->scene()->nameLabelOf(id);
+        if (label == nullptr) {
+            continue;
+        }
+        bench->scene()->clearSelection();
+        settle();
+        const QPoint p = bench->bringIntoView(label->mapToScene(label->nameRect().center()));
+        bench->drag(QStringLiteral("拖动名称 %1（GRAID %2）").arg(id).arg(kinds[k]), p,
+                    p + QPoint(47, -31));
+    }
+}
+
 void checkShapeDrags(Bench *bench) {
     const QPointF anchor = bench->view()->mapToScene(bench->viewport()->rect().center());
     CanvasElement rect;
@@ -399,7 +418,7 @@ void reportTiming(Bench *bench) {
 void printHelp() {
     out() << QStringLiteral(
         "用法：arp_canvas_repaint_check [--snap <目录>]\n"
-        "编辑画布残影自检：拖动、框选、拉伸、母线拉长、连线、方向键、滚动之后，\n"
+        "编辑画布残影自检：拖动图元和名称、框选、拉伸、母线拉长、连线、方向键、滚动之后，\n"
         "比较局部重画与整幅重画的像素。系统缩放用环境变量 QT_SCALE_FACTOR 给；\n"
         "需要离屏平台（QT_QPA_PLATFORM=offscreen）。\n"
         "\n"
@@ -452,6 +471,7 @@ int main(int argc, char **argv) {
         bench.viewport()->repaint();
         out() << QStringLiteral("—— 视图缩放 ") << zooms[z] << QStringLiteral("\n");
         checkElementDrags(&bench);
+        checkLabelDrags(&bench);
         checkRubberBand(&bench);
         checkResize(&bench, arp::symbols::SymbolKindBreaker, 4, QPoint(23, 31),
                     QStringLiteral("控制点拉伸"));
