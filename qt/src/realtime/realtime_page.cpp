@@ -15,9 +15,11 @@
 #include <QToolBar>
 #include <QFrame>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QSettings>
 #include <QScrollArea>
 #include <QShowEvent>
@@ -33,6 +35,104 @@ namespace arp {
 namespace {
 
 const int kMargin = 4;
+// 人工操作结果最多等这么久（毫秒）；超过了提示到操作记录里查。
+const qint64 kResultWaitMs = 10000;
+
+// 人工操作的点表类型：遥测 1、遥信 2、遥脉 3；其余页不能人工操作，返回 0。
+int manualTypeOf(TableKind kind)
+{
+    if (kind == TableKind::Analog) {
+        return 1;
+    }
+    if (kind == TableKind::Digital) {
+        return 2;
+    }
+    if (kind == TableKind::Power) {
+        return 3;
+    }
+    return 0;
+}
+
+const char *manualIdColumn(TableKind kind)
+{
+    if (kind == TableKind::Analog) {
+        return "YCSIGNALID";
+    }
+    if (kind == TableKind::Digital) {
+        return "YXSIGNALID";
+    }
+    return "YMSIGNALID";
+}
+
+const char *manualNameColumn(TableKind kind)
+{
+    if (kind == TableKind::Analog) {
+        return "YCSIGNALNAME";
+    }
+    if (kind == TableKind::Digital) {
+        return "YXSIGNALNAME";
+    }
+    return "YMSIGNALNAME";
+}
+
+// 人工操作的动作（ManualAction）：1 置数、2 取消置数、3 封锁、4 解除封锁。
+QString actionTitle(int action)
+{
+    if (action == 1) {
+        return QObject::tr("人工置数");
+    }
+    if (action == 2) {
+        return QObject::tr("取消置数");
+    }
+    if (action == 3) {
+        return QObject::tr("封锁");
+    }
+    return QObject::tr("解除封锁");
+}
+
+// 按人工状态过滤：只看置数、封锁时，没有人工状态的行不显示；其余时候与普通筛选一样。
+class ManualFilterProxy : public QSortFilterProxyModel {
+public:
+    explicit ManualFilterProxy(QObject *parent)
+        : QSortFilterProxyModel(parent), manualOnly_(false), states_(0), idColumn_(-1)
+    {
+    }
+
+    void setManualSource(const QHash<qint64, int> *states, int idColumn)
+    {
+        states_ = states;
+        idColumn_ = idColumn;
+    }
+
+    void setManualOnly(bool on)
+    {
+        manualOnly_ = on;
+        invalidateFilter();
+    }
+
+    // 人工状态变了，重新过滤。
+    void reapply()
+    {
+        invalidateFilter();
+    }
+
+protected:
+    bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override
+    {
+        if (manualOnly_ && states_ != 0 && idColumn_ >= 0) {
+            const QModelIndex id = sourceModel()->index(sourceRow, idColumn_, sourceParent);
+            if (states_->value(sourceModel()->data(id, Qt::DisplayRole).toLongLong(), 0) == 0) {
+                return false;
+            }
+        }
+        return QSortFilterProxyModel::filterAcceptsRow(sourceRow, sourceParent);
+    }
+
+private:
+    bool manualOnly_;
+    const QHash<qint64, int> *states_;
+    int idColumn_;
+};
 
 void configureTable(QTableView *view)
 {
@@ -101,11 +201,15 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
       pumpEnabled_(true),
       columnsFitted_(false),
       fitTries_(0),
-      settings_(settings)
+      settings_(settings),
+      manualPort_(0),
+      pollTimer_(new QTimer(this))
 {
     if (settings_ == 0) {
         settings_ = new QSettings(QStringLiteral("arp3000"), QStringLiteral("realtime"), this);
     }
+    pollTimer_->setInterval(300);
+    connect(pollTimer_, &QTimer::timeout, this, &RealtimePage::pollManualResults);
     setObjectName(QStringLiteral("realtimePage"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     tabs_->setObjectName(QStringLiteral("realtimeTabs"));
@@ -123,7 +227,8 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
         Tab &tab = tab_[index];
         tab.kind = tableSpecAt(index).kind;
         tab.model = new RealtimeTableModel(store_, tab.kind, this);
-        tab.proxy = new QSortFilterProxyModel(this);
+        ManualFilterProxy *proxy = new ManualFilterProxy(this);
+        tab.proxy = proxy;
         tab.proxy->setSourceModel(tab.model);
         tab.proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
         tab.proxy->setFilterKeyColumn(-1);
@@ -138,6 +243,14 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
             tab.view->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(tab.view->horizontalHeader(), &QHeaderView::customContextMenuRequested, this,
                     [this, index](const QPoint &pos) { this->showColumnMenu(index, pos); });
+        }
+        const int type = manualTypeOf(tab.kind);
+        if (type != 0) {
+            tab.model->setManualStates(&manual_[type]);
+            proxy->setManualSource(&manual_[type], columnIndex(tab.kind, manualIdColumn(tab.kind)));
+            tab.view->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(tab.view, &QTableView::customContextMenuRequested, this,
+                    [this, index](const QPoint &pos) { this->showRowMenu(index, pos); });
         }
     }
 
@@ -158,6 +271,7 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
 
     timer_->setInterval(1000);
     connect(timer_, &QTimer::timeout, store_, &MemoryStore::pump);
+    connect(timer_, &QTimer::timeout, this, &RealtimePage::refreshManual);
 }
 
 int RealtimePage::tabCount() const
@@ -259,6 +373,188 @@ void RealtimePage::showColumnMenu(int index, const QPoint &pos)
         }
     }
     setColumnVisible(index, column, picked->isChecked());
+}
+
+void RealtimePage::setManualPort(realtime::ManualPort *port)
+{
+    manualPort_ = port;
+    refreshManual();
+}
+
+void RealtimePage::setManualOnly(bool on)
+{
+    for (int index = 0; index < tab_.size(); ++index) {
+        static_cast<ManualFilterProxy *>(tab_.at(index).proxy)->setManualOnly(on);
+    }
+}
+
+// 每秒（与存数同一个定时器）读一次人工状态；有变化的页重画，只看置数的过滤随之更新。
+void RealtimePage::refreshManual()
+{
+    if (manualPort_ == 0) {
+        return;
+    }
+    for (int type = 1; type <= 3; ++type) {
+        QHash<qint64, int> next;
+        manualPort_->manualStates(type, &next);
+        if (next == manual_[type]) {
+            continue;
+        }
+        manual_[type] = next;
+        for (int index = 0; index < tab_.size(); ++index) {
+            if (manualTypeOf(tab_.at(index).kind) == type) {
+                tab_.at(index).model->refreshManual();
+                static_cast<ManualFilterProxy *>(tab_.at(index).proxy)->reapply();
+            }
+        }
+    }
+}
+
+QMenu *RealtimePage::makeRowMenu(int index, int row)
+{
+    QMenu *menu = new QMenu(this);
+    const TableKind kind = tab_.at(index).kind;
+    const int type = manualTypeOf(kind);
+    if (type == 0) {
+        return menu;
+    }
+    QString why;
+    const bool can = manualPort_ != 0 && manualPort_->canOperate(&why);
+    if (manualPort_ == 0) {
+        why = tr("未接入实时库");
+    }
+    if (!can) {
+        QAction *reason = menu->addAction(why);
+        reason->setEnabled(false);
+        reason->setObjectName(QStringLiteral("manual.reason"));
+    }
+    const qint64 id = store_->cellByName(kind, row, manualIdColumn(kind)).toLongLong();
+    const int state = manual_[type].value(id, 0);
+    const int actions[] = {1, 2, 3, 4};
+    const bool enabled[] = {can, can && state != 0, can && state != 2, can && state == 2};
+    for (int i = 0; i < 4; ++i) {
+        const QString title =
+            actions[i] == 1 ? actionTitle(1) + QStringLiteral("…") : actionTitle(actions[i]);
+        QAction *item = menu->addAction(title);
+        item->setData(actions[i]);
+        item->setEnabled(enabled[i]);
+        item->setObjectName(QStringLiteral("manual.%1").arg(actions[i]));
+    }
+    return menu;
+}
+
+void RealtimePage::showRowMenu(int index, const QPoint &pos)
+{
+    QTableView *view = tab_.at(index).view;
+    const QModelIndex at = view->indexAt(pos);
+    if (!at.isValid()) {
+        return;
+    }
+    const int row = tab_.at(index).proxy->mapToSource(at).row();
+    QMenu *menu = makeRowMenu(index, row);
+    QAction *picked = menu->exec(view->viewport()->mapToGlobal(pos));
+    const int action = picked != 0 ? picked->data().toInt() : 0;
+    delete menu;
+    if (action != 0) {
+        performManual(index, row, action);
+    }
+}
+
+// 置数要输入值：遥测、遥脉输入数值，遥信选合、分、不定；取消、封锁、解除封锁先确认。
+void RealtimePage::performManual(int index, int row, int action)
+{
+    const TableKind kind = tab_.at(index).kind;
+    const QString name = store_->cellByName(kind, row, manualNameColumn(kind)).toString();
+    double value = 0;
+    if (action == 1 && kind == TableKind::Digital) {
+        const QStringList items = QStringList() << tr("合") << tr("分") << tr("不定");
+        const qint64 state = store_->cellByName(kind, row, "REALVALUE").toLongLong();
+        const int current = state == 1 ? 0 : (state == 0 ? 1 : 2);
+        bool ok = false;
+        const QString picked = QInputDialog::getItem(
+            this, actionTitle(1), tr("%1 置为：").arg(name), items, current, false, &ok);
+        if (!ok) {
+            return;
+        }
+        const int choice = items.indexOf(picked);
+        value = choice == 0 ? 1 : (choice == 1 ? 0 : 2);
+    } else if (action == 1) {
+        bool ok = false;
+        value = QInputDialog::getDouble(this, actionTitle(1), tr("%1 的置数值：").arg(name),
+                                        store_->cellByName(kind, row, "REALVALUE").toDouble(),
+                                        -1.0e12, 1.0e12, 3, &ok);
+        if (!ok) {
+            return;
+        }
+    } else {
+        const QString question = tr("确认对 %1 执行「%2」？").arg(name, actionTitle(action));
+        if (QMessageBox::question(this, actionTitle(action), question,
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+            != QMessageBox::Yes) {
+            return;
+        }
+    }
+    runManual(index, row, action, value);
+}
+
+void RealtimePage::runManual(int index, int row, int action, double value)
+{
+    const TableKind kind = tab_.at(index).kind;
+    const int type = manualTypeOf(kind);
+    if (type == 0 || manualPort_ == 0) {
+        return;
+    }
+    const QString name = store_->cellByName(kind, row, manualNameColumn(kind)).toString();
+    QString why;
+    if (!manualPort_->canOperate(&why)) {
+        emit operationFinished(tr("%1：%2").arg(name, why));
+        return;
+    }
+    const qint64 id = store_->cellByName(kind, row, manualIdColumn(kind)).toLongLong();
+    QString error;
+    PendingOperation pending;
+    pending.mark = manualPort_->operationMark();
+    pending.action = action;
+    pending.pointType = type;
+    pending.pointId = id;
+    pending.name = name;
+    pending.started = QDateTime::currentMSecsSinceEpoch();
+    if (!manualPort_->send(action, type, id, value, &error)) {
+        emit operationFinished(
+            tr("%1：%2没有进入实时库：%3").arg(name, actionTitle(action), error));
+        return;
+    }
+    pending_.append(pending);
+    pollTimer_->start();
+}
+
+void RealtimePage::pollManualResults()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = pending_.size() - 1; i >= 0; --i) {
+        const PendingOperation pending = pending_.at(i);
+        QString result;
+        if (manualPort_ != 0
+            && manualPort_->resultSince(pending.mark, pending.action, pending.pointType,
+                                        pending.pointId, &result)) {
+            if (result == QStringLiteral("成功")) {
+                emit operationFinished(
+                    tr("%1：%2成功").arg(pending.name, actionTitle(pending.action)));
+            } else {
+                emit operationFinished(
+                    tr("%1：%2被拒绝：%3").arg(pending.name, actionTitle(pending.action), result));
+            }
+            pending_.removeAt(i);
+            refreshManual();
+        } else if (now - pending.started > kResultWaitMs) {
+            emit operationFinished(
+                tr("%1：没有收到操作结果，请在操作记录里查看").arg(pending.name));
+            pending_.removeAt(i);
+        }
+    }
+    if (pending_.isEmpty()) {
+        pollTimer_->stop();
+    }
 }
 
 void RealtimePage::setFilter(int index, const QString &text)
@@ -429,6 +725,12 @@ RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
         }
     });
 
+    // 只看置数、封锁的点（监视页）。
+    QAction *manualOnly = bar->addAction(tr("只看置数/封锁点"));
+    manualOnly->setObjectName(QStringLiteral("realtimeManualOnly"));
+    manualOnly->setCheckable(true);
+    connect(manualOnly, &QAction::toggled, this, [this](bool on) { page_->setManualOnly(on); });
+
     // 状态栏：左边是实时库来源，右边是日期、时间和星期。
     QLabel *source = new QLabel(tr("数据来源：示例数据"), this);
     source->setObjectName(QStringLiteral("realtimeSource"));
@@ -445,6 +747,10 @@ RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
     connect(tick, &QTimer::timeout, clock, showTime);
     tick->start();
     showTime();
+
+    // 人工操作的结果留在状态栏十秒。
+    connect(page_, &RealtimePage::operationFinished, this,
+            [this](const QString &text) { statusBar()->showMessage(text, 10000); });
 
     setWindowTitle(tr("实时数据"));
     setObjectName(QStringLiteral("realtimeWindow"));

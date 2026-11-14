@@ -10,6 +10,16 @@
 | 报表 / 计算 | 见下文「报表与计算」 | `lane/report` | report、calc、third_party | Opus |
 | 简单修改 | [cleanup.md](cleanup.md) | `lane/cleanup` | 按任务指定 | Haiku 5.5，effort xhigh |
 
+## 〇、第二次暂停时的状态（2026-11-14）
+
+- 基线 `lane/l6-ui` = 26a6d85（GitHub 上），整树 110 项 ctest 全过。
+- **已提交但未合入基线的分道成果**（续做时主线先验收合入）：
+  - `lane/l6-ui-dev` e016f58（主接线图右键人工置数/封锁）：合入后整树 ctest 里 `front_dispatch` 失败一次，未推送。续做第一步：merge 基线后单跑和 `-j3` 全跑 `front_dispatch`，查是否与 e016f58 有关（也可能是该自检偶发）。
+  - `lane/cleanup` 20419e2（实时数据窗口人工置数，分支上自测 111/111）。注意：实时六页仍是样例数据，没接实时库断面——是否接 LiveDataSource 待定。
+  - 其余分道以各自 docs/handoff/<分道>.md 为准（暂停前各自停在干净提交）。
+- **等用户的事项**：五防资料（若拿不到，是否先用模拟五防机和合成规则做框架）；程序启动图标是否也改朴素；第三节其余各项。
+- 远端旧分支 `cursor/*` 两个仍在，需用户删或放开权限。
+
 ## 一、基线与流程
 
 - **基线是 `lane/l6-ui`**（用户指定）。各分道在自己的分支上做，主线（Opus）验收、整树构建、跑全部 ctest，通过后合入 `lane/l6-ui` 并推送。各分道不 push。

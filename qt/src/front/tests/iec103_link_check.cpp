@@ -4,7 +4,8 @@
 //   - 非平衡方式：数据只在召唤时给；总召唤数据和事件是一级数据，应答里 ACD=1 表示还有；
 //     二级召唤回类型 9 的三个被测值（FUN 160、INF 148 起）。
 // 核对：总召唤后遥信到达（DPI 不确定的品质为 IV）；三个被测值都到达（ER 置 IV、OV 置 OV）；
-// 注入一个自发变位后经一级召唤到达，SOE 队列里的时标是子站给的时刻；全程没有重复帧。全部通过返回 0。
+// 注入一个自发变位后经一级召唤到达，SOE 队列里的时标是子站给的时刻；按端口的总召唤周期（这里 1 秒）
+// 再次总召唤；全程没有重复帧。全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
 
@@ -96,7 +97,8 @@ QByteArray interrogationEndAsdu()
 // 严格的 103 子站（非平衡方式），见文件头。
 class StrictSecondary {
 public:
-    StrictSecondary() : m_session(iec103Name()), m_class1(), m_last(), m_expectFcb(true), m_duplicates(0)
+    StrictSecondary()
+        : m_session(iec103Name()), m_class1(), m_last(), m_expectFcb(true), m_duplicates(0), m_interrogations(0)
     {
         arp::protocol::CommPortLink port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
         port.PORTTYPE = 1;
@@ -132,6 +134,11 @@ public:
         return m_duplicates;
     }
 
+    int interrogations() const
+    {
+        return m_interrogations;
+    }
+
 private:
     QByteArray respond(const arp::protocol::Iec103Frame& frame)
     {
@@ -149,6 +156,7 @@ private:
         }
         if (frame.functionCode == arp::protocol::Iec103FcUserData
             && frame.typeId == arp::protocol::Iec103GeneralInterrogation) {
+            ++m_interrogations;
             const QTime now = QTime::currentTime();
             m_class1.append(digitalAsdu(1, 2, 9, now));
             m_class1.append(digitalAsdu(2, 0, 9, now));
@@ -194,6 +202,7 @@ private:
     QByteArray m_last;
     bool m_expectFcb;
     int m_duplicates;
+    int m_interrogations;
 };
 
 arp::front::PortConfig portConfig()
@@ -211,6 +220,8 @@ arp::front::PortConfig portConfig()
     config.commonAddress = kAddress;
     config.timeout.ackTimeoutMs = 300;
     config.timeout.retryLimit = 2;
+    // 周期总召唤与 IEC 104 同一个键（GIPERIOD），自检用 1 秒。
+    config.iec104.giPeriodSec = 1;
     const qint64 digitals[] = {kDigitalOn, kDigitalUnsure, kDigitalEvent};
     for (int i = 0; i < 3; ++i) {
         config.points.append(arp::front::pointBindingOf(arp::protocol::RoleDigital,
@@ -272,6 +283,17 @@ bool checkEvent(StrictSecondary* peer)
     return true;
 }
 
+// 总召唤周期到了再召一次：子站收到的总召唤次数增加。
+bool checkPeriodicInterrogation(const StrictSecondary& peer)
+{
+    const int before = peer.interrogations();
+    if (before < 1 || !pumpUntil([&peer, before]() { return peer.interrogations() > before; }, kWaitMs)) {
+        return fail(QStringLiteral("总召唤周期到了没有再次总召唤（已收到 %1 次）").arg(peer.interrogations()));
+    }
+    arp::front::writeStdout(QStringLiteral("iec103 link: periodic general interrogation sent again\n"));
+    return true;
+}
+
 bool runCheck()
 {
     arp::rtdb::Capacity capacity;
@@ -302,7 +324,7 @@ bool runCheck()
     if (!channel.start(&error)) {
         return fail(error);
     }
-    const bool ok = checkInterrogationAndMeasurands() && checkEvent(&peer);
+    const bool ok = checkInterrogationAndMeasurands() && checkEvent(&peer) && checkPeriodicInterrogation(peer);
     channel.stop();
     if (ok && peer.duplicates() != 0) {
         return fail(QStringLiteral("子站收到 %1 个 FCB 没有翻转的重复帧").arg(peer.duplicates()));
@@ -323,6 +345,6 @@ int main(int argc, char* argv[])
     if (!runCheck()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: front iec103 link (FCB, class 1/2 polling, measurands, SOE)\n"));
+    arp::front::writeStdout(QStringLiteral("PASS: front iec103 link (FCB, class 1/2 polling, measurands, SOE, periodic GI)\n"));
     return 0;
 }

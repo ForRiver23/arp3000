@@ -4,6 +4,7 @@
 #include "memory_store.h"
 #include "realtime_page.h"
 #include "realtime_table_model.h"
+#include "arp/realtime/memory_manual_port.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 
@@ -14,10 +15,13 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QAbstractItemView>
+#include <QAction>
 #include <QBrush>
 #include <QColor>
 #include <QComboBox>
+#include <QHash>
 #include <QHeaderView>
+#include <QMenu>
 #include <QLabel>
 #include <QLayout>
 #include <QPushButton>
@@ -559,6 +563,127 @@ void checkMonitorView(RealtimePage *page, QSettings *settings, QStringList *erro
     }
 }
 
+QAction *menuAction(QMenu *menu, const QString &objectName)
+{
+    const QList<QAction *> actions = menu->actions();
+    for (int i = 0; i < actions.size(); ++i) {
+        if (actions.at(i)->objectName() == objectName) {
+            return actions.at(i);
+        }
+    }
+    return 0;
+}
+
+/*
+ * 人工操作：右键菜单按状态给项；下发经出口，结果从状态栏文字读回；品质带「人工置数」；只看置数、封锁的过滤；
+ * 没有权限或没接实时库时，菜单说明原因，下发也被拒绝。
+ */
+void checkManualOperations(RealtimePage *page, QStringList *errors)
+{
+    realtime::MemoryManualPort port;
+    QString lastText;
+    const QMetaObject::Connection link =
+        QObject::connect(page, &RealtimePage::operationFinished,
+                         [&lastText](const QString &text) { lastText = text; });
+    page->setManualPort(&port);
+    const int analog = 0;
+    const int digital = 1;
+    const int control = 3;
+    const int a101 = page->store()->rowOf(TableKind::Analog, "YCSIGNALID", 101);
+    const int d301 = page->store()->rowOf(TableKind::Digital, "YXSIGNALID", 301);
+    QHash<qint64, int> states;
+
+    QMenu *menu = page->makeRowMenu(analog, a101);
+    if (menuAction(menu, QStringLiteral("manual.1")) == 0
+        || !menuAction(menu, QStringLiteral("manual.1"))->isEnabled()
+        || menuAction(menu, QStringLiteral("manual.2"))->isEnabled()
+        || !menuAction(menu, QStringLiteral("manual.3"))->isEnabled()
+        || menuAction(menu, QStringLiteral("manual.4"))->isEnabled()) {
+        fail(errors, QStringLiteral("未置数的遥测点：只能置数、封锁"));
+    }
+    delete menu;
+    menu = page->makeRowMenu(control, 0);
+    if (!menu->actions().isEmpty()) {
+        fail(errors, QStringLiteral("遥控页不给人工操作菜单"));
+    }
+    delete menu;
+
+    page->runManual(analog, a101, 1, 123.5);
+    page->pollManualResults();
+    port.manualStates(1, &states);
+    if (lastText != QStringLiteral("母线电压：人工置数成功") || states.value(101, 0) != 1) {
+        fail(errors, QStringLiteral("置数没有经出口下发并读回成功：") + lastText);
+    }
+    const int analogRow =
+        rowContaining(page->tableView(analog), columnOf(page, analog, "YCSIGNALNAME"),
+                      QStringLiteral("母线电压"));
+    if (analogRow < 0
+        || cellText(page->tableView(analog), analogRow, columnOf(page, analog, "STATUS"))
+               != QStringLiteral("人工置数")) {
+        fail(errors, QStringLiteral("置数后品质没有显示「人工置数」"));
+    }
+
+    page->setManualOnly(true);
+    if (page->visibleRowCount(analog) != 1) {
+        fail(errors, QStringLiteral("只看置数、封锁的点：遥测只该剩 1 行"));
+    }
+    page->setManualOnly(false);
+    if (page->visibleRowCount(analog) != page->sourceRowCount(analog)) {
+        fail(errors, QStringLiteral("关掉只看置数、封锁后，遥测行数没有恢复"));
+    }
+
+    page->runManual(digital, d301, 1, 0);
+    page->pollManualResults();
+    const int digitalRow =
+        rowContaining(page->tableView(digital), columnOf(page, digital, "YXSIGNALNAME"),
+                      QStringLiteral("断路器位置"));
+    if (lastText != QStringLiteral("断路器位置：人工置数成功") || digitalRow < 0
+        || cellText(page->tableView(digital), digitalRow, columnOf(page, digital, "STATUS"))
+               != QStringLiteral("人工置数")) {
+        fail(errors, QStringLiteral("遥信置数为分后品质没有显示「人工置数」：") + lastText);
+    }
+
+    port.rejectNext(3, 1, 101, QStringLiteral("点没有实时值"));
+    page->runManual(analog, a101, 3, 0);
+    page->pollManualResults();
+    if (lastText != QStringLiteral("母线电压：封锁被拒绝：点没有实时值")) {
+        fail(errors, QStringLiteral("被拒绝的封锁没有把原因显示出来：") + lastText);
+    }
+
+    page->runManual(analog, a101, 2, 0);
+    page->pollManualResults();
+    port.manualStates(1, &states);
+    if (lastText != QStringLiteral("母线电压：取消置数成功") || states.contains(101)) {
+        fail(errors, QStringLiteral("取消置数没有恢复：") + lastText);
+    }
+
+    port.setOperable(false, QStringLiteral("没有操作权限"));
+    menu = page->makeRowMenu(analog, a101);
+    if (menuAction(menu, QStringLiteral("manual.reason")) == 0
+        || menuAction(menu, QStringLiteral("manual.reason"))->text()
+               != QStringLiteral("没有操作权限")
+        || menuAction(menu, QStringLiteral("manual.1"))->isEnabled()) {
+        fail(errors, QStringLiteral("没有权限时菜单没有说明原因或仍可置数"));
+    }
+    delete menu;
+    const int before = port.commandCount();
+    page->runManual(analog, a101, 1, 1.0);
+    if (port.commandCount() != before || lastText != QStringLiteral("母线电压：没有操作权限")) {
+        fail(errors, QStringLiteral("没有权限时命令仍然下发了：") + lastText);
+    }
+    port.setOperable(true, QString());
+
+    page->setManualPort(0);
+    menu = page->makeRowMenu(analog, a101);
+    if (menuAction(menu, QStringLiteral("manual.reason")) == 0
+        || menuAction(menu, QStringLiteral("manual.reason"))->text()
+               != QStringLiteral("未接入实时库")) {
+        fail(errors, QStringLiteral("没有接入实时库时菜单没有说明"));
+    }
+    delete menu;
+    QObject::disconnect(link);
+}
+
 void checkWindow(QStringList *errors)
 {
     // 列的显示设置写进临时文件，不碰用户的 QSettings。
@@ -861,6 +986,7 @@ void checkWindow(QStringList *errors)
         }
     }
 
+    checkManualOperations(page, errors);
 }
 
 } // namespace

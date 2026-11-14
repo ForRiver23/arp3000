@@ -4,6 +4,7 @@
 #include "column_spec.h"
 
 #include <QAbstractTableModel>
+#include <QHash>
 
 namespace arp {
 
@@ -21,10 +22,17 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const;
     Qt::ItemFlags flags(const QModelIndex &index) const;
 
+    // 人工状态表（点号到 ManualState），由页面持有；为空时品质只看断面。
+    void setManualStates(const QHash<qint64, int> *states);
+    // 人工状态变了，整表重画。
+    void refreshManual();
+
 public slots:
     void onRowUpdated(int tableKind, int row);
 
 private:
+    qint64 qualityOf(int row) const;
+
     enum class AlarmTone {
         None = 0,
         High,
@@ -53,6 +61,7 @@ private:
 
     MemoryStore *store_;
     TableKind kind_;
+    const QHash<qint64, int> *m_manual;
 };
 
 } // namespace arp

@@ -186,6 +186,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_reportSettings(nullptr),
       m_reportPrinter(nullptr) {
     setObjectName(QStringLiteral("taskbar"));
+    m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
     setWindowTitle(tr("任务栏"));
     // 贴在屏幕底部的一条：无边框、置顶，主接线图和弹窗都盖不住它。
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
@@ -971,6 +972,7 @@ bool TaskBar::openRealtime()
     if (m_realtime == nullptr) {
         m_realtime = new arp::RealtimeWindow(this);
         m_realtime->setObjectName(QStringLiteral("realtime.window"));
+        m_realtime->page()->setManualPort(m_manualPort.get());
         m_realtime->setWindowFlags(Qt::Window);
         prepareWindow(m_realtime);
         fitAboveBar(m_realtime);
@@ -1026,6 +1028,11 @@ void TaskBar::attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeC
     connect(m_alarms, SIGNAL(ackRequested(QList<qint64>)), this, SLOT(onAlarmAckRequested(QList<qint64>)));
     m_alarmTimer->start();
     onAlarmPoll();
+}
+
+void TaskBar::attachOperationLog(arp::db::Database *db)
+{
+    m_manualPort->setDatabase(db);
 }
 
 void TaskBar::onAlarmPoll()

@@ -32,6 +32,17 @@ struct ModbusPoint {
     }
 };
 
+// Modbus RTU 帧间静默：3.5 个字符时间（一个字符按 11 位算）。波特率高于 19200 时规范定为 1.75 毫秒。
+// 返回向上取整的毫秒数，至少 2。
+inline int modbusRtuSilenceMs(int baud)
+{
+    if (baud <= 0 || baud > 19200) {
+        return 2;
+    }
+    const int ms = (38500 + baud - 1) / baud;
+    return ms < 2 ? 2 : ms;
+}
+
 struct ModbusRequest {
     quint8 slaveAddress;
     int function;

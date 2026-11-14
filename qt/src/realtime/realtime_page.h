@@ -4,9 +4,14 @@
 #include "column_spec.h"
 #include "memory_store.h"
 
+#include "arp/realtime/manual_port.h"
+
+#include <QHash>
+#include <QList>
 #include <QMainWindow>
 #include <QWidget>
 
+class QMenu;
 class QSettings;
 class QShowEvent;
 class QSortFilterProxyModel;
@@ -19,6 +24,7 @@ namespace arp {
 class RealtimeTableModel;
 
 // 实时数据只看不控：六页都是表，遥控页也只列 RTCONTROL 的点，遥控从主接线图下发。
+// 监视页（遥测、遥信、遥脉）的点可以右键做人工置数、取消置数、封锁、解除封锁，经 ManualPort 下发。
 class RealtimePage : public QWidget {
     Q_OBJECT
 
@@ -43,11 +49,27 @@ public:
     MemoryStore *store() const;
     QTableView *tableView(int index) const;
 
+    // 人工操作出口，由宿主设置，页面不拥有。为空时右键菜单只说明未接入实时库。
+    void setManualPort(realtime::ManualPort *port);
+    // 只看置数、封锁的点：监视页的其余行不显示。
+    void setManualOnly(bool on);
+    // 一行的右键菜单，调用方负责删除。菜单项的 data 是 ManualAction 的取值，无操作时为 0。
+    QMenu *makeRowMenu(int index, int row);
+    // 下发一条人工操作，不弹对话框。结果由 pollManualResults 读回。
+    void runManual(int index, int row, int action, double value);
+    // 读回未完成的人工操作结果，发出 operationFinished。定时器调用，自检也直接调。
+    void pollManualResults();
+
+signals:
+    // 人工操作的结果（成功或拒绝原因），给状态栏显示。
+    void operationFinished(const QString &text);
+
 protected:
     void showEvent(QShowEvent *event);
 
 private slots:
     void fitAfterShow();
+    void refreshManual();
 
 private:
     struct Tab {
@@ -57,11 +79,22 @@ private:
         QTableView *view;
     };
 
+    struct PendingOperation {
+        qint64 mark;
+        int action;
+        int pointType;
+        qint64 pointId;
+        QString name;
+        qint64 started;
+    };
+
     QWidget *makePlainTab(int index);
     QWidget *makeCalculationTab(int index);
     void applyRowHeight(QTableView *view);
     void applyColumnVisibility(int index);
     void showColumnMenu(int index, const QPoint &pos);
+    void showRowMenu(int index, const QPoint &pos);
+    void performManual(int index, int row, int action);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
 
     MemoryStore *store_;
@@ -74,6 +107,10 @@ private:
     bool columnsFitted_;
     int fitTries_;
     QSettings *settings_;
+    realtime::ManualPort *manualPort_;
+    QHash<qint64, int> manual_[4];
+    QTimer *pollTimer_;
+    QList<PendingOperation> pending_;
 };
 
 class RealtimeWindow : public QMainWindow {

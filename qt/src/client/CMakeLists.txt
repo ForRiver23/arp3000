@@ -28,6 +28,7 @@ add_executable(arp_client
     src/alarm_feed.cpp
     src/alarm_sound.cpp
     src/alarm_settings_dialog.cpp
+    src/manual_port.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -38,7 +39,7 @@ set_target_properties(arp_client PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_soundplay_core
+target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_soundplay_core arp_rtdb
     Qt5::Widgets Qt5::PrintSupport Qt5::Core)
 arp_ui_app_icon(arp_client client)
 

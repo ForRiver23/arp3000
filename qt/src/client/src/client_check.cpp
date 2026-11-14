@@ -309,6 +309,37 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
     return problem.isEmpty() ? true : failWith(error, problem);
 }
 
+/* 人工操作出口：没有登录时，右键菜单说明「请先登录」，置数、封锁项不可用；实时库没接时也不能操作。
+ * 自检先退出登录，再看菜单。 */
+bool checkManualPort(TaskBar *bar, QString *error)
+{
+    bar->logout();
+    if (!bar->openRealtime()) {
+        return failWith(error, QObject::tr("无法打开实时数据"));
+    }
+    arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
+    if (rt == nullptr || rt->page() == nullptr) {
+        return failWith(error, QObject::tr("实时页不存在"));
+    }
+    QMenu *menu = rt->page()->makeRowMenu(0, 0);
+    QString reason;
+    bool setEnabled = true;
+    const QList<QAction *> actions = menu->actions();
+    for (int i = 0; i < actions.size(); ++i) {
+        if (actions.at(i)->objectName() == QLatin1String("manual.reason")) {
+            reason = actions.at(i)->text();
+        }
+        if (actions.at(i)->objectName() == QLatin1String("manual.1")) {
+            setEnabled = actions.at(i)->isEnabled();
+        }
+    }
+    delete menu;
+    if (reason != QObject::tr("请先登录") || setEnabled) {
+        return failWith(error, QObject::tr("未登录时人工操作菜单没有说明原因：") + reason);
+    }
+    return true;
+}
+
 /* 进程守护由任务栏负责：任务栏上不显示守护状态；按 launcher.ini
  * 拉起后台进程，配置里的任务栏自己跳过，
  * 对它的依赖视为已满足；后台进程故障进信息区；同名状态套接字上已有守护时不重复拉起；停止后套接字关闭。
@@ -981,15 +1012,16 @@ int runClientCheck()
     QApplication::processEvents();
 
     QString error;
-    const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error) &&
-                        checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error) &&
-                        checkMaintGate(&bar, &error) && checkStartMenu(&bar, &error) &&
-                        checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error) &&
-                        checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error) &&
-                        checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error) &&
-                        checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error) &&
-                        checkManual(&bar, &error) && checkUserDirectory(&error) &&
-                        checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
+    const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error)
+                        && checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error)
+                        && checkMaintGate(&bar, &error) && checkStartMenu(&bar, &error)
+                        && checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error)
+                        && checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error)
+                        && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
+                        && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
+                        && checkManual(&bar, &error)
+                        && checkUserDirectory(&error) && checkAlarmCategory(&error)
+                        && checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");

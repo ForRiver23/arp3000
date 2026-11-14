@@ -116,10 +116,44 @@ bool yesNoColumn(const char *name)
 } // namespace
 
 RealtimeTableModel::RealtimeTableModel(MemoryStore *store, TableKind kind, QObject *parent)
-    : QAbstractTableModel(parent),
-      store_(store),
-      kind_(kind)
+    : QAbstractTableModel(parent), store_(store), kind_(kind), m_manual(0)
 {
+}
+
+void RealtimeTableModel::setManualStates(const QHash<qint64, int> *states)
+{
+    m_manual = states;
+    refreshManual();
+}
+
+void RealtimeTableModel::refreshManual()
+{
+    if (rowCount() > 0 && columnCount() > 0) {
+        emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
+    }
+}
+
+// 品质位：断面里的 STATUS，加上人工状态带来的置数（Substituted）或封锁（Blocked）位。
+qint64 RealtimeTableModel::qualityOf(int row) const
+{
+    qint64 bits = store_->cellByName(kind_, row, "STATUS").toLongLong();
+    const char *idName = 0;
+    if (kind_ == TableKind::Analog) {
+        idName = "YCSIGNALID";
+    } else if (kind_ == TableKind::Digital) {
+        idName = "YXSIGNALID";
+    } else if (kind_ == TableKind::Power) {
+        idName = "YMSIGNALID";
+    }
+    if (m_manual != 0 && idName != 0) {
+        const int state = m_manual->value(store_->cellByName(kind_, row, idName).toLongLong(), 0);
+        if (state == 1) {
+            bits |= kQualitySubstituted;
+        } else if (state == 2) {
+            bits |= kQualityBlocked;
+        }
+    }
+    return bits & kQualityMask;
 }
 
 int RealtimeTableModel::rowCount(const QModelIndex &parent) const
@@ -325,7 +359,7 @@ bool RealtimeTableModel::monitorInteger(int row, const char *name, qint64 number
         return true;
     }
     if (qstrcmp(name, "STATUS") == 0) {
-        *text = qualityLabel(number & kQualityMask);
+        *text = qualityLabel(qualityOf(row));
         return true;
     }
     if (qstrcmp(name, "BREAKLIMIT") == 0) {
@@ -354,7 +388,7 @@ QVariant RealtimeTableModel::monitorColor(int row, int column, int role) const
 {
     const char *name = tableSpec(kind_).columns[column].name;
     const QPalette palette = QGuiApplication::palette();
-    const qint64 bits = store_->cellByName(kind_, row, "STATUS").toLongLong() & kQualityMask;
+    const qint64 bits = qualityOf(row);
 
     if (qstrcmp(name, "STATUS") == 0) {
         if (bits == 0) {
@@ -509,7 +543,7 @@ QString RealtimeTableModel::qualityLabel(qint64 bits) const
         return tr("人工置数");
     }
     if ((bits & kQualityBlocked) != 0) {
-        return tr("闭锁");
+        return tr("封锁");
     }
     if ((bits & kQualityOverflow) != 0) {
         return tr("溢出");

@@ -20,6 +20,7 @@ class Iec103FrontDriver;
 // 收到的数据帧按 FUN/INF 找点：遥信（类型 1、2）写 RoleDigital 的点，DPI 不是 1、2 时品质置 IV；
 // 自发（COT 1）和操作引起（COT 11、12）的带时标遥信同时进 SOE 队列，时标取 CP32（日期取本机当天）；
 // 被测值（类型 3、9）一帧多个，第 i 个写点号 iec103PointKey(FUN, INF + i)，ER 置 IV、OV 置 OV。
+// 总召唤周期取端口的 GIPERIOD（与 IEC 104 同一套键，库里端口保留信息或本机 front.ini），缺省 15 分钟，0 不再周期召唤。
 // 103 本端口不做遥控下行，遥控命令按不支持处理。
 class Iec103PortChannel : public PortChannel {
     Q_OBJECT
@@ -48,6 +49,8 @@ private:
     bool m_giSent;
     // 上一个应答的 ACD：子站有一级数据等着召唤。
     bool m_class1Pending;
+    // 下一次周期总召唤的时刻（毫秒），0 表示不周期召唤。
+    qint64 m_nextGiMs;
 };
 
 }  // namespace front

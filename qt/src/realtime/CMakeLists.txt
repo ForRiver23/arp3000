@@ -27,6 +27,7 @@ add_library(arp_realtime STATIC
     realtime_self_check.h
     realtime_self_check.cpp
     src/live_data_source.cpp
+    src/memory_manual_port.cpp
 )
 
 target_include_directories(arp_realtime PUBLIC
