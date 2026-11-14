@@ -1,0 +1,259 @@
+#include "arp/canvas/element_info.h"
+
+#include "arp/canvas/analog_text.h"
+#include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
+
+namespace arp {
+namespace canvas {
+
+namespace {
+
+const CanvasElement *findElement(const CanvasSceneData &scene, const QString &id) {
+    for (int i = 0; i < scene.elements().size(); ++i) {
+        if (scene.elements().at(i).id == id) {
+            return &scene.elements().at(i);
+        }
+    }
+    return nullptr;
+}
+
+/* 信号描述：运行目录里库的描述优先，其次是画面里绑点时记下的名称，都没有才给表和信号号。 */
+QString signalName(const RuntimeCatalog &catalog, PointTableKind kind, qint64 id,
+                   const QString &fallback) {
+    QString name;
+    switch (kind) {
+        case PointTableKind::RtDigital:
+            name = catalog.digitalNames.value(id);
+            break;
+        case PointTableKind::RtAnalog:
+            name = catalog.analogNames.value(id);
+            break;
+        case PointTableKind::RtControl:
+            name = catalog.controlNames.value(id);
+            break;
+        case PointTableKind::RtPower:
+            name = catalog.powerNames.value(id);
+            break;
+        case PointTableKind::ArpSet:
+            name = catalog.setNames.value(id);
+            break;
+        default:
+            break;
+    }
+    if (name.isEmpty()) {
+        name = fallback;
+    }
+    return name.isEmpty() ? canvasTr("%1 %2").arg(pointTableTitle(kind)).arg(id) : name;
+}
+
+/* 画面里给这个点记下的名称（主关联或隐藏关联），用作后备。 */
+QString boundName(const CanvasSceneData &scene, const CanvasElement &element, qint64 id) {
+    const PointBinding *binding = scene.bindingForElement(element.id);
+    if (binding != nullptr && binding->signalId == id) {
+        return binding->signalName;
+    }
+    if (element.hideLink.signalId == id) {
+        return element.hideLink.signalName;
+    }
+    return QString();
+}
+
+/* 一行遥信：值是 0、1 这样的整数，品质按断面的品质和时标判。 */
+ElementSignalInfo digitalLine(const QString &role, qint64 id, const QString &name,
+                              const SldRefresher *refresher, qint64 nowMs) {
+    ElementSignalInfo line;
+    line.role = role;
+    line.name = name;
+    if (refresher == nullptr) {
+        return line;
+    }
+    arp::realtime::LivePoint point;
+    const bool present = refresher->lastDigital(id, &point);
+    line.credibility = credibilityOf(refresher->connected(), present, point.status, point.timeTag,
+                                     nowMs, refresher->periodMs());
+    line.hasReading = present;
+    if (present) {
+        line.value = QString::number(qRound64(point.value));
+        line.time = QDateTime::fromMSecsSinceEpoch(point.timeTag);
+    }
+    return line;
+}
+
+ElementSignalInfo analogLine(const QString &role, qint64 id, const QString &name,
+                             const QString &unit, int decimals, const SldRefresher *refresher,
+                             qint64 nowMs) {
+    ElementSignalInfo line;
+    line.role = role;
+    line.name = name;
+    if (refresher == nullptr) {
+        return line;
+    }
+    arp::realtime::LivePoint point;
+    const bool present = refresher->lastAnalog(id, &point);
+    line.credibility = credibilityOf(refresher->connected(), present, point.status, point.timeTag,
+                                     nowMs, refresher->periodMs());
+    line.hasReading = present;
+    if (present) {
+        line.value = QString::number(point.value, 'f', decimals);
+        if (!unit.isEmpty()) {
+            line.value += QStringLiteral(" ") + unit;
+        }
+        line.time = QDateTime::fromMSecsSinceEpoch(point.timeTag);
+    }
+    return line;
+}
+
+/* 设备所在的厂站、间隔：关联了设备时取设备的间隔，否则取第一个关联点的厂站、间隔。 */
+void placeOf(const RuntimeCatalog &catalog, const CanvasElement &element,
+             const ElementBinding &binding, ElementInfo *info) {
+    qint64 bayId = 0;
+    qint64 siteId = 0;
+    if (element.equipId > 0 && catalog.equips.contains(element.equipId)) {
+        const EquipPlace equip = catalog.equips.value(element.equipId);
+        if (!equip.name.isEmpty()) {
+            info->name = equip.name;
+        }
+        bayId = equip.bayId;
+    }
+    SignalPlace place;
+    if (binding.closedPointId > 0 && catalog.digitalPlaces.contains(binding.closedPointId)) {
+        place = catalog.digitalPlaces.value(binding.closedPointId);
+    } else if (binding.analogPointId > 0 && catalog.analogPlaces.contains(binding.analogPointId)) {
+        place = catalog.analogPlaces.value(binding.analogPointId);
+    }
+    if (bayId == 0) {
+        bayId = place.bayId;
+    }
+    siteId = catalog.siteByBay.value(bayId, place.siteId);
+    info->bay = catalog.bayNames.value(bayId);
+    info->site = catalog.siteNames.value(siteId);
+}
+
+QString positionText(SwitchPosition position) {
+    switch (position) {
+        case SwitchPosition::Closed:
+            return canvasTr("合");
+        case SwitchPosition::Open:
+            return canvasTr("分");
+        case SwitchPosition::Indeterminate:
+            return canvasTr("不定");
+        case SwitchPosition::Unknown:
+            break;
+    }
+    return QString();
+}
+
+}  // namespace
+
+QString credibilityText(Credibility credibility) {
+    switch (credibility) {
+        case Credibility::Normal:
+            return canvasTr("正常");
+        case Credibility::Invalid:
+            return canvasTr("无效");
+        case Credibility::Stale:
+            return canvasTr("过期");
+        case Credibility::Disconnected:
+            return canvasTr("中断");
+    }
+    return QString();
+}
+
+ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
+                            const SldRefresher *refresher, const QString &elementId, qint64 nowMs) {
+    ElementInfo info;
+    info.elementId = elementId;
+    const CanvasElement *element = findElement(scene, elementId);
+    if (element == nullptr) {
+        return info;
+    }
+    info.name = element->label;
+    ElementBinding binding;
+    if (refresher == nullptr || !refresher->bindingOf(elementId, &binding)) {
+        const QList<ElementBinding> all = compileBindings(scene, catalog);
+        for (int i = 0; i < all.size(); ++i) {
+            if (all.at(i).elementId == elementId) {
+                binding = all.at(i);
+            }
+        }
+    }
+    placeOf(catalog, *element, binding, &info);
+
+    if (binding.kind == RuntimeKind::Switch || binding.kind == RuntimeKind::Indicator) {
+        const qint64 closed = binding.closedPointId;
+        const QString closedName = signalName(catalog, PointTableKind::RtDigital, closed,
+                                              boundName(scene, *element, closed));
+        QString role = canvasTr("数据关联");
+        if (binding.kind == RuntimeKind::Switch) {
+            role = binding.doublePoint ? canvasTr("合位") : canvasTr("位置");
+        }
+        info.lines << digitalLine(role, closed, closedName, refresher, nowMs);
+        info.digitalIds << closed;
+        if (binding.doublePoint && binding.openPointId > 0) {
+            const qint64 open = binding.openPointId;
+            info.lines << digitalLine(canvasTr("分位"), open,
+                                      signalName(catalog, PointTableKind::RtDigital, open,
+                                                 boundName(scene, *element, open)),
+                                      refresher, nowMs);
+            info.digitalIds << open;
+        }
+        const qint64 control = catalog.linkedControlByYx.value(closed, 0);
+        if (control > 0) {
+            ElementSignalInfo line;
+            line.role = canvasTr("遥控");
+            line.name = signalName(catalog, PointTableKind::RtControl, control, QString());
+            info.lines << line;
+        }
+        if (binding.kind == RuntimeKind::Switch && refresher != nullptr) {
+            info.position = positionText(refresher->stateOf(elementId).position);
+        }
+    } else if (binding.kind == RuntimeKind::Telemetry) {
+        const qint64 id = binding.analogPointId;
+        const int decimals = binding.textFormat.format.isEmpty()
+                                 ? 2
+                                 : analogFormatDecimals(binding.textFormat.format);
+        info.lines << analogLine(
+            canvasTr("数据关联"), id,
+            signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),
+            catalog.analogUnits.value(id), decimals, refresher, nowMs);
+    } else {
+        /* 遥控、遥调、遥脉这类图元：只有描述，刷新器不读它们的值。 */
+        const PointBinding *point = scene.bindingForElement(elementId);
+        if (point != nullptr && point->signalId > 0) {
+            ElementSignalInfo line;
+            line.role = point->tableKind == PointTableKind::RtControl
+                            ? canvasTr("遥控")
+                            : (point->tableKind == PointTableKind::ArpSet ? canvasTr("遥设")
+                                                                          : canvasTr("数据关联"));
+            line.name = signalName(catalog, point->tableKind, point->signalId, point->signalName);
+            info.lines << line;
+        }
+    }
+    if (binding.hidePointId > 0) {
+        const qint64 hide = binding.hidePointId;
+        info.lines << digitalLine(
+            canvasTr("隐藏关联"), hide,
+            signalName(catalog, PointTableKind::RtDigital, hide, element->hideLink.signalName),
+            refresher, nowMs);
+        info.digitalIds << hide;
+    }
+
+    /* 挂牌：画面上与图元重合的挂牌标志，或运行中的挂牌遥信。 */
+    for (int i = 0; i < catalog.tagMarks.size(); ++i) {
+        const TagMark &mark = catalog.tagMarks.at(i);
+        if (qAbs(mark.x - element->x) <= 0.5 && qAbs(mark.y - element->y) <= 0.5) {
+            info.tagged = true;
+            info.tagText = mark.text;
+        }
+    }
+    if (refresher != nullptr && refresher->stateOf(elementId).tagged) {
+        info.tagged = true;
+    }
+    return info;
+}
+
+}  // namespace canvas
+}  // namespace arp

@@ -1,5 +1,6 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/decision_policy_codec.h"
+#include "arp/canvas/element_info.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
@@ -554,8 +555,8 @@ void checkScenePerformance() {
     expect(flashed <= 50, QStringLiteral("3000 图元闪烁翻转耗时 %1 ms，超过 50 ms").arg(flashed));
 }
 
-/* 鼠标停在图元上显示信号描述：库里的描述优先，其次是绑点时记下的名称，都没有才给表和信号号。
- * 图元移出场景后，按图元号找不到它（索引不留悬空指针）。 */
+/* 编辑画面上鼠标停在图元上显示图元名和信号描述：库里的描述优先，其次是绑点时记下的名称，都没有才给
+ * 表和信号号。运行画面不给提示（由悬停信息卡显示）。图元移出场景后，按图元号找不到它。 */
 void checkToolTips() {
     CanvasDocument document;
     CanvasSceneData &data = document.sceneData();
@@ -582,13 +583,17 @@ void checkToolTips() {
     yc.signalId = 7;
     data.setBinding(yc);
 
+    WiringScene runtime;
+    runtime.setRuntimeLook(true);
+    runtime.setDocument(&document);
+    expect(toolTipOf(runtime, QStringLiteral("cb")).isEmpty(),
+           QStringLiteral("运行画面不给悬停提示（由信息卡显示）"));
     WiringScene scene;
-    scene.setRuntimeLook(true);
     scene.setDocument(&document);
-    expect(toolTipOf(scene, QStringLiteral("cb")) == QStringLiteral("画面里记下的名称"),
+    expect(toolTipOf(scene, QStringLiteral("cb")) == QStringLiteral("cb\n画面里记下的名称"),
            QStringLiteral("没有库里的描述时用绑点时的名称：") +
                toolTipOf(scene, QStringLiteral("cb")));
-    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("遥测 7"),
+    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("pt\n遥测 7"),
            QStringLiteral("都没有时给表和信号号：") + toolTipOf(scene, QStringLiteral("pt")));
     QHash<qint64, QString> digitalNames;
     digitalNames.insert(104, QStringLiteral("101 断路器合位"));
@@ -596,9 +601,9 @@ void checkToolTips() {
     analogNames.insert(7, QStringLiteral("35kV 母线 Ua"));
     scene.setPointNames(PointTableKind::RtDigital, digitalNames);
     scene.setPointNames(PointTableKind::RtAnalog, analogNames);
-    expect(toolTipOf(scene, QStringLiteral("cb")) == QStringLiteral("101 断路器合位"),
+    expect(toolTipOf(scene, QStringLiteral("cb")) == QStringLiteral("cb\n101 断路器合位"),
            QStringLiteral("遥信图元显示库里的信号描述：") + toolTipOf(scene, QStringLiteral("cb")));
-    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("35kV 母线 Ua"),
+    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("pt\n35kV 母线 Ua"),
            QStringLiteral("遥测图元显示库里的信号描述：") + toolTipOf(scene, QStringLiteral("pt")));
 
     NodeGraphicsItem *gone = nodeOf(scene, QStringLiteral("pt"));
@@ -610,7 +615,7 @@ void checkToolTips() {
     scene.applyDisplayState(state);
     scene.setFlashPhase(false);
     scene.rebuildFromDocument();
-    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("35kV 母线 Ua"),
+    expect(toolTipOf(scene, QStringLiteral("pt")) == QStringLiteral("pt\n35kV 母线 Ua"),
            "重建后图元回到场景且描述不丢");
 }
 
@@ -763,6 +768,128 @@ void checkNameLabels() {
     expect(clicked == QStringList(QStringLiteral("auto")), QStringLiteral("点名称等于点图元"));
 }
 
+/* 悬停信息卡的内容（sld-runtime 第 6 节）：设备名取设备表，厂站、间隔；双点开关的合位、分位、关联的
+ * 遥控、隐藏关联各一行，带当前值、品质、时标；遥测带单位；遥控图元只有描述；没有关联的不弹；
+ * 品质变了下一次刷新后卡上跟着变。 */
+void checkElementInfo() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const QString layer = data.layers().first().id;
+    const struct {
+        const char *id;
+        qint64 graId;
+    } rows[] = {{"cb", arp::symbols::SymbolKindBreaker},
+                {"pt", arp::symbols::SymbolKindBreaker},
+                {"plain", arp::symbols::SymbolKindBreaker},
+                {"yk", arp::symbols::SymbolKindBreaker}};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        CanvasElement element;
+        element.id = QString::fromLatin1(rows[i].id);
+        element.layerId = layer;
+        element.label = element.id;
+        element.graId = rows[i].graId;
+        element.x = i * 100.0;
+        data.elements().append(element);
+    }
+    data.elements()[0].equipId = 9;
+    data.elements()[0].hideLink.tableKind = PointTableKind::RtDigital;
+    data.elements()[0].hideLink.signalId = 106;
+    data.elements()[0].hideLink.signalName = QStringLiteral("画面里的隐藏关联");
+    data.elements()[1].graId = 0;
+    const struct {
+        const char *id;
+        PointTableKind kind;
+        qint64 signal;
+    } binds[] = {{"cb", PointTableKind::RtDigital, 104},
+                 {"pt", PointTableKind::RtAnalog, 7},
+                 {"yk", PointTableKind::RtControl, 300}};
+    for (size_t i = 0; i < sizeof(binds) / sizeof(binds[0]); ++i) {
+        PointBinding binding;
+        binding.elementId = QString::fromLatin1(binds[i].id);
+        binding.tableKind = binds[i].kind;
+        binding.signalId = binds[i].signal;
+        data.setBinding(binding);
+    }
+    RuntimeCatalog catalog;
+    DigitalPointInfo doublePoint;
+    doublePoint.pointType = kDoublePointType;
+    doublePoint.closedPointId = 104;
+    doublePoint.openPointId = 105;
+    catalog.digital.insert(104, doublePoint);
+    catalog.digitalNames.insert(104, QStringLiteral("844 合位"));
+    catalog.digitalNames.insert(105, QStringLiteral("844 分位"));
+    catalog.linkedControlByYx.insert(104, 300);
+    catalog.controlNames.insert(300, QStringLiteral("844 遥控"));
+    catalog.analogNames.insert(7, QStringLiteral("35kV 母线 Uab"));
+    catalog.analogUnits.insert(7, QStringLiteral("kV"));
+    EquipPlace equip;
+    equip.name = QStringLiteral("844 断路器");
+    equip.bayId = 2;
+    catalog.equips.insert(9, equip);
+    catalog.bayNames.insert(2, QStringLiteral("844 间隔"));
+    catalog.siteByBay.insert(2, 1);
+    catalog.siteNames.insert(1, QStringLiteral("合成变电站"));
+
+    StubSource source;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    source.setDigital(104, 1.0, 0, now);
+    source.setDigital(105, 0.0, 0, now);
+    source.setDigital(106, 0.0, 0, now);
+    source.setAnalog(7, 36.512, 0, now);
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compileBindings(data, catalog));
+    refresher.refreshAt(now);
+
+    const ElementInfo cb = describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    QStringList roles;
+    for (int i = 0; i < cb.lines.size(); ++i) {
+        roles << cb.lines.at(i).role + QLatin1Char(':') + cb.lines.at(i).name;
+    }
+    expect(cb.name == QStringLiteral("844 断路器") && cb.site == QStringLiteral("合成变电站") &&
+               cb.bay == QStringLiteral("844 间隔"),
+           QStringLiteral("信息卡：设备名、厂站、间隔"));
+    expect(roles == QStringList() << QStringLiteral("合位:844 合位")
+                                  << QStringLiteral("分位:844 分位")
+                                  << QStringLiteral("遥控:844 遥控")
+                                  << QStringLiteral("隐藏关联:画面里的隐藏关联"),
+           QStringLiteral("信息卡：合位、分位、遥控、隐藏关联各一行：") +
+               roles.join(QLatin1Char(',')));
+    expect(cb.lines.size() == 4 && cb.lines.at(0).hasReading &&
+               cb.lines.at(0).value == QStringLiteral("1") &&
+               cb.lines.at(0).credibility == Credibility::Normal && cb.lines.at(0).time.isValid() &&
+               !cb.lines.at(2).hasReading && cb.position == QStringLiteral("合"),
+           QStringLiteral("信息卡：合位的值、品质、时标，遥控没有读数，开关位置为合"));
+    expect(cb.digitalIds == QList<qint64>() << 104 << 105 << 106,
+           QStringLiteral("信息卡：按合位、分位、隐藏关联的遥信找告警"));
+
+    const ElementInfo pt = describeElement(data, catalog, &refresher, QStringLiteral("pt"), now);
+    expect(pt.lines.size() == 1 && pt.lines.first().value == QStringLiteral("36.51 kV") &&
+               pt.lines.first().name == QStringLiteral("35kV 母线 Uab"),
+           QStringLiteral("信息卡：遥测带单位"));
+    const ElementInfo yk = describeElement(data, catalog, &refresher, QStringLiteral("yk"), now);
+    expect(yk.lines.size() == 1 && yk.lines.first().role == QStringLiteral("遥控") &&
+               yk.lines.first().name == QStringLiteral("844 遥控") && !yk.lines.first().hasReading,
+           QStringLiteral("信息卡：遥控图元只有描述"));
+    expect(describeElement(data, catalog, &refresher, QStringLiteral("plain"), now).lines.isEmpty(),
+           QStringLiteral("信息卡：没有关联的图元不弹"));
+
+    source.setDigital(104, 1.0, 1, now);
+    refresher.refreshAt(now);
+    const ElementInfo invalid =
+        describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    expect(!invalid.lines.isEmpty() && invalid.lines.first().credibility == Credibility::Invalid &&
+               credibilityText(invalid.lines.first().credibility) == QStringLiteral("无效"),
+           QStringLiteral("信息卡：品质变了刷新后跟着变"));
+    source.setConnected(false);
+    refresher.refreshAt(now);
+    const ElementInfo cut = describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    expect(!cut.lines.isEmpty() &&
+               credibilityText(cut.lines.first().credibility) == QStringLiteral("中断"),
+           QStringLiteral("信息卡：断链时品质为中断"));
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -779,6 +906,7 @@ int main(int argc, char **argv)
     checkScenePerformance();
     checkToolTips();
     checkNameLabels();
+    checkElementInfo();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

@@ -35,6 +35,7 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/point_bind_panel.h
     include/arp/canvas/wiring_scene.h
     include/arp/canvas/name_label_item.h
+    include/arp/canvas/element_info.h
     include/arp/canvas/wiring_canvas_view.h
     include/arp/canvas/wiring_canvas_widget.h
     include/arp/canvas/canvas_window.h
@@ -75,6 +76,7 @@ set(ARP_CANVAS_SOURCES
     src/point_bind_panel.cpp
     src/wiring_scene.cpp
     src/name_label_item.cpp
+    src/element_info.cpp
     src/wiring_route.cpp
     src/wiring_canvas_view.cpp
     src/wiring_canvas_widget.cpp

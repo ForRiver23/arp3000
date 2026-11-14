@@ -664,15 +664,25 @@ QString WiringScene::pointName(PointTableKind kind, qint64 signalId,
     return tr("%1 %2").arg(pointTableTitle(kind)).arg(signalId);
 }
 
+/* 编辑画面的悬停提示只写图元名和关联信号的描述，不显示实时值；运行画面由悬停信息卡显示
+ * （sld-runtime 第 6 节），这里不给提示，免得两个一起弹。 */
 QString WiringScene::toolTipFor(const CanvasElement &element) const {
+    if (runtimeLook_) {
+        return QString();
+    }
+    QString signal;
     const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
     if (binding != 0 && binding->signalId > 0) {
-        return pointName(binding->tableKind, binding->signalId, binding->signalName);
+        signal = pointName(binding->tableKind, binding->signalId, binding->signalName);
+    } else if (element.chart.kind != ChartElementKind::None && element.chart.analogSignalId > 0) {
+        signal = pointName(PointTableKind::RtAnalog, element.chart.analogSignalId, QString());
     }
-    if (element.chart.kind != ChartElementKind::None && element.chart.analogSignalId > 0) {
-        return pointName(PointTableKind::RtAnalog, element.chart.analogSignalId, QString());
+    if (signal.isEmpty()) {
+        return QString();
     }
-    return QString();
+    return element.label.isEmpty() || element.label == signal
+               ? signal
+               : tr("%1\n%2").arg(element.label, signal);
 }
 
 void WiringScene::refreshToolTips() {
@@ -893,6 +903,7 @@ void WiringScene::setRuntimeLook(bool runtime)
     for (NodeIndex::const_iterator it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
         it.value()->setRuntime(runtime);
     }
+    refreshToolTips();
     refreshWires();
 }
 
