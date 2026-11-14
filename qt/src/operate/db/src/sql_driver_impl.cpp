@@ -1,5 +1,6 @@
 #include "sql_driver_impl.h"
 
+#include <QAtomicInt>
 #include <QByteArray>
 #include <QSqlDatabase>
 #include <QSqlDriver>
@@ -27,13 +28,17 @@ struct ApiState {
     QString qtDriver;
     QString odbcDriver;
     QString connectOptions;
-    unsigned nextId;
 
-    ApiState()
-        : nextId(0) {
+    ApiState() {
         std::memset(&api, 0, sizeof(api));
     }
 };
+
+/*
+ * Qt 的连接名在整个进程里共用。同一进程可以有多个 Database（每个一份 ApiState），
+ * 所以序号按进程计，名字里再带上 ApiState 的地址，两个 Database 同时打开也不会撞名。
+ */
+QAtomicInt g_connectionSerial;
 
 struct ConnectionState {
     QString name;
@@ -185,10 +190,11 @@ int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **o
         return ARP_DB_ERR_OPEN;
     }
 
-    state->nextId += 1;
-    const QString connectionName = QString::fromLatin1("arpdb-%1-%2")
-                                       .arg(state->driverTag)
-                                       .arg(state->nextId);
+    const QString connectionName =
+        QString::fromLatin1("arpdb-%1-%2-%3")
+            .arg(state->driverTag)
+            .arg(QString::number(reinterpret_cast<quintptr>(state), 16))
+            .arg(g_connectionSerial.fetchAndAddOrdered(1) + 1);
 
     QSqlDatabase db = QSqlDatabase::addDatabase(state->qtDriver, connectionName);
     if (!db.isValid()) {

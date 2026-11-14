@@ -93,7 +93,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_link_quality_check` | 自检 | `front_link_quality` | 通讯中断时点的品质：Modbus RTU 对端静默到重试耗尽、IEC 104 子站断开后，端口下的点置无效（IV）、值保持；对端恢复后回到有效。 |
 | `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，全程没有重复帧。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
-| `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤，遥控选择写入命令队列与超时否定。 |
+| `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤，遥控选择写入命令队列与超时否定；最后起 arp_scada，经人工操作队列真实置数一个遥测和一个遥信、封锁一个遥信，核对调度一收到 SB 或 BL、调度二（SBFLAG=0）不带 SB，值对且不置 IV。 |
 | `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |
 
 `arp_front_io` 这个库名是因为 `arp_front` 留给前置进程。
@@ -165,6 +165,14 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `COMMONADDRESS` | 库里的 SLAVESTATIONID | 覆盖公共地址 |
 | `PARANETPORT`、`PARANETADDR` | 库里挂接端口的取值 | 覆盖监听端口（正向隔离时是隔离装置的映射端口和地址） |
 | `ISOLATION`、`GIPERIOD`、`CP56TIMEBASE` 等 | 见下文 | 与采集端口同义 |
+
+## 规约参数的来源与优先级
+
+端口从库装载（`--db`）时，IEC 104 等规约参数（`ISOLATION`、`GIPERIOD`、`CIPERIOD`、`CSPERIOD`、`QCC`、`CP56TIMEBASE`、
+`ONEWAYTIMEOUT`）先取库里端口的保留信息列 `CFGCOMMPORT.RESINFO`（「键=值」用分号隔开，组态工具「通讯组态 → 端口 → 规约参数」
+编辑，随库主备同步），再用本机 `front.ini` 的 `[CFGCOMMPORT.<PORTID>]` 同名键覆盖：**本机 ini 优先**，ini 里没写的键不覆盖库里的值。
+RESINFO 里不认识的内容原样保留。装置挂哪个端口按 `arp_config` 的 `comm_mount.h`：先认 PORTLOGICID，对不上再按
+(NODEALIAID, SECTID, MAINPORTINSECTID)，与组态工具一致。
 
 ## IEC 104 正向隔离、周期召唤与对时、CP56 时基（设计已经用户确认）
 

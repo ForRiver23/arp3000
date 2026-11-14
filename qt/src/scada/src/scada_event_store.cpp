@@ -151,13 +151,14 @@ void ScadaEventStore::addOperation(const HtOperationLog &row)
                          << DbParam::integerParam(row.FLAGACK));
 }
 
-void ScadaEventStore::addAck(qint64 localId, const QString &person)
+void ScadaEventStore::addAck(qint64 yxSignalId, const QString &person)
 {
     Statement statement;
     statement.sql = QStringLiteral(
-        "UPDATE HTCOSLOG SET FLAGACK = ?, ACKPERSON = ? WHERE LOCALID = ? AND REMOTEID = 0");
+        "UPDATE HTCOSLOG SET FLAGACK = ?, ACKPERSON = ? WHERE YXID = ? AND REMOTEID = 0 "
+        "AND (FLAGACK = 0 OR FLAGACK IS NULL)");
     statement.params = QList<DbParam>() << DbParam::integerParam(1) << DbParam::text(person)
-                                        << DbParam::integerParam(localId);
+                                        << DbParam::integerParam(yxSignalId);
     m_statements << statement;
 }
 

@@ -2,10 +2,12 @@
 
 #include "comm_port_link.h"
 
+#include "arp/config/comm_mount.h"
 #include "arp/config/config_loader.h"
 #include "arp/config/config_lookup.h"
 #include "arp/db/database.h"
 #include "arp/front/dispatch_forward_config.h"
+#include "arp/front/ini_port_config_source.h"
 
 #include <cstdint>
 
@@ -46,10 +48,41 @@ namespace {
 // 装置没有对应的 RTUNITINFO 行时，端口仍装载，只是没有点和双网。
 const protocol::DualNetBinding kNoBinding;
 
-const config::ConfigRow<RTUNITINFO> *unitOfPort(const config::ConfigSnapshot &snapshot, qint64 portLogicId)
+// 每个装置挂在哪个端口（snapshot.ports 的下标，-1 为没挂），规则在 arp_config 的 comm_mount.h，与组态工具共用。
+QVector<int> unitPortsOf(const config::ConfigSnapshot &snapshot)
 {
+    QVector<config::PortMount> ports;
+    for (int i = 0; i < snapshot.ports.size(); ++i) {
+        const acquire::CFGCOMMPORT &row = snapshot.ports.at(i).row;
+        config::PortMount port;
+        port.PORTLOGICID = row.PORTLOGICID;
+        port.NODEALIAID = row.NODEALIAID;
+        port.SECTID = row.SECTID;
+        port.PORTINSECTID = row.PORTINSECTID;
+        ports.append(port);
+    }
+    QVector<int> result;
     for (int i = 0; i < snapshot.units.size(); ++i) {
-        if (snapshot.units.at(i).row.PORTLOGICID == portLogicId) {
+        const config::ConfigRow<RTUNITINFO> &item = snapshot.units.at(i);
+        config::UnitMount unit;
+        unit.hasPortLogicId = !item.isNull(QStringLiteral("PORTLOGICID"));
+        unit.PORTLOGICID = item.row.PORTLOGICID;
+        unit.hasSectId = !item.isNull(QStringLiteral("SECTID"));
+        unit.NODEALIAID = item.row.NODEALIAID;
+        unit.SECTID = item.row.SECTID;
+        unit.hasMainPortInSectId = !item.isNull(QStringLiteral("MAINPORTINSECTID"));
+        unit.MAINPORTINSECTID = item.row.MAINPORTINSECTID;
+        result.append(config::portIndexOfUnit(unit, ports));
+    }
+    return result;
+}
+
+// 挂在第 portIndex 个端口上的第一个装置。
+const config::ConfigRow<RTUNITINFO> *unitOfPort(const config::ConfigSnapshot &snapshot,
+                                                const QVector<int> &unitPorts, int portIndex)
+{
+    for (int i = 0; i < unitPorts.size(); ++i) {
+        if (unitPorts.at(i) == portIndex) {
             return &snapshot.units.at(i);
         }
     }
@@ -70,14 +103,18 @@ protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
     return binding;
 }
 
-PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::CFGCOMMPORT &row)
+PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const QVector<int> &unitPorts,
+                        int portIndex)
 {
+    const acquire::CFGCOMMPORT &row = snapshot.ports.at(portIndex).row;
     PortConfig config;
     config.port = commPortLinkOf(row);
     config.kind = portKindOf(row.PORTPROTOCOLID);
     config.deviceName = row.PORTNAME;
     config.binding = kNoBinding;
-    const config::ConfigRow<RTUNITINFO> *unit = unitOfPort(snapshot, row.PORTLOGICID);
+    // 规约参数先取库里端口的保留信息列（RESINFO 的「键=值」），本机 front.ini 的同名键随后覆盖。
+    applyIec104Keys(config::resInfoValues(row.RESINFO), &config.iec104);
+    const config::ConfigRow<RTUNITINFO> *unit = unitOfPort(snapshot, unitPorts, portIndex);
     if (unit == nullptr) {
         return config;
     }
@@ -152,12 +189,13 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     // 调度通道挂接的端口是对上的子站，不按采集端口启动。
     QSet<qint64> dispatchPortIds;
     *forwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
+    const QVector<int> unitPorts = unitPortsOf(snapshot);
     QVector<PortConfig> result;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
         if (dispatchPortIds.contains(snapshot.ports.at(i).row.PORTID)) {
             continue;
         }
-        result.append(portConfigOf(snapshot, snapshot.ports.at(i).row));
+        result.append(portConfigOf(snapshot, unitPorts, i));
         result.last().controlTimeoutMs = timeoutMs;
     }
     *ports = result;

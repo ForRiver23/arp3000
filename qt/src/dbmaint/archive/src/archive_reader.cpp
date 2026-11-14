@@ -1,6 +1,7 @@
 #include "arp/dbmaint/archive_reader.h"
 
 #include "archive_format.h"
+#include "arp/dbmaint/table_titles.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -158,7 +159,7 @@ bool ArchiveReader::read(ArchiveTableVisitor *visitor, ArchiveProgress *progress
             const QString where = inTable ? table.name
                                           : (tableIndex < m_manifest.tables.size() ? m_manifest.tables.at(tableIndex).name
                                                                                    : QString());
-            return where.isEmpty() ? false : fail(errorMessage, damaged(QString::fromUtf8("表 %1 的数据").arg(where)));
+            return where.isEmpty() ? false : fail(errorMessage, damaged(QString::fromUtf8("%1的数据").arg(tableTitle(where))));
         }
         if (type == QByteArray(format::kBlockHead, 4)) {
             continue;
@@ -172,7 +173,7 @@ bool ArchiveReader::read(ArchiveTableVisitor *visitor, ArchiveProgress *progress
             if (tableIndex >= m_manifest.tables.size() ||
                 m_manifest.tables.at(tableIndex).name != begun.name ||
                 !(m_manifest.tables.at(tableIndex).columns == begun.columns)) {
-                return fail(errorMessage, damaged(QString::fromUtf8("表 %1 与清单不一致").arg(begun.name)));
+                return fail(errorMessage, damaged(QString::fromUtf8("%1与清单不一致").arg(tableTitle(begun.name))));
             }
             table = m_manifest.tables.at(tableIndex);
             inTable = true;
@@ -192,7 +193,7 @@ bool ArchiveReader::read(ArchiveTableVisitor *visitor, ArchiveProgress *progress
             DbRow row;
             while (offset < raw.size()) {
                 if (!format::takeRow(raw, &offset, table.columns.size(), &row)) {
-                    return fail(errorMessage, damaged(QString::fromUtf8("表 %1 的行数据无法解开").arg(table.name)));
+                    return fail(errorMessage, damaged(QString::fromUtf8("%1的行数据无法解开").arg(tableTitle(table.name))));
                 }
                 ++tableRows;
                 ++done;
@@ -204,7 +205,7 @@ bool ArchiveReader::read(ArchiveTableVisitor *visitor, ArchiveProgress *progress
                 if (progress->cancelled()) {
                     return fail(errorMessage, QString::fromUtf8("已取消"));
                 }
-                progress->report(done, total, table.name);
+                progress->report(done, total, tableTitle(table.name));
             }
             continue;
         }
@@ -214,7 +215,7 @@ bool ArchiveReader::read(ArchiveTableVisitor *visitor, ArchiveProgress *progress
             }
             const QString sha = QString::fromLatin1(tableHash.result().toHex());
             if (tableRows != table.rows || sha != table.sha256) {
-                return fail(errorMessage, damaged(QString::fromUtf8("表 %1 的数据校验不符").arg(table.name)));
+                return fail(errorMessage, damaged(QString::fromUtf8("%1的数据校验不符").arg(tableTitle(table.name))));
             }
             inTable = false;
             ++tableIndex;

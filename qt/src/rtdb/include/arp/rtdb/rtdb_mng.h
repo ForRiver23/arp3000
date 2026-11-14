@@ -68,6 +68,14 @@ enum ManualState {
     ManualStateBlocked = 2   // 封锁：断面冻结在封锁时的值，品质带 Blocked（0x10）
 };
 
+// 本机节点的运行角色，存在段头里：主备节点（arp_standby）按判定结果写，scada 每轮读。
+// 取值与 RTNODEINFO.MAINSLAVESTATUS 相同（arp/standby/column_values.h）。
+enum NodeRole {
+    NodeRoleUnknown = 0,  // 没有主备节点或还没判定：scada 单机照常工作
+    NodeRoleMaster = 1,   // 主：scada 照常工作
+    NodeRoleStandby = 2   // 备：scada 取空队列但不产生事件、不执行遥控，事件与断面由主机同步过来
+};
+
 // ManualCommand::action 的取值。
 enum ManualAction {
     ManualActionSet = 1,      // 置数（值在 value）；已置数的点再置数改为新值
@@ -256,6 +264,9 @@ public:
     int writePowers(const std::vector<PowerValue> &values);
     // 变位确认：人机写入，scada 消费。
     WriteStatus writeAck(const AckValue &value);
+    // 节点角色（NodeRole）。setNodeRole 由主备节点调用；nodeRole 未打开时返回 -1。
+    WriteStatus setNodeRole(int role);
+    int nodeRole() const;
     // 人工置数与封锁：人机写入命令，scada 消费并执行。
     WriteStatus writeManual(const ManualCommand &value);
     // scada 执行人工操作时用：一次加锁写断面（点不在断面里时建槽）并设人工状态（ManualState）。
@@ -306,6 +317,14 @@ public:
     // cursorAtEnd 返回当前末尾：之后入队的才读得到。游标默认构造时位于最老的位置（0）。
     // read*Since 最多读 maxCount 条，返回实际读到的条数；*lost 是本次因被覆盖而跳过的条数。
     QueueCursor cursorAtEnd(QueueKind kind) const;
+    // 确认队列与命令队列的只读游标：主备节点据此把本机人机的确认、遥控请求转给主机，
+    // 不影响 scada 出队。
+    int readAckSince(QueueCursor *cursor, std::vector<AckValue> *out, int maxCount,
+                     std::uint64_t *lost) const;
+    int readCommandSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
+                         std::uint64_t *lost) const;
+    int readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *out, int maxCount,
+                        std::uint64_t *lost) const;
     int readSoeSince(QueueCursor *cursor, std::vector<SoeValue> *out, int maxCount,
                      std::uint64_t *lost) const;
     int readYcSince(QueueCursor *cursor, std::vector<AnalogValue> *out, int maxCount,

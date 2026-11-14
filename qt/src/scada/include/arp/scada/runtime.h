@@ -43,6 +43,10 @@ public:
     bool hasAnalog(qint64 YCSIGNALID) const;
     RtAnalog analog(qint64 YCSIGNALID) const;
 
+    // 装入的全部遥测、遥信点号（无序）。scada 由备升主时按断面重置运行库的值用。
+    QVector<qint64> analogIds() const;
+    QVector<qint64> digitalIds() const;
+
     void setControl(const RtControl& row);
     bool hasControl(qint64 CTRLSIGNALID) const;
     RtControl control(qint64 CTRLSIGNALID) const;

@@ -420,6 +420,65 @@ bool checkQueryEach(arp::db::Database &db, QString *error) {
         && expectTrue(!db.queryEach(sql, params, nullptr, error), "接收方为空时失败", error);
 }
 
+/* Qt 的警告里出现连接名重复时记下来：两个 Database 同时打开不能撞名。 */
+bool g_duplicateConnection = false;
+QtMessageHandler g_previousHandler = nullptr;
+
+void watchDuplicateConnection(QtMsgType type, const QMessageLogContext &context, const QString &message) {
+    if (message.contains(QLatin1String("duplicate connection name"))) {
+        g_duplicateConnection = true;
+    }
+    if (g_previousHandler != nullptr) {
+        g_previousHandler(type, context, message);
+    }
+}
+
+qint64 siteCountOf(arp::db::Database &db, QString *error) {
+    QList<DbRow> rows;
+    if (!db.queryRows(QStringLiteral("SELECT COUNT(*) FROM CFGSITE"), QList<DbParam>(), &rows, error) || rows.size() != 1) {
+        return -1;
+    }
+    return rows.first().first().text().toLongLong();
+}
+
+/*
+ * 同一进程里三个 Database 同时打开（两个连同一个库文件，一个连另一个文件）：交替查询都对，
+ * 先后关闭不影响其余的连接，Qt 不报连接名重复。
+ */
+bool checkConcurrentDatabases(const QString &driverPath, const QString &dbPath, const QString &dir, QString *error) {
+    g_duplicateConnection = false;
+    g_previousHandler = qInstallMessageHandler(watchDuplicateConnection);
+    arp::db::Database first;
+    arp::db::Database second;
+    arp::db::Database other;
+    const QString otherPath = QDir(dir).filePath(QStringLiteral("other.sqlite"));
+    bool ok = openDatabase(first, driverPath, dbPath, QDir(dir).filePath(QStringLiteral("first.ini")), error) &&
+              openDatabase(second, driverPath, dbPath, QDir(dir).filePath(QStringLiteral("second.ini")), error) &&
+              openDatabase(other, driverPath, otherPath, QDir(dir).filePath(QStringLiteral("other.ini")), error) &&
+              other.exec(QStringLiteral("CREATE TABLE CFGSITE (SITEID INTEGER)"), error) &&
+              other.exec(QStringLiteral("INSERT INTO CFGSITE VALUES (7)"), error) &&
+              other.exec(QStringLiteral("INSERT INTO CFGSITE VALUES (8)"), error);
+    if (ok) {
+        ok = expectTrue(siteCountOf(first, error) == 1 && siteCountOf(other, error) == 2 &&
+                            siteCountOf(second, error) == 1 && siteCountOf(first, error) == 1,
+                        "三个连接交替查询结果各自正确", error);
+    }
+    if (ok) {
+        first.close();
+        ok = expectTrue(siteCountOf(second, error) == 1 && siteCountOf(other, error) == 2,
+                        "关掉第一个后其余连接照常", error);
+    }
+    if (ok) {
+        second.close();
+        ok = expectTrue(siteCountOf(other, error) == 2 && !first.isOpen() && !second.isOpen(),
+                        "再关第二个后另一个文件的连接照常", error);
+    }
+    other.close();
+    qInstallMessageHandler(g_previousHandler);
+    g_previousHandler = nullptr;
+    return ok && expectTrue(!g_duplicateConnection, "没有出现连接名重复", error);
+}
+
 /* 写了 password_env 而变量未设置：打开必须失败，错误信息里要有变量名。 */
 bool checkMissingPasswordVariable(const QString &driverPath,
                                   const QString &dbPath,
@@ -464,6 +523,7 @@ int runSqliteCheck(const QString &driverPath, const QString &schemaPath, const Q
         || !checkErrorPath(db, &error)
         || !checkBinaryAndParams(db, &error)
         || !checkQueryEach(db, &error)
+        || !checkConcurrentDatabases(driverPath, dbPath, tempDir.path(), &error)
         || !checkMissingPasswordVariable(driverPath, dbPath, iniPath, &error)) {
         return fail(error);
     }

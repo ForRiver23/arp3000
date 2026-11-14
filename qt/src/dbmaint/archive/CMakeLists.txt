@@ -7,6 +7,7 @@ add_library(arp_dbmaint_archive STATIC
     include/arp/dbmaint/backup_service.h
     include/arp/dbmaint/package_service.h
     include/arp/dbmaint/table_catalog.h
+    include/arp/dbmaint/table_titles.h
     src/archive_format.cpp
     src/archive_format.h
     src/archive_reader.cpp
@@ -22,6 +23,7 @@ add_library(arp_dbmaint_archive STATIC
     src/table_io.h
     src/table_merger.cpp
     src/table_merger.h
+    src/table_titles.cpp
 )
 target_include_directories(arp_dbmaint_archive
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -42,4 +44,21 @@ if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND T
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
     add_test(NAME dbmaint_archive
         COMMAND arp_dbmaint_archive_check $<TARGET_FILE:arp_db_sqlite> ${ARP_DBMAINT_ARCHIVE_SCHEMA})
+endif()
+
+# 命令行程序：备份、恢复、列出、校验、转 CSV，可放进任务计划做定时备份。
+add_executable(arp_dbarchive src/dbarchive_main.cpp)
+target_link_libraries(arp_dbarchive PRIVATE arp_dbmaint_archive arp_db arp_core Qt5::Core)
+set_target_properties(arp_dbarchive PROPERTIES AUTOMOC OFF)
+arp_dbmaint_cxx11(arp_dbarchive)
+
+if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite)
+    add_executable(arp_dbmaint_dbarchive_check tests/dbarchive_check.cpp)
+    target_link_libraries(arp_dbmaint_dbarchive_check PRIVATE arp_db arp_core Qt5::Core)
+    set_target_properties(arp_dbmaint_dbarchive_check PROPERTIES AUTOMOC OFF)
+    arp_dbmaint_cxx11(arp_dbmaint_dbarchive_check)
+    add_dependencies(arp_dbmaint_dbarchive_check arp_db_sqlite arp_dbarchive)
+    add_test(NAME dbmaint_dbarchive
+        COMMAND arp_dbmaint_dbarchive_check $<TARGET_FILE:arp_dbarchive> $<TARGET_FILE:arp_db_sqlite>
+            ${ARP_DBMAINT_ARCHIVE_SCHEMA})
 endif()

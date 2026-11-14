@@ -28,7 +28,9 @@ public:
     void addLimit(const HtBreakLimitLog &row);
     void addOperation(const HtOperationLog &row);
     // 变位确认：把 HTCOSLOG 中 LOCALID 为指定值的行标记为已确认，确认人写入 ACKPERSON。
-    void addAck(qint64 localId, const QString &person);
+    // 确认一个遥信点：该点所有未确认的 HTCOSLOG 行写成 FLAGACK = 1、ACKPERSON。
+    // 按点而不是按某一行：主备切换后新主机不知道是哪一行，两台机器按同一规则确认，结果一致。
+    void addAck(qint64 yxSignalId, const QString &person);
     // 把四个序号推进到 HTLOCALID 的对应列（COSID、SOEID、OVERLIMITID、OPERATIONID）。
     void addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper);
 
