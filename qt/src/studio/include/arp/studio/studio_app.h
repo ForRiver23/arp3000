@@ -9,6 +9,7 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
 #include <memory>
 
 namespace arp {
@@ -27,15 +28,31 @@ namespace studio {
 
 class StudioWindow;
 
+/* 用这套外框的程序：组态工具 arp_studio、系统维护 arp_maint（docs/ui/studio-frame.md 第 1 节）。 */
+struct StudioProduct {
+    // 窗口标题、关于框和信息输出里的程序名，如「组态工具」「系统维护」。
+    QString title;
+    // 可执行文件名，关于框里用。
+    QString program;
+    // 关于框里的一句说明。
+    QString summary;
+    // 注册这个程序的导航分区和页（各模块库的 registerStudio）。
+    std::function<void(StudioRegistry *)> registerModules;
+    // 只给维护角色用（系统维护）：别的角色登录不进来，任务栏送来的别的角色的登录不算，
+    // 没有维护角色登录时配置导航不能用、不开页。
+    bool maintenanceOnly = false;
+};
+
 /*
- * arp_studio 程序的装配：配置库缓存、信息输出、环境、注册表、外框和登录。main、自检、截图共用。
- * 各模块的注册函数在 registerModules() 里显式调用，不靠探测头文件。
+ * 外框程序的装配：配置库缓存、信息输出、环境、注册表、外框和登录。main、自检、截图共用，
+ * 组态工具和系统维护两个程序按 StudioProduct 区分。各模块的注册函数由 product.registerModules
+ * 显式调用，不靠探测头文件。
  * 身份有两个来源：任务栏的登录共享通道（启动时就订阅），以及「文件→登录」本程序自己的登录框。
  */
 class StudioApp : public QObject {
     Q_OBJECT
 public:
-    explicit StudioApp(QObject *parent = nullptr);
+    explicit StudioApp(const StudioProduct &product, QObject *parent = nullptr);
     ~StudioApp() override;
 
     /* 按 ini 打开配置库并读入缓存。失败时缓存保持为空。 */
@@ -52,6 +69,7 @@ public:
     bool login(const QString &userName, const QString &password, QString *error);
     void logout();
 
+    const StudioProduct &product() const;
     StudioStore *store();
     MessageLog *messages();
     StudioContext *context();
@@ -64,6 +82,10 @@ private slots:
     void onTaskbarSession(bool loggedIn, const QString &userName, int role);
 
 private:
+    /* 没有维护角色登录时（只给维护角色用的程序）关掉全部页，配置导航不能用。 */
+    void applyAccess();
+
+    StudioProduct m_product;
     std::unique_ptr<arp::db::Database> m_database;
     StudioStore m_store;
     MessageLog m_log;

@@ -92,6 +92,9 @@ public:
     bool launchStudio();
     /* 未登录时点了组态工具，正等着登录后接着打开。 */
     bool studioLaunchPending() const;
+    /* 「维护工具 → 系统维护」：启动 arp_maint。门槛同组态工具，另外只给维护角色。 */
+    bool launchMaint();
+    bool maintLaunchPending() const;
     bool openRealtime();
     void showSld();
     /* 按 launcher.ini 拉起并守护本机后台进程。配置有问题时原因进信息区，返回 false。 */
@@ -152,9 +155,12 @@ private slots:
     void onAlarmFlash();
 
 private:
+    enum class Tool { None, Studio, Maint };
+
     TaskBar(const TaskBar &) = delete;
     TaskBar &operator=(const TaskBar &) = delete;
 
+    bool launchTool(Tool tool);
     void buildBar();
     QMenu *buildStartMenu();
     void prepareWindow(QWidget *window) const;
@@ -187,6 +193,7 @@ private:
     QToolButton *m_muteButton;
     QLabel *m_clockLabel;
     QAction *m_studioAction;
+    QAction *m_maintAction;
     QAction *m_loginAction;
     QAction *m_exitAction;
     QTimer *m_alarmTimer;
@@ -211,7 +218,8 @@ private:
     QString m_dbConfig;
     arp::ui::Session m_session;
     std::unique_ptr<arp::ui::UserDirectory> m_directory;
-    bool m_studioAfterLogin;
+    /* 未登录时点了维护工具，登录后接着打开哪一个。 */
+    Tool m_pendingTool;
     arp::db::Database *m_reportDb;
     QSettings *m_reportSettings;
     arp::report::ReportAutoPrinter *m_reportPrinter;

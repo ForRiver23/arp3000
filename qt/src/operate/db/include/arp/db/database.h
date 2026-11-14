@@ -70,6 +70,16 @@ typedef QList<DbValue> DbRow;
 /* 数据库连接，类名 arp::db::Database。 */
 namespace db {
 
+/*
+ * 逐行接收参数化查询的结果（Database::queryEach）。一行的值只在 onRow 期间有效。
+ * onRow 返回 false 时查询提前结束，queryEach 仍返回 true：要报错的接收方自己记下原因。
+ */
+class DbRowSink {
+public:
+    virtual ~DbRowSink() {}
+    virtual bool onRow(const DbRow &row) = 0;
+};
+
 struct DatabaseConfig {
     QString driver;
     QString library;
@@ -106,6 +116,9 @@ public:
     int apiVersion() const;
     bool execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage);
     bool queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
+                   QString *errorMessage);
+    /* 与 queryRows 相同，但逐行交给 sink，不把整个结果装进内存（大表的备份和导出用）。 */
+    bool queryEach(const QString &sql, const QList<DbParam> &params, DbRowSink *sink,
                    QString *errorMessage);
 
     /*

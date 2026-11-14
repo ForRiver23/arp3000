@@ -58,7 +58,9 @@ PortChannel::PortChannel(const PortConfig& config, RtdbSink* sink, QObject* pare
       m_transports{nullptr, nullptr},
       m_running(false),
       m_rebuildPending(false),
-      m_rebuilds(0)
+      m_rebuilds(0),
+      m_linkWasUp(false),
+      m_pointsInvalid(false)
 {
     // 同一角色同一点号配了多次时取第一条，与原来的线性查找一致。
     for (int i = m_config.points.size() - 1; i >= 0; --i) {
@@ -312,9 +314,35 @@ void PortChannel::onDriverLinkState(int state)
 {
     logInfo(name() + QStringLiteral(" 链路状态：") + linkStateName(state));
     if (state == protocol::LinkStateUp) {
+        m_linkWasUp = true;
+        m_pointsInvalid = false;
         onLinkUp();
     } else if (state == protocol::LinkStateTimeout) {
+        invalidatePoints();
         scheduleRebuild();
+    } else if (state == protocol::LinkStateDown && m_linkWasUp) {
+        invalidatePoints();
+    }
+}
+
+void PortChannel::invalidatePoints()
+{
+    if (m_pointsInvalid || m_sink == nullptr) {
+        return;
+    }
+    m_pointsInvalid = true;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        const PointBinding& point = m_config.points.at(i);
+        m_sink->markInvalid(point.role, point.signalId, now);
+    }
+    logError(name() + QStringLiteral(" 通讯中断，%1 个点置为无效").arg(m_config.points.size()));
+}
+
+void PortChannel::markPointInvalid(const PointBinding& point)
+{
+    if (m_sink != nullptr) {
+        m_sink->markInvalid(point.role, point.signalId, QDateTime::currentMSecsSinceEpoch());
     }
 }
 
@@ -336,6 +364,7 @@ void PortChannel::onDriverTransportError(int netSide, const QString& text)
 
 void PortChannel::onDriverTransportDisconnected()
 {
+    invalidatePoints();
     // 所有侧都断开后会话已经不能用，丢弃并在传输重连后用新会话开始。
     scheduleRebuild();
 }
