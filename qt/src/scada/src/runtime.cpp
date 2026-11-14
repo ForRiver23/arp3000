@@ -245,7 +245,10 @@ private:
     void commitZone(AnalogSlot& slot, int zone, qint64 when, QVector<HtBreakLimitLog>* out);
     HtBreakLimitLog makeLimit(const AnalogSlot& slot, int type, qint64 start, qint64 end, qint64 recovered,
         double breakValue, double recoverValue) ;
-    QString rejectReason(const RtControl& row, const ControlCommand& command) const;
+    // 拒绝原因；五防拒绝时 detail 给出写进 OPERATIONMSG 的说明（违反的规则），其余拒绝不动它。
+    QString rejectReason(const RtControl& row, const ControlCommand& command, QString* detail) const;
+    HtOperationLog rejectOper(const RtControl& row, const ControlCommand& command, const QString& reason,
+        const QString& detail, qint64 when);
     bool takeExpired(qint64 id, qint64 when, HtOperationLog* out);
     HtOperationLog makeOper(const RtControl* row, const ControlCommand& command, bool ok, const QString& result,
         qint64 when);
@@ -788,13 +791,27 @@ RtControl ScadaRuntime::Private::control(qint64 id) const
     return it.value();
 }
 
-QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command) const
+QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command,
+    QString* detail) const
 {
     if (sys.REMOTELOCALLOCK != 0) {
         return ctrlText("就地闭锁");
     }
-    if (sys.WFLOCK != 0) {
-        return ctrlText("五防闭锁");
+    // 五防闭锁投入：不是「五防通过」又不是免校验的遥控一律拒绝（WFINVALIDYK 非 0 暂定为免校验，待现场确认）。
+    if (sys.WFLOCK != 0 && row.WFINVALIDYK == 0 && command.wfResult != wf_result::Passed) {
+        switch (static_cast<int>(command.wfResult)) {
+        case wf_result::Unchecked:
+            return ctrlText("未经五防");
+        case wf_result::Rejected:
+            *detail = command.wfRuleId != 0
+                ? ScadaRuntime::tr("违反五防规则 %1").arg(command.wfRuleId)
+                : ctrlText("违反五防规则");
+            return ctrlText("五防不通过");
+        case wf_result::Unavailable:
+            return ctrlText("五防不可用");
+        default:
+            return ctrlText("五防结果无效");
+        }
     }
     if (command.OPERTYPE != oper_type::Trip && command.OPERTYPE != oper_type::Close
         && command.OPERTYPE != oper_type::Stop) {
@@ -880,6 +897,19 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     return log;
 }
 
+// 拒绝的记录：五防拒绝时 OPERATIONMSG 记违反的规则，票内遥控再接上票号与项号。
+HtOperationLog ScadaRuntime::Private::rejectOper(const RtControl& row, const ControlCommand& command,
+    const QString& reason, const QString& detail, qint64 when)
+{
+    HtOperationLog log = makeOper(&row, command, false, reason, when);
+    if (!detail.isEmpty()) {
+        log.OPERATIONMSG = log.OPERATIONMSG.isEmpty()
+            ? detail
+            : detail + ScadaRuntime::tr("；") + log.OPERATIONMSG;
+    }
+    return log;
+}
+
 HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bool ok, const QString& result,
     qint64 when)
 {
@@ -934,9 +964,10 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     if (sessions.contains(command.CTRLSIGNALID)) {
         return makeOper(&it.value(), command, false, ctrlText("已在选择或执行"), when);
     }
-    const QString reason = rejectReason(it.value(), command);
+    QString detail;
+    const QString reason = rejectReason(it.value(), command, &detail);
     if (!reason.isEmpty()) {
-        return makeOper(&it.value(), command, false, reason, when);
+        return rejectOper(it.value(), command, reason, detail, when);
     }
     Session session;
     session.CTRLSIGNALID = command.CTRLSIGNALID;
@@ -979,9 +1010,10 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
         && command.OPERVALUE != sessionIt.value().OPERVALUE) {
         return makeOper(&it.value(), command, false, ctrlText("设定值与选择时不一致"), when);
     }
-    const QString reason = rejectReason(it.value(), command);
+    QString detail;
+    const QString reason = rejectReason(it.value(), command, &detail);
     if (!reason.isEmpty()) {
-        return makeOper(&it.value(), command, false, reason, when);
+        return rejectOper(it.value(), command, reason, detail, when);
     }
     sessionIt.value().phase = control_phase::Executing;
     sessionIt.value().deadlineMs = when + operTimeoutMs();

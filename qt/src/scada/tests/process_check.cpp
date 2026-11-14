@@ -17,6 +17,8 @@
 //      出告警，事件名带置数标记。
 //   8. 节点角色：段头角色为备时变位不出事件、确认照常写库；由备变主后按断面重置运行库，
 //      之后的变位照常出事件，序号接着库里的编。
+//   9. 五防闭锁投入后重启 scada：五防结果不是通过的遥控拒绝、不下发，记原因与违反的规则；
+//      通过的、免校验的照常下发。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -914,6 +916,82 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
     front.setNodeRole(arp::rtdb::NodeRoleUnknown);
 }
 
+// 第 9 项：五防闭锁投入（SYSINFOTABLE.WFLOCK = 1，只在本临时库里加一行）后重启 scada：命令里的五防结果
+// 不是通过的拒绝、不下发，HTOPERATIONLOG 记原因，不通过时 OPERATIONMSG 记违反的规则与操作票；
+// 通过的照常下发；免校验的遥控（RTCONTROL.WFINVALIDYK = 1）不带五防结果也下发。
+void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                    const Paths &paths, const QString &iniPath, const QString &instance,
+                    qint64 ctrlId)
+{
+    const qint64 exemptId = 901;
+    QString error;
+    expectTrue(verifier->exec(QStringLiteral("INSERT INTO SYSINFOTABLE (SERVERMODE, CONTROLSTATE, "
+                                             "WFLOCK) VALUES (0, 0, 1)"),
+                              &error),
+               "wf: five-prevention lock switched on in the temporary database");
+    expectTrue(verifier->exec(QStringLiteral(
+                                  "INSERT INTO RTCONTROL (CTRLSIGNALID, CTRLSIGNALNAME, SITEID, "
+                                  "BAYID, EQUIPID, NODEALIAID, UNITID, UNITMODELID, CLOSEPOINTID, "
+                                  "TRIPPOINTID, STOPPOINTID, CONTROLTYPE, CONDITIONEXPID, "
+                                  "CLOSESEQINNODE, TRIPSEQINNODE, NEEDCHECKSTATE, NEEDWFCHECK, "
+                                  "YKALLOWSTOP, WFINVALIDYK) VALUES (%1, 'reset', 1, 1, 1, 1, 1, 1, "
+                                  "4, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)")
+                                  .arg(exemptId),
+                              &error),
+               "wf: exempt control row added in the temporary database");
+    scada->terminate();
+    scada->waitForFinished(5000);
+    expectTrue(startScada(scada, paths, iniPath, instance), "wf: scada restarted with the lock on");
+
+    const auto send = [&front](qint64 id, qint64 step, qint64 wfResult, qint64 ruleId) {
+        CommandValue command = makeCommand(id, 0, 1, 1.0, step);
+        command.wfResult = wfResult;
+        command.wfRuleId = ruleId;
+        command.ticketId = ruleId != 0 ? 8 : 0;
+        command.ticketItem = ruleId != 0 ? 1 : 0;
+        arp::rtdb::copyUtf8Field("操作员甲", command.operatorName, sizeof(command.operatorName));
+        return front.writeCommand(command) == kOk;
+    };
+    const auto logged = [verifier, ctrlId](const QString &where) {
+        return waitUntil([&]() {
+            return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                           QStringLiteral("CTRLSIGID = %1 AND %2").arg(ctrlId).arg(where))
+                   >= 1;
+        }, kWaitMs);
+    };
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 77), "wf: rejected select queued");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '五防不通过' AND OPERATIONMSG = "
+                                     "'违反五防规则 77；操作票 8 第 1 项' AND OPERATORNAME = '操作员甲'")),
+               "wf: rejected select logged with the violated rule and the ticket");
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultUnchecked, 0), "wf: unchecked select queued");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '未经五防'")),
+               "wf: unchecked select refused");
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultUnavailable, 0), "wf: unavailable select queued");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '五防不可用'")),
+               "wf: select refused while five-prevention is unavailable");
+    expectEq(front.controlDownCount(), 0, "wf: refused selects are not sent down");
+
+    CommandValue down = CommandValue();
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultPassed, 0), "wf: passed select queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs),
+               "wf: passed select sent down");
+    expectTrue(front.popControlDown(&down) && down.wfResult == arp::rtdb::WfResultPassed,
+               "wf: downlink carries the five-prevention result");
+    expectTrue(send(ctrlId, 3, arp::rtdb::WfResultPassed, 0), "wf: cancel queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down) && down.controlStep == 3,
+               "wf: cancel sent down");
+
+    expectTrue(send(exemptId, 1, arp::rtdb::WfResultUnchecked, 0), "wf: exempt select queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down) && down.CTRLSIGNALID == exemptId,
+               "wf: exempt control sent down without a five-prevention result");
+    expectTrue(send(exemptId, 3, arp::rtdb::WfResultUnchecked, 0), "wf: exempt cancel queued");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down),
+               "wf: exempt cancel sent down");
+}
+
 void printUsage()
 {
     std::printf("usage: arp_scada_process_check --host <arp_rtdbmng> --scada <arp_scada> "
@@ -1121,6 +1199,9 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioRole(front, &verifier, yxId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioWfLock(front, &verifier, &scada, paths, iniPath, instance, ctrlId);
     }
 
     front.close();
