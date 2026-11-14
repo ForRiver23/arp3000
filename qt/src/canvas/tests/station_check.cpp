@@ -88,23 +88,23 @@ bool isBreaker844(const ElementBinding &b) { return b.closedPointId == 4; }
 bool isBreaker5133(const ElementBinding &b) { return b.doublePoint && b.closedPointId == 29 && b.openPointId == 30; }
 bool isMainTransformer(const ElementBinding &b) { return b.analogPointId == 1; }
 
-void writeYx(qint64 id, double value, qint64 timeTag)
+void writeYx(qint64 id, double value, qint64 timeTag, qint64 status = 0)
 {
     rtdb::DigitalValue yx;
     yx.YXSIGNALID = id;
     yx.REALVALUE = value;
-    yx.STATUS = 0;
+    yx.STATUS = status;
     yx.CURRENTTIMETAG = timeTag;
     rtdb::RtdbMng::instance().writeYx(yx);
 }
 
 /* breakLimit 是 scada 判出的越限区（1 上限、2 下限，0 正常）；这里代替 scada 写入断面。 */
-void writeYc(qint64 id, double value, qint64 timeTag, qint64 breakLimit = 0)
+void writeYc(qint64 id, double value, qint64 timeTag, qint64 breakLimit = 0, qint64 status = 0)
 {
     rtdb::AnalogValue yc;
     yc.YCSIGNALID = id;
     yc.REALVALUE = value;
-    yc.STATUS = 0;
+    yc.STATUS = status;
     yc.CURRENTTIMETAG = timeTag;
     yc.BREAKLIMIT = breakLimit;
     /* BREAKLIMIT 是 scada 回写的断面字段，这里用 updateYcImage 代替 scada 写入。 */
@@ -232,6 +232,25 @@ int main(int argc, char **argv)
         expect(tagState.tagged, "5150 与挂牌标志重合时挂牌");
         expect(tagState.position == SwitchPosition::Open && !tagState.interrupted,
                "挂牌不改位置与颜色");
+
+        /* 通讯中断：前置把端口下的点置无效位（quality.h 的 Invalid 0x80），值保持。画面按这一位画
+         * 通讯中断：开关在白底块上画最后的位置，遥测显示 ***，顶部提示的点数跟着变。 */
+        const qint64 kInvalid = 0x80;
+        writeYx(4, 1.0, now + 3, kInvalid);
+        writeYc(1, 150.0, now + 3, 1, kInvalid);
+        refresher.refreshAt(now + 3);
+        const DisplayState outage = refresher.stateOf(breaker->elementId);
+        expect(outage.interrupted && outage.position == SwitchPosition::Closed,
+               "断面无效位：844 画通讯中断，位置保持合");
+        expect(refresher.stateOf(transformer->elementId).text == QStringLiteral("***"),
+               "断面无效位：#1 主变遥测显示 ***");
+        expect(refresher.interruptedPointCount() == 2, "断面无效位：本画面 2 个点通讯中断");
+        writeYx(4, 1.0, now + 4);
+        writeYc(1, 25.5, now + 4);
+        refresher.refreshAt(now + 4);
+        expect(!refresher.stateOf(breaker->elementId).interrupted &&
+                   refresher.interruptedPointCount() == 0,
+               "召唤刷新后无效位清掉，通讯中断提示收起");
     }
     rtdb::RtdbMng::instance().close();
     if (!host.waitForFinished(25000)) {

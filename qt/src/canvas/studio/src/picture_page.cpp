@@ -6,6 +6,7 @@
 #include "arp/canvas/scene_editor.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/studio_context.h"
+#include "arp/studio/studio_store.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
@@ -74,6 +75,8 @@ QString problemText(AssociationProblem problem) {
         return trPage("同一个点被多个开关图元关联");
     case AssociationProblem::ControlSignalBayMismatch:
         return trPage("遥控关联与遥信关联不在同一个间隔");
+    case AssociationProblem::VoltageConflict:
+        return trPage("电压等级不一致");
     }
     return QString();
 }
@@ -90,7 +93,8 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
       m_catalog(new StorePointCatalog(context->store())),
       m_scene(nullptr),
       m_view(nullptr),
-      m_cursorKnown(false) {
+      m_cursorKnown(false),
+      m_voltagesChecked(false) {
     setObjectName(QStringLiteral("page.picture"));
     QString error;
     m_loaded = m_repository->load(picId, &m_document, &error);
@@ -99,6 +103,10 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     }
     m_editor = new SceneEditor(&m_document.sceneData(), this);
     m_editor->setGridStep(m_document.sceneData().props().gridStep);
+    // 每次修改后按接线重新识别「自动」图元的电压等级，结果与修改同在一条撤销记录里。
+    m_equipVoltages = m_catalog->equipVoltages();
+    m_editor->setAfterEdit(
+        [this](CanvasSceneData &d) -> int { return applyInferredVoltages(d, m_equipVoltages); });
     m_scene = new EditorScene(&m_document, m_editor, this);
     m_view = new EditorView(m_scene, this);
     m_hRuler = new RulerBar(Qt::Horizontal, m_view, this);
@@ -119,6 +127,9 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     connect(m_editor, &SceneEditor::changed, this, &PicturePage::onEditorChanged, Qt::QueuedConnection);
     connect(m_editor->undoStack(), &QUndoStack::cleanChanged, this,
             [this](bool clean) { emit modifiedChanged(!clean); });
+    // 库里设备的电压等级改了（或重新接库），按新的电压重新识别。
+    connect(context->store(), &arp::studio::StudioStore::changed, this,
+            [this]() { refreshVoltages(); });
     connect(m_scene, &EditorScene::selectionIdsChanged, this, &PicturePage::onSelectionChanged);
     connect(m_scene, &EditorScene::elementDoubleClicked, this,
             [this](const QString &id) { showElementProperties(id); });
@@ -556,7 +567,8 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
     return id;
 }
 
-QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos) {
+QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
+                                  double voltageKv) {
     if (!isEditable()) {
         return QString();
     }
@@ -567,6 +579,10 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
     element.kind = element.label;
     element.layerId = m_scene->currentLayer();
     element.decision.GRPID = info.grpId;
+    // 一次设备（有端子的图元）带上图元库里选的电压等级，曲线、信号灯、压板这些不带。
+    if (!info.terminals.isEmpty()) {
+        element.voltageKv = voltageKv;
+    }
     const QPointF at = m_scene->snap(scenePos);
     element.x = at.x();
     element.y = at.y();
@@ -584,8 +600,10 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     }
     if (mimeType == QLatin1String(arp::studio::kSymbolMimeType)) {
         const QString text = QString::fromUtf8(data);
-        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(), text.section(QLatin1Char('|'), 1),
-                             scenePos)
+        // 「GRAID|名称|电压等级」，电压等级那段是图元库里选的（老格式没有，按不着色）。
+        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(),
+                             text.section(QLatin1Char('|'), 1, 1), scenePos,
+                             text.section(QLatin1Char('|'), 2, 2).toDouble())
                     .isEmpty();
     }
     if (mimeType == QLatin1String(arp::studio::kEquipMimeType)) {
@@ -716,8 +734,9 @@ int PicturePage::findElements(const QString &text) {
 }
 
 int PicturePage::checkAssociations(bool report) {
-    const QList<AssociationIssue> issues =
+    QList<AssociationIssue> issues =
         arp::canvas::checkAssociations(m_document.sceneData(), m_catalog->pointIndex());
+    issues += inferVoltages(m_document.sceneData(), m_equipVoltages).issues;
     if (report) {
         for (int i = 0; i < issues.size(); ++i) {
             const QString detail = issues.at(i).detail.isEmpty() ? QString()
@@ -733,6 +752,36 @@ int PicturePage::checkAssociations(bool report) {
         }
     }
     return issues.size();
+}
+
+const EquipVoltageMap &PicturePage::equipVoltages() const {
+    return m_equipVoltages;
+}
+
+/* 画面打开后第一次可以编辑时、库里设备的电压等级改了时走这里。画面上按接线识别的结果与保存时不同
+ * （设备电压改了，或第 13 版之前的画面头一回识别），要保存后运行画面才按新的颜色显示，所以作为一条
+ * 修改写进画面并提示。 */
+int PicturePage::refreshVoltages() {
+    m_equipVoltages = m_catalog->equipVoltages();
+    if (!m_loaded || !isEditable() || m_previewPanel->isActive()) {
+        return 0;
+    }
+    const EquipVoltageMap voltages = m_equipVoltages;
+    int count = 0;
+    if (!m_editor->edit(trPage("按接线识别电压等级"),
+                        [voltages, &count](CanvasSceneData &d) -> int {
+                            count = applyInferredVoltages(d, voltages);
+                            return count;
+                        })) {
+        return 0;
+    }
+    m_context->report(
+        arp::studio::MessageLevel::Info, moduleName(),
+        trPage("%1：按接线重新识别了 %2 个图元的电压等级，保存后运行画面按新的颜色显示")
+            .arg(pageTitle())
+            .arg(count),
+        pageKey());
+    return count;
 }
 
 void PicturePage::focusObject(const QString &objectKey) {
@@ -756,6 +805,11 @@ void PicturePage::setEditable(bool editable) {
     m_layerPanel->setEditable(live);
     for (int i = 0; i < m_editActions.size(); ++i) {
         m_editActions.at(i)->setEnabled(live);
+    }
+    // 只读时画面照保存的颜色显示（与运行画面一致）；第一次可以编辑时按接线识别一遍。
+    if (live && !m_voltagesChecked) {
+        m_voltagesChecked = true;
+        refreshVoltages();
     }
     emit editStateChanged();
 }

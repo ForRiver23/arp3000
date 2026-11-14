@@ -100,8 +100,9 @@ struct TelemetryDisplay {
     bool flash;
 };
 
-/* 可信度判定。connected 为假时是断链；没有点是品质无效；品质非零是品质无效；
- * 时标距现在超过 max(3 × 周期, 10 s) 是过期。 */
+/* 可信度判定。connected 为假时是断链；没有点或品质有无效位（0x80）是品质无效；品质有非当前值位
+ * （0x40）或时标距现在超过 max(3 × 周期, 10 s) 是过期，带人工置数、封锁位的不按时标算过期；
+ * 品质的其余位（溢出、测试）不影响可信度。位定义同 scada 的 quality.h。 */
 Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 timeTag,
                           qint64 nowMs, int periodMs);
 

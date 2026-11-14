@@ -1,6 +1,7 @@
 #include "store_point_catalog.h"
 
 #include "arp/canvas/sld_decision.h"
+#include "arp/db/database.h"
 #include "arp/studio/studio_store.h"
 
 namespace arp {
@@ -185,6 +186,36 @@ bool StorePointCatalog::findAnalog(qint64 ycSignalId, RtAnalogRow *row) const {
         }
     }
     return false;
+}
+
+EquipVoltageMap StorePointCatalog::equipVoltages() const {
+    EquipVoltageMap voltages;
+    arp::db::Database *database = m_store->database();
+    QList<DbRow> rows;
+    QString error;
+    if (database == nullptr ||
+        !database->queryRows(
+            QStringLiteral("SELECT \"VOLTAGEID\", \"VOLTAGENAME\" FROM \"STDVOLTAGETYPE\""),
+            QList<DbParam>(), &rows, &error)) {
+        return voltages;
+    }
+    QHash<qint64, double> kvById;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).size() >= 2 && !rows.at(i).at(0).isNull()) {
+            kvById.insert(rows.at(i).at(0).text().toLongLong(),
+                          parseVoltageName(rows.at(i).at(1).text()));
+        }
+    }
+    const QString table = QLatin1String(kEquip);
+    for (int r = 0; r < m_store->rowCount(table); ++r) {
+        // VOLTID 可空；空的不当成 0 号电压等级。
+        const QString voltId = text(m_store, table, r, "VOLTID");
+        const double kv = voltId.isEmpty() ? 0.0 : kvById.value(voltId.toLongLong(), 0.0);
+        if (kv > 0.0) {
+            voltages.insert(num(m_store, table, r, "EQUIPID"), kv);
+        }
+    }
+    return voltages;
 }
 
 QList<HtDayStoreDataRow> StorePointCatalog::dayStoreForLink(qint64 linkId) const {

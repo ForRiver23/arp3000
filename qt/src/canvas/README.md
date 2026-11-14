@@ -10,6 +10,7 @@
 - 悬停信息卡另读（`loadRuntimeCatalog`）：`RTCONTROL.CTRLSIGNALNAME`、`RTPOWER.YMSIGNALNAME`、`ARPSET.YSSIGNALNAME`（描述），`RTANALOG.SIGUNITNAMEID` → `STDVALUNIT.VALUNITNAME`（单位），`CFGSITE.SITENAME`、`CFGBAY.BAYNAME`/`SITEID`、`CFGEQUIP.EQUIPNAME`/`BAYID`。`ARPSET`、`STDVALUNIT` 不在配置快照里，直接读表，读不到时卡上只少这几个名称。
 - `SYMBOLGRPPOLICYINFO`：策略 `REMARK`，版本 1 与版本 2 的编解码见 `decision_policy_codec`。当前未从配置库装入，待 L3 装载。
 - `SIGNDATA`：挂牌标志。当前未装入，待 L3 装载。
+- `CFGEQUIP.VOLTID` → `STDVOLTAGETYPE.VOLTAGEID`、`VOLTAGENAME`：图元电压等级自动识别用的设备电压（`voltage_inference`）。组态工具从缓存取 `CFGEQUIP`，`STDVOLTAGETYPE` 不在缓存里，接库时直接读（`StorePointCatalog::equipVoltages`）。
 
 ## 待确认
 
@@ -22,15 +23,17 @@
 
 - `arp_canvas`：静态库。
 - `arp_canvas_demo`：画面编辑演示（独立配置时编入）。
-- `arp_canvas_runtime_check`（ctest `canvas_runtime`）：决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`；运行画面的名称标注（自动摆放、按偏移摆放、跟着图元走、隐藏和避雷器不画、遥测值在名称下方、点名称等于点图元）；悬停信息卡的内容（设备名、厂站间隔、双点开关的合位分位、关联遥控、隐藏关联、遥测单位、遥控图元、没关联不弹、品质无效与断链）；编辑画面的悬停提示。
-- `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果；运行目录里信息卡用的厂站、间隔、单位、遥设描述。
+- `arp_canvas_runtime_check`（ctest `canvas_runtime`）：品质位判可信度（无效位 0x80 为品质无效、非当前值 0x40 按过期、溢出和测试位不算通讯中断，位定义同 scada 的 `quality.h`）、决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`；运行画面的名称标注（自动摆放、按偏移摆放、跟着图元走、隐藏和避雷器不画、遥测值在名称下方、点名称等于点图元）；悬停信息卡的内容（设备名、厂站间隔、双点开关的合位分位、关联遥控、隐藏关联、遥测单位、遥控图元、没关联不弹、品质无效与断链）；编辑画面的悬停提示。
+- `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果；断面上点的品质置无效位（前置通讯中断时的做法，值保持）后开关画通讯中断、遥测显示 `***`、中断点数跟着变，清掉后恢复；运行目录里信息卡用的厂站、间隔、单位、遥设描述。
 - `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 往返（含第 12 版的名称标注，旧版读进来是自动摆放）。
+- `arp_canvas_palette_check`（ctest `canvas_palette`）：图元库预览的颜色。预览黑底；一次设备按所选电压等级着色（缺省 35kV，换 110kV 全部一次设备变色，「不着色」时没有彩色），没有端子的图元不随等级变；母线预览保留厚度；拖出的数据带电压等级。颜色按色调比。`--snap <目录>` 另存预览总表和面板截图。
+- `arp_canvas_voltage_check`（ctest `canvas_voltage`）：图元电压等级自动识别。电压名称解析；沿连线、端子重合、端子落在母线上传播，遇变压器为止，主变上端取高压、下端取低压，低压侧没有来源时不取高压侧的；没接线的按在主变上方、下方；主变低压侧手填；手工优先、一个手工改错的开关不把整段带偏；冲突（多数与少数、一样多、手工与库里不同）；修改后识别与撤销同在一条记录；第 13 版标志往返、第 12 版推出。组态工具部分用临时 SQLite 库：设备电压从库里取，拖入设备和连线后识别，属性窗缺省「自动（按接线）：110kV」、选 10kV 为手工并显示冲突，冲突写进信息输出带定位，库里改了设备电压后打开的画面重新识别。
 - `arp_canvas_repaint_check`（ctest `canvas_repaint_100`、`_125`、`_150`、`_175`，按系统缩放各跑一遍）：编辑画布残影。在画面编辑场景上拖动图元、名称标注和基本图形、框选、控制点拉伸、母线拉长、连线、方向键移动、滚动，每步取后备缓冲里局部重画的像素，与整幅重画逐像素比较；另打出 2000 图元画面上拖动一步的耗时（局部重画与整幅重画对照）。`--snap <目录>` 有残影时另存图。
 - `arp_canvas_studio`：静态库，组态工具的「图形组态」分区（`studio/`）：导航四个页签和画面编辑页 `PicturePage`。只由 `arp_studio` 链接，`arp_client` 不带它。画面经 `arp::db::Database` 绑定参数读写 `PICFILEINFO.QTCONTENT`、`SCENEFILEINFO`，`PICCONTENT`（NS3000 原格式）不改写。
 
 ## QTCONTENT 格式
 
-当前版本 12，1 到 11 版照读。版本 12 在每个元素末尾加名称标注（`NameLabel`：是否挪过、相对图元原点的偏移、隐藏、字体、字号、粗斜体、颜色），之前的版本读进来是自动摆放。版本 11 在每个元素末尾加数值量的前缀、后缀、显示「+」「-」、显示数值和文字颜色（`ShapeStyle`），透明度（`opacity`），隐藏关联（`hideLink`，遥信为 1 时运行画面不显示该图元），以及组态工具属性窗里改过的显示策略（`ElementDecisionConfig::remark`，第 2 版 REMARK 编码，保存画面时写回 `SYMBOLGRPPOLICYINFO`）。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`CanvasPictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
+当前版本 13，1 到 12 版照读。版本 13 在每个元素末尾加电压等级是自动还是手工（`voltageAuto`、`lowVoltageAuto`），之前的版本读进来电压为 0 的按自动、非 0 的按手工。版本 12 在每个元素末尾加名称标注（`NameLabel`：是否挪过、相对图元原点的偏移、隐藏、字体、字号、粗斜体、颜色），之前的版本读进来是自动摆放。版本 11 在每个元素末尾加数值量的前缀、后缀、显示「+」「-」、显示数值和文字颜色（`ShapeStyle`），透明度（`opacity`），隐藏关联（`hideLink`，遥信为 1 时运行画面不显示该图元），以及组态工具属性窗里改过的显示策略（`ElementDecisionConfig::remark`，第 2 版 REMARK 编码，保存画面时写回 `SYMBOLGRPPOLICYINFO`）。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`CanvasPictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
 
 数值量的显示格式（`analog_text.h`）：`d+.dd` 整数位不限、两位小数；`ddd.d` 整数位至少三位补 0；`##.##`（旧写法）同 `d`。运行时遥测文字按图元上的格式、前后缀和符号拼（`TelemetryReading::textFormat`）。
 
@@ -47,7 +50,8 @@
 - `scene_edit`：不带撤销的纯修改函数，作用于 `CanvasSceneData`。包括移动、旋转 90 度、翻转、缩放、母线拉长、样式、对齐（6 种）、等距分布、等宽等高、层次（4 种）、组合、锁定、删除、图层、剪贴板、查找。尺寸语义：`(x, y)` 为未旋转外框左上角，宽取 `width`、其次母线 `length`、最后缺省 40。
 - `scene_editor`：`SceneEditor` 持有 `QUndoStack`，每次修改入一条 `SceneEditCommand`。命令保存修改前后的整份画面（数据隐式共享，入栈开销小），撤销和重做整体替换。没有改动时不入栈。
 - `scene_association`：绑点的类型检查（`bindingAllowed`）、绑点与决策信号的写入（`applyPointBinding`、`applyDecisionSignal`，由 `PointBindPanel`、`DecisionSignalPanel` 调用）、关联检查（`checkAssociations`）。点表索引 `PointIndex` 由调用方装入，检查时不访问数据库。
-- 关联检查只报四类：未关联、点不存在、同一点被多个开关关联、遥控与同装置遥信不在同一间隔（同一装置号下，间隔号不同即为问题，记在遥控图元上）。
+- 关联检查只报四类：未关联、点不存在、同一点被多个开关关联、遥控与同装置遥信不在同一间隔（同一装置号下，间隔号不同即为问题，记在遥控图元上）。组态工具另把电压等级冲突（`AssociationProblem::VoltageConflict`，由 `inferVoltages` 给出）并进同一份结果。
+- `voltage_inference`：图元电压等级自动识别（`inferVoltages`、`applyInferredVoltages`、`parseVoltageName`），规则见 docs/ui/studio-frame.md 4.2「电压等级」。设备电压 `EquipVoltageMap` 由调用方装入，识别时不访问数据库。`SceneEditor::setAfterEdit` 让组态工具每次修改后重新识别，结果与修改同在一条撤销记录里；运行画面不识别，只按保存的电压着色。
 - 未完成：线宽、线色、线型、填充色、字体等样式字段，以及图元的显示变换（旋转、翻转、缩放的绘制）由画布视图实现，依赖 L6 的外观规范；`WiringScene` 仍用自己的 `nextElementId()`，接入编辑器时要改用 `freshElementId()`，否则两边的 id 会冲突。
 - QTCONTENT 格式版本 9：图元增加 `width`、`height`、`rotation`、`flipX`、`flipY`、`groupId`、`locked`，版本 8 及以下仍可读。
 
