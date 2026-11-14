@@ -63,6 +63,7 @@ ReportAutoPrinter::ReportAutoPrinter(arp::db::Database *db, QObject *parent)
     , m_db(db)
     , m_settings(nullptr)
     , m_timer(new QTimer(this))
+    , m_listFailureShown(false)
 {
     connect(m_timer, SIGNAL(timeout()), this, SLOT(onTimer()));
 }
@@ -121,12 +122,19 @@ int ReportAutoPrinter::checkNow(const QDateTime &now, QStringList *messages)
     QList<qint64> ids;
     QString error;
     if (!repo.autoPrintReportIds(&ids, &error)) {
+        const QString text = logFailure(QObject::tr("报表清单"),
+                                        QObject::tr("自动打印失败：读取报表清单失败"), error);
         if (messages != nullptr) {
-            messages->append(logFailure(QObject::tr("报表清单"),
-                                        QObject::tr("自动打印失败：读取报表清单失败"), error));
+            messages->append(text);
+        }
+        /* 清单读不出来，这一期谁都判断不了：界面只提示一次，连续失败不重复发，读成功后复位。 */
+        if (!m_listFailureShown) {
+            m_listFailureShown = true;
+            emit reportFailed(0, text);
         }
         return 0;
     }
+    m_listFailureShown = false;
     int count = 0;
     for (int i = 0; i < ids.size(); ++i) {
         bool printed = false;
