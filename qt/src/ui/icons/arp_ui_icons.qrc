@@ -32,6 +32,9 @@
         <file>16/paste.png</file>
         <file>16/pause.png</file>
         <file>16/power.png</file>
+        <file>16/mute.png</file>
+        <file>16/folder.png</file>
+        <file>16/document.png</file>
         <file>16/preview.png</file>
         <file>16/print.png</file>
         <file>16/record_detail.png</file>
@@ -83,6 +86,9 @@
         <file>24/paste.png</file>
         <file>24/pause.png</file>
         <file>24/power.png</file>
+        <file>24/mute.png</file>
+        <file>24/folder.png</file>
+        <file>24/document.png</file>
         <file>24/preview.png</file>
         <file>24/print.png</file>
         <file>24/record_detail.png</file>
@@ -134,6 +140,9 @@
         <file>32/paste.png</file>
         <file>32/pause.png</file>
         <file>32/power.png</file>
+        <file>32/mute.png</file>
+        <file>32/folder.png</file>
+        <file>32/document.png</file>
         <file>32/preview.png</file>
         <file>32/print.png</file>
         <file>32/record_detail.png</file>
@@ -185,6 +194,9 @@
         <file>36/paste.png</file>
         <file>36/pause.png</file>
         <file>36/power.png</file>
+        <file>36/mute.png</file>
+        <file>36/folder.png</file>
+        <file>36/document.png</file>
         <file>36/preview.png</file>
         <file>36/print.png</file>
         <file>36/record_detail.png</file>
@@ -236,6 +248,9 @@
         <file>48/paste.png</file>
         <file>48/pause.png</file>
         <file>48/power.png</file>
+        <file>48/mute.png</file>
+        <file>48/folder.png</file>
+        <file>48/document.png</file>
         <file>48/preview.png</file>
         <file>48/print.png</file>
         <file>48/record_detail.png</file>

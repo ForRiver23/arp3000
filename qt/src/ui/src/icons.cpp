@@ -72,6 +72,9 @@ const IconFile kIconFiles[] = {
     {IconKind::Apps, "apps"},
     {IconKind::User, "user"},
     {IconKind::Power, "power"},
+    {IconKind::Mute, "mute"},
+    {IconKind::Folder, "folder"},
+    {IconKind::Document, "document"},
 };
 
 const int kIconCount = int(sizeof(kIconFiles) / sizeof(kIconFiles[0]));

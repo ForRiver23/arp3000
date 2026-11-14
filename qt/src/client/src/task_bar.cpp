@@ -334,6 +334,8 @@ void TaskBar::buildBar()
     // 静音开关：按下后告警不响声，闪烁和自动弹出照常；状态存本机设置。
     m_muteButton = barButton(tr("静音"), QStringLiteral("taskbar.mute"), this);
     m_muteButton->setCheckable(true);
+    m_muteButton->setIcon(ui::Icons::icon(ui::IconKind::Mute));
+    m_muteButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     m_muteButton->setChecked(m_soundSettings->muted());
     m_muteButton->setToolTip(tr("告警不响声；闪烁和自动弹出照常"));
     connect(m_muteButton, &QToolButton::toggled, this, &TaskBar::onMuteToggled);

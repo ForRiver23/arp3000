@@ -5,6 +5,8 @@
  * --export-ico <目录>：从启动图标的 PNG 生成 .ico（换了 PNG 后运行，再提交）。
  * --export-png <文件>：全部图标的样张（各边长和禁用态），目检用。
  */
+#include "icon_painter.h"
+
 #include "arp/ui/icons.h"
 #include "arp/ui/palette.h"
 
@@ -94,7 +96,8 @@ bool checkImage(const QString &resource, int side, const QString &name) {
 void checkInterfaceIcons() {
     const QList<IconKind> kinds = Icons::all();
     const QList<int> sides = Icons::sides();
-    expect(kinds.size() == int(IconKind::Power) + 1, QStringLiteral("每种界面图标都登记了文件名"));
+    expect(kinds.size() == int(IconKind::Document) + 1,
+           QStringLiteral("每种界面图标都登记了文件名"));
     expect(sides.contains(16) && sides.contains(24),
            QStringLiteral("菜单 16、工具条 24 像素都有原图"));
     QList<QImage> seen;
@@ -117,6 +120,39 @@ void checkInterfaceIcons() {
             expect(seen.at(k) != normal, name + QStringLiteral(" 与别的图标画得一样"));
         }
         seen.append(normal);
+    }
+}
+
+/* 界面图标是单色线框（README「图标」）：不透明的像素都是同一种墨色（抗锯齿只改透明度），
+ * 而且提交的 PNG 就是原稿画出来的（改原稿后要用 --generate-png 重画）。 */
+void checkInterfaceStyle() {
+    const QList<IconKind> kinds = Icons::all();
+    const QList<int> sides = Icons::sides();
+    for (int i = 0; i < kinds.size(); ++i) {
+        const QString name = Icons::fileName(kinds.at(i));
+        for (int k = 0; k < sides.size(); ++k) {
+            const QImage image = loaded(Icons::resource(kinds.at(i), sides.at(k)));
+            int stray = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const QRgb p = image.pixel(x, y);
+                    if (qAlpha(p) > 128 && (qAbs(qRed(p) - arp::ui::kIconInk.red()) > 12 ||
+                                            qAbs(qGreen(p) - arp::ui::kIconInk.green()) > 12 ||
+                                            qAbs(qBlue(p) - arp::ui::kIconInk.blue()) > 12)) {
+                        ++stray;
+                    }
+                }
+            }
+            expect(stray == 0, QStringLiteral("%1 的 %2 像素图片不是单色（%3 个像素是别的颜色）")
+                                   .arg(name)
+                                   .arg(sides.at(k))
+                                   .arg(stray));
+            expect(premultiplied(image) ==
+                       premultiplied(arp::ui::paintInterfaceIcon(kinds.at(i), sides.at(k))),
+                   QStringLiteral("%1 的 %2 像素图片与原稿不符（用 --generate-png 重画）")
+                       .arg(name)
+                       .arg(sides.at(k)));
+        }
     }
 }
 
@@ -312,7 +348,9 @@ int exportPng(const QString &fileName) {
 void printHelp() {
     outStream() << QStringLiteral(
         "用法：arp_ui_icon_check [--ico-dir <目录>] [--export-ico <目录>] [--export-png <文件>]\n"
+        "                        [--generate-png <icons 目录>]\n"
         "核对界面图标和启动图标的 PNG 图片。\n"
+        "  --generate-png <目录> 按原稿（tests/icon_painter.cpp）重画全部界面图标的 PNG\n"
         "  --ico-dir <目录>     核对目录里提交的 .ico 与启动图标的 PNG 一致\n"
         "  --export-ico <目录>  从启动图标的 PNG 生成 .ico\n"
         "  --export-png <文件>  输出全部图标的样张\n"
@@ -337,9 +375,9 @@ int main(int argc, char **argv) {
             outStream() << kProgram << QStringLiteral(" 1.0\n");
             return 0;
         }
-        const bool takesValue = arg == QLatin1String("--ico-dir") ||
-                                arg == QLatin1String("--export-ico") ||
-                                arg == QLatin1String("--export-png");
+        const bool takesValue =
+            arg == QLatin1String("--ico-dir") || arg == QLatin1String("--export-ico") ||
+            arg == QLatin1String("--export-png") || arg == QLatin1String("--generate-png");
         if (!takesValue) {
             errorStream() << kProgram << QStringLiteral(": 未知选项 ") << arg
                           << QStringLiteral("（用 --help 查看用法）\n");
@@ -357,9 +395,20 @@ int main(int argc, char **argv) {
         if (arg == QLatin1String("--export-png")) {
             return exportPng(value);
         }
+        if (arg == QLatin1String("--generate-png")) {
+            QString error;
+            if (!arp::ui::generateInterfaceIcons(value, &error)) {
+                errorStream() << kProgram << QStringLiteral(": ") << error << QStringLiteral("\n");
+                return 1;
+            }
+            outStream() << kProgram << QStringLiteral(": 已重画界面图标到 ") << value
+                        << QStringLiteral("\n");
+            return 0;
+        }
         icoDir = value;
     }
     checkInterfaceIcons();
+    checkInterfaceStyle();
     checkAppIcons();
     if (!icoDir.isEmpty()) {
         checkIcoFiles(icoDir);

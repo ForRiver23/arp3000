@@ -197,7 +197,7 @@ void checkIcons()
     using arp::ui::IconKind;
     using arp::ui::Icons;
     const QList<IconKind> kinds = Icons::all();
-    expect(kinds.size() == int(IconKind::Power) + 1, "每种图标都有画法");
+    expect(kinds.size() == int(IconKind::Document) + 1, "每种图标都有画法");
     QList<QImage> normals;
     for (int i = 0; i < kinds.size(); ++i) {
         const QIcon icon = Icons::icon(kinds.at(i));
