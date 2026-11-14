@@ -530,6 +530,10 @@ void testControlPeople()
     CHECK(confirmed.OPERATORNAME == zh("王五"));
     CHECK(confirmed.SUPERVISORNAME == zh("李四"));
     CHECK(confirmed.OPERATIONMSG == zh("操作票 12 第 3 项"));
+    // 给人机的结论用：回执记录带阶段与票号，不是超时。
+    CHECK(confirmed.controlStep == control_phase::Executing);
+    CHECK(confirmed.ticketId == 12 && confirmed.ticketItem == 3);
+    CHECK(!confirmed.timedOut);
 
     // 单项遥控：没有票号，说明为空；没带人名时人名为空（写库时为 SQL NULL）。
     const HtOperationLog single = runtime.select(closeCmd(8));
@@ -546,6 +550,9 @@ void testControlPeople()
     CHECK(due.controls.at(0).OPERATIONRESULT == zh("选择超时"));
     CHECK(due.controls.at(0).OPERATORNAME == zh("王五"));
     CHECK(due.controls.at(0).OPERATIONMSG == zh("操作票 12 第 3 项"));
+    CHECK(due.controls.at(0).timedOut);
+    CHECK(due.controls.at(0).controlStep == control_phase::Selected);
+    CHECK(due.controls.at(0).ticketId == 12);
 }
 
 void testControlDeadlineGatesExecute()

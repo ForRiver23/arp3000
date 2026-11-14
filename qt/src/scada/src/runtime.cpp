@@ -875,6 +875,8 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     log.SUPERVISORNAME = command.SUPERVISORNAME;
     log.OPERATIONMSG = ticketText(command.ticketId, command.ticketItem);
     log.OPERATIONRESULT = result;
+    log.ticketId = command.ticketId;
+    log.ticketItem = command.ticketItem;
     return log;
 }
 
@@ -894,6 +896,9 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     log.SUPERVISORNAME = session.SUPERVISORNAME;
     log.OPERATIONMSG = ticketText(session.ticketId, session.ticketItem);
     log.OPERATIONRESULT = result;
+    log.controlStep = session.phase;
+    log.ticketId = session.ticketId;
+    log.ticketItem = session.ticketItem;
     return log;
 }
 
@@ -908,6 +913,7 @@ bool ScadaRuntime::Private::takeExpired(qint64 id, qint64 when, HtOperationLog* 
     const QString result = session.phase == control_phase::Executing ? ctrlText("执行超时") : ctrlText("选择超时");
     if (out) {
         *out = makeSessionOper(session, false, result, when);
+        out->timedOut = true;
     }
     emit self->controlTimedOut(session.CTRLSIGNALID);
     reschedule();
