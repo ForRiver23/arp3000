@@ -406,8 +406,10 @@ int runFlow(const Paths &paths, Tally *tally) {
         expect(tally, allRunning, QStringLiteral("四个进程都是 ready 且进程号大于 0"));
     }
 
-    // 8. 逆序停止。
+    // 8. 逆序停止。先分离本进程对实时库的附着：宿主退出时最后一个分离的进程负责删段，
+    // 本进程留到退出时才在静态析构里分离，挂住或被杀都会留下无人挂接的残留段。
     step(QStringLiteral("逆序停止，核对全部为 stopped"));
+    rtdb.close();
     launcher.stopAll();
     bool allStopped = true;
     for (int i = 0; i < names.size(); ++i) {
@@ -451,7 +453,8 @@ int main(int argc, char *argv[]) {
 
     Tally tally = {0, 0};
     const int rc = runFlow(paths, &tally);
+    // 输出接管道时是全缓冲：立即刷出，之后在析构里出问题也能看到总结行，便于定位挂在哪一段。
     std::cout << "arp_system_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
-              << " 项\n";
+              << " 项" << std::endl;
     return rc == 0 && tally.failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
 }
