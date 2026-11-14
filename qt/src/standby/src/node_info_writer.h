@@ -32,8 +32,8 @@ class NodeInfoWriter {
 public:
     NodeInfoWriter();
 
-    // iniPath 为空时不写库（只写状态文件的部署）。连接 db 由节点持有，与改库日志落库共用一条：
-    // 同一进程里两个 arp::db::Database 同时连 SQLite 时，驱动给的连接名相同，后开的会顶掉先开的。
+    // iniPath 为空时不写库（只写状态文件的部署）。连接 db 由节点持有，与改库日志落库、事件复制共用一条：
+    // 节点主循环是单线程，各部分的事务都在一轮里开始和结束，不会嵌套，一个节点占库的一条连接就够。
     bool open(arp::db::Database *db, const QString &iniPath, QString *error);
     bool enabled() const;
 

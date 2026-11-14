@@ -8,6 +8,7 @@
 
 #include "arp/dbmaint/archive_types.h"
 
+#include <QDateTime>
 #include <QString>
 
 namespace arp {
@@ -40,6 +41,9 @@ struct RestoreOptions {
     RestoreTarget target = RestoreTarget::Overwrite;
     QString safetyBackupPath;
 };
+
+/* 备份文件的缺省文件名：「库名-YYYYMMDD-HHMMSS.arpbak」，库名取连接配置的库名（文件路径取文件名）。 */
+QString defaultBackupFileName(const arp::db::Database &db, const QDateTime &when);
 
 /* 只读清单（不解压数据），给界面列出备份文件、恢复前预览用。 */
 bool inspectArchive(const QString &path, ArchiveManifest *manifest, QString *errorMessage);

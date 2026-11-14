@@ -24,6 +24,8 @@ const char kHeartbeatTag[] = "HB";
 const qint64 kHeartbeatPeriodMs = 200;
 const qint64 kStartWaitMs = 2000;
 const int kHeartbeatTimeoutMs = 1000;
+// 附着 arp_rtdbmng 建的段时最多等这么久。
+const qint64 kAttachWaitMs = 20000;
 // 同步计数在状态文件里至少每秒刷新一次，自检据此算带宽。
 const qint64 kStatusPeriodMs = 1000;
 // 改库同步判角色时两条记录的 NODEID，只在本节点内区分本机与对端。
@@ -143,14 +145,23 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_cutA(false)
     , m_cutB(false)
     , m_stopRequested(false)
+    , m_commandCursor()
+    , m_publishedRole(-1)
 {
 }
 
 PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &arguments)
 {
     PairNodeOptions options;
-    for (int i = 0; i + 1 < arguments.size(); ++i) {
+    for (int i = 0; i < arguments.size(); ++i) {
         const QString &name = arguments.at(i);
+        if (name == QLatin1String("--attach")) {
+            options.attachRealtime = true;
+            continue;
+        }
+        if (i + 1 >= arguments.size()) {
+            break;
+        }
         const QString &value = arguments.at(i + 1);
         if (name == QLatin1String("--instance")) {
             options.instance = value;
@@ -196,9 +207,26 @@ StandbyPairNode::~StandbyPairNode()
 
 bool StandbyPairNode::setupRealtime()
 {
-    const rtdb::WriteStatus status = rtdb::RtdbMng::instance().createShared(
-        m_options.instance.toStdString(), nodeCapacity(m_options.points));
-    return status == rtdb::kOk;
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    const std::string instance = m_options.instance.toStdString();
+    bool ok = false;
+    if (m_options.attachRealtime) {
+        // 产品部署：段由 arp_rtdbmng 建，节点与 scada 一起附着。宿主可能还在启动，等一会儿。
+        QElapsedTimer clock;
+        clock.start();
+        while (!ok && clock.elapsed() < kAttachWaitMs) {
+            ok = realtime.attachShared(instance) == rtdb::kOk;
+            if (!ok) {
+                QThread::msleep(100);
+            }
+        }
+    } else {
+        ok = realtime.createShared(instance, nodeCapacity(m_options.points)) == rtdb::kOk;
+    }
+    if (ok) {
+        m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
+    }
+    return ok;
 }
 
 void StandbyPairNode::setupMachine()
@@ -248,8 +276,19 @@ void StandbyPairNode::updateCards()
 void StandbyPairNode::handleCommands(qint64 nowMs)
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    rtdb::CommandValue command;
-    while (realtime.popCommand(&command)) {
+    std::vector<rtdb::CommandValue> commands;
+    std::uint64_t lost = 0;
+    realtime.readCommandSince(&m_commandCursor, &commands, 64, &lost);
+    if (!m_options.attachRealtime) {
+        // 自己建的段没有 scada 取命令，读过的取掉，免得队列满。
+        rtdb::CommandValue drained;
+        while (realtime.popCommand(&drained)) {
+        }
+    }
+    for (const rtdb::CommandValue &command : commands) {
+        if (command.controlStep != kNodeCommandStep) {
+            continue;
+        }
         switch (static_cast<int>(command.CTRLSIGNALID)) {
         case PairCommandCutA:
             m_cutA = true;
@@ -401,6 +440,18 @@ dbmodify::CommitResult StandbyPairNode::commitModify(const dbmodify::OnlineModif
         return dbmodify::CommitResult::failure(QStringLiteral("改库日志还没从库里装入"));
     }
     return m_modify.commit(batch, nowMs, &m_bus, m_options.busName);
+}
+
+void StandbyPairNode::publishRole()
+{
+    const int role
+        = m_machine.localRole() == RoleMaster ? rtdb::NodeRoleMaster : rtdb::NodeRoleStandby;
+    if (role == m_publishedRole) {
+        return;
+    }
+    if (rtdb::RtdbMng::instance().setNodeRole(role) == rtdb::kOk) {
+        m_publishedRole = role;
+    }
 }
 
 void StandbyPairNode::followRole()
@@ -576,6 +627,7 @@ int StandbyPairNode::run()
             m_machine.tick(now);
         }
         followRole();
+        publishRole();
         updateModifyRoles(now);
         m_modify.tick(now, &m_bus, m_options.busName);
         m_modifyStore.load(&m_modifyServer, now);
@@ -590,6 +642,8 @@ int StandbyPairNode::run()
         QCoreApplication::processEvents();
         QThread::msleep(20);
     }
+    // 节点正常退出：段头角色写回未定，scada 按单机照常工作（节点被强制结束时角色留在最后一次写的值）。
+    rtdb::RtdbMng::instance().setNodeRole(rtdb::NodeRoleUnknown);
     return 0;
 }
 

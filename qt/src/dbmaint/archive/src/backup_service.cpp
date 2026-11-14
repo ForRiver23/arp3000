@@ -6,11 +6,14 @@
 #include "arp/dbmaint/archive_writer.h"
 #include "arp/standby/column_values.h"
 #include "archive_format.h"
+#include "arp/dbmaint/table_titles.h"
 #include "sql_dialect.h"
 #include "table_io.h"
 
 #include <QDateTime>
+#include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 
 namespace arp {
 namespace dbmaint {
@@ -187,12 +190,12 @@ public:
     bool beginTable(const ArchiveTableInfo &info, QString *errorMessage) override {
         m_table = findCatalogTable(info.name);
         if (m_table == nullptr || !(columnNames(*m_table) == info.columns)) {
-            return fail(errorMessage, QString::fromUtf8("表 %1 与当前库结构不一致").arg(info.name));
+            return fail(errorMessage, QString::fromUtf8("%1与当前库结构不一致").arg(tableTitle(info.name)));
         }
         qint64 removed = 0;
         if (!m_db->execParams(deleteSql(m_dialect, *m_table, QString()), QList<DbParam>(), &removed,
                               errorMessage)) {
-            return fail(errorMessage, QString::fromUtf8("清空 %1 失败: %2").arg(info.name, *errorMessage));
+            return fail(errorMessage, QString::fromUtf8("清空%1失败: %2").arg(tableTitle(info.name), *errorMessage));
         }
         deleted += removed > 0 ? removed : 0;
         m_columns = allColumns(*m_table);
@@ -208,8 +211,8 @@ public:
         }
         qint64 affected = 0;
         if (!m_db->execParams(m_insert, params, &affected, errorMessage)) {
-            return fail(errorMessage, QString::fromUtf8("写 %1 的第 %2 行失败: %3")
-                                          .arg(tableName(*m_table))
+            return fail(errorMessage, QString::fromUtf8("写%1的第 %2 行失败: %3")
+                                          .arg(tableTitle(tableName(*m_table)))
                                           .arg(m_written + 1)
                                           .arg(*errorMessage));
         }
@@ -233,8 +236,8 @@ public:
             return false;
         }
         if (count != info.rows || m_written != info.rows) {
-            return fail(errorMessage, QString::fromUtf8("%1 写入后有 %2 行，文件里是 %3 行")
-                                          .arg(info.name)
+            return fail(errorMessage, QString::fromUtf8("%1写入后有 %2 行，文件里是 %3 行")
+                                          .arg(tableTitle(info.name))
                                           .arg(count)
                                           .arg(info.rows));
         }
@@ -315,7 +318,7 @@ bool checkRestorable(arp::db::Database *db, const ArchiveManifest &manifest, con
     for (int i = 0; i < manifest.tables.size(); ++i) {
         const CatalogTable *table = findCatalogTable(manifest.tables.at(i).name);
         if (table == nullptr) {
-            return fail(errorMessage, QString::fromUtf8("备份文件里的表 %1 不在当前库结构里").arg(manifest.tables.at(i).name));
+            return fail(errorMessage, QString::fromUtf8("备份文件里的%1不在当前库结构里").arg(tableTitle(manifest.tables.at(i).name)));
         }
         if (options.target == RestoreTarget::EmptyDatabase) {
             qint64 count = 0;
@@ -323,7 +326,7 @@ bool checkRestorable(arp::db::Database *db, const ArchiveManifest &manifest, con
                 return false;
             }
             if (count != 0) {
-                return fail(errorMessage, QString::fromUtf8("目标库的 %1 不是空的，不能按空库恢复").arg(tableName(*table)));
+                return fail(errorMessage, QString::fromUtf8("目标库的%1不是空的，不能按空库恢复").arg(tableTitle(tableName(*table))));
             }
         }
     }
@@ -389,6 +392,17 @@ bool backupDatabase(arp::db::Database *db, const QString &path, const BackupOpti
         return fail(errorMessage, QString::fromUtf8("数据库没有连接"));
     }
     return runBackup(db, path, options, progress, summary, errorMessage);
+}
+
+QString defaultBackupFileName(const arp::db::Database &db, const QDateTime &when) {
+    QString name = QFileInfo(db.databaseName()).completeBaseName();
+    /* 文件名里只留字母、数字（含中文）、下划线和横线。 */
+    name.replace(QRegularExpression(QStringLiteral("[^\\w\\-]"), QRegularExpression::UseUnicodePropertiesOption),
+                 QStringLiteral("_"));
+    if (name.isEmpty()) {
+        name = QStringLiteral("database");
+    }
+    return QStringLiteral("%1-%2.arpbak").arg(name, when.toString(QStringLiteral("yyyyMMdd-HHmmss")));
 }
 
 bool inspectArchive(const QString &path, ArchiveManifest *manifest, QString *errorMessage) {

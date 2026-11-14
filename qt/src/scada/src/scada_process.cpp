@@ -62,10 +62,10 @@ QString processText(const char *source)
     return QCoreApplication::translate("ScadaProcess", source);
 }
 
-// 置数产生的告警在事件名前加置数标记，人机据此区分（标记的写法待与人机分道确认）。
+// 置数产生的告警在事件名前加置数标记「【置数】」（全角方括号，与人机分道约定），人机据此区分。
 void markManual(ScadaEvents *events)
 {
-    const QString mark = processText("[置数]");
+    const QString mark = processText("【置数】");
     for (HtCosLog &row : events->cos) {
         row.YXNAME = mark + row.YXNAME;
     }
@@ -157,6 +157,7 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_dbOk(true)
     , m_manualDirty(false)
     , m_manualSavedMs(0)
+    , m_nodeRole(-1)
 {
 }
 
@@ -279,10 +280,11 @@ bool ScadaProcess::seedSequences(QString *error)
         || !maxSequence(&m_db, "HTOPERATIONLOG", &maxOper, error)) {
         return false;
     }
-    m_seqCos = std::max(seed.values[0], maxCos);
-    m_seqSoe = std::max(seed.values[1], maxSoe);
-    m_seqLimit = std::max(seed.values[2], maxLimit);
-    m_seqOper = std::max(seed.values[3], maxOper);
+    // 由备升主时再调一次：内存里的序号（还没写进库的事件）也不能倒退。
+    m_seqCos = std::max(m_seqCos, std::max(seed.values[0], maxCos));
+    m_seqSoe = std::max(m_seqSoe, std::max(seed.values[1], maxSoe));
+    m_seqLimit = std::max(m_seqLimit, std::max(seed.values[2], maxLimit));
+    m_seqOper = std::max(m_seqOper, std::max(seed.values[3], maxOper));
     // 保存值记为库里现在的值，序号推进了才会写回 HTLOCALID。
     m_seqSavedCos = seed.values[0];
     m_seqSavedSoe = seed.values[1];
@@ -294,6 +296,12 @@ bool ScadaProcess::seedSequences(QString *error)
 
 void ScadaProcess::tick()
 {
+    followRole();
+    if (m_nodeRole == rtdb::NodeRoleStandby) {
+        drainAsStandby();
+        flushEvents();
+        return;
+    }
     // 人工命令先执行：之后出队的现场值按新的人工状态处理。
     pumpManual();
     pumpDigital();
@@ -304,6 +312,113 @@ void ScadaProcess::tick()
     pumpResults();
     recordEvents(m_runtime.poll());
     flushEvents();
+}
+
+void ScadaProcess::followRole()
+{
+    const int role = rtdb::RtdbMng::instance().nodeRole();
+    if (role < 0 || role == m_nodeRole) {
+        return;
+    }
+    const int previous = m_nodeRole;
+    m_nodeRole = role;
+    std::printf("arp_scada role=%d\n", role);
+    std::fflush(stdout);
+    if (previous == rtdb::NodeRoleStandby) {
+        promote();
+    }
+}
+
+void ScadaProcess::drainAsStandby()
+{
+    // 备机：现场值、遥控请求、遥控回执、人工命令都由主机处理（主备节点把本机人机的请求转给主机），
+    // 这里只取空队列，免得前置、人机写不进。断面、事件由主机经主备节点同步过来。
+    // 确认照常处理：本机库里该点未确认的变位行写成已确认（与主机按同一规则）。
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    std::vector<rtdb::AnalogValue> analog;
+    while (realtime.popYcBatch(&analog, kPumpBatch) > 0) {
+        analog.clear();
+    }
+    std::vector<rtdb::DigitalValue> digital;
+    while (realtime.popYxBatch(&digital, kPumpBatch) > 0) {
+        digital.clear();
+    }
+    std::vector<rtdb::PowerValue> power;
+    while (realtime.popYmBatch(&power, kPumpBatch) > 0) {
+        power.clear();
+    }
+    rtdb::SoeValue soe;
+    while (realtime.popSoe(&soe)) {
+    }
+    rtdb::CommandValue command;
+    while (realtime.popCommand(&command)) {
+    }
+    rtdb::ControlResult result;
+    while (realtime.popControlResult(&result)) {
+    }
+    rtdb::ManualCommand manual;
+    while (realtime.popManual(&manual)) {
+    }
+    pumpAcks();
+}
+
+void ScadaProcess::promote()
+{
+    // 由备升主：备机期间运行库没收过现场值，按断面（主机同步过来的值）重置，之后的现场值才按
+    // 真实的变化出事件；事件序号从库里（主机同步过来的行）重新装，接着编号，不与已有行冲突。
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    const QVector<qint64> analogIds = m_runtime.analogIds();
+    std::vector<std::int64_t> ids(analogIds.begin(), analogIds.end());
+    std::vector<rtdb::AnalogValue> analog;
+    std::vector<bool> found;
+    realtime.readYcBatch(ids, &analog, &found);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (!found[i]) {
+            continue;
+        }
+        RtAnalog row = m_runtime.analog(ids[i]);
+        row.REALVALUE = analog[i].REALVALUE;
+        row.STATUS = analog[i].STATUS;
+        row.BREAKLIMIT = analog[i].BREAKLIMIT;
+        m_runtime.setAnalog(row);
+    }
+    const QVector<qint64> digitalIds = m_runtime.digitalIds();
+    ids.assign(digitalIds.begin(), digitalIds.end());
+    std::vector<rtdb::DigitalValue> digital;
+    realtime.readYxBatch(ids, &digital, &found);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (!found[i]) {
+            continue;
+        }
+        RtDigital row = m_runtime.digital(ids[i]);
+        row.REALVALUE = static_cast<qint64>(digital[i].REALVALUE);
+        row.STATUS = digital[i].STATUS;
+        m_runtime.setDigital(row);
+    }
+    // 断面上处于人工状态、本机没有记录的点（主机置数、封锁的，经主备节点同步过来）补记录，
+    // 升主后照样能取消、解除。
+    const qint64 types[] = {manual_point::Analog, manual_point::Digital, manual_point::Power};
+    for (const qint64 type : types) {
+        std::vector<std::int64_t> heldIds;
+        std::vector<int> states;
+        realtime.readManualPoints(static_cast<int>(type), &heldIds, &states);
+        for (std::size_t i = 0; i < heldIds.size(); ++i) {
+            qint64 extra = 0;
+            ManualPoint point;
+            point.pointType = type;
+            point.pointId = heldIds[i];
+            point.state = states[i];
+            point.image = readImage(type, heldIds[i], &extra);
+            point.startMs = point.image.timeMs;
+            m_manual.adopt(point);
+        }
+    }
+    saveManual();
+    QString error;
+    if (!seedSequences(&error)) {
+        std::fprintf(stderr, "arp_scada: cannot reload event sequences after promotion: %s\n",
+                     utf8(error).c_str());
+    }
 }
 
 void ScadaProcess::pumpDigital()
@@ -454,11 +569,9 @@ void ScadaProcess::pumpAcks()
         const char *end = std::find(ack.ackPerson, ack.ackPerson + sizeof(ack.ackPerson), '\0');
         const QString person = QString::fromUtf8(ack.ackPerson,
                                                  static_cast<int>(end - ack.ackPerson));
-        const auto it = m_unacked.find(yxId);
-        if (it != m_unacked.end()) {
-            m_store.addAck(it.value(), person);
-            m_unacked.erase(it);
-        }
+        // 按点确认库里所有未确认的变位行（备机、刚升主的主机也按同一规则，不依赖内存里记的行）。
+        m_store.addAck(yxId, person);
+        m_unacked.remove(yxId);
         // 清未确认标志，断面上的值与品质保持不变。
         rtdb::DigitalValue current;
         if (realtime.readYx(yxId, &current)) {
