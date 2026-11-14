@@ -13,37 +13,13 @@
 | `02ae12d` | canvas：属性窗关联的点在配置库里找不到时另起一行说明 |
 | `ffcca7c` | soundplay：新模块 `arp_soundplay`（告警声音进程）与 `soundplay_command` 自检；越限闪烁按 `RTANALOG.ALARMFLASHFLAG` |
 
-## 进行中：B 分级闪烁与声音
+## B 分级闪烁与声音（2026-11-14 完成）
 
-已提交（`ffcca7c`）：`qt/src/soundplay` 整个模块（命令协议、WAV/内置提示音、系统后端 winmm/ALSA 运行时加载、放音排程、服务端、客户端通道 `SoundChannel`、自检），顶层 `qt/CMakeLists.txt` 只追加了它的 `add_subdirectory` 块；运行目录装 `ALARMFLASHFLAG`，越限闪烁。
-
-未提交（存成补丁 `docs/handoff/l6-ui-b-client-wip.patch`，`git apply` 干净，**还没编译过**）：
-
-- `client/src/alarm_sound.{h,cpp}`：`soundLevelOf(category)`（事故→事故；预告、越限→预告；告知、无类型的 COS→告知；其余不响不弹），`AlarmSoundSettings`（本机 `conf/alarm_sound.ini`，缺省：事故响、一直响到确认、自动弹出；预告 3 遍、不弹；告知不响不弹；静音），`SoundSink` 接口，`AlarmSoundController`（新来的未确认告警里最高一级、开了声音就 play，比正在响的低不打断；正在响的那一级全部确认后 stop；开了自动弹出就 `popupRequested`；静音发 `mute`）。
-- `client/src/alarm_settings_dialog.{h,cpp}`：告警窗「设置」（每级：响声、响几遍（0=一直响到确认）、声音文件、自动弹出），模态。
-- `alarm_window`：「打印」用 `QPrintPreviewDialog`（`printHtml()`、`printTo(QPrinter*)`），「设置」发 `settingsRequested`；样例告警加一条「事故跳闸」（启动自检要求告警窗自动弹出，以后只有开了自动弹出的级别才弹）。
-- `alarm_model`：`AlarmEvent::signalId`（COS、SOE 的 YXID），`AlarmModel::ackSignals(ids)`；`alarm_feed` 填 signalId。
-
-续做 B 还要：
-
-1. 打补丁，`client/CMakeLists.txt` 加两对源文件，链 `arp_soundplay_core` 和 `Qt5::PrintSupport`（`find_package` 加 PrintSupport）。
-2. `TaskBar`：持有 `AlarmSoundSettings`（`defaultPath()` 读）、`SoundChannel`（实例名同 `--instance`，缺省 main）与一个 `SoundSink` 适配、`AlarmSoundController`；`onAlarmPoll` 里新事件交给 `eventsArrived`；`refreshAlarmChrome` 的自动弹出改成 `controller->wantsPopup()`，`popupRequested` 接 `showAlarmWindow`；`settingsRequested` 弹设置窗，确定后存 ini；任务栏加「静音」开关（可勾的按钮，需新图标 `IconKind::Mute`，图标任务里统一画）；`confirmSwitch` 成功后按该图元的合位、分位点调 `ackSignals`，让声音停。
-3. 自检：级别 →（闪、响几遍、弹窗）映射表；用记录型 `SoundSink` 核对：事故 play 0 直到确认后 stop、预告 play 3、告知不发、事故响时来预告不打断、静音不发；打印到 PDF（`QPrinter::PdfFormat`，临时目录）非空；设置存取 ini 往返。
-4. `qt/src/launcher/launcher.ini.example` 加最小的一段（归工程化分道，报告里写明）：
-   ```ini
-   ; 告警声音：arp_client 经本地套接字发命令。没有声卡时只记日志。
-   [arp_soundplay]
-   program=arp_soundplay
-   args=--instance main
-   optional=true
-   restart_limit=5
-   ready_ms=1000
-   ```
-5. `docs/ui/alarm-window.md`：第 2 节「打印」「设置」改为已做；新增第 6 节「闪烁与声音」（级别来源 `RTDIGITAL.ALARMSIGNALTYPE`，常量在 `client/src/alarm_feed.h`；映射表；确认后停闪停响；多级按最高级；arp_soundplay 协议；设置存本机 ini）。
+`ffcca7c` 的 `arp_soundplay` 之后，客户端部分单独一个提交：`client/src/alarm_sound.{h,cpp}`（级别映射、本机 ini 设置、`AlarmSoundController`、发给声音进程的 `ChannelSoundSink`）、`alarm_settings_dialog.{h,cpp}`（告警窗「设置」）、告警窗「打印」（预览后打印当前分类）、任务栏「静音」开关与告警灯闪烁、主接线图上确认变位时一并确认告警窗里该点的告警（`SldRefresher::bindingOf`）；自检 `client_sound` 与 `client_check` 里的接线检查；`launcher.ini.example` 加 `[arp_soundplay]` 段（归工程化分道，已在报告里写明）；规范 `docs/ui/alarm-window.md` 第 6 节。
 
 ## 剩余任务（按顺序）
 
-1. **B 分级闪烁与声音（续）**，见上。用户原话要点：事故闪烁、告警窗自动弹出、声音连续长鸣直到确认；预告和越限闪烁、响 3 次；告知只闪不响；确认后停闪停响；多级按最高级响；声音由独立进程 arp_soundplay；告警窗「设置」接通（每级声音文件和次数、是否自动弹出，存本机 conf 的 ini，不进库）；任务栏加静音开关；告警窗打印（PrintSupport 已放开）。
+1. ~~B 分级闪烁与声音~~（已完成，见上）。
 2. **元件与文字描述分离**：名称/设备编号作为元件的附属对象，可单独拖动、单独设字体/字号/颜色、可隐藏；偏移随画面内容保存（格式升到 12，旧版照读、按 sld-style 第 6 节自动摆放）；移动元件时文字保持相对位置；双击文字打开文字属性（模态、可撤销）；运行画面按保存的位置画；`canvas_repaint` 自检覆盖文字。
 3. **悬停信息卡**（运行主接线图）：有关联的图元停约 0.5 s 弹出、移开即收；内容：设备名与厂站、间隔；每个关联信号（合位、分位、遥控、数据关联、隐藏关联）的描述、当前值与单位、品质（正常/中断/无效/过期）、时标；未确认告警及级别（与 B 同源）；挂牌状态；没关联不弹；外观随运行画面、零 QSS、不露表名列名；客户端补齐遥控、遥脉、遥设名称装载（`RuntimeCatalog`）；编辑器提示保持简短（图元名 + 关联信号描述，不显示实时值）；自检：弹出、内容、无关联不弹、品质变化后刷新。
 4. **主接线图右键人工置数/封锁**（等性能分道的置数命令接口，主线通知后再做）：右键有关联的图元「人工置数…」「取消置数」「封锁」「解除封锁」，开关类「置合」「置分」；要操作权限；品质为置数/封锁时图元上有标记（规范写进 sld-style）；悬停信息卡显示置数状态与操作人。
@@ -72,5 +48,5 @@
 ## 续做时的第一步
 
 1. `git merge lane/l6-ui`（拿主线验收后的最新状态）。
-2. `git apply docs/handoff/l6-ui-b-client-wip.patch`，按上面「续做 B 还要」的 1～5 做完 B，编译、`ctest -R 'soundplay|client|canvas|studio'` 全过后单独提交；补丁文件在同一提交里删掉。
+2. 按「剩余任务」的顺序接着做下一项；每项单独提交，`ctest -R 'studio|ui_|canvas|symbols|client|realtime|soundplay|maint'` 全过。
 3. 构建目录放在会话的暂存目录里（`cmake -S qt -B <构建目录> -DCMAKE_CXX_COMPILER=g++`，`-j2`）；格式化只用 `git clang-format --binary /usr/bin/clang-format HEAD -- qt/src`。

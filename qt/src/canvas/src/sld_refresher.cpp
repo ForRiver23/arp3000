@@ -261,6 +261,18 @@ DisplayState SldRefresher::stateOf(const QString &elementId) const
     return m_last.value(elementId);
 }
 
+bool SldRefresher::bindingOf(const QString &elementId, ElementBinding *binding) const {
+    for (int i = 0; i < m_bindings.size(); ++i) {
+        if (m_bindings.at(i).elementId == elementId) {
+            if (binding != nullptr) {
+                *binding = m_bindings.at(i);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 int SldRefresher::bindingCount() const
 {
     return m_bindings.size();

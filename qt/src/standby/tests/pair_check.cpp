@@ -2,7 +2,9 @@
 // 返回 0 表示全部通过。总超时 60 秒。
 //
 // 本进程（控制端）起两个子进程节点（同一个程序，--node 模式），两个节点各有一个实时库段，
-// 双网两个平面都在回环上，端口段与实例名每次运行随机选取。场景：
+// 双网两个平面都在回环上。端口段在临时端口范围以外随机选取，节点绑不上时换一段重起；
+// 实例名、netbus 进程名带进程号和随机后缀，库与状态文件在临时目录里
+// （tests/loopback_ports.h）。场景：
 //   1. 正常选主：主机偏好的节点为主，另一个为备。
 //   2. 杀主机：备机在心跳超时后升主。
 //   3. 恢复：原主机重新启动，回到备，且任何时刻两边都不同时为主。
@@ -13,6 +15,7 @@
 
 #include "arp/rtdb/rtdb_mng.h"
 
+#include "loopback_ports.h"
 #include "standby_pair_node.h"
 
 #include "arp/db/database.h"
@@ -23,7 +26,6 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
@@ -32,8 +34,6 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QUdpSocket>
-#include <QTcpServer>
 
 #include <algorithm>
 #include <cstdio>
@@ -46,6 +46,7 @@ using arp::standby::PairCommandConnectA;
 using arp::standby::PairCommandCutA;
 using arp::standby::PairCommandStop;
 using arp::standby::StandbyPairNode;
+using arp::standby::kNodeExitNetworkUnavailable;
 
 const char kProgramName[] = "arp_standby_pair_check";
 const char kProgramVersion[] = "2.01beta";
@@ -109,45 +110,32 @@ NodeStatus readStatus(const QString &path)
     return status;
 }
 
-// 连续两个回环端口块：TCP 与 UDP 都能绑。找不到返回 -1。
-int allocatePortBlock(int count)
-{
-    const QHostAddress host(QHostAddress::LocalHost);
-    for (int attempt = 0; attempt < 64; ++attempt) {
-        const int base = QRandomGenerator::global()->bounded(20000, 60000 - count);
-        bool allFree = true;
-        for (int offset = 0; offset < count && allFree; ++offset) {
-            const quint16 candidate = static_cast<quint16>(base + offset);
-            QTcpServer tcp;
-            QUdpSocket udp;
-            allFree = tcp.listen(host, candidate) && udp.bind(host, candidate);
-        }
-        if (allFree) {
-            return base;
-        }
-    }
-    return -1;
-}
-
-QString uniqueTag()
-{
-    return QStringLiteral("%1_%2")
-        .arg(QCoreApplication::applicationPid())
-        .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
-}
+// 一次运行里两个节点共用的参数。
+struct PairRun {
+    QString program;
+    QString instanceA;
+    QString instanceB;
+    QString statusA;
+    QString statusB;
+    QString iniA;
+    QString iniB;
+    QString busName;
+};
 
 // 启动一个节点子进程。端口对称：本端 A 的对端是对端 A，依此类推。
-void startNode(QProcess *node, const QString &program, const QString &instance,
-               const QString &name, int hostProp, int peerProp, int base, bool isFirst,
-               const QString &statusPath, const QString &dbConfig)
+void startNode(QProcess *node, const PairRun &run, int base, bool isFirst)
 {
+    const QString &instance = isFirst ? run.instanceA : run.instanceB;
+    const QString name = isFirst ? QStringLiteral("node_a") : QStringLiteral("node_b");
+    const int hostProp = isFirst ? 1 : 2;
+    const int peerProp = isFirst ? 2 : 1;
     // 节点 X 的本地端口是 base+0 (A) 与 base+1 (B)，对端是 base+2 与 base+3；节点 Y 反过来。
     const int localA = isFirst ? base : base + 2;
     const int peerA = isFirst ? base + 2 : base;
     const int localB = isFirst ? base + 1 : base + 3;
     const int peerB = isFirst ? base + 3 : base + 1;
     node->setProcessChannelMode(QProcess::MergedChannels);
-    node->start(program, QStringList()
+    node->start(run.program, QStringList()
                              << QStringLiteral("--node")
                              << QStringLiteral("--instance") << instance
                              << QStringLiteral("--name") << name
@@ -159,10 +147,12 @@ void startNode(QProcess *node, const QString &program, const QString &instance,
                              << QStringLiteral("--port-local-b") << QString::number(localB)
                              << QStringLiteral("--port-peer-b") << QString::number(peerB)
                              << QStringLiteral("--points") << QString::number(kPointCount)
-                             << QStringLiteral("--status-file") << statusPath
+                             << QStringLiteral("--status-file")
+                             << (isFirst ? run.statusA : run.statusB)
                              << QStringLiteral("--peer-name")
                              << (isFirst ? QStringLiteral("node_b") : QStringLiteral("node_a"))
-                             << QStringLiteral("--db-config") << dbConfig);
+                             << QStringLiteral("--db-config") << (isFirst ? run.iniA : run.iniB)
+                             << QStringLiteral("--bus-name") << run.busName);
 }
 
 // 写一条命令到节点的实时库命令队列，节点会据此切断或恢复平面。
@@ -251,6 +241,44 @@ void stopNode(QProcess *node, const QString &instance)
         node->kill();
         node->waitForFinished(5000);
     }
+}
+
+// 起两个节点，等到选主完成（偏好为主的 node_a 为主、node_b 为备）。节点绑不上端口
+// （别的自检同时选中了同一段）时两个都停掉，换一段端口重起。返回所用的端口段首，失败返回 -1。
+int startPair(QProcess *nodeA, QProcess *nodeB, const PairRun &run)
+{
+    for (int attempt = 1; attempt <= arp::standby::kPortAttempts; ++attempt) {
+        const int base = arp::standby::allocateLoopbackPortBlock(4);
+        if (base < 0) {
+            std::fprintf(stderr, "%s: no free loopback port block\n", kProgramName);
+            return -1;
+        }
+        QFile::remove(run.statusA);
+        QFile::remove(run.statusB);
+        startNode(nodeA, run, base, true);
+        startNode(nodeB, run, base, false);
+        const bool ready = waitUntil([&]() {
+            if (nodeA->state() == QProcess::NotRunning || nodeB->state() == QProcess::NotRunning) {
+                return true;
+            }
+            return readStatus(run.statusA).role == 1 && readStatus(run.statusB).role == 2;
+        }, kWaitMs);
+        const bool exitedA = nodeA->state() == QProcess::NotRunning;
+        const bool exitedB = nodeB->state() == QProcess::NotRunning;
+        if (ready && !exitedA && !exitedB) {
+            return base;
+        }
+        const bool portsBusy = (exitedA && nodeA->exitCode() == kNodeExitNetworkUnavailable)
+            || (exitedB && nodeB->exitCode() == kNodeExitNetworkUnavailable);
+        stopNode(nodeA, run.instanceA);
+        stopNode(nodeB, run.instanceB);
+        if (!portsBusy) {
+            return -1;
+        }
+        std::printf("%s: ports %d..%d taken while the nodes started, retrying (%d)\n",
+                    kProgramName, base, base + 3, attempt);
+    }
+    return -1;
 }
 
 // 节点正常退出后，它的段应当已经释放，再附着得到「段不存在」。
@@ -355,7 +383,8 @@ int main(int argc, char *argv[])
                                 QStringLiteral("port-local-a"), QStringLiteral("port-peer-a"),
                                 QStringLiteral("port-local-b"), QStringLiteral("port-peer-b"),
                                 QStringLiteral("points"), QStringLiteral("status-file"),
-                                QStringLiteral("db-config"), QStringLiteral("peer-name")};
+                                QStringLiteral("db-config"), QStringLiteral("peer-name"),
+                                QStringLiteral("bus-name")};
     for (const QString &name : hidden) {
         QCommandLineOption option(name, QStringLiteral("内部使用"), QStringLiteral("value"));
         if (name == QLatin1String("node")) {
@@ -383,41 +412,44 @@ int main(int argc, char *argv[])
 
     QElapsedTimer budget;
     budget.start();
-    const int base = allocatePortBlock(4);
-    if (base < 0) {
-        std::fprintf(stderr, "%s: no free loopback port block\n", kProgramName);
-        return 1;
-    }
     QTemporaryDir tempDir;
-    const QString tag = uniqueTag();
-    const QString instanceA = QStringLiteral("pair_%1_a").arg(tag);
-    const QString instanceB = QStringLiteral("pair_%1_b").arg(tag);
-    const QString statusA = QDir(tempDir.path()).filePath(QStringLiteral("node_a.json"));
-    const QString statusB = QDir(tempDir.path()).filePath(QStringLiteral("node_b.json"));
-    const QString program = QCoreApplication::applicationFilePath();
+    const QString tag = arp::standby::uniqueRunTag();
+    PairRun run;
+    run.program = QCoreApplication::applicationFilePath();
+    run.instanceA = QStringLiteral("pair_%1_a").arg(tag);
+    run.instanceB = QStringLiteral("pair_%1_b").arg(tag);
+    run.statusA = QDir(tempDir.path()).filePath(QStringLiteral("node_a.json"));
+    run.statusB = QDir(tempDir.path()).filePath(QStringLiteral("node_b.json"));
+    run.busName = QStringLiteral("pair_%1").arg(tag);
+    const QString &instanceA = run.instanceA;
+    const QString &instanceB = run.instanceB;
+    const QString &statusA = run.statusA;
+    const QString &statusB = run.statusB;
+    const QString &iniA = run.iniA;
+    const QString &iniB = run.iniB;
 
     // 给了驱动与结构脚本时，两个节点各用一个 SQLite 库，核对判定结果写回 RTNODEINFO。
-    QString iniA;
-    QString iniB;
     const QString driver = parser.value(QStringLiteral("driver"));
     const QString schema = parser.value(QStringLiteral("schema"));
     const bool withDb = !driver.isEmpty() && !schema.isEmpty();
     if (withDb) {
-        expectTrue(makeNodeDatabase(tempDir.path(), QStringLiteral("node_a"), driver, schema, &iniA)
+        expectTrue(makeNodeDatabase(tempDir.path(), QStringLiteral("node_a"), driver, schema,
+                                    &run.iniA)
                        && makeNodeDatabase(tempDir.path(), QStringLiteral("node_b"), driver,
-                                           schema, &iniB),
+                                           schema, &run.iniB),
                    "node databases created");
     }
 
     QProcess nodeA;
     QProcess nodeB;
-    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA, iniA);
-    startNode(&nodeB, program, instanceB, QStringLiteral("node_b"), 2, 1, base, false, statusB, iniB);
 
     // 1. 正常选主：偏好为主的节点是主机，另一个是备机。
-    expectTrue(waitUntil([&]() {
-        return readStatus(statusA).role == 1 && readStatus(statusB).role == 2;
-    }, kWaitMs), "normal: node_a becomes master and node_b standby");
+    const int base = startPair(&nodeA, &nodeB, run);
+    if (base < 0) {
+        std::fprintf(stderr, "%s: FAIL normal: node_a becomes master and node_b standby\n",
+                     kProgramName);
+        return 1;
+    }
     // RTNODEINFO 写回：MAINSLAVESTATUS 主 1、备 2，NODESTATUS 在线 1（arp/standby/column_values.h）。
     if (withDb) {
         expectTrue(waitUntil([&]() {
@@ -444,7 +476,8 @@ int main(int argc, char *argv[])
     overlapClock.start();
     qint64 overlapStart = -1;
     qint64 worstOverlap = 0;
-    startNode(&nodeA, program, instanceA, QStringLiteral("node_a"), 1, 2, base, true, statusA, iniA);
+    // 原主机重启用同一段端口：它的端口在临时端口范围以外，停掉的这几秒里不会被出站连接占走。
+    startNode(&nodeA, run, base, true);
     const bool recovered = waitUntil([&]() {
         const NodeStatus a = readStatus(statusA);
         const NodeStatus b = readStatus(statusB);
@@ -458,6 +491,10 @@ int main(int argc, char *argv[])
         }
         return a.role == 1 && b.role == 2;
     }, kWaitMs);
+    if (nodeA.state() == QProcess::NotRunning) {
+        std::fprintf(stderr, "%s: restarted node_a exited with code %d\n", kProgramName,
+                     nodeA.exitCode());
+    }
     expectTrue(recovered, "recovery: restarted host takes the master role back, the other returns to standby");
     expectTrue(worstOverlap <= kMaxOverlapMs,
                "recovery: both-master overlap stays within one heartbeat window");

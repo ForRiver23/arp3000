@@ -67,8 +67,9 @@ int ControlDispatcher::dispatchedCount() const
 
 void ControlDispatcher::onPoll()
 {
+    // 只取遥控下行队列：scada 把通过状态机的阶段写在这里。命令队列是操作员请求，归 scada 取。
     rtdb::CommandValue command;
-    while (m_db->popCommand(&command)) {
+    while (m_db->popControlDown(&command)) {
         dispatch(command);
     }
 }

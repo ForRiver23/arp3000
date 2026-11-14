@@ -1,6 +1,6 @@
 # arp_soundplay（告警声音进程）
 
-对应 NS3000 的 soundplay。`arp_client` 经本地套接字 `arp_soundplay_<实例名>` 发命令，本进程按级别放声音（docs/ui/alarm-window.md「闪烁与声音」，待补）。只用 Qt Core、Network；声卡在运行时接：Windows 链 winmm 用 `PlaySound` 放内存里的 WAV，Linux 运行时加载 `libasound.so.2`（不需要编译期 ALSA 头文件）在线程里写 PCM。没有声卡或 ALSA 打不开时只记一条日志（`arp_soundplay: …`），进程照常运行。
+对应 NS3000 的 soundplay。`arp_client` 经本地套接字 `arp_soundplay_<实例名>` 发命令，本进程按级别放声音（docs/ui/alarm-window.md 第 6 节「闪烁与声音」）。只用 Qt Core、Network；声卡在运行时接：Windows 链 winmm 用 `PlaySound` 放内存里的 WAV，Linux 运行时加载 `libasound.so.2`（不需要编译期 ALSA 头文件）在线程里写 PCM。没有声卡或 ALSA 打不开时只记一条日志（`arp_soundplay: …`），进程照常运行。
 
 ## 对应的表
 

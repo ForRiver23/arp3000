@@ -260,6 +260,27 @@ void AlarmModel::ackRow(int row)
     emit countsChanged();
 }
 
+QList<qint64> AlarmModel::ackSignals(const QList<qint64> &signalIds) {
+    QList<qint64> acked;
+    QList<AlarmEvent> *lists[] = {&m_all, &m_pending};
+    for (int l = 0; l < 2; ++l) {
+        for (int i = 0; i < lists[l]->size(); ++i) {
+            AlarmEvent &event = (*lists[l])[i];
+            if (!event.acked && event.signalId > 0 && signalIds.contains(event.signalId)) {
+                event.acked = true;
+                acked.append(event.id);
+            }
+        }
+    }
+    if (!acked.isEmpty()) {
+        if (!m_visible.isEmpty()) {
+            emit dataChanged(index(0, 0), index(m_visible.size() - 1, ColCount - 1));
+        }
+        emit countsChanged();
+    }
+    return acked;
+}
+
 void AlarmModel::ackAllVisible()
 {
     bool changed = false;

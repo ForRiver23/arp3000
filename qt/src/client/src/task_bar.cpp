@@ -2,6 +2,8 @@
 
 #include "alarm_feed.h"
 #include "alarm_model.h"
+#include "alarm_settings_dialog.h"
+#include "alarm_sound.h"
 #include "alarm_window.h"
 #include "memory_user_directory.h"
 #include "process_guard.h"
@@ -25,6 +27,7 @@
 #include "realtime_page.h"
 #include "arp/report/report_auto_printer.h"
 #include "arp/report/report_page.h"
+#include "arp/soundplay/sound_channel.h"
 
 #include <QAction>
 #include <QApplication>
@@ -61,6 +64,8 @@ namespace client {
 namespace {
 
 const int kClockTickMs = 1000;
+/* 告警灯闪烁的半周期，与主接线图的闪烁相位一致。 */
+const int kAlarmFlashMs = 500;
 const int kDefaultLoginMinutes = 24 * 60;
 const char kStudioProgram[] = "arp_studio";
 
@@ -150,22 +155,27 @@ TaskBar::TaskBar(QWidget *parent)
       m_userLabel(nullptr),
       m_safeLabel(nullptr),
       m_alarmButton(nullptr),
+      m_muteButton(nullptr),
       m_clockLabel(nullptr),
       m_studioAction(nullptr),
       m_loginAction(nullptr),
       m_exitAction(nullptr),
       m_alarmTimer(nullptr),
       m_loginTimer(new QTimer(this)),
+      m_flashTimer(new QTimer(this)),
+      m_flashPhase(true),
       m_publisher(new arp::ui::SessionPublisher(this)),
       m_guard(new ProcessGuard(this)),
       m_loginMinutes(kDefaultLoginMinutes),
+      m_soundSettings(new AlarmSoundSettings),
+      m_soundChannel(nullptr),
+      m_sound(nullptr),
       m_refresher(nullptr),
       m_directory(new MemoryUserDirectory),
       m_studioAfterLogin(false),
       m_reportDb(nullptr),
       m_reportSettings(nullptr),
-      m_reportPrinter(nullptr)
-{
+      m_reportPrinter(nullptr) {
     setObjectName(QStringLiteral("taskbar"));
     setWindowTitle(tr("任务栏"));
     // 贴在屏幕底部的一条：无边框、置顶，主接线图和弹窗都盖不住它。
@@ -194,6 +204,30 @@ TaskBar::TaskBar(QWidget *parent)
     m_loginTimer->setSingleShot(true);
     connect(m_loginTimer, &QTimer::timeout, this, &TaskBar::logout);
 
+    /* 告警声音与弹出（docs/ui/alarm-window.md 第 6 节）：设置存本机 ini，声音由 arp_soundplay 放。
+     * 自检和截图不读写设置文件，也不去连本机可能正在运行的声音进程。 */
+    const bool offline =
+        inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
+    if (offline) {
+        m_defaultSink.reset(new NullSoundSink);
+    } else {
+        m_soundSettingsPath = AlarmSoundSettings::defaultPath();
+        m_soundSettings->load(m_soundSettingsPath);
+        m_soundChannel = new arp::soundplay::SoundChannel(this);
+        m_defaultSink.reset(new ChannelSoundSink(m_soundChannel));
+    }
+    m_sound = new AlarmSoundController(m_alarms->model(), m_soundSettings.get(),
+                                       m_defaultSink.get(), this);
+    connect(m_sound, &AlarmSoundController::popupRequested, this, [this]() {
+        if (isVisible()) {
+            showAlarmWindow();
+        }
+    });
+    connect(m_alarms->model(), &AlarmModel::countsChanged, this, &TaskBar::refreshAlarmChrome);
+    connect(m_alarms, &AlarmWindow::settingsRequested, this, &TaskBar::onAlarmSettings);
+    m_flashTimer->setInterval(kAlarmFlashMs);
+    connect(m_flashTimer, &QTimer::timeout, this, &TaskBar::onAlarmFlash);
+
     buildBar();
     refreshSessionUi();
     refreshAlarmChrome();
@@ -207,7 +241,12 @@ TaskBar::TaskBar(QWidget *parent)
     connect(m_guard, &ProcessGuard::processFault, m_messageLabel, &QLabel::setText);
 }
 
-TaskBar::~TaskBar() = default;
+/* 声音控制器在子对象里，比成员 m_defaultSink 晚析构：先拆掉它，免得析构途中再往已拆的去处发命令。
+ */
+TaskBar::~TaskBar() {
+    delete m_sound;
+    m_sound = nullptr;
+}
 
 SldView *TaskBar::sldView() const
 {
@@ -275,6 +314,12 @@ void TaskBar::buildBar()
     // 告警灯：有未复归告警时上色，单击随时重新打开告警窗。
     m_alarmButton = barButton(tr("告警"), QStringLiteral("taskbar.alarm"), this);
     connect(m_alarmButton, &QToolButton::clicked, this, &TaskBar::onShowAlarms);
+    // 静音开关：按下后告警不响声，闪烁和自动弹出照常；状态存本机设置。
+    m_muteButton = barButton(tr("静音"), QStringLiteral("taskbar.mute"), this);
+    m_muteButton->setCheckable(true);
+    m_muteButton->setChecked(m_soundSettings->muted());
+    m_muteButton->setToolTip(tr("告警不响声；闪烁和自动弹出照常"));
+    connect(m_muteButton, &QToolButton::toggled, this, &TaskBar::onMuteToggled);
     m_clockLabel = new QLabel(this);
     m_clockLabel->setObjectName(QStringLiteral("taskbar.clock"));
     m_clockLabel->setContentsMargins(gap, 0, gap, 0);
@@ -289,6 +334,7 @@ void TaskBar::buildBar()
     layout->addWidget(m_safeLabel);
     layout->addWidget(barSeparator(this));
     layout->addWidget(m_alarmButton);
+    layout->addWidget(m_muteButton);
     layout->addWidget(m_clockLabel);
 
     // 颜色全取应用的纸面调色板（main 里设）；只有时钟和信息区按 NS3000 任务栏另取 arp_ui 定义的色。
@@ -398,6 +444,10 @@ void TaskBar::showAll()
     m_sld->show();
     releaseTopmostOwner(m_sld);
     refreshAlarmChrome();
+    // 开了自动弹出的级别（缺省只有事故）还有未确认告警时，启动就弹出告警窗。
+    if (m_sound->wantsPopup()) {
+        showAlarmWindow();
+    }
     /* 自检和截图用带进程号的通道名，同一台机上同时运行的客户端不会抢同一个通道。 */
     const bool offline = inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
     if (offline && m_sessionChannel.isEmpty()) {
@@ -530,18 +580,70 @@ void TaskBar::publishSession()
     m_publisher->publish(m_session);
 }
 
+/* 告警灯：有未复归告警时上色；会闪的分类（事故、预告、越限、告知、变位）有未确认时闪，确认后停闪。
+ * 自动弹出告警窗只看新来的告警和启动时的未确认告警（AlarmSoundController），这里不弹。 */
 void TaskBar::refreshAlarmChrome()
 {
-    const bool open = hasUnrestoredAlarm();
-    // 有未复归告警时自动弹出；没有时不强行关闭，由值班员自己关。
-    if (open && isVisible() && !m_alarms->isVisible()) {
-        showAlarmWindow();
+    // 截图时不闪，灯常亮，截出来的图与截的时刻无关。
+    const bool snap = QApplication::instance()->property("arp.client.snap").toBool();
+    const bool flashing = m_sound != nullptr && m_sound->wantsFlash() && !snap;
+    if (flashing && !m_flashTimer->isActive()) {
+        m_flashPhase = true;
+        m_flashTimer->start();
+    } else if (!flashing && m_flashTimer->isActive()) {
+        m_flashTimer->stop();
+        m_flashPhase = true;
     }
-    if (open) {
+    applyAlarmLamp();
+}
+
+void TaskBar::applyAlarmLamp() {
+    const bool lit = m_flashPhase || !m_flashTimer->isActive();
+    if (hasUnrestoredAlarm() && lit) {
         ui::StatusColors::apply(m_alarmButton, ui::StatusTone::Alarm, true);
     } else {
         ui::StatusColors::apply(m_alarmButton, ui::StatusTone::Normal);
     }
+    m_alarms->setFlashPhase(lit);
+}
+
+void TaskBar::onAlarmFlash() {
+    m_flashPhase = !m_flashPhase;
+    applyAlarmLamp();
+}
+
+bool TaskBar::alarmFlashing() const { return m_flashTimer->isActive(); }
+
+AlarmSoundController *TaskBar::alarmSound() const { return m_sound; }
+
+void TaskBar::setSoundSink(SoundSink *sink) {
+    m_sound->setSink(sink != nullptr ? sink : m_defaultSink.get());
+}
+
+void TaskBar::onMuteToggled(bool muted) {
+    m_sound->setMuted(muted);
+    saveSoundSettings();
+}
+
+void TaskBar::saveSoundSettings() {
+    QString error;
+    if (!m_soundSettingsPath.isEmpty() && !m_soundSettings->save(m_soundSettingsPath, &error)) {
+        m_messageLabel->setText(tr("告警声音设置没有存上：%1").arg(error));
+    }
+}
+
+/* 告警窗「设置」：模态，确定后存本机 ini。自检不弹框。 */
+void TaskBar::onAlarmSettings() {
+    if (inCheck()) {
+        return;
+    }
+    AlarmSettingsDialog dialog(*m_soundSettings, m_alarms);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    *m_soundSettings = dialog.settings();
+    saveSoundSettings();
+    refreshAlarmChrome();
 }
 
 void TaskBar::showAlarmWindow()
@@ -808,6 +910,10 @@ bool TaskBar::openRealtime()
 void TaskBar::attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog)
 {
     m_instance = instanceName;
+    // 声音进程与实时库同一个实例名（arp_soundplay --instance）。
+    if (m_soundChannel != nullptr) {
+        m_soundChannel->setInstance(instanceName);
+    }
     QString error;
     /* 附着失败时主接线图显示断链，刷新器每 2 s 重试。 */
     m_live.attach(instanceName, &error);
@@ -852,18 +958,23 @@ void TaskBar::onAlarmPoll()
     if (!m_alarmFeed) {
         return;
     }
-    const QList<AlarmEvent> events = m_alarmFeed->poll();
+    deliverAlarms(m_alarmFeed->poll());
+}
+
+void TaskBar::deliverAlarms(const QList<AlarmEvent> &events) {
+    if (events.isEmpty()) {
+        return;
+    }
     for (int i = 0; i < events.size(); ++i) {
         m_alarms->model()->addEvent(events.at(i));
     }
-    if (!events.isEmpty()) {
-        const AlarmEvent &last = events.last();
-        m_messageLabel->setText(tr("%1  %2 %3 %4")
-                                    .arg(last.time.toString(QStringLiteral("MM-dd HH:mm:ss")), last.siteName,
-                                         last.bayName, last.text)
-                                    .simplified());
-        refreshAlarmChrome();
-    }
+    m_sound->eventsArrived(events);
+    const AlarmEvent &last = events.last();
+    m_messageLabel->setText(tr("%1  %2 %3 %4")
+                                .arg(last.time.toString(QStringLiteral("MM-dd HH:mm:ss")),
+                                     last.siteName, last.bayName, last.text)
+                                .simplified());
+    refreshAlarmChrome();
 }
 
 void TaskBar::onAlarmAckRequested(const QList<qint64> &eventIds)
@@ -892,7 +1003,20 @@ bool TaskBar::confirmSwitch(const QString &elementId)
         return false;
     }
     const QString person = m_session.isLoggedIn() ? m_session.userName() : tr("值班员");
-    return m_refresher->confirmChange(elementId, person);
+    if (!m_refresher->confirmChange(elementId, person)) {
+        return false;
+    }
+    /* 告警窗里这个图元的合位、分位点的变位告警一并确认，闪烁和响声随之停下。 */
+    arp::canvas::ElementBinding binding;
+    if (m_refresher->bindingOf(elementId, &binding)) {
+        QList<qint64> points;
+        points << binding.closedPointId;
+        if (binding.doublePoint && binding.openPointId > 0) {
+            points << binding.openPointId;
+        }
+        m_alarms->model()->ackSignals(points);
+    }
+    return true;
 }
 
 void TaskBar::onSwitchClicked(const QString &elementId)

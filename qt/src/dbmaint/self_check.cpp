@@ -24,6 +24,7 @@
 #include <QScrollBar>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTextStream>
 #include <QThread>
@@ -250,7 +251,10 @@ int runSelfCheck()
     expect(summary.contains(trLine("暂不可用")) &&
                session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
            "配置表钩子不写备份表");
-    QString csvPath = QDir::tempPath() + QString::fromLatin1("/arp-dbmaint-site.csv");
+    /* 导出文件放在本次运行独有的临时目录里，多个工作树同时跑自检不会互相覆盖。 */
+    QTemporaryDir csvDir;
+    expect(csvDir.isValid(), "建导出用的临时目录");
+    const QString csvPath = csvDir.filePath(QString::fromLatin1("site.csv"));
     expect(configHooks.exportTable(&session, QString::fromLatin1("CFGSITE"), csvPath, 0, &summary, &error),
            "导出已有厂站表");
     QString csvText;
@@ -273,7 +277,6 @@ int runSelfCheck()
     expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
                                   &error) == false,
            "主键重复被拒绝");
-    QFile::remove(csvPath);
 
     const QByteArray savedPassword = qgetenv("ARP_DB_PASSWORD");
     qunsetenv("ARP_DB_PASSWORD");
@@ -398,10 +401,12 @@ int runSelfCheck()
 
 int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
 {
-    /* 临时库放在系统临时目录，进程号做后缀，用完删掉。 */
-    const QString dbPath = QDir::tempPath() + QLatin1String("/arp-dbmaint-sqlite-")
-                           + QString::number(QCoreApplication::applicationPid()) + QLatin1String(".db");
-    QFile::remove(dbPath);
+    /* 临时库放在本次运行独有的临时目录里，目录随对象删掉。 */
+    QTemporaryDir dbDir;
+    if (!step(dbDir.isValid(), "建临时库目录", QString())) {
+        return 1;
+    }
+    const QString dbPath = dbDir.filePath(QString::fromLatin1("dbmaint.sqlite"));
     QString error;
     const QString ini = writeTemp(QString::fromLatin1(
                                       "driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
@@ -476,7 +481,6 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
            "SQLite 变位记录仍绑原列名");
 
     library.close();
-    QFile::remove(dbPath);
     QFile::remove(ini);
     if (g_failed == 0) {
         std::printf("SQLite 自检通过\n");

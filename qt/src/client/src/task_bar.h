@@ -42,12 +42,20 @@ class SldRefresher;
 struct RuntimeCatalog;
 }
 
+namespace soundplay {
+class SoundChannel;
+}
+
 namespace client {
 
+class AlarmSoundController;
+class AlarmSoundSettings;
 class AlarmWindow;
 class DbAlarmFeed;
 class ProcessGuard;
 class SldView;
+class SoundSink;
+struct AlarmEvent;
 
 /* 运行主程序的主窗口：停靠在屏幕底部的任务栏，版式同 NS3000：左边「开始」菜单和快捷按钮，
  * 中间信息区（最新告警），右边当前用户、安全运行天数、告警灯和时钟。
@@ -113,6 +121,14 @@ public:
     QMenu *startMenu() const;
     /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
     void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
+    /* 新到的告警：进告警窗，按级别响声、闪烁、弹出告警窗，信息区显示最后一条。告警流每周期调一次。
+     */
+    void deliverAlarms(const QList<AlarmEvent> &events);
+    AlarmSoundController *alarmSound() const;
+    /* 自检用：声音命令改发到 sink（不归任务栏所有）；nullptr 恢复原来的去处。 */
+    void setSoundSink(SoundSink *sink);
+    /* 任务栏告警灯和告警窗页签的灯正在闪（会闪的分类有未确认告警）。 */
+    bool alarmFlashing() const;
     /* 报表接入：配置库连接交给报表页（db 为空就不交）；本机设置 report/autoPrint 打开时才启动自动打印。
      * 库由调用方持有，必须已打开并比任务栏活得久。settings 为空时用缺省的 QSettings。 */
     void attachReportDatabase(arp::db::Database *db, QSettings *settings = nullptr);
@@ -131,6 +147,9 @@ private slots:
     void onOpenProtocol();
     void onExit();
     void onClockTick();
+    void onAlarmSettings();
+    void onMuteToggled(bool muted);
+    void onAlarmFlash();
 
 private:
     TaskBar(const TaskBar &) = delete;
@@ -142,6 +161,8 @@ private:
     void fitAboveBar(QWidget *window) const;
     void refreshSessionUi();
     void refreshAlarmChrome();
+    void applyAlarmLamp();
+    void saveSoundSettings();
     void publishSession();
     void openLogin();
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
@@ -162,17 +183,27 @@ private:
     QLabel *m_userLabel;
     QLabel *m_safeLabel;
     QToolButton *m_alarmButton;
+    QToolButton *m_muteButton;
     QLabel *m_clockLabel;
     QAction *m_studioAction;
     QAction *m_loginAction;
     QAction *m_exitAction;
     QTimer *m_alarmTimer;
     QTimer *m_loginTimer;
+    QTimer *m_flashTimer;
+    bool m_flashPhase;
     arp::ui::SessionPublisher *m_publisher;
     ProcessGuard *m_guard;
     QString m_sessionChannel;
     int m_loginMinutes;
     std::unique_ptr<DbAlarmFeed> m_alarmFeed;
+    /* 告警声音：设置存本机 ini（自检和截图时路径为空，不读写），命令经 m_soundChannel 发给
+     * arp_soundplay；自检和截图时发到不出声的去处。 */
+    std::unique_ptr<AlarmSoundSettings> m_soundSettings;
+    QString m_soundSettingsPath;
+    arp::soundplay::SoundChannel *m_soundChannel;
+    std::unique_ptr<SoundSink> m_defaultSink;
+    AlarmSoundController *m_sound;
     arp::canvas::SldRefresher *m_refresher;
     arp::realtime::RtdbLiveDataSource m_live;
     QString m_instance;

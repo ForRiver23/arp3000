@@ -1,5 +1,7 @@
 #include "alarm_window.h"
 
+#include "alarm_sound.h"
+
 #include "arp/ui/icons.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
@@ -13,19 +15,21 @@
 #include <QFrame>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPageLayout>
 #include <QPainter>
 #include <QPalette>
+#include <QPen>
+#include <QPrintPreviewDialog>
+#include <QPrinter>
 #include <QTableView>
+#include <QTextDocument>
 #include <QTextStream>
 
 namespace arp {
 namespace client {
 
 AlarmCategoryTab::AlarmCategoryTab(AlarmCategory category, QWidget *parent)
-    : QAbstractButton(parent),
-      m_category(category),
-      m_alarming(false)
-{
+    : QAbstractButton(parent), m_category(category), m_alarming(false), m_lampLit(true) {
     setCheckable(true);
     setText(alarmCategoryTitle(category));
     setObjectName(QStringLiteral("alarm.tab.%1").arg(static_cast<int>(category)));
@@ -36,6 +40,13 @@ void AlarmCategoryTab::setAlarming(bool alarming)
 {
     if (m_alarming != alarming) {
         m_alarming = alarming;
+        update();
+    }
+}
+
+void AlarmCategoryTab::setLampLit(bool lit) {
+    if (m_lampLit != lit) {
+        m_lampLit = lit;
         update();
     }
 }
@@ -63,8 +74,13 @@ void AlarmCategoryTab::paintEvent(QPaintEvent *event)
     painter.drawLine(r.topRight(), r.bottomRight());
     const int lamp = fm.height() * 3 / 4;
     const QRect lampRect(r.left() + fm.averageCharWidth(), r.center().y() - lamp / 2, lamp, lamp);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(ui::StatusColors::lamp(m_alarming));
+    if (m_alarming && !m_lampLit) {
+        painter.setPen(QPen(ui::StatusColors::lamp(true), 1.5));
+        painter.setBrush(Qt::NoBrush);
+    } else {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ui::StatusColors::lamp(m_alarming));
+    }
     painter.drawEllipse(lampRect);
     painter.setPen(palette().color(QPalette::ButtonText));
     painter.drawText(QRect(lampRect.right(), r.top(), r.right() - lampRect.right(), r.height()), Qt::AlignCenter,
@@ -89,15 +105,17 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     m_pause = addTool(bar, ui::IconKind::Pause, tr("暂停"), tr("冻结列表，新告警只计数；再按一次继续"));
     m_pause->setCheckable(true);
     QAction *save = addTool(bar, ui::IconKind::Save, tr("保存"), tr("把当前列表导出为 CSV"));
-    QAction *print = addTool(bar, ui::IconKind::Print, tr("打印"), tr("暂不可用"));
+    QAction *print =
+        addTool(bar, ui::IconKind::Print, tr("打印"), tr("打印当前分类的告警列表（先预览）"));
     QAction *history = addTool(bar, ui::IconKind::History, tr("历史查询"), tr("暂不可用"));
-    QAction *settings = addTool(bar, ui::IconKind::Settings, tr("设置"), tr("暂不可用"));
+    QAction *settings =
+        addTool(bar, ui::IconKind::Settings, tr("设置"), tr("各级告警的响声、次数和自动弹出"));
+    print->setObjectName(QStringLiteral("alarm.print"));
+    settings->setObjectName(QStringLiteral("alarm.settings"));
     QAction *hide = addTool(bar, ui::IconKind::Hide, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
     QAction *sort = addTool(bar, ui::IconKind::Sort, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
     sort->setCheckable(true);
-    print->setEnabled(false);
     history->setEnabled(false);
-    settings->setEnabled(false);
     // 确认计数放在工具栏外、靠右，窗口窄时也不会被挤进工具栏的溢出菜单。
     m_summary->setObjectName(QStringLiteral("alarm.summary"));
     QWidget *top = new QWidget(this);
@@ -110,6 +128,8 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     connect(ackAll, &QAction::triggered, this, &AlarmWindow::onAckAll);
     connect(m_pause, &QAction::toggled, this, &AlarmWindow::onPauseToggled);
     connect(save, &QAction::triggered, this, &AlarmWindow::onSave);
+    connect(print, &QAction::triggered, this, &AlarmWindow::onPrint);
+    connect(settings, &QAction::triggered, this, &AlarmWindow::settingsRequested);
     connect(hide, &QAction::triggered, this, &QWidget::hide);
     connect(sort, &QAction::toggled, this, &AlarmWindow::onSortToggled);
 
@@ -192,12 +212,18 @@ void AlarmWindow::loadSampleAlarms()
     };
     const Row rows[] = {
         {-60000 - 127, "SRV-A", QT_TR_NOOP("服务器(A) 成功启动"), AlarmCategory::SystemComm, false},
-        {-3000, "HMI-1", QT_TR_NOOP("操作员站(1)与服务器(A)通讯中断"), AlarmCategory::SystemComm, false},
-        {-3000, "HMI-2", QT_TR_NOOP("操作员站(2)与服务器(A)通讯中断"), AlarmCategory::SystemComm, false},
-        {-3000, "SRV-B", QT_TR_NOOP("服务器(B)与服务器(A)通讯中断"), AlarmCategory::SystemComm, false},
+        {-3000, "HMI-1", QT_TR_NOOP("操作员站(1)与服务器(A)通讯中断"), AlarmCategory::SystemComm,
+         false},
+        {-3000, "HMI-2", QT_TR_NOOP("操作员站(2)与服务器(A)通讯中断"), AlarmCategory::SystemComm,
+         false},
+        {-3000, "SRV-B", QT_TR_NOOP("服务器(B)与服务器(A)通讯中断"), AlarmCategory::SystemComm,
+         false},
+        {-2500, "503", QT_TR_NOOP("#1 光伏集电线 503 断路器 事故跳闸"), AlarmCategory::Accident,
+         false},
         {-2000, "503", QT_TR_NOOP("#1 光伏集电线 503 断路器 合→分"), AlarmCategory::Cos, false},
         {-1999, "503", QT_TR_NOOP("#1 光伏集电线 503 断路器 分闸 SOE"), AlarmCategory::Soe, true},
-        {-1000, "35kV I 母", QT_TR_NOOP("35kV I 母 Uab 越上限 38.60kV"), AlarmCategory::OverLimit, false},
+        {-1000, "35kV I 母", QT_TR_NOOP("35kV I 母 Uab 越上限 38.60kV"), AlarmCategory::OverLimit,
+         false},
     };
     for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
         AlarmEvent event;
@@ -254,6 +280,74 @@ void AlarmWindow::onSave()
         text.replace(QLatin1Char('"'), QStringLiteral("\"\""));
         stream << (e.acked ? tr("已确认") : tr("未确认")) << ',' << AlarmModel::timeText(e.time) << ',' << e.siteName
                << ',' << e.bayName << ",\"" << text << "\"," << alarmCategoryKind(e.category) << '\n';
+    }
+}
+
+/* 打印的内容是一张表，按纸面排：标题写当前分类和打印时间，未确认的行加粗。 */
+QString AlarmWindow::printHtml() const {
+    QString html =
+        QStringLiteral(
+            "<html><body><h3>%1</h3><p>%2</p>"
+            "<table border=\"1\" cellspacing=\"0\" cellpadding=\"3\" width=\"100%\"><tr>")
+            .arg(tr("告警列表（%1）").arg(alarmCategoryTitle(m_model->filter())).toHtmlEscaped(),
+                 tr("打印时间 %1")
+                     .arg(QDateTime::currentDateTime().toString(
+                         QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
+    const QStringList headers = QStringList() << tr("状态") << tr("时间") << tr("厂站名")
+                                              << tr("间隔名") << tr("信息") << tr("类别");
+    for (int i = 0; i < headers.size(); ++i) {
+        html += QStringLiteral("<th>%1</th>").arg(headers.at(i).toHtmlEscaped());
+    }
+    html += QStringLiteral("</tr>");
+    const QList<AlarmEvent> events = m_model->visibleEvents();
+    for (int i = 0; i < events.size(); ++i) {
+        const AlarmEvent &e = events.at(i);
+        const QStringList cells =
+            QStringList() << (e.acked ? tr("已确认") : tr("未确认")) << AlarmModel::timeText(e.time)
+                          << e.siteName << e.bayName << e.text << alarmCategoryKind(e.category);
+        html += QStringLiteral("<tr>");
+        for (int c = 0; c < cells.size(); ++c) {
+            const QString cell = cells.at(c).toHtmlEscaped();
+            html += e.acked ? QStringLiteral("<td>%1</td>").arg(cell)
+                            : QStringLiteral("<td><b>%1</b></td>").arg(cell);
+        }
+        html += QStringLiteral("</tr>");
+    }
+    html += QStringLiteral("</table></body></html>");
+    return html;
+}
+
+void AlarmWindow::printTo(QPrinter *printer) const {
+    QTextDocument document;
+    document.setDefaultFont(font());
+    document.setHtml(printHtml());
+    document.print(printer);
+}
+
+void AlarmWindow::onPrint() {
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setPageOrientation(QPageLayout::Landscape);
+    QPrintPreviewDialog preview(&printer, this);
+    preview.setWindowTitle(tr("打印告警列表"));
+    connect(&preview, &QPrintPreviewDialog::paintRequested, this,
+            [this](QPrinter *target) { printTo(target); });
+    preview.exec();
+}
+
+void AlarmWindow::setFlashPhase(bool on) {
+    bool anyFlashing = false;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const AlarmCategory category = m_tabs.at(i)->category();
+        if (flashes(category) && m_model->unackedCount(category) > 0) {
+            anyFlashing = true;
+        }
+    }
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        const AlarmCategory category = m_tabs.at(i)->category();
+        const bool flashing = category == AlarmCategory::Overview
+                                  ? anyFlashing
+                                  : flashes(category) && m_model->unackedCount(category) > 0;
+        m_tabs.at(i)->setLampLit(on || !flashing);
     }
 }
 
