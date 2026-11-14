@@ -185,7 +185,11 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
     ReportRunEngine engine(&document, m_db);
     engine.setNow(now.toMSecsSinceEpoch());
     QString runError;
-    engine.run(period.start().date(), &runError);
+    if (!engine.run(period.start().date(), &runError)) {
+        /* 数据有错（登记表读不出、历史读失败）就不打：残缺的数打出去比不打更糟。不存档，下次检查再试。 */
+        *error = logFailure(where, QObject::tr("自动打印失败：计算出错"), runError);
+        return false;
+    }
     const QString title = QObject::tr("%1 %2").arg(document.meta().REPORTNAME, period.title());
     QPrinter printer(QPrinter::HighResolution);
     ReportPrinter::prepare(&printer, document, title, m_settings);

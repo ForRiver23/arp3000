@@ -32,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTime>
+#include <QtDebug>
 
 #include <cmath>
 #include <cstdio>
@@ -47,6 +48,16 @@ const char kProgram[] = "arp_report_print_check";
 
 int g_failures = 0;
 int g_checks = 0;
+
+/* 自动打印的底层原文只写 qWarning，这里把警告文字收下来，核对原文没有进界面。 */
+QStringList g_warnings;
+
+void captureWarning(QtMsgType type, const QMessageLogContext &, const QString &text)
+{
+    if (type == QtWarningMsg) {
+        g_warnings.append(text);
+    }
+}
 
 QTextStream &errorStream()
 {
@@ -253,6 +264,32 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
                       .contains(QStringLiteral("自动打印失败：打印机不可用"))
                && !failures.join(QLatin1Char(';')).contains(QStringLiteral("no-such-dir")),
            QStringLiteral("打印失败只报业务说法：") + failures.join(QLatin1Char(';')));
+
+    /* 计算出错：登记表读不出来，报表算不下去。不打、不存档，界面只给业务说法，底层原文只进日志。
+     * 临时把登记表改名，核对完改回来。 */
+    ReportAutoPrinter calc(db);
+    calc.setSettings(settings);
+    calc.setPdfDirectory(output);
+    QStringList calcShown;
+    QObject::connect(&calc, &ReportAutoPrinter::reportFailed,
+                     [&calcShown](qint64, const QString &message) { calcShown.append(message); });
+    QStringList calcMessages;
+    g_warnings.clear();
+    const QtMessageHandler previous = qInstallMessageHandler(captureWarning);
+    expect(db->exec(QStringLiteral("ALTER TABLE HTDAYSTORE RENAME TO HTDAYSTORE_OFF"), &error),
+           QStringLiteral("临时改名登记表：") + error);
+    const int calcPrinted = calc.checkNow(at(2026, 1, 15, 8, 0), &calcMessages);
+    expect(db->exec(QStringLiteral("ALTER TABLE HTDAYSTORE_OFF RENAME TO HTDAYSTORE"), &error),
+           QStringLiteral("改回登记表：") + error);
+    qInstallMessageHandler(previous);
+    expect(calcPrinted == 0 && calcShown == (QStringList() << QStringLiteral("自动打印失败：计算出错")),
+           QStringLiteral("计算出错不打印，只发业务说法：") + calcShown.join(QLatin1Char(';')));
+    expect(!QFile::exists(output + QStringLiteral("/report-1-20260114.pdf")), QStringLiteral("计算出错的报表没有打出 PDF"));
+    expect(archive.listArchives(1, &archives, &error) && archives.size() == 2,
+           QStringLiteral("计算出错的报表不存档"));
+    expect(g_warnings.join(QLatin1Char('\n')).contains(QStringLiteral("HTDAYSTORE"))
+               && !calcShown.join(QLatin1Char(';')).contains(QStringLiteral("HTDAYSTORE")),
+           QStringLiteral("计算的底层原文只进日志，界面没有"));
 
     expect(!ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("本机缺省不承担自动打印"));
     ReportAutoPrinter::setEnabledOnThisMachine(true, settings);
