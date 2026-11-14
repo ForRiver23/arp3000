@@ -10,7 +10,9 @@
 #include "table_io.h"
 
 #include <QDateTime>
+#include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 
 namespace arp {
 namespace dbmaint {
@@ -389,6 +391,17 @@ bool backupDatabase(arp::db::Database *db, const QString &path, const BackupOpti
         return fail(errorMessage, QString::fromUtf8("数据库没有连接"));
     }
     return runBackup(db, path, options, progress, summary, errorMessage);
+}
+
+QString defaultBackupFileName(const arp::db::Database &db, const QDateTime &when) {
+    QString name = QFileInfo(db.databaseName()).completeBaseName();
+    /* 文件名里只留字母、数字（含中文）、下划线和横线。 */
+    name.replace(QRegularExpression(QStringLiteral("[^\\w\\-]"), QRegularExpression::UseUnicodePropertiesOption),
+                 QStringLiteral("_"));
+    if (name.isEmpty()) {
+        name = QStringLiteral("database");
+    }
+    return QStringLiteral("%1-%2.arpbak").arg(name, when.toString(QStringLiteral("yyyyMMdd-HHmmss")));
 }
 
 bool inspectArchive(const QString &path, ArchiveManifest *manifest, QString *errorMessage) {

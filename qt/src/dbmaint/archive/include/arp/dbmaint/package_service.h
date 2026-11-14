@@ -86,6 +86,9 @@ bool previewTableCsv(arp::db::Database *db, const QString &table, const QString 
 bool importTableCsv(arp::db::Database *db, const QString &table, const QString &path,
                     ConflictPolicy policy, ArchiveProgress *progress, ArchiveSummary *summary,
                     QString *errorMessage);
+/* 不接库，把备份文件或数据包里的一张表转成 CSV（格式同上），现场不用另装软件就能看文件内容。 */
+bool archiveTableToCsv(const QString &archivePath, const QString &table, const QString &csvPath,
+                       ArchiveSummary *summary, QString *errorMessage);
 
 }  // namespace dbmaint
 }  // namespace arp

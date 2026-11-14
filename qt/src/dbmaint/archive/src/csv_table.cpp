@@ -2,6 +2,7 @@
 
 #include "arp/db/database.h"
 #include "arp/db/transaction.h"
+#include "arp/dbmaint/archive_reader.h"
 #include "sql_dialect.h"
 #include "table_io.h"
 #include "table_merger.h"
@@ -283,6 +284,89 @@ bool exportTableCsv(arp::db::Database *db, const QString &table, const QString &
         summary->path = path;
         summary->tables = 1;
         summary->rows = sink.rows;
+    }
+    return true;
+}
+
+namespace {
+
+/* 只收一张表的行，写成 CSV。 */
+class CsvExtractVisitor : public ArchiveTableVisitor {
+public:
+    CsvExtractVisitor(const CatalogTable &table, QSaveFile *file) : m_table(table), m_file(file) {}
+
+    bool beginTable(const ArchiveTableInfo &info, QString *errorMessage) override {
+        m_active = info.name == tableName(m_table);
+        if (m_active && !(info.columns == columnNames(m_table))) {
+            return fail(errorMessage, QString::fromUtf8("文件里 %1 的列与当前库结构不同").arg(info.name));
+        }
+        found = found || m_active;
+        return true;
+    }
+
+    bool row(const DbRow &row, QString *errorMessage) override {
+        if (!m_active) {
+            return true;
+        }
+        QStringList cells;
+        for (int i = 0; i < row.size(); ++i) {
+            cells.append(csvCell(m_table.columns[i], row.at(i)));
+        }
+        const QByteArray line = (cells.join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8();
+        if (m_file->write(line) != line.size()) {
+            return fail(errorMessage, QString::fromUtf8("写文件失败: %1").arg(m_file->errorString()));
+        }
+        ++rows;
+        return true;
+    }
+
+    bool endTable(const ArchiveTableInfo &, QString *) override {
+        m_active = false;
+        return true;
+    }
+
+    bool found = false;
+    qint64 rows = 0;
+
+private:
+    const CatalogTable &m_table;
+    QSaveFile *m_file;
+    bool m_active = false;
+};
+
+}  // namespace
+
+bool archiveTableToCsv(const QString &archivePath, const QString &table, const QString &csvPath,
+                       ArchiveSummary *summary, QString *errorMessage) {
+    const CatalogTable *spec = findCatalogTable(table);
+    if (spec == nullptr) {
+        return fail(errorMessage, QString::fromUtf8("当前库结构里没有表 %1").arg(table));
+    }
+    ArchiveReader reader;
+    if (!reader.open(archivePath, errorMessage)) {
+        return false;
+    }
+    if (reader.manifest().findTable(table) == nullptr) {
+        return fail(errorMessage, QString::fromUtf8("文件里没有表 %1").arg(table));
+    }
+    QSaveFile file(csvPath);
+    if (!file.open(QIODevice::WriteOnly)) {
+        return fail(errorMessage, QString::fromUtf8("无法写入文件: %1").arg(file.errorString()));
+    }
+    file.write(QByteArray("\xEF\xBB\xBF") + (columnNames(*spec).join(QLatin1Char(',')) + QStringLiteral("\r\n")).toUtf8());
+    CsvExtractVisitor visitor(*spec, &file);
+    if (!reader.read(&visitor, nullptr, errorMessage)) {
+        file.cancelWriting();
+        return false;
+    }
+    if (!file.commit()) {
+        return fail(errorMessage, QString::fromUtf8("写文件失败: %1").arg(file.errorString()));
+    }
+    if (summary != nullptr) {
+        *summary = ArchiveSummary();
+        summary->path = csvPath;
+        summary->tables = 1;
+        summary->rows = visitor.rows;
     }
     return true;
 }

@@ -8,6 +8,22 @@
 | --- | --- |
 | `arp_dbmaint_archive` | 静态库 |
 | `arp_dbmaint_archive_check` | 自检，ctest 名 `dbmaint_archive`（SQLite 实跑） |
+| `arp_dbarchive` | 命令行程序：备份、恢复、列出、校验、转 CSV，可放进任务计划做定时备份 |
+| `arp_dbmaint_dbarchive_check` | `arp_dbarchive` 的自检，ctest 名 `dbmaint_dbarchive` |
+
+## 命令行
+
+```
+arp_dbarchive --db-config <ini> --backup <文件或目录> [--scope config|all] [--note <备注>]
+arp_dbarchive --db-config <ini> --restore <文件> (--safety-backup <文件或目录> | --empty-target)
+arp_dbarchive --list <文件>
+arp_dbarchive --verify <文件>
+arp_dbarchive --to-csv <表名> --input <文件> --output <CSV 文件>
+```
+
+- 给目录时按「库名-YYYYMMDD-HHMMSS.arpbak」在目录里取名，定时备份只要给备份目录。
+- 口令只从连接配置的 `password_env` 指的环境变量读（`ARP_DB_PASSWORD`），没有口令参数。
+- 返回 0 成功、1 运行失败、2 用法错误；错误写到 stderr，格式为「arp_dbarchive: 内容」。Qt 的警告不打到终端。
 
 ## 表目录
 
