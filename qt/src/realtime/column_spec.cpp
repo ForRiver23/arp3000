@@ -584,4 +584,60 @@ const char *sqlColumnAt(TableKind kind, int index)
     return 0;
 }
 
+namespace {
+
+const char *const kAnalogMonitorColumns[] = {
+    "YCSIGNALNAME", "REALVALUE", "STATUS", "BREAKLIMIT", "CURRENTTIMETAG", "BAYID",
+};
+
+const char *const kDigitalMonitorColumns[] = {
+    "YXSIGNALNAME", "REALVALUE", "STATUS", "ALARMSIGNALTYPE", "CURRENTTIMETAG", "BAYID",
+};
+
+const char *const kPowerMonitorColumns[] = {
+    "YMSIGNALNAME", "REALVALUE", "STATUS", "CURRENTTIMETAG", "BAYID",
+};
+
+const char *const kAnalogLimitColumns[] = {
+    "ALARMTOP",         "ALARMTOPDEATH",  "ALARMHITOP",          "ALARMHITOPDEATH",  "ALARMBOTTOM",
+    "ALARMBOTTOMDEATH", "ALARMLOWBOTTOM", "ALARMLOWBOTTOMDEATH", "ALARMCHANGEVALUE",
+};
+
+template <typename Array>
+bool listed(const Array &names, const char *name)
+{
+    for (int i = 0; i < int(sizeof(names) / sizeof(names[0])); ++i) {
+        if (qstrcmp(names[i], name) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool isMonitorTable(TableKind kind)
+{
+    return kind == TableKind::Analog || kind == TableKind::Digital || kind == TableKind::Power;
+}
+
+bool defaultVisibleColumn(TableKind kind, const char *name)
+{
+    switch (kind) {
+    case TableKind::Analog:
+        return listed(kAnalogMonitorColumns, name);
+    case TableKind::Digital:
+        return listed(kDigitalMonitorColumns, name);
+    case TableKind::Power:
+        return listed(kPowerMonitorColumns, name);
+    default:
+        return true;
+    }
+}
+
+bool isLimitColumn(TableKind kind, const char *name)
+{
+    return kind == TableKind::Analog && listed(kAnalogLimitColumns, name);
+}
+
 } // namespace arp

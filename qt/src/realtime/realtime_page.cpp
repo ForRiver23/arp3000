@@ -17,6 +17,8 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
+#include <QSettings>
 #include <QScrollArea>
 #include <QShowEvent>
 #include <QSortFilterProxyModel>
@@ -88,7 +90,7 @@ QVBoxLayout *pageLayout(QWidget *page)
 
 } // namespace
 
-RealtimePage::RealtimePage(QWidget *parent)
+RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
     : QWidget(parent),
       store_(new MemoryStore(this)),
       tabs_(new QTabWidget(this)),
@@ -97,8 +99,12 @@ RealtimePage::RealtimePage(QWidget *parent)
       bindingProxy_(0),
       pumpEnabled_(true),
       columnsFitted_(false),
-      fitTries_(0)
+      fitTries_(0),
+      settings_(settings)
 {
+    if (settings_ == 0) {
+        settings_ = new QSettings(QStringLiteral("arp3000"), QStringLiteral("realtime"), this);
+    }
     setObjectName(QStringLiteral("realtimePage"));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     tabs_->setObjectName(QStringLiteral("realtimeTabs"));
@@ -126,6 +132,12 @@ RealtimePage::RealtimePage(QWidget *parent)
         tab.view->setObjectName(QStringLiteral("table_%1").arg(QString::fromLatin1(tableSpecAt(index).tableName)));
         configureTable(tab.view);
         connect(store_, &MemoryStore::rowUpdated, tab.model, &RealtimeTableModel::onRowUpdated);
+        if (isMonitorTable(tab.kind)) {
+            applyColumnVisibility(index);
+            tab.view->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(tab.view->horizontalHeader(), &QHeaderView::customContextMenuRequested, this,
+                    [this, index](const QPoint &pos) { this->showColumnMenu(index, pos); });
+        }
     }
 
     tabs_->addTab(makePlainTab(0), tr(tableSpecAt(0).tabTitle));
@@ -185,6 +197,67 @@ QString RealtimePage::columnName(int index, int column) const
 QString RealtimePage::columnHeader(int index, int column) const
 {
     return tab_.at(index).model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+}
+
+// 监视页的列默认只显示一部分，其余列隐藏；用户在表头右键勾选的结果记在 QSettings 里。
+bool RealtimePage::columnVisible(int index, int column) const
+{
+    const TableKind kind = tab_.at(index).kind;
+    const char *name = tableSpecAt(index).columns[column].name;
+    if (!isMonitorTable(kind)) {
+        return true;
+    }
+    const QString key =
+        QStringLiteral("columns/%1/%2")
+            .arg(QString::fromLatin1(tableSpecAt(index).tableName), QString::fromLatin1(name));
+    return settings_->value(key, defaultVisibleColumn(kind, name)).toBool();
+}
+
+void RealtimePage::setColumnVisible(int index, int column, bool visible)
+{
+    const char *name = tableSpecAt(index).columns[column].name;
+    const QString key =
+        QStringLiteral("columns/%1/%2")
+            .arg(QString::fromLatin1(tableSpecAt(index).tableName), QString::fromLatin1(name));
+    settings_->setValue(key, visible);
+    tab_.at(index).view->setColumnHidden(column, !visible);
+}
+
+void RealtimePage::applyColumnVisibility(int index)
+{
+    QTableView *view = tab_.at(index).view;
+    for (int column = 0; column < view->model()->columnCount(); ++column) {
+        view->setColumnHidden(column, !columnVisible(index, column));
+    }
+}
+
+void RealtimePage::showColumnMenu(int index, const QPoint &pos)
+{
+    QTableView *view = tab_.at(index).view;
+    QMenu menu(this);
+    const int count = tab_.at(index).model->columnCount();
+    for (int column = 0; column < count; ++column) {
+        QAction *action = menu.addAction(columnHeader(index, column));
+        action->setCheckable(true);
+        action->setChecked(columnVisible(index, column));
+        action->setData(column);
+    }
+    QAction *picked = menu.exec(view->horizontalHeader()->mapToGlobal(pos));
+    if (picked == 0) {
+        return;
+    }
+    const int column = picked->data().toInt();
+    if (!picked->isChecked()) {
+        // 至少留一列，免得表格一列都没有。
+        int shown = 0;
+        for (int other = 0; other < count; ++other) {
+            shown += columnVisible(index, other) ? 1 : 0;
+        }
+        if (shown <= 1) {
+            return;
+        }
+    }
+    setColumnVisible(index, column, picked->isChecked());
 }
 
 void RealtimePage::setFilter(int index, const QString &text)
@@ -311,9 +384,8 @@ QWidget *RealtimePage::makeCalculationTab(int index)
     return page;
 }
 
-RealtimeWindow::RealtimeWindow(QWidget *parent)
-    : QMainWindow(parent),
-      page_(new RealtimePage(this))
+RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)
+    : QMainWindow(parent), page_(new RealtimePage(this, settings))
 {
     QScrollArea *area = new QScrollArea(this);
     area->setObjectName(QStringLiteral("realtimeScroll"));

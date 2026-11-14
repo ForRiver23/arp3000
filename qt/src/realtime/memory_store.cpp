@@ -77,6 +77,16 @@ QVariant MemoryStore::cell(TableKind kind, int row, int column) const
     return table.at(row).at(column);
 }
 
+QString MemoryStore::bayName(qint64 bayId) const
+{
+    return bayNames_.value(bayId);
+}
+
+QString MemoryStore::unitName(qint64 unitId) const
+{
+    return unitNames_.value(unitId);
+}
+
 QVariant MemoryStore::cellByName(TableKind kind, int row, const char *name) const
 {
     return cell(kind, row, columnIndex(kind, name));
@@ -186,6 +196,15 @@ void MemoryStore::put(QVector<QVariant> &row, TableKind kind, const char *name, 
 
 void MemoryStore::loadSamples()
 {
+    // 示例名称：实时库只带标识，名称由配置装入。这里只放样例用到的几个，界面上照常显示。
+    bayNames_.insert(11, QStringLiteral("示例 1 号间隔"));
+    bayNames_.insert(12, QStringLiteral("示例 2 号间隔"));
+    unitNames_.insert(1, QStringLiteral("千伏"));
+    unitNames_.insert(2, QStringLiteral("安"));
+    unitNames_.insert(3, QStringLiteral("赫兹"));
+    unitNames_.insert(4, QStringLiteral("兆瓦"));
+    unitNames_.insert(5, QStringLiteral("千瓦时"));
+
     {
         QVector<QVariant> row = makeRow(TableKind::Analog);
         put(row, TableKind::Analog, "YCSIGNALID", i64(101));
@@ -288,6 +307,7 @@ void MemoryStore::loadSamples()
         put(row, TableKind::Analog, "BREAKLIMIT", i64(0));
         put(row, TableKind::Analog, "CURRENTTIMETAG", stamp(8, 1, 5));
         put(row, TableKind::Analog, "YCPROPERTYNAME", text("有功"));
+        put(row, TableKind::Analog, "SIGUNITNAMEID", i64(4));
         rows_[static_cast<int>(TableKind::Analog)].append(row);
     }
     {
@@ -313,6 +333,7 @@ void MemoryStore::loadSamples()
         put(row, TableKind::Analog, "BREAKLIMIT", i64(0));
         put(row, TableKind::Analog, "CURRENTTIMETAG", stamp(8, 1, 6));
         put(row, TableKind::Analog, "YCPROPERTYNAME", text("频率"));
+        put(row, TableKind::Analog, "SIGUNITNAMEID", i64(3));
         rows_[static_cast<int>(TableKind::Analog)].append(row);
     }
 
@@ -393,6 +414,7 @@ void MemoryStore::loadSamples()
         put(row, TableKind::Power, "YMSIGNALNAME", text("正向有功电量"));
         put(row, TableKind::Power, "SITEID", i64(1));
         put(row, TableKind::Power, "BAYID", i64(12));
+        put(row, TableKind::Power, "SIGUNITNAMEID", i64(5));
         put(row, TableKind::Power, "EQUIPID", i64(1002));
         put(row, TableKind::Power, "UNITID", i64(24));
         put(row, TableKind::Power, "POINTID", i64(1));
@@ -418,6 +440,7 @@ void MemoryStore::loadSamples()
         put(row, TableKind::Power, "YMSIGNALNAME", text("反向有功电量"));
         put(row, TableKind::Power, "SITEID", i64(1));
         put(row, TableKind::Power, "BAYID", i64(12));
+        put(row, TableKind::Power, "SIGUNITNAMEID", i64(5));
         put(row, TableKind::Power, "EQUIPID", i64(1002));
         put(row, TableKind::Power, "UNITID", i64(24));
         put(row, TableKind::Power, "POINTID", i64(2));

@@ -50,7 +50,22 @@ QVariant BindingModel::data(const QModelIndex &index, int role) const
             break;
         }
     }
-    if (role == Qt::ToolTipRole || role == Qt::UserRole) {
+    if (role == Qt::ToolTipRole) {
+        // 提示用业务名称，不出现表名和列名。
+        switch (index.column()) {
+        case 0:
+            return tableTitle(row.tableName);
+        case 1:
+            return tr("信号标识");
+        case 2:
+            return tr("信号名称");
+        case 3:
+            return tr("计算公式标识");
+        default:
+            break;
+        }
+    }
+    if (role == Qt::UserRole) {
         switch (index.column()) {
         case 0:
             return row.tableName;

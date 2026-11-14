@@ -7,6 +7,7 @@
 #include <QMainWindow>
 #include <QWidget>
 
+class QSettings;
 class QShowEvent;
 class QSortFilterProxyModel;
 class QTableView;
@@ -22,7 +23,8 @@ class RealtimePage : public QWidget {
     Q_OBJECT
 
 public:
-    explicit RealtimePage(QWidget *parent = 0);
+    // settings 为空时用缺省的 QSettings（组织 arp3000，应用 realtime）；自检传入临时文件。
+    explicit RealtimePage(QWidget *parent = 0, QSettings *settings = 0);
 
     int tabCount() const;
     void setCurrentTab(int index);
@@ -32,6 +34,8 @@ public:
     int columnCount(int index) const;
     QString columnName(int index, int column) const;
     QString columnHeader(int index, int column) const;
+    bool columnVisible(int index, int column) const;
+    void setColumnVisible(int index, int column, bool visible);
     void setFilter(int index, const QString &text);
     int visibleRowCount(int index) const;
     int sourceRowCount(int index) const;
@@ -56,6 +60,8 @@ private:
     QWidget *makePlainTab(int index);
     QWidget *makeCalculationTab(int index);
     void applyRowHeight(QTableView *view);
+    void applyColumnVisibility(int index);
+    void showColumnMenu(int index, const QPoint &pos);
     void tightenStrip(QTableView *view, int maxRows, int minRows);
 
     MemoryStore *store_;
@@ -67,13 +73,14 @@ private:
     bool pumpEnabled_;
     bool columnsFitted_;
     int fitTries_;
+    QSettings *settings_;
 };
 
 class RealtimeWindow : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit RealtimeWindow(QWidget *parent = 0);
+    explicit RealtimeWindow(QWidget *parent = 0, QSettings *settings = 0);
 
     RealtimePage *page() const;
 

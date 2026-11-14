@@ -6,7 +6,10 @@
 #include "alarm_sound.h"
 #include "alarm_window.h"
 #include "memory_user_directory.h"
+#include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
+#include "arp/report/report_auto_printer.h"
+#include "arp/report/report_page.h"
 #include "arp/ui/layout_audit.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
@@ -43,6 +46,7 @@
 #include <QPalette>
 #include <QRandomGenerator>
 #include <QRect>
+#include <QSettings>
 #include <QSize>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -239,6 +243,47 @@ protected:
 private:
     QString m_ini;
 };
+
+/* 报表接入：配置库连接交给报表页，没有连接就不交；自动打印只在本机设置打开时启动。
+ * 这里的库没有打开，报表页查清单会报「连接未打开」，据此判断连接确实交过去了。
+ * 设置用临时文件，不碰用户的设置；收尾时拆掉自动打印、把连接收回，免得之后的自检经过悬空指针。 */
+bool checkReportDatabase(TaskBar *bar, QString *error) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return failWith(error, QObject::tr("无法建立自检用的临时目录"));
+    }
+    QSettings off(dir.filePath(QStringLiteral("off.ini")), QSettings::IniFormat);
+    QSettings on(dir.filePath(QStringLiteral("on.ini")), QSettings::IniFormat);
+    arp::report::ReportAutoPrinter::setEnabledOnThisMachine(false, &off);
+    arp::report::ReportAutoPrinter::setEnabledOnThisMachine(true, &on);
+    arp::db::Database db;
+
+    QString problem;
+    bar->attachReportDatabase(&db, &off);
+    if (bar->findChild<arp::report::ReportAutoPrinter *>() != nullptr) {
+        problem = QObject::tr("设置关闭时自动打印也启动了");
+    }
+    bar->attachReportDatabase(&db, &on);
+    if (problem.isEmpty() && bar->findChild<arp::report::ReportAutoPrinter *>() == nullptr) {
+        problem = QObject::tr("设置打开时没有启动自动打印");
+    }
+    if (problem.isEmpty()) {
+        QAction *open = bar->findChild<QAction *>(QStringLiteral("menu.report"));
+        if (open != nullptr) {
+            open->trigger();
+        }
+        arp::report::ReportPage *page = bar->findChild<arp::report::ReportPage *>();
+        QString listError;
+        if (page == nullptr) {
+            problem = QObject::tr("报表页没有打开");
+        } else if (page->refreshReportList(&listError)) {
+            // 清单成功读出，说明页面没拿到连接（没有连接时直接返回成功）。
+            problem = QObject::tr("报表页没有拿到配置库连接");
+        }
+    }
+    bar->attachReportDatabase(nullptr, nullptr);
+    return problem.isEmpty() ? true : failWith(error, problem);
+}
 
 /* 进程守护由任务栏负责：任务栏上不显示守护状态；按 launcher.ini
  * 拉起后台进程，配置里的任务栏自己跳过，
@@ -732,9 +777,10 @@ int runClientCheck()
     const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error) &&
                         checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error) &&
                         checkStartMenu(&bar, &error) && checkSessionPublish(&bar, &error) &&
-                        checkRealtime(&bar, &error) && checkUnifiedUi(&bar, &error) &&
-                        checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error) &&
-                        checkAlarmSound(&bar, &error) && checkUserDirectory(&error) &&
+                        checkRealtime(&bar, &error) && checkReportDatabase(&bar, &error) &&
+                        checkUnifiedUi(&bar, &error) && checkSwitchConfirm(&bar, &error) &&
+                        checkInterruption(&bar, &error) && checkAlarmSound(&bar, &error) &&
+                        checkUserDirectory(&error) &&
                         checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);

@@ -4,6 +4,7 @@
 #include "column_spec.h"
 
 #include <QDateTime>
+#include <QMap>
 #include <QObject>
 #include <QString>
 #include <QVariant>
@@ -74,6 +75,9 @@ public:
     QVariant cell(TableKind kind, int row, int column) const;
     QVariant cellByName(TableKind kind, int row, const char *name) const;
     int rowOf(TableKind kind, const char *name, qint64 id) const;
+    // 间隔名称、量纲名称按标识查。实时库只有标识，名称由配置装入；取不到返回空串，界面上留空。
+    QString bayName(qint64 bayId) const;
+    QString unitName(qint64 unitId) const;
 
     bool enqueueYc(const YcQueueItem &item);
     void pump();
@@ -97,6 +101,8 @@ private:
     SoeQueueItem nextSoe();
 
     QVector<QVector<QVariant> > rows_[6];
+    QMap<qint64, QString> bayNames_;
+    QMap<qint64, QString> unitNames_;
     QVector<YcQueueItem> yc_;
     QVector<YxQueueItem> yx_;
     QVector<SoeQueueItem> soe_;
