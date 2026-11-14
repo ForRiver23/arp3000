@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "arp/protocol/types.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 namespace arp {
@@ -28,6 +29,11 @@ public:
     // 遥控结果：CTRLSIGNALID、controlStep、resultCode（取值见 scada 的 records.h）、时间。
     rtdb::WriteStatus writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
                                          std::int64_t resultCode, std::int64_t timeMs);
+
+    // 通讯中断：把一个点的品质置无效（STATUS 加 IV 0x80），值保持断面里的值，断面里还没有的写 0。
+    // role 为 RoleAnalog、RoleDigital、RolePower，其他角色不写。和普通写入一样进队列。
+    rtdb::WriteStatus markInvalid(protocol::PointRole role, std::int64_t signalId,
+                                  std::int64_t timeMs);
 
     // 被拒绝（队列满、库未附着等）的写入次数。
     int rejectedCount() const;
