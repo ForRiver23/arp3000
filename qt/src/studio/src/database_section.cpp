@@ -427,7 +427,14 @@ private:
                 }
             }
         }
-        store->endBatch();
+        QString saveError;
+        if (!store->endBatch(&saveError)) {
+            /* 整次回滚了（逐条的原因上面已经报过）。 */
+            if (ok) {
+                m_context->report(MessageLevel::Error, moduleName(), saveError);
+            }
+            ok = false;
+        }
         if (!id.isEmpty() && ok) {
             m_context->report(MessageLevel::Info, moduleName(),
                               StudioUi::tr("已新建装置 %1，按模板生成 %2 个点").arg(dialog.unitName()).arg(created),
@@ -481,7 +488,7 @@ private:
         }
         const int row = store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unit);
         ok = ok && row >= 0 && store->removeRow(QStringLiteral("RTUNITINFO"), row, &error);
-        store->endBatch();
+        ok = store->endBatch(&error) && ok;
         if (!ok) {
             m_context->report(MessageLevel::Error, moduleName(), error);
         }

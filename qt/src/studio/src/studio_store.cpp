@@ -63,6 +63,13 @@ void setError(QString *error, const QString &text) {
     }
 }
 
+/* 版本记录里一行的标识：主键是整数时取它，否则写 0。 */
+qint64 recordIdOf(const QString &key) {
+    bool ok = false;
+    const qint64 id = key.trimmed().toLongLong(&ok);
+    return ok ? id : 0;
+}
+
 QStringList allColumns(const TableDef &def) {
     QStringList names;
     for (int i = 0; i < def.columns.size(); ++i) {
@@ -89,7 +96,10 @@ StudioStore::StudioStore(QObject *parent)
       m_database(nullptr),
       m_ownedDatabase(nullptr),
       m_batchDepth(0),
-      m_batchDirty(false) {}
+      m_batchDirty(false),
+      m_ownTransaction(false),
+      m_batchWrote(false),
+      m_batchFailed(false) {}
 
 StudioStore::~StudioStore() {
     detach();
@@ -295,32 +305,55 @@ bool StudioStore::validate(const QString &table, const RecordRow &input, int edi
 }
 
 bool StudioStore::insertRow(const QString &table, const RecordRow &input, QString *error) {
+    beginBatch();
+    return finishSingle(doInsert(table, input, error), error);
+}
+
+bool StudioStore::doInsert(const QString &table, const RecordRow &input, QString *error) {
+    QString local;
+    QString *why = error != nullptr ? error : &local;
     RecordRow normalized;
-    if (!validate(table, input, -1, &normalized, error)) {
-        return false;
+    if (!validate(table, input, -1, &normalized, why)) {
+        return noteStep(false, false, *why);
     }
-    if (dbBacked() && !dbInsert(table, normalized, error)) {
-        return false;
+    if (dbBacked()) {
+        if (!dbInsert(table, normalized, why)) {
+            return noteStep(false, false, *why);
+        }
+        const TableDef *def = findTable(table);
+        recordChange(arp::operate::OnlineModifyChange::insert(
+            table, recordIdOf(normalized.value(def->indexOf(def->primaryKey)))));
     }
     m_rows[table].append(normalized);
     notifyChanged();
-    return true;
+    return noteStep(true, dbBacked(), QString());
 }
 
 bool StudioStore::updateRow(const QString &table, int index, const RecordRow &input,
                             QString *error) {
+    beginBatch();
+    return finishSingle(doUpdate(table, index, input, error), error);
+}
+
+bool StudioStore::doUpdate(const QString &table, int index, const RecordRow &input,
+                           QString *error) {
+    QString local;
+    QString *why = error != nullptr ? error : &local;
     const TableDef *def = findTable(table);
     if (def == nullptr || index < 0 || index >= rowCount(table)) {
-        setError(error, StudioUi::tr("记录不存在"));
-        return false;
+        setError(why, StudioUi::tr("记录不存在"));
+        return noteStep(false, false, *why);
     }
     RecordRow normalized;
-    if (!validate(table, input, index, &normalized, error)) {
-        return false;
+    if (!validate(table, input, index, &normalized, why)) {
+        return noteStep(false, false, *why);
     }
-    if (dbBacked() &&
-        !dbUpdate(table, primaryKeyOf(table, index), normalized, allColumns(*def), error)) {
-        return false;
+    if (dbBacked()) {
+        if (!dbUpdate(table, primaryKeyOf(table, index), normalized, allColumns(*def), why)) {
+            return noteStep(false, false, *why);
+        }
+        recordChange(arp::operate::OnlineModifyChange::update(
+            table, recordIdOf(normalized.value(def->indexOf(def->primaryKey)))));
     }
     /* 不写库的列在缓存里也保持原值。 */
     RecordRow &stored = m_rows[table][index];
@@ -330,15 +363,23 @@ bool StudioStore::updateRow(const QString &table, int index, const RecordRow &in
         }
     }
     notifyChanged();
-    return true;
+    return noteStep(true, dbBacked(), QString());
 }
 
 bool StudioStore::updateCells(const QString &table, int index,
                               const QHash<QString, QString> &values, QString *error) {
+    beginBatch();
+    return finishSingle(doUpdateCells(table, index, values, error), error);
+}
+
+bool StudioStore::doUpdateCells(const QString &table, int index,
+                                const QHash<QString, QString> &values, QString *error) {
+    QString local;
+    QString *why = error != nullptr ? error : &local;
     const TableDef *def = findTable(table);
     if (def == nullptr || index < 0 || index >= rowCount(table)) {
-        setError(error, StudioUi::tr("记录不存在"));
-        return false;
+        setError(why, StudioUi::tr("记录不存在"));
+        return noteStep(false, false, *why);
     }
     RecordRow next = row(table, index);
     QStringList columns;
@@ -346,21 +387,25 @@ bool StudioStore::updateCells(const QString &table, int index,
          it != values.constEnd(); ++it) {
         const int c = def->indexOf(it.key());
         if (c < 0) {
-            setError(error, StudioUi::tr("%1 没有列 %2").arg(table, it.key()));
-            return false;
+            setError(why, StudioUi::tr("%1 没有列 %2").arg(table, it.key()));
+            return noteStep(false, false, *why);
         }
         next[c] = it.value();
         columns.append(it.key());
     }
     RecordRow normalized;
-    if (!validate(table, next, index, &normalized, error)) {
-        return false;
+    if (!validate(table, next, index, &normalized, why)) {
+        return noteStep(false, false, *why);
     }
     if (columns.isEmpty()) {
         return true;
     }
-    if (dbBacked() && !dbUpdate(table, primaryKeyOf(table, index), normalized, columns, error)) {
-        return false;
+    if (dbBacked()) {
+        if (!dbUpdate(table, primaryKeyOf(table, index), normalized, columns, why)) {
+            return noteStep(false, false, *why);
+        }
+        recordChange(arp::operate::OnlineModifyChange::update(
+            table, recordIdOf(normalized.value(def->indexOf(def->primaryKey)))));
     }
     RecordRow &stored = m_rows[table][index];
     for (int i = 0; i < columns.size(); ++i) {
@@ -370,7 +415,7 @@ bool StudioStore::updateCells(const QString &table, int index,
         }
     }
     notifyChanged();
-    return true;
+    return noteStep(true, dbBacked(), QString());
 }
 
 bool StudioStore::hasReference(const QString &table, const QString &column,
@@ -420,22 +465,37 @@ bool StudioStore::canRemove(const QString &table, int index, QString *error) con
 }
 
 bool StudioStore::removeRow(const QString &table, int index, QString *error) {
-    if (!canRemove(table, index, error)) {
-        return false;
+    beginBatch();
+    return finishSingle(doRemove(table, index, error), error);
+}
+
+bool StudioStore::doRemove(const QString &table, int index, QString *error) {
+    QString local;
+    QString *why = error != nullptr ? error : &local;
+    if (!canRemove(table, index, why)) {
+        return noteStep(false, false, *why);
     }
-    if (dbBacked() && !dbDelete(table, primaryKeyOf(table, index), error)) {
-        return false;
+    if (dbBacked()) {
+        const QString key = primaryKeyOf(table, index);
+        if (!dbDelete(table, key, why)) {
+            return noteStep(false, false, *why);
+        }
+        recordChange(arp::operate::OnlineModifyChange::remove(table, recordIdOf(key)));
     }
     m_rows[table].removeAt(index);
     notifyChanged();
-    return true;
+    return noteStep(true, dbBacked(), QString());
 }
 
+/* 合成数据不是组态修改：写库（接库时）但不记版本。 */
 bool StudioStore::appendFixture(const QString &table, const RecordRow &input, QString *error) {
+    beginBatch();
+    QString local;
+    QString *why = error != nullptr ? error : &local;
     const TableDef *def = findTable(table);
     if (def == nullptr || input.size() != def->columns.size()) {
-        setError(error, StudioUi::tr("示例记录与 %1 的列不一致").arg(table));
-        return false;
+        setError(why, StudioUi::tr("示例记录与 %1 的列不一致").arg(table));
+        return finishSingle(noteStep(false, false, *why), error);
     }
     for (int i = 0; i < def->columns.size(); ++i) {
         const ColumnDef &column = def->columns.at(i);
@@ -444,16 +504,16 @@ bool StudioStore::appendFixture(const QString &table, const RecordRow &input, QS
             canonicalNumber(input.at(i), &ok);
         }
         if (!ok) {
-            setError(error, StudioUi::tr("示例记录中 %1 不是数字").arg(column.name));
-            return false;
+            setError(why, StudioUi::tr("示例记录中 %1 不是数字").arg(column.name));
+            return finishSingle(noteStep(false, false, *why), error);
         }
     }
-    if (dbBacked() && !dbInsert(table, input, error)) {
-        return false;
+    if (dbBacked() && !dbInsert(table, input, why)) {
+        return finishSingle(noteStep(false, false, *why), error);
     }
     m_rows[table].append(input);
     notifyChanged();
-    return true;
+    return finishSingle(noteStep(true, dbBacked(), QString()), error);
 }
 
 void StudioStore::setFixtureModelPoints(const QString &modelName, const QVector<RecordRow> &rows) {
@@ -499,34 +559,44 @@ bool StudioStore::loadModelPoints(const QString &modelName, QVector<RecordRow> *
 
 bool StudioStore::saveModelPoints(const QString &modelName, const QVector<RecordRow> &rows,
                                   QString *error) {
+    beginBatch();
+    return finishSingle(doSaveModelPoints(modelName, rows, error), error);
+}
+
+/* 模板点表每个模板一张表（表名是模板名），不在结构文件里，没有表号：版本记录里记成
+ * CFGUNITMODEL 这个模板一行的修改（模板还没登记时标识写 0）。 */
+bool StudioStore::doSaveModelPoints(const QString &modelName, const QVector<RecordRow> &rows,
+                                    QString *error) {
+    QString local;
+    QString *why = error != nullptr ? error : &local;
     if (modelName.trimmed().isEmpty()) {
-        setError(error, StudioUi::tr("模板名称为空"));
-        return false;
+        setError(why, StudioUi::tr("模板名称为空"));
+        return noteStep(false, false, *why);
     }
     const TableDef &def = unitModelPointTable();
     for (int r = 0; r < rows.size(); ++r) {
         if (rows.at(r).size() != def.columns.size()) {
-            setError(error, StudioUi::tr("模板点表第 %1 行的列数不对").arg(r + 1));
-            return false;
+            setError(why, StudioUi::tr("模板点表第 %1 行的列数不对").arg(r + 1));
+            return noteStep(false, false, *why);
         }
     }
     if (!dbBacked()) {
         m_fixturePoints.insert(modelName, rows);
         notifyChanged();
-        return true;
+        return noteStep(true, false, QString());
     }
     /* 表名来自数据行，只做标识符转义。先探一下表在不在：不在就不写，也不建。 */
     QList<arp::DbRow> probe;
     QString probeError;
     if (!m_database->queryRows(QStringLiteral("SELECT COUNT(*) FROM ") + quoteName(modelName),
                                QList<arp::DbParam>(), &probe, &probeError)) {
-        setError(error,
+        setError(why,
                  StudioUi::tr("库里没有模板点表 %1，不能自动新建：%2").arg(modelName, probeError));
-        return false;
+        return noteStep(false, false, *why);
     }
     if (!m_database->execParams(QStringLiteral("DELETE FROM ") + quoteName(modelName),
-                                QList<arp::DbParam>(), error)) {
-        return false;
+                                QList<arp::DbParam>(), why)) {
+        return noteStep(false, false, *why);
     }
     QStringList names;
     QStringList marks;
@@ -542,23 +612,125 @@ bool StudioStore::saveModelPoints(const QString &modelName, const QVector<Record
         for (int c = 0; c < def.columns.size(); ++c) {
             params.append(paramOf(def.columns.at(c), rows.at(r).at(c)));
         }
-        if (!m_database->execParams(sql, params, error)) {
-            return false;
+        if (!m_database->execParams(sql, params, why)) {
+            return noteStep(false, false, *why);
         }
     }
+    const int model = findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELNAME"), modelName);
+    recordChange(arp::operate::OnlineModifyChange::update(
+        QStringLiteral("CFGUNITMODEL"),
+        model < 0 ? 0 : recordIdOf(primaryKeyOf(QStringLiteral("CFGUNITMODEL"), model))));
     notifyChanged();
-    return true;
+    return noteStep(true, true, QString());
 }
 
+void StudioStore::setOperatorName(const QString &name) {
+    m_operatorName = name;
+}
+
+/* 最外层开一个事务（驱动支持、别人也没开着时）；开不成就照旧逐条自动提交。 */
 void StudioStore::beginBatch() {
-    ++m_batchDepth;
+    if (m_batchDepth++ > 0) {
+        return;
+    }
+    m_ownTransaction = false;
+    m_batchWrote = false;
+    m_batchFailed = false;
+    m_batchError.clear();
+    m_pending.clear();
+    if (dbBacked() && m_database->supportsTransactions() && !m_database->inTransaction()) {
+        QString ignored;
+        m_ownTransaction = m_database->beginTransaction(&ignored);
+    }
 }
 
-void StudioStore::endBatch() {
-    if (m_batchDepth > 0 && --m_batchDepth == 0 && m_batchDirty) {
+bool StudioStore::endBatch(QString *error) {
+    if (m_batchDepth == 0) {
+        return true;
+    }
+    if (--m_batchDepth > 0) {
+        return !m_batchFailed;
+    }
+    bool ok = !m_batchFailed;
+    QString failure = m_batchError;
+    /* 没有事务时已写成的改动留在库里，照样记版本，记录与数据一致。 */
+    if ((ok || !m_ownTransaction) && !m_pending.isEmpty() && !commitVersion(&failure)) {
+        ok = false;
+    }
+    if (m_ownTransaction) {
+        QString ignored;
+        if (ok && !m_database->commitTransaction(&failure)) {
+            ok = false;
+        } else if (!ok) {
+            m_database->rollbackTransaction(&ignored);
+        }
+    }
+    const bool reread = !ok && m_batchWrote && dbBacked();
+    m_ownTransaction = false;
+    m_batchWrote = false;
+    m_batchFailed = false;
+    m_batchError.clear();
+    m_pending.clear();
+    if (reread) {
+        /* 库回滚了：缓存照库重读，界面看到的与库一致。 */
+        QHash<QString, QVector<RecordRow> > loaded;
+        QString readError;
+        if (loadTables(&loaded, &readError)) {
+            m_rows = loaded;
+        } else {
+            failure = StudioUi::tr("%1；缓存没能从库里重读：%2").arg(failure, readError);
+        }
+        m_batchDirty = true;
+    }
+    if (m_batchDirty) {
         m_batchDirty = false;
         emit changed();
     }
+    if (!ok) {
+        setError(error, failure);
+    }
+    return ok;
+}
+
+bool StudioStore::finishSingle(bool ok, QString *error) {
+    const bool committed = endBatch(error);
+    return ok && committed;
+}
+
+bool StudioStore::noteStep(bool ok, bool wrote, const QString &failure) {
+    if (!ok) {
+        if (!m_batchFailed) {
+            m_batchFailed = true;
+            m_batchError = failure;
+        }
+        return false;
+    }
+    m_batchWrote = m_batchWrote || wrote;
+    return true;
+}
+
+void StudioStore::recordChange(const arp::operate::OnlineModifyChange &change) {
+    m_pending.append(change);
+}
+
+/* 这次保存记一个版本：说明写改了哪些表（业务名），修改人是当前登录的用户。 */
+bool StudioStore::commitVersion(QString *error) {
+    QStringList tables;
+    for (int i = 0; i < m_pending.size(); ++i) {
+        const QString label = tableLabel(m_pending.at(i).tableName);
+        if (!tables.contains(label)) {
+            tables.append(label);
+        }
+    }
+    const QString user = m_operatorName.trimmed().isEmpty() ? StudioUi::tr("组态工具") : m_operatorName;
+    arp::operate::OnlineModifyRequest request;
+    request.summary = StudioUi::tr("数据库组态：%1").arg(tables.join(StudioUi::tr("、")));
+    request.modifyUser = user;
+    request.saveUser = user;
+    request.source = arp::operate::OnlineModifySourceDbConfig;
+    request.changes = m_pending;
+    arp::operate::OnlineModifyLog log(m_database);
+    return log.commit(request, nullptr, error);
 }
 
 void StudioStore::notifyChanged() {

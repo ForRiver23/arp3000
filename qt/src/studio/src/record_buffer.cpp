@@ -286,6 +286,9 @@ bool RecordBuffer::save(QString *error) {
         }
         return false;
     }
+    /* 整次保存是一个事务：中途失败时库回滚、缓存重读，副本的记账也退回保存前，改动仍在副本里。 */
+    const QVector<Line> linesBefore = m_lines;
+    const QStringList keysBefore = m_loadedKeys;
     m_store->beginBatch();
     bool ok = true;
     /* 先删后改再增：改主键或复制行时不会和要删掉的旧行撞号。 */
@@ -332,7 +335,11 @@ bool RecordBuffer::save(QString *error) {
         item.originalKey = keyOf(i);
         m_loadedKeys.append(item.originalKey);
     }
-    m_store->endBatch();
+    ok = m_store->endBatch(error) && ok;
+    if (!ok) {
+        m_lines = linesBefore;
+        m_loadedKeys = keysBefore;
+    }
     for (int i = 0; i < m_lines.size(); ++i) {
         emit cellUpdated(i, -1);
     }

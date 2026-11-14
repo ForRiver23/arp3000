@@ -544,8 +544,7 @@ bool fillSyntheticFixture(StudioStore *store, QString *error) {
     store->beginBatch();
     const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) && fillComm(store, out) &&
                     fillSystem(store, out) && fillSequence(store, out) && fillUsers(store, out);
-    store->endBatch();
-    return ok;
+    return store->endBatch(out) && ok;
 }
 
 }  // namespace studio

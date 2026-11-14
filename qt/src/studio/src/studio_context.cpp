@@ -32,6 +32,10 @@ SessionOrigin StudioContext::sessionOrigin() const {
 void StudioContext::setSession(const arp::ui::Session &session, SessionOrigin origin) {
     m_session = session;
     m_origin = session.isLoggedIn() ? origin : SessionOrigin::None;
+    /* 数据库组态保存时记进版本记录的修改人。 */
+    if (m_store != nullptr) {
+        m_store->setOperatorName(session.isLoggedIn() ? session.userName() : QString());
+    }
     emit sessionChanged();
 }
 

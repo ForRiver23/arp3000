@@ -49,6 +49,19 @@ QString firstDifference(const StudioStore &left, const StudioStore &right) {
     return QString();
 }
 
+/* 库里一条计数查询的结果；查不出来是 -1。 */
+qint64 countIn(arp::db::Database *db, const QString &sql) {
+    QList<DbRow> rows;
+    QString ignored;
+    return db != nullptr && db->queryRows(sql, QList<DbParam>(), &rows, &ignored) && !rows.isEmpty()
+               ? rows.first().first().text().toLongLong()
+               : -1;
+}
+
+qint64 versionsIn(arp::db::Database *db) {
+    return countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG"));
+}
+
 int countWhere(const StudioStore &store, const QString &table, const QString &column, const QString &value) {
     int count = 0;
     for (int r = 0; r < store.rowCount(table); ++r) {
@@ -72,6 +85,10 @@ bool checkStore(const QString &iniPath, QString *failure) {
         *failure = QStringLiteral("合成数据写库失败: ") + error;
         return false;
     }
+    if (versionsIn(store.database()) != 0) {
+        *failure = QStringLiteral("合成数据不该记版本");
+        return false;
+    }
     StudioStore reopened;
     if (!reopened.connectDb(iniPath, &error)) {
         *failure = QStringLiteral("重新接库失败: ") + error;
@@ -93,12 +110,43 @@ bool checkStore(const QString &iniPath, QString *failure) {
     row[reopened.columnIndex(site, QStringLiteral("SITEID"))] = newId;
     row[reopened.columnIndex(site, QStringLiteral("SITENAME"))] = QStringLiteral("合成测试站二");
     row[reopened.columnIndex(site, QStringLiteral("SITETYPE"))] = QStringLiteral("0");
+    reopened.setOperatorName(QStringLiteral("合成维护"));
     if (!reopened.insertRow(site, row, &error)) {
         *failure = QStringLiteral("新增厂站失败: ") + error;
         return false;
     }
+    arp::db::Database *db = reopened.database();
+    if (versionsIn(db) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE TABLENAME = 'CFGSITE' AND "
+                                   "MODIFYTYPE = 1 AND RECORDID = %1").arg(newId)) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE MODIFYUSER = '合成维护' "
+                                   "AND INDEXTYPE = 1")) != 1) {
+        *failure = QStringLiteral("新增厂站没有记成一个版本");
+        return false;
+    }
     if (reopened.insertRow(site, row, &error)) {
         *failure = QStringLiteral("重复主键没有被拒绝");
+        return false;
+    }
+    if (versionsIn(db) != 1) {
+        *failure = QStringLiteral("被拒绝的新增也记了版本");
+        return false;
+    }
+    /* 一次保存里第二步失败：第一步回滚，不记版本，缓存照库重读，与库一致。 */
+    RecordRow good = row;
+    const QString goodId = reopened.suggestId(site);
+    good[reopened.columnIndex(site, QStringLiteral("SITEID"))] = goodId;
+    reopened.beginBatch();
+    const bool first = reopened.insertRow(site, good, &error);
+    const bool second = reopened.insertRow(site, row, &error);
+    QString batchError;
+    const bool saved = reopened.endBatch(&batchError);
+    StudioStore fresh;
+    if (!first || second || saved || batchError.isEmpty() || versionsIn(db) != 1 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM CFGSITE WHERE SITEID = %1").arg(goodId)) != 0 ||
+        reopened.findRow(site, QStringLiteral("SITEID"), goodId) >= 0 || !fresh.connectDb(iniPath, &error) ||
+        !firstDifference(reopened, fresh).isEmpty()) {
+        *failure = QStringLiteral("失败的保存没有整次回滚或缓存与库不一致: ") + batchError;
         return false;
     }
     if (reopened.removeRow(site, reopened.findRow(site, QStringLiteral("SITEID"), QStringLiteral("1")), &error)) {
@@ -142,8 +190,18 @@ bool checkBuffer(const QString &iniPath, QString *failure) {
     const QString removedKey = buffer.keyOf(0);
     QScopedPointer<QUndoCommand> remove(RecordBuffer::makeRemove(&buffer, 0));
     remove->redo();
+    const qint64 versionsBefore = versionsIn(store.database());
     if (!buffer.isModified() || !buffer.save(&error)) {
         *failure = QStringLiteral("点表写回失败: ") + error;
+        return false;
+    }
+    /* 点表页一次保存（删一行，加一行并改了它的名字）记一个版本、两条明细。 */
+    const qint64 modifiedAt = versionsBefore + 1;
+    if (versionsIn(store.database()) != modifiedAt ||
+        countIn(store.database(), QStringLiteral("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE "
+                                                 "UPDATEDBVERSION = %1 AND TABLENAME = 'RTANALOG'")
+                                      .arg(modifiedAt)) != 2) {
+        *failure = QStringLiteral("点表页一次保存没有记成一个版本两条明细");
         return false;
     }
     StudioStore reopened;
@@ -195,7 +253,7 @@ bool checkPictureVersions(const QString &iniPath, QString *failure) {
                    ? rows.first().first().text().toLongLong()
                    : -1;
     };
-    const qint64 before = count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG"));
+    const qint64 before = count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE INDEXTYPE = 2"));
     qint64 picId = 0;
     if (!pictures->create(QStringLiteral("合成画面"), 1, &picId, &error) ||
         !pictures->rename(picId, QStringLiteral("合成画面二"), &error) || !pictures->remove(picId, &error)) {
