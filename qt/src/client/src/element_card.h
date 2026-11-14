@@ -1,0 +1,52 @@
+#ifndef ARP_CLIENT_ELEMENT_CARD_H
+#define ARP_CLIENT_ELEMENT_CARD_H
+
+#include "arp/canvas/element_info.h"
+
+#include <QFrame>
+#include <QList>
+#include <QString>
+
+class QGridLayout;
+class QLabel;
+class QVBoxLayout;
+
+namespace arp {
+namespace client {
+
+/*
+ * 运行主接线图的悬停信息卡（docs/ui/sld-runtime.md 第 6 节）：设备名、厂站与间隔、开关位置、挂牌，
+ * 每个关联信号的描述、当前值、品质、时标，以及这个设备的未确认告警。深色底随运行画面（arp_ui 的
+ * 深色调色板），零样式表；不抢焦点，由 SldView 摆在鼠标旁边。
+ */
+class ElementCard : public QFrame {
+    Q_OBJECT
+public:
+    explicit ElementCard(QWidget *parent = nullptr);
+
+    void setInfo(const arp::canvas::ElementInfo &info);
+    QString elementId() const { return m_elementId; }
+    /* 卡上全部文字，一段一行，自检用。 */
+    QString plainText() const;
+
+private:
+    QLabel *addLabel(const QString &text, QWidget *parent);
+    void clearRows();
+    void fillSignals(const arp::canvas::ElementInfo &info);
+    void fillAlarms(const arp::canvas::ElementInfo &info);
+
+    QString m_elementId;
+    QLabel *m_title;
+    QLabel *m_place;
+    QLabel *m_state;
+    QWidget *m_signalBox;
+    QGridLayout *m_signalGrid;
+    QWidget *m_alarmBox;
+    QVBoxLayout *m_alarmList;
+    QList<QLabel *> m_rows;
+};
+
+}  // namespace client
+}  // namespace arp
+
+#endif

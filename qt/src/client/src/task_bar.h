@@ -77,7 +77,7 @@ public:
     void placeForSnap(const QSize &pixels);
     /* 显示任务栏和主接线图；有未复归告警时同时弹出告警窗。 */
     void showAll();
-    /* 把主接线图和任务栏按屏幕上的位置拼成一张图；有告警窗时另给告警窗的图。 */
+    /* 把主接线图和任务栏按屏幕上的位置拼成一张图；有告警窗时另给告警窗的图；另存一张悬停信息卡。 */
     bool saveSnap(const QString &file, QString *alarmFile, QString *error);
 
     bool isLoggedIn() const;
@@ -161,6 +161,7 @@ private:
     void fitAboveBar(QWidget *window) const;
     void refreshSessionUi();
     void refreshAlarmChrome();
+    bool saveCardSnap(const QString &file, QString *error);
     void applyAlarmLamp();
     void saveSoundSettings();
     void publishSession();

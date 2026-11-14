@@ -23,7 +23,7 @@
   - 主接线图样例的设备、量测或编号改了，这里要一起改；`studio_sqlite` 的 `src/sample_alignment_check.cpp` 逐点核对两边的编号、行数和画面上每个关联，不一致就失败并写出第一处不同。
   - 名称都是合成的，不对应任何现场站。
 - 身份：启动即订阅任务栏的登录共享通道（`arp::ui::SessionSubscriber`）；启动后 0.8 秒还没收到任务栏的登录就弹出登录框（取消则只读）；也可以「文件 → 登录」自己登录（接库时用 `DbUserDirectory`，合成数据时用 `StoreUserDirectory`，规则相同）。维护角色才能编辑，其余只读。
-- `--snap`：窗口不上屏，整窗存为 `<文件>`，每个打开的页另存 `<文件>-page-<序号>.png`；画面页上断路器（设备）、遥测文本框（数值量）、信号灯的属性窗和画面属性窗另存 `<文件>-dialog-<device|analog|lamp|picture>.png`，属性窗的其余页签另存 `<文件>-dialog-<名字>-<页签序号>.png`。
+- `--snap`：窗口不上屏，整窗存为 `<文件>`，每个打开的页另存 `<文件>-page-<序号>.png`；画面页上断路器（设备）、遥测文本框（数值量）、信号灯的属性窗、断路器名称的文字属性窗和画面属性窗另存 `<文件>-dialog-<device|analog|lamp|label|picture>.png`，属性窗的其余页签另存 `<文件>-dialog-<名字>-<页签序号>.png`。
 - `--layout-check <宽x高>`：同 `--snap` 打开各类页和上面几种属性窗，逐个做版面检查，问题写到 stderr，通过返回 0。缩放用 `QT_SCALE_FACTOR` 给，同时设 `QT_ENABLE_HIGHDPI_SCALING=0`、`QT_FONT_DPI=96`。
 
 ## 对应的表

@@ -227,6 +227,20 @@ TaskBar::TaskBar(QWidget *parent)
     connect(m_alarms, &AlarmWindow::settingsRequested, this, &TaskBar::onAlarmSettings);
     m_flashTimer->setInterval(kAlarmFlashMs);
     connect(m_flashTimer, &QTimer::timeout, this, &TaskBar::onAlarmFlash);
+    // 悬停信息卡上的未确认告警与告警窗同源（按图元关联的遥信找）。
+    m_sld->setAlarmLookup([this](const QList<qint64> &signalIds) {
+        QList<arp::canvas::ElementAlarmInfo> alarms;
+        const QList<AlarmEvent> events = m_alarms->model()->unackedOfSignals(signalIds);
+        for (int i = 0; i < events.size(); ++i) {
+            arp::canvas::ElementAlarmInfo alarm;
+            alarm.level = alarmCategoryTitle(events.at(i).category);
+            alarm.time = events.at(i).time;
+            alarm.text = events.at(i).text;
+            alarm.accident = events.at(i).category == AlarmCategory::Accident;
+            alarms.append(alarm);
+        }
+        return alarms;
+    });
 
     buildBar();
     refreshSessionUi();
@@ -492,6 +506,28 @@ bool TaskBar::saveSnap(const QString &file, QString *alarmFile, QString *error)
             }
             *alarmFile = name;
         }
+    }
+    return saveCardSnap(file, error);
+}
+
+/* 截图时另存一张悬停信息卡：画面里第一个有关联的图元，存为 <文件>-card.png。 */
+bool TaskBar::saveCardSnap(const QString &file, QString *error) {
+    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (!m_sld->showCardFor(elements.at(i).id, m_sld->mapToGlobal(QPoint(0, 0)))) {
+            continue;
+        }
+        QWidget *card = m_sld->findChild<QWidget *>(QStringLiteral("sld.card"));
+        QString name = file;
+        name.replace(QRegularExpression(QStringLiteral("\\.png$"),
+                                        QRegularExpression::CaseInsensitiveOption),
+                     QStringLiteral("-card.png"));
+        const bool saved = card != nullptr && card->grab().save(name, "PNG");
+        m_sld->hideCard();
+        if (!saved && error != nullptr) {
+            *error = tr("无法写入截图：%1").arg(name);
+        }
+        return saved;
     }
     return true;
 }
@@ -930,6 +966,7 @@ void TaskBar::attachSource(arp::realtime::LiveDataSource *source, const arp::can
     m_refresher->setSource(source);
     m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));
     m_sld->setPointNames(catalog);
+    m_sld->setRefresher(m_refresher);
     connect(m_refresher, &arp::canvas::SldRefresher::stateChanged, m_sld, &SldView::applyDisplayState);
     connect(m_refresher, &arp::canvas::SldRefresher::flashPhaseChanged, m_sld, &SldView::setFlashPhase);
     connect(m_refresher, &arp::canvas::SldRefresher::connectionChanged, m_sld, &SldView::setConnected);

@@ -43,6 +43,7 @@
 #include <QLabel>
 #include <QList>
 #include <QMenuBar>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QRandomGenerator>
 #include <QRect>
@@ -436,10 +437,13 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     if (elementId.isEmpty()) {
         return failWith(error, QObject::tr("样例里没有 844 的遥信绑定"));
     }
-    /* 鼠标停在图元上显示信号描述，不显示信号号。 */
-    if (signalName.isEmpty() || sld->toolTipOf(elementId) != signalName) {
-        return failWith(
-            error, QObject::tr("主接线图悬停提示不是信号描述：%1").arg(sld->toolTipOf(elementId)));
+    /* 运行画面不给悬停提示，鼠标停住弹信息卡，卡上写信号描述，不写信号号。 */
+    const arp::canvas::ElementInfo sample = sld->describe(elementId);
+    if (signalName.isEmpty() || !sld->toolTipOf(elementId).isEmpty() || sample.lines.isEmpty() ||
+        sample.lines.first().name != signalName) {
+        return failWith(error,
+                        QObject::tr("主接线图信息卡不是信号描述：%1")
+                            .arg(sample.lines.isEmpty() ? QString() : sample.lines.first().name));
     }
     /* 未登录时确认人用「值班员」，这里先退出登录。 */
     bar->logout();
@@ -455,10 +459,9 @@ bool checkSwitchConfirm(TaskBar *bar, QString *error)
     catalog.digitalNames.insert(4, QStringLiteral("844 断路器位置"));
     bar->attachSource(&source, catalog);
     QApplication::processEvents();
-    if (sld->toolTipOf(elementId) != catalog.digitalNames.value(4)) {
-        return failWith(
-            error,
-            QObject::tr("接入运行目录后悬停提示不是库里的描述：%1").arg(sld->toolTipOf(elementId)));
+    const arp::canvas::ElementInfo named = sld->describe(elementId);
+    if (named.lines.isEmpty() || named.lines.first().name != catalog.digitalNames.value(4)) {
+        return failWith(error, QObject::tr("接入运行目录后信息卡不是库里的描述"));
     }
     if (!bar->isSwitchUnconfirmed(elementId)) {
         return failWith(error, QObject::tr("变位未确认的开关没有标为未确认"));
@@ -663,6 +666,102 @@ bool checkAlarmSound(TaskBar *bar, QString *error) {
     return true;
 }
 
+void hoverAt(SldView *sld, const QPoint &viewPos) {
+    QMouseEvent move(QEvent::MouseMove, viewPos, sld->canvasViewport()->mapToGlobal(viewPos),
+                     Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(sld->canvasViewport(), &move);
+}
+
+/* 悬停信息卡（sld-runtime 第 6 节）：鼠标在有关联的图元上停约 0.5 s 弹出，卡上有信号描述、当前值、
+ * 品质、时标和这个设备的未确认告警；品质变了卡跟着变；移到没有关联的图元上不弹，移开即收。 */
+bool checkHoverCard(TaskBar *bar, QString *error) {
+    SldView *sld = bar->sldView();
+    QString elementId;
+    QString plainId;
+    const arp::canvas::CanvasSceneData &scene = sld->document().sceneData();
+    for (int i = 0; i < scene.bindings().size(); ++i) {
+        if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
+            scene.bindings().at(i).signalId == 4) {
+            elementId = scene.bindings().at(i).elementId;
+        }
+    }
+    for (int i = 0; i < scene.elements().size() && plainId.isEmpty(); ++i) {
+        const QString id = scene.elements().at(i).id;
+        if (sld->describe(id).lines.isEmpty() && sld->viewPosOf(id).x() >= 0 &&
+            sld->elementAtViewPos(sld->viewPosOf(id)) == id) {
+            plainId = id;
+        }
+    }
+    if (elementId.isEmpty() || plainId.isEmpty()) {
+        return failWith(error, QObject::tr("样例里找不到有关联和没关联的图元"));
+    }
+    RecordingLiveSource &source = liveSource();
+    arp::realtime::LivePoint point;
+    point.value = 1.0;
+    point.status = 0;
+    point.timeTag = QDateTime::currentMSecsSinceEpoch();
+    source.setDigital(4, point);
+    AlarmEvent accident;
+    accident.id = 900101;
+    accident.time = QDateTime::currentDateTime();
+    accident.text = QObject::tr("844 断路器 保护跳闸");
+    accident.category = AlarmCategory::Accident;
+    accident.signalId = 4;
+    RecordingSoundSink quiet;
+    bar->setSoundSink(&quiet);
+    bar->deliverAlarms(QList<AlarmEvent>() << accident);
+    // 等刷新器读到这一点（缺省周期 1 s）。
+    waitUntil(
+        [sld, elementId]() {
+            const arp::canvas::ElementInfo info = sld->describe(elementId);
+            return !info.lines.isEmpty() && info.lines.first().hasReading &&
+                   info.lines.first().credibility == arp::canvas::Credibility::Normal;
+        },
+        3000);
+
+    hoverAt(sld, sld->viewPosOf(elementId));
+    if (sld->cardVisible()) {
+        return failWith(error, QObject::tr("鼠标一停上去信息卡就弹出了，没有等 0.5 秒"));
+    }
+    QElapsedTimer waited;
+    waited.start();
+    if (!waitUntil([sld]() { return sld->cardVisible(); }, 2000) || waited.elapsed() < 400 ||
+        sld->cardElement() != elementId) {
+        return failWith(error, QObject::tr("鼠标停在有关联的图元上没有弹出信息卡"));
+    }
+    const QString text = sld->cardText();
+    if (!text.contains(QStringLiteral("844 断路器位置")) || !text.contains(QObject::tr("正常")) ||
+        !text.contains(accident.text) || !text.contains(QObject::tr("挂牌："))) {
+        return failWith(error, QObject::tr("信息卡内容不全：%1").arg(text));
+    }
+    point.status = 1;
+    point.timeTag = QDateTime::currentMSecsSinceEpoch();
+    source.setDigital(4, point);
+    if (!waitUntil([sld]() { return sld->cardText().contains(QObject::tr("无效")); }, 3000)) {
+        return failWith(error,
+                        QObject::tr("品质变成无效后信息卡没有刷新：%1").arg(sld->cardText()));
+    }
+    hoverAt(sld, sld->viewPosOf(plainId));
+    if (sld->cardVisible() || waitUntil([sld]() { return sld->cardVisible(); }, 800)) {
+        return failWith(error, QObject::tr("没有关联的图元也弹了信息卡"));
+    }
+    hoverAt(sld, sld->viewPosOf(elementId));
+    waitUntil([sld]() { return sld->cardVisible(); }, 2000);
+    hoverAt(sld, QPoint(2, 2));
+    if (sld->cardVisible()) {
+        return failWith(error, QObject::tr("鼠标移开后信息卡没有收起"));
+    }
+    point.status = 0;
+    source.setDigital(4, point);
+    AlarmWindow *window = bar->findChild<AlarmWindow *>(QStringLiteral("alarm.window"));
+    if (window != nullptr) {
+        window->model()->setFilter(AlarmCategory::Overview);
+        window->model()->ackAllVisible();
+    }
+    bar->setSoundSink(nullptr);
+    return true;
+}
+
 /* 开始菜单（NS3000 版式）：横幅、系统运行、应用功能、维护工具、调试工具、用户登录、退出系统。 */
 bool checkStartMenu(TaskBar *bar, QString *error)
 {
@@ -780,7 +879,7 @@ int runClientCheck()
                         checkRealtime(&bar, &error) && checkReportDatabase(&bar, &error) &&
                         checkUnifiedUi(&bar, &error) && checkSwitchConfirm(&bar, &error) &&
                         checkInterruption(&bar, &error) && checkAlarmSound(&bar, &error) &&
-                        checkUserDirectory(&error) &&
+                        checkHoverCard(&bar, &error) && checkUserDirectory(&error) &&
                         checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
@@ -808,6 +907,14 @@ int runClientLayoutCheck(const QSize &screen) {
         QAction *open = bar.findChild<QAction *>(QLatin1String(windows[i]));
         if (open != nullptr) {
             open->trigger();
+        }
+    }
+    /* 悬停信息卡：画面里第一个有关联的图元的卡摆出来一起查。 */
+    const QList<arp::canvas::CanvasElement> &elements =
+        bar.sldView()->document().sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (bar.sldView()->showCardFor(elements.at(i).id, QPoint(0, 0))) {
+            break;
         }
     }
     /* 告警窗「设置」是模态窗，自检里不 exec，单独建一个摆出来一起查。 */

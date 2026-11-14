@@ -4,6 +4,7 @@
 #include "arp/ui/symbol_colors.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/name_label_item.h"
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_editor.h"
@@ -58,6 +59,8 @@
 #include <QMouseEvent>
 #include <QPointer>
 #include <QPushButton>
+#include <QDialogButtonBox>
+#include <QUndoStack>
 #include <QTabWidget>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -1157,6 +1160,142 @@ void checkPointerEditing(StudioWindow *window) {
     settle();
 }
 
+const arp::canvas::CanvasElement *elementOf(arp::canvas::PicturePage *page, const QString &id) {
+    const QList<arp::canvas::CanvasElement> &elements = page->document()->sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements.at(i).id == id) {
+            return &elements.at(i);
+        }
+    }
+    return nullptr;
+}
+
+void dragTo(QGraphicsView *view, const QPointF &from, const QPointF &to) {
+    sendMouse(view, QEvent::MouseButtonPress, from, Qt::LeftButton);
+    for (int step = 1; step <= 4; ++step) {
+        sendMouse(view, QEvent::MouseMove, from + (to - from) * step / 4.0, Qt::LeftButton);
+    }
+    sendMouse(view, QEvent::MouseButtonRelease, to, Qt::NoButton);
+    settle();
+}
+
+/* 名称标注与图元分开（sld-style 第 6 节）：单独拖动名称记下偏移、图元不动；拖动图元名称跟着走；
+ * 双击名称弹出文字属性窗（模态），改字号和隐藏是一条可撤销的命令；运行画面按保存的位置画。 */
+void checkNameLabels(StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    QGraphicsView *view = page == nullptr ? nullptr : page->findChild<QGraphicsView *>();
+    arp::canvas::WiringScene *scene =
+        view == nullptr ? nullptr : qobject_cast<arp::canvas::WiringScene *>(view->scene());
+    expect(scene != nullptr, QStringLiteral("打开画面检查名称标注"));
+    if (scene == nullptr) {
+        return;
+    }
+    QUndoStack *undo = page->editor()->undoStack();
+    const int undoAt = undo->index();
+    const QString breaker = firstOfKind(page, arp::symbols::SymbolKindBreaker);
+    page->selectElements(QStringList());
+    settle();
+    arp::canvas::NameLabelItem *label = scene->nameLabelOf(breaker);
+    expect(label != nullptr && label->nameShown(), QStringLiteral("断路器带名称标注"));
+    if (label == nullptr) {
+        return;
+    }
+    const QPointF nodeAt = label->node()->pos();
+    const QPointF grip = label->mapToScene(label->nameRect().center());
+    dragTo(view, grip, grip + QPointF(37.0, -23.0));
+    const arp::canvas::CanvasElement *element = elementOf(page, breaker);
+    const QPointF offset =
+        element == nullptr ? QPointF() : QPointF(element->nameLabel.dx, element->nameLabel.dy);
+    label = scene->nameLabelOf(breaker);
+    expect(element != nullptr && element->nameLabel.placed && label != nullptr &&
+               QLineF(label->pos(), label->node()->pos() + offset).length() < 0.01 &&
+               QLineF(label->node()->pos(), nodeAt).length() < 0.01 && page->isModified(),
+           QStringLiteral("单独拖动名称：记下偏移，图元不动"));
+
+    page->selectElements(QStringList() << breaker);
+    settle();
+    const QPointF center = page->elementRect(breaker).center();
+    dragTo(view, center, center + QPointF(60.0, 40.0));
+    label = scene->nameLabelOf(breaker);
+    expect(label != nullptr && label->node()->pos() != nodeAt &&
+               QLineF(label->pos(), label->node()->pos() + offset).length() < 0.01,
+           QStringLiteral("拖动图元名称跟着走"));
+
+    page->selectElements(QStringList());
+    settle();
+    const QPointF nameAt = label->mapToScene(label->nameRect().center());
+    const auto openByDoubleClick = [scene, page, nameAt]() -> QDialog * {
+        QGraphicsSceneMouseEvent twice(QEvent::GraphicsSceneMouseDoubleClick);
+        twice.setScenePos(nameAt);
+        twice.setButton(Qt::LeftButton);
+        twice.setButtons(Qt::LeftButton);
+        QApplication::sendEvent(scene, &twice);
+        settle();
+        QDialog *opened = page->findChild<QDialog *>(QStringLiteral("label.dialog"));
+        return opened != nullptr && opened->isVisible() ? opened : nullptr;
+    };
+    QDialog *dialog = openByDoubleClick();
+    expect(dialog != nullptr && dialog->isModal(),
+           QStringLiteral("双击名称弹出文字属性窗（模态）"));
+    QDialogButtonBox *untouched =
+        dialog == nullptr ? nullptr : dialog->findChild<QDialogButtonBox *>();
+    const int unchangedAt = undo->index();
+    if (untouched != nullptr) {
+        untouched->button(QDialogButtonBox::Ok)->click();
+        settle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    expect(undo->index() == unchangedAt, QStringLiteral("文字属性窗没改什么就确定，不入撤销栈"));
+    dialog = openByDoubleClick();
+    QSpinBox *size =
+        dialog == nullptr ? nullptr : dialog->findChild<QSpinBox *>(QStringLiteral("label.size"));
+    QCheckBox *hidden = dialog == nullptr
+                            ? nullptr
+                            : dialog->findChild<QCheckBox *>(QStringLiteral("label.hidden"));
+    QDialogButtonBox *buttons =
+        dialog == nullptr ? nullptr : dialog->findChild<QDialogButtonBox *>();
+    if (size == nullptr || hidden == nullptr || buttons == nullptr) {
+        expect(false, QStringLiteral("文字属性窗有字号、隐藏和确定"));
+        return;
+    }
+    expect(size->value() == 14 && !hidden->isChecked(),
+           QStringLiteral("文字属性窗按缺省 14 磅、显示"));
+    size->setValue(20);
+    hidden->setChecked(true);
+    const int before = undo->index();
+    buttons->button(QDialogButtonBox::Ok)->click();
+    settle();
+    element = elementOf(page, breaker);
+    expect(element != nullptr && element->nameLabel.styled &&
+               element->nameLabel.fontPointSize == 20 && element->nameLabel.hidden &&
+               undo->index() == before + 1,
+           QStringLiteral("文字属性改字号、隐藏是一条命令"));
+    label = scene->nameLabelOf(breaker);
+    expect(label != nullptr && label->nameFaded(),
+           QStringLiteral("隐藏的名称在编辑画面上淡淡地画"));
+
+    // 运行画面按保存的位置画，隐藏的不画。
+    arp::canvas::CanvasDocument runtimeDoc;
+    runtimeDoc.sceneData() = page->document()->sceneData();
+    arp::canvas::WiringScene runtime;
+    runtime.setRuntimeLook(true);
+    runtime.setDocument(&runtimeDoc);
+    arp::canvas::NameLabelItem *shown = runtime.nameLabelOf(breaker);
+    expect(shown != nullptr &&
+               QLineF(shown->pos(), shown->node()->pos() + offset).length() < 0.01 &&
+               !shown->nameShown(),
+           QStringLiteral("运行画面按保存的位置画名称，隐藏的不画"));
+
+    undo->undo();
+    settle();
+    element = elementOf(page, breaker);
+    expect(element != nullptr && !element->nameLabel.styled && !element->nameLabel.hidden,
+           QStringLiteral("撤销文字属性"));
+    undo->setIndex(undoAt);
+    settle();
+}
+
 /* 「模板」页签是图元库：按符号组分段，每个图元一格预览图；段标题占一整行，图元格一行排几个；
  * 搜索按名称筛；格子拖出去的数据放到画面上生成对应的图元。 */
 void checkSymbolPalette(StudioWindow *window) {
@@ -1326,6 +1465,7 @@ int runStudioCheck() {
     checkElementDialog(&app, window);
     checkPicturePopups(window);
     checkPointerEditing(window);
+    checkNameLabels(window);
     checkPaintBounds(window);
     checkSymbolPalette(window);
     checkPictureFiles(&app);

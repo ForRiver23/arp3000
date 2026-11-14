@@ -42,6 +42,18 @@ struct TagMark {
     QString text;
 };
 
+/* 点或设备所在的厂站、间隔（RTDIGITAL、RTANALOG 的 SITEID、BAYID；设备另见 EquipPlace）。 */
+struct SignalPlace {
+    qint64 siteId = 0;
+    qint64 bayId = 0;
+};
+
+/* 一次设备：CFGEQUIP.EQUIPNAME、BAYID。 */
+struct EquipPlace {
+    QString name;
+    qint64 bayId = 0;
+};
+
 struct RuntimeCatalog {
     QHash<qint64, DigitalPointInfo> digital;
     QHash<qint64, AnalogLimits> analog;
@@ -56,6 +68,23 @@ struct RuntimeCatalog {
     /* RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME：鼠标停在图元上时显示的信号描述。 */
     QHash<qint64, QString> digitalNames;
     QHash<qint64, QString> analogNames;
+    /* 悬停信息卡用（docs/ui/sld-runtime.md 第 6
+     * 节）：遥控、遥脉、遥设的描述（RTCONTROL.CTRLSIGNALNAME、
+     * RTPOWER.YMSIGNALNAME、ARPSET.YSSIGNALNAME），遥测的单位（RTANALOG.SIGUNITNAMEID →
+     * STDVALUNIT.VALUNITNAME），遥信关联的遥控（RTDIGITAL.LINKCTRLID），点和设备所在的厂站、间隔。
+     */
+    QHash<qint64, QString> controlNames;
+    QHash<qint64, QString> powerNames;
+    QHash<qint64, QString> setNames;
+    QHash<qint64, QString> analogUnits;
+    QHash<qint64, qint64> linkedControlByYx;
+    QHash<qint64, SignalPlace> digitalPlaces;
+    QHash<qint64, SignalPlace> analogPlaces;
+    QHash<qint64, EquipPlace> equips;
+    QHash<qint64, QString> siteNames;
+    QHash<qint64, QString> bayNames;
+    /* CFGBAY.SITEID：间隔所在的厂站。 */
+    QHash<qint64, qint64> siteByBay;
 };
 
 enum class RuntimeKind {

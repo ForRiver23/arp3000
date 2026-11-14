@@ -2,6 +2,7 @@
 
 #include "wiring_route.h"
 
+#include "arp/canvas/name_label_item.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/palette.h"
@@ -27,19 +28,13 @@ namespace canvas {
 
 namespace {
 
-// 名称标注的尺寸与位置：竖向图元的名称在右侧，横向母线的名称在上方。
-const qreal kLabelGap = 4.0;
-const qreal kLabelWidth = 96.0;
-const qreal kBusLabelWidth = 120.0;
-const qreal kLabelHeight = 16.0;
 // 端子小圆点的半径，以及鼠标命中端子的距离。
 const qreal kPortDotRadius = 2.0;
 const qreal kPortHitRadius = 8.0;
-// 运行外观（docs/ui/sld-style.md）：设备编号 14pt 白字，遥测值写在名称下方一行；闪烁暗相的透明度。
-const qreal kRuntimeLabelWidth = 120.0;
-const qreal kRuntimeLabelHeight = 22.0;
+// 运行外观（docs/ui/sld-style.md）闪烁暗相的透明度。名称和遥测值由 NameLabelItem 画。
 const qreal kBlinkDimOpacity = 0.15;
-const int kRuntimeLabelPointSize = 14;
+// 名称标注压在自己的图元上面、下一个图元下面（图元的 Z 值按次序每个加 1）。
+const qreal kLabelZOffset = 0.5;
 
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
@@ -97,9 +92,7 @@ QGraphicsLineItem *createRubberBand(WiringScene *scene, const QPointF &from, con
 
 } // namespace
 
-NodeGraphicsItem::NodeGraphicsItem(const QString &elementId,
-                                   const QString &label,
-                                   qint64 graId,
+NodeGraphicsItem::NodeGraphicsItem(const QString &elementId, const QString &label, qint64 graId,
                                    QGraphicsItem *parent)
     : QGraphicsItem(parent),
       elementId_(elementId),
@@ -116,20 +109,28 @@ NodeGraphicsItem::NodeGraphicsItem(const QString &elementId,
       runtime_(false),
       hasDisplay_(false),
       flashOn_(true),
-      nameBoundsValid_(false)
-{
+      nameLabel_(0) {
     info_ = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId_));
     terminals_ = info_.terminals;
     setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
 }
 
 // 场景析构时 WiringScene 部分已经拆掉，qobject_cast 取不到它，也就不碰已销毁的索引。
+// 名称标注随图元一起删（它是场景里的顶层项，删掉时自己离开场景）。
 NodeGraphicsItem::~NodeGraphicsItem() {
     WiringScene *ws = qobject_cast<WiringScene *>(scene());
     if (ws != 0) {
         ws->unindexNode(this);
     }
+    if (nameLabel_ != 0) {
+        NameLabelItem *label = nameLabel_;
+        nameLabel_ = 0;
+        label->m_node = 0;
+        delete label;
+    }
 }
+
+void NodeGraphicsItem::attachNameLabel(NameLabelItem *label) { nameLabel_ = label; }
 
 QRectF NodeGraphicsItem::symbolRect() const
 {
@@ -141,34 +142,7 @@ QRectF NodeGraphicsItem::symbolRect() const
     return QRectF(QPointF(0.0, 0.0), size);
 }
 
-QRectF NodeGraphicsItem::labelRect() const
-{
-    const QRectF body = symbolRect();
-    if (body.width() >= 2.0 * body.height()) {
-        // 母线名称放在左端上方，避开母线下方挂接的元件。
-        if (runtime_) {
-            return QRectF(body.left(), body.top() - kRuntimeLabelHeight - 6.0, kRuntimeLabelWidth * 1.5,
-                          kRuntimeLabelHeight);
-        }
-        return QRectF(body.left(), body.top() - kLabelHeight - kLabelGap, kBusLabelWidth, kLabelHeight);
-    }
-    if (runtime_ && info_.kind == symbols::SymbolKindFeeder) {
-        // 运行外观：馈线名称在箭头下方居中，避开右侧的分支设备。
-        return QRectF(body.center().x() - kRuntimeLabelWidth, body.bottom() + 4.0, kRuntimeLabelWidth * 2.0,
-                      kRuntimeLabelHeight);
-    }
-    if (runtime_) {
-        return QRectF(body.right() + 8.0, body.center().y() - kRuntimeLabelHeight / 2.0, kRuntimeLabelWidth,
-                      kRuntimeLabelHeight);
-    }
-    return QRectF(body.right() + kLabelGap, body.center().y() - kLabelHeight / 2.0, kLabelWidth, kLabelHeight);
-}
-
-QRectF NodeGraphicsItem::valueRect() const
-{
-    const QRectF label = labelRect();
-    return QRectF(label.left(), label.bottom(), kRuntimeLabelWidth, kRuntimeLabelHeight);
-}
+QRectF NodeGraphicsItem::sceneSymbolRect() const { return mapRectToScene(symbolRect()); }
 
 QString NodeGraphicsItem::labelText() const
 {
@@ -182,51 +156,15 @@ QString NodeGraphicsItem::labelText() const
     return text;
 }
 
-// 量字要逐个字号试，boundingRect 又调用得极频繁，量一次记下；名称、外观、长度变了才重量。
-QRectF NodeGraphicsItem::nameBounds() const
-{
-    if (!nameVisible_ || label_.isEmpty() || runtime_) {
-        return QRectF();
-    }
-    if (!nameBoundsValid_) {
-        nameBounds_ = symbols::SymbolRenderer::nameBounds(labelRect(), labelText(), QFont());
-        nameBoundsValid_ = true;
-    }
-    return nameBounds_;
-}
-
-void NodeGraphicsItem::nameChanging()
-{
-    prepareGeometryChange();
-    nameBoundsValid_ = false;
-}
-
 QRectF NodeGraphicsItem::boundingRect() const
 {
-    QRectF r = symbolRect().adjusted(-kPortHitRadius, -kPortHitRadius, kPortHitRadius, kPortHitRadius);
-    if (nameVisible_ && !label_.isEmpty()) {
-        r = r.united(labelRect()).united(nameBounds());
-    }
-    if (runtime_) {
-        r = r.united(valueRect());
-    }
-    return r;
+    return symbolRect().adjusted(-kPortHitRadius, -kPortHitRadius, kPortHitRadius, kPortHitRadius);
 }
 
-// 编辑时鼠标只认图形（含端子一圈）和名称实际的字；名称框里没字的空白不挡住压在下面的图元，
-// 旁边放的文字也点得中。
-QPainterPath NodeGraphicsItem::shape() const
-{
-    if (runtime_) {
-        return QGraphicsItem::shape();
-    }
+// 鼠标认图形和端子一圈；名称是单独的标注，点名称选中的是标注。
+QPainterPath NodeGraphicsItem::shape() const {
     QPainterPath path;
-    path.addRect(symbolRect().adjusted(-kPortHitRadius, -kPortHitRadius, kPortHitRadius, kPortHitRadius));
-    const QRectF name = nameBounds();
-    if (!name.isEmpty()) {
-        path.addRect(name.adjusted(-2.0, -2.0, 2.0, 2.0));
-    }
-    path.setFillRule(Qt::WindingFill);
+    path.addRect(boundingRect());
     return path;
 }
 
@@ -273,11 +211,11 @@ void NodeGraphicsItem::setSymbolState(symbols::SymbolState state)
     update();
 }
 
-void NodeGraphicsItem::setNameVisible(bool visible)
-{
-    nameChanging();
+void NodeGraphicsItem::setNameVisible(bool visible) {
     nameVisible_ = visible;
-    update();
+    if (nameLabel_ != 0) {
+        nameLabel_->setNamesOn(visible);
+    }
 }
 
 int NodeGraphicsItem::busTapCount(qreal length)
@@ -289,7 +227,7 @@ int NodeGraphicsItem::busTapCount(qreal length)
 
 void NodeGraphicsItem::setLook(const symbols::SymbolLook &look, qreal length)
 {
-    nameChanging();
+    prepareGeometryChange();
     look_ = look;
     length_ = length;
     terminals_ = info_.terminals;
@@ -310,28 +248,44 @@ void NodeGraphicsItem::setLook(const symbols::SymbolLook &look, qreal length)
         }
         terminals_ = taps;
     }
+    // 长度变了图形外框跟着变，自动摆放的名称重新摆。
+    if (nameLabel_ != 0) {
+        nameLabel_->refresh();
+    }
     update();
 }
 
 void NodeGraphicsItem::setRuntime(bool runtime)
 {
-    nameChanging();
+    prepareGeometryChange();
     runtime_ = runtime;
     // 不改 look_.onDark：编辑时它跟画布（setLook 带进来的黑底或浅底），运行外观在 paintRuntime
     // 里按黑底画。 运行画面只读：不能拖动、不显示选中框。
     setFlag(QGraphicsItem::ItemIsMovable, !runtime);
     setFlag(QGraphicsItem::ItemIsSelectable, !runtime);
+    if (nameLabel_ != 0) {
+        nameLabel_->setRuntime(runtime);
+    }
     update();
 }
 
 void NodeGraphicsItem::setDisplayState(const DisplayState &state)
 {
+    const QString oldText = hasDisplay_ ? display_.text : QString();
     display_ = state;
     hasDisplay_ = true;
     if (isVisible() != display_.visible) {
         setVisible(display_.visible);
     }
     update();
+    // 遥测值写在名称标注下方：字变了才重新量（整屏变状态时不逐个量字）。
+    if (nameLabel_ != 0) {
+        if (display_.text != oldText) {
+            nameLabel_->refresh();
+        } else {
+            nameLabel_->update();
+        }
+    }
 }
 
 void NodeGraphicsItem::setFlashPhase(bool on)
@@ -342,6 +296,9 @@ void NodeGraphicsItem::setFlashPhase(bool on)
     flashOn_ = on;
     if (isBlinking()) {
         update();
+        if (nameLabel_ != 0) {
+            nameLabel_->update();
+        }
     }
 }
 
@@ -398,47 +355,12 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     if (policyColors && display_.strokeColor.isValid() && info_.stateCount < 3) {
         look.inkOverride = display_.strokeColor;
     }
-    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), shownState(), body, look);
-
-    QFont font = painter->font();
-    font.setPointSize(kRuntimeLabelPointSize);
-    painter->setFont(font);
-    // 运行外观只标设备编号和主要设备名；避雷器不标名称（与参考画面一致，避免挤在分支旁）。
-    const bool showName = nameVisible_ && !label_.isEmpty() && info_.kind != symbols::SymbolKindArrester;
-    if (showName) {
-        const bool horizontal = body.width() >= 2.0 * body.height();
-        QFont nameFont = font;
-        if (horizontal) {
-            // 母线名：16pt 粗体，放在左端上方（sld-style 第 6 节）。
-            nameFont.setPointSize(16);
-            nameFont.setBold(true);
-        }
-        painter->setFont(nameFont);
-        painter->setPen(QColor(255, 255, 255));
-        const Qt::Alignment align = info_.kind == symbols::SymbolKindFeeder ? Qt::AlignHCenter : Qt::AlignLeft;
-        painter->drawText(labelRect(), align | Qt::AlignVCenter | Qt::TextDontClip, label_);
-        painter->setFont(font);
-    }
-    if (hasDisplay_ && !display_.text.isEmpty()) {
-        // 遥测值（sld-runtime 第 5 节）：白字；通讯中断时是 ***；越限反色，只在越限未复归时。
-        const QRectF box = valueRect();
-        if (display_.overLimit && !interrupted) {
-            const qreal w = QFontMetricsF(font).horizontalAdvance(display_.text) + 8.0;
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(arp::ui::StatusColors::background(arp::ui::StatusTone::Alarm, true));
-            painter->drawRect(QRectF(box.left(), box.top(), w, box.height()));
-            painter->setPen(QColor(0, 0, 0));
-        } else {
-            painter->setPen(QColor(255, 255, 255));
-        }
-        painter->drawText(box.adjusted(4.0, 0.0, 0.0, 0.0), Qt::AlignLeft | Qt::AlignVCenter, display_.text);
-    }
+    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), shownState(),
+                                   body, look);
     painter->restore();
 }
 
-void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style)
-{
-    nameChanging();
+void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style) {
     decisionHidden_ = !style.visible;
     decisionFillActive_ = style.fillColor.isValid();
     decisionFill_ = style.fillColor;
@@ -446,18 +368,22 @@ void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style)
     decisionLampOn_ = style.lampOn;
     decisionMorphFileId_ = style.morphFileId;
     setVisible(!decisionHidden_);
+    if (nameLabel_ != 0) {
+        nameLabel_->refresh();
+    }
     update();
 }
 
-void NodeGraphicsItem::resetDecisionEffect()
-{
-    nameChanging();
+void NodeGraphicsItem::resetDecisionEffect() {
     decisionHidden_ = false;
     decisionFillActive_ = false;
     decisionBlink_ = false;
     decisionLampOn_ = false;
     decisionMorphFileId_ = 0;
     setVisible(true);
+    if (nameLabel_ != 0) {
+        nameLabel_->refresh();
+    }
     update();
 }
 
@@ -487,9 +413,6 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
                              kPortDotRadius, kPortDotRadius);
     }
 
-    if (nameVisible_ && !label_.isEmpty()) {
-        symbols::SymbolRenderer::paintName(painter, labelRect(), labelText(), look_);
-    }
     if (isSelected()) {
         painter->setPen(QPen(arp::ui::Palette::highlight(), 1.0, Qt::DashLine));
         painter->setBrush(Qt::NoBrush);
@@ -509,10 +432,35 @@ QVariant NodeGraphicsItem::itemChange(GraphicsItemChange change, const QVariant 
             to->indexNode(this);
         }
     } else if (change == ItemPositionHasChanged) {
+        if (nameLabel_ != 0) {
+            nameLabel_->follow();
+        }
         WiringScene *ws = qobject_cast<WiringScene *>(scene());
         if (ws != 0) {
             ws->syncElementPosition(elementId_, pos().x(), pos().y());
             ws->refreshWires();
+        }
+    } else if (nameLabel_ != 0) {
+        // 名称标注跟着图元：旋转缩放后重新摆，显隐、透明度、层次、能否拖动和选中都随图元。
+        switch (change) {
+            case ItemTransformHasChanged:
+                nameLabel_->follow();
+                break;
+            case ItemVisibleHasChanged:
+                nameLabel_->setVisible(isVisible());
+                break;
+            case ItemOpacityHasChanged:
+                nameLabel_->setOpacity(opacity());
+                break;
+            case ItemZValueHasChanged:
+                nameLabel_->setZValue(zValue() + kLabelZOffset);
+                break;
+            case ItemFlagsHaveChanged:
+                nameLabel_->setFlag(ItemIsMovable, !runtime_ && (flags() & ItemIsMovable));
+                nameLabel_->setFlag(ItemIsSelectable, !runtime_ && (flags() & ItemIsSelectable));
+                break;
+            default:
+                break;
         }
     }
     return QGraphicsItem::itemChange(change, value);
@@ -587,26 +535,51 @@ void WiringScene::rebuildFromDocument()
     }
     const QList<CanvasElement> &elements = document_->sceneData().elements();
     for (int i = 0; i < elements.size(); ++i) {
-        const CanvasElement &element = elements.at(i);
-        NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, graIdForElement(element));
-        node->setPos(element.x, element.y);
-        node->setNameVisible(symbolNamesVisible_);
-        symbols::SymbolLook look;
-        look.onDark = darkCanvas_;
-        look.voltageKv = element.voltageKv;
-        look.lowVoltageKv = element.lowVoltageKv;
-        look.handcart = element.handcart;
-        node->setLook(look, element.length);
-        node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
-        node->setRuntime(runtimeLook_);
-        node->setToolTip(toolTipFor(element));
-        addItem(node);
+        addNode(elements.at(i));
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();
     for (int i = 0; i < wires.size(); ++i) {
         addWireItem(wires.at(i));
     }
     refreshWires();
+}
+
+NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
+    NodeGraphicsItem *node =
+        new NodeGraphicsItem(element.id, element.label, graIdForElement(element));
+    node->setPos(element.x, element.y);
+    symbols::SymbolLook look;
+    look.onDark = darkCanvas_;
+    look.voltageKv = element.voltageKv;
+    look.lowVoltageKv = element.lowVoltageKv;
+    look.handcart = element.handcart;
+    node->setLook(look, element.length);
+    node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
+    node->setToolTip(toolTipFor(element));
+    addItem(node);
+    if (shapeKindOf(element).isEmpty()) {
+        NameLabelItem *label = new NameLabelItem(node, element.label, element.nameLabel);
+        label->setZValue(node->zValue() + kLabelZOffset);
+        label->setOpacity(node->opacity());
+        addItem(label);
+    }
+    node->setNameVisible(symbolNamesVisible_);
+    node->setRuntime(runtimeLook_);
+    return node;
+}
+
+void WiringScene::syncNameLabel(const QString &elementId, const NameLabel &label) {
+    if (document_ == 0) {
+        return;
+    }
+    QList<CanvasElement> &elements = document_->sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements.at(i).id == elementId) {
+            elements[i].nameLabel = label;
+            emit sceneMutated();
+            return;
+        }
+    }
 }
 
 QGraphicsPathItem *WiringScene::addWireItem(const CanvasWire &wire)
@@ -659,6 +632,11 @@ NodeGraphicsItem *WiringScene::findNode(const QString &elementId) const
     return nodes_.value(elementId, 0);
 }
 
+NameLabelItem *WiringScene::nameLabelOf(const QString &elementId) const {
+    const NodeGraphicsItem *node = findNode(elementId);
+    return node != 0 ? node->nameLabel() : 0;
+}
+
 void WiringScene::indexNode(NodeGraphicsItem *node) { nodes_.insert(node->elementId(), node); }
 
 void WiringScene::unindexNode(NodeGraphicsItem *node) {
@@ -686,15 +664,25 @@ QString WiringScene::pointName(PointTableKind kind, qint64 signalId,
     return tr("%1 %2").arg(pointTableTitle(kind)).arg(signalId);
 }
 
+/* 编辑画面的悬停提示只写图元名和关联信号的描述，不显示实时值；运行画面由悬停信息卡显示
+ * （sld-runtime 第 6 节），这里不给提示，免得两个一起弹。 */
 QString WiringScene::toolTipFor(const CanvasElement &element) const {
+    if (runtimeLook_) {
+        return QString();
+    }
+    QString signal;
     const PointBinding *binding = document_->sceneData().bindingForElement(element.id);
     if (binding != 0 && binding->signalId > 0) {
-        return pointName(binding->tableKind, binding->signalId, binding->signalName);
+        signal = pointName(binding->tableKind, binding->signalId, binding->signalName);
+    } else if (element.chart.kind != ChartElementKind::None && element.chart.analogSignalId > 0) {
+        signal = pointName(PointTableKind::RtAnalog, element.chart.analogSignalId, QString());
     }
-    if (element.chart.kind != ChartElementKind::None && element.chart.analogSignalId > 0) {
-        return pointName(PointTableKind::RtAnalog, element.chart.analogSignalId, QString());
+    if (signal.isEmpty()) {
+        return QString();
     }
-    return QString();
+    return element.label.isEmpty() || element.label == signal
+               ? signal
+               : tr("%1\n%2").arg(element.label, signal);
 }
 
 void WiringScene::refreshToolTips() {
@@ -788,13 +776,7 @@ void WiringScene::addElementFromPalette(const QString &kind, const QPointF &scen
         element.kind = element.label;
     }
     document_->sceneData().elements().append(element);
-    NodeGraphicsItem *node = new NodeGraphicsItem(element.id, element.label, element.graId);
-    node->setPos(scenePos);
-    node->setNameVisible(symbolNamesVisible_);
-    symbols::SymbolLook look;
-    look.onDark = darkCanvas_;
-    node->setLook(look, element.length);
-    addItem(node);
+    addNode(element);
     emit sceneMutated();
 }
 
@@ -840,7 +822,13 @@ void WiringScene::completeWireTo(NodeGraphicsItem *node, int portIndex)
 void WiringScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
     QGraphicsScene::mousePressEvent(event);
-    NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(itemAt(event->scenePos(), QTransform()));
+    QGraphicsItem *hit = itemAt(event->scenePos(), QTransform());
+    NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(hit);
+    // 运行画面上点名称或遥测值等于点图元（变位确认）。
+    NameLabelItem *label = dynamic_cast<NameLabelItem *>(hit);
+    if (node == 0 && runtimeLook_ && label != 0) {
+        node = label->node();
+    }
     if (node != 0) {
         selectedElementId_ = node->elementId();
         emit elementSelectionChanged(selectedElementId_);
@@ -915,6 +903,7 @@ void WiringScene::setRuntimeLook(bool runtime)
     for (NodeIndex::const_iterator it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
         it.value()->setRuntime(runtime);
     }
+    refreshToolTips();
     refreshWires();
 }
 

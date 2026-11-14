@@ -2,26 +2,35 @@
 #define ARP_CLIENT_SLD_VIEW_H
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/element_info.h"
+#include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/wiring_scene.h"
 
+#include <QList>
+#include <QPoint>
 #include <QPointer>
 #include <QStringList>
 #include <QWidget>
+
+#include <functional>
 
 class QGraphicsObject;
 class QGraphicsView;
 class QLabel;
 class QPushButton;
 class QTimer;
+class QHideEvent;
 class QResizeEvent;
 class QShowEvent;
 
 namespace arp {
 namespace canvas {
-struct RuntimeCatalog;
+class SldRefresher;
 }
 namespace client {
+
+class ElementCard;
 
 /* 运行态主接线图：复用 WiringCanvasView / WiringScene，只读展示，不含编辑侧栏。 */
 class SldView : public QWidget {
@@ -39,10 +48,30 @@ public:
     void setFlashPhase(bool on);
     /* 实时库连接状态：断开时在画面顶部显示「实时数据中断」。 */
     void setConnected(bool connected);
-    /* 运行目录里的遥信、遥测描述，鼠标停在图元上时显示。 */
+    /* 运行目录（信号描述、单位、厂站、间隔、设备），悬停信息卡用。 */
     void setPointNames(const arp::canvas::RuntimeCatalog &catalog);
-    /* 图元的悬停提示，自检用。 */
+    /* 刷新器：信息卡上的当前值、品质、时标取它最近一次的读数。不归本类所有，可为空。 */
+    void setRefresher(const arp::canvas::SldRefresher *refresher);
+    /* 按关联遥信找这个设备的未确认告警（运行程序按告警窗的数据给）。 */
+    void setAlarmLookup(
+        const std::function<QList<arp::canvas::ElementAlarmInfo>(const QList<qint64> &)> &lookup);
+    /* 图元的悬停提示，自检用。运行画面不给提示，由信息卡显示。 */
     QString toolTipOf(const QString &elementId) const;
+    /* 图元的信息卡内容；没有关联时 lines 为空，不弹卡。 */
+    arp::canvas::ElementInfo describe(const QString &elementId) const;
+    /* 立即弹出图元的信息卡，摆在 globalPos 旁边（悬停 0.5 s 后走这里）。没有关联时不弹，返回
+     * false。 */
+    bool showCardFor(const QString &elementId, const QPoint &globalPos);
+    void hideCard();
+    bool cardVisible() const;
+    QString cardElement() const;
+    /* 卡上的全部文字，自检用。 */
+    QString cardText() const;
+    /* 视口里这个位置下的图元（点在名称上算这个图元），没有时为空。 */
+    QString elementAtViewPos(const QPoint &viewPos) const;
+    /* 图元图形中心在视口里的位置（自检模拟鼠标用）；没有这个图元时为 (-1, -1)。 */
+    QPoint viewPosOf(const QString &elementId) const;
+    QWidget *canvasViewport() const;
     /* 图元在画面上的图元项，自检用；没有时为 nullptr。 */
     arp::canvas::NodeGraphicsItem *nodeOf(const QString &elementId) const;
     bool offlineNoticeVisible() const;
@@ -60,6 +89,8 @@ public:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
     /* 单击图元时发出（由场景的选择变化转出）。elementId 为空表示取消选择。 */
@@ -69,6 +100,8 @@ private:
     void fitDiagram();
     void updateInterruptBar();
     void onFrameTick();
+    void onHover(const QPoint &viewPos);
+    void refreshCard();
 
     arp::canvas::CanvasDocument m_document;
     arp::canvas::WiringScene *m_scene;
@@ -86,6 +119,15 @@ private:
     QString m_framedElement;
     QTimer *m_frameTimer;
     int m_frameTicks;
+    // 悬停信息卡：鼠标停在同一个图元上 0.5 s 弹出，移开即收；开着时每秒按最新读数刷新。
+    arp::canvas::RuntimeCatalog m_catalog;
+    const arp::canvas::SldRefresher *m_refresher;
+    std::function<QList<arp::canvas::ElementAlarmInfo>(const QList<qint64> &)> m_alarmLookup;
+    ElementCard *m_card;
+    QTimer *m_hoverTimer;
+    QTimer *m_cardTimer;
+    QString m_hoverId;
+    QPoint m_hoverPos;
 };
 
 } // namespace client
