@@ -27,23 +27,25 @@ WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE);
 
 // ---- 遥控与五防 ----
 
-// 该遥控是否免五防校验（单项遥控与票内遥控项都用）。待现场确认：
-//  - RTCONTROL.NEEDWFCHECK 为 0：该遥控不做五防校验（arp_model 字段注释「是否做五防校验」，
-//    scada 的 rejectReason 也只在 NEEDWFCHECK 非 0 时看五防结果）。
-//  - RTCONTROL.WFINVALIDYK 非 0：按设计稿暂定为「免校验」（如信号复归）。
-//    另一种读法是「五防不可用时仍允许该遥控」（arp_model 的字段注释、scada 现有的 rejectReason
-//    按这种读）。
-//    用户已定「超时、断线一律不通过」，本库不按第二种读法放行。两种读法待现场确认。
-bool controlSkipsWf(qint64 NEEDWFCHECK, qint64 WFINVALIDYK);
+// RTCONTROL.NEEDWFCHECK 为 0：该遥控不做五防校验，wfResult 记「未经五防」（arp_model 字段注释
+// 「是否做五防校验」，scada 的 rejectReason 也只在 NEEDWFCHECK 非 0 时看五防结果）。待现场确认。
+bool controlNeedsWf(qint64 NEEDWFCHECK);
+
+// RTCONTROL.WFINVALIDYK 非
+// 0：五防不可用（五防机超时、断线、没连上，五防方式设置有误）时仍允许该遥控， wfResult
+// 仍记「五防不可用」；平时照样要五防通过，违反规则、五防机禁止照样拒绝。 用户 2026-11-14 确认（与
+// arp_model 的字段注释、scada 的 rejectReason 一致）。为 0 时不可用一律不通过。
+bool controlAllowedWhenWfUnavailable(qint64 WFINVALIDYK);
 
 // ---- 命令里的五防结果 ----
 
 // 遥控命令带的五防结果（设计稿第四节 wfResult），进程间按整数传给 scada。
 enum WfResult {
-    WfResultNotChecked = 0,   // 未经五防：没有五防，或该遥控免校验
-    WfResultPassed = 1,       // 通过
-    WfResultRejected = 2,     // 不通过：违反规则、装置禁止、规则写错
-    WfResultUnavailable = 3,  // 五防不可用：装置超时、断线，方式设置有误
+    WfResultNotChecked = 0,  // 未经五防：没有五防（ISWFEXIST 为 0），或该遥控 NEEDWFCHECK 为 0
+    WfResultPassed = 1,    // 通过
+    WfResultRejected = 2,  // 不通过：违反规则、装置禁止、规则写错
+    WfResultUnavailable = 3,  // 五防不可用：装置超时、断线、没连上，方式设置有误；
+                              // WFINVALIDYK 非 0 的遥控这时仍允许下发，命令照样带 3
 };
 
 // ---- 操作类型 ----

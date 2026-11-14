@@ -13,7 +13,8 @@
  *    五防机恢复后重连可用；
  *  - 一问一答：连发两个请求按顺序应答；预演标志、五防设备编号（含中文、空格）原样送到五防机；
  *  - 经内存传输（代替串口）允许、禁止；
- *  - 五防入口在独立装置方式下超时一律不通过；
+ *  - 五防入口在独立装置方式下：超时、断线时 WFINVALIDYK 为 0 的遥控不通过、为 1 的按设置允许，
+ *    五防机禁止时一律不通过；
  *  - 链路参数：SYSINFOTABLE 串口、WFHOSTCFG 网口与串口、参数有误时的报错、按约定选链路、建传输。
  * 返回 0 表示全部通过。
  */
@@ -251,12 +252,29 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
     bool called = false;
     CheckResult r = checkAndWait(&gate, operation(104, 2004, kOperTypeClose), &called);
     checks.expect(called && !r.allowed && r.wfResult == WfResultUnavailable,
-                  QStringLiteral("独立装置超时：入口给不通过：") + r.message);
+                  QStringLiteral("独立装置超时、WFINVALIDYK 为 0：入口给不通过：") + r.message);
+    r = checkAndWait(&gate, operation(101, 2007, kOperTypeClose), &called);
+    checks.expect(called && r.allowedBySetting() && r.source == CheckSource::Timeout &&
+                      r.message == QStringLiteral("五防装置没有应答，五防不可用，按设置允许遥控"),
+                  QStringLiteral("独立装置超时、WFINVALIDYK 为 1：按设置允许：") + r.message);
+    host.setBehavior(SimulatedHost::Behavior::Deny, 21);
+    r = checkAndWait(&gate, operation(101, 2007, kOperTypeClose), &called);
+    checks.expect(called && !r.allowed && r.wfResult == WfResultRejected,
+                  QStringLiteral("五防机禁止时 WFINVALIDYK 不放行：") + r.message);
     const int before = host.requestCount();
     r = checkAndWait(&gate, operation(105, 2005, kOperTypeClose), &called);
     checks.expect(
         called && r.allowed && r.wfResult == WfResultNotChecked && host.requestCount() == before,
         QStringLiteral("不经五防的遥控不问五防机"));
+    driver.stop();
+    r = checkAndWait(&gate, operation(101, 2007, kOperTypeClose), &called);
+    checks.expect(
+        called && r.allowedBySetting() && r.source == CheckSource::Disconnected &&
+            r.message == QStringLiteral("五防装置没有连上或连接中断，五防不可用，按设置允许遥控"),
+        QStringLiteral("五防机没连上、WFINVALIDYK 为 1：按设置允许：") + r.message);
+    r = checkAndWait(&gate, operation(104, 2004, kOperTypeClose), &called);
+    checks.expect(called && !r.allowed && r.wfResult == WfResultUnavailable,
+                  QStringLiteral("五防机没连上、WFINVALIDYK 为 0：不通过：") + r.message);
 }
 
 void checkLinks(test::Checks &checks, const WfConfig &config) {

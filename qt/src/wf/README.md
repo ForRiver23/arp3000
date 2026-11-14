@@ -4,6 +4,10 @@
 独立五防装置两种方式都支持；校验加操作票全套。安全兜底暂不改：`scada/src/scada_process.cpp` 里写死的
 「五防通过、操作人和监护人已核对」等五防整体做完再由性能分道一并换成命令里带的真实结果（第六节）。
 
+**用户答复（2026-11-14）**：`RTCONTROL.WFINVALIDYK` 非 0 是「五防不可用（五防机超时、断线、没连上）时仍允许
+该遥控」，不是免校验，平时照样要五防通过；调度经 IEC 104 转发下来的遥控也要经五防（前置的调度转发通道
+在写命令前经 `Gate` 校验，见 `qt/src/front/README.md`「调度遥控与五防」）。
+
 库 `arp_wf`，命名空间 `arp::wf`。表和列只来自 `db/ghlxagc-scada/source/oracle_structure.sql`，不新建表、
 不新造列。行结构沿用已有的：五防表用 `qt/src/operate/control/wf_types.h`，`SYSINFOTABLE` 用
 `arp_operate_hmi` 的 `sysinfo_types.h`，`CFGEQUIP`、`RTDIGITAL`、`RTCONTROL` 用 `arp_model`。
@@ -26,11 +30,11 @@
 
 | 头文件 | 内容 |
 | --- | --- |
-| `wf_convention.h` | 全部暂定取值：WFTYPE、免校验、wfResult、OPERTYPE、RULETYPE、规则结果、链路来源、TICKETTYPE、OPERRESULT、EXECUTETYPE、EXECUTERESULT、EXECUTEMODE、CREATETICKETMODE、超时 |
+| `wf_convention.h` | 全部暂定取值：WFTYPE、NEEDWFCHECK 与 WFINVALIDYK、wfResult、OPERTYPE、RULETYPE、规则结果、链路来源、TICKETTYPE、OPERRESULT、EXECUTETYPE、EXECUTERESULT、EXECUTEMODE、CREATETICKETMODE、超时 |
 | `wf_config.h`、`wf_config_loader.h` | `WfTables`（各表的行）、`WfConfig`（索引与查找、规则的取法）、`WfConfigLoader`（从库装） |
 | `operation.h` | `OperationRequest`、`CheckResult`、`CheckSource` |
 | `state_view.h`、`rtdb_state_view.h` | `StateView`；`SimulatedStateView`（预演的模拟断面、执行时叠加人工项）；`RtdbStateView`（实时库断面） |
-| `checker.h`、`gate.h` | `Checker`（结果走回调）、`completeRequest`；`Gate`（五防入口：方式选择、免校验） |
+| `checker.h`、`gate.h` | `Checker`（结果走回调）、`completeRequest`；`Gate`（五防入口：方式选择、不经五防、五防不可用时按 WFINVALIDYK 放行） |
 | `rule_translator.h`、`rule_evaluator.h`、`integrated_checker.h` | 规则写法转换挂接点、Lua 求值（`arp_calc`）、一体化校验器 |
 | `device_driver.h`、`device_checker.h`、`device_link.h` | 五防装置驱动接口、独立装置校验器、链路参数与建传输 |
 | `simulated_device_driver.h`、`simulated_host.h` | 模拟五防机的驱动与模拟五防机（模拟专用） |
@@ -44,12 +48,14 @@
 | `SYSINFOTABLE.ISWFEXIST` | 0 不经五防：入口直接允许，wfResult 为「未经五防」 |
 | `SYSINFOTABLE.WFTYPE` | 暂定 1 一体化、2 独立装置；其他值按「五防不可用」不通过 |
 | `RTCONTROL.NEEDWFCHECK` | 0：该遥控不做五防校验（与 scada 现有判断一致） |
-| `RTCONTROL.WFINVALIDYK` | 非 0：按设计稿暂定为免校验（如信号复归）。另一种读法见第十节 |
+| `RTCONTROL.WFINVALIDYK` | 非 0：五防不可用（超时、断线、没连上、方式有误、没接入五防装置）时仍允许该遥控，wfResult 仍是 3；平时照样校验，违反规则、五防机禁止照样拒绝（用户 2026-11-14 确认） |
 | `SYSINFOTABLE.WFLOCK` | 本库不看，由 scada 按命令里的 wfResult 判（第六节） |
 | `CFGWFSYSPARAM` | `ISNEEDREHEARSEBEFOREEXE` 非 0 时未预演通过的票不能执行（没有这一行也要求预演）；`WFINITIALSTATE` 0 模拟断面取实时断面 |
 
 `Gate` 是唯一入口：先按配置补齐请求（只给遥控号也行），再按上表决定，要经五防时交给与 WFTYPE 对应的校验器。
-**超时、断线、方式不认识一律不通过**（wfResult 3 五防不可用）。
+**五防不可用**（wfResult 3：超时、断线、没连上、方式不认识、独立装置方式下没接入五防装置）时，WFINVALIDYK 为 0
+的遥控不通过；为 1 的按设置允许：`CheckResult.allowed` 为真、`wfResult` 仍为 3、`allowedBySetting()` 为真，
+`message` 是「……五防不可用，按设置允许遥控」，不可用的原因放在 `detail`；`controlOrderOf` 照填 wfResult 3。
 
 ## 二、校验
 
@@ -168,25 +174,29 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 
 ## 六、给性能分道（scada、实时库）
 
-1. **命令记录**（`rtdb::CommandValue`，升布局版本）增加字段，取值见 `wf_convention.h` 与 `control_sink.h`：
+1. **命令记录**（`rtdb::CommandValue`，已在 rtdb 布局 10 加上）的字段，取值见 `wf_convention.h` 与 `control_sink.h`：
 
    | 字段 | 语义 |
    | --- | --- |
-   | `wfResult` | 0 未经五防（ISWFEXIST 为 0、NEEDWFCHECK 为 0、WFINVALIDYK 免校验）、1 通过、2 不通过、3 五防不可用（超时、断线、方式有误） |
+   | `wfResult` | 0 未经五防（ISWFEXIST 为 0、NEEDWFCHECK 为 0）、1 通过、2 不通过、3 五防不可用（超时、断线、没连上、方式有误；WFINVALIDYK 非 0 的遥控这时仍会下发） |
    | `wfRuleId` | 不通过时违反的 `CFGWFRULE.RULEID`，否则 0 |
    | `operatorName`、`supervisorName` | 定长 UTF-8（建议各 64 字节），写 `HTOPERATIONLOG.OPERATORNAME`、`SUPERVISORNAME` |
-   | `ticketId`、`ticketItem` | 票内遥控时 `WFTICKET.ID` 与 `WFTICKETITEM.ITEMINDEX`，单项遥控为 0 |
+   | `ticketId`、`ticketItem` | 票内遥控时 `WFTICKET.ID` 与 `WFTICKETITEM.ITEMINDEX`，单项遥控、调度遥控为 0 |
+
+   调度遥控的 `operatorName` 是「调度：<调度通道挂接端口的 CFGCOMMPORT.PORTNAME>」，`supervisorName` 为空。
 
 2. **scada 的规则**（替换 `scada_process.cpp` 的 `handleCommand` 里写死的 `wfAvailable`、`wfCheckPassed`、
    `operatorChecked`、`supervisorChecked`）：
-   - 要经五防的遥控（`NEEDWFCHECK` 非 0 且不免校验）：`wfResult` 不是 1 一律拒绝，超时、断线（3）也拒绝；
+   - 要经五防的遥控（`NEEDWFCHECK` 非 0）：`wfResult` 为 1 放行；为 3（五防不可用）时 `WFINVALIDYK` 非 0 放行、
+     为 0 拒绝；其余（2 不通过，或要经五防却是 0）拒绝；
    - 五防闭锁 `WFLOCK` 投入时同上；`WFLOCK` 退出时是否放行不通过的遥控，待用户确认（第十节）；
    - 拒绝原因与规则号写进 `HTOPERATIONLOG.OPERATIONMSG`，票内遥控带上票号、项号；
    - 操作人、监护人取命令里的，不再写死。
-   - 现有 `rejectReason` 把 `WFINVALIDYK` 当「五防不可用时仍允许」，与本库的读法不同，按用户确认的读法统一。
-3. **遥控结果给界面**：现在结果队列只有 scada 消费，界面（票的执行页、遥控对话框）读不到。需要一个不消费的读法
-   （如结果队列的只读游标 `readControlResultSince`）或 scada 另写一份，结果带 `CTRLSIGNALID`、阶段、结果码；
-   票内遥控最好再带 `ticketId`、`ticketItem`，便于对上票项。
+   - 现有 `rejectReason` 对 `WFINVALIDYK` 的读法与用户确认的一致（五防不可用时仍允许）。
+3. **遥控结论给人机**：已在 rtdb 布局 11 做了（结果队列的只读游标 `readControlResultSince`，scada 写的结论
+   `source = ControlResultSourceScada`）。界面、操作票和前置的调度转发都按它拿 scada 的拒绝。结论没有请求编号，
+   只能按 `CTRLSIGNALID`、阶段（和票号、项号）对上请求；同一遥控同时有人机和调度两路请求时可能对错，
+   要彻底分开需要命令与结论带请求编号。
 
 ## 七、模拟与真实的差别
 
@@ -205,7 +215,8 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 | 项 | 暂定 | 证据 |
 | --- | --- | --- |
 | `WFTYPE` | 1 一体化、2 独立装置，其他不通过 | 无 |
-| 免校验 | `NEEDWFCHECK` 为 0，或 `WFINVALIDYK` 非 0 | NEEDWFCHECK 有 arp_model 注释与 scada 用法；WFINVALIDYK 按设计稿 |
+| 不经五防 | `NEEDWFCHECK` 为 0 | arp_model 注释与 scada 用法 |
+| `WFINVALIDYK` | 非 0：五防不可用时仍允许 | 用户 2026-11-14 确认（已定，不再待确认） |
 | `OPERTYPE` | 0 分、1 合 | 与 scada `oper_type` 一致 |
 | `RULETYPE` | 与 OPERTYPE 同值（0 分闸条件、1 合闸条件） | 推断 |
 | 规则取法 | `TRIPRULEID / CLOSERULEID` 加 `WFEQUIPSN` 匹配 | `CFGEQUIP.WFEQUIPSN`、`RTCONTROL.CLOSERULEID` 列存在 |
@@ -239,11 +250,13 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 
 - `wf_integrated`：装载；一体化允许、禁止（两个条件各一例，带 RULEID 与提示）、经 CLOSERULEID 指过来的规则、
   状态不明（点不存在、品质无效）、规则写错、缺省提示、无规则设备；进程内实时库断面上的允许与禁止；
-  入口的不经五防、NEEDWFCHECK 为 0、WFINVALIDYK 免校验、方式不认识、没有校验器、只给遥控号；
+  入口的不经五防、NEEDWFCHECK 为 0、方式不认识、没有校验器、没接入五防装置、只给遥控号；
+  WFINVALIDYK 为 1 的遥控平时照样校验、五防不可用时按设置允许（结果仍是 3）、为 0 的不通过；
   转换挂接点；命令字段。
 - `wf_device`：模拟五防机经本机 TCP（监听端口 0，由系统分配）没连上、允许、禁止（三种提示来源）、不应答超时、
   断线（在等的与排队的都不通过、断开后立即不通过、恢复后重连）、一问一答、预演标志、编号含中文；
-  经内存传输（代替串口）允许、禁止；入口在独立装置方式下超时不通过、免校验的遥控不问五防机；链路参数。
+  经内存传输（代替串口）允许、禁止；入口在独立装置方式下超时、没连上时 WFINVALIDYK 为 0 不通过、为 1 按设置允许，五防机禁止时不放行，
+  不经五防的遥控不问五防机；链路参数。
 - `wf_ticket`：开票（术语、链接、截断、复制、删除、票号）；送电票预演、连续执行（4 个遥控、4 个人工项）、
   完成与归档；预演失败不能执行、改票项要重新预演；执行中失败停下：遥控失败、执行时五防不通过、
   位置不到位、下发失败、等结果超时、操作人中止，各自核对后续不下发、各项结果、票中止与归档；
@@ -251,8 +264,7 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 
 ## 十、仍待用户提供或确认
 
-1. `WFTYPE` 的取值；`RTCONTROL.WFINVALIDYK` 的含义（免校验，还是「五防不可用时仍允许遥控」——后者与
-   「超时、断线一律不通过」冲突）；`SYSINFOTABLE.WFLOCK` 退出时是否放行五防不通过的遥控。
+1. `WFTYPE` 的取值；`SYSINFOTABLE.WFLOCK` 退出时是否放行五防不通过的遥控。（`WFINVALIDYK` 已答复。）
 2. `CFGWFRULE.WFEXP` 的原写法样例；`RULETYPE`、`VALID` 的含义；规则与 `CFGWFRULEWARNINGTYPE` 的对应方式；
    `RTCONTROL.CLOSERULEID / TRIPRULEID` 是否就是五防规则号；`CFGWFRULE.SITEID` 是否要参与匹配。
 3. 独立五防装置：用 `SYSINFOTABLE.WF*` 串口参数还是 `WFHOSTCFG`；厂家、型号与通讯规约资料；`WFHOSTCFG.COMMTYPE`、

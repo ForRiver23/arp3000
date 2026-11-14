@@ -25,7 +25,7 @@ struct OperationRequest {
 
 // 校验结果从哪里来。
 enum class CheckSource {
-    NotChecked,    // 未经五防：没有五防，或该遥控免校验
+    NotChecked,    // 未经五防：没有五防，或该遥控 NEEDWFCHECK 为 0
     Rule,          // 一体化五防的规则
     Device,        // 独立五防装置的应答
     Timeout,       // 独立五防装置没有应答
@@ -42,6 +42,10 @@ struct CheckResult {
     qint64 WARNINGCODE = 0;    // 规则或装置给的提示编码
     QString message;           // 给运行人员看的结论
     QString detail;  // 给维护人员看的原因（规则写错的具体错误等），可为空
+
+    // 五防不可用、但该遥控设置了 WFINVALIDYK，按设置允许下发：allowed 为真，wfResult
+    // 仍是五防不可用。 界面据此显示「五防不可用，按设置允许遥控」，不要显示成「五防校验通过」。
+    bool allowedBySetting() const { return allowed && wfResult == WfResultUnavailable; }
 };
 
 }  // namespace wf

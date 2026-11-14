@@ -9,7 +9,8 @@
  *  - 一体化校验：允许；禁止并带 RULEID 与提示（两个条件各一例）；经遥控指过来的规则；
  *    状态不明（点不存在、品质无效）；规则写错；只返回 0 的规则用缺省提示；没有规则的设备；
  *  - 实时库断面（进程内后端）上的允许与禁止；
- *  - 五防入口：没有五防、NEEDWFCHECK 为 0、WFINVALIDYK 免校验、方式不认识、只给遥控号时补齐设备；
+ *  - 五防入口：没有五防、NEEDWFCHECK 为 0、方式不认识、没有接入五防装置、只给遥控号时补齐设备；
+ *    WFINVALIDYK 为 1 的遥控平时照样校验，五防不可用时按设置允许（结果仍是不可用）；
  *  - 规则写法转换的挂接点：自定义转换器被调用，转换失败按规则有误；
  *  - 命令字段：五防结果、规则号、操作人、监护人、票号、项号。
  * 夹具是虚构数据。返回 0 表示全部通过。
@@ -250,7 +251,7 @@ void checkRtdbView(test::Checks &checks, const WfConfig &config) {
 }
 
 void checkGate(test::Checks &checks, const WfTables &tables) {
-    checks.section(QStringLiteral("五防入口：方式选择与免校验"));
+    checks.section(QStringLiteral("五防入口：方式选择、不经五防、五防不可用时按设置放行"));
     const WfConfig config(tables);
     LuaRuleEvaluator evaluator;
     IntegratedChecker integrated(&config, &evaluator);
@@ -271,8 +272,14 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
         r.allowed && r.wfResult == WfResultNotChecked && r.source == CheckSource::NotChecked,
         QStringLiteral("NEEDWFCHECK 为 0 的遥控不经五防：") + r.message);
     r = viaChecker(&gate, operation(101, 2007, kOperTypeClose), live);
-    checks.expect(r.allowed && r.wfResult == WfResultNotChecked,
-                  QStringLiteral("WFINVALIDYK 为 1 的遥控免校验：") + r.message);
+    checks.expect(
+        !r.allowed && r.wfResult == WfResultRejected && r.RULEID == 6,
+        QStringLiteral("WFINVALIDYK 为 1 的遥控平时照样校验，违反规则不通过：") + r.message);
+    live.setDigital(1004, 0);
+    r = viaChecker(&gate, operation(101, 2007, kOperTypeClose), live);
+    checks.expect(r.allowed && r.wfResult == WfResultPassed && !r.allowedBySetting(),
+                  QStringLiteral("WFINVALIDYK 为 1 的遥控满足规则时通过：") + r.message);
+    live.setDigital(1004, 1);
 
     WfTables none = tables;
     none.sysInfo[0].ISWFEXIST = 0;
@@ -289,10 +296,30 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
     r = viaChecker(&unknownGate, operation(105, 0, kOperTypeClose), live);
     checks.expect(!r.allowed && r.wfResult == WfResultUnavailable,
                   QStringLiteral("WFTYPE 不认识：五防不可用，不通过：") + r.message);
+    r = viaChecker(&unknownGate, operation(104, 2004, kOperTypeClose), live);
+    checks.expect(!r.allowed && r.wfResult == WfResultUnavailable && !r.allowedBySetting(),
+                  QStringLiteral("五防不可用、WFINVALIDYK 为 0：不通过：") + r.message);
+    r = viaChecker(&unknownGate, operation(101, 2007, kOperTypeClose), live);
+    checks.expect(
+        r.allowed && r.wfResult == WfResultUnavailable && r.allowedBySetting() &&
+            r.message == QStringLiteral("五防不可用，按设置允许遥控") &&
+            r.detail.contains(QStringLiteral("五防方式设置有误")),
+        QStringLiteral("五防不可用、WFINVALIDYK 为 1：按设置允许，结果仍是不可用：") + r.message);
     Gate emptyGate(&config, nullptr);
     r = viaChecker(&emptyGate, operation(105, 0, kOperTypeClose), live);
     checks.expect(!r.allowed && r.wfResult == WfResultUnavailable,
                   QStringLiteral("有五防但没有校验器：不通过：") + r.message);
+    WfTables device = tables;
+    device.sysInfo[0].WFTYPE = kWfTypeDevice;
+    const WfConfig deviceConfig(device);
+    Gate deviceGate(&deviceConfig, nullptr);
+    r = viaChecker(&deviceGate, operation(104, 2004, kOperTypeClose), live);
+    checks.expect(!r.allowed && r.wfResult == WfResultUnavailable &&
+                      r.message.contains(QStringLiteral("没有接入五防装置")),
+                  QStringLiteral("独立装置方式没有接入五防装置：不通过：") + r.message);
+    r = viaChecker(&deviceGate, operation(101, 2007, kOperTypeClose), live);
+    checks.expect(r.allowedBySetting(),
+                  QStringLiteral("没有接入五防装置、WFINVALIDYK 为 1：按设置允许：") + r.message);
 
     checks.section(QStringLiteral("命令字段"));
     OperationRequest request = operation(102, 2002, kOperTypeClose);
@@ -316,6 +343,12 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
     order = controlOrderOf(request, passed);
     checks.expect(order.wfResult == WfResultPassed && order.wfRuleId == 0,
                   QStringLiteral("通过时规则号为 0"));
+    CheckResult bySetting;
+    bySetting.allowed = true;
+    bySetting.wfResult = WfResultUnavailable;
+    order = controlOrderOf(request, bySetting);
+    checks.expect(order.wfResult == WfResultUnavailable && order.wfRuleId == 0,
+                  QStringLiteral("按设置允许时命令的五防结果是五防不可用"));
 }
 
 // 自检用的「原写法」：SAMPLE: 开头，后面是 Lua。只用来验证挂接点被调用，不是 NS3000 的写法。

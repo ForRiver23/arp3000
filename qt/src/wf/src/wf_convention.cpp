@@ -18,9 +18,9 @@ WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE) {
     return WfMode::Unknown;
 }
 
-bool controlSkipsWf(qint64 NEEDWFCHECK, qint64 WFINVALIDYK) {
-    return NEEDWFCHECK == 0 || WFINVALIDYK != 0;
-}
+bool controlNeedsWf(qint64 NEEDWFCHECK) { return NEEDWFCHECK != 0; }
+
+bool controlAllowedWhenWfUnavailable(qint64 WFINVALIDYK) { return WFINVALIDYK != 0; }
 
 bool targetPositionOf(qint64 OPERTYPE, double *value) {
     if (OPERTYPE == kOperTypeOpen) {
