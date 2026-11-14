@@ -250,7 +250,16 @@ void checkCredibility()
 {
     expect(credibilityOf(false, true, 0, 1000, 1000, 1000) == Credibility::Disconnected, "未附着为断链");
     expect(credibilityOf(true, false, 0, 1000, 1000, 1000) == Credibility::Invalid, "没有点为品质无效");
-    expect(credibilityOf(true, true, 1, 1000, 1000, 1000) == Credibility::Invalid, "品质非零为品质无效");
+    expect(credibilityOf(true, true, 0x80, 1000, 1000, 1000) == Credibility::Invalid,
+           "无效位为品质无效");
+    expect(credibilityOf(true, true, 0x90, 1000, 1000, 1000) == Credibility::Invalid,
+           "封锁也盖不过无效位");
+    expect(credibilityOf(true, true, 0x40, 1000, 1000, 1000) == Credibility::Stale,
+           "非当前值位按过期");
+    expect(credibilityOf(true, true, 0x01, 1000, 1000, 1000) == Credibility::Normal,
+           "溢出位不算通讯中断");
+    expect(credibilityOf(true, true, 0x100, 1000, 1000, 1000) == Credibility::Normal,
+           "测试位不算通讯中断");
     expect(credibilityOf(true, true, 0, 1000, 1000 + 9999, 1000) == Credibility::Normal, "未到 10 s 不过期");
     expect(credibilityOf(true, true, 0, 1000, 1000 + 10001, 1000) == Credibility::Stale, "超过 10 s 过期");
     expect(credibilityOf(true, true, 0, 0, 10000 * 3 + 1, 10000) == Credibility::Stale, "周期长时按 3 倍周期");
@@ -395,7 +404,7 @@ void checkRefresherMemory()
 void checkInterruptionCount() {
     StubSource source;
     source.setDigital(1001, 1.0, 0, 5000);
-    source.setAnalog(3001, 5.0, 1, 5000);
+    source.setAnalog(3001, 5.0, 0x80, 5000);
     QList<ElementBinding> bindings;
     ElementBinding sw;
     sw.elementId = QStringLiteral("sw");
@@ -875,7 +884,7 @@ void checkElementInfo() {
     expect(describeElement(data, catalog, &refresher, QStringLiteral("plain"), now).lines.isEmpty(),
            QStringLiteral("信息卡：没有关联的图元不弹"));
 
-    source.setDigital(104, 1.0, 1, now);
+    source.setDigital(104, 1.0, 0x80, now);
     refresher.refreshAt(now);
     const ElementInfo invalid =
         describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
@@ -929,10 +938,16 @@ void checkManualMarks() {
     state = refresher.stateOf(QStringLiteral("cb"));
     expect(state.manual == 2 && !state.interrupted, QStringLiteral("封锁的点时标不动也不算过期"));
 
+    source.setDigital(104, 1.0, 0xA0, now);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("cb"));
+    expect(state.interrupted && state.manual == 1,
+           QStringLiteral("置数的点带上无效位照样算通讯中断"));
+
     source.setDigital(104, 1.0, 0x21, now);
     refresher.refreshAt(now);
     state = refresher.stateOf(QStringLiteral("cb"));
-    expect(state.interrupted && state.manual == 1, QStringLiteral("别的品质位照样算无效"));
+    expect(!state.interrupted && state.manual == 1, QStringLiteral("溢出位不算通讯中断"));
 }
 
 int main(int argc, char **argv)

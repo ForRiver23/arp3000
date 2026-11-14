@@ -241,7 +241,7 @@ void MockCanvasDbSession::seedDefaults()
         } else if (analogRows_[i].YCSIGNALID == 10011) {
             analogRows_[i].REALVALUE = 80.0;
             analogRows_[i].SIGUNITNAMEID = 3;
-            analogRows_[i].STATUS = 1;
+            analogRows_[i].STATUS = 0x80;  // 品质无效（quality.h 的 Invalid）
             analogRows_[i].valueUnitName = canvasTr("兆瓦");
         }
     }

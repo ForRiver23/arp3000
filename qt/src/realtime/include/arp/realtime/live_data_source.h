@@ -26,6 +26,11 @@ struct LivePoint {
  * 这两位不算品质无效，主接线图另画标记（docs/ui/sld-style.md 第 11 节）。 */
 const qint64 kLiveQualityBlocked = 0x10;
 const qint64 kLiveQualitySubstituted = 0x20;
+/* 断面品质里表示值不可信的两位（与 scada 的 quality.h 一致）：非当前值 NonTopical、无效
+ * Invalid。通讯中断时前置把端口下全部点置 Invalid（值保持），主接线图据此画通讯中断
+ * （sld-runtime 第 2 节）。 */
+const qint64 kLiveQualityNonTopical = 0x40;
+const qint64 kLiveQualityInvalid = 0x80;
 
 /* 人工置数与封锁的命令（docs/ui/sld-runtime.md 第 7 节）。action、pointType 的取值同实时库的
  * ManualAction（1 置数、2 取消置数、3 封锁、4 解除封锁）和 ManualPointType（1 遥测、2 遥信、3
