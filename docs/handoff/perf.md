@@ -48,60 +48,46 @@
 
 命令接口（人工置数、封锁）已发主线，写在 qt/src/rtdb/README.md 与 qt/src/scada/README.md「人工置数与封锁」。
 
+## 第三轮完成的提交（2026-11-14 下午，基线 964bd7f → 30f6206）
+
+| 提交 | 内容 | 关键实测 |
+| --- | --- | --- |
+| `d1e4263` | ② 节点一侧：事件行复制（`src/event_sync.*`）、请求转发与人工状态同步（`src/state_relay.*`），ctest `standby_events`；删掉 WIP 补丁 | 19 条变位 + 1 条 SOE 到备机库 130–210 ms；单条变位滞后 p50 98–111 ms；备机确认两库都已确认 51–77 ms；杀主后升主 0.98–1.05 s；原主机恢复两库一致 0.81–0.87 s |
+| `8ca2f0c` | rtdb：附着方查段本身在不在（ftok + shmget），不只看键文件；`rtdb_term` 加启动竞争场景（`--race-rounds`） | 有残留键文件时：只看键文件 100 轮 7 轮宿主建段失败；改后 800 轮 0 失败 |
+| `5c57157` | hisstore：固定周期采样，写库分摊到两次采样之间（`FlushPacer`） | 10 万点跨午夜：一个周期最长 9.4 s → 1.0 s；分钟级一轮最多 9–10 个周期写完；按位核对通过 |
+| `9cdb23d` | scada：实时计算进程 `arp_rtcalc`（arp_calc 接实时库，NS3000 写法转换挂接点），ctest `scada_calc` | 6 个计算量一轮 64–70 µs；1 万个 19.5 ms；10 万个 193 ms（引擎 58 MB）；前置写入到两级计算点 p50 约 50 ms（周期 100 ms） |
+| `6d0aa96` | merge lane/l6-ui（30f6206，含 lane/data 的统一提交入口 ebb62c1） | 整树 116/116 通过 |
+| `7b182c0` | rtdb 布局 10：遥控命令末尾加 wfResult、wfRuleId、operatorName、supervisorName、ticketId、ticketItem；`copyUtf8Field`/`utf8Field` | 整树 ctest 116/116 |
+| `922cb8d` | scada：HTOPERATIONLOG 记命令里的操作人、监护人、操作票（回执、超时也记）；放行仍按五防通过 | scada_process 第 2 项 |
+| `a0c448c` | standby：节点运行中每秒读库里最大版本，装入组态工具经统一入口写的版本并同步给对端 | 写主机库到两边一致 0.66–0.71 s；写备机库 0.26–1.1 s |
+| 最后一个提交（scada: switch …） | **切换提交**：五防闭锁投入时按 wfResult 放行，拒绝原因与违反的规则写 OPERATIONMSG；scada 读 SYSINFOTABLE.WFLOCK。主线等客户端接好后再合 | scada_run、scada_process 第 9 项 |
+
 ## 进行中工作的状态
 
-- 工作区干净，最后能编过、自检通过的提交是 `610454e`（上表），`ctest -j4 -R '^(rtdb|standby|scada|hisstore|netbus|dbsync|dbmodify)'` 20 项全过。
-- **② 节点一侧的未提交成果在 `docs/handoff/perf-event-sync-wip.patch`**（额度暂停时按主线要求不进 CMake、不提交代码）。
-  内容：`src/event_sync.*`（事件行复制 + 确认对账）、`src/state_relay.*`（备机人机请求转给主机、主机人工状态表同步到备机）、
-  节点接线与状态文件 `events`、`relay` 对象、`tests/events_check.cpp` 与 ctest `standby_events`。
-  在 610454e 上 `git apply docs/handoff/perf-event-sync-wip.patch` 即可，打补丁后单独跑 `standby_events` 6 次全过，
-  整组 `ctest -j4` 跑完 1 轮 21 项全过（第 2、3 轮被暂停打断，没跑完）。实测：19 条变位 + 1 条 SOE 复制到备机库 150–220 ms；
-  单条变位到备机库滞后 p50 约 100–110 ms、最大约 140–195 ms（报告周期 100 ms）；备机上确认 70–100 ms 后两库都已确认；
-  备机上置数转给主机执行、人工状态回到备机断面 160–380 ms；杀主机后备机升主约 0.9–1.0 秒，未确认告警保留、新变位序号接着编；
-  原主机重启后约 0.5–0.9 秒两库一致。续做：再跑 3 轮整组 ctest，补 standby README 的「事件与状态同步」一节，按补丁里的内容提交。
-- **不要用 git stash**：所有工作树共用一个 stash，别的分道会弹走或丢掉（本轮发生过一次，已从悬空提交找回）。
-- 布局升到 9：合入时整树重编。
+- 工作区干净。最后一个提交是五防切换提交，主线可以先合它之前的提交（到本文档这一提交为止）。
+- 布局升到 10：合入时整树重编（附着程序都要一起编）。
+- 模块组 `ctest -j2 -R '^(rtdb|standby|scada|hisstore|netbus|dbsync|dbmodify|operate_modify)'` 23 项连跑全过；
+  整树 `ctest -j2` 116 项全过（布局 10 之后跑的）。
+- **不要用 git stash**。
 
-## 剩余任务（按顺序）
+## 剩余任务
 
-### 1、2 已完成（④ 改库同步接入节点、人工置数与封锁运行侧），见上表与各模块 README。
-
-- ④ 余下：组态工具（canvas、draw、dbmaint）直接写 CFGMODIFYINDEXLOG + DBMODIFYVERSION、不带明细，这样的库节点装不进（只在内存同步）；
-  主线已安排数据配置分道统一在线修改提交入口。CFGMODIFYLOG 内容应用到备机配置表要等 CONTENTBEFORE/CONTENTAFTER 格式。
-- 人工置数余下：事件名标记「[置数]」写法待人机分道确认；HTOPERATIONLOG 的 CTRLTYPE 101–103 待现场确认；SB/BL 转发归协议分道。
-
-### 3. ② 事件与状态双机同步（含置数/封锁状态）
-
-- 用户要求：COS/SOE/越限告警事件、告警确认（任一机确认两边都确认）、闪烁/未确认状态、遥控命令与结果在双机间同步；备机升主后未确认告警不丢、不重复弹。自检两个节点子进程本机回环，资源名唯一，给实测数字。
-- 已有：未确认标志 `unacked` 在断面里，① 已同步。
-- 设计：主机节点按 LOCALID 增量读本机库的 HTCOSLOG/HTSOELOG/HTBREAKLIMITLOG/HTOPERATIONLOG 与 HTLOCALID，经 ① 同一套序号/确认/重发通道发给备机，备机按主键（LOCALID, REMOTEID）补插到本机库（共用一个库时是空操作）；确认走 rtdb 确认队列的只读游标（rtdb 要加 `readAckSince`，`cursorAtEnd(kQueueAck)`）：备机上的确认转发给主机 writeAck，主机 scada 写 FLAGACK 并清断面标志，再经 ① 和事件流回到备机；scada 在 m_unacked 没有该点时按「该点最新一条未确认 COS」写 FLAGACK（升主后也能确认）。scada 要知道本机角色：rtdb 段头放节点角色（节点写，scada 读；0 未定=单机照常工作，2 备=只取空队列不产生事件，1 主=工作），备→主时重新从库装 HTLOCALID 序号，避免 LOCALID 冲突。置数/封锁列表与保持标志一起同步。
-- 需要其他分道：人机（client）的告警窗按 LOCALID 增量读库，升主后游标不变即可不重复弹；如人机直接连备机的实时库，确认队列会被转发。
-- 已完成：rtdb 段头角色与只读游标（1b6f7f4）；scada 角色跟随、升主重置与重装序号、按点确认（d9792e4）。
-- 节点一侧：1（产品化）已提交 857af56；2–5 的实现在 perf-event-sync-wip.patch（见上），原设计如下备查。
-  1. 节点产品化：`--attach` 附着 arp_rtdbmng 建的段（现在节点自己建段，只适合自检）；判定结果写段头 `setNodeRole`；
-     节点自己的自检命令改走命令队列只读游标（`readCommandSince`，用一个专用 controlStep 区分），免得 scada 取走。
-  2. 转发：备机节点用游标读本机确认队列、命令队列（人工命令要先给 rtdb 加 `readManualSince`），经 netbus 发给主机节点，
-     主机节点写进本机队列；收到的确认记下，免得再转回去。
-  3. 事件复制：与改库同步同样的拉取方式（新写 src/event_sync.*）：两边按表报告本机库里最大 LOCALID
-     （HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG，REMOTEID = 0），角色判清时 LOCALID 大的一方把行发给小的一方，
-     对方按主键插入（共用一个库时已有就跳过），一段一个事务；确认对账：备机发本机未确认 COS 行的 LOCALID（最多 1000 个），
-     主机回其中已确认的行与 ACKPERSON，备机更新。
-  4. 置数/封锁状态：ImageSync 帧里带断面槽的人工状态（rtdb 读断面时要能读到状态，或每秒 `readManualPoints` 比较后发变化），
-     备机用 `setManual*` 设状态；升主时 scada 已会按断面上的人工状态补记录（d9792e4）。
-  5. 自检 `arp_standby_events_check`：每个节点起 arp_rtdbmng、arp_scada、节点（各自的 SQLite 库），前置写变位，量事件复制滞后、
-     备机确认转到主机再对账回来的时间、杀主机后备机升主（未确认告警不丢、不重复、序号接着编）。
-
-### 4. 五防需要的命令字段
-
-- wfResult、wfRuleId、operatorName、supervisorName、ticketId、ticketItem，**等五防设计确认**后再加（只增不改，按 ManualCommand 的做法另开记录或在命令记录末尾追加并升布局版本）。
-
-### 5. 实时计算进程接 arp_calc
-
-- 见 `qt/src/calc/README.md`。未开始。
+- ③ 事件与状态双机同步：已完成（`d1e4263`），README「事件与状态同步」。
+- 五防：命令字段与记录已完成；放行切换在最后一个提交里，等客户端填好 wfResult 后由主线合入。
+  拒绝时的规则提示文字（CFGWFRULEWARNINGTYPE.WARNINGINFO）现在只记规则号：命令里没有提示文字，规则号与提示的对应关系不明。
+- 实时计算：Lua 路径与挂接点完成；NS3000 写法转换规则、RTSCRIPTEXPRESSINFO 脚本的执行时机、RTCALCULATION.SIGNALTYPE/SIGNALID
+  的含义等现场样例。arp_config 没有 FUNCTABLE、RTCALCULATION 的装载接口，`calc_config_source.cpp` 先直接查。
+- ④ 改库：CFGMODIFYLOG 的 CONTENTBEFORE/CONTENTAFTER 格式未定，对端只同步日志、不改配置表。
+- 人工置数余下：事件名标记写法待人机分道确认；HTOPERATIONLOG 的 CTRLTYPE 101–103 待现场确认；SB/BL 转发归协议分道。
 
 ## 需要其他分道提供的接口
 
-- L3（arp_db / operate）：ABI 加事务（begin/commit/rollback）。现在 hisstore 只有 sqlite 用 BEGIN/COMMIT 批量提交；oracle/dameng/mysql 仍逐条自动提交，网络库上每分钟 10 万行会很慢。ABI 能返回受影响行数时，hisstore 可去掉 SELECT COUNT。
+- L3（arp_config）：FUNCTABLE、RTCALCULATION 的装载接口（arp_rtcalc 现在在 `scada/src/calc_config_source.cpp` 里直接查），
+  有了以后换过去。
+- 界面分道（客户端）：下发遥控时按 qt/src/rtdb/README.md 填五防结果、操作人、监护人、票号项号；填好后主线合入五防切换提交。
+- 报表分道（arp_calc）：NS3000 表达式写法的转换器样例到了以后，转换器放 arp_calc（与 ExcelTranslator 并列）还是留在
+  `scada/src/expression_syntax.cpp`，请定；arp_calc 本身没改。
+- 协议分道（arp_wf）：拒绝提示文字要进 HTOPERATIONLOG 的话，命令里需要提示文字字段，或给出 RULEID 到 WARNINGINFO 的对应。
 - L3（arp_config）：装载 ARPSET（遥设）。在那之前遥设点在 RTCONTROL 各配一行（control_type 4–6）。
 - L1（协议/前置）：遥脉用 `writeYm`；设点/步调节按下行记录 CONTROLTYPE 选 ASDU；置数标识的转发（SB 位）按调度通道配置。
 - L5（启动器）：`arp_rtdbmng` 在 10 万点规模要给足容量，例如 `--analog 100000 --yc-queue 65536 --ym-queue <遥脉点数>`（缺省 1024 点、256 深度只够自检）。
@@ -109,9 +95,24 @@
 
 ## 已知未做的优化
 
-- hisstore 午夜那次写库仍要约 11 秒（20 万行），主循环期间不采样；可改为写库线程或把一次写库分摊到多个周期。
 - 分钟级 tick 每秒逐点读断面（10 万点约 12ms），量级不大，没有改成 readYcBatch。
 - scada 事件入库每条语句一次提交、每次 tick 重写整个落地文件；告警风暴时会慢，未测。
+- scada 装 10 万个遥测点时常驻约 630 MB（`arp_scada_calc_check --extra 100000` 时看到），没查。
+- arp_rtcalc 每轮逐个读断面；10 万个计算量一轮 193 ms，周期 1 秒时可接受，要更快可按点成批读。
+
+## system_flow 挂起分析（主线 2026-11-14 报，没改代码）
+
+现象：所有步骤通过、四个进程都 stopped 之后没有总结行，进程仍附着实时库，ctest 400 秒超时杀掉后留下 nattch 0 的段。
+- 总结行 `std::cout << ... << "\n"` 之后没有 flush，标准输出接管道时是全缓冲：挂在 main 返回之后（静态对象析构）也会表现为
+  「没有总结行」。所以挂的位置在最后一个 expect 之后的任何地方：`delete peerA/peerB`、runFlow 的局部对象析构
+  （`StatusServer`、`Launcher::~Launcher` 再调一次 `stopAll`、`QTemporaryDir`）、`QCoreApplication` 析构，或 RtdbMng 单例析构。
+- rtdb 跨进程锁（锁字）有上限：持锁者死了 200 ms 后接管，活着的持锁者 3 秒不放就放弃，不会无限等。
+- RtdbMng 单例析构 → `QSharedMemory::detach()` → Qt 内部锁 `QSystemSemaphore::acquire()`（semop 没有超时）。宿主正常退出时
+  Qt 删掉它建的信号量，附着方 detach 时 semop 报 EIDRM，Qt 自己重建再加锁，不会挂。只有信号量值停在 0 且没人放才会无限等：
+  一个进程刚 `semget(IPC_CREAT|IPC_EXCL)` 建出信号量、还没 `SETVAL` 就被杀（Qt 建和设初值是两次调用），或者活着的持锁进程卡住。
+  四个子进程都已 stopped，这两种都不像。
+- 建议（system_check 归工程化分道）：总结行后 `std::cout.flush()`；runFlow 收尾前显式 `rtdb.close()`；下次挂起时在 ctest 杀之前
+  `gdb -p <pid> -batch -ex "thread apply all bt"` 取栈，就能定位。
 
 ## 主线合入时发现（2026-11-13）
 
