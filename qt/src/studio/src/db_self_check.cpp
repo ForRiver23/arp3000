@@ -1,7 +1,13 @@
 #include "db_self_check.h"
 
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/picture_repository.h"
+#include "arp/canvas/runtime_catalog_loader.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
+#include "arp/realtime/live_data_source.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
@@ -10,7 +16,9 @@
 #include "sample_alignment_check.h"
 #include "synthetic_fixture.h"
 
+#include <QDateTime>
 #include <QFile>
+#include <QSet>
 #include <QIODevice>
 #include <QScopedPointer>
 #include <QString>
@@ -230,6 +238,78 @@ bool checkBuffer(const QString &iniPath, QString *failure) {
     return true;
 }
 
+/* 合成库里离线装置（RTUNITINFO.ONLINESTATUS 为 0）所在间隔的点品质带无效位：把库里的值和品质原样
+ * 放进数据源，按合成主接线图的绑定判一次，通讯中断的图元正好是这些间隔里的，且不是空的。 */
+bool checkOfflineBay(const QString &iniPath, QString *failure) {
+    QString error;
+    StudioStore store;
+    arp::canvas::RuntimeCatalog catalog;
+    if (!store.connectDb(iniPath, &error) ||
+        !arp::canvas::loadRuntimeCatalog(*store.database(), arp::canvas::MockCanvasData::pictureFileName(),
+                                         &catalog, &error)) {
+        *failure = QStringLiteral("装运行目录失败: ") + error;
+        return false;
+    }
+    QSet<qint64> offlineBays;
+    const QString units = QStringLiteral("RTUNITINFO");
+    for (int r = 0; r < store.rowCount(units); ++r) {
+        if (store.cell(units, r, QStringLiteral("ONLINESTATUS")).toLongLong() == 0) {
+            offlineBays.insert(store.cell(units, r, QStringLiteral("BAYID")).toLongLong());
+        }
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    arp::realtime::MemoryLiveDataSource source;
+    const QString tables[] = {QStringLiteral("RTDIGITAL"), QStringLiteral("RTANALOG")};
+    for (int t = 0; t < 2; ++t) {
+        const QString idColumn = t == 0 ? QStringLiteral("YXSIGNALID") : QStringLiteral("YCSIGNALID");
+        for (int r = 0; r < store.rowCount(tables[t]); ++r) {
+            arp::realtime::LivePoint point;
+            point.value = store.cell(tables[t], r, QStringLiteral("REALVALUE")).toDouble();
+            point.status = store.cell(tables[t], r, QStringLiteral("STATUS")).toLongLong();
+            point.timeTag = now;
+            const qint64 id = store.cell(tables[t], r, idColumn).toLongLong();
+            if (t == 0) {
+                source.setDigital(id, point);
+            } else {
+                source.setAnalog(id, point);
+            }
+        }
+    }
+    arp::canvas::CanvasDocument document;
+    arp::canvas::MockCanvasData::fillSampleDocument(&document);
+    const QList<arp::canvas::ElementBinding> bindings =
+        arp::canvas::compileBindings(document.sceneData(), catalog);
+    arp::canvas::SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(bindings);
+    refresher.refreshAt(now);
+    /* 图元的点落在离线间隔里就该中断，否则不该。 */
+    QStringList expected;
+    for (int i = 0; i < bindings.size(); ++i) {
+        const arp::canvas::ElementBinding &binding = bindings.at(i);
+        const qint64 points[] = {binding.closedPointId, binding.openPointId};
+        bool offline = binding.analogPointId > 0 &&
+                       offlineBays.contains(catalog.analogPlaces.value(binding.analogPointId).bayId);
+        for (int p = 0; p < 2; ++p) {
+            offline = offline || (points[p] > 0 &&
+                                  offlineBays.contains(catalog.digitalPlaces.value(points[p]).bayId));
+        }
+        if (offline) {
+            expected.append(binding.elementId);
+        }
+    }
+    QStringList interrupted = refresher.interruptedElements();
+    interrupted.sort();
+    expected.sort();
+    if (offlineBays.isEmpty() || expected.isEmpty() || interrupted != expected) {
+        *failure = QStringLiteral("离线间隔在主接线图上没有显示通讯中断：应 %1 个，实际 %2 个")
+                       .arg(expected.size())
+                       .arg(interrupted.size());
+        return false;
+    }
+    return true;
+}
+
 /* 画面的新建、改名、删除经在线修改统一入口：每次一个版本，画面行和场景行各一条明细，
  * 修改人是登录用户，来源是画面（INDEXTYPE 2）。 */
 bool checkPictureVersions(const QString &iniPath, QString *failure) {
@@ -303,8 +383,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
         builder.close();
     }
     QString failure;
-    if (!checkStore(iniPath, &failure) || !checkBuffer(iniPath, &failure) ||
-        !checkPictureVersions(iniPath, &failure)) {
+    if (!checkStore(iniPath, &failure) || !checkOfflineBay(iniPath, &failure) ||
+        !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

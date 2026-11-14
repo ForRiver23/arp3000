@@ -86,8 +86,10 @@ const char *const kBayNames[] = {
     QT_TRANSLATE_NOOP("StudioUi", "#1 接地站用变")};
 const int kBayCount = int(sizeof(kBayNames) / sizeof(kBayNames[0]));
 
-/* 第 8 间隔的装置通讯中断：该间隔的点品质无效（STATUS 为 1），装置离线。 */
+/* 第 8 间隔的装置通讯中断：该间隔的点品质无效（STATUS 带无效位 0x80，取值同
+ * scada/include/arp/scada/quality.h 的 Invalid；1 是溢出位，不表示中断），装置离线。 */
 const int kOfflineBay = 8;
+const int kQualityInvalid = 0x80;
 
 /* 位置遥信的取值（REALVALUE）：1 分，2 合，3 不定；没有位置的设备为 0。 */
 const int kPosNone = 0;
@@ -185,7 +187,7 @@ QString equipName(const SampleDevice &device) {
 }
 
 QString statusOf(const SampleDevice &device) {
-    return n(device.bayId == kOfflineBay ? 1 : 0);
+    return n(device.bayId == kOfflineBay ? kQualityInvalid : 0);
 }
 
 /* 点表一行的公共列：厂站、间隔、设备、装置、模板、点号。 */
