@@ -1,5 +1,6 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/decision_policy_codec.h"
+#include "arp/canvas/name_label_item.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/sld_refresher.h"
@@ -12,6 +13,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QGraphicsPathItem>
+#include <QGraphicsSceneMouseEvent>
 #include <QColor>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -682,6 +684,85 @@ void checkSharedRoundTrip(const QString &hostExe)
 
 } // namespace
 
+/* 名称标注（sld-style 第 6 节）在运行画面上：没挪过的按规范摆在图形右侧 8、垂直居中；挪过的在图元
+ * 原点加保存的偏移处，图元动了跟着走；隐藏的、没挪过的避雷器不画名称；遥测值在名称下方一行；
+ * 点名称等于点图元。 */
+void checkNameLabels() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const struct {
+        const char *id;
+        qint64 graId;
+        qreal x;
+        bool placed;
+        bool hidden;
+    } rows[] = {
+        {"auto", arp::symbols::SymbolKindBreaker, 0.0, false, false},
+        {"moved", arp::symbols::SymbolKindBreaker, 200.0, true, false},
+        {"hidden", arp::symbols::SymbolKindBreaker, 400.0, true, true},
+        {"arrester", arp::symbols::SymbolKindArrester, 600.0, false, false},
+        {"arrester2", arp::symbols::SymbolKindArrester, 800.0, true, false},
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        CanvasElement element;
+        element.id = QString::fromLatin1(rows[i].id);
+        element.layerId = data.layers().first().id;
+        element.label = QStringLiteral("名称%1").arg(i);
+        element.graId = rows[i].graId;
+        element.x = rows[i].x;
+        element.y = 100.0;
+        element.nameLabel.placed = rows[i].placed;
+        element.nameLabel.dx = 30.0;
+        element.nameLabel.dy = -40.0;
+        element.nameLabel.hidden = rows[i].hidden;
+        data.elements().append(element);
+    }
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    NameLabelItem *autoLabel = scene.nameLabelOf(QStringLiteral("auto"));
+    NameLabelItem *moved = scene.nameLabelOf(QStringLiteral("moved"));
+    if (autoLabel == nullptr || moved == nullptr || autoLabel->node() == nullptr) {
+        expect(false, QStringLiteral("运行画面的图元带名称标注"));
+        return;
+    }
+    const QRectF body = autoLabel->node()->sceneSymbolRect();
+    const QRectF name = autoLabel->mapRectToScene(autoLabel->nameRect());
+    expect(qAbs(name.left() - body.right() - 8.0) < 0.01 &&
+               qAbs(name.center().y() - body.center().y()) < 0.01,
+           QStringLiteral("没挪过的名称在图形右侧 8、垂直居中"));
+    expect(QLineF(moved->pos(), QPointF(230.0, 60.0)).length() < 0.01,
+           QStringLiteral("挪过的名称在图元原点加偏移处"));
+    moved->node()->setPos(250.0, 150.0);
+    expect(QLineF(moved->pos(), QPointF(280.0, 110.0)).length() < 0.01,
+           QStringLiteral("图元动了名称跟着走"));
+    expect(autoLabel->nameShown() && moved->nameShown() &&
+               !scene.nameLabelOf(QStringLiteral("hidden"))->nameShown() &&
+               !scene.nameLabelOf(QStringLiteral("arrester"))->nameShown() &&
+               scene.nameLabelOf(QStringLiteral("arrester2"))->nameShown(),
+           QStringLiteral("隐藏的、没挪过的避雷器不画名称，其余画"));
+
+    const QRectF before = autoLabel->boundingRect();
+    DisplayState state;
+    state.elementId = QStringLiteral("auto");
+    state.text = QStringLiteral("12.50");
+    scene.applyDisplayState(state);
+    const QRectF after = autoLabel->boundingRect();
+    expect(after.bottom() > before.bottom() + 10.0 && after.top() == before.top(),
+           QStringLiteral("遥测值写在名称下方一行"));
+
+    QStringList clicked;
+    QObject::connect(&scene, &WiringScene::elementSelectionChanged,
+                     [&clicked](const QString &id) { clicked << id; });
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setScenePos(name.center());
+    press.setButton(Qt::LeftButton);
+    press.setButtons(Qt::LeftButton);
+    QCoreApplication::sendEvent(&scene, &press);
+    expect(clicked == QStringList(QStringLiteral("auto")), QStringLiteral("点名称等于点图元"));
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -697,6 +778,7 @@ int main(int argc, char **argv)
     checkPerformance();
     checkScenePerformance();
     checkToolTips();
+    checkNameLabels();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

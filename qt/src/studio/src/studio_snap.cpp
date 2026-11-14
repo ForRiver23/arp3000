@@ -89,8 +89,8 @@ StudioWindow *openSamplePages(StudioApp *app, const QSize &size, QString *error)
     return window;
 }
 
-/* 画面页上几种图元的属性窗和画面属性窗：断路器（设备）、遥测文本框（数值量）、信号灯，逐个打开，
- * 交给 visit 截图或查版面，然后关掉。 */
+/* 画面页上几种图元的属性窗、断路器名称的文字属性窗和画面属性窗：断路器（设备）、遥测文本框
+ * （数值量）、信号灯，逐个打开，交给 visit 截图或查版面，然后关掉。 */
 void visitSampleDialogs(StudioWindow *window,
                         const std::function<void(const QString &, QDialog *)> &visit) {
     arp::canvas::PicturePage *page =
@@ -122,6 +122,16 @@ void visitSampleDialogs(StudioWindow *window,
         QDialog *dialog = page->findChild<QDialog *>(QStringLiteral("element.dialog"));
         if (dialog != nullptr) {
             visit(targets[i].first, dialog);
+            dialog->reject();
+            settle();
+        }
+    }
+    // 断路器名称的文字属性窗。
+    if (!breaker.isEmpty() && page->showLabelProperties(breaker)) {
+        settle();
+        QDialog *dialog = page->findChild<QDialog *>(QStringLiteral("label.dialog"));
+        if (dialog != nullptr) {
+            visit(QStringLiteral("label"), dialog);
             dialog->reject();
             settle();
         }

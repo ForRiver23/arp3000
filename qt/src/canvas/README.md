@@ -21,17 +21,19 @@
 
 - `arp_canvas`：静态库。
 - `arp_canvas_demo`：画面编辑演示（独立配置时编入）。
-- `arp_canvas_runtime_check`（ctest `canvas_runtime`）：决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`。
+- `arp_canvas_runtime_check`（ctest `canvas_runtime`）：决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`；运行画面的名称标注（自动摆放、按偏移摆放、跟着图元走、隐藏和避雷器不画、遥测值在名称下方、点名称等于点图元）。
 - `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果。
-- `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 往返。
-- `arp_canvas_repaint_check`（ctest `canvas_repaint_100`、`_125`、`_150`、`_175`，按系统缩放各跑一遍）：编辑画布残影。在画面编辑场景上拖动图元和基本图形、框选、控制点拉伸、母线拉长、连线、方向键移动、滚动，每步取后备缓冲里局部重画的像素，与整幅重画逐像素比较；另打出 2000 图元画面上拖动一步的耗时（局部重画与整幅重画对照）。`--snap <目录>` 有残影时另存图。
+- `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 往返（含第 12 版的名称标注，旧版读进来是自动摆放）。
+- `arp_canvas_repaint_check`（ctest `canvas_repaint_100`、`_125`、`_150`、`_175`，按系统缩放各跑一遍）：编辑画布残影。在画面编辑场景上拖动图元、名称标注和基本图形、框选、控制点拉伸、母线拉长、连线、方向键移动、滚动，每步取后备缓冲里局部重画的像素，与整幅重画逐像素比较；另打出 2000 图元画面上拖动一步的耗时（局部重画与整幅重画对照）。`--snap <目录>` 有残影时另存图。
 - `arp_canvas_studio`：静态库，组态工具的「图形组态」分区（`studio/`）：导航四个页签和画面编辑页 `PicturePage`。只由 `arp_studio` 链接，`arp_client` 不带它。画面经 `arp::db::Database` 绑定参数读写 `PICFILEINFO.QTCONTENT`、`SCENEFILEINFO`，`PICCONTENT`（NS3000 原格式）不改写。
 
 ## QTCONTENT 格式
 
-当前版本 11，1 到 10 版照读。版本 11 在每个元素末尾加数值量的前缀、后缀、显示「+」「-」、显示数值和文字颜色（`ShapeStyle`），透明度（`opacity`），隐藏关联（`hideLink`，遥信为 1 时运行画面不显示该图元），以及组态工具属性窗里改过的显示策略（`ElementDecisionConfig::remark`，第 2 版 REMARK 编码，保存画面时写回 `SYMBOLGRPPOLICYINFO`）。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`CanvasPictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
+当前版本 12，1 到 11 版照读。版本 12 在每个元素末尾加名称标注（`NameLabel`：是否挪过、相对图元原点的偏移、隐藏、字体、字号、粗斜体、颜色），之前的版本读进来是自动摆放。版本 11 在每个元素末尾加数值量的前缀、后缀、显示「+」「-」、显示数值和文字颜色（`ShapeStyle`），透明度（`opacity`），隐藏关联（`hideLink`，遥信为 1 时运行画面不显示该图元），以及组态工具属性窗里改过的显示策略（`ElementDecisionConfig::remark`，第 2 版 REMARK 编码，保存画面时写回 `SYMBOLGRPPOLICYINFO`）。版本 10 在每个元素末尾加基本图形的顶点（`points`）和样式（`ShapeStyle`：线色、线宽、线型、填充、字体、字号、粗斜下划线、文字对齐、遥测显示格式、按钮跳转画面、图片文件、圆弧角度），在画面末尾加画面属性（`CanvasPictureProps`：宽高、背景色、网格间距、网格显示、吸附）。`kind` 以 `@shape:` 开头的元素是基本图形（直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框），由编辑器画，不走图符库。
 
 数值量的显示格式（`analog_text.h`）：`d+.dd` 整数位不限、两位小数；`ddd.d` 整数位至少三位补 0；`##.##`（旧写法）同 `d`。运行时遥测文字按图元上的格式、前后缀和符号拼（`TelemetryReading::textFormat`）。
+
+名称标注（`name_label_item`，docs/ui/sld-style.md 第 6 节）：图元的设备名、设备编号是单独的场景项 `NameLabelItem`，不是图元的子项（图元旋转、缩放时字不转）。图元移动、变形、显隐、透明度、层次变化时由 `NodeGraphicsItem::itemChange` 通知它跟着走；编辑画面上单独拖动名称时把偏移写回画面数据（`WiringScene::syncNameLabel`），图元也选中的一起拖时偏移不变。运行画面上遥测值写在名称下方一行，点名称等于点图元。组态工具里双击名称弹出文字属性窗（`studio/src/label_dialog`）。
 
 `WiringScene::setDarkCanvas(true)` 让编辑态也用黑底：图元、名称、端子和连线按深色底取色（组态工具的画面编辑器用它）。
 

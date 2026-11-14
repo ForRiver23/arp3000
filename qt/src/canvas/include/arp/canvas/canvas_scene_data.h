@@ -62,6 +62,26 @@ struct CanvasPictureProps {
     bool snapToGrid = true;
 };
 
+/* 图元的名称标注（设备名、设备编号）：图元的附属对象，可以单独拖动，单独设字体、字号、颜色，可以隐藏
+ * （格式版本 12 起，docs/ui/sld-style.md 第 6 节）。编辑画面和运行画面画在同一个位置。 */
+struct NameLabel {
+    // placed 为假时按 sld-style 第 6 节自动摆放（第 12 版之前的画面、新放上来的图元）；为真时标注
+    // 左上角在图元原点 (x, y) 加 (dx, dy) 处，移动图元时跟着走。场景单位。
+    bool placed = false;
+    qreal dx = 0.0;
+    qreal dy = 0.0;
+    // 隐藏后运行画面不画；编辑画面淡淡地画出来，还能双击改回来。
+    bool hidden = false;
+    // styled 为假时字体、字号、粗体用缺省（设备编号 14pt，母线名 16pt 粗体）。
+    bool styled = false;
+    QString fontFamily;
+    int fontPointSize = 0;
+    bool bold = false;
+    bool italic = false;
+    // 无效时用缺省的白字。
+    QColor color;
+};
+
 struct CanvasLayer {
     QString id;
     QString name;
@@ -103,6 +123,8 @@ struct CanvasElement {
     // 表示没有）， 运行时该遥信为 1（合）就不显示图元。elementId 不用。
     int opacity = 100;
     PointBinding hideLink;
+    // 格式版本 12 起：名称标注的位置和字体（基本图形不用）。
+    NameLabel nameLabel;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */
