@@ -235,6 +235,7 @@ int main(int argc, char **argv)
         bar.useDatabaseUsers(&db);
         bar.attachAlarmFeed(&db, catalog, alarmPollMs);
         bar.attachReportDatabase(&db);
+        bar.attachOperationLog(&db);
     }
 
     if (snapFile.isEmpty()) {

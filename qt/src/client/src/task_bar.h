@@ -3,6 +3,7 @@
 
 #include "arp/realtime/live_data_source.h"
 #include "arp/ui/session.h"
+#include "manual_port.h"
 
 #include <QList>
 #include <QString>
@@ -124,6 +125,8 @@ public:
     QMenu *startMenu() const;
     /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
     void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
+    /* 人工操作的操作记录来自配置库（HTOPERATIONLOG）；库由调用方持有。没有它时操作结果读不到。 */
+    void attachOperationLog(arp::db::Database *db);
     /* 新到的告警：进告警窗，按级别响声、闪烁、弹出告警窗，信息区显示最后一条。告警流每周期调一次。
      */
     void deliverAlarms(const QList<AlarmEvent> &events);
@@ -223,6 +226,7 @@ private:
     arp::db::Database *m_reportDb;
     QSettings *m_reportSettings;
     arp::report::ReportAutoPrinter *m_reportPrinter;
+    std::unique_ptr<RtdbManualPort> m_manualPort;
 };
 
 } // namespace client
