@@ -1,6 +1,7 @@
 // arp_front_control_check：遥控下行自检。
-// 进程内建实时库，IEC 104 仿真对端应答；遥控命令写入命令队列，由 ControlDispatcher 取出、交给端口通道。
-// 依次核对：选择、执行成功；执行超时（对端静默）后选择作废；选择后撤销。全部通过返回 0。
+// 进程内建实时库，IEC 104 仿真对端应答；通过状态机的阶段写入遥控下行队列（代替 scada），由 ControlDispatcher
+// 取出、交给端口通道。依次核对：选择、执行成功；执行超时（对端静默）后选择作废；选择后撤销；
+// 命令队列里的操作员请求留给 scada，前置不取。全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
 
@@ -35,6 +36,8 @@ const int kLinkWaitMs = 5000;
 const int kOutcomeWaitMs = 5000;
 const int kSilentWaitMs = 3000;
 const int kControlTimeoutMs = 1000;
+// 操作员请求写进命令队列后等这么久，前置不应取走它。
+const int kRequestIdleMs = 300;
 
 struct Outcome {
     qint64 ctrlSignalId;
@@ -104,6 +107,18 @@ bool expectOutcome(QVector<Outcome>& outcomes, qint64 ctrl, int op, int expected
     return true;
 }
 
+// 操作员请求：人机写进命令队列，由 scada 取走。
+void writeRequest(rtdb::RtdbMng& db, qint64 ctrl, int op)
+{
+    rtdb::CommandValue command = rtdb::CommandValue();
+    command.CTRLSIGNALID = ctrl;
+    command.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+    command.OPERTYPE = arp::scada::oper_type::Close;
+    command.controlStep = op;
+    db.writeCommand(command);
+}
+
+// scada 通过状态机后的阶段：写进遥控下行队列。
 void writeCommand(rtdb::RtdbMng& db, qint64 ctrl, int op)
 {
     rtdb::CommandValue command;
@@ -112,7 +127,7 @@ void writeCommand(rtdb::RtdbMng& db, qint64 ctrl, int op)
     command.OPERTYPE = arp::scada::oper_type::Close;
     command.controlStep = op;
     command.SETTINGVALUE = 1.0;
-    db.writeCommand(command);
+    db.writeControlDown(command);
 }
 
 bool runCheck()
@@ -126,6 +141,7 @@ bool runCheck()
     capacity.soeQueue = 64;
     capacity.commandQueue = 64;
     capacity.controlResultQueue = 64;
+    capacity.controlDownQueue = 64;
     if (db.open(capacity) != rtdb::kOk) {
         writeErrorLine(kControlCheckName, QStringLiteral("无法在进程内建实时库"));
         return false;
@@ -215,6 +231,17 @@ bool runCheck()
                        kOutcomeWaitMs, "撤销后执行被拒绝")) {
         return false;
     }
+    // 4. 操作员请求（命令队列）归 scada 处理，前置不能取走，否则 scada 拿不到、状态机和操作记录都被绕过。
+    const int dispatched = dispatcher.dispatchedCount();
+    writeRequest(db, kCtrlA, arp::scada::control_phase::Selected);
+    pumpUntil([]() { return false; }, kRequestIdleMs);
+    rtdb::CommandValue request = rtdb::CommandValue();
+    if (!db.popCommand(&request) || request.CTRLSIGNALID != kCtrlA
+        || dispatcher.dispatchedCount() != dispatched) {
+        writeErrorLine(kControlCheckName, QStringLiteral("前置取走了命令队列里的操作员请求"));
+        return false;
+    }
+    writeStdout(QStringLiteral("操作员请求留给 scada：通过\n"));
     dispatcher.stop();
     return true;
 }
