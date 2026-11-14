@@ -576,6 +576,7 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     modifyObject[QStringLiteral("persistedVersion")]
         = QString::number(m_modifyStore.persistedVersion());
     modifyObject[QStringLiteral("storeWrites")] = m_modifyStore.writes();
+    modifyObject[QStringLiteral("storeRuntimeLoads")] = m_modifyStore.runtimeLoads();
     modifyObject[QStringLiteral("storeFailures")] = m_modifyStore.failures();
     modifyObject[QStringLiteral("storeLastFlushUs")]
         = QString::number(m_modifyStore.lastFlushUs());
@@ -676,6 +677,7 @@ int StandbyPairNode::run()
         m_modify.tick(now, &m_bus, m_options.busName);
         m_modifyStore.load(&m_modifyServer, now);
         m_modifyStore.flush(m_modifyServer, now);
+        m_modifyStore.poll(&m_modifyServer, now);
         m_events.tick(now, m_rolesResolved, &m_bus, m_options.busName);
         m_relay.tick(now, m_rolesResolved, m_localPrimary, &m_bus, m_options.busName);
         writeNodeInfo(now);

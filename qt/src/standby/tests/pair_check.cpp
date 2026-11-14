@@ -14,7 +14,8 @@
 // 改库同步穿插在 1–3 里：主机提交几批在线改库（其中一批大于一次增量的上限，要分段、分块），
 // 备机追平并用版本通道核对一致；杀主后新主机再提交一批；原主机重启（给了库时从库里装回日志）
 // 后从版本更高的备机追平。给了库时还核对两个库的版本通道（dbsync::versionChannelsEqual）
-// 与明细条数。
+// 与明细条数；并在 3 之后扮演组态工具，经统一提交入口（arp_operate_modify）先往主机的库、再往备机的库
+// 各提交一次在线修改，核对写进库的节点运行中装入、对端追平并写进自己的库。
 // 节点状态从各自的只读状态文件读取。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -26,6 +27,7 @@
 #include "arp/db/database.h"
 #include "arp/dbmodify/dbmodifyserver.h"
 #include "arp/dbsync/sync_engine.h"
+#include "arp/operate/online_modify.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -107,6 +109,8 @@ struct NodeStatus {
     qint64 chunksSent = 0;
     qint64 applyErrors = 0;
     qint64 storeLastFlushUs = 0;
+    // 运行中从库里装入组态工具写的新版本的次数。
+    qint64 storeRuntimeLoads = -1;
     // 写 RTNODEINFO、改库日志落库失败的次数，正常运行时为 0。
     qint64 nodeInfoFailures = -1;
     qint64 storeFailures = -1;
@@ -144,6 +148,7 @@ NodeStatus readStatus(const QString &path)
     status.storeLastFlushUs = number("storeLastFlushUs");
     status.nodeInfoFailures = object.value(QStringLiteral("nodeInfoFailures")).toInt(-1);
     status.storeFailures = modify.value(QStringLiteral("storeFailures")).toInt(-1);
+    status.storeRuntimeLoads = modify.value(QStringLiteral("storeRuntimeLoads")).toInt(-1);
     status.modifyError = modify.value(QStringLiteral("lastError")).toString()
         + modify.value(QStringLiteral("lastCommitError")).toString()
         + modify.value(QStringLiteral("storeError")).toString();
@@ -426,6 +431,35 @@ void expectDatabasesAligned(const QString &iniA, const QString &iniB, qint64 ver
         && rowCount(iniB, "CFGMODIFYLOG") == details && rowCount(iniA, "RTMODIFYONLINE") == details
         && rowCount(iniB, "RTMODIFYONLINE") == details;
     expectTrue(same && counts, name);
+}
+
+// 组态工具经统一提交入口（arp_operate_modify）往一个节点的库里提交一次在线修改（节点运行中）。
+// 只写版本记录，改的是一个遥测点（数据本身不动，节点只同步日志）。
+bool toolCommit(const QString &iniPath, const QString &summary, qint64 *version)
+{
+    arp::db::Database db;
+    QString error;
+    if (!db.loadFromIni(iniPath, &error) || !db.open(&error)) {
+        std::fprintf(stderr, "%s: tool cannot open %s: %s\n", kProgramName,
+                     iniPath.toUtf8().constData(), error.toUtf8().constData());
+        return false;
+    }
+    arp::operate::OnlineModifyRequest request;
+    request.summary = summary;
+    request.modifyUser = QStringLiteral("selftest");
+    request.saveUser = QStringLiteral("selftest");
+    request.source = arp::operate::OnlineModifySourceDbConfig;
+    request.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("RTANALOG"), 1));
+    arp::operate::OnlineModifyLog log(&db);
+    // 节点同时在读写这个库，偶尔会碰上 SQLite 的忙锁，隔一会儿再提交。
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (log.commit(request, version, &error)) {
+            return true;
+        }
+        QThread::msleep(50);
+    }
+    std::fprintf(stderr, "%s: tool commit failed: %s\n", kProgramName, error.toUtf8().constData());
+    return false;
 }
 
 // 改库同步的编码与分段（进程内）：序列化往返不丢列；截断的报文解码失败；
@@ -777,6 +811,47 @@ int main(int argc, char *argv[])
     const QString masterInstance = aIsMaster ? instanceA : instanceB;
     const QString masterStatus = aIsMaster ? statusA : statusB;
     const QString standbyStatus = aIsMaster ? statusB : statusA;
+
+    // 组态工具在节点运行中经统一提交入口写库：先写主机的库（版本 6），再写备机的库（版本 7）。
+    // 写进库的节点每秒读一次库里的最大版本，装入后经改库同步给对端，对端写进自己的库。
+    if (withDb) {
+        const QString masterIni = aIsMaster ? iniA : iniB;
+        const QString standbyIni = aIsMaster ? iniB : iniA;
+        const qint64 loadsBefore = readStatus(masterStatus).storeRuntimeLoads
+            + readStatus(standbyStatus).storeRuntimeLoads;
+        qint64 version = 0;
+        QElapsedTimer toolClock;
+        toolClock.start();
+        expectTrue(toolCommit(masterIni, QStringLiteral("修改遥测点表"), &version) && version == 6,
+                   "tool: version 6 committed into the master's database");
+        const bool masterSide = waitUntil(
+            [&]() { return modifyAligned(masterStatus, standbyStatus, 6, true); }, kWaitMs);
+        const qint64 masterSideMs = toolClock.elapsed();
+        toolClock.restart();
+        expectTrue(toolCommit(standbyIni, QStringLiteral("修改遥测点表"), &version) && version == 7,
+                   "tool: version 7 committed into the standby's database");
+        const bool standbySide = waitUntil(
+            [&]() { return modifyAligned(masterStatus, standbyStatus, 7, true); }, kWaitMs);
+        const qint64 standbySideMs = toolClock.elapsed();
+        if (!masterSide || !standbySide) {
+            printModify("master", masterStatus);
+            printModify("standby", standbyStatus);
+        }
+        expectTrue(masterSide, "tool: the master loads version 6 from its database and the "
+                               "standby catches up and persists it");
+        expectTrue(standbySide, "tool: the standby loads version 7 from its database and the "
+                                "master catches up and persists it");
+        expectDatabasesAligned(iniA, iniB, 7, 142,
+                               "tool: both databases hold the same channel and details");
+        expectTrue(readStatus(masterStatus).storeRuntimeLoads
+                           + readStatus(standbyStatus).storeRuntimeLoads
+                       >= loadsBefore + 2,
+                   "tool: each side loaded one tool version while running");
+        std::printf("%s: tool commit to both databases aligned: master side %lld ms, standby side "
+                    "%lld ms (database read every 1000 ms)\n",
+                    kProgramName, static_cast<long long>(masterSideMs),
+                    static_cast<long long>(standbySideMs));
+    }
 
     // 4. 双网单断：在当前主机上切断 A 平面，角色不变；恢复后角色仍不变。
     expectTrue(sendNodeCommand(masterInstance.toStdString(), PairCommandCutA),

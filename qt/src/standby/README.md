@@ -13,7 +13,7 @@
 | `arp_standby` | 库 | | 主备判定（只依赖 Qt5::Core） |
 | `arp_standby_pair` | 库 | | 主备节点：netbus 心跳、断面同步、改库同步与落库、事件与状态同步、只读状态文件 |
 | `arp_standby_selftest_check` | 自检 | `standby_selftest` | 判定规则的单元自检 |
-| `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后、改库同步（追平、核对、落库、重启装回） |
+| `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后、改库同步（追平、核对、落库、重启装回、运行中装入组态工具经统一入口写的版本） |
 | `arp_standby_sync_check` | 自检与测量 | `standby_sync` | 断面同步：负载下的滞后与带宽、双网去重、丢帧重发、两边整表一致。完整规模 `--points 100000` |
 | `arp_standby_events_check` | 自检与测量 | `standby_events` | 事件与状态同步：每台起 arp_rtdbmng、节点（`--attach`）、arp_scada；事件复制、备机确认与置数转主机、杀主机后备机升主、原主机恢复 |
 
@@ -71,6 +71,10 @@ UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）
 - 核对：备机追平到主机的版本后请求一次主机的版本通道（DBMODIFYVERSION 与全部 CFGMODIFYINDEXLOG），用
   `dbsync::versionChannelsEqual` 与本机比较，结果写进状态文件。
 - 提交只在主机上做；对端在、且对端报告的版本比本机高时拒绝（先追平，避免分叉）；日志还没从库里装回时拒绝。
+- 运行中组态工具写进库的版本（canvas、dbmaint 经统一提交入口 `arp_operate_modify` 写全五张版本表，见
+  docs/data/online-modify.md）：节点每秒读一次库里的 `MAX(RTMODIFYONLINE.UPDATEDBVERSION)`，比内存新就读出这一段
+  （上界取先读到的最大版本），按 `applySync` 装进内存日志，之后照上面的规则同步给对端，对端写进自己的库。
+  内存里还有没写进库的版本时先不读，等写完。工具写进哪台机器的库都行：写进备机的库时备机版本高，由备机发给主机。
 - 落库（给了 `--db-config`，`src/modify_log_store.h`）：启动时把库里的日志装回内存，内存里比库新的版本由节点
   主循环写进库，驱动支持事务（arp_db ABI 3）时一段一个事务，失败整段回滚、隔一秒重写；旧驱动逐条自动提交，
   先删掉上次写到一半的残行。两个节点共用一个库时，后写的一方看到库里已有这些版本就不重复插入。
@@ -83,12 +87,14 @@ UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）
 | 主机连续提交 4 批（3 批各 5 条，1 批 120 条每条 1000 字，约 250 KB），备机追平、核对一致、两边写库 | 300–400 毫秒，2 到 3 段，8 到 10 块 |
 | 原主机重启：从库里装回 4 个版本，再从备机追平第 5 个（含重新选主） | 约 500 毫秒（无库时从 0 追平 5 个约 700 毫秒） |
 | 写库一段（120 条明细：CFGMODIFYLOG、RTMODIFYONLINE 各 120 行，另 3 行） | 一个事务约 4 毫秒；旧驱动逐条自动提交约 200 毫秒，追平 800–900 毫秒 |
+| 组态工具经统一提交入口往主机的库提交一个版本，到两边内存、两个库都有并核对一致 | 0.66–0.71 秒（读库周期 1 秒，6 次）；往备机的库提交，0.26–1.1 秒 |
 
 ### 已知限制
 
-- 组态工具（canvas、draw、dbmaint）另有直接写 CFGMODIFYINDEXLOG、DBMODIFYVERSION 的做法，不带 CFGMODIFYLOG、
-  RTMODIFYONLINE 明细；这样的库装入时校验不过，节点不落库（状态 `storeError` 给出原因），只在内存里同步。
-  两种写法的统一、在线改库提交接到节点的入口，要与组态工具所在分道商定。
+- 不经统一提交入口、直接写 CFGMODIFYINDEXLOG、DBMODIFYVERSION 而不带明细的库（统一入口之前的组态工具写过的库），
+  装入时校验不过，节点不落库（状态 `storeError` 给出原因），只在内存里同步。
+- 节点自己提交（自检的节点命令）与工具在同一个读库周期里都提交时，两边会编出同一个版本号；后写库的一方按「库里已有」
+  只记已写，内容不同只能由版本通道核对发现（`channelEqual` 为 0）。产品里只有工具经入口提交，没有这个情况。
 - 双主期间各自提交过、版本号相同而内容不同（分叉）时只能由核对发现（`channelEqual` 为 0），不自动回退。
 - 同步的是改库日志本身；把 CFGMODIFYLOG 的修改内容应用到备机的配置表，要等 CONTENTBEFORE/CONTENTAFTER
   的格式确认。
@@ -187,7 +193,7 @@ scada 只在主机上产生事件（段头节点角色，见下节），备机�
 | `started` | 判定是否已启动 |
 | `hostSlaveProp` | 本机主备偏好 |
 | `sync` | 断面同步计数（见上） |
-| `modify` | 改库同步：`version`、`peerVersion`、`commits`、`snapshotsSent`、`chunksSent`、`snapshotsApplied`、`versionsApplied`、`applyErrors`、`checks`、`checkedVersion`、`channelEqual`（-1 未核对、0 不一致、1 一致）、`rolesReason`、`lastError`、`lastCommitError`；落库 `storeEnabled`、`storeReady`、`loadedVersion`、`persistedVersion`、`storeWrites`、`storeFailures`、`storeLastFlushUs`、`storeError` |
+| `modify` | 改库同步：`version`、`peerVersion`、`commits`、`snapshotsSent`、`chunksSent`、`snapshotsApplied`、`versionsApplied`、`applyErrors`、`checks`、`checkedVersion`、`channelEqual`（-1 未核对、0 不一致、1 一致）、`rolesReason`、`lastError`、`lastCommitError`；落库 `storeEnabled`、`storeReady`、`loadedVersion`（从库里装入的最高版本）、`persistedVersion`、`storeWrites`、`storeRuntimeLoads`（运行中从库里装入新版本的次数）、`storeFailures`、`storeLastFlushUs`、`storeError` |
 | `events` | 事件复制：`localMax`、`peerMax`（四张表的最大 LOCALID，顺序 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG）、`rowsSent`、`rowsInserted`、`rowsSkipped`、`acksApplied`、`failures`、`lastError` |
 | `relay` | 请求转发与人工状态：`acksForwarded`、`commandsForwarded`、`manualForwarded`、`requestsInjected`、`holdListsSent`、`holdChanges` |
 | `rolesResolved` | 一主一备是否已判清（事件复制与转发只在判清时工作） |

@@ -93,7 +93,9 @@ set_target_properties(arp_standby_pair PROPERTIES
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_standby_pair_check tests/pair_check.cpp)
-    target_link_libraries(arp_standby_pair_check PRIVATE arp_standby_pair arp_core Qt5::Network)
+    # arp_operate_modify：自检扮演组态工具，经统一提交入口往节点的库里写版本。
+    target_link_libraries(arp_standby_pair_check PRIVATE arp_standby_pair arp_operate_modify arp_core
+        Qt5::Network)
     set_target_properties(arp_standby_pair_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON

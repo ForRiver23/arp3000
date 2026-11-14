@@ -15,6 +15,8 @@ namespace standby {
 namespace {
 
 const qint64 kRetryMs = 1000;
+// 运行中读库里最大版本的周期。
+const qint64 kPollMs = 1000;
 const char kDateFormat[] = "yyyy-MM-dd HH:mm:ss";
 
 // 日期列：oracle、达梦写入用 TO_DATE，读出用 TO_CHAR；其他驱动直接收发 yyyy-MM-dd HH:mm:ss 文本。
@@ -96,6 +98,8 @@ ModifyLogStore::ModifyLogStore()
     , m_oracleLike(false)
     , m_persistedVersion(0)
     , m_loadedVersion(0)
+    , m_runtimeLoads(0)
+    , m_nextPollMs(0)
     , m_retryAfterMs(0)
     , m_writes(0)
     , m_failures(0)
@@ -129,6 +133,11 @@ qint64 ModifyLogStore::persistedVersion() const
 qint64 ModifyLogStore::loadedVersion() const
 {
     return m_loadedVersion;
+}
+
+int ModifyLogStore::runtimeLoads() const
+{
+    return m_runtimeLoads;
 }
 
 int ModifyLogStore::writes() const
@@ -176,15 +185,20 @@ bool ModifyLogStore::connect(QString *error)
     return true;
 }
 
-bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *error)
+bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
+                             dbmodify::VersionSyncSnapshot *snapshot, QString *error)
 {
     const QList<DbParam> none;
+    QList<DbParam> range;
+    range << DbParam::integerParam(sinceVersion) << DbParam::integerParam(untilVersion);
+    snapshot->sinceVersion = sinceVersion;
+    snapshot->currentVersion = sinceVersion;
     QList<DbRow> rows;
     if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, %1, MODIFYCONTENT, SAVEHISTORY, "
                                        "MODIFYUSER, SAVEUSER, INDEXTYPE FROM CFGMODIFYINDEXLOG "
-                                       "ORDER BY INDEXID, ID")
+                                       "WHERE INDEXID > ? AND INDEXID <= ? ORDER BY INDEXID, ID")
                             .arg(dateColumn("MODIFYTIME", m_oracleLike)),
-                        none, &rows, error)) {
+                        range, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -202,8 +216,9 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
     }
     rows.clear();
     if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, TABLETYPE, RECORDID, CONTENTBEFORE, "
-                                       "CONTENTAFTER, RES FROM CFGMODIFYLOG ORDER BY INDEXID, ID"),
-                        none, &rows, error)) {
+                                       "CONTENTAFTER, RES FROM CFGMODIFYLOG WHERE INDEXID > ? AND "
+                                       "INDEXID <= ? ORDER BY INDEXID, ID"),
+                        range, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -221,9 +236,10 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
     rows.clear();
     if (!m_db->queryRows(QStringLiteral("SELECT ID, TABLETYPE, TABLENAME, RECORDID, %1, "
                                        "UPDATEDBVERSION, MODIFYTYPE, DBTYPE FROM RTMODIFYONLINE "
+                                       "WHERE UPDATEDBVERSION > ? AND UPDATEDBVERSION <= ? "
                                        "ORDER BY UPDATEDBVERSION, ID")
                             .arg(dateColumn("MODIFYTIME", m_oracleLike)),
-                        none, &rows, error)) {
+                        range, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -290,11 +306,15 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
     }
     QString error;
     dbmodify::VersionSyncSnapshot snapshot;
-    if (!connect(&error) || !readLog(&snapshot, &error)) {
+    // 先读最大版本作上界：读的过程中工具又提交的下一版不会只读到一半。
+    qint64 maxVersion = 0;
+    if (!connect(&error) || !currentMaxVersion(&maxVersion, &error)
+        || !readLog(0, maxVersion, &snapshot, &error)) {
         fail(error, nowMs);
         return false;
     }
     m_loaded = true;
+    m_nextPollMs = nowMs + kPollMs;
     if (snapshot.currentVersion == 0) {
         return true;
     }
@@ -307,6 +327,45 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
     }
     m_loadedVersion = result.version;
     m_persistedVersion = result.version;
+    return true;
+}
+
+bool ModifyLogStore::poll(dbmodify::DbModifyServer *server, qint64 nowMs)
+{
+    if (!m_enabled || m_disabled || !m_loaded || nowMs < m_nextPollMs || nowMs < m_retryAfterMs) {
+        return true;
+    }
+    m_nextPollMs = nowMs + kPollMs;
+    const qint64 current = server->currentVersion();
+    if (current > m_persistedVersion) {
+        return true;
+    }
+    QString error;
+    qint64 maxVersion = 0;
+    if (!connect(&error) || !currentMaxVersion(&maxVersion, &error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    if (maxVersion <= current) {
+        return true;
+    }
+    dbmodify::VersionSyncSnapshot snapshot;
+    if (!readLog(current, maxVersion, &snapshot, &error)) {
+        fail(error, nowMs);
+        return false;
+    }
+    const dbmodify::ApplyResult result = server->applySync(snapshot);
+    if (!result.ok) {
+        fail(QStringLiteral("库里新的改库版本 %1 到 %2 无法装入：%3")
+                 .arg(current + 1)
+                 .arg(maxVersion)
+                 .arg(result.message),
+             nowMs);
+        return false;
+    }
+    m_loadedVersion = result.version;
+    m_persistedVersion = result.version;
+    m_runtimeLoads += 1;
     return true;
 }
 
