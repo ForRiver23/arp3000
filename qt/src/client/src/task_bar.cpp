@@ -973,6 +973,12 @@ bool TaskBar::openRealtime()
         m_realtime = new arp::RealtimeWindow(this);
         m_realtime->setObjectName(QStringLiteral("realtime.window"));
         m_realtime->page()->setManualPort(m_manualPort.get());
+        /* 有配置库时点表目录从库里装，实时值读本机实时库断面（与主接线图同一个附着）；
+         * 没有配置库时窗口里是样例数据。装不进来时窗口状态栏写明；库给的原文带表名，不上界面。 */
+        if (m_db != nullptr && m_db->isOpen()) {
+            m_realtime->page()->loadCatalog(m_db, nullptr);
+            m_realtime->page()->setLiveSource(m_instance.isEmpty() ? nullptr : &m_live);
+        }
         m_realtime->setWindowFlags(Qt::Window);
         prepareWindow(m_realtime);
         fitAboveBar(m_realtime);

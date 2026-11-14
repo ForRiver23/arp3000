@@ -13,7 +13,7 @@
 - `RTDIGITAL.ALARMSIGNALTYPE`：遥信变位的告警级别（事故、预告、告知），决定闪烁、响声和自动弹出。
 - `CFGSYSUSER`、`CFGSYSUSERGROUP`：给了 `--db-config` 时登录按库里的用户核对（`arp::operate::DbUserDirectory`）；没连库时只有内存样例用户（开发和自检用）。
 - `PICFILEINFO`、`SYMBOLFILEINFO`：画面装载（L4-4）。
-- 实时数据不直接读表，经 `arp_realtime` 的实时库接入（L4-3）。
+- 实时数据不直接读表，经 `arp_realtime` 的实时库接入（L4-3）。实时数据窗口：给了 `--db-config` 时点表目录（RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、RTCALCULATION 和厂站、间隔、装置、量纲名称）由 `arp_realtime` 经 `arp_config` 从库里装，越限记录页增量读 HTBREAKLIMITLOG；给了 `--instance` 时值、品质、时标、越限、未确认每秒从实时库断面批量读（与主接线图同一个附着）。没给 `--db-config` 时窗口里是样例数据。
 
 ## 目标清单
 

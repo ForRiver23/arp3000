@@ -4,6 +4,7 @@
 #include "memory_store.h"
 #include "realtime_page.h"
 #include "realtime_table_model.h"
+#include "arp/realtime/live_data_source.h"
 #include "arp/realtime/memory_manual_port.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
@@ -989,6 +990,86 @@ void checkWindow(QStringList *errors)
     checkManualOperations(page, errors);
 }
 
+/*
+ * 没有实时库实例时（自检、离线）用内存数据源：样例点表照常，值、品质、未确认从数据源读；
+ * 数据源上的人工置数也跟着进窗口。接上数据源后不再推进样例队列。
+ */
+void checkMemoryLive(QStringList *errors)
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        fail(errors, QStringLiteral("无法建立自检用的临时目录"));
+        return;
+    }
+    QSettings settings(dir.path() + QStringLiteral("/live.ini"), QSettings::IniFormat);
+    RealtimePage page(0, &settings);
+    page.setPumpEnabled(false);
+    realtime::MemoryLiveDataSource source;
+    realtime::LivePoint analog;
+    analog.value = 111.1;
+    analog.timeTag = QDateTime(QDate(2026, 11, 14), QTime(10, 0, 0)).toMSecsSinceEpoch();
+    analog.hasBreakLimit = true;
+    source.setAnalog(101, analog);
+    realtime::LivePoint digital;
+    digital.value = 0;
+    digital.unacked = true;
+    source.setDigital(301, digital);
+    realtime::LivePoint power;
+    power.value = 2000;
+    source.setPower(401, power);
+    page.setLiveSource(&source);
+
+    QTableView *analogView = page.tableView(0);
+    const int analogRow =
+        rowContaining(analogView, columnOf(&page, 0, "YCSIGNALNAME"), QStringLiteral("母线电压"));
+    const int analogValue = columnOf(&page, 0, "REALVALUE");
+    if (cellText(analogView, analogRow, analogValue) != QStringLiteral("111.1 千伏")
+        || cellText(analogView, analogRow, columnOf(&page, 0, "CURRENTTIMETAG"))
+               != QStringLiteral("2026-11-14 10:00:00")) {
+        fail(errors, QStringLiteral("内存数据源的遥测值没有进窗口：")
+                         + cellText(analogView, analogRow, analogValue));
+    }
+    QTableView *digitalView = page.tableView(1);
+    const int digitalRow =
+        rowContaining(digitalView, columnOf(&page, 1, "YXSIGNALNAME"), QStringLiteral("断路器位置"));
+    const QModelIndex digitalIndex = digitalView->model()->index(digitalRow, 0);
+    if (cellText(digitalView, digitalRow, columnOf(&page, 1, "REALVALUE")) != QStringLiteral("分")
+        || !digitalView->model()->data(digitalIndex, RealtimeTableModel::kUnackedRole).toBool()) {
+        fail(errors, QStringLiteral("内存数据源的遥信值或未确认没有进窗口"));
+    }
+    QTableView *powerView = page.tableView(2);
+    const int powerRow =
+        rowContaining(powerView, columnOf(&page, 2, "YMSIGNALNAME"), QStringLiteral("正向有功电量"));
+    if (cellText(powerView, powerRow, columnOf(&page, 2, "REALVALUE")) != QStringLiteral("2000 千瓦时")) {
+        fail(errors, QStringLiteral("内存数据源的遥脉值没有进窗口：")
+                         + cellText(powerView, powerRow, columnOf(&page, 2, "REALVALUE")));
+    }
+    if (page.sourceText() != QStringLiteral("数据来源：实时库")) {
+        fail(errors, QStringLiteral("接上数据源后数据来源不对：") + page.sourceText());
+    }
+
+    realtime::ManualRequest request;
+    request.action = 1;
+    request.pointType = 1;
+    request.pointId = 101;
+    request.value = 5;
+    QString error;
+    source.requestManual(request, &error);
+    page.refreshLive();
+    if (cellText(analogView, analogRow, analogValue) != QStringLiteral("5 千伏")
+        || cellText(analogView, analogRow, columnOf(&page, 0, "STATUS")) != QStringLiteral("人工置数")) {
+        fail(errors, QStringLiteral("数据源上的人工置数没有进窗口：")
+                         + cellText(analogView, analogRow, analogValue));
+    }
+    // 样例队列不再推进：重载只读数据源，其余样例点的值不变。
+    const int other = rowContaining(analogView, columnOf(&page, 0, "YCSIGNALNAME"), QStringLiteral("线路电流"));
+    const QString before = cellText(analogView, other, analogValue);
+    page.reload();
+    if (cellText(analogView, other, analogValue) != before) {
+        fail(errors, QStringLiteral("接上数据源后样例队列仍在推进"));
+    }
+}
+
 } // namespace
 
 int runRealtimeSelfCheck()
@@ -998,6 +1079,7 @@ int runRealtimeSelfCheck()
     MemoryStore store;
     checkData(&store, &errors);
     checkWindow(&errors);
+    checkMemoryLive(&errors);
 
     QTextStream out(stdout);
     if (!errors.isEmpty()) {
