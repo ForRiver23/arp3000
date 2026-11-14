@@ -12,7 +12,8 @@ namespace front {
 
 class PortChannel;
 
-// 遥控下行：定时取实时库命令队列（RTCONTROL），按遥控信号号找到绑定的端口通道，交给它下发。
+// 遥控下行：定时取实时库的遥控下行队列（scada 把通过状态机的选择、执行、撤销写在这里，记录同 RTCONTROL
+// 的命令），按遥控信号号找到绑定的端口通道，交给它下发。操作员请求所在的命令队列归 scada 取，这里不碰。
 // 找不到绑定的遥控写日志并丢弃。各端口的操作结果由 controlFinished 汇总成日志。
 class ControlDispatcher : public QObject {
     Q_OBJECT
