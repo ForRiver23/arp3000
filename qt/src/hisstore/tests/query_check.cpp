@@ -409,7 +409,7 @@ bool checkAggregate(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t
 
 /* 同一套测试：写入标准答案，逐点、逐聚合比对，再验证清理只删过期的秒级段。 */
 /*
- * 成批写。atomic 为真的后端（sqlite 上的关系库，一批一个事务，会校验时段长度）：一批里有一段
+ * 成批写。atomic 为真的后端（驱动支持事务的关系库，一批一个事务，会校验时段长度）：一批里有一段
  * 不合法时整批返回假，一段也不留。然后两种后端都重写只含好段的一批，好段只有一份。
  */
 bool checkBatchWrite(HistoryBackend *backend, const Truth &truth, bool atomic, const QString &label,
@@ -589,7 +589,9 @@ int runQueryCheck(const QStringList &args) {
             return fail(QStringLiteral("建库失败: %1").arg(error));
         }
         RelationalBackend relational(&db);
-        if (!runSuite(&relational, truths, QStringLiteral("关系库后端"), true, &error)) {
+        /* 旧驱动（ABI 版本 2）没有事务接口，关系库后端逐段自动提交，一批不是原子的。 */
+        if (!runSuite(&relational, truths, QStringLiteral("关系库后端"), db.supportsTransactions(),
+                      &error)) {
             return fail(error);
         }
         db.close();

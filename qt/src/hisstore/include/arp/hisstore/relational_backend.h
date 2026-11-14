@@ -16,11 +16,11 @@ namespace hisstore {
  *  - 秒级：一小时一行，YMD 是整点，CURVEVALUE 是版本 2 的变化点，CLOCKVALUE 为 NULL。
  *  - 统计列 MAXVALUE 等来自段的 stats。
  * 所有值都经参数绑定写入。日期占位符在 oracle、dameng 下是 TO_DATE(?, ...)。
- * writeSegments 在 sqlite 驱动上把一批放进一个事务（BEGIN、COMMIT，失败 ROLLBACK）：
- * SQLite 每条自动提交的语句都要落盘一次，一批只提交一次后写库快两个数量级。
- * 其他驱动逐段写、每条自动提交，与以前相同：arp_db 的 ABI 还没有事务接口，
- * oracle 的 Qt 驱动也不认 BEGIN 语句，等 arp_db 提供事务接口后再接上。
- * 清理只删 HTDAYSTORE 中 STOREMODE 对应的 LINKID 的行。
+ * writeSegments 把一批放进一个事务（arp::db::Transaction，四种库都支持，失败整批回滚）：
+ * 每条自动提交的语句都要落盘或往返一次，一批只提交一次后写库快得多。旧驱动（ABI 版本 2）
+ * 没有事务接口，逐段自动提交。
+ * 写一段先按主键 UPDATE，受影响 0 行再 INSERT；驱动给不出受影响行数时先 SELECT COUNT。
+ * 清理只删 HTDAYSTORE 中 STOREMODE 对应的 LINKID 的行，删掉的行数取 DELETE 的受影响行数。
  */
 class RelationalBackend : public HistoryBackend {
 public:
