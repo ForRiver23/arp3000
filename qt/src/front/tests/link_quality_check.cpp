@@ -1,6 +1,7 @@
-// arp_front_link_quality_check：通讯中断时点的品质。
-// 1. Modbus RTU（内存传输对仿真 RTU 对端）：对端静默到重试耗尽，端口下的遥测、遥信都置无效、值保持；
-//    对端恢复后回到有效。
+// arp_front_link_quality_check：通讯中断与异常应答时点的品质。
+// 1. Modbus RTU（内存传输对仿真 RTU 对端）：
+//    - 对端对读保持寄存器回异常应答（功能码 83）：该遥测置无效（IV）、值保持，遥信不受影响；恢复后回到有效；
+//    - 对端静默到重试耗尽：端口下的遥测、遥信都置无效、值保持；对端恢复后回到有效。
 // 2. IEC 104（本机回环 TCP 对仿真子站）：子站断开后端口下的点置无效、值保持。
 // 全部通过返回 0。
 
@@ -207,6 +208,21 @@ arp::front::PortConfig rtuConfig()
     return config;
 }
 
+bool checkException(RtuPeer* peer)
+{
+    peer->setMode(RtuPeer::Mode::HoldingException);
+    if (!pumpUntil([]() { return analogIs(kAnalogSignal, 100.0, kInvalid); }, kWaitMs)
+        || !digitalIs(kDigitalSignal, 1.0, 0)) {
+        return fail(QStringLiteral("异常应答后遥测应置无效、值保持，遥信应仍有效"));
+    }
+    peer->setMode(RtuPeer::Mode::Normal);
+    if (!pumpUntil([]() { return analogIs(kAnalogSignal, 100.0, 0); }, kWaitMs)) {
+        return fail(QStringLiteral("恢复正常应答后遥测没有回到有效"));
+    }
+    arp::front::writeStdout(QStringLiteral("link quality: modbus exception marks the point invalid, normal reply restores it\n"));
+    return true;
+}
+
 bool checkOutage(RtuPeer* peer)
 {
     peer->setMode(RtuPeer::Mode::Silent);
@@ -246,7 +262,8 @@ bool checkModbus(arp::front::RtdbSink* sink)
     const bool ready = pumpUntil([]() {
         return analogIs(kAnalogSignal, 100.0, 0) && digitalIs(kDigitalSignal, 1.0, 0);
     }, kWaitMs);
-    const bool ok = (ready || fail(QStringLiteral("Modbus RTU 读值没有到达"))) && checkOutage(&peer);
+    const bool ok = (ready || fail(QStringLiteral("Modbus RTU 读值没有到达"))) && checkException(&peer)
+                    && checkOutage(&peer);
     channel.stop();
     return ok;
 }
@@ -323,6 +340,6 @@ int main(int argc, char* argv[])
     if (!runCheck()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: front link quality (outage)\n"));
+    arp::front::writeStdout(QStringLiteral("PASS: front link quality (outage, exception)\n"));
     return 0;
 }
