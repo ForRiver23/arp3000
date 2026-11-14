@@ -1,6 +1,6 @@
 # 交接：数据配置分道 L3（`lane/data`）
 
-2026-11-14。基线 `lane/l6-ui` 6bb0588（已合入）。工作树 `/home/user/arp3000-wt/data`。不用 `git stash`（各工作树共用）。
+2026-11-14。基线 `lane/l6-ui` 964bd7f（已合入）。工作树 `/home/user/arp3000-wt/data`。不用 `git stash`（各工作树共用）。
 
 ## 已完成
 
@@ -15,40 +15,23 @@
 | `3c77a0a`、`45f2644` | `arp_dbmaint_archive`：表目录（`db/ghlxagc-scada/tools/build_catalog.py` 生成）、容器、备份恢复、数据包、CSV、业务名称；ctest `dbmaint_archive` |
 | `01137b0` | 命令行 `arp_dbarchive`；ctest `dbmaint_dbarchive` |
 
-## 未提交：数据库维护页接入（补丁 `docs/handoff/data-dbmaint-pages.patch`）
+## 2026-11-14 第二轮（基线 964bd7f）
 
-用量不够时停下，没提交，存成补丁。基于 6bb0588。在 `qt/src` 上一级（仓库根）执行：
+| 提交 | 内容 |
+| --- | --- |
+| `203b316` | 数据库维护的导入、导出、备份恢复三页接新面板（原补丁 data-dbmaint-pages.patch，补丁文件已删） |
+| `10e1536` | arp_config：`loadCalculations`（RTCALCULATION）、`loadValueUnits`（STDVALUNIT）、`columnValue` 按列名取一列；`config_load` 核对 |
+| `d5ee947` | 实时数据窗口接真实数据路径：点表目录经 arp_config 从配置库装，值、品质、时标、越限、未确认每秒从 `LiveDataSource` 批量读（新加 `powerBatch`），越限记录按 LOCALID 增量读；客户端把配置库连接和 `m_live` 传进去；ctest `realtime_window_live`（起 arp_rtdbmng，SIGTERM 收尾） |
+| `d311d45` | 实时数据窗口第七页「对点」：按装置列遥测、遥信、遥脉，「已对」和备注存本机设置，按装置导出 UTF-8 CSV；`realtime_check`、`client_check` 改为六张表加对点 |
+| `ad01f89` | 设计稿 `docs/data/online-modify.md`：五张版本表各列怎么填，待用户提供的格式和取值 |
+| `ebb62c1` | 在线修改统一提交入口 `arp_operate_modify`（`qt/src/operate/modify`）；canvas 删掉 `CanvasVersionChannel`，画面页 `PictureRepository` 和 dbmaint 系统参数写回经入口提交，dbmaint 不再手改 DBMODIFYVERSION；ctest `operate_modify`（`DbModifyServer::applySync` 核对节点装得进） |
 
-```
-git apply --index docs/handoff/data-dbmaint-pages.patch
-```
+可以接着做：
 
-补丁内容：
-
-- 「配置库导入」「配置库导出」「备份恢复」三页换成新面板 `import_panel.*`、`export_panel.*`、`backup_panel.*`：
-  - 用宿主给的连接，`DbMaintWindow::setDatabase`，`dbmaint_page.cpp` 传 `context->database()`；
-  - 在界面线程里运行，期间弹模态进度框 `archive_runner.*`；
-  - 窗口有后台任务时经 `setBusy` 关掉面板操作。
-- 删掉：
-  - 旧的 `MaintenanceHooks` 空壳（`dbmaint_hooks.*` 删掉，`ProgressSink` 移到 `dbmaint_progress.h`）；
-  - 工作线程里的导入、导出、备份槽；
-  - `dbmaint_service` 和 `dbmaint_sql` 里只有旧导入导出用的函数；
-  - `ISA300BAK` 的表规格和示例数据。
-- 新增：
-  - `DbMaintStyle::title/hint/result/button/showResult`；
-  - `package_service.h` 的 `loadSites`；
-  - `qt/src/dbmaint/README.md`。
-- 自检：
-  - `dbmaint_selfcheck` 核对没接库时三页操作不可用；
-  - `dbmaint_sqlite` 核对接库后导出页列出厂站、导出和备份可用。
-
-已验证：
-
-- 打补丁、整树重编通过，没有新警告；
-- 加 `setBusy` 之前跑过：`dbmaint_selfcheck`、`dbmaint_sqlite`、`dbmaint_archive`、`dbmaint_dbarchive`、`maint_frame`、`maint_layout_*`（6 个）都通过；
-- 加 `setBusy` 之后只编过，整树 ctest 没跑完就停了。
-
-续做：打补丁 → 整树编 → `QT_QPA_PLATFORM=offscreen ctest -j2 --timeout 400` → 提交 → 发主线。
+- studio `StudioStore`（数据库组态的增删改、点表页保存）经入口提交，一次保存一个版本（要先改成整次保存一个事务、失败时缓存重读），见设计稿第 5 节末。
+- draw 没改（只有内存会话，按 ROADMAP 退役）。
+- 设计稿第 6 节等用户：CONTENTBEFORE/CONTENTAFTER 格式、表号、MODIFYTYPE/DBTYPE/INDEXTYPE、SAVEHISTORY 含义。
+- 性能分道：节点运行中周期读库里的新版本（设计稿第 7 节）。
 
 ## 未在真库验证
 
