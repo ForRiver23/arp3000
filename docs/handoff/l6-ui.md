@@ -21,6 +21,9 @@
 | `3032214` | canvas、studio：图元库预览黑底、一次设备按所选电压等级着色（缺省 35kV，可选不着色），拖到画布带上电压；自检 `canvas_palette`；studio-frame 4.2「模板」 |
 | `3e0dc2d` | canvas、studio：一次设备电压等级按库（`CFGEQUIP.VOLTID` → `STDVOLTAGETYPE`）和接线自动识别，遇变压器停、没接线按位置；属性窗「自动（按接线）」缺省并显示结果，手工优先；冲突进关联检查（双击定位）；画面内容格式 13；自检 `canvas_voltage`；studio-frame 4.2「电压等级」 |
 | `080f970` | canvas、realtime、client：通讯中断按 `quality.h` 的品质位判（无效 0x80 为品质无效、非当前值 0x40 按过期，溢出、测试位不算）；样例的通讯中断由 STATUS=1 改为 0x80；`canvas_station` 加断面无效位的端到端核对；sld-runtime 第 2 节 |
+| `11ddc55` | docs/ui：报表窗口、报文监视、历史查询、曲线查询四份设计稿（已发用户，等答复，先不实现） |
+| `74408f9` | client、ui：五防的客户端一侧：遥控确认对话框（经 Gate 校验，不通过不让下发，超时断线按不通过，核对操作人与监护人，命令带五防结果与人名）、操作票窗口（清单、点图开票、逐项预演、执行、历史票）、遥控通道适配层；自检 `client_wf`、`client_check` 加右键遥控与开票；命令按钮不可用时用灰字；docs/ui/wf-client.md |
+| `4446818` | client：遥控结论接实时库结果队列的只读游标（rtdb 布局 11），回到遥控对话框和 `TicketRunner::controlFinished`；`client_wf` 起 `arp_rtdbmng` 核对被拒与完成两张票 |
 
 ## B 分级闪烁与声音（2026-11-14 完成）
 
@@ -65,6 +68,12 @@
 - 数据层（studio 的合成库）：组态工具合成库与合成画面的点不配套（画面绑测试光伏电站的点，库里只有示例 1～3），主线已决定先不动。
 - 工程化分道：`products.cmake` 是否把 arp_soundplay 列为产品（arp_maint 已由 L6 加进清单）。
 - 图标任务要给 `arp_maint` 画专用的程序图标（现在借用组态工具的）。
+
+## 五防客户端一侧（2026-11-14）
+
+- 代码：`qt/src/client/src` 的 `control_channel`、`wf_service`、`duty_people`、`control_dialog`、`ticket_window`（库 `arp_client_wf`），任务栏 `attachWf`、主接线图右键「遥控…」「加入操作票」、开始菜单「应用功能 → 操作票」。规范 docs/ui/wf-client.md。
+- 独立五防装置没有厂家驱动：产品里该方式一律「五防不可用」。scada 的放行切换（WFLOCK 投入时 wfResult 不是 1 一律拒绝）在 lane/perf-wf-switch 上，等本分道合入后一起合；本分道的自检不依赖它。
+- 遥控结论只写在主机的实时库里，客户端连备机时读不到（等到超时）。
 
 ## 本轮另查清的
 
