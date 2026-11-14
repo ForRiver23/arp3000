@@ -223,6 +223,7 @@ void checkLoginAndUndo(StudioApp *app, StudioWindow *window) {
     }
     unit->tabs()->setCurrentWidget(analog);
     const int rows = analog->buffer()->count();
+    const int storedAnalogs = app->store()->rowCount(QStringLiteral("RTANALOG"));
     expect(unit->supportsEdit(EditAction::New), QStringLiteral("点表页支持新建行"));
     window->editAction(EditAction::New)->trigger();
     expect(analog->buffer()->count() == rows + 1 && unit->isModified(), QStringLiteral("新建行后页面已修改"));
@@ -249,7 +250,7 @@ void checkLoginAndUndo(StudioApp *app, StudioWindow *window) {
     // 撤销栈析构时清空命令还会发信号，页要先断开，否则落在拆了一半的页上。
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     expect(closing.isNull(), QStringLiteral("关闭的页已删掉（撤销栈里有命令也不出错）"));
-    expect(app->store()->rowCount(QStringLiteral("RTANALOG")) == 3, QStringLiteral("不保存时缓存不变"));
+    expect(app->store()->rowCount(QStringLiteral("RTANALOG")) == storedAnalogs, QStringLiteral("不保存时缓存不变"));
     window->setCloseAnswer(CloseAnswer::Ask);
 }
 
@@ -301,17 +302,26 @@ void checkSaveAndLocate(StudioApp *app, StudioWindow *window) {
         system->undoStack()->undo();
     }
 
+    /* 定位目标取装置 1 下的第一个遥测（示例数据里的编号跟着主接线图样例走，不写死）。 */
+    QString analogKey;
+    const QString analogTable = QStringLiteral("RTANALOG");
+    for (int r = 0; r < app->store()->rowCount(analogTable) && analogKey.isEmpty(); ++r) {
+        if (app->store()->cell(analogTable, r, QStringLiteral("UNITID")) == QLatin1String("1")) {
+            analogKey = app->store()->cell(analogTable, r, QStringLiteral("YCSIGNALID"));
+        }
+    }
+    expect(!analogKey.isEmpty(), QStringLiteral("装置 1 下有遥测"));
     window->openPage(QStringLiteral("db.site:1"));
-    app->context()->report(MessageLevel::Warning, QStringLiteral("自检"), QStringLiteral("定位到遥测 2"),
-                           QStringLiteral("db.unit:1"), QStringLiteral("RTANALOG:2"));
+    app->context()->report(MessageLevel::Warning, QStringLiteral("自检"), QStringLiteral("定位到装置 1 的遥测"),
+                           QStringLiteral("db.unit:1"), QStringLiteral("RTANALOG:") + analogKey);
     expect(window->activateMessage(app->messages()->rowCount() - 1), QStringLiteral("信息输出双击打开出处"));
     RecordPage *unit = qobject_cast<RecordPage *>(window->currentPage());
     expect(unit != nullptr && unit->pageKey() == QLatin1String("db.unit:1"), QStringLiteral("切到装置页"));
     if (unit != nullptr) {
         RecordGrid *grid = unit->currentGrid();
         expect(grid != nullptr && grid->buffer()->table() == QLatin1String("RTANALOG") &&
-                   grid->currentKey() == QLatin1String("2"),
-               QStringLiteral("定位到遥测 2 这一行"));
+                   grid->currentKey() == analogKey,
+               QStringLiteral("定位到这个遥测的那一行"));
     }
 
     const int before = app->messages()->rowCount();

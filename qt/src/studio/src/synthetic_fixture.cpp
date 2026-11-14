@@ -50,52 +50,219 @@ RecordRow modelPoint(const TableDef &def, std::initializer_list<Cell> cells) {
     return row;
 }
 
-bool fillStation(StudioStore *store, QString *error) {
-    return put(store, "CFGSITE",
-               {{"SITEID", n(1)}, {"SITENAME", StudioUi::tr("示例厂站")}, {"SITETYPE", n(1)}},
-               error) &&
-           put(store, "CFGBAY",
-               {{"BAYID", n(1)},
-                {"BAYNAME", StudioUi::tr("示例 10kV 1 号间隔")},
-                {"SITEID", n(1)},
-                {"ABNORMALFLASHFLAG", n(0)}},
-               error) &&
-           put(store, "CFGBAY",
-               {{"BAYID", n(2)},
-                {"BAYNAME", StudioUi::tr("示例 10kV 2 号间隔")},
-                {"SITEID", n(1)},
-                {"ABNORMALFLASHFLAG", n(0)}},
-               error) &&
-           put(store, "STDEQUIPTYPE",
-               {{"EQUIPTYPEID", n(1)}, {"EQUIPTYPENAME", StudioUi::tr("断路器")}}, error) &&
-           put(store, "STDEQUIPTYPE",
-               {{"EQUIPTYPEID", n(2)}, {"EQUIPTYPENAME", StudioUi::tr("隔离开关")}}, error) &&
-           put(store, "CFGEQUIP",
-               {{"EQUIPID", n(1)},
-                {"EQUIPNAME", StudioUi::tr("示例 101 断路器")},
-                {"BAYID", n(1)},
-                {"EQUIPTYPE", n(1)},
-                {"LINKUNITID", n(1)},
-                {"ABNORMALFLASHFLAG", n(0)}},
-               error) &&
-           put(store, "CFGEQUIP",
-               {{"EQUIPID", n(2)},
-                {"EQUIPNAME", StudioUi::tr("示例 1011 隔离开关")},
-                {"BAYID", n(1)},
-                {"EQUIPTYPE", n(2)},
-                {"LINKUNITID", n(1)},
-                {"ABNORMALFLASHFLAG", n(0)}},
-               error) &&
-           put(store, "CFGEQUIP",
-               {{"EQUIPID", n(3)},
-                {"EQUIPNAME", StudioUi::tr("示例 102 断路器")},
-                {"BAYID", n(2)},
-                {"EQUIPTYPE", n(1)},
-                {"LINKUNITID", n(2)},
-                {"ABNORMALFLASHFLAG", n(0)}},
-               error);
+/*
+ * 示例光伏电站：与图形组态的合成主接线图同一套编号，属性窗里按点查得到厂站、间隔、设备和装置。
+ * 110 kV 出线经 #1 主变接 35 kV 母线，母线下是 #1～#5 光伏集电线、#1 SVG、母线 PT 和站用变。
+ * SITEID 为 1；一个间隔一台测控装置，UNITID 与 BAYID 同号；各点表的信号号从 1 连续编号，
+ * POINTID 与信号号同值。设备、间隔、量测的顺序决定信号号，改动时要与主接线图样例一起改，
+ * arp_studio --check-db 会逐点核对两边一致。名称都是合成的，不对应任何现场站。
+ */
+
+/* 设备类型：STDEQUIPTYPE.EQUIPTYPEID 取这里的值。 */
+enum SampleKind {
+    KindBreaker = 1,
+    KindDisconnector = 2,
+    KindEarthing = 3,
+    KindArrester = 4,
+    KindVoltageTransformer = 5,
+    KindMainTransformer = 6,
+    KindSvg = 7,
+    KindStationTransformer = 8
+};
+
+const char *const kKindNames[] = {
+    QT_TRANSLATE_NOOP("StudioUi", "断路器"),       QT_TRANSLATE_NOOP("StudioUi", "隔离开关"),
+    QT_TRANSLATE_NOOP("StudioUi", "接地刀闸"),     QT_TRANSLATE_NOOP("StudioUi", "避雷器"),
+    QT_TRANSLATE_NOOP("StudioUi", "电压互感器"),   QT_TRANSLATE_NOOP("StudioUi", "有载调压变压器"),
+    QT_TRANSLATE_NOOP("StudioUi", "SVG"),          QT_TRANSLATE_NOOP("StudioUi", "站用变")};
+
+/* 间隔 1～11，BAYID 是下标加一。 */
+const char *const kBayNames[] = {
+    QT_TRANSLATE_NOOP("StudioUi", "110kV 出线"),      QT_TRANSLATE_NOOP("StudioUi", "#1 主变"),
+    QT_TRANSLATE_NOOP("StudioUi", "501 进线"),        QT_TRANSLATE_NOOP("StudioUi", "#1 光伏集电线"),
+    QT_TRANSLATE_NOOP("StudioUi", "#2 光伏集电线"),   QT_TRANSLATE_NOOP("StudioUi", "#3 光伏集电线"),
+    QT_TRANSLATE_NOOP("StudioUi", "#4 光伏集电线"),   QT_TRANSLATE_NOOP("StudioUi", "#5 光伏集电线"),
+    QT_TRANSLATE_NOOP("StudioUi", "#1 SVG"),          QT_TRANSLATE_NOOP("StudioUi", "35kV 母线 PT"),
+    QT_TRANSLATE_NOOP("StudioUi", "#1 接地站用变")};
+const int kBayCount = int(sizeof(kBayNames) / sizeof(kBayNames[0]));
+
+/* 第 8 间隔的装置通讯中断：该间隔的点品质无效（STATUS 为 1），装置离线。 */
+const int kOfflineBay = 8;
+
+/* 位置遥信的取值（REALVALUE）：1 分，2 合，3 不定；没有位置的设备为 0。 */
+const int kPosNone = 0;
+const int kPosOpen = 1;
+const int kPosClosed = 2;
+const int kPosIndeterminate = 3;
+
+/* 有编号的设备用编号作显示名，没有编号的用名称。 */
+struct SampleDevice {
+    const char *code;
+    const char *name;
+    int kind;
+    int bayId;
+    int position;
+    bool control;
+    bool maintenance;
+};
+
+/* EQUIPID 是下标加一。 */
+const SampleDevice kDevices[] = {
+    {"", QT_TRANSLATE_NOOP("StudioUi", "线路 PT"), KindVoltageTransformer, 1, kPosNone, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "线路侧避雷器"), KindArrester, 1, kPosNone, false, false},
+    {"8440", "", KindEarthing, 1, kPosOpen, false, false},
+    {"8442", "", KindDisconnector, 1, kPosClosed, false, false},
+    {"844", "", KindBreaker, 1, kPosClosed, true, false},
+    {"84420", "", KindEarthing, 1, kPosOpen, false, false},
+    {"8441", "", KindDisconnector, 1, kPosClosed, false, false},
+    {"84410", "", KindEarthing, 1, kPosOpen, false, false},
+    {"84400", "", KindEarthing, 1, kPosOpen, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#1 主变"), KindMainTransformer, 2, kPosNone, false, false},
+    {"501", "", KindBreaker, 3, kPosClosed, true, false},
+    {"503", "", KindBreaker, 4, kPosClosed, true, false},
+    {"5030", "", KindEarthing, 4, kPosOpen, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#1 光伏集电线避雷器"), KindArrester, 4, kPosNone, false, false},
+    {"505", "", KindBreaker, 5, kPosClosed, true, false},
+    {"5050", "", KindEarthing, 5, kPosOpen, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#2 光伏集电线避雷器"), KindArrester, 5, kPosNone, false, false},
+    {"507", "", KindBreaker, 6, kPosClosed, true, false},
+    {"5070", "", KindEarthing, 6, kPosOpen, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#3 光伏集电线避雷器"), KindArrester, 6, kPosNone, false, false},
+    {"509", "", KindBreaker, 7, kPosClosed, true, false},
+    {"5090", "", KindEarthing, 7, kPosOpen, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#4 光伏集电线避雷器"), KindArrester, 7, kPosNone, false, false},
+    {"511", "", KindBreaker, 8, kPosClosed, true, false},
+    {"5110", "", KindEarthing, 8, kPosOpen, false, false},
+    {"513", "", KindBreaker, 9, kPosClosed, true, false},
+    {"5130", "", KindDisconnector, 9, kPosClosed, false, false},
+    {"5133", "", KindDisconnector, 9, kPosIndeterminate, false, false},
+    {"51330", "", KindEarthing, 9, kPosOpen, false, false},
+    {"5135", "", KindBreaker, 9, kPosClosed, true, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#1 SVG"), KindSvg, 9, kPosNone, false, false},
+    {"5003", "", KindDisconnector, 10, kPosClosed, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "35kV 母线 PT"), KindVoltageTransformer, 10, kPosNone, false, false},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "35kV 母线避雷器"), KindArrester, 10, kPosNone, false, false},
+    {"515", "", KindBreaker, 11, kPosOpen, true, false},
+    {"5150", "", KindEarthing, 11, kPosClosed, false, true},
+    {"", QT_TRANSLATE_NOOP("StudioUi", "#1 接地站用变"), KindStationTransformer, 11, kPosNone, false, false},
+};
+const int kDeviceCount = int(sizeof(kDevices) / sizeof(kDevices[0]));
+
+/* 量测名称：中文的走翻译，Ua、Ia 之类的代号原样。 */
+const char *const kMainMeasures[] = {QT_TRANSLATE_NOOP("StudioUi", "油面温度 1"),
+                                     QT_TRANSLATE_NOOP("StudioUi", "油面温度 2"),
+                                     QT_TRANSLATE_NOOP("StudioUi", "绕组温度"), QT_TRANSLATE_NOOP("StudioUi", "档位")};
+const char *const kLineVoltages[] = {"Ua", "Ub", "Uc", "Uab"};
+const char *const kBusVoltages[] = {"Ua", "Ub", "Uc", "Uab", "Fr"};
+const char *const kBayPower[] = {"Ia", "P", "Q", "COS"};
+
+/* 量测挂在哪台设备上（EQUIPID），按这个顺序编遥测号。 */
+struct SampleMeasureGroup {
+    int equipId;
+    const char *const *items;
+    int count;
+};
+
+const SampleMeasureGroup kMeasureGroups[] = {
+    {10, kMainMeasures, 4}, {1, kLineVoltages, 4}, {5, kBayPower, 4},  {33, kBusVoltages, 5},
+    {12, kBayPower, 4},     {15, kBayPower, 4},    {18, kBayPower, 4}, {21, kBayPower, 4},
+    {24, kBayPower, 4},     {11, kBayPower, 4},    {31, kBayPower, 4}, {37, kBayPower, 4}};
+const int kMeasureGroupCount = int(sizeof(kMeasureGroups) / sizeof(kMeasureGroups[0]));
+
+/* 844 断路器（遥脉和顺控操作票都挂在它上面）与 #1 主变（遥设）的 EQUIPID。 */
+const int kBreaker844 = 5;
+const int kMainTransformer = 10;
+
+QString deviceLabel(const SampleDevice &device) {
+    return device.code[0] != '\0' ? QLatin1String(device.code) : StudioUi::tr(device.name);
 }
 
+QString equipName(const SampleDevice &device) {
+    if (device.code[0] == '\0') {
+        return StudioUi::tr(device.name);
+    }
+    return StudioUi::tr("%1 %2").arg(QLatin1String(device.code), StudioUi::tr(kKindNames[device.kind - 1]));
+}
+
+QString statusOf(const SampleDevice &device) {
+    return n(device.bayId == kOfflineBay ? 1 : 0);
+}
+
+/* 点表一行的公共列：厂站、间隔、设备、装置、模板、点号。 */
+bool putPoint(StudioStore *store, const char *table, const char *idColumn, const char *nameColumn, int id,
+              const QString &name, const SampleDevice *device, std::initializer_list<Cell> extra,
+              QString *error) {
+    const int equipId = device == nullptr ? 0 : int(device - kDevices) + 1;
+    const int bayId = device == nullptr ? 0 : device->bayId;
+    RecordRow row = store->blankRow(QLatin1String(table));
+    const TableDef *def = findTable(QLatin1String(table));
+    if (def == nullptr) {
+        *error = StudioUi::tr("示例数据与库结构不一致：表 %1 不存在").arg(QLatin1String(table));
+        return false;
+    }
+    const Cell common[] = {{idColumn, n(id)},
+                           {nameColumn, name},
+                           {"SITEID", n(1)},
+                           {"BAYID", n(bayId)},
+                           {"EQUIPID", n(equipId)},
+                           {"UNITID", n(bayId)},
+                           {"UNITMODELID", n(1)},
+                           {"NODEALIAID", n(1)},
+                           {"POINTID", n(id)}};
+    for (const Cell &cell : common) {
+        const int column = def->indexOf(QLatin1String(cell.first));
+        if (column >= 0) {
+            row[column] = cell.second;
+        }
+    }
+    for (std::initializer_list<Cell>::const_iterator it = extra.begin(); it != extra.end(); ++it) {
+        const int column = def->indexOf(QLatin1String(it->first));
+        if (column < 0) {
+            *error = StudioUi::tr("示例数据与库结构不一致：%1 的列 %2 不存在")
+                         .arg(QLatin1String(table), QLatin1String(it->first));
+            return false;
+        }
+        row[column] = it->second;
+    }
+    return store->appendFixture(QLatin1String(table), row, error);
+}
+
+bool fillStation(StudioStore *store, QString *error) {
+    if (!put(store, "CFGSITE",
+             {{"SITEID", n(1)}, {"SITENAME", StudioUi::tr("示例光伏电站")}, {"SITETYPE", n(1)}}, error)) {
+        return false;
+    }
+    for (int i = 0; i < kBayCount; ++i) {
+        if (!put(store, "CFGBAY",
+                 {{"BAYID", n(i + 1)}, {"BAYNAME", StudioUi::tr(kBayNames[i])}, {"SITEID", n(1)},
+                  {"ABNORMALFLASHFLAG", n(0)}},
+                 error)) {
+            return false;
+        }
+    }
+    for (int kind = KindBreaker; kind <= KindStationTransformer; ++kind) {
+        if (!put(store, "STDEQUIPTYPE",
+                 {{"EQUIPTYPEID", n(kind)}, {"EQUIPTYPENAME", StudioUi::tr(kKindNames[kind - 1])}}, error)) {
+            return false;
+        }
+    }
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &device = kDevices[i];
+        if (!put(store, "CFGEQUIP",
+                 {{"EQUIPID", n(i + 1)},
+                  {"EQUIPNAME", equipName(device)},
+                  {"BAYID", n(device.bayId)},
+                  {"EQUIPTYPE", n(device.kind)},
+                  {"LINKUNITID", n(device.bayId)},
+                  {"ABNORMALFLASHFLAG", n(0)}},
+                 error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 一个间隔一台测控装置。第 1 台走示例串口，其余走示例网口。 */
 bool fillUnits(StudioStore *store, QString *error) {
     if (!put(store, "CFGUNITMODEL", {{"UNITMODELID", n(1)}, {"UNITMODELNAME", syntheticModelName()}}, error)) {
         return false;
@@ -107,110 +274,91 @@ bool fillUnits(StudioStore *store, QString *error) {
          << modelPoint(points, {{"ID", n(3)}, {"YXTYPE", n(1)}})
          << modelPoint(points, {{"ID", n(4)}, {"YKTYPE", n(1)}});
     store->setFixtureModelPoints(syntheticModelName(), rows);
-    for (int i = 1; i <= 2; ++i) {
+    for (int i = 0; i < kBayCount; ++i) {
+        const int bayId = i + 1;
         if (!put(store, "RTUNITINFO",
-                 {{"UNITID", n(i)},
-                  {"UNITNAME", StudioUi::tr("示例保护测控 %1").arg(i)},
+                 {{"UNITID", n(bayId)},
+                  {"UNITNAME", StudioUi::tr("%1 测控").arg(StudioUi::tr(kBayNames[i]))},
                   {"SITEID", n(1)},
-                  {"BAYID", n(i)},
+                  {"BAYID", n(bayId)},
                   {"UNITMODELID", n(1)},
                   {"NODEALIAID", n(1)},
-                  {"MAINPORTINSECTID", n(i)},
-                  {"ONLINESTATUS", n(i == 1 ? 1 : 0)}},
+                  {"MAINPORTINSECTID", n(bayId == 1 ? 1 : 2)},
+                  {"ONLINESTATUS", n(bayId == kOfflineBay ? 0 : 1)}},
                  error)) {
             return false;
         }
     }
-    return put(store, "RTANALOG",
-               {{"YCSIGNALID", n(1)},
-                {"YCSIGNALNAME", StudioUi::tr("示例 1 号 Ia")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(1)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(1)}},
-               error) &&
-           put(store, "RTANALOG",
-               {{"YCSIGNALID", n(2)},
-                {"YCSIGNALNAME", StudioUi::tr("示例 1 号 P")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(1)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(2)}},
-               error) &&
-           put(store, "RTANALOG",
-               {{"YCSIGNALID", n(3)},
-                {"YCSIGNALNAME", StudioUi::tr("示例 2 号 Ia")},
-                {"SITEID", n(1)},
-                {"BAYID", n(2)},
-                {"EQUIPID", n(3)},
-                {"UNITID", n(2)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(1)}},
-               error) &&
-           put(store, "RTDIGITAL",
-               {{"YXSIGNALID", n(1)},
-                {"YXSIGNALNAME", StudioUi::tr("示例 101 断路器位置")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(1)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(3)}},
-               error) &&
-           put(store, "RTDIGITAL",
-               {{"YXSIGNALID", n(2)},
-                {"YXSIGNALNAME", StudioUi::tr("示例 1011 隔离开关位置")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(2)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(5)}},
-               error) &&
-           put(store, "RTDIGITAL",
-               {{"YXSIGNALID", n(3)},
-                {"YXSIGNALNAME", StudioUi::tr("示例 102 断路器位置")},
-                {"SITEID", n(1)},
-                {"BAYID", n(2)},
-                {"EQUIPID", n(3)},
-                {"UNITID", n(2)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(3)}},
-               error) &&
-           put(store, "RTCONTROL",
-               {{"CTRLSIGNALID", n(1)},
-                {"CTRLSIGNALNAME", StudioUi::tr("示例 101 断路器遥控")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(1)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"CLOSEPOINTID", n(4)}},
-               error) &&
-           put(store, "RTPOWER",
-               {{"YMSIGNALID", n(1)},
-                {"YMSIGNALNAME", StudioUi::tr("示例 1 号有功电度")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(1)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(1)}},
-               error) &&
-           put(store, "ARPSET",
-               {{"YSSIGNALID", n(1)},
-                {"YSSIGNALNAME", StudioUi::tr("示例 1 号定值")},
-                {"SITEID", n(1)},
-                {"BAYID", n(1)},
-                {"EQUIPID", n(1)},
-                {"UNITID", n(1)},
-                {"UNITMODELID", n(1)},
-                {"POINTID", n(1)}},
-               error);
+    return true;
+}
+
+/* 遥信：1 号是全站事故总（站级，不挂间隔），其余按设备顺序先位置、再检修挂牌。 */
+bool fillDigitals(StudioStore *store, QString *error) {
+    if (!putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", 1, StudioUi::tr("全站事故总"), nullptr,
+                  {{"REALVALUE", n(0)}, {"STATUS", n(0)}}, error)) {
+        return false;
+    }
+    int yxId = 1;
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &device = kDevices[i];
+        const QString label = deviceLabel(device);
+        if (device.position != kPosNone &&
+            !putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", ++yxId, StudioUi::tr("%1 位置").arg(label),
+                      &device, {{"REALVALUE", n(device.position)}, {"STATUS", statusOf(device)}}, error)) {
+            return false;
+        }
+        if (device.maintenance &&
+            !putPoint(store, "RTDIGITAL", "YXSIGNALID", "YXSIGNALNAME", ++yxId,
+                      StudioUi::tr("%1 检修挂牌").arg(label), &device, {{"REALVALUE", n(1)}, {"STATUS", n(0)}},
+                      error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool fillAnalogs(StudioStore *store, QString *error) {
+    int ycId = 0;
+    for (int g = 0; g < kMeasureGroupCount; ++g) {
+        const SampleMeasureGroup &group = kMeasureGroups[g];
+        const SampleDevice &device = kDevices[group.equipId - 1];
+        for (int i = 0; i < group.count; ++i) {
+            if (!putPoint(store, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME", ++ycId,
+                          StudioUi::tr("%1 %2").arg(deviceLabel(device), StudioUi::tr(group.items[i])), &device,
+                          {{"STATUS", statusOf(device)}}, error)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/* 遥控按设备顺序编号，合闸点号与遥控号同值；遥脉、遥设各一点。 */
+bool fillControls(StudioStore *store, QString *error) {
+    int ykId = 0;
+    for (int i = 0; i < kDeviceCount; ++i) {
+        const SampleDevice &device = kDevices[i];
+        if (!device.control) {
+            continue;
+        }
+        ++ykId;
+        if (!putPoint(store, "RTCONTROL", "CTRLSIGNALID", "CTRLSIGNALNAME", ykId,
+                      StudioUi::tr("%1 遥控").arg(deviceLabel(device)), &device,
+                      {{"CLOSEPOINTID", n(ykId)},
+                       {"CLOSEDESCRIPTION", StudioUi::tr("合闸")},
+                       {"TRIPDESCRIPTION", StudioUi::tr("分闸")}},
+                      error)) {
+            return false;
+        }
+    }
+    return putPoint(store, "RTPOWER", "YMSIGNALID", "YMSIGNALNAME", 1, StudioUi::tr("844 上网电量"),
+                    &kDevices[kBreaker844 - 1], {}, error) &&
+           putPoint(store, "ARPSET", "YSSIGNALID", "YSSIGNALNAME", 1, StudioUi::tr("#1 主变 档位设定"),
+                    &kDevices[kMainTransformer - 1], {}, error);
+}
+
+bool fillPoints(StudioStore *store, QString *error) {
+    return fillDigitals(store, error) && fillAnalogs(store, error) && fillControls(store, error);
 }
 
 bool fillComm(StudioStore *store, QString *error) {
@@ -277,7 +425,7 @@ bool fillComm(StudioStore *store, QString *error) {
                 {"SIGTYPE", n(1)},
                 {"DDNO", n(1)},
                 {"UNITID", n(1)},
-                {"CHANNELNAME", StudioUi::tr("示例 1 号 Ia")},
+                {"CHANNELNAME", StudioUi::tr("844 Ia")},
                 {"VALIDFLAG", n(1)}},
                error);
 }
@@ -302,7 +450,7 @@ bool fillSystem(StudioStore *store, QString *error) {
 bool fillSequence(StudioStore *store, QString *error) {
     return put(store, "SEQDEVSTATUSGROUP",
                {{"DEVSTATUSGROUPID", n(1)},
-                {"DEVSTATUSGROUPNAME", StudioUi::tr("示例 101 断路器状态")},
+                {"DEVSTATUSGROUPNAME", StudioUi::tr("844 断路器状态")},
                 {"LINKUNITID", n(1)},
                 {"SITEID", n(1)},
                 {"BAYID", n(1)}},
@@ -321,7 +469,7 @@ bool fillSequence(StudioStore *store, QString *error) {
                error) &&
            put(store, "SEQCTRLTICKET",
                {{"SEQCTRLTICKETID", n(1)},
-                {"SEQCTRLTICKETNAME", StudioUi::tr("示例 101 运行转热备用")},
+                {"SEQCTRLTICKETNAME", StudioUi::tr("844 运行转热备用")},
                 {"DEVSTATUSGROUPID", n(1)},
                 {"SOURCEDEVSTATEID", n(1)},
                 {"TARGETDEVSTATEID", n(2)},
@@ -331,17 +479,17 @@ bool fillSequence(StudioStore *store, QString *error) {
                error) &&
            put(store, "SEQCTRLTICKETITEM",
                {{"SEQCTRLTICKETITEMID", n(1)},
-                {"SEQCTRLTICKETITEMDESC", StudioUi::tr("断开 101 断路器")},
+                {"SEQCTRLTICKETITEMDESC", StudioUi::tr("断开 844 断路器")},
                 {"SEQCTRLTICKETID", n(1)},
                 {"SEQCTRLTICKETITEMNO", n(1)},
-                {"DEVICEID", n(1)}},
+                {"DEVICEID", n(kBreaker844)}},
                error) &&
            put(store, "SEQCTRLTICKETITEM",
                {{"SEQCTRLTICKETITEMID", n(2)},
-                {"SEQCTRLTICKETITEMDESC", StudioUi::tr("检查 101 断路器在分位")},
+                {"SEQCTRLTICKETITEMDESC", StudioUi::tr("检查 844 断路器在分位")},
                 {"SEQCTRLTICKETID", n(1)},
                 {"SEQCTRLTICKETITEMNO", n(2)},
-                {"DEVICEID", n(1)}},
+                {"DEVICEID", n(kBreaker844)}},
                error);
 }
 
@@ -375,7 +523,7 @@ bool fillSyntheticFixture(StudioStore *store, QString *error) {
     QString local;
     QString *out = error != nullptr ? error : &local;
     store->beginBatch();
-    const bool ok = fillStation(store, out) && fillUnits(store, out) && fillComm(store, out) &&
+    const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) && fillComm(store, out) &&
                     fillSystem(store, out) && fillSequence(store, out) && fillUsers(store, out);
     store->endBatch();
     return ok;
