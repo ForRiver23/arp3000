@@ -1,0 +1,83 @@
+#ifndef ARP_STANDBY_STATE_RELAY_H
+#define ARP_STANDBY_STATE_RELAY_H
+
+// 双机之间转发人机请求、同步人工状态（经主备节点的 netbus，报文正文第一个字节 'F'）：
+//   备机：用只读游标读本机实时库的确认、命令（遥控请求）、人工命令队列（scada 在备机上只取空不执行），
+//         原样转给主机节点（A 确认、C 命令、M 人工命令），主机节点写进本机实时库，主机的 scada 执行。
+//         确认在主机写库后，由事件复制的确认对账回到备机库；遥控的 HTOPERATIONLOG 行随事件复制回来。
+//         节点自己的命令（controlStep 为 kNodeCommandStep）不转。
+//   主机：每 250 毫秒列出本机断面上处于人工状态（置数、封锁）的点，有变化或每 5 秒发一次全表（H），
+//         备机按表设本机断面的人工状态（值与品质由断面同步带过来），升主后 scada 据此补记录。
+// 转进来的请求记下指纹，角色刚好翻转时不再转回去。只在角色判清（一主一备）时工作；备机刚成为备机时游标
+// 从队列末尾开始，只转之后的请求。
+
+#include "arp/netbus/net_bus.h"
+#include "arp/rtdb/rtdb_mng.h"
+
+#include <QByteArray>
+#include <QQueue>
+#include <QSet>
+#include <QString>
+#include <QtGlobal>
+
+namespace arp {
+namespace standby {
+
+struct StateRelayStats {
+    quint64 acksForwarded = 0;
+    quint64 commandsForwarded = 0;
+    quint64 manualForwarded = 0;
+    quint64 requestsInjected = 0;
+    quint64 holdListsSent = 0;
+    quint64 holdChanges = 0;
+    quint64 lost = 0;
+};
+
+class StateRelay {
+public:
+    static const char kPrefix = 'F';
+
+    StateRelay();
+
+    StateRelay(const StateRelay &) = delete;
+    StateRelay &operator=(const StateRelay &) = delete;
+
+    static bool isRelayMessage(const QByteArray &payload);
+
+    void tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbus::NetBus *bus,
+              const QString &process);
+    void handleMessage(const QByteArray &payload);
+
+    const StateRelayStats &stats() const;
+
+private:
+    void forward(netbus::NetBus *bus, const QString &process);
+    void sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void applyHolds(const QByteArray &payload);
+    // 备机：把本机断面的人工状态对到主机最近一次给的表。点还没有断面（断面同步还没带到）时设不上，
+    // 每 250 毫秒再对一次。
+    void reconcileHolds(qint64 nowMs);
+    bool send(char tag, const QByteArray &body, netbus::NetBus *bus, const QString &process);
+    void remember(const QByteArray &signature);
+
+    bool m_rolesResolved;
+    bool m_localPrimary;
+    bool m_forwarding;
+    rtdb::QueueCursor m_ackCursor;
+    rtdb::QueueCursor m_commandCursor;
+    rtdb::QueueCursor m_manualCursor;
+    // 主机写进本机队列的转来请求（原始字节），本机变成备机时不再转回去。
+    QSet<QByteArray> m_injected;
+    QQueue<QByteArray> m_injectedOrder;
+    QByteArray m_lastHolds;
+    // 备机收到的主机人工状态表（序列化的），空表示还没收到。
+    QByteArray m_wantedHolds;
+    qint64 m_lastHoldsMs;
+    qint64 m_lastHoldsScanMs;
+    StateRelayStats m_stats;
+};
+
+}  // namespace standby
+}  // namespace arp
+
+#endif

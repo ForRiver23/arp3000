@@ -32,6 +32,23 @@
 - 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
   取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
   这个字段是进程间消息字段，不是数据库列。
+- 遥控命令里的五防与操作人字段（布局 10，`controlStep` 之后追加，进程间消息字段，不是数据库列）：
+
+  | 字段 | 取值 |
+  | --- | --- |
+  | `wfResult` | `WfResult`：0 未经五防（没有五防，或该遥控免校验）、1 通过、2 不通过、3 五防不可用（五防机超时、断线） |
+  | `wfRuleId` | 不通过时违反的规则 `CFGWFRULE.RULEID`，否则 0 |
+  | `operatorName`、`supervisorName` | 操作人、监护人，UTF-8，各 64 字节，超过 63 字节截断（截在字符边界上），以 0 结尾 |
+  | `ticketId`、`ticketItem` | 票内遥控时的操作票号与项号，单项遥控为 0 |
+
+  客户端（界面分道）下发遥控的写法：整条先值初始化 `rtdb::CommandValue command = rtdb::CommandValue();`，
+  填 `CTRLSIGNALID`、`CONTROLTYPE`、`OPERTYPE`、`SETTINGVALUE`、`controlStep`；人名用
+  `rtdb::copyUtf8Field(name.toStdString(), command.operatorName, sizeof(command.operatorName))` 写（在字符边界上截断），
+  读用 `rtdb::utf8Field`；选择之前调五防校验（arp_wf 的 `Checker`），
+  通过填 `wfResult = WfResultPassed`，不通过填 `WfResultRejected` 和违反的 `wfRuleId`，五防机超时或断线填
+  `WfResultUnavailable`，没有五防或该遥控免校验填 `WfResultUnchecked`；操作人、监护人取确认对话框里核对过的人；
+  操作票执行时填票号、项号。选择、执行、撤销三条命令都带同样的五防结果与人名（scada 每一阶段都按命令里的写记录）。
+  scada 怎么用这些字段见 qt/src/scada/README.md「遥控约定」。前置从下行队列取到的命令原样带着这些字段，下发时不用。
 - 遥控结果（队列 `writeControlResult` / `popControlResult`）：`CTRLSIGNALID`、`controlStep`、
   `resultCode`（整数，取值见 scada 的 `records.h`）、`CURRENTTIMETAG`。前置写，scada 取出后写 HTOPERATIONLOG。
   宿主参数 `--control-result-queue <n>`。
@@ -86,13 +103,14 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 9）
+## 共享段布局（版本 10）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
 4 遥测断面加越限状态 BREAKLIMIT，遥信断面加未确认标志 unacked，加确认队列和遥控下行队列；
 5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍；
-7 加遥脉队列，头从 128 字节变为 136 字节；8 加人工操作队列，头变为 144 字节，三张槽表的 reserved 改为人工状态；9 头的 reserved 改为节点角色 `nodeRole`。
+7 加遥脉队列，头从 128 字节变为 136 字节；8 加人工操作队列，头变为 144 字节，三张槽表的 reserved 改为人工状态；9 头的 reserved 改为节点角色 `nodeRole`；
+10 遥控命令（命令队列与遥控下行队列）末尾加五防结果、违反的规则、操作人、监护人、票号、项号，每条从 40 字节变为 200 字节。
 版本不符的段一律返回 `kBadLayout`。
 
 1. 头 144 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、九条队列深度）；已占用槽数；
@@ -133,6 +151,11 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
   - `createShared` 遇到同名段时同样判断，是残留就回收后再建；有进程挂接的段不动，仍返回 `kAlreadyOpen`。
   - 建段进程还活着而段头没写好，是宿主正在建段，不算残留。
 - 残留段里 Qt 自己的锁（System V 信号量）由下一次同名 `createShared` 接管，宿主正常退出时一并删除。
+- `attachShared` 在宿主建好段之前不调 Qt 的 `attach()`，直接返回 `kNoSegment`：附着方每次 `attach()` 都会在 Qt 内部锁
+  （System V 信号量）不存在时建一个并「拥有」它，下一次又删掉它，宿主建段恰好拿到这个信号量时加锁失败、退出。
+  判断用键文件推出段的键查段本身在不在，不只看键文件：崩溃残留的键文件（段已被清掉，或重启后临时目录还在）
+  不能让附着方照旧轮询。`rtdb_term` 场景 3 实测（3 个子进程不停附着，宿主同时启动，一半轮次先放残留键文件）：
+  不做判断 200 轮宿主失败 11 轮；只看键文件 200 轮失败 7 轮，都在有残留键文件的轮次；查段本身 800 轮 0 失败。
 - 自检收尾都让宿主正常退出（Linux 发 SIGTERM），不留段和信号量。
 
 ## 目标清单
@@ -144,7 +167,7 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 | arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查 |
 | arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒 |
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
-| arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建 |
+| arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建；宿主启动时附着方正在轮询（含崩溃残留键文件），宿主每次建段成功（`--race-rounds` 改轮数，缺省 16） |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
 | arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 

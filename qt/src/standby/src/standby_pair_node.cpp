@@ -1,10 +1,12 @@
 #include "standby_pair_node.h"
 
+#include "arp/dbsync/sync_engine.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QHostAddress>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRandomGenerator>
@@ -127,6 +129,10 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_modify(&m_modifyServer)
     , m_modifyStore()
     , m_db()
+    , m_events()
+    , m_relay()
+    , m_rolesResolved(false)
+    , m_localPrimary(false)
     , m_lastCommitError()
     , m_nodeInfo()
     , m_lastPeerHeartbeatMs(-1)
@@ -356,6 +362,10 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
             m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
         } else if (ModifySync::isModifyMessage(payload)) {
             m_modify.handleMessage(payload, nowMs, &m_bus, name);
+        } else if (EventSync::isEventMessage(payload)) {
+            m_events.handleMessage(payload, nowMs, &m_bus, name);
+        } else if (StateRelay::isRelayMessage(payload)) {
+            m_relay.handleMessage(payload);
         }
     }
 }
@@ -401,6 +411,9 @@ void StandbyPairNode::updateModifyRoles(qint64 nowMs)
         m_started && peerAlive(nowMs) ? m_machine.suggestedMainSlaveStatus(MachineSidePeer)
                                       : kMainSlaveStatusUnknown);
     m_modify.setRoles(nodes, kModifyLocalNodeId);
+    const dbsync::RoleDecision decision = dbsync::resolveNodeRoles(nodes);
+    m_rolesResolved = decision.ok && !decision.standbyNodeIds.isEmpty();
+    m_localPrimary = m_rolesResolved && decision.primaryNodeId == kModifyLocalNodeId;
 }
 
 void StandbyPairNode::commitTestModify(const rtdb::CommandValue &command, qint64 nowMs)
@@ -484,7 +497,10 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
                             .arg(m_card2)
                             .arg(m_machine.switchRecords().size())
                             .arg(m_started ? 1 : 0)
-                          + QStringLiteral(" %1 %2 %3 %4 %5 %6")
+                          + QStringLiteral(" %1 %2 %3 %4 %5 %6 %7 %8 %9")
+                                .arg(m_events.stats().localMax[0])
+                                .arg(m_events.stats().acksApplied)
+                                .arg(m_relay.stats().holdChanges)
                                 .arg(m_modifyStore.persistedVersion())
                                 .arg(m_modify.stats().version)
                                 .arg(m_modify.stats().peerVersion)
@@ -560,11 +576,39 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     modifyObject[QStringLiteral("persistedVersion")]
         = QString::number(m_modifyStore.persistedVersion());
     modifyObject[QStringLiteral("storeWrites")] = m_modifyStore.writes();
+    modifyObject[QStringLiteral("storeRuntimeLoads")] = m_modifyStore.runtimeLoads();
     modifyObject[QStringLiteral("storeFailures")] = m_modifyStore.failures();
     modifyObject[QStringLiteral("storeLastFlushUs")]
         = QString::number(m_modifyStore.lastFlushUs());
     modifyObject[QStringLiteral("storeError")] = m_modifyStore.lastError();
     status[QStringLiteral("modify")] = modifyObject;
+    const EventSyncStats &events = m_events.stats();
+    QJsonObject eventsObject;
+    QJsonArray localMax;
+    QJsonArray peerMax;
+    for (int t = 0; t < kEventTableCount; ++t) {
+        localMax.append(QString::number(events.localMax[t]));
+        peerMax.append(QString::number(events.peerMax[t]));
+    }
+    eventsObject[QStringLiteral("localMax")] = localMax;
+    eventsObject[QStringLiteral("peerMax")] = peerMax;
+    eventsObject[QStringLiteral("rowsSent")] = QString::number(events.rowsSent);
+    eventsObject[QStringLiteral("rowsInserted")] = QString::number(events.rowsInserted);
+    eventsObject[QStringLiteral("rowsSkipped")] = QString::number(events.rowsSkipped);
+    eventsObject[QStringLiteral("acksApplied")] = QString::number(events.acksApplied);
+    eventsObject[QStringLiteral("failures")] = QString::number(events.failures);
+    eventsObject[QStringLiteral("lastError")] = events.lastError;
+    status[QStringLiteral("events")] = eventsObject;
+    const StateRelayStats &relay = m_relay.stats();
+    QJsonObject relayObject;
+    relayObject[QStringLiteral("acksForwarded")] = QString::number(relay.acksForwarded);
+    relayObject[QStringLiteral("commandsForwarded")] = QString::number(relay.commandsForwarded);
+    relayObject[QStringLiteral("manualForwarded")] = QString::number(relay.manualForwarded);
+    relayObject[QStringLiteral("requestsInjected")] = QString::number(relay.requestsInjected);
+    relayObject[QStringLiteral("holdListsSent")] = QString::number(relay.holdListsSent);
+    relayObject[QStringLiteral("holdChanges")] = QString::number(relay.holdChanges);
+    status[QStringLiteral("relay")] = relayObject;
+    status[QStringLiteral("rolesResolved")] = m_rolesResolved;
     QSaveFile file(m_options.statusFile);
     if (file.open(QIODevice::WriteOnly)) {
         file.write(QJsonDocument(status).toJson(QJsonDocument::Compact));
@@ -587,6 +631,7 @@ int StandbyPairNode::run()
     }
     // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
     m_modifyStore.configure(&m_db, m_options.dbConfig);
+    m_events.configure(&m_db, m_options.dbConfig);
     m_modifyStore.load(&m_modifyServer, 0);
     std::vector<qint64> ids;
     for (int i = 1; i <= m_options.points; ++i) {
@@ -632,6 +677,9 @@ int StandbyPairNode::run()
         m_modify.tick(now, &m_bus, m_options.busName);
         m_modifyStore.load(&m_modifyServer, now);
         m_modifyStore.flush(m_modifyServer, now);
+        m_modifyStore.poll(&m_modifyServer, now);
+        m_events.tick(now, m_rolesResolved, &m_bus, m_options.busName);
+        m_relay.tick(now, m_rolesResolved, m_localPrimary, &m_bus, m_options.busName);
         writeNodeInfo(now);
         if (m_syncRole == RoleMaster) {
             m_sync.masterTick(now, &m_bus, m_options.busName);

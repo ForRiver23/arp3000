@@ -387,6 +387,11 @@ struct ControlCommand {
     bool operatorChecked = false;
     bool supervisorChecked = false;
     bool force = false;
+    // 操作人、监护人与操作票（人机随命令带来，scada 只照写 HTOPERATIONLOG）。单项遥控票号、项号为 0。
+    QString OPERATORNAME;
+    QString SUPERVISORNAME;
+    qint64 ticketId = 0;
+    qint64 ticketItem = 0;
 };
 
 // 输出沿 HTCOSLOG 已有列。不携带站名、间隔名、设备名。
@@ -453,9 +458,10 @@ struct HtOperationLog {
     qint64 OPERTYPE = 0;
     double OPERVALUE = 0;
     qint64 STARTTIME = 0;
-    // 操作人与说明。遥控暂不填（为空时写 SQL NULL）；
+    // 操作人、监护人与说明，为空时写 SQL NULL。遥控取命令里的人名，票内遥控时 OPERATIONMSG 记票号与项号；
     // 人工置数、封锁时 OPERATIONMSG 记操作前断面上的值。
     QString OPERATORNAME;
+    QString SUPERVISORNAME;
     QString OPERATIONMSG;
     QString OPERATIONRESULT;
     qint64 FLAGACK = 0;

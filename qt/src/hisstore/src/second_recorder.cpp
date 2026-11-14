@@ -52,6 +52,8 @@ SecondRecorder::SecondRecorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryB
     , m_backend(backend)
     , m_deadband(deadband)
     , m_currentHour(0)
+    , m_flushing(false)
+    , m_flushCursor(0)
 {
 }
 
@@ -149,11 +151,35 @@ bool SecondRecorder::writeBatch(const QList<Segment> &batch, const QList<Hour *>
 }
 
 bool SecondRecorder::flush(QString *error) {
+    m_flushing = true;
+    m_flushCursor = 0;
     bool ok = true;
+    while (m_flushing) {
+        ok = flushNext(error) && ok;
+    }
+    return ok;
+}
+
+void SecondRecorder::startFlush() {
+    if (!m_flushing) {
+        m_flushing = true;
+        m_flushCursor = 0;
+    }
+}
+
+bool SecondRecorder::flushPending() const {
+    return m_flushing;
+}
+
+bool SecondRecorder::flushNext(QString *error) {
+    if (!m_flushing) {
+        return true;
+    }
+    /* 从游标处按登记往后收集待写的小时段，凑够一批（一个登记的几小时不拆开）或到末尾为止。 */
     QList<Segment> batch;
     QList<Hour *> owners;
-    for (int i = 0; i < m_channels.size(); ++i) {
-        Channel &channel = m_channels[i];
+    while (m_flushCursor < m_channels.size() && batch.size() < kWriteBatch) {
+        Channel &channel = m_channels[m_flushCursor];
         for (QMap<qint64, Hour>::iterator it = channel.hours.begin(); it != channel.hours.end();
              ++it) {
             Hour &hour = it.value();
@@ -173,17 +199,19 @@ bool SecondRecorder::flush(QString *error) {
             segment.stats = statsOf(aggregate);
             batch.append(segment);
             owners.append(&hour);
-            if (batch.size() >= kWriteBatch) {
-                ok = writeBatch(batch, owners, error) && ok;
-                batch.clear();
-                owners.clear();
-            }
         }
+        ++m_flushCursor;
     }
-    if (!batch.isEmpty()) {
-        ok = writeBatch(batch, owners, error) && ok;
+    const bool ok = batch.isEmpty() || writeBatch(batch, owners, error);
+    if (m_flushCursor >= m_channels.size()) {
+        m_flushing = false;
+        dropWrittenHours();
     }
-    /* 已经结束、写过的旧小时从内存移除。 */
+    return ok;
+}
+
+/* 已经结束、写过的旧小时从内存移除。 */
+void SecondRecorder::dropWrittenHours() {
     for (int i = 0; i < m_channels.size(); ++i) {
         QMap<qint64, Hour> &hours = m_channels[i].hours;
         QMap<qint64, Hour>::iterator it = hours.begin();
@@ -195,7 +223,6 @@ bool SecondRecorder::flush(QString *error) {
             }
         }
     }
-    return ok;
 }
 
 bool SecondRecorder::restoreCurrentHour(QString *error) {

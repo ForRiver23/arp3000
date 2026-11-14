@@ -498,6 +498,56 @@ void testControlTimeout()
     CHECK(runtime.execute(command).OPERATIONRESULT == zh("未选择"));
 }
 
+// 操作人、监护人、操作票随命令进 HTOPERATIONLOG；前置回执、超时的记录取最近一次命令带来的。
+void testControlPeople()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setSysInfo(openGate());
+    runtime.setNowMs(1000);
+    RtControl row;
+    row.CTRLSIGNALID = 8;
+    row.CTRLSIGNALNAME = zh("ctrl-8");
+    row.CONTROLTYPE = 1;
+    runtime.setControl(row);
+
+    ControlCommand command = closeCmd(8);
+    command.OPERATORNAME = zh("张三");
+    command.SUPERVISORNAME = zh("李四");
+    command.ticketId = 12;
+    command.ticketItem = 3;
+    const HtOperationLog selected = runtime.select(command);
+    CHECK(selected.ok);
+    CHECK(selected.OPERATORNAME == zh("张三"));
+    CHECK(selected.SUPERVISORNAME == zh("李四"));
+    CHECK(selected.OPERATIONMSG == zh("操作票 12 第 3 项"));
+    command.OPERATORNAME = zh("王五");
+    const HtOperationLog issued = runtime.execute(command);
+    CHECK(issued.ok);
+    CHECK(issued.OPERATORNAME == zh("王五"));
+    const HtOperationLog confirmed = runtime.confirm(8, true);
+    CHECK(confirmed.ok);
+    CHECK(confirmed.OPERATORNAME == zh("王五"));
+    CHECK(confirmed.SUPERVISORNAME == zh("李四"));
+    CHECK(confirmed.OPERATIONMSG == zh("操作票 12 第 3 项"));
+
+    // 单项遥控：没有票号，说明为空；没带人名时人名为空（写库时为 SQL NULL）。
+    const HtOperationLog single = runtime.select(closeCmd(8));
+    CHECK(single.ok);
+    CHECK(single.OPERATIONMSG.isEmpty());
+    CHECK(single.OPERATORNAME.isEmpty());
+    CHECK(runtime.cancel(closeCmd(8)).ok);
+
+    // 超时的记录取选择时的人名。
+    CHECK(runtime.select(command).ok);
+    runtime.setNowMs(16000);
+    const ScadaEvents due = runtime.poll();
+    CHECK(due.controls.size() == 1);
+    CHECK(due.controls.at(0).OPERATIONRESULT == zh("选择超时"));
+    CHECK(due.controls.at(0).OPERATORNAME == zh("王五"));
+    CHECK(due.controls.at(0).OPERATIONMSG == zh("操作票 12 第 3 项"));
+}
+
 void testControlDeadlineGatesExecute()
 {
     using namespace arp::scada;
@@ -774,6 +824,7 @@ int main(int argc, char** argv)
     testAnalogDelayChangeAndQuality();
     testControl();
     testControlTimeout();
+    testControlPeople();
     testControlDeadlineGatesExecute();
     testControlTimer();
     testSetpointAndStep();

@@ -3,6 +3,7 @@
 #include <atomic>
 #include <ctime>
 #include <cstdio>
+#include <string>
 #include <cstring>
 
 #include <QCoreApplication>
@@ -115,7 +116,7 @@ CommandValue makeCommand(std::int64_t id,
                          std::int64_t operType,
                          double setting)
 {
-    CommandValue value;
+    CommandValue value = CommandValue();
     value.CTRLSIGNALID = id;
     value.CONTROLTYPE = controlType;
     value.OPERTYPE = operType;
@@ -798,6 +799,34 @@ void testSharedGuards()
     expectTrue(!db.isShared(), "shared guards not shared");
 }
 
+// 定长文本字段：在字符边界上截断，读回到第一个 0 为止。
+void testUtf8Field()
+{
+    using arp::rtdb::copyUtf8Field;
+    using arp::rtdb::utf8Field;
+    CommandValue command = CommandValue();
+    std::string han;
+    for (int i = 0; i < 21; ++i) {
+        han += "值";
+    }
+    // 21 个汉字正好 63 字节，原样放下。
+    copyUtf8Field(han, command.operatorName, sizeof(command.operatorName));
+    expectTrue(utf8Field(command.operatorName, sizeof(command.operatorName)) == han,
+               "63 bytes of UTF-8 fit");
+    // 多一个字节：最后一个汉字放不下，整个去掉，不留半个。
+    copyUtf8Field("a" + han, command.operatorName, sizeof(command.operatorName));
+    expectTrue(utf8Field(command.operatorName, sizeof(command.operatorName))
+                   == "a" + han.substr(0, 60),
+               "truncated on a character boundary");
+    expectEq(command.operatorName[63], 0, "field stays terminated");
+    copyUtf8Field("监护人", command.supervisorName, sizeof(command.supervisorName));
+    expectTrue(utf8Field(command.supervisorName, sizeof(command.supervisorName)) == "监护人",
+               "short text round-trips");
+    // 没有 0 结尾的字段（别的程序写满了）读满 size 字节。
+    char full[4] = {'a', 'b', 'c', 'd'};
+    expectTrue(utf8Field(full, sizeof(full)) == "abcd", "unterminated field reads its size");
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -818,6 +847,7 @@ int main(int argc, char *argv[])
     testYmQueue();
     testManual();
     testNodeRoleAndCursors();
+    testUtf8Field();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");

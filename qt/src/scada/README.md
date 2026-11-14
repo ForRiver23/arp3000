@@ -51,6 +51,12 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - scada 经运行库状态机处理。通过的阶段写进遥控下行队列 `writeControlDown`，前置用 `popControlDown` 取走下发。
 - 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后确认，写 HTOPERATIONLOG。
 - 超时由运行库的 `poll` 结算，同样写 HTOPERATIONLOG。
+- 五防与操作人（rtdb 布局 10 起命令记录里的 `wfResult`、`wfRuleId`、`operatorName`、`supervisorName`、`ticketId`、`ticketItem`，
+  字段与客户端的填法见 qt/src/rtdb/README.md）：
+  - HTOPERATIONLOG 的 OPERATORNAME、SUPERVISORNAME 取命令里的人名（没带时为 SQL NULL）；票内遥控（`ticketId` 非 0）在
+    OPERATIONMSG 记「操作票 票号 第 项号 项」（表里没有票号列）。前置回执、超时的记录取最近一次选择或执行带来的人名与票号。
+  - 放行暂时仍按「五防通过、操作人与监护人已核对」处理，不看 `wfResult`：要等客户端把五防结果真正填进命令后才切换
+    （用户定的安全兜底）。
 
 ### IEC 104 设点与步调节（control_type 4–7）
 
@@ -124,6 +130,51 @@ scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按�
   断面上处于人工状态、本机没有记录的点补记录（之后可以取消、解除）；事件序号按库里（同步过来的行）与内存的较大者重新装，接着编号。
 - 进程启动时角色已是 2 的，直接按备机工作。
 
+## arp_rtcalc 实时计算进程
+
+产品程序，对应 NS3000 的 cal_analysis：arp_calc 的引擎（Lua 5.4 沙箱，`qt/src/calc`，报表分道的库，本分道只用不改）
+接实时库，按周期求计算量，结果写回计算点。
+
+- 命令：`arp_rtcalc --instance <实例名> --db-config <ini> [--period-ms <毫秒，缺省 1000>]
+  [--memory-mb <计算引擎内存上限，缺省 256>] [--expression-syntax lua|ns3000] [--run-for-ms <ms>]`，另有 `--help`、`--version`。
+  编译好的计算量常驻引擎，10 万个简单表达式约 58 MB；装载时用到上限的四分之三就停下，余下的行报告为没有登记。
+  退出码：0 正常；1 参数错；2 附着实时库失败；3 连不上库；4 装载失败或引擎建不起来。
+- 启动：附着实时库（最长等 30 秒）→ 连库读配置后关掉连接 → 打印 `loaded functions=… calculations=… targets=… skipped=… memoryKb=…`
+  与 `ARP_READY`。没登记的行在标准错误逐行说明原因（`skipped …`）。配置只在启动时读，在线改库后重启本进程生效。
+- 配置（`src/calc_config_source.h`，只读下面的列，不读写中间码列，不新造列）：
+
+  | 表 | 列 | 用法 |
+  | --- | --- | --- |
+  | FUNCTABLE | NAME、EXPRESSION | 公共函数，`EXPRESSION` 是 Lua 函数定义，按 `NAME` 登记，各计算量可调用 |
+  | RTCALCULATION | CALCID、EXPRESSION | 计算量：Lua 表达式或带 `return` 的语句块。编号为空、不大于 0、重复（保留前一行）、编译不过的跳过 |
+  | RTANALOG、RTDIGITAL、RTPOWER | CALCID（大于 0） | 结果写回的点：点的 CALCID 等于哪个计算量，就写哪个计算量的结果；一个计算量可以写多个点 |
+
+  arp_config 还没有 FUNCTABLE、RTCALCULATION 的装载接口，这里先用参数化查询直接读（标识符不加引号，与 arp_config 相同）。
+- 表达式写法（`src/expression_syntax.h`）：缺省 `lua`，原文直接交给引擎。`ns3000` 是 NS3000 原写法的转换挂接点：
+  转换规则等现场样例，现在每一行都报告并跳过（进程照常就绪）。样例到了只改 `expression_syntax.cpp` 的 `ns3000ToLua`。
+- 每一轮（`src/calc_runner.h`）：
+  - 取点：`yc`、`yx`、`ym` 读断面，品质带 Blocked、NonTopical、Invalid 时脚本拿到缺数；`calc(号)` 取计算量的结果，
+    这一轮算过的取这一轮的，还没算到的取上一轮的（缺数、错误按品质无效给出）。
+  - 顺序：按 CALCID 升序起步；计算量读到这一轮还没算到的 `calc(号)` 时记下依赖，下一轮起按依赖重排（被依赖的先算），
+    之后同一轮就能拿到新值。成环时按 CALCID 顺序，环里取上一轮的值（引用自己就是取自己上一轮的值）。
+  - 写回：和前置一样走 `writeYc`、`writeYx`、`writeYm`（写断面并入队，arp_scada 照常判越限、变位、写库），时标是这一轮的时刻，
+    品质 0。缺数、错误写成品质无效（Invalid，值取断面上原来的值）；遥信结果必须是 0 到 3 的整数，否则也按品质无效。
+    值和品质与上次写的相同就不写；写不进（队列满）的下一轮再写。
+- 节点角色：段头角色为备（2）时不算不写（断面由主机同步过来）；由备变主时下一轮把每个计算点都写一次。
+- 退出时打印 `arp_rtcalc stopped cycles=… cycleUsAvg=… cycleUsMax=… writes=… writeFailures=… reorders=…`。
+- 没做的：RTSCRIPTEXPRESSINFO 的脚本（SCRIPTTYPE 的含义与执行时机未知，没接）；RTCALCULATION 的 SIGNALTYPE、SIGNALID
+  （模型注释为「参与计算的信号」，取值未知，写回目标改用点表的 CALCID 列）；计算结果的品质只分好与无效，不继承输入的
+  Substituted 等标志。这几项要现场样例确认。
+
+### 实测（4 核，本机回环，SQLite，`arp_scada_calc_check`，计算周期 100 毫秒）
+
+| 项 | 数 |
+| --- | --- |
+| 前置写入遥测到两级计算点（`TWICE(calc(10))`）更新，写入时刻相对周期随机，20 次 | p50 约 50 毫秒，最大约 90 毫秒（不超过一个周期） |
+| 6 个计算量（含函数、遥信、遥脉、除数为零）一轮 | 平均 64–70 微秒，最长约 0.1 毫秒 |
+| 1 万个计算点（`--extra 10000`，每个 `ADD(MUL(yc(1), k), yc(2))`），输入变化时一轮全部重写 | 平均 19.5 毫秒，最长 30 毫秒（约 2 微秒一个，含写回入队） |
+| 10 万个计算点（`--extra 100000`），同上 | 装载不到 1 秒、引擎内存 58 MB；一轮平均 193 毫秒、最长 281 毫秒（超过 100 毫秒周期，一轮接一轮）；前置写入到两级计算点 p50 149 毫秒、最长 216 毫秒；产品缺省周期 1000 毫秒时约占一个核的 20% |
+
 ### 越限状态回写
 
 越限状态（RTANALOG.BREAKLIMIT）由运行库按死区维护，scada 把它回写到遥测断面的 `BREAKLIMIT` 字段。这是进程间字段，不是数据库列。
@@ -132,6 +183,8 @@ scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按�
 ### 自检
 
 `arp_scada_process_check`（ctest `scada_process`）：用临时 SQLite 库（`01_schema.sql` 与 `synthetic_fixture.sql`，全部合成数据），起 `arp_rtdbmng` 与 `arp_scada`。核对：遥信变位、SOE、越限进库的行和列值；遥控选择、执行下行；前置回执后的 HTOPERATIONLOG；HTLOCALID 与事件表序号一致且无断号；库被独占锁住时事件留在缓冲，放锁后补写，无重复、无断号。
+
+`arp_scada_calc_check`（ctest `scada_calc`）：同样的临时库里加一个函数、6 个计算量和计算点，起 `arp_rtdbmng`、`arp_scada`、`arp_rtcalc`（实例名带进程号和随机后缀）。核对：装载报告（写错的计算量、没有计算量的点跳过）；遥测、遥信、遥脉三种目标按表达式更新；`calc()` 引用编号更大的计算量时重排一次，之后与被引用的同一轮算出（时标相同）；除数为零、输入品质无效时计算点品质无效；计算出的遥信经 scada 出 HTCOSLOG；段头角色为备时不算，回到单机后接着算；`--expression-syntax ns3000` 时全部跳过、照常就绪退出；三个进程正常退出。`--extra n` 加 n 个计算点量一轮的耗时。
 
 ### 性能基准
 

@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace {
@@ -160,13 +161,22 @@ CommandValue makeCommand(std::int64_t ctrlId,
                          std::int64_t operType,
                          double setting)
 {
-    CommandValue v;
+    CommandValue v = CommandValue();
     v.CTRLSIGNALID = ctrlId;
     v.CONTROLTYPE = controlType;
     v.OPERTYPE = operType;
     v.SETTINGVALUE = setting;
     // 子进程发的命令都处于选择阶段，父进程核对这个字段。
     v.controlStep = 1;
+    // 五防字段按编号变化，父进程逐条核对；名字用中文，核对 UTF-8 字节原样跨进程。
+    v.wfResult = ctrlId % 4;
+    v.wfRuleId = ctrlId + 400;
+    const std::string operatorName = "操作员" + std::to_string(ctrlId);
+    const std::string supervisorName = "监护人" + std::to_string(ctrlId);
+    std::strncpy(v.operatorName, operatorName.c_str(), sizeof(v.operatorName) - 1);
+    std::strncpy(v.supervisorName, supervisorName.c_str(), sizeof(v.supervisorName) - 1);
+    v.ticketId = ctrlId + 600;
+    v.ticketItem = ctrlId % 7;
     return v;
 }
 
@@ -466,6 +476,14 @@ void verifyCommands()
         expectEq(c.OPERTYPE, 1 + (i % 2), "command oper type");
         expectEq(c.controlStep, 1, "command control step");
         expectDouble(c.SETTINGVALUE, -1.5 * i, "command setting");
+        expectEq(c.wfResult, (300 + i) % 4, "command wf result");
+        expectEq(c.wfRuleId, 700 + i, "command wf rule");
+        expectTrue(std::string(c.operatorName) == "操作员" + std::to_string(300 + i),
+                   "command operator name");
+        expectTrue(std::string(c.supervisorName) == "监护人" + std::to_string(300 + i),
+                   "command supervisor name");
+        expectEq(c.ticketId, 900 + i, "command ticket id");
+        expectEq(c.ticketItem, (300 + i) % 7, "command ticket item");
     }
     // 第五条被拒的 304 不在队列里，也不能被补进来。
     expectTrue(!db.popCommand(&c), "rejected command absent");
