@@ -74,8 +74,8 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 ### 变位未确认与确认
 
 - 变位时 scada 把遥信断面的 `unacked` 置 1，记下这条变位在 HTCOSLOG 里的 LOCALID。`unacked` 是进程间字段，不是数据库列。
-- 人机写确认队列 `writeAck`（`AckValue`：YXSIGNALID、CURRENTTIMETAG、ackPerson，确认人为 UTF-8，超过 63 字节截断）。scada 取出后清断面的 `unacked`，并把对应的 HTCOSLOG 行写成 `FLAGACK = 1`、`ACKPERSON` 为确认人。
-- 没有对应未确认变位的确认只清断面标志，不写库。
+- 人机写确认队列 `writeAck`（`AckValue`：YXSIGNALID、CURRENTTIMETAG、ackPerson，确认人为 UTF-8，超过 63 字节截断）。scada 取出后清断面的 `unacked`，并把该点**所有**未确认的 HTCOSLOG 行（`FLAGACK` 为 0 或空，`REMOTEID = 0`）写成 `FLAGACK = 1`、`ACKPERSON` 为确认人。
+- 按点而不是按内存里记的某一行确认：主备切换后新主机、备机都按同一规则确认，两边库里的结果一致。
 
 ### 人工置数与封锁（调试、对点用）
 
@@ -113,6 +113,16 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - 自检：`scada_run`（`ManualOverrides` 单元）、`scada_process` 第 7 项（端到端：置数不被现场覆盖、缺省不出告警、
   取消恢复；封锁冻结、解除后出 COS；拒绝也记录；scada 被强制结束再起时保持，期间的现场值在取消后恢复；
   `keep=false` 启动后自动取消；`alarm=true` 置数越限出带标记的越限告警）。
+
+### 节点角色（主备）
+
+scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按判定结果写）：
+- 0 未定：没有主备节点，单机照常工作。1 主：照常工作。
+- 2 备：只取空遥测、遥信、SOE、遥脉、命令、遥控回执、人工命令队列，不交给运行库、不产生事件、不执行遥控与人工命令
+  （本机人机的请求由主备节点转给主机）；确认照常处理，本机库里该点未确认的变位行写成已确认。断面与事件由主机经主备节点同步过来。
+- 由 2 变成 1（备升主）：按断面（主机同步过来的值）重置运行库里每个遥测、遥信的值与品质，之后的现场值按真实变化出事件；
+  断面上处于人工状态、本机没有记录的点补记录（之后可以取消、解除）；事件序号按库里（同步过来的行）与内存的较大者重新装，接着编号。
+- 进程启动时角色已是 2 的，直接按备机工作。
 
 ### 越限状态回写
 

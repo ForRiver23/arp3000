@@ -77,6 +77,9 @@ public:
     // 现场值到达。点在人工状态时记下并返回真：调用方不把它交给运行库，也不改断面。
     bool recordField(qint64 pointType, qint64 pointId, const ManualImage &field);
 
+    // 收下一个已经处于人工状态的点（由备升主时按断面上的人工状态补记录用）。已有记录的点不变。
+    void adopt(const ManualPoint &point);
+
     bool contains(qint64 pointType, qint64 pointId) const;
     // 点不在人工状态时返回的 state 为 None。
     ManualPoint point(qint64 pointType, qint64 pointId) const;

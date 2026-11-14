@@ -48,6 +48,11 @@ private:
     bool connectDb(QString *error);
     bool seedSequences(QString *error);
     void tick();
+    // 跟随实时库段头里的节点角色（主备节点写）：备机只取空队列、处理确认，不产生事件；
+    // 由备变主时 promote。
+    void followRole();
+    void drainAsStandby();
+    void promote();
     void pumpDigital();
     void pumpAnalog();
     void pumpPower();
@@ -100,6 +105,8 @@ private:
     // 只有现场值变了时，本机记录隔几秒才重写一次；命令改了状态立即重写。
     bool m_manualDirty;
     qint64 m_manualSavedMs;
+    // 实时库段头里的节点角色（rtdb::NodeRole）；-1 表示还没读到。
+    int m_nodeRole;
 };
 
 }  // namespace scada
