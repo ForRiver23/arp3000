@@ -1,0 +1,3469 @@
+diff --git a/qt/src/dbmaint/CMakeLists.txt b/qt/src/dbmaint/CMakeLists.txt
+index d160f3f..a61ddcf 100644
+--- a/qt/src/dbmaint/CMakeLists.txt
++++ b/qt/src/dbmaint/CMakeLists.txt
+@@ -34,16 +34,19 @@ set(ARP_DBMAINT_SOURCES
+     dbmaint_session.cpp
+     dbmaint_memory_session.cpp
+     dbmaint_library_session.cpp
+-    dbmaint_hooks.cpp
+     dbmaint_service.cpp
+     dbmaint_model.cpp
+     dbmaint_worker.cpp
+     dbmaint_window.cpp
++    archive_runner.cpp
++    backup_panel.cpp
++    export_panel.cpp
++    import_panel.cpp
+ )
+ 
+ add_library(arp_dbmaint STATIC ${ARP_DBMAINT_SOURCES})
+ target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+-target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db arp_ui)
++target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db arp_ui arp_dbmaint_archive)
+ arp_dbmaint_cxx11(arp_dbmaint)
+ 
+ function(arp_dbmaint_reject_sql target_name)
+diff --git a/qt/src/dbmaint/README.md b/qt/src/dbmaint/README.md
+new file mode 100644
+index 0000000..a74d810
+--- /dev/null
++++ b/qt/src/dbmaint/README.md
+@@ -0,0 +1,43 @@
++# arp_dbmaint：数据库维护
++
++系统维护程序 `arp_maint` 里的「数据库维护」页。宿主见 [qt/src/maint/README.md](../maint/README.md)；本模块的 `arp_dbmaint_studio` 注册 `maint.dbmaint`。
++
++## 页面
++
++| 页 | 做什么 | 实现 |
++| --- | --- | --- |
++| 配置库导入 | 数据包或单表表格文件，先预览，再按冲突处理导入，一次做完，失败回滚 | `import_panel.*` → `arp_dbmaint_archive` |
++| 配置库导出 | 单表表格文件，或按类别、按厂站、模板打成数据包 | `export_panel.*` → `arp_dbmaint_archive` |
++| 版本升级 | 改 `SYSINFOTABLE` 的配置版本、更新时间，以及 `DBMODIFYVERSION` | `dbmaint_service.*`（后台线程） |
++| 备份恢复 | 备份到备份目录，列出、校验备份文件，恢复（恢复前强制自动备份） | `backup_panel.*` → `arp_dbmaint_archive` |
++| 历史清理 | 按 `SYSINFOTABLE.HISTORYDATASTOREYEAR` 预览并删除过期的历史与日志 | `dbmaint_service.*`（后台线程） |
++| 历史记录 | 只读查看历史与日志表 | `dbmaint_service.*`（后台线程） |
++
++### 导入、导出、备份、恢复
++
++做法见 [archive/README.md](archive/README.md) 和 [docs/data/backup-design.md](../../../docs/data/backup-design.md)。
++
++- 这四项用宿主给的配置库连接（`DbMaintWindow::setDatabase`），在界面线程里运行。
++  - Qt 的数据库连接只能在打开它的线程里用；
++  - 运行期间弹出模态进度框（`archive_runner.*`），「取消」后操作回滚；
++  - 没接配置库时这几项不可用，备份文件仍可列出和校验。
++- 界面上只写业务名称（`arp/dbmaint/table_titles.h`），不写表名、列名。
++
++### 备份目录
++
++备份目录按用户记在本机设置里（`QSettings` 的 `dbmaint/backupDirectory`），不写库、不进仓库。
++
++## 对应的表
++
++- **版本、清理与历史记录**：只读写 `dbmaint_schema.cpp` 列出的表；
++- **导入导出、备份恢复**：经 `arp_dbmaint_archive` 的表目录，可以覆盖全部 139 张业务表；
++- **`ISA300BAK`**：Oracle 数据泵的作业表，四套建库脚本都没有它，本模块不再读写（用户 2026-11-14 确认）。
++
++## 目标
++
++| 目标 | 说明 |
++| --- | --- |
++| `arp_dbmaint` | 静态库：窗口、页面、后台任务 |
++| `arp_dbmaint_studio` | 「数据库维护」页的注册，由 `arp_maint` 链接 |
++| `arp_dbmaint_archive`、`arp_dbarchive` | 见 [archive/README.md](archive/README.md) |
++| `arp_dbmaint_flow_check` | 自检：ctest `dbmaint_selfcheck`（内存示例）、`dbmaint_sqlite`（SQLite 临时库，含导出页接库后列出厂站） |
+diff --git a/qt/src/dbmaint/archive/include/arp/dbmaint/package_service.h b/qt/src/dbmaint/archive/include/arp/dbmaint/package_service.h
+index 6c6d19a..dc2bd7f 100644
+--- a/qt/src/dbmaint/archive/include/arp/dbmaint/package_service.h
++++ b/qt/src/dbmaint/archive/include/arp/dbmaint/package_service.h
+@@ -28,6 +28,13 @@ struct PackageScope {
+     bool includeCommon = false;  // 按厂站：同时带公共表（标准类型、图元库等，整表）
+ };
+ 
++/* 厂站（编号与名称），给界面选「按厂站」用。 */
++struct SiteEntry {
++    qint64 id = 0;
++    QString name;
++};
++bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage);
++
+ /* 按厂站导出时带的表（有厂站列的按厂站过滤，设备、与或分量、CVT 经上级带出）。 */
+ QStringList siteScopeTables();
+ /* 按厂站导出时可选带上的公共表（整表）。 */
+diff --git a/qt/src/dbmaint/archive/src/package_service.cpp b/qt/src/dbmaint/archive/src/package_service.cpp
+index 469cdb6..689344e 100644
+--- a/qt/src/dbmaint/archive/src/package_service.cpp
++++ b/qt/src/dbmaint/archive/src/package_service.cpp
+@@ -211,6 +211,28 @@ bool needOpen(arp::db::Database *db, QString *errorMessage) {
+ 
+ }  // namespace
+ 
++bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage) {
++    sites->clear();
++    if (!needOpen(db, errorMessage)) {
++        return false;
++    }
++    const Dialect dialect = dialectOf(*db);
++    const CatalogTable *table = findCatalogTable(QStringLiteral("CFGSITE"));
++    QVector<int> columns;
++    columns << columnIndex(*table, QStringLiteral("SITEID")) << columnIndex(*table, QStringLiteral("SITENAME"));
++    QList<DbRow> rows;
++    if (!db->queryRows(selectSql(dialect, *table, columns, QString(), true), QList<DbParam>(), &rows, errorMessage)) {
++        return false;
++    }
++    for (const DbRow &row : rows) {
++        SiteEntry entry;
++        entry.id = row.at(0).text().toLongLong();
++        entry.name = row.at(1).text();
++        sites->append(entry);
++    }
++    return true;
++}
++
+ QStringList siteScopeTables() {
+     QStringList names = listOf(kSiteTables);
+     for (const LinkedTable &link : kLinkedTables) {
+diff --git a/qt/src/dbmaint/archive_runner.cpp b/qt/src/dbmaint/archive_runner.cpp
+new file mode 100644
+index 0000000..d02286a
+--- /dev/null
++++ b/qt/src/dbmaint/archive_runner.cpp
+@@ -0,0 +1,50 @@
++#include "archive_runner.h"
++
++#include <QCoreApplication>
++#include <QProgressDialog>
++
++namespace arp {
++namespace dbmaint {
++
++namespace {
++
++const int kSteps = 1000;
++
++}  // namespace
++
++ArchiveRunner::ArchiveRunner(QWidget *parent, const QString &title)
++    : m_dialog(new QProgressDialog(parent)), m_title(title) {
++    m_dialog->setWindowTitle(title);
++    m_dialog->setLabelText(title);
++    m_dialog->setCancelButtonText(QCoreApplication::translate("arp::dbmaint::ArchiveRunner", "取消"));
++    m_dialog->setRange(0, kSteps);
++    m_dialog->setValue(0);
++    m_dialog->setMinimumDuration(0);
++    m_dialog->setAutoClose(false);
++    m_dialog->setAutoReset(false);
++    m_dialog->setWindowModality(Qt::WindowModal);
++    m_dialog->show();
++    QCoreApplication::processEvents();
++}
++
++ArchiveRunner::~ArchiveRunner() {
++    m_dialog->close();
++    delete m_dialog;
++}
++
++void ArchiveRunner::report(qint64 done, qint64 total, const QString &text) {
++    const int value = total > 0 ? static_cast<int>(qMin<qint64>(kSteps, done * kSteps / total)) : 0;
++    m_dialog->setValue(value);
++    if (!text.isEmpty()) {
++        m_dialog->setLabelText(QStringLiteral("%1：%2").arg(m_title, text));
++    }
++    QCoreApplication::processEvents();
++}
++
++bool ArchiveRunner::cancelled() const {
++    QCoreApplication::processEvents();
++    return m_dialog->wasCanceled();
++}
++
++}  // namespace dbmaint
++}  // namespace arp
+diff --git a/qt/src/dbmaint/archive_runner.h b/qt/src/dbmaint/archive_runner.h
+new file mode 100644
+index 0000000..7e5d4d9
+--- /dev/null
++++ b/qt/src/dbmaint/archive_runner.h
+@@ -0,0 +1,37 @@
++#ifndef ARP_DBMAINT_ARCHIVE_RUNNER_H
++#define ARP_DBMAINT_ARCHIVE_RUNNER_H
++
++#include "arp/dbmaint/archive_types.h"
++
++#include <QString>
++
++class QProgressDialog;
++class QWidget;
++
++namespace arp {
++namespace dbmaint {
++
++/*
++ * 导入、导出、备份、恢复在界面线程里跑（连接只在打开它的线程里用），期间弹出模态进度框：
++ * 进度回调里更新进度并处理界面事件，「取消」按下后操作停下并回滚。
++ */
++class ArchiveRunner : public ArchiveProgress {
++public:
++    ArchiveRunner(QWidget *parent, const QString &title);
++    ~ArchiveRunner() override;
++
++    void report(qint64 done, qint64 total, const QString &text) override;
++    bool cancelled() const override;
++
++private:
++    ArchiveRunner(const ArchiveRunner &) = delete;
++    ArchiveRunner &operator=(const ArchiveRunner &) = delete;
++
++    QProgressDialog *m_dialog;
++    QString m_title;
++};
++
++}  // namespace dbmaint
++}  // namespace arp
++
++#endif  // ARP_DBMAINT_ARCHIVE_RUNNER_H
+diff --git a/qt/src/dbmaint/backup_panel.cpp b/qt/src/dbmaint/backup_panel.cpp
+new file mode 100644
+index 0000000..bccd522
+--- /dev/null
++++ b/qt/src/dbmaint/backup_panel.cpp
+@@ -0,0 +1,262 @@
++#include "backup_panel.h"
++
++#include "archive_runner.h"
++#include "arp/db/database.h"
++#include "arp/dbmaint/backup_service.h"
++#include "arp/dbmaint/table_catalog.h"
++#include "dbmaint_style.h"
++
++#include <QComboBox>
++#include <QDateTime>
++#include <QDir>
++#include <QFileDialog>
++#include <QFileInfo>
++#include <QFormLayout>
++#include <QHBoxLayout>
++#include <QHeaderView>
++#include <QLabel>
++#include <QLineEdit>
++#include <QMessageBox>
++#include <QPushButton>
++#include <QSettings>
++#include <QTableWidget>
++#include <QVBoxLayout>
++
++namespace arp {
++namespace dbmaint {
++
++namespace {
++
++const char kDirKey[] = "dbmaint/backupDirectory";
++
++QTableWidgetItem *cell(const QString &text) {
++    QTableWidgetItem *item = new QTableWidgetItem(text);
++    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
++    return item;
++}
++
++QString rememberedDirectory() {
++    return QSettings().value(QLatin1String(kDirKey)).toString();
++}
++
++}  // namespace
++
++BackupPanel::BackupPanel(QWidget *parent)
++    : QWidget(parent), m_database(nullptr), m_busy(false) {
++    QVBoxLayout *layout = new QVBoxLayout(this);
++    DbMaintStyle::polish(layout);
++    layout->addWidget(DbMaintStyle::title(tr("备份恢复"), this));
++    layout->addWidget(DbMaintStyle::hint(
++        tr("备份保存成一个文件，可以恢复到其他类型的数据库。恢复会覆盖范围内的全部数据，恢复前会自动把当前库"
++           "再备份一次；建议先停止采集和监控程序再恢复，恢复后备用服务器会重新同步。"),
++        this));
++    m_state = DbMaintStyle::hint(QString(), this);
++    layout->addWidget(m_state);
++
++    QFormLayout *form = new QFormLayout();
++    DbMaintStyle::polish(form);
++    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
++    QHBoxLayout *dirRow = new QHBoxLayout();
++    DbMaintStyle::polish(dirRow);
++    m_dir = new QLineEdit(rememberedDirectory(), this);
++    m_dir->setPlaceholderText(tr("存放备份文件的目录"));
++    m_browse = DbMaintStyle::button(tr("浏览"), false, this);
++    dirRow->addWidget(m_dir, 1);
++    dirRow->addWidget(m_browse);
++    form->addRow(tr("备份目录"), dirRow);
++    m_scope = new QComboBox(this);
++    m_scope->addItem(tr("仅配置"), static_cast<int>(BackupScope::ConfigOnly));
++    m_scope->addItem(tr("配置和历史"), static_cast<int>(BackupScope::ConfigAndHistory));
++    form->addRow(tr("范围"), m_scope);
++    m_note = new QLineEdit(this);
++    m_note->setPlaceholderText(tr("说明这次备份，不填写地址或口令"));
++    form->addRow(tr("备注"), m_note);
++    layout->addLayout(form);
++    QHBoxLayout *backupRow = new QHBoxLayout();
++    DbMaintStyle::polish(backupRow);
++    m_backup = DbMaintStyle::button(tr("备份"), true, this);
++    m_backup->setObjectName(QStringLiteral("backup.run"));
++    backupRow->addWidget(m_backup);
++    backupRow->addStretch(1);
++    layout->addLayout(backupRow);
++
++    m_files = new QTableWidget(0, 7, this);
++    m_files->setHorizontalHeaderLabels(QStringList() << tr("时间") << tr("范围") << tr("数据库类型") << tr("内容")
++                                                     << tr("行数") << tr("备注") << tr("文件"));
++    m_files->verticalHeader()->setVisible(false);
++    m_files->setSelectionBehavior(QAbstractItemView::SelectRows);
++    m_files->setSelectionMode(QAbstractItemView::SingleSelection);
++    m_files->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
++    m_files->horizontalHeader()->setStretchLastSection(true);
++    layout->addWidget(m_files, 1);
++    QHBoxLayout *fileButtons = new QHBoxLayout();
++    DbMaintStyle::polish(fileButtons);
++    m_refresh = DbMaintStyle::button(tr("刷新"), false, this);
++    m_verify = DbMaintStyle::button(tr("校验"), false, this);
++    m_restore = DbMaintStyle::button(tr("恢复"), true, this);
++    fileButtons->addWidget(m_refresh);
++    fileButtons->addWidget(m_verify);
++    fileButtons->addWidget(m_restore);
++    fileButtons->addStretch(1);
++    layout->addLayout(fileButtons);
++    m_result = DbMaintStyle::result(this);
++    layout->addWidget(m_result);
++
++    connect(m_browse, &QPushButton::clicked, this, [this]() { browse(); });
++    connect(m_dir, &QLineEdit::editingFinished, this, [this]() { refresh(); });
++    connect(m_backup, &QPushButton::clicked, this, [this]() { runBackup(); });
++    connect(m_refresh, &QPushButton::clicked, this, [this]() { refresh(); });
++    connect(m_verify, &QPushButton::clicked, this, [this]() { runVerify(); });
++    connect(m_restore, &QPushButton::clicked, this, [this]() { runRestore(); });
++    setDatabase(nullptr);
++}
++
++void BackupPanel::setBusy(bool busy) {
++    m_busy = busy;
++    updateEnabled();
++}
++
++void BackupPanel::updateEnabled() {
++    const bool ready = !m_busy && m_database != nullptr && m_database->isOpen();
++    m_backup->setEnabled(ready);
++    m_restore->setEnabled(ready);
++    m_browse->setEnabled(!m_busy);
++    m_refresh->setEnabled(!m_busy);
++    m_verify->setEnabled(!m_busy);
++}
++
++void BackupPanel::setDatabase(arp::db::Database *database) {
++    m_database = database;
++    const bool ready = database != nullptr && database->isOpen();
++    m_state->setText(ready ? QString() : tr("连接配置库后才能备份和恢复，备份文件仍可以列出和校验。"));
++    m_state->setVisible(!ready);
++    updateEnabled();
++    refresh();
++}
++
++void BackupPanel::browse() {
++    const QString dir = QFileDialog::getExistingDirectory(this, tr("选择备份目录"), m_dir->text());
++    if (!dir.isEmpty()) {
++        m_dir->setText(dir);
++        refresh();
++    }
++}
++
++/* 列出目录里的备份文件（读每个文件的清单，不解压数据），新的在前。 */
++void BackupPanel::refresh() {
++    m_files->setRowCount(0);
++    const QString dir = m_dir->text().trimmed();
++    if (dir.isEmpty() || !QFileInfo(dir).isDir()) {
++        return;
++    }
++    QSettings().setValue(QLatin1String(kDirKey), dir);
++    const QFileInfoList files = QDir(dir).entryInfoList(QStringList() << QStringLiteral("*.arpbak"), QDir::Files,
++                                                        QDir::Time);
++    for (const QFileInfo &file : files) {
++        ArchiveManifest manifest;
++        QString error;
++        const int row = m_files->rowCount();
++        m_files->insertRow(row);
++        if (!inspectArchive(file.absoluteFilePath(), &manifest, &error)) {
++            m_files->setItem(row, 0, cell(file.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
++            m_files->setItem(row, 5, cell(tr("文件无法读取：%1").arg(error)));
++        } else {
++            const bool all = manifest.scope.value(QStringLiteral("kind")).toString() == QLatin1String("all");
++            m_files->setItem(row, 0, cell(manifest.created.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))));
++            m_files->setItem(row, 1, cell(all ? tr("配置和历史") : tr("仅配置")));
++            m_files->setItem(row, 2, cell(manifest.sourceDriver));
++            m_files->setItem(row, 3, cell(tr("%1 项").arg(manifest.tables.size())));
++            m_files->setItem(row, 4, cell(QString::number(manifest.totalRows())));
++            m_files->setItem(row, 5, cell(manifest.schemaVersion == catalogSchemaVersion()
++                                              ? manifest.note
++                                              : tr("库结构与本程序不同，不能恢复")));
++        }
++        QTableWidgetItem *name = cell(file.fileName());
++        name->setData(Qt::UserRole, file.absoluteFilePath());
++        m_files->setItem(row, 6, name);
++    }
++}
++
++QString BackupPanel::selectedFile() const {
++    const int row = m_files->currentRow();
++    QTableWidgetItem *item = row < 0 ? nullptr : m_files->item(row, 6);
++    return item == nullptr ? QString() : item->data(Qt::UserRole).toString();
++}
++
++void BackupPanel::runBackup() {
++    const QString dir = m_dir->text().trimmed();
++    if (m_database == nullptr || dir.isEmpty() || !QFileInfo(dir).isDir()) {
++        DbMaintStyle::showResult(m_result, false, tr("先选择一个存在的备份目录"));
++        return;
++    }
++    BackupOptions options;
++    options.scope = static_cast<BackupScope>(m_scope->currentData().toInt());
++    options.note = m_note->text().trimmed();
++    const QString path = QDir(dir).filePath(defaultBackupFileName(*m_database, QDateTime::currentDateTime()));
++    QString error;
++    ArchiveSummary summary;
++    bool ok = false;
++    {
++        ArchiveRunner runner(this, tr("正在备份"));
++        ok = backupDatabase(m_database, path, options, &runner, &summary, &error);
++    }
++    refresh();
++    DbMaintStyle::showResult(m_result, ok,
++                             ok ? tr("已备份 %1 项内容、%2 行到 %3").arg(summary.tables).arg(summary.rows).arg(path)
++                                : tr("备份失败：%1").arg(error));
++}
++
++void BackupPanel::runVerify() {
++    const QString path = selectedFile();
++    if (path.isEmpty()) {
++        DbMaintStyle::showResult(m_result, false, tr("先在列表里选一个备份文件"));
++        return;
++    }
++    QString error;
++    bool ok = false;
++    {
++        ArchiveRunner runner(this, tr("正在校验"));
++        ok = verifyArchive(path, &runner, &error);
++    }
++    DbMaintStyle::showResult(m_result, ok, ok ? tr("校验通过：%1").arg(path) : tr("校验不通过：%1").arg(error));
++}
++
++void BackupPanel::runRestore() {
++    const QString path = selectedFile();
++    if (m_database == nullptr || path.isEmpty()) {
++        DbMaintStyle::showResult(m_result, false, tr("先在列表里选一个备份文件"));
++        return;
++    }
++    QMessageBox box(QMessageBox::Warning, tr("确认恢复"),
++                    tr("用 %1 恢复当前库：范围内的全部数据会被替换。恢复前先把当前库自动备份到备份目录；"
++                       "建议先停止采集和监控程序。")
++                        .arg(QFileInfo(path).fileName()),
++                    QMessageBox::Yes | QMessageBox::No, this);
++    box.setButtonText(QMessageBox::Yes, tr("恢复"));
++    box.setButtonText(QMessageBox::No, tr("取消"));
++    box.setDefaultButton(QMessageBox::No);
++    if (box.exec() != QMessageBox::Yes) {
++        return;
++    }
++    RestoreOptions options;
++    QString safety = defaultBackupFileName(*m_database, QDateTime::currentDateTime());
++    safety.insert(safety.lastIndexOf(QLatin1Char('.')), tr("-恢复前"));
++    options.safetyBackupPath = QDir(QFileInfo(path).absolutePath()).filePath(safety);
++    QString error;
++    ArchiveSummary summary;
++    bool ok = false;
++    {
++        ArchiveRunner runner(this, tr("正在恢复"));
++        ok = restoreDatabase(m_database, path, options, &runner, &summary, &error);
++    }
++    refresh();
++    DbMaintStyle::showResult(m_result, ok,
++                             ok ? tr("已恢复 %1 项内容、%2 行；恢复前的库已备份到 %3")
++                                      .arg(summary.tables)
++                                      .arg(summary.rows)
++                                      .arg(summary.safetyBackupPath)
++                                : tr("恢复失败，库保持原样：%1").arg(error));
++}
++
++}  // namespace dbmaint
++}  // namespace arp
+diff --git a/qt/src/dbmaint/backup_panel.h b/qt/src/dbmaint/backup_panel.h
+new file mode 100644
+index 0000000..445f13b
+--- /dev/null
++++ b/qt/src/dbmaint/backup_panel.h
+@@ -0,0 +1,64 @@
++#ifndef ARP_DBMAINT_BACKUP_PANEL_H
++#define ARP_DBMAINT_BACKUP_PANEL_H
++
++#include <QCoreApplication>
++#include <QList>
++#include <QString>
++#include <QWidget>
++
++class QComboBox;
++class QLabel;
++class QLineEdit;
++class QPushButton;
++class QTableWidget;
++
++namespace arp {
++namespace db {
++class Database;
++}
++
++namespace dbmaint {
++
++/*
++ * 数据库维护「备份恢复」页：备份到备份目录、列出目录里的备份文件、校验、恢复。
++ * 恢复前强制把当前库再备份一次（放在同一目录）。备份目录按用户记在本机设置里，不写库。
++ */
++class BackupPanel : public QWidget {
++    Q_DECLARE_TR_FUNCTIONS(BackupPanel)
++
++public:
++    explicit BackupPanel(QWidget *parent = nullptr);
++
++    void setDatabase(arp::db::Database *database);
++    /* 窗口里有后台任务在跑时为真：这时页上的操作不可用（后台任务和这里用同一个连接）。 */
++    void setBusy(bool busy);
++    /* 重读备份目录里的文件。 */
++    void refresh();
++
++private:
++    QString selectedFile() const;
++    void updateEnabled();
++    void browse();
++    void runBackup();
++    void runVerify();
++    void runRestore();
++
++    arp::db::Database *m_database;
++    bool m_busy;
++    QLabel *m_state;
++    QLineEdit *m_dir;
++    QPushButton *m_browse;
++    QComboBox *m_scope;
++    QLineEdit *m_note;
++    QPushButton *m_backup;
++    QTableWidget *m_files;
++    QPushButton *m_refresh;
++    QPushButton *m_verify;
++    QPushButton *m_restore;
++    QLabel *m_result;
++};
++
++}  // namespace dbmaint
++}  // namespace arp
++
++#endif  // ARP_DBMAINT_BACKUP_PANEL_H
+diff --git a/qt/src/dbmaint/dbmaint_hooks.cpp b/qt/src/dbmaint/dbmaint_hooks.cpp
+deleted file mode 100644
+index 32096b3..0000000
+--- a/qt/src/dbmaint/dbmaint_hooks.cpp
++++ /dev/null
+@@ -1,215 +0,0 @@
+-#include "dbmaint_hooks.h"
+-
+-#include "dbmaint_schema.h"
+-#include "dbmaint_sql.h"
+-#include "dbmaint_text.h"
+-
+-namespace arp {
+-namespace dbmaint {
+-
+-namespace {
+-
+-bool setError(QString *errorMessage, const QString &text)
+-{
+-    if (errorMessage != 0) {
+-        *errorMessage = text;
+-    }
+-    return false;
+-}
+-
+-void setSummary(QString *summary, const QString &text)
+-{
+-    if (summary != 0) {
+-        *summary = text;
+-    }
+-}
+-
+-void reportDone(ProgressSink *progress, const QString &text)
+-{
+-    if (progress != 0) {
+-        progress->report(1, 1, text);
+-    }
+-}
+-
+-const TableSpec *configTable(const QString &table, QString *errorMessage)
+-{
+-    const TableSpec *spec = findTable(table);
+-    if (spec == 0 || (spec->role & TableRoleConfig) == 0) {
+-        setError(errorMessage, trLine("这张表不在配置库导入导出范围"));
+-        return 0;
+-    }
+-    return spec;
+-}
+-
+-} // namespace
+-
+-QString SchemaGapHooks::importModeLabel() const { return trLine("导入暂不可用，确认后不写库"); }
+-
+-QString SchemaGapHooks::exportModeLabel() const { return trLine("导出暂不可用，确认后不写文件"); }
+-
+-QString SchemaGapHooks::backupModeLabel() const { return trLine("备份暂不可用，不写库"); }
+-
+-bool SchemaGapHooks::importRows(Session *session,
+-                                const QString &table,
+-                                const QStringList &columns,
+-                                const QVector<QVector<SqlValue> > &rows,
+-                                ProgressSink *progress,
+-                                QString *summary,
+-                                QString *errorMessage)
+-{
+-    Q_UNUSED(session);
+-    Q_UNUSED(table);
+-    Q_UNUSED(columns);
+-    Q_UNUSED(rows);
+-    Q_UNUSED(errorMessage);
+-    const QString text = trLine("导入暂不可用，未写库");
+-    reportDone(progress, text);
+-    setSummary(summary, text);
+-    return true;
+-}
+-
+-bool SchemaGapHooks::exportTable(Session *session,
+-                                 const QString &table,
+-                                 const QString &filePath,
+-                                 ProgressSink *progress,
+-                                 QString *summary,
+-                                 QString *errorMessage)
+-{
+-    Q_UNUSED(session);
+-    Q_UNUSED(table);
+-    Q_UNUSED(filePath);
+-    Q_UNUSED(errorMessage);
+-    const QString text = trLine("导出暂不可用，未写文件");
+-    reportDone(progress, text);
+-    setSummary(summary, text);
+-    return true;
+-}
+-
+-bool SchemaGapHooks::backup(Session *session,
+-                            const QString &note,
+-                            ProgressSink *progress,
+-                            QString *summary,
+-                            QString *errorMessage)
+-{
+-    Q_UNUSED(session);
+-    Q_UNUSED(note);
+-    Q_UNUSED(errorMessage);
+-    const QString text = trLine("备份暂不可用，未写库");
+-    reportDone(progress, text);
+-    setSummary(summary, text);
+-    return true;
+-}
+-
+-bool SchemaGapHooks::restore(Session *session,
+-                             const QString &note,
+-                             ProgressSink *progress,
+-                             QString *summary,
+-                             QString *errorMessage)
+-{
+-    Q_UNUSED(session);
+-    Q_UNUSED(note);
+-    Q_UNUSED(errorMessage);
+-    const QString text = trLine("恢复暂不可用，未写库");
+-    reportDone(progress, text);
+-    setSummary(summary, text);
+-    return true;
+-}
+-
+-QString ConfigTableHooks::importModeLabel() const
+-{
+-    return trLine("写入已有配置表，不记录导入任务");
+-}
+-
+-QString ConfigTableHooks::exportModeLabel() const
+-{
+-    return trLine("读取已有配置表并写本地文件，不记录导出任务");
+-}
+-
+-bool ConfigTableHooks::importRows(Session *session,
+-                                  const QString &table,
+-                                  const QStringList &columns,
+-                                  const QVector<QVector<SqlValue> > &rows,
+-                                  ProgressSink *progress,
+-                                  QString *summary,
+-                                  QString *errorMessage)
+-{
+-    if (session == 0 || !session->isOpen()) {
+-        return setError(errorMessage, trLine("会话未打开"));
+-    }
+-    const TableSpec *spec = configTable(table, errorMessage);
+-    if (spec == 0) {
+-        return false;
+-    }
+-    QVector<int> kinds;
+-    for (int i = 0; i < columns.size(); ++i) {
+-        const ColumnSpec *column = findColumn(*spec, columns.at(i));
+-        if (column == 0) {
+-            return setError(errorMessage, trLine("文件里有这张表没有的列"));
+-        }
+-        kinds.append(column->kind);
+-    }
+-    const int total = rows.size();
+-    for (int r = 0; r < total; ++r) {
+-        if (progress != 0 && progress->cancelled()) {
+-            return setError(errorMessage, trLine("已取消"));
+-        }
+-        if (rows.at(r).size() != columns.size()) {
+-            return setError(errorMessage, trLine("写入列和值的数量不一致"));
+-        }
+-        QString sql;
+-        if (!insertStatement(spec->sqlName, columns, kinds, rows.at(r), session->dialect(), &sql, errorMessage)) {
+-            return false;
+-        }
+-        if (!session->exec(sql, errorMessage)) {
+-            return setError(errorMessage,
+-                            trLine("已写入 %1 行后失败").arg(r) + QString::fromLatin1(" ") + (errorMessage ? *errorMessage : QString()));
+-        }
+-        if (progress != 0) {
+-            progress->report(r + 1, total, trLine("正在写入配置表"));
+-        }
+-    }
+-    setSummary(summary, trLine("已写入 %1 行").arg(total));
+-    return true;
+-}
+-
+-bool ConfigTableHooks::exportTable(Session *session,
+-                                   const QString &table,
+-                                   const QString &filePath,
+-                                   ProgressSink *progress,
+-                                   QString *summary,
+-                                   QString *errorMessage)
+-{
+-    if (session == 0 || !session->isOpen()) {
+-        return setError(errorMessage, trLine("会话未打开"));
+-    }
+-    const TableSpec *spec = configTable(table, errorMessage);
+-    if (spec == 0) {
+-        return false;
+-    }
+-    if (progress != 0) {
+-        progress->report(0, 1, trLine("正在读取配置表"));
+-    }
+-    QStringList columns;
+-    for (int i = 0; i < spec->columnCount; ++i) {
+-        columns.append(QString::fromLatin1(spec->columns[i].sqlName));
+-    }
+-    const QString sql = selectStatement(spec->sqlName, columns, QString());
+-    SqlResult result;
+-    if (!collectQuery(session, sql, &result, -1, errorMessage)) {
+-        return false;
+-    }
+-    if (result.columns.isEmpty()) {
+-        result.columns = columns;
+-    }
+-    if (!writeCsv(filePath, result.columns, result.rows, errorMessage)) {
+-        return false;
+-    }
+-    if (progress != 0) {
+-        progress->report(1, 1, trLine("正在写入文件"));
+-    }
+-    setSummary(summary, trLine("已导出 %1 行").arg(result.rows.size()));
+-    return true;
+-}
+-
+-} // namespace dbmaint
+-} // namespace arp
+diff --git a/qt/src/dbmaint/dbmaint_hooks.h b/qt/src/dbmaint/dbmaint_hooks.h
+deleted file mode 100644
+index b79f6b6..0000000
+--- a/qt/src/dbmaint/dbmaint_hooks.h
++++ /dev/null
+@@ -1,116 +0,0 @@
+-#ifndef ARP_DBMAINT_HOOKS_H
+-#define ARP_DBMAINT_HOOKS_H
+-
+-#include "dbmaint_session.h"
+-
+-#include <QString>
+-#include <QStringList>
+-#include <QVector>
+-
+-namespace arp {
+-namespace dbmaint {
+-
+-class ProgressSink {
+-public:
+-    virtual ~ProgressSink() {}
+-    virtual void report(int done, int total, const QString &text) = 0;
+-    virtual bool cancelled() const = 0;
+-};
+-
+-/* 导入、导出、备份、恢复都从这里进入。没有对应任务表时，默认实现只回调，不写库。 */
+-class MaintenanceHooks {
+-public:
+-    virtual ~MaintenanceHooks() {}
+-
+-    virtual QString importModeLabel() const = 0;
+-    virtual QString exportModeLabel() const = 0;
+-    virtual QString backupModeLabel() const = 0;
+-
+-    virtual bool importRows(Session *session,
+-                            const QString &table,
+-                            const QStringList &columns,
+-                            const QVector<QVector<SqlValue> > &rows,
+-                            ProgressSink *progress,
+-                            QString *summary,
+-                            QString *errorMessage) = 0;
+-
+-    virtual bool exportTable(Session *session,
+-                             const QString &table,
+-                             const QString &filePath,
+-                             ProgressSink *progress,
+-                             QString *summary,
+-                             QString *errorMessage) = 0;
+-
+-    virtual bool backup(Session *session,
+-                        const QString &note,
+-                        ProgressSink *progress,
+-                        QString *summary,
+-                        QString *errorMessage) = 0;
+-
+-    virtual bool restore(Session *session,
+-                         const QString &note,
+-                         ProgressSink *progress,
+-                         QString *summary,
+-                         QString *errorMessage) = 0;
+-};
+-
+-class SchemaGapHooks : public MaintenanceHooks {
+-public:
+-    QString importModeLabel() const;
+-    QString exportModeLabel() const;
+-    QString backupModeLabel() const;
+-
+-    bool importRows(Session *session,
+-                    const QString &table,
+-                    const QStringList &columns,
+-                    const QVector<QVector<SqlValue> > &rows,
+-                    ProgressSink *progress,
+-                    QString *summary,
+-                    QString *errorMessage);
+-
+-    bool exportTable(Session *session,
+-                     const QString &table,
+-                     const QString &filePath,
+-                     ProgressSink *progress,
+-                     QString *summary,
+-                     QString *errorMessage);
+-
+-    bool backup(Session *session,
+-                const QString &note,
+-                ProgressSink *progress,
+-                QString *summary,
+-                QString *errorMessage);
+-
+-    bool restore(Session *session,
+-                 const QString &note,
+-                 ProgressSink *progress,
+-                 QString *summary,
+-                 QString *errorMessage);
+-};
+-
+-/* 导入导出写已有配置表。备份和恢复仍是缺表回调。 */
+-class ConfigTableHooks : public SchemaGapHooks {
+-public:
+-    QString importModeLabel() const;
+-    QString exportModeLabel() const;
+-
+-    bool importRows(Session *session,
+-                    const QString &table,
+-                    const QStringList &columns,
+-                    const QVector<QVector<SqlValue> > &rows,
+-                    ProgressSink *progress,
+-                    QString *summary,
+-                    QString *errorMessage);
+-
+-    bool exportTable(Session *session,
+-                     const QString &table,
+-                     const QString &filePath,
+-                     ProgressSink *progress,
+-                     QString *summary,
+-                     QString *errorMessage);
+-};
+-
+-} // namespace dbmaint
+-} // namespace arp
+-
+-#endif
+diff --git a/qt/src/dbmaint/dbmaint_progress.h b/qt/src/dbmaint/dbmaint_progress.h
+new file mode 100644
+index 0000000..aa0c539
+--- /dev/null
++++ b/qt/src/dbmaint/dbmaint_progress.h
+@@ -0,0 +1,20 @@
++#ifndef ARP_DBMAINT_PROGRESS_H
++#define ARP_DBMAINT_PROGRESS_H
++
++#include <QString>
++
++namespace arp {
++namespace dbmaint {
++
++/* 后台任务（历史清理等）的进度与取消。 */
++class ProgressSink {
++public:
++    virtual ~ProgressSink() {}
++    virtual void report(int done, int total, const QString &text) = 0;
++    virtual bool cancelled() const = 0;
++};
++
++} // namespace dbmaint
++} // namespace arp
++
++#endif
+diff --git a/qt/src/dbmaint/dbmaint_schema.cpp b/qt/src/dbmaint/dbmaint_schema.cpp
+index 1d30d88..fe23f19 100644
+--- a/qt/src/dbmaint/dbmaint_schema.cpp
++++ b/qt/src/dbmaint/dbmaint_schema.cpp
+@@ -211,23 +211,6 @@ static const ColumnSpec kCols_DBMODIFYVERSION[] = {
+     {"MODIFYRESULT", "修改结果", ColumnNumber},
+ };
+ 
+-static const ColumnSpec kCols_ISA300BAK[] = {
+-    {"PROCESS_ORDER", "处理顺序", ColumnNumber},
+-    {"DUPLICATE", "重复标志", ColumnNumber},
+-    {"JOB_MODE", "作业模式", ColumnText},
+-    {"OPERATION", "操作", ColumnText},
+-    {"STATE", "状态", ColumnText},
+-    {"OBJECT_SCHEMA", "对象模式", ColumnText},
+-    {"OBJECT_NAME", "对象名称", ColumnText},
+-    {"OBJECT_TYPE", "对象类型", ColumnText},
+-    {"START_TIME", "开始时间", ColumnDate},
+-    {"COMPLETION_TIME", "完成时间", ColumnDate},
+-    {"COMPLETED_ROWS", "完成行数", ColumnNumber},
+-    {"ERROR_COUNT", "错误数", ColumnNumber},
+-    {"USER_FILE_NAME", "用户文件名", ColumnText},
+-    {"DUMP_FILEID", "转储文件编号", ColumnNumber},
+-};
+-
+ static const ColumnSpec kCols_HTDAYSTORE[] = {
+     {"ID", "编号", ColumnNumber},
+     {"SIGTYPE", "信号类型", ColumnNumber},
+@@ -580,7 +563,6 @@ static const TableSpec kTables[] = {
+     {"SERVEREXITLOG", "服务退出记录", kCols_SERVEREXITLOG, 2, 0, TableRoleHistory},
+     {"SYSINFOTABLE", "系统信息", kCols_SYSINFOTABLE, 7, 0, TableRoleUpgrade},
+     {"DBMODIFYVERSION", "改库版本", kCols_DBMODIFYVERSION, 4, 0, TableRoleUpgrade},
+-    {"ISA300BAK", "数据泵作业", kCols_ISA300BAK, 14, 0, TableRoleBackup},
+     {"HTDAYSTORE", "日存储定义", kCols_HTDAYSTORE, 9, 0, TableRoleHistory},
+     {"HTDAYSTORE_DATA", "日存储数据", kCols_HTDAYSTORE_DATA, 14, 0, TableRoleHistory},
+     {"HISSIGNDATA", "挂牌历史", kCols_HISSIGNDATA, 12, 0, TableRoleHistory},
+diff --git a/qt/src/dbmaint/dbmaint_schema.h b/qt/src/dbmaint/dbmaint_schema.h
+index 6e5bc62..ea87a6e 100644
+--- a/qt/src/dbmaint/dbmaint_schema.h
++++ b/qt/src/dbmaint/dbmaint_schema.h
+@@ -17,8 +17,7 @@ enum ColumnKind {
+ enum TableRole {
+     TableRoleConfig = 1,
+     TableRoleHistory = 2,
+-    TableRoleUpgrade = 4,
+-    TableRoleBackup = 8
++    TableRoleUpgrade = 4
+ };
+ 
+ struct ColumnSpec {
+diff --git a/qt/src/dbmaint/dbmaint_service.cpp b/qt/src/dbmaint/dbmaint_service.cpp
+index c6e828e..7ebc311 100644
+--- a/qt/src/dbmaint/dbmaint_service.cpp
++++ b/qt/src/dbmaint/dbmaint_service.cpp
+@@ -9,7 +9,6 @@ namespace dbmaint {
+ 
+ namespace {
+ 
+-const int kPreviewLimit = 200;
+ const int kHistoryLimit = 500;
+ 
+ bool setError(QString *errorMessage, const QString &text)
+@@ -131,57 +130,6 @@ void fillColumns(const TableSpec &spec, SqlResult *result)
+ 
+ } // namespace
+ 
+-bool loadTableRows(const QString &text,
+-                   const QString &table,
+-                   QStringList *columns,
+-                   QVector<QVector<SqlValue> > *rows,
+-                   QString *errorMessage)
+-{
+-    const TableSpec *spec = findTable(table);
+-    if (spec == 0 || (spec->role & TableRoleConfig) == 0) {
+-        return setError(errorMessage, trLine("这张表不在配置库导入导出范围"));
+-    }
+-    QStringList headers;
+-    QVector<QVector<SqlValue> > parsed;
+-    if (!parseCsv(text, &headers, &parsed, errorMessage)) {
+-        return false;
+-    }
+-    bool sawKey = spec->primaryKey == 0 || spec->primaryKey[0] == '\0';
+-    const QString keyName = spec->primaryKey == 0 ? QString() : QString::fromLatin1(spec->primaryKey);
+-    QVector<int> kinds;
+-    for (int i = 0; i < headers.size(); ++i) {
+-        const ColumnSpec *column = findColumn(*spec, headers.at(i));
+-        if (column == 0) {
+-            return setError(errorMessage, trLine("文件里有这张表没有的列"));
+-        }
+-        kinds.append(column->kind);
+-        if (!keyName.isEmpty() && headers.at(i) == keyName) {
+-            sawKey = true;
+-        }
+-    }
+-    if (!sawKey) {
+-        return setError(errorMessage, trLine("文件缺少主键列"));
+-    }
+-    for (int r = 0; r < parsed.size(); ++r) {
+-        for (int c = 0; c < headers.size(); ++c) {
+-            if (!keyName.isEmpty() && headers.at(c) == keyName
+-                && (parsed.at(r).at(c).isNull || parsed.at(r).at(c).text.isEmpty())) {
+-                return setError(errorMessage, trLine("主键不能为空"));
+-            }
+-            if (!checkValue(parsed.at(r).at(c), kinds.at(c), errorMessage)) {
+-                return false;
+-            }
+-        }
+-    }
+-    if (columns != 0) {
+-        *columns = headers;
+-    }
+-    if (rows != 0) {
+-        *rows = parsed;
+-    }
+-    return true;
+-}
+-
+ bool loadUpgrade(Session *session, UpgradeView *view, QString *errorMessage)
+ {
+     if (!sessionReady(session, errorMessage) || view == 0) {
+@@ -441,102 +389,6 @@ bool runCleanup(Session *session,
+     return true;
+ }
+ 
+-bool previewImportFile(const QString &table,
+-                       const QString &path,
+-                       SqlResult *preview,
+-                       int *total,
+-                       QString *errorMessage)
+-{
+-    if (preview == 0) {
+-        return setError(errorMessage, trLine("预览结果为空"));
+-    }
+-    preview->columns.clear();
+-    preview->rows.clear();
+-    QString text;
+-    if (!readTextFile(path, &text, errorMessage)) {
+-        return false;
+-    }
+-    QStringList columns;
+-    QVector<QVector<SqlValue> > rows;
+-    if (!loadTableRows(text, table, &columns, &rows, errorMessage)) {
+-        return false;
+-    }
+-    if (total != 0) {
+-        *total = rows.size();
+-    }
+-    preview->columns = columns;
+-    const int limit = rows.size() < kPreviewLimit ? rows.size() : kPreviewLimit;
+-    for (int i = 0; i < limit; ++i) {
+-        preview->rows.append(rows.at(i));
+-    }
+-    return true;
+-}
+-
+-bool runImport(Session *session,
+-               MaintenanceHooks *hooks,
+-               const QString &table,
+-               const QString &path,
+-               ProgressSink *progress,
+-               QString *summary,
+-               QString *errorMessage)
+-{
+-    if (hooks == 0) {
+-        return setError(errorMessage, trLine("导入暂不可用"));
+-    }
+-    QString text;
+-    if (!readTextFile(path, &text, errorMessage)) {
+-        return false;
+-    }
+-    QStringList columns;
+-    QVector<QVector<SqlValue> > rows;
+-    if (!loadTableRows(text, table, &columns, &rows, errorMessage)) {
+-        return false;
+-    }
+-    return hooks->importRows(session, table.trimmed().toUpper(), columns, rows, progress, summary, errorMessage);
+-}
+-
+-bool previewExport(Session *session, const QString &table, SqlResult *preview, int *total, QString *errorMessage)
+-{
+-    if (!sessionReady(session, errorMessage) || preview == 0) {
+-        return setError(errorMessage, trLine("会话未打开"));
+-    }
+-    const TableSpec *spec = findTable(table);
+-    if (spec == 0 || (spec->role & TableRoleConfig) == 0) {
+-        return setError(errorMessage, trLine("这张表不在配置库导入导出范围"));
+-    }
+-    int count = 0;
+-    if (!queryCount(session, countStatement(spec->sqlName, QString()), &count, errorMessage)) {
+-        return false;
+-    }
+-    if (total != 0) {
+-        *total = count;
+-    }
+-    QStringList columns;
+-    for (int i = 0; i < spec->columnCount; ++i) {
+-        columns.append(QString::fromLatin1(spec->columns[i].sqlName));
+-    }
+-    if (!collectQuery(session, selectStatement(spec->sqlName, columns, QString()), preview, kPreviewLimit,
+-                      errorMessage)) {
+-        return false;
+-    }
+-    fillColumns(*spec, preview);
+-    return true;
+-}
+-
+-bool runExport(Session *session,
+-               MaintenanceHooks *hooks,
+-               const QString &table,
+-               const QString &path,
+-               ProgressSink *progress,
+-               QString *summary,
+-               QString *errorMessage)
+-{
+-    if (hooks == 0) {
+-        return setError(errorMessage, trLine("导出暂不可用"));
+-    }
+-    return hooks->exportTable(session, table.trimmed().toUpper(), path, progress, summary, errorMessage);
+-}
+-
+ bool loadHistory(Session *session, const QString &table, SqlResult *result, int *total, QString *errorMessage)
+ {
+     if (!sessionReady(session, errorMessage) || result == 0) {
+@@ -565,33 +417,5 @@ bool loadHistory(Session *session, const QString &table, SqlResult *result, int
+     return true;
+ }
+ 
+-bool loadBackupJobs(Session *session, SqlResult *result, int *total, QString *errorMessage)
+-{
+-    if (!sessionReady(session, errorMessage) || result == 0) {
+-        return setError(errorMessage, trLine("会话未打开"));
+-    }
+-    const TableSpec *spec = findTable(QString::fromLatin1("ISA300BAK"));
+-    if (spec == 0) {
+-        return setError(errorMessage, trLine("数据泵作业表不在目录中"));
+-    }
+-    int count = 0;
+-    if (!queryCount(session, countStatement(spec->sqlName, QString()), &count, errorMessage)) {
+-        return false;
+-    }
+-    if (total != 0) {
+-        *total = count;
+-    }
+-    QStringList columns;
+-    for (int i = 0; i < spec->columnCount; ++i) {
+-        columns.append(QString::fromLatin1(spec->columns[i].sqlName));
+-    }
+-    if (!collectQuery(session, selectStatement(spec->sqlName, columns, QString()), result, kPreviewLimit,
+-                      errorMessage)) {
+-        return false;
+-    }
+-    fillColumns(*spec, result);
+-    return true;
+-}
+-
+ } // namespace dbmaint
+ } // namespace arp
+diff --git a/qt/src/dbmaint/dbmaint_service.h b/qt/src/dbmaint/dbmaint_service.h
+index a35c7f7..32da2a6 100644
+--- a/qt/src/dbmaint/dbmaint_service.h
++++ b/qt/src/dbmaint/dbmaint_service.h
+@@ -1,7 +1,7 @@
+ #ifndef ARP_DBMAINT_SERVICE_H
+ #define ARP_DBMAINT_SERVICE_H
+ 
+-#include "dbmaint_hooks.h"
++#include "dbmaint_progress.h"
+ #include "dbmaint_session.h"
+ 
+ #include <QDate>
+@@ -86,44 +86,11 @@ bool runCleanup(Session *session,
+                 QString *summary,
+                 QString *errorMessage);
+ 
+-bool previewImportFile(const QString &table,
+-                       const QString &path,
+-                       SqlResult *preview,
+-                       int *total,
+-                       QString *errorMessage);
+-bool runImport(Session *session,
+-               MaintenanceHooks *hooks,
+-               const QString &table,
+-               const QString &path,
+-               ProgressSink *progress,
+-               QString *summary,
+-               QString *errorMessage);
+-
+-bool previewExport(Session *session,
+-                   const QString &table,
+-                   SqlResult *preview,
+-                   int *total,
+-                   QString *errorMessage);
+-bool runExport(Session *session,
+-               MaintenanceHooks *hooks,
+-               const QString &table,
+-               const QString &path,
+-               ProgressSink *progress,
+-               QString *summary,
+-               QString *errorMessage);
+-
+ bool loadHistory(Session *session,
+                  const QString &table,
+                  SqlResult *result,
+                  int *total,
+                  QString *errorMessage);
+-bool loadBackupJobs(Session *session, SqlResult *result, int *total, QString *errorMessage);
+-
+-bool loadTableRows(const QString &text,
+-                   const QString &table,
+-                   QStringList *columns,
+-                   QVector<QVector<SqlValue> > *rows,
+-                   QString *errorMessage);
+ 
+ } // namespace dbmaint
+ } // namespace arp
+diff --git a/qt/src/dbmaint/dbmaint_sql.cpp b/qt/src/dbmaint/dbmaint_sql.cpp
+index 43ea056..7ac3e12 100644
+--- a/qt/src/dbmaint/dbmaint_sql.cpp
++++ b/qt/src/dbmaint/dbmaint_sql.cpp
+@@ -4,8 +4,6 @@
+ #include "dbmaint_text.h"
+ 
+ #include <QDateTime>
+-#include <QFile>
+-#include <QTextStream>
+ 
+ namespace arp {
+ namespace dbmaint {
+@@ -203,43 +201,6 @@ bool sqlLiteral(const SqlValue &value, int kind, SqlDialect dialect, QString *li
+     return true;
+ }
+ 
+-bool insertStatement(const QString &table,
+-                     const QStringList &columns,
+-                     const QVector<int> &kinds,
+-                     const QVector<SqlValue> &values,
+-                     SqlDialect dialect,
+-                     QString *sql,
+-                     QString *errorMessage)
+-{
+-    if (columns.size() != kinds.size() || columns.size() != values.size() || columns.isEmpty()) {
+-        return setError(errorMessage, trLine("写入列和值的数量不一致"));
+-    }
+-    const QString quotedTable = quoteIdent(table);
+-    if (quotedTable.isEmpty()) {
+-        return setError(errorMessage, trLine("表名不能用于语句"));
+-    }
+-    QStringList quotedColumns;
+-    QStringList literals;
+-    for (int i = 0; i < columns.size(); ++i) {
+-        const QString quoted = quoteIdent(columns.at(i));
+-        if (quoted.isEmpty()) {
+-            return setError(errorMessage, trLine("列名不能用于语句"));
+-        }
+-        QString literal;
+-        if (!sqlLiteral(values.at(i), kinds.at(i), dialect, &literal, errorMessage)) {
+-            return false;
+-        }
+-        quotedColumns.append(quoted);
+-        literals.append(literal);
+-    }
+-    if (sql != 0) {
+-        *sql = QString::fromLatin1("INSERT INTO ") + quotedTable + QString::fromLatin1(" (")
+-            + quotedColumns.join(QString::fromLatin1(", ")) + QString::fromLatin1(") VALUES (")
+-            + literals.join(QString::fromLatin1(", ")) + QLatin1Char(')');
+-    }
+-    return true;
+-}
+-
+ bool updateStatement(const QString &table,
+                      const QStringList &columns,
+                      const QVector<int> &kinds,
+@@ -278,196 +239,5 @@ bool updateStatement(const QString &table,
+     return true;
+ }
+ 
+-bool readTextFile(const QString &path, QString *text, QString *errorMessage)
+-{
+-    if (path.trimmed().isEmpty()) {
+-        return setError(errorMessage, trLine("还没有选择文件"));
+-    }
+-    QFile file(path);
+-    if (!file.open(QIODevice::ReadOnly)) {
+-        return setError(errorMessage, trLine("无法读取文件"));
+-    }
+-    const qint64 limit = 8 * 1024 * 1024;
+-    if (file.size() > limit) {
+-        return setError(errorMessage, trLine("文件超过 8MB，请拆开后再导入"));
+-    }
+-    const QByteArray bytes = file.readAll();
+-    if (text != 0) {
+-        *text = QString::fromUtf8(bytes);
+-    }
+-    return true;
+-}
+-
+-bool parseCsv(const QString &text,
+-              QStringList *headers,
+-              QVector<QVector<SqlValue> > *rows,
+-              QString *errorMessage)
+-{
+-    QString body = text;
+-    if (!body.isEmpty() && body.at(0) == QChar(0xFEFF)) {
+-        body = body.mid(1);
+-    }
+-    QVector<QStringList> records;
+-    QStringList current;
+-    QString field;
+-    bool inQuotes = false;
+-    for (int i = 0; i < body.size(); ++i) {
+-        const QChar ch = body.at(i);
+-        if (inQuotes) {
+-            if (ch == QLatin1Char('"')) {
+-                if (i + 1 < body.size() && body.at(i + 1) == QLatin1Char('"')) {
+-                    field += QLatin1Char('"');
+-                    ++i;
+-                } else {
+-                    inQuotes = false;
+-                }
+-            } else {
+-                field += ch;
+-            }
+-            continue;
+-        }
+-        if (ch == QLatin1Char('"')) {
+-            inQuotes = true;
+-            continue;
+-        }
+-        if (ch == QLatin1Char(',')) {
+-            current.append(field);
+-            field.clear();
+-            continue;
+-        }
+-        if (ch == QLatin1Char('\n') || ch == QLatin1Char('\r')) {
+-            if (ch == QLatin1Char('\r') && i + 1 < body.size() && body.at(i + 1) == QLatin1Char('\n')) {
+-                ++i;
+-            }
+-            current.append(field);
+-            field.clear();
+-            bool blank = true;
+-            for (int c = 0; c < current.size(); ++c) {
+-                if (!current.at(c).trimmed().isEmpty()) {
+-                    blank = false;
+-                    break;
+-                }
+-            }
+-            if (!blank) {
+-                records.append(current);
+-            }
+-            current.clear();
+-            continue;
+-        }
+-        field += ch;
+-    }
+-    if (inQuotes) {
+-        return setError(errorMessage, trLine("文件里的引号没有闭合"));
+-    }
+-    if (!field.isEmpty() || !current.isEmpty()) {
+-        current.append(field);
+-        bool blank = true;
+-        for (int c = 0; c < current.size(); ++c) {
+-            if (!current.at(c).trimmed().isEmpty()) {
+-                blank = false;
+-                break;
+-            }
+-        }
+-        if (!blank) {
+-            records.append(current);
+-        }
+-    }
+-    if (records.isEmpty()) {
+-        return setError(errorMessage, trLine("文件是空的"));
+-    }
+-    QStringList headerRow = records.at(0);
+-    QStringList parsedHeaders;
+-    for (int i = 0; i < headerRow.size(); ++i) {
+-        const QString name = headerRow.at(i).trimmed().toUpper();
+-        if (!isSafeIdent(name)) {
+-            return setError(errorMessage, trLine("文件首行有不能识别的列名"));
+-        }
+-        if (parsedHeaders.contains(name)) {
+-            return setError(errorMessage, trLine("文件首行有重复列"));
+-        }
+-        parsedHeaders.append(name);
+-    }
+-    QVector<QVector<SqlValue> > parsedRows;
+-    for (int r = 1; r < records.size(); ++r) {
+-        const QStringList record = records.at(r);
+-        if (record.size() != parsedHeaders.size()) {
+-            return setError(errorMessage, trLine("有一行的列数和首行不一致"));
+-        }
+-        QVector<SqlValue> values;
+-        for (int c = 0; c < record.size(); ++c) {
+-            const QString cell = record.at(c).trimmed();
+-            if (cell.isEmpty()) {
+-                values.append(SqlValue::null());
+-            } else {
+-                values.append(SqlValue::fromText(cell));
+-            }
+-        }
+-        parsedRows.append(values);
+-    }
+-    if (parsedRows.isEmpty()) {
+-        return setError(errorMessage, trLine("文件里没有数据行"));
+-    }
+-    if (headers != 0) {
+-        *headers = parsedHeaders;
+-    }
+-    if (rows != 0) {
+-        *rows = parsedRows;
+-    }
+-    return true;
+-}
+-
+-bool writeCsv(const QString &path,
+-              const QStringList &headers,
+-              const QVector<QVector<SqlValue> > &rows,
+-              QString *errorMessage)
+-{
+-    if (path.trimmed().isEmpty()) {
+-        return setError(errorMessage, trLine("还没有选择文件"));
+-    }
+-    QFile file(path);
+-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+-        return setError(errorMessage, trLine("无法写入文件"));
+-    }
+-    QTextStream out(&file);
+-    out.setCodec("UTF-8");
+-    for (int c = 0; c < headers.size(); ++c) {
+-        if (c > 0) {
+-            out << QLatin1Char(',');
+-        }
+-        out << headers.at(c);
+-    }
+-    out << QLatin1Char('\n');
+-    for (int r = 0; r < rows.size(); ++r) {
+-        const QVector<SqlValue> row = rows.at(r);
+-        if (row.size() != headers.size()) {
+-            return setError(errorMessage, trLine("导出行和列数不一致"));
+-        }
+-        for (int c = 0; c < row.size(); ++c) {
+-            if (c > 0) {
+-                out << QLatin1Char(',');
+-            }
+-            if (row.at(c).isNull) {
+-                continue;
+-            }
+-            const QString text = row.at(c).text;
+-            const bool quote = text.contains(QLatin1Char(',')) || text.contains(QLatin1Char('"'))
+-                || text.contains(QLatin1Char('\n')) || text.contains(QLatin1Char('\r'));
+-            if (!quote) {
+-                out << text;
+-                continue;
+-            }
+-            QString escaped = text;
+-            escaped.replace(QLatin1Char('"'), QLatin1String("\"\""));
+-            out << QLatin1Char('"') << escaped << QLatin1Char('"');
+-        }
+-        out << QLatin1Char('\n');
+-    }
+-    out.flush();
+-    if (out.status() != QTextStream::Ok) {
+-        return setError(errorMessage, trLine("写入文件时中断"));
+-    }
+-    return true;
+-}
+-
+ } // namespace dbmaint
+ } // namespace arp
+diff --git a/qt/src/dbmaint/dbmaint_sql.h b/qt/src/dbmaint/dbmaint_sql.h
+index ff32437..d60acea 100644
+--- a/qt/src/dbmaint/dbmaint_sql.h
++++ b/qt/src/dbmaint/dbmaint_sql.h
+@@ -26,13 +26,6 @@ QString selectStatement(const QString &table, const QStringList &columns, const
+ /* 只校验值的形状，不生成语句。 */
+ bool checkValue(const SqlValue &value, int kind, QString *errorMessage);
+ bool sqlLiteral(const SqlValue &value, int kind, SqlDialect dialect, QString *literal, QString *errorMessage);
+-bool insertStatement(const QString &table,
+-                     const QStringList &columns,
+-                     const QVector<int> &kinds,
+-                     const QVector<SqlValue> &values,
+-                     SqlDialect dialect,
+-                     QString *sql,
+-                     QString *errorMessage);
+ bool updateStatement(const QString &table,
+                      const QStringList &columns,
+                      const QVector<int> &kinds,
+@@ -42,16 +35,6 @@ bool updateStatement(const QString &table,
+                      QString *sql,
+                      QString *errorMessage);
+ 
+-bool readTextFile(const QString &path, QString *text, QString *errorMessage);
+-bool parseCsv(const QString &text,
+-              QStringList *headers,
+-              QVector<QVector<SqlValue> > *rows,
+-              QString *errorMessage);
+-bool writeCsv(const QString &path,
+-              const QStringList &headers,
+-              const QVector<QVector<SqlValue> > &rows,
+-              QString *errorMessage);
+-
+ } // namespace dbmaint
+ } // namespace arp
+ 
+diff --git a/qt/src/dbmaint/dbmaint_style.cpp b/qt/src/dbmaint/dbmaint_style.cpp
+index ea5af85..bc1e918 100644
+--- a/qt/src/dbmaint/dbmaint_style.cpp
++++ b/qt/src/dbmaint/dbmaint_style.cpp
+@@ -6,9 +6,15 @@
+ #include <QFontMetrics>
+ #include <QFormLayout>
+ #include <QHeaderView>
++#include <QLabel>
+ #include <QLayout>
++#include <QPushButton>
+ #include <QTableView>
+ 
++#include "arp/ui/status_tone.h"
++#include "arp/ui/text_role.h"
++#include "arp/ui/widgets.h"
++
+ namespace arp {
+ namespace dbmaint {
+ 
+@@ -100,5 +106,50 @@ void DbMaintStyle::prepareView(QTableView *view)
+     view->setMinimumSize(metrics.averageCharWidth() * 16, row * 5);
+ }
+ 
++QLabel *DbMaintStyle::title(const QString &text, QWidget *parent)
++{
++    QLabel *label = new QLabel(text, parent);
++    ui::TextRoles::apply(label, ui::TextRole::Title);
++    label->setWordWrap(true);
++    return label;
++}
++
++QLabel *DbMaintStyle::hint(const QString &text, QWidget *parent)
++{
++    QLabel *label = new QLabel(text, parent);
++    ui::TextRoles::apply(label, ui::TextRole::Hint);
++    label->setWordWrap(true);
++    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
++    return label;
++}
++
++QLabel *DbMaintStyle::result(QWidget *parent)
++{
++    QLabel *label = new QLabel(parent);
++    label->setMargin(gap());
++    label->setWordWrap(true);
++    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
++    return label;
++}
++
++QPushButton *DbMaintStyle::button(const QString &text, bool primary, QWidget *parent)
++{
++    QPushButton *button = new QPushButton(text, parent);
++    if (primary) {
++        ui::CommandButton::applyRole(button, ui::CommandRole::Primary);
++    }
++    button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
++    return button;
++}
++
++void DbMaintStyle::showResult(QLabel *label, bool ok, const QString &text)
++{
++    if (label == nullptr) {
++        return;
++    }
++    label->setText(text);
++    ui::StatusColors::apply(label, ok ? ui::StatusTone::Normal : ui::StatusTone::Alarm);
++}
++
+ } // namespace dbmaint
+ } // namespace arp
+diff --git a/qt/src/dbmaint/dbmaint_style.h b/qt/src/dbmaint/dbmaint_style.h
+index 67aaad5..24284b0 100644
+--- a/qt/src/dbmaint/dbmaint_style.h
++++ b/qt/src/dbmaint/dbmaint_style.h
+@@ -3,8 +3,11 @@
+ 
+ #include <QString>
+ 
++class QLabel;
+ class QLayout;
++class QPushButton;
+ class QTableView;
++class QWidget;
+ 
+ namespace arp {
+ namespace dbmaint {
+@@ -16,6 +19,14 @@ public:
+     static int textWidth(const QString &text);
+     static void polish(QLayout *layout);
+     static void prepareView(QTableView *view);
++
++    /* 页上常用的几种控件：标题、说明、结果、按钮（primary 为主操作）。 */
++    static QLabel *title(const QString &text, QWidget *parent);
++    static QLabel *hint(const QString &text, QWidget *parent);
++    static QLabel *result(QWidget *parent);
++    static QPushButton *button(const QString &text, bool primary, QWidget *parent);
++    /* 结果文字按成败着色（正常色、告警色）。 */
++    static void showResult(QLabel *label, bool ok, const QString &text);
+ };
+ 
+ } // namespace dbmaint
+diff --git a/qt/src/dbmaint/dbmaint_window.cpp b/qt/src/dbmaint/dbmaint_window.cpp
+index 4cddc6e..216139e 100644
+--- a/qt/src/dbmaint/dbmaint_window.cpp
++++ b/qt/src/dbmaint/dbmaint_window.cpp
+@@ -1,5 +1,9 @@
+ #include "dbmaint_window.h"
+ 
++#include "backup_panel.h"
++#include "export_panel.h"
++#include "import_panel.h"
++
+ #include "dbmaint_model.h"
+ #include "dbmaint_schema.h"
+ #include "dbmaint_style.h"
+@@ -39,36 +43,6 @@ namespace dbmaint {
+ 
+ namespace {
+ 
+-struct IoPage {
+-    QWidget *root;
+-    QComboBox *table;
+-    QLineEdit *path;
+-    QPushButton *preview;
+-    QPushButton *commit;
+-    GridModel *model;
+-    QTableView *view;
+-    QProgressBar *progress;
+-    QLabel *mode;
+-    QLabel *count;
+-    QLabel *result;
+-    int total;
+-
+-    IoPage()
+-        : root(0)
+-        , table(0)
+-        , path(0)
+-        , preview(0)
+-        , commit(0)
+-        , model(0)
+-        , view(0)
+-        , progress(0)
+-        , mode(0)
+-        , count(0)
+-        , result(0)
+-        , total(0) {
+-    }
+-};
+-
+ struct UpgradePage {
+     QWidget *root;
+     QLabel *sysId;
+@@ -105,34 +79,6 @@ struct UpgradePage {
+     }
+ };
+ 
+-struct BackupPage {
+-    QWidget *root;
+-    GridModel *model;
+-    QTableView *view;
+-    QLineEdit *note;
+-    QPushButton *reload;
+-    QPushButton *backup;
+-    QPushButton *restore;
+-    QLabel *mode;
+-    QLabel *count;
+-    QProgressBar *progress;
+-    QLabel *result;
+-
+-    BackupPage()
+-        : root(0)
+-        , model(0)
+-        , view(0)
+-        , note(0)
+-        , reload(0)
+-        , backup(0)
+-        , restore(0)
+-        , mode(0)
+-        , count(0)
+-        , progress(0)
+-        , result(0) {
+-    }
+-};
+-
+ struct CleanupPage {
+     QWidget *root;
+     QLineEdit *years;
+@@ -182,42 +128,6 @@ struct HistoryPage {
+     }
+ };
+ 
+-QLabel *makeTitle(const QString &text, QWidget *parent)
+-{
+-    QLabel *label = new QLabel(text, parent);
+-    ui::TextRoles::apply(label, ui::TextRole::Title);
+-    label->setWordWrap(true);
+-    return label;
+-}
+-
+-QLabel *makeHint(const QString &text, QWidget *parent)
+-{
+-    QLabel *label = new QLabel(text, parent);
+-    ui::TextRoles::apply(label, ui::TextRole::Hint);
+-    label->setWordWrap(true);
+-    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+-    return label;
+-}
+-
+-QLabel *makeResult(QWidget *parent)
+-{
+-    QLabel *label = new QLabel(parent);
+-    label->setMargin(DbMaintStyle::gap());
+-    label->setWordWrap(true);
+-    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+-    return label;
+-}
+-
+-QPushButton *makeButton(const QString &text, bool primary, QWidget *parent)
+-{
+-    QPushButton *button = new QPushButton(text, parent);
+-    if (primary) {
+-        ui::CommandButton::applyRole(button, ui::CommandRole::Primary);
+-    }
+-    button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+-    return button;
+-}
+-
+ QProgressBar *makeProgress(QWidget *parent)
+ {
+     QProgressBar *bar = new QProgressBar(parent);
+@@ -262,10 +172,10 @@ struct DbMaintWindow::Pages {
+     QPushButton *toggleNav;
+     int navWidth;
+     bool navCollapsed;
+-    IoPage importPage;
+-    IoPage exportPage;
++    ImportPanel *importPanel;
++    ExportPanel *exportPanel;
+     UpgradePage upgradePage;
+-    BackupPage backupPage;
++    BackupPanel *backupPanel;
+     CleanupPage cleanupPage;
+     HistoryPage historyPage;
+     QList<QWidget *> actions;
+@@ -282,23 +192,18 @@ struct DbMaintWindow::Pages {
+         , cancel(0)
+         , toggleNav(0)
+         , navWidth(0)
+-        , navCollapsed(false) {
++        , navCollapsed(false)
++        , importPanel(0)
++        , exportPanel(0)
++        , backupPanel(0) {
+     }
+ 
++    /* 配置库导入、导出和备份恢复（第 0、1、3 页）用自己的进度框，不走这里。 */
+     QProgressBar *progressBar(int page) const
+     {
+-        if (page == 0) {
+-            return importPage.progress;
+-        }
+-        if (page == 1) {
+-            return exportPage.progress;
+-        }
+         if (page == 2) {
+             return upgradePage.progress;
+         }
+-        if (page == 3) {
+-            return backupPage.progress;
+-        }
+         if (page == 4) {
+             return cleanupPage.progress;
+         }
+@@ -308,6 +213,20 @@ struct DbMaintWindow::Pages {
+         return 0;
+     }
+ 
++    QLabel *resultLabel(int page) const
++    {
++        if (page == 2) {
++            return upgradePage.result;
++        }
++        if (page == 4) {
++            return cleanupPage.result;
++        }
++        if (page == 5) {
++            return historyPage.result;
++        }
++        return 0;
++    }
++
+     void finishProgress(int page, bool ok)
+     {
+         QProgressBar *bar = progressBar(page);
+@@ -324,8 +243,6 @@ DbMaintWindow::DbMaintWindow(QWidget *parent)
+     , m_pages(new Pages)
+     , m_worker(0)
+     , m_session(0)
+-    , m_hooks(0)
+-    , m_ownedHooks(0)
+     , m_started(false)
+     , m_busy(false)
+     , m_splitApplied(false)
+@@ -344,8 +261,6 @@ DbMaintWindow::~DbMaintWindow()
+         delete m_worker;
+         m_worker = 0;
+     }
+-    delete m_ownedHooks;
+-    m_ownedHooks = 0;
+     delete m_pages;
+     m_pages = 0;
+ }
+@@ -355,14 +270,11 @@ void DbMaintWindow::setSession(Session *session)
+     m_session = session;
+ }
+ 
+-void DbMaintWindow::setHooks(MaintenanceHooks *hooks)
++void DbMaintWindow::setDatabase(arp::db::Database *database)
+ {
+-    m_hooks = hooks;
+-    if (m_pages != 0 && m_pages->importPage.mode != 0 && hooks != 0) {
+-        m_pages->importPage.mode->setText(hooks->importModeLabel());
+-        m_pages->exportPage.mode->setText(hooks->exportModeLabel());
+-        m_pages->backupPage.mode->setText(hooks->backupModeLabel());
+-    }
++    m_pages->importPanel->setDatabase(database);
++    m_pages->exportPanel->setDatabase(database);
++    m_pages->backupPanel->setDatabase(database);
+ }
+ 
+ void DbMaintWindow::start()
+@@ -370,18 +282,8 @@ void DbMaintWindow::start()
+     if (m_started) {
+         return;
+     }
+-    if (m_hooks == 0) {
+-        m_ownedHooks = new ConfigTableHooks();
+-        m_hooks = m_ownedHooks;
+-        setHooks(m_hooks);
+-    }
+     m_worker = new TaskWorker(&m_cancel);
+     m_worker->setSession(m_session);
+-    m_worker->setHooks(m_hooks);
+-    connect(this, &DbMaintWindow::requestPreviewImport, m_worker, &TaskWorker::previewImport, Qt::QueuedConnection);
+-    connect(this, &DbMaintWindow::requestCommitImport, m_worker, &TaskWorker::commitImport, Qt::QueuedConnection);
+-    connect(this, &DbMaintWindow::requestPreviewExport, m_worker, &TaskWorker::previewExport, Qt::QueuedConnection);
+-    connect(this, &DbMaintWindow::requestCommitExport, m_worker, &TaskWorker::commitExport, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestLoadUpgrade, m_worker, &TaskWorker::reloadUpgrade, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestWriteCfg, m_worker, &TaskWorker::writeCfg, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestWriteDb, m_worker, &TaskWorker::writeDb, Qt::QueuedConnection);
+@@ -389,26 +291,10 @@ void DbMaintWindow::start()
+     connect(this, &DbMaintWindow::requestCommitCleanup, m_worker, &TaskWorker::commitCleanup, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestWriteRetention, m_worker, &TaskWorker::writeRetention, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestLoadHistory, m_worker, &TaskWorker::loadHistory, Qt::QueuedConnection);
+-    connect(this, &DbMaintWindow::requestLoadBackup, m_worker, &TaskWorker::loadBackup, Qt::QueuedConnection);
+-    connect(this, &DbMaintWindow::requestBackup, m_worker, &TaskWorker::commitBackup, Qt::QueuedConnection);
+-    connect(this, &DbMaintWindow::requestRestore, m_worker, &TaskWorker::commitRestore, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestOpenLibrary, m_worker, &TaskWorker::openLibrary, Qt::QueuedConnection);
+     connect(this, &DbMaintWindow::requestUseMemory, m_worker, &TaskWorker::useMemory, Qt::QueuedConnection);
+     connect(m_worker, &TaskWorker::taskProgress, this, [this](int done, int total, const QString &text) {
+-        QProgressBar *bar = 0;
+-        if (m_busyPage == 0) {
+-            bar = m_pages->importPage.progress;
+-        } else if (m_busyPage == 1) {
+-            bar = m_pages->exportPage.progress;
+-        } else if (m_busyPage == 2) {
+-            bar = m_pages->upgradePage.progress;
+-        } else if (m_busyPage == 3) {
+-            bar = m_pages->backupPage.progress;
+-        } else if (m_busyPage == 4) {
+-            bar = m_pages->cleanupPage.progress;
+-        } else if (m_busyPage == 5) {
+-            bar = m_pages->historyPage.progress;
+-        }
++        QProgressBar *bar = m_pages->progressBar(m_busyPage);
+         if (bar == 0) {
+             return;
+         }
+@@ -418,40 +304,14 @@ void DbMaintWindow::start()
+     });
+     connect(m_worker, &TaskWorker::taskFailed, this, [this](const QString &token, const QString &error) {
+         Q_UNUSED(token);
+-        QLabel *label = 0;
+-        if (m_busyPage == 0) {
+-            label = m_pages->importPage.result;
+-        } else if (m_busyPage == 1) {
+-            label = m_pages->exportPage.result;
+-        } else if (m_busyPage == 2) {
+-            label = m_pages->upgradePage.result;
+-        } else if (m_busyPage == 3) {
+-            label = m_pages->backupPage.result;
+-        } else if (m_busyPage == 4) {
+-            label = m_pages->cleanupPage.result;
+-        } else if (m_busyPage == 5) {
+-            label = m_pages->historyPage.result;
+-        }
++        QLabel *label = m_pages->resultLabel(m_busyPage);
+         showResult(label, false, error);
+         m_pages->finishProgress(m_busyPage, false);
+         setBusy(false, m_busyPage);
+         emit settled();
+     });
+     connect(m_worker, &TaskWorker::taskMessage, this, [this](const QString &token, bool ok, const QString &message) {
+-        QLabel *label = 0;
+-        if (m_busyPage == 0) {
+-            label = m_pages->importPage.result;
+-        } else if (m_busyPage == 1) {
+-            label = m_pages->exportPage.result;
+-        } else if (m_busyPage == 2) {
+-            label = m_pages->upgradePage.result;
+-        } else if (m_busyPage == 3) {
+-            label = m_pages->backupPage.result;
+-        } else if (m_busyPage == 4) {
+-            label = m_pages->cleanupPage.result;
+-        } else if (m_busyPage == 5) {
+-            label = m_pages->historyPage.result;
+-        }
++        QLabel *label = m_pages->resultLabel(m_busyPage);
+         showResult(label, ok, message);
+         if (token == QLatin1String(taskid::kOpenLibrary) || token == QLatin1String(taskid::kUseMemory)) {
+             m_pages->sessionStatus->setText(message);
+@@ -472,24 +332,10 @@ void DbMaintWindow::start()
+                 GridModel *model = 0;
+                 QString table;
+                 QLabel *count = 0;
+-                if (token == QLatin1String(taskid::kImportPreview)) {
+-                    model = m_pages->importPage.model;
+-                    table = currentConfigTable(m_pages->importPage.table);
+-                    count = m_pages->importPage.count;
+-                    m_pages->importPage.total = total;
+-                } else if (token == QLatin1String(taskid::kExportPreview)) {
+-                    model = m_pages->exportPage.model;
+-                    table = currentConfigTable(m_pages->exportPage.table);
+-                    count = m_pages->exportPage.count;
+-                    m_pages->exportPage.total = total;
+-                } else if (token == QLatin1String(taskid::kHistory)) {
++                if (token == QLatin1String(taskid::kHistory)) {
+                     model = m_pages->historyPage.model;
+                     table = currentConfigTable(m_pages->historyPage.table);
+                     count = m_pages->historyPage.count;
+-                } else if (token == QLatin1String(taskid::kBackupLoad)) {
+-                    model = m_pages->backupPage.model;
+-                    table = QString::fromLatin1("ISA300BAK");
+-                    count = m_pages->backupPage.count;
+                 }
+                 if (model == 0) {
+                     return;
+@@ -614,21 +460,11 @@ void DbMaintWindow::setBusy(bool busy, int page)
+         m_pages->actions.at(i)->setEnabled(!busy);
+     }
+     m_pages->cancel->setEnabled(busy);
++    m_pages->importPanel->setBusy(busy);
++    m_pages->exportPanel->setBusy(busy);
++    m_pages->backupPanel->setBusy(busy);
+     if (busy) {
+-        QProgressBar *bar = 0;
+-        if (page == 0) {
+-            bar = m_pages->importPage.progress;
+-        } else if (page == 1) {
+-            bar = m_pages->exportPage.progress;
+-        } else if (page == 2) {
+-            bar = m_pages->upgradePage.progress;
+-        } else if (page == 3) {
+-            bar = m_pages->backupPage.progress;
+-        } else if (page == 4) {
+-            bar = m_pages->cleanupPage.progress;
+-        } else if (page == 5) {
+-            bar = m_pages->historyPage.progress;
+-        }
++        QProgressBar *bar = m_pages->progressBar(page);
+         if (bar != 0) {
+             bar->setValue(0);
+             bar->setFormat(tr("正在执行"));
+@@ -677,20 +513,13 @@ void DbMaintWindow::armPage(int index)
+         emit settled();
+         return;
+     }
+-    if (index == 1) {
+-        setBusy(true, 1);
+-        emit requestPreviewExport(currentConfigTable(m_pages->exportPage.table));
+-        return;
+-    }
+     if (index == 2) {
+         setBusy(true, 2);
+         emit requestLoadUpgrade();
+         return;
+     }
+     if (index == 3) {
+-        setBusy(true, 3);
+-        emit requestLoadBackup();
+-        return;
++        m_pages->backupPanel->refresh();
+     }
+     if (index == 4) {
+         setBusy(true, 4);
+@@ -808,15 +637,15 @@ void DbMaintWindow::buildUi()
+ 
+     QHBoxLayout *sessionRow = new QHBoxLayout();
+     DbMaintStyle::polish(sessionRow);
+-    m_pages->useMemory = makeButton(tr("示例数据"), false, root);
++    m_pages->useMemory = DbMaintStyle::button(tr("示例数据"), false, root);
+     m_pages->iniPath = new QLineEdit(root);
+     m_pages->iniPath->setPlaceholderText(tr("连接配置文件，口令不写在文件里"));
+     m_pages->iniPath->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+-    m_pages->browseIni = makeButton(tr("浏览"), false, root);
+-    m_pages->openLibrary = makeButton(tr("打开驱动"), true, root);
+-    m_pages->cancel = makeButton(tr("取消"), false, root);
++    m_pages->browseIni = DbMaintStyle::button(tr("浏览"), false, root);
++    m_pages->openLibrary = DbMaintStyle::button(tr("打开驱动"), true, root);
++    m_pages->cancel = DbMaintStyle::button(tr("取消"), false, root);
+     m_pages->cancel->setEnabled(false);
+-    m_pages->toggleNav = makeButton(tr("折叠导航"), false, root);
++    m_pages->toggleNav = DbMaintStyle::button(tr("折叠导航"), false, root);
+     sessionRow->addWidget(m_pages->useMemory);
+     sessionRow->addWidget(m_pages->iniPath, 1);
+     sessionRow->addWidget(m_pages->browseIni);
+@@ -824,7 +653,7 @@ void DbMaintWindow::buildUi()
+     sessionRow->addWidget(m_pages->toggleNav);
+     sessionRow->addWidget(m_pages->cancel);
+     rootLayout->addLayout(sessionRow);
+-    m_pages->sessionStatus = makeHint(tr("当前使用示例数据，不写库。"), root);
++    m_pages->sessionStatus = DbMaintStyle::hint(tr("当前使用示例数据，不写库。"), root);
+     rootLayout->addWidget(m_pages->sessionStatus);
+ 
+     m_pages->splitter = new QSplitter(Qt::Horizontal, root);
+@@ -872,118 +701,19 @@ void DbMaintWindow::buildUi()
+     shell->setWidget(root);
+     setCentralWidget(shell);
+ 
+-    const QString fileHint = tr("文件第一行是列名，表格里显示中文名称。");
+-
+-    IoPage *ioPages[2] = {&m_pages->importPage, &m_pages->exportPage};
+-    const QString ioTitles[2] = {tr("配置库导入"), tr("配置库导出")};
+-    for (int pageIndex = 0; pageIndex < 2; ++pageIndex) {
+-        IoPage &page = *ioPages[pageIndex];
+-        page.root = new QWidget();
+-        QVBoxLayout *layout = new QVBoxLayout(page.root);
+-        DbMaintStyle::polish(layout);
+-        layout->addWidget(makeTitle(ioTitles[pageIndex], page.root));
+-        layout->addWidget(makeHint(fileHint, page.root));
+-        page.mode = makeHint(tr("暂不可用"), page.root);
+-        layout->addWidget(page.mode);
+-        QHBoxLayout *fileRow = new QHBoxLayout();
+-        DbMaintStyle::polish(fileRow);
+-        page.table = new QComboBox(page.root);
+-        page.table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+-        fillCombo(page.table, TableRoleConfig);
+-        page.path = new QLineEdit(page.root);
+-        page.path->setPlaceholderText(tr("本地文件"));
+-        page.path->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+-        QPushButton *browse = makeButton(tr("浏览"), false, page.root);
+-        fileRow->addWidget(page.table, 1);
+-        fileRow->addWidget(page.path, 2);
+-        fileRow->addWidget(browse);
+-        layout->addLayout(fileRow);
+-        page.model = new GridModel(page.root);
+-        page.view = new QTableView(page.root);
+-        page.view->setModel(page.model);
+-        DbMaintStyle::prepareView(page.view);
+-        layout->addWidget(page.view, 1);
+-        page.count = makeHint(tr("尚未预览"), page.root);
+-        layout->addWidget(page.count);
+-        QHBoxLayout *buttons = new QHBoxLayout();
+-        DbMaintStyle::polish(buttons);
+-        page.preview = makeButton(tr("预览"), false, page.root);
+-        page.commit = makeButton(pageIndex == 0 ? tr("确认导入") : tr("确认导出"), true, page.root);
+-        buttons->addWidget(page.preview);
+-        buttons->addWidget(page.commit);
+-        buttons->addStretch(1);
+-        layout->addLayout(buttons);
+-        page.progress = makeProgress(page.root);
+-        layout->addWidget(page.progress);
+-        page.result = makeResult(page.root);
+-        layout->addWidget(page.result);
+-        m_pages->stack->addWidget(wrapPage(page.root));
+-        m_pages->actions.append(page.preview);
+-        m_pages->actions.append(page.commit);
+-        m_pages->actions.append(browse);
+-        fillConfigHeaders(page.model, currentConfigTable(page.table));
+-        connect(page.table, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+-                [this, pageIndex](int) {
+-                    IoPage &target = pageIndex == 0 ? m_pages->importPage : m_pages->exportPage;
+-                    fillConfigHeaders(target.model, currentConfigTable(target.table));
+-                    target.total = 0;
+-                    target.count->setText(tr("尚未预览"));
+-                });
+-        connect(browse, &QPushButton::clicked, this, [this, pageIndex]() {
+-            IoPage &target = pageIndex == 0 ? m_pages->importPage : m_pages->exportPage;
+-            const QString path = pageIndex == 0
+-                ? QFileDialog::getOpenFileName(this, tr("选择配置表文件"), QString(), tr("逗号分隔文本 (*.csv)"))
+-                : QFileDialog::getSaveFileName(this, tr("保存配置表文件"), QString(), tr("逗号分隔文本 (*.csv)"));
+-            if (!path.isEmpty()) {
+-                target.path->setText(path);
+-            }
+-        });
+-    }
+-
+-    connect(m_pages->importPage.preview, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        setBusy(true, 0);
+-        emit requestPreviewImport(currentConfigTable(m_pages->importPage.table), m_pages->importPage.path->text());
+-    });
+-    connect(m_pages->importPage.commit, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        if (!confirmAction(
+-                tr("确认导入"),
+-                tr("按当前文件写入已有配置。预览行数是 %1。").arg(m_pages->importPage.total))) {
+-            return;
+-        }
+-        setBusy(true, 0);
+-        emit requestCommitImport(currentConfigTable(m_pages->importPage.table), m_pages->importPage.path->text());
+-    });
+-    connect(m_pages->exportPage.preview, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        setBusy(true, 1);
+-        emit requestPreviewExport(currentConfigTable(m_pages->exportPage.table));
+-    });
+-    connect(m_pages->exportPage.commit, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        if (!confirmAction(tr("确认导出"), tr("把当前配置表写到所选文件，不记录导出任务。"))) {
+-            return;
+-        }
+-        setBusy(true, 1);
+-        emit requestCommitExport(currentConfigTable(m_pages->exportPage.table), m_pages->exportPage.path->text());
+-    });
++    /* 导入、导出、备份恢复三页由各自的面板实现，操作在界面线程里跑，期间弹模态进度框。 */
++    m_pages->importPanel = new ImportPanel();
++    m_pages->exportPanel = new ExportPanel();
++    m_pages->stack->addWidget(wrapPage(m_pages->importPanel));
++    m_pages->stack->addWidget(wrapPage(m_pages->exportPanel));
+ 
+     UpgradePage &upgrade = m_pages->upgradePage;
+     upgrade.root = new QWidget();
+     QVBoxLayout *upgradeLayout = new QVBoxLayout(upgrade.root);
+     DbMaintStyle::polish(upgradeLayout);
+-    upgradeLayout->addWidget(makeTitle(tr("版本升级"), upgrade.root));
++    upgradeLayout->addWidget(DbMaintStyle::title(tr("版本升级"), upgrade.root));
+     upgradeLayout->addWidget(
+-        makeHint(tr("只更新配置版本和更新时间，以及改库版本。"), upgrade.root));
++        DbMaintStyle::hint(tr("只更新配置版本和更新时间，以及改库版本。"), upgrade.root));
+     QFormLayout *cfgForm = new QFormLayout();
+     DbMaintStyle::polish(cfgForm);
+     cfgForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+@@ -1013,16 +743,16 @@ void DbMaintWindow::buildUi()
+     upgradeLayout->addLayout(dbForm);
+     QHBoxLayout *upgradeButtons = new QHBoxLayout();
+     DbMaintStyle::polish(upgradeButtons);
+-    upgrade.reload = makeButton(tr("刷新"), false, upgrade.root);
+-    upgrade.writeCfg = makeButton(tr("写回配置版本"), true, upgrade.root);
+-    upgrade.writeDb = makeButton(tr("写回改库版本"), true, upgrade.root);
++    upgrade.reload = DbMaintStyle::button(tr("刷新"), false, upgrade.root);
++    upgrade.writeCfg = DbMaintStyle::button(tr("写回配置版本"), true, upgrade.root);
++    upgrade.writeDb = DbMaintStyle::button(tr("写回改库版本"), true, upgrade.root);
+     upgradeButtons->addWidget(upgrade.reload);
+     upgradeButtons->addWidget(upgrade.writeCfg);
+     upgradeButtons->addWidget(upgrade.writeDb);
+     upgradeButtons->addStretch(1);
+     upgradeLayout->addLayout(upgradeButtons);
+     upgrade.progress = makeProgress(upgrade.root);
+-    upgrade.result = makeResult(upgrade.root);
++    upgrade.result = DbMaintStyle::result(upgrade.root);
+     upgradeLayout->addWidget(upgrade.progress);
+     upgradeLayout->addWidget(upgrade.result);
+     upgradeLayout->addStretch(1);
+@@ -1073,93 +803,30 @@ void DbMaintWindow::buildUi()
+                             m_pages->upgradePage.modifyResult->text().trimmed());
+     });
+ 
+-    BackupPage &backup = m_pages->backupPage;
+-    backup.root = new QWidget();
+-    QVBoxLayout *backupLayout = new QVBoxLayout(backup.root);
+-    DbMaintStyle::polish(backupLayout);
+-    backupLayout->addWidget(makeTitle(tr("备份恢复"), backup.root));
+-    backupLayout->addWidget(makeHint(
+-        tr("没有应用级备份表，也没有恢复日志表。下面只读已有的数据泵作业，备份和恢复按钮只走回调，不往作业表里写。"),
+-        backup.root));
+-    backup.mode = makeHint(tr("暂不可用"), backup.root);
+-    backupLayout->addWidget(backup.mode);
+-    backup.model = new GridModel(backup.root);
+-    backup.view = new QTableView(backup.root);
+-    backup.view->setModel(backup.model);
+-    DbMaintStyle::prepareView(backup.view);
+-    backupLayout->addWidget(backup.view, 1);
+-    fillConfigHeaders(backup.model, QString::fromLatin1("ISA300BAK"));
+-    backup.count = makeHint(tr("尚未读取"), backup.root);
+-    backupLayout->addWidget(backup.count);
+-    QHBoxLayout *backupButtons = new QHBoxLayout();
+-    DbMaintStyle::polish(backupButtons);
+-    backup.note = new QLineEdit(backup.root);
+-    backup.note->setPlaceholderText(tr("备注，不填写地址或口令"));
+-    backup.reload = makeButton(tr("刷新作业"), false, backup.root);
+-    backup.backup = makeButton(tr("备份"), true, backup.root);
+-    backup.restore = makeButton(tr("恢复"), true, backup.root);
+-    backupButtons->addWidget(backup.note, 1);
+-    backupButtons->addWidget(backup.reload);
+-    backupButtons->addWidget(backup.backup);
+-    backupButtons->addWidget(backup.restore);
+-    backupLayout->addLayout(backupButtons);
+-    backup.progress = makeProgress(backup.root);
+-    backup.result = makeResult(backup.root);
+-    backupLayout->addWidget(backup.progress);
+-    backupLayout->addWidget(backup.result);
+-    m_pages->stack->addWidget(wrapPage(backup.root));
+-    m_pages->actions.append(backup.reload);
+-    m_pages->actions.append(backup.backup);
+-    m_pages->actions.append(backup.restore);
+-    connect(backup.reload, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        setBusy(true, 3);
+-        emit requestLoadBackup();
+-    });
+-    connect(backup.backup, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        if (!confirmAction(tr("确认备份"), tr("备份暂不可用，确认后不写库。"))) {
+-            return;
+-        }
+-        setBusy(true, 3);
+-        emit requestBackup(m_pages->backupPage.note->text());
+-    });
+-    connect(backup.restore, &QPushButton::clicked, this, [this]() {
+-        if (m_busy) {
+-            return;
+-        }
+-        if (!confirmAction(tr("确认恢复"), tr("恢复暂不可用，确认后不写库。"))) {
+-            return;
+-        }
+-        setBusy(true, 3);
+-        emit requestRestore(m_pages->backupPage.note->text());
+-    });
++    m_pages->backupPanel = new BackupPanel();
++    m_pages->stack->addWidget(wrapPage(m_pages->backupPanel));
+ 
+     CleanupPage &cleanup = m_pages->cleanupPage;
+     cleanup.root = new QWidget();
+     QVBoxLayout *cleanupLayout = new QVBoxLayout(cleanup.root);
+     DbMaintStyle::polish(cleanupLayout);
+-    cleanupLayout->addWidget(makeTitle(tr("历史清理"), cleanup.root));
+-    cleanupLayout->addWidget(makeHint(
++    cleanupLayout->addWidget(DbMaintStyle::title(tr("历史清理"), cleanup.root));
++    cleanupLayout->addWidget(DbMaintStyle::hint(
+         tr("按系统信息里的历史数据保存年数预览。日存储数据、已结束挂牌、保存历史为 0 的修改索引，以及其他已有历史表才会进入删除。日存储定义只预览。在线改库记录不在这里删除。"),
+         cleanup.root));
+     QHBoxLayout *yearRow = new QHBoxLayout();
+     DbMaintStyle::polish(yearRow);
+     cleanup.years = new QLineEdit(cleanup.root);
+     cleanup.years->setPlaceholderText(tr("历史数据保存年数"));
+-    cleanup.writeYears = makeButton(tr("写回保存年限"), false, cleanup.root);
+-    cleanup.preview = makeButton(tr("预览待清理"), false, cleanup.root);
+-    cleanup.commit = makeButton(tr("确认清理"), true, cleanup.root);
++    cleanup.writeYears = DbMaintStyle::button(tr("写回保存年限"), false, cleanup.root);
++    cleanup.preview = DbMaintStyle::button(tr("预览待清理"), false, cleanup.root);
++    cleanup.commit = DbMaintStyle::button(tr("确认清理"), true, cleanup.root);
+     yearRow->addWidget(cleanup.years, 1);
+     yearRow->addWidget(cleanup.writeYears);
+     yearRow->addWidget(cleanup.preview);
+     yearRow->addWidget(cleanup.commit);
+     cleanupLayout->addLayout(yearRow);
+-    cleanup.cutoff = makeHint(tr("尚未预览"), cleanup.root);
++    cleanup.cutoff = DbMaintStyle::hint(tr("尚未预览"), cleanup.root);
+     cleanupLayout->addWidget(cleanup.cutoff);
+     cleanup.model = new CleanupModel(cleanup.root);
+     cleanup.view = new QTableView(cleanup.root);
+@@ -1167,7 +834,7 @@ void DbMaintWindow::buildUi()
+     DbMaintStyle::prepareView(cleanup.view);
+     cleanupLayout->addWidget(cleanup.view, 1);
+     cleanup.progress = makeProgress(cleanup.root);
+-    cleanup.result = makeResult(cleanup.root);
++    cleanup.result = DbMaintStyle::result(cleanup.root);
+     cleanupLayout->addWidget(cleanup.progress);
+     cleanupLayout->addWidget(cleanup.result);
+     m_pages->stack->addWidget(wrapPage(cleanup.root));
+@@ -1217,8 +884,8 @@ void DbMaintWindow::buildUi()
+     history.root = new QWidget();
+     QVBoxLayout *historyLayout = new QVBoxLayout(history.root);
+     DbMaintStyle::polish(historyLayout);
+-    historyLayout->addWidget(makeTitle(tr("历史记录"), history.root));
+-    historyLayout->addWidget(makeHint(tr("只查看历史记录：修改、登录、操作、退出、日存储、挂牌和变"
++    historyLayout->addWidget(DbMaintStyle::title(tr("历史记录"), history.root));
++    historyLayout->addWidget(DbMaintStyle::hint(tr("只查看历史记录：修改、登录、操作、退出、日存储、挂牌和变"
+                                          "位。在线改库记录只查看，不按年限删除。"),
+                                       history.root));
+     QHBoxLayout *historyRow = new QHBoxLayout();
+@@ -1226,7 +893,7 @@ void DbMaintWindow::buildUi()
+     history.table = new QComboBox(history.root);
+     history.table->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+     fillCombo(history.table, TableRoleHistory);
+-    history.reload = makeButton(tr("刷新"), false, history.root);
++    history.reload = DbMaintStyle::button(tr("刷新"), false, history.root);
+     historyRow->addWidget(history.table, 1);
+     historyRow->addWidget(history.reload);
+     historyLayout->addLayout(historyRow);
+@@ -1236,9 +903,9 @@ void DbMaintWindow::buildUi()
+     DbMaintStyle::prepareView(history.view);
+     historyLayout->addWidget(history.view, 1);
+     fillConfigHeaders(history.model, currentConfigTable(history.table));
+-    history.count = makeHint(tr("尚未读取"), history.root);
++    history.count = DbMaintStyle::hint(tr("尚未读取"), history.root);
+     history.progress = makeProgress(history.root);
+-    history.result = makeResult(history.root);
++    history.result = DbMaintStyle::result(history.root);
+     historyLayout->addWidget(history.count);
+     historyLayout->addWidget(history.progress);
+     historyLayout->addWidget(history.result);
+diff --git a/qt/src/dbmaint/dbmaint_window.h b/qt/src/dbmaint/dbmaint_window.h
+index 2f673c2..57e362c 100644
+--- a/qt/src/dbmaint/dbmaint_window.h
++++ b/qt/src/dbmaint/dbmaint_window.h
+@@ -1,7 +1,6 @@
+ #ifndef ARP_DBMAINT_WINDOW_H
+ #define ARP_DBMAINT_WINDOW_H
+ 
+-#include "dbmaint_hooks.h"
+ #include "dbmaint_session.h"
+ 
+ #include <QAtomicInt>
+@@ -13,6 +12,10 @@ class QLabel;
+ class QShowEvent;
+ 
+ namespace arp {
++namespace db {
++class Database;
++}
++
+ namespace dbmaint {
+ 
+ class GridModel;
+@@ -26,7 +29,8 @@ public:
+     ~DbMaintWindow();
+ 
+     void setSession(Session *session);
+-    void setHooks(MaintenanceHooks *hooks);
++    /* 导入、导出、备份、恢复用的配置库连接（不转让所有权）；没接库时传空指针。 */
++    void setDatabase(arp::db::Database *database);
+     void start();
+     void selectPage(int index);
+ 
+@@ -35,10 +39,6 @@ protected:
+ 
+ signals:
+     void settled();
+-    void requestPreviewImport(QString table, QString path);
+-    void requestCommitImport(QString table, QString path);
+-    void requestPreviewExport(QString table);
+-    void requestCommitExport(QString table, QString path);
+     void requestLoadUpgrade();
+     void requestWriteCfg(QString id, QString version, QString timeText);
+     void requestWriteDb(QString id, QString flag, QString timeText, QString result);
+@@ -46,9 +46,6 @@ signals:
+     void requestCommitCleanup(QStringList tables);
+     void requestWriteRetention(QString id, QString years);
+     void requestLoadHistory(QString table);
+-    void requestLoadBackup();
+-    void requestBackup(QString note);
+-    void requestRestore(QString note);
+     void requestOpenLibrary(QString iniPath);
+     void requestUseMemory();
+ 
+@@ -69,8 +66,6 @@ private:
+     TaskWorker *m_worker;
+     QThread m_thread;
+     Session *m_session;
+-    MaintenanceHooks *m_hooks;
+-    SchemaGapHooks *m_ownedHooks;
+     QAtomicInt m_cancel;
+     bool m_started;
+     bool m_busy;
+diff --git a/qt/src/dbmaint/dbmaint_worker.cpp b/qt/src/dbmaint/dbmaint_worker.cpp
+index 2c5855c..19c4771 100644
+--- a/qt/src/dbmaint/dbmaint_worker.cpp
++++ b/qt/src/dbmaint/dbmaint_worker.cpp
+@@ -41,7 +41,6 @@ TaskWorker::TaskWorker(QAtomicInt *cancel, QObject *parent)
+     , m_cancel(cancel)
+     , m_injected(0)
+     , m_library(0)
+-    , m_hooks(0)
+     , m_useLibrary(false)
+     , m_busy(false)
+     , m_planValid(false) {
+@@ -59,11 +58,6 @@ void TaskWorker::setSession(Session *session)
+     m_injected = session;
+ }
+ 
+-void TaskWorker::setHooks(MaintenanceHooks *hooks)
+-{
+-    m_hooks = hooks;
+-}
+-
+ Session *TaskWorker::active() const
+ {
+     if (m_useLibrary && m_library != 0 && m_library->isOpen()) {
+@@ -104,80 +98,6 @@ QVector<QStringList> TaskWorker::gridRows(const SqlResult &result) const
+     return rows;
+ }
+ 
+-void TaskWorker::previewImport(QString table, QString path)
+-{
+-    const QString token = QString::fromLatin1(taskid::kImportPreview);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    SqlResult preview;
+-    int total = 0;
+-    QString error;
+-    if (!previewImportFile(table, path, &preview, &total, &error)) {
+-        finish();
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit tableReady(token, preview.columns, gridRows(preview), total);
+-    finish();
+-    emit taskMessage(token, true, trLine("已生成导入预览"));
+-}
+-
+-void TaskWorker::commitImport(QString table, QString path)
+-{
+-    const QString token = QString::fromLatin1(taskid::kImportCommit);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    WorkerProgress progress(this, m_cancel);
+-    QString summary;
+-    QString error;
+-    const bool ok = runImport(active(), m_hooks, table, path, &progress, &summary, &error);
+-    finish();
+-    if (!ok) {
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit taskMessage(token, true, summary);
+-}
+-
+-void TaskWorker::previewExport(QString table)
+-{
+-    const QString token = QString::fromLatin1(taskid::kExportPreview);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    SqlResult preview;
+-    int total = 0;
+-    QString error;
+-    if (!arp::dbmaint::previewExport(active(), table, &preview, &total, &error)) {
+-        finish();
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit tableReady(token, preview.columns, gridRows(preview), total);
+-    finish();
+-    emit taskMessage(token, true, trLine("已生成导出预览"));
+-}
+-
+-void TaskWorker::commitExport(QString table, QString path)
+-{
+-    const QString token = QString::fromLatin1(taskid::kExportCommit);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    WorkerProgress progress(this, m_cancel);
+-    QString summary;
+-    QString error;
+-    const bool ok = runExport(active(), m_hooks, table, path, &progress, &summary, &error);
+-    finish();
+-    if (!ok) {
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit taskMessage(token, true, summary);
+-}
+-
+ void TaskWorker::reloadUpgrade()
+ {
+     const QString token = QString::fromLatin1(taskid::kUpgradeLoad);
+@@ -361,71 +281,6 @@ void TaskWorker::loadHistory(QString table)
+     emit taskMessage(token, true, trLine("已读取历史记录"));
+ }
+ 
+-void TaskWorker::loadBackup()
+-{
+-    const QString token = QString::fromLatin1(taskid::kBackupLoad);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    SqlResult result;
+-    int total = 0;
+-    QString error;
+-    if (!loadBackupJobs(active(), &result, &total, &error)) {
+-        finish();
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit tableReady(token, result.columns, gridRows(result), total);
+-    finish();
+-    emit taskMessage(token, true, trLine("已读取数据泵作业"));
+-}
+-
+-void TaskWorker::commitBackup(QString note)
+-{
+-    const QString token = QString::fromLatin1(taskid::kBackup);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    if (m_hooks == 0) {
+-        finish();
+-        emit taskFailed(token, trLine("备份暂不可用"));
+-        return;
+-    }
+-    WorkerProgress progress(this, m_cancel);
+-    QString summary;
+-    QString error;
+-    const bool ok = m_hooks->backup(active(), note, &progress, &summary, &error);
+-    finish();
+-    if (!ok) {
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit taskMessage(token, true, summary);
+-}
+-
+-void TaskWorker::commitRestore(QString note)
+-{
+-    const QString token = QString::fromLatin1(taskid::kRestore);
+-    if (!begin(token)) {
+-        return;
+-    }
+-    if (m_hooks == 0) {
+-        finish();
+-        emit taskFailed(token, trLine("恢复暂不可用"));
+-        return;
+-    }
+-    WorkerProgress progress(this, m_cancel);
+-    QString summary;
+-    QString error;
+-    const bool ok = m_hooks->restore(active(), note, &progress, &summary, &error);
+-    finish();
+-    if (!ok) {
+-        emit taskFailed(token, error);
+-        return;
+-    }
+-    emit taskMessage(token, true, summary);
+-}
+-
+ void TaskWorker::openLibrary(QString iniPath)
+ {
+     const QString token = QString::fromLatin1(taskid::kOpenLibrary);
+diff --git a/qt/src/dbmaint/dbmaint_worker.h b/qt/src/dbmaint/dbmaint_worker.h
+index ccf6e00..1d778bd 100644
+--- a/qt/src/dbmaint/dbmaint_worker.h
++++ b/qt/src/dbmaint/dbmaint_worker.h
+@@ -12,10 +12,6 @@ namespace arp {
+ namespace dbmaint {
+ 
+ namespace taskid {
+-static const char kImportPreview[] = "import-preview";
+-static const char kImportCommit[] = "import-commit";
+-static const char kExportPreview[] = "export-preview";
+-static const char kExportCommit[] = "export-commit";
+ static const char kUpgradeLoad[] = "upgrade-load";
+ static const char kUpgradeCfg[] = "upgrade-cfg";
+ static const char kUpgradeDb[] = "upgrade-db";
+@@ -23,9 +19,6 @@ static const char kCleanupPreview[] = "cleanup-preview";
+ static const char kCleanupCommit[] = "cleanup-commit";
+ static const char kRetention[] = "retention";
+ static const char kHistory[] = "history";
+-static const char kBackupLoad[] = "backup-load";
+-static const char kBackup[] = "backup";
+-static const char kRestore[] = "restore";
+ static const char kOpenLibrary[] = "open-library";
+ static const char kUseMemory[] = "use-memory";
+ }
+@@ -38,13 +31,8 @@ public:
+     ~TaskWorker();
+ 
+     void setSession(Session *session);
+-    void setHooks(MaintenanceHooks *hooks);
+ 
+ public slots:
+-    void previewImport(QString table, QString path);
+-    void commitImport(QString table, QString path);
+-    void previewExport(QString table);
+-    void commitExport(QString table, QString path);
+     void reloadUpgrade();
+     void writeCfg(QString id, QString version, QString timeText);
+     void writeDb(QString id, QString flag, QString timeText, QString result);
+@@ -52,9 +40,6 @@ public slots:
+     void commitCleanup(QStringList tables);
+     void writeRetention(QString id, QString years);
+     void loadHistory(QString table);
+-    void loadBackup();
+-    void commitBackup(QString note);
+-    void commitRestore(QString note);
+     void openLibrary(QString iniPath);
+     void useMemory();
+ 
+@@ -77,7 +62,6 @@ private:
+     QAtomicInt *m_cancel;
+     Session *m_injected;
+     LibrarySession *m_library;
+-    MaintenanceHooks *m_hooks;
+     bool m_useLibrary;
+     bool m_busy;
+     bool m_planValid;
+diff --git a/qt/src/dbmaint/demo_data.cpp b/qt/src/dbmaint/demo_data.cpp
+index 0a25e59..9a5da3e 100644
+--- a/qt/src/dbmaint/demo_data.cpp
++++ b/qt/src/dbmaint/demo_data.cpp
+@@ -7,15 +7,11 @@ namespace dbmaint {
+ 
+ namespace {
+ 
+-/* 示例语句按 Oracle 写 TO_DATE。SQLite 里日期是文本，去掉这层包装。
+- * SQLite 建库脚本已去掉 ISA300BAK，这条示例只在内存示例里写，返回空串表示跳过。 */
++/* 示例语句按 Oracle 写 TO_DATE。SQLite 里日期是文本，去掉这层包装。 */
+ QString demoSql(const char *statement, SqlDialect dialect)
+ {
+     QString sql = QString::fromUtf8(statement);
+     if (dialect == SqlDialectSqlite) {
+-        if (sql.contains(QString::fromLatin1("\"ISA300BAK\""))) {
+-            return QString();
+-        }
+         sql.replace(QString::fromLatin1("TO_DATE('"), QString::fromLatin1("'"));
+         sql.replace(QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')"), QString::fromLatin1("'"));
+     }
+@@ -56,17 +52,12 @@ bool seedDemo(Session *session, QString *errorMessage)
+         "INSERT INTO \"SERVEREXITLOG\" (\"ID\", \"EXITDATE\") VALUES (1, TO_DATE('2026-05-01 00:00:00','YYYY-MM-DD HH24:MI:SS'))",
+         "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", \"YXNAME\") VALUES (1, 1, TO_DATE('2020-02-02 00:00:00','YYYY-MM-DD HH24:MI:SS'), 0, 1, 0, '示例遥信')",
+         "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", \"YXNAME\") VALUES (2, 2, TO_DATE('2026-02-02 00:00:00','YYYY-MM-DD HH24:MI:SS'), 0, 1, 0, '示例遥信')",
+-        "INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", \"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", \"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES (1, 1, 'CFGSITE', 1, TO_DATE('2026-03-01 10:00:00','YYYY-MM-DD HH24:MI:SS'), 7, 1, 0)",
+-        "INSERT INTO \"ISA300BAK\" (\"PROCESS_ORDER\", \"DUPLICATE\", \"JOB_MODE\", \"OPERATION\", \"STATE\", \"OBJECT_NAME\", \"COMPLETED_ROWS\", \"ERROR_COUNT\") VALUES (1, 0, '全库', '导出', '完成', '示例对象', 1, 0)"
++        "INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", \"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", \"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES (1, 1, 'CFGSITE', 1, TO_DATE('2026-03-01 10:00:00','YYYY-MM-DD HH24:MI:SS'), 7, 1, 0)"
+     };
+     const int count = int(sizeof(statements) / sizeof(statements[0]));
+     const SqlDialect dialect = session->dialect();
+     for (int i = 0; i < count; ++i) {
+-        const QString sql = demoSql(statements[i], dialect);
+-        if (sql.isEmpty()) {
+-            continue;
+-        }
+-        if (!session->exec(sql, errorMessage)) {
++        if (!session->exec(demoSql(statements[i], dialect), errorMessage)) {
+             return false;
+         }
+     }
+diff --git a/qt/src/dbmaint/demo_main.cpp b/qt/src/dbmaint/demo_main.cpp
+index bbc24a1..7fcae2f 100644
+--- a/qt/src/dbmaint/demo_main.cpp
++++ b/qt/src/dbmaint/demo_main.cpp
+@@ -98,10 +98,8 @@ int main(int argc, char **argv)
+     if (!arp::dbmaint::seedDemo(&session, &error)) {
+         return 1;
+     }
+-    arp::dbmaint::ConfigTableHooks hooks;
+     arp::dbmaint::DbMaintWindow window;
+     window.setSession(&session);
+-    window.setHooks(&hooks);
+     window.start();
+     if (!shotDir.isEmpty()) {
+         return capturePages(&window, shotDir);
+diff --git a/qt/src/dbmaint/export_panel.cpp b/qt/src/dbmaint/export_panel.cpp
+new file mode 100644
+index 0000000..4fc0003
+--- /dev/null
++++ b/qt/src/dbmaint/export_panel.cpp
+@@ -0,0 +1,199 @@
++#include "export_panel.h"
++
++#include "archive_runner.h"
++#include "arp/db/database.h"
++#include "arp/dbmaint/package_service.h"
++#include "arp/dbmaint/table_titles.h"
++#include "dbmaint_style.h"
++
++#include <QCheckBox>
++#include <QComboBox>
++#include <QFileDialog>
++#include <QFormLayout>
++#include <QHBoxLayout>
++#include <QLabel>
++#include <QLineEdit>
++#include <QListWidget>
++#include <QPushButton>
++#include <QVBoxLayout>
++
++namespace arp {
++namespace dbmaint {
++
++ExportPanel::ExportPanel(QWidget *parent)
++    : QWidget(parent), m_database(nullptr), m_busy(false) {
++    QVBoxLayout *layout = new QVBoxLayout(this);
++    DbMaintStyle::polish(layout);
++    layout->addWidget(DbMaintStyle::title(tr("配置库导出"), this));
++    layout->addWidget(DbMaintStyle::hint(
++        tr("数据包带上所选范围的全部内容（含画面、模板等文件内容），用来在系统之间搬配置；"
++           "单表表格文件可以在表格软件里编辑后再导入。"),
++        this));
++    m_state = DbMaintStyle::hint(QString(), this);
++    layout->addWidget(m_state);
++
++    QFormLayout *form = new QFormLayout();
++    DbMaintStyle::polish(form);
++    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
++    m_mode = new QComboBox(this);
++    m_mode->addItem(tr("单表表格文件"), ModeTable);
++    m_mode->addItem(tr("按类别打包"), ModeCategories);
++    m_mode->addItem(tr("按厂站打包"), ModeSite);
++    m_mode->addItem(tr("模板打包"), ModeTemplate);
++    form->addRow(tr("方式"), m_mode);
++    m_table = new QComboBox(this);
++    const QStringList tables = titledConfigTables();
++    for (const QString &table : tables) {
++        m_table->addItem(tableTitle(table), table);
++    }
++    form->addRow(tr("内容"), m_table);
++    m_categories = new QListWidget(this);
++    for (const TableCategory &category : tableCategories()) {
++        if (category.history) {
++            continue;
++        }
++        QListWidgetItem *item = new QListWidgetItem(category.title, m_categories);
++        item->setData(Qt::UserRole, category.tables);
++        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
++        item->setCheckState(Qt::Unchecked);
++    }
++    form->addRow(tr("类别"), m_categories);
++    m_site = new QComboBox(this);
++    m_site->setObjectName(QStringLiteral("export.site"));
++    form->addRow(tr("厂站"), m_site);
++    m_common = new QCheckBox(tr("同时带上设备类型、规约、图元等公共内容"), this);
++    form->addRow(QString(), m_common);
++    QHBoxLayout *fileRow = new QHBoxLayout();
++    DbMaintStyle::polish(fileRow);
++    m_path = new QLineEdit(this);
++    m_path->setPlaceholderText(tr("导出到的文件"));
++    m_browse = DbMaintStyle::button(tr("浏览"), false, this);
++    fileRow->addWidget(m_path, 1);
++    fileRow->addWidget(m_browse);
++    form->addRow(tr("文件"), fileRow);
++    m_note = new QLineEdit(this);
++    m_note->setPlaceholderText(tr("说明这份数据包的用途，不填写地址或口令"));
++    form->addRow(tr("备注"), m_note);
++    layout->addLayout(form);
++
++    QHBoxLayout *buttons = new QHBoxLayout();
++    DbMaintStyle::polish(buttons);
++    m_export = DbMaintStyle::button(tr("导出"), true, this);
++    m_export->setObjectName(QStringLiteral("export.run"));
++    buttons->addWidget(m_export);
++    buttons->addStretch(1);
++    layout->addLayout(buttons);
++    m_result = DbMaintStyle::result(this);
++    layout->addWidget(m_result);
++    layout->addStretch(1);
++
++    connect(m_mode, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
++            [this](int) { updateMode(); });
++    connect(m_browse, &QPushButton::clicked, this, [this]() { browse(); });
++    connect(m_export, &QPushButton::clicked, this, [this]() { runExport(); });
++    setDatabase(nullptr);
++}
++
++void ExportPanel::setBusy(bool busy) {
++    m_busy = busy;
++    updateEnabled();
++}
++
++void ExportPanel::updateEnabled() {
++    m_export->setEnabled(!m_busy && m_database != nullptr && m_database->isOpen());
++    m_browse->setEnabled(!m_busy);
++}
++
++void ExportPanel::setDatabase(arp::db::Database *database) {
++    m_database = database;
++    const bool ready = database != nullptr && database->isOpen();
++    m_state->setText(ready ? QString() : tr("连接配置库后才能导出。"));
++    m_state->setVisible(!ready);
++    updateEnabled();
++    loadSites();
++    updateMode();
++}
++
++void ExportPanel::updateMode() {
++    const int mode = m_mode->currentData().toInt();
++    m_table->setEnabled(mode == ModeTable);
++    m_categories->setEnabled(mode == ModeCategories);
++    m_site->setEnabled(mode == ModeSite);
++    m_common->setEnabled(mode == ModeSite);
++    m_note->setEnabled(mode != ModeTable);
++}
++
++/* 厂站列表：编号和名称都从厂站表读。 */
++void ExportPanel::loadSites() {
++    m_site->clear();
++    if (m_database == nullptr || !m_database->isOpen()) {
++        return;
++    }
++    QList<SiteEntry> sites;
++    QString error;
++    if (!arp::dbmaint::loadSites(m_database, &sites, &error)) {
++        DbMaintStyle::showResult(m_result, false, error);
++        return;
++    }
++    for (const SiteEntry &site : sites) {
++        m_site->addItem(site.name, site.id);
++    }
++}
++
++void ExportPanel::browse() {
++    const bool table = m_mode->currentData().toInt() == ModeTable;
++    const QString path = QFileDialog::getSaveFileName(
++        this, tr("导出到"), m_path->text(), table ? tr("表格文件 (*.csv)") : tr("数据包 (*.arpdat)"));
++    if (!path.isEmpty()) {
++        m_path->setText(path);
++    }
++}
++
++void ExportPanel::runExport() {
++    if (m_database == nullptr || !m_database->isOpen()) {
++        return;
++    }
++    const QString path = m_path->text().trimmed();
++    if (path.isEmpty()) {
++        DbMaintStyle::showResult(m_result, false, tr("先选择导出到的文件"));
++        return;
++    }
++    const int mode = m_mode->currentData().toInt();
++    QString error;
++    ArchiveSummary summary;
++    bool ok = false;
++    if (mode == ModeTable) {
++        ok = exportTableCsv(m_database, m_table->currentData().toString(), path, &summary, &error);
++    } else {
++        PackageScope scope;
++        if (mode == ModeCategories) {
++            for (int i = 0; i < m_categories->count(); ++i) {
++                if (m_categories->item(i)->checkState() == Qt::Checked) {
++                    scope.tables += m_categories->item(i)->data(Qt::UserRole).toStringList();
++                }
++            }
++            if (scope.tables.isEmpty()) {
++                DbMaintStyle::showResult(m_result, false, tr("至少勾选一个类别"));
++                return;
++            }
++        } else if (mode == ModeSite) {
++            if (m_site->currentIndex() < 0) {
++                DbMaintStyle::showResult(m_result, false, tr("库里没有厂站"));
++                return;
++            }
++            scope.kind = PackageScopeKind::Site;
++            scope.siteId = m_site->currentData().toLongLong();
++            scope.includeCommon = m_common->isChecked();
++        } else {
++            scope.kind = PackageScopeKind::Template;
++        }
++        ArchiveRunner runner(this, tr("正在导出"));
++        ok = exportPackage(m_database, path, scope, m_note->text().trimmed(), &runner, &summary, &error);
++    }
++    DbMaintStyle::showResult(m_result, ok,
++                             ok ? tr("已导出 %1 项内容、%2 行到 %3").arg(summary.tables).arg(summary.rows).arg(path)
++                                : tr("导出失败：%1").arg(error));
++}
++
++}  // namespace dbmaint
++}  // namespace arp
+diff --git a/qt/src/dbmaint/export_panel.h b/qt/src/dbmaint/export_panel.h
+new file mode 100644
+index 0000000..890a02a
+--- /dev/null
++++ b/qt/src/dbmaint/export_panel.h
+@@ -0,0 +1,64 @@
++#ifndef ARP_DBMAINT_EXPORT_PANEL_H
++#define ARP_DBMAINT_EXPORT_PANEL_H
++
++#include <QCoreApplication>
++#include <QList>
++#include <QWidget>
++
++class QCheckBox;
++class QComboBox;
++class QLabel;
++class QLineEdit;
++class QListWidget;
++class QPushButton;
++
++namespace arp {
++namespace db {
++class Database;
++}
++
++namespace dbmaint {
++
++/*
++ * 数据库维护「配置库导出」页：单表表格文件（可在表格软件里编辑），或数据包（按类别、按厂站、
++ * 模板，含二进制内容，用来在系统之间搬配置）。做法见 archive/README.md。
++ */
++class ExportPanel : public QWidget {
++    Q_DECLARE_TR_FUNCTIONS(ExportPanel)
++
++public:
++    explicit ExportPanel(QWidget *parent = nullptr);
++
++    /* 没接配置库时传空指针，页上的操作都不可用。 */
++    void setDatabase(arp::db::Database *database);
++    /* 窗口里有后台任务在跑时为真：这时页上的操作不可用（后台任务和这里用同一个连接）。 */
++    void setBusy(bool busy);
++
++private:
++    enum Mode { ModeTable, ModeCategories, ModeSite, ModeTemplate };
++
++    void updateMode();
++    void updateEnabled();
++    void loadSites();
++    void browse();
++    void runExport();
++
++    arp::db::Database *m_database;
++    bool m_busy;
++    QLabel *m_state;
++    QComboBox *m_mode;
++    QComboBox *m_table;
++    QListWidget *m_categories;
++    QComboBox *m_site;
++    QCheckBox *m_common;
++    QLineEdit *m_path;
++    QLineEdit *m_note;
++    QPushButton *m_browse;
++    QPushButton *m_export;
++    QLabel *m_result;
++};
++
++}  // namespace dbmaint
++}  // namespace arp
++
++#endif  // ARP_DBMAINT_EXPORT_PANEL_H
+diff --git a/qt/src/dbmaint/import_panel.cpp b/qt/src/dbmaint/import_panel.cpp
+new file mode 100644
+index 0000000..37c6b60
+--- /dev/null
++++ b/qt/src/dbmaint/import_panel.cpp
+@@ -0,0 +1,239 @@
++#include "import_panel.h"
++
++#include "archive_runner.h"
++#include "arp/db/database.h"
++#include "arp/dbmaint/package_service.h"
++#include "arp/dbmaint/table_titles.h"
++#include "dbmaint_style.h"
++
++#include <QComboBox>
++#include <QFileDialog>
++#include <QFormLayout>
++#include <QHBoxLayout>
++#include <QHeaderView>
++#include <QLabel>
++#include <QLineEdit>
++#include <QMessageBox>
++#include <QPlainTextEdit>
++#include <QPushButton>
++#include <QTableWidget>
++#include <QVBoxLayout>
++
++namespace arp {
++namespace dbmaint {
++
++namespace {
++
++QTableWidgetItem *cell(const QString &text, bool number) {
++    QTableWidgetItem *item = new QTableWidgetItem(text);
++    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
++    if (number) {
++        item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
++    }
++    return item;
++}
++
++}  // namespace
++
++ImportPanel::ImportPanel(QWidget *parent)
++    : QWidget(parent), m_database(nullptr), m_busy(false), m_previewRows(0), m_previewConflicts(0) {
++    QVBoxLayout *layout = new QVBoxLayout(this);
++    DbMaintStyle::polish(layout);
++    layout->addWidget(DbMaintStyle::title(tr("配置库导入"), this));
++    layout->addWidget(DbMaintStyle::hint(
++        tr("先预览：核对文件内容并与库里已有的数据比对，没有问题才能导入。导入一次做完，中途出错时库保持原样。"
++           "导入前建议先备份。"),
++        this));
++    m_state = DbMaintStyle::hint(QString(), this);
++    layout->addWidget(m_state);
++
++    QFormLayout *form = new QFormLayout();
++    DbMaintStyle::polish(form);
++    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
++    QHBoxLayout *fileRow = new QHBoxLayout();
++    DbMaintStyle::polish(fileRow);
++    m_path = new QLineEdit(this);
++    m_path->setPlaceholderText(tr("数据包或表格文件"));
++    m_browse = DbMaintStyle::button(tr("浏览"), false, this);
++    fileRow->addWidget(m_path, 1);
++    fileRow->addWidget(m_browse);
++    form->addRow(tr("文件"), fileRow);
++    m_table = new QComboBox(this);
++    const QStringList tables = titledConfigTables();
++    for (const QString &table : tables) {
++        m_table->addItem(tableTitle(table), table);
++    }
++    form->addRow(tr("表格文件的内容"), m_table);
++    m_policy = new QComboBox(this);
++    m_policy->addItem(tr("遇到内容不同的同编号数据时停止"), static_cast<int>(ConflictPolicy::Stop));
++    m_policy->addItem(tr("保留库里已有的数据，只加新的"), static_cast<int>(ConflictPolicy::Skip));
++    m_policy->addItem(tr("用文件内容覆盖库里同编号的数据"), static_cast<int>(ConflictPolicy::Overwrite));
++    m_policy->addItem(tr("先清除范围内原有的数据再导入"), static_cast<int>(ConflictPolicy::Replace));
++    form->addRow(tr("冲突处理"), m_policy);
++    layout->addLayout(form);
++
++    m_grid = new QTableWidget(0, 6, this);
++    m_grid->setHorizontalHeaderLabels(QStringList() << tr("内容") << tr("文件行数") << tr("新增") << tr("相同")
++                                                    << tr("不同") << tr("问题"));
++    m_grid->verticalHeader()->setVisible(false);
++    m_grid->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
++    m_grid->horizontalHeader()->setStretchLastSection(true);
++    layout->addWidget(m_grid, 1);
++    m_problems = new QPlainTextEdit(this);
++    m_problems->setReadOnly(true);
++    m_problems->setPlaceholderText(tr("预览发现的问题列在这里"));
++    m_problems->setMaximumHeight(fontMetrics().height() * 6);
++    layout->addWidget(m_problems);
++
++    QHBoxLayout *buttons = new QHBoxLayout();
++    DbMaintStyle::polish(buttons);
++    m_preview = DbMaintStyle::button(tr("预览"), false, this);
++    m_preview->setObjectName(QStringLiteral("import.preview"));
++    m_commit = DbMaintStyle::button(tr("确认导入"), true, this);
++    buttons->addWidget(m_preview);
++    buttons->addWidget(m_commit);
++    buttons->addStretch(1);
++    layout->addLayout(buttons);
++    m_result = DbMaintStyle::result(this);
++    layout->addWidget(m_result);
++
++    connect(m_browse, &QPushButton::clicked, this, [this]() { browse(); });
++    connect(m_path, &QLineEdit::textChanged, this, [this]() { updateInputs(); });
++    connect(m_table, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
++            [this](int) { updateInputs(); });
++    connect(m_preview, &QPushButton::clicked, this, [this]() { runPreview(); });
++    connect(m_commit, &QPushButton::clicked, this, [this]() { runImport(); });
++    setDatabase(nullptr);
++}
++
++void ImportPanel::setBusy(bool busy) {
++    m_busy = busy;
++    updateInputs();
++}
++
++void ImportPanel::setDatabase(arp::db::Database *database) {
++    m_database = database;
++    const bool ready = database != nullptr && database->isOpen();
++    m_state->setText(ready ? QString() : tr("连接配置库后才能导入。"));
++    m_state->setVisible(!ready);
++    m_previewed.clear();
++    updateInputs();
++}
++
++bool ImportPanel::isTableFile() const {
++    return m_path->text().trimmed().endsWith(QLatin1String(".csv"), Qt::CaseInsensitive);
++}
++
++QString ImportPanel::previewKey() const {
++    return m_path->text().trimmed() + QLatin1Char('\n') + (isTableFile() ? m_table->currentData().toString() : QString());
++}
++
++void ImportPanel::updateInputs() {
++    const bool ready = !m_busy && m_database != nullptr && m_database->isOpen();
++    m_table->setEnabled(isTableFile());
++    m_browse->setEnabled(!m_busy);
++    m_preview->setEnabled(ready);
++    m_commit->setEnabled(ready && !m_previewed.isEmpty() && m_previewed == previewKey());
++}
++
++void ImportPanel::browse() {
++    const QString path = QFileDialog::getOpenFileName(this, tr("选择要导入的文件"), m_path->text(),
++                                                      tr("数据包或表格文件 (*.arpdat *.csv)"));
++    if (!path.isEmpty()) {
++        m_path->setText(path);
++    }
++}
++
++void ImportPanel::runPreview() {
++    if (m_database == nullptr || !m_database->isOpen()) {
++        return;
++    }
++    m_previewed.clear();
++    m_grid->setRowCount(0);
++    m_problems->clear();
++    const QString path = m_path->text().trimmed();
++    if (path.isEmpty()) {
++        DbMaintStyle::showResult(m_result, false, tr("先选择要导入的文件"));
++        updateInputs();
++        return;
++    }
++    ImportPreview preview;
++    QString error;
++    bool ok = false;
++    if (isTableFile()) {
++        ok = previewTableCsv(m_database, m_table->currentData().toString(), path, &preview, &error);
++    } else {
++        ArchiveRunner runner(this, tr("正在预览"));
++        ok = previewPackage(m_database, path, &preview, &runner, &error);
++    }
++    if (!ok) {
++        DbMaintStyle::showResult(m_result, false, tr("预览失败：%1").arg(error));
++        updateInputs();
++        return;
++    }
++    m_previewRows = 0;
++    m_previewConflicts = preview.conflicts();
++    QStringList problems = preview.problems;
++    for (const TablePreview &table : preview.tables) {
++        const int row = m_grid->rowCount();
++        m_grid->insertRow(row);
++        m_grid->setItem(row, 0, cell(tableTitle(table.table), false));
++        m_grid->setItem(row, 1, cell(QString::number(table.fileRows), true));
++        m_grid->setItem(row, 2, cell(QString::number(table.newRows), true));
++        m_grid->setItem(row, 3, cell(QString::number(table.sameRows), true));
++        m_grid->setItem(row, 4, cell(QString::number(table.differentRows), true));
++        m_grid->setItem(row, 5, cell(QString::number(table.problemCount), true));
++        m_previewRows += table.fileRows;
++        for (const QString &problem : table.problems) {
++            problems.append(QStringLiteral("%1：%2").arg(tableTitle(table.table), problem));
++        }
++    }
++    m_problems->setPlainText(problems.join(QLatin1Char('\n')));
++    if (!preview.valid()) {
++        DbMaintStyle::showResult(m_result, false, tr("文件有问题（见上），修正后重新预览"));
++    } else {
++        m_previewed = previewKey();
++        DbMaintStyle::showResult(m_result, true,
++                                 tr("预览通过：共 %1 行，其中 %2 行与库里同编号的数据内容不同").arg(m_previewRows).arg(m_previewConflicts));
++    }
++    updateInputs();
++}
++
++void ImportPanel::runImport() {
++    if (m_database == nullptr || m_previewed != previewKey()) {
++        return;
++    }
++    const ConflictPolicy policy = static_cast<ConflictPolicy>(m_policy->currentData().toInt());
++    QMessageBox box(QMessageBox::Question, tr("确认导入"),
++                    tr("按「%1」导入 %2 行，其中 %3 行与库里内容不同。导入一次做完，出错时库保持原样。")
++                        .arg(m_policy->currentText())
++                        .arg(m_previewRows)
++                        .arg(m_previewConflicts),
++                    QMessageBox::Yes | QMessageBox::No, this);
++    box.setButtonText(QMessageBox::Yes, tr("确认"));
++    box.setButtonText(QMessageBox::No, tr("取消"));
++    if (box.exec() != QMessageBox::Yes) {
++        return;
++    }
++    QString error;
++    ArchiveSummary summary;
++    bool ok = false;
++    {
++        ArchiveRunner runner(this, tr("正在导入"));
++        ok = isTableFile() ? importTableCsv(m_database, m_table->currentData().toString(), m_path->text().trimmed(), policy,
++                                           &runner, &summary, &error)
++                           : importPackage(m_database, m_path->text().trimmed(), policy, &runner, &summary, &error);
++    }
++    m_previewed.clear();
++    updateInputs();
++    DbMaintStyle::showResult(m_result, ok,
++                             ok ? tr("已导入：新增 %1 行，覆盖 %2 行，保留 %3 行，清除 %4 行")
++                                      .arg(summary.inserted)
++                                      .arg(summary.updated)
++                                      .arg(summary.skipped)
++                                      .arg(summary.deleted)
++                                : tr("导入失败，库保持原样：%1").arg(error));
++}
++
++}  // namespace dbmaint
++}  // namespace arp
+diff --git a/qt/src/dbmaint/import_panel.h b/qt/src/dbmaint/import_panel.h
+new file mode 100644
+index 0000000..225e748
+--- /dev/null
++++ b/qt/src/dbmaint/import_panel.h
+@@ -0,0 +1,65 @@
++#ifndef ARP_DBMAINT_IMPORT_PANEL_H
++#define ARP_DBMAINT_IMPORT_PANEL_H
++
++#include <QCoreApplication>
++#include <QList>
++#include <QString>
++#include <QWidget>
++
++class QComboBox;
++class QLabel;
++class QLineEdit;
++class QPlainTextEdit;
++class QPushButton;
++class QTableWidget;
++
++namespace arp {
++namespace db {
++class Database;
++}
++
++namespace dbmaint {
++
++/*
++ * 数据库维护「配置库导入」页：先预览（校验文件、与库里比对），没有问题才能确认导入；
++ * 导入在一个事务里做完，失败整体回滚。冲突处理缺省是遇到内容不同的同编号行就停止。
++ */
++class ImportPanel : public QWidget {
++    Q_DECLARE_TR_FUNCTIONS(ImportPanel)
++
++public:
++    explicit ImportPanel(QWidget *parent = nullptr);
++
++    void setDatabase(arp::db::Database *database);
++    /* 窗口里有后台任务在跑时为真：这时页上的操作不可用（后台任务和这里用同一个连接）。 */
++    void setBusy(bool busy);
++
++private:
++    bool isTableFile() const;
++    QString previewKey() const;
++    void browse();
++    void updateInputs();
++    void runPreview();
++    void runImport();
++
++    arp::db::Database *m_database;
++    bool m_busy;
++    QLabel *m_state;
++    QLineEdit *m_path;
++    QPushButton *m_browse;
++    QComboBox *m_table;
++    QComboBox *m_policy;
++    QPushButton *m_preview;
++    QPushButton *m_commit;
++    QTableWidget *m_grid;
++    QPlainTextEdit *m_problems;
++    QLabel *m_result;
++    QString m_previewed;  // 预览通过时的文件和表，变了就要重新预览
++    qint64 m_previewRows;
++    qint64 m_previewConflicts;
++};
++
++}  // namespace dbmaint
++}  // namespace arp
++
++#endif  // ARP_DBMAINT_IMPORT_PANEL_H
+diff --git a/qt/src/dbmaint/self_check.cpp b/qt/src/dbmaint/self_check.cpp
+index 6083626..28204b8 100644
+--- a/qt/src/dbmaint/self_check.cpp
++++ b/qt/src/dbmaint/self_check.cpp
+@@ -1,7 +1,6 @@
+ #include "self_check.h"
+ 
+ #include "demo_data.h"
+-#include "dbmaint_hooks.h"
+ #include "dbmaint_schema.h"
+ #include "dbmaint_service.h"
+ #include "dbmaint_sql.h"
+@@ -9,9 +8,11 @@
+ #include "dbmaint_style.h"
+ #include "dbmaint_window.h"
+ #include "dbmaint_worker.h"
++#include "arp/db/database.h"
+ 
+ #include <QAtomicInt>
+ #include <QApplication>
++#include <QComboBox>
+ #include <QCoreApplication>
+ #include <QDate>
+ #include <QDir>
+@@ -222,62 +223,6 @@ int runSelfCheck()
+     }
+     expect(!onlineCleaned, "在线改库记录不按年限删除");
+ 
+-    MemorySession gapSession;
+-    expect(seedDemo(&gapSession, &error), "回调桩示例数据");
+-    const int sitesBefore = gapSession.rowCount(QString::fromLatin1("CFGSITE"));
+-    const int jobsBefore = gapSession.rowCount(QString::fromLatin1("ISA300BAK"));
+-    SchemaGapHooks gap;
+-    QStringList columns;
+-    columns << QString::fromLatin1("SITEID") << QString::fromLatin1("SITENAME") << QString::fromLatin1("SITETYPE");
+-    QVector<SqlValue> oneRow;
+-    oneRow << SqlValue::fromText(QString::fromLatin1("8")) << SqlValue::fromText(trLine("另一示例"))
+-           << SqlValue::fromText(QString::fromLatin1("0"));
+-    QVector<QVector<SqlValue> > rows;
+-    rows.append(oneRow);
+-    expect(gap.importRows(&gapSession, QString::fromLatin1("CFGSITE"), columns, rows, 0, &summary, &error),
+-           "导入回调桩返回");
+-    expect(summary.contains(trLine("暂不可用")), "导入说明是回调桩");
+-    expect(gapSession.rowCount(QString::fromLatin1("CFGSITE")) == sitesBefore, "导入回调桩不写库");
+-    expect(gap.backup(&gapSession, QString(), 0, &summary, &error), "备份回调桩返回");
+-    expect(summary.contains(trLine("暂不可用")), "备份说明是回调桩");
+-    expect(gap.restore(&gapSession, QString(), 0, &summary, &error), "恢复回调桩返回");
+-    expect(gapSession.rowCount(QString::fromLatin1("ISA300BAK")) == jobsBefore, "备份回调桩不写作业表");
+-
+-    ConfigTableHooks configHooks;
+-    expect(configHooks.backupModeLabel().contains(trLine("暂不可用")),
+-           "写入配置表时备份仍是回调桩");
+-    const int jobsAtExport = session.rowCount(QString::fromLatin1("ISA300BAK"));
+-    expect(configHooks.backup(&session, QString(), 0, &summary, &error), "配置表钩子的备份回调");
+-    expect(summary.contains(trLine("暂不可用")) &&
+-               session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
+-           "配置表钩子不写备份表");
+-    /* 导出文件放在本次运行独有的临时目录里，多个工作树同时跑自检不会互相覆盖。 */
+-    QTemporaryDir csvDir;
+-    expect(csvDir.isValid(), "建导出用的临时目录");
+-    const QString csvPath = csvDir.filePath(QString::fromLatin1("site.csv"));
+-    expect(configHooks.exportTable(&session, QString::fromLatin1("CFGSITE"), csvPath, 0, &summary, &error),
+-           "导出已有厂站表");
+-    QString csvText;
+-    expect(readTextFile(csvPath, &csvText, &error), "读回导出文件");
+-    expect(csvText.contains(QString::fromLatin1("SITEID")) && csvText.contains(trLine("示例厂站")),
+-           "导出文件含原列名和示例厂站");
+-    QFile extra(csvPath);
+-    expect(extra.open(QIODevice::WriteOnly | QIODevice::Truncate), "重写导入文件");
+-    extra.write("SITEID,SITENAME,SITETYPE\n9,示例厂站二,0\n");
+-    extra.close();
+-    QStringList importColumns;
+-    QVector<QVector<SqlValue> > importRows;
+-    expect(loadTableRows(QString::fromUtf8("SITEID,SITENAME,SITETYPE\n9,示例厂站二,0\n"),
+-                         QString::fromLatin1("CFGSITE"), &importColumns, &importRows, &error),
+-           "解析导入文件");
+-    expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
+-                                  &error),
+-           "导入已有厂站表");
+-    expect(session.rowCount(QString::fromLatin1("CFGSITE")) == 2, "厂站增加一行");
+-    expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
+-                                  &error) == false,
+-           "主键重复被拒绝");
+-
+     const QByteArray savedPassword = qgetenv("ARP_DB_PASSWORD");
+     qunsetenv("ARP_DB_PASSWORD");
+     LibrarySession library;
+@@ -317,12 +262,10 @@ int runSelfCheck()
+     QFile::remove(missingIni);
+ 
+     QAtomicInt cancel;
+-    ConfigTableHooks workerHooks;
+     MemorySession workerSession;
+     expect(seedDemo(&workerSession, &error), "工作线程示例数据");
+     TaskWorker worker(&cancel);
+     worker.setSession(&workerSession);
+-    worker.setHooks(&workerHooks);
+     bool workerOk = false;
+     QEventLoop loop;
+     QObject holder;
+@@ -381,6 +324,12 @@ int runSelfCheck()
+         }
+     }
+     expect(toggle != 0, "有折叠导航");
++    QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
++    QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
++    QPushButton *importPreview = window.findChild<QPushButton *>(QStringLiteral("import.preview"));
++    expect(exportRun != 0 && backupRun != 0 && importPreview != 0 && !exportRun->isEnabled() &&
++               !backupRun->isEnabled() && !importPreview->isEnabled(),
++           "没接配置库时导出、导入、备份不可用");
+     if (toggle != 0 && split != 0) {
+         toggle->click();
+         QApplication::processEvents();
+@@ -480,6 +429,22 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
+     expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("YXNAME")),
+            "SQLite 变位记录仍绑原列名");
+ 
++    /* 导入导出、备份恢复页接到配置库：厂站列表从库里读，操作按钮可用。 */
++    {
++        arp::db::Database database;
++        step(database.loadFromIni(ini, &error) && database.open(&error), "SQLite 另开一个连接给导出页", error);
++        DbMaintWindow window;
++        window.setDatabase(&database);
++        QComboBox *sites = window.findChild<QComboBox *>(QStringLiteral("export.site"));
++        QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
++        QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
++        expect(sites != 0 && sites->count() == 1 && exportRun != 0 && exportRun->isEnabled() && backupRun != 0 &&
++                   backupRun->isEnabled(),
++               "接库后导出页列出厂站，导出和备份可用");
++        window.setDatabase(0);
++        database.close();
++    }
++
+     library.close();
+     QFile::remove(ini);
+     if (g_failed == 0) {
+diff --git a/qt/src/dbmaint/studio/src/dbmaint_page.cpp b/qt/src/dbmaint/studio/src/dbmaint_page.cpp
+index 0528e44..e52000c 100644
+--- a/qt/src/dbmaint/studio/src/dbmaint_page.cpp
++++ b/qt/src/dbmaint/studio/src/dbmaint_page.cpp
+@@ -4,7 +4,6 @@
+ #include "arp/studio/config_page.h"
+ #include "arp/studio/studio_context.h"
+ #include "arp/studio/studio_registry.h"
+-#include "dbmaint_hooks.h"
+ #include "dbmaint_session.h"
+ #include "dbmaint_window.h"
+ 
+@@ -60,14 +59,14 @@ public:
+         }
+         m_window->setWindowFlags(Qt::Widget);
+         m_window->setSession(m_session.get());
+-        m_window->setHooks(&m_hooks);
++        m_window->setDatabase(context->database());
+         QVBoxLayout *root = new QVBoxLayout(this);
+         root->setContentsMargins(0, 0, 0, 0);
+         root->addWidget(m_window);
+         m_window->start();
+     }
+ 
+-    /* 窗口里的后台线程还在用会话和钩子，先删窗口再让成员析构。 */
++    /* 窗口里的后台线程还在用会话，先删窗口再让成员析构。 */
+     ~DbMaintPage() override { delete m_window; }
+ 
+     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
+@@ -79,7 +78,6 @@ public:
+ 
+ private:
+     std::unique_ptr<Session> m_session;
+-    ConfigTableHooks m_hooks;
+     DbMaintWindow *m_window;
+ };
+ 
