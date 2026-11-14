@@ -31,10 +31,24 @@ private:
         Low
     };
 
+    // 遥测的越限状态：正常、越上限、越上上限、越下限、越下下限。
+    enum class LimitState { Normal = 0, High, HighHigh, Low, LowLow };
+
     QString displayText(int row, int column) const;
+    QString monitorReal(int row, const ColumnSpec &field, const QVariant &value) const;
+    bool monitorInteger(int row, const char *name, qint64 number, QString *text) const;
+    QVariant monitorColor(int row, int column, int role) const;
+    bool hoverLimitCell(int column) const;
+    QString headerText(const ColumnSpec &field) const;
+
     AlarmTone alarmTone(int row) const;
-    bool qualityBad(int row) const;
+    LimitState limitState(int row) const;
+    QString limitLabel(LimitState state) const;
+    QString limitTooltip(int row) const;
+    QString qualityLabel(qint64 bits) const;
+    QString signalTypeText(qint64 type) const;
     QString unitText(int row) const;
+    QString monitorUnit(int row) const;
     QString withAlarmMark(const QString &text, AlarmTone tone) const;
 
     MemoryStore *store_;

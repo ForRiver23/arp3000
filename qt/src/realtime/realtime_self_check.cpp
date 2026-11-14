@@ -5,8 +5,14 @@
 #include "realtime_page.h"
 #include "realtime_table_model.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
+#include <QDateTime>
+#include <QGuiApplication>
+#include <QPalette>
+#include <QSettings>
+#include <QTemporaryDir>
 #include <QAbstractItemView>
 #include <QBrush>
 #include <QColor>
@@ -321,9 +327,203 @@ bool widgetCanShow(QWidget *widget, QString *why)
     return false;
 }
 
+QString tipAt(QTableView *view, int row, int column)
+{
+    if (view == 0 || view->model() == 0 || row < 0 || column < 0) {
+        return QString();
+    }
+    return view->model()->data(view->model()->index(row, column), Qt::ToolTipRole).toString();
+}
+
+QColor foregroundAt(QTableView *view, int row, int column)
+{
+    if (view == 0 || view->model() == 0 || row < 0 || column < 0) {
+        return QColor();
+    }
+    const QVariant value =
+        view->model()->data(view->model()->index(row, column), Qt::ForegroundRole);
+    return value.canConvert<QBrush>() ? value.value<QBrush>().color() : QColor();
+}
+
+// 监视页默认只显示 shown 里的列，其余列隐藏。
+void checkShown(RealtimePage *page, int tab, const QStringList &shown, QStringList *errors)
+{
+    QTableView *view = page->tableView(tab);
+    for (int column = 0; column < page->columnCount(tab); ++column) {
+        const bool want = shown.contains(page->columnName(tab, column));
+        if (view->isColumnHidden(column) == want) {
+            fail(errors, page->tabTitle(tab) + QStringLiteral(" 列的显示不对：")
+                             + page->columnHeader(tab, column));
+        }
+    }
+}
+
+// 监视页：默认列、记住显示设置、限值悬浮、提示里没有表名列名、品质和遥信颜色、告警级别。
+// 样例队列由 topUp 补到 4 项，取到队列空永远不会结束。这里数出排在前面的项，
+// 取到自己放进去的那一项为止（队列是先进先出，topUp 只往后面补）。
+void pumpThrough(MemoryStore *store, const YcQueueItem &item, QStringList *errors)
+{
+    const int ahead = store->stats().ycDepth;
+    if (!store->enqueueYc(item)) {
+        fail(errors, QStringLiteral("品质测试项没有进队列"));
+        return;
+    }
+    for (int i = 0; i <= ahead; ++i) {
+        store->pump();
+    }
+}
+
+void checkMonitorView(RealtimePage *page, QSettings *settings, QStringList *errors)
+{
+    checkShown(page, 0,
+               QStringList() << QStringLiteral("YCSIGNALNAME") << QStringLiteral("REALVALUE")
+                             << QStringLiteral("STATUS") << QStringLiteral("BREAKLIMIT")
+                             << QStringLiteral("CURRENTTIMETAG") << QStringLiteral("BAYID"),
+               errors);
+    checkShown(page, 1,
+               QStringList() << QStringLiteral("YXSIGNALNAME") << QStringLiteral("REALVALUE")
+                             << QStringLiteral("STATUS") << QStringLiteral("ALARMSIGNALTYPE")
+                             << QStringLiteral("CURRENTTIMETAG") << QStringLiteral("BAYID"),
+               errors);
+    checkShown(page, 2,
+               QStringList() << QStringLiteral("YMSIGNALNAME") << QStringLiteral("REALVALUE")
+                             << QStringLiteral("STATUS") << QStringLiteral("CURRENTTIMETAG")
+                             << QStringLiteral("BAYID"),
+               errors);
+
+    // 显示过的隐藏列，在新开的页面里仍然显示。
+    const int limit = columnOf(page, 0, "ALARMTOP");
+    page->setColumnVisible(0, limit, true);
+    RealtimePage reopened(0, settings);
+    if (reopened.tableView(0)->isColumnHidden(limit)) {
+        fail(errors, QStringLiteral("表头勾选的列没有记住"));
+    }
+    page->setColumnVisible(0, limit, false);
+
+    QTableView *analog = page->tableView(0);
+    const int analogName = columnOf(page, 0, "YCSIGNALNAME");
+    const int analogValue = columnOf(page, 0, "REALVALUE");
+    const int analogStatus = columnOf(page, 0, "STATUS");
+    const int analogBreak = columnOf(page, 0, "BREAKLIMIT");
+    const int highRow = rowContaining(analog, analogName, QStringLiteral("线路电流"));
+    const int normalRow = rowContaining(analog, analogName, QStringLiteral("母线电压"));
+    if (highRow >= 0) {
+        const QString tip = tipAt(analog, highRow, analogValue);
+        if (tip != tipAt(analog, highRow, analogBreak)) {
+            fail(errors, QStringLiteral("限值提示在实时值和越限单元格上不一致"));
+        }
+        const QStringList wanted =
+            QStringList() << QStringLiteral("告警上限：400") << QStringLiteral("告警下限：0")
+                          << QStringLiteral("上上限：500") << QStringLiteral("当前：越上限");
+        for (int i = 0; i < wanted.size(); ++i) {
+            if (!tip.contains(wanted.at(i))) {
+                fail(errors, QStringLiteral("限值提示缺少：") + wanted.at(i));
+            }
+        }
+    }
+    if (normalRow >= 0
+        && !tipAt(analog, normalRow, analogBreak).contains(QStringLiteral("当前：正常"))) {
+        fail(errors, QStringLiteral("正常遥测的限值提示没有写当前正常"));
+    }
+
+    // 提示和表头里不出现大写的表名、列名。
+    const QRegExp identifier(QStringLiteral("[A-Z]{4,}"));
+    for (int tab = 0; tab < 3; ++tab) {
+        QTableView *view = page->tableView(tab);
+        for (int column = 0; column < page->columnCount(tab); ++column) {
+            const QString header =
+                view->model()->headerData(column, Qt::Horizontal, Qt::ToolTipRole).toString();
+            if (header.contains(identifier)) {
+                fail(errors, QStringLiteral("表头提示里有列名：") + header);
+            }
+        }
+    }
+    for (int row = 0; row < analog->model()->rowCount() && highRow >= 0; ++row) {
+        if (tipAt(analog, row, analogValue).contains(identifier)) {
+            fail(errors, QStringLiteral("限值提示里有列名"));
+            break;
+        }
+    }
+    const QTableView *binding = page->findChild<QTableView *>(QStringLiteral("bindingView"));
+    if (binding != 0) {
+        for (int column = 0; column < 4; ++column) {
+            if (tipAt(const_cast<QTableView *>(binding), 0, column).contains(identifier)) {
+                fail(errors, QStringLiteral("信号绑定的提示里有列名"));
+            }
+        }
+    }
+
+    // 遥信：合红、分绿；告警级别缺省是事故，写文字并着色。
+    // 放在品质测试之前读：品质测试要取队列，取一次也会推进遥信和 SOE 队列，读到的就不是样例初值了。
+    QTableView *digital = page->tableView(1);
+    const int digitalName = columnOf(page, 1, "YXSIGNALNAME");
+    const int digitalValue = columnOf(page, 1, "REALVALUE");
+    const int digitalType = columnOf(page, 1, "ALARMSIGNALTYPE");
+    const int breakerRow = rowContaining(digital, digitalName, QStringLiteral("断路器位置"));
+    const int switchRow = rowContaining(digital, digitalName, QStringLiteral("隔离开关位置"));
+    if (breakerRow < 0 || switchRow < 0) {
+        fail(errors, QStringLiteral("遥信样例行找不到"));
+    } else {
+        if (cellText(digital, breakerRow, digitalValue) != QStringLiteral("合")
+            || foregroundAt(digital, breakerRow, digitalValue) != ui::SymbolColors::closed()) {
+            fail(errors, QStringLiteral("合位没有写「合」或颜色不是合闸红"));
+        }
+        if (cellText(digital, switchRow, digitalValue) != QStringLiteral("分")
+            || foregroundAt(digital, switchRow, digitalValue) != ui::SymbolColors::open()) {
+            fail(errors, QStringLiteral("分位没有写「分」或颜色不是分闸绿"));
+        }
+        if (cellText(digital, breakerRow, digitalType) != QStringLiteral("事故")
+            || !foregroundAt(digital, breakerRow, digitalType).isValid()) {
+            fail(errors, QStringLiteral("告警级别没有写「事故」或没有着色"));
+        }
+    }
+
+    // 品质异常：标签写中文，着色，值文字变灰；恢复正常后颜色消失。
+    if (normalRow >= 0) {
+        MemoryStore *store = page->store();
+        YcQueueItem item;
+        item.YCSIGNALID = 101;
+        item.REALVALUE = 110.4;
+        item.STATUS = 0x80;
+        item.BREAKLIMIT = 0;
+        item.CURRENTTIMETAG = QDateTime::currentDateTime();
+        pumpThrough(store, item, errors);
+        const QPalette palette = QGuiApplication::palette();
+        if (cellText(analog, normalRow, analogStatus) != QStringLiteral("无效")
+            || !backgroundAt(analog, normalRow, analogStatus).isValid()) {
+            fail(errors, QStringLiteral("无效品质没有写「无效」或没有着色"));
+        }
+        if (foregroundAt(analog, normalRow, analogValue)
+            != palette.color(QPalette::Disabled, QPalette::Text)) {
+            fail(errors, QStringLiteral("品质异常时实时值没有变灰"));
+        }
+        item.STATUS = 0;
+        pumpThrough(store, item, errors);
+        if (cellText(analog, normalRow, analogStatus) != QStringLiteral("正常")
+            || backgroundAt(analog, normalRow, analogStatus).isValid()) {
+            fail(errors, QStringLiteral("品质恢复后仍有颜色"));
+        }
+    }
+
+    // 间隔列：表头写「间隔」，样例里能取到名称的显示名称。
+    const int bayColumn = columnOf(page, 0, "BAYID");
+    if (page->columnHeader(0, bayColumn) != QStringLiteral("间隔")
+        || (normalRow >= 0
+            && cellText(analog, normalRow, bayColumn) != QStringLiteral("示例 1 号间隔"))) {
+        fail(errors, QStringLiteral("间隔列没有显示名称"));
+    }
+}
+
 void checkWindow(QStringList *errors)
 {
-    RealtimeWindow window;
+    // 列的显示设置写进临时文件，不碰用户的 QSettings。
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        fail(errors, QStringLiteral("无法建立自检用的临时目录"));
+        return;
+    }
+    QSettings settings(dir.path() + QStringLiteral("/realtime.ini"), QSettings::IniFormat);
+    RealtimeWindow window(0, &settings);
     window.page()->setPumpEnabled(false);
     window.resize(420, 640);
     window.show();
@@ -409,6 +609,9 @@ void checkWindow(QStringList *errors)
         if (view->model() != 0) {
             const QFontMetrics metrics(view->horizontalHeader()->font());
             for (int column = 0; column < view->model()->columnCount(); ++column) {
+                if (view->isColumnHidden(column)) {
+                    continue;
+                }
                 const QString text = view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
                 const int needed = metrics.boundingRect(text).width();
                 if (view->columnWidth(column) + 1 < needed) {
@@ -498,18 +701,19 @@ void checkWindow(QStringList *errors)
             || backgroundAt(analog, normalRow, analogStatus).isValid()) {
             fail(errors, QStringLiteral("正常品质不是中文或被涂红"));
         }
-        if (cellText(analog, normalRow, analogBreak) != QStringLiteral("否")
+        if (cellText(analog, normalRow, analogBreak) != QStringLiteral("正常")
             || backgroundAt(analog, normalRow, analogBreak).isValid()) {
             fail(errors, QStringLiteral("未越限被着色"));
         }
         const QString highValue = cellText(analog, highRow, analogValue);
-        const QColor highBg = backgroundAt(analog, highRow, analogValue);
-        if (!highValue.contains(QStringLiteral("▲")) || !highValue.contains(QStringLiteral("安"))
-            || !redDominant(highBg) || greenDominant(highBg)) {
-            fail(errors, QStringLiteral("越上限没有标记或颜色不对：") + highValue);
+        const QColor highBg = backgroundAt(analog, highRow, analogBreak);
+        if (highValue != QStringLiteral("420 安")
+            || backgroundAt(analog, highRow, analogValue).isValid()) {
+            fail(errors, QStringLiteral("越限的实时值不是「420 安」或被着色：") + highValue);
         }
-        if (!cellText(analog, highRow, analogBreak).contains(QStringLiteral("越上限"))) {
-            fail(errors, QStringLiteral("越限标志没有中文"));
+        if (cellText(analog, highRow, analogBreak) != QStringLiteral("越上限")
+            || !redDominant(highBg) || greenDominant(highBg)) {
+            fail(errors, QStringLiteral("越上限标签没有中文或颜色不对"));
         }
         if (!cellText(analog, frequencyRow, analogValue).contains(QStringLiteral("赫兹"))) {
             fail(errors, QStringLiteral("频率没有单位"));
@@ -520,6 +724,7 @@ void checkWindow(QStringList *errors)
         }
     }
 
+    checkMonitorView(page, &settings, errors);
     QTableView *power = page->tableView(2);
     const int powerName = columnOf(page, 2, "YMSIGNALNAME");
     const int powerValue = columnOf(page, 2, "REALVALUE");
