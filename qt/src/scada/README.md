@@ -100,7 +100,7 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 
   | 键 | 缺省 | 含义 |
   | --- | --- | --- |
-  | `alarm` | `false` | 置数是否产生变位、SOE、越限告警。为 `true` 时置数值按好品质交给运行库，事件名（YXNAME、SIGNALNAME）前加「[置数]」（标记写法待与人机分道确认）；断面品质仍是 Substituted |
+  | `alarm` | `false` | 置数是否产生变位、SOE、越限告警。为 `true` 时置数值按好品质交给运行库，事件名（YXNAME、SIGNALNAME）前加「【置数】」（全角方括号，与人机分道约定）；断面品质仍是 Substituted |
   | `keep` | `true` | scada 重启后是否保持置数、封锁。保持时启动后把记录里的点重新写成人工值；不保持时启动后逐个取消、解除并各记一条 |
   | `file` | 数据库配置文件旁边的 `arp_scada_manual.json` | 全部人工点的本机记录 |
 

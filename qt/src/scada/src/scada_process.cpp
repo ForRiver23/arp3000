@@ -62,10 +62,10 @@ QString processText(const char *source)
     return QCoreApplication::translate("ScadaProcess", source);
 }
 
-// 置数产生的告警在事件名前加置数标记，人机据此区分（标记的写法待与人机分道确认）。
+// 置数产生的告警在事件名前加置数标记「【置数】」（全角方括号，与人机分道约定），人机据此区分。
 void markManual(ScadaEvents *events)
 {
-    const QString mark = processText("[置数]");
+    const QString mark = processText("【置数】");
     for (HtCosLog &row : events->cos) {
         row.YXNAME = mark + row.YXNAME;
     }

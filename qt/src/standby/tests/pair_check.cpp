@@ -107,7 +107,7 @@ struct NodeStatus {
     qint64 chunksSent = 0;
     qint64 applyErrors = 0;
     qint64 storeLastFlushUs = 0;
-    // 写 RTNODEINFO、改库日志落库失败的次数。两者共用一条连接，互相顶掉连接时会涨。
+    // 写 RTNODEINFO、改库日志落库失败的次数，正常运行时为 0。
     qint64 nodeInfoFailures = -1;
     qint64 storeFailures = -1;
     QString modifyError;

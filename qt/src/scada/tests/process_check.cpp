@@ -372,7 +372,8 @@ void scenarioOutage(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, co
     expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000022000LL}), kOk,
                  "outage: yx change 1 again");
     QThread::msleep(2500);
-    expectEq(countOf(verifier, QStringLiteral("HTCOSLOG"), QString()), before,
+    // 独占锁期间别的连接读不了库，用持锁的连接自己数：scada 一行也没写进去。
+    expectEq(countOf(&blocker, QStringLiteral("HTCOSLOG"), QString()), before,
              "outage: no rows written while the database is locked");
 
     // 放开锁，缓冲里的事件应当补写完。
@@ -380,7 +381,6 @@ void scenarioOutage(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, co
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTCOSLOG"), QString()) > before;
     }, kWaitMs), "outage: buffered events written after recovery");
-    // blocker 保持打开到本场景结束。关掉它会同时断开共用驱动模块的验证连接。
 
     // 写库进程可能正在写，读取遇到短暂锁时重试。
     QList<QStringList> rows;
@@ -756,7 +756,7 @@ void scenarioManualRestart(RtdbMng &front, arp::db::Database *verifier, QProcess
 
     const QString markedLimit = QStringLiteral("SIGNALID = %1 AND SIGNALNAME LIKE '%2%'")
                                     .arg(ycId)
-                                    .arg(utf8Text("[置数]"));
+                                    .arg(utf8Text("【置数】"));
     expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, ycId,
                           limit + 30.0),
                "restart: over-limit set queued");
@@ -1006,11 +1006,6 @@ int main(int argc, char *argv[])
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioSpool(front, &verifier, &scada, paths, iniPath, instance, spoolPath, yxId);
     }
-    // 落地用例里的第二条连接关闭时把验证连接也带走了（arp_db 的 SQLite 驱动给同一进程里的每个
-    // Database 起同一个连接名，后开的顶掉先开的），这里重开验证连接。
-    verifier.close();
-    expectTrue(verifier.loadFromIni(iniPath, &error) && verifier.open(&error),
-               "verifier reopens the database");
     // arp_scada 缺省把人工点的本机记录放在数据库配置文件旁边。
     const QString manualPath
         = QDir(tempDir.path()).filePath(QStringLiteral("arp_scada_manual.json"));
