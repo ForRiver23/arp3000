@@ -1,5 +1,7 @@
 #include "arp/canvas/sld_decision.h"
 
+#include "arp/realtime/live_data_source.h"
+
 #include <QtGlobal>
 
 #include <cmath>
@@ -33,7 +35,8 @@ DisplayState::DisplayState()
       lampOn(false),
       tagged(false),
       overLimit(false),
-      morphFileId(0) {}
+      morphFileId(0),
+      manual(0) {}
 
 bool DisplayState::operator==(const DisplayState &other) const
 {
@@ -42,7 +45,7 @@ bool DisplayState::operator==(const DisplayState &other) const
            blink == other.blink && unconfirmed == other.unconfirmed && visible == other.visible &&
            lampOn == other.lampOn && tagged == other.tagged && overLimit == other.overLimit &&
            morphFileId == other.morphFileId && fillColor == other.fillColor &&
-           strokeColor == other.strokeColor && text == other.text;
+           strokeColor == other.strokeColor && text == other.text && manual == other.manual;
 }
 
 bool DisplayState::operator!=(const DisplayState &other) const
@@ -74,8 +77,15 @@ Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 ti
     if (!connected) {
         return Credibility::Disconnected;
     }
-    if (!present || status != 0) {
+    /* 人工置数、封锁的两位不算品质无效；人工值的时标不随现场走，也不按过期算（sld-runtime 第 7
+     * 节）。 */
+    const qint64 manualBits =
+        arp::realtime::kLiveQualityBlocked | arp::realtime::kLiveQualitySubstituted;
+    if (!present || (status & ~manualBits) != 0) {
         return Credibility::Invalid;
+    }
+    if ((status & manualBits) != 0) {
+        return Credibility::Normal;
     }
     const qint64 limit = qMax<qint64>(kStaleCycles * static_cast<qint64>(periodMs), kMinStaleMs);
     if (nowMs - timeTag > limit) {

@@ -17,6 +17,7 @@
 
 class QGraphicsObject;
 class QGraphicsView;
+class QMenu;
 class QLabel;
 class QPushButton;
 class QTimer;
@@ -72,6 +73,16 @@ public:
     /* 图元图形中心在视口里的位置（自检模拟鼠标用）；没有这个图元时为 (-1, -1)。 */
     QPoint viewPosOf(const QString &elementId) const;
     QWidget *canvasViewport() const;
+    /* 人工置数、封锁（sld-runtime 第 7 节）：能不能操作（值班员、维护登录后）。 */
+    void setManualAllowed(bool allowed);
+    /* 右键菜单：有关联的图元「人工置数…」「取消置数」「封锁」「解除封锁」，开关类另有「置合」「置分」；
+     * 没有关联时返回 nullptr。菜单归调用方。按当前的人工状态决定哪几项能点。 */
+    QMenu *buildManualMenu(const QString &elementId, QWidget *parent);
+    /* 图元关联的点现在的人工状态：0 没有、1 置数、2 封锁。 */
+    int manualStateOf(const QString &elementId) const;
+    /* 人工操作的说明（谁、什么时候起），信息卡上用；运行程序按 scada 的本机记录给。 */
+    void setManualNoteLookup(
+        const std::function<QString(const arp::canvas::ElementInfo &)> &lookup);
     /* 图元在画面上的图元项，自检用；没有时为 nullptr。 */
     arp::canvas::NodeGraphicsItem *nodeOf(const QString &elementId) const;
     bool offlineNoticeVisible() const;
@@ -95,6 +106,9 @@ protected:
 signals:
     /* 单击图元时发出（由场景的选择变化转出）。elementId 为空表示取消选择。 */
     void elementClicked(const QString &elementId);
+    /* 右键菜单选了人工操作：action 1 置数（value 是值）、2 取消置数、3 封锁、4 解除封锁。
+     * 「置合」「置分」是置数 1、0。 */
+    void manualRequested(const QString &elementId, int action, double value);
 
 private:
     void fitDiagram();
@@ -128,6 +142,8 @@ private:
     QTimer *m_cardTimer;
     QString m_hoverId;
     QPoint m_hoverPos;
+    bool m_manualAllowed;
+    std::function<QString(const arp::canvas::ElementInfo &)> m_manualNoteLookup;
 };
 
 } // namespace client

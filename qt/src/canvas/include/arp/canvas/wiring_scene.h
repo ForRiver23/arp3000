@@ -179,6 +179,7 @@ private:
     friend class NameLabelItem;
 
     void attachNameLabel(NameLabelItem *label);
+    QRectF manualBadgeRect() const;
     symbols::SymbolState shownState() const;
     void paintRuntime(QPainter *painter);
 

@@ -14,6 +14,7 @@
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
+#include "arp/canvas/element_info.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/launcher/status_server.h"
@@ -57,6 +58,7 @@
 #include <QWidgetAction>
 
 #include <functional>
+#include <memory>
 
 namespace arp {
 namespace client {
@@ -415,7 +417,13 @@ bool checkProcessGuard(TaskBar *bar, QString *error) {
 /* 记录确认写入的内存数据源：确认队列在这里就是确认记录列表。 */
 class RecordingLiveSource : public arp::realtime::MemoryLiveDataSource {
 public:
-    RecordingLiveSource() : m_connected(true) {}
+    RecordingLiveSource() : m_connected(true), m_dropManual(false) {}
+
+    /* m_dropManual 为真时模拟「实时库收下了、scada 拒绝了」：返回已排队，断面不变。 */
+    bool requestManual(const arp::realtime::ManualRequest &request, QString *error) override {
+        m_manualRequests.append(request);
+        return m_dropManual || MemoryLiveDataSource::requestManual(request, error);
+    }
 
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override
     {
@@ -430,6 +438,8 @@ public:
     QList<qint64> m_acknowledged;
     QStringList m_persons;
     bool m_connected;
+    bool m_dropManual;
+    QList<arp::realtime::ManualRequest> m_manualRequests;
 };
 
 RecordingLiveSource &liveSource() {
@@ -814,6 +824,83 @@ bool checkHoverCard(TaskBar *bar, QString *error) {
     return true;
 }
 
+bool menuItemEnabled(QMenu *menu, const char *name) {
+    const QAction *action =
+        menu == nullptr ? nullptr : menu->findChild<QAction *>(QLatin1String(name));
+    return action != nullptr && action->isEnabled();
+}
+
+/* 人工置数、封锁（sld-runtime 第 7 节）：没登录时菜单项不能点、下发被拒；维护用户登录后右键菜单有
+ * 「置合」「置分」「人工置数…」「取消置数」「封锁」「解除封锁」，按人工状态决定哪几项能点；置合后
+ * 图元上有置数标记、信息卡写「置数」；置数中封锁被拒并写出原因；scada 拒绝时（断面没变）信息区写出
+ * 操作记录里的原因；取消后标记消失。 */
+bool checkManual(TaskBar *bar, QString *error) {
+    SldView *sld = bar->sldView();
+    RecordingLiveSource &source = liveSource();
+    QString switchId;
+    const arp::canvas::CanvasSceneData &scene = sld->document().sceneData();
+    for (int i = 0; i < scene.bindings().size(); ++i) {
+        if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
+            scene.bindings().at(i).signalId == 4) {
+            switchId = scene.bindings().at(i).elementId;
+        }
+    }
+    arp::realtime::LivePoint point;
+    point.value = 0.0;
+    point.status = 0;
+    point.timeTag = QDateTime::currentMSecsSinceEpoch();
+    source.setDigital(4, point);
+    bar->logout();
+    QString reason;
+    std::unique_ptr<QMenu> locked(sld->buildManualMenu(switchId, nullptr));
+    if (locked == nullptr || menuItemEnabled(locked.get(), "manual.block") ||
+        bar->requestManual(switchId, 3, 0.0, &reason)) {
+        return failWith(error, QObject::tr("没登录也能人工置数、封锁"));
+    }
+    QString loginError;
+    bar->loginWith(QObject::tr("维护"), QString(), &loginError);
+    std::unique_ptr<QMenu> menu(sld->buildManualMenu(switchId, nullptr));
+    if (menu == nullptr || !menuItemEnabled(menu.get(), "manual.close") ||
+        !menuItemEnabled(menu.get(), "manual.open") || !menuItemEnabled(menu.get(), "manual.set") ||
+        menuItemEnabled(menu.get(), "manual.cancel") ||
+        !menuItemEnabled(menu.get(), "manual.block") ||
+        menuItemEnabled(menu.get(), "manual.unblock")) {
+        return failWith(error, QObject::tr("开关的右键菜单不对"));
+    }
+    if (!bar->requestManual(switchId, 1, 1.0, &reason) || source.manualState(2, 4) != 1 ||
+        !waitUntil([sld, switchId]() { return sld->manualStateOf(switchId) == 1; }, 3000)) {
+        return failWith(error, QObject::tr("置合后图元上没有置数标记：%1").arg(reason));
+    }
+    if (!sld->describe(switchId).lines.isEmpty() &&
+        arp::canvas::qualityText(sld->describe(switchId).lines.first()) != QObject::tr("置数")) {
+        return failWith(error, QObject::tr("信息卡上没有写置数"));
+    }
+    std::unique_ptr<QMenu> setMenu(sld->buildManualMenu(switchId, nullptr));
+    if (!menuItemEnabled(setMenu.get(), "manual.cancel") ||
+        menuItemEnabled(setMenu.get(), "manual.block")) {
+        return failWith(error, QObject::tr("置数后菜单的取消置数、封锁不对"));
+    }
+    if (bar->requestManual(switchId, 3, 0.0, &reason) ||
+        !bar->messageText().contains(QObject::tr("点已置数，先取消置数"))) {
+        return failWith(error,
+                        QObject::tr("置数中封锁没有被拒或没写原因：%1").arg(bar->messageText()));
+    }
+    source.m_dropManual = true;
+    bar->setManualReasonLookup(
+        [](int, qint64) { return QObject::tr("点已置数，先取消置数（操作记录）"); });
+    if (!bar->requestManual(switchId, 3, 0.0, &reason) ||
+        !bar->messageText().contains(QObject::tr("操作记录"))) {
+        return failWith(
+            error, QObject::tr("scada 拒绝时信息区没写操作记录的原因：%1").arg(bar->messageText()));
+    }
+    source.m_dropManual = false;
+    if (!bar->requestManual(switchId, 2, 0.0, &reason) ||
+        !waitUntil([sld, switchId]() { return sld->manualStateOf(switchId) == 0; }, 3000)) {
+        return failWith(error, QObject::tr("取消置数后标记没有消失：%1").arg(reason));
+    }
+    return true;
+}
+
 /* 开始菜单（NS3000 版式）：横幅、系统运行、应用功能、维护工具、调试工具、用户登录、退出系统。 */
 bool checkStartMenu(TaskBar *bar, QString *error)
 {
@@ -932,6 +1019,7 @@ int runClientCheck()
                         && checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error)
                         && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
                         && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
+                        && checkManual(&bar, &error)
                         && checkUserDirectory(&error) && checkAlarmCategory(&error)
                         && checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
 

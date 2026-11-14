@@ -22,6 +22,23 @@ struct LivePoint {
     bool unacked;
 };
 
+/* 断面品质里人工操作的两位（与 scada 的 quality.h 一致）：封锁 Blocked、置数 Substituted。
+ * 这两位不算品质无效，主接线图另画标记（docs/ui/sld-style.md 第 11 节）。 */
+const qint64 kLiveQualityBlocked = 0x10;
+const qint64 kLiveQualitySubstituted = 0x20;
+
+/* 人工置数与封锁的命令（docs/ui/sld-runtime.md 第 7 节）。action、pointType 的取值同实时库的
+ * ManualAction（1 置数、2 取消置数、3 封锁、4 解除封锁）和 ManualPointType（1 遥测、2 遥信、3
+ * 遥脉）。 */
+struct ManualRequest {
+    int action = 0;
+    int pointType = 0;
+    qint64 pointId = 0;
+    // 置数值，只有置数用；遥信是 0 到 3 的整数。
+    double value = 0.0;
+    QString person;
+};
+
 /* 人机数据源：主接线图状态、实时六页、告警窗口都从这里取值，不直接碰内存样例或共享段。
  * 内存实现用于样例和自检；实时库实现附着到 arp_rtdbmng 建立的共享段，一次加锁批量读断面。 */
 class LiveDataSource {
@@ -42,6 +59,12 @@ public:
 
     /* 数据源是否可用：内存实现恒为真；实时库实现为已附着。 */
     virtual bool connected() const = 0;
+
+    /* 下发人工置数或封锁：写实时库的人工操作队列，由 scada 执行并写操作记录。返回是否已排队；
+     * 失败时 error 给出原因。缺省实现不支持。 */
+    virtual bool requestManual(const ManualRequest &request, QString *error);
+    /* 点的人工状态：0 没有、1 置数、2 封锁；点不在断面里或不支持时 -1。 */
+    virtual int manualState(int pointType, qint64 pointId) const;
 };
 
 class MemoryLiveDataSource : public LiveDataSource {
@@ -59,8 +82,15 @@ public:
                       QList<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
     bool connected() const override;
+    /* 内存实现按 scada 的规则立即执行（样例和自检用）：置数与封锁互斥，封锁没有实时值的点拒绝；
+     * 被拒时 error 给出原因（与 scada 写进操作记录的说法一致）。 */
+    bool requestManual(const ManualRequest &request, QString *error) override;
+    int manualState(int pointType, qint64 pointId) const override;
 
 private:
+    QMap<qint64, LivePoint> *pointsOf(int pointType);
+    const QMap<qint64, LivePoint> *pointsOf(int pointType) const;
+
     QMap<qint64, LivePoint> m_analog;
     QMap<qint64, LivePoint> m_digital;
 };
@@ -81,6 +111,8 @@ public:
                       QList<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
     bool connected() const override;
+    bool requestManual(const ManualRequest &request, QString *error) override;
+    int manualState(int pointType, qint64 pointId) const override;
 
 private:
     bool m_attached;

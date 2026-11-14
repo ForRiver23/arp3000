@@ -3,6 +3,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
+#include "arp/ui/symbol_colors.h"
 
 #include <QFont>
 #include <QGridLayout>
@@ -116,6 +117,9 @@ void ElementCard::setInfo(const arp::canvas::ElementInfo &info) {
     state << (info.tagged
                   ? (info.tagText.isEmpty() ? tr("挂牌：已挂牌") : tr("挂牌：%1").arg(info.tagText))
                   : tr("挂牌：无"));
+    if (!info.manualNote.isEmpty()) {
+        state << info.manualNote;
+    }
     m_state->setText(state.join(QStringLiteral("    ")));
     clearRows();
     fillSignals(info);
@@ -135,15 +139,17 @@ void ElementCard::fillSignals(const arp::canvas::ElementInfo &info) {
     for (int i = 0; i < info.lines.size(); ++i) {
         const arp::canvas::ElementSignalInfo &line = info.lines.at(i);
         const bool reading = line.hasReading;
-        const QString quality =
-            reading ? arp::canvas::credibilityText(line.credibility) : QString();
+        const QString quality = reading ? arp::canvas::qualityText(line) : QString();
         const QString cells[] = {
             line.role, line.name, reading ? line.value : tr("—"), reading ? quality : tr("—"),
             reading && line.time.isValid() ? line.time.toString(QLatin1String(kTimeFormat))
                                            : tr("—")};
         for (int c = 0; c < 5; ++c) {
             QLabel *cell = addLabel(cells[c], m_signalBox);
-            if (c == 3 && reading && line.credibility != arp::canvas::Credibility::Normal) {
+            if (c == 3 && reading && line.manual != 0) {
+                tint(cell, line.manual == 2 ? arp::ui::SymbolColors::manualBlocked()
+                                            : arp::ui::SymbolColors::manualSet());
+            } else if (c == 3 && reading && line.credibility != arp::canvas::Credibility::Normal) {
                 tint(cell, arp::ui::StatusColors::foreground(palette(),
                                                              arp::ui::StatusTone::CommBreak, true));
             }

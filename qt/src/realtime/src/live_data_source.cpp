@@ -71,6 +71,18 @@ LivePoint::LivePoint()
 {
 }
 
+bool LiveDataSource::requestManual(const ManualRequest &request, QString *error) {
+    Q_UNUSED(request);
+    *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "这个数据源不能人工置数");
+    return false;
+}
+
+int LiveDataSource::manualState(int pointType, qint64 pointId) const {
+    Q_UNUSED(pointType);
+    Q_UNUSED(pointId);
+    return -1;
+}
+
 LiveDataSource::~LiveDataSource()
 {
 }
@@ -144,6 +156,77 @@ bool MemoryLiveDataSource::acknowledge(qint64 yxSignalId, qint64 timeTag, const 
     LivePoint point = m_digital.value(yxSignalId);
     point.unacked = false;
     m_digital.insert(yxSignalId, point);
+    return true;
+}
+
+QMap<qint64, LivePoint> *MemoryLiveDataSource::pointsOf(int pointType) {
+    return pointType == 1 ? &m_analog : (pointType == 2 ? &m_digital : nullptr);
+}
+
+const QMap<qint64, LivePoint> *MemoryLiveDataSource::pointsOf(int pointType) const {
+    return pointType == 1 ? &m_analog : (pointType == 2 ? &m_digital : nullptr);
+}
+
+int MemoryLiveDataSource::manualState(int pointType, qint64 pointId) const {
+    const QMap<qint64, LivePoint> *points = pointsOf(pointType);
+    if (points == nullptr || !points->contains(pointId)) {
+        return -1;
+    }
+    const qint64 status = points->value(pointId).status;
+    if (status & kLiveQualityBlocked) {
+        return 2;
+    }
+    return (status & kLiveQualitySubstituted) ? 1 : 0;
+}
+
+bool MemoryLiveDataSource::requestManual(const ManualRequest &request, QString *error) {
+    QMap<qint64, LivePoint> *points = pointsOf(request.pointType);
+    if (points == nullptr) {
+        *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "不支持这类点");
+        return false;
+    }
+    const int state = manualState(request.pointType, request.pointId);
+    LivePoint point = points->value(request.pointId);
+    const qint64 manualBits = kLiveQualityBlocked | kLiveQualitySubstituted;
+    switch (request.action) {
+        case 1:
+            if (state == 2) {
+                *error = QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                                     "点已封锁，先解除封锁");
+                return false;
+            }
+            point.value = request.value;
+            point.status = kLiveQualitySubstituted;
+            break;
+        case 3:
+            if (state < 0) {
+                *error =
+                    QCoreApplication::translate("arp::realtime::LiveDataSource", "点没有实时值");
+                return false;
+            }
+            if (state == 1) {
+                *error = QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                                     "点已置数，先取消置数");
+                return false;
+            }
+            point.status |= kLiveQualityBlocked;
+            break;
+        case 2:
+        case 4:
+            if (state != (request.action == 2 ? 1 : 2)) {
+                *error = request.action == 2 ? QCoreApplication::translate(
+                                                   "arp::realtime::LiveDataSource", "点没有置数")
+                                             : QCoreApplication::translate(
+                                                   "arp::realtime::LiveDataSource", "点没有封锁");
+                return false;
+            }
+            point.status &= ~manualBits;
+            break;
+        default:
+            *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "不认识的操作");
+            return false;
+    }
+    points->insert(request.pointId, point);
     return true;
 }
 
@@ -263,6 +346,41 @@ bool RtdbLiveDataSource::acknowledge(qint64 yxSignalId, qint64 timeTag, const QS
 bool RtdbLiveDataSource::connected() const
 {
     return m_attached;
+}
+
+bool RtdbLiveDataSource::requestManual(const ManualRequest &request, QString *error) {
+    if (!m_attached) {
+        *error = QCoreApplication::translate("arp::realtime::LiveDataSource", "实时数据中断");
+        return false;
+    }
+    rtdb::ManualCommand command;
+    std::memset(&command, 0, sizeof(command));
+    command.action = request.action;
+    command.pointType = request.pointType;
+    command.pointId = static_cast<std::int64_t>(request.pointId);
+    command.value = request.value;
+    // 时刻由 scada 取执行时刻。操作人是 UTF-8，超过 63 字节截断。
+    command.CURRENTTIMETAG = 0;
+    const QByteArray bytes = request.person.toUtf8();
+    const int copy = qMin(bytes.size(), static_cast<int>(sizeof(command.operatorName) - 1));
+    std::memcpy(command.operatorName, bytes.constData(), static_cast<size_t>(copy));
+    const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeManual(command);
+    if (status == rtdb::kOk) {
+        return true;
+    }
+    *error = status == rtdb::kQueueFull
+                 ? QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                               "人工操作队列满了，稍后再试")
+                 : QCoreApplication::translate("arp::realtime::LiveDataSource",
+                                               "实时库没有收下这条命令");
+    return false;
+}
+
+int RtdbLiveDataSource::manualState(int pointType, qint64 pointId) const {
+    if (!m_attached) {
+        return -1;
+    }
+    return rtdb::RtdbMng::instance().manualState(pointType, static_cast<std::int64_t>(pointId));
 }
 
 } // namespace realtime

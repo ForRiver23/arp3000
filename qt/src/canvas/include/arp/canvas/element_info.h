@@ -23,6 +23,8 @@ struct ElementSignalInfo {
     QString value;
     bool hasReading = false;
     Credibility credibility = Credibility::Normal;
+    // 人工操作：0 没有、1 置数、2 封锁（断面品质的 Substituted、Blocked 位）。
+    int manual = 0;
     // 时标，没有读数时无效。
     QDateTime time;
 };
@@ -51,10 +53,16 @@ struct ElementInfo {
     QList<ElementAlarmInfo> alarms;
     // 关联的遥信点（合位、分位、隐藏关联），运行程序按它们找未确认告警。
     QList<qint64> digitalIds;
+    // 关联的遥测点（数据关联），运行程序按它和 digitalIds 找人工操作的记录。
+    QList<qint64> analogIds;
+    // 人工置数、封锁的说明（谁、什么时候起），由运行程序按 scada 的本机记录填；没有时为空。
+    QString manualNote;
 };
 
 /* 品质的说法：正常、中断、无效、过期。 */
 QString credibilityText(Credibility credibility);
+/* 一行信号的品质：人工置数、封锁时写「置数」「封锁」，否则同 credibilityText。 */
+QString qualityText(const ElementSignalInfo &line);
 
 /* 按画面、运行目录和刷新器最近一次读数拼出图元的信息卡内容。refresher 为空时只有名称、没有读数。
  * 图元不存在时返回的 lines 为空。nowMs 用来判过期。 */

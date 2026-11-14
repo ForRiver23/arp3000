@@ -33,7 +33,11 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QGuiApplication>
@@ -174,6 +178,8 @@ TaskBar::TaskBar(QWidget *parent)
       m_soundChannel(nullptr),
       m_sound(nullptr),
       m_refresher(nullptr),
+      m_source(nullptr),
+      m_db(nullptr),
       m_directory(new MemoryUserDirectory),
       m_pendingTool(Tool::None),
       m_reportDb(nullptr),
@@ -245,6 +251,13 @@ TaskBar::TaskBar(QWidget *parent)
         }
         return alarms;
     });
+
+    connect(m_sld, &SldView::manualRequested, this, &TaskBar::onManualRequested);
+    m_sld->setManualNoteLookup(
+        [this](const arp::canvas::ElementInfo &info) { return manualNoteOf(info); });
+    m_manualReason = [this](int pointType, qint64 pointId) {
+        return manualReasonFromLog(pointType, pointId);
+    };
 
     buildBar();
     refreshSessionUi();
@@ -614,6 +627,7 @@ void TaskBar::refreshSessionUi()
     m_userLabel->setText(loggedIn ? tr("当前用户 %1").arg(m_session.userName()) : tr("未登录"));
     m_menuBanner->setText(loggedIn ? m_session.userName() : tr("用户未登录"));
     m_loginAction->setText(loggedIn ? tr("用户注销") : tr("用户登录"));
+    m_sld->setManualAllowed(manualAllowed());
     m_exitAction->setEnabled(true);
 }
 
@@ -986,6 +1000,7 @@ void TaskBar::attachLive(const QString &instanceName, const arp::canvas::Runtime
 
 void TaskBar::attachSource(arp::realtime::LiveDataSource *source, const arp::canvas::RuntimeCatalog &catalog)
 {
+    m_source = source;
     m_refresher = new arp::canvas::SldRefresher(this);
     m_refresher->setSource(source);
     m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));
@@ -1005,6 +1020,7 @@ void TaskBar::attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeC
     if (db == nullptr || !db->isOpen() || m_alarmFeed) {
         return;
     }
+    m_db = db;
     m_alarmFeed.reset(new DbAlarmFeed(db, catalog.alarmSignalTypeByYx, &m_live));
     m_alarmTimer = new QTimer(this);
     m_alarmTimer->setInterval(periodMs);
@@ -1107,6 +1123,159 @@ void TaskBar::onSwitchClicked(const QString &elementId)
         }
     }
     confirmSwitch(elementId);
+}
+
+bool TaskBar::manualAllowed() const {
+    return m_session.isLoggedIn() &&
+           (m_session.role() == ui::Role::Operator || m_session.role() == ui::Role::Maintenance);
+}
+
+void TaskBar::setManualReasonLookup(
+    const std::function<QString(int pointType, qint64 pointId)> &lookup) {
+    m_manualReason = lookup;
+}
+
+/* 右键菜单选的人工操作：先问一声再下发（自检不弹框）；人工置数的值已在输入框里确认过。 */
+void TaskBar::onManualRequested(const QString &elementId, int action, double value) {
+    if (!inCheck() && action != 1) {
+        const QString what =
+            action == 2 ? tr("取消置数") : (action == 3 ? tr("封锁") : tr("解除封锁"));
+        if (!ui::Notice::confirm(m_sld, tr("人工操作"),
+                                 tr("确定对 %1 %2？").arg(elementId, what))) {
+            return;
+        }
+    }
+    QString error;
+    if (!requestManual(elementId, action, value, &error) && !inCheck()) {
+        ui::Notice::warning(m_sld, tr("人工操作"), error);
+    }
+}
+
+bool TaskBar::requestManual(const QString &elementId, int action, double value, QString *error) {
+    if (!manualAllowed()) {
+        *error = tr("人工置数、封锁要先用值班员或维护用户登录");
+        m_messageLabel->setText(*error);
+        return false;
+    }
+    arp::canvas::ElementBinding binding;
+    if (m_refresher == nullptr || m_source == nullptr ||
+        !m_refresher->bindingOf(elementId, &binding)) {
+        *error = tr("这个图元没有关联实时数据");
+        return false;
+    }
+    // 要下发的点：遥测一个；遥信是合位点，双点开关加上分位点（置合时合位 1、分位 0，置分反过来）。
+    struct Target {
+        int type;
+        qint64 id;
+        double value;
+    };
+    QList<Target> targets;
+    if (binding.kind == arp::canvas::RuntimeKind::Telemetry) {
+        targets.append(Target{1, binding.analogPointId, value});
+    } else if (binding.kind == arp::canvas::RuntimeKind::Switch ||
+               binding.kind == arp::canvas::RuntimeKind::Indicator) {
+        targets.append(Target{2, binding.closedPointId, value});
+        if (binding.doublePoint && binding.openPointId > 0) {
+            const double open = action == 1 && (value == 0.0 || value == 1.0) ? 1.0 - value : value;
+            targets.append(Target{2, binding.openPointId, open});
+        }
+    }
+    if (targets.isEmpty()) {
+        *error = tr("这个图元没有关联实时数据");
+        return false;
+    }
+    const QString person = m_session.userName();
+    const int expected = action == 1 ? 1 : (action == 3 ? 2 : 0);
+    const QString what = action == 1   ? tr("人工置数")
+                         : action == 2 ? tr("取消置数")
+                         : action == 3 ? tr("封锁")
+                                       : tr("解除封锁");
+    for (int i = 0; i < targets.size(); ++i) {
+        arp::realtime::ManualRequest request;
+        request.action = action;
+        request.pointType = targets.at(i).type;
+        request.pointId = targets.at(i).id;
+        request.value = targets.at(i).value;
+        request.person = person;
+        if (!m_source->requestManual(request, error)) {
+            m_messageLabel->setText(tr("%1没有执行：%2").arg(what, *error));
+            return false;
+        }
+    }
+    m_messageLabel->setText(tr("已下发%1：%2").arg(what, elementId));
+    for (int i = 0; i < targets.size(); ++i) {
+        verifyManual(targets.at(i).type, targets.at(i).id, expected, what);
+    }
+    return true;
+}
+
+/* 下发后等 scada 执行（约 3 s，自检里立即核对）：断面的人工状态不是预期的，就把原因写进信息区。 */
+void TaskBar::verifyManual(int pointType, qint64 pointId, int expected, const QString &what) {
+    const auto check = [this, pointType, pointId, expected, what]() {
+        if (m_source == nullptr || m_source->manualState(pointType, pointId) == expected) {
+            return;
+        }
+        QString reason = m_manualReason ? m_manualReason(pointType, pointId) : QString();
+        if (reason.isEmpty()) {
+            reason = tr("断面上没有变化，请看告警窗的操作记录");
+        }
+        m_messageLabel->setText(tr("%1没有执行：%2").arg(what, reason));
+    };
+    if (inCheck()) {
+        check();
+    } else {
+        QTimer::singleShot(3000, this, check);
+    }
+}
+
+/* 被拒的原因：scada 每条人工命令都写一行操作记录，CTRLTYPE 是 100 加点表类型。 */
+QString TaskBar::manualReasonFromLog(int pointType, qint64 pointId) const {
+    if (m_db == nullptr || !m_db->isOpen()) {
+        return QString();
+    }
+    QList<DbRow> rows;
+    QString error;
+    const QList<DbParam> params = QList<DbParam>() << DbParam::integerParam(pointId)
+                                                   << DbParam::integerParam(100 + pointType);
+    if (!m_db->queryRows(QStringLiteral("SELECT \"OPERATIONRESULT\" FROM \"HTOPERATIONLOG\" "
+                                        "WHERE \"CTRLSIGID\" = ? AND \"CTRLTYPE\" = ? "
+                                        "ORDER BY \"LOCALID\" DESC"),
+                         params, &rows, &error) ||
+        rows.isEmpty() || rows.first().isEmpty()) {
+        return QString();
+    }
+    return rows.first().first().text();
+}
+
+/* 信息卡上的人工操作说明：scada 的本机记录（数据库配置文件旁的 arp_scada_manual.json）里谁、
+ * 什么时候起置数或封锁的。 */
+QString TaskBar::manualNoteOf(const arp::canvas::ElementInfo &info) const {
+    if (m_dbConfig.isEmpty()) {
+        return QString();
+    }
+    QFile file(
+        QFileInfo(m_dbConfig).absoluteDir().filePath(QStringLiteral("arp_scada_manual.json")));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return QString();
+    }
+    const QJsonArray points =
+        QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("points")).toArray();
+    for (int i = 0; i < points.size(); ++i) {
+        const QJsonObject point = points.at(i).toObject();
+        const int type = point.value(QStringLiteral("type")).toString().toInt();
+        const qint64 id = point.value(QStringLiteral("id")).toString().toLongLong();
+        if ((type == 2 && info.digitalIds.contains(id)) ||
+            (type == 1 && info.analogIds.contains(id))) {
+            const bool blocked = point.value(QStringLiteral("state")).toString().toInt() == 2;
+            const QDateTime start = QDateTime::fromMSecsSinceEpoch(
+                point.value(QStringLiteral("start")).toString().toLongLong());
+            return tr("%1：%2，%3 起")
+                .arg(blocked ? tr("封锁") : tr("置数"),
+                     point.value(QStringLiteral("operator")).toString(),
+                     start.toString(QStringLiteral("MM-dd HH:mm")));
+        }
+    }
+    return QString();
 }
 
 } // namespace client
