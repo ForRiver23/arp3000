@@ -558,7 +558,13 @@ bool insertDispatchRows(arp::db::Database &db, QString *error) {
             return false;
         }
     }
-    return true;
+    /* 遥测调度范围：两行，ID 倒序插入，装载后按 ID 升序；第二行附加标记为 NULL。 */
+    return db.exec(QStringLiteral("INSERT INTO \"YCDDSCOPEMODEL\" (\"ID\", \"YCPROPERTYNAME\", \"DDSCOPE\", "
+                                  "\"TAGINFO\") VALUES (2, '合成电压', 250, '合成标记')"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"YCDDSCOPEMODEL\" (\"ID\", \"YCPROPERTYNAME\", \"DDSCOPE\") "
+                                  "VALUES (1, '合成电流', 1200)"),
+                   error);
 }
 
 /* 调度转发表装入后核对行数、主键顺序和关键列（含 NULL 与实数）。 */
@@ -576,7 +582,101 @@ bool checkDispatchTables(const ConfigSnapshot &s, QString *error) {
         && expectText(s.dispatchSignals.at(1).row.CHANNELNAME, QStringLiteral("合成通道2"), "转发信号 2 通道名", error)
         && expectInt(s.dispatchSignals.at(1).row.SIGTYPE, 2, "转发信号 2 信号类型", error)
         && expectReal(s.dispatchSignals.at(0).row.SCALE, 1.5, "转发信号 1 标度", error)
-        && expectReal(s.dispatchSignals.at(2).row.YCRANGE, 100.0, "转发信号 3 量程", error);
+        && expectReal(s.dispatchSignals.at(2).row.YCRANGE, 100.0, "转发信号 3 量程", error)
+        && expectInt(s.dispatchScopeModels.size(), 2, "YCDDSCOPEMODEL 行数", error)
+        && expectInt(s.dispatchScopeModels.at(0).row.ID, 1, "遥测调度范围按 ID 升序", error)
+        && expectText(s.dispatchScopeModels.at(0).row.YCPROPERTYNAME, QStringLiteral("合成电流"),
+                      "遥测调度范围 1 属性名", error)
+        && expectInt(s.dispatchScopeModels.at(0).row.DDSCOPE, 1200, "遥测调度范围 1 满度", error)
+        && expectTrue(s.dispatchScopeModels.at(0).isNull(QStringLiteral("TAGINFO")),
+                      "遥测调度范围 1 附加标记为 NULL", error)
+        && expectInt(s.dispatchScopeModels.at(1).row.DDSCOPE, 250, "遥测调度范围 2 满度", error);
+}
+
+/*
+ * 遥设（ARPSET）：三行合成数据，故意按 3、1、2 的顺序写入，核对装载后按主键升序。
+ * 第 1 行可空列都为 NULL，第 2 行 SHORTADDR61850 为空串，第 3 行挂在装置 2 下。
+ */
+bool insertSetpointRows(arp::db::Database &db, QString *error) {
+    const QString sql = QStringLiteral(
+        "INSERT INTO \"ARPSET\" (\"YSSIGNALID\", \"YSSIGNALNAME\", \"SITEID\", \"BAYID\", "
+        "\"EQUIPID\", \"CHANNELTYPE\", \"NODEALIAID\", \"UNITLOGICID\", \"UNITID\", "
+        "\"UNITMODELID\", \"CPUADR\", \"MMSVARNAME\", \"SEQINNODE\", \"POINTID\", "
+        "\"SHORTADDR61850\", \"NEEDCHECKVALUE\") "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    const qint64 ids[] = {3, 1, 2};
+    for (int i = 0; i < 3; ++i) {
+        const qint64 id = ids[i];
+        QList<DbParam> row;
+        row << DbParam::integerParam(id) << DbParam::text(QString::fromUtf8("合成遥设%1").arg(id))
+            << DbParam::integerParam(1) << DbParam::integerParam(id == 3 ? 2 : 1)
+            << DbParam::integerParam(id) << DbParam::integerParam(1) << DbParam::integerParam(1)
+            << DbParam::integerParam(0) << DbParam::integerParam(id == 3 ? 2 : 1)
+            << DbParam::integerParam(1) << DbParam::integerParam(0);
+        row << (id == 1 ? DbParam::nullParam() : DbParam::text(QStringLiteral("LD0/GGIO1.SPCSO1")));
+        row << DbParam::integerParam(10 + id) << DbParam::integerParam(6000 + id);
+        row << (id == 1 ? DbParam::nullParam() : DbParam::text(QString()));
+        row << (id == 1 ? DbParam::nullParam() : DbParam::integerParam(1));
+        if (!db.execParams(sql, row, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 遥设装入后核对行数、主键顺序、关键列、NULL 与空串、查找和按装置取子集。 */
+bool checkSetpoints(const ConfigSnapshot &s, QString *error) {
+    if (!expectInt(s.setpoints.size(), 3, "ARPSET 行数", error)) {
+        return false;
+    }
+    const ConfigRow<arp::ARPSET> &first = s.setpoints.at(0);
+    const ConfigRow<arp::ARPSET> &second = s.setpoints.at(1);
+    const ConfigRow<arp::ARPSET> *third = findSetpoint(s, 3);
+    return expectInt(first.row.YSSIGNALID, 1, "遥设按主键升序", error)
+        && expectInt(s.setpoints.at(2).row.YSSIGNALID, 3, "遥设最后一行", error)
+        && expectText(first.row.YSSIGNALNAME, QStringLiteral("合成遥设1"), "遥设 1 名", error)
+        && expectInt(first.row.SEQINNODE, 11, "遥设 1 节点内序号", error)
+        && expectInt(first.row.POINTID, 6001, "遥设 1 点号", error)
+        && expectInt(first.row.CHANNELTYPE, 1, "遥设 1 通道类型", error)
+        && expectTrue(first.isNull(QStringLiteral("MMSVARNAME"))
+                          && first.isNull(QStringLiteral("SHORTADDR61850"))
+                          && first.isNull(QStringLiteral("NEEDCHECKVALUE")),
+                      "遥设 1 可空列为 NULL", error)
+        && expectInt(first.row.NEEDCHECKVALUE, 0, "NULL 的核对标志保持默认 0", error)
+        && expectTrue(!second.isNull(QStringLiteral("SHORTADDR61850"))
+                          && second.row.SHORTADDR61850.isEmpty(),
+                      "遥设 2 短地址是空串而不是 NULL", error)
+        && expectText(second.row.MMSVARNAME, QStringLiteral("LD0/GGIO1.SPCSO1"), "遥设 2 变量名",
+                      error)
+        && expectInt(second.row.NEEDCHECKVALUE, 1, "遥设 2 核对标志", error)
+        && expectTrue(third != nullptr && third->row.UNITID == 2 && third->row.BAYID == 2,
+                      "遥设 3 应能找到，属装置 2", error)
+        && expectTrue(findSetpoint(s, 99) == nullptr, "遥设 99 不应存在", error)
+        && expectInt(setpointsOfUnit(s, 1).size(), 2, "装置 1 下的遥设数", error)
+        && expectInt(setpointsOfUnit(s, 1).at(1)->row.YSSIGNALID, 2, "装置 1 下第二个遥设", error)
+        && expectInt(setpointsOfUnit(s, 2).size(), 1, "装置 2 下的遥设数", error);
+}
+
+/* 遥设的整数列写文本，装载失败并报出表名、主键和列名；恢复后装载成功。 */
+bool checkSetpointTypeError(arp::db::Database &db, QString *error) {
+    QString sqlError;
+    if (!db.exec(QStringLiteral("UPDATE \"ARPSET\" SET \"POINTID\" = 'p1' WHERE \"YSSIGNALID\" = 2"),
+                 &sqlError)) {
+        *error = QString::fromUtf8("注入遥设错误失败: %1").arg(sqlError);
+        return false;
+    }
+    if (!expectLoadFails(db, "遥设整数列类型错误",
+                         QStringList() << QStringLiteral("ARPSET") << QStringLiteral("YSSIGNALID=2")
+                                       << QStringLiteral("POINTID"),
+                         error)) {
+        return false;
+    }
+    if (!db.exec(QStringLiteral("UPDATE \"ARPSET\" SET \"POINTID\" = 6002 WHERE \"YSSIGNALID\" = 2"),
+                 &sqlError)) {
+        *error = QString::fromUtf8("恢复遥设 2 失败: %1").arg(sqlError);
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -613,6 +713,9 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
     if (!insertDispatchRows(db, &error)) {
         return fail(QString::fromUtf8("写入调度转发表失败: %1").arg(error));
     }
+    if (!insertSetpointRows(db, &error)) {
+        return fail(QString::fromUtf8("写入遥设表失败: %1").arg(error));
+    }
     ConfigSnapshot snapshot;
     if (!loader.load(db, &snapshot, &error)) {
         return fail(QString::fromUtf8("装载失败: %1").arg(error));
@@ -621,6 +724,7 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
         || !checkNullAndEmpty(snapshot, &error) || !checkLookups(snapshot, &error)
         || !checkSysInfo(snapshot, &error) || !checkRuntimeTables(snapshot, &error)
         || !checkDispatchTables(snapshot, &error)
+        || !checkSetpoints(snapshot, &error) || !checkSetpointTypeError(db, &error)
         || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
         || !checkDecisionColumns(db, &error)
         || !checkSemicolonScript(db, QDir(tempDir.path()).filePath(QStringLiteral("semicolon.sql")), &error)) {

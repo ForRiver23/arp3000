@@ -1,6 +1,7 @@
 #include "editor_scene.h"
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
 #include "arp/ui/metrics.h"
@@ -714,7 +715,22 @@ QString EditorScene::elementIdAt(const QPointF &scenePos) const {
     return QString();
 }
 
+QString EditorScene::nameLabelAt(const QPointF &scenePos) const {
+    const QList<QGraphicsItem *> hits = items(scenePos);
+    if (hits.isEmpty()) {
+        return QString();
+    }
+    const NameLabelItem *label = dynamic_cast<NameLabelItem *>(hits.first());
+    return label != nullptr ? label->elementId() : QString();
+}
+
 void EditorScene::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
+    const QString labelOf =
+        event->button() == Qt::LeftButton ? nameLabelAt(event->scenePos()) : QString();
+    if (!labelOf.isEmpty()) {
+        emit nameLabelDoubleClicked(labelOf);
+        return;
+    }
     const QString id =
         event->button() == Qt::LeftButton ? elementIdAt(event->scenePos()) : QString();
     if (id.isEmpty()) {

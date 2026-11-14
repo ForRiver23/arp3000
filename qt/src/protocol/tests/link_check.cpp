@@ -1,0 +1,261 @@
+// arp_protocol_link_check：串口与 CAN 规约的链路行为与取值自检，期望字节按规约手算，不经本仓库的编码器生成。
+// IEC 60870-5-103：被测值 MEA 的位定义（OV 第 1 位、ER 第 2 位、值在第 4..16 位），类型 9 的多个被测值全部取出；
+//   复位链路后第一个 FCV=1 的帧 FCB 为 1，之后交替。
+// Modbus RTU：重发过的请求收到应答后，重发那一次的应答可能还在路上：等一个应答超时再发下一个请求，
+//   迟到的应答不能算到下一个点上；写命令的应答要回显同一个地址才算。
+// CAN：远程帧（自己发出的回环、别的节点的同标识请求）不是应答；标志字节有未定义的位时不是帧头，
+//   不能把它当帧头吞掉后面的真帧。
+// 全部通过返回 0。
+
+#include "arp/core/cli.h"
+#include "arp/protocol/can_session.h"
+#include "arp/protocol/iec103_session.h"
+#include "arp/protocol/modbus_rtu_session.h"
+
+#include <QtCore/QByteArray>
+
+#include <cstdio>
+
+namespace {
+
+using namespace arp::protocol;
+
+const char kProgram[] = "arp_protocol_link_check";
+int g_fails = 0;
+
+void fail(int line, const char* text)
+{
+    std::fprintf(stderr, "%s: link_check.cpp:%d: %s\n", kProgram, line, text);
+    ++g_fails;
+}
+
+#define CHECK(cond)                \
+    do {                           \
+        if (!(cond)) {             \
+            fail(__LINE__, #cond); \
+        }                          \
+    } while (0)
+
+QByteArray hex(const char* text)
+{
+    return QByteArray::fromHex(QByteArray(text));
+}
+
+ProtocolName nameOf(const char* text)
+{
+    ProtocolName name;
+    name.protocolName = QString::fromLatin1(text);
+    return name;
+}
+
+CommPortLink serialPort()
+{
+    CommPortLink port;
+    port.IFOPENED = 1;
+    port.PORTTYPE = 1;
+    port.serial.PARAASYNBAUD = 9600;
+    port.serial.PARAASYNDATABIT = 8;
+    port.serial.PARAASYNSTOPBIT = 1;
+    port.can.PARACANMODE = 0;
+    port.can.PARACANSPEED = 250000;
+    return port;
+}
+
+quint8 byteAt(const QByteArray& bytes, int index)
+{
+    return index < bytes.size() ? static_cast<quint8>(bytes.at(index)) : 0;
+}
+
+// 子站发来的类型 9（被测值 II），FUN 160、INF 148，三个被测值：
+//   1000（字 1F40）、-1000 带 ER（字 E0C2）、4095 带 OV（字 7FF9）。
+// 帧：68 0E 0E 68 | 控制 08 地址 01 | 09 03 02 01 A0 94 40 1F C2 E0 F9 7F | 校验 C5 16。
+void testIec103Measurands()
+{
+    Iec103Session session(nameOf("IEC 60870-5-103"));
+    session.setCommPort(serialPort());
+    session.setLinkAddress(1);
+    session.setCommonAddress(1);
+    session.feed(hex("68 0E 0E 68 08 01 09 03 02 01 A0 94 40 1F C2 E0 F9 7F C5 16"));
+    Iec103Frame frame;
+    CHECK(session.takeFrame(&frame));
+    CHECK(frame.error == SessionOk && frame.typeId == Iec103Measurand);
+    CHECK(frame.measurands.size() == 3);
+    if (frame.measurands.size() == 3) {
+        CHECK(frame.measurands.at(0).value == 1000 && !frame.measurands.at(0).error
+              && !frame.measurands.at(0).overflow);
+        CHECK(frame.measurands.at(1).value == -1000 && frame.measurands.at(1).error
+              && !frame.measurands.at(1).overflow);
+        CHECK(frame.measurands.at(2).value == 4095 && frame.measurands.at(2).overflow);
+    }
+    CHECK(frame.measurand == 1000 && !frame.measurandError && !frame.measurandOverflow);
+
+    // 子站一侧的编码也按同样的位定义：1000 写成 40 1F。
+    QByteArray encoded;
+    CHECK(session.encodeAnalog(160, 148, 1000, false, 2, &encoded) == SessionOk);
+    CHECK(byteAt(encoded, 12) == 0x40 && byteAt(encoded, 13) == 0x1F);
+}
+
+// 复位链路后，第一个 FCV=1 的帧 FCB 为 1（总召唤控制域 73），应答后下一个为 0（二级召唤控制域 5B）。
+void testIec103FcbAfterReset()
+{
+    Iec103Session session(nameOf("IEC 60870-5-103"));
+    session.setCommPort(serialPort());
+    session.setLinkAddress(1);
+    session.setCommonAddress(1);
+    QByteArray frame;
+    CHECK(session.encodeResetLink(0, &frame) == SessionOk);
+    CHECK(byteAt(frame, 1) == 0x40);
+    session.feed(hex("E5"));
+    CHECK(session.encodeGeneralInterrogation(1, 10, &frame) == SessionOk);
+    CHECK(byteAt(frame, 4) == 0x73);
+    session.feed(hex("E5"));
+    CHECK(session.encodeClassPoll(2, 20, &frame) == SessionOk);
+    CHECK(byteAt(frame, 1) == 0x5B);
+}
+
+// 从站 1 读保持寄存器一个。应答手算：值 10 为 01 03 02 00 0A 38 43，值 11 为 01 03 02 00 0B F9 83。
+ModbusRequest readOne(int channel, qint64 signalId)
+{
+    ModbusRequest request;
+    ModbusRtuSession::bindRead(ModbusRtuSession::analogPoint(channel, signalId),
+                               ModbusReadHoldingRegisters, 1, 1, &request);
+    return request;
+}
+
+// 取出全部消息，返回信号 signalId 收到的、成功的第一个寄存器值；没有返回 -1。
+int takeValue(ModbusRtuSession* session, qint64 signalId)
+{
+    int value = -1;
+    ModbusMessage message;
+    while (session->takeMessage(&message)) {
+        if (message.error == SessionOk && !message.exception && message.signalId == signalId
+            && !message.registers.isEmpty() && value < 0) {
+            value = message.registers.at(0);
+        }
+    }
+    return value;
+}
+
+ModbusRtuSession* newRtuSession()
+{
+    ModbusRtuSession* session = new ModbusRtuSession(nameOf("Modbus RTU"));
+    session->setCommPort(serialPort());
+    TimeoutConfig timeout;
+    timeout.ackTimeoutMs = 100;
+    timeout.retryLimit = 2;
+    session->setTimeoutConfig(timeout);
+    return session;
+}
+
+void testRtuLateReplyAfterRetry()
+{
+    ModbusRtuSession* session = newRtuSession();
+    QByteArray frame;
+    CHECK(session->sendRequest(readOne(0, 501), 0, &frame) == SessionOk);
+    // 100 毫秒没有应答：重发一次。第一次的应答随后到达，按本请求收下（值 10）。
+    CHECK(session->onTick(150).sendFrames.size() == 1);
+    session->feed(hex("01 03 02 00 0A 38 43"));
+    CHECK(takeValue(session, 501) == 10);
+    // 重发那一次的应答还在路上：立即发下一个请求（信号 502）的话，它会被当成 502 的应答。
+    const bool sentEarly = session->sendRequest(readOne(5, 502), 160, &frame) == SessionOk;
+    session->feed(hex("01 03 02 00 0A 38 43"));
+    CHECK(takeValue(session, 502) < 0);
+    // 过一个应答超时后再发，收到 502 自己的应答（值 11）。
+    session->onTick(200);
+    session->onTick(300);
+    if (!sentEarly) {
+        CHECK(session->sendRequest(readOne(5, 502), 300, &frame) == SessionOk);
+    }
+    session->feed(hex("01 03 02 00 0B F9 83"));
+    CHECK(takeValue(session, 502) == 11);
+    delete session;
+}
+
+// 写单个寄存器（功能码 6）地址 7、值 42：回显地址 8 的（01 06 00 08 00 2A 89 D7）不是本请求的应答，
+// 回显地址 7 的（01 06 00 07 00 2A B9 D4）才是。
+void testRtuWriteEcho()
+{
+    ModbusRtuSession* session = newRtuSession();
+    QVector<quint16> registers;
+    registers.append(42);
+    ModbusRequest request;
+    CHECK(ModbusRtuSession::bindWriteRegisters(ModbusRtuSession::setpointPoint(7, 0, 701),
+                                               ModbusWriteSingleRegister, 1, registers, &request)
+          == SessionOk);
+    QByteArray frame;
+    CHECK(session->sendRequest(request, 0, &frame) == SessionOk);
+    session->feed(hex("01 06 00 08 00 2A 89 D7"));
+    CHECK(session->hasOutstanding());
+    CHECK(takeValue(session, 701) < 0);
+    session->feed(hex("01 06 00 07 00 2A B9 D4"));
+    CHECK(!session->hasOutstanding());
+    CHECK(takeValue(session, 701) == 42);
+    delete session;
+}
+
+// 远程请求 0x123（DLC 8）：总线上回来的同标识远程帧 CA 02 00 00 01 23 08 不是应答，
+// 同标识的数据帧 CA 00 00 00 01 23 02 11 22 才是。
+void testCanRemoteNotReply()
+{
+    CanSession session(nameOf("CAN"));
+    session.setCommPort(serialPort());
+    CanFrame request;
+    request.identifier = 0x123;
+    request.remote = true;
+    request.dlc = 8;
+    QByteArray bytes;
+    CHECK(session.encode(request, 0, true, &bytes) == SessionOk);
+    session.feed(hex("CA 02 00 00 01 23 08"));
+    CHECK(session.hasOutstanding());
+    session.feed(hex("CA 00 00 00 01 23 02 11 22"));
+    CHECK(!session.hasOutstanding());
+}
+
+// 噪声里的 CA 后面跟着标志 FC（只定义了低两位）：当成帧头按 DLC 8 收 15 字节的话，会吞掉后面的真帧
+// CA 00 00 00 04 56 02 AA BB，还多出一个标识 0x123 的假帧。
+void testCanBadFlagsResync()
+{
+    CanSession session(nameOf("CAN"));
+    session.setCommPort(serialPort());
+    session.feed(hex("CA FC 00 00 01 23 08 CA 00 00 00 04 56 02 AA BB"));
+    CanFrame frame;
+    int real = 0;
+    int phantom = 0;
+    while (session.takeFrame(&frame)) {
+        if (frame.error != SessionOk) {
+            continue;
+        }
+        if (frame.identifier == 0x456 && frame.dlc == 2 && frame.data[0] == 0xAA && frame.data[1] == 0xBB) {
+            ++real;
+        } else {
+            ++phantom;
+        }
+    }
+    CHECK(real == 1);
+    CHECK(phantom == 0);
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::Cli cli(kProgram,
+                       "用法：arp_protocol_link_check [选项]\n"
+                       "按手算字节核对 103、Modbus RTU、CAN 的链路行为与取值，全部通过返回 0。");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    testIec103Measurands();
+    testIec103FcbAfterReset();
+    testRtuLateReplyAfterRetry();
+    testRtuWriteEcho();
+    testCanRemoteNotReply();
+    testCanBadFlagsResync();
+    if (g_fails != 0) {
+        std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
+        return 1;
+    }
+    std::printf("link (103, Modbus RTU, CAN) ok\n");
+    return 0;
+}

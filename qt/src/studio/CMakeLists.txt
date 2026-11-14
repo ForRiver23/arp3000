@@ -100,6 +100,8 @@ set_target_properties(arp_studio_core PROPERTIES
 add_executable(arp_studio
   src/db_self_check.cpp
   src/main.cpp
+  src/sample_alignment_check.cpp
+  src/sample_alignment_check.h
   src/studio_app.cpp
   src/studio_app.h
   src/studio_check.cpp

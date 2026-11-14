@@ -1,13 +1,23 @@
 #include "sld_view.h"
 
+#include "element_card.h"
+
 #include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/name_label_item.h"
 #include "arp/canvas/sld_binding.h"
+#include "arp/canvas/sld_refresher.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 
+#include <QApplication>
+#include <QDateTime>
 #include <QFont>
 #include <QGraphicsObject>
+#include <QGuiApplication>
+#include <QHideEvent>
+#include <QMouseEvent>
+#include <QScreen>
 #include <QGraphicsView>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -23,6 +33,10 @@ namespace arp {
 namespace client {
 
 namespace {
+
+/* 悬停多久弹信息卡；卡开着时多久按最新读数刷新一次（与刷新器的缺省周期一致）。 */
+const int kHoverDelayMs = 500;
+const int kCardRefreshMs = 1000;
 
 /* 「定位」的框：比白底块再大一圈的空心框。 */
 class LocateFrame : public QGraphicsObject {
@@ -60,7 +74,11 @@ SldView::SldView(QWidget *parent)
       m_interruptedPoints(0),
       m_locateIndex(-1),
       m_frameTimer(new QTimer(this)),
-      m_frameTicks(0) {
+      m_frameTicks(0),
+      m_refresher(nullptr),
+      m_card(new ElementCard(this)),
+      m_hoverTimer(new QTimer(this)),
+      m_cardTimer(new QTimer(this)) {
     setObjectName(QStringLiteral("sld.view"));
     connect(m_scene, SIGNAL(elementSelectionChanged(QString)), this, SIGNAL(elementClicked(QString)));
     m_view->setObjectName(QStringLiteral("sld.canvas"));
@@ -121,6 +139,20 @@ SldView::SldView(QWidget *parent)
     layout->addWidget(m_offline);
     layout->addWidget(m_interruptBar);
     layout->addWidget(m_view, 1);
+
+    // 悬停信息卡（sld-runtime 第 6 节）：截图时不上屏。
+    if (QApplication::instance()->property("arp.client.snap").toBool()) {
+        m_card->setAttribute(Qt::WA_DontShowOnScreen, true);
+    }
+    m_card->hide();
+    m_view->viewport()->setMouseTracking(true);
+    m_view->viewport()->installEventFilter(this);
+    m_hoverTimer->setSingleShot(true);
+    m_hoverTimer->setInterval(kHoverDelayMs);
+    connect(m_hoverTimer, &QTimer::timeout, this,
+            [this]() { showCardFor(m_hoverId, m_view->viewport()->mapToGlobal(m_hoverPos)); });
+    m_cardTimer->setInterval(kCardRefreshMs);
+    connect(m_cardTimer, &QTimer::timeout, this, [this]() { refreshCard(); });
     loadSampleStation();
 }
 
@@ -223,8 +255,147 @@ void SldView::onFrameTick() {
 }
 
 void SldView::setPointNames(const arp::canvas::RuntimeCatalog &catalog) {
+    m_catalog = catalog;
     m_scene->setPointNames(arp::canvas::PointTableKind::RtDigital, catalog.digitalNames);
     m_scene->setPointNames(arp::canvas::PointTableKind::RtAnalog, catalog.analogNames);
+}
+
+void SldView::setRefresher(const arp::canvas::SldRefresher *refresher) { m_refresher = refresher; }
+
+void SldView::setAlarmLookup(
+    const std::function<QList<arp::canvas::ElementAlarmInfo>(const QList<qint64> &)> &lookup) {
+    m_alarmLookup = lookup;
+}
+
+arp::canvas::ElementInfo SldView::describe(const QString &elementId) const {
+    arp::canvas::ElementInfo info =
+        arp::canvas::describeElement(m_document.sceneData(), m_catalog, m_refresher, elementId,
+                                     QDateTime::currentMSecsSinceEpoch());
+    if (!info.lines.isEmpty() && m_alarmLookup) {
+        info.alarms = m_alarmLookup(info.digitalIds);
+    }
+    return info;
+}
+
+QString SldView::elementAtViewPos(const QPoint &viewPos) const {
+    const QList<QGraphicsItem *> hits = m_view->items(viewPos);
+    for (int i = 0; i < hits.size(); ++i) {
+        if (const arp::canvas::NodeGraphicsItem *node =
+                dynamic_cast<arp::canvas::NodeGraphicsItem *>(hits.at(i))) {
+            return node->elementId();
+        }
+        if (const arp::canvas::NameLabelItem *label =
+                dynamic_cast<arp::canvas::NameLabelItem *>(hits.at(i))) {
+            return label->elementId();
+        }
+    }
+    return QString();
+}
+
+QPoint SldView::viewPosOf(const QString &elementId) const {
+    const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
+    return node != nullptr ? m_view->mapFromScene(node->sceneSymbolRect().center())
+                           : QPoint(-1, -1);
+}
+
+QWidget *SldView::canvasViewport() const { return m_view->viewport(); }
+
+/* 卡摆在鼠标右下方，放不下时翻到左边、上边，不出屏幕。 */
+bool SldView::showCardFor(const QString &elementId, const QPoint &globalPos) {
+    const arp::canvas::ElementInfo info = describe(elementId);
+    if (info.lines.isEmpty()) {
+        hideCard();
+        return false;
+    }
+    m_card->setInfo(info);
+    const QSize size = m_card->sizeHint();
+    const int offset = fontMetrics().height();
+    QPoint at = globalPos + QPoint(offset, offset);
+    const QScreen *screen = QGuiApplication::screenAt(globalPos);
+    const QRect area = screen != nullptr ? screen->availableGeometry()
+                                         : QRect(mapToGlobal(QPoint(0, 0)), this->size());
+    if (at.x() + size.width() > area.right()) {
+        at.setX(globalPos.x() - offset - size.width());
+    }
+    if (at.y() + size.height() > area.bottom()) {
+        at.setY(globalPos.y() - offset - size.height());
+    }
+    at.setX(qMax(area.left(), at.x()));
+    at.setY(qMax(area.top(), at.y()));
+    m_card->resize(size);
+    m_card->move(at);
+    m_card->show();
+    m_cardTimer->start();
+    return true;
+}
+
+void SldView::hideCard() {
+    m_cardTimer->stop();
+    m_card->hide();
+}
+
+bool SldView::cardVisible() const { return m_card->isVisible(); }
+
+QString SldView::cardElement() const {
+    return m_card->isVisible() ? m_card->elementId() : QString();
+}
+
+QString SldView::cardText() const { return m_card->plainText(); }
+
+/* 卡开着时按最新读数重填（品质、值、告警变了跟着变）；关联没了就收起。 */
+void SldView::refreshCard() {
+    if (!m_card->isVisible()) {
+        m_cardTimer->stop();
+        return;
+    }
+    const arp::canvas::ElementInfo info = describe(m_card->elementId());
+    if (info.lines.isEmpty()) {
+        hideCard();
+        return;
+    }
+    m_card->setInfo(info);
+    m_card->resize(m_card->sizeHint());
+}
+
+/* 鼠标换到另一个图元（或空白处）时先收起卡，在同一个图元上停 0.5 s 再弹。 */
+void SldView::onHover(const QPoint &viewPos) {
+    const QString id = elementAtViewPos(viewPos);
+    if (id == m_hoverId) {
+        return;
+    }
+    m_hoverId = id;
+    m_hoverPos = viewPos;
+    hideCard();
+    m_hoverTimer->stop();
+    if (!id.isEmpty()) {
+        m_hoverTimer->start();
+    }
+}
+
+bool SldView::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_view->viewport()) {
+        switch (event->type()) {
+            case QEvent::MouseMove:
+                onHover(static_cast<QMouseEvent *>(event)->pos());
+                break;
+            case QEvent::Leave:
+            case QEvent::MouseButtonPress:
+                m_hoverTimer->stop();
+                m_hoverId.clear();
+                hideCard();
+                break;
+            default:
+                break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void SldView::hideEvent(QHideEvent *event) {
+    QWidget::hideEvent(event);
+    m_hoverTimer->stop();
+    m_hoverId.clear();
+    hideCard();
 }
 
 arp::canvas::NodeGraphicsItem *SldView::nodeOf(const QString &elementId) const {
@@ -281,6 +452,9 @@ void SldView::fitDiagram()
 void SldView::applyDisplayState(const arp::canvas::DisplayState &state)
 {
     m_scene->applyDisplayState(state);
+    if (m_card->isVisible() && state.elementId == m_card->elementId()) {
+        refreshCard();
+    }
 }
 
 

@@ -4,6 +4,7 @@
 #include "arp/canvas/scene_editor.h"
 
 #include <QCoreApplication>
+#include <QDataStream>
 #include <QTextStream>
 #include <QUndoStack>
 
@@ -46,15 +47,24 @@ QStringList idList(const QString &a, const QString &b = QString(), const QString
 
 bool sameElement(const CanvasElement &a, const CanvasElement &b)
 {
-    return a.id == b.id && a.layerId == b.layerId && a.kind == b.kind && a.label == b.label && a.x == b.x
-           && a.y == b.y && a.equipId == b.equipId && a.graId == b.graId && a.voltageKv == b.voltageKv
-           && a.lowVoltageKv == b.lowVoltageKv && a.handcart == b.handcart && a.length == b.length
-           && a.width == b.width && a.height == b.height && a.rotation == b.rotation && a.flipX == b.flipX
-           && a.flipY == b.flipY && a.groupId == b.groupId && a.locked == b.locked
-           && a.decision.signalKind == b.decision.signalKind && a.decision.signalId == b.decision.signalId
-           && a.decision.GRPID == b.decision.GRPID && a.decision.POLID == b.decision.POLID
-           && a.decision.symbolFileId == b.decision.symbolFileId
-           && a.decision.policyRowId == b.decision.policyRowId;
+    return a.id == b.id && a.layerId == b.layerId && a.kind == b.kind && a.label == b.label &&
+           a.x == b.x && a.y == b.y && a.equipId == b.equipId && a.graId == b.graId &&
+           a.voltageKv == b.voltageKv && a.lowVoltageKv == b.lowVoltageKv &&
+           a.handcart == b.handcart && a.length == b.length && a.width == b.width &&
+           a.height == b.height && a.rotation == b.rotation && a.flipX == b.flipX &&
+           a.flipY == b.flipY && a.groupId == b.groupId && a.locked == b.locked &&
+           a.decision.signalKind == b.decision.signalKind &&
+           a.decision.signalId == b.decision.signalId && a.decision.GRPID == b.decision.GRPID &&
+           a.decision.POLID == b.decision.POLID &&
+           a.decision.symbolFileId == b.decision.symbolFileId &&
+           a.decision.policyRowId == b.decision.policyRowId &&
+           a.nameLabel.placed == b.nameLabel.placed && a.nameLabel.dx == b.nameLabel.dx &&
+           a.nameLabel.dy == b.nameLabel.dy && a.nameLabel.hidden == b.nameLabel.hidden &&
+           a.nameLabel.styled == b.nameLabel.styled &&
+           a.nameLabel.fontFamily == b.nameLabel.fontFamily &&
+           a.nameLabel.fontPointSize == b.nameLabel.fontPointSize &&
+           a.nameLabel.bold == b.nameLabel.bold && a.nameLabel.italic == b.nameLabel.italic &&
+           a.nameLabel.color == b.nameLabel.color;
 }
 
 /* 逐项比较：图层、图元、连线、绑点。不一致时 diff 写出第一处差异。 */
@@ -522,6 +532,46 @@ void testRoundTrip()
                a.hideLink.signalId == 9 && a.hideLink.signalName == QStringLiteral("合成遥信") &&
                a.decision.remark == analog.decision.remark,
            QStringLiteral("第 11 版的字段逐项读回"));
+
+    // 第 12 版：名称标注的偏移、显隐和字体。
+    CanvasSceneData v12;
+    CanvasElement breaker;
+    breaker.id = QStringLiteral("cb");
+    breaker.graId = 1;
+    breaker.label = QStringLiteral("844");
+    breaker.nameLabel.placed = true;
+    breaker.nameLabel.dx = 31.5;
+    breaker.nameLabel.dy = -12.25;
+    breaker.nameLabel.hidden = true;
+    breaker.nameLabel.styled = true;
+    breaker.nameLabel.fontFamily = QStringLiteral("合成字体");
+    breaker.nameLabel.fontPointSize = 18;
+    breaker.nameLabel.bold = true;
+    breaker.nameLabel.italic = true;
+    breaker.nameLabel.color = QColor(10, 20, 30);
+    v12.elements().append(breaker);
+    CanvasSceneData back12;
+    expect(back12.loadFromQtContent(v12.toQtContent(), &error) && back12.elements().size() == 1,
+           QStringLiteral("格式版本 12 读回：") + error);
+    expect(back12.elements().size() == 1 && sameElement(breaker, back12.elements().first()),
+           QStringLiteral("第 12 版的名称标注逐项读回"));
+
+    // 第 12 版之前的画面没有名称标注的位置：读进来是自动摆放、显示、缺省字体。
+    QByteArray v1;
+    QDataStream legacy(&v1, QIODevice::WriteOnly);
+    legacy.setVersion(QDataStream::Qt_5_0);
+    legacy << quint32(0x41525043) << quint32(1) << qint32(0) << qint32(1);
+    legacy << QStringLiteral("old") << QStringLiteral("layer-default") << QStringLiteral("断路器")
+           << QStringLiteral("501") << qreal(10.0) << qreal(20.0);
+    legacy << qint32(0) << qint32(0);
+    CanvasSceneData old;
+    expect(old.loadFromQtContent(v1, &error) && old.elements().size() == 1,
+           QStringLiteral("格式版本 1 读回：") + error);
+    expect(old.elements().size() == 1 && !old.elements().first().nameLabel.placed &&
+               !old.elements().first().nameLabel.hidden &&
+               !old.elements().first().nameLabel.styled &&
+               !old.elements().first().nameLabel.color.isValid(),
+           QStringLiteral("旧版画面的名称按自动摆放读进来"));
 }
 
 } // namespace

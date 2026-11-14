@@ -1,20 +1,18 @@
 #include "arp/front/config_port_source.h"
 
+#include "comm_port_link.h"
+
 #include "arp/config/config_loader.h"
 #include "arp/config/config_lookup.h"
 #include "arp/db/database.h"
+#include "arp/front/dispatch_forward_config.h"
 
 #include <cstdint>
 
 namespace arp {
 namespace front {
 
-namespace {
-
-// 装置没有对应的 RTUNITINFO 行时，端口仍装载，只是没有点和双网。
-const protocol::DualNetBinding kNoBinding;
-
-protocol::CommPortLink portLinkOf(const acquire::CFGCOMMPORT &row)
+protocol::CommPortLink commPortLinkOf(const acquire::CFGCOMMPORT &row)
 {
     protocol::CommPortLink link;
     link.PORTID = row.PORTID;
@@ -43,6 +41,11 @@ protocol::CommPortLink portLinkOf(const acquire::CFGCOMMPORT &row)
     return link;
 }
 
+namespace {
+
+// 装置没有对应的 RTUNITINFO 行时，端口仍装载，只是没有点和双网。
+const protocol::DualNetBinding kNoBinding;
+
 const config::ConfigRow<RTUNITINFO> *unitOfPort(const config::ConfigSnapshot &snapshot, qint64 portLogicId)
 {
     for (int i = 0; i < snapshot.units.size(); ++i) {
@@ -70,7 +73,7 @@ protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
 PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const acquire::CFGCOMMPORT &row)
 {
     PortConfig config;
-    config.port = portLinkOf(row);
+    config.port = commPortLinkOf(row);
     config.kind = portKindOf(row.PORTPROTOCOLID);
     config.deviceName = row.PORTNAME;
     config.binding = kNoBinding;
@@ -123,7 +126,14 @@ ConfigPortSource::ConfigPortSource(const QString &dbIniPath)
 
 bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
 {
-    if (ports == nullptr) {
+    QVector<PortConfig> forwards;
+    return loadChannels(ports, &forwards, error);
+}
+
+bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConfig> *forwards,
+                                    QString *error) const
+{
+    if (ports == nullptr || forwards == nullptr) {
         return false;
     }
     arp::db::Database db;
@@ -139,8 +149,14 @@ bool ConfigPortSource::load(QVector<PortConfig> *ports, QString *error) const
     const int timeoutMs = config::operateTimeoutSeconds(snapshot, &seconds)
         ? static_cast<int>(seconds * 1000)
         : kDefaultOperTimeoutMs;
+    // 调度通道挂接的端口是对上的子站，不按采集端口启动。
+    QSet<qint64> dispatchPortIds;
+    *forwards = dispatchForwardsOf(snapshot, timeoutMs, &dispatchPortIds);
     QVector<PortConfig> result;
     for (int i = 0; i < snapshot.ports.size(); ++i) {
+        if (dispatchPortIds.contains(snapshot.ports.at(i).row.PORTID)) {
+            continue;
+        }
         result.append(portConfigOf(snapshot, snapshot.ports.at(i).row));
         result.last().controlTimeoutMs = timeoutMs;
     }

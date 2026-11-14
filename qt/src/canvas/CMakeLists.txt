@@ -34,6 +34,8 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/layer_list_model.h
     include/arp/canvas/point_bind_panel.h
     include/arp/canvas/wiring_scene.h
+    include/arp/canvas/name_label_item.h
+    include/arp/canvas/element_info.h
     include/arp/canvas/wiring_canvas_view.h
     include/arp/canvas/wiring_canvas_widget.h
     include/arp/canvas/canvas_window.h
@@ -73,6 +75,8 @@ set(ARP_CANVAS_SOURCES
     src/layer_list_model.cpp
     src/point_bind_panel.cpp
     src/wiring_scene.cpp
+    src/name_label_item.cpp
+    src/element_info.cpp
     src/wiring_route.cpp
     src/wiring_canvas_view.cpp
     src/wiring_canvas_widget.cpp
@@ -184,6 +188,10 @@ add_library(arp_canvas_studio STATIC
     studio/src/element_profile.cpp
     studio/src/element_dialog.h
     studio/src/element_dialog.cpp
+    studio/src/color_swatch.h
+    studio/src/color_swatch.cpp
+    studio/src/label_dialog.h
+    studio/src/label_dialog.cpp
     studio/src/signal_picker.h
     studio/src/signal_picker.cpp
     studio/src/symbol_palette.h

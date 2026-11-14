@@ -22,14 +22,16 @@
 | `iec104_port_channel.h` | IEC 104 端口：链路建立后总召唤；遥信、遥测入库，带时标的遥信变位同时进 SOE 队列。 |
 | `modbus_tcp_port_channel.h` | Modbus TCP 端口：按 POLLINGINTV 逐点轮询，遥信读离散输入，遥测读保持寄存器。 |
 | `modbus_rtu_port_channel.h` | Modbus RTU 端口（串口）：轮询方式与 Modbus TCP 相同，传输是串口。 |
-| `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级数据召唤。 |
-| `iec103_port_channel.h` | IEC 103 串口端口：先复位链路，再总召唤一次，之后每周期召唤一级数据；遥信（类型 1、2）和遥测（类型 9）按 FUN*256+INF 找点。 |
-| `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；断面变化以 COT 3 上送，总召唤回全部点，遥控写入实时库命令队列。 |
+| `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级和二级数据召唤。 |
+| `iec103_port_channel.h` | IEC 103 串口端口（非平衡方式）：先复位链路，再总召唤一次，之后每周期召唤二级数据，应答 ACD=1 时立即召唤一级数据；遥信（类型 1、2）按 FUN*256+INF 找点，自发和操作引起的带时标遥信进 SOE 队列（时标取 CP32）；被测值（类型 3、9）一帧多个，第 i 个对 FUN*256+(INF+i)。 |
+| `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；遥测按短浮点、归一化或标度化编码，断面值或品质变化以 COT 3 上送，站召唤回全部点，组召唤否定确认，遥控写入实时库命令队列。 |
+| `dispatch_forward_config.h` | 调度转发的装配：按 CFGDIAODU、CFGDIAODUSIG、YCDDSCOPEMODEL 和点表为每个启用的调度通道建一份 `PortConfig`，并给出调度通道占用的端口（这些端口不再按采集端口启动）。 |
+| `dispatch_convention.h` | 调度转发的取值约定，集中一处：SIGTYPE、SIGSUBTYPE 的取值，满度值与系数的来源，码值编码，品质位与置数标识。 |
 | `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。 |
 | `control_dispatcher.h` | 遥控下行：取实时库的遥控下行队列（scada 通过状态机后写入），按遥控信号号交给端口通道下发。命令队列里的操作员请求归 scada 取，前置不碰。 |
 | `frame_note.h` | 报文监视的切帧和归类：IEC 104、Modbus TCP、IEC 103 按帧头和长度切帧，Modbus RTU 整段一帧；每帧给出类别（遥测、遥信、变位、SOE、命令、自检……）和一行规约助记符解析。 |
 | `front_monitor.h` | 报文监视的前置一侧：各端口通道收发的报文封成 `proto_debug::DebugRecord`，经监视通道推给报文监视页。没有订阅方时什么也不做。 |
-| `front_runtime.h` | 装配：附着实时库，读配置，为每个支持的端口建通道并启动；各通道的收发接到报文监视通道。 |
+| `front_runtime.h` | 装配：附着实时库，读配置，为每个支持的端口建通道并启动，为每个调度通道建调度转发通道并接上各端口的遥控结果；各端口通道的收发接到报文监视通道。 |
 | `front_log.h` | 日志：一行一条，带毫秒时间，UTF-8。信息写 stdout，错误写 stderr。 |
 | `src/front_main.cpp` | 产品程序 `arp_front` 的入口。 |
 
@@ -40,6 +42,7 @@
 - 段名 `CFGCOMMPORT.<PORTID>`，键名与 CFGCOMMPORT、RTUNITINFO 的列名相同（大写）。
 - 本机独有的键：`DEVICENAME`（串口设备名，`PORTNAME` 只是库里的逻辑名）、`COMMONADDRESS`（IEC 104 公共地址）、`SLAVEADDRESS`（Modbus 从站地址）。
 - 点的绑定：`YX.<点号>=<YXSIGNALID>`、`YC.<点号>=<YCSIGNALID>`。IEC 104 的点号是信息体地址，Modbus 的点号是通道号，IEC 103 的点号是 FUN*256+INF。
+- 调度转发通道（只在 `--db` 从库装载时有）的本机键在段 `[CFGDIAODU.<DIAODUID>]`，见下文「调度转发」。
 
 L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留本机独有的键。
 
@@ -51,6 +54,10 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | RTUNITINFO | DOUBLENET、DOUBLEMAINORMAINSLAVE、AYXID、BYXID、ACHANNELUSINGYXID、BCHANNELUSINGYXID、PORTA、PORTB | 双网语义和 A/B 链路状态遥信。 |
 | RTDIGITAL | YXSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG | 遥信断面、遥信队列、SOE 队列。 |
 | RTANALOG | YCSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG | 遥测断面、遥测队列。 |
+| CFGDIAODU | DIAODUID、NODEALIAID、DDNO、SECTALIAID、SLAVEPORTINSECTID、SLAVESTATIONID、ISUSED、PROTOCOLID | 调度通道：挂接的端口、公共地址、启用、规约。 |
+| CFGDIAODUSIG | NODEALIAID、DDNO、DDSEQID、SIGTYPE、UNITID、CHANNELID、VALIDFLAG、SIGSUBTYPE、YCSCOPE、SCALE、YXSOETRANSFER、CHANNELNAME（只用于日志） | 转发表：信息体地址、实时库点、上送形式与比例、SOE 转发。 |
+| YCDDSCOPEMODEL | YCPROPERTYNAME、DDSCOPE | 遥测调度范围：按遥测属性名（RTANALOG.YCPROPERTYNAME）取归一化满度值。 |
+| CFGSECTION | SECTID、SECTALIAID、NODEALIAID | 按板卡别名找调度通道挂接的端口。 |
 
 `STATUS` 为 0 表示品质有效。IEC 104 的品质取 SIQ 的 BL、SB、NT、IV 位，或 QDS 的 OV、BL、SB、NT、IV 位。
 
@@ -83,7 +90,9 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来。总超时 60 秒。 |
 | `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
+| `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，全程没有重复帧。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
+| `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤，遥控选择写入命令队列与超时否定。 |
 | `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |
 
 `arp_front_io` 这个库名是因为 `arp_front` 留给前置进程。
@@ -95,8 +104,9 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 - PORTPROTOCOLID 取值 3（Modbus RTU）和 103（IEC 103）没有在仓库里核对过（仓库不含 STDPROTOCOL 行数据），待与现场库核对。
 - 103 双串口切换有自检：A 侧断开后经 B 侧重新复位、总召唤，数据经 B 侧更新。
 - 103 点的绑定函数 `pointBindingOf` 有自检覆盖（经通道取到遥测、遥信）；RTANALOG、RTDIGITAL 的 FUN、INF 列装入配置来源还没有自检，前置测试库里没有 103 端口。
-- 调度转发的转发表（CFGDIAODU、CFGDIAODUSIG）还没有装入：转发通道目前由调用方给出 PortConfig（点、遥控、监听口），`FrontRuntime` 尚未装配它。等 L3 把两张表放进 ConfigSnapshot 进集成分支后，再按配置装配，监听口按 SLAVEPORTINSECTID 对 PARANETPORT。
-- 调度转发不做遥测换算（YCPTORCT、SCALE、YCOFF、YCRANGE、YCSCOPE），转发的是断面值；换算公式待现场确认。
+- 调度转发只做 IEC 104（CFGDIAODU.PROTOCOLID 为 104）；其他调度规约的通道跳过并写日志。前置只用 `--config` 读 ini（不带 `--db`）时没有调度转发。
+- 调度转发只发单点遥信（M_SP），双点遥信、遥设（YS）、DDFUN/DDINF（103 调度）、HTSEQID、LOCKSVG、CFGDIAODU 的 NUMYC_*/NUMYX_* 点数都还不用；YCRANGE 疑为死区，未用于变化判断（变化按码值或品质变了就送）。
+- 遥脉上送只带 IV：BCR 没有 SB、BL 位，而 STATUS 的 0x20 在遥脉上是置数（不是进位 CY）。
 - 调度遥控：选择等设备结果后回 ACTCON；执行写入命令队列即回 ACTCON，设备结果到达后回 ACTTERM；结果或超时为否定时回否定 ACTTERM。结果来自端口通道的 `controlFinished` 信号（`onControlFinished`），由装配时连接。没有读 rtdb 的遥控结果队列：scada 消费该队列写 HTOPERATIONLOG，rtdb 没有不消费的读法。
 - 对时命令（C_CS_NA_1）按否定确认处理，不改本机时钟。
 - 双网的工作侧按先连上的一侧确定。双网切换、会话重建都在自检里验证过；重建只在所有侧断开或会话超时后发生。
@@ -112,14 +122,47 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | --- | --- | --- | --- |
 | Modbus RTU 的 PORTPROTOCOLID | 3 | `kProtocolIdModbusRtu`（port_config.h） | 假定。仓库无 STDPROTOCOL 行数据，NS3000 的 oradbupdate.xml 只有建表。 |
 | IEC 103 的 PORTPROTOCOLID | 103 | `kProtocolIdIec103`（port_config.h） | 假定，同上。 |
-| 转发行到实时库点（c） | (UNITID, CHANNELID) 对应 RTANALOG、RTDIGITAL 的 (UNITID, SEQINNODE) | 待装入转发表时实现 | 假定，与 Modbus 点绑定用 SEQINNODE 一致。原系统字符串里没有直接证据。 |
-| 调度侧信息体地址（b） | DDSEQID | 待装入转发表时实现 | 字段名 `fYCDdSq`（遥测的调度序号）和界面文字「信息序号」。HTSEQID 不用。DDFUN、DDINF 只给 103 调度用，104 不用。 |
-| 信号类型 SIGTYPE（a） | 不用于分类 | — | 枚举名 SIG_TYPE_YC、YK、YM、YS、YX 在原系统字符串里，数值只在代码里，字符串扫描拿不到。分类改由 (UNITID, CHANNELID) 落在哪张断面表决定。 |
-| 换算列（d） | 不换算 | — | 界面标签：遥测变比（YCPTORCT）、遥测标度（SCALE）、遥测偏移（YCOFF）、遥测量程、遥测死区；EditYCSCOPE 与 EditYCRANGEEDIT 两者的标签在字符串里的位置互换，对应关系待确认。换算公式没找到。 |
-| 子站监听口（e） | CFGCOMMPORT 的 PARANETPORT，经 SLAVEPORTINSECTID 找到该行 | 待装入转发表时实现；本版由调用方给 PortConfig | 界面「挂接的从端口」「连接的从端口」「网络端口号」，字段名 `nSlavePortSeqInSect`。 |
+| 转发行到实时库点（c） | (UNITID, CHANNELID) 对应 RTANALOG、RTDIGITAL、RTPOWER 的 (UNITID, SEQINNODE)，RTCONTROL 的 (UNITID, CLOSESEQINNODE) | `dispatch_forward_config.cpp` | 假定，与 Modbus 点绑定用 SEQINNODE 一致；RTCONTROL 没有 SEQINNODE，取合闸的节点内序号。原系统字符串里没有直接证据。 |
+| 调度侧信息体地址（b） | DDSEQID；ini 的 YXADDRBASE 等基数（缺省 0）加在前面 | `dispatch_forward_config.cpp`、`ini_port_config_source.cpp` | 字段名 `fYCDdSq`（遥测的调度序号）和界面文字「信息序号」。若现场的 DDSEQID 是分类型的序号，按调度约定的起始地址配基数。HTSEQID 不用。DDFUN、DDINF 只给 103 调度用，104 不用。 |
+| 信号类型 SIGTYPE（a） | 1 遥测、2 遥信、3 遥脉、4 遥控；其他取值（含 0）按 (UNITID, CHANNELID) 在四张表里找，只有一张表有才转发 | `dispatch_convention.h` | 1、3 有原库视图为证：ANALOGLINKVIEW 用 SIGTYPE = 1 连 RTANALOG，POWERLINKVIEW 用 SIGTYPE = 3 连 RTPOWER（HTDAYSTORE 与报表单元格同此取值）。2、4 是推断。 |
+| 遥测上送形式 SIGSUBTYPE | 0 短浮点（M_ME_NC_1）、1 归一化（M_ME_NA_1）、2 标度化（M_ME_NB_1），其他按短浮点 | `dispatch_convention.h` | 假定。CFGDIAODU 的 NUMYC_A/B/C 暗示 SIGSUBTYPE 也可能是遥测分类，现场核对。 |
+| 归一化满度值 | 转发表 YCSCOPE 大于 0 时取它，否则按 RTANALOG.YCPROPERTYNAME 取 YCDDSCOPEMODEL 同名行的 DDSCOPE；码值 = 工程值 / 满度值 × 32767（满码值），超出截到边界并置 OV | `dispatch_convention.h` | 两张表都有 YCPROPERTYNAME 列。满码值 32767 是国内调度常用值（CFGHOST 有满码值列 FULLSCALE，CFGDIAODU 没有）。都没有满度值时按 1 并写日志。 |
+| 标度化系数 | 码值 = 工程值 × SCALE（SCALE 为 0 按 1），超出 16 位截到边界并置 OV | `dispatch_convention.h` | 界面标签「遥测标度」。乘还是除待确认。 |
+| 换算列（d） | YCPTORCT、YCOFF 不用：工程值取 scada 处理后的断面，前置总是从后台取数 | `dispatch_convention.h` | 界面标签：遥测变比（YCPTORCT）、遥测偏移（YCOFF）、遥测量程、遥测死区；EditYCSCOPE 与 EditYCRANGEEDIT 两者的标签在字符串里的位置互换。YCSCOPE 与 YCDDSCOPEMODEL.DDSCOPE 同名「范围」，按满度值用；YCRANGE 疑为死区，未用。 |
+| 子站监听口（e） | 同一节点下板卡别名为 SECTALIAID 的板卡里，PORTINSECTID 等于 CFGDIAODU.SLAVEPORTINSECTID 的 CFGCOMMPORT 行的 PARANETPORT；SECTALIAID 没填只按节点和板内序号，必须唯一。MASTERPORTINSECTID 不用 | `dispatch_forward_config.cpp` | 界面「挂接的从端口」「连接的从端口」「网络端口号」，字段名 `nSlavePortSeqInSect`。找不到时 ini 的 PARANETPORT 可以给出。 |
+| 调度公共地址 | CFGDIAODU.SLAVESTATIONID（子站地址），没填按 1；ini 的 COMMONADDRESS 覆盖 | `dispatch_forward_config.cpp` | 列注释「从站标识」。国内 101/104 配置习惯写「主站地址」「子站地址」。 |
+| 启用与有效 | CFGDIAODU.ISUSED、CFGDIAODUSIG.VALIDFLAG 为 0 才算停用；没填（NULL）按启用 | `dispatch_forward_config.cpp` | 假定。 |
+| 103 一帧多个被测值的点号 | 类型 3、9 的第 i 个被测值对 FUN*256+(INF+i) | `iec103_port_channel.cpp` | 标准里类型 9 的 INF 标识一组，元素按位置排；RTANALOG 每点只有一对 FUN、INF，按 INF 递增对应是国内常见做法，待现场确认。 |
+| 103 带时标遥信的日期 | CP32 只有时、分、毫秒，日期取本机当天的本地时间，比现在晚一小时以上的算前一天 | `iec103_port_channel.cpp` | 装置多按北京时间对时。 |
 | SOE 转发 YXSOETRANSFER | 为真的遥信经 SOE 队列（只读游标）以 M_SP_TB_1、COT 3 带时标上送；游标落后则写日志并补发断面 | `PointBinding.soeTransfer` | 界面「SOE转发标志」（CYxSOEFlagDialog）；`QueueCursor` 与 `readSoeSince`。 |
 
 证据来自原系统 libCommCfg 的字符串扫描（只读，不执行），没有把站名、地址、二进制放进仓库。
+
+## 调度转发
+
+`arp_front --db` 从库装载时，每个启用的调度通道（CFGDIAODU）建一条 IEC 104 子站，规则见 `dispatch_forward_config.h`，
+取值约定见 `dispatch_convention.h` 和上表。调度通道挂接的端口不再按采集端口启动。
+
+- 上送形式：遥测按 SIGSUBTYPE 选短浮点、归一化、标度化；遥信单点；遥脉只在电能召唤里回。
+- 品质：断面 STATUS 的 IV、NT、SB、BL、OV 原样上送（STATUS 低字节与 IEC 104 品质位同义，见 scada 的 `quality.h`）；
+  码值越界置 OV；工程值不是有限数时按无效上送。
+- 人工置数的置数标识：本机键 SBFLAG（`[CFGDIAODU.<DIAODUID>]` 段，1 带、0 不带，缺省 1）。为 0 时上送前去掉 SB，
+  调度看到的是正常值；断面和本站显示不受影响。SOE 转发同样按这个开关。
+- 站召唤回全部点；组召唤（QOI 21..36）否定确认：转发表没有分组列。
+- 变化上送比较的是码值和品质：工程值变了但码值没变不送；品质变了（如封锁、置数）即使值不变也送。
+- 遥控：选择、执行、撤销写进实时库命令队列（操作员请求同一条路），经 scada 状态机后由前置的遥控下行送到装置；
+  装置结果经端口通道的 `controlFinished` 回到调度转发通道，选择回 ACTCON、执行回 ACTTERM，超时否定。
+- 子站会话的端口参数按连接本身填（地址取对端、端口打开）：库里子站端口的 PARANETADDR 常常是空的。
+
+本机键（`[CFGDIAODU.<DIAODUID>]`）：
+
+| 键 | 缺省 | 含义 |
+| --- | --- | --- |
+| `SBFLAG` | 1 | 人工置数的点是否带置数标识上送 |
+| `YXADDRBASE`、`YCADDRBASE`、`YMADDRBASE`、`YKADDRBASE` | 0 | 信息体地址 = 基数 + DDSEQID |
+| `COMMONADDRESS` | 库里的 SLAVESTATIONID | 覆盖公共地址 |
+| `PARANETPORT`、`PARANETADDR` | 库里挂接端口的取值 | 覆盖监听端口（正向隔离时是隔离装置的映射端口和地址） |
+| `ISOLATION`、`GIPERIOD`、`CP56TIMEBASE` 等 | 见下文 | 与采集端口同义 |
 
 ## IEC 104 正向隔离、周期召唤与对时、CP56 时基（设计已经用户确认）
 

@@ -273,6 +273,20 @@ bool SldRefresher::bindingOf(const QString &elementId, ElementBinding *binding) 
     return false;
 }
 
+bool SldRefresher::lastDigital(qint64 signalId, arp::realtime::LivePoint *point) const {
+    if (point != nullptr) {
+        *point = m_digital.value(signalId);
+    }
+    return m_digitalFound.value(signalId, false);
+}
+
+bool SldRefresher::lastAnalog(qint64 signalId, arp::realtime::LivePoint *point) const {
+    if (point != nullptr) {
+        *point = m_analog.value(signalId);
+    }
+    return m_analogFound.value(signalId, false);
+}
+
 int SldRefresher::bindingCount() const
 {
     return m_bindings.size();

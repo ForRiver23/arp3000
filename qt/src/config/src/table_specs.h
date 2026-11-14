@@ -109,6 +109,7 @@ TableSpec<arp::RTANALOG> rtAnalogSpec();
 TableSpec<arp::RTDIGITAL> rtDigitalSpec();
 TableSpec<arp::RTCONTROL> rtControlSpec();
 TableSpec<arp::RTPOWER> rtPowerSpec();
+TableSpec<arp::ARPSET> arpSetSpec();
 TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec();
 TableSpec<arp::acquire::CFGCOMMPORT> cfgCommPortSpec();
 TableSpec<arp::acquire::HTDAYSTORE> htDayStoreSpec();
@@ -120,6 +121,7 @@ TableSpec<arp::SYMBOLGRPPOLICYINFO> symbolGrpPolicyInfoSpec();
 TableSpec<arp::SIGNDATA> signDataSpec();
 TableSpec<arp::acquire::CFGDIAODU> dispatchSpec();
 TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec();
+TableSpec<arp::acquire::YCDDSCOPEMODEL> dispatchScopeModelSpec();
 
 } // namespace config
 } // namespace arp

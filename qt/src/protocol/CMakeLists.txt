@@ -121,4 +121,17 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         target_compile_options(arp_protocol_framing_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
     endif()
     add_test(NAME protocol_framing COMMAND arp_protocol_framing_check)
+
+    # 串口与 CAN 规约的链路行为与取值：103 的被测值位定义与 FCB，Modbus RTU 重发后的迟到应答与写回显，CAN 的远程帧与假帧头。期望字节手算。
+    add_executable(arp_protocol_link_check tests/link_check.cpp)
+    target_link_libraries(arp_protocol_link_check PRIVATE arp_protocol arp_core)
+    set_target_properties(arp_protocol_link_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_compile_options(arp_protocol_link_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME protocol_link COMMAND arp_protocol_link_check)
 endif()

@@ -24,6 +24,7 @@ namespace canvas {
 class EditorScene;
 class EditorView;
 class ElementDialog;
+class LabelDialog;
 class LayerPanel;
 class PanelDialog;
 class PicturePropsDialog;
@@ -63,6 +64,9 @@ public:
     /* 选中图元并弹出它的属性窗（双击图元时走这里，模态，不阻塞事件循环）。图元不存在时返回 false。
      */
     bool showElementProperties(const QString &elementId);
+    /* 弹出图元名称标注的文字属性窗（双击名称时走这里，模态，不阻塞事件循环）。图元不存在时返回
+     * false。 */
+    bool showLabelProperties(const QString &elementId);
     /* 弹出画面属性窗（双击空白处、「画面属性…」，模态）和图层窗（「图层…」）。 */
     void showPictureProperties();
     void showLayers();
@@ -119,6 +123,7 @@ private:
     RulerBar *m_hRuler;
     RulerBar *m_vRuler;
     QPointer<ElementDialog> m_elementDialog;
+    QPointer<LabelDialog> m_labelDialog;
     LayerPanel *m_layerPanel;
     PanelDialog *m_layerDialog;
     PicturePropsDialog *m_propsDialog;

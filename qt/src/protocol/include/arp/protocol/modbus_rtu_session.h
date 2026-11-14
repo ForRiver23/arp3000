@@ -8,6 +8,10 @@ namespace arp {
 namespace protocol {
 
 // Modbus RTU：地址、功能码、CRC16。串口参数来自 CFGCOMMPORT。
+// RTU 没有事务号，应答只能按从站、功能码、长度对上请求，所以：
+//   - 请求重发过、又收到了应答时，重发那一次的应答可能还在路上：等一个应答超时（下一次 onTick 起算）
+//     再允许发下一个请求，这期间 hasOutstanding() 为真，收到的字节丢掉；
+//   - 写命令（功能码 5、6、15、16）的应答要回显同一个地址才算。
 class ModbusRtuSession : public Session {
 public:
     explicit ModbusRtuSession(const ProtocolName& name);
@@ -30,6 +34,7 @@ public:
     SessionError feed(const QByteArray& bytes);
     bool takeMessage(ModbusMessage* out);
     SessionTick onTick(qint64 nowMs) override;
+    bool hasOutstanding() const override;
 
 private:
     struct Pending {
@@ -56,8 +61,12 @@ private:
     };
 
     void stamp(ModbusMessage* message) const;
+    bool echoMatches(const ModbusMessage& message) const;
 
     Pending m_pending;
+    // 等重发那一次的迟到应答过去：m_drain 为真时不发新请求；m_drainUntilMs 为 -1 表示从下一次 onTick 起算。
+    bool m_drain;
+    qint64 m_drainUntilMs;
     QByteArray m_rx;
     QVector<ModbusMessage> m_messages;
     int m_messageHead;  // takeMessage 已取到的位置，不逐个从队首删除

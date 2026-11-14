@@ -213,6 +213,7 @@ bool ConfigLoader::load(arp::db::Database &db, ConfigSnapshot *out, QString *err
         && loadDigitals(db, &out->digitals, error)
         && loadControls(db, &out->controls, error)
         && loadPowers(db, &out->powers, error)
+        && loadSetpoints(db, &out->setpoints, error)
         && loadPorts(db, &out->ports, error)
         && loadSections(db, &out->sections, error)
         && loadDayStores(db, &out->dayStores, error)
@@ -223,7 +224,8 @@ bool ConfigLoader::load(arp::db::Database &db, ConfigSnapshot *out, QString *err
         && loadSymbolPolicies(db, &out->symbolPolicies, error)
         && loadSigns(db, &out->signs, error)
         && loadDispatches(db, &out->dispatches, error)
-        && loadDispatchSignals(db, &out->dispatchSignals, error);
+        && loadDispatchSignals(db, &out->dispatchSignals, error)
+        && loadDispatchScopeModels(db, &out->dispatchScopeModels, error);
 }
 
 bool ConfigLoader::loadSysInfo(arp::db::Database &db, QList<ConfigRow<arp::SYSINFOTABLE>> *out,
@@ -264,6 +266,12 @@ bool ConfigLoader::loadDispatchSignals(arp::db::Database &db,
                                        QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> *out,
                                        QString *error) const {
     return loadTable(db, dispatchSignalSpec(), out, error);
+}
+
+bool ConfigLoader::loadDispatchScopeModels(arp::db::Database &db,
+                                           QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> *out,
+                                           QString *error) const {
+    return loadTable(db, dispatchScopeModelSpec(), out, error);
 }
 
 bool ConfigLoader::loadDayStores(arp::db::Database &db, QList<ConfigRow<arp::acquire::HTDAYSTORE>> *out,
@@ -309,6 +317,11 @@ bool ConfigLoader::loadControls(arp::db::Database &db, QList<ConfigRow<arp::RTCO
 bool ConfigLoader::loadPowers(arp::db::Database &db, QList<ConfigRow<arp::RTPOWER>> *out,
                               QString *error) const {
     return loadTable(db, rtPowerSpec(), out, error);
+}
+
+bool ConfigLoader::loadSetpoints(arp::db::Database &db, QList<ConfigRow<arp::ARPSET>> *out,
+                                 QString *error) const {
+    return loadTable(db, arpSetSpec(), out, error);
 }
 
 bool ConfigLoader::loadPorts(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGCOMMPORT>> *out,

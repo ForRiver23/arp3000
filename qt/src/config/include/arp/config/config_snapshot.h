@@ -32,6 +32,8 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::RTDIGITAL>> digitals;
     QList<ConfigRow<arp::RTCONTROL>> controls;
     QList<ConfigRow<arp::RTPOWER>> powers;
+    /* 遥设（ARPSET）。按主键 YSSIGNALID 升序。 */
+    QList<ConfigRow<arp::ARPSET>> setpoints;
     QList<ConfigRow<arp::acquire::CFGCOMMPORT>> ports;
     QList<ConfigRow<arp::acquire::CFGSECTION>> sections;
     QList<ConfigRow<arp::acquire::HTDAYSTORE>> dayStores;
@@ -46,6 +48,8 @@ struct ConfigSnapshot {
     /* 调度转发：调度通道（CFGDIAODU）和转发信号（CFGDIAODUSIG）。 */
     QList<ConfigRow<arp::acquire::CFGDIAODU>> dispatches;
     QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> dispatchSignals;
+    /* 遥测调度范围（YCDDSCOPEMODEL）：遥测属性名到调度满度值。 */
+    QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> dispatchScopeModels;
 };
 
 } // namespace config

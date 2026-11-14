@@ -1,0 +1,328 @@
+// arp_front_iec103_link_check：IEC 60870-5-103 串口通道对「按规约办事」的子站。
+// 内存传输两端：A 是通道侧，B 接本文件里的严格子站：
+//   - FCB：复位后期待第一个 FCV=1 的帧 FCB 为 1，之后交替；不对就当重复帧，只回上一次的应答、不处理；
+//   - 非平衡方式：数据只在召唤时给；总召唤数据和事件是一级数据，应答里 ACD=1 表示还有；
+//     二级召唤回类型 9 的三个被测值（FUN 160、INF 148 起）。
+// 核对：总召唤后遥信到达（DPI 不确定的品质为 IV）；三个被测值都到达（ER 置 IV、OV 置 OV）；
+// 注入一个自发变位后经一级召唤到达，SOE 队列里的时标是子站给的时刻；全程没有重复帧。全部通过返回 0。
+
+#include "arp/front/testing/check_config.h"
+
+#include "arp/core/text.h"
+#include "arp/front/iec103_port_channel.h"
+#include "arp/front/memory_byte_transport.h"
+#include "arp/front/port_config.h"
+#include "arp/front/rtdb_sink.h"
+#include "arp/protocol/iec103_session.h"
+#include "arp/rtdb/rtdb_mng.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QEventLoop>
+#include <QtCore/QVector>
+
+#include <functional>
+
+namespace {
+
+const char kCheckName[] = "arp_front_iec103_link_check";
+const quint8 kAddress = 1;
+const int kFun = 160;
+const int kPollMs = 20;
+const int kWaitMs = 5000;
+const qint64 kDigitalOn = 4301;
+const qint64 kDigitalUnsure = 4302;
+const qint64 kDigitalEvent = 4303;
+const qint64 kAnalogBase = 5301;
+const int kMeasurandInf = 148;
+
+bool pumpUntil(const std::function<bool()>& done, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return true;
+}
+
+bool fail(const QString& step)
+{
+    arp::front::writeErrorLine(kCheckName, step);
+    return false;
+}
+
+arp::protocol::ProtocolName iec103Name()
+{
+    arp::protocol::ProtocolName name;
+    name.protocolId = arp::front::kProtocolIdIec103;
+    name.protocolName = QString::fromLatin1("IEC 60870-5-103");
+    return name;
+}
+
+// 类型 1（带时标的遥信）：DPI、CP32（毫秒、分、时）、SIN。
+QByteArray digitalAsdu(int inf, quint8 dpi, quint8 cot, const QTime& time)
+{
+    QByteArray asdu;
+    const int ms = time.second() * 1000 + time.msec();
+    const char bytes[] = {1, static_cast<char>(0x81), static_cast<char>(cot), static_cast<char>(kAddress),
+                          static_cast<char>(kFun), static_cast<char>(inf), static_cast<char>(dpi),
+                          static_cast<char>(ms & 0xFF), static_cast<char>(ms >> 8),
+                          static_cast<char>(time.minute()), static_cast<char>(time.hour()), 0};
+    asdu.append(bytes, sizeof(bytes));
+    return asdu;
+}
+
+// 类型 9：三个被测值 1000、-1000 带 ER、4095 带 OV（MEA 字 1F40、E0C2、7FF9，小端）。
+QByteArray measurandAsdu()
+{
+    const char bytes[] = {9, 3, 2, static_cast<char>(kAddress), static_cast<char>(kFun),
+                          static_cast<char>(kMeasurandInf), 0x40, 0x1F, static_cast<char>(0xC2),
+                          static_cast<char>(0xE0), static_cast<char>(0xF9), 0x7F};
+    return QByteArray(bytes, sizeof(bytes));
+}
+
+QByteArray interrogationEndAsdu()
+{
+    const char bytes[] = {8, static_cast<char>(0x81), 10, static_cast<char>(kAddress),
+                          static_cast<char>(0xFF), 0, 1};
+    return QByteArray(bytes, sizeof(bytes));
+}
+
+// 严格的 103 子站（非平衡方式），见文件头。
+class StrictSecondary {
+public:
+    StrictSecondary() : m_session(iec103Name()), m_class1(), m_last(), m_expectFcb(true), m_duplicates(0)
+    {
+        arp::protocol::CommPortLink port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
+        port.PORTTYPE = 1;
+        port.serial.PARAASYNBAUD = 9600;
+        port.serial.PARAASYNDATABIT = 8;
+        port.serial.PARAASYNSTOPBIT = 1;
+        m_session.setCommPort(port);
+        m_session.setLinkAddress(kAddress);
+        m_session.setCommonAddress(kAddress);
+    }
+
+    QVector<QByteArray> reply(const QByteArray& bytes)
+    {
+        QVector<QByteArray> out;
+        m_session.feed(bytes);
+        arp::protocol::Iec103Frame frame;
+        while (m_session.takeFrame(&frame)) {
+            if (frame.error == arp::protocol::SessionOk && frame.prm) {
+                m_last = respond(frame);
+                out.append(m_last);
+            }
+        }
+        return out;
+    }
+
+    void queueEvent(const QByteArray& asdu)
+    {
+        m_class1.append(asdu);
+    }
+
+    int duplicates() const
+    {
+        return m_duplicates;
+    }
+
+private:
+    QByteArray respond(const arp::protocol::Iec103Frame& frame)
+    {
+        if (frame.functionCode == arp::protocol::Iec103FcReset) {
+            m_expectFcb = true;
+            m_class1.clear();
+            return fixed(arp::protocol::Iec103SecAck);
+        }
+        if (frame.fcvOrDfc) {
+            if (frame.fcbOrAcd != m_expectFcb) {
+                ++m_duplicates;
+                return m_last;
+            }
+            m_expectFcb = !m_expectFcb;
+        }
+        if (frame.functionCode == arp::protocol::Iec103FcUserData
+            && frame.typeId == arp::protocol::Iec103GeneralInterrogation) {
+            const QTime now = QTime::currentTime();
+            m_class1.append(digitalAsdu(1, 2, 9, now));
+            m_class1.append(digitalAsdu(2, 0, 9, now));
+            m_class1.append(interrogationEndAsdu());
+            return fixed(arp::protocol::Iec103SecAck);
+        }
+        if (frame.functionCode == arp::protocol::Iec103FcClass1) {
+            if (m_class1.isEmpty()) {
+                return fixed(arp::protocol::Iec103SecNoData);
+            }
+            const QByteArray asdu = m_class1.takeFirst();
+            return userData(asdu);
+        }
+        if (frame.functionCode == arp::protocol::Iec103FcClass2) {
+            return userData(measurandAsdu());
+        }
+        return fixed(arp::protocol::Iec103SecAck);
+    }
+
+    quint8 acd() const
+    {
+        return m_class1.isEmpty() ? 0 : 0x20;
+    }
+
+    QByteArray fixed(quint8 functionCode)
+    {
+        QByteArray frame;
+        arp::protocol::Iec103Session::buildFixedFrame(kAddress, static_cast<quint8>(functionCode | acd()),
+                                                      &frame);
+        return frame;
+    }
+
+    QByteArray userData(const QByteArray& asdu)
+    {
+        QByteArray frame;
+        arp::protocol::Iec103Session::buildVariableFrame(
+            kAddress, static_cast<quint8>(arp::protocol::Iec103SecUserData | acd()), asdu, &frame);
+        return frame;
+    }
+
+    arp::protocol::Iec103Session m_session;
+    QVector<QByteArray> m_class1;
+    QByteArray m_last;
+    bool m_expectFcb;
+    int m_duplicates;
+};
+
+arp::front::PortConfig portConfig()
+{
+    arp::front::PortConfig config;
+    config.port = arp::front::checkPortFor(0, arp::front::kProtocolIdIec103);
+    config.port.PORTTYPE = 1;
+    config.port.POLLINGINTV = kPollMs;
+    config.port.serial.PARAASYNBAUD = 9600;
+    config.port.serial.PARAASYNDATABIT = 8;
+    config.port.serial.PARAASYNSTOPBIT = 1;
+    config.deviceName = QStringLiteral("synthetic-serial");
+    config.kind = arp::front::PortKind::Iec103;
+    config.slaveAddress = kAddress;
+    config.commonAddress = kAddress;
+    config.timeout.ackTimeoutMs = 300;
+    config.timeout.retryLimit = 2;
+    const qint64 digitals[] = {kDigitalOn, kDigitalUnsure, kDigitalEvent};
+    for (int i = 0; i < 3; ++i) {
+        config.points.append(arp::front::pointBindingOf(arp::protocol::RoleDigital,
+                                                        arp::front::PortKind::Iec103, 0, 0, kFun, i + 1,
+                                                        digitals[i]));
+        config.points.append(arp::front::pointBindingOf(arp::protocol::RoleAnalog,
+                                                        arp::front::PortKind::Iec103, 0, 0, kFun,
+                                                        kMeasurandInf + i, kAnalogBase + i));
+    }
+    return config;
+}
+
+bool digitalIs(qint64 signalId, double value, qint64 status)
+{
+    arp::rtdb::DigitalValue digital = arp::rtdb::DigitalValue();
+    return arp::rtdb::RtdbMng::instance().readYx(signalId, &digital) && digital.REALVALUE == value
+           && digital.STATUS == status;
+}
+
+bool analogIs(qint64 signalId, double value, qint64 status)
+{
+    arp::rtdb::AnalogValue analog = arp::rtdb::AnalogValue();
+    return arp::rtdb::RtdbMng::instance().readYc(signalId, &analog) && analog.REALVALUE == value
+           && analog.STATUS == status;
+}
+
+bool checkInterrogationAndMeasurands()
+{
+    const bool digitals = pumpUntil([]() {
+        return digitalIs(kDigitalOn, 1.0, 0) && digitalIs(kDigitalUnsure, 0.0, 0x80);
+    }, kWaitMs);
+    if (!digitals) {
+        return fail(QStringLiteral("总召唤的遥信没有到达，或 DPI 不确定的品质不是 IV"));
+    }
+    const bool analogs = pumpUntil([]() {
+        return analogIs(kAnalogBase, 1000.0, 0) && analogIs(kAnalogBase + 1, -1000.0, 0x80)
+               && analogIs(kAnalogBase + 2, 4095.0, 0x01);
+    }, kWaitMs);
+    if (!analogs) {
+        return fail(QStringLiteral("二级数据的三个被测值没有都到达，或码值、品质不对"));
+    }
+    arp::front::writeStdout(QStringLiteral("iec103 link: GI digitals and three class 2 measurands ok\n"));
+    return true;
+}
+
+// 自发变位：子站时刻取现在往前 5 秒，SOE 时标要等于它（毫秒）。
+bool checkEvent(StrictSecondary* peer)
+{
+    const QDateTime when = QDateTime::currentDateTime().addSecs(-5);
+    peer->queueEvent(digitalAsdu(3, 2, 1, when.time()));
+    arp::rtdb::SoeValue soe = arp::rtdb::SoeValue();
+    const bool got = pumpUntil([&soe]() {
+        return arp::rtdb::RtdbMng::instance().popSoe(&soe) && soe.YXSIGNALID == kDigitalEvent;
+    }, kWaitMs);
+    if (!got || soe.REALVALUE != 1.0 || soe.CURRENTTIMETAG != when.toMSecsSinceEpoch()) {
+        return fail(QStringLiteral("自发变位没有进 SOE 队列，或时标不是子站给的时刻"));
+    }
+    arp::front::writeStdout(QStringLiteral("iec103 link: spontaneous event reached SOE with device time\n"));
+    return true;
+}
+
+bool runCheck()
+{
+    arp::rtdb::Capacity capacity;
+    capacity.analogPoints = 16;
+    capacity.digitalPoints = 16;
+    capacity.ycQueue = 64;
+    capacity.yxQueue = 64;
+    capacity.soeQueue = 64;
+    if (arp::rtdb::RtdbMng::instance().open(capacity) != arp::rtdb::kOk) {
+        return fail(QStringLiteral("无法在进程内建实时库"));
+    }
+    arp::front::MemoryByteTransport sideA;
+    arp::front::MemoryByteTransport sideB;
+    arp::front::MemoryByteTransport::pair(&sideA, &sideB);
+    StrictSecondary peer;
+    QObject::connect(&sideB, &arp::front::ByteTransport::bytesReceived, [&](const QByteArray& bytes) {
+        const QVector<QByteArray> replies = peer.reply(bytes);
+        for (int i = 0; i < replies.size(); ++i) {
+            sideB.write(replies.at(i));
+        }
+    });
+    arp::front::RtdbSink sink(&arp::rtdb::RtdbMng::instance());
+    arp::front::Iec103PortChannel channel(portConfig(), &sink);
+    channel.setTransports(&sideA, nullptr);
+    sideA.open();
+    sideB.open();
+    QString error;
+    if (!channel.start(&error)) {
+        return fail(error);
+    }
+    const bool ok = checkInterrogationAndMeasurands() && checkEvent(&peer);
+    channel.stop();
+    if (ok && peer.duplicates() != 0) {
+        return fail(QStringLiteral("子站收到 %1 个 FCB 没有翻转的重复帧").arg(peer.duplicates()));
+    }
+    return ok;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::setupConsoleUtf8();
+    QCoreApplication app(argc, argv);
+    int exitCode = 0;
+    if (!arp::front::parseCheckArguments(kCheckName, "用法：arp_front_iec103_link_check [选项]", &exitCode)) {
+        return exitCode;
+    }
+    if (!runCheck()) {
+        return 1;
+    }
+    arp::front::writeStdout(QStringLiteral("PASS: front iec103 link (FCB, class 1/2 polling, measurands, SOE)\n"));
+    return 0;
+}

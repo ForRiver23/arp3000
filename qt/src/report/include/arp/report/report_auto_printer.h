@@ -55,6 +55,7 @@ public:
 
 signals:
     void reportPrinted(qint64 reportId, const QString &title);
+    /* message 是给操作员看的业务说法（如「自动打印失败：打印机不可用」），底层原文只写日志。 */
     void reportFailed(qint64 reportId, const QString &message);
 
 private slots:

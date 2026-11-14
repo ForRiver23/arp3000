@@ -1,0 +1,186 @@
+#include "element_card.h"
+
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
+#include "arp/ui/status_tone.h"
+
+#include <QFont>
+#include <QGridLayout>
+#include <QLabel>
+#include <QPalette>
+#include <QStringList>
+#include <QVBoxLayout>
+
+namespace arp {
+namespace client {
+
+namespace {
+
+const char kTimeFormat[] = "yyyy-MM-dd HH:mm:ss";
+
+QFrame *separator(QWidget *parent) {
+    QFrame *line = new QFrame(parent);
+    line->setFrameShape(QFrame::HLine);
+    line->setFrameShadow(QFrame::Plain);
+    QPalette palette = line->palette();
+    palette.setColor(QPalette::WindowText, arp::ui::Palette::muted());
+    line->setPalette(palette);
+    return line;
+}
+
+void tint(QLabel *label, const QColor &color) {
+    QPalette palette = label->palette();
+    palette.setColor(QPalette::WindowText, color);
+    label->setPalette(palette);
+}
+
+}  // namespace
+
+ElementCard::ElementCard(QWidget *parent)
+    : QFrame(parent),
+      m_title(nullptr),
+      m_place(nullptr),
+      m_state(nullptr),
+      m_signalBox(nullptr),
+      m_signalGrid(nullptr),
+      m_alarmBox(nullptr),
+      m_alarmList(nullptr) {
+    setObjectName(QStringLiteral("sld.card"));
+    // 浮在画面上、不抢焦点、不进任务栏。
+    setWindowFlags(Qt::ToolTip | Qt::FramelessWindowHint);
+    setAttribute(Qt::WA_ShowWithoutActivating, true);
+    setPalette(arp::ui::Palette::monitorPalette());
+    setAutoFillBackground(true);
+    setFrameShape(QFrame::Box);
+    setFrameShadow(QFrame::Plain);
+
+    const int gap = arp::ui::Metrics::gap();
+    QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    root->setSpacing(gap);
+    m_title = new QLabel(this);
+    m_title->setObjectName(QStringLiteral("sld.card.title"));
+    QFont titleFont = m_title->font();
+    titleFont.setBold(true);
+    titleFont.setPointSize(titleFont.pointSize() + 2);
+    m_title->setFont(titleFont);
+    m_place = new QLabel(this);
+    tint(m_place, arp::ui::Palette::muted());
+    m_state = new QLabel(this);
+    m_signalBox = new QWidget(this);
+    m_signalGrid = new QGridLayout(m_signalBox);
+    m_signalGrid->setContentsMargins(0, 0, 0, 0);
+    m_signalGrid->setHorizontalSpacing(gap * 3);
+    m_signalGrid->setVerticalSpacing(gap / 2);
+    m_alarmBox = new QWidget(this);
+    m_alarmList = new QVBoxLayout(m_alarmBox);
+    m_alarmList->setContentsMargins(0, 0, 0, 0);
+    m_alarmList->setSpacing(gap / 2);
+    root->addWidget(m_title);
+    root->addWidget(m_place);
+    root->addWidget(m_state);
+    root->addWidget(separator(this));
+    root->addWidget(m_signalBox);
+    root->addWidget(separator(this));
+    root->addWidget(m_alarmBox);
+}
+
+QLabel *ElementCard::addLabel(const QString &text, QWidget *parent) {
+    QLabel *label = new QLabel(text, parent);
+    m_rows.append(label);
+    return label;
+}
+
+void ElementCard::clearRows() {
+    for (int i = 0; i < m_rows.size(); ++i) {
+        delete m_rows.at(i);
+    }
+    m_rows.clear();
+}
+
+void ElementCard::setInfo(const arp::canvas::ElementInfo &info) {
+    m_elementId = info.elementId;
+    m_title->setText(info.name);
+    QStringList place;
+    if (!info.site.isEmpty()) {
+        place << info.site;
+    }
+    if (!info.bay.isEmpty()) {
+        place << info.bay;
+    }
+    m_place->setText(place.isEmpty() ? tr("厂站、间隔未登记") : place.join(QStringLiteral("  ")));
+    QStringList state;
+    if (!info.position.isEmpty()) {
+        state << tr("位置：%1").arg(info.position);
+    }
+    state << (info.tagged
+                  ? (info.tagText.isEmpty() ? tr("挂牌：已挂牌") : tr("挂牌：%1").arg(info.tagText))
+                  : tr("挂牌：无"));
+    m_state->setText(state.join(QStringLiteral("    ")));
+    clearRows();
+    fillSignals(info);
+    fillAlarms(info);
+    adjustSize();
+}
+
+/* 关联信号一行一个：关联、信号、当前值、品质、时标；品质不正常时用「通讯中断」的状态色。 */
+void ElementCard::fillSignals(const arp::canvas::ElementInfo &info) {
+    const QStringList headers = QStringList() << tr("关联") << tr("信号") << tr("当前值")
+                                              << tr("品质") << tr("时标");
+    for (int c = 0; c < headers.size(); ++c) {
+        QLabel *head = addLabel(headers.at(c), m_signalBox);
+        tint(head, arp::ui::Palette::muted());
+        m_signalGrid->addWidget(head, 0, c);
+    }
+    for (int i = 0; i < info.lines.size(); ++i) {
+        const arp::canvas::ElementSignalInfo &line = info.lines.at(i);
+        const bool reading = line.hasReading;
+        const QString quality =
+            reading ? arp::canvas::credibilityText(line.credibility) : QString();
+        const QString cells[] = {
+            line.role, line.name, reading ? line.value : tr("—"), reading ? quality : tr("—"),
+            reading && line.time.isValid() ? line.time.toString(QLatin1String(kTimeFormat))
+                                           : tr("—")};
+        for (int c = 0; c < 5; ++c) {
+            QLabel *cell = addLabel(cells[c], m_signalBox);
+            if (c == 3 && reading && line.credibility != arp::canvas::Credibility::Normal) {
+                tint(cell, arp::ui::StatusColors::foreground(palette(),
+                                                             arp::ui::StatusTone::CommBreak, true));
+            }
+            m_signalGrid->addWidget(cell, i + 1, c);
+        }
+    }
+}
+
+/* 这个设备的未确认告警：级别、时间、信息；事故用告警色，其余用次级告警色。 */
+void ElementCard::fillAlarms(const arp::canvas::ElementInfo &info) {
+    if (info.alarms.isEmpty()) {
+        m_alarmList->addWidget(addLabel(tr("未确认告警：无"), m_alarmBox));
+        return;
+    }
+    m_alarmList->addWidget(addLabel(tr("未确认告警 %1 条").arg(info.alarms.size()), m_alarmBox));
+    for (int i = 0; i < info.alarms.size(); ++i) {
+        const arp::canvas::ElementAlarmInfo &alarm = info.alarms.at(i);
+        QLabel *row = addLabel(
+            tr("%1  %2  %3")
+                .arg(alarm.level, alarm.time.toString(QLatin1String(kTimeFormat)), alarm.text),
+            m_alarmBox);
+        tint(row, arp::ui::StatusColors::foreground(
+                      palette(),
+                      alarm.accident ? arp::ui::StatusTone::Alarm : arp::ui::StatusTone::LowAlarm,
+                      true));
+        m_alarmList->addWidget(row);
+    }
+}
+
+QString ElementCard::plainText() const {
+    QStringList lines;
+    lines << m_title->text() << m_place->text() << m_state->text();
+    for (int i = 0; i < m_rows.size(); ++i) {
+        lines << m_rows.at(i)->text();
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+}  // namespace client
+}  // namespace arp
