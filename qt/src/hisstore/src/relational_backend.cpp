@@ -27,6 +27,18 @@ bool isOracleLike(const QString &driver) {
     return driver == QLatin1String("oracle") || driver == QLatin1String("dameng");
 }
 
+/* 标识符引号：语句里按标准 SQL 写双引号，MySQL（缺省没开 ANSI_QUOTES，双引号是字符串）换成反引号。
+ * 要加引号是因为 MAXVALUE 在 MySQL 里是保留字。语句里没有带双引号的字符串常量（日期格式用单引号），
+ * 整句替换是安全的。 */
+QString forDriver(const QString &sql, const QString &driver) {
+    if (driver != QLatin1String("mysql")) {
+        return sql;
+    }
+    QString out = sql;
+    out.replace(QLatin1Char('"'), QLatin1Char('`'));
+    return out;
+}
+
 /* 日期占位符：oracle、dameng 需要 TO_DATE 转换，其他驱动接受文本。 */
 QString dateSlot(bool oracleLike) {
     return oracleLike ? QStringLiteral("TO_DATE(?,'YYYY-MM-DD HH24:MI:SS')") : QStringLiteral("?");
@@ -97,8 +109,9 @@ bool rowExists(arp::db::Database *db, qint64 linkId, const DbParam &ymd, const Q
     QList<DbRow> counted;
     QList<DbParam> keyParams;
     keyParams << DbParam::integerParam(linkId) << ymd;
-    if (!db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
-                           .arg(QString::fromLatin1(kTable), predicate),
+    if (!db->queryRows(forDriver(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
+                                     .arg(QString::fromLatin1(kTable), predicate),
+                                 db->driver()),
                        keyParams, &counted, error)) {
         if (error->isEmpty()) {
             *error = QStringLiteral("查询 %1 失败").arg(QString::fromLatin1(kTable));
@@ -197,13 +210,14 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     /* 先按主键 UPDATE，没有这一行（受影响 0 行）再 INSERT。日段在一天里、秒级段在一小时里
      * 要反复改写，UPDATE 是常见情况，比先 SELECT COUNT 再写少一条语句。
      * 驱动给不出受影响行数（-1，或旧驱动）时退回先 SELECT COUNT 的做法。 */
-    const QString update = QStringLiteral(
+    const QString update = forDriver(QStringLiteral(
         "UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
         "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
         "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
         "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = ?, \"CURVEVALUE\" = ? "
         "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
-        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike)),
+        m_db->driver());
     QList<DbParam> params;
     params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
            << maxValue << minValue << clock << meter << curve
@@ -235,13 +249,14 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     if (exists) {
         return true;
     }
-    const QString insert = QStringLiteral(
+    const QString insert = forDriver(QStringLiteral(
         "INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
         "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
         "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
         "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
         "?, ?)")
-        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike)),
+        m_db->driver());
     params.clear();
     params << DbParam::integerParam(segment.linkId) << DbParam::integerParam(segment.linkId)
            << ymd << maxValue << minValue << maxTime << minTime << avgValue << sumValue
@@ -281,7 +296,7 @@ bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs
     QList<DbParam> params;
     params << DbParam::integerParam(linkId) << dateParamOf(lowStart) << dateParamOf(toMs - 1);
     QList<DbRow> rows;
-    if (!m_db->queryRows(sql, params, &rows, error)) {
+    if (!m_db->queryRows(forDriver(sql, m_db->driver()), params, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -322,8 +337,9 @@ bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         .arg(dateSlot(oracleLike));
     QList<DbParam> params;
     params << dateParamOf(threshold) << DbParam::integerParam(storeMode);
-    const QString remove = QStringLiteral("DELETE FROM \"%1\" WHERE %2")
-                               .arg(QString::fromLatin1(kTable), where);
+    const QString remove = forDriver(QStringLiteral("DELETE FROM \"%1\" WHERE %2")
+                                         .arg(QString::fromLatin1(kTable), where),
+                                     m_db->driver());
     /* 删掉的行数取 DELETE 的受影响行数；驱动给不出时（-1，或旧驱动）先 SELECT COUNT。 */
     if (m_db->supportsTransactions()) {
         qint64 affected = -1;
@@ -343,8 +359,9 @@ bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         return true;
     }
     QList<DbRow> counted;
-    if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
-                             .arg(QString::fromLatin1(kTable), where),
+    if (!m_db->queryRows(forDriver(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
+                                       .arg(QString::fromLatin1(kTable), where),
+                                   m_db->driver()),
                          params, &counted, error)) {
         return false;
     }
