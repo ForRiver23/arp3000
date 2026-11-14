@@ -378,12 +378,21 @@ public:
     {
     }
 
+    // 先请宿主正常退出：它最后分离时 Qt 删掉共享段和键文件。直接杀掉会在 Linux 上留下
+    // 无人挂接的残留段，每跑一次多一个。Windows 上最后一个句柄关闭时系统自己回收，直接结束。
     ~RtdbHost()
     {
-        if (m_process.state() != QProcess::NotRunning) {
-            m_process.kill();
-            m_process.waitForFinished(2000);
+        if (m_process.state() == QProcess::NotRunning) {
+            return;
         }
+#ifndef Q_OS_WIN
+        m_process.terminate();
+        if (m_process.waitForFinished(3000)) {
+            return;
+        }
+#endif
+        m_process.kill();
+        m_process.waitForFinished(2000);
     }
 
     bool start()
