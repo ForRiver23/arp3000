@@ -36,6 +36,10 @@ add_library(arp_wf STATIC
     include/arp/wf/simulated_device_driver.h
     include/arp/wf/simulated_host.h
     include/arp/wf/state_view.h
+    include/arp/wf/ticket.h
+    include/arp/wf/ticket_builder.h
+    include/arp/wf/ticket_runner.h
+    include/arp/wf/ticket_store.h
     include/arp/wf/wf_config.h
     include/arp/wf/wf_config_loader.h
     include/arp/wf/wf_convention.h
@@ -55,6 +59,10 @@ add_library(arp_wf STATIC
     src/sql_support.cpp
     src/sql_support.h
     src/state_view.cpp
+    src/ticket.cpp
+    src/ticket_builder.cpp
+    src/ticket_runner.cpp
+    src/ticket_store.cpp
     src/wf_config.cpp
     src/wf_config_loader.cpp
     src/wf_convention.cpp
@@ -103,4 +111,12 @@ if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND T
     add_dependencies(arp_wf_device_check arp_db_sqlite)
     add_test(NAME wf_device
         COMMAND arp_wf_device_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
+
+    # 操作票：开票、编号、预演失败不能执行、执行中失败停下并中止、完成与中止都归档。
+    add_executable(arp_wf_ticket_check tests/ticket_check.cpp)
+    target_link_libraries(arp_wf_ticket_check PRIVATE arp_wf_test_support arp_wf)
+    arp_wf_use_cxx11(arp_wf_ticket_check)
+    add_dependencies(arp_wf_ticket_check arp_db_sqlite)
+    add_test(NAME wf_ticket
+        COMMAND arp_wf_ticket_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
 endif()
