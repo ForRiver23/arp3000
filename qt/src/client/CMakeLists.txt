@@ -13,7 +13,7 @@ endif()
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-find_package(Qt5 REQUIRED COMPONENTS Widgets Core)
+find_package(Qt5 REQUIRED COMPONENTS Widgets Core PrintSupport)
 
 add_executable(arp_client
     src/main.cpp
@@ -25,6 +25,8 @@ add_executable(arp_client
     src/process_guard.cpp
     src/memory_user_directory.cpp
     src/alarm_feed.cpp
+    src/alarm_sound.cpp
+    src/alarm_settings_dialog.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -35,7 +37,8 @@ set_target_properties(arp_client PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_soundplay_core
+    Qt5::Widgets Qt5::PrintSupport Qt5::Core)
 arp_ui_app_icon(arp_client client)
 
 # --check 在离屏平台下自己跑完并返回 0，不停在事件循环里。
@@ -63,4 +66,22 @@ if(ARP_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/alarm_fixture.sql)
     set_tests_properties(client_alarm PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# 告警分级自检：分类 → 级别、闪烁、响声次数、自动弹出的表；用记录的声音去处核对事故响到确认、
+# 预告 3 遍、事故响着时来预告不打断、告知不响、静音；设置 ini 往返（临时目录）与设置窗；告警打印到 PDF。
+if(ARP_BUILD_TESTS)
+    add_executable(arp_client_sound_check tests/alarm_sound_check.cpp src/alarm_sound.cpp
+        src/alarm_model.cpp src/alarm_window.cpp src/alarm_settings_dialog.cpp)
+    target_include_directories(arp_client_sound_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(arp_client_sound_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    set_target_properties(arp_client_sound_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(arp_client_sound_check PRIVATE arp_ui arp_soundplay_core
+        Qt5::Widgets Qt5::PrintSupport Qt5::Core)
+    add_test(NAME client_sound COMMAND arp_client_sound_check)
+    set_tests_properties(client_sound PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

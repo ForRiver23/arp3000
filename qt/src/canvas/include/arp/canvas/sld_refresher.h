@@ -47,6 +47,8 @@ public:
     bool flashPhase() const;
     bool connected() const;
     DisplayState stateOf(const QString &elementId) const;
+    /* 图元的绑定（读哪些点）；图元没有绑定时返回 false。 */
+    bool bindingOf(const QString &elementId, ElementBinding *binding) const;
     int bindingCount() const;
     /* 本画面通讯中断（断链、品质无效、过期）的点数（遥信、遥测各按点号去重）和通讯中断的图元，
      * 图元按画面里的次序，画面上的「定位」依次跳过去。 */
