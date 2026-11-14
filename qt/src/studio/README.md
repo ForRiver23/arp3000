@@ -10,7 +10,7 @@
 | `arp_studio` | 产品程序。`src/studio_modules.cpp` 显式调用各模块的 `registerStudio` |
 | ctest `studio_frame` | `arp_studio --check`：外框、工具条只显示图标且悬停有文字、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、任务栏登录共享 |
 | ctest `studio_layout_1k100 … studio_layout_2k150` | `arp_studio --layout-check <宽x高>`：1920x1080、2560x1440 在 100%、125%、150% 缩放下打开各类页，逐页做版面检查（`arp_ui::LayoutAudit`：文字放得下、工具条不溢出、表格格子不截短） |
-| ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表 |
+| ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表；示例数据与合成主接线图逐点核对（见下） |
 
 各模块的注册函数（库名）：`arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）、`arp::import::registerStudio`（`arp_import_studio`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
 
@@ -18,7 +18,10 @@
 
 `arp_studio [--db-config <ini>] [--session-channel <名字>] [--check] [--check-db <驱动库> <建表脚本>] [--snap <文件> --snap-size <宽x高>] [--layout-check <宽x高>] [--help] [--version]`
 
-- 不给 `--db-config` 时显示合成数据（名称都带「合成」），修改不写库，信息输出第一行会提示。
+- 不给 `--db-config` 时显示合成数据，修改不写库，信息输出第一行会提示。
+  - 合成数据（`src/synthetic_fixture.cpp`）是「示例光伏电站」，与图形组态的合成主接线图（`arp::canvas::MockCanvasData`）同一套编号：厂站 1、间隔 1～11、设备 1～37、一个间隔一台测控装置（`UNITID` 与 `BAYID` 同号）、遥测 49 点、遥信 28 点、遥控 10 点、遥脉和遥设各 1 点，`POINTID` 与信号号同值。所以属性窗按关联点查得到厂站、间隔、设备和装置。
+  - 主接线图样例的设备、量测或编号改了，这里要一起改；`studio_sqlite` 的 `src/sample_alignment_check.cpp` 逐点核对两边的编号、行数和画面上每个关联，不一致就失败并写出第一处不同。
+  - 名称都是合成的，不对应任何现场站。
 - 身份：启动即订阅任务栏的登录共享通道（`arp::ui::SessionSubscriber`）；启动后 0.8 秒还没收到任务栏的登录就弹出登录框（取消则只读）；也可以「文件 → 登录」自己登录（接库时用 `DbUserDirectory`，合成数据时用 `StoreUserDirectory`，规则相同）。维护角色才能编辑，其余只读。
 - `--snap`：窗口不上屏，整窗存为 `<文件>`，每个打开的页另存 `<文件>-page-<序号>.png`；画面页上断路器（设备）、遥测文本框（数值量）、信号灯的属性窗和画面属性窗另存 `<文件>-dialog-<device|analog|lamp|picture>.png`，属性窗的其余页签另存 `<文件>-dialog-<名字>-<页签序号>.png`。
 - `--layout-check <宽x高>`：同 `--snap` 打开各类页和上面几种属性窗，逐个做版面检查，问题写到 stderr，通过返回 0。缩放用 `QT_SCALE_FACTOR` 给，同时设 `QT_ENABLE_HIGHDPI_SCALING=0`、`QT_FONT_DPI=96`。

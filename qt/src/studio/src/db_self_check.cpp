@@ -4,6 +4,7 @@
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_store.h"
+#include "sample_alignment_check.h"
 #include "synthetic_fixture.h"
 
 #include <QFile>
@@ -78,6 +79,10 @@ bool checkStore(const QString &iniPath, QString *failure) {
         *failure = QStringLiteral("读回的数据与写入时不一致: ") + diff;
         return false;
     }
+    if (!checkSampleAlignment(reopened, failure)) {
+        *failure = QStringLiteral("示例数据与合成主接线图不配套: ") + *failure;
+        return false;
+    }
 
     const QString site = QStringLiteral("CFGSITE");
     RecordRow row = reopened.blankRow(site);
@@ -117,8 +122,9 @@ bool checkBuffer(const QString &iniPath, QString *failure) {
     const QString analog = QStringLiteral("RTANALOG");
     RecordBuffer buffer(&store, analog, QStringLiteral("UNITID"), QStringLiteral("1"));
     const int before = buffer.count();
-    if (before != 2) {
-        *failure = QStringLiteral("装置 1 应有 2 个遥测，实际 %1").arg(before);
+    const int expected = countWhere(store, analog, QStringLiteral("UNITID"), QStringLiteral("1"));
+    if (before == 0 || before != expected) {
+        *failure = QStringLiteral("装置 1 应有 %1 个遥测，实际 %2").arg(expected).arg(before);
         return false;
     }
     QHash<QString, QString> defaults;

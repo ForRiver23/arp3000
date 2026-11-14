@@ -23,6 +23,8 @@ const ConfigRow<arp::RTANALOG> *findAnalog(const ConfigSnapshot &snapshot, qint6
 const ConfigRow<arp::RTDIGITAL> *findDigital(const ConfigSnapshot &snapshot, qint64 yxSignalId);
 const ConfigRow<arp::RTCONTROL> *findControl(const ConfigSnapshot &snapshot, qint64 ctrlSignalId);
 const ConfigRow<arp::RTPOWER> *findPower(const ConfigSnapshot &snapshot, qint64 ymSignalId);
+/* 遥设，主键 ARPSET.YSSIGNALID。 */
+const ConfigRow<arp::ARPSET> *findSetpoint(const ConfigSnapshot &snapshot, qint64 ysSignalId);
 const ConfigRow<arp::acquire::CFGCOMMPORT> *findPort(const ConfigSnapshot &snapshot, qint64 portId);
 const ConfigRow<arp::acquire::CFGSECTION> *findSection(const ConfigSnapshot &snapshot,
                                                        qint64 sectId);
@@ -52,6 +54,9 @@ QList<const ConfigRow<arp::RTDIGITAL> *> digitalsOfUnit(const ConfigSnapshot &sn
 QList<const ConfigRow<arp::RTCONTROL> *> controlsOfUnit(const ConfigSnapshot &snapshot,
                                                         qint64 unitId);
 QList<const ConfigRow<arp::RTPOWER> *> powersOfUnit(const ConfigSnapshot &snapshot, qint64 unitId);
+/* 装置下的遥设（ARPSET.UNITID）。 */
+QList<const ConfigRow<arp::ARPSET> *> setpointsOfUnit(const ConfigSnapshot &snapshot,
+                                                      qint64 unitId);
 
 } // namespace config
 } // namespace arp
