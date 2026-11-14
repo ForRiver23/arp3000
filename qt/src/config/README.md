@@ -45,7 +45,8 @@ public:
     bool loadSites(arp::db::Database &db, QList<ConfigRow<arp::CFGSITE>> *out, QString *error) const;
     // 另有 loadBays、loadEquips、loadUnits、loadAnalogs、loadDigitals、loadControls、
     // loadPowers、loadSetpoints（ARPSET）、loadPorts、loadSections、loadDayStores（HTDAYSTORE），签名同上。
-    // loadCalculations（RTCALCULATION）、loadValueUnits（STDVALUNIT）签名同上，不在 load() 里。
+    // loadCalculations（RTCALCULATION）、loadFunctions（FUNCTABLE）、loadValueUnits（STDVALUNIT）
+    // 签名同上，不在 load() 里。
 };
 
 // 按原列名取一列（config_values.h）：整数 qlonglong、实数 double、文本 QString、时间 QDateTime、
@@ -155,6 +156,7 @@ if (point != nullptr && point->isNull(QStringLiteral("REALVALUE"))) {
 | `CFGDIAODUSIG` | 25 | `ID` | ID SITEID NODEALIAID DDSEQID HTSEQID SIGTYPE DDNO UNITID CHANNELID VALIDFLAG DDFUN DDINF UNITLOGICID SIGSUBTYPE CPUADR YCSCOPE YXSOETRANSFER LOCKSVG SCALE YCPTORCT YCOFF YCRANGE CHANNELNAME UNITNAME MMSVARNAME |
 | `RTCALCULATION` | 12 | `CALCID`（导出里没有主键约束） | CALCID SITEID EQUIPID SIGNALTYPE SIGNALID EXPRESSION MIDCODE EXPSHARE SHAREMIDCODEUNIT EXPSPLIT SPLITMIDCODE SHAREMIDCODEHMI（后七列是 BLOB） |
 | `STDVALUNIT` | 3 | `VALUNITID` | VALUNITID VALUNITNAME TAGINFO |
+| `FUNCTABLE` | 7 | `FUNCID` | FUNCID DATATYPE NAME EXPLAIN VARTYPE MIDCODE EXPRESSION（后两列是 BLOB） |
 | `YCDDSCOPEMODEL` | 4 | `ID`（导出里没有主键约束，只有 ID 非空） | ID DDSCOPE YCPROPERTYNAME TAGINFO |
 
 图元三张表的行类型是 `arp::SYMBOLFILEINFO`、`arp::SYMBOLGRPINFO`、`arp::SYMBOLGRPPOLICYINFO`（`arp/symbols/symbol_tables.h`）。
@@ -174,4 +176,4 @@ arp_config_load_check --help | --version
 ctest -R config_load
 ```
 
-自检在临时 SQLite 库上建库、装入合成夹具（ini 不写 `password_env`，覆盖免口令打开），核对每张表行数、关键字段、NULL 与空串、层级查找（遥设另写三行合成数据，核对主键顺序、可空列、按装置取子集和类型错误）；再注入整数和实数的类型错误，核对装载失败且错误信息里有表名、主键和列名；恢复后装载成功。计算量与量纲另写几行，核对单独装载、二进制列和按列名取值（类型、NULL、不认识的列）。
+自检在临时 SQLite 库上建库、装入合成夹具（ini 不写 `password_env`，覆盖免口令打开），核对每张表行数、关键字段、NULL 与空串、层级查找（遥设另写三行合成数据，核对主键顺序、可空列、按装置取子集和类型错误）；再注入整数和实数的类型错误，核对装载失败且错误信息里有表名、主键和列名；恢复后装载成功。计算量、自定义函数与量纲另写几行，核对单独装载、二进制列（含 0 字节）、NULL 和按列名取值（类型、NULL、不认识的列）。

@@ -26,9 +26,17 @@
 | `ad01f89` | 设计稿 `docs/data/online-modify.md`：五张版本表各列怎么填，待用户提供的格式和取值 |
 | `ebb62c1` | 在线修改统一提交入口 `arp_operate_modify`（`qt/src/operate/modify`）；canvas 删掉 `CanvasVersionChannel`，画面页 `PictureRepository` 和 dbmaint 系统参数写回经入口提交，dbmaint 不再手改 DBMODIFYVERSION；ctest `operate_modify`（`DbModifyServer::applySync` 核对节点装得进） |
 
+## 2026-11-14 第三轮（基线 d3a08fd）
+
+| 提交 | 内容 |
+| --- | --- |
+| `5abc018` | studio `StudioStore` 每次保存（单次增删改或一个批量）一个事务、一个版本（经 `arp_operate_modify`）；失败整次回滚、不记版本、缓存重读；`studio_sqlite` 核对 |
+| `c1f1b14` | arp_config `loadFunctions`（FUNCTABLE）；`config_load` 核对 |
+| `f741e32` | 合成库离线间隔的点品质改成无效位 0x80；`studio_sqlite` 核对该间隔在合成主接线图上正好显示通讯中断 |
+
 可以接着做：
 
-- studio `StudioStore`（数据库组态的增删改、点表页保存）经入口提交，一次保存一个版本（要先改成整次保存一个事务、失败时缓存重读），见设计稿第 5 节末。
+- 性能分道的 `scada/src/calc_config_source.cpp` 可改用 `ConfigLoader::loadFunctions`、`loadCalculations`（arp_rtcalc 要链 arp_config）。
 - draw 没改（只有内存会话，按 ROADMAP 退役）。
 - 设计稿第 6 节等用户：CONTENTBEFORE/CONTENTAFTER 格式、表号、MODIFYTYPE/DBTYPE/INDEXTYPE、SAVEHISTORY 含义。
 - 性能分道：节点运行中周期读库里的新版本（设计稿第 7 节）。

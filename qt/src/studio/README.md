@@ -37,6 +37,10 @@
 - 图形组态的导航：`SCENEFILEINFO` `STDEQUIPTYPE` `SYMBOLFILEINFO` `SYMBOLGRPINFO`（画面内容 `PICFILEINFO` 由 `arp_canvas_studio` 直接读写，不进缓存）
 
 写库一律绑定参数。BLOB 列和 `CFGSYSUSER.PASSWORD` 不写回。删除前在缓存里查引用（不建外键）。
+一次保存（`beginBatch` 到 `endBatch`，或批量以外的单次增删改）是一个 arp_db 事务，结束时经在线修改统一入口
+`arp_operate_modify` 记一个版本（来源「数据库组态」，修改人是当前登录用户，docs/data/online-modify.md）；
+中途任何一步失败整次回滚、不记版本，缓存从库里重读。合成数据不记版本。模板点表（每个模板一张表）记成
+`CFGUNITMODEL` 这个模板一行的修改。
 
 ## 页面键
 
