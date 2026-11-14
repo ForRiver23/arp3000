@@ -72,6 +72,8 @@ Recorder::Recorder(const Clock &clock, rtdb::RtdbMng *rtdb, HistoryBackend *back
     , m_rtdb(rtdb)
     , m_backend(backend)
     , m_currentDayStart(0)
+    , m_flushing(false)
+    , m_flushCursor(0)
 {
 }
 
@@ -105,11 +107,35 @@ void Recorder::tick() {
 }
 
 bool Recorder::flush(QString *error) {
+    m_flushing = true;
+    m_flushCursor = 0;
     bool ok = true;
+    while (m_flushing) {
+        ok = flushNext(error) && ok;
+    }
+    return ok;
+}
+
+void Recorder::startFlush() {
+    if (!m_flushing) {
+        m_flushing = true;
+        m_flushCursor = 0;
+    }
+}
+
+bool Recorder::flushPending() const {
+    return m_flushing;
+}
+
+bool Recorder::flushNext(QString *error) {
+    if (!m_flushing) {
+        return true;
+    }
+    /* 从游标处按点往后收集待写的日段，凑够一批（一个点的几天不拆开）或到末尾为止。 */
     QList<Segment> batch;
     QList<DayRecord *> owners;
-    for (int i = 0; i < m_points.size(); ++i) {
-        PointState &state = m_points[i];
+    while (m_flushCursor < m_points.size() && batch.size() < kWriteBatch) {
+        PointState &state = m_points[m_flushCursor];
         for (QMap<qint64, DayRecord>::iterator it = state.days.begin(); it != state.days.end(); ++it) {
             if (!it.value().dirty()) {
                 continue;
@@ -117,17 +143,19 @@ bool Recorder::flush(QString *error) {
             batch.append(segmentOfDay(state.point.linkId, state.point.sigType, it.value(),
                                       state.point.periodMs));
             owners.append(&it.value());
-            if (batch.size() >= kWriteBatch) {
-                ok = writeBatch(batch, owners, error) && ok;
-                batch.clear();
-                owners.clear();
-            }
         }
+        ++m_flushCursor;
     }
-    if (!batch.isEmpty()) {
-        ok = writeBatch(batch, owners, error) && ok;
+    const bool ok = batch.isEmpty() || writeBatch(batch, owners, error);
+    if (m_flushCursor >= m_points.size()) {
+        m_flushing = false;
+        dropWrittenDays();
     }
-    /* 已经结束、写过的旧日从内存移除。 */
+    return ok;
+}
+
+/* 已经结束、写过的旧日从内存移除。 */
+void Recorder::dropWrittenDays() {
     for (int i = 0; i < m_points.size(); ++i) {
         QMap<qint64, DayRecord> &days = m_points[i].days;
         QMap<qint64, DayRecord>::iterator it = days.begin();
@@ -139,7 +167,6 @@ bool Recorder::flush(QString *error) {
             }
         }
     }
-    return ok;
 }
 
 bool Recorder::writeBatch(const QList<Segment> &batch, const QList<DayRecord *> &owners,

@@ -8,9 +8,12 @@
  * 进程内实时库放 N 个遥测点，N 个分钟级登记（周期 P 分钟）、M 个秒级登记（周期 1 秒，取前 M 个点）。
  * 时钟是外部时钟，由本程序一秒一秒推进，结果与机器快慢无关：从某日 23:57 起跑 D 分钟（跨过午夜）。
  * 每个模拟秒：前置把 N 个点的断面各改一次（值每秒都变，部分点有一段品质无效），
- * 然后与 arp_hisstore 主循环一样调用分钟级与秒级的 tick；每 60 秒写一次分钟级，每 5 秒写一次秒级
- * （产品缺省 --flush-ms 60000、--second-flush-ms 5000），最后再全部写一次。
- * 报告每次 tick、每次写库的耗时分位数和写的行数，后端是 SQLite 文件库（经 arp_db，与产品同一路径）。
+ * 然后与 arp_hisstore 主循环一样调用分钟级与秒级的 tick；每 60 秒开一轮分钟级写库，每 5 秒开一轮秒级
+ * （产品缺省 --flush-ms 60000、--second-flush-ms 5000），写库用产品的 FlushPacer 分摊到这个周期剩下的
+ * 时间里（周期按 --tick-ms，缺省 1000 毫秒的真实时间算；本程序不真的睡，剩下的时间直接进下一个模拟秒），
+ * 最后再全部写一次。--whole-flush 按改前的做法：到了间隔一次写完，写完才采下一次样。
+ * 报告每次 tick、每批写库的耗时分位数和写的行数，每个周期花掉的时间（采样加写库），超过周期的就是
+ * 下一次采样被推迟的；后端是 SQLite 文件库（经 arp_db，与产品同一路径）。
  *
  * 准确性核对（ROADMAP「查询必须准确」）：写完后用 HistoryQuery 从后端读回，与独立算出的参考答案比较：
  *  - 分钟级：每个时段起点的 valueAt（值与品质），以及整段的 aggregate（最大、最小、时间加权平均、
@@ -23,6 +26,7 @@
  */
 
 #include "arp/hisstore/clock.h"
+#include "arp/hisstore/flush_pacer.h"
 #include "arp/hisstore/history_query.h"
 #include "arp/hisstore/memory_backend.h"
 #include "arp/hisstore/recorder.h"
@@ -41,6 +45,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QList>
@@ -129,9 +134,77 @@ struct Options {
     int secondPoints = 50;
     int minutes = 10;
     int periodMinutes = 5;
+    int tickMs = 1000;
     bool memory = false;
+    bool wholeFlush = false;
     QString driver;
     QString schema;
+};
+
+/* 包一层后端：数每批写了多少段、花了多久。读、清理、重连原样转给里面的后端。 */
+class CountingBackend : public HistoryBackend {
+public:
+    explicit CountingBackend(HistoryBackend *inner)
+        : m_inner(inner)
+        , m_minuteRows(0)
+        , m_secondRows(0)
+    {
+    }
+
+    bool writeSegment(const Segment &segment, QString *error) override {
+        return writeSegments(QList<Segment>() << segment, error);
+    }
+
+    bool writeSegments(const QList<Segment> &segments, QString *error) override {
+        const std::int64_t t0 = steadyNs();
+        const bool ok = m_inner->writeSegments(segments, error);
+        m_batchNs.push_back(steadyNs() - t0);
+        if (ok) {
+            for (int i = 0; i < segments.size(); ++i) {
+                if (segments.at(i).storeMode == kStoreMinute) {
+                    ++m_minuteRows;
+                } else {
+                    ++m_secondRows;
+                }
+            }
+        }
+        return ok;
+    }
+
+    bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                      QList<Segment> *out, QString *error) override {
+        return m_inner->readSegments(linkId, storeMode, fromMs, toMs, out, error);
+    }
+
+    bool purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted, QString *error) override {
+        return m_inner->purgeBefore(storeMode, cutoffMs, deleted, error);
+    }
+
+    bool reconnect(QString *error) override {
+        return m_inner->reconnect(error);
+    }
+
+    QString backendName() const override {
+        return m_inner->backendName();
+    }
+
+    qint64 minuteRows() const {
+        return m_minuteRows;
+    }
+
+    qint64 secondRows() const {
+        return m_secondRows;
+    }
+
+    std::vector<std::int64_t> *batchNs() {
+        return &m_batchNs;
+    }
+
+private:
+    HistoryBackend *m_inner;
+    qint64 m_minuteRows;
+    qint64 m_secondRows;
+    std::vector<std::int64_t> m_batchNs;
 };
 
 /* 第 t 秒（从 0 计）第 id 个点的断面值：k/8，每秒都变。 */
@@ -351,8 +424,9 @@ int run(const Options &options) {
     const qint64 endMs = startMs + seconds * kMsPerSecond;
     qint64 nowMs = startMs;
     const Clock clock = Clock::external(&nowMs);
-    Recorder minute(clock, &rtdb, backend.get());
-    SecondRecorder second(clock, &rtdb, backend.get(), 0.0);
+    CountingBackend counting(backend.get());
+    Recorder minute(clock, &rtdb, &counting);
+    SecondRecorder second(clock, &rtdb, &counting, 0.0);
     for (int id = 1; id <= n; ++id) {
         StorePoint point;
         point.linkId = id;
@@ -367,13 +441,20 @@ int run(const Options &options) {
         }
     }
     std::printf("== hisstore backend=%s points=%d minutePeriod=%dmin secondPoints=%d "
-                "simulated=%dmin\n",
+                "simulated=%dmin flush=%s tick=%dms\n",
                 utf8(backend->backendName()).c_str(), n, options.periodMinutes, m,
-                options.minutes);
+                options.minutes, options.wholeFlush ? "whole" : "paced", options.tickMs);
     std::fflush(stdout);
 
-    std::vector<std::int64_t> frontNs, minuteTickNs, secondTickNs, minuteFlushNs, secondFlushNs;
-    qint64 minuteRows = 0, secondRows = 0;
+    std::vector<std::int64_t> frontNs, minuteTickNs, secondTickNs, cycleNs, writeNs;
+    FlushPacer pacer(&minute, &second);
+    QElapsedTimer realClock;
+    realClock.start();
+    const std::int64_t tickNs = static_cast<std::int64_t>(options.tickMs) * 1000000;
+    int lateCycles = 0;
+    std::int64_t maxLateNs = 0;
+    int pendingCycles = 0;
+    int maxPendingCycles = 0;
     const std::int64_t runStart = steadyNs();
     for (int t = 0; t < seconds; ++t) {
         nowMs = startMs + t * kMsPerSecond;
@@ -388,42 +469,66 @@ int run(const Options &options) {
             rtdb.updateYcImage(value);
         }
         frontNs.push_back(steadyNs() - t0);
-        t0 = steadyNs();
+        /* 一个采样周期：采样，再写库。周期的起点是采样开始的时刻。 */
+        const std::int64_t cycleStart = steadyNs();
+        const qint64 cycleStartMs = realClock.elapsed();
         minute.tick();
-        minuteTickNs.push_back(steadyNs() - t0);
+        minuteTickNs.push_back(steadyNs() - cycleStart);
         t0 = steadyNs();
         second.tick();
         secondTickNs.push_back(steadyNs() - t0);
-        if ((t + 1) % kMinuteFlushSeconds == 0) {
-            minuteRows += minute.pendingDayCount();
-            t0 = steadyNs();
-            const bool flushed = minute.flush(&error);
-            minuteFlushNs.push_back(steadyNs() - t0);
-            expect(flushed, "minute flush: " + utf8(error));
+        const bool minuteDue = (t + 1) % kMinuteFlushSeconds == 0;
+        const bool secondDue = (t + 1) % kSecondFlushSeconds == 0;
+        t0 = steadyNs();
+        if (options.wholeFlush) {
+            if (minuteDue) {
+                expect(minute.flush(&error), "minute flush: " + utf8(error));
+            }
+            if (secondDue) {
+                expect(second.flush(&error), "second flush: " + utf8(error));
+            }
+        } else {
+            if (minuteDue) {
+                pacer.startMinuteRound();
+            }
+            if (secondDue) {
+                pacer.startSecondRound();
+            }
+            pacer.writeUntil(realClock, cycleStartMs + options.tickMs);
+            QString failure;
+            expect(!pacer.takeFailure(&failure), "paced flush: " + utf8(failure));
         }
-        if ((t + 1) % kSecondFlushSeconds == 0) {
-            secondRows += second.pendingHourCount();
-            t0 = steadyNs();
-            const bool flushed = second.flush(&error);
-            secondFlushNs.push_back(steadyNs() - t0);
-            expect(flushed, "second flush: " + utf8(error));
+        const std::int64_t now = steadyNs();
+        writeNs.push_back(now - t0);
+        cycleNs.push_back(now - cycleStart);
+        if (now - cycleStart > tickNs) {
+            ++lateCycles;
+            maxLateNs = std::max(maxLateNs, now - cycleStart - tickNs);
         }
+        pendingCycles = minute.flushPending() ? pendingCycles + 1 : 0;
+        maxPendingCycles = std::max(maxPendingCycles, pendingCycles);
     }
+    const qint64 minuteRows = counting.minuteRows();
+    const qint64 secondRows = counting.secondRows();
+    std::vector<std::int64_t> batchNs = *counting.batchNs();
     nowMs = endMs;
-    const qint64 finalRows = minute.pendingDayCount() + second.pendingHourCount();
     std::int64_t t0 = steadyNs();
     const bool flushed = minute.flush(&error) && second.flush(&error);
     const std::int64_t finalNs = steadyNs() - t0;
     expect(flushed, "final flush: " + utf8(error));
+    const qint64 finalRows = counting.minuteRows() + counting.secondRows() - minuteRows - secondRows;
     const std::int64_t runNs = steadyNs() - runStart;
 
     std::printf("%-22s %s\n", "front.updateImage", percentiles(&frontNs).c_str());
     std::printf("%-22s %s\n", "minute.tick", percentiles(&minuteTickNs).c_str());
     std::printf("%-22s %s\n", "second.tick", percentiles(&secondTickNs).c_str());
-    std::printf("%-22s rows=%lld %s\n", "minute.flush", static_cast<long long>(minuteRows),
-                percentiles(&minuteFlushNs).c_str());
-    std::printf("%-22s rows=%lld %s\n", "second.flush", static_cast<long long>(secondRows),
-                percentiles(&secondFlushNs).c_str());
+    std::printf("%-22s minuteRows=%lld secondRows=%lld %s\n", "write.batch",
+                static_cast<long long>(minuteRows), static_cast<long long>(secondRows),
+                percentiles(&batchNs).c_str());
+    std::printf("%-22s %s\n", "cycle.write", percentiles(&writeNs).c_str());
+    std::printf("%-22s %s\n", "cycle.total", percentiles(&cycleNs).c_str());
+    std::printf("%-22s late=%d of %d maxLate=%s minuteRoundMaxCycles=%d\n", "cycle.overrun",
+                lateCycles, seconds, formatNs(maxLateNs).c_str(), maxPendingCycles);
     std::printf("%-22s rows=%lld %s\n", "final.flush", static_cast<long long>(finalRows),
                 formatNs(finalNs).c_str());
     std::printf("%-22s %s for %d simulated seconds\n", "run.total", formatNs(runNs).c_str(),
@@ -499,6 +604,8 @@ int main(int argc, char *argv[]) {
     cli.addOption("second-points", true, "秒级登记数（取前若干个点），缺省 50");
     cli.addOption("minutes", true, "模拟的分钟数，从 23:57 起，缺省 10");
     cli.addOption("period-min", true, "分钟级存储周期（分钟），须整除 1440，缺省 5");
+    cli.addOption("tick-ms", true, "采样周期（真实毫秒），写库只用周期里剩下的时间，缺省 1000");
+    cli.addOption("whole-flush", false, "按改前的做法：到了写库间隔一次写完");
     cli.addOption("memory", false, "用内存后端，不用 SQLite");
     cli.addOption("driver", true, "arp_db_sqlite 驱动路径");
     cli.addOption("schema", true, "SQLite 结构脚本 01_schema.sql");
@@ -510,10 +617,12 @@ int main(int argc, char *argv[]) {
     if (!arp::hisstore::readInt(cli, "points", 1, &options.points)
         || !arp::hisstore::readInt(cli, "second-points", 0, &options.secondPoints)
         || !arp::hisstore::readInt(cli, "minutes", 1, &options.minutes)
-        || !arp::hisstore::readInt(cli, "period-min", 1, &options.periodMinutes)) {
+        || !arp::hisstore::readInt(cli, "period-min", 1, &options.periodMinutes)
+        || !arp::hisstore::readInt(cli, "tick-ms", 1, &options.tickMs)) {
         return arp::core::kExitUsage;
     }
     options.memory = cli.has("memory");
+    options.wholeFlush = cli.has("whole-flush");
     options.driver = QString::fromStdString(cli.value("driver"));
     options.schema = QString::fromStdString(cli.value("schema"));
     if (1440 % options.periodMinutes != 0) {

@@ -1,11 +1,13 @@
 // arp_hisstore：历史存储进程，对应 NS3000 的 hisdatatodbserver。
 // 从实时库附着，按 HTDAYSTORE 的登记采样遥测：STOREMODE=1 分钟级，STOREMODE=2 秒级。
 // 结果经关系库后端写入 HTDAYSTORE_DATA。每天清理一次过期段。
+// 采样按固定周期（--tick-ms）进行，写库分摊到两次采样之间的空闲时间（FlushPacer），一轮写库再大也不停采样。
 // 收到 SIGINT、SIGTERM，或 --run-for-ms 到时，先写完内存里的数据再退出。
 // --clock-start-ms 和 --clock-scale 只给自检用，产品运行时不要给。
 
 #include "arp/config/config_loader.h"
 #include "arp/hisstore/clock.h"
+#include "arp/hisstore/flush_pacer.h"
 #include "arp/hisstore/recorder.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/second_recorder.h"
@@ -327,6 +329,8 @@ int runHisstore(const Options &options) {
     flushTimer.start();
     QElapsedTimer secondFlushTimer;
     secondFlushTimer.start();
+    FlushPacer pacer(&minute, &second);
+    qint64 nextTickMs = runTimer.elapsed();
     while (!g_stopRequested) {
         if (options.runForMs > 0 && runTimer.elapsed() >= options.runForMs) {
             break;
@@ -339,20 +343,28 @@ int runHisstore(const Options &options) {
             purgeExpired(&backend, clock.nowMs(), options);
         }
         if (flushTimer.elapsed() >= options.flushMs) {
-            QString flushError;
-            if (!minute.flush(&flushError)) {
-                logWarning(QStringLiteral("分钟级写库失败，内存里的数据保留: %1").arg(flushError));
-            }
+            pacer.startMinuteRound();
             flushTimer.restart();
         }
         if (secondFlushTimer.elapsed() >= options.secondFlushMs) {
-            QString flushError;
-            if (!second.flush(&flushError)) {
-                logWarning(QStringLiteral("秒级写库失败，内存里的数据保留: %1").arg(flushError));
-            }
+            pacer.startSecondRound();
             secondFlushTimer.restart();
         }
-        QThread::msleep(static_cast<unsigned long>(options.tickMs));
+        /* 固定周期采样。落后（采样或写库超时）时不补采，从现在起重新按周期走。 */
+        nextTickMs += options.tickMs;
+        if (nextTickMs < runTimer.elapsed()) {
+            nextTickMs = runTimer.elapsed();
+        }
+        pacer.writeUntil(runTimer, nextTickMs);
+        QString flushError;
+        if (pacer.takeFailure(&flushError)) {
+            logWarning(
+                QStringLiteral("写库失败，内存里的数据保留，下一轮再写: %1").arg(flushError));
+        }
+        const qint64 restMs = nextTickMs - runTimer.elapsed();
+        if (restMs > 0) {
+            QThread::msleep(static_cast<unsigned long>(restMs));
+        }
     }
 
     QString finalError;

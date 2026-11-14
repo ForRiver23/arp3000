@@ -26,6 +26,7 @@ add_library(arp_hisstore_core STATIC
     src/history_query.cpp
     src/recorder.cpp
     src/second_recorder.cpp
+    src/flush_pacer.cpp
     include/arp/hisstore/curve_codec.h
     include/arp/hisstore/clock.h
     include/arp/hisstore/day_record.h
@@ -37,7 +38,8 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/memory_backend.h
     include/arp/hisstore/history_query.h
     include/arp/hisstore/recorder.h
-    include/arp/hisstore/second_recorder.h)
+    include/arp/hisstore/second_recorder.h
+    include/arp/hisstore/flush_pacer.h)
 
 target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db Qt5::Core)

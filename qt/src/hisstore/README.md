@@ -10,13 +10,13 @@
 | `arp_hisstore_core` | 库 | | 存储段、曲线编码、统计、后端接口、查询、采样器 |
 | `arp_hisstore_check` | 自检 | `hisstore` | 单元核对，加一次完整的进程运行（分钟级、秒级、遥脉、清理） |
 | `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库和内存两个后端走同一套 |
-| `arp_hisstore_perf_check` | 性能基准 | `hisstore_perf`（短模式） | 外部时钟推进的分钟级与秒级采样、写库耗时；写完后按位核对查询结果与行数。完整规模 `--points 100000` |
+| `arp_hisstore_perf_check` | 性能基准 | `hisstore_perf`（短模式） | 外部时钟推进的分钟级与秒级采样、写库耗时、每个周期是否推迟下一次采样；写完后按位核对查询结果与行数。完整规模 `--points 100000`，`--whole-flush` 按改前一次写完 |
 
 库名 `arp_hisstore_core` 与产品名 `arp_hisstore` 不同，这是约定。
 
 ## 目录
 
-- `include/arp/hisstore/`：公开头文件。`store_units.h`（单位换算）、`history_point.h`、`history_aggregate.h`、`history_backend.h`（段与后端接口）、`relational_backend.h`、`memory_backend.h`、`history_query.h`、`recorder.h`（分钟级）、`second_recorder.h`（秒级）、`curve_codec.h`、`day_record.h`、`clock.h`。
+- `include/arp/hisstore/`：公开头文件。`store_units.h`（单位换算）、`history_point.h`、`history_aggregate.h`、`history_backend.h`（段与后端接口）、`relational_backend.h`、`memory_backend.h`、`history_query.h`、`recorder.h`（分钟级）、`second_recorder.h`（秒级）、`flush_pacer.h`（写库分摊）、`curve_codec.h`、`day_record.h`、`clock.h`。
 - `src/`：实现。`hisstore_main.cpp` 是产品程序入口。
 - `tests/`：自检与合成夹具。夹具里的站、间隔、设备、遥测和遥脉名都是测试名。
 
@@ -30,8 +30,8 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 | --- | --- |
 | `--instance <名>` | 实时库实例名，必填，与 `arp_rtdbmng --instance` 一致 |
 | `--db-config <ini>` | 数据库连接配置，必填。口令从 ini 的 `password_env` 读，不写在 ini 里 |
-| `--tick-ms <n>` | 采样循环间隔，真实毫秒，缺省 1000 |
-| `--flush-ms <n>` | 分钟级写库间隔，真实毫秒，缺省 60000 |
+| `--tick-ms <n>` | 采样周期，真实毫秒，缺省 1000。固定周期，写库只用两次采样之间的空闲时间 |
+| `--flush-ms <n>` | 分钟级写库间隔（每隔这么久开一轮），真实毫秒，缺省 60000 |
 | `--second-flush-ms <n>` | 秒级写库间隔（当前小时），真实毫秒，缺省 5000 |
 | `--second-deadband <x>` | 秒级死区，缺省 0（无损） |
 | `--second-retention-days <n>` | 秒级保留天数，缺省 1095，0 表示不清理 |
@@ -121,6 +121,20 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 ## 写库与退出
 
 - 分钟级与秒级分别定时写库（`--flush-ms`、`--second-flush-ms`）。失败时先重连再写，仍失败就保留待写状态，内存里的数据不丢，下一次再写。
+- 写库不停采样（`FlushPacer`，`flush_pacer.h`）：采样按固定周期（`--tick-ms`）进行，到了写库间隔只是开一轮，
+  这一轮在两次采样之间的空闲时间里一批一批地写（秒级优先），估计下一批会超过下一次采样的时刻就停，下个周期接着写；
+  每个周期至少写一批，保证写库跟得上。上一轮没写完时到了间隔，等它写完马上开下一轮。一轮里失败的批保留待写，
+  这一轮结束时打一条告警。退出时仍一次写完。
+  原来到了间隔一次写完，午夜那次（10 万点约 20 万行）写库期间不采样。实测（`arp_hisstore_perf_check --points 100000`，
+  SQLite，10 万点 10 分钟跨午夜，周期 1000 毫秒，各跑两次）：
+
+  | 项 | 改前（一次写完） | 改后（分摊） |
+  | --- | --- | --- |
+  | 一个周期（采样加写库）最长 | 9.4 秒（改前的程序：最长一次写库 11.0、9.9 秒） | 1.01 秒、0.99 秒 |
+  | 超过周期、推迟下一次采样的周期 | 3 个，最多推迟 8.4 秒 | 3 个最多推迟 13 毫秒；0 个 |
+  | 一轮分钟级写完用的周期数 | 1（期间不采样） | 最多 9、10 个 |
+  | 每批（500 段）写库 | p50 34 毫秒，最长 114 毫秒 | p50 33、36 毫秒，最长 76、65 毫秒 |
+  | 写的行数、按位核对 | 分钟级 301030 行、秒级 6000 行，通过 | 相同，通过 |
 - 分钟级的日段只在第一次采样、或某个时段的值定下来时才待写；时段值定下后同一时段的采样不再重写这一行。周期 5 分钟、每分钟写一次时，写的行数约为原来的五分之一。
 - 写库成批进行（每批 500 段，`HistoryBackend::writeSegments`），一批失败就整批保留待写，下次重写（写同一段是覆盖）。关系库后端一批一个事务（`arp::db::Transaction`，arp_db ABI 版本 3，四种库都支持，失败整批回滚）；旧驱动（ABI 版本 2）没有事务接口，逐段自动提交。
 - 表名列名加引号，因为 `MAXVALUE` 在 MySQL 里是保留字：语句按标准 SQL 写双引号，数据库配置的 `driver` 是 `mysql` 时整句换成反引号（MySQL 缺省没开 `ANSI_QUOTES`，双引号是字符串）；sqlite、oracle、dameng 用双引号。语句里没有带双引号的字符串常量（日期格式在 `TO_DATE` 里用单引号），整句替换不会改到值。MySQL 方言按代码核对（本机没有 MySQL），SQLite 上回归通过。
