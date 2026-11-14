@@ -5,6 +5,7 @@
 #include "arp/hisstore/store_units.h"
 
 #include "arp/db/database.h"
+#include "arp/db/transaction.h"
 
 #include "arp/scada/quality.h"
 
@@ -87,6 +88,24 @@ QList<double> hourlyIncrements(const QList<double> &readings) {
 
 QString rowKeyPredicate(bool oracleLike) {
     return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dateSlot(oracleLike);
+}
+
+/* 主键 (LINKID, YMD) 的行在不在。出错时 error 非空。 */
+bool rowExists(arp::db::Database *db, qint64 linkId, const DbParam &ymd, const QString &predicate,
+               QString *error) {
+    error->clear();
+    QList<DbRow> counted;
+    QList<DbParam> keyParams;
+    keyParams << DbParam::integerParam(linkId) << ymd;
+    if (!db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
+                           .arg(QString::fromLatin1(kTable), predicate),
+                       keyParams, &counted, error)) {
+        if (error->isEmpty()) {
+            *error = QStringLiteral("查询 %1 失败").arg(QString::fromLatin1(kTable));
+        }
+        return false;
+    }
+    return !counted.isEmpty() && counted.at(0).at(0).text() != QLatin1String("0");
 }
 
 /* 段的 CURVEVALUE 解出时段数组：版本 1，缺数为 NaN。 */
@@ -175,61 +194,77 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     const QString predicate = rowKeyPredicate(oracleLike);
     const DbParam ymd = dateParamOf(segment.startMs);
 
-    QList<DbRow> counted;
-    QList<DbParam> keyParams;
-    keyParams << DbParam::integerParam(segment.linkId) << ymd;
-    if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2").arg(table, predicate),
-                         keyParams, &counted, error)) {
-        return false;
-    }
-    const bool exists = !counted.isEmpty() && counted.at(0).at(0).text() != QLatin1String("0");
-
-    QString sql;
+    /* 先按主键 UPDATE，没有这一行（受影响 0 行）再 INSERT。日段在一天里、秒级段在一小时里
+     * 要反复改写，UPDATE 是常见情况，比先 SELECT COUNT 再写少一条语句。
+     * 驱动给不出受影响行数（-1，或旧驱动）时退回先 SELECT COUNT 的做法。 */
+    const QString update = QStringLiteral(
+        "UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
+        "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
+        "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
+        "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = ?, \"CURVEVALUE\" = ? "
+        "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
+        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
     QList<DbParam> params;
-    if (exists) {
-        sql = QStringLiteral("UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
-                             "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
-                             "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
-                             "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = ?, \"CURVEVALUE\" = ? "
-                             "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
-                  .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
-        params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
-               << maxValue << minValue << clock << meter << curve
-               << DbParam::integerParam(segment.linkId) << ymd;
+    params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
+           << maxValue << minValue << clock << meter << curve
+           << DbParam::integerParam(segment.linkId) << ymd;
+    bool exists = false;
+    if (m_db->supportsTransactions()) {
+        qint64 affected = -1;
+        if (!m_db->execParams(update, params, &affected, error)) {
+            return false;
+        }
+        if (affected > 0) {
+            return true;
+        }
+        if (affected < 0) {
+            exists = rowExists(m_db, segment.linkId, ymd, predicate, error);
+            if (!error->isEmpty()) {
+                return false;
+            }
+        }
     } else {
-        sql = QStringLiteral("INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
-                             "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
-                             "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
-                             "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
-                             "?, ?)")
-                  .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
-        params << DbParam::integerParam(segment.linkId) << DbParam::integerParam(segment.linkId)
-               << ymd << maxValue << minValue << maxTime << minTime << avgValue << sumValue
-               << maxValue << minValue << clock << meter << curve;
+        exists = rowExists(m_db, segment.linkId, ymd, predicate, error);
+        if (!error->isEmpty()) {
+            return false;
+        }
+        if (exists) {
+            return m_db->execParams(update, params, error);
+        }
     }
-    return m_db->execParams(sql, params, error);
+    if (exists) {
+        return true;
+    }
+    const QString insert = QStringLiteral(
+        "INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
+        "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
+        "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
+        "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
+        "?, ?)")
+        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike));
+    params.clear();
+    params << DbParam::integerParam(segment.linkId) << DbParam::integerParam(segment.linkId)
+           << ymd << maxValue << minValue << maxTime << minTime << avgValue << sumValue
+           << maxValue << minValue << clock << meter << curve;
+    return m_db->execParams(insert, params, error);
 }
 
 bool RelationalBackend::writeSegments(const QList<Segment> &segments, QString *error) {
-    if (segments.size() < 2 || m_db->driver() != QLatin1String("sqlite")) {
+    /* 一批放进一个事务：每条自动提交的语句都要落盘或往返一次，一批只提交一次快得多。
+     * 失败时守卫回滚整批，调用方下次重写。旧驱动没有事务接口，逐段自动提交。 */
+    if (segments.size() < 2 || !m_db->supportsTransactions()) {
         return HistoryBackend::writeSegments(segments, error);
     }
-    if (!m_db->exec(QStringLiteral("BEGIN"), error)) {
+    arp::db::Transaction transaction(m_db);
+    if (!transaction.begin(error)) {
         return false;
     }
     for (int i = 0; i < segments.size(); ++i) {
         if (!writeSegment(segments.at(i), error)) {
-            QString ignored;
-            m_db->exec(QStringLiteral("ROLLBACK"), &ignored);
             return false;
         }
     }
-    if (!m_db->exec(QStringLiteral("COMMIT"), error)) {
-        QString ignored;
-        m_db->exec(QStringLiteral("ROLLBACK"), &ignored);
-        return false;
-    }
-    return true;
+    return transaction.commit(error);
 }
 
 bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
@@ -287,6 +322,26 @@ bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         .arg(dateSlot(oracleLike));
     QList<DbParam> params;
     params << dateParamOf(threshold) << DbParam::integerParam(storeMode);
+    const QString remove = QStringLiteral("DELETE FROM \"%1\" WHERE %2")
+                               .arg(QString::fromLatin1(kTable), where);
+    /* 删掉的行数取 DELETE 的受影响行数；驱动给不出时（-1，或旧驱动）先 SELECT COUNT。 */
+    if (m_db->supportsTransactions()) {
+        qint64 affected = -1;
+        if (!m_db->execParams(remove, params, &affected, error)) {
+            return false;
+        }
+        if (affected >= 0) {
+            if (deleted != nullptr) {
+                *deleted = affected;
+            }
+            return true;
+        }
+        /* 行已经删了，数不出来：按 0 报。 */
+        if (deleted != nullptr) {
+            *deleted = 0;
+        }
+        return true;
+    }
     QList<DbRow> counted;
     if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
                              .arg(QString::fromLatin1(kTable), where),
@@ -296,9 +351,7 @@ bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
     if (deleted != nullptr) {
         *deleted = counted.isEmpty() ? 0 : counted.at(0).at(0).text().toLongLong();
     }
-    return m_db->execParams(QStringLiteral("DELETE FROM \"%1\" WHERE %2")
-                                .arg(QString::fromLatin1(kTable), where),
-                            params, error);
+    return m_db->execParams(remove, params, error);
 }
 
 bool RelationalBackend::reconnect(QString *error) {

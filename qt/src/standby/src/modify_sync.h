@@ -1,0 +1,148 @@
+#ifndef ARP_STANDBY_MODIFY_SYNC_H
+#define ARP_STANDBY_MODIFY_SYNC_H
+
+// 双机改库同步：dbmodify 的在线改库日志（按 UPDATEDBVERSION 连续编号）经主备节点的 netbus 追平，
+// 追平后用 dbsync 的版本通道（DBMODIFYVERSION、CFGMODIFYINDEXLOG）核对两边一致。
+//
+// 报文（正文第一个字节 'M'，第二个字节是种类）：
+//   版本报告 V：本机当前 UPDATEDBVERSION。两个节点每秒发一次，版本变了立即再发。
+//   增量块   S：dbmodify 的 syncAfter(对端版本) 序列化后切块。一次只带一段连续版本
+//              （约 200 KB 封顶，单个版本再大也整段带上），对端应用完立即报告新版本，
+//              主机接着发下一段。
+//   核对请求 C：备机追平到某个版本后请求一次主机的版本通道全量。
+//   通道块   K：主机的 DBMODIFYVERSION 行与全部 CFGMODIFYINDEXLOG 行，序列化后切块。
+// 块报文带「总长、偏移」，接收端按偏移拼回；A、B 两份由 netbus 去重，重复的块按偏移忽略。
+//
+// 谁发给谁：角色经 dbsync 的 resolveNodeRoles 判定为一主一备时，版本高的一方把增量发给
+// 版本低的一方。
+// 平时是主机发给备机；主机重启（日志只在内存里，版本从 0 起）或备机曾临时升主提交过，
+// 就由版本高的备机发给主机。角色判不清（双主、对端不在、未定）时不同步。
+// 核对只由备机发起，比较用 dbsync 的 versionChannelsEqual。
+//
+// 提交只在主机上做，并且本机版本不能落后于对端最近一次报告的版本（落后时先追平，避免分叉）。
+
+#include "arp/dbmodify/rows.h"
+#include "arp/dbsync/records.h"
+
+#include <QByteArray>
+#include <QSet>
+#include <QString>
+#include <QVector>
+#include <QtGlobal>
+
+namespace arp {
+namespace dbmodify {
+class DbModifyServer;
+}
+namespace netbus {
+class NetBus;
+}
+
+namespace standby {
+
+// 改库同步计数与核对结果，写进节点的只读状态文件。
+struct ModifySyncStats {
+    qint64 version = 0;
+    // 对端最近一次报告的版本，-1 表示还没收到。
+    qint64 peerVersion = -1;
+    quint64 commits = 0;
+    quint64 snapshotsSent = 0;
+    quint64 chunksSent = 0;
+    quint64 bytesSent = 0;
+    quint64 snapshotsApplied = 0;
+    quint64 versionsApplied = 0;
+    quint64 applyErrors = 0;
+    quint64 checks = 0;
+    // 最近一次核对时两边所在的版本；-1 表示还没核对过。
+    qint64 checkedVersion = -1;
+    // 最近一次核对的结果：-1 未核对，0 不一致，1 一致。
+    int channelEqual = -1;
+    // 角色判不清时 resolveNodeRoles 给的原因，判得清时为空。
+    QString rolesReason;
+    QString lastError;
+};
+
+class ModifySync {
+public:
+    static const char kPrefix = 'M';
+
+    explicit ModifySync(dbmodify::DbModifyServer *server);
+
+    ModifySync(const ModifySync &) = delete;
+    ModifySync &operator=(const ModifySync &) = delete;
+
+    static bool isModifyMessage(const QByteArray &payload);
+
+    // 每轮由节点给出两边的角色记录（本机与对端各一条，MAINSLAVESTATUS 取主备判定的结果，
+    // 与写回 RTNODEINFO 的值相同）和本机的 NODEID。
+    void setRoles(const QVector<dbsync::NodeRoleRecord> &nodes, qint64 localNodeId);
+
+    // 每轮调用：到周期就报告版本。
+    void tick(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void handleMessage(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
+                       const QString &process);
+
+    // 在线改库提交。不是主机、或者本机版本落后于对端时拒绝。成功后立即报告新版本。
+    dbmodify::CommitResult commit(const dbmodify::OnlineModifyBatch &batch, qint64 nowMs,
+                                  netbus::NetBus *bus, const QString &process);
+
+    const ModifySyncStats &stats() const;
+
+    // 把 dbmodify 的日志转成 dbsync 的版本通道（DBMODIFYVERSION 一行与全部 CFGMODIFYINDEXLOG 行）。
+    static dbsync::VersionChannelSnapshot channelOf(const dbmodify::VersionSyncSnapshot &all);
+    // 序列化与反序列化（QDataStream，版本固定）。反序列化失败返回假。
+    static QByteArray encodeSnapshot(const dbmodify::VersionSyncSnapshot &snapshot);
+    static bool decodeSnapshot(const QByteArray &bytes, dbmodify::VersionSyncSnapshot *snapshot);
+    // 只保留 sinceVersion 之后连续的若干个版本，估算大小不超过 budgetBytes（至少一个版本）。
+    static dbmodify::VersionSyncSnapshot limitSnapshot(const dbmodify::VersionSyncSnapshot &full,
+                                                       int budgetBytes);
+
+private:
+    // 正在拼的一段块报文。
+    struct Assembly {
+        qint64 keyA = -1;
+        qint64 keyB = -1;
+        int total = -1;
+        int received = 0;
+        QByteArray data;
+        QSet<int> offsets;
+    };
+
+    void report(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void onPeerVersion(qint64 peerVersion, qint64 nowMs, netbus::NetBus *bus,
+                       const QString &process);
+    void sendSnapshot(qint64 sinceVersion, qint64 nowMs, netbus::NetBus *bus,
+                      const QString &process);
+    void sendChannel(qint64 version, netbus::NetBus *bus, const QString &process);
+    void sendChunks(char kind, qint64 keyA, qint64 keyB, const QByteArray &bytes,
+                    netbus::NetBus *bus, const QString &process);
+    bool send(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
+    // 收到一块，拼完整时返回真并给出整段。
+    static bool collect(Assembly *assembly, qint64 keyA, qint64 keyB, int total, int offset,
+                        const QByteArray &piece, QByteArray *whole);
+    void applySnapshot(const QByteArray &bytes, qint64 nowMs, netbus::NetBus *bus,
+                       const QString &process);
+    void checkChannel(const QByteArray &bytes);
+    void maybeRequestCheck(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+
+    dbmodify::DbModifyServer *m_server;
+    ModifySyncStats m_stats;
+    // 角色判得清（一主一备）、本机是判定出的主、本机的运行状态是主（提交用，对端不在时也成立）。
+    bool m_rolesResolved;
+    bool m_localPrimary;
+    bool m_localMaster;
+    qint64 m_lastReportMs;
+    qint64 m_reportedVersion;
+    // 同一个起点的增量短时间内只发一次：对端的周期报告可能在上一段还在路上时又到。
+    qint64 m_lastSentSince;
+    qint64 m_lastSentMs;
+    qint64 m_lastCheckRequestMs;
+    qint64 m_lastCheckRequestVersion;
+    Assembly m_snapshotIn;
+    Assembly m_channelIn;
+};
+
+}  // namespace standby
+}  // namespace arp
+
+#endif

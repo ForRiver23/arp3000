@@ -12,6 +12,7 @@
 #include <QStringList>
 #include <QThread>
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -25,6 +26,9 @@ const qint64 kStartWaitMs = 2000;
 const int kHeartbeatTimeoutMs = 1000;
 // 同步计数在状态文件里至少每秒刷新一次，自检据此算带宽。
 const qint64 kStatusPeriodMs = 1000;
+// 改库同步判角色时两条记录的 NODEID，只在本节点内区分本机与对端。
+const qint64 kModifyLocalNodeId = 1;
+const qint64 kModifyPeerNodeId = 2;
 
 RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2)
 {
@@ -117,6 +121,10 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_machine()
     , m_bus()
     , m_sync()
+    , m_modifyServer()
+    , m_modify(&m_modifyServer)
+    , m_modifyStore()
+    , m_lastCommitError()
     , m_nodeInfo()
     , m_lastPeerHeartbeatMs(-1)
     , m_peerCard1(CardStatusOffline)
@@ -236,7 +244,7 @@ void StandbyPairNode::updateCards()
     m_machine.setLocalNode(m_localInfo);
 }
 
-void StandbyPairNode::handleCommands()
+void StandbyPairNode::handleCommands(qint64 nowMs)
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     rtdb::CommandValue command;
@@ -263,6 +271,9 @@ void StandbyPairNode::handleCommands()
             break;
         case PairCommandDropSyncFrames:
             m_sync.dropNextFrames(5);
+            break;
+        case PairCommandCommitTestModify:
+            commitTestModify(command, nowMs);
             break;
         default:
             break;
@@ -303,6 +314,8 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
             m_peerSeen = true;
         } else if (ImageSync::isSyncMessage(payload)) {
             m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
+        } else if (ModifySync::isModifyMessage(payload)) {
+            m_modify.handleMessage(payload, nowMs, &m_bus, name);
         }
     }
 }
@@ -318,15 +331,75 @@ void StandbyPairNode::writeNodeInfo(qint64 nowMs)
     local.card1Status = m_card1;
     local.card2Status = m_card2;
     // 对端：心跳超时就记离线，运行主备记未定，网卡按最后一次心跳报的。
-    const bool peerAlive
-        = m_lastPeerHeartbeatMs >= 0 && nowMs - m_lastPeerHeartbeatMs <= kHeartbeatTimeoutMs;
+    const bool alive = peerAlive(nowMs);
     NodeInfoState peer;
     peer.mainSlaveStatus
-        = peerAlive ? m_machine.suggestedMainSlaveStatus(MachineSidePeer) : kMainSlaveStatusUnknown;
-    peer.nodeStatus = peerAlive ? kNodeStatusOnline : kNodeStatusOffline;
-    peer.card1Status = peerAlive ? m_peerCard1 : CardStatusOffline;
-    peer.card2Status = peerAlive ? m_peerCard2 : CardStatusOffline;
+        = alive ? m_machine.suggestedMainSlaveStatus(MachineSidePeer) : kMainSlaveStatusUnknown;
+    peer.nodeStatus = alive ? kNodeStatusOnline : kNodeStatusOffline;
+    peer.card1Status = alive ? m_peerCard1 : CardStatusOffline;
+    peer.card2Status = alive ? m_peerCard2 : CardStatusOffline;
     m_nodeInfo.update(m_options.nodeName, local, m_options.peerName, peer, nowMs);
+}
+
+bool StandbyPairNode::peerAlive(qint64 nowMs) const
+{
+    return m_lastPeerHeartbeatMs >= 0 && nowMs - m_lastPeerHeartbeatMs <= kHeartbeatTimeoutMs;
+}
+
+void StandbyPairNode::updateModifyRoles(qint64 nowMs)
+{
+    // 改库同步按 dbsync 的规则判角色：本机与对端各一条记录，MAINSLAVESTATUS 取与写回 RTNODEINFO
+    // 相同的值（对端心跳超时记未定），HOSTSLAVEPROP 取配置。NODEID 只在本节点内区分两条记录。
+    QVector<dbsync::NodeRoleRecord> nodes(2);
+    nodes[0].nodeId = kModifyLocalNodeId;
+    nodes[0].hostSlaveProp = m_options.hostSlaveProp;
+    nodes[0].mainSlaveStatus = dbsync::OptInt::of(
+        m_started ? m_machine.suggestedMainSlaveStatus(MachineSideLocal) : kMainSlaveStatusUnknown);
+    nodes[1].nodeId = kModifyPeerNodeId;
+    nodes[1].hostSlaveProp = m_options.peerHostSlaveProp;
+    nodes[1].mainSlaveStatus = dbsync::OptInt::of(
+        m_started && peerAlive(nowMs) ? m_machine.suggestedMainSlaveStatus(MachineSidePeer)
+                                      : kMainSlaveStatusUnknown);
+    m_modify.setRoles(nodes, kModifyLocalNodeId);
+}
+
+void StandbyPairNode::commitTestModify(const rtdb::CommandValue &command, qint64 nowMs)
+{
+    const int items = std::max(1, std::min(500, static_cast<int>(command.SETTINGVALUE)));
+    const int chars = std::max(0, std::min(1024, static_cast<int>(command.OPERTYPE)));
+    const qint64 batchNo = static_cast<qint64>(m_modify.stats().commits) + 1;
+    dbmodify::OnlineModifyBatch batch;
+    batch.modifyContent = dbmodify::Nullable<QString>::from(
+        QStringLiteral("selftest batch %1").arg(batchNo));
+    batch.saveHistory = 1;
+    batch.modifyUser = QStringLiteral("selftest");
+    batch.saveUser = QStringLiteral("selftest");
+    batch.indexType = 1;
+    for (int i = 0; i < items; ++i) {
+        dbmodify::OnlineModifyItem item;
+        item.tableType = 1;
+        item.tableId = 1;
+        item.recordId = i + 1;
+        item.modifyType = 2;
+        item.dbType = 1;
+        item.contentBefore = dbmodify::Nullable<QString>::from(QStringLiteral("0"));
+        if (chars > 0) {
+            item.contentAfter = dbmodify::Nullable<QString>::from(
+                QString(chars, QLatin1Char(static_cast<char>('a' + (batchNo + i) % 26))));
+        }
+        batch.items.push_back(item);
+    }
+    const dbmodify::CommitResult result = commitModify(batch, nowMs);
+    m_lastCommitError = result.ok ? QString() : result.message;
+}
+
+dbmodify::CommitResult StandbyPairNode::commitModify(const dbmodify::OnlineModifyBatch &batch,
+                                                     qint64 nowMs)
+{
+    if (!m_modifyStore.ready()) {
+        return dbmodify::CommitResult::failure(QStringLiteral("改库日志还没从库里装入"));
+    }
+    return m_modify.commit(batch, nowMs, &m_bus, m_options.busName);
 }
 
 void StandbyPairNode::followRole()
@@ -358,7 +431,14 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
                             .arg(m_card1)
                             .arg(m_card2)
                             .arg(m_machine.switchRecords().size())
-                            .arg(m_started ? 1 : 0);
+                            .arg(m_started ? 1 : 0)
+                          + QStringLiteral(" %1 %2 %3 %4 %5 %6")
+                                .arg(m_modifyStore.persistedVersion())
+                                .arg(m_modify.stats().version)
+                                .arg(m_modify.stats().peerVersion)
+                                .arg(m_modify.stats().checkedVersion)
+                                .arg(m_modify.stats().channelEqual)
+                                .arg(m_modify.stats().applyErrors);
     if (key == m_lastStatusKey && nowMs - m_lastStatusMs < kStatusPeriodMs) {
         return;
     }
@@ -405,6 +485,34 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     syncObject[QStringLiteral("busDuplicatesA")] = QString::number(a.duplicates);
     syncObject[QStringLiteral("busDuplicatesB")] = QString::number(b.duplicates);
     status[QStringLiteral("sync")] = syncObject;
+    const ModifySyncStats &modify = m_modify.stats();
+    QJsonObject modifyObject;
+    modifyObject[QStringLiteral("version")] = QString::number(modify.version);
+    modifyObject[QStringLiteral("peerVersion")] = QString::number(modify.peerVersion);
+    modifyObject[QStringLiteral("commits")] = QString::number(modify.commits);
+    modifyObject[QStringLiteral("snapshotsSent")] = QString::number(modify.snapshotsSent);
+    modifyObject[QStringLiteral("chunksSent")] = QString::number(modify.chunksSent);
+    modifyObject[QStringLiteral("bytesSent")] = QString::number(modify.bytesSent);
+    modifyObject[QStringLiteral("snapshotsApplied")] = QString::number(modify.snapshotsApplied);
+    modifyObject[QStringLiteral("versionsApplied")] = QString::number(modify.versionsApplied);
+    modifyObject[QStringLiteral("applyErrors")] = QString::number(modify.applyErrors);
+    modifyObject[QStringLiteral("checks")] = QString::number(modify.checks);
+    modifyObject[QStringLiteral("checkedVersion")] = QString::number(modify.checkedVersion);
+    modifyObject[QStringLiteral("channelEqual")] = modify.channelEqual;
+    modifyObject[QStringLiteral("rolesReason")] = modify.rolesReason;
+    modifyObject[QStringLiteral("lastError")] = modify.lastError;
+    modifyObject[QStringLiteral("lastCommitError")] = m_lastCommitError;
+    modifyObject[QStringLiteral("storeEnabled")] = m_modifyStore.enabled();
+    modifyObject[QStringLiteral("storeReady")] = m_modifyStore.ready();
+    modifyObject[QStringLiteral("loadedVersion")] = QString::number(m_modifyStore.loadedVersion());
+    modifyObject[QStringLiteral("persistedVersion")]
+        = QString::number(m_modifyStore.persistedVersion());
+    modifyObject[QStringLiteral("storeWrites")] = m_modifyStore.writes();
+    modifyObject[QStringLiteral("storeFailures")] = m_modifyStore.failures();
+    modifyObject[QStringLiteral("storeLastFlushUs")]
+        = QString::number(m_modifyStore.lastFlushUs());
+    modifyObject[QStringLiteral("storeError")] = m_modifyStore.lastError();
+    status[QStringLiteral("modify")] = modifyObject;
     QSaveFile file(m_options.statusFile);
     if (file.open(QIODevice::WriteOnly)) {
         file.write(QJsonDocument(status).toJson(QJsonDocument::Compact));
@@ -425,6 +533,9 @@ int StandbyPairNode::run()
         std::fprintf(stderr, "arp_standby_node: database not available yet: %s\n",
                      dbError.toUtf8().constData());
     }
+    // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
+    m_modifyStore.configure(m_options.dbConfig);
+    m_modifyStore.load(&m_modifyServer, 0);
     std::vector<qint64> ids;
     for (int i = 1; i <= m_options.points; ++i) {
         ids.push_back(i);
@@ -445,7 +556,7 @@ int StandbyPairNode::run()
     clock.start();
     while (m_options.runForMs == 0 || clock.elapsed() < m_options.runForMs) {
         const qint64 now = clock.elapsed();
-        handleCommands();
+        handleCommands(now);
         if (m_stopRequested) {
             break;
         }
@@ -464,6 +575,10 @@ int StandbyPairNode::run()
             m_machine.tick(now);
         }
         followRole();
+        updateModifyRoles(now);
+        m_modify.tick(now, &m_bus, m_options.busName);
+        m_modifyStore.load(&m_modifyServer, now);
+        m_modifyStore.flush(m_modifyServer, now);
         writeNodeInfo(now);
         if (m_syncRole == RoleMaster) {
             m_sync.masterTick(now, &m_bus, m_options.busName);

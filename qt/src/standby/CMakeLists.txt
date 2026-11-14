@@ -68,13 +68,19 @@ endif()
 add_library(arp_standby_pair STATIC
     src/image_sync.cpp
     src/image_sync.h
+    src/modify_log_store.cpp
+    src/modify_log_store.h
+    src/modify_sync.cpp
+    src/modify_sync.h
     src/node_info_writer.cpp
     src/node_info_writer.h
     src/standby_pair_node.cpp
     src/standby_pair_node.h
 )
 target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_standby_pair PUBLIC arp_standby arp_netbus arp_rtdb arp_db Qt5::Core Qt5::Network)
+# 改库同步：dbmodify 的在线改库日志经节点的 netbus 追平，dbsync 的版本通道核对与角色判定。
+target_link_libraries(arp_standby_pair PUBLIC arp_standby arp_netbus arp_rtdb arp_db arp_dbmodify
+    arp_dbsync Qt5::Core Qt5::Network)
 set_target_properties(arp_standby_pair PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
