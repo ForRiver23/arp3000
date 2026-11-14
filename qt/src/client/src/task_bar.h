@@ -63,6 +63,7 @@ class DbAlarmFeed;
 class ProcessGuard;
 class SldView;
 class SoundSink;
+class RtdbControlResultSource;
 class RtdbControlWriter;
 class TicketWindow;
 class WfService;
@@ -155,8 +156,8 @@ public:
     /* 报表接入：配置库连接交给报表页（db 为空就不交）；本机设置 report/autoPrint 打开时才启动自动打印。
      * 库由调用方持有，必须已打开并比任务栏活得久。settings 为空时用缺省的 QSettings。 */
     void attachReportDatabase(arp::db::Database *db, QSettings *settings = nullptr);
-    /* 五防与操作票：从配置库装五防配置，操作票存这个库；遥控经实时库命令队列下发。库由调用方持有，
-     * 必须已打开并比任务栏活得久。装不上时原因进信息区，遥控对话框按配置空着处理（不经五防）。 */
+    /* 五防与操作票：从配置库装五防配置，操作票存这个库；遥控经实时库命令队列下发，结论从实时库读
+     * （attachLive 之后）。库由调用方持有，必须已打开并比任务栏活得久。装不上时原因进信息区。 */
     void attachWf(arp::db::Database *db);
     WfService *wfService() const;
     /* 主接线图右键「遥控…」：图元关联的遥控（遥信的关联遥控，或遥控图元）；没有时返回 false。 */
@@ -267,6 +268,7 @@ private:
     std::unique_ptr<RtdbManualPort> m_manualPort;
     WfService *m_wf;
     std::unique_ptr<RtdbControlWriter> m_controlWriter;
+    std::unique_ptr<RtdbControlResultSource> m_controlResults;
     std::unique_ptr<arp::wf::StateView> m_wfLive;
     QWidget *m_ticketWindow;
 };

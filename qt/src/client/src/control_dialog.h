@@ -94,6 +94,7 @@ private:
     QString m_operatorName;
     QString m_supervisorName;
     qint64 m_waitStep;
+    quint64 m_mark;
     QTimer m_poll;
     QTimer m_deadline;
     QButtonGroup *m_operGroup;

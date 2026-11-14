@@ -113,7 +113,8 @@ if(ARP_BUILD_TESTS)
 endif()
 
 # 五防客户端一侧的自检：临时 SQLite 库装合成五防配置，遥控确认对话框（一体化允许与禁止、人员核对、
-# 没有五防、模拟五防机超时、读不回结果）和操作票（预演不通过不能执行、预演通过后执行、归档）。
+# 没有五防、模拟五防机超时、读不回结果）和操作票（预演不通过不能执行、预演通过后执行、归档）；
+# 起 arp_rtdbmng（实例名唯一）核对结论经实时库回到对话框和操作票。
 if(ARP_BUILD_TESTS)
     add_executable(arp_client_wf_check tests/wf_check.cpp)
     target_compile_options(arp_client_wf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
@@ -124,10 +125,11 @@ if(ARP_BUILD_TESTS)
     )
     target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_db arp_core
         Qt5::Widgets Qt5::Core)
-    add_dependencies(arp_client_wf_check arp_db_sqlite)
+    add_dependencies(arp_client_wf_check arp_db_sqlite arp_rtdbmng)
     add_test(NAME client_wf COMMAND arp_client_wf_check
         $<TARGET_FILE:arp_db_sqlite>
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/wf_fixture.sql)
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/wf_fixture.sql
+        $<TARGET_FILE:arp_rtdbmng>)
     set_tests_properties(client_wf PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

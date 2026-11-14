@@ -42,6 +42,7 @@ ControlDialog::ControlDialog(WfService *service, const ControlTarget &target, QW
       m_stage(Stage::Choose),
       m_token(0),
       m_waitStep(0),
+      m_mark(0),
       m_operGroup(nullptr),
       m_wfLabel(nullptr),
       m_detail(nullptr),
@@ -290,7 +291,7 @@ void ControlDialog::sendSelect() {
     m_order = wf::controlOrderOf(request(), m_check);
     ControlResultSource *results = m_service->results();
     if (results != nullptr) {
-        results->take();
+        m_mark = results->mark();
     }
     QString error;
     if (!m_service->writer()->write(m_order, controlStepSelect(), &error)) {
@@ -299,8 +300,7 @@ void ControlDialog::sendSelect() {
     }
     if (results == nullptr) {
         setStage(Stage::Selected,
-                 tr("选择已下发。返校结果在这里暂时看不到，到告警窗的操作记录里核对后"
-                    "再执行"));
+                 tr("选择已下发。返校结果在这里看不到，到告警窗的操作记录里核对后再执行"));
         return;
     }
     m_waitStep = controlStepSelect();
@@ -315,6 +315,9 @@ bool ControlDialog::execute(QString *error) {
         return false;
     }
     ControlResultSource *results = m_service->results();
+    if (results != nullptr) {
+        m_mark = results->mark();
+    }
     if (!m_service->writer()->write(m_order, controlStepExecute(), error)) {
         return false;
     }
@@ -347,7 +350,8 @@ void ControlDialog::poll() {
         m_poll.stop();
         return;
     }
-    const QList<ControlOutcome> outcomes = results->take();
+    bool lost = false;
+    const QList<ControlOutcome> outcomes = results->since(&m_mark, &lost);
     for (int i = 0; i < outcomes.size(); ++i) {
         const ControlOutcome &outcome = outcomes.at(i);
         if (outcome.CTRLSIGNALID != m_order.CTRLSIGNALID || outcome.controlStep != m_waitStep ||
@@ -364,6 +368,12 @@ void ControlDialog::poll() {
             setStage(Stage::Done, controlSucceeded(outcome) ? tr("遥控成功") : text);
         }
         return;
+    }
+    if (lost) {
+        m_poll.stop();
+        m_deadline.stop();
+        setStage(m_waitStep == controlStepSelect() ? Stage::Ready : Stage::Done,
+                 tr("遥控结论没有读到，按超时处理，到告警窗的操作记录里查看"));
     }
 }
 

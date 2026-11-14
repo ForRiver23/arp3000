@@ -7,6 +7,9 @@
 
 #include <QCoreApplication>
 
+#include <cstdint>
+#include <vector>
+
 namespace arp {
 namespace client {
 
@@ -38,6 +41,9 @@ QString controlOutcomeText(const ControlOutcome &outcome) {
         step = trChannel("执行");
     } else {
         step = trChannel("撤销");
+    }
+    if (outcome.resultCode != scada::control_result::Success && !outcome.reason.isEmpty()) {
+        return trChannel("%1失败：%2").arg(step, outcome.reason);
     }
     switch (outcome.resultCode) {
         case scada::control_result::Success:
@@ -92,11 +98,52 @@ bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep,
 
 ControlResultSource::~ControlResultSource() {}
 
-void MemoryControlResultSource::push(const ControlOutcome &outcome) { m_pending.append(outcome); }
+void MemoryControlResultSource::push(const ControlOutcome &outcome) { m_all.append(outcome); }
 
-QList<ControlOutcome> MemoryControlResultSource::take() {
-    const QList<ControlOutcome> out = m_pending;
-    m_pending.clear();
+quint64 MemoryControlResultSource::mark() const { return quint64(m_all.size()); }
+
+QList<ControlOutcome> MemoryControlResultSource::since(quint64 *mark, bool *lost) {
+    *lost = false;
+    const int from = int(qMin<quint64>(*mark, quint64(m_all.size())));
+    *mark = quint64(m_all.size());
+    return m_all.mid(from);
+}
+
+quint64 RtdbControlResultSource::mark() const {
+    return rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult).next;
+}
+
+QList<ControlOutcome> RtdbControlResultSource::since(quint64 *mark, bool *lost) {
+    const int kBatch = 64;
+    QList<ControlOutcome> out;
+    *lost = false;
+    rtdb::QueueCursor cursor;
+    cursor.next = *mark;
+    std::vector<rtdb::ControlResult> rows;
+    int got = kBatch;
+    while (got == kBatch) {
+        rows.clear();
+        std::uint64_t skipped = 0;
+        got = rtdb::RtdbMng::instance().readControlResultSince(&cursor, &rows, kBatch, &skipped);
+        *lost = *lost || skipped != 0;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const rtdb::ControlResult &row = rows[i];
+            // 前置的回执由 scada 确认后另写结论；人机只看 scada 的结论。
+            if (row.source != rtdb::ControlResultSourceScada) {
+                continue;
+            }
+            ControlOutcome outcome;
+            outcome.CTRLSIGNALID = row.CTRLSIGNALID;
+            outcome.controlStep = row.controlStep;
+            outcome.resultCode = row.resultCode;
+            outcome.ticketId = row.ticketId;
+            outcome.ticketItem = row.ticketItem;
+            outcome.reason =
+                QString::fromStdString(rtdb::utf8Field(row.reason, sizeof(row.reason)));
+            out.append(outcome);
+        }
+    }
+    *mark = cursor.next;
     return out;
 }
 
@@ -106,6 +153,7 @@ TicketControlSink::TicketControlSink(QObject *parent)
       m_writer(nullptr),
       m_results(nullptr),
       m_step(0),
+      m_mark(0),
       m_waiting(false) {
     m_poll.setInterval(kDefaultPollMs);
     connect(&m_poll, &QTimer::timeout, this, [this]() { poll(); });
@@ -127,11 +175,11 @@ bool TicketControlSink::sendControl(const wf::ControlOrder &order, QString *erro
         return false;
     }
     if (m_results == nullptr) {
-        *error = trChannel("遥控结果暂时读不回来，操作票的遥控项不能执行，请改为单项遥控");
+        *error = trChannel("遥控结果读不回来，操作票的遥控项不能执行");
         return false;
     }
-    // 下发前到的结果与本项无关，丢掉。
-    m_results->take();
+    // 下发前取位置：之前的结论与本项无关。
+    m_mark = m_results->mark();
     if (!m_writer->write(order, controlStepSelect(), error)) {
         return false;
     }
@@ -156,7 +204,8 @@ void TicketControlSink::poll() {
         m_poll.stop();
         return;
     }
-    const QList<ControlOutcome> outcomes = m_results->take();
+    bool lost = false;
+    const QList<ControlOutcome> outcomes = m_results->since(&m_mark, &lost);
     for (int i = 0; i < outcomes.size() && m_waiting; ++i) {
         const ControlOutcome &outcome = outcomes.at(i);
         if (!matches(outcome)) {
@@ -177,6 +226,9 @@ void TicketControlSink::poll() {
         }
         finish(true, controlOutcomeText(outcome));
         return;
+    }
+    if (m_waiting && lost) {
+        finish(false, trChannel("遥控结论没有读到，按超时处理"));
     }
 }
 

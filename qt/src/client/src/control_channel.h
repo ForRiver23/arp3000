@@ -20,18 +20,20 @@ namespace client {
 /*
  * 客户端的遥控通道：遥控确认对话框和操作票的遥控项都经这里下发和读回结果。
  * 下发经命令队列（实时库 writeCommand），命令里带五防结果、操作人、监护人、票号与项号（rtdb 布局 10）。
- * 遥控结果现在由 scada 消费，客户端读不到；性能分道在加不消费的只读游标（readControlResultSince，
- * 结果带票号、项号），到了以后实现一个 ControlResultSource 接上，别处不用改。在那之前产品里没有结果来源：
- * 遥控对话框不等返校，操作票的遥控项不能执行；自检用内存实现。
+ * 遥控结果读 scada 写给人机的结论（实时库结果队列的只读游标 readControlResultSince，rtdb 布局 11）：
+ * 选择的结论 0 表示可以执行；执行的那一条就是这次遥控的结局；scada 拒绝的（含五防不通过）也立即有结论。
+ * 结论只写在主机（单机）的实时库里，连着备机时读不到，等到超时。没有实时库时没有结果来源：
+ * 遥控对话框不等返校，操作票的遥控项不能执行。自检另有内存实现。
  */
 
-/* 一个遥控阶段的结果（前置回执或 scada 判的超时）。 */
+/* 一个遥控阶段的结论（scada 写的）。 */
 struct ControlOutcome {
     qint64 CTRLSIGNALID = 0;
     qint64 controlStep = 0;  // 阶段，取值同 scada 的 control_phase（1 选择、2 执行、3 撤销）
     qint64 resultCode = 0;  // 取值同 scada 的 control_result（0 成功、1 拒绝、2 超时、3 未选择）
-    qint64 ticketId = 0;  // 票内遥控时带回的票号、项号；读法不带时为 0
+    qint64 ticketId = 0;    // 票内遥控时带回的票号、项号；单项遥控为 0
     qint64 ticketItem = 0;
+    QString reason;  // 结论文字（即操作记录里的结果），可为空
 };
 
 /* 遥控阶段：选择、执行、撤销（scada 的 control_phase）。 */
@@ -72,18 +74,29 @@ public:
     ControlResultSource(const ControlResultSource &) = delete;
     ControlResultSource &operator=(const ControlResultSource &) = delete;
 
-    /* 上次取过之后新到的结果，按到达顺序。 */
-    virtual QList<ControlOutcome> take() = 0;
+    /* 现在的位置：之后到的结论才读得到。下发前取，每个读者各自保存，互不影响。 */
+    virtual quint64 mark() const = 0;
+    /* mark 之后到的结论，按到达顺序，mark 移到读过的地方。读得太慢、有结论被覆盖时 lost 为真
+     * （等着的遥控按超时处理）。 */
+    virtual QList<ControlOutcome> since(quint64 *mark, bool *lost) = 0;
 };
 
-/* 内存里的结果（自检、演示）：push 进来的结果由 take 取走。 */
+/* 内存里的结论（自检、演示）：push 进来的结论按到达顺序留着。 */
 class MemoryControlResultSource : public ControlResultSource {
 public:
     void push(const ControlOutcome &outcome);
-    QList<ControlOutcome> take() override;
+    quint64 mark() const override;
+    QList<ControlOutcome> since(quint64 *mark, bool *lost) override;
 
 private:
-    QList<ControlOutcome> m_pending;
+    QList<ControlOutcome> m_all;
+};
+
+/* 实时库的结论：结果队列的只读游标，只取 scada 写的（source 为 scada）。实时库要已附着。 */
+class RtdbControlResultSource : public ControlResultSource {
+public:
+    quint64 mark() const override;
+    QList<ControlOutcome> since(quint64 *mark, bool *lost) override;
 };
 
 /*
@@ -116,6 +129,7 @@ private:
     ControlResultSource *m_results;
     wf::ControlOrder m_order;
     qint64 m_step;
+    quint64 m_mark;
     bool m_waiting;
     QTimer m_poll;
 };

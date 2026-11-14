@@ -1,7 +1,8 @@
 /*
  * arp_client_wf_check：五防的客户端一侧（ctest client_wf，docs/ui/wf-client.md）。
  *
- * 用法：arp_client_wf_check <arp_db_sqlite 驱动> <01_schema.sql> <wf_fixture.sql>
+ * 用法：arp_client_wf_check <arp_db_sqlite 驱动> <01_schema.sql> <wf_fixture.sql> <arp_rtdbmng>
+ *       [--snap <目录>]
  *       arp_client_wf_check --help | --version
  *
  * 在临时目录建 SQLite 库，装合成五防配置（tests/wf_fixture.sql）。实时断面用模拟断面，遥控通道是
@@ -9,6 +10,8 @@
  *  - 遥控确认对话框：一体化允许（选择、返校、执行，命令里的五防结果与人名）、一体化禁止（规则提示、
  *    不让选择、不下发）、人员核对（口令不对、监护人是本人）、没有五防（照旧下发，五防结果为未经五防）、
  *    独立装置方式下模拟五防机不应答（超时按不通过）、没有装置校验器（不可用）、读不回结果时不等返校；
+ *  - 结论经真实实时库回来（起 arp_rtdbmng，自检代替 scada 取命令、写结论）：遥控对话框的返校与执行，
+ *    操作票的遥控项被拒（票中止、写出原因）与成功（票完成），前置的回执不理会；
  *  - 操作票：开票 → 预演不通过（标出项与规则）不能执行 → 改票后预演通过 → 连续执行（遥控项选择、执行
  *    都带票号项号，内存结果源回结果并让位置到位；提示项确认）→ 完成并归档到历史票；从典型票复制；删票。
  * 用户口令每次运行随机生成，不写在代码里。返回 0 表示全部通过。
@@ -22,6 +25,7 @@
 #include "arp/core/version.h"
 #include "arp/db/database.h"
 #include "arp/front/memory_byte_transport.h"
+#include "arp/rtdb/rtdb_mng.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/session.h"
 #include "arp/ui/user_directory.h"
@@ -41,6 +45,8 @@
 #include <QFile>
 #include <QHash>
 #include <QPair>
+#include <QProcess>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
@@ -49,6 +55,7 @@
 
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace {
 
@@ -515,6 +522,197 @@ void checkTickets(Rig *rig) {
     rig->session.begin(QStringLiteral("值班甲"), arp::ui::Role::Operator);
 }
 
+/* 实时库宿主进程：实例名带进程号和随机后缀，多个工作树同时跑也不撞；收尾先 SIGTERM 让它正常分离
+ * （Qt 删掉共享段和键文件），等不到再杀。 */
+class RtdbHost {
+public:
+    RtdbHost()
+        : m_instance(QStringLiteral("arpcw%1x%2")
+                         .arg(QCoreApplication::applicationPid())
+                         .arg(QRandomGenerator::global()->bounded(1000000))) {}
+
+    ~RtdbHost() {
+        arp::rtdb::RtdbMng::instance().close();
+        if (m_process.state() == QProcess::NotRunning) {
+            return;
+        }
+#ifndef Q_OS_WIN
+        m_process.terminate();
+        if (m_process.waitForFinished(3000)) {
+            return;
+        }
+#endif
+        m_process.kill();
+        m_process.waitForFinished(2000);
+    }
+
+    /* 起宿主并附着它的共享段。 */
+    bool start(const QString &program) {
+        m_process.start(program, QStringList()
+                                     << QStringLiteral("--instance") << m_instance
+                                     << QStringLiteral("--run-for-ms") << QStringLiteral("60000"));
+        if (!m_process.waitForStarted(5000)) {
+            return false;
+        }
+        const std::string name = m_instance.toStdString();
+        return waitUntil(
+            [&name]() {
+                return arp::rtdb::RtdbMng::instance().attachShared(name) == arp::rtdb::kOk;
+            },
+            8000);
+    }
+
+private:
+    QProcess m_process;
+    QString m_instance;
+};
+
+/* 代替 scada：从命令队列取客户端的遥控命令，往结果队列写结论（source 为 scada，带票号、项号）；
+ * 每条结论前先写一条前置的回执（拒绝），客户端应当不理会它。执行成功时把位置改到目标。 */
+class ScadaStandIn {
+public:
+    ScadaStandIn(wf::SimulatedStateView *live, const wf::WfConfig *config)
+        : m_live(live), m_config(config) {
+        m_timer.setInterval(20);
+        QObject::connect(&m_timer, &QTimer::timeout, [this]() { serve(); });
+        m_timer.start();
+    }
+
+    QString rejectReason;  // 非空时拒绝选择，结论文字用它
+    QList<arp::rtdb::CommandValue> commands;
+
+private:
+    void serve() {
+        arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
+        arp::rtdb::CommandValue command;
+        while (db.popCommand(&command)) {
+            commands.append(command);
+            arp::rtdb::ControlResult front = arp::rtdb::ControlResult();
+            front.CTRLSIGNALID = command.CTRLSIGNALID;
+            front.controlStep = command.controlStep;
+            front.resultCode = 1;
+            front.source = arp::rtdb::ControlResultSourceFront;
+            db.writeControlResult(front);
+            const bool reject =
+                !rejectReason.isEmpty() && command.controlStep == controlStepSelect();
+            arp::rtdb::ControlResult result = arp::rtdb::ControlResult();
+            result.CTRLSIGNALID = command.CTRLSIGNALID;
+            result.controlStep = command.controlStep;
+            result.resultCode = reject ? 1 : 0;
+            result.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+            result.source = arp::rtdb::ControlResultSourceScada;
+            result.ticketId = command.ticketId;
+            result.ticketItem = command.ticketItem;
+            arp::rtdb::copyUtf8Field(
+                (reject ? rejectReason : QStringLiteral("成功")).toUtf8().toStdString(),
+                result.reason, sizeof(result.reason));
+            db.writeControlResult(result);
+            double position = 0.0;
+            const arp::RTCONTROL *control = m_config->findControl(command.CTRLSIGNALID);
+            const arp::CFGEQUIP *equip =
+                control == nullptr ? nullptr : m_config->findEquip(control->EQUIPID);
+            if (!reject && command.controlStep == controlStepExecute() && equip != nullptr &&
+                wf::targetPositionOf(command.OPERTYPE, &position)) {
+                m_live->setDigital(equip->STATEYXID, position);
+            }
+        }
+    }
+
+    wf::SimulatedStateView *m_live;
+    const wf::WfConfig *m_config;
+    QTimer m_timer;
+};
+
+/* 结论经真实的实时库回来：遥控对话框的返校与执行结局，操作票的遥控项（被拒时票中止并写出原因，
+ * 成功时完成归档）。 */
+void checkRtdb(Rig *rig, const QString &rtdbmng) {
+    resetLive(rig);
+    RtdbHost host;
+    if (!host.start(rtdbmng)) {
+        expect(false, QStringLiteral("实时库宿主没有起来"));
+        return;
+    }
+    RtdbControlWriter writer(&rig->service.config());
+    RtdbControlResultSource results;
+    rig->service.setWriter(&writer);
+    rig->service.setResults(&results);
+    ScadaStandIn scada(&rig->live, &rig->service.config());
+    QString error;
+
+    {
+        ControlDialog dialog(&rig->service, breaker());
+        dialog.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        expect(dialog.select(&error) && waitUntil([&dialog]() { return dialog.canExecute(); }) &&
+                   dialog.execute(&error) && waitUntil([&dialog]() {
+                       return dialog.stage() == ControlDialog::Stage::Done;
+                   }) &&
+                   dialog.statusText() == QStringLiteral("遥控成功"),
+               QStringLiteral("实时库：遥控对话框读到返校和执行结论：") + dialog.statusText());
+    }
+    expect(scada.commands.size() == 2 && scada.commands.at(0).wfResult == wf::WfResultPassed &&
+               QString::fromStdString(arp::rtdb::utf8Field(
+                   scada.commands.at(0).supervisorName,
+                   sizeof(scada.commands.at(0).supervisorName))) == QStringLiteral("值班乙"),
+           QStringLiteral("实时库：命令队列里的命令带五防结果和监护人"));
+
+    resetLive(rig);
+    TicketWindow window(&rig->service);
+    rig->service.runner()->setPositionPollMs(20);
+    const auto runTicket = [&window, rig](const QString &name, QString *error) -> qint64 {
+        const qint64 id = window.newTicket(name, error);
+        if (id == 0 || !window.addOperation(201, wf::kOperTypeOpen, error) ||
+            !window.rehearse(error) || !waitUntil([&window]() {
+                return window.summary().startsWith(QStringLiteral("预演通过"));
+            })) {
+            return 0;
+        }
+        window.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        if (!window.execute(wf::kExecuteModeContinuous, error) ||
+            !waitUntil([&window]() { return window.summary().startsWith(QStringLiteral("执行")); },
+                       10000)) {
+            return 0;
+        }
+        return id;
+    };
+    scada.rejectReason = QStringLiteral("合成拒绝：遥控闭锁");
+    const qint64 rejected = runTicket(QStringLiteral("实时库被拒的票"), &error);
+    expect(
+        rejected > 0 && window.summary().startsWith(QStringLiteral("执行中止")) &&
+            window.summary().contains(QStringLiteral("合成拒绝：遥控闭锁")) &&
+            window.itemResult(0).contains(QStringLiteral("合成拒绝")),
+        QStringLiteral("实时库：scada 拒绝的结论回到操作票，票中止：") + window.summary() + error);
+    scada.rejectReason.clear();
+    resetLive(rig);
+    const qint64 done = runTicket(QStringLiteral("实时库完成的票"), &error);
+    expect(done > 0 && window.summary().startsWith(QStringLiteral("执行完成")) &&
+               window.itemResult(0) == QStringLiteral("已执行"),
+           QStringLiteral("实时库：执行结论回到操作票，票完成：") + window.summary() + error);
+    bool ticketFields = false;
+    for (int i = 0; i < scada.commands.size(); ++i) {
+        ticketFields = ticketFields || (scada.commands.at(i).ticketId == done &&
+                                        scada.commands.at(i).ticketItem == 1 &&
+                                        scada.commands.at(i).controlStep == controlStepExecute());
+    }
+    int archived = 0;
+    const QList<arp::WFHISTORYTICKET> history = window.history();
+    for (int i = 0; i < history.size(); ++i) {
+        archived += (history.at(i).ID == rejected &&
+                     history.at(i).EXECUTERESULT == wf::kExecuteResultAborted) ||
+                            (history.at(i).ID == done &&
+                             history.at(i).EXECUTERESULT == wf::kExecuteResultCompleted)
+                        ? 1
+                        : 0;
+    }
+    expect(ticketFields && archived == 2,
+           QStringLiteral("实时库：执行命令带票号项号，两张票都归档（%1）").arg(archived));
+    rig->service.setWriter(rig->writer.get());
+    rig->service.setResults(&rig->results);
+}
+
 /* 截图：允许、禁止两种遥控对话框，和执行完一张票后的操作票窗口。 */
 bool snap(Rig *rig, const QString &dir) {
     resetLive(rig);
@@ -556,7 +754,7 @@ int main(int argc, char **argv) {
     if (args.size() == 2 && args.at(1) == QLatin1String("--help")) {
         out() << QStringLiteral(
             "用法：arp_client_wf_check <arp_db_sqlite 驱动> <01_schema.sql> <wf_fixture.sql> "
-            "[--snap <目录>]\n"
+            "<arp_rtdbmng> [--snap <目录>]\n"
             "核对遥控确认对话框（一体化允许与禁止、人员核对、没有五防、独立装置超时、读不回结果）\n"
             "和操作票（预演不通过不能执行、预演通过后执行、归档、复制、删票）。\n"
             "  --snap <目录>  另存遥控对话框（允许、禁止）和操作票窗口的截图\n");
@@ -575,7 +773,7 @@ int main(int argc, char **argv) {
         positional.removeAt(snapAt + 1);
         positional.removeAt(snapAt);
     }
-    if (positional.size() != 4) {
+    if (positional.size() != 5) {
         err() << kProgram
               << QStringLiteral(
                      ": 要三个参数：SQLite 驱动库、建库脚本、五防夹具（用 --help 查看用法）\n");
@@ -609,6 +807,7 @@ int main(int argc, char **argv) {
     checkDevice(&rig);
     checkNoResults(&rig);
     checkTickets(&rig);
+    checkRtdb(&rig, positional.at(4));
     if (!snapDir.isEmpty()) {
         QDir().mkpath(snapDir);
         expect(snap(&rig, snapDir), QStringLiteral("存截图到 ") + snapDir);

@@ -960,9 +960,6 @@ void TaskBar::attachWf(arp::db::Database *db)
         m_controlWriter.reset(new RtdbControlWriter(&m_wf->config()));
     }
     m_wf->setWriter(m_controlWriter.get());
-    // 遥控结果暂时读不回来（实时库的只读游标还没有）：不给结果来源，对话框不等返校，操作票的
-    // 遥控项不能执行。游标到了以后在这里接上。
-    m_wf->setResults(nullptr);
 }
 
 WfService *TaskBar::wfService() const
@@ -1136,6 +1133,9 @@ void TaskBar::attachLive(const QString &instanceName, const arp::canvas::Runtime
     // 五防看同一个实时库的断面；遥控命令也写进它的命令队列。
     m_wfLive.reset(new arp::wf::RtdbStateView(&arp::rtdb::RtdbMng::instance()));
     m_wf->setLiveView(m_wfLive.get());
+    // 遥控结论读 scada 写进实时库结果队列的（只读游标，不影响 scada 出队）。
+    m_controlResults.reset(new RtdbControlResultSource());
+    m_wf->setResults(m_controlResults.get());
     m_refresher->setReattach([this]() {
         QString retryError;
         return m_live.attach(m_instance, &retryError);
