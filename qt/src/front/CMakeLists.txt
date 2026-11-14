@@ -12,11 +12,51 @@ set(CMAKE_AUTORCC OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Network SerialPort)
 
-add_library(arp_front_io STATIC
+# 字节传输单独成库：只要一条串口或 TCP 链路的模块（五防装置链路 arp_wf）链它即可，
+# 不必带上整个前置（实时库、配置、报文监视）。arp_front_io 公开链接它，原有用法不变。
+add_library(arp_front_transport STATIC
     include/arp/front/byte_transport.h
     include/arp/front/tcp_client_transport.h
+    include/arp/front/tcp_server_transport.h
     include/arp/front/serial_transport.h
     include/arp/front/memory_byte_transport.h
+    src/byte_transport.cpp
+    src/tcp_client_transport.cpp
+    src/tcp_server_transport.cpp
+    src/serial_transport.cpp
+    src/memory_byte_transport.cpp
+)
+
+target_include_directories(arp_front_transport
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+
+target_link_libraries(arp_front_transport
+    PUBLIC
+        arp_protocol
+        Qt5::Core
+        Qt5::Network
+        Qt5::SerialPort
+)
+
+set_target_properties(arp_front_transport PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_compile_definitions(arp_front_transport
+    PRIVATE
+        QT_NO_CAST_FROM_ASCII
+        QT_NO_CAST_TO_ASCII
+)
+
+if(NOT MSVC)
+    target_compile_options(arp_front_transport PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+endif()
+
+add_library(arp_front_io STATIC
     include/arp/front/session_driver.h
     include/arp/front/iec104_front_driver.h
     include/arp/front/modbus_tcp_front_driver.h
@@ -38,16 +78,10 @@ add_library(arp_front_io STATIC
     include/arp/front/config_port_source.h
     include/arp/front/control_dispatcher.h
     include/arp/front/frame_note.h
-    include/arp/front/tcp_server_transport.h
     include/arp/front/front_monitor.h
     include/arp/front/dispatch_convention.h
     include/arp/front/dispatch_forward_config.h
     src/comm_port_link.h
-    src/byte_transport.cpp
-    src/tcp_client_transport.cpp
-    src/tcp_server_transport.cpp
-    src/serial_transport.cpp
-    src/memory_byte_transport.cpp
     src/session_driver.cpp
     src/iec104_front_driver.cpp
     src/modbus_tcp_front_driver.cpp
@@ -79,6 +113,7 @@ target_include_directories(arp_front_io
 
 target_link_libraries(arp_front_io
     PUBLIC
+        arp_front_transport
         arp_protocol
         arp_rtdb
         arp_config
