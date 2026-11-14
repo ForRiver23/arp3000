@@ -36,7 +36,7 @@ arp_use_cxx11(arp_operate_hmi)
 add_library(arp_db_headers INTERFACE)
 target_include_directories(arp_db_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
 
-add_library(arp_db STATIC db/src/database.cpp)
+add_library(arp_db STATIC db/src/database.cpp db/src/transaction.cpp)
 target_include_directories(arp_db PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
 target_link_libraries(arp_db PUBLIC arp_db_headers Qt5::Core)
 arp_use_cxx11(arp_db)
@@ -128,4 +128,28 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_DB_SQLITE_SCHEMA}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/synthetic_fixture.sql)
+
+    # 只认到 ABI 版本 2 的旧驱动，给事务自检核对「旧驱动没有事务接口」时的行为。只在自检里编。
+    add_library(arp_db_legacy_v2_driver MODULE
+        db/src/sql_driver_impl.cpp
+        tests/legacy_v2_driver.cpp)
+    target_link_libraries(arp_db_legacy_v2_driver PRIVATE arp_db_headers Qt5::Core Qt5::Sql)
+    target_include_directories(arp_db_legacy_v2_driver PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/db/src)
+    target_compile_definitions(arp_db_legacy_v2_driver PRIVATE ARP_DB_DRIVER_BUILD)
+    set_target_properties(arp_db_legacy_v2_driver PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    arp_use_cxx11(arp_db_legacy_v2_driver)
+
+    # 事务与受影响行数（ABI 版本 3）：SQLite 上提交、回滚、行数，旧驱动缺函数时的行为。
+    add_executable(arp_db_transaction_check tests/transaction_check.cpp)
+    target_link_libraries(arp_db_transaction_check PRIVATE arp_db arp_core Qt5::Core)
+    add_dependencies(arp_db_transaction_check arp_db_sqlite arp_db_legacy_v2_driver)
+    arp_use_cxx11(arp_db_transaction_check)
+    add_test(
+        NAME db_transaction
+        COMMAND arp_db_transaction_check
+            $<TARGET_FILE:arp_db_sqlite>
+            $<TARGET_FILE:arp_db_legacy_v2_driver>
+            ${ARP_DB_SQLITE_SCHEMA})
 endif()

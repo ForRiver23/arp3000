@@ -279,10 +279,10 @@ bool loadUnitBlob(arp::db::Database &db, bool *isNull, QByteArray *bytes, QStrin
 
 /*
  * 二进制列：含 0 字节的数据、空二进制、NULL 三者分开，经参数绑定写入，经版本 2 读回。
- * 版本 2 的驱动是必需的，所以这里先核对 apiVersion。
+ * 版本 2 及以上的驱动是必需的，所以这里先核对 apiVersion。
  */
 bool checkBinaryColumn(arp::db::Database &db, QString *error) {
-    if (!expectInt(db.apiVersion(), 2, "驱动 ABI 版本", error)) {
+    if (!expectTrue(db.apiVersion() >= 2, "驱动 ABI 版本至少为 2", error)) {
         return false;
     }
     const QByteArray payload = QByteArray::fromHex("00ff00017f00");

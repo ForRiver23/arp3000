@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QSqlDatabase>
+#include <QSqlDriver>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QMetaType>
@@ -19,12 +20,13 @@ static_assert(ARP_DB_API_VERSION == 1, "arp_db ABI version is 1");
 namespace {
 
 struct ApiState {
-    ArpDbApiV2 api;
+    ArpDbApiV3 api;
     QByteArray lastError;
     QVector<ArpDbConnection *> connections;
     QString driverTag;
     QString qtDriver;
     QString odbcDriver;
+    QString connectOptions;
     unsigned nextId;
 
     ApiState()
@@ -36,6 +38,11 @@ struct ApiState {
 struct ConnectionState {
     QString name;
     QString password;
+    bool inTransaction;
+
+    ConnectionState()
+        : inTransaction(false) {
+    }
 };
 
 QString textFrom(const char *text) {
@@ -97,6 +104,14 @@ void closeConnection(ApiState *state, ArpDbConnection *connection) {
     if (conn == 0) {
         return;
     }
+    /* 关闭时还有进行中的事务就先回滚，不把半截的改动留给数据库自己处理。 */
+    if (conn->inTransaction && QSqlDatabase::contains(conn->name)) {
+        QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+        if (db.isOpen()) {
+            db.rollback();
+        }
+    }
+    conn->inTransaction = false;
     removeNamed(conn->name);
     conn->password.fill(QLatin1Char('\0'));
     conn->password.clear();
@@ -140,6 +155,9 @@ void applyConnection(QSqlDatabase *db,
     }
     db->setUserName(user);
     db->setPassword(password);
+    if (!state->connectOptions.isEmpty()) {
+        db->setConnectOptions(state->connectOptions);
+    }
 }
 
 int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **outConnection) {
@@ -424,11 +442,16 @@ bool bindAll(QSqlQuery *query, const ArpDbParam *params, int count) {
     return true;
 }
 
+/* out_affected 可为空。行数只对 INSERT、UPDATE、DELETE 有意义，给不出时是 -1。 */
 int execParamsImpl(ApiState *state,
                    ArpDbConnection *connection,
                    const char *sql,
                    const ArpDbParam *params,
-                   int count) {
+                   int count,
+                   int64_t *outAffected) {
+    if (outAffected != 0) {
+        *outAffected = -1;
+    }
     ConnectionState *conn = findConnection(state, connection, false);
     if (conn == 0) {
         setError(state, QString::fromUtf8("连接未打开"), QString());
@@ -454,6 +477,105 @@ int execParamsImpl(ApiState *state,
         const QString err = query.lastError().text();
         setError(state, err.isEmpty() ? QString::fromUtf8("执行失败") : err, conn->password);
         return ARP_DB_ERR_EXEC;
+    }
+    if (outAffected != 0) {
+        *outAffected = static_cast<int64_t>(query.numRowsAffected());
+    }
+    state->lastError.clear();
+    return ARP_DB_OK;
+}
+
+/* 事务三个函数共用：找到连接并确认它还开着。 */
+ConnectionState *openConnectionState(ApiState *state, ArpDbConnection *connection, int *rc) {
+    ConnectionState *conn = findConnection(state, connection, false);
+    if (conn == 0) {
+        setError(state, QString::fromUtf8("连接未打开"), QString());
+        *rc = ARP_DB_ERR_CLOSED;
+        return 0;
+    }
+    if (!QSqlDatabase::contains(conn->name)) {
+        setError(state, QString::fromUtf8("连接已关闭"), conn->password);
+        *rc = ARP_DB_ERR_CLOSED;
+        return 0;
+    }
+    *rc = ARP_DB_OK;
+    return conn;
+}
+
+/*
+ * 事务用 QSqlDatabase 的事务接口，由各 Qt 驱动按自己的方式实现：
+ * QSQLITE 执行 BEGIN、COMMIT、ROLLBACK；QMYSQL 执行 BEGIN WORK、COMMIT、ROLLBACK；
+ * QOCI 关掉每条语句后的自动提交，提交和回滚调 OCITransCommit、OCITransRollback；
+ * QODBC（达梦）关掉 SQL_ATTR_AUTOCOMMIT，提交和回滚调 SQLEndTran，结束后恢复自动提交。
+ * 不用 exec("BEGIN")：QOCI 不认这条语句，QODBC 下它也不会关掉自动提交。
+ */
+int beginImpl(ApiState *state, ArpDbConnection *connection) {
+    int rc = ARP_DB_OK;
+    ConnectionState *conn = openConnectionState(state, connection, &rc);
+    if (conn == 0) {
+        return rc;
+    }
+    if (conn->inTransaction) {
+        setError(state, QString::fromUtf8("事务已经开始，不支持嵌套"), conn->password);
+        return ARP_DB_ERR_TRANSACTION;
+    }
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    if (db.driver() == 0 || !db.driver()->hasFeature(QSqlDriver::Transactions)) {
+        setError(state, QString::fromUtf8("数据库不支持事务"), conn->password);
+        return ARP_DB_ERR_UNSUPPORTED;
+    }
+    if (!db.transaction()) {
+        const QString err = db.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("开始事务失败") : err, conn->password);
+        return ARP_DB_ERR_TRANSACTION;
+    }
+    conn->inTransaction = true;
+    state->lastError.clear();
+    return ARP_DB_OK;
+}
+
+/* 提交失败时回滚这次事务，返回后连接不在事务里，调用方不用再判断要不要回滚。 */
+int commitImpl(ApiState *state, ArpDbConnection *connection) {
+    int rc = ARP_DB_OK;
+    ConnectionState *conn = openConnectionState(state, connection, &rc);
+    if (conn == 0) {
+        return rc;
+    }
+    if (!conn->inTransaction) {
+        setError(state, QString::fromUtf8("没有进行中的事务"), conn->password);
+        return ARP_DB_ERR_TRANSACTION;
+    }
+    conn->inTransaction = false;
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    if (!db.commit()) {
+        const QString err = db.lastError().text();
+        db.rollback();
+        setError(state,
+                 QString::fromUtf8("提交失败，已回滚: %1")
+                     .arg(err.isEmpty() ? QString::fromUtf8("原因未知") : err),
+                 conn->password);
+        return ARP_DB_ERR_TRANSACTION;
+    }
+    state->lastError.clear();
+    return ARP_DB_OK;
+}
+
+int rollbackImpl(ApiState *state, ArpDbConnection *connection) {
+    int rc = ARP_DB_OK;
+    ConnectionState *conn = openConnectionState(state, connection, &rc);
+    if (conn == 0) {
+        return rc;
+    }
+    if (!conn->inTransaction) {
+        setError(state, QString::fromUtf8("没有进行中的事务"), conn->password);
+        return ARP_DB_ERR_TRANSACTION;
+    }
+    conn->inTransaction = false;
+    QSqlDatabase db = QSqlDatabase::database(conn->name, false);
+    if (!db.rollback()) {
+        const QString err = db.lastError().text();
+        setError(state, err.isEmpty() ? QString::fromUtf8("回滚失败") : err, conn->password);
+        return ARP_DB_ERR_TRANSACTION;
     }
     state->lastError.clear();
     return ARP_DB_OK;
@@ -549,7 +671,7 @@ extern "C" int apiExecParams(ArpDbApiV2 *api,
         return ARP_DB_ERR_ARGUMENT;
     }
     try {
-        return execParamsImpl(state, connection, sql, params, paramCount);
+        return execParamsImpl(state, connection, sql, params, paramCount, 0);
     } catch (const std::exception &ex) {
         setError(state, QString::fromUtf8(ex.what()), QString());
         return ARP_DB_ERR_EXEC;
@@ -581,14 +703,70 @@ extern "C" int apiQueryParams(ArpDbApiV2 *api,
     }
 }
 
+extern "C" int apiExecParamsAffected(ArpDbApiV3 *api,
+                                     ArpDbConnection *connection,
+                                     const char *sql,
+                                     const ArpDbParam *params,
+                                     int32_t paramCount,
+                                     int64_t *outAffected) {
+    ApiState *state = stateFrom(&api->base.base);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return execParamsImpl(state, connection, sql, params, paramCount, outAffected);
+    } catch (const std::exception &ex) {
+        setError(state, QString::fromUtf8(ex.what()), QString());
+        return ARP_DB_ERR_EXEC;
+    } catch (...) {
+        setError(state, QString::fromUtf8("执行异常"), QString());
+        return ARP_DB_ERR_EXEC;
+    }
+}
+
+typedef int (*TransactionStep)(ApiState *state, ArpDbConnection *connection);
+
+int runTransactionStep(ArpDbApiV3 *api, ArpDbConnection *connection, TransactionStep step) {
+    ApiState *state = stateFrom(&api->base.base);
+    if (state == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
+    try {
+        return step(state, connection);
+    } catch (const std::exception &ex) {
+        setError(state, QString::fromUtf8(ex.what()), QString());
+        return ARP_DB_ERR_TRANSACTION;
+    } catch (...) {
+        setError(state, QString::fromUtf8("事务异常"), QString());
+        return ARP_DB_ERR_TRANSACTION;
+    }
+}
+
+extern "C" int apiBegin(ArpDbApiV3 *api, ArpDbConnection *connection) {
+    return runTransactionStep(api, connection, beginImpl);
+}
+
+extern "C" int apiCommit(ArpDbApiV3 *api, ArpDbConnection *connection) {
+    return runTransactionStep(api, connection, commitImpl);
+}
+
+extern "C" int apiRollback(ArpDbApiV3 *api, ArpDbConnection *connection) {
+    return runTransactionStep(api, connection, rollbackImpl);
+}
+
 } // namespace
 
-/* 版本 1 与版本 2 都从这里取表。版本 2 的表以版本 1 的表开头，两者是同一块内存。 */
+/*
+ * 版本 1、2、3 都从这里取表。高版本的表以低版本的表开头，是同一块内存。
+ * 要的版本低于 3 时版本 3 的函数指针留空，和只认到版本 2 的旧驱动一样。
+ */
 ArpDbApi *arp_sql_driver_create(int requestedVersion,
                                 const char *driverTag,
                                 const char *qtDriver,
-                                const char *odbcDriver) {
-    if ((requestedVersion != ARP_DB_API_VERSION && requestedVersion != ARP_DB_API_VERSION_2)
+                                const char *odbcDriver,
+                                const char *connectOptions) {
+    if ((requestedVersion != ARP_DB_API_VERSION && requestedVersion != ARP_DB_API_VERSION_2
+         && requestedVersion != ARP_DB_API_VERSION_3)
         || driverTag == 0 || qtDriver == 0) {
         return 0;
     }
@@ -602,16 +780,26 @@ ArpDbApi *arp_sql_driver_create(int requestedVersion,
         if (odbcDriver != 0) {
             state->odbcDriver = QString::fromLatin1(odbcDriver);
         }
-        state->api.base.destroy = apiDestroy;
-        state->api.base.open = apiOpen;
-        state->api.base.close = apiClose;
-        state->api.base.exec = apiExec;
-        state->api.base.query = apiQuery;
-        state->api.base.last_error = apiLastError;
-        state->api.base.impl = state;
-        state->api.exec_params = apiExecParams;
-        state->api.query_params = apiQueryParams;
-        return &state->api.base;
+        if (connectOptions != 0) {
+            state->connectOptions = QString::fromLatin1(connectOptions);
+        }
+        ArpDbApi &v1 = state->api.base.base;
+        v1.destroy = apiDestroy;
+        v1.open = apiOpen;
+        v1.close = apiClose;
+        v1.exec = apiExec;
+        v1.query = apiQuery;
+        v1.last_error = apiLastError;
+        v1.impl = state;
+        state->api.base.exec_params = apiExecParams;
+        state->api.base.query_params = apiQueryParams;
+        if (requestedVersion == ARP_DB_API_VERSION_3) {
+            state->api.begin = apiBegin;
+            state->api.commit = apiCommit;
+            state->api.rollback = apiRollback;
+            state->api.exec_params_affected = apiExecParamsAffected;
+        }
+        return &v1;
     } catch (...) {
         return 0;
     }

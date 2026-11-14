@@ -8,11 +8,13 @@
  *         二进制列按文本传出，遇到 0 字节会截断，所以不能用于二进制数据。
  * 版本 2：在版本 1 的基础上增加参数化执行和带类型、带长度的结果。
  *         二进制列按原始字节传出，0 字节不截断。参数用占位符 ? 和绑定值。
+ * 版本 3：在版本 2 的基础上增加事务（开始、提交、回滚）和带受影响行数的参数化执行。
  *
  * ABI 规则：
- *   1. 主程序调用 arp_db_create(2) 取版本 2 的表；驱动不支持时返回空指针，
- *      主程序再调用 arp_db_create(1) 取版本 1 的表。版本 2 的表以版本 1 的表开头，
- *      所以同一块内存可以当 ArpDbApi（版本 1）使用，两个版本的函数指针在同一个结构里。
+ *   1. 主程序依次调用 arp_db_create(3)、arp_db_create(2)、arp_db_create(1)，取驱动支持的
+ *      最高版本；驱动不支持某个版本时返回空指针。高版本的表以低版本的表开头，
+ *      所以同一块内存可以当低版本的表使用，各版本的函数指针在同一个结构里。
+ *      旧驱动对 arp_db_create(3) 返回空指针，主程序据此知道没有事务接口。
  *   2. 结构体按自然对齐布局，字段顺序不能改。新增字段只能加在末尾，并增加版本号。
  *   3. 固定宽度类型：整数用 int32_t、int64_t，长度用 size_t，指针大小按平台。
  *   4. 文本一律 UTF-8。版本 2 的文本长度以字节计，不含结尾的 0。
@@ -48,6 +50,7 @@ extern "C" {
 
 #define ARP_DB_API_VERSION 1
 #define ARP_DB_API_VERSION_2 2
+#define ARP_DB_API_VERSION_3 3
 #define ARP_DB_CREATE_SYMBOL "arp_db_create"
 
 #define ARP_DB_OK 0
@@ -56,6 +59,8 @@ extern "C" {
 #define ARP_DB_ERR_EXEC 3
 #define ARP_DB_ERR_QUERY 4
 #define ARP_DB_ERR_CLOSED 5
+#define ARP_DB_ERR_TRANSACTION 6  /* 版本 3：事务开始、提交、回滚失败，或嵌套开始、没有事务时提交 */
+#define ARP_DB_ERR_UNSUPPORTED 7  /* 版本 3：连接的数据库不支持事务 */
 
 /* 版本 2 的参数类型。 */
 #define ARP_DB_PARAM_NULL 0
@@ -146,6 +151,35 @@ typedef struct ArpDbApiV2 {
                         ArpDbRowCallbackV2 callback,
                         void *user_data);
 } ArpDbApiV2;
+
+/*
+ * 版本 3 的事务与受影响行数。
+ *
+ * 事务按连接：begin 之后同一连接上的 exec、exec_params、exec_params_affected 都在事务里，
+ * 直到 commit 或 rollback。不支持嵌套：事务进行中再 begin 返回 ARP_DB_ERR_TRANSACTION。
+ * 没有进行中的事务时 commit、rollback 返回 ARP_DB_ERR_TRANSACTION。
+ * commit 失败时驱动回滚这次事务，返回后连接不在事务里。
+ * close 时还有进行中的事务，驱动先回滚再关闭。
+ * 数据库本身不支持事务时 begin 返回 ARP_DB_ERR_UNSUPPORTED。
+ * Oracle、达梦、MySQL 的 DDL（CREATE、ALTER、DROP、TRUNCATE）会隐式提交，事务里只放 DML。
+ *
+ * exec_params_affected 与 exec_params 相同，另把受影响行数写到 out_affected（可为空）。
+ * 只对 INSERT、UPDATE、DELETE 有意义；数据库给不出时写 -1。
+ * UPDATE 的行数是匹配条件的行数（MySQL 驱动连接时打开 CLIENT_FOUND_ROWS），
+ * 新值与旧值相同的行也计入，各库一致。
+ */
+typedef struct ArpDbApiV3 {
+    ArpDbApiV2 base;  /* 必须是第一个成员：版本 2 的全部函数 */
+    int (*begin)(struct ArpDbApiV3 *api, ArpDbConnection *connection);
+    int (*commit)(struct ArpDbApiV3 *api, ArpDbConnection *connection);
+    int (*rollback)(struct ArpDbApiV3 *api, ArpDbConnection *connection);
+    int (*exec_params_affected)(struct ArpDbApiV3 *api,
+                                ArpDbConnection *connection,
+                                const char *sql,
+                                const ArpDbParam *params,
+                                int32_t param_count,
+                                int64_t *out_affected);
+} ArpDbApiV3;
 
 typedef ArpDbApi *(*ArpDbCreateFn)(int api_version);
 
