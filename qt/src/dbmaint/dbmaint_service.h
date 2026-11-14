@@ -62,20 +62,21 @@ struct CleanupPlan {
 };
 
 bool loadUpgrade(Session *session, UpgradeView *view, QString *errorMessage);
+/*
+ * 写回系统参数（SYSINFOTABLE 一行）。会话背后有 arp_db 连接时经在线修改统一入口提交：
+ * 数据与版本记录在一个事务里，修改人是 operatorName（空时写「数据库维护」）。
+ * 改库版本（DBMODIFYVERSION）不在这里手写，由统一入口维护。
+ */
 bool writeCfgVersion(Session *session,
                      const QString &id,
                      const QString &version,
                      const QString &when,
+                     const QString &operatorName,
                      QString *errorMessage);
-bool writeDbVersion(Session *session,
-                    const QString &id,
-                    const QString &flag,
-                    const QString &when,
-                    const QString &result,
-                    QString *errorMessage);
 bool writeRetention(Session *session,
                     const QString &id,
                     const QString &years,
+                    const QString &operatorName,
                     QString *errorMessage);
 
 bool previewCleanup(Session *session, const QDate &today, CleanupPlan *plan, QString *errorMessage);

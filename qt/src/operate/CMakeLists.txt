@@ -99,6 +99,32 @@ if(TARGET arp_ui)
     endif()
 endif()
 
+# 在线修改的统一提交入口：组态工具改配置时同一个事务里写版本记录（docs/data/online-modify.md）。
+# DBMODIFYVERSION 的取值与主备节点共用 arp/standby/column_values.h（只用这个头文件）。
+add_library(arp_operate_modify STATIC
+    modify/src/online_modify.cpp
+    modify/src/table_types.inc
+    modify/include/arp/operate/online_modify.h)
+target_include_directories(arp_operate_modify
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/modify/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/modify/src ${CMAKE_CURRENT_SOURCE_DIR}/../standby/include)
+target_link_libraries(arp_operate_modify PUBLIC arp_db Qt5::Core)
+arp_use_cxx11(arp_operate_modify)
+
+# 自检要用主备节点的内存日志（arp_dbmodify）核对写出的日志装得进。
+if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND TARGET arp_db_sqlite
+   AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../dbmodify/CMakeLists.txt)
+    add_executable(arp_operate_modify_check modify/tests/online_modify_check.cpp)
+    target_link_libraries(arp_operate_modify_check PRIVATE arp_operate_modify arp_dbmodify arp_db Qt5::Core)
+    arp_use_cxx11(arp_operate_modify_check)
+    add_dependencies(arp_operate_modify_check arp_db_sqlite)
+    get_filename_component(ARP_OPERATE_MODIFY_DB "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada" ABSOLUTE)
+    add_test(NAME operate_modify
+        COMMAND arp_operate_modify_check $<TARGET_FILE:arp_db_sqlite>
+            ${ARP_OPERATE_MODIFY_DB}/sqlite/01_schema.sql
+            ${ARP_OPERATE_MODIFY_DB}/source/oracle_structure.sql)
+endif()
+
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

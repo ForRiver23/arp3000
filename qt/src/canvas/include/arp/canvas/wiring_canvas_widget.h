@@ -4,7 +4,6 @@
 #include "canvas_db_session.h"
 #include "canvas_document.h"
 #include "canvas_save_service.h"
-#include "canvas_version_channel.h"
 #include "layer_list_model.h"
 #include "chart_bind_panel.h"
 #include "point_bind_panel.h"
@@ -68,7 +67,6 @@ private:
 
     MockCanvasDbSession ownedMockDb_;
     ICanvasDbSession *dbSession_;
-    CanvasVersionChannel *versionChannel_;
     CanvasSaveService *saveService_;
     bool useOwnedMockDb_;
     bool splitterSized_;

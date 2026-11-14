@@ -55,11 +55,9 @@ struct UpgradePage {
     QLabel *dbId;
     QPushButton *reload;
     QPushButton *writeCfg;
-    QPushButton *writeDb;
     QProgressBar *progress;
     QLabel *result;
     QString sysIdText;
-    QString dbIdText;
 
     UpgradePage()
         : root(0)
@@ -73,7 +71,6 @@ struct UpgradePage {
         , dbId(0)
         , reload(0)
         , writeCfg(0)
-        , writeDb(0)
         , progress(0)
         , result(0) {
     }
@@ -277,6 +274,11 @@ void DbMaintWindow::setDatabase(arp::db::Database *database)
     m_pages->backupPanel->setDatabase(database);
 }
 
+void DbMaintWindow::setOperatorName(const QString &name)
+{
+    m_operatorName = name;
+}
+
 void DbMaintWindow::start()
 {
     if (m_started) {
@@ -286,7 +288,6 @@ void DbMaintWindow::start()
     m_worker->setSession(m_session);
     connect(this, &DbMaintWindow::requestLoadUpgrade, m_worker, &TaskWorker::reloadUpgrade, Qt::QueuedConnection);
     connect(this, &DbMaintWindow::requestWriteCfg, m_worker, &TaskWorker::writeCfg, Qt::QueuedConnection);
-    connect(this, &DbMaintWindow::requestWriteDb, m_worker, &TaskWorker::writeDb, Qt::QueuedConnection);
     connect(this, &DbMaintWindow::requestPreviewCleanup, m_worker, &TaskWorker::previewCleanup, Qt::QueuedConnection);
     connect(this, &DbMaintWindow::requestCommitCleanup, m_worker, &TaskWorker::commitCleanup, Qt::QueuedConnection);
     connect(this, &DbMaintWindow::requestWriteRetention, m_worker, &TaskWorker::writeRetention, Qt::QueuedConnection);
@@ -370,7 +371,6 @@ void DbMaintWindow::start()
         m_pages->upgradePage.version->setText(hasSys ? fields.value(4) : tr("未读取"));
         m_pages->upgradePage.sysId->setText(hasSys ? tr("编号 %1").arg(fields.value(1)) : tr("没有系统信息行"));
         const bool hasDb = fields.value(6) == QLatin1String("1");
-        m_pages->upgradePage.dbIdText = fields.value(7);
         m_pages->upgradePage.modifyFlag->setText(fields.value(8));
         const QDateTime dbTime = QDateTime::fromString(fields.value(9), QString::fromLatin1("yyyy-MM-dd HH:mm:ss"));
         if (dbTime.isValid()) {
@@ -713,7 +713,8 @@ void DbMaintWindow::buildUi()
     DbMaintStyle::polish(upgradeLayout);
     upgradeLayout->addWidget(DbMaintStyle::title(tr("版本升级"), upgrade.root));
     upgradeLayout->addWidget(
-        DbMaintStyle::hint(tr("只更新配置版本和更新时间，以及改库版本。"), upgrade.root));
+        DbMaintStyle::hint(tr("只更新配置版本和更新时间。改库版本在保存组态时自动记录，这里只看不改。"),
+                           upgrade.root));
     QFormLayout *cfgForm = new QFormLayout();
     DbMaintStyle::polish(cfgForm);
     cfgForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
@@ -734,8 +735,11 @@ void DbMaintWindow::buildUi()
     upgrade.dbId = new QLabel(tr("尚未读取"), upgrade.root);
     upgrade.dbId->setWordWrap(true);
     upgrade.modifyFlag = new QLineEdit(upgrade.root);
+    upgrade.modifyFlag->setReadOnly(true);
     upgrade.dbTime = makeTimeEdit(upgrade.root);
+    upgrade.dbTime->setReadOnly(true);
     upgrade.modifyResult = new QLineEdit(upgrade.root);
+    upgrade.modifyResult->setReadOnly(true);
     dbForm->addRow(tr("改库版本"), upgrade.dbId);
     dbForm->addRow(tr("修改标志"), upgrade.modifyFlag);
     dbForm->addRow(tr("库版本时间"), upgrade.dbTime);
@@ -745,10 +749,8 @@ void DbMaintWindow::buildUi()
     DbMaintStyle::polish(upgradeButtons);
     upgrade.reload = DbMaintStyle::button(tr("刷新"), false, upgrade.root);
     upgrade.writeCfg = DbMaintStyle::button(tr("写回配置版本"), true, upgrade.root);
-    upgrade.writeDb = DbMaintStyle::button(tr("写回改库版本"), true, upgrade.root);
     upgradeButtons->addWidget(upgrade.reload);
     upgradeButtons->addWidget(upgrade.writeCfg);
-    upgradeButtons->addWidget(upgrade.writeDb);
     upgradeButtons->addStretch(1);
     upgradeLayout->addLayout(upgradeButtons);
     upgrade.progress = makeProgress(upgrade.root);
@@ -759,7 +761,6 @@ void DbMaintWindow::buildUi()
     m_pages->stack->addWidget(wrapPage(upgrade.root));
     m_pages->actions.append(upgrade.reload);
     m_pages->actions.append(upgrade.writeCfg);
-    m_pages->actions.append(upgrade.writeDb);
     connect(upgrade.reload, &QPushButton::clicked, this, [this]() {
         if (m_busy) {
             return;
@@ -782,25 +783,8 @@ void DbMaintWindow::buildUi()
         emit requestWriteCfg(m_pages->upgradePage.sysIdText,
                              m_pages->upgradePage.cfgVersion->text().trimmed(),
                              m_pages->upgradePage.updateTime->dateTime().toString(
-                                 QString::fromLatin1("yyyy-MM-dd HH:mm:ss")));
-    });
-    connect(upgrade.writeDb, &QPushButton::clicked, this, [this]() {
-        if (m_busy) {
-            return;
-        }
-        if (m_pages->upgradePage.dbIdText.isEmpty()) {
-            showResult(m_pages->upgradePage.result, false, tr("没有可写回的改库版本"));
-            return;
-        }
-        if (!confirmAction(tr("确认写回改库版本"), tr("只更新改库版本。"))) {
-            return;
-        }
-        setBusy(true, 2);
-        emit requestWriteDb(m_pages->upgradePage.dbIdText,
-                            m_pages->upgradePage.modifyFlag->text().trimmed(),
-                            m_pages->upgradePage.dbTime->dateTime().toString(
-                                QString::fromLatin1("yyyy-MM-dd HH:mm:ss")),
-                            m_pages->upgradePage.modifyResult->text().trimmed());
+                                 QString::fromLatin1("yyyy-MM-dd HH:mm:ss")),
+                             m_operatorName);
     });
 
     m_pages->backupPanel = new BackupPanel();
@@ -861,7 +845,8 @@ void DbMaintWindow::buildUi()
             return;
         }
         setBusy(true, 4);
-        emit requestWriteRetention(m_pages->cleanupPage.sysId, m_pages->cleanupPage.years->text().trimmed());
+        emit requestWriteRetention(m_pages->cleanupPage.sysId, m_pages->cleanupPage.years->text().trimmed(),
+                                   m_operatorName);
     });
     connect(cleanup.commit, &QPushButton::clicked, this, [this]() {
         if (m_busy) {

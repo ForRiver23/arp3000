@@ -152,7 +152,7 @@ int runSelfCheck()
     expect(upgrade.version == QLatin1String("7"), "版本号是 7");
     expect(upgrade.years == QLatin1String("2"), "保存年限是 2");
     expect(writeCfgVersion(&session, upgrade.sysId, QString::fromLatin1("9"),
-                           QString::fromLatin1("2026-11-09 09:30:00"), &error),
+                           QString::fromLatin1("2026-11-09 09:30:00"), QString(), &error),
            "写回配置版本");
     UpgradeView after;
     expect(loadUpgrade(&session, &after, &error), "再次读取版本");
@@ -160,7 +160,7 @@ int runSelfCheck()
     expect(after.updateTime == QLatin1String("2026-11-09 09:30:00"), "更新时间已写入");
     expect(after.version == QLatin1String("7"), "版本号列没有被改");
     expect(writeCfgVersion(&session, upgrade.sysId, QString::fromLatin1("abc"),
-                           QString::fromLatin1("2026-11-09 09:30:00"), &error) == false,
+                           QString::fromLatin1("2026-11-09 09:30:00"), QString(), &error) == false,
            "拒绝非数字配置版本");
 
     CleanupPlan plan;
@@ -384,14 +384,29 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     expect(upgrade.hasSys && upgrade.cfgVersion == QLatin1String("3") && upgrade.version == QLatin1String("7")
                && upgrade.years == QLatin1String("2"),
            "SQLite 配置版本、版本号和年限正确");
+    const int versionsBefore =
+        scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM RTMODIFYONLINE"));
     step(writeCfgVersion(&library, upgrade.sysId, QString::fromLatin1("9"),
-                         QString::fromLatin1("2026-11-09 09:30:00"), &error),
+                         QString::fromLatin1("2026-11-09 09:30:00"), QString::fromLatin1("自检维护"),
+                         &error),
          "SQLite 写回配置版本", error);
     UpgradeView after;
     step(loadUpgrade(&library, &after, &error), "SQLite 再次读取版本", error);
     expect(after.cfgVersion == QLatin1String("9") && after.updateTime == QLatin1String("2026-11-09 09:30:00")
                && after.version == QLatin1String("7"),
            "SQLite 配置版本和更新时间已写入");
+    /* 接库时写回系统参数经在线修改统一入口：多一个版本，明细指向系统参数这一行，改库版本标成已发布。 */
+    expect(scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM RTMODIFYONLINE")) == versionsBefore + 1
+               && scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE "
+                                                          "TABLENAME = 'SYSINFOTABLE' AND RECORDID = %1")
+                                          .arg(upgrade.sysId))
+                      == 1
+               && scalarInt(&library, QString::fromLatin1("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE "
+                                                          "MODIFYUSER = '自检维护' AND INDEXTYPE = 3"))
+                      == 1
+               && scalarInt(&library, QString::fromLatin1("SELECT MODIFYFLAG FROM DBMODIFYVERSION WHERE ID = 1"))
+                      == 1,
+           "SQLite 写回配置版本记了版本");
 
     CleanupPlan plan;
     step(previewCleanup(&library, QDate(2026, 11, 9), &plan, &error), "SQLite 清理预览", error);
@@ -418,7 +433,8 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
     step(runCleanup(&library, plan, toDelete, 0, &summary, &error), "SQLite 执行清理", error);
     expect(rowCountOf(&library, "HTDAYSTORE_DATA") == 1, "SQLite 新日存储数据保留");
     expect(rowCountOf(&library, "HISSIGNDATA") == 1, "SQLite 未结束挂牌保留");
-    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 1, "SQLite 保存历史的索引保留");
+    expect(rowCountOf(&library, "CFGMODIFYINDEXLOG") == 2,
+           "SQLite 保存历史的索引保留（示例一行，写回配置版本记的一行）");
     expect(rowCountOf(&library, "HTCOSLOG") == 1, "SQLite 新变位保留");
     expect(rowCountOf(&library, "HTDAYSTORE") == 1, "SQLite 日存储定义保留");
 

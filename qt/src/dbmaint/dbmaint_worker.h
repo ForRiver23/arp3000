@@ -14,7 +14,6 @@ namespace dbmaint {
 namespace taskid {
 static const char kUpgradeLoad[] = "upgrade-load";
 static const char kUpgradeCfg[] = "upgrade-cfg";
-static const char kUpgradeDb[] = "upgrade-db";
 static const char kCleanupPreview[] = "cleanup-preview";
 static const char kCleanupCommit[] = "cleanup-commit";
 static const char kRetention[] = "retention";
@@ -34,11 +33,11 @@ public:
 
 public slots:
     void reloadUpgrade();
-    void writeCfg(QString id, QString version, QString timeText);
-    void writeDb(QString id, QString flag, QString timeText, QString result);
+    // operatorName 是改库的人，写进版本记录（空时写「数据库维护」）。
+    void writeCfg(QString id, QString version, QString timeText, QString operatorName);
     void previewCleanup();
     void commitCleanup(QStringList tables);
-    void writeRetention(QString id, QString years);
+    void writeRetention(QString id, QString years, QString operatorName);
     void loadHistory(QString table);
     void openLibrary(QString iniPath);
     void useMemory();

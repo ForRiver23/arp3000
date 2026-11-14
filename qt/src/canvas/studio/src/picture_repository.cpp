@@ -3,6 +3,7 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/mock_canvas_data.h"
 #include "arp/db/database.h"
+#include "arp/operate/online_modify.h"
 #include "arp/studio/studio_context.h"
 
 #include <QCoreApplication>
@@ -185,33 +186,48 @@ bool PictureRepository::save(CanvasDocument *document, QString *error) {
         m_memory.insert(picId, document->picFile().qtContent);
         return true;
     }
+    QList<PolicyWrite> policies;
+    if (!collectPolicies(document->sceneData(), &policies, error)) {
+        return false;
+    }
+    QVector<arp::operate::OnlineModifyChange> changes;
+    changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("PICFILEINFO"), picId));
+    for (int i = 0; i < policies.size(); ++i) {
+        const PolicyWrite &policy = policies.at(i);
+        changes.append(policy.exists ? arp::operate::OnlineModifyChange::update(
+                                           QStringLiteral("SYMBOLGRPPOLICYINFO"), policy.id)
+                                     : arp::operate::OnlineModifyChange::insert(
+                                           QStringLiteral("SYMBOLGRPPOLICYINFO"), policy.id));
+    }
     QList<DbParam> params;
     params.append(DbParam::bytes(document->picFile().qtContent));
     params.append(DbParam::text(nowText()));
     params.append(DbParam::integerParam(picId));
-    return db->execParams(
-               QStringLiteral("UPDATE \"PICFILEINFO\" SET \"QTCONTENT\" = ?, \"LASTSAVETIME\" = ") +
-                   dateMark(db) + QStringLiteral(" WHERE \"PICID\" = ?"),
-               params, error) &&
-           savePolicies(document->sceneData(), error);
+    return commitChange(
+        trRepo("画面保存：%1").arg(entry(picId).name), changes,
+        [this, db, params, policies](QString *why) {
+            return db->execParams(QStringLiteral("UPDATE \"PICFILEINFO\" SET \"QTCONTENT\" = ?, "
+                                                 "\"LASTSAVETIME\" = ") +
+                                      dateMark(db) + QStringLiteral(" WHERE \"PICID\" = ?"),
+                                  params, why) &&
+                   writePolicies(policies, why);
+        },
+        error);
 }
 
-/* 画面里改过的策略写回 SYMBOLGRPPOLICYINFO：有这一行就改 REMARK，没有就新加一行。绑定参数，不拼值。
- */
-bool PictureRepository::savePolicies(const CanvasSceneData &scene, QString *error) {
+/* 画面里改过的策略：每个 policyRowId 一条，查这一行在不在（在就改 REMARK，不在就新加）。 */
+bool PictureRepository::collectPolicies(const CanvasSceneData &scene, QList<PolicyWrite> *writes,
+                                        QString *error) const {
     arp::db::Database *db = database();
-    if (db == nullptr) {
-        return true;
-    }
-    QSet<qint64> written;
+    QSet<qint64> seen;
     const QList<CanvasElement> &elements = scene.elements();
     for (int i = 0; i < elements.size(); ++i) {
         const ElementDecisionConfig &decision = elements.at(i).decision;
         if (decision.remark.isEmpty() || decision.policyRowId <= 0 ||
-            written.contains(decision.policyRowId)) {
+            seen.contains(decision.policyRowId)) {
             continue;
         }
-        written.insert(decision.policyRowId);
+        seen.insert(decision.policyRowId);
         QList<DbRow> rows;
         QList<DbParam> key;
         key << DbParam::integerParam(decision.policyRowId);
@@ -220,11 +236,26 @@ bool PictureRepository::savePolicies(const CanvasSceneData &scene, QString *erro
                 &rows, error)) {
             return false;
         }
+        PolicyWrite write;
+        write.id = decision.policyRowId;
+        write.grpId = decision.GRPID;
+        write.polId = decision.POLID;
+        write.remark = decision.remark;
+        write.exists = !rows.isEmpty();
+        writes->append(write);
+    }
+    return true;
+}
+
+/* 策略写回 SYMBOLGRPPOLICYINFO：有这一行就改 REMARK，没有就新加一行。绑定参数，不拼值。 */
+bool PictureRepository::writePolicies(const QList<PolicyWrite> &writes, QString *error) {
+    arp::db::Database *db = database();
+    for (int i = 0; i < writes.size(); ++i) {
+        const PolicyWrite &write = writes.at(i);
         QList<DbParam> params;
-        if (rows.isEmpty()) {
-            params << DbParam::integerParam(decision.policyRowId)
-                   << DbParam::integerParam(decision.GRPID) << DbParam::integerParam(decision.POLID)
-                   << DbParam::text(decision.remark);
+        if (!write.exists) {
+            params << DbParam::integerParam(write.id) << DbParam::integerParam(write.grpId)
+                   << DbParam::integerParam(write.polId) << DbParam::text(write.remark);
             if (!db->execParams(
                     QStringLiteral(
                         "INSERT INTO \"SYMBOLGRPPOLICYINFO\" (\"ID\", \"GRPID\", \"POLID\", "
@@ -234,7 +265,7 @@ bool PictureRepository::savePolicies(const CanvasSceneData &scene, QString *erro
             }
             continue;
         }
-        params << DbParam::text(decision.remark) << DbParam::integerParam(decision.policyRowId);
+        params << DbParam::text(write.remark) << DbParam::integerParam(write.id);
         if (!db->execParams(
                 QStringLiteral(
                     "UPDATE \"SYMBOLGRPPOLICYINFO\" SET \"REMARK\" = ? WHERE \"ID\" = ?"),
@@ -243,6 +274,23 @@ bool PictureRepository::savePolicies(const CanvasSceneData &scene, QString *erro
         }
     }
     return true;
+}
+
+/* 改画面的写库都经在线修改统一入口：数据改动与版本记录在一个事务里，任何一步失败整体回滚。
+ * 修改人取组态工具当前登录的用户（能改画面的一定已经登录）。 */
+bool PictureRepository::commitChange(const QString &summary,
+                                     const QVector<arp::operate::OnlineModifyChange> &changes,
+                                     const std::function<bool(QString *)> &apply, QString *error) {
+    const arp::ui::Session &session = m_context->session();
+    const QString user = session.isLoggedIn() ? session.userName() : trRepo("组态工具");
+    arp::operate::OnlineModifyRequest request;
+    request.summary = summary;
+    request.modifyUser = user;
+    request.saveUser = user;
+    request.source = arp::operate::OnlineModifySourcePicture;
+    request.changes = changes;
+    arp::operate::OnlineModifyLog log(database());
+    return log.commit(request, apply, nullptr, error);
 }
 
 qint64 PictureRepository::nextPolicyRowId(const CanvasSceneData &scene) const {
@@ -288,21 +336,26 @@ bool PictureRepository::insert(qint64 picId, const QString &name, qint64 siteId,
     QList<DbParam> pic;
     pic << DbParam::integerParam(picId) << DbParam::text(name) << DbParam::text(nowText())
         << DbParam::integerParam(siteId) << DbParam::integerParam(0) << DbParam::bytes(content);
-    if (!db->execParams(QStringLiteral("INSERT INTO \"PICFILEINFO\" (\"PICID\", \"PICFILENAME\", \"LASTSAVETIME\", "
-                                       "\"SITEID\", \"PICTYPE\", \"QTCONTENT\") VALUES (?, ?, ") +
-                            dateMark(db) + QStringLiteral(", ?, ?, ?)"),
-                        pic, error)) {
-        return false;
-    }
     QList<DbParam> scene;
     scene << DbParam::integerParam(picId) << DbParam::text(name) << DbParam::integerParam(0)
           << DbParam::integerParam(siteId);
-    if (!db->execParams(QStringLiteral("INSERT INTO \"SCENEFILEINFO\" (\"PICID\", \"PICNAME\", \"PICTYPE\", "
-                                       "\"SITEID\") VALUES (?, ?, ?, ?)"),
-                        scene, error)) {
-        return false;
-    }
-    return refresh(error);
+    QVector<arp::operate::OnlineModifyChange> changes;
+    changes << arp::operate::OnlineModifyChange::insert(QStringLiteral("PICFILEINFO"), picId)
+            << arp::operate::OnlineModifyChange::insert(QStringLiteral("SCENEFILEINFO"), picId);
+    const bool ok = commitChange(
+        trRepo("新建画面：%1").arg(name), changes,
+        [db, pic, scene](QString *why) {
+            return db->execParams(QStringLiteral("INSERT INTO \"PICFILEINFO\" (\"PICID\", \"PICFILENAME\", "
+                                                 "\"LASTSAVETIME\", \"SITEID\", \"PICTYPE\", "
+                                                 "\"QTCONTENT\") VALUES (?, ?, ") +
+                                      dateMark(db) + QStringLiteral(", ?, ?, ?)"),
+                                  pic, why) &&
+                   db->execParams(QStringLiteral("INSERT INTO \"SCENEFILEINFO\" (\"PICID\", \"PICNAME\", "
+                                                 "\"PICTYPE\", \"SITEID\") VALUES (?, ?, ?, ?)"),
+                                  scene, why);
+        },
+        error);
+    return ok && refresh(error);
 }
 
 bool PictureRepository::create(const QString &name, qint64 siteId, qint64 *picId, QString *error) {
@@ -341,13 +394,21 @@ bool PictureRepository::rename(qint64 picId, const QString &name, QString *error
     }
     QList<DbParam> params;
     params << DbParam::text(text) << DbParam::integerParam(picId);
-    if (!db->execParams(QStringLiteral("UPDATE \"PICFILEINFO\" SET \"PICFILENAME\" = ? WHERE \"PICID\" = ?"), params,
-                        error) ||
-        !db->execParams(QStringLiteral("UPDATE \"SCENEFILEINFO\" SET \"PICNAME\" = ? WHERE \"PICID\" = ?"), params,
-                        error)) {
-        return false;
-    }
-    return refresh(error);
+    QVector<arp::operate::OnlineModifyChange> changes;
+    changes << arp::operate::OnlineModifyChange::update(QStringLiteral("PICFILEINFO"), picId)
+            << arp::operate::OnlineModifyChange::update(QStringLiteral("SCENEFILEINFO"), picId);
+    const bool ok = commitChange(
+        trRepo("画面改名：%1").arg(text), changes,
+        [db, params](QString *why) {
+            return db->execParams(QStringLiteral("UPDATE \"PICFILEINFO\" SET \"PICFILENAME\" = ? "
+                                                 "WHERE \"PICID\" = ?"),
+                                  params, why) &&
+                   db->execParams(QStringLiteral("UPDATE \"SCENEFILEINFO\" SET \"PICNAME\" = ? "
+                                                 "WHERE \"PICID\" = ?"),
+                                  params, why);
+        },
+        error);
+    return ok && refresh(error);
 }
 
 bool PictureRepository::remove(qint64 picId, QString *error) {
@@ -364,11 +425,19 @@ bool PictureRepository::remove(qint64 picId, QString *error) {
     }
     QList<DbParam> params;
     params << DbParam::integerParam(picId);
-    if (!db->execParams(QStringLiteral("DELETE FROM \"SCENEFILEINFO\" WHERE \"PICID\" = ?"), params, error) ||
-        !db->execParams(QStringLiteral("DELETE FROM \"PICFILEINFO\" WHERE \"PICID\" = ?"), params, error)) {
-        return false;
-    }
-    return refresh(error);
+    QVector<arp::operate::OnlineModifyChange> changes;
+    changes << arp::operate::OnlineModifyChange::remove(QStringLiteral("SCENEFILEINFO"), picId)
+            << arp::operate::OnlineModifyChange::remove(QStringLiteral("PICFILEINFO"), picId);
+    const bool ok = commitChange(
+        trRepo("删除画面：%1").arg(entry(picId).name), changes,
+        [db, params](QString *why) {
+            return db->execParams(QStringLiteral("DELETE FROM \"SCENEFILEINFO\" WHERE \"PICID\" = ?"),
+                                  params, why) &&
+                   db->execParams(QStringLiteral("DELETE FROM \"PICFILEINFO\" WHERE \"PICID\" = ?"),
+                                  params, why);
+        },
+        error);
+    return ok && refresh(error);
 }
 
 bool PictureRepository::duplicate(qint64 picId, const QString &name, qint64 *newId, QString *error) {

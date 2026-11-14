@@ -121,14 +121,14 @@ void TaskWorker::reloadUpgrade()
     emit taskMessage(token, true, trLine("已读取版本"));
 }
 
-void TaskWorker::writeCfg(QString id, QString version, QString timeText)
+void TaskWorker::writeCfg(QString id, QString version, QString timeText, QString operatorName)
 {
     const QString token = QString::fromLatin1(taskid::kUpgradeCfg);
     if (!begin(token)) {
         return;
     }
     QString error;
-    if (!writeCfgVersion(active(), id, version, timeText, &error)) {
+    if (!writeCfgVersion(active(), id, version, timeText, operatorName, &error)) {
         finish();
         emit taskFailed(token, error);
         return;
@@ -147,34 +147,6 @@ void TaskWorker::writeCfg(QString id, QString version, QString timeText)
     finish();
     emit upgradeReady(fields);
     emit taskMessage(token, true, trLine("已写回配置版本和更新时间"));
-}
-
-void TaskWorker::writeDb(QString id, QString flag, QString timeText, QString result)
-{
-    const QString token = QString::fromLatin1(taskid::kUpgradeDb);
-    if (!begin(token)) {
-        return;
-    }
-    QString error;
-    if (!writeDbVersion(active(), id, flag, timeText, result, &error)) {
-        finish();
-        emit taskFailed(token, error);
-        return;
-    }
-    UpgradeView view;
-    if (!arp::dbmaint::loadUpgrade(active(), &view, &error)) {
-        finish();
-        emit taskFailed(token, error);
-        return;
-    }
-    QStringList fields;
-    fields << (view.hasSys ? QString::fromLatin1("1") : QString::fromLatin1("0"));
-    fields << view.sysId << view.cfgVersion << view.updateTime << view.version << view.years;
-    fields << (view.hasDb ? QString::fromLatin1("1") : QString::fromLatin1("0"));
-    fields << view.dbId << view.modifyFlag << view.dbVersion << view.modifyResult;
-    finish();
-    emit upgradeReady(fields);
-    emit taskMessage(token, true, trLine("已写回改库版本"));
 }
 
 void TaskWorker::previewCleanup()
@@ -245,14 +217,14 @@ void TaskWorker::commitCleanup(QStringList tables)
     emit taskMessage(token, true, summary);
 }
 
-void TaskWorker::writeRetention(QString id, QString years)
+void TaskWorker::writeRetention(QString id, QString years, QString operatorName)
 {
     const QString token = QString::fromLatin1(taskid::kRetention);
     if (!begin(token)) {
         return;
     }
     QString error;
-    if (!arp::dbmaint::writeRetention(active(), id, years, &error)) {
+    if (!arp::dbmaint::writeRetention(active(), id, years, operatorName, &error)) {
         finish();
         emit taskFailed(token, error);
         return;

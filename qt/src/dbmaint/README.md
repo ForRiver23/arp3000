@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 配置库导入 | 数据包或单表表格文件，先预览，再按冲突处理导入，一次做完，失败回滚 | `import_panel.*` → `arp_dbmaint_archive` |
 | 配置库导出 | 单表表格文件，或按类别、按厂站、模板打成数据包 | `export_panel.*` → `arp_dbmaint_archive` |
-| 版本升级 | 改 `SYSINFOTABLE` 的配置版本、更新时间，以及 `DBMODIFYVERSION` | `dbmaint_service.*`（后台线程） |
+| 版本升级 | 改 `SYSINFOTABLE` 的配置版本、更新时间；接库时经在线修改统一入口（`arp_operate_modify`）提交，数据与版本记录同一事务。`DBMODIFYVERSION` 只读显示，由统一入口维护（docs/data/online-modify.md） | `dbmaint_service.*`（后台线程） |
 | 备份恢复 | 备份到备份目录，列出、校验备份文件，恢复（恢复前强制自动备份） | `backup_panel.*` → `arp_dbmaint_archive` |
 | 历史清理 | 按 `SYSINFOTABLE.HISTORYDATASTOREYEAR` 预览并删除过期的历史与日志 | `dbmaint_service.*`（后台线程） |
 | 历史记录 | 只读查看历史与日志表 | `dbmaint_service.*`（后台线程） |

@@ -39,6 +39,7 @@ public:
                    ? SqlDialectSqlite
                    : SqlDialectOracle;
     }
+    arp::db::Database *database() const override { return m_database; }
 
 private:
     arp::db::Database *m_database;
@@ -60,6 +61,13 @@ public:
         m_window->setWindowFlags(Qt::Widget);
         m_window->setSession(m_session.get());
         m_window->setDatabase(context->database());
+        /* 写回系统参数时，版本记录的修改人取组态工具当前登录的用户。 */
+        const auto followUser = [this, context]() {
+            const arp::ui::Session &session = context->session();
+            m_window->setOperatorName(session.isLoggedIn() ? session.userName() : QString());
+        };
+        followUser();
+        connect(context, &arp::studio::StudioContext::sessionChanged, this, followUser);
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
         root->addWidget(m_window);

@@ -4,6 +4,8 @@
 #include "dbmaint_sql.h"
 #include "dbmaint_text.h"
 
+#include "arp/operate/online_modify.h"
+
 namespace arp {
 namespace dbmaint {
 
@@ -17,6 +19,30 @@ bool setError(QString *errorMessage, const QString &text)
         *errorMessage = text;
     }
     return false;
+}
+
+/*
+ * 改系统参数一行。会话背后有 arp_db 连接时经在线修改统一入口：语句与版本记录同一个事务，
+ * 主备节点照版本同步；内存会话（演示、自检）只写数据。
+ */
+bool execSysInfoChange(Session *session, const QString &id, const QString &sql,
+                       const QString &summary, const QString &operatorName, QString *errorMessage)
+{
+    arp::db::Database *db = session->database();
+    if (db == 0) {
+        return session->exec(sql, errorMessage);
+    }
+    const QString user = operatorName.trimmed().isEmpty() ? trLine("数据库维护") : operatorName;
+    arp::operate::OnlineModifyRequest request;
+    request.summary = summary;
+    request.modifyUser = user;
+    request.saveUser = user;
+    request.source = arp::operate::OnlineModifySourceMaintenance;
+    request.changes.append(
+        arp::operate::OnlineModifyChange::update(QString::fromLatin1("SYSINFOTABLE"), id.toLongLong()));
+    arp::operate::OnlineModifyLog log(db);
+    return log.commit(request, [session, sql](QString *why) { return session->exec(sql, why); }, 0,
+                      errorMessage);
 }
 
 bool queryCount(Session *session, const QString &sql, int *count, QString *errorMessage)
@@ -180,6 +206,7 @@ bool writeCfgVersion(Session *session,
                      const QString &id,
                      const QString &version,
                      const QString &when,
+                     const QString &operatorName,
                      QString *errorMessage)
 {
     if (!sessionReady(session, errorMessage)) {
@@ -203,42 +230,14 @@ bool writeCfgVersion(Session *session,
                          errorMessage)) {
         return false;
     }
-    return session->exec(sql, errorMessage);
+    return execSysInfoChange(session, id, sql, trLine("写回配置版本"), operatorName, errorMessage);
 }
 
-bool writeDbVersion(Session *session,
+bool writeRetention(Session *session,
                     const QString &id,
-                    const QString &flag,
-                    const QString &when,
-                    const QString &result,
+                    const QString &years,
+                    const QString &operatorName,
                     QString *errorMessage)
-{
-    if (!sessionReady(session, errorMessage)) {
-        return false;
-    }
-    if (!isIntegerText(flag) || !isIntegerText(result)) {
-        return setError(errorMessage, trLine("修改标志和修改结果必须是数字"));
-    }
-    if (!requireOneRow(session, QString::fromLatin1("DBMODIFYVERSION"), id, errorMessage)) {
-        return false;
-    }
-    QStringList columns;
-    columns << QString::fromLatin1("MODIFYFLAG") << QString::fromLatin1("DBVERSION")
-            << QString::fromLatin1("MODIFYRESULT");
-    QVector<int> kinds;
-    kinds << ColumnNumber << ColumnDate << ColumnNumber;
-    QVector<SqlValue> values;
-    values << SqlValue::fromText(flag) << SqlValue::fromText(when.trimmed()) << SqlValue::fromText(result);
-    QString sql;
-    if (!updateStatement(QString::fromLatin1("DBMODIFYVERSION"), columns, kinds, values, session->dialect(),
-                         idWhere(id), &sql,
-                         errorMessage)) {
-        return false;
-    }
-    return session->exec(sql, errorMessage);
-}
-
-bool writeRetention(Session *session, const QString &id, const QString &years, QString *errorMessage)
 {
     if (!sessionReady(session, errorMessage)) {
         return false;
@@ -261,7 +260,8 @@ bool writeRetention(Session *session, const QString &id, const QString &years, Q
                          errorMessage)) {
         return false;
     }
-    return session->exec(sql, errorMessage);
+    return execSysInfoChange(session, id, sql, trLine("修改历史数据保存年数"), operatorName,
+                             errorMessage);
 }
 
 bool previewCleanup(Session *session, const QDate &today, CleanupPlan *plan, QString *errorMessage)

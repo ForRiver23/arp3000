@@ -3,26 +3,19 @@
 
 #include "canvas_db_session.h"
 #include "canvas_document.h"
-#include "canvas_version_channel.h"
 
 #include <QString>
 
 namespace arp {
 namespace canvas {
 
-struct CanvasSaveOptions {
-    QString modifyUser;
-    QString saveUser;
-    qint64 indexType = 2;
-};
-
+// 画布在内存会话里保存画面与策略。改库版本记录不在这里写：组态工具画面页存真库时
+// （PictureRepository）经在线修改统一入口 arp::operate::OnlineModifyLog 记版本。
 class CanvasSaveService {
 public:
-    CanvasSaveService(ICanvasDbSession *session, CanvasVersionChannel *versionChannel);
+    explicit CanvasSaveService(ICanvasDbSession *session);
 
-    bool saveDocument(CanvasDocument *document,
-                      const CanvasSaveOptions &options,
-                      QString *errorMessage);
+    bool saveDocument(CanvasDocument *document, QString *errorMessage);
 
     static QString sqlUpdatePicFileInfo(const PicFileInfo &pic);
     static QString sqlUpdateSymbolGrpPolicyRemark(qint64 policyRowId, const QString &remark);
@@ -31,7 +24,6 @@ public:
 
 private:
     ICanvasDbSession *session_;
-    CanvasVersionChannel *versionChannel_;
 };
 
 } // namespace canvas

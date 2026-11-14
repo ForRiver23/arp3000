@@ -295,11 +295,7 @@ void DecisionSignalPanel::onSavePolicyRef()
     }
     onApply();
     QString error;
-    CanvasSaveOptions options;
-    options.modifyUser = QString::fromLatin1("canvas");
-    options.saveUser = QString::fromLatin1("canvas");
-    options.indexType = 2;
-    if (!saveService_->saveDocument(document_, options, &error)) {
+    if (!saveService_->saveDocument(document_, &error)) {
         QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }

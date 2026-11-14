@@ -138,7 +138,6 @@ WiringCanvasWidget::WiringCanvasWidget(QWidget *parent)
       saveButton_(new QPushButton(tr("保存到数据库"), this)),
       splitter_(new QSplitter(Qt::Horizontal, this)),
       dbSession_(0),
-      versionChannel_(0),
       saveService_(0),
       useOwnedMockDb_(false),
       splitterSized_(false) {
@@ -338,8 +337,7 @@ void WiringCanvasWidget::setDocument(CanvasDocument *document)
 void WiringCanvasWidget::attachDbSession(ICanvasDbSession *session)
 {
     dbSession_ = session;
-    versionChannel_ = new CanvasVersionChannel(dbSession_);
-    saveService_ = new CanvasSaveService(dbSession_, versionChannel_);
+    saveService_ = new CanvasSaveService(dbSession_);
     copyPanel_->setContext(document_, scene_, &ownedMockDb_, saveService_);
     decisionPanel_->setContext(document_, scene_, &ownedMockDb_, saveService_);
     chartBindPanel_->setContext(document_, scene_, &ownedMockDb_);
@@ -366,12 +364,8 @@ void WiringCanvasWidget::saveToDatabase()
     if (document_ == 0 || saveService_ == 0) {
         return;
     }
-    CanvasSaveOptions options;
-    options.modifyUser = QString::fromLatin1("canvas");
-    options.saveUser = QString::fromLatin1("canvas");
-    options.indexType = 2;
     QString error;
-    if (!saveService_->saveDocument(document_, options, &error)) {
+    if (!saveService_->saveDocument(document_, &error)) {
         QMessageBox::warning(this, tr("保存失败"), error);
         return;
     }
