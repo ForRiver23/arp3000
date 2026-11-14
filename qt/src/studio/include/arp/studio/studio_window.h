@@ -43,6 +43,10 @@ public:
     StudioWindow(StudioRegistry *registry, StudioContext *context, QWidget *parent = nullptr);
     ~StudioWindow() override;
 
+    /* 用这个外框的程序（StudioProduct）：窗口标题、关于框、关闭询问框的标题。缺省是组态工具。 */
+    void setProduct(const QString &title, const QString &program, const QString &summary);
+    QString productTitle() const;
+
     /* 按 pageKey 打开一页；已经打开的切过去。失败时写信息输出并返回 nullptr。 */
     ConfigPage *openPage(const QString &pageKey);
     ConfigPage *findPage(const QString &pageKey) const;
@@ -64,7 +68,8 @@ public:
     /* 是否用 QSettings 记住和恢复版面；自检、截图时关掉，结果不受本机设置影响。 */
     void setPersistLayout(bool persist);
     void restoreLayout();
-    /* 小屏或大缩放时收拢停靠窗：放不下宽度就把属性栏叠到配置导航里成页签，放不下高度再把信息输出也叠过去。 */
+    /* 小屏或大缩放时收拢停靠窗：放不下宽度就把属性栏叠到配置导航里成页签，放不下高度再把信息输出也叠过去。
+     */
     void adaptToScreen(const QSize &available);
 
     QToolBox *navigator() const;
@@ -175,6 +180,9 @@ private:
     QLabel *m_hintLabel;
     QLabel *m_modifiedLabel;
 
+    QString m_productTitle;
+    QString m_program;
+    QString m_summary;
     CloseAnswer m_closeAnswer;
     int m_closePrompts;
     bool m_persistLayout;

@@ -1,31 +1,23 @@
-#include "studio_app.h"
+#include "arp/studio/studio_app.h"
 
 #include "arp/db/database.h"
 #include "arp/operate/db_user_directory.h"
-#include "arp/studio/register_studio.h"
 #include "arp/ui/login_dialog.h"
 #include "arp/ui/session_subscriber.h"
 #include "store_user_directory.h"
-#include "studio_modules.h"
 #include "studio_ui.h"
-#include "studio_window.h"
+#include "arp/studio/studio_window.h"
 #include "synthetic_fixture.h"
 
 #include <QTimer>
+#include <QToolBox>
 
 namespace arp {
 namespace studio {
 
-namespace {
-
-QString appModule() {
-    return StudioUi::tr("组态工具");
-}
-
-}  // namespace
-
-StudioApp::StudioApp(QObject *parent)
+StudioApp::StudioApp(const StudioProduct &product, QObject *parent)
     : QObject(parent),
+      m_product(product),
       m_context(&m_store, &m_log),
       m_login(nullptr),
       m_subscriber(nullptr) {}
@@ -49,8 +41,9 @@ bool StudioApp::openDatabase(const QString &iniPath, QString *error) {
         return false;
     }
     m_database = std::move(database);
-    m_log.append(MessageLevel::Info, appModule(),
-                 StudioUi::tr("已连接配置库 %1 %2").arg(m_database->driver(), m_database->databaseName()));
+    m_log.append(
+        MessageLevel::Info, m_product.title,
+        StudioUi::tr("已连接配置库 %1 %2").arg(m_database->driver(), m_database->databaseName()));
     return true;
 }
 
@@ -58,21 +51,41 @@ bool StudioApp::loadFixture(QString *error) {
     if (!fillSyntheticFixture(&m_store, error)) {
         return false;
     }
-    m_log.append(MessageLevel::Warning, appModule(),
+    m_log.append(MessageLevel::Warning, m_product.title,
                  StudioUi::tr("没有连接配置库：界面显示示例数据，修改不写库。"));
     return true;
 }
 
 void StudioApp::registerModules() {
-    registerStudio(&m_registry);
-    registerOtherModules(&m_registry);
+    if (m_product.registerModules) {
+        m_product.registerModules(&m_registry);
+    }
 }
 
 StudioWindow *StudioApp::createWindow() {
     m_window.reset(new StudioWindow(&m_registry, &m_context));
+    m_window->setProduct(m_product.title, m_product.program, m_product.summary);
     connect(m_window.get(), &StudioWindow::loginRequested, this, &StudioApp::onLoginRequested);
     connect(m_window.get(), &StudioWindow::logoutRequested, this, &StudioApp::logout);
+    connect(&m_context, &StudioContext::sessionChanged, this, &StudioApp::applyAccess);
+    applyAccess();
     return m_window.get();
+}
+
+const StudioProduct &StudioApp::product() const { return m_product; }
+
+void StudioApp::applyAccess() {
+    if (!m_product.maintenanceOnly || !m_window) {
+        return;
+    }
+    const bool allowed = m_context.session().isLoggedIn() &&
+                         m_context.session().role() == arp::ui::Role::Maintenance;
+    if (!allowed) {
+        m_window->setCloseAnswer(CloseAnswer::Discard);
+        m_window->closeAllPages();
+        m_window->setCloseAnswer(CloseAnswer::Ask);
+    }
+    m_window->navigator()->setEnabled(allowed);
 }
 
 void StudioApp::startSessionChannel(const QString &channel) {
@@ -108,10 +121,16 @@ bool StudioApp::login(const QString &userName, const QString &password, QString 
     if (!userDirectory()->authenticate(userName, password, &role, error)) {
         return false;
     }
+    if (m_product.maintenanceOnly && role != arp::ui::Role::Maintenance) {
+        if (error != nullptr) {
+            *error = StudioUi::tr("%1 没有系统维护权限").arg(userName.trimmed());
+        }
+        return false;
+    }
     arp::ui::Session session;
     session.begin(userName, role);
     m_context.setSession(session, SessionOrigin::Local);
-    m_log.append(MessageLevel::Info, appModule(), StudioUi::tr("%1 已登录").arg(userName));
+    m_log.append(MessageLevel::Info, m_product.title, StudioUi::tr("%1 已登录").arg(userName));
     return true;
 }
 
@@ -121,7 +140,7 @@ void StudioApp::logout() {
     }
     const QString name = m_context.session().userName();
     m_context.setSession(arp::ui::Session(), SessionOrigin::None);
-    m_log.append(MessageLevel::Info, appModule(), StudioUi::tr("%1 已注销").arg(name));
+    m_log.append(MessageLevel::Info, m_product.title, StudioUi::tr("%1 已注销").arg(name));
 }
 
 void StudioApp::onLoginRequested() {
@@ -145,16 +164,25 @@ void StudioApp::onLoginRequested() {
 }
 
 void StudioApp::onTaskbarSession(bool loggedIn, const QString &userName, int role) {
+    if (loggedIn && m_product.maintenanceOnly &&
+        static_cast<arp::ui::Role>(role) != arp::ui::Role::Maintenance) {
+        m_log.append(
+            MessageLevel::Warning, m_product.title,
+            StudioUi::tr("任务栏登录的 %1 没有系统维护权限，请用维护用户登录").arg(userName));
+        loggedIn = false;
+    }
     if (loggedIn) {
         arp::ui::Session session;
         session.begin(userName, static_cast<arp::ui::Role>(role));
         m_context.setSession(session, SessionOrigin::Taskbar);
-        m_log.append(MessageLevel::Info, appModule(), StudioUi::tr("任务栏登录：%1").arg(userName));
+        m_log.append(MessageLevel::Info, m_product.title,
+                     StudioUi::tr("任务栏登录：%1").arg(userName));
         return;
     }
     if (m_context.sessionOrigin() == SessionOrigin::Taskbar) {
         m_context.setSession(arp::ui::Session(), SessionOrigin::None);
-        m_log.append(MessageLevel::Info, appModule(), StudioUi::tr("任务栏已注销，组态工具转为只读"));
+        m_log.append(MessageLevel::Info, m_product.title,
+                     StudioUi::tr("任务栏已注销，组态工具转为只读"));
     }
 }
 
