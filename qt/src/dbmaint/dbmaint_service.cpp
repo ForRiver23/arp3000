@@ -9,7 +9,6 @@ namespace dbmaint {
 
 namespace {
 
-const int kPreviewLimit = 200;
 const int kHistoryLimit = 500;
 
 bool setError(QString *errorMessage, const QString &text)
@@ -130,57 +129,6 @@ void fillColumns(const TableSpec &spec, SqlResult *result)
 }
 
 } // namespace
-
-bool loadTableRows(const QString &text,
-                   const QString &table,
-                   QStringList *columns,
-                   QVector<QVector<SqlValue> > *rows,
-                   QString *errorMessage)
-{
-    const TableSpec *spec = findTable(table);
-    if (spec == 0 || (spec->role & TableRoleConfig) == 0) {
-        return setError(errorMessage, trLine("这张表不在配置库导入导出范围"));
-    }
-    QStringList headers;
-    QVector<QVector<SqlValue> > parsed;
-    if (!parseCsv(text, &headers, &parsed, errorMessage)) {
-        return false;
-    }
-    bool sawKey = spec->primaryKey == 0 || spec->primaryKey[0] == '\0';
-    const QString keyName = spec->primaryKey == 0 ? QString() : QString::fromLatin1(spec->primaryKey);
-    QVector<int> kinds;
-    for (int i = 0; i < headers.size(); ++i) {
-        const ColumnSpec *column = findColumn(*spec, headers.at(i));
-        if (column == 0) {
-            return setError(errorMessage, trLine("文件里有这张表没有的列"));
-        }
-        kinds.append(column->kind);
-        if (!keyName.isEmpty() && headers.at(i) == keyName) {
-            sawKey = true;
-        }
-    }
-    if (!sawKey) {
-        return setError(errorMessage, trLine("文件缺少主键列"));
-    }
-    for (int r = 0; r < parsed.size(); ++r) {
-        for (int c = 0; c < headers.size(); ++c) {
-            if (!keyName.isEmpty() && headers.at(c) == keyName
-                && (parsed.at(r).at(c).isNull || parsed.at(r).at(c).text.isEmpty())) {
-                return setError(errorMessage, trLine("主键不能为空"));
-            }
-            if (!checkValue(parsed.at(r).at(c), kinds.at(c), errorMessage)) {
-                return false;
-            }
-        }
-    }
-    if (columns != 0) {
-        *columns = headers;
-    }
-    if (rows != 0) {
-        *rows = parsed;
-    }
-    return true;
-}
 
 bool loadUpgrade(Session *session, UpgradeView *view, QString *errorMessage)
 {
@@ -441,102 +389,6 @@ bool runCleanup(Session *session,
     return true;
 }
 
-bool previewImportFile(const QString &table,
-                       const QString &path,
-                       SqlResult *preview,
-                       int *total,
-                       QString *errorMessage)
-{
-    if (preview == 0) {
-        return setError(errorMessage, trLine("预览结果为空"));
-    }
-    preview->columns.clear();
-    preview->rows.clear();
-    QString text;
-    if (!readTextFile(path, &text, errorMessage)) {
-        return false;
-    }
-    QStringList columns;
-    QVector<QVector<SqlValue> > rows;
-    if (!loadTableRows(text, table, &columns, &rows, errorMessage)) {
-        return false;
-    }
-    if (total != 0) {
-        *total = rows.size();
-    }
-    preview->columns = columns;
-    const int limit = rows.size() < kPreviewLimit ? rows.size() : kPreviewLimit;
-    for (int i = 0; i < limit; ++i) {
-        preview->rows.append(rows.at(i));
-    }
-    return true;
-}
-
-bool runImport(Session *session,
-               MaintenanceHooks *hooks,
-               const QString &table,
-               const QString &path,
-               ProgressSink *progress,
-               QString *summary,
-               QString *errorMessage)
-{
-    if (hooks == 0) {
-        return setError(errorMessage, trLine("导入暂不可用"));
-    }
-    QString text;
-    if (!readTextFile(path, &text, errorMessage)) {
-        return false;
-    }
-    QStringList columns;
-    QVector<QVector<SqlValue> > rows;
-    if (!loadTableRows(text, table, &columns, &rows, errorMessage)) {
-        return false;
-    }
-    return hooks->importRows(session, table.trimmed().toUpper(), columns, rows, progress, summary, errorMessage);
-}
-
-bool previewExport(Session *session, const QString &table, SqlResult *preview, int *total, QString *errorMessage)
-{
-    if (!sessionReady(session, errorMessage) || preview == 0) {
-        return setError(errorMessage, trLine("会话未打开"));
-    }
-    const TableSpec *spec = findTable(table);
-    if (spec == 0 || (spec->role & TableRoleConfig) == 0) {
-        return setError(errorMessage, trLine("这张表不在配置库导入导出范围"));
-    }
-    int count = 0;
-    if (!queryCount(session, countStatement(spec->sqlName, QString()), &count, errorMessage)) {
-        return false;
-    }
-    if (total != 0) {
-        *total = count;
-    }
-    QStringList columns;
-    for (int i = 0; i < spec->columnCount; ++i) {
-        columns.append(QString::fromLatin1(spec->columns[i].sqlName));
-    }
-    if (!collectQuery(session, selectStatement(spec->sqlName, columns, QString()), preview, kPreviewLimit,
-                      errorMessage)) {
-        return false;
-    }
-    fillColumns(*spec, preview);
-    return true;
-}
-
-bool runExport(Session *session,
-               MaintenanceHooks *hooks,
-               const QString &table,
-               const QString &path,
-               ProgressSink *progress,
-               QString *summary,
-               QString *errorMessage)
-{
-    if (hooks == 0) {
-        return setError(errorMessage, trLine("导出暂不可用"));
-    }
-    return hooks->exportTable(session, table.trimmed().toUpper(), path, progress, summary, errorMessage);
-}
-
 bool loadHistory(Session *session, const QString &table, SqlResult *result, int *total, QString *errorMessage)
 {
     if (!sessionReady(session, errorMessage) || result == 0) {
@@ -558,34 +410,6 @@ bool loadHistory(Session *session, const QString &table, SqlResult *result, int 
         columns.append(QString::fromLatin1(spec->columns[i].sqlName));
     }
     if (!collectQuery(session, selectStatement(spec->sqlName, columns, QString()), result, kHistoryLimit,
-                      errorMessage)) {
-        return false;
-    }
-    fillColumns(*spec, result);
-    return true;
-}
-
-bool loadBackupJobs(Session *session, SqlResult *result, int *total, QString *errorMessage)
-{
-    if (!sessionReady(session, errorMessage) || result == 0) {
-        return setError(errorMessage, trLine("会话未打开"));
-    }
-    const TableSpec *spec = findTable(QString::fromLatin1("ISA300BAK"));
-    if (spec == 0) {
-        return setError(errorMessage, trLine("数据泵作业表不在目录中"));
-    }
-    int count = 0;
-    if (!queryCount(session, countStatement(spec->sqlName, QString()), &count, errorMessage)) {
-        return false;
-    }
-    if (total != 0) {
-        *total = count;
-    }
-    QStringList columns;
-    for (int i = 0; i < spec->columnCount; ++i) {
-        columns.append(QString::fromLatin1(spec->columns[i].sqlName));
-    }
-    if (!collectQuery(session, selectStatement(spec->sqlName, columns, QString()), result, kPreviewLimit,
                       errorMessage)) {
         return false;
     }

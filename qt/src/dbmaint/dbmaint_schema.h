@@ -17,8 +17,7 @@ enum ColumnKind {
 enum TableRole {
     TableRoleConfig = 1,
     TableRoleHistory = 2,
-    TableRoleUpgrade = 4,
-    TableRoleBackup = 8
+    TableRoleUpgrade = 4
 };
 
 struct ColumnSpec {

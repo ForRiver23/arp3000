@@ -211,6 +211,28 @@ bool needOpen(arp::db::Database *db, QString *errorMessage) {
 
 }  // namespace
 
+bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage) {
+    sites->clear();
+    if (!needOpen(db, errorMessage)) {
+        return false;
+    }
+    const Dialect dialect = dialectOf(*db);
+    const CatalogTable *table = findCatalogTable(QStringLiteral("CFGSITE"));
+    QVector<int> columns;
+    columns << columnIndex(*table, QStringLiteral("SITEID")) << columnIndex(*table, QStringLiteral("SITENAME"));
+    QList<DbRow> rows;
+    if (!db->queryRows(selectSql(dialect, *table, columns, QString(), true), QList<DbParam>(), &rows, errorMessage)) {
+        return false;
+    }
+    for (const DbRow &row : rows) {
+        SiteEntry entry;
+        entry.id = row.at(0).text().toLongLong();
+        entry.name = row.at(1).text();
+        sites->append(entry);
+    }
+    return true;
+}
+
 QStringList siteScopeTables() {
     QStringList names = listOf(kSiteTables);
     for (const LinkedTable &link : kLinkedTables) {

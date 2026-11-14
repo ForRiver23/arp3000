@@ -41,7 +41,6 @@ TaskWorker::TaskWorker(QAtomicInt *cancel, QObject *parent)
     , m_cancel(cancel)
     , m_injected(0)
     , m_library(0)
-    , m_hooks(0)
     , m_useLibrary(false)
     , m_busy(false)
     , m_planValid(false) {
@@ -57,11 +56,6 @@ TaskWorker::~TaskWorker()
 void TaskWorker::setSession(Session *session)
 {
     m_injected = session;
-}
-
-void TaskWorker::setHooks(MaintenanceHooks *hooks)
-{
-    m_hooks = hooks;
 }
 
 Session *TaskWorker::active() const
@@ -102,80 +96,6 @@ QVector<QStringList> TaskWorker::gridRows(const SqlResult &result) const
         rows.append(line);
     }
     return rows;
-}
-
-void TaskWorker::previewImport(QString table, QString path)
-{
-    const QString token = QString::fromLatin1(taskid::kImportPreview);
-    if (!begin(token)) {
-        return;
-    }
-    SqlResult preview;
-    int total = 0;
-    QString error;
-    if (!previewImportFile(table, path, &preview, &total, &error)) {
-        finish();
-        emit taskFailed(token, error);
-        return;
-    }
-    emit tableReady(token, preview.columns, gridRows(preview), total);
-    finish();
-    emit taskMessage(token, true, trLine("已生成导入预览"));
-}
-
-void TaskWorker::commitImport(QString table, QString path)
-{
-    const QString token = QString::fromLatin1(taskid::kImportCommit);
-    if (!begin(token)) {
-        return;
-    }
-    WorkerProgress progress(this, m_cancel);
-    QString summary;
-    QString error;
-    const bool ok = runImport(active(), m_hooks, table, path, &progress, &summary, &error);
-    finish();
-    if (!ok) {
-        emit taskFailed(token, error);
-        return;
-    }
-    emit taskMessage(token, true, summary);
-}
-
-void TaskWorker::previewExport(QString table)
-{
-    const QString token = QString::fromLatin1(taskid::kExportPreview);
-    if (!begin(token)) {
-        return;
-    }
-    SqlResult preview;
-    int total = 0;
-    QString error;
-    if (!arp::dbmaint::previewExport(active(), table, &preview, &total, &error)) {
-        finish();
-        emit taskFailed(token, error);
-        return;
-    }
-    emit tableReady(token, preview.columns, gridRows(preview), total);
-    finish();
-    emit taskMessage(token, true, trLine("已生成导出预览"));
-}
-
-void TaskWorker::commitExport(QString table, QString path)
-{
-    const QString token = QString::fromLatin1(taskid::kExportCommit);
-    if (!begin(token)) {
-        return;
-    }
-    WorkerProgress progress(this, m_cancel);
-    QString summary;
-    QString error;
-    const bool ok = runExport(active(), m_hooks, table, path, &progress, &summary, &error);
-    finish();
-    if (!ok) {
-        emit taskFailed(token, error);
-        return;
-    }
-    emit taskMessage(token, true, summary);
 }
 
 void TaskWorker::reloadUpgrade()
@@ -359,71 +279,6 @@ void TaskWorker::loadHistory(QString table)
     emit tableReady(token, result.columns, gridRows(result), total);
     finish();
     emit taskMessage(token, true, trLine("已读取历史记录"));
-}
-
-void TaskWorker::loadBackup()
-{
-    const QString token = QString::fromLatin1(taskid::kBackupLoad);
-    if (!begin(token)) {
-        return;
-    }
-    SqlResult result;
-    int total = 0;
-    QString error;
-    if (!loadBackupJobs(active(), &result, &total, &error)) {
-        finish();
-        emit taskFailed(token, error);
-        return;
-    }
-    emit tableReady(token, result.columns, gridRows(result), total);
-    finish();
-    emit taskMessage(token, true, trLine("已读取数据泵作业"));
-}
-
-void TaskWorker::commitBackup(QString note)
-{
-    const QString token = QString::fromLatin1(taskid::kBackup);
-    if (!begin(token)) {
-        return;
-    }
-    if (m_hooks == 0) {
-        finish();
-        emit taskFailed(token, trLine("备份暂不可用"));
-        return;
-    }
-    WorkerProgress progress(this, m_cancel);
-    QString summary;
-    QString error;
-    const bool ok = m_hooks->backup(active(), note, &progress, &summary, &error);
-    finish();
-    if (!ok) {
-        emit taskFailed(token, error);
-        return;
-    }
-    emit taskMessage(token, true, summary);
-}
-
-void TaskWorker::commitRestore(QString note)
-{
-    const QString token = QString::fromLatin1(taskid::kRestore);
-    if (!begin(token)) {
-        return;
-    }
-    if (m_hooks == 0) {
-        finish();
-        emit taskFailed(token, trLine("恢复暂不可用"));
-        return;
-    }
-    WorkerProgress progress(this, m_cancel);
-    QString summary;
-    QString error;
-    const bool ok = m_hooks->restore(active(), note, &progress, &summary, &error);
-    finish();
-    if (!ok) {
-        emit taskFailed(token, error);
-        return;
-    }
-    emit taskMessage(token, true, summary);
 }
 
 void TaskWorker::openLibrary(QString iniPath)

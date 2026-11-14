@@ -34,16 +34,19 @@ set(ARP_DBMAINT_SOURCES
     dbmaint_session.cpp
     dbmaint_memory_session.cpp
     dbmaint_library_session.cpp
-    dbmaint_hooks.cpp
     dbmaint_service.cpp
     dbmaint_model.cpp
     dbmaint_worker.cpp
     dbmaint_window.cpp
+    archive_runner.cpp
+    backup_panel.cpp
+    export_panel.cpp
+    import_panel.cpp
 )
 
 add_library(arp_dbmaint STATIC ${ARP_DBMAINT_SOURCES})
 target_include_directories(arp_dbmaint PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db arp_ui)
+target_link_libraries(arp_dbmaint PUBLIC Qt5::Core Qt5::Widgets arp_db arp_ui arp_dbmaint_archive)
 arp_dbmaint_cxx11(arp_dbmaint)
 
 function(arp_dbmaint_reject_sql target_name)

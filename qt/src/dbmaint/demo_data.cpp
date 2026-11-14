@@ -7,15 +7,11 @@ namespace dbmaint {
 
 namespace {
 
-/* 示例语句按 Oracle 写 TO_DATE。SQLite 里日期是文本，去掉这层包装。
- * SQLite 建库脚本已去掉 ISA300BAK，这条示例只在内存示例里写，返回空串表示跳过。 */
+/* 示例语句按 Oracle 写 TO_DATE。SQLite 里日期是文本，去掉这层包装。 */
 QString demoSql(const char *statement, SqlDialect dialect)
 {
     QString sql = QString::fromUtf8(statement);
     if (dialect == SqlDialectSqlite) {
-        if (sql.contains(QString::fromLatin1("\"ISA300BAK\""))) {
-            return QString();
-        }
         sql.replace(QString::fromLatin1("TO_DATE('"), QString::fromLatin1("'"));
         sql.replace(QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')"), QString::fromLatin1("'"));
     }
@@ -56,17 +52,12 @@ bool seedDemo(Session *session, QString *errorMessage)
         "INSERT INTO \"SERVEREXITLOG\" (\"ID\", \"EXITDATE\") VALUES (1, TO_DATE('2026-05-01 00:00:00','YYYY-MM-DD HH24:MI:SS'))",
         "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", \"YXNAME\") VALUES (1, 1, TO_DATE('2020-02-02 00:00:00','YYYY-MM-DD HH24:MI:SS'), 0, 1, 0, '示例遥信')",
         "INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"STARTTIME\", \"MSEC\", \"SITEID\", \"FLAGACK\", \"YXNAME\") VALUES (2, 2, TO_DATE('2026-02-02 00:00:00','YYYY-MM-DD HH24:MI:SS'), 0, 1, 0, '示例遥信')",
-        "INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", \"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", \"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES (1, 1, 'CFGSITE', 1, TO_DATE('2026-03-01 10:00:00','YYYY-MM-DD HH24:MI:SS'), 7, 1, 0)",
-        "INSERT INTO \"ISA300BAK\" (\"PROCESS_ORDER\", \"DUPLICATE\", \"JOB_MODE\", \"OPERATION\", \"STATE\", \"OBJECT_NAME\", \"COMPLETED_ROWS\", \"ERROR_COUNT\") VALUES (1, 0, '全库', '导出', '完成', '示例对象', 1, 0)"
+        "INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", \"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", \"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") VALUES (1, 1, 'CFGSITE', 1, TO_DATE('2026-03-01 10:00:00','YYYY-MM-DD HH24:MI:SS'), 7, 1, 0)"
     };
     const int count = int(sizeof(statements) / sizeof(statements[0]));
     const SqlDialect dialect = session->dialect();
     for (int i = 0; i < count; ++i) {
-        const QString sql = demoSql(statements[i], dialect);
-        if (sql.isEmpty()) {
-            continue;
-        }
-        if (!session->exec(sql, errorMessage)) {
+        if (!session->exec(demoSql(statements[i], dialect), errorMessage)) {
             return false;
         }
     }

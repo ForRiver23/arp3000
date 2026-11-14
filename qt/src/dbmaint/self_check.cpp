@@ -1,7 +1,6 @@
 #include "self_check.h"
 
 #include "demo_data.h"
-#include "dbmaint_hooks.h"
 #include "dbmaint_schema.h"
 #include "dbmaint_service.h"
 #include "dbmaint_sql.h"
@@ -9,9 +8,11 @@
 #include "dbmaint_style.h"
 #include "dbmaint_window.h"
 #include "dbmaint_worker.h"
+#include "arp/db/database.h"
 
 #include <QAtomicInt>
 #include <QApplication>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDir>
@@ -222,62 +223,6 @@ int runSelfCheck()
     }
     expect(!onlineCleaned, "在线改库记录不按年限删除");
 
-    MemorySession gapSession;
-    expect(seedDemo(&gapSession, &error), "回调桩示例数据");
-    const int sitesBefore = gapSession.rowCount(QString::fromLatin1("CFGSITE"));
-    const int jobsBefore = gapSession.rowCount(QString::fromLatin1("ISA300BAK"));
-    SchemaGapHooks gap;
-    QStringList columns;
-    columns << QString::fromLatin1("SITEID") << QString::fromLatin1("SITENAME") << QString::fromLatin1("SITETYPE");
-    QVector<SqlValue> oneRow;
-    oneRow << SqlValue::fromText(QString::fromLatin1("8")) << SqlValue::fromText(trLine("另一示例"))
-           << SqlValue::fromText(QString::fromLatin1("0"));
-    QVector<QVector<SqlValue> > rows;
-    rows.append(oneRow);
-    expect(gap.importRows(&gapSession, QString::fromLatin1("CFGSITE"), columns, rows, 0, &summary, &error),
-           "导入回调桩返回");
-    expect(summary.contains(trLine("暂不可用")), "导入说明是回调桩");
-    expect(gapSession.rowCount(QString::fromLatin1("CFGSITE")) == sitesBefore, "导入回调桩不写库");
-    expect(gap.backup(&gapSession, QString(), 0, &summary, &error), "备份回调桩返回");
-    expect(summary.contains(trLine("暂不可用")), "备份说明是回调桩");
-    expect(gap.restore(&gapSession, QString(), 0, &summary, &error), "恢复回调桩返回");
-    expect(gapSession.rowCount(QString::fromLatin1("ISA300BAK")) == jobsBefore, "备份回调桩不写作业表");
-
-    ConfigTableHooks configHooks;
-    expect(configHooks.backupModeLabel().contains(trLine("暂不可用")),
-           "写入配置表时备份仍是回调桩");
-    const int jobsAtExport = session.rowCount(QString::fromLatin1("ISA300BAK"));
-    expect(configHooks.backup(&session, QString(), 0, &summary, &error), "配置表钩子的备份回调");
-    expect(summary.contains(trLine("暂不可用")) &&
-               session.rowCount(QString::fromLatin1("ISA300BAK")) == jobsAtExport,
-           "配置表钩子不写备份表");
-    /* 导出文件放在本次运行独有的临时目录里，多个工作树同时跑自检不会互相覆盖。 */
-    QTemporaryDir csvDir;
-    expect(csvDir.isValid(), "建导出用的临时目录");
-    const QString csvPath = csvDir.filePath(QString::fromLatin1("site.csv"));
-    expect(configHooks.exportTable(&session, QString::fromLatin1("CFGSITE"), csvPath, 0, &summary, &error),
-           "导出已有厂站表");
-    QString csvText;
-    expect(readTextFile(csvPath, &csvText, &error), "读回导出文件");
-    expect(csvText.contains(QString::fromLatin1("SITEID")) && csvText.contains(trLine("示例厂站")),
-           "导出文件含原列名和示例厂站");
-    QFile extra(csvPath);
-    expect(extra.open(QIODevice::WriteOnly | QIODevice::Truncate), "重写导入文件");
-    extra.write("SITEID,SITENAME,SITETYPE\n9,示例厂站二,0\n");
-    extra.close();
-    QStringList importColumns;
-    QVector<QVector<SqlValue> > importRows;
-    expect(loadTableRows(QString::fromUtf8("SITEID,SITENAME,SITETYPE\n9,示例厂站二,0\n"),
-                         QString::fromLatin1("CFGSITE"), &importColumns, &importRows, &error),
-           "解析导入文件");
-    expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
-                                  &error),
-           "导入已有厂站表");
-    expect(session.rowCount(QString::fromLatin1("CFGSITE")) == 2, "厂站增加一行");
-    expect(configHooks.importRows(&session, QString::fromLatin1("CFGSITE"), importColumns, importRows, 0, &summary,
-                                  &error) == false,
-           "主键重复被拒绝");
-
     const QByteArray savedPassword = qgetenv("ARP_DB_PASSWORD");
     qunsetenv("ARP_DB_PASSWORD");
     LibrarySession library;
@@ -317,12 +262,10 @@ int runSelfCheck()
     QFile::remove(missingIni);
 
     QAtomicInt cancel;
-    ConfigTableHooks workerHooks;
     MemorySession workerSession;
     expect(seedDemo(&workerSession, &error), "工作线程示例数据");
     TaskWorker worker(&cancel);
     worker.setSession(&workerSession);
-    worker.setHooks(&workerHooks);
     bool workerOk = false;
     QEventLoop loop;
     QObject holder;
@@ -381,6 +324,12 @@ int runSelfCheck()
         }
     }
     expect(toggle != 0, "有折叠导航");
+    QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
+    QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
+    QPushButton *importPreview = window.findChild<QPushButton *>(QStringLiteral("import.preview"));
+    expect(exportRun != 0 && backupRun != 0 && importPreview != 0 && !exportRun->isEnabled() &&
+               !backupRun->isEnabled() && !importPreview->isEnabled(),
+           "没接配置库时导出、导入、备份不可用");
     if (toggle != 0 && split != 0) {
         toggle->click();
         QApplication::processEvents();
@@ -479,6 +428,22 @@ int runSqliteSelfCheck(const QString &driverPath, const QString &schemaPath)
          "SQLite 读取变位记录", error);
     expect(historyTotal == 1 && history.columns.contains(QString::fromLatin1("YXNAME")),
            "SQLite 变位记录仍绑原列名");
+
+    /* 导入导出、备份恢复页接到配置库：厂站列表从库里读，操作按钮可用。 */
+    {
+        arp::db::Database database;
+        step(database.loadFromIni(ini, &error) && database.open(&error), "SQLite 另开一个连接给导出页", error);
+        DbMaintWindow window;
+        window.setDatabase(&database);
+        QComboBox *sites = window.findChild<QComboBox *>(QStringLiteral("export.site"));
+        QPushButton *exportRun = window.findChild<QPushButton *>(QStringLiteral("export.run"));
+        QPushButton *backupRun = window.findChild<QPushButton *>(QStringLiteral("backup.run"));
+        expect(sites != 0 && sites->count() == 1 && exportRun != 0 && exportRun->isEnabled() && backupRun != 0 &&
+                   backupRun->isEnabled(),
+               "接库后导出页列出厂站，导出和备份可用");
+        window.setDatabase(0);
+        database.close();
+    }
 
     library.close();
     QFile::remove(ini);

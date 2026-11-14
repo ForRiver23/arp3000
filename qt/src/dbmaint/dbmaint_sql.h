@@ -26,13 +26,6 @@ QString selectStatement(const QString &table, const QStringList &columns, const 
 /* 只校验值的形状，不生成语句。 */
 bool checkValue(const SqlValue &value, int kind, QString *errorMessage);
 bool sqlLiteral(const SqlValue &value, int kind, SqlDialect dialect, QString *literal, QString *errorMessage);
-bool insertStatement(const QString &table,
-                     const QStringList &columns,
-                     const QVector<int> &kinds,
-                     const QVector<SqlValue> &values,
-                     SqlDialect dialect,
-                     QString *sql,
-                     QString *errorMessage);
 bool updateStatement(const QString &table,
                      const QStringList &columns,
                      const QVector<int> &kinds,
@@ -41,16 +34,6 @@ bool updateStatement(const QString &table,
                      const QString &whereClause,
                      QString *sql,
                      QString *errorMessage);
-
-bool readTextFile(const QString &path, QString *text, QString *errorMessage);
-bool parseCsv(const QString &text,
-              QStringList *headers,
-              QVector<QVector<SqlValue> > *rows,
-              QString *errorMessage);
-bool writeCsv(const QString &path,
-              const QStringList &headers,
-              const QVector<QVector<SqlValue> > &rows,
-              QString *errorMessage);
 
 } // namespace dbmaint
 } // namespace arp

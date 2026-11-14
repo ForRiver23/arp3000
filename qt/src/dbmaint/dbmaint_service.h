@@ -1,7 +1,7 @@
 #ifndef ARP_DBMAINT_SERVICE_H
 #define ARP_DBMAINT_SERVICE_H
 
-#include "dbmaint_hooks.h"
+#include "dbmaint_progress.h"
 #include "dbmaint_session.h"
 
 #include <QDate>
@@ -86,44 +86,11 @@ bool runCleanup(Session *session,
                 QString *summary,
                 QString *errorMessage);
 
-bool previewImportFile(const QString &table,
-                       const QString &path,
-                       SqlResult *preview,
-                       int *total,
-                       QString *errorMessage);
-bool runImport(Session *session,
-               MaintenanceHooks *hooks,
-               const QString &table,
-               const QString &path,
-               ProgressSink *progress,
-               QString *summary,
-               QString *errorMessage);
-
-bool previewExport(Session *session,
-                   const QString &table,
-                   SqlResult *preview,
-                   int *total,
-                   QString *errorMessage);
-bool runExport(Session *session,
-               MaintenanceHooks *hooks,
-               const QString &table,
-               const QString &path,
-               ProgressSink *progress,
-               QString *summary,
-               QString *errorMessage);
-
 bool loadHistory(Session *session,
                  const QString &table,
                  SqlResult *result,
                  int *total,
                  QString *errorMessage);
-bool loadBackupJobs(Session *session, SqlResult *result, int *total, QString *errorMessage);
-
-bool loadTableRows(const QString &text,
-                   const QString &table,
-                   QStringList *columns,
-                   QVector<QVector<SqlValue> > *rows,
-                   QString *errorMessage);
 
 } // namespace dbmaint
 } // namespace arp

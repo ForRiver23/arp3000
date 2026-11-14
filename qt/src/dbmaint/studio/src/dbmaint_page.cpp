@@ -4,7 +4,6 @@
 #include "arp/studio/config_page.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
-#include "dbmaint_hooks.h"
 #include "dbmaint_session.h"
 #include "dbmaint_window.h"
 
@@ -60,14 +59,14 @@ public:
         }
         m_window->setWindowFlags(Qt::Widget);
         m_window->setSession(m_session.get());
-        m_window->setHooks(&m_hooks);
+        m_window->setDatabase(context->database());
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setContentsMargins(0, 0, 0, 0);
         root->addWidget(m_window);
         m_window->start();
     }
 
-    /* 窗口里的后台线程还在用会话和钩子，先删窗口再让成员析构。 */
+    /* 窗口里的后台线程还在用会话，先删窗口再让成员析构。 */
     ~DbMaintPage() override { delete m_window; }
 
     QString pageKey() const override { return QStringLiteral("maint.dbmaint"); }
@@ -79,7 +78,6 @@ public:
 
 private:
     std::unique_ptr<Session> m_session;
-    ConfigTableHooks m_hooks;
     DbMaintWindow *m_window;
 };
 

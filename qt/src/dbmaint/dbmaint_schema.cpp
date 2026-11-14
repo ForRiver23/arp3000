@@ -211,23 +211,6 @@ static const ColumnSpec kCols_DBMODIFYVERSION[] = {
     {"MODIFYRESULT", "修改结果", ColumnNumber},
 };
 
-static const ColumnSpec kCols_ISA300BAK[] = {
-    {"PROCESS_ORDER", "处理顺序", ColumnNumber},
-    {"DUPLICATE", "重复标志", ColumnNumber},
-    {"JOB_MODE", "作业模式", ColumnText},
-    {"OPERATION", "操作", ColumnText},
-    {"STATE", "状态", ColumnText},
-    {"OBJECT_SCHEMA", "对象模式", ColumnText},
-    {"OBJECT_NAME", "对象名称", ColumnText},
-    {"OBJECT_TYPE", "对象类型", ColumnText},
-    {"START_TIME", "开始时间", ColumnDate},
-    {"COMPLETION_TIME", "完成时间", ColumnDate},
-    {"COMPLETED_ROWS", "完成行数", ColumnNumber},
-    {"ERROR_COUNT", "错误数", ColumnNumber},
-    {"USER_FILE_NAME", "用户文件名", ColumnText},
-    {"DUMP_FILEID", "转储文件编号", ColumnNumber},
-};
-
 static const ColumnSpec kCols_HTDAYSTORE[] = {
     {"ID", "编号", ColumnNumber},
     {"SIGTYPE", "信号类型", ColumnNumber},
@@ -580,7 +563,6 @@ static const TableSpec kTables[] = {
     {"SERVEREXITLOG", "服务退出记录", kCols_SERVEREXITLOG, 2, 0, TableRoleHistory},
     {"SYSINFOTABLE", "系统信息", kCols_SYSINFOTABLE, 7, 0, TableRoleUpgrade},
     {"DBMODIFYVERSION", "改库版本", kCols_DBMODIFYVERSION, 4, 0, TableRoleUpgrade},
-    {"ISA300BAK", "数据泵作业", kCols_ISA300BAK, 14, 0, TableRoleBackup},
     {"HTDAYSTORE", "日存储定义", kCols_HTDAYSTORE, 9, 0, TableRoleHistory},
     {"HTDAYSTORE_DATA", "日存储数据", kCols_HTDAYSTORE_DATA, 14, 0, TableRoleHistory},
     {"HISSIGNDATA", "挂牌历史", kCols_HISSIGNDATA, 12, 0, TableRoleHistory},

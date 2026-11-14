@@ -6,8 +6,14 @@
 #include <QFontMetrics>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QLabel>
 #include <QLayout>
+#include <QPushButton>
 #include <QTableView>
+
+#include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
 
 namespace arp {
 namespace dbmaint {
@@ -98,6 +104,51 @@ void DbMaintStyle::prepareView(QTableView *view)
     policy.setVerticalStretch(1);
     view->setSizePolicy(policy);
     view->setMinimumSize(metrics.averageCharWidth() * 16, row * 5);
+}
+
+QLabel *DbMaintStyle::title(const QString &text, QWidget *parent)
+{
+    QLabel *label = new QLabel(text, parent);
+    ui::TextRoles::apply(label, ui::TextRole::Title);
+    label->setWordWrap(true);
+    return label;
+}
+
+QLabel *DbMaintStyle::hint(const QString &text, QWidget *parent)
+{
+    QLabel *label = new QLabel(text, parent);
+    ui::TextRoles::apply(label, ui::TextRole::Hint);
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    return label;
+}
+
+QLabel *DbMaintStyle::result(QWidget *parent)
+{
+    QLabel *label = new QLabel(parent);
+    label->setMargin(gap());
+    label->setWordWrap(true);
+    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    return label;
+}
+
+QPushButton *DbMaintStyle::button(const QString &text, bool primary, QWidget *parent)
+{
+    QPushButton *button = new QPushButton(text, parent);
+    if (primary) {
+        ui::CommandButton::applyRole(button, ui::CommandRole::Primary);
+    }
+    button->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    return button;
+}
+
+void DbMaintStyle::showResult(QLabel *label, bool ok, const QString &text)
+{
+    if (label == nullptr) {
+        return;
+    }
+    label->setText(text);
+    ui::StatusColors::apply(label, ok ? ui::StatusTone::Normal : ui::StatusTone::Alarm);
 }
 
 } // namespace dbmaint
