@@ -208,7 +208,7 @@ bool sendNodeCommand(const std::string &instance, qint64 code, double settingVal
     command.CONTROLTYPE = 0;
     command.OPERTYPE = operType;
     command.SETTINGVALUE = settingValue;
-    command.controlStep = 0;
+    command.controlStep = arp::standby::kNodeCommandStep;
     const bool ok = realtime.writeCommand(command) == arp::rtdb::kOk;
     realtime.close();
     return ok;
