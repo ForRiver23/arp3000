@@ -129,8 +129,7 @@ private:
     quint64 m_token;  // 每次开始、中止都换一个，作废还没回来的校验回调
     Ticket m_ticket;
     arp::WFEXECUTETICKET m_execution;
-    int m_index;  // 当前项在 m_ticket.items 里的下标
-    CheckResult m_lastCheck;
+    int m_index;                                 // 当前项在 m_ticket.items 里的下标
     std::unique_ptr<SimulatedStateView> m_view;  // 预演的模拟断面或执行断面
     QTimer m_controlTimer;
     QTimer m_positionTimer;

@@ -365,7 +365,6 @@ void TicketRunner::onExecutionChecked(quint64 token, int index, const CheckResul
     if (token != m_token || m_phase != Phase::Checking || index != m_index) {
         return;
     }
-    m_lastCheck = result;
     if (!result.allowed) {
         failItem(tr("五防校验不通过：%1").arg(result.message));
         return;
