@@ -70,6 +70,28 @@ set_target_properties(arp_scada PROPERTIES
   CXX_EXTENSIONS OFF
 )
 
+# 产品程序 arp_rtcalc：实时计算（对应 NS3000 的 cal_analysis）。arp_calc 引擎接实时库，
+# 按周期求 RTCALCULATION 的计算量，结果写回 CALCID 指向它的点。
+add_executable(arp_rtcalc
+  src/rtcalc_main.cpp
+  src/calc_process.cpp
+  src/calc_process.h
+  src/calc_runner.cpp
+  src/calc_runner.h
+  src/calc_config_source.cpp
+  src/calc_config_source.h
+  src/expression_syntax.cpp
+  src/expression_syntax.h
+)
+target_include_directories(arp_rtcalc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(arp_rtcalc PRIVATE arp_scada_run arp_calc arp_db arp_rtdb Qt5::Core)
+set_target_properties(arp_rtcalc PROPERTIES
+  CXX_STANDARD 11
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
+)
+target_compile_options(arp_rtcalc PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+
 # 端到端自检：临时 SQLite 库 + 宿主 + arp_scada 子进程。驱动、宿主和脚本路径由 CTest 传入。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   enable_testing()
@@ -107,4 +129,23 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     --driver $<TARGET_FILE:arp_db_sqlite>
     --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
   set_tests_properties(scada_perf PROPERTIES TIMEOUT 300)
+
+  # 实时计算端到端：宿主、arp_scada、arp_rtcalc 三个子进程，临时 SQLite 库里加计算量与计算点。
+  add_executable(arp_scada_calc_check tests/calc_check.cpp)
+  target_link_libraries(arp_scada_calc_check PRIVATE arp_scada_run arp_db arp_rtdb Qt5::Core)
+  set_target_properties(arp_scada_calc_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+  )
+  target_compile_options(arp_scada_calc_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  add_dependencies(arp_scada_calc_check arp_rtcalc arp_scada arp_rtdbmng arp_db_sqlite)
+  add_test(NAME scada_calc COMMAND arp_scada_calc_check
+    --host $<TARGET_FILE:arp_rtdbmng>
+    --scada $<TARGET_FILE:arp_scada>
+    --rtcalc $<TARGET_FILE:arp_rtcalc>
+    --driver $<TARGET_FILE:arp_db_sqlite>
+    --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+    --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
+  set_tests_properties(scada_calc PROPERTIES TIMEOUT 150)
 endif()
