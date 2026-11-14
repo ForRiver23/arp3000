@@ -7,9 +7,12 @@
 // 命令通过本节点的实时库命令队列进来，用于切断或恢复某一平面（自检用）。
 
 #include "image_sync.h"
+#include "modify_log_store.h"
+#include "modify_sync.h"
 #include "node_info_writer.h"
 #include "standby_machine.h"
 
+#include "arp/dbmodify/dbmodifyserver.h"
 #include "arp/netbus/net_bus.h"
 
 #include <QByteArray>
@@ -17,6 +20,10 @@
 #include <QStringList>
 
 namespace arp {
+namespace rtdb {
+struct CommandValue;
+}
+
 namespace standby {
 
 // 本节点命令队列里 CTRLSIGNALID 的取值。Stop 让节点正常退出并释放实时库段：
@@ -28,7 +35,10 @@ enum PairCommand {
     PairCommandConnectB = 4,
     PairCommandStop = 5,
     // 自检用：备机丢掉接下来的 5 个断面同步数据帧，验证缺号请求与重发。
-    PairCommandDropSyncFrames = 6
+    PairCommandDropSyncFrames = 6,
+    // 自检用：本机提交一批合成的在线改库（只进改库日志，不改任何配置表）。
+    // SETTINGVALUE 是明细条数（1 到 500），OPERTYPE 是每条 CONTENTAFTER 的字符数（0 到 1024）。
+    PairCommandCommitTestModify = 7
 };
 
 // 节点进程的退出码：网络平面打不开（本端端口被占用等）。自检据此换一段端口重试。
@@ -80,18 +90,29 @@ private:
     bool setupRealtime();
     void setupMachine();
     bool startNetwork();
-    void handleCommands();
+    void handleCommands(qint64 nowMs);
     void updateCards();
     void sendHeartbeat();
     void receiveMessages(qint64 nowMs);
     void followRole();
     void writeNodeInfo(qint64 nowMs);
     void writeStatus(qint64 nowMs);
+    bool peerAlive(qint64 nowMs) const;
+    void updateModifyRoles(qint64 nowMs);
+    void commitTestModify(const rtdb::CommandValue &command, qint64 nowMs);
+    // 在线改库提交的入口：日志还没从库里装回时拒绝，避免与库里已有的版本冲突。
+    dbmodify::CommitResult commitModify(const dbmodify::OnlineModifyBatch &batch, qint64 nowMs);
 
     PairNodeOptions m_options;
     StandbyMachine m_machine;
     netbus::NetBus m_bus;
     ImageSync m_sync;
+    // 在线改库日志（内存）与它的双机同步。m_modify 持有 m_modifyServer 的指针，声明在它后面。
+    dbmodify::DbModifyServer m_modifyServer;
+    ModifySync m_modify;
+    // 给了 --db-config 时日志落库，重启后从库里装回。
+    ModifyLogStore m_modifyStore;
+    QString m_lastCommitError;
     NodeInfoWriter m_nodeInfo;
     // 对端心跳最近一次到达的时刻与它报的网卡状态，写回对端那一行用。
     qint64 m_lastPeerHeartbeatMs;

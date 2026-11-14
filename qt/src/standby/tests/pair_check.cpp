@@ -11,14 +11,21 @@
 //   4. 双网单断：在主机上切断 A 平面，角色不变；恢复 A 平面后角色仍不变。
 //   5. 断面同步：主机写入的遥测、遥信、遥脉在备机上的滞后不超过上限。
 //   6. 收尾：经命令队列让两个节点正常退出，两个实时库段都已释放。
+// 改库同步穿插在 1–3 里：主机提交几批在线改库（其中一批大于一次增量的上限，要分段、分块），
+// 备机追平并用版本通道核对一致；杀主后新主机再提交一批；原主机重启（给了库时从库里装回日志）
+// 后从版本更高的备机追平。给了库时还核对两个库的版本通道（dbsync::versionChannelsEqual）
+// 与明细条数。
 // 节点状态从各自的只读状态文件读取。
 
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "loopback_ports.h"
+#include "modify_sync.h"
 #include "standby_pair_node.h"
 
 #include "arp/db/database.h"
+#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/dbsync/sync_engine.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -42,6 +49,7 @@
 namespace {
 
 using arp::rtdb::RtdbMng;
+using arp::standby::PairCommandCommitTestModify;
 using arp::standby::PairCommandConnectA;
 using arp::standby::PairCommandCutA;
 using arp::standby::PairCommandStop;
@@ -89,6 +97,17 @@ struct NodeStatus {
     int peerRole = -1;
     int localCard1 = -1;
     int localCard2 = -1;
+    // 改库同步（状态文件的 modify 对象）。
+    qint64 modifyVersion = -1;
+    qint64 checkedVersion = -1;
+    int channelEqual = -1;
+    qint64 persistedVersion = -1;
+    qint64 loadedVersion = -1;
+    qint64 snapshotsApplied = 0;
+    qint64 chunksSent = 0;
+    qint64 applyErrors = 0;
+    qint64 storeLastFlushUs = 0;
+    QString modifyError;
 };
 
 NodeStatus readStatus(const QString &path)
@@ -107,6 +126,22 @@ NodeStatus readStatus(const QString &path)
     status.peerRole = object.value(QStringLiteral("peerRole")).toInt(-1);
     status.localCard1 = object.value(QStringLiteral("localCard1")).toInt(-1);
     status.localCard2 = object.value(QStringLiteral("localCard2")).toInt(-1);
+    const QJsonObject modify = object.value(QStringLiteral("modify")).toObject();
+    const auto number = [&modify](const char *name) {
+        return modify.value(QString::fromLatin1(name)).toString(QStringLiteral("-1")).toLongLong();
+    };
+    status.modifyVersion = number("version");
+    status.checkedVersion = number("checkedVersion");
+    status.channelEqual = modify.value(QStringLiteral("channelEqual")).toInt(-1);
+    status.persistedVersion = number("persistedVersion");
+    status.loadedVersion = number("loadedVersion");
+    status.snapshotsApplied = number("snapshotsApplied");
+    status.chunksSent = number("chunksSent");
+    status.applyErrors = number("applyErrors");
+    status.storeLastFlushUs = number("storeLastFlushUs");
+    status.modifyError = modify.value(QStringLiteral("lastError")).toString()
+        + modify.value(QStringLiteral("lastCommitError")).toString()
+        + modify.value(QStringLiteral("storeError")).toString();
     return status;
 }
 
@@ -156,7 +191,8 @@ void startNode(QProcess *node, const PairRun &run, int base, bool isFirst)
 }
 
 // 写一条命令到节点的实时库命令队列，节点会据此切断或恢复平面。
-bool sendNodeCommand(const std::string &instance, qint64 code)
+bool sendNodeCommand(const std::string &instance, qint64 code, double settingValue = 0.0,
+                     qint64 operType = 0)
 {
     RtdbMng &realtime = RtdbMng::instance();
     if (realtime.attachShared(instance) != arp::rtdb::kOk) {
@@ -165,8 +201,8 @@ bool sendNodeCommand(const std::string &instance, qint64 code)
     arp::rtdb::CommandValue command;
     command.CTRLSIGNALID = code;
     command.CONTROLTYPE = 0;
-    command.OPERTYPE = 0;
-    command.SETTINGVALUE = 0;
+    command.OPERTYPE = operType;
+    command.SETTINGVALUE = settingValue;
     command.controlStep = 0;
     const bool ok = realtime.writeCommand(command) == arp::rtdb::kOk;
     realtime.close();
@@ -279,6 +315,165 @@ int startPair(QProcess *nodeA, QProcess *nodeB, const PairRun &run)
                     kProgramName, base, base + 3, attempt);
     }
     return -1;
+}
+
+// 主机上提交一批合成的在线改库：items 条明细，每条 CONTENTAFTER chars 个字符。
+bool commitModify(const QString &instance, int items, int chars)
+{
+    return sendNodeCommand(instance.toStdString(), PairCommandCommitTestModify, items, chars);
+}
+
+// 两个节点的改库日志都到了 version，备机（standbyStatus）核对过这个版本且一致；
+// 给了库时两边都已写库。
+bool modifyAligned(const QString &masterStatus, const QString &standbyStatus, qint64 version,
+                   bool withDb)
+{
+    const NodeStatus master = readStatus(masterStatus);
+    const NodeStatus standby = readStatus(standbyStatus);
+    return master.modifyVersion == version && standby.modifyVersion == version
+        && standby.checkedVersion == version && standby.channelEqual == 1
+        && (!withDb || (master.persistedVersion == version && standby.persistedVersion == version));
+}
+
+void printModify(const char *label, const QString &statusPath)
+{
+    const NodeStatus status = readStatus(statusPath);
+    std::fprintf(stderr,
+                 "%s: %s modify version=%lld checked=%lld equal=%d persisted=%lld loaded=%lld "
+                 "applied=%lld errors=%lld %s\n",
+                 kProgramName, label, static_cast<long long>(status.modifyVersion),
+                 static_cast<long long>(status.checkedVersion), status.channelEqual,
+                 static_cast<long long>(status.persistedVersion),
+                 static_cast<long long>(status.loadedVersion),
+                 static_cast<long long>(status.snapshotsApplied),
+                 static_cast<long long>(status.applyErrors),
+                 status.modifyError.toUtf8().constData());
+}
+
+// 从一个库读版本通道（DBMODIFYVERSION、CFGMODIFYINDEXLOG），转成 dbsync 的快照。
+bool readChannel(const QString &iniPath, arp::dbsync::VersionChannelSnapshot *channel)
+{
+    arp::db::Database db;
+    QString error;
+    QList<arp::DbRow> rows;
+    if (!db.loadFromIni(iniPath, &error) || !db.open(&error)
+        || !db.queryRows(QStringLiteral("SELECT ID, MODIFYFLAG, DBVERSION, MODIFYRESULT "
+                                        "FROM DBMODIFYVERSION"),
+                         QList<arp::DbParam>(), &rows, &error)) {
+        return false;
+    }
+    const QString format = QStringLiteral("yyyy-MM-dd HH:mm:ss");
+    for (int i = 0; i < rows.size(); ++i) {
+        arp::dbsync::DbModifyVersionRow row;
+        row.id = rows.at(i).at(0).text().toLongLong();
+        row.modifyFlag = arp::dbsync::OptInt::of(rows.at(i).at(1).text().toInt());
+        row.dbVersion = QDateTime::fromString(rows.at(i).at(2).text(), format);
+        row.modifyResult = arp::dbsync::OptInt::of(rows.at(i).at(3).text().toInt());
+        channel->versions.push_back(row);
+    }
+    rows.clear();
+    if (!db.queryRows(QStringLiteral("SELECT ID, INDEXID, MODIFYTIME, MODIFYCONTENT, SAVEHISTORY, "
+                                     "MODIFYUSER, SAVEUSER, INDEXTYPE FROM CFGMODIFYINDEXLOG"),
+                      QList<arp::DbParam>(), &rows, &error)) {
+        return false;
+    }
+    for (int i = 0; i < rows.size(); ++i) {
+        const arp::DbRow &cells = rows.at(i);
+        arp::dbsync::CfgModifyIndexRow row;
+        row.id = cells.at(0).text().toLongLong();
+        row.indexId = cells.at(1).text().toLongLong();
+        row.modifyTime = QDateTime::fromString(cells.at(2).text(), format);
+        row.modifyContent = cells.at(3).text();
+        row.saveHistory = cells.at(4).text().toInt();
+        row.modifyUser = cells.at(5).text();
+        row.saveUser = cells.at(6).text();
+        row.indexType = cells.at(7).text().toInt();
+        channel->indexes.push_back(row);
+    }
+    return true;
+}
+
+// 一个库里某张表的行数，读不到返回 -1。
+qint64 rowCount(const QString &iniPath, const char *table)
+{
+    arp::db::Database db;
+    QString error;
+    QList<arp::DbRow> rows;
+    if (!db.loadFromIni(iniPath, &error) || !db.open(&error)
+        || !db.queryRows(QStringLiteral("SELECT COUNT(*) FROM %1").arg(QLatin1String(table)),
+                         QList<arp::DbParam>(), &rows, &error)
+        || rows.isEmpty()) {
+        return -1;
+    }
+    return rows.at(0).at(0).text().toLongLong();
+}
+
+// 两个库的版本通道相等、版本通道里有 versions 个版本，明细与在线记录都是 details 条。
+void expectDatabasesAligned(const QString &iniA, const QString &iniB, qint64 versions,
+                            qint64 details, const char *name)
+{
+    arp::dbsync::VersionChannelSnapshot a;
+    arp::dbsync::VersionChannelSnapshot b;
+    const bool read = readChannel(iniA, &a) && readChannel(iniB, &b);
+    const bool same = read && arp::dbsync::versionChannelsEqual(a, b)
+        && a.indexes.size() == versions && a.versions.size() == 1;
+    const bool counts = rowCount(iniA, "CFGMODIFYLOG") == details
+        && rowCount(iniB, "CFGMODIFYLOG") == details && rowCount(iniA, "RTMODIFYONLINE") == details
+        && rowCount(iniB, "RTMODIFYONLINE") == details;
+    expectTrue(same && counts, name);
+}
+
+// 改库同步的编码与分段（进程内）：序列化往返不丢列；截断的报文解码失败；
+// 按上限分段后逐段应用，与整段应用的结果相同。
+void checkModifyCodec()
+{
+    using arp::dbmodify::DbModifyServer;
+    using arp::standby::ModifySync;
+    DbModifyServer master;
+    for (int batchNo = 0; batchNo < 6; ++batchNo) {
+        arp::dbmodify::OnlineModifyBatch batch;
+        batch.modifyUser = QStringLiteral("selftest");
+        batch.saveUser = QStringLiteral("selftest");
+        batch.modifyContent
+            = arp::dbmodify::Nullable<QString>::from(QStringLiteral("改库 %1").arg(batchNo));
+        for (int i = 0; i < 40; ++i) {
+            arp::dbmodify::OnlineModifyItem item;
+            item.tableType = 1;
+            item.tableId = 1 + i % 3;
+            item.recordId = i + 1;
+            item.modifyType = 2;
+            item.dbType = 1;
+            item.contentAfter
+                = arp::dbmodify::Nullable<QString>::from(QString(1000, QLatin1Char('x')));
+            batch.items.push_back(item);
+        }
+        master.commit(batch);
+    }
+    const arp::dbmodify::VersionSyncSnapshot all = master.syncAfter(0).snapshot;
+    const QByteArray bytes = ModifySync::encodeSnapshot(all);
+    arp::dbmodify::VersionSyncSnapshot decoded;
+    expectTrue(ModifySync::decodeSnapshot(bytes, &decoded)
+                   && ModifySync::encodeSnapshot(decoded) == bytes,
+               "codec: snapshot survives encode and decode");
+    expectTrue(!ModifySync::decodeSnapshot(bytes.left(bytes.size() - 3), &decoded),
+               "codec: truncated snapshot is rejected");
+    // 每个版本约 80 KB，上限 200 KB：每段两个版本，三段追平。
+    DbModifyServer standby;
+    int parts = 0;
+    while (standby.currentVersion() < master.currentVersion() && parts < 10) {
+        const arp::dbmodify::VersionSyncSnapshot part = ModifySync::limitSnapshot(
+            master.syncAfter(standby.currentVersion()).snapshot, 200000);
+        if (!standby.applySync(part).ok) {
+            break;
+        }
+        parts += 1;
+    }
+    expectTrue(standby.currentVersion() == 6 && parts == 3,
+               "codec: limited snapshots catch up in three parts");
+    const arp::dbsync::VersionChannelSnapshot stepped
+        = ModifySync::channelOf(standby.syncAfter(0).snapshot);
+    expectTrue(arp::dbsync::versionChannelsEqual(ModifySync::channelOf(all), stepped),
+               "codec: stepped catch-up gives the same version channel");
 }
 
 // 节点正常退出后，它的段应当已经释放，再附着得到「段不存在」。
@@ -410,6 +605,8 @@ int main(int argc, char *argv[])
         return runNodeMode();
     }
 
+    checkModifyCodec();
+
     QElapsedTimer budget;
     budget.start();
     QTemporaryDir tempDir;
@@ -457,6 +654,36 @@ int main(int argc, char *argv[])
         }, kWaitMs), "normal: both databases record node_a master and node_b standby");
     }
 
+    // 改库同步：主机提交 4 批。第 4 批 120 条、每条 1000 字，超过一次增量的上限（约 200 KB），
+    // 要单独成段并分块发。备机追平到版本 4，并用版本通道核对与主机一致。
+    QElapsedTimer modifyClock;
+    modifyClock.start();
+    for (int i = 0; i < 3; ++i) {
+        expectTrue(commitModify(instanceA, 5, 200), "modify: small batch queued on the master");
+    }
+    expectTrue(commitModify(instanceA, 120, 1000), "modify: large batch queued on the master");
+    const bool modifyCaughtUp
+        = waitUntil([&]() { return modifyAligned(statusA, statusB, 4, withDb); }, kWaitMs);
+    const qint64 modifyMs = modifyClock.elapsed();
+    if (!modifyCaughtUp) {
+        printModify("node_a", statusA);
+        printModify("node_b", statusB);
+    }
+    expectTrue(modifyCaughtUp,
+               "modify: standby caught up to version 4, version channel equals the master's");
+    std::printf("%s: modify catch-up %lld ms (4 versions, 135 details; standby applied %lld "
+                "snapshots, master sent %lld chunks; last database write %.1f ms on the master, "
+                "%.1f ms on the standby)\n",
+                kProgramName, static_cast<long long>(modifyMs),
+                static_cast<long long>(readStatus(statusB).snapshotsApplied),
+                static_cast<long long>(readStatus(statusA).chunksSent),
+                static_cast<double>(readStatus(statusA).storeLastFlushUs) / 1000.0,
+                static_cast<double>(readStatus(statusB).storeLastFlushUs) / 1000.0);
+    if (withDb) {
+        expectDatabasesAligned(iniA, iniB, 4, 135,
+                               "modify: both databases hold the same version channel and details");
+    }
+
     // 2. 杀主机，备机在心跳超时后升主。
     nodeA.kill();
     nodeA.waitForFinished(5000);
@@ -468,6 +695,12 @@ int main(int argc, char *argv[])
         std::printf("%s: RTNODEINFO after failover %s\n", kProgramName,
                     nodeRows(iniB).toUtf8().constData());
     }
+    // 对端不在时新主机单独提交一批改库，版本到 5。
+    expectTrue(commitModify(instanceB, 5, 200), "failover: modify batch queued on the new master");
+    expectTrue(waitUntil([&]() {
+        const NodeStatus b = readStatus(statusB);
+        return b.modifyVersion == 5 && (!withDb || b.persistedVersion == 5);
+    }, kWaitMs), "failover: the new master commits version 5 on its own");
 
     // 3. 恢复原主机：回到备，且任何时刻两边都不同时为主。
     // 主机偏好的节点恢复后，按现有判定规则重新成为主，另一个回到备。
@@ -500,6 +733,26 @@ int main(int argc, char *argv[])
                "recovery: both-master overlap stays within one heartbeat window");
     std::printf("%s: recovery overlap %lld ms (bound %d ms)\n", kProgramName,
                 static_cast<long long>(worstOverlap), kMaxOverlapMs);
+    // 重启的原主机先从自己的库装回版本 4（没有库时从 0 起），再从版本更高的备机追平到 5。
+    const bool modifyRecovered
+        = waitUntil([&]() { return modifyAligned(statusA, statusB, 5, withDb); }, kWaitMs);
+    const qint64 modifyRecoverMs = overlapClock.elapsed();
+    if (!modifyRecovered) {
+        printModify("node_a", statusA);
+        printModify("node_b", statusB);
+    }
+    expectTrue(modifyRecovered,
+               "recovery: restarted node_a catches up to version 5, channels equal");
+    const qint64 loaded = readStatus(statusA).loadedVersion;
+    std::printf("%s: recovery modify catch-up %lld ms after restart (loaded %lld versions from "
+                "the database, pulled %lld from the standby)\n",
+                kProgramName, static_cast<long long>(modifyRecoverMs),
+                static_cast<long long>(loaded), static_cast<long long>(5 - loaded));
+    if (withDb) {
+        expectTrue(loaded == 4, "recovery: restarted node_a loaded 4 versions from its database");
+        expectDatabasesAligned(iniA, iniB, 5, 140,
+                               "recovery: both databases hold the same channel and details");
+    }
     if (withDb) {
         expectTrue(waitUntil([&]() {
             return nodeRows(iniA) == QLatin1String("1/1 2/1") && nodeRows(iniB) == QLatin1String("1/1 2/1");

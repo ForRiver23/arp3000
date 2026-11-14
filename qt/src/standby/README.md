@@ -11,9 +11,9 @@
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
 | `arp_standby` | 库 | | 主备判定（只依赖 Qt5::Core） |
-| `arp_standby_pair` | 库 | | 主备节点：netbus 心跳、断面同步、只读状态文件 |
+| `arp_standby_pair` | 库 | | 主备节点：netbus 心跳、断面同步、改库同步与落库、只读状态文件 |
 | `arp_standby_selftest_check` | 自检 | `standby_selftest` | 判定规则的单元自检 |
-| `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后 |
+| `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后、改库同步（追平、核对、落库、重启装回） |
 | `arp_standby_sync_check` | 自检与测量 | `standby_sync` | 断面同步：负载下的滞后与带宽、双网去重、丢帧重发、两边整表一致。完整规模 `--points 100000` |
 
 ## 节点与报文
@@ -53,10 +53,50 @@
 
 原来的做法（每 200 毫秒一帧完整断面，正文上限 59000 字节）每个表超过约 1300 点就整帧不发，10 万点下备机收不到。
 
+## 改库同步
+
+在线改库日志（`arp_dbmodify` 的 `DbModifyServer`：CFGMODIFYINDEXLOG、CFGMODIFYLOG、RTMODIFYONLINE 按
+UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）在两个节点之间经同一条 netbus 追平
+（`src/modify_sync.h`），追平后用 `arp_dbsync` 的版本通道核对。
+
+- 两个节点每秒报告一次本机版本，版本变了、角色刚判清时立即报告。主机提交后已知对端版本的直接推增量。
+- 角色用 `dbsync::resolveNodeRoles` 判：本机与对端各一条记录，MAINSLAVESTATUS 取写回 RTNODEINFO 的同一个值
+  （对端心跳超时记未定），HOSTSLAVEPROP 取配置。一主一备时版本高的一方把增量发给版本低的一方：平时主机发给备机；
+  主机重启（没有库时版本从 0 起，有库时从库里装回）或备机临时升主时提交过，由版本高的备机发给主机。
+  双主、对端不在、未定时不同步。
+- 增量：`syncAfter(对端版本)` 用 QDataStream 序列化，一次只带一段连续版本（估算约 200 KB 封顶，单个版本再大也
+  整段带上），切成 48000 字节的块发（netbus 正文上限 60000）；对端拼完应用（`applySync` 校验连续性与明细条数），
+  再报告新版本，主机接着发下一段。起点不是本机当前版本的段是过时的重复，丢掉。
+- 核对：备机追平到主机的版本后请求一次主机的版本通道（DBMODIFYVERSION 与全部 CFGMODIFYINDEXLOG），用
+  `dbsync::versionChannelsEqual` 与本机比较，结果写进状态文件。
+- 提交只在主机上做；对端在、且对端报告的版本比本机高时拒绝（先追平，避免分叉）；日志还没从库里装回时拒绝。
+- 落库（给了 `--db-config`，`src/modify_log_store.h`）：启动时把库里的日志装回内存，内存里比库新的版本由节点
+  主循环写进库，驱动支持事务（arp_db ABI 3）时一段一个事务，失败整段回滚、隔一秒重写；旧驱动逐条自动提交，
+  先删掉上次写到一半的残行。两个节点共用一个库时，后写的一方看到库里已有这些版本就不重复插入。
+  日期列在 oracle、达梦上用 TO_DATE / TO_CHAR，其他驱动收发 `yyyy-MM-dd HH:mm:ss` 文本。
+
+### 实测（4 核，本机回环，SQLite，`arp_standby_pair_check`）
+
+| 项 | 数 |
+| --- | --- |
+| 主机连续提交 4 批（3 批各 5 条，1 批 120 条每条 1000 字，约 250 KB），备机追平、核对一致、两边写库 | 300–400 毫秒，2 到 3 段，8 到 10 块 |
+| 原主机重启：从库里装回 4 个版本，再从备机追平第 5 个（含重新选主） | 约 500 毫秒（无库时从 0 追平 5 个约 700 毫秒） |
+| 写库一段（120 条明细：CFGMODIFYLOG、RTMODIFYONLINE 各 120 行，另 3 行） | 一个事务约 4 毫秒；旧驱动逐条自动提交约 200 毫秒，追平 800–900 毫秒 |
+
+### 已知限制
+
+- 组态工具（canvas、draw、dbmaint）另有直接写 CFGMODIFYINDEXLOG、DBMODIFYVERSION 的做法，不带 CFGMODIFYLOG、
+  RTMODIFYONLINE 明细；这样的库装入时校验不过，节点不落库（状态 `storeError` 给出原因），只在内存里同步。
+  两种写法的统一、在线改库提交接到节点的入口，要与组态工具所在分道商定。
+- 双主期间各自提交过、版本号相同而内容不同（分叉）时只能由核对发现（`channelEqual` 为 0），不自动回退。
+- 同步的是改库日志本身；把 CFGMODIFYLOG 的修改内容应用到备机的配置表，要等 CONTENTBEFORE/CONTENTAFTER
+  的格式确认。
+
 ## 节点命令
 
 自检经节点自己的实时库命令队列（`writeCommand`，`CTRLSIGNALID` 取 `PairCommand`）控制节点：
-1、2 切断、恢复 A 平面，3、4 切断、恢复 B 平面，5 正常退出并释放实时库段，6 备机丢掉接下来 5 个同步数据帧。
+1、2 切断、恢复 A 平面，3、4 切断、恢复 B 平面，5 正常退出并释放实时库段，6 备机丢掉接下来 5 个同步数据帧，
+7 本机提交一批合成的在线改库（`SETTINGVALUE` 条明细，每条 `CONTENTAFTER` 为 `OPERTYPE` 个字符；只进改库日志）。
 自检收尾用 5 而不是强制结束：Linux 上被强制结束的进程留下的 System V 段要等下次同名建段才回收。
 
 节点的 netbus 进程名用 `--bus-name` 给（缺省 `standby_node`），两个节点取同一个值。接收端只投递给本机登记过的
@@ -92,6 +132,8 @@
 | `switches` | 切换记录条数 |
 | `started` | 判定是否已启动 |
 | `hostSlaveProp` | 本机主备偏好 |
+| `sync` | 断面同步计数（见上） |
+| `modify` | 改库同步：`version`、`peerVersion`、`commits`、`snapshotsSent`、`chunksSent`、`snapshotsApplied`、`versionsApplied`、`applyErrors`、`checks`、`checkedVersion`、`channelEqual`（-1 未核对、0 不一致、1 一致）、`rolesReason`、`lastError`、`lastCommitError`；落库 `storeEnabled`、`storeReady`、`loadedVersion`、`persistedVersion`、`storeWrites`、`storeFailures`、`storeLastFlushUs`、`storeError` |
 
 ## 切换结果写回已有列
 
@@ -109,4 +151,3 @@
 - 节点配置（节点名、偏好、端口）由命令行给，站点配置未接入。
 - 切换记录只保留最近 `kMaxSwitchRecords` 条，状态文件只给条数。
 - 心跳超时与同步周期在本机回环上验证，真实网络上的时延与丢包未测。
-- 改库同步（dbmodify 增量、dbsync 版本通道）未接入本节点，见阶段报告。
