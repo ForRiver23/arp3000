@@ -1,10 +1,12 @@
 // arp_standby_sync_check：双机实时断面同步（变化量增量 + 分片周期全量校核）的自检与测量。
 // 返回 0 表示全部通过。
 //
-// 本进程起两个节点子进程（--node，与 arp_standby_pair_check 同一个节点实现），双网 A、B 都在回环上，
-// 端口与实例名每次运行随机选取。再起一个负载子进程（--load）附着主机的实时库：
+// 本进程起两个节点子进程（--node，与 arp_standby_pair_check 同一个节点实现），
+// 双网 A、B 都在回环上。端口段在临时端口范围以外随机选取，节点绑不上时换一段重起；
+// 实例名、netbus 进程名带进程号和随机后缀，状态文件在临时目录里（tests/loopback_ports.h）。
+// 再起一个负载子进程（--load）附着主机的实时库：
 //   每秒改写 N 个遥测断面（每个点每秒变一次，与 scada 回写断面的方式相同，updateYcImages 成批写），
-//   每 50 毫秒改一次探针（1 号遥信，值是序号，时标是写入时刻的单调时钟纳秒）。
+//   每 200 毫秒改一次探针（1 号遥信，值是序号，时标是写入时刻的单调时钟纳秒）。
 // 本进程附着备机的实时库，读探针得到同步滞后（主机写入到备机断面可见）；从两个节点的只读状态文件
 // 读同步计数，算出带宽。负载进行到一半时让备机丢掉 5 个数据帧，量缺号请求与重发。
 // 负载结束后两边整表比较，遥测、遥信、遥脉必须完全一致。
@@ -15,6 +17,7 @@
 
 #include "arp/rtdb/rtdb_mng.h"
 
+#include "loopback_ports.h"
 #include "standby_pair_node.h"
 
 #include "arp/core/cli.h"
@@ -25,17 +28,13 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
-#include <QRandomGenerator>
 #include <QString>
 #include <QStringList>
-#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QUdpSocket>
 
 #include <algorithm>
 #include <chrono>
@@ -53,6 +52,7 @@ using arp::rtdb::RtdbMng;
 using arp::standby::PairCommandDropSyncFrames;
 using arp::standby::PairCommandStop;
 using arp::standby::StandbyPairNode;
+using arp::standby::kNodeExitNetworkUnavailable;
 
 const char kProgramName[] = "arp_standby_sync_check";
 const int kStartWaitMs = 20000;
@@ -119,6 +119,16 @@ struct NodeStatus {
     QJsonObject sync;
 };
 
+// 一次运行里两个节点共用的参数。
+struct PairRun {
+    QString instanceA;
+    QString instanceB;
+    QString statusA;
+    QString statusB;
+    QString busName;
+    int points = 0;
+};
+
 NodeStatus readStatus(const QString &path)
 {
     NodeStatus status;
@@ -140,28 +150,12 @@ qint64 counter(const NodeStatus &status, const char *name)
     return status.sync.value(QString::fromLatin1(name)).toString().toLongLong();
 }
 
-int allocatePortBlock(int count)
+void startNode(QProcess *node, const PairRun &run, int base, bool isFirst)
 {
-    const QHostAddress host(QHostAddress::LocalHost);
-    for (int attempt = 0; attempt < 64; ++attempt) {
-        const int base = QRandomGenerator::global()->bounded(20000, 60000 - count);
-        bool allFree = true;
-        for (int offset = 0; offset < count && allFree; ++offset) {
-            QTcpServer tcp;
-            QUdpSocket udp;
-            const quint16 port = static_cast<quint16>(base + offset);
-            allFree = tcp.listen(host, port) && udp.bind(host, port);
-        }
-        if (allFree) {
-            return base;
-        }
-    }
-    return -1;
-}
-
-void startNode(QProcess *node, const QString &instance, const QString &name, int hostProp,
-               int peerProp, int base, bool isFirst, int points, const QString &statusPath)
-{
+    const QString &instance = isFirst ? run.instanceA : run.instanceB;
+    const QString name = isFirst ? QStringLiteral("node_a") : QStringLiteral("node_b");
+    const int hostProp = isFirst ? 1 : 2;
+    const int peerProp = isFirst ? 2 : 1;
     const int localA = isFirst ? base : base + 2;
     const int peerA = isFirst ? base + 2 : base;
     const int localB = isFirst ? base + 1 : base + 3;
@@ -177,8 +171,10 @@ void startNode(QProcess *node, const QString &instance, const QString &name, int
                               << QStringLiteral("--port-peer-a") << QString::number(peerA)
                               << QStringLiteral("--port-local-b") << QString::number(localB)
                               << QStringLiteral("--port-peer-b") << QString::number(peerB)
-                              << QStringLiteral("--points") << QString::number(points)
-                              << QStringLiteral("--status-file") << statusPath);
+                              << QStringLiteral("--points") << QString::number(run.points)
+                              << QStringLiteral("--status-file")
+                              << (isFirst ? run.statusA : run.statusB)
+                              << QStringLiteral("--bus-name") << run.busName);
 }
 
 bool sendNodeCommand(const QString &instance, qint64 code)
@@ -209,7 +205,62 @@ void stopNode(QProcess *node, const QString &instance)
     }
 }
 
-// 负载子进程：附着主机实时库，按速率改写遥测断面，并每 50 毫秒改一次探针。
+// 节点收到了对端经 A、B 两个平面发来的报文（心跳也算）：双网都通了。
+bool planesCarrying(const NodeStatus &status)
+{
+    return counter(status, "busReceivedA") > 0 && counter(status, "busReceivedB") > 0;
+}
+
+void printStatusFile(const char *label, const QString &path)
+{
+    QFile file(path);
+    const QByteArray text = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("(none)");
+    std::fprintf(stderr, "%s: %s status %s\n", kProgramName, label, text.constData());
+}
+
+// 起两个节点并等到选主完成、双网都通。节点绑不上端口（别的自检同时选中了同一段）时
+// 两个都停掉，换一段端口重起。
+bool startPair(QProcess *nodeA, QProcess *nodeB, const PairRun &run)
+{
+    for (int attempt = 1; attempt <= arp::standby::kPortAttempts; ++attempt) {
+        const int base = arp::standby::allocateLoopbackPortBlock(4);
+        if (base < 0) {
+            std::fprintf(stderr, "%s: no free loopback port block\n", kProgramName);
+            return false;
+        }
+        QFile::remove(run.statusA);
+        QFile::remove(run.statusB);
+        startNode(nodeA, run, base, true);
+        startNode(nodeB, run, base, false);
+        const bool ready = waitUntil([&]() {
+            if (nodeA->state() == QProcess::NotRunning || nodeB->state() == QProcess::NotRunning) {
+                return true;
+            }
+            const NodeStatus a = readStatus(run.statusA);
+            const NodeStatus b = readStatus(run.statusB);
+            return a.role == 1 && b.role == 2 && planesCarrying(a) && planesCarrying(b);
+        }, kStartWaitMs);
+        const bool exitedA = nodeA->state() == QProcess::NotRunning;
+        const bool exitedB = nodeB->state() == QProcess::NotRunning;
+        if (ready && !exitedA && !exitedB) {
+            return true;
+        }
+        const bool portsBusy = (exitedA && nodeA->exitCode() == kNodeExitNetworkUnavailable)
+            || (exitedB && nodeB->exitCode() == kNodeExitNetworkUnavailable);
+        stopNode(nodeA, run.instanceA);
+        stopNode(nodeB, run.instanceB);
+        if (!portsBusy) {
+            printStatusFile("node_a", run.statusA);
+            printStatusFile("node_b", run.statusB);
+            return false;
+        }
+        std::printf("ports %d..%d taken while the nodes started, retrying (%d)\n", base, base + 3,
+                    attempt);
+    }
+    return false;
+}
+
+// 负载子进程：附着主机实时库，按速率改写遥测断面，并每 kProbePeriodMs 毫秒改一次探针。
 int runLoad(const QString &instance, int points, int seconds)
 {
     RtdbMng &db = RtdbMng::instance();
@@ -322,36 +373,30 @@ QByteArray dumpImage(const QString &instance, int points)
 
 int runCheck(int points, int seconds)
 {
-    const int base = allocatePortBlock(4);
-    if (base < 0) {
-        std::fprintf(stderr, "%s: no free loopback port block\n", kProgramName);
-        return 1;
-    }
     QTemporaryDir tempDir;
-    const QString tag = QStringLiteral("%1_%2")
-                            .arg(QCoreApplication::applicationPid())
-                            .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
-    const QString instanceA = QStringLiteral("sync_%1_a").arg(tag);
-    const QString instanceB = QStringLiteral("sync_%1_b").arg(tag);
-    const QString statusA = QDir(tempDir.path()).filePath(QStringLiteral("node_a.json"));
-    const QString statusB = QDir(tempDir.path()).filePath(QStringLiteral("node_b.json"));
+    const QString tag = arp::standby::uniqueRunTag();
+    PairRun run;
+    run.instanceA = QStringLiteral("sync_%1_a").arg(tag);
+    run.instanceB = QStringLiteral("sync_%1_b").arg(tag);
+    run.statusA = QDir(tempDir.path()).filePath(QStringLiteral("node_a.json"));
+    run.statusB = QDir(tempDir.path()).filePath(QStringLiteral("node_b.json"));
+    run.busName = QStringLiteral("sync_%1").arg(tag);
+    run.points = points;
+    const QString &instanceA = run.instanceA;
+    const QString &instanceB = run.instanceB;
+    const QString &statusA = run.statusA;
+    const QString &statusB = run.statusB;
     std::printf("== sync points=%d (x3 tables) rate=%d/s seconds=%d\n", points, points, seconds);
     std::fflush(stdout);
 
+    // 节点的断面一开始是空的（负载才写入点），没有启动时的全量要等。
     QProcess nodeA;
     QProcess nodeB;
-    startNode(&nodeA, instanceA, QStringLiteral("node_a"), 1, 2, base, true, points, statusA);
-    startNode(&nodeB, instanceB, QStringLiteral("node_b"), 2, 1, base, false, points, statusB);
-    const bool roles = waitUntil([&]() {
-        return readStatus(statusA).role == 1 && readStatus(statusB).role == 2;
-    }, kStartWaitMs);
-    expect(roles, "node_a is master and node_b standby");
-    // 等启动时的全量同步结束：备机应用到的帧序号追上主机的确认。
-    waitUntil([&]() {
-        const NodeStatus a = readStatus(statusA);
-        return counter(a, "framesSent") > 0 && counter(a, "ackedSeq") > 0
-            && counter(readStatus(statusB), "appliedSeq") >= counter(a, "ackedSeq");
-    }, kStartWaitMs);
+    if (!startPair(&nodeA, &nodeB, run)) {
+        std::fprintf(stderr, "%s: FAIL node_a master, node_b standby and both planes up\n",
+                     kProgramName);
+        return 1;
+    }
 
     QProcess load;
     load.setProcessChannelMode(QProcess::ForwardedErrorChannel);
@@ -370,8 +415,9 @@ int runCheck(int points, int seconds)
     const NodeStatus before = readStatus(statusA);
     const NodeStatus standbyBefore = readStatus(statusB);
     RtdbMng &db = RtdbMng::instance();
-    expect(db.attachShared(instanceB.toStdString()) == arp::rtdb::kOk,
-           "controller attaches the standby segment");
+    const arp::rtdb::WriteStatus attached = db.attachShared(instanceB.toStdString());
+    expect(attached == arp::rtdb::kOk,
+           "controller attaches the standby segment (status " + std::to_string(attached) + ")");
     load.write("go\n");
     load.waitForBytesWritten(1000);
     const std::int64_t loadStart = steadyNs();
@@ -484,6 +530,10 @@ int runCheck(int points, int seconds)
            "dropped frames were requested and resent");
     expect(readStatus(statusA).role == 1 && readStatus(statusB).role == 2, "roles unchanged");
 
+    if (g_failed != 0) {
+        printStatusFile("node_a", statusA);
+        printStatusFile("node_b", statusB);
+    }
     stopNode(&nodeA, instanceA);
     stopNode(&nodeB, instanceB);
     if (g_failed == 0) {
@@ -514,9 +564,10 @@ int main(int argc, char *argv[])
                        "两边断面一致。");
     cli.addOption("points", true, "每个断面表的点数，缺省 5000；完整规模用 100000（每秒全变一次）");
     cli.addOption("seconds", true, "负载秒数，缺省 6");
-    const char *internal[] = {"node",          "load",         "instance",     "name",
-                              "master-name",   "host-prop",    "peer-prop",    "port-local-a",
-                              "port-peer-a",   "port-local-b", "port-peer-b",  "status-file"};
+    const char *internal[] = {"node",         "load",        "instance",     "name",
+                              "master-name",  "host-prop",   "peer-prop",    "port-local-a",
+                              "port-peer-a",  "port-local-b", "port-peer-b", "status-file",
+                              "bus-name"};
     for (const char *name : internal) {
         const bool flag = std::strcmp(name, "node") == 0 || std::strcmp(name, "load") == 0;
         cli.addOption(name, !flag, "内部使用");
