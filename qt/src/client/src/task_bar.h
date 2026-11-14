@@ -39,6 +39,7 @@ class UserDirectory;
 
 namespace canvas {
 class SldRefresher;
+struct ElementInfo;
 struct RuntimeCatalog;
 }
 
@@ -132,6 +133,13 @@ public:
     void setSoundSink(SoundSink *sink);
     /* 任务栏告警灯和告警窗页签的灯正在闪（会闪的分类有未确认告警）。 */
     bool alarmFlashing() const;
+    /* 人工置数、封锁（sld-runtime 第 7 节）：对图元关联的点下发。action 1 置数、2 取消置数、3
+     * 封锁、 4 解除封锁；开关「置合」「置分」是置数
+     * 1、0（双点开关合位、分位两个点一起置）。要值班员或维护 登录。下发失败返回 false
+     * 并给出原因；下发后约 3 s 核对断面，没有执行时把原因写进信息区。 */
+    bool requestManual(const QString &elementId, int action, double value, QString *error);
+    /* 人工操作没有执行时的原因：缺省从操作记录（HTOPERATIONLOG.OPERATIONRESULT）取，自检换掉。 */
+    void setManualReasonLookup(const std::function<QString(int pointType, qint64 pointId)> &lookup);
     /* 报表接入：配置库连接交给报表页（db 为空就不交）；本机设置 report/autoPrint 打开时才启动自动打印。
      * 库由调用方持有，必须已打开并比任务栏活得久。settings 为空时用缺省的 QSettings。 */
     void attachReportDatabase(arp::db::Database *db, QSettings *settings = nullptr);
@@ -151,6 +159,7 @@ private slots:
     void onExit();
     void onClockTick();
     void onAlarmSettings();
+    void onManualRequested(const QString &elementId, int action, double value);
     void onMuteToggled(bool muted);
     void onAlarmFlash();
 
@@ -161,6 +170,10 @@ private:
     TaskBar &operator=(const TaskBar &) = delete;
 
     bool launchTool(Tool tool);
+    bool manualAllowed() const;
+    void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
+    QString manualReasonFromLog(int pointType, qint64 pointId) const;
+    QString manualNoteOf(const arp::canvas::ElementInfo &info) const;
     void buildBar();
     QMenu *buildStartMenu();
     void prepareWindow(QWidget *window) const;
@@ -213,6 +226,9 @@ private:
     std::unique_ptr<SoundSink> m_defaultSink;
     AlarmSoundController *m_sound;
     arp::canvas::SldRefresher *m_refresher;
+    arp::realtime::LiveDataSource *m_source;
+    arp::db::Database *m_db;
+    std::function<QString(int, qint64)> m_manualReason;
     arp::realtime::RtdbLiveDataSource m_live;
     QString m_instance;
     QString m_dbConfig;

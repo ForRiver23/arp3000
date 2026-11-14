@@ -35,6 +35,9 @@ const qreal kPortHitRadius = 8.0;
 const qreal kBlinkDimOpacity = 0.15;
 // 名称标注压在自己的图元上面、下一个图元下面（图元的 Z 值按次序每个加 1）。
 const qreal kLabelZOffset = 0.5;
+// 人工置数、封锁的小方牌边长（场景单位），挂在图形左侧、与图形顶边对齐，隔开 2。
+const qreal kManualBadge = 18.0;
+const qreal kManualBadgeGap = 2.0;
 
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
@@ -158,7 +161,16 @@ QString NodeGraphicsItem::labelText() const
 
 QRectF NodeGraphicsItem::boundingRect() const
 {
-    return symbolRect().adjusted(-kPortHitRadius, -kPortHitRadius, kPortHitRadius, kPortHitRadius);
+    const QRectF r =
+        symbolRect().adjusted(-kPortHitRadius, -kPortHitRadius, kPortHitRadius, kPortHitRadius);
+    // 运行画面上图形左侧要放得下人工置数、封锁的小方牌。
+    return runtime_ ? r.united(manualBadgeRect()) : r;
+}
+
+QRectF NodeGraphicsItem::manualBadgeRect() const {
+    const QRectF body = symbolRect();
+    return QRectF(body.left() - kManualBadge - kManualBadgeGap, body.top(), kManualBadge,
+                  kManualBadge);
 }
 
 // 鼠标认图形和端子一圈；名称是单独的标注，点名称选中的是标注。
@@ -358,6 +370,24 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), shownState(),
                                    body, look);
     painter->restore();
+    // 人工置数、封锁的标记（sld-style 第 11 节）：图形左上角一块小方牌，不闪。
+    if (hasDisplay_ && display_.manual != 0) {
+        const bool blocked = display_.manual == 2;
+        const QRectF badge = manualBadgeRect();
+        painter->save();
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(blocked ? arp::ui::SymbolColors::manualBlocked()
+                                  : arp::ui::SymbolColors::manualSet());
+        painter->drawRoundedRect(badge, 2.0, 2.0);
+        QFont font = painter->font();
+        font.setPixelSize(qRound(kManualBadge - 4.0));
+        font.setBold(true);
+        painter->setFont(font);
+        painter->setPen(QColor(255, 255, 255));
+        painter->drawText(badge, Qt::AlignCenter,
+                          blocked ? WiringScene::tr("封") : WiringScene::tr("置"));
+        painter->restore();
+    }
 }
 
 void NodeGraphicsItem::applyDecisionEffect(const DecisionPreviewStyle &style) {

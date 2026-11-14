@@ -81,6 +81,10 @@ QColor SymbolColors::interruptedBlock() { return QColor(255, 255, 255); }
 
 QColor SymbolColors::locateFrame() { return QColor(255, 255, 255); }
 
+QColor SymbolColors::manualSet() { return QColor(0, 150, 255); }
+
+QColor SymbolColors::manualBlocked() { return QColor(255, 140, 0); }
+
 bool SymbolColors::hasVoltage(double kv)
 {
     return findVoltage(kv) != nullptr;

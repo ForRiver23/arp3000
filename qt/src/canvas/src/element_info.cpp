@@ -5,6 +5,7 @@
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
+#include "arp/realtime/live_data_source.h"
 
 namespace arp {
 namespace canvas {
@@ -61,6 +62,13 @@ QString boundName(const CanvasSceneData &scene, const CanvasElement &element, qi
     return QString();
 }
 
+int manualOfStatus(qint64 status) {
+    if (status & arp::realtime::kLiveQualityBlocked) {
+        return 2;
+    }
+    return (status & arp::realtime::kLiveQualitySubstituted) ? 1 : 0;
+}
+
 /* 一行遥信：值是 0、1 这样的整数，品质按断面的品质和时标判。 */
 ElementSignalInfo digitalLine(const QString &role, qint64 id, const QString &name,
                               const SldRefresher *refresher, qint64 nowMs) {
@@ -75,6 +83,7 @@ ElementSignalInfo digitalLine(const QString &role, qint64 id, const QString &nam
     line.credibility = credibilityOf(refresher->connected(), present, point.status, point.timeTag,
                                      nowMs, refresher->periodMs());
     line.hasReading = present;
+    line.manual = manualOfStatus(point.status);
     if (present) {
         line.value = QString::number(qRound64(point.value));
         line.time = QDateTime::fromMSecsSinceEpoch(point.timeTag);
@@ -96,6 +105,7 @@ ElementSignalInfo analogLine(const QString &role, qint64 id, const QString &name
     line.credibility = credibilityOf(refresher->connected(), present, point.status, point.timeTag,
                                      nowMs, refresher->periodMs());
     line.hasReading = present;
+    line.manual = manualOfStatus(point.status);
     if (present) {
         line.value = QString::number(point.value, 'f', decimals);
         if (!unit.isEmpty()) {
@@ -162,6 +172,16 @@ QString credibilityText(Credibility credibility) {
     return QString();
 }
 
+QString qualityText(const ElementSignalInfo &line) {
+    if (line.manual == 1) {
+        return canvasTr("置数");
+    }
+    if (line.manual == 2) {
+        return canvasTr("封锁");
+    }
+    return credibilityText(line.credibility);
+}
+
 ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
                             const SldRefresher *refresher, const QString &elementId, qint64 nowMs) {
     ElementInfo info;
@@ -219,6 +239,7 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
             canvasTr("数据关联"), id,
             signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),
             catalog.analogUnits.value(id), decimals, refresher, nowMs);
+        info.analogIds << id;
     } else {
         /* 遥控、遥调、遥脉这类图元：只有描述，刷新器不读它们的值。 */
         const PointBinding *point = scene.bindingForElement(elementId);

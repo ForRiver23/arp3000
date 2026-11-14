@@ -324,7 +324,30 @@ DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connect
             state.visible = false;
         }
     }
+    state.manual = manualOf(binding);
     return state;
+}
+
+int SldRefresher::manualOf(const ElementBinding &binding) const {
+    QList<qint64> statuses;
+    if (binding.kind == RuntimeKind::Switch || binding.kind == RuntimeKind::Indicator) {
+        statuses << m_digital.value(binding.closedPointId).status;
+        if (binding.doublePoint && binding.openPointId > 0) {
+            statuses << m_digital.value(binding.openPointId).status;
+        }
+    } else if (binding.kind == RuntimeKind::Telemetry) {
+        statuses << m_analog.value(binding.analogPointId).status;
+    }
+    int manual = 0;
+    for (int i = 0; i < statuses.size(); ++i) {
+        if (statuses.at(i) & arp::realtime::kLiveQualityBlocked) {
+            return 2;
+        }
+        if (statuses.at(i) & arp::realtime::kLiveQualitySubstituted) {
+            manual = 1;
+        }
+    }
+    return manual;
 }
 
 DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected,

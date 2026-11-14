@@ -890,6 +890,51 @@ void checkElementInfo() {
            QStringLiteral("信息卡：断链时品质为中断"));
 }
 
+/* 人工置数、封锁（sld-runtime 第 7 节）：Substituted、Blocked
+ * 两位不算品质无效，封锁的点时标不动也不算 过期；图元的 manual 是 1 置数、2
+ * 封锁；信息卡的品质写「置数」「封锁」；别的品质位照样算无效。 */
+void checkManualMarks() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement element;
+    element.id = QStringLiteral("cb");
+    element.layerId = data.layers().first().id;
+    element.label = element.id;
+    element.graId = arp::symbols::SymbolKindBreaker;
+    data.elements().append(element);
+    PointBinding binding;
+    binding.elementId = element.id;
+    binding.tableKind = PointTableKind::RtDigital;
+    binding.signalId = 104;
+    data.setBinding(binding);
+    const RuntimeCatalog catalog;
+    StubSource source;
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compileBindings(data, catalog));
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    source.setDigital(104, 1.0, 0x20, now);
+    refresher.refreshAt(now);
+    DisplayState state = refresher.stateOf(QStringLiteral("cb"));
+    expect(state.manual == 1 && !state.interrupted && state.credibility == Credibility::Normal,
+           QStringLiteral("置数的点按正常显示，标记为置数"));
+    const ElementInfo set = describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    expect(!set.lines.isEmpty() && qualityText(set.lines.first()) == QStringLiteral("置数"),
+           QStringLiteral("信息卡的品质写置数"));
+
+    source.setDigital(104, 1.0, 0x10, now - 3600000);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("cb"));
+    expect(state.manual == 2 && !state.interrupted, QStringLiteral("封锁的点时标不动也不算过期"));
+
+    source.setDigital(104, 1.0, 0x21, now);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("cb"));
+    expect(state.interrupted && state.manual == 1, QStringLiteral("别的品质位照样算无效"));
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -907,6 +952,7 @@ int main(int argc, char **argv)
     checkToolTips();
     checkNameLabels();
     checkElementInfo();
+    checkManualMarks();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

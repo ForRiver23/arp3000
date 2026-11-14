@@ -16,6 +16,9 @@
 #include <QGraphicsObject>
 #include <QGuiApplication>
 #include <QHideEvent>
+#include <QContextMenuEvent>
+#include <QInputDialog>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QScreen>
 #include <QGraphicsView>
@@ -78,7 +81,8 @@ SldView::SldView(QWidget *parent)
       m_refresher(nullptr),
       m_card(new ElementCard(this)),
       m_hoverTimer(new QTimer(this)),
-      m_cardTimer(new QTimer(this)) {
+      m_cardTimer(new QTimer(this)),
+      m_manualAllowed(false) {
     setObjectName(QStringLiteral("sld.view"));
     connect(m_scene, SIGNAL(elementSelectionChanged(QString)), this, SIGNAL(elementClicked(QString)));
     m_view->setObjectName(QStringLiteral("sld.canvas"));
@@ -274,6 +278,9 @@ arp::canvas::ElementInfo SldView::describe(const QString &elementId) const {
     if (!info.lines.isEmpty() && m_alarmLookup) {
         info.alarms = m_alarmLookup(info.digitalIds);
     }
+    if (!info.lines.isEmpty() && m_manualNoteLookup) {
+        info.manualNote = m_manualNoteLookup(info);
+    }
     return info;
 }
 
@@ -296,6 +303,78 @@ QPoint SldView::viewPosOf(const QString &elementId) const {
     const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
     return node != nullptr ? m_view->mapFromScene(node->sceneSymbolRect().center())
                            : QPoint(-1, -1);
+}
+
+void SldView::setManualAllowed(bool allowed) { m_manualAllowed = allowed; }
+
+void SldView::setManualNoteLookup(
+    const std::function<QString(const arp::canvas::ElementInfo &)> &lookup) {
+    m_manualNoteLookup = lookup;
+}
+
+int SldView::manualStateOf(const QString &elementId) const {
+    const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
+    return node != nullptr && node->hasDisplayState() ? node->displayState().manual : 0;
+}
+
+QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
+    arp::canvas::ElementBinding binding;
+    if (elementId.isEmpty() || m_refresher == nullptr ||
+        !m_refresher->bindingOf(elementId, &binding) ||
+        binding.kind == arp::canvas::RuntimeKind::Unbound) {
+        return nullptr;
+    }
+    const bool isSwitch = binding.kind == arp::canvas::RuntimeKind::Switch;
+    const bool analog = binding.kind == arp::canvas::RuntimeKind::Telemetry;
+    const int state = manualStateOf(elementId);
+    QMenu *menu = new QMenu(parent);
+    menu->setObjectName(QStringLiteral("sld.manualMenu"));
+    if (!m_manualAllowed) {
+        QAction *hint = menu->addAction(tr("人工置数、封锁要先用值班员或维护用户登录"));
+        hint->setEnabled(false);
+        menu->addSeparator();
+    }
+    const auto add = [this, menu, elementId](const QString &text, const char *name, int action,
+                                             double value, bool enabled) -> QAction * {
+        QAction *item = menu->addAction(text);
+        item->setObjectName(QLatin1String(name));
+        item->setEnabled(enabled && m_manualAllowed);
+        connect(item, &QAction::triggered, this, [this, elementId, action, value]() {
+            emit manualRequested(elementId, action, value);
+        });
+        return item;
+    };
+    if (isSwitch) {
+        add(tr("置合"), "manual.close", 1, 1.0, state != 2);
+        add(tr("置分"), "manual.open", 1, 0.0, state != 2);
+    }
+    QAction *set = menu->addAction(tr("人工置数…"));
+    set->setObjectName(QStringLiteral("manual.set"));
+    set->setEnabled(state != 2 && m_manualAllowed);
+    connect(set, &QAction::triggered, this, [this, elementId, analog]() {
+        bool ok = false;
+        double value = 0.0;
+        const QString title = tr("人工置数");
+        if (analog) {
+            value =
+                QInputDialog::getDouble(this, title, tr("置数值："), 0.0, -1.0e9, 1.0e9, 3, &ok);
+        } else {
+            const QStringList choices = QStringList()
+                                        << tr("0（分 / 复归）") << tr("1（合 / 动作）")
+                                        << tr("2（不定）") << tr("3（无效）");
+            const QString picked =
+                QInputDialog::getItem(this, title, tr("置数值："), choices, 1, false, &ok);
+            value = choices.indexOf(picked);
+        }
+        if (ok) {
+            emit manualRequested(elementId, 1, value);
+        }
+    });
+    add(tr("取消置数"), "manual.cancel", 2, 0.0, state == 1);
+    menu->addSeparator();
+    add(tr("封锁"), "manual.block", 3, 0.0, state == 0);
+    add(tr("解除封锁"), "manual.unblock", 4, 0.0, state == 2);
+    return menu;
 }
 
 QWidget *SldView::canvasViewport() const { return m_view->viewport(); }
@@ -378,6 +457,16 @@ bool SldView::eventFilter(QObject *watched, QEvent *event) {
             case QEvent::MouseMove:
                 onHover(static_cast<QMouseEvent *>(event)->pos());
                 break;
+            case QEvent::ContextMenu: {
+                hideCard();
+                const QContextMenuEvent *menuEvent = static_cast<QContextMenuEvent *>(event);
+                QMenu *menu = buildManualMenu(elementAtViewPos(menuEvent->pos()), this);
+                if (menu != nullptr) {
+                    menu->setAttribute(Qt::WA_DeleteOnClose, true);
+                    menu->popup(menuEvent->globalPos());
+                }
+                return true;
+            }
             case QEvent::Leave:
             case QEvent::MouseButtonPress:
                 m_hoverTimer->stop();

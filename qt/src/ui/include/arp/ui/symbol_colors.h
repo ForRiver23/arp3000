@@ -24,6 +24,9 @@ public:
     static QColor interruptedBlock();
     // 画面上「定位」框出图元的框（白色，围在白底块外一圈）。
     static QColor locateFrame();
+    // 人工操作的标记（sld-style 第 11 节）：置数蓝底、封锁橙底，上面白字「置」「封」。
+    static QColor manualSet();
+    static QColor manualBlocked();
 
     // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。
     static bool hasVoltage(double kv);
