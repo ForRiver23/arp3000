@@ -32,6 +32,8 @@ struct ConfigSnapshot {
     QList<ConfigRow<arp::RTDIGITAL>> digitals;
     QList<ConfigRow<arp::RTCONTROL>> controls;
     QList<ConfigRow<arp::RTPOWER>> powers;
+    /* 遥设（ARPSET）。按主键 YSSIGNALID 升序。 */
+    QList<ConfigRow<arp::ARPSET>> setpoints;
     QList<ConfigRow<arp::acquire::CFGCOMMPORT>> ports;
     QList<ConfigRow<arp::acquire::CFGSECTION>> sections;
     QList<ConfigRow<arp::acquire::HTDAYSTORE>> dayStores;

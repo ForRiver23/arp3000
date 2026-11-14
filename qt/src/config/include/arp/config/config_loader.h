@@ -30,6 +30,9 @@ public:
     bool loadDigitals(arp::db::Database &db, QList<ConfigRow<arp::RTDIGITAL>> *out, QString *error) const;
     bool loadControls(arp::db::Database &db, QList<ConfigRow<arp::RTCONTROL>> *out, QString *error) const;
     bool loadPowers(arp::db::Database &db, QList<ConfigRow<arp::RTPOWER>> *out, QString *error) const;
+    /* 遥设（ARPSET）。 */
+    bool loadSetpoints(arp::db::Database &db, QList<ConfigRow<arp::ARPSET>> *out,
+                       QString *error) const;
     bool loadPorts(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGCOMMPORT>> *out,
                    QString *error) const;
     bool loadSections(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGSECTION>> *out,

@@ -425,6 +425,34 @@ TableSpec<arp::RTPOWER> rtPowerSpec() {
     return spec;
 }
 
+// 表 ARPSET，主键 YSSIGNALID。遥设点：通道（CHANNELTYPE）、装置、节点内序号和点号与遥控同一套。
+TableSpec<arp::ARPSET> arpSetSpec() {
+    TableSpec<arp::ARPSET> spec;
+    spec.tableName = "ARPSET";
+    spec.keyName = "YSSIGNALID";
+    spec.ints = {
+        {"YSSIGNALID", &arp::ARPSET::YSSIGNALID},
+        {"SITEID", &arp::ARPSET::SITEID},
+        {"BAYID", &arp::ARPSET::BAYID},
+        {"EQUIPID", &arp::ARPSET::EQUIPID},
+        {"CHANNELTYPE", &arp::ARPSET::CHANNELTYPE},
+        {"NODEALIAID", &arp::ARPSET::NODEALIAID},
+        {"UNITLOGICID", &arp::ARPSET::UNITLOGICID},
+        {"UNITID", &arp::ARPSET::UNITID},
+        {"UNITMODELID", &arp::ARPSET::UNITMODELID},
+        {"CPUADR", &arp::ARPSET::CPUADR},
+        {"SEQINNODE", &arp::ARPSET::SEQINNODE},
+        {"POINTID", &arp::ARPSET::POINTID},
+        {"NEEDCHECKVALUE", &arp::ARPSET::NEEDCHECKVALUE}
+    };
+    spec.texts = {
+        {"YSSIGNALNAME", &arp::ARPSET::YSSIGNALNAME},
+        {"MMSVARNAME", &arp::ARPSET::MMSVARNAME},
+        {"SHORTADDR61850", &arp::ARPSET::SHORTADDR61850}
+    };
+    return spec;
+}
+
 // 表 CFGSECTION，主键 SECTID。
 TableSpec<arp::acquire::CFGSECTION> cfgSectionSpec() {
     TableSpec<arp::acquire::CFGSECTION> spec;

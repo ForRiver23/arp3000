@@ -64,6 +64,10 @@ const ConfigRow<arp::RTPOWER> *findPower(const ConfigSnapshot &snapshot, qint64 
     return firstWhere(snapshot.powers, &arp::RTPOWER::YMSIGNALID, ymSignalId);
 }
 
+const ConfigRow<arp::ARPSET> *findSetpoint(const ConfigSnapshot &snapshot, qint64 ysSignalId) {
+    return firstWhere(snapshot.setpoints, &arp::ARPSET::YSSIGNALID, ysSignalId);
+}
+
 const ConfigRow<arp::acquire::CFGCOMMPORT> *findPort(const ConfigSnapshot &snapshot,
                                                      qint64 portId) {
     return firstWhere(snapshot.ports, &arp::acquire::CFGCOMMPORT::PORTID, portId);
@@ -118,6 +122,11 @@ QList<const ConfigRow<arp::RTCONTROL> *> controlsOfUnit(const ConfigSnapshot &sn
 QList<const ConfigRow<arp::RTPOWER> *> powersOfUnit(const ConfigSnapshot &snapshot,
                                                     qint64 unitId) {
     return listWhere(snapshot.powers, &arp::RTPOWER::UNITID, unitId);
+}
+
+QList<const ConfigRow<arp::ARPSET> *> setpointsOfUnit(const ConfigSnapshot &snapshot,
+                                                      qint64 unitId) {
+    return listWhere(snapshot.setpoints, &arp::ARPSET::UNITID, unitId);
 }
 
 } // namespace config
