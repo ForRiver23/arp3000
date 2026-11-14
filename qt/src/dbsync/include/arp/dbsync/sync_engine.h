@@ -83,7 +83,6 @@ public:
                    const QVector<ChannelEndpoint>& endpoints);
 
     QString lastReason() const;
-    const SyncReport& lastReport() const;
 
 private:
     SyncReport m_last;
