@@ -24,6 +24,9 @@ function(arp_dbmaint_cxx11 target_name)
     endif()
 endfunction()
 
+# 导入、导出、备份、恢复的无界面库与命令行程序（archive/README.md）。
+add_subdirectory(archive)
+
 set(ARP_DBMAINT_SOURCES
     dbmaint_schema.cpp
     dbmaint_style.cpp

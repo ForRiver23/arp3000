@@ -330,18 +330,12 @@ QVector<ArpDbParam> rawParams(const QList<DbParam> &params) {
     return raw;
 }
 
-/* 版本 2 的行回调：每列按类型取出，NULL 与空串、空二进制分开。 */
-int collectRowsV2(void *userData,
-                  int32_t columnCount,
-                  const char *const *columnNames,
-                  const ArpDbValue *values) {
-    (void)columnNames;
-    QList<DbRow> *rows = static_cast<QList<DbRow> *>(userData);
-    if (columnCount <= 0 || values == 0) {
-        rows->append(DbRow());
-        return 0;
-    }
+/* 版本 2 的一行：每列按类型取出，NULL 与空串、空二进制分开。 */
+DbRow rowFromValues(int32_t columnCount, const ArpDbValue *values) {
     DbRow row;
+    if (columnCount <= 0 || values == 0) {
+        return row;
+    }
     for (int i = 0; i < columnCount; ++i) {
         const ArpDbValue &value = values[i];
         DbValue cell;
@@ -356,8 +350,26 @@ int collectRowsV2(void *userData,
         }
         row.append(cell);
     }
-    rows->append(row);
+    return row;
+}
+
+int collectRowsV2(void *userData,
+                  int32_t columnCount,
+                  const char *const *columnNames,
+                  const ArpDbValue *values) {
+    (void)columnNames;
+    static_cast<QList<DbRow> *>(userData)->append(rowFromValues(columnCount, values));
     return 0;
+}
+
+/* 逐行交给 DbRowSink；接收方返回 false 时让驱动停下。 */
+int forwardRowV2(void *userData,
+                 int32_t columnCount,
+                 const char *const *columnNames,
+                 const ArpDbValue *values) {
+    (void)columnNames;
+    db::DbRowSink *sink = static_cast<db::DbRowSink *>(userData);
+    return sink->onRow(rowFromValues(columnCount, values)) ? 0 : 1;
 }
 
 } // namespace
@@ -651,6 +663,41 @@ bool arp::db::Database::execParams(const QString &sql, const QList<DbParam> &par
             detail = QString::fromUtf8("错误码 %1").arg(rc);
         }
         return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(detail));
+    }
+    if (errorMessage != 0) {
+        errorMessage->clear();
+    }
+    return true;
+}
+
+bool arp::db::Database::queryEach(const QString &sql, const QList<DbParam> &params, DbRowSink *sink,
+                                  QString *errorMessage) {
+    if (sink == 0) {
+        return setError(errorMessage, QString::fromUtf8("结果接收方为空"));
+    }
+    if (!m_loaded || m_connection == 0) {
+        return setError(errorMessage, QString::fromUtf8("连接未打开"));
+    }
+    if (m_apiV2 == 0) {
+        return setError(errorMessage, QString::fromUtf8("驱动只支持 ABI 版本 1，不能参数化查询"));
+    }
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    const QVector<ArpDbParam> raw = rawParams(params);
+    int rc = ARP_DB_ERR_QUERY;
+    try {
+        rc = m_apiV2->query_params(m_apiV2, m_connection, sqlUtf8.constData(), raw.constData(),
+                                   raw.size(), forwardRowV2, sink);
+    } catch (const std::exception &ex) {
+        return setError(errorMessage, QString::fromUtf8("查询失败: %1").arg(QString::fromUtf8(ex.what())));
+    } catch (...) {
+        return setError(errorMessage, QString::fromUtf8("查询失败"));
+    }
+    if (rc != ARP_DB_OK) {
+        QString detail = driverDetail(m_api, QString());
+        if (detail.isEmpty()) {
+            detail = QString::fromUtf8("错误码 %1").arg(rc);
+        }
+        return setError(errorMessage, QString::fromUtf8("查询失败: %1").arg(detail));
     }
     if (errorMessage != 0) {
         errorMessage->clear();
