@@ -1,0 +1,173 @@
+#include "wf_service.h"
+
+#include "control_channel.h"
+
+#include "arp/db/database.h"
+#include "arp/wf/gate.h"
+#include "arp/wf/integrated_checker.h"
+#include "arp/wf/rule_evaluator.h"
+#include "arp/wf/state_view.h"
+#include "arp/wf/ticket_runner.h"
+#include "arp/wf/ticket_store.h"
+#include "arp/wf/wf_config_loader.h"
+#include "arp/wf/wf_convention.h"
+
+#include <QCoreApplication>
+
+namespace arp {
+namespace client {
+
+namespace {
+
+QString trService(const char *text) {
+    return QCoreApplication::translate("arp::client::WfService", text);
+}
+
+}  // namespace
+
+WfService::ModeChecker::ModeChecker(WfService *owner) : m_owner(owner) {}
+
+void WfService::ModeChecker::check(const wf::OperationRequest &request, const wf::StateView &view,
+                                   Callback done) {
+    const arp::SYSINFOTABLE &sys = m_owner->m_config.sysInfo();
+    const wf::WfMode mode = wf::wfModeOf(sys.ISWFEXIST, sys.WFTYPE);
+    if (mode == wf::WfMode::Integrated) {
+        m_owner->m_integrated->check(request, view, done);
+        return;
+    }
+    if (mode == wf::WfMode::Device && m_owner->m_device != nullptr) {
+        m_owner->m_device->check(request, view, done);
+        return;
+    }
+    // 独立五防装置还没有厂家规约驱动：五防不可用，按不通过处理。
+    wf::CheckResult result;
+    result.allowed = false;
+    result.wfResult = wf::WfResultUnavailable;
+    result.source = wf::CheckSource::Config;
+    result.message = trService("五防装置没有接入，五防不可用，按不通过处理");
+    done(result);
+}
+
+WfService::WfService(QObject *parent)
+    : QObject(parent),
+      m_db(nullptr),
+      m_evaluator(new wf::LuaRuleEvaluator()),
+      m_device(nullptr),
+      m_mode(this),
+      m_empty(new wf::SimulatedStateView()),
+      m_live(nullptr),
+      m_sink(new TicketControlSink(this)),
+      m_runner(nullptr),
+      m_writer(nullptr),
+      m_results(nullptr),
+      m_session(nullptr),
+      m_directory(nullptr) {
+    m_integrated.reset(new wf::IntegratedChecker(&m_config, m_evaluator.get()));
+    m_gate.reset(new wf::Gate(&m_config, &m_mode));
+}
+
+WfService::~WfService() {
+    // 执行器先于校验器和存取拆掉，免得它在析构里还用到它们。
+    m_sink->setRunner(nullptr);
+    delete m_runner;
+    m_runner = nullptr;
+}
+
+bool WfService::load(db::Database *db, QString *error) {
+    wf::WfTables tables;
+    if (db == nullptr || !wf::WfConfigLoader().load(*db, &tables, error)) {
+        return false;
+    }
+    setTables(tables);
+    setDatabase(db);
+    return true;
+}
+
+void WfService::setTables(const wf::WfTables &tables) {
+    m_config.reset(tables);
+    emit configChanged();
+}
+
+void WfService::setDatabase(db::Database *db) {
+    if (m_runner != nullptr && m_runner->busy()) {
+        return;
+    }
+    m_db = db;
+    m_store.reset(db != nullptr ? new wf::TicketStore(db) : nullptr);
+    rebuildRunner();
+}
+
+void WfService::rebuildRunner() {
+    delete m_runner;
+    m_runner = nullptr;
+    if (m_store != nullptr) {
+        m_runner = new wf::TicketRunner(&m_config, m_store.get(), m_gate.get(), this);
+        m_runner->setLiveView(&liveView());
+        m_runner->setControlSink(m_sink);
+    }
+    m_sink->setRunner(m_runner);
+    emit runnerChanged();
+}
+
+void WfService::setDeviceChecker(wf::Checker *checker) { m_device = checker; }
+
+void WfService::setLiveView(const wf::StateView *view) {
+    m_live = view;
+    if (m_runner != nullptr) {
+        m_runner->setLiveView(&liveView());
+    }
+}
+
+void WfService::setWriter(ControlCommandWriter *writer) {
+    m_writer = writer;
+    m_sink->setWriter(writer);
+}
+
+void WfService::setResults(ControlResultSource *results) {
+    m_results = results;
+    m_sink->setResults(results);
+}
+
+void WfService::setPeople(const ui::Session *session, const ui::UserDirectory *directory) {
+    m_session = session;
+    m_directory = directory;
+}
+
+const wf::WfConfig &WfService::config() const { return m_config; }
+
+wf::Checker *WfService::gate() const { return m_gate.get(); }
+
+const wf::StateView &WfService::liveView() const { return m_live != nullptr ? *m_live : *m_empty; }
+
+wf::TicketStore *WfService::store() const { return m_store.get(); }
+
+wf::TicketRunner *WfService::runner() const { return m_runner; }
+
+TicketControlSink *WfService::sink() const { return m_sink; }
+
+ControlCommandWriter *WfService::writer() const { return m_writer; }
+
+ControlResultSource *WfService::results() const { return m_results; }
+
+const ui::Session *WfService::session() const { return m_session; }
+
+const ui::UserDirectory *WfService::directory() const { return m_directory; }
+
+bool WfService::hasWf() const { return m_config.sysInfo().ISWFEXIST != 0; }
+
+qint64 WfService::controlOfDigital(qint64 YXSIGNALID) const {
+    return m_config.controlOfDigital(YXSIGNALID);
+}
+
+QString WfService::equipName(qint64 EQUIPID) const {
+    const arp::CFGEQUIP *equip = m_config.findEquip(EQUIPID);
+    return equip != nullptr ? equip->EQUIPNAME : QString();
+}
+
+QString WfService::controlName(qint64 CTRLSIGNALID) const {
+    const arp::RTCONTROL *control = m_config.findControl(CTRLSIGNALID);
+    return control != nullptr ? control->CTRLSIGNALNAME : QString();
+}
+
+}  // namespace client
+}  // namespace arp

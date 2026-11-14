@@ -5,7 +5,11 @@
 #include "alarm_settings_dialog.h"
 #include "alarm_sound.h"
 #include "alarm_window.h"
+#include "control_dialog.h"
 #include "memory_user_directory.h"
+#include "ticket_window.h"
+#include "wf_service.h"
+#include "arp/wf/wf_config.h"
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/report/report_auto_printer.h"
@@ -903,6 +907,83 @@ bool checkManual(TaskBar *bar, QString *error) {
     return true;
 }
 
+/* 五防接到主接线图上（docs/ui/wf-client.md）：有关联遥控的开关右键有「遥控…」和「加入操作票」，
+ * 遥控打开遥控确认对话框；没登录时这两项不能点；「应用功能 → 操作票」打开操作票窗口。
+ * 五防配置用代码里的合成行（样例开关 844 的位置遥信 4 关联遥控 9001）。 */
+bool checkWfMenu(TaskBar *bar, QString *error) {
+    SldView *sld = bar->sldView();
+    QString switchId;
+    qint64 equipId = 0;
+    const arp::canvas::CanvasSceneData &scene = sld->document().sceneData();
+    for (int i = 0; i < scene.bindings().size(); ++i) {
+        if (scene.bindings().at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
+            scene.bindings().at(i).signalId == 4) {
+            switchId = scene.bindings().at(i).elementId;
+        }
+    }
+    for (int i = 0; i < scene.elements().size(); ++i) {
+        if (scene.elements().at(i).id == switchId) {
+            equipId = scene.elements().at(i).equipId;
+        }
+    }
+    arp::wf::WfTables tables;
+    arp::SYSINFOTABLE sys;
+    sys.ISWFEXIST = 1;
+    sys.WFTYPE = 1;
+    tables.sysInfo << sys;
+    arp::CFGEQUIP equip;
+    equip.EQUIPID = equipId;
+    equip.EQUIPNAME = QObject::tr("合成断路器");
+    equip.EQUIPTYPE = 1;
+    equip.STATEYXID = 4;
+    tables.equips << equip;
+    arp::RTDIGITAL digital;
+    digital.YXSIGNALID = 4;
+    digital.EQUIPID = equipId;
+    digital.LINKCTRLID = 9001;
+    tables.digitals << digital;
+    arp::RTCONTROL control;
+    control.CTRLSIGNALID = 9001;
+    control.CTRLSIGNALNAME = QObject::tr("合成断路器遥控");
+    control.EQUIPID = equipId;
+    control.NEEDWFCHECK = 1;
+    tables.controls << control;
+    bar->wfService()->setTables(tables);
+
+    bar->logout();
+    std::unique_ptr<QMenu> locked(sld->buildContextMenu(switchId, nullptr));
+    const QMenu *lockedTicket =
+        locked == nullptr ? nullptr : locked->findChild<QMenu *>(QStringLiteral("wf.ticket"));
+    if (locked == nullptr || menuItemEnabled(locked.get(), "wf.control") ||
+        lockedTicket == nullptr || lockedTicket->isEnabled()) {
+        return failWith(error, QObject::tr("没登录时遥控、开票的菜单项能点"));
+    }
+    QString loginError;
+    bar->loginWith(QObject::tr("维护"), QString(), &loginError);
+    std::unique_ptr<QMenu> menu(sld->buildContextMenu(switchId, nullptr));
+    const QMenu *ticket =
+        menu == nullptr ? nullptr : menu->findChild<QMenu *>(QStringLiteral("wf.ticket"));
+    if (menu == nullptr || !menuItemEnabled(menu.get(), "wf.control") || ticket == nullptr ||
+        !ticket->isEnabled() || ticket->actions().size() != 2) {
+        return failWith(error, QObject::tr("开关的右键菜单没有遥控和加入操作票"));
+    }
+    if (!bar->openControl(switchId)) {
+        return failWith(error, QObject::tr("遥控确认对话框没有打开"));
+    }
+    ControlDialog *dialog = sld->findChild<ControlDialog *>(QStringLiteral("control.dialog"));
+    if (dialog == nullptr || dialog->lastCheck().RULEID != 0 ||
+        dialog->stage() == ControlDialog::Stage::Selecting) {
+        return failWith(error, QObject::tr("遥控确认对话框的状态不对"));
+    }
+    dialog->close();
+    if (bar->openTickets() == nullptr ||
+        bar->findChild<TicketWindow *>(QStringLiteral("ticket.window")) == nullptr) {
+        return failWith(error, QObject::tr("操作票窗口没有打开"));
+    }
+    bar->wfService()->setTables(arp::wf::WfTables());
+    return true;
+}
+
 /* 开始菜单（NS3000 版式）：横幅、系统运行、应用功能、维护工具、调试工具、用户登录、退出系统。 */
 bool checkStartMenu(TaskBar *bar, QString *error)
 {
@@ -1021,7 +1102,7 @@ int runClientCheck()
                         && checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error)
                         && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
                         && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
-                        && checkManual(&bar, &error)
+                        && checkManual(&bar, &error) && checkWfMenu(&bar, &error)
                         && checkUserDirectory(&error) && checkAlarmCategory(&error)
                         && checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
 

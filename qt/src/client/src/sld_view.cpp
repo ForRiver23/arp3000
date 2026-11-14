@@ -377,6 +377,27 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
     return menu;
 }
 
+void SldView::setExtraMenu(const std::function<void(QMenu *, const QString &)> &extra) {
+    m_extraMenu = extra;
+}
+
+QMenu *SldView::buildContextMenu(const QString &elementId, QWidget *parent) {
+    QMenu *menu = buildManualMenu(elementId, parent);
+    if (elementId.isEmpty() || !m_extraMenu) {
+        return menu;
+    }
+    if (menu == nullptr) {
+        menu = new QMenu(parent);
+        menu->setObjectName(QStringLiteral("sld.contextMenu"));
+    }
+    m_extraMenu(menu, elementId);
+    if (menu->actions().isEmpty()) {
+        delete menu;
+        return nullptr;
+    }
+    return menu;
+}
+
 QWidget *SldView::canvasViewport() const { return m_view->viewport(); }
 
 /* 卡摆在鼠标右下方，放不下时翻到左边、上边，不出屏幕。 */
@@ -460,7 +481,7 @@ bool SldView::eventFilter(QObject *watched, QEvent *event) {
             case QEvent::ContextMenu: {
                 hideCard();
                 const QContextMenuEvent *menuEvent = static_cast<QContextMenuEvent *>(event);
-                QMenu *menu = buildManualMenu(elementAtViewPos(menuEvent->pos()), this);
+                QMenu *menu = buildContextMenu(elementAtViewPos(menuEvent->pos()), this);
                 if (menu != nullptr) {
                     menu->setAttribute(Qt::WA_DeleteOnClose, true);
                     menu->popup(menuEvent->globalPos());

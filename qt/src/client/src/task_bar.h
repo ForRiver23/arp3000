@@ -21,6 +21,12 @@ class QTimer;
 class QToolButton;
 
 namespace arp {
+namespace wf {
+class StateView;
+}
+}  // namespace arp
+
+namespace arp {
 
 class RealtimeWindow;
 
@@ -57,6 +63,9 @@ class DbAlarmFeed;
 class ProcessGuard;
 class SldView;
 class SoundSink;
+class RtdbControlWriter;
+class TicketWindow;
+class WfService;
 struct AlarmEvent;
 
 /* 运行主程序的主窗口：停靠在屏幕底部的任务栏，版式同 NS3000：左边「开始」菜单和快捷按钮，
@@ -146,6 +155,14 @@ public:
     /* 报表接入：配置库连接交给报表页（db 为空就不交）；本机设置 report/autoPrint 打开时才启动自动打印。
      * 库由调用方持有，必须已打开并比任务栏活得久。settings 为空时用缺省的 QSettings。 */
     void attachReportDatabase(arp::db::Database *db, QSettings *settings = nullptr);
+    /* 五防与操作票：从配置库装五防配置，操作票存这个库；遥控经实时库命令队列下发。库由调用方持有，
+     * 必须已打开并比任务栏活得久。装不上时原因进信息区，遥控对话框按配置空着处理（不经五防）。 */
+    void attachWf(arp::db::Database *db);
+    WfService *wfService() const;
+    /* 主接线图右键「遥控…」：图元关联的遥控（遥信的关联遥控，或遥控图元）；没有时返回 false。 */
+    bool openControl(const QString &elementId);
+    /* 「应用功能 → 操作票」。返回操作票窗口。 */
+    TicketWindow *openTickets();
 
 private slots:
     void onSwitchClicked(const QString &elementId);
@@ -163,6 +180,7 @@ private slots:
     void onClockTick();
     void onAlarmSettings();
     void onManualRequested(const QString &elementId, int action, double value);
+    void onOpenTickets();
     void onMuteToggled(bool muted);
     void onAlarmFlash();
 
@@ -173,6 +191,10 @@ private:
     TaskBar &operator=(const TaskBar &) = delete;
 
     bool launchTool(Tool tool);
+    /* 图元关联的遥控、设备（主接线图右键的遥控、开票用）。 */
+    qint64 controlOfElement(const QString &elementId, qint64 *yxId) const;
+    qint64 equipOfElement(const QString &elementId) const;
+    void addWfActions(QMenu *menu, const QString &elementId);
     bool manualAllowed() const;
     void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
     QString manualReasonFromLog(int pointType, qint64 pointId) const;
@@ -243,6 +265,10 @@ private:
     QSettings *m_reportSettings;
     arp::report::ReportAutoPrinter *m_reportPrinter;
     std::unique_ptr<RtdbManualPort> m_manualPort;
+    WfService *m_wf;
+    std::unique_ptr<RtdbControlWriter> m_controlWriter;
+    std::unique_ptr<arp::wf::StateView> m_wfLive;
+    QWidget *m_ticketWindow;
 };
 
 } // namespace client

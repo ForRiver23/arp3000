@@ -78,6 +78,10 @@ public:
     /* 右键菜单：有关联的图元「人工置数…」「取消置数」「封锁」「解除封锁」，开关类另有「置合」「置分」；
      * 没有关联时返回 nullptr。菜单归调用方。按当前的人工状态决定哪几项能点。 */
     QMenu *buildManualMenu(const QString &elementId, QWidget *parent);
+    /* 右键菜单里人工操作之外的项（遥控、加入操作票）：弹出前由调用方往菜单里加。 */
+    void setExtraMenu(const std::function<void(QMenu *, const QString &)> &extra);
+    /* 图元的右键菜单：人工操作的项加上 setExtraMenu 给的项；都没有时返回 nullptr。菜单归调用方。 */
+    QMenu *buildContextMenu(const QString &elementId, QWidget *parent);
     /* 图元关联的点现在的人工状态：0 没有、1 置数、2 封锁。 */
     int manualStateOf(const QString &elementId) const;
     /* 人工操作的说明（谁、什么时候起），信息卡上用；运行程序按 scada 的本机记录给。 */
@@ -144,6 +148,7 @@ private:
     QPoint m_hoverPos;
     bool m_manualAllowed;
     std::function<QString(const arp::canvas::ElementInfo &)> m_manualNoteLookup;
+    std::function<void(QMenu *, const QString &)> m_extraMenu;
 };
 
 } // namespace client

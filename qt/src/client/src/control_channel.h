@@ -1,0 +1,126 @@
+#ifndef ARP_CLIENT_CONTROL_CHANNEL_H
+#define ARP_CLIENT_CONTROL_CHANNEL_H
+
+#include "arp/wf/control_sink.h"
+
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QTimer>
+#include <QtGlobal>
+
+namespace arp {
+namespace wf {
+class TicketRunner;
+class WfConfig;
+}  // namespace wf
+
+namespace client {
+
+/*
+ * 客户端的遥控通道：遥控确认对话框和操作票的遥控项都经这里下发和读回结果。
+ * 下发经命令队列（实时库 writeCommand），命令里带五防结果、操作人、监护人、票号与项号（rtdb 布局 10）。
+ * 遥控结果现在由 scada 消费，客户端读不到；性能分道在加不消费的只读游标（readControlResultSince，
+ * 结果带票号、项号），到了以后实现一个 ControlResultSource 接上，别处不用改。在那之前产品里没有结果来源：
+ * 遥控对话框不等返校，操作票的遥控项不能执行；自检用内存实现。
+ */
+
+/* 一个遥控阶段的结果（前置回执或 scada 判的超时）。 */
+struct ControlOutcome {
+    qint64 CTRLSIGNALID = 0;
+    qint64 controlStep = 0;  // 阶段，取值同 scada 的 control_phase（1 选择、2 执行、3 撤销）
+    qint64 resultCode = 0;  // 取值同 scada 的 control_result（0 成功、1 拒绝、2 超时、3 未选择）
+    qint64 ticketId = 0;  // 票内遥控时带回的票号、项号；读法不带时为 0
+    qint64 ticketItem = 0;
+};
+
+/* 遥控阶段：选择、执行、撤销（scada 的 control_phase）。 */
+qint64 controlStepSelect();
+qint64 controlStepExecute();
+qint64 controlStepCancel();
+bool controlSucceeded(const ControlOutcome &outcome);
+/* 给运行人员看的结果，如「选择成功」「执行失败：超时」。 */
+QString controlOutcomeText(const ControlOutcome &outcome);
+
+/* 写遥控命令。 */
+class ControlCommandWriter {
+public:
+    ControlCommandWriter() = default;
+    virtual ~ControlCommandWriter();
+    ControlCommandWriter(const ControlCommandWriter &) = delete;
+    ControlCommandWriter &operator=(const ControlCommandWriter &) = delete;
+
+    /* 写一条遥控命令（选择、执行或撤销），带五防结果、人名和票号。写不进时返回假，error 是原因。 */
+    virtual bool write(const wf::ControlOrder &order, qint64 controlStep, QString *error) = 0;
+};
+
+/* 经实时库命令队列下发。控制类型取 RTCONTROL.CONTROLTYPE（config 不归本类所有，可为空）。 */
+class RtdbControlWriter : public ControlCommandWriter {
+public:
+    explicit RtdbControlWriter(const wf::WfConfig *config);
+    bool write(const wf::ControlOrder &order, qint64 controlStep, QString *error) override;
+
+private:
+    const wf::WfConfig *m_config;
+};
+
+/* 遥控结果的来源。 */
+class ControlResultSource {
+public:
+    ControlResultSource() = default;
+    virtual ~ControlResultSource();
+    ControlResultSource(const ControlResultSource &) = delete;
+    ControlResultSource &operator=(const ControlResultSource &) = delete;
+
+    /* 上次取过之后新到的结果，按到达顺序。 */
+    virtual QList<ControlOutcome> take() = 0;
+};
+
+/* 内存里的结果（自检、演示）：push 进来的结果由 take 取走。 */
+class MemoryControlResultSource : public ControlResultSource {
+public:
+    void push(const ControlOutcome &outcome);
+    QList<ControlOutcome> take() override;
+
+private:
+    QList<ControlOutcome> m_pending;
+};
+
+/*
+ * 操作票遥控项的出口（TicketRunner 的 ControlSink）：写选择 → 等选择成功 → 写执行 → 等执行结果 →
+ * 交回 TicketRunner::controlFinished。等结果的总时限由 TicketRunner 管（它超时后本类的回执不再被理会）。
+ * 没有结果来源时不能执行遥控项：sendControl 返回假，票在这一项停下。
+ */
+class TicketControlSink : public QObject, public wf::ControlSink {
+    Q_OBJECT
+
+public:
+    explicit TicketControlSink(QObject *parent = nullptr);
+
+    void setRunner(wf::TicketRunner *runner);
+    void setWriter(ControlCommandWriter *writer);
+    void setResults(ControlResultSource *results);
+    void setPollMs(int ms);
+
+    bool sendControl(const wf::ControlOrder &order, QString *error) override;
+    /* 有一个遥控项正在等结果。 */
+    bool busy() const;
+
+private:
+    void poll();
+    void finish(bool succeeded, const QString &message);
+    bool matches(const ControlOutcome &outcome) const;
+
+    wf::TicketRunner *m_runner;
+    ControlCommandWriter *m_writer;
+    ControlResultSource *m_results;
+    wf::ControlOrder m_order;
+    qint64 m_step;
+    bool m_waiting;
+    QTimer m_poll;
+};
+
+}  // namespace client
+}  // namespace arp
+
+#endif

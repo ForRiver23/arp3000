@@ -1,0 +1,425 @@
+#include "control_dialog.h"
+
+#include "control_channel.h"
+#include "duty_people.h"
+#include "wf_service.h"
+
+#include "arp/ui/metrics.h"
+#include "arp/ui/role.h"
+#include "arp/ui/session.h"
+#include "arp/ui/status_tone.h"
+#include "arp/ui/text_role.h"
+#include "arp/ui/widgets.h"
+#include "arp/wf/checker.h"
+#include "arp/wf/state_view.h"
+#include "arp/wf/wf_convention.h"
+
+#include <QButtonGroup>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPointer>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QVBoxLayout>
+
+namespace arp {
+namespace client {
+
+namespace {
+
+const qint64 kNoOperType = -1;
+
+}  // namespace
+
+ControlDialog::ControlDialog(WfService *service, const ControlTarget &target, QWidget *parent)
+    : QDialog(parent),
+      m_service(service),
+      m_target(target),
+      m_operType(kNoOperType),
+      m_stage(Stage::Choose),
+      m_token(0),
+      m_waitStep(0),
+      m_operGroup(nullptr),
+      m_wfLabel(nullptr),
+      m_detail(nullptr),
+      m_people(nullptr),
+      m_status(nullptr),
+      m_select(nullptr),
+      m_execute(nullptr),
+      m_cancel(nullptr) {
+    setObjectName(QStringLiteral("control.dialog"));
+    setWindowTitle(tr("遥控"));
+    setWindowModality(Qt::WindowModal);
+    // 按 scada 的兜底时限等结果；等不到按超时。
+    m_deadline.setSingleShot(true);
+    m_deadline.setInterval(wf::kControlResultTimeoutMs);
+    connect(&m_deadline, &QTimer::timeout, this, [this]() {
+        m_poll.stop();
+        setStage(m_waitStep == controlStepSelect() ? Stage::Ready : Stage::Done,
+                 m_waitStep == controlStepSelect()
+                     ? tr("等返校超时，选择没有成功")
+                     : tr("等执行结果超时，到告警窗的操作记录里查看"));
+    });
+    m_poll.setInterval(100);
+    connect(&m_poll, &QTimer::timeout, this, [this]() { poll(); });
+    // 只给了遥控号时按五防配置补齐设备和状态遥信（显示位置、缺省操作要用）。
+    wf::OperationRequest filled;
+    filled.CTRLSIGNALID = m_target.CTRLSIGNALID;
+    filled.EQUIPID = m_target.EQUIPID;
+    filled.YXID = m_target.YXID;
+    wf::completeRequest(m_service->config(), &filled);
+    m_target.EQUIPID = filled.EQUIPID;
+    m_target.YXID = filled.YXID;
+    build();
+    // 缺省选与当前位置相反的操作；位置不明时由操作人自己选。
+    wf::PointState state;
+    const qint64 yx = m_target.YXID;
+    if (yx > 0 && m_service->liveView().readDigital(yx, &state) && state.usable) {
+        setOperType(state.value > 0.5 ? wf::kOperTypeOpen : wf::kOperTypeClose);
+    } else {
+        setStage(Stage::Choose, tr("请选择分闸或合闸"));
+    }
+}
+
+ControlDialog::~ControlDialog() {
+    // 作废还没回来的五防校验回调。
+    ++m_token;
+}
+
+void ControlDialog::build() {
+    const int gap = ui::Metrics::gap();
+    QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    root->setSpacing(gap * 2);
+
+    QFormLayout *head = new QFormLayout();
+    const QString device = m_target.deviceName.isEmpty() ? m_service->equipName(m_target.EQUIPID)
+                                                         : m_target.deviceName;
+    QLabel *deviceLabel = new QLabel(device, this);
+    deviceLabel->setObjectName(QStringLiteral("control.device"));
+    head->addRow(tr("设备："), deviceLabel);
+    head->addRow(tr("遥控："), new QLabel(m_service->controlName(m_target.CTRLSIGNALID), this));
+    QLabel *position = new QLabel(positionText(), this);
+    position->setObjectName(QStringLiteral("control.position"));
+    head->addRow(tr("当前位置："), position);
+    QWidget *operRow = new QWidget(this);
+    QHBoxLayout *operLayout = new QHBoxLayout(operRow);
+    operLayout->setContentsMargins(0, 0, 0, 0);
+    m_operGroup = new QButtonGroup(this);
+    QRadioButton *open = new QRadioButton(tr("分闸"), operRow);
+    open->setObjectName(QStringLiteral("control.open"));
+    QRadioButton *close = new QRadioButton(tr("合闸"), operRow);
+    close->setObjectName(QStringLiteral("control.close"));
+    m_operGroup->addButton(open, int(wf::kOperTypeOpen));
+    m_operGroup->addButton(close, int(wf::kOperTypeClose));
+    operLayout->addWidget(open);
+    operLayout->addWidget(close);
+    operLayout->addStretch(1);
+    connect(m_operGroup,
+            static_cast<void (QButtonGroup::*)(QAbstractButton *)>(&QButtonGroup::buttonClicked),
+            this, [this](QAbstractButton *button) { setOperType(m_operGroup->id(button)); });
+    head->addRow(tr("操作："), operRow);
+    root->addLayout(head);
+
+    QGroupBox *wfBox = new QGroupBox(tr("五防"), this);
+    QVBoxLayout *wfLayout = new QVBoxLayout(wfBox);
+    m_wfLabel = new ui::StatusLabel(QString(), wfBox);
+    m_wfLabel->setObjectName(QStringLiteral("control.wf"));
+    m_wfLabel->setWordWrap(true);
+    m_detail = new ui::WrapLabel(QString(), wfBox);
+    m_detail->setObjectName(QStringLiteral("control.wfDetail"));
+    ui::TextRoles::apply(m_detail, ui::TextRole::Hint);
+    m_detail->hide();
+    wfLayout->addWidget(m_wfLabel);
+    wfLayout->addWidget(m_detail);
+    root->addWidget(wfBox);
+
+    m_people = new DutyPeopleBox(m_service->session(), m_service->directory(), false, this);
+    root->addWidget(m_people);
+
+    m_status = new ui::WrapLabel(QString(), this);
+    m_status->setObjectName(QStringLiteral("control.status"));
+    root->addWidget(m_status);
+
+    QDialogButtonBox *buttons = new QDialogButtonBox(this);
+    m_select = new ui::CommandButton(tr("选择"), ui::CommandRole::Primary, this);
+    m_select->setObjectName(QStringLiteral("control.select"));
+    m_execute = new ui::CommandButton(tr("执行"), ui::CommandRole::Primary, this);
+    m_execute->setObjectName(QStringLiteral("control.execute"));
+    m_cancel = new ui::CommandButton(tr("撤销"), ui::CommandRole::Cancel, this);
+    m_cancel->setObjectName(QStringLiteral("control.cancel"));
+    QPushButton *closeButton = new QPushButton(tr("关闭"), this);
+    closeButton->setObjectName(QStringLiteral("control.closeDialog"));
+    buttons->addButton(m_select, QDialogButtonBox::ActionRole);
+    buttons->addButton(m_execute, QDialogButtonBox::ActionRole);
+    buttons->addButton(m_cancel, QDialogButtonBox::ActionRole);
+    buttons->addButton(closeButton, QDialogButtonBox::RejectRole);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    const auto report = [this](bool ok, const QString &error) {
+        if (!ok) {
+            m_status->setText(error);
+        }
+    };
+    connect(m_select, &QPushButton::clicked, this, [this, report]() {
+        QString error;
+        report(select(&error), error);
+    });
+    connect(m_execute, &QPushButton::clicked, this, [this, report]() {
+        QString error;
+        report(execute(&error), error);
+    });
+    connect(m_cancel, &QPushButton::clicked, this, [this, report]() {
+        QString error;
+        report(cancelControl(&error), error);
+    });
+    root->addWidget(buttons);
+
+    const QFontMetrics metrics(font());
+    resize(metrics.averageCharWidth() * 56, sizeHint().height());
+}
+
+QString ControlDialog::positionText() const {
+    wf::PointState state;
+    if (m_target.YXID <= 0 || !m_service->liveView().readDigital(m_target.YXID, &state)) {
+        return tr("不明");
+    }
+    if (!state.usable) {
+        return tr("不明（品质不可用）");
+    }
+    return state.value > 0.5 ? tr("合") : tr("分");
+}
+
+wf::OperationRequest ControlDialog::request() const {
+    wf::OperationRequest request;
+    request.EQUIPID = m_target.EQUIPID;
+    request.YXID = m_target.YXID;
+    request.CTRLSIGNALID = m_target.CTRLSIGNALID;
+    request.OPERTYPE = m_operType;
+    request.operatorName = m_operatorName;
+    request.supervisorName = m_supervisorName;
+    return request;
+}
+
+void ControlDialog::setOperType(qint64 OPERTYPE) {
+    if (m_stage == Stage::Selecting || m_stage == Stage::Selected || m_stage == Stage::Executing) {
+        return;
+    }
+    m_operType = OPERTYPE;
+    QAbstractButton *button = m_operGroup->button(int(OPERTYPE));
+    if (button != nullptr) {
+        button->setChecked(true);
+    }
+    startCheck(false);
+}
+
+void ControlDialog::startCheck(bool thenSelect) {
+    if (m_operType == kNoOperType) {
+        return;
+    }
+    const quint64 token = ++m_token;
+    setStage(Stage::Checking, thenSelect ? tr("正在五防校验，通过后下发选择…") : QString());
+    m_wfLabel->setTone(ui::StatusTone::Normal);
+    m_wfLabel->setText(tr("正在五防校验…"));
+    m_detail->hide();
+    QPointer<ControlDialog> self(this);
+    m_service->gate()->check(request(), m_service->liveView(),
+                             [self, token, thenSelect](const wf::CheckResult &result) {
+                                 if (self.isNull() || self->m_token != token) {
+                                     return;
+                                 }
+                                 self->onChecked(result, thenSelect);
+                             });
+}
+
+void ControlDialog::onChecked(const wf::CheckResult &result, bool thenSelect) {
+    m_check = result;
+    QString text;
+    ui::StatusTone tone = ui::StatusTone::Normal;
+    if (result.source == wf::CheckSource::NotChecked) {
+        text = tr("不经五防：%1").arg(result.message);
+    } else if (result.allowed) {
+        text = tr("五防校验通过");
+    } else if (result.wfResult == wf::WfResultUnavailable) {
+        text = tr("五防不可用，不能遥控：%1").arg(result.message);
+        tone = ui::StatusTone::CommBreak;
+    } else {
+        text = tr("五防不通过，不能遥控：%1").arg(result.message);
+        tone = ui::StatusTone::Alarm;
+    }
+    m_wfLabel->setTone(tone);
+    m_wfLabel->setText(text);
+    // 规则写错之类的原因只给维护人员看。
+    const ui::Session *session = m_service->session();
+    const bool maintainer = session != nullptr && session->allows(ui::Role::Maintenance);
+    m_detail->setText(tr("维护信息：%1").arg(result.detail));
+    m_detail->setVisible(maintainer && !result.detail.isEmpty());
+    if (!result.allowed) {
+        setStage(Stage::Blocked, tr("五防不通过，不下发"));
+        return;
+    }
+    if (thenSelect) {
+        sendSelect();
+        return;
+    }
+    setStage(Stage::Ready, tr("核对操作人、监护人后点「选择」"));
+}
+
+bool ControlDialog::select(QString *error) {
+    if (m_stage != Stage::Ready) {
+        *error = m_stage == Stage::Blocked ? tr("五防不通过，不能遥控") : tr("现在不能选择");
+        return false;
+    }
+    if (m_service->writer() == nullptr) {
+        *error = tr("实时库未连接，不能遥控");
+        return false;
+    }
+    if (!m_people->verify(error)) {
+        return false;
+    }
+    m_operatorName = m_people->operatorName();
+    m_supervisorName = m_people->supervisorName();
+    // 断面可能已经变了：下发前按核对过的人员再校验一次。
+    startCheck(true);
+    return true;
+}
+
+void ControlDialog::sendSelect() {
+    m_order = wf::controlOrderOf(request(), m_check);
+    ControlResultSource *results = m_service->results();
+    if (results != nullptr) {
+        results->take();
+    }
+    QString error;
+    if (!m_service->writer()->write(m_order, controlStepSelect(), &error)) {
+        setStage(Stage::Ready, tr("选择没有下发：%1").arg(error));
+        return;
+    }
+    if (results == nullptr) {
+        setStage(Stage::Selected,
+                 tr("选择已下发。返校结果在这里暂时看不到，到告警窗的操作记录里核对后"
+                    "再执行"));
+        return;
+    }
+    m_waitStep = controlStepSelect();
+    setStage(Stage::Selecting, tr("选择已下发，等待返校…"));
+    m_poll.start();
+    m_deadline.start();
+}
+
+bool ControlDialog::execute(QString *error) {
+    if (m_stage != Stage::Selected) {
+        *error = tr("先选择，返校成功后再执行");
+        return false;
+    }
+    ControlResultSource *results = m_service->results();
+    if (!m_service->writer()->write(m_order, controlStepExecute(), error)) {
+        return false;
+    }
+    if (results == nullptr) {
+        setStage(Stage::Done, tr("执行已下发，结果到告警窗的操作记录里查看"));
+        return true;
+    }
+    m_waitStep = controlStepExecute();
+    setStage(Stage::Executing, tr("执行已下发，等待结果…"));
+    m_poll.start();
+    m_deadline.start();
+    return true;
+}
+
+bool ControlDialog::cancelControl(QString *error) {
+    if (m_stage != Stage::Selected) {
+        *error = tr("没有选择，不用撤销");
+        return false;
+    }
+    if (!m_service->writer()->write(m_order, controlStepCancel(), error)) {
+        return false;
+    }
+    setStage(Stage::Ready, tr("已撤销选择"));
+    return true;
+}
+
+void ControlDialog::poll() {
+    ControlResultSource *results = m_service->results();
+    if (results == nullptr) {
+        m_poll.stop();
+        return;
+    }
+    const QList<ControlOutcome> outcomes = results->take();
+    for (int i = 0; i < outcomes.size(); ++i) {
+        const ControlOutcome &outcome = outcomes.at(i);
+        if (outcome.CTRLSIGNALID != m_order.CTRLSIGNALID || outcome.controlStep != m_waitStep ||
+            outcome.ticketId != 0) {
+            continue;
+        }
+        m_poll.stop();
+        m_deadline.stop();
+        const QString text = controlOutcomeText(outcome);
+        if (m_waitStep == controlStepSelect()) {
+            setStage(controlSucceeded(outcome) ? Stage::Selected : Stage::Ready,
+                     controlSucceeded(outcome) ? tr("返校成功，可以执行") : text);
+        } else {
+            setStage(Stage::Done, controlSucceeded(outcome) ? tr("遥控成功") : text);
+        }
+        return;
+    }
+}
+
+void ControlDialog::done(int result) {
+    // 选择了没有执行就关窗：撤销选择。
+    if (m_stage == Stage::Selected && m_service->writer() != nullptr) {
+        QString error;
+        m_service->writer()->write(m_order, controlStepCancel(), &error);
+    }
+    m_poll.stop();
+    m_deadline.stop();
+    QDialog::done(result);
+}
+
+void ControlDialog::setStage(Stage stage, const QString &status) {
+    m_stage = stage;
+    m_status->setText(status);
+    refreshButtons();
+    emit stageChanged();
+}
+
+void ControlDialog::refreshButtons() {
+    const bool idle = m_stage == Stage::Choose || m_stage == Stage::Ready ||
+                      m_stage == Stage::Blocked || m_stage == Stage::Done;
+    m_select->setEnabled(canSelect());
+    m_execute->setEnabled(canExecute());
+    m_cancel->setEnabled(canCancel());
+    const QList<QAbstractButton *> opers = m_operGroup->buttons();
+    for (int i = 0; i < opers.size(); ++i) {
+        opers.at(i)->setEnabled(idle);
+    }
+}
+
+void ControlDialog::setResultTimeoutMs(int ms) { m_deadline.setInterval(ms); }
+
+qint64 ControlDialog::operType() const { return m_operType; }
+
+ControlDialog::Stage ControlDialog::stage() const { return m_stage; }
+
+const wf::CheckResult &ControlDialog::lastCheck() const { return m_check; }
+
+const wf::ControlOrder &ControlDialog::lastOrder() const { return m_order; }
+
+QString ControlDialog::wfText() const { return m_wfLabel->text(); }
+
+QString ControlDialog::statusText() const { return m_status->text(); }
+
+bool ControlDialog::canSelect() const {
+    return m_stage == Stage::Ready && m_service->writer() != nullptr;
+}
+
+bool ControlDialog::canExecute() const { return m_stage == Stage::Selected; }
+
+bool ControlDialog::canCancel() const { return m_stage == Stage::Selected; }
+
+DutyPeopleBox *ControlDialog::people() const { return m_people; }
+
+}  // namespace client
+}  // namespace arp
