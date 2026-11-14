@@ -642,6 +642,20 @@ bool orphanedSegment(const QSharedMemory &segment)
 #endif
 }
 
+// 宿主是否已经建过段。Linux 上 Qt 的共享段靠 ftok 键文件，宿主建段时持着 Qt 内部锁创建它。
+// 附着方在键文件出现之前不能调 attach()：attach() 会顺带创建并「拥有」Qt 内部锁用的信号量，
+// 下一次 attach() 又把它删掉。宿主恰好在这之间拿到这个信号量时，加锁失败、建段失败退出。
+// 等键文件出现后再附着，信号量一定是宿主建的，附着方不会删它。Windows 上没有这个问题。
+bool hostKeyPresent(const QSharedMemory &segment)
+{
+#ifdef _WIN32
+    (void)segment;
+    return true;
+#else
+    return QFile::exists(segment.nativeKey());
+#endif
+}
+
 // 宿主建段时遇到同名段：是无人使用的残留就回收并返回真，调用方再建一次。
 // 回收靠 Qt 自己的分离：最后一个挂接分离时 Qt 删除段和键文件。残留的 Qt 内部锁由随后的
 // create 接管（QSystemSemaphore::Create），宿主正常退出时一并删除。
@@ -1135,6 +1149,9 @@ WriteStatus RtdbMng::attachShared(const std::string &instanceName)
         return kAlreadyOpen;
     }
     impl_->segment.setKey(name);
+    if (!hostKeyPresent(impl_->segment)) {
+        return kNoSegment;
+    }
     if (!impl_->segment.attach()) {
         return impl_->segment.error() == QSharedMemory::NotFound ? kNoSegment : kSystemError;
     }
