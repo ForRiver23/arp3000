@@ -895,6 +895,27 @@ TableSpec<arp::RTCALCULATION> rtCalculationSpec() {
     return spec;
 }
 
+// 表 FUNCTABLE，主键 FUNCID。计算量里调用的自定义函数：表达式与中间码是 BLOB。
+TableSpec<arp::FUNCTABLE> funcTableSpec() {
+    TableSpec<arp::FUNCTABLE> spec;
+    spec.tableName = "FUNCTABLE";
+    spec.keyName = "FUNCID";
+    spec.ints = {
+        {"FUNCID", &arp::FUNCTABLE::FUNCID},
+        {"DATATYPE", &arp::FUNCTABLE::DATATYPE}
+    };
+    spec.texts = {
+        {"NAME", &arp::FUNCTABLE::NAME},
+        {"EXPLAIN", &arp::FUNCTABLE::EXPLAIN},
+        {"VARTYPE", &arp::FUNCTABLE::VARTYPE}
+    };
+    spec.blobs = {
+        {"MIDCODE", &arp::FUNCTABLE::MIDCODE},
+        {"EXPRESSION", &arp::FUNCTABLE::EXPRESSION}
+    };
+    return spec;
+}
+
 // 表 STDVALUNIT，主键 VALUNITID。遥测、遥脉的 SIGUNITNAMEID 指向这里。
 TableSpec<arp::STDVALUNIT> stdValUnitSpec() {
     TableSpec<arp::STDVALUNIT> spec;

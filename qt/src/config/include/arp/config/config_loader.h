@@ -64,6 +64,9 @@ public:
     /* 计算量（RTCALCULATION），按 CALCID 升序；表达式与中间码按字节装载。不在 load() 里。 */
     bool loadCalculations(arp::db::Database &db, QList<ConfigRow<arp::RTCALCULATION>> *out,
                           QString *error) const;
+    /* 自定义函数（FUNCTABLE），按 FUNCID 升序；表达式与中间码按字节装载。不在 load() 里。 */
+    bool loadFunctions(arp::db::Database &db, QList<ConfigRow<arp::FUNCTABLE>> *out,
+                       QString *error) const;
     /* 量纲（STDVALUNIT），按 VALUNITID 升序。不在 load() 里。 */
     bool loadValueUnits(arp::db::Database &db, QList<ConfigRow<arp::STDVALUNIT>> *out,
                         QString *error) const;

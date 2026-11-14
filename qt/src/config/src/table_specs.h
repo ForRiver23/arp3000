@@ -124,6 +124,7 @@ TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec();
 TableSpec<arp::acquire::YCDDSCOPEMODEL> dispatchScopeModelSpec();
 TableSpec<arp::RTCALCULATION> rtCalculationSpec();
 TableSpec<arp::STDVALUNIT> stdValUnitSpec();
+TableSpec<arp::FUNCTABLE> funcTableSpec();
 
 } // namespace config
 } // namespace arp
