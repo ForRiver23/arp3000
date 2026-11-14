@@ -154,6 +154,39 @@ bool checkIniCase(const QString &dir)
     return true;
 }
 
+// 规约参数先取库里端口的保留信息列，再由本机 front.ini 的同名键覆盖；保留信息里不认识的内容不影响装载。
+bool checkResInfo(const QString &dbIni, const QString &dir)
+{
+    QString error;
+    arp::db::Database db;
+    if (!db.loadFromIni(dbIni, &error) || !db.open(&error)
+        || !db.exec(QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"RESINFO\" = 'GIPERIOD=60;CP56TIMEBASE=LOCAL;现场备注' "
+                                 "WHERE \"PORTID\" = 1"),
+                  &error)) {
+        return fail("无法写端口的保留信息");
+    }
+    db.close();
+    const QString frontIni = QDir(dir).filePath(QStringLiteral("front_overlay.ini"));
+    QFile file(frontIni);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return fail("无法写入本机 ini");
+    }
+    file.write("[CFGCOMMPORT.1]\nCP56TIMEBASE=UTC\n");
+    file.close();
+    arp::front::ConfigPortSource dbSource(dbIni);
+    arp::front::LocalKeyOverlaySource overlay(dbSource, frontIni);
+    QVector<arp::front::PortConfig> ports;
+    if (!overlay.load(&ports, &error)) {
+        return fail("带保留信息的端口装载失败");
+    }
+    const arp::front::PortConfig *iec = portById(ports, 1);
+    if (iec == nullptr || iec->iec104.giPeriodSec != 60 || iec->iec104.cp56Local) {
+        return fail("总召唤周期应取库里的 60 秒，时标基准应被本机 ini 改回 UTC");
+    }
+    std::printf("resinfo: GIPERIOD from the database, CP56TIMEBASE overridden by front.ini\n");
+    return true;
+}
+
 bool runCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath)
 {
     QTemporaryDir tempDir;
@@ -197,7 +230,8 @@ bool runCheck(const QString &driverPath, const QString &schemaPath, const QStrin
     if (!checkIniCase(tempDir.path())) {
         return false;
     }
-    return checkPorts(ports, seconds * 1000);
+    db.close();
+    return checkPorts(ports, seconds * 1000) && checkResInfo(iniPath, tempDir.path());
 }
 
 }  // namespace

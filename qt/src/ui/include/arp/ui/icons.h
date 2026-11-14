@@ -64,6 +64,10 @@ enum class IconKind {
     Apps,
     User,
     Power,
+    // 任务栏的静音开关；导航树的分组节点（文件夹）和页节点（文档）。
+    Mute,
+    Folder,
+    Document,
 };
 
 /* 产品程序的启动图标：可执行文件（Windows 资源 IDI_ICON1）、窗口和任务栏都用它。

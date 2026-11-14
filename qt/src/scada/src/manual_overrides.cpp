@@ -188,6 +188,14 @@ bool ManualOverrides::recordField(qint64 pointType, qint64 pointId, const Manual
     return true;
 }
 
+void ManualOverrides::adopt(const ManualPoint &point)
+{
+    const Key key(point.pointType, point.pointId);
+    if (!m_points.contains(key)) {
+        m_points.insert(key, point);
+    }
+}
+
 bool ManualOverrides::contains(qint64 pointType, qint64 pointId) const
 {
     return m_points.contains(Key(pointType, pointId));

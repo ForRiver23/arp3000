@@ -92,9 +92,16 @@ UPDATEDBVERSION 连续编号，DBMODIFYVERSION、TABLEMODIFYTIME 是当前值）
 - 同步的是改库日志本身；把 CFGMODIFYLOG 的修改内容应用到备机的配置表，要等 CONTENTBEFORE/CONTENTAFTER
   的格式确认。
 
+## 实时库与节点角色
+
+- 节点缺省自己建实时库段（自检用）；`--attach` 时附着 arp_rtdbmng 已经建好的段（产品部署，与 scada 共用，最多等 20 秒）。
+- 判定结果写进段头的节点角色（`setNodeRole`）：本机为主写 1，其余（还没判定、备、双主）写 2，scada 据此决定是否产生事件；
+  节点正常退出时写回 0（scada 按单机工作）。节点被强制结束时角色停在最后写的值。
+
 ## 节点命令
 
-自检经节点自己的实时库命令队列（`writeCommand`，`CTRLSIGNALID` 取 `PairCommand`）控制节点：
+自检经节点所在实时库的命令队列（`writeCommand`，`CTRLSIGNALID` 取 `PairCommand`，`controlStep` 取 `kNodeCommandStep` = 100）
+控制节点。节点用只读游标读命令队列（`readCommandSince`），只认这个阶段值，scada 取走时按未知阶段忽略：
 1、2 切断、恢复 A 平面，3、4 切断、恢复 B 平面，5 正常退出并释放实时库段，6 备机丢掉接下来 5 个同步数据帧，
 7 本机提交一批合成的在线改库（`SETTINGVALUE` 条明细，每条 `CONTENTAFTER` 为 `OPERTYPE` 个字符；只进改库日志）。
 自检收尾用 5 而不是强制结束：Linux 上被强制结束的进程留下的 System V 段要等下次同名建段才回收。

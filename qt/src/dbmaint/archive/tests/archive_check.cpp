@@ -18,6 +18,7 @@
 #include "arp/dbmaint/backup_service.h"
 #include "arp/dbmaint/package_service.h"
 #include "arp/dbmaint/table_catalog.h"
+#include "arp/dbmaint/table_titles.h"
 
 #include "arp/core/cli.h"
 
@@ -336,7 +337,7 @@ void checkRollback() {
     exec(QStringLiteral("CREATE TRIGGER ARCHIVE_CHECK_FAIL BEFORE INSERT ON \"CFGEQUIP\" WHEN NEW.\"EQUIPID\" = 2 "
                         "BEGIN SELECT RAISE(ABORT, 'archive check'); END"));
     expect(!restoreDatabase(g_db, path(QStringLiteral("a.arpbak")), restore, nullptr, nullptr, &error) &&
-               error.contains(QStringLiteral("CFGEQUIP")),
+               error.contains(QStringLiteral("一次设备")),
            QStringLiteral("写 CFGEQUIP 时失败，恢复报错并指出表：") + error);
     expect(firstDifference(before, snapshot()).isEmpty() && !g_db->inTransaction(),
            QStringLiteral("中途失败后整体回滚"));
@@ -387,9 +388,10 @@ void checkDamagedFiles() {
     const int middle = bytes.size() / 2;
     bytes[middle] = static_cast<char>(bytes.at(middle) ^ 0x5a);
     writeAll(path(QStringLiteral("bad.arpbak")), bytes);
-    expect(!verifyArchive(path(QStringLiteral("bad.arpbak")), nullptr, &error) && error.contains(QStringLiteral("损坏")) &&
-               error.contains(QStringLiteral("表")),
-           QStringLiteral("改坏一个字节：校验失败并指出表：") + error);
+    /* 文件中部是 1.5 MB 的文件内容二进制，改坏的字节落在这张表里。 */
+    const bool badRejected = !verifyArchive(path(QStringLiteral("bad.arpbak")), nullptr, &error);
+    expect(badRejected && error.contains(QStringLiteral("损坏")) && error.contains(tableTitle(QStringLiteral("FILECONF"))),
+           QStringLiteral("改坏一个字节：校验失败并指出是哪张表：") + error);
     RestoreOptions restore;
     restore.safetyBackupPath = path(QStringLiteral("safety5.arpbak"));
     expect(!restoreDatabase(g_db, path(QStringLiteral("bad.arpbak")), restore, nullptr, nullptr, &error),
@@ -511,6 +513,30 @@ void checkSiteScope() {
 }
 
 /* 单表 CSV。 */
+/* 业务名称：类别合起来正好是全部表，各表只属于一个类别，历史与日志的类别与表目录分组一致。 */
+void checkTitles() {
+    QStringList seen;
+    bool groupsAgree = true;
+    for (const TableCategory &category : tableCategories()) {
+        for (const QString &table : category.tables) {
+            seen.append(table);
+            const CatalogTable *spec = findCatalogTable(table);
+            groupsAgree = groupsAgree && spec != nullptr && (spec->group == TableGroupHistory) == category.history;
+        }
+    }
+    int count = 0;
+    catalogTables(&count);
+    QStringList unique = seen;
+    unique.removeDuplicates();
+    expect(seen.size() == count && unique.size() == count && groupsAgree,
+           QStringLiteral("类别覆盖全部 %1 张表、不重复、分组一致（实际 %2）").arg(count).arg(seen.size()));
+    expect(tableTitle(QStringLiteral("CFGEQUIP")) == QStringLiteral("一次设备") &&
+               tableTitle(QStringLiteral("CFGWFRULE")) == QStringLiteral("五防与操作票") &&
+               titledConfigTables().contains(QStringLiteral("RTANALOG")) &&
+               !titledConfigTables().contains(QStringLiteral("HTCOSLOG")),
+           QStringLiteral("表的业务名称"));
+}
+
 void checkCsv() {
     QString error;
     const QByteArray before = tableContent(QStringLiteral("FILECONF"));
@@ -585,6 +611,7 @@ int run(const QString &driver, const QString &schema) {
     checkPackage();
     checkSiteScope();
     checkCsv();
+    checkTitles();
     db.close();
     g_db = nullptr;
     if (g_failures > 0) {

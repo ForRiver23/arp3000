@@ -3,8 +3,15 @@
 
 #include "arp/front/port_config_source.h"
 
+#include <QtCore/QHash>
+
 namespace arp {
 namespace front {
+
+// IEC 104 等规约参数的键（ISOLATION、GIPERIOD、CIPERIOD、CSPERIOD、QCC、CP56TIMEBASE、ONEWAYTIMEOUT）：
+// keys 里有的才覆盖 options，没有的保持原值。库里端口保留信息列（RESINFO）和本机 front.ini 都走这里，
+// 先库后 ini，所以 ini 的同名键优先。取值不认识时按缺省，不报错。
+void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options);
 
 // 读本机配置文件 front.ini（QSettings 的 ini 格式）。
 // 每个端口一段，段名 CFGCOMMPORT.<PORTID>，键名与 CFGCOMMPORT、RTUNITINFO 的列名相同（大写）。

@@ -62,6 +62,7 @@ Iec103PortChannel::Iec103PortChannel(const PortConfig& config, RtdbSink* sink, Q
     , m_resetSent(false)
     , m_giSent(false)
     , m_class1Pending(false)
+    , m_nextGiMs(0)
 {
     m_pollTimer.setInterval(kDefaultPollMs);
     connect(&m_pollTimer, SIGNAL(timeout()), this, SLOT(onPollTimer()));
@@ -128,8 +129,14 @@ void Iec103PortChannel::onPollTimer()
         m_resetSent = m_iec103Driver->sendResetLink();
         return;
     }
-    if (!m_giSent) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!m_giSent || (m_nextGiMs > 0 && now >= m_nextGiMs && !m_class1Pending)) {
         m_giSent = m_iec103Driver->sendGeneralInterrogation(kGiScn);
+        if (m_giSent) {
+            const qint64 periodMs =
+                static_cast<qint64>(iec104GiPeriodSec(portConfig().iec104, false)) * 1000;
+            m_nextGiMs = periodMs > 0 ? now + periodMs : 0;
+        }
         return;
     }
     m_iec103Driver->sendClassPoll(m_class1Pending ? 1 : 2);

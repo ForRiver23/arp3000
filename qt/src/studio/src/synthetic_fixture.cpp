@@ -372,12 +372,31 @@ bool fillComm(StudioStore *store, QString *error) {
             return false;
         }
     }
+    /* 通讯组态树：一种板卡型号（两个缺省端口），节点 1 上一块板卡，两个示例端口挂在它上面。 */
+    if (!put(store, "SECTMODEL",
+             {{"ID", n(1)}, {"SECTTYPE", n(1)}, {"SECTTYPENAME", StudioUi::tr("示例通讯板")}, {"SECTPARA", n(0)}},
+             error) ||
+        !put(store, "PORTMODEL",
+             {{"ID", n(1)}, {"SECTTYPE", n(1)}, {"PORTINSECTID", n(1)}, {"PORTNAME", StudioUi::tr("示例串口")},
+              {"PORTTYPE", n(1)}, {"PORTPROTOCOLID", n(103)}, {"PARAASYNBAUD", n(9600)}},
+             error) ||
+        !put(store, "PORTMODEL",
+             {{"ID", n(2)}, {"SECTTYPE", n(1)}, {"PORTINSECTID", n(2)}, {"PORTNAME", StudioUi::tr("示例网口")},
+              {"PORTTYPE", n(2)}, {"PORTPROTOCOLID", n(104)}, {"PARANETPORT", n(2404)}},
+             error) ||
+        !put(store, "CFGSECTION",
+             {{"SECTID", n(1)}, {"SECTALIAID", n(1)}, {"SECTMODELID", n(1)}, {"SECTNAME", StudioUi::tr("示例通讯板 1")},
+              {"SITEID", n(1)}, {"NODEALIAID", n(1)}, {"SEQINNODE", n(1)}, {"SECTTYPE", n(1)}},
+             error)) {
+        return false;
+    }
     const QString portNames[] = {StudioUi::tr("示例串口 1"), StudioUi::tr("示例网口 1")};
     const char *portTypes[] = {"1", "2"};
     const char *portProtocols[] = {"103", "104"};
     for (int i = 0; i < 2; ++i) {
         if (!put(store, "CFGCOMMPORT",
                  {{"PORTID", n(i + 1)}, {"NODEALIAID", n(1)}, {"SITEID", n(1)}, {"PORTINSECTID", n(i + 1)},
+                  {"SECTID", n(1)}, {"PORTLOGICID", n(i + 1)},
                   {"PORTNAME", portNames[i]}, {"PORTTYPE", QLatin1String(portTypes[i])},
                   {"PORTPROTOCOLID", QLatin1String(portProtocols[i])}, {"IFOPENED", n(1)},
                   {"PARAASYNBAUD", i == 0 ? n(9600) : QString()}},

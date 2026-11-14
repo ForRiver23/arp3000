@@ -1200,6 +1200,16 @@ RtAnalog ScadaRuntime::analog(qint64 YCSIGNALID) const
     return d_->analog(YCSIGNALID);
 }
 
+QVector<qint64> ScadaRuntime::analogIds() const
+{
+    return d_->analogs.keys().toVector();
+}
+
+QVector<qint64> ScadaRuntime::digitalIds() const
+{
+    return d_->digitals.keys().toVector();
+}
+
 void ScadaRuntime::setControl(const RtControl& row)
 {
     d_->setControl(row);

@@ -29,28 +29,35 @@
 | `d14207c` | ④（取值统一）：`qt/src/standby/include/arp/standby/column_values.h` 唯一定义，dbsync、dbmodify、standby 改为别名 | MAINSLAVESTATUS 1 主 2 备 0 未定；MODIFYRESULT 1 成功 0 未成功；**待现场确认** |
 | `432688c` | ③：判定结果写回 RTNODEINFO（MAINSLAVESTATUS、NODESTATUS、CARD1/2STATUS，本机与对端两行，按 NODENAME） | standby_pair 核对两个库：选主 1/2、杀主后 0/0 1/1、恢复 1/2 |
 
+## 本轮完成的提交（2026-11-14，Opus 5.5 接手后）
+
+| 提交 | 内容 | 关键实测 |
+| --- | --- | --- |
+| `b8ac226` | 0：standby_pair / standby_sync 自检隔离（端口段 20000–32000 在临时端口范围外、节点绑不上以退出码 3 退出并重试、每次运行唯一的 netbus 进程名 `--bus-name`），去掉 RUN_SERIAL；standby_sync 去掉 20 秒空等 | standby_sync 26.8→7.8 秒；ctest -j4 三轮全过，外加 6 个并行的 standby 自检也全过 |
+| `f30fd95` | ④：dbmodify 改库日志经节点 netbus 追平（版本报告、约 200 KB 一段、48000 字节分块、版本高者发给低者、`resolveNodeRoles` 判角色、备机用 `versionChannelsEqual` 核对），`--db-config` 时落库（一段一个 arp_db 事务，重启装回） | 4 批（含 120 条×1000 字）追平+核对+写库 300–400 ms；原主机重启装回 4 个版本再追平 1 个约 500 ms；写一段 120 条：事务 4 ms，旧驱动逐条 200 ms |
+| `fa26b92` | hisstore 成批写用 arp_db 事务（四种库），先 UPDATE 再按受影响行数 INSERT，清理行数取 DELETE 受影响行数 | SQLite 10 万点：整轮 33.0 秒前后相同；午夜写库 8.4→7.4 秒 |
+| `0f7c5b5` | hisstore：driver 为 mysql 时标识符用反引号（MAXVALUE 是 MySQL 保留字） | SQLite 回归通过，MySQL 读代码核对 |
+| `671d7b8` | rtdb 布局 8：人工操作队列 `writeManual/popManual`、断面槽人工状态（前置写入照常入队不改断面）、`setManualYc/Yx/Power`、`manualState`、`readManualPoints` | |
+| `ad4662a` | standby 节点：RTNODEINFO 写回与改库落库共用一条 arp_db 连接（驱动给同一进程里每个 Database 同一个 SQLite 连接名，后开的顶掉先开的，已报主线） | standby_pair 核对两节点写库失败数为 0 |
+| `a764d9c` | 人工置数与封锁运行侧：`ManualOverrides`（scada 运行库）、scada 执行与 HTOPERATIONLOG、`--local-config [manual] alarm/keep/file`、本机 JSON 记录 | scada_process 第 7 项端到端 |
+| `1b6f7f4` | rtdb 布局 9：段头节点角色 `setNodeRole/nodeRole`；确认、命令队列只读游标 `readAckSince/readCommandSince` | |
+| `d9792e4` | ② scada 一侧：跟随段头角色（备机只取空队列、照常处理确认；备升主按断面重置运行库、补人工点记录、重装序号）；确认改为按点确认全部未确认 COS 行 | scada_process 第 8 项 |
+
+命令接口（人工置数、封锁）已发主线，写在 qt/src/rtdb/README.md 与 qt/src/scada/README.md「人工置数与封锁」。
+
 ## 进行中工作的状态
 
-- 工作区干净，最后提交 `432688c`（见本文件所在提交之前）。上面全部提交都编过、相关自检通过。
-- 人工置数与封锁：只做了设计（见下），没有写代码。
+- 工作区干净，最后提交见上表。全部提交都编过、`ctest -j4 -R '^(rtdb|standby|scada|hisstore|netbus|dbsync|dbmodify)'` 20 项全过。
+- **不要用 git stash**：所有工作树共用一个 stash，别的分道会弹走或丢掉（本轮发生过一次，已从悬空提交找回）。
+- 布局升到 9：合入时整树重编。
 
 ## 剩余任务（按顺序）
 
-### 1. ④ 改库同步接入节点（取值统一已完成）
+### 1、2 已完成（④ 改库同步接入节点、人工置数与封锁运行侧），见上表与各模块 README。
 
-- 用户要求：dbmodify 增量 + dbsync 版本通道接入主备节点；两处取值矛盾已统一到 `column_values.h`（README 记「待现场确认」，用户之后可能给现场库数据，确认后只改这一处）。
-- 续做第一步：在 `StandbyPairNode` 里放一个 `dbmodify::DbModifyServer`；备机每秒发「MV 本机版本」，主机回 `syncAfter(版本)` 的序列化快照（新写 `src/modify_sync.h/.cpp`，QDataStream 编 VersionSyncSnapshot 各行），备机 `applySync`；追平后用 dbsync 的 `versionChannelsEqual`（把 DbModifyServer 的 DBMODIFYVERSION、CFGMODIFYINDEXLOG 转成 VersionChannelSnapshot）核对，角色用 `resolveNodeRoles`（读 ③ 写回的 MAINSLAVESTATUS）。自检：主机经命令（PairCommand 7）提交几批，备机版本追平、通道相等；报追平时间。
-- 需要其他分道：在线改库的提交入口（组态工具）目前没有接到节点；arp_db 没有事务接口（见末尾）。
-
-### 2. 人工置数与封锁的运行侧（调试与对点用）
-
-- 用户要求：遥测、遥信（含双点）、遥脉手工置数，断面写入并置品质 Substituted（0x20），置数期间现场值不覆盖但记下最近现场值，取消后立即恢复最近现场值与品质；封锁冻结当前值、不接收更新、品质置 Blocked（0x10），解除后恢复。人机经实时库命令通道下发（置数/取消/封锁/解封、点类型、点号、值、操作人），scada 执行并写 HTOPERATIONLOG（OPERATORNAME 谁、STARTTIME 何时、OPERATIONMSG 记旧值、OPERVALUE 新值）。命令字段只增不改并写明约定。提供查询接口列出全部置数/封锁点。
-- 已确认的三项可配置（库里无列，用本机 ini，缺省值写进 README）：① 置数是否产生变位/SOE/越限告警（缺省不产生；产生时告警带置数标记，候选：EVENTNAME/YXNAME 前缀，需与人机分道确认）；② 转发调度时是否带置数标识——前置侧按调度通道配置，协议分道做，本分道只保证品质位原样进断面和转发游标；③ 实时库重启、主备切换后是否保持（缺省保持到手工取消：持久化到本机文件，并在 ② 里双机同步）。
-- 设计（未实现）：
-  - rtdb 布局 8：新「人工操作队列」，记录 `ManualCommand{action(1 置数 2 取消 3 封锁 4 解封), pointType(1 遥测 2 遥信 3 遥脉), pointId, value, CURRENTTIMETAG, char operatorName[64]}`，接口 `writeManual/popManual/manualCount`；断面槽的 `reserved` 改作「保持」标志，`setHold(表, ID, bool)`：保持时前置的 writeYc/writeYx/writeYm 照常入队但不改断面（不闪回现场值），updateYcImage 等只写断面的接口不受影响（双机同步要能写）。
-  - scada：`arp_scada_run` 新类 `ManualOverrides`（`include/arp/scada/manual_overrides.h`）：命令执行、记最近现场值、取消恢复、列表、JSON 持久化；`ScadaProcess` 加 `pumpManual`，泵遥测/遥信/遥脉时被置数或封锁的点只记现场值、不进运行库；告警开关打开时把置数值当样本喂运行库并给事件打标记。`arp_scada --local-config <ini>`：`[manual] alarm=false keep=true file=<缺省数据库配置旁 arp_scada_manual.json>`。
-  - 自检：置数后现场值不覆盖、取消恢复；封锁冻结；告警开关两种；保持开关两种（停 scada 再起模拟重启）；HTOPERATIONLOG 行。
-- 续做第一步：rtdb 加人工操作队列和保持标志（布局 8，selftest 覆盖），再写 `ManualOverrides` 的单元自检。
+- ④ 余下：组态工具（canvas、draw、dbmaint）直接写 CFGMODIFYINDEXLOG + DBMODIFYVERSION、不带明细，这样的库节点装不进（只在内存同步）；
+  主线已安排数据配置分道统一在线修改提交入口。CFGMODIFYLOG 内容应用到备机配置表要等 CONTENTBEFORE/CONTENTAFTER 格式。
+- 人工置数余下：事件名标记「[置数]」写法待人机分道确认；HTOPERATIONLOG 的 CTRLTYPE 101–103 待现场确认；SB/BL 转发归协议分道。
 
 ### 3. ② 事件与状态双机同步（含置数/封锁状态）
 
@@ -58,7 +65,20 @@
 - 已有：未确认标志 `unacked` 在断面里，① 已同步。
 - 设计：主机节点按 LOCALID 增量读本机库的 HTCOSLOG/HTSOELOG/HTBREAKLIMITLOG/HTOPERATIONLOG 与 HTLOCALID，经 ① 同一套序号/确认/重发通道发给备机，备机按主键（LOCALID, REMOTEID）补插到本机库（共用一个库时是空操作）；确认走 rtdb 确认队列的只读游标（rtdb 要加 `readAckSince`，`cursorAtEnd(kQueueAck)`）：备机上的确认转发给主机 writeAck，主机 scada 写 FLAGACK 并清断面标志，再经 ① 和事件流回到备机；scada 在 m_unacked 没有该点时按「该点最新一条未确认 COS」写 FLAGACK（升主后也能确认）。scada 要知道本机角色：rtdb 段头放节点角色（节点写，scada 读；0 未定=单机照常工作，2 备=只取空队列不产生事件，1 主=工作），备→主时重新从库装 HTLOCALID 序号，避免 LOCALID 冲突。置数/封锁列表与保持标志一起同步。
 - 需要其他分道：人机（client）的告警窗按 LOCALID 增量读库，升主后游标不变即可不重复弹；如人机直接连备机的实时库，确认队列会被转发。
-- 续做第一步：rtdb 段头角色字段与 `readAckSince`；scada 的角色跟随与重装序号。
+- 已完成：rtdb 段头角色与只读游标（1b6f7f4）；scada 角色跟随、升主重置与重装序号、按点确认（d9792e4）。
+- 续做（节点一侧，qt/src/standby）：
+  1. 节点产品化：`--attach` 附着 arp_rtdbmng 建的段（现在节点自己建段，只适合自检）；判定结果写段头 `setNodeRole`；
+     节点自己的自检命令改走命令队列只读游标（`readCommandSince`，用一个专用 controlStep 区分），免得 scada 取走。
+  2. 转发：备机节点用游标读本机确认队列、命令队列（人工命令要先给 rtdb 加 `readManualSince`），经 netbus 发给主机节点，
+     主机节点写进本机队列；收到的确认记下，免得再转回去。
+  3. 事件复制：与改库同步同样的拉取方式（新写 src/event_sync.*）：两边按表报告本机库里最大 LOCALID
+     （HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG，REMOTEID = 0），角色判清时 LOCALID 大的一方把行发给小的一方，
+     对方按主键插入（共用一个库时已有就跳过），一段一个事务；确认对账：备机发本机未确认 COS 行的 LOCALID（最多 1000 个），
+     主机回其中已确认的行与 ACKPERSON，备机更新。
+  4. 置数/封锁状态：ImageSync 帧里带断面槽的人工状态（rtdb 读断面时要能读到状态，或每秒 `readManualPoints` 比较后发变化），
+     备机用 `setManual*` 设状态；升主时 scada 已会按断面上的人工状态补记录（d9792e4）。
+  5. 自检 `arp_standby_events_check`：每个节点起 arp_rtdbmng、arp_scada、节点（各自的 SQLite 库），前置写变位，量事件复制滞后、
+     备机确认转到主机再对账回来的时间、杀主机后备机升主（未确认告警不丢、不重复、序号接着编）。
 
 ### 4. 五防需要的命令字段
 

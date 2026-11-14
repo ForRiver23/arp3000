@@ -15,6 +15,7 @@
 //   7  加遥脉队列（ymCapacity、ymOffset），头从 128 字节变为 136 字节。
 //   8  加人工操作队列（manualCapacity、manualOffset），头从 136 字节变为 144 字节；
 //      三张断面槽表的 reserved 改为人工状态 manual（0 无、1 置数、2 封锁）。
+//   9  头的 reserved 改为节点角色 nodeRole（主备节点写，scada 读），大小不变。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -27,7 +28,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 8u;
+const std::uint32_t kVersion = 9u;
 
 struct ShmHeader {
     std::uint32_t magic;
@@ -73,7 +74,9 @@ struct ShmHeader {
     // 版本 8：人工操作队列。人机写入置数、取消置数、封锁、解除封锁，scada 消费。
     std::uint32_t manualCapacity;
     std::uint32_t manualOffset;
-    std::uint32_t reserved;
+    // 版本 9：本机节点的运行角色（NodeRole）。主备节点写，scada 每轮读：0 未定（没有主备节点，单机照常工作），
+    // 1 主，2 备。对齐的 32 位读写，读的一方不抢锁也只会看到新值或旧值。
+    std::uint32_t nodeRole;
 };
 
 // 队列头。pushed 是累计入队条数，只增不减：第 p 条记录（从 0 计）存在 p % capacity 槽里。

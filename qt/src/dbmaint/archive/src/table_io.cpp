@@ -1,6 +1,7 @@
 #include "table_io.h"
 
 #include "arp/core/version.h"
+#include "arp/dbmaint/table_titles.h"
 
 namespace arp {
 namespace dbmaint {
@@ -45,9 +46,10 @@ bool RowProgress::cancelled() const {
     return sink != nullptr && sink->cancelled();
 }
 
+/* text 是表名，报给界面时换成业务名称。 */
 void RowProgress::step(const QString &text) {
     if (sink != nullptr) {
-        sink->report(done, total, text);
+        sink->report(done, total, tableTitle(text));
     }
 }
 
@@ -72,8 +74,8 @@ bool countRows(arp::db::Database *db, Dialect dialect, const CatalogTable &table
     QList<DbRow> rows;
     if (!db->queryRows(countSql(dialect, table, where), params, &rows, errorMessage) || rows.size() != 1 ||
         rows.at(0).isEmpty()) {
-        return fail(errorMessage, QString::fromUtf8("读 %1 的行数失败: %2")
-                                      .arg(tableName(table), errorMessage ? *errorMessage : QString()));
+        return fail(errorMessage, QString::fromUtf8("读%1的行数失败: %2")
+                                      .arg(tableTitle(tableName(table)), errorMessage ? *errorMessage : QString()));
     }
     *count = rows.at(0).at(0).text().toLongLong();
     return true;
@@ -91,7 +93,7 @@ bool dumpTable(arp::db::Database *db, Dialect dialect, const CatalogTable &table
     DumpSink sink(table, writer, progress);
     const QString sql = selectSql(dialect, table, allColumns(table), where, true);
     if (!db->queryEach(sql, params, &sink, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("读 %1 失败: %2").arg(tableName(table), *errorMessage));
+        return fail(errorMessage, QString::fromUtf8("读%1失败: %2").arg(tableTitle(tableName(table)), *errorMessage));
     }
     if (!sink.error.isEmpty()) {
         return fail(errorMessage, sink.error);

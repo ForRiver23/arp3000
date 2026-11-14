@@ -13,6 +13,8 @@
 //      拒绝的命令也记 HTOPERATIONLOG；scada 被强制结束再起，置数保持（缺省），期间的现场值
 //      在取消后恢复；本机配置 keep=false 时重启后自动取消并记一条；alarm=true 时置数值越限
 //      出告警，事件名带置数标记。
+//   8. 节点角色：段头角色为备时变位不出事件、确认照常写库；由备变主后按断面重置运行库，
+//      之后的变位照常出事件，序号接着库里的编。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -370,7 +372,8 @@ void scenarioOutage(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, co
     expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000022000LL}), kOk,
                  "outage: yx change 1 again");
     QThread::msleep(2500);
-    expectEq(countOf(verifier, QStringLiteral("HTCOSLOG"), QString()), before,
+    // 独占锁期间别的连接读不了库，用持锁的连接自己数：scada 一行也没写进去。
+    expectEq(countOf(&blocker, QStringLiteral("HTCOSLOG"), QString()), before,
              "outage: no rows written while the database is locked");
 
     // 放开锁，缓冲里的事件应当补写完。
@@ -378,7 +381,6 @@ void scenarioOutage(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, co
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTCOSLOG"), QString()) > before;
     }, kWaitMs), "outage: buffered events written after recovery");
-    // blocker 保持打开到本场景结束。关掉它会同时断开共用驱动模块的验证连接。
 
     // 写库进程可能正在写，读取遇到短暂锁时重试。
     QList<QStringList> rows;
@@ -754,7 +756,7 @@ void scenarioManualRestart(RtdbMng &front, arp::db::Database *verifier, QProcess
 
     const QString markedLimit = QStringLiteral("SIGNALID = %1 AND SIGNALNAME LIKE '%2%'")
                                     .arg(ycId)
-                                    .arg(utf8Text("[置数]"));
+                                    .arg(utf8Text("【置数】"));
     expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, ycId,
                           limit + 30.0),
                "restart: over-limit set queued");
@@ -766,6 +768,47 @@ void scenarioManualRestart(RtdbMng &front, arp::db::Database *verifier, QProcess
                "restart: final cancel queued");
     expectTrue(waitUntil([&]() { return analogIs(front, ycId, 13.0, 0, 0); }, kWaitMs),
                "restart: final cancel restores the field value");
+}
+
+// 第 8 项：节点角色（主备节点写在段头里，这里由本进程扮演）。
+void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
+{
+    const QString cosWhere = QStringLiteral("YXID = %1").arg(yxId);
+    expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs), "role: queue idle");
+    DigitalValue image{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &image), "role: yx image present");
+    const double current = image.REALVALUE;
+    const qint64 cosBefore = countOf(verifier, QStringLiteral("HTCOSLOG"), cosWhere);
+    expectStatus(front.setNodeRole(arp::rtdb::NodeRoleStandby), kOk, "role: standby set");
+    QThread::msleep(200);
+    // 备机期间前置照常写：scada 只取空队列，不出事件。
+    expectStatus(front.writeYx(DigitalValue{yxId, current == 0.0 ? 1.0 : 0.0, 0,
+                                            1700000300000LL, 0}),
+                 kOk, "role: change while standby");
+    expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+               "role: standby drains the queue");
+    QThread::msleep(300);
+    expectEq(countOf(verifier, QStringLiteral("HTCOSLOG"), cosWhere), cosBefore,
+             "role: no change-of-state rows while standby");
+    // 主机同步过来的断面：这里直接写回原值（备机期间前置写进来的值不算）。
+    image.REALVALUE = current;
+    expectStatus(front.updateYxImage(image), kOk, "role: image as the master had it");
+    expectStatus(front.setNodeRole(arp::rtdb::NodeRoleMaster), kOk, "role: master set");
+    QThread::msleep(200);
+    // 升主后断面上的值就是运行库的值：再写同一个值不算变位，写不同的值出一条。
+    expectStatus(front.writeYx(DigitalValue{yxId, current, 0, 1700000301000LL, 0}), kOk,
+                 "role: same value after promotion");
+    expectStatus(front.writeYx(DigitalValue{yxId, current == 0.0 ? 1.0 : 0.0, 0,
+                                            1700000302000LL, 0}),
+                 kOk, "role: change after promotion");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), cosWhere) == cosBefore + 1;
+    }, kWaitMs), "role: exactly one change-of-state row after promotion");
+    QList<QStringList> rows;
+    expectTrue(runQuery(verifier, QStringLiteral("SELECT COUNT(*), COUNT(DISTINCT LOCALID) FROM HTCOSLOG"),
+                        &rows) && !rows.isEmpty() && rows.first()[0] == rows.first()[1],
+               "role: no duplicate LOCALID after promotion");
+    front.setNodeRole(arp::rtdb::NodeRoleUnknown);
 }
 
 void printUsage()
@@ -963,11 +1006,6 @@ int main(int argc, char *argv[])
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioSpool(front, &verifier, &scada, paths, iniPath, instance, spoolPath, yxId);
     }
-    // 落地用例里的第二条连接关闭时把验证连接也带走了（arp_db 的 SQLite 驱动给同一进程里的每个
-    // Database 起同一个连接名，后开的顶掉先开的），这里重开验证连接。
-    verifier.close();
-    expectTrue(verifier.loadFromIni(iniPath, &error) && verifier.open(&error),
-               "verifier reopens the database");
     // arp_scada 缺省把人工点的本机记录放在数据库配置文件旁边。
     const QString manualPath
         = QDir(tempDir.path()).filePath(QStringLiteral("arp_scada_manual.json"));
@@ -977,6 +1015,9 @@ int main(int argc, char *argv[])
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioManualRestart(front, &verifier, &scada, paths, iniPath, instance, manualPath, ycId,
                               limit);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioRole(front, &verifier, yxId);
     }
 
     front.close();
