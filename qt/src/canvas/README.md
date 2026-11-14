@@ -25,6 +25,7 @@
 - `arp_canvas_runtime_check`（ctest `canvas_runtime`）：决策真值表、REMARK 往返、刷新器与子进程 `arp_rtdbmng`；运行画面的名称标注（自动摆放、按偏移摆放、跟着图元走、隐藏和避雷器不画、遥测值在名称下方、点名称等于点图元）；悬停信息卡的内容（设备名、厂站间隔、双点开关的合位分位、关联遥控、隐藏关联、遥测单位、遥控图元、没关联不弹、品质无效与断链）；编辑画面的悬停提示。
 - `arp_canvas_station_check`（ctest `canvas_station`）：临时 SQLite 库装入合成夹具，样例站绑定，子进程 `arp_rtdbmng` 写值，核对刷新结果；运行目录里信息卡用的厂站、间隔、单位、遥设描述。
 - `arp_canvas_editor_check`（ctest `canvas_editor`）：编辑命令层。每个命令执行、撤销、重做后逐项回到期望状态；剪贴板跨画面粘贴带过绑点；绑点类型检查；四类关联问题逐项检出；QTCONTENT 往返（含第 12 版的名称标注，旧版读进来是自动摆放）。
+- `arp_canvas_palette_check`（ctest `canvas_palette`）：图元库预览的颜色。预览黑底；一次设备按所选电压等级着色（缺省 35kV，换 110kV 全部一次设备变色，「不着色」时没有彩色），没有端子的图元不随等级变；母线预览保留厚度；拖出的数据带电压等级。颜色按色调比。`--snap <目录>` 另存预览总表和面板截图。
 - `arp_canvas_repaint_check`（ctest `canvas_repaint_100`、`_125`、`_150`、`_175`，按系统缩放各跑一遍）：编辑画布残影。在画面编辑场景上拖动图元、名称标注和基本图形、框选、控制点拉伸、母线拉长、连线、方向键移动、滚动，每步取后备缓冲里局部重画的像素，与整幅重画逐像素比较；另打出 2000 图元画面上拖动一步的耗时（局部重画与整幅重画对照）。`--snap <目录>` 有残影时另存图。
 - `arp_canvas_studio`：静态库，组态工具的「图形组态」分区（`studio/`）：导航四个页签和画面编辑页 `PicturePage`。只由 `arp_studio` 链接，`arp_client` 不带它。画面经 `arp::db::Database` 绑定参数读写 `PICFILEINFO.QTCONTENT`、`SCENEFILEINFO`，`PICCONTENT`（NS3000 原格式）不改写。
 

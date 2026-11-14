@@ -556,7 +556,8 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
     return id;
 }
 
-QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos) {
+QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
+                                  double voltageKv) {
     if (!isEditable()) {
         return QString();
     }
@@ -567,6 +568,10 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
     element.kind = element.label;
     element.layerId = m_scene->currentLayer();
     element.decision.GRPID = info.grpId;
+    // 一次设备（有端子的图元）带上图元库里选的电压等级，曲线、信号灯、压板这些不带。
+    if (!info.terminals.isEmpty()) {
+        element.voltageKv = voltageKv;
+    }
     const QPointF at = m_scene->snap(scenePos);
     element.x = at.x();
     element.y = at.y();
@@ -584,8 +589,10 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     }
     if (mimeType == QLatin1String(arp::studio::kSymbolMimeType)) {
         const QString text = QString::fromUtf8(data);
-        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(), text.section(QLatin1Char('|'), 1),
-                             scenePos)
+        // 「GRAID|名称|电压等级」，电压等级那段是图元库里选的（老格式没有，按不着色）。
+        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(),
+                             text.section(QLatin1Char('|'), 1, 1), scenePos,
+                             text.section(QLatin1Char('|'), 2, 2).toDouble())
                     .isEmpty();
     }
     if (mimeType == QLatin1String(arp::studio::kEquipMimeType)) {

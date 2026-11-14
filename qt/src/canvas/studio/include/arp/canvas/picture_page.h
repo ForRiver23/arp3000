@@ -92,7 +92,8 @@ public:
                   const QString &targetId);
     /* 插入一个基本图形或图元，放在 scenePos（吸附到网格）。返回新图元 id。 */
     QString insertShape(const QString &shape, const QPointF &scenePos);
-    QString insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos);
+    QString insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
+                         double voltageKv = 0.0);
     /* 查找：名称或绑定点名称包含 text；text 是数字时也按点号找。返回找到的个数并选中它们。 */
     int findElements(const QString &text);
     /* 关联检查，返回问题个数；report 为真时写到信息输出。 */

@@ -1368,8 +1368,10 @@ void checkSymbolPalette(StudioWindow *window) {
     QMimeData *mime = list->model()->mimeData(QModelIndexList() << list->model()->index(list->row(breaker), 0));
     const QByteArray data = mime == nullptr ? QByteArray() : mime->data(QLatin1String(kSymbolMimeType));
     delete mime;
-    expect(data == QByteArray::number(arp::symbols::SymbolKindBreaker) + "|" + QStringLiteral("断路器").toUtf8(),
-           QStringLiteral("拖出断路器的数据是「GRAID|名称」：") + QString::fromUtf8(data));
+    expect(data == QByteArray::number(arp::symbols::SymbolKindBreaker) + "|" +
+                       QStringLiteral("断路器").toUtf8() + "|35",
+           QStringLiteral("拖出断路器的数据是「GRAID|名称|电压等级」（缺省 35kV）：") +
+               QString::fromUtf8(data));
 
     QLineEdit *search = window->findChild<QLineEdit *>(QStringLiteral("nav.symbols.search"));
     if (search != nullptr) {
@@ -1386,10 +1388,13 @@ void checkSymbolPalette(StudioWindow *window) {
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
     if (page != nullptr) {
         const int before = page->document()->sceneData().elements().size();
-        expect(page->dropData(QLatin1String(kSymbolMimeType), data, QPointF(700.0, 700.0), QString()) &&
+        expect(page->dropData(QLatin1String(kSymbolMimeType), data, QPointF(700.0, 700.0),
+                              QString()) &&
                    page->document()->sceneData().elements().size() == before + 1 &&
-                   page->document()->sceneData().elements().last().graId == arp::symbols::SymbolKindBreaker,
-               QStringLiteral("从图元库拖断路器到画面上"));
+                   page->document()->sceneData().elements().last().graId ==
+                       arp::symbols::SymbolKindBreaker &&
+                   page->document()->sceneData().elements().last().voltageKv == 35.0,
+               QStringLiteral("从图元库拖断路器到画面上，带上 35kV"));
         window->undoAction()->trigger();
         settle();
     }

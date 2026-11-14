@@ -221,6 +221,21 @@ set_target_properties(arp_canvas_studio PROPERTIES
     AUTOMOC ON
 )
 
+# 图元库预览带颜色：黑底、一次设备按所选电压等级着色、别的图元不着色、母线厚度、拖出的数据带电压等级。
+add_executable(arp_canvas_palette_check tests/palette_check.cpp)
+target_include_directories(arp_canvas_palette_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
+target_compile_options(arp_canvas_palette_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+set_target_properties(arp_canvas_palette_check PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+target_link_libraries(arp_canvas_palette_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
+if(ARP_BUILD_TESTS)
+    add_test(NAME canvas_palette COMMAND arp_canvas_palette_check)
+    set_tests_properties(canvas_palette PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
 # 编辑画布残影自检：拖动图元和基本图形、框选、控制点拉伸、母线拉长、连线、方向键、滚动之后，
 # 比较局部重画与整幅重画的像素。小数缩放下重画区的边落在设备像素中间，各缩放比都跑一遍。
 add_executable(arp_canvas_repaint_check tests/repaint_check.cpp)
