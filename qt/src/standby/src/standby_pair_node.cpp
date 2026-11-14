@@ -19,7 +19,6 @@ namespace arp {
 namespace standby {
 namespace {
 
-const char kBusName[] = "standby_node";
 const char kHeartbeatTag[] = "HB";
 const qint64 kHeartbeatPeriodMs = 200;
 const qint64 kStartWaitMs = 2000;
@@ -170,6 +169,8 @@ PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &argumen
             options.dbConfig = value;
         } else if (name == QLatin1String("--peer-name")) {
             options.peerName = value;
+        } else if (name == QLatin1String("--bus-name")) {
+            options.busName = value;
         } else {
             continue;
         }
@@ -207,14 +208,16 @@ void StandbyPairNode::setupMachine()
     m_machine.setPeerUnit(makeUnit(2, 1));
 }
 
-void StandbyPairNode::startNetwork()
+bool StandbyPairNode::startNetwork()
 {
     netbus::TransportParams params;
     params.planes[0] = loopbackPlane(m_options.localPortA, m_options.peerPortA);
     params.planes[1] = loopbackPlane(m_options.localPortB, m_options.peerPortB);
     params.heartbeatMs = 200;
-    m_bus.registerProcess(QString::fromLatin1(kBusName), netbus::kBusTcp);
-    m_bus.startTransport(params);
+    // 任一平面的端口绑不上时 netbus 整体拒绝启动：不带传输运行的节点收不到心跳，
+    // 会自己升主，所以这里必须让调用方知道。
+    return m_bus.registerProcess(m_options.busName, netbus::kBusTcp)
+        && m_bus.startTransport(params);
 }
 
 void StandbyPairNode::updateCards()
@@ -275,14 +278,14 @@ void StandbyPairNode::sendHeartbeat()
                              .arg(static_cast<int>(m_machine.localRole()))
                              .arg(m_card1)
                              .arg(m_card2);
-    const QString name = QString::fromLatin1(kBusName);
+    const QString &name = m_options.busName;
     m_bus.send(name, name, netbus::kBusTcp, netbus::NodeEndpoint::fieldNamePlaceholder(),
                text.toLatin1());
 }
 
 void StandbyPairNode::receiveMessages(qint64 nowMs)
 {
-    const QString name = QString::fromLatin1(kBusName);
+    const QString &name = m_options.busName;
     netbus::Message message;
     while (m_bus.receive(name, netbus::kBusTcp, &message)) {
         const QByteArray &payload = message.payload;
@@ -429,7 +432,12 @@ int StandbyPairNode::run()
     m_sync.setIds(ImageAnalog, ids);
     m_sync.setIds(ImageDigital, ids);
     m_sync.setIds(ImagePower, ids);
-    startNetwork();
+    if (!startNetwork()) {
+        std::fprintf(stderr,
+                     "arp_standby_node: cannot open the network planes (ports %d, %d in use?)\n",
+                     m_options.localPortA, m_options.localPortB);
+        return kNodeExitNetworkUnavailable;
+    }
     std::printf("arp_standby_node name=%s\nARP_READY\n", m_options.nodeName.toUtf8().constData());
     std::fflush(stdout);
 
@@ -457,11 +465,10 @@ int StandbyPairNode::run()
         }
         followRole();
         writeNodeInfo(now);
-        const QString name = QString::fromLatin1(kBusName);
         if (m_syncRole == RoleMaster) {
-            m_sync.masterTick(now, &m_bus, name);
+            m_sync.masterTick(now, &m_bus, m_options.busName);
         } else {
-            m_sync.standbyTick(now, &m_bus, name);
+            m_sync.standbyTick(now, &m_bus, m_options.busName);
         }
         writeStatus(now);
         QCoreApplication::processEvents();

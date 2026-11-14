@@ -31,6 +31,9 @@ enum PairCommand {
     PairCommandDropSyncFrames = 6
 };
 
+// 节点进程的退出码：网络平面打不开（本端端口被占用等）。自检据此换一段端口重试。
+const int kNodeExitNetworkUnavailable = 3;
+
 struct PairNodeOptions {
     QString instance;
     QString nodeName;
@@ -52,6 +55,9 @@ struct PairNodeOptions {
     QString dbConfig;
     // 对端节点名（RTNODEINFO.NODENAME），写回对端那一行用。
     QString peerName;
+    // netbus 上本节点登记的进程名，两个节点取同一个值。接收端只投递给本机登记过的进程名，
+    // 所以同一台机器上的另一对节点（比如并行跑的另一个自检）即使误连到本端端口，报文也被丢弃。
+    QString busName = QStringLiteral("standby_node");
     qint64 runForMs = 0;
 };
 
@@ -62,16 +68,18 @@ public:
 
     // 自检的节点子进程共用的参数解析：--instance、--name、--master-name、--host-prop、--peer-prop、
     // --port-local-a、--port-peer-a、--port-local-b、--port-peer-b、--points、--status-file、
-    // --db-config、--peer-name，每个都是「--名字 值」。不认识的参数跳过（自检自己的参数）。
+    // --db-config、--peer-name、--bus-name，每个都是「--名字 值」。
+    // 不认识的参数跳过（自检自己的参数）。
     static PairNodeOptions optionsFromArguments(const QStringList &arguments);
 
-    // 启动并循环运行，返回进程退出码。
+    // 启动并循环运行，返回进程退出码：0 正常退出，2 实时库段建不起来，
+    // kNodeExitNetworkUnavailable 网络平面打不开。
     int run();
 
 private:
     bool setupRealtime();
     void setupMachine();
-    void startNetwork();
+    bool startNetwork();
     void handleCommands();
     void updateCards();
     void sendHeartbeat();

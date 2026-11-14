@@ -40,7 +40,11 @@ const int kHeartbeatMs = 200;
 const int kMessageCount = 20;
 // 自检隔离：端口段每次运行随机选取，不写死（见 CLAUDE.md「自检隔离」）。
 // 同机多个 worktree 会同时跑 ctest，写死的端口会互相撞上。
+// 只在临时端口范围以下选（Linux 缺省 32768 起，Windows 49152 起）：别的进程的出站连接
+// 不会占到这一段，子进程绑定前的空档里端口也不会被抢走。
 const int kPortSpan = 12;
+const int kPortFirst = 20000;
+const int kPortLast = 32000;
 int g_basePort = 0;
 
 QElapsedTimer g_clock;
@@ -113,7 +117,7 @@ int port(int offset) {
 int allocateBasePort() {
     const QHostAddress host(QHostAddress::LocalHost);
     for (int attempt = 0; attempt < 64; ++attempt) {
-        const int base = QRandomGenerator::global()->bounded(20000, 60000 - kPortSpan);
+        const int base = QRandomGenerator::global()->bounded(kPortFirst, kPortLast - kPortSpan);
         bool allFree = true;
         for (int offset = 0; offset < kPortSpan && allFree; ++offset) {
             const quint16 candidate = static_cast<quint16>(base + offset);
