@@ -1,6 +1,7 @@
 #include "table_merger.h"
 
 #include "archive_format.h"
+#include "arp/dbmaint/table_titles.h"
 #include "table_io.h"
 
 #include <QDateTime>
@@ -57,6 +58,7 @@ TableMerger::TableMerger(arp::db::Database *db, Dialect dialect, const CatalogTa
                          bool apply)
     : m_db(db), m_dialect(dialect), m_table(table), m_policy(policy), m_apply(apply) {
     m_preview.table = tableName(table);
+    m_title = tableTitle(tableName(table));
 }
 
 void TableMerger::problem(const QString &text) {
@@ -72,16 +74,16 @@ bool TableMerger::start(const QStringList &fileColumns, const QString &replaceWh
     for (int i = 0; i < fileColumns.size(); ++i) {
         const int index = columnIndex(m_table, fileColumns.at(i));
         if (index < 0) {
-            return fail(errorMessage, QString::fromUtf8("%1 没有列 %2").arg(tableName(m_table), fileColumns.at(i)));
+            return fail(errorMessage, QString::fromUtf8("%1：文件第 %2 列在库结构里没有").arg(m_title).arg(i + 1));
         }
         if (m_columns.contains(index)) {
-            return fail(errorMessage, QString::fromUtf8("%1 的列 %2 重复").arg(tableName(m_table), fileColumns.at(i)));
+            return fail(errorMessage, QString::fromUtf8("%1：文件第 %2 列与前面的列重复").arg(m_title).arg(i + 1));
         }
         m_columns.append(index);
     }
     for (int c = 0; c < m_table.columnCount; ++c) {
         if (m_table.columns[c].notNull && !m_columns.contains(c)) {
-            problem(QString::fromUtf8("缺少不能为空的列 %1").arg(QString::fromUtf8(m_table.columns[c].name)));
+            problem(QString::fromUtf8("缺少不能为空的列（库结构第 %1 列）").arg(c + 1));
         }
     }
     m_keyColumns = primaryKeyIndexes(m_table);
@@ -89,7 +91,7 @@ bool TableMerger::start(const QStringList &fileColumns, const QString &replaceWh
     for (int i = 0; i < m_keyColumns.size(); ++i) {
         const int position = m_columns.indexOf(m_keyColumns.at(i));
         if (position < 0) {
-            problem(QString::fromUtf8("缺少主键列 %1").arg(QString::fromUtf8(m_table.columns[m_keyColumns.at(i)].name)));
+            problem(QString::fromUtf8("缺少主键列（库结构第 %1 列）").arg(m_keyColumns.at(i) + 1));
         }
         m_keyPositions.append(position);
     }
@@ -101,12 +103,12 @@ bool TableMerger::start(const QStringList &fileColumns, const QString &replaceWh
     }
     m_preview.hasPrimaryKey = !m_keyColumns.isEmpty();
     if (m_apply && m_preview.problemCount > 0) {
-        return fail(errorMessage, QString::fromUtf8("%1：%2").arg(tableName(m_table), m_preview.problems.first()));
+        return fail(errorMessage, QString::fromUtf8("%1：%2").arg(m_title, m_preview.problems.first()));
     }
     if (m_apply && m_policy == ConflictPolicy::Replace) {
         qint64 removed = 0;
         if (!m_db->execParams(deleteSql(m_dialect, m_table, replaceWhere), replaceParams, &removed, errorMessage)) {
-            return fail(errorMessage, QString::fromUtf8("清除 %1 原有的行失败: %2").arg(tableName(m_table), *errorMessage));
+            return fail(errorMessage, QString::fromUtf8("清除%1原有的行失败: %2").arg(m_title, *errorMessage));
         }
         m_deleted = removed > 0 ? removed : 0;
     }
@@ -123,7 +125,6 @@ bool TableMerger::validate(const DbRow &row) {
     for (int i = 0; i < row.size(); ++i) {
         const CatalogColumn &column = m_table.columns[m_columns.at(i)];
         const DbValue &value = row.at(i);
-        const QString name = QString::fromUtf8(column.name);
         QString issue;
         if (value.isNull()) {
             if (column.notNull) {
@@ -153,7 +154,7 @@ bool TableMerger::validate(const DbRow &row) {
             issue = QString::fromUtf8("超过 %1 个字").arg(column.size);
         }
         if (!issue.isEmpty()) {
-            problem(QString::fromUtf8("第 %1 行 %2：%3").arg(line).arg(name, issue));
+            problem(QString::fromUtf8("第 %1 行第 %2 列：%3").arg(line).arg(i + 1).arg(issue));
             ok = false;
         }
     }
@@ -178,7 +179,7 @@ bool TableMerger::lookup(const DbRow &row, bool *exists, bool *same, QString *er
     QList<DbRow> found;
     const QString sql = selectSql(m_dialect, m_table, m_columns, keyCondition(m_dialect, m_table, m_keyColumns), false);
     if (!m_db->queryRows(sql, params(row, m_keyPositions), &found, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("查 %1 已有的行失败: %2").arg(tableName(m_table), *errorMessage));
+        return fail(errorMessage, QString::fromUtf8("查%1已有的行失败: %2").arg(m_title, *errorMessage));
     }
     if (found.isEmpty()) {
         return true;
@@ -200,8 +201,8 @@ bool TableMerger::insertRow(const DbRow &row, QString *errorMessage) {
     }
     qint64 affected = 0;
     if (!m_db->execParams(insertSql(m_dialect, m_table, m_columns), params(row, positions), &affected, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("写 %1 的第 %2 行失败: %3")
-                                      .arg(tableName(m_table))
+        return fail(errorMessage, QString::fromUtf8("写%1的第 %2 行失败: %3")
+                                      .arg(m_title)
                                       .arg(m_preview.fileRows)
                                       .arg(*errorMessage));
     }
@@ -222,8 +223,8 @@ bool TableMerger::updateRow(const DbRow &row, QString *errorMessage) {
     values.append(params(row, m_keyPositions));
     qint64 affected = 0;
     if (!m_db->execParams(updateSql(m_dialect, m_table, setColumns, m_keyColumns), values, &affected, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("更新 %1 的第 %2 行失败: %3")
-                                      .arg(tableName(m_table))
+        return fail(errorMessage, QString::fromUtf8("更新%1的第 %2 行失败: %3")
+                                      .arg(m_title)
                                       .arg(m_preview.fileRows)
                                       .arg(*errorMessage));
     }
@@ -238,7 +239,7 @@ bool TableMerger::add(const DbRow &input, QString *errorMessage) {
         normalizeRow(m_table, m_columns, &row);
     }
     if (!validate(row)) {
-        return m_apply ? fail(errorMessage, QString::fromUtf8("%1：%2").arg(tableName(m_table), m_preview.problems.last()))
+        return m_apply ? fail(errorMessage, QString::fromUtf8("%1：%2").arg(m_title, m_preview.problems.last()))
                        : true;
     }
     if (!m_keyColumns.isEmpty() && !m_keyPositions.contains(-1)) {
@@ -285,8 +286,8 @@ bool TableMerger::add(const DbRow &input, QString *errorMessage) {
     case ConflictPolicy::Stop:
     case ConflictPolicy::Replace:
     default:
-        return fail(errorMessage, QString::fromUtf8("%1 第 %2 行与库里同主键的行内容不同，导入已停止，没有写入任何数据")
-                                      .arg(tableName(m_table))
+        return fail(errorMessage, QString::fromUtf8("%1第 %2 行与库里同编号的行内容不同，导入已停止，没有写入任何数据")
+                                      .arg(m_title)
                                       .arg(m_preview.fileRows));
     }
 }

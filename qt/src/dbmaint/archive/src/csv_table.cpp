@@ -3,6 +3,7 @@
 #include "arp/db/database.h"
 #include "arp/db/transaction.h"
 #include "arp/dbmaint/archive_reader.h"
+#include "arp/dbmaint/table_titles.h"
 #include "sql_dialect.h"
 #include "table_io.h"
 #include "table_merger.h"
@@ -298,7 +299,7 @@ public:
     bool beginTable(const ArchiveTableInfo &info, QString *errorMessage) override {
         m_active = info.name == tableName(m_table);
         if (m_active && !(info.columns == columnNames(m_table))) {
-            return fail(errorMessage, QString::fromUtf8("文件里 %1 的列与当前库结构不同").arg(info.name));
+            return fail(errorMessage, QString::fromUtf8("文件里%1的列与当前库结构不同").arg(tableTitle(info.name)));
         }
         found = found || m_active;
         return true;
@@ -347,7 +348,7 @@ bool archiveTableToCsv(const QString &archivePath, const QString &table, const Q
         return false;
     }
     if (reader.manifest().findTable(table) == nullptr) {
-        return fail(errorMessage, QString::fromUtf8("文件里没有表 %1").arg(table));
+        return fail(errorMessage, QString::fromUtf8("文件里没有%1").arg(tableTitle(table)));
     }
     QSaveFile file(csvPath);
     if (!file.open(QIODevice::WriteOnly)) {

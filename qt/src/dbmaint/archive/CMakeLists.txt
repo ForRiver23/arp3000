@@ -7,6 +7,7 @@ add_library(arp_dbmaint_archive STATIC
     include/arp/dbmaint/backup_service.h
     include/arp/dbmaint/package_service.h
     include/arp/dbmaint/table_catalog.h
+    include/arp/dbmaint/table_titles.h
     src/archive_format.cpp
     src/archive_format.h
     src/archive_reader.cpp
@@ -22,6 +23,7 @@ add_library(arp_dbmaint_archive STATIC
     src/table_io.h
     src/table_merger.cpp
     src/table_merger.h
+    src/table_titles.cpp
 )
 target_include_directories(arp_dbmaint_archive
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include

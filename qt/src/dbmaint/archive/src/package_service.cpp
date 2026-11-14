@@ -4,6 +4,7 @@
 #include "arp/db/transaction.h"
 #include "arp/dbmaint/archive_reader.h"
 #include "arp/dbmaint/archive_writer.h"
+#include "arp/dbmaint/table_titles.h"
 #include "sql_dialect.h"
 #include "table_io.h"
 #include "table_merger.h"
@@ -139,7 +140,7 @@ public:
     bool beginTable(const ArchiveTableInfo &info, QString *errorMessage) override {
         const CatalogTable *table = findCatalogTable(info.name);
         if (table == nullptr) {
-            return fail(errorMessage, QString::fromUtf8("数据包里的表 %1 不在当前库结构里").arg(info.name));
+            return fail(errorMessage, QString::fromUtf8("数据包里的%1不在当前库结构里").arg(tableTitle(info.name)));
         }
         QString where;
         QList<DbParam> params;

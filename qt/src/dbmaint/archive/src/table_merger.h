@@ -54,6 +54,7 @@ private:
     QVector<int> m_valuePositions;  // 非主键列在文件行里的位置（覆盖时更新这些列）
     QSet<QByteArray> m_seenKeys;
     TablePreview m_preview;
+    QString m_title;  // 业务名称，写进提示和错误
     qint64 m_inserted = 0;
     qint64 m_updated = 0;
     qint64 m_skipped = 0;
