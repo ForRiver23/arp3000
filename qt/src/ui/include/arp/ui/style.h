@@ -18,6 +18,10 @@ public:
 
     void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
                      const QWidget *widget = nullptr) const override;
+    /* 树形菜单（docs/ui/studio-frame.md 图标与树形菜单）：展开指示画成细折线箭头，不画连线；
+     * 树的行悬停时铺一层浅的选中色。 */
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
+                       const QWidget *widget = nullptr) const override;
 };
 
 } // namespace ui

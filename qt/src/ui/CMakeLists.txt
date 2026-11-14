@@ -62,7 +62,7 @@ endfunction()
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 图标自检：每种图标各边长的 PNG 齐全可读、尺寸对、互不相同，启动图标的 .ico 与 PNG 一致。
-    add_executable(arp_ui_icon_check tests/icon_check.cpp)
+    add_executable(arp_ui_icon_check tests/icon_check.cpp tests/icon_painter.cpp)
     target_link_libraries(arp_ui_icon_check PRIVATE arp_ui)
     set_target_properties(arp_ui_icon_check PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
     target_compile_options(arp_ui_icon_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
