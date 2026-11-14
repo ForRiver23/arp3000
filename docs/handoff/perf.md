@@ -42,12 +42,23 @@
 | `a764d9c` | 人工置数与封锁运行侧：`ManualOverrides`（scada 运行库）、scada 执行与 HTOPERATIONLOG、`--local-config [manual] alarm/keep/file`、本机 JSON 记录 | scada_process 第 7 项端到端 |
 | `1b6f7f4` | rtdb 布局 9：段头节点角色 `setNodeRole/nodeRole`；确认、命令队列只读游标 `readAckSince/readCommandSince` | |
 | `d9792e4` | ② scada 一侧：跟随段头角色（备机只取空队列、照常处理确认；备升主按断面重置运行库、补人工点记录、重装序号）；确认改为按点确认全部未确认 COS 行 | scada_process 第 8 项 |
+| `857af56` | ② 节点产品化：`--attach` 附着 arp_rtdbmng 的段；判定结果写段头角色（主 1，其余 2，退出写 0）；节点命令改走命令队列游标（controlStep 100） | standby_pair、standby_sync 通过 |
+| `149cf11` | rtdb：人工操作队列只读游标 `readManualSince` | |
+| `610454e` | 合入 lane/data（arp_db 连接名修复）后：scada_process 的断库核对改用持锁连接；去掉验证连接重开；置数告警前缀改为「【置数】」 | 模块自检 3 轮全过，scada_process 单独 3 轮全过 |
 
 命令接口（人工置数、封锁）已发主线，写在 qt/src/rtdb/README.md 与 qt/src/scada/README.md「人工置数与封锁」。
 
 ## 进行中工作的状态
 
-- 工作区干净，最后提交见上表。全部提交都编过、`ctest -j4 -R '^(rtdb|standby|scada|hisstore|netbus|dbsync|dbmodify)'` 20 项全过。
+- 工作区干净，最后能编过、自检通过的提交是 `610454e`（上表），`ctest -j4 -R '^(rtdb|standby|scada|hisstore|netbus|dbsync|dbmodify)'` 20 项全过。
+- **② 节点一侧的未提交成果在 `docs/handoff/perf-event-sync-wip.patch`**（额度暂停时按主线要求不进 CMake、不提交代码）。
+  内容：`src/event_sync.*`（事件行复制 + 确认对账）、`src/state_relay.*`（备机人机请求转给主机、主机人工状态表同步到备机）、
+  节点接线与状态文件 `events`、`relay` 对象、`tests/events_check.cpp` 与 ctest `standby_events`。
+  在 610454e 上 `git apply docs/handoff/perf-event-sync-wip.patch` 即可，打补丁后单独跑 `standby_events` 6 次全过，
+  整组 `ctest -j4` 跑完 1 轮 21 项全过（第 2、3 轮被暂停打断，没跑完）。实测：19 条变位 + 1 条 SOE 复制到备机库 150–220 ms；
+  单条变位到备机库滞后 p50 约 100–110 ms、最大约 140–195 ms（报告周期 100 ms）；备机上确认 70–100 ms 后两库都已确认；
+  备机上置数转给主机执行、人工状态回到备机断面 160–380 ms；杀主机后备机升主约 0.9–1.0 秒，未确认告警保留、新变位序号接着编；
+  原主机重启后约 0.5–0.9 秒两库一致。续做：再跑 3 轮整组 ctest，补 standby README 的「事件与状态同步」一节，按补丁里的内容提交。
 - **不要用 git stash**：所有工作树共用一个 stash，别的分道会弹走或丢掉（本轮发生过一次，已从悬空提交找回）。
 - 布局升到 9：合入时整树重编。
 
@@ -66,7 +77,7 @@
 - 设计：主机节点按 LOCALID 增量读本机库的 HTCOSLOG/HTSOELOG/HTBREAKLIMITLOG/HTOPERATIONLOG 与 HTLOCALID，经 ① 同一套序号/确认/重发通道发给备机，备机按主键（LOCALID, REMOTEID）补插到本机库（共用一个库时是空操作）；确认走 rtdb 确认队列的只读游标（rtdb 要加 `readAckSince`，`cursorAtEnd(kQueueAck)`）：备机上的确认转发给主机 writeAck，主机 scada 写 FLAGACK 并清断面标志，再经 ① 和事件流回到备机；scada 在 m_unacked 没有该点时按「该点最新一条未确认 COS」写 FLAGACK（升主后也能确认）。scada 要知道本机角色：rtdb 段头放节点角色（节点写，scada 读；0 未定=单机照常工作，2 备=只取空队列不产生事件，1 主=工作），备→主时重新从库装 HTLOCALID 序号，避免 LOCALID 冲突。置数/封锁列表与保持标志一起同步。
 - 需要其他分道：人机（client）的告警窗按 LOCALID 增量读库，升主后游标不变即可不重复弹；如人机直接连备机的实时库，确认队列会被转发。
 - 已完成：rtdb 段头角色与只读游标（1b6f7f4）；scada 角色跟随、升主重置与重装序号、按点确认（d9792e4）。
-- 续做（节点一侧，qt/src/standby）：
+- 节点一侧：1（产品化）已提交 857af56；2–5 的实现在 perf-event-sync-wip.patch（见上），原设计如下备查。
   1. 节点产品化：`--attach` 附着 arp_rtdbmng 建的段（现在节点自己建段，只适合自检）；判定结果写段头 `setNodeRole`；
      节点自己的自检命令改走命令队列只读游标（`readCommandSince`，用一个专用 controlStep 区分），免得 scada 取走。
   2. 转发：备机节点用游标读本机确认队列、命令队列（人工命令要先给 rtdb 加 `readManualSince`），经 netbus 发给主机节点，

@@ -1,0 +1,1784 @@
+diff --git a/qt/src/standby/CMakeLists.txt b/qt/src/standby/CMakeLists.txt
+index ac44629..418d51c 100644
+--- a/qt/src/standby/CMakeLists.txt
++++ b/qt/src/standby/CMakeLists.txt
+@@ -66,6 +66,8 @@ endif()
+ 
+ # 主备节点：StandbyMachine 接 netbus 真实传输与实时库断面同步。
+ add_library(arp_standby_pair STATIC
++    src/event_sync.cpp
++    src/event_sync.h
+     src/image_sync.cpp
+     src/image_sync.h
+     src/modify_log_store.cpp
+@@ -76,6 +78,8 @@ add_library(arp_standby_pair STATIC
+     src/node_info_writer.h
+     src/standby_pair_node.cpp
+     src/standby_pair_node.h
++    src/state_relay.cpp
++    src/state_relay.h
+ )
+ target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+ # 改库同步：dbmodify 的在线改库日志经节点的 netbus 追平，dbsync 的版本通道核对与角色判定。
+@@ -111,5 +115,22 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+     )
+     add_test(NAME standby_sync COMMAND arp_standby_sync_check)
+     set_tests_properties(standby_sync PROPERTIES TIMEOUT 180)
++
++    # 双机事件与状态同步端到端：每台起 arp_rtdbmng、节点（--attach）、arp_scada，各用一个临时 SQLite 库。
++    add_executable(arp_standby_events_check tests/events_check.cpp)
++    target_link_libraries(arp_standby_events_check PRIVATE arp_standby_pair arp_core Qt5::Network)
++    set_target_properties(arp_standby_events_check PROPERTIES
++        CXX_STANDARD 11
++        CXX_STANDARD_REQUIRED ON
++        CXX_EXTENSIONS OFF
++    )
++    add_dependencies(arp_standby_events_check arp_db_sqlite arp_rtdbmng arp_scada)
++    add_test(NAME standby_events COMMAND arp_standby_events_check
++        --host $<TARGET_FILE:arp_rtdbmng>
++        --scada $<TARGET_FILE:arp_scada>
++        --driver $<TARGET_FILE:arp_db_sqlite>
++        --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
++        --fixture ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql)
++    set_tests_properties(standby_events PROPERTIES TIMEOUT 200)
+     set_tests_properties(standby_pair PROPERTIES TIMEOUT 120)
+ endif()
+diff --git a/qt/src/standby/src/event_sync.cpp b/qt/src/standby/src/event_sync.cpp
+new file mode 100644
+index 0000000..a0338b3
+--- /dev/null
++++ b/qt/src/standby/src/event_sync.cpp
+@@ -0,0 +1,510 @@
++#include "event_sync.h"
++
++#include "arp/db/transaction.h"
++
++#include <QDataStream>
++#include <QIODevice>
++#include <QList>
++#include <QSet>
++#include <QStringList>
++
++#include <algorithm>
++#include <cstdio>
++
++namespace arp {
++namespace standby {
++namespace {
++
++const char kTagReport = 'V';
++const char kTagRows = 'R';
++const char kTagQuery = 'Q';
++const char kTagAnswer = 'A';
++const qint64 kReportPeriodMs = 100;
++const qint64 kQueryPeriodMs = 1000;
++const qint64 kResendQuietMs = 500;
++const qint64 kRetryMs = 1000;
++// 一条行报文的正文预算（netbus 正文上限 60000，留出报文头与进程名的余量），一次最多发几条。
++const int kRowBudget = 48000;
++const int kMessagesPerReport = 4;
++// 按 LOCALID 分段取行：scada 的序号是连续的，一段 200 个号大约就是 200 行。
++const qint64 kIdWindow = 200;
++const int kMaxUnacked = 1000;
++const quint32 kStreamMagic = 0x45565331u;
++
++// 复制的表与列（列来自 oracle_structure.sql，全列复制）。HTCOSLOG 必须是第 0 张：确认对账只对它做。
++struct EventTable {
++    const char *name;
++    const char *columns;
++};
++
++const EventTable kTables[kEventTableCount] = {
++    {"HTCOSLOG",
++     "LOCALID, REMOTEID, SITENAME, BAYNAME, EQUIPNAME, YXID, YXNAME, OLDVALUE, NEWVALUE, "
++     "STARTTIME, BAYID, EQUIPID, MSEC, SITEID, FLAGACK, ACKPERSON"},
++    {"HTSOELOG",
++     "LOCALID, REMOTEID, SITENAME, BAYNAME, EQUIPNAME, YXID, YXNAME, VALUETYPE, EVENTNAME, "
++     "STARTTIME, STARTMS, FLAGACK, SITEID, BAYID, EQUIPID, PICTUREPOP, TIMEIN, ACKPERSON"},
++    {"HTBREAKLIMITLOG",
++     "LOCALID, REMOTEID, SITENAME, BAYNAME, EQUIPNAME, SIGTYPE, SIGNALID, SIGNALNAME, "
++     "BREAKLIMITTYPE, EVENTNAME, STARTTIME, ENDTIME, LIMITVALUE, BREAKVALUE, RECOVERD, FLAGACK, "
++     "SITEID, BAYID, EQUIPID, PICTUREPOP, RECOVERVALUE, ACKPERSON"},
++    {"HTOPERATIONLOG",
++     "LOCALID, REMOTEID, SITENAME, BAYNAME, EQUIPNAME, CTRLSIGID, CTRLSIGNAME, ORIGSTATION, "
++     "CTRLTYPE, OPERTYPE, OPERVALUE, STARTTIME, OPERATORNAME, SUPERVISORNAME, OPERATIONMSG, "
++     "OPERATIONRESULT, FLAGACK, ACKPERSON"}};
++
++QString tableName(int table)
++{
++    return QString::fromLatin1(kTables[table].name);
++}
++
++int columnCount(int table)
++{
++    return QString::fromLatin1(kTables[table].columns).split(QLatin1Char(',')).size();
++}
++
++qint64 integerOf(const DbValue &cell)
++{
++    bool ok = false;
++    const qint64 value = cell.text().toLongLong(&ok);
++    return ok ? value : static_cast<qint64>(cell.text().toDouble());
++}
++
++QByteArray header(char tag)
++{
++    QByteArray out;
++    out.append(EventSync::kPrefix);
++    out.append(tag);
++    return out;
++}
++
++DbParam paramOf(const DbValue &value)
++{
++    if (value.isNull()) {
++        return DbParam::nullParam();
++    }
++    if (value.isBytes()) {
++        return DbParam::bytes(value.bytes());
++    }
++    return DbParam::text(value.text());
++}
++
++}  // namespace
++
++EventSync::EventSync()
++    : m_db(nullptr)
++    , m_enabled(false)
++    , m_rolesResolved(false)
++    , m_lastReportMs(-kReportPeriodMs)
++    , m_lastQueryMs(-kQueryPeriodMs)
++    , m_retryAfterMs(0)
++    , m_reportNow(false)
++{
++    for (int t = 0; t < kEventTableCount; ++t) {
++        m_lastSentAfter[t] = -1;
++        m_lastSentMs[t] = -kResendQuietMs;
++    }
++}
++
++void EventSync::configure(arp::db::Database *db, const QString &iniPath)
++{
++    m_db = db;
++    m_iniPath = iniPath;
++    m_enabled = db != nullptr && !iniPath.isEmpty();
++}
++
++bool EventSync::enabled() const
++{
++    return m_enabled;
++}
++
++bool EventSync::isEventMessage(const QByteArray &payload)
++{
++    return payload.size() >= 2 && payload.at(0) == kPrefix;
++}
++
++const EventSyncStats &EventSync::stats() const
++{
++    return m_stats;
++}
++
++bool EventSync::connect(QString *error)
++{
++    return m_db->isOpen() || (m_db->loadFromIni(m_iniPath, error) && m_db->open(error));
++}
++
++void EventSync::fail(const QString &error, qint64 nowMs)
++{
++    if (m_stats.failures == 0 || error != m_stats.lastError) {
++        std::fprintf(stderr, "arp_standby_node: event sync: %s\n", error.toUtf8().constData());
++    }
++    m_stats.failures += 1;
++    m_stats.lastError = error;
++    m_retryAfterMs = nowMs + kRetryMs;
++}
++
++bool EventSync::send(const QByteArray &payload, netbus::NetBus *bus, const QString &process)
++{
++    m_stats.messagesSent += 1;
++    m_stats.bytesSent += static_cast<quint64>(payload.size());
++    return bus->send(process, process, netbus::kBusTcp,
++                     netbus::NodeEndpoint::fieldNamePlaceholder(), payload);
++}
++
++bool EventSync::readMax(QString *error)
++{
++    for (int t = 0; t < kEventTableCount; ++t) {
++        QList<DbRow> rows;
++        if (!m_db->queryRows(QStringLiteral("SELECT MAX(LOCALID) FROM %1 WHERE REMOTEID = 0")
++                                 .arg(tableName(t)),
++                             QList<DbParam>(), &rows, error)) {
++            return false;
++        }
++        m_stats.localMax[t]
++            = rows.isEmpty() || rows.at(0).at(0).isNull() ? 0 : integerOf(rows.at(0).at(0));
++    }
++    return true;
++}
++
++void EventSync::tick(qint64 nowMs, bool rolesResolved, netbus::NetBus *bus, const QString &process)
++{
++    m_rolesResolved = rolesResolved;
++    if (!m_enabled || !rolesResolved || nowMs < m_retryAfterMs) {
++        return;
++    }
++    if (m_reportNow || nowMs - m_lastReportMs >= kReportPeriodMs) {
++        report(nowMs, bus, process);
++    }
++    if (nowMs - m_lastQueryMs >= kQueryPeriodMs) {
++        m_lastQueryMs = nowMs;
++        sendUnacked(bus, process);
++    }
++}
++
++void EventSync::report(qint64 nowMs, netbus::NetBus *bus, const QString &process)
++{
++    m_reportNow = false;
++    m_lastReportMs = nowMs;
++    QString error;
++    if (!connect(&error) || !readMax(&error)) {
++        fail(error, nowMs);
++        return;
++    }
++    QByteArray payload = header(kTagReport);
++    QDataStream out(&payload, QIODevice::Append);
++    out.setVersion(QDataStream::Qt_5_6);
++    for (int t = 0; t < kEventTableCount; ++t) {
++        out << m_stats.localMax[t];
++    }
++    send(payload, bus, process);
++    // 已知对端落后时直接把新行推过去，不等对端下一次报告。
++    for (int t = 0; t < kEventTableCount; ++t) {
++        if (m_stats.peerMax[t] >= 0 && m_stats.localMax[t] > m_stats.peerMax[t]) {
++            sendRows(t, m_stats.peerMax[t], nowMs, bus, process);
++        }
++    }
++}
++
++void EventSync::handleMessage(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
++                              const QString &process)
++{
++    if (!m_enabled || !isEventMessage(payload) || !m_rolesResolved) {
++        return;
++    }
++    const char tag = payload.at(1);
++    if (tag == kTagReport) {
++        QDataStream in(payload.mid(2));
++        in.setVersion(QDataStream::Qt_5_6);
++        qint64 peer[kEventTableCount] = {0, 0, 0, 0};
++        for (int t = 0; t < kEventTableCount; ++t) {
++            in >> peer[t];
++        }
++        if (in.status() != QDataStream::Ok) {
++            return;
++        }
++        for (int t = 0; t < kEventTableCount; ++t) {
++            m_stats.peerMax[t] = peer[t];
++            if (m_stats.localMax[t] > peer[t]) {
++                sendRows(t, peer[t], nowMs, bus, process);
++            } else if (m_stats.localMax[t] < peer[t]) {
++                // 本机落后：下一轮立即报告，对端据此把行发过来。
++                m_reportNow = true;
++            }
++        }
++    } else if (tag == kTagRows) {
++        applyRows(payload, nowMs, bus, process);
++    } else if (tag == kTagQuery) {
++        answerUnacked(payload, bus, process);
++    } else if (tag == kTagAnswer) {
++        applyAcks(payload);
++    }
++}
++
++void EventSync::sendRows(int table, qint64 afterId, qint64 nowMs, netbus::NetBus *bus,
++                         const QString &process)
++{
++    if (afterId == m_lastSentAfter[table] && nowMs - m_lastSentMs[table] < kResendQuietMs) {
++        return;
++    }
++    m_lastSentAfter[table] = afterId;
++    m_lastSentMs[table] = nowMs;
++    QString error;
++    if (!connect(&error)) {
++        fail(error, nowMs);
++        return;
++    }
++    const QString sql = QStringLiteral("SELECT %1 FROM %2 WHERE REMOTEID = 0 AND LOCALID > ? "
++                                       "AND LOCALID <= ? ORDER BY LOCALID")
++                            .arg(QString::fromLatin1(kTables[table].columns), tableName(table));
++    const int columns = columnCount(table);
++    qint64 from = afterId;
++    int messages = 0;
++    while (from < m_stats.localMax[table] && messages < kMessagesPerReport) {
++        QByteArray body;
++        QDataStream out(&body, QIODevice::WriteOnly);
++        out.setVersion(QDataStream::Qt_5_6);
++        quint32 rowCount = 0;
++        QByteArray rowsBytes;
++        QDataStream rowsOut(&rowsBytes, QIODevice::WriteOnly);
++        rowsOut.setVersion(QDataStream::Qt_5_6);
++        // 一条报文装到预算为止；一段 LOCALID 取完还有余量就接着取下一段。
++        while (from < m_stats.localMax[table] && rowsBytes.size() < kRowBudget) {
++            const qint64 to = std::min(m_stats.localMax[table], from + kIdWindow);
++            QList<DbRow> rows;
++            QList<DbParam> params;
++            params << DbParam::integerParam(from) << DbParam::integerParam(to);
++            if (!m_db->queryRows(sql, params, &rows, &error)) {
++                fail(error, nowMs);
++                return;
++            }
++            for (int r = 0; r < rows.size(); ++r) {
++                const DbRow &row = rows.at(r);
++                for (int c = 0; c < columns && c < row.size(); ++c) {
++                    rowsOut << static_cast<quint8>(row.at(c).kind) << row.at(c).data;
++                }
++                rowCount += 1;
++            }
++            from = to;
++        }
++        if (rowCount == 0) {
++            break;
++        }
++        out << kStreamMagic << static_cast<quint8>(table) << static_cast<quint32>(columns)
++            << rowCount;
++        body.append(rowsBytes);
++        QByteArray payload = header(kTagRows);
++        payload.append(body);
++        send(payload, bus, process);
++        m_stats.rowsSent += rowCount;
++        messages += 1;
++    }
++}
++
++void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
++                          const QString &process)
++{
++    QDataStream in(payload.mid(2));
++    in.setVersion(QDataStream::Qt_5_6);
++    quint32 magic = 0;
++    quint8 table = 0;
++    quint32 columns = 0;
++    quint32 rowCount = 0;
++    in >> magic >> table >> columns >> rowCount;
++    if (in.status() != QDataStream::Ok || magic != kStreamMagic || table >= kEventTableCount
++        || static_cast<int>(columns) != columnCount(table) || rowCount > 100000u) {
++        return;
++    }
++    QVector<QList<DbParam> > rows;
++    QVector<qint64> ids;
++    for (quint32 r = 0; r < rowCount && in.status() == QDataStream::Ok; ++r) {
++        QList<DbParam> params;
++        for (quint32 c = 0; c < columns; ++c) {
++            quint8 kind = 0;
++            DbValue value;
++            in >> kind >> value.data;
++            value.kind = kind <= DbValue::Bytes ? static_cast<DbValue::Kind>(kind) : DbValue::Null;
++            if (c == 0) {
++                ids.push_back(integerOf(value));
++            }
++            params << paramOf(value);
++        }
++        rows.push_back(params);
++    }
++    if (in.status() != QDataStream::Ok || rows.isEmpty()) {
++        return;
++    }
++    QString error;
++    if (!connect(&error)) {
++        fail(error, nowMs);
++        return;
++    }
++    const bool transactional = m_db->supportsTransactions();
++    arp::db::Transaction transaction(m_db);
++    if (transactional && !transaction.begin(&error)) {
++        fail(error, nowMs);
++        return;
++    }
++    // 目标库里这段 LOCALID 已有的行跳过（共用一个库、重发、双主期间各自编过同号的行）。
++    const qint64 low = *std::min_element(ids.begin(), ids.end());
++    const qint64 high = *std::max_element(ids.begin(), ids.end());
++    QList<DbRow> existing;
++    QList<DbParam> range;
++    range << DbParam::integerParam(low) << DbParam::integerParam(high);
++    if (!m_db->queryRows(QStringLiteral("SELECT LOCALID FROM %1 WHERE REMOTEID = 0 AND "
++                                        "LOCALID >= ? AND LOCALID <= ?")
++                             .arg(tableName(table)),
++                         range, &existing, &error)) {
++        fail(error, nowMs);
++        return;
++    }
++    QSet<qint64> present;
++    for (int i = 0; i < existing.size(); ++i) {
++        present.insert(integerOf(existing.at(i).at(0)));
++    }
++    QStringList marks;
++    for (quint32 c = 0; c < columns; ++c) {
++        marks << QStringLiteral("?");
++    }
++    const QString insert = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
++                               .arg(tableName(table), QString::fromLatin1(kTables[table].columns),
++                                    marks.join(QStringLiteral(", ")));
++    quint64 inserted = 0;
++    quint64 skipped = 0;
++    for (int r = 0; r < rows.size(); ++r) {
++        if (present.contains(ids.at(r))) {
++            skipped += 1;
++            continue;
++        }
++        if (!m_db->execParams(insert, rows.at(r), &error)) {
++            fail(error, nowMs);
++            return;
++        }
++        inserted += 1;
++    }
++    if (transactional && !transaction.commit(&error)) {
++        fail(error, nowMs);
++        return;
++    }
++    m_stats.rowsInserted += inserted;
++    m_stats.rowsSkipped += skipped;
++    m_stats.localMax[table] = std::max(m_stats.localMax[table], high);
++    // 应用完立即报告，对端接着发下一批。
++    if (nowMs - m_lastReportMs >= 0) {
++        report(nowMs, bus, process);
++    }
++}
++
++void EventSync::sendUnacked(netbus::NetBus *bus, const QString &process)
++{
++    QString error;
++    QList<DbRow> rows;
++    if (!connect(&error)
++        || !m_db->queryRows(QStringLiteral("SELECT LOCALID FROM HTCOSLOG WHERE REMOTEID = 0 AND "
++                                           "(FLAGACK = 0 OR FLAGACK IS NULL) ORDER BY LOCALID DESC"),
++                            QList<DbParam>(), &rows, &error)) {
++        m_stats.lastError = error;
++        return;
++    }
++    if (rows.isEmpty()) {
++        return;
++    }
++    QVector<qint64> ids;
++    for (int i = 0; i < rows.size() && i < kMaxUnacked; ++i) {
++        ids.push_back(integerOf(rows.at(i).at(0)));
++    }
++    QByteArray payload = header(kTagQuery);
++    QDataStream out(&payload, QIODevice::Append);
++    out.setVersion(QDataStream::Qt_5_6);
++    out << ids;
++    send(payload, bus, process);
++}
++
++void EventSync::answerUnacked(const QByteArray &payload, netbus::NetBus *bus,
++                              const QString &process)
++{
++    QDataStream in(payload.mid(2));
++    in.setVersion(QDataStream::Qt_5_6);
++    QVector<qint64> asked;
++    in >> asked;
++    if (in.status() != QDataStream::Ok || asked.isEmpty() || asked.size() > kMaxUnacked) {
++        return;
++    }
++    QSet<qint64> wanted;
++    for (int i = 0; i < asked.size(); ++i) {
++        wanted.insert(asked.at(i));
++    }
++    QList<DbParam> range;
++    range << DbParam::integerParam(*std::min_element(asked.begin(), asked.end()))
++          << DbParam::integerParam(*std::max_element(asked.begin(), asked.end()));
++    QString error;
++    QList<DbRow> rows;
++    if (!connect(&error)
++        || !m_db->queryRows(QStringLiteral("SELECT LOCALID, ACKPERSON FROM HTCOSLOG WHERE "
++                                           "REMOTEID = 0 AND FLAGACK = 1 AND LOCALID >= ? AND "
++                                           "LOCALID <= ?"),
++                            range, &rows, &error)) {
++        m_stats.lastError = error;
++        return;
++    }
++    QVector<qint64> ids;
++    QStringList persons;
++    for (int i = 0; i < rows.size(); ++i) {
++        const qint64 id = integerOf(rows.at(i).at(0));
++        if (wanted.contains(id)) {
++            ids.push_back(id);
++            persons << rows.at(i).at(1).text();
++        }
++    }
++    if (ids.isEmpty()) {
++        return;
++    }
++    QByteArray reply = header(kTagAnswer);
++    QDataStream out(&reply, QIODevice::Append);
++    out.setVersion(QDataStream::Qt_5_6);
++    out << ids << persons;
++    send(reply, bus, process);
++}
++
++void EventSync::applyAcks(const QByteArray &payload)
++{
++    QDataStream in(payload.mid(2));
++    in.setVersion(QDataStream::Qt_5_6);
++    QVector<qint64> ids;
++    QStringList persons;
++    in >> ids >> persons;
++    if (in.status() != QDataStream::Ok || ids.size() != persons.size() || ids.isEmpty()) {
++        return;
++    }
++    QString error;
++    if (!connect(&error)) {
++        m_stats.lastError = error;
++        return;
++    }
++    const bool transactional = m_db->supportsTransactions();
++    arp::db::Transaction transaction(m_db);
++    if (transactional && !transaction.begin(&error)) {
++        m_stats.lastError = error;
++        return;
++    }
++    const QString update = QStringLiteral(
++        "UPDATE HTCOSLOG SET FLAGACK = 1, ACKPERSON = ? WHERE LOCALID = ? AND REMOTEID = 0 "
++        "AND (FLAGACK = 0 OR FLAGACK IS NULL)");
++    quint64 applied = 0;
++    for (int i = 0; i < ids.size(); ++i) {
++        QList<DbParam> params;
++        params << DbParam::text(persons.at(i)) << DbParam::integerParam(ids.at(i));
++        if (!m_db->execParams(update, params, &error)) {
++            m_stats.lastError = error;
++            return;
++        }
++        applied += 1;
++    }
++    if (transactional && !transaction.commit(&error)) {
++        m_stats.lastError = error;
++        return;
++    }
++    m_stats.acksApplied += applied;
++}
++
++}  // namespace standby
++}  // namespace arp
+diff --git a/qt/src/standby/src/event_sync.h b/qt/src/standby/src/event_sync.h
+new file mode 100644
+index 0000000..b64f7b3
+--- /dev/null
++++ b/qt/src/standby/src/event_sync.h
+@@ -0,0 +1,100 @@
++#ifndef ARP_STANDBY_EVENT_SYNC_H
++#define ARP_STANDBY_EVENT_SYNC_H
++
++// 双机事件复制：scada 写进本机库的事件行（HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG，
++// REMOTEID = 0 的本站事件）经主备节点的 netbus 复制到对端库，确认状态（HTCOSLOG.FLAGACK、ACKPERSON）两边对齐。
++//
++// 报文（正文第一个字节 'E'）：
++//   报告 V：本机库里四张表各自的最大 LOCALID。每 250 毫秒一次，应用了对端的行后立即再发。
++//   行   R：一张表里 LOCALID 大于对端报告值的行，按 LOCALID 升序，一条报文约 48 KB，一次最多 4 条。
++//   查询 Q：本机库里未确认的变位行的 LOCALID（最多 1000 个，取最新的），每秒一次。
++//   回答 A：对端问到的行里本机已经确认的，带 ACKPERSON。
++// 谁发给谁：角色判清（一主一备，dbsync::resolveNodeRoles，与改库同步相同）时，LOCALID 大的一方把行发给小的一方。
++// 平时是主机发给备机；备机升主后新产生的事件、原主机恢复后再发回去。插入前先查目标库里这段 LOCALID 已有的行，
++// 已有的跳过（两个节点共用一个库、重发、两边各自编过同号的行）。一批行在一个 arp_db 事务里。
++// 确认只增不减：任一边确认过的行，另一边也写成已确认（取对端的确认人）。
++//
++// 值按驱动读出的文本原样写回（与 scada 写库相同的 DATETIME 文本约定），两个节点要用同一种库。
++// 角色判不清（双主、对端不在）时不复制；双主期间两边各自编了同号的行时，各自保留自己的（插入前已有就跳过）。
++
++#include "arp/db/database.h"
++#include "arp/netbus/net_bus.h"
++
++#include <QByteArray>
++#include <QString>
++#include <QVector>
++#include <QtGlobal>
++
++namespace arp {
++namespace standby {
++
++const int kEventTableCount = 4;
++
++struct EventSyncStats {
++    // 本机库里四张表的最大 LOCALID，与对端最近一次报告的值（-1 表示还没收到）。
++    qint64 localMax[kEventTableCount] = {0, 0, 0, 0};
++    qint64 peerMax[kEventTableCount] = {-1, -1, -1, -1};
++    quint64 rowsSent = 0;
++    quint64 rowsInserted = 0;
++    quint64 rowsSkipped = 0;
++    quint64 messagesSent = 0;
++    quint64 bytesSent = 0;
++    quint64 acksApplied = 0;
++    quint64 failures = 0;
++    QString lastError;
++};
++
++class EventSync {
++public:
++    static const char kPrefix = 'E';
++
++    EventSync();
++
++    EventSync(const EventSync &) = delete;
++    EventSync &operator=(const EventSync &) = delete;
++
++    // db 是节点持有的连接（与 RTNODEINFO 写回、改库日志落库共用）；iniPath 为空时不复制。
++    void configure(arp::db::Database *db, const QString &iniPath);
++    bool enabled() const;
++
++    static bool isEventMessage(const QByteArray &payload);
++
++    // 每轮调用：rolesResolved 表示一主一备都判清了。
++    void tick(qint64 nowMs, bool rolesResolved, netbus::NetBus *bus, const QString &process);
++    void handleMessage(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
++                       const QString &process);
++
++    const EventSyncStats &stats() const;
++
++private:
++    bool connect(QString *error);
++    bool readMax(QString *error);
++    void report(qint64 nowMs, netbus::NetBus *bus, const QString &process);
++    void sendRows(int table, qint64 afterId, qint64 nowMs, netbus::NetBus *bus,
++                  const QString &process);
++    void applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
++                   const QString &process);
++    void sendUnacked(netbus::NetBus *bus, const QString &process);
++    void answerUnacked(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
++    void applyAcks(const QByteArray &payload);
++    bool send(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
++    void fail(const QString &error, qint64 nowMs);
++
++    arp::db::Database *m_db;
++    QString m_iniPath;
++    bool m_enabled;
++    bool m_rolesResolved;
++    qint64 m_lastReportMs;
++    qint64 m_lastQueryMs;
++    qint64 m_retryAfterMs;
++    bool m_reportNow;
++    // 同一张表、同一个起点的行短时间内只发一次：对端的周期报告可能在上一批还在路上时又到。
++    qint64 m_lastSentAfter[kEventTableCount];
++    qint64 m_lastSentMs[kEventTableCount];
++    EventSyncStats m_stats;
++};
++
++}  // namespace standby
++}  // namespace arp
++
++#endif
+diff --git a/qt/src/standby/src/standby_pair_node.cpp b/qt/src/standby/src/standby_pair_node.cpp
+index e5ddfa1..a032abb 100644
+--- a/qt/src/standby/src/standby_pair_node.cpp
++++ b/qt/src/standby/src/standby_pair_node.cpp
+@@ -1,10 +1,12 @@
+ #include "standby_pair_node.h"
+ 
++#include "arp/dbsync/sync_engine.h"
+ #include "arp/rtdb/rtdb_mng.h"
+ 
+ #include <QCoreApplication>
+ #include <QElapsedTimer>
+ #include <QHostAddress>
++#include <QJsonArray>
+ #include <QJsonDocument>
+ #include <QJsonObject>
+ #include <QRandomGenerator>
+@@ -127,6 +129,10 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
+     , m_modify(&m_modifyServer)
+     , m_modifyStore()
+     , m_db()
++    , m_events()
++    , m_relay()
++    , m_rolesResolved(false)
++    , m_localPrimary(false)
+     , m_lastCommitError()
+     , m_nodeInfo()
+     , m_lastPeerHeartbeatMs(-1)
+@@ -356,6 +362,10 @@ void StandbyPairNode::receiveMessages(qint64 nowMs)
+             m_sync.handleMessage(payload, m_syncRole == RoleMaster, nowMs, &m_bus, name);
+         } else if (ModifySync::isModifyMessage(payload)) {
+             m_modify.handleMessage(payload, nowMs, &m_bus, name);
++        } else if (EventSync::isEventMessage(payload)) {
++            m_events.handleMessage(payload, nowMs, &m_bus, name);
++        } else if (StateRelay::isRelayMessage(payload)) {
++            m_relay.handleMessage(payload);
+         }
+     }
+ }
+@@ -401,6 +411,9 @@ void StandbyPairNode::updateModifyRoles(qint64 nowMs)
+         m_started && peerAlive(nowMs) ? m_machine.suggestedMainSlaveStatus(MachineSidePeer)
+                                       : kMainSlaveStatusUnknown);
+     m_modify.setRoles(nodes, kModifyLocalNodeId);
++    const dbsync::RoleDecision decision = dbsync::resolveNodeRoles(nodes);
++    m_rolesResolved = decision.ok && !decision.standbyNodeIds.isEmpty();
++    m_localPrimary = m_rolesResolved && decision.primaryNodeId == kModifyLocalNodeId;
+ }
+ 
+ void StandbyPairNode::commitTestModify(const rtdb::CommandValue &command, qint64 nowMs)
+@@ -484,7 +497,10 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
+                             .arg(m_card2)
+                             .arg(m_machine.switchRecords().size())
+                             .arg(m_started ? 1 : 0)
+-                          + QStringLiteral(" %1 %2 %3 %4 %5 %6")
++                          + QStringLiteral(" %1 %2 %3 %4 %5 %6 %7 %8 %9")
++                                .arg(m_events.stats().localMax[0])
++                                .arg(m_events.stats().acksApplied)
++                                .arg(m_relay.stats().holdChanges)
+                                 .arg(m_modifyStore.persistedVersion())
+                                 .arg(m_modify.stats().version)
+                                 .arg(m_modify.stats().peerVersion)
+@@ -565,6 +581,33 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
+         = QString::number(m_modifyStore.lastFlushUs());
+     modifyObject[QStringLiteral("storeError")] = m_modifyStore.lastError();
+     status[QStringLiteral("modify")] = modifyObject;
++    const EventSyncStats &events = m_events.stats();
++    QJsonObject eventsObject;
++    QJsonArray localMax;
++    QJsonArray peerMax;
++    for (int t = 0; t < kEventTableCount; ++t) {
++        localMax.append(QString::number(events.localMax[t]));
++        peerMax.append(QString::number(events.peerMax[t]));
++    }
++    eventsObject[QStringLiteral("localMax")] = localMax;
++    eventsObject[QStringLiteral("peerMax")] = peerMax;
++    eventsObject[QStringLiteral("rowsSent")] = QString::number(events.rowsSent);
++    eventsObject[QStringLiteral("rowsInserted")] = QString::number(events.rowsInserted);
++    eventsObject[QStringLiteral("rowsSkipped")] = QString::number(events.rowsSkipped);
++    eventsObject[QStringLiteral("acksApplied")] = QString::number(events.acksApplied);
++    eventsObject[QStringLiteral("failures")] = QString::number(events.failures);
++    eventsObject[QStringLiteral("lastError")] = events.lastError;
++    status[QStringLiteral("events")] = eventsObject;
++    const StateRelayStats &relay = m_relay.stats();
++    QJsonObject relayObject;
++    relayObject[QStringLiteral("acksForwarded")] = QString::number(relay.acksForwarded);
++    relayObject[QStringLiteral("commandsForwarded")] = QString::number(relay.commandsForwarded);
++    relayObject[QStringLiteral("manualForwarded")] = QString::number(relay.manualForwarded);
++    relayObject[QStringLiteral("requestsInjected")] = QString::number(relay.requestsInjected);
++    relayObject[QStringLiteral("holdListsSent")] = QString::number(relay.holdListsSent);
++    relayObject[QStringLiteral("holdChanges")] = QString::number(relay.holdChanges);
++    status[QStringLiteral("relay")] = relayObject;
++    status[QStringLiteral("rolesResolved")] = m_rolesResolved;
+     QSaveFile file(m_options.statusFile);
+     if (file.open(QIODevice::WriteOnly)) {
+         file.write(QJsonDocument(status).toJson(QJsonDocument::Compact));
+@@ -587,6 +630,7 @@ int StandbyPairNode::run()
+     }
+     // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
+     m_modifyStore.configure(&m_db, m_options.dbConfig);
++    m_events.configure(&m_db, m_options.dbConfig);
+     m_modifyStore.load(&m_modifyServer, 0);
+     std::vector<qint64> ids;
+     for (int i = 1; i <= m_options.points; ++i) {
+@@ -632,6 +676,8 @@ int StandbyPairNode::run()
+         m_modify.tick(now, &m_bus, m_options.busName);
+         m_modifyStore.load(&m_modifyServer, now);
+         m_modifyStore.flush(m_modifyServer, now);
++        m_events.tick(now, m_rolesResolved, &m_bus, m_options.busName);
++        m_relay.tick(now, m_rolesResolved, m_localPrimary, &m_bus, m_options.busName);
+         writeNodeInfo(now);
+         if (m_syncRole == RoleMaster) {
+             m_sync.masterTick(now, &m_bus, m_options.busName);
+diff --git a/qt/src/standby/src/standby_pair_node.h b/qt/src/standby/src/standby_pair_node.h
+index 379b8e9..ba47e5d 100644
+--- a/qt/src/standby/src/standby_pair_node.h
++++ b/qt/src/standby/src/standby_pair_node.h
+@@ -6,11 +6,13 @@
+ // 双网两个平面各发一份，接收端去重。心跳带上角色与两张网卡的状态，供对端判定。
+ // 命令通过本节点的实时库命令队列进来，用于切断或恢复某一平面（自检用）。
+ 
++#include "event_sync.h"
+ #include "image_sync.h"
+ #include "modify_log_store.h"
+ #include "modify_sync.h"
+ #include "node_info_writer.h"
+ #include "standby_machine.h"
++#include "state_relay.h"
+ 
+ #include "arp/dbmodify/dbmodifyserver.h"
+ #include "arp/netbus/net_bus.h"
+@@ -117,9 +119,15 @@ private:
+     ModifySync m_modify;
+     // 给了 --db-config 时日志落库，重启后从库里装回。
+     ModifyLogStore m_modifyStore;
+-    // RTNODEINFO 写回、改库日志落库共用的一条连接（m_nodeInfo、m_modifyStore 持有它的指针）。
++    // RTNODEINFO 写回、改库日志落库、事件复制共用的一条连接（各自持有它的指针）。
+     // 主循环单线程，事务不嵌套，一个节点占库的一条连接就够。
+     arp::db::Database m_db;
++    // 事件行复制与确认对账（库到库），人机请求转发与人工状态同步（实时库到实时库）。
++    EventSync m_events;
++    StateRelay m_relay;
++    // 最近一次 dbsync::resolveNodeRoles 的结果：一主一备都判清了、本机是判定出的主。
++    bool m_rolesResolved;
++    bool m_localPrimary;
+     QString m_lastCommitError;
+     NodeInfoWriter m_nodeInfo;
+     // 对端心跳最近一次到达的时刻与它报的网卡状态，写回对端那一行用。
+diff --git a/qt/src/standby/src/state_relay.cpp b/qt/src/standby/src/state_relay.cpp
+new file mode 100644
+index 0000000..99a0384
+--- /dev/null
++++ b/qt/src/standby/src/state_relay.cpp
+@@ -0,0 +1,280 @@
++#include "state_relay.h"
++
++#include "standby_pair_node.h"
++
++#include <QDataStream>
++#include <QIODevice>
++#include <QMap>
++#include <QPair>
++
++#include <cstring>
++#include <vector>
++
++namespace arp {
++namespace standby {
++namespace {
++
++const char kTagAck = 'A';
++const char kTagCommand = 'C';
++const char kTagManual = 'M';
++const char kTagHolds = 'H';
++const int kReadBatch = 64;
++const int kInjectedMemory = 256;
++const qint64 kHoldsScanMs = 250;
++const qint64 kHoldsRefreshMs = 5000;
++
++template <typename T>
++QByteArray bytesOf(const T &value)
++{
++    return QByteArray(reinterpret_cast<const char *>(&value), static_cast<int>(sizeof(T)));
++}
++
++template <typename T>
++bool valueOf(const QByteArray &payload, T *out)
++{
++    if (payload.size() != 2 + static_cast<int>(sizeof(T))) {
++        return false;
++    }
++    std::memcpy(out, payload.constData() + 2, sizeof(T));
++    return true;
++}
++
++// 一个点表里人工状态非 0 的点，按点号排序后序列化，便于比较有没有变化。
++typedef QMap<QPair<qint32, qint64>, qint32> HoldMap;
++
++HoldMap readHolds()
++{
++    HoldMap holds;
++    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
++    const int types[] = {rtdb::ManualPointAnalog, rtdb::ManualPointDigital,
++                         rtdb::ManualPointPower};
++    for (const int type : types) {
++        std::vector<std::int64_t> ids;
++        std::vector<int> states;
++        realtime.readManualPoints(type, &ids, &states);
++        for (std::size_t i = 0; i < ids.size(); ++i) {
++            holds.insert(qMakePair(static_cast<qint32>(type), static_cast<qint64>(ids[i])),
++                         static_cast<qint32>(states[i]));
++        }
++    }
++    return holds;
++}
++
++// 把一个点的人工状态设成 state，断面上的值与品质不变（值与品质由断面同步带过来）。
++void setHold(int type, qint64 id, int state)
++{
++    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
++    if (type == rtdb::ManualPointAnalog) {
++        rtdb::AnalogValue value;
++        if (realtime.readYc(id, &value)) {
++            realtime.setManualYc(value, state);
++        }
++    } else if (type == rtdb::ManualPointDigital) {
++        rtdb::DigitalValue value;
++        if (realtime.readYx(id, &value)) {
++            realtime.setManualYx(value, state);
++        }
++    } else if (type == rtdb::ManualPointPower) {
++        rtdb::PowerValue value;
++        if (realtime.readPower(id, &value)) {
++            realtime.setManualPower(value, state);
++        }
++    }
++}
++
++}  // namespace
++
++StateRelay::StateRelay()
++    : m_rolesResolved(false)
++    , m_localPrimary(false)
++    , m_forwarding(false)
++    , m_lastHoldsMs(-kHoldsRefreshMs)
++    , m_lastHoldsScanMs(-kHoldsScanMs)
++{
++}
++
++bool StateRelay::isRelayMessage(const QByteArray &payload)
++{
++    return payload.size() >= 2 && payload.at(0) == kPrefix;
++}
++
++const StateRelayStats &StateRelay::stats() const
++{
++    return m_stats;
++}
++
++bool StateRelay::send(char tag, const QByteArray &body, netbus::NetBus *bus,
++                      const QString &process)
++{
++    QByteArray payload;
++    payload.reserve(body.size() + 2);
++    payload.append(kPrefix);
++    payload.append(tag);
++    payload.append(body);
++    return bus->send(process, process, netbus::kBusTcp,
++                     netbus::NodeEndpoint::fieldNamePlaceholder(), payload);
++}
++
++void StateRelay::remember(const QByteArray &signature)
++{
++    if (m_injected.contains(signature)) {
++        return;
++    }
++    m_injected.insert(signature);
++    m_injectedOrder.enqueue(signature);
++    while (m_injectedOrder.size() > kInjectedMemory) {
++        m_injected.remove(m_injectedOrder.dequeue());
++    }
++}
++
++void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbus::NetBus *bus,
++                      const QString &process)
++{
++    m_rolesResolved = rolesResolved;
++    m_localPrimary = localPrimary;
++    const bool forwarding = rolesResolved && !localPrimary;
++    if (!forwarding) {
++        m_wantedHolds.clear();
++    }
++    if (forwarding && !m_forwarding) {
++        // 刚成为备机：只转之后的请求。
++        rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
++        m_ackCursor = realtime.cursorAtEnd(rtdb::kQueueAck);
++        m_commandCursor = realtime.cursorAtEnd(rtdb::kQueueCommand);
++        m_manualCursor = realtime.cursorAtEnd(rtdb::kQueueManual);
++    }
++    m_forwarding = forwarding;
++    if (forwarding) {
++        forward(bus, process);
++        reconcileHolds(nowMs);
++    } else if (rolesResolved && localPrimary) {
++        sendHolds(nowMs, bus, process);
++    }
++}
++
++void StateRelay::forward(netbus::NetBus *bus, const QString &process)
++{
++    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
++    std::uint64_t lost = 0;
++    std::vector<rtdb::AckValue> acks;
++    realtime.readAckSince(&m_ackCursor, &acks, kReadBatch, &lost);
++    m_stats.lost += lost;
++    for (const rtdb::AckValue &ack : acks) {
++        const QByteArray bytes = bytesOf(ack);
++        if (!m_injected.contains(bytes) && send(kTagAck, bytes, bus, process)) {
++            m_stats.acksForwarded += 1;
++        }
++    }
++    std::vector<rtdb::CommandValue> commands;
++    realtime.readCommandSince(&m_commandCursor, &commands, kReadBatch, &lost);
++    m_stats.lost += lost;
++    for (const rtdb::CommandValue &command : commands) {
++        const QByteArray bytes = bytesOf(command);
++        if (command.controlStep != kNodeCommandStep && !m_injected.contains(bytes)
++            && send(kTagCommand, bytes, bus, process)) {
++            m_stats.commandsForwarded += 1;
++        }
++    }
++    std::vector<rtdb::ManualCommand> manuals;
++    realtime.readManualSince(&m_manualCursor, &manuals, kReadBatch, &lost);
++    m_stats.lost += lost;
++    for (const rtdb::ManualCommand &manual : manuals) {
++        const QByteArray bytes = bytesOf(manual);
++        if (!m_injected.contains(bytes) && send(kTagManual, bytes, bus, process)) {
++            m_stats.manualForwarded += 1;
++        }
++    }
++}
++
++void StateRelay::sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &process)
++{
++    if (nowMs - m_lastHoldsScanMs < kHoldsScanMs) {
++        return;
++    }
++    m_lastHoldsScanMs = nowMs;
++    QByteArray body;
++    QDataStream out(&body, QIODevice::WriteOnly);
++    out.setVersion(QDataStream::Qt_5_6);
++    out << readHolds();
++    if (body == m_lastHolds && nowMs - m_lastHoldsMs < kHoldsRefreshMs) {
++        return;
++    }
++    m_lastHolds = body;
++    m_lastHoldsMs = nowMs;
++    if (send(kTagHolds, body, bus, process)) {
++        m_stats.holdListsSent += 1;
++    }
++}
++
++void StateRelay::handleMessage(const QByteArray &payload)
++{
++    if (!isRelayMessage(payload) || !m_rolesResolved) {
++        return;
++    }
++    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
++    const char tag = payload.at(1);
++    if (tag == kTagHolds) {
++        if (!m_localPrimary) {
++            applyHolds(payload);
++        }
++        return;
++    }
++    // 转来的请求只由主机收下。
++    if (!m_localPrimary) {
++        return;
++    }
++    bool injected = false;
++    if (tag == kTagAck) {
++        rtdb::AckValue ack;
++        injected = valueOf(payload, &ack) && realtime.writeAck(ack) == rtdb::kOk;
++    } else if (tag == kTagCommand) {
++        rtdb::CommandValue command;
++        injected = valueOf(payload, &command) && command.controlStep != kNodeCommandStep
++            && realtime.writeCommand(command) == rtdb::kOk;
++    } else if (tag == kTagManual) {
++        rtdb::ManualCommand manual;
++        injected = valueOf(payload, &manual) && realtime.writeManual(manual) == rtdb::kOk;
++    }
++    if (injected) {
++        remember(payload.mid(2));
++        m_stats.requestsInjected += 1;
++    }
++}
++
++void StateRelay::applyHolds(const QByteArray &payload)
++{
++    m_wantedHolds = payload.mid(2);
++    m_lastHoldsScanMs = -kHoldsScanMs;
++}
++
++void StateRelay::reconcileHolds(qint64 nowMs)
++{
++    if (m_wantedHolds.isEmpty() || nowMs - m_lastHoldsScanMs < kHoldsScanMs) {
++        return;
++    }
++    m_lastHoldsScanMs = nowMs;
++    QDataStream in(m_wantedHolds);
++    in.setVersion(QDataStream::Qt_5_6);
++    HoldMap wanted;
++    in >> wanted;
++    if (in.status() != QDataStream::Ok) {
++        m_wantedHolds.clear();
++        return;
++    }
++    const HoldMap current = readHolds();
++    for (HoldMap::const_iterator it = wanted.constBegin(); it != wanted.constEnd(); ++it) {
++        if (current.value(it.key(), rtdb::ManualStateNone) != it.value()) {
++            setHold(it.key().first, it.key().second, it.value());
++            m_stats.holdChanges += 1;
++        }
++    }
++    for (HoldMap::const_iterator it = current.constBegin(); it != current.constEnd(); ++it) {
++        if (!wanted.contains(it.key())) {
++            setHold(it.key().first, it.key().second, rtdb::ManualStateNone);
++            m_stats.holdChanges += 1;
++        }
++    }
++}
++
++}  // namespace standby
++}  // namespace arp
+diff --git a/qt/src/standby/src/state_relay.h b/qt/src/standby/src/state_relay.h
+new file mode 100644
+index 0000000..76b3d6e
+--- /dev/null
++++ b/qt/src/standby/src/state_relay.h
+@@ -0,0 +1,83 @@
++#ifndef ARP_STANDBY_STATE_RELAY_H
++#define ARP_STANDBY_STATE_RELAY_H
++
++// 双机之间转发人机请求、同步人工状态（经主备节点的 netbus，报文正文第一个字节 'F'）：
++//   备机：用只读游标读本机实时库的确认、命令（遥控请求）、人工命令队列（scada 在备机上只取空不执行），
++//         原样转给主机节点（A 确认、C 命令、M 人工命令），主机节点写进本机实时库，主机的 scada 执行。
++//         确认在主机写库后，由事件复制的确认对账回到备机库；遥控的 HTOPERATIONLOG 行随事件复制回来。
++//         节点自己的命令（controlStep 为 kNodeCommandStep）不转。
++//   主机：每 250 毫秒列出本机断面上处于人工状态（置数、封锁）的点，有变化或每 5 秒发一次全表（H），
++//         备机按表设本机断面的人工状态（值与品质由断面同步带过来），升主后 scada 据此补记录。
++// 转进来的请求记下指纹，角色刚好翻转时不再转回去。只在角色判清（一主一备）时工作；备机刚成为备机时游标
++// 从队列末尾开始，只转之后的请求。
++
++#include "arp/netbus/net_bus.h"
++#include "arp/rtdb/rtdb_mng.h"
++
++#include <QByteArray>
++#include <QQueue>
++#include <QSet>
++#include <QString>
++#include <QtGlobal>
++
++namespace arp {
++namespace standby {
++
++struct StateRelayStats {
++    quint64 acksForwarded = 0;
++    quint64 commandsForwarded = 0;
++    quint64 manualForwarded = 0;
++    quint64 requestsInjected = 0;
++    quint64 holdListsSent = 0;
++    quint64 holdChanges = 0;
++    quint64 lost = 0;
++};
++
++class StateRelay {
++public:
++    static const char kPrefix = 'F';
++
++    StateRelay();
++
++    StateRelay(const StateRelay &) = delete;
++    StateRelay &operator=(const StateRelay &) = delete;
++
++    static bool isRelayMessage(const QByteArray &payload);
++
++    void tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbus::NetBus *bus,
++              const QString &process);
++    void handleMessage(const QByteArray &payload);
++
++    const StateRelayStats &stats() const;
++
++private:
++    void forward(netbus::NetBus *bus, const QString &process);
++    void sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &process);
++    void applyHolds(const QByteArray &payload);
++    // 备机：把本机断面的人工状态对到主机最近一次给的表。点还没有断面（断面同步还没带到）时设不上，
++    // 每 250 毫秒再对一次。
++    void reconcileHolds(qint64 nowMs);
++    bool send(char tag, const QByteArray &body, netbus::NetBus *bus, const QString &process);
++    void remember(const QByteArray &signature);
++
++    bool m_rolesResolved;
++    bool m_localPrimary;
++    bool m_forwarding;
++    rtdb::QueueCursor m_ackCursor;
++    rtdb::QueueCursor m_commandCursor;
++    rtdb::QueueCursor m_manualCursor;
++    // 主机写进本机队列的转来请求（原始字节），本机变成备机时不再转回去。
++    QSet<QByteArray> m_injected;
++    QQueue<QByteArray> m_injectedOrder;
++    QByteArray m_lastHolds;
++    // 备机收到的主机人工状态表（序列化的），空表示还没收到。
++    QByteArray m_wantedHolds;
++    qint64 m_lastHoldsMs;
++    qint64 m_lastHoldsScanMs;
++    StateRelayStats m_stats;
++};
++
++}  // namespace standby
++}  // namespace arp
++
++#endif
+diff --git a/qt/src/standby/tests/events_check.cpp b/qt/src/standby/tests/events_check.cpp
+new file mode 100644
+index 0000000..383e3ac
+--- /dev/null
++++ b/qt/src/standby/tests/events_check.cpp
+@@ -0,0 +1,589 @@
++// arp_standby_events_check：双机事件与状态同步的端到端自检。返回 0 表示全部通过。
++//
++// 两台「机器」都在本机：每台起 arp_rtdbmng（实时库宿主）、主备节点（本程序 --node --attach，附着宿主的段）、
++// arp_scada（附着同一个段），各用一个临时 SQLite 库（01_schema.sql 与合成夹具）。双网 A、B 在回环上，
++// 端口段在临时端口范围以外随机选取，实例名、netbus 进程名带进程号和随机后缀（tests/loopback_ports.h）。
++// 本进程扮演前置与人机：
++//   1. 复制：前置往主机写遥信变位与 SOE，主机 scada 写库，节点把事件行复制到备机库；两库的行一致。
++//      量单条变位从写入到出现在备机库的滞后。
++//   2. 备机确认：在备机实时库写确认，备机节点转给主机，主机 scada 写库，对账回到备机库，两边都已确认。
++//   3. 备机置数：在备机实时库写人工命令，转给主机执行，主机断面置数；人工状态同步回备机断面。
++//   4. 杀主机（节点与 scada 被强制结束）：备机升主，未确认的告警还在且未确认；新的变位序号接着编、不重复；
++//      备机上能取消主机当时的置数（恢复升主后收到的现场值）。
++//   5. 原主机重启：重新为主，升主期间备机库里新增的行复制回原主机库。
++// 收尾经命令让两个节点正常退出，scada、宿主正常结束。总时限 120 秒。
++
++#include "arp/rtdb/rtdb_mng.h"
++
++#include "loopback_ports.h"
++#include "standby_pair_node.h"
++
++#include "arp/core/cli.h"
++#include "arp/core/text.h"
++#include "arp/db/database.h"
++
++#include <QByteArray>
++#include <QCoreApplication>
++#include <QDir>
++#include <QElapsedTimer>
++#include <QFile>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QProcess>
++#include <QString>
++#include <QStringList>
++#include <QTemporaryDir>
++#include <QThread>
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace {
++
++using arp::rtdb::RtdbMng;
++using arp::standby::PairCommandStop;
++using arp::standby::kNodeCommandStep;
++
++const char kProgramName[] = "arp_standby_events_check";
++const int kBudgetMs = 120000;
++const int kWaitMs = 15000;
++
++int g_failed = 0;
++QElapsedTimer g_clock;
++
++void expect(bool condition, const std::string &what)
++{
++    if (!condition) {
++        std::fprintf(stderr, "%s: FAIL %s\n", kProgramName, what.c_str());
++        g_failed += 1;
++    }
++}
++
++bool waitUntil(const std::function<bool()> &predicate, int timeoutMs)
++{
++    QElapsedTimer clock;
++    clock.start();
++    while (!predicate()) {
++        if (clock.elapsed() > timeoutMs) {
++            return false;
++        }
++        QCoreApplication::processEvents();
++        QThread::msleep(20);
++    }
++    return true;
++}
++
++bool waitForToken(QProcess *child, const QByteArray &token, int timeoutMs)
++{
++    QByteArray output;
++    return waitUntil([&]() {
++        child->waitForReadyRead(10);
++        output += child->readAll();
++        return output.contains(token) || child->state() == QProcess::NotRunning;
++    }, timeoutMs) && output.contains(token);
++}
++
++struct Tools {
++    QString host;
++    QString scada;
++    QString driver;
++    QString schema;
++    QString fixture;
++};
++
++// 一台「机器」：宿主、节点、scada 与它的库。
++struct Machine {
++    QString name;
++    QString peer;
++    QString instance;
++    QString ini;
++    QString status;
++    int hostProp = 0;
++    QProcess host;
++    QProcess node;
++    QProcess scada;
++};
++
++qint64 scalar(const QString &ini, const QString &sql)
++{
++    arp::db::Database db;
++    QString error;
++    QList<arp::DbRow> rows;
++    if (!db.loadFromIni(ini, &error) || !db.open(&error)
++        || !db.queryRows(sql, QList<arp::DbParam>(), &rows, &error) || rows.isEmpty()
++        || rows.at(0).at(0).isNull()) {
++        return -1;
++    }
++    return rows.at(0).at(0).text().toLongLong();
++}
++
++// 一张事件表在一个库里的行数、最大 LOCALID、LOCALID 之和，拼成可比较的串。
++QString tableDigest(const QString &ini, const char *table)
++{
++    const QString base = QStringLiteral("FROM %1 WHERE REMOTEID = 0").arg(QLatin1String(table));
++    return QStringLiteral("%1/%2/%3")
++        .arg(scalar(ini, QStringLiteral("SELECT COUNT(*) ") + base))
++        .arg(scalar(ini, QStringLiteral("SELECT MAX(LOCALID) ") + base))
++        .arg(scalar(ini, QStringLiteral("SELECT SUM(LOCALID) ") + base));
++}
++
++QString eventsDigest(const QString &ini)
++{
++    return tableDigest(ini, "HTCOSLOG") + QLatin1Char(' ') + tableDigest(ini, "HTSOELOG")
++        + QLatin1Char(' ') + tableDigest(ini, "HTOPERATIONLOG");
++}
++
++bool makeDatabase(const QString &dir, const QString &name, const Tools &tools, QString *ini)
++{
++    *ini = QDir(dir).filePath(name + QStringLiteral(".ini"));
++    QFile file(*ini);
++    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
++        return false;
++    }
++    QByteArray text;
++    text += "driver=sqlite\nlibrary=" + tools.driver.toUtf8() + "\nhost=\nport=0\n";
++    text += "database=" + QDir(dir).filePath(name + QStringLiteral(".db")).toUtf8() + "\nuser=\n";
++    file.write(text);
++    file.close();
++    arp::db::Database db;
++    QString error;
++    int statements = 0;
++    const bool ok = db.loadFromIni(*ini, &error) && db.open(&error)
++        && db.execScript(tools.schema, &statements, &error)
++        && db.execScript(tools.fixture, &statements, &error)
++        && db.exec(QStringLiteral("INSERT INTO RTNODEINFO (NODEID, NODENAME, NODEALIAID, "
++                                  "NODEALIANAME, SITEID, NODETYPE, HOSTSLAVEPROP, SERVERLINKYD) "
++                                  "VALUES (101, 'node_a', 1, 'node_a', 1, 1, 1, 1)"),
++                   &error)
++        && db.exec(QStringLiteral("INSERT INTO RTNODEINFO (NODEID, NODENAME, NODEALIAID, "
++                                  "NODEALIANAME, SITEID, NODETYPE, HOSTSLAVEPROP, SERVERLINKYD) "
++                                  "VALUES (102, 'node_b', 1, 'node_b', 1, 1, 2, 1)"),
++                   &error);
++    if (!ok) {
++        std::fprintf(stderr, "%s: %s\n", kProgramName, error.toUtf8().constData());
++    }
++    return ok;
++}
++
++bool startHost(Machine *m, const Tools &tools)
++{
++    m->host.setProcessChannelMode(QProcess::MergedChannels);
++    m->host.start(tools.host, QStringList() << QStringLiteral("--instance") << m->instance
++                                            << QStringLiteral("--analog") << QStringLiteral("64")
++                                            << QStringLiteral("--digital") << QStringLiteral("64")
++                                            << QStringLiteral("--power") << QStringLiteral("16"));
++    return m->host.waitForStarted(kWaitMs) && waitForToken(&m->host, "ARP_READY", kWaitMs);
++}
++
++bool startScada(Machine *m, const Tools &tools)
++{
++    m->scada.setProcessChannelMode(QProcess::MergedChannels);
++    m->scada.start(tools.scada, QStringList() << QStringLiteral("--instance") << m->instance
++                                              << QStringLiteral("--db-config") << m->ini);
++    return m->scada.waitForStarted(kWaitMs) && waitForToken(&m->scada, "ARP_READY", kWaitMs);
++}
++
++void startNode(Machine *m, int localA, int peerA, int localB, int peerB, const QString &busName)
++{
++    m->node.setProcessChannelMode(QProcess::ForwardedErrorChannel);
++    m->node.start(QCoreApplication::applicationFilePath(),
++                  QStringList() << QStringLiteral("--node") << QStringLiteral("--attach")
++                                << QStringLiteral("--instance") << m->instance
++                                << QStringLiteral("--name") << m->name
++                                << QStringLiteral("--peer-name") << m->peer
++                                << QStringLiteral("--master-name") << QStringLiteral("node_a")
++                                << QStringLiteral("--host-prop") << QString::number(m->hostProp)
++                                << QStringLiteral("--peer-prop")
++                                << QString::number(m->hostProp == 1 ? 2 : 1)
++                                << QStringLiteral("--port-local-a") << QString::number(localA)
++                                << QStringLiteral("--port-peer-a") << QString::number(peerA)
++                                << QStringLiteral("--port-local-b") << QString::number(localB)
++                                << QStringLiteral("--port-peer-b") << QString::number(peerB)
++                                << QStringLiteral("--points") << QStringLiteral("8")
++                                << QStringLiteral("--status-file") << m->status
++                                << QStringLiteral("--db-config") << m->ini
++                                << QStringLiteral("--bus-name") << busName);
++}
++
++QJsonObject readStatus(const QString &path)
++{
++    QFile file(path);
++    if (!file.open(QIODevice::ReadOnly)) {
++        return QJsonObject();
++    }
++    return QJsonDocument::fromJson(file.readAll()).object();
++}
++
++int roleOf(const Machine &m)
++{
++    return readStatus(m.status).value(QStringLiteral("role")).toInt(-1);
++}
++
++bool resolved(const Machine &m)
++{
++    return readStatus(m.status).value(QStringLiteral("rolesResolved")).toBool();
++}
++
++// 本进程附着一台机器的实时库做一件事（前置写值、人机写确认或人工命令、读断面），做完就分离。
++bool withRealtime(const Machine &m, const std::function<bool(RtdbMng &)> &action)
++{
++    RtdbMng &db = RtdbMng::instance();
++    if (db.attachShared(m.instance.toStdString()) != arp::rtdb::kOk) {
++        return false;
++    }
++    const bool ok = action(db);
++    db.close();
++    return ok;
++}
++
++void stopNode(Machine *m)
++{
++    if (m->node.state() == QProcess::NotRunning) {
++        return;
++    }
++    withRealtime(*m, [](RtdbMng &db) {
++        arp::rtdb::CommandValue command;
++        command.CTRLSIGNALID = PairCommandStop;
++        command.CONTROLTYPE = 0;
++        command.OPERTYPE = 0;
++        command.SETTINGVALUE = 0;
++        command.controlStep = kNodeCommandStep;
++        return db.writeCommand(command) == arp::rtdb::kOk;
++    });
++    if (!m->node.waitForFinished(10000)) {
++        m->node.kill();
++        m->node.waitForFinished(5000);
++    }
++}
++
++void stopProcess(QProcess *process)
++{
++    if (process->state() == QProcess::NotRunning) {
++        return;
++    }
++#ifndef _WIN32
++    process->terminate();
++    if (process->waitForFinished(5000)) {
++        return;
++    }
++#endif
++    process->kill();
++    process->waitForFinished(5000);
++}
++
++std::string percentiles(std::vector<qint64> samples)
++{
++    if (samples.empty()) {
++        return "n=0";
++    }
++    std::sort(samples.begin(), samples.end());
++    const std::size_t n = samples.size();
++    return "n=" + std::to_string(n) + " p50=" + std::to_string(samples[n / 2])
++        + "ms max=" + std::to_string(samples.back()) + "ms";
++}
++
++int runNodeMode()
++{
++    arp::standby::StandbyPairNode node(
++        arp::standby::StandbyPairNode::optionsFromArguments(QCoreApplication::arguments()));
++    return node.run();
++}
++
++bool writeYx(const Machine &m, qint64 id, double value, qint64 time)
++{
++    return withRealtime(m, [&](RtdbMng &db) {
++        return db.writeYx(arp::rtdb::DigitalValue{id, value, 0, time, 0}) == arp::rtdb::kOk;
++    });
++}
++
++int runCheck(const Tools &tools)
++{
++    QTemporaryDir dir;
++    const QString tag = arp::standby::uniqueRunTag();
++    Machine a;
++    Machine b;
++    a.name = QStringLiteral("node_a");
++    a.peer = QStringLiteral("node_b");
++    a.hostProp = 1;
++    b.name = QStringLiteral("node_b");
++    b.peer = QStringLiteral("node_a");
++    b.hostProp = 2;
++    a.instance = QStringLiteral("evt_%1_a").arg(tag);
++    b.instance = QStringLiteral("evt_%1_b").arg(tag);
++    a.status = QDir(dir.path()).filePath(QStringLiteral("node_a.json"));
++    b.status = QDir(dir.path()).filePath(QStringLiteral("node_b.json"));
++    const QString busName = QStringLiteral("evt_%1").arg(tag);
++    if (!makeDatabase(dir.path(), QStringLiteral("a"), tools, &a.ini)
++        || !makeDatabase(dir.path(), QStringLiteral("b"), tools, &b.ini)) {
++        return 1;
++    }
++    const qint64 yxFirst = scalar(a.ini, QStringLiteral("SELECT MIN(YXSIGNALID) FROM RTDIGITAL"));
++    const qint64 yxSecond = scalar(a.ini, QStringLiteral("SELECT MIN(YXSIGNALID) FROM RTDIGITAL "
++                                                         "WHERE YXSIGNALID > %1").arg(yxFirst));
++    const qint64 ycId = scalar(a.ini, QStringLiteral("SELECT MIN(YCSIGNALID) FROM RTANALOG"));
++    expect(yxFirst > 0 && yxSecond > 0 && ycId > 0, "fixture has two digital and one analog point");
++
++    expect(startHost(&a, tools) && startHost(&b, tools), "both realtime hosts ready");
++    int base = -1;
++    for (int attempt = 1; attempt <= arp::standby::kPortAttempts && base < 0; ++attempt) {
++        base = arp::standby::allocateLoopbackPortBlock(4);
++        startNode(&a, base, base + 2, base + 1, base + 3, busName);
++        startNode(&b, base + 2, base, base + 3, base + 1, busName);
++        const bool ready = waitUntil([&]() {
++            return a.node.state() == QProcess::NotRunning || b.node.state() == QProcess::NotRunning
++                || (roleOf(a) == 1 && roleOf(b) == 2 && resolved(a) && resolved(b));
++        }, kWaitMs);
++        if (!ready || a.node.state() == QProcess::NotRunning
++            || b.node.state() == QProcess::NotRunning) {
++            stopNode(&a);
++            stopNode(&b);
++            base = -1;
++        }
++    }
++    expect(base > 0, "node_a master, node_b standby, roles resolved");
++    expect(startScada(&a, tools) && startScada(&b, tools), "both scada processes ready");
++    expect(withRealtime(b, [](RtdbMng &db) { return db.nodeRole() == arp::rtdb::NodeRoleStandby; }),
++           "standby segment carries the standby role");
++
++    // 1. 复制：主机上的变位与 SOE 进主机库，复制到备机库。
++    qint64 when = 1700000400000LL;
++    for (int i = 0; i < 20; ++i) {
++        expect(writeYx(a, i % 2 == 0 ? yxFirst : yxSecond, (i / 2) % 2 == 0 ? 1.0 : 0.0, when),
++               "front writes a change on the master");
++        when += 1000;
++    }
++    expect(withRealtime(a, [&](RtdbMng &db) {
++        return db.writeSoe(arp::rtdb::SoeValue{yxFirst, 1.0, 0, when}) == arp::rtdb::kOk;
++    }), "front writes an soe on the master");
++    QElapsedTimer copyClock;
++    copyClock.start();
++    const bool copied = waitUntil([&]() {
++        const qint64 cos = scalar(a.ini, QStringLiteral("SELECT COUNT(*) FROM HTCOSLOG"));
++        return cos >= 18 && scalar(a.ini, QStringLiteral("SELECT COUNT(*) FROM HTSOELOG")) >= 1
++            && eventsDigest(a.ini) == eventsDigest(b.ini);
++    }, kWaitMs);
++    expect(copied, "standby database holds the same event rows as the master");
++    std::printf("%s: replicated %lld change rows and %lld soe rows in %lld ms\n", kProgramName,
++                scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM HTCOSLOG")),
++                scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM HTSOELOG")),
++                static_cast<long long>(copyClock.elapsed()));
++    std::vector<qint64> lags;
++    for (int i = 0; i < 10; ++i) {
++        const qint64 before = scalar(b.ini, QStringLiteral("SELECT MAX(LOCALID) FROM HTCOSLOG"));
++        QElapsedTimer probe;
++        probe.start();
++        writeYx(a, yxSecond, i % 2 == 0 ? 1.0 : 0.0, when);
++        when += 1000;
++        if (waitUntil([&]() {
++                return scalar(b.ini, QStringLiteral("SELECT MAX(LOCALID) FROM HTCOSLOG")) > before;
++            }, kWaitMs)) {
++            lags.push_back(probe.elapsed());
++        }
++    }
++    expect(lags.size() >= 8, "most single changes reached the standby database");
++    std::printf("%s: change to standby database lag %s\n", kProgramName,
++                percentiles(lags).c_str());
++
++    // 2. 备机上确认：转给主机，主机写库，对账回到备机库。
++    const QString unackedFirst
++        = QStringLiteral("SELECT COUNT(*) FROM HTCOSLOG WHERE YXID = %1 AND FLAGACK = 0").arg(yxFirst);
++    const QString ackedFirst = QStringLiteral(
++        "SELECT COUNT(*) FROM HTCOSLOG WHERE YXID = %1 AND FLAGACK = 1 AND ACKPERSON = 'op_b'")
++                                   .arg(yxFirst);
++    expect(scalar(b.ini, unackedFirst) > 0, "standby has unacknowledged changes of the point");
++    QElapsedTimer ackClock;
++    ackClock.start();
++    expect(withRealtime(b, [&](RtdbMng &db) {
++        arp::rtdb::AckValue ack;
++        std::memset(&ack, 0, sizeof(ack));
++        ack.YXSIGNALID = yxFirst;
++        ack.CURRENTTIMETAG = when;
++        std::strncpy(ack.ackPerson, "op_b", sizeof(ack.ackPerson) - 1);
++        return db.writeAck(ack) == arp::rtdb::kOk;
++    }), "operator acknowledges on the standby");
++    expect(waitUntil([&]() { return scalar(a.ini, unackedFirst) == 0 && scalar(a.ini, ackedFirst) > 0; },
++                     kWaitMs),
++           "acknowledgement reached the master database");
++    const qint64 ackMasterMs = ackClock.elapsed();
++    expect(waitUntil([&]() { return scalar(b.ini, unackedFirst) == 0 && scalar(b.ini, ackedFirst) > 0; },
++                     kWaitMs),
++           "acknowledgement reconciled back to the standby database");
++    std::printf("%s: standby acknowledgement on the master after %lld ms, on both after %lld ms\n",
++                kProgramName, static_cast<long long>(ackMasterMs),
++                static_cast<long long>(ackClock.elapsed()));
++    const QString unackedSecond
++        = QStringLiteral("SELECT COUNT(*) FROM HTCOSLOG WHERE YXID = %1 AND FLAGACK = 0").arg(yxSecond);
++    const qint64 pendingSecond = scalar(b.ini, unackedSecond);
++    expect(pendingSecond > 0, "the other point stays unacknowledged");
++
++    // 3. 备机上置数：转给主机执行，人工状态同步回备机断面。
++    QElapsedTimer manualClock;
++    manualClock.start();
++    expect(withRealtime(b, [&](RtdbMng &db) {
++        arp::rtdb::ManualCommand command;
++        std::memset(&command, 0, sizeof(command));
++        command.action = arp::rtdb::ManualActionSet;
++        command.pointType = arp::rtdb::ManualPointAnalog;
++        command.pointId = ycId;
++        command.value = 77.5;
++        std::strncpy(command.operatorName, "op_b", sizeof(command.operatorName) - 1);
++        return db.writeManual(command) == arp::rtdb::kOk;
++    }), "operator sets a value on the standby");
++    const auto manualOn = [&](const Machine &m, double value, int state) {
++        return withRealtime(m, [&](RtdbMng &db) {
++            arp::rtdb::AnalogValue image;
++            return db.readYc(ycId, &image) && image.REALVALUE == value
++                && db.manualState(arp::rtdb::ManualPointAnalog, ycId) == state;
++        });
++    };
++    expect(waitUntil([&]() { return manualOn(a, 77.5, arp::rtdb::ManualStateSet); }, kWaitMs),
++           "the master executed the forwarded manual set");
++    expect(waitUntil([&]() { return manualOn(b, 77.5, arp::rtdb::ManualStateSet); }, kWaitMs),
++           "the manual state reached the standby image");
++    std::printf("%s: standby manual set held on both images after %lld ms\n", kProgramName,
++                static_cast<long long>(manualClock.elapsed()));
++
++    // 4. 杀主机：备机升主，未确认的告警还在，新的变位序号接着编，置数能在新主机上取消。
++    expect(waitUntil([&]() { return eventsDigest(a.ini) == eventsDigest(b.ini); }, kWaitMs),
++           "databases equal before the failover");
++    const qint64 maxBefore = scalar(b.ini, QStringLiteral("SELECT MAX(LOCALID) FROM HTCOSLOG"));
++    QElapsedTimer failClock;
++    failClock.start();
++    a.node.kill();
++    a.node.waitForFinished(5000);
++    a.scada.kill();
++    a.scada.waitForFinished(5000);
++    expect(waitUntil([&]() {
++        return withRealtime(b, [](RtdbMng &db) { return db.nodeRole() == arp::rtdb::NodeRoleMaster; });
++    }, kWaitMs), "standby promoted to master");
++    std::printf("%s: standby took the master role %lld ms after the master was killed\n",
++                kProgramName, static_cast<long long>(failClock.elapsed()));
++    expect(scalar(b.ini, unackedSecond) == pendingSecond,
++           "unacknowledged alarms kept after the failover");
++    QThread::msleep(300);
++    expect(writeYx(b, yxSecond, 1.0, when) && writeYx(b, yxSecond, 0.0, when + 1000),
++           "front writes changes on the new master");
++    when += 2000;
++    expect(waitUntil([&]() {
++        return scalar(b.ini, QStringLiteral("SELECT MAX(LOCALID) FROM HTCOSLOG")) >= maxBefore + 1;
++    }, kWaitMs), "new master records new changes");
++    expect(scalar(b.ini, QStringLiteral("SELECT COUNT(*) FROM HTCOSLOG"))
++               == scalar(b.ini, QStringLiteral("SELECT COUNT(DISTINCT LOCALID) FROM HTCOSLOG")),
++           "no duplicate LOCALID after the failover");
++    expect(scalar(b.ini, QStringLiteral("SELECT MIN(LOCALID) FROM HTCOSLOG WHERE LOCALID > %1")
++                             .arg(maxBefore))
++               == maxBefore + 1,
++           "new changes continue the master's numbering");
++    expect(withRealtime(b, [&](RtdbMng &db) {
++        return db.writeYc(arp::rtdb::AnalogValue{ycId, 21.0, 0, when, 0}) == arp::rtdb::kOk;
++    }), "field value for the set point on the new master");
++    expect(waitUntil([&]() {
++        return withRealtime(b, [](RtdbMng &db) { return db.ycCount() == 0; });
++    }, kWaitMs), "new master consumed the field value");
++    expect(withRealtime(b, [&](RtdbMng &db) {
++        arp::rtdb::ManualCommand command;
++        std::memset(&command, 0, sizeof(command));
++        command.action = arp::rtdb::ManualActionCancel;
++        command.pointType = arp::rtdb::ManualPointAnalog;
++        command.pointId = ycId;
++        std::strncpy(command.operatorName, "op_b", sizeof(command.operatorName) - 1);
++        return db.writeManual(command) == arp::rtdb::kOk;
++    }), "operator cancels the set value on the new master");
++    expect(waitUntil([&]() { return manualOn(b, 21.0, arp::rtdb::ManualStateNone); }, kWaitMs),
++           "the new master cancelled the inherited manual set");
++
++    // 5. 原主机重启：重新为主，备机期间新增的行复制回原主机库。
++    QElapsedTimer backClock;
++    backClock.start();
++    startNode(&a, base, base + 2, base + 1, base + 3, busName);
++    expect(waitUntil([&]() {
++        return roleOf(a) == 1 && roleOf(b) == 2 && resolved(a) && resolved(b);
++    }, kWaitMs), "restarted node_a takes the master role back");
++    expect(startScada(&a, tools), "restarted scada on node_a");
++    expect(waitUntil([&]() { return eventsDigest(a.ini) == eventsDigest(b.ini); }, kWaitMs),
++           "rows added during the failover copied back to the original master");
++    std::printf("%s: original master back and databases equal %lld ms after its restart\n",
++                kProgramName, static_cast<long long>(backClock.elapsed()));
++
++    const QJsonObject statusA = readStatus(a.status);
++    const QJsonObject statusB = readStatus(b.status);
++    std::printf("%s: node_b events %s relay %s\n", kProgramName,
++                QJsonDocument(statusB.value(QStringLiteral("events")).toObject())
++                    .toJson(QJsonDocument::Compact).constData(),
++                QJsonDocument(statusB.value(QStringLiteral("relay")).toObject())
++                    .toJson(QJsonDocument::Compact).constData());
++    if (g_failed != 0) {
++        std::fprintf(stderr, "%s: node_a %s\n", kProgramName,
++                     QJsonDocument(statusA).toJson(QJsonDocument::Compact).constData());
++        std::fprintf(stderr, "%s: node_b %s\n", kProgramName,
++                     QJsonDocument(statusB).toJson(QJsonDocument::Compact).constData());
++    }
++
++    stopNode(&a);
++    stopNode(&b);
++    stopProcess(&a.scada);
++    stopProcess(&b.scada);
++    stopProcess(&a.host);
++    stopProcess(&b.host);
++    if (g_clock.elapsed() > kBudgetMs) {
++        std::fprintf(stderr, "%s: exceeded the %d ms budget\n", kProgramName, kBudgetMs);
++        return 1;
++    }
++    if (g_failed == 0) {
++        std::printf("%s: all checks passed\n", kProgramName);
++        return 0;
++    }
++    std::fprintf(stderr, "%s: %d check(s) failed\n", kProgramName, g_failed);
++    return 1;
++}
++
++}  // namespace
++
++int main(int argc, char *argv[])
++{
++    arp::core::setupConsoleUtf8();
++    QCoreApplication app(argc, argv);
++    g_clock.start();
++    arp::core::Cli cli(kProgramName,
++                       "用法：arp_standby_events_check --host <arp_rtdbmng> --scada <arp_scada> "
++                       "--driver <arp_db_sqlite> --schema <01_schema.sql> --fixture <夹具.sql>\n"
++                       "双机事件与状态同步的端到端自检：事件复制、备机确认与置数转给主机、杀主机后备机升主、"
++                       "原主机恢复后补回。");
++    cli.addOption("host", true, "arp_rtdbmng 路径");
++    cli.addOption("scada", true, "arp_scada 路径");
++    cli.addOption("driver", true, "arp_db_sqlite 驱动路径");
++    cli.addOption("schema", true, "SQLite 结构脚本");
++    cli.addOption("fixture", true, "合成夹具 SQL");
++    const char *internal[] = {"node",         "attach",       "instance",     "name",
++                              "peer-name",    "master-name",  "host-prop",    "peer-prop",
++                              "port-local-a", "port-peer-a",  "port-local-b", "port-peer-b",
++                              "points",       "status-file",  "db-config",    "bus-name"};
++    for (const char *name : internal) {
++        const bool flag = std::strcmp(name, "node") == 0 || std::strcmp(name, "attach") == 0;
++        cli.addOption(name, !flag, "内部使用");
++    }
++    int exitCode = 0;
++    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
++        return exitCode;
++    }
++    if (cli.has("node")) {
++        return runNodeMode();
++    }
++    Tools tools;
++    tools.host = QString::fromStdString(cli.value("host"));
++    tools.scada = QString::fromStdString(cli.value("scada"));
++    tools.driver = QString::fromStdString(cli.value("driver"));
++    tools.schema = QString::fromStdString(cli.value("schema"));
++    tools.fixture = QString::fromStdString(cli.value("fixture"));
++    if (tools.host.isEmpty() || tools.scada.isEmpty() || tools.driver.isEmpty()
++        || tools.schema.isEmpty() || tools.fixture.isEmpty()) {
++        std::fprintf(stderr, "%s: --host, --scada, --driver, --schema and --fixture are required\n",
++                     kProgramName);
++        return 2;
++    }
++    return runCheck(tools);
++}
