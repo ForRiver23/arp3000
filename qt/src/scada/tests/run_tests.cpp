@@ -1,3 +1,4 @@
+#include "arp/scada/manual_overrides.h"
 #include "arp/scada/quality.h"
 #include "arp/scada/runtime.h"
 #include "arp/core/cli.h"
@@ -654,6 +655,110 @@ void testControlTimer()
 
 }  // namespace
 
+// 人工置数与封锁：置数期间现场值只记下不覆盖，取消恢复最近现场值；没收到现场值时恢复置数前的值；
+// 封锁冻结并加 Blocked；置数与封锁互斥；遥信置数值只收 0 到 3 的整数；JSON 往返不丢字段。
+void testManualOverrides()
+{
+    using namespace arp::scada;
+    ManualOverrides manual;
+    ManualImage current;
+    current.present = true;
+    current.value = 12.5;
+    current.status = quality::Invalid;
+    current.timeMs = 1000;
+
+    ManualResult set = manual.apply(manual_action::Set, manual_point::Analog, 7, 99.0, 2000,
+                                    zh("张三"), current);
+    CHECK(set.ok && set.state == manual_state::Set);
+    CHECK(set.after.value == 99.0 && set.after.status == quality::Substituted
+          && set.after.timeMs == 2000);
+    CHECK(set.before.value == 12.5);
+    CHECK(manual.contains(manual_point::Analog, 7));
+    CHECK(manual.point(manual_point::Analog, 7).operatorName == zh("张三"));
+
+    ManualImage field;
+    field.value = 13.0;
+    field.status = 0;
+    field.timeMs = 3000;
+    CHECK(manual.recordField(manual_point::Analog, 7, field));
+    field.value = 14.0;
+    field.timeMs = 4000;
+    CHECK(manual.recordField(manual_point::Analog, 7, field));
+    CHECK(!manual.recordField(manual_point::Analog, 8, field));
+
+    ManualResult reset = manual.apply(manual_action::Set, manual_point::Analog, 7, 98.0, 4500,
+                                      zh("李四"), set.after);
+    CHECK(reset.ok && reset.after.value == 98.0 && reset.before.value == 99.0);
+    CHECK(!manual.apply(manual_action::Block, manual_point::Analog, 7, 0, 5000, zh("李四"),
+                        reset.after).ok);
+
+    ManualResult cancel = manual.apply(manual_action::Cancel, manual_point::Analog, 7, 0, 6000,
+                                       zh("李四"), reset.after);
+    CHECK(cancel.ok && cancel.state == manual_state::None && cancel.fromField);
+    CHECK(cancel.after.value == 14.0 && cancel.after.status == 0 && cancel.after.timeMs == 4000);
+    CHECK(!manual.contains(manual_point::Analog, 7));
+    CHECK(!manual.apply(manual_action::Cancel, manual_point::Analog, 7, 0, 6000, zh("李四"),
+                        cancel.after).ok);
+
+    // 没收到现场值：恢复置数前的断面，去掉人工品质位。
+    ManualImage digital;
+    digital.present = true;
+    digital.value = 1.0;
+    digital.status = 0;
+    digital.timeMs = 100;
+    CHECK(!manual.apply(manual_action::Set, manual_point::Digital, 5, 1.5, 200, zh("王五"),
+                        digital).ok);
+    CHECK(!manual.apply(manual_action::Set, manual_point::Digital, 5, 4.0, 200, zh("王五"),
+                        digital).ok);
+    CHECK(manual.apply(manual_action::Set, manual_point::Digital, 5, 2.0, 200, zh("王五"),
+                       digital).ok);
+    ManualResult back = manual.apply(manual_action::Cancel, manual_point::Digital, 5, 0, 300,
+                                     zh("王五"), digital);
+    CHECK(back.ok && !back.fromField && back.after.value == 1.0 && back.after.status == 0
+          && back.after.timeMs == 100);
+
+    // 封锁：冻结当前值，加 Blocked；封锁中不能置数；解除恢复。
+    ManualResult block = manual.apply(manual_action::Block, manual_point::Power, 3, 0, 700,
+                                      zh("赵六"), current);
+    CHECK(block.ok && block.after.value == 12.5
+          && block.after.status == (quality::Invalid | quality::Blocked)
+          && block.after.timeMs == 1000);
+    CHECK(!manual.apply(manual_action::Set, manual_point::Power, 3, 1.0, 800, zh("赵六"),
+                        block.after).ok);
+    CHECK(!manual.apply(manual_action::Unblock, manual_point::Analog, 3, 0, 800, zh("赵六"),
+                        block.after).ok);
+    ManualImage absent;
+    CHECK(!manual.apply(manual_action::Block, manual_point::Analog, 9, 0, 800, zh("赵六"),
+                        absent).ok);
+    CHECK(!manual.apply(9, manual_point::Analog, 9, 0, 800, zh("赵六"), absent).ok);
+    CHECK(!manual.apply(manual_action::Set, 9, 9, 0, 800, zh("赵六"), absent).ok);
+
+    // 点原来不在断面里：取消后值不变、品质 Invalid。
+    CHECK(manual.apply(manual_action::Set, manual_point::Analog, 11, 5.0, 900, zh("赵六"),
+                       absent).ok);
+
+    // JSON 往返。
+    ManualOverrides copy;
+    QString error;
+    CHECK(copy.fromJson(manual.toJson(), &error));
+    CHECK(copy.size() == 2);
+    const ManualPoint blocked = copy.point(manual_point::Power, 3);
+    CHECK(blocked.state == manual_state::Blocked && blocked.image.status == (quality::Invalid
+                                                                            | quality::Blocked)
+          && blocked.original.value == 12.5 && blocked.operatorName == zh("赵六"));
+    QJsonObject broken = manual.toJson();
+    broken[QStringLiteral("version")] = 99;
+    CHECK(!copy.fromJson(broken, &error) && copy.size() == 2);
+
+    ManualResult unblock = copy.apply(manual_action::Unblock, manual_point::Power, 3, 0, 1000,
+                                      zh("赵六"), blocked.image);
+    CHECK(unblock.ok && unblock.after.value == 12.5 && unblock.after.status == quality::Invalid);
+    ManualResult never = copy.apply(manual_action::Cancel, manual_point::Analog, 11, 0, 1000,
+                                    zh("赵六"), absent);
+    CHECK(never.ok && never.after.value == 5.0 && never.after.status == quality::Invalid);
+    CHECK(copy.size() == 0);
+}
+
 int main(int argc, char** argv)
 {
     arp::core::Cli cli("arp_scada_run_check", "用法：arp_scada_run_check [选项]");
@@ -672,6 +777,7 @@ int main(int argc, char** argv)
     testControlDeadlineGatesExecute();
     testControlTimer();
     testSetpointAndStep();
+    testManualOverrides();
     if (g_fails != 0) {
         std::fprintf(stderr, "failures=%d\n", g_fails);
         return 1;
