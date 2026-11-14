@@ -1,0 +1,78 @@
+#ifndef ARP_WF_TICKET_STORE_H
+#define ARP_WF_TICKET_STORE_H
+
+#include "arp/wf/ticket.h"
+#include "wf_types.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QList>
+#include <QString>
+#include <QtGlobal>
+
+namespace arp {
+namespace db {
+class Database;
+}
+
+namespace wf {
+
+// 操作票的库存取。
+//  - 票头 WFTICKET、票项 WFTICKETITEM（按 TICKETID）；典型票、预存票也是 WFTICKET 的行（TICKETTYPE
+//    区分）。
+//  - 开始执行时写执行票 WFEXECUTETICKET（ID 与 WFTICKET.ID 同值），逐项回填 WFTICKETITEM 的
+//    OPERRESULT、OPERTIME 和执行票的 CURRENTEXEITEMNO。
+//  - 完成或中止时在一个事务里：改票头状态，写历史票 WFHISTORYTICKET，删执行票。
+// 新行的 ID 取该表 MAX(ID) + 1（表没有序列）。多个写方同时开票时可能撞号，
+// 现在只有一个写方（操作员站）。
+// 库支持事务时多条语句放在一个事务里；不支持时逐条提交。
+class TicketStore {
+    Q_DECLARE_TR_FUNCTIONS(arp::wf::TicketStore)
+
+public:
+    // db 不归本类所有，要已打开。
+    explicit TicketStore(db::Database *db);
+
+    // 新票：分配 WFTICKET.ID 和各票项的 ID，写票头和票项。ticket->head 的 TICKETTYPE、NAME
+    // 由调用方给，
+    // DIRID、NODETYPE、CREATETIME、OPERRESULT 没给时用缺省（根目录、票、当前时刻、已开票）。
+    bool create(Ticket *ticket, QString *error);
+    // 从典型票、预存票等复制一张新票（票项照抄，执行结果清空）。
+    bool copyTicket(qint64 sourceId, qint64 TICKETTYPE, const QString &NAME, Ticket *out,
+                    QString *error);
+    bool load(qint64 ticketId, Ticket *out, QString *error);
+    // 某种票的票头，按 ID 升序。
+    bool list(qint64 TICKETTYPE, QList<arp::WFTICKET> *out, QString *error);
+    // 改票项：整体替换，票回到已开票（要重新预演）。执行中、已结束的票不能改。
+    bool replaceItems(qint64 ticketId, const QList<arp::WFTICKETITEM> &items, QString *error);
+    bool setState(qint64 ticketId, TicketState state, QString *error);
+    // 删票（票头和票项）。执行中的票不能删。
+    bool remove(qint64 ticketId, QString *error);
+
+    // 取下一个票号（CFGWFTICKETTEMPLATEPARA.TICKETNO 加 1 写回），display 是带前缀、
+    // 补零的票号文字。
+    // 没有编号参数行时从 1 起，不写回。
+    bool nextTicketNo(qint64 *TICKETNO, QString *display, QString *error);
+
+    // 开始执行：写执行票，票头改为执行中。row.ID 必须是票号（WFTICKET.ID）。
+    bool beginExecution(const arp::WFEXECUTETICKET &row, QString *error);
+    // 执行票；没有时 found 为假。
+    bool loadExecution(qint64 ticketId, arp::WFEXECUTETICKET *out, bool *found, QString *error);
+    bool listExecutions(QList<arp::WFEXECUTETICKET> *out, QString *error);
+    // 回填一项的 OPERRESULT、OPERTIME，执行票的 CURRENTEXEITEMNO 改为 currentItem。
+    bool recordItem(qint64 ticketId, const arp::WFTICKETITEM &item, qint64 currentItem,
+                    QString *error);
+    // 完成或中止：票头状态和 OPERTIME，写历史票（EXECUTERESULT、ENDTIME），删执行票。
+    bool finishExecution(qint64 ticketId, TicketState finalState, const QDateTime &ENDTIME,
+                         QString *error);
+    bool loadHistory(qint64 ticketId, arp::WFHISTORYTICKET *out, bool *found, QString *error);
+    bool listHistory(QList<arp::WFHISTORYTICKET> *out, QString *error);
+
+private:
+    db::Database *m_db;
+};
+
+}  // namespace wf
+}  // namespace arp
+
+#endif

@@ -83,7 +83,8 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
-| `arp_front_io` | 库 | | 传输、驱动、端口通道、写实时库、报文监视推送。链 `arp_protocol`、`arp_rtdb`、`arp_proto_debug`、Qt5 Core、Network、SerialPort。 |
+| `arp_front_transport` | 库 | | 字节传输：TCP 客户端、TCP 服务端、串口、进程内内存传输。链 `arp_protocol`、Qt5 Core、Network、SerialPort。只要一条链路的模块（如五防装置链路 `arp_wf`）只链它。 |
+| `arp_front_io` | 库 | | 驱动、端口通道、写实时库、报文监视推送。公开链接 `arp_front_transport`，另链 `arp_protocol`、`arp_rtdb`、`arp_proto_debug`。 |
 | `arp_front` | 产品程序 | | 前置进程。`--instance` 必填，`--config` 缺省 `conf/front.ini`，`--run-for-ms` 缺省 0（一直运行），`--help`、`--version`。 |
 | `arp_front_loopback_check` | 自检 | `front_loopback` | 回环自检：IEC 104 STARTDT、总召唤、遥信遥测核对；Modbus TCP 读寄存器。 |
 | `arp_front_control_check` | 自检 | `front_control` | 遥控下行：阶段命令写进遥控下行队列，核对选择、执行、超时、撤销的结果，以及命令队列里的操作员请求不被前置取走。 |
