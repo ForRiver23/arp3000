@@ -84,8 +84,8 @@ void SldRefresher::collectIds()
             digital.insert(b.hidePointId);
         }
     }
-    m_digitalIds = digital.toList();
-    m_analogIds = analog.toList();
+    m_digitalIds = digital.values();
+    m_analogIds = analog.values();
 }
 
 void SldRefresher::readPoints(bool connected)
