@@ -13,7 +13,8 @@ const qint64 kRetryMs = 1000;
 }  // namespace
 
 NodeInfoWriter::NodeInfoWriter()
-    : m_enabled(false)
+    : m_db(nullptr)
+    , m_enabled(false)
     , m_written(false)
     , m_retryAfterMs(0)
     , m_writes(0)
@@ -21,14 +22,15 @@ NodeInfoWriter::NodeInfoWriter()
 {
 }
 
-bool NodeInfoWriter::open(const QString &iniPath, QString *error)
+bool NodeInfoWriter::open(arp::db::Database *db, const QString &iniPath, QString *error)
 {
+    m_db = db;
     m_iniPath = iniPath;
-    m_enabled = !iniPath.isEmpty();
+    m_enabled = !iniPath.isEmpty() && db != nullptr;
     if (!m_enabled) {
         return true;
     }
-    return m_db.loadFromIni(iniPath, error) && m_db.open(error);
+    return m_db->isOpen() || (m_db->loadFromIni(iniPath, error) && m_db->open(error));
 }
 
 bool NodeInfoWriter::enabled() const
@@ -53,7 +55,7 @@ bool NodeInfoWriter::writeRow(const QString &name, const NodeInfoState &state, Q
            << DbParam::integerParam(state.nodeStatus)
            << DbParam::integerParam(state.card1Status)
            << DbParam::integerParam(state.card2Status) << DbParam::text(name);
-    return m_db.execParams(QStringLiteral("UPDATE RTNODEINFO SET MAINSLAVESTATUS = ?, "
+    return m_db->execParams(QStringLiteral("UPDATE RTNODEINFO SET MAINSLAVESTATUS = ?, "
                                           "NODESTATUS = ?, CARD1STATUS = ?, CARD2STATUS = ? "
                                           "WHERE NODENAME = ?"),
                            params, error);
@@ -72,7 +74,7 @@ bool NodeInfoWriter::update(const QString &localName, const NodeInfoState &local
         return false;
     }
     QString error;
-    bool ok = m_db.isOpen() || (m_db.loadFromIni(m_iniPath, &error) && m_db.open(&error));
+    bool ok = m_db->isOpen() || (m_db->loadFromIni(m_iniPath, &error) && m_db->open(&error));
     ok = ok && writeRow(localName, local, &error);
     ok = ok && (peerName.isEmpty() || writeRow(peerName, peer, &error));
     if (!ok) {
@@ -82,7 +84,7 @@ bool NodeInfoWriter::update(const QString &localName, const NodeInfoState &local
         }
         m_failures += 1;
         m_retryAfterMs = nowMs + kRetryMs;
-        m_db.close();
+        m_db->close();
         return false;
     }
     m_written = true;

@@ -107,6 +107,9 @@ struct NodeStatus {
     qint64 chunksSent = 0;
     qint64 applyErrors = 0;
     qint64 storeLastFlushUs = 0;
+    // 写 RTNODEINFO、改库日志落库失败的次数。两者共用一条连接，互相顶掉连接时会涨。
+    qint64 nodeInfoFailures = -1;
+    qint64 storeFailures = -1;
     QString modifyError;
 };
 
@@ -139,6 +142,8 @@ NodeStatus readStatus(const QString &path)
     status.chunksSent = number("chunksSent");
     status.applyErrors = number("applyErrors");
     status.storeLastFlushUs = number("storeLastFlushUs");
+    status.nodeInfoFailures = object.value(QStringLiteral("nodeInfoFailures")).toInt(-1);
+    status.storeFailures = modify.value(QStringLiteral("storeFailures")).toInt(-1);
     status.modifyError = modify.value(QStringLiteral("lastError")).toString()
         + modify.value(QStringLiteral("lastCommitError")).toString()
         + modify.value(QStringLiteral("storeError")).toString();
@@ -757,6 +762,14 @@ int main(int argc, char *argv[])
         expectTrue(waitUntil([&]() {
             return nodeRows(iniA) == QLatin1String("1/1 2/1") && nodeRows(iniB) == QLatin1String("1/1 2/1");
         }, kWaitMs), "recovery: both databases record node_a master and node_b standby again");
+    }
+
+    if (withDb) {
+        const NodeStatus a = readStatus(statusA);
+        const NodeStatus b = readStatus(statusB);
+        expectTrue(a.nodeInfoFailures == 0 && b.nodeInfoFailures == 0 && a.storeFailures == 0
+                       && b.storeFailures == 0,
+                   "database: no failed RTNODEINFO or modify-log writes on either node");
     }
 
     // 当前主机与备机：恢复之后主机是 node_a。

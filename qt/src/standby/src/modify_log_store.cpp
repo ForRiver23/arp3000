@@ -89,7 +89,8 @@ dbmodify::Nullable<QDateTime> nullableDate(const DbValue &cell)
 }  // namespace
 
 ModifyLogStore::ModifyLogStore()
-    : m_enabled(false)
+    : m_db(nullptr)
+    , m_enabled(false)
     , m_loaded(true)
     , m_disabled(false)
     , m_oracleLike(false)
@@ -102,10 +103,11 @@ ModifyLogStore::ModifyLogStore()
 {
 }
 
-void ModifyLogStore::configure(const QString &iniPath)
+void ModifyLogStore::configure(arp::db::Database *db, const QString &iniPath)
 {
+    m_db = db;
     m_iniPath = iniPath;
-    m_enabled = !iniPath.isEmpty();
+    m_enabled = !iniPath.isEmpty() && db != nullptr;
     m_loaded = !m_enabled;
 }
 
@@ -158,19 +160,19 @@ void ModifyLogStore::fail(const QString &error, qint64 nowMs)
     m_failures += 1;
     m_lastError = error;
     m_retryAfterMs = nowMs + kRetryMs;
-    m_db.close();
+    m_db->close();
 }
 
 bool ModifyLogStore::connect(QString *error)
 {
-    if (m_db.isOpen()) {
+    if (m_db->isOpen()) {
         return true;
     }
-    if (!m_db.loadFromIni(m_iniPath, error) || !m_db.open(error)) {
+    if (!m_db->loadFromIni(m_iniPath, error) || !m_db->open(error)) {
         return false;
     }
-    m_oracleLike = m_db.driver() == QLatin1String("oracle")
-        || m_db.driver() == QLatin1String("dameng");
+    m_oracleLike = m_db->driver() == QLatin1String("oracle")
+        || m_db->driver() == QLatin1String("dameng");
     return true;
 }
 
@@ -178,7 +180,7 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
 {
     const QList<DbParam> none;
     QList<DbRow> rows;
-    if (!m_db.queryRows(QStringLiteral("SELECT ID, INDEXID, %1, MODIFYCONTENT, SAVEHISTORY, "
+    if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, %1, MODIFYCONTENT, SAVEHISTORY, "
                                        "MODIFYUSER, SAVEUSER, INDEXTYPE FROM CFGMODIFYINDEXLOG "
                                        "ORDER BY INDEXID, ID")
                             .arg(dateColumn("MODIFYTIME", m_oracleLike)),
@@ -199,7 +201,7 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
         snapshot->indexLogs.push_back(out);
     }
     rows.clear();
-    if (!m_db.queryRows(QStringLiteral("SELECT ID, INDEXID, TABLETYPE, RECORDID, CONTENTBEFORE, "
+    if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, TABLETYPE, RECORDID, CONTENTBEFORE, "
                                        "CONTENTAFTER, RES FROM CFGMODIFYLOG ORDER BY INDEXID, ID"),
                         none, &rows, error)) {
         return false;
@@ -217,7 +219,7 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
         snapshot->modifyLogs.push_back(out);
     }
     rows.clear();
-    if (!m_db.queryRows(QStringLiteral("SELECT ID, TABLETYPE, TABLENAME, RECORDID, %1, "
+    if (!m_db->queryRows(QStringLiteral("SELECT ID, TABLETYPE, TABLENAME, RECORDID, %1, "
                                        "UPDATEDBVERSION, MODIFYTYPE, DBTYPE FROM RTMODIFYONLINE "
                                        "ORDER BY UPDATEDBVERSION, ID")
                             .arg(dateColumn("MODIFYTIME", m_oracleLike)),
@@ -239,7 +241,7 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
         snapshot->onlineRows.push_back(out);
     }
     rows.clear();
-    if (!m_db.queryRows(QStringLiteral("SELECT TABLEID, TABLENAME, %1 FROM TABLEMODIFYTIME "
+    if (!m_db->queryRows(QStringLiteral("SELECT TABLEID, TABLENAME, %1 FROM TABLEMODIFYTIME "
                                        "ORDER BY TABLEID")
                             .arg(dateColumn("MODIFYTIME", m_oracleLike)),
                         none, &rows, error)) {
@@ -255,7 +257,7 @@ bool ModifyLogStore::readLog(dbmodify::VersionSyncSnapshot *snapshot, QString *e
     }
     rows.clear();
     // dbmodify 只保留一行 DBMODIFYVERSION；库里有多行时取 ID 最小的一行。
-    if (!m_db.queryRows(QStringLiteral("SELECT ID, MODIFYFLAG, %1, MODIFYRESULT FROM "
+    if (!m_db->queryRows(QStringLiteral("SELECT ID, MODIFYFLAG, %1, MODIFYRESULT FROM "
                                        "DBMODIFYVERSION ORDER BY ID")
                             .arg(dateColumn("DBVERSION", m_oracleLike)),
                         none, &rows, error)) {
@@ -311,7 +313,7 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
 bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
 {
     QList<DbRow> rows;
-    if (!m_db.queryRows(QStringLiteral("SELECT MAX(UPDATEDBVERSION) FROM RTMODIFYONLINE"),
+    if (!m_db->queryRows(QStringLiteral("SELECT MAX(UPDATEDBVERSION) FROM RTMODIFYONLINE"),
                         QList<DbParam>(), &rows, error)) {
         return false;
     }
@@ -322,8 +324,8 @@ bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
 bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint64 target,
                                    QString *error)
 {
-    const bool transactional = m_db.supportsTransactions();
-    arp::db::Transaction transaction(&m_db);
+    const bool transactional = m_db->supportsTransactions();
+    arp::db::Transaction transaction(m_db);
     if (transactional && !transaction.begin(error)) {
         return false;
     }
@@ -339,9 +341,9 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
     if (!transactional) {
         // 旧驱动逐条自动提交：上次写到一半留下的残行先删掉，重写不重复。
         params << DbParam::integerParam(written);
-        if (!m_db.execParams(QStringLiteral("DELETE FROM CFGMODIFYINDEXLOG WHERE INDEXID > ?"),
+        if (!m_db->execParams(QStringLiteral("DELETE FROM CFGMODIFYINDEXLOG WHERE INDEXID > ?"),
                              params, error)
-            || !m_db.execParams(QStringLiteral("DELETE FROM CFGMODIFYLOG WHERE INDEXID > ?"),
+            || !m_db->execParams(QStringLiteral("DELETE FROM CFGMODIFYLOG WHERE INDEXID > ?"),
                                 params, error)) {
             return false;
         }
@@ -363,7 +365,7 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
                << dateParam(row.modifyTime) << textParam(row.modifyContent)
                << DbParam::integerParam(row.saveHistory) << DbParam::text(row.modifyUser)
                << DbParam::text(row.saveUser) << DbParam::integerParam(row.indexType);
-        if (!m_db.execParams(insertIndex, params, error)) {
+        if (!m_db->execParams(insertIndex, params, error)) {
             return false;
         }
     }
@@ -377,7 +379,7 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
                << DbParam::integerParam(row.tableType) << DbParam::integerParam(row.recordId)
                << textParam(row.contentBefore) << textParam(row.contentAfter)
                << textParam(row.res);
-        if (!m_db.execParams(insertLog, params, error)) {
+        if (!m_db->execParams(insertLog, params, error)) {
             return false;
         }
     }
@@ -393,7 +395,7 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
                << textParam(row.tableName) << DbParam::integerParam(row.recordId)
                << dateParam(row.modifyTime) << DbParam::integerParam(row.updateDbVersion)
                << DbParam::integerParam(row.modifyType) << DbParam::integerParam(row.dbType);
-        if (!m_db.execParams(insertOnline, params, error)) {
+        if (!m_db->execParams(insertOnline, params, error)) {
             return false;
         }
     }
@@ -402,13 +404,13 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
         const dbmodify::DbModifyVersionRow &row = snapshot.dbModifyVersion.value;
         params.clear();
         params << DbParam::integerParam(row.id);
-        if (!m_db.execParams(QStringLiteral("DELETE FROM DBMODIFYVERSION WHERE ID = ?"), params,
+        if (!m_db->execParams(QStringLiteral("DELETE FROM DBMODIFYVERSION WHERE ID = ?"), params,
                              error)) {
             return false;
         }
         params << integerParam(row.modifyFlag) << dateParam(row.dbVersion)
                << integerParam(row.modifyResult);
-        if (!m_db.execParams(QStringLiteral("INSERT INTO DBMODIFYVERSION (ID, MODIFYFLAG, "
+        if (!m_db->execParams(QStringLiteral("INSERT INTO DBMODIFYVERSION (ID, MODIFYFLAG, "
                                             "DBVERSION, MODIFYRESULT) VALUES (?, ?, %1, ?)")
                                  .arg(slot),
                              params, error)) {
@@ -419,12 +421,12 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
         const dbmodify::TableModifyTimeRow &row = snapshot.tableModifyTimes.at(i);
         params.clear();
         params << DbParam::integerParam(row.tableId);
-        if (!m_db.execParams(QStringLiteral("DELETE FROM TABLEMODIFYTIME WHERE TABLEID = ?"),
+        if (!m_db->execParams(QStringLiteral("DELETE FROM TABLEMODIFYTIME WHERE TABLEID = ?"),
                              params, error)) {
             return false;
         }
         params << textParam(row.tableName) << dateParam(row.modifyTime);
-        if (!m_db.execParams(QStringLiteral("INSERT INTO TABLEMODIFYTIME (TABLEID, TABLENAME, "
+        if (!m_db->execParams(QStringLiteral("INSERT INTO TABLEMODIFYTIME (TABLEID, TABLENAME, "
                                             "MODIFYTIME) VALUES (?, ?, %1)")
                                  .arg(slot),
                              params, error)) {

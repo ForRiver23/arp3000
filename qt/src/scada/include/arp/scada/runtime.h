@@ -32,6 +32,8 @@ public:
     // 启动时从 HTLOCALID 与各事件表的最大序号装入上次用到的值，新事件从它往后编号，
     // 避免重启后与已有行的主键 (LOCALID, REMOTEID) 冲突。
     void setSequences(qint64 lastCos, qint64 lastSoe, qint64 lastLimit, qint64 lastOper);
+    // 给不经遥控状态机的操作记录（人工置数、封锁）分一个 HTOPERATIONLOG 序号，与遥控共用一个序列。
+    qint64 nextOperationId();
 
     void setDigital(const RtDigital& row);
     bool hasDigital(qint64 YXSIGNALID) const;

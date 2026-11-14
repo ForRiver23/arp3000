@@ -124,6 +124,7 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_modifyServer()
     , m_modify(&m_modifyServer)
     , m_modifyStore()
+    , m_db()
     , m_lastCommitError()
     , m_nodeInfo()
     , m_lastPeerHeartbeatMs(-1)
@@ -528,13 +529,13 @@ int StandbyPairNode::run()
     }
     setupMachine();
     QString dbError;
-    if (!m_nodeInfo.open(m_options.dbConfig, &dbError)) {
+    if (!m_nodeInfo.open(&m_db, m_options.dbConfig, &dbError)) {
         // 库暂时不通不影响主备判定，写回在主循环里隔一秒重试。
         std::fprintf(stderr, "arp_standby_node: database not available yet: %s\n",
                      dbError.toUtf8().constData());
     }
     // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
-    m_modifyStore.configure(m_options.dbConfig);
+    m_modifyStore.configure(&m_db, m_options.dbConfig);
     m_modifyStore.load(&m_modifyServer, 0);
     std::vector<qint64> ids;
     for (int i = 1; i <= m_options.points; ++i) {

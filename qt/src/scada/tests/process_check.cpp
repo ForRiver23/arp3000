@@ -8,6 +8,11 @@
 //   4. 库断开（本进程持有 EXCLUSIVE 锁）时事件留在内存缓冲，恢复后补写，序号连续，不丢。
 //   5. 遥脉：前置 writeYm 写累计量，scada 取空遥脉队列，断面是最后一条。
 //   6. 设点：超出范围的不下发；选择、执行原样下发 CONTROLTYPE、SETTINGVALUE，回执后 HTOPERATIONLOG 记值。
+//   7. 人工置数与封锁：置数后断面是人工值（Substituted），现场值不覆盖、缺省不出告警，
+//      取消恢复最近现场值；封锁冻结（Blocked），解除后现场在封锁期间的变位照常出 COS；
+//      拒绝的命令也记 HTOPERATIONLOG；scada 被强制结束再起，置数保持（缺省），期间的现场值
+//      在取消后恢复；本机配置 keep=false 时重启后自动取消并记一条；alarm=true 时置数值越限
+//      出告警，事件名带置数标记。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
 #include "arp/rtdb/rtdb_mng.h"
@@ -21,6 +26,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QList>
 #include <QProcess>
 #include <QRandomGenerator>
@@ -33,6 +39,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -431,11 +438,12 @@ void scenarioAck(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
 
 // 启动 arp_scada，等它打印 ARP_READY。进程对象可以重复使用。
 bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
-                const QString &instance)
+                const QString &instance, const QStringList &extra = QStringList())
 {
     scada->setProcessChannelMode(QProcess::MergedChannels);
     scada->start(paths.scada, QStringList() << QStringLiteral("--instance") << instance
-                                            << QStringLiteral("--db-config") << iniPath);
+                                            << QStringLiteral("--db-config") << iniPath
+                                            << extra);
     QByteArray output;
     return scada->waitForStarted(kStartTimeoutMs)
            && waitForToken(scada, QByteArrayLiteral("ARP_READY"), &output, kStartTimeoutMs);
@@ -522,6 +530,242 @@ void scenarioSpool(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
         expectEq(last - first + 1, count, "spool: LOCALID has no gap after replay");
     }
     blocker.close();
+}
+
+QString utf8Text(const char *text)
+{
+    return QString::fromUtf8(text);
+}
+
+// 人机下发一条人工命令。操作人是 UTF-8。
+bool sendManual(RtdbMng &front, int action, int pointType, qint64 pointId, double value)
+{
+    arp::rtdb::ManualCommand command;
+    std::memset(&command, 0, sizeof(command));
+    command.action = action;
+    command.pointType = pointType;
+    command.pointId = pointId;
+    command.value = value;
+    command.CURRENTTIMETAG = 0;
+    std::strncpy(command.operatorName, "测试员", sizeof(command.operatorName) - 1);
+    return front.writeManual(command) == kOk;
+}
+
+bool analogIs(RtdbMng &front, qint64 id, double value, qint64 status, int state)
+{
+    AnalogValue image{0, 0.0, 0, 0, 0};
+    return front.readYc(id, &image) && image.REALVALUE == value && image.STATUS == status
+        && front.manualState(arp::rtdb::ManualPointAnalog, id) == state;
+}
+
+qint64 manualRows(arp::db::Database *verifier)
+{
+    return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                   QStringLiteral("CTRLTYPE >= 101 AND CTRLTYPE <= 103"));
+}
+
+// 第 7 项：人工置数与封锁（缺省本机配置：不出告警、重启后保持）。
+void scenarioManual(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qint64 ycId,
+                    double limit, const QString &manualPath)
+{
+    const qint64 rowsBefore = manualRows(verifier);
+    expectStatus(front.writeYc(AnalogValue{ycId, 10.0, 0, 1700000200000LL, 0}), kOk,
+                 "manual: field value 10");
+    expectTrue(waitUntil([&]() { return analogIs(front, ycId, 10.0, 0, 0); }, kWaitMs),
+               "manual: field value on the image");
+    const QString limitWhere = QStringLiteral("SIGNALID = %1").arg(ycId);
+    const qint64 limitsBefore = countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), limitWhere);
+
+    // 置数越限值：断面是人工值、品质 Substituted，缺省不出越限告警。
+    const double manualValue = limit + 20.0;
+    expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, ycId,
+                          manualValue),
+               "manual: set queued");
+    expectTrue(waitUntil([&]() {
+        return analogIs(front, ycId, manualValue, 0x20, arp::rtdb::ManualStateSet);
+    }, kWaitMs), "manual: image holds the manual value with Substituted");
+    expectStatus(front.writeYc(AnalogValue{ycId, 11.0, 0, 1700000201000LL, 0}), kOk,
+                 "manual: field value 11 while set");
+    expectStatus(front.writeYc(AnalogValue{ycId, 12.0, 0, 1700000202000LL, 0}), kOk,
+                 "manual: field value 12 while set");
+    expectTrue(waitUntil([&]() { return front.ycCount() == 0; }, kWaitMs),
+               "manual: scada drained the field values");
+    expectTrue(analogIs(front, ycId, manualValue, 0x20, arp::rtdb::ManualStateSet),
+               "manual: field values do not overwrite the manual value");
+    expectTrue(waitUntil([&]() { return manualRows(verifier) >= rowsBefore + 1; }, kWaitMs),
+               "manual: set logged");
+    expectEq(countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), limitWhere), limitsBefore,
+             "manual: no limit alarm for the manual value by default");
+    std::vector<std::int64_t> ids;
+    std::vector<int> states;
+    front.readManualPoints(arp::rtdb::ManualPointAnalog, &ids, &states);
+    expectTrue(ids.size() == 1 && ids[0] == ycId, "manual: the point is listed as set");
+    QFile record(manualPath);
+    expectTrue(record.open(QIODevice::ReadOnly)
+                   && record.readAll().contains(QByteArray::number(ycId)),
+               "manual: local record lists the point");
+    record.close();
+
+    // 取消：恢复最近现场值 12，品质正常。
+    expectTrue(sendManual(front, arp::rtdb::ManualActionCancel, arp::rtdb::ManualPointAnalog,
+                          ycId, 0.0),
+               "manual: cancel queued");
+    expectTrue(waitUntil([&]() { return analogIs(front, ycId, 12.0, 0, 0); }, kWaitMs),
+               "manual: cancel restores the latest field value");
+    expectTrue(waitUntil([&]() { return !QFile::exists(manualPath); }, kWaitMs),
+               "manual: local record removed when nothing is set");
+
+    // 拒绝：没有置数的点取消；点表里没有的点置数。
+    expectTrue(sendManual(front, arp::rtdb::ManualActionCancel, arp::rtdb::ManualPointAnalog,
+                          ycId, 0.0),
+               "manual: second cancel queued");
+    expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog,
+                          987654, 1.0),
+               "manual: unknown point queued");
+
+    // 遥信封锁：冻结、加 Blocked；封锁期间的变位不出 COS；解除后恢复并出 COS。
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000210000LL, 0}), kOk,
+                 "manual: yx field 1");
+    expectTrue(waitUntil([&]() {
+        DigitalValue image{0, 0.0, 0, 0, 0};
+        return front.readYx(yxId, &image) && image.REALVALUE == 1.0 && front.yxCount() == 0;
+    }, kWaitMs), "manual: yx field on the image");
+    const QString cosWhere = QStringLiteral("YXID = %1").arg(yxId);
+    expectTrue(waitUntil([&]() { return countOf(verifier, QStringLiteral("HTCOSLOG"), cosWhere) > 0; },
+                         kWaitMs), "manual: cos rows readable");
+    const qint64 cosBefore = countOf(verifier, QStringLiteral("HTCOSLOG"), cosWhere);
+    expectTrue(sendManual(front, arp::rtdb::ManualActionBlock, arp::rtdb::ManualPointDigital,
+                          yxId, 0.0),
+               "manual: block queued");
+    expectTrue(waitUntil([&]() {
+        DigitalValue image{0, 0.0, 0, 0, 0};
+        return front.readYx(yxId, &image) && (image.STATUS & 0x10) != 0
+            && front.manualState(arp::rtdb::ManualPointDigital, yxId)
+                   == arp::rtdb::ManualStateBlocked;
+    }, kWaitMs), "manual: digital blocked");
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000211000LL, 0}), kOk,
+                 "manual: yx field 0 while blocked");
+    expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs),
+               "manual: scada drained the blocked field value");
+    DigitalValue frozen{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &frozen) && frozen.REALVALUE == 1.0,
+               "manual: blocked digital stays frozen");
+    expectTrue(sendManual(front, arp::rtdb::ManualActionUnblock, arp::rtdb::ManualPointDigital,
+                          yxId, 0.0),
+               "manual: unblock queued");
+    expectTrue(waitUntil([&]() {
+        DigitalValue image{0, 0.0, 0, 0, 0};
+        return front.readYx(yxId, &image) && image.REALVALUE == 0.0 && (image.STATUS & 0x10) == 0
+            && front.manualState(arp::rtdb::ManualPointDigital, yxId) == 0;
+    }, kWaitMs), "manual: unblock restores the latest field value");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), cosWhere) == cosBefore + 1;
+    }, kWaitMs), "manual: the change during the block is reported after unblock");
+
+    // HTOPERATIONLOG：六条（置数、取消、两条拒绝、封锁、解除）。
+    QList<QStringList> rows;
+    expectTrue(waitUntil([&]() { return manualRows(verifier) >= rowsBefore + 6; }, kWaitMs),
+               "manual: six operations logged");
+    expectTrue(runQuery(verifier,
+                        QStringLiteral("SELECT CTRLTYPE, OPERTYPE, OPERVALUE, OPERATORNAME, "
+                                       "OPERATIONMSG, OPERATIONRESULT, CTRLSIGID FROM HTOPERATIONLOG "
+                                       "WHERE CTRLTYPE >= 101 AND CTRLTYPE <= 103 ORDER BY LOCALID"),
+                        &rows),
+               "manual: operation rows readable");
+    if (rows.size() >= rowsBefore + 6) {
+        const QList<QStringList> tail = rows.mid(static_cast<int>(rowsBefore));
+        expectTrue(tail[0][0] == QLatin1String("101") && tail[0][1] == QLatin1String("1")
+                       && tail[0][2].toDouble() == manualValue
+                       && tail[0][3] == utf8Text("测试员")
+                       && tail[0][4] == utf8Text("旧值 10")
+                       && tail[0][5] == utf8Text("成功"),
+                   "manual: set row");
+        expectTrue(tail[1][1] == QLatin1String("2") && tail[1][2].toDouble() == 12.0
+                       && tail[1][5] == utf8Text("成功"),
+                   "manual: cancel row");
+        expectTrue(tail[2][5] == utf8Text("点没有置数"), "manual: rejected cancel row");
+        expectTrue(tail[3][5] == utf8Text("信号不存在") && tail[3][6] == QLatin1String("987654"),
+                   "manual: unknown point row");
+        expectTrue(tail[4][0] == QLatin1String("102") && tail[4][1] == QLatin1String("3")
+                       && tail[4][4] == utf8Text("旧值 1") && tail[4][5] == utf8Text("成功"),
+                   "manual: block row");
+        expectTrue(tail[5][1] == QLatin1String("4") && tail[5][2].toDouble() == 0.0,
+                   "manual: unblock row");
+    }
+}
+
+// 第 7 项（续）：重启与本机配置。scada 被强制结束后再起，置数保持（缺省），
+// 期间的现场值在取消时恢复；keep=false 时重启后自动取消并记一条；
+// alarm=true 时置数越限出告警，事件名带置数标记。
+void scenarioManualRestart(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                           const Paths &paths, const QString &iniPath, const QString &instance,
+                           const QString &manualPath, qint64 ycId, double limit)
+{
+    expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, ycId,
+                          33.0),
+               "restart: set queued");
+    expectTrue(waitUntil([&]() {
+        return analogIs(front, ycId, 33.0, 0x20, arp::rtdb::ManualStateSet)
+            && QFile::exists(manualPath);
+    }, kWaitMs), "restart: set applied and recorded");
+    scada->kill();
+    scada->waitForFinished(5000);
+    // scada 不在时现场照常送值：实时库不让它改断面，留在队列里。
+    expectStatus(front.writeYc(AnalogValue{ycId, 13.0, 0, 1700000220000LL, 0}), kOk,
+                 "restart: field value while scada is down");
+    expectTrue(analogIs(front, ycId, 33.0, 0x20, arp::rtdb::ManualStateSet),
+               "restart: image keeps the manual value while scada is down");
+    expectTrue(startScada(scada, paths, iniPath, instance), "restart: scada restarted");
+    expectTrue(waitUntil([&]() { return front.ycCount() == 0; }, kWaitMs),
+               "restart: queued field value consumed");
+    expectTrue(analogIs(front, ycId, 33.0, 0x20, arp::rtdb::ManualStateSet),
+               "restart: manual value kept after the restart");
+    expectTrue(sendManual(front, arp::rtdb::ManualActionCancel, arp::rtdb::ManualPointAnalog,
+                          ycId, 0.0),
+               "restart: cancel queued");
+    expectTrue(waitUntil([&]() { return analogIs(front, ycId, 13.0, 0, 0); }, kWaitMs),
+               "restart: cancel restores the field value received while scada was down");
+
+    // 本机配置：重启后不保持、置数出告警。
+    const QString localIni = QFileInfo(iniPath).absolutePath() + QStringLiteral("/local.ini");
+    QFile local(localIni);
+    expectTrue(local.open(QIODevice::WriteOnly | QIODevice::Text), "restart: local config written");
+    local.write("[manual]\nalarm=true\nkeep=false\n");
+    local.close();
+    expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, ycId,
+                          44.0),
+               "restart: second set queued");
+    expectTrue(waitUntil([&]() {
+        return analogIs(front, ycId, 44.0, 0x20, arp::rtdb::ManualStateSet)
+            && QFile::exists(manualPath);
+    }, kWaitMs), "restart: second set applied");
+    const QString autoCancel = QStringLiteral("CTRLTYPE = 101 AND OPERATIONRESULT = '%1'")
+                                   .arg(utf8Text("重启后取消"));
+    scada->kill();
+    scada->waitForFinished(5000);
+    expectTrue(startScada(scada, paths, iniPath, instance,
+                          QStringList() << QStringLiteral("--local-config") << localIni),
+               "restart: scada restarted with keep=false and alarm=true");
+    expectTrue(waitUntil([&]() { return analogIs(front, ycId, 13.0, 0, 0); }, kWaitMs),
+               "restart: keep=false releases the set point on start");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTOPERATIONLOG"), autoCancel) == 1;
+    }, kWaitMs), "restart: the automatic cancel is logged");
+
+    const QString markedLimit = QStringLiteral("SIGNALID = %1 AND SIGNALNAME LIKE '%2%'")
+                                    .arg(ycId)
+                                    .arg(utf8Text("[置数]"));
+    expectTrue(sendManual(front, arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, ycId,
+                          limit + 30.0),
+               "restart: over-limit set queued");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), markedLimit) >= 1;
+    }, kWaitMs), "restart: alarm=true raises a marked limit alarm for the manual value");
+    expectTrue(sendManual(front, arp::rtdb::ManualActionCancel, arp::rtdb::ManualPointAnalog,
+                          ycId, 0.0),
+               "restart: final cancel queued");
+    expectTrue(waitUntil([&]() { return analogIs(front, ycId, 13.0, 0, 0); }, kWaitMs),
+               "restart: final cancel restores the field value");
 }
 
 void printUsage()
@@ -718,6 +962,21 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioSpool(front, &verifier, &scada, paths, iniPath, instance, spoolPath, yxId);
+    }
+    // 落地用例里的第二条连接关闭时把验证连接也带走了（arp_db 的 SQLite 驱动给同一进程里的每个
+    // Database 起同一个连接名，后开的顶掉先开的），这里重开验证连接。
+    verifier.close();
+    expectTrue(verifier.loadFromIni(iniPath, &error) && verifier.open(&error),
+               "verifier reopens the database");
+    // arp_scada 缺省把人工点的本机记录放在数据库配置文件旁边。
+    const QString manualPath
+        = QDir(tempDir.path()).filePath(QStringLiteral("arp_scada_manual.json"));
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioManual(front, &verifier, yxId, ycId, limit, manualPath);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioManualRestart(front, &verifier, &scada, paths, iniPath, instance, manualPath, ycId,
+                              limit);
     }
 
     front.close();

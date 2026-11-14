@@ -7,6 +7,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QSettings>
 #include <QStringList>
 
 #include <csignal>
@@ -82,6 +83,10 @@ int main(int argc, char *argv[])
         QCoreApplication::translate("main", "未写入库的事件落地文件；缺省放在数据库配置文件旁边"),
         QStringLiteral("file")));
     parser.addOption(QCommandLineOption(
+        QStringLiteral("local-config"),
+        QCoreApplication::translate("main", "本机配置文件（ini）：[manual] 节的 alarm、keep、file"),
+        QStringLiteral("file")));
+    parser.addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
@@ -106,6 +111,25 @@ int main(int argc, char *argv[])
     if (options.spoolPath.isEmpty()) {
         options.spoolPath = QFileInfo(options.dbConfigPath).absolutePath()
                             + QStringLiteral("/arp_scada_spool.json");
+    }
+    // 人工置数与封锁的本机配置。缺省：不产生告警、重启后保持、记录放在数据库配置文件旁边。
+    options.manualPath = QFileInfo(options.dbConfigPath).absolutePath()
+                         + QStringLiteral("/arp_scada_manual.json");
+    const QString localConfig = parser.value(QStringLiteral("local-config"));
+    if (!localConfig.isEmpty()) {
+        if (!QFileInfo::exists(localConfig)) {
+            std::fprintf(stderr, "%s: %s: no such file\n", kProgramName,
+                         localConfig.toUtf8().constData());
+            return 2;
+        }
+        QSettings settings(localConfig, QSettings::IniFormat);
+        settings.setIniCodec("UTF-8");
+        options.manualAlarm = settings.value(QStringLiteral("manual/alarm"), false).toBool();
+        options.manualKeep = settings.value(QStringLiteral("manual/keep"), true).toBool();
+        const QString file = settings.value(QStringLiteral("manual/file")).toString();
+        if (!file.isEmpty()) {
+            options.manualPath = file;
+        }
     }
     bool runOk = false;
     options.runForMs = parser.value(QStringLiteral("run-for-ms")).toLongLong(&runOk);
