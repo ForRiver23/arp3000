@@ -3,6 +3,7 @@
 
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/scene_edit.h"
+#include "arp/canvas/voltage_inference.h"
 #include "arp/studio/config_page.h"
 
 #include <QPointF>
@@ -96,8 +97,12 @@ public:
                          double voltageKv = 0.0);
     /* 查找：名称或绑定点名称包含 text；text 是数字时也按点号找。返回找到的个数并选中它们。 */
     int findElements(const QString &text);
-    /* 关联检查，返回问题个数；report 为真时写到信息输出。 */
+    /* 关联检查（含电压等级冲突），返回问题个数；report 为真时写到信息输出，双击一条定位到图元。 */
     int checkAssociations(bool report);
+    /* 按接线识别电压等级用的设备电压（CFGEQUIP.VOLTID 解析成千伏）。 */
+    const EquipVoltageMap &equipVoltages() const;
+    /* 重读设备电压并按接线重新识别一遍；有改动就作为一条撤销记录写进画面。返回改动的图元个数。 */
+    int refreshVoltages();
 
 private slots:
     void onEditorChanged();
@@ -143,6 +148,8 @@ private:
     QList<QAction *> m_editActions;
     QPointF m_cursor;
     bool m_cursorKnown;
+    EquipVoltageMap m_equipVoltages;
+    bool m_voltagesChecked;
 };
 
 }  // namespace canvas

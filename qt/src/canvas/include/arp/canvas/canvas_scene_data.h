@@ -125,6 +125,11 @@ struct CanvasElement {
     PointBinding hideLink;
     // 格式版本 12 起：名称标注的位置和字体（基本图形不用）。
     NameLabel nameLabel;
+    // 格式版本 13 起：电压等级是「自动（按接线）」还是手工指定（voltage_inference.h）。
+    // 自动时电压值是组态工具最近一次识别的结果（没识别出来时是图元库里选的或原来的值），
+    // 运行画面直接用。第 13 版之前的画面读进来：电压为 0 的按自动，非 0 的按手工。
+    bool voltageAuto = true;
+    bool lowVoltageAuto = true;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

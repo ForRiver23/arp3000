@@ -734,10 +734,11 @@ void checkDeviceDialog(StudioApp *app, StudioWindow *window, arp::canvas::Pictur
     expect(x != nullptr && x->decimals() == 2 && opacity != nullptr && opacity->maximum() == 100,
            QStringLiteral("图形组：坐标两位小数，透明度 0～100"));
     QComboBox *voltage = dialog->findChild<QComboBox *>(QStringLiteral("device.voltage"));
-    expect(voltage != nullptr && voltage->findText(QStringLiteral("35kV")) > 0 &&
-               voltage->findText(QStringLiteral("110kV")) > 0 &&
-               voltage->itemText(0) == QStringLiteral("不着色"),
-           QStringLiteral("电压等级下拉框按配色表列出"));
+    expect(voltage != nullptr && voltage->findText(QStringLiteral("35kV")) > 1 &&
+               voltage->findText(QStringLiteral("110kV")) > 1 &&
+               voltage->itemText(0).startsWith(QStringLiteral("自动（按接线）")) &&
+               voltage->itemText(1) == QStringLiteral("不着色"),
+           QStringLiteral("电压等级下拉框：自动（按接线）、不着色，再按配色表列出"));
 
     const arp::canvas::PointBinding *found =
         page->document()->sceneData().bindingForElement(breaker);

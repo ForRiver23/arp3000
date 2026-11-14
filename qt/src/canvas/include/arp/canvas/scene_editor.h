@@ -66,6 +66,9 @@ public:
     bool edit(const QString &text, const std::function<int(CanvasSceneData &)> &change);
     /* 拖动已经直接改了 data（为了连线跟手），结束时把拖动前的状态和现在的状态作为一条命令入栈。 */
     void commitLiveEdit(const QString &text, const CanvasSceneData &before);
+    /* 每次修改之后、入撤销栈之前对整幅画面做的整理，与修改同在一条撤销记录里（组态工具用它按接线
+     * 识别电压等级）。tidy 返回改动的数量；没有修改时不调用。 */
+    void setAfterEdit(const std::function<int(CanvasSceneData &)> &tidy);
 
     /* 拖放关联：先做类型检查，不合适则返回假并把原因写到 reason。 */
     bool bindPoint(const QString &elementId, const PointBinding &binding, QString *reason);
@@ -82,6 +85,7 @@ private:
     CanvasSceneData *m_data;
     QUndoStack *m_stack;
     qreal m_gridStep;
+    std::function<int(CanvasSceneData &)> m_afterEdit;
 };
 
 } // namespace canvas

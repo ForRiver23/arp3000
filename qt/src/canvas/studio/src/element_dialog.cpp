@@ -61,6 +61,34 @@ QString trDialog(const char *text) {
 const int kStateCount = 4;
 const int kSlotCount = 3;
 
+// 电压等级下拉里「自动（按接线）」那一项的数据；其余项是千伏数，0 是「不着色」或「同高压侧」。
+const double kAutoVoltage = -1.0;
+
+/* 电压等级的来源，写在下拉框下面那一行。 */
+QString voltageSourceText(const VoltageSide &side, const CanvasSceneData &data) {
+    QString from;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        const CanvasElement &element = data.elements().at(i);
+        if (element.id == side.fromElementId) {
+            from = element.label.isEmpty() ? element.id : element.label;
+        }
+    }
+    const QString part = side.fromLowSide ? trDialog("低压侧") : trDialog("高压侧");
+    switch (side.source) {
+        case VoltageSource::Equipment:
+            return trDialog("自动：取所关联设备在库里的电压等级。");
+        case VoltageSource::Wiring:
+            return side.fromLowSide ? trDialog("自动：与相连的「%1」低压侧相同。").arg(from)
+                                    : trDialog("自动：与相连的「%1」相同。").arg(from);
+        case VoltageSource::Position:
+            return trDialog("自动：没接到电压已知的设备，按位置取「%1」%2的电压。").arg(from, part);
+        case VoltageSource::Manual:
+        case VoltageSource::None:
+            break;
+    }
+    return trDialog("自动：没接到电压已知的设备，暂按原来的颜色显示。");
+}
+
 /* NS3000 关联路径里的表名写法。 */
 QString tableTag(PointTableKind kind) {
     switch (kind) {
@@ -218,6 +246,8 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_bay(nullptr),
       m_voltage(nullptr),
       m_lowVoltage(nullptr),
+      m_voltageHint(nullptr),
+      m_lowVoltageHint(nullptr),
       m_handcart(nullptr),
       m_format(nullptr),
       m_align(nullptr),
@@ -255,6 +285,7 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
     refreshPlace();
     refreshSample();
     refreshStates();
+    refreshVoltage();
 }
 
 QString ElementDialog::elementId() const { return m_id; }
@@ -399,27 +430,31 @@ QWidget *ElementDialog::buildBasicTab() {
     return page;
 }
 
-QComboBox *ElementDialog::voltageCombo(double kv, QWidget *parent) const {
+/* 下拉的项：「自动（按接线）」（文字由 refreshVoltage 补上识别结果）、noneText（不着色或
+ * 同高压侧）、各电压等级。 */
+QComboBox *ElementDialog::voltageCombo(double kv, bool automatic, const QString &noneText,
+                                       QWidget *parent) const {
     QComboBox *combo = new QComboBox(parent);
-    combo->addItem(trDialog("不着色"), 0.0);
+    combo->addItem(trDialog("自动（按接线）"), kAutoVoltage);
+    combo->addItem(noneText, 0.0);
     const QList<double> levels = arp::ui::SymbolColors::voltageLevels();
     for (int i = 0; i < levels.size(); ++i) {
         combo->addItem(
             QIcon(colorSwatch(combo->fontMetrics(), arp::ui::SymbolColors::voltage(levels.at(i)))),
             arp::ui::SymbolColors::voltageName(levels.at(i)), levels.at(i));
     }
-    int index = 0;
-    for (int i = 1; i < combo->count(); ++i) {
+    int index = 1;
+    for (int i = 2; i < combo->count(); ++i) {
         if (std::fabs(combo->itemData(i).toDouble() - kv) < 1e-6) {
             index = i;
         }
     }
-    if (index == 0 && kv > 0.0) {
+    if (index == 1 && kv > 0.0) {
         // 配色表外的电压照原值保留，不着色。
         combo->addItem(arp::ui::SymbolColors::voltageName(kv), kv);
         index = combo->count() - 1;
     }
-    combo->setCurrentIndex(index);
+    combo->setCurrentIndex(automatic ? 0 : index);
     return combo;
 }
 
@@ -436,17 +471,30 @@ QGroupBox *ElementDialog::buildDeviceGroup(QWidget *parent) {
     m_bay = new QLineEdit(group);
     m_bay->setObjectName(QStringLiteral("device.bay"));
     m_bay->setReadOnly(true);
-    m_voltage = voltageCombo(m_element.voltageKv, group);
+    m_voltage = voltageCombo(m_element.voltageKv, m_element.voltageAuto, trDialog("不着色"), group);
     m_voltage->setObjectName(QStringLiteral("device.voltage"));
+    m_voltageHint = new arp::ui::WrapLabel(QString(), group);
+    m_voltageHint->setObjectName(QStringLiteral("device.voltageHint"));
+    arp::ui::TextRoles::apply(m_voltageHint, arp::ui::TextRole::Hint);
     form->addRow(trDialog("名称："), m_name);
     form->addRow(trDialog("厂站："), m_site);
     form->addRow(trDialog("间隔："), m_bay);
     form->addRow(trDialog("电压等级："), m_voltage);
+    form->addRow(QString(), m_voltageHint);
+    connect(m_voltage, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+            [this]() { refreshVoltage(); });
     if (m_profile.transformer) {
-        m_lowVoltage = voltageCombo(m_element.lowVoltageKv, group);
+        m_lowVoltage = voltageCombo(m_element.lowVoltageKv, m_element.lowVoltageAuto,
+                                    trDialog("同高压侧"), group);
         m_lowVoltage->setObjectName(QStringLiteral("device.lowVoltage"));
-        m_lowVoltage->setItemText(0, trDialog("同高压侧"));
+        m_lowVoltageHint = new arp::ui::WrapLabel(QString(), group);
+        m_lowVoltageHint->setObjectName(QStringLiteral("device.lowVoltageHint"));
+        arp::ui::TextRoles::apply(m_lowVoltageHint, arp::ui::TextRole::Hint);
         form->addRow(trDialog("低压侧电压等级："), m_lowVoltage);
+        form->addRow(QString(), m_lowVoltageHint);
+        connect(m_lowVoltage,
+                static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+                [this]() { refreshVoltage(); });
     }
     if (m_profile.handcart) {
         m_handcart = new QCheckBox(trDialog("手车开关"), group);
@@ -1163,6 +1211,55 @@ QString ElementDialog::valueSample(double value) const {
     return formatAnalogText(value, format);
 }
 
+/* 「自动」那一项显示按接线识别出的电压：把本图元当成自动，和画面上别的图元一起识别一遍。下面一行写
+ * 来源；选了手工的写「手工指定」；本图元按现在的设置有电压等级冲突时接着写出来。 */
+void ElementDialog::refreshVoltage() {
+    if (m_voltage == nullptr || m_loading) {
+        return;
+    }
+    const CanvasSceneData &data = m_scene->document()->sceneData();
+    const EquipVoltageMap equipKv = m_catalog->equipVoltages();
+    CanvasSceneData asAuto = data;
+    CanvasElement *self = findElement(asAuto, m_id);
+    if (self == nullptr) {
+        return;
+    }
+    self->voltageAuto = true;
+    self->lowVoltageAuto = true;
+    const VoltageResult result = inferVoltages(asAuto, equipKv).results.value(m_id);
+    QStringList conflicts;
+    const QList<AssociationIssue> issues = inferVoltages(data, equipKv).issues;
+    for (int i = 0; i < issues.size(); ++i) {
+        if (issues.at(i).elementId == m_id) {
+            conflicts << trDialog("与接线不一致：%1。").arg(issues.at(i).detail);
+        }
+    }
+    QComboBox *combos[] = {m_voltage, m_lowVoltage};
+    QLabel *hints[] = {m_voltageHint, m_lowVoltageHint};
+    const VoltageSide sides[] = {result.high, result.low};
+    for (int k = 0; k < 2; ++k) {
+        if (combos[k] == nullptr) {
+            continue;
+        }
+        const VoltageSide &side = sides[k];
+        const bool known = side.source != VoltageSource::None && side.kv > 0.0;
+        combos[k]->setItemText(
+            0, known
+                   ? trDialog("自动（按接线）：%1").arg(arp::ui::SymbolColors::voltageName(side.kv))
+                   : trDialog("自动（按接线）：未识别"));
+        const QColor color = known ? arp::ui::SymbolColors::voltage(side.kv) : QColor();
+        combos[k]->setItemIcon(
+            0, color.isValid() ? QIcon(colorSwatch(combos[k]->fontMetrics(), color)) : QIcon());
+        QStringList lines;
+        lines << (combos[k]->currentIndex() == 0 ? voltageSourceText(side, data)
+                                                 : trDialog("手工指定，不随接线改变。"));
+        if (k == 0) {
+            lines += conflicts;
+        }
+        hints[k]->setText(lines.join(QLatin1Char('\n')));
+    }
+}
+
 void ElementDialog::refreshSample() {
     if (m_sample == nullptr) {
         return;
@@ -1182,11 +1279,16 @@ void ElementDialog::collect() {
     if (m_text != nullptr) {
         m_element.label = m_text->text();
     }
+    // 选「自动」时电压值留给按接线识别去改；选具体等级是手工指定。
     if (m_voltage != nullptr) {
-        m_element.voltageKv = m_voltage->currentData().toDouble();
+        const double kv = m_voltage->currentData().toDouble();
+        m_element.voltageAuto = kv < 0.0;
+        m_element.voltageKv = kv < 0.0 ? m_element.voltageKv : kv;
     }
     if (m_lowVoltage != nullptr) {
-        m_element.lowVoltageKv = m_lowVoltage->currentData().toDouble();
+        const double kv = m_lowVoltage->currentData().toDouble();
+        m_element.lowVoltageAuto = kv < 0.0;
+        m_element.lowVoltageKv = kv < 0.0 ? m_element.lowVoltageKv : kv;
     }
     if (m_handcart != nullptr) {
         m_element.handcart = m_handcart->isChecked();
@@ -1303,6 +1405,7 @@ bool ElementDialog::apply() {
         m_loading = false;
         refreshLinks();
         refreshStates();
+        refreshVoltage();
         emit applied();
     }
     return changed;

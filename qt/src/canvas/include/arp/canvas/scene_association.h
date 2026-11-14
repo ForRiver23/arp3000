@@ -11,12 +11,14 @@
 namespace arp {
 namespace canvas {
 
-/* 关联检查发现的问题。elementId 是要在画布上定位的图元。 */
+/* 关联检查发现的问题。elementId 是要在画布上定位的图元。VoltageConflict 由电压等级识别给出
+ * （voltage_inference.h），组态工具的关联检查一并列出。 */
 enum class AssociationProblem {
     Unbound,
     PointMissing,
     PointSharedBySwitches,
-    ControlSignalBayMismatch
+    ControlSignalBayMismatch,
+    VoltageConflict
 };
 
 struct AssociationIssue {

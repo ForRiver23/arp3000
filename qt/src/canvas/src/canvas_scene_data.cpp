@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 12;
+const quint32 CanvasSceneData::kFormatVersion = 13;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -77,6 +77,15 @@ void readElementV12(QDataStream &stream, CanvasElement *element) {
     stream >> label.placed >> label.dx >> label.dy >> label.hidden >> label.styled >>
         label.fontFamily >> pointSize >> label.bold >> label.italic >> label.color;
     label.fontPointSize = pointSize;
+}
+
+// 格式版本 13 加在每个元素末尾的部分：电压等级是自动还是手工。
+void writeElementV13(QDataStream &stream, const CanvasElement &element) {
+    stream << element.voltageAuto << element.lowVoltageAuto;
+}
+
+void readElementV13(QDataStream &stream, CanvasElement *element) {
+    stream >> element->voltageAuto >> element->lowVoltageAuto;
 }
 
 } // namespace
@@ -229,6 +238,13 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         if (version >= 12) {
             readElementV12(stream, &element);
         }
+        // 第 13 版之前没有自动、手工之分：原来设过电压的按手工保留，没设过的交给按接线识别。
+        if (version >= 13) {
+            readElementV13(stream, &element);
+        } else {
+            element.voltageAuto = element.voltageKv == 0.0;
+            element.lowVoltageAuto = element.lowVoltageKv == 0.0;
+        }
         elements_.append(element);
     }
 
@@ -306,6 +322,7 @@ QByteArray CanvasSceneData::toQtContent() const
         writeStyle(stream, element.style);
         writeElementV11(stream, element);
         writeElementV12(stream, element);
+        writeElementV13(stream, element);
     }
 
     stream << static_cast<qint32>(wires_.size());
