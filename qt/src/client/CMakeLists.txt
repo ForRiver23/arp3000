@@ -15,6 +15,30 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
 find_package(Qt5 REQUIRED COMPONENTS Widgets Core PrintSupport)
 
+# 五防的客户端一侧：遥控确认对话框、操作票窗口、遥控通道（docs/ui/wf-client.md）。arp_wf 在顶层排在
+# client 之后，这里按目标名链接，生成时才解析。
+add_library(arp_client_wf STATIC
+    src/control_channel.cpp
+    src/control_channel.h
+    src/control_dialog.cpp
+    src/control_dialog.h
+    src/duty_people.cpp
+    src/duty_people.h
+    src/ticket_window.cpp
+    src/ticket_window.h
+    src/wf_service.cpp
+    src/wf_service.h
+)
+target_include_directories(arp_client_wf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_options(arp_client_wf PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+set_target_properties(arp_client_wf PROPERTIES
+    CXX_STANDARD 11
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+    AUTOMOC ON
+)
+target_link_libraries(arp_client_wf PUBLIC arp_wf arp_ui arp_rtdb Qt5::Widgets Qt5::Core)
+
 add_executable(arp_client
     src/main.cpp
     src/client_check.cpp
@@ -39,7 +63,7 @@ set_target_properties(arp_client PROPERTIES
     CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_link_libraries(arp_client PRIVATE arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_soundplay_core arp_rtdb
+target_link_libraries(arp_client PRIVATE arp_client_wf arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_soundplay_core arp_rtdb
     Qt5::Widgets Qt5::PrintSupport Qt5::Core)
 arp_ui_app_icon(arp_client client)
 
@@ -86,4 +110,26 @@ if(ARP_BUILD_TESTS)
         Qt5::Widgets Qt5::PrintSupport Qt5::Core)
     add_test(NAME client_sound COMMAND arp_client_sound_check)
     set_tests_properties(client_sound PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# 五防客户端一侧的自检：临时 SQLite 库装合成五防配置，遥控确认对话框（一体化允许与禁止、人员核对、
+# 没有五防、模拟五防机超时、读不回结果）和操作票（预演不通过不能执行、预演通过后执行、归档）；
+# 起 arp_rtdbmng（实例名唯一）核对结论经实时库回到对话框和操作票。
+if(ARP_BUILD_TESTS)
+    add_executable(arp_client_wf_check tests/wf_check.cpp)
+    target_compile_options(arp_client_wf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    set_target_properties(arp_client_wf_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(arp_client_wf_check PRIVATE arp_client_wf arp_wf arp_db arp_core
+        Qt5::Widgets Qt5::Core)
+    add_dependencies(arp_client_wf_check arp_db_sqlite arp_rtdbmng)
+    add_test(NAME client_wf COMMAND arp_client_wf_check
+        $<TARGET_FILE:arp_db_sqlite>
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/wf_fixture.sql
+        $<TARGET_FILE:arp_rtdbmng>)
+    set_tests_properties(client_wf PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

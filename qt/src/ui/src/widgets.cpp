@@ -48,20 +48,25 @@ void CommandButton::applyRole(QPushButton *button, CommandRole role)
     QPalette palette;
     QFont font = button->font();
     font.setBold(role != CommandRole::Cancel);
+    // 角色色只给可用的按钮（活动、非活动两组）；不可用的按钮沿用调色板的灰字，一眼看得出不能点。
+    const auto set = [&palette](QPalette::ColorRole colorRole, const QColor &color) {
+        palette.setColor(QPalette::Active, colorRole, color);
+        palette.setColor(QPalette::Inactive, colorRole, color);
+    };
     switch (role) {
     case CommandRole::Primary:
-        palette.setColor(QPalette::Button, paper ? inherited.color(QPalette::Base) : Palette::accent());
-        palette.setColor(QPalette::ButtonText, paper ? inherited.color(QPalette::Text) : QColor(255, 255, 255));
+        set(QPalette::Button, paper ? inherited.color(QPalette::Base) : Palette::accent());
+        set(QPalette::ButtonText, paper ? inherited.color(QPalette::Text) : QColor(255, 255, 255));
         break;
     case CommandRole::Secondary:
         if (!paper) {
-            palette.setColor(QPalette::ButtonText, QColor(158, 195, 230));
+            set(QPalette::ButtonText, QColor(158, 195, 230));
         }
         break;
     case CommandRole::Cancel:
         if (!paper) {
-            palette.setColor(QPalette::Button, QColor(58, 47, 31));
-            palette.setColor(QPalette::ButtonText, QColor(255, 210, 122));
+            set(QPalette::Button, QColor(58, 47, 31));
+            set(QPalette::ButtonText, QColor(255, 210, 122));
         }
         break;
     }

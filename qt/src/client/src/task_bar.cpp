@@ -5,9 +5,13 @@
 #include "alarm_settings_dialog.h"
 #include "alarm_sound.h"
 #include "alarm_window.h"
+#include "control_channel.h"
+#include "control_dialog.h"
 #include "memory_user_directory.h"
 #include "process_guard.h"
 #include "sld_view.h"
+#include "ticket_window.h"
+#include "wf_service.h"
 
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
@@ -27,7 +31,11 @@
 #include "realtime_page.h"
 #include "arp/report/report_auto_printer.h"
 #include "arp/report/report_page.h"
+#include "arp/rtdb/rtdb_mng.h"
 #include "arp/soundplay/sound_channel.h"
+#include "arp/wf/rtdb_state_view.h"
+#include "arp/wf/wf_config.h"
+#include "arp/wf/wf_convention.h"
 
 #include <QAction>
 #include <QApplication>
@@ -184,9 +192,12 @@ TaskBar::TaskBar(QWidget *parent)
       m_pendingTool(Tool::None),
       m_reportDb(nullptr),
       m_reportSettings(nullptr),
-      m_reportPrinter(nullptr) {
+      m_reportPrinter(nullptr),
+      m_wf(new WfService(this)),
+      m_ticketWindow(nullptr) {
     setObjectName(QStringLiteral("taskbar"));
     m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
+    m_wf->setPeople(&m_session, m_directory.get());
     setWindowTitle(tr("任务栏"));
     // 贴在屏幕底部的一条：无边框、置顶，主接线图和弹窗都盖不住它。
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
@@ -253,6 +264,8 @@ TaskBar::TaskBar(QWidget *parent)
     });
 
     connect(m_sld, &SldView::manualRequested, this, &TaskBar::onManualRequested);
+    m_sld->setExtraMenu(
+        [this](QMenu *menu, const QString &elementId) { addWfActions(menu, elementId); });
     m_sld->setManualNoteLookup(
         [this](const arp::canvas::ElementInfo &info) { return manualNoteOf(info); });
     m_manualReason = [this](int pointType, qint64 pointId) {
@@ -424,6 +437,9 @@ QMenu *TaskBar::buildStartMenu()
     QAction *report = apps->addAction(tr("报表"));
     report->setObjectName(QStringLiteral("menu.report"));
     connect(report, &QAction::triggered, this, &TaskBar::onOpenReport);
+    QAction *tickets = apps->addAction(tr("操作票"));
+    tickets->setObjectName(QStringLiteral("menu.tickets"));
+    connect(tickets, &QAction::triggered, this, &TaskBar::onOpenTickets);
 
     QMenu *maintenance = menu->addMenu(ui::Icons::icon(ui::IconKind::Settings), tr("维护工具"));
     m_studioAction = maintenance->addAction(tr("组态工具"));
@@ -807,6 +823,7 @@ void TaskBar::useDatabaseUsers(arp::db::Database *db)
     // 换用户来源时先注销，免得沿用另一个来源核对过的身份。
     logout();
     m_directory.reset(new arp::operate::DbUserDirectory(db));
+    m_wf->setPeople(&m_session, m_directory.get());
     /* 安全运行天数取 SYSINFOTABLE.NORMALDAYS（NS3000 任务栏右边的「安全 N 天」）。 */
     QList<DbRow> rows;
     QString error;
@@ -933,6 +950,121 @@ void TaskBar::attachReportDatabase(arp::db::Database *db, QSettings *settings)
     m_reportPrinter->start();
 }
 
+void TaskBar::attachWf(arp::db::Database *db)
+{
+    QString error;
+    if (!m_wf->load(db, &error)) {
+        m_messageLabel->setText(tr("五防配置没有装上：%1").arg(error));
+    }
+    if (m_controlWriter == nullptr) {
+        m_controlWriter.reset(new RtdbControlWriter(&m_wf->config()));
+    }
+    m_wf->setWriter(m_controlWriter.get());
+}
+
+WfService *TaskBar::wfService() const
+{
+    return m_wf;
+}
+
+/* 图元关联的遥控：遥控图元直接是遥控号；遥信（开关位置）取它的关联遥控。 */
+qint64 TaskBar::controlOfElement(const QString &elementId, qint64 *yxId) const
+{
+    const arp::canvas::PointBinding *binding =
+        m_sld->document().sceneData().bindingForElement(elementId);
+    if (binding == nullptr) {
+        return 0;
+    }
+    if (binding->tableKind == arp::canvas::PointTableKind::RtControl) {
+        return binding->signalId;
+    }
+    if (binding->tableKind == arp::canvas::PointTableKind::RtDigital) {
+        if (yxId != nullptr) {
+            *yxId = binding->signalId;
+        }
+        return m_wf->controlOfDigital(binding->signalId);
+    }
+    return 0;
+}
+
+qint64 TaskBar::equipOfElement(const QString &elementId) const
+{
+    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (elements.at(i).id == elementId && elements.at(i).equipId > 0) {
+            return elements.at(i).equipId;
+        }
+    }
+    qint64 yx = 0;
+    controlOfElement(elementId, &yx);
+    return yx > 0 ? m_wf->config().equipOfDigital(yx) : 0;
+}
+
+/* 主接线图右键：有遥控的图元加「遥控…」，五防配置里有的设备加「加入操作票」的分、合。 */
+void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
+{
+    const qint64 control = controlOfElement(elementId, nullptr);
+    const qint64 equip = equipOfElement(elementId);
+    const bool ticketable = equip > 0 && m_wf->config().findEquip(equip) != nullptr;
+    if (control <= 0 && !ticketable) {
+        return;
+    }
+    if (!menu->actions().isEmpty()) {
+        menu->addSeparator();
+    }
+    if (control > 0) {
+        QAction *item = menu->addAction(tr("遥控…"));
+        item->setObjectName(QStringLiteral("wf.control"));
+        item->setEnabled(manualAllowed());
+        connect(item, &QAction::triggered, this, [this, elementId]() { openControl(elementId); });
+    }
+    if (ticketable) {
+        QMenu *ticket = menu->addMenu(tr("加入操作票"));
+        ticket->setObjectName(QStringLiteral("wf.ticket"));
+        ticket->setEnabled(manualAllowed());
+        const qint64 opers[] = {arp::wf::kOperTypeOpen, arp::wf::kOperTypeClose};
+        for (qint64 oper : opers) {
+            QAction *item =
+                ticket->addAction(oper == arp::wf::kOperTypeOpen ? tr("拉开") : tr("合上"));
+            connect(item, &QAction::triggered, this, [this, equip, oper]() {
+                QString error;
+                if (!openTickets()->addOperation(equip, oper, &error)) {
+                    m_messageLabel->setText(error);
+                }
+            });
+        }
+    }
+}
+
+bool TaskBar::openControl(const QString &elementId)
+{
+    qint64 yx = 0;
+    ControlTarget target;
+    target.CTRLSIGNALID = controlOfElement(elementId, &yx);
+    if (target.CTRLSIGNALID <= 0) {
+        return false;
+    }
+    target.YXID = yx;
+    target.EQUIPID = equipOfElement(elementId);
+    ControlDialog *dialog = new ControlDialog(m_wf, target, m_sld);
+    dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+    prepareWindow(dialog);
+    dialog->open();
+    return true;
+}
+
+void TaskBar::onOpenTickets()
+{
+    openTickets();
+}
+
+TicketWindow *TaskBar::openTickets()
+{
+    return static_cast<TicketWindow *>(toolWindow(&m_ticketWindow, tr("操作票"), [this]() -> QWidget * {
+        return new TicketWindow(m_wf);
+    }));
+}
+
 /* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。 */
 void TaskBar::onOpenProtocol()
 {
@@ -998,6 +1130,12 @@ void TaskBar::attachLive(const QString &instanceName, const arp::canvas::Runtime
     /* 附着失败时主接线图显示断链，刷新器每 2 s 重试。 */
     m_live.attach(instanceName, &error);
     attachSource(&m_live, catalog);
+    // 五防看同一个实时库的断面；遥控命令也写进它的命令队列。
+    m_wfLive.reset(new arp::wf::RtdbStateView(&arp::rtdb::RtdbMng::instance()));
+    m_wf->setLiveView(m_wfLive.get());
+    // 遥控结论读 scada 写进实时库结果队列的（只读游标，不影响 scada 出队）。
+    m_controlResults.reset(new RtdbControlResultSource());
+    m_wf->setResults(m_controlResults.get());
     m_refresher->setReattach([this]() {
         QString retryError;
         return m_live.attach(m_instance, &retryError);
