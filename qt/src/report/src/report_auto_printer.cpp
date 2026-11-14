@@ -63,6 +63,7 @@ ReportAutoPrinter::ReportAutoPrinter(arp::db::Database *db, QObject *parent)
     , m_db(db)
     , m_settings(nullptr)
     , m_timer(new QTimer(this))
+    , m_listFailureShown(false)
 {
     connect(m_timer, SIGNAL(timeout()), this, SLOT(onTimer()));
 }
@@ -121,12 +122,19 @@ int ReportAutoPrinter::checkNow(const QDateTime &now, QStringList *messages)
     QList<qint64> ids;
     QString error;
     if (!repo.autoPrintReportIds(&ids, &error)) {
+        const QString text = logFailure(QObject::tr("报表清单"),
+                                        QObject::tr("自动打印失败：读取报表清单失败"), error);
         if (messages != nullptr) {
-            messages->append(logFailure(QObject::tr("报表清单"),
-                                        QObject::tr("自动打印失败：读取报表清单失败"), error));
+            messages->append(text);
+        }
+        /* 清单读不出来，这一期谁都判断不了：界面只提示一次，连续失败不重复发，读成功后复位。 */
+        if (!m_listFailureShown) {
+            m_listFailureShown = true;
+            emit reportFailed(0, text);
         }
         return 0;
     }
+    m_listFailureShown = false;
     int count = 0;
     for (int i = 0; i < ids.size(); ++i) {
         bool printed = false;
@@ -185,7 +193,11 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
     ReportRunEngine engine(&document, m_db);
     engine.setNow(now.toMSecsSinceEpoch());
     QString runError;
-    engine.run(period.start().date(), &runError);
+    if (!engine.run(period.start().date(), &runError)) {
+        /* 数据有错（登记表读不出、历史读失败）就不打：残缺的数打出去比不打更糟。不存档，下次检查再试。 */
+        *error = logFailure(where, QObject::tr("自动打印失败：计算出错"), runError);
+        return false;
+    }
     const QString title = QObject::tr("%1 %2").arg(document.meta().REPORTNAME, period.title());
     QPrinter printer(QPrinter::HighResolution);
     ReportPrinter::prepare(&printer, document, title, m_settings);

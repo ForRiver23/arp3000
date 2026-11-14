@@ -3,15 +3,9 @@
 namespace arp {
 namespace dbsync {
 
-MemoryVersionChannel::MemoryVersionChannel(qint64 nodeId)
-    : m_nodeId(nodeId)
-    , m_revision(0)
+MemoryVersionChannel::MemoryVersionChannel()
+    : m_revision(0)
 {
-}
-
-qint64 MemoryVersionChannel::nodeId() const
-{
-    return m_nodeId;
 }
 
 int MemoryVersionChannel::revision() const
