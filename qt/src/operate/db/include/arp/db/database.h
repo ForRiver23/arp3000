@@ -4,7 +4,7 @@
 /*
  * arp_db 的 C++11 包装，只依赖 Qt 5 Core。
  * 从 ini 读取 driver、library、host、port、database、user、password_env，
- * 用 QLibrary 加载 library 指定的模块并调用 arp_db_create(1)。
+ * 用 QLibrary 加载 library 指定的模块，依次调用 arp_db_create(3)、(2)、(1)，用驱动支持的最高版本。
  * 找不到库、缺少符号或版本不符时直接返回错误，不改试其他库。
  * driver 只作为配置记录，不参与选择库，也不传给 open。
  * 再次 loadFromIni 只有在新库加载成功后才替换当前会话。
@@ -102,11 +102,32 @@ public:
     bool execScript(const QString &path, int *statementCount, QString *errorMessage);
     bool query(const QString &sql, ArpDbRowCallback callback, void *userData, QString *errorMessage);
 
-    /* 下面的方法需要 ABI 版本 2：驱动不支持时返回错误。apiVersion() 是 1 或 2，未加载时为 0。 */
+    /* 下面两个方法需要 ABI 版本 2：驱动不支持时返回错误。apiVersion() 是 1、2 或 3，未加载时为 0。 */
     int apiVersion() const;
     bool execParams(const QString &sql, const QList<DbParam> &params, QString *errorMessage);
     bool queryRows(const QString &sql, const QList<DbParam> &params, QList<DbRow> *rows,
                    QString *errorMessage);
+
+    /*
+     * 事务与受影响行数需要 ABI 版本 3。supportsTransactions() 为假（旧驱动）时下面的方法
+     * 返回错误、不执行任何语句，调用方据此退回逐条自动提交的做法。
+     * 事务按连接，不支持嵌套。commitTransaction 失败时驱动已回滚，返回后不在事务里。
+     * close() 时还有进行中的事务，驱动先回滚。
+     * Oracle、达梦、MySQL 的 DDL 会隐式提交，事务里只放 INSERT、UPDATE、DELETE。
+     * 用法见 arp/db/transaction.h 的 Transaction（析构时自动回滚）。
+     */
+    bool supportsTransactions() const;
+    bool inTransaction() const;
+    bool beginTransaction(QString *errorMessage);
+    bool commitTransaction(QString *errorMessage);
+    bool rollbackTransaction(QString *errorMessage);
+    /*
+     * 与上面的 execParams 相同，另给出受影响行数（affectedRows 可为空）。
+     * 行数只对 INSERT、UPDATE、DELETE 有意义；UPDATE 按匹配条件的行数计，值没变的行也算；
+     * 数据库给不出时是 -1。
+     */
+    bool execParams(const QString &sql, const QList<DbParam> &params, qint64 *affectedRows,
+                    QString *errorMessage);
 
     QString driver() const;
     QString libraryName() const;
@@ -120,11 +141,14 @@ private:
     Database(const Database &) = delete;
     Database &operator=(const Database &) = delete;
     void releaseSession();
+    bool transactionReady(QString *errorMessage) const;
 
     QLibrary *m_library;
     ArpDbApi *m_api;
     ArpDbApiV2 *m_apiV2;
+    ArpDbApiV3 *m_apiV3;
     int m_apiVersion;
+    bool m_inTransaction;
     ArpDbConnection *m_connection;
     QString m_driver;
     QString m_libraryName;

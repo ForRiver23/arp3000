@@ -250,6 +250,47 @@ bool splitScript(const QString &path, QStringList *statements, QString *errorMes
     return true;
 }
 
+bool apiV2Complete(const ArpDbApi *api) {
+    const ArpDbApiV2 *v2 = reinterpret_cast<const ArpDbApiV2 *>(api);
+    return v2->exec_params != 0 && v2->query_params != 0;
+}
+
+bool apiV3Complete(const ArpDbApi *api) {
+    const ArpDbApiV3 *v3 = reinterpret_cast<const ArpDbApiV3 *>(api);
+    return v3->begin != 0 && v3->commit != 0 && v3->rollback != 0
+        && v3->exec_params_affected != 0;
+}
+
+typedef int (*TransactionFn)(ArpDbApiV3 *api, ArpDbConnection *connection);
+
+/* 调一次事务函数，失败时按「动作: 驱动的错误」报错。 */
+bool runTransactionFn(ArpDbApiV3 *api,
+                      ArpDbConnection *connection,
+                      TransactionFn fn,
+                      const QString &what,
+                      QString *errorMessage) {
+    int rc = ARP_DB_ERR_TRANSACTION;
+    try {
+        rc = fn(api, connection);
+    } catch (const std::exception &ex) {
+        return setError(errorMessage,
+                        QString::fromUtf8("%1失败: %2").arg(what, QString::fromUtf8(ex.what())));
+    } catch (...) {
+        return setError(errorMessage, QString::fromUtf8("%1失败").arg(what));
+    }
+    if (rc != ARP_DB_OK) {
+        QString detail = driverDetail(&api->base.base, QString());
+        if (detail.isEmpty()) {
+            detail = QString::fromUtf8("错误码 %1").arg(rc);
+        }
+        return setError(errorMessage, QString::fromUtf8("%1失败: %2").arg(what, detail));
+    }
+    if (errorMessage != 0) {
+        errorMessage->clear();
+    }
+    return true;
+}
+
 /* 版本 2 的参数：指针指向 params 里的字节，调用期间 params 必须存活。 */
 QVector<ArpDbParam> rawParams(const QList<DbParam> &params) {
     QVector<ArpDbParam> raw(params.size());
@@ -327,7 +368,9 @@ arp::db::Database::Database()
     : m_library(0)
     , m_api(0)
     , m_apiV2(0)
+    , m_apiV3(0)
     , m_apiVersion(0)
+    , m_inTransaction(false)
     , m_connection(0)
     , m_port(0)
     , m_loaded(false) {
@@ -346,17 +389,20 @@ void arp::db::Database::releaseSession() {
     }
     m_api = 0;
     m_apiV2 = 0;
+    m_apiV3 = 0;
     m_apiVersion = 0;
     delete m_library;
     m_library = 0;
     m_loaded = false;
 }
 
+/* 还在事务里时由驱动的 close 回滚（见 arp_db_api.h 版本 3 的说明）。 */
 void arp::db::Database::close() {
     if (m_api != 0 && m_connection != 0 && m_api->close != 0) {
         m_api->close(m_api, m_connection);
     }
     m_connection = 0;
+    m_inTransaction = false;
 }
 
 bool arp::db::Database::loadConfig(const QString &iniPath, db::DatabaseConfig *config, QString *errorMessage) {
@@ -397,16 +443,15 @@ bool arp::db::Database::loadFromIni(const QString &iniPath, const QString &libra
                             .arg(QLatin1String(ARP_DB_CREATE_SYMBOL), fullName));
     }
 
-    /* 先要版本 2；驱动不支持时返回空指针，再要版本 1。 */
+    /* 从版本 3 往下要；驱动不支持某个版本时返回空指针，再要低一个版本。 */
     ArpDbCreateFn createFn = reinterpret_cast<ArpDbCreateFn>(symbol);
     ArpDbApi *api = 0;
     int version = 0;
     try {
-        api = createFn(ARP_DB_API_VERSION_2);
-        version = ARP_DB_API_VERSION_2;
-        if (api == 0) {
-            api = createFn(ARP_DB_API_VERSION);
-            version = ARP_DB_API_VERSION;
+        const int versions[] = {ARP_DB_API_VERSION_3, ARP_DB_API_VERSION_2, ARP_DB_API_VERSION};
+        for (int i = 0; i < 3 && api == 0; ++i) {
+            api = createFn(versions[i]);
+            version = versions[i];
         }
     } catch (const std::exception &ex) {
         delete library;
@@ -419,12 +464,17 @@ bool arp::db::Database::loadFromIni(const QString &iniPath, const QString &libra
     if (api == 0) {
         delete library;
         return setError(errorMessage,
-                        QString::fromUtf8("驱动拒绝接口版本 %1 与 %2").arg(ARP_DB_API_VERSION_2).arg(ARP_DB_API_VERSION));
+                        QString::fromUtf8("驱动拒绝接口版本 %1、%2 与 %3")
+                            .arg(ARP_DB_API_VERSION_3)
+                            .arg(ARP_DB_API_VERSION_2)
+                            .arg(ARP_DB_API_VERSION));
     }
     bool complete = apiComplete(api);
-    if (complete && version == ARP_DB_API_VERSION_2) {
-        const ArpDbApiV2 *v2 = reinterpret_cast<const ArpDbApiV2 *>(api);
-        complete = v2->exec_params != 0 && v2->query_params != 0;
+    if (complete && version >= ARP_DB_API_VERSION_2) {
+        complete = apiV2Complete(api);
+    }
+    if (complete && version >= ARP_DB_API_VERSION_3) {
+        complete = apiV3Complete(api);
     }
     if (!complete) {
         if (api->destroy != 0) {
@@ -438,7 +488,8 @@ bool arp::db::Database::loadFromIni(const QString &iniPath, const QString &libra
     m_library = library;
     m_api = api;
     m_apiVersion = version;
-    m_apiV2 = version == ARP_DB_API_VERSION_2 ? reinterpret_cast<ArpDbApiV2 *>(api) : 0;
+    m_apiV2 = version >= ARP_DB_API_VERSION_2 ? reinterpret_cast<ArpDbApiV2 *>(api) : 0;
+    m_apiV3 = version >= ARP_DB_API_VERSION_3 ? reinterpret_cast<ArpDbApiV3 *>(api) : 0;
     m_driver = config.driver;
     m_libraryName = config.library;
     m_host = config.host;
@@ -475,6 +526,7 @@ bool arp::db::Database::open(QString *errorMessage) {
     if (m_connection != 0) {
         close();
     }
+    m_inTransaction = false;
 
     const QByteArray host = m_host.toUtf8();
     const QByteArray database = m_database.toUtf8();
@@ -599,6 +651,102 @@ bool arp::db::Database::execParams(const QString &sql, const QList<DbParam> &par
             detail = QString::fromUtf8("错误码 %1").arg(rc);
         }
         return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(detail));
+    }
+    if (errorMessage != 0) {
+        errorMessage->clear();
+    }
+    return true;
+}
+
+bool arp::db::Database::supportsTransactions() const {
+    return m_loaded && m_apiV3 != 0;
+}
+
+bool arp::db::Database::inTransaction() const {
+    return m_inTransaction;
+}
+
+bool arp::db::Database::transactionReady(QString *errorMessage) const {
+    if (!m_loaded || m_connection == 0) {
+        return setError(errorMessage, QString::fromUtf8("连接未打开"));
+    }
+    if (m_apiV3 == 0) {
+        return setError(errorMessage,
+                        QString::fromUtf8("驱动只支持 ABI 版本 %1，没有事务与受影响行数接口")
+                            .arg(m_apiVersion));
+    }
+    return true;
+}
+
+bool arp::db::Database::beginTransaction(QString *errorMessage) {
+    if (!transactionReady(errorMessage)) {
+        return false;
+    }
+    if (m_inTransaction) {
+        return setError(errorMessage, QString::fromUtf8("开始事务失败: 事务已经开始，不支持嵌套"));
+    }
+    if (!runTransactionFn(m_apiV3, m_connection, m_apiV3->begin, QString::fromUtf8("开始事务"),
+                          errorMessage)) {
+        return false;
+    }
+    m_inTransaction = true;
+    return true;
+}
+
+/* 驱动在提交失败时已回滚，所以无论成败，返回后都不在事务里。 */
+bool arp::db::Database::commitTransaction(QString *errorMessage) {
+    if (!transactionReady(errorMessage)) {
+        return false;
+    }
+    if (!m_inTransaction) {
+        return setError(errorMessage, QString::fromUtf8("提交事务失败: 没有进行中的事务"));
+    }
+    m_inTransaction = false;
+    return runTransactionFn(m_apiV3, m_connection, m_apiV3->commit, QString::fromUtf8("提交事务"),
+                            errorMessage);
+}
+
+bool arp::db::Database::rollbackTransaction(QString *errorMessage) {
+    if (!transactionReady(errorMessage)) {
+        return false;
+    }
+    if (!m_inTransaction) {
+        return setError(errorMessage, QString::fromUtf8("回滚事务失败: 没有进行中的事务"));
+    }
+    m_inTransaction = false;
+    return runTransactionFn(m_apiV3, m_connection, m_apiV3->rollback, QString::fromUtf8("回滚事务"),
+                            errorMessage);
+}
+
+bool arp::db::Database::execParams(const QString &sql, const QList<DbParam> &params,
+                                   qint64 *affectedRows, QString *errorMessage) {
+    if (affectedRows != 0) {
+        *affectedRows = -1;
+    }
+    if (!transactionReady(errorMessage)) {
+        return false;
+    }
+    const QByteArray sqlUtf8 = sql.toUtf8();
+    const QVector<ArpDbParam> raw = rawParams(params);
+    int64_t affected = -1;
+    int rc = ARP_DB_ERR_EXEC;
+    try {
+        rc = m_apiV3->exec_params_affected(m_apiV3, m_connection, sqlUtf8.constData(),
+                                           raw.constData(), raw.size(), &affected);
+    } catch (const std::exception &ex) {
+        return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(QString::fromUtf8(ex.what())));
+    } catch (...) {
+        return setError(errorMessage, QString::fromUtf8("执行失败"));
+    }
+    if (rc != ARP_DB_OK) {
+        QString detail = driverDetail(m_api, QString());
+        if (detail.isEmpty()) {
+            detail = QString::fromUtf8("错误码 %1").arg(rc);
+        }
+        return setError(errorMessage, QString::fromUtf8("执行失败: %1").arg(detail));
+    }
+    if (affectedRows != 0) {
+        *affectedRows = static_cast<qint64>(affected);
     }
     if (errorMessage != 0) {
         errorMessage->clear();

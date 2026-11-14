@@ -6,5 +6,5 @@
  * 口令只来自 open 参数。主程序不链接本库。
  */
 extern "C" ARP_DB_DRIVER_EXPORT ArpDbApi *arp_db_create(int api_version) {
-    return arp_sql_driver_create(api_version, "dameng", "QODBC", "DM8 ODBC DRIVER");
+    return arp_sql_driver_create(api_version, "dameng", "QODBC", "DM8 ODBC DRIVER", 0);
 }

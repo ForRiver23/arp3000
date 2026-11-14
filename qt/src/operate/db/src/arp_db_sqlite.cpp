@@ -5,5 +5,5 @@
  * database 是库文件路径，不存在时由 SQLite 新建。host、user、password 可空，驱动不使用。
  */
 extern "C" ARP_DB_DRIVER_EXPORT ArpDbApi *arp_db_create(int api_version) {
-    return arp_sql_driver_create(api_version, "sqlite", "QSQLITE", 0);
+    return arp_sql_driver_create(api_version, "sqlite", "QSQLITE", 0, 0);
 }

@@ -306,8 +306,8 @@ bool expectTrue(bool ok, const char *label, QString *error) {
 
 /* 版本 2：参数绑定与二进制往返。单引号、问号、中文、0 字节、空串、空二进制、NULL 都要分得开。 */
 bool checkBinaryAndParams(arp::db::Database &db, QString *error) {
-    if (db.apiVersion() != 2) {
-        *error = QStringLiteral("驱动应当报告 ABI 版本 2，实际 %1").arg(db.apiVersion());
+    if (db.apiVersion() != 3) {
+        *error = QStringLiteral("驱动应当报告 ABI 版本 3，实际 %1").arg(db.apiVersion());
         return false;
     }
     QString sqlError;
