@@ -8,7 +8,7 @@
 
 | 路径（相对安装根） | 内容 |
 | --- | --- |
-| `bin/` | 产品程序：`arp_launcher`（进程守护）、`arp_client`（运行主程序）、`arp_studio`（组态工具）；运行时加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`、`arp_db_sqlite`；Windows 上还有 windeployqt 部署的 Qt 运行库 |
+| `bin/` | 产品程序：`arp_launcher`（进程守护）、`arp_client`（运行主程序）、`arp_studio`（组态工具）、`arp_maint`（系统维护：用户与权限、数据导入、数据库维护、连接配置，只给维护角色）；运行时加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`、`arp_db_sqlite`；Windows 上还有 windeployqt 部署的 Qt 运行库 |
 | `bin/i18n/` | 界面译文 `arp3000_zh_CN.qm`、`arp3000_en_US.qm` |
 | `bin/platforms/` | Windows 上的 offscreen 平台插件（无界面自检用） |
 | `conf/` | 现场配置：`launcher.ini`、`front.ini`、`database.ini`，以及对应的 `.example` 样例。日志也写在这里（`conf/logs/`） |

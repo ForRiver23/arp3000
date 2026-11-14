@@ -3,11 +3,12 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "db_self_check.h"
-#include "studio_app.h"
+#include "arp/studio/studio_app.h"
+#include "studio_modules.h"
 #include "studio_check.h"
 #include "studio_i18n.h"
 #include "studio_snap.h"
-#include "studio_window.h"
+#include "arp/studio/studio_window.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -24,8 +25,9 @@ void printHelp() {
     out.setCodec("UTF-8");
     out << QStringLiteral(
         "用法：arp_studio [选项]\n"
-        "组态工具：左边配置导航（数据库组态、图形组态、通讯组态、程序化操作组态、系统维护），\n"
-        "中间文档页签，右边属性，下面信息输出。\n"
+        "组态工具：左边配置导航（数据库组态、图形组态、通讯组态、程序化操作组态），\n"
+        "中间文档页签，右边属性，下面信息输出。系统维护（用户与权限、数据导入、数据库维护、\n"
+        "连接配置）是单独的程序 arp_maint。\n"
         "\n"
         "选项：\n"
         "  --db-config <ini>          连接配置库；口令只从环境变量 ARP_DB_PASSWORD 读。\n"
@@ -163,7 +165,7 @@ int main(int argc, char **argv) {
         return arp::studio::runStudioSnap(snapFile, snapSize);
     }
 
-    arp::studio::StudioApp studio;
+    arp::studio::StudioApp studio(arp::studio::studioProduct());
     QString error;
     if (!dbConfig.isEmpty()) {
         if (!studio.openDatabase(dbConfig, &error)) {

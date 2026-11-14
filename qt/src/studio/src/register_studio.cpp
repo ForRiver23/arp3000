@@ -14,6 +14,9 @@ void registerStudio(StudioRegistry *registry) {
     registerDatabasePages(registry);
     registry->addSection(SectionOrder::kSequence, new SequenceSection);
     registerSequencePages(registry);
+}
+
+void registerMaintenance(StudioRegistry *registry) {
     registry->addSection(SectionOrder::kMaintenance, new MaintenanceSection(registry));
     registerMaintenancePages(registry);
 }

@@ -165,6 +165,27 @@ bool checkLoginAndStudio(TaskBar *bar, QString *error)
     return true;
 }
 
+/* 「维护工具 → 系统维护」（arp_maint）：门槛同组态工具，未登录时先转去登录，维护用户登录后接着打开
+ * （自检里不真的拉起进程）。 */
+bool checkMaintGate(TaskBar *bar, QString *error) {
+    const QAction *menu = bar->findChild<QAction *>(QStringLiteral("menu.maint"));
+    if (menu == nullptr || menu->text() != QObject::tr("系统维护")) {
+        return failWith(error, QObject::tr("维护工具里没有系统维护"));
+    }
+    bar->logout();
+    if (bar->launchMaint() || !bar->maintLaunchPending()) {
+        return failWith(error, QObject::tr("未登录点系统维护没有转去登录"));
+    }
+    QString loginError;
+    if (!bar->loginWith(QObject::tr("维护"), QString(), &loginError) || bar->maintLaunchPending()) {
+        return failWith(error, QObject::tr("维护用户登录后没有接着打开系统维护"));
+    }
+    if (!bar->launchMaint()) {
+        return failWith(error, QObject::tr("维护用户打不开系统维护"));
+    }
+    return true;
+}
+
 bool checkRealtime(TaskBar *bar, QString *error)
 {
     if (!bar->openRealtime()) {
@@ -875,12 +896,13 @@ int runClientCheck()
     QString error;
     const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error) &&
                         checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error) &&
-                        checkStartMenu(&bar, &error) && checkSessionPublish(&bar, &error) &&
-                        checkRealtime(&bar, &error) && checkReportDatabase(&bar, &error) &&
-                        checkUnifiedUi(&bar, &error) && checkSwitchConfirm(&bar, &error) &&
-                        checkInterruption(&bar, &error) && checkAlarmSound(&bar, &error) &&
-                        checkHoverCard(&bar, &error) && checkUserDirectory(&error) &&
-                        checkAlarmCategory(&error) && checkProcessGuard(&bar, &error);
+                        checkMaintGate(&bar, &error) && checkStartMenu(&bar, &error) &&
+                        checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error) &&
+                        checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error) &&
+                        checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error) &&
+                        checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error) &&
+                        checkUserDirectory(&error) && checkAlarmCategory(&error) &&
+                        checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");

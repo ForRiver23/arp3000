@@ -4,9 +4,11 @@
 #include "arp/canvas/picture_page.h"
 #include "arp/studio/config_page.h"
 #include "arp/symbols/symbol_kind.h"
+#include "arp/studio/studio_snapshot.h"
 #include "arp/ui/layout_audit.h"
-#include "studio_app.h"
-#include "studio_window.h"
+#include "arp/studio/studio_app.h"
+#include "studio_modules.h"
+#include "arp/studio/studio_window.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -26,11 +28,7 @@ namespace studio {
 
 namespace {
 
-void settle() {
-    for (int i = 0; i < 5; ++i) {
-        QCoreApplication::processEvents();
-    }
-}
+void settle() { settleEvents(); }
 
 void printError(const QString &text) {
     QTextStream err(stderr);
@@ -38,55 +36,15 @@ void printError(const QString &text) {
     err << QStringLiteral("arp_studio: ") << text << QStringLiteral("\n");
 }
 
-QString pageFile(const QString &file, int index) {
-    const QFileInfo info(file);
-    return QDir(info.absolutePath()).filePath(info.completeBaseName() + QStringLiteral("-page-%1.png").arg(index));
-}
+QSize logicalSize(const QSize &size) { return snapLogicalSize(size); }
 
-/* size 是屏幕的物理像素；逻辑尺寸要除以设备像素比，截出的图才正好是 size（同 arp_client）。 */
-QSize logicalSize(const QSize &size) {
-    const qreal ratio = qApp->devicePixelRatio();
-    return QSize(qRound(size.width() / ratio), qRound(size.height() / ratio));
-}
-
-/* 合成数据、维护身份，窗口不上屏，按屏幕摆好外框，每类页开一个代表页。画面编辑页最后打开，
- * 整窗停在它上面，导航也切到图形组态。 */
+/* 每类页开一个代表页。画面编辑页最后打开，整窗停在它上面，导航也切到图形组态。 */
 StudioWindow *openSamplePages(StudioApp *app, const QSize &size, QString *error) {
-    if (!app->loadFixture(error)) {
-        return nullptr;
-    }
-    app->registerModules();
-    StudioWindow *window = app->createWindow();
-    window->setPersistLayout(false);
-    window->setAttribute(Qt::WA_DontShowOnScreen, true);
-    const QRect logical(QPoint(0, 0), logicalSize(size));
-    window->adaptToScreen(logical.size());
-    window->setGeometry(logical);
-    window->show();
-    window->setGeometry(logical);
-    app->login(QStringLiteral("维护"), QString(), error);
-
     const QStringList keys = QStringList()
                              << QStringLiteral("db.unit:1") << QStringLiteral("db.sys:client")
-                             << QStringLiteral("maint.users") << QStringLiteral("seq.ticket:1")
-                             << QStringLiteral("comm.node:1") << QStringLiteral("picture:1");
-    for (int i = 0; i < keys.size(); ++i) {
-        if (app->registry()->canCreate(keys.at(i))) {
-            window->openPage(keys.at(i));
-        }
-    }
-    for (int i = 0; i < window->sectionCount(); ++i) {
-        if (window->sectionTitle(i) == QStringLiteral("图形组态")) {
-            window->navigator()->setCurrentIndex(i);
-        }
-    }
-    settle();
-    /* 页都开好后再按屏幕收拢一次：画面页的最小尺寸比空外框大。 */
-    window->adaptToScreen(logical.size());
-    settle();
-    window->setGeometry(logical);
-    settle();
-    return window;
+                             << QStringLiteral("seq.ticket:1") << QStringLiteral("comm.node:1")
+                             << QStringLiteral("picture:1");
+    return openSampleWindow(app, size, keys, QStringLiteral("图形组态"), error);
 }
 
 /* 画面页上几种图元的属性窗、断路器名称的文字属性窗和画面属性窗：断路器（设备）、遥测文本框
@@ -146,33 +104,21 @@ void visitSampleDialogs(StudioWindow *window,
     }
 }
 
-void closeWindow(StudioWindow *window) {
-    window->setCloseAnswer(CloseAnswer::Discard);
-    window->close();
-}
+void closeWindow(StudioWindow *window) { closeSampleWindow(window); }
 
 }  // namespace
 
 int runStudioSnap(const QString &file, const QSize &size) {
-    StudioApp app;
+    StudioApp app(studioProduct());
     QString error;
     StudioWindow *window = openSamplePages(&app, size, &error);
     if (window == nullptr) {
         printError(error);
         return 1;
     }
-    if (!window->grab().save(file, "PNG")) {
-        printError(QStringLiteral("无法写入截图 ") + file);
+    if (!saveWindowSnaps(window, file, &error)) {
+        printError(error);
         return 1;
-    }
-    QTabWidget *tabs = window->documentTabs();
-    for (int i = 0; i < tabs->count(); ++i) {
-        tabs->setCurrentIndex(i);
-        settle();
-        if (!window->grab().save(pageFile(file, i + 1), "PNG")) {
-            printError(QStringLiteral("无法写入截图 ") + pageFile(file, i + 1));
-            return 1;
-        }
     }
     // 属性窗另存 <文件>-dialog-<名字>.png。
     const QFileInfo info(file);
@@ -212,27 +158,14 @@ int runStudioSnap(const QString &file, const QSize &size) {
 }
 
 int runStudioLayoutCheck(const QSize &size) {
-    StudioApp app;
+    StudioApp app(studioProduct());
     QString error;
     StudioWindow *window = openSamplePages(&app, size, &error);
     if (window == nullptr) {
         printError(error);
         return 1;
     }
-    /* 每一页都切到前台查一遍：属性栏、页内工具条随页变。 */
-    QStringList problems;
-    QTabWidget *tabs = window->documentTabs();
-    for (int i = 0; i < tabs->count(); ++i) {
-        tabs->setCurrentIndex(i);
-        settle();
-        const QStringList found = ui::LayoutAudit::findProblems(window, logicalSize(size));
-        for (int k = 0; k < found.size(); ++k) {
-            const QString line = QStringLiteral("［%1］%2").arg(tabs->tabText(i), found.at(k));
-            if (!problems.contains(line)) {
-                problems.append(line);
-            }
-        }
-    }
+    QStringList problems = auditWindowPages(window, size);
     // 属性窗也查：文字放得下、不超出屏幕。
     visitSampleDialogs(window, [&](const QString &name, QDialog *dialog) {
         const QStringList found = ui::LayoutAudit::findProblems(dialog, logicalSize(size));
