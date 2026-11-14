@@ -8,6 +8,7 @@
 #include "arp/db/database.h"
 #include "arp/front/dispatch_forward_config.h"
 #include "arp/front/ini_port_config_source.h"
+#include "arp/wf/wf_config_loader.h"
 
 #include <cstdint>
 
@@ -200,6 +201,15 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     }
     *ports = result;
     return true;
+}
+
+bool ConfigPortSource::loadWfTables(wf::WfTables *tables, QString *error) const
+{
+    arp::db::Database db;
+    if (!db.loadFromIni(m_dbIniPath, error) || !db.open(error)) {
+        return false;
+    }
+    return wf::WfConfigLoader().load(db, tables, error);
 }
 
 }  // namespace front

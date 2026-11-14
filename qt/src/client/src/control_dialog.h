@@ -34,9 +34,10 @@ struct ControlTarget {
 
 /*
  * 遥控确认对话框（docs/ui/wf-client.md 第 2 节）。选了分闸或合闸就经五防入口校验（一体化或独立装置，
- * 按配置），显示结论；不通过时写出规则提示，「选择」不能点；超时、断线按不通过。核对操作人、监护人后
- * 「选择」：再校验一次，通过才下发选择；返校成功后「执行」。命令里带五防结果、违反的规则、人名；
- * 没有五防时照旧下发，五防结果为「未经五防」。读不回遥控结果时不等返校，结果到告警窗的操作记录里看。
+ * 按配置），照实显示入口给的提示，颜色和图标按允许下发的缘由（不查、通过、按设置允许、闭锁退出、
+ * 不允许）；不允许下发时「选择」不能点。核对操作人、监护人后「选择」：再校验一次，允许才下发选择；
+ * 返校成功后「执行」。命令里照实带五防结果、违反的规则、人名（闭锁退出时下发的不通过遥控带不通过和
+ * 规则号）。读不回遥控结果时不等返校，结果到告警窗的操作记录里看。
  */
 class ControlDialog : public QDialog {
     Q_OBJECT
@@ -98,6 +99,7 @@ private:
     QTimer m_poll;
     QTimer m_deadline;
     QButtonGroup *m_operGroup;
+    QLabel *m_wfIcon;
     ui::StatusLabel *m_wfLabel;
     ui::WrapLabel *m_detail;
     DutyPeopleBox *m_people;

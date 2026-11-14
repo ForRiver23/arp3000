@@ -156,7 +156,7 @@ void TicketRunner::onRehearsalChecked(quint64 token, int index, const CheckResul
     }
     if (!result.allowed) {
         finishRehearsal(false, item.ITEMINDEX,
-                        tr("第 %1 项五防校验不通过：%2").arg(item.ITEMINDEX).arg(result.message));
+                        tr("第 %1 项：%2").arg(item.ITEMINDEX).arg(result.message));
         return;
     }
     double target = 0.0;
@@ -366,7 +366,7 @@ void TicketRunner::onExecutionChecked(quint64 token, int index, const CheckResul
         return;
     }
     if (!result.allowed) {
-        failItem(tr("五防校验不通过：%1").arg(result.message));
+        failItem(result.message);
         return;
     }
     const arp::WFTICKETITEM &item = m_ticket.items.at(index);

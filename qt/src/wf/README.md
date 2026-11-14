@@ -4,6 +4,11 @@
 独立五防装置两种方式都支持；校验加操作票全套。安全兜底暂不改：`scada/src/scada_process.cpp` 里写死的
 「五防通过、操作人和监护人已核对」等五防整体做完再由性能分道一并换成命令里带的真实结果（第六节）。
 
+**用户答复（2026-11-14）**：`SYSINFOTABLE.WFLOCK`（五防闭锁）是总开关；`RTCONTROL.WFINVALIDYK` 非 0 是
+「闭锁投入时五防不可用仍允许该遥控」，不是免校验；调度经 IEC 104 转发下来的遥控也要经五防（前置的调度转发
+通道在写命令前经 `Gate` 校验，见 `qt/src/front/README.md`「调度遥控与五防」）。客户端、前置、scada 三处按第一节的
+同一套规则判。
+
 库 `arp_wf`，命名空间 `arp::wf`。表和列只来自 `db/ghlxagc-scada/source/oracle_structure.sql`，不新建表、
 不新造列。行结构沿用已有的：五防表用 `qt/src/operate/control/wf_types.h`，`SYSINFOTABLE` 用
 `arp_operate_hmi` 的 `sysinfo_types.h`，`CFGEQUIP`、`RTDIGITAL`、`RTCONTROL` 用 `arp_model`。
@@ -26,36 +31,64 @@
 
 | 头文件 | 内容 |
 | --- | --- |
-| `wf_convention.h` | 全部暂定取值：WFTYPE、免校验、wfResult、OPERTYPE、RULETYPE、规则结果、链路来源、TICKETTYPE、OPERRESULT、EXECUTETYPE、EXECUTERESULT、EXECUTEMODE、CREATETICKETMODE、超时 |
+| `wf_convention.h` | 是否允许下发的统一规则（`controlSkipsWf`、`permitOf`）与全部暂定取值：WFTYPE、wfResult、OPERTYPE、RULETYPE、规则结果、链路来源、TICKETTYPE、OPERRESULT、EXECUTETYPE、EXECUTERESULT、EXECUTEMODE、CREATETICKETMODE、超时 |
 | `wf_config.h`、`wf_config_loader.h` | `WfTables`（各表的行）、`WfConfig`（索引与查找、规则的取法）、`WfConfigLoader`（从库装） |
 | `operation.h` | `OperationRequest`、`CheckResult`、`CheckSource` |
 | `state_view.h`、`rtdb_state_view.h` | `StateView`；`SimulatedStateView`（预演的模拟断面、执行时叠加人工项）；`RtdbStateView`（实时库断面） |
-| `checker.h`、`gate.h` | `Checker`（结果走回调）、`completeRequest`；`Gate`（五防入口：方式选择、免校验） |
+| `checker.h`、`gate.h` | `Checker`（结果走回调）、`completeRequest`；`Gate`（五防入口）、`decidePermit`（是否允许下发） |
 | `rule_translator.h`、`rule_evaluator.h`、`integrated_checker.h` | 规则写法转换挂接点、Lua 求值（`arp_calc`）、一体化校验器 |
 | `device_driver.h`、`device_checker.h`、`device_link.h` | 五防装置驱动接口、独立装置校验器、链路参数与建传输 |
 | `simulated_device_driver.h`、`simulated_host.h` | 模拟五防机的驱动与模拟五防机（模拟专用） |
 | `control_sink.h` | `ControlOrder`（命令要带的字段）、`ControlSink`（遥控出口，调用方实现） |
 | `ticket.h`、`ticket_builder.h`、`ticket_store.h`、`ticket_runner.h` | 票、开票、票的库存取、预演与执行 |
 
-## 一、方式选择
+## 一、方式选择与是否允许下发
 
 | 来源 | 用法 |
 | --- | --- |
-| `SYSINFOTABLE.ISWFEXIST` | 0 不经五防：入口直接允许，wfResult 为「未经五防」 |
-| `SYSINFOTABLE.WFTYPE` | 暂定 1 一体化、2 独立装置；其他值按「五防不可用」不通过 |
-| `RTCONTROL.NEEDWFCHECK` | 0：该遥控不做五防校验（与 scada 现有判断一致） |
-| `RTCONTROL.WFINVALIDYK` | 非 0：按设计稿暂定为免校验（如信号复归）。另一种读法见第十节 |
-| `SYSINFOTABLE.WFLOCK` | 本库不看，由 scada 按命令里的 wfResult 判（第六节） |
+| `SYSINFOTABLE.ISWFEXIST` | 0：站里没有五防，都不查，wfResult 0（未经五防），允许下发 |
+| `RTCONTROL.NEEDWFCHECK` | 0：该遥控不查，wfResult 0，允许下发 |
+| `SYSINFOTABLE.WFTYPE` | 暂定 1 一体化、2 独立装置；其他值的结论是五防不可用 |
+| `SYSINFOTABLE.WFLOCK` | 五防闭锁，总开关：投入时按结论定是否允许下发，退出时一律允许下发 |
+| `RTCONTROL.WFINVALIDYK` | 非 0：闭锁投入时五防不可用仍允许该遥控（按设置允许）；平时照样校验 |
 | `CFGWFSYSPARAM` | `ISNEEDREHEARSEBEFOREEXE` 非 0 时未预演通过的票不能执行（没有这一行也要求预演）；`WFINITIALSTATE` 0 模拟断面取实时断面 |
 
-`Gate` 是唯一入口：先按配置补齐请求（只给遥控号也行），再按上表决定，要经五防时交给与 WFTYPE 对应的校验器。
-**超时、断线、方式不认识一律不通过**（wfResult 3 五防不可用）。
+**统一规则**（用户 2026-11-14 定；客户端、前置的调度遥控、scada 三处一致，代码在 `wf_convention.h` 的
+`controlSkipsWf`、`permitOf`，`Gate` 与 `decidePermit` 按它做）：
+
+1. 要校验的遥控 = `ISWFEXIST` 非 0 且 `NEEDWFCHECK` 非 0（票里的人工项没有遥控，只看 `ISWFEXIST`）。
+   其余不查，wfResult 0，允许下发。
+2. 要校验的照常校验，得出 wfResult：1 通过、2 不通过、3 五防不可用（五防机超时、断线、没连上，方式设置有误，
+   独立装置方式下没有接入五防装置）。
+3. 是否允许下发：
+
+   | WFLOCK | wfResult 1 | wfResult 2 | wfResult 3，WFINVALIDYK 非 0 | wfResult 3，WFINVALIDYK 为 0 |
+   | --- | --- | --- | --- | --- |
+   | 投入（非 0） | 允许 | 不允许 | 按设置允许 | 不允许 |
+   | 退出（0） | 允许 | 仍允许 | 仍允许 | 仍允许 |
+
+4. 允许下发的遥控照实带 wfResult（闭锁退出时下发的不通过遥控带 2 和违反的规则号）。
+
+`Gate` 是入口：先按配置补齐请求（只给遥控号也行），按第 1 条决定查不查，要查的交给与 WFTYPE 对应的校验器，
+再按第 3 条定是否允许下发（`decidePermit`，自己拿到校验结论的调用方也可以直接调它）。结果的
+`allowed` 是是否允许下发，`permit` 是缘由，`message` 是给运行人员的完整提示：
+
+| permit | message |
+| --- | --- |
+| `NotChecked` | 本站不经五防 / 该操作不经五防 |
+| `Passed` | 五防校验通过（或装置的「五防装置允许该操作」） |
+| `BySetting` | 五防不可用（原因），按设置允许遥控 |
+| `LockReleased` | 五防不通过（原因），五防闭锁已退出，仍允许下发；不可用时「五防不可用（原因），……」 |
+| `Refused` | 五防不通过：原因；不可用时「五防不可用：原因」 |
+
+原因（规则提示、装置的原因）另在 `cause`，维护信息在 `detail`。
 
 ## 二、校验
 
 - `OperationRequest`：`EQUIPID`、`YXID`（状态遥信）、`CTRLSIGNALID`、`OPERTYPE`、操作人、监护人、是否预演、票号、项号。
-- `CheckResult`：`allowed`、`wfResult`、来源（规则 / 装置 / 超时 / 断线 / 配置有误 / 未经五防）、`RULEID`、
-  `WARNINGTYPEID`、`WARNINGCODE`、给运行人员的 `message`、给维护人员的 `detail`。
+- `CheckResult`：`allowed`（经入口后是是否允许下发）、`wfResult`、`permit`、来源（规则 / 装置 / 超时 / 断线 /
+  配置有误 / 未经五防）、`RULEID`、`WARNINGTYPEID`、`WARNINGCODE`、给运行人员的 `message`、原因 `cause`、
+  给维护人员的 `detail`。各校验器直接给的是校验结论（`allowed` 即通过，`message` 即原因）。
 - `Checker::check(request, view, callback)`：一体化同步回调；独立装置在应答、超时、断线时回调。
 
 **一体化**（`IntegratedChecker`）：规则取 `RTCONTROL.TRIPRULEID / CLOSERULEID` 指向的 `CFGWFRULE.RULEID`，
@@ -123,8 +156,9 @@ R 预演、E 执行；WFEQUIPSN 与提示文字是 UTF-8 百分号编码，空�
   是遥控项，否则是人工项。另可加人工项、提示项、检查项（`appendItem`）。从典型票、预存票复制用
   `TicketStore::copyTicket`。
 - **预演**（`TicketRunner::rehearse`）：复制实时断面为模拟断面（第一次读到时取一次，之后不跟），逐项经
-  `Gate` 校验，通过的项把目标位置写进模拟断面再校下一项；提示项跳过，检查项核对位置。任一项不通过即
-  预演失败，标出项号和违反的规则。
+  `Gate` 校验，允许下发的项把目标位置写进模拟断面再校下一项；提示项跳过，检查项核对位置。任一项不允许即
+  预演失败，标出项号和违反的规则。预演与执行都按「是否允许下发」走：五防闭锁退出时违反规则的项也会通过，
+  逐项结果的提示照实写明。
 - **执行**（`TicketRunner::execute`）：从第一项未执行的起（中断后接着 `CURRENTEXEITEMNO` 执行，已执行的项不重发）。
   - 遥控项：在实时断面（叠加已确认的人工项）上再校验一次，通过后经 `ControlSink` 下发，等
     `controlFinished` 交回遥控结果，成功后等状态遥信到位（暂定 15 秒；该设备没有位置上送时按遥控结果记位置）；
@@ -150,8 +184,9 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 ```
 
 - **遥控确认对话框**：填 `OperationRequest`（`CTRLSIGNALID`、`OPERTYPE`、操作人、监护人），
-  `gate.check(request, live, 回调)`。回调里显示 `message`（不通过时就是规则提示），`allowed` 为假不让下发；
-  为真时用 `controlOrderOf(request, result)` 得到命令字段去下发。`detail` 只在详情里给维护人员看。
+  `gate.check(request, live, 回调)`。回调里直接显示 `message`（已含结论与是否放行，见第一节的表），
+  按 `permit` 定颜色；`allowed` 为假不让下发；为真时用 `controlOrderOf(request, result)` 得到命令字段去下发
+  （wfResult 照实，闭锁退出时可能是 2 或 3）。`detail` 只在详情里给维护人员看。
 - **操作票列表与编辑**：`TicketStore::list(TICKETTYPE)`、`load`、`create`（`TicketBuilder::appendOperation`
   点图开票、`appendItem` 加人工 / 提示 / 检查项、`renumberItems`）、`copyTicket`（典型票、预存票复制）、
   `replaceItems`、`remove`；未结束的执行票 `listExecutions`；历史票 `listHistory`、`loadHistory`。
@@ -168,25 +203,28 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 
 ## 六、给性能分道（scada、实时库）
 
-1. **命令记录**（`rtdb::CommandValue`，升布局版本）增加字段，取值见 `wf_convention.h` 与 `control_sink.h`：
+1. **命令记录**（`rtdb::CommandValue`，已在 rtdb 布局 10 加上）的字段，取值见 `wf_convention.h` 与 `control_sink.h`：
 
    | 字段 | 语义 |
    | --- | --- |
-   | `wfResult` | 0 未经五防（ISWFEXIST 为 0、NEEDWFCHECK 为 0、WFINVALIDYK 免校验）、1 通过、2 不通过、3 五防不可用（超时、断线、方式有误） |
+   | `wfResult` | 0 未经五防（ISWFEXIST 为 0、NEEDWFCHECK 为 0）、1 通过、2 不通过、3 五防不可用（超时、断线、没连上、方式有误）。闭锁退出时 2、3 也会下发，闭锁投入时 3 且 WFINVALIDYK 非 0 也会下发 |
    | `wfRuleId` | 不通过时违反的 `CFGWFRULE.RULEID`，否则 0 |
    | `operatorName`、`supervisorName` | 定长 UTF-8（建议各 64 字节），写 `HTOPERATIONLOG.OPERATORNAME`、`SUPERVISORNAME` |
-   | `ticketId`、`ticketItem` | 票内遥控时 `WFTICKET.ID` 与 `WFTICKETITEM.ITEMINDEX`，单项遥控为 0 |
+   | `ticketId`、`ticketItem` | 票内遥控时 `WFTICKET.ID` 与 `WFTICKETITEM.ITEMINDEX`，单项遥控、调度遥控为 0 |
+
+   调度遥控的 `operatorName` 是「调度：<调度通道挂接端口的 CFGCOMMPORT.PORTNAME>」，`supervisorName` 为空。
 
 2. **scada 的规则**（替换 `scada_process.cpp` 的 `handleCommand` 里写死的 `wfAvailable`、`wfCheckPassed`、
    `operatorChecked`、`supervisorChecked`）：
-   - 要经五防的遥控（`NEEDWFCHECK` 非 0 且不免校验）：`wfResult` 不是 1 一律拒绝，超时、断线（3）也拒绝；
-   - 五防闭锁 `WFLOCK` 投入时同上；`WFLOCK` 退出时是否放行不通过的遥控，待用户确认（第十节）；
+   - 按第一节的统一规则：`ISWFEXIST` 或 `NEEDWFCHECK` 为 0 不查；要查的，`WFLOCK` 投入时 wfResult 1 放行、
+     3 且 `WFINVALIDYK` 非 0 放行、其余拒绝（要查却带 0 的也拒绝），`WFLOCK` 退出时一律放行；
    - 拒绝原因与规则号写进 `HTOPERATIONLOG.OPERATIONMSG`，票内遥控带上票号、项号；
    - 操作人、监护人取命令里的，不再写死。
-   - 现有 `rejectReason` 把 `WFINVALIDYK` 当「五防不可用时仍允许」，与本库的读法不同，按用户确认的读法统一。
-3. **遥控结果给界面**：现在结果队列只有 scada 消费，界面（票的执行页、遥控对话框）读不到。需要一个不消费的读法
-   （如结果队列的只读游标 `readControlResultSince`）或 scada 另写一份，结果带 `CTRLSIGNALID`、阶段、结果码；
-   票内遥控最好再带 `ticketId`、`ticketItem`，便于对上票项。
+   - 现有 `rejectReason` 对 `WFINVALIDYK` 的读法与用户确认的一致（五防不可用时仍允许）。
+3. **遥控结论给人机**：已在 rtdb 布局 11 做了（结果队列的只读游标 `readControlResultSince`，scada 写的结论
+   `source = ControlResultSourceScada`）。界面、操作票和前置的调度转发都按它拿 scada 的拒绝。结论没有请求编号，
+   只能按 `CTRLSIGNALID`、阶段（和票号、项号）对上请求；同一遥控同时有人机和调度两路请求时可能对错，
+   要彻底分开需要命令与结论带请求编号。
 
 ## 七、模拟与真实的差别
 
@@ -205,7 +243,9 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 | 项 | 暂定 | 证据 |
 | --- | --- | --- |
 | `WFTYPE` | 1 一体化、2 独立装置，其他不通过 | 无 |
-| 免校验 | `NEEDWFCHECK` 为 0，或 `WFINVALIDYK` 非 0 | NEEDWFCHECK 有 arp_model 注释与 scada 用法；WFINVALIDYK 按设计稿 |
+| 不经五防 | `NEEDWFCHECK` 为 0 | arp_model 注释与 scada 用法 |
+| `WFINVALIDYK` | 非 0：闭锁投入时五防不可用仍允许 | 用户 2026-11-14 确认（已定） |
+| `WFLOCK` | 非 0 投入（按结论定是否下发），0 退出（一律下发） | 用户 2026-11-14 确认（已定） |
 | `OPERTYPE` | 0 分、1 合 | 与 scada `oper_type` 一致 |
 | `RULETYPE` | 与 OPERTYPE 同值（0 分闸条件、1 合闸条件） | 推断 |
 | 规则取法 | `TRIPRULEID / CLOSERULEID` 加 `WFEQUIPSN` 匹配 | `CFGEQUIP.WFEQUIPSN`、`RTCONTROL.CLOSERULEID` 列存在 |
@@ -239,20 +279,25 @@ arp::wf::RtdbStateView live(&arp::rtdb::RtdbMng::instance());
 
 - `wf_integrated`：装载；一体化允许、禁止（两个条件各一例，带 RULEID 与提示）、经 CLOSERULEID 指过来的规则、
   状态不明（点不存在、品质无效）、规则写错、缺省提示、无规则设备；进程内实时库断面上的允许与禁止；
-  入口的不经五防、NEEDWFCHECK 为 0、WFINVALIDYK 免校验、方式不认识、没有校验器、只给遥控号；
+  入口的不经五防、NEEDWFCHECK 为 0、方式不认识、没有校验器、没接入五防装置、只给遥控号；
+  WFINVALIDYK 为 1 的遥控平时照样校验、五防不可用时按设置允许（结果仍是 3）、为 0 的不通过；
+  是否允许下发的统一规则：闭锁投入、退出与 WFINVALIDYK、五防结果的 12 种组合，各种提示；闭锁退出时照实校验、
+  一律允许下发，命令照实带不通过和规则号；
   转换挂接点；命令字段。
 - `wf_device`：模拟五防机经本机 TCP（监听端口 0，由系统分配）没连上、允许、禁止（三种提示来源）、不应答超时、
   断线（在等的与排队的都不通过、断开后立即不通过、恢复后重连）、一问一答、预演标志、编号含中文；
-  经内存传输（代替串口）允许、禁止；入口在独立装置方式下超时不通过、免校验的遥控不问五防机；链路参数。
+  经内存传输（代替串口）允许、禁止；入口在独立装置方式下（闭锁投入）超时、没连上时 WFINVALIDYK 为 0 不允许、为 1 按设置允许，五防机禁止时不允许，
+  闭锁退出时没连上、禁止都仍允许，
+  不经五防的遥控不问五防机；链路参数。
 - `wf_ticket`：开票（术语、链接、截断、复制、删除、票号）；送电票预演、连续执行（4 个遥控、4 个人工项）、
   完成与归档；预演失败不能执行、改票项要重新预演；执行中失败停下：遥控失败、执行时五防不通过、
   位置不到位、下发失败、等结果超时、操作人中止，各自核对后续不下发、各项结果、票中止与归档；
-  不要求预演时已开票的票可执行、逐项方式；执行中断后接着执行。
+  不要求预演时已开票的票可执行、逐项方式；执行中断后接着执行；闭锁退出时违反规则的票照样预演、执行，
+  命令照实带不通过和规则号。
 
 ## 十、仍待用户提供或确认
 
-1. `WFTYPE` 的取值；`RTCONTROL.WFINVALIDYK` 的含义（免校验，还是「五防不可用时仍允许遥控」——后者与
-   「超时、断线一律不通过」冲突）；`SYSINFOTABLE.WFLOCK` 退出时是否放行五防不通过的遥控。
+1. `WFTYPE` 的取值。（`WFINVALIDYK`、`WFLOCK` 已答复。）
 2. `CFGWFRULE.WFEXP` 的原写法样例；`RULETYPE`、`VALID` 的含义；规则与 `CFGWFRULEWARNINGTYPE` 的对应方式；
    `RTCONTROL.CLOSERULEID / TRIPRULEID` 是否就是五防规则号；`CFGWFRULE.SITEID` 是否要参与匹配。
 3. 独立五防装置：用 `SYSINFOTABLE.WF*` 串口参数还是 `WFHOSTCFG`；厂家、型号与通讯规约资料；`WFHOSTCFG.COMMTYPE`、

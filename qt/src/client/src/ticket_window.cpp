@@ -89,6 +89,18 @@ QString itemResultText(qint64 OPERRESULT) {
     return QString();
 }
 
+/* 预演一项的结论：按是否允许下发；按设置允许、闭锁退出时把入口的提示照实写上，不允许时提示本身
+ * 就写明了五防不通过或不可用。 */
+QString rehearsalText(const wf::CheckResult &result) {
+    if (!result.allowed) {
+        return result.message;
+    }
+    if (result.permit == wf::Permit::BySetting || result.permit == wf::Permit::LockReleased) {
+        return TicketWindow::tr("预演通过：%1").arg(result.message);
+    }
+    return TicketWindow::tr("预演通过");
+}
+
 QString timeText(const QDateTime &time) {
     return time.isValid() ? time.toString(QStringLiteral("yyyy-MM-dd hh:mm")) : QString();
 }
@@ -355,8 +367,7 @@ void TicketWindow::connectRunner() {
     connect(runner, &wf::TicketRunner::rehearsalItemChecked, this,
             [this](qint64 ticketId, qint64 item, const wf::CheckResult &result) {
                 if (ticketId == m_ticket.head.ID) {
-                    setItemResult(item, result.allowed ? tr("预演通过")
-                                                       : tr("预演不通过：%1").arg(result.message));
+                    setItemResult(item, rehearsalText(result));
                 }
             });
     connect(runner, &wf::TicketRunner::rehearsalFinished, this,

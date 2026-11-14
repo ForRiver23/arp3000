@@ -24,6 +24,7 @@
 | `11ddc55` | docs/ui：报表窗口、报文监视、历史查询、曲线查询四份设计稿（已发用户，等答复，先不实现） |
 | `74408f9` | client、ui：五防的客户端一侧：遥控确认对话框（经 Gate 校验，不通过不让下发，超时断线按不通过，核对操作人与监护人，命令带五防结果与人名）、操作票窗口（清单、点图开票、逐项预演、执行、历史票）、遥控通道适配层；自检 `client_wf`、`client_check` 加右键遥控与开票；命令按钮不可用时用灰字；docs/ui/wf-client.md |
 | `4446818` | client：遥控结论接实时库结果队列的只读游标（rtdb 布局 11），回到遥控对话框和 `TicketRunner::controlFinished`；`client_wf` 起 `arp_rtdbmng` 核对被拒与完成两张票 |
+| `346ecdf` | client：按 2026-11-14 的统一规则（五防闭锁是总开关，合入协议分道 6b4de94、05847a2）：对话框照实显示 `CheckResult::message`，按 `permit` 定颜色和图标（按设置允许、闭锁退出用提醒色），预演按是否允许下发、提示写在该项上；夹具 WFLOCK 改 1，`client_wf` 补闭锁退出、按设置允许 |
 
 ## B 分级闪烁与声音（2026-11-14 完成）
 
@@ -72,7 +73,7 @@
 ## 五防客户端一侧（2026-11-14）
 
 - 代码：`qt/src/client/src` 的 `control_channel`、`wf_service`、`duty_people`、`control_dialog`、`ticket_window`（库 `arp_client_wf`），任务栏 `attachWf`、主接线图右键「遥控…」「加入操作票」、开始菜单「应用功能 → 操作票」。规范 docs/ui/wf-client.md。
-- 独立五防装置没有厂家驱动：产品里该方式一律「五防不可用」。scada 的放行切换（WFLOCK 投入时 wfResult 不是 1 一律拒绝）在 lane/perf-wf-switch 上，等本分道合入后一起合；本分道的自检不依赖它。
+- 独立五防装置没有厂家驱动：产品里该方式的结论一律是「五防不可用（没有接入五防装置）」，是否允许下发照统一规则（qt/src/wf/README.md 第一节）。scada 的放行切换在 lane/perf-wf-switch 上，本分道的自检不依赖它。
 - 遥控结论只写在主机的实时库里，客户端连备机时读不到（等到超时）。
 
 ## 本轮另查清的

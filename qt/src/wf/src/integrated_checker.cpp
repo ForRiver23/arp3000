@@ -27,7 +27,8 @@ CheckResult IntegratedChecker::checkNow(const OperationRequest &original, const 
         result.allowed = kAllowWhenNoRule;
         result.wfResult = kAllowWhenNoRule ? WfResultPassed : WfResultRejected;
         result.message = kAllowWhenNoRule ? tr("该设备没有五防规则约束，五防校验通过")
-                                          : tr("该设备没有五防规则，按不通过处理");
+                                          : tr("该设备没有五防规则");
+        result.cause = kAllowWhenNoRule ? QString() : result.message;
         return result;
     }
     for (const arp::CFGWFRULE *rule : rules) {
@@ -47,22 +48,22 @@ CheckResult IntegratedChecker::checkNow(const OperationRequest &original, const 
                     result.WARNINGTYPEID = warning->WARNINGTYPEID;
                     result.message = warning->WARNINGINFO.trimmed();
                 } else {
-                    result.message = tr("不满足五防规则（规则 %1），不能操作").arg(rule->RULEID);
+                    result.message = tr("不满足五防规则（规则 %1）").arg(rule->RULEID);
                 }
                 break;
             }
             case RuleOutcome::Verdict::StateUnknown:
                 result.message =
-                    tr("相关设备状态不明，五防规则无法判断（规则 %1），不能操作").arg(rule->RULEID);
+                    tr("相关设备状态不明，五防规则无法判断（规则 %1）").arg(rule->RULEID);
                 break;
             case RuleOutcome::Verdict::Invalid:
             case RuleOutcome::Verdict::Satisfied:
                 result.source = CheckSource::Config;
-                result.message =
-                    tr("五防规则有误，无法判断（规则 %1），不能操作").arg(rule->RULEID);
+                result.message = tr("五防规则有误，无法判断（规则 %1）").arg(rule->RULEID);
                 result.detail = outcome.detail;
                 break;
         }
+        result.cause = result.message;
         return result;
     }
     result.allowed = true;

@@ -41,6 +41,8 @@ public:
     bool load(QVector<PortConfig>* ports, QString* error) const override;
     bool loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
                       QString* error) const override;
+    // 五防配置不在本机键里，原样交给内层来源。
+    bool loadWfTables(wf::WfTables* tables, QString* error) const override;
 
 private:
     const PortConfigSource& m_inner;

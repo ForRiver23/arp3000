@@ -19,6 +19,8 @@ public:
     bool load(QVector<PortConfig>* ports, QString* error) const override;
     bool loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
                       QString* error) const override;
+    // 五防配置经 arp_wf 的 WfConfigLoader 从同一个库读。
+    bool loadWfTables(wf::WfTables* tables, QString* error) const override;
 
 private:
     QString m_dbIniPath;

@@ -1,5 +1,7 @@
 #include "arp/front/front_runtime.h"
 
+#include "dispatch_wf.h"
+
 #include "arp/front/control_dispatcher.h"
 #include "arp/front/front_log.h"
 #include "arp/front/front_monitor.h"
@@ -11,6 +13,7 @@
 #include "arp/front/rtdb_sink.h"
 #include "arp/proto_debug/monitor_channel.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/wf/wf_config.h"
 
 namespace arp {
 namespace front {
@@ -96,14 +99,28 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
         m_dispatcher->addChannel(m_channels.at(i));
     }
     m_dispatcher->start();
-    startForwards(forwards);
+    startForwards(forwards, source);
     m_started = true;
     return true;
 }
 
 // 调度转发通道读写的是同一个实时库；起不来的只写日志，不影响采集。
-void FrontRuntime::startForwards(const QVector<PortConfig>& forwards)
+// 调度遥控要经五防：五防配置与端口配置同一个来源，读不出时调度遥控一律按五防不可用拒绝。
+void FrontRuntime::startForwards(const QVector<PortConfig>& forwards,
+                                 const PortConfigSource& source)
 {
+    if (!forwards.isEmpty()) {
+        m_wf.reset(new DispatchWf(&rtdb::RtdbMng::instance()));
+        wf::WfTables tables;
+        QString wfError;
+        if (source.loadWfTables(&tables, &wfError)) {
+            m_wf->load(tables);
+            logInfo(m_wf->summary());
+        } else {
+            m_wf->fail(wfError);
+            logError(m_wf->summary());
+        }
+    }
     for (int i = 0; i < forwards.size(); ++i) {
         const PortConfig& config = forwards.at(i);
         const qlonglong id = static_cast<qlonglong>(config.DIAODUID);
@@ -118,6 +135,7 @@ void FrontRuntime::startForwards(const QVector<PortConfig>& forwards)
         }
         Iec104ForwardChannel* forward =
             new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
+        forward->setWf(m_wf->checker(), m_wf->view());
         QString error;
         if (!forward->start(&error)) {
             logError(QStringLiteral("调度通道 %1：%2").arg(id).arg(error));

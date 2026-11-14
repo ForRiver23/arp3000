@@ -14,7 +14,8 @@
  *  - 执行中失败即停下、后续项不下发、票中止并归档：遥控失败、执行时五防不通过、位置不到位、
  *    下发失败、等遥控结果超时、操作人中止；
  *  - 不要求预演时已开票的票可以执行；逐项方式等操作人发起每一项；
- *  - 执行中断（执行者退出）后接着执行，已执行的项不重发。
+ *  - 执行中断（执行者退出）后接着执行，已执行的项不重发；
+ *  - 五防闭锁退出时违反规则的票照样预演、执行，命令照实带不通过和规则号。
  * 返回 0 表示全部通过。
  */
 
@@ -653,6 +654,28 @@ void checkModes(test::Checks &checks, const WfTables &tables, db::Database *db) 
         QStringLiteral("第 2 项五防通过后下发"));
 }
 
+// 五防闭锁退出：违反规则的票项照样预演通过、下发，命令照实带不通过和规则号。
+void checkLockReleased(test::Checks &checks, const WfTables &tables, db::Database *db) {
+    checks.section(QStringLiteral("五防闭锁退出"));
+    WfTables released = tables;
+    released.sysInfo[0].WFLOCK = 0;
+    Bench bench(released, db);
+    setMaintenanceState(&bench.live);
+    const qint64 id = bench.open(QStringLiteral("测试闭锁退出"),
+                                 QList<Operation>() << Operation(102, kOperTypeClose), &checks);
+    checks.expect(
+        bench.rehearse(id, &checks),
+        QStringLiteral("闭锁退出：违反规则的票项预演照样通过：") + bench.events.rehearsalMessage);
+    QString error;
+    checks.expect(
+        bench.execute(id, kExecuteModeContinuous, &error) && bench.events.completed,
+        QStringLiteral("闭锁退出：照样执行完成：") + error + bench.events.executionMessage);
+    checks.expect(bench.sink.orders.size() == 1 &&
+                      bench.sink.orders.first().wfResult == WfResultRejected &&
+                      bench.sink.orders.first().wfRuleId == 1,
+                  QStringLiteral("闭锁退出：命令照实带五防不通过和违反的规则"));
+}
+
 void checkResume(test::Checks &checks, const WfTables &tables, db::Database *db) {
     checks.section(QStringLiteral("执行中断后接着执行"));
     qint64 id = 0;
@@ -715,6 +738,7 @@ int run(const QStringList &args) {
         checkFailures(checks, bench);
     }
     checkModes(checks, tables, &db);
+    checkLockReleased(checks, tables, &db);
     checkResume(checks, tables, &db);
     return checks.finish();
 }
