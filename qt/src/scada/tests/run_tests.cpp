@@ -593,6 +593,11 @@ void testWfLock()
     CHECK(!rejected.ok);
     CHECK(rejected.OPERATIONRESULT == zh("五防不通过"));
     CHECK(rejected.OPERATIONMSG == zh("违反五防规则 77；操作票 5 第 2 项"));
+    // scada 进程按规则号求出的提示文字接在规则号后面。
+    command.wfHint = zh("接地刀闸未拉开");
+    CHECK(runtime.select(command).OPERATIONMSG
+          == zh("违反五防规则 77：接地刀闸未拉开；操作票 5 第 2 项"));
+    command.wfHint.clear();
 
     command.wfResult = wf_result::Unavailable;
     command.ticketId = 0;

@@ -65,7 +65,10 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
   - 放行按命令里的五防结果判（切换提交起；之前按「五防通过」放行）：
     - 五防闭锁投入（SYSINFOTABLE.WFLOCK 非 0，启动时读第一行）时，`wfResult` 不是 1（通过）、遥控又不是免校验
       （RTCONTROL.WFINVALIDYK 非 0，暂定，待现场确认）的选择、执行一律拒绝，不下发。OPERATIONRESULT 记「未经五防」
-      「五防不通过」「五防不可用」或「五防结果无效」；不通过时 OPERATIONMSG 记「违反五防规则 规则号」，票内遥控再接上票号。
+      「五防不通过」「五防不可用」或「五防结果无效」；不通过时 OPERATIONMSG 记「违反五防规则 规则号：提示」，票内遥控再接上票号。
+      提示（CFGWFRULEWARNINGTYPE.WARNINGINFO）没有固定的对应列，按 arp_wf 的约定（`wf_convention.h`）由规则求值得出：
+      scada 启动时用 arp_wf 的 `WfConfigLoader` 装五防配置，拒绝时对当前断面把这条规则再求一次（`src/wf_rule_hint.h`），
+      不满足且给了提示编码时取对应的 WARNINGINFO；规则找不到、现在已满足、状态不明、规则有误或没有提示时只记规则号。
       原来 WFLOCK 投入时所有遥控都拒绝（「五防闭锁」），现在改为上面的规则。
     - RTCONTROL.NEEDWFCHECK 非 0 的遥控照原规则要求五防通过（五防不可用、WFINVALIDYK 非 0 时放行），通过与否取 `wfResult`。
     - 操作人、监护人仍按人机已核对处理。SYSINFOTABLE 的其余列（OPERTIMEOUT 等）仍用运行库的缺省值。

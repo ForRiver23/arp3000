@@ -917,11 +917,12 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
 }
 
 // 第 9 项：五防闭锁投入（SYSINFOTABLE.WFLOCK = 1，只在本临时库里加一行）后重启 scada：命令里的五防结果
-// 不是通过的拒绝、不下发，HTOPERATIONLOG 记原因，不通过时 OPERATIONMSG 记违反的规则与操作票；
+// 不是通过的拒绝、不下发，HTOPERATIONLOG 记原因，不通过时 OPERATIONMSG 记违反的规则、规则的提示
+// （按 arp_wf 的约定求出，规则与提示也只在临时库里加）与操作票；
 // 通过的照常下发；免校验的遥控（RTCONTROL.WFINVALIDYK = 1）不带五防结果也下发。
 void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
                     const Paths &paths, const QString &iniPath, const QString &instance,
-                    qint64 ctrlId)
+                    qint64 ctrlId, qint64 yxId)
 {
     const qint64 exemptId = 901;
     QString error;
@@ -939,6 +940,18 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
                                   .arg(exemptId),
                               &error),
                "wf: exempt control row added in the temporary database");
+    // 五防规则与提示（arp_wf 的约定）：规则 77 要遥信是 9（永远不满足），不满足时提示编码 5。
+    expectTrue(verifier->exec(QStringLiteral(
+                                  "INSERT INTO CFGWFRULE (ID, RULEID, SITEID, WFEQUIPSN, RULETYPE, "
+                                  "WFEXP, VALID) VALUES (1, 77, 1, 'wf77', 1, "
+                                  "'NEED(EQ(yx(%1), 9), 5)', 1)")
+                                  .arg(yxId),
+                              &error)
+                   && verifier->exec(QStringLiteral(
+                                         "INSERT INTO CFGWFRULEWARNINGTYPE (ID, WARNINGTYPEID, "
+                                         "WARNINGCODE, WARNINGINFO) VALUES (1, 1, 5, '接地刀闸未拉开')"),
+                                     &error),
+               "wf: rule 77 and its warning added in the temporary database");
     scada->terminate();
     scada->waitForFinished(5000);
     expectTrue(startScada(scada, paths, iniPath, instance), "wf: scada restarted with the lock on");
@@ -961,8 +974,14 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
     };
     expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 77), "wf: rejected select queued");
     expectTrue(logged(QStringLiteral("OPERATIONRESULT = '五防不通过' AND OPERATIONMSG = "
-                                     "'违反五防规则 77；操作票 8 第 1 项' AND OPERATORNAME = '操作员甲'")),
-               "wf: rejected select logged with the violated rule and the ticket");
+                                     "'违反五防规则 77：接地刀闸未拉开；操作票 8 第 1 项' "
+                                     "AND OPERATORNAME = '操作员甲'")),
+               "wf: rejected select logged with the violated rule, its warning and the ticket");
+    // 规则表里没有的规则号：只记规则号。
+    expectTrue(send(ctrlId, 1, arp::rtdb::WfResultRejected, 78), "wf: unknown rule select queued");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '五防不通过' AND OPERATIONMSG = "
+                                     "'违反五防规则 78；操作票 8 第 1 项'")),
+               "wf: a rule without a warning records the rule number only");
     expectTrue(send(ctrlId, 1, arp::rtdb::WfResultUnchecked, 0), "wf: unchecked select queued");
     expectTrue(logged(QStringLiteral("OPERATIONRESULT = '未经五防'")),
                "wf: unchecked select refused");
@@ -1201,7 +1220,7 @@ int main(int argc, char *argv[])
         scenarioRole(front, &verifier, yxId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
-        scenarioWfLock(front, &verifier, &scada, paths, iniPath, instance, ctrlId);
+        scenarioWfLock(front, &verifier, &scada, paths, iniPath, instance, ctrlId, yxId);
     }
 
     front.close();

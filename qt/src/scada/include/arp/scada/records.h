@@ -401,6 +401,8 @@ struct ControlCommand {
     // 不是通过、又不是免校验（RTCONTROL.WFINVALIDYK）的一律拒绝。
     qint64 wfResult = wf_result::Unchecked;
     qint64 wfRuleId = 0;
+    // 违反的规则的提示文字（CFGWFRULEWARNINGTYPE.WARNINGINFO），scada 进程按规则号求出；取不到时为空，只记规则号。
+    QString wfHint;
     // 操作人、监护人与操作票（人机随命令带来，scada 只照写 HTOPERATIONLOG）。单项遥控票号、项号为 0。
     QString OPERATORNAME;
     QString SUPERVISORNAME;

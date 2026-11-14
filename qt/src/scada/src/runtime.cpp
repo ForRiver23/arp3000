@@ -806,6 +806,9 @@ QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlC
             *detail = command.wfRuleId != 0
                 ? ScadaRuntime::tr("违反五防规则 %1").arg(command.wfRuleId)
                 : ctrlText("违反五防规则");
+            if (!command.wfHint.isEmpty()) {
+                *detail += ScadaRuntime::tr("：") + command.wfHint;
+            }
             return ctrlText("五防不通过");
         case wf_result::Unavailable:
             return ctrlText("五防不可用");

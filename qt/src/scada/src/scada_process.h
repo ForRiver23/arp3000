@@ -2,6 +2,7 @@
 #define ARP_SCADA_SCADA_PROCESS_H
 
 #include "scada_event_store.h"
+#include "wf_rule_hint.h"
 
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/manual_overrides.h"
@@ -120,6 +121,8 @@ private:
         qint64 ticketItem = 0;
     };
     QHash<qint64, LastControl> m_lastControls;
+    // 五防不通过时按规则号取提示文字。
+    WfRuleHint m_wfHint;
 };
 
 }  // namespace scada

@@ -193,6 +193,12 @@ int ScadaProcess::run()
                      utf8(error).c_str());
         return 4;
     }
+    if (!m_wfHint.load(&m_db, &error)) {
+        // 五防配置装不上不挡启动：拒绝记录里只记规则号。
+        std::fprintf(stderr, "arp_scada: five-prevention rules not loaded, refusals record the rule "
+                             "number only: %s\n",
+                     utf8(error).c_str());
+    }
     if (!seedSequences(&error)) {
         std::fprintf(stderr, "arp_scada: cannot read HTLOCALID: %s\n", utf8(error).c_str());
         return 5;
@@ -903,6 +909,9 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     control.OPERVALUE = command.SETTINGVALUE;
     control.wfResult = command.wfResult;
     control.wfRuleId = command.wfRuleId;
+    if (command.wfResult == wf_result::Rejected && command.wfRuleId != 0) {
+        control.wfHint = m_wfHint.hintFor(command.wfRuleId, &rtdb::RtdbMng::instance());
+    }
     control.wfAvailable = command.wfResult != wf_result::Unavailable;
     control.wfCheckPassed = command.wfResult == wf_result::Passed;
     control.conditionPassed = true;
