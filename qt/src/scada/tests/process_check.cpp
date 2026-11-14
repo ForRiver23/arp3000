@@ -266,17 +266,30 @@ void scenarioEvents(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qi
     expectTrue(image.REALVALUE == 0.0, "yx image holds the last value");
 }
 
+// 遥控请求（人机写进命令队列）。没用到的字段（五防结果、操作人等）都是 0。
+CommandValue makeCommand(qint64 ctrlId, qint64 controlType, qint64 operType, double setting,
+                         qint64 step)
+{
+    CommandValue command = CommandValue();
+    command.CTRLSIGNALID = ctrlId;
+    command.CONTROLTYPE = controlType;
+    command.OPERTYPE = operType;
+    command.SETTINGVALUE = setting;
+    command.controlStep = step;
+    return command;
+}
+
 // 第 2 项：遥控选择、执行经运行库下发；前置回执成功后写 HTOPERATIONLOG。
 void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTOPERATIONLOG"), QString());
-    expectStatus(front.writeCommand(CommandValue{ctrlId, 0, 1, 1.0, 1}), kOk,
+    expectStatus(front.writeCommand(makeCommand(ctrlId, 0, 1, 1.0, 1)), kOk,
                  "front: select command queued");
-    expectStatus(front.writeCommand(CommandValue{ctrlId, 0, 1, 1.0, 2}), kOk,
+    expectStatus(front.writeCommand(makeCommand(ctrlId, 0, 1, 1.0, 2)), kOk,
                  "front: execute command queued");
 
     // 前置从下行队列取走阶段命令。
-    CommandValue down{0, 0, 0, 0.0, 0};
+    CommandValue down = CommandValue();
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 2; }, kWaitMs),
                "downlink holds select and execute");
     expectTrue(front.popControlDown(&down), "front pops select step");
@@ -301,7 +314,7 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 void scenarioSetpoint(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
 {
     const double value = 12.75;
-    expectStatus(front.writeCommand(CommandValue{ctrlId, 6, 1, 1e39, 1}), kOk,
+    expectStatus(front.writeCommand(makeCommand(ctrlId, 6, 1, 1e39, 1)), kOk,
                  "front: out-of-range setpoint select queued");
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
@@ -309,13 +322,13 @@ void scenarioSetpoint(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId
                >= 1;
     }, kWaitMs), "out-of-range setpoint logged");
     expectEq(front.controlDownCount(), 0, "out-of-range setpoint is not sent down");
-    expectStatus(front.writeCommand(CommandValue{ctrlId, 6, 1, value, 1}), kOk,
+    expectStatus(front.writeCommand(makeCommand(ctrlId, 6, 1, value, 1)), kOk,
                  "front: setpoint select queued");
-    expectStatus(front.writeCommand(CommandValue{ctrlId, 6, 1, value, 2}), kOk,
+    expectStatus(front.writeCommand(makeCommand(ctrlId, 6, 1, value, 2)), kOk,
                  "front: setpoint execute queued");
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 2; }, kWaitMs),
                "downlink holds setpoint select and execute");
-    CommandValue down{0, 0, 0, 0.0, 0};
+    CommandValue down = CommandValue();
     for (int step = 1; step <= 2; ++step) {
         expectTrue(front.popControlDown(&down), "front pops setpoint step");
         expectEq(down.controlStep, step, "setpoint downlink step");

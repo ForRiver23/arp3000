@@ -246,7 +246,7 @@ void stopNode(Machine *m)
         return;
     }
     withRealtime(*m, [](RtdbMng &db) {
-        arp::rtdb::CommandValue command;
+        arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
         command.CTRLSIGNALID = PairCommandStop;
         command.CONTROLTYPE = 0;
         command.OPERTYPE = 0;

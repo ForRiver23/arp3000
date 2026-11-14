@@ -2254,5 +2254,31 @@ int RtdbMng::readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *ou
     return count;
 }
 
+void copyUtf8Field(const std::string &utf8, char *field, std::size_t size)
+{
+    if (size == 0) {
+        return;
+    }
+    std::size_t length = utf8.size() < size - 1 ? utf8.size() : size - 1;
+    // 截断处若落在多字节字符中间（后一个字节是 10xxxxxx 续字节），退到这个字符的开头。
+    if (length < utf8.size()) {
+        while (length > 0
+               && (static_cast<unsigned char>(utf8[length]) & 0xC0u) == 0x80u) {
+            length -= 1;
+        }
+    }
+    std::memset(field, 0, size);
+    std::memcpy(field, utf8.data(), length);
+}
+
+std::string utf8Field(const char *field, std::size_t size)
+{
+    const void *end = std::memchr(field, 0, size);
+    const std::size_t length = end == nullptr
+        ? size
+        : static_cast<std::size_t>(static_cast<const char *>(end) - field);
+    return std::string(field, length);
+}
+
 } // namespace rtdb
 } // namespace arp

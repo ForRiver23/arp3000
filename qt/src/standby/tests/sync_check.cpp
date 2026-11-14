@@ -183,7 +183,7 @@ bool sendNodeCommand(const QString &instance, qint64 code)
     if (realtime.attachShared(instance.toStdString()) != arp::rtdb::kOk) {
         return false;
     }
-    arp::rtdb::CommandValue command;
+    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
     command.CTRLSIGNALID = code;
     command.CONTROLTYPE = 0;
     command.OPERTYPE = 0;

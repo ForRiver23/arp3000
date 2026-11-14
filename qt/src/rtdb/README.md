@@ -32,6 +32,23 @@
 - 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
   取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
   这个字段是进程间消息字段，不是数据库列。
+- 遥控命令里的五防与操作人字段（布局 10，`controlStep` 之后追加，进程间消息字段，不是数据库列）：
+
+  | 字段 | 取值 |
+  | --- | --- |
+  | `wfResult` | `WfResult`：0 未经五防（没有五防，或该遥控免校验）、1 通过、2 不通过、3 五防不可用（五防机超时、断线） |
+  | `wfRuleId` | 不通过时违反的规则 `CFGWFRULE.RULEID`，否则 0 |
+  | `operatorName`、`supervisorName` | 操作人、监护人，UTF-8，各 64 字节，超过 63 字节截断（截在字符边界上），以 0 结尾 |
+  | `ticketId`、`ticketItem` | 票内遥控时的操作票号与项号，单项遥控为 0 |
+
+  客户端（界面分道）下发遥控的写法：整条先值初始化 `rtdb::CommandValue command = rtdb::CommandValue();`，
+  填 `CTRLSIGNALID`、`CONTROLTYPE`、`OPERTYPE`、`SETTINGVALUE`、`controlStep`；人名用
+  `rtdb::copyUtf8Field(name.toStdString(), command.operatorName, sizeof(command.operatorName))` 写（在字符边界上截断），
+  读用 `rtdb::utf8Field`；选择之前调五防校验（arp_wf 的 `Checker`），
+  通过填 `wfResult = WfResultPassed`，不通过填 `WfResultRejected` 和违反的 `wfRuleId`，五防机超时或断线填
+  `WfResultUnavailable`，没有五防或该遥控免校验填 `WfResultUnchecked`；操作人、监护人取确认对话框里核对过的人；
+  操作票执行时填票号、项号。选择、执行、撤销三条命令都带同样的五防结果与人名（scada 每一阶段都按命令里的写记录）。
+  scada 怎么用这些字段见 qt/src/scada/README.md「遥控约定」。前置从下行队列取到的命令原样带着这些字段，下发时不用。
 - 遥控结果（队列 `writeControlResult` / `popControlResult`）：`CTRLSIGNALID`、`controlStep`、
   `resultCode`（整数，取值见 scada 的 `records.h`）、`CURRENTTIMETAG`。前置写，scada 取出后写 HTOPERATIONLOG。
   宿主参数 `--control-result-queue <n>`。
@@ -86,13 +103,14 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 9）
+## 共享段布局（版本 10）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
 4 遥测断面加越限状态 BREAKLIMIT，遥信断面加未确认标志 unacked，加确认队列和遥控下行队列；
 5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍；
-7 加遥脉队列，头从 128 字节变为 136 字节；8 加人工操作队列，头变为 144 字节，三张槽表的 reserved 改为人工状态；9 头的 reserved 改为节点角色 `nodeRole`。
+7 加遥脉队列，头从 128 字节变为 136 字节；8 加人工操作队列，头变为 144 字节，三张槽表的 reserved 改为人工状态；9 头的 reserved 改为节点角色 `nodeRole`；
+10 遥控命令（命令队列与遥控下行队列）末尾加五防结果、违反的规则、操作人、监护人、票号、项号，每条从 40 字节变为 200 字节。
 版本不符的段一律返回 `kBadLayout`。
 
 1. 头 144 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、九条队列深度）；已占用槽数；

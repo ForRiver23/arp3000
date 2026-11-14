@@ -1,6 +1,7 @@
 #ifndef ARP_RTDB_RTDB_MNG_H
 #define ARP_RTDB_RTDB_MNG_H
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -151,13 +152,36 @@ struct PowerValue {
     std::int64_t CURRENTTIMETAG;
 };
 
+// CommandValue::wfResult 的取值：人机在下发遥控前调五防校验（arp_wf），把结果随命令带给 scada。
+enum WfResult {
+    WfResultUnchecked = 0,   // 未经五防：没有五防（SYSINFOTABLE.ISWFEXIST 为 0）或该遥控免校验
+    WfResultPassed = 1,      // 五防通过
+    WfResultRejected = 2,    // 五防不通过，违反的规则在 wfRuleId
+    WfResultUnavailable = 3  // 五防不可用（五防机超时、断线）
+};
+
+// 遥控命令（命令队列 writeCommand，遥控下行队列 writeControlDown 用同一个记录）。
+// 字段约定只增不改；以后要加字段时在末尾追加并升布局版本。controlStep 起的字段都是进程间消息字段，不是数据库列。
+//   wfResult        WfResult
+//   wfRuleId        五防不通过时违反的规则（CFGWFRULE.RULEID），否则 0
+//   operatorName    操作人，UTF-8，超过 63 字节截断，以 0 结尾；scada 写 HTOPERATIONLOG.OPERATORNAME
+//   supervisorName  监护人，同上；写 HTOPERATIONLOG.SUPERVISORNAME
+//   ticketId        票内遥控时的操作票号，单项遥控为 0
+//   ticketItem      票内遥控时的项号，单项遥控为 0
+// 写命令时整条先值初始化（CommandValue command = CommandValue();），没用到的字段才都是 0。
 struct CommandValue {
     std::int64_t CTRLSIGNALID;
     std::int64_t CONTROLTYPE;
     std::int64_t OPERTYPE;
     double SETTINGVALUE;
-    // 控制阶段：选择、执行、撤销。进程间消息字段，不是数据库列。
+    // 控制阶段：选择、执行、撤销。
     std::int64_t controlStep;
+    std::int64_t wfResult;
+    std::int64_t wfRuleId;
+    char operatorName[64];
+    char supervisorName[64];
+    std::int64_t ticketId;
+    std::int64_t ticketItem;
 };
 
 // 遥控结果。前置执行完一个阶段后写入，scada 取出后写 HTOPERATIONLOG。
@@ -204,6 +228,12 @@ struct QueueCursor {
     {
     }
 };
+
+// 定长文本字段（AckValue::ackPerson、ManualCommand::operatorName、CommandValue 的操作人与监护人）。
+// copyUtf8Field：UTF-8 文本写进 size 字节的字段，超过 size - 1 字节时在字符边界上截断（不留半个汉字），其余补 0。
+// utf8Field：读出字段里的文本，到第一个 0 为止，没有 0 时取满 size 字节。
+void copyUtf8Field(const std::string &utf8, char *field, std::size_t size);
+std::string utf8Field(const char *field, std::size_t size);
 
 // 整个进程共用 instance() 持有的那一个库句柄。
 class RtdbMng {
