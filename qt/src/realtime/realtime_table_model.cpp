@@ -118,6 +118,11 @@ bool yesNoColumn(const char *name)
 RealtimeTableModel::RealtimeTableModel(MemoryStore *store, TableKind kind, QObject *parent)
     : QAbstractTableModel(parent), store_(store), kind_(kind), m_manual(0)
 {
+    if (store_ != 0) {
+        connect(store_, &MemoryStore::tableAboutToReset, this,
+                &RealtimeTableModel::onTableAboutToReset);
+        connect(store_, &MemoryStore::tableReset, this, &RealtimeTableModel::onTableReset);
+    }
 }
 
 void RealtimeTableModel::setManualStates(const QHash<qint64, int> *states)
@@ -187,6 +192,10 @@ QVariant RealtimeTableModel::data(const QModelIndex &index, int role) const
     if (role == Qt::UserRole) {
         return raw;
     }
+    if (role == kUnackedRole) {
+        return kind_ == TableKind::Digital
+               && store_->isUnacked(store_->cellByName(kind_, row, "YXSIGNALID").toLongLong());
+    }
     if (role == Qt::ToolTipRole && hoverLimitCell(column)) {
         return limitTooltip(row);
     }
@@ -247,6 +256,20 @@ Qt::ItemFlags RealtimeTableModel::flags(const QModelIndex &index) const
         return Qt::NoItemFlags;
     }
     return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+}
+
+void RealtimeTableModel::onTableAboutToReset(int tableKind)
+{
+    if (tableKind == static_cast<int>(kind_)) {
+        beginResetModel();
+    }
+}
+
+void RealtimeTableModel::onTableReset(int tableKind)
+{
+    if (tableKind == static_cast<int>(kind_)) {
+        endResetModel();
+    }
 }
 
 void RealtimeTableModel::onRowUpdated(int tableKind, int row)
@@ -322,12 +345,22 @@ QString RealtimeTableModel::displayText(int row, int column) const
             return tr("已恢复");
         }
     }
+    // 越限类型取值同 scada 的越限状态：1 越上限、2 越下限、3 越上上限、4 越下下限、5 变化越限。
     if (qstrcmp(field.name, "BREAKLIMITTYPE") == 0) {
         if (number == 1) {
             return tr("越上限");
         }
         if (number == 2) {
             return tr("超下限");
+        }
+        if (number == 3) {
+            return tr("越上上限");
+        }
+        if (number == 4) {
+            return tr("越下下限");
+        }
+        if (number == 5) {
+            return tr("变化越限");
         }
     }
     if (yesNoColumn(field.name) && (number == 0 || number == 1)) {
@@ -469,11 +502,25 @@ RealtimeTableModel::AlarmTone RealtimeTableModel::alarmTone(int row) const
     return AlarmTone::High;
 }
 
-// 遥测的越限状态。BREAKLIMIT 为 0 是正常；否则按实时值落在哪一档定名。
+// 遥测的越限状态。BREAKLIMIT 是 scada 写进断面的结果：0 正常、1 越上限、2 越下限、3 越上上限、
+// 4 越下下限、5 变化越限；不认识的非零值按实时值落在哪一档定名。
 RealtimeTableModel::LimitState RealtimeTableModel::limitState(int row) const
 {
-    if (store_->cellByName(kind_, row, "BREAKLIMIT").toLongLong() == 0) {
+    switch (store_->cellByName(kind_, row, "BREAKLIMIT").toLongLong()) {
+    case 0:
         return LimitState::Normal;
+    case 1:
+        return LimitState::High;
+    case 2:
+        return LimitState::Low;
+    case 3:
+        return LimitState::HighHigh;
+    case 4:
+        return LimitState::LowLow;
+    case 5:
+        return LimitState::Change;
+    default:
+        break;
     }
     const double value = store_->cellByName(kind_, row, "REALVALUE").toDouble();
     const double bottom = store_->cellByName(kind_, row, "ALARMBOTTOM").toDouble();
@@ -502,6 +549,8 @@ QString RealtimeTableModel::limitLabel(LimitState state) const
         return tr("越下限");
     case LimitState::LowLow:
         return tr("越下下限");
+    case LimitState::Change:
+        return tr("变化越限");
     case LimitState::Normal:
         break;
     }

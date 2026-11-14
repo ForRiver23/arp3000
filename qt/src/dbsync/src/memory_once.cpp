@@ -133,8 +133,8 @@ void catchUp(Check* check)
 {
     const QDateTime t1 = utc(2026, 1, 1, 0, 0, 0);
     const QDateTime t2 = utc(2026, 1, 2, 0, 0, 0);
-    MemoryVersionChannel primary(11);
-    MemoryVersionChannel standby(12);
+    MemoryVersionChannel primary;
+    MemoryVersionChannel standby;
 
     VersionChannelSnapshot primarySnap;
     primarySnap.versions.append(makeVersion(1, kModifyFlagPending, t2, true, kModifyResultSuccess));
@@ -190,8 +190,8 @@ void runtimeStatusWins(Check* check)
 {
     const QDateTime t1 = utc(2026, 2, 1, 0, 0, 0);
     const QDateTime t2 = utc(2026, 2, 2, 0, 0, 0);
-    MemoryVersionChannel runningMain(61);
-    MemoryVersionChannel runningSlave(62);
+    MemoryVersionChannel runningMain;
+    MemoryVersionChannel runningSlave;
 
     VersionChannelSnapshot mainSnap;
     mainSnap.versions.append(makeVersion(1, kModifyFlagPending, t2, true, kModifyResultSuccess));
@@ -222,8 +222,8 @@ void standbyAhead(Check* check)
 {
     const QDateTime t2 = utc(2026, 3, 2, 0, 0, 0);
     const QDateTime t3 = utc(2026, 3, 3, 0, 0, 0);
-    MemoryVersionChannel primary(31);
-    MemoryVersionChannel standby(32);
+    MemoryVersionChannel primary;
+    MemoryVersionChannel standby;
 
     VersionChannelSnapshot primarySnap;
     primarySnap.versions.append(makeVersion(1, kModifyFlagIdle, t2, true, kModifyResultSuccess));
@@ -260,8 +260,8 @@ void dualMain(Check* check)
 {
     const QDateTime t1 = utc(2026, 4, 1, 0, 0, 0);
     const QDateTime t2 = utc(2026, 4, 2, 0, 0, 0);
-    MemoryVersionChannel left(21);
-    MemoryVersionChannel right(22);
+    MemoryVersionChannel left;
+    MemoryVersionChannel right;
     VersionChannelSnapshot leftSnap;
     leftSnap.versions.append(makeVersion(1, kModifyFlagIdle, t1, true, kModifyResultSuccess));
     leftSnap.indexes.append(makeIndex(1, 1, t1, "cfg-l"));
@@ -299,8 +299,8 @@ void deferWhileOpen(Check* check)
 {
     const QDateTime t1 = utc(2026, 5, 1, 0, 0, 0);
     const QDateTime t2 = utc(2026, 5, 2, 0, 0, 0);
-    MemoryVersionChannel primary(41);
-    MemoryVersionChannel standby(42);
+    MemoryVersionChannel primary;
+    MemoryVersionChannel standby;
     VersionChannelSnapshot primarySnap;
     primarySnap.versions.append(makeVersion(1, kModifyFlagPending, t2, false, 0));
     primarySnap.indexes.append(makeIndex(1, 30, t2, "cfg-open"));
@@ -328,8 +328,8 @@ void deferWhileOpen(Check* check)
 
 void noPrimary(Check* check)
 {
-    MemoryVersionChannel a(71);
-    MemoryVersionChannel b(72);
+    MemoryVersionChannel a;
+    MemoryVersionChannel b;
     VersionChannelSnapshot snap;
     snap.versions.append(makeVersion(1, kModifyFlagIdle, utc(2026, 6, 1, 0, 0, 0), true, kModifyResultSuccess));
     if (!load(&a, snap, check) || !load(&b, snap, check)) {
@@ -351,7 +351,7 @@ void noPrimary(Check* check)
 
 void noStandby(Check* check)
 {
-    MemoryVersionChannel only(81);
+    MemoryVersionChannel only;
     VersionChannelSnapshot snap;
     snap.versions.append(makeVersion(1, kModifyFlagIdle, utc(2026, 6, 2, 0, 0, 0), true, kModifyResultSuccess));
     if (!load(&only, snap, check)) {
@@ -372,8 +372,8 @@ void propFallback(Check* check)
 {
     const QDateTime t1 = utc(2026, 7, 1, 0, 0, 0);
     const QDateTime t2 = utc(2026, 7, 2, 0, 0, 0);
-    MemoryVersionChannel primary(51);
-    MemoryVersionChannel standby(52);
+    MemoryVersionChannel primary;
+    MemoryVersionChannel standby;
     VersionChannelSnapshot primarySnap;
     primarySnap.versions.append(makeVersion(1, kModifyFlagIdle, t2, true, kModifyResultSuccess));
     primarySnap.indexes.append(makeIndex(1, 40, t2, "cfg-p"));
@@ -396,8 +396,8 @@ void propFallback(Check* check)
 
 void unknownStatus(Check* check)
 {
-    MemoryVersionChannel a(73);
-    MemoryVersionChannel b(74);
+    MemoryVersionChannel a;
+    MemoryVersionChannel b;
     VersionChannelSnapshot snap;
     snap.versions.append(makeVersion(1, kModifyFlagIdle, utc(2026, 8, 1, 0, 0, 0), true, kModifyResultSuccess));
     if (!load(&a, snap, check) || !load(&b, snap, check)) {
@@ -419,7 +419,7 @@ void unknownStatus(Check* check)
 
 void sharedChannel(Check* check)
 {
-    MemoryVersionChannel only(91);
+    MemoryVersionChannel only;
     VersionChannelSnapshot snap;
     snap.versions.append(makeVersion(1, kModifyFlagIdle, utc(2026, 9, 1, 0, 0, 0), true, kModifyResultSuccess));
     if (!load(&only, snap, check)) {

@@ -6,6 +6,11 @@
 #include <QVector>
 
 namespace arp {
+
+namespace db {
+class Database;
+}
+
 namespace dbmaint {
 
 struct SqlValue {
@@ -59,6 +64,9 @@ public:
                        void *userData,
                        QString *errorMessage) = 0;
     virtual SqlDialect dialect() const { return SqlDialectOracle; }
+    /* 背后的 arp_db 连接。改配置表要经在线修改统一入口记版本，入口只认这个连接；
+     * 内存会话（演示、自检）没有，返回空，照旧只写数据。 */
+    virtual arp::db::Database *database() const { return 0; }
 };
 
 bool collectQuery(Session *session,
@@ -107,6 +115,7 @@ public:
                QString *errorMessage);
     bool execScript(const QString &path, QString *errorMessage);
     SqlDialect dialect() const;
+    arp::db::Database *database() const;
 
     QString driverName() const;
     QString host() const;

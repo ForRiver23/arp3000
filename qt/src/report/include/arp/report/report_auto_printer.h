@@ -55,7 +55,8 @@ public:
 
 signals:
     void reportPrinted(qint64 reportId, const QString &title);
-    /* message 是给操作员看的业务说法（如「自动打印失败：打印机不可用」），底层原文只写日志。 */
+    /* message 是给操作员看的业务说法（如「自动打印失败：打印机不可用」），底层原文只写日志。
+     * reportId 为 0 时是整张报表清单读取失败，不属于某一张报表。 */
     void reportFailed(qint64 reportId, const QString &message);
 
 private slots:
@@ -69,6 +70,8 @@ private:
     QString m_pdfDirectory;
     QTimer *m_timer;
     QSet<QString> m_done;
+    /* 清单读取失败是否已经提示过；读成功后复位，恢复后再失败会再提示。 */
+    bool m_listFailureShown;
 };
 
 } // namespace report

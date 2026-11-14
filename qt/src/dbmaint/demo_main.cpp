@@ -98,10 +98,8 @@ int main(int argc, char **argv)
     if (!arp::dbmaint::seedDemo(&session, &error)) {
         return 1;
     }
-    arp::dbmaint::ConfigTableHooks hooks;
     arp::dbmaint::DbMaintWindow window;
     window.setSession(&session);
-    window.setHooks(&hooks);
     window.start();
     if (!shotDir.isEmpty()) {
         return capturePages(&window, shotDir);

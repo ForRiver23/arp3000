@@ -79,12 +79,91 @@ QVariant MemoryStore::cell(TableKind kind, int row, int column) const
 
 QString MemoryStore::bayName(qint64 bayId) const
 {
-    return bayNames_.value(bayId);
+    return names_.bays.value(bayId);
 }
 
 QString MemoryStore::unitName(qint64 unitId) const
 {
-    return unitNames_.value(unitId);
+    return names_.units.value(unitId);
+}
+
+QString MemoryStore::deviceName(qint64 unitId) const
+{
+    return names_.devices.value(unitId);
+}
+
+QString MemoryStore::siteName(qint64 siteId) const
+{
+    return names_.sites.value(siteId);
+}
+
+const StoreNames &MemoryStore::names() const
+{
+    return names_;
+}
+
+void MemoryStore::setNames(const StoreNames &names)
+{
+    names_ = names;
+}
+
+void MemoryStore::replaceTable(TableKind kind, const TableRows &rows)
+{
+    emit tableAboutToReset(static_cast<int>(kind));
+    rows_[static_cast<int>(kind)] = rows;
+    if (kind == TableKind::Digital) {
+        unacked_.clear();
+    }
+    emit tableReset(static_cast<int>(kind));
+}
+
+const TableRows &MemoryStore::table(TableKind kind) const
+{
+    return rows_[static_cast<int>(kind)];
+}
+
+bool MemoryStore::updateCells(TableKind kind, int row, const CellChanges &changes)
+{
+    TableRows &table = rows_[static_cast<int>(kind)];
+    if (row < 0 || row >= table.size()) {
+        return false;
+    }
+    QVector<QVariant> &cells = table[row];
+    bool changed = false;
+    for (int i = 0; i < changes.size(); ++i) {
+        const int column = changes.at(i).first;
+        if (column < 0 || column >= cells.size() || cells.at(column) == changes.at(i).second) {
+            continue;
+        }
+        cells[column] = changes.at(i).second;
+        changed = true;
+    }
+    if (changed) {
+        emit rowUpdated(static_cast<int>(kind), row);
+    }
+    return changed;
+}
+
+bool MemoryStore::setUnacked(qint64 yxSignalId, bool unacked)
+{
+    if (unacked_.value(yxSignalId, false) == unacked) {
+        return false;
+    }
+    if (unacked) {
+        unacked_.insert(yxSignalId, true);
+    } else {
+        unacked_.remove(yxSignalId);
+    }
+    const int row = rowOf(TableKind::Digital, "YXSIGNALID", yxSignalId);
+    if (row >= 0) {
+        emit rowUpdated(static_cast<int>(TableKind::Digital), row);
+    }
+    return true;
+}
+
+bool MemoryStore::isUnacked(qint64 yxSignalId) const
+{
+    return unacked_.value(yxSignalId, false);
 }
 
 QVariant MemoryStore::cellByName(TableKind kind, int row, const char *name) const
@@ -154,7 +233,7 @@ QueueStats MemoryStore::stats() const
     return stats;
 }
 
-QVector<QVariant> MemoryStore::makeRow(TableKind kind) const
+QVector<QVariant> MemoryStore::blankRow(TableKind kind)
 {
     const TableSpec &spec = tableSpec(kind);
     QVector<QVariant> row(spec.columnCount);
@@ -197,16 +276,24 @@ void MemoryStore::put(QVector<QVariant> &row, TableKind kind, const char *name, 
 void MemoryStore::loadSamples()
 {
     // 示例名称：实时库只带标识，名称由配置装入。这里只放样例用到的几个，界面上照常显示。
-    bayNames_.insert(11, QStringLiteral("示例 1 号间隔"));
-    bayNames_.insert(12, QStringLiteral("示例 2 号间隔"));
-    unitNames_.insert(1, QStringLiteral("千伏"));
-    unitNames_.insert(2, QStringLiteral("安"));
-    unitNames_.insert(3, QStringLiteral("赫兹"));
-    unitNames_.insert(4, QStringLiteral("兆瓦"));
-    unitNames_.insert(5, QStringLiteral("千瓦时"));
+    names_.sites.insert(1, QStringLiteral("示例站"));
+    names_.bays.insert(11, QStringLiteral("示例 1 号间隔"));
+    names_.bays.insert(12, QStringLiteral("示例 2 号间隔"));
+    names_.units.insert(1, QStringLiteral("千伏"));
+    names_.units.insert(2, QStringLiteral("安"));
+    names_.units.insert(3, QStringLiteral("赫兹"));
+    names_.units.insert(4, QStringLiteral("兆瓦"));
+    names_.units.insert(5, QStringLiteral("千瓦时"));
+    names_.devices.insert(21, QStringLiteral("示例 1 号测控"));
+    names_.devices.insert(22, QStringLiteral("示例 2 号测控"));
+    names_.devices.insert(23, QStringLiteral("示例保护装置"));
+    names_.devices.insert(24, QStringLiteral("示例电能表"));
+    for (qint64 unit = 21; unit <= 24; ++unit) {
+        names_.deviceSites.insert(unit, 1);
+    }
 
     {
-        QVector<QVariant> row = makeRow(TableKind::Analog);
+        QVector<QVariant> row = blankRow(TableKind::Analog);
         put(row, TableKind::Analog, "YCSIGNALID", i64(101));
         put(row, TableKind::Analog, "YCSIGNALNAME", text("母线电压"));
         put(row, TableKind::Analog, "SITEID", i64(1));
@@ -253,7 +340,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Analog)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Analog);
+        QVector<QVariant> row = blankRow(TableKind::Analog);
         put(row, TableKind::Analog, "YCSIGNALID", i64(102));
         put(row, TableKind::Analog, "YCSIGNALNAME", text("线路电流"));
         put(row, TableKind::Analog, "SITEID", i64(1));
@@ -286,7 +373,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Analog)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Analog);
+        QVector<QVariant> row = blankRow(TableKind::Analog);
         put(row, TableKind::Analog, "YCSIGNALID", i64(103));
         put(row, TableKind::Analog, "YCSIGNALNAME", text("有功功率"));
         put(row, TableKind::Analog, "SITEID", i64(1));
@@ -311,7 +398,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Analog)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Analog);
+        QVector<QVariant> row = blankRow(TableKind::Analog);
         put(row, TableKind::Analog, "YCSIGNALID", i64(104));
         put(row, TableKind::Analog, "YCSIGNALNAME", text("系统频率"));
         put(row, TableKind::Analog, "SITEID", i64(1));
@@ -338,7 +425,7 @@ void MemoryStore::loadSamples()
     }
 
     {
-        QVector<QVariant> row = makeRow(TableKind::Digital);
+        QVector<QVariant> row = blankRow(TableKind::Digital);
         put(row, TableKind::Digital, "YXSIGNALID", i64(301));
         put(row, TableKind::Digital, "YXSIGNALNAME", text("断路器位置"));
         put(row, TableKind::Digital, "SITEID", i64(1));
@@ -360,7 +447,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Digital)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Digital);
+        QVector<QVariant> row = blankRow(TableKind::Digital);
         put(row, TableKind::Digital, "YXSIGNALID", i64(302));
         put(row, TableKind::Digital, "YXSIGNALNAME", text("隔离开关位置"));
         put(row, TableKind::Digital, "SITEID", i64(1));
@@ -377,7 +464,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Digital)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Digital);
+        QVector<QVariant> row = blankRow(TableKind::Digital);
         put(row, TableKind::Digital, "YXSIGNALID", i64(303));
         put(row, TableKind::Digital, "YXSIGNALNAME", text("保护动作"));
         put(row, TableKind::Digital, "SITEID", i64(1));
@@ -392,7 +479,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Digital)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Digital);
+        QVector<QVariant> row = blankRow(TableKind::Digital);
         put(row, TableKind::Digital, "YXSIGNALID", i64(304));
         put(row, TableKind::Digital, "YXSIGNALNAME", text("弹簧未储能"));
         put(row, TableKind::Digital, "SITEID", i64(1));
@@ -409,7 +496,7 @@ void MemoryStore::loadSamples()
     }
 
     {
-        QVector<QVariant> row = makeRow(TableKind::Power);
+        QVector<QVariant> row = blankRow(TableKind::Power);
         put(row, TableKind::Power, "YMSIGNALID", i64(401));
         put(row, TableKind::Power, "YMSIGNALNAME", text("正向有功电量"));
         put(row, TableKind::Power, "SITEID", i64(1));
@@ -435,7 +522,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Power)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Power);
+        QVector<QVariant> row = blankRow(TableKind::Power);
         put(row, TableKind::Power, "YMSIGNALID", i64(402));
         put(row, TableKind::Power, "YMSIGNALNAME", text("反向有功电量"));
         put(row, TableKind::Power, "SITEID", i64(1));
@@ -457,7 +544,7 @@ void MemoryStore::loadSamples()
     }
 
     {
-        QVector<QVariant> row = makeRow(TableKind::Control);
+        QVector<QVariant> row = blankRow(TableKind::Control);
         put(row, TableKind::Control, "CTRLSIGNALID", i64(201));
         put(row, TableKind::Control, "CTRLSIGNALNAME", text("断路器遥控"));
         put(row, TableKind::Control, "SITEID", i64(1));
@@ -479,7 +566,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Control)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Control);
+        QVector<QVariant> row = blankRow(TableKind::Control);
         put(row, TableKind::Control, "CTRLSIGNALID", i64(202));
         put(row, TableKind::Control, "CTRLSIGNALNAME", text("隔离开关遥控"));
         put(row, TableKind::Control, "SITEID", i64(1));
@@ -498,7 +585,7 @@ void MemoryStore::loadSamples()
     }
 
     {
-        QVector<QVariant> row = makeRow(TableKind::Calculation);
+        QVector<QVariant> row = blankRow(TableKind::Calculation);
         put(row, TableKind::Calculation, "CALCID", i64(501));
         put(row, TableKind::Calculation, "SITEID", i64(1));
         put(row, TableKind::Calculation, "EQUIPID", i64(1002));
@@ -509,7 +596,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Calculation)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Calculation);
+        QVector<QVariant> row = blankRow(TableKind::Calculation);
         put(row, TableKind::Calculation, "CALCID", i64(502));
         put(row, TableKind::Calculation, "SITEID", i64(1));
         put(row, TableKind::Calculation, "EQUIPID", i64(1002));
@@ -517,7 +604,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::Calculation)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::Calculation);
+        QVector<QVariant> row = blankRow(TableKind::Calculation);
         put(row, TableKind::Calculation, "CALCID", i64(503));
         put(row, TableKind::Calculation, "SITEID", i64(1));
         put(row, TableKind::Calculation, "EQUIPID", i64(1002));
@@ -527,7 +614,7 @@ void MemoryStore::loadSamples()
     }
 
     {
-        QVector<QVariant> row = makeRow(TableKind::BreakLimit);
+        QVector<QVariant> row = blankRow(TableKind::BreakLimit);
         put(row, TableKind::BreakLimit, "LOCALID", i64(1));
         put(row, TableKind::BreakLimit, "REMOTEID", i64(1));
         put(row, TableKind::BreakLimit, "SIGTYPE", i64(0));
@@ -546,7 +633,7 @@ void MemoryStore::loadSamples()
         rows_[static_cast<int>(TableKind::BreakLimit)].append(row);
     }
     {
-        QVector<QVariant> row = makeRow(TableKind::BreakLimit);
+        QVector<QVariant> row = blankRow(TableKind::BreakLimit);
         put(row, TableKind::BreakLimit, "LOCALID", i64(2));
         put(row, TableKind::BreakLimit, "REMOTEID", i64(1));
         put(row, TableKind::BreakLimit, "SIGTYPE", i64(0));
@@ -645,12 +732,13 @@ YcQueueItem MemoryStore::nextYc()
         qint64 status;
         qint64 broken;
     };
-    // BREAKLIMIT 随队列项带来，当作上游已经写好的结果。这里不比较限值。
+    // BREAKLIMIT 随队列项带来，当作上游已经写好的结果，取值同 scada 的越限状态（1 越上限、
+    // 4 越下下限）。这里不比较限值。
     static const Sample kScript[] = {
         {102, 390.0, 0, 0},
         {102, 430.0, 0, 1},
         {101, 110.6, 0, 0},
-        {104, 49.5, 0, 1}
+        {104, 49.5, 0, 4}
     };
     const int count = int(sizeof(kScript) / sizeof(kScript[0]));
     const Sample &sample = kScript[ycCursor_ % count];

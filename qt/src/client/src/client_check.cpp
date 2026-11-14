@@ -195,12 +195,14 @@ bool checkRealtime(TaskBar *bar, QString *error)
     }
     QApplication::processEvents();
     const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
-    if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 6) {
-        return failWith(error, QObject::tr("实时页不是六页"));
+    if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 7
+        || rt->page()->tableTabCount() != 6) {
+        return failWith(error, QObject::tr("实时页不是六张表加对点"));
     }
     const QStringList titles = QStringList()
         << QObject::tr("遥测") << QObject::tr("遥信") << QObject::tr("遥脉")
-        << QObject::tr("遥控") << QObject::tr("计算量") << QObject::tr("越限告警");
+        << QObject::tr("遥控") << QObject::tr("计算量") << QObject::tr("越限告警")
+        << QObject::tr("对点");
     for (int i = 0; i < titles.size(); ++i) {
         if (rt->page()->tabTitle(i) != titles.at(i)) {
             return failWith(error, QObject::tr("实时页签名不符：") + rt->page()->tabTitle(i));
@@ -611,7 +613,7 @@ bool checkInterruption(TaskBar *bar, QString *error) {
     if (whitePixels(breaker) > 0 || breaker->displayState().interrupted) {
         return failWith(error, QObject::tr("恢复后开关还画着白底块"));
     }
-    fresh.status = 1;
+    fresh.status = arp::realtime::kLiveQualityInvalid;
     source.setAnalog(*analog.constBegin(), fresh);
     const QString one = QObject::tr("本画面 1 个点通讯中断");
     if (!waitUntil(
@@ -796,7 +798,7 @@ bool checkHoverCard(TaskBar *bar, QString *error) {
         !text.contains(accident.text) || !text.contains(QObject::tr("挂牌："))) {
         return failWith(error, QObject::tr("信息卡内容不全：%1").arg(text));
     }
-    point.status = 1;
+    point.status = arp::realtime::kLiveQualityInvalid;
     point.timeTag = QDateTime::currentMSecsSinceEpoch();
     source.setDigital(4, point);
     if (!waitUntil([sld]() { return sld->cardText().contains(QObject::tr("无效")); }, 3000)) {

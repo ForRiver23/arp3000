@@ -127,6 +127,11 @@ bool LibrarySession::execScript(const QString &path, QString *errorMessage)
     return d->db->execScript(path, &statementCount, errorMessage);
 }
 
+arp::db::Database *LibrarySession::database() const
+{
+    return d->db;
+}
+
 SqlDialect LibrarySession::dialect() const
 {
     return d->config.driver.compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0

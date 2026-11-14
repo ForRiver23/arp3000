@@ -475,11 +475,6 @@ QString SyncEngine::lastReason() const
     return m_last.reason;
 }
 
-const SyncReport& SyncEngine::lastReport() const
-{
-    return m_last;
-}
-
 SyncReport SyncEngine::run(const QVector<NodeRoleRecord>& nodes,
                            const QVector<ChannelEndpoint>& endpoints)
 {

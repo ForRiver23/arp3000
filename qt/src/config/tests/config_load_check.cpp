@@ -13,6 +13,7 @@
 
 #include "arp/config/config_loader.h"
 #include "arp/config/config_lookup.h"
+#include "arp/config/config_values.h"
 
 #include "arp/db/database.h"
 
@@ -679,6 +680,66 @@ bool checkSetpointTypeError(arp::db::Database &db, QString *error) {
     return true;
 }
 
+/* 计算量与量纲：单独的装载函数（不在 load() 里）；按列名取值给出类型、NULL 和不认识的列。 */
+bool checkCalculationsAndUnits(arp::db::Database &db, const ConfigSnapshot &s, QString *error) {
+    QString sqlError;
+    if (!db.exec(QStringLiteral("INSERT INTO \"STDVALUNIT\" (\"VALUNITID\", \"VALUNITNAME\") "
+                                "VALUES (2, '合成量纲2')"),
+                 &sqlError)
+        || !db.exec(QStringLiteral("INSERT INTO \"STDVALUNIT\" (\"VALUNITID\", \"VALUNITNAME\", "
+                                   "\"TAGINFO\") VALUES (1, '合成量纲1', '')"),
+                    &sqlError)
+        || !db.execParams(QStringLiteral("INSERT INTO \"RTCALCULATION\" (\"CALCID\", \"SITEID\", "
+                                         "\"SIGNALTYPE\", \"SIGNALID\", \"EXPRESSION\") "
+                                         "VALUES (7, 1, 1, 2, ?)"),
+                          QList<DbParam>() << DbParam::bytes(QByteArray("a\0b", 3)), &sqlError)) {
+        *error = QString::fromUtf8("写入计算量与量纲失败: %1").arg(sqlError);
+        return false;
+    }
+    ConfigLoader loader;
+    QList<ConfigRow<arp::RTCALCULATION>> calcs;
+    QList<ConfigRow<arp::STDVALUNIT>> units;
+    if (!loader.loadCalculations(db, &calcs, error) || !loader.loadValueUnits(db, &units, error)) {
+        return false;
+    }
+    if (!expectInt(calcs.size(), 1, "RTCALCULATION 行数", error)
+        || !expectInt(units.size(), 2, "STDVALUNIT 行数", error)) {
+        return false;
+    }
+    const ConfigRow<arp::RTCALCULATION> &calc = calcs.at(0);
+    const ConfigRow<arp::RTANALOG> *analog = findAnalog(s, 1);
+    const ConfigRow<arp::RTANALOG> *nullValue = findAnalog(s, 2);
+    return expectInt(units.at(0).row.VALUNITID, 1, "量纲按主键升序", error)
+        && expectText(units.at(1).row.VALUNITNAME, QStringLiteral("合成量纲2"), "量纲 2 名", error)
+        && expectTrue(units.at(1).isNull(QStringLiteral("TAGINFO"))
+                          && !units.at(0).isNull(QStringLiteral("TAGINFO")),
+                      "量纲标签的 NULL 与空串", error)
+        && expectTrue(calc.row.EXPRESSION == QByteArray("a\0b", 3), "计算表达式按字节装载", error)
+        && expectTrue(calc.isNull(QStringLiteral("MIDCODE")) && calc.isNull(QStringLiteral("EQUIPID")),
+                      "计算量的可空列为 NULL", error)
+        && expectTrue(columnValue(calc, QStringLiteral("SIGNALID")).toLongLong() == 2
+                          && columnValue(calc, QStringLiteral("EXPRESSION")).toByteArray().size() == 3
+                          && !columnValue(calc, QStringLiteral("MIDCODE")).isValid(),
+                      "计算量按列名取值", error)
+        && expectTrue(analog != nullptr && nullValue != nullptr, "遥测 1、2 应能找到", error)
+        && expectTrue(columnValue(*analog, QStringLiteral("REALVALUE")).type() == QVariant::Double
+                          && columnValue(*analog, QStringLiteral("REALVALUE")).toDouble() == 12.5
+                          && columnValue(*analog, QStringLiteral("YCSIGNALNAME")).toString()
+                                 == QStringLiteral("测试遥测1")
+                          && columnValue(*analog, QStringLiteral("UNITID")).type()
+                                 == QVariant::LongLong,
+                      "遥测按列名取值的类型与值", error)
+        && expectTrue(!columnValue(*nullValue, QStringLiteral("REALVALUE")).isValid()
+                          && !columnValue(*analog, QStringLiteral("NOSUCHCOLUMN")).isValid(),
+                      "NULL 列与不认识的列给无效值", error)
+        && expectTrue(columnValue(s.digitals.at(0), QStringLiteral("YXSIGNALNAME")).toString()
+                              == QStringLiteral("测试遥信1")
+                          && columnValue(s.controls.at(0), QStringLiteral("TRIPPOINTID")).toLongLong()
+                                 == 2
+                          && columnValue(s.powers.at(0), QStringLiteral("SCALE")).toDouble() == 1.0,
+                      "遥信、遥控、遥脉按列名取值", error);
+}
+
 } // namespace
 
 int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
@@ -726,7 +787,7 @@ int runConfigLoadCheck(const QString &driverPath, const QString &schemaPath,
         || !checkDispatchTables(snapshot, &error)
         || !checkSetpoints(snapshot, &error) || !checkSetpointTypeError(db, &error)
         || !checkBinaryColumn(db, &error) || !checkTypeErrors(db, &error)
-        || !checkDecisionColumns(db, &error)
+        || !checkDecisionColumns(db, &error) || !checkCalculationsAndUnits(db, snapshot, &error)
         || !checkSemicolonScript(db, QDir(tempDir.path()).filePath(QStringLiteral("semicolon.sql")), &error)) {
         return fail(error);
     }

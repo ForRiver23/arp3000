@@ -35,6 +35,24 @@ LivePoint fromDigital(const rtdb::DigitalValue &raw)
     return point;
 }
 
+LivePoint fromPower(const rtdb::PowerValue &raw)
+{
+    LivePoint point;
+    point.value = raw.REALVALUE;
+    point.status = static_cast<qint64>(raw.STATUS);
+    point.timeTag = static_cast<qint64>(raw.CURRENTTIMETAG);
+    return point;
+}
+
+/* 没附着时每个点都是未找到。 */
+void allMissing(const QList<qint64> &ids, QList<LivePoint> *out, QList<bool> *found)
+{
+    for (int i = 0; i < ids.size(); ++i) {
+        out->append(LivePoint());
+        found->append(false);
+    }
+}
+
 QString attachErrorText(rtdb::WriteStatus status)
 {
     if (status == rtdb::kNoSegment) {
@@ -87,6 +105,14 @@ LiveDataSource::~LiveDataSource()
 {
 }
 
+void LiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                                QList<bool> *found) const
+{
+    out->clear();
+    found->clear();
+    allMissing(ids, out, found);
+}
+
 MemoryLiveDataSource::MemoryLiveDataSource()
 {
 }
@@ -99,6 +125,11 @@ void MemoryLiveDataSource::setAnalog(qint64 signalId, const LivePoint &point)
 void MemoryLiveDataSource::setDigital(qint64 signalId, const LivePoint &point)
 {
     m_digital.insert(signalId, point);
+}
+
+void MemoryLiveDataSource::setPower(qint64 signalId, const LivePoint &point)
+{
+    m_power.insert(signalId, point);
 }
 
 bool MemoryLiveDataSource::analog(qint64 signalId, LivePoint *out) const
@@ -119,30 +150,34 @@ bool MemoryLiveDataSource::digital(qint64 signalId, LivePoint *out) const
     return true;
 }
 
-void MemoryLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
-                                       QList<bool> *found) const
+void MemoryLiveDataSource::batch(const QMap<qint64, LivePoint> &points, const QList<qint64> &ids,
+                                 QList<LivePoint> *out, QList<bool> *found) const
 {
     out->clear();
     found->clear();
     for (int i = 0; i < ids.size(); ++i) {
-        LivePoint point;
-        const bool present = analog(ids.at(i), &point);
-        out->append(point);
-        found->append(present);
+        const QMap<qint64, LivePoint>::const_iterator it = points.constFind(ids.at(i));
+        out->append(it != points.constEnd() ? it.value() : LivePoint());
+        found->append(it != points.constEnd());
     }
+}
+
+void MemoryLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                                       QList<bool> *found) const
+{
+    batch(m_analog, ids, out, found);
 }
 
 void MemoryLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
                                         QList<bool> *found) const
 {
-    out->clear();
-    found->clear();
-    for (int i = 0; i < ids.size(); ++i) {
-        LivePoint point;
-        const bool present = digital(ids.at(i), &point);
-        out->append(point);
-        found->append(present);
-    }
+    batch(m_digital, ids, out, found);
+}
+
+void MemoryLiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                                      QList<bool> *found) const
+{
+    batch(m_power, ids, out, found);
 }
 
 bool MemoryLiveDataSource::acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person)
@@ -160,10 +195,16 @@ bool MemoryLiveDataSource::acknowledge(qint64 yxSignalId, qint64 timeTag, const 
 }
 
 QMap<qint64, LivePoint> *MemoryLiveDataSource::pointsOf(int pointType) {
+    if (pointType == 3) {
+        return &m_power;
+    }
     return pointType == 1 ? &m_analog : (pointType == 2 ? &m_digital : nullptr);
 }
 
 const QMap<qint64, LivePoint> *MemoryLiveDataSource::pointsOf(int pointType) const {
+    if (pointType == 3) {
+        return &m_power;
+    }
     return pointType == 1 ? &m_analog : (pointType == 2 ? &m_digital : nullptr);
 }
 
@@ -288,10 +329,7 @@ void RtdbLiveDataSource::analogBatch(const QList<qint64> &ids, QList<LivePoint> 
     out->clear();
     found->clear();
     if (!m_attached) {
-        for (int i = 0; i < ids.size(); ++i) {
-            out->append(LivePoint());
-            found->append(false);
-        }
+        allMissing(ids, out, found);
         return;
     }
     std::vector<rtdb::AnalogValue> raw;
@@ -310,10 +348,7 @@ void RtdbLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint>
     out->clear();
     found->clear();
     if (!m_attached) {
-        for (int i = 0; i < ids.size(); ++i) {
-            out->append(LivePoint());
-            found->append(false);
-        }
+        allMissing(ids, out, found);
         return;
     }
     std::vector<rtdb::DigitalValue> raw;
@@ -322,6 +357,25 @@ void RtdbLiveDataSource::digitalBatch(const QList<qint64> &ids, QList<LivePoint>
     for (int i = 0; i < ids.size(); ++i) {
         const bool here = i < static_cast<int>(present.size()) && present[static_cast<size_t>(i)];
         out->append(here ? fromDigital(raw[static_cast<size_t>(i)]) : LivePoint());
+        found->append(here);
+    }
+}
+
+void RtdbLiveDataSource::powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                                    QList<bool> *found) const
+{
+    out->clear();
+    found->clear();
+    if (!m_attached) {
+        allMissing(ids, out, found);
+        return;
+    }
+    std::vector<rtdb::PowerValue> raw;
+    std::vector<bool> present;
+    rtdb::RtdbMng::instance().readPowerBatch(toIds(ids), &raw, &present);
+    for (int i = 0; i < ids.size(); ++i) {
+        const bool here = i < static_cast<int>(present.size()) && present[static_cast<size_t>(i)];
+        out->append(here ? fromPower(raw[static_cast<size_t>(i)]) : LivePoint());
         found->append(here);
     }
 }

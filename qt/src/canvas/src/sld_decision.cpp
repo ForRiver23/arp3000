@@ -77,13 +77,17 @@ Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 ti
     if (!connected) {
         return Credibility::Disconnected;
     }
-    /* 人工置数、封锁的两位不算品质无效；人工值的时标不随现场走，也不按过期算（sld-runtime 第 7
-     * 节）。 */
-    const qint64 manualBits =
-        arp::realtime::kLiveQualityBlocked | arp::realtime::kLiveQualitySubstituted;
-    if (!present || (status & ~manualBits) != 0) {
+    /* 品质按 scada 的 quality.h：无效位（通讯中断时前置置上，值保持）是品质无效，非当前值位按
+     * 过期，人工置数也盖不过它们；溢出、测试等别的位不算通讯中断，照常显示值。 */
+    if (!present || (status & arp::realtime::kLiveQualityInvalid) != 0) {
         return Credibility::Invalid;
     }
+    if ((status & arp::realtime::kLiveQualityNonTopical) != 0) {
+        return Credibility::Stale;
+    }
+    /* 人工置数、封锁的值时标不随现场走，不按过期算（sld-runtime 第 7 节）。 */
+    const qint64 manualBits =
+        arp::realtime::kLiveQualityBlocked | arp::realtime::kLiveQualitySubstituted;
     if ((status & manualBits) != 0) {
         return Credibility::Normal;
     }

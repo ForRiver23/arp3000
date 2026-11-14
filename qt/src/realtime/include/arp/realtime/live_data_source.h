@@ -26,6 +26,11 @@ struct LivePoint {
  * 这两位不算品质无效，主接线图另画标记（docs/ui/sld-style.md 第 11 节）。 */
 const qint64 kLiveQualityBlocked = 0x10;
 const qint64 kLiveQualitySubstituted = 0x20;
+/* 断面品质里表示值不可信的两位（与 scada 的 quality.h 一致）：非当前值 NonTopical、无效
+ * Invalid。通讯中断时前置把端口下全部点置 Invalid（值保持），主接线图据此画通讯中断
+ * （sld-runtime 第 2 节）。 */
+const qint64 kLiveQualityNonTopical = 0x40;
+const qint64 kLiveQualityInvalid = 0x80;
 
 /* 人工置数与封锁的命令（docs/ui/sld-runtime.md 第 7 节）。action、pointType 的取值同实时库的
  * ManualAction（1 置数、2 取消置数、3 封锁、4 解除封锁）和 ManualPointType（1 遥测、2 遥信、3
@@ -39,7 +44,7 @@ struct ManualRequest {
     QString person;
 };
 
-/* 人机数据源：主接线图状态、实时六页、告警窗口都从这里取值，不直接碰内存样例或共享段。
+/* 人机数据源：主接线图状态、实时数据窗口、告警窗口都从这里取值，不直接碰内存样例或共享段。
  * 内存实现用于样例和自检；实时库实现附着到 arp_rtdbmng 建立的共享段，一次加锁批量读断面。 */
 class LiveDataSource {
 public:
@@ -53,6 +58,9 @@ public:
                              QList<bool> *found) const = 0;
     virtual void digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
                               QList<bool> *found) const = 0;
+    /* 遥脉（累计量）批量读，约定同上。缺省实现全部未找到，给只供遥测、遥信的数据源用。 */
+    virtual void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                            QList<bool> *found) const;
 
     /* 确认变位：写确认队列，由 scada 消费后清断面的 unacked。返回是否已排队。 */
     virtual bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) = 0;
@@ -73,6 +81,7 @@ public:
 
     void setAnalog(qint64 signalId, const LivePoint &point);
     void setDigital(qint64 signalId, const LivePoint &point);
+    void setPower(qint64 signalId, const LivePoint &point);
 
     bool analog(qint64 signalId, LivePoint *out) const override;
     bool digital(qint64 signalId, LivePoint *out) const override;
@@ -80,6 +89,8 @@ public:
                      QList<bool> *found) const override;
     void digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
                       QList<bool> *found) const override;
+    void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                    QList<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
     bool connected() const override;
     /* 内存实现按 scada 的规则立即执行（样例和自检用）：置数与封锁互斥，封锁没有实时值的点拒绝；
@@ -91,8 +102,12 @@ private:
     QMap<qint64, LivePoint> *pointsOf(int pointType);
     const QMap<qint64, LivePoint> *pointsOf(int pointType) const;
 
+    void batch(const QMap<qint64, LivePoint> &points, const QList<qint64> &ids,
+               QList<LivePoint> *out, QList<bool> *found) const;
+
     QMap<qint64, LivePoint> m_analog;
     QMap<qint64, LivePoint> m_digital;
+    QMap<qint64, LivePoint> m_power;
 };
 
 class RtdbLiveDataSource : public LiveDataSource {
@@ -109,6 +124,8 @@ public:
                      QList<bool> *found) const override;
     void digitalBatch(const QList<qint64> &ids, QList<LivePoint> *out,
                       QList<bool> *found) const override;
+    void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
+                    QList<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
     bool connected() const override;
     bool requestManual(const ManualRequest &request, QString *error) override;

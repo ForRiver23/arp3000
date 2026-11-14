@@ -1,0 +1,403 @@
+/*
+ * arp_operate_modify_check：在线修改统一提交入口的自检。
+ *
+ * 用法：arp_operate_modify_check <arp_db_sqlite 驱动> <sqlite 01_schema.sql> <oracle_structure.sql>
+ *       arp_operate_modify_check --help | --version
+ *
+ * 在临时目录建 SQLite 库，经入口提交三个版本（带数据改动、只记版本、一次多条改动），核对五张表
+ * 各列的填法；数据改动失败时数据和记录一起回滚；请求不对时什么也不写。最后把库里的日志按主备节点的
+ * 读法读出来，交给 DbModifyServer::applySync 从版本 0 起装，核对节点装得进。表号表对照结构文件核对。
+ * 返回 0 表示通过。
+ */
+
+#include "arp/db/database.h"
+#include "arp/db/transaction.h"
+#include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/operate/online_modify.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+#include <cstdio>
+
+namespace {
+
+using arp::DbParam;
+using arp::DbRow;
+using arp::DbValue;
+
+const char kProgramName[] = "arp_operate_modify_check";
+const char kVersionText[] = "arp_operate_modify_check 1.0";
+
+QStringList failures;
+
+void expect(bool condition, const QString &what)
+{
+    if (!condition) {
+        failures.append(what);
+    }
+}
+
+qint64 integerOf(const DbValue &cell)
+{
+    bool ok = false;
+    const qint64 value = cell.text().toLongLong(&ok);
+    return ok ? value : static_cast<qint64>(cell.text().toDouble());
+}
+
+QList<DbRow> rowsOf(arp::db::Database &db, const QString &sql)
+{
+    QList<DbRow> rows;
+    QString error;
+    if (!db.queryRows(sql, QList<DbParam>(), &rows, &error)) {
+        failures.append(QStringLiteral("查询失败：%1：%2").arg(sql, error));
+    }
+    return rows;
+}
+
+qint64 countOf(arp::db::Database &db, const QString &sql)
+{
+    const QList<DbRow> rows = rowsOf(db, sql);
+    return rows.isEmpty() ? -1 : integerOf(rows.first().first());
+}
+
+bool exec(arp::db::Database &db, const QString &sql, QString *error)
+{
+    return db.exec(sql, error);
+}
+
+// 表号表与结构文件的建表顺序一致。
+void checkTableTypes(const QString &structurePath)
+{
+    QFile file(structurePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        failures.append(QStringLiteral("读不到结构文件：%1").arg(structurePath));
+        return;
+    }
+    const QString text = QString::fromUtf8(file.readAll());
+    QVector<QString> names;
+    QRegularExpressionMatchIterator it =
+        QRegularExpression(QStringLiteral("^CREATE TABLE \"([A-Z0-9_]+)\""),
+                           QRegularExpression::MultilineOption)
+            .globalMatch(text);
+    while (it.hasNext()) {
+        names.append(it.next().captured(1));
+    }
+    expect(!names.isEmpty() && names == arp::operate::knownTableNames(),
+           QStringLiteral("表号表与结构文件的建表顺序不一致（%1 / %2 张）")
+               .arg(arp::operate::knownTableNames().size())
+               .arg(names.size()));
+    expect(arp::operate::tableTypeOf(QStringLiteral("AGVCADJUSTOBJ")) == 1
+               && arp::operate::tableTypeOf(QStringLiteral("NOSUCHTABLE")) == 0,
+           QStringLiteral("表号从 1 起，不认识的表是 0"));
+}
+
+arp::operate::OnlineModifyRequest request(const QString &summary)
+{
+    arp::operate::OnlineModifyRequest out;
+    out.summary = summary;
+    out.modifyUser = QStringLiteral("测试维护");
+    out.saveUser = QStringLiteral("测试维护");
+    out.source = arp::operate::OnlineModifySourceDbConfig;
+    return out;
+}
+
+// 三个版本：新增一个厂站（数据与记录同一事务）；改厂站、新增间隔（两条改动）；改画面（只记版本）。
+void checkCommits(arp::db::Database &db)
+{
+    arp::operate::OnlineModifyLog log(&db);
+    qint64 version = 0;
+    QString error;
+    arp::operate::OnlineModifyRequest first = request(QStringLiteral("新增厂站"));
+    first.changes.append(arp::operate::OnlineModifyChange::insert(QStringLiteral("CFGSITE"), 1));
+    expect(log.commit(first,
+                      [&db](QString *why) {
+                          return exec(db, QStringLiteral("INSERT INTO CFGSITE (SITEID, SITENAME, "
+                                                         "SITETYPE) VALUES (1, '测试站', 1)"),
+                                      why);
+                      },
+                      &version, &error)
+               && version == 1,
+           QStringLiteral("第一次提交：") + error);
+
+    arp::operate::OnlineModifyRequest second = request(QStringLiteral("改厂站、加间隔"));
+    second.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSITE"), 1));
+    second.changes.append(arp::operate::OnlineModifyChange::insert(QStringLiteral("CFGBAY"), 5));
+    expect(log.commit(second,
+                      [&db](QString *why) {
+                          return exec(db, QStringLiteral("UPDATE CFGSITE SET SITENAME = '改名站' "
+                                                         "WHERE SITEID = 1"),
+                                      why)
+                                 && exec(db, QStringLiteral("INSERT INTO CFGBAY (BAYID, BAYNAME, "
+                                                            "SITEID, ABNORMALFLASHFLAG) VALUES "
+                                                            "(5, '测试间隔', 1, 0)"),
+                                         why);
+                      },
+                      &version, &error)
+               && version == 2,
+           QStringLiteral("第二次提交：") + error);
+
+    arp::operate::OnlineModifyRequest third = request(QString());
+    third.source = arp::operate::OnlineModifySourcePicture;
+    third.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("PICFILEINFO"), 9));
+    expect(log.commit(third, &version, &error) && version == 3,
+           QStringLiteral("只记版本的提交：") + error);
+
+    // 数据改动失败：新增的厂站和这一版的记录一起回滚。
+    arp::operate::OnlineModifyRequest broken = request(QStringLiteral("会失败"));
+    broken.changes.append(arp::operate::OnlineModifyChange::insert(QStringLiteral("CFGSITE"), 2));
+    expect(!log.commit(broken,
+                       [&db](QString *why) {
+                           return exec(db, QStringLiteral("INSERT INTO CFGSITE (SITEID, SITENAME, "
+                                                          "SITETYPE) VALUES (2, '回滚站', 1)"),
+                                       why)
+                                  && exec(db, QStringLiteral("INSERT INTO NOSUCHTABLE VALUES (1)"),
+                                          why);
+                       },
+                       &version, &error),
+           QStringLiteral("数据改动失败时提交应失败"));
+    expect(countOf(db, QStringLiteral("SELECT COUNT(*) FROM CFGSITE WHERE SITEID = 2")) == 0
+               && countOf(db, QStringLiteral("SELECT COUNT(*) FROM RTMODIFYONLINE")) == 4,
+           QStringLiteral("失败的提交没有整体回滚"));
+
+    // 调用方自己开的事务：入口不另开，调用方回滚时记录一起没了。
+    {
+        arp::db::Transaction outer(&db);
+        arp::operate::OnlineModifyRequest inner = request(QStringLiteral("调用方的事务"));
+        inner.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSITE"), 1));
+        expect(outer.begin(&error) && log.commit(inner, &version, &error) && version == 4
+                   && db.inTransaction(),
+               QStringLiteral("调用方的事务里提交：") + error);
+        expect(outer.rollback(&error)
+                   && countOf(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG")) == 3,
+               QStringLiteral("调用方回滚后记录没有一起回滚"));
+    }
+
+    // 请求不对：什么也不写。
+    arp::operate::OnlineModifyRequest noUser = request(QStringLiteral("没有修改人"));
+    noUser.modifyUser.clear();
+    noUser.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("CFGSITE"), 1));
+    arp::operate::OnlineModifyRequest unknown = request(QStringLiteral("不认识的表"));
+    unknown.changes.append(arp::operate::OnlineModifyChange::update(QStringLiteral("NOSUCH"), 1));
+    expect(!log.commit(noUser, &version, &error) && !log.commit(unknown, &version, &error)
+               && !log.commit(request(QStringLiteral("没有改动")), &version, &error)
+               && countOf(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG")) == 3,
+           QStringLiteral("不对的请求也写了记录"));
+}
+
+// 五张表各列的填法。
+void checkColumns(arp::db::Database &db)
+{
+    const QList<DbRow> index = rowsOf(db, QStringLiteral("SELECT ID, INDEXID, MODIFYCONTENT, "
+                                                         "SAVEHISTORY, MODIFYUSER, SAVEUSER, "
+                                                         "INDEXTYPE, MODIFYTIME FROM "
+                                                         "CFGMODIFYINDEXLOG ORDER BY ID"));
+    expect(index.size() == 3 && integerOf(index.at(1).at(1)) == 2
+               && index.at(1).at(2).text() == QStringLiteral("改厂站、加间隔")
+               && integerOf(index.at(1).at(3)) == 1
+               && index.at(1).at(4).text() == QStringLiteral("测试维护")
+               && integerOf(index.at(1).at(6)) == 1 && index.at(2).at(2).isNull()
+               && integerOf(index.at(2).at(6)) == 2 && !index.at(0).at(7).isNull(),
+           QStringLiteral("CFGMODIFYINDEXLOG 填法不对"));
+    const QList<DbRow> logs = rowsOf(db, QStringLiteral("SELECT INDEXID, TABLETYPE, RECORDID, "
+                                                        "CONTENTBEFORE, CONTENTAFTER, RES FROM "
+                                                        "CFGMODIFYLOG ORDER BY ID"));
+    expect(logs.size() == 4 && integerOf(logs.at(2).at(0)) == 2
+               && integerOf(logs.at(2).at(1)) == arp::operate::tableTypeOf(QStringLiteral("CFGBAY"))
+               && integerOf(logs.at(2).at(2)) == 5 && logs.at(2).at(3).isNull()
+               && logs.at(2).at(4).isNull() && logs.at(2).at(5).isNull(),
+           QStringLiteral("CFGMODIFYLOG 填法不对"));
+    const QList<DbRow> online = rowsOf(db, QStringLiteral("SELECT ID, TABLENAME, UPDATEDBVERSION, "
+                                                          "MODIFYTYPE, DBTYPE, TABLETYPE FROM "
+                                                          "RTMODIFYONLINE ORDER BY ID"));
+    expect(online.size() == 4 && online.at(1).at(1).text() == QStringLiteral("CFGSITE")
+               && integerOf(online.at(1).at(2)) == 2 && integerOf(online.at(1).at(3)) == 2
+               && integerOf(online.at(2).at(3)) == 1 && integerOf(online.at(3).at(4)) == 0
+               && integerOf(online.at(3).at(5))
+                      == arp::operate::tableTypeOf(QStringLiteral("PICFILEINFO")),
+           QStringLiteral("RTMODIFYONLINE 填法不对"));
+    expect(countOf(db, QStringLiteral("SELECT COUNT(*) FROM TABLEMODIFYTIME")) == 3
+               && countOf(db, QStringLiteral("SELECT COUNT(*) FROM TABLEMODIFYTIME WHERE TABLEID = %1 "
+                                             "AND TABLENAME = 'CFGSITE'")
+                                  .arg(arp::operate::tableTypeOf(QStringLiteral("CFGSITE"))))
+                      == 1,
+           QStringLiteral("TABLEMODIFYTIME 不是每张表一行"));
+    const QList<DbRow> version =
+        rowsOf(db, QStringLiteral("SELECT ID, MODIFYFLAG, MODIFYRESULT, DBVERSION FROM DBMODIFYVERSION"));
+    expect(version.size() == 1 && integerOf(version.at(0).at(0)) == 1
+               && integerOf(version.at(0).at(1)) == 1 && integerOf(version.at(0).at(2)) == 1
+               && !version.at(0).at(3).isNull(),
+           QStringLiteral("DBMODIFYVERSION 不是一行已发布、成功"));
+}
+
+arp::dbmodify::Nullable<QString> nullableText(const DbValue &cell)
+{
+    return cell.isNull() || cell.text().isEmpty()
+               ? arp::dbmodify::Nullable<QString>::null()
+               : arp::dbmodify::Nullable<QString>::from(cell.text());
+}
+
+arp::dbmodify::Nullable<QDateTime> nullableDate(const DbValue &cell)
+{
+    const QDateTime when = QDateTime::fromString(cell.text(), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+    return when.isValid() ? arp::dbmodify::Nullable<QDateTime>::from(when)
+                          : arp::dbmodify::Nullable<QDateTime>::null();
+}
+
+// 按主备节点装库的读法（standby 的 ModifyLogStore::readLog）读出日志，从版本 0 起装进内存日志。
+void checkNodeLoads(arp::db::Database &db)
+{
+    arp::dbmodify::VersionSyncSnapshot snapshot;
+    const QList<DbRow> index = rowsOf(db, QStringLiteral("SELECT ID, INDEXID, MODIFYTIME, MODIFYCONTENT, "
+                                                         "SAVEHISTORY, MODIFYUSER, SAVEUSER, INDEXTYPE "
+                                                         "FROM CFGMODIFYINDEXLOG ORDER BY INDEXID, ID"));
+    for (int i = 0; i < index.size(); ++i) {
+        arp::dbmodify::CfgModifyIndexLogRow row;
+        row.id = integerOf(index.at(i).at(0));
+        row.indexId = integerOf(index.at(i).at(1));
+        row.modifyTime = nullableDate(index.at(i).at(2)).value;
+        row.modifyContent = nullableText(index.at(i).at(3));
+        row.saveHistory = integerOf(index.at(i).at(4));
+        row.modifyUser = index.at(i).at(5).text();
+        row.saveUser = index.at(i).at(6).text();
+        row.indexType = integerOf(index.at(i).at(7));
+        snapshot.indexLogs.append(row);
+    }
+    const QList<DbRow> logs = rowsOf(db, QStringLiteral("SELECT ID, INDEXID, TABLETYPE, RECORDID, "
+                                                        "CONTENTBEFORE, CONTENTAFTER, RES FROM "
+                                                        "CFGMODIFYLOG ORDER BY INDEXID, ID"));
+    for (int i = 0; i < logs.size(); ++i) {
+        arp::dbmodify::CfgModifyLogRow row;
+        row.id = integerOf(logs.at(i).at(0));
+        row.indexId = integerOf(logs.at(i).at(1));
+        row.tableType = integerOf(logs.at(i).at(2));
+        row.recordId = integerOf(logs.at(i).at(3));
+        row.contentBefore = nullableText(logs.at(i).at(4));
+        row.contentAfter = nullableText(logs.at(i).at(5));
+        row.res = nullableText(logs.at(i).at(6));
+        snapshot.modifyLogs.append(row);
+    }
+    const QList<DbRow> online = rowsOf(db, QStringLiteral("SELECT ID, TABLETYPE, TABLENAME, RECORDID, "
+                                                          "MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, "
+                                                          "DBTYPE FROM RTMODIFYONLINE ORDER BY "
+                                                          "UPDATEDBVERSION, ID"));
+    for (int i = 0; i < online.size(); ++i) {
+        arp::dbmodify::RtModifyOnlineRow row;
+        row.id = integerOf(online.at(i).at(0));
+        row.tableType = integerOf(online.at(i).at(1));
+        row.tableName = nullableText(online.at(i).at(2));
+        row.recordId = integerOf(online.at(i).at(3));
+        row.modifyTime = nullableDate(online.at(i).at(4));
+        row.updateDbVersion = integerOf(online.at(i).at(5));
+        row.modifyType = integerOf(online.at(i).at(6));
+        row.dbType = integerOf(online.at(i).at(7));
+        snapshot.currentVersion = qMax(snapshot.currentVersion, row.updateDbVersion);
+        snapshot.onlineRows.append(row);
+    }
+    const QList<DbRow> tables =
+        rowsOf(db, QStringLiteral("SELECT TABLEID, TABLENAME, MODIFYTIME FROM TABLEMODIFYTIME ORDER BY TABLEID"));
+    for (int i = 0; i < tables.size(); ++i) {
+        arp::dbmodify::TableModifyTimeRow row;
+        row.tableId = integerOf(tables.at(i).at(0));
+        row.tableName = nullableText(tables.at(i).at(1));
+        row.modifyTime = nullableDate(tables.at(i).at(2));
+        snapshot.tableModifyTimes.append(row);
+    }
+    const QList<DbRow> versions =
+        rowsOf(db, QStringLiteral("SELECT ID, MODIFYFLAG, DBVERSION, MODIFYRESULT FROM DBMODIFYVERSION ORDER BY ID"));
+    if (!versions.isEmpty()) {
+        arp::dbmodify::DbModifyVersionRow row;
+        row.id = integerOf(versions.first().at(0));
+        row.modifyFlag = arp::dbmodify::Nullable<qint64>::from(integerOf(versions.first().at(1)));
+        row.dbVersion = nullableDate(versions.first().at(2));
+        row.modifyResult = arp::dbmodify::Nullable<qint64>::from(integerOf(versions.first().at(3)));
+        snapshot.dbModifyVersion = arp::dbmodify::Nullable<arp::dbmodify::DbModifyVersionRow>::from(row);
+    }
+    arp::dbmodify::DbModifyServer server;
+    const arp::dbmodify::ApplyResult result = server.applySync(snapshot);
+    expect(result.ok && result.version == 3 && server.currentVersion() == 3,
+           QStringLiteral("主备节点装不进入口写的日志：") + result.message);
+    // 装进去以后节点接着提交，版本号接在库里的后面。
+    arp::dbmodify::OnlineModifyBatch batch;
+    batch.modifyUser = QStringLiteral("节点");
+    batch.saveUser = QStringLiteral("节点");
+    arp::dbmodify::OnlineModifyItem item;
+    item.tableType = arp::operate::tableTypeOf(QStringLiteral("CFGSITE"));
+    item.tableId = item.tableType;
+    item.recordId = 1;
+    batch.items.append(item);
+    expect(server.commit(batch).version == 4, QStringLiteral("装入后节点的下一个版本不是 4"));
+}
+
+int run(const QStringList &args)
+{
+    checkTableTypes(args.at(3));
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        failures.append(QStringLiteral("无法建立临时目录"));
+        return 1;
+    }
+    const QString ini = QDir(dir.path()).filePath(QStringLiteral("modify.ini"));
+    QFile file(ini);
+    if (!file.open(QIODevice::WriteOnly)) {
+        failures.append(QStringLiteral("写不了临时配置"));
+        return 1;
+    }
+    file.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                   .arg(args.at(1), QDir(dir.path()).filePath(QStringLiteral("modify.sqlite")))
+                   .toUtf8());
+    file.close();
+    arp::db::Database db;
+    QString error;
+    if (!db.loadFromIni(ini, &error) || !db.open(&error) || !db.execScript(args.at(2), nullptr, &error)) {
+        failures.append(QStringLiteral("建库失败：%1").arg(error));
+        return 1;
+    }
+    expect(db.supportsTransactions(), QStringLiteral("SQLite 驱动应支持事务"));
+    checkCommits(db);
+    checkColumns(db);
+    checkNodeLoads(db);
+    db.close();
+    return failures.isEmpty() ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const QStringList args = app.arguments();
+    if (args.contains(QStringLiteral("--help"))) {
+        std::printf("用法: %s <arp_db_sqlite 驱动> <sqlite 01_schema.sql> <oracle_structure.sql>\n"
+                    "      %s --help | --version\n"
+                    "经在线修改统一入口提交几个版本，核对五张表的填法、回滚，以及主备节点装得进。\n",
+                    kProgramName, kProgramName);
+        return 0;
+    }
+    if (args.contains(QStringLiteral("--version"))) {
+        std::printf("%s\n", kVersionText);
+        return 0;
+    }
+    if (args.size() != 4) {
+        std::fprintf(stderr, "%s: 需要 3 个参数，用 --help 查看用法\n", kProgramName);
+        return 2;
+    }
+    const int code = run(args);
+    QTextStream err(stderr);
+    err.setCodec("UTF-8");
+    for (int i = 0; i < failures.size(); ++i) {
+        err << kProgramName << ": " << failures.at(i) << '\n';
+    }
+    err.flush();
+    if (code == 0) {
+        QTextStream out(stdout);
+        out.setCodec("UTF-8");
+        out << kProgramName << QStringLiteral(": 通过\n");
+    }
+    return code;
+}

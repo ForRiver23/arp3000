@@ -9,9 +9,8 @@ namespace dbsync {
 // 无库时的版本通道。内容只在内存里，字段仍对应已有列。
 class MemoryVersionChannel : public IDbModifyVersionChannel {
 public:
-    explicit MemoryVersionChannel(qint64 nodeId);
+    MemoryVersionChannel();
 
-    qint64 nodeId() const;
     int revision() const;
 
     bool setSnapshot(const VersionChannelSnapshot& snapshot, QString* error);
@@ -20,7 +19,6 @@ public:
     bool replaceWith(const VersionChannelSnapshot& primary, QString* error) override;
 
 private:
-    qint64 m_nodeId;
     int m_revision;
     VersionChannelSnapshot m_snapshot;
 };

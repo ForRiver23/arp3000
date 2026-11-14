@@ -63,6 +63,9 @@ bool SceneEditor::runEdit(const QString &text, const std::function<int(CanvasSce
         *m_data = before;
         return false;
     }
+    if (m_afterEdit) {
+        m_afterEdit(*m_data);
+    }
     const CanvasSceneData after = *m_data;
     m_stack->push(new SceneEditCommand(m_data, text, before, after));
     return true;
@@ -78,11 +81,19 @@ void SceneEditor::commitLiveEdit(const QString &text, const CanvasSceneData &bef
     if (m_data == 0) {
         return;
     }
-    const CanvasSceneData after = *m_data;
-    if (after.toQtContent() == before.toQtContent()) {
+    if (m_data->toQtContent() == before.toQtContent()) {
         return;
     }
+    if (m_afterEdit) {
+        m_afterEdit(*m_data);
+    }
+    const CanvasSceneData after = *m_data;
     m_stack->push(new SceneEditCommand(m_data, text, before, after));
+}
+
+void SceneEditor::setAfterEdit(const std::function<int(CanvasSceneData &)> &tidy)
+{
+    m_afterEdit = tidy;
 }
 
 bool SceneEditor::move(const QStringList &ids, qreal dx, qreal dy)

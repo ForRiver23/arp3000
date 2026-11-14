@@ -7,7 +7,10 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/symbol_colors.h"
+#include "color_swatch.h"
 
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QFont>
 #include <QFontMetrics>
@@ -37,10 +40,19 @@ const int kHeaderRole = Qt::UserRole + 1;
 const int kGraIdRole = Qt::UserRole + 2;
 const int kNameRole = Qt::UserRole + 3;
 
-/* 按要的尺寸现画图元，任意缩放比都清楚。图形按设计尺寸的宽高比放在正中，四周留一成空。 */
+/* 一次设备（有端子、接进电气接线的图元）按电压等级着色；曲线、信号灯、压板、目录型标注没有端子。 */
+bool takesVoltage(symbols::SymbolKind kind) {
+    return !symbols::SymbolKindTable::info(kind).terminals.isEmpty();
+}
+
+const qreal kNoVoltage = 0.0;
+
+/* 按要的尺寸现画图元，任意缩放比都清楚。底色同编辑画布（黑底，studio-frame 第 2 节），图形按设计
+ * 尺寸的宽高比放在正中，四周留一成空；一次设备按电压等级着色。 */
 class SymbolIconEngine : public QIconEngine {
 public:
-    explicit SymbolIconEngine(symbols::SymbolKind kind) : m_kind(kind) {}
+    SymbolIconEngine(symbols::SymbolKind kind, double voltageKv)
+        : m_kind(kind), m_voltageKv(voltageKv) {}
 
     void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
         Q_UNUSED(state);
@@ -59,11 +71,14 @@ public:
         target.moveCenter(room.center());
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->fillRect(rect, QColor(0, 0, 0));
         if (mode == QIcon::Disabled) {
             painter->setOpacity(0.4);
         }
-        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolState::Normal, target,
-                                       symbols::SymbolLook());
+        symbols::SymbolLook look;
+        look.onDark = true;
+        look.voltageKv = takesVoltage(m_kind) ? m_voltageKv : kNoVoltage;
+        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolState::Normal, target, look);
         painter->restore();
     }
 
@@ -78,10 +93,11 @@ public:
         return result;
     }
 
-    QIconEngine *clone() const override { return new SymbolIconEngine(m_kind); }
+    QIconEngine *clone() const override { return new SymbolIconEngine(m_kind, m_voltageKv); }
 
 private:
     symbols::SymbolKind m_kind;
+    double m_voltageKv;
 };
 
 /* 段标题占满一整行，图元格大小一样。 */
@@ -103,10 +119,11 @@ private:
     QSize m_tile;
 };
 
-/* 拖出去的数据和原来模板树一致：「GRAID|名称」。 */
+/* 拖出去的数据：「GRAID|名称|电压等级（千伏，0 不着色）」；前两段和原来模板树一致。 */
 class TileList : public QListWidget {
 public:
-    explicit TileList(QWidget *parent) : QListWidget(parent) {}
+    TileList(QWidget *parent, const SymbolPalette *palette)
+        : QListWidget(parent), m_palette(palette) {}
 
 protected:
     QStringList mimeTypes() const override {
@@ -121,7 +138,8 @@ protected:
         const QListWidgetItem *item = items.first();
         mime->setData(QLatin1String(arp::studio::kSymbolMimeType),
                       (QString::number(item->data(kGraIdRole).toLongLong()) + QLatin1Char('|') +
-                       item->data(kNameRole).toString())
+                       item->data(kNameRole).toString() + QLatin1Char('|') +
+                       QString::number(m_palette->voltageKv()))
                           .toUtf8());
         return mime;
     }
@@ -131,17 +149,36 @@ protected:
         // 段标题的宽度跟着视口走，宽度变了要重新排。
         doItemsLayout();
     }
+
+private:
+    const SymbolPalette *m_palette;
 };
 
 }  // namespace
 
 SymbolPalette::SymbolPalette(arp::studio::StudioContext *context, QWidget *parent)
-    : QWidget(parent), m_search(new QLineEdit(this)), m_list(new TileList(this)) {
+    : QWidget(parent),
+      m_search(new QLineEdit(this)),
+      m_voltage(new QComboBox(this)),
+      m_list(new TileList(this, this)) {
     setObjectName(QStringLiteral("nav.symbols"));
     m_search->setObjectName(QStringLiteral("nav.symbols.search"));
     m_search->setPlaceholderText(trPalette("搜索图元名称或编号"));
     m_search->setClearButtonEnabled(true);
     m_list->setObjectName(QStringLiteral("nav.symbols.list"));
+    // 电压等级：「不着色」加各级，每项前面一块色样；缺省 35kV。
+    m_voltage->setObjectName(QStringLiteral("nav.symbols.voltage"));
+    m_voltage->setToolTip(trPalette("一次设备的预览和拖到画布上的图元按这个电压等级着色"));
+    m_voltage->addItem(trPalette("不着色"), kNoVoltage);
+    const QList<double> levels = arp::ui::SymbolColors::voltageLevels();
+    for (int i = 0; i < levels.size(); ++i) {
+        m_voltage->addItem(QIcon(colorSwatch(m_voltage->fontMetrics(),
+                                             arp::ui::SymbolColors::voltage(levels.at(i)))),
+                           arp::ui::SymbolColors::voltageName(levels.at(i)), levels.at(i));
+    }
+    m_voltage->setCurrentIndex(qMax(0, m_voltage->findData(35.0)));
+    connect(m_voltage, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+            [this]() { repaintPreviews(); });
 
     // 格子大小按字体量：预览图三行字高，格宽再留出名称的余量。
     const QFontMetrics metrics(font());
@@ -168,6 +205,7 @@ SymbolPalette::SymbolPalette(arp::studio::StudioContext *context, QWidget *paren
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(gap);
     root->addWidget(m_search);
+    root->addWidget(m_voltage);
     root->addWidget(m_list, 1);
 
     connect(m_search, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
@@ -180,6 +218,38 @@ QListWidget *SymbolPalette::list() const {
 
 QLineEdit *SymbolPalette::searchBox() const {
     return m_search;
+}
+
+QComboBox *SymbolPalette::voltageBox() const {
+    return m_voltage;
+}
+
+double SymbolPalette::voltageKv() const {
+    return m_voltage->currentData().toDouble();
+}
+
+void SymbolPalette::setVoltageKv(double kv) {
+    const int index = m_voltage->findData(kv);
+    if (index >= 0) {
+        m_voltage->setCurrentIndex(index);
+    }
+}
+
+QPixmap SymbolPalette::preview(qint64 graId, int side) const {
+    SymbolIconEngine engine(static_cast<symbols::SymbolKind>(graId), voltageKv());
+    return engine.pixmap(QSize(side, side), QIcon::Normal, QIcon::Off);
+}
+
+/* 换了电压等级，全部格子按新的颜色重画。 */
+void SymbolPalette::repaintPreviews() {
+    const double kv = voltageKv();
+    for (int i = 0; i < m_list->count(); ++i) {
+        QListWidgetItem *item = m_list->item(i);
+        if (!item->data(kHeaderRole).toBool()) {
+            item->setIcon(QIcon(new SymbolIconEngine(
+                static_cast<symbols::SymbolKind>(item->data(kGraIdRole).toLongLong()), kv)));
+        }
+    }
 }
 
 void SymbolPalette::fill(arp::studio::StudioContext *context) {
@@ -219,7 +289,8 @@ void SymbolPalette::fill(arp::studio::StudioContext *context) {
             if (!symbols::SymbolKindTable::contains(kind)) {
                 continue;
             }
-            QListWidgetItem *item = new QListWidgetItem(QIcon(new SymbolIconEngine(kind)), list.at(i).second);
+            QListWidgetItem *item = new QListWidgetItem(
+                QIcon(new SymbolIconEngine(kind, voltageKv())), list.at(i).second);
             item->setData(kGraIdRole, list.at(i).first);
             item->setData(kNameRole, list.at(i).second);
             item->setToolTip(trPalette("%1（GRAID %2）\n拖到画布上放置").arg(list.at(i).second).arg(list.at(i).first));

@@ -3,6 +3,7 @@
 
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/decision_policy_codec.h"
+#include "arp/canvas/voltage_inference.h"
 #include "element_profile.h"
 
 #include <QDialog>
@@ -44,7 +45,8 @@ enum class LinkSlot { Primary, Hide, Decision };
  * 遥测显示是「数值量」，照 NS3000 原界面；其余种类同一风格。
  * 窗里改的是一份副本：「应用」把副本作为一条撤销命令写进画面（不关窗），「确定」应用后关窗，「取消」丢掉副本。
  * 关联用「数据库链接」从厂站 → 间隔 → 装置 → 点里选，「取消链接」清掉；路径照 NS3000
- * 写成「表.厂站.间隔.信号.字段」。 决策页（图符、颜色、背景、显示）编辑同一份四状态策略，存进
+ * 写成「表.厂站.间隔.信号.字段」。一次设备的电压等级缺省「自动（按接线）」，下拉第一项显示按接线识别的
+ * 结果，选具体等级就是手工指定（voltage_inference.h）。决策页（图符、颜色、背景、显示）编辑同一份四状态策略，存进
  * SYMBOLGRPPOLICYINFO.REMARK（第 2 版编码）： 应用时写进画面内容里的副本，保存画面时写回库。
  */
 class ElementDialog : public QDialog {
@@ -91,7 +93,8 @@ private:
     QGroupBox *buildImageGroup(QWidget *parent);
     QGroupBox *buildJumpGroup(QWidget *parent);
     QGroupBox *buildLinkGroup(LinkSlot slot, const QString &title, QWidget *parent);
-    QComboBox *voltageCombo(double kv, QWidget *parent) const;
+    QComboBox *voltageCombo(double kv, bool automatic, const QString &noneText,
+                            QWidget *parent) const;
     void editStroke();
     void editText();
     void pickSignal(LinkSlot slot);
@@ -99,6 +102,7 @@ private:
     void refreshPlace();
     void refreshSample();
     void refreshStates();
+    void refreshVoltage();
     void collect();
     QList<PointTableKind> kindsFor(LinkSlot slot) const;
     QString decisionRemark() const;
@@ -126,8 +130,11 @@ private:
     QLineEdit *m_name;
     QLineEdit *m_site;
     QLineEdit *m_bay;
+    // 电压等级：第一项「自动（按接线）」，后面跟着这项按接线识别出的电压；下面一行说明来源和冲突。
     QComboBox *m_voltage;
     QComboBox *m_lowVoltage;
+    QLabel *m_voltageHint;
+    QLabel *m_lowVoltageHint;
     QCheckBox *m_handcart;
     QLineEdit *m_format;
     QComboBox *m_align;

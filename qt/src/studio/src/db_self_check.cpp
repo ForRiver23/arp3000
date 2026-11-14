@@ -1,8 +1,11 @@
 #include "db_self_check.h"
 
+#include "arp/canvas/picture_repository.h"
 #include "arp/db/database.h"
+#include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
+#include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "sample_alignment_check.h"
 #include "synthetic_fixture.h"
@@ -169,6 +172,50 @@ bool checkBuffer(const QString &iniPath, QString *failure) {
     return true;
 }
 
+/* 画面的新建、改名、删除经在线修改统一入口：每次一个版本，画面行和场景行各一条明细，
+ * 修改人是登录用户，来源是画面（INDEXTYPE 2）。 */
+bool checkPictureVersions(const QString &iniPath, QString *failure) {
+    QString error;
+    StudioStore store;
+    if (!store.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("接库失败: ") + error;
+        return false;
+    }
+    MessageLog log;
+    StudioContext context(&store, &log);
+    arp::ui::Session session;
+    session.begin(QStringLiteral("合成维护"), arp::ui::Role::Maintenance);
+    context.setSession(session, SessionOrigin::Local);
+    arp::canvas::PictureRepository *pictures = arp::canvas::PictureRepository::of(&context);
+    arp::db::Database *db = store.database();
+    const auto count = [db](const QString &sql) {
+        QList<DbRow> rows;
+        QString ignored;
+        return db->queryRows(sql, QList<DbParam>(), &rows, &ignored) && !rows.isEmpty()
+                   ? rows.first().first().text().toLongLong()
+                   : -1;
+    };
+    const qint64 before = count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG"));
+    qint64 picId = 0;
+    if (!pictures->create(QStringLiteral("合成画面"), 1, &picId, &error) ||
+        !pictures->rename(picId, QStringLiteral("合成画面二"), &error) || !pictures->remove(picId, &error)) {
+        *failure = QStringLiteral("画面新建、改名、删除失败: ") + error;
+        return false;
+    }
+    const QString picture = QString::number(picId);
+    if (count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE INDEXTYPE = 2 AND "
+                             "MODIFYUSER = '合成维护'")) != before + 3 ||
+        count(QStringLiteral("SELECT COUNT(*) FROM RTMODIFYONLINE WHERE RECORDID = %1 AND "
+                             "TABLENAME = 'PICFILEINFO'").arg(picture)) != 3 ||
+        count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYLOG WHERE RECORDID = %1").arg(picture)) != 6 ||
+        count(QStringLiteral("SELECT MODIFYTYPE FROM RTMODIFYONLINE WHERE ID = (SELECT MAX(ID) FROM "
+                             "RTMODIFYONLINE)")) != 3) {
+        *failure = QStringLiteral("画面改动没有按版本记进在线修改记录");
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
@@ -198,7 +245,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
         builder.close();
     }
     QString failure;
-    if (!checkStore(iniPath, &failure) || !checkBuffer(iniPath, &failure)) {
+    if (!checkStore(iniPath, &failure) || !checkBuffer(iniPath, &failure) ||
+        !checkPictureVersions(iniPath, &failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

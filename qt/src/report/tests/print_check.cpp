@@ -3,7 +3,8 @@
  * 核对：打印设置（份数、自动打印、打印时间）的存取与 OLE 日期换算、本机页面设置的存取、
  * 打印份数（两份的 PDF 页数是一份的两倍）、报表页的打印接口，以及定时自动打印：
  * 不到时间不打、到时间打上一期（日报前一天、月报上个月）、同一进程不重打、
- * 重启后看报表存档不重打、第二天再打、没打开自动打印的报表不打、本机开关。
+ * 重启后看报表存档不重打、第二天再打、没打开自动打印的报表不打、本机开关；
+ * 运行出错的报表不打不存档，报表清单读不出来时界面只提示一次。
  * 临时 SQLite 库与合成历史；本机设置写进临时目录里的 ini，不碰用户的设置。
  */
 
@@ -32,6 +33,7 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QTime>
+#include <QtDebug>
 
 #include <cmath>
 #include <cstdio>
@@ -47,6 +49,16 @@ const char kProgram[] = "arp_report_print_check";
 
 int g_failures = 0;
 int g_checks = 0;
+
+/* 自动打印的底层原文只写 qWarning，这里把警告文字收下来，核对原文没有进界面。 */
+QStringList g_warnings;
+
+void captureWarning(QtMsgType type, const QMessageLogContext &, const QString &text)
+{
+    if (type == QtWarningMsg) {
+        g_warnings.append(text);
+    }
+}
 
 QTextStream &errorStream()
 {
@@ -254,9 +266,74 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
                && !failures.join(QLatin1Char(';')).contains(QStringLiteral("no-such-dir")),
            QStringLiteral("打印失败只报业务说法：") + failures.join(QLatin1Char(';')));
 
+    /* 计算出错：登记表读不出来，报表算不下去。不打、不存档，界面只给业务说法，底层原文只进日志。
+     * 临时把登记表改名，核对完改回来。 */
+    ReportAutoPrinter calc(db);
+    calc.setSettings(settings);
+    calc.setPdfDirectory(output);
+    QStringList calcShown;
+    QObject::connect(&calc, &ReportAutoPrinter::reportFailed,
+                     [&calcShown](qint64, const QString &message) { calcShown.append(message); });
+    QStringList calcMessages;
+    g_warnings.clear();
+    const QtMessageHandler previous = qInstallMessageHandler(captureWarning);
+    expect(db->exec(QStringLiteral("ALTER TABLE HTDAYSTORE RENAME TO HTDAYSTORE_OFF"), &error),
+           QStringLiteral("临时改名登记表：") + error);
+    const int calcPrinted = calc.checkNow(at(2026, 1, 15, 8, 0), &calcMessages);
+    expect(db->exec(QStringLiteral("ALTER TABLE HTDAYSTORE_OFF RENAME TO HTDAYSTORE"), &error),
+           QStringLiteral("改回登记表：") + error);
+    qInstallMessageHandler(previous);
+    expect(calcPrinted == 0 && calcShown == (QStringList() << QStringLiteral("自动打印失败：计算出错")),
+           QStringLiteral("计算出错不打印，只发业务说法：") + calcShown.join(QLatin1Char(';')));
+    expect(!QFile::exists(output + QStringLiteral("/report-1-20260114.pdf")), QStringLiteral("计算出错的报表没有打出 PDF"));
+    expect(archive.listArchives(1, &archives, &error) && archives.size() == 2,
+           QStringLiteral("计算出错的报表不存档"));
+    expect(g_warnings.join(QLatin1Char('\n')).contains(QStringLiteral("HTDAYSTORE"))
+               && !calcShown.join(QLatin1Char(';')).contains(QStringLiteral("HTDAYSTORE")),
+           QStringLiteral("计算的底层原文只进日志，界面没有"));
+
     expect(!ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("本机缺省不承担自动打印"));
     ReportAutoPrinter::setEnabledOnThisMachine(true, settings);
     expect(ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("打开本机的自动打印"));
+}
+
+/* 报表清单读不出来：界面只提示一次，连续失败不重发，读成功后复位，恢复后再失败再提示。
+ * 用另一个连接到同一库文件的会话，关了再开。 */
+void checkListFailure(const QString &ini, QSettings *settings, const QString &dir)
+{
+    arp::db::Database spare;
+    QString error;
+    expect(spare.loadFromIni(ini, &error) && spare.open(&error), QStringLiteral("另开一个库连接：") + error);
+    QDir().mkpath(dir + QStringLiteral("/list"));
+    ReportAutoPrinter flaky(&spare);
+    flaky.setSettings(settings);
+    flaky.setPdfDirectory(dir + QStringLiteral("/list"));
+    QList<qint64> shownIds;
+    QStringList shown;
+    QObject::connect(&flaky, &ReportAutoPrinter::reportFailed, [&shownIds, &shown](qint64 id, const QString &message) {
+        shownIds.append(id);
+        shown.append(message);
+    });
+    QStringList messages;
+    g_warnings.clear();
+    const QtMessageHandler previous = qInstallMessageHandler(captureWarning);
+
+    spare.close();
+    expect(flaky.checkNow(at(2026, 1, 11, 9, 0), &messages) == 0
+               && shown == (QStringList() << QStringLiteral("自动打印失败：读取报表清单失败"))
+               && shownIds == (QList<qint64>() << 0),
+           QStringLiteral("清单读不出来只提示一次，编号为 0：") + shown.join(QLatin1Char(';')));
+    expect(flaky.checkNow(at(2026, 1, 11, 9, 1), &messages) == 0 && shown.size() == 1,
+           QStringLiteral("连续失败不重复提示"));
+    expect(spare.open(&error) && flaky.checkNow(at(2026, 1, 11, 9, 2), &messages) == 0 && shown.size() == 1,
+           QStringLiteral("恢复后读成功，不提示：") + error);
+    spare.close();
+    expect(flaky.checkNow(at(2026, 1, 11, 9, 3), &messages) == 0 && shown.size() == 2,
+           QStringLiteral("恢复后再失败，再提示一次"));
+    qInstallMessageHandler(previous);
+    expect(g_warnings.join(QLatin1Char('\n')).contains(QStringLiteral("底层原文"))
+               && !shown.join(QLatin1Char(';')).contains(QStringLiteral("底层原文")),
+           QStringLiteral("清单的底层原文只进日志，界面没有"));
 }
 
 void checkPage(arp::db::Database *db, QSettings *settings, const QString &dir)
@@ -307,6 +384,7 @@ int main(int argc, char **argv)
         QSettings settings(dir.path() + QStringLiteral("/local.ini"), QSettings::IniFormat);
         checkSettings(&db, &settings, dir.path());
         checkAutoPrint(&db, &settings, dir.path());
+        checkListFailure(dir.path() + QStringLiteral("/print.ini"), &settings, dir.path());
         checkPage(&db, &settings, dir.path());
     }
     db.close();

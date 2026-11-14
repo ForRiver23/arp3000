@@ -19,7 +19,6 @@ namespace canvas {
 
 class CanvasDocument;
 class ICanvasDbSession;
-class CanvasVersionChannel;
 
 class RemapPreviewModel : public QAbstractTableModel {
     Q_OBJECT

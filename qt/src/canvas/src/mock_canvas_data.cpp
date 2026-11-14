@@ -43,8 +43,9 @@ const int kPosOpen = 1;
 const int kPosClosed = 2;
 const int kPosIndeterminate = 3;
 
-// 遥信 STATUS 为 1 表示品质无效，即该间隔的装置通讯中断，画面显示为灰。
-const qint64 kStatusInvalid = 1;
+// 品质无效位（scada 的 quality.h 的 Invalid）：该间隔的装置通讯中断，前置把这些点
+// 置无效、值保持，主接线图画通讯中断（开关、状态信号在白底块上，数值量显示 ***）。
+const qint64 kStatusInvalid = 0x80;
 
 // 合成样例设备表：一行一台设备，或一个只有量测的对象（避雷器、PT、主变、SVG、站用变）。
 // key 是样例内查找键；code 是现场编号式的设备号，没有编号的为空串，此时用 name 作为显示名。

@@ -8,8 +8,7 @@
 namespace arp {
 namespace canvas {
 
-CanvasSaveService::CanvasSaveService(ICanvasDbSession *session, CanvasVersionChannel *versionChannel)
-    : session_(session), versionChannel_(versionChannel)
+CanvasSaveService::CanvasSaveService(ICanvasDbSession *session) : session_(session)
 {
 }
 
@@ -28,9 +27,7 @@ QString CanvasSaveService::sqlUpdatePicFileInfo(const PicFileInfo &pic)
         .arg(pic.picId);
 }
 
-bool CanvasSaveService::saveDocument(CanvasDocument *document,
-                                     const CanvasSaveOptions &options,
-                                     QString *errorMessage)
+bool CanvasSaveService::saveDocument(CanvasDocument *document, QString *errorMessage)
 {
     if (document == 0) {
         if (errorMessage != 0) {
@@ -38,7 +35,7 @@ bool CanvasSaveService::saveDocument(CanvasDocument *document,
         }
         return false;
     }
-    if (session_ == 0 || versionChannel_ == 0) {
+    if (session_ == 0) {
         if (errorMessage != 0) {
             *errorMessage = canvasTr("未配置数据库会话");
         }
@@ -50,22 +47,6 @@ bool CanvasSaveService::saveDocument(CanvasDocument *document,
     pic.lastSaveTime = QDateTime::currentDateTimeUtc();
 
     if (!session_->exec(sqlUpdatePicFileInfo(pic), errorMessage)) {
-        return false;
-    }
-
-    VersionChannelParams params;
-    params.modifyLogId = QDateTime::currentMSecsSinceEpoch() % 1000000000LL;
-    params.indexId = pic.picId;
-    params.modifyContent = canvasTr("画布保存");
-    params.saveHistory = 1;
-    params.modifyUser = options.modifyUser;
-    params.saveUser = options.saveUser;
-    params.indexType = options.indexType;
-    params.dbVersion = pic.lastSaveTime;
-    params.modifyFlag = 1;
-    params.modifyResult = 0;
-
-    if (!versionChannel_->commitPictureModify(params, errorMessage)) {
         return false;
     }
 

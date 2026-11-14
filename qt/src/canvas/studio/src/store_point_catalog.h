@@ -4,6 +4,7 @@
 #include "arp/canvas/equip_point_catalog.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/sld_binding.h"
+#include "arp/canvas/voltage_inference.h"
 
 #include <QList>
 #include <QString>
@@ -72,6 +73,9 @@ public:
     bool pointPlace(PointTableKind kind, qint64 signalId, PointPlace *place) const;
     /* 设备所在的厂站和间隔（CFGEQUIP.BAYID → CFGBAY.SITEID）。设备不存在时返回 false。 */
     bool equipPlace(qint64 equipId, PointPlace *place) const;
+    /* 一次设备在库里的电压等级：CFGEQUIP.VOLTID → STDVOLTAGETYPE.VOLTAGENAME 解析成千伏。
+     * STDVOLTAGETYPE 不在组态工具的缓存里，接库时直接读这张表；没接库或读不到时为空。 */
+    EquipVoltageMap equipVoltages() const;
 
 private:
     const arp::studio::StudioStore *m_store;

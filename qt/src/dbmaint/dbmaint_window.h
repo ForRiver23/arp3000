@@ -1,7 +1,6 @@
 #ifndef ARP_DBMAINT_WINDOW_H
 #define ARP_DBMAINT_WINDOW_H
 
-#include "dbmaint_hooks.h"
 #include "dbmaint_session.h"
 
 #include <QAtomicInt>
@@ -13,6 +12,10 @@ class QLabel;
 class QShowEvent;
 
 namespace arp {
+namespace db {
+class Database;
+}
+
 namespace dbmaint {
 
 class GridModel;
@@ -26,7 +29,10 @@ public:
     ~DbMaintWindow();
 
     void setSession(Session *session);
-    void setHooks(MaintenanceHooks *hooks);
+    /* 导入、导出、备份、恢复用的配置库连接（不转让所有权）；没接库时传空指针。 */
+    void setDatabase(arp::db::Database *database);
+    /* 改库的人：写回系统参数时记进版本记录。没登录时为空，记作「数据库维护」。 */
+    void setOperatorName(const QString &name);
     void start();
     void selectPage(int index);
 
@@ -35,20 +41,12 @@ protected:
 
 signals:
     void settled();
-    void requestPreviewImport(QString table, QString path);
-    void requestCommitImport(QString table, QString path);
-    void requestPreviewExport(QString table);
-    void requestCommitExport(QString table, QString path);
     void requestLoadUpgrade();
-    void requestWriteCfg(QString id, QString version, QString timeText);
-    void requestWriteDb(QString id, QString flag, QString timeText, QString result);
+    void requestWriteCfg(QString id, QString version, QString timeText, QString operatorName);
     void requestPreviewCleanup();
     void requestCommitCleanup(QStringList tables);
-    void requestWriteRetention(QString id, QString years);
+    void requestWriteRetention(QString id, QString years, QString operatorName);
     void requestLoadHistory(QString table);
-    void requestLoadBackup();
-    void requestBackup(QString note);
-    void requestRestore(QString note);
     void requestOpenLibrary(QString iniPath);
     void requestUseMemory();
 
@@ -69,11 +67,10 @@ private:
     TaskWorker *m_worker;
     QThread m_thread;
     Session *m_session;
-    MaintenanceHooks *m_hooks;
-    SchemaGapHooks *m_ownedHooks;
     QAtomicInt m_cancel;
     bool m_started;
     bool m_busy;
+    QString m_operatorName;
     bool m_splitApplied;
     int m_busyPage;
 };
