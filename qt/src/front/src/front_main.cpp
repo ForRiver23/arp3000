@@ -92,7 +92,7 @@ int main(int argc, char *argv[])
     arp::front::IniPortConfigSource iniSource(configIni);
     arp::front::ConfigPortSource dbSource(dbIni);
     const bool fromDb = !dbIni.isEmpty();
-    // 从数据库装载时，表里没有的本机键（IEC 104 的隔离方式、周期、时基）从 front.ini 叠加。
+    // 从数据库装载时，表里没有的本机键（IEC 104 的隔离方式、周期、时基，调度通道的置数标识等）从 front.ini 叠加。
     arp::front::LocalKeyOverlaySource overlaySource(dbSource, configIni);
     const arp::front::PortConfigSource& source =
         fromDb ? static_cast<const arp::front::PortConfigSource&>(overlaySource)
@@ -106,7 +106,10 @@ int main(int argc, char *argv[])
     }
     // 附着成功且端口驱动都已创建后，按约定打印一行 ARP_READY，launcher 据此判断就绪。
     printUtf8(stdout, QStringLiteral("ARP_READY\n"));
-    arp::front::logInfo(QStringLiteral("运行，实时库 %1，通道 %2 个").arg(instance).arg(runtime.channelCount()));
+    arp::front::logInfo(QStringLiteral("运行，实时库 %1，通道 %2 个，调度转发 %3 个")
+                            .arg(instance)
+                            .arg(runtime.channelCount())
+                            .arg(runtime.forwardChannels().size()));
     if (runForMs > 0) {
         QTimer::singleShot(static_cast<int>(runForMs), &app, SLOT(quit()));
     }

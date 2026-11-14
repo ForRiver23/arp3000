@@ -23,11 +23,17 @@ private:
 };
 
 // 端口配置从数据库装载时，表里没有的本机键（IEC 104 的隔离方式、周期、时基）仍从 front.ini 的同名段
-// [CFGCOMMPORT.<PORTID>] 读出叠加。ini 不存在或没有该段时保持缺省。
+// [CFGCOMMPORT.<PORTID>] 读出叠加。调度转发通道的本机键在 [CFGDIAODU.<DIAODUID>] 段：
+// SBFLAG（人工置数是否带置数标识，1 带、0 不带，缺省 1）、IEC 104 的 ISOLATION 等同名键，
+// 以及覆盖库里取值的 COMMONADDRESS、PARANETPORT、PARANETADDR 和信息体地址基数
+// YXADDRBASE、YCADDRBASE、YMADDRBASE、YKADDRBASE（信息体地址 = 基数 + DDSEQID，缺省 0），见 README。
+// ini 不存在或没有该段时保持缺省。
 class LocalKeyOverlaySource : public PortConfigSource {
 public:
     LocalKeyOverlaySource(const PortConfigSource& inner, const QString& iniPath);
     bool load(QVector<PortConfig>* ports, QString* error) const override;
+    bool loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
+                      QString* error) const override;
 
 private:
     const PortConfigSource& m_inner;

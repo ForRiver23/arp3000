@@ -10,6 +10,7 @@ namespace front {
 namespace {
 
 const char kSectionPrefix[] = "CFGCOMMPORT.";
+const char kDispatchSectionPrefix[] = "CFGDIAODU.";
 const char kYxPrefix[] = "YX.";
 const char kYcPrefix[] = "YC.";
 const char kYkPrefix[] = "YK.";
@@ -117,6 +118,36 @@ void readIec104Options(const QSettings& settings, Iec104Options* options)
     options->oneWayTimeoutSec = timeout > 0 ? static_cast<int>(timeout) : 180;
 }
 
+// 调度转发通道段 [CFGDIAODU.<DIAODUID>] 的本机键。有键才覆盖库里装配出的值。
+void readDispatchKeys(const QSettings& settings, PortConfig* config)
+{
+    readIec104Options(settings, &config->iec104);
+    config->forwardSubstituted = readInt(settings, "SBFLAG", 1) != 0;
+    if (settings.contains(QStringLiteral("COMMONADDRESS"))) {
+        config->commonAddress = static_cast<int>(readInt(settings, "COMMONADDRESS", 1));
+    }
+    if (settings.contains(QStringLiteral("PARANETPORT"))) {
+        config->port.net.PARANETPORT = static_cast<int>(readInt(settings, "PARANETPORT", 0));
+    }
+    if (settings.contains(QStringLiteral("PARANETADDR"))) {
+        config->port.net.PARANETADDR = readText(settings, "PARANETADDR");
+    }
+    const qint64 yxBase = readInt(settings, "YXADDRBASE", 0);
+    const qint64 ycBase = readInt(settings, "YCADDRBASE", 0);
+    const qint64 ymBase = readInt(settings, "YMADDRBASE", 0);
+    const qint64 ykBase = readInt(settings, "YKADDRBASE", 0);
+    for (int i = 0; i < config->points.size(); ++i) {
+        PointBinding& point = config->points[i];
+        const qint64 base = point.role == protocol::RoleDigital
+                                ? yxBase
+                                : (point.role == protocol::RoleAnalog ? ycBase : ymBase);
+        point.pointId = static_cast<int>(point.pointId + base);
+    }
+    for (int i = 0; i < config->controls.size(); ++i) {
+        config->controls[i].pointId = static_cast<int>(config->controls[i].pointId + ykBase);
+    }
+}
+
 // 读一个端口段。段内键名即列名，缺省值取 CFGCOMMPORT 常见取值。
 bool readSection(QSettings* settings, const QString& group, PortConfig* config, QString* error)
 {
@@ -203,7 +234,14 @@ LocalKeyOverlaySource::LocalKeyOverlaySource(const PortConfigSource& inner, cons
 
 bool LocalKeyOverlaySource::load(QVector<PortConfig>* ports, QString* error) const
 {
-    if (!m_inner.load(ports, error)) {
+    QVector<PortConfig> forwards;
+    return loadChannels(ports, &forwards, error);
+}
+
+bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
+                                         QString* error) const
+{
+    if (!m_inner.loadChannels(ports, forwards, error)) {
         return false;
     }
     if (m_iniPath.isEmpty() || !QFileInfo(m_iniPath).exists()) {
@@ -211,15 +249,27 @@ bool LocalKeyOverlaySource::load(QVector<PortConfig>* ports, QString* error) con
     }
     QSettings settings(m_iniPath, QSettings::IniFormat);
     settings.setIniCodec("UTF-8");
+    const QStringList groups = settings.childGroups();
     for (int i = 0; i < ports->size(); ++i) {
         PortConfig& config = (*ports)[i];
         const QString group = QString::fromLatin1(kSectionPrefix)
                               + QString::number(static_cast<qlonglong>(config.port.PORTID));
-        if (!settings.childGroups().contains(group)) {
+        if (!groups.contains(group)) {
             continue;
         }
         settings.beginGroup(group);
         readIec104Options(settings, &config.iec104);
+        settings.endGroup();
+    }
+    for (int i = 0; i < forwards->size(); ++i) {
+        PortConfig& config = (*forwards)[i];
+        const QString group = QString::fromLatin1(kDispatchSectionPrefix)
+                              + QString::number(static_cast<qlonglong>(config.DIAODUID));
+        if (!groups.contains(group)) {
+            continue;
+        }
+        settings.beginGroup(group);
+        readDispatchKeys(settings, &config);
         settings.endGroup();
     }
     return true;

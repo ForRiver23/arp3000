@@ -54,6 +54,10 @@ public:
                         QString *error) const;
     bool loadDispatchSignals(arp::db::Database &db, QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> *out,
                              QString *error) const;
+    /* 遥测调度范围（YCDDSCOPEMODEL）：调度转发按遥测属性名取满度值。按 ID 升序。 */
+    bool loadDispatchScopeModels(arp::db::Database &db,
+                                 QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> *out,
+                                 QString *error) const;
 };
 
 } // namespace config

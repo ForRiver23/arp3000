@@ -120,6 +120,7 @@ TableSpec<arp::SYMBOLGRPPOLICYINFO> symbolGrpPolicyInfoSpec();
 TableSpec<arp::SIGNDATA> signDataSpec();
 TableSpec<arp::acquire::CFGDIAODU> dispatchSpec();
 TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec();
+TableSpec<arp::acquire::YCDDSCOPEMODEL> dispatchScopeModelSpec();
 
 } // namespace config
 } // namespace arp

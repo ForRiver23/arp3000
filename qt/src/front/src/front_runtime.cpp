@@ -4,6 +4,7 @@
 #include "arp/front/front_log.h"
 #include "arp/front/front_monitor.h"
 #include "arp/front/iec103_port_channel.h"
+#include "arp/front/iec104_forward_channel.h"
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/modbus_tcp_port_channel.h"
 #include "arp/front/modbus_rtu_port_channel.h"
@@ -20,6 +21,7 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_dispatcher(nullptr),
       m_monitor(nullptr),
       m_channels(),
+      m_forwards(),
       m_started(false)
 {}
 
@@ -61,7 +63,8 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     }
 
     QVector<PortConfig> ports;
-    if (!source.load(&ports, error)) {
+    QVector<PortConfig> forwards;
+    if (!source.loadChannels(&ports, &forwards, error)) {
         return false;
     }
     for (int i = 0; i < ports.size(); ++i) {
@@ -93,14 +96,57 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
         m_dispatcher->addChannel(m_channels.at(i));
     }
     m_dispatcher->start();
+    startForwards(forwards);
     m_started = true;
     return true;
+}
+
+// 调度转发通道读写的是同一个实时库；起不来的只写日志，不影响采集。
+void FrontRuntime::startForwards(const QVector<PortConfig>& forwards)
+{
+    for (int i = 0; i < forwards.size(); ++i) {
+        const PortConfig& config = forwards.at(i);
+        const qlonglong id = static_cast<qlonglong>(config.DIAODUID);
+        if (config.kind != PortKind::Iec104) {
+            logInfo(QStringLiteral("调度通道 %1 的规约暂不支持，已跳过").arg(id));
+            continue;
+        }
+        const bool sender = config.iec104.isolation == Isolation::Forward;
+        if (config.port.net.PARANETPORT < 0) {
+            logError(QStringLiteral("调度通道 %1 没有端口号，已跳过").arg(id));
+            continue;
+        }
+        Iec104ForwardChannel* forward =
+            new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
+        QString error;
+        if (!forward->start(&error)) {
+            logError(QStringLiteral("调度通道 %1：%2").arg(id).arg(error));
+            delete forward;
+            continue;
+        }
+        for (int c = 0; c < m_channels.size(); ++c) {
+            connect(m_channels.at(c), SIGNAL(controlFinished(qint64, int, int)), forward,
+                    SLOT(onControlFinished(qint64, int, int)));
+        }
+        m_forwards.append(forward);
+        logInfo(QStringLiteral("调度通道 %1 已启动：%2，转发点 %3 个，遥控 %4 个")
+                    .arg(id)
+                    .arg(sender ? QStringLiteral("正向隔离上送 %1:%2")
+                                      .arg(config.port.net.PARANETADDR)
+                                      .arg(config.port.net.PARANETPORT)
+                                : QStringLiteral("监听端口 %1").arg(forward->listenPort()))
+                    .arg(config.points.size())
+                    .arg(config.controls.size()));
+    }
 }
 
 void FrontRuntime::stop()
 {
     if (m_dispatcher != nullptr) {
         m_dispatcher->stop();
+    }
+    for (int i = 0; i < m_forwards.size(); ++i) {
+        m_forwards.at(i)->stop();
     }
     for (int i = 0; i < m_channels.size(); ++i) {
         m_channels.at(i)->stop();
@@ -110,6 +156,11 @@ void FrontRuntime::stop()
 int FrontRuntime::channelCount() const
 {
     return m_channels.size();
+}
+
+const QVector<Iec104ForwardChannel*>& FrontRuntime::forwardChannels() const
+{
+    return m_forwards;
 }
 
 }  // namespace front

@@ -46,6 +46,8 @@ struct ConfigSnapshot {
     /* 调度转发：调度通道（CFGDIAODU）和转发信号（CFGDIAODUSIG）。 */
     QList<ConfigRow<arp::acquire::CFGDIAODU>> dispatches;
     QList<ConfigRow<arp::acquire::CFGDIAODUSIG>> dispatchSignals;
+    /* 遥测调度范围（YCDDSCOPEMODEL）：遥测属性名到调度满度值。 */
+    QList<ConfigRow<arp::acquire::YCDDSCOPEMODEL>> dispatchScopeModels;
 };
 
 } // namespace config
