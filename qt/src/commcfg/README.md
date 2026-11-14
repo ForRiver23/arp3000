@@ -10,16 +10,25 @@
 | `arp_commcfg_studio` | 库 | 组态工具的通讯组态分区：导航树、节点页、通讯口页、主机页、调度转发页（转发表可从「信号」拖入）。链 `arp_studio_core`。 |
 | `arp_commcfg` | 库 | 早期的独立通讯组态页（节点面板、端口表、装置表），数据是合成的。 |
 | `arp_commcfg_demo` | 演示 | 独立页的演示程序，只在 `ARP_BUILD_DEMOS` 下编。 |
+| `arp_commcfg_tree_check` | 自检 | ctest `commcfg_tree`：临时 SQLite 库上新建板卡生成缺省端口、增删端口、挂装置、挂调度通道、RESINFO 往返且保留未知内容、超长拒绝、全部撤销，每步从库里重读核对写回列。 |
 
 ## 对应的表
 
 `RTNODEINFO`（节点）、`CFGSECTION`（通讯板卡）、`SECTMODEL`（板卡型号）、`CFGCOMMPORT`（端口）、`PORTMODEL`（板卡型号的缺省端口）、
 `PROTOCOLS`（规约目录）、`RTUNITINFO`（装置）、`CFGDIAODU`（调度通道）、`CFGDIAODUSIG`（转发表）、`CFGHOST`（主机转发）。
 
-## 通讯组态树重做（设计稿，待用户确认，未实现）
+## 通讯组态树（已实现，2026-11-14）
 
 用户要求：通讯板卡下挂可增减的虚拟串口、虚拟网卡；串口配参数、规约、挂装置；网口配规约、端口、规约参数；
-采集为对下，监控为对上。下面是按现有表和列的落法；**标「待确认」的取值导出里没有，确认前不实现**。
+采集为对下，监控为对上。用户答复：Q6 写进 CFGCOMMPORT.RESINFO（本机 front.ini 同名键优先，未知内容原样保留，超长拒绝）；
+Q1–Q5、Q7、Q8 按下面的假定先做，取值集中在 `studio/src/comm_conventions.h`，待现场确认。
+
+实现：数据操作在 `CommTreeEditor`（`studio/include/arp/commcfg/comm_tree_editor.h`），每个操作一条撤销命令，直接写库，
+撤销按原值写回；树、右键菜单、拖放、板卡页、端口页（按种类列参数，「规约参数」页签写 RESINFO）在 `studio/src/comm_section.cpp`。
+装置挂接规则放在 `arp_config` 的 `comm_mount.h`，与前置共用。自检 `commcfg_tree`（`arp_commcfg_tree_check`）。
+组态工具的表清单里加了 CFGSECTION、SECTMODEL、PORTMODEL（`qt/src/studio/src/schema_tables.inc`），合成数据加了一块示例板卡。
+
+下面是设计原文。
 
 ### 一、树
 

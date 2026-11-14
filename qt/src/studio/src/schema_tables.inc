@@ -975,6 +975,59 @@ static const RawColumn kSYMBOLGRPINFO[] = {
     {"REMARK", "VARCHAR2(256)", 0, 256, nullptr},
 };
 
+// 通讯组态的板卡、板卡型号、板卡型号的缺省端口（arp_commcfg_studio 用）。
+static const RawColumn kCFGSECTION[] = {
+    {"SECTID", "NUMBER", 1, 0, nullptr},
+    {"SECTALIAID", "NUMBER", 0, 0, nullptr},
+    {"SECTMODELID", "NUMBER", 0, 0, nullptr},
+    {"SECTNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"SECTALIANAME", "VARCHAR2(80)", 0, 80, nullptr},
+    {"SITEID", "NUMBER", 0, 0, nullptr},
+    {"NODEALIAID", "NUMBER", 1, 0, nullptr},
+    {"SEQINNODE", "NUMBER", 1, 0, nullptr},
+    {"SECTTYPE", "NUMBER", 1, 0, nullptr},
+    {"SECTPARA", "NUMBER", 0, 0, nullptr},
+    {"STRIPA1", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPA2", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPA3", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPA4", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPB1", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPB2", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPB3", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPB4", "VARCHAR2(80)", 0, 80, nullptr},
+    {"STRIPINF", "VARCHAR2(480)", 0, 480, nullptr},
+};
+
+static const RawColumn kSECTMODEL[] = {
+    {"ID", "NUMBER", 1, 0, nullptr},
+    {"SECTTYPE", "NUMBER", 0, 0, nullptr},
+    {"SECTTYPENAME", "VARCHAR2(80)", 0, 80, nullptr},
+    {"SECTPARA", "NUMBER", 0, 0, nullptr},
+};
+
+static const RawColumn kPORTMODEL[] = {
+    {"ID", "NUMBER(10, 0)", 1, 0, nullptr},
+    {"SECTTYPE", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PORTINSECTID", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PORTNAME", "VARCHAR2(80)", 0, 80, nullptr},
+    {"PORTTYPE", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PORTPROTOCOLID", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARAASYNBAUD", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARAASYNDATABIT", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARAASYNSTOPBIT", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARAASYNCHECKBIT", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARAASYNMODE", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARANETSECT", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARANETADDR", "VARCHAR2(50)", 0, 50, nullptr},
+    {"PARANETPORT", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARANETMASK", "VARCHAR2(50)", 0, 50, nullptr},
+    {"PARANETGATE", "VARCHAR2(50)", 0, 50, nullptr},
+    {"PARANETSPEED", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARANETRUNMODE", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARACANMODE", "NUMBER(10, 0)", 0, 0, nullptr},
+    {"PARACANSPEED", "NUMBER(10, 0)", 0, 0, nullptr},
+};
+
 static const RawTable kTables[] = {
     {"CFGSITE", "SITEID", kCFGSITE, 5},
     {"CFGBAY", "BAYID", kCFGBAY, 8},
@@ -1006,6 +1059,9 @@ static const RawTable kTables[] = {
     {"STDEQUIPTYPE", "EQUIPTYPEID", kSTDEQUIPTYPE, 7},
     {"SYMBOLFILEINFO", "GRAID", kSYMBOLFILEINFO, 6},
     {"SYMBOLGRPINFO", "GRPID", kSYMBOLGRPINFO, 3},
+    {"CFGSECTION", "SECTID", kCFGSECTION, 19},
+    {"SECTMODEL", "ID", kSECTMODEL, 4},
+    {"PORTMODEL", "ID", kPORTMODEL, 20},
 };
-static const int kTableCount = 30;
+static const int kTableCount = 33;
 static const int kUnitModelPointColumnCount = 147;
