@@ -1821,6 +1821,9 @@ QueueCursor RtdbMng::cursorAtEnd(QueueKind kind) const
     case kQueueCommand:
         offset = header->cmdOffset;
         break;
+    case kQueueManual:
+        offset = header->manualOffset;
+        break;
     default:
         return cursor;
     }
@@ -2201,6 +2204,26 @@ int RtdbMng::readCommandSince(QueueCursor *cursor, std::vector<CommandValue> *ou
     }
     const ShmHeader *header = shmHeader(impl_->block);
     const int count = readSince(impl_->block, header->cmdOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
+}
+
+int RtdbMng::readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *out, int maxCount,
+                             std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), ManualCommand());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->manualOffset, &cursor->next, out->data(),
                                 maxCount, lost);
     out->resize(static_cast<std::size_t>(count));
     return count;

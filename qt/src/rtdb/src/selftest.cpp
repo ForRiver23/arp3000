@@ -762,6 +762,20 @@ void testNodeRoleAndCursors()
     expectTrue(commands.size() == 1 && commands[0].CTRLSIGNALID == 9, "command cursor record");
     expectEq(db.commandCount(), 1, "command cursor does not consume");
     db.close();
+    Capacity manualCapacity = capOf(1, 1, 1, 1, 1, 1);
+    manualCapacity.manualQueue = 2;
+    reopen(manualCapacity, "manual cursor open");
+    arp::rtdb::QueueCursor manualCursor = db.cursorAtEnd(arp::rtdb::kQueueManual);
+    arp::rtdb::ManualCommand manual;
+    std::memset(&manual, 0, sizeof(manual));
+    manual.action = arp::rtdb::ManualActionBlock;
+    manual.pointId = 4;
+    expectStatus(db.writeManual(manual), kOk, "manual written for the cursor");
+    std::vector<arp::rtdb::ManualCommand> manuals;
+    expectEq(db.readManualSince(&manualCursor, &manuals, 4, &lost), 1, "manual cursor reads");
+    expectTrue(manuals.size() == 1 && manuals[0].pointId == 4, "manual cursor record");
+    expectEq(db.manualCount(), 1, "manual cursor does not consume");
+    db.close();
 }
 
 // 跨进程后端的入口检查。真正的跨进程读写在 arp_rtdb_ipc_check 里做。

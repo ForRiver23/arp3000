@@ -323,6 +323,8 @@ public:
                      std::uint64_t *lost) const;
     int readCommandSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
                          std::uint64_t *lost) const;
+    int readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *out, int maxCount,
+                        std::uint64_t *lost) const;
     int readSoeSince(QueueCursor *cursor, std::vector<SoeValue> *out, int maxCount,
                      std::uint64_t *lost) const;
     int readYcSince(QueueCursor *cursor, std::vector<AnalogValue> *out, int maxCount,

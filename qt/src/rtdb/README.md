@@ -66,8 +66,9 @@
 - 段头的 `pushed` 是累计入队数。第 p 条记录存在第 `p % capacity` 槽，最老仍有效的序号是 `pushed - capacity`。
   读者落后到已被覆盖时，把跳过的条数写进 `*lost`，再从最老的有效一条读起。`*lost` 每次调用先清零，只反映本次。
 - 游标超过当前入队数（例如段被重建）时钳到末尾。读取在段锁内完成，加锁超时返回 0 条，游标不动。
-- `cursorAtEnd` 支持遥测、遥信、SOE、遥脉、确认、命令六种队列，其他种类返回 0。遥脉用 `readYmSince`，
-  确认用 `readAckSince`，命令用 `readCommandSince`（主备节点读本机人机的确认与遥控请求转给主机用）。
+- `cursorAtEnd` 支持遥测、遥信、SOE、遥脉、确认、命令、人工操作七种队列，其他种类返回 0。遥脉用 `readYmSince`，
+  确认用 `readAckSince`，命令用 `readCommandSince`，人工操作用 `readManualSince`（主备节点读本机人机的确认、
+  遥控请求与人工命令转给主机用）。
 
 ## 节点角色
 
