@@ -13,6 +13,7 @@
 #include <QPrinter>
 #include <QSettings>
 #include <QTimer>
+#include <QtDebug>
 
 #include <memory>
 
@@ -45,6 +46,14 @@ QDate previousPeriodDate(int reportType, const QDate &currentStart)
         return currentStart.addYears(-1);
     }
     return currentStart.addDays(-1);
+}
+
+/* 操作员只看业务说法（返回值，经信号和信息区显示）；底层原文只写日志，不进界面。 */
+QString logFailure(const QString &where, const QString &text, const QString &raw)
+{
+    qWarning("%s：%s；底层原文：%s", qUtf8Printable(where), qUtf8Printable(text),
+             qUtf8Printable(raw));
+    return text;
 }
 
 } // namespace
@@ -113,7 +122,8 @@ int ReportAutoPrinter::checkNow(const QDateTime &now, QStringList *messages)
     QString error;
     if (!repo.autoPrintReportIds(&ids, &error)) {
         if (messages != nullptr) {
-            messages->append(error);
+            messages->append(logFailure(QObject::tr("报表清单"),
+                                        QObject::tr("自动打印失败：读取报表清单失败"), error));
         }
         return 0;
     }
@@ -138,7 +148,10 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
     *printed = false;
     ReportRepository repo(m_db);
     ReportDocument document;
-    if (!repo.loadReport(reportId, &document, error)) {
+    QString raw;
+    const QString where = QObject::tr("报表 %1").arg(reportId);
+    if (!repo.loadReport(reportId, &document, &raw)) {
+        *error = logFailure(where, QObject::tr("自动打印失败：读取报表失败"), raw);
         return false;
     }
     if (!document.autoPrint()) {
@@ -158,7 +171,8 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
     /* 重启后靠报表存档判断：本周期有打印时刻之后的存档，就是打过了。 */
     ReportArchive archive(m_db);
     QList<WEBREPORT> archives;
-    if (!archive.listArchives(reportId, &archives, error)) {
+    if (!archive.listArchives(reportId, &archives, &raw)) {
+        *error = logFailure(where, QObject::tr("自动打印失败：读取报表存档失败"), raw);
         return false;
     }
     for (int i = 0; i < archives.size(); ++i) {
@@ -182,15 +196,17 @@ bool ReportAutoPrinter::printOne(qint64 reportId, const QDateTime &now, QString 
                                                     .arg(reportId)
                                                     .arg(period.start().toString(QStringLiteral("yyyyMMdd")))));
     }
-    if (!ReportPrinter::print(document, true, title, &printer, error)) {
+    if (!ReportPrinter::print(document, true, title, &printer, &raw)) {
+        *error = logFailure(where, QObject::tr("自动打印失败：打印机不可用"), raw);
         return false;
     }
     m_done.insert(key);
     *printed = true;
     emit reportPrinted(reportId, title);
     qint64 archiveId = 0;
-    if (!archive.archiveRun(document, period, &archiveId, error, now)) {
+    if (!archive.archiveRun(document, period, &archiveId, &raw, now)) {
         /* 已经打出来了，存档失败只报告，本进程里不会重打。 */
+        *error = logFailure(where, QObject::tr("已打印，但报表存档失败"), raw);
         return false;
     }
     return true;

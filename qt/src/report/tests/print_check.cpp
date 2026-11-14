@@ -243,6 +243,17 @@ void checkAutoPrint(arp::db::Database *db, QSettings *settings, const QString &d
                && archives.first().DATE_BEGIN == at(2026, 1, 11, 0) && archives.first().ERRCODE == 0,
            QStringLiteral("每次自动打印都存一份完整的运行结果"));
 
+    /* 打印失败：给操作员的只有业务说法，底层原文只进日志。PDF 写进不存在的目录，打印必然失败。 */
+    ReportAutoPrinter broken(db);
+    broken.setSettings(settings);
+    broken.setPdfDirectory(dir + QStringLiteral("/no-such-dir"));
+    QStringList failures;
+    expect(broken.checkNow(at(2026, 1, 14, 8, 0), &failures) == 0
+               && failures.join(QLatin1Char(';'))
+                      .contains(QStringLiteral("自动打印失败：打印机不可用"))
+               && !failures.join(QLatin1Char(';')).contains(QStringLiteral("no-such-dir")),
+           QStringLiteral("打印失败只报业务说法：") + failures.join(QLatin1Char(';')));
+
     expect(!ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("本机缺省不承担自动打印"));
     ReportAutoPrinter::setEnabledOnThisMachine(true, settings);
     expect(ReportAutoPrinter::isEnabledOnThisMachine(settings), QStringLiteral("打开本机的自动打印"));

@@ -373,6 +373,35 @@ void pumpThrough(MemoryStore *store, const YcQueueItem &item, QStringList *error
     }
 }
 
+// 默认可见列按规范的顺序排，表头用短名（信号名称、实时值、品质……）。
+void checkDefaultOrder(RealtimePage *page, int tab, const QStringList &headers, QStringList *errors)
+{
+    QStringList shown;
+    for (int column = 0; column < page->columnCount(tab); ++column) {
+        if (!page->tableView(tab)->isColumnHidden(column)) {
+            shown.append(page->columnHeader(tab, column));
+        }
+    }
+    if (shown != headers) {
+        fail(errors,
+             page->tabTitle(tab) + QStringLiteral(" 默认列不对：") + shown.join(QLatin1Char(' ')));
+    }
+}
+
+// 最后一个可见列的右边缘到视口右边缘之间没有空白。
+bool fillsViewport(QTableView *view)
+{
+    QHeaderView *header = view->horizontalHeader();
+    for (int visual = header->count() - 1; visual >= 0; --visual) {
+        const int column = header->logicalIndex(visual);
+        if (!view->isColumnHidden(column)) {
+            const int right = header->sectionViewportPosition(column) + header->sectionSize(column);
+            return right >= view->viewport()->width() - 1;
+        }
+    }
+    return false;
+}
+
 void checkMonitorView(RealtimePage *page, QSettings *settings, QStringList *errors)
 {
     checkShown(page, 0,
@@ -390,6 +419,22 @@ void checkMonitorView(RealtimePage *page, QSettings *settings, QStringList *erro
                              << QStringLiteral("STATUS") << QStringLiteral("CURRENTTIMETAG")
                              << QStringLiteral("BAYID"),
                errors);
+
+    checkDefaultOrder(page, 0,
+                      QStringList() << QStringLiteral("信号名称") << QStringLiteral("实时值")
+                                    << QStringLiteral("品质") << QStringLiteral("越限")
+                                    << QStringLiteral("时标") << QStringLiteral("间隔"),
+                      errors);
+    checkDefaultOrder(page, 1,
+                      QStringList() << QStringLiteral("信号名称") << QStringLiteral("状态")
+                                    << QStringLiteral("品质") << QStringLiteral("告警级别")
+                                    << QStringLiteral("时标") << QStringLiteral("间隔"),
+                      errors);
+    checkDefaultOrder(page, 2,
+                      QStringList() << QStringLiteral("名称") << QStringLiteral("值")
+                                    << QStringLiteral("品质") << QStringLiteral("时标")
+                                    << QStringLiteral("间隔"),
+                      errors);
 
     // 显示过的隐藏列，在新开的页面里仍然显示。
     const int limit = columnOf(page, 0, "ALARMTOP");
@@ -810,6 +855,9 @@ void checkWindow(QStringList *errors)
         }
         if (page->tableView(index)->width() != tabPage->width() - tabMargins.left() - tabMargins.right()) {
             fail(errors, page->tabTitle(index) + QStringLiteral(" 表格没有占满页宽"));
+        }
+        if (index < 3 && !fillsViewport(page->tableView(index))) {
+            fail(errors, page->tabTitle(index) + QStringLiteral(" 最后一列没有拉满表格宽度"));
         }
     }
 
