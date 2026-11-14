@@ -754,9 +754,7 @@ void TaskBar::attachReportDatabase(arp::db::Database *db, QSettings *settings)
     m_reportPrinter = new arp::report::ReportAutoPrinter(db, this);
     m_reportPrinter->setSettings(settings);
     connect(m_reportPrinter, &arp::report::ReportAutoPrinter::reportFailed, this,
-            [this](qint64, const QString &message) {
-                m_messageLabel->setText(tr("自动打印失败：%1").arg(message));
-            });
+            [this](qint64, const QString &message) { m_messageLabel->setText(message); });
     m_reportPrinter->start();
 }
 
