@@ -26,8 +26,16 @@
 
 ## 剩余任务
 
-3. 实时数据窗口人工置数、取消置数、封锁、解除封锁、只看置数/封锁点过滤：等主线通知性能分道的置数命令接口合入后再做。
-4. 对点工具：等同一接口后再做。
+续做第一步：**对点页**（实时数据窗口第七页「对点」，按装置列全部遥测、遥信、遥脉点，最近时标和值，「已对」勾选和备注存本机设置，按装置导出 CSV）。还没有开始写代码，工作树干净。对点页的挂接点：`RealtimePage` 的 `tabs_` 末尾加页；`tabCount()` 会变成 7，realtime 自检和 client_check 里按六页写的循环要改成按表页数（`tableTabCount()`，六）循环。
+
+已完成：
+3. 人工置数（20419e2，已合入 lane/l6-ui 6bb0588 之后的基线，整树 ctest 111/111）：右键人工置数、取消置数、封锁、解除封锁；出口是 `realtime::ManualPort`，客户端实现 `RtdbManualPort`；拒绝原因从操作记录读回到状态栏；「只看置数/封锁点」过滤。
+
+未接的已知缺口（需要主线或数据分道决定）：
+- **实时六页还没接 LiveDataSource**：实时数据窗口仍用 `MemoryStore` 的样例数据，只有主接线图和告警流读实时库断面。所以人工操作真实下发到实时库，但窗口里的数值不随断面变。接入的做法是让 `MemoryStore` 或模型从 `LiveDataSource` 取行，接入后置数值才会在窗口里显示。
+- **HTOPERATIONLOG 序号列是 LOCALID**：scada README 写的 OPERATIONID 在 `oracle_structure.sql` 里不存在，结果按 `LOCALID` 取（`RtdbManualPort::resultSince`）。以后 README 需要改。
+
+4. 对点工具：见上面「续做第一步」，还没开始。
 5. 死代码清理，范围已缩小（见下）。
 
 ## 死代码清理：范围与结果
