@@ -11,64 +11,83 @@ Gate::Gate(const WfConfig *config, Checker *inner) : m_config(config), m_inner(i
 void Gate::check(const OperationRequest &original, const StateView &view, Callback done) {
     OperationRequest request = original;
     completeRequest(*m_config, &request);
-    CheckResult result;
     const arp::SYSINFOTABLE &sys = m_config->sysInfo();
-    const WfMode mode = wfModeOf(sys.ISWFEXIST, sys.WFTYPE);
-    if (mode == WfMode::None) {
-        result.allowed = true;
-        result.wfResult = WfResultNotChecked;
-        result.source = CheckSource::NotChecked;
-        result.message = tr("本站不经五防");
-        done(result);
-        return;
-    }
     const arp::RTCONTROL *control =
         request.CTRLSIGNALID == 0 ? nullptr : m_config->findControl(request.CTRLSIGNALID);
-    if (control != nullptr && !controlNeedsWf(control->NEEDWFCHECK)) {
+    // 没有遥控的操作（票里的人工项）只看 ISWFEXIST。
+    const qint64 needCheck = control == nullptr ? 1 : control->NEEDWFCHECK;
+    if (controlSkipsWf(sys.ISWFEXIST, needCheck)) {
+        CheckResult result;
         result.allowed = true;
         result.wfResult = WfResultNotChecked;
+        result.permit = Permit::NotChecked;
         result.source = CheckSource::NotChecked;
-        result.message = tr("该操作不经五防");
+        result.message = sys.ISWFEXIST == 0 ? tr("本站不经五防") : tr("该操作不经五防");
         done(result);
         return;
     }
-    const bool allowWhenUnavailable =
-        control != nullptr && controlAllowedWhenWfUnavailable(control->WFINVALIDYK);
+    const qint64 lock = sys.WFLOCK;
+    const qint64 invalidYk = control == nullptr ? 0 : control->WFINVALIDYK;
+    const WfMode mode = wfModeOf(sys.ISWFEXIST, sys.WFTYPE);
     if (mode == WfMode::Unknown || m_inner == nullptr) {
-        result.allowed = false;
-        result.wfResult = WfResultUnavailable;
-        result.source = CheckSource::Config;
+        CheckResult verdict;
+        verdict.allowed = false;
+        verdict.wfResult = WfResultUnavailable;
+        verdict.source = CheckSource::Config;
         if (mode == WfMode::Unknown) {
-            result.message = tr("五防方式设置有误，五防不可用，按不通过处理");
+            verdict.message = tr("五防方式设置有误");
         } else if (mode == WfMode::Device) {
-            result.message = tr("没有接入五防装置，五防不可用，按不通过处理");
+            verdict.message = tr("没有接入五防装置");
         } else {
-            result.message = tr("五防不可用，按不通过处理");
+            verdict.message = tr("没有五防校验器");
         }
-        done(applyUnavailableSetting(allowWhenUnavailable, result));
+        verdict.cause = verdict.message;
+        done(decidePermit(lock, invalidYk, verdict));
         return;
     }
-    m_inner->check(request, view, [allowWhenUnavailable, done](const CheckResult &inner) {
-        done(applyUnavailableSetting(allowWhenUnavailable, inner));
+    m_inner->check(request, view, [lock, invalidYk, done](const CheckResult &verdict) {
+        done(decidePermit(lock, invalidYk, verdict));
     });
 }
 
-CheckResult Gate::applyUnavailableSetting(bool allowWhenUnavailable, CheckResult result) {
-    if (result.allowed || result.wfResult != WfResultUnavailable || !allowWhenUnavailable) {
-        return result;
+CheckResult decidePermit(qint64 WFLOCK, qint64 WFINVALIDYK, const CheckResult &verdict) {
+    CheckResult result = verdict;
+    if (result.wfResult == WfResultPassed) {
+        result.cause.clear();
+    } else if (result.cause.isEmpty()) {
+        result.cause = result.message;
     }
-    // 不可用的原因（超时、断线、方式有误）留给维护人员看。
-    result.allowed = true;
-    result.detail = result.message;
-    switch (result.source) {
-        case CheckSource::Timeout:
-            result.message = tr("五防装置没有应答，五防不可用，按设置允许遥控");
+    result.permit = permitOf(WFLOCK, WFINVALIDYK, result.wfResult);
+    result.allowed = permitAllows(result.permit);
+    const bool unavailable = result.wfResult == WfResultUnavailable;
+    switch (result.permit) {
+        case Permit::Passed:
+            if (result.message.isEmpty()) {
+                result.message = QCoreApplication::translate("arp::wf::Gate", "五防校验通过");
+            }
             break;
-        case CheckSource::Disconnected:
-            result.message = tr("五防装置没有连上或连接中断，五防不可用，按设置允许遥控");
+        case Permit::BySetting:
+            result.message =
+                QCoreApplication::translate("arp::wf::Gate", "五防不可用（%1），按设置允许遥控")
+                    .arg(result.cause);
             break;
-        default:
-            result.message = tr("五防不可用，按设置允许遥控");
+        case Permit::LockReleased:
+            result.message =
+                unavailable ? QCoreApplication::translate(
+                                  "arp::wf::Gate", "五防不可用（%1），五防闭锁已退出，仍允许下发")
+                                  .arg(result.cause)
+                            : QCoreApplication::translate(
+                                  "arp::wf::Gate", "五防不通过（%1），五防闭锁已退出，仍允许下发")
+                                  .arg(result.cause);
+            break;
+        case Permit::Refused:
+            result.message = unavailable
+                                 ? QCoreApplication::translate("arp::wf::Gate", "五防不可用：%1")
+                                       .arg(result.cause)
+                                 : QCoreApplication::translate("arp::wf::Gate", "五防不通过：%1")
+                                       .arg(result.cause);
+            break;
+        case Permit::NotChecked:
             break;
     }
     return result;

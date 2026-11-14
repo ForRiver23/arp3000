@@ -33,19 +33,26 @@ enum class CheckSource {
     Config,        // 五防配置有误：方式不认识、规则写错、没有校验器
 };
 
+// 一次校验的结果。各校验器（一体化、独立装置）给的是校验结论：allowed 即 wfResult 为通过，message
+// 与 cause 都是原因。经五防入口（Gate，或直接调 decidePermit）后是给界面、前置用的结论：
+//  wfResult  五防结果，照实随命令下发；
+//  allowed   是否允许下发（按 wf_convention.h 的统一规则：查不查、五防闭锁、WFINVALIDYK）；
+//  permit    允许或不允许的缘由；
+//  message
+//  给运行人员的完整提示（如「五防不通过（……），五防闭锁已退出，仍允许下发」），界面直接显示； cause
+//  五防结论的原因（规则提示、装置的原因），通过或不查时为空； detail
+//  给维护人员看的原因（规则写错的具体错误等）。
 struct CheckResult {
     bool allowed = false;
     qint64 wfResult = WfResultRejected;  // WfResult，随遥控命令交给 scada
+    Permit permit = Permit::Refused;
     CheckSource source = CheckSource::Config;
     qint64 RULEID = 0;         // 不通过时违反的 CFGWFRULE.RULEID，否则 0
     qint64 WARNINGTYPEID = 0;  // 提示所在的 CFGWFRULEWARNINGTYPE.WARNINGTYPEID
     qint64 WARNINGCODE = 0;    // 规则或装置给的提示编码
-    QString message;           // 给运行人员看的结论
-    QString detail;  // 给维护人员看的原因（规则写错的具体错误等），可为空
-
-    // 五防不可用、但该遥控设置了 WFINVALIDYK，按设置允许下发：allowed 为真，wfResult
-    // 仍是五防不可用。 界面据此显示「五防不可用，按设置允许遥控」，不要显示成「五防校验通过」。
-    bool allowedBySetting() const { return allowed && wfResult == WfResultUnavailable; }
+    QString message;
+    QString cause;
+    QString detail;
 };
 
 }  // namespace wf

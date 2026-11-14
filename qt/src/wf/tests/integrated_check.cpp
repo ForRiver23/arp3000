@@ -10,7 +10,9 @@
  *    状态不明（点不存在、品质无效）；规则写错；只返回 0 的规则用缺省提示；没有规则的设备；
  *  - 实时库断面（进程内后端）上的允许与禁止；
  *  - 五防入口：没有五防、NEEDWFCHECK 为 0、方式不认识、没有接入五防装置、只给遥控号时补齐设备；
- *    WFINVALIDYK 为 1 的遥控平时照样校验，五防不可用时按设置允许（结果仍是不可用）；
+ *    闭锁投入时 WFINVALIDYK 为 1 的遥控平时照样校验，五防不可用时按设置允许（结果仍是不可用）；
+ *  - 是否允许下发的统一规则：闭锁投入、退出与 WFINVALIDYK、五防结果的全部组合，提示文字；
+ *    闭锁退出时照实校验、一律允许下发，命令照实带不通过和规则号；
  *  - 规则写法转换的挂接点：自定义转换器被调用，转换失败按规则有误；
  *  - 命令字段：五防结果、规则号、操作人、监护人、票号、项号。
  * 夹具是虚构数据。返回 0 表示全部通过。
@@ -187,7 +189,7 @@ void checkIntegrated(test::Checks &checks, const WfConfig &config) {
                       QStringLiteral(" / ") + r.detail);
 
     r = viaChecker(&checker, operation(106, 0, kOperTypeOpen), live);
-    checks.expectText(r.message, QStringLiteral("不满足五防规则（规则 11），不能操作"),
+    checks.expectText(r.message, QStringLiteral("不满足五防规则（规则 11）"),
                       QStringLiteral("只返回 0 的规则用缺省提示"));
     checks.expectInt(r.WARNINGCODE, 0, QStringLiteral("缺省提示没有提示编码"));
 
@@ -251,7 +253,8 @@ void checkRtdbView(test::Checks &checks, const WfConfig &config) {
 }
 
 void checkGate(test::Checks &checks, const WfTables &tables) {
-    checks.section(QStringLiteral("五防入口：方式选择、不经五防、五防不可用时按设置放行"));
+    checks.section(
+        QStringLiteral("五防入口（闭锁投入）：方式选择、不经五防、五防不可用时按设置放行"));
     const WfConfig config(tables);
     LuaRuleEvaluator evaluator;
     IntegratedChecker integrated(&config, &evaluator);
@@ -264,20 +267,22 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
     onlyControl.CTRLSIGNALID = 2002;
     onlyControl.OPERTYPE = kOperTypeClose;
     CheckResult r = viaChecker(&gate, onlyControl, live);
-    checks.expect(!r.allowed && r.RULEID == 1,
+    checks.expect(!r.allowed && r.RULEID == 1 && r.permit == Permit::Refused &&
+                      r.cause == QStringLiteral("接地刀闸在合位，不能合隔离刀闸") &&
+                      r.message == QStringLiteral("五防不通过：接地刀闸在合位，不能合隔离刀闸"),
                   QStringLiteral("只给遥控号：补齐设备后按规则禁止：") + r.message);
 
     r = viaChecker(&gate, operation(105, 2005, kOperTypeClose), live);
-    checks.expect(
-        r.allowed && r.wfResult == WfResultNotChecked && r.source == CheckSource::NotChecked,
-        QStringLiteral("NEEDWFCHECK 为 0 的遥控不经五防：") + r.message);
+    checks.expect(r.allowed && r.wfResult == WfResultNotChecked &&
+                      r.source == CheckSource::NotChecked && r.permit == Permit::NotChecked,
+                  QStringLiteral("NEEDWFCHECK 为 0 的遥控不经五防：") + r.message);
     r = viaChecker(&gate, operation(101, 2007, kOperTypeClose), live);
     checks.expect(
         !r.allowed && r.wfResult == WfResultRejected && r.RULEID == 6,
         QStringLiteral("WFINVALIDYK 为 1 的遥控平时照样校验，违反规则不通过：") + r.message);
     live.setDigital(1004, 0);
     r = viaChecker(&gate, operation(101, 2007, kOperTypeClose), live);
-    checks.expect(r.allowed && r.wfResult == WfResultPassed && !r.allowedBySetting(),
+    checks.expect(r.allowed && r.wfResult == WfResultPassed && r.permit == Permit::Passed,
                   QStringLiteral("WFINVALIDYK 为 1 的遥控满足规则时通过：") + r.message);
     live.setDigital(1004, 1);
 
@@ -297,13 +302,14 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
     checks.expect(!r.allowed && r.wfResult == WfResultUnavailable,
                   QStringLiteral("WFTYPE 不认识：五防不可用，不通过：") + r.message);
     r = viaChecker(&unknownGate, operation(104, 2004, kOperTypeClose), live);
-    checks.expect(!r.allowed && r.wfResult == WfResultUnavailable && !r.allowedBySetting(),
+    checks.expect(!r.allowed && r.wfResult == WfResultUnavailable && r.permit == Permit::Refused &&
+                      r.message == QStringLiteral("五防不可用：五防方式设置有误"),
                   QStringLiteral("五防不可用、WFINVALIDYK 为 0：不通过：") + r.message);
     r = viaChecker(&unknownGate, operation(101, 2007, kOperTypeClose), live);
     checks.expect(
-        r.allowed && r.wfResult == WfResultUnavailable && r.allowedBySetting() &&
-            r.message == QStringLiteral("五防不可用，按设置允许遥控") &&
-            r.detail.contains(QStringLiteral("五防方式设置有误")),
+        r.allowed && r.wfResult == WfResultUnavailable && r.permit == Permit::BySetting &&
+            r.message == QStringLiteral("五防不可用（五防方式设置有误），按设置允许遥控") &&
+            r.cause == QStringLiteral("五防方式设置有误"),
         QStringLiteral("五防不可用、WFINVALIDYK 为 1：按设置允许，结果仍是不可用：") + r.message);
     Gate emptyGate(&config, nullptr);
     r = viaChecker(&emptyGate, operation(105, 0, kOperTypeClose), live);
@@ -318,8 +324,15 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
                       r.message.contains(QStringLiteral("没有接入五防装置")),
                   QStringLiteral("独立装置方式没有接入五防装置：不通过：") + r.message);
     r = viaChecker(&deviceGate, operation(101, 2007, kOperTypeClose), live);
-    checks.expect(r.allowedBySetting(),
+    checks.expect(r.permit == Permit::BySetting,
                   QStringLiteral("没有接入五防装置、WFINVALIDYK 为 1：按设置允许：") + r.message);
+    Gate manualGate(&config, &integrated);
+    OperationRequest manual;
+    manual.YXID = 1006;
+    manual.OPERTYPE = kOperTypeOpen;
+    r = viaChecker(&manualGate, manual, live);
+    checks.expect(!r.allowed && r.RULEID == 11,
+                  QStringLiteral("没有遥控的操作（人工项）只看 ISWFEXIST，照样校验：") + r.message);
 
     checks.section(QStringLiteral("命令字段"));
     OperationRequest request = operation(102, 2002, kOperTypeClose);
@@ -343,12 +356,124 @@ void checkGate(test::Checks &checks, const WfTables &tables) {
     order = controlOrderOf(request, passed);
     checks.expect(order.wfResult == WfResultPassed && order.wfRuleId == 0,
                   QStringLiteral("通过时规则号为 0"));
+    CheckResult released = denied;
+    released.allowed = true;
+    released.permit = Permit::LockReleased;
+    order = controlOrderOf(request, released);
+    checks.expect(order.wfResult == WfResultRejected && order.wfRuleId == 1,
+                  QStringLiteral("闭锁退出时下发的不通过遥控照实带五防结果和规则号"));
     CheckResult bySetting;
     bySetting.allowed = true;
     bySetting.wfResult = WfResultUnavailable;
     order = controlOrderOf(request, bySetting);
     checks.expect(order.wfResult == WfResultUnavailable && order.wfRuleId == 0,
                   QStringLiteral("按设置允许时命令的五防结果是五防不可用"));
+}
+
+// 是否允许下发的统一规则：permitOf 全部组合、controlSkipsWf、decidePermit 的提示。
+void checkPermitRule(test::Checks &checks) {
+    checks.section(QStringLiteral("是否允许下发的统一规则"));
+    checks.expect(controlSkipsWf(0, 1) && controlSkipsWf(1, 0) && controlSkipsWf(0, 0) &&
+                      !controlSkipsWf(1, 1),
+                  QStringLiteral("只有 ISWFEXIST、NEEDWFCHECK 都非 0 时才查"));
+    struct Case {
+        qint64 lock;
+        qint64 invalidYk;
+        qint64 wfResult;
+        Permit permit;
+    };
+    const Case cases[] = {
+        {1, 0, WfResultPassed, Permit::Passed},
+        {1, 1, WfResultPassed, Permit::Passed},
+        {1, 0, WfResultRejected, Permit::Refused},
+        {1, 1, WfResultRejected, Permit::Refused},
+        {1, 0, WfResultUnavailable, Permit::Refused},
+        {1, 1, WfResultUnavailable, Permit::BySetting},
+        {1, 1, WfResultNotChecked, Permit::Refused},
+        {0, 0, WfResultPassed, Permit::Passed},
+        {0, 0, WfResultRejected, Permit::LockReleased},
+        {0, 1, WfResultRejected, Permit::LockReleased},
+        {0, 0, WfResultUnavailable, Permit::LockReleased},
+        {0, 1, WfResultUnavailable, Permit::LockReleased},
+    };
+    int wrong = 0;
+    for (const Case &c : cases) {
+        const Permit permit = permitOf(c.lock, c.invalidYk, c.wfResult);
+        const bool allowed = permitAllows(permit);
+        if (permit != c.permit || allowed != (c.permit != Permit::Refused)) {
+            ++wrong;
+            checks.fail(QStringLiteral("闭锁 %1、WFINVALIDYK %2、五防结果 %3 的结论不对")
+                            .arg(c.lock)
+                            .arg(c.invalidYk)
+                            .arg(c.wfResult));
+        }
+    }
+    checks.expectInt(wrong, 0, QStringLiteral("闭锁投入、退出共 12 种组合"));
+
+    CheckResult verdict;
+    verdict.wfResult = WfResultRejected;
+    verdict.message = QStringLiteral("接地刀闸在合位，不能合隔离刀闸");
+    CheckResult r = decidePermit(0, 0, verdict);
+    checks.expect(r.allowed && r.wfResult == WfResultRejected &&
+                      r.message == QStringLiteral("五防不通过（接地刀闸在合位，不能合隔离刀闸），"
+                                                  "五防闭锁已退出，仍允许下发"),
+                  QStringLiteral("闭锁退出、不通过：提示照实给：") + r.message);
+    verdict.wfResult = WfResultUnavailable;
+    verdict.message = QStringLiteral("五防装置没有应答");
+    r = decidePermit(0, 0, verdict);
+    checks.expectText(r.message,
+                      QStringLiteral("五防不可用（五防装置没有应答），五防闭锁已退出，仍允许下发"),
+                      QStringLiteral("闭锁退出、不可用的提示"));
+    r = decidePermit(1, 0, verdict);
+    checks.expect(!r.allowed && r.message == QStringLiteral("五防不可用：五防装置没有应答"),
+                  QStringLiteral("闭锁投入、不可用、WFINVALIDYK 为 0：不允许：") + r.message);
+}
+
+// 五防闭锁退出：要查的照查，结果照实，一律允许下发；不查的照旧。
+void checkLockReleased(test::Checks &checks, const WfTables &tables) {
+    checks.section(QStringLiteral("五防入口（闭锁退出）：照实校验，一律允许下发"));
+    WfTables released = tables;
+    released.sysInfo[0].WFLOCK = 0;
+    const WfConfig config(released);
+    LuaRuleEvaluator evaluator;
+    IntegratedChecker integrated(&config, &evaluator);
+    Gate gate(&config, &integrated);
+    SimulatedStateView live;
+    setOpenState(&live);
+    live.setDigital(1004, 1);
+    CheckResult r = viaChecker(&gate, operation(102, 2002, kOperTypeClose), live);
+    checks.expect(r.allowed && r.wfResult == WfResultRejected && r.RULEID == 1 &&
+                      r.permit == Permit::LockReleased &&
+                      r.message == QStringLiteral("五防不通过（接地刀闸在合位，不能合隔离刀闸），"
+                                                  "五防闭锁已退出，仍允许下发"),
+                  QStringLiteral("闭锁退出、违反规则：允许下发，结果照实：") + r.message);
+    ControlOrder order = controlOrderOf(operation(102, 2002, kOperTypeClose), r);
+    checks.expect(order.wfResult == WfResultRejected && order.wfRuleId == 1,
+                  QStringLiteral("闭锁退出时命令照实带不通过和规则号"));
+    live.setDigital(1004, 0);
+    r = viaChecker(&gate, operation(102, 2002, kOperTypeClose), live);
+    checks.expect(r.allowed && r.wfResult == WfResultPassed && r.permit == Permit::Passed,
+                  QStringLiteral("闭锁退出、满足规则：通过"));
+    r = viaChecker(&gate, operation(105, 2005, kOperTypeClose), live);
+    checks.expect(r.allowed && r.wfResult == WfResultNotChecked && r.permit == Permit::NotChecked,
+                  QStringLiteral("闭锁退出、NEEDWFCHECK 为 0：照旧不查"));
+    WfTables unknown = released;
+    unknown.sysInfo[0].WFTYPE = 9;
+    const WfConfig unknownConfig(unknown);
+    Gate unknownGate(&unknownConfig, &integrated);
+    r = viaChecker(&unknownGate, operation(104, 2004, kOperTypeClose), live);
+    checks.expect(r.allowed && r.wfResult == WfResultUnavailable &&
+                      r.permit == Permit::LockReleased &&
+                      r.message == QStringLiteral("五防不可用（五防方式设置有误），五防闭锁已退出，"
+                                                  "仍允许下发"),
+                  QStringLiteral("闭锁退出、五防不可用、WFINVALIDYK 为 0：仍允许：") + r.message);
+    WfTables none = released;
+    none.sysInfo[0].ISWFEXIST = 0;
+    const WfConfig noneConfig(none);
+    Gate noneGate(&noneConfig, nullptr);
+    r = viaChecker(&noneGate, operation(102, 2002, kOperTypeClose), live);
+    checks.expect(r.allowed && r.wfResult == WfResultNotChecked && r.permit == Permit::NotChecked,
+                  QStringLiteral("ISWFEXIST 为 0：不查，与闭锁无关"));
 }
 
 // 自检用的「原写法」：SAMPLE: 开头，后面是 Lua。只用来验证挂接点被调用，不是 NS3000 的写法。
@@ -402,6 +527,8 @@ int run(const QStringList &args) {
     checkIntegrated(checks, config);
     checkRtdbView(checks, config);
     checkGate(checks, tables);
+    checkPermitRule(checks);
+    checkLockReleased(checks, tables);
     checkTranslator(checks);
     return checks.finish();
 }

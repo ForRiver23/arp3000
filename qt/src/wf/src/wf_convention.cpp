@@ -18,9 +18,28 @@ WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE) {
     return WfMode::Unknown;
 }
 
-bool controlNeedsWf(qint64 NEEDWFCHECK) { return NEEDWFCHECK != 0; }
+bool controlSkipsWf(qint64 ISWFEXIST, qint64 NEEDWFCHECK) {
+    return ISWFEXIST == 0 || NEEDWFCHECK == 0;
+}
+
+bool wfLockOn(qint64 WFLOCK) { return WFLOCK != 0; }
 
 bool controlAllowedWhenWfUnavailable(qint64 WFINVALIDYK) { return WFINVALIDYK != 0; }
+
+Permit permitOf(qint64 WFLOCK, qint64 WFINVALIDYK, qint64 wfResult) {
+    if (wfResult == WfResultPassed) {
+        return Permit::Passed;
+    }
+    if (!wfLockOn(WFLOCK)) {
+        return Permit::LockReleased;
+    }
+    if (wfResult == WfResultUnavailable && controlAllowedWhenWfUnavailable(WFINVALIDYK)) {
+        return Permit::BySetting;
+    }
+    return Permit::Refused;
+}
+
+bool permitAllows(Permit permit) { return permit != Permit::Refused; }
 
 bool targetPositionOf(qint64 OPERTYPE, double *value) {
     if (OPERTYPE == kOperTypeOpen) {
