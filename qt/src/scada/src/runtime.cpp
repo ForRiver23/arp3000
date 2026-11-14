@@ -806,17 +806,44 @@ RtControl ScadaRuntime::Private::control(qint64 id) const
     return it.value();
 }
 
-// 五防放行的一处判断（WFLOCK 与 NEEDWFCHECK 同一个读法）。要经五防的遥控：五防闭锁 SYSINFOTABLE.WFLOCK 投入时
-// 全部遥控，退出时只有 RTCONTROL.NEEDWFCHECK 非 0 的（闭锁退出时不经五防的遥控是否也要拦住不通过的，待用户答复）。
-//   wfResult 1 通过：放行；
-//   3 不可用：RTCONTROL.WFINVALIDYK 非 0（用户 2026-11-14 确认：五防不可用时仍允许该遥控）放行，note 记
-//     「五防不可用，按设置允许」；为 0 时拒「五防不可用」；
-//   2 不通过：拒，detail 记违反的规则号与提示；0：拒「未经五防」；其他值：拒「五防结果无效」。
+// 五防放行的一处判断（用户 2026-11-14 定的统一规则，客户端、前置、scada 一致）：
+//   SYSINFOTABLE.ISWFEXIST 为 0（没有五防）或 RTCONTROL.NEEDWFCHECK 为 0：不查，放行。
+//   五防闭锁 SYSINFOTABLE.WFLOCK 是总开关。退出时都不拦，只把不通过、不可用照实记进 note
+//   （「五防不通过（违反五防规则 N：提示），五防闭锁已退出，未拦」），通过与未经五防不额外记。
+//   投入时按 wfResult：1 通过放行；3 不可用时 RTCONTROL.WFINVALIDYK 非 0（五防不可用时仍允许该遥控）放行，
+//   note 记「五防不可用，按设置允许」，为 0 拒「五防不可用」；2 不通过拒，detail 记规则号与提示；
+//   0 拒「未经五防」；其他值拒「五防结果无效」。
 // 放行返回空串。
 QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlCommand& command,
     QString* detail, QString* note) const
 {
-    if (sys.WFLOCK == 0 && row.NEEDWFCHECK == 0) {
+    if (sys.ISWFEXIST == 0 || row.NEEDWFCHECK == 0) {
+        return QString();
+    }
+    QString violation;
+    if (command.wfResult == wf_result::Rejected) {
+        violation = command.wfRuleId != 0
+            ? ScadaRuntime::tr("违反五防规则 %1").arg(command.wfRuleId)
+            : ctrlText("违反五防规则");
+        if (!command.wfHint.isEmpty()) {
+            violation += ScadaRuntime::tr("：") + command.wfHint;
+        }
+    }
+    if (sys.WFLOCK == 0) {
+        switch (static_cast<int>(command.wfResult)) {
+        case wf_result::Passed:
+        case wf_result::Unchecked:
+            break;
+        case wf_result::Rejected:
+            *note = ScadaRuntime::tr("五防不通过（%1），五防闭锁已退出，未拦").arg(violation);
+            break;
+        case wf_result::Unavailable:
+            *note = ctrlText("五防不可用，五防闭锁已退出，未拦");
+            break;
+        default:
+            *note = ctrlText("五防结果无效，五防闭锁已退出，未拦");
+            break;
+        }
         return QString();
     }
     switch (static_cast<int>(command.wfResult)) {
@@ -829,12 +856,7 @@ QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlComm
         }
         return ctrlText("五防不可用");
     case wf_result::Rejected:
-        *detail = command.wfRuleId != 0
-            ? ScadaRuntime::tr("违反五防规则 %1").arg(command.wfRuleId)
-            : ctrlText("违反五防规则");
-        if (!command.wfHint.isEmpty()) {
-            *detail += ScadaRuntime::tr("：") + command.wfHint;
-        }
+        *detail = violation;
         return ctrlText("五防不通过");
     case wf_result::Unchecked:
         return ctrlText("未经五防");

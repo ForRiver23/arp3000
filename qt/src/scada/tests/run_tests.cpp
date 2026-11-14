@@ -37,6 +37,7 @@ arp::scada::SysInfo openGate()
     info.YKMON = 0;
     info.OPERTIMEOUT = 15;
     info.REMOTELOCALLOCK = 0;
+    info.ISWFEXIST = 0;
     info.WFLOCK = 0;
     info.FORCEOPENORCLOSECHECK = 1;
     return info;
@@ -425,35 +426,14 @@ void testControl()
     CHECK(runtime.cancel(command).ok);
     CHECK(runtime.controlPhase(7) == control_phase::Idle);
 
+    // 五防的放行规则见 testWfLock。
     row.NEEDCHECKSTATE = 0;
-    row.NEEDWFCHECK = 1;
-    row.WFINVALIDYK = 0;
     runtime.setControl(row);
-    command = closeCmd(7);
-    command.wfResult = wf_result::Rejected;
-    CHECK(runtime.select(command).OPERATIONRESULT == zh("五防不通过"));
-    command.wfResult = wf_result::Unavailable;
-    CHECK(runtime.select(command).OPERATIONRESULT == zh("五防不可用"));
-    row.WFINVALIDYK = 1;
-    runtime.setControl(row);
-    const HtOperationLog allowed = runtime.select(command);
-    CHECK(allowed.ok);
-    CHECK(allowed.OPERATIONMSG == zh("五防不可用，按设置允许"));
-    runtime.cancel(command);
-
     SysInfo locked = openGate();
     locked.REMOTELOCALLOCK = 1;
     runtime.setSysInfo(locked);
     command = closeCmd(7);
     CHECK(runtime.select(command).OPERATIONRESULT == zh("就地闭锁"));
-    locked.REMOTELOCALLOCK = 0;
-    locked.WFLOCK = 1;
-    runtime.setSysInfo(locked);
-    row.NEEDWFCHECK = 0;
-    row.WFINVALIDYK = 0;
-    runtime.setControl(row);
-    command.wfResult = wf_result::Unchecked;
-    CHECK(runtime.select(command).OPERATIONRESULT == zh("未经五防"));
 
     ScadaRuntime plain;
     plain.setNowMs(1000);
@@ -560,22 +540,24 @@ void testControlPeople()
     CHECK(due.controls.at(0).ticketId == 12);
 }
 
-// 五防闭锁投入（WFLOCK）：命令里的五防结果是通过的放行；不可用时 WFINVALIDYK 非 0（五防不可用时仍允许）
-// 放行并在记录里写明，否则拒绝；不通过时 OPERATIONMSG 记违反的规则（票内遥控再接票号）。
-// 闭锁退出时只有 NEEDWFCHECK 非 0 的遥控按同一规则判。
+// 五防放行（统一规则）：没有五防（ISWFEXIST 0）或遥控 NEEDWFCHECK 为 0 时不查；闭锁 WFLOCK 是总开关，
+// 投入时按五防结果放行或拒绝（不可用时 WFINVALIDYK 非 0 放行并写明），退出时都不拦，只把不通过、不可用照实写进记录。
 void testWfLock()
 {
     using namespace arp::scada;
     ScadaRuntime runtime;
     SysInfo info = openGate();
+    info.ISWFEXIST = 1;
     info.WFLOCK = 1;
     runtime.setSysInfo(info);
     runtime.setNowMs(1000);
     RtControl row;
     row.CTRLSIGNALID = 9;
     row.CONTROLTYPE = 1;
+    row.NEEDWFCHECK = 1;
     runtime.setControl(row);
 
+    // 有五防、闭锁投入、要经五防：按结果判。
     ControlCommand command = closeCmd(9);
     command.wfResult = wf_result::Passed;
     CHECK(runtime.select(command).ok);
@@ -600,7 +582,6 @@ void testWfLock()
     command.wfHint = zh("接地刀闸未拉开");
     CHECK(runtime.select(command).OPERATIONMSG
           == zh("违反五防规则 77：接地刀闸未拉开；操作票 5 第 2 项"));
-    command.wfHint.clear();
 
     command.wfResult = wf_result::Unavailable;
     command.ticketId = 0;
@@ -616,7 +597,7 @@ void testWfLock()
     CHECK(runtime.controlPhase(9) == control_phase::Selected);
     CHECK(runtime.cancel(command).ok);
 
-    // WFINVALIDYK 非 0（五防不可用时仍允许）：不可用时放行，记录写明；未经五防、不通过照样拒绝。
+    // WFINVALIDYK 非 0（五防不可用时仍允许）：不可用时放行并写明；未经五防、不通过照样拒绝。
     row.WFINVALIDYK = 1;
     runtime.setControl(row);
     command.wfResult = wf_result::Unavailable;
@@ -633,22 +614,51 @@ void testWfLock()
     CHECK(runtime.select(command).OPERATIONRESULT == zh("未经五防"));
     command.wfResult = wf_result::Rejected;
     CHECK(runtime.select(command).OPERATIONRESULT == zh("五防不通过"));
-
-    // 闭锁退出：NEEDWFCHECK 为 0 的遥控不看五防结果；NEEDWFCHECK 非 0 的照同一规则判。
     row.WFINVALIDYK = 0;
+
+    // NEEDWFCHECK 为 0：不查五防，闭锁投入也放行，记录不额外写。
+    row.NEEDWFCHECK = 0;
     runtime.setControl(row);
-    info.WFLOCK = 0;
-    runtime.setSysInfo(info);
-    command.wfResult = wf_result::Unchecked;
-    CHECK(runtime.select(command).ok);
+    const HtOperationLog notNeeded = runtime.select(command);
+    CHECK(notNeeded.ok);
+    CHECK(notNeeded.OPERATIONMSG.isEmpty());
     CHECK(runtime.cancel(command).ok);
     row.NEEDWFCHECK = 1;
     runtime.setControl(row);
-    CHECK(runtime.select(command).OPERATIONRESULT == zh("未经五防"));
+
+    // 闭锁退出：都不拦。不通过、不可用照实写进记录，通过与未经五防不额外写。
+    info.WFLOCK = 0;
+    runtime.setSysInfo(info);
+    const HtOperationLog lockOffRejected = runtime.select(command);
+    CHECK(lockOffRejected.ok);
+    CHECK(lockOffRejected.OPERATIONMSG
+          == zh("五防不通过（违反五防规则 77：接地刀闸未拉开），五防闭锁已退出，未拦"));
+    CHECK(runtime.cancel(command).ok);
     command.wfResult = wf_result::Unavailable;
-    CHECK(runtime.select(command).OPERATIONRESULT == zh("五防不可用"));
+    const HtOperationLog lockOffUnavailable = runtime.select(command);
+    CHECK(lockOffUnavailable.ok);
+    CHECK(lockOffUnavailable.OPERATIONMSG == zh("五防不可用，五防闭锁已退出，未拦"));
+    CHECK(runtime.cancel(command).ok);
+    command.wfResult = wf_result::Unchecked;
+    const HtOperationLog lockOffUnchecked = runtime.select(command);
+    CHECK(lockOffUnchecked.ok);
+    CHECK(lockOffUnchecked.OPERATIONMSG.isEmpty());
+    CHECK(runtime.cancel(command).ok);
     command.wfResult = wf_result::Passed;
-    CHECK(runtime.select(command).ok);
+    const HtOperationLog lockOffPassed = runtime.select(command);
+    CHECK(lockOffPassed.ok);
+    CHECK(lockOffPassed.OPERATIONMSG.isEmpty());
+    CHECK(runtime.cancel(command).ok);
+
+    // 没有五防（ISWFEXIST 0）：闭锁投入也不查，记录不额外写。
+    info.ISWFEXIST = 0;
+    info.WFLOCK = 1;
+    runtime.setSysInfo(info);
+    command.wfResult = wf_result::Rejected;
+    const HtOperationLog noWf = runtime.select(command);
+    CHECK(noWf.ok);
+    CHECK(noWf.OPERATIONMSG.isEmpty());
+    CHECK(runtime.cancel(command).ok);
 }
 
 void testControlDeadlineGatesExecute()
