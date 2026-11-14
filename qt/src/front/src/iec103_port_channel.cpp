@@ -5,6 +5,9 @@
 #include "arp/protocol/iec103_session.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QTimer>
+
+#include <cstdint>
 
 namespace arp {
 namespace front {
@@ -15,6 +18,39 @@ namespace {
 const int kDefaultPollMs = 1000;
 // 总召唤的询问标识。
 const quint8 kGiScn = 1;
+// 103 的传送原因：自发、本地操作、远方操作的带时标遥信是事件，进 SOE 队列；总召唤（9）等只更新断面。
+const quint8 kCotSpontaneous = 1;
+const quint8 kCotLocalOperation = 11;
+const quint8 kCotRemoteOperation = 12;
+// 实时库 STATUS 的品质位（与 IEC 104 品质描述一致，见 scada 的 quality.h）。
+const std::int64_t kQualityOverflow = 0x01;
+const std::int64_t kQualityInvalid = 0x80;
+const qint64 kHourMs = 3600 * 1000;
+const qint64 kDayMs = 24 * kHourMs;
+
+bool isEventCot(quint8 cot)
+{
+    return cot == kCotSpontaneous || cot == kCotLocalOperation || cot == kCotRemoteOperation;
+}
+
+// CP32 只有时、分、毫秒：日期取本机当天（本地时间）。拼出的时刻比现在晚一小时以上的，是前一天的事件
+// （跨零点）。时标无效（IV）时用收到的时刻。
+qint64 eventTimeOf(const protocol::Iec103Frame& frame, qint64 nowMs)
+{
+    if (!frame.hasCp32 || frame.timeInvalid) {
+        return nowMs;
+    }
+    const QDateTime now = QDateTime::fromMSecsSinceEpoch(nowMs);
+    const QTime time(frame.hour, frame.minute, frame.millisecond / 1000, frame.millisecond % 1000);
+    if (!time.isValid()) {
+        return nowMs;
+    }
+    qint64 eventMs = QDateTime(now.date(), time).toMSecsSinceEpoch();
+    if (eventMs > nowMs + kHourMs) {
+        eventMs -= kDayMs;
+    }
+    return eventMs;
+}
 
 }  // namespace
 
@@ -25,6 +61,7 @@ Iec103PortChannel::Iec103PortChannel(const PortConfig& config, RtdbSink* sink, Q
     , m_pollTimer()
     , m_resetSent(false)
     , m_giSent(false)
+    , m_class1Pending(false)
 {
     m_pollTimer.setInterval(kDefaultPollMs);
     connect(&m_pollTimer, SIGNAL(timeout()), this, SLOT(onPollTimer()));
@@ -64,6 +101,7 @@ bool Iec103PortChannel::buildSession()
     m_pollTimer.start();
     m_resetSent = false;
     m_giSent = false;
+    m_class1Pending = false;
     return true;
 }
 
@@ -84,7 +122,8 @@ void Iec103PortChannel::onPollTimer()
     if (!m_iec103Driver->sideOpen(protocol::NetSideA) && !m_iec103Driver->sideOpen(protocol::NetSideB)) {
         return;
     }
-    // 每次只发一条请求，等它被应答或超时后再发下一条：复位、总召唤、然后一级数据召唤。
+    // 每次只发一条请求，等它被应答或超时后再发下一条：复位、总召唤，然后召唤二级数据；
+    // 子站报有一级数据（ACD）时召唤一级数据。
     if (!m_resetSent) {
         m_resetSent = m_iec103Driver->sendResetLink();
         return;
@@ -93,13 +132,14 @@ void Iec103PortChannel::onPollTimer()
         m_giSent = m_iec103Driver->sendGeneralInterrogation(kGiScn);
         return;
     }
-    m_iec103Driver->sendClassPoll(1);
+    m_iec103Driver->sendClassPoll(m_class1Pending ? 1 : 2);
 }
 
 void Iec103PortChannel::onSideChanged(int, bool)
 {
     m_resetSent = false;
     m_giSent = false;
+    m_class1Pending = false;
 }
 
 void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
@@ -107,23 +147,51 @@ void Iec103PortChannel::onFrame(const protocol::Iec103Frame& frame)
     if (frame.error != protocol::SessionOk) {
         return;
     }
+    if (!frame.prm) {
+        // 子站的应答：ACD 在固定帧、可变帧的控制域里；单字符 E5 表示没有一级数据。
+        m_class1Pending = frame.kind != protocol::Iec103FrameSingle && frame.fcbOrAcd;
+        if (m_class1Pending) {
+            // 一级数据（变位、事件、总召唤数据）不等下一个轮询周期，应答处理完马上召唤。
+            QTimer::singleShot(0, this, SLOT(onPollTimer()));
+        }
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const int pointId = iec103PointKey(frame.fun, frame.inf);
     if (frame.typeId == protocol::Iec103TimeTagged || frame.typeId == protocol::Iec103TimeTaggedRelative) {
-        const PointBinding* point = findPoint(protocol::RoleDigital, pointId);
+        writeDigitalFrame(frame, now);
+    } else if (frame.typeId == protocol::Iec103Measurand
+               || frame.typeId == protocol::Iec103MeasurandI) {
+        writeMeasurands(frame, now);
+    }
+}
+
+void Iec103PortChannel::writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs)
+{
+    const PointBinding* point = findPoint(protocol::RoleDigital, iec103PointKey(frame.fun, frame.inf));
+    if (point == nullptr) {
+        return;
+    }
+    // DPI：1 为分，2 为合，0 和 3 是中间态或不确定：值按分写，品质置 IV。
+    const bool valid = frame.dpi == 1 || frame.dpi == 2;
+    const double value = frame.dpi == 2 ? 1.0 : 0.0;
+    const std::int64_t status = valid ? 0 : kQualityInvalid;
+    sink()->writeDigital(point->signalId, value, status, nowMs);
+    if (isEventCot(frame.cot)) {
+        sink()->writeSoe(point->signalId, value, status, eventTimeOf(frame, nowMs));
+    }
+}
+
+void Iec103PortChannel::writeMeasurands(const protocol::Iec103Frame& frame, qint64 nowMs)
+{
+    for (int i = 0; i < frame.measurands.size() && frame.inf + i <= 255; ++i) {
+        const PointBinding* point =
+            findPoint(protocol::RoleAnalog, iec103PointKey(frame.fun, frame.inf + i));
         if (point == nullptr) {
-            return;
+            continue;
         }
-        // DPI：1 为分，2 为合，0 和 3 不确定或无效。
-        const bool valid = frame.dpi == 1 || frame.dpi == 2;
-        sink()->writeDigital(point->signalId, frame.dpi == 2 ? 1.0 : 0.0, valid ? 0 : 1, now);
-    } else if (frame.typeId == protocol::Iec103Measurand) {
-        const PointBinding* point = findPoint(protocol::RoleAnalog, pointId);
-        if (point == nullptr) {
-            return;
-        }
-        const bool valid = frame.measurandValid && !frame.measurandError && !frame.measurandOverflow;
-        sink()->writeAnalog(point->signalId, static_cast<double>(frame.measurand), valid ? 0 : 1, now);
+        const protocol::Iec103MeasurandValue& measurand = frame.measurands.at(i);
+        const std::int64_t status = (measurand.error ? kQualityInvalid : 0)
+                                    | (measurand.overflow ? kQualityOverflow : 0);
+        sink()->writeAnalog(point->signalId, static_cast<double>(measurand.value), status, nowMs);
     }
 }
 

@@ -825,5 +825,24 @@ TableSpec<arp::acquire::CFGDIAODUSIG> dispatchSignalSpec() {
 }
 
 
+// 表 YCDDSCOPEMODEL（遥测调度范围）。导出里没有主键约束，只有 ID 非空，按 ID 排序。
+TableSpec<arp::acquire::YCDDSCOPEMODEL> dispatchScopeModelSpec() {
+    TableSpec<arp::acquire::YCDDSCOPEMODEL> spec;
+    spec.tableName = "YCDDSCOPEMODEL";
+    spec.keyName = "ID";
+    spec.ints = {
+        {"ID", &arp::acquire::YCDDSCOPEMODEL::ID},
+        {"DDSCOPE", &arp::acquire::YCDDSCOPEMODEL::DDSCOPE}
+    };
+
+    spec.texts = {
+        {"YCPROPERTYNAME", &arp::acquire::YCDDSCOPEMODEL::YCPROPERTYNAME},
+        {"TAGINFO", &arp::acquire::YCDDSCOPEMODEL::TAGINFO}
+    };
+
+    return spec;
+}
+
+
 } // namespace config
 } // namespace arp

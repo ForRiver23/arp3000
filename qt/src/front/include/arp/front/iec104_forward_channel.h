@@ -23,8 +23,10 @@ namespace front {
 // 调度转发：IEC 60870-5-104 子站（服务端）。监听 PARANETPORT，
 // 每个主站连接一个生产子站会话（多主站各自独立）。
 // 点的号是转发表的序号 DDSEQID（PointBinding.pointId），信号号是断面的遥测、遥信号。
-// 总召唤回断面全部点（按类型分组、地址连续的用 SQ=1 压缩）；
-// 断面值变化后对已启动的连接以 COT 3 上送，一次扫描里的变化合成多信息体 ASDU。
+// 遥测按点的上送形式（短浮点、归一化、标度化）与比例编码，品质取断面 STATUS 的 IV、NT、SB、BL、OV，
+// 编码与品质的约定见 dispatch_convention.h；配置不带置数标识（forwardSubstituted 为假）时去掉 SB。
+// 站召唤回断面全部点（按类型分组、地址连续的用 SQ=1 压缩）；转发表没有分组，组召唤否定确认。
+// 断面值或品质变化后对已启动的连接以 COT 3 上送，一次扫描里的变化合成多信息体 ASDU。
 // 每条连接按扫描周期驱动会话的 t1/t2/t3 与发送队列；
 // 会话判连接坏了（t1 超时、序号错）就断开，主站重连后从新会话开始。
 // 主站的遥控（单命令、双命令，含带时标的）按 DDSEQID 找到遥控信号（ControlBinding），
@@ -48,6 +50,7 @@ public:
     quint16 listenPort() const;
     // 当前连着的主站数。
     int connectionCount() const;
+    const PortConfig& config() const;
 
 public slots:
     // 设备的遥控结果，签名与 PortChannel::controlFinished 相同。只处理本通道等待结果的遥控。
@@ -69,11 +72,11 @@ private:
     };
     // 一次扫描里要上送的变化。
     typedef QVector<protocol::Iec104SlavePoint> PointList;
-    // 上一次上送给主站的值，用于判断变化。known 为 false 表示还没读到过。
+    // 上一次上送给主站的码值和品质，用于判断变化。known 为 false 表示还没读到过。
     struct PointState {
         bool known;
         double value;
-        bool invalid;
+        quint8 quality;
     };
 
     // 等设备结果的遥控。选择等结果后回 ACTCON；执行写入即回 ACTCON，结果到达后回 ACTTERM；超时按否定回复。
@@ -90,11 +93,14 @@ private:
     void addLink(QTcpSocket* socket);
     void scheduleReconnect();
     void pushRound(qint64 now);
-    bool readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point, double* value,
-                   bool* invalid) const;
+    void warnDuplicateAddresses() const;
+    bool readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point) const;
+    void encodeAnalog(const PointBinding& binding, double value,
+                      protocol::Iec104SlavePoint* point) const;
+    static PointState stateOf(const protocol::Iec104SlavePoint& point);
     const ControlBinding* findControl(int pointId) const;
     void writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
-    void answerGeneralInterrogation(int index, quint8 qoi);
+    void answerStationInterrogation(int index);
     void answerRead(int index, const protocol::Iec104SlaveCommand& command);
     void handleEvent(int index, const protocol::Iec104SlaveEvent& event, qint64 now);
     void handleCommand(int index, const protocol::Iec104SlaveCommand& command);

@@ -1,0 +1,682 @@
+// arp_front_dispatch_check：调度转发的装配与端到端自检。
+// 1. 装配：临时 SQLite 库执行建库脚本和调度合成夹具（tests/front_dispatch_fixture.sql），
+//    本机 ini 给两个调度通道的监听端口 0（系统选）、调度二不带置数标识、遥测地址基数与公共地址。
+//    经 LocalKeyOverlaySource(ConfigPortSource) 装载，核对：调度端口不再当采集端口，
+//    停用的调度通道不装配，公共地址，每个转发点的类型、上送形式、满度值、系数，
+//    无效行、类型不明行、同类序号重复行不转发，遥控对到 RTCONTROL。
+// 2. 端到端：起 arp_rtdbmng（实例名带进程号和随机后缀），本进程按同一库启动 FrontRuntime，
+//    写源断面，两个测试主站分别连上两个调度转发通道：
+//    - 站召唤：短浮点、归一化（满度来自遥测调度范围、来自 YCSCOPE）、标度化的类型和码值；
+//      人工置数的遥信调度一带 SB、调度二不带；
+//    - 组召唤（QOI 21）否定确认，不回数据；
+//    - 遥测越过满度以 COT 3 上送，码值截到满码值并置 OV；遥信品质变化（封锁）以 COT 3 上送；
+//    - 电能召唤回遥脉；遥控选择写进命令队列，信号号是 RTCONTROL 的，设备没有结果时超时否定。
+// 全部通过返回 0。
+
+#include "arp/front/testing/check_config.h"
+
+#include "arp/core/text.h"
+#include "arp/db/database.h"
+#include "arp/front/config_port_source.h"
+#include "arp/front/front_runtime.h"
+#include "arp/front/iec104_forward_channel.h"
+#include "arp/front/ini_port_config_source.h"
+#include "arp/front/port_config.h"
+#include "arp/protocol/iec104_session.h"
+#include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/records.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
+#include <QtCore/QEventLoop>
+#include <QtCore/QFile>
+#include <QtCore/QProcess>
+#include <QtCore/QRandomGenerator>
+#include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
+#include <QtNetwork/QHostAddress>
+#include <QtNetwork/QTcpSocket>
+
+#include <cmath>
+#include <functional>
+
+namespace {
+
+using arp::front::PortConfig;
+using arp::protocol::Iec104Apdu;
+using arp::protocol::Iec104Object;
+
+const char kCheckName[] = "arp_front_dispatch_check";
+const int kWaitMs = 10000;
+const int kTickMs = 20;
+const quint8 kCotSpontaneous = 3;
+const quint8 kCotActivation = 6;
+const quint8 kCotActCon = 7;
+const quint8 kCotActTerm = 10;
+const quint8 kCotInterrogated = 20;
+const quint8 kCotCounter = 37;
+const quint8 kQoiStation = 20;
+const quint8 kQoiGroup1 = 21;
+const quint8 kQccGeneral = 5;
+const quint8 kScoSelectOn = 0x81;
+const quint8 kQualitySubstituted = 0x20;
+const quint8 kQualityBlocked = 0x10;
+const quint8 kQualityOverflow = 0x01;
+// 夹具里的公共地址：调度一取 SLAVESTATIONID 5，调度二由 ini 改成 9。
+const quint16 kCommonAddress1 = 5;
+const quint16 kCommonAddress2 = 9;
+// 调度二的遥测地址基数（ini 的 YCADDRBASE）。
+const int kYcBase2 = 16384;
+
+bool pumpUntil(const std::function<bool()>& done, int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!done()) {
+        if (timer.elapsed() > timeoutMs) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return true;
+}
+
+bool fail(const QString& step)
+{
+    arp::front::writeErrorLine(kCheckName, step);
+    return false;
+}
+
+// ---------- 第一部分：装配 ----------
+
+bool writeText(const QString& path, const QString& text)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    file.write(text.toUtf8());
+    return true;
+}
+
+// 建库并装入夹具。数据库配置不写口令（SQLite 不用）。
+bool buildDatabase(const QString& dir, QString* dbIni)
+{
+    *dbIni = QDir(dir).filePath(QStringLiteral("dispatch_db.ini"));
+    const QString body =
+        QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+            .arg(QStringLiteral(ARP_FRONT_DB_DRIVER))
+            .arg(QDir(dir).filePath(QStringLiteral("dispatch.db")));
+    if (!writeText(*dbIni, body)) {
+        return fail(QStringLiteral("无法写入临时数据库配置"));
+    }
+    arp::db::Database db;
+    QString error;
+    int statements = 0;
+    if (!db.loadFromIni(*dbIni, &error) || !db.open(&error)
+        || !db.execScript(QStringLiteral(ARP_FRONT_DB_SCHEMA), &statements, &error)
+        || !db.execScript(QStringLiteral(ARP_FRONT_DB_FIXTURE), &statements, &error)) {
+        return fail(error);
+    }
+    return true;
+}
+
+bool deleteAcquisitionPort(const QString& dbIni)
+{
+    arp::db::Database db;
+    QString error;
+    if (!db.loadFromIni(dbIni, &error) || !db.open(&error)
+        || !db.exec(QStringLiteral("DELETE FROM \"CFGCOMMPORT\" WHERE \"PORTID\" = 13"), &error)) {
+        return fail(error);
+    }
+    return true;
+}
+
+// 本机 ini：监听端口 0（系统选，自检不占固定端口）；
+// 调度二不带置数标识、遥测地址加基数、公共地址改 9。
+bool writeFrontIni(const QString& path)
+{
+    const QString body =
+        QStringLiteral(
+            "[CFGDIAODU.1]\nPARANETPORT=0\n\n"
+            "[CFGDIAODU.2]\nPARANETPORT=0\nSBFLAG=0\nYCADDRBASE=%1\nCOMMONADDRESS=%2\n")
+            .arg(kYcBase2)
+            .arg(kCommonAddress2);
+    return writeText(path, body);
+}
+
+const arp::front::PointBinding* pointOf(const PortConfig& config, arp::protocol::PointRole role,
+                                        int pointId)
+{
+    for (int i = 0; i < config.points.size(); ++i) {
+        if (config.points.at(i).role == role && config.points.at(i).pointId == pointId) {
+            return &config.points.at(i);
+        }
+    }
+    return nullptr;
+}
+
+bool expectAnalog(const PortConfig& config, int pointId, qint64 signalId,
+                  arp::front::AnalogForm form, double fullScale, double factor)
+{
+    const arp::front::PointBinding* point = pointOf(config, arp::protocol::RoleAnalog, pointId);
+    if (point == nullptr || point->signalId != signalId || point->analogForm != form
+        || std::fabs(point->fullScale - fullScale) > 1e-9
+        || std::fabs(point->scaleFactor - factor) > 1e-9) {
+        return fail(
+            QStringLiteral("调度通道 %1 的遥测 %2 装配不对").arg(config.DIAODUID).arg(pointId));
+    }
+    return true;
+}
+
+bool checkFirstDispatch(const PortConfig& one)
+{
+    using arp::front::AnalogForm;
+    if (one.port.PORTID != 11 || one.commonAddress != kCommonAddress1 || !one.forwardSubstituted
+        || one.kind != arp::front::PortKind::Iec104 || one.port.net.PARANETPORT != 0) {
+        return fail(QStringLiteral("调度一的端口、公共地址、规约或置数标识不对"));
+    }
+    // 5 个遥测、2 个遥信、1 个遥脉；无效行、类型不明行、同类序号重复行都不在。
+    if (one.points.size() != 8 || one.controls.size() != 1) {
+        return fail(QStringLiteral("调度一的转发点 %1 个、遥控 %2 个，应为 8 和 1")
+                        .arg(one.points.size())
+                        .arg(one.controls.size()));
+    }
+    if (!expectAnalog(one, 1, 3103, AnalogForm::ShortFloat, 0.0, 1.0)
+        || !expectAnalog(one, 2, 3101, AnalogForm::Normalized, 1200.0, 1.0)
+        || !expectAnalog(one, 3, 3102, AnalogForm::Normalized, 500.0, 1.0)
+        || !expectAnalog(one, 4, 3104, AnalogForm::Scaled, 0.0, 10.0)
+        || !expectAnalog(one, 5, 3105, AnalogForm::ShortFloat, 0.0, 1.0)) {
+        return false;
+    }
+    const arp::front::PointBinding* yx = pointOf(one, arp::protocol::RoleDigital, 11);
+    const arp::front::PointBinding* ym = pointOf(one, arp::protocol::RolePower, 21);
+    if (yx == nullptr || yx->signalId != 2101
+        || pointOf(one, arp::protocol::RoleDigital, 13) != nullptr || ym == nullptr
+        || ym->signalId != 6101 || one.controls.at(0).ctrlSignalId != 7101
+        || one.controls.at(0).pointId != 31) {
+        return fail(QStringLiteral("调度一的遥信、遥脉或遥控装配不对"));
+    }
+    return true;
+}
+
+bool checkLoaded(const QVector<PortConfig>& ports, const QVector<PortConfig>& forwards)
+{
+    if (ports.size() != 1 || ports.at(0).port.PORTID != 13) {
+        return fail(
+            QStringLiteral("采集端口应只剩 13（调度口 11、12 不按采集端口启动），实际 %1 个")
+                .arg(ports.size()));
+    }
+    if (forwards.size() != 2 || forwards.at(0).DIAODUID != 1 || forwards.at(1).DIAODUID != 2) {
+        return fail(
+            QStringLiteral("调度转发通道应为 1、2（3 停用），实际 %1 个").arg(forwards.size()));
+    }
+    if (!checkFirstDispatch(forwards.at(0))) {
+        return false;
+    }
+    const PortConfig& two = forwards.at(1);
+    if (two.port.PORTID != 12 || two.commonAddress != kCommonAddress2 || two.forwardSubstituted
+        || two.points.size() != 2 || pointOf(two, arp::protocol::RoleDigital, 1) == nullptr
+        || !expectAnalog(two, kYcBase2 + 2, 3101, arp::front::AnalogForm::Normalized, 1200.0,
+                         1.0)) {
+        return fail(QStringLiteral("调度二的端口、公共地址、置数标识或地址基数不对"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("dispatch: loaded 2 channels, 8+2 points, 1 control; "
+                       "dispatch ports kept out of acquisition\n"));
+    return true;
+}
+
+// ---------- 第二部分：端到端 ----------
+
+// 测试主站：收到的 APDU 全部记下；像真实主站一样回 S 帧，子站的 k 窗口才不会卡住。
+class Master {
+public:
+    Master(quint16 port, quint16 commonAddress)
+        : m_session(arp::front::iec104CheckName()), m_socket(), m_tick(), m_apdus()
+    {
+        m_session.setCommPort(arp::front::checkPortFor(port, 104));
+        m_session.setCommonAddress(commonAddress);
+        QObject::connect(&m_socket, &QTcpSocket::readyRead, [this]() {
+            m_session.feed(m_socket.readAll(), QDateTime::currentMSecsSinceEpoch(),
+                           arp::protocol::NetSideA);
+            Iec104Apdu apdu;
+            while (m_session.takeApdu(&apdu)) {
+                m_apdus.append(apdu);
+            }
+            writeAll(m_session.pullOutgoing());
+        });
+        m_tick.setInterval(kTickMs);
+        QObject::connect(&m_tick, &QTimer::timeout, [this]() {
+            writeAll(m_session.onTick(QDateTime::currentMSecsSinceEpoch()).sendFrames);
+        });
+        m_tick.start();
+        m_socket.connectToHost(QHostAddress::LocalHost, port);
+    }
+
+    bool start()
+    {
+        if (!m_socket.waitForConnected(kWaitMs)) {
+            return false;
+        }
+        QByteArray frame;
+        m_session.encodeStartDt(QDateTime::currentMSecsSinceEpoch(), &frame);
+        m_socket.write(frame);
+        return pumpUntil([this]() { return startConfirmed(); }, kWaitMs);
+    }
+
+    void interrogate(quint8 qoi)
+    {
+        QByteArray frame;
+        m_session.encodeGeneralInterrogation(qoi, kCotActivation,
+                                             QDateTime::currentMSecsSinceEpoch(), &frame);
+        m_socket.write(frame);
+    }
+
+    void counterInterrogate()
+    {
+        QByteArray frame;
+        m_session.encodeCounterInterrogation(kQccGeneral, kCotActivation,
+                                             QDateTime::currentMSecsSinceEpoch(), &frame);
+        m_socket.write(frame);
+    }
+
+    void selectSingle(quint32 pointId)
+    {
+        QByteArray frame;
+        m_session.encodeSingleCommand(pointId, kScoSelectOn, kCotActivation,
+                                      QDateTime::currentMSecsSinceEpoch(), &frame);
+        m_socket.write(frame);
+    }
+
+    // 某类型、某传送原因（否定与否）的 I 帧数；typeId 为 0 时不看类型。
+    int count(int typeId, quint8 cot, bool negative) const
+    {
+        int found = 0;
+        for (int i = 0; i < m_apdus.size(); ++i) {
+            const Iec104Apdu& apdu = m_apdus.at(i);
+            if (apdu.format == arp::protocol::Iec104FormatI
+                && (typeId == 0 || apdu.typeId == typeId) && apdu.cot == cot
+                && apdu.negativeConfirm == negative) {
+                ++found;
+            }
+        }
+        return found;
+    }
+
+    // 最后一个满足条件的信息体：类型、传送原因、信息体地址。
+    bool lastObject(int typeId, quint8 cot, quint32 pointId, Iec104Object* out) const
+    {
+        for (int i = m_apdus.size() - 1; i >= 0; --i) {
+            const Iec104Apdu& apdu = m_apdus.at(i);
+            if (apdu.format != arp::protocol::Iec104FormatI || apdu.typeId != typeId
+                || apdu.cot != cot) {
+                continue;
+            }
+            for (int o = 0; o < apdu.objects.size(); ++o) {
+                if (apdu.objects.at(o).pointId == pointId) {
+                    *out = apdu.objects.at(o);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool hasObject(quint8 cot, quint32 pointId) const
+    {
+        for (int i = 0; i < m_apdus.size(); ++i) {
+            const Iec104Apdu& apdu = m_apdus.at(i);
+            for (int o = 0; apdu.cot == cot && o < apdu.objects.size(); ++o) {
+                if (apdu.objects.at(o).pointId == pointId) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+private:
+    bool startConfirmed() const
+    {
+        for (int i = 0; i < m_apdus.size(); ++i) {
+            if (m_apdus.at(i).format == arp::protocol::Iec104FormatU
+                && m_apdus.at(i).uControl == arp::protocol::Iec104StartDtCon) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void writeAll(const QVector<QByteArray>& frames)
+    {
+        for (int i = 0; i < frames.size(); ++i) {
+            m_socket.write(frames.at(i));
+        }
+    }
+
+    arp::protocol::Iec104Session m_session;
+    QTcpSocket m_socket;
+    QTimer m_tick;
+    QVector<Iec104Apdu> m_apdus;
+};
+
+// 实时库宿主进程：实例名带进程号和随机后缀，多个工作树同时跑也不撞。
+class RtdbHost {
+public:
+    RtdbHost()
+        : m_process(),
+          m_instance(QStringLiteral("arpdd%1x%2")
+                         .arg(QCoreApplication::applicationPid())
+                         .arg(QRandomGenerator::global()->bounded(1000000)))
+    {
+    }
+
+    ~RtdbHost()
+    {
+        if (m_process.state() != QProcess::NotRunning) {
+            m_process.kill();
+            m_process.waitForFinished(2000);
+        }
+    }
+
+    bool start()
+    {
+        QStringList args;
+        args << QStringLiteral("--instance") << m_instance << QStringLiteral("--analog")
+             << QStringLiteral("32") << QStringLiteral("--digital") << QStringLiteral("32")
+             << QStringLiteral("--power") << QStringLiteral("32") << QStringLiteral("--run-for-ms")
+             << QStringLiteral("120000");
+        m_process.start(QStringLiteral(ARP_FRONT_RTDBMNG_PATH), args);
+        if (!m_process.waitForStarted(kWaitMs)) {
+            return false;
+        }
+        // 段建好以后才能附着：先试着附着一次再放开，FrontRuntime 自己附着。
+        arp::rtdb::RtdbMng& db = arp::rtdb::RtdbMng::instance();
+        const std::string name = m_instance.toStdString();
+        const bool ready =
+            pumpUntil([&db, &name]() { return db.attachShared(name) == arp::rtdb::kOk; }, kWaitMs);
+        db.close();
+        return ready;
+    }
+
+    const QString& instance() const
+    {
+        return m_instance;
+    }
+
+private:
+    QProcess m_process;
+    QString m_instance;
+};
+
+bool writeAnalog(qint64 signalId, double value, qint64 status)
+{
+    arp::rtdb::AnalogValue analog = arp::rtdb::AnalogValue();
+    analog.YCSIGNALID = signalId;
+    analog.REALVALUE = value;
+    analog.STATUS = status;
+    analog.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    return arp::rtdb::RtdbMng::instance().writeYc(analog) == arp::rtdb::kOk;
+}
+
+bool writeDigital(qint64 signalId, double value, qint64 status)
+{
+    arp::rtdb::DigitalValue digital = arp::rtdb::DigitalValue();
+    digital.YXSIGNALID = signalId;
+    digital.REALVALUE = value;
+    digital.STATUS = status;
+    digital.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    return arp::rtdb::RtdbMng::instance().writeYx(digital) == arp::rtdb::kOk;
+}
+
+// 源断面：归一化 300/1200 和 125/500 都是 0.25 满度（码值 8192）；
+// 按调度范围 250 算会是 16384，能区分满度值的来源。标度化 23.44 × 10 = 234；
+// 人工置数的遥信 2101 品质带 SB。
+bool writeSources()
+{
+    arp::rtdb::PowerValue power = arp::rtdb::PowerValue();
+    power.YMSIGNALID = 6101;
+    power.REALVALUE = 4321;
+    power.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    if (!writeAnalog(3101, 300.0, 0) || !writeAnalog(3102, 125.0, 0) || !writeAnalog(3103, 12.5, 0)
+        || !writeAnalog(3104, 23.44, 0) || !writeAnalog(3105, 7.25, 0)
+        || !writeDigital(2101, 1.0, kQualitySubstituted) || !writeDigital(2102, 0.0, 0)
+        || arp::rtdb::RtdbMng::instance().writePower(power) != arp::rtdb::kOk) {
+        return fail(QStringLiteral("写源断面失败"));
+    }
+    return true;
+}
+
+quint16 listenPortOf(const arp::front::FrontRuntime& runtime, qint64 diaoduId)
+{
+    for (int i = 0; i < runtime.forwardChannels().size(); ++i) {
+        if (runtime.forwardChannels().at(i)->config().DIAODUID == diaoduId) {
+            return runtime.forwardChannels().at(i)->listenPort();
+        }
+    }
+    return 0;
+}
+
+bool interrogated(Master& master, quint8 qoi)
+{
+    master.interrogate(qoi);
+    return pumpUntil(
+        [&master]() { return master.count(arp::protocol::C_IC_NA_1, kCotActTerm, false) >= 1; },
+        kWaitMs);
+}
+
+bool expectInteger(const Master& master, int typeId, quint8 cot, quint32 pointId, qint16 value,
+                   quint8 qualityMask, quint8 quality, const char* what)
+{
+    Iec104Object object;
+    if (!master.lastObject(typeId, cot, pointId, &object) || !object.hasInteger
+        || object.integerValue != value || (object.infoByte & qualityMask) != quality) {
+        return fail(QStringLiteral("%1：信息体地址 %2 的类型、码值或品质不对")
+                        .arg(QString::fromUtf8(what))
+                        .arg(pointId));
+    }
+    return true;
+}
+
+bool expectFloat(const Master& master, quint32 pointId, float value)
+{
+    Iec104Object object;
+    if (!master.lastObject(arp::protocol::M_ME_NC_1, kCotInterrogated, pointId, &object)
+        || !object.hasReal || std::fabs(object.realValue - value) > 1e-4 || object.infoByte != 0) {
+        return fail(QStringLiteral("站召唤：信息体地址 %1 应为短浮点 %2").arg(pointId).arg(value));
+    }
+    return true;
+}
+
+bool expectSingle(const Master& master, quint8 cot, quint32 pointId, quint8 infoByte,
+                  const char* what)
+{
+    Iec104Object object;
+    if (!master.lastObject(arp::protocol::M_SP_NA_1, cot, pointId, &object)
+        || object.infoByte != infoByte) {
+        return fail(QStringLiteral("%1：遥信 %2 的 SIQ 应为 0x%3")
+                        .arg(QString::fromUtf8(what))
+                        .arg(pointId)
+                        .arg(infoByte, 2, 16, QLatin1Char('0')));
+    }
+    return true;
+}
+
+// 调度一的站召唤：各类型的码值，置数遥信带 SB，遥脉不在站召唤里，被跳过的行没有数据。
+bool checkStation(Master& one)
+{
+    if (!one.start() || !interrogated(one, kQoiStation)) {
+        return fail(QStringLiteral("调度一的 STARTDT 或站召唤没有完成"));
+    }
+    if (!expectFloat(one, 1, 12.5f) || !expectFloat(one, 5, 7.25f)
+        || !expectInteger(one, arp::protocol::M_ME_NA_1, kCotInterrogated, 2, 8192, 0xFF, 0,
+                          "归一化（调度范围）")
+        || !expectInteger(one, arp::protocol::M_ME_NA_1, kCotInterrogated, 3, 8192, 0xFF, 0,
+                          "归一化（YCSCOPE）")
+        || !expectInteger(one, arp::protocol::M_ME_NB_1, kCotInterrogated, 4, 234, 0xFF, 0,
+                          "标度化")
+        || !expectSingle(one, kCotInterrogated, 11, 0x01 | kQualitySubstituted, "调度一带置数标识")
+        || !expectSingle(one, kCotInterrogated, 12, 0x00, "调度一")) {
+        return false;
+    }
+    if (one.hasObject(kCotInterrogated, 13) || one.hasObject(kCotInterrogated, 21)
+        || one.hasObject(kCotInterrogated, 41)) {
+        return fail(QStringLiteral("站召唤里出现了不该转发的点或遥脉"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("dispatch: station GI float/normalized/scaled codes and SB flag ok\n"));
+    return true;
+}
+
+// 组召唤否定确认；遥测越限与遥信品质变化以 COT 3 上送；电能召唤。
+bool checkGroupAndChanges(Master& one)
+{
+    one.interrogate(kQoiGroup1);
+    if (!pumpUntil([&one]() { return one.count(arp::protocol::C_IC_NA_1, kCotActCon, true) >= 1; },
+                   kWaitMs)
+        || one.count(0, kQoiGroup1, false) != 0) {
+        return fail(QStringLiteral("组召唤应否定确认、不回数据"));
+    }
+    if (!writeAnalog(3101, 1500.0, 0) || !writeDigital(2102, 0.0, kQualityBlocked)) {
+        return fail(QStringLiteral("写变化失败"));
+    }
+    // 连上之前的首轮断面也可能以 COT 3 到达，所以等到最后一条就是期望的码值和品质为止。
+    Iec104Object object;
+    const bool changed = pumpUntil(
+        [&one, &object]() {
+            Iec104Object single;
+            return one.lastObject(arp::protocol::M_ME_NA_1, kCotSpontaneous, 2, &object)
+                   && object.integerValue == 32767 && (object.infoByte & kQualityOverflow) != 0
+                   && one.lastObject(arp::protocol::M_SP_NA_1, kCotSpontaneous, 12, &single)
+                   && single.infoByte == kQualityBlocked;
+        },
+        kWaitMs);
+    if (!changed) {
+        return fail(QStringLiteral("越过满度（应截到 32767 并置 OV）或封锁品质没有按 COT 3 上送"));
+    }
+    one.counterInterrogate();
+    if (!pumpUntil(
+            [&one, &object]() {
+                return one.lastObject(arp::protocol::M_IT_NA_1, kCotCounter, 21, &object);
+            },
+            kWaitMs)
+        || object.counterValue != 4321) {
+        return fail(QStringLiteral("电能召唤没有回遥脉 4321"));
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "dispatch: group GI rejected, overflow and quality changes sent, counter ok\n"));
+    return true;
+}
+
+// 遥控选择：写进命令队列（信号号为 RTCONTROL 的 7101），没人给设备结果，超时后否定确认。
+bool checkControl(Master& one)
+{
+    one.selectSingle(31);
+    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+    if (!pumpUntil([&command]() { return arp::rtdb::RtdbMng::instance().popCommand(&command); },
+                   kWaitMs)
+        || command.CTRLSIGNALID != 7101
+        || command.controlStep != arp::scada::control_phase::Selected) {
+        return fail(QStringLiteral("遥控选择没有按 RTCONTROL 7101 写进命令队列"));
+    }
+    if (!pumpUntil([&one]() { return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) >= 1; },
+                   kWaitMs)) {
+        return fail(QStringLiteral("没有设备结果的遥控选择应超时否定"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("dispatch: control select queued for 7101, timed out negative\n"));
+    return true;
+}
+
+// 调度二：不带置数标识，遥测地址加基数，公共地址 9。此时 3101 已是越过满度的 1500。
+bool checkSecond(Master& two)
+{
+    if (!two.start() || !interrogated(two, kQoiStation)) {
+        return fail(QStringLiteral("调度二的 STARTDT 或站召唤没有完成"));
+    }
+    if (!expectSingle(two, kCotInterrogated, 1, 0x01, "调度二不带置数标识")
+        || !expectInteger(two, arp::protocol::M_ME_NA_1, kCotInterrogated, kYcBase2 + 2, 32767,
+                          0xFF, kQualityOverflow, "调度二归一化")) {
+        return false;
+    }
+    arp::front::writeStdout(
+        QStringLiteral("dispatch: second channel strips SB and applies address base\n"));
+    return true;
+}
+
+bool runEndToEnd(const QString& dbIni, const QString& frontIni)
+{
+    RtdbHost host;
+    if (!host.start()) {
+        return fail(QStringLiteral("实时库宿主没有起来"));
+    }
+    arp::front::ConfigPortSource dbSource(dbIni);
+    arp::front::LocalKeyOverlaySource source(dbSource, frontIni);
+    arp::front::FrontRuntime runtime;
+    QString error;
+    if (!runtime.start(host.instance(), source, &error)) {
+        return fail(error);
+    }
+    const quint16 port1 = listenPortOf(runtime, 1);
+    const quint16 port2 = listenPortOf(runtime, 2);
+    if (runtime.channelCount() != 0 || runtime.forwardChannels().size() != 2 || port1 == 0
+        || port2 == 0) {
+        return fail(QStringLiteral("前置应起 0 个采集通道、2 个调度转发通道"));
+    }
+    bool ok = writeSources();
+    if (ok) {
+        Master one(port1, kCommonAddress1);
+        Master two(port2, kCommonAddress2);
+        ok =
+            checkStation(one) && checkGroupAndChanges(one) && checkControl(one) && checkSecond(two);
+    }
+    runtime.stop();
+    arp::rtdb::RtdbMng::instance().close();
+    return ok;
+}
+
+bool runCheck()
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return fail(QStringLiteral("无法创建临时目录"));
+    }
+    QString dbIni;
+    const QString frontIni = QDir(dir.path()).filePath(QStringLiteral("front.ini"));
+    if (!buildDatabase(dir.path(), &dbIni) || !writeFrontIni(frontIni)) {
+        return false;
+    }
+    arp::front::ConfigPortSource dbSource(dbIni);
+    arp::front::LocalKeyOverlaySource source(dbSource, frontIni);
+    QVector<PortConfig> ports;
+    QVector<PortConfig> forwards;
+    QString error;
+    if (!source.loadChannels(&ports, &forwards, &error)) {
+        return fail(error);
+    }
+    // 端到端时不起采集口 13：它的地址是合成的，连不上只会刷日志。
+    return checkLoaded(ports, forwards) && deleteAcquisitionPort(dbIni)
+           && runEndToEnd(dbIni, frontIni);
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::setupConsoleUtf8();
+    QCoreApplication app(argc, argv);
+    int exitCode = 0;
+    if (!arp::front::parseCheckArguments(kCheckName, "用法：arp_front_dispatch_check [选项]",
+                                         &exitCode)) {
+        return exitCode;
+    }
+    if (!runCheck()) {
+        return 1;
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "PASS: front dispatch forwarding (assembly, encodings, SB flag, group GI, control)\n"));
+    return 0;
+}

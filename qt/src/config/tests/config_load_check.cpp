@@ -558,7 +558,13 @@ bool insertDispatchRows(arp::db::Database &db, QString *error) {
             return false;
         }
     }
-    return true;
+    /* 遥测调度范围：两行，ID 倒序插入，装载后按 ID 升序；第二行附加标记为 NULL。 */
+    return db.exec(QStringLiteral("INSERT INTO \"YCDDSCOPEMODEL\" (\"ID\", \"YCPROPERTYNAME\", \"DDSCOPE\", "
+                                  "\"TAGINFO\") VALUES (2, '合成电压', 250, '合成标记')"),
+                   error)
+        && db.exec(QStringLiteral("INSERT INTO \"YCDDSCOPEMODEL\" (\"ID\", \"YCPROPERTYNAME\", \"DDSCOPE\") "
+                                  "VALUES (1, '合成电流', 1200)"),
+                   error);
 }
 
 /* 调度转发表装入后核对行数、主键顺序和关键列（含 NULL 与实数）。 */
@@ -576,7 +582,15 @@ bool checkDispatchTables(const ConfigSnapshot &s, QString *error) {
         && expectText(s.dispatchSignals.at(1).row.CHANNELNAME, QStringLiteral("合成通道2"), "转发信号 2 通道名", error)
         && expectInt(s.dispatchSignals.at(1).row.SIGTYPE, 2, "转发信号 2 信号类型", error)
         && expectReal(s.dispatchSignals.at(0).row.SCALE, 1.5, "转发信号 1 标度", error)
-        && expectReal(s.dispatchSignals.at(2).row.YCRANGE, 100.0, "转发信号 3 量程", error);
+        && expectReal(s.dispatchSignals.at(2).row.YCRANGE, 100.0, "转发信号 3 量程", error)
+        && expectInt(s.dispatchScopeModels.size(), 2, "YCDDSCOPEMODEL 行数", error)
+        && expectInt(s.dispatchScopeModels.at(0).row.ID, 1, "遥测调度范围按 ID 升序", error)
+        && expectText(s.dispatchScopeModels.at(0).row.YCPROPERTYNAME, QStringLiteral("合成电流"),
+                      "遥测调度范围 1 属性名", error)
+        && expectInt(s.dispatchScopeModels.at(0).row.DDSCOPE, 1200, "遥测调度范围 1 满度", error)
+        && expectTrue(s.dispatchScopeModels.at(0).isNull(QStringLiteral("TAGINFO")),
+                      "遥测调度范围 1 附加标记为 NULL", error)
+        && expectInt(s.dispatchScopeModels.at(1).row.DDSCOPE, 250, "遥测调度范围 2 满度", error);
 }
 
 } // namespace

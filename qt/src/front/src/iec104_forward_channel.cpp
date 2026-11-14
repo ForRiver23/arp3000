@@ -1,12 +1,15 @@
 #include "arp/front/iec104_forward_channel.h"
 
+#include "arp/front/dispatch_convention.h"
 #include "arp/front/front_log.h"
 #include "arp/scada/records.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QHash>
 #include <QtNetwork/QHostAddress>
 #include <QtNetwork/QTcpSocket>
 
+#include <cmath>
 #include <vector>
 
 namespace arp {
@@ -80,9 +83,10 @@ bool Iec104ForwardChannel::start(QString* error)
         PointState state;
         state.known = false;
         state.value = 0.0;
-        state.invalid = false;
+        state.quality = 0;
         m_states.append(state);
     }
+    warnDuplicateAddresses();
     m_soeCursor = m_db->cursorAtEnd(rtdb::kQueueSoe);
     m_scanTimer.start();
     if (forwardSender()) {
@@ -114,6 +118,26 @@ quint16 Iec104ForwardChannel::listenPort() const
 int Iec104ForwardChannel::connectionCount() const
 {
     return m_links.size();
+}
+
+const PortConfig& Iec104ForwardChannel::config() const
+{
+    return m_config;
+}
+
+// 不同类型的点用了同一个信息体地址时，主站按地址区分不了，读命令也只回第一个。只写日志，照常转发。
+void Iec104ForwardChannel::warnDuplicateAddresses() const
+{
+    QHash<int, int> seen;
+    for (int i = 0; i < m_config.points.size(); ++i) {
+        const int pointId = m_config.points.at(i).pointId;
+        if (seen.contains(pointId)) {
+            logError(QStringLiteral("调度转发 %1：信息体地址 %2 有多个点在用，主站区分不了")
+                         .arg(static_cast<qlonglong>(m_config.DIAODUID))
+                         .arg(pointId));
+        }
+        seen.insert(pointId, i);
+    }
 }
 
 int Iec104ForwardChannel::indexOfSocket(QObject* socket) const
@@ -190,7 +214,7 @@ void Iec104ForwardChannel::scheduleReconnect()
 void Iec104ForwardChannel::pushRound(qint64 now)
 {
     for (int l = 0; l < m_links.size(); ++l) {
-        answerGeneralInterrogation(l, kStationQoi);
+        answerStationInterrogation(l);
     }
     const qint64 periodMs = static_cast<qint64>(iec104GiPeriodSec(m_config.iec104, true)) * 1000;
     m_nextPushMs = periodMs > 0 ? now + periodMs : 0;
@@ -203,9 +227,16 @@ void Iec104ForwardChannel::addLink(QTcpSocket* socket)
     name.protocolName = QString::fromLatin1("IEC 60870-5-104");
     name.realProtocolId = QString::fromLatin1("IEC104");
     name.tagInfo = QString::fromLatin1("104");
+    // 会话只看端口参数判断传输是否可用（端口打开、地址和端口号有效）。这条连接已经连上，
+    // 按连接本身填：库里子站端口的 PARANETADDR 常常是空的，IFOPENED 也可能没填。
+    protocol::CommPortLink port = m_sessionPort;
+    port.IFOPENED = 1;
+    port.net.useBackup = false;
+    port.net.PARANETADDR = socket->peerAddress().toString();
+    port.net.PARANETPORT = socket->peerPort();
     Link link;
     link.socket = socket;
-    link.session = new protocol::Iec104SlaveSession(name, m_sessionPort,
+    link.session = new protocol::Iec104SlaveSession(name, port,
                                                     static_cast<quint16>(m_config.commonAddress));
     link.session->setTimeoutConfig(m_config.timeout);
     link.session->setTimeSpec(m_config.iec104.cp56Local ? Qt::LocalTime : Qt::UTC);
@@ -248,8 +279,13 @@ void Iec104ForwardChannel::handleEvent(int index, const protocol::Iec104SlaveEve
     QVector<QByteArray> frames;
     switch (event.kind) {
         case protocol::Iec104EventGi:
-            answerGeneralInterrogation(index, event.qoi);
-            return;
+            if (event.qoi == kStationQoi) {
+                answerStationInterrogation(index);
+                return;
+            }
+            // 转发表没有分组列，组召唤（QOI 21..36）如实否定确认，不回数据。
+            session->confirmCommand(event.command, false, now, &frames);
+            break;
         case protocol::Iec104EventCommand:
             handleCommand(index, event.command);
             return;
@@ -287,8 +323,9 @@ void Iec104ForwardChannel::onSocketDisconnected()
     scheduleReconnect();
 }
 
-bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec104SlavePoint* point, double* value,
-                                     bool* invalid) const
+// 读断面，按点的类型编码。品质取 STATUS 的 IV、NT、SB、BL、OV（见 dispatch_convention.h）。
+bool Iec104ForwardChannel::readPoint(const PointBinding& binding,
+                                     protocol::Iec104SlavePoint* point) const
 {
     point->pointId = static_cast<quint32>(binding.pointId);
     if (binding.role == protocol::RoleDigital) {
@@ -296,11 +333,11 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec1
         if (!m_db->readYx(binding.signalId, &digital)) {
             return false;
         }
+        const quint8 quality = dispatchQualityOf(digital.STATUS, m_config.forwardSubstituted);
         point->kind = protocol::Iec104PointSingle;
         point->on = digital.REALVALUE != 0.0;
-        point->invalid = digital.STATUS != 0;
-        *value = digital.REALVALUE;
-        *invalid = point->invalid;
+        point->invalid = (quality & kForwardQualityInvalid) != 0;
+        point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
         return true;
     }
     if (binding.role == protocol::RolePower) {
@@ -308,11 +345,11 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec1
         if (!m_db->readPower(binding.signalId, &power)) {
             return false;
         }
+        // BCR 没有 SB、BL 位，STATUS 的 0x20 在遥脉上是置数而不是进位（CY），只转出 IV。
         point->kind = protocol::Iec104PointIntegrated;
         point->counter = static_cast<qint32>(power.REALVALUE);
-        point->invalid = power.STATUS != 0;
-        *value = power.REALVALUE;
-        *invalid = point->invalid;
+        point->invalid = (power.STATUS & kForwardQualityInvalid) != 0;
+        point->quality = 0;
         return true;
     }
     if (binding.role == protocol::RoleAnalog) {
@@ -320,14 +357,74 @@ bool Iec104ForwardChannel::readPoint(const PointBinding& binding, protocol::Iec1
         if (!m_db->readYc(binding.signalId, &analog)) {
             return false;
         }
-        point->kind = protocol::Iec104PointShortFloat;
-        point->shortFloat = static_cast<float>(analog.REALVALUE);
-        point->invalid = analog.STATUS != 0;
-        *value = analog.REALVALUE;
-        *invalid = point->invalid;
+        const quint8 quality = dispatchQualityOf(analog.STATUS, m_config.forwardSubstituted);
+        point->invalid = (quality & kForwardQualityInvalid) != 0;
+        point->quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
+        encodeAnalog(binding, analog.REALVALUE, point);
         return true;
     }
     return false;
+}
+
+// 遥测按上送形式编码。越界截到边界并置 OV；值不是有限数时码值记 0 并置 IV，
+// 免得每次扫描都当变化上送。
+void Iec104ForwardChannel::encodeAnalog(const PointBinding& binding, double value,
+                                        protocol::Iec104SlavePoint* point) const
+{
+    bool overflow = false;
+    const bool finite = std::isfinite(value);
+    const double usable = finite ? value : 0.0;
+    switch (binding.analogForm) {
+        case AnalogForm::Normalized:
+            point->kind = protocol::Iec104PointNormalized;
+            point->normalized = dispatchNormalizedOf(usable, binding.fullScale, &overflow);
+            break;
+        case AnalogForm::Scaled:
+            point->kind = protocol::Iec104PointScaled;
+            point->scaled = dispatchScaledOf(usable, binding.scaleFactor, &overflow);
+            break;
+        case AnalogForm::ShortFloat:
+            point->kind = protocol::Iec104PointShortFloat;
+            point->shortFloat = dispatchShortFloatOf(usable, &overflow);
+            break;
+    }
+    if (!finite) {
+        point->invalid = true;
+    }
+    if (overflow) {
+        point->quality |= kForwardQualityOverflow;
+    }
+}
+
+// 变化判断用的码值和品质：比较的是上送的码值，工程值的变化没有改变码值时不上送。
+Iec104ForwardChannel::PointState Iec104ForwardChannel::stateOf(
+    const protocol::Iec104SlavePoint& point)
+{
+    PointState state;
+    state.known = true;
+    const quint8 invalid = point.invalid ? kForwardQualityInvalid : 0;
+    state.quality = static_cast<quint8>(point.quality | invalid);
+    switch (point.kind) {
+        case protocol::Iec104PointSingle:
+            state.value = point.on ? 1.0 : 0.0;
+            break;
+        case protocol::Iec104PointDouble:
+            state.value = point.doublePoint;
+            break;
+        case protocol::Iec104PointNormalized:
+            state.value = point.normalized;
+            break;
+        case protocol::Iec104PointScaled:
+            state.value = point.scaled;
+            break;
+        case protocol::Iec104PointShortFloat:
+            state.value = point.shortFloat;
+            break;
+        case protocol::Iec104PointIntegrated:
+            state.value = point.counter;
+            break;
+    }
+    return state;
 }
 
 const ControlBinding* Iec104ForwardChannel::findControl(int pointId) const
@@ -347,27 +444,23 @@ void Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteAr
     }
 }
 
-void Iec104ForwardChannel::answerGeneralInterrogation(int index, quint8 qoi)
+// 站召唤：回断面全部点。总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
+void Iec104ForwardChannel::answerStationInterrogation(int index)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QVector<protocol::Iec104SlavePoint> points;
-    // 只有站召唤（QOI 20）回全部点；转发表没有分组，组召唤回确认和结束，中间没有数据。
-    // 总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
-    for (int i = 0; qoi == kStationQoi && i < m_config.points.size(); ++i) {
+    for (int i = 0; i < m_config.points.size(); ++i) {
         // 累计量不在总召唤里，由电能召唤取。
         if (m_config.points.at(i).role == protocol::RolePower) {
             continue;
         }
         protocol::Iec104SlavePoint point;
-        double value = 0.0;
-        bool invalid = false;
-        if (!readPoint(m_config.points.at(i), &point, &value, &invalid)) {
-            continue;
+        if (readPoint(m_config.points.at(i), &point)) {
+            points.append(point);
         }
-        points.append(point);
     }
     QVector<QByteArray> frames;
-    m_links.at(index).session->answerGeneralInterrogation(qoi, points, now, &frames);
+    m_links.at(index).session->answerGeneralInterrogation(kStationQoi, points, now, &frames);
     writeFrames(m_links.at(index).socket, frames);
 }
 
@@ -379,9 +472,7 @@ QVector<protocol::Iec104SlavePoint> Iec104ForwardChannel::counterPoints() const
             continue;
         }
         protocol::Iec104SlavePoint point;
-        double value = 0.0;
-        bool invalid = false;
-        if (readPoint(m_config.points.at(i), &point, &value, &invalid)) {
+        if (readPoint(m_config.points.at(i), &point)) {
             counters.append(point);
         }
     }
@@ -399,9 +490,7 @@ void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveComm
             continue;
         }
         protocol::Iec104SlavePoint point;
-        double value = 0.0;
-        bool invalid = false;
-        if (readPoint(m_config.points.at(i), &point, &value, &invalid)) {
+        if (readPoint(m_config.points.at(i), &point)) {
             session->answerRead(point, now, &frames);
             answered = true;
         }
@@ -535,12 +624,6 @@ void Iec104ForwardChannel::onScanTimer()
     expireControls(now);
     PointList changes;
     for (int i = 0; i < m_config.points.size(); ++i) {
-        protocol::Iec104SlavePoint point;
-        double value = 0.0;
-        bool invalid = false;
-        if (!readPoint(m_config.points.at(i), &point, &value, &invalid)) {
-            continue;
-        }
         // 累计量按电能召唤上送，不按变化上送。
         if (m_config.points.at(i).role == protocol::RolePower) {
             continue;
@@ -549,13 +632,16 @@ void Iec104ForwardChannel::onScanTimer()
         if (m_config.points.at(i).soeTransfer && m_config.points.at(i).role == protocol::RoleDigital) {
             continue;
         }
-        PointState& state = m_states[i];
-        if (state.known && state.value == value && state.invalid == invalid) {
+        protocol::Iec104SlavePoint point;
+        if (!readPoint(m_config.points.at(i), &point)) {
             continue;
         }
-        state.known = true;
-        state.value = value;
-        state.invalid = invalid;
+        const PointState current = stateOf(point);
+        PointState& state = m_states[i];
+        if (state.known && state.value == current.value && state.quality == current.quality) {
+            continue;
+        }
+        state = current;
         changes.append(point);
     }
     sendChangesToStarted(changes, now);
@@ -582,11 +668,13 @@ void Iec104ForwardChannel::forwardSoe(qint64 now)
         if (point == 0) {
             continue;
         }
+        const quint8 quality = dispatchQualityOf(records[i].STATUS, m_config.forwardSubstituted);
         protocol::Iec104SlavePoint event;
         event.pointId = static_cast<quint32>(point->pointId);
         event.kind = protocol::Iec104PointSingle;
         event.on = records[i].REALVALUE != 0.0;
-        event.invalid = records[i].STATUS != 0;
+        event.invalid = (quality & kForwardQualityInvalid) != 0;
+        event.quality = quality & static_cast<quint8>(~kForwardQualityInvalid);
         event.hasTime = true;
         event.time = QDateTime::fromMSecsSinceEpoch(records[i].CURRENTTIMETAG);
         events.append(event);
@@ -602,14 +690,10 @@ void Iec104ForwardChannel::resendSoePoints(qint64 now)
             continue;
         }
         protocol::Iec104SlavePoint point;
-        double value = 0.0;
-        bool invalid = false;
-        if (!readPoint(binding, &point, &value, &invalid)) {
+        if (!readPoint(binding, &point)) {
             continue;
         }
-        m_states[i].known = true;
-        m_states[i].value = value;
-        m_states[i].invalid = invalid;
+        m_states[i] = stateOf(point);
         PointList one;
         one.append(point);
         sendChangesToStarted(one, now);

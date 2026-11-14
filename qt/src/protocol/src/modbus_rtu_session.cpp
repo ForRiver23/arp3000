@@ -26,6 +26,8 @@ ModbusPoint makePoint(PointRole role, int channel, int channelType, qint64 signa
 ModbusRtuSession::ModbusRtuSession(const ProtocolName& name)
     : Session(name)
     , m_pending()
+    , m_drain(false)
+    , m_drainUntilMs(-1)
     , m_rx()
     , m_messages()
     , m_messageHead(0)
@@ -100,6 +102,26 @@ void ModbusRtuSession::stamp(ModbusMessage* message) const
     }
 }
 
+bool ModbusRtuSession::hasOutstanding() const
+{
+    return Session::hasOutstanding() || m_drain;
+}
+
+// 写命令的应答回显请求的起始地址；功能码 15、16 还回显数量。
+bool ModbusRtuSession::echoMatches(const ModbusMessage& message) const
+{
+    if (message.exception || !message.hasAddress) {
+        return true;
+    }
+    if (message.channel != m_pending.channel) {
+        return false;
+    }
+    if (message.function == ModbusWriteMultipleCoils || message.function == ModbusWriteMultipleRegisters) {
+        return message.quantity == m_pending.quantity;
+    }
+    return true;
+}
+
 SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 nowMs, QByteArray* out)
 {
     if (out == 0) {
@@ -120,6 +142,8 @@ SessionError ModbusRtuSession::sendRequest(const ModbusRequest& request, qint64 
         return error;
     }
     *out = frame;
+    // 上一个请求留下的半截字节不能拼到这次的应答前面。
+    m_rx.clear();
     if (request.slaveAddress != 0) {
         armRetransmit(frame, nowMs);
         m_pending.active = true;
@@ -190,13 +214,20 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes)
         }
         pos += need;
         message.error = error;
-        if (error != SessionOk) {
+        if (error == SessionOk && !echoMatches(message)) {
+            message.error = SessionUnexpected;
+        }
+        if (message.error != SessionOk) {
             m_messages.append(message);
             continue;
         }
         stamp(&message);
         m_messages.append(message);
         m_pending.active = false;
+        if (sendAttempts() > 1) {
+            m_drain = true;
+            m_drainUntilMs = -1;
+        }
         clearRetransmit();
         setLinkState(LinkStateUp);
         status = SessionOk;
@@ -214,6 +245,13 @@ bool ModbusRtuSession::takeMessage(ModbusMessage* out)
 
 SessionTick ModbusRtuSession::onTick(qint64 nowMs)
 {
+    if (m_drain) {
+        if (m_drainUntilMs < 0) {
+            m_drainUntilMs = nowMs + timeoutConfig().ackTimeoutMs;
+        } else if (nowMs >= m_drainUntilMs) {
+            m_drain = false;
+        }
+    }
     SessionTick tick = tickRetransmit(nowMs);
     if (tick.error == SessionRetryExceeded) {
         m_pending.active = false;

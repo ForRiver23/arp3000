@@ -173,13 +173,14 @@ static void test103()
     confirm();
     CHECK(link.linkState() == LinkStateUp);
 
-    const quint8 class1Bytes[] = {0x10, 0x5A, 0x0C, 0x66, 0x16};
+    // 复位后第一个 FCV=1 的帧 FCB 为 1（IEC 60870-5-2 5.1.2），之后交替。
+    const quint8 class1Bytes[] = {0x10, 0x7A, 0x0C, 0x86, 0x16};
     QByteArray class1;
     CHECK(link.encodeClassPoll(1, 20, &class1) == SessionOk);
     checkBytes(class1, class1Bytes, 5, "103 class 1");
     confirm();
 
-    const quint8 class2Bytes[] = {0x10, 0x7B, 0x0C, 0x87, 0x16};
+    const quint8 class2Bytes[] = {0x10, 0x5B, 0x0C, 0x67, 0x16};
     QByteArray class2;
     CHECK(link.encodeClassPoll(2, 30, &class2) == SessionOk);
     checkBytes(class2, class2Bytes, 5, "103 class 2");

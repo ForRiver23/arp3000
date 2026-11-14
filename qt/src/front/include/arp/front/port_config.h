@@ -20,14 +20,31 @@ const int kDefaultOperTimeoutMs = 15000;
 
 enum class PortKind { Unsupported, Iec104, ModbusTcp, ModbusRtu, Iec103 };
 
+// 调度转发的遥测上送形式：短浮点、归一化、标度化。由转发表的 SIGSUBTYPE 决定，取值约定见
+// dispatch_convention.h。采集端口不用。
+enum class AnalogForm { ShortFloat, Normalized, Scaled };
+
 // 一个点的绑定：规约里的点号到实时库的信号号。
 struct PointBinding {
     protocol::PointRole role;  // RoleDigital 为遥信，RoleAnalog 为遥测
     int pointId;               // IEC 104 为信息体地址 POINTID；Modbus 为通道号 SEQINNODE
     qint64 signalId;           // 遥信为 YXSIGNALID，遥测为 YCSIGNALID
     bool soeTransfer;          // 遥信是否转发 SOE（转发表 YXSOETRANSFER 为真），只对遥信有效
+    // 以下三项只对调度转发的遥测有效。
+    AnalogForm analogForm;
+    double fullScale;    // 归一化的满度值（工程量）：满度值对应满码值；不大于 0 表示没有配置
+    double scaleFactor;  // 标度化的系数：上送值 = 工程值 × 系数
 
-    PointBinding() : role(protocol::RoleNone), pointId(0), signalId(0), soeTransfer(false) {}
+    PointBinding()
+        : role(protocol::RoleNone),
+          pointId(0),
+          signalId(0),
+          soeTransfer(false),
+          analogForm(AnalogForm::ShortFloat),
+          fullScale(0.0),
+          scaleFactor(1.0)
+    {
+    }
 };
 
 // 横向单向隔离方式（本机键 ISOLATION）。表里没有对应的列，见 README「IEC 104 正向隔离」。
@@ -98,9 +115,20 @@ struct PortConfig {
     int controlTimeoutMs;  // 选择、执行、撤销等待对端确认的时间
     PortKind kind;
     Iec104Options iec104;  // IEC 104 端口的本机键
+    // 调度转发通道（Iec104ForwardChannel）才有：调度通道 CFGDIAODU.DIAODUID，采集端口为 0。
+    qint64 DIAODUID;
+    // 调度转发：人工置数的点上送时是否带置数标识（品质描述的 SB 位）。本机键 SBFLAG，缺省带。
+    bool forwardSubstituted;
 
     PortConfig()
-        : commonAddress(0), slaveAddress(0), controlTimeoutMs(kDefaultOperTimeoutMs), kind(PortKind::Unsupported) {}
+        : commonAddress(0),
+          slaveAddress(0),
+          controlTimeoutMs(kDefaultOperTimeoutMs),
+          kind(PortKind::Unsupported),
+          DIAODUID(0),
+          forwardSubstituted(true)
+    {
+    }
 };
 
 // 待现场确认：串口规约的 PORTPROTOCOLID 取值。仓库不含 STDPROTOCOL 行数据（NS3000 的 oradbupdate.xml 只有建表），

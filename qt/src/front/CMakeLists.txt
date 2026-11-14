@@ -40,6 +40,9 @@ add_library(arp_front_io STATIC
     include/arp/front/frame_note.h
     include/arp/front/tcp_server_transport.h
     include/arp/front/front_monitor.h
+    include/arp/front/dispatch_convention.h
+    include/arp/front/dispatch_forward_config.h
+    src/comm_port_link.h
     src/byte_transport.cpp
     src/tcp_client_transport.cpp
     src/tcp_server_transport.cpp
@@ -65,6 +68,8 @@ add_library(arp_front_io STATIC
     src/config_port_source.cpp
     src/frame_note.cpp
     src/front_monitor.cpp
+    src/dispatch_convention.cpp
+    src/dispatch_forward_config.cpp
 )
 
 target_include_directories(arp_front_io
@@ -315,6 +320,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_tests_properties(front_iec103 PROPERTIES TIMEOUT 60)
 endif()
 
+# 103 链路自检：通道对严格的 103 子站（FCB、非平衡方式的一级/二级数据、ACD），核对总召唤、被测值、SOE 时标。ctest 名 front_iec103_link。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_iec103_link_check tests/iec103_link_check.cpp)
+    target_link_libraries(arp_front_iec103_link_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_iec103_link_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_iec103_link_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_iec103_link_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_iec103_link COMMAND arp_front_iec103_link_check)
+    set_tests_properties(front_iec103_link PROPERTIES TIMEOUT 60)
+endif()
+
 # 调度转发自检：进程内实时库，IEC 104 子站（PARANETPORT 由系统选）对一个 104 主站，核对总召唤、变化上送、遥控选择和执行写入命令队列、未配置点否定确认。ctest 名 front_forward。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_front_forward_check tests/forward_check.cpp)
@@ -394,6 +426,41 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     endif()
     add_test(NAME front_iec104_isolation COMMAND arp_front_iec104_isolation_check)
     set_tests_properties(front_iec104_isolation PROPERTIES TIMEOUT 60)
+endif()
+
+# 调度转发的装配与端到端：临时 SQLite 库装调度合成夹具，起实时库宿主，本进程起 FrontRuntime，两个测试主站核对
+# 上送形式与码值、置数标识开关、组召唤否定、越限与品质变化、电能召唤、遥控。监听端口 0。ctest 名 front_dispatch。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_dispatch_check tests/dispatch_check.cpp)
+    target_link_libraries(arp_front_dispatch_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_config
+            arp_db
+            arp_rtdb
+            arp_core
+    )
+    add_dependencies(arp_front_dispatch_check arp_rtdbmng arp_db_sqlite)
+    target_compile_definitions(arp_front_dispatch_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
+            ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+            ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
+            ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_dispatch_fixture.sql"
+    )
+    set_target_properties(arp_front_dispatch_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_dispatch_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_dispatch COMMAND arp_front_dispatch_check)
+    set_tests_properties(front_dispatch PROPERTIES TIMEOUT 90)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。
