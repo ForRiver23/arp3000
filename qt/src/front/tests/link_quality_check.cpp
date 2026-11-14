@@ -1,7 +1,8 @@
 // arp_front_link_quality_check：通讯中断与异常应答时点的品质。
 // 1. Modbus RTU（内存传输对仿真 RTU 对端）：
 //    - 对端对读保持寄存器回异常应答（功能码 83）：该遥测置无效（IV）、值保持，遥信不受影响；恢复后回到有效；
-//    - 对端静默到重试耗尽：端口下的遥测、遥信都置无效、值保持；对端恢复后回到有效。
+//    - 对端静默到重试耗尽：端口下的遥测、遥信都置无效、值保持；对端恢复后回到有效；
+//    - 对端延迟应答时下发写寄存器：写命令不被拒绝，等读应答收完、再过 3.5 个字符的静默才发出。
 // 2. IEC 104（本机回环 TCP 对仿真子站）：子站断开后端口下的点置无效、值保持。
 // 全部通过返回 0。
 
@@ -243,6 +244,37 @@ bool checkOutage(RtuPeer* peer)
     return true;
 }
 
+bool checkControlTiming(RtuPeer* peer, arp::front::ModbusRtuPortChannel* channel)
+{
+    int result = -1;
+    QObject::connect(channel, &arp::front::PortChannel::controlFinished,
+                     [&result](qint64, int, int value) { result = value; });
+    peer->setMode(RtuPeer::Mode::Delayed);
+    peer->clearReadSeen();
+    if (!pumpUntil([peer]() { return peer->readSeen(); }, kWaitMs)) {
+        return fail(QStringLiteral("延迟应答时没有看到读请求"));
+    }
+    // 读请求正在等应答：这时下发写寄存器。
+    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+    command.CTRLSIGNALID = kControlSignal;
+    command.CONTROLTYPE = arp::scada::control_type::ModbusRegister;
+    command.OPERTYPE = arp::scada::oper_type::Close;
+    command.SETTINGVALUE = 42;
+    command.controlStep = arp::scada::control_phase::Executing;
+    channel->handleCommand(*channel->findControl(kControlSignal), command);
+    if (!pumpUntil([&result]() { return result >= 0; }, kWaitMs)
+        || result != arp::scada::control_result::Success) {
+        return fail(QStringLiteral("轮询进行中下发的写命令应排队后发出并成功，结果 %1").arg(result));
+    }
+    if (peer->writeOverlapped() || peer->writeGapMs() < kMinSilenceMs) {
+        return fail(QStringLiteral("写命令打断了读应答，或离上一个应答只隔了 %1 毫秒").arg(peer->writeGapMs()));
+    }
+    peer->setMode(RtuPeer::Mode::Normal);
+    arp::front::writeStdout(QStringLiteral("link quality: write waits for the poll reply and the 3.5 character silence (gap %1 ms)\n")
+                                .arg(peer->writeGapMs()));
+    return true;
+}
+
 bool checkModbus(arp::front::RtdbSink* sink)
 {
     arp::front::MemoryByteTransport sideA;
@@ -263,7 +295,7 @@ bool checkModbus(arp::front::RtdbSink* sink)
         return analogIs(kAnalogSignal, 100.0, 0) && digitalIs(kDigitalSignal, 1.0, 0);
     }, kWaitMs);
     const bool ok = (ready || fail(QStringLiteral("Modbus RTU 读值没有到达"))) && checkException(&peer)
-                    && checkOutage(&peer);
+                    && checkOutage(&peer) && checkControlTiming(&peer, &channel);
     channel.stop();
     return ok;
 }
@@ -340,6 +372,6 @@ int main(int argc, char* argv[])
     if (!runCheck()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: front link quality (outage, exception)\n"));
+    arp::front::writeStdout(QStringLiteral("PASS: front link quality (outage, exception, write timing)\n"));
     return 0;
 }

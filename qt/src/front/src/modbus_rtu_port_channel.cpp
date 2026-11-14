@@ -28,11 +28,47 @@ ModbusRtuPortChannel::ModbusRtuPortChannel(const PortConfig& config, RtdbSink* s
     , m_controlTimer()
     , m_nextPoint(0)
     , m_pending()
+    , m_lastBusMs(0)
+    , m_sendTimer()
 {
     m_pollTimer.setInterval(kDefaultPollMs);
     connect(&m_pollTimer, SIGNAL(timeout()), this, SLOT(onPollTimer()));
     m_controlTimer.setInterval(kControlTickMs);
     connect(&m_controlTimer, SIGNAL(timeout()), this, SLOT(onControlTimer()));
+    m_sendTimer.setSingleShot(true);
+    connect(&m_sendTimer, SIGNAL(timeout()), this, SLOT(trySendControl()));
+    connect(this, SIGNAL(trafficObserved(bool, int, QByteArray)), this,
+            SLOT(onTraffic(bool, int, QByteArray)));
+}
+
+void ModbusRtuPortChannel::onTraffic(bool, int, const QByteArray&)
+{
+    m_lastBusMs = QDateTime::currentMSecsSinceEpoch();
+}
+
+qint64 ModbusRtuPortChannel::silenceLeftMs() const
+{
+    const qint64 silence = protocol::modbusRtuSilenceMs(portConfig().port.serial.PARAASYNBAUD);
+    const qint64 left = m_lastBusMs + silence - QDateTime::currentMSecsSinceEpoch();
+    return left > 0 ? left : 0;
+}
+
+// 排队的写命令：没有请求在等应答、线路静默满了才发；否则过一会儿再看。
+void ModbusRtuPortChannel::trySendControl()
+{
+    if (!m_pending.active || m_pending.sent || m_modbusDriver == nullptr) {
+        return;
+    }
+    const qint64 left = silenceLeftMs();
+    if (m_modbus->hasOutstanding() || left > 0) {
+        m_sendTimer.start(static_cast<int>(left > 0 ? left : 1));
+        return;
+    }
+    if (!m_modbusDriver->sendRequest(m_pending.request)) {
+        finishControl(arp::scada::control_result::Rejected);
+        return;
+    }
+    m_pending.sent = true;
 }
 
 ModbusRtuPortChannel::~ModbusRtuPortChannel()
@@ -73,6 +109,7 @@ void ModbusRtuPortChannel::destroySession()
 {
     m_pollTimer.stop();
     m_controlTimer.stop();
+    m_sendTimer.stop();
     delete m_modbus;
     m_modbus = nullptr;
     m_modbusDriver = nullptr;
@@ -82,6 +119,14 @@ void ModbusRtuPortChannel::onPollTimer()
 {
     const QVector<PointBinding>& points = portConfig().points;
     if (m_modbusDriver == nullptr || points.isEmpty() || m_modbus->hasOutstanding()) {
+        return;
+    }
+    // 排队的写命令先发；线路还没静默满 3.5 个字符时这一轮不发。
+    if (m_pending.active && !m_pending.sent) {
+        trySendControl();
+        return;
+    }
+    if (silenceLeftMs() > 0) {
         return;
     }
     // 任一侧连上就可以轮询，会话按双网语义选择发送侧。
@@ -126,7 +171,8 @@ bool ModbusRtuPortChannel::handleCommand(const ControlBinding& binding,
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
         return true;
     }
-    if (m_pending.active || m_modbus->hasOutstanding()) {
+    if (m_pending.active) {
+        // 一次只做一个写命令。
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
@@ -147,14 +193,17 @@ bool ModbusRtuPortChannel::handleCommand(const ControlBinding& binding,
             protocol::ModbusRtuSession::setpointPoint(binding.pointId, 0, ctrlSignalId),
             protocol::ModbusWriteSingleRegister, slave, registers, &request);
     }
-    if (bound != protocol::SessionOk || !m_modbusDriver->sendRequest(request)) {
+    if (bound != protocol::SessionOk) {
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
     m_pending.active = true;
+    m_pending.sent = false;
+    m_pending.request = request;
     m_pending.ctrlSignalId = ctrlSignalId;
     m_pending.controlStep = controlStep;
     m_pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + portConfig().controlTimeoutMs;
+    trySendControl();
     return true;
 }
 
@@ -167,12 +216,16 @@ void ModbusRtuPortChannel::onControlTimer()
 
 void ModbusRtuPortChannel::finishControl(int result)
 {
+    m_sendTimer.stop();
     m_pending.active = false;
+    m_pending.sent = false;
     reportControl(m_pending.ctrlSignalId, m_pending.controlStep, result);
 }
 
 void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
 {
+    // 应答收完：排队的写命令等静默满了再发。
+    QTimer::singleShot(0, this, SLOT(trySendControl()));
     const bool isControl = message.role == protocol::RoleCommand || message.role == protocol::RoleSetpoint;
     if (isControl) {
         if (m_pending.active && message.signalId == m_pending.ctrlSignalId) {
