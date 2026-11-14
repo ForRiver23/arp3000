@@ -23,7 +23,7 @@
 | `modbus_tcp_port_channel.h` | Modbus TCP 端口：按 POLLINGINTV 逐点轮询，遥信读离散输入，遥测读保持寄存器。 |
 | `modbus_rtu_port_channel.h` | Modbus RTU 端口（串口）：轮询方式与 Modbus TCP 相同，传输是串口。每帧发出前线路静默满 3.5 个字符（`modbusRtuSilenceMs`）；写命令遇到轮询在等应答时排队，应答收完后优先发。 |
 | `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级和二级数据召唤。 |
-| `iec103_port_channel.h` | IEC 103 串口端口（非平衡方式）：先复位链路，再总召唤一次，之后每周期召唤二级数据，应答 ACD=1 时立即召唤一级数据；遥信（类型 1、2）按 FUN*256+INF 找点，自发和操作引起的带时标遥信进 SOE 队列（时标取 CP32）；被测值（类型 3、9）一帧多个，第 i 个对 FUN*256+(INF+i)。 |
+| `iec103_port_channel.h` | IEC 103 串口端口（非平衡方式）：先复位链路，再总召唤，之后按 GIPERIOD（与 IEC 104 同一套键，缺省 15 分钟，0 不发）周期总召唤；每个轮询周期召唤二级数据，应答 ACD=1 时立即召唤一级数据；遥信（类型 1、2）按 FUN*256+INF 找点，自发和操作引起的带时标遥信进 SOE 队列（时标取 CP32）；被测值（类型 3、9）一帧多个，第 i 个对 FUN*256+(INF+i)。 |
 | `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；遥测按短浮点、归一化或标度化编码，断面值或品质变化以 COT 3 上送，站召唤回全部点，组召唤否定确认，遥控写入实时库命令队列。 |
 | `dispatch_forward_config.h` | 调度转发的装配：按 CFGDIAODU、CFGDIAODUSIG、YCDDSCOPEMODEL 和点表为每个启用的调度通道建一份 `PortConfig`，并给出调度通道占用的端口（这些端口不再按采集端口启动）。 |
 | `dispatch_convention.h` | 调度转发的取值约定，集中一处：SIGTYPE、SIGSUBTYPE 的取值，满度值与系数的来源，码值编码，品质位与置数标识。 |
@@ -91,7 +91,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_link_quality_check` | 自检 | `front_link_quality` | 通讯中断与异常应答时点的品质、Modbus RTU 写命令的时机：Modbus RTU 异常应答时该点置无效、正常应答恢复；轮询等应答时下发的写命令排队，应答收完再静默 3.5 个字符才发；对端静默到重试耗尽、IEC 104 子站断开后，端口下的点置无效（IV）、值保持；对端恢复后回到有效。 |
-| `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，全程没有重复帧。 |
+| `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，按端口周期再次总召唤，全程没有重复帧。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤，遥控选择写入命令队列与超时否定；最后起 arp_scada，经人工操作队列真实置数一个遥测和一个遥信、封锁一个遥信，核对调度一收到 SB 或 BL、调度二（SBFLAG=0）不带 SB，值对且不置 IV。 |
 | `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |
