@@ -469,12 +469,13 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_rtdb
             arp_core
     )
-    add_dependencies(arp_front_dispatch_check arp_rtdbmng arp_db_sqlite)
+    add_dependencies(arp_front_dispatch_check arp_rtdbmng arp_scada arp_db_sqlite)
     target_compile_definitions(arp_front_dispatch_check
         PRIVATE
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
             ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
+            ARP_FRONT_SCADA_PATH="$<TARGET_FILE:arp_scada>"
             ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
             ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_dispatch_fixture.sql"
