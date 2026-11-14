@@ -24,22 +24,34 @@ endfunction()
 add_library(arp_wf STATIC
     include/arp/wf/checker.h
     include/arp/wf/control_sink.h
+    include/arp/wf/device_checker.h
+    include/arp/wf/device_driver.h
+    include/arp/wf/device_link.h
     include/arp/wf/gate.h
     include/arp/wf/integrated_checker.h
     include/arp/wf/operation.h
     include/arp/wf/rtdb_state_view.h
     include/arp/wf/rule_evaluator.h
     include/arp/wf/rule_translator.h
+    include/arp/wf/simulated_device_driver.h
+    include/arp/wf/simulated_host.h
     include/arp/wf/state_view.h
     include/arp/wf/wf_config.h
     include/arp/wf/wf_config_loader.h
     include/arp/wf/wf_convention.h
     src/checker.cpp
     src/control_sink.cpp
+    src/device_checker.cpp
+    src/device_driver.cpp
+    src/device_link.cpp
     src/gate.cpp
     src/integrated_checker.cpp
     src/rtdb_state_view.cpp
     src/rule_evaluator.cpp
+    src/simulated_device_driver.cpp
+    src/simulated_frame.cpp
+    src/simulated_frame.h
+    src/simulated_host.cpp
     src/sql_support.cpp
     src/sql_support.h
     src/state_view.cpp
@@ -59,6 +71,7 @@ target_link_libraries(arp_wf
         arp_db
         arp_rtdb
         arp_scada_run
+        arp_front_transport
         Qt5::Core
     PRIVATE
         arp_calc)
@@ -82,4 +95,12 @@ if((ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR) AND T
     add_dependencies(arp_wf_integrated_check arp_db_sqlite)
     add_test(NAME wf_integrated
         COMMAND arp_wf_integrated_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
+
+    # 独立五防装置：模拟五防机经 TCP（端口由系统分配）允许、禁止、超时、断线，经内存传输（代替串口）允许。
+    add_executable(arp_wf_device_check tests/device_check.cpp)
+    target_link_libraries(arp_wf_device_check PRIVATE arp_wf_test_support arp_wf Qt5::Network)
+    arp_wf_use_cxx11(arp_wf_device_check)
+    add_dependencies(arp_wf_device_check arp_db_sqlite)
+    add_test(NAME wf_device
+        COMMAND arp_wf_device_check $<TARGET_FILE:arp_db_sqlite> ${ARP_WF_SCHEMA} ${ARP_WF_FIXTURE})
 endif()
