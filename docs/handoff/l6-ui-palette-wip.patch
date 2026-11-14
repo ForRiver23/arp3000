@@ -1,0 +1,581 @@
+diff --git a/qt/src/canvas/CMakeLists.txt b/qt/src/canvas/CMakeLists.txt
+index 4e2dac3..bd0d042 100644
+--- a/qt/src/canvas/CMakeLists.txt
++++ b/qt/src/canvas/CMakeLists.txt
+@@ -221,6 +221,21 @@ set_target_properties(arp_canvas_studio PROPERTIES
+     AUTOMOC ON
+ )
+ 
++# 图元库预览带颜色：黑底、一次设备按所选电压等级着色、别的图元不着色、母线厚度、拖出的数据带电压等级。
++add_executable(arp_canvas_palette_check tests/palette_check.cpp)
++target_include_directories(arp_canvas_palette_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/studio/src)
++target_compile_options(arp_canvas_palette_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
++set_target_properties(arp_canvas_palette_check PROPERTIES
++    CXX_STANDARD 11
++    CXX_STANDARD_REQUIRED ON
++    CXX_EXTENSIONS OFF
++)
++target_link_libraries(arp_canvas_palette_check PRIVATE arp_canvas_studio arp_canvas arp_core Qt5::Widgets Qt5::Core)
++if(ARP_BUILD_TESTS)
++    add_test(NAME canvas_palette COMMAND arp_canvas_palette_check)
++    set_tests_properties(canvas_palette PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
++endif()
++
+ # 编辑画布残影自检：拖动图元和基本图形、框选、控制点拉伸、母线拉长、连线、方向键、滚动之后，
+ # 比较局部重画与整幅重画的像素。小数缩放下重画区的边落在设备像素中间，各缩放比都跑一遍。
+ add_executable(arp_canvas_repaint_check tests/repaint_check.cpp)
+diff --git a/qt/src/canvas/studio/include/arp/canvas/picture_page.h b/qt/src/canvas/studio/include/arp/canvas/picture_page.h
+index a6ceeae..62bc573 100644
+--- a/qt/src/canvas/studio/include/arp/canvas/picture_page.h
++++ b/qt/src/canvas/studio/include/arp/canvas/picture_page.h
+@@ -92,7 +92,8 @@ public:
+                   const QString &targetId);
+     /* 插入一个基本图形或图元，放在 scenePos（吸附到网格）。返回新图元 id。 */
+     QString insertShape(const QString &shape, const QPointF &scenePos);
+-    QString insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos);
++    QString insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
++                         double voltageKv = 0.0);
+     /* 查找：名称或绑定点名称包含 text；text 是数字时也按点号找。返回找到的个数并选中它们。 */
+     int findElements(const QString &text);
+     /* 关联检查，返回问题个数；report 为真时写到信息输出。 */
+diff --git a/qt/src/canvas/studio/src/picture_page.cpp b/qt/src/canvas/studio/src/picture_page.cpp
+index 8cb3f4c..d441267 100644
+--- a/qt/src/canvas/studio/src/picture_page.cpp
++++ b/qt/src/canvas/studio/src/picture_page.cpp
+@@ -556,7 +556,8 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos)
+     return id;
+ }
+ 
+-QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos) {
++QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
++                                  double voltageKv) {
+     if (!isEditable()) {
+         return QString();
+     }
+@@ -567,6 +568,10 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
+     element.kind = element.label;
+     element.layerId = m_scene->currentLayer();
+     element.decision.GRPID = info.grpId;
++    // 一次设备（有端子的图元）带上图元库里选的电压等级，曲线、信号灯、压板这些不带。
++    if (!info.terminals.isEmpty()) {
++        element.voltageKv = voltageKv;
++    }
+     const QPointF at = m_scene->snap(scenePos);
+     element.x = at.x();
+     element.y = at.y();
+@@ -584,8 +589,10 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
+     }
+     if (mimeType == QLatin1String(arp::studio::kSymbolMimeType)) {
+         const QString text = QString::fromUtf8(data);
+-        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(), text.section(QLatin1Char('|'), 1),
+-                             scenePos)
++        // 「GRAID|名称|电压等级」，电压等级那段是图元库里选的（老格式没有，按不着色）。
++        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(),
++                             text.section(QLatin1Char('|'), 1, 1), scenePos,
++                             text.section(QLatin1Char('|'), 2, 2).toDouble())
+                     .isEmpty();
+     }
+     if (mimeType == QLatin1String(arp::studio::kEquipMimeType)) {
+diff --git a/qt/src/canvas/studio/src/symbol_palette.cpp b/qt/src/canvas/studio/src/symbol_palette.cpp
+index d770155..9c8d727 100644
+--- a/qt/src/canvas/studio/src/symbol_palette.cpp
++++ b/qt/src/canvas/studio/src/symbol_palette.cpp
+@@ -7,7 +7,10 @@
+ #include "arp/symbols/symbol_kind_info.h"
+ #include "arp/symbols/symbol_renderer.h"
+ #include "arp/ui/metrics.h"
++#include "arp/ui/symbol_colors.h"
++#include "color_swatch.h"
+ 
++#include <QComboBox>
+ #include <QCoreApplication>
+ #include <QFont>
+ #include <QFontMetrics>
+@@ -37,10 +40,19 @@ const int kHeaderRole = Qt::UserRole + 1;
+ const int kGraIdRole = Qt::UserRole + 2;
+ const int kNameRole = Qt::UserRole + 3;
+ 
+-/* 按要的尺寸现画图元，任意缩放比都清楚。图形按设计尺寸的宽高比放在正中，四周留一成空。 */
++/* 一次设备（有端子、接进电气接线的图元）按电压等级着色；曲线、信号灯、压板、目录型标注没有端子。 */
++bool takesVoltage(symbols::SymbolKind kind) {
++    return !symbols::SymbolKindTable::info(kind).terminals.isEmpty();
++}
++
++const qreal kNoVoltage = 0.0;
++
++/* 按要的尺寸现画图元，任意缩放比都清楚。底色同编辑画布（黑底，studio-frame 第 2 节），图形按设计
++ * 尺寸的宽高比放在正中，四周留一成空；一次设备按电压等级着色。 */
+ class SymbolIconEngine : public QIconEngine {
+ public:
+-    explicit SymbolIconEngine(symbols::SymbolKind kind) : m_kind(kind) {}
++    SymbolIconEngine(symbols::SymbolKind kind, double voltageKv)
++        : m_kind(kind), m_voltageKv(voltageKv) {}
+ 
+     void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override {
+         Q_UNUSED(state);
+@@ -59,11 +71,14 @@ public:
+         target.moveCenter(room.center());
+         painter->save();
+         painter->setRenderHint(QPainter::Antialiasing, true);
++        painter->fillRect(rect, QColor(0, 0, 0));
+         if (mode == QIcon::Disabled) {
+             painter->setOpacity(0.4);
+         }
+-        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolState::Normal, target,
+-                                       symbols::SymbolLook());
++        symbols::SymbolLook look;
++        look.onDark = true;
++        look.voltageKv = takesVoltage(m_kind) ? m_voltageKv : kNoVoltage;
++        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolState::Normal, target, look);
+         painter->restore();
+     }
+ 
+@@ -78,10 +93,11 @@ public:
+         return result;
+     }
+ 
+-    QIconEngine *clone() const override { return new SymbolIconEngine(m_kind); }
++    QIconEngine *clone() const override { return new SymbolIconEngine(m_kind, m_voltageKv); }
+ 
+ private:
+     symbols::SymbolKind m_kind;
++    double m_voltageKv;
+ };
+ 
+ /* 段标题占满一整行，图元格大小一样。 */
+@@ -103,10 +119,11 @@ private:
+     QSize m_tile;
+ };
+ 
+-/* 拖出去的数据和原来模板树一致：「GRAID|名称」。 */
++/* 拖出去的数据：「GRAID|名称|电压等级（千伏，0 不着色）」；前两段和原来模板树一致。 */
+ class TileList : public QListWidget {
+ public:
+-    explicit TileList(QWidget *parent) : QListWidget(parent) {}
++    TileList(QWidget *parent, const SymbolPalette *palette)
++        : QListWidget(parent), m_palette(palette) {}
+ 
+ protected:
+     QStringList mimeTypes() const override {
+@@ -121,7 +138,8 @@ protected:
+         const QListWidgetItem *item = items.first();
+         mime->setData(QLatin1String(arp::studio::kSymbolMimeType),
+                       (QString::number(item->data(kGraIdRole).toLongLong()) + QLatin1Char('|') +
+-                       item->data(kNameRole).toString())
++                       item->data(kNameRole).toString() + QLatin1Char('|') +
++                       QString::number(m_palette->voltageKv()))
+                           .toUtf8());
+         return mime;
+     }
+@@ -131,17 +149,36 @@ protected:
+         // 段标题的宽度跟着视口走，宽度变了要重新排。
+         doItemsLayout();
+     }
++
++private:
++    const SymbolPalette *m_palette;
+ };
+ 
+ }  // namespace
+ 
+ SymbolPalette::SymbolPalette(arp::studio::StudioContext *context, QWidget *parent)
+-    : QWidget(parent), m_search(new QLineEdit(this)), m_list(new TileList(this)) {
++    : QWidget(parent),
++      m_search(new QLineEdit(this)),
++      m_voltage(new QComboBox(this)),
++      m_list(new TileList(this, this)) {
+     setObjectName(QStringLiteral("nav.symbols"));
+     m_search->setObjectName(QStringLiteral("nav.symbols.search"));
+     m_search->setPlaceholderText(trPalette("搜索图元名称或编号"));
+     m_search->setClearButtonEnabled(true);
+     m_list->setObjectName(QStringLiteral("nav.symbols.list"));
++    // 电压等级：「不着色」加各级，每项前面一块色样；缺省 35kV。
++    m_voltage->setObjectName(QStringLiteral("nav.symbols.voltage"));
++    m_voltage->setToolTip(trPalette("一次设备的预览和拖到画布上的图元按这个电压等级着色"));
++    m_voltage->addItem(trPalette("不着色"), kNoVoltage);
++    const QList<double> levels = arp::ui::SymbolColors::voltageLevels();
++    for (int i = 0; i < levels.size(); ++i) {
++        m_voltage->addItem(QIcon(colorSwatch(m_voltage->fontMetrics(),
++                                             arp::ui::SymbolColors::voltage(levels.at(i)))),
++                           arp::ui::SymbolColors::voltageName(levels.at(i)), levels.at(i));
++    }
++    m_voltage->setCurrentIndex(qMax(0, m_voltage->findData(35.0)));
++    connect(m_voltage, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
++            [this]() { repaintPreviews(); });
+ 
+     // 格子大小按字体量：预览图三行字高，格宽再留出名称的余量。
+     const QFontMetrics metrics(font());
+@@ -168,6 +205,7 @@ SymbolPalette::SymbolPalette(arp::studio::StudioContext *context, QWidget *paren
+     root->setContentsMargins(0, 0, 0, 0);
+     root->setSpacing(gap);
+     root->addWidget(m_search);
++    root->addWidget(m_voltage);
+     root->addWidget(m_list, 1);
+ 
+     connect(m_search, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
+@@ -182,6 +220,38 @@ QLineEdit *SymbolPalette::searchBox() const {
+     return m_search;
+ }
+ 
++QComboBox *SymbolPalette::voltageBox() const {
++    return m_voltage;
++}
++
++double SymbolPalette::voltageKv() const {
++    return m_voltage->currentData().toDouble();
++}
++
++void SymbolPalette::setVoltageKv(double kv) {
++    const int index = m_voltage->findData(kv);
++    if (index >= 0) {
++        m_voltage->setCurrentIndex(index);
++    }
++}
++
++QPixmap SymbolPalette::preview(qint64 graId, int side) const {
++    SymbolIconEngine engine(static_cast<symbols::SymbolKind>(graId), voltageKv());
++    return engine.pixmap(QSize(side, side), QIcon::Normal, QIcon::Off);
++}
++
++/* 换了电压等级，全部格子按新的颜色重画。 */
++void SymbolPalette::repaintPreviews() {
++    const double kv = voltageKv();
++    for (int i = 0; i < m_list->count(); ++i) {
++        QListWidgetItem *item = m_list->item(i);
++        if (!item->data(kHeaderRole).toBool()) {
++            item->setIcon(QIcon(new SymbolIconEngine(
++                static_cast<symbols::SymbolKind>(item->data(kGraIdRole).toLongLong()), kv)));
++        }
++    }
++}
++
+ void SymbolPalette::fill(arp::studio::StudioContext *context) {
+     const arp::studio::StudioStore *store = context->store();
+     QList<QPair<qint64, QString> > groups;
+@@ -219,7 +289,8 @@ void SymbolPalette::fill(arp::studio::StudioContext *context) {
+             if (!symbols::SymbolKindTable::contains(kind)) {
+                 continue;
+             }
+-            QListWidgetItem *item = new QListWidgetItem(QIcon(new SymbolIconEngine(kind)), list.at(i).second);
++            QListWidgetItem *item =
++                new QListWidgetItem(QIcon(new SymbolIconEngine(kind, voltageKv())), list.at(i).second);
+             item->setData(kGraIdRole, list.at(i).first);
+             item->setData(kNameRole, list.at(i).second);
+             item->setToolTip(trPalette("%1（GRAID %2）\n拖到画布上放置").arg(list.at(i).second).arg(list.at(i).first));
+diff --git a/qt/src/canvas/studio/src/symbol_palette.h b/qt/src/canvas/studio/src/symbol_palette.h
+index 34c2c10..93c7b30 100644
+--- a/qt/src/canvas/studio/src/symbol_palette.h
++++ b/qt/src/canvas/studio/src/symbol_palette.h
+@@ -3,6 +3,7 @@
+ 
+ #include <QWidget>
+ 
++class QComboBox;
+ class QLineEdit;
+ class QListWidget;
+ 
+@@ -17,6 +18,9 @@ namespace canvas {
+  * 图形组态「模板」页签：图元库。按符号组分段，每个图元一格，格里是图元的预览图，下面是名称，
+  * 悬停看全名和 GRAID。格子拖到画布上生成图元。上面的搜索框按名称或 GRAID 筛选。
+  * 库里有 SYMBOLGRPINFO、SYMBOLFILEINFO 的行就用库里的，否则用内置目录。
++ * 预览带颜色（用户 2026-11-13 要求）：底色同编辑画布（黑），一次设备（有端子的图元）按上面选的电压
++ * 等级着色（缺省 35kV，可选「不着色」），曲线、信号灯、压板、目录型标注不取电压色；拖到画布上的一次
++ * 设备带上所选的电压等级。
+  */
+ class SymbolPalette : public QWidget {
+     Q_OBJECT
+@@ -25,12 +29,20 @@ public:
+ 
+     QListWidget *list() const;
+     QLineEdit *searchBox() const;
++    QComboBox *voltageBox() const;
++    /* 当前选的电压等级（千伏），「不着色」为 0。 */
++    double voltageKv() const;
++    void setVoltageKv(double kv);
++    /* 一格预览图（自检、截图用）：graId 的图元按当前电压等级画成 side 像素见方。 */
++    QPixmap preview(qint64 graId, int side) const;
+ 
+ private:
+     void fill(arp::studio::StudioContext *context);
+     void applyFilter();
++    void repaintPreviews();
+ 
+     QLineEdit *m_search;
++    QComboBox *m_voltage;
+     QListWidget *m_list;
+ };
+ 
+diff --git a/qt/src/canvas/tests/palette_check.cpp b/qt/src/canvas/tests/palette_check.cpp
+new file mode 100644
+index 0000000..e95818f
+--- /dev/null
++++ b/qt/src/canvas/tests/palette_check.cpp
+@@ -0,0 +1,239 @@
++/*
++ * arp_canvas_palette_check：图元库预览带颜色（docs/ui/studio-frame.md 4.2，用户 2026-11-13 要求）。
++ * 预览底色同编辑画布（黑），一次设备按所选电压等级着色（缺省 35kV，可选「不着色」），曲线、信号灯、
++ * 压板、目录型标注不随电压等级变；母线在小预览里保留厚度；拖出去的数据带上电压等级。
++ * 颜色按色调比（细线抗锯齿后很少有像素正好等于电压色）。--snap <目录> 另存预览总表和面板截图。
++ */
++#include "symbol_palette.h"
++
++#include "arp/core/version.h"
++#include "arp/studio/drag_mime.h"
++#include "arp/studio/message_log.h"
++#include "arp/studio/studio_context.h"
++#include "arp/studio/studio_store.h"
++#include "arp/symbols/symbol_kind.h"
++#include "arp/symbols/symbol_kind_info.h"
++#include "arp/ui/palette.h"
++#include "arp/ui/symbol_colors.h"
++
++#include <QApplication>
++#include <QComboBox>
++#include <QDir>
++#include <QImage>
++#include <QListWidget>
++#include <QMimeData>
++#include <QPainter>
++#include <QTextStream>
++
++namespace {
++
++using arp::canvas::SymbolPalette;
++
++const char kProgram[] = "arp_canvas_palette_check";
++const int kSide = 48;
++
++int g_failures = 0;
++int g_passes = 0;
++
++QTextStream &out() {
++    static QTextStream stream(stdout);
++    stream.setCodec("UTF-8");
++    return stream;
++}
++
++void expect(bool condition, const QString &what) {
++    if (condition) {
++        ++g_passes;
++        return;
++    }
++    ++g_failures;
++    QTextStream err(stderr);
++    err.setCodec("UTF-8");
++    err << kProgram << QStringLiteral(": 失败：") << what << QStringLiteral("\n");
++}
++
++/* 色调与 color 相近（差 12 度以内，跨 0 度也算）、饱和、够亮的像素数。 */
++int pixelsOfHue(const QImage &image, const QColor &color) {
++    int count = 0;
++    for (int y = 0; y < image.height(); ++y) {
++        for (int x = 0; x < image.width(); ++x) {
++            const QColor c = QColor::fromRgb(image.pixel(x, y));
++            const int diff = qAbs(c.hue() - color.hue());
++            if (c.saturation() > 120 && c.value() > 120 && qMin(diff, 360 - diff) <= 12) {
++                ++count;
++            }
++        }
++    }
++    return count;
++}
++
++int saturatedPixels(const QImage &image) {
++    int count = 0;
++    for (int y = 0; y < image.height(); ++y) {
++        for (int x = 0; x < image.width(); ++x) {
++            const QColor c = QColor::fromRgb(image.pixel(x, y));
++            count += c.saturation() > 120 && c.value() > 120 ? 1 : 0;
++        }
++    }
++    return count;
++}
++
++/* 有不暗的像素的行数：母线这种扁长图元在小预览里的厚度。 */
++int inkedRows(const QImage &image) {
++    int rows = 0;
++    for (int y = 0; y < image.height(); ++y) {
++        bool inked = false;
++        for (int x = 0; x < image.width() && !inked; ++x) {
++            inked = QColor::fromRgb(image.pixel(x, y)).value() > 120;
++        }
++        rows += inked ? 1 : 0;
++    }
++    return rows;
++}
++
++QList<qint64> paletteKinds(SymbolPalette *palette) {
++    QList<qint64> kinds;
++    for (int i = 0; i < palette->list()->count(); ++i) {
++        const QVariant graId = palette->list()->item(i)->data(Qt::UserRole + 2);
++        if (graId.isValid() && graId.toLongLong() > 0) {
++            kinds << graId.toLongLong();
++        }
++    }
++    return kinds;
++}
++
++void checkColors(SymbolPalette *palette) {
++    QComboBox *box = palette->voltageBox();
++    expect(box->itemText(0) == QStringLiteral("不着色") && palette->voltageKv() == 35.0,
++           QStringLiteral("电压等级第一项是「不着色」，缺省 35kV"));
++    expect(box->count() == arp::ui::SymbolColors::voltageLevels().size() + 1 &&
++               !box->itemIcon(1).isNull(),
++           QStringLiteral("电压等级列出全部等级，每项带色块"));
++
++    const QImage breaker = palette->preview(arp::symbols::SymbolKindBreaker, kSide).toImage();
++    expect(QColor::fromRgb(breaker.pixel(0, 0)) == QColor(0, 0, 0),
++           QStringLiteral("预览底色同编辑画布，是黑的"));
++    const QColor yellow = arp::ui::SymbolColors::voltage(35.0);
++    expect(pixelsOfHue(breaker, yellow) > 20,
++           QStringLiteral("35kV 的断路器预览是黄色：%1 个像素").arg(pixelsOfHue(breaker, yellow)));
++    const QImage bus = palette->preview(arp::symbols::SymbolKindBusbar, kSide).toImage();
++    expect(inkedRows(bus) >= 3, QStringLiteral("母线预览保留厚度：%1 行").arg(inkedRows(bus)));
++
++    // 换 110kV：一次设备跟着变色，没有端子的图元（信号灯、曲线、压板、标注）不变。
++    const QList<qint64> kinds = paletteKinds(palette);
++    QList<QImage> at35;
++    for (int i = 0; i < kinds.size(); ++i) {
++        at35 << palette->preview(kinds.at(i), kSide).toImage();
++    }
++    palette->setVoltageKv(110.0);
++    const QColor red = arp::ui::SymbolColors::voltage(110.0);
++    const QImage breaker110 = palette->preview(arp::symbols::SymbolKindBreaker, kSide).toImage();
++    expect(pixelsOfHue(breaker110, red) > 20 && pixelsOfHue(breaker110, yellow) == 0,
++           QStringLiteral("110kV 的断路器预览是红色"));
++    int primary = 0;
++    int other = 0;
++    for (int i = 0; i < kinds.size(); ++i) {
++        const arp::symbols::SymbolKind kind = static_cast<arp::symbols::SymbolKind>(kinds.at(i));
++        const bool takes = !arp::symbols::SymbolKindTable::info(kind).terminals.isEmpty();
++        const QImage now = palette->preview(kinds.at(i), kSide).toImage();
++        if (takes) {
++            ++primary;
++            expect(now != at35.at(i), QStringLiteral("一次设备 %1 随电压等级变色").arg(kinds.at(i)));
++        } else {
++            ++other;
++            expect(now == at35.at(i),
++                   QStringLiteral("没有端子的图元 %1 不取电压色").arg(kinds.at(i)));
++        }
++    }
++    expect(primary > 5 && other > 0,
++           QStringLiteral("图元库里既有一次设备也有别的图元：%1、%2").arg(primary).arg(other));
++
++    palette->setVoltageKv(0.0);
++    const QImage plain = palette->preview(arp::symbols::SymbolKindBreaker, kSide).toImage();
++    expect(saturatedPixels(plain) == 0, QStringLiteral("「不着色」时断路器预览没有彩色"));
++    palette->setVoltageKv(35.0);
++}
++
++/* 拖出去的数据带上所选电压等级：「GRAID|名称|35」。 */
++void checkDrag(SymbolPalette *palette) {
++    QListWidget *list = palette->list();
++    for (int i = 0; i < list->count(); ++i) {
++        if (list->item(i)->data(Qt::UserRole + 2).toLongLong() != arp::symbols::SymbolKindBreaker) {
++            continue;
++        }
++        QMimeData *mime = list->model()->mimeData(QModelIndexList() << list->model()->index(i, 0));
++        const QString data = mime == nullptr
++                                 ? QString()
++                                 : QString::fromUtf8(
++                                       mime->data(QLatin1String(arp::studio::kSymbolMimeType)));
++        delete mime;
++        expect(data.section(QLatin1Char('|'), 2, 2) == QStringLiteral("35"),
++               QStringLiteral("拖出的数据带电压等级：") + data);
++        return;
++    }
++    expect(false, QStringLiteral("图元库里有断路器"));
++}
++
++/* 截图：全部图元按 35kV 的预览总表，和面板本身。 */
++bool snap(SymbolPalette *palette, const QString &dir) {
++    const QList<qint64> kinds = paletteKinds(palette);
++    const int columns = 8;
++    const int rows = (kinds.size() + columns - 1) / columns;
++    QImage sheet(columns * (kSide + 4), rows * (kSide + 4), QImage::Format_RGB32);
++    sheet.fill(QColor(32, 32, 32));
++    QPainter painter(&sheet);
++    for (int i = 0; i < kinds.size(); ++i) {
++        painter.drawPixmap((i % columns) * (kSide + 4) + 2, (i / columns) * (kSide + 4) + 2,
++                           palette->preview(kinds.at(i), kSide));
++    }
++    painter.end();
++    palette->resize(360, 640);
++    QApplication::processEvents();
++    return sheet.save(QDir(dir).filePath(QStringLiteral("palette-previews.png"))) &&
++           palette->grab().save(QDir(dir).filePath(QStringLiteral("palette-panel.png")));
++}
++
++}  // namespace
++
++int main(int argc, char **argv) {
++    QApplication app(argc, argv);
++    arp::ui::Palette::applyPaper(&app);
++    const QStringList args = app.arguments();
++    QString snapDir;
++    for (int i = 1; i < args.size(); ++i) {
++        if (args.at(i) == QLatin1String("--help")) {
++            out() << QStringLiteral(
++                "用法：arp_canvas_palette_check [--snap <目录>]\n"
++                "核对图元库预览的颜色：黑底、一次设备按电压等级着色、别的图元不着色、母线厚度、\n"
++                "拖出的数据带电压等级。\n"
++                "  --snap <目录>  另存预览总表 palette-previews.png 和面板 palette-panel.png\n");
++            return 0;
++        }
++        if (args.at(i) == QLatin1String("--version")) {
++            out() << kProgram << QStringLiteral(" ") << QString::fromLatin1(ARP_CORE_VERSION_STRING)
++                  << QStringLiteral("\n");
++            return 0;
++        }
++        if (args.at(i) == QLatin1String("--snap") && i + 1 < args.size()) {
++            snapDir = args.at(++i);
++            QDir().mkpath(snapDir);
++            continue;
++        }
++        QTextStream err(stderr);
++        err.setCodec("UTF-8");
++        err << kProgram << QStringLiteral(": 未知选项：") << args.at(i)
++            << QStringLiteral("（用 --help 查看用法）\n");
++        return 2;
++    }
++    arp::studio::StudioStore store;
++    arp::studio::MessageLog log;
++    arp::studio::StudioContext context(&store, &log);
++    SymbolPalette palette(&context);
++    checkColors(&palette);
++    checkDrag(&palette);
++    if (!snapDir.isEmpty()) {
++        expect(snap(&palette, snapDir), QStringLiteral("存截图到 ") + snapDir);
++    }
++    out() << kProgram << QStringLiteral(": %1 项通过，%2 项失败\n").arg(g_passes).arg(g_failures);
++    return g_failures == 0 ? 0 : 1;
++}
+diff --git a/qt/src/studio/src/studio_check.cpp b/qt/src/studio/src/studio_check.cpp
+index 3c0060c..ce989e1 100644
+--- a/qt/src/studio/src/studio_check.cpp
++++ b/qt/src/studio/src/studio_check.cpp
+@@ -1368,8 +1368,10 @@ void checkSymbolPalette(StudioWindow *window) {
+     QMimeData *mime = list->model()->mimeData(QModelIndexList() << list->model()->index(list->row(breaker), 0));
+     const QByteArray data = mime == nullptr ? QByteArray() : mime->data(QLatin1String(kSymbolMimeType));
+     delete mime;
+-    expect(data == QByteArray::number(arp::symbols::SymbolKindBreaker) + "|" + QStringLiteral("断路器").toUtf8(),
+-           QStringLiteral("拖出断路器的数据是「GRAID|名称」：") + QString::fromUtf8(data));
++    expect(data == QByteArray::number(arp::symbols::SymbolKindBreaker) + "|" +
++                       QStringLiteral("断路器").toUtf8() + "|35",
++           QStringLiteral("拖出断路器的数据是「GRAID|名称|电压等级」（缺省 35kV）：") +
++               QString::fromUtf8(data));
+ 
+     QLineEdit *search = window->findChild<QLineEdit *>(QStringLiteral("nav.symbols.search"));
+     if (search != nullptr) {
+@@ -1388,8 +1390,9 @@ void checkSymbolPalette(StudioWindow *window) {
+         const int before = page->document()->sceneData().elements().size();
+         expect(page->dropData(QLatin1String(kSymbolMimeType), data, QPointF(700.0, 700.0), QString()) &&
+                    page->document()->sceneData().elements().size() == before + 1 &&
+-                   page->document()->sceneData().elements().last().graId == arp::symbols::SymbolKindBreaker,
+-               QStringLiteral("从图元库拖断路器到画面上"));
++                   page->document()->sceneData().elements().last().graId == arp::symbols::SymbolKindBreaker &&
++                   page->document()->sceneData().elements().last().voltageKv == 35.0,
++               QStringLiteral("从图元库拖断路器到画面上，带上 35kV"));
+         window->undoAction()->trigger();
+         settle();
+     }
