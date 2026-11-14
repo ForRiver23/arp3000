@@ -1,10 +1,13 @@
 // arp_protocol_link_check：串口与 CAN 规约的链路行为与取值自检，期望字节按规约手算，不经本仓库的编码器生成。
 // IEC 60870-5-103：被测值 MEA 的位定义（OV 第 1 位、ER 第 2 位、值在第 4..16 位），类型 9 的多个被测值全部取出；
 //   复位链路后第一个 FCV=1 的帧 FCB 为 1，之后交替。
+// Modbus RTU：重发过的请求收到应答后，重发那一次的应答可能还在路上：等一个应答超时再发下一个请求，
+//   迟到的应答不能算到下一个点上；写命令的应答要回显同一个地址才算。
 // 全部通过返回 0。
 
 #include "arp/core/cli.h"
 #include "arp/protocol/iec103_session.h"
+#include "arp/protocol/modbus_rtu_session.h"
 
 #include <QtCore/QByteArray>
 
@@ -107,23 +110,105 @@ void testIec103FcbAfterReset()
     CHECK(byteAt(frame, 1) == 0x5B);
 }
 
+// 从站 1 读保持寄存器一个。应答手算：值 10 为 01 03 02 00 0A 38 43，值 11 为 01 03 02 00 0B F9 83。
+ModbusRequest readOne(int channel, qint64 signalId)
+{
+    ModbusRequest request;
+    ModbusRtuSession::bindRead(ModbusRtuSession::analogPoint(channel, signalId),
+                               ModbusReadHoldingRegisters, 1, 1, &request);
+    return request;
+}
+
+// 取出全部消息，返回信号 signalId 收到的、成功的第一个寄存器值；没有返回 -1。
+int takeValue(ModbusRtuSession* session, qint64 signalId)
+{
+    int value = -1;
+    ModbusMessage message;
+    while (session->takeMessage(&message)) {
+        if (message.error == SessionOk && !message.exception && message.signalId == signalId
+            && !message.registers.isEmpty() && value < 0) {
+            value = message.registers.at(0);
+        }
+    }
+    return value;
+}
+
+ModbusRtuSession* newRtuSession()
+{
+    ModbusRtuSession* session = new ModbusRtuSession(nameOf("Modbus RTU"));
+    session->setCommPort(serialPort());
+    TimeoutConfig timeout;
+    timeout.ackTimeoutMs = 100;
+    timeout.retryLimit = 2;
+    session->setTimeoutConfig(timeout);
+    return session;
+}
+
+void testRtuLateReplyAfterRetry()
+{
+    ModbusRtuSession* session = newRtuSession();
+    QByteArray frame;
+    CHECK(session->sendRequest(readOne(0, 501), 0, &frame) == SessionOk);
+    // 100 毫秒没有应答：重发一次。第一次的应答随后到达，按本请求收下（值 10）。
+    CHECK(session->onTick(150).sendFrames.size() == 1);
+    session->feed(hex("01 03 02 00 0A 38 43"));
+    CHECK(takeValue(session, 501) == 10);
+    // 重发那一次的应答还在路上：立即发下一个请求（信号 502）的话，它会被当成 502 的应答。
+    const bool sentEarly = session->sendRequest(readOne(5, 502), 160, &frame) == SessionOk;
+    session->feed(hex("01 03 02 00 0A 38 43"));
+    CHECK(takeValue(session, 502) < 0);
+    // 过一个应答超时后再发，收到 502 自己的应答（值 11）。
+    session->onTick(200);
+    session->onTick(300);
+    if (!sentEarly) {
+        CHECK(session->sendRequest(readOne(5, 502), 300, &frame) == SessionOk);
+    }
+    session->feed(hex("01 03 02 00 0B F9 83"));
+    CHECK(takeValue(session, 502) == 11);
+    delete session;
+}
+
+// 写单个寄存器（功能码 6）地址 7、值 42：回显地址 8 的（01 06 00 08 00 2A 89 D7）不是本请求的应答，
+// 回显地址 7 的（01 06 00 07 00 2A B9 D4）才是。
+void testRtuWriteEcho()
+{
+    ModbusRtuSession* session = newRtuSession();
+    QVector<quint16> registers;
+    registers.append(42);
+    ModbusRequest request;
+    CHECK(ModbusRtuSession::bindWriteRegisters(ModbusRtuSession::setpointPoint(7, 0, 701),
+                                               ModbusWriteSingleRegister, 1, registers, &request)
+          == SessionOk);
+    QByteArray frame;
+    CHECK(session->sendRequest(request, 0, &frame) == SessionOk);
+    session->feed(hex("01 06 00 08 00 2A 89 D7"));
+    CHECK(session->hasOutstanding());
+    CHECK(takeValue(session, 701) < 0);
+    session->feed(hex("01 06 00 07 00 2A B9 D4"));
+    CHECK(!session->hasOutstanding());
+    CHECK(takeValue(session, 701) == 42);
+    delete session;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
 {
     arp::core::Cli cli(kProgram,
                        "用法：arp_protocol_link_check [选项]\n"
-                       "按手算字节核对 103 的链路行为与取值，全部通过返回 0。");
+                       "按手算字节核对 103、Modbus RTU 的链路行为与取值，全部通过返回 0。");
     int exitCode = 0;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
     }
     testIec103Measurands();
     testIec103FcbAfterReset();
+    testRtuLateReplyAfterRetry();
+    testRtuWriteEcho();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;
     }
-    std::printf("link (103) ok\n");
+    std::printf("link (103, Modbus RTU) ok\n");
     return 0;
 }
