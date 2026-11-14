@@ -1,18 +1,18 @@
 # arp_studio（组态工具）
 
-一个程序完成全部组态，外框和页面接口见 [docs/ui/studio-frame.md](../../../docs/ui/studio-frame.md)。窗口标题「组态工具」：左边配置导航（`QToolBox`，五个分区），中间文档页签，右边属性，下面信息输出，最下面状态栏。白底黑字（`arp::ui::Palette::paperPalette`），画面编辑器的画布是黑底。零 QSS。
+一个程序完成全部组态，外框和页面接口见 [docs/ui/studio-frame.md](../../../docs/ui/studio-frame.md)。窗口标题「组态工具」：左边配置导航（`QToolBox`，四个分区：数据库组态、图形组态、通讯组态、程序化操作组态；系统维护是单独的程序 `arp_maint`，见 `qt/src/maint/README.md`），中间文档页签，右边属性，下面信息输出，最下面状态栏。白底黑字（`arp::ui::Palette::paperPalette`），画面编辑器的画布是黑底。零 QSS。
 
 ## 目标清单
 
 | 目标 | 说明 |
 | --- | --- |
-| `arp_studio_core` | 静态库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow`、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的三个分区 |
-| `arp_studio` | 产品程序。`src/studio_modules.cpp` 显式调用各模块的 `registerStudio` |
+| `arp_studio_core` | 静态库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow` 与程序装配 `StudioApp`（按 `StudioProduct` 区分组态工具、系统维护）、截图和版面检查的共用部分（`studio_snapshot.h`）、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的分区：`registerStudio`（数据库组态、程序化操作组态）、`registerMaintenance`（系统维护，给 `arp_maint`） |
+| `arp_studio` | 产品程序。`src/studio_modules.cpp` 的 `studioProduct()` 显式调用各模块的 `registerStudio` |
 | ctest `studio_frame` | `arp_studio --check`：外框、工具条只显示图标且悬停有文字、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、任务栏登录共享 |
 | ctest `studio_layout_1k100 … studio_layout_2k150` | `arp_studio --layout-check <宽x高>`：1920x1080、2560x1440 在 100%、125%、150% 缩放下打开各类页，逐页做版面检查（`arp_ui::LayoutAudit`：文字放得下、工具条不溢出、表格格子不截短） |
 | ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表；示例数据与合成主接线图逐点核对（见下） |
 
-各模块的注册函数（库名）：`arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）、`arp::import::registerStudio`（`arp_import_studio`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
+各模块的注册函数（库名）：组态工具用 `arp::studio::registerStudio`（`arp_studio_core`）、`arp::canvas::registerStudio`（`arp_canvas_studio`）、`arp::commcfg::registerStudio`（`arp_commcfg_studio`）；系统维护 `arp_maint` 用 `arp::studio::registerMaintenance`（`arp_studio_core`）、`arp::import::registerStudio`（`arp_import_studio`）、`arp::dbmaint::registerStudio`（`arp_dbmaint_studio`）。
 
 ## 命令行
 

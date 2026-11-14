@@ -37,8 +37,9 @@ public:
     ModifyLogStore(const ModifyLogStore &) = delete;
     ModifyLogStore &operator=(const ModifyLogStore &) = delete;
 
-    // iniPath 为空时不落库。连不上库不算失败：load 之后会重试。
-    void configure(const QString &iniPath);
+    // iniPath 为空时不落库。连不上库不算失败：load 之后会重试。连接 db 由节点持有，
+    // 与 RTNODEINFO 写回共用（见 node_info_writer.h）。
+    void configure(arp::db::Database *db, const QString &iniPath);
     bool enabled() const;
     // 已经装入（或不落库），可以提交在线改库。没装入时提交会与库里已有的版本冲突。
     bool ready() const;
@@ -65,7 +66,7 @@ private:
     void fail(const QString &error, qint64 nowMs);
 
     QString m_iniPath;
-    arp::db::Database m_db;
+    arp::db::Database *m_db;
     bool m_enabled;
     bool m_loaded;
     // 库里日志与在线改库的记法不一致：不落库。

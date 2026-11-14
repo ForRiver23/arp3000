@@ -1250,6 +1250,11 @@ int ScadaRuntime::controlPhase(qint64 CTRLSIGNALID) const
     return d_->controlPhase(CTRLSIGNALID);
 }
 
+qint64 ScadaRuntime::nextOperationId()
+{
+    return ++d_->operSeq;
+}
+
 void ScadaRuntime::setSequences(qint64 lastCos, qint64 lastSoe, qint64 lastLimit, qint64 lastOper)
 {
     d_->cosSeq = lastCos;

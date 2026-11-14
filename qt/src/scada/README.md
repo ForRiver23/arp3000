@@ -13,7 +13,7 @@
 
 产品程序，附着实时库，消费遥测、遥信、SOE 队列，结果回写断面，事件入库，处理遥控。
 
-- 命令：`arp_scada --instance <实例名> --db-config <ini> [--run-for-ms <ms>]`，另有 `--help`、`--version`。
+- 命令：`arp_scada --instance <实例名> --db-config <ini> [--local-config <ini>] [--spool-file <file>] [--run-for-ms <ms>]`，另有 `--help`、`--version`。
 - 启动顺序：附着实时库（最长等 20 秒）→ 连数据库 → 用 arp_config 装载点表和限值 → 从 HTLOCALID 与各事件表装入序号。全部完成后标准输出一行 `ARP_READY`。
 - 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。遥测、遥信队列每批取 256 条（`popYcBatch`、`popYxBatch`），一批的断面在一次加锁里回写（`updateYcImages`、`updateYxImages`）。
 - 遥脉（RTPOWER 累计量）：前置用 `writeYm` 写断面并入队，scada 每轮取空遥脉队列（`popYmBatch`）。遥脉暂无运行库规则（越限、变位不适用），断面由前置写好，历史存储按断面采样。
@@ -76,6 +76,43 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 - 变位时 scada 把遥信断面的 `unacked` 置 1，记下这条变位在 HTCOSLOG 里的 LOCALID。`unacked` 是进程间字段，不是数据库列。
 - 人机写确认队列 `writeAck`（`AckValue`：YXSIGNALID、CURRENTTIMETAG、ackPerson，确认人为 UTF-8，超过 63 字节截断）。scada 取出后清断面的 `unacked`，并把对应的 HTCOSLOG 行写成 `FLAGACK = 1`、`ACKPERSON` 为确认人。
 - 没有对应未确认变位的确认只清断面标志，不写库。
+
+### 人工置数与封锁（调试、对点用）
+
+- 人机经实时库下发：`writeManual(ManualCommand)`，字段见 `arp/rtdb/rtdb_mng.h`：`action`（1 置数、2 取消置数、
+  3 封锁、4 解除封锁）、`pointType`（1 遥测、2 遥信、3 遥脉）、`pointId`、`value`（置数值；遥信是 0 到 3 的整数）、
+  `CURRENTTIMETAG`（0 表示取执行时刻）、`operatorName`（UTF-8）。scada 每轮先执行人工命令，再处理四遥队列。
+- 执行（`ManualOverrides`，`include/arp/scada/manual_overrides.h`，运行库里，只链接 Qt5::Core）：
+  - 置数：断面写人工值，品质只留 Substituted（0x20），断面槽的人工状态置 1；已置数的点再置数改为新值。
+  - 封锁：冻结当前值与时标，品质加 Blocked（0x10），人工状态置 2。点没有实时值时拒绝。
+  - 置数与封锁互斥（封锁中的点先解除才能置数，反之亦然）。
+  - 人工期间前置照常写入：实时库照常入队但不改断面；scada 出队时只记下最近现场值，不交给运行库，SOE 也不处理。
+  - 取消置数、解除封锁：恢复人工期间最近的现场值与品质；没收到过现场值时恢复进入人工状态前的断面（去掉人工品质位）；
+    点原来不在断面里时值不变、品质 Invalid。恢复的值交给运行库，断面取运行库的结果：现场在人工期间真的变了，
+    照常出变位、越限（封锁期间的变位在解除时出 COS）。
+  - 遥测、遥信只认点表里有的点（「信号不存在」）；遥脉还没进运行库，按实时库处理。
+- HTOPERATIONLOG：每条命令（含被拒绝的）写一行。`CTRLSIGID` 点号，`CTRLSIGNAME` 点名（遥测 YCSIGNALNAME、
+  遥信 YXSIGNALNAME，遥脉为空），`CTRLTYPE` 是 100 加点表类型（101 遥测、102 遥信、103 遥脉，与遥控的 0 到 7 不重叠），
+  `OPERTYPE` 是动作，`OPERVALUE` 是操作后断面上的值（被拒绝时是命令里的值），`STARTTIME` 操作时刻，`OPERATORNAME` 操作人，
+  `OPERATIONMSG` 记操作前断面上的值（「旧值 12.5」，原来没有时「原来没有实时值」），`OPERATIONRESULT` 是「成功」或拒绝原因，
+  重启后自动取消时是「重启后取消」（没有操作人）。序号与遥控共用 OPERATIONID。CTRLTYPE 的取值 NS3000 原来怎么记未知，**待现场确认**。
+- 本机配置（库里没有对应的列）：`arp_scada --local-config <ini>`，`[manual]` 节：
+
+  | 键 | 缺省 | 含义 |
+  | --- | --- | --- |
+  | `alarm` | `false` | 置数是否产生变位、SOE、越限告警。为 `true` 时置数值按好品质交给运行库，事件名（YXNAME、SIGNALNAME）前加「[置数]」（标记写法待与人机分道确认）；断面品质仍是 Substituted |
+  | `keep` | `true` | scada 重启后是否保持置数、封锁。保持时启动后把记录里的点重新写成人工值；不保持时启动后逐个取消、解除并各记一条 |
+  | `file` | 数据库配置文件旁边的 `arp_scada_manual.json` | 全部人工点的本机记录 |
+
+  主备切换后是否保持，随事件与状态双机同步（性能分道 ②）一起做；转发调度时是否带置数标识（IEC 104 的 SB 位）由协议分道
+  按调度通道配置，本模块只保证品质位（Substituted、Blocked）原样进断面。
+- 查询全部置数、封锁的点：实时库 `readManualPoints(类型, &ids, &states)`（遍历断面槽表）与 `manualState`，
+  值和品质照常 `readYc` 等读；操作人、开始时刻、最近现场值在本机记录（JSON，`points` 数组：`type`、`id`、`state`、
+  `image`、`original`、`field`、`start`、`operator`）。本机记录在人工点变化时立即重写（只有现场值变时隔 5 秒），没有人工点时删除。
+  启动时断面上有人工状态、记录里却没有的点（记录丢了）去掉人工品质位并释放。
+- 自检：`scada_run`（`ManualOverrides` 单元）、`scada_process` 第 7 项（端到端：置数不被现场覆盖、缺省不出告警、
+  取消恢复；封锁冻结、解除后出 COS；拒绝也记录；scada 被强制结束再起时保持，期间的现场值在取消后恢复；
+  `keep=false` 启动后自动取消；`alarm=true` 置数越限出带标记的越限告警）。
 
 ### 越限状态回写
 

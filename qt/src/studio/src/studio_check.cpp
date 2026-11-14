@@ -19,8 +19,9 @@
 #include "arp/studio/schema.h"
 #include "arp/ui/session_publisher.h"
 #include "database_pages.h"
-#include "studio_app.h"
-#include "studio_window.h"
+#include "arp/studio/studio_app.h"
+#include "studio_modules.h"
+#include "arp/studio/studio_window.h"
 #include "synthetic_fixture.h"
 #include "unit_model.h"
 
@@ -170,13 +171,17 @@ void checkFrame(StudioWindow *window) {
     }
     expect(menus == wanted, QStringLiteral("菜单顺序：") + menus.join(QLatin1Char(' ')));
     expect(qApp->styleSheet().isEmpty(), QStringLiteral("全程没有样式表"));
-    expect(window->sectionCount() >= 3, QStringLiteral("配置导航至少有数据库组态、程序化操作组态、系统维护三个分区"));
     QStringList titles;
     for (int i = 0; i < window->sectionCount(); ++i) {
         titles.append(window->sectionTitle(i));
     }
-    expect(titles.contains(QStringLiteral("数据库组态")) && titles.contains(QStringLiteral("系统维护")),
+    // 系统维护拆成了单独的程序 arp_maint，组态工具的导航里没有这个分区。
+    expect(titles == QStringList()
+                         << QStringLiteral("数据库组态") << QStringLiteral("图形组态")
+                         << QStringLiteral("通讯组态") << QStringLiteral("程序化操作组态"),
            QStringLiteral("分区标题：") + titles.join(QLatin1Char(' ')));
+    expect(!window->windowTitle().contains(QStringLiteral("系统维护")),
+           QStringLiteral("组态工具不带系统维护"));
     expect(titles.indexOf(QStringLiteral("数据库组态")) == 0, QStringLiteral("数据库组态排在第一个"));
     expect(window->messageView()->model()->columnCount() == 5, QStringLiteral("信息输出五列"));
     expect(!window->pageMenuSlot(PageMenu::Insert)->menuAction()->isVisible(),
@@ -1446,7 +1451,7 @@ void checkTaskbarSession(StudioApp *app) {
 
 int runStudioCheck() {
     g_previousHandler = qInstallMessageHandler(countTitleWarnings);
-    StudioApp app;
+    StudioApp app(studioProduct());
     QString error;
     expect(app.loadFixture(&error), QStringLiteral("合成数据：") + error);
     app.registerModules();

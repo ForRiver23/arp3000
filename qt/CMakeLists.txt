@@ -222,3 +222,9 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/soundplay/CMakeLists.txt)
     add_subdirectory(src/soundplay)
 endif()
+
+# 系统维护 arp_maint（L6 界面分道）：组态工具外框上只装「系统维护」分区，链 arp_import_studio、
+# arp_dbmaint_studio，按目标名在生成时解析。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/maint/CMakeLists.txt)
+    add_subdirectory(src/maint)
+endif()

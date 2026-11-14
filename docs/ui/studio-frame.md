@@ -18,6 +18,8 @@
   - `--check`：自检后自己退出；
   - `--snap <文件> --snap-size <宽x高>`：后台静默截图，规则同 `arp_client`；
   - `--help`、`--version`。
+- **系统维护拆成单独的程序 `arp_maint`**（用户 2026-11-13 要求），窗口标题「系统维护」：同一个外框（`arp_studio_core` 的 `StudioApp`、`StudioWindow`，按 `StudioProduct` 区分标题、关于框和注册哪些分区），导航里只有「系统维护」一个分区（第 4.5 节）；组态工具里不再有这个分区，也不链数据导入、数据库维护的库。只给维护角色用（`CFGSYSUSERGROUP.SUPERUSERGROUP` 非零的组映射出的维护角色，见 `qt/src/operate/users/README.md`；库里没有更细的权限位）：别的角色登录提示「没有系统维护权限」，任务栏送来的别的角色的登录不算，没有维护用户登录时配置导航不能用、页全关。任务栏「开始 → 维护工具」里有「系统维护」，门槛同组态工具，另外只给维护角色。启动参数同 `arp_studio`（没有 `--check-db`）；自检 `maint_frame`、版面检查 `maint_layout_*`。
+- 外框按屏幕收拢（`adaptToScreen`）时，属性栏现在收着也按它出来时要占的宽度算，切到有属性的页时外框不撑出屏幕。
 - 各模块原来的独立演示程序（`arp_dbcfg_app`、`arp_draw_demo`、`arp_commcfg_demo`、`arp_import_demo`、`arp_dbmaint_demo`、`arp_canvas_demo` 等）不再进安装包，只在 `ARP_BUILD_DEMOS` 下编译。
 
 ## 2. 外框版面
@@ -206,8 +208,9 @@ public:
 - 表：`SEQCTRLTICKET`、`SEQCTRLTICKETITEM`、`SEQDEVSTATUSGROUP`、`SEQDEVSTATUS`。
 - 页：操作票列表、票项编辑（步骤、对象、目标状态、校验条件）。
 
-### 4.5 系统维护（L3）
+### 4.5 系统维护（L3，程序 `arp_maint`）
 
+- 只在系统维护 `arp_maint` 里，组态工具没有这个分区（第 1 节）。
 - 用户与权限（`CFGSYSUSER`、`CFGSYSUSERGROUP`、`STDUSERGROUPAUTHORITY`）、数据导入（导入向导改成页面）、数据库维护（版本、备份、历史清理接口）、连接配置。
 
 ## 5. 自检和截图

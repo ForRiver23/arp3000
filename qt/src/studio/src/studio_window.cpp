@@ -1,4 +1,4 @@
-#include "studio_window.h"
+#include "arp/studio/studio_window.h"
 
 #include "arp/core/version.h"
 #include "arp/db/database.h"
@@ -28,6 +28,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QStyle>
 #include <QShowEvent>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -90,6 +91,9 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
       m_undoGroup(new QUndoGroup(this)),
       m_commonBar(nullptr),
       m_chromePage(nullptr),
+      m_productTitle(StudioUi::tr("组态工具")),
+      m_program(QStringLiteral("arp_studio")),
+      m_summary(StudioUi::tr("数据库组态、图形组态、通讯组态与程序化操作组态。")),
       m_closeAnswer(CloseAnswer::Ask),
       m_closePrompts(0),
       m_persistLayout(true),
@@ -241,12 +245,24 @@ void StudioWindow::buildActions() {
     });
     connect(m_clearLogAction, &QAction::triggered, this, [this]() { m_context->messages()->clear(); });
     connect(m_aboutAction, &QAction::triggered, this, [this]() {
-        QMessageBox::about(this, StudioUi::tr("关于组态工具"),
-                           StudioUi::tr("组态工具 arp_studio %1\n数据库组态、图形组态、通讯组态、"
-                                        "程序化操作组态与系统维护。")
-                               .arg(QString::fromLatin1(ARP_CORE_VERSION_STRING)));
+        QMessageBox::about(this, StudioUi::tr("关于%1").arg(m_productTitle),
+                           StudioUi::tr("%1 %2 %3\n%4")
+                               .arg(m_productTitle, m_program,
+                                    QString::fromLatin1(ARP_CORE_VERSION_STRING), m_summary));
     });
 }
+
+void StudioWindow::setProduct(const QString &title, const QString &program,
+                              const QString &summary) {
+    m_productTitle = title;
+    m_program = program;
+    m_summary = summary;
+    // [*] 是 Qt 的修改标记占位：setWindowModified(true) 时显示成「*」，否则不显示。
+    setWindowTitle(title + QStringLiteral("[*]"));
+    m_aboutAction->setText(StudioUi::tr("关于%1(&A)").arg(title));
+}
+
+QString StudioWindow::productTitle() const { return m_productTitle; }
 
 void StudioWindow::buildMenus() {
     m_fileMenu = menuBar()->addMenu(StudioUi::tr("文件(&F)"));
@@ -513,7 +529,7 @@ int StudioWindow::askSave(ConfigPage *page) {
     }
     QMessageBox box(this);
     box.setIcon(QMessageBox::Question);
-    box.setWindowTitle(StudioUi::tr("组态工具"));
+    box.setWindowTitle(m_productTitle);
     box.setText(StudioUi::tr("「%1」有未保存的修改。").arg(page->pageTitle()));
     QPushButton *save = box.addButton(StudioUi::tr("保存"), QMessageBox::AcceptRole);
     QPushButton *discard = box.addButton(StudioUi::tr("不保存"), QMessageBox::DestructiveRole);
@@ -684,7 +700,14 @@ void StudioWindow::showEvent(QShowEvent *event) {
 
 void StudioWindow::adaptToScreen(const QSize &available) {
     layout()->activate();
-    if (minimumSizeHint().width() > available.width()) {
+    // 属性栏随页出现（当前页没有属性时收起）：现在收着的也按它出来时要占的宽度算，免得切到有属性的
+    // 页时外框撑出屏幕。
+    int propertyWidth = 0;
+    if (!m_propDock->isVisible() && !m_propDock->isFloating()) {
+        propertyWidth = m_propDock->minimumSizeHint().width() +
+                        style()->pixelMetric(QStyle::PM_DockWidgetSeparatorExtent, nullptr, this);
+    }
+    if (minimumSizeHint().width() + propertyWidth > available.width()) {
         tabifyDockWidget(m_navDock, m_propDock);
         m_navDock->raise();
         layout()->invalidate();

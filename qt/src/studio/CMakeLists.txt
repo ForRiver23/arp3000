@@ -54,8 +54,11 @@ add_library(arp_studio_core STATIC
   include/arp/studio/record_buffer.h
   include/arp/studio/record_grid.h
   include/arp/studio/record_page.h
+  include/arp/studio/studio_app.h
   include/arp/studio/studio_context.h
+  include/arp/studio/studio_snapshot.h
   include/arp/studio/studio_store.h
+  include/arp/studio/studio_window.h
   src/column_labels.cpp
   src/config_page.cpp
   src/csv_text.cpp
@@ -77,9 +80,11 @@ add_library(arp_studio_core STATIC
   src/schema.cpp
   src/sequence_section.cpp
   src/store_user_directory.cpp
+  src/studio_app.cpp
   src/studio_context.cpp
   src/studio_i18n.cpp
   src/studio_registry.cpp
+  src/studio_snapshot.cpp
   src/studio_store.cpp
   src/studio_window.cpp
   src/synthetic_fixture.cpp
@@ -88,7 +93,7 @@ add_library(arp_studio_core STATIC
 target_include_directories(arp_studio_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_operate_users Qt5::Widgets Qt5::Core)
 target_compile_options(arp_studio_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 set_target_properties(arp_studio_core PROPERTIES
   CXX_STANDARD 11
@@ -96,22 +101,20 @@ set_target_properties(arp_studio_core PROPERTIES
   CXX_EXTENSIONS OFF
   AUTOMOC ON)
 
-# 产品程序。图形组态、通讯组态、数据导入、数据库维护各自的库提供 registerStudio，这里直接链接。
+# 产品程序。图形组态、通讯组态各自的库提供 registerStudio，这里直接链接。系统维护（用户与权限、
+# 数据导入、数据库维护、连接配置）拆成了 arp_maint（qt/src/maint），组态工具不带。
 add_executable(arp_studio
   src/db_self_check.cpp
   src/main.cpp
   src/sample_alignment_check.cpp
   src/sample_alignment_check.h
-  src/studio_app.cpp
-  src/studio_app.h
   src/studio_check.cpp
   src/studio_modules.cpp
   src/studio_snap.cpp
 )
 target_include_directories(arp_studio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-# arp_dbmaint_studio 在顶层排在 studio 之后，按目标名链接，生成时才解析。
-target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_commcfg_studio arp_import_studio
-  arp_dbmaint_studio arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_commcfg_studio
+  arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
 target_compile_options(arp_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 set_target_properties(arp_studio PROPERTIES
   CXX_STANDARD 11

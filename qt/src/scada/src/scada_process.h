@@ -4,6 +4,7 @@
 #include "scada_event_store.h"
 
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/manual_overrides.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
 
@@ -20,6 +21,13 @@ struct ScadaOptions {
     QString dbConfigPath;
     // 未写入库的缓冲落地到这个文件。进程被强制结束后，下次启动先从它补写。
     QString spoolPath;
+    // 人工置数与封锁的本机配置（--local-config 的 [manual] 节，库里没有对应的列）：
+    //   manualAlarm  置数是否产生变位、SOE、越限告警（产生时事件名前加置数标记），缺省不产生；
+    //   manualKeep   重启后是否保持置数、封锁（缺省保持，直到人工取消）；
+    //   manualPath   全部人工点的本机记录（JSON），缺省放在数据库配置文件旁边。
+    bool manualAlarm = false;
+    bool manualKeep = true;
+    QString manualPath;
     qint64 runForMs = 0;
 };
 
@@ -46,6 +54,20 @@ private:
     void pumpCommands();
     void pumpResults();
     void pumpAcks();
+    void pumpManual();
+    bool handleManual(const arp::rtdb::ManualCommand &command);
+    // 把人工操作的结果写进断面并设人工状态。恢复（取消、解除）时把恢复的值交给运行库，
+    // 断面取运行库的结果；置数且开了告警时把置数值交给运行库，事件名加置数标记。
+    void writeManualImage(qint64 pointType, qint64 pointId, const ManualResult &result,
+                          bool alarm);
+    // 当前断面上的值。extra 是遥测的 BREAKLIMIT 或遥信的未确认标志。
+    ManualImage readImage(qint64 pointType, qint64 pointId, qint64 *extra) const;
+    bool loadManual(QString *error);
+    void releaseStaleHolds();
+    void saveManual();
+    void recordManualOperation(qint64 action, qint64 pointType, qint64 pointId, double value,
+                               qint64 when, const QString &operatorName,
+                               const ManualResult &result);
     bool loadSpool(QString *error);
     void writeSpool();
     void removeSpool();
@@ -73,6 +95,11 @@ private:
     bool m_dbOk;
     // 未确认的变位：遥信点 YXSIGNALID 到它最近一条 HTCOSLOG 行的 LOCALID。
     QHash<qint64, qint64> m_unacked;
+    // 人工置数与封锁的点。人工期间收到的现场值只记在这里。
+    ManualOverrides m_manual;
+    // 只有现场值变了时，本机记录隔几秒才重写一次；命令改了状态立即重写。
+    bool m_manualDirty;
+    qint64 m_manualSavedMs;
 };
 
 }  // namespace scada

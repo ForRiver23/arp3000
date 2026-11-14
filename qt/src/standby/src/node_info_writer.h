@@ -32,8 +32,9 @@ class NodeInfoWriter {
 public:
     NodeInfoWriter();
 
-    // iniPath 为空时不写库（只写状态文件的部署）。
-    bool open(const QString &iniPath, QString *error);
+    // iniPath 为空时不写库（只写状态文件的部署）。连接 db 由节点持有，与改库日志落库共用一条：
+    // 同一进程里两个 arp::db::Database 同时连 SQLite 时，驱动给的连接名相同，后开的会顶掉先开的。
+    bool open(arp::db::Database *db, const QString &iniPath, QString *error);
     bool enabled() const;
 
     // 有变化时写两行。返回这次是否写成（没变化也返回真）。
@@ -47,7 +48,7 @@ private:
     bool writeRow(const QString &name, const NodeInfoState &state, QString *error);
 
     QString m_iniPath;
-    arp::db::Database m_db;
+    arp::db::Database *m_db;
     bool m_enabled;
     bool m_written;
     NodeInfoState m_lastLocal;

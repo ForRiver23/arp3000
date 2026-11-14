@@ -100,6 +100,7 @@ qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 - 每个任务开始前先 `git merge product/integration`，拿到已验收的别人的工作。
 - **改公共接口（别的模块在用的头文件、函数签名、库名）时**，要么在同一个提交里把全部调用方一起改掉，要么保留旧接口至少一个版本并标注过时；报告里写明影响了哪些模块。其他分道的分支可能是在你改之前开的，单改一边会让集成分支编译失败。
 - 在自己的分支上提交，提交说明一句话讲清改了什么。不 push，不改 `main`，不改 `product/integration`。
+- **不要用 `git stash`**：所有工作树共用一个 stash，别的分道 pop/drop 会拿错条目。半成品用临时 WIP 提交或 `git diff > 文件` 保存。
 - 新功能要带可自动运行的自检（独立可执行文件或 `--check`，返回 0 表示通过），并在报告里贴出实际运行输出。没跑过的不要说通过。
 
 ## 自检注册
