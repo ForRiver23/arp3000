@@ -465,6 +465,13 @@ struct HtOperationLog {
     QString OPERATIONMSG;
     QString OPERATIONRESULT;
     qint64 FLAGACK = 0;
+    // 以下不是表列：scada 把遥控结论写进实时库结果队列给人机读时用。
+    // controlStep 是这条记录对应的阶段（control_phase），运行库能确定时填（回执、超时），否则为 0；
+    // ticketId、ticketItem 取自命令；timedOut 表示这是超时结算。
+    qint64 controlStep = 0;
+    qint64 ticketId = 0;
+    qint64 ticketItem = 0;
+    bool timedOut = false;
 };
 
 struct DigitalUpdateResult {

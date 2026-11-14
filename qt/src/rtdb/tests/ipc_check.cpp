@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -287,11 +288,23 @@ ControlResult makeResult(std::int64_t ctrlId,
                          std::int64_t resultCode,
                          std::int64_t time)
 {
-    ControlResult v;
+    ControlResult v = ControlResult();
     v.CTRLSIGNALID = ctrlId;
     v.controlStep = controlStep;
     v.resultCode = resultCode;
     v.CURRENTTIMETAG = time;
+    return v;
+}
+
+// scada 写的遥控结论：带票号、项号和结论文字（UTF-8）。
+ControlResult makeScadaResult(std::int64_t ctrlId, std::int64_t controlStep,
+                              std::int64_t resultCode, std::int64_t time)
+{
+    ControlResult v = makeResult(ctrlId, controlStep, resultCode, time);
+    v.source = arp::rtdb::ControlResultSourceScada;
+    v.ticketId = 31;
+    v.ticketItem = 2;
+    arp::rtdb::copyUtf8Field("执行成功", v.reason, sizeof(v.reason));
     return v;
 }
 
@@ -304,7 +317,7 @@ int writePowerAndResults(RtdbMng &db)
         code = kChildWriteFailed;
     }
     if (db.writeControlResult(makeResult(301, 1, 0, kChildYxTime + 10)) != kOk
-        || db.writeControlResult(makeResult(301, 2, 0, kChildYxTime + 11)) != kOk) {
+        || db.writeControlResult(makeScadaResult(301, 2, 0, kChildYxTime + 11)) != kOk) {
         std::fprintf(stderr, "%s: child writeControlResult failed\n", kProgramName);
         code = kChildWriteFailed;
     }
@@ -426,6 +439,22 @@ void verifyPowerAndResults()
     expectEq(db.powerCount(), 1, "power image count");
 
     expectEq(db.controlResultCount(), 2, "control result depth");
+    // 人机的只读游标先读到两条（不出队）：前置的回执和 scada 的结论，后者带票号与文字。
+    arp::rtdb::QueueCursor cursor;
+    std::vector<ControlResult> seen;
+    std::uint64_t lost = 0;
+    expectEq(db.readControlResultSince(&cursor, &seen, 8, &lost), 2, "cursor reads two results");
+    expectEq(static_cast<long long>(lost), 0, "cursor loses nothing");
+    expectTrue(seen.size() == 2 && seen[0].source == arp::rtdb::ControlResultSourceFront
+                   && seen[0].ticketId == 0,
+               "first result is the front's receipt");
+    expectTrue(seen.size() == 2 && seen[1].source == arp::rtdb::ControlResultSourceScada
+                   && seen[1].ticketId == 31 && seen[1].ticketItem == 2
+                   && arp::rtdb::utf8Field(seen[1].reason, sizeof(seen[1].reason)) == "执行成功",
+               "second result is scada's conclusion with ticket and text");
+    expectEq(db.controlResultCount(), 2, "cursor does not consume");
+    expectEq(static_cast<long long>(db.cursorAtEnd(arp::rtdb::kQueueControlResult).next), 2,
+             "cursor at the end of the result queue");
     ControlResult r = makeResult(0, 0, 0, 0);
     expectTrue(db.popControlResult(&r), "pop select control result");
     expectEq(r.CTRLSIGNALID, 301, "control result id");
