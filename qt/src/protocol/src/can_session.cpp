@@ -13,6 +13,8 @@ namespace {
 // 串行化的 CAN 帧：起始字节 CA、标志（bit0 扩展帧、bit1 远程帧）、4 字节标识、DLC，其后是数据。
 const quint8 kCanStart = 0xCA;
 const int kCanHeader = 7;
+// 标志字节只定义了 bit0（扩展帧）和 bit1（远程帧）；其余位不为 0 的不是帧头。
+const quint8 kCanFlagsMask = 0x03;
 
 }  // namespace
 
@@ -126,6 +128,11 @@ SessionError CanSession::feed(const QByteArray& bytes)
         const quint8* head = data + pos;
         const quint8 flags = head[1];
         const quint8 dlc = head[6];
+        if ((flags & ~kCanFlagsMask) != 0) {
+            // 噪声里的 CA：当成帧头按 DLC 收下去，会吞掉后面的真帧，还多出一个假帧。从下一个字节再找。
+            ++pos;
+            continue;
+        }
         if (dlc > 8) {
             CanFrame frame;
             frame.error = SessionBadLength;
@@ -165,7 +172,8 @@ SessionError CanSession::feed(const QByteArray& bytes)
         }
         m_frames.append(frame);
         pos += total;
-        if (frame.error == SessionOk && hasOutstanding() && identifier == m_pendingId) {
+        // 远程帧不带数据，不是应答：可能是本端发出的请求回环，或别的节点的同标识请求。
+        if (frame.error == SessionOk && !remote && hasOutstanding() && identifier == m_pendingId) {
             clearRetransmit();
             setLinkState(LinkStateUp);
         }

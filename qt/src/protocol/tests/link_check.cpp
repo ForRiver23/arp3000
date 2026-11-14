@@ -3,9 +3,12 @@
 //   复位链路后第一个 FCV=1 的帧 FCB 为 1，之后交替。
 // Modbus RTU：重发过的请求收到应答后，重发那一次的应答可能还在路上：等一个应答超时再发下一个请求，
 //   迟到的应答不能算到下一个点上；写命令的应答要回显同一个地址才算。
+// CAN：远程帧（自己发出的回环、别的节点的同标识请求）不是应答；标志字节有未定义的位时不是帧头，
+//   不能把它当帧头吞掉后面的真帧。
 // 全部通过返回 0。
 
 #include "arp/core/cli.h"
+#include "arp/protocol/can_session.h"
 #include "arp/protocol/iec103_session.h"
 #include "arp/protocol/modbus_rtu_session.h"
 
@@ -190,13 +193,55 @@ void testRtuWriteEcho()
     delete session;
 }
 
+// 远程请求 0x123（DLC 8）：总线上回来的同标识远程帧 CA 02 00 00 01 23 08 不是应答，
+// 同标识的数据帧 CA 00 00 00 01 23 02 11 22 才是。
+void testCanRemoteNotReply()
+{
+    CanSession session(nameOf("CAN"));
+    session.setCommPort(serialPort());
+    CanFrame request;
+    request.identifier = 0x123;
+    request.remote = true;
+    request.dlc = 8;
+    QByteArray bytes;
+    CHECK(session.encode(request, 0, true, &bytes) == SessionOk);
+    session.feed(hex("CA 02 00 00 01 23 08"));
+    CHECK(session.hasOutstanding());
+    session.feed(hex("CA 00 00 00 01 23 02 11 22"));
+    CHECK(!session.hasOutstanding());
+}
+
+// 噪声里的 CA 后面跟着标志 FC（只定义了低两位）：当成帧头按 DLC 8 收 15 字节的话，会吞掉后面的真帧
+// CA 00 00 00 04 56 02 AA BB，还多出一个标识 0x123 的假帧。
+void testCanBadFlagsResync()
+{
+    CanSession session(nameOf("CAN"));
+    session.setCommPort(serialPort());
+    session.feed(hex("CA FC 00 00 01 23 08 CA 00 00 00 04 56 02 AA BB"));
+    CanFrame frame;
+    int real = 0;
+    int phantom = 0;
+    while (session.takeFrame(&frame)) {
+        if (frame.error != SessionOk) {
+            continue;
+        }
+        if (frame.identifier == 0x456 && frame.dlc == 2 && frame.data[0] == 0xAA && frame.data[1] == 0xBB) {
+            ++real;
+        } else {
+            ++phantom;
+        }
+    }
+    CHECK(real == 1);
+    CHECK(phantom == 0);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
 {
     arp::core::Cli cli(kProgram,
                        "用法：arp_protocol_link_check [选项]\n"
-                       "按手算字节核对 103、Modbus RTU 的链路行为与取值，全部通过返回 0。");
+                       "按手算字节核对 103、Modbus RTU、CAN 的链路行为与取值，全部通过返回 0。");
     int exitCode = 0;
     if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
         return exitCode;
@@ -205,10 +250,12 @@ int main(int argc, char* argv[])
     testIec103FcbAfterReset();
     testRtuLateReplyAfterRetry();
     testRtuWriteEcho();
+    testCanRemoteNotReply();
+    testCanBadFlagsResync();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;
     }
-    std::printf("link (103, Modbus RTU) ok\n");
+    std::printf("link (103, Modbus RTU, CAN) ok\n");
     return 0;
 }
