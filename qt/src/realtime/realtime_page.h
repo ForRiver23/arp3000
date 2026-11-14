@@ -11,6 +11,8 @@
 #include <QMainWindow>
 #include <QWidget>
 
+class QComboBox;
+class QLabel;
 class QMenu;
 class QSettings;
 class QShowEvent;
@@ -29,9 +31,11 @@ namespace realtime {
 class LiveDataSource;
 }
 
+class PointCheckModel;
 class RealtimeTableModel;
 
-// 实时数据只看不控：六页都是表，遥控页也只列 RTCONTROL 的点，遥控从主接线图下发。
+// 实时数据只看不控：前六页都是表，遥控页也只列 RTCONTROL 的点，遥控从主接线图下发。
+// 第七页「对点」按装置列遥测、遥信、遥脉点，勾「已对」、写备注（存本机设置），按装置导出。
 // 监视页（遥测、遥信、遥脉）的点可以右键做人工置数、取消置数、封锁、解除封锁，经 ManualPort 下发。
 // 数据：没接配置库时是内存样例（定时推进样例队列）；loadCatalog 后点表目录来自配置库，
 // setLiveSource 后实时值、品质、时标、越限、未确认每秒从数据源批量读，越限记录按新的序号增量读。
@@ -42,7 +46,10 @@ public:
     // settings 为空时用缺省的 QSettings（组织 arp3000，应用 realtime）；自检传入临时文件。
     explicit RealtimePage(QWidget *parent = 0, QSettings *settings = 0);
 
+    // 全部页数（七）；前 tableTabCount() 页（六）是表页，最后一页是对点。
     int tabCount() const;
+    int tableTabCount() const;
+    PointCheckModel *pointCheck() const;
     void setCurrentTab(int index);
     int currentTab() const;
     QString tabTitle(int index) const;
@@ -83,7 +90,7 @@ public:
     void pollManualResults();
 
 signals:
-    // 人工操作的结果（成功或拒绝原因），给状态栏显示。
+    // 操作结果（人工操作成功或拒绝原因、对点表导出到哪里），给状态栏显示。
     void operationFinished(const QString &text);
     // 数据来源说明变了（接库、实时库连上或中断）。
     void sourceChanged(const QString &text);
@@ -95,6 +102,9 @@ private slots:
     void fitAfterShow();
     void refreshManual();
     void tick();
+    void fillDevices();
+    void showCheckProgress();
+    void exportPointCheck();
 
 private:
     struct Tab {
@@ -115,6 +125,7 @@ private:
 
     QWidget *makePlainTab(int index);
     QWidget *makeCalculationTab(int index);
+    QWidget *makeCheckTab();
     void applyRowHeight(QTableView *view);
     void applyColumnVisibility(int index);
     void showColumnMenu(int index, const QPoint &pos);
@@ -146,6 +157,11 @@ private:
     // 已读到的越限记录的最大 LOCALID。
     qint64 lastBreakLimitId_;
     QString source_;
+    PointCheckModel *check_;
+    QSortFilterProxyModel *checkProxy_;
+    QTableView *checkView_;
+    QComboBox *deviceBox_;
+    QLabel *checkProgress_;
 };
 
 class RealtimeWindow : public QMainWindow {

@@ -2,6 +2,7 @@
 
 #include "binding_model.h"
 #include "memory_store.h"
+#include "point_check_model.h"
 #include "realtime_page.h"
 #include "realtime_table_model.h"
 #include "arp/realtime/live_data_source.h"
@@ -11,6 +12,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QFile>
 #include <QGuiApplication>
 #include <QPalette>
 #include <QSettings>
@@ -702,8 +704,8 @@ void checkWindow(QStringList *errors)
         QApplication::processEvents();
     }
     RealtimePage *page = window.page();
-    if (page->tabCount() != 6) {
-        fail(errors, QStringLiteral("窗口页签数不是 6"));
+    if (page->tabCount() != 7 || page->tableTabCount() != 6) {
+        fail(errors, QStringLiteral("窗口页签数不是六张表加对点"));
     }
     const QStringList titles = QStringList()
         << QStringLiteral("遥测")
@@ -711,7 +713,8 @@ void checkWindow(QStringList *errors)
         << QStringLiteral("遥脉")
         << QStringLiteral("遥控")
         << QStringLiteral("计算量")
-        << QStringLiteral("越限告警");
+        << QStringLiteral("越限告警")
+        << QStringLiteral("对点");
     for (int index = 0; index < titles.size(); ++index) {
         if (page->tabTitle(index) != titles.at(index)) {
             fail(errors, QStringLiteral("页签文案不符：") + page->tabTitle(index));
@@ -792,10 +795,15 @@ void checkWindow(QStringList *errors)
         }
     }
 
-    /* 实时数据只看不控：遥控页只有遥控表，整页没有按钮、下拉框和命令队列，表格不可编辑。 */
-    if (!page->findChildren<QPushButton *>().isEmpty() || !page->findChildren<QComboBox *>().isEmpty()
-        || page->findChild<QTableView *>(QStringLiteral("commandView")) != 0) {
-        fail(errors, QStringLiteral("实时数据里仍有遥控操作"));
+    /* 实时数据只看不控：六张表页没有按钮、下拉框和命令队列，遥控页的表格不可编辑。
+     * 对点页的装置下拉框和导出按钮不下发命令，不在此列。 */
+    for (int index = 0; index < page->tableTabCount(); ++index) {
+        QWidget *tabPage = page->findChild<QTabWidget *>()->widget(index);
+        if (!tabPage->findChildren<QPushButton *>().isEmpty()
+            || !tabPage->findChildren<QComboBox *>().isEmpty()
+            || tabPage->findChild<QTableView *>(QStringLiteral("commandView")) != 0) {
+            fail(errors, QStringLiteral("实时数据里仍有遥控操作：") + page->tabTitle(index));
+        }
     }
     QWidget *controlPage = page->findChild<QTabWidget *>()->widget(3);
     if (controlPage->findChildren<QTableView *>().size() != 1
@@ -1061,6 +1069,24 @@ void checkMemoryLive(QStringList *errors)
         fail(errors, QStringLiteral("数据源上的人工置数没有进窗口：")
                          + cellText(analogView, analogRow, analogValue));
     }
+    // 对点页走同一条数据路径：1 号测控的母线电压显示置数后的值和品质。
+    PointCheckModel *check = page.pointCheck();
+    check->setDevice(21);
+    int checkRow = -1;
+    for (int row = 0; row < check->rowCount(); ++row) {
+        if (check->data(check->index(row, PointCheckModel::ColumnName)).toString()
+            == QStringLiteral("母线电压")) {
+            checkRow = row;
+        }
+    }
+    if (checkRow < 0
+        || check->data(check->index(checkRow, PointCheckModel::ColumnValue)).toString()
+               != QStringLiteral("5 千伏")
+        || check->data(check->index(checkRow, PointCheckModel::ColumnQuality)).toString()
+               != QStringLiteral("人工置数")
+        || check->data(check->index(checkRow, PointCheckModel::ColumnTime)).toString().isEmpty()) {
+        fail(errors, QStringLiteral("对点页没有跟数据源走"));
+    }
     // 样例队列不再推进：重载只读数据源，其余样例点的值不变。
     const int other = rowContaining(analogView, columnOf(&page, 0, "YCSIGNALNAME"), QStringLiteral("线路电流"));
     const QString before = cellText(analogView, other, analogValue);
@@ -1068,6 +1094,111 @@ void checkMemoryLive(QStringList *errors)
     if (cellText(analogView, other, analogValue) != before) {
         fail(errors, QStringLiteral("接上数据源后样例队列仍在推进"));
     }
+}
+
+/*
+ * 对点页：按装置列遥测、遥信、遥脉点（类别、点号顺序），值和品质与监视页同一份显示；
+ * 「已对」和备注存本机设置，重开页面还在；按装置导出 UTF-8 的 CSV；筛选词也作用于对点页。
+ */
+void checkPointCheck(QStringList *errors)
+{
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        fail(errors, QStringLiteral("无法建立自检用的临时目录"));
+        return;
+    }
+    QSettings settings(dir.path() + QStringLiteral("/check.ini"), QSettings::IniFormat);
+    RealtimePage page(0, &settings);
+    page.setPumpEnabled(false);
+    PointCheckModel *check = page.pointCheck();
+    const QList<qint64> devices = check->devices();
+    if (devices != (QList<qint64>() << 21 << 22 << 23 << 24)) {
+        fail(errors, QStringLiteral("对点的装置列表不是样例里的四个装置"));
+        return;
+    }
+    QComboBox *box = page.findChild<QComboBox *>(QStringLiteral("checkDevice"));
+    if (box == 0 || box->count() != 4 || box->itemText(1) != QStringLiteral("示例 2 号测控")) {
+        fail(errors, QStringLiteral("对点的装置下拉框没有列出装置名"));
+        return;
+    }
+    box->setCurrentIndex(1);
+    const int analog = page.tableTabCount();
+    if (check->device() != 22 || page.sourceRowCount(analog) != 5) {
+        fail(errors, QStringLiteral("2 号测控应有 5 个点，实际 %1").arg(page.sourceRowCount(analog)));
+        return;
+    }
+    QStringList order;
+    for (int row = 0; row < check->rowCount(); ++row) {
+        order << check->data(check->index(row, PointCheckModel::ColumnKind)).toString()
+                     + check->data(check->index(row, PointCheckModel::ColumnPoint)).toString();
+    }
+    if (order != (QStringList() << QStringLiteral("遥测2") << QStringLiteral("遥测3")
+                                << QStringLiteral("遥信1") << QStringLiteral("遥信2")
+                                << QStringLiteral("遥信4"))) {
+        fail(errors, QStringLiteral("对点的顺序不对：") + order.join(QLatin1Char(' ')));
+    }
+    QTableView *monitor = page.tableView(0);
+    const int monitorRow =
+        rowContaining(monitor, columnOf(&page, 0, "YCSIGNALNAME"), QStringLiteral("线路电流"));
+    if (check->data(check->index(0, PointCheckModel::ColumnValue)).toString()
+            != cellText(monitor, monitorRow, columnOf(&page, 0, "REALVALUE"))
+        || check->data(check->index(0, PointCheckModel::ColumnQuality)).toString()
+               != cellText(monitor, monitorRow, columnOf(&page, 0, "STATUS"))) {
+        fail(errors, QStringLiteral("对点的值或品质与遥测页不一致"));
+    }
+
+    const QModelIndex done = check->index(0, PointCheckModel::ColumnDone);
+    const QModelIndex note = check->index(0, PointCheckModel::ColumnNote);
+    if (!(check->flags(done) & Qt::ItemIsUserCheckable) || !(check->flags(note) & Qt::ItemIsEditable)
+        || (check->flags(check->index(0, PointCheckModel::ColumnValue)) & Qt::ItemIsEditable)) {
+        fail(errors, QStringLiteral("对点只有「已对」能勾、备注能填"));
+    }
+    check->setData(done, Qt::Checked, Qt::CheckStateRole);
+    check->setData(note, QStringLiteral("与调度核对, 一致"), Qt::EditRole);
+    QLabel *progress = page.findChild<QLabel *>(QStringLiteral("checkProgress"));
+    if (check->checkedCount() != 1 || progress == 0 || progress->text() != QStringLiteral("已对 1 / 5")) {
+        fail(errors, QStringLiteral("勾了已对后进度不是 1 / 5"));
+    }
+    {
+        RealtimePage reopened(0, &settings);
+        reopened.setPumpEnabled(false);
+        reopened.pointCheck()->setDevice(22);
+        PointCheckModel *again = reopened.pointCheck();
+        if (again->data(again->index(0, PointCheckModel::ColumnDone), Qt::CheckStateRole).toInt()
+                != Qt::Checked
+            || again->data(again->index(0, PointCheckModel::ColumnNote)).toString()
+                   != QStringLiteral("与调度核对, 一致")) {
+            fail(errors, QStringLiteral("已对和备注没有存进本机设置"));
+        }
+    }
+
+    const QString path = dir.path() + QStringLiteral("/check.csv");
+    QString error;
+    if (!check->exportCsv(path, &error)) {
+        fail(errors, QStringLiteral("对点表导出失败：") + error);
+        return;
+    }
+    QFile file(path);
+    file.open(QIODevice::ReadOnly);
+    const QByteArray bytes = file.readAll();
+    // 每行以 CRLF 结尾，最后一段是空串。
+    QStringList lines = QString::fromUtf8(bytes.mid(3)).split(QStringLiteral("\r\n"));
+    if (!lines.isEmpty() && lines.last().isEmpty()) {
+        lines.removeLast();
+    }
+    if (!bytes.startsWith("\xEF\xBB\xBF") || lines.size() != 6
+        || lines.at(0) != QStringLiteral("装置,类别,点号,信号名称,最近值,品质,最近时标,已对,备注")
+        || !lines.at(1).startsWith(QStringLiteral("示例 2 号测控,遥测,2,线路电流,"))
+        || !lines.at(1).endsWith(QStringLiteral(",是,\"与调度核对, 一致\""))
+        || !lines.at(2).contains(QStringLiteral(",否,"))) {
+        fail(errors, QStringLiteral("导出的对点表不对：") + lines.join(QStringLiteral(" | ")));
+    }
+
+    page.setFilter(analog, QStringLiteral("断路器"));
+    if (page.visibleRowCount(analog) != 1) {
+        fail(errors, QStringLiteral("筛选词没有作用到对点页"));
+    }
+    page.setFilter(analog, QString());
 }
 
 } // namespace
@@ -1080,6 +1211,7 @@ int runRealtimeSelfCheck()
     checkData(&store, &errors);
     checkWindow(&errors);
     checkMemoryLive(&errors);
+    checkPointCheck(&errors);
 
     QTextStream out(stdout);
     if (!errors.isEmpty()) {

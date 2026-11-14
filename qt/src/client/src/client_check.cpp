@@ -195,12 +195,14 @@ bool checkRealtime(TaskBar *bar, QString *error)
     }
     QApplication::processEvents();
     const arp::RealtimeWindow *rt = bar->findChild<arp::RealtimeWindow *>();
-    if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 6) {
-        return failWith(error, QObject::tr("实时页不是六页"));
+    if (rt == nullptr || rt->page() == nullptr || rt->page()->tabCount() != 7
+        || rt->page()->tableTabCount() != 6) {
+        return failWith(error, QObject::tr("实时页不是六张表加对点"));
     }
     const QStringList titles = QStringList()
         << QObject::tr("遥测") << QObject::tr("遥信") << QObject::tr("遥脉")
-        << QObject::tr("遥控") << QObject::tr("计算量") << QObject::tr("越限告警");
+        << QObject::tr("遥控") << QObject::tr("计算量") << QObject::tr("越限告警")
+        << QObject::tr("对点");
     for (int i = 0; i < titles.size(); ++i) {
         if (rt->page()->tabTitle(i) != titles.at(i)) {
             return failWith(error, QObject::tr("实时页签名不符：") + rt->page()->tabTitle(i));

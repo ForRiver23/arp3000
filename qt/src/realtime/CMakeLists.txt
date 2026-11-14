@@ -22,6 +22,8 @@ add_library(arp_realtime STATIC
     realtime_table_model.cpp
     binding_model.h
     binding_model.cpp
+    point_check_model.h
+    point_check_model.cpp
     realtime_page.h
     realtime_page.cpp
     realtime_self_check.h

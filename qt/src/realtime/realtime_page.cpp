@@ -5,15 +5,22 @@
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/ui/tool_bar.h"
+#include "arp/ui/widgets.h"
 #include "live_refresh.h"
 #include "point_catalog.h"
+#include "point_check_model.h"
 #include "realtime_table_model.h"
 
 #include <QAbstractItemView>
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QComboBox>
 #include <QDateTime>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
 #include <QLocale>
 #include <QStatusBar>
 #include <QToolBar>
@@ -27,6 +34,7 @@
 #include <QSettings>
 #include <QScrollArea>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QStyle>
 #include <QTabWidget>
@@ -212,7 +220,12 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
       live_(0),
       fromDb_(false),
       catalogFailed_(false),
-      lastBreakLimitId_(realtime::kNoBreakLimit)
+      lastBreakLimitId_(realtime::kNoBreakLimit),
+      check_(0),
+      checkProxy_(0),
+      checkView_(0),
+      deviceBox_(0),
+      checkProgress_(0)
 {
     if (settings_ == 0) {
         settings_ = new QSettings(QStringLiteral("arp3000"), QStringLiteral("realtime"), this);
@@ -269,6 +282,7 @@ RealtimePage::RealtimePage(QWidget *parent, QSettings *settings)
     tabs_->addTab(makePlainTab(3), tr(tableSpecAt(3).tabTitle));
     tabs_->addTab(makeCalculationTab(4), tr(tableSpecAt(4).tabTitle));
     tabs_->addTab(makePlainTab(5), tr(tableSpecAt(5).tabTitle));
+    tabs_->addTab(makeCheckTab(), tr("对点"));
 
     QVBoxLayout *layout = new QVBoxLayout(this);
     layout->setContentsMargins(kMargin, kMargin, kMargin, kMargin);
@@ -307,8 +321,9 @@ bool RealtimePage::loadCatalog(db::Database *db, QString *error)
     if (!ok && reason.isEmpty()) {
         reason = tr("配置库没有打开");
     }
-    // 装不进来就清空，不留样例行冒充现场数据。
+    // 装不进来就清空，不留样例行冒充现场数据。对点记录与样例分开记。
     catalogFailed_ = !ok;
+    check_->setSettingsGroup(QStringLiteral("pointCheck"));
     realtime::applyPointCatalog(catalog, store_);
     store_->replaceTable(TableKind::BreakLimit, breaks);
     lastBreakLimitId_ = realtime::kNoBreakLimit;
@@ -409,6 +424,16 @@ int RealtimePage::tabCount() const
     return tabs_->count();
 }
 
+int RealtimePage::tableTabCount() const
+{
+    return tab_.size();
+}
+
+PointCheckModel *RealtimePage::pointCheck() const
+{
+    return check_;
+}
+
 void RealtimePage::setCurrentTab(int index)
 {
     tabs_->setCurrentIndex(index);
@@ -424,23 +449,36 @@ QString RealtimePage::tabTitle(int index) const
     return tabs_->tabText(index);
 }
 
+// 对点页不对应一张表，表名为空；列数、表头取对点模型的。
 QString RealtimePage::tableName(int index) const
 {
+    if (index >= tab_.size()) {
+        return QString();
+    }
     return QString::fromLatin1(tableSpecAt(index).tableName);
 }
 
 int RealtimePage::columnCount(int index) const
 {
+    if (index >= tab_.size()) {
+        return check_->columnCount();
+    }
     return tab_.at(index).model->columnCount();
 }
 
 QString RealtimePage::columnName(int index, int column) const
 {
+    if (index >= tab_.size()) {
+        return QString();
+    }
     return tab_.at(index).model->headerData(column, Qt::Horizontal, Qt::UserRole).toString();
 }
 
 QString RealtimePage::columnHeader(int index, int column) const
 {
+    if (index >= tab_.size()) {
+        return check_->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+    }
     return tab_.at(index).model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
 }
 
@@ -689,6 +727,10 @@ void RealtimePage::pollManualResults()
 
 void RealtimePage::setFilter(int index, const QString &text)
 {
+    if (index >= tab_.size()) {
+        checkProxy_->setFilterFixedString(text);
+        return;
+    }
     tab_.at(index).proxy->setFilterFixedString(text);
     // 计算量页下方的信号绑定随同一个筛选词过滤。
     if (tab_.at(index).kind == TableKind::Calculation && bindingProxy_ != 0) {
@@ -699,11 +741,17 @@ void RealtimePage::setFilter(int index, const QString &text)
 
 int RealtimePage::visibleRowCount(int index) const
 {
+    if (index >= tab_.size()) {
+        return checkProxy_->rowCount();
+    }
     return tab_.at(index).proxy->rowCount();
 }
 
 int RealtimePage::sourceRowCount(int index) const
 {
+    if (index >= tab_.size()) {
+        return check_->rowCount();
+    }
     return tab_.at(index).model->rowCount();
 }
 
@@ -724,6 +772,9 @@ MemoryStore *RealtimePage::store() const
 
 QTableView *RealtimePage::tableView(int index) const
 {
+    if (index >= tab_.size()) {
+        return checkView_;
+    }
     return tab_.at(index).view;
 }
 
@@ -809,6 +860,105 @@ QWidget *RealtimePage::makeCalculationTab(int index)
     configureTable(bindingView_);
     layout->addWidget(bindingView_, 0);
     return page;
+}
+
+// 对点页：上面一行是装置、进度和导出，下面是这个装置的点。「已对」点格子里的勾，备注双击填写。
+QWidget *RealtimePage::makeCheckTab()
+{
+    QList<RealtimeTableModel *> tables;
+    tables << tab_.at(0).model << tab_.at(1).model << tab_.at(2).model;
+    check_ = new PointCheckModel(store_, tables, settings_, this);
+    check_->setSettingsGroup(QStringLiteral("pointCheckSample"));
+    checkProxy_ = new QSortFilterProxyModel(this);
+    checkProxy_->setSourceModel(check_);
+    checkProxy_->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    checkProxy_->setFilterKeyColumn(-1);
+    checkProxy_->setSortRole(Qt::UserRole);
+
+    QWidget *page = new QWidget(tabs_);
+    QVBoxLayout *layout = pageLayout(page);
+    QHBoxLayout *bar = new QHBoxLayout;
+    bar->setContentsMargins(0, 0, 0, 0);
+    bar->setSpacing(kMargin);
+    bar->addWidget(new QLabel(tr("装置"), page));
+    deviceBox_ = new QComboBox(page);
+    deviceBox_->setObjectName(QStringLiteral("checkDevice"));
+    deviceBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    bar->addWidget(deviceBox_);
+    checkProgress_ = new QLabel(page);
+    checkProgress_->setObjectName(QStringLiteral("checkProgress"));
+    bar->addWidget(checkProgress_);
+    bar->addStretch(1);
+    ui::CommandButton *exportButton =
+        new ui::CommandButton(tr("导出…"), ui::CommandRole::Secondary, page);
+    exportButton->setObjectName(QStringLiteral("checkExport"));
+    bar->addWidget(exportButton);
+    layout->addLayout(bar);
+
+    checkView_ = new QTableView(page);
+    checkView_->setObjectName(QStringLiteral("table_pointCheck"));
+    checkView_->setModel(checkProxy_);
+    configureTable(checkView_);
+    checkView_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+    layout->addWidget(checkView_, 1);
+
+    connect(deviceBox_, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+            [this](int at) {
+                if (at >= 0) {
+                    check_->setDevice(deviceBox_->itemData(at).toLongLong());
+                }
+            });
+    connect(check_, &PointCheckModel::devicesChanged, this, &RealtimePage::fillDevices);
+    connect(check_, &PointCheckModel::progressChanged, this, &RealtimePage::showCheckProgress);
+    connect(exportButton, &QPushButton::clicked, this, &RealtimePage::exportPointCheck);
+    fillDevices();
+    showCheckProgress();
+    return page;
+}
+
+// 装置下拉框跟点表走：换表后重新列，选中项跟着对点模型当前的装置。
+void RealtimePage::fillDevices()
+{
+    const QSignalBlocker block(deviceBox_);
+    deviceBox_->clear();
+    const QList<qint64> units = check_->devices();
+    for (int i = 0; i < units.size(); ++i) {
+        deviceBox_->addItem(check_->deviceTitle(units.at(i)), units.at(i));
+    }
+    deviceBox_->setCurrentIndex(deviceBox_->findData(check_->device()));
+}
+
+void RealtimePage::showCheckProgress()
+{
+    checkProgress_->setText(
+        tr("已对 %1 / %2").arg(check_->checkedCount()).arg(check_->rowCount()));
+}
+
+// 导出当前装置的对点表。上次导出的目录记在本机设置里。
+void RealtimePage::exportPointCheck()
+{
+    if (check_->rowCount() == 0) {
+        ui::Notice::information(this, tr("导出对点表"), tr("这个装置没有点"));
+        return;
+    }
+    const QString key = QStringLiteral("pointCheck/exportDir");
+    const QString name = tr("%1-对点-%2.csv")
+                             .arg(check_->deviceTitle(check_->device()),
+                                  QDate::currentDate().toString(QStringLiteral("yyyyMMdd")));
+    const QString dir = settings_->value(key, QDir::homePath()).toString();
+    const QString path = QFileDialog::getSaveFileName(this, tr("导出对点表"),
+                                                      QDir(dir).filePath(name),
+                                                      tr("逗号分隔文件 (*.csv)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    settings_->setValue(key, QFileInfo(path).absolutePath());
+    QString error;
+    if (!check_->exportCsv(path, &error)) {
+        ui::Notice::warning(this, tr("导出对点表"), error);
+        return;
+    }
+    emit operationFinished(tr("对点表已导出：%1").arg(QDir::toNativeSeparators(path)));
 }
 
 RealtimeWindow::RealtimeWindow(QWidget *parent, QSettings *settings)

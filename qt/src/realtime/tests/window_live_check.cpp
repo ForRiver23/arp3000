@@ -8,13 +8,15 @@
  * 流程：在临时目录建 SQLite 配置库（合成夹具，另加量纲、计算量和越限记录），起 arp_rtdbmng
  * （实例名带进程号和随机后缀），窗口装入点表目录、接上实时库；往断面写遥测、遥信、遥脉，
  * 核对窗口里的值、品质、时标、越限、未确认；再按 scada 的做法写人工置数，核对值和品质跟着变；
- * 新增越限记录后增量读到；改点名后「重载」读到新名字。结束时先关本进程的映射，再 SIGTERM 让
- * 宿主正常退出（它最后分离时删掉共享段），Windows 上直接结束。返回 0 表示通过。
+ * 对点页的装置和值来自同一条路径；新增越限记录后增量读到；改点名后「重载」读到新名字。
+ * 结束时先关本进程的映射，再 SIGTERM 让宿主正常退出（它最后分离时删掉共享段），
+ * Windows 上直接结束。返回 0 表示通过。
  */
 
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "point_check_model.h"
 #include "realtime_page.h"
 
 #include <QAbstractItemModel>
@@ -330,6 +332,23 @@ void checkManualFollows(arp::RealtimePage *page)
            QStringLiteral("取消置数后没有恢复"));
 }
 
+// 对点：装置来自配置库，一个装置的遥测、遥信、遥脉点都在，值与断面一致。
+void checkPointCheck(arp::RealtimePage *page)
+{
+    arp::PointCheckModel *check = page->pointCheck();
+    expect(check->devices() == (QList<qint64>() << 1) && check->deviceTitle(1) == QStringLiteral("测试装置1"),
+           QStringLiteral("对点的装置不是配置库里的"));
+    check->setDevice(1);
+    expect(check->rowCount() == 6, QStringLiteral("测试装置1 应有 3 个遥测、2 个遥信、1 个遥脉"));
+    const int analog = rowWithId(page, kAnalogTab, "YCSIGNALID", 1);
+    const QString time = check->data(check->index(0, arp::PointCheckModel::ColumnTime)).toString();
+    expect(check->data(check->index(0, arp::PointCheckModel::ColumnValue)).toString()
+                   == QStringLiteral("220.5 千伏")
+               && !time.isEmpty() && time == cell(page, kAnalogTab, analog, "CURRENTTIMETAG"),
+           QStringLiteral("对点的值或时标与断面不一致：")
+               + check->data(check->index(0, arp::PointCheckModel::ColumnValue)).toString());
+}
+
 // 新的越限记录按序号增量读到，放在最前；改了点名「重载」后读到新名字，断面值仍在。
 void checkIncrementAndReload(arp::RealtimePage *page, arp::db::Database &db)
 {
@@ -384,6 +403,7 @@ int run(const QStringList &args)
         page->setLiveSource(&live);
         checkLiveValues(page);
         checkManualFollows(page);
+        checkPointCheck(page);
         checkIncrementAndReload(page, db);
     }
     arp::rtdb::RtdbMng::instance().close();
