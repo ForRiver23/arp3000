@@ -16,6 +16,8 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_scada_run
   src/runtime.cpp
+  src/manual_overrides.cpp
+  include/arp/scada/manual_overrides.h
   include/arp/scada/runtime.h
   include/arp/scada/records.h
   include/arp/scada/quality.h

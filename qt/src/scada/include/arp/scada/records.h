@@ -113,6 +113,40 @@ enum Value {
 };
 }
 
+// 人工置数与封锁。取值与实时库的 ManualPointType、ManualAction、ManualState 相同
+// （arp/rtdb/rtdb_mng.h，scada 进程里有编译期核对）；运行库不依赖实时库，所以在这里另写一份。
+namespace manual_point {
+enum Value {
+    Analog = 1,
+    Digital = 2,
+    Power = 3
+};
+}
+
+namespace manual_action {
+enum Value {
+    Set = 1,
+    Cancel = 2,
+    Block = 3,
+    Unblock = 4
+};
+}
+
+namespace manual_state {
+enum Value {
+    None = 0,
+    Set = 1,
+    Blocked = 2
+};
+}
+
+// 人工操作写 HTOPERATIONLOG 时的 CTRLTYPE：基数加点表类型（101 遥测、102 遥信、103 遥脉），
+// OPERTYPE 是动作（manual_action）。与遥控的 control_type（0 到 7）不重叠。
+// NS3000 原取值未知，待现场确认。
+namespace manual_log {
+const qint64 CtrlTypeBase = 100;
+}
+
 // ANALOGLINKVIEW 中 HTDayStore.SigType = 1 表示遥测。
 namespace sig_type {
 enum Value {
@@ -419,6 +453,10 @@ struct HtOperationLog {
     qint64 OPERTYPE = 0;
     double OPERVALUE = 0;
     qint64 STARTTIME = 0;
+    // 操作人与说明。遥控暂不填（为空时写 SQL NULL）；
+    // 人工置数、封锁时 OPERATIONMSG 记操作前断面上的值。
+    QString OPERATORNAME;
+    QString OPERATIONMSG;
     QString OPERATIONRESULT;
     qint64 FLAGACK = 0;
 };

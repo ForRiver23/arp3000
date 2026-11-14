@@ -3,6 +3,8 @@
 #include "scada_config_source.h"
 
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/manual_overrides.h"
+#include "arp/scada/quality.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
 
@@ -31,6 +33,59 @@ const qint64 kReconnectIntervalMs = 1000;
 // 遥测、遥信队列每批出队的条数。一批的回写在一次加锁里做完，持锁几十微秒，
 // 不超过实时库抢锁时先重试的 50 微秒。
 const int kPumpBatch = 256;
+
+// 只有现场值变了时，人工点的本机记录最多隔这么久重写一次。
+const qint64 kManualSaveMs = 5000;
+
+// 实时库与运行库的人工取值各有一份定义（运行库不依赖实时库），这里核对一致。
+static_assert(static_cast<int>(rtdb::ManualPointAnalog) == static_cast<int>(manual_point::Analog)
+                  && static_cast<int>(rtdb::ManualPointDigital)
+                         == static_cast<int>(manual_point::Digital)
+                  && static_cast<int>(rtdb::ManualPointPower) == static_cast<int>(manual_point::Power),
+              "manual point types differ between rtdb and scada");
+static_assert(static_cast<int>(rtdb::ManualActionSet) == static_cast<int>(manual_action::Set)
+                  && static_cast<int>(rtdb::ManualActionCancel)
+                         == static_cast<int>(manual_action::Cancel)
+                  && static_cast<int>(rtdb::ManualActionBlock) == static_cast<int>(manual_action::Block)
+                  && static_cast<int>(rtdb::ManualActionUnblock)
+                         == static_cast<int>(manual_action::Unblock),
+              "manual actions differ between rtdb and scada");
+static_assert(static_cast<int>(rtdb::ManualStateNone) == static_cast<int>(manual_state::None)
+                  && static_cast<int>(rtdb::ManualStateSet) == static_cast<int>(manual_state::Set)
+                  && static_cast<int>(rtdb::ManualStateBlocked)
+                         == static_cast<int>(manual_state::Blocked),
+              "manual states differ between rtdb and scada");
+
+// 写进库的文字（HTOPERATIONLOG、事件名）。
+QString processText(const char *source)
+{
+    return QCoreApplication::translate("ScadaProcess", source);
+}
+
+// 置数产生的告警在事件名前加置数标记，人机据此区分（标记的写法待与人机分道确认）。
+void markManual(ScadaEvents *events)
+{
+    const QString mark = processText("[置数]");
+    for (HtCosLog &row : events->cos) {
+        row.YXNAME = mark + row.YXNAME;
+    }
+    for (HtSoeLog &row : events->soe) {
+        row.YXNAME = mark + row.YXNAME;
+    }
+    for (HtBreakLimitLog &row : events->limits) {
+        row.SIGNALNAME = mark + row.SIGNALNAME;
+    }
+}
+
+ManualImage manualImage(double value, qint64 status, qint64 timeMs)
+{
+    ManualImage image;
+    image.present = true;
+    image.value = value;
+    image.status = status;
+    image.timeMs = timeMs;
+    return image;
+}
 
 // 停止标志。信号处理函数只能写 sig_atomic_t，主循环看到后收尾退出。
 volatile std::sig_atomic_t g_stopRequested = 0;
@@ -100,6 +155,8 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_seqSavedOper(0)
     , m_lastRetryMs(0)
     , m_dbOk(true)
+    , m_manualDirty(false)
+    , m_manualSavedMs(0)
 {
 }
 
@@ -136,6 +193,12 @@ int ScadaProcess::run()
         std::fprintf(stderr, "arp_scada: cannot replay spool: %s\n", utf8(error).c_str());
         return 6;
     }
+    if (!loadManual(&error)) {
+        // 记录坏了不挡启动：断面上残留的人工状态随后按「记录里没有」释放。
+        std::fprintf(stderr, "arp_scada: manual override file ignored: %s\n",
+                     utf8(error).c_str());
+    }
+    releaseStaleHolds();
 
     std::printf("arp_scada instance=%s\nARP_READY\n", m_options.instance.toUtf8().constData());
     std::fflush(stdout);
@@ -231,6 +294,8 @@ bool ScadaProcess::seedSequences(QString *error)
 
 void ScadaProcess::tick()
 {
+    // 人工命令先执行：之后出队的现场值按新的人工状态处理。
+    pumpManual();
     pumpDigital();
     pumpAnalog();
     pumpPower();
@@ -254,6 +319,13 @@ void ScadaProcess::pumpDigital()
         }
         images.clear();
         for (const rtdb::DigitalValue &value : values) {
+            // 置数、封锁中的点：只记下现场值，不交给运行库，断面也不动（实时库不让前置改它）。
+            if (m_manual.recordField(manual_point::Digital, value.YXSIGNALID,
+                                     manualImage(value.REALVALUE, value.STATUS,
+                                                 value.CURRENTTIMETAG))) {
+                m_manualDirty = true;
+                continue;
+            }
             DigitalSample sample;
             sample.hasValue = true;
             sample.REALVALUE = static_cast<qint64>(value.REALVALUE);
@@ -287,6 +359,9 @@ void ScadaProcess::pumpDigital()
 
     rtdb::SoeValue soe;
     while (realtime.popSoe(&soe)) {
+        if (m_manual.contains(manual_point::Digital, soe.YXSIGNALID)) {
+            continue;
+        }
         DigitalSample sample;
         sample.hasValue = true;
         sample.REALVALUE = static_cast<qint64>(soe.REALVALUE);
@@ -314,6 +389,12 @@ void ScadaProcess::pumpAnalog()
         }
         images.clear();
         for (const rtdb::AnalogValue &value : values) {
+            if (m_manual.recordField(manual_point::Analog, value.YCSIGNALID,
+                                     manualImage(value.REALVALUE, value.STATUS,
+                                                 value.CURRENTTIMETAG))) {
+                m_manualDirty = true;
+                continue;
+            }
             AnalogSample sample;
             sample.hasValue = true;
             sample.REALVALUE = value.REALVALUE;
@@ -354,6 +435,13 @@ void ScadaProcess::pumpPower()
         if (realtime.popYmBatch(&values, kPumpBatch) == 0) {
             break;
         }
+        for (const rtdb::PowerValue &value : values) {
+            if (m_manual.recordField(manual_point::Power, value.YMSIGNALID,
+                                     manualImage(value.REALVALUE, value.STATUS,
+                                                 value.CURRENTTIMETAG))) {
+                m_manualDirty = true;
+            }
+        }
     }
 }
 
@@ -377,6 +465,287 @@ void ScadaProcess::pumpAcks()
             current.unacked = 0;
             realtime.updateYxImage(current);
         }
+    }
+}
+
+void ScadaProcess::pumpManual()
+{
+    rtdb::ManualCommand command;
+    bool changed = false;
+    while (rtdb::RtdbMng::instance().popManual(&command)) {
+        changed = handleManual(command) || changed;
+    }
+    if (changed
+        || (m_manualDirty && QDateTime::currentMSecsSinceEpoch() - m_manualSavedMs >= kManualSaveMs)) {
+        saveManual();
+    }
+}
+
+bool ScadaProcess::handleManual(const rtdb::ManualCommand &command)
+{
+    const char *end = std::find(command.operatorName,
+                                command.operatorName + sizeof(command.operatorName), '\0');
+    const QString operatorName = QString::fromUtf8(command.operatorName,
+                                                   static_cast<int>(end - command.operatorName));
+    const qint64 when = command.CURRENTTIMETAG > 0 ? command.CURRENTTIMETAG
+                                                   : QDateTime::currentMSecsSinceEpoch();
+    qint64 extra = 0;
+    const ManualImage current = readImage(command.pointType, command.pointId, &extra);
+    ManualResult result;
+    // 遥测、遥信只认点表里有的点；遥脉还没有进运行库，按实时库处理。
+    if ((command.pointType == manual_point::Analog && !m_runtime.hasAnalog(command.pointId))
+        || (command.pointType == manual_point::Digital
+            && !m_runtime.hasDigital(command.pointId))) {
+        result.before = current;
+        result.message = processText("信号不存在");
+    } else {
+        result = m_manual.apply(command.action, command.pointType, command.pointId, command.value,
+                                when, operatorName, current);
+    }
+    if (result.ok) {
+        writeManualImage(command.pointType, command.pointId, result, m_options.manualAlarm);
+    }
+    recordManualOperation(command.action, command.pointType, command.pointId, command.value,
+                          when, operatorName, result);
+    return result.ok;
+}
+
+ManualImage ScadaProcess::readImage(qint64 pointType, qint64 pointId, qint64 *extra) const
+{
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    *extra = 0;
+    if (pointType == manual_point::Analog) {
+        rtdb::AnalogValue value;
+        if (realtime.readYc(pointId, &value)) {
+            *extra = value.BREAKLIMIT;
+            return manualImage(value.REALVALUE, value.STATUS, value.CURRENTTIMETAG);
+        }
+    } else if (pointType == manual_point::Digital) {
+        rtdb::DigitalValue value;
+        if (realtime.readYx(pointId, &value)) {
+            *extra = value.unacked;
+            return manualImage(value.REALVALUE, value.STATUS, value.CURRENTTIMETAG);
+        }
+    } else if (pointType == manual_point::Power) {
+        rtdb::PowerValue value;
+        if (realtime.readPower(pointId, &value)) {
+            return manualImage(value.REALVALUE, value.STATUS, value.CURRENTTIMETAG);
+        }
+    }
+    return ManualImage();
+}
+
+void ScadaProcess::writeManualImage(qint64 pointType, qint64 pointId, const ManualResult &result,
+                                    bool alarm)
+{
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    qint64 extra = 0;
+    readImage(pointType, pointId, &extra);
+    const ManualImage &after = result.after;
+    const bool restore = result.state == manual_state::None;
+    // 恢复时把恢复的值交给运行库，运行库的状态与断面一致，现场在人工期间真的变了就照常出告警；
+    // 置数且开了告警时把置数值按好品质交给运行库（Substituted 会压住告警），事件加置数标记。
+    const bool feed = restore || (alarm && result.state == manual_state::Set);
+    const int state = static_cast<int>(result.state);
+    if (pointType == manual_point::Analog) {
+        rtdb::AnalogValue image;
+        image.YCSIGNALID = pointId;
+        image.REALVALUE = after.value;
+        image.STATUS = after.status;
+        image.CURRENTTIMETAG = after.timeMs;
+        image.BREAKLIMIT = extra;
+        if (feed) {
+            AnalogSample sample;
+            sample.hasValue = true;
+            sample.REALVALUE = after.value;
+            sample.hasStatus = true;
+            sample.STATUS = restore ? after.status : 0;
+            sample.timeMs = after.timeMs;
+            const AnalogUpdateResult updated = m_runtime.applyAnalog(pointId, sample);
+            if (updated.found) {
+                image.BREAKLIMIT = updated.row.BREAKLIMIT;
+                if (restore) {
+                    image.REALVALUE = updated.row.REALVALUE;
+                    image.STATUS = updated.row.STATUS;
+                }
+                ScadaEvents events;
+                events.limits = updated.limits;
+                if (!restore) {
+                    markManual(&events);
+                }
+                recordEvents(events);
+            }
+        }
+        realtime.setManualYc(image, state);
+    } else if (pointType == manual_point::Digital) {
+        rtdb::DigitalValue image;
+        image.YXSIGNALID = pointId;
+        image.REALVALUE = after.value;
+        image.STATUS = after.status;
+        image.CURRENTTIMETAG = after.timeMs;
+        image.unacked = extra;
+        if (feed) {
+            DigitalSample sample;
+            sample.hasValue = true;
+            sample.REALVALUE = static_cast<qint64>(after.value);
+            sample.hasStatus = true;
+            sample.STATUS = restore ? after.status : 0;
+            sample.timeMs = after.timeMs;
+            sample.soe = false;
+            const DigitalUpdateResult updated = m_runtime.applyDigital(pointId, sample);
+            if (updated.found) {
+                for (const HtCosLog &row : updated.cos) {
+                    m_unacked.insert(pointId, row.LOCALID);
+                }
+                if (restore) {
+                    image.REALVALUE = static_cast<double>(updated.row.REALVALUE);
+                    image.STATUS = updated.row.STATUS;
+                }
+                image.unacked = m_unacked.contains(pointId) ? 1 : 0;
+                ScadaEvents events;
+                events.cos = updated.cos;
+                events.soe = updated.soe;
+                if (!restore) {
+                    markManual(&events);
+                }
+                recordEvents(events);
+            }
+        }
+        realtime.setManualYx(image, state);
+    } else if (pointType == manual_point::Power) {
+        rtdb::PowerValue image;
+        image.YMSIGNALID = pointId;
+        image.REALVALUE = after.value;
+        image.STATUS = after.status;
+        image.CURRENTTIMETAG = after.timeMs;
+        realtime.setManualPower(image, state);
+    }
+}
+
+void ScadaProcess::recordManualOperation(qint64 action, qint64 pointType, qint64 pointId,
+                                         double value, qint64 when, const QString &operatorName,
+                                         const ManualResult &result)
+{
+    HtOperationLog log;
+    log.ok = result.ok;
+    log.LOCALID = m_runtime.nextOperationId();
+    log.CTRLSIGID = pointId;
+    if (pointType == manual_point::Analog && m_runtime.hasAnalog(pointId)) {
+        log.CTRLSIGNAME = m_runtime.analog(pointId).YCSIGNALNAME;
+    } else if (pointType == manual_point::Digital && m_runtime.hasDigital(pointId)) {
+        log.CTRLSIGNAME = m_runtime.digital(pointId).YXSIGNALNAME;
+    }
+    log.CTRLTYPE = manual_log::CtrlTypeBase + pointType;
+    log.OPERTYPE = action;
+    log.OPERVALUE = result.ok ? result.after.value : value;
+    log.STARTTIME = when;
+    log.OPERATORNAME = operatorName;
+    log.OPERATIONMSG = result.before.present
+        ? processText("旧值 %1").arg(QString::number(result.before.value, 'g', 15))
+        : processText("原来没有实时值");
+    if (!result.ok) {
+        log.OPERATIONRESULT = result.message;
+    } else if (operatorName.isEmpty()) {
+        // 重启后不保持时由 scada 自己取消，没有操作人。
+        log.OPERATIONRESULT = processText("重启后取消");
+    } else {
+        log.OPERATIONRESULT = processText("成功");
+    }
+    recordOperation(log);
+}
+
+bool ScadaProcess::loadManual(QString *error)
+{
+    const QString path = m_options.manualPath;
+    if (path.isEmpty() || !QFile::exists(path)) {
+        return true;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = QStringLiteral("cannot open %1").arg(path);
+        return false;
+    }
+    const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+    file.close();
+    if (!document.isObject()) {
+        *error = QStringLiteral("%1 is not a JSON object").arg(path);
+        return false;
+    }
+    if (!m_manual.fromJson(document.object(), error)) {
+        return false;
+    }
+    const QList<ManualPoint> points = m_manual.points();
+    for (const ManualPoint &point : points) {
+        if (m_options.manualKeep) {
+            // 保持：断面重新写成人工值并设人工状态（实时库可能重启过）。
+            ManualResult kept;
+            kept.ok = true;
+            kept.state = point.state;
+            kept.after = point.image;
+            writeManualImage(point.pointType, point.pointId, kept, false);
+            continue;
+        }
+        // 不保持：按取消、解除处理，恢复最近现场值或原值，写一条操作记录。
+        qint64 extra = 0;
+        const ManualImage current = readImage(point.pointType, point.pointId, &extra);
+        const qint64 action = point.state == manual_state::Set ? manual_action::Cancel
+                                                              : manual_action::Unblock;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const ManualResult result
+            = m_manual.apply(action, point.pointType, point.pointId, 0.0, now, QString(), current);
+        if (result.ok) {
+            writeManualImage(point.pointType, point.pointId, result, false);
+        }
+        recordManualOperation(action, point.pointType, point.pointId, 0.0, now, QString(), result);
+    }
+    saveManual();
+    return true;
+}
+
+void ScadaProcess::releaseStaleHolds()
+{
+    // 断面上有人工状态、记录里却没有的点（记录丢了、坏了，或上次没来得及写）：
+    // 去掉人工品质位并释放，之后前置的写入照常改断面。
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    const qint64 types[] = {manual_point::Analog, manual_point::Digital, manual_point::Power};
+    for (const qint64 type : types) {
+        std::vector<std::int64_t> ids;
+        std::vector<int> states;
+        realtime.readManualPoints(static_cast<int>(type), &ids, &states);
+        for (const std::int64_t id : ids) {
+            if (m_manual.contains(type, id)) {
+                continue;
+            }
+            qint64 extra = 0;
+            ManualResult release;
+            release.ok = true;
+            release.state = manual_state::None;
+            release.after = readImage(type, id, &extra);
+            release.after.status &= ~(quality::Substituted | quality::Blocked);
+            writeManualImage(type, id, release, false);
+        }
+    }
+}
+
+void ScadaProcess::saveManual()
+{
+    m_manualDirty = false;
+    m_manualSavedMs = QDateTime::currentMSecsSinceEpoch();
+    const QString path = m_options.manualPath;
+    if (path.isEmpty()) {
+        return;
+    }
+    if (m_manual.size() == 0) {
+        if (QFile::exists(path)) {
+            QFile::remove(path);
+        }
+        return;
+    }
+    // 人机与运维可以读这个文件（只读）：全部人工点、操作人、开始时刻、最近现场值。
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write(QJsonDocument(m_manual.toJson()).toJson(QJsonDocument::Indented));
+        file.commit();
     }
 }
 
