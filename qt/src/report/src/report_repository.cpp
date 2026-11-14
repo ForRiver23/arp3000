@@ -1,5 +1,6 @@
 #include "arp/report/report_repository.h"
 
+#include "arp/db/transaction.h"
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
 
@@ -571,22 +572,33 @@ bool ReportRepository::saveReport(ReportDocument *document, QString *error) cons
         *error = problems.join(QLatin1Char('\n'));
         return false;
     }
-    const bool isNew = document->meta().REPORTID <= 0;
-    if (isNew) {
+    /*
+     * 在副本上写：失败时调用方的文档（编号、单元格编号）保持保存前的样子。
+     * 支持事务的驱动：定义、单元格、时间单元格整份在一个事务里写，中途失败时
+     * Transaction 析构回滚。旧驱动退回逐条自动提交，那时中途失败可能只写了一部分。
+     */
+    ReportDocument work = *document;
+    const bool transactional = m_db->supportsTransactions();
+    arp::db::Transaction transaction(m_db);
+    if (transactional && !transaction.begin(error)) {
+        return false;
+    }
+    if (work.meta().REPORTID <= 0) {
         qint64 nextId = 0;
         if (!dbNextId(m_db, QStringList() << metaTable(false) << metaTable(true),
                       QStringLiteral("REPORTID"), &nextId, error)) {
             return false;
         }
-        document->meta().REPORTID = nextId;
+        work.meta().REPORTID = nextId;
     }
-    if (!writeMeta(document, error)) {
-        if (isNew) {
-            document->meta().REPORTID = 0;
-        }
+    if (!writeMeta(&work, error) || !writeCells(&work, error) || !writeTimeCells(&work, error)) {
         return false;
     }
-    return writeCells(document, error) && writeTimeCells(document, error);
+    if (transactional && !transaction.commit(error)) {
+        return false;
+    }
+    *document = work;
+    return true;
 }
 
 bool ReportRepository::saveReportAs(ReportDocument *document, const QString &newName,

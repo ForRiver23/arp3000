@@ -40,7 +40,7 @@
 
 编号：三张 U 表都没有主键约束。新报表的 `REPORTID` 取 `REPORTINFOU`、`REPORTINFO` 的最大值加一；新单元格的 `CELLID`、新时间单元格的 `TIMECELLID` 取各自表的最大值加一，全表唯一。读入时同一编号有两行的，保存时第二行换新号。
 
-保存：先校验，`REPORTNAME` 为空或超过 480 字节（`VARCHAR2(480)`）、`COMMENT1` 超过 50 个字符（`NVARCHAR2(50)`）、`SIGNALNAME`/`BAYNAME`/`EQUIPNAME` 超过 80 个字符时一行都不写。`arp_db` 没有事务接口，保存不是原子的，所以按行比对：已有的行 UPDATE、新行 INSERT、去掉的行 DELETE，中途失败时每一行要么是旧内容要么是新内容。空的文本单元格不写。
+保存：先校验，`REPORTNAME` 为空或超过 480 字节（`VARCHAR2(480)`）、`COMMENT1` 超过 50 个字符（`NVARCHAR2(50)`）、`SIGNALNAME`/`BAYNAME`/`EQUIPNAME` 超过 80 个字符时一行都不写。定义、单元格、时间单元格的增改删按行比对：已有的行 UPDATE、新行 INSERT、去掉的行 DELETE。支持事务的驱动（`Database::supportsTransactions()`）下整份报表在一个事务里提交，中途失败整体回滚，库里的报表与保存前完全一致，调用方的文档也不改编号；旧驱动退回逐条自动提交，那时中途失败可能只写了一部分。存档（`WEBREPORT`）的编号和插入同样放在一个事务里。空的文本单元格不写。
 
 ## 单元格
 

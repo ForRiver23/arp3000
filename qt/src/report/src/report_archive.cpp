@@ -1,5 +1,6 @@
 #include "arp/report/report_archive.h"
 
+#include "arp/db/transaction.h"
 #include "arp/report/report_document.h"
 #include "arp/report/report_exporter.h"
 #include "arp/report/report_period.h"
@@ -76,6 +77,12 @@ bool ReportArchive::archiveRun(const ReportDocument &document, const ReportPerio
     if (!dbReady(m_db, error)) {
         return false;
     }
+    /* 编号的读取和插入放在一个事务里（支持事务的驱动）；旧驱动退回自动提交。 */
+    const bool transactional = m_db->supportsTransactions();
+    arp::db::Transaction transaction(m_db);
+    if (transactional && !transaction.begin(error)) {
+        return false;
+    }
     qint64 nextId = 0;
     if (!dbNextId(m_db, QStringList() << QStringLiteral("WEBREPORT"), QStringLiteral("ID"), &nextId, error)) {
         return false;
@@ -90,6 +97,9 @@ bool ReportArchive::archiveRun(const ReportDocument &document, const ReportPerio
            << DbParam::integerParam(1)
            << DbParam::bytes(ReportExporter::toHtml(document, true, titleOf(document, period)).toUtf8());
     if (!m_db->execParams(sql, params, error)) {
+        return false;
+    }
+    if (transactional && !transaction.commit(error)) {
         return false;
     }
     if (archiveId != nullptr) {

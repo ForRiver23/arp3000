@@ -3,7 +3,8 @@
  * 在临时目录建 SQLite 库（arp_db_sqlite + 01_schema.sql），经 arp::db::Database 走 C ABI，核对：
  * 新报表 INSERT 与编号分配、读回一致、改动按行同步（CELLID 不变、去掉的行删除）、
  * RPTTIMECELLU 写入、不解释的列原样保留（含 NULL）、COMMENT1 超长拒绝保存且库不变、
- * 另存为、清单、旧表 REPORTINFO 读入后写进 U 表、坐标越界与重号行的处理、删除。
+ * 另存为、清单、旧表 REPORTINFO 读入后写进 U 表、坐标越界与重号行的处理、删除，
+ * 以及保存中途写失败时整份报表在事务里整体回滚。
  */
 
 #include "arp/core/cli.h"
@@ -369,6 +370,109 @@ void checkDelete(arp::db::Database *db)
     expect(!offline.listReports(&list, &error), QStringLiteral("没有连接时报错而不是崩溃"));
 }
 
+/* 报表的三张表按报表编号转成文本，用来核对保存失败前后库里的内容是否一样。 */
+QString reportRows(arp::db::Database *db, qint64 reportId)
+{
+    const QStringList queries =
+        QStringList()
+        << QStringLiteral("SELECT * FROM REPORTINFOU WHERE REPORTID = %1 ORDER BY REPORTID")
+        << QStringLiteral("SELECT * FROM CELLINFOU WHERE REPORTID = %1 ORDER BY CELLID")
+        << QStringLiteral("SELECT * FROM RPTTIMECELLU WHERE REPORTID = %1 ORDER BY TIMECELLID");
+    QString dump;
+    for (int q = 0; q < queries.size(); ++q) {
+        QList<DbRow> rows;
+        QString error;
+        if (!db->queryRows(queries.at(q).arg(reportId), QList<DbParam>(), &rows, &error)) {
+            expect(false, QStringLiteral("读取报表内容失败：") + error);
+            return QString();
+        }
+        for (int r = 0; r < rows.size(); ++r) {
+            for (int c = 0; c < rows.at(r).size(); ++c) {
+                const auto &value = rows.at(r).at(c);
+                dump += value.isNull() ? QStringLiteral("<NULL>") : value.text();
+                dump += QLatin1Char('|');
+            }
+            dump += QLatin1Char('\n');
+        }
+        dump += QStringLiteral("--\n");
+    }
+    return dump;
+}
+
+const char kFailTrigger[] = "arp_check_fail_cell_insert";
+
+/*
+ * 让保存中的第 N 条 CELLINFOU 新增失败：触发器在库里数到 base + successfulInserts
+ * 行后挡住下一条插入。 只在这张临时库上建，核对完由调用方删掉。
+ */
+void failInsertAfter(arp::db::Database *db, int successfulInserts)
+{
+    const qint64 base = number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU"));
+    exec(db, QStringLiteral("CREATE TRIGGER %1 BEFORE INSERT ON CELLINFOU "
+                            "WHEN (SELECT COUNT(*) FROM CELLINFOU) >= %2 "
+                            "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END")
+                 .arg(QLatin1String(kFailTrigger))
+                 .arg(base + successfulInserts));
+}
+
+/* 整份保存在一个事务里：中途写失败时，库里的报表与保存前完全一致，调用方的文档也不改编号。 */
+void checkAtomicSave(arp::db::Database *db)
+{
+    expect(db->supportsTransactions(),
+           QStringLiteral("SQLite 驱动支持事务（ABI 版本 3），下面的核对才走事务路径"));
+    ReportRepository repo(db);
+    QString error;
+    ReportDocument doc = sampleDocument(QStringLiteral("原子保存"));
+    expect(repo.saveReport(&doc, &error), QStringLiteral("原子保存的报表先存一份：") + error);
+    const qint64 reportId = doc.meta().REPORTID;
+    const QString before = reportRows(db, reportId);
+
+    /* 改动：三个已有单元格改文字和时间偏移（UPDATE），两个空格新增（INSERT），一个清空（DELETE）。
+     */
+    doc.cellAt(0, 0).text = QStringLiteral("时刻");
+    doc.cellAt(0, 1).text = QStringLiteral("整体回滚");
+    doc.cellAt(2, 0).offsetTime = 9;
+    doc.cellAt(3, 4).text = QStringLiteral("新增甲");
+    doc.cellAt(4, 4).text = QStringLiteral("新增乙");
+    doc.cellAt(1, 2).cellType = arp::report::kCellTypeText;
+    doc.cellAt(1, 2).formula.clear();
+    doc.cellAt(1, 2).text.clear();
+
+    /* 第二条新增失败：前面的更新、第一条新增都已经写进了事务，必须整体回滚。 */
+    failInsertAfter(db, 1);
+    const bool saved = repo.saveReport(&doc, &error);
+    exec(db, QStringLiteral("DROP TRIGGER %1").arg(QLatin1String(kFailTrigger)));
+    expect(!saved && !error.isEmpty(), QStringLiteral("第二条新增被挡住，保存应当报错"));
+    expect(reportRows(db, reportId) == before,
+           QStringLiteral("保存失败后库里的报表与保存前完全一致"));
+    expect(doc.meta().REPORTID == reportId && doc.cellAt(3, 4).cellId == 0,
+           QStringLiteral("保存失败时调用方的文档不改编号"));
+
+    expect(repo.saveReport(&doc, &error), QStringLiteral("去掉触发器后再存，成功：") + error);
+    expect(number(db, cellCount(reportId)) == 6
+               && text(db, QStringLiteral("SELECT COMMENT1 FROM CELLINFOU WHERE REPORTID = %1 AND "
+                                          "ROW1 = 0 AND COL = 1")
+                               .arg(reportId))
+                      == QStringLiteral("整体回滚"),
+           QStringLiteral("重存后：2 行新增、1 行删除，内容写进库里"));
+
+    /* 新报表的定义行也在事务里：第二条单元格写失败时，定义行和第一条单元格都回滚，编号不留给调用方。
+     */
+    ReportDocument fresh = sampleDocument(QStringLiteral("整体回滚的新报表"));
+    const qint64 reportsBefore = number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU"));
+    const qint64 cellsBefore = number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU"));
+    failInsertAfter(db, 1);
+    const bool freshSaved = repo.saveReport(&fresh, &error);
+    exec(db, QStringLiteral("DROP TRIGGER %1").arg(QLatin1String(kFailTrigger)));
+    expect(!freshSaved, QStringLiteral("新报表的第二条单元格被挡住，保存应当报错"));
+    expect(fresh.meta().REPORTID == 0, QStringLiteral("新报表保存失败，编号没有留给调用方"));
+    expect(number(db, QStringLiteral("SELECT COUNT(*) FROM REPORTINFOU")) == reportsBefore
+               && number(db, QStringLiteral("SELECT COUNT(*) FROM CELLINFOU")) == cellsBefore,
+           QStringLiteral("新报表的定义行和单元格都已回滚"));
+    expect(repo.saveReport(&fresh, &error) && fresh.meta().REPORTID > 0,
+           QStringLiteral("去掉触发器后新报表保存成功：") + error);
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -401,6 +505,7 @@ int main(int argc, char **argv)
     checkLegacy(&db);
     checkDamagedRows(&db);
     checkDelete(&db);
+    checkAtomicSave(&db);
     db.close();
     if (g_failures > 0) {
         errorStream() << kProgram << ": " << g_failures << QStringLiteral(" 项失败，共 ") << g_checks << QStringLiteral(" 项\n");
