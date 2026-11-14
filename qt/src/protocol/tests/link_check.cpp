@@ -1,0 +1,129 @@
+// arp_protocol_link_check：串口与 CAN 规约的链路行为与取值自检，期望字节按规约手算，不经本仓库的编码器生成。
+// IEC 60870-5-103：被测值 MEA 的位定义（OV 第 1 位、ER 第 2 位、值在第 4..16 位），类型 9 的多个被测值全部取出；
+//   复位链路后第一个 FCV=1 的帧 FCB 为 1，之后交替。
+// 全部通过返回 0。
+
+#include "arp/core/cli.h"
+#include "arp/protocol/iec103_session.h"
+
+#include <QtCore/QByteArray>
+
+#include <cstdio>
+
+namespace {
+
+using namespace arp::protocol;
+
+const char kProgram[] = "arp_protocol_link_check";
+int g_fails = 0;
+
+void fail(int line, const char* text)
+{
+    std::fprintf(stderr, "%s: link_check.cpp:%d: %s\n", kProgram, line, text);
+    ++g_fails;
+}
+
+#define CHECK(cond)                \
+    do {                           \
+        if (!(cond)) {             \
+            fail(__LINE__, #cond); \
+        }                          \
+    } while (0)
+
+QByteArray hex(const char* text)
+{
+    return QByteArray::fromHex(QByteArray(text));
+}
+
+ProtocolName nameOf(const char* text)
+{
+    ProtocolName name;
+    name.protocolName = QString::fromLatin1(text);
+    return name;
+}
+
+CommPortLink serialPort()
+{
+    CommPortLink port;
+    port.IFOPENED = 1;
+    port.PORTTYPE = 1;
+    port.serial.PARAASYNBAUD = 9600;
+    port.serial.PARAASYNDATABIT = 8;
+    port.serial.PARAASYNSTOPBIT = 1;
+    port.can.PARACANMODE = 0;
+    port.can.PARACANSPEED = 250000;
+    return port;
+}
+
+quint8 byteAt(const QByteArray& bytes, int index)
+{
+    return index < bytes.size() ? static_cast<quint8>(bytes.at(index)) : 0;
+}
+
+// 子站发来的类型 9（被测值 II），FUN 160、INF 148，三个被测值：
+//   1000（字 1F40）、-1000 带 ER（字 E0C2）、4095 带 OV（字 7FF9）。
+// 帧：68 0E 0E 68 | 控制 08 地址 01 | 09 03 02 01 A0 94 40 1F C2 E0 F9 7F | 校验 C5 16。
+void testIec103Measurands()
+{
+    Iec103Session session(nameOf("IEC 60870-5-103"));
+    session.setCommPort(serialPort());
+    session.setLinkAddress(1);
+    session.setCommonAddress(1);
+    session.feed(hex("68 0E 0E 68 08 01 09 03 02 01 A0 94 40 1F C2 E0 F9 7F C5 16"));
+    Iec103Frame frame;
+    CHECK(session.takeFrame(&frame));
+    CHECK(frame.error == SessionOk && frame.typeId == Iec103Measurand);
+    CHECK(frame.measurands.size() == 3);
+    if (frame.measurands.size() == 3) {
+        CHECK(frame.measurands.at(0).value == 1000 && !frame.measurands.at(0).error
+              && !frame.measurands.at(0).overflow);
+        CHECK(frame.measurands.at(1).value == -1000 && frame.measurands.at(1).error
+              && !frame.measurands.at(1).overflow);
+        CHECK(frame.measurands.at(2).value == 4095 && frame.measurands.at(2).overflow);
+    }
+    CHECK(frame.measurand == 1000 && !frame.measurandError && !frame.measurandOverflow);
+
+    // 子站一侧的编码也按同样的位定义：1000 写成 40 1F。
+    QByteArray encoded;
+    CHECK(session.encodeAnalog(160, 148, 1000, false, 2, &encoded) == SessionOk);
+    CHECK(byteAt(encoded, 12) == 0x40 && byteAt(encoded, 13) == 0x1F);
+}
+
+// 复位链路后，第一个 FCV=1 的帧 FCB 为 1（总召唤控制域 73），应答后下一个为 0（二级召唤控制域 5B）。
+void testIec103FcbAfterReset()
+{
+    Iec103Session session(nameOf("IEC 60870-5-103"));
+    session.setCommPort(serialPort());
+    session.setLinkAddress(1);
+    session.setCommonAddress(1);
+    QByteArray frame;
+    CHECK(session.encodeResetLink(0, &frame) == SessionOk);
+    CHECK(byteAt(frame, 1) == 0x40);
+    session.feed(hex("E5"));
+    CHECK(session.encodeGeneralInterrogation(1, 10, &frame) == SessionOk);
+    CHECK(byteAt(frame, 4) == 0x73);
+    session.feed(hex("E5"));
+    CHECK(session.encodeClassPoll(2, 20, &frame) == SessionOk);
+    CHECK(byteAt(frame, 1) == 0x5B);
+}
+
+}  // namespace
+
+int main(int argc, char* argv[])
+{
+    arp::core::Cli cli(kProgram,
+                       "用法：arp_protocol_link_check [选项]\n"
+                       "按手算字节核对 103 的链路行为与取值，全部通过返回 0。");
+    int exitCode = 0;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    testIec103Measurands();
+    testIec103FcbAfterReset();
+    if (g_fails != 0) {
+        std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
+        return 1;
+    }
+    std::printf("link (103) ok\n");
+    return 0;
+}

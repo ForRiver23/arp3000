@@ -22,8 +22,8 @@
 | `iec104_port_channel.h` | IEC 104 端口：链路建立后总召唤；遥信、遥测入库，带时标的遥信变位同时进 SOE 队列。 |
 | `modbus_tcp_port_channel.h` | Modbus TCP 端口：按 POLLINGINTV 逐点轮询，遥信读离散输入，遥测读保持寄存器。 |
 | `modbus_rtu_port_channel.h` | Modbus RTU 端口（串口）：轮询方式与 Modbus TCP 相同，传输是串口。 |
-| `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级数据召唤。 |
-| `iec103_port_channel.h` | IEC 103 串口端口：先复位链路，再总召唤一次，之后每周期召唤一级数据；遥信（类型 1、2）和遥测（类型 9）按 FUN*256+INF 找点。 |
+| `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级和二级数据召唤。 |
+| `iec103_port_channel.h` | IEC 103 串口端口（非平衡方式）：先复位链路，再总召唤一次，之后每周期召唤二级数据，应答 ACD=1 时立即召唤一级数据；遥信（类型 1、2）按 FUN*256+INF 找点，自发和操作引起的带时标遥信进 SOE 队列（时标取 CP32）；被测值（类型 3、9）一帧多个，第 i 个对 FUN*256+(INF+i)。 |
 | `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；遥测按短浮点、归一化或标度化编码，断面值或品质变化以 COT 3 上送，站召唤回全部点，组召唤否定确认，遥控写入实时库命令队列。 |
 | `dispatch_forward_config.h` | 调度转发的装配：按 CFGDIAODU、CFGDIAODUSIG、YCDDSCOPEMODEL 和点表为每个启用的调度通道建一份 `PortConfig`，并给出调度通道占用的端口（这些端口不再按采集端口启动）。 |
 | `dispatch_convention.h` | 调度转发的取值约定，集中一处：SIGTYPE、SIGSUBTYPE 的取值，满度值与系数的来源，码值编码，品质位与置数标识。 |
@@ -90,6 +90,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来。总超时 60 秒。 |
 | `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
+| `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，全程没有重复帧。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤，遥控选择写入命令队列与超时否定。 |
 | `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |
@@ -131,6 +132,8 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | 子站监听口（e） | 同一节点下板卡别名为 SECTALIAID 的板卡里，PORTINSECTID 等于 CFGDIAODU.SLAVEPORTINSECTID 的 CFGCOMMPORT 行的 PARANETPORT；SECTALIAID 没填只按节点和板内序号，必须唯一。MASTERPORTINSECTID 不用 | `dispatch_forward_config.cpp` | 界面「挂接的从端口」「连接的从端口」「网络端口号」，字段名 `nSlavePortSeqInSect`。找不到时 ini 的 PARANETPORT 可以给出。 |
 | 调度公共地址 | CFGDIAODU.SLAVESTATIONID（子站地址），没填按 1；ini 的 COMMONADDRESS 覆盖 | `dispatch_forward_config.cpp` | 列注释「从站标识」。国内 101/104 配置习惯写「主站地址」「子站地址」。 |
 | 启用与有效 | CFGDIAODU.ISUSED、CFGDIAODUSIG.VALIDFLAG 为 0 才算停用；没填（NULL）按启用 | `dispatch_forward_config.cpp` | 假定。 |
+| 103 一帧多个被测值的点号 | 类型 3、9 的第 i 个被测值对 FUN*256+(INF+i) | `iec103_port_channel.cpp` | 标准里类型 9 的 INF 标识一组，元素按位置排；RTANALOG 每点只有一对 FUN、INF，按 INF 递增对应是国内常见做法，待现场确认。 |
+| 103 带时标遥信的日期 | CP32 只有时、分、毫秒，日期取本机当天的本地时间，比现在晚一小时以上的算前一天 | `iec103_port_channel.cpp` | 装置多按北京时间对时。 |
 | SOE 转发 YXSOETRANSFER | 为真的遥信经 SOE 队列（只读游标）以 M_SP_TB_1、COT 3 带时标上送；游标落后则写日志并补发断面 | `PointBinding.soeTransfer` | 界面「SOE转发标志」（CYxSOEFlagDialog）；`QueueCursor` 与 `readSoeSince`。 |
 
 证据来自原系统 libCommCfg 的字符串扫描（只读，不执行），没有把站名、地址、二进制放进仓库。

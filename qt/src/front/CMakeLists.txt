@@ -320,6 +320,33 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set_tests_properties(front_iec103 PROPERTIES TIMEOUT 60)
 endif()
 
+# 103 链路自检：通道对严格的 103 子站（FCB、非平衡方式的一级/二级数据、ACD），核对总召唤、被测值、SOE 时标。ctest 名 front_iec103_link。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_iec103_link_check tests/iec103_link_check.cpp)
+    target_link_libraries(arp_front_iec103_link_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_iec103_link_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_iec103_link_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_iec103_link_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_iec103_link COMMAND arp_front_iec103_link_check)
+    set_tests_properties(front_iec103_link PROPERTIES TIMEOUT 60)
+endif()
+
 # 调度转发自检：进程内实时库，IEC 104 子站（PARANETPORT 由系统选）对一个 104 主站，核对总召唤、变化上送、遥控选择和执行写入命令队列、未配置点否定确认。ctest 名 front_forward。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_front_forward_check tests/forward_check.cpp)

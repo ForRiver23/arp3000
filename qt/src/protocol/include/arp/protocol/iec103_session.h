@@ -46,6 +46,16 @@ enum Iec103SecondaryFc {
     Iec103SecLinkStatus = 11
 };
 
+// 一个被测值 MEA：value 是 13 位有符号码值（-4096..4095，满码对应额定值的 1.2 或 2.4 倍），
+// overflow 是 OV 位，error 是 ER 位（值无效）。
+struct Iec103MeasurandValue {
+    int value;
+    bool overflow;
+    bool error;
+
+    Iec103MeasurandValue() : value(0), overflow(false), error(false) {}
+};
+
 struct Iec103Frame {
     SessionError error;
     Iec103FrameKind kind;
@@ -69,6 +79,8 @@ struct Iec103Frame {
     bool measurandValid;
     bool measurandOverflow;
     bool measurandError;
+    // 类型 3、9 的全部被测值（个数取 VSQ），第 i 个对应 INF + i；上面三个字段是第一个。
+    QVector<Iec103MeasurandValue> measurands;
     quint16 relativeTime;
     quint16 faultNumber;
     quint8 sinOrRii;

@@ -8,6 +8,12 @@ namespace protocol {
 
 namespace {
 
+// 被测值 MEA（IEC 60870-5-103 7.2.6.8）：16 位小端，第 1 位 OV、第 2 位 ER、第 3 位保留，
+// 第 4..16 位是 13 位有符号码值。码值 = 字 >> 3（算术移位）。
+const quint16 kMeaOverflow = 0x0001;
+const quint16 kMeaError = 0x0002;
+const int kMeaValueShift = 3;
+
 quint16 packMeasurandChecked(int value, bool errorBit, bool* overflow)
 {
     bool ov = false;
@@ -18,12 +24,12 @@ quint16 packMeasurandChecked(int value, bool errorBit, bool* overflow)
         value = -4096;
         ov = true;
     }
-    quint16 measurand = static_cast<quint16>(value & 0x1FFF);
+    quint16 measurand = static_cast<quint16>((value & 0x1FFF) << kMeaValueShift);
     if (errorBit) {
-        measurand = static_cast<quint16>(measurand | 0x4000);
+        measurand = static_cast<quint16>(measurand | kMeaError);
     }
     if (ov) {
-        measurand = static_cast<quint16>(measurand | 0x8000);
+        measurand = static_cast<quint16>(measurand | kMeaOverflow);
     }
     if (overflow != 0) {
         *overflow = ov;
@@ -34,16 +40,33 @@ quint16 packMeasurandChecked(int value, bool errorBit, bool* overflow)
 int unpackMeasurand(quint16 raw, bool* overflow, bool* errorBit)
 {
     if (overflow != 0) {
-        *overflow = (raw & 0x8000) != 0;
+        *overflow = (raw & kMeaOverflow) != 0;
     }
     if (errorBit != 0) {
-        *errorBit = (raw & 0x4000) != 0;
+        *errorBit = (raw & kMeaError) != 0;
     }
-    int value = raw & 0x1FFF;
+    int value = (raw >> kMeaValueShift) & 0x1FFF;
     if ((value & 0x1000) != 0) {
         value -= 0x2000;
     }
     return value;
+}
+
+// 类型 3、9：FUN、INF 之后是 VSQ 个被测值，每个 2 字节。个数取 VSQ 低 7 位，字节不够时报长度错。
+SessionError unpackMeasurandList(const QByteArray& asdu, quint8 vsq, QVector<Iec103MeasurandValue>* out)
+{
+    const int count = vsq & 0x7F;
+    if (count < 1 || asdu.size() < 6 + 2 * count) {
+        return SessionBadLength;
+    }
+    out->clear();
+    for (int i = 0; i < count; ++i) {
+        const quint8 rawBytes[2] = {at8(asdu, 6 + 2 * i), at8(asdu, 7 + 2 * i)};
+        Iec103MeasurandValue measurand;
+        measurand.value = unpackMeasurand(readU16le(rawBytes), &measurand.overflow, &measurand.error);
+        out->append(measurand);
+    }
+    return SessionOk;
 }
 
 }  // namespace
@@ -287,7 +310,9 @@ SessionError Iec103Session::encodeRequestLinkStatus(qint64 nowMs, QByteArray* ou
 
 SessionError Iec103Session::encodeResetLink(qint64 nowMs, QByteArray* out)
 {
-    m_fcb = false;
+    // 复位命令自身 FCB 为 0；子站复位后期待下一个 FCV=1 的帧 FCB 为 1（IEC 60870-5-2 5.1.2）。
+    // 第一个帧若仍为 0，子站按重复帧处理，只回上一次的应答，这一请求（常是总召唤）就丢了。
+    m_fcb = true;
     return sendPrimary(Iec103FcReset, false, QByteArray(), nowMs, out);
 }
 
@@ -573,13 +598,15 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         }
         frame->hasCp32 = true;
     } else if (frame->typeId == Iec103MeasurandI || frame->typeId == Iec103Measurand) {
-        if (asdu.size() < 8) {
-            frame->error = SessionBadLength;
+        const SessionError listError = unpackMeasurandList(asdu, frame->vsq, &frame->measurands);
+        if (listError != SessionOk) {
+            frame->error = listError;
             return;
         }
         frame->role = RoleAnalog;
-        const quint8 rawBytes[2] = {at8(asdu, 6), at8(asdu, 7)};
-        frame->measurand = unpackMeasurand(readU16le(rawBytes), &frame->measurandOverflow, &frame->measurandError);
+        frame->measurand = frame->measurands.at(0).value;
+        frame->measurandOverflow = frame->measurands.at(0).overflow;
+        frame->measurandError = frame->measurands.at(0).error;
         frame->measurandValid = true;
     } else if (frame->typeId == Iec103MeasurandRelative) {
         if (asdu.size() < 16) {
