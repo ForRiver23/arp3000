@@ -1,6 +1,7 @@
 #include "front_process_check.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QRandomGenerator>
 #include <QtCore/QFile>
 #include <QtCore/QStringList>
 #include <QtCore/QTextStream>
@@ -83,8 +84,10 @@ bool FrontProcessCheck::start()
         writeErrorLine(kProcessCheckName, QStringLiteral("无法创建临时目录"));
         return false;
     }
-    m_instance =
-        QStringLiteral("arpchk%1").arg(static_cast<qlonglong>(QCoreApplication::applicationPid()));
+    // 实例名带进程号和随机后缀：多个工作树同时跑自检时共享内存段不能撞名。
+    m_instance = QStringLiteral("arpchk%1x%2")
+                     .arg(static_cast<qlonglong>(QCoreApplication::applicationPid()))
+                     .arg(QRandomGenerator::global()->bounded(1000000));
     m_iniPath = m_dir.path() + QStringLiteral("/front.ini");
 
     QStringList args;

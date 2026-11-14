@@ -10,7 +10,9 @@
 //      人工置数的遥信调度一带 SB、调度二不带；
 //    - 组召唤（QOI 21）否定确认，不回数据；
 //    - 遥测越过满度以 COT 3 上送，码值截到满码值并置 OV；遥信品质变化（封锁）以 COT 3 上送；
-//    - 电能召唤回遥脉；遥控选择写进命令队列，信号号是 RTCONTROL 的，设备没有结果时超时否定。
+//    - 电能召唤回遥脉；遥控选择写进命令队列，信号号是 RTCONTROL 的，设备没有结果时超时否定；
+//    - 起 arp_scada，经人工操作队列（writeManual）真实置数一个遥测、一个遥信，封锁一个遥信：调度一收到 SB 或 BL，
+//      调度二（不带置数标识）收到的同一遥信没有 SB，值都对，都不置 IV。
 // 全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
@@ -32,6 +34,7 @@
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QProcess>
 #include <QtCore/QRandomGenerator>
 #include <QtCore/QTemporaryDir>
@@ -40,6 +43,7 @@
 #include <QtNetwork/QTcpSocket>
 
 #include <cmath>
+#include <cstring>
 #include <functional>
 
 namespace {
@@ -607,6 +611,94 @@ bool checkSecond(Master& two)
     return true;
 }
 
+// scada 进程：执行人工置数、封锁（只有它消费人工操作队列）。本机记录写在临时目录里。
+class ScadaHost {
+public:
+    ScadaHost() : m_process() {}
+
+    ~ScadaHost()
+    {
+        if (m_process.state() != QProcess::NotRunning) {
+            m_process.kill();
+            m_process.waitForFinished(2000);
+        }
+    }
+
+    bool start(const QString& instance, const QString& dbIni, const QString& dir)
+    {
+        const QString localIni = QDir(dir).filePath(QStringLiteral("scada_local.ini"));
+        const QString body = QStringLiteral("[manual]\nkeep=true\nfile=%1\n")
+                                 .arg(QDir(dir).filePath(QStringLiteral("scada_manual.json")));
+        if (!writeText(localIni, body)) {
+            return false;
+        }
+        m_process.start(QStringLiteral(ARP_FRONT_SCADA_PATH),
+                        QStringList() << QStringLiteral("--instance") << instance << QStringLiteral("--db-config")
+                                      << dbIni << QStringLiteral("--local-config") << localIni);
+        return m_process.waitForStarted(kWaitMs);
+    }
+
+private:
+    QProcess m_process;
+};
+
+bool sendManual(int action, int pointType, qint64 pointId, double value)
+{
+    arp::rtdb::ManualCommand command;
+    std::memset(&command, 0, sizeof(command));
+    command.action = action;
+    command.pointType = pointType;
+    command.pointId = pointId;
+    command.value = value;
+    std::strncpy(command.operatorName, "dispatch-check", sizeof(command.operatorName) - 1);
+    return arp::rtdb::RtdbMng::instance().writeManual(command) == arp::rtdb::kOk;
+}
+
+// 经 scada 真实置数、封锁后，调度一、调度二收到的变化（COT 3）。值和品质逐字节核对，都不应置 IV。
+bool checkManual(Master& one, Master& two, const QString& instance, const QString& dbIni, const QString& dir)
+{
+    // 前面几步直接写过 2101、2102 的品质，先恢复成现场的好值，再交给 scada 做人工操作。
+    if (!writeDigital(2101, 1.0, 0) || !writeDigital(2102, 0.0, 0)) {
+        return fail(QStringLiteral("恢复遥信现场值失败"));
+    }
+    ScadaHost scada;
+    if (!scada.start(instance, dbIni, dir)) {
+        return fail(QStringLiteral("scada 没有起来"));
+    }
+    if (!sendManual(arp::rtdb::ManualActionSet, arp::rtdb::ManualPointAnalog, 3103, 55.5)
+        || !sendManual(arp::rtdb::ManualActionSet, arp::rtdb::ManualPointDigital, 2101, 0.0)
+        || !sendManual(arp::rtdb::ManualActionBlock, arp::rtdb::ManualPointDigital, 2102, 0.0)) {
+        return fail(QStringLiteral("写人工操作队列失败"));
+    }
+    Iec104Object analog;
+    Iec104Object setOne;
+    Iec104Object blocked;
+    Iec104Object setTwo;
+    const bool arrived = pumpUntil(
+        [&]() {
+            return one.lastObject(arp::protocol::M_ME_NC_1, kCotSpontaneous, 1, &analog) && analog.hasReal
+                   && std::fabs(analog.realValue - 55.5f) < 1e-4 && analog.infoByte == kQualitySubstituted
+                   && one.lastObject(arp::protocol::M_SP_NA_1, kCotSpontaneous, 11, &setOne)
+                   && setOne.infoByte == kQualitySubstituted
+                   && one.lastObject(arp::protocol::M_SP_NA_1, kCotSpontaneous, 12, &blocked)
+                   && blocked.infoByte == kQualityBlocked
+                   && two.lastObject(arp::protocol::M_SP_NA_1, kCotSpontaneous, 1, &setTwo)
+                   && setTwo.infoByte == 0;
+        },
+        kWaitMs * 2);
+    if (!arrived) {
+        return fail(QStringLiteral("人工置数、封锁后调度收到的值或品质不对（遥测 QDS %1、置数遥信 %2、"
+                                   "封锁遥信 %3、调度二遥信 %4）")
+                        .arg(analog.infoByte, 2, 16, QLatin1Char('0'))
+                        .arg(setOne.infoByte, 2, 16, QLatin1Char('0'))
+                        .arg(blocked.infoByte, 2, 16, QLatin1Char('0'))
+                        .arg(setTwo.infoByte, 2, 16, QLatin1Char('0')));
+    }
+    arp::front::writeStdout(QStringLiteral(
+        "dispatch: manual set via scada sends SB (stripped on SBFLAG=0), block sends BL, no IV\n"));
+    return true;
+}
+
 bool runEndToEnd(const QString& dbIni, const QString& frontIni)
 {
     RtdbHost host;
@@ -630,8 +722,8 @@ bool runEndToEnd(const QString& dbIni, const QString& frontIni)
     if (ok) {
         Master one(port1, kCommonAddress1);
         Master two(port2, kCommonAddress2);
-        ok =
-            checkStation(one) && checkGroupAndChanges(one) && checkControl(one) && checkSecond(two);
+        ok = checkStation(one) && checkGroupAndChanges(one) && checkControl(one) && checkSecond(two)
+             && checkManual(one, two, host.instance(), dbIni, QFileInfo(dbIni).absolutePath());
     }
     runtime.stop();
     arp::rtdb::RtdbMng::instance().close();
