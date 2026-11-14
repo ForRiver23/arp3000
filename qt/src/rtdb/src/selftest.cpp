@@ -727,6 +727,43 @@ void testManual()
     db.close();
 }
 
+// 节点角色与确认、命令队列的只读游标（布局 9）。
+void testNodeRoleAndCursors()
+{
+    RtdbMng &db = RtdbMng::instance();
+    db.close();
+    expectEq(db.nodeRole(), -1, "node role when closed");
+    Capacity capacity = capOf(1, 1, 1, 1, 1, 4);
+    capacity.ackQueue = 4;
+    reopen(capacity, "role open");
+    expectEq(db.nodeRole(), arp::rtdb::NodeRoleUnknown, "node role starts unknown");
+    expectStatus(db.setNodeRole(arp::rtdb::NodeRoleStandby), kOk, "set standby");
+    expectEq(db.nodeRole(), arp::rtdb::NodeRoleStandby, "node role standby");
+    expectStatus(db.setNodeRole(7), kBadArgument, "node role out of range");
+    expectEq(db.nodeRole(), arp::rtdb::NodeRoleStandby, "bad role leaves the role");
+
+    arp::rtdb::QueueCursor ackCursor = db.cursorAtEnd(arp::rtdb::kQueueAck);
+    arp::rtdb::QueueCursor commandCursor = db.cursorAtEnd(arp::rtdb::kQueueCommand);
+    arp::rtdb::AckValue ack;
+    std::memset(&ack, 0, sizeof(ack));
+    ack.YXSIGNALID = 5;
+    std::strcpy(ack.ackPerson, "op");
+    expectStatus(db.writeAck(ack), kOk, "ack written");
+    expectStatus(db.writeCommand(makeCommand(9, 0, 1, 0.0)), kOk, "command written");
+    arp::rtdb::AckValue popped;
+    expectTrue(db.popAck(&popped), "ack consumed by scada");
+    std::vector<arp::rtdb::AckValue> acks;
+    std::uint64_t lost = 0;
+    expectEq(db.readAckSince(&ackCursor, &acks, 8, &lost), 1, "ack cursor still reads it");
+    expectTrue(acks.size() == 1 && acks[0].YXSIGNALID == 5 && lost == 0, "ack cursor record");
+    expectEq(db.readAckSince(&ackCursor, &acks, 8, &lost), 0, "ack cursor at end");
+    std::vector<CommandValue> commands;
+    expectEq(db.readCommandSince(&commandCursor, &commands, 8, &lost), 1, "command cursor reads");
+    expectTrue(commands.size() == 1 && commands[0].CTRLSIGNALID == 9, "command cursor record");
+    expectEq(db.commandCount(), 1, "command cursor does not consume");
+    db.close();
+}
+
 // 跨进程后端的入口检查。真正的跨进程读写在 arp_rtdb_ipc_check 里做。
 void testSharedGuards()
 {
@@ -766,6 +803,7 @@ int main(int argc, char *argv[])
     testBatchPopAndImages();
     testYmQueue();
     testManual();
+    testNodeRoleAndCursors();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");

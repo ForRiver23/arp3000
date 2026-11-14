@@ -434,7 +434,7 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->manualCapacity = static_cast<std::uint32_t>(capacity.manualQueue);
     header->manualOffset = layout.manualOffset;
     initQueue(block, layout.manualOffset, capacity.manualQueue);
-    header->reserved = 0;
+    header->nodeRole = 0;
 }
 
 bool fitsInt(std::uint32_t value)
@@ -1815,6 +1815,12 @@ QueueCursor RtdbMng::cursorAtEnd(QueueKind kind) const
     case kQueueYm:
         offset = header->ymOffset;
         break;
+    case kQueueAck:
+        offset = header->ackOffset;
+        break;
+    case kQueueCommand:
+        offset = header->cmdOffset;
+        break;
     default:
         return cursor;
     }
@@ -2133,6 +2139,71 @@ int RtdbMng::readManualPoints(int pointType, std::vector<std::int64_t> *ids,
                              ids, states);
     }
     return 0;
+}
+
+WriteStatus RtdbMng::setNodeRole(int role)
+{
+    if (role < NodeRoleUnknown || role > NodeRoleStandby) {
+        return kBadArgument;
+    }
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    shmHeader(impl_->block)->nodeRole = static_cast<std::uint32_t>(role);
+    return kOk;
+}
+
+int RtdbMng::nodeRole() const
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return -1;
+    }
+    return static_cast<int>(shmHeader(impl_->block)->nodeRole);
+}
+
+int RtdbMng::readAckSince(QueueCursor *cursor, std::vector<AckValue> *out, int maxCount,
+                          std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), AckValue());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->ackOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
+}
+
+int RtdbMng::readCommandSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
+                              std::uint64_t *lost) const
+{
+    if (cursor == nullptr || out == nullptr || lost == nullptr || maxCount <= 0) {
+        return 0;
+    }
+    out->assign(static_cast<std::size_t>(maxCount), CommandValue());
+    *lost = 0;
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        out->clear();
+        return 0;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    const int count = readSince(impl_->block, header->cmdOffset, &cursor->next, out->data(),
+                                maxCount, lost);
+    out->resize(static_cast<std::size_t>(count));
+    return count;
 }
 
 } // namespace rtdb
