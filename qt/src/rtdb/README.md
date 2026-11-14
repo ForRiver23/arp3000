@@ -133,6 +133,11 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
   - `createShared` 遇到同名段时同样判断，是残留就回收后再建；有进程挂接的段不动，仍返回 `kAlreadyOpen`。
   - 建段进程还活着而段头没写好，是宿主正在建段，不算残留。
 - 残留段里 Qt 自己的锁（System V 信号量）由下一次同名 `createShared` 接管，宿主正常退出时一并删除。
+- `attachShared` 在宿主建好段之前不调 Qt 的 `attach()`，直接返回 `kNoSegment`：附着方每次 `attach()` 都会在 Qt 内部锁
+  （System V 信号量）不存在时建一个并「拥有」它，下一次又删掉它，宿主建段恰好拿到这个信号量时加锁失败、退出。
+  判断用键文件推出段的键查段本身在不在，不只看键文件：崩溃残留的键文件（段已被清掉，或重启后临时目录还在）
+  不能让附着方照旧轮询。`rtdb_term` 场景 3 实测（3 个子进程不停附着，宿主同时启动，一半轮次先放残留键文件）：
+  不做判断 200 轮宿主失败 11 轮；只看键文件 200 轮失败 7 轮，都在有残留键文件的轮次；查段本身 800 轮 0 失败。
 - 自检收尾都让宿主正常退出（Linux 发 SIGTERM），不留段和信号量。
 
 ## 目标清单
@@ -144,7 +149,7 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 | arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查 |
 | arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒 |
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
-| arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建 |
+| arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建；宿主启动时附着方正在轮询（含崩溃残留键文件），宿主每次建段成功（`--race-rounds` 改轮数，缺省 16） |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
 | arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
