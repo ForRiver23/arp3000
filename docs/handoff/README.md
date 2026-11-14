@@ -10,6 +10,17 @@
 | 报表 / 计算 | 见下文「报表与计算」 | `lane/report` | report、calc、third_party | Opus |
 | 简单修改 | [cleanup.md](cleanup.md) | `lane/cleanup` | 按任务指定 | Haiku 5.5，effort xhigh |
 
+## 〇′、第二次恢复（2026-11-14）
+
+- `front_dispatch` 偶发失败查清：与 e016f58 无关，是附着方在 arp_rtdbmng 建段前轮询 `QSharedMemory::attach()`，
+  创建又删除 Qt 内部锁信号量，宿主恰好拿到它时建段失败退出（基线上也约三次一败）。c59cb02（rtdb，键文件出现前不 attach）、
+  474a972（front 自检先 SIGTERM 宿主，不留残留段）。之后单跑 30 次 0 失败。
+- 基线 `lane/l6-ui` = 964bd7f（含 e016f58、上面两处修复），整树 110 项 ctest -j3 全过，已推送。
+- 分道重新开工：界面（调色板补丁 → 电压等级自动识别 → 通讯中断显示核对品质位 → 9～12 设计稿）、
+  性能（事件同步补丁 → hisstore 午夜写库不阻塞采样 → 实时计算进程接 arp_calc）、
+  数据（dbmaint 页补丁收尾 → 实时窗口接真实数据路径 → 对点页 → 统一在线修改提交入口）、
+  简单修改（编译警告、死代码、两处界面文字）。协议分道等五防资料，暂不开。
+
 ## 〇、第二次暂停时的状态（2026-11-14）
 
 - 基线 `lane/l6-ui` = 26a6d85（GitHub 上），整树 110 项 ctest 全过。
