@@ -23,6 +23,7 @@
 #include "arp/ui/tool_bar.h"
 #include "arp/ui/widgets.h"
 #include "realtime_page.h"
+#include "arp/report/report_auto_printer.h"
 #include "arp/report/report_page.h"
 
 #include <QAction>
@@ -160,7 +161,10 @@ TaskBar::TaskBar(QWidget *parent)
       m_loginMinutes(kDefaultLoginMinutes),
       m_refresher(nullptr),
       m_directory(new MemoryUserDirectory),
-      m_studioAfterLogin(false)
+      m_studioAfterLogin(false),
+      m_reportDb(nullptr),
+      m_reportSettings(nullptr),
+      m_reportPrinter(nullptr)
 {
     setObjectName(QStringLiteral("taskbar"));
     setWindowTitle(tr("任务栏"));
@@ -721,7 +725,39 @@ QWidget *TaskBar::toolWindow(QWidget **slot, const QString &title, const std::fu
 
 void TaskBar::onOpenReport()
 {
-    toolWindow(&m_reportWindow, tr("报表"), []() -> QWidget * { return new arp::report::ReportPage; });
+    toolWindow(&m_reportWindow, tr("报表"), [this]() -> QWidget * {
+        arp::report::ReportPage *page = new arp::report::ReportPage;
+        page->setSettings(m_reportSettings);
+        // 没有配置库连接（纯监视站）时报表页只提示没有连接，不去查库。
+        if (m_reportDb != nullptr) {
+            page->setDatabase(m_reportDb);
+        }
+        return page;
+    });
+}
+
+void TaskBar::attachReportDatabase(arp::db::Database *db, QSettings *settings)
+{
+    delete m_reportPrinter;
+    m_reportPrinter = nullptr;
+    m_reportDb = db;
+    m_reportSettings = settings;
+    // 报表窗已经打开时，它也要换上新的连接和页面设置，免得一直拿着旧的（收尾时清成空）。
+    arp::report::ReportPage *page = qobject_cast<arp::report::ReportPage *>(m_reportWindow);
+    if (page != nullptr) {
+        page->setSettings(settings);
+        page->setDatabase(db);
+    }
+    if (db == nullptr || !arp::report::ReportAutoPrinter::isEnabledOnThisMachine(settings)) {
+        return;
+    }
+    m_reportPrinter = new arp::report::ReportAutoPrinter(db, this);
+    m_reportPrinter->setSettings(settings);
+    connect(m_reportPrinter, &arp::report::ReportAutoPrinter::reportFailed, this,
+            [this](qint64, const QString &message) {
+                m_messageLabel->setText(tr("自动打印失败：%1").arg(message));
+            });
+    m_reportPrinter->start();
 }
 
 /* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。 */

@@ -14,6 +14,7 @@
 class QAction;
 class QLabel;
 class QMenu;
+class QSettings;
 class QSize;
 class QTimer;
 class QToolButton;
@@ -24,6 +25,10 @@ class RealtimeWindow;
 
 namespace db {
 class Database;
+}
+
+namespace report {
+class ReportAutoPrinter;
 }
 
 namespace ui {
@@ -108,6 +113,9 @@ public:
     QMenu *startMenu() const;
     /* 告警流：库已打开时才启动，每 periodMs 毫秒读一次事件表，新事件进告警窗。库由调用方持有。 */
     void attachAlarmFeed(arp::db::Database *db, const arp::canvas::RuntimeCatalog &catalog, int periodMs);
+    /* 报表接入：配置库连接交给报表页（db 为空就不交）；本机设置 report/autoPrint 打开时才启动自动打印。
+     * 库由调用方持有，必须已打开并比任务栏活得久。settings 为空时用缺省的 QSettings。 */
+    void attachReportDatabase(arp::db::Database *db, QSettings *settings = nullptr);
 
 private slots:
     void onSwitchClicked(const QString &elementId);
@@ -172,6 +180,9 @@ private:
     arp::ui::Session m_session;
     std::unique_ptr<arp::ui::UserDirectory> m_directory;
     bool m_studioAfterLogin;
+    arp::db::Database *m_reportDb;
+    QSettings *m_reportSettings;
+    arp::report::ReportAutoPrinter *m_reportPrinter;
 };
 
 } // namespace client
