@@ -275,6 +275,11 @@ bool LocalKeyOverlaySource::load(QVector<PortConfig>* ports, QString* error) con
     return loadChannels(ports, &forwards, error);
 }
 
+bool LocalKeyOverlaySource::loadWfTables(wf::WfTables* tables, QString* error) const
+{
+    return m_inner.loadWfTables(tables, error);
+}
+
 bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
                                          QString* error) const
 {

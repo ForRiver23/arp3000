@@ -295,6 +295,7 @@ PortConfig dispatchConfigOf(const config::ConfigSnapshot& snapshot, const PointI
     const config::ConfigRow<acquire::CFGCOMMPORT>* port = dispatchPortOf(snapshot, dispatch);
     if (port != nullptr) {
         config.port = commPortLinkOf(port->row);
+        config.channelName = port->row.PORTNAME.trimmed();
         dispatchPortIds->insert(port->row.PORTID);
         if (dispatch.isNull(QStringLiteral("PROTOCOLID")) || protocolId == 0) {
             protocolId = port->row.PORTPROTOCOLID;

@@ -84,7 +84,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
 | `arp_front_transport` | 库 | | 字节传输：TCP 客户端、TCP 服务端、串口、进程内内存传输。链 `arp_protocol`、Qt5 Core、Network、SerialPort。只要一条链路的模块（如五防装置链路 `arp_wf`）只链它。 |
-| `arp_front_io` | 库 | | 驱动、端口通道、写实时库、报文监视推送。公开链接 `arp_front_transport`，另链 `arp_protocol`、`arp_rtdb`、`arp_proto_debug`。 |
+| `arp_front_io` | 库 | | 驱动、端口通道、写实时库、报文监视推送、调度遥控的五防。公开链接 `arp_front_transport`、`arp_wf`（`arp_wf` 只依赖 `arp_front_transport`，不成环），另链 `arp_protocol`、`arp_rtdb`、`arp_proto_debug`。 |
 | `arp_front` | 产品程序 | | 前置进程。`--instance` 必填，`--config` 缺省 `conf/front.ini`，`--run-for-ms` 缺省 0（一直运行），`--help`、`--version`。 |
 | `arp_front_loopback_check` | 自检 | `front_loopback` | 回环自检：IEC 104 STARTDT、总召唤、遥信遥测核对；Modbus TCP 读寄存器。 |
 | `arp_front_control_check` | 自检 | `front_control` | 遥控下行：阶段命令写进遥控下行队列，核对选择、执行、超时、撤销的结果，以及命令队列里的操作员请求不被前置取走。 |
@@ -94,7 +94,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_link_quality_check` | 自检 | `front_link_quality` | 通讯中断与异常应答时点的品质、Modbus RTU 写命令的时机：Modbus RTU 异常应答时该点置无效、正常应答恢复；轮询等应答时下发的写命令排队，应答收完再静默 3.5 个字符才发；对端静默到重试耗尽、IEC 104 子站断开后，端口下的点置无效（IV）、值保持；对端恢复后回到有效。 |
 | `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，按端口周期再次总召唤，全程没有重复帧。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
-| `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤，遥控选择写入命令队列与超时否定；最后起 arp_scada，经人工操作队列真实置数一个遥测和一个遥信、封锁一个遥信，核对调度一收到 SB 或 BL、调度二（SBFLAG=0）不带 SB，值对且不置 IV。 |
+| `arp_front_dispatch_check` | 自检 | `front_dispatch` | 调度转发装配与端到端：临时 SQLite 库装调度合成夹具，核对装配（调度口不当采集口、停用通道、公共地址、上送形式、满度值、系数、跳过的行）；起实时库宿主和 FrontRuntime，两个测试主站核对短浮点、归一化、标度化码值，置数标识开关两种，组召唤否定，越过满度置 OV，品质变化上送，电能召唤；遥控经五防（一体化、闭锁投入）：规则满足时选择写入命令队列，带五防结果 1 与操作人「调度：通道名」，没有设备结果时超时否定，规则不满足时立即否定确认、命令队列没有新命令；起 arp_scada，经人工操作队列真实置数一个遥测和一个遥信、封锁一个遥信，核对调度一收到 SB 或 BL、调度二（SBFLAG=0）不带 SB，值对且不置 IV；再起 arp_scada，另一请求已选择遥控 7102 时调度选择 7102 被 scada 拒绝，前置按 scada 的结论立即回否定确认。 |
 | `arp_front_forward_check` | 自检 | `front_forward` | 调度转发自检：104 主站连子站，核对 STARTDT、总召唤、变化上送（COT 3）、遥控选择和执行写入命令队列、未配置点否定确认。 |
 
 `arp_front_io` 这个库名是因为 `arp_front` 留给前置进程。
@@ -110,7 +110,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 - 调度转发只做 IEC 104（CFGDIAODU.PROTOCOLID 为 104）；其他调度规约的通道跳过并写日志。前置只用 `--config` 读 ini（不带 `--db`）时没有调度转发。
 - 调度转发只发单点遥信（M_SP），双点遥信、遥设（YS）、DDFUN/DDINF（103 调度）、HTSEQID、LOCKSVG、CFGDIAODU 的 NUMYC_*/NUMYX_* 点数都还不用；YCRANGE 疑为死区，未用于变化判断（变化按码值或品质变了就送）。
 - 遥脉上送只带 IV：BCR 没有 SB、BL 位，而 STATUS 的 0x20 在遥脉上是置数（不是进位 CY）。
-- 调度遥控：选择等设备结果后回 ACTCON；执行写入命令队列即回 ACTCON，设备结果到达后回 ACTTERM；结果或超时为否定时回否定 ACTTERM。结果来自端口通道的 `controlFinished` 信号（`onControlFinished`），由装配时连接。没有读 rtdb 的遥控结果队列：scada 消费该队列写 HTOPERATIONLOG，rtdb 没有不消费的读法。
+- 调度遥控：选择等设备结果后回 ACTCON；执行写入命令队列即回 ACTCON，设备结果到达后回 ACTTERM；结果或超时为否定时回否定 ACTTERM。成功以端口通道的 `controlFinished` 信号（`onControlFinished`）为准；scada 的拒绝、超时从结果队列的只读游标读（`source` 为 scada 的结论），对上等待项立即回否定。
 - 对时命令（C_CS_NA_1）按否定确认处理，不改本机时钟。
 - 双网的工作侧按先连上的一侧确定。双网切换、会话重建都在自检里验证过；重建只在所有侧断开或会话超时后发生。
 - 一侧断开走另一侧，两侧都断开后，驱动丢弃会话并用新会话重连，序号复位。
@@ -153,8 +153,10 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
   调度看到的是正常值；断面和本站显示不受影响。SOE 转发同样按这个开关。
 - 站召唤回全部点；组召唤（QOI 21..36）否定确认：转发表没有分组列。
 - 变化上送比较的是码值和品质：工程值变了但码值没变不送；品质变了（如封锁、置数）即使值不变也送。
-- 遥控：选择、执行、撤销写进实时库命令队列（操作员请求同一条路），经 scada 状态机后由前置的遥控下行送到装置；
-  装置结果经端口通道的 `controlFinished` 回到调度转发通道，选择回 ACTCON、执行回 ACTTERM，超时否定。
+- 遥控：选择、执行先经五防（见下节「调度遥控与五防」），允许下发的与撤销一起写进实时库命令队列
+  （操作员请求同一条路），经 scada 状态机后由前置的遥控下行送到装置；装置结果经端口通道的 `controlFinished`
+  回到调度转发通道，选择回 ACTCON、执行回 ACTTERM，超时否定。scada 拒绝的（结果队列里 scada 写的结论，
+  只读游标 `readControlResultSince` 读，不出队）立即回否定：选择、撤销回否定 ACTCON / DEACTCON，执行回否定 ACTTERM。
 - 子站会话的端口参数按连接本身填（地址取对端、端口打开）：库里子站端口的 PARANETADDR 常常是空的。
 
 本机键（`[CFGDIAODU.<DIAODUID>]`）：
@@ -166,6 +168,27 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `COMMONADDRESS` | 库里的 SLAVESTATIONID | 覆盖公共地址 |
 | `PARANETPORT`、`PARANETADDR` | 库里挂接端口的取值 | 覆盖监听端口（正向隔离时是隔离装置的映射端口和地址） |
 | `ISOLATION`、`GIPERIOD`、`CP56TIMEBASE` 等 | 见下文 | 与采集端口同义 |
+
+## 调度遥控与五防
+
+用户 2026-11-14 定：调度经 IEC 104 转发下来的遥控要经五防，规则与客户端、scada 相同（`arp_wf` 的
+`wf_convention.h`：五防闭锁 SYSINFOTABLE.WFLOCK 是总开关，WFINVALIDYK 非 0 时闭锁投入下五防不可用仍允许）。
+
+- 装配：`FrontRuntime` 有调度转发通道时，经端口配置的同一来源（`PortConfigSource::loadWfTables`，读库的来源用
+  `arp_wf` 的 `WfConfigLoader`）装五防配置，建 `arp_wf` 的五防入口 `Gate`，实时断面读本进程附着的实时库
+  （`RtdbStateView`），交给每条调度转发通道（`Iec104ForwardChannel::setWf`）。启动日志写一句当前方式。
+  - 一体化：按 CFGWFRULE 校验。
+  - 独立五防装置：前置要自己连五防机，厂家规约驱动还没有，按「没有接入五防装置」处理，即五防不可用
+    （闭锁投入时只有 WFINVALIDYK 非 0 的遥控允许，闭锁退出时都允许）。
+  - 五防配置读不出：调度遥控一律按五防不可用拒绝。
+- 选择、执行：按遥控信号号和操作经 `Gate` 校验。不允许下发的不写命令，回否定确认（P/N=1），原因写日志；
+  允许的照实带五防结果（`wfResult`、`wfRuleId`，用 `controlOrderOf` 填）写进命令队列，操作人写
+  「调度：<调度通道挂接端口的 CFGCOMMPORT.PORTNAME>」，没有监护人，票号、项号为 0。按设置允许、闭锁退出时仍允许的，
+  日志里照实记一句。撤销不经五防。
+- **待确认**：独立五防装置方式下前置与客户端会各连五防机一次（各有自己的五防入口），厂家装置是否允许多个连接未知；
+  不允许时要改成由一处连五防机、另一处经它转问。
+- **已知限制**：scada 的结论没有请求编号，前置按遥控信号号与阶段对最早的等待项（只看不带票号的结论）。
+  同一遥控同时有客户端和调度两路请求时可能对错；要彻底分开需要命令与结论带请求编号（实时库归平台运行分道）。
 
 ## 规约参数的来源与优先级
 
