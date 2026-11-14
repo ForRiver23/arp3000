@@ -228,3 +228,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/maint/CMakeLists.txt)
     add_subdirectory(src/maint)
 endif()
+
+# 五防 arp_wf（协议分道）：一体化规则校验用 arp_calc，独立五防装置链路用 arp_front_transport，排在它们之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/wf/CMakeLists.txt)
+    add_subdirectory(src/wf)
+endif()

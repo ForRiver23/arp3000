@@ -1,0 +1,249 @@
+#include "arp/wf/wf_config_loader.h"
+
+#include "sql_support.h"
+
+#include "arp/config/config_loader.h"
+#include "arp/db/database.h"
+
+#include <QList>
+
+namespace arp {
+namespace wf {
+
+namespace {
+
+template <typename Row>
+QList<Row> rowsOf(const QList<config::ConfigRow<Row>> &rows) {
+    QList<Row> out;
+    for (const config::ConfigRow<Row> &row : rows) {
+        out.append(row.row);
+    }
+    return out;
+}
+
+// 读一张表：select 是列清单，fill 按列序装一行。
+template <typename Row, typename Fill>
+bool loadTable(db::Database &db, const QString &table, const QString &select, Fill fill,
+               QList<Row> *out, QString *error) {
+    QList<DbRow> rows;
+    const QString statement = QStringLiteral("SELECT %1 FROM %2").arg(select, table);
+    if (!db.queryRows(statement, QList<DbParam>(), &rows, error)) {
+        *error = QStringLiteral("%1: %2").arg(table, *error);
+        return false;
+    }
+    out->clear();
+    for (const DbRow &row : rows) {
+        sql::Cells cells(row);
+        Row value;
+        fill(cells, &value);
+        out->append(value);
+    }
+    return true;
+}
+
+bool loadSysParams(db::Database &db, QList<arp::CFGWFSYSPARAM> *out, QString *error) {
+    const QString select = QStringLiteral(
+        "ID, ISWFFORCEDINTO, ISHAVEMONITORMODE, WFINITIALSTATE, ISNEEDINPUTTICKETINFO, "
+        "ISUSEDXKMANAGE, ISPICINTEGRATIVE, WFLAYER, MONITORLAYER, INFOONENTERTICKET, "
+        "INFOONENDTICKET, ISSENDTIPINFO, ISUSEALARMVOICE, VOICETYPE, ISNEEDREHEARSEBEFOREEXE, "
+        "ISNEEDCHECKAFTERTICKET, TICKETNAMEPATTERN, ISTIPINFOAUTOCOFIRM, ISPOPUPCOFIRMDLG");
+    return loadTable(
+        db, QStringLiteral("CFGWFSYSPARAM"), select,
+        [](sql::Cells &c, arp::CFGWFSYSPARAM *r) {
+            r->ID = c.integer();
+            r->ISWFFORCEDINTO = c.integer();
+            r->ISHAVEMONITORMODE = c.integer();
+            r->WFINITIALSTATE = c.integer();
+            r->ISNEEDINPUTTICKETINFO = c.integer();
+            r->ISUSEDXKMANAGE = c.integer();
+            r->ISPICINTEGRATIVE = c.integer();
+            r->WFLAYER = c.integer();
+            r->MONITORLAYER = c.integer();
+            r->INFOONENTERTICKET = c.text();
+            r->INFOONENDTICKET = c.text();
+            r->ISSENDTIPINFO = c.integer();
+            r->ISUSEALARMVOICE = c.integer();
+            r->VOICETYPE = c.integer();
+            r->ISNEEDREHEARSEBEFOREEXE = c.integer();
+            r->ISNEEDCHECKAFTERTICKET = c.integer();
+            r->TICKETNAMEPATTERN = c.text();
+            r->ISTIPINFOAUTOCOFIRM = c.integer();
+            r->ISPOPUPCOFIRMDLG = c.integer();
+        },
+        out, error);
+}
+
+bool loadRules(db::Database &db, QList<arp::CFGWFRULE> *out, QString *error) {
+    const QString select = QStringLiteral(
+                               "ID, RULEID, SITEID, WFEQUIPSN, RULETYPE, WFEXP, "
+                               "WFRULEMIDCODEFILEID, VALID, %1")
+                               .arg(sql::dateColumn(db, "LASTMODIFYTIME"));
+    return loadTable(
+        db, QStringLiteral("CFGWFRULE"), select,
+        [](sql::Cells &c, arp::CFGWFRULE *r) {
+            r->ID = c.integer();
+            r->RULEID = c.integer();
+            r->SITEID = c.integer();
+            r->WFEQUIPSN = c.text();
+            r->RULETYPE = c.integer();
+            r->WFEXP = c.text();
+            r->WFRULEMIDCODEFILEID = c.integer();
+            r->VALID = c.integer();
+            r->LASTMODIFYTIME = c.date();
+        },
+        out, error);
+}
+
+bool loadWarningTypes(db::Database &db, QList<arp::CFGWFRULEWARNINGTYPE> *out, QString *error) {
+    return loadTable(
+        db, QStringLiteral("CFGWFRULEWARNINGTYPE"),
+        QStringLiteral("ID, WARNINGTYPEID, WARNINGCODE, WARNINGINFO"),
+        [](sql::Cells &c, arp::CFGWFRULEWARNINGTYPE *r) {
+            r->ID = c.integer();
+            r->WARNINGTYPEID = c.integer();
+            r->WARNINGCODE = c.integer();
+            r->WARNINGINFO = c.text();
+        },
+        out, error);
+}
+
+bool loadDefaultTerms(db::Database &db, QList<arp::CFGWFDEFAULTOPERTERM> *out, QString *error) {
+    const QString select = QStringLiteral(
+        "ID, OPERTERMID, EQUIPTYPEID, OPERTYPE, SITEID, VOLTAGEID, OPERTERMTYPE, "
+        "STATUSBEFOREOPER, STATUSAFTEROPER, STATUSDESCBEFOREOPER, STATUSDESCAFTEROPER, "
+        "OPERATEDESC, OPERTERM, INFOBEFOREOPER, INFOAFTEROPER, SELECTINFOBEFOREANDAFTEROPER, "
+        "OTHERTIPINFO");
+    return loadTable(
+        db, QStringLiteral("CFGWFDEFAULTOPERTERM"), select,
+        [](sql::Cells &c, arp::CFGWFDEFAULTOPERTERM *r) {
+            r->ID = c.integer();
+            r->OPERTERMID = c.integer();
+            r->EQUIPTYPEID = c.integer();
+            r->OPERTYPE = c.integer();
+            r->SITEID = c.integer();
+            r->VOLTAGEID = c.integer();
+            r->OPERTERMTYPE = c.integer();
+            r->STATUSBEFOREOPER = c.integer();
+            r->STATUSAFTEROPER = c.integer();
+            r->STATUSDESCBEFOREOPER = c.text();
+            r->STATUSDESCAFTEROPER = c.text();
+            r->OPERATEDESC = c.text();
+            r->OPERTERM = c.text();
+            r->INFOBEFOREOPER = c.text();
+            r->INFOAFTEROPER = c.text();
+            r->SELECTINFOBEFOREANDAFTEROPER = c.text();
+            r->OTHERTIPINFO = c.text();
+        },
+        out, error);
+}
+
+bool loadEquipTerms(db::Database &db, QList<arp::CFGWFEQUIPOPERTERM> *out, QString *error) {
+    const QString select = QStringLiteral(
+        "ID, EQUIPOPERTERMID, EQUIPID, OPERTERMID, EQUIPOPERTERM, INFOBEFOREOPER, "
+        "INFOAFTEROPER, SELECTINFOBEFOREANDAFTEROPER, OTHERTIPINFO");
+    return loadTable(
+        db, QStringLiteral("CFGWFEQUIPOPERTERM"), select,
+        [](sql::Cells &c, arp::CFGWFEQUIPOPERTERM *r) {
+            r->ID = c.integer();
+            r->EQUIPOPERTERMID = c.integer();
+            r->EQUIPID = c.integer();
+            r->OPERTERMID = c.integer();
+            r->EQUIPOPERTERM = c.text();
+            r->INFOBEFOREOPER = c.text();
+            r->INFOAFTEROPER = c.text();
+            r->SELECTINFOBEFOREANDAFTEROPER = c.text();
+            r->OTHERTIPINFO = c.text();
+        },
+        out, error);
+}
+
+bool loadLinkDefines(db::Database &db, QList<arp::CFGWFLINKDEFINE> *out, QString *error) {
+    return loadTable(
+        db, QStringLiteral("CFGWFLINKDEFINE"),
+        QStringLiteral("ID, EQUIPID, OPERTERMID, OPERINSERTBEFORE, OPERINSERTAFTER"),
+        [](sql::Cells &c, arp::CFGWFLINKDEFINE *r) {
+            r->ID = c.integer();
+            r->EQUIPID = c.integer();
+            r->OPERTERMID = c.integer();
+            r->OPERINSERTBEFORE = c.text();
+            r->OPERINSERTAFTER = c.text();
+        },
+        out, error);
+}
+
+bool loadTicketTemplates(db::Database &db, QList<arp::CFGWFTICKETTEMPLATEPARA> *out,
+                         QString *error) {
+    const QString select = QStringLiteral(
+        "ID, TICKETNO, TICKETNOLENGTH, PREFIXOFTICKETNO, TICKETNOGROWMODE, TASKNAMESHOW, "
+        "UPFOLLOWPROP, UPFOLLOWDESC, DOWNFOLLOWPROP, DOWNFOLLOWDESC, TICKETPRINTFILEID");
+    return loadTable(
+        db, QStringLiteral("CFGWFTICKETTEMPLATEPARA"), select,
+        [](sql::Cells &c, arp::CFGWFTICKETTEMPLATEPARA *r) {
+            r->ID = c.integer();
+            r->TICKETNO = c.integer();
+            r->TICKETNOLENGTH = c.integer();
+            r->PREFIXOFTICKETNO = c.text();
+            r->TICKETNOGROWMODE = c.integer();
+            r->TASKNAMESHOW = c.integer();
+            r->UPFOLLOWPROP = c.integer();
+            r->UPFOLLOWDESC = c.text();
+            r->DOWNFOLLOWPROP = c.integer();
+            r->DOWNFOLLOWDESC = c.text();
+            r->TICKETPRINTFILEID = c.integer();
+        },
+        out, error);
+}
+
+bool loadHosts(db::Database &db, QList<arp::WFHOSTCFG> *out, QString *error) {
+    const QString select = QStringLiteral(
+        "ISWFHOSTEXIST, PROTOCOLTYPE, COMMTYPE, COMNO, BAUDRATE, DATABITS, STOPBITS, PARITY, "
+        "IP_A, IP_B, LOCALPORT, WFHOSTPORT, RELATEDWFUNITID, ID, COMNAME");
+    return loadTable(
+        db, QStringLiteral("WFHOSTCFG"), select,
+        [](sql::Cells &c, arp::WFHOSTCFG *r) {
+            r->ISWFHOSTEXIST = c.integer();
+            r->PROTOCOLTYPE = c.integer();
+            r->COMMTYPE = c.integer();
+            r->COMNO = c.integer();
+            r->BAUDRATE = c.integer();
+            r->DATABITS = c.integer();
+            r->STOPBITS = c.integer();
+            r->PARITY = c.integer();
+            r->IP_A = c.text();
+            r->IP_B = c.text();
+            r->LOCALPORT = c.integer();
+            r->WFHOSTPORT = c.integer();
+            r->RELATEDWFUNITID = c.integer();
+            r->ID = c.integer();
+            r->COMNAME = c.text();
+        },
+        out, error);
+}
+
+}  // namespace
+
+bool WfConfigLoader::load(db::Database &db, WfTables *out, QString *error) const {
+    const config::ConfigLoader loader;
+    QList<config::ConfigRow<arp::SYSINFOTABLE>> sysInfo;
+    QList<config::ConfigRow<arp::CFGEQUIP>> equips;
+    QList<config::ConfigRow<arp::RTDIGITAL>> digitals;
+    QList<config::ConfigRow<arp::RTCONTROL>> controls;
+    if (!loader.loadSysInfo(db, &sysInfo, error) || !loader.loadEquips(db, &equips, error) ||
+        !loader.loadDigitals(db, &digitals, error) || !loader.loadControls(db, &controls, error)) {
+        return false;
+    }
+    out->sysInfo = rowsOf(sysInfo);
+    out->equips = rowsOf(equips);
+    out->digitals = rowsOf(digitals);
+    out->controls = rowsOf(controls);
+    return loadSysParams(db, &out->sysParams, error) && loadRules(db, &out->rules, error) &&
+           loadWarningTypes(db, &out->warningTypes, error) &&
+           loadDefaultTerms(db, &out->defaultTerms, error) &&
+           loadEquipTerms(db, &out->equipTerms, error) &&
+           loadLinkDefines(db, &out->linkDefines, error) &&
+           loadTicketTemplates(db, &out->ticketTemplates, error) &&
+           loadHosts(db, &out->hosts, error);
+}
+
+}  // namespace wf
+}  // namespace arp

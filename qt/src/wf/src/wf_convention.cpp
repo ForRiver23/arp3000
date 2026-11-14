@@ -1,0 +1,62 @@
+#include "arp/wf/wf_convention.h"
+
+#include <QByteArray>
+
+namespace arp {
+namespace wf {
+
+WfMode wfModeOf(qint64 ISWFEXIST, qint64 WFTYPE) {
+    if (ISWFEXIST == 0) {
+        return WfMode::None;
+    }
+    if (WFTYPE == kWfTypeIntegrated) {
+        return WfMode::Integrated;
+    }
+    if (WFTYPE == kWfTypeDevice) {
+        return WfMode::Device;
+    }
+    return WfMode::Unknown;
+}
+
+bool controlSkipsWf(qint64 NEEDWFCHECK, qint64 WFINVALIDYK) {
+    return NEEDWFCHECK == 0 || WFINVALIDYK != 0;
+}
+
+bool targetPositionOf(qint64 OPERTYPE, double *value) {
+    if (OPERTYPE == kOperTypeOpen) {
+        *value = 0.0;
+        return true;
+    }
+    if (OPERTYPE == kOperTypeClose) {
+        *value = 1.0;
+        return true;
+    }
+    return false;
+}
+
+bool ruleValid(qint64 VALID) { return VALID != 0; }
+
+qint64 ruleTypeOf(qint64 OPERTYPE) { return OPERTYPE; }
+
+QString serialDeviceNameOf(qint64 comNo) {
+#if defined(Q_OS_WIN)
+    return QStringLiteral("COM%1").arg(comNo);
+#else
+    return QStringLiteral("ttyS%1").arg(comNo > 0 ? comNo - 1 : 0);
+#endif
+}
+
+QString fitUtf8(const QString &text, int maxBytes) {
+    if (text.toUtf8().size() <= maxBytes) {
+        return text;
+    }
+    // 按字（含代理对）往回减，直到装得下。
+    QString result = text;
+    while (!result.isEmpty() && result.toUtf8().size() > maxBytes) {
+        result.chop(result.size() >= 2 && result.at(result.size() - 1).isLowSurrogate() ? 2 : 1);
+    }
+    return result;
+}
+
+}  // namespace wf
+}  // namespace arp

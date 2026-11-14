@@ -1,0 +1,82 @@
+#ifndef ARP_WF_WF_CONFIG_H
+#define ARP_WF_WF_CONFIG_H
+
+#include "arp/model/primary_equipment.h"
+#include "arp/model/signal_calc.h"
+#include "sysinfo_types.h"
+#include "wf_types.h"
+
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <QtGlobal>
+
+namespace arp {
+namespace wf {
+
+// 五防用到的配置行，一张表一个列表，结构沿用各模块已有的行结构（字段名与原列一致）。
+// 由 WfConfigLoader 从库里装，自检也可以直接在代码里填。
+struct WfTables {
+    QList<arp::SYSINFOTABLE> sysInfo;     // 只用第一行
+    QList<arp::CFGWFSYSPARAM> sysParams;  // 只用 ID 最小的一行
+    QList<arp::CFGWFRULE> rules;
+    QList<arp::CFGWFRULEWARNINGTYPE> warningTypes;
+    QList<arp::CFGEQUIP> equips;
+    QList<arp::RTDIGITAL> digitals;
+    QList<arp::RTCONTROL> controls;
+    QList<arp::CFGWFDEFAULTOPERTERM> defaultTerms;
+    QList<arp::CFGWFEQUIPOPERTERM> equipTerms;
+    QList<arp::CFGWFLINKDEFINE> linkDefines;
+    QList<arp::CFGWFTICKETTEMPLATEPARA> ticketTemplates;  // 只用 ID 最小的一行
+    QList<arp::WFHOSTCFG> hosts;
+};
+
+// 装好索引的五防配置。只读，一次装载多处共用（校验器、开票、执行）。
+class WfConfig {
+public:
+    WfConfig();
+    explicit WfConfig(const WfTables &tables);
+
+    void reset(const WfTables &tables);
+    const WfTables &tables() const { return m_tables; }
+
+    // 系统参数；没有行时返回各列为 0 的行。
+    const arp::SYSINFOTABLE &sysInfo() const { return m_sysInfo; }
+    bool hasSysParam() const { return m_hasSysParam; }
+    const arp::CFGWFSYSPARAM &sysParam() const { return m_sysParam; }
+
+    // 未预演通过的票能不能执行（CFGWFSYSPARAM.ISNEEDREHEARSEBEFOREEXE，见 wf_convention.h）。
+    bool rehearsalRequired() const;
+
+    // 按主键查找，找不到返回空指针。
+    const arp::CFGEQUIP *findEquip(qint64 EQUIPID) const;
+    const arp::RTDIGITAL *findDigital(qint64 YXSIGNALID) const;
+    const arp::RTCONTROL *findControl(qint64 CTRLSIGNALID) const;
+    // CFGWFRULEWARNINGTYPE 里 WARNINGCODE 等于 code 的第一行。
+    const arp::CFGWFRULEWARNINGTYPE *findWarning(qint64 WARNINGCODE) const;
+
+    // 遥信所属设备：RTDIGITAL.EQUIPID；找不到遥信时为 0。
+    qint64 equipOfDigital(qint64 YXSIGNALID) const;
+    // 遥信对应的遥控：RTDIGITAL.LINKCTRLID 指向的遥控；没有时取该设备（RTCONTROL.EQUIPID）
+    // 的第一个遥控。
+    // 都没有时为 0。
+    qint64 controlOfDigital(qint64 YXSIGNALID) const;
+
+    // 一次操作要校验的有效规则（取法见 wf_convention.h），按 RULEID 升序。
+    QList<const arp::CFGWFRULE *> rulesFor(qint64 EQUIPID, qint64 CTRLSIGNALID,
+                                           qint64 OPERTYPE) const;
+
+private:
+    WfTables m_tables;
+    arp::SYSINFOTABLE m_sysInfo;
+    arp::CFGWFSYSPARAM m_sysParam;
+    bool m_hasSysParam;
+    QHash<qint64, int> m_equipIndex;
+    QHash<qint64, int> m_digitalIndex;
+    QHash<qint64, int> m_controlIndex;
+};
+
+}  // namespace wf
+}  // namespace arp
+
+#endif
