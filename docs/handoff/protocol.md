@@ -30,23 +30,32 @@ cd <构建目录> && QT_QPA_PLATFORM=offscreen ctest -R 'protocol|front|proto_de
 | 2c9a8b3 | 第 3 项·Modbus RTU：重发过的交换收到应答后等一个应答超时再发下一个请求（迟到的重复应答原来会记到下一个点上）；写应答核对回显地址；发请求时清掉残留字节。 |
 | 4498952 | 第 3 项·CAN：远程帧不当应答；标志字节有未定义位时不当帧头（原来会吞掉后面的真帧并多出假帧）。 |
 
+## 第二轮（2026-11-14，基线 lane/l6-ui 741a564 已并入）
+
+| 提交 | 内容 |
+| --- | --- |
+| 16f2e4a | 通讯中断（会话超时或重试耗尽、所有侧断开、正向接收方单向超时）时端口下全部点置 IV、值保持，一次中断一次；`RtdbSink::markInvalid`。自检 `front_link_quality`。 |
+| 65d771b | **通讯组态树实现**（用户答复：Q6 写 RESINFO，其余按假定）：`CommTreeEditor`（可撤销的增删、挂接、用途、规约参数）、树与右键菜单与拖放、板卡页、端口页与规约参数页签；`arp_config` 加 `comm_mount.h`（装置挂端口规则、RESINFO 读写），前置改用同一规则，先读 RESINFO 再叠 front.ini（ini 优先）；studio 表清单加 CFGSECTION、SECTMODEL、PORTMODEL，合成数据加示例板卡。自检 `commcfg_tree`，`front_config` 加 RESINFO 优先级核对。 |
+| 38848f9 | `front_dispatch` 起 arp_scada 经 writeManual 真实置数、封锁，核对调度收到 SB（按 SBFLAG）、BL、不置 IV；`front_process` 实例名加随机后缀。 |
+| aa43fdc | Modbus 异常应答把该点置 IV、值保持，正常应答恢复（RTU、TCP）。 |
+| 23f06dc | Modbus RTU 写命令遇轮询在等应答时排队，应答收完再静默 3.5 个字符（`modbusRtuSilenceMs`）后优先发出；轮询也等静默。 |
+| 91dac67 | 103 周期总召唤，周期取端口 GIPERIOD（与 104 同一套键，缺省 15 分钟，0 不发）。 |
+| cbc4311 | `qt/src/protocol/README.md`。 |
+
+本轮结束时 `ctest -R 'protocol|front|proto_debug|commcfg|config|studio_'` 31 项全部通过。
+
 ## 剩下的
 
-1. **第 2 项实现**：等主线转来用户对 `qt/src/commcfg/README.md` Q1–Q8 的答复。需要界面分道在 NavigatorTree 给拖放入口（没有就在 commcfg 里自己处理 QTreeWidget 的 drop）。
-   实现时一并：转发表拖入时写 SIGTYPE（1 遥测 2 遥信 3 遥脉 4 遥控）、遥控的 CHANNELID 取 CLOSESEQINNODE；去掉通讯口页提示里的列名
-   （`comm_section.cpp` 的 `createPortPage` setNote 现在写着 PORTPROTOCOLID、PARAASYN*，违反「界面只写给运行和维护人员看的话」）；
-   装置挂端口的规则统一（前置认 PORTLOGICID、组态工具认 NODEALIAID+MAINPORTINSECTID，见 Q3）。
-2. **第 4 项五防**：等主线转来用户确认（`qt/src/wf/README.md`）。
-3. 审查中发现、本轮没改的（需要跨分道商定）：
-   - 各端口通道在链路超时/重建后不把点置无效，断面里的旧值一直是有效品质（103、Modbus、104 都是）；界面是否按时标判过期要和界面、scada 分道对齐。
-   - Modbus RTU/TCP 读到异常应答时只写日志，点的品质不变。
-   - Modbus RTU 遥控写命令不保证帧间 3.5 字符静默（由遥控下行轮询触发，可能紧跟在一个应答后面）。
-   - 103 只在链路建立后总召唤一次，没有周期总召唤。
-   - `qt/src/protocol/README.md` 仍不存在（CLAUDE.md 要求每个模块有 README）。
+1. **五防**：等主线转来用户确认（`qt/src/wf/README.md`）。
+2. 通讯组态树的取值（PORTTYPE、PORTUSAGE、校验位等，`qt/src/commcfg/studio/src/comm_conventions.h`）和调度转发的取值
+   （`qt/src/front/include/arp/front/dispatch_convention.h`）都待现场确认，确认后只改这两处。
+3. 已知没做：Modbus RTU 会话重建时排队的写命令不回结果（沿用原来的行为）；CAN 没有前置端口通道；
+   组态工具的通讯组态撤销栈只在导航树右键里（外框「编辑 → 撤销」走的是当前页的栈）；端口页的装置表按 PORTLOGICID 过滤，
+   只靠 (SECTID, MAINPORTINSECTID) 挂上的旧装置在树里有、在表里没有。
 
 ## 续做第一步
 
-`git merge lane/l6-ui`（或主线指定的基线）后，按主线转来的用户答复做第 2 项或第 4 项。构建与自检：
+`git merge lane/l6-ui`（或主线指定的基线）后，按主线转来的用户答复做五防或现场确认后的取值修改。构建与自检：
 
 ```
 cmake --build <构建目录> -j2 --target arp_front arp_front_dispatch_check arp_front_iec103_link_check arp_protocol_link_check
