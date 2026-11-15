@@ -1,6 +1,16 @@
-# 历史数据查询 设计稿（待确认）
+# 历史数据查询
 
-状态：**设计稿，未实现**（2026-11-14）。界面分道写，等主线和用户确认后再做。非视觉的查询要 hisstore、数据配置分道补的接口写在第 6 节。
+状态：**已实现**（2026-11-15，`lane/l6-ui-dev`，模块 `qt/src/history`，说明见其 README）。第 8 节要问用户的先按缺省做，缺省值见第 8 节。第 6 节要 hisstore、数据配置分道补的接口先在 `arp_history` 里做了适配层，见第 6 节「实现时的处理」。
+
+和下面设计不一样的地方：
+
+- 选点树放在 `arp_history`（`PointTree`），曲线查询链它共用。
+- 小时、日粒度的取值在工具行的「取值」下拉框里选，不在表头下拉。
+- 采样值表头只写点名和粒度（如「测试电压（分钟）」），历史登记里没有单位列，不写单位。
+- 表尾统计是一张小表，每点一行。
+- 事件页只能按时间排序（点「时间」表头正序、倒序）；别的列不排。多类归并后再按别的列排，要每类都按同一个文字表达式排，留到确有需要时再做。
+- 双击定位只在已打开的主接线图里找；多幅画面的「点 → 画面」索引还没做，找不到时说明「没有画面用到这个点」。
+- 「转到曲线」等曲线查询接上后才显示。
 
 ## 1. 用途与入口
 
@@ -89,7 +99,8 @@
 | 挂牌记录 | `HISSIGNDATA` | `CREATETIME`（摘牌 `OVERTIME`） | `EQUIPID` | `MODELID`、`CREATEPERSON`、`OVERPERSON` | — | — |
 | 组态修改 | `CFGMODIFYLOG` 经 `INDEXID` 连 `CFGMODIFYINDEXLOG` | `CFGMODIFYINDEXLOG.MODIFYTIME` | — | `MODIFYCONTENT`、`TABLETYPE`、`RECORDID`；详情：`CONTENTBEFORE`→`CONTENTAFTER`、`MODIFYUSER`、`SAVEUSER` | — | — |
 
-- 各表数值列（`OLDVALUE`、`BREAKLIMITTYPE`、`OPERTYPE`、`LOGSTATUS`、`EXECUTERESULT`……）的取值含义要按原系统查证后写成文字；查证前照原值显示，并在本表里标「待查证」。告警窗分类（alarm-window.md 第 5 节）已经用到的取值与告警窗一致。
+- 各表数值列（`OLDVALUE`、`BREAKLIMITTYPE`、`OPERTYPE`、`LOGSTATUS`、`EXECUTERESULT`……）的取值含义要按原系统查证后写成文字；查证前照原值显示。告警窗分类（alarm-window.md 第 5 节）已经用到的取值与告警窗一致。
+- 实现时（2026-11-15）：`BREAKLIMITTYPE` 按 scada 的定义写文字（1 越上限、2 越下限、3 越上上限、4 越下下限、5 突变，`arp/scada/records.h`）；其余数值列待查证，照原值写（`OLDVALUE`→`NEWVALUE`、`VALUETYPE`、`OPERTYPE`、`OPERATIONRESULT`、`LOGSTATUS`、`EXECUTERESULT`、`MODELID`）。组态修改按 `CFGMODIFYLOG.INDEXID = CFGMODIFYINDEXLOG.INDEXID` 连表，连接列待查证。系统事件的 `SOURCENAME` 写在内容前面，不占间隔列。
 - 级别筛选（事故、预告、告知）只对遥信变位、SOE 有意义，经 `YXID` 关联 `RTDIGITAL.ALARMSIGNALTYPE`（取值待确认，同告警窗）；选了级别时其余类别不参与。
 
 ## 4. 筛选与交互
@@ -129,9 +140,19 @@
 
 ## 5. 越限次数与时长（采样值页表尾）
 
-按 scada 写的越限记录算，不按现在的限值重算（限值可能改过）：`HTBREAKLIMITLOG` 里 `SIGTYPE`、`SIGNALID` 是这个点、与查询区间有交的记录；次数按 `BREAKLIMITTYPE` 分上限类和下限类计；时长是每条 [`STARTTIME`, `ENDTIME`) 与区间的交（未恢复的 `RECOVERD`=0 计到区间末或现在）。`BREAKLIMITTYPE`、`RECOVERD` 的取值待 scada 分道写明。
+按 scada 写的越限记录算，不按现在的限值重算（限值可能改过）：`HTBREAKLIMITLOG` 里 `SIGTYPE`、`SIGNALID` 是这个点、与查询区间有交的记录；次数按 `BREAKLIMITTYPE` 分上限类和下限类计；时长是每条 [`STARTTIME`, `ENDTIME`) 与区间的交（未恢复的 `RECOVERD`=0 计到区间末或现在）。实现按 scada 现在的写法（`arp/scada/records.h`、`ScadaEventStore::addLimit`）：`BREAKLIMITTYPE` 1、3 为上限类，2、4 为下限类，5 突变不计；`SIGTYPE` 1 为遥测，`SIGNALID` 是 `HTDAYSTORE.SIGID`；没恢复时 `RECOVERD`=0、`ENDTIME` 为空。
 
 ## 6. 数据来源与要别的分道提供的接口
+
+实现时的处理（2026-11-15，都在 `qt/src/history` 里）：
+
+- **分桶聚合**：读一次 `rawRange`，按本机时间对齐分段，用 hisstore 公开的 `aggregatePoints` 算每段，遥脉增量自己算（`sample_data.cpp`）。读原始点代价大，所以秒级登记一次最多 7 天。hisstore 提供分桶聚合后换成它，区间上限可以放宽。
+- **登记清单**：自己读 `HTDAYSTORE`（`registrations.cpp`），选点树放在 `arp_history`。hisstore 提供后换成它，报表也改用它。
+- **分页方言、日期参数**：自己带一份（`sql_dialect.cpp`，写法同 hisstore 的 `RelationalBackend`）。`arp_db` 提供 `pagedSql`、日期占位符后换成它。
+- **告警窗「历史查询」**：`AlarmWindow::historyRequested(分类)`，任务栏按第 4.4 节的表打开事件页（客户端 `history_link.cpp`）。
+- **双击定位**：`SldRefresher::elementsOfPoint` 找绑这个点的图元，`SldView::locatePoint` 框出来。只在已打开的主接线图里找，多幅画面的索引还没做。
+
+原来列的需要：
 
 - 采样值：经 `arp::hisstore::HistoryQuery`（`rawRange`、`aggregate`），粒度为分钟、小时、日时用曲线查询设计稿第 7 节请 hisstore 补的**分桶聚合**、**多登记读取**、**登记清单**、**遥脉电量增量**（同一套接口，两处共用）。
 - 事件：只读查询，界面分道（`arp_history`）自己写 SQL，全部经 `arp::db::Database` 绑定参数。需要数据配置分道（`qt/src/operate/db`）提供：
@@ -144,13 +165,26 @@
 
 ## 7. 自检
 
-`arp_history_check`（ctest `history`，`--check`）：临时 SQLite 库（`01_schema.sql` + 合成事件夹具，每类若干条，含毫秒、已确认未确认、各厂站间隔），hisstore 的 `RelationalBackend` 写已知曲线：
+实现的核对内容见 `qt/src/history/README.md`「自检」，客户端 `client_check` 加了告警窗分类对照、从告警窗打开、双击定位（有图元和没有图元），`client_layout_*` 加了历史查询窗口。
+
+原定：`arp_history_check`（ctest `history`，`--check`）：临时 SQLite 库（`01_schema.sql` + 合成事件夹具，每类若干条，含毫秒、已确认未确认、各厂站间隔），hisstore 的 `RelationalBackend` 写已知曲线：
 
 - 采样值：原始、分钟、小时、日四种粒度逐格核对；保持值淡显；品质列；表尾统计与越限次数、时长（夹具里放跨区间边界和未恢复的越限）；导出 CSV。
 - 事件：每类别单独查询的条数与内容列；时间、厂站间隔设备、级别、确认、关键字各筛一次；多类别归并的顺序；分页边界（第 500、501 条）；排序；双击定位到合成画面的图元；从告警窗各分类打开时勾选的类别。
 - `--snap <目录>` 存两页截图；客户端 `client_layout_*` 加这个窗口。
 
 ## 8. 要问用户的
+
+没答复前的缺省（答复后只改所列的一处）：
+
+| 条 | 缺省 | 在哪里改 |
+|----|------|----------|
+| 1 | 第 3 节的 14 类，名称照表 | `qt/src/history/src/event_query.cpp` 的类别表和 `eventCategoryTitle` |
+| 2 | 一页 500 条，导出上限 10 万条 | `qt/src/history/include/arp/history/history_limits.h` |
+| 3 | 采样值最多同时 8 个点 | 同上 |
+| 4 | 越限次数与时长按 scada 的越限记录算 | 不涉及代码（`sample_data.cpp` 的 `summarizeLimits` 只读记录） |
+| 5 | 取值含义不明的数值列显示原值 | `event_query.cpp` 的 `fillContent` |
+
 
 1. 事件类别清单（第 3 节 14 类）是否齐全，名称是否合适（如「服务退出」「组态修改」）？
 2. 一页 500 条、导出上限 10 万条是否合适？

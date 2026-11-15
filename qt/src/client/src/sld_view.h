@@ -98,6 +98,9 @@ public:
     QString interruptNoticeText() const;
     /* 「定位」：跳到下一个通讯中断的图元，让它在视图里看得见，框出来闪两下。返回定位到的图元。 */
     QString locateNextInterrupted();
+    /* 历史查询双击事件：框出绑到这个点的第一个图元（同「定位」的白框，闪两下）。没有图元用到这个点
+     * 时返回空。 */
+    QString locatePoint(bool digital, qint64 pointId);
     /* 正在框出的图元（框闪完后为空），自检用。 */
     QString framedElement() const;
 
@@ -117,6 +120,8 @@ signals:
 private:
     void fitDiagram();
     void updateInterruptBar();
+    /* 视图滚到这个图元并框出来闪两下；返回图元编号，找不到时返回空。 */
+    QString frameElement(const QString &id);
     void onFrameTick();
     void onHover(const QPoint &viewPos);
     void refreshCard();

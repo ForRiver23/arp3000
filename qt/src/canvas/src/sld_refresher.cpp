@@ -273,6 +273,21 @@ bool SldRefresher::bindingOf(const QString &elementId, ElementBinding *binding) 
     return false;
 }
 
+QStringList SldRefresher::elementsOfPoint(bool digital, qint64 pointId) const {
+    QStringList elements;
+    for (int i = 0; i < m_bindings.size(); ++i) {
+        const ElementBinding &binding = m_bindings.at(i);
+        const bool hit =
+            digital ? (binding.closedPointId == pointId || binding.openPointId == pointId ||
+                       binding.tagPointId == pointId || binding.hidePointId == pointId)
+                    : binding.analogPointId == pointId;
+        if (pointId > 0 && hit) {
+            elements << binding.elementId;
+        }
+    }
+    return elements;
+}
+
 bool SldRefresher::lastDigital(qint64 signalId, arp::realtime::LivePoint *point) const {
     if (point != nullptr) {
         *point = m_digital.value(signalId);

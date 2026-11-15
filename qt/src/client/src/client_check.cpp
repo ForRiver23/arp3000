@@ -6,6 +6,7 @@
 #include "alarm_sound.h"
 #include "alarm_window.h"
 #include "control_dialog.h"
+#include "history_link.h"
 #include "memory_user_directory.h"
 #include "ticket_window.h"
 #include "wf_service.h"
@@ -13,6 +14,8 @@
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/report/report_auto_printer.h"
+#include "arp/history/event_page.h"
+#include "arp/history/history_window.h"
 #include "arp/report/report_page.h"
 #include "arp/ui/layout_audit.h"
 #include "arp/ui/palette.h"
@@ -1055,10 +1058,68 @@ bool checkSessionPublish(TaskBar *bar, QString *error)
     return true;
 }
 
+/* 历史查询：告警窗「历史查询」按当前分类打开事件页（类别、级别照 history_link.h 的对照表）；
+ * 双击事件时主接线图框出绑这个点的第一个图元，没有图元用到这个点时在事件页底说明。 */
+bool checkHistoryLink(TaskBar *bar, QString *error) {
+    typedef arp::history::EventCategory E;
+    QList<E> categories;
+    arp::history::EventLevel level = arp::history::EventLevel::Any;
+    historyFilterFor(AlarmCategory::Overview, &categories, &level);
+    const bool overview = categories.size() == 7 && level == arp::history::EventLevel::Any;
+    historyFilterFor(AlarmCategory::Protection, &categories, &level);
+    const bool protection = categories == (QList<E>() << E::Protection << E::SelfCheck);
+    historyFilterFor(AlarmCategory::Accident, &categories, &level);
+    const bool accident = categories == (QList<E>() << E::Cos << E::Soe) &&
+                          level == arp::history::EventLevel::Accident;
+    if (!overview || !protection || !accident) {
+        return failWith(error, QObject::tr("告警窗分类到历史查询类别的对照不对"));
+    }
+    AlarmWindow *alarms = bar->findChild<AlarmWindow *>();
+    QAction *history = alarms->findChild<QAction *>(QStringLiteral("alarm.history"));
+    if (history == nullptr || !history->isEnabled()) {
+        return failWith(error, QObject::tr("告警窗的「历史查询」不可用"));
+    }
+    alarms->model()->setFilter(AlarmCategory::Soe);
+    history->trigger();
+    arp::history::HistoryWindow *window = bar->findChild<arp::history::HistoryWindow *>();
+    if (window == nullptr || window->eventPage()->categories() != (QList<E>() << E::Soe)) {
+        return failWith(error, QObject::tr("从告警窗 SOE 分类打开的历史查询没有只勾 SOE"));
+    }
+    alarms->model()->setFilter(AlarmCategory::Overview);
+    const QList<arp::canvas::ElementBinding> bindings = arp::canvas::compileBindings(
+        bar->sldView()->document().sceneData(), arp::canvas::RuntimeCatalog());
+    qint64 point = 0;
+    for (int i = 0; i < bindings.size() && point == 0; ++i) {
+        if (bindings.at(i).kind == arp::canvas::RuntimeKind::Switch) {
+            point = bindings.at(i).closedPointId;
+        }
+    }
+    QString element;
+    for (int i = 0; i < bindings.size() && element.isEmpty() && point > 0; ++i) {
+        const arp::canvas::ElementBinding &b = bindings.at(i);
+        if (b.closedPointId == point || b.openPointId == point || b.tagPointId == point ||
+            b.hidePointId == point) {
+            element = b.elementId;
+        }
+    }
+    const int digital = static_cast<int>(arp::history::PointKind::Digital);
+    bar->locateFromHistory(digital, point);
+    if (element.isEmpty() || bar->sldView()->framedElement() != element) {
+        return failWith(error, QObject::tr("双击遥信事件后主接线图没有框出图元 %1").arg(element));
+    }
+    bar->locateFromHistory(digital, 987654321);
+    if (window->eventPage()->statusText() != QObject::tr("没有画面用到这个点")) {
+        return failWith(
+            error,
+            QObject::tr("没有图元用到的点没有说明：%1").arg(window->eventPage()->statusText()));
+    }
+    return true;
+}
+
 /* 统一组件：报表、报文监视也打开后，全部窗口零样式表、整程序纸面调色板，工具条按钮都有悬停文字。 */
 bool checkUnifiedUi(TaskBar *bar, QString *error) {
-    const char *windows[] = {"menu.report", "menu.protocol"};
-    for (int i = 0; i < 2; ++i) {
+    const char *windows[] = {"menu.report", "menu.protocol", "menu.history"};
+    for (int i = 0; i < 3; ++i) {
         QAction *open = bar->findChild<QAction *>(QLatin1String(windows[i]));
         if (open == nullptr) {
             return failWith(error, QObject::tr("开始菜单缺少：%1").arg(QLatin1String(windows[i])));
@@ -1112,6 +1173,7 @@ int runClientCheck()
                         && checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error)
                         && checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error)
                         && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
+                        && checkHistoryLink(&bar, &error)
                         && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
                         && checkManual(&bar, &error) && checkWfMenu(&bar, &error)
                         && checkUserDirectory(&error) && checkAlarmCategory(&error)
@@ -1137,7 +1199,8 @@ int runClientLayoutCheck(const QSize &screen) {
     bar.placeForSnap(screen);
     bar.showAll();
     bar.openRealtime();
-    const char *windows[] = {"menu.alarm", "menu.report", "menu.protocol", "menu.login"};
+    const char *windows[] = {"menu.alarm", "menu.report", "menu.protocol", "menu.history",
+                             "menu.login"};
     for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); ++i) {
         QAction *open = bar.findChild<QAction *>(QLatin1String(windows[i]));
         if (open != nullptr) {
