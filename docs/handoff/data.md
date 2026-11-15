@@ -34,6 +34,18 @@
 | `c1f1b14` | arp_config `loadFunctions`（FUNCTABLE）；`config_load` 核对 |
 | `f741e32` | 合成库离线间隔的点品质改成无效位 0x80；`studio_sqlite` 核对该间隔在合成主接线图上正好显示通讯中断 |
 
+## 2026-11-15 第四轮（基线 183632b）
+
+| 提交 | 内容 |
+| --- | --- |
+| `d9da87f` | arp_db `Database::loadFromConfig`、`libraryPath`；hisstore 查询工作线程不再写临时配置文件 |
+| `e029bb5` | 导入内置示例按各表必填列重做 |
+| `d945e63` | 导入只写目标表有的列，校验提示「这些列不导入」；表目录加「有没有缺省值」（结构版本不变） |
+| `9cb6e8b` | 导入校验按目标表查主键、必填列、数值列，定位到行和列 |
+| `383ba09` | `import_sqlite` 用内置示例真的导入一次并核对 |
+
+导入的列映射页只显示，不改行里的列名（导入按源列名写）；要不要让映射真正生效待定。
+
 可以接着做：
 
 - 性能分道的 `scada/src/calc_config_source.cpp` 可改用 `ConfigLoader::loadFunctions`、`loadCalculations`（arp_rtcalc 要链 arp_config）。
