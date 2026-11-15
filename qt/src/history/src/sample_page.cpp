@@ -381,35 +381,21 @@ bool SamplePage::runQuery(QString *error) {
         const qint64 fromMs = m_range->from().toMSecsSinceEpoch();
         const qint64 toMs = m_range->to().toMSecsSinceEpoch();
         hisstore::HistoryQuery query(m_backend.get());
-        QList<hisstore::SeriesKey> keys;
-        for (int i = 0; i < points.size(); ++i) {
-            keys << hisstore::SeriesKey(points.at(i).ID, static_cast<int>(points.at(i).STOREMODE));
-        }
-        // 勾选的点一次读（hisstore 的多登记读）。
-        QList<QList<hisstore::HistoryPoint> > raw;
-        m_series.clear();
-        if (query.rawRanges(keys, fromMs, toMs, &raw, &problem)) {
-            for (int i = 0; i < points.size(); ++i) {
-                PointSeries series;
-                series.registration = points.at(i);
-                series.points = raw.at(i);
-                m_series << series;
-            }
-        }
-        if (problem.isEmpty()) {
-            bool truncated = false;
+        SampleResult result;
+        if (querySamples(&query, points, fromMs, toMs, granularity(), bucketValue(),
+                         kSampleRowLimit, &result, &problem)) {
             m_queriedFrom = m_range->from();
             m_queriedTo = m_range->to();
             m_queriedGranularity = granularity();
-            const QList<SampleRow> rows = buildRows(m_series, fromMs, toMs, m_queriedGranularity,
-                                                    bucketValue(), kSampleRowLimit, &truncated);
-            m_model->reset(points, rows, m_queriedGranularity);
+            m_points = points;
+            m_pointStats = result.stats;
+            m_model->reset(points, result.rows, m_queriedGranularity);
             fillStats();
             setStatus(
-                truncated
+                result.truncated
                     ? tr("数据太多，只列出前 %1 行；请缩短时间或改粗粒度").arg(kSampleRowLimit)
-                    : tr("共 %1 行").arg(rows.size()),
-                truncated);
+                    : tr("共 %1 行").arg(result.rows.size()),
+                result.truncated);
             return true;
         }
     }
@@ -422,33 +408,31 @@ bool SamplePage::runQuery(QString *error) {
 
 /* 表尾统计：每点一行。越限只对遥测，按越限记录算；遥脉的累计是表底增量，回零的段不计入。 */
 void SamplePage::fillStats() {
-    m_pointStats.clear();
-    m_stats->setRowCount(m_series.size());
+    m_stats->setRowCount(m_points.size());
     const qint64 fromMs = m_queriedFrom.toMSecsSinceEpoch();
     const qint64 toMs = m_queriedTo.toMSecsSinceEpoch();
     const QString timeFormat = m_queriedFrom.daysTo(m_queriedTo) <= 1
                                    ? QStringLiteral("HH:mm:ss")
                                    : QStringLiteral("MM-dd HH:mm");
-    for (int i = 0; i < m_series.size(); ++i) {
-        const PointSeries &series = m_series.at(i);
-        PointStats stats = computeStats(series, fromMs, toMs);
+    for (int i = 0; i < m_points.size(); ++i) {
+        const HTDAYSTORE &registration = m_points.at(i);
+        PointStats &stats = m_pointStats[i];
         QString limitError;
         QList<LimitRecord> records;
-        if (series.registration.SIGTYPE == kSigTypeAnalog && m_db != nullptr &&
-            loadLimitRecords(m_db, kSigTypeAnalog, series.registration.SIGID, m_queriedFrom,
+        if (registration.SIGTYPE == kSigTypeAnalog && m_db != nullptr &&
+            loadLimitRecords(m_db, kSigTypeAnalog, registration.SIGID, m_queriedFrom,
                              m_queriedTo, &records, &limitError)) {
             stats.hasLimits = true;
             stats.limits =
                 summarizeLimits(records, fromMs, toMs, QDateTime::currentMSecsSinceEpoch());
         }
-        m_pointStats << stats;
         const auto at = [&timeFormat](double value, qint64 ms) {
             return HistoryText::tr("%1（%2）")
                 .arg(numberText(value), QDateTime::fromMSecsSinceEpoch(ms).toString(timeFormat));
         };
         const QString none = QStringLiteral("—");
         QStringList cells;
-        cells << registrationLabel(series.registration)
+        cells << registrationLabel(registration)
               << (stats.hasValue ? at(stats.maximum, stats.maximumMs) : none)
               << (stats.hasValue ? at(stats.minimum, stats.minimumMs) : none)
               << (stats.hasValue ? numberText(stats.mean) : none)
@@ -464,7 +448,7 @@ void SamplePage::fillStats() {
             m_stats->setItem(i, c, item);
         }
         m_stats->item(i, 5)->setToolTip(
-            series.registration.SIGTYPE == kSigTypePower
+            registration.SIGTYPE == kSigTypePower
                 ? (stats.resets > 0
                        ? tr("表底增量；回零或换表 %1 次，那几段不计入").arg(stats.resets)
                        : tr("表底增量"))

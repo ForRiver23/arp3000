@@ -504,17 +504,18 @@ bool TrendWindow::loadCurves(QList<TrendCurve> *curves, qint64 fromMs, qint64 to
                     TrendGranularity::DayStats
                 ? history::Granularity::Day
                 : history::Granularity::Hour;
+        // 读进来的点一遍分桶（hisstore 的 aggregateBuckets），不每段从头扫。
         const QList<qint64> starts = history::bucketStarts(fromMs, toMs, granularity);
-        for (int b = 0; b < starts.size(); ++b) {
+        const QVector<hisstore::BucketStats> buckets =
+            hisstore::aggregateBuckets(curve->points, starts, toMs, nullptr);
+        for (int b = 0; b < buckets.size(); ++b) {
             BucketBar bar;
-            bar.startMs = starts.at(b);
-            bar.endMs = b + 1 < starts.size() ? starts.at(b + 1) : toMs;
-            const hisstore::HistoryAggregate aggregate =
-                hisstore::aggregatePoints(curve->points, bar.startMs, bar.endMs, nullptr);
-            bar.valid = aggregate.hasValue;
-            bar.average = aggregate.avgValue;
-            bar.minimum = aggregate.minValue;
-            bar.maximum = aggregate.maxValue;
+            bar.startMs = buckets.at(b).startMs;
+            bar.endMs = buckets.at(b).endMs;
+            bar.valid = buckets.at(b).aggregate.hasValue;
+            bar.average = buckets.at(b).aggregate.avgValue;
+            bar.minimum = buckets.at(b).aggregate.minValue;
+            bar.maximum = buckets.at(b).aggregate.maxValue;
             curve->buckets << bar;
         }
     }

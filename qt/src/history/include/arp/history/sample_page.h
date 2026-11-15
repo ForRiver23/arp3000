@@ -36,7 +36,8 @@ class SampleTableModel;
  * 历史查询的「采样值」页（docs/ui/history-query.md 第 2.1 节）。左边选点树（最多 kMaxSamplePoints 个），
  * 右边时间、粒度和取值、查询、导出、打印、转到曲线；表格每个点两列（值、品质），原始粒度下沿用的值淡显，
  * 品质不正常的用通讯中断色；表尾每点一行统计，越限次数与时长按 scada 的越限记录算。
- * 数据经 hisstore 的 HistoryQuery 读原始点；分钟、小时、日的分段聚合在这里算（适配层，第 6 节）。
+ * 数据经 hisstore 的 HistoryQuery：原始粒度多登记一次读原始点；分钟、小时、日粒度用 hisstore 的
+ * 按桶聚合逐段读、一遍算（不把原始点读进内存）。
  */
 class SamplePage : public QWidget {
     Q_OBJECT
@@ -87,7 +88,7 @@ private:
     QTableWidget *m_stats;
     QLabel *m_status;
     SampleTableModel *m_model;
-    QList<PointSeries> m_series;
+    QList<HTDAYSTORE> m_points;
     QList<PointStats> m_pointStats;
     QDateTime m_queriedFrom;
     QDateTime m_queriedTo;

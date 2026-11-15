@@ -1,6 +1,7 @@
 #ifndef ARP_HISSTORE_HISTORY_QUERY_H
 #define ARP_HISSTORE_HISTORY_QUERY_H
 
+#include "arp/hisstore/bucket_aggregate.h"
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_backend.h"
@@ -34,6 +35,9 @@ struct SeriesKey {
  *  - aggregate(t1, t2)：见 HistoryAggregate。invalid 返回区间内不可用的时间段。
  *  - energyDelta(t1, t2)：遥脉表底在 (t1, t2] 上的增量和回零段，见 EnergyDelta。读到 t2（含），
  *    逐段累计，不把区间里的点都装进内存。起点读数同样只在 t1 所在段和前一段里找。
+ *  - buckets：按桶聚合（BucketStats：平均、最大、最小、末值、累计、时间加权平均、有效占比），
+ *    逐段读、逐点累计（BucketAggregator），内存里只有一段的点和一个桶的中间结果，长区间不必把
+ *    原始点全读进来。多个登记同一组桶时同一 storeMode 的一次读。
  *  - rawRanges：多个登记同一区间，每个登记的结果与 rawRange 相同。同一 storeMode 的登记经
  *    HistoryBackend::streamSegments 一次读（关系库是一条语句），不逐个登记往返。
  *
@@ -56,6 +60,17 @@ public:
 
     bool energyDelta(qint64 linkId, int storeMode, qint64 t1, qint64 t2, EnergyDelta *out,
                      QString *error);
+
+    /*
+     * 按桶聚合：桶是 starts（严格升序，见 bucketStarts）到 toMs。逐桶交给 sink（同一登记的桶按时间
+     * 先后，不同登记之间先后不定）；totals 与 keys 一一对应，是整个区间的统计（可为空指针）。
+     * sink 要求停止时返回假，error 写「查询已停止」。读到 toMs（含），表底增量含终点读数。
+     */
+    bool buckets(const QList<SeriesKey> &keys, const QList<qint64> &starts, qint64 toMs,
+                 BucketSink *sink, QList<BucketStats> *totals, QString *error);
+    /* 一个登记，逐桶结果放进 out；total 可为空指针。 */
+    bool buckets(qint64 linkId, int storeMode, const QList<qint64> &starts, qint64 toMs,
+                 QList<BucketStats> *out, BucketStats *total, QString *error);
 
     /* out 与 keys 一一对应；同一个登记在 keys 里出现几次就给几份。 */
     bool rawRanges(const QList<SeriesKey> &keys, qint64 fromMs, qint64 toMs,

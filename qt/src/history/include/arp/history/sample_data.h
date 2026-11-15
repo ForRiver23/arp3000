@@ -1,6 +1,7 @@
 #ifndef ARP_HISTORY_SAMPLE_DATA_H
 #define ARP_HISTORY_SAMPLE_DATA_H
 
+#include "arp/hisstore/bucket_aggregate.h"
 #include "arp/hisstore/history_point.h"
 #include "arp/history/registrations.h"
 
@@ -11,6 +12,9 @@
 namespace arp {
 namespace db {
 class Database;
+}
+namespace hisstore {
+class HistoryQuery;
 }
 
 namespace history {
@@ -84,6 +88,11 @@ QString qualityText(qint64 quality, double value);
 /* 各段的起点，按本机时间对齐，第一段从 fromMs 起（不对齐时第一段短一些）。 */
 QList<qint64> bucketStarts(qint64 fromMs, qint64 toMs, Granularity granularity);
 /*
+ * 一段的格子：按 value 取 hisstore 分桶的值（平均是时间加权平均），没有可用时间时写「缺数」，
+ * 段里部分时间不可用时品质写「部分缺数」。meter 为真（遥脉）时累计取表底增量。
+ */
+SampleCell bucketCell(const hisstore::BucketStats &bucket, BucketValue value, bool meter);
+/*
  * 表格的行。原始粒度：各点变化点时刻的并集，没变化的点沿用上一个值（held）；其余粒度每段一行，
  * 按 value 取值，段里部分时间不可用时品质写「部分缺数」。最多 rowLimit 行，超出时 truncated 为真。
  */
@@ -95,6 +104,23 @@ QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint
  * 算的表底增量（回零或换表那段不计入，resets 是这样的段数）。
  */
 PointStats computeStats(const PointSeries &series, qint64 fromMs, qint64 toMs);
+/* 同上，由 hisstore 分桶的整个区间统计换算。 */
+PointStats statsOf(const hisstore::BucketStats &total, bool meter);
+
+/* 采样值页一次查询的结果：表格的行（最多 rowLimit 行）和每个点一行的统计（越限另填）。 */
+struct SampleResult {
+    QList<SampleRow> rows;
+    bool truncated = false;
+    QList<PointStats> stats;
+};
+
+/*
+ * 采样值页的一次查询。原始粒度经 hisstore 多登记一次读原始点；分钟、小时、日粒度用 hisstore 的
+ * 按桶聚合逐段读、一遍算，不把原始点读进内存，表格只留前 rowLimit 行，统计按整个区间。
+ */
+bool querySamples(hisstore::HistoryQuery *query, const QList<HTDAYSTORE> &points, qint64 fromMs,
+                  qint64 toMs, Granularity granularity, BucketValue value, int rowLimit,
+                  SampleResult *out, QString *error);
 
 /*
  * 越限次数与时长（docs/ui/history-query.md 第 5 节）：按 scada 写的越限记录算，不按现在的限值重算。

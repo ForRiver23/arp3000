@@ -21,6 +21,7 @@ add_library(arp_hisstore_core STATIC
     src/store_units.cpp
     src/history_aggregate.cpp
     src/energy_delta.cpp
+    src/bucket_aggregate.cpp
     src/history_backend.cpp
     src/relational_backend.cpp
     src/memory_backend.cpp
@@ -35,6 +36,7 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/history_point.h
     include/arp/hisstore/history_aggregate.h
     include/arp/hisstore/energy_delta.h
+    include/arp/hisstore/bucket_aggregate.h
     include/arp/hisstore/history_backend.h
     include/arp/hisstore/relational_backend.h
     include/arp/hisstore/memory_backend.h
@@ -96,6 +98,12 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         COMMAND arp_hisstore_query_check
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_HISSTORE_SCHEMA})
+    # 分桶按本机时间对齐：Linux 上用半小时夏令时的时区（POSIX 写法）跑，切换日的整点边界也要对。
+    # Windows 的本机时间不看 TZ，按机器的时区跑。
+    if(NOT WIN32)
+        set_tests_properties(hisstore_query PROPERTIES
+            ENVIRONMENT "TZ=LHST-10:30LHDT-11,M10.1.0,M4.1.0")
+    endif()
 
     # 性能基准：分钟级与秒级采样、写库的耗时，写完后按位核对查询结果。
     # ctest 跑短模式（2000 点、模拟 10 分钟）；完整规模用 --points 100000 手动跑。

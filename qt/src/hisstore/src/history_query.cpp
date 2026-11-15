@@ -3,9 +3,13 @@
 #include "arp/hisstore/store_units.h"
 
 #include <QHash>
+#include <QPair>
+#include <QVector>
 #include <QtGlobal>
 
 #include <cstring>
+#include <memory>
+#include <vector>
 
 namespace arp {
 namespace hisstore {
@@ -81,6 +85,44 @@ public:
 
 private:
     EnergyAccumulator *m_accumulator;
+};
+
+/* buckets 的接收方：把段里的点交给这个登记的聚合器；聚合器被要求停止时不再读。 */
+class BucketFeeder : public SegmentSink {
+public:
+    explicit BucketFeeder(const QHash<qint64, BucketAggregator *> &aggregators)
+        : m_aggregators(aggregators)
+    {
+    }
+
+    bool onSegment(const Segment &segment) override {
+        BucketAggregator *aggregator = m_aggregators.value(segment.linkId, nullptr);
+        if (aggregator == nullptr) {
+            return true;
+        }
+        aggregator->addAll(segment.points);
+        return !aggregator->stopped();
+    }
+
+private:
+    QHash<qint64, BucketAggregator *> m_aggregators;
+};
+
+/* 单个登记的 buckets：逐桶收进列表。 */
+class BucketCollector : public BucketSink {
+public:
+    explicit BucketCollector(QList<BucketStats> *out)
+        : m_out(out)
+    {
+    }
+
+    bool onBucket(int, int, const BucketStats &bucket) override {
+        m_out->append(bucket);
+        return true;
+    }
+
+private:
+    QList<BucketStats> *m_out;
 };
 
 } // namespace
@@ -170,6 +212,79 @@ bool HistoryQuery::energyDelta(qint64 linkId, int storeMode, qint64 t1, qint64 t
         return false;
     }
     *out = accumulator.result();
+    return true;
+}
+
+bool HistoryQuery::buckets(const QList<SeriesKey> &keys, const QList<qint64> &starts, qint64 toMs,
+                           BucketSink *sink, QList<BucketStats> *totals, QString *error) {
+    if (totals != nullptr) {
+        totals->clear();
+    }
+    if (starts.isEmpty() || toMs <= starts.last()) {
+        *error = QStringLiteral("区间终点必须晚于最后一个桶的起点");
+        return false;
+    }
+    const qint64 fromMs = starts.first();
+    /* 按存储方式分组，每组一次读；同一登记在 keys 里出现几次，它的聚合器就交几份。 */
+    QHash<int, QList<qint64> > linksOfMode;
+    QHash<QPair<int, qint64>, QList<int> > indexesOf;
+    for (int i = 0; i < keys.size(); ++i) {
+        const QPair<int, qint64> id(keys.at(i).storeMode, keys.at(i).linkId);
+        if (!indexesOf.contains(id)) {
+            linksOfMode[id.first].append(id.second);
+        }
+        indexesOf[id].append(i);
+    }
+    QVector<BucketStats> totalOf(keys.size());
+    for (QHash<int, QList<qint64> >::const_iterator it = linksOfMode.constBegin();
+         it != linksOfMode.constEnd(); ++it) {
+        std::vector<std::unique_ptr<BucketAggregator> > owned;
+        QHash<qint64, BucketAggregator *> aggregators;
+        for (int i = 0; i < it.value().size(); ++i) {
+            const qint64 linkId = it.value().at(i);
+            owned.push_back(std::unique_ptr<BucketAggregator>(new BucketAggregator(
+                starts, toMs, sink, indexesOf.value(qMakePair(it.key(), linkId)))));
+            aggregators.insert(linkId, owned.back().get());
+        }
+        const qint64 firstSegment =
+            segmentStartOf(it.key(), fromMs) - segmentLengthMs(it.key());
+        BucketFeeder feeder(aggregators);
+        if (!m_backend->streamSegments(it.value(), it.key(), firstSegment, toMs + 1, &feeder,
+                                       error)) {
+            return false;
+        }
+        for (int i = 0; i < it.value().size(); ++i) {
+            BucketAggregator *aggregator = aggregators.value(it.value().at(i));
+            aggregator->finish();
+            if (aggregator->stopped()) {
+                *error = QStringLiteral("查询已停止");
+                return false;
+            }
+            const QList<int> indexes = indexesOf.value(qMakePair(it.key(), it.value().at(i)));
+            for (int k = 0; k < indexes.size(); ++k) {
+                totalOf[indexes.at(k)] = aggregator->total();
+            }
+        }
+    }
+    if (totals != nullptr) {
+        *totals = totalOf.toList();
+    }
+    return true;
+}
+
+bool HistoryQuery::buckets(qint64 linkId, int storeMode, const QList<qint64> &starts,
+                           qint64 toMs, QList<BucketStats> *out, BucketStats *total,
+                           QString *error) {
+    out->clear();
+    BucketCollector collector(out);
+    QList<BucketStats> totals;
+    if (!buckets(QList<SeriesKey>() << SeriesKey(linkId, storeMode), starts, toMs, &collector,
+                 &totals, error)) {
+        return false;
+    }
+    if (total != nullptr) {
+        *total = totals.first();
+    }
     return true;
 }
 

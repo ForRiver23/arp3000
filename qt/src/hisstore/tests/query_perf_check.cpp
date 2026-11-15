@@ -10,11 +10,15 @@
  *  - 秒级登记 101..100+M（一小时一行），S 天，每隔 C 秒一个变化点。
  * 然后计时并核对：
  *  - 多登记一次读：逐个 rawRange 与一次 rawRanges，点逐个按位相同。
+ *  - 按桶聚合：改前的做法（rawRanges 读全，每个桶再从头扫一遍 aggregatePoints）与 HistoryQuery::buckets
+ *    逐段读、一遍累计，桶的时间加权部分按位相同；整点、零点、分钟桶各测一次；改前的做法只测
+ *    一个登记的前 --old-days 天（缺省 31，全量要几分钟）。内存里的点按 1000 列分桶（曲线包络）也比一次。
  *  - 表底增量：先 rawRange 读全再在内存里算，与 HistoryQuery::energyDelta 逐段累计，增量与回零段相同，
  *    回零正好一次（登记 1 中间换表）。
  * 缺省是短模式（N=8、D=31、M=4、S=2、C=10，ctest 用）；完整规模如 --days 366 --second-days 31。
  */
 
+#include "arp/hisstore/bucket_aggregate.h"
 #include "arp/hisstore/curve_codec.h"
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_backend.h"
@@ -37,6 +41,7 @@
 #include <QString>
 #include <QTemporaryDir>
 #include <QTime>
+#include <QVector>
 
 #include <cmath>
 #include <cstdio>
@@ -62,6 +67,7 @@ struct Options {
     int secondLinks = 4;
     int secondDays = 2;
     int changeSeconds = 10;
+    int oldDays = 31;
     QString driver;
     QString schema;
 };
@@ -82,10 +88,12 @@ qint64 dayStart(const QDate &first, int day) {
     return QDateTime(first.addDays(day), QTime(0, 0)).toMSecsSinceEpoch();
 }
 
-/* 合成数据的值：日周期的正弦加登记号，k/8 精确表示。 */
+/* 合成数据的值：日周期的正弦加登记号，再加每分钟都变的抖动（最坏情况：每个时段都是变化点），k/8 精确表示。 */
 double analogValue(qint64 linkId, qint64 timeMs) {
     const double phase = static_cast<double>(timeMs % 86400000) / 86400000.0;
-    return std::floor((100.0 + 10.0 * std::sin(6.283185307179586 * phase) + linkId) * 8.0) / 8.0;
+    const quint64 jitter = (static_cast<quint64>(timeMs / kMsPerMinute + linkId) * 2654435761ULL) >> 7;
+    return std::floor((100.0 + 10.0 * std::sin(6.283185307179586 * phase) + linkId) * 8.0) / 8.0
+           + static_cast<double>(jitter % 16) / 8.0;
 }
 
 /* 表底：每分钟加 0.5，第 days/2 天 12 时换表回零。 */
@@ -207,6 +215,129 @@ void benchMulti(HistoryQuery *query, const QList<SeriesKey> &keys, qint64 fromMs
                .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
 }
 
+/* 逐桶收下（按登记分开）。 */
+class CollectBuckets : public BucketSink {
+public:
+    explicit CollectBuckets(int keys)
+        : m_buckets(keys)
+        , m_count(0)
+    {
+    }
+
+    bool onBucket(int keyIndex, int, const BucketStats &bucket) override {
+        m_buckets[keyIndex].append(bucket);
+        ++m_count;
+        return true;
+    }
+
+    QVector<QList<BucketStats> > m_buckets;
+    qint64 m_count;
+};
+
+bool sameTimePart(const HistoryAggregate &a, const HistoryAggregate &b) {
+    return a.hasValue == b.hasValue && a.validMs == b.validMs && a.invalidMs == b.invalidMs
+           && (!a.hasValue
+               || (std::memcmp(&a.avgValue, &b.avgValue, sizeof(double)) == 0
+                   && a.maxValue == b.maxValue && a.minValue == b.minValue
+                   && a.maxTimeMs == b.maxTimeMs && a.minTimeMs == b.minTimeMs));
+}
+
+/* 改前的做法：读全再逐桶从头扫，返回各桶的时间加权部分。 */
+QList<HistoryAggregate> oldBuckets(HistoryQuery *query, const SeriesKey &key,
+                                   const QList<qint64> &starts, qint64 toMs) {
+    QList<QList<HistoryPoint> > raw;
+    QString error;
+    expect(query->rawRanges(QList<SeriesKey>() << key, starts.first(), toMs, &raw, &error),
+           QStringLiteral("rawRanges 失败：%1").arg(error));
+    QList<HistoryAggregate> out;
+    for (int b = 0; b < starts.size() && !raw.isEmpty(); ++b) {
+        const qint64 end = b + 1 < starts.size() ? starts.at(b + 1) : toMs;
+        out << aggregatePoints(raw.first(), starts.at(b), end, nullptr);
+    }
+    return out;
+}
+
+/* 按桶聚合：改前（一个登记、最多 31 天）与逐段累计的耗时，再测全部登记、整个区间。 */
+void benchBuckets(HistoryQuery *query, const QList<SeriesKey> &keys, qint64 fromMs, qint64 toMs,
+                  BucketWidth width, int oldDays, const QString &label) {
+    const qint64 oldTo = qMin(toMs, fromMs + oldDays * 86400000LL);
+    const QList<qint64> oldStarts = bucketStarts(fromMs, oldTo, width);
+    QElapsedTimer timer;
+    timer.start();
+    const QList<HistoryAggregate> old = oldBuckets(query, keys.first(), oldStarts, oldTo);
+    const qint64 oldMs = timer.elapsed();
+    QString error;
+    timer.restart();
+    QList<BucketStats> one;
+    expect(query->buckets(keys.first().linkId, keys.first().storeMode, oldStarts, oldTo, &one,
+                          nullptr, &error),
+           QStringLiteral("buckets 失败：%1").arg(error));
+    const qint64 oneMs = timer.elapsed();
+    bool same = one.size() == old.size();
+    for (int b = 0; same && b < one.size(); ++b) {
+        same = sameTimePart(one.at(b).aggregate, old.at(b));
+    }
+    expect(same, QStringLiteral("%1：逐段累计的桶与改前的做法不一致").arg(label));
+    timer.restart();
+    const QList<qint64> starts = bucketStarts(fromMs, toMs, width);
+    const qint64 startsMs = timer.elapsed();
+    timer.restart();
+    CollectBuckets sink(keys.size());
+    QList<BucketStats> totals;
+    expect(query->buckets(keys, starts, toMs, &sink, &totals, &error),
+           QStringLiteral("buckets 失败：%1").arg(error));
+    const qint64 allMs = timer.elapsed();
+    report(QStringLiteral("按桶聚合 %1：一个登记 %2 天 %3 个桶，改前 %4 ms，逐段累计 %5 ms%6；"
+                          "%7 个登记 %8 个桶（分桶起点 %9 ms）一次算 %10 ms")
+               .arg(label)
+               .arg((oldTo - fromMs) / 86400000)
+               .arg(oldStarts.size())
+               .arg(oldMs)
+               .arg(oneMs)
+               .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致"))
+               .arg(keys.size())
+               .arg(sink.m_count)
+               .arg(startsMs)
+               .arg(allMs));
+}
+
+/* 内存里的点分 1000 列（曲线的包络）：改前每列从头扫，现在一遍。 */
+void benchEnvelope(HistoryQuery *query, const SeriesKey &key, qint64 fromMs, qint64 toMs,
+                   const QString &label) {
+    QList<QList<HistoryPoint> > raw;
+    QString error;
+    expect(query->rawRanges(QList<SeriesKey>() << key, fromMs, toMs, &raw, &error),
+           QStringLiteral("rawRanges 失败：%1").arg(error));
+    const int columns = 1000;
+    QList<qint64> starts;
+    for (int c = 0; c < columns; ++c) {
+        starts << fromMs + (toMs - fromMs) * c / columns;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    QList<HistoryAggregate> old;
+    for (int c = 0; c < columns; ++c) {
+        old << aggregatePoints(raw.first(), starts.at(c), c + 1 < columns ? starts.at(c + 1) : toMs,
+                               nullptr);
+    }
+    const qint64 oldMs = timer.elapsed();
+    timer.restart();
+    const QVector<BucketStats> now = aggregateBuckets(raw.first(), starts, toMs, nullptr);
+    const qint64 nowMs = timer.elapsed();
+    bool same = now.size() == old.size();
+    for (int c = 0; same && c < now.size(); ++c) {
+        same = sameTimePart(now.at(c).aggregate, old.at(c));
+    }
+    expect(same, QStringLiteral("%1：一遍分列与逐列扫不一致").arg(label));
+    report(QStringLiteral("包络 %1：%2 个点分 %3 列，逐列从头扫 %4 ms，一遍 %5 ms%6")
+               .arg(label)
+               .arg(raw.first().size())
+               .arg(columns)
+               .arg(oldMs)
+               .arg(nowMs)
+               .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
+}
+
 /* 表底增量：读全再算与逐段累计的耗时，结果相同。 */
 void benchEnergy(HistoryQuery *query, qint64 fromMs, qint64 toMs, const QString &label) {
     QString error;
@@ -301,9 +432,20 @@ int run(const Options &options) {
                QStringLiteral("分钟级 %1 天").arg(options.days));
     benchEnergy(&query, fromMs, dayStart(first, options.days),
                 QStringLiteral("分钟级 %1 天").arg(options.days));
+    const qint64 minuteTo = dayStart(first, options.days);
+    benchBuckets(&query, minuteKeys, fromMs, minuteTo, BucketWidth::Hour, options.oldDays,
+                 QStringLiteral("分钟级 %1 天整点桶").arg(options.days));
+    benchBuckets(&query, minuteKeys, fromMs, minuteTo, BucketWidth::Day, options.oldDays,
+                 QStringLiteral("分钟级 %1 天零点桶").arg(options.days));
+    benchBuckets(&query, minuteKeys, fromMs, minuteTo, BucketWidth::Minute, options.oldDays,
+                 QStringLiteral("分钟级 %1 天分钟桶").arg(options.days));
+    benchEnvelope(&query, minuteKeys.at(1 % minuteKeys.size()), fromMs, minuteTo,
+                  QStringLiteral("分钟级 %1 天").arg(options.days));
     if (!secondKeys.isEmpty() && options.secondDays > 0) {
         benchMulti(&query, secondKeys, fromMs, dayStart(first, options.secondDays),
                    QStringLiteral("秒级 %1 天").arg(options.secondDays));
+        benchBuckets(&query, secondKeys, fromMs, dayStart(first, options.secondDays),
+                     BucketWidth::Hour, options.oldDays, QStringLiteral("秒级 %1 天整点桶").arg(options.secondDays));
     }
     return failures == 0 ? 0 : 1;
 }
@@ -334,12 +476,13 @@ int main(int argc, char *argv[]) {
     arp::core::Cli cli(kProgramName,
                        "用法：arp_hisstore_query_perf_check --driver <arp_db_sqlite> --schema "
                        "<01_schema.sql> [选项]\n"
-                       "历史查询的性能实测：多登记一次读、表底增量，并核对与逐个查询的结果一致。");
+                       "历史查询的性能实测：多登记一次读、表底增量、按桶聚合，并核对与改前做法的结果一致。");
     cli.addOption("links", true, "分钟级登记数，缺省 8");
     cli.addOption("days", true, "分钟级数据的天数，缺省 31");
     cli.addOption("second-links", true, "秒级登记数，缺省 4");
     cli.addOption("second-days", true, "秒级数据的天数，缺省 2");
     cli.addOption("change-s", true, "秒级数据几秒一个变化点，缺省 10");
+    cli.addOption("old-days", true, "改前的做法测前几天，缺省 31");
     cli.addOption("driver", true, "arp_db_sqlite 驱动路径");
     cli.addOption("schema", true, "SQLite 结构脚本 01_schema.sql");
     int exitCode = 0;
@@ -351,7 +494,8 @@ int main(int argc, char *argv[]) {
         || !arp::hisstore::readInt(cli, "days", 1, &options.days)
         || !arp::hisstore::readInt(cli, "second-links", 0, &options.secondLinks)
         || !arp::hisstore::readInt(cli, "second-days", 0, &options.secondDays)
-        || !arp::hisstore::readInt(cli, "change-s", 1, &options.changeSeconds)) {
+        || !arp::hisstore::readInt(cli, "change-s", 1, &options.changeSeconds)
+        || !arp::hisstore::readInt(cli, "old-days", 1, &options.oldDays)) {
         return arp::core::kExitUsage;
     }
     options.driver = QString::fromStdString(cli.value("driver"));
