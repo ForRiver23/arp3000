@@ -1,12 +1,12 @@
 #include "arp/history/point_tree.h"
 
+#include "arp/hisstore/registration_list.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/text_role.h"
 
 #include <QAbstractButton>
 #include <QButtonGroup>
 #include <QHBoxLayout>
-#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QRadioButton>
@@ -77,40 +77,44 @@ void PointTree::setRegistrations(const QList<HTDAYSTORE> &registrations) {
     rebuild();
 }
 
+void PointTree::addLeaf(QTreeWidgetItem *parent, const HTDAYSTORE &item) {
+    QTreeWidgetItem *leaf = new QTreeWidgetItem(parent);
+    leaf->setText(0, registrationLabel(item));
+    leaf->setToolTip(0, item.SITENAME + QLatin1Char(' ') + item.BAYNAME + QLatin1Char(' ') +
+                            item.EQUIPNAME + QLatin1Char(' ') + registrationLabel(item));
+    leaf->setData(0, kIdRole, item.ID);
+    leaf->setData(0, kTypeRole, item.SIGTYPE);
+    leaf->setFlags(leaf->flags() | Qt::ItemIsUserCheckable);
+    leaf->setCheckState(0, m_checked.contains(item.ID) ? Qt::Checked : Qt::Unchecked);
+}
+
 void PointTree::setMaxChecked(int count) { m_maxChecked = qMax(1, count); }
 
-/* 树：厂站 → 间隔 → 设备 → 点。空名称的层写「（未命名）」。 */
+/* 树：厂站 → 间隔 → 设备 → 点，分组用 hisstore 共用登记清单的树。空名称的层写「（未命名）」。 */
 void PointTree::rebuild() {
     m_updating = true;
     m_tree->clear();
-    QHash<QString, QTreeWidgetItem *> nodes;
+    hisstore::RegistrationList list;
+    list.setRegistrations(m_registrations);
+    const QList<hisstore::SiteGroup> sites = list.tree();
     const QString unnamed = tr("（未命名）");
-    for (int i = 0; i < m_registrations.size(); ++i) {
-        const HTDAYSTORE &item = m_registrations.at(i);
-        const QString names[] = {item.SITENAME.isEmpty() ? unnamed : item.SITENAME,
-                                 item.BAYNAME.isEmpty() ? unnamed : item.BAYNAME,
-                                 item.EQUIPNAME.isEmpty() ? unnamed : item.EQUIPNAME};
-        QTreeWidgetItem *parent = nullptr;
-        QString path;
-        for (int level = 0; level < 3; ++level) {
-            path += QLatin1Char('\x1f') + names[level];
-            QTreeWidgetItem *node = nodes.value(path, nullptr);
-            if (node == nullptr) {
-                node =
-                    parent == nullptr ? new QTreeWidgetItem(m_tree) : new QTreeWidgetItem(parent);
-                node->setText(0, names[level]);
-                nodes.insert(path, node);
+    const auto named = [&unnamed](const QString &name) { return name.isEmpty() ? unnamed : name; };
+    for (int s = 0; s < sites.size(); ++s) {
+        QTreeWidgetItem *site = new QTreeWidgetItem(m_tree);
+        site->setText(0, named(sites.at(s).SITENAME));
+        for (int b = 0; b < sites.at(s).bays.size(); ++b) {
+            const hisstore::BayGroup &bayGroup = sites.at(s).bays.at(b);
+            QTreeWidgetItem *bay = new QTreeWidgetItem(site);
+            bay->setText(0, named(bayGroup.BAYNAME));
+            for (int e = 0; e < bayGroup.equipments.size(); ++e) {
+                const hisstore::EquipGroup &equipGroup = bayGroup.equipments.at(e);
+                QTreeWidgetItem *equip = new QTreeWidgetItem(bay);
+                equip->setText(0, named(equipGroup.EQUIPNAME));
+                for (int p = 0; p < equipGroup.points.size(); ++p) {
+                    addLeaf(equip, m_registrations.at(equipGroup.points.at(p)));
+                }
             }
-            parent = node;
         }
-        QTreeWidgetItem *leaf = new QTreeWidgetItem(parent);
-        leaf->setText(0, registrationLabel(item));
-        leaf->setToolTip(0, item.SITENAME + QLatin1Char(' ') + item.BAYNAME + QLatin1Char(' ') +
-                                item.EQUIPNAME + QLatin1Char(' ') + registrationLabel(item));
-        leaf->setData(0, kIdRole, item.ID);
-        leaf->setData(0, kTypeRole, item.SIGTYPE);
-        leaf->setFlags(leaf->flags() | Qt::ItemIsUserCheckable);
-        leaf->setCheckState(0, m_checked.contains(item.ID) ? Qt::Checked : Qt::Unchecked);
     }
     m_tree->expandAll();
     m_updating = false;

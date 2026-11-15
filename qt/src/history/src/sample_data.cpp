@@ -1,12 +1,13 @@
 #include "arp/history/sample_data.h"
 
 #include "arp/db/database.h"
-#include "arp/hisstore/history_aggregate.h"
+#include "arp/hisstore/history_query.h"
 #include "arp/history/history_text.h"
 #include "arp/history/sql_dialect.h"
 #include "arp/scada/quality.h"
 
 #include <QSet>
+#include <QVector>
 
 #include <algorithm>
 
@@ -14,64 +15,37 @@ namespace arp {
 namespace history {
 namespace {
 
-const qint64 kMsPerMinute = 60000;
-const qint64 kMsPerHour = 3600000;
-
-/* 下一个对齐边界（本机时间）：分钟、整点、零点。 */
-qint64 nextBoundary(qint64 ms, Granularity granularity) {
-    const QDateTime time = QDateTime::fromMSecsSinceEpoch(ms);
-    if (granularity == Granularity::Day) {
-        return QDateTime(time.date().addDays(1), QTime(0, 0)).toMSecsSinceEpoch();
-    }
-    const qint64 step = granularity == Granularity::Hour ? kMsPerHour : kMsPerMinute;
-    const QDateTime floor =
-        granularity == Granularity::Hour
-            ? QDateTime(time.date(), QTime(time.time().hour(), 0))
-            : QDateTime(time.date(), QTime(time.time().hour(), time.time().minute()));
-    return floor.toMSecsSinceEpoch() + step;
-}
-
 bool goodPoint(const hisstore::HistoryPoint &point) { return hisstore::isGoodPoint(point); }
 
-/* 段的取值。遥脉的累计是表底增量，遥测的累计是值对小时的积分。 */
-SampleCell bucketCell(const PointSeries &series, qint64 start, qint64 end, BucketValue value) {
-    SampleCell cell;
-    QList<hisstore::TimeInterval> invalid;
-    const hisstore::HistoryAggregate aggregate =
-        hisstore::aggregatePoints(series.points, start, end, &invalid);
-    if (!aggregate.hasValue) {
-        cell.quality = HistoryText::tr("缺数");
-        return cell;
-    }
-    cell.hasValue = true;
-    switch (value) {
-        case BucketValue::Average:
-            cell.value = aggregate.avgValue;
-            break;
-        case BucketValue::Maximum:
-            cell.value = aggregate.maxValue;
-            break;
-        case BucketValue::Minimum:
-            cell.value = aggregate.minValue;
-            break;
-        case BucketValue::Last:
-            cell.hasValue = aggregate.hasLast;
-            cell.value = aggregate.lastValue;
-            break;
-        case BucketValue::Sum:
-            if (series.registration.SIGTYPE == kSigTypePower) {
-                int resets = 0;
-                cell.value = energyIncrement(series.points, start, end, &resets);
-            } else {
-                cell.value =
-                    aggregate.avgValue * static_cast<double>(aggregate.validMs) / kMsPerHour;
-            }
-            break;
-    }
-    cell.good = aggregate.invalidMs == 0;
-    cell.quality = cell.good ? HistoryText::tr("正常") : HistoryText::tr("部分缺数");
-    return cell;
+hisstore::BucketWidth widthOf(Granularity granularity) {
+    return granularity == Granularity::Day    ? hisstore::BucketWidth::Day
+           : granularity == Granularity::Hour ? hisstore::BucketWidth::Hour
+                                              : hisstore::BucketWidth::Minute;
 }
+
+bool isMeter(const HTDAYSTORE &registration) { return registration.SIGTYPE == kSigTypePower; }
+
+/* 分钟、小时、日粒度的行：hisstore 逐桶交来的格子按桶号放进行里，超过行数上限的桶只计入统计。 */
+class RowSink : public hisstore::BucketSink {
+public:
+    RowSink(QList<SampleRow> *rows, const QList<HTDAYSTORE> &points, BucketValue value,
+            const std::function<bool()> &cancelled)
+        : m_rows(rows), m_points(points), m_value(value), m_cancelled(cancelled) {}
+
+    bool onBucket(int keyIndex, int bucketIndex, const hisstore::BucketStats &bucket) override {
+        if (bucketIndex < m_rows->size()) {
+            (*m_rows)[bucketIndex].cells[keyIndex] =
+                bucketCell(bucket, m_value, isMeter(m_points.at(keyIndex)));
+        }
+        return !m_cancelled || !m_cancelled();
+    }
+
+private:
+    QList<SampleRow> *m_rows;
+    QList<HTDAYSTORE> m_points;
+    BucketValue m_value;
+    std::function<bool()> m_cancelled;
+};
 
 }  // namespace
 
@@ -96,14 +70,39 @@ QString qualityText(qint64 quality, double value) {
 }
 
 QList<qint64> bucketStarts(qint64 fromMs, qint64 toMs, Granularity granularity) {
-    QList<qint64> starts;
     if (granularity == Granularity::Raw) {
-        return starts;
+        return QList<qint64>();
     }
-    for (qint64 at = fromMs; at < toMs; at = nextBoundary(at, granularity)) {
-        starts << at;
+    return hisstore::bucketStarts(fromMs, toMs, widthOf(granularity));
+}
+
+SampleCell bucketCell(const hisstore::BucketStats &bucket, BucketValue value, bool meter) {
+    SampleCell cell;
+    if (!bucket.aggregate.hasValue) {
+        cell.quality = HistoryText::tr("缺数");
+        return cell;
     }
-    return starts;
+    hisstore::BucketValue which = hisstore::BucketValue::Weighted;
+    switch (value) {
+        case BucketValue::Average:
+            break;
+        case BucketValue::Maximum:
+            which = hisstore::BucketValue::Maximum;
+            break;
+        case BucketValue::Minimum:
+            which = hisstore::BucketValue::Minimum;
+            break;
+        case BucketValue::Last:
+            which = hisstore::BucketValue::Last;
+            break;
+        case BucketValue::Sum:
+            which = hisstore::BucketValue::Sum;
+            break;
+    }
+    cell.hasValue = bucket.value(which, meter, &cell.value);
+    cell.good = bucket.aggregate.invalidMs == 0;
+    cell.quality = cell.good ? HistoryText::tr("正常") : HistoryText::tr("部分缺数");
+    return cell;
 }
 
 QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint64 toMs,
@@ -114,21 +113,24 @@ QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint
         *truncated = false;
     }
     if (granularity != Granularity::Raw) {
+        // 内存里的点一遍分桶（hisstore 的 aggregateBuckets），不每段从头扫。
         const QList<qint64> starts = bucketStarts(fromMs, toMs, granularity);
-        for (int b = 0; b < starts.size(); ++b) {
-            if (rows.size() >= rowLimit) {
-                if (truncated != nullptr) {
-                    *truncated = true;
-                }
-                break;
-            }
-            const qint64 end = b + 1 < starts.size() ? starts.at(b + 1) : toMs;
+        const int count = qMin(starts.size(), rowLimit);
+        if (truncated != nullptr) {
+            *truncated = starts.size() > rowLimit;
+        }
+        for (int b = 0; b < count; ++b) {
             SampleRow row;
             row.timeMs = starts.at(b);
-            for (int s = 0; s < series.size(); ++s) {
-                row.cells << bucketCell(series.at(s), starts.at(b), end, value);
-            }
             rows << row;
+        }
+        for (int s = 0; s < series.size(); ++s) {
+            const QVector<hisstore::BucketStats> buckets =
+                hisstore::aggregateBuckets(series.at(s).points, starts, toMs, nullptr);
+            for (int b = 0; b < count && b < buckets.size(); ++b) {
+                rows[b].cells << bucketCell(buckets.at(b), value,
+                                            isMeter(series.at(s).registration));
+            }
         }
         return rows;
     }
@@ -181,67 +183,78 @@ QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint
     return rows;
 }
 
-double energyIncrement(const QList<hisstore::HistoryPoint> &points, qint64 t1, qint64 t2,
-                       int *resets) {
-    double total = 0.0;
-    bool hasPrevious = false;
-    double previous = 0.0;
-    for (int i = 0; i < points.size(); ++i) {
-        const hisstore::HistoryPoint &point = points.at(i);
-        if (point.timeMs > t2) {
-            break;
-        }
-        if (!goodPoint(point)) {
-            continue;
-        }
-        if (point.timeMs <= t1 || !hasPrevious) {
-            previous = point.value;
-            hasPrevious = true;
-            continue;
-        }
-        const double step = point.value - previous;
-        if (step >= 0.0) {
-            total += step;
-        } else if (resets != nullptr) {
-            ++*resets;
-        }
-        previous = point.value;
+PointStats computeStats(const PointSeries &series, qint64 fromMs, qint64 toMs) {
+    hisstore::BucketStats total;
+    if (toMs > fromMs) {
+        hisstore::aggregateBuckets(series.points, QList<qint64>() << fromMs, toMs, &total);
     }
-    return total;
+    return statsOf(total, isMeter(series.registration));
 }
 
-PointStats computeStats(const PointSeries &series, qint64 fromMs, qint64 toMs) {
+PointStats statsOf(const hisstore::BucketStats &total, bool meter) {
     PointStats stats;
-    const hisstore::HistoryAggregate aggregate =
-        hisstore::aggregatePoints(series.points, fromMs, toMs, nullptr);
-    const qint64 span = aggregate.validMs + aggregate.invalidMs;
-    stats.validRatio = span > 0 ? static_cast<double>(aggregate.validMs) / span : 0.0;
-    if (!aggregate.hasValue) {
+    stats.validRatio = total.validRatio();
+    if (!total.aggregate.hasValue) {
         return stats;
     }
     stats.hasValue = true;
-    stats.maximum = aggregate.maxValue;
-    stats.maximumMs = aggregate.maxTimeMs;
-    stats.minimum = aggregate.minValue;
-    stats.minimumMs = aggregate.minTimeMs;
-    stats.weighted = aggregate.avgValue;
-    double total = 0.0;
-    int count = 0;
-    for (int i = 0; i < series.points.size(); ++i) {
-        const hisstore::HistoryPoint &point = series.points.at(i);
-        if (point.timeMs >= fromMs && point.timeMs < toMs && goodPoint(point)) {
-            total += point.value;
-            ++count;
-        }
-    }
-    stats.mean = count > 0 ? total / count : aggregate.avgValue;
+    stats.maximum = total.aggregate.maxValue;
+    stats.maximumMs = total.aggregate.maxTimeMs;
+    stats.minimum = total.aggregate.minValue;
+    stats.minimumMs = total.aggregate.minTimeMs;
+    stats.weighted = total.aggregate.avgValue;
+    stats.mean = total.mean();
     stats.hasSum = true;
-    if (series.registration.SIGTYPE == kSigTypePower) {
-        stats.sum = energyIncrement(series.points, fromMs, toMs, &stats.resets);
-    } else {
-        stats.sum = aggregate.avgValue * static_cast<double>(aggregate.validMs) / kMsPerHour;
-    }
+    stats.sum = meter ? total.energy.delta : total.integral;
+    stats.resets = meter ? total.energy.resets.size() : 0;
     return stats;
+}
+
+bool querySamples(hisstore::HistoryQuery *query, const QList<HTDAYSTORE> &points, qint64 fromMs,
+                  qint64 toMs, Granularity granularity, BucketValue value, int rowLimit,
+                  SampleResult *out, QString *error, const std::function<bool()> &cancelled) {
+    *out = SampleResult();
+    QList<hisstore::SeriesKey> keys;
+    for (int i = 0; i < points.size(); ++i) {
+        keys << hisstore::SeriesKey(points.at(i).ID, static_cast<int>(points.at(i).STOREMODE));
+    }
+    if (granularity == Granularity::Raw) {
+        // 勾选的点一次读（hisstore 的多登记读）。
+        QList<QList<hisstore::HistoryPoint> > raw;
+        if (!query->rawRanges(keys, fromMs, toMs, &raw, error)) {
+            return false;
+        }
+        QList<PointSeries> series;
+        for (int i = 0; i < points.size(); ++i) {
+            PointSeries item;
+            item.registration = points.at(i);
+            item.points = raw.at(i);
+            series << item;
+            out->stats << computeStats(item, fromMs, toMs);
+        }
+        out->rows = buildRows(series, fromMs, toMs, granularity, value, rowLimit, &out->truncated);
+        return true;
+    }
+    const QList<qint64> starts = bucketStarts(fromMs, toMs, granularity);
+    out->truncated = starts.size() > rowLimit;
+    for (int b = 0; b < starts.size() && b < rowLimit; ++b) {
+        SampleRow row;
+        row.timeMs = starts.at(b);
+        for (int i = 0; i < points.size(); ++i) {
+            row.cells << SampleCell();
+        }
+        out->rows << row;
+    }
+    RowSink sink(&out->rows, points, value, cancelled);
+    QList<hisstore::BucketStats> totals;
+    if (!query->buckets(keys, starts, toMs, &sink, &totals, error)) {
+        out->rows.clear();
+        return false;
+    }
+    for (int i = 0; i < points.size(); ++i) {
+        out->stats << statsOf(totals.at(i), isMeter(points.at(i)));
+    }
+    return true;
 }
 
 bool isUpperLimit(qint64 type) { return type == 1 || type == 3; }

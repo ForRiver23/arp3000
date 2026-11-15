@@ -2,7 +2,7 @@
 
 #include "arp/db/database.h"
 #include "arp/hisstore/history_query.h"
-#include "arp/hisstore/relational_backend.h"
+#include "arp/hisstore/query_worker.h"
 #include "arp/history/history_limits.h"
 #include "arp/history/history_text.h"
 #include "arp/history/point_tree.h"
@@ -55,12 +55,54 @@ QIcon swatch(const QColor &color, int side) {
 
 QString numberText(double value) { return QString::number(value, 'f', 2); }
 
+/* 这些曲线（同一区间）一次读（hisstore 的多登记读），分段统计时再按段聚合。工作线程里跑。 */
+bool loadCurves(hisstore::HistoryBackend *backend, QList<TrendCurve> *curves, qint64 fromMs,
+                qint64 toMs, DrawMode mode, history::Granularity granularity, QString *error) {
+    if (curves->isEmpty()) {
+        return true;
+    }
+    hisstore::HistoryQuery query(backend);
+    QList<hisstore::SeriesKey> keys;
+    for (int i = 0; i < curves->size(); ++i) {
+        const history::HTDAYSTORE &registration = curves->at(i).registration;
+        keys << hisstore::SeriesKey(registration.ID, static_cast<int>(registration.STOREMODE));
+    }
+    QList<QList<hisstore::HistoryPoint> > raw;
+    if (!query.rawRanges(keys, fromMs, toMs, &raw, error)) {
+        return false;
+    }
+    for (int i = 0; i < curves->size(); ++i) {
+        TrendCurve *curve = &(*curves)[i];
+        curve->points = raw.at(i);
+        curve->buckets.clear();
+        if (mode != DrawMode::Buckets) {
+            continue;
+        }
+        // 读进来的点一遍分桶（hisstore 的 aggregateBuckets），不每段从头扫。
+        const QList<qint64> starts = history::bucketStarts(fromMs, toMs, granularity);
+        const QVector<hisstore::BucketStats> buckets =
+            hisstore::aggregateBuckets(curve->points, starts, toMs, nullptr);
+        for (int b = 0; b < buckets.size(); ++b) {
+            BucketBar bar;
+            bar.startMs = buckets.at(b).startMs;
+            bar.endMs = buckets.at(b).endMs;
+            bar.valid = buckets.at(b).aggregate.hasValue;
+            bar.average = buckets.at(b).aggregate.avgValue;
+            bar.minimum = buckets.at(b).aggregate.minValue;
+            bar.maximum = buckets.at(b).aggregate.maxValue;
+            curve->buckets << bar;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 TrendWindow::TrendWindow(QWidget *parent)
     : QWidget(parent),
       m_db(nullptr),
-      m_backend(nullptr),
+      m_worker(new hisstore::QueryWorker(this)),
+      m_pendingTicket(0),
       m_live(nullptr),
       m_liveTimer(new QTimer(this)),
       m_queryFrom(0),
@@ -77,6 +119,7 @@ TrendWindow::TrendWindow(QWidget *parent)
     m_status->setObjectName(QStringLiteral("trend.status"));
     m_status->setWordWrap(true);
     layout->addWidget(m_status);
+    connect(m_worker, &hisstore::QueryWorker::finished, this, &TrendWindow::onLoadFinished);
     m_liveTimer->setInterval(1000);
     connect(m_liveTimer, &QTimer::timeout, this,
             [this]() { tickLive(QDateTime::currentMSecsSinceEpoch()); });
@@ -216,13 +259,9 @@ QWidget *TrendWindow::buildToolbar() {
     connect(query, &QPushButton::clicked, this, [this]() {
         m_queryFrom = m_range->from().toMSecsSinceEpoch();
         m_queryTo = m_range->to().toMSecsSinceEpoch();
-        QString error;
-        reload(&error);
+        startReload();
     });
-    const auto reloadNow = [this]() {
-        QString error;
-        reload(&error);
-    };
+    const auto reloadNow = [this]() { startReload(); };
     connect(m_liveWindow, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
             [this](int) { setMode(Mode::Realtime); });
     connect(m_granularity, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
@@ -233,8 +272,7 @@ QWidget *TrendWindow::buildToolbar() {
                 if (overlayDays() != 0) {
                     m_align->setCurrentIndex(1);
                 }
-                QString error;
-                reload(&error);
+                startReload();
             });
     connect(m_align, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this, reloadNow);
     connect(m_style, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
@@ -248,8 +286,7 @@ QWidget *TrendWindow::buildToolbar() {
     connect(buttons.at(2), &QToolButton::clicked, this, [this]() {
         m_queryFrom = m_range->from().toMSecsSinceEpoch();
         m_queryTo = m_range->to().toMSecsSinceEpoch();
-        QString error;
-        reload(&error);
+        startReload();
     });
     connect(buttons.at(3), &QToolButton::clicked, this, &TrendWindow::onExport);
     connect(buttons.at(4), &QToolButton::clicked, this, &TrendWindow::onSavePng);
@@ -309,10 +346,7 @@ QWidget *TrendWindow::buildBody() {
     split->setStretchFactor(1, 1);
     split->setSizes(QList<int>() << chars * 32 << chars * 120);
 
-    connect(m_tree, &history::PointTree::checkedChanged, this, [this]() {
-        QString error;
-        reload(&error);
-    });
+    connect(m_tree, &history::PointTree::checkedChanged, this, [this]() { startReload(); });
     connect(m_plot, &TrendPlot::rangeRequested, this, &TrendWindow::onRangeRequested);
     connect(m_plot, &TrendPlot::cursorChanged, this, &TrendWindow::refreshReadings);
     connect(m_stats, &QTableWidget::customContextMenuRequested, this, &TrendWindow::onStatsMenu);
@@ -331,18 +365,18 @@ QWidget *TrendWindow::buildBody() {
 
 void TrendWindow::setDatabase(db::Database *db) {
     m_db = db;
-    m_ownedBackend.reset(db != nullptr ? new hisstore::RelationalBackend(db) : nullptr);
-    m_backend = m_ownedBackend.get();
+    m_worker->useDatabase(db);
     loadRegistrationsAndUnits();
 }
 
 /* 单位：遥测 RTANALOG.SIGUNITNAMEID、遥脉 RTPOWER.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME。读不到时没有单位。 */
 void TrendWindow::loadRegistrationsAndUnits() {
-    m_registrations.clear();
+    m_registrations.setRegistrations(QList<history::HTDAYSTORE>());
     m_analogUnits.clear();
     m_powerUnits.clear();
     QString error;
-    if (m_db == nullptr || !history::loadRegistrations(m_db, &m_registrations, &error)) {
+    // 登记清单用 hisstore 共用的那一份读法。
+    if (m_db == nullptr || !m_registrations.load(m_db, &error)) {
         setStatus(m_db == nullptr ? tr("没有接入数据库，看不了曲线") : error, true);
     }
     const struct {
@@ -364,7 +398,7 @@ void TrendWindow::loadRegistrationsAndUnits() {
             }
         }
     }
-    m_tree->setRegistrations(m_registrations);
+    m_tree->setRegistrations(m_registrations.all());
 }
 
 void TrendWindow::setSources(const QList<history::HTDAYSTORE> &registrations,
@@ -372,9 +406,8 @@ void TrendWindow::setSources(const QList<history::HTDAYSTORE> &registrations,
                              const QHash<qint64, QString> &analogUnits,
                              const QHash<qint64, QString> &powerUnits) {
     m_db = nullptr;
-    m_ownedBackend.reset();
-    m_backend = backend;
-    m_registrations = registrations;
+    m_worker->useBackend(backend);
+    m_registrations.setRegistrations(registrations);
     m_analogUnits = analogUnits;
     m_powerUnits = powerUnits;
     m_tree->setRegistrations(registrations);
@@ -440,7 +473,8 @@ DrawMode TrendWindow::drawModeFor(qint64 spanMs) const {
     return DrawMode::Points;
 }
 
-/* 区间上限：一年；有秒级登记时 7 天（hisstore 还没有分桶聚合，长范围要读全部原始点）。 */
+/* 区间上限（history_limits.h）：一年；有秒级登记时 7 天。曲线要把原始点全读进内存（游标读数、统计、
+ * 导出用），所以比历史查询的分段统计短。 */
 bool TrendWindow::checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs,
                              QString *error) const {
     bool second = false;
@@ -451,13 +485,13 @@ bool TrendWindow::checkRange(const QList<history::HTDAYSTORE> &points, qint64 sp
         *error = tr("结束时间要晚于开始时间");
         return false;
     }
-    if (second && spanMs > history::kSecondRangeDays * kMsPerDay) {
+    if (second && spanMs > history::kCurveSecondRangeDays * kMsPerDay) {
         *error = tr("有秒级的点，一次最多看 %1 天；请缩短时间，或改勾这个点的分钟级登记")
-                     .arg(history::kSecondRangeDays);
+                     .arg(history::kCurveSecondRangeDays);
         return false;
     }
-    if (spanMs > history::kMinuteRangeDays * kMsPerDay) {
-        *error = tr("一次最多看 %1 天，请缩短时间").arg(history::kMinuteRangeDays);
+    if (spanMs > history::kCurveRangeDays * kMsPerDay) {
+        *error = tr("一次最多看 %1 天，请缩短时间").arg(history::kCurveRangeDays);
         return false;
     }
     return true;
@@ -479,106 +513,148 @@ int TrendWindow::overlayDays() const {
     return 0;
 }
 
-bool TrendWindow::loadCurve(TrendCurve *curve, qint64 fromMs, qint64 toMs, DrawMode mode,
-                            QString *error) {
-    hisstore::HistoryQuery query(m_backend);
-    if (!query.rawRange(curve->registration.ID, static_cast<int>(curve->registration.STOREMODE),
-                        fromMs, toMs, &curve->points, error)) {
-        return false;
-    }
-    curve->buckets.clear();
-    if (mode == DrawMode::Buckets) {
-        const history::Granularity granularity =
-            static_cast<TrendGranularity>(m_granularity->currentData().toInt()) ==
-                    TrendGranularity::DayStats
-                ? history::Granularity::Day
-                : history::Granularity::Hour;
-        const QList<qint64> starts = history::bucketStarts(fromMs, toMs, granularity);
-        for (int b = 0; b < starts.size(); ++b) {
-            BucketBar bar;
-            bar.startMs = starts.at(b);
-            bar.endMs = b + 1 < starts.size() ? starts.at(b + 1) : toMs;
-            const hisstore::HistoryAggregate aggregate =
-                hisstore::aggregatePoints(curve->points, bar.startMs, bar.endMs, nullptr);
-            bar.valid = aggregate.hasValue;
-            bar.average = aggregate.avgValue;
-            bar.minimum = aggregate.minValue;
-            bar.maximum = aggregate.maxValue;
-            curve->buckets << bar;
-        }
-    }
-    return true;
-}
+struct TrendWindow::Load {
+    QList<TrendCurve> curves;
+    /* 叠加的那条（没有叠加时为空），时间往前挪 shiftMs 读。 */
+    QList<TrendCurve> overlay;
+    qint64 fromMs = 0;
+    qint64 toMs = 0;
+    qint64 shiftMs = 0;
+    DrawMode mode = DrawMode::Points;
+    history::Granularity bucketGranularity = history::Granularity::Hour;
+    QString note;
+};
 
-bool TrendWindow::reload(QString *error) {
+/*
+ * 一次重读（hisstore 的 QueryWorker 在工作线程里跑，界面不卡）：界面线程先按当前的点、时间、粒度、
+ * 叠加备好曲线（登记、名称、单位、颜色）和参数，工作线程读点、分段，回到界面线程再画。
+ */
+TrendWindow::LoadStart TrendWindow::startLoad(QString *error) {
     const QList<history::HTDAYSTORE> points = m_tree->checked();
-    QString problem;
-    m_curves.clear();
     const qint64 span = m_queryTo - m_queryFrom;
+    // 之前没回来的查询作废，结果不再画。
+    m_pendingTicket = 0;
+    m_pending.reset();
     if (points.isEmpty()) {
+        m_curves.clear();
         m_plot->setRange(m_queryFrom, m_queryTo);
         m_plot->setCurves(m_curves);
         refreshStats();
         setStatus(tr("在左边勾选要看的点（最多 %1 条曲线）").arg(kMaxCurves), false);
-        return true;
+        return LoadStart::Applied;
     }
-    if (m_backend == nullptr) {
+    QString problem;
+    if (!m_worker->hasSource()) {
         problem = tr("没有接入数据库，看不了曲线");
-    } else if (checkRange(points, span, &problem)) {
-        const DrawMode mode = drawModeFor(span);
-        for (int i = 0; i < points.size() && problem.isEmpty(); ++i) {
-            TrendCurve curve = makeCurve(points.at(i), i);
-            if (loadCurve(&curve, m_queryFrom, m_queryTo, mode, &problem)) {
-                m_curves << curve;
-            }
+    } else {
+        checkRange(points, span, &problem);
+    }
+    if (!problem.isEmpty()) {
+        showLoadFailure(problem);
+        if (error != nullptr) {
+            *error = problem;
         }
-        const int days = m_mode == Mode::History ? overlayDays() : 0;
-        QString note;
-        if (problem.isEmpty() && days != 0) {
-            const int selected = m_stats->currentRow();
-            const int base = selected >= 0 && selected < m_curves.size() &&
-                                     m_curves.at(selected).overlayDays == 0
-                                 ? selected
-                                 : 0;
-            if (m_curves.size() >= kMaxCurves) {
-                note = tr("同屏最多 %1 条曲线，叠加的没有画").arg(kMaxCurves);
-            } else {
-                TrendCurve overlay = m_curves.at(base);
-                overlay.overlayDays = days;
-                const qint64 shift = days * kMsPerDay;
-                const bool aligned = m_align->currentData().toBool();
-                overlay.shiftMs = aligned ? shift : 0;
-                const Overlay kind = static_cast<Overlay>(m_overlay->currentData().toInt());
-                overlay.penStyle = kind == Overlay::Yesterday  ? Qt::DashLine
-                                   : kind == Overlay::LastWeek ? Qt::DashDotLine
-                                                               : Qt::DotLine;
-                overlay.name = tr("%1（%2）")
-                                   .arg(m_curves.at(base).name,
-                                        QDateTime::fromMSecsSinceEpoch(m_queryFrom - shift)
-                                            .toString(QStringLiteral("MM-dd")));
-                if (loadCurve(&overlay, m_queryFrom - shift, m_queryTo - shift, mode, &problem)) {
-                    m_curves << overlay;
-                }
-            }
-        }
-        if (problem.isEmpty()) {
-            m_plot->setDrawMode(mode);
-            m_plot->setLineStyle(static_cast<LineStyle>(m_style->currentData().toInt()));
-            m_plot->setRange(m_queryFrom, m_queryTo);
-            m_plot->setCurves(m_curves);
-            refreshStats();
-            setStatus(note, !note.isEmpty());
-            return true;
+        return LoadStart::Failed;
+    }
+    std::shared_ptr<Load> load(new Load);
+    load->fromMs = m_queryFrom;
+    load->toMs = m_queryTo;
+    load->mode = drawModeFor(span);
+    load->bucketGranularity = static_cast<TrendGranularity>(m_granularity->currentData().toInt()) ==
+                                      TrendGranularity::DayStats
+                                  ? history::Granularity::Day
+                                  : history::Granularity::Hour;
+    for (int i = 0; i < points.size(); ++i) {
+        load->curves << makeCurve(points.at(i), i);
+    }
+    const int days = m_mode == Mode::History ? overlayDays() : 0;
+    if (days != 0) {
+        // 叠加选中的那条（统计表里选中的行），没选时叠第一条。
+        const int selected = m_stats->currentRow();
+        const int base = selected >= 0 && selected < load->curves.size() ? selected : 0;
+        if (load->curves.size() >= kMaxCurves) {
+            load->note = tr("同屏最多 %1 条曲线，叠加的没有画").arg(kMaxCurves);
+        } else {
+            TrendCurve overlay = load->curves.at(base);
+            overlay.overlayDays = days;
+            load->shiftMs = days * kMsPerDay;
+            const bool aligned = m_align->currentData().toBool();
+            overlay.shiftMs = aligned ? load->shiftMs : 0;
+            const Overlay kind = static_cast<Overlay>(m_overlay->currentData().toInt());
+            overlay.penStyle = kind == Overlay::Yesterday  ? Qt::DashLine
+                               : kind == Overlay::LastWeek ? Qt::DashDotLine
+                                                           : Qt::DotLine;
+            overlay.name = tr("%1（%2）")
+                               .arg(load->curves.at(base).name,
+                                    QDateTime::fromMSecsSinceEpoch(m_queryFrom - load->shiftMs)
+                                        .toString(QStringLiteral("MM-dd")));
+            load->overlay << overlay;
         }
     }
+    m_pending = load;
+    m_pendingTicket = m_worker->submit([load](const hisstore::QueryContext &context,
+                                              QString *error) {
+        return loadCurves(context.backend(), &load->curves, load->fromMs, load->toMs, load->mode,
+                          load->bucketGranularity, error) &&
+               loadCurves(context.backend(), &load->overlay, load->fromMs - load->shiftMs,
+                          load->toMs - load->shiftMs, load->mode, load->bucketGranularity, error);
+    });
+    setStatus(tr("正在读取……"), false);
+    return LoadStart::Submitted;
+}
+
+void TrendWindow::applyLoad(bool ok, const QString &error) {
+    const std::shared_ptr<Load> load = m_pending;
+    m_pending.reset();
+    m_pendingTicket = 0;
+    if (!ok || load == nullptr) {
+        showLoadFailure(error);
+        return;
+    }
+    m_curves = load->curves + load->overlay;
+    m_plot->setDrawMode(load->mode);
+    m_plot->setLineStyle(static_cast<LineStyle>(m_style->currentData().toInt()));
+    m_plot->setRange(load->fromMs, load->toMs);
+    m_plot->setCurves(m_curves);
+    refreshStats();
+    setStatus(load->note, !load->note.isEmpty());
+}
+
+void TrendWindow::showLoadFailure(const QString &problem) {
     m_curves.clear();
     m_plot->setCurves(m_curves);
     refreshStats();
     setStatus(problem, true);
-    if (error != nullptr) {
+}
+
+void TrendWindow::onLoadFinished(quint64 ticket, bool ok, const QString &error) {
+    if (ticket != 0 && ticket == m_pendingTicket) {
+        applyLoad(ok, error);
+    }
+}
+
+void TrendWindow::startReload() {
+    QString error;
+    startLoad(&error);
+}
+
+bool TrendWindow::isLoading() const { return m_pendingTicket != 0; }
+
+bool TrendWindow::reload(QString *error) {
+    const LoadStart start = startLoad(error);
+    if (start != LoadStart::Submitted) {
+        return start == LoadStart::Applied;
+    }
+    const quint64 ticket = m_pendingTicket;
+    m_worker->wait(ticket);
+    bool ok = false;
+    QString problem;
+    m_worker->lastResult(ticket, &ok, &problem);
+    applyLoad(ok, problem);
+    if (!ok && error != nullptr) {
         *error = problem;
     }
-    return false;
+    return ok;
 }
 
 /* 统计表：每条曲线一行，按查询区间（叠加的按它自己的日期）。遥脉的累计回零那段不计。 */
@@ -686,21 +762,20 @@ void TrendWindow::setStatus(const QString &text, bool problem) {
     ui::StatusColors::apply(m_status, ui::StatusTone::LowAlarm, problem && !text.isEmpty());
 }
 
+/* 缩放、平移：新范围不合适时不动并说明原因，否则按新范围后台重读。 */
 void TrendWindow::onRangeRequested(qint64 fromMs, qint64 toMs) {
     if (m_mode != Mode::History) {
         return;
     }
-    const qint64 oldFrom = m_queryFrom;
-    const qint64 oldTo = m_queryTo;
+    const QList<history::HTDAYSTORE> points = m_tree->checked();
+    QString problem;
+    if (!points.isEmpty() && !checkRange(points, toMs - fromMs, &problem)) {
+        setStatus(problem, true);
+        return;
+    }
     m_queryFrom = fromMs;
     m_queryTo = toMs;
-    QString error;
-    if (!reload(&error)) {
-        m_queryFrom = oldFrom;
-        m_queryTo = oldTo;
-        reload(nullptr);
-        setStatus(error, true);
-    }
+    startReload();
 }
 
 void TrendWindow::showCurves(const QList<qint64> &registrationIds, const QDateTime &from,
@@ -729,18 +804,13 @@ void TrendWindow::showCurves(const QList<qint64> &registrationIds, const QDateTi
             break;
     }
     setRange(from, to);
-    QString error;
-    reload(&error);
+    startReload();
 }
 
 bool TrendWindow::showSignal(qint64 sigType, qint64 sigId, QString *error) {
-    qint64 chosen = -1;
-    for (int i = 0; i < m_registrations.size(); ++i) {
-        const history::HTDAYSTORE &item = m_registrations.at(i);
-        if (item.SIGTYPE == sigType && item.SIGID == sigId && (chosen < 0 || item.STOREMODE == 1)) {
-            chosen = item.ID;
-        }
-    }
+    // 有分钟级登记时用分钟级（hisstore 登记清单的按信号找）。
+    const history::HTDAYSTORE *found = m_registrations.findSignal(sigType, sigId);
+    const qint64 chosen = found != nullptr ? found->ID : -1;
     if (chosen < 0) {
         *error = tr("这个点没有历史登记，没有曲线");
         setStatus(*error, true);
@@ -783,8 +853,7 @@ void TrendWindow::setMode(Mode mode) {
         m_queryTo = m_range->to().toMSecsSinceEpoch();
     }
     refreshModeUi();
-    QString error;
-    reload(&error);
+    startReload();
 }
 
 TrendWindow::Mode TrendWindow::mode() const { return m_mode; }

@@ -1,6 +1,9 @@
 #include "arp/trend/curve_geometry.h"
 
+#include "arp/hisstore/bucket_aggregate.h"
+
 #include <QDateTime>
+#include <QVector>
 
 #include <cmath>
 
@@ -64,28 +67,6 @@ QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &poi
     return gaps;
 }
 
-QList<qint64> energyResets(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
-                           qint64 toMs) {
-    QList<qint64> resets;
-    bool hasPrevious = false;
-    double previous = 0.0;
-    for (int i = 0; i < points.size(); ++i) {
-        const hisstore::HistoryPoint &point = points.at(i);
-        if (point.timeMs > toMs) {
-            break;
-        }
-        if (!good(point)) {
-            continue;
-        }
-        if (hasPrevious && point.timeMs > fromMs && point.value < previous) {
-            resets << point.timeMs;
-        }
-        previous = point.value;
-        hasPrevious = true;
-    }
-    return resets;
-}
-
 hisstore::HistoryPoint pointAt(const QList<hisstore::HistoryPoint> &points, qint64 timeMs,
                                bool *found) {
     *found = false;
@@ -103,20 +84,32 @@ QList<EnvelopeColumn> envelope(const QList<hisstore::HistoryPoint> &points, qint
     if (columns <= 0 || toMs <= fromMs) {
         return out;
     }
+    // 每列一个桶，hisstore 的 aggregateBuckets 一遍扫完；列宽为 0（列数多于毫秒数）的列没有数据。
     const double width = static_cast<double>(toMs - fromMs) / columns;
+    QList<qint64> starts;
+    QList<int> bucketOf;
     for (int c = 0; c < columns; ++c) {
         EnvelopeColumn column;
         column.startMs = fromMs + static_cast<qint64>(width * c);
         column.endMs = c + 1 == columns ? toMs : fromMs + static_cast<qint64>(width * (c + 1));
+        bucketOf << (column.endMs > column.startMs ? starts.size() : -1);
         if (column.endMs > column.startMs) {
-            const hisstore::HistoryAggregate aggregate =
-                hisstore::aggregatePoints(points, column.startMs, column.endMs, nullptr);
-            column.valid = aggregate.hasValue;
-            column.minimum = aggregate.minValue;
-            column.maximum = aggregate.maxValue;
-            column.average = aggregate.avgValue;
+            starts << column.startMs;
         }
         out << column;
+    }
+    const QVector<hisstore::BucketStats> buckets =
+        hisstore::aggregateBuckets(points, starts, toMs, nullptr);
+    for (int c = 0; c < out.size(); ++c) {
+        const int b = bucketOf.at(c);
+        if (b < 0 || b >= buckets.size()) {
+            continue;
+        }
+        const hisstore::HistoryAggregate &aggregate = buckets.at(b).aggregate;
+        out[c].valid = aggregate.hasValue;
+        out[c].minimum = aggregate.minValue;
+        out[c].maximum = aggregate.maxValue;
+        out[c].average = aggregate.avgValue;
     }
     return out;
 }

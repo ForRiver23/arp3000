@@ -1,5 +1,6 @@
 #include "signal_picker_dialog.h"
 
+#include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/store_units.h"
 #include "arp/report/report_cell.h"
 #include "arp/report/report_constants.h"
@@ -29,14 +30,8 @@ const int kIndexRole = Qt::UserRole + 1;
 // 缺省的小数位与库里一致（小数位为空时取 1）。
 const int kDefaultDecimals = 1;
 
-QTreeWidgetItem *childNamed(QTreeWidget *tree, QTreeWidgetItem *parent, const QString &name) {
-    const int count = parent == nullptr ? tree->topLevelItemCount() : parent->childCount();
-    for (int i = 0; i < count; ++i) {
-        QTreeWidgetItem *item = parent == nullptr ? tree->topLevelItem(i) : parent->child(i);
-        if (item->text(0) == name && item->data(0, kIndexRole).isNull()) {
-            return item;
-        }
-    }
+/* 分组节点（厂站、间隔、设备）：只能展开，不能勾。 */
+QTreeWidgetItem *groupItem(QTreeWidget *tree, QTreeWidgetItem *parent, const QString &name) {
     QTreeWidgetItem *item =
         parent == nullptr ? new QTreeWidgetItem(tree) : new QTreeWidgetItem(parent);
     item->setText(0, name);
@@ -155,23 +150,36 @@ SignalPickerDialog::SignalPickerDialog(const QList<HTDAYSTORE> &registrations, Q
     resize(metrics.averageCharWidth() * 100, metrics.height() * 30);
 }
 
-/* 树按登记自己的厂站、间隔、设备名分组；名称为空的放在「（未分组）」下。 */
+/* 树按登记自己的厂站、间隔、设备名分组（hisstore 共用登记清单的树）；名称为空的放在「（未分组）」下。 */
 void SignalPickerDialog::buildTree() {
     m_updating = true;
     const QString none = tr("（未分组）");
-    for (int i = 0; i < m_registrations.size(); ++i) {
-        const HTDAYSTORE &item = m_registrations.at(i);
+    hisstore::RegistrationList list;
+    list.setRegistrations(m_registrations);
+    const QList<hisstore::SiteGroup> sites = list.tree();
+    for (int s = 0; s < sites.size(); ++s) {
+        const hisstore::SiteGroup &siteGroup = sites.at(s);
         QTreeWidgetItem *site =
-            childNamed(m_tree, nullptr, item.SITENAME.isEmpty() ? none : item.SITENAME);
-        QTreeWidgetItem *bay =
-            childNamed(m_tree, site, item.BAYNAME.isEmpty() ? none : item.BAYNAME);
-        QTreeWidgetItem *equip =
-            childNamed(m_tree, bay, item.EQUIPNAME.isEmpty() ? none : item.EQUIPNAME);
-        QTreeWidgetItem *point = new QTreeWidgetItem(equip);
-        point->setText(0, pointText(item));
-        point->setData(0, kIndexRole, i);
-        point->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable | Qt::ItemIsSelectable);
-        point->setCheckState(0, Qt::Unchecked);
+            groupItem(m_tree, nullptr, siteGroup.SITENAME.isEmpty() ? none : siteGroup.SITENAME);
+        for (int b = 0; b < siteGroup.bays.size(); ++b) {
+            const hisstore::BayGroup &bayGroup = siteGroup.bays.at(b);
+            QTreeWidgetItem *bay =
+                groupItem(m_tree, site, bayGroup.BAYNAME.isEmpty() ? none : bayGroup.BAYNAME);
+            for (int e = 0; e < bayGroup.equipments.size(); ++e) {
+                const hisstore::EquipGroup &equipGroup = bayGroup.equipments.at(e);
+                QTreeWidgetItem *equip = groupItem(
+                    m_tree, bay, equipGroup.EQUIPNAME.isEmpty() ? none : equipGroup.EQUIPNAME);
+                for (int p = 0; p < equipGroup.points.size(); ++p) {
+                    const int index = equipGroup.points.at(p);
+                    QTreeWidgetItem *point = new QTreeWidgetItem(equip);
+                    point->setText(0, pointText(m_registrations.at(index)));
+                    point->setData(0, kIndexRole, index);
+                    point->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable |
+                                    Qt::ItemIsSelectable);
+                    point->setCheckState(0, Qt::Unchecked);
+                }
+            }
+        }
     }
     m_tree->expandAll();
     m_updating = false;

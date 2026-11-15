@@ -11,7 +11,7 @@
 
 ## 对应的表
 
-- 历史登记 `HTDAYSTORE`（选点树；`ID` 是 hisstore 的 LINKID，`SIGTYPE` 1 遥测、3 遥脉，`STOREMODE` 1 分钟级、2 秒级）；历史数据经 hisstore 的 `HistoryQuery` 读 `HTDAYSTORE_DATA`。
+- 历史登记 `HTDAYSTORE`（选点树；`ID` 是 hisstore 的 LINKID，`SIGTYPE` 1 遥测、3 遥脉，`STOREMODE` 1 分钟级、2 秒级），读法和厂站 → 间隔 → 设备 → 点的分组用 hisstore 的 `RegistrationList`，与曲线查询、报表共用一份；历史数据经 hisstore 的 `HistoryQuery` 读 `HTDAYSTORE_DATA`。
 - 越限 `HTBREAKLIMITLOG`：采样值页的越限次数与时长、事件页的「越限」。`BREAKLIMITTYPE` 按 scada 的定义（`arp/scada/records.h` 的 `break_limit`）：1、3 上限类，2、4 下限类，5 突变不计。
 - 事件 14 类：`HTCOSLOG`、`HTSOELOG`、`HTBREAKLIMITLOG`、`HTRLYSOELOG`、`HTRLYSELFCHECKLOG`、`HTOPERATIONLOG`、`SYSERRORINFO`、`HTUSERLOG`、`USERLOGINFO`、`WFHISTORYTICKET`、`HTVQCLOG`、`SERVEREXITLOG`、`HISSIGNDATA`、`CFGMODIFYLOG` 连 `CFGMODIFYINDEXLOG`（按 `INDEXID`）。每类的时间列、筛选列、内容列在 `src/event_query.cpp` 的类别表里。
 - 名称 `CFGSITE`、`CFGBAY`、`CFGEQUIP`（筛选下拉框；五防操作票、挂牌记录只带编号，按编号写名称）。
@@ -20,9 +20,10 @@
 
 ## 约定
 
-- **缺省值集中在 `history_limits.h`**：一页 500 条、导出上限 10 万条、采样值最多 8 个点，区间上限（事件一年；秒级登记 7 天；分钟级登记原始粒度 31 天、其余一年），表格最多 10 万行、打印最多 5000 行。
+- **缺省值集中在 `history_limits.h`**：一页 500 条、导出上限 10 万条、采样值最多 8 个点，区间上限（事件一年；分钟、小时、日粒度在后台逐段算，分钟级登记 3 年、有秒级登记 31 天；原始粒度分钟级 31 天、有秒级 7 天；曲线查询一年、有秒级 7 天），表格最多 10 万行、打印最多 5000 行。区间上限按 hisstore 的 `arp_hisstore_query_perf_check` 实测定（数字写在头文件注释里）。
 - **取值含义不明的数值列照原值写**：遥信变位前后值、SOE 取值类型、操作类型和结果、登录状态、操作票执行结果、挂牌牌型都写原值；越限类型按 scada 的定义写文字。
-- **分段聚合在本模块算**（适配层）：读一次原始点，按本机时间对齐的分钟、整点、零点分段，用 hisstore 的 `aggregatePoints` 取平均、最大、最小、末值；累计——遥测是对时间的积分（值 × 小时），遥脉是表底增量，读数变小的那段（回零、换表）不计入并记次数。
+- **分段聚合用 hisstore 的按桶聚合**（`HistoryQuery::buckets`）：分钟、小时、日粒度按本机时间对齐的分钟、整点、零点分桶，勾选的点同一组桶一次读、逐段一遍算，不把原始点读进内存；表格只留前 10 万行，表尾统计按整个区间（同一遍算出）。原始粒度用 hisstore 的多登记一次读（`rawRanges`）。取值：平均是时间加权平均，最大、最小、末值；累计——遥测是对时间的积分（值 × 小时），遥脉是表底增量（hisstore 的 `energyDelta`，与曲线、报表同一套），读数变小的那段（回零、换表）不计入并记次数。实现在 `sample_data.h` 的 `querySamples`。
+- **查询在后台跑**：采样值页的查询（连同越限记录）交给 hisstore 的 `QueryWorker`，工作线程按宿主那条连接的配置自己开连接读，界面不卡；「查询」键和从曲线打开都是后台查，查完表格和统计自己更新，期间状态行写「正在查询……」；再点查询时没回来的旧查询作废。`runQuery` 是等它查完（自检、脚本用）。登记清单在宿主的连接上读（一次、很快）。
 - **各库写法**（`sql_dialect.h`，适配层）：日期参数 oracle、dameng 用 `TO_DATE`，分页 sqlite、mysql 用 `LIMIT … OFFSET`、oracle、dameng 用 `ROWNUM`。
 - **多类事件**：各类按时间排好取前 offset+count 条，界面归并（时间相同按毫秒，再按类别次序）后取当前页；排序只按时间。
 - **双击定位**：发 `locateRequested(点类, 点号)`；客户端在已打开的主接线图里找绑这个遥信或遥测的第一个图元框出来，找不到时在事件页底说明。

@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QFile>
 #include <QSignalSpy>
+#include <QTest>
 #include <QStringList>
 #include <QTabWidget>
 #include <QTableView>
@@ -255,9 +256,24 @@ void checkSamples(arp::history::SamplePage *page, Checks *checks) {
     tree->setChecked(3, false);
     tree->setChecked(2, true);
     page->setRange(at(1, 0), at(9, 0));
+    page->setGranularity(Granularity::Raw);
     checks->expect(!page->runQuery(&error) && error.contains(QStringLiteral("7 天")),
-                   QStringLiteral("秒级的点查 8 天没有提示：") + error);
+                   QStringLiteral("秒级的点按原始粒度查 8 天没有提示：") + error);
+    page->setGranularity(Granularity::Day);
+    checks->expect(page->runQuery(&error) && model->rowCount() == 8,
+                   QStringLiteral("秒级的点按日查 8 天（后台逐段算）没有查出 8 行：") + error);
+    page->setRange(at(1, 0), at(1, 0).addDays(32));
+    checks->expect(!page->runQuery(&error) && error.contains(QStringLiteral("31 天")),
+                   QStringLiteral("秒级的点按日查 32 天没有提示：") + error);
     tree->setChecked(2, false);
+    tree->setChecked(1, true);
+    page->setRange(at(1, 0), at(1, 0).addDays(1000));
+    checks->expect(page->runQuery(&error) && model->rowCount() == 1000,
+                   QStringLiteral("分钟级的点按日查 1000 天没有查出 1000 行：") + error);
+    page->setRange(at(1, 0), at(1, 0).addDays(1100));
+    checks->expect(!page->runQuery(&error) && error.contains(QStringLiteral("1096 天")),
+                   QStringLiteral("分钟级的点按日查 1100 天没有提示：") + error);
+    tree->setChecked(1, false);
 }
 
 QList<EventCategory> only(EventCategory category) { return QList<EventCategory>() << category; }
@@ -398,9 +414,12 @@ void checkWindow(arp::history::HistoryWindow *window, Checks *checks) {
                        window->eventPage()->filter().level == EventLevel::Forecast,
                    QStringLiteral("从告警窗打开时没有切到事件页并带上类别和级别"));
     window->showSamples(QList<qint64>() << 1, at(10, 0), at(11, 0), Granularity::Hour);
-    checks->expect(tabs->currentWidget() == window->samplePage() &&
+    arp::history::SamplePage *samples = window->samplePage();
+    const bool background = samples->isQuerying();
+    const bool settled = QTest::qWaitFor([samples]() { return !samples->isQuerying(); }, 30000);
+    checks->expect(tabs->currentWidget() == window->samplePage() && background && settled &&
                        window->samplePage()->tableModel()->rowCount() == 24,
-                   QStringLiteral("从曲线打开时没有切到采样值页并查询"));
+                   QStringLiteral("从曲线打开时没有切到采样值页并在后台查询"));
 }
 
 int runCheck(const QStringList &args) {

@@ -22,6 +22,8 @@ namespace {
 const char kTable[] = "HTDAYSTORE_DATA";
 const qint64 kMsPerMinute = 60000;
 const qint64 kMsPerDay = 86400000;
+/* streamSegments 一条语句里 IN 列表的登记数上限。 */
+const int kLinksPerQuery = 500;
 
 bool isOracleLike(const QString &driver) {
     return driver == QLatin1String("oracle") || driver == QLatin1String("dameng");
@@ -140,6 +142,77 @@ QList<HistoryPoint> minutePoints(const QByteArray &blob, qint64 startMs, qint64 
     }
     return points;
 }
+
+/*
+ * 一行读回的段：offset 起依次是 YMD、MAXVALUE、MINVALUE、MAXTIME、MINTIME、AVGVALUE、SUMVALUE、
+ * CURVEVALUE。秒级的曲线解不开时返回假。
+ */
+bool segmentFromRow(const DbRow &row, int offset, qint64 linkId, int storeMode, Segment *segment,
+                    QString *error) {
+    segment->linkId = linkId;
+    segment->storeMode = storeMode;
+    segment->startMs = parseDateText(row.at(offset).text());
+    if (!row.at(offset + 1).isNull()) {
+        segment->stats.hasValue = true;
+        segment->stats.maxValue = numberOf(row.at(offset + 1));
+        segment->stats.minValue = numberOf(row.at(offset + 2));
+        segment->stats.maxTimeMs = parseDateText(row.at(offset + 3).text());
+        segment->stats.minTimeMs = parseDateText(row.at(offset + 4).text());
+        segment->stats.avgValue = numberOf(row.at(offset + 5));
+        segment->stats.sumValue = numberOf(row.at(offset + 6));
+    }
+    const DbValue &curve = row.at(offset + 7);
+    if (storeMode == kStoreMinute) {
+        segment->points = minutePoints(curve.bytes(), segment->startMs, &segment->periodMs);
+    } else if (!curve.isNull() && !CurveCodec::decodeChanges(curve.bytes(), segment->startMs,
+                                                             &segment->points)) {
+        *error = QStringLiteral("秒级段的曲线不是版本 2 的格式（%1）").arg(row.at(offset).text());
+        return false;
+    }
+    return true;
+}
+
+/* streamSegments 的逐行接收：第一列是 LINKID，后面同 segmentFromRow；一行解出一段就交给 sink。 */
+class SegmentRowSink : public arp::db::DbRowSink {
+public:
+    SegmentRowSink(int storeMode, SegmentSink *sink)
+        : m_storeMode(storeMode)
+        , m_sink(sink)
+        , m_stopped(false)
+    {
+    }
+
+    bool onRow(const DbRow &row) override {
+        Segment segment;
+        if (row.size() < 9) {
+            m_error = QStringLiteral("读回的段列数不对");
+            return false;
+        }
+        bool ok = false;
+        const qint64 linkId = row.at(0).text().toLongLong(&ok);
+        if (!ok) {
+            m_error = QStringLiteral("读回的段没有 LINKID");
+            return false;
+        }
+        if (!segmentFromRow(row, 1, linkId, m_storeMode, &segment, &m_error)) {
+            return false;
+        }
+        if (!m_sink->onSegment(segment)) {
+            m_stopped = true;
+            return false;
+        }
+        return true;
+    }
+
+    const QString &error() const { return m_error; }
+    bool stopped() const { return m_stopped; }
+
+private:
+    int m_storeMode;
+    SegmentSink *m_sink;
+    bool m_stopped;
+    QString m_error;
+};
 
 } // namespace
 
@@ -300,29 +373,47 @@ bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
-        const DbRow &row = rows.at(i);
         Segment segment;
-        segment.linkId = linkId;
-        segment.storeMode = storeMode;
-        segment.startMs = parseDateText(row.at(0).text());
-        if (!row.at(1).isNull()) {
-            segment.stats.hasValue = true;
-            segment.stats.maxValue = numberOf(row.at(1));
-            segment.stats.minValue = numberOf(row.at(2));
-            segment.stats.maxTimeMs = parseDateText(row.at(3).text());
-            segment.stats.minTimeMs = parseDateText(row.at(4).text());
-            segment.stats.avgValue = numberOf(row.at(5));
-            segment.stats.sumValue = numberOf(row.at(6));
-        }
-        const DbValue &curve = row.at(7);
-        if (storeMode == kStoreMinute) {
-            segment.points = minutePoints(curve.bytes(), segment.startMs, &segment.periodMs);
-        } else if (!curve.isNull() && !CurveCodec::decodeChanges(curve.bytes(), segment.startMs,
-                                                                 &segment.points)) {
-            *error = QStringLiteral("秒级段的曲线不是版本 2 的格式（%1）").arg(row.at(0).text());
+        if (!segmentFromRow(rows.at(i), 0, linkId, storeMode, &segment, error)) {
             return false;
         }
         out->append(segment);
+    }
+    return true;
+}
+
+bool RelationalBackend::streamSegments(const QList<qint64> &linkIds, int storeMode,
+                                       qint64 fromMs, qint64 toMs, SegmentSink *sink,
+                                       QString *error) {
+    const bool oracleLike = isOracleLike(m_db->driver());
+    const qint64 lowStart = segmentStartOf(storeMode, fromMs);
+    /* 一条语句的 IN 列表不超过 kLinksPerQuery 个（Oracle 一个 IN 最多 1000 项），多了分几条读。 */
+    for (int first = 0; first < linkIds.size(); first += kLinksPerQuery) {
+        const QList<qint64> chunk = linkIds.mid(first, kLinksPerQuery);
+        QStringList marks;
+        QList<DbParam> params;
+        for (int i = 0; i < chunk.size(); ++i) {
+            marks << QStringLiteral("?");
+            params << DbParam::integerParam(chunk.at(i));
+        }
+        params << dateParamOf(lowStart) << dateParamOf(toMs - 1);
+        const QString sql = QStringLiteral(
+            "SELECT \"LINKID\", \"YMD\", \"MAXVALUE\", \"MINVALUE\", \"MAXTIME\", \"MINTIME\", "
+            "\"AVGVALUE\", \"SUMVALUE\", \"CURVEVALUE\" FROM \"%1\" WHERE \"LINKID\" IN (%2) "
+            "AND \"YMD\" >= %3 AND \"YMD\" <= %4 ORDER BY \"LINKID\", \"YMD\"")
+            .arg(QString::fromLatin1(kTable), marks.join(QStringLiteral(", ")),
+                 dateSlot(oracleLike), dateSlot(oracleLike));
+        SegmentRowSink rows(storeMode, sink);
+        if (!m_db->queryEach(forDriver(sql, m_db->driver()), params, &rows, error)) {
+            return false;
+        }
+        if (!rows.error().isEmpty()) {
+            *error = rows.error();
+            return false;
+        }
+        if (rows.stopped()) {
+            return true;
+        }
     }
     return true;
 }

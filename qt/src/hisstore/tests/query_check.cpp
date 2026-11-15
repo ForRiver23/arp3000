@@ -4,17 +4,23 @@
  * 用法：arp_hisstore_query_check <arp_db_sqlite 驱动路径> <01_schema.sql>
  *       arp_hisstore_query_check --help | --version
  *
- * 用确定的伪随机序列生成标准答案：分钟级 3 天（含缺数时段），秒级 50 小时（含跨小时、
- * 长空档、重复值、品质无效段）。标准答案写入后端，再用 HistoryQuery 查询 valueAt、rawRange、
- * aggregate、invalidIntervals，与独立实现的参考答案逐点、逐聚合比对，必须完全一致。
+ * 用确定的伪随机序列生成标准答案：分钟级 3 天和另一个分钟级 2 天（含缺数时段），秒级 50 小时（含跨小时、
+ * 长空档、重复值、品质无效段），遥脉表底 3 天（含回零、换表和缺数）。标准答案写入后端，再用
+ * HistoryQuery 查询 valueAt、rawRange、aggregate、invalidIntervals、表底增量 energyDelta、
+ * 多登记一次读的 rawRanges、按桶聚合 buckets（分钟、整点、零点和随机切点，逐桶和整个区间），
+ * 与独立实现的参考答案逐点、逐聚合比对，必须完全一致；分桶起点与逐个换算本机时间的结果一致；
+ * 共用的历史登记清单（条数、遥信过滤、名称去空白、树、按信号找）。
  * 值是二的幂分数（k/1024），时长是整数毫秒，所以加权和与平均都是精确的，比较用按位相等。
  * 同一套测试跑两个后端：关系库（经 arp_db）和内存。以后的时序数据库后端也要通过它。
  */
 
+#include "arp/hisstore/bucket_aggregate.h"
 #include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_query.h"
 #include "arp/hisstore/memory_backend.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
 #include "arp/scada/quality.h"
@@ -32,8 +38,10 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTime>
+#include <QVector>
 #include <QtGlobal>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -153,11 +161,13 @@ struct RefAggregate {
     double lastValue;
     qint64 validMs;
     qint64 invalidMs;
+    double weighted;
     QList<TimeInterval> invalid;
 };
 
 RefAggregate refAggregate(const QList<HistoryPoint> &points, qint64 t1, qint64 t2) {
     RefAggregate out;
+    out.weighted = 0.0;
     out.hasValue = false;
     out.maxValue = out.minValue = out.avgValue = out.firstValue = out.lastValue = 0.0;
     out.maxTime = out.minTime = 0;
@@ -212,6 +222,7 @@ RefAggregate refAggregate(const QList<HistoryPoint> &points, qint64 t1, qint64 t
     if (out.validMs > 0) {
         out.avgValue = weighted / static_cast<double>(out.validMs);
     }
+    out.weighted = weighted;
     return out;
 }
 
@@ -299,6 +310,43 @@ Truth makeSecondTruth(Rng &rng, qint64 linkId, qint64 startMs, int hours) {
     return truth;
 }
 
+/*
+ * 遥脉表底的标准答案（分钟级，5 分钟一个时段）：读数每个时段加一个二的幂分数，偶尔回零或换表
+ * （跳到一个小读数），有缺数时段。
+ */
+Truth makeMeterTruth(Rng &rng, qint64 linkId, const QDate &firstDay, int days) {
+    Truth truth;
+    truth.linkId = linkId;
+    truth.storeMode = kStoreMinute;
+    truth.periodMs = 5 * 60000;
+    double reading = 5000.0;
+    for (int d = 0; d < days; ++d) {
+        const qint64 dayStart = QDateTime(firstDay.addDays(d), QTime(0, 0, 0)).toMSecsSinceEpoch();
+        Segment segment;
+        segment.linkId = linkId;
+        segment.storeMode = kStoreMinute;
+        segment.startMs = dayStart;
+        segment.periodMs = truth.periodMs;
+        segment.energy = true;
+        for (int slot = 0; slot < kMsPerDay / truth.periodMs; ++slot) {
+            const qint64 at = dayStart + slot * truth.periodMs;
+            reading += static_cast<double>(rng.below(64)) / 1024.0;
+            if (rng.below(150) == 0) {
+                reading = static_cast<double>(rng.below(100)) / 8.0;
+            }
+            if (rng.below(12) == 0) {
+                segment.points.append(HistoryPoint(at, CurveCodec::missingValue(),
+                                                   scada::quality::Invalid));
+            } else {
+                segment.points.append(HistoryPoint(at, reading, 0));
+            }
+        }
+        truth.segments.append(segment);
+        truth.points += segment.points;
+    }
+    return truth;
+}
+
 /* 一个查询窗口：起点、终点，窗口长度从短到长都有。 */
 void pickWindow(Rng &rng, qint64 spanStart, qint64 spanEnd, qint64 *t1, qint64 *t2) {
     const qint64 span = spanEnd - spanStart;
@@ -359,6 +407,374 @@ bool checkRawRange(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t2
     for (int i = 0; i < got.size(); ++i) {
         if (got.at(i).timeMs != want.at(i).timeMs || !sameState(got.at(i), want.at(i))) {
             *error = QStringLiteral("rawRange 第 %1 点不一致 link=%2").arg(i).arg(truth.linkId);
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * 参考答案：表底增量（独立实现，逐步相加）。起点读数只在 t1 所在段和前一段里找，与查询的回溯范围相同，
+ * 所以在存下来的段（含秒级段开头的承接点）上算。
+ */
+EnergyDelta refEnergyFrom(const Truth &truth, qint64 lookFrom, qint64 t1, qint64 t2);
+
+EnergyDelta refEnergy(const Truth &truth, qint64 t1, qint64 t2) {
+    return refEnergyFrom(truth,
+                         segmentStartOf(truth.storeMode, t1) - segmentLengthMs(truth.storeMode), t1,
+                         t2);
+}
+
+/* 同上，起点读数从 lookFrom 起的段里找（按桶聚合时从整个区间起点的前一段读起）。 */
+EnergyDelta refEnergyFrom(const Truth &truth, qint64 lookFrom, qint64 t1, qint64 t2) {
+    QList<HistoryPoint> stored;
+    for (int s = 0; s < truth.segments.size(); ++s) {
+        if (truth.segments.at(s).startMs >= lookFrom) {
+            stored += truth.segments.at(s).points;
+        }
+    }
+    EnergyDelta out;
+    int baseIndex = -1;
+    for (int i = 0; i < stored.size(); ++i) {
+        if (stored.at(i).timeMs <= t1 && refGood(true, stored.at(i))) {
+            baseIndex = i;
+        }
+    }
+    if (baseIndex < 0) {
+        for (int i = 0; i < stored.size() && baseIndex < 0; ++i) {
+            if (stored.at(i).timeMs > t1 && stored.at(i).timeMs <= t2
+                && refGood(true, stored.at(i))) {
+                baseIndex = i;
+            }
+        }
+    }
+    if (baseIndex < 0) {
+        return out;
+    }
+    out.hasBase = true;
+    out.firstMs = out.lastMs = stored.at(baseIndex).timeMs;
+    out.firstValue = out.lastValue = stored.at(baseIndex).value;
+    for (int i = baseIndex + 1; i < stored.size() && stored.at(i).timeMs <= t2; ++i) {
+        const HistoryPoint &p = stored.at(i);
+        if (!refGood(true, p)) {
+            continue;
+        }
+        if (p.value < out.lastValue) {
+            out.resets.append(EnergyReset(out.lastMs, out.lastValue, p.timeMs, p.value));
+        } else {
+            out.delta += p.value - out.lastValue;
+        }
+        out.lastMs = p.timeMs;
+        out.lastValue = p.value;
+    }
+    return out;
+}
+
+bool sameEnergy(const EnergyDelta &a, const EnergyDelta &b) {
+    if (a.hasBase != b.hasBase || a.resets.size() != b.resets.size()) {
+        return false;
+    }
+    if (!a.hasBase) {
+        return true;
+    }
+    if (a.firstMs != b.firstMs || a.lastMs != b.lastMs || !bitsEqual(a.firstValue, b.firstValue)
+        || !bitsEqual(a.lastValue, b.lastValue) || !bitsEqual(a.delta, b.delta)) {
+        return false;
+    }
+    for (int i = 0; i < a.resets.size(); ++i) {
+        const EnergyReset &x = a.resets.at(i);
+        const EnergyReset &y = b.resets.at(i);
+        if (x.beforeMs != y.beforeMs || x.afterMs != y.afterMs
+            || !bitsEqual(x.beforeValue, y.beforeValue) || !bitsEqual(x.afterValue, y.afterValue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 表底增量：经后端逐段累计的 energyDelta 与参考答案按位相同（二的幂分数，相加是精确的）。 */
+bool checkEnergy(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t2, QString *error) {
+    EnergyDelta got;
+    QString queryError;
+    if (!query.energyDelta(truth.linkId, truth.storeMode, t1, t2, &got, &queryError)) {
+        *error = QStringLiteral("energyDelta 出错: %1").arg(queryError);
+        return false;
+    }
+    if (!sameEnergy(got, refEnergy(truth, t1, t2))) {
+        *error = QStringLiteral("energyDelta 与参考不一致 link=%1 (%2,%3]")
+                     .arg(truth.linkId).arg(t1).arg(t2);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * 参考答案：分桶起点按定义逐个找——本机时间读数正好是分钟、整点、零点的时刻。各地时差都是
+ * 15 分钟的整数倍，整点只会落在 UTC 的 15 分钟边界上，所以整点每 15 分钟看一次，分钟每分钟看一次；
+ * 零点按日期取。
+ */
+QList<qint64> refBucketStarts(qint64 fromMs, qint64 toMs, BucketWidth width) {
+    QList<qint64> out;
+    out << fromMs;
+    if (width == BucketWidth::Day) {
+        for (QDate day = QDateTime::fromMSecsSinceEpoch(fromMs).date().addDays(1);;
+             day = day.addDays(1)) {
+            const qint64 at = QDateTime(day, QTime(0, 0)).toMSecsSinceEpoch();
+            if (at >= toMs) {
+                break;
+            }
+            out << at;
+        }
+        return out;
+    }
+    const qint64 step = width == BucketWidth::Minute ? 60000 : 15 * 60000;
+    for (qint64 at = (fromMs / step + 1) * step; at < toMs; at += step) {
+        if (width == BucketWidth::Minute
+            || QDateTime::fromMSecsSinceEpoch(at).time().minute() == 0) {
+            out << at;
+        }
+    }
+    return out;
+}
+
+/* 分桶起点：快路径与逐个换算的结果相同（ctest 在 Linux 上用有半小时夏令时的时区跑，切换日走慢路径）。 */
+bool checkBucketStarts(Rng &rng, QString *error) {
+    const qint64 base = QDateTime(QDate(2026, 1, 1), QTime(0, 0)).toMSecsSinceEpoch();
+    const BucketWidth widths[] = {BucketWidth::Minute, BucketWidth::Hour, BucketWidth::Day};
+    const qint64 spans[] = {3 * kMsPerDay, 20 * kMsPerDay, 400 * kMsPerDay};
+    for (int i = 0; i < 300; ++i) {
+        const int w = static_cast<int>(rng.below(3));
+        qint64 from = base + rng.below(330 * kMsPerDay);
+        if (rng.below(3) == 0) {
+            from = segmentStartOf(kStoreSecond, from);
+        }
+        const qint64 to = from + 1 + rng.below(spans[w]);
+        if (bucketStarts(from, to, widths[w]) != refBucketStarts(from, to, widths[w])) {
+            *error = QStringLiteral("bucketStarts 与逐个换算不一致 [%1,%2) 桶宽 %3").arg(from).arg(to).arg(w);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 一个桶与参考答案比：时间加权部分同 refAggregate，样本同 refRawRange 里品质可用的点，积分是加权和
+ * 除以一小时，表底增量同 refEnergyFrom（读数时刻在 (起点, 终点]，起点读数从整个区间起点的前一段找）。 */
+bool sameBucket(const BucketStats &got, const Truth &truth, qint64 lookFrom, qint64 s, qint64 e) {
+    if (got.startMs != s || got.endMs != e) {
+        return false;
+    }
+    const RefAggregate want = refAggregate(truth.points, s, e);
+    const HistoryAggregate &a = got.aggregate;
+    if (a.hasValue != want.hasValue || a.validMs != want.validMs || a.invalidMs != want.invalidMs
+        || a.hasFirst != want.hasFirst || a.hasLast != want.hasLast) {
+        return false;
+    }
+    if (a.hasValue
+        && (!bitsEqual(a.maxValue, want.maxValue) || !bitsEqual(a.minValue, want.minValue)
+            || a.maxTimeMs != want.maxTime || a.minTimeMs != want.minTime
+            || !bitsEqual(a.avgValue, want.avgValue))) {
+        return false;
+    }
+    if ((a.hasFirst && !bitsEqual(a.firstValue, want.firstValue))
+        || (a.hasLast && !bitsEqual(a.lastValue, want.lastValue))
+        || !bitsEqual(got.integral, want.weighted / static_cast<double>(kMsPerHour))) {
+        return false;
+    }
+    const QList<HistoryPoint> raw = refRawRange(truth.points, s, e);
+    int count = 0;
+    double sum = 0.0;
+    for (int i = 0; i < raw.size(); ++i) {
+        if (refGood(true, raw.at(i))) {
+            ++count;
+            sum += raw.at(i).value;
+        }
+    }
+    return got.sampleCount == count && bitsEqual(got.sampleSum, sum)
+           && sameEnergy(got.energy, refEnergyFrom(truth, lookFrom, s, e));
+}
+
+/* 逐桶收下，并记下同一登记的桶是否按顺序到来。 */
+class CollectSink : public BucketSink {
+public:
+    explicit CollectSink(int keys, int stopAfter = -1)
+        : m_buckets(keys)
+        , m_stopAfter(stopAfter)
+        , m_calls(0)
+        , m_outOfOrder(false)
+    {
+    }
+
+    bool onBucket(int keyIndex, int bucketIndex, const BucketStats &bucket) override {
+        ++m_calls;
+        if (bucketIndex != m_buckets[keyIndex].size()) {
+            m_outOfOrder = true;
+        }
+        m_buckets[keyIndex].append(bucket);
+        return m_stopAfter < 0 || m_calls < m_stopAfter;
+    }
+
+    QVector<QList<BucketStats> > m_buckets;
+    int m_stopAfter;
+    int m_calls;
+    bool m_outOfOrder;
+};
+
+/* 桶的分法：分钟、整点、零点，或者随机切点（有的正好落在点的时刻上）。 */
+QList<qint64> pickStarts(Rng &rng, const Truth &truth, qint64 t1, qint64 t2) {
+    switch (rng.below(4)) {
+    case 0:
+        if (t2 - t1 <= 12 * kMsPerHour) {
+            return bucketStarts(t1, t2, BucketWidth::Minute);
+        }
+        return bucketStarts(t1, t2, BucketWidth::Hour);
+    case 1:
+        return bucketStarts(t1, t2, BucketWidth::Hour);
+    case 2:
+        return bucketStarts(t1, t2, BucketWidth::Day);
+    default:
+        break;
+    }
+    QList<qint64> cuts;
+    for (int i = 0; i < 20; ++i) {
+        qint64 at = t1 + 1 + rng.below(qMax<qint64>(1, t2 - t1 - 1));
+        if (rng.below(3) == 0 && !truth.points.isEmpty()) {
+            at = truth.points.at(static_cast<int>(rng.below(truth.points.size()))).timeMs;
+        }
+        if (at > t1 && at < t2) {
+            cuts << at;
+        }
+    }
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    cuts.prepend(t1);
+    return cuts;
+}
+
+/* 存下来的段从 lookFrom 起的点：查询逐段读到的就是这些。 */
+QList<HistoryPoint> storedFrom(const Truth &truth, qint64 lookFrom) {
+    QList<HistoryPoint> stored;
+    for (int s = 0; s < truth.segments.size(); ++s) {
+        if (truth.segments.at(s).startMs >= lookFrom) {
+            stored += truth.segments.at(s).points;
+        }
+    }
+    return stored;
+}
+
+/*
+ * 按桶聚合：多个登记（含重复的和没有数据的）一次算，每个桶与整个区间都与参考答案逐项按位相同；
+ * 内存里的 aggregateBuckets 与逐段读的结果按位相同；sink 要求停止时不再交桶，查询返回停止。
+ */
+bool checkBuckets(HistoryQuery &query, const QList<Truth> &truths, qint64 t1, qint64 t2,
+                  const QList<qint64> &starts, QString *error) {
+    QList<SeriesKey> keys;
+    for (int t = 0; t < truths.size(); ++t) {
+        keys << SeriesKey(truths.at(t).linkId, truths.at(t).storeMode);
+    }
+    keys << SeriesKey(truths.at(0).linkId, truths.at(0).storeMode) << SeriesKey(4242, kStoreMinute);
+    CollectSink sink(keys.size());
+    QList<BucketStats> totals;
+    QString queryError;
+    if (!query.buckets(keys, starts, t2, &sink, &totals, &queryError)) {
+        *error = QStringLiteral("buckets 出错: %1").arg(queryError);
+        return false;
+    }
+    const QString where = QStringLiteral("[%1,%2) %3 个桶").arg(t1).arg(t2).arg(starts.size());
+    if (sink.m_outOfOrder || totals.size() != keys.size()) {
+        *error = QStringLiteral("buckets 的桶没有按顺序到来或份数不对 %1").arg(where);
+        return false;
+    }
+    for (int k = 0; k < keys.size(); ++k) {
+        const QList<BucketStats> &got = sink.m_buckets.at(k);
+        if (got.size() != starts.size()) {
+            *error = QStringLiteral("buckets 第 %1 份桶数不对 %2").arg(k).arg(where);
+            return false;
+        }
+        if (k == keys.size() - 1) {
+            for (int b = 0; b < got.size(); ++b) {
+                if (got.at(b).aggregate.hasValue || got.at(b).energy.hasBase) {
+                    *error = QStringLiteral("没有数据的登记有了值 %1").arg(where);
+                    return false;
+                }
+            }
+            continue;
+        }
+        const Truth &truth = truths.at(k < truths.size() ? k : 0);
+        const qint64 lookFrom =
+            segmentStartOf(truth.storeMode, t1) - segmentLengthMs(truth.storeMode);
+        for (int b = 0; b < got.size(); ++b) {
+            const qint64 end = b + 1 < starts.size() ? starts.at(b + 1) : t2;
+            if (!sameBucket(got.at(b), truth, lookFrom, starts.at(b), end)) {
+                *error = QStringLiteral("link=%1 第 %2 个桶与参考不一致 %3").arg(truth.linkId).arg(b).arg(where);
+                return false;
+            }
+        }
+        if (!sameBucket(totals.at(k), truth, lookFrom, t1, t2)) {
+            *error = QStringLiteral("link=%1 整个区间的统计与参考不一致 %2").arg(truth.linkId).arg(where);
+            return false;
+        }
+        BucketStats memoryTotal;
+        const QVector<BucketStats> memory =
+            aggregateBuckets(storedFrom(truth, lookFrom), starts, t2, &memoryTotal);
+        bool same = memory.size() == got.size()
+                    && sameBucket(memoryTotal, truth, lookFrom, t1, t2);
+        for (int b = 0; same && b < memory.size(); ++b) {
+            same = bitsEqual(memory.at(b).integral, got.at(b).integral)
+                   && memory.at(b).sampleCount == got.at(b).sampleCount
+                   && sameEnergy(memory.at(b).energy, got.at(b).energy)
+                   && bitsEqual(memory.at(b).aggregate.avgValue, got.at(b).aggregate.avgValue);
+        }
+        if (!same) {
+            *error = QStringLiteral("link=%1 内存里分桶与逐段读不一致 %2").arg(truth.linkId).arg(where);
+            return false;
+        }
+    }
+    if (starts.size() >= 3) {
+        CollectSink stopping(keys.size(), 2);
+        if (query.buckets(keys, starts, t2, &stopping, nullptr, &queryError)
+            || stopping.m_calls != 2) {
+            *error = QStringLiteral("sink 要求停止后还在交桶（%1 次）%2").arg(stopping.m_calls).arg(where);
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * 多登记一次读：分钟级、秒级混在一起，同一登记出现两次、没有数据的登记也在，
+ * 每一份都要与参考答案（独立实现的 rawRange）相同。
+ */
+bool checkRawRanges(HistoryQuery &query, const QList<Truth> &truths, qint64 t1, qint64 t2,
+                    QString *error) {
+    QList<SeriesKey> keys;
+    QList<int> truthOf;
+    for (int t = truths.size() - 1; t >= 0; --t) {
+        keys << SeriesKey(truths.at(t).linkId, truths.at(t).storeMode);
+        truthOf << t;
+    }
+    keys << SeriesKey(truths.at(0).linkId, truths.at(0).storeMode) << SeriesKey(4242, kStoreMinute);
+    truthOf << 0 << -1;
+    QList<QList<HistoryPoint> > got;
+    QString queryError;
+    if (!query.rawRanges(keys, t1, t2, &got, &queryError)) {
+        *error = QStringLiteral("rawRanges 出错: %1").arg(queryError);
+        return false;
+    }
+    if (got.size() != keys.size()) {
+        *error = QStringLiteral("rawRanges 份数不对");
+        return false;
+    }
+    for (int k = 0; k < keys.size(); ++k) {
+        const QList<HistoryPoint> want = truthOf.at(k) < 0
+                                             ? QList<HistoryPoint>()
+                                             : refRawRange(truths.at(truthOf.at(k)).points, t1, t2);
+        bool same = got.at(k).size() == want.size();
+        for (int i = 0; same && i < want.size(); ++i) {
+            same = got.at(k).at(i).timeMs == want.at(i).timeMs
+                   && sameState(got.at(k).at(i), want.at(i));
+        }
+        if (!same) {
+            *error = QStringLiteral("rawRanges 第 %1 份与参考不一致 [%2,%3)").arg(k).arg(t1).arg(t2);
             return false;
         }
     }
@@ -492,11 +908,42 @@ bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString
             qint64 t2 = 0;
             pickWindow(rng, spanStart, spanEnd, &t1, &t2);
             if (!checkRawRange(query, truth, t1, t2, error)
-                || !checkAggregate(query, truth, t1, t2, error)) {
+                || !checkAggregate(query, truth, t1, t2, error)
+                || !checkEnergy(query, truth, t1, t2, error)) {
                 *error = label + ": " + *error;
                 return false;
             }
         }
+    }
+    const qint64 overallStart = truths.at(0).points.first().timeMs - kMsPerHour;
+    const qint64 overallEnd = truths.at(1).points.last().timeMs + kMsPerHour;
+    for (int i = 0; i < 60; ++i) {
+        qint64 t1 = 0;
+        qint64 t2 = 0;
+        pickWindow(rng, overallStart, overallEnd, &t1, &t2);
+        if (!checkRawRanges(query, truths, t1, t2, error)) {
+            *error = label + ": " + *error;
+            return false;
+        }
+    }
+    if (!checkRawRanges(query, truths, overallStart, overallEnd, error)) {
+        *error = label + ": " + *error;
+        return false;
+    }
+    for (int i = 0; i < 80; ++i) {
+        qint64 t1 = 0;
+        qint64 t2 = 0;
+        pickWindow(rng, overallStart, overallEnd, &t1, &t2);
+        const QList<qint64> starts = pickStarts(rng, truths.at(i % truths.size()), t1, t2);
+        if (!checkBuckets(query, truths, t1, t2, starts, error)) {
+            *error = label + ": " + *error;
+            return false;
+        }
+    }
+    const QList<qint64> days = bucketStarts(overallStart, overallEnd, BucketWidth::Hour);
+    if (!checkBuckets(query, truths, overallStart, overallEnd, days, error)) {
+        *error = label + ": " + *error;
+        return false;
     }
     /* 清理：只删秒级、且段结束不晚于截止时间的段；分钟级不受影响。 */
     const Truth &second = truths.at(1);
@@ -533,6 +980,78 @@ bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString
     return true;
 }
 
+/*
+ * 共用的历史登记清单：只要遥测、遥脉；名称去掉首尾空白，补了空格的厂站名与原名归一组；
+ * 树的每个点只出现一次；按 ID 找、按信号找（分钟级和秒级都有时取分钟级）。
+ */
+bool checkRegistrationList(arp::db::Database &db, QString *error) {
+    const char *rows[] = {
+        "(20, 1, 501, '母线电压', 1, 5, '测试站', '10kV 母线', 'I 段')",
+        "(21, 1, 501, '母线电压', 2, 1, '测试站', '10kV 母线', 'I 段')",
+        "(22, 3, 601, '进线电量', 2, 1, '测试站  ', '进线', '电能表')",
+        "(23, 2, 701, '开关位置', 1, 5, '测试站', '进线', '开关')",
+        "(24, 1, 502, '主变温度', 1, 5, '乙站', '主变', '本体')",
+        "(25, 3, 602, '出线电量', 2, 1, '测试站', '进线', '电能表')",
+    };
+    for (int i = 0; i < 6; ++i) {
+        if (!db.exec(
+                QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, STOREMODE, "
+                               "STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) VALUES ")
+                    + QString::fromUtf8(rows[i]),
+                error)) {
+            return false;
+        }
+    }
+    RegistrationList list;
+    if (!list.load(&db, error)) {
+        return false;
+    }
+    /* 前面登记的 10～13 没有名称，加上这里的 5 条遥测、遥脉；23 是遥信，不要。 */
+    if (list.all().size() != 9 || list.find(23) != nullptr || list.find(22) == nullptr
+        || list.find(22)->SITENAME != QStringLiteral("测试站")) {
+        *error = QStringLiteral("登记清单的条数、遥信过滤或名称去空白不对（%1 条）").arg(list.all().size());
+        return false;
+    }
+    const acquire::HTDAYSTORE *both = list.findSignal(1, 501);
+    const acquire::HTDAYSTORE *secondOnly = list.findSignal(3, 602);
+    if (both == nullptr || both->ID != 20 || secondOnly == nullptr || secondOnly->ID != 25
+        || list.findSignal(2, 701) != nullptr) {
+        *error = QStringLiteral("按信号找登记不对（分钟级优先）");
+        return false;
+    }
+    const QList<SiteGroup> tree = list.tree();
+    QList<int> seen;
+    int testSite = 0;
+    for (int s = 0; s < tree.size(); ++s) {
+        testSite += tree.at(s).SITENAME == QStringLiteral("测试站") ? 1 : 0;
+        for (int b = 0; b < tree.at(s).bays.size(); ++b) {
+            const BayGroup &bay = tree.at(s).bays.at(b);
+            for (int e = 0; e < bay.equipments.size(); ++e) {
+                const EquipGroup &equip = bay.equipments.at(e);
+                for (int p = 0; p < equip.points.size(); ++p) {
+                    const acquire::HTDAYSTORE &item = list.all().at(equip.points.at(p));
+                    if (item.SITENAME != tree.at(s).SITENAME || item.BAYNAME != bay.BAYNAME
+                        || item.EQUIPNAME != equip.EQUIPNAME) {
+                        *error = QStringLiteral("登记 %1 挂错了树枝").arg(item.ID);
+                        return false;
+                    }
+                    seen << equip.points.at(p);
+                }
+            }
+        }
+    }
+    std::sort(seen.begin(), seen.end());
+    QList<int> every;
+    for (int i = 0; i < list.all().size(); ++i) {
+        every << i;
+    }
+    if (seen != every || testSite != 1 || tree.size() != 3) {
+        *error = QStringLiteral("登记树不对：%1 个厂站，测试站 %2 个").arg(tree.size()).arg(testSite);
+        return false;
+    }
+    return true;
+}
+
 bool openDatabase(arp::db::Database &db, const QString &driverPath, const QString &schemaPath,
                   const QString &dir, QString *error) {
     const QString iniPath = QDir(dir).filePath(QStringLiteral("query.ini"));
@@ -561,7 +1080,14 @@ bool openDatabase(arp::db::Database &db, const QString &driverPath, const QStrin
     minuteRow << minute.at(0) << minute.at(0) << minute.at(1) << minute.at(2);
     QList<DbParam> secondRow;
     secondRow << second.at(0) << second.at(0) << second.at(1) << second.at(2);
-    return db.execParams(insert, minuteRow, error) && db.execParams(insert, secondRow, error);
+    QList<DbParam> thirdRow;
+    thirdRow << DbParam::integerParam(12) << DbParam::integerParam(12) << minute.at(1)
+             << minute.at(2);
+    QList<DbParam> meterRow;
+    meterRow << DbParam::integerParam(13) << DbParam::integerParam(13) << minute.at(1)
+             << minute.at(2);
+    return db.execParams(insert, minuteRow, error) && db.execParams(insert, secondRow, error)
+           && db.execParams(insert, thirdRow, error) && db.execParams(insert, meterRow, error);
 }
 
 int runQueryCheck(const QStringList &args) {
@@ -577,8 +1103,14 @@ int runQueryCheck(const QStringList &args) {
     QList<Truth> truths;
     truths.append(makeMinuteTruth(rng, 10, firstDay, 3));
     truths.append(makeSecondTruth(rng, 11, start, 50));
+    truths.append(makeMinuteTruth(rng, 12, firstDay.addDays(1), 2));
+    truths.append(makeMeterTruth(rng, 13, firstDay, 3));
 
     QString error;
+    Rng startsRng(0x5eed2026ULL);
+    if (!checkBucketStarts(startsRng, &error)) {
+        return fail(error);
+    }
     {
         QTemporaryDir dir;
         if (!dir.isValid()) {
@@ -587,6 +1119,9 @@ int runQueryCheck(const QStringList &args) {
         arp::db::Database db;
         if (!openDatabase(db, driverPath, schemaPath, dir.path(), &error)) {
             return fail(QStringLiteral("建库失败: %1").arg(error));
+        }
+        if (!checkRegistrationList(db, &error)) {
+            return fail(error);
         }
         RelationalBackend relational(&db);
         /* 旧驱动（ABI 版本 2）没有事务接口，关系库后端逐段自动提交，一批不是原子的。 */

@@ -21,6 +21,9 @@ public:
     explicit PrefetchBackend(hisstore::HistoryBackend *source);
 
     bool prefetch(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs, QString *error);
+    /* 多个登记（同一存储方式、同一范围）经下层的 streamSegments 一次读。 */
+    bool prefetchMany(const QList<qint64> &linkIds, int storeMode, qint64 fromMs, qint64 toMs,
+                      QString *error);
 
     bool writeSegment(const hisstore::Segment &segment, QString *error) override;
     bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,

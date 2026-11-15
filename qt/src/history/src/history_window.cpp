@@ -61,8 +61,9 @@ void HistoryWindow::showSamples(const QList<qint64> &registrationIds, const QDat
     }
     m_samples->setRange(from, to);
     m_samples->setGranularity(granularity);
+    // 后台查，窗口先切过来，查完表格自己更新。
     QString error;
-    m_samples->runQuery(&error);
+    m_samples->startQuery(&error);
 }
 
 }  // namespace history

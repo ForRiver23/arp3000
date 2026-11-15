@@ -9,6 +9,8 @@
 
 #include "report_types.h"
 
+#include "arp/acquire/history_tables.h"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QString>
@@ -33,18 +35,9 @@ struct RPTTIMECELLU {
 /*
  * 历史存储登记（HTDAYSTORE），主键 ID，即 HTDAYSTORE_DATA.LINKID 与 CELLINFOU.LINKID。
  * SIGTYPE：1 遥测、3 遥脉。STOREMODE：1 分钟级（STOREPERIOD 为分钟）、2 秒级（STOREPERIOD 为秒）。
+ * 结构与登记清单（读法、树、按信号找）用 hisstore 的 RegistrationList，与历史查询、曲线查询共用一份。
  */
-struct HTDAYSTORE {
-    qint64 ID = 0;          // NUMBER，不可空，主键
-    qint64 SIGTYPE = 0;     // NUMBER，可空
-    qint64 SIGID = 0;       // NUMBER，可空
-    QString SIGNAME;        // VARCHAR2(50)，可空
-    qint64 STOREMODE = 0;   // NUMBER，可空
-    qint64 STOREPERIOD = 0; // NUMBER，可空
-    QString SITENAME;       // VARCHAR2(50)，可空
-    QString BAYNAME;        // VARCHAR2(50)，可空
-    QString EQUIPNAME;      // VARCHAR2(50)，可空
-};
+typedef acquire::HTDAYSTORE HTDAYSTORE;
 
 /*
  * 报表运行结果的存档（WEBREPORT），主键 ID。本模块的用法（按列名推断，待现场确认）：

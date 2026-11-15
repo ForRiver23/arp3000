@@ -35,7 +35,7 @@
 | `REPORTINFO1`、`REPORTMODEL` | 用途没有查证，不读不写 |
 | `WEBREPORT` | 运行结果存档，写和读：每次存档一行，`DATE_BEGIN`/`DATE_END` 是周期，`DATE_OPER` 是存档时间，`WEBFILE` 是运行结果的 HTML，`WEBCREATED=1`，`ERRCODE` 是缺数单元格个数。各列用法按列名推断，待现场确认 |
 | `REPORTFILEINFO`、`REPORTFILEINFOU` | 不读不写。看列（`FILENAME`、`VERSION`、`CONTENT`）像是原系统报表设计器的版面文件，格式未知；列宽、合并单元格等版面目前不保存 |
-| `HTDAYSTORE` | 历史登记，只读：信号单元格的 `LINKID` 就是它的 `ID` |
+| `HTDAYSTORE` | 历史登记，只读：信号单元格的 `LINKID` 就是它的 `ID`；读法、选信号的树、按信号找用 hisstore 的 `RegistrationList`，与历史查询、曲线查询共用一份（只有遥测、遥脉，按厂站、间隔、设备、点名排） |
 | `HTDAYSTORE_DATA` | 历史数据，只读，经 hisstore 的 `RelationalBackend` 与 `HistoryQuery` 读（`CURVEVALUE` 用 `CurveCodec` 解码），不另写解码 |
 
 编号：三张 U 表都没有主键约束。新报表的 `REPORTID` 取 `REPORTINFOU`、`REPORTINFO` 的最大值加一；新单元格的 `CELLID`、新时间单元格的 `TIMECELLID` 取各自表的最大值加一，全表唯一。读入时同一编号有两行的，保存时第二行换新号。

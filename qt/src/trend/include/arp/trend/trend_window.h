@@ -1,6 +1,7 @@
 #ifndef ARP_TREND_TREND_WINDOW_H
 #define ARP_TREND_TREND_WINDOW_H
 
+#include "arp/hisstore/registration_list.h"
 #include "arp/history/registrations.h"
 #include "arp/history/sample_data.h"
 #include "arp/trend/trend_curve.h"
@@ -26,6 +27,7 @@ class Database;
 }
 namespace hisstore {
 class HistoryBackend;
+class QueryWorker;
 }
 namespace realtime {
 class LiveDataSource;
@@ -45,7 +47,8 @@ enum class Overlay { None, Today, Yesterday, LastWeek };
 /*
  * 曲线查询窗口（docs/ui/curve-query.md）。左边选点树（与历史查询共用 history::PointTree，遥测、遥脉同一层级
  * 加类型筛选），中间绘图区（TrendPlot），右边游标读数，下面图例兼统计表。
- *   - 历史：按时间范围读 hisstore；缩放、平移后按新范围重读。
+ *   - 历史：按时间范围读 hisstore（在 hisstore 的 QueryWorker 里后台读，界面不卡）；缩放、平移后
+ *     按新范围重读。
  *   - 实时：时间轴右端是现在，窗口长度 10 分钟、1 小时、4 小时、24 小时，每秒取实时断面追加；
  *     开窗时左侧的历史部分读一次。游标固定时暂停滚动。
  * 曲线最多 kMaxCurves 条（含叠加）。遥脉表底回零或换表的那段不计入累计，并在图上标出，不猜量程。
@@ -59,9 +62,11 @@ public:
     explicit TrendWindow(QWidget *parent = nullptr);
     ~TrendWindow() override;
 
-    /* 配置库由宿主持有：读历史登记和单位，历史数据经 hisstore 的关系库后端在同一个库上读。 */
+    /* 配置库由宿主持有：历史登记和单位在这条连接上读；历史数据由 hisstore 的工作线程按它的配置
+     * 另开连接读（界面不卡）。 */
     void setDatabase(db::Database *db);
-    /* 自检和宿主用：直接给登记、历史后端（不拥有）和单位（遥测按 SIGID、遥脉按 SIGID）。 */
+    /* 自检和宿主用：直接给登记、历史后端（不拥有，在工作线程里读，读的时候调用方不要另外动它）
+     * 和单位（遥测按 SIGID、遥脉按 SIGID）。 */
     void setSources(const QList<history::HTDAYSTORE> &registrations,
                     hisstore::HistoryBackend *backend, const QHash<qint64, QString> &analogUnits,
                     const QHash<qint64, QString> &powerUnits);
@@ -76,8 +81,12 @@ public:
     void setOverlay(Overlay overlay);
     void setAligned(bool aligned);
     void setLineStyle(LineStyle style);
-    /* 按当前的点、时间、粒度和叠加重读；不弹框。 */
+    /* 按当前的点、时间、粒度和叠加重读并等它读完；不弹框（自检、脚本、主接线图打开用）。 */
     bool reload(QString *error);
+    /* 同上，后台读，读完界面自己更新（工具栏、选点、缩放平移都走这里）。 */
+    void startReload();
+    /* 有后台重读还没回来。 */
+    bool isLoading() const;
     QList<TrendCurve> curves() const;
     QList<history::PointStats> stats() const;
     QString statusText() const;
@@ -109,8 +118,14 @@ signals:
 private:
     QWidget *buildToolbar();
     QWidget *buildBody();
+    /* 一次重读：界面线程备好的曲线和参数，工作线程填点和分段（定义在 .cpp）。 */
+    struct Load;
+    enum class LoadStart { Applied, Submitted, Failed };
     void loadRegistrationsAndUnits();
-    bool loadCurve(TrendCurve *curve, qint64 fromMs, qint64 toMs, DrawMode mode, QString *error);
+    LoadStart startLoad(QString *error);
+    void applyLoad(bool ok, const QString &error);
+    void showLoadFailure(const QString &problem);
+    void onLoadFinished(quint64 ticket, bool ok, const QString &error);
     TrendCurve makeCurve(const history::HTDAYSTORE &registration, int index) const;
     DrawMode drawModeFor(qint64 spanMs) const;
     bool checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs, QString *error) const;
@@ -127,10 +142,11 @@ private:
     QString unitOf(const history::HTDAYSTORE &registration) const;
 
     db::Database *m_db;
-    std::unique_ptr<hisstore::HistoryBackend> m_ownedBackend;
-    hisstore::HistoryBackend *m_backend;
+    hisstore::QueryWorker *m_worker;
+    quint64 m_pendingTicket;
+    std::shared_ptr<Load> m_pending;
     realtime::LiveDataSource *m_live;
-    QList<history::HTDAYSTORE> m_registrations;
+    hisstore::RegistrationList m_registrations;
     QHash<qint64, QString> m_analogUnits;
     QHash<qint64, QString> m_powerUnits;
     history::PointTree *m_tree;

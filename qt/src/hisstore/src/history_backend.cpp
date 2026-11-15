@@ -12,6 +12,9 @@ Segment::Segment()
 {
 }
 
+SegmentSink::~SegmentSink() {
+}
+
 HistoryBackend::HistoryBackend() {
 }
 
@@ -22,6 +25,22 @@ bool HistoryBackend::writeSegments(const QList<Segment> &segments, QString *erro
     for (int i = 0; i < segments.size(); ++i) {
         if (!writeSegment(segments.at(i), error)) {
             return false;
+        }
+    }
+    return true;
+}
+
+bool HistoryBackend::streamSegments(const QList<qint64> &linkIds, int storeMode, qint64 fromMs,
+                                    qint64 toMs, SegmentSink *sink, QString *error) {
+    for (int i = 0; i < linkIds.size(); ++i) {
+        QList<Segment> segments;
+        if (!readSegments(linkIds.at(i), storeMode, fromMs, toMs, &segments, error)) {
+            return false;
+        }
+        for (int s = 0; s < segments.size(); ++s) {
+            if (!sink->onSegment(segments.at(s))) {
+                return true;
+            }
         }
     }
     return true;
