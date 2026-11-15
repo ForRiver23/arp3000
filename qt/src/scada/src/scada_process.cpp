@@ -921,12 +921,7 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
         rtdb::utf8Field(command.supervisorName, sizeof(command.supervisorName)).c_str());
     control.ticketId = command.ticketId;
     control.ticketItem = command.ticketItem;
-    LastControl &last = m_lastControls[command.CTRLSIGNALID];
-    last.OPERTYPE = command.OPERTYPE;
-    last.OPERATORNAME = control.OPERATORNAME;
-    last.SUPERVISORNAME = control.SUPERVISORNAME;
-    last.ticketId = command.ticketId;
-    last.ticketItem = command.ticketItem;
+    control.requestId = command.requestId;
 
     HtOperationLog log;
     switch (static_cast<int>(command.controlStep)) {
@@ -957,9 +952,10 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     if (!log.ok || command.controlStep == control_phase::Cancel) {
         publishLog(log, step);
     } else if (!sentDown) {
-        publishOutcome(command.CTRLSIGNALID, step, control_result::Rejected, command.ticketId,
-                       command.ticketItem, processText("遥控下行队列满"),
-                       QDateTime::currentMSecsSinceEpoch());
+        HtOperationLog refused = log;
+        refused.ok = false;
+        refused.OPERATIONRESULT = processText("遥控下行队列满");
+        publishLog(refused, step);
     }
 }
 
@@ -970,19 +966,30 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
     const bool deviceOk = result.resultCode == control_result::Success;
     const qint64 id = result.CTRLSIGNALID;
     if (result.controlStep == control_phase::Selected) {
-        const LastControl last = m_lastControls.value(id);
+        // 回执属于这个遥控点当前的会话（一个点同时只有一个会话），请求编号、人名、票号都取会话的。
+        ControlSessionInfo session;
+        m_runtime.controlSession(id, &session);
         if (deviceOk) {
-            publishOutcome(id, control_phase::Selected, control_result::Success, last.ticketId,
-                           last.ticketItem, processText("选择成功"), result.CURRENTTIMETAG);
+            HtOperationLog selected;
+            selected.ok = true;
+            selected.CTRLSIGID = id;
+            selected.controlStep = control_phase::Selected;
+            selected.ticketId = session.ticketId;
+            selected.ticketItem = session.ticketItem;
+            selected.requestId = session.requestId;
+            selected.STARTTIME = result.CURRENTTIMETAG;
+            selected.OPERATIONRESULT = processText("选择成功");
+            publishLog(selected, control_phase::Selected);
             return;
         }
         ControlCommand control;
         control.CTRLSIGNALID = id;
-        control.OPERTYPE = last.OPERTYPE;
-        control.OPERATORNAME = last.OPERATORNAME;
-        control.SUPERVISORNAME = last.SUPERVISORNAME;
-        control.ticketId = last.ticketId;
-        control.ticketItem = last.ticketItem;
+        control.OPERTYPE = session.OPERTYPE;
+        control.OPERATORNAME = session.OPERATORNAME;
+        control.SUPERVISORNAME = session.SUPERVISORNAME;
+        control.ticketId = session.ticketId;
+        control.ticketItem = session.ticketItem;
+        control.requestId = session.requestId;
         HtOperationLog log = m_runtime.cancel(control);
         if (log.ok) {
             log.ok = false;
@@ -1002,31 +1009,24 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
     }
 }
 
+// 一条遥控结论写进结果队列（source 为 scada）：带这条请求的编号、票号与结论文字。
 void ScadaProcess::publishLog(const HtOperationLog &log, qint64 step)
 {
-    const qint64 code = log.ok ? control_result::Success
-                               : (log.timedOut ? control_result::Timeout : control_result::Rejected);
-    publishOutcome(log.CTRLSIGID, log.controlStep != 0 ? log.controlStep : step, code, log.ticketId,
-                   log.ticketItem, log.OPERATIONRESULT, log.STARTTIME);
-}
-
-void ScadaProcess::publishOutcome(qint64 ctrlSignalId, qint64 step, qint64 resultCode,
-                                  qint64 ticketId, qint64 ticketItem, const QString &reason,
-                                  qint64 when)
-{
     rtdb::ControlResult outcome = rtdb::ControlResult();
-    outcome.CTRLSIGNALID = ctrlSignalId;
-    outcome.controlStep = step;
-    outcome.resultCode = resultCode;
-    outcome.CURRENTTIMETAG = when;
+    outcome.CTRLSIGNALID = log.CTRLSIGID;
+    outcome.controlStep = log.controlStep != 0 ? log.controlStep : step;
+    outcome.resultCode = log.ok ? control_result::Success
+                                : (log.timedOut ? control_result::Timeout : control_result::Rejected);
+    outcome.CURRENTTIMETAG = log.STARTTIME;
     outcome.source = rtdb::ControlResultSourceScada;
-    outcome.ticketId = ticketId;
-    outcome.ticketItem = ticketItem;
-    rtdb::copyUtf8Field(std::string(reason.toUtf8().constData()), outcome.reason,
+    outcome.ticketId = log.ticketId;
+    outcome.ticketItem = log.ticketItem;
+    outcome.requestId = log.requestId;
+    rtdb::copyUtf8Field(std::string(log.OPERATIONRESULT.toUtf8().constData()), outcome.reason,
                         sizeof(outcome.reason));
     if (rtdb::RtdbMng::instance().writeControlResult(outcome) != rtdb::kOk) {
         std::fprintf(stderr, "arp_scada: control result queue is full, conclusion for %lld lost\n",
-                     static_cast<long long>(ctrlSignalId));
+                     static_cast<long long>(log.CTRLSIGID));
     }
 }
 

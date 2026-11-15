@@ -64,8 +64,11 @@ ControlCommandWriter::~ControlCommandWriter() {}
 
 RtdbControlWriter::RtdbControlWriter(const wf::WfConfig *config) : m_config(config) {}
 
-bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep, QString *error) {
+bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep, qint64 *requestId,
+                              QString *error) {
     rtdb::CommandValue command = rtdb::CommandValue();
+    command.requestId = rtdb::newRequestId();
+    *requestId = command.requestId;
     command.CTRLSIGNALID = order.CTRLSIGNALID;
     const arp::RTCONTROL *control =
         m_config == nullptr ? nullptr : m_config->findControl(order.CTRLSIGNALID);
@@ -138,6 +141,7 @@ QList<ControlOutcome> RtdbControlResultSource::since(quint64 *mark, bool *lost) 
             outcome.resultCode = row.resultCode;
             outcome.ticketId = row.ticketId;
             outcome.ticketItem = row.ticketItem;
+            outcome.requestId = row.requestId;
             outcome.reason =
                 QString::fromStdString(rtdb::utf8Field(row.reason, sizeof(row.reason)));
             out.append(outcome);
@@ -153,6 +157,7 @@ TicketControlSink::TicketControlSink(QObject *parent)
       m_writer(nullptr),
       m_results(nullptr),
       m_step(0),
+      m_requestId(0),
       m_mark(0),
       m_waiting(false) {
     m_poll.setInterval(kDefaultPollMs);
@@ -180,7 +185,7 @@ bool TicketControlSink::sendControl(const wf::ControlOrder &order, QString *erro
     }
     // 下发前取位置：之前的结论与本项无关。
     m_mark = m_results->mark();
-    if (!m_writer->write(order, controlStepSelect(), error)) {
+    if (!m_writer->write(order, controlStepSelect(), &m_requestId, error)) {
         return false;
     }
     m_order = order;
@@ -191,12 +196,9 @@ bool TicketControlSink::sendControl(const wf::ControlOrder &order, QString *erro
 }
 
 bool TicketControlSink::matches(const ControlOutcome &outcome) const {
-    if (outcome.CTRLSIGNALID != m_order.CTRLSIGNALID || outcome.controlStep != m_step) {
-        return false;
-    }
-    // 读法带回票号时按票号、项号对上；不带时只按遥控号和阶段。
-    return outcome.ticketId == 0 ||
-           (outcome.ticketId == m_order.ticketId && outcome.ticketItem == m_order.ticketItem);
+    // 按这一阶段命令的请求编号对上（同一遥控同时有别的请求时，别人的结论不算）。
+    return outcome.requestId != 0 && outcome.requestId == m_requestId &&
+           outcome.CTRLSIGNALID == m_order.CTRLSIGNALID && outcome.controlStep == m_step;
 }
 
 void TicketControlSink::poll() {
@@ -217,7 +219,7 @@ void TicketControlSink::poll() {
         }
         if (m_step == controlStepSelect()) {
             QString error;
-            if (!m_writer->write(m_order, controlStepExecute(), &error)) {
+            if (!m_writer->write(m_order, controlStepExecute(), &m_requestId, &error)) {
                 finish(false, trChannel("执行没有下发：%1").arg(error));
                 return;
             }

@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QRandomGenerator>
 #include <QSharedMemory>
 #include <QString>
 #include <QThread>
@@ -26,6 +27,7 @@
 #include <sys/types.h>
 #endif
 
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
@@ -2275,6 +2277,15 @@ int RtdbMng::readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *ou
                                 maxCount, lost);
     out->resize(static_cast<std::size_t>(count));
     return count;
+}
+
+std::int64_t newRequestId()
+{
+    static std::atomic<std::uint32_t> sequence(QRandomGenerator::global()->generate());
+    const std::uint64_t pid = static_cast<std::uint64_t>(currentPid()) & 0x7fffffffu;
+    const std::uint64_t serial = sequence.fetch_add(1u);
+    const std::uint64_t id = (pid << 32) | serial;
+    return id == 0 ? newRequestId() : static_cast<std::int64_t>(id);
 }
 
 void copyUtf8Field(const std::string &utf8, char *field, std::size_t size)

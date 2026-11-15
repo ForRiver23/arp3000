@@ -331,8 +331,10 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
     arp::rtdb::copyUtf8Field("监护人乙", select.supervisorName, sizeof(select.supervisorName));
     select.ticketId = 21;
     select.ticketItem = 4;
+    select.requestId = arp::rtdb::newRequestId();
     CommandValue execute = select;
     execute.controlStep = 2;
+    execute.requestId = arp::rtdb::newRequestId();
     expectStatus(front.writeCommand(select), kOk, "front: select command queued");
 
     // 前置取走选择，回执装置选择成功；人机读到选择成功的结论（带票号、项号）。
@@ -345,8 +347,9 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
     ControlResult outcome = ControlResult();
     expectTrue(nextOutcome(front, &cursor, ctrlId, 1, &outcome)
                    && outcome.resultCode == 0 && outcome.ticketId == 21
-                   && outcome.ticketItem == 4 && reasonOf(outcome) == "选择成功",
-               "client reads the select conclusion with the ticket");
+                   && outcome.ticketItem == 4 && reasonOf(outcome) == "选择成功"
+                   && outcome.requestId == select.requestId,
+               "client reads the select conclusion with the ticket and its request id");
 
     expectStatus(front.writeCommand(execute), kOk, "front: execute command queued");
     expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
@@ -357,8 +360,9 @@ void scenarioControl(RtdbMng &front, arp::db::Database *verifier, qint64 ctrlId)
     expectStatus(front.writeControlResult(makeReceipt(ctrlId, 2, 0, 1700000010000LL)), kOk,
                  "front: control result queued");
     expectTrue(nextOutcome(front, &cursor, ctrlId, 2, &outcome) && outcome.resultCode == 0
-                   && outcome.ticketId == 21 && reasonOf(outcome) == "执行成功",
-               "client reads the execute conclusion");
+                   && outcome.ticketId == 21 && reasonOf(outcome) == "执行成功"
+                   && outcome.requestId == execute.requestId,
+               "client reads the execute conclusion with the execute request id");
     expectTrue(waitUntil([&]() {
         return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
                        QStringLiteral("CTRLSIGID = %1").arg(ctrlId))

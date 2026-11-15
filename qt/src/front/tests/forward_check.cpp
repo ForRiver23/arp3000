@@ -47,6 +47,18 @@ const int kWaitMs = 5000;
 // 测试主站驱动 t1/t2/t3 的间隔（毫秒）。
 const int kTickMs = 20;
 
+// 代替 scada 写这条命令的结论（结果队列里 source 为 scada、带请求编号的记录），调度转发按请求编号对上。
+bool writeConclusion(const arp::rtdb::CommandValue& command, int result)
+{
+    arp::rtdb::ControlResult conclusion = arp::rtdb::ControlResult();
+    conclusion.CTRLSIGNALID = command.CTRLSIGNALID;
+    conclusion.controlStep = command.controlStep;
+    conclusion.resultCode = result;
+    conclusion.source = arp::rtdb::ControlResultSourceScada;
+    conclusion.requestId = command.requestId;
+    return arp::rtdb::RtdbMng::instance().writeControlResult(conclusion) == arp::rtdb::kOk;
+}
+
 bool pumpUntil(const std::function<bool()> &done, int timeoutMs)
 {
     QElapsedTimer timer;
@@ -345,7 +357,7 @@ bool runCheck()
     }
     arp::front::writeStdout(QStringLiteral("forward: SOE cursor lost, snapshot of SOE point resent\n"));
 
-    // 4. 遥控选择：写一条选择阶段的命令进命令队列；设备结果到达后才确认（ACTCON）。
+    // 4. 遥控选择：写一条选择阶段的命令进命令队列，带请求编号；scada 按这个编号写的结论到达后才确认（ACTCON）。
     const int confirmBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false);
     master.session().encodeSingleCommand(kControlIoa, kScoSelectOn, kCotActivation, now, &frame);
     master.send(frame);
@@ -356,7 +368,9 @@ bool runCheck()
     if (countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false) != confirmBefore) {
         return fail("遥控选择在设备结果到达前就确认了");
     }
-    channel.onControlFinished(kControlSignal, arp::scada::control_phase::Selected, arp::scada::control_result::Success);
+    if (command.requestId == 0 || !writeConclusion(command, arp::scada::control_result::Success)) {
+        return fail("遥控选择的命令没有请求编号，或写不进结论");
+    }
     if (!pumpUntil([&master, confirmBefore]() {
             return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActCon, false)
                 > confirmBefore;
@@ -385,7 +399,7 @@ bool runCheck()
         return fail("命令队列里的遥控执行阶段不对");
     }
     const int termBefore = countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false);
-    channel.onControlFinished(kControlSignal, arp::scada::control_phase::Executing, arp::scada::control_result::Success);
+    writeConclusion(command, arp::scada::control_result::Success);
     if (!pumpUntil([&master, termBefore]() {
             return countI(master.apdus(), arp::protocol::C_SC_NA_1, kControlIoa, kCotActTerm, false) > termBefore;
         }, kWaitMs)) {
@@ -399,7 +413,7 @@ bool runCheck()
     if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {
         return fail("超时场景的选择没有写进命令队列");
     }
-    channel.onControlFinished(kControlSignal, arp::scada::control_phase::Selected, arp::scada::control_result::Success);
+    writeConclusion(command, arp::scada::control_result::Success);
     master.session().encodeSingleCommand(kControlIoa, kScoExecuteOn, kCotActivation, now, &frame);
     master.send(frame);
     if (!pumpUntil([&db, &command]() { return db.popCommand(&command); }, kWaitMs)) {

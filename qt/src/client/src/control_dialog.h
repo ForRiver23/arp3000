@@ -95,6 +95,8 @@ private:
     QString m_operatorName;
     QString m_supervisorName;
     qint64 m_waitStep;
+    // 等结论的那条命令的请求编号：结论按它对上。
+    qint64 m_waitRequestId;
     quint64 m_mark;
     QTimer m_poll;
     QTimer m_deadline;
