@@ -112,6 +112,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 报表页自检：--check 走一遍新建、铺信号、保存、打开、运行、另存为、删除后自己退出。
     find_package(Qt5 REQUIRED COMPONENTS Test)
     add_executable(arp_report_page_check tests/page_check.cpp)
+    target_include_directories(arp_report_page_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(arp_report_page_check PRIVATE arp_report arp_hisstore_core arp_ui arp_core arp_db
         Qt5::Widgets Qt5::Test)
     arp_report_use_cxx11(arp_report_page_check)

@@ -4,6 +4,7 @@
 #include "arp/report/report_document.h"
 
 #include <QAbstractTableModel>
+#include <QColor>
 
 namespace arp {
 namespace report {
@@ -12,6 +13,8 @@ namespace report {
  * 报表网格的表格模型。编辑模式显示设计内容（公式原文、信号名与取值类型、时间单元格的时段），
  * 运行模式显示运行结果（缺数为 *）。编辑时在格里输入：以 = 开头是公式，其余是文字；
  * 在信号、时间单元格上输入会把它改成文字单元格。
+ * 底色（docs/ui/rpt-window.md 第 2、4 节）：运行时时段格用表头底色，缺数和出错的格用通讯中断
+ * 色调的淡底；设计时时间、信号、公式格各一种淡底色（kindColor），时间、信号格另带小图标。
  */
 class ReportGridModel : public QAbstractTableModel {
     Q_OBJECT
@@ -35,6 +38,9 @@ public:
     /* 文档内容或网格大小变了以后调用。 */
     void reload();
     void refresh();
+
+    /* 设计时各类单元格的底色（时间、信号、公式），图例也用它；其他类为无效色。 */
+    static QColor kindColor(int cellType);
 
 signals:
     /* 用户在格里改了内容。 */

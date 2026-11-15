@@ -7,9 +7,12 @@
 #include "arp/report/report_schema.h"
 
 #include <QDate>
+#include <QDateTime>
 #include <QList>
 #include <QRect>
 #include <QWidget>
+
+#include <functional>
 
 class QComboBox;
 class QPrinter;
@@ -17,11 +20,16 @@ class QSettings;
 class QDateEdit;
 class QLabel;
 class QLineEdit;
+class QListWidget;
 class QModelIndex;
 class QPushButton;
 class QSpinBox;
-class QStandardItemModel;
+class QStackedWidget;
 class QTableView;
+class QTextBrowser;
+class QToolButton;
+class QTreeWidget;
+class QUndoStack;
 
 namespace arp {
 
@@ -32,9 +40,12 @@ class Database;
 namespace report {
 
 /*
- * 报表页：左边是配置库里的报表清单，中间是网格，右边是单元格属性。
- * 编辑模式设计报表（新建、打开、保存、另存为、删除，铺信号、铺时间轴，写公式），
- * 运行模式按日期运行并导出。
+ * 报表页（docs/ui/rpt-window.md）：左边是按周期分组的报表清单和所选报表的存档，中间是报表，右边
+ * 是单元格属性（只在设计时有）。两种状态：
+ *  - 查看（运行模式，缺省）：选报表、选日期（前后翻一个周期），点「运行」看结果，打印、导出、存档，
+ *    打开以前的存档（只读）；
+ *  - 设计（编辑模式，要宿主放开，客户端里是维护角色）：新建、保存、另存为、删除，公式栏，铺信号、
+ *    设时间轴，撤销重做，运行试算（结果只在属性栏，不改设计内容）。
  *
  * 宿主（arp_studio、arp_client）只需 new 出来并 setDatabase。下面不弹对话框的方法供宿主和自检调用，
  * 界面上的按钮在确认后调用同样的方法。isModified、modifiedChanged、pageTitle、titleChanged
@@ -87,6 +98,28 @@ public:
     bool isEditMode() const;
     ReportGridModel *gridModel();
 
+    /* 能不能进设计状态（客户端按登录的角色给，缺省能）。不能时「设计」按钮不可用，已在设计状态的
+     * 退回查看。 */
+    void setDesignAllowed(bool allowed);
+    bool designAllowed() const;
+    /* 运行日期；改日期不自动运行，点「运行」才运行。stepPeriod 前后翻 delta 个周期。 */
+    QDate runDate() const;
+    void setRunDate(const QDate &date);
+    void stepPeriod(int delta);
+    /* 当前报表的存档（新的在前，不带内容），打开一份在中间只读显示；运行或换报表后回到报表。 */
+    QList<WEBREPORT> archives() const;
+    bool openArchive(qint64 archiveId, QString *error);
+    bool showingArchive() const;
+    /* 设计时试算：按运行日期算一遍，结果只在属性栏显示，设计内容不变。 */
+    bool trialRun(QString *error);
+    QString trialText(int row, int col) const;
+    /* 设计修改的撤销栈：每次修改一条，打开、新建、保存后清空。 */
+    QUndoStack *undoStack() const;
+    /* 报表上方的标题：报表名，运行后加周期，看存档时加「（存档）」。 */
+    QString headingText() const;
+    /* 运行结果下面的一行：缺数个数与运行时间。 */
+    QString runSummary() const;
+
 public slots:
     void setEditMode();
     void setRunMode();
@@ -111,7 +144,7 @@ private slots:
     void onPageSetup();
     void onPrintSettings();
     void onArchiveClicked();
-    void onReportActivated(const QModelIndex &index);
+    void onReportActivated(qint64 reportId);
     void onRefreshList();
     void onPickSignals();
     void onFillTimeAxis();
@@ -127,17 +160,28 @@ private slots:
     void onCellEdited();
 
 private:
+    friend class DocumentEditCommand;
+
     void buildToolbar();
     void buildSide();
     void buildDetail();
+    void recordEdit(const QString &text);
+    void restoreDocument(const ReportDocument &document);
+    void refreshArchives();
+    void refreshHeading();
+    void filterReports(const QString &text);
     void replaceDocument(const ReportDocument &document, bool modified);
     void syncHeader();
     void setModified(bool modified);
     bool confirmDiscard();
     QRect selectedArea() const;
     ReportCell *currentCell();
+    int applyToSelection(const std::function<bool(ReportCell *)> &change);
     void refreshModeUi();
     void refreshDetail();
+    void refreshFormulaBar(const ReportCell *cell, bool batch);
+    void refreshTrialValue();
+    void fitColumns();
 
     ReportDocument m_document;
     ReportGridModel m_model;
@@ -147,19 +191,36 @@ private:
     bool m_modified;
     bool m_hasRun;
     QDate m_lastRunDate;
+    QDateTime m_ranAt;
     bool m_editMode;
     bool m_detailLock;
 
-    QLabel *m_modeCaption;
-    QPushButton *m_editModeButton;
-    QPushButton *m_runModeButton;
-    QTableView *m_listView;
-    QStandardItemModel *m_listModel;
+    bool m_designAllowed;
+    ReportDocument m_snapshot;  // 上一次修改后的设计内容，撤销记录的「之前」
+    ReportDocument m_trial;     // 试算的结果
+    bool m_hasTrial;
+    QList<WEBREPORT> m_archives;
+    bool m_showingArchive;
+    QString m_archiveTitle;
+    QUndoStack *m_undo;
+
+    QToolButton *m_viewButton;
+    QToolButton *m_designButton;
+    QWidget *m_viewBar;
+    QWidget *m_designBar2;
+    QList<QWidget *> m_runOutputs;
+    QTreeWidget *m_reportTree;
+    QListWidget *m_archiveList;
     QLabel *m_listHint;
+    QLabel *m_heading;
+    QStackedWidget *m_center;
+    QTextBrowser *m_archiveView;
+    QWidget *m_formulaBar;
+    QLabel *m_runSummary;
+    QWidget *m_detailColumn;
     QLineEdit *m_nameEdit;
     QComboBox *m_periodCombo;
     QComboBox *m_axisCombo;
-    QWidget *m_dateGroup;
     QDateEdit *m_runDate;
     QWidget *m_designGroup;
     QPushButton *m_saveButton;
@@ -169,6 +230,7 @@ private:
     QLabel *m_emptyHint;
     QWidget *m_propertyPanel;
     QLabel *m_detailCell;
+    QWidget *m_typeRow;
     QComboBox *m_typeCombo;
     QLineEdit *m_contentEdit;
     QLabel *m_signalLabel;
@@ -179,8 +241,8 @@ private:
     QWidget *m_offsetRow;
     QLabel *m_offsetLabel;
     QSpinBox *m_offsetSpin;
+    QWidget *m_runValueRow;
     QLabel *m_runValueLabel;
-    QWidget *m_designButtons;
 };
 
 ReportPage *createReportPage(QWidget *parent, arp::db::Database *db);

@@ -197,6 +197,7 @@ private:
     qint64 equipOfElement(const QString &elementId) const;
     void addWfActions(QMenu *menu, const QString &elementId);
     bool manualAllowed() const;
+    bool reportDesignAllowed() const;
     void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
     QString manualReasonFromLog(int pointType, qint64 pointId) const;
     QString manualNoteOf(const arp::canvas::ElementInfo &info) const;

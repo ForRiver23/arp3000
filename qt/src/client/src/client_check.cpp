@@ -309,6 +309,17 @@ bool checkReportDatabase(TaskBar *bar, QString *error) {
         } else if (page->refreshReportList(&listError)) {
             // 清单成功读出，说明页面没拿到连接（没有连接时直接返回成功）。
             problem = QObject::tr("报表页没有拿到配置库连接");
+        } else {
+            // 报表设计只给维护角色：注销后不能进设计，维护登录后可以。
+            bar->logout();
+            const bool loggedOut = page->designAllowed();
+            QString loginError;
+            const bool maintOk = bar->loginWith(QObject::tr("维护"), QString(), &loginError) &&
+                                 page->designAllowed();
+            bar->logout();
+            if (loggedOut || !maintOk) {
+                problem = QObject::tr("报表设计权限没有跟着登录角色走");
+            }
         }
     }
     bar->attachReportDatabase(nullptr, nullptr);
