@@ -33,7 +33,9 @@ int saveShots(arp::RealtimeWindow *window, const QString &directory)
         }
         const QString path = directory + QLatin1Char('/') + QString::fromLatin1(names[index]) + QStringLiteral(".png");
         if (!window->grab().save(path)) {
-            QTextStream(stderr) << QStringLiteral("截图失败 ") << path << '\n';
+            QTextStream err(stderr);
+            err.setCodec("UTF-8");
+            err << QStringLiteral("截图失败 ") << path << '\n';
             return 1;
         }
     }
