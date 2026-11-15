@@ -280,10 +280,8 @@ struct Outcome {
 
 class Harness {
 public:
-    Harness(arp::rtdb::RtdbMng& db, arp::front::Iec104ForwardChannel& forward,
-            arp::front::Iec104PortChannel& master)
+    Harness(arp::rtdb::RtdbMng& db, arp::front::Iec104PortChannel& master)
         : m_db(db),
-          m_forward(forward),
           m_master(master),
           m_outcomes()
     {
@@ -309,9 +307,22 @@ public:
     }
 
     // 等子站把命令写进命令队列，核对阶段与操作。
+    // 代替 scada 写最近取出的那条命令的结论（带它的请求编号），调度转发按请求编号对上。
+    void conclude(int result)
+    {
+        arp::rtdb::ControlResult conclusion = arp::rtdb::ControlResult();
+        conclusion.CTRLSIGNALID = m_lastCommand.CTRLSIGNALID;
+        conclusion.controlStep = m_lastCommand.controlStep;
+        conclusion.resultCode = result;
+        conclusion.source = arp::rtdb::ControlResultSourceScada;
+        conclusion.requestId = m_lastCommand.requestId;
+        m_db.writeControlResult(conclusion);
+    }
+
     bool expectQueued(int step, const char* what)
     {
-        arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+        arp::rtdb::CommandValue& command = m_lastCommand;
+        command = arp::rtdb::CommandValue();
         if (!pumpUntil([this, &command]() { return m_db.popCommand(&command); }, kWaitMs)) {
             return fail(QStringLiteral("%1：命令没有写进命令队列").arg(QString::fromUtf8(what)));
         }
@@ -408,8 +419,7 @@ public:
         if (!expectQueued(control_phase::Selected, "选择")) {
             return false;
         }
-        m_forward.onControlFinished(kForwardControlSignal, control_phase::Selected,
-                                    control_result::Success);
+        conclude(control_result::Success);
         if (!expectOutcome(kMasterControlSignal, control_phase::Selected, control_result::Success,
                            "选择")) {
             return false;
@@ -420,15 +430,13 @@ public:
                               control_result::Success, "执行")) {
             return false;
         }
-        m_forward.onControlFinished(kForwardControlSignal, control_phase::Executing,
-                                    control_result::Success);
+        conclude(control_result::Success);
 
         send(kMasterControlSignal, control_phase::Selected);
         if (!expectQueued(control_phase::Selected, "再次选择")) {
             return false;
         }
-        m_forward.onControlFinished(kForwardControlSignal, control_phase::Selected,
-                                    control_result::Success);
+        conclude(control_result::Success);
         if (!expectOutcome(kMasterControlSignal, control_phase::Selected, control_result::Success,
                            "再次选择")) {
             return false;
@@ -437,8 +445,7 @@ public:
         if (!expectQueued(control_phase::Cancel, "撤销")) {
             return false;
         }
-        m_forward.onControlFinished(kForwardControlSignal, control_phase::Cancel,
-                                    control_result::Success);
+        conclude(control_result::Success);
         if (!expectOutcome(kMasterControlSignal, control_phase::Cancel, control_result::Success,
                            "撤销")) {
             return false;
@@ -458,7 +465,7 @@ public:
 
 private:
     arp::rtdb::RtdbMng& m_db;
-    arp::front::Iec104ForwardChannel& m_forward;
+    arp::rtdb::CommandValue m_lastCommand = arp::rtdb::CommandValue();
     arp::front::Iec104PortChannel& m_master;
     QVector<Outcome> m_outcomes;
 };
@@ -568,7 +575,7 @@ bool runCheck()
         QStringLiteral("e2e: SOE with original time tag reached both masters\n"));
 
     // 4. 遥控。
-    Harness harness(db, forward, masterA);
+    Harness harness(db, masterA);
     if (!harness.runControls()) {
         return false;
     }

@@ -69,10 +69,6 @@ public:
     // 调度遥控命令里的操作人：「调度：」加调度通道名（挂接端口的 PORTNAME，没有时用调度通道号）。
     QString operatorName() const;
 
-public slots:
-    // 设备的遥控结果，签名与 PortChannel::controlFinished 相同。只处理本通道等待结果的遥控。
-    void onControlFinished(qint64 ctrlSignalId, int controlStep, int result);
-
 private slots:
     void onNewConnection();
     void onClientConnected();
@@ -96,12 +92,14 @@ private:
         quint8 quality;
     };
 
-    // 等设备结果的遥控。选择等结果后回 ACTCON；执行写入即回 ACTCON，结果到达后回 ACTTERM；超时按否定回复。
+    // 等结论的遥控。选择等结论后回 ACTCON；执行写入即回 ACTCON，结论到达后回 ACTTERM；超时按否定回复。
+    // 结论是 scada 写在结果队列里的（设备回执经 scada 确认后给），按写命令时取的请求编号对上。
     struct PendingControl {
         QTcpSocket* socket;
         protocol::Iec104SlaveCommand command;
         qint64 ctrlSignalId;
         int controlStep;
+        qint64 requestId;
         qint64 deadlineMs;
     };
 

@@ -8,6 +8,8 @@
 //      量单条变位从写入到出现在备机库的滞后。
 //   2. 备机确认：在备机实时库写确认，备机节点转给主机，主机 scada 写库，对账回到备机库，两边都已确认。
 //   3. 备机置数：在备机实时库写人工命令，转给主机执行，主机断面置数；人工状态同步回备机断面。
+//      备机遥控：在备机实时库写选择、执行（带请求编号），转给主机执行（本进程在主机上扮演前置回执），
+//      主机 scada 的结论转回备机的结果队列，在备机上按请求编号读到；没选择就执行的拒绝同样读到。量滞后。
 //   4. 杀主机（节点与 scada 被强制结束）：备机升主，未确认的告警还在且未确认；新的变位序号接着编、不重复；
 //      备机上能取消主机当时的置数（恢复升主后收到的现场值）。
 //   5. 原主机重启：重新为主，升主期间备机库里新增的行复制回原主机库。
@@ -24,6 +26,7 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -446,6 +449,84 @@ int runCheck(const Tools &tools)
            "the manual state reached the standby image");
     std::printf("%s: standby manual set held on both images after %lld ms\n", kProgramName,
                 static_cast<long long>(manualClock.elapsed()));
+
+    // 3b. 备机上遥控：请求转给主机执行，主机 scada 的结论（带请求编号）转回备机的结果队列，人机在备机上读得到。
+    //     本进程在主机上扮演前置：取遥控下行，写装置回执。
+    arp::rtdb::QueueCursor resultCursor;
+    expect(withRealtime(b, [&](RtdbMng &db) {
+        resultCursor = db.cursorAtEnd(arp::rtdb::kQueueControlResult);
+        return true;
+    }), "standby result cursor placed");
+    const auto sendControl = [&](int step, qint64 requestId) {
+        return withRealtime(b, [&](RtdbMng &db) {
+            arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+            command.CTRLSIGNALID = 1;
+            command.OPERTYPE = 1;
+            command.controlStep = step;
+            command.requestId = requestId;
+            std::strncpy(command.operatorName, "op_b", sizeof(command.operatorName) - 1);
+            return db.writeCommand(command) == arp::rtdb::kOk;
+        });
+    };
+    const auto answerOnMaster = [&](int step, qint64 requestId) {
+        return waitUntil([&]() {
+            return withRealtime(a, [&](RtdbMng &db) {
+                arp::rtdb::CommandValue down = arp::rtdb::CommandValue();
+                if (!db.popControlDown(&down)) {
+                    return false;
+                }
+                arp::rtdb::ControlResult receipt = arp::rtdb::ControlResult();
+                receipt.CTRLSIGNALID = down.CTRLSIGNALID;
+                receipt.controlStep = down.controlStep;
+                receipt.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+                return down.controlStep == step && down.requestId == requestId
+                    && db.writeControlResult(receipt) == arp::rtdb::kOk;
+            });
+        }, kWaitMs);
+    };
+    const auto conclusionOnStandby = [&](qint64 requestId, qint64 code, const char *reason) {
+        return waitUntil([&]() {
+            return withRealtime(b, [&](RtdbMng &db) {
+                std::vector<arp::rtdb::ControlResult> rows;
+                std::uint64_t lost = 0;
+                db.readControlResultSince(&resultCursor, &rows, 32, &lost);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    if (rows[i].source == arp::rtdb::ControlResultSourceScada
+                        && rows[i].requestId == requestId) {
+                        return rows[i].resultCode == code
+                            && arp::rtdb::utf8Field(rows[i].reason, sizeof(rows[i].reason))
+                                   == reason;
+                    }
+                }
+                return false;
+            });
+        }, kWaitMs);
+    };
+    QElapsedTimer controlClock;
+    const qint64 selectId = arp::rtdb::newRequestId();
+    controlClock.start();
+    expect(sendControl(1, selectId), "operator selects control 1 on the standby");
+    expect(answerOnMaster(1, selectId), "the master sends the forwarded select down");
+    expect(conclusionOnStandby(selectId, 0, "选择成功"),
+           "the select conclusion reached the standby result queue");
+    const qint64 selectMs = controlClock.elapsed();
+    const qint64 executeId = arp::rtdb::newRequestId();
+    controlClock.restart();
+    expect(sendControl(2, executeId), "operator executes control 1 on the standby");
+    expect(answerOnMaster(2, executeId), "the master sends the forwarded execute down");
+    expect(conclusionOnStandby(executeId, 0, "执行成功"),
+           "the execute conclusion reached the standby result queue");
+    const qint64 executeMs = controlClock.elapsed();
+    const qint64 refusedId = arp::rtdb::newRequestId();
+    controlClock.restart();
+    expect(sendControl(2, refusedId), "operator executes control 1 again without a select");
+    expect(conclusionOnStandby(refusedId, 1, "未选择"),
+           "the refusal reached the standby result queue");
+    std::printf("%s: standby control conclusions back on the standby: select %lld ms, execute %lld "
+                "ms (both including the device receipt written on the master), refusal %lld ms\n",
+                kProgramName, static_cast<long long>(selectMs),
+                static_cast<long long>(executeMs),
+                static_cast<long long>(controlClock.elapsed()));
 
     // 4. 杀主机：备机升主，未确认的告警还在，新的变位序号接着编，置数能在新主机上取消。
     expect(waitUntil([&]() { return eventsDigest(a.ini) == eventsDigest(b.ini); }, kWaitMs),

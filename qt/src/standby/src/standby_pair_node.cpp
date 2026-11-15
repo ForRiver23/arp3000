@@ -607,6 +607,8 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     relayObject[QStringLiteral("requestsInjected")] = QString::number(relay.requestsInjected);
     relayObject[QStringLiteral("holdListsSent")] = QString::number(relay.holdListsSent);
     relayObject[QStringLiteral("holdChanges")] = QString::number(relay.holdChanges);
+    relayObject[QStringLiteral("resultsRelayed")] = QString::number(relay.resultsRelayed);
+    relayObject[QStringLiteral("resultsInjected")] = QString::number(relay.resultsInjected);
     status[QStringLiteral("relay")] = relayObject;
     status[QStringLiteral("rolesResolved")] = m_rolesResolved;
     QSaveFile file(m_options.statusFile);

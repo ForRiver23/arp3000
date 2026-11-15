@@ -59,6 +59,8 @@ public:
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 CTRLSIGNALID, bool deviceOk);
     int controlPhase(qint64 CTRLSIGNALID) const;
+    // 当前会话的请求信息；没有会话时返回假。
+    bool controlSession(qint64 CTRLSIGNALID, ControlSessionInfo* out) const;
 
     // 处理防抖、告警延迟、长期不变和遥控超时。
     // 选择、执行、撤销和确认也会结算已经到达的超时，超时后不再下发执行。

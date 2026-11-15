@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 add_library(arp_acquire STATIC
-    arp_acquire.cpp
+    acquire_tables.cpp
     include/arp/acquire/acquire_tables.h
     include/arp/acquire/front_tables.h
     include/arp/acquire/iec61850_tables.h

@@ -22,7 +22,9 @@ namespace client {
  * 下发经命令队列（实时库 writeCommand），命令里带五防结果、操作人、监护人、票号与项号（rtdb 布局 10）。
  * 遥控结果读 scada 写给人机的结论（实时库结果队列的只读游标 readControlResultSince，rtdb 布局 11）：
  * 选择的结论 0 表示可以执行；执行的那一条就是这次遥控的结局；scada 拒绝的（含五防不通过）也立即有结论。
- * 结论只写在主机（单机）的实时库里，连着备机时读不到，等到超时。没有实时库时没有结果来源：
+ * 每条命令写的时候取一个请求编号（rtdb 布局 12 的 requestId），scada 的结论带回它，按它对结论：
+ * 同一遥控同时有别的请求（另一个客户端、调度）时也不会把别人的结论当成自己的。
+ * 连着备机的实时库时，主备节点把主机的结论转回备机的结果队列，读法相同。没有实时库时没有结果来源：
  * 遥控对话框不等返校，操作票的遥控项不能执行。自检另有内存实现。
  */
 
@@ -33,6 +35,7 @@ struct ControlOutcome {
     qint64 resultCode = 0;  // 取值同 scada 的 control_result（0 成功、1 拒绝、2 超时、3 未选择）
     qint64 ticketId = 0;    // 票内遥控时带回的票号、项号；单项遥控为 0
     qint64 ticketItem = 0;
+    qint64 requestId = 0;  // 这条结论所属命令的请求编号（写命令时取的）
     QString reason;  // 结论文字（即操作记录里的结果），可为空
 };
 
@@ -52,15 +55,18 @@ public:
     ControlCommandWriter(const ControlCommandWriter &) = delete;
     ControlCommandWriter &operator=(const ControlCommandWriter &) = delete;
 
-    /* 写一条遥控命令（选择、执行或撤销），带五防结果、人名和票号。写不进时返回假，error 是原因。 */
-    virtual bool write(const wf::ControlOrder &order, qint64 controlStep, QString *error) = 0;
+    /* 写一条遥控命令（选择、执行或撤销），带五防结果、人名和票号。requestId 带回这条命令的请求编号，
+     * 读结论时按它对。写不进时返回假，error 是原因。 */
+    virtual bool write(const wf::ControlOrder &order, qint64 controlStep, qint64 *requestId,
+                       QString *error) = 0;
 };
 
 /* 经实时库命令队列下发。控制类型取 RTCONTROL.CONTROLTYPE（config 不归本类所有，可为空）。 */
 class RtdbControlWriter : public ControlCommandWriter {
 public:
     explicit RtdbControlWriter(const wf::WfConfig *config);
-    bool write(const wf::ControlOrder &order, qint64 controlStep, QString *error) override;
+    bool write(const wf::ControlOrder &order, qint64 controlStep, qint64 *requestId,
+               QString *error) override;
 
 private:
     const wf::WfConfig *m_config;
@@ -129,6 +135,7 @@ private:
     ControlResultSource *m_results;
     wf::ControlOrder m_order;
     qint64 m_step;
+    qint64 m_requestId;
     quint64 m_mark;
     bool m_waiting;
     QTimer m_poll;

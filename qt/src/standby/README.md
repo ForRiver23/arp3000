@@ -15,7 +15,7 @@
 | `arp_standby_selftest_check` | 自检 | `standby_selftest` | 判定规则的单元自检 |
 | `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后、改库同步（追平、核对、落库、重启装回、运行中装入组态工具经统一入口写的版本） |
 | `arp_standby_sync_check` | 自检与测量 | `standby_sync` | 断面同步：负载下的滞后与带宽、双网去重、丢帧重发、两边整表一致。完整规模 `--points 100000` |
-| `arp_standby_events_check` | 自检与测量 | `standby_events` | 事件与状态同步：每台起 arp_rtdbmng、节点（`--attach`）、arp_scada；事件复制、备机确认与置数转主机、杀主机后备机升主、原主机恢复 |
+| `arp_standby_events_check` | 自检与测量 | `standby_events` | 事件与状态同步：每台起 arp_rtdbmng、节点（`--attach`）、arp_scada；事件复制、备机确认与置数转主机、备机遥控的结论回备机、杀主机后备机升主、原主机恢复 |
 
 ## 节点与报文
 
@@ -125,14 +125,19 @@ scada 只在主机上产生事件（段头节点角色，见下节），备机�
 - 主机每 250 毫秒列出本机断面上处于人工状态（置数、封锁）的点，有变化时、或每 5 秒发一次全表；备机按表设本机断面
   的人工状态（值与品质由断面同步带过来）。点还没有断面时设不上，每 250 毫秒再对一次。升主后 scada 按断面上的人工状态
   补人工点记录、从库里重装 LOCALID 序号（scada 一侧，见 qt/src/scada/README.md）。
+- 遥控结论回备机：主机节点用只读游标读本机结果队列里 scada 写的结论（`source` 为 scada、带请求编号的），原样转给备机
+  （报文 `R`），备机节点写进本机结果队列。人机连着备机的实时库时，照常用 `readControlResultSince` 按请求编号读到自己的结论
+  （备机的 scada 取到时跳过）。刚成为主机时游标从队列末尾开始，只转之后的结论。
 
-人机（告警窗）按 LOCALID 增量读库，升主后游标不变就不会重复弹出；人机连备机的实时库时，确认与遥控请求经上面的转发到主机。
+人机（告警窗）按 LOCALID 增量读库，升主后游标不变就不会重复弹出；人机连备机的实时库时，确认与遥控请求经上面的转发到主机，
+遥控结论经上面的转发回到备机。
 
 ### 实测（4 核，本机回环，SQLite，`arp_standby_events_check`，7 次）
 
 | 项 | 数 |
 | --- | --- |
 | 19 条变位 + 1 条 SOE 复制到备机库 | 130–210 毫秒 |
+| 备机上遥控：从备机写命令到备机结果队列读到结论（选择、执行都含本进程在主机上写装置回执，自检 6 次） | 选择 121–141 毫秒，执行约 121 毫秒，没选择就执行的拒绝 101–121 毫秒 |
 | 单条变位从前置写入到出现在备机库（10 个探针） | p50 98–111 毫秒，最大 112–155 毫秒（报告周期 100 毫秒） |
 | 备机上确认：主机库已确认 / 两库都已确认 | 48–73 毫秒 / 51–77 毫秒 |
 | 备机上置数：转给主机执行，人工状态回到两边断面 | 120–325 毫秒 |
@@ -195,7 +200,7 @@ scada 只在主机上产生事件（段头节点角色，见下节），备机�
 | `sync` | 断面同步计数（见上） |
 | `modify` | 改库同步：`version`、`peerVersion`、`commits`、`snapshotsSent`、`chunksSent`、`snapshotsApplied`、`versionsApplied`、`applyErrors`、`checks`、`checkedVersion`、`channelEqual`（-1 未核对、0 不一致、1 一致）、`rolesReason`、`lastError`、`lastCommitError`；落库 `storeEnabled`、`storeReady`、`loadedVersion`（从库里装入的最高版本）、`persistedVersion`、`storeWrites`、`storeRuntimeLoads`（运行中从库里装入新版本的次数）、`storeFailures`、`storeLastFlushUs`、`storeError` |
 | `events` | 事件复制：`localMax`、`peerMax`（四张表的最大 LOCALID，顺序 HTCOSLOG、HTSOELOG、HTBREAKLIMITLOG、HTOPERATIONLOG）、`rowsSent`、`rowsInserted`、`rowsSkipped`、`acksApplied`、`failures`、`lastError` |
-| `relay` | 请求转发与人工状态：`acksForwarded`、`commandsForwarded`、`manualForwarded`、`requestsInjected`、`holdListsSent`、`holdChanges` |
+| `relay` | 请求转发与人工状态：`acksForwarded`、`commandsForwarded`、`manualForwarded`、`requestsInjected`、`holdListsSent`、`holdChanges`；遥控结论 `resultsRelayed`（主机转出）、`resultsInjected`（备机写进） |
 | `rolesResolved` | 一主一备是否已判清（事件复制与转发只在判清时工作） |
 
 ## 切换结果写回已有列

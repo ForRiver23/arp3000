@@ -501,16 +501,26 @@ void testControlPeople()
     command.SUPERVISORNAME = zh("李四");
     command.ticketId = 12;
     command.ticketItem = 3;
+    command.requestId = 501;
     const HtOperationLog selected = runtime.select(command);
     CHECK(selected.ok);
+    CHECK(selected.requestId == 501);
+    ControlSessionInfo info;
+    CHECK(runtime.controlSession(8, &info) && info.requestId == 501 && info.ticketId == 12
+          && info.OPERATORNAME == zh("张三"));
     CHECK(selected.OPERATORNAME == zh("张三"));
     CHECK(selected.SUPERVISORNAME == zh("李四"));
     CHECK(selected.OPERATIONMSG == zh("操作票 12 第 3 项"));
     command.OPERATORNAME = zh("王五");
+    command.requestId = 502;
     const HtOperationLog issued = runtime.execute(command);
     CHECK(issued.ok);
     CHECK(issued.OPERATORNAME == zh("王五"));
+    CHECK(issued.requestId == 502);
     const HtOperationLog confirmed = runtime.confirm(8, true);
+    // 执行被接受后，会话的请求编号换成执行请求的：装置回执的结论带它。
+    CHECK(confirmed.requestId == 502);
+    CHECK(!runtime.controlSession(8, &info));
     CHECK(confirmed.ok);
     CHECK(confirmed.OPERATORNAME == zh("王五"));
     CHECK(confirmed.SUPERVISORNAME == zh("李四"));
@@ -527,7 +537,8 @@ void testControlPeople()
     CHECK(single.OPERATORNAME.isEmpty());
     CHECK(runtime.cancel(closeCmd(8)).ok);
 
-    // 超时的记录取选择时的人名。
+    // 超时的记录取选择时的人名与请求编号。
+    command.requestId = 503;
     CHECK(runtime.select(command).ok);
     runtime.setNowMs(16000);
     const ScadaEvents due = runtime.poll();
@@ -538,6 +549,7 @@ void testControlPeople()
     CHECK(due.controls.at(0).timedOut);
     CHECK(due.controls.at(0).controlStep == control_phase::Selected);
     CHECK(due.controls.at(0).ticketId == 12);
+    CHECK(due.controls.at(0).requestId == 503);
 }
 
 // 五防放行（统一规则）：没有五防（ISWFEXIST 0）或遥控 NEEDWFCHECK 为 0 时不查；闭锁 WFLOCK 是总开关，

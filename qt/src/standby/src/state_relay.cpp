@@ -18,6 +18,7 @@ const char kTagAck = 'A';
 const char kTagCommand = 'C';
 const char kTagManual = 'M';
 const char kTagHolds = 'H';
+const char kTagResult = 'R';
 const int kReadBatch = 64;
 const int kInjectedMemory = 256;
 const qint64 kHoldsScanMs = 250;
@@ -88,6 +89,7 @@ StateRelay::StateRelay()
     : m_rolesResolved(false)
     , m_localPrimary(false)
     , m_forwarding(false)
+    , m_relaying(false)
     , m_lastHoldsMs(-kHoldsRefreshMs)
     , m_lastHoldsScanMs(-kHoldsScanMs)
 {
@@ -144,11 +146,35 @@ void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbu
         m_manualCursor = realtime.cursorAtEnd(rtdb::kQueueManual);
     }
     m_forwarding = forwarding;
+    const bool relaying = rolesResolved && localPrimary;
+    if (relaying && !m_relaying) {
+        // 刚成为主机：只转之后的结论。
+        m_resultCursor = rtdb::RtdbMng::instance().cursorAtEnd(rtdb::kQueueControlResult);
+    }
+    m_relaying = relaying;
     if (forwarding) {
         forward(bus, process);
         reconcileHolds(nowMs);
-    } else if (rolesResolved && localPrimary) {
+    } else if (relaying) {
         sendHolds(nowMs, bus, process);
+        relayResults(bus, process);
+    }
+}
+
+void StateRelay::relayResults(netbus::NetBus *bus, const QString &process)
+{
+    std::uint64_t lost = 0;
+    std::vector<rtdb::ControlResult> results;
+    rtdb::RtdbMng::instance().readControlResultSince(&m_resultCursor, &results, kReadBatch, &lost);
+    m_stats.lost += lost;
+    for (const rtdb::ControlResult &result : results) {
+        // 只转 scada 写的、带请求编号的结论；前置的回执是给本机 scada 的。
+        if (result.source != rtdb::ControlResultSourceScada || result.requestId == 0) {
+            continue;
+        }
+        if (send(kTagResult, bytesOf(result), bus, process)) {
+            m_stats.resultsRelayed += 1;
+        }
     }
 }
 
@@ -216,6 +242,16 @@ void StateRelay::handleMessage(const QByteArray &payload)
     if (tag == kTagHolds) {
         if (!m_localPrimary) {
             applyHolds(payload);
+        }
+        return;
+    }
+    if (tag == kTagResult) {
+        // 主机的遥控结论写进备机的结果队列，人机按请求编号读。备机的 scada 取到时跳过（source 为 scada）。
+        rtdb::ControlResult result;
+        if (!m_localPrimary && valueOf(payload, &result)
+            && result.source == rtdb::ControlResultSourceScada
+            && realtime.writeControlResult(result) == rtdb::kOk) {
+            m_stats.resultsInjected += 1;
         }
         return;
     }

@@ -1,6 +1,6 @@
 # 分道 cleanup 交接（lane/cleanup）
 
-基线：`lane/l6-ui` 964bd7f。分支 `lane/cleanup` 上的提交未 push。
+基线：`lane/l6-ui` 79a7cfd。本分道已快进到该提交（没有合并提交），之后的提交在 `lane/cleanup` 上，未 push。
 
 ## 实时数据窗口已改派数据分道
 
@@ -15,20 +15,35 @@
 
 本分道早期新增：c8a2329 realtime 监视页默认列与颜色；68ee5c2 client 配置库连接交给报表页、自动打印只在本机设置打开时启动；20419e2 人工置数（右键置数、取消置数、封锁、解除封锁，拒绝原因读回状态栏）。
 
-本轮（基于 964bd7f）：
+上一轮（基于 964bd7f）：
 
 - b181bc8 `import/mapping_table_model.cpp`：角色判断的 `&&` 加括号，消除 `-Wparentheses`，逻辑不变。
 - d8cab34 `draw/db_session.h/.cpp`：删除没有调用方的 `set_session_factory` 及工厂类型，`open_session()` 行为不变。
 - 59bdd49 `dbsync`：删除没有调用方的 `MemoryVersionChannel::nodeId()`，连同仅为它保存的成员和构造参数（`memory_once.cpp` 改为无参构造），以及 `SyncEngine::lastReport()`。
 - c33093d `report/src/report_auto_printer.cpp`：运行报表出错（`ReportRunEngine::run` 返回错误）时不打印、不存档，界面给「自动打印失败：计算出错」，底层原文写进日志。`print_check` 核对。
 - d92357d `report/src/report_auto_printer.cpp`：报表清单读取失败时 `reportFailed` 发一次（编号为 0），连续失败不重复发，读取成功后复位。`print_check` 核对。
-- 本提交：本交接文档更新。
+- ec9ac52 本交接文档更新。
 
-## 验证（本轮实际跑过）
+规范化整理（基于 79a7cfd，按 `python3 qt/tools/check-conventions.py` 报的旧代码问题，每类一个提交）：
+
+- 8ba5f35 realtime 两处 QTextStream 输出前设 UTF-8：`realtime_self_check.cpp` 的 `out`，以及 `demo/main.cpp` 的截图失败输出。
+- 8f5fc76 `canvas`、`realtime` 的 `cmake_minimum_required` 从 3.5 提到 3.10（draw 未动）。
+- 0c84fcc 去掉源文件名的 arp_ 前缀（`git mv`）：`operate/db/src/arp_db_{dameng,mysql,oracle,sqlite}.cpp` → `db_{dameng,mysql,oracle,sqlite}.cpp`；`acquire/arp_acquire.cpp` → `acquire_tables.cpp`（该文件没有类，只定义库名常量，取它引用的主头文件名）。CMake 目标名不变，`arp_add_sql_driver` 的源名参数和 acquire 的源列表同步改。
+
+check-conventions 现在只剩 draw 的 16 项（cmake 最低版本 1、头文件守卫 10、全局命名空间里的类 4、setStyleSheet 1）。draw 按 ROADMAP 退役，不改。
+
+## 验证（上一轮实际跑过）
 
 - `ctest -R report`：6/6 通过（report_formula、report_store、report_run、report_page、report_export、report_print）。`report_print` 共 35 项核对通过，其中新增的计算出错与清单读取失败共 6 项。
 - 另跑过：import_sqlite 1/1；draw_writeback 1/1（`draw_smoke` 在 CMake 里仍是 Disabled，手动运行 `arp_draw_demo --smoke` 输出「界面通过」）；dbsync_memory、dbmodify_sync、standby_selftest、standby_pair、standby_sync 共 5/5；client_check 1/1。
 - 没有跑整套 ctest。
+
+## 验证（规范化整理，实际跑过）
+
+- `ctest -R 'canvas|realtime'`：12/12 通过（canvas_editor、canvas_station、canvas_palette、canvas_voltage、canvas_repaint_100/125/150/175、realtime_check、realtime_live、realtime_window_live）。
+- `arp_realtime_demo --check` 输出的中文是 UTF-8 字节。
+- `ctest -R 'db_|acquire|operate'` 第一次：10/12。`operate_modify` 是 Not Run（目标没编），`rtdb_term` 失败，输出 `FAIL graceful: running host segment is attachable actual=8 expected=0`（WriteStatus 8 是 kBadLayout）。做了一次增量整树构建后，`ctest -R 'rtdb_term|operate_modify|operate_users'` 3/3 通过。推断是合并 l6-ui 后旧的 rtdb 对象没有重编，未逐个确认根因。合并后遇到这类布局错误，先整树重编再判断。
+- 整树构建和整套 ctest 没有在本分道跑完（主线合入时跑）。
 
 ## 第 3～6 项结论
 
@@ -72,6 +87,8 @@
 11. HTOPERATIONLOG 序号列是 LOCALID：scada README 写的 OPERATIONID 在 `oracle_structure.sql` 里不存在，结果按 LOCALID 取（`RtdbManualPort::resultSince`），README 需要改。
 12. 报表计算出错时同一期每个定时周期重试、每次发一句（见上），是否只提示一次待定。
 13. `canvas/src/sld_refresher.cpp:87-88` 有 `QSet::toList` 弃用警告，属于 canvas 分道。
+14. `scada/tests/process_check.cpp` 有 8 条 `-Wmissing-field-initializers`（`DigitalValue::unacked`、`AnalogValue::BREAKLIMIT`），归性能分道，本分道未改。
+15. check-conventions 剩 draw 的 16 项，draw 按 ROADMAP 退役，不改。
 
 ## 格式化
 

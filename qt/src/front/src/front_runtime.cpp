@@ -142,10 +142,6 @@ void FrontRuntime::startForwards(const QVector<PortConfig>& forwards,
             delete forward;
             continue;
         }
-        for (int c = 0; c < m_channels.size(); ++c) {
-            connect(m_channels.at(c), SIGNAL(controlFinished(qint64, int, int)), forward,
-                    SLOT(onControlFinished(qint64, int, int)));
-        }
         m_forwards.append(forward);
         logInfo(QStringLiteral("调度通道 %1 已启动：%2，转发点 %3 个，遥控 %4 个")
                     .arg(id)

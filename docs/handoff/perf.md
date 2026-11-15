@@ -62,23 +62,20 @@
 | `a0c448c` | standby：节点运行中每秒读库里最大版本，装入组态工具经统一入口写的版本并同步给对端 | 写主机库到两边一致 0.66–0.71 s；写备机库 0.26–1.1 s |
 | `c0eaf70`（基线 5028e6a 上） | rtdb 布局 11：遥控结果加 source、ticketId、ticketItem、reason；`readControlResultSince`；scada 把每条遥控请求的结论写进结果队列给人机读，选择回执不再记「未执行」；front 的结果写入改为值初始化 | 整树 119/119 |
 
-五防切换在分支 `lane/perf-wf-switch` 上维护（基于 `c0eaf70`，主线等客户端填好 wfResult 后再合）：
-`89e7c6a` 切换（WFLOCK 投入时按 wfResult 放行，拒绝原因与规则号写 OPERATIONMSG，读 SYSINFOTABLE.WFLOCK）；
-`04c970e` 拒绝时按规则号用 arp_wf 的装载与求值器再求一次规则，取 CFGWFRULEWARNINGTYPE.WARNINGINFO 写进 OPERATIONMSG。
-基线前进时把这两个提交 rebase 到 lane/perf 上。
+五防切换（统一规则：ISWFEXIST、WFLOCK 总开关、NEEDWFCHECK、WFINVALIDYK 五防不可用时仍允许）已随协议、界面两边合入基线 44c6f92，
+`lane/perf-wf-switch` 已删。
+
+| 提交（基线 79a7cfd 上） | 内容 | 关键实测 |
+| --- | --- | --- |
+| `efd753a` | rtdb 布局 12：遥控命令与结果加请求编号 `requestId`（`newRequestId`：进程号加自增序号）；scada 带回（回执、超时用会话的编号）；前置调度转发、客户端对话框与操作票出口按请求编号对结论，调度转发改为全部按 scada 的结论（不再用端口通道的 `controlFinished`） | front_dispatch、client_wf 补同一遥控两路请求各拿各的结论；整树 120/120 |
+| `962b64b` | standby：主机节点把 scada 的遥控结论（带请求编号）转回备机结果队列，连着备机的客户端读得到 | 备机上选择、执行、拒绝的结论回到备机约 100–140 ms；整树 120/120 |
 
 ## 进行中工作的状态
 
-- 工作区干净。lane/perf 上没有切换提交，切换在 `lane/perf-wf-switch`（见上）。
-- 布局升到 11：合入时整树重编（附着程序都要一起编）。
-- 整树 `ctest -j2` 119 项全过（lane/perf 的 `c0eaf70`，以及 lane/perf-wf-switch 的 `04c970e` 各跑一遍）。
-- 待用户确认、确认后要改的：
-  - RTCONTROL.WFINVALIDYK 两种读法：「免校验」（设计稿、arp_wf）时，运行库 `rejectReason` 里 NEEDWFCHECK 那段改成
-    免校验的行不查五防，arp_model 的列注释跟着改；「五防不可用时仍允许」（arp_model 注释、运行库现有写法）时，切换提交的
-    WFLOCK 规则改成只在 wfResult 为 3（不可用）时放行 WFINVALIDYK 的行，自检第 9 项与 testWfLock 的免校验用例改用 3，
-    arp_wf 不能对这样的遥控给「未经五防」，信号复归之类要不经五防的遥控得另想办法（例如只对 NEEDWFCHECK 的遥控执行闭锁）。
-  - 调度经 104 转发的遥控：要经五防时由前置的转发通道调五防校验、填 wfResult；不经五防时建议命令里加来源字段
-    （本站人机、调度转发，升布局），scada 对调度来源不查五防；或者靠给这些遥控配 WFINVALIDYK。
+- 工作区干净。布局升到 12：合入时整树重编（附着程序都要一起编）。
+- 整树 `ctest -j2` 120 项全过（`962b64b`）。
+- 影响到别的分道目录的改动（同一提交改全调用方）：front（`iec104_forward_channel`、`front_runtime`，自检 forward、iec104_e2e、
+  dispatch）、client（`control_channel`、`control_dialog`，自检 wf_check）、docs/ui/wf-client.md；arp_wf 没改。
 - **不要用 git stash**。
 
 ## 剩余任务
