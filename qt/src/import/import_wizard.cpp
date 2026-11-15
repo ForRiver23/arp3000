@@ -16,13 +16,27 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResource>
 #include <QStandardPaths>
 #include <QTableView>
 #include <QTextEdit>
-#include <QTemporaryFile>
+
+// 资源随静态库 arp_import 进来，链接它的程序不显式注册就找不到内置示例。
+// Q_INIT_RESOURCE 必须在全局命名空间里展开，所以放在这里。
+static void initImportResources()
+{
+    Q_INIT_RESOURCE(import_resources);
+}
 
 namespace arp {
 namespace import {
+
+namespace {
+
+// 内置示例的资源路径。直接读资源，不复制到临时文件：复制的话每加载一次就留下一个临时文件。
+const char kSampleResource[] = ":/import/samples/demo_points.csv";
+
+}  // namespace
 
 ImportWizard::ImportWizard(QWidget *parent)
     : QWizard(parent)
@@ -35,7 +49,9 @@ ImportWizard::ImportWizard(QWidget *parent)
     , cancelButton_(0)
     , formatCombo_(0)
     , pathEdit_(0)
+    , sampleShown_(false)
 {
+    initImportResources();
     setObjectName(QStringLiteral("importWizard"));
     setWindowTitle(tr("外部工程导入"));
     setOption(QWizard::IndependentPages, false);
@@ -81,7 +97,9 @@ bool ImportWizard::loadSelectedFile(QString *errorMessage)
     if (pathEdit_ == 0) {
         return false;
     }
-    const QString path = pathEdit_->text().trimmed();
+    const QString shown = pathEdit_->text().trimmed();
+    const bool useSample = sampleShown_ && shown == tr("内置示例");
+    const QString path = useSample ? QString::fromLatin1(kSampleResource) : shown;
     if (path.isEmpty()) {
         if (errorMessage != 0) {
             *errorMessage = tr("请先选择文件");
@@ -130,6 +148,7 @@ void ImportWizard::onBrowseFile()
     if (path.isEmpty()) {
         return;
     }
+    sampleShown_ = false;
     if (pathEdit_ != 0) {
         pathEdit_->setText(path);
     }
@@ -141,22 +160,15 @@ void ImportWizard::onBrowseFile()
 
 void ImportWizard::onLoadSample()
 {
-    QFile sample(QStringLiteral(":/import/samples/demo_points.csv"));
-    if (!sample.open(QIODevice::ReadOnly)) {
+    if (pathEdit_ == 0) {
+        return;
+    }
+    if (!QFile::exists(QString::fromLatin1(kSampleResource))) {
         QMessageBox::warning(this, tr("示例"), tr("无法加载内置示例"));
         return;
     }
-    QTemporaryFile temp;
-    temp.setAutoRemove(false);
-    if (!temp.open()) {
-        QMessageBox::warning(this, tr("示例"), tr("无法创建临时文件"));
-        return;
-    }
-    temp.write(sample.readAll());
-    temp.close();
-    if (pathEdit_ != 0) {
-        pathEdit_->setText(temp.fileName());
-    }
+    pathEdit_->setText(tr("内置示例"));
+    sampleShown_ = true;
     QString error;
     if (!loadSelectedFile(&error)) {
         QMessageBox::warning(this, tr("解析失败"), error);
