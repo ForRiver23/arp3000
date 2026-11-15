@@ -59,6 +59,8 @@ signals:
     void controlFinished(qint64 ctrlSignalId, int controlStep, int result);
     // 驱动收发的字节，原样转出（见 SessionDriver::trafficObserved）。会话重建后照样转出。
     void trafficObserved(bool sent, int netSide, const QByteArray& bytes);
+    // 链路状态变了（protocol::LinkState 的原始值，与 linkState() 一致）。会话重建后新会话的状态也发一次。
+    void linkStateChanged(int state);
 
 protected:
     // 建会话和驱动，设置 m_driver。失败返回 false。

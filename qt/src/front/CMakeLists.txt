@@ -79,6 +79,7 @@ add_library(arp_front_io STATIC
     include/arp/front/control_dispatcher.h
     include/arp/front/frame_note.h
     include/arp/front/front_monitor.h
+    include/arp/front/port_status_tracker.h
     include/arp/front/dispatch_convention.h
     include/arp/front/dispatch_forward_config.h
     src/comm_port_link.h
@@ -102,6 +103,7 @@ add_library(arp_front_io STATIC
     src/config_port_source.cpp
     src/frame_note.cpp
     src/front_monitor.cpp
+    src/port_status_tracker.cpp
     src/dispatch_convention.cpp
     src/dispatch_forward_config.cpp
     src/dispatch_wf.h
