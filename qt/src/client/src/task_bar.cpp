@@ -644,6 +644,10 @@ void TaskBar::refreshSessionUi()
     m_menuBanner->setText(loggedIn ? m_session.userName() : tr("用户未登录"));
     m_loginAction->setText(loggedIn ? tr("用户注销") : tr("用户登录"));
     m_sld->setManualAllowed(manualAllowed());
+    arp::report::ReportPage *report = qobject_cast<arp::report::ReportPage *>(m_reportWindow);
+    if (report != nullptr) {
+        report->setDesignAllowed(reportDesignAllowed());
+    }
     m_exitAction->setEnabled(true);
 }
 
@@ -919,6 +923,7 @@ void TaskBar::onOpenReport()
 {
     toolWindow(&m_reportWindow, tr("报表"), [this]() -> QWidget * {
         arp::report::ReportPage *page = new arp::report::ReportPage;
+        page->setDesignAllowed(reportDesignAllowed());
         page->setSettings(m_reportSettings);
         // 没有配置库连接（纯监视站）时报表页只提示没有连接，不去查库。
         if (m_reportDb != nullptr) {
@@ -1272,6 +1277,12 @@ void TaskBar::onSwitchClicked(const QString &elementId)
 bool TaskBar::manualAllowed() const {
     return m_session.isLoggedIn() &&
            (m_session.role() == ui::Role::Operator || m_session.role() == ui::Role::Maintenance);
+}
+
+/* 报表设计（建表、改格子、删表）只给维护角色；别的角色和未登录只能查看、运行、打印、存档。
+ * 这是 docs/ui/rpt-window.md 里待答问题的缺省做法，改动时只改这里。 */
+bool TaskBar::reportDesignAllowed() const {
+    return m_session.isLoggedIn() && m_session.role() == ui::Role::Maintenance;
 }
 
 void TaskBar::setManualReasonLookup(
