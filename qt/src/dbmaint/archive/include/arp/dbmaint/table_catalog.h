@@ -2,7 +2,8 @@
 #define ARP_DBMAINT_TABLE_CATALOG_H
 
 /*
- * 表目录：139 张业务表的列名、列序、类型、长度、可空和主键，以及「配置」「历史与日志」分组。
+ * 表目录：139 张业务表的列名、列序、类型、长度、可空、有没有缺省值和主键，以及「配置」「历史与日志」
+ * 分组。
  * 由 db/ghlxagc-scada/tools/build_catalog.py 从 oracle_structure.sql 生成（src/table_catalog.inc），
  * 备份、恢复、导入、导出都按它工作，不新建表、不新建列。
  */
@@ -29,7 +30,9 @@ enum TableGroup {
     TableGroupHistory
 };
 
-/* size 只对文本列有意义，precision/scale 只对 NUMBER(p,s)，没有的是 -1。 */
+/* size 只对文本列有意义，precision/scale 只对 NUMBER(p,s)，没有的是 -1。
+ * hasDefault：建表语句给了缺省值（ALTER TABLE … MODIFY … DEFAULT），插入时可以不给这一列。
+ * 它不进结构版本：备份文件按列存数据，与缺省值无关。 */
 struct CatalogColumn {
     const char *name;
     ColumnType type;
@@ -37,6 +40,7 @@ struct CatalogColumn {
     int precision;
     int scale;
     bool notNull;
+    bool hasDefault;
 };
 
 /* primaryKey 是逗号分隔的主键列名，没有主键时是空串。 */

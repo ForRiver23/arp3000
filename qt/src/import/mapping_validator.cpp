@@ -1,7 +1,9 @@
 #include "mapping_validator.h"
+#include "import_table_schema.h"
 #include "import_translate.h"
 
 #include <QHash>
+#include <QMap>
 
 namespace arp {
 namespace import {
@@ -34,6 +36,25 @@ MappingValidationResult MappingValidator::validate(const ImportDocument &documen
         if (!isAllowedTableName(table)) {
             result.ok = false;
             result.errors << importTr("第 %1 行目标表不在白名单").arg(i + 1);
+        }
+    }
+
+    /* 不在目标表里、却有值的列：按表汇总一句提示，这些列不导入。 */
+    QMap<int, QStringList> dropped;
+    for (int i = 0; i < rows.size(); ++i) {
+        const QStringList columns = droppedColumns(rows.at(i));
+        QStringList &list = dropped[static_cast<int>(rows.at(i).targetTable())];
+        for (int c = 0; c < columns.size(); ++c) {
+            if (!list.contains(columns.at(c))) {
+                list.append(columns.at(c));
+            }
+        }
+    }
+    for (QMap<int, QStringList>::const_iterator it = dropped.constBegin(); it != dropped.constEnd(); ++it) {
+        if (!it.value().isEmpty()) {
+            result.warnings << importTr("%1：%2 这些列不导入")
+                                   .arg(tableTitle(static_cast<AllowedTable>(it.key())),
+                                        it.value().join(importTr("、")));
         }
     }
 

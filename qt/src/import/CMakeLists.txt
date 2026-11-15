@@ -16,6 +16,7 @@ set(CMAKE_AUTORCC ON)
 
 set(ARP_IMPORT_SOURCES
     import_allowed_tables.cpp
+    import_table_schema.cpp
     import_row.cpp
     import_memory_db.cpp
     import_db_backend.cpp
@@ -51,6 +52,8 @@ target_link_libraries(arp_import
 if(TARGET arp_db)
     target_link_libraries(arp_import PUBLIC arp_db)
 endif()
+# 目标表的列、可空和缺省值取数据库维护的表目录（由 oracle_structure.sql 生成），按目标名链接。
+target_link_libraries(arp_import PUBLIC arp_dbmaint_archive)
 
 target_compile_features(arp_import PUBLIC cxx_std_11)
 

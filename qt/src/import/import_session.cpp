@@ -1,4 +1,5 @@
 #include "import_session.h"
+#include "import_table_schema.h"
 #include "import_translate.h"
 
 namespace arp {
@@ -51,7 +52,8 @@ bool ImportSession::writeRow(const ImportRow &row, QString *errorMessage)
         }
         return false;
     }
-    return m_backend.upsertRow(row, errorMessage);
+    /* 只写目标表有的列；其余列在校验结论里已经提示不导入。 */
+    return m_backend.upsertRow(targetPart(row), errorMessage);
 }
 
 bool ImportSession::applyDocument(const ImportDocument &document, QString *errorMessage)
