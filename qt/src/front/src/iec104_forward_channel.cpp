@@ -674,6 +674,8 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
                         sizeof(filled.supervisorName));
     filled.ticketId = order.ticketId;
     filled.ticketItem = order.ticketItem;
+    // 请求编号：scada 写这条请求的结论时带回，等待项按它对上（同一遥控同时有别的请求也不会对错）。
+    filled.requestId = rtdb::newRequestId();
     if (m_db->writeCommand(filled) != rtdb::kOk) {
         session->confirmCommand(command, false, now, &frames);
         writeFrames(socket, frames);
@@ -690,6 +692,7 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     pending.command = command;
     pending.ctrlSignalId = filled.CTRLSIGNALID;
     pending.controlStep = controlStep;
+    pending.requestId = filled.requestId;
     pending.deadlineMs = now + m_config.controlTimeoutMs;
     m_pending.append(pending);
     writeFrames(socket, frames);
@@ -827,19 +830,6 @@ const PointBinding* Iec104ForwardChannel::findSoePoint(qint64 signalId) const
     return 0;
 }
 
-void Iec104ForwardChannel::onControlFinished(qint64 ctrlSignalId, int controlStep, int result)
-{
-    for (int i = 0; i < m_pending.size(); ++i) {
-        const PendingControl pending = m_pending.at(i);
-        if (pending.ctrlSignalId != ctrlSignalId || pending.controlStep != controlStep) {
-            continue;
-        }
-        m_pending.remove(i);
-        finishControl(pending, result == scada::control_result::Success, QDateTime::currentMSecsSinceEpoch());
-        return;
-    }
-}
-
 void Iec104ForwardChannel::applyScadaConclusions(qint64 now)
 {
     std::vector<rtdb::ControlResult> rows;
@@ -853,27 +843,26 @@ void Iec104ForwardChannel::applyScadaConclusions(qint64 now)
         }
         for (std::size_t r = 0; r < rows.size(); ++r) {
             const rtdb::ControlResult& row = rows.at(r);
-            // 只看 scada 的拒绝、超时；成功仍以设备的结果为准。票内遥控（带票号）不是调度的。
-            // 结论没有请求编号，按信号与阶段对最早的等待项：
-            // 同一遥控同时有人机请求时可能对错（见 README）。
-            if (row.source != rtdb::ControlResultSourceScada
-                || row.resultCode == scada::control_result::Success || row.ticketId != 0
-                || row.ticketItem != 0) {
+            // 只看 scada 写的结论（前置自己的回执由 scada 确认后另写结论），按请求编号对等待项：
+            // 选择、执行的成功是 scada 收到设备回执后给的，拒绝、超时是 scada 判的。
+            if (row.source != rtdb::ControlResultSourceScada || row.requestId == 0) {
                 continue;
             }
             for (int i = 0; i < m_pending.size(); ++i) {
                 const PendingControl pending = m_pending.at(i);
-                if (pending.ctrlSignalId != row.CTRLSIGNALID
-                    || pending.controlStep != static_cast<int>(row.controlStep)) {
+                if (pending.requestId != row.requestId) {
                     continue;
                 }
                 m_pending.remove(i);
-                logError(QStringLiteral("调度遥控被拒绝，回否定（信号 %1，阶段 %2）：%3")
-                             .arg(static_cast<qlonglong>(row.CTRLSIGNALID))
-                             .arg(static_cast<int>(row.controlStep))
-                             .arg(QString::fromUtf8(
-                                 rtdb::utf8Field(row.reason, sizeof(row.reason)).c_str())));
-                finishControl(pending, false, now);
+                const bool success = row.resultCode == scada::control_result::Success;
+                if (!success) {
+                    logError(QStringLiteral("调度遥控没有成功，回否定（信号 %1，阶段 %2）：%3")
+                                 .arg(static_cast<qlonglong>(row.CTRLSIGNALID))
+                                 .arg(static_cast<int>(row.controlStep))
+                                 .arg(QString::fromUtf8(
+                                     rtdb::utf8Field(row.reason, sizeof(row.reason)).c_str())));
+                }
+                finishControl(pending, success, now);
                 break;
             }
         }

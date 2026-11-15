@@ -82,9 +82,7 @@ private:
     void flushEvents();
     void handleCommand(const arp::rtdb::CommandValue &command);
     void handleResult(const arp::rtdb::ControlResult &result);
-    // 遥控结论写进实时库结果队列（source 为 scada），给人机与操作票用只读游标读。
-    void publishOutcome(qint64 ctrlSignalId, qint64 step, qint64 resultCode, qint64 ticketId,
-                        qint64 ticketItem, const QString &reason, qint64 when);
+    // 遥控结论写进实时库结果队列（source 为 scada，带请求编号），给人机、操作票和调度转发用只读游标读。
     void publishLog(const HtOperationLog &log, qint64 step);
     void trackSequence(qint64 localId, qint64 *current);
 
@@ -112,15 +110,6 @@ private:
     qint64 m_manualSavedMs;
     // 实时库段头里的节点角色（rtdb::NodeRole）；-1 表示还没读到。
     int m_nodeRole;
-    // 每个遥控点最近一次请求带来的人名与操作票：前置回执的结论、装置拒绝选择的记录要用。
-    struct LastControl {
-        qint64 OPERTYPE = 0;
-        QString OPERATORNAME;
-        QString SUPERVISORNAME;
-        qint64 ticketId = 0;
-        qint64 ticketItem = 0;
-    };
-    QHash<qint64, LastControl> m_lastControls;
     // 五防不通过时按规则号取提示文字。
     WfRuleHint m_wfHint;
 };

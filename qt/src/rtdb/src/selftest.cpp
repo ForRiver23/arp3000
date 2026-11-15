@@ -827,6 +827,16 @@ void testUtf8Field()
     expectTrue(utf8Field(full, sizeof(full)) == "abcd", "unterminated field reads its size");
 }
 
+// 请求编号：不为 0，高 32 位是本进程号，接连取的不重复。
+void testRequestId()
+{
+    const std::int64_t first = arp::rtdb::newRequestId();
+    const std::int64_t second = arp::rtdb::newRequestId();
+    expectTrue(first != 0 && second != 0 && first != second, "request ids are distinct and non-zero");
+    expectEq(first >> 32, QCoreApplication::applicationPid() & 0x7fffffff,
+             "request id carries the process id");
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -848,6 +858,7 @@ int main(int argc, char *argv[])
     testManual();
     testNodeRoleAndCursors();
     testUtf8Field();
+    testRequestId();
     RtdbMng::instance().close();
     if (g_failed == 0) {
         std::printf("arp_rtdb_selftest ok\n");

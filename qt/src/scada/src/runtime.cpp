@@ -189,6 +189,7 @@ public:
         QString SUPERVISORNAME;
         qint64 ticketId = 0;
         qint64 ticketItem = 0;
+        qint64 requestId = 0;
     };
 
     explicit Private(ScadaRuntime* owner);
@@ -223,6 +224,7 @@ public:
     HtOperationLog cancel(const ControlCommand& command);
     HtOperationLog confirm(qint64 id, bool deviceOk);
     int controlPhase(qint64 id) const;
+    bool controlSession(qint64 id, ControlSessionInfo* out) const;
 
     ScadaEvents poll();
 
@@ -947,6 +949,7 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     log.OPERATIONRESULT = result;
     log.ticketId = command.ticketId;
     log.ticketItem = command.ticketItem;
+    log.requestId = command.requestId;
     return log;
 }
 
@@ -982,6 +985,7 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     log.controlStep = session.phase;
     log.ticketId = session.ticketId;
     log.ticketItem = session.ticketItem;
+    log.requestId = session.requestId;
     return log;
 }
 
@@ -1035,6 +1039,7 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     session.SUPERVISORNAME = command.SUPERVISORNAME;
     session.ticketId = command.ticketId;
     session.ticketItem = command.ticketItem;
+    session.requestId = command.requestId;
     sessions.insert(command.CTRLSIGNALID, session);
     it.value().OPERTYPE = command.OPERTYPE;
     reschedule();
@@ -1076,6 +1081,7 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     sessionIt.value().SUPERVISORNAME = command.SUPERVISORNAME;
     sessionIt.value().ticketId = command.ticketId;
     sessionIt.value().ticketItem = command.ticketItem;
+    sessionIt.value().requestId = command.requestId;
     if (command.hasOperValue) {
         it.value().SETTINGVALUE = command.OPERVALUE;
         sessionIt.value().OPERVALUE = command.OPERVALUE;
@@ -1125,6 +1131,23 @@ HtOperationLog ScadaRuntime::Private::confirm(qint64 id, bool deviceOk)
         return makeSessionOper(session, true, ctrlText("执行成功"), when);
     }
     return makeSessionOper(session, false, ctrlText("装置拒绝"), when);
+}
+
+bool ScadaRuntime::Private::controlSession(qint64 id, ControlSessionInfo* out) const
+{
+    const auto it = sessions.constFind(id);
+    if (it == sessions.constEnd()) {
+        return false;
+    }
+    const Session& session = it.value();
+    out->phase = session.phase;
+    out->OPERTYPE = session.OPERTYPE;
+    out->OPERATORNAME = session.OPERATORNAME;
+    out->SUPERVISORNAME = session.SUPERVISORNAME;
+    out->ticketId = session.ticketId;
+    out->ticketItem = session.ticketItem;
+    out->requestId = session.requestId;
+    return true;
 }
 
 int ScadaRuntime::Private::controlPhase(qint64 id) const
@@ -1379,6 +1402,11 @@ HtOperationLog ScadaRuntime::confirm(qint64 CTRLSIGNALID, bool deviceOk)
 int ScadaRuntime::controlPhase(qint64 CTRLSIGNALID) const
 {
     return d_->controlPhase(CTRLSIGNALID);
+}
+
+bool ScadaRuntime::controlSession(qint64 CTRLSIGNALID, ControlSessionInfo* out) const
+{
+    return d_->controlSession(CTRLSIGNALID, out);
 }
 
 qint64 ScadaRuntime::nextOperationId()

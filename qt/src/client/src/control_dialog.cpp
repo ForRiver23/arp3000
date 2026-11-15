@@ -43,6 +43,7 @@ ControlDialog::ControlDialog(WfService *service, const ControlTarget &target, QW
       m_stage(Stage::Choose),
       m_token(0),
       m_waitStep(0),
+      m_waitRequestId(0),
       m_mark(0),
       m_operGroup(nullptr),
       m_wfIcon(nullptr),
@@ -310,7 +311,7 @@ void ControlDialog::sendSelect() {
         m_mark = results->mark();
     }
     QString error;
-    if (!m_service->writer()->write(m_order, controlStepSelect(), &error)) {
+    if (!m_service->writer()->write(m_order, controlStepSelect(), &m_waitRequestId, &error)) {
         setStage(Stage::Ready, tr("选择没有下发：%1").arg(error));
         return;
     }
@@ -334,7 +335,7 @@ bool ControlDialog::execute(QString *error) {
     if (results != nullptr) {
         m_mark = results->mark();
     }
-    if (!m_service->writer()->write(m_order, controlStepExecute(), error)) {
+    if (!m_service->writer()->write(m_order, controlStepExecute(), &m_waitRequestId, error)) {
         return false;
     }
     if (results == nullptr) {
@@ -353,7 +354,8 @@ bool ControlDialog::cancelControl(QString *error) {
         *error = tr("没有选择，不用撤销");
         return false;
     }
-    if (!m_service->writer()->write(m_order, controlStepCancel(), error)) {
+    qint64 requestId = 0;
+    if (!m_service->writer()->write(m_order, controlStepCancel(), &requestId, error)) {
         return false;
     }
     setStage(Stage::Ready, tr("已撤销选择"));
@@ -370,8 +372,9 @@ void ControlDialog::poll() {
     const QList<ControlOutcome> outcomes = results->since(&m_mark, &lost);
     for (int i = 0; i < outcomes.size(); ++i) {
         const ControlOutcome &outcome = outcomes.at(i);
-        if (outcome.CTRLSIGNALID != m_order.CTRLSIGNALID || outcome.controlStep != m_waitStep ||
-            outcome.ticketId != 0) {
+        // 按这条命令的请求编号对上：同一遥控同时有别的请求（另一个客户端、调度）时，别人的结论不算。
+        if (outcome.requestId == 0 || outcome.requestId != m_waitRequestId ||
+            outcome.CTRLSIGNALID != m_order.CTRLSIGNALID || outcome.controlStep != m_waitStep) {
             continue;
         }
         m_poll.stop();
@@ -397,7 +400,8 @@ void ControlDialog::done(int result) {
     // 选择了没有执行就关窗：撤销选择。
     if (m_stage == Stage::Selected && m_service->writer() != nullptr) {
         QString error;
-        m_service->writer()->write(m_order, controlStepCancel(), &error);
+        qint64 requestId = 0;
+        m_service->writer()->write(m_order, controlStepCancel(), &requestId, &error);
     }
     m_poll.stop();
     m_deadline.stop();

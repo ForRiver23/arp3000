@@ -178,6 +178,7 @@ CommandValue makeCommand(std::int64_t ctrlId,
     std::strncpy(v.supervisorName, supervisorName.c_str(), sizeof(v.supervisorName) - 1);
     v.ticketId = ctrlId + 600;
     v.ticketItem = ctrlId % 7;
+    v.requestId = ctrlId * 1000 + 7;
     return v;
 }
 
@@ -305,6 +306,7 @@ ControlResult makeScadaResult(std::int64_t ctrlId, std::int64_t controlStep,
     v.ticketId = 31;
     v.ticketItem = 2;
     arp::rtdb::copyUtf8Field("执行成功", v.reason, sizeof(v.reason));
+    v.requestId = 301007;
     return v;
 }
 
@@ -450,8 +452,9 @@ void verifyPowerAndResults()
                "first result is the front's receipt");
     expectTrue(seen.size() == 2 && seen[1].source == arp::rtdb::ControlResultSourceScada
                    && seen[1].ticketId == 31 && seen[1].ticketItem == 2
-                   && arp::rtdb::utf8Field(seen[1].reason, sizeof(seen[1].reason)) == "执行成功",
-               "second result is scada's conclusion with ticket and text");
+                   && arp::rtdb::utf8Field(seen[1].reason, sizeof(seen[1].reason)) == "执行成功"
+                   && seen[1].requestId == 301007,
+               "second result is scada's conclusion with ticket, text and request id");
     expectEq(db.controlResultCount(), 2, "cursor does not consume");
     expectEq(static_cast<long long>(db.cursorAtEnd(arp::rtdb::kQueueControlResult).next), 2,
              "cursor at the end of the result queue");
@@ -513,6 +516,7 @@ void verifyCommands()
                    "command supervisor name");
         expectEq(c.ticketId, 900 + i, "command ticket id");
         expectEq(c.ticketItem, (300 + i) % 7, "command ticket item");
+        expectEq(c.requestId, (300 + i) * 1000 + 7, "command request id");
     }
     // 第五条被拒的 304 不在队列里，也不能被补进来。
     expectTrue(!db.popCommand(&c), "rejected command absent");

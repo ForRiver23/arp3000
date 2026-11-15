@@ -50,6 +50,7 @@
 #include <QPair>
 #include <QProcess>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QThread>
@@ -147,21 +148,26 @@ public:
                     const wf::WfConfig *config)
         : autoRespond(false), m_results(results), m_live(live), m_config(config) {}
 
-    bool write(const wf::ControlOrder &order, qint64 controlStep, QString *error) override {
+    bool write(const wf::ControlOrder &order, qint64 controlStep, qint64 *requestId,
+               QString *error) override {
         Q_UNUSED(error);
         orders.append(qMakePair(order, controlStep));
+        *requestId = 1000 + orders.size();
+        requestIds.append(*requestId);
         if (!autoRespond) {
             return true;
         }
         MemoryControlResultSource *results = m_results;
         wf::SimulatedStateView *live = m_live;
         const wf::WfConfig *config = m_config;
-        QTimer::singleShot(0, [results, live, config, order, controlStep]() {
+        const qint64 id = *requestId;
+        QTimer::singleShot(0, [results, live, config, order, controlStep, id]() {
             ControlOutcome outcome;
             outcome.CTRLSIGNALID = order.CTRLSIGNALID;
             outcome.controlStep = controlStep;
             outcome.ticketId = order.ticketId;
             outcome.ticketItem = order.ticketItem;
+            outcome.requestId = id;
             results->push(outcome);
             double position = 0.0;
             const arp::RTCONTROL *control = config->findControl(order.CTRLSIGNALID);
@@ -177,6 +183,7 @@ public:
 
     bool autoRespond;
     QList<QPair<wf::ControlOrder, qint64> > orders;
+    QList<qint64> requestIds;  // 与 orders 一一对应
 
 private:
     MemoryControlResultSource *m_results;
@@ -283,9 +290,18 @@ void checkAllowed(Rig *rig) {
                rig->writer->orders.at(0).first.ticketId == 0,
            QStringLiteral("选择命令带五防通过、操作人、监护人，不带票号"));
     expect(!dialog.canExecute(), QStringLiteral("返校前不能执行"));
+    // 别人的结论（同一遥控、同一阶段，请求编号不同）不算：还在等返校。
     ControlOutcome selected;
     selected.CTRLSIGNALID = 4001;
     selected.controlStep = controlStepSelect();
+    selected.requestId = rig->writer->requestIds.at(0) + 500;
+    selected.resultCode = 1;
+    rig->results.push(selected);
+    expect(!waitUntil([&dialog]() { return dialog.stage() != ControlDialog::Stage::Selecting; },
+                      300),
+           QStringLiteral("别的请求的结论不当成自己的，仍在等返校"));
+    selected.requestId = rig->writer->requestIds.at(0);
+    selected.resultCode = 0;
     rig->results.push(selected);
     expect(waitUntil([&dialog]() { return dialog.canExecute(); }) &&
                dialog.statusText().contains(QStringLiteral("返校成功")),
@@ -296,6 +312,7 @@ void checkAllowed(Rig *rig) {
            QStringLiteral("执行命令带同样的五防结果"));
     ControlOutcome executed = selected;
     executed.controlStep = controlStepExecute();
+    executed.requestId = rig->writer->requestIds.at(1);
     rig->results.push(executed);
     expect(waitUntil([&dialog]() { return dialog.stage() == ControlDialog::Stage::Done; }) &&
                dialog.statusText() == QStringLiteral("遥控成功"),
@@ -676,6 +693,8 @@ public:
 
     QString rejectReason;  // 非空时拒绝选择，结论文字用它
     QList<arp::rtdb::CommandValue> commands;
+    // 和 scada 一样：一个遥控已经选择（还没执行或撤销）时，再来的选择拒绝「已在选择或执行」。
+    QSet<qint64> selected;
 
 private:
     void serve() {
@@ -689,8 +708,15 @@ private:
             front.resultCode = 1;
             front.source = arp::rtdb::ControlResultSourceFront;
             db.writeControlResult(front);
-            const bool reject =
-                !rejectReason.isEmpty() && command.controlStep == controlStepSelect();
+            const bool isSelect = command.controlStep == controlStepSelect();
+            const bool busy = isSelect && selected.contains(command.CTRLSIGNALID);
+            const bool reject = isSelect && (!rejectReason.isEmpty() || busy);
+            if (isSelect && !reject) {
+                selected.insert(command.CTRLSIGNALID);
+            } else if (!isSelect) {
+                selected.remove(command.CTRLSIGNALID);
+            }
+            const QString reason = busy ? QStringLiteral("已在选择或执行") : rejectReason;
             arp::rtdb::ControlResult result = arp::rtdb::ControlResult();
             result.CTRLSIGNALID = command.CTRLSIGNALID;
             result.controlStep = command.controlStep;
@@ -699,8 +725,9 @@ private:
             result.source = arp::rtdb::ControlResultSourceScada;
             result.ticketId = command.ticketId;
             result.ticketItem = command.ticketItem;
+            result.requestId = command.requestId;
             arp::rtdb::copyUtf8Field(
-                (reject ? rejectReason : QStringLiteral("成功")).toUtf8().toStdString(),
+                (reject ? reason : QStringLiteral("成功")).toUtf8().toStdString(),
                 result.reason, sizeof(result.reason));
             db.writeControlResult(result);
             double position = 0.0;
@@ -752,6 +779,37 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
                    scada.commands.at(0).supervisorName,
                    sizeof(scada.commands.at(0).supervisorName))) == QStringLiteral("值班乙"),
            QStringLiteral("实时库：命令队列里的命令带五防结果和监护人"));
+
+    // 同一遥控两个对话框先后选择：先到的被接受（返校成功），后到的被拒「已在选择或执行」，
+    // 各自按请求编号拿到自己的结论，不会把对方的当成自己的。
+    {
+        ControlDialog first(&rig->service, breaker());
+        ControlDialog second(&rig->service, breaker());
+        first.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                             QStringLiteral("值班乙"),
+                             rig->directory.password(QStringLiteral("值班乙")));
+        second.people()->fill(rig->directory.password(QStringLiteral("值班甲")),
+                              QStringLiteral("值班乙"),
+                              rig->directory.password(QStringLiteral("值班乙")));
+        QString firstError;
+        QString secondError;
+        const bool firstSent = first.select(&firstError) && waitUntil([&first]() {
+            return first.stage() == ControlDialog::Stage::Selecting ||
+                   first.stage() == ControlDialog::Stage::Selected;
+        });
+        const bool secondSent = second.select(&secondError);
+        expect(firstSent && secondSent &&
+                   waitUntil([&first, &second]() {
+                       return first.canExecute() &&
+                              second.stage() == ControlDialog::Stage::Ready &&
+                              second.statusText().contains(QStringLiteral("已在选择或执行"));
+                   }),
+               QStringLiteral("实时库：同一遥控两路请求各拿各的结论：先到的「%1」，后到的「%2」")
+                   .arg(first.statusText(), second.statusText()));
+        expect(first.cancelControl(&firstError), QStringLiteral("实时库：先到的撤销选择"));
+        waitUntil([&scada]() { return scada.selected.isEmpty(); });
+    }
+    scada.commands.clear();
 
     resetLive(rig);
     TicketWindow window(&rig->service);

@@ -408,6 +408,20 @@ struct ControlCommand {
     QString SUPERVISORNAME;
     qint64 ticketId = 0;
     qint64 ticketItem = 0;
+    // 请求编号（实时库命令记录的 requestId），scada 写这条请求的结论时带回；0 表示没有编号。
+    qint64 requestId = 0;
+};
+
+// 一个遥控点当前会话（选择到执行结束）的请求信息：给前置回执的结论、装置拒绝选择的记录用。
+// requestId 是开会话的选择请求的编号，执行被接受后换成执行请求的编号。
+struct ControlSessionInfo {
+    int phase = 0;
+    qint64 OPERTYPE = 0;
+    QString OPERATORNAME;
+    QString SUPERVISORNAME;
+    qint64 ticketId = 0;
+    qint64 ticketItem = 0;
+    qint64 requestId = 0;
 };
 
 // 输出沿 HTCOSLOG 已有列。不携带站名、间隔名、设备名。
@@ -483,10 +497,11 @@ struct HtOperationLog {
     qint64 FLAGACK = 0;
     // 以下不是表列：scada 把遥控结论写进实时库结果队列给人机读时用。
     // controlStep 是这条记录对应的阶段（control_phase），运行库能确定时填（回执、超时），否则为 0；
-    // ticketId、ticketItem 取自命令；timedOut 表示这是超时结算。
+    // ticketId、ticketItem、requestId 取自命令（回执、超时取自会话）；timedOut 表示这是超时结算。
     qint64 controlStep = 0;
     qint64 ticketId = 0;
     qint64 ticketItem = 0;
+    qint64 requestId = 0;
     bool timedOut = false;
 };
 

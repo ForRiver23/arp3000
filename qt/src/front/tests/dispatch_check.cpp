@@ -17,7 +17,8 @@
 //    - 起 arp_scada，经人工操作队列（writeManual）真实置数一个遥测、一个遥信，封锁一个遥信：调度一收到 SB 或 BL，
 //      调度二（不带置数标识）收到的同一遥信没有 SB，值都对，都不置 IV；
 //    - scada 拒绝调度遥控时（另一个请求已选择了遥控 7102，scada 回「已在选择或执行」），
-//      前置按 scada 的结论立即回否定确认，不等设备超时。
+//      前置按请求编号对上 scada 的结论，立即回否定确认，不等设备超时；同一遥控上人机与调度两路请求，
+//      各自拿到自己的结论（人机的拒绝不会被调度当成自己的）。
 // 全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
@@ -758,11 +759,50 @@ bool checkManual(Master& one, Master& two, const QString& instance, const QStrin
     return true;
 }
 
-// scada 拒绝调度遥控：先像人机那样直接选择遥控 7102（不经五防），scada 开了会话等设备（没有采集口，
-// 等到超时）；
-// 再写一次同样的选择，看到 scada「已在选择或执行」的结论说明会话已开。这时调度选择 7102，scada
-// 同样拒绝，
-// 前置按 scada 的结论立即回否定确认，不等 2 秒的设备超时。
+// 人机直接写一条遥控 7102 的命令（不经五防），带自己的请求编号。
+bool writeHumanControl(int step, qint64 requestId)
+{
+    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+    command.CTRLSIGNALID = 7102;
+    command.CONTROLTYPE = arp::scada::control_type::SinglePoint;
+    command.OPERTYPE = arp::scada::oper_type::Close;
+    command.controlStep = step;
+    command.requestId = requestId;
+    arp::rtdb::copyUtf8Field("dispatch-check", command.operatorName, sizeof(command.operatorName));
+    return arp::rtdb::RtdbMng::instance().writeCommand(command) == arp::rtdb::kOk;
+}
+
+// scada 写给遥控 7102 的结论（source 为 scada），游标往后读，按到达顺序攒在 seen 里。
+void collectConclusions(arp::rtdb::QueueCursor* cursor, QVector<arp::rtdb::ControlResult>* seen)
+{
+    std::vector<arp::rtdb::ControlResult> rows;
+    std::uint64_t lost = 0;
+    arp::rtdb::RtdbMng::instance().readControlResultSince(cursor, &rows, 32, &lost);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).source == arp::rtdb::ControlResultSourceScada
+            && rows.at(i).CTRLSIGNALID == 7102) {
+            seen->append(rows.at(i));
+        }
+    }
+}
+
+// seen 里请求编号为 requestId 的结论条数；code 非负时只数结果码相同的。
+int conclusionsOf(const QVector<arp::rtdb::ControlResult>& seen, qint64 requestId, int code)
+{
+    int found = 0;
+    for (int i = 0; i < seen.size(); ++i) {
+        if (seen.at(i).requestId == requestId && (code < 0 || seen.at(i).resultCode == code)) {
+            ++found;
+        }
+    }
+    return found;
+}
+
+// 同一遥控 7102 上人机与调度两路请求，scada 的结论带各自的请求编号，各自拿到自己的：
+// 1. 人机先选择（开了会话，没有采集口，等到超时），人机再选择一次被拒；调度选择也被拒，
+//    前置按自己的请求编号立即回否定确认，人机的第一次选择没有结论（还在等），被拒的两条各归各的。
+// 2. 人机撤销后，调度先选择（scada 接受，等设备）；人机再选择被拒。调度不能把人机的拒绝当成自己的：
+//    人机的拒绝到了以后调度这边不立即回否定，等到设备超时才回。
 bool checkScadaRefusal(Master& one, const QString& instance, const QString& dbIni,
                        const QString& dir)
 {
@@ -770,38 +810,24 @@ bool checkScadaRefusal(Master& one, const QString& instance, const QString& dbIn
     if (!scada.start(instance, dbIni, dir)) {
         return fail(QStringLiteral("scada 没有起来"));
     }
-    arp::rtdb::RtdbMng& db = arp::rtdb::RtdbMng::instance();
-    arp::rtdb::QueueCursor cursor = db.cursorAtEnd(arp::rtdb::kQueueControlResult);
-    arp::rtdb::CommandValue select = arp::rtdb::CommandValue();
-    select.CTRLSIGNALID = 7102;
-    select.CONTROLTYPE = arp::scada::control_type::SinglePoint;
-    select.OPERTYPE = arp::scada::oper_type::Close;
-    select.controlStep = arp::scada::control_phase::Selected;
-    arp::rtdb::copyUtf8Field("dispatch-check", select.operatorName, sizeof(select.operatorName));
-    if (db.writeCommand(select) != arp::rtdb::kOk || db.writeCommand(select) != arp::rtdb::kOk) {
+    arp::rtdb::QueueCursor cursor =
+        arp::rtdb::RtdbMng::instance().cursorAtEnd(arp::rtdb::kQueueControlResult);
+    QVector<arp::rtdb::ControlResult> seen;
+    const qint64 human1 = arp::rtdb::newRequestId();
+    const qint64 human2 = arp::rtdb::newRequestId();
+    if (!writeHumanControl(arp::scada::control_phase::Selected, human1)
+        || !writeHumanControl(arp::scada::control_phase::Selected, human2)) {
         return fail(QStringLiteral("写命令队列失败"));
     }
-    const bool refused = pumpUntil(
-        [&db, &cursor]() {
-            std::vector<arp::rtdb::ControlResult> rows;
-            std::uint64_t lost = 0;
-            db.readControlResultSince(&cursor, &rows, 16, &lost);
-            for (std::size_t i = 0; i < rows.size(); ++i) {
-                if (rows.at(i).source == arp::rtdb::ControlResultSourceScada
-                    && rows.at(i).CTRLSIGNALID == 7102
-                    && rows.at(i).resultCode == arp::scada::control_result::Rejected) {
-                    return true;
-                }
-            }
-            return false;
-        },
-        kWaitMs * 2);
-    if (!refused) {
-        return fail(QStringLiteral("scada 没有拒绝第二次选择 7102"));
+    if (!pumpUntil(
+            [&cursor, &seen, human2]() {
+                collectConclusions(&cursor, &seen);
+                return conclusionsOf(seen, human2, arp::scada::control_result::Rejected) == 1;
+            },
+            kWaitMs * 2)) {
+        return fail(QStringLiteral("scada 没有拒绝人机的第二次选择 7102"));
     }
-    // 让前置读过这条结论（扫描 100 毫秒一次），免得它被算到下面调度的选择上。
-    pumpUntil([]() { return false; }, 300);
-    const int negatives = one.count(arp::protocol::C_SC_NA_1, kCotActCon, true);
+    int negatives = one.count(arp::protocol::C_SC_NA_1, kCotActCon, true);
     QElapsedTimer timer;
     timer.start();
     one.selectSingle(32);
@@ -814,8 +840,82 @@ bool checkScadaRefusal(Master& one, const QString& instance, const QString& dbIn
         return fail(QStringLiteral("scada 拒绝的调度遥控应立即否定确认（用了 %1 毫秒）")
                         .arg(timer.elapsed()));
     }
-    arp::front::writeStdout(QStringLiteral(
-        "dispatch: control refused by scada answered negative from its conclusion\n"));
+    pumpUntil([&cursor, &seen]() { collectConclusions(&cursor, &seen); return false; }, 200);
+    int dispatchRefusals = 0;
+    for (int i = 0; i < seen.size(); ++i) {
+        const qint64 id = seen.at(i).requestId;
+        dispatchRefusals += id != human1 && id != human2 && id != 0
+                                    && seen.at(i).resultCode == arp::scada::control_result::Rejected
+                                ? 1
+                                : 0;
+    }
+    if (conclusionsOf(seen, human1, -1) != 0 || conclusionsOf(seen, human2, -1) != 1
+        || dispatchRefusals != 1) {
+        return fail(QStringLiteral("两路请求的结论没有各归各的（人机第一次 %1 条、第二次 %2 条，调度 %3 条）")
+                        .arg(conclusionsOf(seen, human1, -1))
+                        .arg(conclusionsOf(seen, human2, -1))
+                        .arg(dispatchRefusals));
+    }
+
+    // 2. 人机撤销，调度先选择、人机后选择。
+    const qint64 human3 = arp::rtdb::newRequestId();
+    if (!writeHumanControl(arp::scada::control_phase::Cancel, human3)
+        || !pumpUntil(
+            [&cursor, &seen, human3]() {
+                collectConclusions(&cursor, &seen);
+                return conclusionsOf(seen, human3, arp::scada::control_result::Success) == 1;
+            },
+            kWaitMs)) {
+        return fail(QStringLiteral("人机撤销 7102 没有结论"));
+    }
+    negatives = one.count(arp::protocol::C_SC_NA_1, kCotActCon, true);
+    arp::rtdb::QueueCursor commands =
+        arp::rtdb::RtdbMng::instance().cursorAtEnd(arp::rtdb::kQueueCommand);
+    one.selectSingle(32);
+    // 调度的选择进了命令队列（scada 会接受它）后，人机再选择。
+    if (!pumpUntil(
+            [&commands]() {
+                std::vector<arp::rtdb::CommandValue> rows;
+                std::uint64_t lost = 0;
+                arp::rtdb::RtdbMng::instance().readCommandSince(&commands, &rows, 8, &lost);
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    if (rows.at(i).CTRLSIGNALID == 7102 && rows.at(i).requestId != 0) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            kWaitMs)) {
+        return fail(QStringLiteral("调度的选择 7102 没有写进命令队列"));
+    }
+    const qint64 human4 = arp::rtdb::newRequestId();
+    timer.restart();
+    if (!writeHumanControl(arp::scada::control_phase::Selected, human4)
+        || !pumpUntil(
+            [&cursor, &seen, human4]() {
+                collectConclusions(&cursor, &seen);
+                return conclusionsOf(seen, human4, arp::scada::control_result::Rejected) == 1;
+            },
+            kWaitMs)) {
+        return fail(QStringLiteral("调度占着 7102 时人机的选择没有被拒"));
+    }
+    // 人机的拒绝已经在结果队列里，前置扫描（100 毫秒一次）读得到；调度这边不能因此回否定。
+    pumpUntil([]() { return false; }, 600);
+    if (one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) != negatives) {
+        return fail(QStringLiteral("调度把人机选择的拒绝当成了自己的结论"));
+    }
+    if (!pumpUntil(
+            [&one, negatives]() {
+                return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) > negatives;
+            },
+            kWaitMs)) {
+        return fail(QStringLiteral("调度的选择等不到设备结果时应超时否定"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("dispatch: two requests on control 7102 each got their own conclusion by "
+                       "request id (scada refusal answered negative at once, a human refusal not "
+                       "taken for the dispatch select, which timed out after %1 ms)\n")
+            .arg(timer.elapsed()));
     return true;
 }
 

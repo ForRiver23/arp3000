@@ -32,6 +32,10 @@
 - 遥控命令（RTCONTROL，队列 `writeCommand` / `popCommand`）：`CommandValue` 多一个 `controlStep`，
   取值 0 无、1 选择、2 执行、3 撤销，由 scada 的 `records.h` 的 `control_phase` 定义。
   这个字段是进程间消息字段，不是数据库列。
+- 请求编号（布局 12，`CommandValue` 与 `ControlResult` 末尾各加 `requestId`）：发起方（客户端、前置的调度转发）每写一条
+  命令用 `rtdb::newRequestId()` 取一个（高 32 位进程号、低 32 位从随机起点自增，跨进程唯一，不为 0），scada 写这条请求的
+  结论时带回：被拒、撤销带这条命令的编号；装置回执、超时的结论带会话的编号（选择开的会话用选择的编号，执行被接受后换成
+  执行的编号）。前置写的回执和编号为 0 的命令，结论里编号为 0。
 - 遥控命令里的五防与操作人字段（布局 10，`controlStep` 之后追加，进程间消息字段，不是数据库列）：
 
   | 字段 | 取值 |
@@ -56,9 +60,9 @@
   给人机和操作票用只读游标读，scada 自己取到时跳过。宿主参数 `--control-result-queue <n>`（两种记录共用，按遥控并发量给）。
 - 遥控结果给人机（客户端、arp_wf 的操作票执行）：
   1. 下发前取游标 `QueueCursor cursor = rtdb.cursorAtEnd(rtdb::kQueueControlResult);`；
-  2. 写命令（见上，带票号、项号）；
+  2. 写命令（见上，带票号、项号），每条命令先 `command.requestId = rtdb::newRequestId();`（布局 12），记下它；
   3. 定时 `rtdb.readControlResultSince(&cursor, &results, 64, &lost)`，只看 `source == ControlResultSourceScada`、
-     `CTRLSIGNALID`（票内遥控再对 `ticketId`、`ticketItem`）相符的记录：
+     `requestId` 等于刚写的那条命令的记录（同一遥控同时有别的请求时，别人的结论请求编号不同，不会对错）：
      - `controlStep` 1（选择）：`resultCode` 0 是装置已确认选择，可以下发执行；非 0 是被拒或超时，`reason` 是原因；
      - `controlStep` 2（执行）：这一条就是这次遥控的结局，0 执行成功，1 被拒或装置拒绝，2 超时；
      - `controlStep` 3（撤销）：0 已撤销。
@@ -116,7 +120,7 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 11）
+## 共享段布局（版本 12）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
@@ -124,7 +128,8 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 5 队列头加累计入队数 `pushed`，供只读游标使用；6 断面槽表的实际槽数改为点数上限的两倍；
 7 加遥脉队列，头从 128 字节变为 136 字节；8 加人工操作队列，头变为 144 字节，三张槽表的 reserved 改为人工状态；9 头的 reserved 改为节点角色 `nodeRole`；
 10 遥控命令（命令队列与遥控下行队列）末尾加五防结果、违反的规则、操作人、监护人、票号、项号，每条从 40 字节变为 200 字节；
-11 遥控结果末尾加来源、票号、项号、结论文字，每条从 32 字节变为 120 字节。
+11 遥控结果末尾加来源、票号、项号、结论文字，每条从 32 字节变为 120 字节；
+12 遥控命令与遥控结果末尾各加请求编号 `requestId`，命令 208 字节、结果 128 字节。
 版本不符的段一律返回 `kBadLayout`。
 
 1. 头 144 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、九条队列深度）；已占用槽数；

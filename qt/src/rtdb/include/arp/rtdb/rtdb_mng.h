@@ -168,6 +168,8 @@ enum WfResult {
 //   supervisorName  监护人，同上；写 HTOPERATIONLOG.SUPERVISORNAME
 //   ticketId        票内遥控时的操作票号，单项遥控为 0
 //   ticketItem      票内遥控时的项号，单项遥控为 0
+//   requestId       请求编号（布局 12 起）：发起方每写一条命令用 newRequestId() 取一个，scada 写这条请求的结论时带回，
+//                   发起方按它对结论；0 表示没有编号（这样的请求读不到对得上的结论）
 // 写命令时整条先值初始化（CommandValue command = CommandValue();），没用到的字段才都是 0。
 struct CommandValue {
     std::int64_t CTRLSIGNALID;
@@ -182,6 +184,7 @@ struct CommandValue {
     char supervisorName[64];
     std::int64_t ticketId;
     std::int64_t ticketItem;
+    std::int64_t requestId;
 };
 
 // ControlResult::source 的取值：结果队列里有两种记录。
@@ -196,6 +199,7 @@ enum ControlResultSource {
 //   source                ControlResultSource；前置写的是 0
 //   ticketId、ticketItem   票内遥控的票号与项号：scada 写的取自命令，前置写的为 0
 //   reason                结论文字（即 HTOPERATIONLOG.OPERATIONRESULT），UTF-8，超过 63 字节在字符边界截断，以 0 结尾
+//   requestId             布局 12 起：scada 写的是这条结论所属请求的编号（CommandValue::requestId），前置写的为 0
 // 写结果时整条先值初始化（ControlResult result = ControlResult();）。
 struct ControlResult {
     std::int64_t CTRLSIGNALID;
@@ -206,6 +210,7 @@ struct ControlResult {
     std::int64_t ticketId;
     std::int64_t ticketItem;
     char reason[64];
+    std::int64_t requestId;
 };
 
 // 变位确认。人机写入，scada 消费：清除遥信断面上的未确认标志，并把对应 HTCOSLOG 行的
@@ -243,6 +248,10 @@ struct QueueCursor {
     {
     }
 };
+
+// 遥控请求编号（CommandValue::requestId）：高 32 位是本进程号，低 32 位是从随机起点自增的序号，
+// 跨进程唯一（同一进程号重新起来时起点不同），不会是 0。线程安全。
+std::int64_t newRequestId();
 
 // 定长文本字段（AckValue::ackPerson、ManualCommand::operatorName、CommandValue 的操作人与监护人）。
 // copyUtf8Field：UTF-8 文本写进 size 字节的字段，超过 size - 1 字节时在字符边界上截断（不留半个汉字），其余补 0。
