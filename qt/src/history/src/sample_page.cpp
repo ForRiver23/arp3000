@@ -2,6 +2,7 @@
 
 #include "arp/db/database.h"
 #include "arp/hisstore/history_query.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/history/history_limits.h"
 #include "arp/history/history_text.h"
@@ -307,16 +308,17 @@ QWidget *SamplePage::buildControls() {
 void SamplePage::setDatabase(db::Database *db) {
     m_db = db;
     m_backend.reset(db != nullptr ? new hisstore::RelationalBackend(db) : nullptr);
-    QList<HTDAYSTORE> registrations;
+    // 登记清单用 hisstore 共用的那一份读法。
+    hisstore::RegistrationList registrations;
     QString error;
-    if (db == nullptr || !loadRegistrations(db, &registrations, &error)) {
+    if (db == nullptr || !registrations.load(db, &error)) {
         setStatus(db == nullptr ? tr("没有接入数据库，查不了历史数据") : error, true);
     } else {
         setStatus(
             tr("在左边勾选点（最多 %1 个），选好时间和粒度后点「查询」").arg(kMaxSamplePoints),
             false);
     }
-    m_tree->setRegistrations(registrations);
+    m_tree->setRegistrations(registrations.all());
 }
 
 PointTree *SamplePage::pointTree() const { return m_tree; }

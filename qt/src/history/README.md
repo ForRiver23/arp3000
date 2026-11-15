@@ -11,7 +11,7 @@
 
 ## 对应的表
 
-- 历史登记 `HTDAYSTORE`（选点树；`ID` 是 hisstore 的 LINKID，`SIGTYPE` 1 遥测、3 遥脉，`STOREMODE` 1 分钟级、2 秒级）；历史数据经 hisstore 的 `HistoryQuery` 读 `HTDAYSTORE_DATA`。
+- 历史登记 `HTDAYSTORE`（选点树；`ID` 是 hisstore 的 LINKID，`SIGTYPE` 1 遥测、3 遥脉，`STOREMODE` 1 分钟级、2 秒级），读法和厂站 → 间隔 → 设备 → 点的分组用 hisstore 的 `RegistrationList`，与曲线查询、报表共用一份；历史数据经 hisstore 的 `HistoryQuery` 读 `HTDAYSTORE_DATA`。
 - 越限 `HTBREAKLIMITLOG`：采样值页的越限次数与时长、事件页的「越限」。`BREAKLIMITTYPE` 按 scada 的定义（`arp/scada/records.h` 的 `break_limit`）：1、3 上限类，2、4 下限类，5 突变不计。
 - 事件 14 类：`HTCOSLOG`、`HTSOELOG`、`HTBREAKLIMITLOG`、`HTRLYSOELOG`、`HTRLYSELFCHECKLOG`、`HTOPERATIONLOG`、`SYSERRORINFO`、`HTUSERLOG`、`USERLOGINFO`、`WFHISTORYTICKET`、`HTVQCLOG`、`SERVEREXITLOG`、`HISSIGNDATA`、`CFGMODIFYLOG` 连 `CFGMODIFYINDEXLOG`（按 `INDEXID`）。每类的时间列、筛选列、内容列在 `src/event_query.cpp` 的类别表里。
 - 名称 `CFGSITE`、`CFGBAY`、`CFGEQUIP`（筛选下拉框；五防操作票、挂牌记录只带编号，按编号写名称）。

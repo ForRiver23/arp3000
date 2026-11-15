@@ -1,6 +1,7 @@
 #ifndef ARP_TREND_TREND_WINDOW_H
 #define ARP_TREND_TREND_WINDOW_H
 
+#include "arp/hisstore/registration_list.h"
 #include "arp/history/registrations.h"
 #include "arp/history/sample_data.h"
 #include "arp/trend/trend_curve.h"
@@ -131,7 +132,7 @@ private:
     std::unique_ptr<hisstore::HistoryBackend> m_ownedBackend;
     hisstore::HistoryBackend *m_backend;
     realtime::LiveDataSource *m_live;
-    QList<history::HTDAYSTORE> m_registrations;
+    hisstore::RegistrationList m_registrations;
     QHash<qint64, QString> m_analogUnits;
     QHash<qint64, QString> m_powerUnits;
     history::PointTree *m_tree;

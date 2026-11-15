@@ -44,6 +44,7 @@ signals:
 
 private:
     void rebuild();
+    void addLeaf(QTreeWidgetItem *parent, const HTDAYSTORE &item);
     void applyFilter();
     void onItemChanged(QTreeWidgetItem *item);
     QTreeWidgetItem *itemOf(qint64 registrationId) const;

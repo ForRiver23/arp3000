@@ -3,6 +3,7 @@
 
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/report/report_schema.h"
 
 #include <QHash>
@@ -28,7 +29,7 @@ namespace report {
 class PrefetchBackend;
 
 /*
- * 报表读历史的适配层。登记从 HTDAYSTORE 读，数据经 hisstore 的 RelationalBackend
+ * 报表读历史的适配层。登记用 hisstore 共用的登记清单（RegistrationList），数据经 hisstore 的 RelationalBackend
  * 读 HTDAYSTORE_DATA（CURVEVALUE 用 hisstore 的 CurveCodec 解码），查询用 HistoryQuery
  * 的阶梯保持语义，所以报表与画面、hisstore 的查询结果一致。本类只读，不写历史。
  */
@@ -37,7 +38,7 @@ public:
     explicit ReportHistoryReader(arp::db::Database *db);
     ~ReportHistoryReader();
 
-    /* 全部登记，按 ID 排序。第一次调用时从库里读，之后用缓存。 */
+    /* 全部遥测、遥脉登记，按厂站、间隔、设备、点名排序。第一次调用时从库里读，之后用缓存。 */
     bool registrations(QList<HTDAYSTORE> *out, QString *error);
 
     /*
@@ -73,7 +74,7 @@ private:
     std::unique_ptr<PrefetchBackend> m_prefetch;
     std::unique_ptr<hisstore::HistoryQuery> m_query;
     bool m_loaded;
-    QList<HTDAYSTORE> m_registrations;
+    hisstore::RegistrationList m_registrations;
 };
 
 } // namespace report

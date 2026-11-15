@@ -22,6 +22,7 @@ add_library(arp_hisstore_core STATIC
     src/history_aggregate.cpp
     src/energy_delta.cpp
     src/bucket_aggregate.cpp
+    src/registration_list.cpp
     src/history_backend.cpp
     src/relational_backend.cpp
     src/memory_backend.cpp
@@ -37,6 +38,7 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/history_aggregate.h
     include/arp/hisstore/energy_delta.h
     include/arp/hisstore/bucket_aggregate.h
+    include/arp/hisstore/registration_list.h
     include/arp/hisstore/history_backend.h
     include/arp/hisstore/relational_backend.h
     include/arp/hisstore/memory_backend.h
@@ -46,7 +48,7 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/flush_pacer.h)
 
 target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db Qt5::Core)
+target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db arp_acquire Qt5::Core)
 set_target_properties(arp_hisstore_core PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON

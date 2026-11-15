@@ -13,6 +13,8 @@
  *  - 按桶聚合：改前的做法（rawRanges 读全，每个桶再从头扫一遍 aggregatePoints）与 HistoryQuery::buckets
  *    逐段读、一遍累计，桶的时间加权部分按位相同；整点、零点、分钟桶各测一次；改前的做法只测
  *    一个登记的前 --old-days 天（缺省 31，全量要几分钟）。内存里的点按 1000 列分桶（曲线包络）也比一次。
+ *  - 共用的历史登记清单：R 条登记（每个设备 8 个点，每个间隔 4 个设备，每个厂站 50 个间隔）读进来
+ *    并建树的耗时，树上的点数等于登记数。
  *  - 表底增量：先 rawRange 读全再在内存里算，与 HistoryQuery::energyDelta 逐段累计，增量与回零段相同，
  *    回零正好一次（登记 1 中间换表）。
  * 缺省是短模式（N=8、D=31、M=4、S=2、C=10，ctest 用）；完整规模如 --days 366 --second-days 31。
@@ -23,6 +25,7 @@
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/history_query.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
 #include "arp/scada/quality.h"
@@ -68,6 +71,7 @@ struct Options {
     int secondDays = 2;
     int changeSeconds = 10;
     int oldDays = 31;
+    int registrations = 2000;
     QString driver;
     QString schema;
 };
@@ -370,6 +374,53 @@ void benchEnergy(HistoryQuery *query, qint64 fromMs, qint64 toMs, const QString 
                .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
 }
 
+/* 登记清单：成批写 R 条登记，再计时读进来、建树。 */
+void benchRegistrations(db::Database *db, int count) {
+    QString error;
+    const bool transaction = db->supportsTransactions() && db->beginTransaction(&error);
+    for (int i = 0; i < count; ++i) {
+        QList<DbParam> params;
+        params << DbParam::integerParam(100000 + i) << DbParam::integerParam(i % 2 == 0 ? 1 : 3)
+               << DbParam::integerParam(i) << DbParam::text(QStringLiteral("点%1").arg(i))
+               << DbParam::text(QStringLiteral("站%1").arg(i / 1600))
+               << DbParam::text(QStringLiteral("间隔%1").arg(i / 32))
+               << DbParam::text(QStringLiteral("设备%1").arg(i / 8));
+        if (!db->execParams(QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, "
+                                           "STOREMODE, STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) "
+                                           "VALUES (?, ?, ?, ?, 1, 1, ?, ?, ?)"),
+                            params, &error)) {
+            expect(false, QStringLiteral("写登记失败：%1").arg(error));
+            return;
+        }
+    }
+    if (transaction) {
+        expect(db->commitTransaction(&error), QStringLiteral("提交登记失败：%1").arg(error));
+    }
+    QElapsedTimer timer;
+    timer.start();
+    RegistrationList list;
+    expect(list.load(db, &error), QStringLiteral("读登记失败：%1").arg(error));
+    const qint64 loadMs = timer.elapsed();
+    timer.restart();
+    const QList<SiteGroup> tree = list.tree();
+    const qint64 treeMs = timer.elapsed();
+    int points = 0;
+    for (int s = 0; s < tree.size(); ++s) {
+        for (int b = 0; b < tree.at(s).bays.size(); ++b) {
+            for (int e = 0; e < tree.at(s).bays.at(b).equipments.size(); ++e) {
+                points += tree.at(s).bays.at(b).equipments.at(e).points.size();
+            }
+        }
+    }
+    expect(points == list.all().size() && list.all().size() == count,
+           QStringLiteral("登记树上的点数 %1 不等于登记数 %2").arg(points).arg(count));
+    report(QStringLiteral("登记清单：%1 条登记，读进来 %2 ms，建树 %3 ms（%4 个厂站）")
+               .arg(list.all().size())
+               .arg(loadMs)
+               .arg(treeMs)
+               .arg(tree.size()));
+}
+
 bool openDatabase(const Options &options, const QString &dir, db::Database *db, QString *error) {
     const QString iniPath = QDir(dir).filePath(QStringLiteral("db.ini"));
     QFile file(iniPath);
@@ -418,6 +469,7 @@ int run(const Options &options) {
                .arg(options.changeSeconds)
                .arg(timer.elapsed()));
 
+    benchRegistrations(&db, options.registrations);
     HistoryQuery query(&backend);
     const qint64 fromMs = dayStart(first, 0);
     QList<SeriesKey> minuteKeys;
@@ -476,13 +528,14 @@ int main(int argc, char *argv[]) {
     arp::core::Cli cli(kProgramName,
                        "用法：arp_hisstore_query_perf_check --driver <arp_db_sqlite> --schema "
                        "<01_schema.sql> [选项]\n"
-                       "历史查询的性能实测：多登记一次读、表底增量、按桶聚合，并核对与改前做法的结果一致。");
+                       "历史查询的性能实测：多登记一次读、表底增量、按桶聚合、登记清单，并核对与改前做法的结果一致。");
     cli.addOption("links", true, "分钟级登记数，缺省 8");
     cli.addOption("days", true, "分钟级数据的天数，缺省 31");
     cli.addOption("second-links", true, "秒级登记数，缺省 4");
     cli.addOption("second-days", true, "秒级数据的天数，缺省 2");
     cli.addOption("change-s", true, "秒级数据几秒一个变化点，缺省 10");
     cli.addOption("old-days", true, "改前的做法测前几天，缺省 31");
+    cli.addOption("registrations", true, "登记清单的条数，缺省 2000");
     cli.addOption("driver", true, "arp_db_sqlite 驱动路径");
     cli.addOption("schema", true, "SQLite 结构脚本 01_schema.sql");
     int exitCode = 0;
@@ -495,7 +548,8 @@ int main(int argc, char *argv[]) {
         || !arp::hisstore::readInt(cli, "second-links", 0, &options.secondLinks)
         || !arp::hisstore::readInt(cli, "second-days", 0, &options.secondDays)
         || !arp::hisstore::readInt(cli, "change-s", 1, &options.changeSeconds)
-        || !arp::hisstore::readInt(cli, "old-days", 1, &options.oldDays)) {
+        || !arp::hisstore::readInt(cli, "old-days", 1, &options.oldDays)
+        || !arp::hisstore::readInt(cli, "registrations", 0, &options.registrations)) {
         return arp::core::kExitUsage;
     }
     options.driver = QString::fromStdString(cli.value("driver"));

@@ -11,7 +11,7 @@
 
 ## 对应的表
 
-- 历史登记 `HTDAYSTORE`（选点树，与历史查询共用 `history::PointTree`）；历史数据经 hisstore 的 `HistoryQuery::rawRange` 读。
+- 历史登记 `HTDAYSTORE`（选点树，与历史查询共用 `history::PointTree`；登记清单和按信号找用 hisstore 的 `RegistrationList`，与历史查询、报表共用一份）；历史数据经 hisstore 的 `HistoryQuery::rawRanges` 读。
 - 单位：遥测 `RTANALOG.SIGUNITNAMEID`、遥脉 `RTPOWER.SIGUNITNAMEID` → `STDVALUNIT.VALUNITNAME`（按登记的 `SIGID` 对 `YCSIGNALID`、`YMSIGNALID`）。读不到时没有单位，各自一条「无单位」轴。
 - 实时：`arp::realtime::LiveDataSource` 的遥测断面（`analogBatch`）和累计量断面（`powerBatch`），与主接线图同一份。
 

@@ -338,11 +338,12 @@ void TrendWindow::setDatabase(db::Database *db) {
 
 /* 单位：遥测 RTANALOG.SIGUNITNAMEID、遥脉 RTPOWER.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME。读不到时没有单位。 */
 void TrendWindow::loadRegistrationsAndUnits() {
-    m_registrations.clear();
+    m_registrations.setRegistrations(QList<history::HTDAYSTORE>());
     m_analogUnits.clear();
     m_powerUnits.clear();
     QString error;
-    if (m_db == nullptr || !history::loadRegistrations(m_db, &m_registrations, &error)) {
+    // 登记清单用 hisstore 共用的那一份读法。
+    if (m_db == nullptr || !m_registrations.load(m_db, &error)) {
         setStatus(m_db == nullptr ? tr("没有接入数据库，看不了曲线") : error, true);
     }
     const struct {
@@ -364,7 +365,7 @@ void TrendWindow::loadRegistrationsAndUnits() {
             }
         }
     }
-    m_tree->setRegistrations(m_registrations);
+    m_tree->setRegistrations(m_registrations.all());
 }
 
 void TrendWindow::setSources(const QList<history::HTDAYSTORE> &registrations,
@@ -374,7 +375,7 @@ void TrendWindow::setSources(const QList<history::HTDAYSTORE> &registrations,
     m_db = nullptr;
     m_ownedBackend.reset();
     m_backend = backend;
-    m_registrations = registrations;
+    m_registrations.setRegistrations(registrations);
     m_analogUnits = analogUnits;
     m_powerUnits = powerUnits;
     m_tree->setRegistrations(registrations);
@@ -749,13 +750,9 @@ void TrendWindow::showCurves(const QList<qint64> &registrationIds, const QDateTi
 }
 
 bool TrendWindow::showSignal(qint64 sigType, qint64 sigId, QString *error) {
-    qint64 chosen = -1;
-    for (int i = 0; i < m_registrations.size(); ++i) {
-        const history::HTDAYSTORE &item = m_registrations.at(i);
-        if (item.SIGTYPE == sigType && item.SIGID == sigId && (chosen < 0 || item.STOREMODE == 1)) {
-            chosen = item.ID;
-        }
-    }
+    // 有分钟级登记时用分钟级（hisstore 登记清单的按信号找）。
+    const history::HTDAYSTORE *found = m_registrations.findSignal(sigType, sigId);
+    const qint64 chosen = found != nullptr ? found->ID : -1;
     if (chosen < 0) {
         *error = tr("这个点没有历史登记，没有曲线");
         setStatus(*error, true);

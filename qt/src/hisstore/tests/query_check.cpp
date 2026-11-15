@@ -8,7 +8,8 @@
  * 长空档、重复值、品质无效段），遥脉表底 3 天（含回零、换表和缺数）。标准答案写入后端，再用
  * HistoryQuery 查询 valueAt、rawRange、aggregate、invalidIntervals、表底增量 energyDelta、
  * 多登记一次读的 rawRanges、按桶聚合 buckets（分钟、整点、零点和随机切点，逐桶和整个区间），
- * 与独立实现的参考答案逐点、逐聚合比对，必须完全一致；分桶起点与逐个换算本机时间的结果一致。
+ * 与独立实现的参考答案逐点、逐聚合比对，必须完全一致；分桶起点与逐个换算本机时间的结果一致；
+ * 共用的历史登记清单（条数、遥信过滤、名称去空白、树、按信号找）。
  * 值是二的幂分数（k/1024），时长是整数毫秒，所以加权和与平均都是精确的，比较用按位相等。
  * 同一套测试跑两个后端：关系库（经 arp_db）和内存。以后的时序数据库后端也要通过它。
  */
@@ -19,6 +20,7 @@
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_query.h"
 #include "arp/hisstore/memory_backend.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
 #include "arp/scada/quality.h"
@@ -972,6 +974,77 @@ bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString
     return true;
 }
 
+/*
+ * 共用的历史登记清单：只要遥测、遥脉；名称去掉首尾空白，补了空格的厂站名与原名归一组；
+ * 树的每个点只出现一次；按 ID 找、按信号找（分钟级和秒级都有时取分钟级）。
+ */
+bool checkRegistrationList(arp::db::Database &db, QString *error) {
+    const char *rows[] = {
+        "(20, 1, 501, '母线电压', 1, 5, '测试站', '10kV 母线', 'I 段')",
+        "(21, 1, 501, '母线电压', 2, 1, '测试站', '10kV 母线', 'I 段')",
+        "(22, 3, 601, '进线电量', 2, 1, '测试站  ', '进线', '电能表')",
+        "(23, 2, 701, '开关位置', 1, 5, '测试站', '进线', '开关')",
+        "(24, 1, 502, '主变温度', 1, 5, '乙站', '主变', '本体')",
+        "(25, 3, 602, '出线电量', 2, 1, '测试站', '进线', '电能表')",
+    };
+    for (int i = 0; i < 6; ++i) {
+        if (!db.exec(QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, STOREMODE, "
+                                    "STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) VALUES ")
+                         + QString::fromUtf8(rows[i]),
+                     error)) {
+            return false;
+        }
+    }
+    RegistrationList list;
+    if (!list.load(&db, error)) {
+        return false;
+    }
+    /* 前面登记的 10～13 没有名称，加上这里的 5 条遥测、遥脉；23 是遥信，不要。 */
+    if (list.all().size() != 9 || list.find(23) != nullptr || list.find(22) == nullptr
+        || list.find(22)->SITENAME != QStringLiteral("测试站")) {
+        *error = QStringLiteral("登记清单的条数、遥信过滤或名称去空白不对（%1 条）").arg(list.all().size());
+        return false;
+    }
+    const acquire::HTDAYSTORE *both = list.findSignal(1, 501);
+    const acquire::HTDAYSTORE *secondOnly = list.findSignal(3, 602);
+    if (both == nullptr || both->ID != 20 || secondOnly == nullptr || secondOnly->ID != 25
+        || list.findSignal(2, 701) != nullptr) {
+        *error = QStringLiteral("按信号找登记不对（分钟级优先）");
+        return false;
+    }
+    const QList<SiteGroup> tree = list.tree();
+    QList<int> seen;
+    int testSite = 0;
+    for (int s = 0; s < tree.size(); ++s) {
+        testSite += tree.at(s).SITENAME == QStringLiteral("测试站") ? 1 : 0;
+        for (int b = 0; b < tree.at(s).bays.size(); ++b) {
+            const BayGroup &bay = tree.at(s).bays.at(b);
+            for (int e = 0; e < bay.equipments.size(); ++e) {
+                const EquipGroup &equip = bay.equipments.at(e);
+                for (int p = 0; p < equip.points.size(); ++p) {
+                    const acquire::HTDAYSTORE &item = list.all().at(equip.points.at(p));
+                    if (item.SITENAME != tree.at(s).SITENAME || item.BAYNAME != bay.BAYNAME
+                        || item.EQUIPNAME != equip.EQUIPNAME) {
+                        *error = QStringLiteral("登记 %1 挂错了树枝").arg(item.ID);
+                        return false;
+                    }
+                    seen << equip.points.at(p);
+                }
+            }
+        }
+    }
+    std::sort(seen.begin(), seen.end());
+    QList<int> every;
+    for (int i = 0; i < list.all().size(); ++i) {
+        every << i;
+    }
+    if (seen != every || testSite != 1 || tree.size() != 3) {
+        *error = QStringLiteral("登记树不对：%1 个厂站，测试站 %2 个").arg(tree.size()).arg(testSite);
+        return false;
+    }
+    return true;
+}
+
 bool openDatabase(arp::db::Database &db, const QString &driverPath, const QString &schemaPath,
                   const QString &dir, QString *error) {
     const QString iniPath = QDir(dir).filePath(QStringLiteral("query.ini"));
@@ -1037,6 +1110,9 @@ int runQueryCheck(const QStringList &args) {
         arp::db::Database db;
         if (!openDatabase(db, driverPath, schemaPath, dir.path(), &error)) {
             return fail(QStringLiteral("建库失败: %1").arg(error));
+        }
+        if (!checkRegistrationList(db, &error)) {
+            return fail(error);
         }
         RelationalBackend relational(&db);
         /* 旧驱动（ABI 版本 2）没有事务接口，关系库后端逐段自动提交，一批不是原子的。 */
