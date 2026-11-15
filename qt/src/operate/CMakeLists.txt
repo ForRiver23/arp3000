@@ -58,10 +58,10 @@ function(arp_add_sql_driver target_name source_name)
     arp_use_cxx11(${target_name})
 endfunction()
 
-arp_add_sql_driver(arp_db_mysql arp_db_mysql)
-arp_add_sql_driver(arp_db_oracle arp_db_oracle)
-arp_add_sql_driver(arp_db_dameng arp_db_dameng)
-arp_add_sql_driver(arp_db_sqlite arp_db_sqlite)
+arp_add_sql_driver(arp_db_mysql db_mysql)
+arp_add_sql_driver(arp_db_oracle db_oracle)
+arp_add_sql_driver(arp_db_dameng db_dameng)
+arp_add_sql_driver(arp_db_sqlite db_sqlite)
 
 # 版本探针只给配置检查用，不是数据库驱动，也不链 Sql。
 add_library(arp_db_version_probe MODULE db/version_probe.cpp)
