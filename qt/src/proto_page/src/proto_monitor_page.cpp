@@ -21,6 +21,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
@@ -82,6 +83,46 @@ bool rawContains(const QByteArray &raw, const QByteArray &needle) {
     return false;
 }
 
+/* 端口信息 = 宿主给的（名称、规约名）叠上监视通道报来的状态（通断、断开起始、累计收发）。
+ * 宿主的端口表是只读的，状态由页面自己记一份。 */
+class MergedPortDirectory : public PortDirectory {
+public:
+    void setBase(const PortDirectory *base) { m_base = base; }
+    void setStatus(const proto_debug::PortStatus &status) {
+        m_statuses.insert(status.portId, status);
+    }
+    bool portInfo(qint64 portId, PortInfo *info) const override {
+        const bool named = m_base != nullptr && m_base->portInfo(portId, info);
+        QHash<qint64, proto_debug::PortStatus>::const_iterator it = m_statuses.constFind(portId);
+        if (it == m_statuses.constEnd()) {
+            return named;
+        }
+        switch (it.value().link) {
+            case proto_debug::kPortLinkUp:
+                info->link = PortLink::Up;
+                break;
+            case proto_debug::kPortLinkDown:
+                info->link = PortLink::Down;
+                break;
+            case proto_debug::kPortLinkUnknown:
+                info->link = PortLink::Unknown;
+                break;
+        }
+        info->downSince = it.value().downSince;
+        if (it.value().receivedTotal >= 0) {
+            info->receivedTotal = it.value().receivedTotal;
+        }
+        if (it.value().sentTotal >= 0) {
+            info->sentTotal = it.value().sentTotal;
+        }
+        return true;
+    }
+
+private:
+    const PortDirectory *m_base = nullptr;
+    QHash<qint64, proto_debug::PortStatus> m_statuses;
+};
+
 void trimFront(MonitorRecordList *records, int *dropped) {
     if (records->size() <= ProtoMonitorPage::kRecordLimit) {
         return;
@@ -114,6 +155,7 @@ ProtoMonitorPage::ProtoMonitorPage(QWidget *parent)
       m_countLabel(nullptr),
       m_linkTimer(new QTimer(this)),
       m_subscriber(nullptr),
+      m_merged(new MergedPortDirectory),
       m_settings(nullptr),
       m_newSinceStop(0),
       m_droppedWhilePaused(0),
@@ -130,6 +172,8 @@ ProtoMonitorPage::ProtoMonitorPage(QWidget *parent)
     layout->addWidget(buildToolbar());
     layout->addWidget(buildBody(), 1);
     bindTable();
+    m_model->setPortDirectory(m_merged.get());
+    m_tree->setPortDirectory(m_merged.get());
     m_linkTimer->setInterval(1000);
     connect(m_linkTimer, &QTimer::timeout, m_tree, &MonitorPortTree::refreshLinks);
     m_linkTimer->start();
@@ -323,6 +367,8 @@ void ProtoMonitorPage::attachLive(const QString &channelName) {
             [this](const QVector<proto_debug::DebugRecord> &records) { appendRecords(records); });
         connect(m_subscriber, &proto_debug::MonitorSubscriber::connectedChanged, this,
                 &ProtoMonitorPage::onLiveConnected);
+        connect(m_subscriber, &proto_debug::MonitorSubscriber::portStatusReceived, this,
+                &ProtoMonitorPage::onPortStatus);
     }
     onLiveConnected(false);
     m_subscriber->start(channelName);
@@ -360,8 +406,9 @@ void ProtoMonitorPage::setSettings(QSettings *settings) {
 
 void ProtoMonitorPage::setPortDirectory(std::unique_ptr<PortDirectory> directory) {
     m_directory = std::move(directory);
-    m_model->setPortDirectory(m_directory.get());
-    m_tree->setPortDirectory(m_directory.get());
+    static_cast<MergedPortDirectory *>(m_merged.get())->setBase(m_directory.get());
+    m_model->setPortDirectory(m_merged.get());
+    m_tree->setPortDirectory(m_merged.get());
     refreshDetail();
 }
 
@@ -609,9 +656,9 @@ bool ProtoMonitorPage::saveRecords(const QString &path, SaveScope scope, SaveFor
                                    QString *error) {
     const MonitorRecordList &records = scope == SaveScope::All ? m_records : m_model->records();
     if (format == SaveFormat::Csv) {
-        return MonitorRecordFile::writeCsv(path, records, m_directory.get(), error);
+        return MonitorRecordFile::writeCsv(path, records, m_merged.get(), error);
     }
-    return MonitorRecordFile::writeText(path, records, m_directory.get(), error);
+    return MonitorRecordFile::writeText(path, records, m_merged.get(), error);
 }
 
 void ProtoMonitorPage::chooseSave(SaveScope scope, SaveFormat format) {
@@ -760,7 +807,20 @@ QWidget *ProtoMonitorPage::openRecordWindow(int row) {
 }
 
 QString ProtoMonitorPage::recordPortLabel(const MonitorRecord &record) const {
-    return ProtoPageUi::recordPortText(record, m_directory.get());
+    return ProtoPageUi::recordPortText(record, m_merged.get());
+}
+
+/* 监视通道报来的端口状态（连上时全部端口，之后变了的；通道断了时全改为不知道）：叠到端口信息上，
+ * 还没有报文的端口也列进端口树，状态灯、断开时长和累计收发随之重画。 */
+void ProtoMonitorPage::onPortStatus(const QVector<proto_debug::PortStatus> &statuses) {
+    MergedPortDirectory *merged = static_cast<MergedPortDirectory *>(m_merged.get());
+    QList<qint64> ports;
+    for (int i = 0; i < statuses.size(); ++i) {
+        merged->setStatus(statuses.at(i));
+        ports << statuses.at(i).portId;
+    }
+    m_tree->addPorts(ports);
+    m_tree->refreshLinks();
 }
 
 void ProtoMonitorPage::resizeEvent(QResizeEvent *event) {

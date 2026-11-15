@@ -69,6 +69,7 @@
 
 实现时的处理（2026-11-15）：
 
+- 2026-11-15 之后：前置通讯分道补了第 1～3 条（`proto_debug::parseRecordFields`；监视通道的端口状态 `PortStatus`，含通断、断开起始、累计收发），已接上（`basicFields` 挂字段，`ProtoMonitorPage::onPortStatus` 叠到端口信息上）。下面是先做适配层时的说明。
 - 第 1 条：适配层 `RecordFieldParser::parseFields`（`record_field_parser.h`，`ParsedField` 带层级、字节偏移、字节数、名称、取值）。没有提供时解析树写一行助记加记录本身的项（时间、方向、模块、端口、类别、长度、双网通道），助记那一项对应全部原文。
 - 第 2 条：适配层 `PortDirectory`（`port_directory.h`）。名称和规约名由客户端从配置库读 `CFGCOMMPORT`、`PROTOCOLS`；通断和断开起始时间还没有来源，端口树不画灯、不写断开时长。
 - 第 3 条：先按「只统计窗口打开以后收到的（界面自己数）」做，写进了模块 README；`PortInfo` 留了累计计数两项，发布方给了就改写累计数。
