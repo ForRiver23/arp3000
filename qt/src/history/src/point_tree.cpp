@@ -98,9 +98,7 @@ void PointTree::rebuild() {
     list.setRegistrations(m_registrations);
     const QList<hisstore::SiteGroup> sites = list.tree();
     const QString unnamed = tr("（未命名）");
-    const auto named = [&unnamed](const QString &name) {
-        return name.isEmpty() ? unnamed : name;
-    };
+    const auto named = [&unnamed](const QString &name) { return name.isEmpty() ? unnamed : name; };
     for (int s = 0; s < sites.size(); ++s) {
         QTreeWidgetItem *site = new QTreeWidgetItem(m_tree);
         site->setText(0, named(sites.at(s).SITENAME));

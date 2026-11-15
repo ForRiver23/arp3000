@@ -128,7 +128,8 @@ QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint
             const QVector<hisstore::BucketStats> buckets =
                 hisstore::aggregateBuckets(series.at(s).points, starts, toMs, nullptr);
             for (int b = 0; b < count && b < buckets.size(); ++b) {
-                rows[b].cells << bucketCell(buckets.at(b), value, isMeter(series.at(s).registration));
+                rows[b].cells << bucketCell(buckets.at(b), value,
+                                            isMeter(series.at(s).registration));
             }
         }
         return rows;

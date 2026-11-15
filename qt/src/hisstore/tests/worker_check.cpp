@@ -89,8 +89,10 @@ bool writeData(db::Database *db, QString *error) {
                     segment.points << HistoryPoint(at, CurveCodec::missingValue(),
                                                    scada::quality::Invalid);
                 } else {
-                    const quint64 noise = (static_cast<quint64>(at / kMsPerMinute) * 2654435761ULL) >> 9;
-                    segment.points << HistoryPoint(at, 100.0 + link + static_cast<double>(noise % 64) / 8.0, 0);
+                    const quint64 noise =
+                        (static_cast<quint64>(at / kMsPerMinute) * 2654435761ULL) >> 9;
+                    segment.points << HistoryPoint(
+                        at, 100.0 + link + static_cast<double>(noise % 64) / 8.0, 0);
                 }
             }
             batch << segment;
@@ -159,7 +161,8 @@ bool bits(double a, double b) {
 bool sameBucket(const BucketStats &a, const BucketStats &b) {
     return a.startMs == b.startMs && a.endMs == b.endMs
            && a.aggregate.hasValue == b.aggregate.hasValue
-           && a.aggregate.validMs == b.aggregate.validMs && bits(a.aggregate.avgValue, b.aggregate.avgValue)
+           && a.aggregate.validMs == b.aggregate.validMs
+           && bits(a.aggregate.avgValue, b.aggregate.avgValue)
            && bits(a.aggregate.maxValue, b.aggregate.maxValue)
            && bits(a.aggregate.minValue, b.aggregate.minValue) && a.sampleCount == b.sampleCount
            && bits(a.integral, b.integral);
@@ -171,7 +174,8 @@ bool sameOutcome(const Outcome &a, const Outcome &b) {
         return false;
     }
     for (int k = 0; k < a.buckets.size(); ++k) {
-        if (a.buckets.at(k).size() != b.buckets.at(k).size() || !sameBucket(a.totals.at(k), b.totals.at(k))) {
+        if (a.buckets.at(k).size() != b.buckets.at(k).size()
+            || !sameBucket(a.totals.at(k), b.totals.at(k))) {
             return false;
         }
         for (int i = 0; i < a.buckets.at(k).size(); ++i) {
@@ -204,7 +208,8 @@ void checkOwnConnections(db::Database *db, const Outcome &expected) {
         workers.back()->useDatabase(db);
         std::shared_ptr<Outcome> outcome(new Outcome);
         outcomes.push_back(outcome);
-        tickets << workers.back()->submit([outcome, db](const QueryContext &context, QString *error) {
+        tickets << workers.back()->submit([outcome, db](const QueryContext &context,
+                                                        QString *error) {
             outcome->ownConnection = context.database() != nullptr && context.database() != db
                                      && context.database()->isOpen();
             return runQueries(context.backend(), &context, outcome.get(), error);
@@ -216,7 +221,8 @@ void checkOwnConnections(db::Database *db, const Outcome &expected) {
     expect(runQueries(&backend, nullptr, &mainThread, &error),
            QStringLiteral("工作线程跑的时候主线程的连接查不了：%1").arg(error));
     for (int i = 0; i < 4; ++i) {
-        expect(workers.at(i)->wait(tickets.at(i), 60000), QStringLiteral("工作线程 %1 一分钟没跑完").arg(i));
+        expect(workers.at(i)->wait(tickets.at(i), 60000),
+               QStringLiteral("工作线程 %1 一分钟没跑完").arg(i));
         expect(outcomes.at(i)->ownConnection,
                QStringLiteral("工作线程 %1 用的不是自己开的连接").arg(i));
         expect(sameOutcome(*outcomes.at(i), expected),
@@ -281,9 +287,11 @@ void checkResponsive(db::Database *db, const Outcome &expected) {
     expect(finished && finishedOk && finishedOn == QCoreApplication::instance()->thread(),
            QStringLiteral("finished 没有在主线程收到或查询失败"));
     expect(sameOutcome(*outcome, expected), QStringLiteral("后台查询的结果不对"));
-    expect(ticks >= 3, QStringLiteral("查询 %1 毫秒期间主线程的定时器只走了 %2 次").arg(queryMs).arg(ticks));
-    std::printf("%s: 后台查询 %lld 毫秒，期间主线程定时器走了 %d 次，最长间隔 %lld 毫秒\n", kProgramName,
-                static_cast<long long>(queryMs), ticks, static_cast<long long>(longestGap));
+    expect(ticks >= 3,
+           QStringLiteral("查询 %1 毫秒期间主线程的定时器只走了 %2 次").arg(queryMs).arg(ticks));
+    std::printf("%s: 后台查询 %lld 毫秒，期间主线程定时器走了 %d 次，最长间隔 %lld 毫秒\n",
+                kProgramName, static_cast<long long>(queryMs), ticks,
+                static_cast<long long>(longestGap));
 }
 
 /* 只留最新的：正在跑的被取代后停下，还没开始的作废。 */
@@ -422,7 +430,8 @@ int main(int argc, char *argv[]) {
         return exitCode;
     }
     if (cli.positional().size() != 2) {
-        std::fprintf(stderr, "%s: 需要两个参数：驱动路径和建库脚本，用 --help 查看用法\n", kProgramName);
+        std::fprintf(stderr, "%s: 需要两个参数：驱动路径和建库脚本，用 --help 查看用法\n",
+                     kProgramName);
         return arp::core::kExitUsage;
     }
     const QStringList args = QCoreApplication::arguments();

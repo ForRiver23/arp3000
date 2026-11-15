@@ -442,7 +442,8 @@ EnergyDelta refEnergyFrom(const Truth &truth, qint64 lookFrom, qint64 t1, qint64
     }
     if (baseIndex < 0) {
         for (int i = 0; i < stored.size() && baseIndex < 0; ++i) {
-            if (stored.at(i).timeMs > t1 && stored.at(i).timeMs <= t2 && refGood(true, stored.at(i))) {
+            if (stored.at(i).timeMs > t1 && stored.at(i).timeMs <= t2
+                && refGood(true, stored.at(i))) {
                 baseIndex = i;
             }
         }
@@ -516,7 +517,8 @@ QList<qint64> refBucketStarts(qint64 fromMs, qint64 toMs, BucketWidth width) {
     QList<qint64> out;
     out << fromMs;
     if (width == BucketWidth::Day) {
-        for (QDate day = QDateTime::fromMSecsSinceEpoch(fromMs).date().addDays(1);; day = day.addDays(1)) {
+        for (QDate day = QDateTime::fromMSecsSinceEpoch(fromMs).date().addDays(1);;
+             day = day.addDays(1)) {
             const qint64 at = QDateTime(day, QTime(0, 0)).toMSecsSinceEpoch();
             if (at >= toMs) {
                 break;
@@ -527,7 +529,8 @@ QList<qint64> refBucketStarts(qint64 fromMs, qint64 toMs, BucketWidth width) {
     }
     const qint64 step = width == BucketWidth::Minute ? 60000 : 15 * 60000;
     for (qint64 at = (fromMs / step + 1) * step; at < toMs; at += step) {
-        if (width == BucketWidth::Minute || QDateTime::fromMSecsSinceEpoch(at).time().minute() == 0) {
+        if (width == BucketWidth::Minute
+            || QDateTime::fromMSecsSinceEpoch(at).time().minute() == 0) {
             out << at;
         }
     }
@@ -697,7 +700,8 @@ bool checkBuckets(HistoryQuery &query, const QList<Truth> &truths, qint64 t1, qi
             continue;
         }
         const Truth &truth = truths.at(k < truths.size() ? k : 0);
-        const qint64 lookFrom = segmentStartOf(truth.storeMode, t1) - segmentLengthMs(truth.storeMode);
+        const qint64 lookFrom =
+            segmentStartOf(truth.storeMode, t1) - segmentLengthMs(truth.storeMode);
         for (int b = 0; b < got.size(); ++b) {
             const qint64 end = b + 1 < starts.size() ? starts.at(b + 1) : t2;
             if (!sameBucket(got.at(b), truth, lookFrom, starts.at(b), end)) {
@@ -727,7 +731,8 @@ bool checkBuckets(HistoryQuery &query, const QList<Truth> &truths, qint64 t1, qi
     }
     if (starts.size() >= 3) {
         CollectSink stopping(keys.size(), 2);
-        if (query.buckets(keys, starts, t2, &stopping, nullptr, &queryError) || stopping.m_calls != 2) {
+        if (query.buckets(keys, starts, t2, &stopping, nullptr, &queryError)
+            || stopping.m_calls != 2) {
             *error = QStringLiteral("sink 要求停止后还在交桶（%1 次）%2").arg(stopping.m_calls).arg(where);
             return false;
         }
@@ -765,7 +770,8 @@ bool checkRawRanges(HistoryQuery &query, const QList<Truth> &truths, qint64 t1, 
                                              : refRawRange(truths.at(truthOf.at(k)).points, t1, t2);
         bool same = got.at(k).size() == want.size();
         for (int i = 0; same && i < want.size(); ++i) {
-            same = got.at(k).at(i).timeMs == want.at(i).timeMs && sameState(got.at(k).at(i), want.at(i));
+            same = got.at(k).at(i).timeMs == want.at(i).timeMs
+                   && sameState(got.at(k).at(i), want.at(i));
         }
         if (!same) {
             *error = QStringLiteral("rawRanges 第 %1 份与参考不一致 [%2,%3)").arg(k).arg(t1).arg(t2);
@@ -988,10 +994,11 @@ bool checkRegistrationList(arp::db::Database &db, QString *error) {
         "(25, 3, 602, '出线电量', 2, 1, '测试站', '进线', '电能表')",
     };
     for (int i = 0; i < 6; ++i) {
-        if (!db.exec(QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, STOREMODE, "
-                                    "STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) VALUES ")
-                         + QString::fromUtf8(rows[i]),
-                     error)) {
+        if (!db.exec(
+                QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, STOREMODE, "
+                               "STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) VALUES ")
+                    + QString::fromUtf8(rows[i]),
+                error)) {
             return false;
         }
     }
@@ -1074,9 +1081,11 @@ bool openDatabase(arp::db::Database &db, const QString &driverPath, const QStrin
     QList<DbParam> secondRow;
     secondRow << second.at(0) << second.at(0) << second.at(1) << second.at(2);
     QList<DbParam> thirdRow;
-    thirdRow << DbParam::integerParam(12) << DbParam::integerParam(12) << minute.at(1) << minute.at(2);
+    thirdRow << DbParam::integerParam(12) << DbParam::integerParam(12) << minute.at(1)
+             << minute.at(2);
     QList<DbParam> meterRow;
-    meterRow << DbParam::integerParam(13) << DbParam::integerParam(13) << minute.at(1) << minute.at(2);
+    meterRow << DbParam::integerParam(13) << DbParam::integerParam(13) << minute.at(1)
+             << minute.at(2);
     return db.execParams(insert, minuteRow, error) && db.execParams(insert, secondRow, error)
            && db.execParams(insert, thirdRow, error) && db.execParams(insert, meterRow, error);
 }

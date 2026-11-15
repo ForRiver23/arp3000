@@ -102,7 +102,8 @@ qint64 dayStart(const QDate &first, int day) {
 /* 合成数据的值：日周期的正弦加登记号，再加每分钟都变的抖动（最坏情况：每个时段都是变化点），k/8 精确表示。 */
 double analogValue(qint64 linkId, qint64 timeMs) {
     const double phase = static_cast<double>(timeMs % 86400000) / 86400000.0;
-    const quint64 jitter = (static_cast<quint64>(timeMs / kMsPerMinute + linkId) * 2654435761ULL) >> 7;
+    const quint64 jitter =
+        (static_cast<quint64>(timeMs / kMsPerMinute + linkId) * 2654435761ULL) >> 7;
     return std::floor((100.0 + 10.0 * std::sin(6.283185307179586 * phase) + linkId) * 8.0) / 8.0
            + static_cast<double>(jitter % 16) / 8.0;
 }
@@ -217,7 +218,8 @@ void benchMulti(HistoryQuery *query, const QList<SeriesKey> &keys, qint64 fromMs
         same = samePoints(single.at(i), multi.at(i));
     }
     expect(same, QStringLiteral("%1：rawRanges 与逐个 rawRange 不一致").arg(label));
-    report(QStringLiteral("多登记读 %1：%2 个登记，%3 个点；逐个 rawRange %4 ms，一次 rawRanges %5 ms%6")
+    report(QStringLiteral(
+               "多登记读 %1：%2 个登记，%3 个点；逐个 rawRange %4 ms，一次 rawRanges %5 ms%6")
                .arg(label)
                .arg(keys.size())
                .arg(points)
@@ -399,14 +401,15 @@ void benchWorker(db::Database *db, HistoryQuery *query, const QList<SeriesKey> &
                && direct.at(i).aggregate.validMs == totals->at(i).aggregate.validMs;
     }
     expect(same, QStringLiteral("%1：工作线程算的与界面线程算的不一致：%2").arg(label, error));
-    report(QStringLiteral("工作线程 %1：界面线程里直接算 %2 ms（界面停这么久）；交给工作线程 %3 ms，"
-                          "期间界面定时器走了 %4 次，最长间隔 %5 ms%6")
-               .arg(label)
-               .arg(directMs)
-               .arg(workerMs)
-               .arg(ticks)
-               .arg(longest)
-               .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
+    report(
+        QStringLiteral("工作线程 %1：界面线程里直接算 %2 ms（界面停这么久）；交给工作线程 %3 ms，"
+                       "期间界面定时器走了 %4 次，最长间隔 %5 ms%6")
+            .arg(label)
+            .arg(directMs)
+            .arg(workerMs)
+            .arg(ticks)
+            .arg(longest)
+            .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
 }
 
 /* 表底增量：读全再算与逐段累计的耗时，结果相同。 */
@@ -431,14 +434,16 @@ void benchEnergy(HistoryQuery *query, qint64 fromMs, qint64 toMs, const QString 
     expect(streamed.resets.size() == 1, QStringLiteral("%1：回零应当正好一次，实际 %2 次")
                                             .arg(label)
                                             .arg(streamed.resets.size()));
-    report(QStringLiteral("表底增量 %1：读全再算 %2 ms（内存里 %3 个点），逐段累计 %4 ms；增量 %5，回零 %6 次%7")
-               .arg(label)
-               .arg(loadMs)
-               .arg(points.size())
-               .arg(streamMs)
-               .arg(streamed.delta, 0, 'f', 1)
-               .arg(streamed.resets.size())
-               .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
+    report(
+        QStringLiteral(
+            "表底增量 %1：读全再算 %2 ms（内存里 %3 个点），逐段累计 %4 ms；增量 %5，回零 %6 次%7")
+            .arg(label)
+            .arg(loadMs)
+            .arg(points.size())
+            .arg(streamMs)
+            .arg(streamed.delta, 0, 'f', 1)
+            .arg(streamed.resets.size())
+            .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
 }
 
 /* 登记清单：成批写 R 条登记，再计时读进来、建树。 */
@@ -528,7 +533,8 @@ int run(const Options &options) {
         std::fprintf(stderr, "%s: 写数据失败：%s\n", kProgramName, error.toUtf8().constData());
         return 1;
     }
-    report(QStringLiteral("写数据：分钟级 %1 个登记 × %2 天，秒级 %3 个登记 × %4 天（每 %5 秒一个点），%6 ms")
+    report(QStringLiteral(
+               "写数据：分钟级 %1 个登记 × %2 天，秒级 %3 个登记 × %4 天（每 %5 秒一个点），%6 ms")
                .arg(options.links)
                .arg(options.days)
                .arg(options.secondLinks)
@@ -566,7 +572,8 @@ int run(const Options &options) {
         benchMulti(&query, secondKeys, fromMs, dayStart(first, options.secondDays),
                    QStringLiteral("秒级 %1 天").arg(options.secondDays));
         benchBuckets(&query, secondKeys, fromMs, dayStart(first, options.secondDays),
-                     BucketWidth::Hour, options.oldDays, QStringLiteral("秒级 %1 天整点桶").arg(options.secondDays));
+                     BucketWidth::Hour, options.oldDays,
+                     QStringLiteral("秒级 %1 天整点桶").arg(options.secondDays));
     }
     return failures == 0 ? 0 : 1;
 }
@@ -597,7 +604,8 @@ int main(int argc, char *argv[]) {
     arp::core::Cli cli(kProgramName,
                        "用法：arp_hisstore_query_perf_check --driver <arp_db_sqlite> --schema "
                        "<01_schema.sql> [选项]\n"
-                       "历史查询的性能实测：多登记一次读、表底增量、按桶聚合、登记清单，并核对与改前做法的结果一致。");
+                       "历史查询的性能实测：多登记一次读、表底增量、按桶聚合、登记清单，并核对与改"
+                       "前做法的结果一致。");
     cli.addOption("links", true, "分钟级登记数，缺省 8");
     cli.addOption("days", true, "分钟级数据的天数，缺省 31");
     cli.addOption("second-links", true, "秒级登记数，缺省 4");

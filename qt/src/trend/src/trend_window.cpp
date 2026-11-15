@@ -560,11 +560,10 @@ TrendWindow::LoadStart TrendWindow::startLoad(QString *error) {
     load->fromMs = m_queryFrom;
     load->toMs = m_queryTo;
     load->mode = drawModeFor(span);
-    load->bucketGranularity =
-        static_cast<TrendGranularity>(m_granularity->currentData().toInt()) ==
-                TrendGranularity::DayStats
-            ? history::Granularity::Day
-            : history::Granularity::Hour;
+    load->bucketGranularity = static_cast<TrendGranularity>(m_granularity->currentData().toInt()) ==
+                                      TrendGranularity::DayStats
+                                  ? history::Granularity::Day
+                                  : history::Granularity::Hour;
     for (int i = 0; i < points.size(); ++i) {
         load->curves << makeCurve(points.at(i), i);
     }
@@ -593,14 +592,13 @@ TrendWindow::LoadStart TrendWindow::startLoad(QString *error) {
         }
     }
     m_pending = load;
-    m_pendingTicket =
-        m_worker->submit([load](const hisstore::QueryContext &context, QString *error) {
-            return loadCurves(context.backend(), &load->curves, load->fromMs, load->toMs,
-                              load->mode, load->bucketGranularity, error) &&
-                   loadCurves(context.backend(), &load->overlay, load->fromMs - load->shiftMs,
-                              load->toMs - load->shiftMs, load->mode, load->bucketGranularity,
-                              error);
-        });
+    m_pendingTicket = m_worker->submit([load](const hisstore::QueryContext &context,
+                                              QString *error) {
+        return loadCurves(context.backend(), &load->curves, load->fromMs, load->toMs, load->mode,
+                          load->bucketGranularity, error) &&
+               loadCurves(context.backend(), &load->overlay, load->fromMs - load->shiftMs,
+                          load->toMs - load->shiftMs, load->mode, load->bucketGranularity, error);
+    });
     setStatus(tr("正在读取……"), false);
     return LoadStart::Submitted;
 }
