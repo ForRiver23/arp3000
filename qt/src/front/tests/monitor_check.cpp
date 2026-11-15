@@ -1,4 +1,5 @@
 // arp_front_monitor_check：报文监视的切帧和归类。不起进程，不连网，只核对字节进、帧和解析出。
+// 同一批帧再交给 proto_debug 的逐字段解析（报文监视页的解析树），核对前置切出的帧都解得开。
 // 前置进程经监视通道推送的端到端核对在 arp_front_process_check 里。
 
 #include <QtCore/QCoreApplication>
@@ -7,6 +8,7 @@
 #include "arp/core/text.h"
 #include "arp/front/frame_note.h"
 #include "arp/front/testing/check_config.h"
+#include "arp/proto_debug/frame_fields.h"
 
 namespace {
 
@@ -26,9 +28,36 @@ QByteArray hex(const char* text)
     return QByteArray::fromHex(QByteArray(text));
 }
 
-void expectNote(arp::front::PortKind kind, const char* frame, bool sent,
-                arp::proto_debug::MessageCategory category, const QString& brief)
+// 端口的规约编号：与 portKindOf 互为反查。
+qint64 protocolIdOf(arp::front::PortKind kind)
 {
+    switch (kind) {
+        case arp::front::PortKind::Iec104:
+            return arp::proto_debug::kProtocolIdIec104;
+        case arp::front::PortKind::ModbusTcp:
+            return arp::proto_debug::kProtocolIdModbusTcp;
+        case arp::front::PortKind::ModbusRtu:
+            return arp::front::kProtocolIdModbusRtu;
+        case arp::front::PortKind::Iec103:
+            return arp::front::kProtocolIdIec103;
+        default:
+            return -1;
+    }
+}
+
+void expectNote(arp::front::PortKind kind, const char* frame, bool sent,
+                arp::proto_debug::MessageCategory category, const QString& brief,
+                bool fieldsOk = true)
+{
+    expect(arp::front::portKindOf(protocolIdOf(kind)) == kind,
+           QStringLiteral("规约编号与端口规约对不上"));
+    const arp::proto_debug::FrameFields fields = arp::proto_debug::parseFrameFields(
+        arp::proto_debug::frameProtocolOf(protocolIdOf(kind)), hex(frame), sent);
+    expect(fields.ok == fieldsOk && !fields.fields.isEmpty(),
+           QStringLiteral("逐字段解析%1：%2（%3）")
+               .arg(fieldsOk ? QStringLiteral("失败") : QStringLiteral("应失败却成功"))
+               .arg(QLatin1String(frame))
+               .arg(fields.error));
     const arp::front::FrameNote note = arp::front::describeFrame(kind, hex(frame), sent);
     expect(note.parsed, QStringLiteral("解不开：%1").arg(QLatin1String(frame)));
     expect(note.category == category,
@@ -77,7 +106,8 @@ void checkIec104()
                QStringLiteral("M_SP_NA_1 COT=20"));
     expectNote(kind, "6815040002001e0103000100ea03000100000000000000", false, kCatSoe,
                QStringLiteral("M_SP_TB_1 COT=3"));
-    expectNote(kind, "680e04000200c8010300010001000000", false, kCatRaw, QStringLiteral("TI=200"));
+    expectNote(kind, "680e04000200c8010300010001000000", false, kCatRaw, QStringLiteral("TI=200"),
+               false);
     const arp::front::FrameNote broken = arp::front::describeFrame(kind, hex("68ff0000"), false);
     expect(!broken.parsed && broken.brief.isEmpty(), QStringLiteral("104 坏帧应解不开"));
 }

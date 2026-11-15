@@ -12,5 +12,6 @@
 #include "arp/proto_debug/monitor_channel.h"
 #include "arp/proto_debug/monitor_publisher.h"
 #include "arp/proto_debug/monitor_subscriber.h"
+#include "arp/proto_debug/frame_fields.h"
 
 #endif
