@@ -69,9 +69,23 @@ void MonitorPublisher::publish(const DebugRecord& record) {
     if (frame.size() - 4 > kMaxWireRecordBytes) {
         return;
     }
+    send(frame, false);
+}
+
+void MonitorPublisher::publishPortStatus(const PortStatus& status) {
+    m_ports.insert(status.portId, status);
+    send(framePortStatus(status), true);
+}
+
+QList<PortStatus> MonitorPublisher::portStatuses() const {
+    return m_ports.values();
+}
+
+// 报文在积压超过上限时丢掉；端口状态很少、又不能丢（丢了界面就一直是旧状态），总是写。
+void MonitorPublisher::send(const QByteArray& frame, bool always) {
     for (int i = 0; i < m_clients.size(); ++i) {
         QLocalSocket* client = m_clients.at(i);
-        if (client->bytesToWrite() > kMaxBacklogBytes) {
+        if (!always && client->bytesToWrite() > kMaxBacklogBytes) {
             continue;
         }
         client->write(frame);
@@ -82,6 +96,11 @@ void MonitorPublisher::onNewConnection() {
     while (m_server->hasPendingConnections()) {
         QLocalSocket* client = m_server->nextPendingConnection();
         m_clients.append(client);
+        // 先发全部端口的状态：订阅方中途连上也知道哪些端口通、断了多久。
+        for (QMap<qint64, PortStatus>::const_iterator it = m_ports.constBegin();
+             it != m_ports.constEnd(); ++it) {
+            client->write(framePortStatus(it.value()));
+        }
         connect(client, &QLocalSocket::disconnected, this, [this, client]() {
             m_clients.removeAll(client);
             client->deleteLater();

@@ -12,8 +12,10 @@ namespace proto_debug {
 // 报文监视通道：前置进程把收发的报文推给报文监视页。走本地套接字（Windows 命名管道、
 // Linux Unix 域套接字），只在本机。
 //
-// 线格式：每条记录前面 4 字节大端长度，后面是 encodeRecord 的结果。记录里先写一个版本号，
-// 版本不认识或字段越界的记录整条丢弃，不猜。
+// 线格式：每条前面 4 字节大端长度，后面是内容。内容的第一个字节说明是什么：
+//   1  报文记录（encodeRecord，版本 1）
+//   2  端口状态（encodePortStatus，版本 1）
+// 不认识的、字段越界的整条丢弃，不猜；所以只认报文记录的旧订阅方照样能用。
 
 // 一条记录编码后的长度上限。超过时订阅方认为通道错乱，断开重连。
 const int kMaxWireRecordBytes = 1024 * 1024;
@@ -28,6 +30,11 @@ bool decodeRecord(const QByteArray& bytes, DebugRecord* record);
 
 // 带 4 字节长度头的一帧，直接写到套接字。
 QByteArray frameRecord(const DebugRecord& record);
+
+QByteArray encodePortStatus(const PortStatus& status);
+// 失败时 status 不变。
+bool decodePortStatus(const QByteArray& bytes, PortStatus* status);
+QByteArray framePortStatus(const PortStatus& status);
 
 }  // namespace proto_debug
 }  // namespace arp

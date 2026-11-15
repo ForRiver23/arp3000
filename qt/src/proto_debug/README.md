@@ -9,7 +9,7 @@
 | 目标 | 类型 | 说明 |
 | --- | --- | --- |
 | `arp_proto_debug` | 库 | 链 Qt5 Core、Network |
-| `arp_proto_debug_monitor_check` | 自检 | ctest `proto_debug_monitor`：名称、封存、过滤、缓冲、列、线格式、通道 |
+| `arp_proto_debug_monitor_check` | 自检 | ctest `proto_debug_monitor`：名称、封存、过滤、缓冲、列、线格式、通道、端口状态 |
 | `arp_proto_debug_fields_check` | 自检 | ctest `proto_debug_fields`：逐字段解析的各项与解析失败的位置 |
 
 ## 对应的表
@@ -17,6 +17,25 @@
 记录只带编号和原值：端口 `CFGCOMMPORT.PORTID`、`PORTLOGICID`、`PORTINSECTID`，节点 `RTNODEINFO.NODEID`、
 `NODEALIAID`，板卡 `CFGSECTION.SECTID`，规约编号 `CFGCOMMPORT.PORTPROTOCOLID`；双网通道六项照原值
 （`RTNODEINFO.BDOUBLENET`、`ABFLAG`、`CARD1STATUS`、`CARD2STATUS`，`CFGCOMMPORT.BOUNDNET`、`IFOPENED`）。
+
+## 端口状态（`PortStatus`）
+
+报文监视页的端口树要各端口的通断和断开起始时间（docs/ui/protocol-monitor.md 第 6 节第 2 条）。
+做法是两个方案里的第一个：**监视通道上另发端口状态**，不从实时库取。
+
+- 线格式：每条仍是 4 字节大端长度加内容，内容的第一个字节区分种类：1 是报文记录（`encodeRecord`），
+  2 是端口状态（`encodePortStatus`：端口号 `CFGCOMMPORT.PORTID`、通断、断开起始、累计收帧数、
+  累计发帧数、记下的时刻）。不认识的内容整条丢弃，所以只认报文记录的旧订阅方照样能用。
+- 发布方（`MonitorPublisher::publishPortStatus`）按端口记最新的一份，没有订阅方时也记；订阅方连上时
+  **先发全部端口的状态**（相当于端口清单），之后某个端口的状态变了再发这个端口的。端口状态不受
+  4 MB 积压上限限制（报文会丢，状态不丢）。
+- 订阅方（`MonitorSubscriber`）收到后按端口记下，发 `portStatusReceived`（一次读到的那几条），也可用
+  `portStatus(portId)`、`portStatuses()` 随时查。与发布方断开（前置退出）时各端口的通断改为不知道、
+  断开起始清空，也发 `portStatusReceived`；收发计数留着。
+- 通断：`kPortLinkUp` 通，`kPortLinkDown` 断（带 `downSince`），`kPortLinkUnknown` 不知道。
+  通断的判定和断开起始怎么记由前置决定，见 `qt/src/front/README.md`「报文监视」。
+- 报文监视页的 `PortInfo.link`、`downSince` 直接取这里的通断和断开起始（`kPortLinkUnknown` 对
+  `PortLink::Unknown`）。
 
 ## 逐字段解析（`frame_fields.h`）
 

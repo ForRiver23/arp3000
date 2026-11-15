@@ -23,7 +23,9 @@ class PeerServer;
 //   1. 总召后的遥测、遥信断面，以及 Modbus 轮询得到的遥信、遥测；
 //   2. 对端自发的带时标变位进入 SOE 队列，时标与内容一致；
 //   3. 断开工作侧（A 侧，若 A 为工作侧）后，数据经另一侧继续到达实时库；
-//   4. 报文监视收到两个端口的收发报文：104 端口两侧都有，SOE 那一帧归为 SOE，Modbus 请求和应答都有。
+//   4. 报文监视收到两个端口的收发报文：104 端口两侧都有，SOE 那一帧归为 SOE，Modbus 请求和应答都有；
+//   5. 报文监视收到两个端口的状态都是通；关掉 Modbus 对端后，Modbus 端口变为断，断开起始不早于关的时刻，
+//      104 端口仍通。
 // 总超时 60 秒，全部通过返回 0。
 class FrontProcessCheck : public QObject {
     Q_OBJECT
@@ -39,7 +41,17 @@ private slots:
     void onDeadline();
 
 private:
-    enum class Stage { WaitRtdb, WaitData, WaitSoe, WaitFailover, WaitMonitor, Done, Failed };
+    enum class Stage {
+        WaitRtdb,
+        WaitData,
+        WaitSoe,
+        WaitFailover,
+        WaitMonitor,
+        WaitPortsUp,
+        WaitPortDown,
+        Done,
+        Failed
+    };
 
     // 报文监视里见到的报文，按位记。
     enum MonitorSeen {
@@ -63,7 +75,10 @@ private:
     void chooseActiveSide();
     bool checkFailover();
     void noteMonitorRecords(const QVector<proto_debug::DebugRecord>& records);
+    bool portsUp();
+    bool modbusPortDown();
     QString monitorMissing() const;
+    QString portSummary() const;
     void finish(bool ok, const QString& reason);
     void stopChildren();
 
@@ -86,6 +101,7 @@ private:
     proto_debug::MonitorSubscriber m_monitor;
     int m_monitorSeen;
     int m_monitorRecords;
+    QDateTime m_modbusDropTime;
 };
 
 }  // namespace front

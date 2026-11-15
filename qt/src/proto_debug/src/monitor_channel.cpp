@@ -11,11 +11,22 @@ namespace proto_debug {
 namespace {
 
 const quint8 kWireVersion = 1;
+// 端口状态的第一个字节，与报文记录的版本号错开。
+const quint8 kPortStatusTag = 2;
 const qint64 kNoTime = std::numeric_limits<qint64>::min();
 const int kProfileCount = kProfileDirectIec103 + 1;
 
 bool inRange(qint32 value, int count) {
     return value >= 0 && value < count;
+}
+
+// 前面加 4 字节大端长度。
+QByteArray framed(const QByteArray& payload) {
+    QByteArray frame(4, '\0');
+    qToBigEndian<quint32>(static_cast<quint32>(payload.size()),
+                          reinterpret_cast<uchar*>(frame.data()));
+    frame.append(payload);
+    return frame;
 }
 
 }  // namespace
@@ -88,12 +99,51 @@ bool decodeRecord(const QByteArray& bytes, DebugRecord* record) {
 }
 
 QByteArray frameRecord(const DebugRecord& record) {
-    const QByteArray payload = encodeRecord(record);
-    QByteArray frame(4, '\0');
-    qToBigEndian<quint32>(static_cast<quint32>(payload.size()),
-                          reinterpret_cast<uchar*>(frame.data()));
-    frame.append(payload);
-    return frame;
+    return framed(encodeRecord(record));
+}
+
+QByteArray encodePortStatus(const PortStatus& status) {
+    QByteArray bytes;
+    QDataStream out(&bytes, QIODevice::WriteOnly);
+    out.setVersion(QDataStream::Qt_5_6);
+    const qint64 downSince =
+        status.downSince.isValid() ? status.downSince.toMSecsSinceEpoch() : kNoTime;
+    const qint64 time = status.time.isValid() ? status.time.toMSecsSinceEpoch() : kNoTime;
+    out << kPortStatusTag << status.portId << static_cast<qint32>(status.link) << downSince
+        << status.receivedTotal << status.sentTotal << time;
+    return bytes;
+}
+
+bool decodePortStatus(const QByteArray& bytes, PortStatus* status) {
+    if (status == nullptr) {
+        return false;
+    }
+    QDataStream in(bytes);
+    in.setVersion(QDataStream::Qt_5_6);
+    quint8 tag = 0;
+    in >> tag;
+    if (tag != kPortStatusTag) {
+        return false;
+    }
+    PortStatus decoded;
+    qint32 link = -1;
+    qint64 downSince = kNoTime;
+    qint64 time = kNoTime;
+    in >> decoded.portId >> link >> downSince >> decoded.receivedTotal >> decoded.sentTotal
+        >> time;
+    if (in.status() != QDataStream::Ok || !in.atEnd() || !inRange(link, kPortLinkDown + 1)) {
+        return false;
+    }
+    decoded.link = static_cast<PortLinkState>(link);
+    decoded.downSince =
+        downSince == kNoTime ? QDateTime() : QDateTime::fromMSecsSinceEpoch(downSince, Qt::UTC);
+    decoded.time = time == kNoTime ? QDateTime() : QDateTime::fromMSecsSinceEpoch(time, Qt::UTC);
+    *status = decoded;
+    return true;
+}
+
+QByteArray framePortStatus(const PortStatus& status) {
+    return framed(encodePortStatus(status));
 }
 
 }  // namespace proto_debug

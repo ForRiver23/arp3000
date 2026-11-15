@@ -38,6 +38,9 @@ void DualNetChannel::clear() {
     ifOpened = -1;
 }
 
+PortStatus::PortStatus()
+    : portId(-1), link(kPortLinkUnknown), downSince(), receivedTotal(-1), sentTotal(-1), time() {}
+
 DebugRecord::DebugRecord()
     : time(),
       direction(kDirReceive),

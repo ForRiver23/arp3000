@@ -36,7 +36,37 @@ void MonitorSubscriber::stop() {
     m_retry.stop();
     m_socket->abort();
     m_pending.clear();
+    forgetLinks();
     setConnected(false);
+}
+
+bool MonitorSubscriber::portStatus(qint64 portId, PortStatus* status) const {
+    const QHash<qint64, PortStatus>::const_iterator it = m_ports.constFind(portId);
+    if (it == m_ports.constEnd()) {
+        return false;
+    }
+    *status = it.value();
+    return true;
+}
+
+QList<PortStatus> MonitorSubscriber::portStatuses() const {
+    return m_ports.values();
+}
+
+// 发布方不在了：各端口的通断不再可信，改为不知道；收发计数是发布方启动以来的，留着。
+void MonitorSubscriber::forgetLinks() {
+    QVector<PortStatus> changed;
+    for (QHash<qint64, PortStatus>::iterator it = m_ports.begin(); it != m_ports.end(); ++it) {
+        if (it.value().link == kPortLinkUnknown) {
+            continue;
+        }
+        it.value().link = kPortLinkUnknown;
+        it.value().downSince = QDateTime();
+        changed.append(it.value());
+    }
+    if (!changed.isEmpty()) {
+        emit portStatusReceived(changed);
+    }
 }
 
 QString MonitorSubscriber::channelName() const {
@@ -64,6 +94,7 @@ void MonitorSubscriber::onConnected() {
 void MonitorSubscriber::onReadyRead() {
     m_pending.append(m_socket->readAll());
     QVector<DebugRecord> records;
+    QVector<PortStatus> ports;
     bool broken = false;
     while (m_pending.size() >= 4) {
         const quint32 length =
@@ -76,11 +107,19 @@ void MonitorSubscriber::onReadyRead() {
         if (m_pending.size() < total) {
             break;
         }
+        const QByteArray payload = m_pending.mid(4, static_cast<int>(length));
         DebugRecord record;
-        if (decodeRecord(m_pending.mid(4, static_cast<int>(length)), &record)) {
+        PortStatus port;
+        if (decodeRecord(payload, &record)) {
             records.append(record);
+        } else if (decodePortStatus(payload, &port)) {
+            m_ports.insert(port.portId, port);
+            ports.append(port);
         }
         m_pending.remove(0, total);
+    }
+    if (!ports.isEmpty()) {
+        emit portStatusReceived(ports);
     }
     if (!records.isEmpty()) {
         emit recordsReceived(records);
@@ -93,6 +132,7 @@ void MonitorSubscriber::onReadyRead() {
 
 void MonitorSubscriber::onDisconnected() {
     m_pending.clear();
+    forgetLinks();
     setConnected(false);
     scheduleRetry();
 }

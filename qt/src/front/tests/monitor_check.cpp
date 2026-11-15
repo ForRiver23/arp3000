@@ -1,14 +1,19 @@
 // arp_front_monitor_check：报文监视的切帧和归类。不起进程，不连网，只核对字节进、帧和解析出。
 // 同一批帧再交给 proto_debug 的逐字段解析（报文监视页的解析树），核对前置切出的帧都解得开。
+// 另核对端口状态账本（通断和断开起始时刻怎么记）。
 // 前置进程经监视通道推送的端到端核对在 arp_front_process_check 里。
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QStringList>
+#include <QtCore/QVector>
 
 #include "arp/core/text.h"
 #include "arp/front/frame_note.h"
+#include "arp/front/port_status_tracker.h"
 #include "arp/front/testing/check_config.h"
 #include "arp/proto_debug/frame_fields.h"
+#include "arp/protocol/types.h"
 
 namespace {
 
@@ -137,6 +142,57 @@ void checkModbusAndIec103()
                QStringLiteral("TI=1 COT=1"));
 }
 
+// 端口状态账本：接进来按断开记、断开起始为接进来的时刻；通了清掉断开起始；
+// 通了以后不是 Up 的状态（连接中、停止、超时、断开）都算断，断开起始为断的时刻；
+// 只有通断变了才算变，取走后不再重复。
+void checkPortStatus()
+{
+    using arp::proto_debug::PortStatus;
+    arp::front::PortStatusTracker tracker;
+    const QDateTime t0 = QDateTime::fromMSecsSinceEpoch(1763190000000LL, Qt::UTC);
+    tracker.addPort(1, t0);
+    tracker.addPort(2, t0);
+    tracker.addPort(1, t0.addSecs(5));
+    QVector<PortStatus> changed = tracker.takeChanged(t0);
+    expect(changed.size() == 2 && changed.at(0).portId == 1 && changed.at(1).portId == 2
+               && changed.at(0).link == arp::proto_debug::kPortLinkDown
+               && changed.at(0).downSince == t0 && changed.at(0).time == t0,
+           QStringLiteral("端口接进来应按断开记，断开起始为接进来的时刻"));
+    expect(tracker.takeChanged(t0).isEmpty(), QStringLiteral("取走后不应再有变化"));
+
+    const QDateTime t1 = t0.addSecs(3);
+    expect(!tracker.noteLinkState(1, arp::protocol::LinkStateOpening, t1),
+           QStringLiteral("连接中仍是断，不算变化"));
+    expect(tracker.noteLinkState(1, arp::protocol::LinkStateUp, t1),
+           QStringLiteral("链路建立应算变化"));
+    PortStatus status;
+    expect(tracker.status(1, &status) && status.link == arp::proto_debug::kPortLinkUp
+               && !status.downSince.isValid(),
+           QStringLiteral("通了以后不应有断开起始"));
+    expect(!tracker.noteLinkState(1, arp::protocol::LinkStateUp, t1.addSecs(1)),
+           QStringLiteral("一直通不算变化"));
+
+    const QDateTime t2 = t0.addSecs(60);
+    expect(tracker.noteLinkState(1, arp::protocol::LinkStateTimeout, t2),
+           QStringLiteral("超时应算断"));
+    expect(!tracker.noteLinkState(1, arp::protocol::LinkStateDown, t2.addSecs(1)),
+           QStringLiteral("超时后再报断开不算变化"));
+    changed = tracker.takeChanged(t2.addSecs(2));
+    expect(changed.size() == 1 && changed.at(0).portId == 1
+               && changed.at(0).link == arp::proto_debug::kPortLinkDown
+               && changed.at(0).downSince == t2,
+           QStringLiteral("断开起始应为断的时刻，不随之后的报告后移"));
+    expect(tracker.noteLinkState(2, arp::protocol::LinkStateUp, t2)
+               && tracker.noteLinkState(2, arp::protocol::LinkStateStopped, t2.addSecs(4))
+               && tracker.status(2, &status) && status.link == arp::proto_debug::kPortLinkDown
+               && status.downSince == t2.addSecs(4),
+           QStringLiteral("STOPDT 后的停止应算断"));
+    expect(tracker.noteLinkState(9, arp::protocol::LinkStateUp, t2) && tracker.status(9, &status)
+               && status.link == arp::proto_debug::kPortLinkUp,
+           QStringLiteral("没接过的端口报状态时应先接进来"));
+    expect(!tracker.status(10, &status), QStringLiteral("没接过的端口不应有状态"));
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -151,12 +207,14 @@ int main(int argc, char* argv[])
     checkSplit();
     checkIec104();
     checkModbusAndIec103();
+    checkPortStatus();
     for (int i = 0; i < gProblems.size(); ++i) {
         arp::front::writeErrorLine(kProgram, gProblems.at(i));
     }
     if (!gProblems.isEmpty()) {
         return 1;
     }
-    arp::front::writeStdout(QStringLiteral("PASS: 报文监视切帧与归类（IEC 104、Modbus TCP/RTU、IEC 103）\n"));
+    arp::front::writeStdout(
+        QStringLiteral("PASS: 报文监视切帧与归类（IEC 104、Modbus TCP/RTU、IEC 103），端口状态账本\n"));
     return 0;
 }

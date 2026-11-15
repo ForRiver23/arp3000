@@ -135,6 +135,26 @@ struct ObservedDraft {
     ObservedDraft();
 };
 
+// 端口的通断（报文监视页的端口树画状态灯、写断了多久用）。
+enum PortLinkState {
+    kPortLinkUnknown = 0,  // 不知道：发布方没给，或监视通道断了
+    kPortLinkUp = 1,       // 通：规约链路已建立
+    kPortLinkDown = 2      // 断：规约链路没建立（连不上、超时、对端断开、端口没起来）
+};
+
+// 一个端口的状态。不是报文，不进报文列表：前置在订阅方连上时先发全部端口的，之后状态变化时再发
+// （见 README「端口状态」）。
+struct PortStatus {
+    qint64 portId;          // CFGCOMMPORT.PORTID
+    PortLinkState link;
+    QDateTime downSince;    // link 为断时断开的起始时刻；通或不知道时无效
+    qint64 receivedTotal;   // 前置启动以来收到的帧数（与报文记录一一对应），-1 为没给
+    qint64 sentTotal;       // 前置启动以来发出的帧数，-1 为没给
+    QDateTime time;         // 发布方记下这份状态的时刻
+
+    PortStatus();
+};
+
 const char* moduleName(MonitorModule module);
 const char* categoryName(MessageCategory category);
 const char* directionName(MessageDirection direction);
