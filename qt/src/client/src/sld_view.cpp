@@ -220,7 +220,16 @@ QString SldView::locateNextInterrupted() {
         return QString();
     }
     m_locateIndex = (m_locateIndex + 1) % m_interruptedElements.size();
-    const QString id = m_interruptedElements.at(m_locateIndex);
+    return frameElement(m_interruptedElements.at(m_locateIndex));
+}
+
+QString SldView::locatePoint(bool digital, qint64 pointId) {
+    const QStringList elements =
+        m_refresher != nullptr ? m_refresher->elementsOfPoint(digital, pointId) : QStringList();
+    return elements.isEmpty() ? QString() : frameElement(elements.first());
+}
+
+QString SldView::frameElement(const QString &id) {
     QRectF target;
     const QList<QGraphicsItem *> all = m_scene->items();
     for (int i = 0; i < all.size(); ++i) {

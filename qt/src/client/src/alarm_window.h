@@ -66,6 +66,8 @@ signals:
     void ackRequested(const QList<qint64> &eventIds);
     /* 「设置」：由主窗口弹出声音与弹出的设置。 */
     void settingsRequested();
+    /* 「历史查询」：带上当前分类，由主窗口打开历史查询的事件页。 */
+    void historyRequested(AlarmCategory category);
 
 private slots:
     void onAckAll();

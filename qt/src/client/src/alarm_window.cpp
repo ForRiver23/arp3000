@@ -107,7 +107,9 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     QAction *save = addTool(bar, ui::IconKind::Save, tr("保存"), tr("把当前列表导出为 CSV"));
     QAction *print =
         addTool(bar, ui::IconKind::Print, tr("打印"), tr("打印当前分类的告警列表（先预览）"));
-    QAction *history = addTool(bar, ui::IconKind::History, tr("历史查询"), tr("暂不可用"));
+    QAction *history =
+        addTool(bar, ui::IconKind::History, tr("历史查询"), tr("查当前分类以前的事件（今天起）"));
+    history->setObjectName(QStringLiteral("alarm.history"));
     QAction *settings =
         addTool(bar, ui::IconKind::Settings, tr("设置"), tr("各级告警的响声、次数和自动弹出"));
     print->setObjectName(QStringLiteral("alarm.print"));
@@ -115,7 +117,6 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     QAction *hide = addTool(bar, ui::IconKind::Hide, tr("隐藏"), tr("隐藏告警框，告警继续累计"));
     QAction *sort = addTool(bar, ui::IconKind::Sort, tr("打开排序"), tr("点击表头排序；关闭时按时间倒序"));
     sort->setCheckable(true);
-    history->setEnabled(false);
     // 确认计数放在工具栏外、靠右，窗口窄时也不会被挤进工具栏的溢出菜单。
     m_summary->setObjectName(QStringLiteral("alarm.summary"));
     QWidget *top = new QWidget(this);
@@ -130,6 +131,8 @@ AlarmWindow::AlarmWindow(QWidget *parent)
     connect(save, &QAction::triggered, this, &AlarmWindow::onSave);
     connect(print, &QAction::triggered, this, &AlarmWindow::onPrint);
     connect(settings, &QAction::triggered, this, &AlarmWindow::settingsRequested);
+    connect(history, &QAction::triggered, this,
+            [this]() { emit historyRequested(m_model->filter()); });
     connect(hide, &QAction::triggered, this, &QWidget::hide);
     connect(sort, &QAction::toggled, this, &AlarmWindow::onSortToggled);
 

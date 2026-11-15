@@ -1,0 +1,69 @@
+#include "arp/history/history_window.h"
+
+#include "arp/history/event_page.h"
+#include "arp/history/point_tree.h"
+#include "arp/history/sample_page.h"
+#include "arp/ui/metrics.h"
+
+#include <QTabWidget>
+#include <QVBoxLayout>
+
+namespace arp {
+namespace history {
+
+HistoryWindow::HistoryWindow(QWidget *parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("history.window"));
+    const int gap = ui::Metrics::gap();
+    QVBoxLayout *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName(QStringLiteral("history.tabs"));
+    m_samples = new SamplePage(m_tabs);
+    m_events = new EventPage(m_tabs);
+    m_tabs->addTab(m_samples, tr("采样值"));
+    m_tabs->addTab(m_events, tr("事件"));
+    layout->addWidget(m_tabs);
+    const int chars = fontMetrics().averageCharWidth();
+    resize(chars * 150, fontMetrics().height() * 40);
+    connect(m_samples, &SamplePage::curveRequested, this, &HistoryWindow::curveRequested);
+    connect(m_events, &EventPage::locateRequested, this, &HistoryWindow::locateRequested);
+}
+
+void HistoryWindow::setDatabase(db::Database *db) {
+    m_samples->setDatabase(db);
+    m_events->setDatabase(db);
+}
+
+SamplePage *HistoryWindow::samplePage() const { return m_samples; }
+
+EventPage *HistoryWindow::eventPage() const { return m_events; }
+
+void HistoryWindow::showEvents(const QList<EventCategory> &categories, EventLevel level) {
+    m_tabs->setCurrentWidget(m_events);
+    const QDate today = QDate::currentDate();
+    m_events->setRange(QDateTime(today, QTime(0, 0)), QDateTime(today.addDays(1), QTime(0, 0)));
+    m_events->setCategories(categories);
+    m_events->setLevel(level);
+    QString error;
+    m_events->runQuery(&error);
+}
+
+void HistoryWindow::showSamples(const QList<qint64> &registrationIds, const QDateTime &from,
+                                const QDateTime &to, Granularity granularity) {
+    m_tabs->setCurrentWidget(m_samples);
+    PointTree *tree = m_samples->pointTree();
+    const QList<qint64> before = tree->checkedIds();
+    for (int i = 0; i < before.size(); ++i) {
+        tree->setChecked(before.at(i), false);
+    }
+    for (int i = 0; i < registrationIds.size(); ++i) {
+        tree->setChecked(registrationIds.at(i), true);
+    }
+    m_samples->setRange(from, to);
+    m_samples->setGranularity(granularity);
+    QString error;
+    m_samples->runQuery(&error);
+}
+
+}  // namespace history
+}  // namespace arp

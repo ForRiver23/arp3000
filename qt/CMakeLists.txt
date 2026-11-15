@@ -233,3 +233,9 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/wf/CMakeLists.txt)
     add_subdirectory(src/wf)
 endif()
+
+# 历史数据查询 arp_history（L6 界面分道）：读 hisstore 的历史数据和事件表，排在 hisstore 之后；
+# arp_client 按目标名在生成时解析。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/history/CMakeLists.txt)
+    add_subdirectory(src/history)
+endif()
