@@ -2,8 +2,13 @@
 
 #include "arp/report/report_constants.h"
 #include "arp/report/report_period.h"
+#include "arp/ui/icons.h"
+#include "arp/ui/status_tone.h"
 
+#include <QBrush>
 #include <QDate>
+#include <QGuiApplication>
+#include <QPalette>
 
 namespace arp {
 namespace report {
@@ -89,6 +94,33 @@ QVariant ReportGridModel::data(const QModelIndex &index, int role) const
         }
         return QVariant();
     }
+    if (role == Qt::BackgroundRole) {
+        if (m_mode == EditMode) {
+            const QColor color = kindColor(cell.cellType);
+            return color.isValid() ? QVariant(QBrush(color)) : QVariant();
+        }
+        // 缺数格用通讯中断同色调的淡底：都是「没有数」，与设计时公式格的提醒色分开。
+        if (cell.missing || cell.hasError) {
+            return QBrush(ui::StatusColors::background(QGuiApplication::palette(),
+                                                       ui::StatusTone::CommBreak, true));
+        }
+        if (cell.cellType == kCellTypeTimeLabel) {
+            return QBrush(QGuiApplication::palette().color(QPalette::Button));
+        }
+        return QVariant();
+    }
+    if (role == Qt::DecorationRole && m_mode == EditMode) {
+        if (cell.cellType == kCellTypeTimeLabel) {
+            return ui::Icons::icon(ui::IconKind::History);
+        }
+        if (cell.cellType == kCellTypeSignal) {
+            return ui::Icons::icon(ui::IconKind::Monitor);
+        }
+        return QVariant();
+    }
+    if (role == Qt::TextAlignmentRole && m_mode == RunMode && cell.cellType == kCellTypeTimeLabel) {
+        return QVariant(Qt::AlignCenter);
+    }
     if (role == Qt::TextAlignmentRole && m_mode == RunMode
         && (cell.cellType == kCellTypeSignal || cell.cellType == kCellTypeFormula
             || cell.cellType == kCellTypeStaticNumber)) {
@@ -149,6 +181,22 @@ Qt::ItemFlags ReportGridModel::flags(const QModelIndex &index) const
         f |= Qt::ItemIsEditable;
     }
     return f;
+}
+
+QColor ReportGridModel::kindColor(int cellType)
+{
+    const QPalette palette = QGuiApplication::palette();
+    switch (cellType) {
+    case kCellTypeTimeLabel:
+        return palette.color(QPalette::Button);
+    case kCellTypeSignal:
+        return ui::StatusColors::background(palette, ui::StatusTone::Maintenance, true);
+    case kCellTypeFormula:
+        return ui::StatusColors::background(palette, ui::StatusTone::LowAlarm, true);
+    default:
+        break;
+    }
+    return QColor();
 }
 
 void ReportGridModel::reload()

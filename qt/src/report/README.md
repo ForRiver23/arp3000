@@ -76,15 +76,14 @@
 
 ## 报表页
 
-`ReportPage`：左边是配置库里的报表清单（`REPORTINFOU`，只在旧表里的标「旧表」），中间是网格，右边是单元格属性。
+`ReportPage`：报表窗口，版面与交互见 `docs/ui/rpt-window.md`。分「查看」（缺省）和「设计」两种状态。
 
-- 编辑：新建（日报、月报、年报，起始版面是纵向时间轴、A 列一个周期的时间单元格）、在清单里双击打开、保存、另存为、删除；改名称、周期、时间轴方向。
-- 铺信号：选一块区域，「选信号铺到选区」从 `HTDAYSTORE` 的登记里选（可多选、可筛选）并选取值类型。纵向时间轴每个信号占一列，横向占一行。
-- 时间轴：「选区设为时间轴」把选区第一列（纵向）或第一行（横向）设成偏移 0、1、2… 的时间单元格。
-- 属性：类型、内容、取值类型、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、运行结果和缺数原因。
-- 运行：按日期运行（日期格式随周期），切到运行模式。换报表前有未保存的修改时询问「保存 / 不保存 / 取消」。
+- 查看：左边报表清单（按日报、月报、年报分组，可搜索，只在旧表里的标「旧版」）和所选报表的存档（`WEBREPORT`）；中间标题、结果表格和一行运行情况。前后翻一个周期、选日期、「运行」（换日期不自动运行）；打印、导出、存档。点存档在中间只读显示存档的 HTML。
+- 设计（`setDesignAllowed(true)` 之后才能进，客户端只对维护角色放开）：新建（日报、月报、年报，起始版面是纵向时间轴、A 列一个周期的时间单元格）、保存、另存为、删除；改名称、周期、时间轴方向；公式栏（`fx`）；撤销、重做（整份快照，保存或换报表时清空）；「铺信号…」弹选信号窗（厂站 → 间隔 → 设备 → 点的树，按遥测或遥脉、分钟或秒级过滤，已选列表定顺序，取值类型和小数位对这一批生效）；「设为时间轴」；「运行试算」（在副本上运行，结果只显示在右栏，不改设计内容）。
+- 属性：类型、内容、取值类型、小数位（`XIAOSHUWEI`）、偏移（时间单元格是时段偏移，信号单元格是附加偏移）、试算值和缺数原因。多选时只留取值和小数位，一次改到选中的每个适用的格。
+- 换报表前有未保存的修改时询问「保存 / 不保存 / 取消」。
 
-宿主接口：`new ReportPage` 后 `setDatabase`。`newReport`、`openReport`、`saveReport`、`saveReportAs`、`deleteReport`、`runReport`、`mapSignals`、`fillTimeAxis`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致。版面和外观等界面分道重新设计，控件现在只是按原版面简单摆放。
+宿主接口：`new ReportPage` 后 `setDatabase`、`setDesignAllowed`。`newReport`、`openReport`、`saveReport`、`saveReportAs`、`deleteReport`、`runReport`、`trialRun`、`archiveRun`、`openArchive`、`mapSignals`、`fillTimeAxis`、`refreshReportList`、`registrations` 不弹对话框，供宿主和自检调用；`isModified`、`modifiedChanged`、`pageTitle`、`titleChanged` 与 `docs/ui/studio-frame.md` 第 3 节 `ConfigPage` 的同名接口一致。
 
 ## 导出与存档
 
@@ -163,7 +162,7 @@ Excel 97 风格的子集，写在单元格里以 `=` 开头，存 `CELLINFOU.COM
 |------|----------|------|
 | `arp_report_formula_check` | `report_formula` | 公式（经 `arp_calc` 执行）与整表求值：优先级与比较、文本数字、区域、缺数与错误、舍入、引用写法、碰不到沙箱内部、循环引用与长引用链 |
 | `arp_report_run_check` | `report_run` | 用 hisstore 的 `RelationalBackend` 写入已知曲线，运行日报、月报、年报逐格核对：时刻值、最大、最小、时间加权平均、电量、遥测积分、附加偏移、秒级登记、按 `SIGID` 找登记、无效品质与没有登记、晚于现在为空、月报超出本月为空、公式引用信号、没有数据库。参数同 `report_store` |
-| `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩 |
+| `arp_report_page_check` | `report_page` | `--check`：临时 SQLite 库上走一遍报表页的数据流后退出——新建日报、读登记、铺信号与时间轴、格里写公式、保存、清单刷新、打开、运行读历史、另存为、超长拒绝、删除、没有配置库时不崩；报表窗口——缺省查看、设计要放开、换日期不自动运行、翻周期、存档清单与打开存档、公式栏、撤销重做、试算不改设计、多选改小数位、列宽、左栏收起、选信号窗。`--snap <目录>` 另存四张截图 |
 | `arp_report_export_check` | `report_export` | CSV（BOM、CRLF、加引号）、HTML（转义、标题、缺数）、PDF 文件头、写不了的路径报错；临时 SQLite 库上存档进 `WEBREPORT`、列出、读回 |
 | `arp_report_print_check` | `report_print` | 不用真实打印机，打到 PDF：打印设置的存取与 OLE 日期换算、本机页面设置、两份的页数是一份的两倍、报表页的打印接口；定时自动打印——不到时间不打、到时间打上一期（日报、月报补打）、同一进程与重启后都不重打、第二天再打、没打开的不打、本机开关 |
 | `arp_report_store_check` | `report_store` | 临时 SQLite 库上的存取：新建、读回、按行同步、`RPTTIMECELLU`、不解释的列原样保留（含 NULL）、超长拒绝且库不变、另存为、清单、旧表读入、坏行处理、删除。参数：`<arp_db_sqlite> <01_schema.sql>` |
