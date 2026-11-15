@@ -2,6 +2,7 @@
 #define ARP_PROTO_PAGE_MONITOR_PORT_TREE_H
 
 #include "arp/proto_page/aligned_record.h"
+#include "arp/proto_page/port_directory.h"
 
 #include <QList>
 #include <QMap>
@@ -14,8 +15,6 @@ class QTreeWidgetItem;
 
 namespace arp {
 namespace proto_page {
-
-class PortDirectory;
 
 /*
  * 报文监视左栏（docs/ui/protocol-monitor.md 第 2 节）：按模块分组的端口树，前置规约下每个端口一行，
@@ -38,6 +37,8 @@ public:
     /* 端口名、通断的来源，不拥有，可以为空。 */
     void setPortDirectory(const PortDirectory *directory);
     void noteRecords(const MonitorRecordList &records);
+    /* 发布方报来状态的端口也列出来（还没有报文时）。 */
+    void addPorts(const QList<qint64> &portIds);
     void clearCounts();
     /* 重写通断和断开时长（页面每秒调一次）。 */
     void refreshLinks();
@@ -49,6 +50,8 @@ public:
     QList<qint64> ports() const;
     /* 端口那一行第二列写的字。 */
     QString portStatusText(qint64 portId) const;
+    /* 端口那一行状态灯画的通断。 */
+    PortLink portLink(qint64 portId) const;
     Counts totals() const;
 
 signals:

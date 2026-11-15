@@ -25,6 +25,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -40,6 +41,8 @@
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 
 #include <functional>
 #include <memory>
@@ -369,6 +372,24 @@ void checkDetail(ProtoMonitorPage *page, Checks *checks) {
             hex->toPlainText().startsWith(QStringLiteral("0000  68 04 07 00 00 00")),
         QStringLiteral("选中后原文区不对：") + (hex != nullptr ? hex->toPlainText() : QString()));
     checks->expect(detail->selectField(0) == 6, QStringLiteral("选中整条解析时原文没有全部加底色"));
+    // 104 的记录（演示里 1 号口带规约编号 104）逐字段解析：解析树里有 APCI，选中它时标出 6 个字节。
+    table->selectRow(3);
+    QTreeWidget *fields = detail->findChild<QTreeWidget *>(QStringLiteral("MonitorParseTree"));
+    QStringList names;
+    for (QTreeWidgetItemIterator it(fields); *it != nullptr; ++it) {
+        names << (*it)->text(0);
+    }
+    int apci = -1;
+    for (QTreeWidgetItemIterator it(fields); *it != nullptr && apci < 0; ++it) {
+        if ((*it)->text(0) == QStringLiteral("APCI")) {
+            apci = (*it)->data(0, Qt::UserRole + 1).toInt();
+        }
+    }
+    checks->expect(
+        names.contains(QStringLiteral("IEC 104")) && apci > 0 && detail->selectField(apci) == 6,
+        QStringLiteral("104 报文没有逐字段解析（解析树里没有 IEC 104、APCI）：") +
+            names.join(QLatin1Char(',')));
+    table->selectRow(0);
     page->setFieldParser(std::unique_ptr<arp::proto_page::RecordFieldParser>(new FakeParser));
     checks->expect(detail->selectField(1) == 4,
                    QStringLiteral("选中解析项时原文没有标出对应的 4 个字节"));
@@ -524,6 +545,38 @@ void checkLive(Checks *checks) {
                    QStringLiteral("没有端口名时端口列不是「端口 1」，或解析列不对"));
     checks->expect(page.portTree()->ports() == (QList<qint64>() << 1 << 2),
                    QStringLiteral("端口树没有随报文加上 1、2 号口"));
+
+    // 端口状态（前置报来的通断、断开起始和累计收发）：1 号口断开 65 秒，9 号口通、还没有报文。
+    arp::proto_page::MonitorPortTree *tree = page.portTree();
+    arp::proto_debug::PortStatus down;
+    down.portId = 1;
+    down.link = arp::proto_debug::kPortLinkDown;
+    down.downSince = QDateTime::currentDateTime().addSecs(-65);
+    down.receivedTotal = 1234;
+    down.sentTotal = 56;
+    arp::proto_debug::PortStatus up;
+    up.portId = 9;
+    up.link = arp::proto_debug::kPortLinkUp;
+    up.receivedTotal = 7;
+    up.sentTotal = 8;
+    publisher.publishPortStatus(down);
+    publisher.publishPortStatus(up);
+    const bool statusShown = waitFor([&]() {
+        return tree->ports().contains(9) &&
+               tree->portStatusText(1).startsWith(QStringLiteral("断开 00:01:0"));
+    });
+    checks->expect(statusShown && tree->portLink(1) == arp::proto_page::PortLink::Down &&
+                       tree->portLink(9) == arp::proto_page::PortLink::Up &&
+                       tree->portStatusText(9) == QStringLiteral("收 7  发 8"),
+                   QStringLiteral("端口状态没有画上（断开时长、状态灯、没有报文的端口）：") +
+                       tree->portStatusText(1));
+    down.link = arp::proto_debug::kPortLinkUp;
+    down.downSince = QDateTime();
+    publisher.publishPortStatus(down);
+    checks->expect(
+        waitFor([&]() { return tree->portStatusText(1) == QStringLiteral("收 1234  发 56"); }) &&
+            tree->portLink(1) == arp::proto_page::PortLink::Up,
+        QStringLiteral("恢复后端口没有写前置给的累计收发：") + tree->portStatusText(1));
     page.portTree()->selectPorts(QList<qint64>() << 2);
     publisher.publish(liveRecord(0));
     waitFor([&]() { return count->text() == QStringLiteral("显示 2 / 6 条"); });
@@ -534,6 +587,9 @@ void checkLive(Checks *checks) {
     checks->expect(waitFor([&]() { return !page.liveConnected(); }) &&
                        source->text() == QStringLiteral("前置进程未连上，每秒重试"),
                    QStringLiteral("前置进程退出后来源没有写未连上"));
+    checks->expect(
+        waitFor([&]() { return tree->portLink(1) == arp::proto_page::PortLink::Unknown; }),
+        QStringLiteral("前置进程退出后端口的状态灯没有改为不知道"));
 
     ProtoMonitorPage offline;
     offline.attachLive(QString());
@@ -611,7 +667,14 @@ int runSnap(const QString &dir, const QSize &screen) {
     preparePage(&page, screen);
     QTableView *table = page.findChild<QTableView *>(QStringLiteral("MonitorTableView"));
     table->selectRow(3);
-    page.detail()->selectField(0);
+    QTreeWidget *fields =
+        page.detail()->findChild<QTreeWidget *>(QStringLiteral("MonitorParseTree"));
+    for (QTreeWidgetItemIterator it(fields); *it != nullptr; ++it) {
+        if ((*it)->text(0) == QStringLiteral("ASDU")) {
+            page.detail()->selectField((*it)->data(0, Qt::UserRole + 1).toInt());
+            break;
+        }
+    }
     settle();
     bool ok = saveShot(&page, dir, "protocol-monitor.png");
 

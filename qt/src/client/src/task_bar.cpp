@@ -21,6 +21,8 @@
 #include "arp/operate/db_user_directory.h"
 #include "arp/history/event_page.h"
 #include "arp/history/history_window.h"
+#include "arp/history/sample_page.h"
+#include "arp/trend/trend_window.h"
 #include "arp/proto_debug/monitor_channel.h"
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
@@ -171,6 +173,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_reportWindow(nullptr),
       m_protocolWindow(nullptr),
       m_historyWindow(nullptr),
+      m_trendWindow(nullptr),
       m_startButton(nullptr),
       m_startMenu(nullptr),
       m_menuBanner(nullptr),
@@ -274,8 +277,10 @@ TaskBar::TaskBar(QWidget *parent)
     });
 
     connect(m_sld, &SldView::manualRequested, this, &TaskBar::onManualRequested);
-    m_sld->setExtraMenu(
-        [this](QMenu *menu, const QString &elementId) { addWfActions(menu, elementId); });
+    m_sld->setExtraMenu([this](QMenu *menu, const QString &elementId) {
+        addWfActions(menu, elementId);
+        addCurveAction(menu, elementId);
+    });
     m_sld->setManualNoteLookup(
         [this](const arp::canvas::ElementInfo &info) { return manualNoteOf(info); });
     m_manualReason = [this](int pointType, qint64 pointId) {
@@ -453,6 +458,9 @@ QMenu *TaskBar::buildStartMenu()
     QAction *history = apps->addAction(tr("历史查询"));
     history->setObjectName(QStringLiteral("menu.history"));
     connect(history, &QAction::triggered, this, [this]() { openHistory(); });
+    QAction *trend = apps->addAction(tr("曲线查询"));
+    trend->setObjectName(QStringLiteral("menu.trend"));
+    connect(trend, &QAction::triggered, this, [this]() { openTrend(); });
 
     QMenu *maintenance = menu->addMenu(ui::Icons::icon(ui::IconKind::Settings), tr("维护工具"));
     m_studioAction = maintenance->addAction(tr("组态工具"));
@@ -1084,17 +1092,61 @@ TicketWindow *TaskBar::openTickets()
 }
 
 /* 历史数据和事件都在配置库里（历史数据经 hisstore 的关系库后端读）；没有配置库连接时窗口写明
- * 没有接入。曲线查询还没有接上，「转到曲线」不显示。 */
+ * 没有接入。「转到曲线」打开曲线查询并带上所选点、时间和粒度。 */
 arp::history::HistoryWindow *TaskBar::openHistory()
 {
     return static_cast<arp::history::HistoryWindow *>(
         toolWindow(&m_historyWindow, tr("历史查询"), [this]() -> QWidget * {
             arp::history::HistoryWindow *window = new arp::history::HistoryWindow;
             window->setDatabase(m_reportDb);
+            window->samplePage()->setCurveAvailable(true);
             connect(window, &arp::history::HistoryWindow::locateRequested, this,
                     &TaskBar::locateFromHistory);
+            connect(window, &arp::history::HistoryWindow::curveRequested, this,
+                    [this](const QList<qint64> &ids, const QDateTime &from, const QDateTime &to,
+                           int granularity) {
+                        openTrend()->showCurves(ids, from, to, granularity);
+                    });
             return window;
         }));
+}
+
+/* 曲线查询：历史数据在配置库里（同历史查询），实时滚动取主接线图用的同一份断面。
+ * 统计表右键「查看数据」在历史查询的采样值页打开。 */
+arp::trend::TrendWindow *TaskBar::openTrend()
+{
+    return static_cast<arp::trend::TrendWindow *>(
+        toolWindow(&m_trendWindow, tr("曲线查询"), [this]() -> QWidget * {
+            arp::trend::TrendWindow *window = new arp::trend::TrendWindow;
+            window->setDatabase(m_reportDb);
+            window->setLiveSource(m_source);
+            connect(window, &arp::trend::TrendWindow::dataRequested, this,
+                    [this](const QList<qint64> &ids, const QDateTime &from, const QDateTime &to,
+                           int granularity) {
+                        openHistory()->showSamples(
+                            ids, from, to, static_cast<arp::history::Granularity>(granularity));
+                    });
+            return window;
+        }));
+}
+
+/* 主接线图上遥测图元的右键「曲线」：这个遥测点当天的曲线。 */
+void TaskBar::addCurveAction(QMenu *menu, const QString &elementId)
+{
+    arp::canvas::ElementBinding binding;
+    if (m_refresher == nullptr || !m_refresher->bindingOf(elementId, &binding) ||
+        binding.kind != arp::canvas::RuntimeKind::Telemetry || binding.analogPointId <= 0) {
+        return;
+    }
+    QAction *curve = menu->addAction(ui::Icons::icon(ui::IconKind::Diagram), tr("曲线"));
+    curve->setObjectName(QStringLiteral("sld.curve"));
+    const qint64 pointId = binding.analogPointId;
+    connect(curve, &QAction::triggered, this, [this, pointId]() {
+        QString error;
+        if (!openTrend()->showSignal(arp::history::kSigTypeAnalog, pointId, &error)) {
+            m_messageLabel->setText(error);
+        }
+    });
 }
 
 void TaskBar::openHistoryFor(AlarmCategory category)
@@ -1216,6 +1268,11 @@ void TaskBar::attachLive(const QString &instanceName, const arp::canvas::Runtime
 void TaskBar::attachSource(arp::realtime::LiveDataSource *source, const arp::canvas::RuntimeCatalog &catalog)
 {
     m_source = source;
+    // 曲线查询已经开着时换上新的断面（它的实时滚动与主接线图用同一份）。
+    arp::trend::TrendWindow *trend = qobject_cast<arp::trend::TrendWindow *>(m_trendWindow);
+    if (trend != nullptr) {
+        trend->setLiveSource(source);
+    }
     m_refresher = new arp::canvas::SldRefresher(this);
     m_refresher->setSource(source);
     m_refresher->setBindings(arp::canvas::compileBindings(m_sld->document().sceneData(), catalog));

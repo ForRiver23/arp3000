@@ -4,6 +4,7 @@
 #include "arp/proto_page/aligned_record.h"
 #include "arp/proto_page/monitor_view_filter.h"
 
+#include <QVector>
 #include <QWidget>
 
 #include <memory>
@@ -22,6 +23,7 @@ class QToolButton;
 namespace arp {
 namespace proto_debug {
 class MonitorSubscriber;
+struct PortStatus;
 }
 
 namespace proto_page {
@@ -127,6 +129,7 @@ private:
     void chooseSave(SaveScope scope, SaveFormat format);
     void chooseOpen();
     void applyNarrow(bool narrow);
+    void onPortStatus(const QVector<proto_debug::PortStatus> &statuses);
     QString recordPortLabel(const MonitorRecord &record) const;
 
     MonitorFilterBar *m_filterBar;
@@ -147,6 +150,7 @@ private:
     QTimer *m_linkTimer;
     proto_debug::MonitorSubscriber *m_subscriber;
     std::unique_ptr<PortDirectory> m_directory;
+    std::unique_ptr<PortDirectory> m_merged;
     std::unique_ptr<RecordFieldParser> m_parser;
     QSettings *m_settings;
     MonitorRecordList m_records;

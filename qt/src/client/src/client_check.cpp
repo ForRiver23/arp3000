@@ -16,6 +16,8 @@
 #include "arp/report/report_auto_printer.h"
 #include "arp/history/event_page.h"
 #include "arp/history/history_window.h"
+#include "arp/history/sample_page.h"
+#include "arp/trend/trend_window.h"
 #include "arp/report/report_page.h"
 #include "arp/ui/layout_audit.h"
 #include "arp/ui/palette.h"
@@ -49,6 +51,7 @@
 #include <QAbstractButton>
 #include <QDialog>
 #include <QLabel>
+#include <QPushButton>
 #include <QList>
 #include <QMenuBar>
 #include <QMouseEvent>
@@ -1116,10 +1119,49 @@ bool checkHistoryLink(TaskBar *bar, QString *error) {
     return true;
 }
 
+/* 曲线查询：历史查询显示「转到曲线」，转过去打开曲线查询；主接线图上遥测图元的右键菜单有「曲线」，
+ * 点它打开曲线查询（自检里没有配置库，曲线查询写明这个点没有历史登记）。 */
+bool checkTrendLink(TaskBar *bar, QString *error) {
+    arp::history::HistoryWindow *history = bar->openHistory();
+    QPushButton *toCurve = history->findChild<QPushButton *>(QStringLiteral("history.toCurve"));
+    if (toCurve == nullptr || toCurve->isHidden()) {
+        return failWith(error, QObject::tr("历史查询没有显示「转到曲线」"));
+    }
+    emit history->curveRequested(QList<qint64>(), QDateTime::currentDateTime().addDays(-1),
+                                 QDateTime::currentDateTime(), 0);
+    if (bar->findChild<arp::trend::TrendWindow *>() == nullptr) {
+        return failWith(error, QObject::tr("「转到曲线」没有打开曲线查询"));
+    }
+    const QList<arp::canvas::ElementBinding> bindings = arp::canvas::compileBindings(
+        bar->sldView()->document().sceneData(), arp::canvas::RuntimeCatalog());
+    QString telemetry;
+    for (int i = 0; i < bindings.size() && telemetry.isEmpty(); ++i) {
+        if (bindings.at(i).kind == arp::canvas::RuntimeKind::Telemetry &&
+            bindings.at(i).analogPointId > 0) {
+            telemetry = bindings.at(i).elementId;
+        }
+    }
+    QMenu *menu = bar->sldView()->buildContextMenu(telemetry, bar);
+    QAction *curve =
+        menu == nullptr ? nullptr : menu->findChild<QAction *>(QStringLiteral("sld.curve"));
+    if (telemetry.isEmpty() || curve == nullptr) {
+        delete menu;
+        return failWith(error, QObject::tr("遥测图元 %1 的右键菜单没有「曲线」").arg(telemetry));
+    }
+    curve->trigger();
+    arp::trend::TrendWindow *trend = bar->findChild<arp::trend::TrendWindow *>();
+    const QString status = trend->findChild<QLabel *>(QStringLiteral("trend.status"))->text();
+    delete menu;
+    if (!status.contains(QObject::tr("没有"))) {
+        return failWith(error, QObject::tr("没有历史登记的点打开曲线时没有说明：%1").arg(status));
+    }
+    return true;
+}
+
 /* 统一组件：报表、报文监视也打开后，全部窗口零样式表、整程序纸面调色板，工具条按钮都有悬停文字。 */
 bool checkUnifiedUi(TaskBar *bar, QString *error) {
-    const char *windows[] = {"menu.report", "menu.protocol", "menu.history"};
-    for (int i = 0; i < 3; ++i) {
+    const char *windows[] = {"menu.report", "menu.protocol", "menu.history", "menu.trend"};
+    for (int i = 0; i < 4; ++i) {
         QAction *open = bar->findChild<QAction *>(QLatin1String(windows[i]));
         if (open == nullptr) {
             return failWith(error, QObject::tr("开始菜单缺少：%1").arg(QLatin1String(windows[i])));
@@ -1173,7 +1215,7 @@ int runClientCheck()
                         && checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error)
                         && checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error)
                         && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
-                        && checkHistoryLink(&bar, &error)
+                        && checkHistoryLink(&bar, &error) && checkTrendLink(&bar, &error)
                         && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
                         && checkManual(&bar, &error) && checkWfMenu(&bar, &error)
                         && checkUserDirectory(&error) && checkAlarmCategory(&error)
@@ -1199,8 +1241,8 @@ int runClientLayoutCheck(const QSize &screen) {
     bar.placeForSnap(screen);
     bar.showAll();
     bar.openRealtime();
-    const char *windows[] = {"menu.alarm", "menu.report", "menu.protocol", "menu.history",
-                             "menu.login"};
+    const char *windows[] = {"menu.alarm",   "menu.report", "menu.protocol",
+                             "menu.history", "menu.trend",  "menu.login"};
     for (size_t i = 0; i < sizeof(windows) / sizeof(windows[0]); ++i) {
         QAction *open = bar.findChild<QAction *>(QLatin1String(windows[i]));
         if (open != nullptr) {

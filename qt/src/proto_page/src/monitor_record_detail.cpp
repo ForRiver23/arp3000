@@ -96,7 +96,8 @@ void MonitorRecordDetail::setRecord(const MonitorRecord &record, const QString &
         item->setData(0, kFieldRole, i);
         parents << item;
     }
-    m_fields->expandToDepth(0);
+    // 展开到规约下面一层（APCI、ASDU 这一级），再往下的字段点开看。
+    m_fields->expandToDepth(1);
     m_hex->setPlainText(hexDump(record.raw));
     highlightBytes(-1, 0);
 }

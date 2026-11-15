@@ -17,6 +17,8 @@ add_library(arp_ui STATIC
     src/layout_audit.cpp
     src/status_tone.cpp
     src/symbol_colors.cpp
+    src/curve_colors.cpp
+    include/arp/ui/curve_colors.h
     src/metrics.cpp
     src/session.cpp
     src/session_channel.cpp

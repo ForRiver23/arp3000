@@ -42,6 +42,10 @@ namespace history {
 class HistoryWindow;
 }
 
+namespace trend {
+class TrendWindow;
+}
+
 namespace ui {
 class LoginDialog;
 class SessionPublisher;
@@ -175,6 +179,8 @@ public:
     void openHistoryFor(AlarmCategory category);
     /* 历史查询双击事件：在主接线图上框出绑到这个点的图元；没有图元用到时在历史查询里说明。 */
     void locateFromHistory(int pointKind, qint64 pointId);
+    /* 「应用功能 → 曲线查询」，也由历史查询「转到曲线」、主接线图遥测图元右键「曲线」打开。 */
+    arp::trend::TrendWindow *openTrend();
 
 private slots:
     void onSwitchClicked(const QString &elementId);
@@ -207,6 +213,7 @@ private:
     qint64 controlOfElement(const QString &elementId, qint64 *yxId) const;
     qint64 equipOfElement(const QString &elementId) const;
     void addWfActions(QMenu *menu, const QString &elementId);
+    void addCurveAction(QMenu *menu, const QString &elementId);
     bool manualAllowed() const;
     bool reportDesignAllowed() const;
     void verifyManual(int pointType, qint64 pointId, int expected, const QString &what);
@@ -235,6 +242,7 @@ private:
     QWidget *m_reportWindow;
     QWidget *m_protocolWindow;
     QWidget *m_historyWindow;
+    QWidget *m_trendWindow;
     QToolButton *m_startButton;
     QMenu *m_startMenu;
     QLabel *m_menuBanner;

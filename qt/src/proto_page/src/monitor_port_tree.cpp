@@ -158,6 +158,14 @@ void MonitorPortTree::noteRecords(const MonitorRecordList &records) {
     refreshTotals();
 }
 
+void MonitorPortTree::addPorts(const QList<qint64> &portIds) {
+    for (int i = 0; i < portIds.size(); ++i) {
+        if (portIds.at(i) >= 0) {
+            refreshPortItem(portItem(portIds.at(i)));
+        }
+    }
+}
+
 void MonitorPortTree::clearCounts() {
     m_portCounts.clear();
     for (int i = 0; i < m_moduleCounts.size(); ++i) {
@@ -264,6 +272,14 @@ QList<qint64> MonitorPortTree::ports() const { return m_portItems.keys(); }
 QString MonitorPortTree::portStatusText(qint64 portId) const {
     QTreeWidgetItem *item = m_portItems.value(portId, nullptr);
     return item == nullptr ? QString() : item->text(1);
+}
+
+PortLink MonitorPortTree::portLink(qint64 portId) const {
+    PortInfo info;
+    if (m_directory != nullptr && m_portItems.contains(portId)) {
+        m_directory->portInfo(portId, &info);
+    }
+    return info.link;
 }
 
 MonitorPortTree::Counts MonitorPortTree::totals() const { return m_total; }

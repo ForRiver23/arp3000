@@ -1,5 +1,6 @@
 #include "arp/proto_page/demo_seed_data.h"
 
+#include "arp/proto_debug/frame_fields.h"
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/record_bridge.h"
 
@@ -48,6 +49,11 @@ MonitorRecord makeDemoRecord(const DemoSample &sample, const QDateTime &time) {
     record.module = sample.module;
     record.category = sample.category;
     record.endpoint.portId = sample.port;
+    // 规约编号（CFGCOMMPORT.PORTPROTOCOLID）：1 号口 104、2 号口 Modbus TCP、3 号口 103，
+    // 解析树据此逐字段解析。
+    const qint64 protocols[] = {-1, proto_debug::kProtocolIdIec104,
+                                proto_debug::kProtocolIdModbusTcp, proto_debug::kProtocolIdIec103};
+    record.endpoint.protocolId = sample.port >= 1 && sample.port <= 3 ? protocols[sample.port] : -1;
     record.raw = QByteArray::fromHex(QByteArray(sample.hex));
     record.parseOk = sample.brief != nullptr;
     record.briefParse = sample.brief != nullptr ? QString::fromUtf8(sample.brief)
