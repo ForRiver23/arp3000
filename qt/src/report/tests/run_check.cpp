@@ -42,11 +42,12 @@ using arp::report::ReportRunEngine;
 const char kProgram[] = "arp_report_run_check";
 const qint64 kMsPerHour = 3600000;
 
-/* 登记：1 遥测分钟级，2 同一点秒级，3 遥脉分钟级，4 遥测没有数据。 */
+/* 登记：1 遥测分钟级，2 同一点秒级，3 遥脉分钟级，4 遥测没有数据，5 遥脉分钟级（11 日 12 时换表）。 */
 const qint64 kLinkMinute = 1;
 const qint64 kLinkSecond = 2;
 const qint64 kLinkEnergy = 3;
 const qint64 kLinkEmpty = 4;
+const qint64 kLinkReplaced = 5;
 
 int g_failures = 0;
 int g_checks = 0;
@@ -95,8 +96,9 @@ bool buildDatabase(const QString &driver, const QString &schema, const QString &
         "(2, 1, 11, '测试遥测秒级', 2, 1, '测试站', '测试间隔', '测试设备')",
         "(3, 3, 21, '测试遥脉', 1, 60, '测试站', '测试间隔', '测试设备')",
         "(4, 1, 12, '测试遥测无数据', 1, 60, '测试站', '测试间隔', '测试设备')",
+        "(5, 3, 22, '测试换表遥脉', 1, 60, '测试站', '测试间隔', '测试设备')",
     };
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         if (!db->exec(QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, SIGNAME, STOREMODE, "
                                      "STOREPERIOD, SITENAME, BAYNAME, EQUIPNAME) VALUES ")
                           + QString::fromUtf8(rows[i]),
@@ -119,6 +121,13 @@ double meterReading(int day, int hour)
     return 5000.0 + ((day - 10) * 24 + hour) * 10.0;
 }
 
+/* 换表的遥脉：11 日 12 时前表底 7000 + 10·(从 11 日 0 时起的小时数)，12 时换新表从 0 起每小时加 10。 */
+double replacedReading(int day, int hour)
+{
+    const int hours = (day - 11) * 24 + hour;
+    return hours < 12 ? 7000.0 + hours * 10.0 : (hours - 12) * 10.0;
+}
+
 bool writeHistory(arp::hisstore::HistoryBackend *backend, QString *error)
 {
     for (int day = 10; day <= 12; ++day) {
@@ -130,6 +139,8 @@ bool writeHistory(arp::hisstore::HistoryBackend *backend, QString *error)
         Segment energy = analog;
         energy.linkId = kLinkEnergy;
         energy.energy = true;
+        Segment replaced = energy;
+        replaced.linkId = kLinkReplaced;
         for (int hour = 0; hour < 24; ++hour) {
             const qint64 at = msAt(day, hour);
             if (day == 11 && hour == 5) {
@@ -139,8 +150,10 @@ bool writeHistory(arp::hisstore::HistoryBackend *backend, QString *error)
                 analog.points.append(HistoryPoint(at, analogValue(day, hour), 0));
             }
             energy.points.append(HistoryPoint(at, meterReading(day, hour), 0));
+            replaced.points.append(HistoryPoint(at, replacedReading(day, hour), 0));
         }
-        if (!backend->writeSegment(analog, error) || !backend->writeSegment(energy, error)) {
+        if (!backend->writeSegment(analog, error) || !backend->writeSegment(energy, error)
+            || !backend->writeSegment(replaced, error)) {
             return false;
         }
     }
@@ -276,6 +289,38 @@ void checkDaily(arp::db::Database *db)
     expectShown(partial, 26, 3, QString::number(partialAverage, 'f', 2), QStringLiteral("全天平均只算到现在"));
 }
 
+/* 换表：回零那一小时的电量是 0 并在属性栏标出，全天电量是两只表各自的增量之和，不猜量程。 */
+void checkMeterReplacement(arp::db::Database *db)
+{
+    using namespace arp::report;
+    ReportDocument doc;
+    doc.meta().REPORTNAME = QStringLiteral("换表日报");
+    doc.meta().REPORTTYPE = kReportTypeDaily;
+    doc.setTimeAxisOrientation(kTimeAxisVertical);
+    doc.resize(27, 2);
+    for (int hour = 0; hour <= 24; ++hour) {
+        ReportCell &time = doc.cellAt(1 + hour, 0);
+        time.cellType = kCellTypeTimeLabel;
+        time.offsetTime = hour;
+        signal(&doc, 1 + hour, 1, kLinkReplaced, kValueTypeSum, 0);
+    }
+    signal(&doc, 26, 1, kLinkReplaced, kValueTypeSum, 0);
+    ReportRunEngine engine(&doc, db);
+    engine.setNow(msAt(13, 0));
+    QString error;
+    expect(engine.run(QDate(2026, 1, 11), &error), QStringLiteral("换表日报运行：") + error);
+    expectShown(doc, 11, 1, QStringLiteral("10"), QStringLiteral("换表前一小时的电量"));
+    expectShown(doc, 12, 1, QStringLiteral("0"), QStringLiteral("换表那一小时不计入"));
+    expect(doc.cellAt(12, 1).runMessage.contains(QStringLiteral("回零"))
+               && doc.cellAt(12, 1).runMessage.contains(QStringLiteral("7110")),
+           QStringLiteral("换表那一小时在属性栏标出：") + doc.cellAt(12, 1).runMessage);
+    expectShown(doc, 13, 1, QStringLiteral("10"), QStringLiteral("换表后一小时的电量"));
+    expect(doc.cellAt(13, 1).runMessage.isEmpty(), QStringLiteral("没有回零的时段不标"));
+    expectShown(doc, 26, 1, QStringLiteral("230"), QStringLiteral("全天电量是换表前后两段之和（110 + 120）"));
+    expect(doc.cellAt(26, 1).runMessage.contains(QStringLiteral("1 次")),
+           QStringLiteral("全天电量标出回零 1 次：") + doc.cellAt(26, 1).runMessage);
+}
+
 void checkMonthlyAndYearly(arp::db::Database *db)
 {
     using namespace arp::report;
@@ -367,6 +412,7 @@ int main(int argc, char **argv)
         return 1;
     }
     checkDaily(&db);
+    checkMeterReplacement(&db);
     checkMonthlyAndYearly(&db);
     checkWithoutDatabase();
     db.close();

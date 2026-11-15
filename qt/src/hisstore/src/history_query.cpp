@@ -66,6 +66,23 @@ private:
     QHash<qint64, QList<HistoryPoint> > m_points;
 };
 
+/* energyDelta 的接收方：逐段把点交给累计器。 */
+class EnergySink : public SegmentSink {
+public:
+    explicit EnergySink(EnergyAccumulator *accumulator)
+        : m_accumulator(accumulator)
+    {
+    }
+
+    bool onSegment(const Segment &segment) override {
+        m_accumulator->addAll(segment.points);
+        return true;
+    }
+
+private:
+    EnergyAccumulator *m_accumulator;
+};
+
 } // namespace
 
 HistoryQuery::HistoryQuery(HistoryBackend *backend)
@@ -135,6 +152,24 @@ bool HistoryQuery::aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64
     if (invalid != nullptr) {
         *invalid = localInvalid;
     }
+    return true;
+}
+
+bool HistoryQuery::energyDelta(qint64 linkId, int storeMode, qint64 t1, qint64 t2,
+                               EnergyDelta *out, QString *error) {
+    if (t2 <= t1) {
+        *error = QStringLiteral("区间终点必须晚于起点");
+        return false;
+    }
+    /* 从 t1 所在段的前一段读起（起点读数可能在前一段），读到 t2（含）。 */
+    const qint64 firstSegment = segmentStartOf(storeMode, t1) - segmentLengthMs(storeMode);
+    EnergyAccumulator accumulator(t1, t2);
+    EnergySink sink(&accumulator);
+    if (!m_backend->streamSegments(QList<qint64>() << linkId, storeMode, firstSegment, t2 + 1,
+                                   &sink, error)) {
+        return false;
+    }
+    *out = accumulator.result();
     return true;
 }
 

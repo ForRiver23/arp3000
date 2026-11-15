@@ -1,5 +1,6 @@
 #include "arp/trend/trend_plot.h"
 
+#include "arp/hisstore/energy_delta.h"
 #include "arp/history/history_text.h"
 #include "arp/history/sample_data.h"
 #include "arp/ui/metrics.h"
@@ -494,7 +495,13 @@ QList<qint64> TrendPlot::resetMarks(int index) const {
     if (index < 0 || index >= m_curves.size() || !m_curves.at(index).isEnergy()) {
         return QList<qint64>();
     }
-    return energyResets(m_shifted.at(index), m_from, m_to);
+    // 回零或换表的时刻：hisstore 的表底增量给出的回零段，标在回零后的第一个读数上。
+    const hisstore::EnergyDelta energy = hisstore::energyDelta(m_shifted.at(index), m_from, m_to);
+    QList<qint64> marks;
+    for (int i = 0; i < energy.resets.size(); ++i) {
+        marks << energy.resets.at(i).afterMs;
+    }
+    return marks;
 }
 
 void TrendPlot::zoomAt(qint64 centerMs, double factor) {

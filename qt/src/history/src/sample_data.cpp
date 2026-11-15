@@ -1,6 +1,7 @@
 #include "arp/history/sample_data.h"
 
 #include "arp/db/database.h"
+#include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/history/history_text.h"
 #include "arp/history/sql_dialect.h"
@@ -60,8 +61,7 @@ SampleCell bucketCell(const PointSeries &series, qint64 start, qint64 end, Bucke
             break;
         case BucketValue::Sum:
             if (series.registration.SIGTYPE == kSigTypePower) {
-                int resets = 0;
-                cell.value = energyIncrement(series.points, start, end, &resets);
+                cell.value = hisstore::energyDelta(series.points, start, end).delta;
             } else {
                 cell.value =
                     aggregate.avgValue * static_cast<double>(aggregate.validMs) / kMsPerHour;
@@ -181,35 +181,6 @@ QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint
     return rows;
 }
 
-double energyIncrement(const QList<hisstore::HistoryPoint> &points, qint64 t1, qint64 t2,
-                       int *resets) {
-    double total = 0.0;
-    bool hasPrevious = false;
-    double previous = 0.0;
-    for (int i = 0; i < points.size(); ++i) {
-        const hisstore::HistoryPoint &point = points.at(i);
-        if (point.timeMs > t2) {
-            break;
-        }
-        if (!goodPoint(point)) {
-            continue;
-        }
-        if (point.timeMs <= t1 || !hasPrevious) {
-            previous = point.value;
-            hasPrevious = true;
-            continue;
-        }
-        const double step = point.value - previous;
-        if (step >= 0.0) {
-            total += step;
-        } else if (resets != nullptr) {
-            ++*resets;
-        }
-        previous = point.value;
-    }
-    return total;
-}
-
 PointStats computeStats(const PointSeries &series, qint64 fromMs, qint64 toMs) {
     PointStats stats;
     const hisstore::HistoryAggregate aggregate =
@@ -237,7 +208,9 @@ PointStats computeStats(const PointSeries &series, qint64 fromMs, qint64 toMs) {
     stats.mean = count > 0 ? total / count : aggregate.avgValue;
     stats.hasSum = true;
     if (series.registration.SIGTYPE == kSigTypePower) {
-        stats.sum = energyIncrement(series.points, fromMs, toMs, &stats.resets);
+        const hisstore::EnergyDelta energy = hisstore::energyDelta(series.points, fromMs, toMs);
+        stats.sum = energy.delta;
+        stats.resets = energy.resets.size();
     } else {
         stats.sum = aggregate.avgValue * static_cast<double>(aggregate.validMs) / kMsPerHour;
     }

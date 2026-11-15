@@ -20,6 +20,7 @@ add_library(arp_hisstore_core STATIC
     src/day_record.cpp
     src/store_units.cpp
     src/history_aggregate.cpp
+    src/energy_delta.cpp
     src/history_backend.cpp
     src/relational_backend.cpp
     src/memory_backend.cpp
@@ -33,6 +34,7 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/store_units.h
     include/arp/hisstore/history_point.h
     include/arp/hisstore/history_aggregate.h
+    include/arp/hisstore/energy_delta.h
     include/arp/hisstore/history_backend.h
     include/arp/hisstore/relational_backend.h
     include/arp/hisstore/memory_backend.h

@@ -24,8 +24,6 @@ QList<QList<QPointF> > curveRuns(const QList<hisstore::HistoryPoint> &points, qi
 /* 不可用或没有数据的区间（底带）。 */
 QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
                                         qint64 toMs);
-/* 遥脉表底变小（回零或换表）的时刻：(fromMs, toMs] 内相邻两个可用读数后者小于前者的那个点。 */
-QList<qint64> energyResets(const QList<hisstore::HistoryPoint> &points, qint64 fromMs, qint64 toMs);
 
 /* 某时刻的读数：不晚于 timeMs 的最后一个点；found 为假表示之前没有数据。 */
 hisstore::HistoryPoint pointAt(const QList<hisstore::HistoryPoint> &points, qint64 timeMs,

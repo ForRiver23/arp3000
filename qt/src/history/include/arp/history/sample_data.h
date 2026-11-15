@@ -90,10 +90,10 @@ QList<qint64> bucketStarts(qint64 fromMs, qint64 toMs, Granularity granularity);
 QList<SampleRow> buildRows(const QList<PointSeries> &series, qint64 fromMs, qint64 toMs,
                            Granularity granularity, BucketValue value, int rowLimit,
                            bool *truncated);
-/* 遥脉表底在 (t1, t2] 内的增量：相邻两个可用读数之差，变小的那段（回零或换表）不计入，记在 resets。 */
-double energyIncrement(const QList<hisstore::HistoryPoint> &points, qint64 t1, qint64 t2,
-                       int *resets);
-/* 区间 [fromMs, toMs) 上的统计；越限另由 summarizeLimits 填。 */
+/*
+ * 区间 [fromMs, toMs) 上的统计；越限另由 summarizeLimits 填。遥脉的累计是 hisstore::energyDelta
+ * 算的表底增量（回零或换表那段不计入，resets 是这样的段数）。
+ */
 PointStats computeStats(const PointSeries &series, qint64 fromMs, qint64 toMs);
 
 /*

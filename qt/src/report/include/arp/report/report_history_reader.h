@@ -1,6 +1,7 @@
 #ifndef ARP_REPORT_REPORT_HISTORY_READER_H
 #define ARP_REPORT_REPORT_HISTORY_READER_H
 
+#include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/report/report_schema.h"
 
@@ -52,6 +53,10 @@ public:
 
     /* timeMs 时刻的值（该时刻之前最后一个点）。没有点或品质不可用时 ok 为假。 */
     bool valueAt(qint64 linkId, int storeMode, qint64 timeMs, double *value, bool *ok, QString *error);
+
+    /* 遥脉表底在 (fromMs, toMs] 上的增量和回零段（hisstore 的 energyDelta：回零或换表那段不计入，不猜量程）。 */
+    bool energyDelta(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs, hisstore::EnergyDelta *out,
+                     QString *error);
 
     /* [fromMs, toMs) 上的聚合：最大、最小、时间加权平均、可用时长。 */
     bool aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,

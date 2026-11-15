@@ -5,14 +5,15 @@
  *       arp_hisstore_query_check --help | --version
  *
  * 用确定的伪随机序列生成标准答案：分钟级 3 天和另一个分钟级 2 天（含缺数时段），秒级 50 小时（含跨小时、
- * 长空档、重复值、品质无效段）。标准答案写入后端，再用 HistoryQuery 查询 valueAt、rawRange、
- * aggregate、invalidIntervals、多登记一次读的 rawRanges，与独立实现的参考答案逐点、逐聚合比对，
- * 必须完全一致。
+ * 长空档、重复值、品质无效段），遥脉表底 3 天（含回零、换表和缺数）。标准答案写入后端，再用
+ * HistoryQuery 查询 valueAt、rawRange、aggregate、invalidIntervals、表底增量 energyDelta、
+ * 多登记一次读的 rawRanges，与独立实现的参考答案逐点、逐聚合比对，必须完全一致。
  * 值是二的幂分数（k/1024），时长是整数毫秒，所以加权和与平均都是精确的，比较用按位相等。
  * 同一套测试跑两个后端：关系库（经 arp_db）和内存。以后的时序数据库后端也要通过它。
  */
 
 #include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_query.h"
 #include "arp/hisstore/memory_backend.h"
@@ -300,6 +301,43 @@ Truth makeSecondTruth(Rng &rng, qint64 linkId, qint64 startMs, int hours) {
     return truth;
 }
 
+/*
+ * 遥脉表底的标准答案（分钟级，5 分钟一个时段）：读数每个时段加一个二的幂分数，偶尔回零或换表
+ * （跳到一个小读数），有缺数时段。
+ */
+Truth makeMeterTruth(Rng &rng, qint64 linkId, const QDate &firstDay, int days) {
+    Truth truth;
+    truth.linkId = linkId;
+    truth.storeMode = kStoreMinute;
+    truth.periodMs = 5 * 60000;
+    double reading = 5000.0;
+    for (int d = 0; d < days; ++d) {
+        const qint64 dayStart = QDateTime(firstDay.addDays(d), QTime(0, 0, 0)).toMSecsSinceEpoch();
+        Segment segment;
+        segment.linkId = linkId;
+        segment.storeMode = kStoreMinute;
+        segment.startMs = dayStart;
+        segment.periodMs = truth.periodMs;
+        segment.energy = true;
+        for (int slot = 0; slot < kMsPerDay / truth.periodMs; ++slot) {
+            const qint64 at = dayStart + slot * truth.periodMs;
+            reading += static_cast<double>(rng.below(64)) / 1024.0;
+            if (rng.below(150) == 0) {
+                reading = static_cast<double>(rng.below(100)) / 8.0;
+            }
+            if (rng.below(12) == 0) {
+                segment.points.append(HistoryPoint(at, CurveCodec::missingValue(),
+                                                   scada::quality::Invalid));
+            } else {
+                segment.points.append(HistoryPoint(at, reading, 0));
+            }
+        }
+        truth.segments.append(segment);
+        truth.points += segment.points;
+    }
+    return truth;
+}
+
 /* 一个查询窗口：起点、终点，窗口长度从短到长都有。 */
 void pickWindow(Rng &rng, qint64 spanStart, qint64 spanEnd, qint64 *t1, qint64 *t2) {
     const qint64 span = spanEnd - spanStart;
@@ -362,6 +400,92 @@ bool checkRawRange(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t2
             *error = QStringLiteral("rawRange 第 %1 点不一致 link=%2").arg(i).arg(truth.linkId);
             return false;
         }
+    }
+    return true;
+}
+
+/*
+ * 参考答案：表底增量（独立实现，逐步相加）。起点读数只在 t1 所在段和前一段里找，与查询的回溯范围相同，
+ * 所以在存下来的段（含秒级段开头的承接点）上算。
+ */
+EnergyDelta refEnergy(const Truth &truth, qint64 t1, qint64 t2) {
+    const qint64 lookFrom = segmentStartOf(truth.storeMode, t1) - segmentLengthMs(truth.storeMode);
+    QList<HistoryPoint> stored;
+    for (int s = 0; s < truth.segments.size(); ++s) {
+        if (truth.segments.at(s).startMs >= lookFrom) {
+            stored += truth.segments.at(s).points;
+        }
+    }
+    EnergyDelta out;
+    int baseIndex = -1;
+    for (int i = 0; i < stored.size(); ++i) {
+        if (stored.at(i).timeMs <= t1 && refGood(true, stored.at(i))) {
+            baseIndex = i;
+        }
+    }
+    if (baseIndex < 0) {
+        for (int i = 0; i < stored.size() && baseIndex < 0; ++i) {
+            if (stored.at(i).timeMs > t1 && stored.at(i).timeMs <= t2 && refGood(true, stored.at(i))) {
+                baseIndex = i;
+            }
+        }
+    }
+    if (baseIndex < 0) {
+        return out;
+    }
+    out.hasBase = true;
+    out.firstMs = out.lastMs = stored.at(baseIndex).timeMs;
+    out.firstValue = out.lastValue = stored.at(baseIndex).value;
+    for (int i = baseIndex + 1; i < stored.size() && stored.at(i).timeMs <= t2; ++i) {
+        const HistoryPoint &p = stored.at(i);
+        if (!refGood(true, p)) {
+            continue;
+        }
+        if (p.value < out.lastValue) {
+            out.resets.append(EnergyReset(out.lastMs, out.lastValue, p.timeMs, p.value));
+        } else {
+            out.delta += p.value - out.lastValue;
+        }
+        out.lastMs = p.timeMs;
+        out.lastValue = p.value;
+    }
+    return out;
+}
+
+bool sameEnergy(const EnergyDelta &a, const EnergyDelta &b) {
+    if (a.hasBase != b.hasBase || a.resets.size() != b.resets.size()) {
+        return false;
+    }
+    if (!a.hasBase) {
+        return true;
+    }
+    if (a.firstMs != b.firstMs || a.lastMs != b.lastMs || !bitsEqual(a.firstValue, b.firstValue)
+        || !bitsEqual(a.lastValue, b.lastValue) || !bitsEqual(a.delta, b.delta)) {
+        return false;
+    }
+    for (int i = 0; i < a.resets.size(); ++i) {
+        const EnergyReset &x = a.resets.at(i);
+        const EnergyReset &y = b.resets.at(i);
+        if (x.beforeMs != y.beforeMs || x.afterMs != y.afterMs
+            || !bitsEqual(x.beforeValue, y.beforeValue) || !bitsEqual(x.afterValue, y.afterValue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 表底增量：经后端逐段累计的 energyDelta 与参考答案按位相同（二的幂分数，相加是精确的）。 */
+bool checkEnergy(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t2, QString *error) {
+    EnergyDelta got;
+    QString queryError;
+    if (!query.energyDelta(truth.linkId, truth.storeMode, t1, t2, &got, &queryError)) {
+        *error = QStringLiteral("energyDelta 出错: %1").arg(queryError);
+        return false;
+    }
+    if (!sameEnergy(got, refEnergy(truth, t1, t2))) {
+        *error = QStringLiteral("energyDelta 与参考不一致 link=%1 (%2,%3]")
+                     .arg(truth.linkId).arg(t1).arg(t2);
+        return false;
     }
     return true;
 }
@@ -533,7 +657,8 @@ bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString
             qint64 t2 = 0;
             pickWindow(rng, spanStart, spanEnd, &t1, &t2);
             if (!checkRawRange(query, truth, t1, t2, error)
-                || !checkAggregate(query, truth, t1, t2, error)) {
+                || !checkAggregate(query, truth, t1, t2, error)
+                || !checkEnergy(query, truth, t1, t2, error)) {
                 *error = label + ": " + *error;
                 return false;
             }
@@ -619,8 +744,10 @@ bool openDatabase(arp::db::Database &db, const QString &driverPath, const QStrin
     secondRow << second.at(0) << second.at(0) << second.at(1) << second.at(2);
     QList<DbParam> thirdRow;
     thirdRow << DbParam::integerParam(12) << DbParam::integerParam(12) << minute.at(1) << minute.at(2);
+    QList<DbParam> meterRow;
+    meterRow << DbParam::integerParam(13) << DbParam::integerParam(13) << minute.at(1) << minute.at(2);
     return db.execParams(insert, minuteRow, error) && db.execParams(insert, secondRow, error)
-           && db.execParams(insert, thirdRow, error);
+           && db.execParams(insert, thirdRow, error) && db.execParams(insert, meterRow, error);
 }
 
 int runQueryCheck(const QStringList &args) {
@@ -637,6 +764,7 @@ int runQueryCheck(const QStringList &args) {
     truths.append(makeMinuteTruth(rng, 10, firstDay, 3));
     truths.append(makeSecondTruth(rng, 11, start, 50));
     truths.append(makeMinuteTruth(rng, 12, firstDay.addDays(1), 2));
+    truths.append(makeMeterTruth(rng, 13, firstDay, 3));
 
     QString error;
     {

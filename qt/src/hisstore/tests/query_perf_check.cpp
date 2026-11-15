@@ -10,10 +10,13 @@
  *  - 秒级登记 101..100+M（一小时一行），S 天，每隔 C 秒一个变化点。
  * 然后计时并核对：
  *  - 多登记一次读：逐个 rawRange 与一次 rawRanges，点逐个按位相同。
+ *  - 表底增量：先 rawRange 读全再在内存里算，与 HistoryQuery::energyDelta 逐段累计，增量与回零段相同，
+ *    回零正好一次（登记 1 中间换表）。
  * 缺省是短模式（N=8、D=31、M=4、S=2、C=10，ctest 用）；完整规模如 --days 366 --second-days 31。
  */
 
 #include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/history_query.h"
 #include "arp/hisstore/relational_backend.h"
@@ -204,6 +207,38 @@ void benchMulti(HistoryQuery *query, const QList<SeriesKey> &keys, qint64 fromMs
                .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
 }
 
+/* 表底增量：读全再算与逐段累计的耗时，结果相同。 */
+void benchEnergy(HistoryQuery *query, qint64 fromMs, qint64 toMs, const QString &label) {
+    QString error;
+    QElapsedTimer timer;
+    timer.start();
+    QList<HistoryPoint> points;
+    expect(query->rawRange(kEnergyLink, kStoreMinute, fromMs, toMs + 1, &points, &error),
+           QStringLiteral("rawRange 失败：%1").arg(error));
+    const EnergyDelta inMemory = energyDelta(points, fromMs, toMs);
+    const qint64 loadMs = timer.elapsed();
+    timer.restart();
+    EnergyDelta streamed;
+    expect(query->energyDelta(kEnergyLink, kStoreMinute, fromMs, toMs, &streamed, &error),
+           QStringLiteral("energyDelta 失败：%1").arg(error));
+    const qint64 streamMs = timer.elapsed();
+    const bool same = inMemory.hasBase == streamed.hasBase
+                      && inMemory.resets.size() == streamed.resets.size()
+                      && std::memcmp(&inMemory.delta, &streamed.delta, sizeof(double)) == 0;
+    expect(same, QStringLiteral("%1：逐段累计与读全再算的表底增量不一致").arg(label));
+    expect(streamed.resets.size() == 1, QStringLiteral("%1：回零应当正好一次，实际 %2 次")
+                                            .arg(label)
+                                            .arg(streamed.resets.size()));
+    report(QStringLiteral("表底增量 %1：读全再算 %2 ms（内存里 %3 个点），逐段累计 %4 ms；增量 %5，回零 %6 次%7")
+               .arg(label)
+               .arg(loadMs)
+               .arg(points.size())
+               .arg(streamMs)
+               .arg(streamed.delta, 0, 'f', 1)
+               .arg(streamed.resets.size())
+               .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
+}
+
 bool openDatabase(const Options &options, const QString &dir, db::Database *db, QString *error) {
     const QString iniPath = QDir(dir).filePath(QStringLiteral("db.ini"));
     QFile file(iniPath);
@@ -264,6 +299,8 @@ int run(const Options &options) {
     }
     benchMulti(&query, minuteKeys, fromMs, dayStart(first, options.days),
                QStringLiteral("分钟级 %1 天").arg(options.days));
+    benchEnergy(&query, fromMs, dayStart(first, options.days),
+                QStringLiteral("分钟级 %1 天").arg(options.days));
     if (!secondKeys.isEmpty() && options.secondDays > 0) {
         benchMulti(&query, secondKeys, fromMs, dayStart(first, options.secondDays),
                    QStringLiteral("秒级 %1 天").arg(options.secondDays));
@@ -297,7 +334,7 @@ int main(int argc, char *argv[]) {
     arp::core::Cli cli(kProgramName,
                        "用法：arp_hisstore_query_perf_check --driver <arp_db_sqlite> --schema "
                        "<01_schema.sql> [选项]\n"
-                       "历史查询的性能实测：多登记一次读，并核对与逐个查询的结果一致。");
+                       "历史查询的性能实测：多登记一次读、表底增量，并核对与逐个查询的结果一致。");
     cli.addOption("links", true, "分钟级登记数，缺省 8");
     cli.addOption("days", true, "分钟级数据的天数，缺省 31");
     cli.addOption("second-links", true, "秒级登记数，缺省 4");

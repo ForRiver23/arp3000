@@ -1,6 +1,7 @@
 #ifndef ARP_HISSTORE_HISTORY_QUERY_H
 #define ARP_HISSTORE_HISTORY_QUERY_H
 
+#include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_backend.h"
 
@@ -31,6 +32,8 @@ struct SeriesKey {
  *  - rawRange(t1, t2)：区间开头是 t1 时刻的值（带上 t1 之前的最后一个点，时间记为 t1），
  *    之后是 (t1, t2) 内的全部变化点。这样不需要读前面的数据就能还原整段。
  *  - aggregate(t1, t2)：见 HistoryAggregate。invalid 返回区间内不可用的时间段。
+ *  - energyDelta(t1, t2)：遥脉表底在 (t1, t2] 上的增量和回零段，见 EnergyDelta。读到 t2（含），
+ *    逐段累计，不把区间里的点都装进内存。起点读数同样只在 t1 所在段和前一段里找。
  *  - rawRanges：多个登记同一区间，每个登记的结果与 rawRange 相同。同一 storeMode 的登记经
  *    HistoryBackend::streamSegments 一次读（关系库是一条语句），不逐个登记往返。
  *
@@ -50,6 +53,9 @@ public:
 
     bool aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                    HistoryAggregate *out, QList<TimeInterval> *invalid, QString *error);
+
+    bool energyDelta(qint64 linkId, int storeMode, qint64 t1, qint64 t2, EnergyDelta *out,
+                     QString *error);
 
     /* out 与 keys 一一对应；同一个登记在 keys 里出现几次就给几份。 */
     bool rawRanges(const QList<SeriesKey> &keys, qint64 fromMs, qint64 toMs,

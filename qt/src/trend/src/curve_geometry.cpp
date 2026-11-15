@@ -64,28 +64,6 @@ QList<hisstore::TimeInterval> curveGaps(const QList<hisstore::HistoryPoint> &poi
     return gaps;
 }
 
-QList<qint64> energyResets(const QList<hisstore::HistoryPoint> &points, qint64 fromMs,
-                           qint64 toMs) {
-    QList<qint64> resets;
-    bool hasPrevious = false;
-    double previous = 0.0;
-    for (int i = 0; i < points.size(); ++i) {
-        const hisstore::HistoryPoint &point = points.at(i);
-        if (point.timeMs > toMs) {
-            break;
-        }
-        if (!good(point)) {
-            continue;
-        }
-        if (hasPrevious && point.timeMs > fromMs && point.value < previous) {
-            resets << point.timeMs;
-        }
-        previous = point.value;
-        hasPrevious = true;
-    }
-    return resets;
-}
-
 hisstore::HistoryPoint pointAt(const QList<hisstore::HistoryPoint> &points, qint64 timeMs,
                                bool *found) {
     *found = false;

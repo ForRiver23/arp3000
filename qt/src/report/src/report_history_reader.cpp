@@ -142,6 +142,15 @@ bool ReportHistoryReader::valueAt(qint64 linkId, int storeMode, qint64 timeMs, d
     return true;
 }
 
+bool ReportHistoryReader::energyDelta(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
+                                      hisstore::EnergyDelta *out, QString *error)
+{
+    if (m_query == nullptr) {
+        return dbReady(m_db, error);
+    }
+    return m_query->energyDelta(linkId, storeMode, fromMs, toMs, out, error);
+}
+
 bool ReportHistoryReader::aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                                     hisstore::HistoryAggregate *out, QString *error)
 {
