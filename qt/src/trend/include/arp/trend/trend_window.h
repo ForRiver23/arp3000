@@ -1,0 +1,163 @@
+#ifndef ARP_TREND_TREND_WINDOW_H
+#define ARP_TREND_TREND_WINDOW_H
+
+#include "arp/history/registrations.h"
+#include "arp/history/sample_data.h"
+#include "arp/trend/trend_curve.h"
+#include "arp/trend/trend_plot.h"
+
+#include <QDateTime>
+#include <QHash>
+#include <QList>
+#include <QWidget>
+
+#include <memory>
+
+class QButtonGroup;
+class QComboBox;
+class QLabel;
+class QTableWidget;
+class QTimer;
+class QToolButton;
+
+namespace arp {
+namespace db {
+class Database;
+}
+namespace hisstore {
+class HistoryBackend;
+}
+namespace realtime {
+class LiveDataSource;
+}
+namespace history {
+class PointTree;
+class RangeBar;
+}  // namespace history
+
+namespace trend {
+
+/* 粒度：自动（跨度超过 31 天画包络，否则逐点）、原始、分钟（都逐点）、小时统计、日统计。 */
+enum class TrendGranularity { Auto, Raw, Minute, HourStats, DayStats };
+/* 叠加：选中的曲线再画一条同点别的日期（今日、昨日、上周同日）。 */
+enum class Overlay { None, Today, Yesterday, LastWeek };
+
+/*
+ * 曲线查询窗口（docs/ui/curve-query.md）。左边选点树（与历史查询共用 history::PointTree，遥测、遥脉同一层级
+ * 加类型筛选），中间绘图区（TrendPlot），右边游标读数，下面图例兼统计表。
+ *   - 历史：按时间范围读 hisstore；缩放、平移后按新范围重读。
+ *   - 实时：时间轴右端是现在，窗口长度 10 分钟、1 小时、4 小时、24 小时，每秒取实时断面追加；
+ *     开窗时左侧的历史部分读一次。游标固定时暂停滚动。
+ * 曲线最多 kMaxCurves 条（含叠加）。遥脉表底回零或换表的那段不计入累计，并在图上标出，不猜量程。
+ */
+class TrendWindow : public QWidget {
+    Q_OBJECT
+
+public:
+    enum class Mode { History, Realtime };
+
+    explicit TrendWindow(QWidget *parent = nullptr);
+    ~TrendWindow() override;
+
+    /* 配置库由宿主持有：读历史登记和单位，历史数据经 hisstore 的关系库后端在同一个库上读。 */
+    void setDatabase(db::Database *db);
+    /* 自检和宿主用：直接给登记、历史后端（不拥有）和单位（遥测按 SIGID、遥脉按 SIGID）。 */
+    void setSources(const QList<history::HTDAYSTORE> &registrations,
+                    hisstore::HistoryBackend *backend, const QHash<qint64, QString> &analogUnits,
+                    const QHash<qint64, QString> &powerUnits);
+    /* 实时断面（与主接线图同一份），不拥有；为空时实时只能看历史部分。 */
+    void setLiveSource(realtime::LiveDataSource *source);
+
+    history::PointTree *pointTree() const;
+    TrendPlot *plot() const;
+
+    void setRange(const QDateTime &from, const QDateTime &to);
+    void setGranularity(TrendGranularity granularity);
+    void setOverlay(Overlay overlay);
+    void setAligned(bool aligned);
+    void setLineStyle(LineStyle style);
+    /* 按当前的点、时间、粒度和叠加重读；不弹框。 */
+    bool reload(QString *error);
+    QList<TrendCurve> curves() const;
+    QList<history::PointStats> stats() const;
+    QString statusText() const;
+
+    /* 从历史查询「转到曲线」：勾这些登记，换上时间和粒度（history::Granularity 的值）。 */
+    void showCurves(const QList<qint64> &registrationIds, const QDateTime &from,
+                    const QDateTime &to, int historyGranularity);
+    /* 主接线图右键「曲线」：这个点（SIGTYPE、SIGID）当天的曲线，有分钟级登记时用分钟级。 */
+    bool showSignal(qint64 sigType, qint64 sigId, QString *error);
+
+    void setMode(Mode mode);
+    Mode mode() const;
+    void setLiveWindowMinutes(int minutes);
+    /* 实时滚动一步：取断面追加，时间轴右端移到 nowMs；游标固定时不动。窗口的定时器每秒调它。 */
+    void tickLive(qint64 nowMs);
+    bool livePaused() const;
+
+    bool exportCsv(const QString &path, QString *error) const;
+    bool savePng(const QString &path, QString *error);
+    QString printHtml();
+
+    static const int kMaxCurves = 8;
+
+signals:
+    /* 统计表右键「查看数据」：在历史查询的采样值页打开这条登记（history::Granularity 的值）。 */
+    void dataRequested(const QList<qint64> &registrationIds, const QDateTime &from,
+                       const QDateTime &to, int historyGranularity);
+
+private:
+    QWidget *buildToolbar();
+    QWidget *buildBody();
+    void loadRegistrationsAndUnits();
+    bool loadCurve(TrendCurve *curve, qint64 fromMs, qint64 toMs, DrawMode mode, QString *error);
+    TrendCurve makeCurve(const history::HTDAYSTORE &registration, int index) const;
+    DrawMode drawModeFor(qint64 spanMs) const;
+    bool checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs, QString *error) const;
+    int overlayDays() const;
+    void refreshStats();
+    void refreshReadings();
+    void refreshModeUi();
+    void setStatus(const QString &text, bool problem);
+    void onRangeRequested(qint64 fromMs, qint64 toMs);
+    void onStatsMenu(const QPoint &pos);
+    void onExport();
+    void onSavePng();
+    void onPrint();
+    QString unitOf(const history::HTDAYSTORE &registration) const;
+
+    db::Database *m_db;
+    std::unique_ptr<hisstore::HistoryBackend> m_ownedBackend;
+    hisstore::HistoryBackend *m_backend;
+    realtime::LiveDataSource *m_live;
+    QList<history::HTDAYSTORE> m_registrations;
+    QHash<qint64, QString> m_analogUnits;
+    QHash<qint64, QString> m_powerUnits;
+    history::PointTree *m_tree;
+    TrendPlot *m_plot;
+    QWidget *m_chartArea;
+    QLabel *m_readings;
+    QTableWidget *m_stats;
+    QLabel *m_status;
+    QLabel *m_paused;
+    QButtonGroup *m_modeGroup;
+    QWidget *m_historyBar;
+    QWidget *m_liveBar;
+    history::RangeBar *m_range;
+    QComboBox *m_liveWindow;
+    QComboBox *m_granularity;
+    QComboBox *m_overlay;
+    QComboBox *m_align;
+    QComboBox *m_style;
+    QTimer *m_liveTimer;
+    QList<TrendCurve> m_curves;
+    QList<history::PointStats> m_pointStats;
+    qint64 m_queryFrom;
+    qint64 m_queryTo;
+    Mode m_mode;
+};
+
+}  // namespace trend
+}  // namespace arp
+
+#endif

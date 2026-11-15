@@ -1,0 +1,544 @@
+/*
+ * arp_trend_check：曲线查询窗口的自检（docs/ui/curve-query.md 第 8 节）。
+ *   --check：hisstore 的内存后端写已知曲线（分钟级带无效时段、秒级、遥脉回零、前一天的数据），核对：
+ *     曲线色组、选点树、按单位分轴、断开处不连线和底带、回零标记、游标读数与品质、统计、阶梯与折线、
+ *     叠加昨日（按一天内时刻对齐）、同屏最多 8 条、小时统计、包络、区间上限、缩放后重读、实时滚动
+ *     （内存断面）与固定游标暂停、导出 CSV、存图片、打印内容、从历史查询和主接线图打开。
+ *   --layout-check <宽x高>：版面检查。
+ *   --snap <目录>：截图。
+ */
+
+#include "arp/hisstore/curve_codec.h"
+#include "arp/hisstore/memory_backend.h"
+#include "arp/hisstore/store_units.h"
+#include "arp/history/point_tree.h"
+#include "arp/history/sample_data.h"
+#include "arp/realtime/live_data_source.h"
+#include "arp/scada/quality.h"
+#include "arp/trend/curve_geometry.h"
+#include "arp/trend/trend_plot.h"
+#include "arp/trend/trend_window.h"
+#include "arp/ui/curve_colors.h"
+#include "arp/ui/layout_audit.h"
+#include "arp/ui/metrics.h"
+#include "arp/ui/palette.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QLabel>
+#include <QSet>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+#include <cmath>
+#include <cstdio>
+
+namespace {
+
+using arp::hisstore::HistoryPoint;
+using arp::hisstore::Segment;
+using arp::history::HTDAYSTORE;
+using arp::trend::TrendWindow;
+
+const char kProgram[] = "arp_trend_check";
+const qint64 kMsPerDay = 86400000;
+
+void printLine(FILE *stream, const QString &text) {
+    QTextStream out(stream);
+    out.setCodec("UTF-8");
+    out << text << QLatin1Char('\n');
+}
+
+void printError(const QString &text) {
+    printLine(stderr, QString::fromLatin1(kProgram) + QStringLiteral(": ") + text);
+}
+
+class Checks {
+public:
+    void expect(bool ok, const QString &what) {
+        ++m_count;
+        if (!ok) {
+            m_problems << what;
+        }
+    }
+    void add(const QStringList &problems) { m_problems += problems; }
+    const QStringList &problems() const { return m_problems; }
+    int count() const { return m_count; }
+
+private:
+    QStringList m_problems;
+    int m_count = 0;
+};
+
+QDateTime at(int day, int hour, int minute = 0, int second = 0) {
+    return QDateTime(QDate(2026, 1, day), QTime(hour, minute, second));
+}
+
+qint64 msAt(int day, int hour, int minute = 0, int second = 0) {
+    return at(day, hour, minute, second).toMSecsSinceEpoch();
+}
+
+HTDAYSTORE registration(qint64 id, qint64 sigType, qint64 sigId, const char *name, qint64 mode,
+                        const char *bay) {
+    HTDAYSTORE item;
+    item.ID = id;
+    item.SIGTYPE = sigType;
+    item.SIGID = sigId;
+    item.SIGNAME = QString::fromUtf8(name);
+    item.STOREMODE = mode;
+    item.STOREPERIOD = mode == 2 ? 1 : 60;
+    item.SITENAME = QStringLiteral("测试站");
+    item.BAYNAME = QString::fromUtf8(bay);
+    item.EQUIPNAME = QStringLiteral("测试设备");
+    return item;
+}
+
+/* 登记：1 测试电压（分钟，kV），2 测试电流（秒级，A），3 测试电量（遥脉，kWh），4 测试电压二（kV），
+ * 5～9 另外五个遥测（MW，没有数据），凑满 8 条用。 */
+QList<HTDAYSTORE> registrations() {
+    QList<HTDAYSTORE> out;
+    out << registration(1, 1, 11, "测试电压", 1, "测试间隔一")
+        << registration(2, 1, 12, "测试电流", 2, "测试间隔一")
+        << registration(3, 3, 21, "测试电量", 1, "测试间隔二")
+        << registration(4, 1, 13, "测试电压二", 1, "测试间隔二");
+    for (int i = 0; i < 5; ++i) {
+        out << registration(5 + i, 1, 31 + i, "测试功率", 1, "测试间隔三");
+        out.last().SIGNAME += QString::number(i + 1);
+    }
+    return out;
+}
+
+void units(QHash<qint64, QString> *analog, QHash<qint64, QString> *power) {
+    analog->insert(11, QStringLiteral("kV"));
+    analog->insert(12, QStringLiteral("A"));
+    analog->insert(13, QStringLiteral("kV"));
+    for (int i = 0; i < 5; ++i) {
+        analog->insert(31 + i, QStringLiteral("MW"));
+    }
+    power->insert(21, QStringLiteral("kWh"));
+}
+
+Segment minuteSegment(qint64 linkId, int day, bool energy) {
+    Segment segment;
+    segment.linkId = linkId;
+    segment.storeMode = arp::hisstore::kStoreMinute;
+    segment.startMs = msAt(day, 0);
+    segment.periodMs = 3600000;
+    segment.energy = energy;
+    return segment;
+}
+
+/* 已知曲线：电压 10 日 h 时为 100+h（5 时无效），9 日为 90+h；电压二 10 日 200+h；电流 10 日 8 时 1、
+ * 8:00:30 变 3；电量 12 时前 5000+10h，12 时回零后 10(h-12)。 */
+void writeCurves(arp::hisstore::MemoryBackend *backend) {
+    QString error;
+    Segment voltage = minuteSegment(1, 10, false);
+    Segment yesterday = minuteSegment(1, 9, false);
+    Segment second = minuteSegment(4, 10, false);
+    Segment energy = minuteSegment(3, 10, true);
+    for (int hour = 0; hour < 24; ++hour) {
+        voltage.points << (hour == 5 ? HistoryPoint(msAt(10, hour),
+                                                    arp::hisstore::CurveCodec::missingValue(),
+                                                    arp::scada::quality::Invalid)
+                                     : HistoryPoint(msAt(10, hour), 100.0 + hour, 0));
+        yesterday.points << HistoryPoint(msAt(9, hour), 90.0 + hour, 0);
+        second.points << HistoryPoint(msAt(10, hour), 200.0 + hour, 0);
+        energy.points << HistoryPoint(msAt(10, hour),
+                                      hour < 12 ? 5000.0 + 10 * hour : 10.0 * (hour - 12), 0);
+    }
+    Segment current;
+    current.linkId = 2;
+    current.storeMode = arp::hisstore::kStoreSecond;
+    current.startMs = msAt(10, 8);
+    current.points << HistoryPoint(msAt(10, 8), 1.0, 0) << HistoryPoint(msAt(10, 8, 0, 30), 3.0, 0);
+    backend->writeSegment(voltage, &error);
+    backend->writeSegment(yesterday, &error);
+    backend->writeSegment(second, &error);
+    backend->writeSegment(energy, &error);
+    backend->writeSegment(current, &error);
+}
+
+/* 相对亮度与对比度（WCAG）：曲线色在白底上不低于 3:1。 */
+double luminance(const QColor &color) {
+    const double channels[] = {color.redF(), color.greenF(), color.blueF()};
+    double linear[3];
+    for (int i = 0; i < 3; ++i) {
+        const double c = channels[i];
+        linear[i] = c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+void checkColors(Checks *checks) {
+    QSet<QRgb> seen;
+    bool contrast = true;
+    for (int i = 0; i < arp::ui::CurveColors::count(); ++i) {
+        const QColor color = arp::ui::CurveColors::color(i);
+        seen.insert(color.rgb());
+        contrast = contrast && (1.05 / (luminance(color) + 0.05)) >= 3.0;
+    }
+    checks->expect(arp::ui::CurveColors::count() == 8 && seen.size() == 8 && contrast,
+                   QStringLiteral("曲线色组不是 8 种不同颜色，或白底上对比度不到 3:1"));
+}
+
+void selectOnly(TrendWindow *window, const QList<qint64> &ids) {
+    arp::history::PointTree *tree = window->pointTree();
+    const QList<qint64> before = tree->checkedIds();
+    for (int i = 0; i < before.size(); ++i) {
+        tree->setChecked(before.at(i), false);
+    }
+    for (int i = 0; i < ids.size(); ++i) {
+        tree->setChecked(ids.at(i), true);
+    }
+}
+
+void checkHistory(TrendWindow *window, Checks *checks) {
+    arp::trend::TrendPlot *plot = window->plot();
+    arp::history::PointTree *tree = window->pointTree();
+    checks->expect(tree->visiblePoints() == 9, QStringLiteral("选点树不是 9 个点"));
+    tree->setTypeFilter(3);
+    checks->expect(tree->visiblePoints() == 1,
+                   QStringLiteral("只看遥脉不是 1 个点（遥测、遥脉同一层级加类型筛选）"));
+    tree->setTypeFilter(0);
+
+    window->setRange(at(10, 0), at(11, 0));
+    window->setGranularity(arp::trend::TrendGranularity::Auto);
+    selectOnly(window, QList<qint64>() << 1 << 3 << 4);
+    const QList<arp::trend::TrendCurve> curves = window->curves();
+    QStringList units;
+    for (int i = 0; i < plot->axes().size(); ++i) {
+        units << plot->axes().at(i).unit;
+    }
+    checks->expect(curves.size() == 3 &&
+                       units == (QStringList() << QStringLiteral("kV") << QStringLiteral("kWh")),
+                   QStringLiteral("按单位分轴不对：") + units.join(QLatin1Char(',')));
+    checks->expect(plot->runCount(0) == 2 && plot->runCount(2) == 1,
+                   QStringLiteral("电压 5 时无效处没有断开（应 2 段）"));
+    const QList<arp::hisstore::TimeInterval> gaps =
+        arp::trend::curveGaps(curves.at(0).points, msAt(10, 0), msAt(11, 0));
+    checks->expect(gaps.size() == 1 && gaps.first().startMs == msAt(10, 5) &&
+                       gaps.first().endMs == msAt(10, 6),
+                   QStringLiteral("无效区间（底带）不是 5 时到 6 时"));
+    checks->expect(plot->resetMarks(1) == (QList<qint64>() << msAt(10, 12)),
+                   QStringLiteral("遥脉回零没有标在 12 时"));
+    const QList<arp::history::PointStats> stats = window->stats();
+    checks->expect(stats.size() == 3 && stats.at(0).maximum == 123.0 &&
+                       stats.at(0).maximumMs == msAt(10, 23) &&
+                       qAbs(stats.at(0).validRatio - 23.0 / 24.0) < 1e-9 &&
+                       stats.at(1).sum == 220.0 && stats.at(1).resets == 1,
+                   QStringLiteral("统计不对（最大、有效、电量增量或回零次数）"));
+
+    plot->setCursorAt(msAt(10, 3, 30), true);
+    QList<arp::trend::Reading> readings = plot->readings();
+    checks->expect(readings.size() == 3 && readings.at(0).found && readings.at(0).value == 103.0 &&
+                       readings.at(0).good && readings.at(0).quality == QStringLiteral("正常"),
+                   QStringLiteral("游标 03:30 的读数不是 103 正常"));
+    plot->setCursorAt(msAt(10, 5, 30), true);
+    readings = plot->readings();
+    checks->expect(!readings.isEmpty() && !readings.at(0).good &&
+                       readings.at(0).quality == QStringLiteral("无效"),
+                   QStringLiteral("游标在无效时段没有写「无效」"));
+    QLabel *panel = window->findChild<QLabel *>(QStringLiteral("trend.readings"));
+    checks->expect(panel != nullptr && panel->text().contains(QStringLiteral("无效")),
+                   QStringLiteral("读数栏没有写品质"));
+
+    const QList<HistoryPoint> points = curves.at(0).points;
+    const int step =
+        arp::trend::curveRuns(points, msAt(10, 0), msAt(11, 0), arp::trend::LineStyle::Step)
+            .first()
+            .size();
+    const int line =
+        arp::trend::curveRuns(points, msAt(10, 0), msAt(11, 0), arp::trend::LineStyle::Line)
+            .first()
+            .size();
+    checks->expect(step > line, QStringLiteral("阶梯和折线画出来一样"));
+
+    window->setOverlay(arp::trend::Overlay::Yesterday);
+    QString error;
+    window->reload(&error);
+    const QList<arp::trend::TrendCurve> withOverlay = window->curves();
+    const bool overlay = withOverlay.size() == 4 && withOverlay.last().overlayDays == 1 &&
+                         withOverlay.last().shiftMs == kMsPerDay &&
+                         withOverlay.last().penStyle == Qt::DashLine &&
+                         withOverlay.last().name.contains(QStringLiteral("01-09"));
+    plot->setCursorAt(msAt(10, 3, 30), true);
+    readings = plot->readings();
+    checks->expect(overlay && readings.size() == 4 && readings.last().value == 93.0,
+                   QStringLiteral("叠加昨日没有按一天内时刻对齐（03:30 应读到 93）"));
+    window->setAligned(false);
+    window->reload(&error);
+    checks->expect(window->curves().size() == 4 && window->curves().last().shiftMs == 0,
+                   QStringLiteral("切回绝对时间后叠加的曲线还挪着"));
+    window->setOverlay(arp::trend::Overlay::None);
+
+    selectOnly(window, QList<qint64>() << 1 << 3 << 4 << 5 << 6 << 7 << 8 << 9);
+    const bool ninth = tree->setChecked(2, true);
+    window->setOverlay(arp::trend::Overlay::Yesterday);
+    window->reload(&error);
+    checks->expect(!ninth && window->curves().size() == 8 &&
+                       window->statusText().contains(QStringLiteral("最多")),
+                   QStringLiteral("同屏超过 8 条没有拦住或没有提示"));
+    window->setOverlay(arp::trend::Overlay::None);
+
+    selectOnly(window, QList<qint64>() << 1);
+    window->setGranularity(arp::trend::TrendGranularity::HourStats);
+    window->reload(&error);
+    checks->expect(plot->drawMode() == arp::trend::DrawMode::Buckets &&
+                       window->curves().first().buckets.size() == 24 &&
+                       !window->curves().first().buckets.at(5).valid &&
+                       window->curves().first().buckets.at(3).average == 103.0,
+                   QStringLiteral("小时统计不是 24 段（5 时无效、3 时平均 103）"));
+    window->setGranularity(arp::trend::TrendGranularity::Auto);
+    window->setRange(at(1, 0), at(10, 0).addDays(31));
+    window->reload(&error);
+    checks->expect(plot->drawMode() == arp::trend::DrawMode::Envelope,
+                   QStringLiteral("跨度超过 31 天没有画包络"));
+    selectOnly(window, QList<qint64>() << 2);
+    window->setRange(at(1, 0), at(9, 0));
+    checks->expect(!window->reload(&error) && error.contains(QStringLiteral("7 天")),
+                   QStringLiteral("秒级的点看 8 天没有提示：") + error);
+
+    selectOnly(window, QList<qint64>() << 1);
+    window->setRange(at(10, 0), at(11, 0));
+    window->reload(&error);
+    plot->zoomAt(msAt(10, 12), 0.5);
+    checks->expect(plot->fromMs() == msAt(10, 6) && plot->toMs() == msAt(10, 18) &&
+                       window->curves().size() == 1,
+                   QStringLiteral("以 12 时为中心放大一倍后不是 6 时到 18 时"));
+}
+
+void checkOutputs(TrendWindow *window, Checks *checks) {
+    QString error;
+    selectOnly(window, QList<qint64>() << 1 << 3);
+    window->setRange(at(10, 0), at(11, 0));
+    window->reload(&error);
+    QTemporaryDir dir;
+    const QString csv = dir.filePath(QStringLiteral("curve.csv"));
+    checks->expect(window->exportCsv(csv, &error), QStringLiteral("导出 CSV 失败：") + error);
+    QFile file(csv);
+    file.open(QIODevice::ReadOnly);
+    const QByteArray bytes = file.readAll();
+    checks->expect(bytes.startsWith("\xEF\xBB\xBF") && bytes.count("\r\n") == 1 + 24 + 1 + 1 + 2,
+                   QStringLiteral("导出的 CSV 不是表头、24 行、空行、统计表头和 2 行"));
+    const QString png = dir.filePath(QStringLiteral("curve.png"));
+    checks->expect(window->savePng(png, &error) && QFileInfo(png).size() > 0,
+                   QStringLiteral("存图片失败：") + error);
+    checks->expect(window->printHtml().contains(QStringLiteral("data:image/png;base64,")),
+                   QStringLiteral("打印的内容里没有图"));
+
+    window->showCurves(QList<qint64>() << 4, at(10, 0), at(11, 0), 2);
+    checks->expect(
+        window->curves().size() == 1 && window->plot()->drawMode() == arp::trend::DrawMode::Buckets,
+        QStringLiteral("从历史查询转来时没有带上点和小时粒度"));
+    checks->expect(window->showSignal(1, 13, &error) && window->curves().size() == 1 &&
+                       window->curves().first().registration.ID == 4,
+                   QStringLiteral("从主接线图打开时没有选上这个点的登记"));
+    checks->expect(!window->showSignal(1, 999, &error) && !error.isEmpty(),
+                   QStringLiteral("没有登记的点没有说明"));
+}
+
+void checkRealtime(TrendWindow *window, Checks *checks) {
+    arp::realtime::MemoryLiveDataSource live;
+    arp::realtime::LivePoint point;
+    point.value = 150.0;
+    point.status = 0;
+    live.setAnalog(11, point);
+    window->setLiveSource(&live);
+    selectOnly(window, QList<qint64>() << 1);
+    window->setLiveWindowMinutes(10);
+    window->setMode(TrendWindow::Mode::Realtime);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    window->tickLive(now + 1000);
+    point.value = 151.0;
+    live.setAnalog(11, point);
+    window->tickLive(now + 2000);
+    const QList<arp::trend::TrendCurve> curves = window->curves();
+    checks->expect(curves.size() == 1 && curves.first().points.size() >= 2 &&
+                       curves.first().points.last().value == 151.0 &&
+                       window->plot()->toMs() == now + 2000 &&
+                       window->plot()->fromMs() == now + 2000 - 600000,
+                   QStringLiteral("实时滚动没有追加断面或窗口不是 10 分钟"));
+    window->plot()->setCursorAt(now + 1500, true);
+    window->tickLive(now + 3000);
+    QLabel *paused = window->findChild<QLabel *>(QStringLiteral("trend.paused"));
+    checks->expect(window->livePaused() && window->plot()->toMs() == now + 2000 &&
+                       paused != nullptr && paused->isVisibleTo(window),
+                   QStringLiteral("固定游标后实时没有暂停，或没有写「已暂停」"));
+    window->plot()->clearCursor();
+    window->setMode(TrendWindow::Mode::History);
+    window->setLiveSource(nullptr);
+}
+
+void prepare(TrendWindow *window, arp::hisstore::MemoryBackend *backend) {
+    QHash<qint64, QString> analog;
+    QHash<qint64, QString> power;
+    units(&analog, &power);
+    writeCurves(backend);
+    window->setSources(registrations(), backend, analog, power);
+}
+
+int runCheck() {
+    Checks checks;
+    arp::hisstore::MemoryBackend backend;
+    TrendWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen, true);
+    prepare(&window, &backend);
+    window.show();
+    checkColors(&checks);
+    checkHistory(&window, &checks);
+    checkOutputs(&window, &checks);
+    checkRealtime(&window, &checks);
+    for (int i = 0; i < checks.problems().size(); ++i) {
+        printError(checks.problems().at(i));
+    }
+    if (!checks.problems().isEmpty()) {
+        return 1;
+    }
+    printLine(stdout,
+              QStringLiteral("%1: %2 项核对通过").arg(QLatin1String(kProgram)).arg(checks.count()));
+    return 0;
+}
+
+/* 截图和版面检查用的画面：电压、电量、电压二三条，10 日一天，游标固定在 10:30。 */
+void showSample(TrendWindow *window) {
+    selectOnly(window, QList<qint64>() << 1 << 3 << 4);
+    window->setRange(at(10, 0), at(11, 0));
+    QString error;
+    window->reload(&error);
+    window->plot()->setCursorAt(msAt(10, 10, 30), true);
+    QApplication::processEvents();
+}
+
+int runLayoutCheck(const QSize &screen) {
+    arp::hisstore::MemoryBackend backend;
+    TrendWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen, true);
+    prepare(&window, &backend);
+    window.show();
+    showSample(&window);
+    const qreal ratio = qApp->devicePixelRatio();
+    const QSize logical(qRound(screen.width() / ratio), qRound(screen.height() / ratio));
+    const QStringList problems = arp::ui::LayoutAudit::findProblems(&window, logical);
+    const QString where =
+        QStringLiteral("%1x%2 缩放 %3").arg(screen.width()).arg(screen.height()).arg(ratio);
+    for (int i = 0; i < problems.size(); ++i) {
+        printError(where + QStringLiteral("：") + problems.at(i));
+    }
+    if (!problems.isEmpty()) {
+        return 1;
+    }
+    printLine(stdout, QStringLiteral("%1: 版面检查通过（%2）").arg(QLatin1String(kProgram), where));
+    return 0;
+}
+
+int runSnap(const QString &target) {
+    if (!QDir().mkpath(target)) {
+        printError(QStringLiteral("建不了截图目录：") + target);
+        return 1;
+    }
+    arp::hisstore::MemoryBackend backend;
+    TrendWindow window;
+    window.setAttribute(Qt::WA_DontShowOnScreen, true);
+    prepare(&window, &backend);
+    window.show();
+    showSample(&window);
+    bool ok = window.grab().save(QDir(target).filePath(QStringLiteral("curve-history.png")));
+
+    selectOnly(&window, QList<qint64>() << 1);
+    window.setOverlay(arp::trend::Overlay::Yesterday);
+    QString error;
+    window.reload(&error);
+    window.plot()->setCursorAt(msAt(10, 15), true);
+    QApplication::processEvents();
+    ok = window.grab().save(QDir(target).filePath(QStringLiteral("curve-overlay.png"))) && ok;
+    window.setOverlay(arp::trend::Overlay::None);
+
+    selectOnly(&window, QList<qint64>() << 1 << 4);
+    window.setGranularity(arp::trend::TrendGranularity::HourStats);
+    window.reload(&error);
+    window.plot()->setCursorAt(msAt(10, 8, 30), true);
+    QApplication::processEvents();
+    ok = window.grab().save(QDir(target).filePath(QStringLiteral("curve-hourstats.png"))) && ok;
+    window.setGranularity(arp::trend::TrendGranularity::Auto);
+
+    // 实时：最近一小时的分钟数据先写进内存后端，再每秒追加断面。
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    Segment recent;
+    recent.linkId = 1;
+    recent.storeMode = arp::hisstore::kStoreMinute;
+    recent.startMs =
+        (now / kMsPerDay) * kMsPerDay - QDateTime::currentDateTime().offsetFromUtc() * 1000LL;
+    recent.periodMs = 60000;
+    for (qint64 t = recent.startMs; t < now; t += 60000) {
+        recent.points << HistoryPoint(t, 110.0 + 2.0 * std::sin((t - recent.startMs) / 600000.0),
+                                      0);
+    }
+    backend.writeSegment(recent, &error);
+    arp::realtime::MemoryLiveDataSource live;
+    window.setLiveSource(&live);
+    selectOnly(&window, QList<qint64>() << 1);
+    window.setLiveWindowMinutes(60);
+    window.setMode(TrendWindow::Mode::Realtime);
+    for (int i = 0; i < 30; ++i) {
+        arp::realtime::LivePoint point;
+        point.value = 111.0 + 0.1 * i;
+        live.setAnalog(11, point);
+        window.tickLive(now + i * 1000);
+    }
+    window.plot()->setCursorAt(now + 20000 - 600000, true);
+    window.tickLive(now + 31000);
+    QApplication::processEvents();
+    ok = window.grab().save(QDir(target).filePath(QStringLiteral("curve-realtime.png"))) && ok;
+    if (!ok) {
+        printError(QStringLiteral("截图保存失败：") + target);
+    }
+    return ok ? 0 : 1;
+}
+
+void printHelp() {
+    printLine(
+        stdout,
+        QStringLiteral(
+            "用法：arp_trend_check [--check | --layout-check <宽x高> | --snap <目录>]\n"
+            "曲线查询窗口的自检：内存后端写已知曲线，核对绘图、读数、统计、叠加、实时滚动和导出；\n"
+            "通过返回 0。\n"
+            "  --help     显示本帮助并退出\n"
+            "  --version  显示版本并退出"));
+}
+
+}  // namespace
+
+int main(int argc, char *argv[]) {
+    arp::ui::Metrics::prepareHighDpi();
+    QApplication app(argc, argv);
+    arp::ui::Palette::applyPaper(&app);
+    const QStringList args = QCoreApplication::arguments().mid(1);
+    if (args.contains(QStringLiteral("--help"))) {
+        printHelp();
+        return 0;
+    }
+    if (args.contains(QStringLiteral("--version"))) {
+        printLine(stdout, QStringLiteral("arp_trend_check 0.1.0"));
+        return 0;
+    }
+    if (args.size() == 2 && args.at(0) == QLatin1String("--layout-check")) {
+        const QStringList parts = args.at(1).split(QLatin1Char('x'));
+        const QSize screen(parts.value(0).toInt(), parts.value(1).toInt());
+        if (screen.width() < 320 || screen.height() < 240) {
+            printError(QStringLiteral("--layout-check 需要「宽x高」，例如 1920x1080"));
+            return 2;
+        }
+        return runLayoutCheck(screen);
+    }
+    if (args.size() == 2 && args.at(0) == QLatin1String("--snap")) {
+        return runSnap(args.at(1));
+    }
+    if (args.isEmpty() || (args.size() == 1 && args.at(0) == QLatin1String("--check"))) {
+        return runCheck();
+    }
+    printError(QStringLiteral("参数不对（用 --help 查看用法）"));
+    return 2;
+}

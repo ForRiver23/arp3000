@@ -239,3 +239,8 @@ endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/history/CMakeLists.txt)
     add_subdirectory(src/history)
 endif()
+
+# 曲线查询 arp_trend（L6 界面分道）：链 arp_history（共用选点树）、hisstore、arp_realtime，排在 history 之后。
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/trend/CMakeLists.txt)
+    add_subdirectory(src/trend)
+endif()
