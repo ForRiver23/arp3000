@@ -116,22 +116,51 @@ int iec103FrameSize(const QByteArray& bytes, int pos)
     return pos + 2 <= bytes.size() ? 6 + byteAt(bytes, pos + 1) : -1;
 }
 
-QVector<QByteArray> splitBy(int (*frameSize)(const QByteArray&, int), const QByteArray& bytes)
+typedef int (*FrameSizeFn)(const QByteArray&, int);
+
+// 从 pos 起这一段的长度：能切出整帧时是帧长，切不开时是剩下的全部字节（尾部单独成一段）。
+int segmentSize(FrameSizeFn frameSize, const QByteArray& bytes, int pos)
+{
+    const int size = frameSize(bytes, pos);
+    if (size <= 0 || pos + size > bytes.size()) {
+        return bytes.size() - pos;
+    }
+    return size;
+}
+
+QVector<QByteArray> splitBy(FrameSizeFn frameSize, const QByteArray& bytes)
 {
     QVector<QByteArray> frames;
     int pos = 0;
     while (pos < bytes.size()) {
-        const int size = frameSize(bytes, pos);
-        if (size <= 0 || pos + size > bytes.size()) {
-            break;
-        }
+        const int size = segmentSize(frameSize, bytes, pos);
         frames.append(bytes.mid(pos, size));
         pos += size;
     }
-    if (pos < bytes.size()) {
-        frames.append(bytes.mid(pos));
-    }
     return frames;
+}
+
+int countBy(FrameSizeFn frameSize, const QByteArray& bytes)
+{
+    int count = 0;
+    for (int pos = 0; pos < bytes.size(); pos += segmentSize(frameSize, bytes, pos)) {
+        ++count;
+    }
+    return count;
+}
+
+FrameSizeFn frameSizeOf(PortKind kind)
+{
+    switch (kind) {
+        case PortKind::Iec104:
+            return iec104FrameSize;
+        case PortKind::ModbusTcp:
+            return modbusTcpFrameSize;
+        case PortKind::Iec103:
+            return iec103FrameSize;
+        default:
+            return nullptr;
+    }
 }
 
 QString iec104UName(int control)
@@ -330,21 +359,24 @@ FrameNote describeIec103(const QByteArray& frame)
 
 QVector<QByteArray> splitFrames(PortKind kind, const QByteArray& bytes)
 {
-    switch (kind) {
-        case PortKind::Iec104:
-            return splitBy(iec104FrameSize, bytes);
-        case PortKind::ModbusTcp:
-            return splitBy(modbusTcpFrameSize, bytes);
-        case PortKind::Iec103:
-            return splitBy(iec103FrameSize, bytes);
-        default:
-            break;
+    const FrameSizeFn frameSize = frameSizeOf(kind);
+    if (frameSize != nullptr) {
+        return splitBy(frameSize, bytes);
     }
     QVector<QByteArray> whole;
     if (!bytes.isEmpty()) {
         whole.append(bytes);
     }
     return whole;
+}
+
+int countFrames(PortKind kind, const QByteArray& bytes)
+{
+    const FrameSizeFn frameSize = frameSizeOf(kind);
+    if (frameSize != nullptr) {
+        return countBy(frameSize, bytes);
+    }
+    return bytes.isEmpty() ? 0 : 1;
 }
 
 FrameNote describeFrame(PortKind kind, const QByteArray& frame, bool sent)

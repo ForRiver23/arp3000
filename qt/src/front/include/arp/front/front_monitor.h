@@ -4,6 +4,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QTimer>
 
 #include "arp/front/port_status_tracker.h"
 
@@ -21,8 +22,9 @@ class PortChannel;
 // 记录带端口号（CFGCOMMPORT.PORTID）、规约号（PORTPROTOCOLID），报文走的网侧写在 boundNet
 // （1 为 A 网、2 为 B 网，与 BOUNDNET 的取值一致），两侧通断写在 card1Status、card2Status。
 // 没有订阅方时什么也不拼，不拖慢规约收发。
-// 另推各端口的状态（proto_debug::PortStatus）：通断和断开起始时刻。订阅方连上时先收到全部端口的，
-// 之后某个端口通断一变就推这个端口的（见 PortStatusTracker）。
+// 另推各端口的状态（proto_debug::PortStatus）：通断、断开起始时刻和前置启动以来的累计收发帧数。
+// 订阅方连上时先收到全部端口的；之后某个端口通断一变就推这个端口的，收发计数变了的每秒推一次
+// （见 PortStatusTracker）。收发帧数没有订阅方时也数，只数帧不拼记录。
 class FrontMonitor : public QObject {
     Q_OBJECT
 public:
@@ -42,6 +44,8 @@ private:
 
     proto_debug::MonitorPublisher* m_publisher;
     PortStatusTracker m_ports;
+    // 收发计数按这个周期推，不随每帧推。
+    QTimer m_countTimer;
 };
 
 }  // namespace front

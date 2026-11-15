@@ -1,6 +1,6 @@
 // arp_front_monitor_check：报文监视的切帧和归类。不起进程，不连网，只核对字节进、帧和解析出。
 // 同一批帧再交给 proto_debug 的逐字段解析（报文监视页的解析树），核对前置切出的帧都解得开。
-// 另核对端口状态账本（通断和断开起始时刻怎么记）。
+// 另核对端口状态账本（通断、断开起始时刻、累计收发帧数怎么记），以及只数帧与切帧数一致。
 // 前置进程经监视通道推送的端到端核对在 arp_front_process_check 里。
 
 #include <QtCore/QCoreApplication>
@@ -92,6 +92,24 @@ void checkSplit()
     expect(splitFrames(PortKind::ModbusRtu, rtu).size() == 1, QStringLiteral("RTU 整段一帧"));
     expect(splitFrames(PortKind::Iec104, QByteArray()).isEmpty(), QStringLiteral("空字节无帧"));
     expect(splitFrames(PortKind::Iec104, hex("ff0102")).size() == 1, QStringLiteral("乱码整段保留"));
+
+    // 没有订阅方时只数帧（countFrames），数出的要与切出的一样多：累计计数与报文记录一一对应。
+    struct Case {
+        PortKind kind;
+        QByteArray bytes;
+    };
+    const Case cases[] = {
+        {PortKind::Iec104, iec104},       {PortKind::ModbusTcp, modbus},
+        {PortKind::Iec103, iec103},       {PortKind::ModbusRtu, rtu},
+        {PortKind::Iec104, QByteArray()}, {PortKind::Iec104, hex("ff0102")},
+        {PortKind::Iec103, hex("e5e5" "10")},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const int counted = arp::front::countFrames(cases[i].kind, cases[i].bytes);
+        const int split = splitFrames(cases[i].kind, cases[i].bytes).size();
+        expect(counted == split,
+               QStringLiteral("第 %1 段数出 %2 帧，切出 %3 帧").arg(i + 1).arg(counted).arg(split));
+    }
 }
 
 void checkIec104()
@@ -191,6 +209,23 @@ void checkPortStatus()
                && status.link == arp::proto_debug::kPortLinkUp,
            QStringLiteral("没接过的端口报状态时应先接进来"));
     expect(!tracker.status(10, &status), QStringLiteral("没接过的端口不应有状态"));
+
+    // 累计收发帧数：接进来为 0，按方向累加，变了算变化，没接过的端口不记。
+    tracker.takeChanged(t2);
+    expect(tracker.status(1, &status) && status.receivedTotal == 0 && status.sentTotal == 0,
+           QStringLiteral("接进来时收发计数应为 0"));
+    tracker.addFrames(1, false, 3);
+    tracker.addFrames(1, true, 2);
+    tracker.addFrames(1, false, 1);
+    tracker.addFrames(1, true, 0);
+    tracker.addFrames(10, false, 5);
+    changed = tracker.takeChanged(t2.addSecs(1));
+    expect(changed.size() == 1 && changed.at(0).portId == 1 && changed.at(0).receivedTotal == 4
+               && changed.at(0).sentTotal == 2,
+           QStringLiteral("收发计数应按方向累加，只有端口 1 变了"));
+    tracker.addFrames(1, true, 0);
+    expect(tracker.takeChanged(t2.addSecs(2)).isEmpty(), QStringLiteral("0 帧不算变化"));
+    expect(!tracker.status(10, &status), QStringLiteral("没接过的端口不应因收发接进来"));
 }
 
 }  // namespace

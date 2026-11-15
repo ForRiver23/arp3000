@@ -10,9 +10,22 @@
 namespace arp {
 namespace front {
 
+namespace {
+
+// 收发计数推送的周期：一秒一次够看，不随每帧推，免得端口状态比报文还多。
+const int kCountPublishMs = 1000;
+
+}  // namespace
+
 FrontMonitor::FrontMonitor(QObject* parent)
-    : QObject(parent), m_publisher(new proto_debug::MonitorPublisher(this)), m_ports()
-{}
+    : QObject(parent),
+      m_publisher(new proto_debug::MonitorPublisher(this)),
+      m_ports(),
+      m_countTimer()
+{
+    m_countTimer.setInterval(kCountPublishMs);
+    connect(&m_countTimer, &QTimer::timeout, this, [this]() { publishPortChanges(); });
+}
 
 bool FrontMonitor::listen(const QString& channelName, QString* error)
 {
@@ -31,6 +44,9 @@ void FrontMonitor::watch(PortChannel* channel)
     m_ports.addPort(portId, now);
     m_ports.noteLinkState(portId, channel->linkState(), now);
     publishPortChanges();
+    if (!m_countTimer.isActive()) {
+        m_countTimer.start();
+    }
     connect(channel, &PortChannel::trafficObserved, this,
             [this, channel](bool sent, int netSide, const QByteArray& bytes) {
                 publish(channel, sent, netSide, bytes);
@@ -67,10 +83,11 @@ void FrontMonitor::publishPortChanges()
 void FrontMonitor::publish(const PortChannel* channel, bool sent, int netSide,
                            const QByteArray& bytes)
 {
+    const PortConfig& config = channel->config();
     if (m_publisher->clientCount() == 0) {
+        m_ports.addFrames(config.port.PORTID, sent, countFrames(config.kind, bytes));
         return;
     }
-    const PortConfig& config = channel->config();
     const bool sideB = netSide == protocol::NetSideB;
     proto_debug::ObservedDraft draft;
     draft.time = QDateTime::currentDateTimeUtc();
@@ -89,6 +106,7 @@ void FrontMonitor::publish(const PortChannel* channel, bool sent, int netSide,
     draft.dualNet.ifOpened = config.port.IFOPENED;
 
     const QVector<QByteArray> frames = splitFrames(config.kind, bytes);
+    m_ports.addFrames(config.port.PORTID, sent, frames.size());
     for (int i = 0; i < frames.size(); ++i) {
         const FrameNote note = describeFrame(config.kind, frames.at(i), sent);
         draft.raw = frames.at(i);

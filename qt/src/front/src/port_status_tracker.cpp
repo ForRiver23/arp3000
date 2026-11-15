@@ -16,6 +16,8 @@ void PortStatusTracker::addPort(qint64 portId, const QDateTime& now)
     status.portId = portId;
     status.link = proto_debug::kPortLinkDown;
     status.downSince = now;
+    status.receivedTotal = 0;
+    status.sentTotal = 0;
     m_ports.insert(portId, status);
     m_changed.insert(portId);
 }
@@ -34,6 +36,20 @@ bool PortStatusTracker::noteLinkState(qint64 portId, int linkState, const QDateT
     status.downSince = link == proto_debug::kPortLinkDown ? now : QDateTime();
     m_changed.insert(portId);
     return true;
+}
+
+void PortStatusTracker::addFrames(qint64 portId, bool sent, int frames)
+{
+    const QMap<qint64, proto_debug::PortStatus>::iterator it = m_ports.find(portId);
+    if (it == m_ports.end() || frames <= 0) {
+        return;
+    }
+    if (sent) {
+        it.value().sentTotal += frames;
+    } else {
+        it.value().receivedTotal += frames;
+    }
+    m_changed.insert(portId);
 }
 
 QVector<proto_debug::PortStatus> PortStatusTracker::takeChanged(const QDateTime& now)

@@ -34,8 +34,10 @@
   断开起始清空，也发 `portStatusReceived`；收发计数留着。
 - 通断：`kPortLinkUp` 通，`kPortLinkDown` 断（带 `downSince`），`kPortLinkUnknown` 不知道。
   通断的判定和断开起始怎么记由前置决定，见 `qt/src/front/README.md`「报文监视」。
-- 报文监视页的 `PortInfo.link`、`downSince` 直接取这里的通断和断开起始（`kPortLinkUnknown` 对
-  `PortLink::Unknown`）。
+- 累计收发：`receivedTotal`、`sentTotal` 是发布方（前置）启动以来这个端口收到、发出的帧数，一帧对一条
+  报文记录，没有订阅方时也数；-1 表示发布方没给。前置每秒推一次变了的计数，所以比报文最多晚一秒。
+- 报文监视页的 `PortInfo.link`、`downSince`、`receivedTotal`、`sentTotal` 直接取这里的通断、断开起始和
+  累计收发（`kPortLinkUnknown` 对 `PortLink::Unknown`）。
 
 ## 逐字段解析（`frame_fields.h`）
 
