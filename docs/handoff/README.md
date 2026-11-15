@@ -10,13 +10,15 @@
 | 报表 / 计算 | 见下文「报表与计算」 | `lane/report` | report、calc、third_party | Opus |
 | 简单修改 | [cleanup.md](cleanup.md) | `lane/cleanup` | 按任务指定 | Haiku 5.5，effort xhigh |
 
-## 〇″、当前状态（2026-11-14 晚）
+## 〇″、当前状态（2026-11-15）
 
-- 基线 `lane/l6-ui` = 44c6f92，整树 120 项 ctest -j2 全过，已推送。**五防已生效**：arp_wf（模拟五防机、合成规则、操作票）、
-  客户端遥控确认对话框与操作票窗口、前置调度遥控经五防、scada 按统一规则放行（WFLOCK 总开关、WFINVALIDYK 不可用时允许，
-  见第二节）。rtdb 布局 11。
-- 进行中：性能分道做「请求编号」（命令与遥控结论带请求号，前置、客户端按号对结论，免得同一遥控两路请求对错）和「备机上的
-  客户端也能读到遥控结论」。其余分道空闲。
+- 基线 `lane/l6-ui` = 12d485f，整树 138 项 ctest -j2 全过，已推送。rtdb 布局 12（命令与遥控结论带请求编号，备机也能读结论）。
+- 2026-11-15 合入：规范化整理（check-conventions 只剩 draw）；界面四窗口——报表窗口、报文监视（前置字段级解析 104/103/Modbus、
+  端口通断与累计收发）、历史数据查询（qt/src/history）、曲线查询（qt/src/trend）；hisstore 按时段聚合、多登记一次读、共用登记清单、
+  energyDelta、查询工作线程（QueryWorker），区间上限放宽（history_limits.h）。
+- 各分道空闲。小的遗留：arp_db 只能从 ini 装配置，QueryWorker 先把宿主连接设置（不含口令）写进临时 ini 再装——请数据分道加
+  `Database::loadFromConfig(const DatabaseConfig&, libraryDir)` 或取已解析库路径的接口；报表聚合格（最大/最小/平均）仍走预取原始点，
+  年报分钟数据会把原始点全缓存在内存里，是否改走按时段聚合待用户定。
 - system_flow 只挂过一次；d3a08fd 后停进程前先分离实时库、总结行立即刷出；整树跑时用 scratchpad `fd/watch.sh` 取栈。
 - **等用户答复**：
   1. 五防：闭锁退出或按设置允许时是否要二次确认「五防未通过仍要下发？」；闭锁退出时预演是否放行违规票项（现放行）；
