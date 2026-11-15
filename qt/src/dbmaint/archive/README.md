@@ -29,7 +29,7 @@ arp_dbarchive --to-csv <表名> --input <文件> --output <CSV 文件>
 
 [`src/table_catalog.inc`](src/table_catalog.inc) 由 [`db/ghlxagc-scada/tools/build_catalog.py`](../../../../db/ghlxagc-scada/tools/build_catalog.py) 从 `oracle_structure.sql` 生成，不手改。
 
-- **内容**：139 张业务表的列名、列序、类型、长度、可空、主键，以及「配置」「历史与日志」分组（历史与日志 28 张，见设计稿附录 A）。
+- **内容**：139 张业务表的列名、列序、类型、长度、可空、有没有缺省值、主键，以及「配置」「历史与日志」分组（历史与日志 28 张，见设计稿附录 A）。有没有缺省值不进结构版本（导入用它判断必填列）。
 - **结构版本**：目录规范文本的 SHA-256，写进每个文件。恢复时结构版本必须相同。
 - **改源或分组后**：重新生成，再用 `--check` 核对。
 

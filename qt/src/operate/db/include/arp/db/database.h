@@ -3,8 +3,9 @@
 
 /*
  * arp_db 的 C++11 包装，只依赖 Qt 5 Core。
- * 从 ini 读取 driver、library、host、port、database、user、password_env，
- * 用 QLibrary 加载 library 指定的模块，依次调用 arp_db_create(3)、(2)、(1)，用驱动支持的最高版本。
+ * 从 ini（或已有的 DatabaseConfig，loadFromConfig）取 driver、library、host、port、database、user、
+ * password_env，用 QLibrary 加载 library 指定的模块，
+ * 依次调用 arp_db_create(3)、(2)、(1)，用驱动支持的最高版本。
  * 找不到库、缺少符号或版本不符时直接返回错误，不改试其他库。
  * driver 只作为配置记录，不参与选择库，也不传给 open。
  * 再次 loadFromIni 只有在新库加载成功后才替换当前会话。
@@ -102,6 +103,13 @@ public:
 
     bool loadFromIni(const QString &iniPath, QString *errorMessage);
     bool loadFromIni(const QString &iniPath, const QString &libraryDir, QString *errorMessage);
+    /*
+     * 按配置对象装载，不经文件（另一个线程按宿主连接的配置另开连接时用）。规则与 loadFromIni 相同：
+     * driver、library 不能为空，port 在 0 到 65535，password_env 是合法的环境变量名；口令仍只在 open 时
+     * 从 passwordEnv 命名的环境变量读。library 是相对路径且 libraryDir 不空时按 libraryDir 解析。
+     * loadFromIni 解析完配置文件后调的就是它。
+     */
+    bool loadFromConfig(const DatabaseConfig &config, const QString &libraryDir, QString *errorMessage);
 
     bool open(QString *errorMessage);
     void close();
@@ -144,6 +152,10 @@ public:
 
     QString driver() const;
     QString libraryName() const;
+    /* 实际装载的驱动库文件：按库目录、当前目录解析过的路径（带目录的相对路径转成绝对路径；
+     * 只给库名、靠系统搜索的保持原样）。别处按同一配置另开连接时把它填进 DatabaseConfig::library。
+     * 没装载时为空。 */
+    QString libraryPath() const;
     QString host() const;
     int port() const;
     QString databaseName() const;
@@ -165,6 +177,7 @@ private:
     ArpDbConnection *m_connection;
     QString m_driver;
     QString m_libraryName;
+    QString m_libraryPath;
     QString m_host;
     int m_port;
     QString m_database;

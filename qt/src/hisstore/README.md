@@ -123,7 +123,7 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 
 `arp::hisstore::QueryWorker`（`query_worker.h`）：界面线程交查询（`submit`，一个 `std::function`，在工作线程里拿到 `QueryContext`：历史后端、同一条连接上的配置库、`cancelled()`），工作线程跑完发 `finished(ticket, ok, error)`，接收方在界面线程时经事件循环送到，界面不卡。历史查询和曲线查询都用它。
 
-- **自己的连接**：`useDatabase(界面线程的 Database)` 只记下连接配置（驱动库、主机、端口、库名、用户、口令环境变量名，不记口令），工作线程第一次跑查询时按它另开一条连接，在工作线程里开、用、关；查询失败后下一次重开，换了配置也重开。arp_db 的连接只能在打开它的线程里用；驱动的连接名是「驱动标记 + 驱动状态地址 + 进程内原子序号」，每个 `Database` 有自己的驱动状态、序号是原子加一，所以多个线程同时开也不重名（`hisstore_worker` 自检 4 个线程同时开）。`Database` 只能从配置文件装载，所以配置经工作线程里的临时配置文件（`QTemporaryDir`，没有口令，装载后即删）交给 arp_db；若 arp_db 以后提供按 `DatabaseConfig` 装载，可去掉这一步。宿主用 `loadFromIni(ini, 库目录)` 装载、配置里 `library` 是相对路径时，工作线程找不到驱动（目前客户端没有这样用）。
+- **自己的连接**：`useDatabase(界面线程的 Database)` 只记下连接配置（驱动库、主机、端口、库名、用户、口令环境变量名，不记口令），工作线程第一次跑查询时按它另开一条连接，在工作线程里开、用、关；查询失败后下一次重开，换了配置也重开。arp_db 的连接只能在打开它的线程里用；驱动的连接名是「驱动标记 + 驱动状态地址 + 进程内原子序号」，每个 `Database` 有自己的驱动状态、序号是原子加一，所以多个线程同时开也不重名（`hisstore_worker` 自检 4 个线程同时开）。工作线程按 `DatabaseConfig` 直接装载（`Database::loadFromConfig`），不写任何文件；配置里的驱动库取宿主实际装载的路径（`Database::libraryPath()`，宿主用 `loadFromIni(ini, 库目录)` 装载、`library` 是相对路径时也已按库目录解析成绝对路径），口令仍只在打开时从口令环境变量读。
 - `useBackend(后端)`：直接用给定的后端（内存后端、自检），没有配置库；调用方保证查询期间不另外动它。
 - **只留最新的**：交新查询时还没开始的旧查询作废（不跑、不发 `finished`）；正在跑的旧查询 `cancelled()` 变真，分桶查询的 `BucketSink` 看到后返回假就提前停下，跑完照样发 `finished`，调用方按 ticket 认出是旧的、丢掉。
 - `wait(ticket)` + `lastResult(ticket)`：等某个查询跑完并同步取结果（自检、脚本用；界面线程里等就又卡了）。析构时作废全部查询，等正在跑的停下，关掉工作线程的连接。

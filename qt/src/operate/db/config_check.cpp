@@ -6,6 +6,8 @@
 #include <QStringList>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
 #include <QtGlobal>
 
 #include <cstdio>
@@ -228,6 +230,102 @@ bool checkFailedReloadKeepsSession(const QString &probePath) {
     return true;
 }
 
+arp::db::DatabaseConfig probeConfig(const QString &library) {
+    arp::db::DatabaseConfig config;
+    config.driver = QStringLiteral("mysql");
+    config.library = library;
+    config.port = 0;
+    config.passwordEnv = QStringLiteral("ARP_DB_PASSWORD");
+    return config;
+}
+
+/* 按配置对象装载：不经文件，规则同配置文件（坏配置拒绝），口令仍只在打开时从环境变量读。 */
+bool checkLoadFromConfig(const QString &probePath) {
+    arp::db::DatabaseConfig config = probeConfig(probePath);
+    config.host = QStringLiteral("probe-host");
+    config.port = 1521;
+    config.database = QStringLiteral("probe-db");
+    config.user = QStringLiteral("probe-user");
+    qunsetenv("ARP_DB_PASSWORD");
+    qputenv("ARP_DB_PROBE_MODE", QByteArray("ready"));
+    arp::db::Database db;
+    QString error;
+    const bool loaded = db.loadFromConfig(config, QString(), &error);
+    const bool opened = loaded && db.open(&error);
+    qunsetenv("ARP_DB_PROBE_MODE");
+    if (!loaded) {
+        return report(QStringLiteral("按配置对象装载失败：") + error);
+    }
+    if (db.driver() != config.driver || db.libraryName() != probePath || db.host() != config.host
+        || db.port() != 1521 || db.databaseName() != config.database || db.user() != config.user
+        || db.passwordEnv() != config.passwordEnv
+        || db.libraryPath() != QFileInfo(probePath).absoluteFilePath()) {
+        return report("按配置对象装载后各项与配置不一致");
+    }
+    if (opened || !error.contains(QStringLiteral("未设置环境变量"))) {
+        return report(QStringLiteral("按配置对象装载后口令应只从环境变量读：") + error);
+    }
+    arp::db::DatabaseConfig bad = probeConfig(QString());
+    if (db.loadFromConfig(bad, QString(), &error) || !error.contains(QStringLiteral("library"))) {
+        return report(QStringLiteral("library 为空的配置对象应被拒绝：") + error);
+    }
+    bad = probeConfig(probePath);
+    bad.passwordEnv = QStringLiteral("1BAD-NAME");
+    if (db.loadFromConfig(bad, QString(), &error) || !error.contains(QStringLiteral("password_env"))) {
+        return report(QStringLiteral("不合法的口令环境变量名应被拒绝：") + error);
+    }
+    bad = probeConfig(probePath);
+    bad.port = 70000;
+    if (db.loadFromConfig(bad, QString(), &error) || !error.contains(QStringLiteral("端口"))) {
+        return report(QStringLiteral("越界的端口应被拒绝：") + error);
+    }
+    if (db.libraryPath() != QFileInfo(probePath).absoluteFilePath()) {
+        return report("坏配置被拒绝后不应替换当前会话");
+    }
+    return true;
+}
+
+/* 相对路径的驱动库加库目录：配置对象和配置文件两种装载都按库目录解析，libraryPath 是绝对路径，
+ * 另一条连接拿它（不带库目录）也装得上。 */
+bool checkRelativeLibrary(const QString &probePath) {
+    const QFileInfo probe(probePath);
+    const QString relative = probe.fileName();
+    const QString directory = probe.absolutePath();
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        return report("无法建立临时目录");
+    }
+    const QString iniPath = QDir(dir.path()).filePath(QStringLiteral("relative.ini"));
+    if (!writeIni(iniPath, relative)) {
+        return report("无法写入临时配置");
+    }
+    qputenv("ARP_DB_PROBE_MODE", QByteArray("ready"));
+    arp::db::Database fromObject;
+    arp::db::Database fromIni;
+    arp::db::Database copy;
+    QString error;
+    bool ok = fromObject.loadFromConfig(probeConfig(relative), directory, &error)
+              && fromIni.loadFromIni(iniPath, directory, &error);
+    arp::db::DatabaseConfig copied = probeConfig(fromIni.libraryPath());
+    ok = ok && copy.loadFromConfig(copied, QString(), &error);
+    qunsetenv("ARP_DB_PROBE_MODE");
+    if (!ok) {
+        return report(QStringLiteral("相对路径库加库目录装载失败：") + error);
+    }
+    const QString expected = probe.absoluteFilePath();
+    if (fromObject.libraryName() != relative || fromIni.libraryName() != relative
+        || fromObject.libraryPath() != expected || fromIni.libraryPath() != expected
+        || copy.libraryPath() != expected) {
+        return report(QStringLiteral("解析后的驱动库路径不对：%1 / %2").arg(fromIni.libraryPath(), expected));
+    }
+    if (fromObject.loadFromConfig(probeConfig(relative), QDir(dir.path()).filePath(QStringLiteral("none")),
+                                  &error)
+        || !error.contains(QStringLiteral("库目录不存在"))) {
+        return report(QStringLiteral("库目录不存在时应被拒绝：") + error);
+    }
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -250,7 +348,8 @@ int main(int argc, char **argv) {
     const QString probePath = args.at(args.size() - 1);
     if (!checkExample(iniPath) || !checkMissingFile() || !checkInlinePasswordRejected()
         || !checkMissingLibrary() || !checkVersionMismatch(probePath)
-        || !checkPasswordComesFromEnv(probePath) || !checkFailedReloadKeepsSession(probePath)) {
+        || !checkPasswordComesFromEnv(probePath) || !checkFailedReloadKeepsSession(probePath)
+        || !checkLoadFromConfig(probePath) || !checkRelativeLibrary(probePath)) {
         return 1;
     }
     std::printf("arp_db_config_check ok\n");

@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """从 source/oracle_structure.sql 生成数据库维护用的表目录（C++ 片段）。
 
-表目录列出 139 张业务表的列名、列序、类型、长度、可空和主键，以及每张表属于「配置」还是
-「历史与日志」。备份、恢复、导入、导出都按它工作，不新建表、不新建列。去掉 Data Pump 表
+表目录列出 139 张业务表的列名、列序、类型、长度、可空、有没有缺省值和主键，以及每张表属于「配置」
+还是「历史与日志」。备份、恢复、导入、导出都按它工作，不新建表、不新建列。去掉 Data Pump 表
 ISA300BAK（与建库脚本一致）。结构版本是目录规范文本的 SHA-256，写进备份文件，恢复时核对。
 
 用法（在仓库根目录执行，需要 Python 3，只用标准库）：
@@ -104,8 +104,10 @@ def render(tables):
         out.append("const CatalogColumn kColumns%d[] = {" % index)
         for name, oracle_type, not_null in table.columns:
             kind, size, precision, scale = column_type(oracle_type)
-            out.append("    {%s, %s, %d, %d, %d, %s}," % (
-                c_string(name), kind, size, precision, scale, "true" if not_null else "false"))
+            # 有没有缺省值不进结构版本（不影响备份里的数据），只给导入判断「不可空又没有缺省值」的列。
+            out.append("    {%s, %s, %d, %d, %d, %s, %s}," % (
+                c_string(name), kind, size, precision, scale, "true" if not_null else "false",
+                "true" if name in table.defaults else "false"))
         out.append("};")
         out.append("")
     out.append("const CatalogTable kCatalogTables[] = {")
