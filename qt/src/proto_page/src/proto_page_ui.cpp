@@ -1,92 +1,120 @@
 #include "arp/proto_page/proto_page_ui.h"
 
+#include "arp/proto_page/port_directory.h"
+#include "arp/ui/status_tone.h"
+
 #include <QDateTime>
 
 namespace arp {
 namespace proto_page {
 namespace {
 
-QString trPage(const char* sourceText) {
-    ProtoPageUi context;
-    return context.tr(sourceText);
-}
+// 记录说解析不了时 proto_debug 填的说明（retainOriginal）本身已经以「解析失败」开头，不再加前缀。
+// 这是记录里的原文，不是界面源串。
+const char kFailedPrefix[] = "解析失败";
 
 }  // namespace
 
 QString ProtoPageUi::moduleText(MonitorModule module) {
     switch (module) {
     case kModuleServer:
-        return trPage("服务器");
+        return tr("服务器");
     case kModuleRealtimeDb:
-        return trPage("实时库");
+        return tr("实时库");
     case kModuleClient:
-        return trPage("客户端");
+        return tr("客户端");
     case kModuleOnlineDbEdit:
-        return trPage("在线改库");
+        return tr("在线改库");
     case kModuleWfKeyComm:
-        return trPage("五防钥匙通讯");
+        return tr("五防钥匙通讯");
     case kModuleFrontProtocol:
-        return trPage("前置规约");
+        return tr("前置规约");
     default:
         break;
     }
-    return trPage("未知模块");
+    return tr("未知模块");
 }
 
 QString ProtoPageUi::categoryText(MessageCategory category) {
     switch (category) {
     case kCatYc:
-        return trPage("遥测");
+        return tr("遥测");
     case kCatYx:
-        return trPage("遥信");
+        return tr("遥信");
     case kCatYm:
-        return trPage("遥脉");
+        return tr("遥脉");
     case kCatCommand:
-        return trPage("命令");
+        return tr("命令");
     case kCatYxChange:
-        return trPage("变位");
+        return tr("遥信变位");
     case kCatSoe:
-        return trPage("顺序事件");
+        return tr("SOE");
     case kCatSelfCheck:
-        return trPage("自检");
+        return tr("自检");
     case kCatProtectEvent:
-        return trPage("保护事件");
+        return tr("保护事件");
     case kCatRaw:
-        return trPage("原始数据");
+        return tr("原始数据");
     case kCatDirectAChannelTest:
-        return trPage("A网通道测试");
+        return tr("A网通道测试");
     case kCatDirectBChannelTest:
-        return trPage("B网通道测试");
+        return tr("B网通道测试");
     case kCatDirectGeneral:
-        return trPage("一般数据");
+        return tr("一般数据");
     default:
         break;
     }
-    return trPage("未知类别");
+    return tr("未知类别");
 }
 
 QString ProtoPageUi::directionText(MessageDirection direction) {
     switch (direction) {
     case kDirReceive:
-        return trPage("接收");
+        return tr("接收");
     case kDirSend:
-        return trPage("发送");
+        return tr("发送");
     default:
         break;
     }
-    return trPage("未知方向");
+    return tr("未知方向");
 }
 
-QString ProtoPageUi::recordTimeText(const QDateTime& time) {
-    if (!time.isValid()) {
-        return trPage("时间无效");
+QString ProtoPageUi::directionMark(MessageDirection direction) {
+    return direction == kDirSend ? tr("← 发") : tr("→ 收");
+}
+
+QColor ProtoPageUi::directionColor(MessageDirection direction) {
+    // 收用检修色的深字（深蓝），发用深绿：白底上都看得清，色弱也分得开。
+    if (direction == kDirSend) {
+        return QColor(0, 110, 40);
     }
-    return time.toLocalTime().toString(QLatin1String("yyyy-MM-dd HH:mm:ss.zzz"));
+    return ui::StatusColors::paperForeground(ui::StatusTone::Maintenance, true);
+}
+
+QString ProtoPageUi::recordTimeText(const QDateTime &time) {
+    if (!time.isValid()) {
+        return tr("时间无效");
+    }
+    return time.toLocalTime().toString(QStringLiteral("HH:mm:ss.zzz"));
+}
+
+QString ProtoPageUi::recordDayTimeText(const QDateTime &time) {
+    if (!time.isValid()) {
+        return tr("时间无效");
+    }
+    return time.toLocalTime().toString(QStringLiteral("MM-dd HH:mm:ss.zzz"));
+}
+
+QString ProtoPageUi::recordFullTimeText(const QDateTime &time) {
+    if (!time.isValid()) {
+        return tr("时间无效");
+    }
+    return time.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
 }
 
 QString ProtoPageUi::dualNetValueText(qint64 value) {
     if (value < 0) {
-        return trPage("未上报");
+        return tr("未上报");
     }
     return QString::number(value);
 }
@@ -101,29 +129,56 @@ QString ProtoPageUi::boundNetText(qint64 value) {
     return dualNetValueText(value);
 }
 
-QString ProtoPageUi::netName(int net) {
-    return net == 2 ? trPage("B网") : trPage("A网");
-}
+QString ProtoPageUi::netName(int net) { return net == 2 ? tr("B网") : tr("A网"); }
 
 QString ProtoPageUi::portText(qint64 portId) {
     return portId < 0 ? QString() : QString::number(portId);
 }
 
-QString ProtoPageUi::parseText(const MonitorRecord& record) {
-    return record.parseOk ? record.briefParse : trPage("未解析");
+QString ProtoPageUi::portLabel(qint64 portId, const PortDirectory *directory) {
+    PortInfo info;
+    if (directory != nullptr && directory->portInfo(portId, &info) && !info.name.isEmpty()) {
+        if (info.protocolName.isEmpty()) {
+            return info.name;
+        }
+        return info.name + QLatin1Char(' ') + info.protocolName;
+    }
+    return tr("端口 %1").arg(portId);
 }
 
-QString ProtoPageUi::noSourceText() {
-    return trPage("未接入实时库，没有报文来源");
+QString ProtoPageUi::recordPortText(const MonitorRecord &record, const PortDirectory *directory) {
+    if (record.endpoint.portId < 0) {
+        return moduleText(record.module);
+    }
+    return portLabel(record.endpoint.portId, directory);
 }
+
+bool ProtoPageUi::parseFailed(const MonitorRecord &record) { return !record.parseOk; }
+
+QString ProtoPageUi::parseText(const MonitorRecord &record) {
+    if (record.parseOk) {
+        return record.briefParse;
+    }
+    if (record.briefParse.isEmpty()) {
+        return tr("解析失败");
+    }
+    if (record.briefParse.startsWith(QString::fromUtf8(kFailedPrefix))) {
+        return record.briefParse;
+    }
+    return tr("解析失败：%1").arg(record.briefParse);
+}
+
+QString ProtoPageUi::noSourceText() { return tr("未接入实时库，没有报文来源"); }
 
 QString ProtoPageUi::sourceText(bool connected) {
-    return connected ? trPage("已连上前置进程") : trPage("前置进程未连上，每秒重试");
+    return connected ? tr("已连上前置进程") : tr("前置进程未连上，每秒重试");
 }
 
-QString ProtoPageUi::demoWindowTitle() {
-    return trPage("报文监视");
+QString ProtoPageUi::fileSourceText(const QString &fileName) {
+    return tr("文件 %1（只读）").arg(fileName);
 }
+
+QString ProtoPageUi::demoWindowTitle() { return tr("报文监视"); }
 
 }  // namespace proto_page
 }  // namespace arp

@@ -1,36 +1,66 @@
+/*
+ * arp_proto_page_check：报文监视窗口的自检（docs/ui/protocol-monitor.md 第 7 节）。
+ *   --check（缺省）：装入演示记录，核对过滤（方向、类别、只看解析失败、端口树单击和多选）、
+ *     报文表的列（双网通道六列缺省隐藏、可勾出）和行、解析失败的标记、端口树的计数与断开时长、
+ *     暂停与继续的缓冲、自动滚动的取消与恢复、查找文字和十六进制串、解析与原文、双击小窗、
+ *     保存文本与 CSV 再读回、打开文件与回到接收、条件记在本机、窄窗口、版面；再接一个本地监视
+ *     通道（名字每次运行唯一）看实时报文进表。
+ *   --layout-check <宽x高>：版面检查。
+ *   --snap <目录>：存几张截图。
+ */
+
 #include "arp/proto_debug/monitor_publisher.h"
+#include "arp/proto_page/monitor_filter_bar.h"
+#include "arp/proto_page/monitor_port_tree.h"
+#include "arp/proto_page/monitor_record_detail.h"
+#include "arp/proto_page/monitor_record_file.h"
 #include "arp/proto_page/monitor_table_model.h"
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
+#include "arp/proto_page/record_field_parser.h"
 #include "arp/ui/layout_audit.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QHeaderView>
 #include <QLabel>
-#include <QPoint>
+#include <QPlainTextEdit>
 #include <QRandomGenerator>
+#include <QSettings>
 #include <QSize>
+#include <QSplitter>
 #include <QStringList>
 #include <QTableView>
+#include <QTemporaryDir>
 #include <QTextStream>
+#include <QToolButton>
 
 #include <functional>
+#include <memory>
 
 namespace {
 
-const char kProgram[] = "arp_proto_page_check";
-const char kVersion[] = "0.1.0";
+using arp::proto_page::MonitorRecord;
+using arp::proto_page::MonitorRecordList;
+using arp::proto_page::MonitorTableModel;
+using arp::proto_page::ProtoMonitorPage;
 
-void printLine(FILE* stream, const QString& text) {
+const char kProgram[] = "arp_proto_page_check";
+const char kVersion[] = "0.2.0";
+
+void printLine(FILE *stream, const QString &text) {
     QTextStream out(stream);
     out.setCodec("UTF-8");
     out << text << QLatin1Char('\n');
 }
 
-void printError(const QString& text) {
+void printError(const QString &text) {
     printLine(stderr, QString::fromLatin1(kProgram) + QStringLiteral(": ") + text);
 }
 
@@ -40,7 +70,7 @@ void settle() {
     }
 }
 
-bool parseSize(const QString& value, QSize* size) {
+bool parseSize(const QString &value, QSize *size) {
     const QStringList parts = value.split(QLatin1Char('x'));
     const int width = parts.size() == 2 ? parts.at(0).toInt() : 0;
     const int height = parts.size() == 2 ? parts.at(1).toInt() : 0;
@@ -51,8 +81,26 @@ bool parseSize(const QString& value, QSize* size) {
     return true;
 }
 
+/* 记录一条核对：不成立时记下说明。 */
+class Checks {
+public:
+    void expect(bool ok, const QString &what) {
+        if (!ok) {
+            m_problems << what;
+        }
+        ++m_count;
+    }
+    void add(const QStringList &problems) { m_problems += problems; }
+    const QStringList &problems() const { return m_problems; }
+    int count() const { return m_count; }
+
+private:
+    QStringList m_problems;
+    int m_count = 0;
+};
+
 /* 按屏幕物理像素和当前缩放摆一页报文监视（不上屏），装入演示记录。 */
-void preparePage(arp::proto_page::ProtoMonitorPage* page, const QSize& screen) {
+void preparePage(ProtoMonitorPage *page, const QSize &screen) {
     const qreal ratio = qApp->devicePixelRatio();
     const QSize logical(qRound(screen.width() / ratio), qRound(screen.height() / ratio));
     page->setAttribute(Qt::WA_DontShowOnScreen, true);
@@ -63,14 +111,14 @@ void preparePage(arp::proto_page::ProtoMonitorPage* page, const QSize& screen) {
 }
 
 /* 前置进程会推来的那种记录：真实的 104、Modbus TCP 帧，端口号、规约号、走的网侧都带上。 */
-arp::proto_page::MonitorRecord liveRecord(int index) {
+MonitorRecord liveRecord(int index) {
     using namespace arp::proto_debug;
     struct Sample {
         qint64 port;
         bool sent;
         MessageCategory category;
-        const char* hex;
-        const char* brief;
+        const char *hex;
+        const char *brief;
     };
     static const Sample kSamples[] = {
         {1, true, kCatCommand, "680407000000", "104 U STARTDT act"},
@@ -80,7 +128,7 @@ arp::proto_page::MonitorRecord liveRecord(int index) {
         {2, true, kCatYc, "000100000006010300000002", "Modbus TCP TID=1 UID=1 FC=3 REG=0 QTY=2"},
         {2, false, kCatYc, "00010000000701030400640000", "Modbus TCP TID=1 UID=1 FC=3 BYTES=4"},
     };
-    const Sample& sample = kSamples[index % 5];
+    const Sample &sample = kSamples[index % 5];
     ObservedDraft draft;
     draft.time = QDateTime::currentDateTimeUtc().addMSecs(index);
     draft.direction = sample.sent ? kDirSend : kDirReceive;
@@ -99,7 +147,15 @@ arp::proto_page::MonitorRecord liveRecord(int index) {
     return sealObserved(draft);
 }
 
-bool waitFor(const std::function<bool()>& done) {
+MonitorRecordList liveRecords(int count) {
+    MonitorRecordList records;
+    for (int i = 0; i < count; ++i) {
+        records << liveRecord(i);
+    }
+    return records;
+}
+
+bool waitFor(const std::function<bool()> &done) {
     QElapsedTimer clock;
     clock.start();
     while (!done() && clock.elapsed() < 5000) {
@@ -108,176 +164,419 @@ bool waitFor(const std::function<bool()>& done) {
     return done();
 }
 
+/* 字段级解析的替身：第二项对应原文的第 2 到第 5 个字节。 */
+class FakeParser : public arp::proto_page::RecordFieldParser {
+public:
+    QList<arp::proto_page::ParsedField> parseFields(const MonitorRecord &) const override {
+        QList<arp::proto_page::ParsedField> fields;
+        arp::proto_page::ParsedField head;
+        head.name = QStringLiteral("APCI");
+        head.offset = 0;
+        head.length = 6;
+        arp::proto_page::ParsedField length;
+        length.level = 1;
+        length.name = QStringLiteral("长度");
+        length.offset = 1;
+        length.length = 4;
+        fields << head << length;
+        return fields;
+    }
+};
+
+int columnOf(QTableView *table, const QString &header) {
+    for (int column = 0; column < table->model()->columnCount(); ++column) {
+        if (table->model()->headerData(column, Qt::Horizontal).toString() == header) {
+            return column;
+        }
+    }
+    return -1;
+}
+
+/* 过滤：方向、类别、只看解析失败、端口树单击和 Ctrl 多选。演示记录 12 条：发 5 条；遥测 3 条；
+ * 解析失败 1 条；1 号口 6 条、2 号口 3 条、3 号口 1 条。 */
+void checkFilters(ProtoMonitorPage *page, Checks *checks) {
+    MonitorTableModel *model = page->tableModel();
+    QLabel *count = page->findChild<QLabel *>(QStringLiteral("MonitorCountLabel"));
+    checks->expect(model->rowCount() == 12 && count != nullptr &&
+                       count->text() == QStringLiteral("显示 12 / 12 条"),
+                   QStringLiteral("演示记录没有全部列出"));
+    QComboBox *direction = page->findChild<QComboBox *>(QStringLiteral("DirectionFilterCombo"));
+    direction->setCurrentIndex(2);
+    checks->expect(model->rowCount() == 5, QStringLiteral("按发送过滤后不是 5 条"));
+    direction->setCurrentIndex(0);
+    arp::proto_page::MonitorFilterBar *bar = page->filterBar();
+    for (int i = 0; i < arp::proto_debug::kCatCount; ++i) {
+        bar->setCategoryChecked(arp::proto_page::MessageCategory(i), i == arp::proto_debug::kCatYc);
+    }
+    QToolButton *category = page->findChild<QToolButton *>(QStringLiteral("CategoryFilterButton"));
+    checks->expect(model->rowCount() == 3 && category->text() == QStringLiteral("遥测"),
+                   QStringLiteral("只选遥测后不是 3 条，或类别按钮没写「遥测」"));
+    for (int i = 0; i < arp::proto_debug::kCatCount; ++i) {
+        bar->setCategoryChecked(arp::proto_page::MessageCategory(i), true);
+    }
+    QCheckBox *errors = page->findChild<QCheckBox *>(QStringLiteral("OnlyErrorsCheck"));
+    errors->setChecked(true);
+    const bool oneError = model->rowCount() == 1;
+    const QModelIndex failed = model->index(0, MonitorTableModel::kColLength);
+    checks->expect(
+        oneError && model->data(failed, Qt::BackgroundRole).isValid() &&
+            !model->data(failed, Qt::DecorationRole).isNull() &&
+            model->index(0, MonitorTableModel::kColParse)
+                .data()
+                .toString()
+                .startsWith(QStringLiteral("解析失败：")),
+        QStringLiteral("解析失败的一行没有标记（提醒底色、行尾小标、「解析失败：原因」）"));
+    errors->setChecked(false);
+
+    arp::proto_page::MonitorPortTree *tree = page->portTree();
+    tree->selectPorts(QList<qint64>() << 2);
+    checks->expect(model->rowCount() == 3, QStringLiteral("单击 2 号口后不是 3 条"));
+    tree->selectPorts(QList<qint64>() << 1 << 3);
+    checks->expect(model->rowCount() == 7, QStringLiteral("多选 1、3 号口后不是 7 条"));
+    tree->selectPorts(QList<qint64>());
+    checks->expect(model->rowCount() == 12, QStringLiteral("端口不选后不是 12 条"));
+}
+
+/* 报文表：行高 1.4 倍字高、不折行；双网通道六列缺省隐藏、表头右键可勾出；方向两种字色。 */
+void checkTable(ProtoMonitorPage *page, Checks *checks) {
+    QTableView *table = page->findChild<QTableView *>(QStringLiteral("MonitorTableView"));
+    bool sameHeight = true;
+    for (int row = 1; row < table->model()->rowCount(); ++row) {
+        sameHeight = sameHeight && table->rowHeight(row) == table->rowHeight(0);
+    }
+    checks->expect(sameHeight && !table->wordWrap() &&
+                       table->rowHeight(0) >= table->fontMetrics().height() * 7 / 5,
+                   QStringLiteral("报文表行高不一致、不到 1.4 倍字高或会折行"));
+    const QStringList dualNet = QStringList()
+                                << QStringLiteral("A/B网") << QStringLiteral("主备标志")
+                                << QStringLiteral("A网通道") << QStringLiteral("B网通道")
+                                << QStringLiteral("端口绑定") << QStringLiteral("端口打开");
+    for (int i = 0; i < dualNet.size(); ++i) {
+        const int column = columnOf(table, dualNet.at(i));
+        checks->expect(column >= 0 && table->isColumnHidden(column),
+                       QStringLiteral("双网通道一列没有缺省隐藏：") + dualNet.at(i));
+    }
+    page->setColumnShown(MonitorTableModel::kColBoundNet, true);
+    checks->expect(
+        !table->isColumnHidden(MonitorTableModel::kColBoundNet) &&
+            table->model()->index(0, MonitorTableModel::kColBoundNet).data().toString() ==
+                QStringLiteral("A网"),
+        QStringLiteral("勾出端口绑定列后没有显示「A网」"));
+    page->setColumnShown(MonitorTableModel::kColBoundNet, false);
+    const QVariant receive =
+        table->model()->index(1, MonitorTableModel::kColDirection).data(Qt::ForegroundRole);
+    const QVariant send =
+        table->model()->index(0, MonitorTableModel::kColDirection).data(Qt::ForegroundRole);
+    checks->expect(
+        receive.isValid() && send.isValid() && receive != send &&
+            table->model()->index(0, MonitorTableModel::kColDirection).data().toString() ==
+                QStringLiteral("← 发"),
+        QStringLiteral("方向列不是「← 发」或收发没有两种字色"));
+    checks->expect(table->model()->index(1, MonitorTableModel::kColPort).data().toString() ==
+                           QStringLiteral("1 号口 IEC104") &&
+                       table->model()->index(10, MonitorTableModel::kColPort).data().toString() ==
+                           QStringLiteral("实时库"),
+                   QStringLiteral("端口列没有写端口名，或没有端口的记录没写模块名"));
+}
+
+/* 端口树：前置规约下三个端口，收发条数；3 号口断开写断了多久；合计收、发、解析失败。 */
+void checkPortTree(ProtoMonitorPage *page, Checks *checks) {
+    arp::proto_page::MonitorPortTree *tree = page->portTree();
+    const arp::proto_page::MonitorPortTree::Counts totals = tree->totals();
+    checks->expect(tree->ports() == (QList<qint64>() << 1 << 2 << 3),
+                   QStringLiteral("端口树不是 1、2、3 号口"));
+    checks->expect(tree->portStatusText(1) == QStringLiteral("收 3  发 3"),
+                   QStringLiteral("1 号口的收发条数不对：") + tree->portStatusText(1));
+    checks->expect(tree->portStatusText(3).startsWith(QStringLiteral("断开 00:02:")),
+                   QStringLiteral("3 号口断开没有写断了多久：") + tree->portStatusText(3));
+    checks->expect(totals.received == 7 && totals.sent == 5 && totals.errors == 1,
+                   QStringLiteral("合计不是收 7 发 5 解析失败 1"));
+}
+
+/* 暂停：新报文进缓冲不显示，按钮写新来几条；继续后接到表尾。自动滚动：选中一行时取消，
+ * 提示停在第几条、新来几条，点提示回到最新。 */
+void checkPauseAndScroll(ProtoMonitorPage *page, Checks *checks) {
+    MonitorTableModel *model = page->tableModel();
+    QToolButton *pause = page->findChild<QToolButton *>(QStringLiteral("monitor.pause"));
+    const int before = model->rowCount();
+    pause->click();
+    page->appendRecords(liveRecords(2));
+    checks->expect(page->isPaused() && model->rowCount() == before && page->pendingCount() == 2 &&
+                       pause->text() == QStringLiteral("继续（新 2 条）") &&
+                       page->statusText().startsWith(QStringLiteral("已暂停，新来的 2 条")),
+                   QStringLiteral("暂停后新报文进了表，或按钮、提示没写新来 2 条"));
+    pause->click();
+    checks->expect(
+        !page->isPaused() && model->rowCount() == before + 2 && page->pendingCount() == 0,
+        QStringLiteral("继续后缓冲的报文没有接到表尾"));
+
+    QTableView *table = page->findChild<QTableView *>(QStringLiteral("MonitorTableView"));
+    checks->expect(page->autoScroll(), QStringLiteral("自动滚动缺省没有勾上"));
+    table->selectRow(0);
+    page->appendRecords(liveRecords(1));
+    checks->expect(!page->autoScroll() && page->newSinceStop() == 1 &&
+                       page->statusText().startsWith(QStringLiteral("已停在第 1 条，新报文 1 条")),
+                   QStringLiteral("选中一行后没有停下，或提示不对：") + page->statusText());
+    QToolButton *status = page->findChild<QToolButton *>(QStringLiteral("monitor.status"));
+    status->click();
+    checks->expect(page->autoScroll() && page->statusText().isEmpty(),
+                   QStringLiteral("点提示后没有回到自动滚动"));
+}
+
+/* 查找：十六进制串按字节边界找，文字不分大小写；找不到时提示。 */
+void checkFind(ProtoMonitorPage *page, Checks *checks) {
+    QTableView *table = page->findChild<QTableView *>(QStringLiteral("MonitorTableView"));
+    table->clearSelection();
+    const bool hexFound = page->find(QStringLiteral("68 04"), true);
+    const QModelIndexList rows = table->selectionModel()->selectedRows();
+    checks->expect(hexFound && !rows.isEmpty() &&
+                       page->tableModel()
+                           ->recordAt(rows.first().row())
+                           .raw.startsWith(QByteArray::fromHex("6804")),
+                   QStringLiteral("查找「68 04」没有选中以 68 04 开头的报文"));
+    checks->expect(page->find(QStringLiteral("startdt con"), true) &&
+                       page->tableModel()
+                           ->index(table->selectionModel()->selectedRows().first().row(),
+                                   MonitorTableModel::kColParse)
+                           .data()
+                           .toString()
+                           .contains(QStringLiteral("STARTDT con")),
+                   QStringLiteral("查找文字没有选中解析里有它的报文"));
+    checks->expect(!page->find(QStringLiteral("没有这个"), true) &&
+                       page->statusText().contains(QStringLiteral("没有找到")),
+                   QStringLiteral("找不到时没有提示"));
+
+    ProtoMonitorPage single;
+    MonitorRecord record = liveRecord(0);
+    record.raw = QByteArray::fromHex("6804");
+    record.briefParse = QStringLiteral("x");
+    single.setReadOnlyRecords(MonitorRecordList() << record);
+    checks->expect(
+        !single.find(QStringLiteral("80"), true) && single.find(QStringLiteral("04"), true),
+        QStringLiteral("十六进制查找没有按字节边界"));
+}
+
+/* 解析与原文：选中一条时显示，原文每行 16 字节；选中解析项时原文对应字节加底色。双击开小窗。 */
+void checkDetail(ProtoMonitorPage *page, Checks *checks) {
+    QTableView *table = page->findChild<QTableView *>(QStringLiteral("MonitorTableView"));
+    arp::proto_page::MonitorRecordDetail *detail = page->detail();
+    table->clearSelection();
+    checks->expect(!detail->isVisible(), QStringLiteral("没选中时解析与原文没有收起"));
+    table->selectRow(0);
+    QPlainTextEdit *hex = detail->findChild<QPlainTextEdit *>(QStringLiteral("MonitorHexView"));
+    checks->expect(
+        detail->isVisible() && hex != nullptr &&
+            hex->toPlainText().startsWith(QStringLiteral("0000  68 04 07 00 00 00")),
+        QStringLiteral("选中后原文区不对：") + (hex != nullptr ? hex->toPlainText() : QString()));
+    checks->expect(detail->selectField(0) == 6, QStringLiteral("选中整条解析时原文没有全部加底色"));
+    page->setFieldParser(std::unique_ptr<arp::proto_page::RecordFieldParser>(new FakeParser));
+    checks->expect(detail->selectField(1) == 4,
+                   QStringLiteral("选中解析项时原文没有标出对应的 4 个字节"));
+    page->setFieldParser(std::unique_ptr<arp::proto_page::RecordFieldParser>());
+    const QString dump = arp::proto_page::MonitorRecordDetail::hexDump(QByteArray(20, 'A'));
+    checks->expect(dump.split(QLatin1Char('\n')).size() == 2 &&
+                       dump.startsWith(QStringLiteral("0000  41 41")) &&
+                       dump.contains(QStringLiteral("0010  41 41 41 41")),
+                   QStringLiteral("原文每行不是 16 字节"));
+    QWidget *window = page->openRecordWindow(0);
+    checks->expect(
+        window != nullptr && window->findChild<arp::proto_page::MonitorRecordDetail *>() != nullptr,
+        QStringLiteral("双击没有开出这条报文的小窗"));
+    if (window != nullptr) {
+        window->close();
+    }
+}
+
+/* 保存：文本读回字段一致；CSV 带 BOM；「当前显示」只存过滤后的。打开文件：只读，暂停按钮置灰，
+ * 回到接收时其间收到的接在后面。 */
+void checkFiles(ProtoMonitorPage *page, Checks *checks) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        checks->expect(false, QStringLiteral("建不了临时目录"));
+        return;
+    }
+    using Scope = ProtoMonitorPage::SaveScope;
+    using Format = ProtoMonitorPage::SaveFormat;
+    const QString text = dir.filePath(QStringLiteral("all.txt"));
+    QString error;
+    checks->expect(page->saveRecords(text, Scope::All, Format::Text, &error),
+                   QStringLiteral("存文本失败：") + error);
+    MonitorRecordList loaded;
+    const bool read = arp::proto_page::MonitorRecordFile::readText(text, &loaded, &error);
+    bool same = read && loaded.size() == page->recordCount();
+    const MonitorRecordList original = page->tableModel()->records();
+    for (int i = 0; same && i < loaded.size() && i < original.size(); ++i) {
+        const MonitorRecord &a = loaded.at(i);
+        const MonitorRecord &b = original.at(i);
+        same = a.time == b.time && a.direction == b.direction && a.module == b.module &&
+               a.endpoint.portId == b.endpoint.portId && a.category == b.category &&
+               a.parseOk == b.parseOk && a.briefParse == b.briefParse && a.raw == b.raw;
+    }
+    checks->expect(same, QStringLiteral("文本存了再读回不一致：") + error);
+
+    const QString csv = dir.filePath(QStringLiteral("shown.csv"));
+    page->findChild<QComboBox *>(QStringLiteral("DirectionFilterCombo"))->setCurrentIndex(2);
+    const int shown = page->tableModel()->rowCount();
+    checks->expect(page->saveRecords(csv, Scope::Shown, Format::Csv, &error),
+                   QStringLiteral("存 CSV 失败：") + error);
+    page->findChild<QComboBox *>(QStringLiteral("DirectionFilterCombo"))->setCurrentIndex(0);
+    QFile file(csv);
+    file.open(QIODevice::ReadOnly);
+    const QByteArray bytes = file.readAll();
+    checks->expect(bytes.startsWith("\xEF\xBB\xBF") && bytes.count("\r\n") == shown + 1,
+                   QStringLiteral("CSV 没有 BOM，或行数不是当前显示的条数加表头"));
+
+    const int live = page->recordCount();
+    checks->expect(page->openFile(text, &error) && page->showingFile(),
+                   QStringLiteral("打开保存的文件失败：") + error);
+    QLabel *source = page->findChild<QLabel *>(QStringLiteral("MonitorSourceLabel"));
+    QToolButton *pause = page->findChild<QToolButton *>(QStringLiteral("monitor.pause"));
+    checks->expect(source->isVisible() &&
+                       source->text() == QStringLiteral("文件 all.txt（只读）") &&
+                       !pause->isEnabled(),
+                   QStringLiteral("看文件时来源没写文件名，或暂停没有置灰"));
+    page->appendRecords(liveRecords(3));
+    checks->expect(page->recordCount() == live, QStringLiteral("看文件时实时报文混进来了"));
+    page->backToLive();
+    checks->expect(!page->showingFile() && page->recordCount() == live + 3 && pause->isEnabled(),
+                   QStringLiteral("回到接收后其间的报文没有接上"));
+    MonitorRecordList none;
+    QFile bad(dir.filePath(QStringLiteral("bad.txt")));
+    bad.open(QIODevice::WriteOnly);
+    bad.write("not a monitor file\n");
+    bad.close();
+    checks->expect(!page->openFile(bad.fileName(), &error) && !page->showingFile(),
+                   QStringLiteral("不认识的文件也打开了"));
+}
+
+/* 过滤条件和显示的列记在本机：换一页同样的设置时沿用。 */
+void checkSettings(Checks *checks) {
+    QTemporaryDir dir;
+    QSettings settings(dir.filePath(QStringLiteral("monitor.ini")), QSettings::IniFormat);
+    {
+        ProtoMonitorPage page;
+        page.setSettings(&settings);
+        page.findChild<QComboBox *>(QStringLiteral("DirectionFilterCombo"))->setCurrentIndex(2);
+        page.filterBar()->setMoreShown(true);
+        page.setColumnShown(MonitorTableModel::kColModule, true);
+    }
+    ProtoMonitorPage again;
+    again.setSettings(&settings);
+    again.loadDemoRecords();
+    checks->expect(
+        again.findChild<QComboBox *>(QStringLiteral("DirectionFilterCombo"))->currentIndex() == 2 &&
+            again.tableModel()->rowCount() == 5 &&
+            again.columnShown(MonitorTableModel::kColModule) && again.filterBar()->moreShown(),
+        QStringLiteral("过滤条件或显示的列没有沿用上次的"));
+}
+
+/* 窄窗口：端口树收起，解析与原文上下排。 */
+void checkNarrow(ProtoMonitorPage *page, Checks *checks) {
+    const QSize wide = page->size();
+    page->resize(page->fontMetrics().averageCharWidth() * 100, wide.height());
+    settle();
+    QSplitter *split = page->findChild<QSplitter *>(QStringLiteral("MonitorDetailSplit"));
+    checks->expect(!page->portTree()->isVisible() && split->orientation() == Qt::Vertical,
+                   QStringLiteral("窄窗口时端口树没有收起，或解析与原文没有上下排"));
+    page->resize(wide);
+    settle();
+    checks->expect(page->portTree()->isVisible() && split->orientation() == Qt::Horizontal,
+                   QStringLiteral("放宽后端口树没有回来"));
+}
+
 /* 实时接入：页面订阅一个本地的监视通道（名字每次运行唯一），发布方推来的报文追加到表尾，
- * 端口下拉框随端口号增加，按端口筛选后新报文只在匹配时进表；发布方关掉后来源显示未连上。 */
-void checkLive(QStringList* problems) {
-    using arp::proto_page::MonitorTableModel;
+ * 端口树随端口增加，选中端口后新报文只在匹配时进表；发布方关掉后来源显示未连上。 */
+void checkLive(Checks *checks) {
     const QString name = QStringLiteral("arp_monitor_page_check_%1_%2")
                              .arg(QCoreApplication::applicationPid())
                              .arg(QRandomGenerator::global()->generate());
     arp::proto_debug::MonitorPublisher publisher;
     QString error;
     if (!publisher.listen(name, &error)) {
-        *problems << QStringLiteral("监视通道开不了：") + error;
+        checks->expect(false, QStringLiteral("监视通道开不了：") + error);
         return;
     }
-    arp::proto_page::ProtoMonitorPage page;
+    ProtoMonitorPage page;
     page.setAttribute(Qt::WA_DontShowOnScreen, true);
     page.resize(1440, 810);
     page.show();
     page.attachLive(name);
-    QLabel* source = page.findChild<QLabel*>(QStringLiteral("MonitorSourceLabel"));
-    QLabel* count = page.findChild<QLabel*>(QStringLiteral("MonitorCountLabel"));
-    if (source == 0 || count == 0) {
-        *problems << QStringLiteral("找不到报文来源或条数标签");
-        return;
-    }
+    QLabel *source = page.findChild<QLabel *>(QStringLiteral("MonitorSourceLabel"));
+    QLabel *count = page.findChild<QLabel *>(QStringLiteral("MonitorCountLabel"));
     if (!waitFor([&]() { return page.liveConnected() && publisher.clientCount() == 1; })) {
-        *problems << QStringLiteral("页面没有连上监视通道");
+        checks->expect(false, QStringLiteral("页面没有连上监视通道"));
         return;
     }
-    if (!source->isVisible() || source->text() != QStringLiteral("已连上前置进程")) {
-        *problems << QStringLiteral("连上后来源没有写「已连上前置进程」");
-    }
+    checks->expect(source->isVisible() && source->text() == QStringLiteral("已连上前置进程"),
+                   QStringLiteral("连上后来源没有写「已连上前置进程」"));
     for (int i = 0; i < 5; ++i) {
         publisher.publish(liveRecord(i));
     }
-    MonitorTableModel* model = page.tableModel();
+    MonitorTableModel *model = page.tableModel();
     if (!waitFor([&]() { return model->rowCount() == 5; })) {
-        *problems << QStringLiteral("推来的 5 条报文没有全部进表，现有 %1 条").arg(model->rowCount());
+        checks->expect(false, QStringLiteral("推来的 5 条报文没有全部进表"));
         return;
     }
-    if (model->index(0, MonitorTableModel::kColPort).data().toString() != QStringLiteral("1")
-        || model->index(3, MonitorTableModel::kColPort).data().toString() != QStringLiteral("2")) {
-        *problems << QStringLiteral("端口列不是报文的 PORTID");
-    }
-    if (model->index(0, MonitorTableModel::kColParse).data().toString()
-        != QStringLiteral("104 U STARTDT act")) {
-        *problems << QStringLiteral("解析列没有写规约助记符");
-    }
-    const QString boundNet = model->index(0, MonitorTableModel::kColBoundNet).data().toString();
-    if (boundNet != QStringLiteral("A网")) {
-        *problems << QStringLiteral("端口绑定没有写成 A网");
-    }
-    QComboBox* port = page.findChild<QComboBox*>(QStringLiteral("PortFilterCombo"));
-    if (port == 0 || port->count() != 3 || port->itemText(2) != QStringLiteral("2")) {
-        *problems << QStringLiteral("端口筛选不是 全部/1/2");
-        return;
-    }
-    port->setCurrentIndex(2);
-    settle();
+    checks->expect(model->index(0, MonitorTableModel::kColPort).data().toString() ==
+                           QStringLiteral("端口 1") &&
+                       model->index(0, MonitorTableModel::kColParse).data().toString() ==
+                           QStringLiteral("104 U STARTDT act"),
+                   QStringLiteral("没有端口名时端口列不是「端口 1」，或解析列不对"));
+    checks->expect(page.portTree()->ports() == (QList<qint64>() << 1 << 2),
+                   QStringLiteral("端口树没有随报文加上 1、2 号口"));
+    page.portTree()->selectPorts(QList<qint64>() << 2);
     publisher.publish(liveRecord(0));
     waitFor([&]() { return count->text() == QStringLiteral("显示 2 / 6 条"); });
-    if (model->rowCount() != 2 || count->text() != QStringLiteral("显示 2 / 6 条")) {
-        *problems << QStringLiteral("按端口 2 筛选后，端口 1 的新报文也进了表");
-    }
-    port->setCurrentIndex(0);
-    settle();
-    if (model->rowCount() != 6) {
-        *problems << QStringLiteral("筛选放开后不是 6 条");
-    }
+    checks->expect(model->rowCount() == 2, QStringLiteral("只看 2 号口时 1 号口的新报文也进了表"));
+    page.portTree()->selectPorts(QList<qint64>());
+    checks->expect(model->rowCount() == 6, QStringLiteral("端口不选后不是 6 条"));
     publisher.close();
-    if (!waitFor([&]() { return !page.liveConnected(); })
-        || source->text() != QStringLiteral("前置进程未连上，每秒重试")) {
-        *problems << QStringLiteral("前置进程退出后来源没有写未连上");
-    }
+    checks->expect(waitFor([&]() { return !page.liveConnected(); }) &&
+                       source->text() == QStringLiteral("前置进程未连上，每秒重试"),
+                   QStringLiteral("前置进程退出后来源没有写未连上"));
 
-    arp::proto_page::ProtoMonitorPage offline;
+    ProtoMonitorPage offline;
     offline.attachLive(QString());
-    QLabel* none = offline.findChild<QLabel*>(QStringLiteral("MonitorSourceLabel"));
-    if (none == 0 || none->text() != QStringLiteral("未接入实时库，没有报文来源")) {
-        *problems << QStringLiteral("没给实例名时来源没有写明没有报文来源");
-    }
+    QLabel *none = offline.findChild<QLabel *>(QStringLiteral("MonitorSourceLabel"));
+    checks->expect(none->text() == QStringLiteral("未接入实时库，没有报文来源"),
+                   QStringLiteral("没给实例名时来源没有写明没有报文来源"));
 }
 
 int runCheck() {
-    QStringList problems;
-    arp::proto_page::ProtoMonitorPage page;
+    Checks checks;
+    ProtoMonitorPage page;
     preparePage(&page, QSize(1920, 1080));
-    QTableView* table = page.findChild<QTableView*>(QStringLiteral("MonitorTableView"));
-    if (table == 0 || table->model() == 0 || table->model()->rowCount() != 10) {
-        problems << QStringLiteral("演示记录没有全部列出");
+    checkFilters(&page, &checks);
+    checkTable(&page, &checks);
+    checkPortTree(&page, &checks);
+    checks.add(arp::ui::LayoutAudit::findProblems(&page, QSize(1920, 1080)));
+    checkPauseAndScroll(&page, &checks);
+    checkFind(&page, &checks);
+    checkDetail(&page, &checks);
+    checkFiles(&page, &checks);
+    checkNarrow(&page, &checks);
+    page.clearRecords();
+    checks.expect(page.tableModel()->rowCount() == 0 && page.portTree()->totals().received == 0,
+                  QStringLiteral("清空后表里或统计里还有报文"));
+    checkSettings(&checks);
+    checkLive(&checks);
+    for (int i = 0; i < checks.problems().size(); ++i) {
+        printError(checks.problems().at(i));
     }
-    QComboBox* direction = page.findChild<QComboBox*>(QStringLiteral("DirectionFilterCombo"));
-    if (direction == 0 || direction->count() != 3) {
-        problems << QStringLiteral("方向筛选不是 全部/接收/发送");
-    } else if (table != 0 && table->model() != 0) {
-        direction->setCurrentIndex(2);
-        settle();
-        if (table->model()->rowCount() != 2) {
-            problems << QStringLiteral("按发送筛选后不是 2 条");
-        }
-        direction->setCurrentIndex(0);
-        settle();
-    }
-    QLabel* count = page.findChild<QLabel*>(QStringLiteral("MonitorCountLabel"));
-    if (count == 0 || count->text() != QStringLiteral("显示 10 / 10 条")) {
-        problems << QStringLiteral("条数没有写成「显示 10 / 10 条」");
-    }
-    if (table != 0 && table->model() != 0) {
-        /* 每条一行：行高统一、不折行；双网通道各项分列，缺列写「未上报」；十六进制原文在最后、占满余下宽度。 */
-        const int rowHeight = table->rowHeight(0);
-        for (int row = 1; row < table->model()->rowCount(); ++row) {
-            if (table->rowHeight(row) != rowHeight) {
-                problems << QStringLiteral("报文表行高不一致");
-                break;
-            }
-        }
-        if (table->wordWrap()) {
-            problems << QStringLiteral("报文表会折行");
-        }
-        const int last = table->model()->columnCount() - 1;
-        const QString lastHeader = table->model()->headerData(last, Qt::Horizontal).toString();
-        if (lastHeader != QStringLiteral("十六进制原文") || !table->horizontalHeader()->stretchLastSection()) {
-            problems << QStringLiteral("十六进制原文不在最后一列或不随窗口伸缩");
-        }
-        QStringList headers;
-        for (int column = 0; column < table->model()->columnCount(); ++column) {
-            headers << table->model()->headerData(column, Qt::Horizontal).toString();
-        }
-        const QStringList dualNet = QStringList()
-                                    << QStringLiteral("A/B网") << QStringLiteral("主备标志")
-                                    << QStringLiteral("A网通道") << QStringLiteral("B网通道")
-                                    << QStringLiteral("端口绑定") << QStringLiteral("端口打开");
-        for (int i = 0; i < dualNet.size(); ++i) {
-            if (!headers.contains(dualNet.at(i))) {
-                problems << QStringLiteral("双网通道缺少一列：") + dualNet.at(i);
-            }
-        }
-        const int doubleNet = headers.indexOf(QStringLiteral("A/B网"));
-        bool missingShown = false;
-        for (int row = 0; row < table->model()->rowCount() && !missingShown; ++row) {
-            const QString text = table->model()->index(row, doubleNet).data().toString();
-            missingShown = text == QStringLiteral("未上报");
-        }
-        if (!missingShown) {
-            problems << QStringLiteral("没带双网通道的记录没有写「未上报」");
-        }
-    }
-    /* 筛选在同一行：各下拉框上沿对齐。 */
-    const QList<QComboBox*> combos = page.findChildren<QComboBox*>();
-    for (int i = 1; i < combos.size(); ++i) {
-        const int top = combos.at(i)->mapTo(&page, QPoint(0, 0)).y();
-        if (top != combos.at(0)->mapTo(&page, QPoint(0, 0)).y()) {
-            problems << QStringLiteral("筛选没有排在同一行");
-            break;
-        }
-    }
-    problems += arp::ui::LayoutAudit::findProblems(&page, QSize(1920, 1080));
-    checkLive(&problems);
-    for (int i = 0; i < problems.size(); ++i) {
-        printError(problems.at(i));
-    }
-    if (!problems.isEmpty()) {
+    if (!checks.problems().isEmpty()) {
         return 1;
     }
-    printLine(stdout, QStringLiteral("%1: 自检通过").arg(QString::fromLatin1(kProgram)));
+    printLine(
+        stdout,
+        QStringLiteral("%1: %2 项核对通过").arg(QString::fromLatin1(kProgram)).arg(checks.count()));
     return 0;
 }
 
-int runLayoutCheck(const QSize& screen) {
-    arp::proto_page::ProtoMonitorPage page;
+int runLayoutCheck(const QSize &screen) {
+    ProtoMonitorPage page;
     preparePage(&page, screen);
+    page.findChild<QTableView *>(QStringLiteral("MonitorTableView"))->selectRow(3);
+    settle();
     const qreal ratio = qApp->devicePixelRatio();
     const QSize logical(qRound(screen.width() / ratio), qRound(screen.height() / ratio));
     const QStringList problems = arp::ui::LayoutAudit::findProblems(&page, logical);
@@ -293,50 +592,81 @@ int runLayoutCheck(const QSize& screen) {
     return 0;
 }
 
-int runSnap(const QString& file, const QSize& screen) {
-    arp::proto_page::ProtoMonitorPage page;
-    preparePage(&page, screen);
-    arp::proto_page::MonitorRecordList live;
-    for (int i = 0; i < 5; ++i) {
-        live.append(liveRecord(i));
-    }
-    page.appendRecords(live);
-    settle();
-    QTableView* table = page.findChild<QTableView*>(QStringLiteral("MonitorTableView"));
-    if (table != 0) {
-        table->selectRow(0);
-        settle();
-    }
-    if (!page.grab().save(file)) {
+bool saveShot(QWidget *widget, const QString &dir, const char *name) {
+    const QString file = QDir(dir).filePath(QLatin1String(name));
+    if (!widget->grab().save(file)) {
         printError(QStringLiteral("截图保存失败：") + file);
+        return false;
+    }
+    return true;
+}
+
+/* 截图：选中一条 104 I 帧（下方解析与原文）；展开更多条件、只看 1 号口并暂停；窄窗口；单条小窗。 */
+int runSnap(const QString &dir, const QSize &screen) {
+    if (!QDir().mkpath(dir)) {
+        printError(QStringLiteral("建不了截图目录：") + dir);
         return 1;
     }
-    return 0;
+    ProtoMonitorPage page;
+    preparePage(&page, screen);
+    QTableView *table = page.findChild<QTableView *>(QStringLiteral("MonitorTableView"));
+    table->selectRow(3);
+    page.detail()->selectField(0);
+    settle();
+    bool ok = saveShot(&page, dir, "protocol-monitor.png");
+
+    page.filterBar()->setMoreShown(true);
+    page.setColumnShown(MonitorTableModel::kColBoundNet, true);
+    page.portTree()->selectPorts(QList<qint64>() << 1);
+    table->clearSelection();
+    page.setPaused(true);
+    page.appendRecords(liveRecords(3));
+    settle();
+    ok = saveShot(&page, dir, "protocol-monitor-filter.png") && ok;
+    page.setPaused(false);
+    page.portTree()->selectPorts(QList<qint64>());
+    page.filterBar()->setMoreShown(false);
+    page.setColumnShown(MonitorTableModel::kColBoundNet, false);
+
+    QWidget *window = page.openRecordWindow(3);
+    settle();
+    ok = window != nullptr && saveShot(window, dir, "protocol-monitor-record.png") && ok;
+    if (window != nullptr) {
+        window->close();
+    }
+    page.resize(page.fontMetrics().averageCharWidth() * 100, page.height());
+    table->selectRow(3);
+    settle();
+    ok = saveShot(&page, dir, "protocol-monitor-narrow.png") && ok;
+    return ok ? 0 : 1;
 }
 
 void printHelp() {
-    printLine(stdout,
-              QStringLiteral("用法：arp_proto_page_check [选项]\n"
-                             "报文监视页的自检：装入演示记录，核对筛选、条数、报文表的列和行，以及版面。\n"
-                             "\n"
-                             "选项：\n"
-                             "  --check                自检（缺省），通过返回 0\n"
-                             "  --layout-check <宽x高> 按该屏幕物理像素摆好页面（不上屏），找出文字放不下的控件；\n"
-                             "                         缩放由 QT_SCALE_FACTOR 决定\n"
-                             "  --snap <文件>          后台静默截图（不上屏），选中第一条记录后存为 PNG\n"
-                             "  --snap-size <宽x高>    与 --snap 同用，屏幕物理像素，缺省 1920x1080\n"
-                             "  --help                 显示本帮助并退出\n"
-                             "  --version              显示版本并退出"));
+    printLine(
+        stdout,
+        QStringLiteral(
+            "用法：arp_proto_page_check [选项]\n"
+            "报文监视窗口的自检：装入演示记录，核对过滤、端口树、报文表、暂停、自动滚动、\n"
+            "查找、解析与原文、保存与打开、本机记住的条件和版面，再接一个本地监视通道看实时报文。\n"
+            "\n"
+            "选项：\n"
+            "  --check                自检（缺省），通过返回 0\n"
+            "  --layout-check <宽x高> 按该屏幕物理像素摆好页面（不上屏），找出文字放不下的控件；\n"
+            "                         缩放由 QT_SCALE_FACTOR 决定\n"
+            "  --snap <目录>          后台静默截图（不上屏），存几张 PNG 到该目录\n"
+            "  --snap-size <宽x高>    与 --snap 同用，屏幕物理像素，缺省 1920x1080\n"
+            "  --help                 显示本帮助并退出\n"
+            "  --version              显示版本并退出"));
 }
 
 }  // namespace
 
-int main(int argc, char* argv[]) {
+int main(int argc, char *argv[]) {
     arp::ui::Metrics::prepareHighDpi();
     QApplication app(argc, argv);
     arp::ui::Palette::applyPaper(&app);
 
-    QString snapFile;
+    QString snapDir;
     QSize snapSize(1920, 1080);
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
@@ -346,8 +676,8 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (arg == QLatin1String("--version")) {
-            printLine(stdout,
-                      QString::fromLatin1(kProgram) + QLatin1Char(' ') + QString::fromLatin1(kVersion));
+            printLine(stdout, QString::fromLatin1(kProgram) + QLatin1Char(' ') +
+                                  QString::fromLatin1(kVersion));
             return 0;
         }
         if (arg == QLatin1String("--check")) {
@@ -368,17 +698,17 @@ int main(int argc, char* argv[]) {
         }
         if (arg == QLatin1String("--snap")) {
             if (i + 1 >= args.size()) {
-                printError(QStringLiteral("--snap 需要输出文件路径"));
+                printError(QStringLiteral("--snap 需要输出目录"));
                 return 2;
             }
-            snapFile = args.at(++i);
+            snapDir = args.at(++i);
             continue;
         }
         printError(QStringLiteral("未知选项：") + arg + QStringLiteral("（用 --help 查看用法）"));
         return 2;
     }
-    if (!snapFile.isEmpty()) {
-        return runSnap(snapFile, snapSize);
+    if (!snapDir.isEmpty()) {
+        return runSnap(snapDir, snapSize);
     }
     return runCheck();
 }

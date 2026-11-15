@@ -1,0 +1,76 @@
+#ifndef ARP_PROTO_PAGE_MONITOR_PORT_TREE_H
+#define ARP_PROTO_PAGE_MONITOR_PORT_TREE_H
+
+#include "arp/proto_page/aligned_record.h"
+
+#include <QList>
+#include <QMap>
+#include <QSet>
+#include <QWidget>
+
+class QLabel;
+class QTreeWidget;
+class QTreeWidgetItem;
+
+namespace arp {
+namespace proto_page {
+
+class PortDirectory;
+
+/*
+ * 报文监视左栏（docs/ui/protocol-monitor.md 第 2 节）：按模块分组的端口树，前置规约下每个端口一行，
+ * 写状态灯、端口名和收发条数（断开时写断了多久）；下面是收、发、解析失败的合计。
+ * 条数是窗口打开以后收到的（含被过滤掉的）；端口信息给了发布方的累计计数时改写累计数。
+ * 单击端口或模块只看它，Ctrl 多选；选择变了发 selectionChanged。
+ */
+class MonitorPortTree : public QWidget {
+    Q_OBJECT
+
+public:
+    struct Counts {
+        qint64 received = 0;
+        qint64 sent = 0;
+        qint64 errors = 0;
+    };
+
+    explicit MonitorPortTree(QWidget *parent = nullptr);
+
+    /* 端口名、通断的来源，不拥有，可以为空。 */
+    void setPortDirectory(const PortDirectory *directory);
+    void noteRecords(const MonitorRecordList &records);
+    void clearCounts();
+    /* 重写通断和断开时长（页面每秒调一次）。 */
+    void refreshLinks();
+
+    QSet<qint64> selectedPorts() const;
+    QSet<int> selectedModules() const;
+    /* 自检和宿主用：选中这些端口（同单击、Ctrl 单击）。 */
+    void selectPorts(const QList<qint64> &portIds);
+    QList<qint64> ports() const;
+    /* 端口那一行第二列写的字。 */
+    QString portStatusText(qint64 portId) const;
+    Counts totals() const;
+
+signals:
+    void selectionChanged();
+
+private:
+    QTreeWidgetItem *portItem(qint64 portId);
+    void refreshPortItem(QTreeWidgetItem *item);
+    void refreshModuleItem(int module);
+    void refreshTotals();
+
+    QTreeWidget *m_tree;
+    QLabel *m_totals;
+    QList<QTreeWidgetItem *> m_moduleItems;
+    QMap<qint64, QTreeWidgetItem *> m_portItems;
+    QMap<qint64, Counts> m_portCounts;
+    QList<Counts> m_moduleCounts;
+    Counts m_total;
+    const PortDirectory *m_directory;
+};
+
+}  // namespace proto_page
+}  // namespace arp
+
+#endif

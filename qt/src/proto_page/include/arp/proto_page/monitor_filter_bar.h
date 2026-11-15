@@ -1,53 +1,65 @@
 #ifndef ARP_PROTO_PAGE_MONITOR_FILTER_BAR_H
 #define ARP_PROTO_PAGE_MONITOR_FILTER_BAR_H
 
-#include <QVector>
-#include <QWidget>
-
 #include "arp/proto_page/monitor_view_filter.h"
 
+#include <QList>
+#include <QWidget>
+
+class QAction;
+class QCheckBox;
 class QComboBox;
 class QHBoxLayout;
+class QSettings;
+class QToolButton;
 
 namespace arp {
 namespace proto_page {
 
-// 报文监视页顶上的一行筛选：方向、模块、端口、端口绑定、A网通道、B网通道、A/B网。
-// 端口的选项随报文里见到的端口号增加。
+/*
+ * 报文表上方的过滤条（docs/ui/protocol-monitor.md 第 4 节）。第一行：方向、类别（多选）、模块、网、
+ * 只看错误、「更多条件」；「更多条件」展开第二行：A网通道、B网通道、A/B网、端口打开。端口由左边的
+ * 端口树选，不在这里。条件改了立即发 filterChanged；给了设置时在本机记住，下次打开沿用。
+ */
 class MonitorFilterBar : public QWidget {
     Q_OBJECT
 
 public:
-    explicit MonitorFilterBar(QWidget* parent = 0);
+    explicit MonitorFilterBar(QWidget *parent = nullptr);
 
+    /* 过滤条管的各项；端口树的选择由页面另填。 */
     MonitorViewFilter filter() const;
-    // 没见过的端口号按大小插进端口下拉框；当前选中的一项不变，也不发 filterChanged。
-    void addPorts(const QVector<qint64>& portIds);
+    /* 设置不拥有；为空时不记。给了就先读回上次的条件（不发 filterChanged）。 */
+    void setSettings(QSettings *settings);
+    void setCategoryChecked(MessageCategory category, bool checked);
+    void setMoreShown(bool shown);
+    bool moreShown() const;
 
 signals:
     void filterChanged();
 
-private slots:
-    void emitCurrentFilter();
-
 private:
-    void addAnyItem(QComboBox* combo);
-    void addNotReportedItem(QComboBox* combo);
-    void populateDirection();
-    void populateModule();
-    void populateBoundNet();
-    void populateStatusValues(QComboBox* combo);
-    void populateDoubleNet();
-    void addFilter(const QString& text, QComboBox* combo);
+    QComboBox *addCombo(QHBoxLayout *row, const QString &text, const char *name);
+    void fillStatusValues(QComboBox *combo);
+    void refreshCategoryText();
+    void onChanged();
+    void save() const;
+    void restore();
 
-    QHBoxLayout* layout_;
-    QComboBox* direction_combo_;
-    QComboBox* module_combo_;
-    QComboBox* port_combo_;
-    QComboBox* bound_net_combo_;
-    QComboBox* card1_status_combo_;
-    QComboBox* card2_status_combo_;
-    QComboBox* double_net_combo_;
+    QComboBox *m_direction;
+    QToolButton *m_category;
+    QList<QAction *> m_categoryActions;
+    QComboBox *m_module;
+    QComboBox *m_net;
+    QCheckBox *m_onlyErrors;
+    QToolButton *m_more;
+    QWidget *m_moreRow;
+    QComboBox *m_card1;
+    QComboBox *m_card2;
+    QComboBox *m_doubleNet;
+    QComboBox *m_ifOpened;
+    QSettings *m_settings;
+    bool m_restoring;
 };
 
 }  // namespace proto_page

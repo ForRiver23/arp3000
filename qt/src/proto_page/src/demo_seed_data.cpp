@@ -1,5 +1,6 @@
 #include "arp/proto_page/demo_seed_data.h"
 
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/record_bridge.h"
 
 #include <QDateTime>
@@ -8,42 +9,57 @@ namespace arp {
 namespace proto_page {
 namespace {
 
-static const unsigned char kSampleYc[] = {0x10, 0x01, 0x03, 0xAA};
-static const unsigned char kSampleYx[] = {0x21, 0x00, 0x0F};
-static const unsigned char kSampleYm[] = {0x32, 0x44, 0x55, 0x66, 0x77};
-static const unsigned char kSampleCmd[] = {0x40, 0x02, 0x01, 0x00, 0x5A};
-static const unsigned char kSampleChange[] = {0x51, 0x08, 0x00, 0x01};
-static const unsigned char kSampleSoe[] = {0x60, 0x11, 0x22, 0x33, 0x44, 0x55};
-static const unsigned char kSampleSelf[] = {0x70, 0x01};
-static const unsigned char kSampleProtect[] = {0x81, 0x09, 0xFE, 0xDC};
-static const unsigned char kSampleRaw[] = {0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11};
+/* 一条演示报文：端口编号（-1 为没有端口的模块）、方向、类别、十六进制原文、解析（空为解析失败）。
+ * 原文是规约帧的样子，助记写法同前置进程（front 的 frame_note）。 */
+struct DemoSample {
+    qint64 port;
+    MonitorModule module;
+    bool sent;
+    MessageCategory category;
+    const char *hex;
+    const char *brief;
+};
 
-QByteArray bytesFromStatic(const unsigned char* data, int length) {
-    QByteArray raw;
-    if (data == 0 || length <= 0) {
-        return raw;
-    }
-    raw.resize(length);
-    for (int i = 0; i < length; ++i) {
-        raw[i] = static_cast<char>(data[i]);
-    }
-    return raw;
-}
+const DemoSample kSamples[] = {
+    {1, kModuleFrontProtocol, true, kCatCommand, "680407000000", "104 U STARTDT act"},
+    {1, kModuleFrontProtocol, false, kCatCommand, "68040b000000", "104 U STARTDT con"},
+    {1, kModuleFrontProtocol, true, kCatCommand, "680e00000000640106000100000014",
+     "104 I N(S)=0 N(R)=0 C_IC_NA_1 COT=6 CA=1 N=1 IOA=0"},
+    {1, kModuleFrontProtocol, false, kCatYc,
+     "681a020002000d020300010001400000a0de420001400000dc42c400",
+     "104 I N(S)=1 N(R)=1 M_ME_NC_1 COT=3 CA=1 N=2 IOA=16385"},
+    {1, kModuleFrontProtocol, false, kCatYx, "68100400020001010300010001000001",
+     "104 I N(S)=2 N(R)=1 M_SP_NA_1 COT=3 CA=1 N=1 IOA=1"},
+    {1, kModuleFrontProtocol, true, kCatCommand, "680401000600", "104 S N(R)=3"},
+    {2, kModuleFrontProtocol, true, kCatYc, "000100000006010300000002",
+     "Modbus TCP TID=1 UID=1 FC=3 REG=0 QTY=2"},
+    {2, kModuleFrontProtocol, false, kCatYc, "00010000000701030400640000",
+     "Modbus TCP TID=1 UID=1 FC=3 BYTES=4"},
+    {2, kModuleFrontProtocol, false, kCatRaw, "0001000000", nullptr},
+    {3, kModuleFrontProtocol, false, kCatSelfCheck, "e5", "103 E5"},
+    {-1, kModuleRealtimeDb, true, kCatYxChange, "5108000100", "遥信变位 1 个"},
+    {-1, kModuleServer, false, kCatSoe, "601122334455", "SOE 1 条"},
+};
 
-MonitorRecord makeDemoRecord(MessageDirection direction,
-                             MonitorModule module,
-                             MessageCategory category,
-                             const DualNetChannel& dualNet,
-                             const unsigned char* sample,
-                             int sampleLength,
-                             int millisOffset) {
+MonitorRecord makeDemoRecord(const DemoSample &sample, const QDateTime &time) {
     MonitorRecord record = makeEmptyRecord();
-    record.direction = direction;
-    record.module = module;
-    record.category = category;
-    record.dualNet = dualNet;
-    record.time = QDateTime::currentDateTimeUtc().addMSecs(millisOffset);
-    record.raw = bytesFromStatic(sample, sampleLength);
+    record.time = time;
+    record.direction = sample.sent ? kDirSend : kDirReceive;
+    record.module = sample.module;
+    record.category = sample.category;
+    record.endpoint.portId = sample.port;
+    record.raw = QByteArray::fromHex(QByteArray(sample.hex));
+    record.parseOk = sample.brief != nullptr;
+    record.briefParse = sample.brief != nullptr ? QString::fromUtf8(sample.brief)
+                                                : QString::fromUtf8("长度与报文头不符");
+    if (sample.port >= 0) {
+        record.dualNet.bDoubleNet = sample.port == 1 ? 1 : 0;
+        record.dualNet.abFlag = 0;
+        record.dualNet.card1Status = 1;
+        record.dualNet.card2Status = sample.port == 1 ? 1 : -1;
+        record.dualNet.boundNet = 1;
+        record.dualNet.ifOpened = 1;
+    }
     normalizeRecordForView(&record);
     return record;
 }
@@ -51,56 +67,31 @@ MonitorRecord makeDemoRecord(MessageDirection direction,
 }  // namespace
 
 MonitorRecordList buildDemoMonitorRecords() {
-    DualNetChannel dualA;
-    dualA.bDoubleNet = 1;
-    dualA.abFlag = 0;
-    dualA.card1Status = 1;
-    dualA.card2Status = 0;
-    dualA.boundNet = 1;
-    dualA.ifOpened = 1;
-
-    DualNetChannel dualB;
-    dualB.bDoubleNet = 1;
-    dualB.abFlag = 1;
-    dualB.card1Status = 1;
-    dualB.card2Status = 1;
-    dualB.boundNet = 2;
-    dualB.ifOpened = 1;
-
-    DualNetChannel dualOff;
-    dualOff.bDoubleNet = 0;
-    dualOff.abFlag = 0;
-    dualOff.card1Status = 1;
-    dualOff.card2Status = 0;
-    dualOff.boundNet = 1;
-    dualOff.ifOpened = 1;
-
-    DualNetChannel dualMissing;
-    dualMissing.clear();
-
+    const int count = static_cast<int>(sizeof(kSamples) / sizeof(kSamples[0]));
+    const QDateTime start = QDateTime::currentDateTimeUtc().addMSecs(-count * 137);
     MonitorRecordList rows;
-    rows.reserve(10);
-    rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatYc, dualA,
-                               kSampleYc, static_cast<int>(sizeof(kSampleYc)), -800));
-    rows.append(makeDemoRecord(kDirSend, kModuleServer, kCatYx, dualB,
-                               kSampleYx, static_cast<int>(sizeof(kSampleYx)), -700));
-    rows.append(makeDemoRecord(kDirReceive, kModuleRealtimeDb, kCatYm, dualA,
-                               kSampleYm, static_cast<int>(sizeof(kSampleYm)), -600));
-    rows.append(makeDemoRecord(kDirSend, kModuleClient, kCatCommand, dualB,
-                               kSampleCmd, static_cast<int>(sizeof(kSampleCmd)), -500));
-    rows.append(makeDemoRecord(kDirReceive, kModuleOnlineDbEdit, kCatYxChange, dualA,
-                               kSampleChange, static_cast<int>(sizeof(kSampleChange)), -400));
-    rows.append(makeDemoRecord(kDirReceive, kModuleWfKeyComm, kCatSoe, dualB,
-                               kSampleSoe, static_cast<int>(sizeof(kSampleSoe)), -300));
-    rows.append(makeDemoRecord(kDirReceive, kModuleServer, kCatSelfCheck, dualOff,
-                               kSampleSelf, static_cast<int>(sizeof(kSampleSelf)), -250));
-    rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatSelfCheck, dualMissing,
-                               kSampleSelf, static_cast<int>(sizeof(kSampleSelf)), -200));
-    rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatProtectEvent, dualA,
-                               kSampleProtect, static_cast<int>(sizeof(kSampleProtect)), -100));
-    rows.append(makeDemoRecord(kDirReceive, kModuleFrontProtocol, kCatRaw, dualB,
-                               kSampleRaw, static_cast<int>(sizeof(kSampleRaw)), 0));
+    rows.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        rows.append(makeDemoRecord(kSamples[i], start.addMSecs(i * 137)));
+    }
     return rows;
+}
+
+std::unique_ptr<PortDirectory> buildDemoPortDirectory() {
+    std::unique_ptr<PortTable> table(new PortTable);
+    const char *const names[] = {"1 号口", "2 号口", "3 号口"};
+    const char *const protocols[] = {"IEC104", "Modbus TCP", "IEC103"};
+    for (int i = 0; i < 3; ++i) {
+        PortInfo info;
+        info.name = QString::fromUtf8(names[i]);
+        info.protocolName = QString::fromUtf8(protocols[i]);
+        info.link = i == 2 ? PortLink::Down : PortLink::Up;
+        if (i == 2) {
+            info.downSince = QDateTime::currentDateTime().addSecs(-130);
+        }
+        table->setPort(i + 1, info);
+    }
+    return std::unique_ptr<PortDirectory>(table.release());
 }
 
 }  // namespace proto_page

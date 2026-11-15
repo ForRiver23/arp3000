@@ -53,6 +53,7 @@ add_executable(arp_client
     src/alarm_sound.cpp
     src/alarm_settings_dialog.cpp
     src/manual_port.cpp
+    src/port_names.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -110,6 +111,24 @@ if(ARP_BUILD_TESTS)
         Qt5::Widgets Qt5::PrintSupport Qt5::Core)
     add_test(NAME client_sound COMMAND arp_client_sound_check)
     set_tests_properties(client_sound PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+# 报文监视的端口名：临时 SQLite 库放合成的端口和规约名，核对从配置库读出的名称。
+if(ARP_BUILD_TESTS)
+    add_executable(arp_client_ports_check tests/port_names_check.cpp src/port_names.cpp)
+    target_include_directories(arp_client_ports_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_options(arp_client_ports_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    set_target_properties(arp_client_ports_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_link_libraries(arp_client_ports_check PRIVATE arp_db arp_proto_page Qt5::Widgets Qt5::Core)
+    add_dependencies(arp_client_ports_check arp_db_sqlite)
+    add_test(NAME client_ports COMMAND arp_client_ports_check
+        $<TARGET_FILE:arp_db_sqlite>
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
+    set_tests_properties(client_ports PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # 五防客户端一侧的自检：临时 SQLite 库装合成五防配置，遥控确认对话框（一体化允许与禁止、人员核对、
