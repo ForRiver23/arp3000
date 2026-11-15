@@ -49,6 +49,9 @@ public:
     DisplayState stateOf(const QString &elementId) const;
     /* 图元的绑定（读哪些点）；图元没有绑定时返回 false。 */
     bool bindingOf(const QString &elementId, ElementBinding *binding) const;
+    /* 绑到这个点的图元，按画面里的次序（历史查询双击事件时定位用）。digital 为真时找遥信（分合点、
+     * 挂牌点、隐藏关联点），否则找遥测。 */
+    QStringList elementsOfPoint(bool digital, qint64 pointId) const;
     /* 最近一次刷新读到的遥信、遥测（悬停信息卡用）。点不在断面里、没读过或断链时返回 false。 */
     bool lastDigital(qint64 signalId, arp::realtime::LivePoint *point) const;
     bool lastAnalog(qint64 signalId, arp::realtime::LivePoint *point) const;
