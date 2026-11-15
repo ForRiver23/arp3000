@@ -443,6 +443,80 @@ void testChannel() {
     subscriber.stop();
 }
 
+// 端口状态：线格式往返；与报文记录互不误认；订阅方连上时先收到全部端口的状态，之后收到变化，
+// 报文照常；发布方关掉后各端口的通断改为不知道。
+void testPortStatus() {
+    using namespace arp::proto_debug;
+    PortStatus down;
+    down.portId = 7;
+    down.link = kPortLinkDown;
+    down.downSince = QDateTime::fromMSecsSinceEpoch(1763195400123LL, Qt::UTC);
+    down.receivedTotal = 12;
+    down.sentTotal = 5;
+    down.time = QDateTime::fromMSecsSinceEpoch(1763195401000LL, Qt::UTC);
+    PortStatus decoded;
+    expect(decodePortStatus(encodePortStatus(down), &decoded) && decoded.portId == 7 &&
+               decoded.link == kPortLinkDown && decoded.downSince == down.downSince &&
+               decoded.receivedTotal == 12 && decoded.sentTotal == 5 && decoded.time == down.time,
+           "port status round trip");
+    DebugRecord record;
+    expect(!decodeRecord(encodePortStatus(down), &record), "status is not a record");
+    expect(!decodePortStatus(encodeRecord(wireSample(1)), &decoded), "record is not a status");
+    QByteArray broken = encodePortStatus(down);
+    broken.chop(1);
+    expect(!decodePortStatus(broken, &decoded), "short status rejected");
+
+    const QString name = QStringLiteral("arp_monitor_ports_%1_%2")
+                             .arg(QCoreApplication::applicationPid())
+                             .arg(QRandomGenerator::global()->generate());
+    MonitorPublisher publisher;
+    QString error;
+    expect(publisher.listen(name, &error), "ports publisher listen");
+    PortStatus up;
+    up.portId = 3;
+    up.link = kPortLinkUp;
+    publisher.publishPortStatus(up);
+    publisher.publishPortStatus(down);
+    expect(publisher.portStatuses().size() == 2, "publisher keeps one status per port");
+
+    MonitorSubscriber subscriber;
+    QVector<PortStatus> statuses;
+    QVector<DebugRecord> records;
+    QObject::connect(&subscriber, &MonitorSubscriber::portStatusReceived,
+                     [&statuses](const QVector<PortStatus>& got) { statuses += got; });
+    QObject::connect(&subscriber, &MonitorSubscriber::recordsReceived,
+                     [&records](const QVector<DebugRecord>& got) { records += got; });
+    subscriber.start(name);
+    QElapsedTimer clock;
+    clock.start();
+    while (statuses.size() < 2 && clock.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    PortStatus seen;
+    expect(statuses.size() == 2 && subscriber.portStatus(3, &seen) && seen.link == kPortLinkUp &&
+               subscriber.portStatus(7, &seen) && seen.link == kPortLinkDown &&
+               seen.downSince == down.downSince,
+           "statuses sent on connect");
+    up.link = kPortLinkDown;
+    up.downSince = QDateTime::currentDateTimeUtc();
+    publisher.publishPortStatus(up);
+    publisher.publish(wireSample(1));
+    while ((statuses.size() < 3 || records.isEmpty()) && clock.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(statuses.size() == 3 && statuses.last().portId == 3 &&
+               statuses.last().link == kPortLinkDown && records.size() == 1,
+           "status change pushed, records still flow");
+    publisher.close();
+    while (subscriber.isConnected() && clock.elapsed() < 8000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    expect(subscriber.portStatus(7, &seen) && seen.link == kPortLinkUnknown &&
+               !seen.downSince.isValid() && seen.receivedTotal == 12,
+           "links unknown after publisher left, counts kept");
+    subscriber.stop();
+}
+
 // 订阅方先起、发布方后听（报文监视页先开、前置进程后起）：第一次连不上之后要按间隔重连上。
 void testLateListener() {
     using namespace arp::proto_debug;
@@ -482,6 +556,7 @@ int main(int argc, char* argv[]) {
     testWire();
     testChannel();
     testLateListener();
+    testPortStatus();
     if (gFailures != 0) {
         std::fprintf(stderr, "failed %d\n", gFailures);
         return 1;

@@ -7,6 +7,7 @@
 #include "arp/protocol/dual_net.h"
 #include "arp/protocol/port_link.h"
 #include "arp/protocol/types.h"
+#include "arp/proto_debug/frame_fields.h"
 
 namespace arp {
 namespace front {
@@ -135,9 +136,10 @@ struct PortConfig {
 };
 
 // 待现场确认：串口规约的 PORTPROTOCOLID 取值。仓库不含 STDPROTOCOL 行数据（NS3000 的 oradbupdate.xml 只有建表），
-// 这两个值是假定的。与现场库核对后只改这里。104 和 502 已确认，不在此列。
-const qint64 kProtocolIdModbusRtu = 3;  // 待现场确认
-const qint64 kProtocolIdIec103 = 103;   // 待现场确认
+// 这两个值是假定的。104 和 502 已确认，不在此列。取值只写在 proto_debug 的 frame_fields.h 一处
+// （报文监视页按它选逐字段解析的规约），与现场库核对后只改那里。
+const qint64 kProtocolIdModbusRtu = proto_debug::kProtocolIdModbusRtu;  // 待现场确认
+const qint64 kProtocolIdIec103 = proto_debug::kProtocolIdIec103;        // 待现场确认
 
 // IEC 103 的点号：FUN*256+INF。FUN、INF 各一字节，合成后在点表里唯一定位。
 inline int iec103PointKey(qint64 fun, qint64 inf)
@@ -164,10 +166,10 @@ inline PointBinding pointBindingOf(protocol::PointRole role, PortKind kind, qint
 
 inline PortKind portKindOf(qint64 protocolId)
 {
-    if (protocolId == 104) {
+    if (protocolId == proto_debug::kProtocolIdIec104) {
         return PortKind::Iec104;
     }
-    if (protocolId == 502) {
+    if (protocolId == proto_debug::kProtocolIdModbusTcp) {
         return PortKind::ModbusTcp;
     }
     if (protocolId == kProtocolIdModbusRtu) {

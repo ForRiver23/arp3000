@@ -4,6 +4,7 @@
 #include "arp/proto_debug/monitor_types.h"
 
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QString>
 
@@ -15,6 +16,7 @@ namespace proto_debug {
 
 // 报文监视通道的发布方（前置进程一侧）：在本地套接字上监听，每条记录推给所有订阅方。
 // 订阅方读得慢、积压超过上限时，这一路暂时丢记录，不拖慢规约收发。
+// 端口状态另记一份（每个端口最新的一条）：订阅方连上时先发全部端口的状态，之后有变化再推。
 class MonitorPublisher : public QObject {
     Q_OBJECT
 
@@ -31,13 +33,19 @@ public:
     // 没有订阅方时 publish 什么也不做；调用方可以先看它，省掉拼记录。
     int clientCount() const;
     void publish(const DebugRecord& record);
+    // 记下一个端口的最新状态并推给已连上的订阅方（没有订阅方也记，连上时补发）。
+    void publishPortStatus(const PortStatus& status);
+    QList<PortStatus> portStatuses() const;
 
 private slots:
     void onNewConnection();
 
 private:
+    void send(const QByteArray& frame, bool always);
+
     QLocalServer* m_server;
     QList<QLocalSocket*> m_clients;
+    QMap<qint64, PortStatus> m_ports;
 };
 
 }  // namespace proto_debug

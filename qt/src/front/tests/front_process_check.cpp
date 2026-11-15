@@ -60,7 +60,11 @@ FrontProcessCheck::FrontProcessCheck(QObject* parent)
       m_ycTimeBeforeDrop(0),
       m_monitor(),
       m_monitorSeen(0),
-      m_monitorRecords(0)
+      m_monitorRecords(0),
+      m_modbusDropTime(),
+      m_modbusSentRecords(0),
+      m_modbusReceivedRecords(0),
+      m_lastPortStatus()
 {
     m_poll.setInterval(kPollMs);
     connect(&m_poll, SIGNAL(timeout()), this, SLOT(onPoll()));
@@ -70,6 +74,10 @@ FrontProcessCheck::FrontProcessCheck(QObject* parent)
     connect(&m_monitor, &proto_debug::MonitorSubscriber::recordsReceived, this,
             [this](const QVector<proto_debug::DebugRecord>& records) {
                 noteMonitorRecords(records);
+            });
+    connect(&m_monitor, &proto_debug::MonitorSubscriber::portStatusReceived, this,
+            [this](const QVector<proto_debug::PortStatus>& statuses) {
+                notePortStatuses(statuses);
             });
 }
 
@@ -168,16 +176,85 @@ void FrontProcessCheck::onPoll()
             writeStdout(QStringLiteral("报文监视：收到 %1 条，104 端口两侧收发、SOE 帧、"
                                        "Modbus 请求和应答都在\n")
                             .arg(m_monitorRecords));
+            m_stage = Stage::WaitPortsUp;
+        }
+    } else if (m_stage == Stage::WaitPortsUp) {
+        if (portsUp()) {
+            m_modbusDropTime = QDateTime::currentDateTimeUtc();
+            m_modbus->closeServer();
+            writeStdout(QStringLiteral("关掉 Modbus 对端，等端口 2 变为断\n"));
+            m_stage = Stage::WaitPortDown;
+        }
+    } else if (m_stage == Stage::WaitPortDown) {
+        if (modbusPortDown()) {
             finish(true, QString());
         }
     }
 }
 
+// 端口 1（IEC 104）和端口 2（Modbus TCP）的状态都已推来，都是通。
+bool FrontProcessCheck::portsUp()
+{
+    proto_debug::PortStatus iec;
+    proto_debug::PortStatus modbus;
+    if (!m_monitor.portStatus(1, &iec) || !m_monitor.portStatus(2, &modbus)
+        || iec.link != proto_debug::kPortLinkUp || modbus.link != proto_debug::kPortLinkUp
+        || iec.receivedTotal <= 0 || iec.sentTotal <= 0 || modbus.receivedTotal <= 0
+        || modbus.sentTotal <= 0) {
+        return false;
+    }
+    if (iec.downSince.isValid() || modbus.downSince.isValid()) {
+        finish(false, QStringLiteral("端口状态为通，却带着断开起始时刻"));
+        return false;
+    }
+    writeStdout(QStringLiteral("端口状态：端口 1、2 都通；累计收发帧数 端口 1 收 %1 发 %2，"
+                               "端口 2 收 %3 发 %4\n")
+                    .arg(static_cast<qlonglong>(iec.receivedTotal))
+                    .arg(static_cast<qlonglong>(iec.sentTotal))
+                    .arg(static_cast<qlonglong>(modbus.receivedTotal))
+                    .arg(static_cast<qlonglong>(modbus.sentTotal)));
+    return true;
+}
+
+// 端口 2 变为断，断开起始不早于关对端的时刻（同一台机器的时钟，留 1 秒余量）；端口 1 仍通。
+bool FrontProcessCheck::modbusPortDown()
+{
+    proto_debug::PortStatus modbus;
+    if (!m_monitor.portStatus(2, &modbus) || modbus.link != proto_debug::kPortLinkDown) {
+        return false;
+    }
+    // 计数每秒推一次，可能还没赶上已收到的报文：等它赶上。
+    if (modbus.receivedTotal < m_modbusReceivedRecords || modbus.sentTotal < m_modbusSentRecords) {
+        return false;
+    }
+    proto_debug::PortStatus iec;
+    if (!m_monitor.portStatus(1, &iec) || iec.link != proto_debug::kPortLinkUp) {
+        finish(false, QStringLiteral("关掉 Modbus 对端后端口 1 也不通了"));
+        return false;
+    }
+    if (!modbus.downSince.isValid() || modbus.downSince < m_modbusDropTime.addSecs(-1)
+        || modbus.downSince > QDateTime::currentDateTimeUtc().addSecs(1)) {
+        finish(false, QStringLiteral("端口 2 的断开起始时刻不对：%1，关对端在 %2")
+                          .arg(modbus.downSince.toString(Qt::ISODateWithMs))
+                          .arg(m_modbusDropTime.toString(Qt::ISODateWithMs)));
+        return false;
+    }
+    writeStdout(QStringLiteral("端口状态：端口 2 断开，断开起始在关对端后 %1 毫秒；端口 1 仍通\n")
+                    .arg(m_modbusDropTime.msecsTo(modbus.downSince)));
+    writeStdout(QStringLiteral("累计收发帧数：端口 2 收 %1 发 %2，监视收到它的报文收 %3 发 %4\n")
+                    .arg(static_cast<qlonglong>(modbus.receivedTotal))
+                    .arg(static_cast<qlonglong>(modbus.sentTotal))
+                    .arg(static_cast<qlonglong>(m_modbusReceivedRecords))
+                    .arg(static_cast<qlonglong>(m_modbusSentRecords)));
+    return true;
+}
+
 void FrontProcessCheck::onDeadline()
 {
-    finish(false, QStringLiteral("总超时，停在阶段 %1；报文监视%2")
+    finish(false, QStringLiteral("总超时，停在阶段 %1；报文监视%2；端口状态%3")
                       .arg(static_cast<int>(m_stage))
-                      .arg(monitorMissing()));
+                      .arg(monitorMissing())
+                      .arg(portSummary()));
 }
 
 bool FrontProcessCheck::attachRtdb()
@@ -351,6 +428,30 @@ void FrontProcessCheck::noteMonitorRecords(const QVector<proto_debug::DebugRecor
                    && record.briefParse.startsWith(QStringLiteral("Modbus TCP"))) {
             m_monitorSeen |= sent ? kSeenModbusRequest : kSeenModbusReply;
         }
+        if (record.endpoint.portId == 2) {
+            ++(sent ? m_modbusSentRecords : m_modbusReceivedRecords);
+        }
+    }
+}
+
+void FrontProcessCheck::notePortStatuses(const QVector<proto_debug::PortStatus>& statuses)
+{
+    for (int i = 0; i < statuses.size(); ++i) {
+        const proto_debug::PortStatus& status = statuses.at(i);
+        const QHash<qint64, proto_debug::PortStatus>::const_iterator last =
+            m_lastPortStatus.constFind(status.portId);
+        if (last != m_lastPortStatus.constEnd()
+            && (status.receivedTotal < last.value().receivedTotal
+                || status.sentTotal < last.value().sentTotal)) {
+            finish(false, QStringLiteral("端口 %1 的累计收发帧数倒退：收 %2 → %3，发 %4 → %5")
+                              .arg(static_cast<qlonglong>(status.portId))
+                              .arg(static_cast<qlonglong>(last.value().receivedTotal))
+                              .arg(static_cast<qlonglong>(status.receivedTotal))
+                              .arg(static_cast<qlonglong>(last.value().sentTotal))
+                              .arg(static_cast<qlonglong>(status.sentTotal)));
+            return;
+        }
+        m_lastPortStatus.insert(status.portId, status);
     }
 }
 
@@ -375,6 +476,21 @@ QString FrontProcessCheck::monitorMissing() const
     return QStringLiteral("收到 %1 条，缺：%2")
         .arg(m_monitorRecords)
         .arg(missing.isEmpty() ? QStringLiteral("无") : missing.join(QStringLiteral("、")));
+}
+
+// 超时时说明收到的端口状态：端口号、通断（0 不知道，1 通，2 断）、累计收、累计发。
+QString FrontProcessCheck::portSummary() const
+{
+    QStringList parts;
+    const QList<proto_debug::PortStatus> ports = m_monitor.portStatuses();
+    for (int i = 0; i < ports.size(); ++i) {
+        parts << QStringLiteral("%1=%2/%3/%4")
+                     .arg(static_cast<qlonglong>(ports.at(i).portId))
+                     .arg(static_cast<int>(ports.at(i).link))
+                     .arg(static_cast<qlonglong>(ports.at(i).receivedTotal))
+                     .arg(static_cast<qlonglong>(ports.at(i).sentTotal));
+    }
+    return parts.isEmpty() ? QStringLiteral("没收到") : parts.join(QLatin1Char(' '));
 }
 
 void FrontProcessCheck::finish(bool ok, const QString& reason)

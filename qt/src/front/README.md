@@ -30,7 +30,8 @@
 | `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。 |
 | `control_dispatcher.h` | 遥控下行：取实时库的遥控下行队列（scada 通过状态机后写入），按遥控信号号交给端口通道下发。命令队列里的操作员请求归 scada 取，前置不碰。 |
 | `frame_note.h` | 报文监视的切帧和归类：IEC 104、Modbus TCP、IEC 103 按帧头和长度切帧，Modbus RTU 整段一帧；每帧给出类别（遥测、遥信、变位、SOE、命令、自检……）和一行规约助记符解析。 |
-| `front_monitor.h` | 报文监视的前置一侧：各端口通道收发的报文封成 `proto_debug::DebugRecord`，经监视通道推给报文监视页。没有订阅方时什么也不做。 |
+| `front_monitor.h` | 报文监视的前置一侧：各端口通道收发的报文封成 `proto_debug::DebugRecord`，经监视通道推给报文监视页，没有订阅方时不拼记录；另推各端口的状态（通断、断开起始时刻、累计收发帧数）。 |
+| `port_status_tracker.h` | 报文监视的端口状态账本：按端口通道报来的链路状态和收发帧数记通断、断开起始时刻和累计收发帧数，记下哪些端口变了，由 `front_monitor` 推出。 |
 | `front_runtime.h` | 装配：附着实时库，读配置，为每个支持的端口建通道并启动，为每个调度通道建调度转发通道并接上各端口的遥控结果；各端口通道的收发接到报文监视通道。 |
 | `front_log.h` | 日志：一行一条，带毫秒时间，UTF-8。信息写 stdout，错误写 stderr。 |
 | `src/front_main.cpp` | 产品程序 `arp_front` 的入口。 |
@@ -77,6 +78,16 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | 主备标志（abFlag） | 前置不知道，未上报 |
 
 监视通道打不开只写日志，前置照常运行。订阅方读得慢、积压超过 4 MB 时这一路暂时丢记录，不拖慢规约收发。
+
+端口状态（`proto_debug::PortStatus`，线格式见 `qt/src/proto_debug/README.md`「端口状态」）：前置为每个
+接进监视的端口（`FrontRuntime` 建了通道的采集端口）记一份，订阅方连上时先收到全部端口的，之后某个端口
+通断一变就推这个端口的，收发计数变了的端口每秒推一次。
+
+| 项 | 怎么定 |
+| --- | --- |
+| 通断 | 端口通道的链路状态（`PortChannel::linkStateChanged`，即会话的 `LinkState`）为 `LinkStateUp` 算通：IEC 104 收到 STARTDT 确认，Modbus 收到正确应答，IEC 103 链路复位得到确认。其余都算断：连接中（TCP 没连上、STARTDT 没确认）、STOPDT 确认后的停止、超时、所有侧断开、会话重建中。双网时看的是端口会话的链路状态，不看单侧（两侧各自的通断在每条报文的 A网通道、B网通道里）。通道起不来被删掉的端口一直算断。 |
+| 断开起始 | 端口刚接进来还没通时，从接进来的时刻（前置启动时）算；通了以后再断，从断的时刻算，之后再报连接中、超时等不后移。通的时候没有断开起始。时刻是前置所在机器的 UTC。 |
+| 累计收、累计发 | 前置启动以来这个端口收到、发出的帧数，按报文监视的切帧（`frame_note.h`）数，一帧对一条报文记录（切不开的尾部也算一条），两侧合计。没有订阅方时也数（`countFrames` 只数不拷贝），所以订阅方中途连上拿到的是启动以来的数。前置重启从 0 算。 |
 调度转发（`iec104_forward_channel.h`）不走 `SessionDriver`，它的收发还没有接进报文监视。
 
 ## 目标清单
@@ -88,8 +99,8 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front` | 产品程序 | | 前置进程。`--instance` 必填，`--config` 缺省 `conf/front.ini`，`--run-for-ms` 缺省 0（一直运行），`--help`、`--version`。 |
 | `arp_front_loopback_check` | 自检 | `front_loopback` | 回环自检：IEC 104 STARTDT、总召唤、遥信遥测核对；Modbus TCP 读寄存器。 |
 | `arp_front_control_check` | 自检 | `front_control` | 遥控下行：阶段命令写进遥控下行队列，核对选择、执行、超时、撤销的结果，以及命令队列里的操作员请求不被前置取走。 |
-| `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来。总超时 60 秒。 |
-| `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧。 |
+| `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来；两个端口的状态都推来且为通、累计收发帧数大于 0 且从不倒退，关掉 Modbus 对端后 Modbus 端口变为断、断开起始不早于关的时刻、累计收发帧数不少于收到的它的报文条数，104 端口仍通。总超时 60 秒。 |
+| `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧；只数帧与切帧数一致；端口状态账本的通断、断开起始和累计收发帧数。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
 | `arp_front_link_quality_check` | 自检 | `front_link_quality` | 通讯中断与异常应答时点的品质、Modbus RTU 写命令的时机：Modbus RTU 异常应答时该点置无效、正常应答恢复；轮询等应答时下发的写命令排队，应答收完再静默 3.5 个字符才发；对端静默到重试耗尽、IEC 104 子站断开后，端口下的点置无效（IV）、值保持；对端恢复后回到有效。 |
 | `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，按端口周期再次总召唤，全程没有重复帧。 |

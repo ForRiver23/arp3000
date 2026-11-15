@@ -292,11 +292,14 @@ void PortChannel::rebuildSession()
     if (!buildSession()) {
         logError(name() + QStringLiteral(" 重建会话失败"));
         m_running = false;
+        emit linkStateChanged(linkState());
         return;
     }
     connectDriver();
     logInfo(name() + QStringLiteral(" 会话已重建，序号复位"));
     m_driver->start();
+    // 旧驱动的信号已经解除，新会话的状态要另外告诉订阅方。
+    emit linkStateChanged(linkState());
 }
 
 bool PortChannel::forwardReceiver() const
@@ -313,6 +316,7 @@ QString PortChannel::name() const
 void PortChannel::onDriverLinkState(int state)
 {
     logInfo(name() + QStringLiteral(" 链路状态：") + linkStateName(state));
+    emit linkStateChanged(state);
     if (state == protocol::LinkStateUp) {
         m_linkWasUp = true;
         m_pointsInvalid = false;
