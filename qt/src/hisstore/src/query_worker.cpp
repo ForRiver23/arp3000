@@ -5,12 +5,9 @@
 
 #include "arp/db/database.h"
 
-#include <QDir>
 #include <QElapsedTimer>
-#include <QFile>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QTemporaryDir>
 #include <QThread>
 #include <QWaitCondition>
 
@@ -22,31 +19,11 @@ namespace hisstore {
 namespace {
 
 /*
- * 按界面线程那条连接的配置在本线程开一条新连接。Database 只能从配置文件装载，所以写一个临时配置
- * 文件（没有口令，只有口令环境变量名），装载后随临时目录删掉。
+ * 按界面线程那条连接的配置在本线程开一条新连接：直接按配置对象装载，不经文件。
+ * 配置里没有口令，只有口令环境变量名；驱动库是宿主实际装载的路径（libraryPath），已经解析过。
  */
 bool openCopy(const arp::db::DatabaseConfig &config, arp::db::Database *db, QString *error) {
-    QTemporaryDir dir;
-    if (!dir.isValid()) {
-        *error = QStringLiteral("建不了临时目录，查询连不上数据库");
-        return false;
-    }
-    const QString path = QDir(dir.path()).filePath(QStringLiteral("query.ini"));
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        *error = QStringLiteral("写不了临时配置，查询连不上数据库");
-        return false;
-    }
-    QString text = QStringLiteral("driver=%1\nlibrary=%2\nhost=%3\nport=%4\ndatabase=%5\nuser=%6\n")
-                       .arg(config.driver, config.library, config.host)
-                       .arg(config.port)
-                       .arg(config.database, config.user);
-    if (!config.passwordEnv.isEmpty()) {
-        text += QStringLiteral("password_env=%1\n").arg(config.passwordEnv);
-    }
-    file.write(text.toUtf8());
-    file.close();
-    return db->loadFromIni(path, error) && db->open(error);
+    return db->loadFromConfig(config, QString(), error) && db->open(error);
 }
 
 } // namespace
@@ -218,7 +195,7 @@ void QueryWorker::useDatabase(const arp::db::Database *source) {
     m_thread->m_config = arp::db::DatabaseConfig();
     if (source != nullptr) {
         m_thread->m_config.driver = source->driver();
-        m_thread->m_config.library = source->libraryName();
+        m_thread->m_config.library = source->libraryPath();
         m_thread->m_config.host = source->host();
         m_thread->m_config.port = source->port();
         m_thread->m_config.database = source->databaseName();

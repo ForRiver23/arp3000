@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHash>
 #include <QStringList>
 #include <QTextStream>
@@ -171,6 +172,33 @@ QString resolvedLibrary(const QString &libraryDir, const QString &library) {
         return library;
     }
     return QDir(libraryDir).filePath(library);
+}
+
+/* 装载后的驱动文件：带目录的相对路径按当前目录转成绝对路径，换线程、换工作目录后还找得到；
+ * 只有库名的（靠系统搜索）保持原样。 */
+QString loadedLibraryPath(const QLibrary &library) {
+    const QString name = library.fileName();
+    if (QDir::isAbsolutePath(name) || !name.contains(QLatin1Char('/'))) {
+        return name;
+    }
+    return QFileInfo(name).absoluteFilePath();
+}
+
+/* 配置对象的检查，与配置文件的规则一致（文件另外还查格式和重复项）。 */
+bool validConfig(const db::DatabaseConfig &config, QString *errorMessage) {
+    if (config.driver.isEmpty()) {
+        return setError(errorMessage, QString::fromUtf8("配置项 driver 为空"));
+    }
+    if (config.library.isEmpty()) {
+        return setError(errorMessage, QString::fromUtf8("配置项 library 为空"));
+    }
+    if (!config.passwordEnv.isEmpty() && !isEnvName(config.passwordEnv)) {
+        return setError(errorMessage, QString::fromUtf8("password_env 不是合法的环境变量名"));
+    }
+    if (config.port < 0 || config.port > 65535) {
+        return setError(errorMessage, QString::fromUtf8("端口无效"));
+    }
+    return true;
 }
 
 QString driverDetail(ArpDbApi *api, const QString &password) {
@@ -430,6 +458,14 @@ bool arp::db::Database::loadFromIni(const QString &iniPath, const QString &libra
     if (!parseIniFile(iniPath, &config, errorMessage)) {
         return false;
     }
+    return loadFromConfig(config, libraryDir, errorMessage);
+}
+
+bool arp::db::Database::loadFromConfig(const db::DatabaseConfig &config, const QString &libraryDir,
+                                       QString *errorMessage) {
+    if (!validConfig(config, errorMessage)) {
+        return false;
+    }
     if (!libraryDir.isEmpty() && !QDir::isAbsolutePath(config.library)) {
         if (!QDir(libraryDir).exists()) {
             return setError(errorMessage, QString::fromUtf8("库目录不存在: %1").arg(libraryDir));
@@ -504,6 +540,7 @@ bool arp::db::Database::loadFromIni(const QString &iniPath, const QString &libra
     m_apiV3 = version >= ARP_DB_API_VERSION_3 ? reinterpret_cast<ArpDbApiV3 *>(api) : 0;
     m_driver = config.driver;
     m_libraryName = config.library;
+    m_libraryPath = loadedLibraryPath(*library);
     m_host = config.host;
     m_port = config.port;
     m_database = config.database;
@@ -953,6 +990,10 @@ QString arp::db::Database::driver() const {
 
 QString arp::db::Database::libraryName() const {
     return m_libraryName;
+}
+
+QString arp::db::Database::libraryPath() const {
+    return m_libraryPath;
 }
 
 QString arp::db::Database::host() const {
