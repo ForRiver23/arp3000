@@ -18,20 +18,30 @@ set(_arp_proto_page_sources
   include/arp/proto_page/aligned_record.h
   include/arp/proto_page/demo_seed_data.h
   include/arp/proto_page/monitor_filter_bar.h
+  include/arp/proto_page/monitor_port_tree.h
+  include/arp/proto_page/monitor_record_detail.h
+  include/arp/proto_page/monitor_record_file.h
   include/arp/proto_page/monitor_table_model.h
   include/arp/proto_page/monitor_view_filter.h
+  include/arp/proto_page/port_directory.h
   include/arp/proto_page/proto_monitor_page.h
   include/arp/proto_page/proto_page.h
   include/arp/proto_page/proto_page_ui.h
   include/arp/proto_page/record_bridge.h
+  include/arp/proto_page/record_field_parser.h
   src/aligned_record.cpp
-  src/proto_page_ui.cpp
-  src/monitor_view_filter.cpp
-  src/monitor_filter_bar.cpp
-  src/monitor_table_model.cpp
-  src/proto_monitor_page.cpp
   src/demo_seed_data.cpp
+  src/monitor_filter_bar.cpp
+  src/monitor_port_tree.cpp
+  src/monitor_record_detail.cpp
+  src/monitor_record_file.cpp
+  src/monitor_table_model.cpp
+  src/monitor_view_filter.cpp
+  src/port_directory.cpp
+  src/proto_monitor_page.cpp
+  src/proto_page_ui.cpp
   src/record_bridge.cpp
+  src/record_field_parser.cpp
 )
 
 add_library(arp_proto_page STATIC ${_arp_proto_page_sources})

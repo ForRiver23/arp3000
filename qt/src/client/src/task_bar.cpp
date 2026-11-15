@@ -8,6 +8,7 @@
 #include "control_channel.h"
 #include "control_dialog.h"
 #include "memory_user_directory.h"
+#include "port_names.h"
 #include "process_guard.h"
 #include "sld_view.h"
 #include "ticket_window.h"
@@ -18,6 +19,7 @@
 #include "arp/db/database.h"
 #include "arp/operate/db_user_directory.h"
 #include "arp/proto_debug/monitor_channel.h"
+#include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/login_dialog.h"
@@ -58,6 +60,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScreen>
+#include <QSettings>
 #include <QSize>
 #include <QStringList>
 #include <QStyle>
@@ -65,6 +68,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidgetAction>
+
+#include <memory>
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>
@@ -1070,11 +1075,24 @@ TicketWindow *TaskBar::openTickets()
     }));
 }
 
-/* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。 */
+/* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。
+ * 端口名从配置库读（读不到时端口列写「端口 编号」）；过滤条件和显示的列记在本机
+ * conf/proto_monitor.ini，自检和截图时不记。 */
 void TaskBar::onOpenProtocol()
 {
     toolWindow(&m_protocolWindow, tr("报文监视"), [this]() -> QWidget * {
         arp::proto_page::ProtoMonitorPage *page = new arp::proto_page::ProtoMonitorPage;
+        std::unique_ptr<arp::proto_page::PortTable> ports(new arp::proto_page::PortTable);
+        QString error;
+        if (m_reportDb != nullptr && loadPortNames(m_reportDb, ports.get(), &error)) {
+            page->setPortDirectory(std::unique_ptr<arp::proto_page::PortDirectory>(ports.release()));
+        }
+        const bool offline = inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
+        if (!offline) {
+            const QDir bin(QCoreApplication::applicationDirPath());
+            const QString path = QDir::cleanPath(bin.absoluteFilePath(QStringLiteral("../conf/proto_monitor.ini")));
+            page->setSettings(new QSettings(path, QSettings::IniFormat, page));
+        }
         page->attachLive(m_instance.isEmpty() ? QString()
                                               : arp::proto_debug::monitorChannelName(m_instance));
         return page;
