@@ -1,12 +1,16 @@
 /* 导入写库自检：经 arp_db_sqlite 在临时库上跑导入会话的真实写入。
  * 用法：arp_import_db_check <arp_db_sqlite 驱动路径> <01_schema.sql>
- * 数据全部是合成的，只写进临时库。 */
+ * 数据全部是合成的，只写进临时库。另把内置示例按默认映射校验并真的导入一次，核对各表行数和关键列；
+ * 再核对校验能定位到行和列（必填列没有值、数值列不是数），目标表没有的列只提示、不写。 */
 
+#include "column_mapper.h"
+#include "csv_parser.h"
 #include "import_allowed_tables.h"
 #include "import_db_backend.h"
 #include "import_document.h"
 #include "import_row.h"
 #include "import_session.h"
+#include "mapping_validator.h"
 
 #include "arp/db/database.h"
 
@@ -85,6 +89,102 @@ QString unitName(arp::db::Database &db, int id)
     return rows.at(0).at(0).text();
 }
 
+QString cellOf(arp::db::Database &db, const QString &sql)
+{
+    QList<arp::DbRow> rows;
+    QString error;
+    if (!db.queryRows(sql, QList<arp::DbParam>(), &rows, &error) || rows.isEmpty() || rows.first().isEmpty()) {
+        return QLatin1String("<无>");
+    }
+    return rows.first().first().isNull() ? QLatin1String("<空>") : rows.first().first().text();
+}
+
+int countOf(arp::db::Database &db, const char *table)
+{
+    return cellOf(db, QStringLiteral("SELECT COUNT(*) FROM \"%1\"").arg(QLatin1String(table))).toInt();
+}
+
+arp::import::MappingValidationResult validateWithDefaults(const arp::import::ImportDocument &document)
+{
+    arp::import::ColumnMapper mapper;
+    mapper.setSourceColumns(document.sourceColumns());
+    mapper.suggestDefaults(arp::import::AllowedTable::RtAnalog);
+    return arp::import::MappingValidator::validate(document, mapper);
+}
+
+/* 内置示例：按默认映射校验通过（没有错误、没有提示），真的导入五张点表，行数和关键列对得上；
+ * 没给的列取表的缺省值。 */
+void checkBuiltInSample(arp::db::Database &db, arp::import::ImportSession *session)
+{
+    arp::import::ImportDocument sample;
+    QString error;
+    expectStep(arp::import::CsvParser::parseFile(QStringLiteral(":/import/samples/demo_points.csv"), &sample,
+                                                &error),
+               "读内置示例", error);
+    expect(sample.rows().size() == 7, "内置示例 7 行");
+    const arp::import::MappingValidationResult result = validateWithDefaults(sample);
+    if (!result.ok || !result.warnings.isEmpty()) {
+        std::fprintf(stderr, "%s\n", (result.errors + result.warnings).join(QLatin1Char('\n')).toUtf8().constData());
+    }
+    expect(result.ok && result.errors.isEmpty() && result.warnings.isEmpty(), "内置示例按默认映射校验通过");
+    expectStep(session->applyDocument(sample, &error), "内置示例真的导入", error);
+    expect(countOf(db, "RTANALOG") == 2 && countOf(db, "RTDIGITAL") == 2 && countOf(db, "RTCONTROL") == 1
+               && countOf(db, "RTPOWER") == 1 && countOf(db, "ARPSET") == 1,
+           "五张点表的行数是 2、2、1、1、1");
+    expect(cellOf(db, QStringLiteral("SELECT YCSIGNALNAME FROM RTANALOG WHERE YCSIGNALID = 90001"))
+                   == QString::fromUtf8("示例间隔 A 相电流")
+               && cellOf(db, QStringLiteral("SELECT ALARMTOP FROM RTANALOG WHERE YCSIGNALID = 90001")).toDouble()
+                      == 600.0
+               && cellOf(db, QStringLiteral("SELECT UNITLOGICID FROM RTANALOG WHERE YCSIGNALID = 90002")).toInt()
+                      == -1,
+           "遥测的名称、限值和缺省值");
+    expect(cellOf(db, QStringLiteral("SELECT YXSIGNALNAME FROM RTDIGITAL WHERE YXSIGNALID = 90102"))
+                   == QString::fromUtf8("示例保护动作")
+               && cellOf(db, QStringLiteral("SELECT TRIPPOINTID FROM RTCONTROL WHERE CTRLSIGNALID = 90201")).toInt()
+                      == 2
+               && cellOf(db, QStringLiteral("SELECT MAXVALUE FROM RTPOWER WHERE YMSIGNALID = 90301")).toDouble()
+                      == 99999999.0
+               && cellOf(db, QStringLiteral("SELECT YSSIGNALNAME FROM ARPSET WHERE YSSIGNALID = 90401"))
+                      == QString::fromUtf8("示例有功设定"),
+           "遥信、遥控、遥脉、遥设的关键列");
+}
+
+/* 校验按目标表查：必填列没有值、数值列不是数都报到行和列；目标表没有的列只提示「不导入」，导入时不写。 */
+void checkValidation(arp::db::Database &db, arp::import::ImportSession *session)
+{
+    arp::import::ImportRow bad(arp::import::AllowedTable::RtDigital);
+    bad.setValue(QLatin1String("SIGNAL_TYPE"), QLatin1String("YX"));
+    bad.setValue(QLatin1String("YXSIGNALID"), QLatin1String("90110"));
+    bad.setValue(QLatin1String("POINTID"), QLatin1String("abc"));
+    bad.setValue(QLatin1String("ALARMTOP"), QLatin1String("5"));
+    arp::import::ImportDocument broken;
+    broken.setSourceColumns(QStringList() << QLatin1String("SIGNAL_TYPE") << QLatin1String("YXSIGNALID")
+                                          << QLatin1String("POINTID") << QLatin1String("ALARMTOP"));
+    broken.appendRow(bad);
+    const arp::import::MappingValidationResult result = validateWithDefaults(broken);
+    const QString errors = result.errors.join(QLatin1Char('\n'));
+    expect(!result.ok && errors.contains(QString::fromUtf8("第 1 行（遥信）：必填列 YXSIGNALNAME 没有值"))
+               && errors.contains(QString::fromUtf8("第 1 行（遥信）：列 POINTID 的值「abc」不是数"))
+               && !errors.contains(QLatin1String("SIGNAL_TYPE")),
+           "必填列和数值列的问题定位到行和列");
+    expect(result.warnings.join(QLatin1Char('\n')).contains(QString::fromUtf8("遥信：ALARMTOP 这些列不导入")),
+           "目标表没有的列提示不导入");
+
+    /* 一行齐全的遥信多带一列遥测的限值：导入成功，那一列不写。 */
+    arp::import::ImportDocument sample;
+    QString error;
+    expectStep(arp::import::CsvParser::parseFile(QStringLiteral(":/import/samples/demo_points.csv"), &sample,
+                                                &error),
+               "再读内置示例", error);
+    arp::import::ImportRow digital = sample.rows().at(2);
+    digital.setValue(QLatin1String("YXSIGNALID"), QLatin1String("90120"));
+    digital.setValue(QLatin1String("ALARMTOP"), QLatin1String("5"));
+    arp::import::ImportDocument one;
+    one.appendRow(digital);
+    expectStep(session->applyDocument(one, &error), "带目标表没有的列也能导入", error);
+    expect(countOf(db, "RTDIGITAL") == 3, "多出的那一列没写，遥信多一行");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -102,6 +202,7 @@ int main(int argc, char **argv)
         return arp::core::kExitUsage;
     }
     QCoreApplication app(argc, argv);
+    Q_INIT_RESOURCE(import_resources);
     const QString driverPath = QString::fromUtf8(rest.at(0).c_str());
     const QString schemaPath = QString::fromUtf8(rest.at(1).c_str());
     const QString base = QDir::tempPath() + QLatin1String("/arp-import-db-")
@@ -169,6 +270,9 @@ int main(int argc, char **argv)
     expectStep(session.applyDocument(odd, &error), "特殊字符文档写入", error);
     expect(unitName(db, 6) == tricky, "特殊字符原样读回");
     expect(countUnits(db) == 3, "表还在且有 3 行");
+
+    checkBuiltInSample(db, &session);
+    checkValidation(db, &session);
 
     session.disconnectDb();
     expect(session.backend()->kind() == arp::import::ImportDbBackendKind::Memory, "断开后回到内存假库");
