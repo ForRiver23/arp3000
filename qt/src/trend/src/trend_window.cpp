@@ -473,7 +473,8 @@ DrawMode TrendWindow::drawModeFor(qint64 spanMs) const {
     return DrawMode::Points;
 }
 
-/* 区间上限：一年；有秒级登记时 7 天（hisstore 还没有分桶聚合，长范围要读全部原始点）。 */
+/* 区间上限（history_limits.h）：一年；有秒级登记时 7 天。曲线要把原始点全读进内存（游标读数、统计、
+ * 导出用），所以比历史查询的分段统计短。 */
 bool TrendWindow::checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs,
                              QString *error) const {
     bool second = false;
@@ -484,13 +485,13 @@ bool TrendWindow::checkRange(const QList<history::HTDAYSTORE> &points, qint64 sp
         *error = tr("结束时间要晚于开始时间");
         return false;
     }
-    if (second && spanMs > history::kSecondRangeDays * kMsPerDay) {
+    if (second && spanMs > history::kCurveSecondRangeDays * kMsPerDay) {
         *error = tr("有秒级的点，一次最多看 %1 天；请缩短时间，或改勾这个点的分钟级登记")
-                     .arg(history::kSecondRangeDays);
+                     .arg(history::kCurveSecondRangeDays);
         return false;
     }
-    if (spanMs > history::kMinuteRangeDays * kMsPerDay) {
-        *error = tr("一次最多看 %1 天，请缩短时间").arg(history::kMinuteRangeDays);
+    if (spanMs > history::kCurveRangeDays * kMsPerDay) {
+        *error = tr("一次最多看 %1 天，请缩短时间").arg(history::kCurveRangeDays);
         return false;
     }
     return true;

@@ -361,19 +361,20 @@ BucketValue SamplePage::bucketValue() const {
     return static_cast<BucketValue>(m_value->currentData().toInt());
 }
 
-/* 区间上限：秒级登记 7 天；分钟级登记原始粒度 31 天、其余一年。 */
+/* 区间上限（history_limits.h）：分钟、小时、日粒度在后台逐段算，分钟级登记 3 年、有秒级登记 31 天；
+ * 原始粒度要把原始点读进来，分钟级 31 天、有秒级 7 天。 */
 bool SamplePage::checkRange(const QList<HTDAYSTORE> &points, QString *error) const {
     const qint64 days = m_range->from().daysTo(m_range->to());
     bool second = false;
     for (int i = 0; i < points.size(); ++i) {
         second = second || points.at(i).STOREMODE == 2;
     }
-    const int limit =
-        second ? kSecondRangeDays
-               : (granularity() == Granularity::Raw ? kMinuteRawRangeDays : kMinuteRangeDays);
+    const bool raw = granularity() == Granularity::Raw;
+    const int limit = raw ? (second ? kSecondRawRangeDays : kMinuteRawRangeDays)
+                          : (second ? kSecondRangeDays : kMinuteRangeDays);
     if (days > limit) {
-        *error = second ? tr("有秒级的点，一次最多查 %1 天，请缩短时间").arg(limit)
-                        : tr("这个粒度一次最多查 %1 天，请缩短时间或改粗粒度").arg(limit);
+        *error = second && !raw ? tr("有秒级的点，一次最多查 %1 天，请缩短时间").arg(limit)
+                                : tr("这个粒度一次最多查 %1 天，请缩短时间或改粗粒度").arg(limit);
         return false;
     }
     return true;
