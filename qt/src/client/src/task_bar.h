@@ -38,6 +38,10 @@ namespace report {
 class ReportAutoPrinter;
 }
 
+namespace history {
+class HistoryWindow;
+}
+
 namespace ui {
 class LoginDialog;
 class SessionPublisher;
@@ -56,6 +60,7 @@ class SoundChannel;
 
 namespace client {
 
+enum class AlarmCategory;
 class AlarmSoundController;
 class AlarmSoundSettings;
 class AlarmWindow;
@@ -164,6 +169,12 @@ public:
     bool openControl(const QString &elementId);
     /* 「应用功能 → 操作票」。返回操作票窗口。 */
     TicketWindow *openTickets();
+    /* 「应用功能 → 历史查询」，也由告警窗「历史查询」打开。返回历史查询窗口。 */
+    arp::history::HistoryWindow *openHistory();
+    /* 告警窗「历史查询」：打开事件页，按告警窗的分类勾类别、选级别（history_link.h）。 */
+    void openHistoryFor(AlarmCategory category);
+    /* 历史查询双击事件：在主接线图上框出绑到这个点的图元；没有图元用到时在历史查询里说明。 */
+    void locateFromHistory(int pointKind, qint64 pointId);
 
 private slots:
     void onSwitchClicked(const QString &elementId);
@@ -223,6 +234,7 @@ private:
     arp::RealtimeWindow *m_realtime;
     QWidget *m_reportWindow;
     QWidget *m_protocolWindow;
+    QWidget *m_historyWindow;
     QToolButton *m_startButton;
     QMenu *m_startMenu;
     QLabel *m_menuBanner;

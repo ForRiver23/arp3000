@@ -7,6 +7,7 @@
 #include "alarm_window.h"
 #include "control_channel.h"
 #include "control_dialog.h"
+#include "history_link.h"
 #include "memory_user_directory.h"
 #include "port_names.h"
 #include "process_guard.h"
@@ -18,6 +19,8 @@
 #include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
 #include "arp/operate/db_user_directory.h"
+#include "arp/history/event_page.h"
+#include "arp/history/history_window.h"
 #include "arp/proto_debug/monitor_channel.h"
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
@@ -167,6 +170,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_realtime(nullptr),
       m_reportWindow(nullptr),
       m_protocolWindow(nullptr),
+      m_historyWindow(nullptr),
       m_startButton(nullptr),
       m_startMenu(nullptr),
       m_menuBanner(nullptr),
@@ -251,6 +255,7 @@ TaskBar::TaskBar(QWidget *parent)
     });
     connect(m_alarms->model(), &AlarmModel::countsChanged, this, &TaskBar::refreshAlarmChrome);
     connect(m_alarms, &AlarmWindow::settingsRequested, this, &TaskBar::onAlarmSettings);
+    connect(m_alarms, &AlarmWindow::historyRequested, this, &TaskBar::openHistoryFor);
     m_flashTimer->setInterval(kAlarmFlashMs);
     connect(m_flashTimer, &QTimer::timeout, this, &TaskBar::onAlarmFlash);
     // 悬停信息卡上的未确认告警与告警窗同源（按图元关联的遥信找）。
@@ -445,6 +450,9 @@ QMenu *TaskBar::buildStartMenu()
     QAction *tickets = apps->addAction(tr("操作票"));
     tickets->setObjectName(QStringLiteral("menu.tickets"));
     connect(tickets, &QAction::triggered, this, &TaskBar::onOpenTickets);
+    QAction *history = apps->addAction(tr("历史查询"));
+    history->setObjectName(QStringLiteral("menu.history"));
+    connect(history, &QAction::triggered, this, [this]() { openHistory(); });
 
     QMenu *maintenance = menu->addMenu(ui::Icons::icon(ui::IconKind::Settings), tr("维护工具"));
     m_studioAction = maintenance->addAction(tr("组态工具"));
@@ -1073,6 +1081,43 @@ TicketWindow *TaskBar::openTickets()
     return static_cast<TicketWindow *>(toolWindow(&m_ticketWindow, tr("操作票"), [this]() -> QWidget * {
         return new TicketWindow(m_wf);
     }));
+}
+
+/* 历史数据和事件都在配置库里（历史数据经 hisstore 的关系库后端读）；没有配置库连接时窗口写明
+ * 没有接入。曲线查询还没有接上，「转到曲线」不显示。 */
+arp::history::HistoryWindow *TaskBar::openHistory()
+{
+    return static_cast<arp::history::HistoryWindow *>(
+        toolWindow(&m_historyWindow, tr("历史查询"), [this]() -> QWidget * {
+            arp::history::HistoryWindow *window = new arp::history::HistoryWindow;
+            window->setDatabase(m_reportDb);
+            connect(window, &arp::history::HistoryWindow::locateRequested, this,
+                    &TaskBar::locateFromHistory);
+            return window;
+        }));
+}
+
+void TaskBar::openHistoryFor(AlarmCategory category)
+{
+    QList<arp::history::EventCategory> categories;
+    arp::history::EventLevel level = arp::history::EventLevel::Any;
+    historyFilterFor(category, &categories, &level);
+    openHistory()->showEvents(categories, level);
+}
+
+void TaskBar::locateFromHistory(int pointKind, qint64 pointId)
+{
+    const bool digital = pointKind == static_cast<int>(arp::history::PointKind::Digital);
+    const bool analog = pointKind == static_cast<int>(arp::history::PointKind::Analog);
+    QString element;
+    if (digital || analog) {
+        element = m_sld->locatePoint(digital, pointId);
+    }
+    if (element.isEmpty()) {
+        openHistory()->eventPage()->showNotice(tr("没有画面用到这个点"));
+        return;
+    }
+    onShowSld();
 }
 
 /* 报文来自本机前置进程的监视通道，通道名随实时库实例名；没给 --instance 时页面写明没有来源。
