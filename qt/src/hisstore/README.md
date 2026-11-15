@@ -10,6 +10,7 @@
 | `arp_hisstore_core` | 库 | | 存储段、曲线编码、统计、后端接口、查询、采样器 |
 | `arp_hisstore_check` | 自检 | `hisstore` | 单元核对，加一次完整的进程运行（分钟级、秒级、遥脉、清理） |
 | `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库和内存两个后端走同一套 |
+| `arp_hisstore_query_perf_check` | 性能实测 | `hisstore_query_perf`（短模式） | 查询快路径（多登记一次读等）的耗时，并核对与逐个查询的结果按位一致。完整规模 `--days 366 --second-days 31` |
 | `arp_hisstore_perf_check` | 性能基准 | `hisstore_perf`（短模式） | 外部时钟推进的分钟级与秒级采样、写库耗时、每个周期是否推迟下一次采样；写完后按位核对查询结果与行数。完整规模 `--points 100000`，`--whole-flush` 按改前一次写完 |
 
 库名 `arp_hisstore_core` 与产品名 `arp_hisstore` 不同，这是约定。
@@ -91,6 +92,7 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 
 - `writeSegment(segment)`：按 (linkId, storeMode, startMs) 覆盖同一段。
 - `readSegments(linkId, storeMode, fromMs, toMs)`：返回与 [from, to) 有交的段，按起点升序，段内点保持原样。
+- `streamSegments(linkIds, storeMode, fromMs, toMs, sink)`：多个登记同一区间一次读，逐段交给 `SegmentSink`，不把整个区间的段装进内存。每个登记的段与 `readSegments` 相同、按起点升序；不同登记之间先后不定，按 `Segment::linkId` 分开。缺省实现逐个登记调 `readSegments`；关系库后端一条语句（`LINKID IN (...)`，一条最多 500 个登记，按 `LINKID`、`YMD` 排序），经 `Database::queryEach` 逐行解码。
 - `purgeBefore(storeMode, cutoffMs)`：删除结束时间不晚于截止时间的段，只删对应粒度，返回删除行数。
 - `reconnect()`：连接断开后重连。没有连接概念的后端返回真。
 
@@ -107,6 +109,7 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 
 - `valueAt(t)`：t 时刻之前（含 t）最后一个点，`found` 为假表示之前没有点。
 - `rawRange(t1, t2)`：区间开头是 t1 时刻的值（时间记为 t1），之后是 (t1, t2) 内的变化点。与保持的状态相同的点不算变化，不输出。
+- `rawRanges(keys, t1, t2)`：多个登记（`SeriesKey`：`LINKID` 加存储方式）同一区间，每份与 `rawRange` 相同。同一存储方式的登记经 `streamSegments` 一次读。历史查询、曲线查询、报表预读都用它。
 - `aggregate(t1, t2)`：只统计品质可用的时间（品质不是阻塞、非当前值、无效，且值不是 NaN）。最大、最小取值域上的值，时间是该值第一次出现的区间起点；平均是时间加权平均 ∑(v·Δt)/∑Δt；首是 t1 处的值；末是 t2 之前最后一段的值；`invalid` 返回不可用的区间（相邻的合并）。
 - 边界：区间 [t1, t2) 与段边界无关。跨小时、跨日的区间正确，因为承接点保证只读前一段就够。
 
@@ -167,4 +170,6 @@ ctest -R hisstore
 
 `hisstore_check` 单元核对曲线编码和日统计；再起 `arp_rtdbmng`，写遥测和遥脉断面，用加速时钟从 23:50 跑过午夜，核对分钟级统计与曲线、秒级变化点与整点统计、遥脉的整点表底与增量，重跑核对更新而不是插入，最后插入过期行并清理，核对只删过期的秒级行。
 
-`hisstore_query_check` 用确定的伪随机序列生成标准答案（分钟级 3 天含缺数，秒级 50 小时含长空档、重复值与品质无效段），写入后端，逐点、逐聚合与参考实现比对，再验证清理。同一套测试跑关系库和内存两个后端。
+`hisstore_query_check` 用确定的伪随机序列生成标准答案（分钟级 3 天和 2 天含缺数，秒级 50 小时含长空档、重复值与品质无效段），写入后端，逐点、逐聚合与参考实现比对（含多登记一次读，登记重复出现、没有数据的登记也在），再验证清理。同一套测试跑关系库和内存两个后端。
+
+`hisstore_query_perf` 在 SQLite 文件库写合成数据（分钟级 N 个登记 D 天，登记 1 是有回零的表底；秒级 M 个登记 S 天），计时并核对快路径与逐个查询的结果按位一致。

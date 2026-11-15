@@ -4,9 +4,10 @@
  * 用法：arp_hisstore_query_check <arp_db_sqlite 驱动路径> <01_schema.sql>
  *       arp_hisstore_query_check --help | --version
  *
- * 用确定的伪随机序列生成标准答案：分钟级 3 天（含缺数时段），秒级 50 小时（含跨小时、
+ * 用确定的伪随机序列生成标准答案：分钟级 3 天和另一个分钟级 2 天（含缺数时段），秒级 50 小时（含跨小时、
  * 长空档、重复值、品质无效段）。标准答案写入后端，再用 HistoryQuery 查询 valueAt、rawRange、
- * aggregate、invalidIntervals，与独立实现的参考答案逐点、逐聚合比对，必须完全一致。
+ * aggregate、invalidIntervals、多登记一次读的 rawRanges，与独立实现的参考答案逐点、逐聚合比对，
+ * 必须完全一致。
  * 值是二的幂分数（k/1024），时长是整数毫秒，所以加权和与平均都是精确的，比较用按位相等。
  * 同一套测试跑两个后端：关系库（经 arp_db）和内存。以后的时序数据库后端也要通过它。
  */
@@ -365,6 +366,46 @@ bool checkRawRange(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t2
     return true;
 }
 
+/*
+ * 多登记一次读：分钟级、秒级混在一起，同一登记出现两次、没有数据的登记也在，
+ * 每一份都要与参考答案（独立实现的 rawRange）相同。
+ */
+bool checkRawRanges(HistoryQuery &query, const QList<Truth> &truths, qint64 t1, qint64 t2,
+                    QString *error) {
+    QList<SeriesKey> keys;
+    QList<int> truthOf;
+    for (int t = truths.size() - 1; t >= 0; --t) {
+        keys << SeriesKey(truths.at(t).linkId, truths.at(t).storeMode);
+        truthOf << t;
+    }
+    keys << SeriesKey(truths.at(0).linkId, truths.at(0).storeMode) << SeriesKey(4242, kStoreMinute);
+    truthOf << 0 << -1;
+    QList<QList<HistoryPoint> > got;
+    QString queryError;
+    if (!query.rawRanges(keys, t1, t2, &got, &queryError)) {
+        *error = QStringLiteral("rawRanges 出错: %1").arg(queryError);
+        return false;
+    }
+    if (got.size() != keys.size()) {
+        *error = QStringLiteral("rawRanges 份数不对");
+        return false;
+    }
+    for (int k = 0; k < keys.size(); ++k) {
+        const QList<HistoryPoint> want = truthOf.at(k) < 0
+                                             ? QList<HistoryPoint>()
+                                             : refRawRange(truths.at(truthOf.at(k)).points, t1, t2);
+        bool same = got.at(k).size() == want.size();
+        for (int i = 0; same && i < want.size(); ++i) {
+            same = got.at(k).at(i).timeMs == want.at(i).timeMs && sameState(got.at(k).at(i), want.at(i));
+        }
+        if (!same) {
+            *error = QStringLiteral("rawRanges 第 %1 份与参考不一致 [%2,%3)").arg(k).arg(t1).arg(t2);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool checkAggregate(HistoryQuery &query, const Truth &truth, qint64 t1, qint64 t2, QString *error) {
     HistoryAggregate got;
     QList<TimeInterval> gotInvalid;
@@ -498,6 +539,21 @@ bool runSuite(HistoryBackend *backend, const QList<Truth> &truths, const QString
             }
         }
     }
+    const qint64 overallStart = truths.at(0).points.first().timeMs - kMsPerHour;
+    const qint64 overallEnd = truths.at(1).points.last().timeMs + kMsPerHour;
+    for (int i = 0; i < 60; ++i) {
+        qint64 t1 = 0;
+        qint64 t2 = 0;
+        pickWindow(rng, overallStart, overallEnd, &t1, &t2);
+        if (!checkRawRanges(query, truths, t1, t2, error)) {
+            *error = label + ": " + *error;
+            return false;
+        }
+    }
+    if (!checkRawRanges(query, truths, overallStart, overallEnd, error)) {
+        *error = label + ": " + *error;
+        return false;
+    }
     /* 清理：只删秒级、且段结束不晚于截止时间的段；分钟级不受影响。 */
     const Truth &second = truths.at(1);
     const qint64 cutoff = second.segments.first().startMs + 30 * kMsPerHour;
@@ -561,7 +617,10 @@ bool openDatabase(arp::db::Database &db, const QString &driverPath, const QStrin
     minuteRow << minute.at(0) << minute.at(0) << minute.at(1) << minute.at(2);
     QList<DbParam> secondRow;
     secondRow << second.at(0) << second.at(0) << second.at(1) << second.at(2);
-    return db.execParams(insert, minuteRow, error) && db.execParams(insert, secondRow, error);
+    QList<DbParam> thirdRow;
+    thirdRow << DbParam::integerParam(12) << DbParam::integerParam(12) << minute.at(1) << minute.at(2);
+    return db.execParams(insert, minuteRow, error) && db.execParams(insert, secondRow, error)
+           && db.execParams(insert, thirdRow, error);
 }
 
 int runQueryCheck(const QStringList &args) {
@@ -577,6 +636,7 @@ int runQueryCheck(const QStringList &args) {
     QList<Truth> truths;
     truths.append(makeMinuteTruth(rng, 10, firstDay, 3));
     truths.append(makeSecondTruth(rng, 11, start, 50));
+    truths.append(makeMinuteTruth(rng, 12, firstDay.addDays(1), 2));
 
     QString error;
     {

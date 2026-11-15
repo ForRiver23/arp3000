@@ -32,6 +32,16 @@ struct Segment {
 };
 
 /*
+ * 逐段接收 HistoryBackend::streamSegments 的结果。段只在 onSegment 期间有效。
+ * onSegment 返回假时读取提前结束，streamSegments 仍返回真：要报错的接收方自己记下原因。
+ */
+class SegmentSink {
+public:
+    virtual ~SegmentSink();
+    virtual bool onSegment(const Segment &segment) = 0;
+};
+
+/*
  * 存储后端接口。关系库、内存和以后的时序数据库都实现这个接口，
  * 查询层（HistoryQuery）只通过它读数据，所以查询结果与后端无关。
  * 每个后端都必须通过 hisstore_query 自检里的同一套一致性测试。
@@ -54,6 +64,14 @@ public:
     virtual bool writeSegments(const QList<Segment> &segments, QString *error);
     virtual bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                               QList<Segment> *out, QString *error) = 0;
+    /*
+     * 多个登记（同一 storeMode）同一区间一次读，逐段交给 sink，不把整个区间的段一次装进内存。
+     * 交出的段与对每个 linkId 调 readSegments 相同；同一登记的段按起点升序，不同登记之间的先后不定，
+     * 接收方按 Segment::linkId 分开。缺省实现逐个登记调 readSegments；关系库后端一条语句读完
+     * （LINKID IN (...)，逐行解码）。
+     */
+    virtual bool streamSegments(const QList<qint64> &linkIds, int storeMode, qint64 fromMs,
+                                qint64 toMs, SegmentSink *sink, QString *error);
     virtual bool purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted, QString *error) = 0;
     /* 连接断开后重连。没有连接概念的后端直接返回真。 */
     virtual bool reconnect(QString *error) = 0;

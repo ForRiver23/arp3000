@@ -479,15 +479,26 @@ int TrendWindow::overlayDays() const {
     return 0;
 }
 
-bool TrendWindow::loadCurve(TrendCurve *curve, qint64 fromMs, qint64 toMs, DrawMode mode,
-                            QString *error) {
+/* 这些曲线（同一区间）一次读（hisstore 的多登记读），分段统计时再按段聚合。 */
+bool TrendWindow::loadCurves(QList<TrendCurve> *curves, qint64 fromMs, qint64 toMs, DrawMode mode,
+                             QString *error) {
     hisstore::HistoryQuery query(m_backend);
-    if (!query.rawRange(curve->registration.ID, static_cast<int>(curve->registration.STOREMODE),
-                        fromMs, toMs, &curve->points, error)) {
+    QList<hisstore::SeriesKey> keys;
+    for (int i = 0; i < curves->size(); ++i) {
+        const history::HTDAYSTORE &registration = curves->at(i).registration;
+        keys << hisstore::SeriesKey(registration.ID, static_cast<int>(registration.STOREMODE));
+    }
+    QList<QList<hisstore::HistoryPoint> > raw;
+    if (!query.rawRanges(keys, fromMs, toMs, &raw, error)) {
         return false;
     }
-    curve->buckets.clear();
-    if (mode == DrawMode::Buckets) {
+    for (int i = 0; i < curves->size(); ++i) {
+        TrendCurve *curve = &(*curves)[i];
+        curve->points = raw.at(i);
+        curve->buckets.clear();
+        if (mode != DrawMode::Buckets) {
+            continue;
+        }
         const history::Granularity granularity =
             static_cast<TrendGranularity>(m_granularity->currentData().toInt()) ==
                     TrendGranularity::DayStats
@@ -526,11 +537,12 @@ bool TrendWindow::reload(QString *error) {
         problem = tr("没有接入数据库，看不了曲线");
     } else if (checkRange(points, span, &problem)) {
         const DrawMode mode = drawModeFor(span);
-        for (int i = 0; i < points.size() && problem.isEmpty(); ++i) {
-            TrendCurve curve = makeCurve(points.at(i), i);
-            if (loadCurve(&curve, m_queryFrom, m_queryTo, mode, &problem)) {
-                m_curves << curve;
-            }
+        QList<TrendCurve> loaded;
+        for (int i = 0; i < points.size(); ++i) {
+            loaded << makeCurve(points.at(i), i);
+        }
+        if (loadCurves(&loaded, m_queryFrom, m_queryTo, mode, &problem)) {
+            m_curves = loaded;
         }
         const int days = m_mode == Mode::History ? overlayDays() : 0;
         QString note;
@@ -556,8 +568,10 @@ bool TrendWindow::reload(QString *error) {
                                    .arg(m_curves.at(base).name,
                                         QDateTime::fromMSecsSinceEpoch(m_queryFrom - shift)
                                             .toString(QStringLiteral("MM-dd")));
-                if (loadCurve(&overlay, m_queryFrom - shift, m_queryTo - shift, mode, &problem)) {
-                    m_curves << overlay;
+                QList<TrendCurve> shifted;
+                shifted << overlay;
+                if (loadCurves(&shifted, m_queryFrom - shift, m_queryTo - shift, mode, &problem)) {
+                    m_curves << shifted.first();
                 }
             }
         }

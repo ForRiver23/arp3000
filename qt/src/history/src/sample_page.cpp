@@ -381,13 +381,20 @@ bool SamplePage::runQuery(QString *error) {
         const qint64 fromMs = m_range->from().toMSecsSinceEpoch();
         const qint64 toMs = m_range->to().toMSecsSinceEpoch();
         hisstore::HistoryQuery query(m_backend.get());
+        QList<hisstore::SeriesKey> keys;
+        for (int i = 0; i < points.size(); ++i) {
+            keys << hisstore::SeriesKey(points.at(i).ID, static_cast<int>(points.at(i).STOREMODE));
+        }
+        // 勾选的点一次读（hisstore 的多登记读）。
+        QList<QList<hisstore::HistoryPoint> > raw;
         m_series.clear();
-        for (int i = 0; i < points.size() && problem.isEmpty(); ++i) {
-            PointSeries series;
-            series.registration = points.at(i);
-            query.rawRange(points.at(i).ID, static_cast<int>(points.at(i).STOREMODE), fromMs, toMs,
-                           &series.points, &problem);
-            m_series << series;
+        if (query.rawRanges(keys, fromMs, toMs, &raw, &problem)) {
+            for (int i = 0; i < points.size(); ++i) {
+                PointSeries series;
+                series.registration = points.at(i);
+                series.points = raw.at(i);
+                m_series << series;
+            }
         }
         if (problem.isEmpty()) {
             bool truncated = false;

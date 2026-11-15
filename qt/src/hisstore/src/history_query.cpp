@@ -2,6 +2,7 @@
 
 #include "arp/hisstore/store_units.h"
 
+#include <QHash>
 #include <QtGlobal>
 
 #include <cstring>
@@ -17,6 +18,53 @@ bool sameState(const HistoryPoint &a, const HistoryPoint &b) {
                            || std::memcmp(&a.value, &b.value, sizeof(double)) == 0;
     return a.quality == b.quality && sameValue;
 }
+
+/*
+ * rawRange 的输出：t1 处的承接值（t1 之前含 t1 的最后一个点，时间记为 t1），然后是 (t1, t2) 内的
+ * 变化点；与保持的状态相同（品质相同、值按位相同）的点不是变化。points 按时间升序。
+ */
+void changePoints(const QList<HistoryPoint> &points, qint64 fromMs, qint64 toMs,
+                  QList<HistoryPoint> *out) {
+    out->clear();
+    bool haveCarry = false;
+    HistoryPoint carry;
+    for (int i = 0; i < points.size(); ++i) {
+        if (points.at(i).timeMs <= fromMs) {
+            carry = points.at(i);
+            haveCarry = true;
+        }
+    }
+    bool haveState = haveCarry;
+    HistoryPoint state = carry;
+    for (int i = 0; i < points.size(); ++i) {
+        const HistoryPoint &point = points.at(i);
+        if (point.timeMs <= fromMs || point.timeMs >= toMs) {
+            continue;
+        }
+        if (!haveState || !sameState(state, point)) {
+            out->append(point);
+        }
+        state = point;
+        haveState = true;
+    }
+    if (haveCarry) {
+        out->prepend(HistoryPoint(fromMs, carry.value, carry.quality));
+    }
+}
+
+/* rawRanges 的接收方：按 LINKID 把各段的点接起来（同一登记的段按起点升序到来）。 */
+class PointCollector : public SegmentSink {
+public:
+    bool onSegment(const Segment &segment) override {
+        m_points[segment.linkId] += segment.points;
+        return true;
+    }
+
+    QList<HistoryPoint> points(qint64 linkId) const { return m_points.value(linkId); }
+
+private:
+    QHash<qint64, QList<HistoryPoint> > m_points;
+};
 
 } // namespace
 
@@ -68,31 +116,7 @@ bool HistoryQuery::rawRange(qint64 linkId, int storeMode, qint64 fromMs, qint64 
     if (!collect(linkId, storeMode, fromMs, toMs, &points, error)) {
         return false;
     }
-    /* 只输出变化点：与保持的状态相同（品质相同、值按位相同）的点不是变化。 */
-    bool haveCarry = false;
-    HistoryPoint carry;
-    for (int i = 0; i < points.size(); ++i) {
-        if (points.at(i).timeMs <= fromMs) {
-            carry = points.at(i);
-            haveCarry = true;
-        }
-    }
-    bool haveState = haveCarry;
-    HistoryPoint state = carry;
-    for (int i = 0; i < points.size(); ++i) {
-        const HistoryPoint &point = points.at(i);
-        if (point.timeMs <= fromMs || point.timeMs >= toMs) {
-            continue;
-        }
-        if (!haveState || !sameState(state, point)) {
-            out->append(point);
-        }
-        state = point;
-        haveState = true;
-    }
-    if (haveCarry) {
-        out->prepend(HistoryPoint(fromMs, carry.value, carry.quality));
-    }
+    changePoints(points, fromMs, toMs, out);
     return true;
 }
 
@@ -110,6 +134,43 @@ bool HistoryQuery::aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64
     *out = aggregatePoints(points, fromMs, toMs, &localInvalid);
     if (invalid != nullptr) {
         *invalid = localInvalid;
+    }
+    return true;
+}
+
+bool HistoryQuery::rawRanges(const QList<SeriesKey> &keys, qint64 fromMs, qint64 toMs,
+                             QList<QList<HistoryPoint> > *out, QString *error) {
+    out->clear();
+    if (toMs <= fromMs) {
+        *error = QStringLiteral("区间终点必须晚于起点");
+        return false;
+    }
+    /* 按存储方式分组，每组一次读；读 t1 所在段和它的前一段起，同 collect。 */
+    QHash<int, QList<qint64> > linksOfMode;
+    for (int i = 0; i < keys.size(); ++i) {
+        QList<qint64> &links = linksOfMode[keys.at(i).storeMode];
+        if (!links.contains(keys.at(i).linkId)) {
+            links.append(keys.at(i).linkId);
+        }
+    }
+    QHash<int, QHash<qint64, QList<HistoryPoint> > > changes;
+    for (QHash<int, QList<qint64> >::const_iterator it = linksOfMode.constBegin();
+         it != linksOfMode.constEnd(); ++it) {
+        const qint64 firstSegment =
+            segmentStartOf(it.key(), fromMs) - segmentLengthMs(it.key());
+        PointCollector collector;
+        if (!m_backend->streamSegments(it.value(), it.key(), firstSegment, toMs, &collector,
+                                       error)) {
+            return false;
+        }
+        for (int i = 0; i < it.value().size(); ++i) {
+            QList<HistoryPoint> raw;
+            changePoints(collector.points(it.value().at(i)), fromMs, toMs, &raw);
+            changes[it.key()].insert(it.value().at(i), raw);
+        }
+    }
+    for (int i = 0; i < keys.size(); ++i) {
+        out->append(changes.value(keys.at(i).storeMode).value(keys.at(i).linkId));
     }
     return true;
 }

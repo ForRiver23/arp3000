@@ -10,6 +10,18 @@
 namespace arp {
 namespace hisstore {
 
+/* 一条历史登记：LINKID（HTDAYSTORE.ID）和存储方式（HTDAYSTORE.STOREMODE）。 */
+struct SeriesKey {
+    qint64 linkId;
+    int storeMode;
+
+    SeriesKey(qint64 link = 0, int mode = 0)
+        : linkId(link)
+        , storeMode(mode)
+    {
+    }
+};
+
 /*
  * 历史查询，与存储后端无关。只通过 HistoryBackend::readSegments 读数据。
  *
@@ -19,6 +31,8 @@ namespace hisstore {
  *  - rawRange(t1, t2)：区间开头是 t1 时刻的值（带上 t1 之前的最后一个点，时间记为 t1），
  *    之后是 (t1, t2) 内的全部变化点。这样不需要读前面的数据就能还原整段。
  *  - aggregate(t1, t2)：见 HistoryAggregate。invalid 返回区间内不可用的时间段。
+ *  - rawRanges：多个登记同一区间，每个登记的结果与 rawRange 相同。同一 storeMode 的登记经
+ *    HistoryBackend::streamSegments 一次读（关系库是一条语句），不逐个登记往返。
  *
  * 边界：区间 [t1, t2) 与段边界无关。查询读取 t1 所在段和前一段，
  * 因为每段开头都有承接前值的点（分钟级每个时段都有点，秒级段的第一个点在段起点），
@@ -36,6 +50,10 @@ public:
 
     bool aggregate(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                    HistoryAggregate *out, QList<TimeInterval> *invalid, QString *error);
+
+    /* out 与 keys 一一对应；同一个登记在 keys 里出现几次就给几份。 */
+    bool rawRanges(const QList<SeriesKey> &keys, qint64 fromMs, qint64 toMs,
+                   QList<QList<HistoryPoint> > *out, QString *error);
 
 private:
     bool collect(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,

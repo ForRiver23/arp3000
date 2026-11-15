@@ -23,6 +23,9 @@ namespace hisstore {
  * 没有事务接口，逐段自动提交。
  * 写一段先按主键 UPDATE，受影响 0 行再 INSERT；驱动给不出受影响行数时先 SELECT COUNT。
  * 清理只删 HTDAYSTORE 中 STOREMODE 对应的 LINKID 的行，删掉的行数取 DELETE 的受影响行数。
+ * streamSegments 一条语句读多个登记（LINKID IN (...)，按 LINKID、YMD 排序），经 queryEach 逐行解码，
+ * 内存里只有当前一段。
+ * 本类不加锁：在哪个线程用，就要给它在那个线程打开的 Database（arp_db 的连接只能在打开它的线程用）。
  */
 class RelationalBackend : public HistoryBackend {
 public:
@@ -32,6 +35,8 @@ public:
     bool writeSegments(const QList<Segment> &segments, QString *error) override;
     bool readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                       QList<Segment> *out, QString *error) override;
+    bool streamSegments(const QList<qint64> &linkIds, int storeMode, qint64 fromMs, qint64 toMs,
+                        SegmentSink *sink, QString *error) override;
     bool purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted, QString *error) override;
     bool reconnect(QString *error) override;
     QString backendName() const override;

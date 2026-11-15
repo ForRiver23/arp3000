@@ -10,6 +10,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QList>
+#include <QMap>
 #include <QObject>
 #include <QPair>
 
@@ -173,14 +174,21 @@ void ReportRunEngine::fillSignalCells(const ReportPeriod &period, QString *first
             ranges.insert(key, range);
         }
     }
+    /* 存储方式和范围相同的登记一次读（hisstore 的多登记读，关系库是一条语句）。
+     * HistoryQuery 读起点所在段和前一段，预读也从前一段开始。 */
+    QMap<QPair<int, QPair<qint64, qint64> >, QList<qint64> > groups;
     for (QHash<QPair<qint64, int>, QPair<qint64, qint64> >::const_iterator it = ranges.constBegin();
          it != ranges.constEnd(); ++it) {
         const int storeMode = it.key().second;
-        /* HistoryQuery 读起点所在段和前一段，预读也从前一段开始。 */
         const qint64 from = hisstore::segmentStartOf(storeMode, it.value().first)
                             - hisstore::segmentLengthMs(storeMode);
+        groups[qMakePair(storeMode, qMakePair(from, it.value().second))].append(it.key().first);
+    }
+    for (QMap<QPair<int, QPair<qint64, qint64> >, QList<qint64> >::const_iterator it = groups.constBegin();
+         it != groups.constEnd(); ++it) {
         QString error;
-        if (!m_history->prefetch(it.key().first, storeMode, from, it.value().second, &error)) {
+        if (!m_history->prefetch(it.value(), it.key().first, it.key().second.first, it.key().second.second,
+                                 &error)) {
             keepFirst(firstError, error);
         }
     }

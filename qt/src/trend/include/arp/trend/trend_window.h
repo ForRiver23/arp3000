@@ -110,7 +110,8 @@ private:
     QWidget *buildToolbar();
     QWidget *buildBody();
     void loadRegistrationsAndUnits();
-    bool loadCurve(TrendCurve *curve, qint64 fromMs, qint64 toMs, DrawMode mode, QString *error);
+    bool loadCurves(QList<TrendCurve> *curves, qint64 fromMs, qint64 toMs, DrawMode mode,
+                    QString *error);
     TrendCurve makeCurve(const history::HTDAYSTORE &registration, int index) const;
     DrawMode drawModeFor(qint64 spanMs) const;
     bool checkRange(const QList<history::HTDAYSTORE> &points, qint64 spanMs, QString *error) const;

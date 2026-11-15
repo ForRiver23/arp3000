@@ -47,6 +47,8 @@ public:
 
     /* 把 [fromMs, toMs) 要用的段一次读进来，之后的查询不再逐个时段读库。 */
     bool prefetch(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs, QString *error);
+    /* 同上，多个登记（同一存储方式、同一范围）一次读。 */
+    bool prefetch(const QList<qint64> &linkIds, int storeMode, qint64 fromMs, qint64 toMs, QString *error);
 
     /* timeMs 时刻的值（该时刻之前最后一个点）。没有点或品质不可用时 ok 为假。 */
     bool valueAt(qint64 linkId, int storeMode, qint64 timeMs, double *value, bool *ok, QString *error);

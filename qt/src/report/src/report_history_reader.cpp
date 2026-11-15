@@ -114,6 +114,15 @@ bool ReportHistoryReader::prefetch(qint64 linkId, int storeMode, qint64 fromMs, 
     return m_prefetch->prefetch(linkId, storeMode, fromMs, toMs, error);
 }
 
+bool ReportHistoryReader::prefetch(const QList<qint64> &linkIds, int storeMode, qint64 fromMs, qint64 toMs,
+                                   QString *error)
+{
+    if (m_prefetch == nullptr) {
+        return dbReady(m_db, error);
+    }
+    return m_prefetch->prefetchMany(linkIds, storeMode, fromMs, toMs, error);
+}
+
 bool ReportHistoryReader::valueAt(qint64 linkId, int storeMode, qint64 timeMs, double *value, bool *ok,
                                   QString *error)
 {
