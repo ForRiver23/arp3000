@@ -97,7 +97,12 @@ int main(int argc, char **argv)
 
             QTextEdit *validation = wizard.page(3)->findChild<QTextEdit *>();
             QMetaObject::invokeMethod(&wizard, "onValidateMapping");
-            expect(validation != nullptr && !validation->toPlainText().isEmpty(), "校验有结论");
+            const bool passed = validation != nullptr && validation->objectName() == QStringLiteral("statusOk")
+                                && validation->toPlainText().startsWith(QStringLiteral("校验通过"));
+            if (!passed && validation != nullptr) {
+                std::fprintf(stderr, "%s: 校验结论：%s\n", kProgram, validation->toPlainText().toUtf8().constData());
+            }
+            expect(passed, "校验通过");
         }
     }
 
