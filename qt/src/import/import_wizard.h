@@ -65,6 +65,8 @@ private:
     QPushButton *cancelButton_;
     QComboBox *formatCombo_;
     QLineEdit *pathEdit_;
+    // 路径框现在显示的是「内置示例」这几个字：为真时读内置资源，而不是把框里的文字当路径。
+    bool sampleShown_;
 };
 
 } // namespace import
