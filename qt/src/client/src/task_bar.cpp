@@ -1085,12 +1085,15 @@ void TaskBar::onOpenProtocol()
         std::unique_ptr<arp::proto_page::PortTable> ports(new arp::proto_page::PortTable);
         QString error;
         if (m_reportDb != nullptr && loadPortNames(m_reportDb, ports.get(), &error)) {
-            page->setPortDirectory(std::unique_ptr<arp::proto_page::PortDirectory>(ports.release()));
+            page->setPortDirectory(
+                std::unique_ptr<arp::proto_page::PortDirectory>(ports.release()));
         }
-        const bool offline = inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
+        const bool offline =
+            inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
         if (!offline) {
             const QDir bin(QCoreApplication::applicationDirPath());
-            const QString path = QDir::cleanPath(bin.absoluteFilePath(QStringLiteral("../conf/proto_monitor.ini")));
+            const QString path =
+                QDir::cleanPath(bin.absoluteFilePath(QStringLiteral("../conf/proto_monitor.ini")));
             page->setSettings(new QSettings(path, QSettings::IniFormat, page));
         }
         page->attachLive(m_instance.isEmpty() ? QString()
