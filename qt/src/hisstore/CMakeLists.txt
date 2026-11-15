@@ -23,6 +23,7 @@ add_library(arp_hisstore_core STATIC
     src/energy_delta.cpp
     src/bucket_aggregate.cpp
     src/registration_list.cpp
+    src/query_worker.cpp
     src/history_backend.cpp
     src/relational_backend.cpp
     src/memory_backend.cpp
@@ -39,6 +40,7 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/energy_delta.h
     include/arp/hisstore/bucket_aggregate.h
     include/arp/hisstore/registration_list.h
+    include/arp/hisstore/query_worker.h
     include/arp/hisstore/history_backend.h
     include/arp/hisstore/relational_backend.h
     include/arp/hisstore/memory_backend.h
@@ -49,10 +51,12 @@ add_library(arp_hisstore_core STATIC
 
 target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db arp_acquire Qt5::Core)
+# QueryWorker 是带信号的 QObject，核心库要过 moc（目录缺省关掉，只对这个目标打开）。
 set_target_properties(arp_hisstore_core PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF)
+    CXX_EXTENSIONS OFF
+    AUTOMOC ON)
 target_compile_options(arp_hisstore_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 
 # 产品程序：历史存储进程。
@@ -123,6 +127,23 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             --driver $<TARGET_FILE:arp_db_sqlite>
             --schema ${ARP_HISSTORE_SCHEMA})
     set_tests_properties(hisstore_perf PROPERTIES TIMEOUT 300)
+
+    # 查询放到工作线程：各线程自己的连接、界面不卡、只留最新的查询。
+    add_executable(arp_hisstore_worker_check tests/worker_check.cpp)
+    target_link_libraries(arp_hisstore_worker_check PRIVATE arp_hisstore_core arp_db arp_core
+        arp_scada_run Qt5::Core)
+    set_target_properties(arp_hisstore_worker_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    target_compile_options(arp_hisstore_worker_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    add_dependencies(arp_hisstore_worker_check arp_db_sqlite)
+    add_test(
+        NAME hisstore_worker
+        COMMAND arp_hisstore_worker_check
+            $<TARGET_FILE:arp_db_sqlite>
+            ${ARP_HISSTORE_SCHEMA})
+    set_tests_properties(hisstore_worker PROPERTIES TIMEOUT 300)
 
     # 查询的性能实测：多登记一次读等快路径的耗时，并核对与逐个查询的结果一致。
     # ctest 跑短模式；完整规模用 --days 366 --second-days 31 手动跑。

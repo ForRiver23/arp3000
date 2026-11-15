@@ -31,6 +31,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTextStream>
 
 #include <cmath>
@@ -184,6 +185,11 @@ void checkColors(Checks *checks) {
                    QStringLiteral("曲线色组不是 8 种不同颜色，或白底上对比度不到 3:1"));
 }
 
+/* 等后台重读回来（选点、缩放平移、转到曲线、切实时都在后台读）。 */
+bool settle(TrendWindow *window) {
+    return QTest::qWaitFor([window]() { return !window->isLoading(); }, 30000);
+}
+
 void selectOnly(TrendWindow *window, const QList<qint64> &ids) {
     arp::history::PointTree *tree = window->pointTree();
     const QList<qint64> before = tree->checkedIds();
@@ -193,6 +199,7 @@ void selectOnly(TrendWindow *window, const QList<qint64> &ids) {
     for (int i = 0; i < ids.size(); ++i) {
         tree->setChecked(ids.at(i), true);
     }
+    settle(window);
 }
 
 void checkHistory(TrendWindow *window, Checks *checks) {
@@ -305,9 +312,10 @@ void checkHistory(TrendWindow *window, Checks *checks) {
     window->setRange(at(10, 0), at(11, 0));
     window->reload(&error);
     plot->zoomAt(msAt(10, 12), 0.5);
-    checks->expect(plot->fromMs() == msAt(10, 6) && plot->toMs() == msAt(10, 18) &&
-                       window->curves().size() == 1,
-                   QStringLiteral("以 12 时为中心放大一倍后不是 6 时到 18 时"));
+    const bool background = window->isLoading();
+    checks->expect(background && settle(window) && plot->fromMs() == msAt(10, 6) &&
+                       plot->toMs() == msAt(10, 18) && window->curves().size() == 1,
+                   QStringLiteral("以 12 时为中心放大一倍后没有在后台重读 6 时到 18 时"));
 }
 
 void checkOutputs(TrendWindow *window, Checks *checks) {
@@ -330,6 +338,7 @@ void checkOutputs(TrendWindow *window, Checks *checks) {
                    QStringLiteral("打印的内容里没有图"));
 
     window->showCurves(QList<qint64>() << 4, at(10, 0), at(11, 0), 2);
+    settle(window);
     checks->expect(
         window->curves().size() == 1 && window->plot()->drawMode() == arp::trend::DrawMode::Buckets,
         QStringLiteral("从历史查询转来时没有带上点和小时粒度"));
@@ -350,6 +359,7 @@ void checkRealtime(TrendWindow *window, Checks *checks) {
     selectOnly(window, QList<qint64>() << 1);
     window->setLiveWindowMinutes(10);
     window->setMode(TrendWindow::Mode::Realtime);
+    settle(window);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     window->tickLive(now + 1000);
     point.value = 151.0;
@@ -369,6 +379,7 @@ void checkRealtime(TrendWindow *window, Checks *checks) {
                    QStringLiteral("固定游标后实时没有暂停，或没有写「已暂停」"));
     window->plot()->clearCursor();
     window->setMode(TrendWindow::Mode::History);
+    settle(window);
     window->setLiveSource(nullptr);
 }
 
@@ -482,6 +493,7 @@ int runSnap(const QString &target) {
     selectOnly(&window, QList<qint64>() << 1);
     window.setLiveWindowMinutes(60);
     window.setMode(TrendWindow::Mode::Realtime);
+    settle(&window);
     for (int i = 0; i < 30; ++i) {
         arp::realtime::LivePoint point;
         point.value = 111.0 + 0.1 * i;

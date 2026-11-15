@@ -32,6 +32,7 @@
 #include <QDir>
 #include <QFile>
 #include <QSignalSpy>
+#include <QTest>
 #include <QStringList>
 #include <QTabWidget>
 #include <QTableView>
@@ -398,9 +399,12 @@ void checkWindow(arp::history::HistoryWindow *window, Checks *checks) {
                        window->eventPage()->filter().level == EventLevel::Forecast,
                    QStringLiteral("从告警窗打开时没有切到事件页并带上类别和级别"));
     window->showSamples(QList<qint64>() << 1, at(10, 0), at(11, 0), Granularity::Hour);
-    checks->expect(tabs->currentWidget() == window->samplePage() &&
+    arp::history::SamplePage *samples = window->samplePage();
+    const bool background = samples->isQuerying();
+    const bool settled = QTest::qWaitFor([samples]() { return !samples->isQuerying(); }, 30000);
+    checks->expect(tabs->currentWidget() == window->samplePage() && background && settled &&
                        window->samplePage()->tableModel()->rowCount() == 24,
-                   QStringLiteral("从曲线打开时没有切到采样值页并查询"));
+                   QStringLiteral("从曲线打开时没有切到采样值页并在后台查询"));
 }
 
 int runCheck(const QStringList &args) {

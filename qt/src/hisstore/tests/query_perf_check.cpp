@@ -15,6 +15,9 @@
  *    一个登记的前 --old-days 天（缺省 31，全量要几分钟）。内存里的点按 1000 列分桶（曲线包络）也比一次。
  *  - 共用的历史登记清单：R 条登记（每个设备 8 个点，每个间隔 4 个设备，每个厂站 50 个间隔）读进来
  *    并建树的耗时，树上的点数等于登记数。
+ *  - 工作线程：全部分钟级登记整个区间的整点桶，在界面线程里直接算（事件循环停顿 = 查询耗时）与交给
+ *    QueryWorker（工作线程自己开连接）算，后者期间 10 毫秒的定时器的最长间隔就是界面最长停顿；
+ *    两边结果按位相同。
  *  - 表底增量：先 rawRange 读全再在内存里算，与 HistoryQuery::energyDelta 逐段累计，增量与回零段相同，
  *    回零正好一次（登记 1 中间换表）。
  * 缺省是短模式（N=8、D=31、M=4、S=2、C=10，ctest 用）；完整规模如 --days 366 --second-days 31。
@@ -25,6 +28,7 @@
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_backend.h"
 #include "arp/hisstore/history_query.h"
+#include "arp/hisstore/query_worker.h"
 #include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/relational_backend.h"
 #include "arp/hisstore/store_units.h"
@@ -39,17 +43,20 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QList>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTime>
+#include <QTimer>
 #include <QVector>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 
 namespace arp {
@@ -342,6 +349,66 @@ void benchEnvelope(HistoryQuery *query, const SeriesKey &key, qint64 fromMs, qin
                .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
 }
 
+/* 界面线程直接算与交给工作线程算：界面线程的最长停顿。 */
+void benchWorker(db::Database *db, HistoryQuery *query, const QList<SeriesKey> &keys,
+                 qint64 fromMs, qint64 toMs, const QString &label) {
+    const QList<qint64> starts = bucketStarts(fromMs, toMs, BucketWidth::Hour);
+    QString error;
+    QElapsedTimer timer;
+    timer.start();
+    QList<BucketStats> direct;
+    expect(query->buckets(keys, starts, toMs, nullptr, &direct, &error),
+           QStringLiteral("界面线程里算失败：%1").arg(error));
+    const qint64 directMs = timer.elapsed();
+
+    QueryWorker worker;
+    worker.useDatabase(db);
+    std::shared_ptr<QList<BucketStats> > totals(new QList<BucketStats>);
+    QEventLoop loop;
+    QTimer tick;
+    tick.setInterval(10);
+    QElapsedTimer sinceTick;
+    qint64 longest = 0;
+    int ticks = 0;
+    QObject::connect(&tick, &QTimer::timeout, &tick, [&]() {
+        longest = qMax(longest, sinceTick.restart());
+        ++ticks;
+    });
+    bool ok = false;
+    QObject::connect(&worker, &QueryWorker::finished, &loop,
+                     [&](quint64, bool done, const QString &reason) {
+                         ok = done;
+                         error = reason;
+                         loop.quit();
+                     });
+    timer.restart();
+    sinceTick.start();
+    tick.start();
+    worker.submit([totals, keys, starts, toMs](const QueryContext &context, QString *reason) {
+        HistoryQuery background(context.backend());
+        return background.buckets(keys, starts, toMs, nullptr, totals.get(), reason);
+    });
+    loop.exec();
+    tick.stop();
+    const qint64 workerMs = timer.elapsed();
+    longest = qMax(longest, sinceTick.elapsed());
+    bool same = ok && totals->size() == direct.size();
+    for (int i = 0; same && i < direct.size(); ++i) {
+        same = std::memcmp(&direct.at(i).aggregate.avgValue, &totals->at(i).aggregate.avgValue,
+                           sizeof(double)) == 0
+               && direct.at(i).aggregate.validMs == totals->at(i).aggregate.validMs;
+    }
+    expect(same, QStringLiteral("%1：工作线程算的与界面线程算的不一致：%2").arg(label, error));
+    report(QStringLiteral("工作线程 %1：界面线程里直接算 %2 ms（界面停这么久）；交给工作线程 %3 ms，"
+                          "期间界面定时器走了 %4 次，最长间隔 %5 ms%6")
+               .arg(label)
+               .arg(directMs)
+               .arg(workerMs)
+               .arg(ticks)
+               .arg(longest)
+               .arg(same ? QStringLiteral("，结果一致") : QStringLiteral("，结果不一致")));
+}
+
 /* 表底增量：读全再算与逐段累计的耗时，结果相同。 */
 void benchEnergy(HistoryQuery *query, qint64 fromMs, qint64 toMs, const QString &label) {
     QString error;
@@ -493,6 +560,8 @@ int run(const Options &options) {
                  QStringLiteral("分钟级 %1 天分钟桶").arg(options.days));
     benchEnvelope(&query, minuteKeys.at(1 % minuteKeys.size()), fromMs, minuteTo,
                   QStringLiteral("分钟级 %1 天").arg(options.days));
+    benchWorker(&db, &query, minuteKeys, fromMs, minuteTo,
+                QStringLiteral("分钟级 %1 天整点桶").arg(options.days));
     if (!secondKeys.isEmpty() && options.secondDays > 0) {
         benchMulti(&query, secondKeys, fromMs, dayStart(first, options.secondDays),
                    QStringLiteral("秒级 %1 天").arg(options.secondDays));

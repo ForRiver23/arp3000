@@ -28,21 +28,23 @@ bool isMeter(const HTDAYSTORE &registration) { return registration.SIGTYPE == kS
 /* 分钟、小时、日粒度的行：hisstore 逐桶交来的格子按桶号放进行里，超过行数上限的桶只计入统计。 */
 class RowSink : public hisstore::BucketSink {
 public:
-    RowSink(QList<SampleRow> *rows, const QList<HTDAYSTORE> &points, BucketValue value)
-        : m_rows(rows), m_points(points), m_value(value) {}
+    RowSink(QList<SampleRow> *rows, const QList<HTDAYSTORE> &points, BucketValue value,
+            const std::function<bool()> &cancelled)
+        : m_rows(rows), m_points(points), m_value(value), m_cancelled(cancelled) {}
 
     bool onBucket(int keyIndex, int bucketIndex, const hisstore::BucketStats &bucket) override {
         if (bucketIndex < m_rows->size()) {
             (*m_rows)[bucketIndex].cells[keyIndex] =
                 bucketCell(bucket, m_value, isMeter(m_points.at(keyIndex)));
         }
-        return true;
+        return !m_cancelled || !m_cancelled();
     }
 
 private:
     QList<SampleRow> *m_rows;
     QList<HTDAYSTORE> m_points;
     BucketValue m_value;
+    std::function<bool()> m_cancelled;
 };
 
 }  // namespace
@@ -209,7 +211,7 @@ PointStats statsOf(const hisstore::BucketStats &total, bool meter) {
 
 bool querySamples(hisstore::HistoryQuery *query, const QList<HTDAYSTORE> &points, qint64 fromMs,
                   qint64 toMs, Granularity granularity, BucketValue value, int rowLimit,
-                  SampleResult *out, QString *error) {
+                  SampleResult *out, QString *error, const std::function<bool()> &cancelled) {
     *out = SampleResult();
     QList<hisstore::SeriesKey> keys;
     for (int i = 0; i < points.size(); ++i) {
@@ -242,7 +244,7 @@ bool querySamples(hisstore::HistoryQuery *query, const QList<HTDAYSTORE> &points
         }
         out->rows << row;
     }
-    RowSink sink(&out->rows, points, value);
+    RowSink sink(&out->rows, points, value, cancelled);
     QList<hisstore::BucketStats> totals;
     if (!query->buckets(keys, starts, toMs, &sink, &totals, error)) {
         out->rows.clear();

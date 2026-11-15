@@ -2,8 +2,8 @@
 
 #include "arp/db/database.h"
 #include "arp/hisstore/history_query.h"
+#include "arp/hisstore/query_worker.h"
 #include "arp/hisstore/registration_list.h"
-#include "arp/hisstore/relational_backend.h"
 #include "arp/history/history_limits.h"
 #include "arp/history/history_text.h"
 #include "arp/history/point_tree.h"
@@ -172,9 +172,19 @@ QString spansTip(const LimitSummary &summary, bool upper) {
 
 }  // namespace
 
+/* 一次后台查询：界面线程记下的参数，工作线程填的结果。 */
+struct SamplePage::Pending {
+    QList<HTDAYSTORE> points;
+    QDateTime from;
+    QDateTime to;
+    Granularity granularity = Granularity::Raw;
+    SampleResult result;
+};
+
 SamplePage::SamplePage(QWidget *parent)
     : QWidget(parent),
-      m_db(nullptr),
+      m_worker(new hisstore::QueryWorker(this)),
+      m_pendingTicket(0),
       m_tree(nullptr),
       m_range(nullptr),
       m_granularity(nullptr),
@@ -199,6 +209,7 @@ SamplePage::SamplePage(QWidget *parent)
     const int chars = fontMetrics().averageCharWidth();
     split->setSizes(QList<int>() << chars * 34 << chars * 120);
     layout->addWidget(split);
+    connect(m_worker, &hisstore::QueryWorker::finished, this, &SamplePage::onQueryFinished);
 }
 
 SamplePage::~SamplePage() {}
@@ -294,7 +305,7 @@ QWidget *SamplePage::buildControls() {
             [this](QAbstractButton *) { m_value->setEnabled(granularity() != Granularity::Raw); });
     connect(query, &QPushButton::clicked, this, [this]() {
         QString error;
-        runQuery(&error);
+        startQuery(&error);
     });
     connect(exportButton, &QPushButton::clicked, this, &SamplePage::onExport);
     connect(print, &QPushButton::clicked, this, &SamplePage::onPrint);
@@ -306,8 +317,9 @@ QWidget *SamplePage::buildControls() {
 }
 
 void SamplePage::setDatabase(db::Database *db) {
-    m_db = db;
-    m_backend.reset(db != nullptr ? new hisstore::RelationalBackend(db) : nullptr);
+    m_worker->useDatabase(db);
+    m_pendingTicket = 0;
+    m_pending.reset();
     // 登记清单用 hisstore 共用的那一份读法。
     hisstore::RegistrationList registrations;
     QString error;
@@ -367,10 +379,10 @@ bool SamplePage::checkRange(const QList<HTDAYSTORE> &points, QString *error) con
     return true;
 }
 
-bool SamplePage::runQuery(QString *error) {
+bool SamplePage::startQuery(QString *error) {
     const QList<HTDAYSTORE> points = m_tree->checked();
     QString problem;
-    if (m_backend == nullptr) {
+    if (!m_worker->hasSource()) {
         problem = tr("没有接入数据库，查不了历史数据");
     } else if (points.isEmpty()) {
         problem = tr("先在左边勾选要查的点");
@@ -379,55 +391,104 @@ bool SamplePage::runQuery(QString *error) {
     } else {
         checkRange(points, &problem);
     }
-    if (problem.isEmpty()) {
-        const qint64 fromMs = m_range->from().toMSecsSinceEpoch();
-        const qint64 toMs = m_range->to().toMSecsSinceEpoch();
-        hisstore::HistoryQuery query(m_backend.get());
-        SampleResult result;
-        if (querySamples(&query, points, fromMs, toMs, granularity(), bucketValue(),
-                         kSampleRowLimit, &result, &problem)) {
-            m_queriedFrom = m_range->from();
-            m_queriedTo = m_range->to();
-            m_queriedGranularity = granularity();
-            m_points = points;
-            m_pointStats = result.stats;
-            m_model->reset(points, result.rows, m_queriedGranularity);
-            fillStats();
-            setStatus(
-                result.truncated
-                    ? tr("数据太多，只列出前 %1 行；请缩短时间或改粗粒度").arg(kSampleRowLimit)
-                    : tr("共 %1 行").arg(result.rows.size()),
-                result.truncated);
-            return true;
+    if (!problem.isEmpty()) {
+        setStatus(problem, true);
+        if (error != nullptr) {
+            *error = problem;
         }
+        return false;
     }
-    setStatus(problem, true);
-    if (error != nullptr) {
+    std::shared_ptr<Pending> pending(new Pending);
+    pending->points = points;
+    pending->from = m_range->from();
+    pending->to = m_range->to();
+    pending->granularity = granularity();
+    const BucketValue value = bucketValue();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    m_pending = pending;
+    // 工作线程：读数据、分段、统计，越限记录在同一条连接上读（只对遥测）。
+    m_pendingTicket = m_worker->submit(
+        [pending, value, nowMs](const hisstore::QueryContext &context, QString *error) {
+            const qint64 fromMs = pending->from.toMSecsSinceEpoch();
+            const qint64 toMs = pending->to.toMSecsSinceEpoch();
+            hisstore::HistoryQuery query(context.backend());
+            if (!querySamples(&query, pending->points, fromMs, toMs, pending->granularity, value,
+                              kSampleRowLimit, &pending->result, error,
+                              [&context]() { return context.cancelled(); })) {
+                return false;
+            }
+            for (int i = 0; i < pending->points.size() && context.database() != nullptr; ++i) {
+                const HTDAYSTORE &registration = pending->points.at(i);
+                QList<LimitRecord> records;
+                QString limitError;
+                if (registration.SIGTYPE == kSigTypeAnalog &&
+                    loadLimitRecords(context.database(), kSigTypeAnalog, registration.SIGID,
+                                     pending->from, pending->to, &records, &limitError)) {
+                    PointStats &stats = pending->result.stats[i];
+                    stats.hasLimits = true;
+                    stats.limits = summarizeLimits(records, fromMs, toMs, nowMs);
+                }
+            }
+            return true;
+        });
+    setStatus(tr("正在查询……"), false);
+    return true;
+}
+
+bool SamplePage::runQuery(QString *error) {
+    if (!startQuery(error)) {
+        return false;
+    }
+    const quint64 ticket = m_pendingTicket;
+    m_worker->wait(ticket);
+    bool ok = false;
+    QString problem;
+    m_worker->lastResult(ticket, &ok, &problem);
+    applyQuery(ok, problem);
+    if (!ok && error != nullptr) {
         *error = problem;
     }
-    return false;
+    return ok;
+}
+
+bool SamplePage::isQuerying() const { return m_pendingTicket != 0; }
+
+void SamplePage::onQueryFinished(quint64 ticket, bool ok, const QString &error) {
+    if (ticket != 0 && ticket == m_pendingTicket) {
+        applyQuery(ok, error);
+    }
+}
+
+void SamplePage::applyQuery(bool ok, const QString &error) {
+    const std::shared_ptr<Pending> pending = m_pending;
+    m_pending.reset();
+    m_pendingTicket = 0;
+    if (!ok || pending == nullptr) {
+        setStatus(error, true);
+        return;
+    }
+    m_queriedFrom = pending->from;
+    m_queriedTo = pending->to;
+    m_queriedGranularity = pending->granularity;
+    m_points = pending->points;
+    m_pointStats = pending->result.stats;
+    m_model->reset(m_points, pending->result.rows, m_queriedGranularity);
+    fillStats();
+    setStatus(pending->result.truncated
+                  ? tr("数据太多，只列出前 %1 行；请缩短时间或改粗粒度").arg(kSampleRowLimit)
+                  : tr("共 %1 行").arg(pending->result.rows.size()),
+              pending->result.truncated);
 }
 
 /* 表尾统计：每点一行。越限只对遥测，按越限记录算；遥脉的累计是表底增量，回零的段不计入。 */
 void SamplePage::fillStats() {
     m_stats->setRowCount(m_points.size());
-    const qint64 fromMs = m_queriedFrom.toMSecsSinceEpoch();
-    const qint64 toMs = m_queriedTo.toMSecsSinceEpoch();
     const QString timeFormat = m_queriedFrom.daysTo(m_queriedTo) <= 1
                                    ? QStringLiteral("HH:mm:ss")
                                    : QStringLiteral("MM-dd HH:mm");
     for (int i = 0; i < m_points.size(); ++i) {
         const HTDAYSTORE &registration = m_points.at(i);
-        PointStats &stats = m_pointStats[i];
-        QString limitError;
-        QList<LimitRecord> records;
-        if (registration.SIGTYPE == kSigTypeAnalog && m_db != nullptr &&
-            loadLimitRecords(m_db, kSigTypeAnalog, registration.SIGID, m_queriedFrom,
-                             m_queriedTo, &records, &limitError)) {
-            stats.hasLimits = true;
-            stats.limits =
-                summarizeLimits(records, fromMs, toMs, QDateTime::currentMSecsSinceEpoch());
-        }
+        const PointStats &stats = m_pointStats.at(i);
         const auto at = [&timeFormat](double value, qint64 ms) {
             return HistoryText::tr("%1（%2）")
                 .arg(numberText(value), QDateTime::fromMSecsSinceEpoch(ms).toString(timeFormat));

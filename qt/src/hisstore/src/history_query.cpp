@@ -254,6 +254,12 @@ bool HistoryQuery::buckets(const QList<SeriesKey> &keys, const QList<qint64> &st
             return false;
         }
         for (int i = 0; i < it.value().size(); ++i) {
+            if (aggregators.value(it.value().at(i))->stopped()) {
+                *error = QStringLiteral("查询已停止");
+                return false;
+            }
+        }
+        for (int i = 0; i < it.value().size(); ++i) {
             BucketAggregator *aggregator = aggregators.value(it.value().at(i));
             aggregator->finish();
             if (aggregator->stopped()) {

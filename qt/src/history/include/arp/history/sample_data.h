@@ -9,6 +9,8 @@
 #include <QList>
 #include <QString>
 
+#include <functional>
+
 namespace arp {
 namespace db {
 class Database;
@@ -117,10 +119,12 @@ struct SampleResult {
 /*
  * 采样值页的一次查询。原始粒度经 hisstore 多登记一次读原始点；分钟、小时、日粒度用 hisstore 的
  * 按桶聚合逐段读、一遍算，不把原始点读进内存，表格只留前 rowLimit 行，统计按整个区间。
+ * cancelled 不为空时分桶途中问它，为真就停下（查询被新的取代了）。
  */
 bool querySamples(hisstore::HistoryQuery *query, const QList<HTDAYSTORE> &points, qint64 fromMs,
                   qint64 toMs, Granularity granularity, BucketValue value, int rowLimit,
-                  SampleResult *out, QString *error);
+                  SampleResult *out, QString *error,
+                  const std::function<bool()> &cancelled = std::function<bool()>());
 
 /*
  * 越限次数与时长（docs/ui/history-query.md 第 5 节）：按 scada 写的越限记录算，不按现在的限值重算。

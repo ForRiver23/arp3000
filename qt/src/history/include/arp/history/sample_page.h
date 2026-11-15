@@ -23,7 +23,7 @@ namespace db {
 class Database;
 }
 namespace hisstore {
-class HistoryBackend;
+class QueryWorker;
 }
 
 namespace history {
@@ -37,7 +37,8 @@ class SampleTableModel;
  * 右边时间、粒度和取值、查询、导出、打印、转到曲线；表格每个点两列（值、品质），原始粒度下沿用的值淡显，
  * 品质不正常的用通讯中断色；表尾每点一行统计，越限次数与时长按 scada 的越限记录算。
  * 数据经 hisstore 的 HistoryQuery：原始粒度多登记一次读原始点；分钟、小时、日粒度用 hisstore 的
- * 按桶聚合逐段读、一遍算（不把原始点读进内存）。
+ * 按桶聚合逐段读、一遍算（不把原始点读进内存）。查询和越限记录在 hisstore 的 QueryWorker 里跑
+ * （工作线程用自己的连接），界面不卡；查询键是后台跑，runQuery 是等它跑完（自检、脚本用）。
  */
 class SamplePage : public QWidget {
     Q_OBJECT
@@ -46,7 +47,7 @@ public:
     explicit SamplePage(QWidget *parent = nullptr);
     ~SamplePage() override;
 
-    /* 库由宿主持有；历史数据经 hisstore 的关系库后端在同一个库上读。 */
+    /* 库由宿主持有：登记清单在这条连接上读，历史数据和越限记录由工作线程按它的配置另开连接读。 */
     void setDatabase(db::Database *db);
     PointTree *pointTree() const;
     void setRange(const QDateTime &from, const QDateTime &to);
@@ -55,8 +56,12 @@ public:
     /* 曲线查询接上时显示「转到曲线」。 */
     void setCurveAvailable(bool available);
 
-    /* 查询，不弹框：失败时 error 写原因，界面最下一行也写。 */
+    /* 后台查询（查询键）：参数不对时 error 写原因并返回假；查完界面自己更新。 */
+    bool startQuery(QString *error);
+    /* 查询并等它查完，不弹框：失败时 error 写原因，界面最下一行也写。 */
     bool runQuery(QString *error);
+    /* 有后台查询还没回来。 */
+    bool isQuerying() const;
     QAbstractItemModel *tableModel() const;
     QList<PointStats> stats() const;
     QString statusText() const;
@@ -72,13 +77,17 @@ private:
     Granularity granularity() const;
     BucketValue bucketValue() const;
     bool checkRange(const QList<HTDAYSTORE> &points, QString *error) const;
+    struct Pending;
+    void applyQuery(bool ok, const QString &error);
+    void onQueryFinished(quint64 ticket, bool ok, const QString &error);
     void fillStats();
     void setStatus(const QString &text, bool problem);
     void onExport();
     void onPrint();
 
-    db::Database *m_db;
-    std::unique_ptr<hisstore::HistoryBackend> m_backend;
+    hisstore::QueryWorker *m_worker;
+    quint64 m_pendingTicket;
+    std::shared_ptr<Pending> m_pending;
     PointTree *m_tree;
     RangeBar *m_range;
     QButtonGroup *m_granularity;
