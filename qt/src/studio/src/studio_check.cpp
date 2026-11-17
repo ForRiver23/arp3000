@@ -394,9 +394,11 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     expect(window->pageMenuSlot(PageMenu::Insert)->menuAction()->isVisible() &&
                window->pageMenuSlot(PageMenu::Arrange)->menuAction()->isVisible(),
            QStringLiteral("画面页激活时显示「插入」「排列」"));
-    expect(window->activePageToolBars().size() == 2, QStringLiteral("画面页有排列、视图两条工具条"));
-    checkIconBar(window->activePageToolBars().value(0), QStringLiteral("排列工具条"));
-    checkIconBar(window->activePageToolBars().value(1), QStringLiteral("画面视图工具条"));
+    expect(window->activePageToolBars().size() == 3 &&
+               window->activePageToolBars().value(0)->objectName() == QStringLiteral("toolbar.pictureFormat"),
+           QStringLiteral("画面页有格式、排列、视图三条工具条"));
+    checkIconBar(window->activePageToolBars().value(1), QStringLiteral("排列工具条"));
+    checkIconBar(window->activePageToolBars().value(2), QStringLiteral("画面视图工具条"));
 
     const int before = elementCount(page);
     const QString rect = page->insertShape(QStringLiteral("rect"), QPointF(100.0, 100.0));
@@ -557,11 +559,16 @@ void checkPicturePopups(StudioWindow *window) {
     expect(!page->isPreviewing() && !preview->isVisible(), QStringLiteral("关掉预览点表窗退出运行预览"));
 
     const QList<QToolBar *> bars = window->activePageToolBars();
-    expect(!bars.isEmpty() && window->toolBarBreak(bars.first()) ==
-                                  (window->commonToolBar()->sizeHint().width() +
-                                       bars.first()->sizeHint().width() + bars.last()->sizeHint().width() >
-                                   window->width()),
-           QStringLiteral("页工具条放得下时接在常用工具条后面，放不下才另起一行"));
+    // 逐条接在后面，一行放不下的那条另起一行。
+    bool placed = !bars.isEmpty();
+    int used = window->commonToolBar()->sizeHint().width();
+    for (int i = 0; i < bars.size(); ++i) {
+        const int need = bars.at(i)->sizeHint().width();
+        const bool wrap = used > 0 && used + need > window->width();
+        placed = placed && window->toolBarBreak(bars.at(i)) == wrap;
+        used = wrap ? need : used + need;
+    }
+    expect(placed, QStringLiteral("页工具条放得下时接在常用工具条后面，放不下的那条另起一行"));
 
     window->openPage(QStringLiteral("db.unit:1"));
     settle();
@@ -948,6 +955,106 @@ void checkAnalogDialog(StudioApp *app, StudioWindow *window, arp::canvas::Pictur
 }
 
 /* 每种图元双击打开自己的属性窗：标题、页签按种类。 */
+/* 格式工具栏（用户 2026-11-17 的 NS3000 工具栏截图、「线宽线形需要能够配置」）：选中设备图元和连线
+ * 一起改线宽、线型，一条撤销记录；文字改粗体和字号；字体、颜色、图层这几项都在。 */
+void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
+    QToolBar *bar = window->findChild<QToolBar *>(QStringLiteral("toolbar.pictureFormat"));
+    expect(bar != nullptr, QStringLiteral("画面页有格式工具栏"));
+    if (bar == nullptr) {
+        return;
+    }
+    const char *names[] = {"format.layer", "format.font", "format.size", "format.textColor",
+                           "format.lineColor", "format.fillColor", "format.lineStyle", "format.lineWidth"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        expect(bar->findChild<QWidget *>(QLatin1String(names[i])) != nullptr,
+               QStringLiteral("格式工具栏有 ") + QLatin1String(names[i]));
+    }
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    QString device;
+    for (int i = 0; i < data.elements().size() && device.isEmpty(); ++i) {
+        if (arp::canvas::shapeKindOf(data.elements().at(i)).isEmpty() && !data.elements().at(i).locked) {
+            device = data.elements().at(i).id;
+        }
+    }
+    expect(!device.isEmpty() && !data.wires().isEmpty(), QStringLiteral("样例画面有设备图元和连线"));
+    if (device.isEmpty() || data.wires().isEmpty()) {
+        return;
+    }
+    const QString wireId = data.wires().first().id;
+    // 选中一个设备图元和一根连线（连线在编辑画面上可以点选）。
+    page->selectElements(QStringList() << device);
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    const QList<QGraphicsItem *> items = view->scene()->items();
+    for (int i = 0; i < items.size(); ++i) {
+        if (arp::canvas::WiringScene::wireIdOf(items.at(i)) == wireId) {
+            expect(items.at(i)->flags() & QGraphicsItem::ItemIsSelectable, QStringLiteral("连线可以点选"));
+            items.at(i)->setSelected(true);
+        }
+    }
+    settle();
+    QComboBox *width = bar->findChild<QComboBox *>(QStringLiteral("format.lineWidth"));
+    QComboBox *style = bar->findChild<QComboBox *>(QStringLiteral("format.lineStyle"));
+    const int undoBefore = page->undoStack()->index();
+    const int widthIndex = width->findData(3.0);
+    width->setCurrentIndex(widthIndex);
+    emit width->activated(widthIndex);
+    const int styleIndex = style->findData(static_cast<int>(Qt::DashLine));
+    style->setCurrentIndex(styleIndex);
+    emit style->activated(styleIndex);
+    settle();
+    const arp::canvas::CanvasElement *element = nullptr;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == device) {
+            element = &data.elements().at(i);
+        }
+    }
+    const arp::canvas::CanvasWire *wire = nullptr;
+    for (int i = 0; i < data.wires().size(); ++i) {
+        if (data.wires().at(i).id == wireId) {
+            wire = &data.wires().at(i);
+        }
+    }
+    expect(element != nullptr && wire != nullptr && element->style.lineWidth == 3.0 &&
+               element->style.lineStyle == Qt::DashLine && wire->lineWidth == 3.0 &&
+               wire->lineStyle == Qt::DashLine,
+           QStringLiteral("格式工具栏给选中的图元和连线一起设线宽、线型"));
+    expect(page->undoStack()->index() == undoBefore + 2, QStringLiteral("线宽、线型各一条撤销记录"));
+    page->undoStack()->undo();
+    page->undoStack()->undo();
+    settle();
+    for (int i = 0; i < data.wires().size(); ++i) {
+        if (data.wires().at(i).id == wireId) {
+            expect(data.wires().at(i).lineWidth == 0.0 && data.wires().at(i).lineStyle == Qt::SolidLine,
+                   QStringLiteral("撤销后连线回到缺省线宽、实线"));
+        }
+    }
+    // 文字：粗体和字号。
+    const QString text = page->insertShape(QStringLiteral("text"), QPointF(40.0, 40.0));
+    page->selectElements(QStringList() << text);
+    settle();
+    QAction *bold = bar->findChild<QAction *>(QStringLiteral("format.bold"));
+    QComboBox *size = bar->findChild<QComboBox *>(QStringLiteral("format.size"));
+    if (bold != nullptr && size != nullptr) {
+        bold->trigger();
+        const int sizeIndex = size->findData(18);
+        size->setCurrentIndex(sizeIndex);
+        emit size->activated(sizeIndex);
+        settle();
+        bool ok = false;
+        for (int i = 0; i < data.elements().size(); ++i) {
+            if (data.elements().at(i).id == text) {
+                ok = data.elements().at(i).style.bold && data.elements().at(i).style.fontPointSize == 18;
+            }
+        }
+        expect(ok, QStringLiteral("格式工具栏给文字设粗体和字号"));
+    }
+    expect(bold != nullptr && size != nullptr, QStringLiteral("格式工具栏有粗体、字号"));
+    page->undoStack()->undo();
+    page->undoStack()->undo();
+    page->undoStack()->undo();
+    settle();
+}
+
 void checkDialogKinds(arp::canvas::PicturePage *page) {
     struct Kind {
         qint64 graId;
@@ -1019,6 +1126,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkDeviceDialog(app, window, page);
     checkAnalogDialog(app, window, page);
     checkDialogKinds(page);
+    checkFormatBar(window, page);
     window->editAction(EditAction::SelectAll)->trigger();
     settle();
 }

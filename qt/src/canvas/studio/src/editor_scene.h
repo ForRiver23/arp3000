@@ -50,6 +50,8 @@ public:
     /* 图元在场景里的外框（含旋转）。不存在时返回空矩形。 */
     QRectF elementRect(const QString &id) const;
     /* 新图元放在哪一层：当前层不可编辑时退回第一个可编辑的层。 */
+    /* 选中的连线（格式工具栏设线宽、线型、颜色用）。图元的选中仍走 selectedIds。 */
+    QStringList selectedWireIds() const;
     void setCurrentLayer(const QString &layerId);
     QString currentLayer() const;
 

@@ -12,6 +12,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
 #include "editor_scene.h"
+#include "format_bar.h"
 #include "editor_view.h"
 #include "element_dialog.h"
 #include "label_dialog.h"
@@ -93,6 +94,7 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
       m_catalog(new StorePointCatalog(context->store())),
       m_scene(nullptr),
       m_view(nullptr),
+      m_formatBar(nullptr),
       m_cursorKnown(false),
       m_voltagesChecked(false) {
     setObjectName(QStringLiteral("page.picture"));
@@ -123,6 +125,9 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
 
     buildPanels();
     buildActions();
+    // 格式工具栏：图层、字体、颜色、线型、线宽，对选中的对象批量生效（format_bar.h）。
+    m_formatBar = new FormatBar(m_editor, m_scene, this);
+    m_formatBar->hide();
 
     connect(m_editor, &SceneEditor::changed, this, &PicturePage::onEditorChanged, Qt::QueuedConnection);
     connect(m_editor->undoStack(), &QUndoStack::cleanChanged, this,
@@ -468,7 +473,7 @@ QUndoStack *PicturePage::undoStack() {
 }
 
 QList<QToolBar *> PicturePage::pageToolBars() {
-    return QList<QToolBar *>() << m_arrangeBar << m_viewBar;
+    return QList<QToolBar *>() << m_formatBar << m_arrangeBar << m_viewBar;
 }
 
 QMenu *PicturePage::pageMenu(arp::studio::PageMenu which) {
@@ -801,6 +806,9 @@ void PicturePage::setEditable(bool editable) {
     for (int i = 0; i < m_editActions.size(); ++i) {
         m_editActions.at(i)->setEnabled(live);
     }
+    if (m_formatBar != nullptr) {
+        m_formatBar->setEnabled(live);
+    }
     // 只读时画面照保存的颜色显示（与运行画面一致）；第一次可以编辑时按接线识别一遍。
     if (live && !m_voltagesChecked) {
         m_voltagesChecked = true;
@@ -833,11 +841,17 @@ void PicturePage::onEditorChanged() {
         m_scene->rebuild();
     }
     m_layerPanel->refresh();
+    if (m_formatBar != nullptr) {
+        m_formatBar->refresh();
+    }
     emit editStateChanged();
     emit statusHintChanged();
 }
 
 void PicturePage::onSelectionChanged() {
+    if (m_formatBar != nullptr) {
+        m_formatBar->refresh();
+    }
     emit editStateChanged();
     emit statusHintChanged();
 }

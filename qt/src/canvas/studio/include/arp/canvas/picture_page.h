@@ -25,6 +25,7 @@ namespace canvas {
 class EditorScene;
 class EditorView;
 class ElementDialog;
+class FormatBar;
 class LabelDialog;
 class LayerPanel;
 class PanelDialog;
@@ -136,6 +137,7 @@ private:
     PreviewPanel *m_previewPanel;
     PanelDialog *m_previewDialog;
     QToolBar *m_arrangeBar;
+    FormatBar *m_formatBar;
     QToolBar *m_viewBar;
     QMenu *m_insertMenu;
     QMenu *m_arrangeMenu;

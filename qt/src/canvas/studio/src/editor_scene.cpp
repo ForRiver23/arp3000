@@ -434,6 +434,18 @@ QStringList EditorScene::selectedIds() const {
     return ids;
 }
 
+QStringList EditorScene::selectedWireIds() const {
+    QStringList ids;
+    const QList<QGraphicsItem *> selected = selectedItems();
+    for (int i = 0; i < selected.size(); ++i) {
+        const QString id = WiringScene::wireIdOf(selected.at(i));
+        if (!id.isEmpty()) {
+            ids.append(id);
+        }
+    }
+    return ids;
+}
+
 void EditorScene::selectIds(const QStringList &ids) {
     const bool blocked = blockSignals(true);
     clearSelection();

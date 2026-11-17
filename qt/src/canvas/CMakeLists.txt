@@ -198,6 +198,7 @@ add_library(arp_canvas_studio STATIC
     studio/src/element_dialog.cpp
     studio/src/color_swatch.h
     studio/src/color_swatch.cpp
+    studio/src/format_bar.cpp
     studio/src/label_dialog.h
     studio/src/label_dialog.cpp
     studio/src/signal_picker.h

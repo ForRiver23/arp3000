@@ -864,21 +864,20 @@ void StudioWindow::detachPageChrome() {
     m_chromePage = nullptr;
 }
 
-/* 当前页的工具条接在常用工具条后面；一行放不下时另起一行（docs/ui/studio-frame.md 第 2 节）。 */
+/* 当前页的工具条按顺序接在常用工具条后面，一行放不下的那条另起一行，可以排好几行
+ * （docs/ui/studio-frame.md 第 2 节）。 */
 void StudioWindow::placePageToolBars() {
-    if (m_pageBars.isEmpty()) {
-        return;
-    }
-    int need = m_commonBar->isVisible() ? m_commonBar->sizeHint().width() : 0;
+    int used = m_commonBar->isVisible() ? m_commonBar->sizeHint().width() : 0;
     for (int i = 0; i < m_pageBars.size(); ++i) {
-        need += m_pageBars.at(i)->sizeHint().width();
-    }
-    const bool wrap = need > width();
-    QToolBar *first = m_pageBars.first();
-    if (wrap && !toolBarBreak(first)) {
-        insertToolBarBreak(first);
-    } else if (!wrap && toolBarBreak(first)) {
-        removeToolBarBreak(first);
+        QToolBar *bar = m_pageBars.at(i);
+        const int need = bar->sizeHint().width();
+        const bool wrap = used > 0 && used + need > width();
+        if (wrap && !toolBarBreak(bar)) {
+            insertToolBarBreak(bar);
+        } else if (!wrap && toolBarBreak(bar)) {
+            removeToolBarBreak(bar);
+        }
+        used = wrap ? need : used + need;
     }
 }
 
