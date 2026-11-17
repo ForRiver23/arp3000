@@ -19,6 +19,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QStandardPaths>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QTreeWidget>
 
@@ -389,8 +390,16 @@ QWidget *GraphicsSection::createWidget(arp::studio::StudioContext *context, QWid
     tabs->setDocumentMode(true);
     tabs->addTab(new PictureTree(context, tabs), trNav("图形"));
     tabs->addTab(new SignalTree(context, tabs), trNav("信号"));
-    tabs->addTab(new EquipTree(context, tabs), trNav("设备"));
-    tabs->addTab(new SymbolPalette(context, tabs), trNav("模板"));
+    // 设备页签上半是站内的一次设备树，下半是图元库（用户 2026-11-17「模板内的界面应该放置在设备内，
+    // 模板有其他用途」）；「模板」页签留给自己用基础图形组合的模板图元。
+    QSplitter *equips = new QSplitter(Qt::Vertical, tabs);
+    equips->setObjectName(QStringLiteral("nav.equipTab"));
+    equips->setChildrenCollapsible(false);
+    equips->addWidget(new EquipTree(context, equips));
+    equips->addWidget(new SymbolPalette(context, equips));
+    equips->setStretchFactor(0, 2);
+    equips->setStretchFactor(1, 3);
+    tabs->addTab(equips, trNav("设备"));
     return tabs;
 }
 
