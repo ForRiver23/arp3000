@@ -10,17 +10,25 @@
 | 报表 / 计算 | 见下文「报表与计算」 | `lane/report` | report、calc、third_party | Opus |
 | 简单修改 | [cleanup.md](cleanup.md) | `lane/cleanup` | 按任务指定 | Haiku 5.5，effort xhigh |
 
-## 〇″、当前状态（2026-11-15）
+## 〇″、当前状态与剩余工作（2026-11-17）
 
-- 基线 `lane/l6-ui` = 12d485f，整树 138 项 ctest -j2 全过，已推送。rtdb 布局 12（命令与遥控结论带请求编号，备机也能读结论）。
-- 2026-11-15 合入：规范化整理（check-conventions 只剩 draw）；界面四窗口——报表窗口、报文监视（前置字段级解析 104/103/Modbus、
-  端口通断与累计收发）、历史数据查询（qt/src/history）、曲线查询（qt/src/trend）；hisstore 按时段聚合、多登记一次读、共用登记清单、
-  energyDelta、查询工作线程（QueryWorker），区间上限放宽（history_limits.h）。
-- 各分道空闲。小的遗留：arp_db 只能从 ini 装配置，QueryWorker 先把宿主连接设置（不含口令）写进临时 ini 再装——请数据分道加
-  `Database::loadFromConfig(const DatabaseConfig&, libraryDir)` 或取已解析库路径的接口；报表聚合格（最大/最小/平均）仍走预取原始点，
-  年报分钟数据会把原始点全缓存在内存里，是否改走按时段聚合待用户定。
+- 基线 `lane/l6-ui` = 4378c3d，整树 139 项 ctest -j2 全过，已推送。rtdb 布局 12。2026-11-17 起不再启动子代理，主线自己做。
+- 已做完（不再是遗留）：arp_db 按配置对象装载（QueryWorker 不再写临时配置）、导入只写目标表的列 + 校验必填列 + 映射生效 +
+  内置示例真能导入、组态合成库与示例画面同一套点、通讯组态树、数据库维护导入导出备份恢复、历史与曲线查询。
+- **产品缺口（不等用户就能做，按优先级）**：
+  1. 运行客户端主接线图仍是内置样例画面：`client/src/sld_view.cpp` 的 `loadSampleStation` 调 `MockCanvasData::fillSampleDocument`，
+     运行目录也按样例画面名装（`client/src/main.cpp` 225 行）。要改为从 PICFILEINFO / SYMBOLFILEINFO 读组态工具存的画面：画面清单、
+     启动画面、切换画面、画面跳转。（ROADMAP L4-4）
+  2. 主备节点没有产品程序：节点逻辑只在 `standby_pair_node.cpp`，由自检起；需要产品程序（配置、命令行、launcher 拉起）。
+  3. 安装清单不全：`qt/cmake/products.cmake` 只装 studio、maint、client、launcher 和驱动；arp_rtdbmng、arp_front、arp_scada、
+     arp_hisstore、arp_rtcalc、arp_soundplay、arp_dbarchive 没装；`launcher.ini.example` 缺 arp_rtcalc 和主备节点。
+  4. 翻译 .ts 未 lupdate（界面四窗口已定型，可以做）。
+  5. 小遗留：Modbus RTU 会话重建时排队的写命令不回结果；CAN 没有前置端口通道；通讯组态撤销只在导航树右键；端口页装置表按
+     PORTLOGICID 过滤漏掉旧挂法；draw 模块按 ROADMAP 退役（check-conventions 剩的 16 项都在它）；编译警告（scada process_check
+     缺字段初始化 8 条、netbus/dbcfg/canvas 的 Qt 过时接口）；ROADMAP 的勾没更新；system_flow 收尾挂起只出现过一次未再复现。
+  6. 没条件在这里验证的：Windows MSVC 构建；MySQL、Oracle、达梦真库。
 - system_flow 只挂过一次；d3a08fd 后停进程前先分离实时库、总结行立即刷出；整树跑时用 scratchpad `fd/watch.sh` 取栈。
-- **等用户答复**：
+- **等用户答复**（另有：报表聚合格是否改走按时段聚合；导入的数据包是否记在线修改）：
   1. 五防：闭锁退出或按设置允许时是否要二次确认「五防未通过仍要下发？」；闭锁退出时预演是否放行违规票项（现放行）；
      独立五防装置是否允许前置和客户端各连一次；WFTYPE 取值；WFEXP 样例、RULETYPE/VALID、规则与提示对应、CLOSERULEID/
      TRIPRULEID、SITEID；串口还是 WFHOSTCFG 及厂家规约；TICKETITEMFILEID；各票取值（qt/src/wf/README.md）。
