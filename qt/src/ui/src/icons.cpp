@@ -75,6 +75,17 @@ const IconFile kIconFiles[] = {
     {IconKind::Mute, "mute"},
     {IconKind::Folder, "folder"},
     {IconKind::Document, "document"},
+    {IconKind::ShapeLine, "shape_line"},
+    {IconKind::ShapePolyline, "shape_polyline"},
+    {IconKind::ShapeRect, "shape_rect"},
+    {IconKind::ShapeRoundRect, "shape_roundrect"},
+    {IconKind::ShapeEllipse, "shape_ellipse"},
+    {IconKind::ShapeArc, "shape_arc"},
+    {IconKind::ShapePolygon, "shape_polygon"},
+    {IconKind::ShapeText, "shape_text"},
+    {IconKind::ShapeImage, "shape_image"},
+    {IconKind::ShapeButton, "shape_button"},
+    {IconKind::ShapeValue, "shape_value"},
 };
 
 const int kIconCount = int(sizeof(kIconFiles) / sizeof(kIconFiles[0]));

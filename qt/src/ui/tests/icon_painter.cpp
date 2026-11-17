@@ -300,6 +300,55 @@ void draw(Sketch &s, IconKind kind) {
             magnifier(s);
             s.rect(8.5, 8.5, 4.0, 4.0, 0.6);
             break;
+        case IconKind::ShapeLine:
+            s.line(4.5, 19.5, 19.5, 4.5);
+            s.dot(4.5, 19.5, 1.6);
+            s.dot(19.5, 4.5, 1.6);
+            break;
+        case IconKind::ShapePolyline:
+            s.lines(pts({3.5, 19.0, 9.0, 8.0, 14.5, 15.5, 20.5, 5.0}));
+            break;
+        case IconKind::ShapeRect:
+            s.rect(4.0, 6.0, 16.0, 12.0, 0.4);
+            break;
+        case IconKind::ShapeRoundRect:
+            s.rect(4.0, 6.0, 16.0, 12.0, 4.0);
+            break;
+        case IconKind::ShapeEllipse:
+            s.path([]() -> QPainterPath {
+                QPainterPath p;
+                p.addEllipse(QPointF(12.0, 12.0), 8.5, 6.0);
+                return p;
+            }());
+            break;
+        case IconKind::ShapeArc:
+            s.arc(12.0, 16.0, 8.5, 10.0, 160.0, false);
+            break;
+        case IconKind::ShapePolygon:
+            s.lines(pts({12.0, 3.5, 20.5, 10.0, 17.0, 20.0, 7.0, 20.0, 3.5, 10.0}), true);
+            break;
+        case IconKind::ShapeText:
+            s.line(5.0, 5.0, 19.0, 5.0);
+            s.line(5.0, 5.0, 5.0, 7.5);
+            s.line(19.0, 5.0, 19.0, 7.5);
+            s.line(12.0, 5.0, 12.0, 19.5);
+            s.line(9.0, 19.5, 15.0, 19.5);
+            break;
+        case IconKind::ShapeImage:
+            s.rect(3.5, 5.0, 17.0, 14.0, 1.0);
+            s.lines(pts({5.5, 17.0, 10.0, 11.0, 13.0, 14.0, 15.5, 11.5, 18.5, 17.0}));
+            s.dot(8.5, 8.8, 1.5);
+            break;
+        case IconKind::ShapeButton:
+            s.rect(3.0, 6.5, 18.0, 11.0, 3.0);
+            s.lines(pts({10.5, 9.5, 14.0, 12.0, 10.5, 14.5}));
+            break;
+        case IconKind::ShapeValue:
+            s.rect(3.0, 6.0, 18.0, 12.0, 1.0);
+            s.rect(6.0, 9.0, 4.2, 6.0, 0.3);
+            s.rect(13.5, 9.0, 4.2, 6.0, 0.3);
+            s.dot(11.85, 14.6, 0.8);
+            break;
         case IconKind::Grid:
             s.rect(3.5, 3.5, 17.0, 17.0, 1.5);
             s.line(9.2, 3.5, 9.2, 20.5);

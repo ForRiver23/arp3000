@@ -68,6 +68,18 @@ enum class IconKind {
     Mute,
     Folder,
     Document,
+    // 画面编辑的绘图工具（基本图形）。
+    ShapeLine,
+    ShapePolyline,
+    ShapeRect,
+    ShapeRoundRect,
+    ShapeEllipse,
+    ShapeArc,
+    ShapePolygon,
+    ShapeText,
+    ShapeImage,
+    ShapeButton,
+    ShapeValue,
 };
 
 /* 产品程序的启动图标：可执行文件（Windows 资源 IDI_ICON1）、窗口和任务栏都用它。

@@ -138,6 +138,7 @@ private:
     PanelDialog *m_previewDialog;
     QToolBar *m_arrangeBar;
     FormatBar *m_formatBar;
+    QToolBar *m_drawBar;
     QToolBar *m_viewBar;
     QMenu *m_insertMenu;
     QMenu *m_arrangeMenu;

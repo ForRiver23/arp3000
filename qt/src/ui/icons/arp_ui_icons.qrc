@@ -35,6 +35,17 @@
         <file>16/mute.png</file>
         <file>16/folder.png</file>
         <file>16/document.png</file>
+        <file>16/shape_line.png</file>
+        <file>16/shape_polyline.png</file>
+        <file>16/shape_rect.png</file>
+        <file>16/shape_roundrect.png</file>
+        <file>16/shape_ellipse.png</file>
+        <file>16/shape_arc.png</file>
+        <file>16/shape_polygon.png</file>
+        <file>16/shape_text.png</file>
+        <file>16/shape_image.png</file>
+        <file>16/shape_button.png</file>
+        <file>16/shape_value.png</file>
         <file>16/preview.png</file>
         <file>16/print.png</file>
         <file>16/record_detail.png</file>
@@ -89,6 +100,17 @@
         <file>24/mute.png</file>
         <file>24/folder.png</file>
         <file>24/document.png</file>
+        <file>24/shape_line.png</file>
+        <file>24/shape_polyline.png</file>
+        <file>24/shape_rect.png</file>
+        <file>24/shape_roundrect.png</file>
+        <file>24/shape_ellipse.png</file>
+        <file>24/shape_arc.png</file>
+        <file>24/shape_polygon.png</file>
+        <file>24/shape_text.png</file>
+        <file>24/shape_image.png</file>
+        <file>24/shape_button.png</file>
+        <file>24/shape_value.png</file>
         <file>24/preview.png</file>
         <file>24/print.png</file>
         <file>24/record_detail.png</file>
@@ -143,6 +165,17 @@
         <file>32/mute.png</file>
         <file>32/folder.png</file>
         <file>32/document.png</file>
+        <file>32/shape_line.png</file>
+        <file>32/shape_polyline.png</file>
+        <file>32/shape_rect.png</file>
+        <file>32/shape_roundrect.png</file>
+        <file>32/shape_ellipse.png</file>
+        <file>32/shape_arc.png</file>
+        <file>32/shape_polygon.png</file>
+        <file>32/shape_text.png</file>
+        <file>32/shape_image.png</file>
+        <file>32/shape_button.png</file>
+        <file>32/shape_value.png</file>
         <file>32/preview.png</file>
         <file>32/print.png</file>
         <file>32/record_detail.png</file>
@@ -197,6 +230,17 @@
         <file>36/mute.png</file>
         <file>36/folder.png</file>
         <file>36/document.png</file>
+        <file>36/shape_line.png</file>
+        <file>36/shape_polyline.png</file>
+        <file>36/shape_rect.png</file>
+        <file>36/shape_roundrect.png</file>
+        <file>36/shape_ellipse.png</file>
+        <file>36/shape_arc.png</file>
+        <file>36/shape_polygon.png</file>
+        <file>36/shape_text.png</file>
+        <file>36/shape_image.png</file>
+        <file>36/shape_button.png</file>
+        <file>36/shape_value.png</file>
         <file>36/preview.png</file>
         <file>36/print.png</file>
         <file>36/record_detail.png</file>
@@ -251,6 +295,17 @@
         <file>48/mute.png</file>
         <file>48/folder.png</file>
         <file>48/document.png</file>
+        <file>48/shape_line.png</file>
+        <file>48/shape_polyline.png</file>
+        <file>48/shape_rect.png</file>
+        <file>48/shape_roundrect.png</file>
+        <file>48/shape_ellipse.png</file>
+        <file>48/shape_arc.png</file>
+        <file>48/shape_polygon.png</file>
+        <file>48/shape_text.png</file>
+        <file>48/shape_image.png</file>
+        <file>48/shape_button.png</file>
+        <file>48/shape_value.png</file>
         <file>48/preview.png</file>
         <file>48/print.png</file>
         <file>48/record_detail.png</file>

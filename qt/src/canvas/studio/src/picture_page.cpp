@@ -255,22 +255,37 @@ void PicturePage::buildActions() {
     m_viewBar =
         new arp::ui::ToolBar(trPage("画面视图"), QStringLiteral("toolbar.pictureView"), this);
     // 页工具条由外框挂上时再显示，没挂上时不露在页面里。
+    m_drawBar =
+        new arp::ui::ToolBar(trPage("绘图"), QStringLiteral("toolbar.pictureDraw"), this);
     m_arrangeBar->hide();
     m_viewBar->hide();
+    m_drawBar->hide();
     m_insertMenu = new QMenu(trPage("插入"), this);
     m_arrangeMenu = new QMenu(trPage("排列"), this);
     m_viewMenu = new QMenu(trPage("画面"), this);
 
+    // 插入菜单和绘图工具条用同一组动作（用户 2026-11-17 的 NS3000 工具栏截图；「文字」就是纯文本控件）。
     const struct {
         const char *shape;
         const char *text;
-    } shapes[] = {{"line", "直线"},     {"polyline", "折线"}, {"rect", "矩形"},  {"roundrect", "圆角矩形"},
-                  {"ellipse", "椭圆"},  {"arc", "圆弧"},      {"polygon", "多边形"}, {"text", "文字"},
-                  {"image", "图片"},    {"button", "按钮（画面跳转）"}, {"analog", "遥测文本框"}};
+        IconKind icon;
+    } shapes[] = {{"line", "直线", IconKind::ShapeLine},
+                  {"polyline", "折线", IconKind::ShapePolyline},
+                  {"rect", "矩形", IconKind::ShapeRect},
+                  {"roundrect", "圆角矩形", IconKind::ShapeRoundRect},
+                  {"ellipse", "椭圆", IconKind::ShapeEllipse},
+                  {"arc", "圆弧", IconKind::ShapeArc},
+                  {"polygon", "多边形", IconKind::ShapePolygon},
+                  {"text", "文字", IconKind::ShapeText},
+                  {"image", "图片", IconKind::ShapeImage},
+                  {"button", "按钮（画面跳转）", IconKind::ShapeButton},
+                  {"analog", "遥测文本框", IconKind::ShapeValue}};
     for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
         const QString shape = QLatin1String(shapes[i].shape);
         QAction *action = m_insertMenu->addAction(trPage(shapes[i].text));
         action->setObjectName(QStringLiteral("insert.") + shape);
+        Icons::attach(action, shapes[i].icon);
+        m_drawBar->addAction(action);
         connect(action, &QAction::triggered, this, [this, shape]() { insertShape(shape, insertPoint()); });
         m_editActions.append(action);
     }
@@ -473,7 +488,7 @@ QUndoStack *PicturePage::undoStack() {
 }
 
 QList<QToolBar *> PicturePage::pageToolBars() {
-    return QList<QToolBar *>() << m_formatBar << m_arrangeBar << m_viewBar;
+    return QList<QToolBar *>() << m_formatBar << m_arrangeBar << m_drawBar << m_viewBar;
 }
 
 QMenu *PicturePage::pageMenu(arp::studio::PageMenu which) {

@@ -97,7 +97,7 @@ bool checkImage(const QString &resource, int side, const QString &name) {
 void checkInterfaceIcons() {
     const QList<IconKind> kinds = Icons::all();
     const QList<int> sides = Icons::sides();
-    expect(kinds.size() == int(IconKind::Document) + 1,
+    expect(kinds.size() == int(IconKind::ShapeValue) + 1,
            QStringLiteral("每种界面图标都登记了文件名"));
     expect(sides.contains(16) && sides.contains(24),
            QStringLiteral("菜单 16、工具条 24 像素都有原图"));

@@ -394,11 +394,13 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     expect(window->pageMenuSlot(PageMenu::Insert)->menuAction()->isVisible() &&
                window->pageMenuSlot(PageMenu::Arrange)->menuAction()->isVisible(),
            QStringLiteral("画面页激活时显示「插入」「排列」"));
-    expect(window->activePageToolBars().size() == 3 &&
-               window->activePageToolBars().value(0)->objectName() == QStringLiteral("toolbar.pictureFormat"),
-           QStringLiteral("画面页有格式、排列、视图三条工具条"));
+    expect(window->activePageToolBars().size() == 4 &&
+               window->activePageToolBars().value(0)->objectName() == QStringLiteral("toolbar.pictureFormat") &&
+               window->activePageToolBars().value(2)->objectName() == QStringLiteral("toolbar.pictureDraw"),
+           QStringLiteral("画面页有格式、排列、绘图、视图四条工具条"));
     checkIconBar(window->activePageToolBars().value(1), QStringLiteral("排列工具条"));
-    checkIconBar(window->activePageToolBars().value(2), QStringLiteral("画面视图工具条"));
+    checkIconBar(window->activePageToolBars().value(2), QStringLiteral("绘图工具条"));
+    checkIconBar(window->activePageToolBars().value(3), QStringLiteral("画面视图工具条"));
 
     const int before = elementCount(page);
     const QString rect = page->insertShape(QStringLiteral("rect"), QPointF(100.0, 100.0));
