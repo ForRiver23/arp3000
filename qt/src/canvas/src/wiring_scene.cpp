@@ -401,7 +401,9 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
         painter->setBrush(arp::ui::SymbolColors::interruptedBlock());
         painter->drawRect(body.adjusted(-4.0, -4.0, 4.0, 4.0));
         // 白底块上按浅底画：线条用深色墨，合红分绿不变；黄、青这些电压色在白底上看不清。
+        // 通讯中断优先于检修：不再铺检修的黄底。
         look.onDark = false;
+        look.tagged = false;
     }
     // 显示策略的背景决策（底色）和颜色决策（图形颜色）；通讯中断时不用，开关类的颜色不由策略定。
     const bool policyColors = hasDisplay_ && !interrupted;
@@ -413,8 +415,13 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
     if (policyColors && display_.strokeColor.isValid() && info_.stateCount < 3) {
         look.inkOverride = display_.strokeColor;
     }
-    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), shownState(),
-                                   body, look);
+    // 信号灯、光字牌按「红绿黄白」：通讯中断时灯面画白（其余图元在白底块上照常画）。
+    symbols::SymbolState state = shownState();
+    if (interrupted && (info_.kind == symbols::SymbolKindSignalLamp ||
+                        info_.kind == symbols::SymbolKindAnnunciatorPanel)) {
+        state = symbols::SymbolState::CommBreak;
+    }
+    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), state, body, look);
     painter->restore();
     // 人工置数、封锁的标记（sld-style 第 11 节）：图形左上角一块小方牌，不闪。
     if (hasDisplay_ && display_.manual != 0) {

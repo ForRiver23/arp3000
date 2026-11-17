@@ -62,6 +62,11 @@ QColor ShapeContext::lowSideInk() const
     return m_lowSideColor;
 }
 
+QColor ShapeContext::earthInk() const
+{
+    return ui::SymbolColors::ink(m_onDark);
+}
+
 QColor ShapeContext::position() const
 {
     switch (m_state) {

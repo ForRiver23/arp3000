@@ -36,6 +36,8 @@ public:
     QColor ink() const;
     // 低压侧墨色，规则同 ink()。
     QColor lowSideInk() const;
+    // 接地符号（三道横线）的墨色：黑底白、浅底深色，不跟电压色（用户 2026-11-17「接地应该为白色的三根线」）。
+    QColor earthInk() const;
     // 位置色：合为红，分为绿，不定为品红；其余状态退回墨色。用于开关的动触头、方块等可动部分。
     QColor position() const;
 

@@ -74,10 +74,11 @@ void paintEarthingSwitch(ShapeContext &ctx)
     } else {
         ctx.line(50, 68, 50, 36, pos, 1.2);
     }
-    ctx.line(50, 71, 50, 80, ink);
-    ctx.line(28, 80, 72, 80, ink);
-    ctx.line(36, 86, 64, 86, ink);
-    ctx.line(44, 92, 56, 92, ink);
+    const QColor earth = ctx.earthInk();
+    ctx.line(50, 71, 50, 80, earth);
+    ctx.line(28, 80, 72, 80, earth);
+    ctx.line(36, 86, 64, 86, earth);
+    ctx.line(44, 92, 56, 92, earth);
 }
 
 // 双绕组变压器：两个相交的圆，上为高压、下为低压，各取本侧电压色。
@@ -130,12 +131,13 @@ void paintVoltageTransformer(ShapeContext &ctx)
     ctx.circle(38, 60, 12, ink);
 }
 
-// 接地符号，三道短线，y 为第一道的纵坐标。
-void earthSymbol(ShapeContext &ctx, qreal y, const QColor &ink)
+// 接地符号，三道短线，y 为第一道的纵坐标。接地用白色墨，不跟电压色（ShapeContext::earthInk）。
+void earthSymbol(ShapeContext &ctx, qreal y)
 {
-    ctx.line(36, y, 64, y, ink);
-    ctx.line(42, y + 6, 58, y + 6, ink);
-    ctx.line(48, y + 12, 52, y + 12, ink);
+    const QColor earth = ctx.earthInk();
+    ctx.line(36, y, 64, y, earth);
+    ctx.line(42, y + 6, 58, y + 6, earth);
+    ctx.line(48, y + 12, 52, y + 12, earth);
 }
 
 void paintArrester(ShapeContext &ctx)
@@ -144,7 +146,7 @@ void paintArrester(ShapeContext &ctx)
     ctx.line(50, 0, 50, 28, ink);
     ctx.rect(36, 28, 28, 28, ink);
     ctx.line(50, 56, 50, 72, ink);
-    earthSymbol(ctx, 76, ink);
+    earthSymbol(ctx, 76);
 }
 
 // 电容器：两道平行极板，上下各接一根引线。
@@ -381,10 +383,11 @@ void paintBayDoor(ShapeContext &ctx)
 void paintGroundWire(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
+    const QColor earth = ctx.earthInk();
     ctx.line(50, 0, 50, 34, ink);
-    ctx.line(18, 34, 82, 34, ink);
-    ctx.line(30, 46, 70, 46, ink);
-    ctx.line(42, 58, 58, 58, ink);
+    ctx.line(18, 34, 82, 34, earth);
+    ctx.line(30, 46, 70, 46, earth);
+    ctx.line(42, 58, 58, 58, earth);
 }
 
 // 站用变：双绕组变压器加一个低压引出的小方块，表示站用负荷。
@@ -405,7 +408,7 @@ void paintGroundingTransformer(ShapeContext &ctx)
     ctx.circle(50, 38, 19, high);
     ctx.circle(50, 62, 19, low);
     ctx.line(50, 81, 50, 86, low);
-    earthSymbol(ctx, 86, low);
+    earthSymbol(ctx, 86);
 }
 
 // 有载调压：双绕组变压器加一个斜箭头，表示分接头可调。

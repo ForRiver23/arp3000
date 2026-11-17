@@ -42,6 +42,8 @@ public:
     static QColor brass();
     // 组态画布的网格点：深底白色（用户 2026-11-17），浅底深灰。
     static QColor gridDot(bool onDark);
+    // 检修挂牌：黄色（用户 2026-11-17「检修应该使用黄色」），牌边用深色墨。
+    static QColor maintenanceTag();
 
     // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。
     static bool hasVoltage(double kv);

@@ -185,8 +185,28 @@ void paintStatChart(ShapeContext &ctx)
 
 // ---- 二次 ----
 
-/* 光字牌（用户 2026-11-17 给的 NS3000 截图）：浅灰粗边框的牌子，牌面正常绿、动作（合）红、不定品红，
- * 通讯中断时按墨色画；牌面上的字是关联遥信的描述，由名称标注写在牌子正中。 */
+/* 信号灯、光字牌的灯面「红绿黄白」（用户 2026-11-17）：动作（合）红、正常（分或未接数据）绿、
+ * 检修黄、通讯中断白；不定品红（黄色已是检修色）。 */
+QColor faceColor(SymbolState state)
+{
+    switch (state) {
+    case SymbolState::Closed:
+        return ui::SymbolColors::closed();
+    case SymbolState::Indeterminate:
+        return ui::SymbolColors::indeterminate();
+    case SymbolState::Maintenance:
+        return ui::SymbolColors::maintenanceTag();
+    case SymbolState::CommBreak:
+        return ui::SymbolColors::interruptedBlock();
+    case SymbolState::Open:
+    case SymbolState::Normal:
+        break;
+    }
+    return ui::SymbolColors::open();
+}
+
+/* 光字牌（用户 2026-11-17 给的 NS3000 截图）：浅灰粗边框的牌子，牌面按「红绿黄白」（faceColor）；
+ * 牌面上的字是关联遥信的描述，由名称标注写在牌子正中。 */
 void paintAnnunciatorPanel(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
@@ -196,30 +216,19 @@ void paintAnnunciatorPanel(ShapeContext &ctx)
     p->setPen(roundPen(ui::SymbolColors::ink(false), w * 0.5));
     p->setBrush(ui::SymbolColors::panel(false));
     p->drawRect(r.adjusted(w * 0.25, w * 0.25, -w * 0.25, -w * 0.25));
-    QColor face = ui::SymbolColors::open();
-    if (ctx.state() == SymbolState::Closed) {
-        face = ui::SymbolColors::closed();
-    } else if (ctx.state() == SymbolState::Indeterminate) {
-        face = ui::SymbolColors::indeterminate();
-    } else if (ctx.state() == SymbolState::CommBreak) {
-        face = ctx.ink();
-    }
+    const QColor face = faceColor(ctx.state());
     p->setPen(roundPen(ui::SymbolColors::bezel(false), w * 0.6));
     p->setBrush(face);
     p->drawRect(r.adjusted(frame, frame, -frame, -frame));
 }
 
-/* 信号灯：灯圈加灯罩，左上一道高光。动作（合）红、复归（分）绿，未接数据时按正常画绿
- * （sld-style 第 8 节）。 */
+/* 信号灯：灯圈加灯罩，左上一道高光。灯面按「红绿黄白」（faceColor，sld-style 第 8 节）。 */
 void paintSignalLamp(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
     const qreal w = ctx.weight();
     const QRectF box = fitAspect(ctx.rect(), 1.0);
-    QColor dome = ctx.position();
-    if (ctx.state() == SymbolState::Normal || ctx.state() == SymbolState::Maintenance) {
-        dome = ui::SymbolColors::open();
-    }
+    const QColor dome = faceColor(ctx.state());
     const qreal ring = box.width() * 0.08;
     p->setPen(roundPen(ui::SymbolColors::bezel(ctx.onDark()), ring));
     p->setBrush(Qt::NoBrush);

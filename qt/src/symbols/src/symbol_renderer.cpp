@@ -1,7 +1,6 @@
 #include "arp/symbols/symbol_renderer.h"
 
 #include "arp/symbols/symbol_kind_info.h"
-#include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 #include "symbol_shapes.h"
 #include "symbol_text.h"
@@ -37,13 +36,6 @@ QColor voltageColor(double kv)
     return QColor();
 }
 
-// 检修挂牌：右上角一块小牌。颜色取检修色，牌边用墨色。
-void paintMaintenanceTag(detail::ShapeContext &ctx)
-{
-    const QColor fill = ui::StatusColors::foreground(ui::StatusTone::Maintenance, true);
-    ctx.fillRect(74, 2, 24, 16, fill);
-    ctx.rect(74, 2, 24, 16, ui::SymbolColors::ink(false));
-}
 
 // 图形本体（不含检修挂牌）：按种类分到各组的画法。
 void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRectF &rect,
@@ -93,8 +85,27 @@ void SymbolRenderer::paint(QPainter *painter,
     }
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
+    // 全部图元按「红绿黄白」（用户 2026-11-17）：合 / 动作红、分 / 正常绿，检修黄、通讯中断白。
+    // 通讯中断在图元下面铺白底、检修（含挂牌）铺黄底，图元照常画在底上（按浅底的墨色），不变灰、
+    // 不盖住图元；信号灯和光字牌直接把灯面画成白、黄（faceColor）。通讯中断优先于检修。
+    SymbolLook shown = look;
+    const bool ownFace = kind == SymbolKindSignalLamp || kind == SymbolKindAnnunciatorPanel;
+    const bool maintenance = state == SymbolState::Maintenance || look.tagged;
+    if (ownFace) {
+        if (state != SymbolState::CommBreak && maintenance) {
+            state = SymbolState::Maintenance;
+        }
+    } else if (state == SymbolState::CommBreak || maintenance) {
+        painter->fillRect(rect, state == SymbolState::CommBreak ? ui::SymbolColors::interruptedBlock()
+                                                                : ui::SymbolColors::maintenanceTag());
+        shown.onDark = false;
+        if (state == SymbolState::CommBreak || state == SymbolState::Maintenance) {
+            state = SymbolState::Normal;
+        }
+    }
+    shown.tagged = false;
     if (isCatalogMark(kind)) {
-        detail::paintCatalogMark(painter, kind, rect, look.onDark, state);
+        detail::paintCatalogMark(painter, kind, rect, shown.onDark, state);
         painter->restore();
         return;
     }
@@ -105,14 +116,10 @@ void SymbolRenderer::paint(QPainter *painter,
         painter->translate(rect.center());
         painter->rotate(-90.0);
         paintShape(painter, base, state,
-                   QRectF(-rect.height() / 2.0, -rect.width() / 2.0, rect.height(), rect.width()), look);
+                   QRectF(-rect.height() / 2.0, -rect.width() / 2.0, rect.height(), rect.width()), shown);
         painter->restore();
     } else {
-        paintShape(painter, kind, state, rect, look);
-    }
-    if ((state == SymbolState::Maintenance || look.tagged) && kind != SymbolKindBusbar) {
-        detail::ShapeContext ctx(painter, rect, state, look.onDark);
-        paintMaintenanceTag(ctx);
+        paintShape(painter, kind, state, rect, shown);
     }
     painter->restore();
 }

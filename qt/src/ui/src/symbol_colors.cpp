@@ -101,6 +101,8 @@ QColor SymbolColors::ledOff() { return QColor(0, 46, 18); }
 
 QColor SymbolColors::brass() { return QColor(201, 162, 72); }
 
+QColor SymbolColors::maintenanceTag() { return QColor(255, 214, 0); }
+
 QColor SymbolColors::gridDot(bool onDark) { return onDark ? QColor(255, 255, 255) : QColor(150, 156, 166); }
 
 bool SymbolColors::hasVoltage(double kv)
