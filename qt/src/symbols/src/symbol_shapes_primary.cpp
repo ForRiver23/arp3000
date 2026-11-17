@@ -2,7 +2,9 @@
 
 #include "arp/ui/symbol_colors.h"
 
+#include <QPainter>
 #include <QPointF>
+#include <QPolygonF>
 #include <QVector>
 
 #include <cmath>
@@ -177,48 +179,91 @@ void paintGenerator(ShapeContext &ctx)
     ctx.line(50, 74, 50, 100, ink);
 }
 
-// 光伏方阵：一块面板，网格线，左上角两道太阳光。
+// 实心多边形，顶点用设计坐标。
+void fillPolygon(ShapeContext &ctx, const QVector<QPointF> &points, const QColor &color)
+{
+    QPolygonF polygon;
+    for (int i = 0; i < points.size(); ++i) {
+        polygon << ctx.p(points.at(i).x(), points.at(i).y());
+    }
+    QPainter *painter = ctx.painter();
+    painter->save();
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(color);
+    painter->drawPolygon(polygon);
+    painter->restore();
+}
+
+// 光伏方阵：一块斜放的组件面板，3×2 的电池片网格，左上角一个太阳和三道光线。
 void paintPhotovoltaic(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 22, ink);
-    ctx.rect(22, 22, 56, 50, ink);
-    ctx.line(22, 47, 78, 47, ink);
-    ctx.line(50, 22, 50, 72, ink);
-    ctx.line(50, 72, 50, 100, ink);
-    ctx.line(6, 10, 14, 18, ink);
-    ctx.line(4, 24, 14, 24, ink);
+    ctx.line(50, 0, 50, 36, ink);
+    ctx.line(50, 76, 50, 100, ink);
+    // 面板四角：上边窄、下边宽，像斜着朝天的组件。
+    const QPointF tl(30, 36);
+    const QPointF tr(78, 36);
+    const QPointF br(86, 76);
+    const QPointF bl(22, 76);
+    QVector<QPointF> frame;
+    frame << tl << tr << br << bl << tl;
+    ctx.polyline(frame, ink, 1.1);
+    for (int i = 1; i < 3; ++i) {
+        const qreal t = i / 3.0;
+        ctx.line(tl.x() + (tr.x() - tl.x()) * t, tl.y(), bl.x() + (br.x() - bl.x()) * t, bl.y(), ink, 0.7);
+    }
+    ctx.line((tl.x() + bl.x()) / 2.0, 56, (tr.x() + br.x()) / 2.0, 56, ink, 0.7);
+    ctx.circle(16, 16, 6, ink);
+    ctx.line(16, 2, 16, 6, ink, 0.8);
+    ctx.line(2, 16, 6, 16, ink, 0.8);
+    ctx.line(26, 6, 23, 9, ink, 0.8);
+    ctx.line(6, 26, 9, 23, ink, 0.8);
+    ctx.line(26, 26, 23, 23, ink, 0.8);
 }
 
-// 风机：三片叶片和轮毂，下接塔筒。
+// 风机：三片细长叶片（实心）绕轮毂，机舱一小块，下面锥形塔筒立在底座上，底座接引线。
 void paintWind(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
     const qreal hubX = 50.0;
-    const qreal hubY = 38.0;
-    const qreal blade = 30.0;
+    const qreal hubY = 30.0;
+    const qreal blade = 28.0;
     for (int i = 0; i < 3; ++i) {
-        const qreal angle = (-90.0 + 120.0 * i) * kPi / 180.0;
-        ctx.line(hubX, hubY, hubX + std::cos(angle) * blade, hubY + std::sin(angle) * blade, ink);
+        const qreal a = (-90.0 + 120.0 * i) * kPi / 180.0;
+        const qreal n = a + kPi / 2.0;
+        // 叶片：根部宽、尖部尖，前缘略鼓。
+        QVector<QPointF> shape;
+        shape << QPointF(hubX + std::cos(n) * 3.0, hubY + std::sin(n) * 3.0)
+              << QPointF(hubX + std::cos(a) * blade * 0.45 + std::cos(n) * 4.0,
+                         hubY + std::sin(a) * blade * 0.45 + std::sin(n) * 4.0)
+              << QPointF(hubX + std::cos(a) * blade, hubY + std::sin(a) * blade)
+              << QPointF(hubX - std::cos(n) * 2.0 + std::cos(a) * blade * 0.3,
+                         hubY - std::sin(n) * 2.0 + std::sin(a) * blade * 0.3)
+              << QPointF(hubX - std::cos(n) * 2.0, hubY - std::sin(n) * 2.0);
+        fillPolygon(ctx, shape, ink);
     }
-    ctx.fillCircle(hubX, hubY, 3, ink);
-    ctx.line(50, 42, 50, 100, ink);
+    ctx.fillCircle(hubX, hubY, 4.5, ink);
+    // 塔筒：上窄下宽。
+    ctx.line(48, 35, 45, 86, ink);
+    ctx.line(52, 35, 55, 86, ink);
+    ctx.line(36, 86, 64, 86, ink, 1.2);
+    ctx.line(50, 86, 50, 100, ink);
 }
 
-// 储能：七道电池极板，长短相间。
+// 储能：竖放的电池，顶上正极帽，里面三格电量（实心），旁边正负号。
 void paintStorage(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 18, ink);
-    for (int i = 0; i < 7; ++i) {
-        const qreal y = 20.0 + 10.0 * i;
-        if ((i % 2) == 0) {
-            ctx.line(32, y, 68, y, ink);
-        } else {
-            ctx.line(40, y, 60, y, ink);
-        }
+    ctx.line(50, 0, 50, 16, ink);
+    ctx.fillRect(41, 16, 18, 6, ink);
+    ctx.rect(30, 22, 40, 62, ink, 1.1);
+    for (int i = 0; i < 3; ++i) {
+        ctx.fillRect(36, 30 + 17.0 * i, 28, 11, ink);
     }
-    ctx.line(50, 80, 50, 100, ink);
+    ctx.line(76, 28, 84, 28, ink, 0.8);
+    ctx.line(80, 24, 80, 32, ink, 0.8);
+    ctx.line(76, 78, 84, 78, ink, 0.8);
+    ctx.line(50, 84, 50, 100, ink);
 }
 
 // 正弦曲线，用折线逼近。x0 到 x0+width，中心线 y，振幅 amp。
@@ -233,52 +278,71 @@ void sineWave(ShapeContext &ctx, qreal x0, qreal y, qreal width, qreal amp, cons
     ctx.polyline(points, color);
 }
 
-// 逆变器：方框内一道正弦，上下各接一根引线。
+// 逆变器（直流变交流，GB/T 4728 变流器的画法）：方框，一条对角线分开，左上直流（一道实线、
+// 一道虚线），右下交流（一道正弦）。
 void paintInverter(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
     ctx.line(50, 0, 50, 22, ink);
-    ctx.rect(22, 22, 56, 54, ink);
-    sineWave(ctx, 28, 49, 44, 8, ink);
-    ctx.line(50, 76, 50, 100, ink);
+    ctx.rect(22, 22, 56, 56, ink, 1.1);
+    ctx.line(22, 78, 78, 22, ink, 0.8);
+    ctx.line(30, 34, 46, 34, ink);
+    for (int i = 0; i < 3; ++i) {
+        ctx.line(30 + 6.0 * i, 40, 33 + 6.0 * i, 40, ink);
+    }
+    sineWave(ctx, 54, 64, 18, 5, ink);
+    ctx.line(50, 78, 50, 100, ink);
 }
 
-// SVG 无功发生器：方框内正弦，右侧一根双向箭头表示无功调节。
+// SVG 静止无功发生器：变流器方框，左上交流（正弦），右下一个上下双向箭头表示无功的发出与吸收。
 void paintSvg(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
     ctx.line(50, 0, 50, 22, ink);
-    ctx.rect(18, 22, 52, 54, ink);
-    sineWave(ctx, 24, 49, 34, 8, ink);
-    ctx.line(78, 30, 78, 68, ink);
-    ctx.line(78, 30, 72, 40, ink);
-    ctx.line(78, 30, 84, 40, ink);
-    ctx.line(78, 68, 72, 58, ink);
-    ctx.line(78, 68, 84, 58, ink);
-    ctx.line(50, 76, 50, 100, ink);
+    ctx.rect(22, 22, 56, 56, ink, 1.1);
+    ctx.line(22, 78, 78, 22, ink, 0.8);
+    sineWave(ctx, 28, 36, 18, 5, ink);
+    ctx.line(64, 50, 64, 72, ink);
+    QVector<QPointF> up;
+    up << QPointF(58, 56) << QPointF(64, 48) << QPointF(70, 56);
+    fillPolygon(ctx, up, ink);
+    QVector<QPointF> down;
+    down << QPointF(58, 66) << QPointF(64, 74) << QPointF(70, 66);
+    fillPolygon(ctx, down, ink);
+    ctx.line(50, 78, 50, 100, ink);
 }
 
-// 箱变：外框内一台双绕组变压器。
+// 箱变：带人字顶的箱体，里面一台双绕组变压器，高压圈取本侧电压色，低压圈取低压侧电压色。
 void paintBoxTransformer(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 14, ink);
-    ctx.rect(16, 14, 68, 72, ink);
-    ctx.circle(50, 40, 13, ink);
-    ctx.circle(50, 62, 13, ink);
-    ctx.line(50, 86, 50, 100, ink);
+    const QColor low = ctx.lowSideInk();
+    ctx.line(50, 0, 50, 10, ink);
+    QVector<QPointF> roof;
+    roof << QPointF(14, 26) << QPointF(50, 10) << QPointF(86, 26);
+    ctx.polyline(roof, ink, 1.1);
+    ctx.rect(18, 26, 64, 62, ink, 1.1);
+    ctx.line(50, 26, 50, 32, ink);
+    ctx.circle(50, 45, 12, ink);
+    ctx.circle(50, 63, 12, low);
+    ctx.line(50, 75, 50, 88, low);
+    ctx.line(50, 88, 50, 100, low);
 }
 
-// 汇流箱：外框内三路输入。
+// 汇流箱：箱体里三路组串，各串一个熔断器，汇到一根母线后引出。
 void paintCombinerBox(ShapeContext &ctx)
 {
     const QColor ink = ctx.ink();
-    ctx.line(50, 0, 50, 24, ink);
-    ctx.rect(24, 24, 52, 52, ink);
-    ctx.line(34, 36, 66, 36, ink);
-    ctx.line(34, 50, 66, 50, ink);
-    ctx.line(34, 64, 66, 64, ink);
-    ctx.line(50, 76, 50, 100, ink);
+    ctx.line(50, 0, 50, 20, ink);
+    ctx.rect(20, 20, 60, 60, ink, 1.1);
+    const qreal xs[] = {32, 50, 68};
+    for (int i = 0; i < 3; ++i) {
+        ctx.line(xs[i], 20, xs[i], 30, ink);
+        ctx.rect(xs[i] - 4, 30, 8, 14, ink, 0.8);
+        ctx.line(xs[i], 44, xs[i], 58, ink);
+    }
+    ctx.line(32, 58, 68, 58, ink, 1.4);
+    ctx.line(50, 58, 50, 100, ink);
 }
 
 // 直流屏：方框内一道实线（直）和一道虚线（直流符号）。
