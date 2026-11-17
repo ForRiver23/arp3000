@@ -19,20 +19,25 @@
 - 2026-11-17 已做：运行画面读库（4f4b0a6）、主备节点产品程序 arp_standby（6c307fd）、安装清单与启动器样例（7cb9af3）、
   全部程序 -v 与「关于」显示版本、提交号、编译时间（18086c9）、崩溃报告与运行日志（a5bc160：Windows minidump + 单独的 PDB 符号包，
   Linux 信号与调用栈文本，conf/logs/dumps 每程序留 5 份；运行日志与 launcher 日志 5 MB × 5 份轮换；launcher 分清 crash 与 exit
-  并记报告名）、遥控来源与远方/就地（9001c7b，实时库布局 13）。历史数据支持 ClickHouse（924e58a）。下一步：Windows CI 全绿；第 7 项 SQL 方言统一。
+  并记报告名）、遥控来源与远方/就地（9001c7b，实时库布局 13）。历史数据支持 ClickHouse（924e58a）。SQL 方言统一（ae895fc）。下一步：看 CI（Windows 最后一项、ClickHouse 与 MySQL 容器上的核对）。
 - **第 6 项 ClickHouse（924e58a，已做）**：hisstore 的第三个 `HistoryBackend`，表和列不变（HTDAYSTORE_DATA），
   段与行的换算与关系库共用（`src/segment_row.*`），HTTP + RowBinary，读用 FINAL、边收边解，清理按配置库 HTDAYSTORE
   的存储方式取登记号后 ALTER DELETE；`conf/history.ini`（与 database.ini 同目录，没有就是关系库）选后端，arp_hisstore、
   客户端的历史查询、曲线、报表都按它；建表脚本 `db/ghlxagc-scada/clickhouse/01_schema.sql`。本机装不了 ClickHouse
   （下载站被网络策略拦，嵌入式 chdb 的安装运行被权限拦下），本机对自检里的替身核对；CI Linux 作业起 ClickHouse 24.8
   容器跑同一套一致性核对——**要看 CI 结果才算在真服务端上验证过**。
-- **第 7 项 SQL 方言统一（2026-11-17 用户要求检查，查实如下，建议在 ClickHouse 之后做）**：连库是统一的（arp_db C 接口 v3 +
+- **第 7 项 SQL 方言统一（ae895fc，已做；原先查实的情况如下）**：连库是统一的（arp_db C 接口 v3 +
   按名加载的驱动 + `arp::db::Database`，没有模块绕过它用 QtSql），但各库写法不同的地方散在 10 多处各写一份：日期参数
   `TO_DATE`（history、wf、report、operate/modify、standby、hisstore、studio_store、canvas picture_repository、dbmaint）、
   标识符引号、分页、开事务语句。规则不一致，**MySQL 上多半跑不通**：studio_store 和 picture_repository 把「不是 SQLite」
   都当 Oracle 写 `TO_DATE`，studio_store 和 import 一律用双引号（MySQL 不开 ANSI_QUOTES 时是字符串）；import 自己发
   BEGIN 不用 `arp::db::Transaction`。CI 只跑 SQLite，所以没暴露。做法：arp_db 加公共 `SqlDialect`（种类、引号、日期参数与
   读取、分页、当前时间、IN 上限），`Database` 给出它，各模块换掉自己的副本，加方言自检和 CI 的 MySQL 服务容器。
+  **做法（ae895fc）**：`arp/db/sql_dialect.h` 的 `SqlDialect` 是唯一一份；MySQL 驱动连上后把会话设成 ANSI_QUOTES，各模块统一写
+  标准 SQL（标识符双引号）；上面几处 MySQL 问题和 import 的事务都改了；dbmaint 数据库维护的日期字面量也补了 MySQL。
+  自检 db_dialect（SQLite 真跑，CI 的 mysql:8.0 容器上再跑）。CLAUDE.md 加了规则。Oracle、达梦这里没有库可连，
+  写法沿用原来已在用的 TO_DATE / TO_CHAR / ROWNUM，没有新变化；MySQL 上其他模块的整段流程（组态、画面保存、导入）
+  还没在真库上跑过，CI 只核对方言这一层。
 - Windows CI（4e703cc 那一轮）：崩溃报告实测可用（四种崩溃都写出 minidump，launcher 记 crash 事件带报告名）；
   同轮另外 7 项失败已在 b13f7b4、700fd22 修（READY 的 CRLF、scada 重启时旧进程未退、Windows 上发 CTRL_BREAK 做正常停止、
   canvas_runtime 改用 windows 平台、Qt 无控制台时消息不走 stderr），等 700fd22 之后的一轮确认；Symbols (PDB) 一步还没跑到过。
