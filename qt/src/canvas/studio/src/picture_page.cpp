@@ -11,6 +11,7 @@
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
+#include "color_swatch.h"
 #include "editor_scene.h"
 #include "format_bar.h"
 #include "editor_view.h"
@@ -22,13 +23,24 @@
 #include "store_point_catalog.h"
 
 #include <QAction>
+#include <QCheckBox>
+#include <QColorDialog>
 #include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFontComboBox>
+#include <QFormLayout>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
 #include <QUndoStack>
+#include <QVBoxLayout>
 
 namespace arp {
 namespace canvas {
@@ -40,6 +52,60 @@ namespace {
 
 QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
+}
+
+/* 右键「文字样式…」：字体、字号、粗体、斜体、下划线、文字颜色，确定后返回 true。 */
+bool pickTextStyle(QWidget *parent, QFont *font, QColor *color) {
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("picture.textStyleDialog"));
+    dialog.setWindowTitle(trPage("文字样式"));
+    dialog.setWindowFlags(dialog.windowFlags() & ~Qt::WindowContextHelpButtonHint);
+    QFontComboBox *family = new QFontComboBox(&dialog);
+    QSpinBox *size = new QSpinBox(&dialog);
+    size->setRange(6, 96);
+    size->setValue(10);
+    QCheckBox *bold = new QCheckBox(trPage("粗体"), &dialog);
+    QCheckBox *italic = new QCheckBox(trPage("斜体"), &dialog);
+    QCheckBox *underline = new QCheckBox(trPage("下划线"), &dialog);
+    QToolButton *colorButton = new QToolButton(&dialog);
+    QColor picked;
+    paintSwatch(colorButton, picked, trPage("不改"));
+    QObject::connect(colorButton, &QToolButton::clicked, &dialog, [&]() {
+        const QColor c = QColorDialog::getColor(picked.isValid() ? picked : QColor(255, 255, 255), &dialog,
+                                                trPage("文字颜色"));
+        if (c.isValid()) {
+            picked = c;
+            paintSwatch(colorButton, picked, trPage("不改"));
+        }
+    });
+    QHBoxLayout *styles = new QHBoxLayout;
+    styles->addWidget(bold);
+    styles->addWidget(italic);
+    styles->addWidget(underline);
+    styles->addStretch(1);
+    QFormLayout *form = new QFormLayout;
+    form->addRow(trPage("字体："), family);
+    form->addRow(trPage("字号："), size);
+    form->addRow(trPage("字形："), styles);
+    form->addRow(trPage("颜色："), colorButton);
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(trPage("确定"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(trPage("取消"));
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QVBoxLayout *root = new QVBoxLayout(&dialog);
+    root->addLayout(form);
+    root->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    *font = family->currentFont();
+    font->setPointSize(size->value());
+    font->setBold(bold->isChecked());
+    font->setItalic(italic->isChecked());
+    font->setUnderline(underline->isChecked());
+    *color = picked;
+    return true;
 }
 
 QString moduleName() {
@@ -96,7 +162,8 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
       m_view(nullptr),
       m_formatBar(nullptr),
       m_cursorKnown(false),
-      m_voltagesChecked(false) {
+      m_voltagesChecked(false),
+      m_hasDecisionClip(false) {
     setObjectName(QStringLiteral("page.picture"));
     QString error;
     m_loaded = m_repository->load(picId, &m_document, &error);
@@ -136,6 +203,7 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     connect(context->store(), &arp::studio::StudioStore::changed, this,
             [this]() { refreshVoltages(); });
     connect(m_scene, &EditorScene::selectionIdsChanged, this, &PicturePage::onSelectionChanged);
+    connect(m_scene, &EditorScene::contextMenuRequested, this, &PicturePage::onContextMenu);
     connect(m_scene, &EditorScene::elementDoubleClicked, this,
             [this](const QString &id) { showElementProperties(id); });
     connect(m_scene, &EditorScene::backgroundDoubleClicked, this, &PicturePage::showPictureProperties);
@@ -861,6 +929,91 @@ void PicturePage::onEditorChanged() {
     }
     emit editStateChanged();
     emit statusHintChanged();
+}
+
+void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementId) {
+    // 点在没选中的图元上：先只选它；点在选中的图元或空白处：对当前选中的一起改。
+    if (!elementId.isEmpty() && !m_scene->selectedIds().contains(elementId)) {
+        m_scene->selectIds(QStringList() << elementId);
+    }
+    const QStringList ids = m_scene->selectedIds();
+    const CanvasSceneData &data = m_document.sceneData();
+    const CanvasElement *clicked = nullptr;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == elementId) {
+            clicked = &data.elements().at(i);
+        }
+    }
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("picture.contextMenu"));
+    if (clicked != nullptr) {
+        QAction *props = menu.addAction(trPage("属性…"));
+        props->setObjectName(QStringLiteral("context.properties"));
+        connect(props, &QAction::triggered, this, [this, elementId]() { showElementProperties(elementId); });
+        menu.addSeparator();
+    }
+    QAction *text = menu.addAction(trPage("文字样式…"));
+    text->setObjectName(QStringLiteral("context.textStyle"));
+    text->setEnabled(!ids.isEmpty() || !m_scene->selectedWireIds().isEmpty());
+    connect(text, &QAction::triggered, this, [this]() {
+        QFont font;
+        QColor color;
+        if (pickTextStyle(this, &font, &color)) {
+            m_formatBar->applyTextStyle(font, color);
+        }
+    });
+    QAction *copyDecision = menu.addAction(trPage("复制决策样式"));
+    copyDecision->setObjectName(QStringLiteral("context.copyDecision"));
+    copyDecision->setEnabled(clicked != nullptr && clicked->decision.GRPID > 0);
+    connect(copyDecision, &QAction::triggered, this, [this, clicked]() {
+        m_decisionClip = clicked->decision;
+        m_hasDecisionClip = true;
+    });
+    QAction *pasteDecision = menu.addAction(trPage("粘贴决策样式"));
+    pasteDecision->setObjectName(QStringLiteral("context.pasteDecision"));
+    pasteDecision->setEnabled(m_hasDecisionClip && !ids.isEmpty());
+    connect(pasteDecision, &QAction::triggered, this, [this, ids]() {
+        const ElementDecisionConfig clip = m_decisionClip;
+        // 只给同一符号组的图元：策略按符号组定义；关联的信号不动。
+        m_editor->edit(trPage("粘贴决策样式"), [ids, clip](CanvasSceneData &d) {
+            int changed = 0;
+            for (int i = 0; i < d.elements().size(); ++i) {
+                CanvasElement &e = d.elements()[i];
+                const qint64 grp =
+                    symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(e.graId)).grpId;
+                if (!ids.contains(e.id) || e.locked || grp != clip.GRPID) {
+                    continue;
+                }
+                if (e.decision.policyRowId == clip.policyRowId && e.decision.POLID == clip.POLID &&
+                    e.decision.symbolFileId == clip.symbolFileId && e.decision.remark == clip.remark &&
+                    e.decision.GRPID == clip.GRPID) {
+                    continue;
+                }
+                e.decision.GRPID = clip.GRPID;
+                e.decision.policyRowId = clip.policyRowId;
+                e.decision.POLID = clip.POLID;
+                e.decision.symbolFileId = clip.symbolFileId;
+                e.decision.remark = clip.remark;
+                ++changed;
+            }
+            return changed;
+        });
+    });
+    menu.addSeparator();
+    QAction *rebind = menu.addAction(trPage("替换装置关联…"));
+    rebind->setObjectName(QStringLiteral("context.rebind"));
+    rebind->setEnabled(!ids.isEmpty());
+    connect(rebind, &QAction::triggered, this, [this, ids]() {
+        SameModelCopyDialog dialog(m_editor, &m_document, m_catalog, this, ids, true);
+        dialog.exec();
+    });
+    QAction *copy = menu.addAction(trPage("按间隔复制…"));
+    copy->setObjectName(QStringLiteral("context.sameModelCopy"));
+    connect(copy, &QAction::triggered, this, [this]() {
+        SameModelCopyDialog dialog(m_editor, &m_document, m_catalog, this);
+        dialog.exec();
+    });
+    menu.exec(screenPos);
 }
 
 void PicturePage::onSelectionChanged() {

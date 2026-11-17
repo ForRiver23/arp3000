@@ -20,6 +20,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QSet>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -431,7 +432,7 @@ void PreviewPanel::setPointValue(bool digital, qint64 signalId, double value) {
 }
 
 SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *document, StorePointCatalog *catalog,
-                                         QWidget *parent)
+                                         QWidget *parent, const QStringList &onlyIds, bool rebind)
     : QDialog(parent),
       m_editor(editor),
       m_document(document),
@@ -442,24 +443,42 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
       m_model(new RemapPreviewModel(this)),
       m_status(new QLabel(this)),
       m_apply(nullptr),
-      m_template(new SameModelTemplate) {
-    setWindowTitle(trPanel("按间隔复制"));
+      m_template(new SameModelTemplate),
+      m_onlyIds(onlyIds),
+      m_rebind(rebind) {
+    setWindowTitle(rebind ? trPanel("替换装置关联") : trPanel("按间隔复制"));
     const SameModelCopyService service(catalog);
     const QList<qint64> sources = service.sourceEquipIdsOnDiagram(*document);
+    // 只处理选中的图元时，源设备只列选中的图元关联的设备。
+    QSet<qint64> selected;
+    for (int i = 0; i < document->sceneData().elements().size(); ++i) {
+        const CanvasElement &e = document->sceneData().elements().at(i);
+        if (onlyIds.contains(e.id)) {
+            const PointBinding *b = document->sceneData().bindingForElement(e.id);
+            selected.insert(e.equipId);
+            if (b != nullptr) {
+                selected.insert(b->equipId);
+            }
+        }
+    }
     for (int i = 0; i < sources.size(); ++i) {
+        if (!onlyIds.isEmpty() && !selected.contains(sources.at(i))) {
+            continue;
+        }
         CfgEquipRow row;
         catalog->findEquip(sources.at(i), &row);
-        m_source->addItem(QStringLiteral("%1（%2）").arg(row.EQUIPNAME).arg(sources.at(i)), sources.at(i));
+        m_source->addItem(row.EQUIPNAME.isEmpty() ? QString::number(sources.at(i)) : row.EQUIPNAME,
+                          sources.at(i));
     }
     m_rows->setModel(m_model);
     m_rows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_status->setWordWrap(true);
     QFormLayout *form = new QFormLayout;
-    form->addRow(trPanel("从（画面上已有的设备）"), m_source);
-    form->addRow(trPanel("复制到（同型号的设备）"), m_target);
+    form->addRow(rebind ? trPanel("原设备") : trPanel("从（画面上已有的设备）"), m_source);
+    form->addRow(rebind ? trPanel("换成（同型号的设备）") : trPanel("复制到（同型号的设备）"), m_target);
     QPushButton *previewButton = new QPushButton(trPanel("预览"), this);
     QDialogButtonBox *buttons = new QDialogButtonBox(this);
-    m_apply = buttons->addButton(trPanel("复制"), QDialogButtonBox::AcceptRole);
+    m_apply = buttons->addButton(rebind ? trPanel("替换") : trPanel("复制"), QDialogButtonBox::AcceptRole);
     buttons->addButton(trPanel("取消"), QDialogButtonBox::RejectRole);
     m_apply->setEnabled(false);
     QVBoxLayout *root = new QVBoxLayout(this);
@@ -493,7 +512,7 @@ void SameModelCopyDialog::refillTargets() {
     }
     const SameModelCopyService service(m_catalog);
     QString error;
-    if (!service.buildTemplate(*m_document, source, QStringList(), m_template, &error)) {
+    if (!service.buildTemplate(*m_document, source, m_onlyIds, m_template, &error)) {
         m_status->setText(error);
         return;
     }
@@ -502,7 +521,8 @@ void SameModelCopyDialog::refillTargets() {
         EquipModelKey key;
         if (equips.at(i).EQUIPID != source && m_catalog->resolveEquipModelKey(equips.at(i).EQUIPID, &key) &&
             key.equipType == m_template->modelKey.equipType && key.unitModelId == m_template->modelKey.unitModelId) {
-            m_target->addItem(QStringLiteral("%1（%2）").arg(equips.at(i).EQUIPNAME).arg(equips.at(i).EQUIPID),
+            m_target->addItem(equips.at(i).EQUIPNAME.isEmpty() ? QString::number(equips.at(i).EQUIPID)
+                                                                : equips.at(i).EQUIPNAME,
                               equips.at(i).EQUIPID);
         }
     }
@@ -521,8 +541,11 @@ void SameModelCopyDialog::preview() {
     }
     m_model->setRows(rows);
     const int missing = countMissingRemapRows(rows);
-    m_status->setText(missing > 0 ? trPanel("%1 个点在目标设备上找不到对应的点，不能复制。").arg(missing)
-                                  : trPanel("%1 个点全部能对上。").arg(rows.size()));
+    m_status->setText(missing > 0
+                          ? (m_rebind ? trPanel("%1 个点在目标设备上找不到对应的点，不能替换。")
+                                      : trPanel("%1 个点在目标设备上找不到对应的点，不能复制。"))
+                                .arg(missing)
+                          : trPanel("%1 个点全部能对上。").arg(rows.size()));
     m_apply->setEnabled(missing == 0);
 }
 
@@ -531,6 +554,15 @@ void SameModelCopyDialog::confirm() {
     const CanvasSceneData before = m_document->sceneData();
     QString error;
     const SameModelCopyService service(m_catalog);
+    if (m_rebind) {
+        if (!service.applyRebind(m_document, *m_template, target, m_model->rows(), &error)) {
+            m_status->setText(error);
+            return;
+        }
+        m_editor->commitLiveEdit(trPanel("替换装置关联"), before);
+        accept();
+        return;
+    }
     const qreal offset = m_editor->gridStep() * 4.0;
     if (!service.applyCopy(m_document, *m_template, target, m_model->rows(), QPointF(offset, offset), &error)) {
         m_status->setText(error);

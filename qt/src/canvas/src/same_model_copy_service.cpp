@@ -3,6 +3,7 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_i18n.h"
 
+#include <QHash>
 #include <QMap>
 #include <QSet>
 #include <QtGlobal>
@@ -354,6 +355,92 @@ bool SameModelCopyService::previewRemap(const CanvasDocument &document,
         }
     }
     return true;
+}
+
+bool SameModelCopyService::applyRebind(CanvasDocument *document,
+                                       const SameModelTemplate &tpl,
+                                       qint64 targetEquipId,
+                                       const QList<SameModelRemapRow> &rows,
+                                       QString *error) const
+{
+    if (document == 0 || catalog_ == 0) {
+        if (error != 0) {
+            *error = canvasTr("文档为空");
+        }
+        return false;
+    }
+    if (countMissingRemapRows(rows) > 0) {
+        if (error != 0) {
+            *error = canvasTr("无法替换：请先处理预览中缺失的点");
+        }
+        return false;
+    }
+    // 源点（表名 + 信号号）→ 目标点。
+    QHash<QString, SameModelRemapRow> byPoint;
+    for (int r = 0; r < rows.size(); ++r) {
+        if (rows.at(r).targetEquipId == targetEquipId) {
+            byPoint.insert(rows.at(r).tableName + QLatin1Char(':') + QString::number(rows.at(r).sourceSignalId),
+                           rows.at(r));
+        }
+    }
+    const auto find = [&byPoint](PointTableKind kind, qint64 signalId, SameModelRemapRow *row) {
+        const QString key = pointTableName(kind) + QLatin1Char(':') + QString::number(signalId);
+        if (!byPoint.contains(key)) {
+            return false;
+        }
+        *row = byPoint.value(key);
+        return true;
+    };
+    CfgEquipRow source;
+    CfgEquipRow target;
+    catalog_->findEquip(tpl.sourceEquipId, &source);
+    catalog_->findEquip(targetEquipId, &target);
+    CanvasSceneData &data = document->sceneData();
+    int changed = 0;
+    for (int i = 0; i < tpl.elements.size(); ++i) {
+        const QString id = tpl.elements.at(i).sourceElementId;
+        for (int e = 0; e < data.elements().size(); ++e) {
+            CanvasElement &element = data.elements()[e];
+            if (element.id != id) {
+                continue;
+            }
+            SameModelRemapRow row;
+            if (element.decision.signalId > 0 && find(element.decision.signalKind, element.decision.signalId, &row)) {
+                element.decision.signalId = row.targetSignalId;
+                ++changed;
+            }
+            if (element.hideLink.signalId > 0 && find(element.hideLink.tableKind, element.hideLink.signalId, &row)) {
+                element.hideLink.signalId = row.targetSignalId;
+                element.hideLink.signalName = row.targetSignalName;
+                ++changed;
+            }
+            if (element.equipId == tpl.sourceEquipId) {
+                element.equipId = targetEquipId;
+                if (!source.EQUIPNAME.isEmpty() && element.label == source.EQUIPNAME) {
+                    element.label = target.EQUIPNAME;
+                }
+                ++changed;
+            }
+            PointBinding *binding = data.bindingForElement(id);
+            if (binding != 0 && binding->signalId > 0 && find(binding->tableKind, binding->signalId, &row)) {
+                binding->signalId = row.targetSignalId;
+                binding->signalName = row.targetSignalName;
+                binding->pointId = row.targetPointId;
+                binding->equipId = targetEquipId;
+                qint64 unitId = 0;
+                qint64 unitModelId = 0;
+                if (catalog_->lookupBindingMeta(binding->tableKind, row.targetSignalId, 0, 0, &unitId, &unitModelId)) {
+                    binding->unitId = unitId;
+                    binding->unitModelId = unitModelId;
+                }
+                ++changed;
+            }
+        }
+    }
+    if (changed == 0 && error != 0) {
+        *error = canvasTr("选中的图元没有可替换的关联");
+    }
+    return changed > 0;
 }
 
 bool SameModelCopyService::applyCopy(CanvasDocument *document,

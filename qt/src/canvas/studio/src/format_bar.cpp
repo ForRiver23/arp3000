@@ -351,6 +351,42 @@ bool FormatBar::apply(const QString &text, const ElementChange &element, const W
     });
 }
 
+bool FormatBar::applyTextStyle(const QFont &font, const QColor &color) {
+    const QString family = font.family();
+    const int size = font.pointSize() > 0 ? font.pointSize() : 0;
+    const bool bold = font.bold();
+    const bool italic = font.italic();
+    const bool underline = font.underline();
+    return apply(trFormat("设置文字样式"),
+                 [=](CanvasElement &e) {
+                     bool changed = false;
+                     if (hasText(e)) {
+                         changed = assign(&e.style.fontFamily, family) || changed;
+                         changed = assign(&e.style.fontPointSize, size) || changed;
+                         changed = assign(&e.style.bold, bold) || changed;
+                         changed = assign(&e.style.italic, italic) || changed;
+                         changed = assign(&e.style.underline, underline) || changed;
+                         if (color.isValid()) {
+                             changed = assign(&e.style.textColor, color) || changed;
+                         }
+                         return changed;
+                     }
+                     if (isShape(e)) {
+                         return false;
+                     }
+                     changed = assign(&e.nameLabel.styled, true) || changed;
+                     changed = assign(&e.nameLabel.fontFamily, family) || changed;
+                     changed = assign(&e.nameLabel.fontPointSize, size) || changed;
+                     changed = assign(&e.nameLabel.bold, bold) || changed;
+                     changed = assign(&e.nameLabel.italic, italic) || changed;
+                     if (color.isValid()) {
+                         changed = assign(&e.nameLabel.color, color) || changed;
+                     }
+                     return changed;
+                 },
+                 WireChange());
+}
+
 void FormatBar::pickColor(int which) {
     const char *titles[] = {"文字颜色", "线条颜色", "填充颜色"};
     const QColor start = m_colors[which].isValid() ? m_colors[which] : QColor(255, 255, 255);

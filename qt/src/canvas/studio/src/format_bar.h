@@ -9,6 +9,7 @@
 #include <functional>
 
 class QComboBox;
+class QFont;
 class QFontComboBox;
 class QToolButton;
 
@@ -35,6 +36,9 @@ public:
 
     /* 画面内容变了（图层增删、撤销）或选中变了：重填图层，按选中的对象显示各项。 */
     void refresh();
+    /* 右键「文字样式…」：给选中的对象一次设字体、字号、粗体、斜体、下划线和文字颜色（color 无效时
+     * 不改颜色），一条撤销记录。没有可改的返回 false。 */
+    bool applyTextStyle(const QFont &font, const QColor &color);
 
 private:
     typedef std::function<bool(CanvasElement &)> ElementChange;

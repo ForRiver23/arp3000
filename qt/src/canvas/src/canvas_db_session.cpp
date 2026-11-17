@@ -380,12 +380,12 @@ QList<RtUnitInfoRow> MockCanvasDbSession::unitInfos() const { return unitInfos_;
 
 bool MockCanvasDbSession::findEquip(qint64 equipId, CfgEquipRow *row) const
 {
-    if (row == 0) {
-        return false;
-    }
+    // row 可以为空，只问有没有这台设备（与 StorePointCatalog 一样）。
     for (int i = 0; i < equipRows_.size(); ++i) {
         if (equipRows_.at(i).EQUIPID == equipId) {
-            *row = equipRows_.at(i);
+            if (row != 0) {
+                *row = equipRows_.at(i);
+            }
             return true;
         }
     }

@@ -45,6 +45,8 @@ public:
     void refreshWires();
     // 连线图元的连线号；不是连线时为空。编辑画面据此取选中的连线。
     static QString wireIdOf(const QGraphicsItem *item);
+    // 右键点了起点端子、还没点终点（编辑画面的右键菜单这时不弹）。
+    bool wiringInProgress() const { return wireStartNode_ != 0; }
 
     // 图元的显示状态（合、分、不定、检修、通讯中断）。只影响绘制，不入库；实时数据接入后由调用方设置。
     void setElementState(const QString &elementId, symbols::SymbolState state);

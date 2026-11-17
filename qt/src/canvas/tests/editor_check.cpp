@@ -1,4 +1,7 @@
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/same_model_copy_service.h"
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/canvas_db_session.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
@@ -576,6 +579,74 @@ void testRoundTrip()
 
 } // namespace
 
+/* 原位替换装置关联（用户 2026-11-17）：画好一台设备的图元，换成同型号的另一台，图元不复制、不挪，
+ * 绑点换成目标设备同一点号的点，设备号和设备名跟着换。 */
+void testRebind()
+{
+    MockCanvasDbSession catalog;
+    QString error;
+    catalog.open(&error);
+    catalog.seedDefaults();
+    // 目标：设备 101 的一个遥信；源：另一个同点号的遥信，绑点记在设备 100 上（绑点上的设备号就算归属）。
+    const PointTableKind kind = PointTableKind::RtDigital;
+    qint64 sourceSignal = 0;
+    qint64 targetSignal = 0;
+    const QList<RtDigitalRow> digitals = catalog.digitalRows();
+    for (int k = 0; k < digitals.size() && sourceSignal == 0; ++k) {
+        for (int i = 0; digitals.at(k).EQUIPID == 101 && i < digitals.size(); ++i) {
+            if (digitals.at(i).EQUIPID != 101 && digitals.at(i).POINTID == digitals.at(k).POINTID) {
+                sourceSignal = digitals.at(i).YXSIGNALID;
+                targetSignal = digitals.at(k).YXSIGNALID;
+                break;
+            }
+        }
+    }
+    expect(sourceSignal > 0 && targetSignal > 0, QStringLiteral("示例点表有两台同型号设备的同号点"));
+    if (sourceSignal == 0) {
+        return;
+    }
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement lamp;
+    lamp.id = QStringLiteral("lamp");
+    lamp.layerId = data.layers().first().id;
+    lamp.kind = QStringLiteral("symbol");
+    lamp.graId = 4002;
+    lamp.label = QStringLiteral("EQ-100");
+    lamp.equipId = 100;
+    lamp.x = 40.0;
+    lamp.y = 60.0;
+    data.elements().append(lamp);
+    PointBinding binding;
+    binding.elementId = lamp.id;
+    binding.tableKind = kind;
+    binding.signalId = sourceSignal;
+    binding.equipId = 100;
+    for (int i = 0; i < digitals.size(); ++i) {
+        if (digitals.at(i).YXSIGNALID == sourceSignal) {
+            binding.pointId = digitals.at(i).POINTID;
+        }
+    }
+    data.bindings().append(binding);
+
+    const SameModelCopyService service(&catalog);
+    SameModelTemplate tpl;
+    expect(service.buildTemplate(document, 100, QStringList() << lamp.id, &tpl, &error),
+           QStringLiteral("按选中的图元建模板：") + error);
+    QList<SameModelRemapRow> rows;
+    expect(service.previewRemap(document, tpl, 101, &rows, &error) && countMissingRemapRows(rows) == 0,
+           QStringLiteral("预览到同型号的设备没有缺点：") + error);
+    expect(service.applyRebind(&document, tpl, 101, rows, &error), QStringLiteral("原位替换：") + error);
+    const CanvasElement &after = data.elements().first();
+    const PointBinding *rebound = data.bindingForElement(lamp.id);
+    expect(data.elements().size() == 1 && after.x == 40.0 && after.y == 60.0,
+           QStringLiteral("原位替换不复制、不挪图元"));
+    expect(rebound != nullptr && rebound->signalId == targetSignal && rebound->equipId == 101 &&
+               after.equipId == 101 && after.label == QStringLiteral("EQ-101"),
+           QStringLiteral("绑点、设备号、设备名换成目标设备的"));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -585,6 +656,7 @@ int main(int argc, char **argv)
     testFindAndBind();
     testAssociation();
     testRoundTrip();
+    testRebind();
 
     if (failures != 0) {
         return 1;

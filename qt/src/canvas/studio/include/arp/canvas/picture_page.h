@@ -2,6 +2,7 @@
 #define ARP_CANVAS_PICTURE_PAGE_H
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/element_decision.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/voltage_inference.h"
 #include "arp/studio/config_page.h"
@@ -110,6 +111,8 @@ private slots:
     void onSelectionChanged();
     void onCursorMoved(const QPointF &scenePos);
     void onNudge(int cellsX, int cellsY);
+    /* 编辑画布的右键菜单：属性、文字样式、复制 / 粘贴决策样式、替换装置关联、按间隔复制。 */
+    void onContextMenu(const QPoint &screenPos, const QString &elementId);
 
 private:
     void buildActions();
@@ -153,6 +156,9 @@ private:
     bool m_cursorKnown;
     EquipVoltageMap m_equipVoltages;
     bool m_voltagesChecked;
+    // 右键「复制决策样式」记下的策略（不含信号），「粘贴决策样式」给选中的同组图元。
+    ElementDecisionConfig m_decisionClip;
+    bool m_hasDecisionClip;
 };
 
 }  // namespace canvas

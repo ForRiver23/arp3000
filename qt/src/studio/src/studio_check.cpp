@@ -69,6 +69,8 @@
 #include <QTextStream>
 #include <QMenu>
 #include <QToolBar>
+#include <QGraphicsSceneContextMenuEvent>
+#include <QTimer>
 #include <QToolBox>
 #include <QToolButton>
 #include <QUndoStack>
@@ -957,6 +959,45 @@ void checkAnalogDialog(StudioApp *app, StudioWindow *window, arp::canvas::Pictur
 }
 
 /* 每种图元双击打开自己的属性窗：标题、页签按种类。 */
+/* 编辑画布的右键菜单（用户 2026-11-17「右键批量修改文字式样与决策式样及间隔关联」）：点在图元上
+ * 有属性、文字样式、复制 / 粘贴决策样式、替换装置关联、按间隔复制；右键点在端子上是连线，不弹菜单。 */
+void checkCanvasMenu(arp::canvas::PicturePage *page) {
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    QString device;
+    for (int i = 0; i < data.elements().size() && device.isEmpty(); ++i) {
+        if (arp::canvas::shapeKindOf(data.elements().at(i)).isEmpty()) {
+            device = data.elements().at(i).id;
+        }
+    }
+    const QRectF rect = page->elementRect(device);
+    QStringList shown;
+    QTimer::singleShot(0, [&shown]() {
+        QMenu *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (menu != nullptr) {
+            const QList<QAction *> actions = menu->actions();
+            for (int i = 0; i < actions.size(); ++i) {
+                shown << actions.at(i)->objectName();
+            }
+            menu->close();
+        }
+    });
+    // 点在图元正中（不在端子上）。
+    QGraphicsSceneContextMenuEvent event(QEvent::GraphicsSceneContextMenu);
+    event.setScenePos(rect.center());
+    event.setScreenPos(view->mapToGlobal(view->mapFromScene(rect.center())));
+    QApplication::sendEvent(view->scene(), &event);
+    settle();
+    const char *wanted[] = {"context.properties", "context.textStyle", "context.copyDecision",
+                            "context.pasteDecision", "context.rebind", "context.sameModelCopy"};
+    bool all = !shown.isEmpty();
+    for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); ++i) {
+        all = all && shown.contains(QLatin1String(wanted[i]));
+    }
+    expect(all, QStringLiteral("右键图元弹出菜单：属性、文字样式、决策样式、替换装置关联、按间隔复制"));
+    expect(page->selectedElements() == QStringList() << device, QStringLiteral("右键没选中的图元时先选中它"));
+}
+
 /* 格式工具栏（用户 2026-11-17 的 NS3000 工具栏截图、「线宽线形需要能够配置」）：选中设备图元和连线
  * 一起改线宽、线型，一条撤销记录；文字改粗体和字号；字体、颜色、图层这几项都在。 */
 void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
@@ -1129,6 +1170,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkAnalogDialog(app, window, page);
     checkDialogKinds(page);
     checkFormatBar(window, page);
+    checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();
     settle();
 }

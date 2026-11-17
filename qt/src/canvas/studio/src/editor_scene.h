@@ -74,9 +74,12 @@ signals:
     void backgroundDoubleClicked();
     /* 左键双击图元的名称标注：画面页据此弹出文字属性窗。 */
     void nameLabelDoubleClicked(const QString &elementId);
+    /* 右键（不在端子上、不在连线中）：画面页弹出右键菜单。elementId 是点中的图元，空白处为空。 */
+    void contextMenuRequested(const QPoint &screenPos, const QString &elementId);
 
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
+    void contextMenuEvent(QGraphicsSceneContextMenuEvent *event) override;
     void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
     void mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) override;

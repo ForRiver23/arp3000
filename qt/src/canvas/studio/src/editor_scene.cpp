@@ -12,6 +12,7 @@
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGraphicsRectItem>
+#include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QHash>
@@ -712,6 +713,22 @@ void EditorScene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
     if (m_editable && m_document->sceneData().wires().size() != wires) {
         m_editor->commitLiveEdit(trScene("连线"), m_before);
     }
+}
+
+void EditorScene::contextMenuEvent(QGraphicsSceneContextMenuEvent *event) {
+    // 右键在端子上是连线（起点或终点），连线进行中也不弹菜单。
+    const QList<QGraphicsItem *> hits = items(event->scenePos());
+    for (int i = 0; i < hits.size(); ++i) {
+        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(hits.at(i));
+        if (node != nullptr && node->portAt(event->scenePos()) >= 0) {
+            return;
+        }
+    }
+    if (wiringInProgress() || !m_editable) {
+        return;
+    }
+    emit contextMenuRequested(event->screenPos(), elementIdAt(event->scenePos()));
+    event->accept();
 }
 
 QString EditorScene::elementIdAt(const QPointF &scenePos) const {

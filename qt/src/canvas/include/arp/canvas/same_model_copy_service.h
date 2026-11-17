@@ -92,6 +92,15 @@ public:
                    const QPointF &pasteOffset,
                    QString *error) const;
 
+    /* 原位替换（用户 2026-11-17「10 个同型号装置画一张图信号点一致，替换不同装置点位不变化」）：
+     * 模板里的图元不复制、不挪位置，绑点、决策信号、隐藏关联换成目标设备上同一点号的点，图元的设备
+     * 换成目标设备，名称是源设备名的换成目标设备名。rows 是 previewRemap 对这个目标的结果，有缺点时不改。 */
+    bool applyRebind(CanvasDocument *document,
+                     const SameModelTemplate &tpl,
+                     qint64 targetEquipId,
+                     const QList<SameModelRemapRow> &rows,
+                     QString *error) const;
+
     QList<qint64> sourceEquipIdsOnDiagram(const CanvasDocument &document) const;
 
     QList<CfgEquipRow> targetEquipsSameModel(const SameModelTemplate &tpl) const;
