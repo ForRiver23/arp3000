@@ -85,9 +85,10 @@ QColor SymbolColors::manualSet() { return QColor(0, 150, 255); }
 
 QColor SymbolColors::manualBlocked() { return QColor(255, 140, 0); }
 
-QColor SymbolColors::panel(bool onDark) { return onDark ? QColor(38, 46, 58) : QColor(232, 236, 241); }
+// 黑底上的面板是纯黑、边框是墨色，不用灰色（用户 2026-11-17「不要使用灰色，背景默认为纯黑」）。
+QColor SymbolColors::panel(bool onDark) { return onDark ? QColor(0, 0, 0) : QColor(232, 236, 241); }
 
-QColor SymbolColors::bezel(bool onDark) { return onDark ? QColor(128, 140, 156) : QColor(110, 120, 134); }
+QColor SymbolColors::bezel(bool onDark) { return onDark ? ink(true) : QColor(110, 120, 134); }
 
 QColor SymbolColors::chartFace() { return QColor(252, 252, 252); }
 

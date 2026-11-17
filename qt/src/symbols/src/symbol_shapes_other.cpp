@@ -246,58 +246,71 @@ void paintSignalLamp(ShapeContext &ctx)
     p->drawArc(arc, 100 * 16, 70 * 16);
 }
 
-/* 压板的接线柱：铜色圆柱头加一字槽。 */
-void drawPost(QPainter *p, const QPointF &c, qreal radius, const QColor &ink, qreal w)
-{
-    p->setPen(roundPen(ink, w * 0.6));
-    p->setBrush(ui::SymbolColors::brass());
-    p->drawEllipse(c, radius, radius);
-    p->setPen(roundPen(ink, w * 0.6));
-    p->drawLine(c + QPointF(-radius * 0.55, radius * 0.55), c + QPointF(radius * 0.55, -radius * 0.55));
-}
-
-/* 压板（投入退出、软压板、硬压板）：两个接线柱，一根连片。投入（合）连片接通两柱、红色；
- * 退出（分）连片绕左柱抬起、绿色；不定品红；未接数据时按投入画墨色。
- * plate：画底板外框，dashed 为真时虚线（软压板）。 */
-void paintStrapShape(ShapeContext &ctx, bool plate, bool dashed)
+/* 硬压板（用户 2026-11-17 给的 NS3000 示例）：竖着的胶囊形连接片，上下两道深色横纹是两头的螺钉。
+ * 合（投入）时连接片竖直接通上下两个接线柱，红色；分（退出）时绕下端螺钉向左摆开约 35°、绿色，
+ * 上面露出空着的接线柱；不定品红，摆开一半。未接数据时按投入画墨色。 */
+void paintHardStrap(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
     const QRectF r = ctx.rect();
     const qreal w = ctx.weight();
     const QColor ink = ctx.ink();
-    if (plate) {
-        QPen edge = roundPen(ink, w * 0.9);
-        if (dashed) {
-            edge.setStyle(Qt::DashLine);
-        }
-        p->setPen(edge);
-        p->setBrush(Qt::NoBrush);
-        const qreal inset = w * 0.6;
-        p->drawRoundedRect(r.adjusted(inset, inset, -inset, -inset), r.height() * 0.18,
-                           r.height() * 0.18);
-    }
-    const qreal radius = qMin(r.height() * 0.17, r.width() * 0.1);
-    const QPointF left = at(r, 0.22, 0.58);
-    const QPointF right = at(r, 0.78, 0.58);
-    const qreal length = right.x() - left.x();
+    const qreal width = qMin(r.width() * 0.46, r.height() * 0.3);
+    const qreal length = r.height() * 0.84;
+    const QPointF pivot(r.center().x(), r.center().y() + length / 2.0 - width / 2.0);
+    const QPointF top(r.center().x(), r.center().y() - length / 2.0 + width / 2.0);
     qreal angle = 0.0;
     if (ctx.state() == SymbolState::Open) {
-        angle = -28.0;
+        angle = -35.0;
     } else if (ctx.state() == SymbolState::Indeterminate) {
-        angle = -13.0;
+        angle = -17.0;
     }
-    // 连片：圆头长条，一头套在左柱上，绕左柱转。
+    if (angle != 0.0) {
+        // 摆开后上面的接线柱空着：一个空心小圆。
+        p->setPen(roundPen(ink, w * 0.8));
+        p->setBrush(Qt::NoBrush);
+        p->drawEllipse(top, width * 0.28, width * 0.28);
+    }
     p->save();
-    p->translate(left);
+    p->translate(pivot);
     p->rotate(angle);
-    const qreal thick = radius * 1.25;
-    p->setPen(roundPen(ink, w * 0.5));
+    const QRectF body(-width / 2.0, -(length - width / 2.0), width, length);
+    p->setPen(roundPen(ink, w * 0.6));
     p->setBrush(ctx.position());
-    p->drawRoundedRect(QRectF(-thick * 0.8, -thick / 2.0, length + thick * 1.6, thick), thick / 2.0,
-                       thick / 2.0);
+    p->drawRoundedRect(body, width / 2.0, width / 2.0);
+    p->setPen(roundPen(ui::SymbolColors::ledFace(), qMax<qreal>(1.0, width * 0.16)));
+    const qreal band = width * 0.32;
+    p->drawLine(QPointF(-band, -(length - width)), QPointF(band, -(length - width)));
+    p->drawLine(QPointF(-band, 0.0), QPointF(band, 0.0));
     p->restore();
-    drawPost(p, left, radius, ink, w);
-    drawPost(p, right, radius, ink, w);
+}
+
+/* 软压板（用户 2026-11-17 给的 NS3000 示例）：横着的哑铃，两头两个圆盘，中间一根粗连杆。合（投入）时
+ * 连杆接通、红色；分（退出）时连杆从中间断开、绿色；不定品红，连杆画虚线。未接数据时按投入画墨色。 */
+void paintSoftStrap(ShapeContext &ctx)
+{
+    QPainter *p = ctx.painter();
+    const QRectF r = ctx.rect();
+    const QColor color = ctx.position();
+    const qreal radius = qMin(r.height() * 0.36, r.width() * 0.2);
+    const QPointF left(r.left() + r.width() * 0.08 + radius, r.center().y());
+    const QPointF right(r.right() - r.width() * 0.08 - radius, r.center().y());
+    const qreal bar = radius * 0.9;
+    p->setPen(Qt::NoPen);
+    p->setBrush(color);
+    p->drawEllipse(left, radius, radius);
+    p->drawEllipse(right, radius, radius);
+    if (ctx.state() == SymbolState::Open) {
+        const qreal gap = (right.x() - left.x()) * 0.18;
+        p->drawRect(QRectF(QPointF(left.x(), left.y() - bar / 2.0), QPointF(r.center().x() - gap, left.y() + bar / 2.0)));
+        p->drawRect(QRectF(QPointF(r.center().x() + gap, left.y() - bar / 2.0), QPointF(right.x(), left.y() + bar / 2.0)));
+    } else if (ctx.state() == SymbolState::Indeterminate) {
+        QPen dashed(color, bar, Qt::DashLine, Qt::FlatCap);
+        p->setPen(dashed);
+        p->drawLine(left, right);
+    } else {
+        p->drawRect(QRectF(QPointF(left.x(), left.y() - bar / 2.0), QPointF(right.x(), left.y() + bar / 2.0)));
+    }
 }
 
 // ---- 运行状态 ----
@@ -390,10 +403,10 @@ void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind)
         paintSignalLamp(ctx);
         break;
     case SymbolKindSoftStrap:
-        paintStrapShape(ctx, true, true);
+        paintSoftStrap(ctx);
         break;
     case SymbolKindHardStrap:
-        paintStrapShape(ctx, true, false);
+        paintHardStrap(ctx);
         break;
     default:
         break;
@@ -409,7 +422,8 @@ void paintStatusShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look
         paintInterlock(ctx);
         break;
     case SymbolKindInOut:
-        paintStrapShape(ctx, false, false);
+        // 投入退出按压板的样子画（用户 2026-11-17「投入退出为压板样式」），同软压板。
+        paintSoftStrap(ctx);
         break;
     case SymbolKindClock:
         paintClock(ctx, look);
