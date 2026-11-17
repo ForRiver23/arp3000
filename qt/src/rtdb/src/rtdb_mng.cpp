@@ -1019,8 +1019,48 @@ struct RtdbMng::Impl {
         , bytes(0)
         , open(false)
         , shared(false)
+        , adopted(false)
         , pid(0)
     {
+    }
+
+    // 附着 segment（已设好键）上已有的段并校验。调用方须已持有 mutex。
+    WriteStatus attachExisting()
+    {
+        if (!segment.attach()) {
+            return segment.error() == QSharedMemory::NotFound ? kNoSegment : kSystemError;
+        }
+        const int size = segment.size();
+        unsigned char *data = static_cast<unsigned char *>(segment.data());
+        if (data == nullptr || size < static_cast<int>(sizeof(ShmHeader))) {
+            segment.detach();
+            return kBadLayout;
+        }
+        // 无人使用的残留段（Linux 上宿主被强制结束后留下的）按段不存在处理，与 Windows 一致。
+        // 分离后挂接数为 0，Qt 随即删除它。
+        if (orphanedSegment(segment)) {
+            segment.detach();
+            return kNoSegment;
+        }
+        // 校验头要在锁内做，否则可能读到创建方写到一半的头。
+        const int self = currentPid();
+        if (!acquireShared(data, self)) {
+            segment.detach();
+            return kSystemError;
+        }
+        const bool valid = headerUsable(data, static_cast<std::uint64_t>(size));
+        const std::uint32_t total = valid ? shmHeader(data)->totalBytes : 0;
+        releaseShared(data, self);
+        if (!valid) {
+            segment.detach();
+            return kBadLayout;
+        }
+        block = data;
+        bytes = total;
+        open = true;
+        shared = true;
+        pid = self;
+        return kOk;
     }
 
     ~Impl()
@@ -1040,6 +1080,7 @@ struct RtdbMng::Impl {
         bytes = 0;
         open = false;
         shared = false;
+        adopted = false;
     }
 
     QMutex mutex;
@@ -1047,6 +1088,8 @@ struct RtdbMng::Impl {
     std::uint32_t bytes;
     bool open;
     bool shared;
+    // createShared 接管了已有的段（宿主重启时别的进程还附着着），见 RtdbMng::adoptedSegment。
+    bool adopted;
     // 写进锁字的进程号，建段、附着时取一次，免得每次加锁都做一次系统调用。
     int pid;
     QSharedMemory segment;
@@ -1135,13 +1178,25 @@ WriteStatus RtdbMng::createShared(const std::string &instanceName, const Capacit
     }
     impl_->segment.setKey(name);
     bool created = impl_->segment.create(static_cast<int>(layout.total));
-    if (!created && impl_->segment.error() == QSharedMemory::AlreadyExists
-        && reclaimOrphan(&impl_->segment)) {
+    // 先记下建段失败的原因：reclaimOrphan 会附着、分离一次，把 error() 换掉。
+    bool exists = !created && impl_->segment.error() == QSharedMemory::AlreadyExists;
+    if (exists && reclaimOrphan(&impl_->segment)) {
         created = impl_->segment.create(static_cast<int>(layout.total));
+        exists = !created && impl_->segment.error() == QSharedMemory::AlreadyExists;
+    }
+    if (exists) {
+        // 同名段还有进程附着着：宿主重启了，前置、scada 等还在用这个段。接管它接着当宿主，
+        // 段里的断面、队列都不动，现场数据不断、不跳；容量以现有段为准。
+        // 布局对不上（只换了一部分程序的版本）时返回 kBadLayout，要先停掉全部进程。
+        const WriteStatus adopted = impl_->attachExisting();
+        if (adopted == kOk) {
+            impl_->adopted = true;
+            return kOk;
+        }
+        return adopted == kBadLayout ? kBadLayout : kAlreadyOpen;
     }
     if (!created) {
-        return impl_->segment.error() == QSharedMemory::AlreadyExists ? kAlreadyOpen
-                                                                      : kSystemError;
+        return kSystemError;
     }
     // 新段由系统清零，锁字为零。先占锁再写头，附着方要么拿不到锁，要么看到写完的头。
     unsigned char *block = static_cast<unsigned char *>(impl_->segment.data());
@@ -1173,39 +1228,13 @@ WriteStatus RtdbMng::attachShared(const std::string &instanceName)
     if (!hostSegmentPresent(impl_->segment)) {
         return kNoSegment;
     }
-    if (!impl_->segment.attach()) {
-        return impl_->segment.error() == QSharedMemory::NotFound ? kNoSegment : kSystemError;
-    }
-    const int size = impl_->segment.size();
-    unsigned char *block = static_cast<unsigned char *>(impl_->segment.data());
-    if (block == nullptr || size < static_cast<int>(sizeof(ShmHeader))) {
-        impl_->segment.detach();
-        return kBadLayout;
-    }
-    // 无人使用的残留段（Linux 上宿主被强制结束后留下的）按段不存在处理，与 Windows 一致。
-    // 分离后挂接数为 0，Qt 随即删除它。
-    if (orphanedSegment(impl_->segment)) {
-        impl_->segment.detach();
-        return kNoSegment;
-    }
-    // 校验头要在锁内做，否则可能读到创建方写到一半的头。
-    if (!acquireShared(block, currentPid())) {
-        impl_->segment.detach();
-        return kSystemError;
-    }
-    const bool valid = headerUsable(block, static_cast<std::uint64_t>(size));
-    const std::uint32_t total = valid ? shmHeader(block)->totalBytes : 0;
-    releaseShared(block, currentPid());
-    if (!valid) {
-        impl_->segment.detach();
-        return kBadLayout;
-    }
-    impl_->block = block;
-    impl_->bytes = total;
-    impl_->open = true;
-    impl_->shared = true;
-    impl_->pid = currentPid();
-    return kOk;
+    return impl_->attachExisting();
+}
+
+bool RtdbMng::adoptedSegment() const
+{
+    Impl::Access access(impl_);
+    return access.held() && usable() && impl_->adopted;
 }
 
 void RtdbMng::close()

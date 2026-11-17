@@ -306,7 +306,10 @@ public:
     WriteStatus open(const Capacity &capacity);
 
     // 跨进程后端。宿主调用一次：建段、写布局头。
+    // 同名段还有别的进程附着着（宿主重启了，前置、scada 等还在用）时不新建，接管这个段：断面、队列不动，
+    // 现场数据不断，容量以现有段为准，adoptedSegment() 为真。布局对不上（只换了一部分程序）返回 kBadLayout。
     WriteStatus createShared(const std::string &instanceName, const Capacity &capacity);
+    bool adoptedSegment() const;
     // 其他进程调用：只附着已有段，校验版本、容量头和布局，不创建。
     WriteStatus attachShared(const std::string &instanceName);
 

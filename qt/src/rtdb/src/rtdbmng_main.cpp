@@ -312,7 +312,12 @@ const char *createFailureText(arp::rtdb::WriteStatus status)
     case arp::rtdb::kNoMemory:
         return "not enough memory for the shared segment";
     case arp::rtdb::kSystemError:
-        return "shared memory system call failed (segment of the same name still in use?)";
+        return "shared memory system call failed";
+    case arp::rtdb::kBadLayout:
+        return "a segment of another layout version is still in use by running processes: "
+               "stop all arp processes before starting this version";
+    case arp::rtdb::kAlreadyOpen:
+        return "a segment of the same name is in use and cannot be taken over";
     default:
         return "shared segment not created";
     }
@@ -390,6 +395,12 @@ int runHost(const HostOptions &options)
         return 1;
     }
 
+    if (db.adoptedSegment()) {
+        // 宿主重启而前置、scada 等还附着着：接着用原来的段，断面和队列不动；容量是原来的。
+        std::printf("%s adopted the existing segment still in use, capacity %s\n", kProgramName,
+                    arp::rtdb::capacityText(db.capacity()).c_str());
+        std::fflush(stdout);
+    }
     installStopHandlers();
     // 就绪之前先发布一次配置版本：随后启动的进程装配置时段头里已经有版本。
     const bool watchConfig = !options.dbConfig.isEmpty() && options.configPollMs > 0;

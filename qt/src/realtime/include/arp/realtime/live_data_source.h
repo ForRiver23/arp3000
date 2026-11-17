@@ -114,7 +114,8 @@ class RtdbLiveDataSource : public LiveDataSource {
 public:
     RtdbLiveDataSource();
 
-    /* 附着到宿主已建立的共享段。失败时 error 给出原因，且 isAttached() 为假。 */
+    /* 附着到宿主已建立的共享段。失败时 error 给出原因，且 isAttached() 为假。已经附着时：现场数据还在刷新
+     * 就直接返回真；心跳停了就先分离再附着（接回原段，或后台全部重启后接到新段），人机的重连靠它。 */
     bool attach(const QString &instanceName, QString *error);
     bool isAttached() const;
 

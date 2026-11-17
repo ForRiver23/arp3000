@@ -10,6 +10,7 @@
 //      c. 同一个库加 --analog、--yx-queue：显式项覆盖，遥测队列跟着新的遥测上限；
 //      d. 配置文件不存在：标准错误说明原因，退回缺省容量，照常建段；
 //      e. 容量大到一个段装不下：建段失败，退出码 1，标准错误说明原因。
+//   5. 宿主重启时段还在用：宿主被强制结束，本进程仍附着并写着值；新宿主接管原来的段（不新建），值还在。
 //   4. 配置版本（布局 14）：宿主带 --db-config 常驻时把库里的改库版本写进段头，库里加了一个版本，
 //      段头跟着变、计数加一；现场数据心跳停了超过 10 秒算停了，从没写过不算。
 // 实例名都用 --instance-auto（进程号加随机后缀），库在 QTemporaryDir 里，自检隔离。
@@ -453,6 +454,55 @@ void checkConfigVersion(const QString &host, const QString &ini)
     expectContains(out, QStringLiteral("config version=7"), "config: host logs the new version");
 }
 
+void checkAdopt(const QString &host)
+{
+    const QString instance = QStringLiteral("rtdb_adopt_%1_%2")
+                                 .arg(QCoreApplication::applicationPid())
+                                 .arg(QRandomGenerator::global()->generate(), 8, 16,
+                                      QLatin1Char('0'));
+    const QStringList args = QStringList() << QStringLiteral("--instance") << instance
+                                           << QStringLiteral("--analog") << QStringLiteral("64")
+                                           << QStringLiteral("--run-for-ms")
+                                           << QStringLiteral("15000");
+    QProcess first;
+    first.start(host, args);
+    expectTrue(waitForReady(&first, kHostTimeoutMs), "adopt: first host ready");
+    RtdbMng &db = RtdbMng::instance();
+    expectEq(db.attachShared(instance.toStdString()), arp::rtdb::kOk, "adopt: attach");
+    arp::rtdb::AnalogValue value = arp::rtdb::AnalogValue();
+    value.YCSIGNALID = 42;
+    value.REALVALUE = 12.5;
+    expectEq(db.writeYc(value), arp::rtdb::kOk, "adopt: value written");
+    // 宿主崩溃（强制结束）：本进程还附着着，段留着。
+    first.kill();
+    first.waitForFinished(5000);
+
+    QProcess second;
+    second.start(host, args);
+    QElapsedTimer clock;
+    clock.start();
+    QByteArray output;
+    while (clock.elapsed() < kHostTimeoutMs && !output.contains("ARP_READY")
+           && second.state() != QProcess::NotRunning) {
+        second.waitForReadyRead(100);
+        output += second.readAllStandardOutput();
+    }
+    expectTrue(output.contains("ARP_READY"), "adopt: restarted host ready");
+    expectTrue(output.contains("adopted the existing segment"),
+               "adopt: restarted host takes over the segment in use");
+    arp::rtdb::AnalogValue read = arp::rtdb::AnalogValue();
+    expectTrue(db.readYc(42, &read) && read.REALVALUE == 12.5,
+               "adopt: the value survives the host restart");
+    value.REALVALUE = 13.5;
+    expectEq(db.writeYc(value), arp::rtdb::kOk, "adopt: writing goes on");
+    second.terminate();
+    if (!second.waitForFinished(5000)) {
+        second.kill();
+        second.waitForFinished(5000);
+    }
+    db.close();
+}
+
 QString valueAfter(const QStringList &args, const char *name)
 {
     const int index = args.indexOf(QString::fromLatin1(name));
@@ -487,6 +537,7 @@ int main(int argc, char *argv[])
     checkPlan();
     checkWarning();
     checkHost(host, driver, schema);
+    checkAdopt(host);
 
     if (g_failed != 0) {
         std::fprintf(stderr, "%s: %d of %d checks failed\n", kProgramName, g_failed, g_checks);

@@ -108,8 +108,12 @@ void checkSharedRoundTrip(const QString &hostExe)
         expect(source.connected(), "没有心跳时附着即连通");
         db.beatData(now - rtdb::kDataSilentMs - 1000);
         expect(!source.connected(), "心跳停了超过 10 秒按实时数据中断");
+        // 心跳停着时重新附着（人机定时重连就是这样调的）：分离后按名字接回原段，不会卡在「已打开」。
+        expect(source.attach(instance, &error) && source.isAttached(),
+               QStringLiteral("心跳停了时重新附着应接回原段：") + error);
         db.beatData(now);
         expect(source.connected(), "心跳恢复后连通");
+        expect(source.analog(1001, &point) && point.value == 12.5, "接回原段后值还在");
     }
     rtdb::RtdbMng::instance().close();
     if (!host.waitForFinished(15000)) {

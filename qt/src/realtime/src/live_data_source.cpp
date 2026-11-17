@@ -284,8 +284,18 @@ RtdbLiveDataSource::RtdbLiveDataSource()
 
 bool RtdbLiveDataSource::attach(const QString &instanceName, QString *error)
 {
-    const rtdb::WriteStatus status =
-        rtdb::RtdbMng::instance().attachShared(instanceName.toStdString());
+    rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
+    if (db.isOpen()) {
+        // 已经附着：现场数据还在刷新就不动。心跳停了时先分离再按名字附着：前置只是停着，接回的还是原来的段；
+        // 后台全部重启过、宿主建了新段，就接到新段上。不分离的话一直对着停掉的旧段，再附着也只会得到
+        // 「已打开」，人机就再也接不回来。
+        if (!db.dataStale(QDateTime::currentMSecsSinceEpoch())) {
+            m_attached = true;
+            return true;
+        }
+        db.close();
+    }
+    const rtdb::WriteStatus status = db.attachShared(instanceName.toStdString());
     m_attached = status == rtdb::kOk;
     if (!m_attached && error != nullptr) {
         *error = attachErrorText(status);
