@@ -70,6 +70,8 @@ password_env=ARP_DB_PASSWORD
 
 口令不写进文件。`password_env` 指向的环境变量（这里是 `ARP_DB_PASSWORD`）里放口令；SQLite 合成库没有口令，去掉 `password_env` 那一行即可。`host`、`database`、`user` 由现场填写，不要提交进仓库。
 
+程序连上 MySQL 后会把本次连接的会话设成 `ANSI_QUOTES`（只影响这一条连接，不改服务端全局设置），双引号即标识符，现场不用另配。
+
 ## 数据库初始化
 
 建库脚本按方言放在 `share/arp3000/db/<方言>/01_schema.sql`，内容只有表结构（建库、建表），不建用户，不写口令，不含行数据。

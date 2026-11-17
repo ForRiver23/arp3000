@@ -125,6 +125,12 @@ MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 `/std`，MSVC 缺省�
 ARP_CLICKHOUSE_URL=http://<主机>:<HTTP 端口> sh qt/tools/test-linux.sh -R hisstore_query -V
 ```
 
+`db_dialect`（`arp_db_dialect_check`，`qt/src/operate/tests/dialect_check.cpp`）核对 `arp::db::SqlDialect` 在四种库上的写法，SQLite 总是真跑一遍（带保留字列名的表，按方言写日期、筛选、读日期、分页）。设了 `ARP_MYSQL_HOST` 时再在 MySQL 上跑，核对驱动把会话设成 `ANSI_QUOTES` 之后双引号是标识符。可选的环境变量：`ARP_MYSQL_PORT`（缺省 3306）、`ARP_MYSQL_DATABASE`、`ARP_MYSQL_USER`；这个服务端不用口令。CI 的 Linux 作业起 `mysql:8.0` 容器（root 空口令，库 `arp_check`），装了 `libqt5sql5-mysql`，设 `ARP_MYSQL_HOST=127.0.0.1`。本机例：
+
+```bash
+ARP_MYSQL_HOST=<主机> ARP_MYSQL_DATABASE=<库名> ARP_MYSQL_USER=<账号> sh qt/tools/test-linux.sh -R db_dialect -V
+```
+
 运行：
 
 ```bash
