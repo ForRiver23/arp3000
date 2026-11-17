@@ -54,6 +54,30 @@ QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
 }
 
+/* 从图元库放上来时带图元名的：母线、断路器、隔离开关（含手车、横向）和新能源；其余空着。 */
+bool carriesDefaultName(qint64 graId) {
+    const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(graId);
+    if (base == symbols::SymbolKindBusbar || base == symbols::SymbolKindBreaker ||
+        base == symbols::SymbolKindDisconnector) {
+        return true;
+    }
+    return symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId)).grpId == symbols::kGrpNewEnergy;
+}
+
+/* 拖信号上去时描述跟着写成信号名的图元：光字牌、信号灯、软压板、硬压板、投入退出。 */
+bool takesSignalDescription(const CanvasSceneData &data, const QString &elementId) {
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id != elementId) {
+            continue;
+        }
+        const qint64 graId = data.elements().at(i).graId;
+        return graId == symbols::SymbolKindAnnunciatorPanel || graId == symbols::SymbolKindSignalLamp ||
+               graId == symbols::SymbolKindSoftStrap || graId == symbols::SymbolKindHardStrap ||
+               graId == symbols::SymbolKindInOut;
+    }
+    return false;
+}
+
 /* 右键「文字样式…」：字体、字号、粗体、斜体、下划线、文字颜色，确定后返回 true。 */
 bool pickTextStyle(QWidget *parent, QFont *font, QColor *color) {
     QDialog dialog(parent);
@@ -658,8 +682,10 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
     const symbols::SymbolKindInfo info = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId));
     CanvasElement element;
     element.graId = graId;
-    element.label = label.isEmpty() ? info.name : label;
-    element.kind = element.label;
+    // 不给名称时只有母线、断路器、隔离开关（含手车、横向）和新能源带上图元名，其余空着，
+    // 拖信号上去再写信号描述（用户 2026-11-17）。
+    element.label = label.isEmpty() && carriesDefaultName(graId) ? info.name : label;
+    element.kind = element.label.isEmpty() ? info.name : element.label;
     element.layerId = m_scene->currentLayer();
     element.decision.GRPID = info.grpId;
     // 一次设备（有端子的图元）带上图元库里选的电压等级，曲线、信号灯、压板这些不带。
@@ -684,9 +710,10 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     if (mimeType == QLatin1String(arp::studio::kSymbolMimeType)) {
         const QString text = QString::fromUtf8(data);
         // 「GRAID|名称|电压等级」，电压等级那段是图元库里选的（老格式没有，按不着色）。
-        return !insertSymbol(text.section(QLatin1Char('|'), 0, 0).toLongLong(),
-                             text.section(QLatin1Char('|'), 1, 1), scenePos,
-                             text.section(QLatin1Char('|'), 2, 2).toDouble())
+        // 图元库拖出的名称只给带名称的那几种（carriesDefaultName）。
+        const qint64 graId = text.section(QLatin1Char('|'), 0, 0).toLongLong();
+        return !insertSymbol(graId, carriesDefaultName(graId) ? text.section(QLatin1Char('|'), 1, 1) : QString(),
+                             scenePos, text.section(QLatin1Char('|'), 2, 2).toDouble())
                     .isEmpty();
     }
     if (mimeType == QLatin1String(arp::studio::kEquipMimeType)) {
@@ -743,11 +770,32 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     }
     binding.elementId = element;
     QString reason;
+    // 拖到光字牌、信号灯、压板、投入退出上：关联的同时把描述写成信号名，合成一条撤销记录。
+    const bool describe = !targetId.isEmpty() && takesSignalDescription(m_document.sceneData(), targetId);
+    if (describe) {
+        m_editor->undoStack()->beginMacro(trPage("关联信号"));
+    }
     if (!m_editor->bindPoint(element, binding, &reason)) {
+        if (describe) {
+            m_editor->undoStack()->endMacro();
+        }
         m_context->report(arp::studio::MessageLevel::Warning, moduleName(),
                           trPage("%1 不能关联到图元 %2：%3").arg(binding.signalName, element, reason), pageKey(),
                           element);
         return false;
+    }
+    if (describe) {
+        const QString name = binding.signalName;
+        m_editor->edit(trPage("信号描述"), [element, name](CanvasSceneData &d) -> int {
+            for (int i = 0; i < d.elements().size(); ++i) {
+                if (d.elements().at(i).id == element && d.elements().at(i).label != name) {
+                    d.elements()[i].label = name;
+                    return 1;
+                }
+            }
+            return 0;
+        });
+        m_editor->undoStack()->endMacro();
     }
     if (kind == PointTableKind::RtAnalog) {
         bindChartToAnalog(element);

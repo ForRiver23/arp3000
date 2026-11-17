@@ -1569,6 +1569,41 @@ void checkSymbolPalette(StudioWindow *window) {
                        arp::symbols::SymbolKindBreaker &&
                    page->document()->sceneData().elements().last().voltageKv == 35.0,
                QStringLiteral("从图元库拖断路器到画面上，带上 35kV"));
+        expect(page->document()->sceneData().elements().last().label == QStringLiteral("断路器"),
+               QStringLiteral("断路器从图元库拖出来带名称"));
+        window->undoAction()->trigger();
+        settle();
+        // 光字牌（以及信号灯、压板）从图元库拖出来不带名称；把遥信拖上去，关联并写成信号描述，
+        // 一次撤销把关联和描述一起撤掉（用户 2026-11-17）。
+        const QByteArray tile = QByteArray::number(arp::symbols::SymbolKindAnnunciatorPanel) + "|" +
+                                QStringLiteral("光字牌").toUtf8() + "|0";
+        expect(page->dropData(QLatin1String(kSymbolMimeType), tile, QPointF(760.0, 700.0), QString()) &&
+                   page->document()->sceneData().elements().last().label.isEmpty(),
+               QStringLiteral("光字牌从图元库拖出来不带名称"));
+        const QString tileId = page->document()->sceneData().elements().last().id;
+        expect(page->dropData(QLatin1String(kSignalMimeType),
+                              signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("1")), QPointF(), tileId),
+               QStringLiteral("遥信拖到光字牌上关联"));
+        const arp::canvas::CanvasSceneData &scene = page->document()->sceneData();
+        QString label;
+        for (int i = 0; i < scene.elements().size(); ++i) {
+            if (scene.elements().at(i).id == tileId) {
+                label = scene.elements().at(i).label;
+            }
+        }
+        const arp::canvas::PointBinding *bound = scene.bindingForElement(tileId);
+        expect(bound != nullptr && !label.isEmpty() && label == bound->signalName,
+               QStringLiteral("光字牌写成关联遥信的描述：") + label);
+        window->undoAction()->trigger();
+        settle();
+        label.clear();
+        for (int i = 0; i < scene.elements().size(); ++i) {
+            if (scene.elements().at(i).id == tileId) {
+                label = scene.elements().at(i).label;
+            }
+        }
+        expect(scene.bindingForElement(tileId) == nullptr && label.isEmpty(),
+               QStringLiteral("一次撤销把关联和描述一起撤掉"));
         window->undoAction()->trigger();
         settle();
     }

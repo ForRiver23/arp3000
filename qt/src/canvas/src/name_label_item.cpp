@@ -154,6 +154,10 @@ QPointF NameLabelItem::autoPosition() const {
     if (m_node->graId() == arp::symbols::SymbolKindFeeder) {
         return QPointF(body.center().x() - size.width() / 2.0, body.bottom() + kBelowGap);
     }
+    // 光字牌的字写在牌子里，居中（NS3000 的光字牌就是这样）。
+    if (m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel) {
+        return QPointF(body.center().x() - size.width() / 2.0, body.center().y() - size.height() / 2.0);
+    }
     return QPointF(body.right() + kSideGap, body.center().y() - size.height() / 2.0);
 }
 
@@ -247,7 +251,10 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
     }
     if (nameShown()) {
         painter->setFont(nameLabelFont(m_label, isBus()));
-        painter->setPen(nameLabelColor(m_label, m_runtime || m_node->look().onDark));
+        // 光字牌的字在绿底（动作时红底）的牌子上，没设颜色时用黑字。
+        const bool onTile = m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel && !m_label.color.isValid();
+        painter->setPen(onTile ? arp::ui::SymbolColors::ink(false)
+                               : nameLabelColor(m_label, m_runtime || m_node->look().onDark));
         painter->drawText(nameRect(), Qt::AlignLeft | Qt::AlignTop, shownText());
     }
     if (m_runtime) {

@@ -185,35 +185,28 @@ void paintStatChart(ShapeContext &ctx)
 
 // ---- 二次 ----
 
-/* 光字牌：厚边框加内框的灯箱，四角螺钉，中间两行字位。不铺底，亮灭由背景决策的底色表示。 */
+/* 光字牌（用户 2026-11-17 给的 NS3000 截图）：浅灰粗边框的牌子，牌面正常绿、动作（合）红、不定品红，
+ * 通讯中断时按墨色画；牌面上的字是关联遥信的描述，由名称标注写在牌子正中。 */
 void paintAnnunciatorPanel(ShapeContext &ctx)
 {
     QPainter *p = ctx.painter();
     const QRectF r = ctx.rect();
     const qreal w = ctx.weight();
-    const QColor ink = ctx.ink();
-    const qreal inset = w * 0.9;
-    const QRectF outer = r.adjusted(inset, inset, -inset, -inset);
-    p->setBrush(Qt::NoBrush);
-    p->setPen(roundPen(ink, w * 1.6));
-    p->drawRoundedRect(outer, w * 1.2, w * 1.2);
-    const qreal pad = qMin(r.width(), r.height()) * 0.16;
-    const QRectF inner = outer.adjusted(pad, pad, -pad, -pad);
-    p->setPen(roundPen(ink, w * 0.7));
-    p->drawRect(inner);
-    p->setPen(Qt::NoPen);
-    p->setBrush(ink);
-    const qreal screw = pad * 0.22;
-    const QPointF corners[] = {outer.topLeft() + QPointF(pad / 2.0, pad / 2.0),
-                               outer.topRight() + QPointF(-pad / 2.0, pad / 2.0),
-                               outer.bottomLeft() + QPointF(pad / 2.0, -pad / 2.0),
-                               outer.bottomRight() + QPointF(-pad / 2.0, -pad / 2.0)};
-    for (int i = 0; i < 4; ++i) {
-        p->drawEllipse(corners[i], screw, screw);
+    const qreal frame = qMax<qreal>(2.0, qMin(r.width(), r.height()) * 0.1);
+    p->setPen(roundPen(ui::SymbolColors::ink(false), w * 0.5));
+    p->setBrush(ui::SymbolColors::panel(false));
+    p->drawRect(r.adjusted(w * 0.25, w * 0.25, -w * 0.25, -w * 0.25));
+    QColor face = ui::SymbolColors::open();
+    if (ctx.state() == SymbolState::Closed) {
+        face = ui::SymbolColors::closed();
+    } else if (ctx.state() == SymbolState::Indeterminate) {
+        face = ui::SymbolColors::indeterminate();
+    } else if (ctx.state() == SymbolState::CommBreak) {
+        face = ctx.ink();
     }
-    p->setPen(roundPen(ink, w * 1.2));
-    p->drawLine(at(inner, 0.18, 0.34), at(inner, 0.82, 0.34));
-    p->drawLine(at(inner, 0.28, 0.66), at(inner, 0.72, 0.66));
+    p->setPen(roundPen(ui::SymbolColors::bezel(false), w * 0.6));
+    p->setBrush(face);
+    p->drawRect(r.adjusted(frame, frame, -frame, -frame));
 }
 
 /* 信号灯：灯圈加灯罩，左上一道高光。动作（合）红、复归（分）绿，未接数据时按正常画绿
