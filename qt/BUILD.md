@@ -133,6 +133,12 @@ qt\tools\test-msvc.bat qt\build-msvc -R protocol -V
 
 两个脚本都先设 `QT_QPA_PLATFORM=offscreen`，只跑测试不构建，构建目录里没有 `CTestTestfile.cmake` 时返回 2。有界面的自检用 `--check`，并且必须自己退出，不能停在事件循环里。
 
+## 版本与编译时间
+
+- 版本号只有一个来源：`qt/CMakeLists.txt` 的 `project(arp3000 VERSION …)`；提交号配置时取 `git describe --always --dirty`。
+- 编译时间：每次构建由 `arp_build_stamp_gen` 运行 `cmake/build_stamp.cmake` 重新生成一个小源文件，只链进产品程序（`ARP_PRODUCT_TARGETS`），所以每次构建这几个程序都会重新链接；自检和演示程序不链它，不显示编译时间。
+- 全部程序 `-v` / `--version` 输出同一份说明（`arp/core/build_info.h` 的 `versionText`）：第一行「程序名 版本 (提交号)」，产品程序第二行「编译时间：…」。界面程序的「关于」（客户端开始菜单、组态工具和系统维护的「帮助」菜单）显示同样的内容和 Qt 版本（`arp/ui/about.h`）。
+
 ## 安装与打包
 
 安装布局由 `cmake/products.cmake` 集中决定，`cmake --install <构建目录> --prefix <安装目录>`：

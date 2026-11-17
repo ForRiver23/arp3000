@@ -29,6 +29,7 @@
 #include "arp/proto_debug/monitor_channel.h"
 #include "arp/proto_page/port_directory.h"
 #include "arp/proto_page/proto_monitor_page.h"
+#include "arp/ui/about.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/login_dialog.h"
 #include "arp/ui/metrics.h"
@@ -517,6 +518,14 @@ QMenu *TaskBar::buildStartMenu()
     m_loginAction = menu->addAction(ui::Icons::icon(ui::IconKind::User), tr("用户登录"));
     m_loginAction->setObjectName(QStringLiteral("menu.login"));
     connect(m_loginAction, &QAction::triggered, this, &TaskBar::onSessionClicked);
+    // 「关于」：版本、提交号、编译时间（与 arp_client -v 同一份）。
+    QAction *about = menu->addAction(tr("关于"));
+    about->setObjectName(QStringLiteral("menu.about"));
+    connect(about, &QAction::triggered, this, [this]() {
+        if (!inCheck()) {
+            arp::ui::showAbout(this, tr("运行主程序"), QStringLiteral("arp_client"), QString());
+        }
+    });
     menu->addSeparator();
     m_exitAction = menu->addAction(ui::Icons::icon(ui::IconKind::Power), tr("退出系统"));
     m_exitAction->setObjectName(QStringLiteral("menu.exit"));

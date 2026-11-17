@@ -3,6 +3,8 @@
 
 #include "scada_process.h"
 
+#include "arp/core/build_info.h"
+
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -26,7 +28,6 @@
 namespace {
 
 const char kProgramName[] = "arp_scada";
-const char kProgramVersion[] = "2.01beta";
 
 #ifdef _WIN32
 BOOL WINAPI onConsoleEvent(DWORD)
@@ -63,13 +64,15 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
-    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QCoreApplication::translate(
         "main", "arp3000 SCADA 运行进程：消费实时库四遥队列，事件入库，处理遥控。"));
     parser.addHelpOption();
-    parser.addVersionOption();
+    // -v、--version：版本、提交号和编译时间（arp/core/build_info.h），不用 Qt 自带的版本输出。
+    parser.addOption(QCommandLineOption(
+        QStringList() << QStringLiteral("v") << QStringLiteral("version"),
+        QCoreApplication::translate("main", "显示版本、提交号和编译时间并退出")));
     parser.addOption(QCommandLineOption(
         QStringLiteral("instance"),
         QCoreApplication::translate("main", "要附着的实时库实例名（与 arp_rtdbmng 一致）"),
@@ -101,7 +104,8 @@ int main(int argc, char *argv[])
         return 0;
     }
     if (parser.isSet(QStringLiteral("version"))) {
-        parser.showVersion();
+        printUtf8(stdout, QString::fromStdString(arp::core::versionText(kProgramName)));
+        return 0;
     }
 
     arp::scada::ScadaOptions options;

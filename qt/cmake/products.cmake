@@ -79,6 +79,27 @@ function(arp_products_install)
         endif()
     endforeach()
 
+    # 编译时间：每次构建重新生成一个小源文件，只链进产品程序（自检、演示不链，免得每次构建都重新链接它们）。
+    set(_stamp "${CMAKE_BINARY_DIR}/generated/arp_build_stamp.cpp")
+    if(NOT EXISTS "${_stamp}")
+        execute_process(COMMAND "${CMAKE_COMMAND}" -DOUT=${_stamp} -P "${ARP_QT_ROOT}/cmake/build_stamp.cmake")
+    endif()
+    add_custom_target(arp_build_stamp_gen ALL
+        COMMAND "${CMAKE_COMMAND}" -DOUT=${_stamp} -P "${ARP_QT_ROOT}/cmake/build_stamp.cmake"
+        BYPRODUCTS "${_stamp}"
+        COMMENT "记下编译时间"
+        VERBATIM)
+    add_library(arp_build_stamp OBJECT "${_stamp}")
+    add_dependencies(arp_build_stamp arp_build_stamp_gen)
+    target_link_libraries(arp_build_stamp PUBLIC arp_core)
+    set_target_properties(arp_build_stamp PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF)
+    foreach(_t IN LISTS _products)
+        target_link_libraries(${_t} PRIVATE arp_build_stamp)
+    endforeach()
+
     if(_products)
         install(TARGETS ${_products} RUNTIME DESTINATION bin)
     endif()

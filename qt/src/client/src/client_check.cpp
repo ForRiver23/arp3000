@@ -10,6 +10,7 @@
 #include "memory_user_directory.h"
 #include "ticket_window.h"
 #include "wf_service.h"
+#include "arp/ui/about.h"
 #include "arp/wf/wf_config.h"
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
@@ -1021,6 +1022,16 @@ bool checkStartMenu(TaskBar *bar, QString *error)
     if (!titles.contains(QObject::tr("退出系统"))
         || (!titles.contains(QObject::tr("用户登录")) && !titles.contains(QObject::tr("用户注销")))) {
         return failWith(error, QObject::tr("开始菜单缺少登录或退出"));
+    }
+    // 「关于」：程序名、版本、编译时间、Qt 版本（arp_client 链了编译时间，不会是「未记录」）。
+    if (bar->findChild<QAction *>(QStringLiteral("menu.about")) == nullptr) {
+        return failWith(error, QObject::tr("开始菜单缺少「关于」"));
+    }
+    const QString about =
+        arp::ui::aboutText(QObject::tr("运行主程序"), QStringLiteral("arp_client"), QString());
+    if (!about.contains(QStringLiteral("arp_client")) || !about.contains(QObject::tr("编译时间："))
+        || about.contains(QObject::tr("未记录")) || !about.contains(QStringLiteral("Qt"))) {
+        return failWith(error, QObject::tr("「关于」的内容不对：%1").arg(about));
     }
     const QLabel *clock = bar->findChild<QLabel *>(QStringLiteral("taskbar.clock"));
     if (clock == nullptr || !QRegularExpression(QStringLiteral("^\\d{2}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"))

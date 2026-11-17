@@ -1,5 +1,5 @@
 // 命令行小工具，遵循 GNU Coding Standards 的约定（CLAUDE.md「编码原则与参考规范」）：
-//   --help、--version 输出到 stdout 并返回 0；
+//   --help、-v、--version 输出到 stdout 并返回 0（-v 是唯一的短选项，用户 2026-11-17 要求）；
 //   长选项写成 --name；带值的写成 --name value 或 --name=value；
 //   用法错误写到 stderr，格式为「程序名: 内容」，并提示用 --help 查看用法，返回 2；
 //   返回码：0 成功，1 运行失败，2 用法错误。
@@ -38,8 +38,8 @@ class Cli {
 public:
     // program 是程序名：出现在错误信息「程序名: 内容」里，也是 --version 输出的开头。
     // usage 是 --help 开头的用法行，例如「用法：arp_xxx [选项]」。
-    // 版本号和提交号来自 arp/core/version.h（由顶层 CMake 生成），--version 输出「程序名 版本
-    // (提交号)」。
+    // -v、--version 输出 arp/core/build_info.h 的 versionText：「程序名 版本 (提交号)」，
+    // 登记过编译时间的程序下一行是「编译时间：……」。
     Cli(const std::string &program, const std::string &usage);
 
     // 声明一个长选项。名字 help、version 由库占用，声明它们会被忽略。

@@ -1,4 +1,4 @@
-#include "arp/core/version.h"
+#include "arp/core/build_info.h"
 #include "arp/soundplay/sound_backend.h"
 #include "arp/soundplay/sound_player.h"
 #include "arp/soundplay/sound_server.h"
@@ -29,7 +29,7 @@ void printHelp() {
         "  --gap-ms <毫秒>            两遍之间的间隔，缺省 400\n"
         "  --clip-ms <毫秒>           每遍按这个时长算（自检用，0 为声音本身的时长）\n"
         "  --help                     显示本帮助并退出\n"
-        "  --version                  显示版本并退出\n");
+        "  -v, --version              显示版本、提交号和编译时间并退出\n");
 }
 
 void printError(const QString &text) {
@@ -54,9 +54,10 @@ int main(int argc, char **argv) {
             printHelp();
             return 0;
         }
-        if (arg == QLatin1String("--version")) {
+        if (arg == QLatin1String("--version") || arg == QLatin1String("-v")) {
             QTextStream out(stdout);
-            out << "arp_soundplay " << ARP_CORE_VERSION_STRING << "\n";
+            out.setCodec("UTF-8");
+            out << QString::fromStdString(arp::core::versionText("arp_soundplay"));
             return 0;
         }
         if (arg == QLatin1String("--instance") && hasValue) {

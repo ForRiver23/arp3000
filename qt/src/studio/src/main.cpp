@@ -1,4 +1,4 @@
-#include "arp/core/version.h"
+#include "arp/core/build_info.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
@@ -43,18 +43,15 @@ void printHelp() {
         "版面检查：按该屏幕物理像素摆好外框、打开各类页（不上屏），找出文字\n"
         "                             放不下的控件，通过返回 0；缩放由 QT_SCALE_FACTOR 决定\n"
         "  --help                     显示本帮助并退出\n"
-        "  --version                  显示版本并退出\n");
+        "  -v, --version              显示版本、提交号和编译时间并退出\n");
 }
 
-void printVersion() {
+void printVersion()
+{
+    // 版本、提交号、编译时间：与界面「关于」同一份（arp/core/build_info.h）。
     QTextStream out(stdout);
     out.setCodec("UTF-8");
-    out << QStringLiteral("arp_studio ") << QString::fromLatin1(ARP_CORE_VERSION_STRING);
-    const QString commit = QString::fromLatin1(ARP_CORE_BUILD_COMMIT);
-    if (!commit.isEmpty()) {
-        out << QStringLiteral(" (") << commit << QStringLiteral(")");
-    }
-    out << QStringLiteral("\n");
+    out << QString::fromStdString(arp::core::versionText("arp_studio"));
 }
 
 void printError(const QString &text) {
@@ -107,7 +104,7 @@ int main(int argc, char **argv) {
             printHelp();
             return 0;
         }
-        if (arg == QLatin1String("--version")) {
+        if (arg == QLatin1String("--version") || arg == QLatin1String("-v")) {
             printVersion();
             return 0;
         }

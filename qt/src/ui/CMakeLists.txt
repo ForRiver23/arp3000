@@ -8,6 +8,8 @@ endif()
 find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Network)
 
 add_library(arp_ui STATIC
+    src/about.cpp
+    include/arp/ui/about.h
     src/palette.cpp
     src/style.cpp
     src/icons.cpp
@@ -36,7 +38,8 @@ add_library(arp_ui STATIC
 )
 
 target_include_directories(arp_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(arp_ui PUBLIC Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network)
+# arp_core：「关于」与命令行 -v 用同一份版本说明（arp/core/build_info.h）。
+target_link_libraries(arp_ui PUBLIC arp_core Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network)
 target_compile_options(arp_ui PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 set_target_properties(arp_ui PROPERTIES
     CXX_STANDARD 11

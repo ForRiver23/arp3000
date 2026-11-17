@@ -9,8 +9,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(arp_core STATIC
     include/arp/core/text.h
     include/arp/core/cli.h
+    include/arp/core/build_info.h
     src/text.cpp
     src/cli.cpp
+    src/build_info.cpp
 )
 
 target_include_directories(arp_core

@@ -5,6 +5,8 @@
 
 #include "arp/rtdb/rtdb_mng.h"
 
+#include "arp/core/build_info.h"
+
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -32,7 +34,6 @@
 namespace {
 
 const char kProgramName[] = "arp_rtdbmng";
-const char kProgramVersion[] = "2.01beta";
 const qlonglong kMaxCount = std::numeric_limits<int>::max();
 
 // QCommandLineParser::showHelp 按本地编码写出，中文会乱码。这里自己按 UTF-8 写。
@@ -255,13 +256,15 @@ int main(int argc, char *argv[])
 {
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
-    QCoreApplication::setApplicationVersion(QString::fromLatin1(kProgramVersion));
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
         QCoreApplication::translate("main", "arp3000 实时库宿主进程：建共享段并常驻。"));
     parser.addHelpOption();
-    parser.addVersionOption();
+    // -v、--version：版本、提交号和编译时间（arp/core/build_info.h），不用 Qt 自带的版本输出。
+    parser.addOption(QCommandLineOption(
+        QStringList() << QStringLiteral("v") << QStringLiteral("version"),
+        QCoreApplication::translate("main", "显示版本、提交号和编译时间并退出")));
     addHostOptions(&parser);
     if (!parser.parse(QCoreApplication::arguments())) {
         const QByteArray text = parser.errorText().toUtf8();
@@ -273,7 +276,8 @@ int main(int argc, char *argv[])
         return 0;
     }
     if (parser.isSet(QStringLiteral("version"))) {
-        parser.showVersion();
+        printUtf8(stdout, QString::fromStdString(arp::core::versionText(kProgramName)));
+        return 0;
     }
 
     HostOptions options;

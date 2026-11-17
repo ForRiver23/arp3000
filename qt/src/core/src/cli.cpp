@@ -1,6 +1,7 @@
 #include "arp/core/cli.h"
 
 #include "arp/core/text.h"
+#include "arp/core/build_info.h"
 #include "arp/core/version.h"
 
 #include <cstddef>
@@ -66,8 +67,14 @@ CliAction Cli::parse(const std::vector<std::string> &args, int *exitCode) {
             endOfOptions = true;
             continue;
         }
+        if (arg == "-v") {
+            // 唯一的短选项：-v 同 --version（用户 2026-11-17 要求全部程序都认 -v）。
+            *m_out << versionText(m_program);
+            *exitCode = kExitOk;
+            return CliAction::Exit;
+        }
         if (arg.compare(0, 2, "--") != 0) {
-            // 单个短横线：本库只有长选项，按未知选项报错。
+            // 单个短横线：除 -v 外本库只有长选项，按未知选项报错。
             writeUsageError("无法识别的选项 '" + arg + "'");
             *exitCode = kExitUsage;
             return CliAction::Exit;
@@ -99,12 +106,8 @@ CliAction Cli::parse(const std::vector<std::string> &args, int *exitCode) {
                 *exitCode = kExitUsage;
                 return CliAction::Exit;
             }
-            // 「程序名 版本 (提交号)」；取不到提交号时只有「程序名 版本」。
-            *m_out << m_program << " " << versionString();
-            if (!buildCommit().empty()) {
-                *m_out << " (" << buildCommit() << ")";
-            }
-            *m_out << "\n";
+            // 「程序名 版本 (提交号)」，登记过编译时间时下一行是「编译时间：……」。
+            *m_out << versionText(m_program);
             *exitCode = kExitOk;
             return CliAction::Exit;
         }
@@ -156,7 +159,7 @@ void Cli::printHelp(std::ostream &out) const {
     // 左列：--name 或 --name <ARG>，用 ASCII 占位，保证对齐。
     std::vector<std::string> labels;
     labels.push_back("--help");
-    labels.push_back("--version");
+    labels.push_back("-v, --version");
     std::size_t width = labels[1].size();
     for (std::size_t i = 0; i < m_options.size(); ++i) {
         std::string label = "--" + m_options[i].name;
@@ -169,7 +172,7 @@ void Cli::printHelp(std::ostream &out) const {
         labels.push_back(label);
     }
 
-    const std::string builtinHelp[] = {"显示本帮助并退出", "显示版本并退出"};
+    const std::string builtinHelp[] = {"显示本帮助并退出", "显示版本、提交号和编译时间并退出"};
     for (std::size_t i = 0; i < 2; ++i) {
         out << "  " << labels[i] << std::string(width - labels[i].size() + 2, ' ') << builtinHelp[i]
             << "\n";

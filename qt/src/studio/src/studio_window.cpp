@@ -1,12 +1,12 @@
 #include "arp/studio/studio_window.h"
 
-#include "arp/core/version.h"
 #include "arp/db/database.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/navigator_section.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_registry.h"
 #include "arp/studio/studio_store.h"
+#include "arp/ui/about.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/text_role.h"
@@ -244,12 +244,9 @@ void StudioWindow::buildActions() {
         }
     });
     connect(m_clearLogAction, &QAction::triggered, this, [this]() { m_context->messages()->clear(); });
-    connect(m_aboutAction, &QAction::triggered, this, [this]() {
-        QMessageBox::about(this, StudioUi::tr("关于%1").arg(m_productTitle),
-                           StudioUi::tr("%1 %2 %3\n%4")
-                               .arg(m_productTitle, m_program,
-                                    QString::fromLatin1(ARP_CORE_VERSION_STRING), m_summary));
-    });
+    // 版本、提交号、编译时间与命令行 -v 同一份（arp_ui::showAbout）。
+    connect(m_aboutAction, &QAction::triggered, this,
+            [this]() { arp::ui::showAbout(this, m_productTitle, m_program, m_summary); });
 }
 
 void StudioWindow::setProduct(const QString &title, const QString &program,

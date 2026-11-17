@@ -9,6 +9,8 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 
+#include "arp/core/build_info.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -19,7 +21,6 @@
 
 namespace {
 
-const char kVersion[] = "0.1.0";
 const int kDefaultAlarmPollMs = 2000;
 // 等一个半刷新周期，让刷新器至少推一次状态再截图。
 const int kSnapDelayMs = 1500;
@@ -43,7 +44,7 @@ void printHelp()
         "                         自检：临时 SQLite 库里放合成画面，核对运行画面的装入、跳转、\n"
         "                         返回和画面清单，通过返回 0\n"
         "  --help                 显示本帮助并退出\n"
-        "  --version              显示版本并退出\n"
+        "  -v, --version          显示版本、提交号和编译时间并退出\n"
         "  --instance <实例名>    接入实时库，主接线图由刷新器驱动\n"
         "  --db-config <ini>      连接配置库：运行画面和运行目录从库装入，告警窗从事件表取数；\n"
         "                         口令只从环境变量 ARP_DB_PASSWORD 读\n"
@@ -64,9 +65,10 @@ void printHelp()
 
 void printVersion()
 {
+    // 版本、提交号、编译时间：与界面「关于」同一份（arp/core/build_info.h）。
     QTextStream out(stdout);
     out.setCodec("UTF-8");
-    out << QStringLiteral("arp_client ") << QString::fromLatin1(kVersion) << QStringLiteral("\n");
+    out << QString::fromStdString(arp::core::versionText("arp_client"));
 }
 
 /* 任务栏显示后打印一行就绪标记（UTF-8，LF 结尾）：由 arp_launcher 拉起时它据此判定就绪。 */
@@ -146,7 +148,7 @@ int main(int argc, char **argv)
             printHelp();
             return 0;
         }
-        if (arg == QLatin1String("--version")) {
+        if (arg == QLatin1String("--version") || arg == QLatin1String("-v")) {
             printVersion();
             return 0;
         }

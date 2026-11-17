@@ -16,6 +16,8 @@
 
 #include "arp/db/database.h"
 
+#include "arp/core/build_info.h"
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -34,7 +36,6 @@ namespace hisstore {
 namespace {
 
 const char kProgramName[] = "arp_hisstore";
-const char kVersionText[] = "arp_hisstore 1.0";
 
 const int kExitOk = 0;
 const int kExitUsage = 1;
@@ -91,21 +92,22 @@ void logWarning(const QString &text) {
 }
 
 void printUsage() {
-    printLine(stdout,
-              QStringLiteral("用法: arp_hisstore --instance <实例名> --db-config <ini> [选项]\n"
-                             "选项:\n"
-                             "  --tick-ms <n>               采样间隔，真实毫秒，缺省 1000\n"
-                             "  --flush-ms <n>              分钟级写库间隔，真实毫秒，缺省 60000\n"
-                             "  --second-flush-ms <n>       秒级写库间隔，真实毫秒，缺省 5000\n"
-                             "  --second-deadband <x>       秒级死区，缺省 0（无损）\n"
-                             "  --second-retention-days <n> 秒级保留天数，缺省 1095，0 表示不清理\n"
-                             "  --minute-retention-days <n> 分钟级保留天数，缺省 0（不清理）\n"
-                             "  --run-for-ms <n>            运行 n 毫秒后退出，0 表示直到收到退出信号\n"
-                             "  --attach-timeout-ms <n>     等实时库宿主的时间，缺省 10000\n"
-                             "  --clock-start-ms <n>        仅自检：虚拟时间起点（Unix 毫秒）\n"
-                             "  --clock-scale <x>           仅自检：虚拟时间倍率，缺省 1\n"
-                             "  --help                      显示本帮助\n"
-                             "  --version                   显示版本\n"));
+    printLine(
+        stdout,
+        QStringLiteral("用法: arp_hisstore --instance <实例名> --db-config <ini> [选项]\n"
+                       "选项:\n"
+                       "  --tick-ms <n>               采样间隔，真实毫秒，缺省 1000\n"
+                       "  --flush-ms <n>              分钟级写库间隔，真实毫秒，缺省 60000\n"
+                       "  --second-flush-ms <n>       秒级写库间隔，真实毫秒，缺省 5000\n"
+                       "  --second-deadband <x>       秒级死区，缺省 0（无损）\n"
+                       "  --second-retention-days <n> 秒级保留天数，缺省 1095，0 表示不清理\n"
+                       "  --minute-retention-days <n> 分钟级保留天数，缺省 0（不清理）\n"
+                       "  --run-for-ms <n>            运行 n 毫秒后退出，0 表示直到收到退出信号\n"
+                       "  --attach-timeout-ms <n>     等实时库宿主的时间，缺省 10000\n"
+                       "  --clock-start-ms <n>        仅自检：虚拟时间起点（Unix 毫秒）\n"
+                       "  --clock-scale <x>           仅自检：虚拟时间倍率，缺省 1\n"
+                       "  --help                      显示本帮助\n"
+                       "  -v, --version               显示版本、提交号和编译时间\n"));
 }
 
 bool parseLong(const QString &text, qlonglong min, qlonglong *out) {
@@ -128,8 +130,9 @@ int parseOptions(const QStringList &args, Options *options, bool *exitNow) {
             *exitNow = true;
             return kExitOk;
         }
-        if (token == QLatin1String("--version")) {
-            printLine(stdout, QString::fromLatin1(kVersionText));
+        if (token == QLatin1String("--version") || token == QLatin1String("-v")) {
+            printLine(stdout,
+                      QString::fromStdString(arp::core::versionText("arp_hisstore")).trimmed());
             *exitNow = true;
             return kExitOk;
         }

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "arp/core/cli.h"
+#include "arp/core/build_info.h"
 #include "arp/core/version.h"
 
 namespace {
@@ -92,6 +93,24 @@ void runChecks(Tally *tally) {
                r.out.compare(0, expected.size(), expected) == 0 && r.out.size() > expected.size() &&
                    r.out[expected.size()] == (arp::core::buildCommit().empty() ? '\n' : ' '),
                "--version 输出「程序名 版本」，有提交号时带「 (提交号)」");
+    }
+    {
+        // -v 同 --version；自检没有链 arp_build_stamp，没有编译时间那一行。
+        arp::core::Cli cli(kProgram, kUsage);
+        addStandardOptions(&cli);
+        const Invocation shortForm = invoke(std::vector<std::string>(1, "-v"), &keep, &cli);
+        const Invocation longForm = invoke(std::vector<std::string>(1, "--version"), &keep, &cli);
+        expect(tally,
+               shortForm.action == arp::core::CliAction::Exit && shortForm.exitCode == 0
+                   && shortForm.out == longForm.out && shortForm.err.empty(),
+               "-v 与 --version 输出相同、返回 0");
+        arp::core::setBuildTime("2026-11-17 10:20:30");
+        const Invocation stamped = invoke(std::vector<std::string>(1, "-v"), &keep, &cli);
+        expect(tally, contains(stamped.out, "编译时间：2026-11-17 10:20:30\n"),
+               "登记了编译时间时 -v 输出编译时间");
+        arp::core::setBuildTime("");
+        const Invocation help = invoke(std::vector<std::string>(1, "--help"), &keep, &cli);
+        expect(tally, contains(help.out, "-v, --version"), "--help 列出 -v");
     }
     {
         arp::core::Cli cli(kProgram, kUsage);
