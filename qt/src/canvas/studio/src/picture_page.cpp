@@ -557,7 +557,7 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
     } else if (shape == QLatin1String("button")) {
         element.label = trPage("按钮");
     } else if (shape == QLatin1String("analog")) {
-        element.style.valueFormat = QStringLiteral("d+.dd");
+        element.style.valueFormat = QStringLiteral("##.###");
         element.style.textAlign = Qt::AlignRight | Qt::AlignVCenter;
     }
     const QString id = m_editor->addElement(element);

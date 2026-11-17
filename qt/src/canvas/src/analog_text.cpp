@@ -9,13 +9,13 @@ namespace canvas {
 
 namespace {
 
-const int kDefaultDecimals = 2;
+const int kDefaultDecimals = 3;
 
 bool isDigitMark(QChar c) {
     return c == QLatin1Char('d') || c == QLatin1Char('D') || c == QLatin1Char('#');
 }
 
-/* 小数点前整数位的最少位数；d+ 或没写整数部分时为 0（不补）。 */
+/* 小数点前整数位的最少位数：只数旧写法的 d（补 0）；# 只占位、不补；d+ 或没写整数部分时为 0。 */
 int integerWidth(const QString &format) {
     const QString head = format.section(QLatin1Char('.'), 0, 0).trimmed();
     if (head.contains(QLatin1Char('+'))) {
@@ -23,7 +23,8 @@ int integerWidth(const QString &format) {
     }
     int width = 0;
     for (int i = 0; i < head.size(); ++i) {
-        width += isDigitMark(head.at(i)) ? 1 : 0;
+        const QChar c = head.at(i);
+        width += (c == QLatin1Char('d') || c == QLatin1Char('D')) ? 1 : 0;
     }
     return width;
 }

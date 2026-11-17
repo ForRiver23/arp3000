@@ -229,9 +229,7 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
         }
     } else if (binding.kind == RuntimeKind::Telemetry) {
         const qint64 id = binding.analogPointId;
-        const int decimals = binding.textFormat.format.isEmpty()
-                                 ? 2
-                                 : analogFormatDecimals(binding.textFormat.format);
+        const int decimals = analogFormatDecimals(binding.textFormat.format);
         info.lines << analogLine(
             canvasTr("数据关联"), id,
             signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),

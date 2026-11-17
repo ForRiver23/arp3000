@@ -12,11 +12,11 @@ namespace canvas {
 namespace {
 
 
-/* 图元没配显示格式时按位数拼一个 d+.dd 式的格式，前后缀和符号仍按图元上的配。 */
+/* 图元没配显示格式时按位数拼一个 ##.### 式的格式，前后缀和符号仍按图元上的配。 */
 QString formatValue(double value, int decimals, AnalogTextFormat format) {
     if (format.format.trimmed().isEmpty()) {
-        format.format = decimals > 0 ? QStringLiteral("d+.") + QString(decimals, QLatin1Char('d'))
-                                     : QStringLiteral("d+");
+        format.format = decimals > 0 ? QStringLiteral("##.") + QString(decimals, QLatin1Char('#'))
+                                     : QStringLiteral("##");
     }
     return formatAnalogText(value, format);
 }
@@ -61,7 +61,7 @@ TelemetryReading::TelemetryReading()
       overTop(false),
       overBottom(false),
       flashFlag(false),
-      decimals(2),
+      decimals(3),
       breakLimitKnown(false),
       breakLimit(0)
 {

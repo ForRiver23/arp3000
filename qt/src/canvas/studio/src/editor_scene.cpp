@@ -259,7 +259,7 @@ private:
             *align =
                 style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter);
             const QString format =
-                style.valueFormat.isEmpty() ? QStringLiteral("d+.dd") : style.valueFormat;
+                style.valueFormat.isEmpty() ? QStringLiteral("##.###") : style.valueFormat;
             return style.prefix + (style.showValue ? format : QString()) + style.suffix;
         }
         return QString();

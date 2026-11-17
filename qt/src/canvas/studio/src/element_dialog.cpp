@@ -510,10 +510,10 @@ QGroupBox *ElementDialog::buildValueGroup(QWidget *parent) {
     group->setObjectName(QStringLiteral("group.value"));
     QGridLayout *grid = new QGridLayout(group);
     m_format = new QLineEdit(
-        style.valueFormat.isEmpty() ? QStringLiteral("d+.dd") : style.valueFormat, group);
+        style.valueFormat.isEmpty() ? QStringLiteral("##.###") : style.valueFormat, group);
     m_format->setObjectName(QStringLiteral("value.format"));
     m_format->setToolTip(
-        trDialog("d+ 整数位不限，小数点后每个 d 一位小数，例如 d+.dd 显示两位小数"));
+        trDialog("小数点后几个 # 就保留几位小数，整数部分不限位数，例如 ##.### 显示三位小数"));
     m_align = alignCombo(
         style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter), group);
     m_align->setObjectName(QStringLiteral("value.align"));
@@ -1265,7 +1265,7 @@ void ElementDialog::refreshSample() {
         return;
     }
     if (!analogFormatValid(m_format->text())) {
-        m_sample->setText(trDialog("显示格式只认 d、+ 和一个小数点，例如 d+.dd"));
+        m_sample->setText(trDialog("显示格式只认 #、d、+ 和一个小数点，例如 ##.###"));
         return;
     }
     m_sample->setText(trDialog("示例：12.345 显示为「%1」，-12.345 显示为「%2」")

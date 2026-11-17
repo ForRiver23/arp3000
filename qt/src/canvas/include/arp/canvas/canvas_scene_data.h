@@ -34,7 +34,7 @@ struct ShapeStyle {
     bool italic = false;
     bool underline = false;
     int textAlign = 0x0081;  // Qt::AlignLeft | Qt::AlignVCenter
-    // 数值量（遥测数值框、GRAID 6001）的显示格式，例如 d+.dd（整数位不限、两位小数），见
+    // 数值量（遥测数值框、GRAID 6001）的显示格式，例如 ##.###（小数点后几个 # 保留几位小数，缺省三位），见
     // analog_text.h。
     QString valueFormat;
     qint64 targetPicId = 0;  // 按钮跳转到的画面 PICID

@@ -233,8 +233,8 @@ void checkTelemetryTable()
     r.hasValue = true;
     r.value = 12.5;
     d = decideTelemetry(r);
-    expect(d.text == QStringLiteral("12.50") && !d.interrupted && !d.overLimit,
-           "正常值按两位小数，不着色");
+    expect(d.text == QStringLiteral("12.500") && !d.interrupted && !d.overLimit,
+           "正常值按三位小数（缺省 ##.###），不着色");
     r.credibility = Credibility::Stale;
     d = decideTelemetry(r);
     expect(d.text == QStringLiteral("***") && d.interrupted, "过期显示 ***，不显示最后的值");
@@ -320,7 +320,14 @@ void checkAnalogText() {
     padded.format = QStringLiteral("ddd.d");
     expect(formatAnalogText(7.25, padded) == QStringLiteral("007.3"), "ddd.d 整数位补足三位");
     padded.format = QStringLiteral("##.##");
-    expect(formatAnalogText(7.256, padded) == QStringLiteral("07.26"), "旧写法 ##.## 照读");
+    expect(formatAnalogText(7.256, padded) == QStringLiteral("7.26"), "##.## 两位小数，整数部分不补零");
+    AnalogTextFormat hashes;
+    hashes.format = QStringLiteral("##.###");
+    expect(formatAnalogText(12.34567, hashes) == QStringLiteral("12.346") &&
+               formatAnalogText(1234.5, hashes) == QStringLiteral("1234.500") &&
+               analogFormatDecimals(QStringLiteral("#.#")) == 1,
+           "##.### 按 # 的个数保留小数，整数位不限");
+    expect(analogFormatDecimals(QString()) == 3, "没写格式时三位小数");
     expect(!analogFormatValid(QStringLiteral("x.yy")) &&
                analogFormatDecimals(QStringLiteral("d+.ddd")) == 3,
            "格式校验与小数位");
@@ -335,7 +342,7 @@ void checkAnalogText() {
     TelemetryReading plain;
     plain.hasValue = true;
     plain.value = 1.0;
-    expect(decideTelemetry(plain).text == QStringLiteral("1.00"), "没配格式时仍是两位小数");
+    expect(decideTelemetry(plain).text == QStringLiteral("1.000"), "没配格式时三位小数");
 }
 
 /* 隐藏关联：遥信为 1 时图元不显示，为 0 时照常；画面里改过的策略在库里没有时用画面里的副本。 */
@@ -880,7 +887,7 @@ void checkElementInfo() {
            QStringLiteral("信息卡：按合位、分位、隐藏关联的遥信找告警"));
 
     const ElementInfo pt = describeElement(data, catalog, &refresher, QStringLiteral("pt"));
-    expect(pt.lines.size() == 1 && pt.lines.first().value == QStringLiteral("36.51 kV") &&
+    expect(pt.lines.size() == 1 && pt.lines.first().value == QStringLiteral("36.512 kV") &&
                pt.lines.first().name == QStringLiteral("35kV 母线 Uab"),
            QStringLiteral("信息卡：遥测带单位"));
     const ElementInfo yk = describeElement(data, catalog, &refresher, QStringLiteral("yk"));
