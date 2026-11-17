@@ -41,8 +41,8 @@
 - **CI**：9e2fda5 第一次三个作业全绿（Linux、Linux 演示、Windows MSVC），真 ClickHouse 容器上的一致性核对通过（hisstore_query，
   40 秒），Windows 上崩溃报告（minidump、launcher 的 crash 事件）、正常停止、Symbols (PDB) 都实测通过。72219f3 两个 Linux 作业
   全绿，MySQL 8.0 容器上 db_dialect 通过（ANSI_QUOTES、日期参数、分页）；Windows 上 scada_process 一次超时（重启 scada 之后写库
-  的核对全部等不到，前一轮同样代码通过），已重跑这个作业看是不是偶发；不是偶发就要查 Windows 上 SQLite 在 scada 被强制结束后
-  的写库（可能与校验连接频繁轮询抢锁有关）。
+  的核对全部等不到，前一轮同样代码通过），重跑后三个作业全绿，按偶发记：Windows 上 scada 被强制结束再起来之后，偶尔写库
+  15 秒内看不到（scenarioManualRestart 往后连锁超时）。还没查原因，候选是 SQLite 热日志恢复或与校验连接的锁。
 - **产品缺口（不等用户就能做，按优先级；1～3 已做完）**：
   1. 运行客户端主接线图仍是内置样例画面：`client/src/sld_view.cpp` 的 `loadSampleStation` 调 `MockCanvasData::fillSampleDocument`，
      运行目录也按样例画面名装（`client/src/main.cpp` 225 行）。要改为从 PICFILEINFO / SYMBOLFILEINFO 读组态工具存的画面：画面清单、
