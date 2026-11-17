@@ -17,7 +17,16 @@ namespace symbols {
 // 颜色规则见 docs/ui/sld-style.md。
 struct SymbolLook
 {
-    SymbolLook() : onDark(false), voltageKv(0.0), lowVoltageKv(0.0), handcart(false), tagged(false) {}
+    SymbolLook()
+        : onDark(false),
+          voltageKv(0.0),
+          lowVoltageKv(0.0),
+          handcart(false),
+          tagged(false),
+          lineScale(1.0),
+          lineStyle(1)
+    {
+    }
 
     bool onDark;
     // 所在电压等级（千伏）。黑底时图元线条和母线都取该电压色；0 表示不着色，用墨色。
@@ -34,6 +43,10 @@ struct SymbolLook
     bool tagged;
     // 时间图元显示的文字（运行画面每次重画时给当前时间，格式 yy-MM-dd HH:mm:ss）；空时画当前时间。
     QString text;
+    // 线宽倍数和线型（Qt::PenStyle 的值，1 实线、2 虚线、3 点线、4 点划线），取画面里图元样式的线宽、线型
+    // （用户 2026-11-17「线宽线形需要能够配置」）。只用于一次设备和新能源这类线条图元；仪表类图元不变。
+    qreal lineScale;
+    int lineStyle;
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。

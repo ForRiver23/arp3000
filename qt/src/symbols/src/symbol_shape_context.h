@@ -39,6 +39,9 @@ public:
     // 位置色：合为红，分为绿，不定为品红；其余状态退回墨色。用于开关的动触头、方块等可动部分。
     QColor position() const;
 
+    // 线宽倍数和线型（图元样式）。只影响线条（line、polyline、circle、rect、arc），不影响实心填充。
+    void setStroke(qreal scale, Qt::PenStyle style);
+
     QPointF p(qreal x, qreal y) const;
     QRectF box(qreal x, qreal y, qreal w, qreal h) const;
 
@@ -61,6 +64,8 @@ private:
     QColor m_lineColor;
     QColor m_lowSideColor;
     qreal m_weight;
+    qreal m_lineScale;
+    Qt::PenStyle m_penStyle;
 };
 
 } // namespace detail

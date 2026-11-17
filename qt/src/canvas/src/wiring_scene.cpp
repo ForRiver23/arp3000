@@ -19,6 +19,7 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
 #include <QPen>
 #include <QVector>
 #include <QStyleOptionGraphicsItem>
@@ -38,6 +39,47 @@ const qreal kLabelZOffset = 0.5;
 // 人工置数、封锁的小方牌边长（场景单位），挂在图形左侧、与图形顶边对齐，隔开 2。
 const qreal kManualBadge = 18.0;
 const qreal kManualBadgeGap = 2.0;
+
+// 连线图元上记连线号的数据键（QGraphicsItem::data）。
+const int kWireIdKey = 0x5752;
+// 连线的缺省线宽（场景单位），和鼠标点中连线的宽度。
+const qreal kWireDefaultWidth = 2.0;
+const qreal kWireHitWidth = 8.0;
+
+/* 连线：可以点选（编辑画面上设线宽、线型、颜色）。点中的范围比线宽宽一些，选中时在线下面
+ * 铺一层选中色，不画 Qt 缺省的虚线外框（L 形连线的外框是一大块矩形）。 */
+class WireItem : public QGraphicsPathItem {
+public:
+    explicit WireItem(const QString &id) { setData(kWireIdKey, id); }
+
+    QPainterPath shape() const override
+    {
+        QPainterPathStroker stroker;
+        stroker.setWidth(qMax(kWireHitWidth, pen().widthF()));
+        return stroker.createStroke(path());
+    }
+
+    QRectF boundingRect() const override
+    {
+        const qreal pad = qMax(kWireHitWidth, pen().widthF()) / 2.0 + 2.0;
+        return path().boundingRect().adjusted(-pad, -pad, pad, pad);
+    }
+
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
+    {
+        QStyleOptionGraphicsItem plain(*option);
+        plain.state &= ~QStyle::State_Selected;
+        if (isSelected()) {
+            painter->save();
+            QColor glow = arp::ui::Palette::highlight();
+            glow.setAlpha(150);
+            painter->setPen(QPen(glow, pen().widthF() + 6.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter->drawPath(path());
+            painter->restore();
+        }
+        QGraphicsPathItem::paint(painter, &plain, widget);
+    }
+};
 
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
@@ -587,6 +629,9 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     look.voltageKv = element.voltageKv;
     look.lowVoltageKv = element.lowVoltageKv;
     look.handcart = element.handcart;
+    // 图元样式里的线宽是线宽倍数（缺省 1），线型同基本图形（用户 2026-11-17「线宽线形需要能够配置」）。
+    look.lineScale = element.style.lineWidth > 0.0 ? element.style.lineWidth : 1.0;
+    look.lineStyle = element.style.lineStyle;
     node->setLook(look, element.length);
     node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
     node->setToolTip(toolTipFor(element));
@@ -616,10 +661,15 @@ void WiringScene::syncNameLabel(const QString &elementId, const NameLabel &label
     }
 }
 
+QString WiringScene::wireIdOf(const QGraphicsItem *item)
+{
+    return item == 0 ? QString() : item->data(kWireIdKey).toString();
+}
+
 QGraphicsPathItem *WiringScene::addWireItem(const CanvasWire &wire)
 {
-    QGraphicsPathItem *item = new QGraphicsPathItem();
-    item->setPen(QPen(arp::ui::SymbolColors::wire(darkCanvas_), 2.0));
+    QGraphicsPathItem *item = new WireItem(wire.id);
+    item->setPen(QPen(arp::ui::SymbolColors::wire(darkCanvas_), kWireDefaultWidth));
     item->setZValue(-1.0);
     addItem(item);
     wireItems_.insert(wire.id, item);
@@ -645,11 +695,19 @@ void WiringScene::refreshWires()
             continue;
         }
         // 黑底（运行画面、组态黑底画布）连线按两端设备的电压等级着色；浅底用统一的连线色。
-        if (runtimeLook_ || darkCanvas_) {
-            item->setPen(QPen(wireColor(fromNode, wire.fromPort, toNode, wire.toPort), 2.0));
-        } else {
-            item->setPen(QPen(arp::ui::SymbolColors::wire(darkCanvas_), 2.0));
+        // 连线上设了颜色、线宽、线型的按设的画（格式版本 14）。
+        QColor color = wire.color;
+        if (!color.isValid()) {
+            color = (runtimeLook_ || darkCanvas_)
+                        ? wireColor(fromNode, wire.fromPort, toNode, wire.toPort)
+                        : arp::ui::SymbolColors::wire(darkCanvas_);
         }
+        const Qt::PenStyle style = (wire.lineStyle >= Qt::SolidLine && wire.lineStyle <= Qt::DashDotDotLine)
+                                       ? static_cast<Qt::PenStyle>(wire.lineStyle)
+                                       : Qt::SolidLine;
+        item->setPen(QPen(color, wire.lineWidth > 0.0 ? wire.lineWidth : kWireDefaultWidth, style));
+        // 编辑画面上连线可以点选，运行画面不行。
+        item->setFlag(QGraphicsItem::ItemIsSelectable, !runtimeLook_);
         const QPolygonF route = orthogonalRoute(fromNode->portScenePos(wire.fromPort),
                                                 fromNode->portScenePortDir(wire.fromPort),
                                                 toNode->portScenePos(wire.toPort),

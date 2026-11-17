@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 13;
+const quint32 CanvasSceneData::kFormatVersion = 14;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -254,6 +254,11 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         CanvasWire wire;
         stream >> wire.id >> wire.layerId >> wire.fromElementId >> wire.fromPort;
         stream >> wire.toElementId >> wire.toPort;
+        if (version >= 14) {
+            qint32 lineStyle = 1;
+            stream >> wire.lineWidth >> lineStyle >> wire.color;
+            wire.lineStyle = lineStyle;
+        }
         wires_.append(wire);
     }
 
@@ -330,6 +335,7 @@ QByteArray CanvasSceneData::toQtContent() const
         const CanvasWire &wire = wires_.at(i);
         stream << wire.id << wire.layerId << wire.fromElementId << wire.fromPort;
         stream << wire.toElementId << wire.toPort;
+        stream << wire.lineWidth << static_cast<qint32>(wire.lineStyle) << wire.color;
     }
 
     stream << static_cast<qint32>(bindings_.size());

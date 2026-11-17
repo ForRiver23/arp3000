@@ -33,7 +33,9 @@ ShapeContext::ShapeContext(QPainter *painter,
       m_onDark(onDark),
       m_lineColor(lineColor),
       m_lowSideColor(lowSideColor),
-      m_weight(0.0)
+      m_weight(0.0),
+      m_lineScale(1.0),
+      m_penStyle(Qt::SolidLine)
 {
     m_weight = qMin(rect.width(), rect.height()) / 24.0;
     if (m_weight < 1.0) {
@@ -78,6 +80,12 @@ QColor ShapeContext::position() const
     return ink();
 }
 
+void ShapeContext::setStroke(qreal scale, Qt::PenStyle style)
+{
+    m_lineScale = scale > 0.0 ? scale : 1.0;
+    m_penStyle = (style >= Qt::SolidLine && style <= Qt::DashDotDotLine) ? style : Qt::SolidLine;
+}
+
 QPointF ShapeContext::p(qreal x, qreal y) const
 {
     return QPointF(m_rect.left() + m_rect.width() * x / 100.0,
@@ -91,7 +99,7 @@ QRectF ShapeContext::box(qreal x, qreal y, qreal w, qreal h) const
 
 void ShapeContext::line(qreal x1, qreal y1, qreal x2, qreal y2, const QColor &color, qreal scale) const
 {
-    QPen pen(color, m_weight * scale, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+    QPen pen(color, m_weight * scale * m_lineScale, m_penStyle, Qt::FlatCap, Qt::MiterJoin);
     m_painter->setPen(pen);
     m_painter->setBrush(Qt::NoBrush);
     m_painter->drawLine(p(x1, y1), p(x2, y2));
@@ -107,7 +115,7 @@ void ShapeContext::polyline(const QVector<QPointF> &points, const QColor &color,
     if (points.size() < 2) {
         return;
     }
-    QPen pen(color, m_weight * scale, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    QPen pen(color, m_weight * scale * m_lineScale, m_penStyle, Qt::RoundCap, Qt::RoundJoin);
     m_painter->setPen(pen);
     m_painter->setBrush(Qt::NoBrush);
     QPainterPath path;
@@ -120,7 +128,7 @@ void ShapeContext::polyline(const QVector<QPointF> &points, const QColor &color,
 
 void ShapeContext::circle(qreal cx, qreal cy, qreal r, const QColor &color) const
 {
-    QPen pen(color, m_weight, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+    QPen pen(color, m_weight * m_lineScale, m_penStyle, Qt::FlatCap, Qt::MiterJoin);
     m_painter->setPen(pen);
     m_painter->setBrush(Qt::NoBrush);
     m_painter->drawEllipse(box(cx - r, cy - r, r * 2.0, r * 2.0));
@@ -135,7 +143,7 @@ void ShapeContext::fillCircle(qreal cx, qreal cy, qreal r, const QColor &color) 
 
 void ShapeContext::rect(qreal x, qreal y, qreal w, qreal h, const QColor &color, qreal scale) const
 {
-    QPen pen(color, m_weight * scale, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+    QPen pen(color, m_weight * scale * m_lineScale, m_penStyle, Qt::FlatCap, Qt::MiterJoin);
     m_painter->setPen(pen);
     m_painter->setBrush(Qt::NoBrush);
     m_painter->drawRect(box(x, y, w, h));
@@ -150,7 +158,7 @@ void ShapeContext::fillRect(qreal x, qreal y, qreal w, qreal h, const QColor &co
 
 void ShapeContext::dashedRect(qreal x, qreal y, qreal w, qreal h, const QColor &color) const
 {
-    QPen pen(color, m_weight, Qt::DashLine, Qt::FlatCap, Qt::MiterJoin);
+    QPen pen(color, m_weight * m_lineScale, Qt::DashLine, Qt::FlatCap, Qt::MiterJoin);
     m_painter->setPen(pen);
     m_painter->setBrush(Qt::NoBrush);
     m_painter->drawRect(box(x, y, w, h));
@@ -158,7 +166,7 @@ void ShapeContext::dashedRect(qreal x, qreal y, qreal w, qreal h, const QColor &
 
 void ShapeContext::arc(qreal cx, qreal cy, qreal r, qreal startDeg, qreal spanDeg, const QColor &color) const
 {
-    QPen pen(color, m_weight, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin);
+    QPen pen(color, m_weight * m_lineScale, m_penStyle, Qt::FlatCap, Qt::MiterJoin);
     m_painter->setPen(pen);
     m_painter->setBrush(Qt::NoBrush);
     m_painter->drawArc(box(cx - r, cy - r, r * 2.0, r * 2.0), qRound(startDeg * 16.0), qRound(spanDeg * 16.0));

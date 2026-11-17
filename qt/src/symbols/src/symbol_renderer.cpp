@@ -61,6 +61,7 @@ void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRe
         lowSideColor = look.inkOverride;
     }
     detail::ShapeContext ctx(painter, rect, state, look.onDark, lineColor, lowSideColor);
+    ctx.setStroke(look.lineScale, static_cast<Qt::PenStyle>(look.lineStyle));
     if (isCurveKind(kind)) {
         detail::paintCurveShape(ctx, kind);
     } else if (isSecondaryKind(kind)) {

@@ -43,6 +43,8 @@ public:
 
     // 按端子重走正交折线。图元移动后调用。
     void refreshWires();
+    // 连线图元的连线号；不是连线时为空。编辑画面据此取选中的连线。
+    static QString wireIdOf(const QGraphicsItem *item);
 
     // 图元的显示状态（合、分、不定、检修、通讯中断）。只影响绘制，不入库；实时数据接入后由调用方设置。
     void setElementState(const QString &elementId, symbols::SymbolState state);

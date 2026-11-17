@@ -142,6 +142,11 @@ struct CanvasWire {
     int fromPort = 0;
     QString toElementId;
     int toPort = 0;
+    // 格式版本 14 起（用户 2026-11-17「线宽线形需要能够配置」）：线宽（场景单位，0 取缺省 2）、
+    // 线型（Qt::PenStyle：1 实线、2 虚线、3 点线、4 点划线）、颜色（无效时黑底按两端的电压色、浅底用连线色）。
+    qreal lineWidth = 0.0;
+    int lineStyle = 1;
+    QColor color;
 };
 
 class CanvasSceneData {
