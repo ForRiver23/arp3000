@@ -804,8 +804,8 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
         headers << trDialog("显示");
     }
     table->setHorizontalHeaderLabels(headers);
-    table->horizontalHeader()->setStretchLastSection(true);
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     statesLayout->addWidget(table);
     if (tab == PropertyTab::ColorDecision && m_profile.switchKind) {
         arp::ui::WrapLabel *rule = new arp::ui::WrapLabel(

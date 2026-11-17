@@ -43,7 +43,7 @@ int Metrics::rowHeight(const QFontMetrics &metrics)
 
 int Metrics::treeRowHeight(const QFontMetrics &metrics)
 {
-    return metrics.height() + 4;
+    return metrics.height() + 2;
 }
 
 int Metrics::treeBoxSide(const QFontMetrics &metrics)

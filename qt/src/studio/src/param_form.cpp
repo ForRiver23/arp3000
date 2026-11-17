@@ -9,7 +9,6 @@
 
 #include <QAbstractTableModel>
 #include <QComboBox>
-#include <QEvent>
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
@@ -237,17 +236,19 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
     m_view->setModel(m_model);
     m_view->setItemDelegateForColumn(ParamFormModel::ColumnValue, new ParamDelegate(m_model, this));
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
-    // 取值一列占余下的宽度，长文本参数编辑时也宽；整张表都没有单位时不留空的单位列；
-    // 取值范围按内容量宽，选项很多时封顶，悬停看全文。
+    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）：名称、单位跟着内容走；取值和取值范围
+    // 按内容量宽，取值至少留一段编辑的宽度，取值范围选项很多时封顶，悬停看全文。
+    // 整张表都没有单位时不留空的单位列。
     QHeaderView *header = m_view->horizontalHeader();
     header->setStretchLastSection(false);
     header->setSectionResizeMode(ParamFormModel::ColumnName, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(ParamFormModel::ColumnValue, QHeaderView::Stretch);
+    header->setSectionResizeMode(ParamFormModel::ColumnValue, QHeaderView::Interactive);
     header->setSectionResizeMode(ParamFormModel::ColumnUnit, QHeaderView::ResizeToContents);
     header->setSectionResizeMode(ParamFormModel::ColumnRange, QHeaderView::Interactive);
     m_view->setColumnHidden(ParamFormModel::ColumnUnit, !m_model->hasUnits());
     fitColumns();
-    m_view->installEventFilter(this);
+    connect(m_model, &QAbstractItemModel::dataChanged, this, [this]() { fitColumns(); });
+    connect(m_model, &QAbstractItemModel::modelReset, this, [this]() { fitColumns(); });
     m_notice->setWordWrap(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);
@@ -265,28 +266,14 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
     setEditable(false);
 }
 
-bool ParamForm::eventFilter(QObject *watched, QEvent *event) {
-    if (watched == m_view && event->type() == QEvent::Resize) {
-        fitColumns();
-    }
-    return QWidget::eventFilter(watched, event);
-}
-
 void ParamForm::fitColumns() {
+    arp::ui::DataTable::fitColumns(m_view, 8, 40);
+    // 取值列至少 16 个字宽：空着的参数也能看出是可以填的格子，编辑时不挤。
     QHeaderView *header = m_view->horizontalHeader();
-    const QAbstractItemView *items = m_view;
-    const int chars = fontMetrics().averageCharWidth();
-    const int rangeWant = qMin(qMax(items->sizeHintForColumn(ParamFormModel::ColumnRange),
-                                    header->sectionSizeHint(ParamFormModel::ColumnRange)),
-                               chars * 40);
-    const int valueNeed = qMax(items->sizeHintForColumn(ParamFormModel::ColumnValue),
-                               header->sectionSizeHint(ParamFormModel::ColumnValue));
-    int others = header->sectionSize(ParamFormModel::ColumnName);
-    if (!m_view->isColumnHidden(ParamFormModel::ColumnUnit)) {
-        others += header->sectionSize(ParamFormModel::ColumnUnit);
+    const int least = fontMetrics().averageCharWidth() * 16;
+    if (header->sectionSize(ParamFormModel::ColumnValue) < least) {
+        header->resizeSection(ParamFormModel::ColumnValue, least);
     }
-    const int spare = m_view->viewport()->width() - others - valueNeed;
-    header->resizeSection(ParamFormModel::ColumnRange, qMax(chars * 8, qMin(rangeWant, spare)));
 }
 
 RecordBuffer *ParamForm::buffer() const {

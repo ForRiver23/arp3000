@@ -12,6 +12,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QFontMetrics>
 #include <QFile>
 #include <QGuiApplication>
 #include <QPalette>
@@ -396,14 +397,24 @@ void checkDefaultOrder(RealtimePage *page, int tab, const QStringList &headers, 
 }
 
 // 最后一个可见列的右边缘到视口右边缘之间没有空白。
-bool fillsViewport(QTableView *view)
+/* 列宽按内容（用户 2026-11-17「列宽应该按需展开，多余部分允许空白」）：最后一个可见列不拉满，
+ * 宽度不超过它的内容和表头要的宽度，表格右边多出来的留空。 */
+bool lastColumnFitsContent(QTableView *view)
 {
     QHeaderView *header = view->horizontalHeader();
+    if (header->stretchLastSection()) {
+        return false;
+    }
+    const QAbstractItemView *items = view;
+    const QFontMetrics metrics(header->font());
     for (int visual = header->count() - 1; visual >= 0; --visual) {
         const int column = header->logicalIndex(visual);
         if (!view->isColumnHidden(column)) {
-            const int right = header->sectionViewportPosition(column) + header->sectionSize(column);
-            return right >= view->viewport()->width() - 1;
+            const QString title =
+                view->model()->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+            const int want = qMax(qMax(items->sizeHintForColumn(column), header->sectionSizeHint(column)),
+                                  metrics.boundingRect(title).width() + 28);
+            return header->sectionSize(column) <= want + 4;
         }
     }
     return false;
@@ -990,8 +1001,8 @@ void checkWindow(QStringList *errors)
         if (page->tableView(index)->width() != tabPage->width() - tabMargins.left() - tabMargins.right()) {
             fail(errors, page->tabTitle(index) + QStringLiteral(" 表格没有占满页宽"));
         }
-        if (index < 3 && !fillsViewport(page->tableView(index))) {
-            fail(errors, page->tabTitle(index) + QStringLiteral(" 最后一列没有拉满表格宽度"));
+        if (index < 3 && !lastColumnFitsContent(page->tableView(index))) {
+            fail(errors, page->tabTitle(index) + QStringLiteral(" 最后一列没有按内容定宽"));
         }
     }
 

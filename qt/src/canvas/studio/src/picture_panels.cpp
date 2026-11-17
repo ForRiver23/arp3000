@@ -78,7 +78,8 @@ LayerPanel::LayerPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     m_table->setColumnCount(3);
     m_table->setHorizontalHeaderLabels(QStringList() << trPanel("图层") << trPanel("显示") << trPanel("锁定"));
     m_table->verticalHeader()->setVisible(false);
-    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
+    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -302,7 +303,7 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
     m_table->setHorizontalHeaderLabels(QStringList() << trPanel("图元") << trPanel("类型") << trPanel("点号")
                                                      << trPanel("名称") << trPanel("值"));
     m_table->verticalHeader()->setVisible(false);
-    m_table->horizontalHeader()->setStretchLastSection(true);
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(gap, gap, gap, gap);
     root->setSpacing(gap);
@@ -417,7 +418,7 @@ SameModelCopyDialog::SameModelCopyDialog(SceneEditor *editor, CanvasDocument *do
         m_source->addItem(QStringLiteral("%1（%2）").arg(row.EQUIPNAME).arg(sources.at(i)), sources.at(i));
     }
     m_rows->setModel(m_model);
-    m_rows->horizontalHeader()->setStretchLastSection(true);
+    m_rows->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_status->setWordWrap(true);
     QFormLayout *form = new QFormLayout;
     form->addRow(trPanel("从（画面上已有的设备）"), m_source);

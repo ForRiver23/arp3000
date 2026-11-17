@@ -30,6 +30,25 @@ DataTable::DataTable(QWidget *parent)
     verticalHeader()->setDefaultSectionSize(Metrics::rowHeight(fontMetrics()));
 }
 
+void DataTable::fitColumns(QTableView *view, int minChars, int maxChars)
+{
+    if (view == nullptr || view->model() == nullptr) {
+        return;
+    }
+    QHeaderView *header = view->horizontalHeader();
+    header->setStretchLastSection(false);
+    // QTableView 把 sizeHintForColumn 改成了受保护的，经基类调。
+    const QAbstractItemView *items = view;
+    const int chars = view->fontMetrics().averageCharWidth();
+    for (int c = 0; c < header->count(); ++c) {
+        if (view->isColumnHidden(c) || header->sectionResizeMode(c) != QHeaderView::Interactive) {
+            continue;
+        }
+        const int want = qMax(items->sizeHintForColumn(c), header->sectionSizeHint(c));
+        header->resizeSection(c, qBound(chars * minChars, want, chars * maxChars));
+    }
+}
+
 CommandButton::CommandButton(const QString &text, CommandRole role, QWidget *parent)
     : QPushButton(text, parent),
       m_role(role)

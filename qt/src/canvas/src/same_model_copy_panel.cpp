@@ -114,7 +114,8 @@ SameModelCopyPanel::SameModelCopyPanel(QWidget *parent)
       previewSummary_(new QLabel(this))
 {
     previewView_->setModel(previewModel_);
-    previewView_->horizontalHeader()->setStretchLastSection(true);
+    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
+    previewView_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     previewView_->setMinimumHeight(120);
     previewView_->setMaximumHeight(160);
     previewView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);

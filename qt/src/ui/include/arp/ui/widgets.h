@@ -17,6 +17,11 @@ namespace ui {
 class DataTable : public QTableView {
 public:
     explicit DataTable(QWidget *parent = nullptr);
+
+    /* 列宽按内容（用户 2026-11-17「列宽应该按需展开，多余部分允许空白」）：可拖动的列各按表头和
+     * 看得见的行量宽，限在 minChars 到 maxChars 个平均字宽之间；最后一列不拉满，表格右边多出来的
+     * 宽度留空。自动按内容的列（ResizeToContents）由表头自己量，不动；隐藏列不动。内容变了再调一次。 */
+    static void fitColumns(QTableView *view, int minChars = 4, int maxChars = 40);
 };
 
 /* 命令按钮的三种角色：主操作、次要操作、撤销。用底色、字色和字重区分，不用 QSS。

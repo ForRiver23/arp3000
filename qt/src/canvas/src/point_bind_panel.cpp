@@ -683,7 +683,8 @@ PointBindPanel::PointBindPanel(QWidget *parent)
     tableKindCombo_->setMinimumContentsLength(4);
 
     tableView_->setModel(pickerModel_);
-    tableView_->horizontalHeader()->setStretchLastSection(true);
+    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
+    tableView_->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     tableView_->setMinimumHeight(120);
     tableView_->setMaximumHeight(160);
     tableView_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);

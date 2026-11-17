@@ -167,8 +167,8 @@ void configureTable(QTableView *view)
         proxy->sort(-1, Qt::AscendingOrder);
     }
     view->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
-    // 最后一个可见列拉满表格宽度，列少时右边不留空白；列多时仍可横向滚动。
-    view->horizontalHeader()->setStretchLastSection(true);
+    // 列宽按内容，最后一列不拉满，列少时表格右边留空（用户 2026-11-17）；列多时横向滚动。
+    view->horizontalHeader()->setStretchLastSection(false);
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     view->horizontalHeader()->setTextElideMode(Qt::ElideNone);
     view->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);

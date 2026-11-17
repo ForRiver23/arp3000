@@ -58,7 +58,8 @@ void DbcfgBrowseWidget::buildUi()
     m_tableView->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
     m_tableView->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     m_tableView->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    m_tableView->horizontalHeader()->setStretchLastSection(true);
+    // 列宽按内容（加载后 DataTable::fitColumns），最后一列不拉满，表格右边多出来的宽度留空。
+    m_tableView->horizontalHeader()->setStretchLastSection(false);
 
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -129,6 +130,7 @@ void DbcfgBrowseWidget::reloadCurrentTable()
         return;
     }
     m_model.resetPage(schema, page);
+    ui::DataTable::fitColumns(m_tableView);
     emit statusMessage(tr("已加载表 %1（%2 行）。").arg(tableName).arg(page.rows.size()));
 }
 

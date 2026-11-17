@@ -92,7 +92,8 @@ void DbMaintStyle::prepareView(QTableView *view)
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     view->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    view->horizontalHeader()->setStretchLastSection(true);
+    // 列宽按内容（有上限），最后一列不拉满，表格右边多出来的宽度留空。
+    view->horizontalHeader()->setStretchLastSection(false);
     view->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     view->horizontalHeader()->setDefaultSectionSize(column);
     view->horizontalHeader()->setMaximumSectionSize(cap);

@@ -60,8 +60,9 @@ RecordPage::RecordPage(const QString &pageKey, const QString &title, const QStri
     m_inspector->setColumnCount(2);
     m_inspector->setHorizontalHeaderLabels(QStringList() << StudioUi::tr("字段") << StudioUi::tr("值"));
     m_inspector->verticalHeader()->setVisible(false);
-    m_inspector->horizontalHeader()->setStretchLastSection(true);
-    m_inspector->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）。
+    m_inspector->horizontalHeader()->setStretchLastSection(false);
+    m_inspector->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_inspector->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_inspector->verticalHeader()->setDefaultSectionSize(
         arp::ui::Metrics::rowHeight(m_inspector->fontMetrics()));
