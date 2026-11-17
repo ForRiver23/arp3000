@@ -121,6 +121,9 @@ struct ChildResult {
 ChildResult runChild(const QStringList &args, const QString &logDir) {
     QProcess process;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // Qt 5 在 Windows 上，进程没有控制台窗口时（CI 里）缺省把消息写给调试器、不写 stderr；
+    // 这里要核对运行日志仍把消息转给原来的处理器，所以让原处理器照样写 stderr。
+    env.insert(QStringLiteral("QT_FORCE_STDERR_LOGGING"), QStringLiteral("1"));
     if (logDir.isEmpty()) {
         env.remove(QStringLiteral("ARP_LOG_DIR"));
     } else {
