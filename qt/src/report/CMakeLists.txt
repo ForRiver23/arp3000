@@ -14,11 +14,7 @@ set(CMAKE_AUTORCC OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core Widgets PrintSupport)
 
 function(arp_report_use_cxx11 target_name)
-    set_target_properties(${target_name} PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_compile_options(${target_name} PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+    arp_target_defaults(${target_name})
 endfunction()
 
 # 报表编辑与运行库。外观用 arp_ui 的共享调色板，零 QSS。

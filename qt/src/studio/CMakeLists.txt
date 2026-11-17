@@ -94,11 +94,8 @@ target_include_directories(arp_studio_core
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(arp_studio_core PUBLIC arp_ui arp_db arp_core arp_operate_users arp_operate_modify Qt5::Widgets Qt5::Core)
-target_compile_options(arp_studio_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+arp_target_defaults(arp_studio_core)
 set_target_properties(arp_studio_core PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
   AUTOMOC ON)
 
 # 产品程序。图形组态、通讯组态各自的库提供 registerStudio，这里直接链接。系统维护（用户与权限、
@@ -115,11 +112,8 @@ add_executable(arp_studio
 target_include_directories(arp_studio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(arp_studio PRIVATE arp_studio_core arp_canvas_studio arp_commcfg_studio
   arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
-target_compile_options(arp_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+arp_target_defaults(arp_studio)
 set_target_properties(arp_studio PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
   AUTOMOC ON)
 add_dependencies(arp_studio arp_studio_translations)
 arp_ui_app_icon(arp_studio studio)

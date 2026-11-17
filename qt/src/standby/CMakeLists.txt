@@ -28,15 +28,7 @@ target_link_libraries(arp_standby_core
         Qt5::Core
 )
 
-set_target_properties(arp_standby_core PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(arp_standby_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
-endif()
+arp_target_defaults(arp_standby_core EXTRA_WARNINGS -pedantic)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -50,15 +42,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_core
     )
 
-    set_target_properties(arp_standby_selftest_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(arp_standby_selftest_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
-    endif()
+    arp_target_defaults(arp_standby_selftest_check EXTRA_WARNINGS -pedantic)
 
     enable_testing()
     add_test(NAME standby_selftest COMMAND arp_standby_selftest_check)
@@ -87,31 +71,18 @@ target_include_directories(arp_standby_pair PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/s
 # 改库同步：dbmodify 的在线改库日志经节点的 netbus 追平，dbsync 的版本通道核对与角色判定。
 target_link_libraries(arp_standby_pair PUBLIC arp_standby_core arp_netbus arp_rtdb arp_db arp_dbmodify
     arp_dbsync Qt5::Core Qt5::Network)
-set_target_properties(arp_standby_pair PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_standby_pair)
 
 # 产品程序 arp_standby：附着 arp_rtdbmng 的段，节点参数从配置库读（src/node_config.h），由 arp_launcher 拉起。
 add_executable(arp_standby src/standby_main.cpp)
 target_link_libraries(arp_standby PRIVATE arp_standby_pair arp_core Qt5::Network)
-set_target_properties(arp_standby PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_compile_options(arp_standby PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
+arp_target_defaults(arp_standby EXTRA_WARNINGS -pedantic)
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 产品程序端到端：两台「机器」在本机（回环的不同地址），地址、主备偏好、点号都从各自的临时库读。
     add_executable(arp_standby_product_check tests/product_check.cpp)
     target_link_libraries(arp_standby_product_check PRIVATE arp_db arp_rtdb arp_core arp_core_runtime Qt5::Core)
-    set_target_properties(arp_standby_product_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_standby_product_check)
     add_dependencies(arp_standby_product_check arp_standby arp_rtdbmng arp_db_sqlite)
     add_test(NAME standby_product COMMAND arp_standby_product_check
         --standby $<TARGET_FILE:arp_standby>
@@ -125,11 +96,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # arp_operate_modify：自检扮演组态工具，经统一提交入口往节点的库里写版本。
     target_link_libraries(arp_standby_pair_check PRIVATE arp_standby_pair arp_operate_modify arp_core
         Qt5::Network)
-    set_target_properties(arp_standby_pair_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_standby_pair_check)
     add_dependencies(arp_standby_pair_check arp_db_sqlite)
     add_test(NAME standby_pair COMMAND arp_standby_pair_check
         --driver $<TARGET_FILE:arp_db_sqlite>
@@ -139,22 +106,14 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 完整规模用 --points 100000（10 万点、每秒 10 万条变化）手动跑。
     add_executable(arp_standby_sync_check tests/sync_check.cpp)
     target_link_libraries(arp_standby_sync_check PRIVATE arp_standby_pair arp_core Qt5::Network)
-    set_target_properties(arp_standby_sync_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_standby_sync_check)
     add_test(NAME standby_sync COMMAND arp_standby_sync_check)
     set_tests_properties(standby_sync PROPERTIES TIMEOUT 180)
 
     # 双机事件与状态同步端到端：每台起 arp_rtdbmng、节点（--attach）、arp_scada，各用一个临时 SQLite 库。
     add_executable(arp_standby_events_check tests/events_check.cpp)
     target_link_libraries(arp_standby_events_check PRIVATE arp_standby_pair arp_core Qt5::Network)
-    set_target_properties(arp_standby_events_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_standby_events_check)
     add_dependencies(arp_standby_events_check arp_db_sqlite arp_rtdbmng arp_scada)
     add_test(NAME standby_events COMMAND arp_standby_events_check
         --host $<TARGET_FILE:arp_rtdbmng>

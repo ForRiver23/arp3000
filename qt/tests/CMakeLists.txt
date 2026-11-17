@@ -26,12 +26,7 @@ if(ARP_BUILD_TESTS)
         Qt5::Core
         Qt5::Network
     )
-    set_target_properties(arp_system_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    target_compile_options(arp_system_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(arp_system_check EXTRA_WARNINGS -Wpedantic)
     add_dependencies(arp_system_check arp_rtdbmng arp_front arp_hisstore arp_scada arp_db_sqlite)
 
     add_test(NAME system_flow

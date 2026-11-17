@@ -1,0 +1,143 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-${presetName}",
+      "cacheVariables": {
+        "ARP_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "g++",
+        "CMAKE_PREFIX_PATH": "$env{ARP_QT_DIR}"
+      }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux g++ Release",
+      "description": "Ninja + g++，Release；Qt 5 由系统包提供，或由环境变量 ARP_QT_DIR 给出前缀",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Linux g++ Debug",
+      "description": "Ninja + g++，Debug",
+      "inherits": "linux-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "windows-base",
+      "hidden": true,
+      "inherits": "base",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "architecture": {
+        "value": "x64",
+        "strategy": "external"
+      },
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_PREFIX_PATH": "$env{ARP_QT_DIR}"
+      }
+    },
+    {
+      "name": "windows-release",
+      "displayName": "Windows MSVC x64 Release",
+      "description": "Ninja + MSVC x64，Release（带 PDB）；在 vcvars64 的环境里运行，Qt 5 前缀由环境变量 ARP_QT_DIR 给出",
+      "inherits": "windows-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-debug",
+      "displayName": "Windows MSVC x64 Debug",
+      "description": "Ninja + MSVC x64，Debug；在 vcvars64 的环境里运行，Qt 5 前缀由环境变量 ARP_QT_DIR 给出",
+      "inherits": "windows-base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-debug",
+      "configurePreset": "linux-debug"
+    },
+    {
+      "name": "windows-release",
+      "configurePreset": "windows-release"
+    },
+    {
+      "name": "windows-debug",
+      "configurePreset": "windows-debug"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "environment": {
+        "QT_QPA_PLATFORM": "offscreen"
+      },
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-release",
+      "inherits": "base",
+      "configurePreset": "linux-release"
+    },
+    {
+      "name": "linux-debug",
+      "inherits": "base",
+      "configurePreset": "linux-debug"
+    },
+    {
+      "name": "windows-release",
+      "inherits": "base",
+      "configurePreset": "windows-release",
+      "environment": {
+        "PATH": "$env{ARP_QT_DIR}/bin;$penv{PATH}"
+      }
+    },
+    {
+      "name": "windows-debug",
+      "inherits": "base",
+      "configurePreset": "windows-debug",
+      "environment": {
+        "PATH": "$env{ARP_QT_DIR}/bin;$penv{PATH}"
+      }
+    }
+  ]
+}

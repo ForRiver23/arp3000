@@ -2,6 +2,9 @@
 #define ARP_STUDIO_RECORD_MODEL_H
 
 #include <QAbstractTableModel>
+#include <QHash>
+#include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QUndoStack;
@@ -12,8 +15,8 @@ namespace studio {
 class RecordBuffer;
 
 /*
- * 点表的表格模型：一行是 RecordBuffer 的一行，一列是表的一列（BLOB 列不显示）。
- * 列标题用中文名，提示里给原列名；存储一律用原列名。
+ * 点表的表格模型：一行是 RecordBuffer 的一行，一列是表的一列（BLOB 列不显示；可以只列其中几列）。
+ * 列标题用中文名（可以按列另给），提示里给原列名；存储一律用原列名。
  * 可编辑时改格子经撤销栈的命令落到副本里，不直接写库。改过的格子用粗体标出。
  */
 class RecordModel : public QAbstractTableModel {
@@ -24,6 +27,9 @@ public:
     RecordBuffer *buffer() const;
     void setEditable(bool editable);
     bool isEditable() const;
+    /* 只列 columns 里的列（原列名，按给出的顺序）；空时列出全部非 BLOB 列。
+     * titles 按原列名给列标题，覆盖通用的中文列名。 */
+    void setColumns(const QStringList &columns, const QHash<QString, QString> &titles);
 
     /* 模型列号与表列号互换；表列号是 TableDef::columns 的下标。 */
     int tableColumn(int section) const;
@@ -47,9 +53,12 @@ private slots:
     void onReloaded();
 
 private:
+    void resetColumns(const QStringList &columns);
+
     RecordBuffer *m_buffer;
     QUndoStack *m_undo;
     QVector<int> m_columns;
+    QHash<QString, QString> m_titles;
     bool m_editable;
 };
 

@@ -37,13 +37,10 @@ add_library(arp_history STATIC
 target_include_directories(arp_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_history PUBLIC arp_ui arp_db arp_hisstore_core
     Qt5::Widgets Qt5::PrintSupport Qt5::Gui Qt5::Core)
+arp_target_defaults(arp_history EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_history PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_compile_options(arp_history PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 
 # 自检：临时 SQLite 库装建库脚本和合成夹具，经 hisstore 的关系库后端写已知曲线，核对两页；
 # 版面检查不接库（两页都写明没有接入数据库）。
@@ -51,13 +48,10 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_history_check tests/history_check.cpp)
     target_link_libraries(arp_history_check PRIVATE arp_history arp_ui arp_db arp_hisstore_core
         Qt5::Widgets Qt5::Test Qt5::Core)
+    arp_target_defaults(arp_history_check)
     set_target_properties(arp_history_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
         AUTOMOC ON
     )
-    target_compile_options(arp_history_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
     add_dependencies(arp_history_check arp_db_sqlite)
     add_test(NAME history COMMAND arp_history_check --check
         $<TARGET_FILE:arp_db_sqlite>

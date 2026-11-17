@@ -137,7 +137,8 @@ public:
     void rebuild() {
         StudioStore *store = m_context->store();
         beginRebuild();
-        QTreeWidgetItem *models = addNode(nullptr, StudioUi::tr("二次设备模板配置"), QString(),
+        QTreeWidgetItem *models = addNode(nullptr, StudioUi::tr("二次设备模板配置"),
+                                          QStringLiteral("db.models"),
                                           QStringLiteral("db.root.models"));
         for (int r = 0; r < store->rowCount(QStringLiteral("CFGUNITMODEL")); ++r) {
             const QString id = store->cell(QStringLiteral("CFGUNITMODEL"), r, QStringLiteral("UNITMODELID"));

@@ -6,6 +6,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace arp {
@@ -43,6 +44,32 @@ struct GeneratedPoints {
 QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
                                           const QVector<RecordRow> &templatePoints,
                                           const QHash<QString, QString> &unit);
+
+/*
+ * 模板点表按点的种类分页签。模板点表是一张宽表（unitModelPointTable 的 147 列），一行是一个点号 ID，
+ * 同一行可以同时定义几类点，各类点占各自前缀的一组列。keyColumns 里任一列不空，这一行就有该类的点。
+ * 遥测、遥信、遥控、遥调（遥设）、遥脉的判断列与 generateUnitPoints 相同，页签里列的正是按模板生成的点。
+ * 各类列的归属按列名前缀整理，记在 README「推断」里；没有对应列的种类（谐波系数、保留参数）不列。
+ */
+struct ModelPointKind {
+    /* 对象名用的短名，ASCII。 */
+    QString id;
+    QString title;
+    QStringList keyColumns;
+    /* 总是列出的列，第一列是点号 ID。 */
+    QStringList columns;
+    /* 有内容才列出的列：61850 映射、扩展信息这类多数装置不填的列。 */
+    QStringList optionalColumns;
+};
+
+QVector<ModelPointKind> modelPointKinds();
+
+/* 模板点表里属于 kind 的行号（rows 的下标），按 rows 的顺序。 */
+QList<int> modelPointRows(const ModelPointKind &kind, const QVector<RecordRow> &rows);
+
+/* kind 在这些行里要列出的列：columns 全部，加上 optionalColumns 里至少一行有内容的列。 */
+QStringList modelPointColumns(const ModelPointKind &kind, const QVector<RecordRow> &rows,
+                              const QList<int> &lines);
 
 }  // namespace studio
 }  // namespace arp

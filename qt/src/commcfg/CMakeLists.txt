@@ -51,12 +51,7 @@ if(NOT ARP_COMMcfg_STANDALONE)
     )
     target_include_directories(arp_commcfg_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
     target_link_libraries(arp_commcfg_studio PUBLIC arp_studio_core arp_config Qt5::Widgets Qt5::Core)
-    target_compile_options(arp_commcfg_studio PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-    set_target_properties(arp_commcfg_studio PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_commcfg_studio)
 
     # 通讯组态树的数据操作自检：临时 SQLite 库上建板卡、端口、挂接、规约参数、撤销，从库里重读核对。ctest 名 commcfg_tree。
     if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
@@ -67,12 +62,7 @@ if(NOT ARP_COMMcfg_STANDALONE)
             ARP_COMMCFG_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
             ARP_COMMCFG_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_COMMCFG_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/tree_fixture.sql")
-        target_compile_options(arp_commcfg_tree_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-        set_target_properties(arp_commcfg_tree_check PROPERTIES
-            CXX_STANDARD 11
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-        )
+        arp_target_defaults(arp_commcfg_tree_check)
         add_test(NAME commcfg_tree COMMAND arp_commcfg_tree_check)
     endif()
 endif()

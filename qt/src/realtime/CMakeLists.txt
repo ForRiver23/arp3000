@@ -42,11 +42,8 @@ target_include_directories(arp_realtime PUBLIC
 )
 target_include_directories(arp_realtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-target_compile_options(arp_realtime PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+arp_target_defaults(arp_realtime EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_realtime PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
 target_link_libraries(arp_realtime PUBLIC Qt5::Widgets Qt5::Core arp_ui)
@@ -56,11 +53,8 @@ target_link_libraries(arp_realtime PRIVATE arp_rtdb arp_config arp_db)
 add_executable(arp_realtime_demo
     demo/main.cpp
 )
-target_compile_options(arp_realtime_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+arp_target_defaults(arp_realtime_demo EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_realtime_demo PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
 target_link_libraries(arp_realtime_demo PRIVATE arp_realtime)
@@ -80,12 +74,7 @@ endif()
 
 # 数据源自检：内存实现 + 实时库实现。实时库一侧由子进程 arp_rtdbmng 建段，本进程附着后写入、读回。
 add_executable(arp_realtime_live_check tests/live_data_source_check.cpp)
-target_compile_options(arp_realtime_live_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-set_target_properties(arp_realtime_live_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_realtime_live_check EXTRA_WARNINGS -Wpedantic)
 target_link_libraries(arp_realtime_live_check PRIVATE arp_realtime arp_rtdb Qt5::Core)
 add_dependencies(arp_realtime_live_check arp_rtdbmng)
 
@@ -99,12 +88,7 @@ if(ARP_BUILD_TESTS AND TARGET arp_db_sqlite)
     get_filename_component(ARP_REALTIME_SCHEMA
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
     add_executable(arp_realtime_window_live_check tests/window_live_check.cpp)
-    target_compile_options(arp_realtime_window_live_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-    set_target_properties(arp_realtime_window_live_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_realtime_window_live_check EXTRA_WARNINGS -Wpedantic)
     target_link_libraries(arp_realtime_window_live_check PRIVATE arp_realtime arp_rtdb arp_db Qt5::Widgets Qt5::Core)
     add_dependencies(arp_realtime_window_live_check arp_rtdbmng arp_db_sqlite)
     add_test(NAME realtime_window_live

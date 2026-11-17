@@ -15,11 +15,7 @@ add_library(arp_model
     src/model_factory.cpp
 )
 
-set_target_properties(arp_model PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_model)
 
 target_include_directories(arp_model PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include

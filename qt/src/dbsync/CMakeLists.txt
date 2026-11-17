@@ -27,28 +27,13 @@ target_include_directories(arp_dbsync
 
 target_link_libraries(arp_dbsync PUBLIC Qt5::Core)
 
-set_target_properties(arp_dbsync PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(arp_dbsync PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
-endif()
+arp_target_defaults(arp_dbsync EXTRA_WARNINGS -pedantic)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_dbsync_memory_check src/memory_once.cpp)
     target_link_libraries(arp_dbsync_memory_check PRIVATE arp_dbsync arp_core)
-    set_target_properties(arp_dbsync_memory_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(arp_dbsync_memory_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic>")
-    endif()
+    arp_target_defaults(arp_dbsync_memory_check EXTRA_WARNINGS -pedantic)
 
     enable_testing()
     add_test(NAME dbsync_memory COMMAND arp_dbsync_memory_check)

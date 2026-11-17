@@ -20,11 +20,7 @@ add_library(arp_acquire STATIC
     include/arp/acquire/history_tables.h
 )
 
-set_target_properties(arp_acquire PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_acquire)
 
 target_include_directories(arp_acquire PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include

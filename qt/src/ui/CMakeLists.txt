@@ -41,11 +41,8 @@ add_library(arp_ui STATIC
 target_include_directories(arp_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # arp_core：「关于」与命令行 -v 用同一份版本说明（arp/core/build_info.h）。
 target_link_libraries(arp_ui PUBLIC arp_core Qt5::Core Qt5::Gui Qt5::Widgets Qt5::Network)
-target_compile_options(arp_ui PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+arp_target_defaults(arp_ui EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_ui PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON
     AUTORCC ON
 )
@@ -88,8 +85,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_ui_icon_check tests/icon_check.cpp tests/icon_painter.cpp
         tests/app_icon_painter.cpp)
     target_link_libraries(arp_ui_icon_check PRIVATE arp_ui)
-    set_target_properties(arp_ui_icon_check PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-    target_compile_options(arp_ui_icon_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(arp_ui_icon_check EXTRA_WARNINGS -Wpedantic)
     add_test(NAME ui_icons COMMAND arp_ui_icon_check --ico-dir ${CMAKE_CURRENT_SOURCE_DIR}/icons/apps)
     set_tests_properties(ui_icons PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

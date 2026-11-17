@@ -38,11 +38,7 @@ target_include_directories(arp_proto_debug PUBLIC
 
 target_link_libraries(arp_proto_debug PUBLIC Qt5::Core Qt5::Network)
 
-set_target_properties(arp_proto_debug PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_proto_debug EXTRA_WARNINGS -Wpedantic -Werror)
 
 target_compile_definitions(arp_proto_debug PRIVATE
   QT_NO_CAST_FROM_ASCII
@@ -51,8 +47,6 @@ target_compile_definitions(arp_proto_debug PRIVATE
 
 if(MSVC)
   target_compile_options(arp_proto_debug PRIVATE /W4)
-else()
-  target_compile_options(arp_proto_debug PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
 endif()
 
 # 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，单独配置本目录时也编入，并注册成 CTest。
@@ -62,34 +56,20 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   endif()
   add_executable(arp_proto_debug_monitor_check tests/selfcheck.cpp)
   target_link_libraries(arp_proto_debug_monitor_check PRIVATE arp_proto_debug)
-  set_target_properties(arp_proto_debug_monitor_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-  )
+  arp_target_defaults(arp_proto_debug_monitor_check EXTRA_WARNINGS -Wpedantic -Werror)
   target_compile_definitions(arp_proto_debug_monitor_check PRIVATE
     QT_NO_CAST_FROM_ASCII
     QT_NO_CAST_TO_ASCII
   )
-  if(NOT MSVC)
-    target_compile_options(arp_proto_debug_monitor_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
-  endif()
   add_test(NAME proto_debug_monitor COMMAND arp_proto_debug_monitor_check)
 
   # 报文逐字段解析：IEC 104、IEC 103、Modbus TCP、Modbus RTU 的各项与解析失败的位置。
   add_executable(arp_proto_debug_fields_check tests/fields_check.cpp)
   target_link_libraries(arp_proto_debug_fields_check PRIVATE arp_proto_debug)
-  set_target_properties(arp_proto_debug_fields_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-  )
+  arp_target_defaults(arp_proto_debug_fields_check EXTRA_WARNINGS -Wpedantic -Werror)
   target_compile_definitions(arp_proto_debug_fields_check PRIVATE
     QT_NO_CAST_FROM_ASCII
     QT_NO_CAST_TO_ASCII
   )
-  if(NOT MSVC)
-    target_compile_options(arp_proto_debug_fields_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
-  endif()
   add_test(NAME proto_debug_fields COMMAND arp_proto_debug_fields_check)
 endif()

@@ -2,7 +2,6 @@
 
 #include "arp/ui/metrics.h"
 #include "arp/ui/widgets.h"
-#include "column_labels.h"
 #include "csv_text.h"
 #include "arp/studio/record_buffer.h"
 #include "record_dialog.h"
@@ -21,6 +20,7 @@
 #include <QLineEdit>
 #include <QMimeData>
 #include <QSaveFile>
+#include <QSignalBlocker>
 #include <QSortFilterProxyModel>
 #include <QTableView>
 #include <QTextStream>
@@ -41,7 +41,8 @@ RecordGrid::RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent)
       m_view(new arp::ui::DataTable(this)),
       m_filterColumn(new QComboBox(this)),
       m_filterText(new QLineEdit(this)),
-      m_count(new QLabel(this)) {
+      m_count(new QLabel(this)),
+      m_fitColumns(false) {
     setObjectName(QStringLiteral("table.") + buffer->table());
     m_proxy->setSourceModel(m_model);
     m_proxy->setFilterCaseSensitivity(Qt::CaseInsensitive);
@@ -56,10 +57,7 @@ RecordGrid::RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent)
     m_view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_view->horizontalHeader()->setDefaultSectionSize(fontMetrics().averageCharWidth() * 14);
 
-    m_filterColumn->addItem(StudioUi::tr("全部列"), -1);
-    for (int s = 0; s < m_model->columnCount(); ++s) {
-        m_filterColumn->addItem(columnLabel(m_model->columnName(s)), s);
-    }
+    fillFilterColumns();
     m_filterColumn->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_filterText->setPlaceholderText(StudioUi::tr("筛选：名称或点号"));
     m_filterText->setClearButtonEnabled(true);
@@ -91,8 +89,21 @@ RecordGrid::RecordGrid(RecordBuffer *buffer, QUndoStack *undo, QWidget *parent)
     connect(m_view->selectionModel(), &QItemSelectionModel::currentChanged, this,
             &RecordGrid::selectionChanged);
     connect(m_view, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex &index) {
-        if (!(m_proxy->flags(index) & Qt::ItemIsEditable)) {
-            editRecord();
+        if (m_proxy->flags(index) & Qt::ItemIsEditable) {
+            return;
+        }
+        if (m_activateHandler) {
+            const int line = lineOfProxyRow(index.row());
+            if (line >= 0) {
+                m_activateHandler(m_buffer->keyOf(line));
+            }
+            return;
+        }
+        editRecord();
+    });
+    connect(m_proxy, &QAbstractItemModel::modelReset, this, [this]() {
+        if (m_fitColumns) {
+            fitColumns();
         }
     });
     setEditable(false);
@@ -121,6 +132,28 @@ void RecordGrid::setEditable(bool editable) {
 
 void RecordGrid::setRowDefaults(const QHash<QString, QString> &defaults) {
     m_defaults = defaults;
+}
+
+void RecordGrid::setColumns(const QStringList &columns, const QHash<QString, QString> &titles) {
+    m_model->setColumns(columns, titles);
+    fillFilterColumns();
+    m_fitColumns = true;
+    fitColumns();
+}
+
+void RecordGrid::fillFilterColumns() {
+    const QSignalBlocker blocker(m_filterColumn);
+    m_filterColumn->clear();
+    m_filterColumn->addItem(StudioUi::tr("全部列"), -1);
+    for (int s = 0; s < m_model->columnCount(); ++s) {
+        m_filterColumn->addItem(m_model->headerData(s, Qt::Horizontal).toString(), s);
+    }
+    onFilterChanged();
+}
+
+/* 列宽按内容（与 DataTable 的其他表格一致），表格右边多出来的宽度留空。 */
+void RecordGrid::fitColumns() {
+    arp::ui::DataTable::fitColumns(m_view, 8, 40);
 }
 
 void RecordGrid::addRow() {
@@ -335,6 +368,10 @@ void RecordGrid::updateCount() {
 
 QHash<QString, QString> RecordGrid::rowDefaults() const {
     return m_defaults;
+}
+
+void RecordGrid::setActivateHandler(const ActivateHandler &handler) {
+    m_activateHandler = handler;
 }
 
 void RecordGrid::acceptDrops(const QString &mimeType, const DropHandler &handler) {

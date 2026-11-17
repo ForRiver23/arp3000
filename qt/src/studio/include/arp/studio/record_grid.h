@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QWidget>
 
 #include <functional>
@@ -38,6 +39,8 @@ public:
     void setEditable(bool editable);
     /* 新增行时的缺省列值，例如装置页给 UNITID、SITEID、BAYID。 */
     void setRowDefaults(const QHash<QString, QString> &defaults);
+    /* 只列这几列（原列名，按给出的顺序），titles 按原列名另给列标题；列宽随后按内容。 */
+    void setColumns(const QStringList &columns, const QHash<QString, QString> &titles);
 
     void addRow();
     void copyRows();
@@ -60,6 +63,11 @@ public:
     typedef std::function<void(const QByteArray &data)> DropHandler;
     void acceptDrops(const QString &mimeType, const DropHandler &handler);
 
+    /* 双击不能编辑的格子时交给 handler（参数是这一行的主键），不再弹记录详情。
+     * 例如模板列表双击打开模板。 */
+    typedef std::function<void(const QString &key)> ActivateHandler;
+    void setActivateHandler(const ActivateHandler &handler);
+
 signals:
     void selectionChanged();
 
@@ -73,9 +81,12 @@ private slots:
 private:
     int lineOfProxyRow(int row) const;
     int proxyRowOfLine(int line) const;
+    void fillFilterColumns();
+    void fitColumns();
 
     QString m_dropMime;
     DropHandler m_dropHandler;
+    ActivateHandler m_activateHandler;
 
     RecordBuffer *m_buffer;
     QUndoStack *m_undo;
@@ -86,6 +97,8 @@ private:
     QLineEdit *m_filterText;
     QLabel *m_count;
     QHash<QString, QString> m_defaults;
+    /* 只列几列的表（setColumns）列宽按内容，模型重置后再量一次。 */
+    bool m_fitColumns;
 };
 
 }  // namespace studio

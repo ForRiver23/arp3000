@@ -20,11 +20,8 @@ target_include_directories(arp_maint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # arp_import_studio、arp_dbmaint_studio 按目标名链接，生成时才解析。
 target_link_libraries(arp_maint PRIVATE arp_studio_core arp_import_studio arp_dbmaint_studio
     arp_operate_users arp_ui arp_db arp_core Qt5::Widgets Qt5::Core)
-target_compile_options(arp_maint PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+arp_target_defaults(arp_maint)
 set_target_properties(arp_maint PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON)
 arp_ui_app_icon(arp_maint maint)
 

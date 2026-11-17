@@ -31,11 +31,7 @@ add_library(arp_netbus STATIC
     src/net_transport.cpp
 )
 
-set_target_properties(arp_netbus PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_netbus)
 
 target_include_directories(arp_netbus
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -53,30 +49,18 @@ target_compile_definitions(arp_netbus
         QT_NO_CAST_TO_ASCII
 )
 
-if(NOT MSVC)
-    target_compile_options(arp_netbus PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
-endif()
-
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR ARP_NETBUS_STANDALONE)
     enable_testing()
 
     add_executable(arp_netbus_dual_net_check smoke/smoke_dual_net.cpp)
-    set_target_properties(arp_netbus_dual_net_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_netbus_dual_net_check)
     target_link_libraries(arp_netbus_dual_net_check PRIVATE arp_netbus arp_core)
     add_test(NAME netbus_dual_net COMMAND arp_netbus_dual_net_check)
 
     # 真实传输自检：双平面收发、去重、断开与恢复、保活超时、跨进程收发。总时限 30 秒。
     add_executable(arp_netbus_tcp_check tests/tcp_check.cpp)
-    set_target_properties(arp_netbus_tcp_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_netbus_tcp_check)
     target_link_libraries(arp_netbus_tcp_check PRIVATE arp_netbus Qt5::Core Qt5::Network)
     add_test(NAME netbus_tcp COMMAND arp_netbus_tcp_check)
 endif()

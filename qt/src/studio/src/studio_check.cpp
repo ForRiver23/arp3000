@@ -11,6 +11,7 @@
 #include "arp/canvas/wiring_scene.h"
 #include "arp/studio/config_page.h"
 #include "arp/studio/drag_mime.h"
+#include "arp/studio/navigator_tree.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
@@ -49,6 +50,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QHeaderView>
 #include <QImage>
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
@@ -130,7 +132,7 @@ QString sampleKey(const QString &prefix) {
         return QStringLiteral("db.sys:client");
     }
     if (prefix.startsWith(QLatin1String("seq.tickets")) || prefix == QLatin1String("seq.groups") ||
-        prefix.startsWith(QLatin1String("maint."))) {
+        prefix == QLatin1String("db.models") || prefix.startsWith(QLatin1String("maint."))) {
         return prefix;
     }
     return prefix + QStringLiteral(":1");
@@ -368,6 +370,197 @@ void checkTemplates(StudioApp *app) {
         }
     }
     expect(analog == 2 && digital == 1 && control == 1, QStringLiteral("按模板生成 2 遥测 1 遥信 1 遥控"));
+}
+
+/* 空格分开的一串词。 */
+QStringList words(const char *text) {
+    return QString::fromUtf8(text).split(QLatin1Char(' '));
+}
+
+/* 表格里原列名为 column 的那一列（表头提示是原列名）的全部取值。 */
+QStringList columnTexts(QTableView *view, const QString &column) {
+    QStringList texts;
+    QAbstractItemModel *model = view == nullptr ? nullptr : view->model();
+    for (int c = 0; model != nullptr && c < model->columnCount(); ++c) {
+        if (model->headerData(c, Qt::Horizontal, Qt::ToolTipRole).toString() != column) {
+            continue;
+        }
+        for (int r = 0; r < model->rowCount(); ++r) {
+            texts.append(model->index(r, c).data(Qt::DisplayRole).toString());
+        }
+    }
+    return texts;
+}
+
+QStringList headerNames(QAbstractItemModel *model, int role) {
+    QStringList names;
+    for (int c = 0; c < model->columnCount(); ++c) {
+        names.append(model->headerData(c, Qt::Horizontal, role).toString());
+    }
+    return names;
+}
+
+/* 模板页里一类点的表格（kindId 见 modelPointKinds）。 */
+QTableView *modelPointView(StudioWindow *window, const QString &modelId, const QString &kindId) {
+    ConfigPage *page = window->findPage(QStringLiteral("db.model:") + modelId);
+    const QString name = QStringLiteral("grid.modelPoints.") + kindId;
+    return page == nullptr ? nullptr : page->findChild<QTableView *>(name);
+}
+
+/* 第二个合成模板：每类点都有，行数各不相同，用来核对模板页按种类、按模板分开列点。 */
+QString addSecondModel(StudioApp *app) {
+    StudioStore *store = app->store();
+    const TableDef *modelDef = findTable(QStringLiteral("CFGUNITMODEL"));
+    RecordRow model = store->blankRow(QStringLiteral("CFGUNITMODEL"));
+    const QString id = store->suggestId(QStringLiteral("CFGUNITMODEL"));
+    const QString name = QStringLiteral("合成模板二");
+    model[modelDef->indexOf(QStringLiteral("UNITMODELID"))] = id;
+    model[modelDef->indexOf(QStringLiteral("UNITMODELNAME"))] = name;
+    model[modelDef->indexOf(QStringLiteral("COMPANYNAME"))] = QStringLiteral("合成厂家");
+    QString error;
+    expect(store->insertRow(QStringLiteral("CFGUNITMODEL"), model, &error),
+           QStringLiteral("加第二个模板：") + error);
+    /* 每行是「列名 取值」成对的一串，第一对是点号。 */
+    const char *const lines[] = {
+        "ID 1 YCTYPE 1 YCPROPERTYNAME Ua YXTYPE 合位 YKTYPE 合闸 YSTYPE 1 YSNAME 目标电压 "
+        "YMTYPE 正向有功 EVENTTYPENAME 过流动作 MEASURETYPENAME 故障电流 SOFTSWITCHNAME 过流投入 "
+        "DEFTYPENAME 过流定值 ACCNAME Ia CPUADR 1 CPUNAME CPU1 UNITINFONAME61850 型号",
+        "ID 2 YCTYPE 1 YCPROPERTYNAME Ub YCMMSVARNAME61850 LD0/MMXU1.PhV.phsB EVENTTYPENAME 速断动作 "
+        "ACCNAME Ib",
+        "ID 3 YCTYPE 1 YCPROPERTYNAME Uc ACCNAME Ic",
+    };
+    const TableDef &def = unitModelPointTable();
+    QVector<RecordRow> rows;
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); ++i) {
+        const QStringList cells = words(lines[i]);
+        RecordRow row(def.columns.size());
+        for (int c = 0; c + 1 < cells.size(); c += 2) {
+            row[def.indexOf(cells.at(c))] = cells.at(c + 1);
+        }
+        rows.append(row);
+    }
+    store->setFixtureModelPoints(name, rows);
+    return id;
+}
+
+/* 一个模板页：页签就是能对上表的那几类点，每页只列这个模板里该类点的点号。 */
+void checkModelPage(StudioWindow *window, const QString &modelId,
+                    const QHash<QString, QStringList> &ids) {
+    const QString key = QStringLiteral("db.model:") + modelId;
+    RecordPage *page = qobject_cast<RecordPage *>(window->openPage(key));
+    expect(page != nullptr, QStringLiteral("打开模板页 ") + key);
+    if (page == nullptr) {
+        return;
+    }
+    QStringList tabs;
+    for (int i = 0; i < page->tabs()->count(); ++i) {
+        tabs.append(page->tabs()->tabText(i));
+    }
+    // 用户要的十四类里，谐波系数、保留参数在模板点表里没有对应的列，不列。
+    QStringList wanted = words("模板参数 遥测 遥信 遥控 遥调 遥脉 事件 保护测量值 软压板 定值 录波通道");
+    wanted << QStringLiteral("CPU 地址") << QStringLiteral("装置信息");
+    expect(tabs == wanted, key + QStringLiteral(" 的页签：") + tabs.join(QLatin1Char(' ')));
+    const QVector<ModelPointKind> kinds = modelPointKinds();
+    for (int k = 0; k < kinds.size(); ++k) {
+        const ModelPointKind &kind = kinds.at(k);
+        QTableView *view = modelPointView(window, modelId, kind.id);
+        expect(view != nullptr && page->tabs()->indexOf(view->parentWidget()) >= 0,
+               key + QStringLiteral(" 有页签 ") + kind.title);
+        if (view == nullptr) {
+            continue;
+        }
+        const QStringList listed = columnTexts(view, QStringLiteral("ID"));
+        expect(listed == ids.value(kind.id),
+               QStringLiteral("%1 的%2只列本模板该类的点：%3")
+                   .arg(key, kind.title, listed.join(QLatin1Char(','))));
+        const QStringList names = headerNames(view->model(), Qt::ToolTipRole);
+        bool own = !names.isEmpty() && names.first() == QLatin1String("ID");
+        for (int c = 0; c < names.size(); ++c) {
+            own = own && (kind.columns.contains(names.at(c)) ||
+                          kind.optionalColumns.contains(names.at(c)));
+        }
+        expect(own, QStringLiteral("%1 的%2只列该类的列：%3")
+                        .arg(key, kind.title, names.join(QLatin1Char(' '))));
+        expect(!view->horizontalHeader()->stretchLastSection(),
+               QStringLiteral("%1 的%2列宽按内容、右边留空").arg(key, kind.title));
+        page->tabs()->setCurrentWidget(view->parentWidget());
+        expect(page->statusHint().contains(QString::number(listed.size())),
+               QStringLiteral("状态栏写%1的点数：").arg(kind.title) + page->statusHint());
+    }
+    page->tabs()->setCurrentIndex(0);
+}
+
+/* 二次设备模板配置：模板列表只列四列；模板页按种类分页签，每页只列这个模板的点。 */
+void checkTemplatePages(StudioApp *app, StudioWindow *window) {
+    NavigatorTree *nav = window->findChild<NavigatorTree *>(QStringLiteral("nav.database"));
+    expect(nav != nullptr && nav->tree()->topLevelItemCount() > 0 &&
+               NavigatorTree::pageKeyOf(nav->tree()->topLevelItem(0)) == QLatin1String("db.models"),
+           QStringLiteral("「二次设备模板配置」节点打开模板列表"));
+    RecordPage *list = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.models")));
+    expect(list != nullptr && list->grids().size() == 1, QStringLiteral("模板列表页有一张表"));
+    if (list == nullptr || list->grids().size() != 1) {
+        return;
+    }
+    RecordGrid *grid = list->grids().first();
+    QAbstractItemModel *model = grid->view()->model();
+    const QStringList titles = headerNames(model, Qt::DisplayRole);
+    expect(grid->buffer()->table() == QLatin1String("CFGUNITMODEL"),
+           QStringLiteral("模板列表列的是模板"));
+    expect(titles == words("装置型号 装置型号id 单元类型 装置厂家"),
+           QStringLiteral("模板列表只有四列：") + titles.join(QLatin1Char(' ')));
+    expect(headerNames(model, Qt::ToolTipRole) == modelListColumns() &&
+               modelListColumns() == words("UNITMODELNAME UNITMODELID UNITTYPE COMPANYNAME"),
+           QStringLiteral("模板列表四列依次是型号名称、型号编号、单元类型、厂家"));
+    expect(!grid->view()->horizontalHeader()->stretchLastSection(),
+           QStringLiteral("模板列表列宽按内容、右边留空"));
+    const int before = model->rowCount();
+    const QString second = addSecondModel(app);
+    settle();
+    expect(model->rowCount() == before + 1 &&
+               model->rowCount() == app->store()->rowCount(QStringLiteral("CFGUNITMODEL")),
+           QStringLiteral("模板列表随配置库刷新，一个模板一行"));
+
+    QHash<QString, QStringList> first;
+    first.insert(QStringLiteral("yc"), words("1 2"));
+    first.insert(QStringLiteral("yx"), words("3"));
+    first.insert(QStringLiteral("yk"), words("4"));
+    checkModelPage(window, QStringLiteral("1"), first);
+    QHash<QString, QStringList> other;
+    const QStringList singles = words("yx yk ys ym measure softswitch setting cpu unitinfo");
+    for (int i = 0; i < singles.size(); ++i) {
+        other.insert(singles.at(i), words("1"));
+    }
+    other.insert(QStringLiteral("yc"), words("1 2 3"));
+    other.insert(QStringLiteral("wave"), words("1 2 3"));
+    other.insert(QStringLiteral("event"), words("1 2"));
+    checkModelPage(window, second, other);
+    QTableView *analog = modelPointView(window, second, QStringLiteral("yc"));
+    expect(columnTexts(analog, QStringLiteral("YCPROPERTYNAME")) == words("Ua Ub Uc"),
+           QStringLiteral("第二个模板的遥测是它自己的三个点"));
+    expect(columnTexts(analog, QStringLiteral("YCMMSVARNAME61850")).size() == 3,
+           QStringLiteral("有内容的 61850 列才列出"));
+    QTableView *firstAnalog = modelPointView(window, QStringLiteral("1"), QStringLiteral("yc"));
+    expect(firstAnalog != nullptr &&
+               columnTexts(firstAnalog, QStringLiteral("YCMMSVARNAME61850")).isEmpty(),
+           QStringLiteral("没有内容的 61850 列不列"));
+
+    /* 双击列表里不能编辑的格子打开模板页。 */
+    window->documentTabs()->setCurrentWidget(list);
+    const int idColumn = modelListColumns().indexOf(QStringLiteral("UNITMODELID"));
+    QModelIndex target;
+    for (int r = 0; r < model->rowCount(); ++r) {
+        if (model->index(r, idColumn).data(Qt::EditRole).toString() == second) {
+            target = model->index(r, idColumn);
+        }
+    }
+    expect(target.isValid() && !(model->flags(target) & Qt::ItemIsEditable),
+           QStringLiteral("列表里模板号不能改"));
+    if (target.isValid()) {
+        emit grid->view()->doubleClicked(target);
+        settle();
+        expect(window->currentPage() == window->findPage(QStringLiteral("db.model:") + second),
+               QStringLiteral("双击模板列表的一行打开这个模板"));
+    }
 }
 
 int elementCount(arp::canvas::PicturePage *page) {
@@ -1719,6 +1912,7 @@ int runStudioCheck() {
     checkSymbolPalette(window);
     checkPictureFiles(&app);
     checkTemplates(&app);
+    checkTemplatePages(&app, window);
     checkTaskbarSession(&app);
 
     window->setCloseAnswer(CloseAnswer::Discard);
