@@ -77,7 +77,8 @@ int runLogChild(const QString &dir) {
     for (int i = 0; i < kChildLogLines; ++i) {
         qInfo("第 %d 行：运行日志轮换自检", i);
     }
-    qWarning("最后一行");
+    // 末尾带一个 ASCII 标记：Qt 5 在 Windows 上按本地代码页往 stderr 写消息，中文在那里会变样。
+    qWarning("最后一行 last-line");
     return 0;
 }
 
@@ -186,7 +187,7 @@ void checkRunLog(Tally *tally, const QString &dir) {
            QStringLiteral("运行日志：轮换后共 3 份"));
     expect(tally, QFileInfo(path).size() <= kChildLogMaxBytes,
            QStringLiteral("运行日志：当前一份不超过上限"));
-    expect(tally, child.err.contains("最后一行"), QStringLiteral("运行日志：消息仍送到 stderr"));
+    expect(tally, child.err.contains("last-line"), QStringLiteral("运行日志：消息仍送到 stderr"));
 }
 
 // 子进程崩溃退出时期望的退出码：Linux 是信号号，Windows 是异常码。
