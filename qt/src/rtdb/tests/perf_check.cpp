@@ -357,7 +357,8 @@ bool startChild(QProcess *child, const Options &options, const QString &role)
     QByteArray output;
     QElapsedTimer clock;
     clock.start();
-    while (!output.contains("READY\n")) {
+    // Windows 上子进程的标准输出是文本模式，"READY\n" 写出来是 "READY\r\n"，两种行尾都认。
+    while (!output.contains("READY\n") && !output.contains("READY\r\n")) {
         if (clock.elapsed() > kChildStartMs || child->state() == QProcess::NotRunning) {
             return false;
         }

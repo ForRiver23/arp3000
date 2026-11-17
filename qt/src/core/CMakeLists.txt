@@ -1,6 +1,6 @@
 # 公共库 arp_core：UTF-8 与宽字符互转、控制台 UTF-8 设置、GNU 风格的命令行约定、版本说明、崩溃报告。
 # 只依赖 C++11 标准库和系统接口，不依赖 Qt，所以其他模块都可以链它。
-# arp_core_runtime：产品程序的运行支撑（运行日志、按大小轮换的文件、日志目录规则），依赖 Qt5::Core。
+# arp_core_runtime：产品程序的运行支撑（运行日志、按大小轮换的文件、日志目录规则、子进程的正常停止），依赖 Qt5::Core。
 # 只从 qt/CMakeLists.txt 引入，总是从顶层配置构建。
 
 set(CMAKE_CXX_STANDARD 11)
@@ -43,8 +43,10 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 add_library(arp_core_runtime STATIC
     include/arp/core/rotating_file.h
     include/arp/core/product_runtime.h
+    include/arp/core/process_stop.h
     src/rotating_file.cpp
     src/product_runtime.cpp
+    src/process_stop.cpp
 )
 target_link_libraries(arp_core_runtime PUBLIC arp_core Qt5::Core)
 set_target_properties(arp_core_runtime PROPERTIES

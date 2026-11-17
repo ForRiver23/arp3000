@@ -140,7 +140,13 @@ target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_realtime a
 add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
 if(ARP_BUILD_TESTS)
     add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)
-    set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # 3000 图元建图的耗时上限按真实平台定。Windows 的 offscreen 没有字库，每个文字图元都要退回去找字体，
+    # CI 上建图要 1 秒多（Linux 上几十毫秒），所以 Windows 用 windows 平台（CLAUDE.md「自检注册」）。
+    if(WIN32)
+        set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    else()
+        set_tests_properties(canvas_runtime PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()
 
 # 画布编辑命令层自检：每个命令执行、撤销、重做后逐项回到期望状态；关联检查逐项发现问题。

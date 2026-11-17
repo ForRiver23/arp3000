@@ -1,5 +1,6 @@
 #include "arp/launcher/launcher.h"
 
+#include "arp/core/process_stop.h"
 #include "arp/core/product_runtime.h"
 #include "arp/core/rotating_file.h"
 
@@ -10,27 +11,9 @@
 #include <QProcessEnvironment>
 #include <QTimer>
 
-#if defined(Q_OS_WIN)
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
-
 namespace arp {
 namespace launcher {
 namespace {
-
-#if defined(Q_OS_WIN)
-// 本进程是否挂在一个控制台上。作为 Windows 服务运行时没有控制台。
-bool hasAttachedConsole() {
-    DWORD processes[2] = {0, 0};
-    return GetConsoleProcessList(processes, 2) > 0;
-}
-#endif
 
 const char kLauncherLogName[] = "arp_launcher.log";
 
@@ -38,19 +21,13 @@ const char kLauncherLogName[] = "arp_launcher.log";
 // 的 dwProcessId），这里只做一次显式转换。
 qint64 pidOf(const QProcess *process) { return static_cast<qint64>(process->processId()); }
 
-// 请求子进程优雅退出（之后的等待与 kill 由调用方负责）。
-// Windows：子进程用 CREATE_NEW_PROCESS_GROUP 启动，给它的进程组发
-// CTRL_BREAK_EVENT，子进程可以收到并 收尾。没有控制台时发送会失败，回落到 terminate（Qt
-// 对控制台程序的 terminate 基本无效，最终靠 kill）。 其他平台：terminate 即 SIGTERM。
+// 请求子进程优雅退出（之后的等待与 kill 由调用方负责）。做法见 arp/core/process_stop.h：
+// Windows 上给子进程的进程组发 CTRL_BREAK_EVENT，没有控制台发不出去时回落到 terminate
+// （Qt 对控制台程序的 terminate 基本无效，最终靠超时后的 kill）；其他平台即 SIGTERM。
 void requestGracefulStop(QProcess *process) {
-#if defined(Q_OS_WIN)
-    const DWORD group = static_cast<DWORD>(process->processId());
-    if (GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, group) == FALSE) {
+    if (!arp::core::requestGracefulStop(process)) {
         process->terminate();
     }
-#else
-    process->terminate();
-#endif
 }
 
 // 终止后的 kill 等待时间。kill 之后进程必然结束，这里只是防止永远阻塞。
@@ -332,19 +309,9 @@ void Launcher::startProcess(Runtime *rt) {
     rt->reason.clear();
     rt->readyTimer->start(rt->spec.readyMs);
     addEvent(QStringLiteral("start %1").arg(name));
-#if defined(Q_OS_WIN)
-    // 子进程放进新的进程组：停止时可以只给它发 CTRL_BREAK，不影响 arp_launcher 自己和其他进程。
-    // Qt 默认给子进程一个隐藏的新控制台，CTRL_BREAK 从 arp_launcher 的控制台发不过去。
-    // 去掉这几个标志，子进程继承 arp_launcher 的控制台，再放进新的进程组。
-    // 作为 Windows 服务运行时本进程没有控制台，这时保留 CREATE_NO_WINDOW，不让子进程弹出控制台。
-    process->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments *args) {
-        if (hasAttachedConsole()) {
-            args->flags &= ~static_cast<unsigned long>(CREATE_NO_WINDOW | CREATE_NEW_CONSOLE |
-                                                       DETACHED_PROCESS);
-        }
-        args->flags |= CREATE_NEW_PROCESS_GROUP;
-    });
-#endif
+    // 子进程放进新的进程组，有控制台时共享本进程的控制台，停止时才能只给它发 CTRL_BREAK
+    // （arp/core/process_stop.h）。作为 Windows 服务运行时没有控制台，子进程也不弹窗口。
+    arp::core::prepareGracefulStop(process);
     if (!m_config.workDir.isEmpty()) {
         process->setWorkingDirectory(m_config.workDir);
     }

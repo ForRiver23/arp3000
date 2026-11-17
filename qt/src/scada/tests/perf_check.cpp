@@ -15,6 +15,7 @@
 // 缺省是短模式（N=2000，S=2，ctest 用）；--points 100000 跑完整规模（厂站 10 万测点、秒级变化）。
 // 实例名带进程号和随机后缀，库在 QTemporaryDir 里；结束时先停 scada，再让宿主正常退出释放段。
 
+#include "arp/core/process_stop.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
@@ -386,18 +387,16 @@ qint64 cpuMsOf(qint64 pid)
 #endif
 }
 
-// 收尾停子进程：先 SIGTERM（Windows 上直接结束），让宿主释放段、scada 写完缓冲。
+// 收尾停子进程：先请它正常退出（SIGTERM；Windows 上发 CTRL_BREAK，见 arp/core/process_stop.h），
+// 让宿主释放段、scada 写完缓冲；发不出去或等不到再强制结束。
 int stopChild(QProcess *child)
 {
     if (child->state() == QProcess::NotRunning) {
         return child->exitCode();
     }
-#ifndef _WIN32
-    child->terminate();
-    if (child->waitForFinished(30000)) {
+    if (arp::core::requestGracefulStop(child) && child->waitForFinished(30000)) {
         return child->exitStatus() == QProcess::NormalExit ? child->exitCode() : -1;
     }
-#endif
     child->kill();
     child->waitForFinished(5000);
     return -1;
@@ -560,6 +559,7 @@ void runProcess(const Options &options)
                                       QLatin1Char('0'));
     QProcess host;
     host.setProcessChannelMode(QProcess::MergedChannels);
+    arp::core::prepareGracefulStop(&host);
     host.start(options.host,
                QStringList() << QStringLiteral("--instance") << instance
                              << QStringLiteral("--analog") << QString::number(analogSlots)
@@ -583,6 +583,7 @@ void runProcess(const Options &options)
 
     QProcess scada;
     scada.setProcessChannelMode(QProcess::MergedChannels);
+    arp::core::prepareGracefulStop(&scada);
     start = steadyNs();
     scada.start(options.scada, QStringList() << QStringLiteral("--instance") << instance
                                              << QStringLiteral("--db-config") << iniPath);
@@ -656,8 +657,13 @@ void runProcess(const Options &options)
 
     const int scadaExit = stopChild(&scada);
     scadaOutput += scada.readAllStandardOutput();
-    expect(scadaExit == 0, "scada exits normally on SIGTERM");
-    expect(scadaOutput.contains("released pending=0"), "scada wrote all events before exit");
+    if (arp::core::gracefulStopAvailable()) {
+        expect(scadaExit == 0, "scada exits normally on SIGTERM");
+        expect(scadaOutput.contains("released pending=0"), "scada wrote all events before exit");
+    } else {
+        // Windows 上本进程没有控制台（CI 里）：发不出 CTRL_BREAK，只能强制结束，这两项不适用。
+        std::printf("info: no console to send CTRL_BREAK, normal exit not checked\n");
+    }
     stopChild(&host);
 
     arp::db::Database verifier;

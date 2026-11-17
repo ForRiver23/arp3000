@@ -11,6 +11,7 @@
 // - 主机实时库里写一个合成点表里的遥测断面值，几秒内出现在备机实时库里（断面同步按点表取点号）；
 // - SIGTERM 后两个节点和两个宿主都正常退出，不留共享段。
 
+#include "arp/core/process_stop.h"
 #include "arp/core/cli.h"
 #include "arp/core/text.h"
 #include "arp/db/database.h"
@@ -68,6 +69,7 @@ public:
     {
         m_output.clear();
         m_process.setProcessChannelMode(QProcess::SeparateChannels);
+        arp::core::prepareGracefulStop(&m_process);
         m_process.start(program, args);
     }
 
@@ -100,12 +102,10 @@ public:
         if (m_process.state() == QProcess::NotRunning) {
             return true;
         }
-#ifndef Q_OS_WIN
-        m_process.terminate();
-        if (m_process.waitForFinished(5000)) {
+        // SIGTERM；Windows 上发 CTRL_BREAK（arp/core/process_stop.h），产品程序都按正常停止收尾。
+        if (arp::core::requestGracefulStop(&m_process) && m_process.waitForFinished(5000)) {
             return m_process.exitStatus() == QProcess::NormalExit;
         }
-#endif
         m_process.kill();
         m_process.waitForFinished(2000);
         return false;
@@ -282,8 +282,17 @@ int run(const Tools &tools)
         expect(syncedToStandby(instanceA.toStdString(), instanceB.toStdString(), 321.5),
                "主机断面上合成点表的遥测 2 同步到备机（点号来自点表）");
     }
-    expect(nodeA.stop() && nodeB.stop(), "两个节点收到 SIGTERM 后正常退出");
-    expect(hostA.stop() && hostB.stop(), "两个宿主收到 SIGTERM 后正常退出");
+    if (arp::core::gracefulStopAvailable()) {
+        expect(nodeA.stop() && nodeB.stop(), "两个节点收到 SIGTERM 后正常退出");
+        expect(hostA.stop() && hostB.stop(), "两个宿主收到 SIGTERM 后正常退出");
+    } else {
+        // Windows 上本进程没有控制台（CI 里）：发不出 CTRL_BREAK，只能强制结束，正常退出不适用。
+        nodeA.stop();
+        nodeB.stop();
+        hostA.stop();
+        hostB.stop();
+        std::printf("信息：没有控制台，发不出 CTRL_BREAK，正常退出这一项不适用\n");
+    }
     return g_failures == 0 ? 0 : 1;
 }
 

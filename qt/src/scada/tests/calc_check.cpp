@@ -14,6 +14,7 @@
 // --extra n 再加 n 个计算点（每个 ADD(MUL(yc(1), k), yc(2))），量一轮的耗时；ctest 用缺省 0。
 // 总时限 90 秒。
 
+#include "arp/core/process_stop.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 
@@ -108,20 +109,15 @@ bool waitForToken(QProcess *child, const QByteArray &token, QByteArray *output, 
     return true;
 }
 
-// 先请子进程正常退出（Linux 上宿主据此释放共享段），超时再强制结束。返回退出码，没正常退出时为 -1。
+// 先请子进程正常退出（Linux 上宿主据此释放共享段；Windows 上发 CTRL_BREAK，见 arp/core/process_stop.h），
+// 发不出去或超时再强制结束。返回退出码，没正常退出时为 -1。
 int stopChild(QProcess *child, QByteArray *output)
 {
     if (child->state() != QProcess::NotRunning) {
-#ifndef _WIN32
-        child->terminate();
-        if (!child->waitForFinished(5000)) {
+        if (!arp::core::requestGracefulStop(child) || !child->waitForFinished(5000)) {
             child->kill();
             child->waitForFinished(5000);
         }
-#else
-        child->kill();
-        child->waitForFinished(5000);
-#endif
     }
     if (output != nullptr) {
         *output += child->readAll();
@@ -280,6 +276,7 @@ bool startChild(QProcess *child, const QString &program, const QStringList &args
                 QByteArray *output, const char *what)
 {
     child->setProcessChannelMode(QProcess::MergedChannels);
+    arp::core::prepareGracefulStop(child);
     child->start(program, args);
     if (!child->waitForStarted(kStartTimeoutMs)
         || !waitForToken(child, "ARP_READY", output, kStartTimeoutMs)) {
@@ -518,7 +515,11 @@ int run(const Paths &paths, int extra)
     const int calcExit = stopChild(&calc, &calcOutput);
     const int scadaExit = stopChild(&scada, nullptr);
     const int hostExit = stopChild(&host, nullptr);
-    if (started) {
+    if (started && !arp::core::gracefulStopAvailable()) {
+        // Windows 上本进程没有控制台（CI 里）：发不出 CTRL_BREAK，只能强制结束，退出时的核对不适用。
+        std::printf("%s: info: no console to send CTRL_BREAK, normal exit not checked\n",
+                    kProgramName);
+    } else if (started) {
         expectTrue(calcExit == 0 && scadaExit == 0 && hostExit == 0,
                    "rtcalc, scada and the host exit normally");
         const QRegularExpression stats(QStringLiteral("arp_rtcalc stopped [^\\n]*"));

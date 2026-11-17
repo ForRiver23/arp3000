@@ -118,7 +118,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # 性能基准：运行库装载与判断，以及前置、宿主、arp_scada 三个进程的端到端时延。
   # ctest 跑短模式（2000 点、2 秒）并核对正确性；完整规模用 --points 100000 手动跑。
   add_executable(arp_scada_perf_check tests/perf_check.cpp)
-  target_link_libraries(arp_scada_perf_check PRIVATE arp_scada_run arp_rtdb arp_db arp_core Qt5::Core)
+  target_link_libraries(arp_scada_perf_check PRIVATE arp_scada_run arp_rtdb arp_db arp_core arp_core_runtime Qt5::Core)
   set_target_properties(arp_scada_perf_check PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
@@ -135,7 +135,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
   # 实时计算端到端：宿主、arp_scada、arp_rtcalc 三个子进程，临时 SQLite 库里加计算量与计算点。
   add_executable(arp_scada_calc_check tests/calc_check.cpp)
-  target_link_libraries(arp_scada_calc_check PRIVATE arp_scada_run arp_db arp_rtdb Qt5::Core)
+  target_link_libraries(arp_scada_calc_check PRIVATE arp_scada_run arp_db arp_rtdb arp_core_runtime Qt5::Core)
   set_target_properties(arp_scada_calc_check PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON

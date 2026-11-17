@@ -101,7 +101,7 @@ public:
     // 不认识的参数跳过（自检自己的参数）。
     static PairNodeOptions optionsFromArguments(const QStringList &arguments);
 
-    // 产品程序用：SIGTERM、SIGINT 让主循环正常收尾（写段头角色 0、关库），不被直接杀掉。
+    // 产品程序用：SIGTERM、SIGINT（Windows 上还有 SIGBREAK）让主循环正常收尾（写段头角色 0、关库），不被直接杀掉。
     static void stopOnSignals();
     // 启动并循环运行，返回进程退出码：0 正常退出，2 实时库段建不起来（附着时是等不到），
     // kNodeExitNetworkUnavailable 网络平面打不开。

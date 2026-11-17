@@ -408,7 +408,8 @@ int runCheck(int points, int seconds)
     const bool loadReady = load.waitForStarted(10000) && waitUntil([&]() {
         load.waitForReadyRead(10);
         loadOutput += load.readAllStandardOutput();
-        return loadOutput.contains("READY\n");
+        // Windows 上子进程的标准输出是文本模式，写出来是 "READY\r\n"，两种行尾都认。
+        return loadOutput.contains("READY\n") || loadOutput.contains("READY\r\n");
     }, 10000);
     expect(loadReady, "load process attached the master segment");
 

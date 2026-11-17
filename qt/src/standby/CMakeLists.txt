@@ -106,7 +106,7 @@ target_compile_options(arp_standby PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wa
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 产品程序端到端：两台「机器」在本机（回环的不同地址），地址、主备偏好、点号都从各自的临时库读。
     add_executable(arp_standby_product_check tests/product_check.cpp)
-    target_link_libraries(arp_standby_product_check PRIVATE arp_db arp_rtdb arp_core Qt5::Core)
+    target_link_libraries(arp_standby_product_check PRIVATE arp_db arp_rtdb arp_core arp_core_runtime Qt5::Core)
     set_target_properties(arp_standby_product_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON

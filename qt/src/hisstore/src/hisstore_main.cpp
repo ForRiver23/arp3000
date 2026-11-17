@@ -2,7 +2,8 @@
 // 从实时库附着，按 HTDAYSTORE 的登记采样遥测：STOREMODE=1 分钟级，STOREMODE=2 秒级。
 // 结果经关系库后端写入 HTDAYSTORE_DATA。每天清理一次过期段。
 // 采样按固定周期（--tick-ms）进行，写库分摊到两次采样之间的空闲时间（FlushPacer），一轮写库再大也不停采样。
-// 收到 SIGINT、SIGTERM，或 --run-for-ms 到时，先写完内存里的数据再退出。
+// 收到 SIGINT、SIGTERM（Windows 上还有 CTRL_BREAK 转成的 SIGBREAK），或 --run-for-ms 到时，
+// 先写完内存里的数据再退出。
 // --clock-start-ms 和 --clock-scale 只给自检用，产品运行时不要给。
 
 #include "arp/config/config_loader.h"
@@ -394,6 +395,11 @@ int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
     std::signal(SIGINT, arp::hisstore::onSignal);
     std::signal(SIGTERM, arp::hisstore::onSignal);
+#ifdef SIGBREAK
+    // Windows：arp_launcher 停进程发的是 CTRL_BREAK_EVENT，C 运行库把它转成 SIGBREAK；
+    // 不接的话进程被直接结束，内存里的数据来不及写。
+    std::signal(SIGBREAK, arp::hisstore::onSignal);
+#endif
 
     arp::hisstore::Options options;
     bool exitNow = false;

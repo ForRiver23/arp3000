@@ -91,7 +91,8 @@ SysInfoTable dualSys(const QString &masterName)
 }
 
 // 回环平面的地址。地址只在这里用 Qt 的常量生成，仓库里不写 IP 字面量。
-// 产品程序收到 SIGTERM、SIGINT（arp_launcher 停进程、控制台 Ctrl+C）时置位，主循环看到后正常收尾。
+// 产品程序收到 SIGTERM、SIGINT、Windows 的 SIGBREAK（arp_launcher 停进程、控制台 Ctrl+C）时置位，
+// 主循环看到后正常收尾。
 volatile std::sig_atomic_t g_stopSignal = 0;
 
 void onStopSignal(int) { g_stopSignal = 1; }
@@ -645,6 +646,10 @@ void StandbyPairNode::stopOnSignals()
 {
     std::signal(SIGINT, onStopSignal);
     std::signal(SIGTERM, onStopSignal);
+#ifdef SIGBREAK
+    // Windows：arp_launcher 停进程发的是 CTRL_BREAK_EVENT，C 运行库把它转成 SIGBREAK。
+    std::signal(SIGBREAK, onStopSignal);
+#endif
 }
 
 int StandbyPairNode::run()
