@@ -38,9 +38,11 @@
   自检 db_dialect（SQLite 真跑，CI 的 mysql:8.0 容器上再跑）。CLAUDE.md 加了规则。Oracle、达梦这里没有库可连，
   写法沿用原来已在用的 TO_DATE / TO_CHAR / ROWNUM，没有新变化；MySQL 上其他模块的整段流程（组态、画面保存、导入）
   还没在真库上跑过，CI 只核对方言这一层。
-- Windows CI（4e703cc 那一轮）：崩溃报告实测可用（四种崩溃都写出 minidump，launcher 记 crash 事件带报告名）；
-  同轮另外 7 项失败已在 b13f7b4、700fd22 修（READY 的 CRLF、scada 重启时旧进程未退、Windows 上发 CTRL_BREAK 做正常停止、
-  canvas_runtime 改用 windows 平台、Qt 无控制台时消息不走 stderr），等 700fd22 之后的一轮确认；Symbols (PDB) 一步还没跑到过。
+- **CI**：9e2fda5 第一次三个作业全绿（Linux、Linux 演示、Windows MSVC），真 ClickHouse 容器上的一致性核对通过（hisstore_query，
+  40 秒），Windows 上崩溃报告（minidump、launcher 的 crash 事件）、正常停止、Symbols (PDB) 都实测通过。72219f3 两个 Linux 作业
+  全绿，MySQL 8.0 容器上 db_dialect 通过（ANSI_QUOTES、日期参数、分页）；Windows 上 scada_process 一次超时（重启 scada 之后写库
+  的核对全部等不到，前一轮同样代码通过），已重跑这个作业看是不是偶发；不是偶发就要查 Windows 上 SQLite 在 scada 被强制结束后
+  的写库（可能与校验连接频繁轮询抢锁有关）。
 - **产品缺口（不等用户就能做，按优先级；1～3 已做完）**：
   1. 运行客户端主接线图仍是内置样例画面：`client/src/sld_view.cpp` 的 `loadSampleStation` 调 `MockCanvasData::fillSampleDocument`，
      运行目录也按样例画面名装（`client/src/main.cpp` 225 行）。要改为从 PICFILEINFO / SYMBOLFILEINFO 读组态工具存的画面：画面清单、
