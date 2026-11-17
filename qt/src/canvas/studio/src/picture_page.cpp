@@ -761,9 +761,30 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     binding.signalName = m_catalog->signalName(kind, binding.signalId);
     m_catalog->lookupBindingMeta(kind, binding.signalId, &binding.equipId, &binding.pointId, &binding.unitId,
                                  &binding.unitModelId);
+    // 控制点分遥控、遥调两路：拖到空白处按通道生成遥控或遥调元件，拖到图元上要通道对得上。
+    qint64 controlType = 0;
+    const bool isControl = kind == PointTableKind::RtControl && m_catalog->controlType(binding.signalId, &controlType);
     QString element = targetId;
+    if (!element.isEmpty() && isControl) {
+        qint64 targetGraId = 0;
+        for (int i = 0; i < m_document.sceneData().elements().size(); ++i) {
+            if (m_document.sceneData().elements().at(i).id == element) {
+                targetGraId = m_document.sceneData().elements().at(i).graId;
+            }
+        }
+        QString reason;
+        if (!controlChannelAllowed(targetGraId, controlType, &reason)) {
+            m_context->report(arp::studio::MessageLevel::Warning, moduleName(),
+                              trPage("%1 不能关联到图元 %2：%3").arg(binding.signalName, element, reason), pageKey(),
+                              element);
+            return false;
+        }
+    }
     if (element.isEmpty()) {
-        element = insertSymbol(defaultSymbolFor(kind), binding.signalName, scenePos);
+        const qint64 graId = isControl && controlTypeIsRegulating(controlType)
+                                 ? qint64(symbols::SymbolKindSetpoint)
+                                 : defaultSymbolFor(kind);
+        element = insertSymbol(graId, binding.signalName, scenePos);
         if (element.isEmpty()) {
             return false;
         }

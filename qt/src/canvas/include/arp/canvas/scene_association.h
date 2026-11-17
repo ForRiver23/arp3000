@@ -42,6 +42,15 @@ private:
 /* 图元能接受的点表。开关类（图形种类 1、2、3）只接遥信；四遥显示各接自己的点表。 */
 bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *reason);
 
+/* 控制点的通道（用户 2026-11-17「遥控遥调元件没有区分通道」）：RTCONTROL.CONTROLTYPE 0～3 是遥控
+ * （单点、双点、Modbus 线圈 / 寄存器），4～7 是遥调（归一化、标度化、浮点设点，步调节），与 scada 的
+ * control_type 一致。遥控元件只接遥控通道，遥调元件只接遥调通道和遥设点，其余图元不分。 */
+enum class ControlChannel { Any, Switching, Regulating };
+bool controlTypeIsRegulating(qint64 controlType);
+ControlChannel controlChannelFor(qint64 graId);
+/* 控制点能不能绑到这种图元；不能时 reason 写原因。controlType 是该点的 RTCONTROL.CONTROLTYPE。 */
+bool controlChannelAllowed(qint64 graId, qint64 controlType, QString *reason);
+
 /* 图元必须有绑点：开关类、运行状态类与四遥显示类。纯装饰的母线、线段不要求。 */
 bool requiresBinding(const CanvasElement &element);
 

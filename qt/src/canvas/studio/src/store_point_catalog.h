@@ -69,6 +69,8 @@ public:
     RuntimeCatalog runtimeCatalog() const;
     /* 点的名称；没有返回空串。 */
     QString signalName(PointTableKind kind, qint64 signalId) const;
+    /* 控制点的 RTCONTROL.CONTROLTYPE；点不在表里时返回 false。 */
+    bool controlType(qint64 ctrlSignalId, qint64 *type) const;
     /* 点所在的厂站、间隔、装置、设备。点不在点表里时返回 false。 */
     bool pointPlace(PointTableKind kind, qint64 signalId, PointPlace *place) const;
     /* 设备所在的厂站和间隔（CFGEQUIP.BAYID → CFGBAY.SITEID）。设备不存在时返回 false。 */

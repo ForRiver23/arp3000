@@ -1052,7 +1052,9 @@ QList<PointTableKind> ElementDialog::kindsFor(LinkSlot slot) const {
 
 /* 「数据库链接」：模态的选点窗（不阻塞事件循环，选好后关联）。 */
 void ElementDialog::pickSignal(LinkSlot slot) {
-    SignalPickerDialog *picker = new SignalPickerDialog(m_context->store(), kindsFor(slot), this);
+    SignalPickerDialog *picker =
+        new SignalPickerDialog(m_context->store(), kindsFor(slot), this,
+                               slot == LinkSlot::Primary ? controlChannelFor(m_element.graId) : ControlChannel::Any);
     picker->setAttribute(Qt::WA_DeleteOnClose, true);
     picker->setWindowModality(Qt::WindowModal);
     connect(picker, &QDialog::accepted, this, [this, picker, slot]() {
@@ -1080,6 +1082,13 @@ bool ElementDialog::link(LinkSlot slot, PointTableKind kind, qint64 signalId, QS
         return false;
     }
     if (slot == LinkSlot::Primary && !bindingAllowed(m_element, kind, reason)) {
+        return false;
+    }
+    // 遥控、遥调分通道：遥控元件不接遥调点，遥调元件不接遥控点。
+    qint64 controlType = 0;
+    if (slot == LinkSlot::Primary && kind == PointTableKind::RtControl &&
+        m_catalog->controlType(signalId, &controlType) &&
+        !controlChannelAllowed(m_element.graId, controlType, reason)) {
         return false;
     }
     PointBinding binding;

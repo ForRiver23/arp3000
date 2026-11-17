@@ -1,6 +1,7 @@
 #ifndef ARP_CANVAS_SIGNAL_PICKER_H
 #define ARP_CANVAS_SIGNAL_PICKER_H
 
+#include "arp/canvas/scene_association.h"
 #include "arp/canvas/signal_point_records.h"
 
 #include <QDialog>
@@ -26,8 +27,9 @@ namespace canvas {
 class SignalPickerDialog : public QDialog {
     Q_OBJECT
 public:
+    /* channel：控制点只列这一路（遥控元件只列遥控，遥调元件只列遥调），见 scene_association.h。 */
     SignalPickerDialog(const arp::studio::StudioStore *store, const QList<PointTableKind> &kinds,
-                       QWidget *parent = nullptr);
+                       QWidget *parent = nullptr, ControlChannel channel = ControlChannel::Any);
 
     QTreeWidget *tree() const;
     /* 选中的点；没有选中点时返回 false。 */
@@ -36,7 +38,8 @@ public:
     bool selectPoint(PointTableKind kind, qint64 signalId);
 
 private:
-    void fill(const arp::studio::StudioStore *store, const QList<PointTableKind> &kinds);
+    void fill(const arp::studio::StudioStore *store, const QList<PointTableKind> &kinds,
+              ControlChannel channel);
     void applyFilter();
     bool filterItem(QTreeWidgetItem *item, const QString &needle);
 

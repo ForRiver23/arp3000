@@ -369,6 +369,17 @@ QString StorePointCatalog::signalName(PointTableKind kind, qint64 signalId) cons
     return c == nullptr || row < 0 ? QString() : text(m_store, QLatin1String(c->table), row, c->name);
 }
 
+bool StorePointCatalog::controlType(qint64 ctrlSignalId, qint64 *type) const {
+    const int row = rowOfSignal(m_store, PointTableKind::RtControl, ctrlSignalId);
+    if (row < 0) {
+        return false;
+    }
+    if (type != nullptr) {
+        *type = num(m_store, QStringLiteral("RTCONTROL"), row, "CONTROLTYPE");
+    }
+    return true;
+}
+
 bool StorePointCatalog::pointPlace(PointTableKind kind, qint64 signalId, PointPlace *place) const {
     const int row = rowOfSignal(m_store, kind, signalId);
     const PointColumns *c = columnsOf(kind);

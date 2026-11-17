@@ -54,7 +54,8 @@ QString nameOf(const arp::studio::StudioStore *store, const QString &table, cons
 }  // namespace
 
 SignalPickerDialog::SignalPickerDialog(const arp::studio::StudioStore *store,
-                                       const QList<PointTableKind> &kinds, QWidget *parent)
+                                       const QList<PointTableKind> &kinds, QWidget *parent,
+                                       ControlChannel channel)
     : QDialog(parent), m_search(new QLineEdit(this)), m_tree(new QTreeWidget(this)), m_ok(nullptr) {
     setObjectName(QStringLiteral("signalPicker"));
     setWindowTitle(trPicker("数据库链接"));
@@ -90,7 +91,7 @@ SignalPickerDialog::SignalPickerDialog(const arp::studio::StudioStore *store,
             accept();
         }
     });
-    fill(store, kinds);
+    fill(store, kinds, channel);
     const QFontMetrics metrics(font());
     QSize size(metrics.averageCharWidth() * 56, metrics.height() * 30);
     const QScreen *screen =
@@ -104,7 +105,7 @@ SignalPickerDialog::SignalPickerDialog(const arp::studio::StudioStore *store,
 QTreeWidget *SignalPickerDialog::tree() const { return m_tree; }
 
 void SignalPickerDialog::fill(const arp::studio::StudioStore *store,
-                              const QList<PointTableKind> &kinds) {
+                              const QList<PointTableKind> &kinds, ControlChannel channel) {
     // 点按自己的 SITEID、BAYID、UNITID 挂，库里没有的厂站、间隔、装置也照样列出（名称用编号）。
     typedef QMap<qint64, QMap<qint64, QMap<qint64, QList<QPair<int, int> > > > > Places;
     Places places;
@@ -114,6 +115,14 @@ void SignalPickerDialog::fill(const arp::studio::StudioStore *store,
         }
         const QString table = QLatin1String(kTables[t].table);
         for (int r = 0; r < store->rowCount(table); ++r) {
+            // 控制点按通道筛：遥控元件不列遥调点，遥调元件不列遥控点。
+            if (kTables[t].kind == PointTableKind::RtControl && channel != ControlChannel::Any) {
+                const bool regulating =
+                    controlTypeIsRegulating(store->cell(table, r, QStringLiteral("CONTROLTYPE")).toLongLong());
+                if (regulating != (channel == ControlChannel::Regulating)) {
+                    continue;
+                }
+            }
             const qint64 site = store->cell(table, r, QStringLiteral("SITEID")).toLongLong();
             const qint64 bay = store->cell(table, r, QStringLiteral("BAYID")).toLongLong();
             const qint64 unit = store->cell(table, r, QStringLiteral("UNITID")).toLongLong();
@@ -143,7 +152,11 @@ void SignalPickerDialog::fill(const arp::studio::StudioStore *store,
                     QTreeWidgetItem *group = groups.value(u.value().at(i).first, nullptr);
                     if (group == nullptr) {
                         group = new QTreeWidgetItem(unit);
-                        group->setText(0, trPicker(def.title));
+                        // 遥调元件列出的控制点是遥调通道。
+                        group->setText(0, def.kind == PointTableKind::RtControl &&
+                                                  channel == ControlChannel::Regulating
+                                              ? trPicker("遥调")
+                                              : trPicker(def.title));
                         groups.insert(u.value().at(i).first, group);
                     }
                     const QString table = QLatin1String(def.table);

@@ -647,6 +647,23 @@ void testRebind()
            QStringLiteral("绑点、设备号、设备名换成目标设备的"));
 }
 
+/* 遥控、遥调分通道（用户 2026-11-17）：控制类型 0～3 是遥控、4～7 是遥调；遥控元件不接遥调点，
+ * 遥调元件不接遥控点，其余图元不分。 */
+void testControlChannels()
+{
+    expect(!controlTypeIsRegulating(0) && !controlTypeIsRegulating(3) && controlTypeIsRegulating(4) &&
+               controlTypeIsRegulating(7) && !controlTypeIsRegulating(8),
+           QStringLiteral("控制类型 0～3 遥控、4～7 遥调"));
+    QString reason;
+    expect(controlChannelAllowed(6002, 1, &reason) && !controlChannelAllowed(6002, 5, &reason) &&
+               !reason.isEmpty(),
+           QStringLiteral("遥控元件只接遥控点"));
+    expect(controlChannelAllowed(6003, 6, nullptr) && !controlChannelAllowed(6003, 0, nullptr),
+           QStringLiteral("遥调元件只接遥调点"));
+    expect(controlChannelAllowed(4002, 5, nullptr) && controlChannelAllowed(4002, 0, nullptr),
+           QStringLiteral("其余图元不分通道"));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -657,6 +674,7 @@ int main(int argc, char **argv)
     testAssociation();
     testRoundTrip();
     testRebind();
+    testControlChannels();
 
     if (failures != 0) {
         return 1;

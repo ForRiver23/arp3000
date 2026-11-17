@@ -120,6 +120,41 @@ bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *
     return allowed;
 }
 
+bool controlTypeIsRegulating(qint64 controlType)
+{
+    return controlType >= 4 && controlType <= 7;
+}
+
+ControlChannel controlChannelFor(qint64 graId)
+{
+    if (graId == arp::symbols::SymbolKindRemoteControl) {
+        return ControlChannel::Switching;
+    }
+    if (graId == arp::symbols::SymbolKindSetpoint) {
+        return ControlChannel::Regulating;
+    }
+    return ControlChannel::Any;
+}
+
+bool controlChannelAllowed(qint64 graId, qint64 controlType, QString *reason)
+{
+    const ControlChannel channel = controlChannelFor(graId);
+    const bool regulating = controlTypeIsRegulating(controlType);
+    if (channel == ControlChannel::Switching && regulating) {
+        if (reason != 0) {
+            *reason = canvasTr("遥调点不能关联到遥控元件，请用遥调元件。");
+        }
+        return false;
+    }
+    if (channel == ControlChannel::Regulating && !regulating) {
+        if (reason != 0) {
+            *reason = canvasTr("遥控点不能关联到遥调元件，请用遥控元件。");
+        }
+        return false;
+    }
+    return true;
+}
+
 bool requiresBinding(const CanvasElement &element)
 {
     const qint64 graId = element.graId;
