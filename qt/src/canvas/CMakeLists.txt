@@ -64,6 +64,7 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/scene_association.h
     include/arp/canvas/analog_text.h
     include/arp/canvas/voltage_inference.h
+    include/arp/canvas/picture_store.h
 )
 
 set(ARP_CANVAS_SOURCES
@@ -95,6 +96,7 @@ set(ARP_CANVAS_SOURCES
     src/sld_binding.cpp
     src/sld_refresher.cpp
     src/runtime_catalog_loader.cpp
+    src/picture_store.cpp
     src/scene_edit.cpp
     src/scene_edit_command.cpp
     src/scene_editor.cpp

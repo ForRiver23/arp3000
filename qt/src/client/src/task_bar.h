@@ -55,6 +55,7 @@ class UserDirectory;
 namespace canvas {
 class SldRefresher;
 struct ElementInfo;
+struct PictureEntry;
 struct RuntimeCatalog;
 }
 
@@ -69,6 +70,7 @@ class AlarmSoundController;
 class AlarmSoundSettings;
 class AlarmWindow;
 class DbAlarmFeed;
+struct PictureNavigator;
 class ProcessGuard;
 class SldView;
 class SoundSink;
@@ -123,6 +125,23 @@ public:
     ProcessGuard *processGuard() const;
     /* 启动组态工具时传给它的配置库文件。 */
     void setDbConfig(const QString &dbConfig);
+
+    /* 运行画面从配置库读（docs/ui/sld-runtime.md 第 8 节）：列出画面，显示起始画面——startPicId
+     * 不为 0 且存在时用它，否则本机记住的上一次画面，再没有就取编号最小、存过的那幅；库里没有画面时
+     * 画面区显示提示。装入运行目录（catalog 带回，告警流也用它；挂牌按起始画面）。
+     * 库由调用方持有，必须已打开并比任务栏活得久。读库失败时返回 false。
+     * 未调用时保持内置样例画面。 */
+    bool attachPictures(arp::db::Database *db, qint64 startPicId,
+                        arp::canvas::RuntimeCatalog *catalog, QString *error);
+    /* 换到 picId 这幅画面，记进「返回」的历史。失败时原因进信息区，返回 false。 */
+    bool showPicture(qint64 picId);
+    /* 「返回上一幅画面」；没有可返回的时返回 false。 */
+    bool backPicture();
+    /* 正显示的画面编号；没有接库（样例画面）时为 0。 */
+    qint64 currentPicture() const;
+    QList<arp::canvas::PictureEntry> pictures() const;
+    /* 本机记住上一次画面的配置文件；空串不记（自检、截图）。缺省 conf/sld_view.ini。 */
+    void setPictureSettingsPath(const QString &path);
 
     /* 接入实时库实例：主接线图由刷新器驱动。未调用时保持样例数据模式。 */
     void attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog);
@@ -233,6 +252,12 @@ private:
     // 告警窗是独立弹窗，与主接线图解耦：不停靠、不占主接线图的版面。
     void showAlarmWindow();
     bool inCheck() const;
+    /* 换画面：读画面和挂牌，换场景，刷新器按新画面重编绑定后立即刷新一次。
+     * pushBack 为真时把原画面记进「返回」的历史。失败时 error 给原因，画面不变。 */
+    bool switchPicture(qint64 picId, bool pushBack, QString *error);
+    void rememberPicture(qint64 picId);
+    qint64 rememberedPicture() const;
+    void refreshPictureMenu();
     QWidget *toolWindow(QWidget **slot, const QString &title, const std::function<QWidget *()> &create);
 
     SldView *m_sld;
@@ -243,6 +268,9 @@ private:
     QWidget *m_protocolWindow;
     QWidget *m_historyWindow;
     QWidget *m_trendWindow;
+    // 运行画面：配置库、画面清单、当前画面、「返回」的历史、运行目录（定义在 task_bar.cpp）。
+    std::unique_ptr<PictureNavigator> m_pictureNav;
+    QMenu *m_pictureMenu;
     QToolButton *m_startButton;
     QMenu *m_startMenu;
     QLabel *m_menuBanner;

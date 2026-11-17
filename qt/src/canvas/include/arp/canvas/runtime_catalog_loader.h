@@ -16,6 +16,11 @@ namespace canvas {
 bool loadRuntimeCatalog(arp::db::Database &db, const QString &pictureName, RuntimeCatalog *out,
                         QString *error);
 
+/* 运行目录里只有挂牌随画面变：换画面时只按 pictureName 重读 SIGNDATA 里未停用的行，
+ * 其余部分沿用启动时装的，不再整库装一遍。 */
+bool loadPictureTagMarks(arp::db::Database &db, const QString &pictureName, QList<TagMark> *out,
+                         QString *error);
+
 } // namespace canvas
 } // namespace arp
 

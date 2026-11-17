@@ -40,7 +40,15 @@ class SldView : public QWidget {
 public:
     explicit SldView(QWidget *parent = nullptr);
 
+    /* 没接配置库时（开发、自检）用的内置样例画面。 */
     void loadSampleStation();
+    /* 显示组态工具存进库的一幅画面（docs/ui/sld-runtime.md 第 8 节）：换场景、收起信息卡和框，
+     * 通讯中断提示清零，等刷新器按新画面重新给。 */
+    void showDocument(const arp::canvas::CanvasDocument &document);
+    /* 没有画面可显示（库里没有画面，或这幅画面没在组态工具里存过）：画面区只显示 message。 */
+    void showEmpty(const QString &message);
+    /* 画面区正显示的提示（showEmpty 给的），显示画面时为空。 */
+    QString emptyNotice() const;
     int itemCount() const;
     const arp::canvas::CanvasDocument &document() const;
     /* 刷新器给出的图元状态，画法见 docs/ui/sld-runtime.md 与 sld-style.md。 */
@@ -80,7 +88,10 @@ public:
     QMenu *buildManualMenu(const QString &elementId, QWidget *parent);
     /* 右键菜单里人工操作之外的项（遥控、加入操作票）：弹出前由调用方往菜单里加。 */
     void setExtraMenu(const std::function<void(QMenu *, const QString &)> &extra);
-    /* 图元的右键菜单：人工操作的项加上 setExtraMenu 给的项；都没有时返回 nullptr。菜单归调用方。 */
+    /* 画面空白处的右键菜单项（返回上一幅画面）：弹出前由调用方往菜单里加。 */
+    void setBlankMenu(const std::function<void(QMenu *)> &blank);
+    /* 图元的右键菜单：人工操作的项加上 setExtraMenu 给的项；空白处是 setBlankMenu 给的项；
+     * 都没有时返回 nullptr。菜单归调用方。 */
     QMenu *buildContextMenu(const QString &elementId, QWidget *parent);
     /* 图元关联的点现在的人工状态：0 没有、1 置数、2 封锁。 */
     int manualStateOf(const QString &elementId) const;
@@ -111,8 +122,10 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
-    /* 单击图元时发出（由场景的选择变化转出）。elementId 为空表示取消选择。 */
+    /* 单击图元时发出（由场景的选择变化转出）。elementId 为空表示取消选择。画面跳转按钮不发它。 */
     void elementClicked(const QString &elementId);
+    /* 单击画面跳转按钮（按钮的目标画面不为 0）：要换到 picId 这幅画面。 */
+    void pictureRequested(qint64 picId);
     /* 右键菜单选了人工操作：action 1 置数（value 是值）、2 取消置数、3 封锁、4 解除封锁。
      * 「置合」「置分」是置数 1、0。 */
     void manualRequested(const QString &elementId, int action, double value);
@@ -125,6 +138,10 @@ private:
     void onFrameTick();
     void onHover(const QPoint &viewPos);
     void refreshCard();
+    /* 场景的选择变化：画面跳转按钮发 pictureRequested，其余发 elementClicked。 */
+    void onElementSelected(const QString &elementId);
+    /* 换了画面以后的收尾：收卡、清框、清中断提示、重新铺满。 */
+    void resetForNewPicture();
 
     arp::canvas::CanvasDocument m_document;
     arp::canvas::WiringScene *m_scene;
@@ -154,6 +171,9 @@ private:
     bool m_manualAllowed;
     std::function<QString(const arp::canvas::ElementInfo &)> m_manualNoteLookup;
     std::function<void(QMenu *, const QString &)> m_extraMenu;
+    std::function<void(QMenu *)> m_blankMenu;
+    // 没有画面可显示时盖在画面区上的提示（库里没有画面、画面没存过）。
+    QLabel *m_emptyNotice;
 };
 
 } // namespace client

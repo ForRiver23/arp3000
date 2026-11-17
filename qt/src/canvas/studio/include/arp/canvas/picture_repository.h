@@ -1,6 +1,8 @@
 #ifndef ARP_CANVAS_PICTURE_REPOSITORY_H
 #define ARP_CANVAS_PICTURE_REPOSITORY_H
 
+#include "arp/canvas/picture_store.h"
+
 #include <QByteArray>
 #include <QHash>
 #include <QList>
@@ -27,14 +29,6 @@ namespace canvas {
 
 class CanvasDocument;
 class CanvasSceneData;
-
-/* 画面清单里的一项：PICFILEINFO 一行，名称优先取 SCENEFILEINFO.PICNAME，其次 PICFILEINFO.PICFILENAME。 */
-struct PictureEntry {
-    qint64 picId = 0;
-    QString name;
-    qint64 siteId = 0;
-    qint64 picType = 0;
-};
 
 /*
  * 组态工具里的画面读写。接库时经 arp::db::Database 用绑定参数读写 PICFILEINFO 与 SCENEFILEINFO；

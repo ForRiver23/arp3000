@@ -82,9 +82,12 @@ SldView::SldView(QWidget *parent)
       m_card(new ElementCard(this)),
       m_hoverTimer(new QTimer(this)),
       m_cardTimer(new QTimer(this)),
-      m_manualAllowed(false) {
+      m_manualAllowed(false),
+      m_emptyNotice(new QLabel(this))
+{
     setObjectName(QStringLiteral("sld.view"));
-    connect(m_scene, SIGNAL(elementSelectionChanged(QString)), this, SIGNAL(elementClicked(QString)));
+    connect(m_scene, &arp::canvas::WiringScene::elementSelectionChanged, this,
+            &SldView::onElementSelected);
     m_view->setObjectName(QStringLiteral("sld.canvas"));
     m_view->setScene(m_scene);
     m_view->setRenderHint(QPainter::Antialiasing, true);
@@ -143,6 +146,21 @@ SldView::SldView(QWidget *parent)
     layout->addWidget(m_offline);
     layout->addWidget(m_interruptBar);
     layout->addWidget(m_view, 1);
+    layout->addWidget(m_emptyNotice, 1);
+
+    // 没有画面可显示时：黑底上居中一行浅色字，与画面留边同色，不弹框打断值班。
+    m_emptyNotice->setObjectName(QStringLiteral("sld.emptyNotice"));
+    m_emptyNotice->setAlignment(Qt::AlignCenter);
+    m_emptyNotice->setWordWrap(true);
+    m_emptyNotice->setAutoFillBackground(true);
+    QPalette emptyPalette = m_emptyNotice->palette();
+    emptyPalette.setColor(QPalette::Window, QColor(0, 0, 0));
+    emptyPalette.setColor(QPalette::WindowText, QColor(220, 220, 220));
+    m_emptyNotice->setPalette(emptyPalette);
+    QFont emptyFont = m_emptyNotice->font();
+    emptyFont.setPointSize(16);
+    m_emptyNotice->setFont(emptyFont);
+    m_emptyNotice->hide();
 
     // 悬停信息卡（sld-runtime 第 6 节）：截图时不上屏。
     if (QApplication::instance()->property("arp.client.snap").toBool()) {
@@ -170,6 +188,67 @@ void SldView::loadSampleStation()
          it != states.constEnd(); ++it) {
         m_scene->setElementState(it.key(), it.value());
     }
+}
+
+void SldView::showDocument(const arp::canvas::CanvasDocument &document)
+{
+    m_document = document;
+    m_scene->setDocument(&m_document);
+    m_emptyNotice->hide();
+    m_emptyNotice->clear();
+    m_view->show();
+    resetForNewPicture();
+}
+
+void SldView::showEmpty(const QString &message)
+{
+    m_document = arp::canvas::CanvasDocument();
+    m_scene->setDocument(&m_document);
+    m_view->hide();
+    m_emptyNotice->setText(message);
+    m_emptyNotice->show();
+    resetForNewPicture();
+}
+
+QString SldView::emptyNotice() const
+{
+    return m_emptyNotice->isHidden() ? QString() : m_emptyNotice->text();
+}
+
+/* 换画面后旧画面的信息卡、定位框、中断提示都不再对得上，一并收掉；刷新器按新画面重新给中断点数。 */
+void SldView::resetForNewPicture()
+{
+    hideCard();
+    m_hoverTimer->stop();
+    m_hoverId.clear();
+    m_frameTimer->stop();
+    if (m_frame) {
+        delete m_frame.data();
+    }
+    m_framedElement.clear();
+    m_interruptedPoints = 0;
+    m_interruptedElements.clear();
+    m_locateIndex = -1;
+    updateInterruptBar();
+    fitDiagram();
+}
+
+void SldView::onElementSelected(const QString &elementId)
+{
+    const QList<arp::canvas::CanvasElement> &elements = m_document.sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const arp::canvas::CanvasElement &element = elements.at(i);
+        if (element.id != elementId) {
+            continue;
+        }
+        if (arp::canvas::shapeKindOf(element) == QLatin1String("button")
+            && element.style.targetPicId > 0) {
+            emit pictureRequested(element.style.targetPicId);
+            return;
+        }
+        break;
+    }
+    emit elementClicked(elementId);
 }
 
 int SldView::itemCount() const
@@ -390,9 +469,24 @@ void SldView::setExtraMenu(const std::function<void(QMenu *, const QString &)> &
     m_extraMenu = extra;
 }
 
+void SldView::setBlankMenu(const std::function<void(QMenu *)> &blank) { m_blankMenu = blank; }
+
 QMenu *SldView::buildContextMenu(const QString &elementId, QWidget *parent) {
+    if (elementId.isEmpty()) {
+        if (!m_blankMenu) {
+            return nullptr;
+        }
+        QMenu *blank = new QMenu(parent);
+        blank->setObjectName(QStringLiteral("sld.blankMenu"));
+        m_blankMenu(blank);
+        if (blank->actions().isEmpty()) {
+            delete blank;
+            return nullptr;
+        }
+        return blank;
+    }
     QMenu *menu = buildManualMenu(elementId, parent);
-    if (elementId.isEmpty() || !m_extraMenu) {
+    if (!m_extraMenu) {
         return menu;
     }
     if (menu == nullptr) {

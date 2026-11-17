@@ -55,6 +55,7 @@ add_executable(arp_client
     src/manual_port.cpp
     src/port_names.cpp
     src/history_link.cpp
+    src/picture_check.cpp
 )
 
 target_include_directories(arp_client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -73,6 +74,12 @@ arp_ui_app_icon(arp_client client)
 if(ARP_BUILD_TESTS)
     add_test(NAME client_check COMMAND arp_client --check)
     set_tests_properties(client_check PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # 运行画面从配置库读：临时 SQLite 库里的合成画面（docs/ui/sld-runtime.md 第 8 节）。
+    add_dependencies(arp_client arp_db_sqlite)
+    add_test(NAME client_pictures COMMAND arp_client --pictures-check
+        $<TARGET_FILE:arp_db_sqlite>
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
+    set_tests_properties(client_pictures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # 1920x1080、2560x1440 各缩放下的版面检查（client_layout_*）。
     arp_ui_add_layout_tests(client arp_client)
 endif()

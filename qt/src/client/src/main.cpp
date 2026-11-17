@@ -1,9 +1,8 @@
 #include "client_check.h"
+#include "picture_check.h"
 #include "process_guard.h"
 #include "task_bar.h"
 
-#include "arp/canvas/mock_canvas_data.h"
-#include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/db/database.h"
 #include "arp/ui/icons.h"
@@ -40,11 +39,16 @@ void printHelp()
         "  --layout-check <宽x高> "
         "版面检查：按该屏幕物理像素摆好全部窗口（不上屏），找出文字放不下的\n"
         "                         控件，通过返回 0；缩放由 QT_SCALE_FACTOR 决定\n"
+        "  --pictures-check <驱动> <建库脚本>\n"
+        "                         自检：临时 SQLite 库里放合成画面，核对运行画面的装入、跳转、\n"
+        "                         返回和画面清单，通过返回 0\n"
         "  --help                 显示本帮助并退出\n"
         "  --version              显示版本并退出\n"
         "  --instance <实例名>    接入实时库，主接线图由刷新器驱动\n"
-        "  --db-config <ini>      连接配置库：运行目录从库装入，告警窗从事件表取数；\n"
+        "  --db-config <ini>      连接配置库：运行画面和运行目录从库装入，告警窗从事件表取数；\n"
         "                         口令只从环境变量 ARP_DB_PASSWORD 读\n"
+        "  --picture <画面号>     与 --db-config 同用：起始画面（PICFILEINFO.PICID）；缺省用本机\n"
+        "                         记住的上一次画面，再没有就用编号最小、存过的画面\n"
         "  --alarm-poll-ms <毫秒> 告警事件表的读取周期，缺省 2000\n"
         "  --launcher-config <ini> 后台进程配置，缺省安装根的 "
         "conf/launcher.ini（不存在就不拉起）；\n"
@@ -122,12 +126,21 @@ int main(int argc, char **argv)
     QString snapFile;
     QSize snapSize(1920, 1080);
     int alarmPollMs = kDefaultAlarmPollMs;
+    qint64 startPicture = 0;
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i) {
         const QString arg = args.at(i);
         QString value;
         if (arg == QLatin1String("--check")) {
             return arp::client::runClientCheck();
+        }
+        if (arg == QLatin1String("--pictures-check")) {
+            if (i + 2 >= args.size()) {
+                printError(
+                    QStringLiteral("--pictures-check 需要 <arp_db_sqlite 驱动> <01_schema.sql>"));
+                return 2;
+            }
+            return arp::client::runClientPicturesCheck(args.at(i + 1), args.at(i + 2));
         }
         if (arg == QLatin1String("--help")) {
             printHelp();
@@ -151,6 +164,18 @@ int main(int argc, char **argv)
         }
         if (arg == QLatin1String("--instance")) {
             if (!takeValue(args, &i, &instance, QStringLiteral("--instance 需要实例名"))) {
+                return 2;
+            }
+            continue;
+        }
+        if (arg == QLatin1String("--picture")) {
+            if (!takeValue(args, &i, &value, QStringLiteral("--picture 需要画面号"))) {
+                return 2;
+            }
+            bool ok = false;
+            startPicture = value.toLongLong(&ok);
+            if (!ok || startPicture <= 0) {
+                printError(QStringLiteral("--picture 需要正整数画面号：") + value);
                 return 2;
             }
             continue;
@@ -219,14 +244,16 @@ int main(int argc, char **argv)
     bar.setSessionChannel(sessionChannel);
 
     if (!dbConfig.isEmpty()) {
-        /* 运行目录来自配置库；装入失败直接报错退出，不退回样例目录。 */
+        /* 运行画面和运行目录来自配置库；装入失败直接报错退出，不退回样例画面。 */
         QString dbError;
         if (!db.loadFromIni(dbConfig, &dbError) || !db.open(&dbError)
-            || !arp::canvas::loadRuntimeCatalog(db, arp::canvas::MockCanvasData::pictureFileName(), &catalog,
-                                                &dbError)) {
-            printError(QStringLiteral("装入运行目录失败：") + dbError);
+            || !bar.attachPictures(&db, startPicture, &catalog, &dbError)) {
+            printError(QStringLiteral("装入运行画面失败：") + dbError);
             return 1;
         }
+    } else if (startPicture != 0) {
+        printError(QStringLiteral("--picture 要与 --db-config 同用"));
+        return 2;
     }
     if (!instance.isEmpty()) {
         bar.attachLive(instance, catalog);

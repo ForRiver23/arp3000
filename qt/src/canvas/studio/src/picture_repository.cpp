@@ -98,28 +98,11 @@ bool PictureRepository::refresh(QString *error) {
         emit changed();
         return true;
     }
-    QList<DbRow> rows;
-    const QString sql = QStringLiteral(
-        "SELECT p.\"PICID\", p.\"PICFILENAME\", p.\"SITEID\", p.\"PICTYPE\", s.\"PICNAME\" "
-        "FROM \"PICFILEINFO\" p LEFT JOIN \"SCENEFILEINFO\" s ON s.\"PICID\" = p.\"PICID\" "
-        "ORDER BY p.\"PICID\"");
-    if (!db->queryRows(sql, QList<DbParam>(), &rows, error)) {
+    QList<PictureEntry> entries;
+    if (!listPictures(*db, &entries, error)) {
         return false;
     }
-    m_entries.clear();
-    for (int i = 0; i < rows.size(); ++i) {
-        const DbRow &row = rows.at(i);
-        PictureEntry entry;
-        entry.picId = numberOf(row.value(0));
-        const QString sceneName = row.value(4).isNull() ? QString() : row.value(4).text().trimmed();
-        entry.name = sceneName.isEmpty() ? row.value(1).text().trimmed() : sceneName;
-        entry.siteId = numberOf(row.value(2));
-        entry.picType = numberOf(row.value(3));
-        if (entry.name.isEmpty()) {
-            entry.name = trRepo("画面 %1").arg(entry.picId);
-        }
-        m_entries.append(entry);
-    }
+    m_entries = entries;
     emit changed();
     return true;
 }
@@ -156,26 +139,7 @@ bool PictureRepository::load(qint64 picId, CanvasDocument *document, QString *er
         pic.siteId = known.siteId;
         return document->loadFromRecords(pic, scene, engineer, error);
     }
-    QList<DbParam> params;
-    params.append(DbParam::integerParam(picId));
-    QList<DbRow> rows;
-    if (!db->queryRows(QStringLiteral("SELECT \"PICFILENAME\", \"PICVERSIONINFO\", \"SITEID\", \"PICTYPE\", "
-                                      "\"QTCONTENT\" FROM \"PICFILEINFO\" WHERE \"PICID\" = ?"),
-                       params, &rows, error)) {
-        return false;
-    }
-    if (rows.isEmpty()) {
-        setError(error, trRepo("画面 %1 不存在").arg(picId));
-        return false;
-    }
-    const DbRow &row = rows.first();
-    pic.picFileName = row.value(0).text();
-    pic.picVersionInfo = row.value(1).text();
-    pic.siteId = numberOf(row.value(2));
-    pic.picType = numberOf(row.value(3));
-    pic.qtContent = row.value(4).isNull() ? QByteArray() : row.value(4).bytes();
-    scene.picType = pic.picType;
-    return document->loadFromRecords(pic, scene, engineer, error);
+    return loadPicture(*db, picId, document, nullptr, error);
 }
 
 bool PictureRepository::save(CanvasDocument *document, QString *error) {

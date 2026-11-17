@@ -150,5 +150,34 @@ bool loadRuntimeCatalog(arp::db::Database &db, const QString &pictureName, Runti
     return true;
 }
 
+bool loadPictureTagMarks(arp::db::Database &db, const QString &pictureName, QList<TagMark> *out,
+                         QString *error)
+{
+    if (out == nullptr) {
+        return false;
+    }
+    QList<DbParam> params;
+    params.append(DbParam::text(pictureName));
+    QList<DbRow> rows;
+    if (!db.queryRows(
+            QStringLiteral(
+                "SELECT \"POINTX\", \"POINTY\", \"SIGNTYPE\", \"TEXTNAME\" FROM \"SIGNDATA\" "
+                "WHERE \"PICNAME\" = ? AND \"NOACTIVE\" = 0 ORDER BY \"LOCALID\""),
+            params, &rows, error)) {
+        return false;
+    }
+    out->clear();
+    for (int i = 0; i < rows.size(); ++i) {
+        const DbRow &row = rows.at(i);
+        TagMark mark;
+        mark.x = row.at(0).isNull() ? 0.0 : row.at(0).text().toDouble();
+        mark.y = row.at(1).isNull() ? 0.0 : row.at(1).text().toDouble();
+        mark.signType = row.at(2).isNull() ? 0 : row.at(2).text().toLongLong();
+        mark.text = row.at(3).isNull() ? QString() : row.at(3).text();
+        out->append(mark);
+    }
+    return true;
+}
+
 } // namespace canvas
 } // namespace arp

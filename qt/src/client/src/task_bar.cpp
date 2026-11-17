@@ -15,6 +15,9 @@
 #include "ticket_window.h"
 #include "wf_service.h"
 
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/picture_store.h"
+#include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
@@ -164,6 +167,24 @@ QString toolProgramPath(const QString &program, const QString &buildDir) {
 
 } // namespace
 
+/* 运行画面的状态：配置库、画面清单、当前画面、「返回」的历史、运行目录（挂牌随画面换）。 */
+struct PictureNavigator {
+    arp::db::Database *db = nullptr;
+    QList<arp::canvas::PictureEntry> entries;
+    qint64 current = 0;
+    QList<qint64> back;
+    arp::canvas::RuntimeCatalog catalog;
+    QString settingsPath;
+    bool settingsPathSet = false;
+};
+
+namespace {
+
+// 「返回」最多记这么多幅，再早的丢掉。
+const int kPictureBackLimit = 20;
+
+} // namespace
+
 TaskBar::TaskBar(QWidget *parent)
     : QWidget(parent),
       m_sld(nullptr),
@@ -174,6 +195,8 @@ TaskBar::TaskBar(QWidget *parent)
       m_protocolWindow(nullptr),
       m_historyWindow(nullptr),
       m_trendWindow(nullptr),
+      m_pictureNav(new PictureNavigator),
+      m_pictureMenu(nullptr),
       m_startButton(nullptr),
       m_startMenu(nullptr),
       m_menuBanner(nullptr),
@@ -206,7 +229,8 @@ TaskBar::TaskBar(QWidget *parent)
       m_reportSettings(nullptr),
       m_reportPrinter(nullptr),
       m_wf(new WfService(this)),
-      m_ticketWindow(nullptr) {
+      m_ticketWindow(nullptr)
+{
     setObjectName(QStringLiteral("taskbar"));
     m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
     m_wf->setPeople(&m_session, m_directory.get());
@@ -280,6 +304,16 @@ TaskBar::TaskBar(QWidget *parent)
     m_sld->setExtraMenu([this](QMenu *menu, const QString &elementId) {
         addWfActions(menu, elementId);
         addCurveAction(menu, elementId);
+    });
+    // 画面上的跳转按钮、空白处右键「返回上一幅画面」（sld-runtime 第 8 节）。
+    connect(m_sld, &SldView::pictureRequested, this, [this](qint64 picId) { showPicture(picId); });
+    m_sld->setBlankMenu([this](QMenu *menu) {
+        if (m_pictureNav->back.isEmpty()) {
+            return;
+        }
+        QAction *back = menu->addAction(tr("返回上一幅画面"));
+        back->setObjectName(QStringLiteral("sld.back"));
+        connect(back, &QAction::triggered, this, [this]() { backPicture(); });
     });
     m_sld->setManualNoteLookup(
         [this](const arp::canvas::ElementInfo &info) { return manualNoteOf(info); });
@@ -441,6 +475,10 @@ QMenu *TaskBar::buildStartMenu()
     QAction *sld = running->addAction(tr("主接线图"));
     sld->setObjectName(QStringLiteral("menu.sld"));
     connect(sld, &QAction::triggered, this, &TaskBar::onShowSld);
+    // 库里的画面清单，接库后（attachPictures）填；没接库时只有内置样例，不出这一项。
+    m_pictureMenu = running->addMenu(tr("画面"));
+    m_pictureMenu->setObjectName(QStringLiteral("menu.pictures"));
+    m_pictureMenu->menuAction()->setVisible(false);
     QAction *alarms = running->addAction(tr("告警窗"));
     alarms->setObjectName(QStringLiteral("menu.alarm"));
     connect(alarms, &QAction::triggered, this, &TaskBar::onShowAlarms);
@@ -776,6 +814,199 @@ void TaskBar::onShowAlarms()
 void TaskBar::showSld()
 {
     showInFront(m_sld);
+}
+
+bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
+                             arp::canvas::RuntimeCatalog *catalog, QString *error)
+{
+    PictureNavigator &nav = *m_pictureNav;
+    if (db == nullptr || !db->isOpen()) {
+        *error = tr("配置库没有打开");
+        return false;
+    }
+    if (!nav.settingsPathSet) {
+        const bool offline =
+            inCheck() || QApplication::instance()->property("arp.client.snap").toBool();
+        if (!offline) {
+            const QDir bin(QCoreApplication::applicationDirPath());
+            nav.settingsPath =
+                QDir::cleanPath(bin.absoluteFilePath(QStringLiteral("../conf/sld_view.ini")));
+        }
+        nav.settingsPathSet = true;
+    }
+    QList<arp::canvas::PictureEntry> entries;
+    if (!arp::canvas::listPictures(*db, &entries, error)) {
+        return false;
+    }
+    nav.db = db;
+    nav.entries = entries;
+    nav.back.clear();
+    nav.current = 0;
+    // 起始画面：给定的 → 本机记住的 → 编号最小、存过的那幅 → 编号最小的那幅（提示没存过）。
+    qint64 start = 0;
+    const qint64 candidates[] = {startPicId, rememberedPicture()};
+    for (int c = 0; c < 2 && start == 0; ++c) {
+        for (int i = 0; i < entries.size(); ++i) {
+            if (candidates[c] != 0 && entries.at(i).picId == candidates[c]) {
+                start = candidates[c];
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < entries.size() && start == 0; ++i) {
+        if (entries.at(i).hasContent) {
+            start = entries.at(i).picId;
+        }
+    }
+    if (start == 0 && !entries.isEmpty()) {
+        start = entries.first().picId;
+    }
+    // 运行目录整库装一次（点、限值、策略、名称），只有挂牌随画面换。
+    QString startName;
+    for (int i = 0; i < entries.size(); ++i) {
+        if (entries.at(i).picId == start) {
+            startName = entries.at(i).fileName;
+        }
+    }
+    if (!arp::canvas::loadRuntimeCatalog(*db, startName, &nav.catalog, error)) {
+        return false;
+    }
+    if (start == 0) {
+        m_sld->showEmpty(tr("配置库里还没有画面。请先在组态工具里画好画面并保存。"));
+        m_sld->setPointNames(nav.catalog);
+    } else if (!switchPicture(start, false, error)) {
+        return false;
+    }
+    refreshPictureMenu();
+    if (catalog != nullptr) {
+        *catalog = nav.catalog;
+    }
+    return true;
+}
+
+bool TaskBar::showPicture(qint64 picId)
+{
+    if (picId == m_pictureNav->current) {
+        return true;
+    }
+    QString error;
+    if (!switchPicture(picId, true, &error)) {
+        m_messageLabel->setText(tr("换画面失败：%1").arg(error));
+        return false;
+    }
+    return true;
+}
+
+bool TaskBar::backPicture()
+{
+    PictureNavigator &nav = *m_pictureNav;
+    while (!nav.back.isEmpty()) {
+        const qint64 previous = nav.back.takeLast();
+        QString error;
+        if (switchPicture(previous, false, &error)) {
+            return true;
+        }
+        m_messageLabel->setText(tr("换画面失败：%1").arg(error));
+    }
+    return false;
+}
+
+qint64 TaskBar::currentPicture() const { return m_pictureNav->current; }
+
+QList<arp::canvas::PictureEntry> TaskBar::pictures() const { return m_pictureNav->entries; }
+
+void TaskBar::setPictureSettingsPath(const QString &path)
+{
+    m_pictureNav->settingsPath = path;
+    m_pictureNav->settingsPathSet = true;
+}
+
+bool TaskBar::switchPicture(qint64 picId, bool pushBack, QString *error)
+{
+    PictureNavigator &nav = *m_pictureNav;
+    if (nav.db == nullptr) {
+        *error = tr("没有接配置库");
+        return false;
+    }
+    arp::canvas::CanvasDocument document;
+    arp::canvas::PictureEntry entry;
+    QList<arp::canvas::TagMark> marks;
+    if (!arp::canvas::loadPicture(*nav.db, picId, &document, &entry, error)
+        || !arp::canvas::loadPictureTagMarks(*nav.db, entry.fileName, &marks, error)) {
+        return false;
+    }
+    if (pushBack && nav.current != 0 && nav.current != picId) {
+        nav.back.append(nav.current);
+        while (nav.back.size() > kPictureBackLimit) {
+            nav.back.removeFirst();
+        }
+    }
+    nav.current = picId;
+    nav.catalog.tagMarks = marks;
+    // 离开画面停止刷新，进入画面立即刷新一次再按周期（sld-runtime 第 2 节「画面切换」）。
+    if (m_refresher != nullptr) {
+        m_refresher->stop();
+    }
+    if (entry.hasContent) {
+        m_sld->showDocument(document);
+    } else {
+        m_sld->showEmpty(tr("画面「%1」还没有在组态工具里保存过，画不出来。").arg(entry.name));
+    }
+    m_sld->setPointNames(nav.catalog);
+    if (m_refresher != nullptr) {
+        m_refresher->setBindings(
+            arp::canvas::compileBindings(m_sld->document().sceneData(), nav.catalog));
+        m_refresher->start();
+    }
+    rememberPicture(picId);
+    refreshPictureMenu();
+    return true;
+}
+
+/* 本机记住上一次的画面，下次启动打开它（conf/sld_view.ini 的 sld/lastPicture）。 */
+void TaskBar::rememberPicture(qint64 picId)
+{
+    if (m_pictureNav->settingsPath.isEmpty()) {
+        return;
+    }
+    QSettings ini(m_pictureNav->settingsPath, QSettings::IniFormat);
+    ini.setIniCodec("UTF-8");
+    ini.setValue(QStringLiteral("sld/lastPicture"), picId);
+}
+
+qint64 TaskBar::rememberedPicture() const
+{
+    if (m_pictureNav->settingsPath.isEmpty() || !QFileInfo::exists(m_pictureNav->settingsPath)) {
+        return 0;
+    }
+    QSettings ini(m_pictureNav->settingsPath, QSettings::IniFormat);
+    ini.setIniCodec("UTF-8");
+    return ini.value(QStringLiteral("sld/lastPicture")).toLongLong();
+}
+
+/* 开始菜单「系统运行 → 画面」：库里每幅画面一项，当前画面打勾；没存过的画面灰掉。 */
+void TaskBar::refreshPictureMenu()
+{
+    if (m_pictureMenu == nullptr) {
+        return;
+    }
+    m_pictureMenu->clear();
+    const PictureNavigator &nav = *m_pictureNav;
+    for (int i = 0; i < nav.entries.size(); ++i) {
+        const arp::canvas::PictureEntry &entry = nav.entries.at(i);
+        QAction *action = m_pictureMenu->addAction(entry.name);
+        action->setObjectName(QStringLiteral("menu.picture.%1").arg(entry.picId));
+        action->setCheckable(true);
+        action->setChecked(entry.picId == nav.current);
+        action->setEnabled(entry.hasContent);
+        const qint64 picId = entry.picId;
+        connect(action, &QAction::triggered, this, [this, picId]() {
+            showPicture(picId);
+            showSld();
+        });
+    }
+    m_pictureMenu->menuAction()->setVisible(nav.db != nullptr);
+    m_pictureMenu->setEnabled(!nav.entries.isEmpty());
 }
 
 void TaskBar::onShowSld()

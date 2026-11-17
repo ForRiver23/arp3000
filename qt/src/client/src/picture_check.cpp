@@ -1,0 +1,294 @@
+#include "picture_check.h"
+
+#include "sld_view.h"
+#include "task_bar.h"
+
+#include "arp/canvas/canvas_document.h"
+#include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/mock_canvas_data.h"
+#include "arp/canvas/picture_store.h"
+#include "arp/canvas/sld_binding.h"
+#include "arp/db/database.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QFile>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QSize>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QTextStream>
+
+namespace arp {
+namespace client {
+
+namespace {
+
+int g_checks = 0;
+QStringList g_failures;
+
+void expect(bool ok, const QString &what)
+{
+    ++g_checks;
+    if (!ok) {
+        g_failures << what;
+    }
+}
+
+bool openDatabase(const QString &driver, const QString &schema, const QString &dir,
+                  const QString &name, arp::db::Database *db, QString *error)
+{
+    const QString ini = dir + QStringLiteral("/") + name + QStringLiteral(".ini");
+    QFile file(ini);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *error = QStringLiteral("无法写入临时配置");
+        return false;
+    }
+    file.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                   .arg(driver, dir + QStringLiteral("/") + name + QStringLiteral(".sqlite"))
+                   .toUtf8());
+    file.close();
+    int statements = 0;
+    return db->loadFromIni(ini, error) && db->open(error)
+           && db->execScript(schema, &statements, error);
+}
+
+/* 画面上加一个跳转按钮（基本图形 button），指向 target。 */
+QString addJumpButton(arp::canvas::CanvasDocument *document, const QString &id, qint64 target,
+                      qreal x, qreal y)
+{
+    arp::canvas::CanvasElement button;
+    button.id = id;
+    button.kind = QLatin1String(arp::canvas::kShapeKindPrefix) + QStringLiteral("button");
+    button.label = QStringLiteral("跳转");
+    button.x = x;
+    button.y = y;
+    button.width = 120.0;
+    button.height = 32.0;
+    button.style.targetPicId = target;
+    document->sceneData().elements().append(button);
+    return id;
+}
+
+bool insertPicture(arp::db::Database *db, qint64 picId, const QString &fileName,
+                   const QString &name, const arp::canvas::CanvasDocument *document, QString *error)
+{
+    QList<DbParam> params;
+    params << DbParam::integerParam(picId) << DbParam::text(fileName)
+           << DbParam::text(QStringLiteral("2026-11-17 00:00:00"));
+    if (document != nullptr) {
+        arp::canvas::CanvasDocument copy = *document;
+        copy.syncQtContentFromScene();
+        params << DbParam::bytes(copy.picFile().qtContent);
+    } else {
+        params << DbParam::nullParam();
+    }
+    if (!db->execParams(
+            QStringLiteral(
+                "INSERT INTO PICFILEINFO (PICID, PICFILENAME, LASTSAVETIME, SITEID, PICTYPE, "
+                "QTCONTENT) VALUES (?, ?, ?, 1, 0, ?)"),
+            params, error)) {
+        return false;
+    }
+    QList<DbParam> scene;
+    scene << DbParam::integerParam(picId) << DbParam::text(name);
+    return db->execParams(
+        QStringLiteral("INSERT INTO SCENEFILEINFO (PICID, PICNAME, SITEID) VALUES (?, ?, 1)"),
+        scene, error);
+}
+
+bool insertSign(arp::db::Database *db, qint64 localId, const QString &picName, const QString &text,
+                QString *error)
+{
+    QList<DbParam> params;
+    params << DbParam::integerParam(localId) << DbParam::text(picName) << DbParam::text(text);
+    return db->execParams(
+        QStringLiteral(
+            "INSERT INTO SIGNDATA (LOCALID, PICNAME, SIGNTYPE, POINTX, POINTY, TEXTNAME, "
+            "NOACTIVE) VALUES (?, ?, 1, 100, 100, ?, 0)"),
+        params, error);
+}
+
+void click(SldView *sld, const QPoint &viewPos)
+{
+    const QPoint global = sld->canvasViewport()->mapToGlobal(viewPos);
+    QMouseEvent press(QEvent::MouseButtonPress, viewPos, global, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(sld->canvasViewport(), &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, viewPos, global, Qt::LeftButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QApplication::sendEvent(sld->canvasViewport(), &release);
+    QApplication::processEvents();
+}
+
+QAction *menuAction(TaskBar *bar, const QString &name) { return bar->findChild<QAction *>(name); }
+
+/* 三幅画面：1 号样例接线图加一个跳转到 2 号的按钮；2 号小画面加一个跳回 1 号的按钮、两条挂牌；
+ * 3 号只有清单行，没有在组态工具里存过。 */
+bool fillPictures(arp::db::Database *db, QString *error)
+{
+    arp::canvas::CanvasDocument first;
+    arp::canvas::MockCanvasData::fillSampleDocument(&first);
+    addJumpButton(&first, QStringLiteral("jump.to2"), 2, 40.0, 40.0);
+    arp::canvas::CanvasDocument second;
+    addJumpButton(&second, QStringLiteral("jump.to1"), 1, 200.0, 200.0);
+    addJumpButton(&second, QStringLiteral("jump.none"), 0, 400.0, 200.0);
+    return insertPicture(db, 1, QStringLiteral("main.pic"), QStringLiteral("主接线图"), &first,
+                         error)
+           && insertPicture(db, 2, QStringLiteral("second.pic"), QStringLiteral("二号画面"),
+                            &second, error)
+           && insertPicture(db, 3, QStringLiteral("draft.pic"), QStringLiteral("未存过的画面"),
+                            nullptr, error)
+           && insertSign(db, 1, QStringLiteral("second.pic"), QStringLiteral("检修"), error)
+           && insertSign(db, 2, QStringLiteral("second.pic"), QStringLiteral("接地"), error)
+           && insertSign(db, 3, QStringLiteral("main.pic"), QStringLiteral("停用"), error);
+}
+
+void checkNavigation(arp::db::Database *db, const QString &settings)
+{
+    TaskBar bar;
+    bar.setPictureSettingsPath(settings);
+    bar.placeForSnap(QSize(1920, 1080));
+    QString error;
+    arp::canvas::RuntimeCatalog catalog;
+    const bool attached = bar.attachPictures(db, 0, &catalog, &error);
+    expect(attached, QStringLiteral("装入运行画面失败：") + error);
+    if (!attached) {
+        return;
+    }
+    bar.showAll();
+    QApplication::processEvents();
+    SldView *sld = bar.sldView();
+    expect(bar.currentPicture() == 1, QStringLiteral("起始画面不是编号最小、存过的 1 号"));
+    expect(sld->emptyNotice().isEmpty() && sld->itemCount() > 0,
+           QStringLiteral("1 号画面没有画出来"));
+    expect(catalog.tagMarks.size() == 1, QStringLiteral("起始画面的挂牌不是 1 号画面的那一条"));
+    expect(bar.pictures().size() == 3, QStringLiteral("画面清单不是三幅"));
+
+    QAction *second = menuAction(&bar, QStringLiteral("menu.picture.2"));
+    QAction *draft = menuAction(&bar, QStringLiteral("menu.picture.3"));
+    QAction *first = menuAction(&bar, QStringLiteral("menu.picture.1"));
+    expect(second != nullptr && draft != nullptr && first != nullptr,
+           QStringLiteral("开始菜单「画面」里没有三幅画面"));
+    if (draft != nullptr && first != nullptr) {
+        expect(!draft->isEnabled() && first->isChecked(),
+               QStringLiteral("没存过的画面没灰，或当前画面没打勾"));
+    }
+
+    // 点 1 号画面上的跳转按钮，换到 2 号。
+    const QPoint jump = sld->viewPosOf(QStringLiteral("jump.to2"));
+    expect(jump.x() >= 0, QStringLiteral("1 号画面上找不到跳转按钮"));
+    if (jump.x() >= 0) {
+        click(sld, jump);
+    }
+    expect(bar.currentPicture() == 2, QStringLiteral("点跳转按钮没有换到 2 号画面"));
+    expect(sld->document().sceneData().elements().size() == 2,
+           QStringLiteral("换画面后显示的不是 2 号画面的内容"));
+
+    // 目标为 0 的按钮不跳。
+    const QPoint none = sld->viewPosOf(QStringLiteral("jump.none"));
+    if (none.x() >= 0) {
+        click(sld, none);
+    }
+    expect(bar.currentPicture() == 2, QStringLiteral("没有目标的按钮也换了画面"));
+
+    // 空白处右键「返回上一幅画面」回到 1 号。
+    QMenu *blank = sld->buildContextMenu(QString(), sld);
+    QAction *back =
+        blank != nullptr ? blank->findChild<QAction *>(QStringLiteral("sld.back")) : nullptr;
+    expect(back != nullptr, QStringLiteral("空白处右键没有「返回上一幅画面」"));
+    if (back != nullptr) {
+        back->trigger();
+    }
+    delete blank;
+    expect(bar.currentPicture() == 1, QStringLiteral("「返回上一幅画面」没有回到 1 号"));
+    expect(!bar.backPicture(), QStringLiteral("回到起点后还能再返回"));
+
+    // 开始菜单直接选 2 号；选没存过的 3 号时画面区提示没存过。
+    if (second != nullptr) {
+        menuAction(&bar, QStringLiteral("menu.picture.2"))->trigger();
+    }
+    expect(bar.currentPicture() == 2, QStringLiteral("开始菜单选 2 号没有换过去"));
+    expect(
+        bar.showPicture(3) && sld->emptyNotice().contains(QStringLiteral("没有在组态工具里保存过")),
+        QStringLiteral("没存过的画面没有提示：") + sld->emptyNotice());
+    expect(!bar.showPicture(99), QStringLiteral("不存在的画面也换过去了"));
+    expect(bar.currentPicture() == 3, QStringLiteral("换不存在的画面失败后当前画面变了"));
+    bar.showPicture(2);
+}
+
+/* 本机记住上一次的画面：上面最后停在 2 号，再起一个任务栏、不给起始画面时打开 2 号；
+ * 给了起始画面时用给的。 */
+void checkRemember(arp::db::Database *db, const QString &settings)
+{
+    QString error;
+    arp::canvas::RuntimeCatalog catalog;
+    TaskBar remembered;
+    remembered.setPictureSettingsPath(settings);
+    expect(remembered.attachPictures(db, 0, &catalog, &error) && remembered.currentPicture() == 2,
+           QStringLiteral("没有打开本机记住的上一次画面（2 号）"));
+    expect(catalog.tagMarks.size() == 2, QStringLiteral("2 号画面的挂牌不是两条"));
+    TaskBar given;
+    given.setPictureSettingsPath(settings);
+    expect(given.attachPictures(db, 1, &catalog, &error) && given.currentPicture() == 1,
+           QStringLiteral("给了起始画面 1 号却没打开它"));
+}
+
+/* 库里没有画面：画面区提示先在组态工具里画，不退回样例画面。 */
+void checkEmptyDatabase(const QString &driver, const QString &schema, const QString &dir)
+{
+    arp::db::Database empty;
+    QString error;
+    if (!openDatabase(driver, schema, dir, QStringLiteral("empty"), &empty, &error)) {
+        expect(false, QStringLiteral("建不了空库：") + error);
+        return;
+    }
+    TaskBar bar;
+    bar.setPictureSettingsPath(QString());
+    arp::canvas::RuntimeCatalog catalog;
+    expect(bar.attachPictures(&empty, 0, &catalog, &error),
+           QStringLiteral("空库装入失败：") + error);
+    expect(bar.currentPicture() == 0
+               && bar.sldView()->emptyNotice().contains(QStringLiteral("还没有画面")),
+           QStringLiteral("库里没有画面时没有提示：") + bar.sldView()->emptyNotice());
+    expect(bar.sldView()->itemCount() == 0, QStringLiteral("库里没有画面时还画着样例画面"));
+}
+
+} // namespace
+
+int runClientPicturesCheck(const QString &driver, const QString &schema)
+{
+    QApplication::instance()->setProperty("arp.client.check", true);
+    QApplication::instance()->setProperty("arp.client.snap", true);
+    QTextStream out(stdout);
+    out.setCodec("UTF-8");
+    QTextStream err(stderr);
+    err.setCodec("UTF-8");
+    QTemporaryDir dir;
+    arp::db::Database db;
+    QString error;
+    if (!dir.isValid()
+        || !openDatabase(driver, schema, dir.path(), QStringLiteral("pictures"), &db, &error)
+        || !fillPictures(&db, &error)) {
+        err << QStringLiteral("arp_client: 画面自检建不了临时库：") << error
+            << QStringLiteral("\n");
+        return 1;
+    }
+    const QString settings = dir.filePath(QStringLiteral("sld_view.ini"));
+    checkNavigation(&db, settings);
+    checkRemember(&db, settings);
+    checkEmptyDatabase(driver, schema, dir.path());
+    if (!g_failures.isEmpty()) {
+        err << QStringLiteral("arp_client: 画面自检失败 %1 项，共 %2 项：\n")
+                   .arg(g_failures.size())
+                   .arg(g_checks)
+            << g_failures.join(QStringLiteral("\n")) << QStringLiteral("\n");
+        return 1;
+    }
+    out << QStringLiteral("arp_client: 画面自检通过 %1 项\n").arg(g_checks);
+    return 0;
+}
+
+} // namespace client
+} // namespace arp
