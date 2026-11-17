@@ -9,6 +9,7 @@
 #include "arp/canvas/picture_store.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/db/database.h"
+#include "arp/rtdb/rtdb_mng.h"
 
 #include <QAction>
 #include <QApplication>
@@ -255,6 +256,93 @@ void checkEmptyDatabase(const QString &driver, const QString &schema, const QStr
     expect(bar.sldView()->itemCount() == 0, QStringLiteral("库里没有画面时还画着样例画面"));
 }
 
+/* 按统一入口的写法记一个版本：CFGMODIFYINDEXLOG 一行，RTMODIFYONLINE 每张表一行。 */
+bool recordVersion(arp::db::Database *db, qint64 version, const QStringList &tables, QString *error)
+{
+    QList<DbParam> index;
+    index << DbParam::integerParam(version) << DbParam::integerParam(version);
+    if (!db->execParams(QStringLiteral("INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, "
+                                       "SAVEHISTORY, MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES "
+                                       "(?, ?, '2026-11-17 10:00:00', 1, 'check', 'check', 2)"),
+                        index, error)) {
+        return false;
+    }
+    for (int i = 0; i < tables.size(); ++i) {
+        QList<DbParam> row;
+        row << DbParam::integerParam(version * 100 + i) << DbParam::text(tables.at(i))
+            << DbParam::integerParam(version);
+        if (!db->execParams(QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, "
+                                           "RECORDID, MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, "
+                                           "DBTYPE) VALUES (?, 0, ?, 0, '2026-11-17 10:00:00', ?, "
+                                           "2, 0)"),
+                            row, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 在线改了配置后运行中重装：实时库段头（进程内实时库）的配置版本变了才看；改的表人机不用时不重装；
+ * 改了画面（1 号画面多一个按钮、多一条挂牌、多一幅 4 号画面）时重载，仍停在 1 号画面。 */
+void checkReload(arp::db::Database *db)
+{
+    arp::rtdb::RtdbMng &rtdb = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::Capacity capacity;
+    capacity.analogPoints = 4;
+    capacity.digitalPoints = 4;
+    expect(rtdb.open(capacity) == arp::rtdb::kOk, QStringLiteral("建不了进程内实时库"));
+    rtdb.publishConfigVersion(0);
+    TaskBar bar;
+    bar.setPictureSettingsPath(QString());
+    bar.placeForSnap(QSize(1920, 1080));
+    QString error;
+    arp::canvas::RuntimeCatalog catalog;
+    expect(bar.attachPictures(db, 1, &catalog, &error) && bar.currentPicture() == 1,
+           QStringLiteral("重装自检装不进 1 号画面：") + error);
+    const int elements = bar.sldView()->document().sceneData().elements().size();
+    expect(!bar.pollConfiguration(), QStringLiteral("配置没改也重装了"));
+
+    expect(recordVersion(db, 1, QStringList() << QStringLiteral("CFGWFRULE"), &error),
+           QStringLiteral("记不了版本 1：") + error);
+    rtdb.publishConfigVersion(1);
+    expect(!bar.pollConfiguration() && bar.configReloads() == 0,
+           QStringLiteral("改的表人机不用，也重装了"));
+
+    arp::canvas::CanvasDocument changed;
+    arp::canvas::MockCanvasData::fillSampleDocument(&changed);
+    addJumpButton(&changed, QStringLiteral("jump.to2"), 2, 40.0, 40.0);
+    addJumpButton(&changed, QStringLiteral("jump.extra"), 2, 120.0, 40.0);
+    changed.syncQtContentFromScene();
+    QList<DbParam> content;
+    content << DbParam::bytes(changed.picFile().qtContent);
+    const bool written =
+        db->execParams(QStringLiteral("UPDATE PICFILEINFO SET QTCONTENT = ? WHERE PICID = 1"),
+                       content, &error)
+        && insertSign(db, 4, QStringLiteral("main.pic"), QStringLiteral("检修"), &error)
+        && insertPicture(db, 4, QStringLiteral("new.pic"), QStringLiteral("新画面"), &changed,
+                         &error)
+        && recordVersion(db, 2,
+                         QStringList() << QStringLiteral("PICFILEINFO")
+                                       << QStringLiteral("SCENEFILEINFO")
+                                       << QStringLiteral("SIGNDATA"),
+                         &error);
+    expect(written, QStringLiteral("改不了画面：") + error);
+    rtdb.publishConfigVersion(2);
+    expect(bar.pollConfiguration() && bar.configReloads() == 1,
+           QStringLiteral("改了画面没有重装"));
+    expect(bar.currentPicture() == 1, QStringLiteral("重装后换了画面"));
+    expect(bar.sldView()->document().sceneData().elements().size() == elements + 1,
+           QStringLiteral("重装后 1 号画面没有多出新按钮"));
+    expect(bar.runtimeCatalog().tagMarks.size() == 2,
+           QStringLiteral("重装后 1 号画面的挂牌不是两条"));
+    expect(bar.pictures().size() == 4 && menuAction(&bar, QStringLiteral("menu.picture.4")) != nullptr,
+           QStringLiteral("重装后画面清单里没有新画面"));
+    expect(bar.messageText().contains(QStringLiteral("已按最新配置更新")),
+           QStringLiteral("重装后信息区没有说明：") + bar.messageText());
+    expect(!bar.pollConfiguration(), QStringLiteral("重装后同一版本又重装了一次"));
+    rtdb.close();
+}
+
 } // namespace
 
 int runClientPicturesCheck(const QString &driver, const QString &schema)
@@ -279,6 +367,7 @@ int runClientPicturesCheck(const QString &driver, const QString &schema)
     checkNavigation(&db, settings);
     checkRemember(&db, settings);
     checkEmptyDatabase(driver, schema, dir.path());
+    checkReload(&db);
     if (!g_failures.isEmpty()) {
         err << QStringLiteral("arp_client: 画面自检失败 %1 项，共 %2 项：\n")
                    .arg(g_failures.size())

@@ -110,6 +110,11 @@ DbAlarmFeed::DbAlarmFeed(arp::db::Database *db, const QHash<qint64, int> &signal
 {
 }
 
+void DbAlarmFeed::setSignalTypes(const QHash<qint64, int> &signalTypeByYx)
+{
+    m_signalTypes = signalTypeByYx;
+}
+
 QList<AlarmEvent> DbAlarmFeed::poll()
 {
     QList<AlarmEvent> out;

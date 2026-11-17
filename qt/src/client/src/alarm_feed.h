@@ -47,6 +47,8 @@ public:
                 arp::realtime::LiveDataSource *ackSource);
 
     QList<AlarmEvent> poll() override;
+    /* 在线改了配置后换上新的遥信告警类型（RTDIGITAL.ALARMSIGNALTYPE 的映射）；已读到的位置不动。 */
+    void setSignalTypes(const QHash<qint64, int> &signalTypeByYx);
 
     /* 确认一条 COS：写确认队列。eventId 是 poll 给出的事件 id；非 COS 或未知返回 false。 */
     bool acknowledgeCos(qint64 eventId, const QString &person);

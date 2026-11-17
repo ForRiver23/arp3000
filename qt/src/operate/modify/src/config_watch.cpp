@@ -68,7 +68,7 @@ bool readChangedTables(db::Database *db, qint64 after, qint64 upTo, QSet<QString
 
 ConfigWatch::ConfigWatch(const QStringList &tables)
     : m_generation(0)
-    , m_version(0)
+    , m_version(-1)
 {
     for (const QString &table : tables) {
         m_tables.insert(table.toUpper());
@@ -97,8 +97,9 @@ bool ConfigWatch::needsReload(quint32 generation, qint64 version, db::Database *
         m_generation = generation;
         return false;
     }
-    if (m_version <= 0 || version < m_version) {
-        *why = m_version <= 0 ? QStringLiteral("装载时不知道配置版本，全部重装")
+    if (m_version < 0 || version < m_version) {
+        m_lastChanged.clear();
+        *why = m_version < 0 ? QStringLiteral("装载时不知道配置版本，全部重装")
                               : QStringLiteral("配置版本从 %1 退回 %2（换了库或恢复了备份），全部重装")
                                     .arg(m_version)
                                     .arg(version);
@@ -126,6 +127,7 @@ bool ConfigWatch::needsReload(quint32 generation, qint64 version, db::Database *
         return false;
     }
     hits.sort();
+    m_lastChanged = hits;
     *why = QStringLiteral("配置版本 %1 → %2，改了 %3").arg(m_version).arg(version).arg(
         hits.join(QStringLiteral("、")));
     return true;
@@ -139,6 +141,11 @@ void ConfigWatch::reloaded(quint32 generation, qint64 version)
 qint64 ConfigWatch::loadedVersion() const
 {
     return m_version;
+}
+
+QStringList ConfigWatch::lastChangedTables() const
+{
+    return m_lastChanged;
 }
 
 }  // namespace operate

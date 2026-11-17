@@ -21,6 +21,7 @@
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 #include "arp/operate/db_user_directory.h"
 #include "arp/history/event_page.h"
 #include "arp/history/history_window.h"
@@ -183,6 +184,21 @@ namespace {
 
 // 「返回」最多记这么多幅，再早的丢掉。
 const int kPictureBackLimit = 20;
+// 多久看一次实时库段头的配置版本（只读共享内存，不碰库）。
+const int kConfigPollMs = 2000;
+
+// 人机装配置用到的表：运行目录（点表、单位、挂牌、图元策略、厂站间隔设备）和画面。
+// 在线改了这些表才重装（arp/operate/config_watch.h）。
+QStringList configTables()
+{
+    return QStringList() << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
+                         << QStringLiteral("RTPOWER") << QStringLiteral("RTCONTROL")
+                         << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
+                         << QStringLiteral("SIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
+                         << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
+                         << QStringLiteral("CFGEQUIP") << QStringLiteral("PICFILEINFO")
+                         << QStringLiteral("SCENEFILEINFO");
+}
 
 } // namespace
 
@@ -230,7 +246,9 @@ TaskBar::TaskBar(QWidget *parent)
       m_reportSettings(nullptr),
       m_reportPrinter(nullptr),
       m_wf(new WfService(this)),
-      m_ticketWindow(nullptr)
+      m_ticketWindow(nullptr),
+      m_configTimer(nullptr),
+      m_configReloads(0)
 {
     setObjectName(QStringLiteral("taskbar"));
     m_manualPort.reset(new RtdbManualPort(&m_session, &m_live));
@@ -843,11 +861,15 @@ bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
         }
         nav.settingsPathSet = true;
     }
+    nav.db = db;
+    if (!m_configWatch) {
+        m_configWatch.reset(new arp::operate::ConfigWatch(configTables()));
+    }
+    markConfigLoaded();
     QList<arp::canvas::PictureEntry> entries;
     if (!arp::canvas::listPictures(*db, &entries, error)) {
         return false;
     }
-    nav.db = db;
     nav.entries = entries;
     nav.back.clear();
     nav.current = 0;
@@ -890,7 +912,135 @@ bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
     if (catalog != nullptr) {
         *catalog = nav.catalog;
     }
+    if (m_configTimer == nullptr) {
+        m_configTimer = new QTimer(this);
+        m_configTimer->setInterval(kConfigPollMs);
+        connect(m_configTimer, &QTimer::timeout, this, &TaskBar::onConfigPoll);
+        m_configTimer->start();
+    }
     return true;
+}
+
+void TaskBar::markConfigLoaded()
+{
+    PictureNavigator &nav = *m_pictureNav;
+    const arp::rtdb::ConfigStamp stamp = arp::rtdb::RtdbMng::instance().configStamp();
+    qint64 version = 0;
+    QString error;
+    if (nav.db == nullptr || !arp::operate::readConfigVersion(nav.db, &version, &error)) {
+        version = stamp.generation != 0 ? stamp.version : -1;
+    }
+    m_configWatch->markLoaded(stamp.generation, version);
+}
+
+void TaskBar::onConfigPoll()
+{
+    pollConfiguration();
+}
+
+bool TaskBar::pollConfiguration()
+{
+    PictureNavigator &nav = *m_pictureNav;
+    if (!m_configWatch || nav.db == nullptr || !nav.db->isOpen()) {
+        return false;
+    }
+    const arp::rtdb::ConfigStamp stamp = arp::rtdb::RtdbMng::instance().configStamp();
+    if (!m_configWatch->changed(stamp.generation)) {
+        return false;
+    }
+    QString why;
+    QString error;
+    if (!m_configWatch->needsReload(stamp.generation, stamp.version, nav.db, &why, &error)) {
+        if (!error.isEmpty()) {
+            qWarning("arp_client: cannot tell what the configuration change touched: %s",
+                     error.toUtf8().constData());
+        }
+        return false;
+    }
+    // 画面类的表改了（或全部重装）才重载当前画面；只改了点名、单位等时换名称和绑定就够，
+    // 不收起正开着的信息卡。
+    const QStringList changed = m_configWatch->lastChangedTables();
+    const bool pictures = changed.isEmpty() || changed.contains(QStringLiteral("PICFILEINFO"))
+                          || changed.contains(QStringLiteral("SCENEFILEINFO"))
+                          || changed.contains(QStringLiteral("SIGNDATA"))
+                          || changed.contains(QStringLiteral("SYMBOLGRPPOLICYINFO"));
+    qInfo("arp_client: configuration changed (%s), reloading", why.toUtf8().constData());
+    reloadConfiguration(pictures);
+    return true;
+}
+
+void TaskBar::reloadConfiguration(bool pictures)
+{
+    PictureNavigator &nav = *m_pictureNav;
+    markConfigLoaded();
+    QString currentName;
+    for (int i = 0; i < nav.entries.size(); ++i) {
+        if (nav.entries.at(i).picId == nav.current) {
+            currentName = nav.entries.at(i).fileName;
+        }
+    }
+    QList<arp::canvas::PictureEntry> entries;
+    arp::canvas::RuntimeCatalog catalog;
+    QString error;
+    if (!arp::canvas::listPictures(*nav.db, &entries, &error)
+        || !arp::canvas::loadRuntimeCatalog(*nav.db, currentName, &catalog, &error)) {
+        // 读库的原文带表名，只进日志；界面上说清现在显示的是什么。
+        qWarning("arp_client: configuration reload failed: %s", error.toUtf8().constData());
+        m_messageLabel->setText(tr("配置已修改，但重新读取没有成功，画面仍按修改前的显示"));
+        return;
+    }
+    nav.entries = entries;
+    nav.catalog = catalog;
+    if (m_alarmFeed) {
+        m_alarmFeed->setSignalTypes(catalog.alarmSignalTypeByYx);
+    }
+    bool stillThere = false;
+    for (int i = 0; i < entries.size(); ++i) {
+        stillThere = stillThere || entries.at(i).picId == nav.current;
+    }
+    if (nav.current != 0 && !stillThere) {
+        // 当前画面被删掉了：回到编号最小、存过的那幅，「返回」的历史作废。
+        nav.back.clear();
+        qint64 start = 0;
+        for (int i = 0; i < entries.size() && start == 0; ++i) {
+            if (entries.at(i).hasContent) {
+                start = entries.at(i).picId;
+            }
+        }
+        if (start == 0) {
+            nav.current = 0;
+            m_sld->showEmpty(tr("配置库里还没有画面。请先在组态工具里画好画面并保存。"));
+            m_sld->setPointNames(nav.catalog);
+        } else if (!switchPicture(start, false, &error)) {
+            qWarning("arp_client: picture reload failed: %s", error.toUtf8().constData());
+        }
+    } else if (nav.current != 0 && pictures) {
+        if (!switchPicture(nav.current, false, &error)) {
+            qWarning("arp_client: picture reload failed: %s", error.toUtf8().constData());
+        }
+    } else {
+        m_sld->setPointNames(nav.catalog);
+        if (m_refresher != nullptr) {
+            m_refresher->setBindings(
+                arp::canvas::compileBindings(m_sld->document().sceneData(), nav.catalog));
+        }
+    }
+    refreshPictureMenu();
+    if (m_realtime != nullptr && m_db != nullptr && m_db->isOpen()) {
+        m_realtime->page()->loadCatalog(m_db, nullptr);
+    }
+    m_configReloads += 1;
+    m_messageLabel->setText(tr("配置已修改，画面和点表已按最新配置更新"));
+}
+
+int TaskBar::configReloads() const
+{
+    return m_configReloads;
+}
+
+arp::canvas::RuntimeCatalog TaskBar::runtimeCatalog() const
+{
+    return m_pictureNav->catalog;
 }
 
 bool TaskBar::showPicture(qint64 picId)

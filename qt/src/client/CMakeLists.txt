@@ -67,7 +67,7 @@ set_target_properties(arp_client PROPERTIES
     AUTOMOC ON
 )
 target_link_libraries(arp_client PRIVATE arp_client_wf arp_canvas arp_realtime arp_launcher_engine arp_db arp_config arp_ui arp_operate_users arp_report arp_proto_page arp_history arp_trend arp_hisstore_core arp_soundplay_core arp_rtdb
-    Qt5::Widgets Qt5::PrintSupport Qt5::Core)
+    arp_operate_modify Qt5::Widgets Qt5::PrintSupport Qt5::Core)
 arp_ui_app_icon(arp_client client)
 
 # --check 在离屏平台下自己跑完并返回 0，不停在事件循环里。

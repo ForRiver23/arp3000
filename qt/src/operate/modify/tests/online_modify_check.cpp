@@ -230,9 +230,19 @@ void checkConfigWatch(arp::db::Database &db)
     expect(restored.needsReload(2, 2, &db, &why, &error) && why.contains(QStringLiteral("退回")),
            QStringLiteral("版本后退要全部重装：") + why);
     arp::operate::ConfigWatch unknown(QStringList() << QStringLiteral("RTANALOG"));
-    unknown.markLoaded(0, 0);
-    expect(unknown.needsReload(1, 3, &db, &why, &error),
+    unknown.markLoaded(0, -1);
+    expect(unknown.needsReload(1, 3, &db, &why, &error) && unknown.lastChangedTables().isEmpty(),
            QStringLiteral("装载时不知道版本要全部重装"));
+    // 版本 0 是「库里还没有改库记录」，是知道的版本：只按 1 到 3 之间改过的表判断。
+    arp::operate::ConfigWatch empty(QStringList() << QStringLiteral("RTANALOG"));
+    empty.markLoaded(1, 0);
+    expect(!empty.needsReload(2, 3, &db, &why, &error),
+           QStringLiteral("从版本 0 起改的表与本进程无关，不该重装"));
+    arp::operate::ConfigWatch site(QStringList() << QStringLiteral("CFGSITE"));
+    site.markLoaded(1, 0);
+    expect(site.needsReload(2, 3, &db, &why, &error)
+               && site.lastChangedTables() == QStringList() << QStringLiteral("CFGSITE"),
+           QStringLiteral("从版本 0 起改了用到的表要重装，并给出改了哪些表"));
 }
 
 // 五张表各列的填法。

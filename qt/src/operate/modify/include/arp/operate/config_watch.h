@@ -38,7 +38,8 @@ public:
     // tables：本进程装配置用到的表（大写原名）。
     explicit ConfigWatch(const QStringList &tables);
 
-    // 装配置之前调。generation 取段头；version 取库里的版本（readConfigVersion，读不到时取段头的）。
+    // 装配置之前调。generation 取段头；version 取库里的版本（readConfigVersion；库里还没有改库记录时是 0）。
+    // 读不到库时取段头的版本；段头也还没有版本（generation 为 0）时给 -1，表示不知道。
     // 装的过程中库又改了，段头之后会再变，下一轮还会发现，所以先记版本再装。
     void markLoaded(quint32 generation, qint64 version);
 
@@ -47,7 +48,7 @@ public:
 
     // changed 之后调：要重装返回 true，why 写原因（改了哪些表，或为什么全部重装）。
     // 版本没变（宿主刚连上库补发）、改的表与本进程无关：记为已看过，返回 false。
-    // 版本后退（库换了、恢复了备份）、装载时还不知道版本（0）：返回 true，全部重装。
+    // 版本后退（库换了、恢复了备份）、装载时不知道版本（-1）：返回 true，全部重装。
     // 查库失败：返回 false 并写 error，之后 kRetryMs 内不再查，免得库连不上时每轮都查。
     bool needsReload(quint32 generation, qint64 version, db::Database *db, QString *why,
                      QString *error);
@@ -56,6 +57,9 @@ public:
     void reloaded(quint32 generation, qint64 version);
 
     qint64 loadedVersion() const;
+    // 最近一次 needsReload 返回真时改到的、本进程用的表（大写原名，升序）；全部重装（版本后退、
+    // 装载时不知道版本）时为空。调用方据此只重读受影响的部分。
+    QStringList lastChangedTables() const;
 
     static const qint64 kRetryMs = 5000;
 
@@ -63,6 +67,7 @@ private:
     QSet<QString> m_tables;
     quint32 m_generation;
     qint64 m_version;
+    QStringList m_lastChanged;
     QElapsedTimer m_retry;
 };
 

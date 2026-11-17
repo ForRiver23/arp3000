@@ -347,10 +347,10 @@ void ScadaProcess::tick()
 void ScadaProcess::markConfigLoaded()
 {
     const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
-    qint64 version = stamp.version;
+    qint64 version = 0;
     QString error;
     if (!arp::operate::readConfigVersion(&m_db, &version, &error)) {
-        version = stamp.version;
+        version = stamp.generation != 0 ? stamp.version : -1;
     }
     m_configWatch.markLoaded(stamp.generation, version);
 }

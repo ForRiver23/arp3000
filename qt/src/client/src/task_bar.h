@@ -52,6 +52,10 @@ class SessionPublisher;
 class UserDirectory;
 }
 
+namespace operate {
+class ConfigWatch;
+}
+
 namespace canvas {
 class SldRefresher;
 struct ElementInfo;
@@ -142,6 +146,15 @@ public:
     QList<arp::canvas::PictureEntry> pictures() const;
     /* 本机记住上一次画面的配置文件；空串不记（自检、截图）。缺省 conf/sld_view.ini。 */
     void setPictureSettingsPath(const QString &path);
+    /* 在线改了配置（改库）后运行中重装：每 2 秒看一次实时库段头的配置版本，变了、改到人机用的表
+     * （点表、单位、挂牌、图元策略、厂站间隔设备、画面）时重读运行目录和画面清单；画面改了的重载当前画面，
+     * 只改了点名等时不重载画面、只换名称和绑定；开着的实时数据窗口重读点表。重装了返回 true。
+     * attachPictures 之后由定时器调用，自检也直接调。 */
+    bool pollConfiguration();
+    /* 运行中重装过几次（自检用）。 */
+    int configReloads() const;
+    /* 当前的运行目录（自检用）。 */
+    arp::canvas::RuntimeCatalog runtimeCatalog() const;
 
     /* 接入实时库实例：主接线图由刷新器驱动。未调用时保持样例数据模式。 */
     void attachLive(const QString &instanceName, const arp::canvas::RuntimeCatalog &catalog);
@@ -220,6 +233,7 @@ private slots:
     void onOpenTickets();
     void onMuteToggled(bool muted);
     void onAlarmFlash();
+    void onConfigPoll();
 
 private:
     enum class Tool { None, Studio, Maint };
@@ -228,6 +242,10 @@ private:
     TaskBar &operator=(const TaskBar &) = delete;
 
     bool launchTool(Tool tool);
+    /* 记下装配置时的版本（先记再读库：读的过程中库又改了，段头之后还会变）。 */
+    void markConfigLoaded();
+    /* 重读运行目录、画面清单；pictures 为真时连当前画面一起重载。 */
+    void reloadConfiguration(bool pictures);
     /* 图元关联的遥控、设备（主接线图右键的遥控、开票用）。 */
     qint64 controlOfElement(const QString &elementId, qint64 *yxId) const;
     qint64 equipOfElement(const QString &elementId) const;
@@ -320,6 +338,10 @@ private:
     std::unique_ptr<RtdbControlResultSource> m_controlResults;
     std::unique_ptr<arp::wf::StateView> m_wfLive;
     QWidget *m_ticketWindow;
+    /* 在线改了配置时判断要不要重装（arp/operate/config_watch.h）；接了配置库才有。 */
+    std::unique_ptr<arp::operate::ConfigWatch> m_configWatch;
+    QTimer *m_configTimer;
+    int m_configReloads;
 };
 
 } // namespace client

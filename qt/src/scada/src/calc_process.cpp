@@ -149,10 +149,10 @@ void CalcProcess::followConfig(std::unique_ptr<CalcRunner> *runner,
 void CalcProcess::markLoaded(arp::db::Database *db, arp::operate::ConfigWatch *watch)
 {
     const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
-    qint64 version = stamp.version;
+    qint64 version = 0;
     QString error;
     if (!arp::operate::readConfigVersion(db, &version, &error)) {
-        version = stamp.version;
+        version = stamp.generation != 0 ? stamp.version : -1;
     }
     watch->markLoaded(stamp.generation, version);
 }
