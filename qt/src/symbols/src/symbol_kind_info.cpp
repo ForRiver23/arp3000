@@ -199,5 +199,10 @@ SymbolKind SymbolKindTable::baseKind(qint64 graId)
     return info(static_cast<SymbolKind>(graId)).baseKind;
 }
 
+SymbolState SymbolKindTable::editState(SymbolKind kind)
+{
+    return info(kind).stateCount >= 3 ? SymbolState::Open : SymbolState::Normal;
+}
+
 } // namespace symbols
 } // namespace arp

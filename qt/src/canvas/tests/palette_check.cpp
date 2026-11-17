@@ -2,6 +2,7 @@
  * arp_canvas_palette_check：图元库预览带颜色（docs/ui/studio-frame.md 4.2，用户 2026-11-13 要求）。
  * 预览底色同编辑画布（黑），一次设备按所选电压等级着色（缺省 35kV，可选「不着色」），曲线、信号灯、
  * 压板、目录型标注不随电压等级变；母线在小预览里保留厚度；拖出去的数据带上电压等级。
+ * 有分合位置的图元（开关、压板）按「分」画，是绿色（用户 2026-11-17）。
  * 颜色按色调比（细线抗锯齿后很少有像素正好等于电压色）。--snap <目录> 另存预览总表和面板截图。
  */
 #include "symbol_palette.h"
@@ -113,9 +114,15 @@ void checkColors(SymbolPalette *palette) {
     const QImage breaker = palette->preview(arp::symbols::SymbolKindBreaker, kSide).toImage();
     expect(QColor::fromRgb(breaker.pixel(0, 0)) == QColor(0, 0, 0),
            QStringLiteral("预览底色同编辑画布，是黑的"));
+    const QColor green = arp::ui::SymbolColors::open();
+    expect(pixelsOfHue(breaker, green) > 20,
+           QStringLiteral("断路器预览按分位画，是绿色：%1 个像素").arg(pixelsOfHue(breaker, green)));
+    const QImage transformer =
+        palette->preview(arp::symbols::SymbolKindTransformer2, kSide).toImage();
     const QColor yellow = arp::ui::SymbolColors::voltage(35.0);
-    expect(pixelsOfHue(breaker, yellow) > 20,
-           QStringLiteral("35kV 的断路器预览是黄色：%1 个像素").arg(pixelsOfHue(breaker, yellow)));
+    expect(pixelsOfHue(transformer, yellow) > 20,
+           QStringLiteral("35kV 的变压器预览是黄色：%1 个像素")
+               .arg(pixelsOfHue(transformer, yellow)));
     const QImage bus = palette->preview(arp::symbols::SymbolKindBusbar, kSide).toImage();
     expect(inkedRows(bus) >= 3, QStringLiteral("母线预览保留厚度：%1 行").arg(inkedRows(bus)));
 
@@ -127,9 +134,10 @@ void checkColors(SymbolPalette *palette) {
     }
     palette->setVoltageKv(110.0);
     const QColor red = arp::ui::SymbolColors::voltage(110.0);
-    const QImage breaker110 = palette->preview(arp::symbols::SymbolKindBreaker, kSide).toImage();
-    expect(pixelsOfHue(breaker110, red) > 20 && pixelsOfHue(breaker110, yellow) == 0,
-           QStringLiteral("110kV 的断路器预览是红色"));
+    const QImage transformer110 =
+        palette->preview(arp::symbols::SymbolKindTransformer2, kSide).toImage();
+    expect(pixelsOfHue(transformer110, red) > 20 && pixelsOfHue(transformer110, yellow) == 0,
+           QStringLiteral("110kV 的变压器预览是红色"));
     int primary = 0;
     int other = 0;
     for (int i = 0; i < kinds.size(); ++i) {
@@ -150,8 +158,8 @@ void checkColors(SymbolPalette *palette) {
            QStringLiteral("图元库里既有一次设备也有别的图元：%1、%2").arg(primary).arg(other));
 
     palette->setVoltageKv(0.0);
-    const QImage plain = palette->preview(arp::symbols::SymbolKindBreaker, kSide).toImage();
-    expect(saturatedPixels(plain) == 0, QStringLiteral("「不着色」时断路器预览没有彩色"));
+    const QImage plain = palette->preview(arp::symbols::SymbolKindTransformer2, kSide).toImage();
+    expect(saturatedPixels(plain) == 0, QStringLiteral("「不着色」时变压器预览没有彩色"));
     palette->setVoltageKv(35.0);
 }
 

@@ -78,7 +78,8 @@ public:
         symbols::SymbolLook look;
         look.onDark = true;
         look.voltageKv = takesVoltage(m_kind) ? m_voltageKv : kNoVoltage;
-        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolState::Normal, target, look);
+        symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolKindTable::editState(m_kind), target,
+                                       look);
         painter->restore();
     }
 

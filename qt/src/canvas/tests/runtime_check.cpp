@@ -10,11 +10,14 @@
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/symbols/symbol_kind.h"
+#include "arp/ui/symbol_colors.h"
 
 #include <QApplication>
 #include <QCoreApplication>
 #include <QGraphicsPathItem>
 #include <QGraphicsSceneMouseEvent>
+#include <QImage>
+#include <QPainter>
 #include <QColor>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -963,6 +966,71 @@ void checkManualMarks() {
     expect(!state.interrupted && state.manual == 1, QStringLiteral("溢出位不算通讯中断"));
 }
 
+/* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */
+int pixelsOfHue(const QImage &image, const QColor &color) {
+    int count = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c = QColor::fromRgb(image.pixel(x, y));
+            const int diff = qAbs(c.hue() - color.hue());
+            if (c.saturation() > 120 && c.value() > 120 && qMin(diff, 360 - diff) <= 12) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+/* 编辑画面（不是运行外观）里有分合位置的图元按「分」画，是绿色；变压器这类没有位置的不变
+ * （用户 2026-11-17「元件应该默认在编辑时显示分的颜色」）。 */
+void checkEditOpenColor() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const qint64 kinds[] = {arp::symbols::SymbolKindBreaker, arp::symbols::SymbolKindTransformer2};
+    for (int i = 0; i < 2; ++i) {
+        CanvasElement element;
+        element.id = QStringLiteral("e%1").arg(i);
+        element.layerId = data.layers().first().id;
+        element.graId = kinds[i];
+        element.x = 100.0 + 200.0 * i;
+        element.y = 100.0;
+        data.elements().append(element);
+    }
+    WiringScene scene;
+    scene.setDocument(&document);
+    const QColor green = arp::ui::SymbolColors::open();
+    for (int i = 0; i < 2; ++i) {
+        NodeGraphicsItem *node = nullptr;
+        const QList<QGraphicsItem *> items = scene.items();
+        for (int k = 0; k < items.size() && node == nullptr; ++k) {
+            NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
+            if (candidate != nullptr && candidate->elementId() == QStringLiteral("e%1").arg(i)) {
+                node = candidate;
+            }
+        }
+        if (node == nullptr) {
+            expect(false, QStringLiteral("编辑画面有图元 e%1").arg(i));
+            return;
+        }
+        const QRectF rect = node->sceneSymbolRect();
+        QImage image(rect.size().toSize() * 2, QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        scene.render(&painter, QRectF(QPointF(0.0, 0.0), QSizeF(image.size())), rect);
+        painter.end();
+        if (i == 0) {
+            expect(pixelsOfHue(image, green) > 20,
+                   QStringLiteral("编辑时断路器按分位画，是绿色：%1 个像素")
+                       .arg(pixelsOfHue(image, green)));
+        } else {
+            expect(pixelsOfHue(image, green) == 0,
+                   QStringLiteral("没有分合位置的变压器不按分位画：%1 个绿色像素")
+                       .arg(pixelsOfHue(image, green)));
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -981,6 +1049,7 @@ int main(int argc, char **argv)
     checkNameLabels();
     checkElementInfo();
     checkManualMarks();
+    checkEditOpenColor();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

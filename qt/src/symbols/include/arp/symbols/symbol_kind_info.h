@@ -46,6 +46,9 @@ public:
     // 设备意义上的种类：横向图元返回对应的竖向种类，其余返回自己；查不到返回 SymbolKindNone。
     // 按种类认开关、手车、变压器的地方都用它，横竖一视同仁。
     static SymbolKind baseKind(qint64 graId);
+    // 编辑画面和图元库里画这个种类用的状态（用户 2026-11-17「元件应该默认在编辑时显示分的颜色」）：
+    // 有分、合位置的（开关、压板、五防、投入退出）按「分」画（绿），其余按 Normal。
+    static SymbolState editState(SymbolKind kind);
 };
 
 } // namespace symbols

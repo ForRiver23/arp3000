@@ -487,7 +487,12 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
         painter->setBrush(fill);
         painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
-    symbols::SymbolRenderer::paint(painter, static_cast<symbols::SymbolKind>(graId_), symbolState_, body, look_);
+    // 编辑时有分合位置的图元按「分」画（绿），与图元库一致；外面给了状态时按给的画。
+    const symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(graId_);
+    const symbols::SymbolState state = symbolState_ == symbols::SymbolState::Normal
+                                           ? symbols::SymbolKindTable::editState(kind)
+                                           : symbolState_;
+    symbols::SymbolRenderer::paint(painter, kind, state, body, look_);
 
     painter->setPen(Qt::NoPen);
     painter->setBrush(arp::ui::SymbolColors::wire(look_.onDark));
