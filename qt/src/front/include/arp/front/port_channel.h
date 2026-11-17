@@ -98,7 +98,8 @@ private:
     bool createTransports(QString* error);
     void connectDriver();
     void scheduleRebuild();
-    void invalidatePoints();
+    // 端口下的遥测、遥信、遥脉点全部置无效（值保持），why 写进日志。已经置过、还没恢复的不重复写。
+    void invalidatePoints(const QString& why);
 
     PortConfig m_config;
     // 按（角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。

@@ -4,6 +4,8 @@
 //    - 对端静默到重试耗尽：端口下的遥测、遥信都置无效、值保持；对端恢复后回到有效；
 //    - 对端延迟应答时下发写寄存器：写命令不被拒绝，等读应答收完、再过 3.5 个字符的静默才发出。
 // 2. IEC 104（本机回环 TCP 对仿真子站）：子站断开后端口下的点置无效、值保持。
+// 3. 端口启动与停止：断面上留着上次的有效值、子站不在时，端口一启动这些点就置无效（值保持），
+//    不把旧值当现场值；子站在、值已有效时，端口停止后点置无效。
 // 全部通过返回 0。
 
 #include "arp/front/testing/check_config.h"
@@ -35,6 +37,8 @@ const qint64 kDigitalSignal = 4101;
 const qint64 kIecDigitalSignal = 6001;
 const qint64 kIecAnalogSignal = 6002;
 const qint64 kControlSignal = 7101;
+const qint64 kLeftDigitalSignal = 6011;
+const qint64 kLeftAnalogSignal = 6012;
 const int kControlRegister = 7;
 const qint64 kInvalid = 0x80;
 const int kWaitMs = 5000;
@@ -343,6 +347,84 @@ bool checkIec104(arp::front::RtdbSink* sink)
     return true;
 }
 
+arp::front::PortConfig iec104Config(quint16 port, qint64 digitalSignal, qint64 analogSignal)
+{
+    arp::front::PortConfig config;
+    config.port = arp::front::checkPortFor(port, arp::front::kCheckIec104ProtocolId);
+    config.kind = arp::front::PortKind::Iec104;
+    config.commonAddress = arp::front::kCheckCommonAddress;
+    arp::front::PointBinding digital;
+    digital.role = arp::protocol::RoleDigital;
+    digital.pointId = 1001;
+    digital.signalId = digitalSignal;
+    config.points.append(digital);
+    arp::front::PointBinding analog;
+    analog.role = arp::protocol::RoleAnalog;
+    analog.pointId = 1003;
+    analog.signalId = analogSignal;
+    config.points.append(analog);
+    return config;
+}
+
+bool checkStartAndStop(arp::front::RtdbSink* sink)
+{
+    // 上次运行留下的有效值（前置崩溃前写的）。子站这次不在：监听后马上关掉，端口号没人用。
+    arp::rtdb::RtdbMng& db = arp::rtdb::RtdbMng::instance();
+    arp::rtdb::AnalogValue leftAnalog = arp::rtdb::AnalogValue();
+    leftAnalog.YCSIGNALID = kLeftAnalogSignal;
+    leftAnalog.REALVALUE = 55.0;
+    arp::rtdb::DigitalValue leftDigital = arp::rtdb::DigitalValue();
+    leftDigital.YXSIGNALID = kLeftDigitalSignal;
+    leftDigital.REALVALUE = 1.0;
+    if (db.writeYc(leftAnalog) != arp::rtdb::kOk || db.writeYx(leftDigital) != arp::rtdb::kOk) {
+        return fail(QStringLiteral("写不进上次留下的值"));
+    }
+    drainQueues();
+    arp::front::PeerServer absent(arp::front::PeerServer::Kind::Iec104);
+    if (!absent.listen()) {
+        return fail(QStringLiteral("无法监听回环地址"));
+    }
+    const quint16 absentPort = absent.port();
+    absent.closeServer();
+    arp::front::Iec104PortChannel silent(
+        iec104Config(absentPort, kLeftDigitalSignal, kLeftAnalogSignal), sink);
+    QString error;
+    if (!silent.start(&error)) {
+        return fail(error);
+    }
+    const bool markedAtStart = analogIs(kLeftAnalogSignal, 55.0, kInvalid)
+                               && digitalIs(kLeftDigitalSignal, 1.0, kInvalid);
+    silent.stop();
+    drainQueues();
+    if (!markedAtStart) {
+        return fail(QStringLiteral("端口启动时，通讯建立前上次留下的值应置无效、值保持"));
+    }
+
+    arp::front::PeerServer server(arp::front::PeerServer::Kind::Iec104);
+    if (!server.listen()) {
+        return fail(QStringLiteral("无法监听回环地址"));
+    }
+    arp::front::Iec104PortChannel live(iec104Config(server.port(), kIecDigitalSignal,
+                                                    kIecAnalogSignal), sink);
+    if (!live.start(&error)) {
+        return fail(error);
+    }
+    const bool ready = pumpUntil([]() {
+        return digitalIs(kIecDigitalSignal, 1.0, 0) && analogIs(kIecAnalogSignal, 1000.0, 0);
+    }, kWaitMs);
+    live.stop();
+    drainQueues();
+    if (!ready) {
+        return fail(QStringLiteral("IEC 104 总召唤的值没有到达"));
+    }
+    if (!digitalIs(kIecDigitalSignal, 1.0, kInvalid) || !analogIs(kIecAnalogSignal, 1000.0, kInvalid)) {
+        return fail(QStringLiteral("端口停止后点应置无效、值保持"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("link quality: points are invalid until the link is up and after stop\n"));
+    return true;
+}
+
 bool runCheck()
 {
     arp::rtdb::Capacity capacity;
@@ -356,7 +438,7 @@ bool runCheck()
         return fail(QStringLiteral("无法在进程内建实时库"));
     }
     arp::front::RtdbSink sink(&arp::rtdb::RtdbMng::instance());
-    return checkModbus(&sink) && checkIec104(&sink);
+    return checkModbus(&sink) && checkIec104(&sink) && checkStartAndStop(&sink);
 }
 
 }  // namespace

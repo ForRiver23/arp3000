@@ -90,6 +90,9 @@ bool PortChannel::start(QString* error)
         return false;
     }
     connectDriver();
+    // 通讯建立（链路通、总召或第一轮轮询）之前，断面上这些点的值是前置上次运行时留下的，或者根本没有：
+    // 先置无效（值保持），链路通了由新数据写回有效。前置崩溃重启、装置一开始就不应答时都不留死数据。
+    invalidatePoints(QStringLiteral("通讯建立前"));
     m_driver->start();
     return true;
 }
@@ -100,6 +103,8 @@ void PortChannel::stop()
     if (m_driver != nullptr) {
         m_driver->stop();
     }
+    // 前置停了就没人刷新这些点：置无效，不让人机、历史、转发把停住的值当成现场值。
+    invalidatePoints(QStringLiteral("端口停止"));
 }
 
 const PortConfig& PortChannel::config() const
@@ -322,25 +327,30 @@ void PortChannel::onDriverLinkState(int state)
         m_pointsInvalid = false;
         onLinkUp();
     } else if (state == protocol::LinkStateTimeout) {
-        invalidatePoints();
+        invalidatePoints(QStringLiteral("通讯中断"));
         scheduleRebuild();
     } else if (state == protocol::LinkStateDown && m_linkWasUp) {
-        invalidatePoints();
+        invalidatePoints(QStringLiteral("通讯中断"));
     }
 }
 
-void PortChannel::invalidatePoints()
+void PortChannel::invalidatePoints(const QString& why)
 {
     if (m_pointsInvalid || m_sink == nullptr) {
         return;
     }
     m_pointsInvalid = true;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    int marked = 0;
     for (int i = 0; i < m_config.points.size(); ++i) {
         const PointBinding& point = m_config.points.at(i);
-        m_sink->markInvalid(point.role, point.signalId, now);
+        if (point.role == protocol::RoleAnalog || point.role == protocol::RoleDigital
+            || point.role == protocol::RolePower) {
+            m_sink->markInvalid(point.role, point.signalId, now);
+            marked += 1;
+        }
     }
-    logError(name() + QStringLiteral(" 通讯中断，%1 个点置为无效").arg(m_config.points.size()));
+    logError(name() + QStringLiteral(" %1，%2 个点置为无效").arg(why).arg(marked));
 }
 
 void PortChannel::markPointInvalid(const PointBinding& point)
@@ -368,7 +378,7 @@ void PortChannel::onDriverTransportError(int netSide, const QString& text)
 
 void PortChannel::onDriverTransportDisconnected()
 {
-    invalidatePoints();
+    invalidatePoints(QStringLiteral("通讯中断"));
     // 所有侧都断开后会话已经不能用，丢弃并在传输重连后用新会话开始。
     scheduleRebuild();
 }
