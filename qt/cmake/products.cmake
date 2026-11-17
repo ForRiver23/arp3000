@@ -58,7 +58,42 @@ function(arp_products_schedule)
     cmake_language(DEFER DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" CALL arp_products_install)
 endfunction()
 
+# 产品程序的启动图标（qt/src/ui/icons/apps/<名字>.ico，原稿 qt/src/ui/tests/app_icon_painter.cpp）。
+# 有界面的程序各一种亮色图标，后台程序深石墨色、图形各一种颜色。模块里自己配过的不再配。
+set(ARP_PRODUCT_ICONS
+    arp_studio studio
+    arp_maint maint
+    arp_client client
+    arp_launcher launcher
+    arp_rtdbmng rtdb
+    arp_front front
+    arp_scada scada
+    arp_rtcalc calc
+    arp_hisstore history
+    arp_soundplay sound
+    arp_standby standby
+    arp_dbarchive archive)
+
+function(arp_products_icons)
+    if(NOT COMMAND arp_ui_app_icon)
+        return()
+    endif()
+    set(_pairs ${ARP_PRODUCT_ICONS})
+    while(_pairs)
+        list(GET _pairs 0 _target)
+        list(GET _pairs 1 _icon)
+        list(REMOVE_AT _pairs 0 1)
+        if(TARGET ${_target})
+            get_property(_set TARGET ${_target} PROPERTY ARP_APP_ICON SET)
+            if(NOT _set)
+                arp_ui_app_icon(${_target} ${_icon})
+            endif()
+        endif()
+    endwhile()
+endfunction()
+
 function(arp_products_install)
+    arp_products_icons()
     set(_products)
     foreach(_t IN LISTS ARP_PRODUCT_TARGETS)
         if(_t MATCHES "_demo$|_check$")

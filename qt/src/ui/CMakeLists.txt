@@ -54,7 +54,10 @@ set_target_properties(arp_ui PROPERTIES
 # 生成后提交。
 # 函数是全局的，ui 之后配置的模块都能用：arp_ui_app_icon(arp_client client)。
 set_property(GLOBAL PROPERTY ARP_UI_APP_ICON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/icons/apps)
+# 产品程序的启动图标统一在 cmake/products.cmake 里按产品清单配（模块里不必再调）；
+# 模块里调过的，products.cmake 看 ARP_APP_ICON 属性跳过。
 function(arp_ui_app_icon target name)
+    set_property(TARGET ${target} PROPERTY ARP_APP_ICON ${name})
     if(NOT WIN32)
         return()
     endif()
@@ -67,7 +70,8 @@ endfunction()
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 图标自检：每种图标各边长的 PNG 齐全可读、尺寸对、互不相同，启动图标的 .ico 与 PNG 一致。
-    add_executable(arp_ui_icon_check tests/icon_check.cpp tests/icon_painter.cpp)
+    add_executable(arp_ui_icon_check tests/icon_check.cpp tests/icon_painter.cpp
+        tests/app_icon_painter.cpp)
     target_link_libraries(arp_ui_icon_check PRIVATE arp_ui)
     set_target_properties(arp_ui_icon_check PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
     target_compile_options(arp_ui_icon_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")

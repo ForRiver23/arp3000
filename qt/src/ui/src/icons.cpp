@@ -89,6 +89,15 @@ const AppFile kAppFiles[] = {
     {AppIcon::Studio, "studio"},
     {AppIcon::Launcher, "launcher"},
     {AppIcon::DbConfig, "dbcfg"},
+    {AppIcon::Maint, "maint"},
+    {AppIcon::RealtimeDb, "rtdb"},
+    {AppIcon::Front, "front"},
+    {AppIcon::Scada, "scada"},
+    {AppIcon::Calc, "calc"},
+    {AppIcon::History, "history"},
+    {AppIcon::Standby, "standby"},
+    {AppIcon::Sound, "sound"},
+    {AppIcon::Archive, "archive"},
 };
 
 const int kAppCount = int(sizeof(kAppFiles) / sizeof(kAppFiles[0]));

@@ -275,29 +275,92 @@
         <file>apps/16/dbcfg.png</file>
         <file>apps/16/launcher.png</file>
         <file>apps/16/studio.png</file>
+        <file>apps/16/maint.png</file>
+        <file>apps/16/rtdb.png</file>
+        <file>apps/16/front.png</file>
+        <file>apps/16/scada.png</file>
+        <file>apps/16/calc.png</file>
+        <file>apps/16/history.png</file>
+        <file>apps/16/standby.png</file>
+        <file>apps/16/sound.png</file>
+        <file>apps/16/archive.png</file>
         <file>apps/24/client.png</file>
         <file>apps/24/dbcfg.png</file>
         <file>apps/24/launcher.png</file>
         <file>apps/24/studio.png</file>
+        <file>apps/24/maint.png</file>
+        <file>apps/24/rtdb.png</file>
+        <file>apps/24/front.png</file>
+        <file>apps/24/scada.png</file>
+        <file>apps/24/calc.png</file>
+        <file>apps/24/history.png</file>
+        <file>apps/24/standby.png</file>
+        <file>apps/24/sound.png</file>
+        <file>apps/24/archive.png</file>
         <file>apps/32/client.png</file>
         <file>apps/32/dbcfg.png</file>
         <file>apps/32/launcher.png</file>
         <file>apps/32/studio.png</file>
+        <file>apps/32/maint.png</file>
+        <file>apps/32/rtdb.png</file>
+        <file>apps/32/front.png</file>
+        <file>apps/32/scada.png</file>
+        <file>apps/32/calc.png</file>
+        <file>apps/32/history.png</file>
+        <file>apps/32/standby.png</file>
+        <file>apps/32/sound.png</file>
+        <file>apps/32/archive.png</file>
         <file>apps/48/client.png</file>
         <file>apps/48/dbcfg.png</file>
         <file>apps/48/launcher.png</file>
         <file>apps/48/studio.png</file>
+        <file>apps/48/maint.png</file>
+        <file>apps/48/rtdb.png</file>
+        <file>apps/48/front.png</file>
+        <file>apps/48/scada.png</file>
+        <file>apps/48/calc.png</file>
+        <file>apps/48/history.png</file>
+        <file>apps/48/standby.png</file>
+        <file>apps/48/sound.png</file>
+        <file>apps/48/archive.png</file>
         <file>apps/64/client.png</file>
         <file>apps/64/dbcfg.png</file>
         <file>apps/64/launcher.png</file>
         <file>apps/64/studio.png</file>
+        <file>apps/64/maint.png</file>
+        <file>apps/64/rtdb.png</file>
+        <file>apps/64/front.png</file>
+        <file>apps/64/scada.png</file>
+        <file>apps/64/calc.png</file>
+        <file>apps/64/history.png</file>
+        <file>apps/64/standby.png</file>
+        <file>apps/64/sound.png</file>
+        <file>apps/64/archive.png</file>
         <file>apps/128/client.png</file>
         <file>apps/128/dbcfg.png</file>
         <file>apps/128/launcher.png</file>
         <file>apps/128/studio.png</file>
+        <file>apps/128/maint.png</file>
+        <file>apps/128/rtdb.png</file>
+        <file>apps/128/front.png</file>
+        <file>apps/128/scada.png</file>
+        <file>apps/128/calc.png</file>
+        <file>apps/128/history.png</file>
+        <file>apps/128/standby.png</file>
+        <file>apps/128/sound.png</file>
+        <file>apps/128/archive.png</file>
         <file>apps/256/client.png</file>
         <file>apps/256/dbcfg.png</file>
         <file>apps/256/launcher.png</file>
         <file>apps/256/studio.png</file>
+        <file>apps/256/maint.png</file>
+        <file>apps/256/rtdb.png</file>
+        <file>apps/256/front.png</file>
+        <file>apps/256/scada.png</file>
+        <file>apps/256/calc.png</file>
+        <file>apps/256/history.png</file>
+        <file>apps/256/standby.png</file>
+        <file>apps/256/sound.png</file>
+        <file>apps/256/archive.png</file>
     </qresource>
 </RCC>

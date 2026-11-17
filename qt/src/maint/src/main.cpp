@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("arp3000"));
     QCoreApplication::setApplicationName(QStringLiteral("arp_maint"));
-    QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Studio));
+    QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Maint));
     arp::ui::Palette::applyPaper(&app);
 
     QString dbConfig;

@@ -5,6 +5,7 @@
  * --export-ico <目录>：从启动图标的 PNG 生成 .ico（换了 PNG 后运行，再提交）。
  * --export-png <文件>：全部图标的样张（各边长和禁用态），目检用。
  */
+#include "app_icon_painter.h"
 #include "icon_painter.h"
 
 #include "arp/ui/icons.h"
@@ -175,6 +176,27 @@ void checkAppIcons() {
                name + QStringLiteral(" 启动图标 16 像素有内容"));
         expect(Icons::appIcon(kinds.at(i)).availableSizes().size() == sides.size(),
                name + QStringLiteral(" 启动图标登记了全部边长"));
+        // 提交的 PNG 就是原稿（tests/app_icon_painter.cpp）画出来的；渐变和抗锯齿在不同 CPU 上可能差一点，
+        // 每个通道差不超过 2 算一样。
+        for (int k = 0; k < sides.size(); ++k) {
+            const QImage stored =
+                loaded(Icons::resource(kinds.at(i), sides.at(k))).convertToFormat(QImage::Format_ARGB32);
+            const QImage drawn =
+                arp::ui::paintAppIcon(kinds.at(i), sides.at(k)).convertToFormat(QImage::Format_ARGB32);
+            int worst = 0;
+            for (int y = 0; y < stored.height() && y < drawn.height(); ++y) {
+                for (int x = 0; x < stored.width() && x < drawn.width(); ++x) {
+                    const QRgb a = stored.pixel(x, y);
+                    const QRgb b = drawn.pixel(x, y);
+                    worst = qMax(worst, qMax(qAbs(qRed(a) - qRed(b)), qAbs(qGreen(a) - qGreen(b))));
+                    worst = qMax(worst, qMax(qAbs(qBlue(a) - qBlue(b)), qAbs(qAlpha(a) - qAlpha(b))));
+                }
+            }
+            expect(stored.size() == drawn.size() && worst <= 2,
+                   QStringLiteral("%1 的 %2 像素启动图标与原稿不符（用 --generate-app-png 重画）")
+                       .arg(name)
+                       .arg(sides.at(k)));
+        }
     }
 }
 
@@ -348,9 +370,10 @@ int exportPng(const QString &fileName) {
 void printHelp() {
     outStream() << QStringLiteral(
         "用法：arp_ui_icon_check [--ico-dir <目录>] [--export-ico <目录>] [--export-png <文件>]\n"
-        "                        [--generate-png <icons 目录>]\n"
+        "                        [--generate-png <icons 目录>] [--generate-app-png <icons/apps 目录>]\n"
         "核对界面图标和启动图标的 PNG 图片。\n"
         "  --generate-png <目录> 按原稿（tests/icon_painter.cpp）重画全部界面图标的 PNG\n"
+        "  --generate-app-png <目录> 按原稿（tests/app_icon_painter.cpp）重画全部启动图标的 PNG\n"
         "  --ico-dir <目录>     核对目录里提交的 .ico 与启动图标的 PNG 一致\n"
         "  --export-ico <目录>  从启动图标的 PNG 生成 .ico\n"
         "  --export-png <文件>  输出全部图标的样张\n"
@@ -377,7 +400,8 @@ int main(int argc, char **argv) {
         }
         const bool takesValue =
             arg == QLatin1String("--ico-dir") || arg == QLatin1String("--export-ico") ||
-            arg == QLatin1String("--export-png") || arg == QLatin1String("--generate-png");
+            arg == QLatin1String("--export-png") || arg == QLatin1String("--generate-png") ||
+            arg == QLatin1String("--generate-app-png");
         if (!takesValue) {
             errorStream() << kProgram << QStringLiteral(": 未知选项 ") << arg
                           << QStringLiteral("（用 --help 查看用法）\n");
@@ -394,6 +418,16 @@ int main(int argc, char **argv) {
         }
         if (arg == QLatin1String("--export-png")) {
             return exportPng(value);
+        }
+        if (arg == QLatin1String("--generate-app-png")) {
+            QString error;
+            if (!arp::ui::generateAppIcons(value, &error)) {
+                errorStream() << kProgram << QStringLiteral(": ") << error << QStringLiteral("\n");
+                return 1;
+            }
+            outStream() << kProgram << QStringLiteral(": 已重画启动图标到 ") << value
+                        << QStringLiteral("\n");
+            return 0;
         }
         if (arg == QLatin1String("--generate-png")) {
             QString error;

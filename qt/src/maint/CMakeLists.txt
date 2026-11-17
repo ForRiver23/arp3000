@@ -26,7 +26,7 @@ set_target_properties(arp_maint PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
     AUTOMOC ON)
-arp_ui_app_icon(arp_maint studio)
+arp_ui_app_icon(arp_maint maint)
 
 # 自检：arp_maint --check 自己退出，返回 0 表示通过；1920x1080、2560x1440 各缩放下的版面检查。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
