@@ -2,7 +2,8 @@
 
 #include "arp/hisstore/history_point.h"
 #include "arp/hisstore/history_query.h"
-#include "arp/hisstore/relational_backend.h"
+#include "arp/hisstore/history_backend.h"
+#include "arp/hisstore/history_store_config.h"
 
 #include "db_values.h"
 #include "prefetch_backend.h"
@@ -12,14 +13,36 @@
 namespace arp {
 namespace report {
 
+namespace {
+
+/* 没有历史后端时的结论：没连配置库按原来报；后端没建起来（如 ClickHouse 的口令环境变量没设）报原因。 */
+bool backendMissing(arp::db::Database *db, const QString &backendError, QString *error)
+{
+    if (!dbReady(db, error)) {
+        return false;
+    }
+    if (!backendError.isEmpty()) {
+        if (error != nullptr) {
+            *error = backendError;
+        }
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
 ReportHistoryReader::ReportHistoryReader(arp::db::Database *db)
     : m_db(db)
     , m_loaded(false)
 {
     if (db != nullptr) {
-        m_relational.reset(new hisstore::RelationalBackend(db));
-        m_prefetch.reset(new PrefetchBackend(m_relational.get()));
-        m_query.reset(new hisstore::HistoryQuery(m_prefetch.get()));
+        m_backend = hisstore::createHistoryBackend(hisstore::defaultHistoryStore(), db,
+                                                   &m_backendError);
+        if (m_backend) {
+            m_prefetch.reset(new PrefetchBackend(m_backend.get()));
+            m_query.reset(new hisstore::HistoryQuery(m_prefetch.get()));
+        }
     }
 }
 
@@ -71,7 +94,7 @@ bool ReportHistoryReader::prefetch(qint64 linkId, int storeMode, qint64 fromMs, 
                                    QString *error)
 {
     if (m_prefetch == nullptr) {
-        return dbReady(m_db, error);
+        return backendMissing(m_db, m_backendError, error);
     }
     return m_prefetch->prefetch(linkId, storeMode, fromMs, toMs, error);
 }
@@ -80,7 +103,7 @@ bool ReportHistoryReader::prefetch(const QList<qint64> &linkIds, int storeMode, 
                                    QString *error)
 {
     if (m_prefetch == nullptr) {
-        return dbReady(m_db, error);
+        return backendMissing(m_db, m_backendError, error);
     }
     return m_prefetch->prefetchMany(linkIds, storeMode, fromMs, toMs, error);
 }
@@ -90,7 +113,7 @@ bool ReportHistoryReader::valueAt(qint64 linkId, int storeMode, qint64 timeMs, d
 {
     *ok = false;
     if (m_query == nullptr) {
-        return dbReady(m_db, error);
+        return backendMissing(m_db, m_backendError, error);
     }
     hisstore::HistoryPoint point;
     bool found = false;
@@ -108,7 +131,7 @@ bool ReportHistoryReader::energyDelta(qint64 linkId, int storeMode, qint64 fromM
                                       hisstore::EnergyDelta *out, QString *error)
 {
     if (m_query == nullptr) {
-        return dbReady(m_db, error);
+        return backendMissing(m_db, m_backendError, error);
     }
     return m_query->energyDelta(linkId, storeMode, fromMs, toMs, out, error);
 }
@@ -117,7 +140,7 @@ bool ReportHistoryReader::aggregate(qint64 linkId, int storeMode, qint64 fromMs,
                                     hisstore::HistoryAggregate *out, QString *error)
 {
     if (m_query == nullptr) {
-        return dbReady(m_db, error);
+        return backendMissing(m_db, m_backendError, error);
     }
     return m_query->aggregate(linkId, storeMode, fromMs, toMs, out, nullptr, error);
 }

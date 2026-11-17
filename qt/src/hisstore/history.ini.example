@@ -1,0 +1,17 @@
+; 历史数据存放位置样例。复制为安装目录的 conf/history.ini（与 conf/database.ini 同一目录）后按现场修改。
+; 没有 conf/history.ini 时，历史数据存在配置库里（与配置表同一个库），与以前一样。
+; 运行主程序（历史查询、曲线、报表）和历史存储进程 arp_hisstore 都按这个文件选存放位置。
+;
+; backend      relational（缺省，存配置库）或 clickhouse（只把历史数据存到 ClickHouse，配置表仍在配置库）
+; url          ClickHouse 的 HTTP 接口，http://<主机>:<端口>，端口缺省 8123
+; database     ClickHouse 的库名；表用 share/arp3000/db/clickhouse/01_schema.sql 在这个库里建
+; user         ClickHouse 的用户
+; password_env 口令所在的环境变量名（现场用 ARP_DB_PASSWORD）；口令不写在本文件中
+; timeout_ms   连接、等响应的超时（毫秒），缺省 30000
+; 地址、库名、用户由部署时填写。
+
+backend=relational
+url=
+database=
+user=
+password_env=ARP_DB_PASSWORD

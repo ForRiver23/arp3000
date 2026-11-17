@@ -138,6 +138,12 @@ function(arp_products_install)
         install(FILES "${_launcher_ini}" DESTINATION conf)
     endif()
 
+    # 历史数据存放位置样例。现场要把历史数据存到 ClickHouse 时复制为 conf/history.ini 后修改。
+    set(_history_ini "${ARP_QT_ROOT}/src/hisstore/history.ini.example")
+    if(EXISTS "${_history_ini}")
+        install(FILES "${_history_ini}" DESTINATION conf)
+    endif()
+
     # 前置配置样例。现场复制为 conf/front.ini 后填本机的网口地址与设备名。
     set(_front_ini "${ARP_QT_ROOT}/src/front/conf/front.ini.example")
     if(EXISTS "${_front_ini}")

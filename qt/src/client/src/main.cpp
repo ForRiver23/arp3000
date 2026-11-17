@@ -5,6 +5,7 @@
 
 #include "arp/canvas/sld_binding.h"
 #include "arp/db/database.h"
+#include "arp/hisstore/history_store_config.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
@@ -253,6 +254,13 @@ int main(int argc, char **argv)
             printError(QStringLiteral("装入运行画面失败：") + dbError);
             return 1;
         }
+        /* 历史数据存在哪里（同一目录的 history.ini，没有就是关系库）：历史查询、曲线、报表都按它建后端。 */
+        arp::hisstore::HistoryStoreConfig historyStore;
+        if (!arp::hisstore::loadHistoryStoreBeside(dbConfig, &historyStore, &dbError)) {
+            printError(QStringLiteral("历史数据的存放位置配置有误：") + dbError);
+            return 1;
+        }
+        arp::hisstore::setDefaultHistoryStore(historyStore);
     } else if (startPicture != 0) {
         printError(QStringLiteral("--picture 要与 --db-config 同用"));
         return 2;

@@ -11,14 +11,21 @@
  * 与独立实现的参考答案逐点、逐聚合比对，必须完全一致；分桶起点与逐个换算本机时间的结果一致；
  * 共用的历史登记清单（条数、遥信过滤、名称去空白、树、按信号找）。
  * 值是二的幂分数（k/1024），时长是整数毫秒，所以加权和与平均都是精确的，比较用按位相等。
- * 同一套测试跑两个后端：关系库（经 arp_db）和内存。以后的时序数据库后端也要通过它。
+ * 同一套测试跑这些后端：关系库（经 arp_db）、内存、ClickHouse。ClickHouse 本机用替身
+ * （tests/fake_clickhouse.h，核对 HTTP、RowBinary、分块读取）；环境变量 ARP_CLICKHOUSE_URL 给出真实
+ * 服务端（CI 的 Linux 作业起一个 ClickHouse 容器）时，再在一个临时库上跑一遍，用第三个参数的建表脚本建表，
+ * 跑完删库。用户取 ARP_CLICKHOUSE_USER（可空），这个服务端不用口令。
  */
 
+#include "fake_clickhouse.h"
+
 #include "arp/hisstore/bucket_aggregate.h"
+#include "arp/hisstore/clickhouse_backend.h"
 #include "arp/hisstore/curve_codec.h"
 #include "arp/hisstore/energy_delta.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/history_query.h"
+#include "arp/hisstore/history_store_config.h"
 #include "arp/hisstore/memory_backend.h"
 #include "arp/hisstore/registration_list.h"
 #include "arp/hisstore/relational_backend.h"
@@ -33,6 +40,7 @@
 #include <QDir>
 #include <QFile>
 #include <QIODevice>
+#include <QRandomGenerator>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -63,9 +71,11 @@ int fail(const QString &message) {
 }
 
 void printUsage() {
-    std::printf("用法: arp_hisstore_query_check <arp_db_sqlite 驱动路径> <01_schema.sql>\n"
+    std::printf("用法: arp_hisstore_query_check <arp_db_sqlite 驱动路径> <01_schema.sql> "
+                "[<ClickHouse 建表脚本>]\n"
                 "      arp_hisstore_query_check --help | --version\n"
-                "用标准答案核对历史查询（关系库后端和内存后端）。\n");
+                "用标准答案核对历史查询（关系库、内存、ClickHouse 后端）。\n"
+                "设了 ARP_CLICKHOUSE_URL 时另连真实的 ClickHouse，在临时库上用建表脚本建表再核对。\n");
 }
 
 /* 确定的伪随机序列（xorshift64），同样的种子在任何机器上生成同样的数据。 */
@@ -1090,8 +1100,137 @@ bool openDatabase(arp::db::Database &db, const QString &driverPath, const QStrin
            && db.execParams(insert, thirdRow, error) && db.execParams(insert, meterRow, error);
 }
 
+/* 写一个配置文件（UTF-8）。 */
+bool writeText(const QString &path, const QString &text) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        && file.write(text.toUtf8()) == text.toUtf8().size();
+}
+
+/*
+ * 历史存放位置的配置：没有 history.ini 是关系库；ClickHouse 的写法读得出来；口令、不认识的键、
+ * 重复的键、分段、错的 backend、https、超时越界都报错；口令环境变量写了名字却没设时建不出后端。
+ */
+bool checkStoreConfig(const QString &dir, QString *error) {
+    const QString dbIni = QDir(dir).filePath(QStringLiteral("database.ini"));
+    const QString path = historyStoreConfigBeside(dbIni);
+    HistoryStoreConfig config;
+    config.kind = HistoryStoreConfig::Kind::ClickHouse;
+    if (!loadHistoryStoreBeside(dbIni, &config, error)
+        || config.kind != HistoryStoreConfig::Kind::Relational) {
+        *error = QStringLiteral("没有 history.ini 时应当是关系库");
+        return false;
+    }
+    const char kGood[] =
+        "; 注释\nbackend=clickhouse\nurl=http://127.0.0.1:18123\ndatabase=hist\nuser=arp\n"
+        "password_env=ARP_CHECK_NO_SUCH_VARIABLE\ntimeout_ms=2000\n";
+    if (!writeText(path, QString::fromUtf8(kGood)) || !loadHistoryStoreBeside(dbIni, &config, error)
+        || config.kind != HistoryStoreConfig::Kind::ClickHouse || config.database != QLatin1String("hist")
+        || config.user != QLatin1String("arp") || config.timeoutMs != 2000) {
+        *error = QStringLiteral("ClickHouse 的配置没读对: %1").arg(*error);
+        return false;
+    }
+    qunsetenv("ARP_CHECK_NO_SUCH_VARIABLE");
+    if (createHistoryBackend(config, nullptr, error) || !error->contains(QLatin1String("ARP_CHECK"))) {
+        *error = QStringLiteral("口令环境变量没设时应当建不出 ClickHouse 后端");
+        return false;
+    }
+    const char *const bad[] = {
+        "backend=clickhouse\nurl=http://127.0.0.1\npassword=secret\n",
+        "backend=clickhouse\nurl=http://127.0.0.1\nhost=x\n",
+        "backend=clickhouse\nbackend=relational\n",
+        "[history]\nbackend=clickhouse\n",
+        "backend=influx\n",
+        "backend=clickhouse\nurl=https://127.0.0.1:8443\n",
+        "backend=clickhouse\nurl=http://127.0.0.1\ntimeout_ms=5\n",
+        "backend=clickhouse\nurl=http://127.0.0.1\npassword_env=1BAD\n",
+    };
+    for (const char *text : bad) {
+        QString ignored;
+        HistoryStoreConfig before;
+        if (!writeText(path, QString::fromUtf8(text)) || loadHistoryStoreConfig(path, &before, &ignored)) {
+            *error = QStringLiteral("应当报错的历史存放配置读通过了：%1").arg(QString::fromUtf8(text));
+            return false;
+        }
+    }
+    return true;
+}
+
+/* ClickHouse 里没有登记表：清理时哪些登记是哪种存储方式，按标准答案给（另加成批写核对用的 99，分钟级）。 */
+ClickHouseBackend::LinkSource linksOf(const QList<Truth> &truths) {
+    return [truths](int storeMode, QList<qint64> *ids, QString *) {
+        ids->clear();
+        for (int i = 0; i < truths.size(); ++i) {
+            if (truths.at(i).storeMode == storeMode) {
+                ids->append(truths.at(i).linkId);
+            }
+        }
+        if (storeMode == kStoreMinute) {
+            ids->append(99);
+        }
+        return true;
+    };
+}
+
+/* 建表脚本里的语句：去掉 -- 注释，按分号切开。 */
+QStringList statementsOf(const QString &path, QString *error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        *error = QStringLiteral("读不了建表脚本 %1").arg(path);
+        return QStringList();
+    }
+    QStringList kept;
+    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    for (int i = 0; i < lines.size(); ++i) {
+        if (!lines.at(i).trimmed().startsWith(QLatin1String("--"))) {
+            kept << lines.at(i);
+        }
+    }
+    QStringList statements;
+    const QStringList parts = kept.join(QLatin1Char('\n')).split(QLatin1Char(';'));
+    for (int i = 0; i < parts.size(); ++i) {
+        if (!parts.at(i).trimmed().isEmpty()) {
+            statements << parts.at(i).trimmed();
+        }
+    }
+    return statements;
+}
+
+/* 真实的 ClickHouse：临时库（名字带进程号和随机数）里建表、跑同一套核对，最后删库。 */
+bool runClickHouseServer(const QString &url, const QString &ddlPath, const QList<Truth> &truths,
+                         QString *error) {
+    const QString name = QStringLiteral("arp_check_%1_%2")
+                             .arg(QCoreApplication::applicationPid())
+                             .arg(QRandomGenerator::global()->generate(), 8, 16, QLatin1Char('0'));
+    HistoryStoreConfig config;
+    config.kind = HistoryStoreConfig::Kind::ClickHouse;
+    config.url = url;
+    config.user = qEnvironmentVariable("ARP_CLICKHOUSE_USER");
+    ClickHouseBackend server(config, QString(), linksOf(truths));
+    if (!server.execute(QStringLiteral("CREATE DATABASE `%1`").arg(name), error)) {
+        *error = QStringLiteral("ClickHouse 建临时库失败: %1").arg(*error);
+        return false;
+    }
+    config.database = name;
+    ClickHouseBackend backend(config, QString(), linksOf(truths));
+    const QStringList statements = statementsOf(ddlPath, error);
+    bool ok = !statements.isEmpty();
+    for (int i = 0; ok && i < statements.size(); ++i) {
+        ok = backend.execute(statements.at(i), error);
+    }
+    if (ok) {
+        ok = runSuite(&backend, truths, QStringLiteral("ClickHouse 后端（服务端）"), true, error);
+    }
+    QString dropError;
+    if (!server.execute(QStringLiteral("DROP DATABASE `%1`").arg(name), &dropError) && ok) {
+        *error = QStringLiteral("ClickHouse 删临时库失败: %1").arg(dropError);
+        ok = false;
+    }
+    return ok;
+}
+
 int runQueryCheck(const QStringList &args) {
-    if (args.size() != 3) {
+    if (args.size() != 3 && args.size() != 4) {
         return fail(QStringLiteral("参数个数不对，用 --help 查看用法"));
     }
     const QString driverPath = args.at(1);
@@ -1123,6 +1262,9 @@ int runQueryCheck(const QStringList &args) {
         if (!checkRegistrationList(db, &error)) {
             return fail(error);
         }
+        if (!checkStoreConfig(dir.path(), &error)) {
+            return fail(error);
+        }
         RelationalBackend relational(&db);
         /* 旧驱动（ABI 版本 2）没有事务接口，关系库后端逐段自动提交，一批不是原子的。 */
         if (!runSuite(&relational, truths, QStringLiteral("关系库后端"), db.supportsTransactions(),
@@ -1136,6 +1278,46 @@ int runQueryCheck(const QStringList &args) {
         if (!runSuite(&memory, truths, QStringLiteral("内存后端"), false, &error)) {
             return fail(error);
         }
+    }
+    {
+        /* ClickHouse 后端对替身：一批先整批换算再发，坏段整批不发，所以是原子的。 */
+        FakeClickHouse fake;
+        const quint16 port = fake.begin();
+        if (port == 0) {
+            return fail(QStringLiteral("ClickHouse 替身监听不了端口"));
+        }
+        HistoryStoreConfig config;
+        config.kind = HistoryStoreConfig::Kind::ClickHouse;
+        config.url = QStringLiteral("http://127.0.0.1:%1").arg(port);
+        config.user = QStringLiteral("arp_check");
+        ClickHouseBackend clickhouse(config, QString(), linksOf(truths));
+        if (!clickhouse.reconnect(&error)) {
+            return fail(QStringLiteral("ClickHouse 替身连不上: %1").arg(error));
+        }
+        if (!runSuite(&clickhouse, truths, QStringLiteral("ClickHouse 后端（替身）"), true, &error)) {
+            return fail(error);
+        }
+        if (fake.withUser() != fake.requests() || fake.inserts() == 0) {
+            return fail(QStringLiteral("ClickHouse 后端的请求没有都带用户（%1 / %2）")
+                            .arg(fake.withUser())
+                            .arg(fake.requests()));
+        }
+        /* 服务端回的错误文字要原样报出来。 */
+        if (clickhouse.execute(QStringLiteral("SELECT nothing"), &error)
+            || !error.contains(QLatin1String("Code: 62"))) {
+            return fail(QStringLiteral("ClickHouse 的错误文字没有报出来: %1").arg(error));
+        }
+        fake.end();
+    }
+    const QString clickhouseUrl = qEnvironmentVariable("ARP_CLICKHOUSE_URL");
+    if (clickhouseUrl.isEmpty()) {
+        std::printf("arp_hisstore_query_check: 没设 ARP_CLICKHOUSE_URL，真实 ClickHouse 这一遍不跑\n");
+    } else if (args.size() != 4) {
+        return fail(QStringLiteral("设了 ARP_CLICKHOUSE_URL 时要给 ClickHouse 建表脚本"));
+    } else if (!runClickHouseServer(clickhouseUrl, args.at(3), truths, &error)) {
+        return fail(error);
+    } else {
+        std::printf("arp_hisstore_query_check: 真实 ClickHouse 一致\n");
     }
     std::printf("arp_hisstore_query_check ok\n");
     return 0;

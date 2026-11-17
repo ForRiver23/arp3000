@@ -1,13 +1,11 @@
 #include "arp/hisstore/relational_backend.h"
 
-#include "arp/hisstore/curve_codec.h"
-#include "arp/hisstore/day_record.h"
+#include "segment_row.h"
+
 #include "arp/hisstore/store_units.h"
 
 #include "arp/db/database.h"
 #include "arp/db/transaction.h"
-
-#include "arp/scada/quality.h"
 
 #include <QDateTime>
 #include <QList>
@@ -20,8 +18,6 @@ namespace hisstore {
 namespace {
 
 const char kTable[] = "HTDAYSTORE_DATA";
-const qint64 kMsPerMinute = 60000;
-const qint64 kMsPerDay = 86400000;
 /* streamSegments 一条语句里 IN 列表的登记数上限。 */
 const int kLinksPerQuery = 500;
 
@@ -73,33 +69,6 @@ double numberOf(const DbValue &cell) {
     return ok ? value : 0.0;
 }
 
-/* 每个整点取该点内最后一个有效时段的值，没有则 NaN。 */
-QList<double> hourlyLast(const QList<double> &slotValues, int periodMinutes) {
-    QList<double> hourly;
-    for (int h = 0; h < 24; ++h) {
-        hourly.append(CurveCodec::missingValue());
-    }
-    for (int i = 0; i < slotValues.size(); ++i) {
-        if (!CurveCodec::isMissing(slotValues.at(i))) {
-            hourly[(i * periodMinutes) / 60] = slotValues.at(i);
-        }
-    }
-    return hourly;
-}
-
-/* 整点增量：本点读数减去前一点读数，两者都有效才有值；第 0 点没有前值，为 NaN。 */
-QList<double> hourlyIncrements(const QList<double> &readings) {
-    QList<double> increments;
-    for (int h = 0; h < readings.size(); ++h) {
-        if (h == 0 || CurveCodec::isMissing(readings.at(h)) || CurveCodec::isMissing(readings.at(h - 1))) {
-            increments.append(CurveCodec::missingValue());
-        } else {
-            increments.append(readings.at(h) - readings.at(h - 1));
-        }
-    }
-    return increments;
-}
-
 QString rowKeyPredicate(bool oracleLike) {
     return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dateSlot(oracleLike);
 }
@@ -123,53 +92,28 @@ bool rowExists(arp::db::Database *db, qint64 linkId, const DbParam &ymd, const Q
     return !counted.isEmpty() && counted.at(0).at(0).text() != QLatin1String("0");
 }
 
-/* 段的 CURVEVALUE 解出时段数组：版本 1，缺数为 NaN。 */
-QList<HistoryPoint> minutePoints(const QByteArray &blob, qint64 startMs, qint64 *periodMs) {
-    QList<HistoryPoint> points;
-    QList<double> slotValues;
-    *periodMs = 0;
-    if (blob.isEmpty() || !CurveCodec::decode(blob, &slotValues) || slotValues.isEmpty()) {
-        return points;
-    }
-    *periodMs = kMsPerDay / slotValues.size();
-    for (int i = 0; i < slotValues.size(); ++i) {
-        const qint64 at = startMs + static_cast<qint64>(i) * (*periodMs);
-        if (CurveCodec::isMissing(slotValues.at(i))) {
-            points.append(HistoryPoint(at, CurveCodec::missingValue(), scada::quality::Invalid));
-        } else {
-            points.append(HistoryPoint(at, slotValues.at(i), 0));
-        }
-    }
-    return points;
-}
-
 /*
  * 一行读回的段：offset 起依次是 YMD、MAXVALUE、MINVALUE、MAXTIME、MINTIME、AVGVALUE、SUMVALUE、
- * CURVEVALUE。秒级的曲线解不开时返回假。
+ * CURVEVALUE。换算与 ClickHouse 后端共用（segment_row.h）。秒级的曲线解不开时返回假。
  */
-bool segmentFromRow(const DbRow &row, int offset, qint64 linkId, int storeMode, Segment *segment,
-                    QString *error) {
-    segment->linkId = linkId;
-    segment->storeMode = storeMode;
-    segment->startMs = parseDateText(row.at(offset).text());
-    if (!row.at(offset + 1).isNull()) {
-        segment->stats.hasValue = true;
-        segment->stats.maxValue = numberOf(row.at(offset + 1));
-        segment->stats.minValue = numberOf(row.at(offset + 2));
-        segment->stats.maxTimeMs = parseDateText(row.at(offset + 3).text());
-        segment->stats.minTimeMs = parseDateText(row.at(offset + 4).text());
-        segment->stats.avgValue = numberOf(row.at(offset + 5));
-        segment->stats.sumValue = numberOf(row.at(offset + 6));
+bool segmentFromDbRow(const DbRow &row, int offset, qint64 linkId, int storeMode, Segment *segment,
+                      QString *error) {
+    SegmentRow stored;
+    stored.LINKID = linkId;
+    stored.YMD = parseDateText(row.at(offset).text());
+    stored.hasStats = !row.at(offset + 1).isNull();
+    if (stored.hasStats) {
+        stored.MAXVALUE = numberOf(row.at(offset + 1));
+        stored.MINVALUE = numberOf(row.at(offset + 2));
+        stored.MAXTIME = parseDateText(row.at(offset + 3).text());
+        stored.MINTIME = parseDateText(row.at(offset + 4).text());
+        stored.AVGVALUE = numberOf(row.at(offset + 5));
+        stored.SUMVALUE = numberOf(row.at(offset + 6));
     }
     const DbValue &curve = row.at(offset + 7);
-    if (storeMode == kStoreMinute) {
-        segment->points = minutePoints(curve.bytes(), segment->startMs, &segment->periodMs);
-    } else if (!curve.isNull() && !CurveCodec::decodeChanges(curve.bytes(), segment->startMs,
-                                                             &segment->points)) {
-        *error = QStringLiteral("秒级段的曲线不是版本 2 的格式（%1）").arg(row.at(offset).text());
-        return false;
-    }
-    return true;
+    stored.hasCurve = !curve.isNull();
+    stored.CURVEVALUE = curve.bytes();
+    return segmentFromRow(stored, storeMode, segment, error);
 }
 
 /* streamSegments 的逐行接收：第一列是 LINKID，后面同 segmentFromRow；一行解出一段就交给 sink。 */
@@ -194,7 +138,7 @@ public:
             m_error = QStringLiteral("读回的段没有 LINKID");
             return false;
         }
-        if (!segmentFromRow(row, 1, linkId, m_storeMode, &segment, &m_error)) {
+        if (!segmentFromDbRow(row, 1, linkId, m_storeMode, &segment, &m_error)) {
             return false;
         }
         if (!m_sink->onSegment(segment)) {
@@ -223,59 +167,19 @@ RelationalBackend::RelationalBackend(arp::db::Database *db)
 
 bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     const bool oracleLike = isOracleLike(m_db->driver());
-    const bool minute = segment.storeMode == kStoreMinute;
-    DbParam curve = DbParam::nullParam();
-    DbParam clock = DbParam::nullParam();
-    DbParam meter = DbParam::nullParam();
-    if (minute) {
-        if (segment.periodMs <= 0 || kMsPerDay % segment.periodMs != 0) {
-            *error = QStringLiteral("分钟级段的时段长度不合法: %1").arg(segment.periodMs);
-            return false;
-        }
-        DayRecord day(segment.startMs, static_cast<int>(segment.periodMs / kMsPerMinute));
-        QList<double> slotValues;
-        for (int i = 0; i < day.slotCount(); ++i) {
-            slotValues.append(CurveCodec::missingValue());
-        }
-        for (int i = 0; i < segment.points.size(); ++i) {
-            const HistoryPoint &point = segment.points.at(i);
-            const qint64 offset = point.timeMs - segment.startMs;
-            if (offset < 0 || offset % segment.periodMs != 0) {
-                continue;
-            }
-            const qint64 index = offset / segment.periodMs;
-            if (index < slotValues.size() && isGoodPoint(point)) {
-                slotValues[static_cast<int>(index)] = point.value;
-            }
-        }
-        if (!day.restoreSlots(slotValues)) {
-            *error = QStringLiteral("分钟级段的时段数不对");
-            return false;
-        }
-        curve = DbParam::bytes(day.curveBlob());
-        if (segment.energy) {
-            const QList<double> readings = hourlyLast(slotValues, static_cast<int>(segment.periodMs / kMsPerMinute));
-            clock = DbParam::bytes(CurveCodec::encode(hourlyIncrements(readings)));
-            meter = DbParam::bytes(CurveCodec::encode(readings));
-        } else {
-            clock = DbParam::bytes(day.clockBlob());
-        }
-    } else {
-        const QByteArray blob = CurveCodec::encodeChanges(segment.points, segment.startMs);
-        if (blob.isEmpty()) {
-            *error = QStringLiteral("秒级段有变化点超出一小时范围");
-            return false;
-        }
-        curve = DbParam::bytes(blob);
+    SegmentRow row;
+    if (!rowFromSegment(segment, &row, error)) {
+        return false;
     }
-
-    const DayStats &stats = segment.stats;
-    const DbParam maxValue = numberParam(stats.maxValue, stats.hasValue);
-    const DbParam minValue = numberParam(stats.minValue, stats.hasValue);
-    const DbParam maxTime = stats.hasValue ? dateParamOf(stats.maxTimeMs) : DbParam::nullParam();
-    const DbParam minTime = stats.hasValue ? dateParamOf(stats.minTimeMs) : DbParam::nullParam();
-    const DbParam avgValue = numberParam(stats.avgValue, stats.hasValue);
-    const DbParam sumValue = numberParam(stats.sumValue, stats.hasValue);
+    const DbParam curve = row.hasCurve ? DbParam::bytes(row.CURVEVALUE) : DbParam::nullParam();
+    const DbParam clock = row.hasClock ? DbParam::bytes(row.CLOCKVALUE) : DbParam::nullParam();
+    const DbParam meter = row.hasMeter ? DbParam::bytes(row.CLOCKMETER) : DbParam::nullParam();
+    const DbParam maxValue = numberParam(row.MAXVALUE, row.hasStats);
+    const DbParam minValue = numberParam(row.MINVALUE, row.hasStats);
+    const DbParam maxTime = row.hasStats ? dateParamOf(row.MAXTIME) : DbParam::nullParam();
+    const DbParam minTime = row.hasStats ? dateParamOf(row.MINTIME) : DbParam::nullParam();
+    const DbParam avgValue = numberParam(row.AVGVALUE, row.hasStats);
+    const DbParam sumValue = numberParam(row.SUMVALUE, row.hasStats);
     const QString table = QString::fromLatin1(kTable);
     const QString predicate = rowKeyPredicate(oracleLike);
     const DbParam ymd = dateParamOf(segment.startMs);
@@ -374,7 +278,7 @@ bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs
     }
     for (int i = 0; i < rows.size(); ++i) {
         Segment segment;
-        if (!segmentFromRow(rows.at(i), 0, linkId, storeMode, &segment, error)) {
+        if (!segmentFromDbRow(rows.at(i), 0, linkId, storeMode, &segment, error)) {
             return false;
         }
         out->append(segment);

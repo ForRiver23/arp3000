@@ -1,7 +1,7 @@
 #include "arp/hisstore/query_worker.h"
 
 #include "arp/hisstore/history_backend.h"
-#include "arp/hisstore/relational_backend.h"
+#include "arp/hisstore/history_store_config.h"
 
 #include "arp/db/database.h"
 
@@ -93,7 +93,9 @@ public:
 void QueryWorker::Thread::run() {
     /* 本线程的连接：在这里开、用、关。 */
     std::unique_ptr<arp::db::Database> db;
-    std::unique_ptr<RelationalBackend> relational;
+    /* 历史后端按本进程的历史存放位置建（关系库或 ClickHouse，history_store_config.h），
+     * 关系库后端用本线程这条连接，ClickHouse 后端用它读登记。 */
+    std::unique_ptr<HistoryBackend> historyBackend;
     int openedVersion = -1;
     bool reopen = false;
     for (;;) {
@@ -125,21 +127,26 @@ void QueryWorker::Thread::run() {
         HistoryBackend *backend = external;
         if (useConfig) {
             if (db == nullptr || version != openedVersion || reopen) {
-                relational.reset();
+                historyBackend.reset();
                 db.reset();
                 openedVersion = version;
                 reopen = false;
                 std::unique_ptr<arp::db::Database> fresh(new arp::db::Database);
                 if (openCopy(config, fresh.get(), &error)) {
                     db = std::move(fresh);
-                    relational.reset(new RelationalBackend(db.get()));
+                    historyBackend = createHistoryBackend(defaultHistoryStore(), db.get(), &error);
+                    if (!historyBackend) {
+                        error = QStringLiteral("历史数据的存放位置不可用：%1").arg(error);
+                        /* 下一次查询再试一次（例如口令环境变量后来设上了）。 */
+                        reopen = true;
+                    }
                 } else {
                     error = QStringLiteral("查询连不上数据库：%1").arg(error);
                 }
             }
-            backend = relational.get();
+            backend = historyBackend.get();
         } else if (db != nullptr) {
-            relational.reset();
+            historyBackend.reset();
             db.reset();
             openedVersion = -1;
         }
@@ -165,7 +172,7 @@ void QueryWorker::Thread::run() {
             m_changed.wakeAll();
         }
     }
-    relational.reset();
+    historyBackend.reset();
     db.reset();
 }
 

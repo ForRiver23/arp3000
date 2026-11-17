@@ -21,7 +21,7 @@ class Database;
 
 namespace hisstore {
 class HistoryQuery;
-class RelationalBackend;
+class HistoryBackend;
 }
 
 namespace report {
@@ -29,7 +29,7 @@ namespace report {
 class PrefetchBackend;
 
 /*
- * 报表读历史的适配层。登记用 hisstore 共用的登记清单（RegistrationList），数据经 hisstore 的 RelationalBackend
+ * 报表读历史的适配层。登记用 hisstore 共用的登记清单（RegistrationList），数据经 hisstore 按本进程的历史存放位置建的后端（关系库或 ClickHouse，history_store_config.h）
  * 读 HTDAYSTORE_DATA（CURVEVALUE 用 hisstore 的 CurveCodec 解码），查询用 HistoryQuery
  * 的阶梯保持语义，所以报表与画面、hisstore 的查询结果一致。本类只读，不写历史。
  */
@@ -70,7 +70,9 @@ private:
     bool loadRegistrations(QString *error);
 
     arp::db::Database *m_db;
-    std::unique_ptr<hisstore::RelationalBackend> m_relational;
+    std::unique_ptr<hisstore::HistoryBackend> m_backend;
+    // 历史后端没建起来的原因（例如 ClickHouse 的口令环境变量没设），读历史时报给调用方。
+    QString m_backendError;
     std::unique_ptr<PrefetchBackend> m_prefetch;
     std::unique_ptr<hisstore::HistoryQuery> m_query;
     bool m_loaded;

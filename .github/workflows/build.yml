@@ -18,6 +18,19 @@ jobs:
   linux:
     name: Linux (g++, Qt 5)
     runs-on: ubuntu-24.04
+    # 历史数据的 ClickHouse 后端：起一个 ClickHouse 容器，hisstore_query 经 ARP_CLICKHOUSE_URL 连它，
+    # 在临时库上跑与关系库同一套一致性核对。容器的缺省用户不设口令（CLICKHOUSE_SKIP_USER_SETUP 让它可以从
+    # 容器外连），仓库里不写口令。
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:24.8
+        ports:
+          - 8123:8123
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: "1"
+        options: >-
+          --health-cmd "clickhouse-client --query 'SELECT 1'"
+          --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
       # 完整历史：规范检查要和 PR 的基线分支比较，需要基线分支的提交。
       - uses: actions/checkout@v4
@@ -39,6 +52,8 @@ jobs:
         run: sh qt/tools/build-linux.sh
 
       - name: Run ctest
+        env:
+          ARP_CLICKHOUSE_URL: http://127.0.0.1:8123
         run: sh qt/tools/test-linux.sh
 
       # PR 时打 TGZ 并上传，保留 7 天（私有仓库省存储）。

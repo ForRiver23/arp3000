@@ -10,7 +10,8 @@
 #include "arp/hisstore/clock.h"
 #include "arp/hisstore/flush_pacer.h"
 #include "arp/hisstore/recorder.h"
-#include "arp/hisstore/relational_backend.h"
+#include "arp/hisstore/history_backend.h"
+#include "arp/hisstore/history_store_config.h"
 #include "arp/hisstore/second_recorder.h"
 #include "arp/hisstore/store_units.h"
 #include "arp/rtdb/rtdb_mng.h"
@@ -28,6 +29,7 @@
 #include <QThread>
 
 #include <csignal>
+#include <memory>
 #include <cstdio>
 #include <string>
 
@@ -56,6 +58,8 @@ void onSignal(int) {
 struct Options {
     std::string instance;
     QString dbConfig;
+    /* 历史数据存放位置的配置（history.ini）；空时取 --db-config 同一目录的 history.ini，没有就是关系库。 */
+    QString historyConfig;
     int tickMs;
     int flushMs;
     int secondFlushMs;
@@ -97,6 +101,8 @@ void printUsage() {
         stdout,
         QStringLiteral("用法: arp_hisstore --instance <实例名> --db-config <ini> [选项]\n"
                        "选项:\n"
+                       "  --history-config <ini>      历史数据存放位置（关系库或 ClickHouse），缺省取\n"
+                       "                              --db-config 同一目录的 history.ini，没有就存关系库\n"
                        "  --tick-ms <n>               采样间隔，真实毫秒，缺省 1000\n"
                        "  --flush-ms <n>              分钟级写库间隔，真实毫秒，缺省 60000\n"
                        "  --second-flush-ms <n>       秒级写库间隔，真实毫秒，缺省 5000\n"
@@ -154,6 +160,8 @@ int parseOptions(const QStringList &args, Options *options, bool *exitNow) {
             options->instance = value.toStdString();
         } else if (name == QLatin1String("--db-config")) {
             options->dbConfig = value;
+        } else if (name == QLatin1String("--history-config")) {
+            options->historyConfig = value;
         } else if (name == QLatin1String("--tick-ms")) {
             if (!parseLong(value, 1, &number)) return kExitUsage;
             options->tickMs = static_cast<int>(number);
@@ -304,10 +312,27 @@ int runHisstore(const Options &options) {
         return kExitConfig;
     }
 
+    /* 历史数据存在哪里：关系库（与配置库同一个库）或 ClickHouse，见 history_store_config.h。 */
+    HistoryStoreConfig store;
+    const bool storeLoaded = options.historyConfig.isEmpty()
+        ? loadHistoryStoreBeside(options.dbConfig, &store, &error)
+        : loadHistoryStoreConfig(options.historyConfig, &store, &error);
+    std::unique_ptr<HistoryBackend> backendHolder =
+        storeLoaded ? createHistoryBackend(store, &db, &error) : std::unique_ptr<HistoryBackend>();
+    if (!backendHolder) {
+        logWarning(QStringLiteral("历史数据的存放位置不可用: %1").arg(error));
+        db.close();
+        rtdb.close();
+        return kExitConfig;
+    }
+    HistoryBackend &backend = *backendHolder;
+    if (store.kind == HistoryStoreConfig::Kind::ClickHouse && !backend.reconnect(&error)) {
+        /* 连不上不退出：写库失败时按原来的办法留在内存里重试。 */
+        logWarning(QStringLiteral("ClickHouse 暂时连不上，写库会重试: %1").arg(error));
+    }
     const Clock clock = options.accelerated
         ? Clock::accelerated(options.clockStartMs, options.clockScale)
         : Clock::wall();
-    RelationalBackend backend(&db);
     Recorder minute(clock, &rtdb, &backend);
     SecondRecorder second(clock, &rtdb, &backend, options.secondDeadband);
     addPoints(rows, &minute, &second);

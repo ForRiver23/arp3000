@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC OFF)
 
-find_package(Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
 # 历史存储核心库。产品程序 arp_hisstore 与自检共用它。
 # 库名不能是 arp_hisstore，那是产品程序的目标名。
@@ -26,6 +26,12 @@ add_library(arp_hisstore_core STATIC
     src/query_worker.cpp
     src/history_backend.cpp
     src/relational_backend.cpp
+    src/segment_row.cpp
+    src/segment_row.h
+    src/clickhouse_http.cpp
+    src/clickhouse_http.h
+    src/clickhouse_backend.cpp
+    src/history_store_config.cpp
     src/memory_backend.cpp
     src/history_query.cpp
     src/recorder.cpp
@@ -43,6 +49,8 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/query_worker.h
     include/arp/hisstore/history_backend.h
     include/arp/hisstore/relational_backend.h
+    include/arp/hisstore/clickhouse_backend.h
+    include/arp/hisstore/history_store_config.h
     include/arp/hisstore/memory_backend.h
     include/arp/hisstore/history_query.h
     include/arp/hisstore/recorder.h
@@ -50,7 +58,8 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/flush_pacer.h)
 
 target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db arp_acquire Qt5::Core)
+# Qt5::Network：ClickHouse 后端的 HTTP（clickhouse_http.cpp，阻塞式 QTcpSocket）。
+target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db arp_acquire Qt5::Core Qt5::Network)
 # QueryWorker 是带信号的 QObject，核心库要过 moc（目录缺省关掉，只对这个目标打开）。
 set_target_properties(arp_hisstore_core PROPERTIES
     CXX_STANDARD 11
@@ -92,8 +101,12 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             ${ARP_HISSTORE_SCHEMA}
             ${CMAKE_CURRENT_SOURCE_DIR}/../operate/tests/synthetic_fixture.sql
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/hisstore_fixture.sql)
-    add_executable(arp_hisstore_query_check tests/query_check.cpp)
-    target_link_libraries(arp_hisstore_query_check PRIVATE arp_hisstore_core arp_db arp_scada_run Qt5::Core)
+    get_filename_component(ARP_HISSTORE_CLICKHOUSE_SCHEMA
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/clickhouse/01_schema.sql" ABSOLUTE)
+    # ClickHouse 后端本机对替身（tests/fake_clickhouse.cpp）核对；设了 ARP_CLICKHOUSE_URL 时另连真实服务端。
+    add_executable(arp_hisstore_query_check tests/query_check.cpp tests/fake_clickhouse.cpp
+        tests/fake_clickhouse.h)
+    target_link_libraries(arp_hisstore_query_check PRIVATE arp_hisstore_core arp_db arp_scada_run Qt5::Core Qt5::Network)
     set_target_properties(arp_hisstore_query_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
@@ -103,7 +116,8 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
         NAME hisstore_query
         COMMAND arp_hisstore_query_check
             $<TARGET_FILE:arp_db_sqlite>
-            ${ARP_HISSTORE_SCHEMA})
+            ${ARP_HISSTORE_SCHEMA}
+            ${ARP_HISSTORE_CLICKHOUSE_SCHEMA})
     # 分桶按本机时间对齐：Linux 上用半小时夏令时的时区（POSIX 写法）跑，切换日的整点边界也要对。
     # Windows 的本机时间不看 TZ，按机器的时区跑。
     if(NOT WIN32)
