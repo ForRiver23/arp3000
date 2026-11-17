@@ -140,6 +140,15 @@ jobs:
           call qt\tools\test-msvc.bat
           if errorlevel 1 exit /b 1
 
+      # 符号组件：Release 也生成 PDB（qt/cmake/compiler_flags.cmake），单独装出来，核对分析崩溃转储用的 PDB 在。
+      - name: Symbols (PDB)
+        shell: cmd
+        run: |
+          cmake --install qt\build-msvc --config Release --component symbols --prefix qt\build-msvc\symbols-stage
+          if errorlevel 1 exit /b 1
+          if not exist qt\build-msvc\symbols-stage\symbols\arp_launcher.pdb ( echo missing arp_launcher.pdb & exit /b 1 )
+          if not exist qt\build-msvc\symbols-stage\symbols\arp_client.pdb ( echo missing arp_client.pdb & exit /b 1 )
+
       # PR 时打 ZIP 并上传，保留 7 天（私有仓库省存储）。
       - name: Package (ZIP)
         if: github.event_name == 'pull_request'

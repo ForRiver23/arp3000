@@ -1,11 +1,13 @@
 #include "arp/launcher/launcher.h"
 
+#include "arp/core/product_runtime.h"
+#include "arp/core/rotating_file.h"
+
 #include <QByteArray>
 #include <QDateTime>
 #include <QDir>
-#include <QFile>
-#include <QIODevice>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QTimer>
 
 #if defined(Q_OS_WIN)
@@ -54,6 +56,35 @@ void requestGracefulStop(QProcess *process) {
 // 终止后的 kill 等待时间。kill 之后进程必然结束，这里只是防止永远阻塞。
 const int kKillWaitMs = 5000;
 
+// 找崩溃报告时，起点往前放宽的秒数：文件时间的精度（FAT 是 2 秒）与两边读时钟的先后。
+const int kReportSlackSecs = 2;
+
+#if defined(Q_OS_WIN)
+QString hexCode(int exitCode) {
+    return QString::number(static_cast<quint32>(exitCode), 16)
+        .toUpper()
+        .rightJustified(8, QLatin1Char('0'));
+}
+#endif
+
+// 崩溃退出码的写法：事件里用 key=value，原因（状态查询里显示）用中文。
+// Linux 上 QProcess 给的是终止信号号，Windows 上是异常码。
+QString crashCodeField(int exitCode) {
+#if defined(Q_OS_WIN)
+    return QStringLiteral("code=0x") + hexCode(exitCode);
+#else
+    return QStringLiteral("signal=%1").arg(exitCode);
+#endif
+}
+
+QString crashCodeText(int exitCode) {
+#if defined(Q_OS_WIN)
+    return QStringLiteral("代码 0x") + hexCode(exitCode);
+#else
+    return QStringLiteral("信号 %1").arg(exitCode);
+#endif
+}
+
 }  // namespace
 
 QString stateName(ProcessState state) {
@@ -76,14 +107,14 @@ QString stateName(ProcessState state) {
     return QStringLiteral("unknown");
 }
 
-// 每个受管进程的运行时状态。QTimer 与 QFile 挂在 Launcher 下面，由 QObject 释放。
+// 每个受管进程的运行时状态。QTimer 挂在 Launcher 下面，由 QObject 释放；日志文件随 Runtime 释放。
 struct Launcher::Runtime {
     ProcessSpec spec;
     ProcessState state;
     QProcess *process;           // 最近一次拉起的进程；重启时换成新对象。
     QTimer *readyTimer;          // 存活 ready_ms 之后判定就绪。
     QTimer *restartTimer;        // 退避时间到了再拉起。
-    QFile *logFile;              // 每个进程一个日志文件，追加写。
+    std::unique_ptr<arp::core::RotatingFile> logFile;  // 每个进程一个日志文件，追加写，按大小轮换。
     QByteArray pendingOut;       // stdout 里还没凑成整行的部分。
     QByteArray pendingErr;       // stderr 里还没凑成整行的部分。
     QList<qint64> restartTimes;  // 窗口内每次重启的时刻。
@@ -92,7 +123,9 @@ struct Launcher::Runtime {
     bool hasExited;
     bool expectExit;  // 正在停止：这次退出是预期的，不计入重启。
     bool ready;
-    qint64 startedAt;  // 本次拉起的时刻（毫秒，相对 m_clock）。
+    qint64 startedAt;       // 本次拉起的时刻（毫秒，相对 m_clock）。
+    QDateTime startedWall;  // 本次拉起的本机时间：崩溃后只认这之后生成的报告。
+    QString reportName;     // 程序在崩溃报告文件名里的名字（reportNameFor）。
     QString reason;
 };
 
@@ -100,7 +133,6 @@ Launcher::Launcher(const LauncherConfig &config, const QStringList &searchDirs, 
     : QObject(parent),
       m_config(config),
       m_searchDirs(searchDirs),
-      m_launcherLog(nullptr),
       m_started(false),
       m_stopping(false) {
     m_clock.start();
@@ -114,7 +146,6 @@ Launcher::Launcher(const LauncherConfig &config, const QStringList &searchDirs, 
         rt->readyTimer->setSingleShot(true);
         rt->restartTimer = new QTimer(this);
         rt->restartTimer->setSingleShot(true);
-        rt->logFile = nullptr;
         rt->restarts = 0;
         rt->lastExit = -1;
         rt->hasExited = false;
@@ -166,10 +197,10 @@ bool Launcher::start(QString *error) {
         *error = QStringLiteral("无法创建日志目录 %1").arg(m_config.logDir);
         return false;
     }
-    m_launcherLog =
-        new QFile(QDir(m_config.logDir).filePath(QLatin1String(kLauncherLogName)), this);
-    if (!m_launcherLog->open(QIODevice::WriteOnly | QIODevice::Append)) {
-        *error = QStringLiteral("无法打开日志文件 %1").arg(m_launcherLog->fileName());
+    m_launcherLog.reset(new arp::core::RotatingFile);
+    if (!m_launcherLog->open(QDir(m_config.logDir).filePath(QLatin1String(kLauncherLogName)),
+                             arp::core::kRunLogMaxBytes, arp::core::kRunLogFiles, error)) {
+        m_launcherLog.reset();
         return false;
     }
     m_order = order;
@@ -185,13 +216,12 @@ void Launcher::addEvent(const QString &text) {
 }
 
 void Launcher::writeLauncherLog(const QString &text) {
-    if (m_launcherLog == nullptr || !m_launcherLog->isOpen()) {
+    if (!m_launcherLog || !m_launcherLog->isOpen()) {
         return;
     }
     const QByteArray line =
         QDateTime::currentDateTime().toString(Qt::ISODate).toLatin1() + ' ' + text.toUtf8() + '\n';
     m_launcherLog->write(line);
-    m_launcherLog->flush();
 }
 
 void Launcher::scheduleStart() {
@@ -241,11 +271,11 @@ void Launcher::startProcess(Runtime *rt) {
     rt->restartTimer->stop();
     rt->readyTimer->stop();
 
-    if (rt->logFile == nullptr) {
-        rt->logFile =
-            new QFile(QDir(m_config.logDir).filePath(name + QStringLiteral(".log")), this);
-        if (!rt->logFile->open(QIODevice::WriteOnly | QIODevice::Append)) {
-            rt->logFile = nullptr;
+    if (!rt->logFile) {
+        rt->logFile.reset(new arp::core::RotatingFile);
+        if (!rt->logFile->open(QDir(m_config.logDir).filePath(name + QStringLiteral(".log")),
+                               arp::core::kRunLogMaxBytes, arp::core::kRunLogFiles, nullptr)) {
+            rt->logFile.reset();
         }
     }
 
@@ -275,10 +305,10 @@ void Launcher::startProcess(Runtime *rt) {
     });
     connect(process,
             static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished), this,
-            [this, name, process](int exitCode, QProcess::ExitStatus) {
+            [this, name, process](int exitCode, QProcess::ExitStatus status) {
                 Runtime *r = runtime(name);
                 if (r != nullptr && r->process == process) {
-                    onExited(r, exitCode, false);
+                    onExited(r, exitCode, status == QProcess::CrashExit, false);
                 }
             });
     // 启动失败时 QProcess 不发 finished，只发 errorOccurred。
@@ -286,7 +316,7 @@ void Launcher::startProcess(Runtime *rt) {
             [this, name, process](QProcess::ProcessError error) {
                 Runtime *r = runtime(name);
                 if (error == QProcess::FailedToStart && r != nullptr && r->process == process) {
-                    onExited(r, -1, true);
+                    onExited(r, -1, false, true);
                 }
             });
 
@@ -296,6 +326,8 @@ void Launcher::startProcess(Runtime *rt) {
     rt->pendingOut.clear();
     rt->pendingErr.clear();
     rt->startedAt = nowMs();
+    rt->startedWall = QDateTime::currentDateTime();
+    rt->reportName = arp::core::reportNameFor(program);
     rt->state = ProcessState::Starting;
     rt->reason.clear();
     rt->readyTimer->start(rt->spec.readyMs);
@@ -316,6 +348,10 @@ void Launcher::startProcess(Runtime *rt) {
     if (!m_config.workDir.isEmpty()) {
         process->setWorkingDirectory(m_config.workDir);
     }
+    // 产品程序按 ARP_LOG_DIR 写运行日志和崩溃报告，与本进程的日志放在一处。
+    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("ARP_LOG_DIR"), QDir::toNativeSeparators(m_config.logDir));
+    process->setProcessEnvironment(environment);
     process->start(program, rt->spec.args);
 }
 
@@ -359,12 +395,11 @@ void Launcher::drainOutput(Runtime *rt) {
 }
 
 void Launcher::writeProcessLine(Runtime *rt, const QByteArray &line) {
-    if (rt->logFile == nullptr || !rt->logFile->isOpen()) {
+    if (!rt->logFile || !rt->logFile->isOpen()) {
         return;
     }
     const QByteArray stamp = QDateTime::currentDateTime().toString(Qt::ISODate).toLatin1();
     rt->logFile->write(stamp + ' ' + line + '\n');
-    rt->logFile->flush();
 }
 
 void Launcher::markReady(Runtime *rt, const QString &why) {
@@ -379,7 +414,7 @@ void Launcher::markReady(Runtime *rt, const QString &why) {
     scheduleStart();
 }
 
-void Launcher::onExited(Runtime *rt, int exitCode, bool failedToStart) {
+void Launcher::onExited(Runtime *rt, int exitCode, bool crashed, bool failedToStart) {
     rt->readyTimer->stop();
     drainOutput(rt);
     rt->hasExited = true;
@@ -393,6 +428,18 @@ void Launcher::onExited(Runtime *rt, int exitCode, bool failedToStart) {
     if (failedToStart) {
         addEvent(QStringLiteral("exit %1 failed-to-start").arg(name));
         handleFailure(rt, QStringLiteral("启动失败"));
+    } else if (crashed) {
+        const QString report =
+            arp::core::latestCrashReport(arp::core::crashReportDir(m_config.logDir), rt->reportName,
+                                         rt->startedWall.addSecs(-kReportSlackSecs));
+        QString event = QStringLiteral("crash %1 %2").arg(name, crashCodeField(exitCode));
+        QString reason = QStringLiteral("崩溃（%1）").arg(crashCodeText(exitCode));
+        if (!report.isEmpty()) {
+            event += QStringLiteral(" report=") + report;
+            reason += QStringLiteral("，报告 ") + report;
+        }
+        addEvent(event);
+        handleFailure(rt, reason);
     } else {
         addEvent(QStringLiteral("exit %1 %2").arg(name).arg(exitCode));
         handleFailure(rt, QStringLiteral("退出码 %1").arg(exitCode));

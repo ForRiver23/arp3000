@@ -4,6 +4,9 @@
 // 就绪判定：子进程 stdout 出现 ready_text（缺省 ARP_READY），或存活 ready_ms 毫秒。
 // 停止：逆序，先 terminate，等 stop_timeout_ms，超时 kill。Windows 上控制台程序的 terminate
 // 可能无效，此时靠超时后的 kill 结束，所以 stop_timeout_ms 不宜太大。
+// 崩溃：子进程的环境变量 ARP_LOG_DIR 设成日志目录，产品程序崩溃时把报告写进 <日志目录>/dumps
+// （arp/core/product_runtime.h）。崩溃退出与正常退出分开记事件，崩溃事件带报告文件名。
+// 日志按大小轮换（arp/core/rotating_file.h）。
 
 #ifndef ARP_LAUNCHER_LAUNCHER_H
 #define ARP_LAUNCHER_LAUNCHER_H
@@ -14,11 +17,15 @@
 #include <QObject>
 #include <QStringList>
 
+#include <memory>
+
 #include "arp/launcher/config.h"
 
-class QFile;
-
 namespace arp {
+namespace core {
+class RotatingFile;
+}  // namespace core
+
 namespace launcher {
 
 // 进程状态。状态名（stateName）用于状态查询输出，全部是小写英文。
@@ -56,7 +63,9 @@ public:
     QStringList statusLines() const;
 
     // 事件记录，按发生顺序。格式为「动作 进程名 [其他]」，动作有：
-    //   start、ready、exit、restart、failed、blocked、stopped。
+    //   start、ready、exit、crash、restart、failed、blocked、stopped。
+    // exit 是正常退出（带退出码）；crash 是崩溃退出：Linux 带 signal=<信号号>，Windows 带
+    // code=<异常码>，找到崩溃报告时再带 report=<文件名>（在 <日志目录>/dumps 下）。
     QStringList events() const;
 
     ProcessState state(const QString &name) const;
@@ -78,7 +87,7 @@ private:
     void drainOutput(Runtime *rt);
     void writeProcessLine(Runtime *rt, const QByteArray &line);
     void markReady(Runtime *rt, const QString &why);
-    void onExited(Runtime *rt, int exitCode, bool failedToStart);
+    void onExited(Runtime *rt, int exitCode, bool crashed, bool failedToStart);
     void handleFailure(Runtime *rt, const QString &reason);
     void stopDependents(const QString &name, const QString &reason);
     void terminateProcess(Runtime *rt);
@@ -90,7 +99,7 @@ private:
     QStringList m_order;  // 自启动进程的启动顺序。
     QMap<QString, Runtime *> m_runtimes;
     QStringList m_events;
-    QFile *m_launcherLog;
+    std::unique_ptr<arp::core::RotatingFile> m_launcherLog;
     QElapsedTimer m_clock;
     bool m_started;
     bool m_stopping;

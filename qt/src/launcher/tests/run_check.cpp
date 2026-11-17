@@ -3,10 +3,13 @@
 // 受管子进程就是本程序自己，用 --child 模式运行：
 //   --child steady                    打印就绪行，然后一直运行
 //   --child crash-after --delay N     打印就绪行，运行 N 毫秒后以 3 退出
+//   --child segv --delay N            按产品程序的方式装上崩溃报告，打印就绪行，N 毫秒后空指针写
 //
 // 场景 A：依赖顺序启动，下游在上游就绪后才启动，逆序停止。
 // 场景 B：崩溃后按指数退避重启（50、100 毫秒），窗口内超过 restart_limit 标记失败，
 //         并停掉下游；同时通过状态套接字读一份快照。
+// 场景 F：真正的崩溃（空指针写）记成 crash 事件，带信号号或异常码和崩溃报告的文件名；
+//         子进程按 ARP_LOG_DIR 把运行日志和报告写进 launcher 的日志目录。
 //
 // 状态套接字名每次运行唯一（进程号加随机数），临时目录用 QTemporaryDir（CLAUDE.md「自检隔离」）。
 // 支持 --help、--version。
@@ -19,6 +22,8 @@
 #if defined(_WIN32)
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <sys/resource.h>
 #endif
 #include <cstdlib>
 #include <functional>
@@ -42,6 +47,7 @@
 #include <QByteArray>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QRandomGenerator>
@@ -49,6 +55,7 @@
 #include <QTemporaryDir>
 
 #include "arp/core/cli.h"
+#include "arp/core/product_runtime.h"
 #include "arp/core/text.h"
 #include "arp/launcher/config.h"
 #include "arp/launcher/launcher.h"
@@ -60,6 +67,7 @@ const char kChildSteady[] = "steady";
 const char kChildCrashAfter[] = "crash-after";
 const char kChildGraceful[] = "graceful";
 const char kChildCrlf[] = "crlf";
+const char kChildSegv[] = "segv";
 const char kReadyLine[] = "ARP_READY";
 const char kByeLine[] = "ARP_BYE";
 const int kChildCrashExitCode = 3;
@@ -107,6 +115,27 @@ int runCrlfChild() {
     while (true) {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
+}
+
+// 真正崩溃的子进程：与产品程序一样装上崩溃报告和运行日志（目录来自 launcher 设的 ARP_LOG_DIR），
+// 就绪后过 delayMs 毫秒写空指针。
+int runSegvChild(int delayMs) {
+#if !defined(_WIN32)
+    // 不留 core 文件：自检只看崩溃报告。
+    struct rlimit noCore;
+    noCore.rlim_cur = 0;
+    noCore.rlim_max = 0;
+    setrlimit(RLIMIT_CORE, &noCore);
+#endif
+    arp::core::startProductRuntime();
+    std::printf("%s\n", kReadyLine);
+    std::fflush(stdout);
+    std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+    qWarning("即将崩溃");
+    // 指向 volatile：否则这次写入没人读，会被当作无用的存储优化掉。
+    volatile int *volatile target = nullptr;
+    *target = 42;
+    return 0;
 }
 
 // 子进程模式。
@@ -295,6 +324,10 @@ void scenarioCrashAndFail(Tally *tally, const QString &logDir) {
            QStringLiteral("场景B：退避按 50、100 毫秒指数增长，然后 failed"));
     expect(tally, anyStartsWith(events, QStringLiteral("blocked ydown ")),
            QStringLiteral("场景B：有 ydown 被停掉的事件"));
+    expect(tally,
+           indexOf(events, QStringLiteral("exit xcrash 3")) >= 0 &&
+               !anyStartsWith(events, QStringLiteral("crash xcrash ")),
+           QStringLiteral("场景B：以退出码结束记成 exit，不记成 crash"));
 
     // 状态套接字：名字每次运行唯一。客户端在工作线程里阻塞读取，主线程继续跑事件循环来应答。
     const QString socketName = QStringLiteral("arp_launcher_run_check_%1_%2")
@@ -404,6 +437,63 @@ void scenarioCrlfReady(Tally *tally, const QString &logDir) {
            QStringLiteral("日志里的就绪行没有残留 \\r"));
 }
 
+// 场景 F：fcrash 就绪后 200 毫秒写空指针，restart_limit 为 1：崩溃一次后重启，第二次标记 failed。
+void scenarioRealCrash(Tally *tally, const QString &logDir) {
+    arp::launcher::LauncherConfig config = baseConfig(logDir);
+    config.processes.append(
+        childSpec(QStringLiteral("fcrash"),
+                  QStringList() << QStringLiteral("--child") << QString::fromLatin1(kChildSegv)
+                                << QStringLiteral("--delay") << QStringLiteral("200"),
+                  QStringList(), 1));
+
+    arp::launcher::Launcher launcher(config, QStringList());
+    QString error;
+    expect(tally, launcher.start(&error), QStringLiteral("场景F：start 成功 ") + error);
+    const bool failed = waitUntil(
+        [&launcher]() {
+            return launcher.state(QStringLiteral("fcrash")) == arp::launcher::ProcessState::Failed;
+        },
+        30000);
+    expect(tally, failed, QStringLiteral("场景F：崩溃两次后标记为 failed"));
+
+    const QStringList events = launcher.events();
+#if defined(_WIN32)
+    const QString crashPrefix = QStringLiteral("crash fcrash code=0xC0000005 report=");
+    const QString suffix = QStringLiteral(".dmp");
+#else
+    const QString crashPrefix = QStringLiteral("crash fcrash signal=11 report=");
+    const QString suffix = QStringLiteral(".txt");
+#endif
+    QString report;
+    for (int i = 0; i < events.size() && report.isEmpty(); ++i) {
+        if (events.at(i).startsWith(crashPrefix)) {
+            report = events.at(i).mid(crashPrefix.size());
+        }
+    }
+    expect(tally,
+           report.startsWith(QStringLiteral("arp_launcher_run_check-")) && report.endsWith(suffix),
+           QStringLiteral("场景F：crash 事件带退出码和报告文件名"));
+    expect(tally, !anyStartsWith(events, QStringLiteral("exit fcrash ")),
+           QStringLiteral("场景F：崩溃不记成 exit"));
+    const QString dumps = QDir(logDir).filePath(QStringLiteral("dumps"));
+    expect(tally, !report.isEmpty() && QFileInfo(QDir(dumps).filePath(report)).size() > 0,
+           QStringLiteral("场景F：报告在日志目录的 dumps 下"));
+
+    const QStringList lines = launcher.statusLines();
+    expect(tally,
+           lines.size() == 1 &&
+               lines.at(0).split(QLatin1Char('\t')).last().contains(QStringLiteral("崩溃")),
+           QStringLiteral("场景F：状态里的原因写明崩溃"));
+
+    QFile runLog(QDir(logDir).filePath(QStringLiteral("arp_launcher_run_check.run.log")));
+    QString content;
+    if (runLog.open(QIODevice::ReadOnly)) {
+        content = QString::fromUtf8(runLog.readAll());
+    }
+    expect(tally, content.contains(QStringLiteral("即将崩溃")),
+           QStringLiteral("场景F：子进程按 ARP_LOG_DIR 写运行日志"));
+}
+
 // 场景 C：读取器兼容版本 1 的快照。本地服务端只回放一份固定的版本 1 文本。
 void scenarioV1Compat(Tally *tally) {
     const QString socketName = QStringLiteral("arp_launcher_run_check_v1_%1_%2")
@@ -469,6 +559,9 @@ int main(int argc, char *argv[]) {
             return runCrlfChild();
         }
         const int delayMs = cli.has("delay") ? std::atoi(cli.value("delay").c_str()) : 0;
+        if (cli.value("child") == kChildSegv) {
+            return runSegvChild(delayMs);
+        }
         return runChild(cli.value("child"), delayMs);
     }
 
@@ -483,6 +576,7 @@ int main(int argc, char *argv[]) {
     scenarioV1Compat(&tally);
     scenarioGracefulStop(&tally, QDir(dir.path()).filePath(QStringLiteral("graceful")));
     scenarioCrlfReady(&tally, QDir(dir.path()).filePath(QStringLiteral("crlf")));
+    scenarioRealCrash(&tally, QDir(dir.path()).filePath(QStringLiteral("segv")));
 
     std::cout << "arp_launcher_run_check: 通过 " << tally.passed << " 项，失败 " << tally.failed
               << " 项\n";

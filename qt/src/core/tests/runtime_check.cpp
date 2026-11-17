@@ -1,0 +1,351 @@
+// arp_core_runtime_check：产品程序运行支撑的自检（ctest core_runtime）。
+//
+//   轮换文件：单份上限、份数、轮换后内容接续。
+//   运行日志：子进程装上运行日志后连发消息，行里有时间、级别、进程号，超限后轮换，份数不超。
+//   崩溃报告：子进程按产品程序的方式启动（startProductRuntime，ARP_LOG_DIR 指向临时目录），
+//     先发一条告警，再故意崩溃：空指针写、abort、未捕获的异常、qFatal。父进程核对：
+//     崩溃退出；stderr 有崩溃说明；dumps/ 下有报告（Linux 是带信号和调用栈的文本，Windows 是
+//     minidump）；latestCrashReport 找得到；运行日志里有崩溃前那条告警。
+//   清理：每个程序只留最近几份报告，别的程序和不相干的文件不动。
+//   日志目录规则：ARP_LOG_DIR 优先；报告名去掉扩展名并替换特殊字符。
+//
+// 临时目录用 QTemporaryDir，每次运行唯一（CLAUDE.md「自检隔离」）。支持 --help、--version。
+
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+#if !defined(_WIN32)
+#include <sys/resource.h>
+
+#include <csignal>
+#endif
+
+#include <QByteArray>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QIODevice>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QTemporaryDir>
+
+#include "arp/core/cli.h"
+#include "arp/core/crash_report.h"
+#include "arp/core/product_runtime.h"
+#include "arp/core/rotating_file.h"
+#include "arp/core/text.h"
+
+namespace {
+
+const char kProgram[] = "arp_core_runtime_check";
+const int kChildTimeoutMs = 60000;
+
+// 子进程运行日志的上限：小一点，几十行就能轮换几次。
+const qint64 kChildLogMaxBytes = 400;
+const int kChildLogFiles = 3;
+const int kChildLogLines = 40;
+
+struct Tally {
+    int passed;
+    int failed;
+};
+
+void expect(Tally *tally, bool ok, const QString &what) {
+    if (ok) {
+        ++tally->passed;
+    } else {
+        ++tally->failed;
+        std::cerr << "FAIL: " << what.toUtf8().constData() << "\n";
+    }
+}
+
+QByteArray readAll(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// ---- 子进程 ----
+
+int runLogChild(const QString &dir) {
+    arp::core::installRunLog(dir, QStringLiteral("runlog"), kChildLogMaxBytes, kChildLogFiles);
+    for (int i = 0; i < kChildLogLines; ++i) {
+        qInfo("第 %d 行：运行日志轮换自检", i);
+    }
+    qWarning("最后一行");
+    return 0;
+}
+
+void crashNow(const std::string &mode) {
+    if (mode == "segv") {
+        // 指向 volatile：否则这次写入没人读，会被当作无用的存储优化掉。
+        volatile int *volatile target = nullptr;
+        *target = 42;
+    } else if (mode == "abort") {
+        std::abort();
+    } else if (mode == "throw") {
+        throw std::runtime_error("自检故意抛出的异常");
+    } else if (mode == "fatal") {
+        qFatal("自检故意发出的致命消息");
+    }
+}
+
+int runCrashChild(const std::string &mode) {
+#if !defined(_WIN32)
+    // 不留 core 文件：自检只看崩溃报告。
+    struct rlimit noCore;
+    noCore.rlim_cur = 0;
+    noCore.rlim_max = 0;
+    setrlimit(RLIMIT_CORE, &noCore);
+#endif
+    arp::core::startProductRuntime();
+    qWarning("即将崩溃：%s", mode.c_str());
+    crashNow(mode);
+    return 0;
+}
+
+// ---- 父进程 ----
+
+struct ChildResult {
+    bool finished;
+    QProcess::ExitStatus status;
+    int exitCode;
+    QByteArray err;
+};
+
+ChildResult runChild(const QStringList &args, const QString &logDir) {
+    QProcess process;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    if (logDir.isEmpty()) {
+        env.remove(QStringLiteral("ARP_LOG_DIR"));
+    } else {
+        env.insert(QStringLiteral("ARP_LOG_DIR"), QDir::toNativeSeparators(logDir));
+    }
+    process.setProcessEnvironment(env);
+    process.start(QCoreApplication::applicationFilePath(), args);
+    ChildResult result;
+    result.finished = process.waitForFinished(kChildTimeoutMs);
+    if (!result.finished) {
+        process.kill();
+        process.waitForFinished(5000);
+    }
+    result.status = process.exitStatus();
+    result.exitCode = process.exitCode();
+    result.err = process.readAllStandardError();
+    return result;
+}
+
+void checkRotatingFile(Tally *tally, const QString &dir) {
+    const QString path = QDir(dir).filePath(QStringLiteral("rotate.log"));
+    arp::core::RotatingFile file;
+    QString error;
+    expect(tally, file.open(path, 100, 2, &error), QStringLiteral("轮换文件：打开 ") + error);
+    bool allWritten = true;
+    for (int i = 0; i < 10; ++i) {
+        allWritten =
+            file.write(QByteArray("line ") + QByteArray::number(i) + QByteArray(22, '.') + '\n') &&
+            allWritten;
+    }
+    file.close();
+    expect(tally, allWritten, QStringLiteral("轮换文件：每次写入都成功"));
+    expect(tally, QFileInfo(path).size() <= 100 && QFileInfo::exists(path + QStringLiteral(".1")),
+           QStringLiteral("轮换文件：当前一份不超过上限，有 .1"));
+    expect(tally, !QFileInfo::exists(path + QStringLiteral(".2")),
+           QStringLiteral("轮换文件：份数为 2 时没有 .2"));
+    expect(tally, readAll(path).contains("line 9"),
+           QStringLiteral("轮换文件：最后一行在当前一份里"));
+}
+
+void checkRunLog(Tally *tally, const QString &dir) {
+    const ChildResult child =
+        runChild(QStringList() << QStringLiteral("--child") << QStringLiteral("log")
+                               << QStringLiteral("--dir") << dir,
+                 QString());
+    expect(tally, child.finished && child.status == QProcess::NormalExit && child.exitCode == 0,
+           QStringLiteral("运行日志：子进程正常结束"));
+    const QString path = QDir(dir).filePath(QStringLiteral("runlog.run.log"));
+    const QByteArray current = readAll(path);
+    expect(tally, current.contains(" warning ") && current.contains("最后一行"),
+           QStringLiteral("运行日志：最后一条告警在当前一份里"));
+    const QRegularExpression line(
+        QStringLiteral("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3} info \\d+ 第 \\d+ 行"),
+        QRegularExpression::MultilineOption);
+    expect(tally, line.match(QString::fromUtf8(readAll(path + QStringLiteral(".1")))).hasMatch(),
+           QStringLiteral("运行日志：行里有时间、级别、进程号"));
+    expect(tally,
+           QFileInfo::exists(path + QStringLiteral(".2")) &&
+               !QFileInfo::exists(path + QStringLiteral(".3")),
+           QStringLiteral("运行日志：轮换后共 3 份"));
+    expect(tally, QFileInfo(path).size() <= kChildLogMaxBytes,
+           QStringLiteral("运行日志：当前一份不超过上限"));
+    expect(tally, child.err.contains("最后一行"), QStringLiteral("运行日志：消息仍送到 stderr"));
+}
+
+// 子进程崩溃退出时期望的退出码：Linux 是信号号，Windows 是异常码。
+bool expectedCrashCode(const std::string &mode, int exitCode) {
+#if defined(_WIN32)
+    const quint32 code = static_cast<quint32>(exitCode);
+    return mode == "segv" ? code == 0xC0000005u : code == 0xC0000409u;
+#else
+    return mode == "segv" ? exitCode == SIGSEGV : exitCode == SIGABRT;
+#endif
+}
+
+void checkCrash(Tally *tally, const QString &root, const std::string &mode) {
+    const QString name = QString::fromStdString(mode);
+    const QString logDir = QDir(root).filePath(name);
+    const QDateTime since = QDateTime::currentDateTime().addSecs(-2);
+    const ChildResult child = runChild(QStringList() << QStringLiteral("--child") << name, logDir);
+    expect(tally, child.finished && child.status == QProcess::CrashExit,
+           QStringLiteral("崩溃 %1：子进程崩溃退出").arg(name));
+    expect(tally, expectedCrashCode(mode, child.exitCode),
+           QStringLiteral("崩溃 %1：退出码 %2").arg(name).arg(child.exitCode));
+    expect(tally, child.err.contains("程序崩溃"),
+           QStringLiteral("崩溃 %1：stderr 有崩溃说明").arg(name));
+
+    const QString dumps = arp::core::crashReportDir(logDir);
+    const QString report =
+        arp::core::latestCrashReport(dumps, QString::fromLatin1(kProgram), since);
+    expect(tally, !report.isEmpty(), QStringLiteral("崩溃 %1：dumps 下有报告").arg(name));
+    const QByteArray content = readAll(QDir(dumps).filePath(report));
+#if defined(_WIN32)
+    expect(tally, content.startsWith("MDMP") && content.size() > 1024,
+           QStringLiteral("崩溃 %1：报告是 minidump").arg(name));
+#else
+    const QByteArray signalName = mode == "segv" ? "SIGSEGV" : "SIGABRT";
+    const int stackAt = content.indexOf("调用栈：\n");
+    expect(tally, content.contains(signalName) && content.contains(QByteArray(kProgram) + ' '),
+           QStringLiteral("崩溃 %1：报告里有信号和版本").arg(name));
+    expect(tally, stackAt >= 0 && content.mid(stackAt).count('\n') >= 4,
+           QStringLiteral("崩溃 %1：报告里有调用栈").arg(name));
+#endif
+    const QByteArray runLog =
+        readAll(QDir(logDir).filePath(QString::fromLatin1(kProgram) + QStringLiteral(".run.log")));
+    expect(tally, runLog.contains("即将崩溃：" + QByteArray(mode.c_str())),
+           QStringLiteral("崩溃 %1：运行日志里有崩溃前的告警").arg(name));
+    if (mode == "fatal") {
+        expect(tally, runLog.contains(" fatal ") && runLog.contains("自检故意发出的致命消息"),
+               QStringLiteral("崩溃 fatal：运行日志里有致命消息"));
+    }
+}
+
+void touch(const QString &path, const QDateTime &when) {
+    QFile file(path);
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write("x");
+        file.flush();
+        file.setFileTime(when, QFileDevice::FileModificationTime);
+        file.close();
+    }
+}
+
+void checkPrune(Tally *tally, const QString &dir) {
+    QDir().mkpath(dir);
+    const QString suffix = QString::fromUtf8(arp::core::crashReportSuffix().c_str());
+    const QDateTime base = QDateTime::currentDateTime().addDays(-1);
+    QStringList names;
+    for (int i = 0; i < 8; ++i) {
+        const QString fileName = QStringLiteral("arp_x-20261117-1000%1-1%2%3")
+                                     .arg(i, 2, 10, QLatin1Char('0'))
+                                     .arg(i)
+                                     .arg(suffix);
+        names.append(fileName);
+        touch(QDir(dir).filePath(fileName), base.addSecs(60 * i));
+    }
+    const QString other = QStringLiteral("arp_xy-20261117-100000-1") + suffix;
+    const QString unrelated = QStringLiteral("arp_x-notes") + suffix;
+    touch(QDir(dir).filePath(other), base);
+    touch(QDir(dir).filePath(unrelated), base);
+
+    expect(tally, arp::core::latestCrashReport(dir, QStringLiteral("arp_x"), base) == names.at(7),
+           QStringLiteral("清理：latestCrashReport 取最新一份"));
+    expect(tally,
+           arp::core::latestCrashReport(dir, QStringLiteral("arp_x"), base.addSecs(3600)).isEmpty(),
+           QStringLiteral("清理：since 之后没有报告时返回空"));
+
+    const int removed = arp::core::pruneCrashReports(dir, QStringLiteral("arp_x"), 5);
+    bool newestKept = true;
+    for (int i = 3; i < 8; ++i) {
+        newestKept = newestKept && QFileInfo::exists(QDir(dir).filePath(names.at(i)));
+    }
+    bool oldestGone = true;
+    for (int i = 0; i < 3; ++i) {
+        oldestGone = oldestGone && !QFileInfo::exists(QDir(dir).filePath(names.at(i)));
+    }
+    expect(tally, removed == 3 && newestKept && oldestGone,
+           QStringLiteral("清理：只留最近 5 份（删掉 %1 份）").arg(removed));
+    expect(tally,
+           QFileInfo::exists(QDir(dir).filePath(other)) &&
+               QFileInfo::exists(QDir(dir).filePath(unrelated)),
+           QStringLiteral("清理：别的程序和不相干的文件不动"));
+}
+
+void checkLogDirRules(Tally *tally, const QString &dir) {
+    const QByteArray saved = qgetenv("ARP_LOG_DIR");
+    qputenv("ARP_LOG_DIR", QDir::toNativeSeparators(dir).toUtf8());
+    expect(tally, arp::core::productLogDir() == QDir::cleanPath(dir),
+           QStringLiteral("日志目录：ARP_LOG_DIR 优先"));
+    qunsetenv("ARP_LOG_DIR");
+    QDir root = QFileInfo(QCoreApplication::applicationFilePath()).absoluteDir();
+    const bool installLayout =
+        root.cdUp() && QFileInfo(root.filePath(QStringLiteral("conf"))).isDir();
+    if (!installLayout) {
+        expect(tally, arp::core::productLogDir().isEmpty(),
+               QStringLiteral("日志目录：构建树里不写文件"));
+    }
+    if (!saved.isEmpty()) {
+        qputenv("ARP_LOG_DIR", saved);
+    }
+    expect(tally,
+           arp::core::reportNameFor(QStringLiteral("/opt/x/arp_front")) ==
+                   QStringLiteral("arp_front") &&
+               arp::core::reportNameFor(QStringLiteral("C:/x/arp.front.exe")) ==
+                   QStringLiteral("arp_front"),
+           QStringLiteral("日志目录：报告名去掉扩展名并替换特殊字符"));
+    expect(tally, arp::core::productName() == QString::fromLatin1(kProgram),
+           QStringLiteral("日志目录：本进程的报告名"));
+}
+
+}  // namespace
+
+int main(int argc, char *argv[]) {
+    arp::core::setupConsoleUtf8();
+    arp::core::Cli cli(kProgram, "用法：arp_core_runtime_check");
+    cli.addOption("child", true, "内部用：作为子进程运行，取值 log、segv、abort、throw、fatal");
+    cli.addOption("dir", true, "内部用：--child log 的日志目录");
+    int exitCode = arp::core::kExitOk;
+    if (cli.parse(argc, argv, &exitCode) == arp::core::CliAction::Exit) {
+        return exitCode;
+    }
+    if (cli.has("child")) {
+        if (cli.value("child") == "log") {
+            return runLogChild(QString::fromUtf8(cli.value("dir").c_str()));
+        }
+        return runCrashChild(cli.value("child"));
+    }
+
+    QCoreApplication app(argc, argv);
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        std::cerr << kProgram << ": 无法创建临时目录\n";
+        return arp::core::kExitFailure;
+    }
+    Tally tally = {0, 0};
+    checkRotatingFile(&tally, dir.path());
+    checkRunLog(&tally, QDir(dir.path()).filePath(QStringLiteral("runlog")));
+    const char *modes[] = {"segv", "abort", "throw", "fatal"};
+    for (const char *mode : modes) {
+        checkCrash(&tally, QDir(dir.path()).filePath(QStringLiteral("crash")), mode);
+    }
+    checkPrune(&tally, QDir(dir.path()).filePath(QStringLiteral("prune")));
+    checkLogDirRules(&tally, QDir(dir.path()).filePath(QStringLiteral("rules")));
+
+    std::cout << kProgram << ": 通过 " << tally.passed << " 项，失败 " << tally.failed << " 项"
+              << std::endl;
+    return tally.failed == 0 ? arp::core::kExitOk : arp::core::kExitFailure;
+}

@@ -38,6 +38,9 @@ target_link_libraries(arp_launcher_engine
         arp_core
         Qt5::Core
         Qt5::Network
+    PRIVATE
+        # 日志轮换、崩溃报告的目录与文件名（arp/core/rotating_file.h、product_runtime.h）。
+        arp_core_runtime
 )
 
 set_target_properties(arp_launcher_engine PROPERTIES
@@ -76,7 +79,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
              COMMAND arp_launcher_config_check ${CMAKE_CURRENT_SOURCE_DIR}/launcher.ini.example)
 
     add_executable(arp_launcher_run_check tests/run_check.cpp)
-    target_link_libraries(arp_launcher_run_check PRIVATE arp_launcher_engine arp_core Qt5::Core Qt5::Network)
+    target_link_libraries(arp_launcher_run_check PRIVATE arp_launcher_engine arp_core_runtime arp_core Qt5::Core Qt5::Network)
     set_target_properties(arp_launcher_run_check PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON

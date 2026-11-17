@@ -7,6 +7,7 @@
 #
 # 安装布局（CMAKE_INSTALL_PREFIX 下）：
 #   bin/                 产品程序、数据库驱动（运行时 QLibrary 按名加载）、Qt 运行库（Windows 上 windeployqt）
+#   symbols/             MSVC 的 PDB，只在单独安装 symbols 组件时才有，不进产品包
 #   bin/i18n/            qt/i18n/*.qm（StudioI18n 找的是可执行文件旁的 i18n）
 #   bin/platforms/       Windows 上的 qoffscreen.dll（无界面自检用）
 #   conf/                database.ini.example（取 operate/db 那份，arp_db 的主样例）
@@ -91,13 +92,16 @@ function(arp_products_install)
         VERBATIM)
     add_library(arp_build_stamp OBJECT "${_stamp}")
     add_dependencies(arp_build_stamp arp_build_stamp_gen)
-    target_link_libraries(arp_build_stamp PUBLIC arp_core)
+    # 生成的源文件同时装上崩溃报告和运行日志（arp_core_runtime），见 build_stamp.cmake。
+    target_link_libraries(arp_build_stamp PUBLIC arp_core_runtime)
     set_target_properties(arp_build_stamp PROPERTIES
         CXX_STANDARD 11
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF)
     foreach(_t IN LISTS _products)
         target_link_libraries(${_t} PRIVATE arp_build_stamp)
+        # Linux：导出可执行文件里的符号，崩溃报告的调用栈直接带函数名（backtrace_symbols 只认动态符号表）。
+        target_link_options(${_t} PRIVATE "$<$<PLATFORM_ID:Linux>:-rdynamic>")
     endforeach()
 
     if(_products)
@@ -105,6 +109,15 @@ function(arp_products_install)
     endif()
     if(_drivers)
         install(TARGETS ${_drivers} RUNTIME DESTINATION bin LIBRARY DESTINATION bin)
+    endif()
+
+    # MSVC：每个程序和驱动的 PDB 装到 symbols/，单独的安装组件，不进产品包（EXCLUDE_FROM_ALL）。
+    # 分析现场的 minidump 要用同一次构建的 PDB：cmake --install <构建目录> --component symbols。
+    if(MSVC)
+        foreach(_t IN LISTS _products _drivers)
+            install(FILES "$<TARGET_PDB_FILE:${_t}>" DESTINATION symbols
+                    COMPONENT symbols EXCLUDE_FROM_ALL OPTIONAL)
+        endforeach()
     endif()
 
     # 译文：只装 .qm。.ts 是编辑源，不进安装目录。
