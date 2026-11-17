@@ -16,6 +16,7 @@
  */
 
 #include "arp/db/arp_db_api.h"
+#include "arp/db/sql_dialect.h"
 
 #include <QByteArray>
 #include <QLibrary>
@@ -151,6 +152,8 @@ public:
                     QString *errorMessage);
 
     QString driver() const;
+    /* 这条连接所在库的写法差别（arp/db/sql_dialect.h），按 driver 定。 */
+    SqlDialect dialect() const;
     QString libraryName() const;
     /* 实际装载的驱动库文件：按库目录、当前目录解析过的路径（带目录的相对路径转成绝对路径；
      * 只给库名、靠系统搜索的保持原样）。别处按同一配置另开连接时把它填进 DatabaseConfig::library。

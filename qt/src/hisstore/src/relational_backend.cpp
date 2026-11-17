@@ -18,29 +18,6 @@ namespace hisstore {
 namespace {
 
 const char kTable[] = "HTDAYSTORE_DATA";
-/* streamSegments 一条语句里 IN 列表的登记数上限。 */
-const int kLinksPerQuery = 500;
-
-bool isOracleLike(const QString &driver) {
-    return driver == QLatin1String("oracle") || driver == QLatin1String("dameng");
-}
-
-/* 标识符引号：语句里按标准 SQL 写双引号，MySQL（缺省没开 ANSI_QUOTES，双引号是字符串）换成反引号。
- * 要加引号是因为 MAXVALUE 在 MySQL 里是保留字。语句里没有带双引号的字符串常量（日期格式用单引号），
- * 整句替换是安全的。 */
-QString forDriver(const QString &sql, const QString &driver) {
-    if (driver != QLatin1String("mysql")) {
-        return sql;
-    }
-    QString out = sql;
-    out.replace(QLatin1Char('"'), QLatin1Char('`'));
-    return out;
-}
-
-/* 日期占位符：oracle、dameng 需要 TO_DATE 转换，其他驱动接受文本。 */
-QString dateSlot(bool oracleLike) {
-    return oracleLike ? QStringLiteral("TO_DATE(?,'YYYY-MM-DD HH24:MI:SS')") : QStringLiteral("?");
-}
 
 DbParam dateParamOf(qint64 ms) {
     return DbParam::text(QDateTime::fromMSecsSinceEpoch(ms)
@@ -69,8 +46,8 @@ double numberOf(const DbValue &cell) {
     return ok ? value : 0.0;
 }
 
-QString rowKeyPredicate(bool oracleLike) {
-    return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dateSlot(oracleLike);
+QString rowKeyPredicate(const arp::db::SqlDialect &dialect) {
+    return QStringLiteral("\"LINKID\" = ? AND \"YMD\" = ") + dialect.dateSlot();
 }
 
 /* 主键 (LINKID, YMD) 的行在不在。出错时 error 非空。 */
@@ -80,9 +57,8 @@ bool rowExists(arp::db::Database *db, qint64 linkId, const DbParam &ymd, const Q
     QList<DbRow> counted;
     QList<DbParam> keyParams;
     keyParams << DbParam::integerParam(linkId) << ymd;
-    if (!db->queryRows(forDriver(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
-                                     .arg(QString::fromLatin1(kTable), predicate),
-                                 db->driver()),
+    if (!db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
+                           .arg(QString::fromLatin1(kTable), predicate),
                        keyParams, &counted, error)) {
         if (error->isEmpty()) {
             *error = QStringLiteral("查询 %1 失败").arg(QString::fromLatin1(kTable));
@@ -166,7 +142,7 @@ RelationalBackend::RelationalBackend(arp::db::Database *db)
 }
 
 bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
-    const bool oracleLike = isOracleLike(m_db->driver());
+    const arp::db::SqlDialect dialect = m_db->dialect();
     SegmentRow row;
     if (!rowFromSegment(segment, &row, error)) {
         return false;
@@ -181,20 +157,19 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     const DbParam avgValue = numberParam(row.AVGVALUE, row.hasStats);
     const DbParam sumValue = numberParam(row.SUMVALUE, row.hasStats);
     const QString table = QString::fromLatin1(kTable);
-    const QString predicate = rowKeyPredicate(oracleLike);
+    const QString predicate = rowKeyPredicate(dialect);
     const DbParam ymd = dateParamOf(segment.startMs);
 
     /* 先按主键 UPDATE，没有这一行（受影响 0 行）再 INSERT。日段在一天里、秒级段在一小时里
      * 要反复改写，UPDATE 是常见情况，比先 SELECT COUNT 再写少一条语句。
      * 驱动给不出受影响行数（-1，或旧驱动）时退回先 SELECT COUNT 的做法。 */
-    const QString update = forDriver(QStringLiteral(
+    const QString update = QStringLiteral(
         "UPDATE \"%1\" SET \"MAXVALUE\" = ?, \"MINVALUE\" = ?, "
         "\"MAXTIME\" = %2, \"MINTIME\" = %3, \"AVGVALUE\" = ?, "
         "\"SUMVALUE\" = ?, \"PEAKVALUE\" = ?, \"VALLEYVALUE\" = ?, "
         "\"CLOCKVALUE\" = ?, \"CLOCKMETER\" = ?, \"CURVEVALUE\" = ? "
         "WHERE \"LINKID\" = ? AND \"YMD\" = %4")
-        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike)),
-        m_db->driver());
+        .arg(table, dialect.dateSlot(), dialect.dateSlot(), dialect.dateSlot());
     QList<DbParam> params;
     params << maxValue << minValue << maxTime << minTime << avgValue << sumValue
            << maxValue << minValue << clock << meter << curve
@@ -226,14 +201,13 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
     if (exists) {
         return true;
     }
-    const QString insert = forDriver(QStringLiteral(
+    const QString insert = QStringLiteral(
         "INSERT INTO \"%1\" (\"ID\", \"LINKID\", \"YMD\", \"MAXVALUE\", "
         "\"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", \"SUMVALUE\", "
         "\"PEAKVALUE\", \"VALLEYVALUE\", \"CLOCKVALUE\", \"CLOCKMETER\", "
         "\"CURVEVALUE\") VALUES (?, ?, %2, ?, ?, %3, %4, ?, ?, ?, ?, ?, "
         "?, ?)")
-        .arg(table, dateSlot(oracleLike), dateSlot(oracleLike), dateSlot(oracleLike)),
-        m_db->driver());
+        .arg(table, dialect.dateSlot(), dialect.dateSlot(), dialect.dateSlot());
     params.clear();
     params << DbParam::integerParam(segment.linkId) << DbParam::integerParam(segment.linkId)
            << ymd << maxValue << minValue << maxTime << minTime << avgValue << sumValue
@@ -262,18 +236,18 @@ bool RelationalBackend::writeSegments(const QList<Segment> &segments, QString *e
 bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                                      QList<Segment> *out, QString *error) {
     out->clear();
-    const bool oracleLike = isOracleLike(m_db->driver());
+    const arp::db::SqlDialect dialect = m_db->dialect();
     const qint64 lowStart = segmentStartOf(storeMode, fromMs);
     const QString sql = QStringLiteral(
         "SELECT \"YMD\", \"MAXVALUE\", \"MINVALUE\", \"MAXTIME\", \"MINTIME\", \"AVGVALUE\", "
         "\"SUMVALUE\", \"CURVEVALUE\" FROM \"%1\" WHERE \"LINKID\" = ? AND \"YMD\" >= %2 "
         "AND \"YMD\" <= %3 ORDER BY \"YMD\"")
-        .arg(QString::fromLatin1(kTable), dateSlot(oracleLike), dateSlot(oracleLike));
+        .arg(QString::fromLatin1(kTable), dialect.dateSlot(), dialect.dateSlot());
     /* 段起点是整秒。起点 < toMs 等价于 起点 <= toMs - 1 毫秒，文本格式只到秒，取 toMs - 1 再截断。 */
     QList<DbParam> params;
     params << DbParam::integerParam(linkId) << dateParamOf(lowStart) << dateParamOf(toMs - 1);
     QList<DbRow> rows;
-    if (!m_db->queryRows(forDriver(sql, m_db->driver()), params, &rows, error)) {
+    if (!m_db->queryRows(sql, params, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -289,11 +263,12 @@ bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs
 bool RelationalBackend::streamSegments(const QList<qint64> &linkIds, int storeMode,
                                        qint64 fromMs, qint64 toMs, SegmentSink *sink,
                                        QString *error) {
-    const bool oracleLike = isOracleLike(m_db->driver());
+    const arp::db::SqlDialect dialect = m_db->dialect();
     const qint64 lowStart = segmentStartOf(storeMode, fromMs);
-    /* 一条语句的 IN 列表不超过 kLinksPerQuery 个（Oracle 一个 IN 最多 1000 项），多了分几条读。 */
-    for (int first = 0; first < linkIds.size(); first += kLinksPerQuery) {
-        const QList<qint64> chunk = linkIds.mid(first, kLinksPerQuery);
+    /* 一条语句的 IN 列表不超过方言给的上限（Oracle 一个 IN 最多 1000 项），多了分几条读。 */
+    const int perQuery = dialect.inListLimit();
+    for (int first = 0; first < linkIds.size(); first += perQuery) {
+        const QList<qint64> chunk = linkIds.mid(first, perQuery);
         QStringList marks;
         QList<DbParam> params;
         for (int i = 0; i < chunk.size(); ++i) {
@@ -306,9 +281,9 @@ bool RelationalBackend::streamSegments(const QList<qint64> &linkIds, int storeMo
             "\"AVGVALUE\", \"SUMVALUE\", \"CURVEVALUE\" FROM \"%1\" WHERE \"LINKID\" IN (%2) "
             "AND \"YMD\" >= %3 AND \"YMD\" <= %4 ORDER BY \"LINKID\", \"YMD\"")
             .arg(QString::fromLatin1(kTable), marks.join(QStringLiteral(", ")),
-                 dateSlot(oracleLike), dateSlot(oracleLike));
+                 dialect.dateSlot(), dialect.dateSlot());
         SegmentRowSink rows(storeMode, sink);
-        if (!m_db->queryEach(forDriver(sql, m_db->driver()), params, &rows, error)) {
+        if (!m_db->queryEach(sql, params, &rows, error)) {
             return false;
         }
         if (!rows.error().isEmpty()) {
@@ -324,17 +299,16 @@ bool RelationalBackend::streamSegments(const QList<qint64> &linkIds, int storeMo
 
 bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *deleted,
                                     QString *error) {
-    const bool oracleLike = isOracleLike(m_db->driver());
+    const arp::db::SqlDialect dialect = m_db->dialect();
     /* 段结束不晚于 cutoffMs 的段：起点不晚于 cutoffMs - 段长。 */
     const qint64 threshold = cutoffMs - segmentLengthMs(storeMode);
     const QString where = QStringLiteral(
         "\"YMD\" <= %1 AND \"LINKID\" IN (SELECT \"ID\" FROM \"HTDAYSTORE\" WHERE \"STOREMODE\" = ?)")
-        .arg(dateSlot(oracleLike));
+        .arg(dialect.dateSlot());
     QList<DbParam> params;
     params << dateParamOf(threshold) << DbParam::integerParam(storeMode);
-    const QString remove = forDriver(QStringLiteral("DELETE FROM \"%1\" WHERE %2")
-                                         .arg(QString::fromLatin1(kTable), where),
-                                     m_db->driver());
+    const QString remove =
+        QStringLiteral("DELETE FROM \"%1\" WHERE %2").arg(QString::fromLatin1(kTable), where);
     /* 删掉的行数取 DELETE 的受影响行数；驱动给不出时（-1，或旧驱动）先 SELECT COUNT。 */
     if (m_db->supportsTransactions()) {
         qint64 affected = -1;
@@ -354,9 +328,8 @@ bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         return true;
     }
     QList<DbRow> counted;
-    if (!m_db->queryRows(forDriver(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
-                                       .arg(QString::fromLatin1(kTable), where),
-                                   m_db->driver()),
+    if (!m_db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
+                             .arg(QString::fromLatin1(kTable), where),
                          params, &counted, error)) {
         return false;
     }

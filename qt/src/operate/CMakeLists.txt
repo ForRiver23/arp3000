@@ -36,7 +36,7 @@ arp_use_cxx11(arp_operate_hmi)
 add_library(arp_db_headers INTERFACE)
 target_include_directories(arp_db_headers INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
 
-add_library(arp_db STATIC db/src/database.cpp db/src/transaction.cpp)
+add_library(arp_db STATIC db/src/database.cpp db/src/transaction.cpp db/src/sql_dialect.cpp)
 target_include_directories(arp_db PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/db/include)
 target_link_libraries(arp_db PUBLIC arp_db_headers Qt5::Core)
 arp_use_cxx11(arp_db)
@@ -154,6 +154,18 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             $<TARGET_FILE:arp_db_sqlite>
             ${ARP_DB_SQLITE_SCHEMA}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/synthetic_fixture.sql)
+
+    # 各库写法不同的地方（arp/db/sql_dialect.h）：四种库的写法逐条核对，SQLite 上真跑一遍；
+    # 设了 ARP_MYSQL_HOST 时（CI 的 MySQL 容器）再在 MySQL 上跑。
+    add_executable(arp_db_dialect_check tests/dialect_check.cpp)
+    target_link_libraries(arp_db_dialect_check PRIVATE arp_db Qt5::Core)
+    add_dependencies(arp_db_dialect_check arp_db_sqlite arp_db_mysql)
+    arp_use_cxx11(arp_db_dialect_check)
+    add_test(
+        NAME db_dialect
+        COMMAND arp_db_dialect_check
+            $<TARGET_FILE:arp_db_sqlite>
+            $<TARGET_FILE:arp_db_mysql>)
 
     # 只认到 ABI 版本 2 的旧驱动，给事务自检核对「旧驱动没有事务接口」时的行为。只在自检里编。
     add_library(arp_db_legacy_v2_driver MODULE

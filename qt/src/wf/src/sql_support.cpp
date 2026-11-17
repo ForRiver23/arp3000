@@ -7,25 +7,12 @@ namespace arp {
 namespace wf {
 namespace sql {
 
-namespace {
+/* 日期的写法、读法都转调 arp_db 的公共方言（arp/db/sql_dialect.h），这里不再自己分库。 */
 
-const char kDateFormat[] = "yyyy-MM-dd HH:mm:ss";
-
-bool oracleLike(const db::Database &db) {
-    const QString driver = db.driver().toLower();
-    return driver == QLatin1String("oracle") || driver == QLatin1String("dameng");
-}
-
-}  // namespace
-
-QString dateSlot(const db::Database &db) {
-    return oracleLike(db) ? QStringLiteral("TO_DATE(?, 'YYYY-MM-DD HH24:MI:SS')")
-                          : QStringLiteral("?");
-}
+QString dateSlot(const db::Database &db) { return db.dialect().dateSlot(); }
 
 QString dateColumn(const db::Database &db, const char *column) {
-    const QString name = QString::fromLatin1(column);
-    return oracleLike(db) ? QStringLiteral("TO_CHAR(%1, 'YYYY-MM-DD HH24:MI:SS')").arg(name) : name;
+    return db.dialect().dateText(QString::fromLatin1(column));
 }
 
 QDateTime nowToSecond() {
@@ -34,10 +21,7 @@ QDateTime nowToSecond() {
                      QTime(now.time().hour(), now.time().minute(), now.time().second()));
 }
 
-DbParam dateParam(const QDateTime &when) {
-    return when.isValid() ? DbParam::text(when.toString(QString::fromLatin1(kDateFormat)))
-                          : DbParam::nullParam();
-}
+DbParam dateParam(const QDateTime &when) { return db::SqlDialect::dateParam(when); }
 
 DbParam textParam(const QString &text) {
     return text.isEmpty() ? DbParam::nullParam() : DbParam::text(text);
@@ -57,16 +41,7 @@ qint64 integerOf(const DbValue &cell) {
 
 QString textOf(const DbValue &cell) { return cell.isNull() ? QString() : cell.text(); }
 
-QDateTime dateOf(const DbValue &cell) {
-    if (cell.isNull()) {
-        return QDateTime();
-    }
-    QDateTime when = QDateTime::fromString(cell.text(), QString::fromLatin1(kDateFormat));
-    if (!when.isValid()) {
-        when = QDateTime::fromString(cell.text(), Qt::ISODate);
-    }
-    return when;
-}
+QDateTime dateOf(const DbValue &cell) { return db::SqlDialect::dateOf(cell); }
 
 const DbValue &Cells::next() {
     static const DbValue kNull;

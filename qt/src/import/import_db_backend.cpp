@@ -32,9 +32,10 @@ bool isSafeIdentifier(const QString &name)
     return true;
 }
 
+/* 标识符一律双引号，四种库都认（MySQL 的驱动会话开了 ANSI_QUOTES，arp/db/sql_dialect.h）。 */
 QString quoted(const QString &name)
 {
-    return QLatin1Char('"') + name + QLatin1Char('"');
+    return arp::db::SqlDialect::quote(name);
 }
 
 /* 按值的类型选绑定：整数、浮点、字节原样绑定，其余当文本。空值绑定 NULL。 */
@@ -59,17 +60,30 @@ DbParam paramOf(const QVariant &value)
     }
 }
 
-/* 开始事务的语句随驱动不同。Oracle、达梦这类驱动不需要显式开始，只发 COMMIT / ROLLBACK。 */
+/*
+ * 旧驱动（arp_db 接口第 2 版，没有事务接口）才自己发语句：开始事务的语句随驱动不同，Oracle、达梦不发。
+ * 第 3 版的驱动走 Database 的事务接口：Qt 的 Oracle、达梦驱动每条语句自动提交，发 COMMIT、ROLLBACK
+ * 语句并不能把一批导入合成一个事务，只有驱动接口能关掉自动提交。
+ */
 QString beginSql(const arp::db::Database *db)
 {
-    const QString driver = db->driver().toLower();
-    if (driver == QLatin1String("sqlite")) {
+    const arp::db::SqlDialect::Kind kind = db->dialect().kind();
+    if (kind == arp::db::SqlDialect::Kind::Sqlite) {
         return QLatin1String("BEGIN");
     }
-    if (driver == QLatin1String("mysql")) {
+    if (kind == arp::db::SqlDialect::Kind::MySql) {
         return QLatin1String("START TRANSACTION");
     }
     return QString();
+}
+
+/* 结束事务：有事务接口时用接口，否则发 COMMIT 或 ROLLBACK 语句。 */
+bool finishTransaction(arp::db::Database *db, bool commit, QString *errorMessage)
+{
+    if (db->supportsTransactions()) {
+        return commit ? db->commitTransaction(errorMessage) : db->rollbackTransaction(errorMessage);
+    }
+    return db->exec(QLatin1String(commit ? "COMMIT" : "ROLLBACK"), errorMessage);
 }
 
 } // namespace
@@ -130,7 +144,7 @@ void ImportDbBackend::close()
 {
     if (m_arpTransaction && m_arpDb != 0) {
         QString ignored;
-        m_arpDb->exec(QLatin1String("ROLLBACK"), &ignored);
+        finishTransaction(m_arpDb, false, &ignored);
     }
     m_arpTransaction = false;
     m_arpDb = 0;
@@ -156,9 +170,15 @@ bool ImportDbBackend::beginTransaction(QString *errorMessage)
             }
             return false;
         }
-        const QString sql = beginSql(m_arpDb);
-        if (!sql.isEmpty() && !m_arpDb->exec(sql, errorMessage)) {
-            return false;
+        if (m_arpDb->supportsTransactions()) {
+            if (!m_arpDb->beginTransaction(errorMessage)) {
+                return false;
+            }
+        } else {
+            const QString sql = beginSql(m_arpDb);
+            if (!sql.isEmpty() && !m_arpDb->exec(sql, errorMessage)) {
+                return false;
+            }
         }
         m_arpTransaction = true;
         return true;
@@ -181,8 +201,11 @@ bool ImportDbBackend::commit(QString *errorMessage)
             }
             return false;
         }
-        /* 提交失败时保留事务标记，调用方随后的 rollback 会发出 ROLLBACK。 */
-        if (!m_arpDb->exec(QLatin1String("COMMIT"), errorMessage)) {
+        /* 提交失败时：驱动接口已回滚；旧驱动保留事务标记，调用方随后的 rollback 会发出 ROLLBACK。 */
+        if (!finishTransaction(m_arpDb, true, errorMessage)) {
+            if (m_arpDb->supportsTransactions()) {
+                m_arpTransaction = false;
+            }
             return false;
         }
         m_arpTransaction = false;
@@ -196,7 +219,7 @@ void ImportDbBackend::rollback()
     if (m_kind == ImportDbBackendKind::ArpDb && m_arpDb != 0) {
         if (m_arpTransaction) {
             QString ignored;
-            m_arpDb->exec(QLatin1String("ROLLBACK"), &ignored);
+            finishTransaction(m_arpDb, false, &ignored);
             m_arpTransaction = false;
         }
         return;

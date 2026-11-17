@@ -214,6 +214,23 @@ int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **o
         setError(state, err.isEmpty() ? QString::fromUtf8("无法打开连接") : err, password);
         return ARP_DB_ERR_OPEN;
     }
+    /*
+     * MySQL：会话加上 ANSI_QUOTES，双引号是标识符（与 Oracle、达梦、SQLite 相同）。各模块统一写标准 SQL
+     * （标识符双引号、字符串单引号），不用为 MySQL 换反引号（arp/db/sql_dialect.h）。反引号照样能用。
+     */
+    if (state->driverTag == QLatin1String("mysql")) {
+        QSqlQuery session(db);
+        if (!session.exec(QStringLiteral(
+                "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',ANSI_QUOTES')"))) {
+            const QString err = session.lastError().text();
+            session = QSqlQuery();
+            db.close();
+            db = QSqlDatabase();
+            removeNamed(connectionName);
+            setError(state, QString::fromUtf8("设置会话的 ANSI_QUOTES 失败: ") + err, password);
+            return ARP_DB_ERR_OPEN;
+        }
+    }
 
     ConnectionState *conn = 0;
     try {

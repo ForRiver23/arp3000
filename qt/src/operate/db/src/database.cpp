@@ -988,6 +988,10 @@ QString arp::db::Database::driver() const {
     return m_driver;
 }
 
+arp::db::SqlDialect arp::db::Database::dialect() const {
+    return SqlDialect(m_driver);
+}
+
 QString arp::db::Database::libraryName() const {
     return m_libraryName;
 }

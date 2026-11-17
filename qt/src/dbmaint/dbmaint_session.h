@@ -47,11 +47,18 @@ typedef int (*RowCallback)(
     const char *const *columnNames,
     const char *const *values);
 
-/* 生成语句时用的方言。内存实现解析 Oracle 的 TO_DATE，所以默认是 Oracle。 */
+/*
+ * 生成语句时用的方言（日期字面量的写法）。内存实现解析 Oracle 的 TO_DATE，所以默认是 Oracle。
+ * 连真库时按 arp_db 的公共方言换算（dialectOf）：Oracle、达梦写 TO_DATE，SQLite、MySQL 直接写文本。
+ */
 enum SqlDialect {
     SqlDialectOracle = 0,
-    SqlDialectSqlite = 1
+    SqlDialectSqlite = 1,
+    SqlDialectMysql = 2
 };
+
+/* 按连接的驱动名换算（arp/db/sql_dialect.h）。 */
+SqlDialect sessionDialectOf(const QString &driver);
 
 /* 写库只走 exec。形状对齐 arp_db：exec(sql, error)。内存实现和 arp::db::Database 会话都实现它。 */
 class Session {

@@ -20,16 +20,11 @@ const qint64 kRetryMs = 1000;
 const qint64 kPollMs = 1000;
 const char kDateFormat[] = "yyyy-MM-dd HH:mm:ss";
 
-// 日期列：oracle、达梦写入用 TO_DATE，读出用 TO_CHAR；其他驱动直接收发 yyyy-MM-dd HH:mm:ss 文本。
-QString dateSlot(bool oracleLike)
+// 日期列的写入占位与读出表达式按库（arp/db/sql_dialect.h：Oracle、达梦写入用 TO_DATE、读出用 TO_CHAR，
+// 其他库直接收发 yyyy-MM-dd HH:mm:ss 文本）。
+QString dateColumn(const char *name, const db::SqlDialect &dialect)
 {
-    return oracleLike ? QStringLiteral("TO_DATE(?,'YYYY-MM-DD HH24:MI:SS')") : QStringLiteral("?");
-}
-
-QString dateColumn(const char *name, bool oracleLike)
-{
-    const QString column = QString::fromLatin1(name);
-    return oracleLike ? QStringLiteral("TO_CHAR(%1,'YYYY-MM-DD HH24:MI:SS')").arg(column) : column;
+    return dialect.dateText(QString::fromLatin1(name));
 }
 
 DbParam dateParam(const QDateTime &when)
@@ -96,7 +91,7 @@ ModifyLogStore::ModifyLogStore()
     , m_enabled(false)
     , m_loaded(true)
     , m_disabled(false)
-    , m_oracleLike(false)
+    , m_dialect()
     , m_persistedVersion(0)
     , m_loadedVersion(0)
     , m_runtimeLoads(0)
@@ -182,8 +177,7 @@ bool ModifyLogStore::connect(QString *error)
     if (!m_db->loadFromIni(m_iniPath, error) || !m_db->open(error)) {
         return false;
     }
-    m_oracleLike = m_db->driver() == QLatin1String("oracle")
-        || m_db->driver() == QLatin1String("dameng");
+    m_dialect = m_db->dialect();
     return true;
 }
 
@@ -199,7 +193,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, %1, MODIFYCONTENT, SAVEHISTORY, "
                                        "MODIFYUSER, SAVEUSER, INDEXTYPE FROM CFGMODIFYINDEXLOG "
                                        "WHERE INDEXID > ? AND INDEXID <= ? ORDER BY INDEXID, ID")
-                            .arg(dateColumn("MODIFYTIME", m_oracleLike)),
+                            .arg(dateColumn("MODIFYTIME", m_dialect)),
                         range, &rows, error)) {
         return false;
     }
@@ -240,7 +234,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
                                        "UPDATEDBVERSION, MODIFYTYPE, DBTYPE FROM RTMODIFYONLINE "
                                        "WHERE UPDATEDBVERSION > ? AND UPDATEDBVERSION <= ? "
                                        "ORDER BY UPDATEDBVERSION, ID")
-                            .arg(dateColumn("MODIFYTIME", m_oracleLike)),
+                            .arg(dateColumn("MODIFYTIME", m_dialect)),
                         range, &rows, error)) {
         return false;
     }
@@ -261,7 +255,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     rows.clear();
     if (!m_db->queryRows(QStringLiteral("SELECT TABLEID, TABLENAME, %1 FROM TABLEMODIFYTIME "
                                        "ORDER BY TABLEID")
-                            .arg(dateColumn("MODIFYTIME", m_oracleLike)),
+                            .arg(dateColumn("MODIFYTIME", m_dialect)),
                         none, &rows, error)) {
         return false;
     }
@@ -277,7 +271,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     // dbmodify 只保留一行 DBMODIFYVERSION；库里有多行时取 ID 最小的一行。
     if (!m_db->queryRows(QStringLiteral("SELECT ID, MODIFYFLAG, %1, MODIFYRESULT FROM "
                                        "DBMODIFYVERSION ORDER BY ID")
-                            .arg(dateColumn("DBVERSION", m_oracleLike)),
+                            .arg(dateColumn("DBVERSION", m_dialect)),
                         none, &rows, error)) {
         return false;
     }
@@ -416,7 +410,7 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
         return false;
     }
     const dbmodify::VersionSyncSnapshot &snapshot = part.snapshot;
-    const QString slot = dateSlot(m_oracleLike);
+    const QString slot = m_dialect.dateSlot();
     const QString insertIndex = QStringLiteral(
         "INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, MODIFYCONTENT, SAVEHISTORY, "
         "MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES (?, ?, %1, ?, ?, ?, ?, ?)").arg(slot);

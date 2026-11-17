@@ -34,10 +34,7 @@ public:
         return isOpen() && m_database->query(sql, callback, userData, errorMessage);
     }
     SqlDialect dialect() const override {
-        return m_database != nullptr &&
-                       m_database->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0
-                   ? SqlDialectSqlite
-                   : SqlDialectOracle;
+        return m_database != nullptr ? sessionDialectOf(m_database->driver()) : SqlDialectOracle;
     }
     arp::db::Database *database() const override { return m_database; }
 

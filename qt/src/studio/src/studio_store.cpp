@@ -13,25 +13,19 @@ namespace studio {
 
 namespace {
 
-QString quoteName(const QString &name) {
-    QString escaped = name;
-    escaped.replace(QLatin1Char('"'), QLatin1String("\"\""));
-    return QLatin1Char('"') + escaped + QLatin1Char('"');
-}
+/* 标识符一律双引号，四种库都认（MySQL 的驱动会话开了 ANSI_QUOTES，arp/db/sql_dialect.h）。 */
+QString quoteName(const QString &name) { return arp::db::SqlDialect::quote(name); }
 
-bool isSqliteDriver(const arp::db::Database *db) {
-    return db != nullptr &&
-           db->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0;
-}
-
-/* 占位符的写法：Oracle、达梦的日期要 TO_DATE 指定格式，SQLite 直接存文本。 */
+/*
+ * 占位符的写法按库（arp/db/sql_dialect.h）：Oracle、达梦的日期要 TO_DATE 指定格式，MySQL、SQLite 直接收文本。
+ * 以前按「不是 SQLite 就是 Oracle」判断，MySQL 上也写了 TO_DATE，语句报错。
+ */
 QString valueSql(const arp::db::Database *db, const ColumnDef &column, const QString &value) {
-    if (column.kind != ColumnKind::Date || isSqliteDriver(db) || value.isEmpty()) {
+    if (column.kind != ColumnKind::Date || db == nullptr || value.isEmpty()) {
         return QString(QLatin1Char('?'));
     }
-    const QString format = value.size() > 10 ? QStringLiteral("YYYY-MM-DD HH24:MI:SS")
-                                             : QStringLiteral("YYYY-MM-DD");
-    return QStringLiteral("TO_DATE(?, '") + format + QStringLiteral("')");
+    const arp::db::SqlDialect dialect = db->dialect();
+    return value.size() > 10 ? dialect.dateSlot() : dialect.daySlot();
 }
 
 /* 空值：可空列写 NULL；非空列写空串。 */

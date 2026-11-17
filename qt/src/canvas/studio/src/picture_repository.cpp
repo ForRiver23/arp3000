@@ -30,14 +30,11 @@ void setError(QString *error, const QString &text) {
     }
 }
 
-bool isSqlite(const arp::db::Database *db) {
-    return db->driver().compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0;
-}
-
-/* LASTSAVETIME 是 DATE：Oracle、达梦用 TO_DATE 指定格式，SQLite 直接存文本。 */
-QString dateMark(const arp::db::Database *db) {
-    return isSqlite(db) ? QStringLiteral("?") : QStringLiteral("TO_DATE(?, 'YYYY-MM-DD HH24:MI:SS')");
-}
+/*
+ * LASTSAVETIME 是 DATE：占位按库（arp/db/sql_dialect.h），Oracle、达梦用 TO_DATE 指定格式，MySQL、SQLite
+ * 直接收文本。以前按「不是 SQLite 就是 Oracle」判断，MySQL 上也写了 TO_DATE，保存画面报错。
+ */
+QString dateMark(const arp::db::Database *db) { return db->dialect().dateSlot(); }
 
 QString nowText() {
     return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));

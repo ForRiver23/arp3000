@@ -5,8 +5,6 @@ namespace dbmaint {
 
 namespace {
 
-const char kDateFormat[] = "'YYYY-MM-DD HH24:MI:SS'";
-
 /* 「2026-11-09T09:30:00」「2026-11-09T09:30:00.000Z」之类转成「2026-11-09 09:30:00」。 */
 QString canonicalDate(const QString &text) {
     if (text.size() >= 19 && text.at(10) == QLatin1Char('T')) {
@@ -20,35 +18,35 @@ QString canonicalDate(const QString &text) {
 }  // namespace
 
 Dialect dialectOf(const arp::db::Database &db) {
-    const QString driver = db.driver().toLower();
-    if (driver == QLatin1String("oracle")) {
-        return Dialect::Oracle;
+    switch (db.dialect().kind()) {
+        case arp::db::SqlDialect::Kind::Oracle:
+            return Dialect::Oracle;
+        case arp::db::SqlDialect::Kind::Dameng:
+            return Dialect::Dameng;
+        case arp::db::SqlDialect::Kind::MySql:
+            return Dialect::Mysql;
+        default:
+            return Dialect::Sqlite;
     }
-    if (driver == QLatin1String("dameng")) {
-        return Dialect::Dameng;
-    }
-    if (driver == QLatin1String("mysql")) {
-        return Dialect::Mysql;
-    }
-    return Dialect::Sqlite;
 }
 
-QString quoteIdent(Dialect dialect, const QString &name) {
-    if (dialect == Dialect::Mysql) {
-        return QLatin1Char('`') + name + QLatin1Char('`');
-    }
-    return QLatin1Char('"') + name + QLatin1Char('"');
-}
+/* 标识符一律双引号，四种库都认（MySQL 的驱动会话开了 ANSI_QUOTES，arp/db/sql_dialect.h）。 */
+QString quoteIdent(Dialect, const QString &name) { return arp::db::SqlDialect::quote(name); }
 
 QString quotedTable(Dialect dialect, const CatalogTable &table) {
     return quoteIdent(dialect, tableName(table));
 }
 
 QString placeholder(Dialect dialect, const CatalogColumn &column) {
-    if (column.type == ColumnTypeDate && (dialect == Dialect::Oracle || dialect == Dialect::Dameng)) {
-        return QStringLiteral("TO_DATE(?, %1)").arg(QLatin1String(kDateFormat));
+    if (column.type != ColumnTypeDate) {
+        return QStringLiteral("?");
     }
-    return QStringLiteral("?");
+    /* 日期参数的写法取公共方言（Oracle、达梦是 TO_DATE 指定格式，其余直接收文本）。 */
+    const char *driver = dialect == Dialect::Oracle   ? "oracle"
+                         : dialect == Dialect::Dameng ? "dameng"
+                         : dialect == Dialect::Mysql  ? "mysql"
+                                                      : "sqlite";
+    return arp::db::SqlDialect(QLatin1String(driver)).dateSlot();
 }
 
 DbParam paramFor(Dialect dialect, const CatalogColumn &column, const DbValue &value) {

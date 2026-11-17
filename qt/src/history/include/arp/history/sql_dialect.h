@@ -10,9 +10,8 @@ namespace arp {
 namespace history {
 
 /*
- * 各库写法不同的地方（适配层）。按 arp::db::Database::driver() 的名字分：oracle、dameng 一类，
- * mysql，其余（sqlite）。这些写法应当由数据配置分道放进 arp_db 公共处（docs/ui/history-query.md
- * 第 6 节第 1、2 条），在那之前历史查询自己带一份；hisstore 的 RelationalBackend 里有同样的日期写法。
+ * 历史查询用的取值小工具。各库写法不同的地方（日期参数、分页、读日期）只转调 arp_db 的公共方言
+ * （arp/db/sql_dialect.h），本类不再自己分库；textOf、longOf、doubleOf 是与库无关的取值换算。
  */
 class SqlDialect {
 public:
@@ -33,7 +32,7 @@ public:
     static double doubleOf(const DbValue &value, bool *ok = nullptr);
 
 private:
-    QString m_driver;
+    db::SqlDialect m_dialect;
 };
 
 }  // namespace history

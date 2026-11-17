@@ -7,11 +7,11 @@ namespace dbmaint {
 
 namespace {
 
-/* 示例语句按 Oracle 写 TO_DATE。SQLite 里日期是文本，去掉这层包装。 */
+/* 示例语句按 Oracle 写 TO_DATE。SQLite、MySQL 里日期直接收文本，去掉这层包装。 */
 QString demoSql(const char *statement, SqlDialect dialect)
 {
     QString sql = QString::fromUtf8(statement);
-    if (dialect == SqlDialectSqlite) {
+    if (dialect == SqlDialectSqlite || dialect == SqlDialectMysql) {
         sql.replace(QString::fromLatin1("TO_DATE('"), QString::fromLatin1("'"));
         sql.replace(QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')"), QString::fromLatin1("'"));
     }

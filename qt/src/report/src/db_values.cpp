@@ -70,7 +70,8 @@ DbParam dbParam(const QVariant &value)
 
 QString dbName(const QString &name)
 {
-    return QLatin1Char('"') + name + QLatin1Char('"');
+    // 标识符一律双引号，四种库都认（MySQL 的驱动会话开了 ANSI_QUOTES，arp/db/sql_dialect.h）。
+    return arp::db::SqlDialect::quote(name);
 }
 
 QString dbNameList(const QStringList &names)
@@ -93,11 +94,7 @@ QString dbPlaceholders(int count)
 
 QString dbDateSlot(arp::db::Database *db)
 {
-    const QString driver = db->driver();
-    if (driver == QLatin1String("oracle") || driver == QLatin1String("dameng")) {
-        return QStringLiteral("TO_DATE(?, 'YYYY-MM-DD HH24:MI:SS')");
-    }
-    return QStringLiteral("?");
+    return db->dialect().dateSlot();
 }
 
 DbParam dbDateParam(qint64 ms)

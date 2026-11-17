@@ -2,8 +2,9 @@
 #define ARP_DBMAINT_SQL_DIALECT_H
 
 /*
- * 四种库的语句差别：标识符引号（MySQL 用反引号，其余双引号）、日期参数（Oracle、达梦用
- * TO_DATE 指定格式，不依赖会话的 NLS_DATE_FORMAT）、Oracle 会话的小数点。
+ * 备份、恢复按表目录拼语句。库的种类和标识符引号取 arp_db 的公共方言（arp/db/sql_dialect.h：一律双引号，
+ * MySQL 的驱动会话开了 ANSI_QUOTES）；日期参数（Oracle、达梦用 TO_DATE 指定格式，不依赖会话的
+ * NLS_DATE_FORMAT）、Oracle 会话的小数点在这里。
  * 表名和列名只来自表目录，不拼接用户输入。
  */
 

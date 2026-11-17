@@ -86,7 +86,7 @@ private:
     bool m_loaded;
     // 库里日志与在线改库的记法不一致：不落库。
     bool m_disabled;
-    bool m_oracleLike;
+    db::SqlDialect m_dialect;  // 连上之后按驱动定
     qint64 m_persistedVersion;
     qint64 m_loadedVersion;
     int m_runtimeLoads;

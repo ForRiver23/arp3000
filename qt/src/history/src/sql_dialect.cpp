@@ -3,47 +3,26 @@
 namespace arp {
 namespace history {
 
-SqlDialect::SqlDialect(const QString &driver) : m_driver(driver.toLower()) {}
+SqlDialect::SqlDialect(const QString &driver) : m_dialect(driver) {}
 
 bool SqlDialect::oracleLike() const {
-    return m_driver == QLatin1String("oracle") || m_driver == QLatin1String("dameng");
+    return m_dialect.oracleLike();
 }
 
 QString SqlDialect::dateSlot() const {
-    return oracleLike() ? QStringLiteral("TO_DATE(?, 'YYYY-MM-DD HH24:MI:SS')")
-                        : QStringLiteral("?");
+    return m_dialect.dateSlot();
 }
 
 QString SqlDialect::paged(const QString &sql, int offset, int count) const {
-    const int first = qMax(0, offset);
-    const int size = qMax(0, count);
-    if (oracleLike()) {
-        return QStringLiteral(
-                   "SELECT * FROM (SELECT PAGED_Q.*, ROWNUM PAGED_RN FROM (%1) PAGED_Q "
-                   "WHERE ROWNUM <= %2) WHERE PAGED_RN > %3")
-            .arg(sql)
-            .arg(first + size)
-            .arg(first);
-    }
-    return QStringLiteral("%1 LIMIT %2 OFFSET %3").arg(sql).arg(size).arg(first);
+    return m_dialect.paged(sql, qMax(0, offset), qMax(0, count));
 }
 
 DbParam SqlDialect::dateParam(const QDateTime &time) {
-    return DbParam::text(time.toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
+    return db::SqlDialect::dateParam(time.toLocalTime());
 }
 
 QDateTime SqlDialect::timeOf(const DbValue &value, qint64 msec) {
-    if (value.isNull()) {
-        return QDateTime();
-    }
-    const QString text = value.text().trimmed();
-    QDateTime time = QDateTime::fromString(text, Qt::ISODate);
-    if (!time.isValid()) {
-        time = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
-    if (!time.isValid()) {
-        time = QDateTime::fromString(text.left(19), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
+    const QDateTime time = db::SqlDialect::dateOf(value);
     return time.isValid() ? time.addMSecs(msec) : time;
 }
 

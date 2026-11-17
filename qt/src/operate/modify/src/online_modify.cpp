@@ -33,13 +33,10 @@ bool fail(QString *error, const QString &message)
     return false;
 }
 
-// Oracle、达梦的 DATE 用 TO_DATE 绑定；SQLite、MySQL 直接收 yyyy-MM-dd HH:mm:ss 文本。
+// 日期参数的写法按库（arp/db/sql_dialect.h：Oracle、达梦用 TO_DATE，其余直接收文本）。
 QString dateSlot(const db::Database &db)
 {
-    const QString driver = db.driver().toLower();
-    return driver == QLatin1String("oracle") || driver == QLatin1String("dameng")
-               ? QStringLiteral("TO_DATE(?, 'YYYY-MM-DD HH24:MI:SS')")
-               : QStringLiteral("?");
+    return db.dialect().dateSlot();
 }
 
 // 空串按 Oracle 的习惯写 NULL。

@@ -63,6 +63,7 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 - 头文件里不写 `using namespace`；能前置声明的不 include。
 - 注释和 `tr()` 源串用中文；注释讲清「为什么」，对应哪张表哪一列。
 - 不留死代码、注释掉的代码、调试输出。
+- **连库只走 arp_db**（`arp::db::Database`），不直接用 QtSql。SQL 写标准写法：标识符用双引号，字符串用单引号（MySQL 的驱动把会话设成 ANSI_QUOTES）。各库写法不同的地方（日期参数、读日期列、分页、IN 上限）只用 `arp/db/sql_dialect.h` 的 `SqlDialect`（`db.dialect()`），模块里不再按 `driver()` 的名字自己分支（用户 2026-11-17 要求：以后扩展不同数据库走统一接口）。
 
 ## 构建与验证（Windows 本机）
 

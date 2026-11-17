@@ -134,9 +134,7 @@ arp::db::Database *LibrarySession::database() const
 
 SqlDialect LibrarySession::dialect() const
 {
-    return d->config.driver.compare(QLatin1String("sqlite"), Qt::CaseInsensitive) == 0
-               ? SqlDialectSqlite
-               : SqlDialectOracle;
+    return sessionDialectOf(d->config.driver);
 }
 
 QString LibrarySession::driverName() const

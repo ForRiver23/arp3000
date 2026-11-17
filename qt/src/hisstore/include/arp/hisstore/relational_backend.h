@@ -15,9 +15,8 @@ namespace hisstore {
  *    CLOCKVALUE 是 24 个整点值。
  *  - 秒级：一小时一行，YMD 是整点，CURVEVALUE 是版本 2 的变化点，CLOCKVALUE 为 NULL。
  *  - 统计列 MAXVALUE 等来自段的 stats。
- * 所有值都经参数绑定写入。日期占位符在 oracle、dameng 下是 TO_DATE(?, ...)。
- * 表名列名加引号（MAXVALUE 在 MySQL 里是保留字）：driver 为 mysql 时用反引号（MySQL 缺省不开
- * ANSI_QUOTES，双引号是字符串），其他库用双引号。
+ * 所有值都经参数绑定写入。日期占位符按库的写法（arp/db/sql_dialect.h：Oracle、达梦是 TO_DATE(?, ...)）。
+ * 表名列名加双引号（MAXVALUE 在 MySQL 里是保留字）；MySQL 的驱动把会话设成 ANSI_QUOTES，双引号是标识符。
  * writeSegments 把一批放进一个事务（arp::db::Transaction，四种库都支持，失败整批回滚）：
  * 每条自动提交的语句都要落盘或往返一次，一批只提交一次后写库快得多。旧驱动（ABI 版本 2）
  * 没有事务接口，逐段自动提交。

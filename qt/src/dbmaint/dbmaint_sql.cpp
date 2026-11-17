@@ -3,6 +3,8 @@
 #include "dbmaint_schema.h"
 #include "dbmaint_text.h"
 
+#include "arp/db/sql_dialect.h"
+
 #include <QDateTime>
 
 namespace arp {
@@ -105,10 +107,25 @@ QString cutoffIso(int years, const QDate &today)
     return day.toString(QString::fromLatin1("yyyy-MM-dd")) + QString::fromLatin1(" 00:00:00");
 }
 
-/* Oracle 用 TO_DATE；SQLite 里日期存的是 YYYY-MM-DD HH24:MI:SS 文本，直接写字符串字面量。 */
+SqlDialect sessionDialectOf(const QString &driver)
+{
+    switch (arp::db::SqlDialect(driver).kind()) {
+        case arp::db::SqlDialect::Kind::Sqlite:
+            return SqlDialectSqlite;
+        case arp::db::SqlDialect::Kind::MySql:
+            return SqlDialectMysql;
+        default:
+            return SqlDialectOracle;
+    }
+}
+
+/*
+ * Oracle、达梦用 TO_DATE；SQLite 里日期存的是 YYYY-MM-DD HH24:MI:SS 文本，MySQL 的 DATETIME 也收这个写法，
+ * 都直接写字符串字面量。以前只分 SQLite 和其余，MySQL 上也写了 TO_DATE，语句报错。
+ */
 QString dateLiteral(const QString &normalized, SqlDialect dialect)
 {
-    if (dialect == SqlDialectSqlite) {
+    if (dialect == SqlDialectSqlite || dialect == SqlDialectMysql) {
         return QLatin1Char('\'') + normalized + QLatin1Char('\'');
     }
     return QString::fromLatin1("TO_DATE('") + normalized + QString::fromLatin1("','YYYY-MM-DD HH24:MI:SS')");

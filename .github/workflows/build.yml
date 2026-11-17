@@ -31,6 +31,18 @@ jobs:
         options: >-
           --health-cmd "clickhouse-client --query 'SELECT 1'"
           --health-interval 5s --health-timeout 5s --health-retries 30
+      # 各库写法不同的地方（arp/db/sql_dialect.h）：db_dialect 经 ARP_MYSQL_HOST 连它，核对 MySQL 上的日期参数、
+      # 双引号标识符（驱动把会话设成 ANSI_QUOTES）、分页。root 不设口令，仓库里不写口令。
+      mysql:
+        image: mysql:8.0
+        ports:
+          - 3306:3306
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: arp_check
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1"
+          --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
       # 完整历史：规范检查要和 PR 的基线分支比较，需要基线分支的提交。
       - uses: actions/checkout@v4
@@ -42,9 +54,10 @@ jobs:
           sudo apt-get update
           # Network、Sql 的开发头在 qtbase5-dev 里；QSQLITE 插件给 db_sqlite 与配置自检用；
           # 界面自检量测文字需要中文字体（qt/i18n/README.md 写的是文泉驿微米黑）。
+          # QMYSQL 插件给 db_dialect 连 MySQL 容器用。
           sudo apt-get install -y build-essential cmake \
             qtbase5-dev libqt5serialport5-dev qttools5-dev-tools \
-            libqt5sql5-sqlite fonts-wqy-microhei
+            libqt5sql5-sqlite libqt5sql5-mysql fonts-wqy-microhei
 
       - name: Configure and build the qt tree
         env:
@@ -54,6 +67,9 @@ jobs:
       - name: Run ctest
         env:
           ARP_CLICKHOUSE_URL: http://127.0.0.1:8123
+          ARP_MYSQL_HOST: 127.0.0.1
+          ARP_MYSQL_DATABASE: arp_check
+          ARP_MYSQL_USER: root
         run: sh qt/tools/test-linux.sh
 
       # PR 时打 TGZ 并上传，保留 7 天（私有仓库省存储）。
