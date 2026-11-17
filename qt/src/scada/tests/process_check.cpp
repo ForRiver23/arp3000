@@ -617,6 +617,24 @@ void scenarioRestartKeepsState(RtdbMng &front, arp::db::Database *verifier, QPro
     }, kWaitMs), "restart: the first real change after the restart is recorded");
 }
 
+// 后台全部重启过（段是新建的）时断面上没有未确认标志：scada 启动时按库里还没确认的变位记录补回来。
+// 这里把断面上的标志清掉来模拟新段，再重启 scada。
+void scenarioUnackedFromDatabase(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                                 const Paths &paths, const QString &iniPath,
+                                 const QString &instance, qint64 yxId)
+{
+    expectTrue(countOf(verifier, QStringLiteral("HTCOSLOG"),
+                       QStringLiteral("YXID = %1 AND FLAGACK = 0").arg(yxId)) > 0,
+               "unacked: the database has unacknowledged changes of the yx");
+    DigitalValue image{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &image), "unacked: yx image present");
+    image.unacked = 0;
+    expectStatus(front.updateYxImage(image), kOk, "unacked: flag cleared as on a new segment");
+    expectTrue(restartScada(scada, paths, iniPath, instance), "unacked: scada restarted");
+    expectTrue(front.readYx(yxId, &image) && image.unacked == 1,
+               "unacked: flag restored from the unacknowledged rows");
+}
+
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
 // 遥脉：前置 writeYm 写 300 条累计量（多于缺省 256 的队列深度），scada 取空遥脉队列，
 // 前置才能一直写进去；断面是最后一条，队列最后为空。
@@ -1474,6 +1492,9 @@ int main(int argc, char *argv[])
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioRestartKeepsState(front, &verifier, &scada, paths, iniPath, instance, yxId, ycId,
                                   limit);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioUnackedFromDatabase(front, &verifier, &scada, paths, iniPath, instance, yxId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioAck(front, &verifier, yxId);

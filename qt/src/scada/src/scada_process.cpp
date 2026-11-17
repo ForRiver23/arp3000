@@ -206,6 +206,8 @@ int ScadaProcess::run()
     }
     // scada 重启时前置、断面都还在：运行库从断面接着走，不从库里的旧值起算。
     adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
+    // 后台全部重启过（段是新建的）时断面上没有未确认标志：按库里还没确认的变位记录补回来。
+    restoreUnacked();
     if (!m_wfHint.load(&m_db, &error)) {
         // 五防配置装不上不挡启动：拒绝记录里只记规则号。
         std::fprintf(stderr, "arp_scada: five-prevention rules not loaded, refusals record the rule "
@@ -518,6 +520,41 @@ void ScadaProcess::adoptImages(const QVector<qint64> &analogIds,
         if (digital[i].unacked != 0 && !m_unacked.contains(ids[i])) {
             m_unacked.insert(ids[i], 0);
         }
+    }
+}
+
+void ScadaProcess::restoreUnacked()
+{
+    QList<DbRow> rows;
+    QString error;
+    if (!m_db.queryRows(QStringLiteral("SELECT DISTINCT \"YXID\" FROM \"HTCOSLOG\" "
+                                       "WHERE \"FLAGACK\" = 0"),
+                        QList<DbParam>(), &rows, &error)) {
+        std::fprintf(stderr, "arp_scada: unacknowledged changes not restored: %s\n",
+                     utf8(error).c_str());
+        return;
+    }
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    std::vector<rtdb::DigitalValue> images;
+    for (const DbRow &row : rows) {
+        if (row.isEmpty() || row.first().isNull()) {
+            continue;
+        }
+        const qint64 id = static_cast<qint64>(row.first().text().toDouble());
+        if (!m_runtime.hasDigital(id) || m_unacked.contains(id)) {
+            continue;
+        }
+        // 确认只按点号确认库里的未确认行（pumpAcks），记 0 即可。断面上已有这个点就当场置标志；
+        // 还没有的，前置的头一个值进来时 pumpDigital 按 m_unacked 写上。
+        m_unacked.insert(id, 0);
+        rtdb::DigitalValue image;
+        if (realtime.readYx(id, &image) && image.unacked == 0) {
+            image.unacked = 1;
+            images.push_back(image);
+        }
+    }
+    if (!images.empty()) {
+        realtime.updateYxImages(images);
     }
 }
 
