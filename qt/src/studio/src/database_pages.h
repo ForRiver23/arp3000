@@ -24,7 +24,7 @@ class StudioStore;
  */
 void registerDatabasePages(StudioRegistry *registry);
 
-/* 节点、装置、间隔等在树上和页签上的名字：「名称（编号）」，名称为空只用编号。 */
+/* 节点、装置、间隔等在树上和页签上的名字：只写名称，名称为空才用编号。编号在导航树的悬停提示里。 */
 QString recordCaption(const StudioStore *store, const QString &table, const QString &key,
                       const QString &nameColumn);
 

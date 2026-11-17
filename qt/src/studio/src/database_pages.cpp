@@ -338,8 +338,9 @@ ConfigPage *createUnitPage(const QString &key, StudioContext *context, QWidget *
 
 QString recordCaption(const StudioStore *store, const QString &table, const QString &key,
                       const QString &nameColumn) {
+    // 只写名称，不带编号（用户 2026-11-17「无需显示序号」）；没有名称时才用编号。编号在导航树的悬停提示里。
     const QString name = cellOf(store, table, key, nameColumn).trimmed();
-    return name.isEmpty() ? key : StudioUi::tr("%1（%2）").arg(name, key);
+    return name.isEmpty() ? key : name;
 }
 
 bool exportUnitModel(StudioContext *context, const QString &modelId, const QString &path,

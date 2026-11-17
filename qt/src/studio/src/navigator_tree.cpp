@@ -70,6 +70,14 @@ protected:
     Qt::DropActions supportedDropActions() const override { return Qt::CopyAction; }
 };
 
+/* 节点键（「db.unit:8」「pic.site:3」）末尾的编号；不是数字时为空。 */
+QString keyNumber(const QString &key) {
+    const QString tail = key.section(QLatin1Char(':'), -1);
+    bool ok = false;
+    tail.toLongLong(&ok);
+    return ok && key.contains(QLatin1Char(':')) ? tail : QString();
+}
+
 QString textPath(const QTreeWidgetItem *item) {
     QStringList parts;
     for (const QTreeWidgetItem *p = item; p != nullptr; p = p->parent()) {
@@ -155,6 +163,11 @@ QTreeWidgetItem *NavigatorTree::addNode(QTreeWidgetItem *parent, const QString &
     item->setData(0, kPageKeyRole, pageKey);
     item->setData(0, kNodeKeyRole, nodeKey);
     item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    // 节点名不带编号（用户 2026-11-17「无需显示序号」）；编号写进悬停提示，「搜索名称或编号」照样能按编号搜。
+    const QString number = keyNumber(pageKey.isEmpty() ? nodeKey : pageKey);
+    if (!number.isEmpty() && number != text) {
+        item->setToolTip(0, StudioUi::tr("%1\n编号 %2").arg(text, number));
+    }
     return item;
 }
 

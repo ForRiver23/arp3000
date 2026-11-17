@@ -35,8 +35,9 @@ QString moduleName() {
     return trNav("图形组态");
 }
 
+/* 节点名只写名称，不带编号（用户 2026-11-17「无需显示序号」）；没有名称时才用编号。 */
 QString caption(const QString &name, const QString &id) {
-    return name.trimmed().isEmpty() ? id : trNav("%1（%2）").arg(name.trimmed(), id);
+    return name.trimmed().isEmpty() ? id : name.trimmed();
 }
 
 /* 一个表里某列取值相同的行号，用来按厂站、间隔、装置分组。 */

@@ -58,8 +58,9 @@ QString cellOf(const StudioStore *store, const QString &table, const QString &ke
     return row < 0 ? QString() : store->cell(table, row, QLatin1String(column));
 }
 
+/* 节点名只写名称，不带编号（用户 2026-11-17「无需显示序号」）；没有名称时才用编号。 */
 QString caption(const QString &name, const QString &id) {
-    return name.trimmed().isEmpty() ? id : trComm("%1（%2）").arg(name.trimmed(), id);
+    return name.trimmed().isEmpty() ? id : name.trimmed();
 }
 
 // 通讯组态树的撤销栈：每个组态环境一份，导航树的增删、挂接和端口页的规约参数共用。
