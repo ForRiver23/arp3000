@@ -138,6 +138,10 @@ QList<SymbolKindInfo> buildTable()
     // 运行状态与四遥显示。标注型图元，GRATYPE 为 0。
     t.append(makeInfo(SymbolKindRemoteLocal, 0, kGrpRunStatus, "远方就地", "远方/就地", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindNetStatus, 0, kGrpRunStatus, "网络状态", "断线/正常", "", 56, 36, 1, none));
+    // 五防、投入退出按位置画：合为闭锁、投入（红），分为解锁、退出（绿）。
+    t.append(makeInfo(SymbolKindInterlock, 0, kGrpRunStatus, "五防", "闭锁/解锁;绑:RTDIGITAL.YXID", "", 36, 40, 3, none));
+    t.append(makeInfo(SymbolKindInOut, 0, kGrpRunStatus, "投入退出", "投入/退出;绑:RTDIGITAL.YXID", "", 56, 32, 3, none));
+    t.append(makeInfo(SymbolKindClock, 0, kGrpRunStatus, "时间", "系统时间，数码管", "", 180, 28, 1, none));
     t.append(makeInfo(SymbolKindAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", "", 56, 36, 1, none));

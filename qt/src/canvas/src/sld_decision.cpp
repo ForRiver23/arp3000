@@ -124,6 +124,26 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
     return state;
 }
 
+namespace {
+
+/* 非开关的两位图元（压板、投入退出、五防锁、远方就地旋钮、网卡指示灯）按值画位置：
+ * 1 合（投入、闭锁、远方、连通），0 分，2 不定。 */
+SwitchPosition indicatorPosition(int value)
+{
+    switch (value) {
+    case 0:
+        return SwitchPosition::Open;
+    case 1:
+        return SwitchPosition::Closed;
+    case 2:
+        return SwitchPosition::Indeterminate;
+    default:
+        return SwitchPosition::Unknown;
+    }
+}
+
+} // namespace
+
 DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
                              const QList<DecisionStateEffect> &states, bool unconfirmedChange)
 {
@@ -137,12 +157,14 @@ DisplayState decideIndicator(const QString &elementId, Credibility credibility, 
          * 白底块上按最后的值画灯的亮灭和换的图符，不闪、不用策略的底色和图形颜色。 */
         state.interrupted = true;
         state.visible = true;
+        state.position = indicatorPosition(known ? value : -1);
         if (known && value < states.size()) {
             state.lampOn = states.at(value).lampOn;
             state.morphFileId = states.at(value).morphFileId;
         }
         return state;
     }
+    state.position = indicatorPosition(value);
     if (value >= states.size()) {
         return state;
     }

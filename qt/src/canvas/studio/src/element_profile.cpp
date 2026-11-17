@@ -158,6 +158,24 @@ ElementProfile elementProfile(const CanvasElement &element) {
             return secondary(QStringLiteral("remoteLocal"), trProfile("远方就地"),
                              QList<PropertyTab>() << PropertyTab::SymbolDecision,
                              trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindInterlock:
+            return secondary(QStringLiteral("interlock"), trProfile("五防"),
+                             QList<PropertyTab>() << PropertyTab::SymbolDecision,
+                             trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindInOut:
+            return secondary(QStringLiteral("inOut"), trProfile("投入退出"),
+                             QList<PropertyTab>()
+                                 << PropertyTab::SymbolDecision << PropertyTab::BackgroundDecision,
+                             trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindClock: {
+            // 时间：显示系统时间，不关联信号，只有名称和图形。
+            ElementProfile profile;
+            profile.key = QStringLiteral("clock");
+            profile.title = trProfile("时间");
+            profile.tabs << PropertyTab::Basic;
+            profile.groups << PropertyGroup::Naming << PropertyGroup::Graphic;
+            return profile;
+        }
         case symbols::SymbolKindNetStatus:
             // 节点状态、装置状态不在四遥点表里，「数据库链接」不能选，从「信号」页签拖上来。
             return secondary(QStringLiteral("netStatus"), trProfile("网络状态"),

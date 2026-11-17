@@ -1,24 +1,34 @@
 #include "symbol_shapes.h"
 
 #include "arp/ui/symbol_colors.h"
+#include "seven_segment.h"
 #include "symbol_text.h"
 
 #include <QColor>
 #include <QPainter>
-#include <QPen>
 #include <QPainterPath>
+#include <QPen>
+#include <QPolygonF>
 #include <QString>
 
 namespace arp {
 namespace symbols {
 namespace detail {
 
+/*
+ * 标注型图元（远方就地、网络状态、遥测显示、遥控、遥调）。按实际矩形画，圆不随图元拉伸变椭圆。
+ * 远方就地是选择开关旋钮，网络状态是一块网卡（用户 2026-11-17），遥测显示是数码管读数，
+ * 遥控是合（红）分（绿）两个按钮，遥调是带升降键的设定框。
+ */
+
 namespace {
 
-// 标注图元的两色：墨色画线，反色用于深色块上的字。
 struct MarkColors {
     QColor ink;
     QColor reverse;
+    QColor panel;
+    QColor bezel;
+    bool onDark;
 };
 
 MarkColors markColors(bool onDark)
@@ -26,168 +36,206 @@ MarkColors markColors(bool onDark)
     MarkColors colors;
     colors.ink = ui::SymbolColors::ink(onDark);
     colors.reverse = ui::SymbolColors::ink(!onDark);
+    colors.panel = ui::SymbolColors::panel(onDark);
+    colors.bezel = ui::SymbolColors::bezel(onDark);
+    colors.onDark = onDark;
     return colors;
 }
 
-QPen markPen(const QRectF &rect, const QColor &color)
+// 线宽随图元大小，1 到 2.4 像素。
+qreal markWeight(const QRectF &rect)
 {
-    qreal weight = qMin(rect.width(), rect.height()) / 12.0;
-    if (weight < 1.0) {
-        weight = 1.0;
-    }
-    if (weight > 2.4) {
-        weight = 2.4;
-    }
-    QPen pen(color);
-    pen.setWidthF(weight);
+    return qBound<qreal>(1.0, qMin(rect.width(), rect.height()) / 18.0, 2.4);
+}
+
+QPen markPen(const QRectF &rect, const QColor &color, qreal scale = 1.0)
+{
+    QPen pen(color, markWeight(rect) * scale);
     pen.setJoinStyle(Qt::RoundJoin);
-    pen.setCapStyle(Qt::FlatCap);
+    pen.setCapStyle(Qt::RoundCap);
     return pen;
 }
 
-// 远方就地：左右两块，远为实心，就为空心。窄时字缩成一个字。
-void paintRemoteLocal(QPainter *painter, const QRectF &badge, const MarkColors &c)
+QRectF square(const QPointF &center, qreal side)
 {
-    const bool wide = badge.width() >= 48.0;
-    const QString farText = QString::fromUtf8(wide ? "远方" : "远");
-    const QString localText = QString::fromUtf8(wide ? "就地" : "就");
-    qreal gap = badge.width() * 0.08;
-    if (gap < 2.0) {
-        gap = 2.0;
+    return QRectF(center.x() - side / 2.0, center.y() - side / 2.0, side, side);
+}
+
+/* 远方就地：选择开关。圆形旋钮上一根握柄，指向左上的「远」或右上的「就」；合为远方、分为就地，
+ * 不定时握柄竖直；未接数据时指向远方。 */
+void paintRemoteLocal(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state)
+{
+    const qreal side = qMin(rect.height() * 0.92, rect.width() * 0.56);
+    const QPointF center(rect.center().x(), rect.bottom() - side / 2.0 - rect.height() * 0.02);
+    const QRectF knob = square(center, side);
+    painter->setPen(markPen(rect, c.bezel, 1.2));
+    painter->setBrush(c.panel);
+    painter->drawEllipse(knob);
+    // 刻度：两档位置各一条短刻线。
+    painter->setPen(markPen(rect, c.ink, 0.8));
+    const qreal tick = side * 0.62;
+    painter->drawLine(center + QPointF(-tick * 0.62, -tick * 0.62), center + QPointF(-tick * 0.8, -tick * 0.8));
+    painter->drawLine(center + QPointF(tick * 0.62, -tick * 0.62), center + QPointF(tick * 0.8, -tick * 0.8));
+    qreal angle = -45.0;
+    if (state == SymbolState::Open) {
+        angle = 45.0;
+    } else if (state == SymbolState::Indeterminate) {
+        angle = 0.0;
     }
-    const qreal half = (badge.width() - gap) / 2.0;
-    if (half < 2.0) {
-        return;
-    }
-    const QRectF farBox(badge.left(), badge.top(), half, badge.height());
-    const QRectF localBox(badge.left() + half + gap, badge.top(), half, badge.height());
-    qreal radius = qMin(farBox.width(), farBox.height()) * 0.35;
-    if (radius < 2.0) {
-        radius = 2.0;
-    }
-    painter->setPen(markPen(badge, c.ink));
+    painter->save();
+    painter->translate(center);
+    painter->rotate(angle);
+    // 握柄：指向的一头是尖头，尾端圆头短一截，一眼看出指向。
+    const qreal grip = side * 0.26;
+    QPainterPath handle;
+    handle.moveTo(0.0, -side * 0.46);
+    handle.lineTo(grip / 2.0, -side * 0.24);
+    handle.lineTo(grip / 2.0, side * 0.24);
+    handle.arcTo(QRectF(-grip / 2.0, side * 0.24 - grip / 2.0, grip, grip), 0.0, -180.0);
+    handle.lineTo(-grip / 2.0, -side * 0.24);
+    handle.closeSubpath();
+    painter->setPen(markPen(rect, c.reverse, 0.6));
     painter->setBrush(c.ink);
-    painter->drawRoundedRect(farBox, radius, radius);
-    painter->setBrush(Qt::NoBrush);
-    painter->drawRoundedRect(localBox, radius, radius);
-    drawCenterLabel(painter, farBox.adjusted(1.0, 1.0, -1.0, -1.0), farText, c.reverse);
-    drawCenterLabel(painter, localBox.adjusted(1.0, 1.0, -1.0, -1.0), localText, c.ink);
+    painter->drawPath(handle);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(c.reverse);
+    painter->drawEllipse(QPointF(0.0, -side * 0.30), grip * 0.16, grip * 0.16);
+    painter->restore();
+    const qreal label = qMin(rect.height() * 0.42, (rect.width() - side) / 2.0);
+    if (label >= 4.0) {
+        drawCenterLabel(painter, QRectF(rect.left(), rect.top(), label, label), QString::fromUtf8("远"), c.ink);
+        drawCenterLabel(painter, QRectF(rect.right() - label, rect.top(), label, label), QString::fromUtf8("就"),
+                        c.ink);
+    }
 }
 
-// 网络状态：一段线路、断口和指示灯，下方两个字分别是断线与正常。
-void paintNetStatus(QPainter *painter, const QRectF &badge, const MarkColors &c)
+/* 网络（通讯）状态：一块网卡。左边金手指，右边挡板上一个网口，网口上方的指示灯连通（合或未接数据）
+ * 为绿、断开（分）为红、不定为品红。 */
+void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, SymbolState state)
 {
-    painter->setPen(markPen(badge, c.ink));
-    painter->setBrush(Qt::NoBrush);
-    const qreal y = badge.top() + qMax(1.5, badge.height() * 0.20);
-    const qreal left = badge.left();
-    const qreal span = badge.width();
-    painter->drawLine(QPointF(left, y), QPointF(left + span * 0.34, y));
-    painter->drawLine(QPointF(left + span * 0.48, y), QPointF(left + span * 0.76, y));
-    const qreal amp = qMax(1.5, badge.height() * 0.12);
-    painter->drawLine(QPointF(left + span * 0.36, y - amp), QPointF(left + span * 0.46, y + amp));
-    qreal lamp = qMin(badge.height() * 0.28, span * 0.12);
-    if (lamp < 3.0) {
-        lamp = 3.0;
+    const QRectF area(rect.left(), rect.top() + rect.height() * 0.08, rect.width(), rect.height() * 0.84);
+    const qreal w = markWeight(rect);
+    const QRectF board(area.left() + area.width() * 0.04, area.top(), area.width() * 0.78, area.height() * 0.78);
+    painter->setPen(markPen(rect, c.ink));
+    painter->setBrush(c.panel);
+    painter->drawRoundedRect(board, w * 1.2, w * 1.2);
+    // 金手指：板子下沿一排铜色小片。
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(ui::SymbolColors::brass());
+    const int fingers = 6;
+    const qreal span = board.width() * 0.56;
+    const qreal pitch = span / fingers;
+    for (int i = 0; i < fingers; ++i) {
+        painter->drawRect(QRectF(board.left() + board.width() * 0.08 + pitch * i, board.bottom(), pitch * 0.62,
+                                 area.height() * 0.16));
     }
-    const QRectF bulb(left + span * 0.82, y - lamp / 2.0, lamp, lamp);
+    // 芯片。
     painter->setBrush(c.ink);
-    painter->drawEllipse(bulb);
-    painter->setBrush(Qt::NoBrush);
-    const bool wide = badge.width() >= 48.0;
-    const QRectF textRow(badge.left(), badge.top() + badge.height() * 0.42, badge.width(), badge.height() * 0.56);
-    const qreal half = textRow.width() * 0.5;
-    drawCenterLabel(painter, QRectF(textRow.left(), textRow.top(), half, textRow.height()),
-                    QString::fromUtf8(wide ? "断线" : "断"), c.ink);
-    drawCenterLabel(painter, QRectF(textRow.left() + half, textRow.top(), half, textRow.height()),
-                    QString::fromUtf8(wide ? "正常" : "常"), c.ink);
+    const qreal chip = board.height() * 0.42;
+    painter->drawRect(QRectF(board.left() + board.width() * 0.14, board.center().y() - chip / 2.0, chip, chip));
+    // 挡板与网口。
+    const QRectF bracket(board.right(), area.top() - area.height() * 0.04, area.width() * 0.08, area.height() * 1.08);
+    painter->setBrush(c.bezel);
+    painter->drawRect(bracket);
+    const QRectF port(board.right() - board.width() * 0.34, board.top() + board.height() * 0.30,
+                      board.width() * 0.30, board.height() * 0.56);
+    painter->setPen(markPen(rect, c.ink, 0.8));
+    painter->setBrush(c.reverse);
+    painter->drawRect(port);
+    painter->setBrush(c.ink);
+    painter->setPen(Qt::NoPen);
+    painter->drawRect(QRectF(port.center().x() - port.width() * 0.2, port.bottom() - port.height() * 0.3,
+                             port.width() * 0.4, port.height() * 0.3));
+    QColor led = ui::SymbolColors::open();
+    if (state == SymbolState::Open) {
+        led = ui::SymbolColors::closed();
+    } else if (state == SymbolState::Indeterminate) {
+        led = ui::SymbolColors::indeterminate();
+    }
+    const qreal dot = qMax<qreal>(2.0, port.width() * 0.22);
+    painter->setBrush(led);
+    painter->drawEllipse(QRectF(port.left(), port.top() - dot * 1.4, dot, dot));
+    painter->drawEllipse(QRectF(port.right() - dot, port.top() - dot * 1.4, dot, dot));
 }
 
-// 遥测显示：一条数值条加一个数值框。
-void paintAnalogDisplay(QPainter *painter, const QRectF &mark, const MarkColors &c)
+/* 遥测显示：黑底数码管读数，示意数字 0.00；运行时数值由标注写在旁边。 */
+void paintAnalogDisplay(QPainter *painter, const QRectF &rect, const MarkColors &c)
 {
-    painter->setPen(markPen(mark, c.ink));
-    painter->setBrush(Qt::NoBrush);
-    qreal tagW = mark.height();
-    if (tagW > mark.width() * 0.30) {
-        tagW = mark.width() * 0.30;
-    }
-    if (tagW < 6.0) {
-        tagW = mark.width() * 0.28;
-    }
-    const QRectF tag(mark.right() - tagW, mark.top(), tagW, mark.height());
-    const qreal gap = qMax(2.0, mark.width() * 0.04);
-    qreal barH = mark.height() * 0.18;
-    if (barH < 2.0) {
-        barH = 2.0;
-    }
-    const qreal barRight = tag.left() - gap;
-    if (barRight > mark.left() + 2.0) {
-        const QRectF bar(mark.left(), mark.center().y() - barH / 2.0, barRight - mark.left(), barH);
-        painter->save();
-        painter->setPen(Qt::NoPen);
-        painter->setBrush(c.ink);
-        painter->drawRect(bar);
-        painter->restore();
-    }
-    painter->setBrush(Qt::NoBrush);
-    painter->drawRect(tag);
-    drawCenterLabel(painter, tag.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("值"), c.ink);
+    const qreal w = markWeight(rect);
+    const QRectF window = rect.adjusted(w * 0.5, rect.height() * 0.12, -w * 0.5, -rect.height() * 0.12);
+    painter->setPen(markPen(rect, c.bezel, 0.8));
+    painter->setBrush(ui::SymbolColors::ledFace());
+    painter->drawRoundedRect(window, w * 1.2, w * 1.2);
+    const qreal pad = window.height() * 0.2;
+    drawSevenSegment(painter, window.adjusted(pad, pad, -pad, -pad), QStringLiteral("0.00"),
+                     ui::SymbolColors::ledOn(), ui::SymbolColors::ledOff());
 }
 
-// 遥控：左右两个按钮，合和分。只画形状，不执行。
-void paintRemoteControl(QPainter *painter, const QRectF &badge, const MarkColors &c)
+/* 遥控：合、分两个圆按钮，合红分绿，按钮上写字。只画形状，不执行。 */
+void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors &c)
 {
-    qreal gap = badge.width() * 0.08;
-    if (gap < 2.0) {
-        gap = 2.0;
+    const qreal side = qMin(rect.height() * 0.9, rect.width() * 0.42);
+    const QPointF left(rect.left() + rect.width() * 0.26, rect.center().y());
+    const QPointF right(rect.left() + rect.width() * 0.74, rect.center().y());
+    const QColor fills[] = {ui::SymbolColors::closed(), ui::SymbolColors::open()};
+    const QPointF centers[] = {left, right};
+    const char *labels[] = {"合", "分"};
+    for (int i = 0; i < 2; ++i) {
+        const QRectF button = square(centers[i], side);
+        painter->setPen(markPen(rect, c.bezel, 1.3));
+        painter->setBrush(fills[i]);
+        painter->drawEllipse(button);
+        const QRectF face = button.adjusted(side * 0.16, side * 0.16, -side * 0.16, -side * 0.16);
+        drawCenterLabel(painter, face, QString::fromUtf8(labels[i]), ui::SymbolColors::ledFace());
     }
-    const qreal half = (badge.width() - gap) / 2.0;
-    if (half < 2.0) {
-        return;
-    }
-    const QRectF closeBox(badge.left(), badge.top(), half, badge.height());
-    const QRectF openBox(badge.left() + half + gap, badge.top(), half, badge.height());
-    painter->setPen(markPen(badge, c.ink));
-    painter->setBrush(Qt::NoBrush);
-    painter->drawRect(closeBox);
-    painter->drawRect(openBox);
-    drawCenterLabel(painter, closeBox.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("合"), c.ink);
-    drawCenterLabel(painter, openBox.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("分"), c.ink);
 }
 
-// 遥调：一个设定标签。
-void paintSetpoint(QPainter *painter, const QRectF &mark, const MarkColors &c)
+/* 遥调：设定框加右边的升、降两个键。 */
+void paintSetpoint(QPainter *painter, const QRectF &rect, const MarkColors &c)
 {
-    painter->setPen(markPen(mark, c.ink));
+    const qreal w = markWeight(rect);
+    const QRectF box = rect.adjusted(w * 0.5, rect.height() * 0.14, -w * 0.5, -rect.height() * 0.14);
+    const qreal keys = qMin(box.height() * 0.8, box.width() * 0.3);
+    const QRectF field(box.left(), box.top(), box.width() - keys - w * 1.5, box.height());
+    painter->setPen(markPen(rect, c.ink));
     painter->setBrush(Qt::NoBrush);
-    qreal width = mark.width() * 0.70;
-    if (width < 10.0) {
-        width = mark.width();
-    }
-    const QRectF tag(mark.center().x() - width / 2.0, mark.top(), width, mark.height());
-    qreal radius = qMin(tag.width(), tag.height()) * 0.22;
-    if (radius < 1.5) {
-        radius = 1.5;
-    }
-    painter->drawRoundedRect(tag, radius, radius);
-    drawCenterLabel(painter, tag.adjusted(1.0, 1.0, -1.0, -1.0), QString::fromUtf8("设定"), c.ink);
+    painter->drawRoundedRect(field, w * 1.2, w * 1.2);
+    drawCenterLabel(painter, field.adjusted(w, w, -w, -w), QString::fromUtf8("设定"), c.ink);
+    const QRectF pad(field.right() + w * 1.5, box.top(), keys, box.height());
+    painter->setBrush(c.panel);
+    painter->drawRoundedRect(pad, w, w);
+    painter->drawLine(QPointF(pad.left(), pad.center().y()), QPointF(pad.right(), pad.center().y()));
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(c.ink);
+    const qreal tw = pad.width() * 0.26;
+    const qreal th = pad.height() * 0.14;
+    QPolygonF up;
+    up << QPointF(pad.center().x(), pad.top() + pad.height() * 0.25 - th)
+       << QPointF(pad.center().x() - tw, pad.top() + pad.height() * 0.25 + th)
+       << QPointF(pad.center().x() + tw, pad.top() + pad.height() * 0.25 + th);
+    QPolygonF down;
+    down << QPointF(pad.center().x(), pad.bottom() - pad.height() * 0.25 + th)
+         << QPointF(pad.center().x() - tw, pad.bottom() - pad.height() * 0.25 - th)
+         << QPointF(pad.center().x() + tw, pad.bottom() - pad.height() * 0.25 - th);
+    painter->drawPolygon(up);
+    painter->drawPolygon(down);
 }
 
-} // namespace
+}  // namespace
 
-void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, bool onDark)
+void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, bool onDark, SymbolState state)
 {
     if (painter == nullptr || rect.width() < 2.0 || rect.height() < 2.0) {
         return;
     }
     const MarkColors c = markColors(onDark);
+    painter->save();
     switch (kind) {
     case SymbolKindRemoteLocal:
-        paintRemoteLocal(painter, rect, c);
+        paintRemoteLocal(painter, rect, c, state);
         break;
     case SymbolKindNetStatus:
-        paintNetStatus(painter, rect, c);
+        paintNetStatus(painter, rect, c, state);
         break;
     case SymbolKindAnalogDisplay:
         paintAnalogDisplay(painter, rect, c);
@@ -201,8 +249,9 @@ void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, bo
     default:
         break;
     }
+    painter->restore();
 }
 
-} // namespace detail
-} // namespace symbols
-} // namespace arp
+}  // namespace detail
+}  // namespace symbols
+}  // namespace arp

@@ -32,6 +32,8 @@ struct SymbolLook
     // 挂牌：在图形右上角叠标志牌，不改图形颜色（docs/ui/sld-runtime.md 第 3 节）。
     // 与开关位置同时显示；SymbolState::Maintenance 也画同一块牌，用于没有位置信息的场合。
     bool tagged;
+    // 时间图元显示的文字（运行画面每次重画时给当前时间，格式 yy-MM-dd HH:mm:ss）；空时画当前时间。
+    QString text;
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。

@@ -28,6 +28,19 @@ public:
     static QColor manualSet();
     static QColor manualBlocked();
 
+    // 仪表类图元（旋钮、网卡、压板底板、光字牌、遥控按钮）的面板底色和边框色。
+    static QColor panel(bool onDark);
+    static QColor bezel(bool onDark);
+    // 曲线、统计图的图面：白底、浅灰网格，与运行时的曲线窗一致（深浅底一样）。
+    static QColor chartFace();
+    static QColor chartGrid();
+    // 数码管（时间图元、遥测读数）：黑底，亮段绿，暗段深绿（看得出是数码管，又不抢亮段）。
+    static QColor ledFace();
+    static QColor ledOn();
+    static QColor ledOff();
+    // 网卡金手指、压板接线柱的铜色。
+    static QColor brass();
+
     // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。
     static bool hasVoltage(double kv);
     static QColor voltage(double kv);

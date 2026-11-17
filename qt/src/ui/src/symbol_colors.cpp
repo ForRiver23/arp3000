@@ -85,6 +85,22 @@ QColor SymbolColors::manualSet() { return QColor(0, 150, 255); }
 
 QColor SymbolColors::manualBlocked() { return QColor(255, 140, 0); }
 
+QColor SymbolColors::panel(bool onDark) { return onDark ? QColor(38, 46, 58) : QColor(232, 236, 241); }
+
+QColor SymbolColors::bezel(bool onDark) { return onDark ? QColor(128, 140, 156) : QColor(110, 120, 134); }
+
+QColor SymbolColors::chartFace() { return QColor(252, 252, 252); }
+
+QColor SymbolColors::chartGrid() { return QColor(214, 219, 226); }
+
+QColor SymbolColors::ledFace() { return QColor(0, 0, 0); }
+
+QColor SymbolColors::ledOn() { return QColor(40, 255, 90); }
+
+QColor SymbolColors::ledOff() { return QColor(0, 46, 18); }
+
+QColor SymbolColors::brass() { return QColor(201, 162, 72); }
+
 bool SymbolColors::hasVoltage(double kv)
 {
     return findVoltage(kv) != nullptr;

@@ -23,6 +23,11 @@ bool isSecondaryKind(SymbolKind kind)
            kind == SymbolKindSoftStrap || kind == SymbolKindHardStrap;
 }
 
+bool isStatusKind(SymbolKind kind)
+{
+    return kind == SymbolKindInterlock || kind == SymbolKindInOut || kind == SymbolKindClock;
+}
+
 QColor voltageColor(double kv)
 {
     if (kv > 0.0 && ui::SymbolColors::hasVoltage(kv)) {
@@ -60,7 +65,7 @@ void SymbolRenderer::paint(QPainter *painter,
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
     if (isCatalogMark(kind)) {
-        detail::paintCatalogMark(painter, kind, rect, look.onDark);
+        detail::paintCatalogMark(painter, kind, rect, look.onDark, state);
         painter->restore();
         return;
     }
@@ -80,6 +85,8 @@ void SymbolRenderer::paint(QPainter *painter,
         detail::paintCurveShape(ctx, kind);
     } else if (isSecondaryKind(kind)) {
         detail::paintSecondaryShape(ctx, kind);
+    } else if (isStatusKind(kind)) {
+        detail::paintStatusShape(ctx, kind, look);
     } else {
         detail::paintPrimaryShape(ctx, kind, look);
     }

@@ -15,6 +15,7 @@ add_library(arp_symbols STATIC
     src/symbol_shapes_primary.cpp
     src/symbol_shapes_other.cpp
     src/symbol_shapes_marks.cpp
+    src/seven_segment.cpp
     src/symbol_text.cpp
     src/symbol_catalog.cpp
     src/symbol_canvas_display.cpp

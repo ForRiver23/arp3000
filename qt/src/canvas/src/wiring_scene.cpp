@@ -306,6 +306,10 @@ void NodeGraphicsItem::setFlashPhase(bool on)
         return;
     }
     flashOn_ = on;
+    // 时间图元跟着闪烁的节拍（半秒）重画，画的是当前时间。
+    if (graId_ == symbols::SymbolKindClock) {
+        update();
+    }
     if (isBlinking()) {
         update();
         if (nameLabel_ != 0) {

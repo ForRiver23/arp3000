@@ -3,7 +3,8 @@
 // 不带参数：检查种类表、每个种类在每个状态下都画出了图形、合红分绿、端子在包围盒内，
 // 并检查样例主接线图（测试光伏电站）的图元数、连线数、点表行数、跳转按钮和端口号。
 // 样例坐标按规范填 0，版面由视觉规范定，所以这里不检查图元重叠。通过返回 0，自己退出，不进入事件循环。
-// --snap <目录>：另外输出 symbols_gallery.png（全部图元 × 全部状态）和 main_wiring.png（样例主接线图）。
+// --snap <目录>：另外输出 symbols_gallery.png（全部图元 × 全部状态，白底）、symbols_gallery_dark.png（黑底）
+// 和 main_wiring.png（样例主接线图）。
 // 自检用 QT_QPA_PLATFORM=offscreen；截图用 QT_QPA_PLATFORM=windows，离屏平台没有字库。
 
 #include "arp/symbols/symbol_kind.h"
@@ -212,7 +213,9 @@ bool checkTable(int *failures)
                                 info.kind == arp::symbols::SymbolKindBreaker ||
                                 info.kind == arp::symbols::SymbolKindEarthingSwitch ||
                                 info.kind == arp::symbols::SymbolKindSoftStrap ||
-                                info.kind == arp::symbols::SymbolKindHardStrap;
+                                info.kind == arp::symbols::SymbolKindHardStrap ||
+                                info.kind == arp::symbols::SymbolKindInterlock ||
+                                info.kind == arp::symbols::SymbolKindInOut;
         if ((positional && info.stateCount != 3) || (!positional && info.stateCount != 1)) {
             fail(failures, QString::fromUtf8("状态数与种类不符：") + id);
         }
@@ -438,7 +441,8 @@ QRectF fitInCell(const QSizeF &size, const QRectF &cell)
     return QRectF(cell.center().x() - w / 2.0, cell.center().y() - h / 2.0, w, h);
 }
 
-bool writeGallery(const QString &path)
+// onDark：黑底（运行画面、组态画布和图元库的底色），否则白底（draw 的纸面）。
+bool writeGallery(const QString &path, bool onDark)
 {
     const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
     const int labelWidth = 220;
@@ -449,10 +453,11 @@ bool writeGallery(const QString &path)
     const int rows = kinds.size() + voltageRows;
     QImage image(labelWidth + kStateCount * cellWidth + 2 * kMargin,
                  headerHeight + rows * rowHeight + 2 * kMargin, QImage::Format_RGB32);
-    image.fill(Qt::white);
+    image.fill(onDark ? Qt::black : Qt::white);
     QPainter painter(&image);
     SymbolLook look;
-    painter.setPen(Qt::black);
+    look.onDark = onDark;
+    painter.setPen(onDark ? Qt::white : Qt::black);
     for (int s = 0; s < kStateCount; ++s) {
         const QRectF header(kMargin + labelWidth + s * cellWidth, kMargin, cellWidth, headerHeight);
         painter.drawText(header, Qt::AlignCenter, stateName(kAllStates[s]));
@@ -515,7 +520,7 @@ void printUsage()
 {
     out() << QString::fromUtf8("用法：%1 [--snap <目录>] [--help] [--version]\n").arg(kProgram);
     out() << QString::fromUtf8("  无参数：运行自检，通过返回 0。\n");
-    out() << QString::fromUtf8("  --snap <目录>：另外在目录里输出 symbols_gallery.png 与 main_wiring.png。\n");
+    out() << QString::fromUtf8("  --snap <目录>：另外在目录里输出 symbols_gallery.png、symbols_gallery_dark.png 与 main_wiring.png。\n");
     out().flush();
 }
 
@@ -583,8 +588,9 @@ int main(int argc, char **argv)
             return 1;
         }
         const QString gallery = dir.filePath(QStringLiteral("symbols_gallery.png"));
+        const QString galleryDark = dir.filePath(QStringLiteral("symbols_gallery_dark.png"));
         const QString wiring = dir.filePath(QStringLiteral("main_wiring.png"));
-        if (!writeGallery(gallery)) {
+        if (!writeGallery(gallery, false) || !writeGallery(galleryDark, true)) {
             err() << kProgram << QString::fromUtf8(": 写入失败 ") << gallery << "\n";
             err().flush();
             return 1;
