@@ -4,6 +4,7 @@
 #include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFontComboBox>
 #include <QFontMetrics>
 #include <QHeaderView>
 #include <QLabel>
@@ -150,7 +151,13 @@ void checkCombo(const QComboBox *combo, QStringList *problems)
     const QFontMetrics metrics(combo->font());
     QString widest;
     int need = 0;
+    // 字体下拉框按当前字体名加宽（换字体时跟着变，format_bar.cpp），编辑区只显示当前字体；
+    // 系统里的几百个字体名只在弹出列表里出现，列表自己够宽。只查当前这一项。
+    const bool fontCombo = qobject_cast<const QFontComboBox *>(combo) != nullptr;
     for (int i = 0; i < combo->count(); ++i) {
+        if (fontCombo && i != combo->currentIndex()) {
+            continue;
+        }
         const int width = metrics.horizontalAdvance(combo->itemText(i));
         if (width > need) {
             need = width;
