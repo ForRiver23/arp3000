@@ -78,6 +78,14 @@ public:
     QString cardText() const;
     /* 视口里这个位置下的图元（点在名称上算这个图元），没有时为空。 */
     QString elementAtViewPos(const QPoint &viewPos) const;
+    /* 缩放与平移（用户 2026-11-17「主接线图运行界面需要支持鼠标拖动与滚轮缩放」）：滚轮以鼠标处为中心
+     * 缩放，最小整图铺满、最大放大 kMaxZoom 倍；空白处按住左键、任意处按住中键拖动平移；空白处双击、
+     * 右键「全图显示」回到整图。zoomAt 的 steps 是滚轮格数（正为放大）。 */
+    void zoomAt(const QPoint &viewPos, double steps);
+    void showWholeDiagram();
+    /* 相对整图铺满的放大倍数，1 为整图。 */
+    double zoomFactor() const;
+    static const double kMaxZoom;
     /* 图元图形中心在视口里的位置（自检模拟鼠标用）；没有这个图元时为 (-1, -1)。 */
     QPoint viewPosOf(const QString &elementId) const;
     QWidget *canvasViewport() const;
@@ -132,6 +140,8 @@ signals:
 
 private:
     void fitDiagram();
+    /* 整图铺满视口时的比例。 */
+    double fitScale() const;
     void updateInterruptBar();
     /* 视图滚到这个图元并框出来闪两下；返回图元编号，找不到时返回空。 */
     QString frameElement(const QString &id);
@@ -174,6 +184,11 @@ private:
     std::function<void(QMenu *)> m_blankMenu;
     // 没有画面可显示时盖在画面区上的提示（库里没有画面、画面没存过）。
     QLabel *m_emptyNotice;
+    // 平移：按下的位置（视口坐标），拖动过没有（拖过的松开不算点击）；放大过以后改窗口大小不复位。
+    bool m_panning;
+    bool m_panMoved;
+    QPoint m_panFrom;
+    bool m_zoomed;
 };
 
 } // namespace client

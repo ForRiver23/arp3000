@@ -29,8 +29,12 @@
 #include <QPainter>
 #include <QPalette>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QShowEvent>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+
+#include <cmath>
 
 namespace arp {
 namespace client {
@@ -83,7 +87,10 @@ SldView::SldView(QWidget *parent)
       m_hoverTimer(new QTimer(this)),
       m_cardTimer(new QTimer(this)),
       m_manualAllowed(false),
-      m_emptyNotice(new QLabel(this))
+      m_emptyNotice(new QLabel(this)),
+      m_panning(false),
+      m_panMoved(false),
+      m_zoomed(false)
 {
     setObjectName(QStringLiteral("sld.view"));
     connect(m_scene, &arp::canvas::WiringScene::elementSelectionChanged, this,
@@ -472,12 +479,17 @@ void SldView::setBlankMenu(const std::function<void(QMenu *)> &blank) { m_blankM
 
 QMenu *SldView::buildContextMenu(const QString &elementId, QWidget *parent) {
     if (elementId.isEmpty()) {
-        if (!m_blankMenu) {
-            return nullptr;
-        }
         QMenu *blank = new QMenu(parent);
         blank->setObjectName(QStringLiteral("sld.blankMenu"));
-        m_blankMenu(blank);
+        // 放大看局部时，空白处右键可以回到整图。
+        if (m_zoomed) {
+            QAction *whole = blank->addAction(tr("全图显示"));
+            whole->setObjectName(QStringLiteral("sld.wholeDiagram"));
+            connect(whole, &QAction::triggered, this, [this]() { fitDiagram(); });
+        }
+        if (m_blankMenu) {
+            m_blankMenu(blank);
+        }
         if (blank->actions().isEmpty()) {
             delete blank;
             return nullptr;
@@ -577,8 +589,52 @@ void SldView::onHover(const QPoint &viewPos) {
 bool SldView::eventFilter(QObject *watched, QEvent *event) {
     if (watched == m_view->viewport()) {
         switch (event->type()) {
-            case QEvent::MouseMove:
-                onHover(static_cast<QMouseEvent *>(event)->pos());
+            case QEvent::Wheel: {
+                const QWheelEvent *wheel = static_cast<QWheelEvent *>(event);
+                hideCard();
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+                const QPoint at = wheel->position().toPoint();
+#else
+                const QPoint at = wheel->pos();
+#endif
+                zoomAt(at, wheel->angleDelta().y() / 120.0);
+                return true;
+            }
+            case QEvent::MouseButtonDblClick: {
+                const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->button() == Qt::LeftButton && elementAtViewPos(mouse->pos()).isEmpty()) {
+                    fitDiagram();
+                    return true;
+                }
+                break;
+            }
+            case QEvent::MouseMove: {
+                const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+                if (m_panning) {
+                    const QPoint delta = mouse->pos() - m_panFrom;
+                    if (m_panMoved || delta.manhattanLength() >= QApplication::startDragDistance()) {
+                        m_panMoved = true;
+                        m_view->viewport()->setCursor(Qt::ClosedHandCursor);
+                        m_view->horizontalScrollBar()->setValue(m_view->horizontalScrollBar()->value() - delta.x());
+                        m_view->verticalScrollBar()->setValue(m_view->verticalScrollBar()->value() - delta.y());
+                        m_panFrom = mouse->pos();
+                    }
+                    return true;
+                }
+                onHover(mouse->pos());
+                break;
+            }
+            case QEvent::MouseButtonRelease:
+                if (m_panning) {
+                    const bool moved = m_panMoved;
+                    m_panning = false;
+                    m_panMoved = false;
+                    m_view->viewport()->unsetCursor();
+                    // 拖过的松开不当点击；没拖动的照常交给画面（点击确认、点空白）。
+                    if (moved) {
+                        return true;
+                    }
+                }
                 break;
             case QEvent::ContextMenu: {
                 hideCard();
@@ -590,8 +646,24 @@ bool SldView::eventFilter(QObject *watched, QEvent *event) {
                 }
                 return true;
             }
+            case QEvent::MouseButtonPress: {
+                m_hoverTimer->stop();
+                m_hoverId.clear();
+                hideCard();
+                const QMouseEvent *mouse = static_cast<QMouseEvent *>(event);
+                const bool blank = elementAtViewPos(mouse->pos()).isEmpty();
+                if (mouse->button() == Qt::MiddleButton ||
+                    (mouse->button() == Qt::LeftButton && blank)) {
+                    m_panning = true;
+                    m_panMoved = false;
+                    m_panFrom = mouse->pos();
+                    if (mouse->button() == Qt::MiddleButton) {
+                        return true;
+                    }
+                }
+                break;
+            }
             case QEvent::Leave:
-            case QEvent::MouseButtonPress:
                 m_hoverTimer->stop();
                 m_hoverId.clear();
                 hideCard();
@@ -642,7 +714,10 @@ bool SldView::offlineNoticeVisible() const
 void SldView::resizeEvent(QResizeEvent *event)
 {
     QWidget::resizeEvent(event);
-    fitDiagram();
+    // 放大看局部时改窗口大小不复位；否则整图跟着铺满。
+    if (!m_zoomed) {
+        fitDiagram();
+    }
 }
 
 void SldView::showEvent(QShowEvent *event)
@@ -654,11 +729,63 @@ void SldView::showEvent(QShowEvent *event)
 void SldView::fitDiagram()
 {
     // 整张图按比例铺满视图，居中留黑边（sld-style 第 1 节）。
+    m_zoomed = false;
     const QRectF bounds = m_scene->itemsBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
     if (bounds.isValid()) {
         m_scene->setSceneRect(bounds);
         m_view->fitInView(bounds, Qt::KeepAspectRatio);
     }
+}
+
+const double SldView::kMaxZoom = 8.0;
+
+double SldView::fitScale() const
+{
+    const QRectF bounds = m_scene->sceneRect();
+    const QRect port = m_view->viewport()->rect();
+    if (!bounds.isValid() || bounds.width() <= 0.0 || bounds.height() <= 0.0 || port.isEmpty()) {
+        return 1.0;
+    }
+    // 与 QGraphicsView::fitInView 一样四周各让 2 个像素。
+    const double margin = 2.0;
+    return qMin((port.width() - 2.0 * margin) / bounds.width(), (port.height() - 2.0 * margin) / bounds.height());
+}
+
+double SldView::zoomFactor() const
+{
+    const double fit = fitScale();
+    return fit > 0.0 ? m_view->transform().m11() / fit : 1.0;
+}
+
+void SldView::zoomAt(const QPoint &viewPos, double steps)
+{
+    const double fit = fitScale();
+    const double current = m_view->transform().m11();
+    if (fit <= 0.0 || current <= 0.0) {
+        return;
+    }
+    // 每格 1.2 倍；缩到整图为止，放大到 kMaxZoom 倍为止。
+    const double wanted = qBound(fit, current * std::pow(1.2, steps), fit * kMaxZoom);
+    if (qFuzzyCompare(wanted, current)) {
+        return;
+    }
+    if (qFuzzyCompare(wanted, fit)) {
+        fitDiagram();
+        return;
+    }
+    // 以鼠标下的那一点为中心：缩放前后它在视口里的位置不变。
+    const QPointF anchor = m_view->mapToScene(viewPos);
+    const double factor = wanted / current;
+    m_view->scale(factor, factor);
+    const QPointF moved = m_view->mapToScene(viewPos);
+    const QPointF center = m_view->mapToScene(m_view->viewport()->rect().center());
+    m_view->centerOn(center + (anchor - moved));
+    m_zoomed = true;
+}
+
+void SldView::showWholeDiagram()
+{
+    fitDiagram();
 }
 
 void SldView::applyDisplayState(const arp::canvas::DisplayState &state)

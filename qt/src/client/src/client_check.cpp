@@ -41,6 +41,8 @@
 #include <QPainter>
 #include <QImage>
 #include <QApplication>
+#include <QGraphicsView>
+#include <QWheelEvent>
 #include <QColor>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -758,6 +760,92 @@ void hoverAt(SldView *sld, const QPoint &viewPos) {
     QApplication::sendEvent(sld->canvasViewport(), &move);
 }
 
+/* 主接线图的缩放与平移（用户 2026-11-17）：滚轮以鼠标处为中心放大，放大到 8 倍封顶，空白处拖动平移，
+ * 拖过的松开不当点击，空白处双击和右键「全图显示」回到整图。 */
+bool checkPanZoom(TaskBar *bar, QString *error) {
+    SldView *sld = bar->sldView();
+    QWidget *port = sld->canvasViewport();
+    sld->showWholeDiagram();
+    QApplication::processEvents();
+    const auto wheelAt = [port](const QPoint &pos, int notches) {
+        QWheelEvent wheel(QPointF(pos), QPointF(port->mapToGlobal(pos)), QPoint(),
+                          QPoint(0, 120 * notches), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                          false);
+        QApplication::sendEvent(port, &wheel);
+    };
+    const auto mouse = [port](QEvent::Type type, const QPoint &pos, Qt::MouseButton button,
+                              Qt::MouseButtons buttons) {
+        QMouseEvent event(type, QPointF(pos), QPointF(port->mapToGlobal(pos)), button, buttons,
+                          Qt::NoModifier);
+        QApplication::sendEvent(port, &event);
+    };
+    // 找一处空白：视口里从左上往里找第一个底下没有图元的点。
+    QPoint blank(-1, -1);
+    for (int y = 10; y < port->height() && blank.x() < 0; y += 15) {
+        for (int x = 10; x < port->width(); x += 15) {
+            if (sld->elementAtViewPos(QPoint(x, y)).isEmpty()) {
+                blank = QPoint(x, y);
+                break;
+            }
+        }
+    }
+    const QPoint center = port->rect().center();
+    if (!qFuzzyCompare(sld->zoomFactor(), 1.0)) {
+        *error = QStringLiteral("主接线图开始时不是整图");
+        return false;
+    }
+    wheelAt(center, -3);
+    if (!qFuzzyCompare(sld->zoomFactor(), 1.0)) {
+        *error = QStringLiteral("整图时再往小缩不应变化");
+        return false;
+    }
+    wheelAt(center, 2);
+    if (sld->zoomFactor() < 1.4) {
+        *error = QStringLiteral("滚轮两格应放大约 1.44 倍，实际 %1").arg(sld->zoomFactor());
+        return false;
+    }
+    wheelAt(center, 40);
+    if (qAbs(sld->zoomFactor() - SldView::kMaxZoom) > 0.01) {
+        *error = QStringLiteral("放大应封顶在 %1 倍，实际 %2").arg(SldView::kMaxZoom).arg(sld->zoomFactor());
+        return false;
+    }
+    wheelAt(center, -10);
+    if (blank.x() < 0) {
+        *error = QStringLiteral("放大后找不到空白处试拖动");
+        return false;
+    }
+    QGraphicsView *view = qobject_cast<QGraphicsView *>(port->parentWidget());
+    const QPointF before = view->mapToScene(port->rect().center());
+    mouse(QEvent::MouseButtonPress, blank, Qt::LeftButton, Qt::LeftButton);
+    mouse(QEvent::MouseMove, blank + QPoint(40, 30), Qt::NoButton, Qt::LeftButton);
+    mouse(QEvent::MouseButtonRelease, blank + QPoint(40, 30), Qt::LeftButton, Qt::NoButton);
+    const QPointF after = view->mapToScene(port->rect().center());
+    if ((before - after).manhattanLength() < 1.0) {
+        *error = QStringLiteral("放大后在空白处拖动没有平移画面");
+        return false;
+    }
+    QMenu *menu = sld->buildContextMenu(QString(), sld);
+    QAction *whole = menu == nullptr ? nullptr : menu->findChild<QAction *>(QStringLiteral("sld.wholeDiagram"));
+    if (whole == nullptr) {
+        delete menu;
+        *error = QStringLiteral("放大后空白处右键没有「全图显示」");
+        return false;
+    }
+    whole->trigger();
+    delete menu;
+    if (!qFuzzyCompare(sld->zoomFactor(), 1.0)) {
+        *error = QStringLiteral("「全图显示」没有回到整图");
+        return false;
+    }
+    wheelAt(center, 3);
+    mouse(QEvent::MouseButtonDblClick, blank, Qt::LeftButton, Qt::LeftButton);
+    if (!qFuzzyCompare(sld->zoomFactor(), 1.0)) {
+        *error = QStringLiteral("空白处双击没有回到整图");
+        return false;
+    }
+    return true;
+}
+
 /* 悬停信息卡（sld-runtime 第 6 节）：鼠标在有关联的图元上停约 0.5 s 弹出，卡上有信号描述、当前值、
  * 品质、时标和这个设备的未确认告警；品质变了卡跟着变；移到没有关联的图元上不弹，移开即收。 */
 bool checkHoverCard(TaskBar *bar, QString *error) {
@@ -1228,6 +1316,7 @@ int runClientCheck()
                         && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
                         && checkHistoryLink(&bar, &error) && checkTrendLink(&bar, &error)
                         && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
+                        && checkPanZoom(&bar, &error)
                         && checkManual(&bar, &error) && checkWfMenu(&bar, &error)
                         && checkUserDirectory(&error) && checkAlarmCategory(&error)
                         && checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
