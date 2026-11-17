@@ -281,6 +281,27 @@ QList<qint64> AlarmModel::ackSignals(const QList<qint64> &signalIds) {
     return acked;
 }
 
+QList<qint64> AlarmModel::ackAll(bool signalsOnly) {
+    QList<qint64> acked;
+    QList<AlarmEvent> *lists[] = {&m_all, &m_pending};
+    for (int l = 0; l < 2; ++l) {
+        for (int i = 0; i < lists[l]->size(); ++i) {
+            AlarmEvent &event = (*lists[l])[i];
+            if (!event.acked && (!signalsOnly || event.signalId > 0)) {
+                event.acked = true;
+                acked.append(event.id);
+            }
+        }
+    }
+    if (!acked.isEmpty()) {
+        if (!m_visible.isEmpty()) {
+            emit dataChanged(index(0, 0), index(m_visible.size() - 1, ColCount - 1));
+        }
+        emit countsChanged();
+    }
+    return acked;
+}
+
 QList<AlarmEvent> AlarmModel::unackedOfSignals(const QList<qint64> &signalIds) const {
     QList<AlarmEvent> found;
     const QList<AlarmEvent> *lists[] = {&m_all, &m_pending};

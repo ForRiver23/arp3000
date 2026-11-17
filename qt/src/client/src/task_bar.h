@@ -162,6 +162,12 @@ public:
     void attachSource(arp::realtime::LiveDataSource *source, const arp::canvas::RuntimeCatalog &catalog);
     /* 确认图元的变位：写确认队列，确认人为当前登录用户，未登录用「值班员」。 */
     bool confirmSwitch(const QString &elementId);
+    /* 画面控件的系统量（用户 2026-11-17，NS3000「动态数据连接」）：function 是
+     * arp::canvas::SystemFunction 的值。清音、试音发给声音进程；画面清闪确认本画面全部变位；
+     * 全站清闪另确认全部遥信变位告警；全站总复归确认全部告警、全部变位并停响。做了返回 true。 */
+    bool runSystemFunction(int function);
+    /* 本画面未确认的变位全部确认，返回确认了几个图元。 */
+    int clearPictureFlash();
     bool isSwitchUnconfirmed(const QString &elementId) const;
     /* 登录改用库里的用户（CFGSYSUSER）。库由调用方持有，必须已打开并比任务栏活得久。
      * 同时读 SYSINFOTABLE.NORMALDAYS 显示安全运行天数。 */

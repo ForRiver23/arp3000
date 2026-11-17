@@ -29,7 +29,7 @@ bool isShape(const CanvasElement &element) {
     return !shapeKindOf(element).isEmpty();
 }
 
-/* 有字的基本图形：文字、画面跳转按钮、遥测文本框。 */
+/* 有字的基本图形：文字、控件、遥测文本框。 */
 bool hasText(const CanvasElement &element) {
     const QString shape = shapeKindOf(element);
     return shape == QLatin1String("text") || shape == QLatin1String("button") ||

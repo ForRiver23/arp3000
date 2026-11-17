@@ -3,6 +3,7 @@
 #include "arp/canvas/analog_text.h"
 #include "arp/canvas/chart_data_service.h"
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
@@ -275,6 +276,7 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_startAngle(nullptr),
       m_spanAngle(nullptr),
       m_image(nullptr),
+      m_linkType(nullptr),
       m_target(nullptr) {
     setObjectName(QStringLiteral("element.dialog"));
     // 模态：开着时不能动画布，确定、取消关掉后才回到画布（用户 2026-11-13 要求）。
@@ -719,22 +721,54 @@ QGroupBox *ElementDialog::buildImageGroup(QWidget *parent) {
     return group;
 }
 
+/* 控件的「动态数据连接」（照 NS3000 原界面，用户 2026-11-17）：类型是不连接、画面跳转或系统量，
+ * 参数随类型列画面或系统量（系统时间、遥控性质、全站总复归、事故试音、报警试音、清音、画面清闪、
+ * 全站清闪）。 */
 QGroupBox *ElementDialog::buildJumpGroup(QWidget *parent) {
-    QGroupBox *group = new QGroupBox(trDialog("按钮"), parent);
+    QGroupBox *group = new QGroupBox(trDialog("动态数据连接"), parent);
     group->setObjectName(QStringLiteral("group.jump"));
     QFormLayout *form = new QFormLayout(group);
     m_text = new QLineEdit(m_element.label, group);
     m_text->setObjectName(QStringLiteral("text.content"));
-    m_target = new QComboBox(group);
-    m_target->addItem(trDialog("不跳转"), qint64(0));
-    const QList<PictureEntry> pictures = PictureRepository::of(m_context)->pictures();
-    for (int i = 0; i < pictures.size(); ++i) {
-        m_target->addItem(pictures.at(i).name, pictures.at(i).picId);
+    m_linkType = new QComboBox(group);
+    m_linkType->setObjectName(QStringLiteral("control.type"));
+    const ControlLink links[] = {ControlLink::None, ControlLink::Picture, ControlLink::System};
+    for (int i = 0; i < 3; ++i) {
+        m_linkType->addItem(controlLinkTitle(links[i]), static_cast<int>(links[i]));
     }
-    m_target->setCurrentIndex(qMax(0, m_target->findData(m_element.style.targetPicId)));
+    m_linkType->setCurrentIndex(
+        qMax(0, m_linkType->findData(static_cast<int>(controlLinkOf(m_element)))));
+    m_target = new QComboBox(group);
+    m_target->setObjectName(QStringLiteral("control.parameter"));
     form->addRow(trDialog("文字："), m_text);
-    form->addRow(trDialog("跳转画面："), m_target);
+    form->addRow(trDialog("类型："), m_linkType);
+    form->addRow(trDialog("参数："), m_target);
+    fillControlParameters();
+    connect(m_linkType, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
+            [this](int) { fillControlParameters(); });
     return group;
+}
+
+/* 参数下拉按类型重填：画面跳转列全部画面，系统量列八项，不连接时空着不能选。 */
+void ElementDialog::fillControlParameters() {
+    const ControlLink link = static_cast<ControlLink>(m_linkType->currentData().toInt());
+    m_target->clear();
+    if (link == ControlLink::Picture) {
+        const QList<PictureEntry> pictures = PictureRepository::of(m_context)->pictures();
+        for (int i = 0; i < pictures.size(); ++i) {
+            m_target->addItem(pictures.at(i).name, pictures.at(i).picId);
+        }
+        m_target->setCurrentIndex(qMax(0, m_target->findData(m_element.style.targetPicId)));
+    } else if (link == ControlLink::System) {
+        const QList<SystemFunction> functions = systemFunctions();
+        for (int i = 0; i < functions.size(); ++i) {
+            m_target->addItem(systemFunctionTitle(functions.at(i)),
+                              static_cast<int>(functions.at(i)));
+        }
+        m_target->setCurrentIndex(
+            qMax(0, m_target->findData(static_cast<int>(systemFunctionOf(m_element)))));
+    }
+    m_target->setEnabled(link != ControlLink::None);
 }
 
 QGroupBox *ElementDialog::buildLinkGroup(LinkSlot slot, const QString &title, QWidget *parent) {
@@ -1353,8 +1387,13 @@ void ElementDialog::collect() {
     if (m_image != nullptr) {
         m_element.style.imagePath = m_image->text().trimmed();
     }
-    if (m_target != nullptr) {
-        m_element.style.targetPicId = m_target->currentData().toLongLong();
+    if (m_linkType != nullptr) {
+        const ControlLink link = static_cast<ControlLink>(m_linkType->currentData().toInt());
+        m_element.style.linkType = static_cast<int>(link);
+        m_element.style.targetPicId =
+            link == ControlLink::Picture ? m_target->currentData().toLongLong() : 0;
+        m_element.style.systemFunction =
+            link == ControlLink::System ? m_target->currentData().toInt() : 0;
     }
 }
 

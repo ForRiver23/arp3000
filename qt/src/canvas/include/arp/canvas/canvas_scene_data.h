@@ -38,6 +38,11 @@ struct ShapeStyle {
     // analog_text.h。
     QString valueFormat;
     qint64 targetPicId = 0;  // 按钮跳转到的画面 PICID
+    // 控件（按钮）的动态数据连接（格式版本 17 起，照 NS3000「动态数据连接」，用户 2026-11-17）：
+    // linkType 0 不连接、1 画面跳转（targetPicId）、2 系统量（systemFunction，
+    // 见 control_action.h）。
+    int linkType = 0;
+    int systemFunction = 0;
     QString imagePath;       // 图片文件名
     qreal startAngle = 0.0;  // 圆弧起始角，度
     qreal spanAngle = 90.0;  // 圆弧张角，度

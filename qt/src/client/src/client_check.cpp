@@ -24,6 +24,7 @@
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/tool_bar.h"
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/wiring_scene.h"
@@ -754,6 +755,99 @@ bool checkAlarmSound(TaskBar *bar, QString *error) {
     return true;
 }
 
+/* 画面控件的系统量（用户 2026-11-17，NS3000「动态数据连接」）：事故试音、报警试音各响一遍，清音
+ * 停响；画面清闪确认本画面的变位（变位告警一并确认）；全站清闪另确认全部遥信变位告警，别的告警
+ * 不动；全站总复归全部告警确认并停响。画面上点控件经 systemFunctionRequested 走同一条路。 */
+bool checkSystemFunctions(TaskBar *bar, QString *error) {
+    using arp::canvas::SystemFunction;
+    SldView *sld = bar->sldView();
+    AlarmWindow *window = bar->findChild<AlarmWindow *>(QStringLiteral("alarm.window"));
+    QString elementId;
+    const QList<arp::canvas::PointBinding> &bindings = sld->document().sceneData().bindings();
+    for (int i = 0; i < bindings.size(); ++i) {
+        if (bindings.at(i).tableKind == arp::canvas::PointTableKind::RtDigital &&
+            bindings.at(i).signalId == 4) {
+            elementId = bindings.at(i).elementId;
+        }
+    }
+    if (window == nullptr || elementId.isEmpty()) {
+        return failWith(error, QObject::tr("系统量自检：找不到告警窗或关联遥信 4 的开关"));
+    }
+    window->model()->setFilter(AlarmCategory::Overview);
+    window->model()->ackAllVisible();
+    window->hide();
+    RecordingSoundSink sink;
+    bar->setSoundSink(&sink);
+    sink.lines.clear();
+    bar->runSystemFunction(static_cast<int>(SystemFunction::AccidentSoundTest));
+    bar->runSystemFunction(static_cast<int>(SystemFunction::AlarmSoundTest));
+    emit sld->systemFunctionRequested(static_cast<int>(SystemFunction::Silence));
+    const QStringList sounds = QStringList()
+                               << QStringLiteral("play accident 1")
+                               << QStringLiteral("play forecast 1") << QStringLiteral("stop");
+    if (sink.lines != sounds) {
+        bar->setSoundSink(nullptr);
+        return failWith(error, QObject::tr("事故试音、报警试音、清音发的声音命令不对：%1")
+                                   .arg(sink.lines.join(QStringLiteral(" | "))));
+    }
+
+    RecordingLiveSource &source = liveSource();
+    AlarmEvent accident;
+    accident.id = 900101;
+    accident.time = QDateTime::currentDateTime();
+    accident.text = QObject::tr("844 断路器 事故跳闸");
+    accident.category = AlarmCategory::Accident;
+    accident.signalId = 4;
+    AlarmEvent forecast;
+    forecast.id = 900102;
+    forecast.time = QDateTime::currentDateTime();
+    forecast.text = QObject::tr("直流母线电压越下限");
+    forecast.category = AlarmCategory::Forecast;
+    const SystemFunction steps[] = {SystemFunction::PictureClearFlash,
+                                    SystemFunction::StationClearFlash,
+                                    SystemFunction::StationReset};
+    for (int k = 0; k < 3; ++k) {
+        arp::realtime::LivePoint point;
+        point.value = k % 2 == 0 ? 0.0 : 1.0;
+        point.status = 0;
+        point.timeTag = QDateTime::currentMSecsSinceEpoch() + k;
+        point.unacked = true;
+        source.setDigital(4, point);
+        if (!waitUntil([bar, elementId]() { return bar->isSwitchUnconfirmed(elementId); }, 3000)) {
+            bar->setSoundSink(nullptr);
+            return failWith(error, QObject::tr("系统量自检：开关变位没有标为未确认"));
+        }
+        accident.id += 10;
+        forecast.id += 10;
+        bar->deliverAlarms(QList<AlarmEvent>() << accident << forecast);
+        sink.lines.clear();
+        bar->runSystemFunction(static_cast<int>(steps[k]));
+        const bool switchDone = !bar->isSwitchUnconfirmed(elementId);
+        const int accidents = window->model()->unackedCount(AlarmCategory::Accident);
+        const int forecasts = window->model()->unackedCount(AlarmCategory::Forecast);
+        const bool forecastAcked = steps[k] == SystemFunction::StationReset;
+        if (!switchDone || accidents != 0 || (forecasts == 0) != forecastAcked) {
+            bar->setSoundSink(nullptr);
+            return failWith(
+                error,
+                QObject::tr("系统量 %1 之后：开关%2确认，事故告警 %3 条、预告告警 %4 条未确认")
+                    .arg(static_cast<int>(steps[k]))
+                    .arg(switchDone ? QString() : QObject::tr("没"))
+                    .arg(accidents)
+                    .arg(forecasts));
+        }
+        if (forecastAcked && !sink.lines.contains(QStringLiteral("stop"))) {
+            bar->setSoundSink(nullptr);
+            return failWith(
+                error,
+                QObject::tr("全站总复归没有停响：%1").arg(sink.lines.join(QStringLiteral(" | "))));
+        }
+    }
+    window->model()->ackAllVisible();
+    bar->setSoundSink(nullptr);
+    return true;
+}
+
 void hoverAt(SldView *sld, const QPoint &viewPos) {
     QMouseEvent move(QEvent::MouseMove, viewPos, sld->canvasViewport()->mapToGlobal(viewPos),
                      Qt::NoButton, Qt::NoButton, Qt::NoModifier);
@@ -1308,18 +1402,18 @@ int runClientCheck()
     QApplication::processEvents();
 
     QString error;
-    const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error)
-                        && checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error)
-                        && checkMaintGate(&bar, &error) && checkStartMenu(&bar, &error)
-                        && checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error)
-                        && checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error)
-                        && checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error)
-                        && checkHistoryLink(&bar, &error) && checkTrendLink(&bar, &error)
-                        && checkAlarmSound(&bar, &error) && checkHoverCard(&bar, &error)
-                        && checkPanZoom(&bar, &error)
-                        && checkManual(&bar, &error) && checkWfMenu(&bar, &error)
-                        && checkUserDirectory(&error) && checkAlarmCategory(&error)
-                        && checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
+    const bool passed = checkStartup(&bar, &error) && checkLayout(&bar, screen, &error) &&
+                        checkStudioGate(&bar, &error) && checkLoginAndStudio(&bar, &error) &&
+                        checkMaintGate(&bar, &error) && checkStartMenu(&bar, &error) &&
+                        checkSessionPublish(&bar, &error) && checkRealtime(&bar, &error) &&
+                        checkReportDatabase(&bar, &error) && checkUnifiedUi(&bar, &error) &&
+                        checkSwitchConfirm(&bar, &error) && checkInterruption(&bar, &error) &&
+                        checkHistoryLink(&bar, &error) && checkTrendLink(&bar, &error) &&
+                        checkAlarmSound(&bar, &error) && checkSystemFunctions(&bar, &error) &&
+                        checkHoverCard(&bar, &error) && checkPanZoom(&bar, &error) &&
+                        checkManual(&bar, &error) && checkWfMenu(&bar, &error) &&
+                        checkUserDirectory(&error) && checkAlarmCategory(&error) &&
+                        checkManualPort(&bar, &error) && checkProcessGuard(&bar, &error);
 
     QTextStream out(stdout);
     out.setCodec("UTF-8");

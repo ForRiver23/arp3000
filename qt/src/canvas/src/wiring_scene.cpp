@@ -2,7 +2,9 @@
 
 #include "wiring_route.h"
 
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/name_label_item.h"
+#include "arp/canvas/shape_item.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/palette.h"
@@ -88,12 +90,13 @@ const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
 const qint64 kCurveStatGraId = 3003;
 
-/* 图元的旋转、翻转和缩放（宽高改过的按它与图形尺寸之比），绕图形中心。编辑画面另由编辑场景按同样的
+/* 图元的旋转、翻转和缩放（宽高改过的按它与图形尺寸之比；基本图形按自己的宽高画，不缩放），绕图形中心。编辑画面另由编辑场景按同样的
  * 算法设置；运行画面靠这里，与编辑时画得一样。 */
-QTransform elementTransform(const CanvasElement &element, const QRectF &rect) {
-    const qreal sx = element.width > 0.0 && rect.width() > 0.0 ? element.width / rect.width() : 1.0;
-    const qreal sy =
-        element.height > 0.0 && rect.height() > 0.0 ? element.height / rect.height() : 1.0;
+QTransform elementTransform(const CanvasElement &element, const QRectF &rect, bool scaled = true) {
+    const bool sizedX = scaled && element.width > 0.0 && rect.width() > 0.0;
+    const bool sizedY = scaled && element.height > 0.0 && rect.height() > 0.0;
+    const qreal sx = sizedX ? element.width / rect.width() : 1.0;
+    const qreal sy = sizedY ? element.height / rect.height() : 1.0;
     const QPointF c = rect.center();
     QTransform t;
     t.translate(c.x(), c.y());
@@ -101,6 +104,11 @@ QTransform elementTransform(const CanvasElement &element, const QRectF &rect) {
     t.scale((element.flipX ? -1.0 : 1.0) * sx, (element.flipY ? -1.0 : 1.0) * sy);
     t.translate(-c.x(), -c.y());
     return t;
+}
+
+// 「系统时间」控件显示的时刻。
+QString systemTimeText() {
+    return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd hh:mm:ss"));
 }
 
 // 没有 GRAID 的曲线元素，按图表类型补 GRAID，与曲线统计目录对齐。
@@ -673,6 +681,7 @@ void WiringScene::clearSceneItems()
 {
     clear();
     nodes_.clear();
+    shapes_.clear();
     wireRubberBand_ = 0;
     wireStartNode_ = 0;
     wireStartPort_ = -1;
@@ -698,8 +707,16 @@ void WiringScene::rebuildFromDocument()
         }
     }
     for (int i = 0; i < elements.size(); ++i) {
-        if (!unmonitored.contains(elements.at(i).layerId)) {
-            addNode(elements.at(i));
+        const CanvasElement &element = elements.at(i);
+        if (unmonitored.contains(element.layerId)) {
+            continue;
+        }
+        // 运行画面的基本图形用与编辑时同一个画法（数值框仍是图元，显示实时值）。
+        const QString shape = shapeKindOf(element);
+        if (runtimeLook_ && !shape.isEmpty() && shape != QLatin1String("analog")) {
+            addRuntimeShape(element);
+        } else {
+            addNode(element);
         }
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();
@@ -707,6 +724,32 @@ void WiringScene::rebuildFromDocument()
         addWireItem(wires.at(i));
     }
     refreshWires();
+}
+
+/* 运行画面上的基本图形：不能拖、不能选；控件的系统量里只显示的两项（系统时间、遥控性质）
+ * 把字换成当前的值。 */
+void WiringScene::addRuntimeShape(const CanvasElement &element) {
+    ShapeItem *item = new ShapeItem(element);
+    item->setRuntime(true);
+    item->setTransform(elementTransform(element, item->body(), false));
+    item->setOpacity(qBound(0, element.opacity, 100) / 100.0);
+    addItem(item);
+    shapes_.insert(element.id, item);
+    if (controlLinkOf(element) != ControlLink::System) {
+        return;
+    }
+    const SystemFunction function = systemFunctionOf(element);
+    if (function == SystemFunction::SystemTime) {
+        item->setDisplayText(systemTimeText());
+    } else if (function == SystemFunction::ControlNature) {
+        // 本系统遥控要核对操作人和监护人（control_dialog.h）；画面没开遥控允许时不能遥控。
+        const bool allowed = document_->sceneData().props().allowControl;
+        item->setDisplayText(allowed ? tr("监护遥控") : tr("禁止遥控"));
+    }
+}
+
+ShapeItem *WiringScene::runtimeShape(const QString &elementId) const {
+    return shapes_.value(elementId, nullptr);
 }
 
 NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
@@ -1018,6 +1061,13 @@ void WiringScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
     if (node == 0 && runtimeLook_ && label != 0) {
         node = label->node();
     }
+    // 运行画面上点控件（画面跳转、系统量）。
+    ShapeItem *shape = runtimeLook_ ? dynamic_cast<ShapeItem *>(hit) : nullptr;
+    if (node == 0 && shape != nullptr) {
+        selectedElementId_ = shape->elementId();
+        emit elementSelectionChanged(selectedElementId_);
+        return;
+    }
     if (node != 0) {
         selectedElementId_ = node->elementId();
         emit elementSelectionChanged(selectedElementId_);
@@ -1118,6 +1168,15 @@ void WiringScene::setFlashPhase(bool on)
     flashOn_ = on;
     for (NodeIndex::const_iterator it = nodes_.constBegin(); it != nodes_.constEnd(); ++it) {
         it.value()->setFlashPhase(on);
+    }
+    // 「系统时间」控件随闪烁相位（半秒）换一次字，秒数不落后。
+    for (QHash<QString, ShapeItem *>::const_iterator it = shapes_.constBegin();
+         it != shapes_.constEnd(); ++it) {
+        const CanvasElement &element = it.value()->element();
+        if (controlLinkOf(element) == ControlLink::System &&
+            systemFunctionOf(element) == SystemFunction::SystemTime) {
+            it.value()->setDisplayText(systemTimeText());
+        }
     }
 }
 

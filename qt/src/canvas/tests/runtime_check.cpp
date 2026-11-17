@@ -1,8 +1,10 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/name_label_item.h"
+#include "arp/canvas/shape_item.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/sld_refresher.h"
@@ -23,6 +25,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QTextStream>
 #include <QThread>
@@ -1050,6 +1053,93 @@ void checkChartSamples() {
            QStringLiteral("运行画面的实时曲线按 480×280 画整张图"));
 }
 
+/* 运行画面画基本图形（用户 2026-11-17，控件要在运行画面上能点）：文字、控件按编辑时的画法画，
+ * 不能拖、不能选；连了画面跳转或系统量的控件是手形光标；「系统时间」显示当前时刻并随闪烁相位
+ * 刷新；「遥控性质」按画面的遥控允许显示；点控件发出选择变化。 */
+void checkRuntimeShapes() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const QString layer = data.layers().first().id;
+    struct Row {
+        const char *id;
+        const char *shape;
+        int linkType;
+        SystemFunction function;
+        qreal x;
+    };
+    const Row rows[] = {
+        {"text", "text", 0, SystemFunction::SystemTime, 0.0},
+        {"jump", "button", 1, SystemFunction::SystemTime, 200.0},
+        {"clock", "button", 2, SystemFunction::SystemTime, 400.0},
+        {"nature", "button", 2, SystemFunction::ControlNature, 600.0},
+        {"reset", "button", 2, SystemFunction::StationReset, 800.0},
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        CanvasElement element;
+        element.id = QString::fromLatin1(rows[i].id);
+        element.layerId = layer;
+        element.kind = QLatin1String(kShapeKindPrefix) + QLatin1String(rows[i].shape);
+        element.label = QStringLiteral("控件");
+        element.x = rows[i].x;
+        element.y = 100.0;
+        element.style.linkType = rows[i].linkType;
+        element.style.targetPicId = rows[i].linkType == 1 ? 7 : 0;
+        element.style.systemFunction = static_cast<int>(rows[i].function);
+        data.elements().append(element);
+    }
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    bool all = true;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        ShapeItem *item = scene.runtimeShape(QString::fromLatin1(rows[i].id));
+        all = all && item != nullptr && !(item->flags() & QGraphicsItem::ItemIsMovable) &&
+              !(item->flags() & QGraphicsItem::ItemIsSelectable);
+    }
+    expect(all, QStringLiteral("运行画面画出文字和控件，不能拖、不能选"));
+    ShapeItem *text = scene.runtimeShape(QStringLiteral("text"));
+    ShapeItem *jump = scene.runtimeShape(QStringLiteral("jump"));
+    ShapeItem *clock = scene.runtimeShape(QStringLiteral("clock"));
+    ShapeItem *nature = scene.runtimeShape(QStringLiteral("nature"));
+    if (text == nullptr || jump == nullptr || clock == nullptr || nature == nullptr) {
+        return;
+    }
+    expect(
+        !text->hasCursor() && jump->hasCursor() && jump->cursor().shape() == Qt::PointingHandCursor,
+        QStringLiteral("连了画面跳转的控件是手形光标，文字不是"));
+    const QRegularExpression time(QStringLiteral("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}$"));
+    expect(time.match(clock->displayText()).hasMatch(),
+           QStringLiteral("「系统时间」控件显示当前时刻：") + clock->displayText());
+    clock->setDisplayText(QString());
+    scene.setFlashPhase(false);
+    expect(time.match(clock->displayText()).hasMatch(),
+           QStringLiteral("「系统时间」随闪烁相位刷新"));
+    expect(nature->displayText() == QStringLiteral("监护遥控"),
+           QStringLiteral("画面允许遥控时「遥控性质」显示监护遥控：") + nature->displayText());
+
+    QStringList clicked;
+    QObject::connect(&scene, &WiringScene::elementSelectionChanged,
+                     [&clicked](const QString &id) { clicked << id; });
+    QGraphicsSceneMouseEvent press(QEvent::GraphicsSceneMousePress);
+    press.setScenePos(jump->mapRectToScene(jump->body()).center());
+    press.setButton(Qt::LeftButton);
+    press.setButtons(Qt::LeftButton);
+    QCoreApplication::sendEvent(&scene, &press);
+    expect(clicked == QStringList(QStringLiteral("jump")), QStringLiteral("点控件发出选择变化"));
+
+    data.props().allowControl = false;
+    scene.setDocument(&document);
+    ShapeItem *refused = scene.runtimeShape(QStringLiteral("nature"));
+    expect(refused != nullptr && refused->displayText() == QStringLiteral("禁止遥控"),
+           QStringLiteral("画面不允许遥控时「遥控性质」显示禁止遥控"));
+    CanvasElement legacy;
+    legacy.kind = QLatin1String(kShapeKindPrefix) + QStringLiteral("button");
+    legacy.style.targetPicId = 3;
+    expect(controlLinkOf(legacy) == ControlLink::Picture,
+           QStringLiteral("只设了跳转画面的旧按钮照旧是画面跳转"));
+}
+
 /* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */
 int pixelsOfHue(const QImage &image, const QColor &color) {
     int count = 0;
@@ -1135,6 +1225,7 @@ int main(int argc, char **argv)
     checkManualMarks();
     checkEditOpenColor();
     checkChartSamples();
+    checkRuntimeShapes();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

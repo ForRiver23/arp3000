@@ -137,6 +137,9 @@ signals:
     void elementClicked(const QString &elementId);
     /* 单击画面跳转按钮（按钮的目标画面不为 0）：要换到 picId 这幅画面。 */
     void pictureRequested(qint64 picId);
+    /* 单击连了系统量的控件（全站总复归、试音、清音、清闪）：function 是 arp::canvas::SystemFunction
+     * 的值。只显示的两项（系统时间、遥控性质）不发。 */
+    void systemFunctionRequested(int function);
     /* 右键菜单选了人工操作：action 1 置数（value 是值）、2 取消置数、3 封锁、4 解除封锁。
      * 「置合」「置分」是置数 1、0。 */
     void manualRequested(const QString &elementId, int action, double value);

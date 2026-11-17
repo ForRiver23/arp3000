@@ -4,6 +4,7 @@
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/shape_item.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
 #include "arp/ui/symbol_colors.h"
@@ -55,64 +56,6 @@ CanvasElement *findElement(CanvasSceneData &data, const QString &id) {
     return nullptr;
 }
 
-/* 基本图形没给宽高时的缺省尺寸（场景单位）。 */
-QSizeF defaultShapeSize(const QString &shape) {
-    if (shape == QLatin1String("text")) {
-        return QSizeF(100.0, 24.0);
-    }
-    if (shape == QLatin1String("button")) {
-        return QSizeF(96.0, 28.0);
-    }
-    if (shape == QLatin1String("analog")) {
-        return QSizeF(96.0, 24.0);
-    }
-    if (shape == QLatin1String("ellipse") || shape == QLatin1String("arc")) {
-        return QSizeF(60.0, 60.0);
-    }
-    if (shape == QLatin1String("line")) {
-        return QSizeF(80.0, 0.0);
-    }
-    return QSizeF(80.0, 50.0);
-}
-
-bool usesPoints(const QString &shape) {
-    return shape == QLatin1String("line") || shape == QLatin1String("polyline") ||
-           shape == QLatin1String("polygon");
-}
-
-/* 折线类图形的顶点：没存顶点时按缺省尺寸给一组。 */
-QVector<QPointF> shapePoints(const CanvasElement &element, const QString &shape) {
-    if (!element.points.isEmpty()) {
-        return element.points;
-    }
-    const QSizeF size = defaultShapeSize(shape);
-    QVector<QPointF> points;
-    if (shape == QLatin1String("line")) {
-        points << QPointF(0.0, 0.0) << QPointF(size.width(), 0.0);
-    } else if (shape == QLatin1String("polyline")) {
-        points << QPointF(0.0, size.height()) << QPointF(size.width() / 2.0, 0.0)
-               << QPointF(size.width(), size.height());
-    } else {
-        points << QPointF(size.width() / 2.0, 0.0) << QPointF(size.width(), size.height())
-               << QPointF(0.0, size.height());
-    }
-    return points;
-}
-
-QSizeF shapeSize(const CanvasElement &element, const QString &shape) {
-    if (usesPoints(shape)) {
-        QRectF box;
-        const QVector<QPointF> points = shapePoints(element, shape);
-        for (int i = 0; i < points.size(); ++i) {
-            box = box.united(QRectF(points.at(i), QSizeF(0.001, 0.001)));
-        }
-        return box.size();
-    }
-    const QSizeF fallback = defaultShapeSize(shape);
-    return QSizeF(element.width > 0.0 ? element.width : fallback.width(),
-                  element.height > 0.0 ? element.height : fallback.height());
-}
-
 /* 绕 rect 中心的旋转与翻转，再按 scale 缩放。 */
 QTransform orientation(const QRectF &rect, int rotation, bool flipX, bool flipY, qreal sx, qreal sy) {
     const QPointF c = rect.center();
@@ -125,161 +68,6 @@ QTransform orientation(const QRectF &rect, int rotation, bool flipX, bool flipY,
 }
 
 }  // namespace
-
-/* 基本图形：直线、折线、矩形、圆角矩形、椭圆、圆弧、多边形、文字、图片、按钮、遥测数值框。 */
-class ShapeItem : public QGraphicsItem {
-public:
-    explicit ShapeItem(const CanvasElement &element)
-        : m_element(element), m_shape(shapeKindOf(element)) {
-        setFlags(ItemIsMovable | ItemIsSelectable | ItemSendsGeometryChanges);
-        setPos(element.x, element.y);
-        // 图元改了就整个重建，字的范围在这里量一次（boundingRect 调用极频繁）。
-        m_textBounds = measureText();
-    }
-
-    QString elementId() const { return m_element.id; }
-
-    /* 图元占的范围：存的外框；文字比外框大时连字一起算，选中框、控制点、鼠标命中都按它，
-     * 看得见的字都点得中，拖动时也不会把出框的字留在原处。 */
-    QRectF body() const {
-        return m_textBounds.isEmpty() ? frame() : frame().united(m_textBounds);
-    }
-
-    QRectF boundingRect() const override {
-        const qreal pad = qMax<qreal>(m_element.style.lineWidth, 1.0) + 4.0;
-        return body().adjusted(-pad, -pad, pad, pad);
-    }
-
-    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override {
-        Q_UNUSED(option);
-        Q_UNUSED(widget);
-        const ShapeStyle &style = m_element.style;
-        const QColor ink = style.lineColor.isValid() ? style.lineColor : arp::ui::SymbolColors::ink(true);
-        QPen pen(ink, style.lineWidth, static_cast<Qt::PenStyle>(qBound(1, style.lineStyle, 5)));
-        pen.setCosmetic(style.lineWidth <= 1.0);
-        painter->setPen(pen);
-        painter->setBrush(style.filled && style.fillColor.isValid() ? QBrush(style.fillColor) : QBrush());
-        const QRectF r = frame();
-        if (m_shape == QLatin1String("rect")) {
-            painter->drawRect(r);
-        } else if (m_shape == QLatin1String("roundrect")) {
-            painter->drawRoundedRect(r, 6.0, 6.0);
-        } else if (m_shape == QLatin1String("ellipse")) {
-            painter->drawEllipse(r);
-        } else if (m_shape == QLatin1String("arc")) {
-            painter->drawArc(r, qRound(style.startAngle * 16.0), qRound(style.spanAngle * 16.0));
-        } else if (m_shape == QLatin1String("line") || m_shape == QLatin1String("polyline")) {
-            painter->drawPolyline(shapePoints(m_element, m_shape));
-        } else if (m_shape == QLatin1String("polygon")) {
-            painter->drawPolygon(shapePoints(m_element, m_shape));
-        } else if (m_shape == QLatin1String("image")) {
-            const QPixmap pixmap(style.imagePath);
-            if (!pixmap.isNull()) {
-                painter->drawPixmap(r.toRect(), pixmap);
-            } else {
-                painter->drawRect(r);
-                painter->drawLine(r.topLeft(), r.bottomRight());
-                painter->drawLine(r.topRight(), r.bottomLeft());
-            }
-        } else if (m_shape == QLatin1String("button")) {
-            painter->setBrush(style.filled && style.fillColor.isValid() ? QBrush(style.fillColor)
-                                                                        : QBrush(QColor(48, 48, 48)));
-            painter->drawRoundedRect(r, 4.0, 4.0);
-        } else if (m_shape == QLatin1String("analog")) {
-            painter->drawRect(r);
-        }
-        QRectF textRect;
-        int align = 0;
-        const QString text = textLayout(&textRect, &align);
-        if (!text.isEmpty()) {
-            painter->setFont(textFont());
-            painter->setPen(style.textColor.isValid() ? style.textColor : ink);
-            painter->drawText(textRect, align, text);
-        }
-        if (isSelected()) {
-            painter->setPen(QPen(arp::ui::Palette::highlight().lighter(150), 1.0, Qt::DashLine));
-            painter->setBrush(Qt::NoBrush);
-            painter->drawRect(body().adjusted(-3.0, -3.0, 3.0, 3.0));
-        }
-    }
-
-protected:
-    QVariant itemChange(GraphicsItemChange change, const QVariant &value) override {
-        if (change == ItemPositionHasChanged) {
-            WiringScene *ws = qobject_cast<WiringScene *>(scene());
-            if (ws != nullptr) {
-                ws->syncElementPosition(m_element.id, pos().x(), pos().y());
-            }
-        }
-        return QGraphicsItem::itemChange(change, value);
-    }
-
-private:
-    /* 存的外框（直线类取顶点范围）。 */
-    QRectF frame() const {
-        if (usesPoints(m_shape)) {
-            QRectF box;
-            const QVector<QPointF> points = shapePoints(m_element, m_shape);
-            for (int i = 0; i < points.size(); ++i) {
-                box = box.united(QRectF(points.at(i), QSizeF(0.001, 0.001)));
-            }
-            return box;
-        }
-        return QRectF(QPointF(0.0, 0.0), shapeSize(m_element, m_shape));
-    }
-
-    /* 字号按场景单位给（磅数按 96 DPI 折成像素），量出来的范围和画出来的一致，不随屏幕 DPI 变。 */
-    QFont textFont() const {
-        const ShapeStyle &style = m_element.style;
-        QFont font(style.fontFamily.isEmpty() ? arp::ui::Metrics::fontFamily() : style.fontFamily);
-        const int points = style.fontPointSize > 0 ? style.fontPointSize : 12;
-        font.setPixelSize(qMax(1, qRound(points * 96.0 / 72.0)));
-        font.setBold(style.bold);
-        font.setItalic(style.italic);
-        font.setUnderline(style.underline);
-        return font;
-    }
-
-    /* 要画的字、画在哪个框里、怎么对齐；不画字的图形返回空串。 */
-    QString textLayout(QRectF *rect, int *align) const {
-        const QRectF r = frame();
-        if (m_shape == QLatin1String("text")) {
-            *rect = r;
-            *align = m_element.style.textAlign;
-            return m_element.label;
-        }
-        if (m_shape == QLatin1String("button")) {
-            *rect = r;
-            *align = Qt::AlignCenter;
-            return m_element.label;
-        }
-        if (m_shape == QLatin1String("analog")) {
-            // 编辑时显示格式本身，带上前后缀，对齐按属性窗里选的。
-            const ShapeStyle &style = m_element.style;
-            *rect = r.adjusted(4.0, 0.0, -4.0, 0.0);
-            *align =
-                style.textAlign != 0 ? style.textAlign : int(Qt::AlignRight | Qt::AlignVCenter);
-            const QString format =
-                style.valueFormat.isEmpty() ? QStringLiteral("##.###") : style.valueFormat;
-            return style.prefix + (style.showValue ? format : QString()) + style.suffix;
-        }
-        return QString();
-    }
-
-    QRectF measureText() const {
-        QRectF rect;
-        int align = 0;
-        const QString text = textLayout(&rect, &align);
-        if (text.isEmpty()) {
-            return QRectF();
-        }
-        return QFontMetricsF(textFont()).boundingRect(rect, align, text);
-    }
-
-    CanvasElement m_element;
-    QString m_shape;
-    QRectF m_textBounds;
-};
 
 /* 缩放控制点：八个，大小不随缩放变化。 */
 class ResizeHandle : public QGraphicsRectItem {
@@ -660,7 +448,7 @@ void EditorScene::endResize() {
         const QString shape = shapeKindOf(*e);
         const QPointF c = target.center();
         if (!shape.isEmpty()) {
-            if (usesPoints(shape)) {
+            if (shapeUsesPoints(shape)) {
                 const QSizeF old = shapeSize(*e, shape);
                 QVector<QPointF> points = shapePoints(*e, shape);
                 for (int p = 0; p < points.size(); ++p) {

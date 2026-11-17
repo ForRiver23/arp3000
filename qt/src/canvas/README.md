@@ -55,6 +55,8 @@
 - 未完成：线宽、线色、线型、填充色、字体等样式字段，以及图元的显示变换（旋转、翻转、缩放的绘制）由画布视图实现，依赖 L6 的外观规范；`WiringScene` 仍用自己的 `nextElementId()`，接入编辑器时要改用 `freshElementId()`，否则两边的 id 会冲突。
 - QTCONTENT 格式版本 9：图元增加 `width`、`height`、`rotation`、`flipX`、`flipY`、`groupId`、`locked`，版本 8 及以下仍可读。
 - QTCONTENT 格式版本 16：曲线元件的图表配置 `ChartElementConfig::style`（`chart_style.h` 的 `ChartStyle`：标题、曲线类型、图例位置、四种颜色、五个显示开关、横轴纵轴的最小值最大值刻度、各条曲线的名称颜色样式值类型刷新周期纵轴比例和关联遥测 `RTANALOG.YCSIGNALID`），不对应数据库列；没配过的按种类取缺省（`chartStyleOf`），图元库拖出来只有 GRAID 的也认得（`chartKindOf`）。
+- QTCONTENT 格式版本 17：控件（按钮）的动态数据连接 `ShapeStyle::linkType`、`systemFunction`（`control_action.h`：不连接、画面跳转、系统量；系统量八项），不对应数据库列；之前只设了 `targetPicId` 的按钮按画面跳转。
+- `shape_item`：基本图形的画法 `ShapeItem`（原在组态工具的编辑场景里），编辑画面和运行画面共用；运行画面（`WiringScene` 运行外观）用它画文字、控件等，数值框仍是图元（docs/ui/sld-runtime.md 8.2）。
 - `chart_painter`：曲线元件按图元宽高画整张图（`paintChart`），编辑时画示意数据（`sampleChartSeries`）。运行时 `compileBindings` 把曲线元件编成 `RuntimeKind::Chart`，`SldRefresher` 给实时曲线取样，经 `chartSampled` 交给 `WiringScene::applyChartSeries`（docs/ui/sld-runtime.md 5.1）。
 
 ## 合成夹具

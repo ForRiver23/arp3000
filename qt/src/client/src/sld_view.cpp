@@ -2,9 +2,11 @@
 
 #include "element_card.h"
 
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/sld_binding.h"
+#include "arp/canvas/shape_item.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/status_tone.h"
@@ -249,9 +251,17 @@ void SldView::onElementSelected(const QString &elementId)
         if (element.id != elementId) {
             continue;
         }
-        if (arp::canvas::shapeKindOf(element) == QLatin1String("button")
-            && element.style.targetPicId > 0) {
+        // 控件的动态数据连接（用户 2026-11-17，NS3000「动态数据连接」）：画面跳转或系统量。
+        const arp::canvas::ControlLink link = arp::canvas::controlLinkOf(element);
+        if (link == arp::canvas::ControlLink::Picture && element.style.targetPicId > 0) {
             emit pictureRequested(element.style.targetPicId);
+            return;
+        }
+        if (link == arp::canvas::ControlLink::System) {
+            const arp::canvas::SystemFunction function = arp::canvas::systemFunctionOf(element);
+            if (!arp::canvas::systemFunctionShowsText(function)) {
+                emit systemFunctionRequested(static_cast<int>(function));
+            }
             return;
         }
         break;
@@ -396,8 +406,13 @@ QString SldView::elementAtViewPos(const QPoint &viewPos) const {
 
 QPoint SldView::viewPosOf(const QString &elementId) const {
     const arp::canvas::NodeGraphicsItem *node = nodeOf(elementId);
-    return node != nullptr ? m_view->mapFromScene(node->sceneSymbolRect().center())
-                           : QPoint(-1, -1);
+    if (node != nullptr) {
+        return m_view->mapFromScene(node->sceneSymbolRect().center());
+    }
+    // 基本图形（控件、文字……）在运行画面上不是图元，按它自己的范围。
+    const arp::canvas::ShapeItem *shape = m_scene->runtimeShape(elementId);
+    return shape != nullptr ? m_view->mapFromScene(shape->mapRectToScene(shape->body()).center())
+                            : QPoint(-1, -1);
 }
 
 void SldView::setManualAllowed(bool allowed) { m_manualAllowed = allowed; }

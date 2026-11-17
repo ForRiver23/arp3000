@@ -28,7 +28,7 @@ enum class PropertyGroup {
     Text,      // 文字
     Stroke,    // 样式（线色、线宽、线型、填充）
     Image,     // 图片
-    Jump,      // 按钮（文字、跳转画面）
+    Jump,      // 控件（文字、动态数据连接：画面跳转或系统量）
     Link,      // 关联，标题见 linkTitle
     HideLink,  // 隐藏关联
 };

@@ -16,6 +16,7 @@
 #include "wf_service.h"
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/picture_store.h"
 #include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
@@ -326,6 +327,8 @@ TaskBar::TaskBar(QWidget *parent)
     });
     // 画面上的跳转按钮、空白处右键「返回上一幅画面」（sld-runtime 第 8 节）。
     connect(m_sld, &SldView::pictureRequested, this, [this](qint64 picId) { showPicture(picId); });
+    connect(m_sld, &SldView::systemFunctionRequested, this,
+            [this](int function) { runSystemFunction(function); });
     m_sld->setBlankMenu([this](QMenu *menu) {
         if (m_pictureNav->back.isEmpty()) {
             return;
@@ -1770,6 +1773,58 @@ bool TaskBar::confirmSwitch(const QString &elementId)
         m_alarms->model()->ackSignals(points);
     }
     return true;
+}
+
+int TaskBar::clearPictureFlash() {
+    if (m_refresher == nullptr) {
+        return 0;
+    }
+    int confirmed = 0;
+    const QList<arp::canvas::CanvasElement> &elements = m_sld->document().sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (m_refresher->stateOf(elements.at(i).id).unconfirmed &&
+            confirmSwitch(elements.at(i).id)) {
+            ++confirmed;
+        }
+    }
+    return confirmed;
+}
+
+bool TaskBar::runSystemFunction(int function) {
+    switch (static_cast<arp::canvas::SystemFunction>(function)) {
+        case arp::canvas::SystemFunction::Silence:
+            if (m_sound != nullptr) {
+                m_sound->silence();
+            }
+            return m_sound != nullptr;
+        case arp::canvas::SystemFunction::AccidentSoundTest:
+        case arp::canvas::SystemFunction::AlarmSoundTest:
+            if (m_sound != nullptr) {
+                const bool accident = static_cast<arp::canvas::SystemFunction>(function) ==
+                                      arp::canvas::SystemFunction::AccidentSoundTest;
+                m_sound->testSound(accident ? SoundLevel::Accident : SoundLevel::Forecast);
+            }
+            return m_sound != nullptr;
+        case arp::canvas::SystemFunction::PictureClearFlash:
+            clearPictureFlash();
+            return true;
+        case arp::canvas::SystemFunction::StationClearFlash:
+            // 全站的遥信变位告警确认时，COS 写确认队列，各画面上的变位随之确认（闪烁停下）。
+            clearPictureFlash();
+            onAlarmAckRequested(m_alarms->model()->ackAll(true));
+            return true;
+        case arp::canvas::SystemFunction::StationReset:
+            clearPictureFlash();
+            onAlarmAckRequested(m_alarms->model()->ackAll(false));
+            if (m_sound != nullptr) {
+                m_sound->silence();
+            }
+            return true;
+        case arp::canvas::SystemFunction::SystemTime:
+        case arp::canvas::SystemFunction::ControlNature:
+            break;
+    }
+    return false;
 }
 
 void TaskBar::onSwitchClicked(const QString &elementId)

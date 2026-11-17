@@ -86,7 +86,8 @@ ElementProfile shapeProfile(const QString &shape) {
         return profile;
     }
     if (shape == QLatin1String("button")) {
-        profile.title = trProfile("画面跳转按钮");
+        // 控件：照 NS3000「动态数据连接」连画面跳转或系统量（用户 2026-11-17）。
+        profile.title = trProfile("控件");
         profile.groups << PropertyGroup::Jump << PropertyGroup::Graphic << PropertyGroup::HideLink;
         profile.graphicButtons = true;
         return profile;

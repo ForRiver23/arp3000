@@ -5,6 +5,7 @@
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/control_action.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
@@ -1413,6 +1414,75 @@ void checkChartConfig(arp::canvas::PicturePage *page) {
     settle();
 }
 
+/* 控件的动态数据连接（用户 2026-11-17，NS3000「动态数据连接」）：类型有不连接、画面跳转、系统量；
+ * 系统量的参数是八项；选全站清闪确定后写进画面；换回画面跳转时参数列画面。 */
+void checkControlLink(arp::canvas::PicturePage *page) {
+    const QString id = page->insertShape(QStringLiteral("button"), QPointF(700.0, 500.0));
+    settle();
+    QDialog *dialog = openElementDialog(page, id);
+    QComboBox *type = dialog == nullptr
+                          ? nullptr
+                          : dialog->findChild<QComboBox *>(QStringLiteral("control.type"));
+    QComboBox *parameter =
+        dialog == nullptr ? nullptr
+                          : dialog->findChild<QComboBox *>(QStringLiteral("control.parameter"));
+    expect(dialog != nullptr && dialog->windowTitle() == QStringLiteral("控件") &&
+               type != nullptr && parameter != nullptr && type->count() == 3 &&
+               !parameter->isEnabled(),
+           QStringLiteral("控件的属性窗有连接类型（三种）和参数，缺省不连接、参数不能选"));
+    if (dialog == nullptr || type == nullptr || parameter == nullptr) {
+        closeDialog(dialog);
+        page->editor()->undoStack()->undo();
+        settle();
+        return;
+    }
+    type->setCurrentIndex(type->findText(QStringLiteral("系统量")));
+    emit type->activated(type->currentIndex());
+    QStringList functions;
+    for (int i = 0; i < parameter->count(); ++i) {
+        functions << parameter->itemText(i);
+    }
+    expect(functions == QStringList() << QStringLiteral("系统时间") << QStringLiteral("遥控性质")
+                                      << QStringLiteral("全站总复归") << QStringLiteral("事故试音")
+                                      << QStringLiteral("报警试音") << QStringLiteral("清音")
+                                      << QStringLiteral("画面清闪") << QStringLiteral("全站清闪"),
+           QStringLiteral("系统量的参数是八项：") + functions.join(QLatin1Char(' ')));
+    parameter->setCurrentIndex(parameter->findText(QStringLiteral("全站清闪")));
+    click(dialog, "element.ok");
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::CanvasElement *element = nullptr;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == id) {
+            element = &data.elements().at(i);
+        }
+    }
+    expect(element != nullptr &&
+               arp::canvas::controlLinkOf(*element) == arp::canvas::ControlLink::System &&
+               arp::canvas::systemFunctionOf(*element) ==
+                   arp::canvas::SystemFunction::StationClearFlash,
+           QStringLiteral("选了系统量「全站清闪」写进画面"));
+    dialog = openElementDialog(page, id);
+    type = dialog == nullptr ? nullptr
+                             : dialog->findChild<QComboBox *>(QStringLiteral("control.type"));
+    parameter = dialog == nullptr
+                    ? nullptr
+                    : dialog->findChild<QComboBox *>(QStringLiteral("control.parameter"));
+    if (type != nullptr && parameter != nullptr) {
+        expect(type->currentText() == QStringLiteral("系统量") &&
+                   parameter->currentText() == QStringLiteral("全站清闪"),
+               QStringLiteral("再打开属性窗显示系统量「全站清闪」"));
+        type->setCurrentIndex(type->findText(QStringLiteral("画面跳转")));
+        emit type->activated(type->currentIndex());
+        expect(parameter->isEnabled() && parameter->findText(QStringLiteral("全站清闪")) < 0,
+               QStringLiteral("换成画面跳转时参数列画面"));
+    }
+    closeDialog(dialog);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    page->editor()->undoStack()->undo();
+    page->editor()->undoStack()->undo();
+    settle();
+}
+
 void checkDialogKinds(arp::canvas::PicturePage *page) {
     struct Kind {
         qint64 graId;
@@ -1438,7 +1508,7 @@ void checkDialogKinds(arp::canvas::PicturePage *page) {
         {arp::symbols::SymbolKindHistCurve, "", "历史曲线", 2, true},
         {arp::symbols::SymbolKindStatChart, "", "统计图", 2, true},
         {0, "text", "文字", 1, false},
-        {0, "button", "画面跳转按钮", 1, false},
+        {0, "button", "控件", 1, false},
         {0, "image", "图片", 1, false},
         {0, "rect", "矩形", 2, false},
         {0, "line", "直线", 2, false},
@@ -1489,6 +1559,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkAnalogDialog(app, window, page);
     checkDialogKinds(page);
     checkChartConfig(page);
+    checkControlLink(page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();

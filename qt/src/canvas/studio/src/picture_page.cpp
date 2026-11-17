@@ -375,7 +375,7 @@ void PicturePage::buildActions() {
                   {"polygon", "多边形", IconKind::ShapePolygon},
                   {"text", "文字", IconKind::ShapeText},
                   {"image", "图片", IconKind::ShapeImage},
-                  {"button", "按钮（画面跳转）", IconKind::ShapeButton},
+                  {"button", "控件（画面跳转、系统功能）", IconKind::ShapeButton},
                   {"analog", "遥测文本框", IconKind::ShapeValue}};
     for (size_t i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
         const QString shape = QLatin1String(shapes[i].shape);
@@ -667,7 +667,7 @@ QString PicturePage::insertShape(const QString &shape, const QPointF &scenePos) 
     if (shape == QLatin1String("text")) {
         element.label = trPage("文字");
     } else if (shape == QLatin1String("button")) {
-        element.label = trPage("按钮");
+        element.label = trPage("控件");
     } else if (shape == QLatin1String("analog")) {
         element.style.valueFormat = QStringLiteral("##.###");
         element.style.textAlign = Qt::AlignRight | Qt::AlignVCenter;

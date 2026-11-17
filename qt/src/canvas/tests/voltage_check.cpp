@@ -341,14 +341,16 @@ void checkEditor() {
     expect(editor.undoStack()->count() == 1, QStringLiteral("识别与修改同在一条撤销记录里"));
 }
 
-/* 把单图元画面的第 13 版内容改成第 12 版：去掉元素末尾的两个标志，版本号改成 12。 */
+/* 把单图元画面的内容改成第 12 版：去掉元素末尾第 13 版的两个标志和之后各版加的字段（第 16 版
+ * 有没有图表配置一个字节、第 17 版控件连接两个 32 位整数），版本号改成 12。 */
 QByteArray asVersion12(const CanvasElement &element) {
     CanvasSceneData empty;
     const int tail = empty.toQtContent().size() - 16;  // 魔数、版本、图层数、图元数之后的部分
+    const int after13 = 1 + 4 + 4;
     CanvasSceneData one;
     one.elements() << element;
     QByteArray bytes = one.toQtContent();
-    bytes.remove(bytes.size() - tail - 2, 2);
+    bytes.remove(bytes.size() - tail - after13 - 2, after13 + 2);
     QDataStream stream(&bytes, QIODevice::ReadWrite);
     stream.setVersion(QDataStream::Qt_5_0);
     stream.device()->seek(4);

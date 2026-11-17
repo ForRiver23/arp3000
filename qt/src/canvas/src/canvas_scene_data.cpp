@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 16;
+const quint32 CanvasSceneData::kFormatVersion = 17;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -253,6 +253,16 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
                 readChartStyle(stream, &element.chart.style);
             }
         }
+        // 第 17 版加控件的动态数据连接；之前的按钮设了跳转画面的就是画面跳转。
+        if (version >= 17) {
+            qint32 linkType = 0;
+            qint32 systemFunction = 0;
+            stream >> linkType >> systemFunction;
+            element.style.linkType = linkType;
+            element.style.systemFunction = systemFunction;
+        } else if (element.style.targetPicId > 0) {
+            element.style.linkType = 1;
+        }
         elements_.append(element);
     }
 
@@ -361,6 +371,8 @@ QByteArray CanvasSceneData::toQtContent() const
         if (hasStyle) {
             writeChartStyle(stream, element.chart.style);
         }
+        stream << static_cast<qint32>(element.style.linkType)
+               << static_cast<qint32>(element.style.systemFunction);
     }
 
     stream << static_cast<qint32>(wires_.size());

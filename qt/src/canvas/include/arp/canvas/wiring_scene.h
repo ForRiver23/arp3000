@@ -25,6 +25,7 @@ namespace canvas {
 
 class NameLabelItem;
 class NodeGraphicsItem;
+class ShapeItem;
 
 class WiringScene : public QGraphicsScene {
     Q_OBJECT
@@ -74,6 +75,8 @@ public:
     bool darkCanvas() const { return darkCanvas_; }
     // 运行时按决策结果更新一个图元；只重画这个图元。
     void applyDisplayState(const DisplayState &state);
+    // 运行画面上的基本图形（控件的系统量、自检用）；没有返回空。
+    ShapeItem *runtimeShape(const QString &elementId) const;
     // 曲线元件的运行数据（刷新器的 chartSampled 接到这里）。
     void applyChartSeries(const QString &elementId, const QList<arp::canvas::ChartSeries> &series,
                           qint64 endMs);
@@ -105,6 +108,7 @@ private:
     void clearSceneItems();
     // 按图元数据建一个图元和它的名称标注（基本图形没有名称标注），加进场景。
     NodeGraphicsItem *addNode(const CanvasElement &element);
+    void addRuntimeShape(const CanvasElement &element);
     // 编辑画面上单独拖动了名称标注：把偏移写回画面数据。
     void syncNameLabel(const QString &elementId, const NameLabel &label);
     NodeGraphicsItem *findNode(const QString &elementId) const;
@@ -130,6 +134,8 @@ private:
     QImage backgroundImage_;
     // 运行刷新每次按图元号找图元，整屏变状态时逐个遍历场景会随图元数平方增长。
     NodeIndex nodes_;
+    // 运行画面上的基本图形（文字、矩形、控件……），编辑画面由编辑场景另画。
+    QHash<QString, ShapeItem *> shapes_;
     QHash<int, QHash<qint64, QString> > pointNames_;
     bool symbolNamesVisible_;
     int idCounter_;

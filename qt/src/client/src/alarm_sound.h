@@ -104,6 +104,10 @@ public:
     void eventsArrived(const QList<AlarmEvent> &events);
     void setMuted(bool muted);
     bool isMuted() const;
+    /* 清音（画面控件）：停下正在响的声音，不改静音设置；之后新来的告警照常响。 */
+    void silence();
+    /* 试音（画面控件的事故试音、报警试音）：这一级按设置的声音响一遍；静音时声音进程不响。 */
+    void testSound(SoundLevel level);
     /* 正在响的级别；预告响完 3 遍后仍算在响，直到确认。 */
     SoundLevel playingLevel() const;
     /* 有没有开了自动弹出的级别还有未确认的告警。 */

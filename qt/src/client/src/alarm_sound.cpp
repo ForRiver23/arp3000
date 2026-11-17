@@ -238,6 +238,16 @@ void AlarmSoundController::setMuted(bool muted) {
 
 bool AlarmSoundController::isMuted() const { return m_settings->muted(); }
 
+void AlarmSoundController::silence() {
+    m_sink->send(arp::soundplay::SoundCommand::stop());
+    m_playing = SoundLevel::None;
+}
+
+void AlarmSoundController::testSound(SoundLevel level) {
+    const LevelSetting setting = m_settings->level(level);
+    m_sink->send(arp::soundplay::SoundCommand::play(level, 1, setting.file));
+}
+
 SoundLevel AlarmSoundController::playingLevel() const { return m_playing; }
 
 bool AlarmSoundController::wantsPopup() const {
