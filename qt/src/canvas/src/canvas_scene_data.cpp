@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 17;
+const quint32 CanvasSceneData::kFormatVersion = 18;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -263,6 +263,16 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         } else if (element.style.targetPicId > 0) {
             element.style.linkType = 1;
         }
+        // 第 18 版加变压器绕组的接线方式；之前的不画。
+        if (version >= 18) {
+            qint32 high = 0;
+            qint32 middle = 0;
+            qint32 low = 0;
+            stream >> high >> middle >> low;
+            element.windingHigh = high;
+            element.windingMiddle = middle;
+            element.windingLow = low;
+        }
         elements_.append(element);
     }
 
@@ -373,6 +383,9 @@ QByteArray CanvasSceneData::toQtContent() const
         }
         stream << static_cast<qint32>(element.style.linkType)
                << static_cast<qint32>(element.style.systemFunction);
+        stream << static_cast<qint32>(element.windingHigh)
+               << static_cast<qint32>(element.windingMiddle)
+               << static_cast<qint32>(element.windingLow);
     }
 
     stream << static_cast<qint32>(wires_.size());

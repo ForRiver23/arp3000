@@ -10,6 +10,7 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/symbol_colors.h"
 #include "arp/ui/text_role.h"
@@ -279,6 +280,9 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_linkType(nullptr),
       m_target(nullptr) {
     setObjectName(QStringLiteral("element.dialog"));
+    m_windings[0] = nullptr;
+    m_windings[1] = nullptr;
+    m_windings[2] = nullptr;
     // 模态：开着时不能动画布，确定、取消关掉后才回到画布（用户 2026-11-13 要求）。
     setWindowModality(Qt::WindowModal);
     load();
@@ -518,7 +522,32 @@ QGroupBox *ElementDialog::buildDeviceGroup(QWidget *parent) {
         m_handcart->setChecked(m_element.handcart);
         form->addRow(QString(), m_handcart);
     }
+    if (m_profile.windings > 0) {
+        addWindingRows(form, group);
+    }
     return group;
+}
+
+/* 变压器各侧的接线方式（用户 2026-11-17）：无、星形 Y、星形带中性点 YN、三角形 Δ，画在绕组圆里。 */
+void ElementDialog::addWindingRows(QFormLayout *form, QWidget *group) {
+    const int values[] = {m_element.windingHigh, m_element.windingMiddle, m_element.windingLow};
+    const char *names[] = {"device.windingHigh", "device.windingMiddle", "device.windingLow"};
+    const QString titles[] = {trDialog("高压侧接线："), trDialog("中压侧接线："),
+                              trDialog("低压侧接线：")};
+    for (int side = 0; side < 3; ++side) {
+        if (side == 1 && m_profile.windings < 3) {
+            continue;
+        }
+        QComboBox *combo = new QComboBox(group);
+        combo->setObjectName(QLatin1String(names[side]));
+        combo->addItem(trDialog("无"), int(symbols::WindingNone));
+        combo->addItem(trDialog("星形 Y"), int(symbols::WindingY));
+        combo->addItem(trDialog("星形带中性点 YN"), int(symbols::WindingYn));
+        combo->addItem(trDialog("三角形 Δ"), int(symbols::WindingDelta));
+        combo->setCurrentIndex(qMax(0, combo->findData(values[side])));
+        form->addRow(titles[side], combo);
+        m_windings[side] = combo;
+    }
 }
 
 QGroupBox *ElementDialog::buildValueGroup(QWidget *parent) {
@@ -1355,6 +1384,12 @@ void ElementDialog::collect() {
     }
     if (m_handcart != nullptr) {
         m_element.handcart = m_handcart->isChecked();
+    }
+    int *windings[] = {&m_element.windingHigh, &m_element.windingMiddle, &m_element.windingLow};
+    for (int side = 0; side < 3; ++side) {
+        if (m_windings[side] != nullptr) {
+            *windings[side] = m_windings[side]->currentData().toInt();
+        }
     }
     if (m_format != nullptr) {
         ShapeStyle &style = m_element.style;

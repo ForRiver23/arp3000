@@ -84,9 +84,38 @@ bool PointIndex::bayOf(PointTableKind kind, qint64 signalId, qint64 *bayId) cons
     return true;
 }
 
+bool isPassiveEquipment(qint64 graId) {
+    switch (graId) {
+        case arp::symbols::SymbolKindTransformer2:
+        case arp::symbols::SymbolKindTransformer3:
+        case arp::symbols::SymbolKindStationTransformer:
+        case arp::symbols::SymbolKindGroundingTransformer:
+        case arp::symbols::SymbolKindOltcTransformer:
+        case arp::symbols::SymbolKindBusbar:
+        case arp::symbols::SymbolKindCurrentTransformer:
+        case arp::symbols::SymbolKindVoltageTransformer:
+        case arp::symbols::SymbolKindArrester:
+        case arp::symbols::SymbolKindCapacitor:
+        case arp::symbols::SymbolKindReactor:
+        case arp::symbols::SymbolKindFeeder:
+        case arp::symbols::SymbolKindGroundWire:
+            return true;
+        default:
+            break;
+    }
+    return false;
+}
+
 bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *reason)
 {
     const qint64 graId = element.graId;
+    if (shapeKindOf(element).isEmpty() && isPassiveEquipment(graId)) {
+        if (reason != 0) {
+            *reason = canvasTr("「%1」是无源一次设备，不关联数据点，颜色按接线的电压等级。")
+                          .arg(element.label.isEmpty() ? element.kind : element.label);
+        }
+        return false;
+    }
     bool allowed = false;
     QString accepts;
     if (graId == arp::symbols::SymbolKindRemoteLocal) {

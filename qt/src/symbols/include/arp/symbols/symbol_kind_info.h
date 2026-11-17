@@ -49,6 +49,8 @@ public:
     // 编辑画面和图元库里画这个种类用的状态（用户 2026-11-17「元件应该默认在编辑时显示分的颜色」）：
     // 有分、合位置的（开关、压板、五防、投入退出）按「分」画（绿），其余按 Normal。
     static SymbolState editState(SymbolKind kind);
+    // 变压器的绕组数（画接线方式用）：双绕组、站用变、接地变、有载调压为 2，三绕组为 3，其余 0。
+    static int windingCount(SymbolKind kind);
 };
 
 } // namespace symbols

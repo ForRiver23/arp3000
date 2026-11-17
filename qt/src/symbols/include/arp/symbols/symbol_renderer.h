@@ -15,6 +15,10 @@ namespace symbols {
 
 // 绘制环境。缺省是浅色底（draw 的白纸）；运行画面（主接线图）是黑底，传 onDark。
 // 颜色规则见 docs/ui/sld-style.md。
+// 变压器绕组的接线方式（用户 2026-11-17「缺失接线方式选择导致无法显示 Y 还是三角接线」）。
+// 按整数存在画面内容里（CanvasElement::windingHigh 等，格式版本 18）。
+enum WindingConnection { WindingNone = 0, WindingY = 1, WindingYn = 2, WindingDelta = 3 };
+
 struct SymbolLook
 {
     SymbolLook()
@@ -26,6 +30,9 @@ struct SymbolLook
           lineScale(1.0),
           lineStyle(1)
     {
+        windings[0] = WindingNone;
+        windings[1] = WindingNone;
+        windings[2] = WindingNone;
     }
 
     bool onDark;
@@ -47,6 +54,9 @@ struct SymbolLook
     // （用户 2026-11-17「线宽线形需要能够配置」）。只用于一次设备和新能源这类线条图元；仪表类图元不变。
     qreal lineScale;
     int lineStyle;
+    // 变压器各侧绕组的接线方式（WindingConnection）：0 高压侧、1 中压侧（三绕组）、2 低压侧。
+    // 画在各自的绕组圆里；双绕组只用 0 和 2。
+    int windings[3];
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。

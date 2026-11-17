@@ -1,5 +1,6 @@
 #include "element_profile.h"
 
+#include "arp/canvas/scene_association.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 
@@ -141,6 +142,16 @@ ElementProfile elementProfile(const CanvasElement &element) {
                                                : QList<PointTableKind>()
                                                      << PointTableKind::RtDigital
                                                      << PointTableKind::RtAnalog;
+        profile.windings =
+            symbols::SymbolKindTable::windingCount(static_cast<symbols::SymbolKind>(graId));
+        if (isPassiveEquipment(graId)) {
+            // 无源一次设备不关联数据点，没有决策页；颜色按接线识别的电压等级（用户 2026-11-17）。
+            profile.tabs = QList<PropertyTab>() << PropertyTab::Basic;
+            profile.groups = QList<PropertyGroup>()
+                             << PropertyGroup::Device << PropertyGroup::Graphic
+                             << PropertyGroup::HideLink;
+            profile.linkKinds.clear();
+        }
         return profile;
     }
     switch (graId) {

@@ -82,7 +82,34 @@ void paintEarthingSwitch(ShapeContext &ctx)
 }
 
 // 双绕组变压器：两个相交的圆，上为高压、下为低压，各取本侧电压色。
-void paintTransformer2(ShapeContext &ctx)
+// 绕组接线方式画在绕组圆里、避开两圆相交处（用户 2026-11-17）：Y 是三根 120° 的线；YN 在 Y 的
+// 中性点往下引一段，末端一长一短两道横线（中性点接地）；Δ 是正三角形。size 是符号外接圆半径。
+void paintWinding(ShapeContext &ctx, qreal cx, qreal cy, qreal size, int connection,
+                  const QColor &color)
+{
+    const qreal dx = size * 0.866;
+    const qreal dy = size * 0.5;
+    const qreal thin = 0.7;
+    if (connection == WindingY || connection == WindingYn) {
+        ctx.line(cx, cy, cx, cy - size, color, thin);
+        ctx.line(cx, cy, cx - dx, cy + dy, color, thin);
+        ctx.line(cx, cy, cx + dx, cy + dy, color, thin);
+        if (connection == WindingYn) {
+            // 中性点往下引出，末端两道一长一短的横线（接地），比两条下斜的腿窄。
+            const qreal end = cy + size * 0.95;
+            ctx.line(cx, cy, cx, end, color, thin);
+            ctx.line(cx - size * 0.32, end, cx + size * 0.32, end, color, thin);
+            ctx.line(cx - size * 0.14, end + size * 0.22, cx + size * 0.14, end + size * 0.22,
+                     color, thin);
+        }
+    } else if (connection == WindingDelta) {
+        ctx.line(cx, cy - size, cx - dx, cy + dy, color, thin);
+        ctx.line(cx - dx, cy + dy, cx + dx, cy + dy, color, thin);
+        ctx.line(cx + dx, cy + dy, cx, cy - size, color, thin);
+    }
+}
+
+void paintTransformer2(ShapeContext &ctx, const SymbolLook &look)
 {
     const QColor high = ctx.ink();
     const QColor low = ctx.lowSideInk();
@@ -90,9 +117,11 @@ void paintTransformer2(ShapeContext &ctx)
     ctx.circle(50, 38, 19, high);
     ctx.circle(50, 62, 19, low);
     ctx.line(50, 81, 50, 100, low);
+    paintWinding(ctx, 50, 32, 7, look.windings[0], high);
+    paintWinding(ctx, 50, 69, 7, look.windings[2], low);
 }
 
-void paintTransformer3(ShapeContext &ctx)
+void paintTransformer3(ShapeContext &ctx, const SymbolLook &look)
 {
     const QColor ink = ctx.ink();
     ctx.line(50, 0, 50, 18, ink);
@@ -101,6 +130,9 @@ void paintTransformer3(ShapeContext &ctx)
     ctx.circle(66, 62, 16, ink);
     ctx.line(34, 78, 34, 100, ink);
     ctx.line(66, 78, 66, 100, ink);
+    paintWinding(ctx, 50, 29, 6, look.windings[0], ink);
+    paintWinding(ctx, 30, 65, 6, look.windings[1], ink);
+    paintWinding(ctx, 70, 65, 6, look.windings[2], ink);
 }
 
 // 母线：整块实心。额定电压有配色时用电压色，检修与通讯中断时换成状态色。
@@ -391,16 +423,16 @@ void paintGroundWire(ShapeContext &ctx)
 }
 
 // 站用变：双绕组变压器加一个低压引出的小方块，表示站用负荷。
-void paintStationTransformer(ShapeContext &ctx)
+void paintStationTransformer(ShapeContext &ctx, const SymbolLook &look)
 {
     const QColor low = ctx.lowSideInk();
-    paintTransformer2(ctx);
+    paintTransformer2(ctx, look);
     ctx.line(69, 62, 82, 62, low);
     ctx.rect(82, 57, 10, 10, low);
 }
 
 // 接地变：双绕组变压器，低压中性点接地。
-void paintGroundingTransformer(ShapeContext &ctx)
+void paintGroundingTransformer(ShapeContext &ctx, const SymbolLook &look)
 {
     const QColor high = ctx.ink();
     const QColor low = ctx.lowSideInk();
@@ -409,13 +441,15 @@ void paintGroundingTransformer(ShapeContext &ctx)
     ctx.circle(50, 62, 19, low);
     ctx.line(50, 81, 50, 86, low);
     earthSymbol(ctx, 86);
+    paintWinding(ctx, 50, 32, 7, look.windings[0], high);
+    paintWinding(ctx, 50, 68, 6, look.windings[2], low);
 }
 
 // 有载调压：双绕组变压器加一个斜箭头，表示分接头可调。
-void paintOltcTransformer(ShapeContext &ctx)
+void paintOltcTransformer(ShapeContext &ctx, const SymbolLook &look)
 {
     const QColor ink = ctx.ink();
-    paintTransformer2(ctx);
+    paintTransformer2(ctx, look);
     ctx.line(66, 36, 80, 36, ink);
     ctx.line(80, 36, 80, 18, ink);
     ctx.line(80, 18, 72, 28, ink);
@@ -437,10 +471,10 @@ void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &loo
         paintEarthingSwitch(ctx);
         break;
     case SymbolKindTransformer2:
-        paintTransformer2(ctx);
+        paintTransformer2(ctx, look);
         break;
     case SymbolKindTransformer3:
-        paintTransformer3(ctx);
+        paintTransformer3(ctx, look);
         break;
     case SymbolKindBusbar:
         paintBusbar(ctx, look.voltageKv);
@@ -497,13 +531,13 @@ void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &loo
         paintGroundWire(ctx);
         break;
     case SymbolKindStationTransformer:
-        paintStationTransformer(ctx);
+        paintStationTransformer(ctx, look);
         break;
     case SymbolKindGroundingTransformer:
-        paintGroundingTransformer(ctx);
+        paintGroundingTransformer(ctx, look);
         break;
     case SymbolKindOltcTransformer:
-        paintOltcTransformer(ctx);
+        paintOltcTransformer(ctx, look);
         break;
     default:
         break;

@@ -153,6 +153,11 @@ struct CanvasElement {
     // 运行画面直接用。第 13 版之前的画面读进来：电压为 0 的按自动，非 0 的按手工。
     bool voltageAuto = true;
     bool lowVoltageAuto = true;
+    // 格式版本 18 起：变压器各侧绕组的接线方式（symbols::WindingConnection：
+    // 0 无、1 Y、2 YN、3 Δ），画在绕组圆里（用户 2026-11-17）。双绕组只用高压侧和低压侧。
+    int windingHigh = 0;
+    int windingMiddle = 0;
+    int windingLow = 0;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

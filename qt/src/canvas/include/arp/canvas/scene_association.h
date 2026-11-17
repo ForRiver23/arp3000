@@ -39,8 +39,14 @@ private:
     QHash<int, QHash<qint64, qint64> > m_bays;
 };
 
-/* 图元能接受的点表。开关类（图形种类 1、2、3）只接遥信；四遥显示各接自己的点表。 */
+/* 图元能接受的点表。开关类（图形种类 1、2、3）只接遥信；四遥显示各接自己的点表；
+ * 无源一次设备（isPassiveEquipment）什么点都不接。 */
 bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *reason);
+
+/* 无源一次设备：变压器（双绕组、三绕组、站用变、接地变、有载调压）、母线、电流互感器、电压互感器、
+ * 避雷器、电容器、电抗器、馈线、地线。没有自己的状态，不关联数据点，颜色按接线识别的电压等级
+ * （用户 2026-11-17「这类都无需关联数据绑定，只关联高低压两侧接线用于颜色确定」）。 */
+bool isPassiveEquipment(qint64 graId);
 
 /* 控制点的通道（用户 2026-11-17「遥控遥调元件没有区分通道」）：RTCONTROL.CONTROLTYPE 0～3 是遥控
  * （单点、双点、Modbus 线圈 / 寄存器），4～7 是遥调（归一化、标度化、浮点设点，步调节），与 scada 的

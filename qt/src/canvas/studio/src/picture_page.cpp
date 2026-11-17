@@ -9,6 +9,7 @@
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
@@ -53,6 +54,33 @@ namespace {
 
 QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
+}
+
+/* 新放的变压器按常见接线给缺省（用户 2026-11-17）：主变（双绕组、有载调压）YN/Δ，三绕组 YN/YN/Δ，
+ * 站用变 Δ/YN，接地变 YN/Y；属性窗里可改。 */
+void applyWindingDefaults(CanvasElement *element) {
+    switch (element->graId) {
+        case symbols::SymbolKindTransformer2:
+        case symbols::SymbolKindOltcTransformer:
+            element->windingHigh = symbols::WindingYn;
+            element->windingLow = symbols::WindingDelta;
+            break;
+        case symbols::SymbolKindTransformer3:
+            element->windingHigh = symbols::WindingYn;
+            element->windingMiddle = symbols::WindingYn;
+            element->windingLow = symbols::WindingDelta;
+            break;
+        case symbols::SymbolKindStationTransformer:
+            element->windingHigh = symbols::WindingDelta;
+            element->windingLow = symbols::WindingYn;
+            break;
+        case symbols::SymbolKindGroundingTransformer:
+            element->windingHigh = symbols::WindingYn;
+            element->windingLow = symbols::WindingY;
+            break;
+        default:
+            break;
+    }
 }
 
 /* 从图元库放上来时带图元名的：母线、断路器、隔离开关（含手车、横向）和新能源；其余空着。 */
@@ -697,6 +725,7 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
     if (!info.terminals.isEmpty()) {
         element.voltageKv = voltageKv;
     }
+    applyWindingDefaults(&element);
     const QPointF at = m_scene->snap(scenePos);
     element.x = at.x();
     element.y = at.y();

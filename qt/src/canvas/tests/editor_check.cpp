@@ -6,6 +6,7 @@
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/symbols/symbol_kind.h"
 
 #include <QColor>
 #include <QCoreApplication>
@@ -741,6 +742,42 @@ void testChartFormat16() {
            QStringLiteral("曲线数量改多按缺省颜色补"));
 }
 
+/* 第 18 版：变压器绕组接线方式读回；无源一次设备（变压器、母线、互感器……）不接任何点，开关照常。 */
+void testWindingsAndPassive() {
+    CanvasSceneData doc;
+    doc.ensureDefaultLayers();
+    CanvasElement t;
+    t.id = QStringLiteral("T3");
+    t.layerId = doc.layers().first().id;
+    t.graId = arp::symbols::SymbolKindTransformer3;
+    t.windingHigh = 2;
+    t.windingMiddle = 1;
+    t.windingLow = 3;
+    doc.elements().append(t);
+    CanvasSceneData loaded;
+    QString error;
+    expect(loaded.loadFromQtContent(doc.toQtContent(), &error) && loaded.elements().size() == 1 &&
+               loaded.elements().first().windingHigh == 2 &&
+               loaded.elements().first().windingMiddle == 1 &&
+               loaded.elements().first().windingLow == 3,
+           QStringLiteral("第 18 版：三绕组变压器各侧接线方式读回"));
+    QString reason;
+    expect(!bindingAllowed(t, PointTableKind::RtDigital, &reason) && !reason.isEmpty() &&
+               !bindingAllowed(t, PointTableKind::RtAnalog, nullptr),
+           QStringLiteral("变压器不接遥信、遥测，并说明原因"));
+    CanvasElement bus;
+    bus.graId = arp::symbols::SymbolKindBusbar;
+    CanvasElement breaker;
+    breaker.graId = arp::symbols::SymbolKindBreaker;
+    expect(isPassiveEquipment(arp::symbols::SymbolKindBusbar) &&
+               isPassiveEquipment(arp::symbols::SymbolKindCurrentTransformer) &&
+               !isPassiveEquipment(arp::symbols::SymbolKindBreaker) &&
+               !isPassiveEquipment(arp::symbols::SymbolKindGenerator) &&
+               !bindingAllowed(bus, PointTableKind::RtAnalog, nullptr) &&
+               bindingAllowed(breaker, PointTableKind::RtDigital, nullptr),
+           QStringLiteral("母线、互感器是无源设备不接点，断路器照常接遥信，发电机不算无源"));
+}
+
 /* 遥控、遥调分通道（用户 2026-11-17）：控制类型 0～3 是遥控、4～7 是遥调；遥控元件不接遥调点，
  * 遥调元件不接遥控点，其余图元不分。 */
 void testControlChannels()
@@ -771,6 +808,7 @@ int main(int argc, char **argv)
     testControlChannels();
     testPictureFormat15();
     testChartFormat16();
+    testWindingsAndPassive();
 
     if (failures != 0) {
         return 1;

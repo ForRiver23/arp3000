@@ -200,6 +200,22 @@ SymbolKind SymbolKindTable::baseKind(qint64 graId)
     return info(static_cast<SymbolKind>(graId)).baseKind;
 }
 
+int SymbolKindTable::windingCount(SymbolKind kind)
+{
+    switch (kind) {
+    case SymbolKindTransformer2:
+    case SymbolKindStationTransformer:
+    case SymbolKindGroundingTransformer:
+    case SymbolKindOltcTransformer:
+        return 2;
+    case SymbolKindTransformer3:
+        return 3;
+    default:
+        break;
+    }
+    return 0;
+}
+
 SymbolState SymbolKindTable::editState(SymbolKind kind)
 {
     return info(kind).stateCount >= 3 ? SymbolState::Open : SymbolState::Normal;

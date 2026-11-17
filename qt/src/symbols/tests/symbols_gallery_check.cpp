@@ -441,6 +441,48 @@ QRectF fitInCell(const QSizeF &size, const QRectF &cell)
     return QRectF(cell.center().x() - w / 2.0, cell.center().y() - h / 2.0, w, h);
 }
 
+/* 变压器绕组的接线方式（用户 2026-11-17）：Y、YN、Δ 各画得不一样，也与「无」不一样；
+ * 绕组数：双绕组类 2、三绕组 3、别的 0。 */
+bool checkWindings(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    const SymbolKind kinds[] = {sym::SymbolKindTransformer2, sym::SymbolKindTransformer3,
+                                sym::SymbolKindStationTransformer,
+                                sym::SymbolKindGroundingTransformer,
+                                sym::SymbolKindOltcTransformer};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        QList<QImage> shots;
+        const int connections[] = {sym::WindingNone, sym::WindingY, sym::WindingYn,
+                                   sym::WindingDelta};
+        for (int c = 0; c < 4; ++c) {
+            QImage image(96, 96, QImage::Format_ARGB32);
+            image.fill(Qt::white);
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            SymbolLook look;
+            look.windings[0] = connections[c];
+            look.windings[1] = connections[c];
+            look.windings[2] = connections[c];
+            SymbolRenderer::paint(&painter, kinds[k], SymbolState::Normal, QRectF(0, 0, 96, 96),
+                                  look);
+            painter.end();
+            shots << image;
+        }
+        if (shots.at(0) == shots.at(1) || shots.at(1) == shots.at(2) ||
+            shots.at(2) == shots.at(3) || shots.at(0) == shots.at(3)) {
+            fail(failures,
+                 QString::fromUtf8("图元 %1 的接线方式无、Y、YN、Δ 没有画得各不相同").arg(kinds[k]));
+        }
+    }
+    if (SymbolKindTable::windingCount(sym::SymbolKindTransformer2) != 2 ||
+        SymbolKindTable::windingCount(sym::SymbolKindTransformer3) != 3 ||
+        SymbolKindTable::windingCount(sym::SymbolKindBreaker) != 0) {
+        fail(failures, QString::fromUtf8("变压器绕组数不对"));
+    }
+    return *failures == before;
+}
+
 // onDark：黑底（运行画面、组态画布和图元库的底色），否则白底（draw 的纸面）。
 bool writeGallery(const QString &path, bool onDark)
 {
@@ -565,6 +607,7 @@ int main(int argc, char **argv)
     checkSample(&failures);
     checkSamplePoints(&failures);
     checkSampleStates(&failures);
+    checkWindings(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

@@ -15,6 +15,7 @@ class QAbstractButton;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QGroupBox;
 class QLabel;
 class QLineEdit;
@@ -95,6 +96,7 @@ private:
     QGroupBox *buildStrokeGroup(QWidget *parent);
     QGroupBox *buildImageGroup(QWidget *parent);
     QGroupBox *buildJumpGroup(QWidget *parent);
+    void addWindingRows(QFormLayout *form, QWidget *group);
     void fillControlParameters();
     QGroupBox *buildLinkGroup(LinkSlot slot, const QString &title, QWidget *parent);
     QComboBox *voltageCombo(double kv, bool automatic, const QString &noneText,
@@ -141,6 +143,8 @@ private:
     QLabel *m_voltageHint;
     QLabel *m_lowVoltageHint;
     QCheckBox *m_handcart;
+    // 变压器各侧的接线方式：0 高压侧、1 中压侧、2 低压侧；没有这一侧的为空。
+    QComboBox *m_windings[3];
     QLineEdit *m_format;
     QComboBox *m_align;
     QLineEdit *m_prefix;

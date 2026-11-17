@@ -58,6 +58,8 @@ struct ElementProfile {
     bool transformer = false;
     // 断路器：可设手车。
     bool handcart = false;
+    // 变压器的绕组数（2 或 3）：「设备」组里每侧一个接线方式下拉；其余为 0。
+    int windings = 0;
 };
 
 ElementProfile elementProfile(const CanvasElement &element);

@@ -764,6 +764,9 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     // 图元样式里的线宽是线宽倍数（缺省 1），线型同基本图形（用户 2026-11-17「线宽线形需要能够配置」）。
     look.lineScale = element.style.lineWidth > 0.0 ? element.style.lineWidth : 1.0;
     look.lineStyle = element.style.lineStyle;
+    look.windings[0] = element.windingHigh;
+    look.windings[1] = element.windingMiddle;
+    look.windings[2] = element.windingLow;
     node->setLook(look, element.length);
     if (chartKindOf(element) != ChartElementKind::None) {
         // 曲线元件按画面上的宽高画（没改过时取图元的缺省尺寸），不再缩放。

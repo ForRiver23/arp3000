@@ -15,6 +15,7 @@
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/navigator_tree.h"
 #include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "arp/studio/param_form.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/record_grid.h"
@@ -627,6 +628,13 @@ void checkGraphics(StudioApp *app, StudioWindow *window) {
     expect(app->messages()->rowCount() > messages &&
                app->messages()->entry(app->messages()->rowCount() - 1).level == MessageLevel::Warning,
            QStringLiteral("拒绝的原因写到信息输出"));
+    const QString transformer = firstOfKind(page, arp::symbols::SymbolKindTransformer2);
+    if (!transformer.isEmpty()) {
+        expect(!page->dropData(QLatin1String(kSignalMimeType),
+                               signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("1")),
+                               QPointF(), transformer),
+               QStringLiteral("遥信拖到变压器（无源一次设备）上被拒绝"));
+    }
 
     page->dropData(QLatin1String(kSignalMimeType), signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("999")),
                    QPointF(400.0, 300.0), QString());
@@ -1483,6 +1491,62 @@ void checkControlLink(arp::canvas::PicturePage *page) {
     settle();
 }
 
+/* 变压器接线方式（用户 2026-11-17）：新放的双绕组变压器缺省高压侧 YN、低压侧 Δ；属性窗「设备」组
+ * 有高压侧、低压侧接线（三绕组另有中压侧），没有数据关联；改了确定后写进画面。 */
+void checkWindings(arp::canvas::PicturePage *page) {
+    const QString id =
+        page->insertSymbol(arp::symbols::SymbolKindTransformer2, QString(), QPointF(500.0, 700.0));
+    const QString three =
+        page->insertSymbol(arp::symbols::SymbolKindTransformer3, QString(), QPointF(600.0, 700.0));
+    settle();
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    const arp::canvas::CanvasElement *element = nullptr;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == id) {
+            element = &data.elements().at(i);
+        }
+    }
+    expect(element != nullptr && element->windingHigh == arp::symbols::WindingYn &&
+               element->windingLow == arp::symbols::WindingDelta,
+           QStringLiteral("新放的双绕组变压器缺省高压侧 YN、低压侧 Δ"));
+    QDialog *dialog = openElementDialog(page, id);
+    QComboBox *high = dialog == nullptr
+                          ? nullptr
+                          : dialog->findChild<QComboBox *>(QStringLiteral("device.windingHigh"));
+    QComboBox *low = dialog == nullptr
+                         ? nullptr
+                         : dialog->findChild<QComboBox *>(QStringLiteral("device.windingLow"));
+    expect(dialog != nullptr && high != nullptr && low != nullptr &&
+               dialog->findChild<QComboBox *>(QStringLiteral("device.windingMiddle")) == nullptr &&
+               dialog->findChild<QGroupBox *>(QStringLiteral("group.link")) == nullptr &&
+               high->currentText() == QStringLiteral("星形带中性点 YN") && high->count() == 4,
+           QStringLiteral("双绕组变压器的属性窗有高压侧、低压侧接线，没有数据关联"));
+    if (dialog != nullptr && high != nullptr && low != nullptr) {
+        high->setCurrentIndex(high->findText(QStringLiteral("三角形 Δ")));
+        low->setCurrentIndex(low->findText(QStringLiteral("星形 Y")));
+        click(dialog, "element.ok");
+    }
+    element = nullptr;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == id) {
+            element = &data.elements().at(i);
+        }
+    }
+    expect(element != nullptr && element->windingHigh == arp::symbols::WindingDelta &&
+               element->windingLow == arp::symbols::WindingY,
+           QStringLiteral("改成 Δ/Y 写进画面"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    dialog = openElementDialog(page, three);
+    expect(dialog != nullptr &&
+               dialog->findChild<QComboBox *>(QStringLiteral("device.windingMiddle")) != nullptr,
+           QStringLiteral("三绕组变压器另有中压侧接线"));
+    closeDialog(dialog);
+    page->editor()->undoStack()->undo();
+    page->editor()->undoStack()->undo();
+    page->editor()->undoStack()->undo();
+    settle();
+}
+
 void checkDialogKinds(arp::canvas::PicturePage *page) {
     struct Kind {
         qint64 graId;
@@ -1493,8 +1557,9 @@ void checkDialogKinds(arp::canvas::PicturePage *page) {
         bool chart;
     };
     const Kind kinds[] = {
-        {arp::symbols::SymbolKindBusbar, "", "设备", 4, false},
-        {arp::symbols::SymbolKindTransformer2, "", "设备", 4, false},
+        {arp::symbols::SymbolKindBusbar, "", "设备", 1, false},
+        {arp::symbols::SymbolKindTransformer2, "", "设备", 1, false},
+        {arp::symbols::SymbolKindGenerator, "", "设备", 4, false},
         {arp::symbols::SymbolKindSignalLamp, "", "信号灯", 3, false},
         {arp::symbols::SymbolKindAnnunciatorPanel, "", "光字牌", 3, false},
         {arp::symbols::SymbolKindSoftStrap, "", "软压板", 3, false},
@@ -1560,6 +1625,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkDialogKinds(page);
     checkChartConfig(page);
     checkControlLink(page);
+    checkWindings(page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();

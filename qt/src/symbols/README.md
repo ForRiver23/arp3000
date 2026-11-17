@@ -25,7 +25,8 @@
 
 ## 公开接口
 
-- `SymbolKindTable`：种类表。`info(kind)` 返回名称、GRATYPE、GRPID、默认尺寸、状态数、端子表。
+- `SymbolKindTable`：种类表。`info(kind)` 返回名称、GRATYPE、GRPID、默认尺寸、状态数、端子表；`editState(kind)` 是编辑画面和图元库里画用的状态（有分合位置的按分位）；`windingCount(kind)` 是变压器的绕组数。
+- `SymbolLook::windings`：变压器各侧绕组的接线方式（`WindingConnection`：无、Y、YN、Δ），画在绕组圆里（docs/ui/sld-style.md 第 3 节前）。
 - `SymbolTerminal`：端子的归一化坐标（包围盒内 0 到 1）和向外的轴向单位方向。连线从端子伸出后正交走线。
 - `SymbolRenderer`：`paint(painter, kind, state, rect, look)` 画图形；`paintName` 画名称标注，名称与图形分开，由调用方决定是否显示。
 - `SymbolState`：常态、分、合、不定、检修、通讯中断。只影响绘制，不入库。不定态只画品红一帧（不定品红，`SymbolColors::indeterminate`），闪烁由调用方的时钟控制。
