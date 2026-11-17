@@ -89,7 +89,8 @@ add_executable(arp_rtcalc
   src/expression_syntax.h
 )
 target_include_directories(arp_rtcalc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_rtcalc PRIVATE arp_scada_run arp_calc arp_db arp_rtdb Qt5::Core)
+target_link_libraries(arp_rtcalc PRIVATE arp_scada_run arp_calc arp_db arp_rtdb arp_operate_modify
+  Qt5::Core)
 set_target_properties(arp_rtcalc PROPERTIES
   CXX_STANDARD 11
   CXX_STANDARD_REQUIRED ON

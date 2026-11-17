@@ -138,6 +138,13 @@ bool loadTargets(arp::db::Database *db, const char *table, const char *idColumn,
 
 }  // namespace
 
+QStringList CalcConfigSource::tables()
+{
+    return QStringList() << QStringLiteral("FUNCTABLE") << QStringLiteral("RTCALCULATION")
+                         << QStringLiteral("RTANALOG") << QStringLiteral("RTDIGITAL")
+                         << QStringLiteral("RTPOWER");
+}
+
 bool CalcConfigSource::load(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner *runner,
                             CalcLoadReport *report, QString *error)
 {

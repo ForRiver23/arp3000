@@ -6,6 +6,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -21,6 +22,8 @@ namespace {
 
 const int kStartupTimeoutMs = 30000;
 const int kRetryMs = 200;
+// 在线改了配置、库却连不上时，隔这么久再连。
+const qint64 kConfigRetryMs = 5000;
 
 volatile std::sig_atomic_t g_stopRequested = 0;
 
@@ -33,6 +36,9 @@ std::string utf8(const QString &text)
 
 CalcProcess::CalcProcess(const CalcOptions &options)
     : m_options(options)
+    , m_doneCycles(0)
+    , m_doneWrites(0)
+    , m_doneFailures(0)
 {
 }
 
@@ -49,36 +55,106 @@ int CalcProcess::run()
         return 2;
     }
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    CalcRunner runner(&realtime, static_cast<qint64>(m_options.memoryMb) * 1024 * 1024);
-    if (!runner.ready(&error)) {
-        std::fprintf(stderr, "arp_rtcalc: calculation engine unavailable: %s\n",
-                     utf8(error).c_str());
-        realtime.close();
-        return 4;
-    }
-    // 配置只在启动时读，装完就关掉连接，运行中不占库的连接。
+    // 配置在启动时读，装完就关掉连接，运行中不占库的连接；在线改了配置时再连一次。
     arp::db::Database db;
     if (!connectDb(&db, &error)) {
         std::fprintf(stderr, "arp_rtcalc: cannot connect database: %s\n", utf8(error).c_str());
         realtime.close();
         return 3;
     }
-    const bool loaded = load(&db, &runner, &error);
+    arp::operate::ConfigWatch watch(CalcConfigSource::tables());
+    markLoaded(&db, &watch);
+    std::unique_ptr<CalcRunner> runner = build(&db, &error);
     db.close();
-    if (!loaded) {
-        std::fprintf(stderr, "arp_rtcalc: cannot load calculations: %s\n", utf8(error).c_str());
+    if (!runner) {
+        std::fprintf(stderr, "arp_rtcalc: %s\n", utf8(error).c_str());
         realtime.close();
         return 4;
     }
-    // 头一轮不把引用后面计算量、引用自己的目标点写成品质无效（见 CalcRunner::prime）。
-    runner.prime();
     std::printf("arp_rtcalc instance=%s calculations=%d targets=%d\nARP_READY\n",
-                m_options.instance.toUtf8().constData(), runner.calculationCount(),
-                runner.targetCount());
+                m_options.instance.toUtf8().constData(), runner->calculationCount(),
+                runner->targetCount());
     std::fflush(stdout);
-    loop(&runner);
+    loop(&runner, &watch);
     realtime.close();
     return 0;
+}
+
+std::unique_ptr<CalcRunner> CalcProcess::build(arp::db::Database *db, QString *error)
+{
+    std::unique_ptr<CalcRunner> runner;
+    runner.reset(new CalcRunner(&rtdb::RtdbMng::instance(),
+                                static_cast<qint64>(m_options.memoryMb) * 1024 * 1024));
+    QString why;
+    if (!runner->ready(&why)) {
+        *error = QStringLiteral("calculation engine unavailable: %1").arg(why);
+        return std::unique_ptr<CalcRunner>();
+    }
+    if (!load(db, runner.get(), &why)) {
+        *error = QStringLiteral("cannot load calculations: %1").arg(why);
+        return std::unique_ptr<CalcRunner>();
+    }
+    // 头一轮不把引用后面计算量、引用自己的目标点写成品质无效（见 CalcRunner::prime）；重装后的新计算器
+    // 也从目标点断面接上一轮的结果，自引用的计算量接着算，不从头来。
+    runner->prime();
+    return runner;
+}
+
+void CalcProcess::followConfig(std::unique_ptr<CalcRunner> *runner,
+                               arp::operate::ConfigWatch *watch)
+{
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    if (!watch->changed(stamp.generation)) {
+        return;
+    }
+    // 库连不上时段头一直显示「变了」：隔 kConfigRetryMs 再连，不每轮都连。
+    if (m_configRetry.isValid() && !m_configRetry.hasExpired(kConfigRetryMs)) {
+        return;
+    }
+    arp::db::Database db;
+    QString error;
+    QString why;
+    if (!db.loadFromIni(m_options.dbConfigPath, &error) || !db.open(&error)) {
+        m_configRetry.start();
+        std::fprintf(stderr, "arp_rtcalc: configuration changed but the database is not reachable, "
+                             "will retry: %s\n",
+                     utf8(error).c_str());
+        return;
+    }
+    m_configRetry.invalidate();
+    if (!watch->needsReload(stamp.generation, stamp.version, &db, &why, &error)) {
+        if (!error.isEmpty()) {
+            std::fprintf(stderr, "arp_rtcalc: cannot tell what the configuration change "
+                                 "touched, will retry: %s\n",
+                         utf8(error).c_str());
+        }
+        return;
+    }
+    markLoaded(&db, watch);
+    std::unique_ptr<CalcRunner> fresh = build(&db, &error);
+    if (!fresh) {
+        std::fprintf(stderr, "arp_rtcalc: configuration reload failed, keeping the old one: %s\n",
+                     utf8(error).c_str());
+        return;
+    }
+    m_doneCycles += (*runner)->cycles();
+    m_doneWrites += (*runner)->writes();
+    m_doneFailures += (*runner)->writeFailures();
+    *runner = std::move(fresh);
+    std::printf("arp_rtcalc configuration reloaded (%s): calculations=%d targets=%d\n",
+                utf8(why).c_str(), (*runner)->calculationCount(), (*runner)->targetCount());
+    std::fflush(stdout);
+}
+
+void CalcProcess::markLoaded(arp::db::Database *db, arp::operate::ConfigWatch *watch)
+{
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    qint64 version = stamp.version;
+    QString error;
+    if (!arp::operate::readConfigVersion(db, &version, &error)) {
+        version = stamp.version;
+    }
+    watch->markLoaded(stamp.generation, version);
 }
 
 bool CalcProcess::attachRealtime(QString *error)
@@ -131,7 +207,7 @@ bool CalcProcess::load(arp::db::Database *db, CalcRunner *runner, QString *error
     return true;
 }
 
-void CalcProcess::loop(CalcRunner *runner)
+void CalcProcess::loop(std::unique_ptr<CalcRunner> *runnerSlot, arp::operate::ConfigWatch *watch)
 {
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     QElapsedTimer clock;
@@ -144,6 +220,9 @@ void CalcProcess::loop(CalcRunner *runner)
         if (m_options.runForMs > 0 && clock.elapsed() >= m_options.runForMs) {
             break;
         }
+        // 备机也跟着重装：升主时配置已经是新的。
+        followConfig(runnerSlot, watch);
+        CalcRunner *runner = runnerSlot->get();
         const int current = realtime.nodeRole();
         if (current != role) {
             // 由备变主（或主备节点退出）：断面是主机同步过来的，下一轮每个目标点都写一次。
@@ -170,13 +249,16 @@ void CalcProcess::loop(CalcRunner *runner)
             nextMs = clock.elapsed();
         }
     }
-    const qint64 cycles = runner->cycles();
+    const CalcRunner *runner = runnerSlot->get();
+    const qint64 cycles = m_doneCycles + runner->cycles();
     std::printf("arp_rtcalc stopped cycles=%lld cycleUsAvg=%lld cycleUsMax=%lld writes=%lld "
                 "writeFailures=%lld reorders=%d\n",
                 static_cast<long long>(cycles),
                 static_cast<long long>(cycles > 0 ? busyUs / cycles : 0),
-                static_cast<long long>(maxUs), static_cast<long long>(runner->writes()),
-                static_cast<long long>(runner->writeFailures()), runner->reorders());
+                static_cast<long long>(maxUs),
+                static_cast<long long>(m_doneWrites + runner->writes()),
+                static_cast<long long>(m_doneFailures + runner->writeFailures()),
+                runner->reorders());
     std::fflush(stdout);
 }
 

@@ -377,6 +377,47 @@ void scenarioRestart(RtdbMng &front, QProcess *calc, const Paths &paths, const Q
     expectTrue(analogIs(front, kTwicePoint, 240.0, true), "restart: calculated point stays good");
 }
 
+// 在线改了配置（改库）：计算量 30 的表达式从 MUL(yc(1), 10) 改成 MUL(yc(1), 20)，按统一入口的写法记一个
+// 版本。宿主把新版本写进段头，rtcalc 运行中换上新的计算器：遥脉点跟着新表达式变，引用后面计算量的点
+// 在换计算器前后都不被写成品质无效。
+void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *calc)
+{
+    expectTrue(powerIs(front, kPowerPoint, 1000.0), "reload: power point follows yc 1 x 10");
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueYc);
+    QString error;
+    const QStringList sql = QStringList()
+        << QStringLiteral("UPDATE RTCALCULATION SET EXPRESSION = 'MUL(yc(1), 20)' WHERE CALCID = 30")
+        << QStringLiteral("INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, SAVEHISTORY, "
+                          "MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES (1, 1, '2026-11-17 09:00:00', 1, "
+                          "'check', 'check', 1)")
+        << QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, RECORDID, "
+                          "MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, DBTYPE) VALUES (1, 0, "
+                          "'RTCALCULATION', 30, '2026-11-17 09:00:00', 1, 2, 0)");
+    bool written = true;
+    for (const QString &statement : sql) {
+        written = written && verifier->exec(statement, &error);
+    }
+    expectTrue(written, "reload: calculation change committed with a version");
+    QByteArray output;
+    expectTrue(waitForToken(calc, "configuration reloaded", &output, kWaitMs),
+               "reload: rtcalc reloaded the calculations");
+    expectTrue(waitUntil([&front]() { return powerIs(front, kPowerPoint, 2000.0); }, kWaitMs),
+               "reload: power point follows the new expression");
+    QThread::msleep(3 * kPeriodMs);
+    std::vector<AnalogValue> written2;
+    std::uint64_t lost = 0;
+    front.readYcSince(&cursor, &written2, 4096, &lost);
+    int invalid = 0;
+    for (const AnalogValue &value : written2) {
+        if (value.YCSIGNALID == kTwicePoint && (value.STATUS & arp::scada::quality::Invalid) != 0) {
+            invalid += 1;
+        }
+    }
+    expectTrue(lost == 0 && invalid == 0,
+               "reload: no invalid write for a calculation that reads a later one");
+    expectTrue(analogIs(front, kTwicePoint, 240.0, true), "reload: other calculations unchanged");
+}
+
 // 第 3 项：输入品质无效。
 void scenarioInvalidInput(RtdbMng &front)
 {
@@ -500,7 +541,9 @@ int run(const Paths &paths, int extra)
                                   << QStringLiteral("--power") << QStringLiteral("16")
                                   << QStringLiteral("--yc-queue") << queue
                                   << QStringLiteral("--yx-queue") << QStringLiteral("256")
-                                  << QStringLiteral("--ym-queue") << QStringLiteral("256"),
+                                  << QStringLiteral("--ym-queue") << QStringLiteral("256")
+                                  << QStringLiteral("--db-config") << iniPath
+                                  << QStringLiteral("--config-poll-ms") << QStringLiteral("100"),
                     &hostOutput, "arp_rtdbmng")) {
         stopChild(&host, nullptr);
         return 1;
@@ -534,6 +577,9 @@ int run(const Paths &paths, int extra)
         }
         if (g_clock.elapsed() < kBudgetMs) {
             scenarioRestart(front, &calc, paths, instance, iniPath);
+        }
+        if (g_clock.elapsed() < kBudgetMs) {
+            scenarioReload(front, &verifier, &calc);
         }
         if (g_clock.elapsed() < kBudgetMs) {
             scenarioInvalidInput(front);

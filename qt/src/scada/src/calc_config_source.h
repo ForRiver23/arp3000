@@ -33,6 +33,9 @@ struct CalcLoadReport {
 // 查询失败返回假（error 给出原因）。
 class CalcConfigSource {
 public:
+    // 装载用到的表（在线改了配置时，改了这些表才重装，见 arp/operate/config_watch.h）。
+    static QStringList tables();
+
     static bool load(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner *runner,
                      CalcLoadReport *report, QString *error);
 };
