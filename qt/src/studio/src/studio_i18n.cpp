@@ -1,5 +1,7 @@
 #include "studio_i18n.h"
 
+#include "arp/ui/qt_translation.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
@@ -106,6 +108,12 @@ bool StudioI18n::setLanguage(const QString& code) {
     QSettings settings;
     settings.setValue(QLatin1String(kLanguageKey), m_language);
     settings.sync();
+    // Qt 自带对话框（选颜色、选文件、确定取消）跟着界面语言：中文装 Qt 的中文译文，英文卸下。
+    if (english) {
+        arp::ui::QtTranslation::remove(app);
+    } else {
+        arp::ui::QtTranslation::install(app);
+    }
     if (english && app != nullptr) {
         app->installTranslator(&m_translator);
     } else {

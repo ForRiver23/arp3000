@@ -7,6 +7,7 @@
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/qt_translation.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -84,6 +85,7 @@ int main(int argc, char **argv) {
     QCoreApplication::setApplicationName(QStringLiteral("arp_maint"));
     QApplication::setWindowIcon(arp::ui::Icons::appIcon(arp::ui::AppIcon::Maint));
     arp::ui::Palette::applyPaper(&app);
+    arp::ui::QtTranslation::install(&app);
 
     QString dbConfig;
     QString channel;

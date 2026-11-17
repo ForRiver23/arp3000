@@ -9,6 +9,7 @@
 #   bin/                 产品程序、数据库驱动（运行时 QLibrary 按名加载）、Qt 运行库（Windows 上 windeployqt）
 #   symbols/             MSVC 的 PDB，只在单独安装 symbols 组件时才有，不进产品包
 #   bin/i18n/            qt/i18n/*.qm（StudioI18n 找的是可执行文件旁的 i18n）
+#   bin/translations/    Qt 的中文译文 qtbase_zh_CN.qm（选颜色、选文件、确定取消等 Qt 自带文字；arp::ui::QtTranslation）
 #   bin/platforms/       Windows 上的 qoffscreen.dll（无界面自检用）
 #   conf/                database.ini.example（取 operate/db 那份，arp_db 的主样例）
 #   share/arp3000/db/    db/ghlxagc-scada/<方言>/01_schema.sql、README.md
@@ -159,6 +160,20 @@ function(arp_products_install)
     file(GLOB _qm "${ARP_QT_ROOT}/i18n/*.qm")
     if(_qm)
         install(FILES ${_qm} DESTINATION bin/i18n)
+    endif()
+
+    # Qt 自带对话框的中文：Qt 译文目录里的 qtbase_zh_CN.qm 装到 bin/translations，arp::ui::QtTranslation
+    # 先找这里。Windows 上 windeployqt 还会在同一目录写合成的 qt_zh_CN.qm。
+    set(_qt_tr_dir)
+    if(TARGET Qt5::qmake)
+        get_target_property(_qmake Qt5::qmake IMPORTED_LOCATION)
+        execute_process(COMMAND "${_qmake}" -query QT_INSTALL_TRANSLATIONS
+            OUTPUT_VARIABLE _qt_tr_dir OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    endif()
+    if(_qt_tr_dir AND EXISTS "${_qt_tr_dir}/qtbase_zh_CN.qm")
+        install(FILES "${_qt_tr_dir}/qtbase_zh_CN.qm" DESTINATION bin/translations)
+    else()
+        message(STATUS "没找到 Qt 的中文译文 qtbase_zh_CN.qm（Linux 装 qttranslations5-l10n），安装目录里选颜色等 Qt 自带对话框会是英文。")
     endif()
 
     # 连接样例。

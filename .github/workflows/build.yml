@@ -54,10 +54,10 @@ jobs:
           sudo apt-get update
           # Network、Sql 的开发头在 qtbase5-dev 里；QSQLITE 插件给 db_sqlite 与配置自检用；
           # 界面自检量测文字需要中文字体（qt/i18n/README.md 写的是文泉驿微米黑）。
-          # QMYSQL 插件给 db_dialect 连 MySQL 容器用。
+          # QMYSQL 插件给 db_dialect 连 MySQL 容器用；qttranslations5-l10n 给 ui_qt_translation 查 Qt 自带对话框的中文。
           sudo apt-get install -y build-essential cmake \
             qtbase5-dev libqt5serialport5-dev qttools5-dev-tools \
-            libqt5sql5-sqlite libqt5sql5-mysql fonts-wqy-microhei
+            libqt5sql5-sqlite libqt5sql5-mysql fonts-wqy-microhei qttranslations5-l10n
 
       - name: Configure and build the qt tree
         env:

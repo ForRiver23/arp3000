@@ -22,6 +22,7 @@ add_library(arp_ui STATIC
     src/curve_colors.cpp
     include/arp/ui/curve_colors.h
     src/metrics.cpp
+    src/qt_translation.cpp
     src/session.cpp
     src/session_channel.cpp
     src/session_publisher.cpp
@@ -90,6 +91,12 @@ if(ARP_BUILD_TESTS)
     target_link_libraries(arp_ui_session_check PRIVATE arp_ui)
     add_test(NAME ui_session COMMAND arp_ui_session_check)
     set_tests_properties(ui_session PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # Qt 自带对话框（选颜色、标准按钮）的中文译文：查找顺序、装上、卸下。
+    add_executable(arp_ui_qt_translation_check tests/qt_translation_check.cpp)
+    target_link_libraries(arp_ui_qt_translation_check PRIVATE arp_ui)
+    add_test(NAME ui_qt_translation COMMAND arp_ui_qt_translation_check)
+    set_tests_properties(ui_qt_translation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # 版面检查的 ctest：<prefix>_layout_<屏幕><缩放>，1920x1080（1k）和 2560x1440（2k）各在 100%、125%、150%

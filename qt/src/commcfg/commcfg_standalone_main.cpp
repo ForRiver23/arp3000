@@ -1,5 +1,6 @@
 #include "arp/core/cli.h"
 #include "arp/ui/palette.h"
+#include "arp/ui/qt_translation.h"
 #include "commcfg_page.h"
 
 #include <QApplication>
@@ -25,6 +26,7 @@ int main(int argc, char *argv[])
     }
 
     arp::ui::Palette::applyPaper(&app);
+    arp::ui::QtTranslation::install(&app);
 
     arp::commcfg::CommCfgPage page;
     page.setWindowTitle(QObject::tr("通讯配置"));
