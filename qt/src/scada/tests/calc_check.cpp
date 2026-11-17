@@ -340,6 +340,43 @@ void scenarioValues(RtdbMng &front, arp::db::Database *verifier)
                "scada records the change of the calculated status point in HTCOSLOG");
 }
 
+// rtcalc 重启（以及由备升主）后的头一轮：引用编号更大的计算量（TWICE(calc(10))）的目标点不被写成
+// 品质无效。按只读游标看重启后写进遥测队列的每一条。
+void scenarioRestart(RtdbMng &front, QProcess *calc, const Paths &paths, const QString &instance,
+                     const QString &iniPath)
+{
+    expectTrue(analogIs(front, kTwicePoint, 240.0, true), "restart: calculated point is good");
+    arp::rtdb::QueueCursor cursor = front.cursorAtEnd(arp::rtdb::kQueueYc);
+    stopChild(calc, nullptr);
+    QByteArray output;
+    expectTrue(startChild(calc, paths.rtcalc,
+                          QStringList() << QStringLiteral("--instance") << instance
+                                        << QStringLiteral("--db-config") << iniPath
+                                        << QStringLiteral("--period-ms")
+                                        << QString::number(kPeriodMs),
+                          &output, "arp_rtcalc"),
+               "restart: rtcalc restarted");
+    QThread::msleep(5 * kPeriodMs);
+    std::vector<AnalogValue> written;
+    std::uint64_t lost = 0;
+    front.readYcSince(&cursor, &written, 4096, &lost);
+    int twiceWrites = 0;
+    int twiceInvalid = 0;
+    for (const AnalogValue &value : written) {
+        if (value.YCSIGNALID == kTwicePoint) {
+            twiceWrites += 1;
+            if ((value.STATUS & arp::scada::quality::Invalid) != 0) {
+                twiceInvalid += 1;
+            }
+        }
+    }
+    expectTrue(lost == 0, "restart: cursor kept up with the queue");
+    expectTrue(twiceWrites >= 1, "restart: the first cycle rewrites the calculated point");
+    expectTrue(twiceInvalid == 0,
+               "restart: no invalid write for a calculation that reads a later one");
+    expectTrue(analogIs(front, kTwicePoint, 240.0, true), "restart: calculated point stays good");
+}
+
 // 第 3 项：输入品质无效。
 void scenarioInvalidInput(RtdbMng &front)
 {
@@ -494,6 +531,9 @@ int run(const Paths &paths, int extra)
         checkLoad(calcOutput, extra);
         if (g_failed == 0) {
             scenarioValues(front, &verifier);
+        }
+        if (g_clock.elapsed() < kBudgetMs) {
+            scenarioRestart(front, &calc, paths, instance, iniPath);
         }
         if (g_clock.elapsed() < kBudgetMs) {
             scenarioInvalidInput(front);

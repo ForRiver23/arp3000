@@ -70,6 +70,8 @@ int CalcProcess::run()
         realtime.close();
         return 4;
     }
+    // 头一轮不把引用后面计算量、引用自己的目标点写成品质无效（见 CalcRunner::prime）。
+    runner.prime();
     std::printf("arp_rtcalc instance=%s calculations=%d targets=%d\nARP_READY\n",
                 m_options.instance.toUtf8().constData(), runner.calculationCount(),
                 runner.targetCount());
@@ -147,6 +149,7 @@ void CalcProcess::loop(CalcRunner *runner)
             // 由备变主（或主备节点退出）：断面是主机同步过来的，下一轮每个目标点都写一次。
             if (role == rtdb::NodeRoleStandby) {
                 runner->forgetWritten();
+                runner->prime();
             }
             role = current;
             std::printf("arp_rtcalc role=%d\n", role);

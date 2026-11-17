@@ -124,6 +124,11 @@ bool CalcRunner::memoryNearLimit() const
 
 void CalcRunner::runCycle(qint64 nowMs)
 {
+    evaluateAll(nowMs, true);
+}
+
+void CalcRunner::evaluateAll(qint64 nowMs, bool write)
+{
     if (m_orderDirty) {
         m_orderDirty = false;
         rebuildOrder();
@@ -140,9 +145,36 @@ void CalcRunner::runCycle(qint64 nowMs)
         Result &slot = m_results[calcId];
         slot.value = m_program.evaluateCalculation(calcId);
         slot.cycle = m_cycle;
-        writeTargets(calcId, slot.value, nowMs);
+        if (write) {
+            writeTargets(calcId, slot.value, nowMs);
+        }
     }
     m_evaluating = false;
+}
+
+void CalcRunner::prime()
+{
+    // 上一轮结果取目标点断面上的值：目标点就是这个计算量上次写出的结果（主机同步过来的也是）。
+    // cycle 记成当前轮，下一轮 runCycle 时它就是「上一轮」的值。
+    for (auto it = m_targets.constBegin(); it != m_targets.constEnd(); ++it) {
+        if (it.value().isEmpty()) {
+            continue;
+        }
+        calc::PointValue image;
+        if (readPoint(it.value().first().first, it.value().first().second, &image)
+            && image.usable) {
+            Result seeded;
+            seeded.value = calc::Value::makeNumber(image.value);
+            seeded.cycle = m_cycle;
+            m_results.insert(it.key(), seeded);
+        }
+    }
+    // 空算一轮只为记下依赖、排好顺序；算出的结果不留，轮数也退回去，免得自引用的计算量多走一步。
+    const QHash<qint64, Result> seeded = m_results;
+    const qint64 cycle = m_cycle;
+    evaluateAll(0, false);
+    m_results = seeded;
+    m_cycle = cycle;
 }
 
 void CalcRunner::forgetWritten()

@@ -53,6 +53,10 @@ public:
 
     // 算一轮，结果写回目标点。nowMs 是写回的时标（纪元毫秒）。
     void runCycle(qint64 nowMs);
+    // 头一轮之前调（启动、由备升主后）：每个计算量的「上一轮结果」先取它第一个目标点断面上的值
+    // （品质可用时），再空算一轮（不写）记下 calc(号) 的依赖、排好顺序，然后恢复结果。
+    // 不这样做，头一轮里引用后面计算量或引用自己上一轮的计算量拿不到值，目标点会被写成品质无效一轮。
+    void prime();
     // 忘掉上次写过的值：下一轮每个目标点都写一次（备机升主时用）。
     void forgetWritten();
 
@@ -84,6 +88,8 @@ private:
 
     typedef QPair<int, qint64> PointKey;
 
+    // 按当前顺序算一遍；write 为假时只算不写（prime 用）。
+    void evaluateAll(qint64 nowMs, bool write);
     void writeTargets(qint64 calcId, const calc::Value &value, qint64 nowMs);
     bool writePoint(calc::PointType pointType, qint64 pointId, double value, qint64 status,
                     qint64 nowMs);
