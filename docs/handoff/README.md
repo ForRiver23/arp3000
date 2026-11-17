@@ -12,11 +12,19 @@
 
 ## 〇″、当前状态与剩余工作（2026-11-17）
 
-- 基线 `lane/l6-ui` = 18086c9，整树 141 项 ctest -j2 全过，已推送。rtdb 布局 12。2026-11-17 起不再启动子代理，主线自己做。
+- 基线 `lane/l6-ui` = a5bc160，整树 142 项 ctest 全过（Linux）。rtdb 布局 12。2026-11-17 起不再启动开发子代理，主线自己做；
+  注释与文档同步交给 Haiku 5.5 子代理（见 CLAUDE.md「分道协作」）。
 - 已做完（不再是遗留）：arp_db 按配置对象装载（QueryWorker 不再写临时配置）、导入只写目标表的列 + 校验必填列 + 映射生效 +
   内置示例真能导入、组态合成库与示例画面同一套点、通讯组态树、数据库维护导入导出备份恢复、历史与曲线查询。
 - 2026-11-17 已做：运行画面读库（4f4b0a6）、主备节点产品程序 arp_standby（6c307fd）、安装清单与启动器样例（7cb9af3）、
-  全部程序 -v 与「关于」显示版本、提交号、编译时间（18086c9）。下一步：第 4 项崩溃转储与运行日志，第 5 项遥控来源与远方/就地。
+  全部程序 -v 与「关于」显示版本、提交号、编译时间（18086c9）、崩溃报告与运行日志（a5bc160：Windows minidump + 单独的 PDB 符号包，
+  Linux 信号与调用栈文本，conf/logs/dumps 每程序留 5 份；运行日志与 launcher 日志 5 MB × 5 份轮换；launcher 分清 crash 与 exit
+  并记报告名）。下一步：第 5 项遥控来源与远方/就地；第 6 项历史库支持 ClickHouse。
+- **第 6 项 ClickHouse（用户 2026-11-17 提出，排在第 5 项之后）**：作为 hisstore 的第三个 `HistoryBackend`（现有关系库、内存两个），
+  表和列不变（HTDAYSTORE_DATA，分钟级一天一行、秒级一小时一行，曲线二进制照存），`db/ghlxagc-scada/` 加 ClickHouse 方言建表脚本，
+  ReplacingMergeTree 按 (LINKID, YMD) 排序保证「同段覆盖写」；走 HTTP 接口（Qt Network，不加依赖），地址在现场 ini，口令从
+  ARP_DB_PASSWORD 读；配置库仍是 Oracle/达梦/MySQL；验收是 hisstore_query 的一致性自检在新后端上全过。
+- Windows 上崩溃报告的代码只读过、没在 MSVC 上跑过：等 CI 的 Windows 作业（core_runtime、launcher_run、Symbols (PDB) 一步）。
 - **产品缺口（不等用户就能做，按优先级；1～3 已做完）**：
   1. 运行客户端主接线图仍是内置样例画面：`client/src/sld_view.cpp` 的 `loadSampleStation` 调 `MockCanvasData::fillSampleDocument`，
      运行目录也按样例画面名装（`client/src/main.cpp` 225 行）。要改为从 PICFILEINFO / SYMBOLFILEINFO 读组态工具存的画面：画面清单、
@@ -105,7 +113,9 @@
 - 2026-11-17：**不再启动子代理**，后续工作由主线自己做。
 - 2026-11-17：遥控、遥调要能区分来源（本站人机、操作票、调度转发……），写进 HTOPERATIONLOG.ORIGSTATION；
   **按来源的限制用「远方/就地」投入/退出实现**：就地时拒调度来的遥控遥调、本站照常（本站在远方时是否也拦，做第 5 项时再确认）。
-- 2026-11-17：运行出错要自动转储（崩溃 dump/调用栈、运行日志），排在第 4 项。
+- 2026-11-17：运行出错要自动转储（崩溃 dump/调用栈、运行日志），排在第 4 项。已做（a5bc160）。
+- 2026-11-17：历史数据考虑支持 ClickHouse，排为第 6 项（方案见〇″）。
+- 2026-11-17：注释与文档同步用 Haiku 5.5 子代理（已写进 CLAUDE.md）。
 - 2026-11-14：系统维护程序 arp_maint 的维护权限按超级用户组（CFGSYSUSERGROUP.SUPERUSERGROUP 非零），不另设权限位。
 
 ## 三、等用户提供或确认
