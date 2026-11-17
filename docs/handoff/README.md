@@ -21,6 +21,14 @@
   历史数据支持 ClickHouse（924e58a）、SQL 方言统一（ae895fc）、Windows CI 修好（b13f7b4、700fd22、9e2fda5）、实时库按配置库定容量（e24bfda）。
 - 2026-11-17 第二批已做（c16e076、0d997bf、6822316、87d641e、316bf89、761ba55、953aa27、05c9b07、ecdd041）：scada 启动和升主时按断面接续值、品质、越限状态、未确认标志（c16e076），冷启动的无效点不再记 0→1 变位，重启后第一次真实变位照常记（953aa27）；scada 运行中按配置版本原地重装（953aa27），rtcalc 运行中换计算器（05c9b07）；人机 arp_client 运行中按配置版本重装运行目录和画面，改了画面类的表时当前画面整幅重载，只改点名等时不收起信息卡（ecdd041）；rtcalc 启动和升主时预热，引用后面计算量或自己的点不再因头一轮写成无效（0d997bf）；前置端口启动、停止时点置无效并写明原因（6822316）；现场数据心跳（761ba55）：前置每秒写，人机 10 秒无心跳按断开，分钟、秒级历史按无效存，备机同步写心跳；实时库布局 14（头 168 字节），arp_rtdbmng `--config-poll-ms` 定时发布配置版本，`arp/operate/config_watch.h` 给各进程判断改了哪些表；数据浏览器不再用库里的 REALVALUE 冒充现场值（316bf89）；主接线图的可信度不再按时标远近判，只看品质位（87d641e）。整树 145 项 ctest 全过（Linux）。说明见各模块 README 与 docs/data/online-modify.md 第 8 节。
 - 重启的效果（2026-11-17 核对）：只重启 `arp_rtdbmng` 时数据不断、不跳。全部进程重启时段是新的、空的：点在前置的链路建立、召唤数据到达前是无效或无值，冷启动不记假变位；人工置数、封锁和未确认标志由 scada 恢复；配置、事件、历史留在数据库，`arp_hisstore` 没运行的时段历史有缺口。
+- 2026-11-17 第三批已做（0ae1bdc、ce739e0、2189db5、600d0a0、885f029、3e46c69、783b221、a9a3b0e）：
+  - 导入（0ae1bdc）：ICD、CID 的编号接在库里现有的最大号后面（`ImportSession::renumberSclKeys`），不再从 1001 起覆盖已有模板；数据对象名按所在 LN / LN0 命名；`ICDFILE` 存原文件的字节；厂家写 `COMPANYNAME`；预览显示 desc、dU；每次导入在同一个事务里记一个在线修改版本，操作人取组态工具的登录名；校验查同一装置内重复的 POINTID、SEQINNODE 和 CPUADR+FUN+INF。
+  - 启动图标（ce739e0）：一套代码画的图标（`qt/src/ui/tests/app_icon_painter.cpp`），有界面的程序亮色底、白色图形，后台程序共用石墨底、彩色图形；`cmake/products.cmake` 的 `ARP_PRODUCT_ICONS` 给每个产品程序设图标；`--generate-app-png` 重画 PNG，`--export-ico` 生成 `.ico`，自检核对两者。
+  - Qt 自带对话框的中文（2189db5）：`arp::ui::QtTranslation` 装 `qtbase_zh_CN.qm`，安装到 `bin/translations`；Linux 需要 `qttranslations5-l10n`；自检 `ui_qt_translation`。
+  - 树与表格（600d0a0、885f029）：树形视图的展开改为小方框里的 + / −，分支是点线，导航不画节点图标，行高为字高 + 2；表格列宽按内容展开、多余宽度留空（`arp::ui::DataTable::fitColumns`）。
+  - 画布与图元（3e46c69、783b221）：非开关指示（光字牌、信号灯、压板、远方就地、网络状态等）变位后闪烁直到确认，并按值给出合、分、不定的位置；曲线、二次、运行状态、四遥图元重画；新增 5003 五防、5004 投入退出、5005 时间（GRPID 5，GRATYPE 0）；`SymbolColors` 新增仪表、曲线和数码管颜色；`--snap` 另出黑底样张。
+  - 横向开关（a9a3b0e）：断路器、隔离开关、接地刀闸各加横向一种（GRAID 101～103），设备类型同竖向。
+  - 文档：`qt/src/import/README.md`（新建）、`qt/src/ui/README.md`、`qt/src/symbols/README.md`、`qt/i18n/README.md`、`qt/BUILD.md`、`docs/ui/studio-frame.md`、`docs/ui/sld-style.md`、`docs/ui/sld-runtime.md` 已按上面的改动同步。
 - **第二批的遗留（待做或待定）**：
   1. 前置还不运行中重装配置。前置缺省读 `front.ini`，给了 `--db` 也只在启动时装端口配置；要做成按端口重装（停该端口通道、按新配置重建、重绑点）。现在改了这些表要重启前置。（人机已在 ecdd041 做完。）
   2. scada 的变化死区（`SENSITY`）：`ScadaRuntime::applyAnalog` 判变化小于死区时不更新运行库的值，但回写断面时把旧值写回去（`scada_process.cpp` 取 `result.row.REALVALUE`），前置刚写进的新值被换回旧值，断面在新旧两个值之间闪。没改，要先定死区对显示的含义（只挡变位和越限，断面也不跟，还是断面照跟），定了再改。

@@ -18,6 +18,8 @@ sudo apt-get install -y build-essential cmake qtbase5-dev libqt5network5-dev \
   libqt5sql5-dev libqt5serialport5-dev qttools5-dev-tools
 ```
 
+Qt 自带对话框（选颜色、选文件、「确定」「取消」）的中文译文 `qtbase_zh_CN.qm` 在 `qttranslations5-l10n` 包里。不装它也能编译和运行，只是这些对话框是英文；CI 装它，`ui_qt_translation` 自检要用它。
+
 本目录在 `qt/`。
 
 ## 一次配置整个 qt 树（Linux）
@@ -172,6 +174,7 @@ qt\tools\test-msvc.bat qt\build-msvc -R protocol -V
 | --- | --- |
 | `bin/` | 产品程序（`arp_studio`，以及入树后的 `arp_client`）；运行时用 QLibrary 按名加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`，以及入树后的 `arp_db_sqlite`，与程序同目录 |
 | `bin/i18n/` | `qt/i18n/*.qm`。`StudioI18n` 先找可执行文件旁的 `i18n`，与 `qt/i18n/README.md` 一致 |
+| `bin/translations/` | Qt 自带文字的中文译文 `qtbase_zh_CN.qm`，从 Qt 的译文目录复制（Linux 装 `qttranslations5-l10n`；找不到时配置时给一条提示，安装目录的对话框是英文）。Windows 上 windeployqt 还会在这里写 `qt_zh_CN.qm`。`arp::ui::QtTranslation` 先找这里，见 `qt/src/ui/README.md`「Qt 自带文字的中文」 |
 | `conf/` | `database.ini.example`，取 `qt/src/operate/db/` 那一份（`arp_db` 的主样例） |
 | `share/arp3000/db/<方言>/` | `db/ghlxagc-scada/<方言>/01_schema.sql`；`share/arp3000/db/README.md` |
 
