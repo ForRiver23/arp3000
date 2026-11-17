@@ -20,6 +20,12 @@ qint64 ImportVersionSync::bumpForImport(const QString &reason)
     return m_version;
 }
 
+void ImportVersionSync::recordVersion(qint64 version, const QString &reason)
+{
+    m_version = version;
+    m_lastReason = reason;
+}
+
 QString ImportVersionSync::lastReason() const
 {
     return m_lastReason;

@@ -2,7 +2,10 @@
  * 用法：arp_import_db_check <arp_db_sqlite 驱动路径> <01_schema.sql>
  * 数据全部是合成的，只写进临时库。另把内置示例按默认映射校验并真的导入一次，核对各表行数和关键列；
  * 再核对校验能定位到行和列（必填列没有值、数值列不是数），目标表没有的列只提示、不写；
- * 最后核对映射生效：改名的列按映射写进各表，通用编号列、名称列按表换，映射为空的列不导入。 */
+ * 最后核对映射生效：改名的列按映射写进各表，通用编号列、名称列按表换，映射为空的列不导入。
+ * ICD：标准写法的 ICD（DOI 在 LN、LN0 下，逻辑节点名 = 前缀 + 类 + 实例号，说明取 desc 或 dU）解析对；
+ * 导两次按库里现有最大号往后编，不覆盖前一次和已有的模板；ICDFILE 存原文件字节；每次导入记一个改库版本。
+ * 规约地址：同一装置里 POINTID、SEQINNODE、CPUADR/FUN/INF 重复时校验报出来，不同装置不算。 */
 
 #include "column_mapper.h"
 #include "csv_parser.h"
@@ -12,6 +15,7 @@
 #include "import_row.h"
 #include "import_session.h"
 #include "mapping_validator.h"
+#include "scl_parser.h"
 
 #include "arp/db/database.h"
 
@@ -24,6 +28,7 @@
 #include <QIODevice>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <cstdio>
 #include <iostream>
@@ -301,6 +306,142 @@ void checkMapping(arp::db::Database &db, arp::import::ImportSession *session)
 
 }  // namespace
 
+const char kSyntheticIcd[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+    "  <IED name=\"PRS7\" manufacturer=\"合成厂家\" desc=\"合成保护装置\">\n"
+    "    <AccessPoint name=\"S1\"><Server>\n"
+    "      <LDevice inst=\"PROT\" desc=\"保护\">\n"
+    "        <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T0\"><DOI name=\"Mod\" desc=\"模式\"/></LN0>\n"
+    "        <LN prefix=\"I\" lnClass=\"PTOC\" inst=\"1\" lnType=\"T1\">\n"
+    "          <DOI name=\"Op\"><DAI name=\"dU\"><Val>过流一段动作</Val></DAI></DOI>\n"
+    "          <DOI name=\"Str\" desc=\"过流一段启动\"/>\n"
+    "        </LN>\n"
+    "      </LDevice>\n"
+    "    </Server></AccessPoint>\n"
+    "  </IED>\n"
+    "</SCL>\n";
+
+void checkIcd(arp::db::Database &db, arp::import::ImportSession *session, const QString &icdPath)
+{
+    QFile file(icdPath);
+    expect(file.open(QIODevice::WriteOnly) && file.write(kSyntheticIcd) > 0, "写临时 ICD");
+    file.close();
+    arp::import::ImportDocument document;
+    QString error;
+    expectStep(arp::import::SclParser::parseFile(icdPath, &document, &error), "解析 ICD", error);
+    const QList<arp::import::ImportRow> rows = document.rows();
+    expect(rows.size() == 5, "ICD 解析出模板、逻辑设备和三个变量");
+    QStringList names;
+    QStringList notes;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).targetTable() == arp::import::AllowedTable::VarAssocTable61850) {
+            names << rows.at(i).value(QLatin1String("MMSVARNAME")).toString();
+            notes << document.note(i);
+        }
+    }
+    expect(names == QStringList() << QLatin1String("PRS7PROT/LLN0.Mod")
+                                  << QLatin1String("PRS7PROT/IPTOC1.Op")
+                                  << QLatin1String("PRS7PROT/IPTOC1.Str"),
+           "变量名按外层逻辑节点（前缀 + 类 + 实例号）");
+    expect(notes == QStringList() << QString::fromUtf8("模式") << QString::fromUtf8("过流一段动作")
+                                  << QString::fromUtf8("过流一段启动"),
+           "说明取 desc，没有时取 dU");
+    expect(document.previewLines(10).size() == 5
+               && document.previewLines(10).at(3).contains(QLatin1String("PRS7PROT/IPTOC1.Op")),
+           "预览里看得到变量名");
+
+    const int models = countOf(db, "CFGUNITMODEL");
+    const int versions = countOf(db, "CFGMODIFYINDEXLOG");
+    const QString maxModel = cellOf(db, QStringLiteral("SELECT MAX(\"UNITMODELID\") FROM \"CFGUNITMODEL\""));
+    expectStep(session->applyDocument(document, &error), "第一次导入 ICD", error);
+    expectStep(session->applyDocument(document, &error), "第二次导入同一个 ICD", error);
+    expect(countOf(db, "CFGUNITMODEL") == models + 2, "两次导入是两个新模板，没有覆盖已有的");
+    expect(countOf(db, "VARASSOCTABLE61850") == 6 && countOf(db, "LDTABLE61850") == 2,
+           "两次导入的变量、逻辑设备都在");
+    const qint64 firstModel = maxModel.toLongLong() + 1;
+    expect(cellOf(db, QStringLiteral("SELECT \"COMPANYNAME\" FROM \"CFGUNITMODEL\" WHERE \"UNITMODELID\" = %1")
+                          .arg(firstModel))
+               == QString::fromUtf8("合成厂家"),
+           "模板号接着库里最大的往后编，厂家取 manufacturer");
+    expect(cellOf(db, QStringLiteral("SELECT COUNT(*) FROM \"VARASSOCTABLE61850\" WHERE \"MODELID\" = %1")
+                          .arg(firstModel + 1))
+               == QLatin1String("3"),
+           "第二次导入的变量挂在第二个模板下");
+    QList<arp::DbRow> blob;
+    QList<arp::DbParam> params;
+    params << arp::DbParam::integerParam(firstModel);
+    expect(db.queryRows(QLatin1String("SELECT \"ICDFILE\" FROM \"CFGUNITMODEL\" WHERE \"UNITMODELID\" = ?"),
+                        params, &blob, &error)
+               && !blob.isEmpty() && blob.first().first().bytes() == QByteArray(kSyntheticIcd),
+           "ICDFILE 存的是原文件字节");
+    expect(countOf(db, "CFGMODIFYINDEXLOG") == versions + 2, "每次导入记一个改库版本");
+    expect(cellOf(db, QStringLiteral("SELECT COUNT(*) FROM \"RTMODIFYONLINE\" WHERE \"TABLENAME\" = "
+                                     "'VARASSOCTABLE61850'"))
+               .toInt() >= 6,
+           "版本记录里有导入的变量行");
+}
+
+/* 在内置示例（各列齐全、校验本来通过）的基础上改出重复的地址：示例里两个遥测同属装置 1，
+ * 两个遥信也同属装置 1。 */
+void checkAddresses()
+{
+    arp::import::ImportDocument sample;
+    QString error;
+    expectStep(arp::import::CsvParser::parseFile(QStringLiteral(":/import/samples/demo_points.csv"),
+                                                &sample, &error),
+               "读内置示例", error);
+    QList<arp::import::ImportRow> rows = sample.rows();
+    int analog = -1;
+    int digital = -1;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).targetTable() == arp::import::AllowedTable::RtAnalog) {
+            if (analog < 0) {
+                analog = i;
+            } else {
+                // 第二个遥测与第一个同一信息体地址、同一寄存器。
+                rows[i].setValue(QLatin1String("POINTID"), rows.at(analog).value(QLatin1String("POINTID")));
+                rows[i].setValue(QLatin1String("SEQINNODE"), 7);
+                rows[analog].setValue(QLatin1String("SEQINNODE"), 7);
+            }
+        } else if (rows.at(i).targetTable() == arp::import::AllowedTable::RtDigital) {
+            // 两个遥信用同一 FUN/INF，信息体地址错开。
+            rows[i].setValue(QLatin1String("FUN"), 160);
+            rows[i].setValue(QLatin1String("INF"), 64);
+            rows[i].setValue(QLatin1String("POINTID"), 100 + i);
+            digital = i;
+        }
+    }
+    arp::import::ImportDocument changed;
+    for (int i = 0; i < rows.size(); ++i) {
+        changed.appendRow(rows.at(i));
+    }
+    QString errors = validateWithDefaults(changed).errors.join(QLatin1Char('\n'));
+    expect(errors.contains(QLatin1String("POINTID 1")), "同一装置里重复的信息体地址报出来");
+    expect(errors.contains(QLatin1String("SEQINNODE 7")), "同一装置里重复的寄存器报出来");
+    expect(errors.contains(QLatin1String("0/160/64")), "同一装置里重复的 FUN/INF 报出来");
+    if (!errors.contains(QLatin1String("POINTID 1"))) {
+        std::fprintf(stderr, "%s\n", errors.toUtf8().constData());
+    }
+
+    // 换到另一台装置、换个 CPU 地址，就不算重复。
+    rows[digital].setValue(QLatin1String("CPUADR"), 2);
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).targetTable() == arp::import::AllowedTable::RtAnalog && i != analog) {
+            rows[i].setValue(QLatin1String("UNITID"), 2);
+        }
+    }
+    arp::import::ImportDocument fixed;
+    for (int i = 0; i < rows.size(); ++i) {
+        fixed.appendRow(rows.at(i));
+    }
+    const arp::import::MappingValidationResult clean = validateWithDefaults(fixed);
+    expect(clean.ok, "不同装置、不同 CPU 地址的同一地址不算重复");
+    if (!clean.ok) {
+        std::fprintf(stderr, "%s\n", clean.errors.join(QLatin1Char('\n')).toUtf8().constData());
+    }
+}
+
 int main(int argc, char **argv)
 {
     arp::core::setupConsoleUtf8();
@@ -388,12 +529,15 @@ int main(int argc, char **argv)
     checkBuiltInSample(db, &session);
     checkValidation(db, &session);
     checkMapping(db, &session);
+    checkIcd(db, &session, base + QLatin1String(".icd"));
+    checkAddresses();
 
     session.disconnectDb();
     expect(session.backend()->kind() == arp::import::ImportDbBackendKind::Memory, "断开后回到内存假库");
     db.close();
     QFile::remove(dbPath);
     QFile::remove(iniPath);
+    QFile::remove(base + QLatin1String(".icd"));
 
     if (g_failed == 0) {
         std::printf("IMPORT_DB_CHECK_OK\n");

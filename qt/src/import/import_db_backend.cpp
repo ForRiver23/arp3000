@@ -157,6 +157,7 @@ void ImportDbBackend::close()
 
 bool ImportDbBackend::beginTransaction(QString *errorMessage)
 {
+    m_written.clear();
     if (!m_open) {
         if (errorMessage != 0) {
             *errorMessage = importTr("后端未打开");
@@ -292,10 +293,52 @@ bool ImportDbBackend::upsertArpDb(const ImportRow &row, QString *errorMessage)
             return true;
         }
         params.append(paramOf(pkValue));
+        m_written.append(WrittenRow{row.targetTable(), pkValue.toLongLong(), false});
         sql = QLatin1String("UPDATE ") + quoted(table) + QLatin1String(" SET ") + assigns.join(QLatin1String(", "))
             + QLatin1String(" WHERE ") + quoted(pkName) + QLatin1String(" = ?");
     }
+    if (found.isEmpty()) {
+        m_written.append(WrittenRow{row.targetTable(), pkValue.toLongLong(), true});
+    }
     return m_arpDb->execParams(sql, params, errorMessage);
+}
+
+bool ImportDbBackend::maxKey(AllowedTable table, qint64 *out, QString *errorMessage)
+{
+    *out = 0;
+    const QString name = QLatin1String(tableName(table));
+    const QString key = QLatin1String(primaryKeyColumn(table));
+    if (m_kind == ImportDbBackendKind::ArpDb && m_arpDb != 0) {
+        QList<DbRow> rows;
+        if (!m_arpDb->queryRows(QLatin1String("SELECT MAX(") + quoted(key) + QLatin1String(") FROM ")
+                                    + quoted(name),
+                                QList<DbParam>(), &rows, errorMessage)) {
+            return false;
+        }
+        if (!rows.isEmpty() && !rows.first().isEmpty() && !rows.first().first().isNull()) {
+            // 有的库把 NUMBER 的 MAX 读成「12.0」，按实数读再取整。
+            *out = static_cast<qint64>(rows.first().first().text().toDouble());
+        }
+        return true;
+    }
+    if (m_memory.isNull()) {
+        return true;
+    }
+    const QList<ImportRow> rows = m_memory->rows(table);
+    for (int i = 0; i < rows.size(); ++i) {
+        *out = qMax(*out, rows.at(i).value(key).toLongLong());
+    }
+    return true;
+}
+
+QList<ImportDbBackend::WrittenRow> ImportDbBackend::writtenRows() const
+{
+    return m_written;
+}
+
+arp::db::Database *ImportDbBackend::arpDb() const
+{
+    return m_kind == ImportDbBackendKind::ArpDb ? m_arpDb : nullptr;
 }
 
 bool ImportDbBackend::upsertRow(const ImportRow &row, QString *errorMessage)

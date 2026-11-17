@@ -622,6 +622,10 @@ void StudioStore::setOperatorName(const QString &name) {
     m_operatorName = name;
 }
 
+QString StudioStore::operatorName() const {
+    return m_operatorName;
+}
+
 /* 最外层开一个事务（驱动支持、别人也没开着时）；开不成就照旧逐条自动提交。 */
 void StudioStore::beginBatch() {
     if (m_batchDepth++ > 0) {

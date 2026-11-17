@@ -47,6 +47,7 @@ public:
     bool reload(QString *error);
     /* 改库的人，记进版本记录。空时记「组态工具」。StudioContext 换身份时设置。 */
     void setOperatorName(const QString &name);
+    QString operatorName() const;
 
     int columnIndex(const QString &table, const QString &column) const;
     int rowCount(const QString &table) const;

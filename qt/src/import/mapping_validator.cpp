@@ -48,6 +48,72 @@ void checkRow(const ImportRow &row, int number, QStringList *problems)
     }
 }
 
+bool positive(const QVariant &value)
+{
+    bool ok = false;
+    const double number = value.toString().trimmed().toDouble(&ok);
+    return ok && number > 0;
+}
+
+QString integerText(const QVariant &value)
+{
+    return QString::number(static_cast<qlonglong>(value.toString().trimmed().toDouble()));
+}
+
+/* 规约地址：同一装置（UNITID）、同一张点表里，104 的信息体地址（POINTID）、Modbus 的寄存器（SEQINNODE）、
+ * 103 的 CPU 地址加 FUN、INF 不能重复，否则两个点读到的是同一个值。0 和空不算（这台装置的规约不用这一列）。
+ * 只查本文件里的行，库里已有的点不在这里比。 */
+void checkAddresses(const QList<ImportRow> &rows, QStringList *problems)
+{
+    QHash<QString, int> first;
+    for (int i = 0; i < rows.size(); ++i) {
+        const ImportRow &row = rows.at(i);
+        const AllowedTable table = row.targetTable();
+        if (table != AllowedTable::RtAnalog && table != AllowedTable::RtDigital
+            && table != AllowedTable::RtPower) {
+            continue;
+        }
+        const QVariant unit = row.value(QLatin1String("UNITID"));
+        if (isBlankValue(unit)) {
+            continue;
+        }
+        const QString scope = QLatin1String(tableName(table)) + QLatin1Char('|') + integerText(unit)
+                              + QLatin1Char('|');
+        QStringList keys;
+        QStringList labels;
+        const QVariant point = row.value(QLatin1String("POINTID"));
+        if (positive(point)) {
+            keys << scope + QLatin1String("POINTID=") + integerText(point);
+            labels << importTr("信息体地址 POINTID %1").arg(integerText(point));
+        }
+        const QVariant seq = row.value(QLatin1String("SEQINNODE"));
+        if (positive(seq)) {
+            keys << scope + QLatin1String("SEQINNODE=") + integerText(seq);
+            labels << importTr("寄存器 SEQINNODE %1").arg(integerText(seq));
+        }
+        const QVariant fun = row.value(QLatin1String("FUN"));
+        const QVariant inf = row.value(QLatin1String("INF"));
+        if (positive(fun) || positive(inf)) {
+            const QString cpu = integerText(row.value(QLatin1String("CPUADR")));
+            const QString address = cpu + QLatin1Char('/') + integerText(fun) + QLatin1Char('/')
+                                    + integerText(inf);
+            keys << scope + QLatin1String("CPUADR/FUN/INF=") + address;
+            labels << importTr("CPUADR/FUN/INF %1").arg(address);
+        }
+        for (int k = 0; k < keys.size(); ++k) {
+            const QHash<QString, int>::const_iterator seen = first.constFind(keys.at(k));
+            if (seen != first.constEnd()) {
+                problems->append(importTr("第 %1 行（%2）：装置 %3 里%4 与第 %5 行重复")
+                                     .arg(i + 1)
+                                     .arg(tableTitle(table), integerText(unit), labels.at(k))
+                                     .arg(seen.value() + 1));
+            } else {
+                first.insert(keys.at(k), i);
+            }
+        }
+    }
+}
+
 } // namespace
 
 MappingValidationResult MappingValidator::validate(const ImportDocument &document, const ColumnMapper &mapper)
@@ -78,6 +144,7 @@ MappingValidationResult MappingValidator::validate(const ImportDocument &documen
         }
         checkRow(row, i + 1, &problems);
     }
+    checkAddresses(rows, &problems);
     if (!problems.isEmpty()) {
         result.ok = false;
         result.errors = problems.mid(0, kMaxListedErrors);

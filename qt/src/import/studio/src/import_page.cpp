@@ -38,6 +38,10 @@ public:
             context->report(arp::studio::MessageLevel::Info, trImport("数据导入"),
                             trImport("没有连接配置库，导入只写进向导自己的内存库"), pageKey());
         }
+        // 导入记版本时的修改人取组态工具当前登录的人（与数据库组态保存同一个）。
+        connect(m_wizard, &QWizard::currentIdChanged, this, [this](int) {
+            m_wizard->session()->setOperatorName(m_context->store()->operatorName());
+        });
         connect(m_wizard, &QWizard::finished, this, [this](int) {
             QString error;
             if (m_context->database() != nullptr && !m_context->store()->reload(&error)) {

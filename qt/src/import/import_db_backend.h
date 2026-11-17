@@ -36,6 +36,16 @@ public:
     void rollback();
 
     bool upsertRow(const ImportRow &row, QString *errorMessage);
+    /* 表里现有的最大主键（数值），表空时为 0。ICD 导入按它往后编号，不覆盖已有的行。 */
+    bool maxKey(AllowedTable table, qint64 *out, QString *errorMessage);
+    /* 本事务里写过的行：表、主键、是否新增（否则是改）。记改库版本用；beginTransaction 时清空。 */
+    struct WrittenRow {
+        AllowedTable table;
+        qint64 key;
+        bool inserted;
+    };
+    QList<WrittenRow> writtenRows() const;
+    arp::db::Database *arpDb() const;
     ImportMemoryDb *memoryDb();
 
     static ImportDbBackend *createDefault(QString *errorMessage);
@@ -48,6 +58,7 @@ private:
     QScopedPointer<ImportMemoryDb> m_memory;
     arp::db::Database *m_arpDb;
     bool m_arpTransaction;
+    QList<WrittenRow> m_written;
 
     ImportDbBackend(const ImportDbBackend &);
     ImportDbBackend &operator=(const ImportDbBackend &);

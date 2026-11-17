@@ -133,7 +133,7 @@ ImportDocument ColumnMapper::mapDocument(const ImportDocument &document,
     const QList<ImportRow> rows = document.rows();
     for (int i = 0; i < rows.size(); ++i) {
         QStringList conflicts;
-        mapped.appendRow(mapRow(rows.at(i), &conflicts));
+        mapped.appendRow(mapRow(rows.at(i), &conflicts), document.note(i));
         if (problems != nullptr) {
             for (int c = 0; c < conflicts.size(); ++c) {
                 problems->append(importTr("第 %1 行：%2").arg(i + 1).arg(conflicts.at(c)));

@@ -54,6 +54,8 @@ if(TARGET arp_db)
 endif()
 # 目标表的列、可空和缺省值取数据库维护的表目录（由 oracle_structure.sql 生成），按目标名链接。
 target_link_libraries(arp_import PUBLIC arp_dbmaint_archive)
+# 导入经在线修改统一入口记版本（arp/operate/online_modify.h），运行中的进程和主备节点据此知道配置改了。
+target_link_libraries(arp_import PUBLIC arp_operate_modify)
 
 target_compile_features(arp_import PUBLIC cxx_std_11)
 

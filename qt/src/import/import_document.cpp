@@ -1,4 +1,5 @@
 #include "import_document.h"
+#include "import_translate.h"
 
 namespace arp {
 namespace import {
@@ -40,7 +41,23 @@ void ImportDocument::setSourceColumns(const QStringList &columns)
 
 void ImportDocument::appendRow(const ImportRow &row)
 {
+    appendRow(row, QString());
+}
+
+void ImportDocument::appendRow(const ImportRow &row, const QString &note)
+{
     m_rows.append(row);
+    m_notes.append(note);
+}
+
+QString ImportDocument::note(int index) const
+{
+    return index >= 0 && index < m_notes.size() ? m_notes.at(index) : QString();
+}
+
+QString ImportDocument::noteColumn()
+{
+    return importTr("说明");
 }
 
 QList<ImportRow> ImportDocument::rows() const
@@ -51,6 +68,7 @@ QList<ImportRow> ImportDocument::rows() const
 void ImportDocument::clearRows()
 {
     m_rows.clear();
+    m_notes.clear();
 }
 
 QStringList ImportDocument::previewHeaders() const
@@ -73,7 +91,8 @@ QList<QStringList> ImportDocument::previewLines(int maxRows) const
         QStringList line;
         const ImportRow &row = m_rows.at(i);
         for (int c = 0; c < headers.size(); ++c) {
-            line.append(row.value(headers.at(c)).toString());
+            line.append(headers.at(c) == noteColumn() ? note(i)
+                                                      : row.value(headers.at(c)).toString());
         }
         lines.append(line);
     }
