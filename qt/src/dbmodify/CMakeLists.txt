@@ -30,21 +30,13 @@ target_link_libraries(arp_dbmodify
         Qt5::Core
 )
 
-set_target_properties(arp_dbmodify PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_dbmodify)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR ARP_DBMODIFY_STANDALONE)
     add_executable(arp_dbmodify_sync_check src/sync_check.cpp)
     target_link_libraries(arp_dbmodify_sync_check PRIVATE arp_dbmodify arp_core)
-    set_target_properties(arp_dbmodify_sync_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_dbmodify_sync_check)
     enable_testing()
     add_test(NAME dbmodify_sync COMMAND arp_dbmodify_sync_check)
 endif()

@@ -40,21 +40,13 @@ target_link_libraries(arp_front_transport
         Qt5::SerialPort
 )
 
-set_target_properties(arp_front_transport PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_front_transport EXTRA_WARNINGS -Werror)
 
 target_compile_definitions(arp_front_transport
     PRIVATE
         QT_NO_CAST_FROM_ASCII
         QT_NO_CAST_TO_ASCII
 )
-
-if(NOT MSVC)
-    target_compile_options(arp_front_transport PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-endif()
 
 add_library(arp_front_io STATIC
     include/arp/front/session_driver.h
@@ -130,11 +122,7 @@ target_link_libraries(arp_front_io
         Qt5::SerialPort
 )
 
-set_target_properties(arp_front_io PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_front_io EXTRA_WARNINGS -Werror)
 
 target_compile_definitions(arp_front_io
     PRIVATE
@@ -142,26 +130,15 @@ target_compile_definitions(arp_front_io
         QT_NO_CAST_TO_ASCII
 )
 
-if(NOT MSVC)
-    target_compile_options(arp_front_io PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-endif()
-
 # 产品程序：前置进程。总是编出来。
 add_executable(arp_front src/front_main.cpp)
 target_link_libraries(arp_front PRIVATE arp_front_io Qt5::Core)
-set_target_properties(arp_front PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_front EXTRA_WARNINGS -Werror)
 target_compile_definitions(arp_front
     PRIVATE
         QT_NO_CAST_FROM_ASCII
         QT_NO_CAST_TO_ASCII
 )
-if(NOT MSVC)
-    target_compile_options(arp_front PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-endif()
 
 # 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，并在这里注册成 CTest。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -175,19 +152,12 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_front_io
             arp_protocol_sim_peer
     )
-    set_target_properties(arp_front_loopback_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    arp_target_defaults(arp_front_loopback_check EXTRA_WARNINGS -Werror)
     target_compile_definitions(arp_front_loopback_check
         PRIVATE
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    if(NOT MSVC)
-        target_compile_options(arp_front_loopback_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
     add_test(NAME front_loopback COMMAND arp_front_loopback_check)
 endif()
 
@@ -205,14 +175,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_monitor_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_monitor_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_monitor_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_monitor COMMAND arp_front_monitor_check)
 endif()
 
@@ -242,14 +205,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_synthetic_fixture.sql"
     )
     add_dependencies(arp_front_process_check arp_rtdbmng arp_front arp_db_sqlite)
-    set_target_properties(arp_front_process_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_process_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_process_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_process COMMAND arp_front_process_check)
     set_tests_properties(front_process PROPERTIES TIMEOUT 90)
 endif()
@@ -270,14 +226,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_control_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_control_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_control_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_control COMMAND arp_front_control_check)
 endif()
 
@@ -291,14 +240,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_capacity_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_capacity_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_capacity_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_capacity COMMAND arp_front_capacity_check)
 endif()
 
@@ -315,14 +257,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_synthetic_fixture.sql"
     )
-    set_target_properties(arp_front_config_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_config_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_config_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_config COMMAND arp_front_config_check)
 endif()
 
@@ -342,14 +277,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_serial_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_serial_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_serial_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_serial COMMAND arp_front_serial_check)
     set_tests_properties(front_serial PROPERTIES TIMEOUT 60)
 endif()
@@ -370,14 +298,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_iec103_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_iec103_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_iec103_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_iec103 COMMAND arp_front_iec103_check)
     set_tests_properties(front_iec103 PROPERTIES TIMEOUT 60)
 endif()
@@ -397,14 +318,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_iec103_link_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_iec103_link_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_iec103_link_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_iec103_link COMMAND arp_front_iec103_link_check)
     set_tests_properties(front_iec103_link PROPERTIES TIMEOUT 60)
 endif()
@@ -425,14 +339,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_link_quality_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_link_quality_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_link_quality_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_link_quality COMMAND arp_front_link_quality_check)
     set_tests_properties(front_link_quality PROPERTIES TIMEOUT 60)
 endif()
@@ -452,14 +359,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_forward_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_forward_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_forward_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_forward COMMAND arp_front_forward_check)
     set_tests_properties(front_forward PROPERTIES TIMEOUT 60)
 endif()
@@ -479,14 +379,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_iec104_e2e_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_iec104_e2e_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_iec104_e2e_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_iec104_e2e COMMAND arp_front_iec104_e2e_check)
     set_tests_properties(front_iec104_e2e PROPERTIES TIMEOUT 60)
 endif()
@@ -506,14 +399,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             QT_NO_CAST_FROM_ASCII
             QT_NO_CAST_TO_ASCII
     )
-    set_target_properties(arp_front_iec104_isolation_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_iec104_isolation_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_iec104_isolation_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_iec104_isolation COMMAND arp_front_iec104_isolation_check)
     set_tests_properties(front_iec104_isolation PROPERTIES TIMEOUT 60)
 endif()
@@ -542,14 +428,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
             ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_dispatch_fixture.sql"
     )
-    set_target_properties(arp_front_dispatch_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    if(NOT MSVC)
-        target_compile_options(arp_front_dispatch_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_dispatch_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_dispatch COMMAND arp_front_dispatch_check)
     set_tests_properties(front_dispatch PROPERTIES TIMEOUT 90)
 endif()
@@ -582,9 +461,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
             arp_core
     )
     target_compile_definitions(arp_front_test_support PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
-    if(NOT MSVC)
-        target_compile_options(arp_front_test_support PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
-    endif()
+    arp_target_defaults(arp_front_test_support EXTRA_WARNINGS -Werror)
     foreach(front_check arp_front_loopback_check arp_front_process_check arp_front_control_check)
         if(TARGET ${front_check})
             target_link_libraries(${front_check} PRIVATE arp_front_test_support)

@@ -110,9 +110,57 @@ MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 `/std`，MSVC 缺省�
 
 - `cmake/cxx11.cmake` 只放 C++11 三项（`CMAKE_CXX_STANDARD`、`REQUIRED`、`EXTENSIONS OFF`），在 `project()` 之前 `include`。
 - `cmake/compiler_flags.cmake` 放编译器选项，在 `project()` 之后 `include`：MSVC 加 `/utf-8`（源码和 `tr()` 串是 UTF-8）；GCC/Clang 加 `-Wall -Wextra`，并用 `-include cmake/cxx11_check.h` 检查 `__cplusplus == 201103L`。这个检查只给 GCC/Clang，MSVC 的 `__cplusplus` 不会报 `201103L`。
+- `cmake/target_defaults.cmake` 紧接着 `include`，定义各目标用的 `arp_target_defaults`（见「C++11」一节的「目标的公共设置」）。
 - `src/main.cpp` 在 MSVC 上不做 `static_assert`，因为 MSVC 的 `__cplusplus` 不等于 C++11；模块里的版本守卫在 MSVC 上只拒绝 C++17 及以上。
 
 总是从 `qt/` 顶层配置构建，不要单独 `cmake -S src/xxx`：单独配置拿不到全树的 `/utf-8` 等设置。
+
+## CMake 预设（CMakePresets.json）
+
+`qt/CMakePresets.json`（预设格式第 3 版，要 CMake 3.21 或更新）把上面两种平台的配置写成了预设。构建目录是 `qt/build-<预设名>`，被 `.gitignore` 的 `qt/build-*/` 忽略。预设里没有本机路径：Qt 5 前缀取环境变量 `ARP_QT_DIR`（Linux 上系统包能找到 Qt 时不设）。
+
+| 预设 | 平台 | 内容 |
+| --- | --- | --- |
+| `linux-release`、`linux-debug` | Linux | Ninja、g++，Release / Debug |
+| `windows-release`、`windows-debug` | Windows | Ninja、MSVC x64，Release（带 PDB，见「崩溃报告与符号」）/ Debug |
+
+每个配置预设都有同名的构建预设和测试预设。测试预设设好 `QT_QPA_PLATFORM=offscreen`，失败时输出自检的日志；Windows 的测试预设还把 `%ARP_QT_DIR%\bin` 放到 PATH 前面。只列出当前系统能用的配置预设（`cmake --list-presets`）。
+
+Linux，在 `qt/` 下：
+
+```bash
+cmake --preset linux-release
+cmake --build --preset linux-release -j 4
+ctest --preset linux-release -j 4
+```
+
+Windows，在 `qt\` 下。先让 `cl`、`cmake`、`ninja` 进 PATH（`call "%ARP_VCVARS%"`，或打开 VS 的「x64 Native Tools」命令提示符）：
+
+```bat
+set ARP_QT_DIR=<Qt 5 msvc2019_64 前缀>
+call "%ARP_VCVARS%"
+cmake --preset windows-release
+cmake --build --preset windows-release
+ctest --preset windows-release
+```
+
+自己的变体（换编译器、加 `ARP_BUILD_DEMOS=ON`）写在 `qt/CMakeUserPresets.json` 里，用 `inherits` 继承这里的预设。这个文件只在本机，已被 `.gitignore` 忽略。
+
+## 用 Qt Creator 打开
+
+整棵树是一个 CMake 工程，没有 qmake 的 `.pro` 文件，也不需要另建：用 Qt Creator 直接打开 `qt/CMakeLists.txt`。
+
+1. 「文件 → 打开文件或项目」，选 `qt/CMakeLists.txt`。只打开这个顶层文件，不要打开 `qt/src/<模块>/CMakeLists.txt`：模块只能从 `qt/` 顶层配置，有的模块单独配置会直接报错。
+2. 选 Kit（构建套件）：
+   - Windows：「Desktop Qt 5.15.2 MSVC2019 64bit」。编译器是 Microsoft Visual C++ x64（装 VS 2022 也可以，它的工具集能用 msvc2019_64 的 Qt），CMake 生成器选 Ninja；调试器用 Windows SDK 里的 CDB。
+   - Linux：系统 Qt 5 加 GCC 的 Kit。`/usr/bin/c++` 不是 g++ 时，在 Kit 里把 C++ 编译器改成 g++（原因见「一次配置整个 qt 树」）。
+   - 不要选 Qt 6 的 Kit；Windows 上不要选 MinGW 的 Kit。
+3. 构建目录：Qt Creator 9 及以上会读 `qt/CMakePresets.json`，「配置项目」页里可以直接勾 `linux-release`、`windows-release` 这些预设，构建目录就是 `qt/build-<预设名>`；预设里的 Qt 前缀来自环境变量 `ARP_QT_DIR`，要在启动 Qt Creator 的环境里设好。不用预设时，按 Kit 配置，构建目录放在 `qt/build-<名字>`（例如 `qt/build-creator`）或仓库外面，构建类型选 Release 或 Debug。初始 CMake 参数不用另加：Kit 已经给了 Qt 前缀和编译器；要编演示加 `ARP_BUILD_DEMOS=ON`。
+4. 运行：在「项目 → 运行」里选程序（例如 `arp_studio`、`arp_client`、`arp_maint`），命令行参数照各程序 `--help` 的说明填，例如 `--db-config <ini 文件>`。Windows 上 Qt Creator 运行时会把 Kit 的 Qt `bin` 放进 PATH，不需要 `run-msvc.bat`。
+5. 数据库口令只放在运行环境里的 `ARP_DB_PASSWORD`。最好在启动 Qt Creator 之前的 shell 里设好，程序从环境继承。也可以在「项目 → 运行 → 环境」里加，但那里的值会明文存进本机的 `qt/CMakeLists.txt.user`。这个文件已被 `.gitignore` 忽略，不要提交；口令也不要写进 ini、运行参数或预设。
+6. 自检：
+   - 单个界面自检，例如 `arp_studio --check`：在这个运行配置的环境里加 `QT_QPA_PLATFORM=offscreen`，参数填 `--check`。
+   - 整套自检在终端里跑：`ctest --preset <预设名>`（测试预设已设 offscreen），或 `sh qt/tools/test-linux.sh <构建目录>`、`qt\tools\test-msvc.bat <构建目录>`。
 
 ## 测试（CTest）
 
@@ -361,6 +409,23 @@ export ARP_DB_PASSWORD
 这三项是普通 `set`，配置阶段优先于命令行 `-D`，因此不会被抬到 C++14/17，也不会变成 `gnu++11`。源码保持 C++11：可以用 `nullptr`、`override`、`auto`、范围 for、`enum class`、`std::unique_ptr`（用 `reset(new T)` 创建）。不要使用 `std::make_unique`、`std::optional`、`std::variant`、`std::string_view`、结构化绑定。
 
 `src/main.cpp` 在 GCC/Clang 上用 `static_assert` 确认 `__cplusplus` 落在 C++11；MSVC 见上一节。
+
+### 目标的公共设置（arp_target_defaults）
+
+`qt/cmake/target_defaults.cmake` 定义 `arp_target_defaults(<目标>... [EXTRA_WARNINGS <选项>...])`：给目标设 C++11 三项（`CXX_STANDARD 11`、`CXX_STANDARD_REQUIRED ON`、`CXX_EXTENSIONS OFF`），GCC/Clang 上加 `-Wall -Wextra` 和 `EXTRA_WARNINGS` 给的选项，MSVC 上不加。新目标建好后调用一次：
+
+```cmake
+add_library(arp_xxx STATIC src/xxx.cpp)
+arp_target_defaults(arp_xxx)                                        # -Wall -Wextra
+add_executable(arp_xxx_check tests/xxx_check.cpp)
+arp_target_defaults(arp_xxx_check EXTRA_WARNINGS -Wpedantic -Werror)
+```
+
+`AUTOMOC`、`POSITION_INDEPENDENT_CODE`、`WIN32_EXECUTABLE` 这类与目标用途有关的属性仍在模块里用 `set_target_properties` 写。
+
+2026-11-17 的整理：各模块原来每个目标各写一遍的 `set_target_properties(<目标> PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)` 和 `target_compile_options(<目标> PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra...>")`（有的包在 `if(NOT MSVC)`、`if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")` 或 `else()` 里）都换成了一个 `arp_target_defaults` 调用，共 113 处、35 个文件（`cmake/products.cmake`、`tests/` 和 `src/` 下的模块）。各目标原有的附加选项（`-Wpedantic`、`-pedantic`、`-Werror`）原样放进 `EXTRA_WARNINGS`；模块里自带的包装函数（`arp_use_cxx11`、`arp_calc_use_cxx11`、`arp_dbcfg_cxx11`、`arp_dbmaint_cxx11`、`arp_draw_use_cxx11`、`arp_report_use_cxx11`、`arp_wf_use_cxx11`）名字和调用处不变，函数体改成调用它。整理前后各配置一次（缺省和 `ARP_BUILD_DEMOS=ON`），`compile_commands.json` 逐条相同：`-Wall -Wextra` 本来就由 `compiler_flags.cmake` 加给全树，CMake 合并编译选项时去掉重复。
+
+没有动的：`src/canvas`、`src/symbols`、`src/client` 三个目录（整理时这些目录另有改动在进行），仍是逐个目标写属性和警告选项的老写法，效果相同，以后照同样的方法替换；各模块目录级的 `set(CMAKE_CXX_STANDARD 11)` 等三行与顶层重复，也没有删。目录结构和目标名都没有改。
 
 ## 执行 MySQL 结构脚本
 

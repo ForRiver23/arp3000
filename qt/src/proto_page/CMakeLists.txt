@@ -52,11 +52,7 @@ target_include_directories(arp_proto_page PUBLIC
 
 target_link_libraries(arp_proto_page PUBLIC arp_ui Qt5::Widgets Qt5::Core)
 
-set_target_properties(arp_proto_page PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_proto_page EXTRA_WARNINGS -Wpedantic)
 
 target_compile_definitions(arp_proto_page PRIVATE
   QT_NO_CAST_FROM_ASCII
@@ -71,19 +67,12 @@ target_link_libraries(arp_proto_page PUBLIC arp_proto_debug)
 
 if(MSVC)
   target_compile_options(arp_proto_page PRIVATE /W4)
-else()
-  target_compile_options(arp_proto_page PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 endif()
 
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_executable(arp_proto_page_check tests/proto_page_check.cpp)
   target_link_libraries(arp_proto_page_check PRIVATE arp_proto_page arp_ui Qt5::Widgets)
-  set_target_properties(arp_proto_page_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-  )
-  target_compile_options(arp_proto_page_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  arp_target_defaults(arp_proto_page_check)
   add_test(NAME proto_page_check COMMAND arp_proto_page_check --check)
   # 自检量文字宽度：Windows 上 offscreen 没有字库，用 windows 平台（窗口不上屏）。
   if(WIN32)
@@ -101,14 +90,9 @@ if(ARP_BUILD_DEMOS)
   enable_testing()
   add_executable(arp_proto_page_demo demo/demo_main.cpp)
   target_link_libraries(arp_proto_page_demo PRIVATE arp_proto_page arp_core)
+  arp_target_defaults(arp_proto_page_demo EXTRA_WARNINGS -Wpedantic)
   set_target_properties(arp_proto_page_demo PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     WIN32_EXECUTABLE YES
   )
-  if(NOT MSVC)
-    target_compile_options(arp_proto_page_demo PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-  endif()
   add_test(NAME proto_page_smoke COMMAND arp_proto_page_demo --smoke)
 endif()

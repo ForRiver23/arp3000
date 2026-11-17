@@ -69,10 +69,7 @@ endif()
 if(TARGET arp_db AND TARGET arp_db_sqlite AND (ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR))
     add_executable(arp_import_db_check tests/db_check.cpp)
     target_link_libraries(arp_import_db_check PRIVATE arp_import arp_db arp_core Qt5::Core)
-    set_target_properties(arp_import_db_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_import_db_check)
     add_dependencies(arp_import_db_check arp_db_sqlite)
     get_filename_component(ARP_IMPORT_SQLITE_SCHEMA
         "${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql" ABSOLUTE)
@@ -85,10 +82,7 @@ endif()
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_import_wizard_check tests/wizard_check.cpp)
     target_link_libraries(arp_import_wizard_check PRIVATE arp_import Qt5::Core Qt5::Widgets)
-    set_target_properties(arp_import_wizard_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_import_wizard_check)
     add_test(NAME import_wizard COMMAND arp_import_wizard_check)
     set_tests_properties(import_wizard PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
@@ -101,5 +95,5 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     )
     target_include_directories(arp_import_studio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/studio/include)
     target_link_libraries(arp_import_studio PUBLIC arp_import arp_studio_core Qt5::Widgets Qt5::Core)
-    set_target_properties(arp_import_studio PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_import_studio)
 endif()

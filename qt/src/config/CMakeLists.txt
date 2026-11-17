@@ -30,11 +30,7 @@ add_library(arp_config STATIC
 target_include_directories(arp_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_include_directories(arp_config PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arp_config PUBLIC arp_db arp_model arp_acquire arp_operate_hmi arp_symbols Qt5::Core)
-set_target_properties(arp_config PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF)
-target_compile_options(arp_config PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+arp_target_defaults(arp_config EXTRA_WARNINGS -Wpedantic)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -48,10 +44,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_config_load_check tests/config_load_check.cpp)
     target_link_libraries(arp_config_load_check PRIVATE arp_config arp_db arp_model arp_acquire Qt5::Core)
     add_dependencies(arp_config_load_check arp_db_sqlite)
-    set_target_properties(arp_config_load_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_config_load_check)
     add_test(
         NAME config_load
         COMMAND arp_config_load_check

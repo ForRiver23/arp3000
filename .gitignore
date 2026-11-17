@@ -19,6 +19,11 @@ qt/src/import/build/
 qt/build/
 qt/build-*/
 
+# Qt Creator 与 CMake 的本机设置（Kit、运行环境、个人预设）只留在本机。
+*.user
+*.user.*
+CMakeUserPresets.json
+
 # Claude Code agent worktrees
 .claude/worktrees/
 

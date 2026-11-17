@@ -25,13 +25,7 @@ target_include_directories(arp_core
         $<BUILD_INTERFACE:${ARP_GENERATED_DIR}>
 )
 
-set_target_properties(arp_core PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-
-target_compile_options(arp_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
+arp_target_defaults(arp_core EXTRA_WARNINGS -Wpedantic -Werror)
 
 # Windows 上 utf8Arguments 用 CommandLineToArgvW，在 shell32 里；崩溃报告的 MiniDumpWriteDump 在 dbghelp 里。
 if(WIN32)
@@ -49,42 +43,22 @@ add_library(arp_core_runtime STATIC
     src/process_stop.cpp
 )
 target_link_libraries(arp_core_runtime PUBLIC arp_core Qt5::Core)
-set_target_properties(arp_core_runtime PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-)
-target_compile_options(arp_core_runtime PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
+arp_target_defaults(arp_core_runtime EXTRA_WARNINGS -Wpedantic -Werror)
 
 # 自检：顶层 ARP_BUILD_TESTS（缺省 ON）时编入，并注册成 CTest：core_text、core_cli、core_runtime。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_core_text_check tests/text_check.cpp)
     target_link_libraries(arp_core_text_check PRIVATE arp_core)
-    set_target_properties(arp_core_text_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    target_compile_options(arp_core_text_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    arp_target_defaults(arp_core_text_check EXTRA_WARNINGS -Wpedantic -Werror)
     add_test(NAME core_text COMMAND arp_core_text_check)
 
     add_executable(arp_core_cli_check tests/cli_check.cpp)
     target_link_libraries(arp_core_cli_check PRIVATE arp_core)
-    set_target_properties(arp_core_cli_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    target_compile_options(arp_core_cli_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    arp_target_defaults(arp_core_cli_check EXTRA_WARNINGS -Wpedantic -Werror)
     add_test(NAME core_cli COMMAND arp_core_cli_check)
 
     add_executable(arp_core_runtime_check tests/runtime_check.cpp)
     target_link_libraries(arp_core_runtime_check PRIVATE arp_core_runtime arp_core Qt5::Core)
-    set_target_properties(arp_core_runtime_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
-    target_compile_options(arp_core_runtime_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic;-Werror>")
+    arp_target_defaults(arp_core_runtime_check EXTRA_WARNINGS -Wpedantic -Werror)
     add_test(NAME core_runtime COMMAND arp_core_runtime_check)
 endif()

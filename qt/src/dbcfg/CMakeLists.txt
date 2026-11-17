@@ -15,11 +15,7 @@ set(CMAKE_AUTORCC OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core Widgets)
 
 function(arp_dbcfg_cxx11 target_name)
-    set_target_properties(${target_name} PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_compile_options(${target_name} PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(${target_name} EXTRA_WARNINGS -Wpedantic)
 endfunction()
 
 set(ARP_DBCFG_SOURCES

@@ -24,26 +24,20 @@ add_library(arp_trend STATIC
 target_include_directories(arp_trend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(arp_trend PUBLIC arp_history arp_ui arp_db arp_hisstore_core arp_realtime
     Qt5::Widgets Qt5::PrintSupport Qt5::Gui Qt5::Core)
+arp_target_defaults(arp_trend EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_trend PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON
 )
-target_compile_options(arp_trend PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 
 # 自检：hisstore 的内存后端写已知曲线（无效区间、秒级与分钟级、遥脉回零、昨日），内存断面给实时滚动。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_trend_check tests/trend_check.cpp)
     target_link_libraries(arp_trend_check PRIVATE arp_trend arp_history arp_ui arp_hisstore_core
         arp_realtime Qt5::Widgets Qt5::Test Qt5::Core)
+    arp_target_defaults(arp_trend_check)
     set_target_properties(arp_trend_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
         AUTOMOC ON
     )
-    target_compile_options(arp_trend_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
     add_test(NAME trend COMMAND arp_trend_check --check)
     set_tests_properties(trend PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     if(COMMAND arp_ui_add_layout_tests)

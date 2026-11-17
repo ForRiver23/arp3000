@@ -61,20 +61,14 @@ target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 # Qt5::Network：ClickHouse 后端的 HTTP（clickhouse_http.cpp，阻塞式 QTcpSocket）。
 target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db arp_acquire Qt5::Core Qt5::Network)
 # QueryWorker 是带信号的 QObject，核心库要过 moc（目录缺省关掉，只对这个目标打开）。
+arp_target_defaults(arp_hisstore_core EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_hisstore_core PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC ON)
-target_compile_options(arp_hisstore_core PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
 
 # 产品程序：历史存储进程。
 add_executable(arp_hisstore src/hisstore_main.cpp)
 target_link_libraries(arp_hisstore PRIVATE arp_hisstore_core arp_config arp_db arp_rtdb Qt5::Core)
-set_target_properties(arp_hisstore PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF)
+arp_target_defaults(arp_hisstore)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时注册；单独配置本目录时也注册。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -87,10 +81,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     add_executable(arp_hisstore_check tests/hisstore_check.cpp)
     target_link_libraries(arp_hisstore_check PRIVATE arp_hisstore_core arp_rtdb arp_scada_run arp_db Qt5::Core)
-    set_target_properties(arp_hisstore_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_hisstore_check)
     add_dependencies(arp_hisstore_check arp_rtdbmng arp_hisstore arp_db_sqlite)
     add_test(
         NAME hisstore
@@ -107,10 +98,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_hisstore_query_check tests/query_check.cpp tests/fake_clickhouse.cpp
         tests/fake_clickhouse.h)
     target_link_libraries(arp_hisstore_query_check PRIVATE arp_hisstore_core arp_db arp_scada_run Qt5::Core Qt5::Network)
-    set_target_properties(arp_hisstore_query_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_hisstore_query_check)
     add_dependencies(arp_hisstore_query_check arp_db_sqlite)
     add_test(
         NAME hisstore_query
@@ -129,11 +117,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # ctest 跑短模式（2000 点、模拟 10 分钟）；完整规模用 --points 100000 手动跑。
     add_executable(arp_hisstore_perf_check tests/perf_check.cpp)
     target_link_libraries(arp_hisstore_perf_check PRIVATE arp_hisstore_core arp_rtdb arp_db arp_core Qt5::Core)
-    set_target_properties(arp_hisstore_perf_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_compile_options(arp_hisstore_perf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(arp_hisstore_perf_check EXTRA_WARNINGS -Wpedantic)
     add_dependencies(arp_hisstore_perf_check arp_db_sqlite)
     add_test(
         NAME hisstore_perf
@@ -146,11 +130,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_hisstore_worker_check tests/worker_check.cpp)
     target_link_libraries(arp_hisstore_worker_check PRIVATE arp_hisstore_core arp_db arp_core
         arp_scada_run Qt5::Core)
-    set_target_properties(arp_hisstore_worker_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_compile_options(arp_hisstore_worker_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(arp_hisstore_worker_check EXTRA_WARNINGS -Wpedantic)
     add_dependencies(arp_hisstore_worker_check arp_db_sqlite)
     add_test(
         NAME hisstore_worker
@@ -164,11 +144,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_hisstore_query_perf_check tests/query_perf_check.cpp)
     target_link_libraries(arp_hisstore_query_perf_check PRIVATE arp_hisstore_core arp_db arp_core
         arp_scada_run Qt5::Core)
-    set_target_properties(arp_hisstore_query_perf_check PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_compile_options(arp_hisstore_query_perf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(arp_hisstore_query_perf_check EXTRA_WARNINGS -Wpedantic)
     add_dependencies(arp_hisstore_query_perf_check arp_db_sqlite)
     add_test(
         NAME hisstore_query_perf

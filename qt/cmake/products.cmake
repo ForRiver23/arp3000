@@ -130,10 +130,7 @@ function(arp_products_install)
     add_dependencies(arp_build_stamp arp_build_stamp_gen)
     # 生成的源文件同时装上崩溃报告和运行日志（arp_core_runtime），见 build_stamp.cmake。
     target_link_libraries(arp_build_stamp PUBLIC arp_core_runtime)
-    set_target_properties(arp_build_stamp PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
+    arp_target_defaults(arp_build_stamp)
     foreach(_t IN LISTS _products)
         target_link_libraries(${_t} PRIVATE arp_build_stamp)
         # Linux：导出可执行文件里的符号，崩溃报告的调用栈直接带函数名（backtrace_symbols 只认动态符号表）。

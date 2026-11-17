@@ -27,13 +27,7 @@ target_include_directories(arp_draw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(arp_draw PUBLIC Qt5::Widgets Qt5::Core arp_symbols)
 
 function(arp_draw_use_cxx11 target_name)
-    set_target_properties(${target_name} PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(${target_name} PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
-    endif()
+    arp_target_defaults(${target_name} EXTRA_WARNINGS -Wpedantic)
 endfunction()
 
 arp_draw_use_cxx11(arp_draw)

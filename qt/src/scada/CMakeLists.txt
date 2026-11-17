@@ -30,28 +30,21 @@ target_include_directories(arp_scada_run
 
 target_link_libraries(arp_scada_run PUBLIC Qt5::Core)
 
+arp_target_defaults(arp_scada_run)
 set_target_properties(arp_scada_run PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
   AUTOMOC ON
   POSITION_INDEPENDENT_CODE ON
 )
-
-target_compile_options(arp_scada_run PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   enable_testing()
   add_executable(arp_scada_run_check tests/run_tests.cpp)
   target_link_libraries(arp_scada_run_check PRIVATE arp_scada_run arp_core)
+  arp_target_defaults(arp_scada_run_check)
   set_target_properties(arp_scada_run_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
     AUTOMOC OFF
   )
-  target_compile_options(arp_scada_run_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
   add_test(NAME scada_run COMMAND arp_scada_run_check)
 endif()
 
@@ -69,11 +62,7 @@ target_include_directories(arp_scada PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # arp_operate_modify：在线改了配置时判断要不要重装（arp/operate/config_watch.h）。
 target_link_libraries(arp_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb arp_wf
   arp_operate_modify Qt5::Core)
-set_target_properties(arp_scada PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
-)
+arp_target_defaults(arp_scada)
 
 # 产品程序 arp_rtcalc：实时计算（对应 NS3000 的 cal_analysis）。arp_calc 引擎接实时库，
 # 按周期求 RTCALCULATION 的计算量，结果写回 CALCID 指向它的点。
@@ -91,12 +80,7 @@ add_executable(arp_rtcalc
 target_include_directories(arp_rtcalc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(arp_rtcalc PRIVATE arp_scada_run arp_calc arp_db arp_rtdb arp_operate_modify
   Qt5::Core)
-set_target_properties(arp_rtcalc PROPERTIES
-  CXX_STANDARD 11
-  CXX_STANDARD_REQUIRED ON
-  CXX_EXTENSIONS OFF
-)
-target_compile_options(arp_rtcalc PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+arp_target_defaults(arp_rtcalc)
 
 # 端到端自检：临时 SQLite 库 + 宿主 + arp_scada 子进程。驱动、宿主和脚本路径由 CTest 传入。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -104,11 +88,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_executable(arp_scada_process_check tests/process_check.cpp)
   target_include_directories(arp_scada_process_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(arp_scada_process_check PRIVATE arp_db arp_rtdb Qt5::Core)
-  set_target_properties(arp_scada_process_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-  )
+  arp_target_defaults(arp_scada_process_check)
   add_dependencies(arp_scada_process_check arp_scada arp_rtdbmng arp_db_sqlite)
   add_test(NAME scada_process COMMAND arp_scada_process_check
     --host $<TARGET_FILE:arp_rtdbmng>
@@ -122,12 +102,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # ctest 跑短模式（2000 点、2 秒）并核对正确性；完整规模用 --points 100000 手动跑。
   add_executable(arp_scada_perf_check tests/perf_check.cpp)
   target_link_libraries(arp_scada_perf_check PRIVATE arp_scada_run arp_rtdb arp_db arp_core arp_core_runtime Qt5::Core)
-  set_target_properties(arp_scada_perf_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-  )
-  target_compile_options(arp_scada_perf_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  arp_target_defaults(arp_scada_perf_check)
   add_dependencies(arp_scada_perf_check arp_scada arp_rtdbmng arp_db_sqlite)
   add_test(NAME scada_perf COMMAND arp_scada_perf_check
     --host $<TARGET_FILE:arp_rtdbmng>
@@ -139,12 +114,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   # 实时计算端到端：宿主、arp_scada、arp_rtcalc 三个子进程，临时 SQLite 库里加计算量与计算点。
   add_executable(arp_scada_calc_check tests/calc_check.cpp)
   target_link_libraries(arp_scada_calc_check PRIVATE arp_scada_run arp_db arp_rtdb arp_core_runtime Qt5::Core)
-  set_target_properties(arp_scada_calc_check PROPERTIES
-    CXX_STANDARD 11
-    CXX_STANDARD_REQUIRED ON
-    CXX_EXTENSIONS OFF
-  )
-  target_compile_options(arp_scada_calc_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")
+  arp_target_defaults(arp_scada_calc_check)
   add_dependencies(arp_scada_calc_check arp_rtcalc arp_scada arp_rtdbmng arp_db_sqlite)
   add_test(NAME scada_calc COMMAND arp_scada_calc_check
     --host $<TARGET_FILE:arp_rtdbmng>

@@ -12,11 +12,7 @@ set(CMAKE_AUTOMOC OFF)
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
 function(arp_calc_use_cxx11 target_name)
-    set_target_properties(${target_name} PROPERTIES
-        CXX_STANDARD 11
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF)
-    target_compile_options(${target_name} PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Wpedantic>")
+    arp_target_defaults(${target_name} EXTRA_WARNINGS -Wpedantic)
 endfunction()
 
 # 计算引擎：Lua 5.4 沙箱、公共函数库、Excel 公式翻译、计算量接口。只依赖 Qt Core 和 arp_lua。
