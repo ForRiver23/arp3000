@@ -28,6 +28,7 @@
 #include <QAbstractItemModel>
 #include <QAction>
 #include <QAbstractButton>
+#include <QRegularExpression>
 #include <QTableWidget>
 #include <QSpinBox>
 #include <QDoubleSpinBox>
@@ -534,6 +535,23 @@ void checkPicturePopups(StudioWindow *window) {
     page->setPreview(true);
     settle();
     expect(preview->isVisible(), QStringLiteral("打开运行预览时弹出预览点表"));
+    // 预览点表写图元名称和点的完整描述（厂站 / 间隔 / 装置 / 信号名），不写图元号和点号。
+    QTableWidget *points = preview->findChild<QTableWidget *>();
+    QString badRow;
+    bool described = points != nullptr && points->columnCount() == 4 && points->rowCount() > 0;
+    for (int r = 0; described && r < points->rowCount(); ++r) {
+        // 点表里没有的点（示例里故意绑了个不存在的 999）写「遥信 999」。
+        const QString signal = points->item(r, 2)->text();
+        described = (signal.contains(QStringLiteral(" / ")) ||
+                     QRegularExpression(QStringLiteral("^\\S+ \\d+$")).match(signal).hasMatch()) &&
+                    !points->item(r, 0)->text().startsWith(QStringLiteral("el-"));
+        if (!described) {
+            badRow = points->item(r, 0)->text() + QStringLiteral(" | ") + points->item(r, 2)->text();
+        }
+    }
+    expect(described, QStringLiteral("预览点表写图元名称和点的完整描述：") + badRow);
+    expect(!(preview->windowFlags() & Qt::WindowContextHelpButtonHint),
+           QStringLiteral("预览窗标题栏没有「?」"));
     preview->reject();
     settle();
     expect(!page->isPreviewing() && !preview->isVisible(), QStringLiteral("关掉预览点表窗退出运行预览"));

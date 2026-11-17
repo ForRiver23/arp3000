@@ -299,9 +299,10 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
       m_filling(false) {
     const int gap = arp::ui::Metrics::gap();
     m_hint->setWordWrap(true);
-    m_table->setColumnCount(5);
-    m_table->setHorizontalHeaderLabels(QStringList() << trPanel("图元") << trPanel("类型") << trPanel("点号")
-                                                     << trPanel("名称") << trPanel("值"));
+    // 信号一列写点的完整描述（厂站 / 间隔 / 装置 / 信号名），不写点号（用户 2026-11-17）。
+    m_table->setColumnCount(4);
+    m_table->setHorizontalHeaderLabels(QStringList() << trPanel("图元") << trPanel("类型") << trPanel("信号")
+                                                     << trPanel("值"));
     m_table->verticalHeader()->setVisible(false);
     m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     QVBoxLayout *root = new QVBoxLayout(this);
@@ -314,13 +315,14 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
     connect(m_refresher, &SldRefresher::stateChanged, scene, &WiringScene::applyDisplayState);
     connect(m_refresher, &SldRefresher::flashPhaseChanged, scene, &WiringScene::setFlashPhase);
     connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
-        if (m_filling || item->column() != 4) {
+        if (m_filling || item->column() != 3) {
             return;
         }
         const bool digital = m_table->item(item->row(), 1)->data(Qt::UserRole).toBool();
-        setPointValue(digital, m_table->item(item->row(), 2)->text().toLongLong(), item->text().toDouble());
+        setPointValue(digital, m_table->item(item->row(), 2)->data(Qt::UserRole).toLongLong(),
+                      item->text().toDouble());
     });
-    m_hint->setText(trPanel("画面按 arp_client 的画法显示。改「值」一列看动画：遥信填 0 或 1。关掉本窗口即退出运行预览。"));
+    m_hint->setText(trPanel("画面按运行画面的画法显示。改「值」一列看动画：遥信填 0 或 1。关掉本窗口即退出运行预览。"));
 }
 
 PreviewPanel::~PreviewPanel() {
@@ -343,25 +345,61 @@ void PreviewPanel::fillTable() {
         }
         const int row = m_table->rowCount();
         m_table->insertRow(row);
-        QTableWidgetItem *element = new QTableWidgetItem(b.elementId);
+        QTableWidgetItem *element = new QTableWidgetItem(elementTitle(b.elementId));
         element->setFlags(Qt::ItemIsEnabled);
         QTableWidgetItem *kind = new QTableWidgetItem(pointTableTitle(b.tableKind));
         kind->setData(Qt::UserRole, digital);
         kind->setFlags(Qt::ItemIsEnabled);
-        QTableWidgetItem *id = new QTableWidgetItem(QString::number(b.signalId));
-        id->setFlags(Qt::ItemIsEnabled);
-        QTableWidgetItem *name = new QTableWidgetItem(m_catalog->signalName(b.tableKind, b.signalId));
-        name->setFlags(Qt::ItemIsEnabled);
+        QTableWidgetItem *signal = new QTableWidgetItem(signalDescription(b));
+        signal->setData(Qt::UserRole, b.signalId);
+        signal->setFlags(Qt::ItemIsEnabled);
         arp::realtime::LivePoint point;
         const bool known = digital ? m_source.digital(b.signalId, &point) : m_source.analog(b.signalId, &point);
         QTableWidgetItem *value = new QTableWidgetItem(QString::number(known ? point.value : 0.0));
         m_table->setItem(row, 0, element);
         m_table->setItem(row, 1, kind);
-        m_table->setItem(row, 2, id);
-        m_table->setItem(row, 3, name);
-        m_table->setItem(row, 4, value);
+        m_table->setItem(row, 2, signal);
+        m_table->setItem(row, 3, value);
     }
     m_filling = false;
+}
+
+QString PreviewPanel::elementTitle(const QString &elementId) const {
+    const QList<CanvasElement> &elements = m_document->sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const CanvasElement &e = elements.at(i);
+        if (e.id != elementId) {
+            continue;
+        }
+        if (!e.label.trimmed().isEmpty()) {
+            return e.label.trimmed();
+        }
+        const QString kindName =
+            symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(e.graId)).name;
+        return kindName.isEmpty() ? elementId : kindName;
+    }
+    return elementId;
+}
+
+/* 厂站 / 间隔 / 装置 / 信号名，缺的一段不写；点不在点表里时写点表名和点号。 */
+QString PreviewPanel::signalDescription(const PointBinding &binding) const {
+    PointPlace place;
+    if (m_catalog->pointPlace(binding.tableKind, binding.signalId, &place)) {
+        QStringList parts;
+        const QString names[] = {place.siteName, place.bayName, place.unitName, place.signalName};
+        for (int i = 0; i < 4; ++i) {
+            if (!names[i].trimmed().isEmpty()) {
+                parts << names[i].trimmed();
+            }
+        }
+        if (!parts.isEmpty()) {
+            return parts.join(QStringLiteral(" / "));
+        }
+    }
+    if (!binding.signalName.trimmed().isEmpty()) {
+        return binding.signalName.trimmed();
+    }
+    return trPanel("%1 %2").arg(pointTableTitle(binding.tableKind)).arg(binding.signalId);
 }
 
 void PreviewPanel::setActive(bool active) {
