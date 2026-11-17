@@ -117,7 +117,7 @@ MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 `/std`，MSVC 缺省�
 顶层 `ARP_BUILD_TESTS`（缺省 ON）打开 `enable_testing()`。各模块的自检程序在模块自己的 `CMakeLists.txt` 里注册，用 `if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)` 包起来，`add_test(NAME <模块>_<内容> ...)`。顶层自己注册：
 
 - `arp3000_cxx11`：运行 `arp_cxx11_check`，`PASS_REGULAR_EXPRESSION` 核对输出含 `C++11`。
-- `core_text`、`core_cli`：公共库 `arp_core` 的自检（见下文「公共库 arp_core」）。
+- `core_text`、`core_cli`：公共库 `arp_core` 的自检（见下文「公共库 arp_core」）；`core_runtime`：崩溃报告、运行日志与轮换（见「崩溃报告与符号」）。
 
 运行：
 
@@ -138,6 +138,19 @@ qt\tools\test-msvc.bat qt\build-msvc -R protocol -V
 - 版本号只有一个来源：`qt/CMakeLists.txt` 的 `project(arp3000 VERSION …)`；提交号配置时取 `git describe --always --dirty`。
 - 编译时间：每次构建由 `arp_build_stamp_gen` 运行 `cmake/build_stamp.cmake` 重新生成一个小源文件，只链进产品程序（`ARP_PRODUCT_TARGETS`），所以每次构建这几个程序都会重新链接；自检和演示程序不链它，不显示编译时间。
 - 全部程序 `-v` / `--version` 输出同一份说明（`arp/core/build_info.h` 的 `versionText`）：第一行「程序名 版本 (提交号)」，产品程序第二行「编译时间：…」。界面程序的「关于」（客户端开始菜单、组态工具和系统维护的「帮助」菜单）显示同样的内容和 Qt 版本（`arp/ui/about.h`）。
+
+## 崩溃报告与符号
+
+- **MSVC Release 生成 PDB**（`qt/cmake/compiler_flags.cmake`）：Release 也带调试信息（`/Z7`，链接时 `/DEBUG`），分析现场的 minidump 要用同一次构建的 PDB。`/DEBUG` 缺省会关掉 `/OPT:REF`、`/OPT:ICF`，这里重新打开，生成的代码与不带调试信息时相同。
+- **symbols 安装组件**（`qt/cmake/products.cmake`）：每个产品程序和驱动的 PDB 装到安装目录的 `symbols/`，是单独的组件，`EXCLUDE_FROM_ALL`，不进产品包：
+
+  ```bat
+  cmake --install <构建目录> --config Release --component symbols --prefix <目录>
+  ```
+
+- **符号包**：`qt\tools\package-msvc.bat` 在产品 ZIP 旁边另出 `arp3000-<版本>-win64-symbols.zip`，里面是顶层 `symbols/`。
+- **Linux**：产品程序链接时加 `-rdynamic`（`qt/cmake/products.cmake`），崩溃报告的调用栈直接带函数名。Linux 没有单独的符号文件，分析要用同一次构建、未剥离的程序。
+- 报告的格式、目录、保留份数和分析步骤见 [docs/deploy.md](../docs/deploy.md) 的「日志与状态」「分析崩溃报告」，运行日志与报告的目录规则见 `qt/src/core/README.md`。
 
 ## 安装与打包
 
@@ -288,7 +301,7 @@ int main(int argc, char *argv[]) {
 
 `Cli` 不可复制，要原地构造。在 Windows 上 `main` 的 argv 是本地代码页编码；需要 UTF-8 参数的 Qt 程序用 `QCoreApplication::arguments()`。
 
-自检：`core_text`（中文、BMP 之外的生僻字、空串、非法 UTF-8）、`core_cli`（`--help`、`--version`、两种长选项写法、`--`、用法错误）。
+自检：`core_text`（中文、BMP 之外的生僻字、空串、非法 UTF-8）、`core_cli`（`--help`、`--version`、两种长选项写法、`--`、用法错误）、`core_runtime`（轮换、运行日志、四种崩溃各自的报告、清理旧报告、日志目录规则）。
 
 ### 规范检查
 

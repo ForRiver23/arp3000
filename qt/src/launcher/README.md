@@ -14,7 +14,7 @@
 | `src/main.cpp` | 产品程序 `arp_launcher`。 |
 | `launcher.ini.example` | 配置样例。安装时装到 `conf/launcher.ini.example`，现场复制为 `conf/launcher.ini` 再改。 |
 | `tests/config_check.cpp` | 自检 `arp_launcher_config_check`（ctest `launcher_config`）。 |
-| `tests/run_check.cpp` | 自检 `arp_launcher_run_check`（ctest `launcher_run`），受管子进程就是它自己（`--child` 模式）。 |
+| `tests/run_check.cpp` | 自检 `arp_launcher_run_check`（ctest `launcher_run`），受管子进程就是它自己（`--child` 模式）。各场景见文件开头的注释，其中场景 F 验证真实崩溃记成 `crash` 事件并带报告文件名。 |
 
 ## 配置
 
@@ -81,6 +81,24 @@ optional=false               ; true：程序没安装不报错，标为 blocked�
 
 - `<log_dir>/<进程名>.log`：每行一条，行首是 ISO 时间戳（ASCII），之后是子进程输出的原字节。子进程应输出 UTF-8。stdout 和 stderr 都写进去。
 - `<log_dir>/arp_launcher.log`：引擎的事件，每行一条，UTF-8。
+- 两者都按大小轮换（`arp/core/rotating_file.h`）：单份 5 MB，共 5 份。写满后 `<文件>` 依次改名为 `<文件>.1` … `<文件>.4`，最老的删掉。
+- 子进程的环境变量 `ARP_LOG_DIR` 设成 `log_dir`。产品程序的运行日志 `<程序>.run.log` 和崩溃报告（`dumps/`）因此与这里放在一处，见 `qt/src/core/README.md` 的「崩溃报告与运行日志」。
+
+事件（`arp_launcher.log` 和 `events()`，格式「动作 进程名 其他」），主要的几种：
+
+| 动作 | 含义 |
+| --- | --- |
+| `start <进程名>` | 拉起 |
+| `ready <进程名>` | 就绪 |
+| `exit <进程名> <退出码>` | 正常退出 |
+| `exit <进程名> failed-to-start` | 启动失败 |
+| `crash <进程名> signal=<信号号>` | 崩溃退出（Linux）；Windows 上是 `code=0x<异常码>` |
+| `restart <进程名> delay=<毫秒>` | 退避后重启 |
+| `failed <进程名>` | 窗口内重启次数超过 `restart_limit`，不再拉起 |
+| `blocked <进程名> <原因>` | 上游失败，本进程不启动或被停掉 |
+| `stopped <进程名>` | 被停止 |
+
+`crash` 事件找到报告时末尾带 ` report=<文件名>`，报告在 `<log_dir>/dumps/` 下；找不到就不带。
 
 ## 状态查询（给界面底栏用）
 
@@ -99,7 +117,7 @@ end
 - `状态`：`pending`（未启动）、`starting`（已拉起，未就绪）、`ready`（就绪）、`restarting`（等退避）、`failed`（超限）、`stopped`（已停止）、`blocked`（上游失败）。
 - `运行毫秒`：仅 `starting`、`ready` 时非零。
 - `上次退出码`：从未退出过为 `-`；启动失败记为 `-1`。
-- `原因`：没有时为 `-`。
+- `原因`：没有时为 `-`。崩溃退出后是「崩溃（信号 11），报告 xxx」这样的中文，找不到报告时只写到「崩溃（…）」。
 - 进程顺序与配置里的段顺序一致（按段名排序）。
 
 客户端：`arp::launcher::readStatus(name, timeoutMs, &lines, &error)`，`lines` 每行一个进程，格式同上，不含协议头和 `end`。读取时同时接受版本 1 的快照（`arp_launcher_status 1`，没有进程号字段）：读出来统一成版本 2 的字段，进程号补 `-`。

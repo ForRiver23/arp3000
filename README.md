@@ -6,11 +6,11 @@
 - **维护**：组态工具（画面、数据库组态、通讯组态、外部工程导入）、系统维护（数据库维护、备份恢复、导入导出）、报表。
 - **平台**：Windows（MSVC 2022）与 Linux（g++）；数据库 Oracle、达梦 DM8、MySQL 8，本地开发和测试用 SQLite。
 
-> 当前状态：按产品开发，基线分支 `lane/l6-ui`，整树 141 项自检全部通过。剩余工作、已定决策和等现场确认的事项见 [docs/handoff/README.md](docs/handoff/README.md)；分道与里程碑见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> 当前状态：按产品开发，基线分支 `lane/l6-ui`，整树 142 项自检全部通过。剩余工作、已定决策和等现场确认的事项见 [docs/handoff/README.md](docs/handoff/README.md)；分道与里程碑见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ## 产品程序
 
-安装到 `bin/`（`cmake --install`，清单在 `qt/cmake/products.cmake`）。全部程序支持 `--help`，`-v` / `--version` 显示版本、提交号和编译时间；界面程序的「关于」显示同样的内容。
+安装到 `bin/`（`cmake --install`，清单在 `qt/cmake/products.cmake`）。全部程序支持 `--help`，`-v` / `--version` 显示版本、提交号和编译时间；界面程序的「关于」显示同样的内容。全部产品程序崩溃时自动留报告，运行日志按大小轮换，见 [docs/deploy.md](docs/deploy.md)。
 
 | 程序 | 用途 |
 | --- | --- |
@@ -54,7 +54,7 @@ arp3000/
 
 | 子系统 | 模块 | 说明 |
 | --- | --- | --- |
-| 基础 | `core` | UTF-8 转换、Windows 控制台编码、GNU 风格命令行、版本与编译时间 |
+| 基础 | `core` | UTF-8 转换、Windows 控制台编码、GNU 风格命令行、版本与编译时间、崩溃报告、运行日志 |
 | | `model` `acquire` | 一次设备、装置、四遥、前置与历史表的内存结构 |
 | | `operate` | 数据库 C ABI（v3：参数绑定、事务、受影响行数）与 Oracle/达梦/MySQL/SQLite 驱动；在线修改统一提交入口；用户目录 |
 | | `config` | 配置装载：厂站、间隔、设备、装置、四遥、遥设、计算量、端口、系统参数 |

@@ -142,17 +142,37 @@ sudo systemctl enable --now arp3000
 ## 日志与状态
 
 - `conf/logs/<进程名>.log`：每个子进程的 stdout 与 stderr，每行带 ISO 时间戳。
-- `conf/logs/arp_launcher.log`：守护进程自己的事件（启动、就绪、退出、重启、失败、停止）。
+- `conf/logs/arp_launcher.log`：守护进程自己的事件（启动、就绪、退出、崩溃、重启、失败、停止）。
+- `conf/logs/<程序>.run.log`：产品程序自己的运行日志，每行「时间 级别 进程号 内容」。
+- `conf/logs/dumps/`：产品程序的崩溃报告，文件名 `<程序>-<年月日>-<时分秒>-<进程号>`，Windows 是 `.dmp`，其他平台是 `.txt`。每个程序只留最近 5 份，启动时清理。
+- 轮换：上面的 `.log` 与 `.run.log` 都按大小轮换，单份 5 MB，每个文件共 5 份（`<文件>`、`<文件>.1` … `<文件>.4`，最老的删掉）。`dumps/` 按份数保留，不按大小轮换。
 - 状态查询：本机进程连接本地套接字 `status_name`（缺省 `arp_launcher_status`）即可读到每个进程的状态、进程号、重启次数、运行时长、上次退出码。协议见 `qt/src/launcher/README.md`。
 
-排查顺序：先看 `arp_launcher.log` 里的 `failed`、`blocked`、`restart` 事件；再看对应进程的 `.log`；进程不就绪时检查它有没有打印 `ARP_READY`，没有打印时 `ready_ms` 到了才算就绪。
+排查顺序：先看 `arp_launcher.log` 里的 `crash`、`failed`、`blocked`、`restart` 事件；`crash` 事件带 `report=` 的，到 `conf/logs/dumps/` 里找对应报告（分析方法见下一节）。再看对应进程的 `.log` 和 `<程序>.run.log`；进程不就绪时检查它有没有打印 `ARP_READY`，没有打印时 `ready_ms` 到了才算就绪。
+
+### 分析崩溃报告
+
+Windows：用 `arp3000-<版本>-win64-symbols.zip` 解压出的 `symbols/` 目录，它与产品包同一次构建。PDB 必须和出事的程序是同一次构建，版本对不上时分析出来的函数名和行号都不可靠。报告里的版本说明（程序名、版本、提交号、编译时间）就是对照依据，`--version` 也能看到同样的信息。
+
+- WinDbg：File → Open Dump File 打开 `.dmp`，然后执行 `.sympath+ <symbols 目录的绝对路径>`、`.reload /f`，再 `!analyze -v`。
+- Visual Studio：直接打开 `.dmp`，把符号路径设为同一个 `symbols` 目录。
+
+Linux：报告里的调用栈已经带函数名（产品程序链接时加了 `-rdynamic`），只看函数名通常就够了。要行号时，用同一次构建、未剥离的程序：
+
+```bash
+addr2line -f -e <程序> <偏移>
+```
+
+`<偏移>` 取栈帧里括号中的 `+0x…`，它相对程序加载的基址，所以对没有函数名的帧直接用。带函数名的帧（`函数名+0x…`），先用 `nm -C <程序>` 查出函数的地址，再加上偏移，把结果交给 `addr2line`。
 
 ## 升级
 
 1. 停止服务（`sc stop arp3000` 或 `systemctl stop arp3000`）。
 2. 备份 `conf/` 目录，备份数据库。
-3. 解压新版本包，替换 `bin/` 与 `share/`，保留 `conf/` 与 `conf/logs/`。新版本的 `conf/*.example` 与现场配置对照后按需合并。
+3. 解压新版本包，替换 `bin/` 与 `share/`，保留 `conf/` 与 `conf/logs/`（含 `conf/logs/dumps/` 里的崩溃报告）。新版本的 `conf/*.example` 与现场配置对照后按需合并。
 4. 检查配置：`bin\arp_launcher.exe --config conf\launcher.ini --check`。
 5. 启动服务。
+
+分析升级前的崩溃报告要用旧版本的符号包（Windows 的 PDB）或旧版本的未剥离程序，新版本的符号对不上旧报告。
 
 本仓库不提供数据库自动迁移脚本。建库脚本描述的是当前版本的结构；版本之间结构有变化时，需要按发行说明人工执行差异，并先备份数据库。
