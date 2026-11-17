@@ -48,6 +48,10 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
 ### 遥控约定
 
 - 人机请求：经命令队列 `writeCommand` 进入，`CommandValue` 的字段为 CTRLSIGNALID、CONTROLTYPE、OPERTYPE（`oper_type`：0 分、1 合、2 急停）、SETTINGVALUE、controlStep（`control_phase`：1 选择、2 执行、3 撤销）。
+- 来源（rtdb 布局 13）：命令带 `source`、`sourcePort`、`sourceChannel`、`sourceName`，字段见 qt/src/rtdb/README.md「遥控命令里的来源字段」；`source` 为 0 按本站人机处理。
+- 远方/就地（用户 2026-11-17 定）：启动时从 SYSINFOTABLE 第一行读两个系统参数（空值按 0）：`REMOTELOCALLOCK` 是远方/就地闭锁，非 0 投入；`REMOTELOCALYXID` 是位置信号的遥信号。闭锁退出时都不拦。投入时按位置信号判：合（1）为远方，只收调度来的，本站人机和操作票拒「远方位置，本站不能操作」；分（0）为就地，只收本站的，调度来的拒「就地位置，调度不能操作」；位置不明（没配信号、断面没有这个点、品质无效或非当前、值不是 0 或 1）一律拒「远方/就地位置不明」。人工置数、封锁的值照用（位置信号可以是人机上置数的虚遥信）。遥控、遥调、设点、急停都按这条，选择和执行都检查。合为远方这个取值约定待现场确认，只在 `runtime.cpp` 的 `remoteLocalPosition` 一处换算。
+- 同一来源：执行、撤销要与选择同一类来源（调度的还要同一调度通道；本站不区分工作站），否则拒「来源与选择时不一致」。
+- 发令来源写 HTOPERATIONLOG.ORIGSTATION：调度的写「调度：通道名」（没有名字时「调度通道 N」）；本站人机写「本站人机」，操作票写「操作票」，有工作站名时后面括注，如「本站人机（工作站名）」。
 - scada 经运行库状态机处理。通过的阶段写进遥控下行队列 `writeControlDown`，前置用 `popControlDown` 取走下发。
 - 前置回执：`writeControlResult`，字段 CTRLSIGNALID、controlStep、resultCode（`control_result`：0 成功、1 拒绝、2 超时、3 未选择）、CURRENTTIMETAG。scada 取出后按阶段处理：
   执行的回执确认这次遥控，写 HTOPERATIONLOG（执行成功、装置拒绝）；选择的回执成功时不另记（请求时已记「选择成功」），

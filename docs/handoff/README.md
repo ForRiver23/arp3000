@@ -19,7 +19,7 @@
 - 2026-11-17 已做：运行画面读库（4f4b0a6）、主备节点产品程序 arp_standby（6c307fd）、安装清单与启动器样例（7cb9af3）、
   全部程序 -v 与「关于」显示版本、提交号、编译时间（18086c9）、崩溃报告与运行日志（a5bc160：Windows minidump + 单独的 PDB 符号包，
   Linux 信号与调用栈文本，conf/logs/dumps 每程序留 5 份；运行日志与 launcher 日志 5 MB × 5 份轮换；launcher 分清 crash 与 exit
-  并记报告名）。下一步：第 5 项遥控来源与远方/就地；第 6 项历史库支持 ClickHouse。
+  并记报告名）、遥控来源与远方/就地（9001c7b，实时库布局 13）。下一步：Windows CI 全绿；第 6 项历史库支持 ClickHouse。
 - **第 6 项 ClickHouse（用户 2026-11-17 提出，排在第 5 项之后）**：作为 hisstore 的第三个 `HistoryBackend`（现有关系库、内存两个），
   表和列不变（HTDAYSTORE_DATA，分钟级一天一行、秒级一小时一行，曲线二进制照存），`db/ghlxagc-scada/` 加 ClickHouse 方言建表脚本，
   ReplacingMergeTree 按 (LINKID, YMD) 排序保证「同段覆盖写」；走 HTTP 接口（Qt Network，不加依赖），地址在现场 ini，口令从
@@ -115,6 +115,10 @@
   **按来源的限制用「远方/就地」投入/退出实现**：就地时拒调度来的遥控遥调、本站照常（本站在远方时是否也拦，做第 5 项时再确认）。
 - 2026-11-17：运行出错要自动转储（崩溃 dump/调用栈、运行日志），排在第 4 项。已做（a5bc160）。
 - 2026-11-17：历史数据考虑支持 ClickHouse，排为第 6 项（方案见〇″）。
+- 2026-11-17：**远方时本站也拦**（第 5 项，9001c7b）：SYSINFOTABLE.REMOTELOCALLOCK 是远方/就地闭锁的投入/退出，退出不拦；
+  投入时按 REMOTELOCALYXID 的遥信，远方只收调度来的，就地只收本站的（人机、操作票），位置不明全拒；执行、撤销要与选择同一来源；
+  HTOPERATIONLOG.ORIGSTATION 写发令来源。按默认做、待现场确认的：位置信号合（1）为远方、分（0）为就地；急停也按远方/就地拦；
+  本站不区分工作站（工作站名只记进 ORIGSTATION）。
 - 2026-11-17：注释与文档同步用 Haiku 5.5 子代理（已写进 CLAUDE.md）。
 - 2026-11-14：系统维护程序 arp_maint 的维护权限按超级用户组（CFGSYSUSERGROUP.SUPERUSERGROUP 非零），不另设权限位。
 

@@ -169,6 +169,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
   送到装置。调度转发通道读 scada 写的结论（结果队列的只读游标 `readControlResultSince`，不出队），按请求编号对上等待项：
   选择、执行的成功是 scada 收到装置回执后给的，选择回 ACTCON、执行回 ACTTERM；scada 拒绝的立即回否定（选择、撤销回否定
   ACTCON / DEACTCON，执行回否定 ACTTERM）；撤销在 scada 接受时就有结论；没有结论的按遥控超时否定。
+- 遥控命令带来源（实时库布局 13）：`source` 为调度，`sourcePort` 是调度通道挂接端口的 CFGCOMMPORT.PORTID，`sourceChannel` 是 CFGDIAODU.DIAODUID，`sourceName` 是通道名（通道没有名字时是「调度通道 N」）。远方/就地不由前置判，由 scada 按 REMOTELOCALLOCK 和位置信号判（见 qt/src/scada/README.md「遥控约定」），被拒的照上一条的原流程回否定确认。
 - 子站会话的端口参数按连接本身填（地址取对端、端口打开）：库里子站端口的 PARANETADDR 常常是空的。
 
 本机键（`[CFGDIAODU.<DIAODUID>]`）：

@@ -46,13 +46,23 @@
   | `ticketId`、`ticketItem` | 票内遥控时的操作票号与项号，单项遥控为 0 |
 
   客户端（界面分道）下发遥控的写法：整条先值初始化 `rtdb::CommandValue command = rtdb::CommandValue();`，
-  填 `CTRLSIGNALID`、`CONTROLTYPE`、`OPERTYPE`、`SETTINGVALUE`、`controlStep`；人名用
+  填 `CTRLSIGNALID`、`CONTROLTYPE`、`OPERTYPE`、`SETTINGVALUE`、`controlStep`、`source`（单项遥控填本站人机，票内遥控填操作票）和 `sourceName`（本机名，见下面「遥控命令里的来源字段」）；人名用
   `rtdb::copyUtf8Field(name.toStdString(), command.operatorName, sizeof(command.operatorName))` 写（在字符边界上截断），
   读用 `rtdb::utf8Field`；选择之前调五防校验（arp_wf 的 `Checker`），
   通过填 `wfResult = WfResultPassed`，不通过填 `WfResultRejected` 和违反的 `wfRuleId`，五防机超时或断线填
   `WfResultUnavailable`，没有五防或该遥控免校验填 `WfResultUnchecked`；操作人、监护人取确认对话框里核对过的人；
   操作票执行时填票号、项号。选择、执行、撤销三条命令都带同样的五防结果与人名（scada 每一阶段都按命令里的写记录）。
   scada 怎么用这些字段见 qt/src/scada/README.md「遥控约定」。前置从下行队列取到的命令原样带着这些字段，下发时不用。
+- 遥控命令里的来源字段（布局 13，`requestId` 之后追加，进程间消息字段，不是数据库列）：scada 据此按远方/就地放行，并写 HTOPERATIONLOG.ORIGSTATION。
+
+  | 字段 | 取值 |
+  | --- | --- |
+  | `source` | `CommandSource`：0 没填（按本站人机处理）、1 本站人机、2 本站操作票、3 调度 |
+  | `sourcePort` | 调度来的：调度通道挂接的端口 CFGCOMMPORT.PORTID；本站为 0 |
+  | `sourceChannel` | 调度来的：调度通道 CFGDIAODU.DIAODUID；本站为 0 |
+  | `sourceName` | 来源名称，UTF-8，同操作人的截断规则（64 字节，超过 63 字节截断，截在字符边界上）。调度来的是通道名，本站是工作站的机器名 |
+
+  执行、撤销要与选择的来源相同，否则 scada 拒绝。远方/就地的规则见 qt/src/scada/README.md「遥控约定」。
 - 遥控结果（队列 `writeControlResult` / `popControlResult` / `readControlResultSince`）：`CTRLSIGNALID`、`controlStep`、
   `resultCode`（整数，取值见 scada 的 `records.h` 的 `control_result`：0 成功、1 拒绝、2 超时、3 未选择）、`CURRENTTIMETAG`；
   布局 11 起追加 `source`（`ControlResultSource`）、`ticketId`、`ticketItem`、`reason`（结论文字，UTF-8，64 字节）。
@@ -121,7 +131,7 @@
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 12）
+## 共享段布局（版本 13）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
@@ -131,6 +141,7 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 10 遥控命令（命令队列与遥控下行队列）末尾加五防结果、违反的规则、操作人、监护人、票号、项号，每条从 40 字节变为 200 字节；
 11 遥控结果末尾加来源、票号、项号、结论文字，每条从 32 字节变为 120 字节；
 12 遥控命令与遥控结果末尾各加请求编号 `requestId`，命令 208 字节、结果 128 字节。
+13 遥控命令（命令队列与遥控下行队列）末尾加来源 `source`、来源端口 `sourcePort`、调度通道 `sourceChannel`、来源名称 `sourceName`，每条从 208 字节变为 296 字节。
 版本不符的段一律返回 `kBadLayout`。
 
 1. 头 144 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、九条队列深度）；已占用槽数；
