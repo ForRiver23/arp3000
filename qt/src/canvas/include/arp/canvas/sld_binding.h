@@ -91,7 +91,9 @@ enum class RuntimeKind {
     Unbound,
     Switch,
     Indicator,
-    Telemetry
+    Telemetry,
+    // 曲线、统计图元件：不经决策器，实时曲线按 chartPointIds 取样（SldRefresher::chartSampled）。
+    Chart
 };
 
 /* 一个图元在运行时要读哪些点、用哪套策略。画面进入时编译一次。 */
@@ -113,6 +115,12 @@ struct ElementBinding {
     AnalogTextFormat textFormat;
     /* 隐藏关联的遥信点：为 1（合）时图元不显示。0 表示没有。 */
     qint64 hidePointId;
+    /* 曲线元件：各条曲线关联的遥测（RTANALOG.YCSIGNALID，0 表示这条没关联），第一条没配时用图元的
+     * 曲线关联。chartWindowMs 是实时曲线在画面上留多久的样（横轴范围），0 表示不在画面上取样
+     * （历史曲线、统计图）；chartXMax 是横轴右端的刻度值，样点的横坐标按它往左排。 */
+    QList<qint64> chartPointIds;
+    qint64 chartWindowMs;
+    double chartXMax;
 };
 
 /* 把画面内容编译成绑定表。图形种类 1、2、3（断路器、隔离开关、接地刀闸）为开关类。 */

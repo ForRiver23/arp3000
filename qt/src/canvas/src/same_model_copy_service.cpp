@@ -2,6 +2,7 @@
 
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/chart_style.h"
 
 #include <QHash>
 #include <QMap>
@@ -23,7 +24,7 @@ bool elementInList(const QString &id, const QStringList &only)
 
 bool isChartOnly(const CanvasElement &element)
 {
-    return element.chart.kind != ChartElementKind::None;
+    return chartKindOf(element) != ChartElementKind::None;
 }
 
 bool bindingBelongsToEquip(const PointBinding *binding, qint64 equipId, const IEquipPointCatalog *catalog)

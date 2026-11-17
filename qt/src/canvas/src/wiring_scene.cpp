@@ -12,6 +12,7 @@
 #include "arp/canvas/signal_point_records.h"
 
 #include <QBrush>
+#include <QDateTime>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QGraphicsLineItem>
@@ -24,6 +25,7 @@
 #include <QSet>
 #include <QVector>
 #include <QStyleOptionGraphicsItem>
+#include <QTransform>
 
 namespace arp {
 namespace canvas {
@@ -85,6 +87,21 @@ public:
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
 const qint64 kCurveStatGraId = 3003;
+
+/* 图元的旋转、翻转和缩放（宽高改过的按它与图形尺寸之比），绕图形中心。编辑画面另由编辑场景按同样的
+ * 算法设置；运行画面靠这里，与编辑时画得一样。 */
+QTransform elementTransform(const CanvasElement &element, const QRectF &rect) {
+    const qreal sx = element.width > 0.0 && rect.width() > 0.0 ? element.width / rect.width() : 1.0;
+    const qreal sy =
+        element.height > 0.0 && rect.height() > 0.0 ? element.height / rect.height() : 1.0;
+    const QPointF c = rect.center();
+    QTransform t;
+    t.translate(c.x(), c.y());
+    t.rotate(element.rotation);
+    t.scale((element.flipX ? -1.0 : 1.0) * sx, (element.flipY ? -1.0 : 1.0) * sy);
+    t.translate(-c.x(), -c.y());
+    return t;
+}
 
 // 没有 GRAID 的曲线元素，按图表类型补 GRAID，与曲线统计目录对齐。
 qint64 graIdForElement(const CanvasElement &element)
@@ -155,7 +172,9 @@ NodeGraphicsItem::NodeGraphicsItem(const QString &elementId, const QString &labe
       runtime_(false),
       hasDisplay_(false),
       flashOn_(true),
-      nameLabel_(0) {
+      nameLabel_(0),
+      chart_(false),
+      chartEndMs_(0) {
     info_ = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId_));
     terminals_ = info_.terminals;
     setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
@@ -181,6 +200,9 @@ void NodeGraphicsItem::attachNameLabel(NameLabelItem *label) { nameLabel_ = labe
 QRectF NodeGraphicsItem::symbolRect() const
 {
     // 未知 GRAID 不画图形，只保留名称，尺寸取默认的 48 方块，便于选中。
+    if (chart_) {
+        return QRectF(QPointF(0.0, 0.0), chartFrame_);
+    }
     QSizeF size = info_.kind == symbols::SymbolKindNone ? QSizeF(48.0, 48.0) : info_.size;
     if (length_ > 0.0 && size.width() >= 2.0 * size.height()) {
         size.setWidth(length_);
@@ -263,6 +285,20 @@ int NodeGraphicsItem::portAt(const QPointF &scenePos) const
 void NodeGraphicsItem::setSymbolState(symbols::SymbolState state)
 {
     symbolState_ = state;
+    update();
+}
+
+void NodeGraphicsItem::setChart(const ChartStyle &style, const QSizeF &frame) {
+    prepareGeometryChange();
+    chart_ = true;
+    chartStyle_ = style;
+    chartFrame_ = frame;
+    update();
+}
+
+void NodeGraphicsItem::setChartSeries(const QList<ChartSeries> &series, qint64 endMs) {
+    chartSeries_ = series;
+    chartEndMs_ = endMs;
     update();
 }
 
@@ -387,6 +423,13 @@ symbols::SymbolState NodeGraphicsItem::shownState() const
 void NodeGraphicsItem::paintRuntime(QPainter *painter)
 {
     const QRectF body = symbolRect();
+    if (chart_) {
+        // 实时曲线横轴按时刻写，右端是最近一次取样；还没取到样时是现在。
+        const bool clock = chartStyle_.curveType == 0;
+        const qint64 end = chartEndMs_ > 0 ? chartEndMs_ : QDateTime::currentMSecsSinceEpoch();
+        paintChart(painter, body, chartStyle_, chartSeries_, clock ? end : 0);
+        return;
+    }
     painter->save();
     if (isBlinking() && !flashOn_) {
         painter->setOpacity(kBlinkDimOpacity);
@@ -487,12 +530,18 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
         painter->setBrush(fill);
         painter->drawRoundedRect(body.adjusted(-4.0, -4.0, 4.0, 4.0), 4.0, 4.0);
     }
+    if (chart_) {
+        // 编辑时画示意数据，看得出标题、图例、刻度和各条线的颜色、样式。
+        paintChart(painter, body, chartStyle_, sampleChartSeries(chartStyle_), 0);
+    }
     // 编辑时有分合位置的图元按「分」画（绿），与图元库一致；外面给了状态时按给的画。
     const symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(graId_);
     const symbols::SymbolState state = symbolState_ == symbols::SymbolState::Normal
                                            ? symbols::SymbolKindTable::editState(kind)
                                            : symbolState_;
-    symbols::SymbolRenderer::paint(painter, kind, state, body, look_);
+    if (!chart_) {
+        symbols::SymbolRenderer::paint(painter, kind, state, body, look_);
+    }
 
     painter->setPen(Qt::NoPen);
     painter->setBrush(arp::ui::SymbolColors::wire(look_.onDark));
@@ -673,6 +722,14 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     look.lineScale = element.style.lineWidth > 0.0 ? element.style.lineWidth : 1.0;
     look.lineStyle = element.style.lineStyle;
     node->setLook(look, element.length);
+    if (chartKindOf(element) != ChartElementKind::None) {
+        // 曲线元件按画面上的宽高画（没改过时取图元的缺省尺寸），不再缩放。
+        const QSizeF base = node->symbolRect().size();
+        node->setChart(chartStyleOf(element),
+                       QSizeF(element.width > 0.0 ? element.width : base.width(),
+                              element.height > 0.0 ? element.height : base.height()));
+    }
+    node->setTransform(elementTransform(element, node->symbolRect()));
     node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
     node->setToolTip(toolTipFor(element));
     addItem(node);
@@ -1045,6 +1102,14 @@ void WiringScene::applyDisplayState(const DisplayState &state)
     if (node != 0) {
         node->setFlashPhase(flashOn_);
         node->setDisplayState(state);
+    }
+}
+
+void WiringScene::applyChartSeries(const QString &elementId, const QList<ChartSeries> &series,
+                                   qint64 endMs) {
+    NodeGraphicsItem *node = findNode(elementId);
+    if (node != 0 && node->isChart()) {
+        node->setChartSeries(series, endMs);
     }
 }
 

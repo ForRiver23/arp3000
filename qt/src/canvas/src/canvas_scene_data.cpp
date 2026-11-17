@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 15;
+const quint32 CanvasSceneData::kFormatVersion = 16;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -245,6 +245,14 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
             element.voltageAuto = element.voltageKv == 0.0;
             element.lowVoltageAuto = element.lowVoltageKv == 0.0;
         }
+        // 第 16 版加曲线元件的图表配置（标题、轴、各条曲线）；之前的按种类取缺省。
+        if (version >= 16) {
+            bool hasStyle = false;
+            stream >> hasStyle;
+            if (hasStyle) {
+                readChartStyle(stream, &element.chart.style);
+            }
+        }
         elements_.append(element);
     }
 
@@ -348,6 +356,11 @@ QByteArray CanvasSceneData::toQtContent() const
         writeElementV11(stream, element);
         writeElementV12(stream, element);
         writeElementV13(stream, element);
+        const bool hasStyle = !element.chart.style.curves.isEmpty();
+        stream << hasStyle;
+        if (hasStyle) {
+            writeChartStyle(stream, element.chart.style);
+        }
     }
 
     stream << static_cast<qint32>(wires_.size());

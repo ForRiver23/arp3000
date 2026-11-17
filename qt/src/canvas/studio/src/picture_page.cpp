@@ -1,6 +1,7 @@
 #include "arp/canvas/picture_page.h"
 
 #include "arp/canvas/chart_data_service.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
@@ -841,9 +842,11 @@ void PicturePage::bindChartToAnalog(const QString &elementId) {
     m_editor->edit(trPage("关联曲线"), [elementId, binding, catalog](CanvasSceneData &d) -> int {
         for (int i = 0; i < d.elements().size(); ++i) {
             CanvasElement &e = d.elements()[i];
-            if (e.id != elementId || e.chart.kind == ChartElementKind::None) {
+            if (e.id != elementId || chartKindOf(e) == ChartElementKind::None) {
                 continue;
             }
+            // 图元库拖出来的曲线元件只有 GRAID，关联时把种类一起记上。
+            e.chart.kind = chartKindOf(e);
             if (!ChartDataService(catalog).bindRealtimeFromAnalog(&e, binding)) {
                 return 0;
             }

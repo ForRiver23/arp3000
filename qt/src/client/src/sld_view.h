@@ -53,6 +53,9 @@ public:
     const arp::canvas::CanvasDocument &document() const;
     /* 刷新器给出的图元状态，画法见 docs/ui/sld-runtime.md 与 sld-style.md。 */
     void applyDisplayState(const arp::canvas::DisplayState &state);
+    // 曲线元件的实时取样（刷新器的 chartSampled）。
+    void applyChartSeries(const QString &elementId, const QList<arp::canvas::ChartSeries> &series,
+                          qint64 endMs);
     /* 全局闪烁相位，500 ms 翻转。 */
     void setFlashPhase(bool on);
     /* 实时库连接状态：断开时在画面顶部显示「实时数据中断」。 */

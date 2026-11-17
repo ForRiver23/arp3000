@@ -57,7 +57,30 @@ ElementBinding::ElementBinding()
       analogPointId(0),
       tagPointId(0),
       staticTagged(false),
-      hidePointId(0) {}
+      hidePointId(0),
+      chartWindowMs(0),
+      chartXMax(0.0) {}
+
+namespace {
+
+/* 曲线元件：各条曲线的遥测点；只有实时曲线（曲线类型 0）在画面上取样，留横轴那么长的样。 */
+void compileChart(const CanvasElement &element, qint64 analogId, ElementBinding *binding) {
+    binding->kind = RuntimeKind::Chart;
+    const ChartStyle style = chartStyleOf(element);
+    for (int c = 0; c < style.curves.size(); ++c) {
+        qint64 id = style.curves.at(c).signalId;
+        if (id <= 0 && c == 0) {
+            id = analogId > 0 ? analogId : element.chart.analogSignalId;
+        }
+        binding->chartPointIds.append(id > 0 ? id : 0);
+    }
+    if (style.curveType == 0 && style.xMax > style.xMin) {
+        binding->chartWindowMs = static_cast<qint64>((style.xMax - style.xMin) * 60000.0);
+        binding->chartXMax = style.xMax;
+    }
+}
+
+}  // namespace
 
 QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const RuntimeCatalog &catalog)
 {
@@ -85,7 +108,9 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
             analogId = element.decision.signalId;
         }
 
-        if (analogId > 0) {
+        if (chartKindOf(element) != ChartElementKind::None) {
+            compileChart(element, analogId, &binding);
+        } else if (analogId > 0) {
             binding.kind = RuntimeKind::Telemetry;
             binding.analogPointId = analogId;
             if (catalog.analog.contains(analogId)) {

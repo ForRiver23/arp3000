@@ -4,6 +4,8 @@
 #include <QSet>
 #include <QtGlobal>
 
+#include <limits>
+
 namespace arp {
 namespace canvas {
 
@@ -14,6 +16,8 @@ const int kMinPeriodMs = 250;
 const int kMaxPeriodMs = 5000;
 const int kFlashPeriodMs = 500;
 const int kReattachPeriodMs = 2000;
+// 实时曲线一屏最多的样点数：一小时的横轴约 5 秒一个样，画起来不费劲。
+const int kChartPoints = 720;
 
 /* 双点的两位可信度取较差者：断链 > 品质无效 > 过期 > 正常。 */
 int credibilityRank(Credibility credibility)
@@ -63,6 +67,7 @@ void SldRefresher::setBindings(const QList<ElementBinding> &bindings)
 {
     m_bindings = bindings;
     m_last.clear();
+    m_chartSamples.clear();
     collectIds();
 }
 
@@ -79,6 +84,12 @@ void SldRefresher::collectIds()
             if (b.tagPointId > 0) digital.insert(b.tagPointId);
         } else if (b.kind == RuntimeKind::Telemetry && b.analogPointId > 0) {
             analog.insert(b.analogPointId);
+        } else if (b.kind == RuntimeKind::Chart && b.chartWindowMs > 0) {
+            for (int c = 0; c < b.chartPointIds.size(); ++c) {
+                if (b.chartPointIds.at(c) > 0) {
+                    analog.insert(b.chartPointIds.at(c));
+                }
+            }
         }
         if (b.hidePointId > 0) {
             digital.insert(b.hidePointId);
@@ -162,6 +173,10 @@ void SldRefresher::refreshAt(qint64 nowMs)
     for (int i = 0; i < m_bindings.size(); ++i) {
         const ElementBinding &binding = m_bindings.at(i);
         if (binding.kind == RuntimeKind::Unbound) {
+            continue;
+        }
+        if (binding.kind == RuntimeKind::Chart) {
+            sampleChart(binding, nowMs, connected);
             continue;
         }
         const DisplayState state = decideOne(binding, connected);
@@ -326,6 +341,51 @@ void SldRefresher::onReattach()
 }
 
 /* 隐藏关联的遥信为 1（合）时图元不显示，其余照决策结果；读不到这个点时照常显示。 */
+/* 实时曲线取一次样：可信的点记值，不可信（断链、无效、过期）记缺数，曲线在那里断开；
+ * 超出横轴范围的旧样丢掉。 */
+void SldRefresher::sampleChart(const ElementBinding &binding, qint64 nowMs, bool connected) {
+    if (binding.chartWindowMs <= 0) {
+        return;
+    }
+    QList<ChartSeries> &samples = m_chartSamples[binding.elementId];
+    while (samples.size() < binding.chartPointIds.size()) {
+        samples.append(ChartSeries());
+    }
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    QList<ChartSeries> shown;
+    for (int c = 0; c < binding.chartPointIds.size(); ++c) {
+        ChartSeries &series = samples[c];
+        const qint64 id = binding.chartPointIds.at(c);
+        if (id > 0) {
+            const bool present = m_analogFound.value(id, false);
+            const arp::realtime::LivePoint point = m_analog.value(id);
+            const bool credible =
+                credibilityOf(connected, present, point.status) == Credibility::Normal;
+            // 一屏最多留 kChartPoints 个样：最后两个样挨得比间隔近时只挪最后一个，
+            // 曲线右端仍是最新值。
+            const QPointF sample(static_cast<double>(nowMs), credible ? point.value : missing);
+            const double gap = static_cast<double>(binding.chartWindowMs) / kChartPoints;
+            if (series.size() >= 2 && series.at(series.size() - 2).x() > sample.x() - gap) {
+                series.last() = sample;
+            } else {
+                series.append(sample);
+            }
+        }
+        while (!series.isEmpty() &&
+               series.first().x() < static_cast<double>(nowMs - binding.chartWindowMs)) {
+            series.removeFirst();
+        }
+        ChartSeries axis;
+        axis.reserve(series.size());
+        for (int k = 0; k < series.size(); ++k) {
+            const double minutesAgo = (static_cast<double>(nowMs) - series.at(k).x()) / 60000.0;
+            axis.append(QPointF(binding.chartXMax - minutesAgo, series.at(k).y()));
+        }
+        shown.append(axis);
+    }
+    emit chartSampled(binding.elementId, shown, nowMs);
+}
+
 DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connected) const {
     DisplayState state = decideBound(binding, connected);
     if (binding.hidePointId > 0) {

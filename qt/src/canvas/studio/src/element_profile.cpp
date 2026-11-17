@@ -52,6 +52,15 @@ ElementProfile secondary(const QString &key, const QString &title,
     return profile;
 }
 
+/* 曲线、统计图：「曲线配置」页在前（双击就是 NS3000 的曲线配置），
+ * 基本属性里关联第一条曲线的遥测。 */
+ElementProfile chartProfile(const QString &key, const QString &title) {
+    ElementProfile profile = secondary(key, title, QList<PropertyTab>(), trProfile("曲线关联"),
+                                       QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+    profile.tabs.prepend(PropertyTab::Chart);
+    return profile;
+}
+
 /* 基本图形（@shape:）的属性窗。 */
 ElementProfile shapeProfile(const QString &shape) {
     ElementProfile profile;
@@ -194,17 +203,11 @@ ElementProfile elementProfile(const CanvasElement &element) {
                                  << PointTableKind::RtControl << PointTableKind::ArpSet,
                              true);
         case symbols::SymbolKindRealtimeCurve:
-            return secondary(QStringLiteral("realtimeCurve"), trProfile("实时曲线"),
-                             QList<PropertyTab>(), trProfile("曲线关联"),
-                             QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+            return chartProfile(QStringLiteral("realtimeCurve"), trProfile("实时曲线"));
         case symbols::SymbolKindHistCurve:
-            return secondary(QStringLiteral("historyCurve"), trProfile("历史曲线"),
-                             QList<PropertyTab>(), trProfile("曲线关联"),
-                             QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+            return chartProfile(QStringLiteral("historyCurve"), trProfile("历史曲线"));
         case symbols::SymbolKindStatChart:
-            return secondary(QStringLiteral("statChart"), trProfile("统计图"), QList<PropertyTab>(),
-                             trProfile("曲线关联"),
-                             QList<PointTableKind>() << PointTableKind::RtAnalog, true);
+            return chartProfile(QStringLiteral("statChart"), trProfile("统计图"));
         default:
             break;
     }
@@ -228,6 +231,8 @@ QString propertyTabTitle(PropertyTab tab) {
             return trProfile("背景决策");
         case PropertyTab::DisplayDecision:
             return trProfile("显示决策");
+        case PropertyTab::Chart:
+            return trProfile("曲线配置");
     }
     return QString();
 }
@@ -244,6 +249,8 @@ QString propertyTabKey(PropertyTab tab) {
             return QStringLiteral("background");
         case PropertyTab::DisplayDecision:
             return QStringLiteral("display");
+        case PropertyTab::Chart:
+            return QStringLiteral("chart");
     }
     return QString();
 }

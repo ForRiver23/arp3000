@@ -4,6 +4,7 @@
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
+#include "arp/canvas/chart_painter.h"
 #include "arp/canvas/sld_decision.h"
 #include "canvas_document.h"
 #include "decision_appearance.h"
@@ -73,6 +74,9 @@ public:
     bool darkCanvas() const { return darkCanvas_; }
     // 运行时按决策结果更新一个图元；只重画这个图元。
     void applyDisplayState(const DisplayState &state);
+    // 曲线元件的运行数据（刷新器的 chartSampled 接到这里）。
+    void applyChartSeries(const QString &elementId, const QList<arp::canvas::ChartSeries> &series,
+                          qint64 endMs);
     // 全局闪烁相位（500 ms 翻转）。只重画正在闪烁的图元。
     void setFlashPhase(bool on);
     // 信号描述（RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME 等），鼠标停在图元上时显示。
@@ -170,6 +174,12 @@ public:
     void setFlashPhase(bool on);
     bool flashOn() const { return flashOn_; }
 
+    // 曲线、统计图元件按 frame 的尺寸画成完整的图表（chart_painter.h），不按图符缩放，字不变形。
+    void setChart(const ChartStyle &style, const QSizeF &frame);
+    bool isChart() const { return chart_; }
+    // 运行时的曲线数据；endMs 大于 0 时横轴按时刻写（实时曲线）。编辑时画示意数据。
+    void setChartSeries(const QList<ChartSeries> &series, qint64 endMs);
+
     // 图形在图元坐标里的矩形，左上角为原点。
     QRectF symbolRect() const;
     // 图形在场景里的外框（含旋转、缩放）。
@@ -212,6 +222,11 @@ private:
     DisplayState display_;
     bool flashOn_;
     NameLabelItem *nameLabel_;
+    bool chart_;
+    ChartStyle chartStyle_;
+    QSizeF chartFrame_;
+    QList<ChartSeries> chartSeries_;
+    qint64 chartEndMs_;
 };
 
 } // namespace canvas

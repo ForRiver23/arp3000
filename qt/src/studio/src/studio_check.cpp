@@ -4,6 +4,7 @@
 #include "arp/ui/symbol_colors.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
@@ -35,6 +36,7 @@
 #include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QGroupBox>
 #include <QTreeWidgetItemIterator>
 #include <QTreeWidget>
@@ -1321,34 +1323,126 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
     settle();
 }
 
+/* 曲线元件（用户 2026-11-17「曲线统计图要能配置曲线数量与 xy 轴分辨率与各线路颜色」「曲线与柱形图
+ * 拖动显示效果还是半成品」）：放到画面上是 480×280 的整张图；属性窗第一页「曲线配置」改曲线数量、
+ * 各条线的颜色和关联的遥测、坐标轴，确定后写进画面，画面上按新颜色画出曲线。 */
+void checkChartConfig(arp::canvas::PicturePage *page) {
+    const QString id =
+        page->insertSymbol(arp::symbols::SymbolKindRealtimeCurve, QString(), QPointF(900.0, 600.0));
+    settle();
+    const QRectF placed = page->elementRect(id);
+    expect(qAbs(placed.width() - 480.0) < 0.5 && qAbs(placed.height() - 280.0) < 0.5,
+           QStringLiteral("实时曲线放到画面上是 480×280 的整张图：%1×%2")
+               .arg(placed.width())
+               .arg(placed.height()));
+    QDialog *dialog = openElementDialog(page, id);
+    QSpinBox *count =
+        dialog == nullptr ? nullptr : dialog->findChild<QSpinBox *>(QStringLiteral("chart.count"));
+    QTableWidget *table = dialog == nullptr
+                              ? nullptr
+                              : dialog->findChild<QTableWidget *>(QStringLiteral("chart.curves"));
+    QDoubleSpinBox *xMax = dialog == nullptr
+                               ? nullptr
+                               : dialog->findChild<QDoubleSpinBox *>(QStringLiteral("chart.xMax"));
+    QDoubleSpinBox *yMax = dialog == nullptr
+                               ? nullptr
+                               : dialog->findChild<QDoubleSpinBox *>(QStringLiteral("chart.yMax"));
+    expect(
+        dialog != nullptr && tabTitles(dialog).value(0) == QStringLiteral("曲线配置") &&
+            count != nullptr && table != nullptr && xMax != nullptr && yMax != nullptr &&
+            table->rowCount() == 1,
+        QStringLiteral("实时曲线的属性窗第一页是曲线配置：曲线数量、曲线表、坐标轴，缺省一条曲线"));
+    if (dialog == nullptr || count == nullptr || table == nullptr || xMax == nullptr ||
+        yMax == nullptr) {
+        closeDialog(dialog);
+        page->editor()->undoStack()->undo();
+        settle();
+        return;
+    }
+    count->setValue(3);
+    expect(table->rowCount() == 3, QStringLiteral("曲线数量改成 3，曲线表三行"));
+    const QColor magenta(200, 30, 160);
+    QTimer::singleShot(0, [magenta]() {
+        QColorDialog *colors = qobject_cast<QColorDialog *>(QApplication::activeModalWidget());
+        if (colors != nullptr) {
+            colors->setCurrentColor(magenta);
+            colors->accept();
+        }
+    });
+    click(dialog, "chart.curveColor1");
+    pickInDialog(dialog, "chart.pick2", QStringLiteral("遥测"), 1);
+    xMax->setValue(30.0);
+    yMax->setValue(200.0);
+    click(dialog, "element.ok");
+    const arp::canvas::CanvasElement *element = nullptr;
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == id) {
+            element = &data.elements().at(i);
+        }
+    }
+    const arp::canvas::ChartStyle style =
+        element != nullptr ? element->chart.style : arp::canvas::ChartStyle();
+    expect(element != nullptr &&
+               element->chart.kind == arp::canvas::ChartElementKind::RealtimeCurve &&
+               style.curves.size() == 3 && style.curves.at(1).color == magenta &&
+               style.curves.at(2).signalId == 1 && style.xMax == 30.0 && style.yMax == 200.0,
+           QStringLiteral("曲线数量、第二条线的颜色、第三条线的遥测、横轴和纵轴的最大值写进画面"));
+
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    QImage image(placed.size().toSize(), QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    view->scene()->render(&painter, QRectF(QPointF(0.0, 0.0), QSizeF(image.size())),
+                          page->elementRect(id));
+    painter.end();
+    int hits = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c = QColor::fromRgb(image.pixel(x, y));
+            const int diff = qAbs(c.hue() - magenta.hue());
+            if (c.saturation() > 120 && c.value() > 120 && qMin(diff, 360 - diff) <= 12) {
+                ++hits;
+            }
+        }
+    }
+    expect(hits > 40, QStringLiteral("画面上第二条曲线按配置的颜色画：%1 个像素").arg(hits));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    page->editor()->undoStack()->undo();
+    page->editor()->undoStack()->undo();
+    settle();
+}
+
 void checkDialogKinds(arp::canvas::PicturePage *page) {
     struct Kind {
         qint64 graId;
         const char *shape;
         const char *title;
         int tabs;
+        // 第一个页签：曲线元件是「曲线配置」，其余是「基本属性」。
+        bool chart;
     };
     const Kind kinds[] = {
-        {arp::symbols::SymbolKindBusbar, "", "设备", 4},
-        {arp::symbols::SymbolKindTransformer2, "", "设备", 4},
-        {arp::symbols::SymbolKindSignalLamp, "", "信号灯", 3},
-        {arp::symbols::SymbolKindAnnunciatorPanel, "", "光字牌", 3},
-        {arp::symbols::SymbolKindSoftStrap, "", "软压板", 3},
-        {arp::symbols::SymbolKindHardStrap, "", "硬压板", 3},
-        {arp::symbols::SymbolKindRemoteLocal, "", "远方就地", 2},
-        {arp::symbols::SymbolKindNetStatus, "", "网络状态", 2},
-        {arp::symbols::SymbolKindAnalogDisplay, "", "数值量", 3},
-        {arp::symbols::SymbolKindRemoteControl, "", "遥控", 1},
-        {arp::symbols::SymbolKindSetpoint, "", "遥调", 1},
-        {arp::symbols::SymbolKindRealtimeCurve, "", "实时曲线", 1},
-        {arp::symbols::SymbolKindHistCurve, "", "历史曲线", 1},
-        {arp::symbols::SymbolKindStatChart, "", "统计图", 1},
-        {0, "text", "文字", 1},
-        {0, "button", "画面跳转按钮", 1},
-        {0, "image", "图片", 1},
-        {0, "rect", "矩形", 2},
-        {0, "line", "直线", 2},
-        {0, "ellipse", "椭圆", 2},
+        {arp::symbols::SymbolKindBusbar, "", "设备", 4, false},
+        {arp::symbols::SymbolKindTransformer2, "", "设备", 4, false},
+        {arp::symbols::SymbolKindSignalLamp, "", "信号灯", 3, false},
+        {arp::symbols::SymbolKindAnnunciatorPanel, "", "光字牌", 3, false},
+        {arp::symbols::SymbolKindSoftStrap, "", "软压板", 3, false},
+        {arp::symbols::SymbolKindHardStrap, "", "硬压板", 3, false},
+        {arp::symbols::SymbolKindRemoteLocal, "", "远方就地", 2, false},
+        {arp::symbols::SymbolKindNetStatus, "", "网络状态", 2, false},
+        {arp::symbols::SymbolKindAnalogDisplay, "", "数值量", 3, false},
+        {arp::symbols::SymbolKindRemoteControl, "", "遥控", 1, false},
+        {arp::symbols::SymbolKindSetpoint, "", "遥调", 1, false},
+        {arp::symbols::SymbolKindRealtimeCurve, "", "实时曲线", 2, true},
+        {arp::symbols::SymbolKindHistCurve, "", "历史曲线", 2, true},
+        {arp::symbols::SymbolKindStatChart, "", "统计图", 2, true},
+        {0, "text", "文字", 1, false},
+        {0, "button", "画面跳转按钮", 1, false},
+        {0, "image", "图片", 1, false},
+        {0, "rect", "矩形", 2, false},
+        {0, "line", "直线", 2, false},
+        {0, "ellipse", "椭圆", 2, false},
     };
     QStringList wrong;
     int inserted = 0;
@@ -1362,7 +1456,9 @@ void checkDialogKinds(arp::canvas::PicturePage *page) {
         QDialog *dialog = openElementDialog(page, id);
         const QStringList tabs = tabTitles(dialog);
         if (dialog == nullptr || dialog->windowTitle() != QString::fromUtf8(kinds[k].title) ||
-            tabs.size() != kinds[k].tabs || tabs.value(0) != QStringLiteral("基本属性") ||
+            tabs.size() != kinds[k].tabs ||
+            tabs.value(0) !=
+                (kinds[k].chart ? QStringLiteral("曲线配置") : QStringLiteral("基本属性")) ||
             dialog->windowModality() == Qt::NonModal) {
             wrong << QStringLiteral("%1→%2[%3]")
                          .arg(QString::fromUtf8(kinds[k].title))
@@ -1392,6 +1488,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkDeviceDialog(app, window, page);
     checkAnalogDialog(app, window, page);
     checkDialogKinds(page);
+    checkChartConfig(page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();

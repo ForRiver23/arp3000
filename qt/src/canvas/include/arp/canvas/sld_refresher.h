@@ -1,6 +1,7 @@
 #ifndef ARP_CANVAS_SLD_REFRESHER_H
 #define ARP_CANVAS_SLD_REFRESHER_H
 
+#include "arp/canvas/chart_painter.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 
@@ -63,6 +64,10 @@ public:
 
 signals:
     void stateChanged(const arp::canvas::DisplayState &state);
+    /* 实时曲线每个周期取一次样后发出：各条曲线的样点（横坐标是横轴刻度值，右端 endMs），
+     * 接 WiringScene::applyChartSeries。 */
+    void chartSampled(const QString &elementId, const QList<arp::canvas::ChartSeries> &series,
+                      qint64 endMs);
     void flashPhaseChanged(bool phase);
     void connectionChanged(bool connected);
     /* 中断的点数或图元变了。 */
@@ -77,6 +82,7 @@ private:
     void collectIds();
     void readPoints(bool connected);
     DisplayState decideOne(const ElementBinding &binding, bool connected) const;
+    void sampleChart(const ElementBinding &binding, qint64 nowMs, bool connected);
     DisplayState decideBound(const ElementBinding &binding, bool connected) const;
     int manualOf(const ElementBinding &binding) const;
     bool digitalPoint(qint64 id, arp::realtime::LivePoint *point, bool *present) const;
@@ -91,6 +97,8 @@ private:
     QHash<qint64, arp::realtime::LivePoint> m_analog;
     QHash<qint64, bool> m_analogFound;
     QHash<QString, DisplayState> m_last;
+    // 实时曲线的样点：横坐标是取样时刻（毫秒），发出去时换成横轴刻度值。
+    QHash<QString, QList<ChartSeries> > m_chartSamples;
     int m_interruptedPoints;
     QStringList m_interruptedElements;
     std::function<bool()> m_reattach;

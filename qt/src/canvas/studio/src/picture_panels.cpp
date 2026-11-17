@@ -486,6 +486,7 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
     m_refresher->setSource(&m_source);
     m_refresher->setPeriodMs(250);
     connect(m_refresher, &SldRefresher::stateChanged, scene, &WiringScene::applyDisplayState);
+    connect(m_refresher, &SldRefresher::chartSampled, scene, &WiringScene::applyChartSeries);
     connect(m_refresher, &SldRefresher::flashPhaseChanged, scene, &WiringScene::setFlashPhase);
     connect(m_table, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
         if (m_filling || item->column() != 3) {

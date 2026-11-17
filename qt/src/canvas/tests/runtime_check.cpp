@@ -1,4 +1,5 @@
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/decision_policy_codec.h"
 #include "arp/canvas/element_info.h"
 #include "arp/canvas/name_label_item.h"
@@ -25,6 +26,8 @@
 #include <QStringList>
 #include <QTextStream>
 #include <QThread>
+
+#include <cmath>
 
 namespace {
 
@@ -966,6 +969,87 @@ void checkManualMarks() {
     expect(!state.interrupted && state.manual == 1, QStringLiteral("溢出位不算通讯中断"));
 }
 
+/* 实时曲线（用户 2026-11-17）：刷新器按配置的各条遥测取样，第一条没配遥测时用图元的曲线关联；
+ * 横坐标是横轴刻度值，右端是最新的样；品质无效的样是缺数；超出横轴范围的旧样丢掉；
+ * 运行画面上曲线元件按 480×280 画整张图，收到样点。 */
+void checkChartSamples() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement element;
+    element.id = QStringLiteral("trend");
+    element.layerId = data.layers().first().id;
+    element.graId = arp::symbols::SymbolKindRealtimeCurve;
+    ChartStyle style = defaultChartStyle(element.graId);
+    resizeCurves(&style, 2);
+    style.curves[1].signalId = 202;
+    element.chart.style = style;
+    data.elements().append(element);
+    PointBinding binding;
+    binding.elementId = element.id;
+    binding.tableKind = PointTableKind::RtAnalog;
+    binding.signalId = 201;
+    data.setBinding(binding);
+    const QList<ElementBinding> compiled = compileBindings(data, RuntimeCatalog());
+    expect(compiled.size() == 1 && compiled.first().kind == RuntimeKind::Chart &&
+               compiled.first().chartPointIds == (QList<qint64>() << 201 << 202) &&
+               compiled.first().chartWindowMs == 3600000 && compiled.first().chartXMax == 60.0,
+           QStringLiteral("实时曲线编成曲线绑定：两条曲线的遥测、横轴一小时"));
+
+    StubSource source;
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compiled);
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    QObject::connect(&refresher, &SldRefresher::chartSampled, &scene,
+                     &WiringScene::applyChartSeries);
+    QList<ChartSeries> last;
+    int emitted = 0;
+    QObject::connect(
+        &refresher, &SldRefresher::chartSampled,
+        [&last, &emitted](const QString &id, const QList<ChartSeries> &series, qint64) {
+            if (id == QStringLiteral("trend")) {
+                last = series;
+                ++emitted;
+            }
+        });
+    const qint64 t0 = QDateTime::currentMSecsSinceEpoch();
+    source.setAnalog(201, 10.0, 0, t0);
+    source.setAnalog(202, 20.0, 0, t0);
+    refresher.refreshAt(t0);
+    source.setAnalog(201, 11.0, 0, t0 + 10000);
+    source.setAnalog(202, 21.0, arp::realtime::kLiveQualityInvalid, t0 + 10000);
+    refresher.refreshAt(t0 + 10000);
+    const bool shape = last.size() == 2 && last.at(0).size() == 2 && last.at(1).size() == 2;
+    expect(emitted == 2 && shape, QStringLiteral("每个周期发一次两条曲线的样点"));
+    if (shape) {
+        expect(last.at(0).last() == QPointF(60.0, 11.0) &&
+                   qAbs(last.at(0).first().x() - (60.0 - 10.0 / 60.0)) < 1e-9 &&
+                   last.at(0).first().y() == 10.0,
+               QStringLiteral("横坐标按横轴刻度值，右端是最新的样"));
+        expect(last.at(1).first().y() == 20.0 && std::isnan(last.at(1).last().y()),
+               QStringLiteral("品质无效的样记缺数，曲线在那里断开"));
+    }
+    source.setAnalog(201, 12.0, 0, t0 + 3700000);
+    source.setAnalog(202, 22.0, 0, t0 + 3700000);
+    refresher.refreshAt(t0 + 3700000);
+    expect(last.size() == 2 && last.at(0).size() == 1 && last.at(0).first() == QPointF(60.0, 12.0),
+           QStringLiteral("超出一小时的旧样丢掉"));
+
+    NodeGraphicsItem *node = nullptr;
+    const QList<QGraphicsItem *> items = scene.items();
+    for (int k = 0; k < items.size() && node == nullptr; ++k) {
+        NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
+        if (candidate != nullptr && candidate->elementId() == QStringLiteral("trend")) {
+            node = candidate;
+        }
+    }
+    expect(node != nullptr && node->isChart() && node->symbolRect().size() == QSizeF(480.0, 280.0),
+           QStringLiteral("运行画面的实时曲线按 480×280 画整张图"));
+}
+
 /* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */
 int pixelsOfHue(const QImage &image, const QColor &color) {
     int count = 0;
@@ -1050,6 +1134,7 @@ int main(int argc, char **argv)
     checkElementInfo();
     checkManualMarks();
     checkEditOpenColor();
+    checkChartSamples();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

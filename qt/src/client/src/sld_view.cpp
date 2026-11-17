@@ -416,7 +416,8 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
     arp::canvas::ElementBinding binding;
     if (elementId.isEmpty() || m_refresher == nullptr ||
         !m_refresher->bindingOf(elementId, &binding) ||
-        binding.kind == arp::canvas::RuntimeKind::Unbound) {
+        binding.kind == arp::canvas::RuntimeKind::Unbound ||
+        binding.kind == arp::canvas::RuntimeKind::Chart) {
         return nullptr;
     }
     const bool isSwitch = binding.kind == arp::canvas::RuntimeKind::Switch;
@@ -808,6 +809,11 @@ void SldView::zoomAt(const QPoint &viewPos, double steps)
 void SldView::showWholeDiagram()
 {
     fitDiagram();
+}
+
+void SldView::applyChartSeries(const QString &elementId,
+                               const QList<arp::canvas::ChartSeries> &series, qint64 endMs) {
+    m_scene->applyChartSeries(elementId, series, endMs);
 }
 
 void SldView::applyDisplayState(const arp::canvas::DisplayState &state)

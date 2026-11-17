@@ -1,4 +1,5 @@
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/same_model_copy_service.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_db_session.h"
@@ -690,6 +691,56 @@ void testPictureFormat15()
            QStringLiteral("连线的线宽、线型、颜色读回"));
 }
 
+/* 画面内容第 16 版读回：曲线元件的图表配置（标题、类型、图例、颜色、显示开关、坐标轴、各条曲线）；
+ * 没配过的曲线元件按种类取缺省，图元库拖出来的只有 GRAID 也认得是曲线元件。 */
+void testChartFormat16() {
+    CanvasSceneData doc;
+    doc.ensureDefaultLayers();
+    CanvasElement chart;
+    chart.id = QStringLiteral("chart");
+    chart.layerId = doc.layers().first().id;
+    chart.graId = 3003;
+    ChartStyle style = defaultChartStyle(3003);
+    style.title = QStringLiteral("日负荷");
+    style.legendPosition = 3;
+    style.backgroundColor = QColor(250, 250, 240);
+    style.showDate = true;
+    style.xMin = 1.0;
+    style.xMax = 31.0;
+    style.yTick = 25.0;
+    resizeCurves(&style, 3);
+    style.curves[1].color = QColor(200, 30, 160);
+    style.curves[1].style = 1;
+    style.curves[2].signalId = 42;
+    style.curves[2].signalName = QStringLiteral("1#主变有功");
+    style.curves[2].yScale = 0.5;
+    chart.chart.style = style;
+    doc.elements().append(chart);
+    CanvasElement plain;
+    plain.id = QStringLiteral("plain");
+    plain.layerId = doc.layers().first().id;
+    plain.graId = 3001;
+    doc.elements().append(plain);
+    CanvasSceneData loaded;
+    QString error;
+    expect(loaded.loadFromQtContent(doc.toQtContent(), &error),
+           QStringLiteral("第 16 版读回：") + error);
+    expect(loaded.elements().size() == 2 && loaded.elements().at(0).chart.style == style,
+           QStringLiteral("曲线元件的图表配置逐项读回"));
+    expect(loaded.elements().size() == 2 && loaded.elements().at(1).chart.style.curves.isEmpty() &&
+               chartKindOf(loaded.elements().at(1)) == ChartElementKind::RealtimeCurve &&
+               chartStyleOf(loaded.elements().at(1)).curveType == 0 &&
+               chartStyleOf(loaded.elements().at(1)).curves.size() == 1,
+           QStringLiteral("没配过的实时曲线按 GRAID 认出来，取一条曲线的缺省配置"));
+    ChartStyle grown = style;
+    resizeCurves(&grown, 1);
+    expect(grown.curves.size() == 1 && grown.curves.first() == style.curves.first(),
+           QStringLiteral("曲线数量改少从后面去掉，前面的不变"));
+    resizeCurves(&grown, 4);
+    expect(grown.curves.size() == 4 && grown.curves.at(3).color == defaultCurveColor(3),
+           QStringLiteral("曲线数量改多按缺省颜色补"));
+}
+
 /* 遥控、遥调分通道（用户 2026-11-17）：控制类型 0～3 是遥控、4～7 是遥调；遥控元件不接遥调点，
  * 遥调元件不接遥控点，其余图元不分。 */
 void testControlChannels()
@@ -719,6 +770,7 @@ int main(int argc, char **argv)
     testRebind();
     testControlChannels();
     testPictureFormat15();
+    testChartFormat16();
 
     if (failures != 0) {
         return 1;

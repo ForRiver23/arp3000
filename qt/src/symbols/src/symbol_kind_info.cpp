@@ -147,9 +147,10 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeHorizontal(t.at(2), SymbolKindEarthingSwitchHorizontal));
 
     // 曲线统计。GRATYPE 为 301 到 303。
-    t.append(makeInfo(SymbolKindRealtimeCurve, 301, kGrpCurveStat, "实时曲线", "曲线", "", 48, 48, 1, none));
-    t.append(makeInfo(SymbolKindHistCurve, 302, kGrpCurveStat, "历史曲线", "曲线", "", 48, 48, 1, none));
-    t.append(makeInfo(SymbolKindStatChart, 303, kGrpCurveStat, "统计图", "棒图;最大;最小;平均", "", 48, 48, 1, none));
+    // 放到画面上是一张完整的图表，缺省 480×280（用户 2026-11-17）。
+    t.append(makeInfo(SymbolKindRealtimeCurve, 301, kGrpCurveStat, "实时曲线", "曲线", "", 480, 280, 1, none));
+    t.append(makeInfo(SymbolKindHistCurve, 302, kGrpCurveStat, "历史曲线", "曲线", "", 480, 280, 1, none));
+    t.append(makeInfo(SymbolKindStatChart, 303, kGrpCurveStat, "统计图", "棒图;最大;最小;平均", "", 480, 280, 1, none));
 
     // 二次。GRATYPE 为 0，按 GRAID 区分。
     t.append(makeInfo(SymbolKindAnnunciatorPanel, 0, kGrpSecondary, "光字牌", "别名:光子牌;绑:RTDIGITAL.YXID", "", 56, 36, 1, none));

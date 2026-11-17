@@ -33,6 +33,7 @@ class StudioContext;
 namespace canvas {
 
 class CanvasDocument;
+class ChartConfigPanel;
 class EditorScene;
 class SceneEditor;
 class StorePointCatalog;
@@ -59,6 +60,8 @@ public:
     QString elementId() const;
     const ElementProfile &profile() const;
     QTabWidget *tabs() const;
+    /* 曲线、统计图元件的「曲线配置」页；别的图元为空。 */
+    ChartConfigPanel *chartPanel() const;
 
     /* 把窗里的改动作为一条撤销命令写进画面；没有改动返回 false。 */
     bool apply();
@@ -126,6 +129,7 @@ private:
     bool m_loading;
 
     QTabWidget *m_tabs;
+    ChartConfigPanel *m_chart;
     QPushButton *m_applyButton;
     QLineEdit *m_name;
     QLineEdit *m_site;

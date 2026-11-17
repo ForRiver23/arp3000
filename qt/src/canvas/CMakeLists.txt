@@ -45,6 +45,8 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/cfg_equip_records.h
     include/arp/canvas/chart_schema_records.h
     include/arp/canvas/chart_data_service.h
+    include/arp/canvas/chart_style.h
+    include/arp/canvas/chart_painter.h
     include/arp/canvas/chart_bind_panel.h
     include/arp/canvas/equip_point_catalog.h
     include/arp/canvas/same_model_copy_service.h
@@ -86,6 +88,8 @@ set(ARP_CANVAS_SOURCES
     src/canvas_save_service.cpp
     src/equip_point_catalog.cpp
     src/chart_data_service.cpp
+    src/chart_style.cpp
+    src/chart_painter.cpp
     src/chart_bind_panel.cpp
     src/same_model_copy_service.cpp
     src/same_model_copy_panel.cpp
@@ -196,6 +200,8 @@ add_library(arp_canvas_studio STATIC
     studio/src/element_profile.cpp
     studio/src/element_dialog.h
     studio/src/element_dialog.cpp
+    studio/src/chart_config_panel.h
+    studio/src/chart_config_panel.cpp
     studio/src/color_swatch.h
     studio/src/color_swatch.cpp
     studio/src/format_bar.cpp

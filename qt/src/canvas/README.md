@@ -54,6 +54,8 @@
 - `voltage_inference`：图元电压等级自动识别（`inferVoltages`、`applyInferredVoltages`、`parseVoltageName`），规则见 docs/ui/studio-frame.md 4.2「电压等级」。设备电压 `EquipVoltageMap` 由调用方装入，识别时不访问数据库。`SceneEditor::setAfterEdit` 让组态工具每次修改后重新识别，结果与修改同在一条撤销记录里；运行画面不识别，只按保存的电压着色。
 - 未完成：线宽、线色、线型、填充色、字体等样式字段，以及图元的显示变换（旋转、翻转、缩放的绘制）由画布视图实现，依赖 L6 的外观规范；`WiringScene` 仍用自己的 `nextElementId()`，接入编辑器时要改用 `freshElementId()`，否则两边的 id 会冲突。
 - QTCONTENT 格式版本 9：图元增加 `width`、`height`、`rotation`、`flipX`、`flipY`、`groupId`、`locked`，版本 8 及以下仍可读。
+- QTCONTENT 格式版本 16：曲线元件的图表配置 `ChartElementConfig::style`（`chart_style.h` 的 `ChartStyle`：标题、曲线类型、图例位置、四种颜色、五个显示开关、横轴纵轴的最小值最大值刻度、各条曲线的名称颜色样式值类型刷新周期纵轴比例和关联遥测 `RTANALOG.YCSIGNALID`），不对应数据库列；没配过的按种类取缺省（`chartStyleOf`），图元库拖出来只有 GRAID 的也认得（`chartKindOf`）。
+- `chart_painter`：曲线元件按图元宽高画整张图（`paintChart`），编辑时画示意数据（`sampleChartSeries`）。运行时 `compileBindings` 把曲线元件编成 `RuntimeKind::Chart`，`SldRefresher` 给实时曲线取样，经 `chartSampled` 交给 `WiringScene::applyChartSeries`（docs/ui/sld-runtime.md 5.1）。
 
 ## 合成夹具
 

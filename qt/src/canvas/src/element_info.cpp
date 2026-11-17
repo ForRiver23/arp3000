@@ -235,6 +235,21 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
             signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),
             catalog.analogUnits.value(id), decimals, refresher);
         info.analogIds << id;
+    } else if (binding.kind == RuntimeKind::Chart) {
+        /* 曲线元件：每条关联了遥测的曲线一行，角色写曲线名。 */
+        const ChartStyle style = chartStyleOf(*element);
+        for (int c = 0; c < binding.chartPointIds.size() && c < style.curves.size(); ++c) {
+            const qint64 id = binding.chartPointIds.at(c);
+            if (id <= 0) {
+                continue;
+            }
+            const QString fallback =
+                c == 0 ? boundName(scene, *element, id) : style.curves.at(c).signalName;
+            info.lines << analogLine(style.curves.at(c).name, id,
+                                     signalName(catalog, PointTableKind::RtAnalog, id, fallback),
+                                     catalog.analogUnits.value(id), 2, refresher);
+            info.analogIds << id;
+        }
     } else {
         /* 遥控、遥调、遥脉这类图元：只有描述，刷新器不读它们的值。 */
         const PointBinding *point = scene.bindingForElement(elementId);

@@ -2,6 +2,7 @@
 
 #include "arp/canvas/analog_text.h"
 #include "arp/canvas/chart_data_service.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
@@ -12,6 +13,7 @@
 #include "arp/ui/symbol_colors.h"
 #include "arp/ui/text_role.h"
 #include "arp/ui/widgets.h"
+#include "chart_config_panel.h"
 #include "color_swatch.h"
 #include "editor_scene.h"
 #include "signal_picker.h"
@@ -240,6 +242,7 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_statesTouched(false),
       m_loading(true),
       m_tabs(nullptr),
+      m_chart(nullptr),
       m_applyButton(nullptr),
       m_name(nullptr),
       m_site(nullptr),
@@ -294,6 +297,8 @@ const ElementProfile &ElementDialog::profile() const { return m_profile; }
 
 QTabWidget *ElementDialog::tabs() const { return m_tabs; }
 
+ChartConfigPanel *ElementDialog::chartPanel() const { return m_chart; }
+
 void ElementDialog::load() {
     CanvasSceneData &data = m_scene->document()->sceneData();
     const CanvasElement *element = findElement(data, m_id);
@@ -327,7 +332,17 @@ void ElementDialog::build() {
     QSize content;
     for (int i = 0; i < m_profile.tabs.size(); ++i) {
         const PropertyTab tab = m_profile.tabs.at(i);
-        QWidget *page = tab == PropertyTab::Basic ? buildBasicTab() : buildDecisionTab(tab);
+        QWidget *page = nullptr;
+        if (tab == PropertyTab::Basic) {
+            page = buildBasicTab();
+        } else if (tab == PropertyTab::Chart) {
+            m_chart = new ChartConfigPanel(m_context->store(), m_catalog);
+            m_chart->setChartStyle(chartStyleOf(m_element));
+            m_chart->setEnabled(m_editable);
+            page = m_chart;
+        } else {
+            page = buildDecisionTab(tab);
+        }
         page->setObjectName(QStringLiteral("element.tab.") + propertyTabKey(tab));
         content = content.expandedTo(page->sizeHint());
         m_tabs->addTab(scrolled(page, m_tabs), propertyTabTitle(tab));
@@ -1282,6 +1297,11 @@ void ElementDialog::refreshSample() {
 }
 
 void ElementDialog::collect() {
+    if (m_chart != nullptr) {
+        // 图元库拖出来的曲线元件只有 GRAID，配置时把种类一起记上。
+        m_element.chart.kind = chartKindOf(m_element);
+        m_element.chart.style = m_chart->chartStyle();
+    }
     if (m_name != nullptr) {
         m_element.label = m_name->text().trimmed();
     }
