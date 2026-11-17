@@ -52,9 +52,12 @@ optional=false               ; true：程序没安装不报错，标为 blocked�
 | `arp_front` | `--instance main --config conf/front.ini` | rtdbmng | 前置通讯，`front.ini` 由现场提供 |
 | `arp_hisstore` | `--instance main --db-config conf/database.ini` | rtdbmng | 历史存储，连数据库 |
 | `arp_scada` | `--instance main --db-config conf/database.ini` | rtdbmng、front | SCADA：写 HTCOSLOG、HTSOELOG 等事件表。是必需进程，不是 optional |
-| `arp_client` | （无） | rtdbmng | 运行主程序。目前只接受 `--check`、`--help`、`--version`，还没有 `--instance`；接入实时库后补 args |
+| `arp_rtcalc` | `--instance main --db-config conf/database.ini` | rtdbmng | 实时计算：按 RTCALCULATION 求计算量，写回实时库的计算点 |
+| `arp_standby` | `--instance main --name <本机节点名> --db-config conf/database.ini` | rtdbmng | 主备节点，只在双机部署时用（样例里 `autostart=false`、`optional=true`）；A、B 网地址和主备偏好从节点表 RTNODEINFO 读 |
+| `arp_soundplay` | `--instance main` | — | 告警声音，`optional=true` |
+| `arp_client` | `--instance main --db-config conf/database.ini` | rtdbmng | 运行主程序：主接线图读配置库里的画面，告警窗读事件表 |
 
-`netbus` 是占位段（`autostart=false`，没有 `program`），总线进程形态定下来后再补。`--db-config` 指向的数据库配置只放口令的环境变量名，口令从 `ARP_DB_PASSWORD` 读。
+`netbus` 是占位段（`autostart=false`，没有 `program`）：总线不是单独的进程，A、B 两网的传输在主备节点 `arp_standby` 里。`--db-config` 指向的数据库配置只放口令的环境变量名，口令从 `ARP_DB_PASSWORD` 读。
 
 `--check` 只检查配置：文件能读出来、段名合法且不重复、依赖存在、依赖无环、自启动进程只依赖自启动进程、数值在范围内、自启动进程的程序能找到。通过返回 0，否则逐条列出并返回 1。
 
@@ -63,7 +66,7 @@ optional=false               ; true：程序没安装不报错，标为 blocked�
 - 启动顺序是自启动进程的依赖拓扑序，依赖在前。下游只在上游**就绪**后启动。
 - 就绪：子进程 stdout 出现 `ready_text`（缺省 `ARP_READY`），或存活满 `ready_ms` 毫秒。两个条件任一满足即就绪。
 - **就绪约定**：受管程序启动完成后，往 stdout 打印一行 `ARP_READY`（UTF-8，LF 结尾）。没有打印的程序靠 `ready_ms` 判定。
-- 总线（netbus）的进程形态还没定，样例里是 `[netbus] autostart=false` 的占位，定下来后补上 `program`，并让 `arp_rtdbmng` 依赖它。
+- 总线（netbus）不是单独的进程（在 `arp_standby` 里），样例里的 `[netbus] autostart=false` 只是占位。
 
 ## 崩溃重启与停止
 

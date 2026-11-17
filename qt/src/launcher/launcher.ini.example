@@ -27,7 +27,7 @@ backoff_max_ms=60000
 restart_window_ms=600000
 status_name=arp_launcher_status
 
-; 总线（netbus）占位：进程形态由 L2 定，定下来之前不自动启动，program 留空。
+; 总线（netbus）不是单独的进程：A、B 两网的传输在主备节点 arp_standby 里。这一段只是占位，不启动。
 [netbus]
 autostart=false
 
@@ -62,6 +62,25 @@ depends=arp_rtdbmng,arp_front
 restart_limit=5
 ready_ms=1000
 
+; 实时计算：按 RTCALCULATION 的表达式周期求计算量，结果写回实时库的计算点。
+[arp_rtcalc]
+program=arp_rtcalc
+args=--instance main --db-config conf/database.ini
+depends=arp_rtdbmng
+restart_limit=5
+ready_ms=1000
+
+; 主备节点：双机部署时才用。节点的 A、B 网地址、主备偏好都从配置库的节点表（RTNODEINFO）读，
+; 这里只给本机在节点表里的名字。双机部署时把 --name 改成本机的 NODENAME，autostart 改为 true。
+[arp_standby]
+program=arp_standby
+args=--instance main --name <本机节点名> --db-config conf/database.ini
+depends=arp_rtdbmng
+autostart=false
+optional=true
+restart_limit=5
+ready_ms=3000
+
 ; 告警声音：arp_client 经本地套接字发命令。没有声卡时只记日志。
 [arp_soundplay]
 program=arp_soundplay
@@ -70,10 +89,10 @@ optional=true
 restart_limit=5
 ready_ms=1000
 
-; 运行主程序。目前 arp_client 只接受 --check、--help、--version，还没有 --instance；
-; 接入实时库后在这里补上 args。
+; 运行主程序：主接线图读配置库里的画面（--picture <画面号> 可指定起始画面），告警窗读事件表。
 [arp_client]
 program=arp_client
+args=--instance main --db-config conf/database.ini
 depends=arp_rtdbmng
 restart_limit=3
 ready_ms=3000

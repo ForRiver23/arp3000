@@ -18,11 +18,21 @@ get_filename_component(ARP_QT_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 get_filename_component(ARP_REPO_ROOT "${ARP_QT_ROOT}/.." ABSOLUTE)
 
 # 产品程序。目标不存在时（模块还没入树）跳过并提示，不报错。
+# 界面程序：运行主程序、组态工具、系统维护；后台进程由 arp_launcher 按 conf/launcher.ini 拉起；
+# 另有命令行的数据库备份恢复工具 arp_dbarchive。
 set(ARP_PRODUCT_TARGETS
     arp_studio
     arp_maint
     arp_client
-    arp_launcher)
+    arp_launcher
+    arp_rtdbmng
+    arp_front
+    arp_scada
+    arp_rtcalc
+    arp_hisstore
+    arp_soundplay
+    arp_standby
+    arp_dbarchive)
 
 # 数据库驱动。MODULE 库，运行时由 QLibrary 按名字加载，与产品程序同装到 bin/。
 # arp_db_sqlite 由 L3-1 新增，入树前这一项会被跳过。
