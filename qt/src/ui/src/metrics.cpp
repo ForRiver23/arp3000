@@ -41,6 +41,25 @@ int Metrics::rowHeight(const QFontMetrics &metrics)
     return metrics.height() + 6;
 }
 
+int Metrics::treeRowHeight(const QFontMetrics &metrics)
+{
+    return metrics.height() + 4;
+}
+
+int Metrics::treeBoxSide(const QFontMetrics &metrics)
+{
+    int side = metrics.height() / 2;
+    if (side % 2 == 0) {
+        ++side;
+    }
+    return qBound(9, side, 15);
+}
+
+int Metrics::treeIndent(const QFontMetrics &metrics)
+{
+    return treeBoxSide(metrics) * 2 + 1;
+}
+
 void Metrics::applyFont(QApplication *app)
 {
     if (app == nullptr) {

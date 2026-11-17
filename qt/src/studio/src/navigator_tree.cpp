@@ -22,7 +22,7 @@ const int kNodeKeyRole = Qt::UserRole + 2;
 const int kMimeTypeRole = Qt::UserRole + 3;
 const int kMimeDataRole = Qt::UserRole + 4;
 
-/* 导航树的行高：正文行高再加一个间距，图标和文字在行里垂直居中（docs/ui/studio-frame.md
+/* 导航树的行高取树形菜单的行高（字高加 4），图标和文字在行里垂直居中（docs/ui/studio-frame.md
  * 图标与树形菜单）。 */
 class RowDelegate : public QStyledItemDelegate {
 public:
@@ -30,8 +30,8 @@ public:
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
         QSize size = QStyledItemDelegate::sizeHint(option, index);
-        size.setHeight(qMax(size.height(), arp::ui::Metrics::rowHeight(option.fontMetrics) +
-                                               arp::ui::Metrics::gap()));
+        size.setHeight(qMax(arp::ui::Metrics::treeRowHeight(option.fontMetrics),
+                            option.decorationSize.height() + 2));
         return size;
     }
 };
@@ -108,8 +108,8 @@ NavigatorTree::NavigatorTree(StudioContext *context, QWidget *parent)
       m_rebuildDepth(0) {
     m_tree->setHeaderHidden(true);
     m_tree->setUniformRowHeights(true);
-    // 层级缩进一个字高加一个间距；悬停高亮要鼠标跟踪；分组和页节点前面一个 16 像素的单色图标。
-    m_tree->setIndentation(fontMetrics().height() + arp::ui::Metrics::gap());
+    // 层级缩进按展开方框算；悬停高亮要鼠标跟踪；分组和页节点前面一个 16 像素的单色图标。
+    m_tree->setIndentation(arp::ui::Metrics::treeIndent(fontMetrics()));
     m_tree->setItemDelegate(new RowDelegate(m_tree));
     m_tree->setIconSize(QSize(16, 16));
     m_tree->setMouseTracking(true);

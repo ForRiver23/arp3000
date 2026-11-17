@@ -9,7 +9,8 @@ namespace ui {
 /*
  * 各界面程序共用的控件画法：以 Fusion 为底，只改 Fusion 画得不合版式的地方，不用样式表。
  *   - 分区标题（QToolBox 的页签，如组态工具的配置导航）：Fusion 画成带斜角的老式页签，
- *     这里画成整行平底标题，左边是展开箭头（当前分区朝下、其余朝右），当前分区加粗，底边一条分隔线。
+ *     这里画成整行平底标题，左边是展开方框（当前分区「−」、其余「+」，同树的展开指示），当前分区加粗，
+ *     底边一条分隔线。
  * Palette::apply / applyPaper 设置它。
  */
 class Style : public QProxyStyle {
@@ -18,8 +19,8 @@ public:
 
     void drawControl(ControlElement element, const QStyleOption *option, QPainter *painter,
                      const QWidget *widget = nullptr) const override;
-    /* 树形菜单（docs/ui/studio-frame.md 图标与树形菜单）：展开指示画成细折线箭头，不画连线；
-     * 树的行悬停时铺一层浅的选中色。 */
+    /* 树形菜单（docs/ui/studio-frame.md 图标与树形菜单）：有子节点的画方框加减号（收起「+」、
+     * 展开「−」），层级之间画点线；树的行悬停时铺一层浅的选中色。 */
     void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
                        const QWidget *widget = nullptr) const override;
 };

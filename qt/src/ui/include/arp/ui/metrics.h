@@ -16,6 +16,11 @@ public:
     static int bodyPointSize();
     static int gap();
     static int rowHeight(const QFontMetrics &metrics);
+    /* 树形菜单：行高是字高加 4，比表格行矮，一屏多看几行；展开方框边长随字高取奇数（9 到 15），
+     * 层级缩进是方框的两倍加 1，连线落在方框正中（docs/ui/studio-frame.md 图标与树形菜单）。 */
+    static int treeRowHeight(const QFontMetrics &metrics);
+    static int treeBoxSide(const QFontMetrics &metrics);
+    static int treeIndent(const QFontMetrics &metrics);
     static void applyFont(QApplication *app);
 
     /* 高 DPI：按系统缩放原样缩放（125% 就是 1.25 倍，150% 就是 1.5 倍），字和控件一起放大。
