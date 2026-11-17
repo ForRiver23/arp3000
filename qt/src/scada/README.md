@@ -14,10 +14,24 @@
 产品程序，附着实时库，消费遥测、遥信、SOE 队列，结果回写断面，事件入库，处理遥控。
 
 - 命令：`arp_scada --instance <实例名> --db-config <ini> [--local-config <ini>] [--spool-file <file>] [--run-for-ms <ms>]`，另有 `--help`、`--version`。
-- 启动顺序：附着实时库（最长等 20 秒）→ 连数据库 → 用 arp_config 装载点表和限值 → 从 HTLOCALID 与各事件表装入序号。全部完成后标准输出一行 `ARP_READY`。
+- 启动顺序：附着实时库（最长等 20 秒）→ 连数据库 → 用 arp_config 装载点表和限值 → 按断面接续运行状态（下面「启动与升主时的接续」）→ 从 HTLOCALID 与各事件表装入序号。全部完成后标准输出一行 `ARP_READY`。
 - 断面回写：品质写 `STATUS`，只更新断面，不进队列，避免 scada 再消费自己写的数据。遥测、遥信队列每批取 256 条（`popYcBatch`、`popYxBatch`），一批的断面在一次加锁里回写（`updateYcImages`、`updateYxImages`）。
 - 遥脉（RTPOWER 累计量）：前置用 `writeYm` 写断面并入队，scada 每轮取空遥脉队列（`popYmBatch`）。遥脉暂无运行库规则（越限、变位不适用），断面由前置写好，历史存储按断面采样。
-- 点表：`ScadaConfigSource` 经 arp_config 的 `ConfigLoader` 读出 RTANALOG、RTDIGITAL、RTCONTROL，映射运行库用到的列。SYSINFOTABLE 还没进 arp_config，`OPERTIMEOUT` 暂用缺省 15 秒，待 L3 补齐。
+- 点表：`ScadaConfigSource` 经 arp_config 的 `ConfigLoader` 读出 RTANALOG、RTDIGITAL、RTCONTROL，映射运行库用到的列。SYSINFOTABLE 还没进 arp_config，`OPERTIMEOUT` 暂用缺省 15 秒，待 L3 补齐。运行中改库后原地重装，见下面「在线改配置」。
+
+### 启动与升主时的接续
+
+- 启动、升主、重装时新加的点，运行库的值、品质、越限状态（`BREAKLIMIT`）和未确认标志（`unacked`）取实时库断面上的当前值，不取 RTANALOG、RTDIGITAL 里导出的旧值。否则重启后同一越限会按旧值重新出记录或恢复，未确认的变位会被下一次刷新清掉。升主时未确认标志也保留。
+- 断面品质有效的点连时标一起接过来，按「见过」处理：之后真实的变化照常出变位、越限，所以重启后第一次变位照常记。断面品质无效的（冷启动时前置在通讯建立前置的无效，值是旧值或 0）不接时标，头一个现场值只接收、不出变位，免得冷启动把每个合位开关记成一次 0 到 1 的变位。
+
+### 在线改配置
+
+- 每轮（备机也是）先看实时库段头的配置代数（`configStamp()`），变了才查库：`ConfigWatch` 读出两个版本之间改过的表，与 `ScadaConfigSource::tables()`（RTANALOG、RTDIGITAL、RTCONTROL、SYSINFOTABLE、CFGWFRULE、CFGWFRULEWARNINGTYPE）有交集才重装，没有交集的记为已看过。判断的细节见 `arp/operate/config_watch.h`，段头与宿主 `arp_rtdbmng` 的版本轮询见 qt/src/rtdb/README.md「配置版本与现场数据心跳」。
+- 重装（`ScadaConfigSource::reload`）在运行库里原地换配置（`ScadaRuntime::reconfigureAnalog`、`reconfigureDigital`、`reconfigureControl`，删除用 `removeAnalog`、`removeDigital`、`removeControl`）：已有的点和遥控保留值、品质、越限状态、定时器、延迟事件和遥控会话；新加的点按上面的接续取值；库里删了的点删掉；系统参数换新。限值改了的点运行库当场按新限值判，越限或恢复的记录由下一次 poll 给出，断面的 `BREAKLIMIT` 随之同步（`syncLimitImages`），不等下一个现场值。五防规则同时重新装入。
+- 读库失败时运行库不动，标准错误说明原因，保留旧配置；之后等下一次配置版本变化再试。
+- 成功后标准输出一行 `arp_scada configuration reloaded (<改了哪些表>): analog +a -b, digital +c -d, control -e`（+ 是新加的点数，- 是删掉的点数）。
+
+### 事件到表列
 
 ### 事件到表列
 
@@ -173,7 +187,7 @@ scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按�
   编译好的计算量常驻引擎，10 万个简单表达式约 58 MB；装载时用到上限的四分之三就停下，余下的行报告为没有登记。
   退出码：0 正常；1 参数错；2 附着实时库失败；3 连不上库；4 装载失败或引擎建不起来。
 - 启动：附着实时库（最长等 30 秒）→ 连库读配置后关掉连接 → 打印 `loaded functions=… calculations=… targets=… skipped=… memoryKb=…`
-  与 `ARP_READY`。没登记的行在标准错误逐行说明原因（`skipped …`）。配置只在启动时读，在线改库后重启本进程生效。
+  与 `ARP_READY`。没登记的行在标准错误逐行说明原因（`skipped …`）。在线改库：段头配置版本变了、改的表有 FUNCTABLE、RTCALCULATION、RTANALOG、RTDIGITAL 或 RTPOWER 时，另开一个数据库连接读配置，建一个新的计算器，预热后换下旧的（旧的累计的轮数、写入数、写失败数并入退出统计，计算器本身换掉不影响 scada）。库连不上时每 5 秒再连。装载失败时保留旧的，标准错误说明。成功后标准输出 `arp_rtcalc configuration reloaded (<改了哪些表>): calculations=… targets=…`。备机上也跟着重装。配置的表是 FUNCTABLE、RTCALCULATION、RTANALOG、RTDIGITAL、RTPOWER（`CalcConfigSource::tables()`）。
 - 配置（`src/calc_config_source.h`，只读下面的列，不读写中间码列，不新造列）：
 
   | 表 | 列 | 用法 |
@@ -194,6 +208,7 @@ scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按�
     品质 0。缺数、错误写成品质无效（Invalid，值取断面上原来的值）；遥信结果必须是 0 到 3 的整数，否则也按品质无效。
     值和品质与上次写的相同就不写；写不进（队列满）的下一轮再写。写不进时同样在标准错误提示实时库容量（告警限频同上）。
 - 节点角色：段头角色为备（2）时不算不写（断面由主机同步过来）；由备变主时下一轮把每个计算点都写一次。
+- 预热（`CalcRunner::prime`）：启动、由备变主、重装换上新计算器之后各做一次。每个计算量的上一轮结果取它第一个目标点的断面值（主机同步过来的也是），再空算一轮记下 `calc()` 的依赖和顺序，结果不写、不计入轮数。这样引用后面计算量或引用自己的计算量，头一轮不会因为读到还没算的值而把目标点写成品质无效。
 - 退出时打印 `arp_rtcalc stopped cycles=… cycleUsAvg=… cycleUsMax=… writes=… writeFailures=… reorders=…`。
 - 没做的：RTSCRIPTEXPRESSINFO 的脚本（SCRIPTTYPE 的含义与执行时机未知，没接）；RTCALCULATION 的 SIGNALTYPE、SIGNALID
   （模型注释为「参与计算的信号」，取值未知，写回目标改用点表的 CALCID 列）；计算结果的品质只分好与无效，不继承输入的
@@ -215,9 +230,9 @@ scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按�
 
 ### 自检
 
-`arp_scada_process_check`（ctest `scada_process`）：用临时 SQLite 库（`01_schema.sql` 与 `synthetic_fixture.sql`，全部合成数据），起 `arp_rtdbmng` 与 `arp_scada`。核对：遥信变位、SOE、越限进库的行和列值；遥控选择、执行下行；前置回执后的 HTOPERATIONLOG；HTLOCALID 与事件表序号一致且无断号；库被独占锁住时事件留在缓冲，放锁后补写，无重复、无断号。
+`arp_scada_process_check`（ctest `scada_process`）：用临时 SQLite 库（`01_schema.sql` 与 `synthetic_fixture.sql`，全部合成数据），起 `arp_rtdbmng` 与 `arp_scada`。另有两个场景：重启（限值状态、未确认标志从断面接着走，重启后同一越限区间不重复记，重启后第一次变位照常记）；在线改配置（改库调高遥测限值、加一个遥测点，运行中限值调高的点当场按新限值恢复，新点照常判越限，遥信的运行状态保留）。核对：遥信变位、SOE、越限进库的行和列值；遥控选择、执行下行；前置回执后的 HTOPERATIONLOG；HTLOCALID 与事件表序号一致且无断号；库被独占锁住时事件留在缓冲，放锁后补写，无重复、无断号。
 
-`arp_scada_calc_check`（ctest `scada_calc`）：同样的临时库里加一个函数、6 个计算量和计算点，起 `arp_rtdbmng`、`arp_scada`、`arp_rtcalc`（实例名带进程号和随机后缀）。核对：装载报告（写错的计算量、没有计算量的点跳过）；遥测、遥信、遥脉三种目标按表达式更新；`calc()` 引用编号更大的计算量时重排一次，之后与被引用的同一轮算出（时标相同）；除数为零、输入品质无效时计算点品质无效；计算出的遥信经 scada 出 HTCOSLOG；段头角色为备时不算，回到单机后接着算；`--expression-syntax ns3000` 时全部跳过、照常就绪退出；三个进程正常退出。`--extra n` 加 n 个计算点量一轮的耗时。
+`arp_scada_calc_check`（ctest `scada_calc`）：同样的临时库里加一个函数、6 个计算量和计算点，起 `arp_rtdbmng`、`arp_scada`、`arp_rtcalc`（实例名带进程号和随机后缀）。核对：装载报告（写错的计算量、没有计算量的点跳过）；遥测、遥信、遥脉三种目标按表达式更新；`calc()` 引用编号更大的计算量时重排一次，之后与被引用的同一轮算出（时标相同）；除数为零、输入品质无效时计算点品质无效；计算出的遥信经 scada 出 HTCOSLOG；段头角色为备时不算，回到单机后接着算；`--expression-syntax ns3000` 时全部跳过、照常就绪退出；三个进程正常退出。`--extra n` 加 n 个计算点量一轮的耗时。另有两个场景：重启（头一轮引用编号更大的计算量的目标点不写成品质无效）；在线改配置（改一个计算量的表达式、宿主写入新版本，运行中新表达式生效，换计算器前后引用后面计算量的点不写成品质无效）。
 
 ### 性能基准
 

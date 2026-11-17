@@ -149,3 +149,17 @@ if (!log.commit(request, [&](QString *why) { return db->execParams(sql, params, 
 - 性能分道（standby）：节点只在启动时从库里装日志；运行中组态工具写进库的新版本，节点要周期读
   `MAX(RTMODIFYONLINE.UPDATEDBVERSION)`，比内存新就按 `syncAfter` 的格式读出增量 `applySync`，
   否则节点自己的提交会与库里的版本号撞车（`ModifyLogStore::flush` 现在见库里版本不小于自己就只记已写）。
+
+## 8. 运行中的进程怎样知道配置改了（2026-11-17 起）
+
+- 版本号就是统一入口每次提交写的版本：`CFGMODIFYINDEXLOG.INDEXID`，等于 `RTMODIFYONLINE.UPDATEDBVERSION`。
+- 宿主：`arp_rtdbmng` 带 `--db-config` 时，每 `--config-poll-ms`（缺省 2 秒，0 不查）读一次库里最大的版本，变了就写进实时库段头
+  （`configVersion`，`configGeneration` 加一），标准输出打一行 `arp_rtdbmng config version=N generation=G`。只有宿主查库，各进程平时不碰库。
+- 进程：每轮只比段头的代数，变了才查库：`RTMODIFYONLINE` 记着两个版本之间改过哪些表，与本进程装配置用到的表有交集才重装；
+  没有交集的记为已看过，不重装。版本号后退（换了库、恢复了备份）或装载时还不知道版本，全部重装。
+  判断在 `arp/operate/config_watch.h`（`ConfigWatch`），用法见 `qt/src/operate/modify/README.md`。
+- 已经会重装的进程：`arp_scada`（点表、遥控、系统参数、五防规则，原地换配置，运行状态保留）、`arp_rtcalc`（计算函数、计算、计算点，
+  新建计算器、预热后替换，旧的在新的装不上时照常运行）。两者在备机上也跟着重装，升主时配置已经是新的。
+- 还不会重装的：前置（`arp_front`，启动时读 `front.ini` 或 `--db` 给的端口配置）和人机。改了它们用到的表，要重启这些进程才生效，
+  是待做的事（前置要按端口重建通道）。
+- 备机之间的改库日志同步（第 7 节，`DbModifyServer::applySync`）与这里的段头版本是两条路，互不替代。
