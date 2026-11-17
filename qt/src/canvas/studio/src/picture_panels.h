@@ -121,7 +121,6 @@ private:
     arp::realtime::MemoryLiveDataSource m_source;
     SldRefresher *m_refresher;
     QTableWidget *m_table;
-    QLabel *m_hint;
     bool m_active;
     bool m_filling;
 };

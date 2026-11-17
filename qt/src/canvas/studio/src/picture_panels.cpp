@@ -294,11 +294,9 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
       m_catalog(catalog),
       m_refresher(new SldRefresher(this)),
       m_table(new QTableWidget(this)),
-      m_hint(new QLabel(this)),
       m_active(false),
       m_filling(false) {
     const int gap = arp::ui::Metrics::gap();
-    m_hint->setWordWrap(true);
     // 信号一列写点的完整描述（厂站 / 间隔 / 装置 / 信号名），不写点号（用户 2026-11-17）。
     m_table->setColumnCount(4);
     m_table->setHorizontalHeaderLabels(QStringList() << trPanel("图元") << trPanel("类型") << trPanel("信号")
@@ -308,7 +306,6 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(gap, gap, gap, gap);
     root->setSpacing(gap);
-    root->addWidget(m_hint);
     root->addWidget(m_table, 1);
     m_refresher->setSource(&m_source);
     m_refresher->setPeriodMs(250);
@@ -322,7 +319,6 @@ PreviewPanel::PreviewPanel(CanvasDocument *document, EditorScene *scene, StorePo
         setPointValue(digital, m_table->item(item->row(), 2)->data(Qt::UserRole).toLongLong(),
                       item->text().toDouble());
     });
-    m_hint->setText(trPanel("画面按运行画面的画法显示。改「值」一列看动画：遥信填 0 或 1。关掉本窗口即退出运行预览。"));
 }
 
 PreviewPanel::~PreviewPanel() {

@@ -1,6 +1,5 @@
-// Qt 自带对话框的中文（arp::ui::QtTranslation）：查找目录的顺序；找得到 Qt 中文译文时，
-// 选颜色对话框、标准按钮的文字变成中文，卸下后回到英文，再装上又是中文。
-// 本机没有 Qt 中文译文时只查目录和「找不到不出错」，并在输出里说明跳过了哪一步。
+// Qt 自带对话框的中文（arp::ui::QtTranslation）：查找目录的顺序；装上后选颜色对话框、标准按钮的
+// 文字是中文（有官方译文用官方的，没有用内置译文），卸下后回到英文，再装上又是中文。
 
 #include "arp/ui/qt_translation.h"
 
@@ -52,7 +51,9 @@ struct Probe {
 const Probe kProbes[] = {{"QColorDialog", "&Basic colors"},
                          {"QColorDialog", "&Custom colors"},
                          {"QColorDialog", "&Add to Custom Colors"},
-                         {"QPlatformTheme", "Cancel"}};
+                         {"QPlatformTheme", "Cancel"},
+                         {"QPlatformTheme", "Close"},
+                         {"QPlatformTheme", "OK"}};
 
 bool allTranslated()
 {
@@ -125,31 +126,33 @@ int main(int argc, char **argv)
     expect(QtTranslation::loadedFile().isEmpty(), QStringLiteral("装之前没有译文文件"));
     expect(!QtTranslation::install(nullptr), QStringLiteral("空程序对象不装"));
 
-    if (!QtTranslation::install(&app)) {
-        expect(QtTranslation::loadedFile().isEmpty(), QStringLiteral("没装上时没有译文文件"));
-        expect(noneTranslated(), QStringLiteral("没装上时仍是英文源串"));
-        out << QStringLiteral("查找目录：") << dirs.join(QStringLiteral("；")) << QStringLiteral("\n");
-        out << QStringLiteral("本机没有 Qt 中文译文（qtbase_zh_CN.qm），跳过译文内容检查。\n");
-    } else {
+    // 装上后总是中文：找得到官方译文用官方的，找不到用内置的兜底译文（Qt 5.15.2 的官方安装没有
+    // 简体中文的 qtbase 译文）。
+    expect(QtTranslation::install(&app), QStringLiteral("装上"));
+    expect(allTranslated(), QStringLiteral("装上后选颜色对话框和标准按钮是中文"));
+    if (QtTranslation::hasOfficialCatalog()) {
         const QString file = QtTranslation::loadedFile();
-        expect(QFileInfo(file).isFile(), QStringLiteral("译文文件存在"));
-        expect(allTranslated(), QStringLiteral("装上后选颜色对话框和标准按钮是中文"));
-        out << QStringLiteral("译文：") << file << QStringLiteral("\n");
-        out << QStringLiteral("选颜色：")
-            << QCoreApplication::translate("QColorDialog", "&Basic colors") << QStringLiteral("、")
-            << QCoreApplication::translate("QColorDialog", "&Custom colors")
-            << QStringLiteral("；按钮：") << QCoreApplication::translate("QPlatformTheme", "Cancel")
-            << QStringLiteral("\n");
-
-        QtTranslation::remove(&app);
-        expect(noneTranslated(), QStringLiteral("卸下后回到英文"));
-        expect(QtTranslation::loadedFile().isEmpty(), QStringLiteral("卸下后没有译文文件"));
-        expect(QtTranslation::install(&app), QStringLiteral("再装一次"));
-        expect(allTranslated(), QStringLiteral("再装后是中文"));
-        expect(QtTranslation::install(&app), QStringLiteral("重复装不出错"));
-        QtTranslation::remove(&app);
-        expect(noneTranslated(), QStringLiteral("重复装后一次卸下就回到英文"));
+        expect(QFileInfo(file).isFile(), QStringLiteral("官方译文文件存在"));
+        out << QStringLiteral("官方译文：") << file << QStringLiteral("\n");
+    } else {
+        expect(QtTranslation::loadedFile().isEmpty(), QStringLiteral("没有官方译文时不报文件"));
+        out << QStringLiteral("没找到官方译文（查找目录：") << dirs.join(QStringLiteral("；"))
+            << QStringLiteral("），用内置译文。\n");
     }
+    out << QStringLiteral("选颜色：") << QCoreApplication::translate("QColorDialog", "&Basic colors")
+        << QStringLiteral("、") << QCoreApplication::translate("QColorDialog", "&Custom colors")
+        << QStringLiteral("；按钮：") << QCoreApplication::translate("QPlatformTheme", "Cancel")
+        << QStringLiteral("、") << QCoreApplication::translate("QPlatformTheme", "Close")
+        << QStringLiteral("\n");
+
+    QtTranslation::remove(&app);
+    expect(noneTranslated(), QStringLiteral("卸下后回到英文"));
+    expect(QtTranslation::loadedFile().isEmpty(), QStringLiteral("卸下后没有译文文件"));
+    expect(QtTranslation::install(&app), QStringLiteral("再装一次"));
+    expect(allTranslated(), QStringLiteral("再装后是中文"));
+    expect(QtTranslation::install(&app), QStringLiteral("重复装不出错"));
+    QtTranslation::remove(&app);
+    expect(noneTranslated(), QStringLiteral("重复装后一次卸下就回到英文"));
 
     if (g_failures != 0) {
         return 1;

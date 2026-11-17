@@ -269,11 +269,6 @@ void PicturePage::buildActions() {
         connect(action, &QAction::triggered, this, [this, shape]() { insertShape(shape, insertPoint()); });
         m_editActions.append(action);
     }
-    m_insertMenu->addSeparator();
-    QAction *symbolHint = m_insertMenu->addAction(trPage("模板图元：从「模板」页签拖到画布上"));
-    symbolHint->setEnabled(false);
-    QAction *wireHint = m_insertMenu->addAction(trPage("连线：右键点起点端子，再右键点终点端子"));
-    wireHint->setEnabled(false);
 
     QMenu *alignMenu = m_arrangeMenu->addMenu(trPage("对齐"));
     const struct {
