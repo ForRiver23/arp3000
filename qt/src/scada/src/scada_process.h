@@ -14,6 +14,7 @@
 
 #include <QHash>
 #include <QString>
+#include <QVector>
 
 namespace arp {
 namespace scada {
@@ -54,6 +55,8 @@ private:
     // 由备变主时 promote。
     void followRole();
     void drainAsStandby();
+    // 运行库里这些点的值、品质、越限状态和未确认标志取断面上的当前值（启动、升主、重装后新加的点）。
+    void adoptImages(const QVector<qint64> &analogIds, const QVector<qint64> &digitalIds);
     void promote();
     void pumpDigital();
     void pumpAnalog();

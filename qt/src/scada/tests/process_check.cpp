@@ -573,6 +573,42 @@ bool restartScada(QProcess *scada, const Paths &paths, const QString &iniPath,
     return scada->state() == QProcess::NotRunning && startScada(scada, paths, iniPath, instance);
 }
 
+// scada 重启后从断面接着走（不从库里 RTANALOG、RTDIGITAL 存的旧值起算）：遥测还在越限中，重启后同一越限
+// 区间的新值不再出越限记录；遥信的变位还没确认，重启后再刷新这个遥信，断面上的未确认标志不被清掉。
+void scenarioRestartKeepsState(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                               const Paths &paths, const QString &iniPath, const QString &instance,
+                               qint64 yxId, qint64 ycId, double limit)
+{
+    AnalogValue analog{0, 0.0, 0, 0, 0};
+    DigitalValue digital{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYc(ycId, &analog) && analog.BREAKLIMIT != 0,
+               "restart: analog is over its limit before the restart");
+    expectTrue(front.readYx(yxId, &digital) && digital.unacked == 1,
+               "restart: yx change is unacknowledged before the restart");
+    const QString limitWhere = QStringLiteral("SIGNALID = %1").arg(ycId);
+    const qint64 limitsBefore = countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), limitWhere);
+    const qint64 cosBefore =
+        countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId));
+
+    expectTrue(restartScada(scada, paths, iniPath, instance), "restart: scada restarted");
+    expectStatus(front.writeYc(AnalogValue{ycId, limit + 10.5, 0, 1700000040000LL, 0}), kOk,
+                 "restart: analog still over the limit");
+    expectStatus(front.writeYx(DigitalValue{yxId, digital.REALVALUE, 0, 1700000041000LL, 0}), kOk,
+                 "restart: yx refreshed with the same value");
+    expectTrue(waitUntil([&]() { return front.ycCount() == 0 && front.yxCount() == 0; }, kWaitMs),
+               "restart: scada took the refreshed values");
+    // 事件先进 scada 的待写队列，每轮写库；等两轮以上再数。
+    QThread::msleep(1000);
+    expectEq(countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), limitWhere), limitsBefore,
+             "restart: no repeated limit record for the same violation");
+    expectEq(countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId)),
+             cosBefore, "restart: refreshing an unchanged yx records no change");
+    expectTrue(front.readYc(ycId, &analog) && analog.BREAKLIMIT != 0,
+               "restart: analog image keeps its limit state");
+    expectTrue(front.readYx(yxId, &digital) && digital.unacked == 1,
+               "restart: yx image stays unacknowledged");
+}
+
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
 // 遥脉：前置 writeYm 写 300 条累计量（多于缺省 256 的队列深度），scada 取空遥脉队列，
 // 前置才能一直写进去；断面是最后一条，队列最后为空。
@@ -1332,6 +1368,10 @@ int main(int argc, char *argv[])
 
     if (g_clock.elapsed() < kBudgetMs && g_failed == 0) {
         scenarioEvents(front, &verifier, yxId, ycId, limit);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioRestartKeepsState(front, &verifier, &scada, paths, iniPath, instance, yxId, ycId,
+                                  limit);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioAck(front, &verifier, yxId);

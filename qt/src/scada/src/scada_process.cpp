@@ -202,6 +202,8 @@ int ScadaProcess::run()
                      utf8(error).c_str());
         return 4;
     }
+    // scada 重启时前置、断面都还在：运行库从断面接着走，不从库里的旧值起算。
+    adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
     if (!m_wfHint.load(&m_db, &error)) {
         // 五防配置装不上不挡启动：拒绝记录里只记规则号。
         std::fprintf(stderr, "arp_scada: five-prevention rules not loaded, refusals record the rule "
@@ -384,17 +386,19 @@ void ScadaProcess::drainAsStandby()
     pumpAcks();
 }
 
-void ScadaProcess::promote()
+void ScadaProcess::adoptImages(const QVector<qint64> &analogIds,
+                               const QVector<qint64> &digitalIds)
 {
-    // 由备升主：备机期间运行库没收过现场值，按断面（主机同步过来的值）重置，之后的现场值才按
-    // 真实的变化出事件；事件序号从库里（主机同步过来的行）重新装，接着编号，不与已有行冲突。
+    // 运行库里的值、品质、越限状态与变位未确认标志取断面上的当前值，而不是库里 RTANALOG、RTDIGITAL
+    // 存的值（那是导出或组态时的旧值）：否则 scada 重启、升主、新加的点头一个现场值进来时，越限状态从旧值
+    // 起算，会重复出越限或恢复；未确认标志丢了，下一次刷新这个遥信就把断面上的未确认清掉。
+    // 时标不取（setAnalog、setDigital 按时标为 0 处理成「还没见过」），头一个现场值只接收、不出变位。
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
-    const QVector<qint64> analogIds = m_runtime.analogIds();
     std::vector<std::int64_t> ids(analogIds.begin(), analogIds.end());
     std::vector<rtdb::AnalogValue> analog;
     std::vector<bool> found;
     realtime.readYcBatch(ids, &analog, &found);
-    for (std::size_t i = 0; i < ids.size(); ++i) {
+    for (std::size_t i = 0; i < ids.size() && i < found.size(); ++i) {
         if (!found[i]) {
             continue;
         }
@@ -404,11 +408,10 @@ void ScadaProcess::promote()
         row.BREAKLIMIT = analog[i].BREAKLIMIT;
         m_runtime.setAnalog(row);
     }
-    const QVector<qint64> digitalIds = m_runtime.digitalIds();
     ids.assign(digitalIds.begin(), digitalIds.end());
     std::vector<rtdb::DigitalValue> digital;
     realtime.readYxBatch(ids, &digital, &found);
-    for (std::size_t i = 0; i < ids.size(); ++i) {
+    for (std::size_t i = 0; i < ids.size() && i < found.size(); ++i) {
         if (!found[i]) {
             continue;
         }
@@ -416,7 +419,19 @@ void ScadaProcess::promote()
         row.REALVALUE = static_cast<qint64>(digital[i].REALVALUE);
         row.STATUS = digital[i].STATUS;
         m_runtime.setDigital(row);
+        // 确认只按点号确认库里的未确认行（pumpAcks），不用这里记的 LOCALID，所以接过来的记 0。
+        if (digital[i].unacked != 0 && !m_unacked.contains(ids[i])) {
+            m_unacked.insert(ids[i], 0);
+        }
     }
+}
+
+void ScadaProcess::promote()
+{
+    // 由备升主：备机期间运行库没收过现场值，按断面（主机同步过来的值）重置，之后的现场值才按
+    // 真实的变化出事件；事件序号从库里（主机同步过来的行）重新装，接着编号，不与已有行冲突。
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    adoptImages(m_runtime.analogIds(), m_runtime.digitalIds());
     // 断面上处于人工状态、本机没有记录的点（主机置数、封锁的，经主备节点同步过来）补记录，
     // 升主后照样能取消、解除。
     const qint64 types[] = {manual_point::Analog, manual_point::Digital, manual_point::Power};
