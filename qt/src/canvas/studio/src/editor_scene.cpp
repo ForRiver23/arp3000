@@ -771,12 +771,23 @@ void EditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
 
 void EditorScene::drawBackground(QPainter *painter, const QRectF &rect) {
     WiringScene::drawBackground(painter, rect);
-    const qreal step = gridStep();
-    const qreal scale = painter->worldTransform().m11();
-    if (!m_grid || step <= 0.0 || step * scale < 6.0) {
+    qreal step = gridStep();
+    const qreal scale = qAbs(painter->worldTransform().m11());
+    if (!m_grid || step <= 0.0 || scale <= 0.0) {
         return;
     }
-    painter->setPen(QPen(QColor(48, 48, 48), 0));
+    // 缩小到格点挤在一起时按 5 倍格距稀疏地画，网格不整片消失。
+    while (step * scale < 8.0) {
+        step *= 5.0;
+    }
+    // 格点颜色按画面底色的深浅取，2 个像素的方点，黑底上也看得清（原来是 1 像素的深灰点，几乎看不见）。
+    const QColor back = backgroundBrush().style() == Qt::NoBrush ? QColor(0, 0, 0) : backgroundBrush().color();
+    QPen pen(arp::ui::SymbolColors::gridDot(back.lightness() < 128), 2.0);
+    pen.setCosmetic(true);
+    pen.setCapStyle(Qt::SquareCap);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, false);
+    painter->setPen(pen);
     const qreal left = std::floor(rect.left() / step) * step;
     const qreal top = std::floor(rect.top() / step) * step;
     QVector<QPointF> dots;
@@ -786,6 +797,7 @@ void EditorScene::drawBackground(QPainter *painter, const QRectF &rect) {
         }
     }
     painter->drawPoints(dots.constData(), dots.size());
+    painter->restore();
 }
 
 }  // namespace canvas
