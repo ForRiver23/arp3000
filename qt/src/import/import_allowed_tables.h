@@ -19,6 +19,8 @@ enum class AllowedTable {
 
 const char *tableName(AllowedTable table);
 const char *primaryKeyColumn(AllowedTable table);
+/* 点表的名称列（遥测 YCSIGNALNAME、遥信 YXSIGNALNAME……）；不是五张点表时为空串。 */
+const char *signalNameColumn(AllowedTable table);
 bool isAllowedTableName(const QString &name);
 AllowedTable tableFromName(const QString &name);
 

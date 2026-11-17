@@ -18,6 +18,7 @@ struct MappingValidationResult {
 
 class MappingValidator {
 public:
+    /* 按映射改过的行校验：主键、必填列、数值列，映射造成的同列冲突；目标表没有的列只提示不导入。 */
     static MappingValidationResult validate(const ImportDocument &document, const ColumnMapper &mapper);
 };
 

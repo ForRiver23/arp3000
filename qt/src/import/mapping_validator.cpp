@@ -55,8 +55,7 @@ MappingValidationResult MappingValidator::validate(const ImportDocument &documen
     MappingValidationResult result;
     result.ok = true;
 
-    const QList<ImportRow> rows = document.rows();
-    if (rows.isEmpty()) {
+    if (document.rows().isEmpty()) {
         result.ok = false;
         result.errors << importTr("没有可导入的数据行");
         return result;
@@ -67,7 +66,9 @@ MappingValidationResult MappingValidator::validate(const ImportDocument &documen
         result.warnings << importTr("未配置列映射，将按源列名直接匹配");
     }
 
+    /* 先按映射改列名，再按目标表查：导入写的就是改过的行（ImportWizard::onStartImport）。 */
     QStringList problems;
+    const QList<ImportRow> rows = mapper.mapDocument(document, &problems).rows();
     for (int i = 0; i < rows.size(); ++i) {
         const ImportRow &row = rows.at(i);
         const QString table = QLatin1String(tableName(row.targetTable()));

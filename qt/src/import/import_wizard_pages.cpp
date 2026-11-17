@@ -100,6 +100,15 @@ QWizardPage *importWizardCreateMappingPage(ImportWizard *wizard, QTableView **ma
     mapping->setAlternatingRowColors(true);
     layout->addWidget(mapping);
 
+    // 导入工具面向配置人员，提示里可以写库的列名（用户 2026-11-17 同意）。
+    QLabel *hint = new QLabel(
+        wizard->tr("目标列填库里的列名；填 SIGNALID、SIGNALNAME 时按每行所去的表换成"
+                   "该表的编号列、名称列（遥测 YCSIGNALID、YCSIGNALNAME，遥信 YXSIGNALID……）；"
+                   "清空目标列表示这一列不导入。"),
+        page);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+
     QPushButton *validate = new QPushButton(wizard->tr("校验映射"), page);
     validate->setObjectName(QStringLiteral("primaryButton"));
     layout->addWidget(validate);

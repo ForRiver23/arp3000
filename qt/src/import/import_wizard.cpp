@@ -213,7 +213,8 @@ void ImportWizard::onStartImport()
     if (statusLabel_ != 0) {
         statusLabel_->setText(tr("导入进行中…"));
     }
-    workerController_.start(document_);
+    // 写进库的是按映射页改过列名的行，与校验看到的一致。
+    workerController_.start(mapper_.mapDocument(document_, nullptr));
 }
 
 void ImportWizard::onCancelImport()

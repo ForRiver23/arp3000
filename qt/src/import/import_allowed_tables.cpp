@@ -49,6 +49,27 @@ const char *primaryKeyColumn(AllowedTable table)
     return "";
 }
 
+const char *signalNameColumn(AllowedTable table)
+{
+    switch (table) {
+        case AllowedTable::RtAnalog:
+            return "YCSIGNALNAME";
+        case AllowedTable::RtDigital:
+            return "YXSIGNALNAME";
+        case AllowedTable::RtControl:
+            return "CTRLSIGNALNAME";
+        case AllowedTable::RtPower:
+            return "YMSIGNALNAME";
+        case AllowedTable::ArpSet:
+            return "YSSIGNALNAME";
+        case AllowedTable::CfgUnitModel:
+        case AllowedTable::LdTable61850:
+        case AllowedTable::VarAssocTable61850:
+            break;
+    }
+    return "";
+}
+
 bool isAllowedTableName(const QString &name)
 {
     return name.compare(QLatin1String("CFGUNITMODEL"), Qt::CaseInsensitive) == 0

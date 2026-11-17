@@ -1,7 +1,8 @@
 /* 导入写库自检：经 arp_db_sqlite 在临时库上跑导入会话的真实写入。
  * 用法：arp_import_db_check <arp_db_sqlite 驱动路径> <01_schema.sql>
  * 数据全部是合成的，只写进临时库。另把内置示例按默认映射校验并真的导入一次，核对各表行数和关键列；
- * 再核对校验能定位到行和列（必填列没有值、数值列不是数），目标表没有的列只提示、不写。 */
+ * 再核对校验能定位到行和列（必填列没有值、数值列不是数），目标表没有的列只提示、不写；
+ * 最后核对映射生效：改名的列按映射写进各表，通用编号列、名称列按表换，映射为空的列不导入。 */
 
 #include "column_mapper.h"
 #include "csv_parser.h"
@@ -185,6 +186,119 @@ void checkValidation(arp::db::Database &db, arp::import::ImportSession *session)
     expect(countOf(db, "RTDIGITAL") == 3, "多出的那一列没写，遥信多一行");
 }
 
+/* 映射生效：示例的编号列、名称列改叫「编号」「名称」，映射到通用的
+ * SIGNALID、SIGNALNAME，按每行所去的表
+ * 换成该表的编号列、名称列；「备注」映射为空、不导入。校验通过、没有提示，按映射改过的行真的导入。
+ * 再核对两个源列写同一个目标列且值不同时，校验报到行。 */
+void checkMapping(arp::db::Database &db, arp::import::ImportSession *session)
+{
+    arp::import::ImportDocument sample;
+    QString error;
+    expectStep(arp::import::CsvParser::parseFile(QStringLiteral(":/import/samples/demo_points.csv"),
+                                                 &sample, &error),
+               "映射用的内置示例", error);
+    const QStringList idColumns = QStringList()
+                                  << QLatin1String("YCSIGNALID") << QLatin1String("YXSIGNALID")
+                                  << QLatin1String("CTRLSIGNALID") << QLatin1String("YMSIGNALID")
+                                  << QLatin1String("YSSIGNALID");
+    const QStringList nameColumns =
+        QStringList() << QLatin1String("YCSIGNALNAME") << QLatin1String("YXSIGNALNAME")
+                      << QLatin1String("CTRLSIGNALNAME") << QLatin1String("YMSIGNALNAME")
+                      << QLatin1String("YSSIGNALNAME");
+    const QString idHeader = QString::fromUtf8("编号");
+    const QString nameHeader = QString::fromUtf8("名称");
+    const QString noteHeader = QString::fromUtf8("备注");
+    QStringList headers;
+    const QStringList original = sample.sourceColumns();
+    for (int i = 0; i < original.size(); ++i) {
+        const QString column = original.at(i).trimmed();
+        const QString renamed = idColumns.contains(column)     ? idHeader
+                                : nameColumns.contains(column) ? nameHeader
+                                                               : column;
+        if (!headers.contains(renamed)) {
+            headers << renamed;
+        }
+    }
+    headers << noteHeader;
+
+    arp::import::ImportDocument renamedDoc;
+    renamedDoc.setSourceColumns(headers);
+    const QList<arp::import::ImportRow> rows = sample.rows();
+    for (int r = 0; r < rows.size(); ++r) {
+        arp::import::ImportRow row(rows.at(r).targetTable());
+        const QStringList columns = rows.at(r).columnNames();
+        for (int c = 0; c < columns.size(); ++c) {
+            const QString &column = columns.at(c);
+            const QVariant value = rows.at(r).value(column);
+            if (idColumns.contains(column)) {
+                if (!value.toString().trimmed().isEmpty()) {
+                    row.setValue(idHeader, QString::number(value.toLongLong() + 1000));
+                }
+            } else if (nameColumns.contains(column)) {
+                if (!value.toString().trimmed().isEmpty()) {
+                    row.setValue(nameHeader, value);
+                }
+            } else {
+                row.setValue(column, value);
+            }
+        }
+        row.setValue(noteHeader, QString::fromUtf8("不导入的备注"));
+        renamedDoc.appendRow(row);
+    }
+
+    arp::import::ColumnMapper mapper;
+    mapper.setSourceColumns(renamedDoc.sourceColumns());
+    mapper.suggestDefaults(arp::import::AllowedTable::RtAnalog);
+    mapper.setMapping(idHeader, QLatin1String("SIGNALID"));
+    mapper.setMapping(nameHeader, QLatin1String("SIGNALNAME"));
+    mapper.setMapping(noteHeader, QString());
+    const arp::import::MappingValidationResult result =
+        arp::import::MappingValidator::validate(renamedDoc, mapper);
+    if (!result.ok || !result.warnings.isEmpty()) {
+        std::fprintf(
+            stderr, "%s\n",
+            (result.errors + result.warnings).join(QLatin1Char('\n')).toUtf8().constData());
+    }
+    expect(result.ok && result.warnings.isEmpty(), "改名的列按映射校验通过，映射为空的列不提示");
+    expect(!renamedDoc.rows().at(2).hasColumn(QLatin1String("YXSIGNALNAME")),
+           "原始行里没有遥信名称列");
+
+    const int analogBefore = countOf(db, "RTANALOG");
+    const int digitalBefore = countOf(db, "RTDIGITAL");
+    expectStep(session->applyDocument(mapper.mapDocument(renamedDoc, nullptr), &error),
+               "按映射改过的行导入", error);
+    expect(countOf(db, "RTANALOG") == analogBefore + 2
+               && countOf(db, "RTDIGITAL") == digitalBefore + 2,
+           "按映射导入的遥测、遥信行数");
+    expect(cellOf(db, QStringLiteral("SELECT YCSIGNALNAME FROM RTANALOG WHERE YCSIGNALID = 91001"))
+                   == QString::fromUtf8("示例间隔 A 相电流")
+               && cellOf(db, QStringLiteral(
+                                 "SELECT YXSIGNALNAME FROM RTDIGITAL WHERE YXSIGNALID = 91102"))
+                      == QString::fromUtf8("示例保护动作")
+               && cellOf(db,
+                         QStringLiteral("SELECT YSSIGNALNAME FROM ARPSET WHERE YSSIGNALID = 91401"))
+                      == QString::fromUtf8("示例有功设定"),
+           "通用编号列、名称列按表换成各表自己的列");
+
+    /* 两个源列都写到同一个目标列、值不同：校验报到行。 */
+    arp::import::ImportDocument clash;
+    clash.setSourceColumns(QStringList() << QLatin1String("A") << QLatin1String("B"));
+    arp::import::ImportRow twice = rows.at(0);
+    twice.setValue(QLatin1String("A"), QString::fromUtf8("甲"));
+    twice.setValue(QLatin1String("B"), QString::fromUtf8("乙"));
+    clash.appendRow(twice);
+    arp::import::ColumnMapper clashMapper;
+    clashMapper.setSourceColumns(QStringList() << QLatin1String("A") << QLatin1String("B"));
+    clashMapper.setMapping(QLatin1String("A"), QLatin1String("YCSIGNALNAME"));
+    clashMapper.setMapping(QLatin1String("B"), QLatin1String("SIGNALNAME"));
+    const arp::import::MappingValidationResult clashResult =
+        arp::import::MappingValidator::validate(clash, clashMapper);
+    expect(!clashResult.ok
+               && clashResult.errors.join(QLatin1Char('\n'))
+                      .contains(QString::fromUtf8("第 1 行：源列")),
+           "两个源列写同一目标列且值不同时报到行");
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -273,6 +387,7 @@ int main(int argc, char **argv)
 
     checkBuiltInSample(db, &session);
     checkValidation(db, &session);
+    checkMapping(db, &session);
 
     session.disconnectDb();
     expect(session.backend()->kind() == arp::import::ImportDbBackendKind::Memory, "断开后回到内存假库");
