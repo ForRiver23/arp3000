@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "arp/protocol/types.h"
+#include "arp/rtdb/capacity_warning.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 namespace arp {
@@ -11,7 +12,8 @@ namespace front {
 
 // 前置进程写实时库的出口。遥测写 RTANALOG 断面并压遥测队列；遥信写 RTDIGITAL 断面并压遥信队列；
 // SOE 只压 SOE 队列。品质对应 STATUS 列，0 表示有效；时间对应 CURRENTTIMETAG，按 Unix 纪元毫秒。
-// 队列满时 rtdb 整笔拒绝，这里只计数，不重试。
+// 队列满时 rtdb 整笔拒绝，这里只计数，不重试。因容量被拒（点数到上限、队列满）时写错误日志，
+// 说明是实时库容量不够、上限多大（同一种问题每分钟最多一条）。
 class RtdbSink {
 public:
     explicit RtdbSink(rtdb::RtdbMng* db);
@@ -39,10 +41,12 @@ public:
     int rejectedCount() const;
 
 private:
-    rtdb::WriteStatus recordStatus(rtdb::WriteStatus status);
+    rtdb::WriteStatus recordStatus(rtdb::WriteStatus status, rtdb::CapacityWarning::Target target,
+                                   std::int64_t pointId);
 
     rtdb::RtdbMng* m_db;
     int m_rejected;
+    rtdb::CapacityWarning m_capacityWarning;
 };
 
 }  // namespace front

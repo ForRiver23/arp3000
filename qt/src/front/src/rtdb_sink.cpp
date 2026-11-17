@@ -1,5 +1,7 @@
 #include "arp/front/rtdb_sink.h"
 
+#include "arp/front/front_log.h"
+
 namespace arp {
 namespace front {
 
@@ -10,7 +12,7 @@ const std::int64_t kQualityInvalid = 0x80;
 
 }  // namespace
 
-RtdbSink::RtdbSink(rtdb::RtdbMng* db) : m_db(db), m_rejected(0) {}
+RtdbSink::RtdbSink(rtdb::RtdbMng* db) : m_db(db), m_rejected(0), m_capacityWarning(db) {}
 
 rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, std::int64_t status,
                                         std::int64_t timeMs)
@@ -20,7 +22,7 @@ rtdb::WriteStatus RtdbSink::writeAnalog(std::int64_t ycSignalId, double value, s
     analog.REALVALUE = value;
     analog.STATUS = status;
     analog.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeYc(analog));
+    return recordStatus(m_db->writeYc(analog), rtdb::CapacityWarning::Target::Analog, ycSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, std::int64_t status,
@@ -31,7 +33,7 @@ rtdb::WriteStatus RtdbSink::writeDigital(std::int64_t yxSignalId, double value, 
     digital.REALVALUE = value;
     digital.STATUS = status;
     digital.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeYx(digital));
+    return recordStatus(m_db->writeYx(digital), rtdb::CapacityWarning::Target::Digital, yxSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, std::int64_t status,
@@ -42,7 +44,7 @@ rtdb::WriteStatus RtdbSink::writePower(std::int64_t ymSignalId, double value, st
     power.REALVALUE = value;
     power.STATUS = status;
     power.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeYm(power));
+    return recordStatus(m_db->writeYm(power), rtdb::CapacityWarning::Target::Power, ymSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std::int64_t status,
@@ -53,7 +55,7 @@ rtdb::WriteStatus RtdbSink::writeSoe(std::int64_t yxSignalId, double value, std:
     soe.REALVALUE = value;
     soe.STATUS = status;
     soe.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeSoe(soe));
+    return recordStatus(m_db->writeSoe(soe), rtdb::CapacityWarning::Target::Soe, yxSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::int64_t controlStep,
@@ -64,7 +66,8 @@ rtdb::WriteStatus RtdbSink::writeControlResult(std::int64_t ctrlSignalId, std::i
     result.controlStep = controlStep;
     result.resultCode = resultCode;
     result.CURRENTTIMETAG = timeMs;
-    return recordStatus(m_db->writeControlResult(result));
+    return recordStatus(m_db->writeControlResult(result),
+                        rtdb::CapacityWarning::Target::ControlResult, ctrlSignalId);
 }
 
 rtdb::WriteStatus RtdbSink::markInvalid(protocol::PointRole role, std::int64_t signalId,
@@ -93,10 +96,16 @@ int RtdbSink::rejectedCount() const
     return m_rejected;
 }
 
-rtdb::WriteStatus RtdbSink::recordStatus(rtdb::WriteStatus status)
+rtdb::WriteStatus RtdbSink::recordStatus(rtdb::WriteStatus status,
+                                          rtdb::CapacityWarning::Target target,
+                                          std::int64_t pointId)
 {
     if (status != rtdb::kOk) {
         ++m_rejected;
+        QString text;
+        if (m_capacityWarning.note(target, status, pointId, &text)) {
+            logError(text);
+        }
     }
     return status;
 }

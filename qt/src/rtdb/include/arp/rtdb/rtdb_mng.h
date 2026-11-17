@@ -301,6 +301,9 @@ public:
 
     // open、createShared、attachShared 成功后是共享内存字节数，close 之后为 0。
     std::uint32_t sharedBytes() const;
+    // 段里的容量（点数上限、各队列深度），建段时由宿主定，附着方从容量头读。
+    // 写入因容量被拒（kNoSlot、kQueueFull）时报告上限用。未打开时全为 0。
+    Capacity capacity() const;
 
     // 共享段被接管的次数。持锁者死掉、心跳停了，等待方接管时加一，用于告警。
     std::uint32_t takeoverCount() const;

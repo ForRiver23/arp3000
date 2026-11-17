@@ -281,6 +281,27 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME front_control COMMAND arp_front_control_check)
 endif()
 
+# 实时库容量不够时的日志：子进程经 RtdbSink 写满一个只有 2 个遥测点的进程内实时库，父进程核对日志。
+# ctest 名 front_capacity。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_capacity_check tests/capacity_check.cpp)
+    target_link_libraries(arp_front_capacity_check PRIVATE arp_front_io arp_rtdb)
+    target_compile_definitions(arp_front_capacity_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    set_target_properties(arp_front_capacity_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(NOT MSVC)
+        target_compile_options(arp_front_capacity_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-Werror>")
+    endif()
+    add_test(NAME front_capacity COMMAND arp_front_capacity_check)
+endif()
+
 # 端口配置来源自检：临时 SQLite 库加前置合成夹具，核对端口、装置、点、遥控和遥控超时。ctest 名 front_config。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_front_config_check tests/config_check.cpp)

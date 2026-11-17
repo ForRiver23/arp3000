@@ -173,6 +173,7 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_manualDirty(false)
     , m_manualSavedMs(0)
     , m_nodeRole(-1)
+    , m_capacityWarning(&rtdb::RtdbMng::instance())
 {
 }
 
@@ -710,7 +711,8 @@ void ScadaProcess::writeManualImage(qint64 pointType, qint64 pointId, const Manu
                 recordEvents(events);
             }
         }
-        realtime.setManualYc(image, state);
+        noteCapacity(rtdb::CapacityWarning::Target::Analog, realtime.setManualYc(image, state),
+                     pointId);
     } else if (pointType == manual_point::Digital) {
         rtdb::DigitalValue image;
         image.YXSIGNALID = pointId;
@@ -745,14 +747,25 @@ void ScadaProcess::writeManualImage(qint64 pointType, qint64 pointId, const Manu
                 recordEvents(events);
             }
         }
-        realtime.setManualYx(image, state);
+        noteCapacity(rtdb::CapacityWarning::Target::Digital, realtime.setManualYx(image, state),
+                     pointId);
     } else if (pointType == manual_point::Power) {
         rtdb::PowerValue image;
         image.YMSIGNALID = pointId;
         image.REALVALUE = after.value;
         image.STATUS = after.status;
         image.CURRENTTIMETAG = after.timeMs;
-        realtime.setManualPower(image, state);
+        noteCapacity(rtdb::CapacityWarning::Target::Power,
+                     realtime.setManualPower(image, state), pointId);
+    }
+}
+
+void ScadaProcess::noteCapacity(rtdb::CapacityWarning::Target target, rtdb::WriteStatus status,
+                                qint64 pointId)
+{
+    QString text;
+    if (m_capacityWarning.note(target, status, pointId, &text)) {
+        std::fprintf(stderr, "arp_scada: %s\n", utf8(text).c_str());
     }
 }
 

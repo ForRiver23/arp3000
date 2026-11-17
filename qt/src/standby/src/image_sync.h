@@ -15,6 +15,7 @@
 // 本层再按帧序号去重，同一帧不会应用两次。
 
 #include "arp/netbus/net_bus.h"
+#include "arp/rtdb/capacity_warning.h"
 
 #include <QByteArray>
 #include <QMap>
@@ -136,6 +137,8 @@ private:
     void onData(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
     void onJump(quint64 epoch, quint64 toSeq);
     void applyFrame(const QByteArray &payload);
+    // 成批回写少写了 rejected 条：断面表已满时报实时库容量不够（备机的实时库比主机小）。
+    void noteShortfall(int table, int rejected);
     void drainPending();
     void sendAck(netbus::NetBus *bus, const QString &process);
     void sendRequest(quint64 fromSeq, quint64 toSeq, netbus::NetBus *bus, const QString &process);
@@ -164,6 +167,7 @@ private:
     qint64 m_lastRequestMs;
     bool m_wantFull;
     int m_dropFrames;
+    rtdb::CapacityWarning m_capacityWarning;
 };
 
 }  // namespace standby

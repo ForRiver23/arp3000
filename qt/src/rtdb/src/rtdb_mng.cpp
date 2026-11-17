@@ -444,19 +444,9 @@ bool fitsInt(std::uint32_t value)
     return value <= static_cast<std::uint32_t>(std::numeric_limits<int>::max());
 }
 
-// 容量头重算出的布局必须与头里记录的总长、偏移一致，已占用槽数不能超过槽数。
-bool layoutMatches(const ShmHeader *header)
+// 容量头读成 Capacity。调用方须已确认各项都不超过 int（layoutMatches 检查过）。
+Capacity capacityOf(const ShmHeader *header)
 {
-    if (!fitsInt(header->analogCapacity) || !fitsInt(header->digitalCapacity)
-        || !fitsInt(header->ycCapacity) || !fitsInt(header->yxCapacity)
-        || !fitsInt(header->soeCapacity) || !fitsInt(header->commandCapacity)) {
-        return false;
-    }
-    if (!fitsInt(header->powerCapacity) || !fitsInt(header->controlResultCapacity)
-        || !fitsInt(header->controlDownCapacity) || !fitsInt(header->ackCapacity)
-        || !fitsInt(header->ymCapacity) || !fitsInt(header->manualCapacity)) {
-        return false;
-    }
     Capacity capacity;
     capacity.analogPoints = static_cast<int>(header->analogCapacity);
     capacity.digitalPoints = static_cast<int>(header->digitalCapacity);
@@ -470,6 +460,23 @@ bool layoutMatches(const ShmHeader *header)
     capacity.ackQueue = static_cast<int>(header->ackCapacity);
     capacity.ymQueue = static_cast<int>(header->ymCapacity);
     capacity.manualQueue = static_cast<int>(header->manualCapacity);
+    return capacity;
+}
+
+// 容量头重算出的布局必须与头里记录的总长、偏移一致，已占用槽数不能超过槽数。
+bool layoutMatches(const ShmHeader *header)
+{
+    if (!fitsInt(header->analogCapacity) || !fitsInt(header->digitalCapacity)
+        || !fitsInt(header->ycCapacity) || !fitsInt(header->yxCapacity)
+        || !fitsInt(header->soeCapacity) || !fitsInt(header->commandCapacity)) {
+        return false;
+    }
+    if (!fitsInt(header->powerCapacity) || !fitsInt(header->controlResultCapacity)
+        || !fitsInt(header->controlDownCapacity) || !fitsInt(header->ackCapacity)
+        || !fitsInt(header->ymCapacity) || !fitsInt(header->manualCapacity)) {
+        return false;
+    }
+    const Capacity capacity = capacityOf(header);
     Layout expected;
     std::memset(&expected, 0, sizeof(expected));
     if (!plan(capacity, &expected)) {
@@ -1228,6 +1235,15 @@ std::uint32_t RtdbMng::sharedBytes() const
         return 0;
     }
     return impl_->bytes;
+}
+
+Capacity RtdbMng::capacity() const
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return Capacity();
+    }
+    return capacityOf(shmHeader(impl_->block));
 }
 
 // 接管次数只在持锁时写入，这里读的时候不抢锁。抢锁读会在持锁者长时间不放时超时，

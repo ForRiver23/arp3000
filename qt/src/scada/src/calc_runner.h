@@ -5,6 +5,7 @@
 #include "arp/calc/engine.h"
 #include "arp/calc/point_source.h"
 #include "arp/calc/value.h"
+#include "arp/rtdb/capacity_warning.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -15,10 +16,6 @@
 #include <QtGlobal>
 
 namespace arp {
-namespace rtdb {
-class RtdbMng;
-}
-
 namespace scada {
 
 // 实时计算：arp_calc 的引擎接实时库。对应 NS3000 的 cal_analysis。
@@ -31,7 +28,8 @@ namespace scada {
 // - 写回：结果写到点表里 CALCID 指向这个计算量的点（RTANALOG、RTDIGITAL、RTPOWER 的 CALCID 列），
 //   和前置一样走 writeYc、writeYx、writeYm（写断面并入队，scada 照常判越限、变位），时标是这一轮的时刻。
 //   缺数、错误写成品质无效（值取断面上原来的值）；遥信的结果必须是 0 到 3 的整数，否则也按品质无效。
-//   值和品质与上次写的相同就不写；写失败（队列满）的下一轮再写。
+//   值和品质与上次写的相同就不写；写失败（队列满）的下一轮再写。因容量被拒（点数到上限、队列满）时
+//   在标准错误说明是实时库容量不够、上限多大（同一种问题每分钟最多一条）。
 class CalcRunner : public calc::PointSource {
 public:
     // memoryBytes 是引擎的内存上限：编译好的计算量常驻引擎（简单表达式每个约 0.6 KB），上限要按计算量的多少给。
@@ -93,6 +91,7 @@ private:
     void rebuildOrder();
 
     rtdb::RtdbMng *m_realtime;
+    rtdb::CapacityWarning m_capacityWarning;
     // 引擎在前：CalculationProgram 析构时要用引擎释放句柄。
     calc::Engine m_engine;
     calc::CalculationProgram m_program;

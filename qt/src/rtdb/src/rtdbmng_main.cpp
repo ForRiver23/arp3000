@@ -2,10 +2,16 @@
 // 按实例名建共享段并常驻。收到退出信号、Windows 控制台关闭事件，
 // 或 --run-for-ms 到时，就释放段并退出。段名由实例名派生为 arp3000.<实例名>.rtdb，
 // 本程序不写死站名。
+//
+// 段是定长的，容量在建段时定（规则见 arp/rtdb/capacity_plan.h）：给了 --db-config 就数配置库
+// RTANALOG、RTDIGITAL、RTPOWER 的行数，留 1.5 倍余量；没给或连不上时用够一般厂站的缺省值。
+// 命令行显式给的容量项最后覆盖。用了多大容量、从哪来，在就绪行之前打出来。
 
+#include "arp/rtdb/capacity_plan.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/core/build_info.h"
+#include "arp/db/database.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -17,6 +23,7 @@
 
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -69,11 +76,36 @@ void installStopHandlers()
     std::signal(SIGTERM, onSignal);
 }
 
-// 运行参数。段的容量和运行时长都由命令行给，不在程序里写死。
+// 运行参数。capacitySource 说明容量从哪来，打在启动输出里。
 struct HostOptions {
     std::string instanceName;
     arp::rtdb::Capacity capacity;
+    std::string capacitySource;
     qlonglong runForMs;
+};
+
+// 点数上限的选项与队列深度的选项。点数上限先定，队列深度按最终的点数上限算，再被显式的覆盖。
+struct CountOption {
+    const char *name;
+    int arp::rtdb::Capacity::*field;
+};
+
+const CountOption kPointOptions[] = {
+    {"analog", &arp::rtdb::Capacity::analogPoints},
+    {"digital", &arp::rtdb::Capacity::digitalPoints},
+    {"power", &arp::rtdb::Capacity::powerPoints},
+};
+
+const CountOption kQueueOptions[] = {
+    {"yc-queue", &arp::rtdb::Capacity::ycQueue},
+    {"yx-queue", &arp::rtdb::Capacity::yxQueue},
+    {"soe-queue", &arp::rtdb::Capacity::soeQueue},
+    {"command-queue", &arp::rtdb::Capacity::commandQueue},
+    {"control-result-queue", &arp::rtdb::Capacity::controlResultQueue},
+    {"control-down-queue", &arp::rtdb::Capacity::controlDownQueue},
+    {"ack-queue", &arp::rtdb::Capacity::ackQueue},
+    {"ym-queue", &arp::rtdb::Capacity::ymQueue},
+    {"manual-queue", &arp::rtdb::Capacity::manualQueue},
 };
 
 void addHostOptions(QCommandLineParser *parser)
@@ -83,65 +115,32 @@ void addHostOptions(QCommandLineParser *parser)
         QCoreApplication::translate("main", "实例名，只允许字母、数字、下划线和连字符，1 到 64 个字符"),
         QStringLiteral("name")));
     parser->addOption(QCommandLineOption(
-        QStringLiteral("analog"),
-        QCoreApplication::translate("main", "遥测断面槽数，缺省 1024"),
-        QStringLiteral("n"),
-        QStringLiteral("1024")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("digital"),
-        QCoreApplication::translate("main", "遥信断面槽数，缺省 1024"),
-        QStringLiteral("n"),
-        QStringLiteral("1024")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("yc-queue"),
-        QCoreApplication::translate("main", "遥测队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("yx-queue"),
-        QCoreApplication::translate("main", "遥信队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("soe-queue"),
-        QCoreApplication::translate("main", "SOE 队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("command-queue"),
-        QCoreApplication::translate("main", "命令队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("power"),
-        QCoreApplication::translate("main", "遥脉断面槽数，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("control-result-queue"),
-        QCoreApplication::translate("main", "遥控结果队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("control-down-queue"),
-        QCoreApplication::translate("main", "遥控下行队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("ack-queue"),
-        QCoreApplication::translate("main", "变位确认队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("ym-queue"),
-        QCoreApplication::translate("main", "遥脉（累计量）队列深度，缺省 256"),
-        QStringLiteral("n"),
-        QStringLiteral("256")));
-    parser->addOption(QCommandLineOption(
-        QStringLiteral("manual-queue"),
-        QCoreApplication::translate("main", "人工操作（置数、封锁）队列深度，缺省 64"),
-        QStringLiteral("n"),
-        QStringLiteral("64")));
+        QStringLiteral("db-config"),
+        QCoreApplication::translate("main",
+                                    "配置库连接配置（ini），按库里的点数定容量；口令只从环境变量读"),
+        QStringLiteral("ini")));
+    const struct {
+        const char *name;
+        const char *help;
+    } counts[] = {
+        {"analog", QT_TRANSLATE_NOOP("main", "遥测点数上限，缺省按配置库点数的 1.5 倍，没有配置库时 20000")},
+        {"digital", QT_TRANSLATE_NOOP("main", "遥信点数上限，缺省按配置库点数的 1.5 倍，没有配置库时 40000")},
+        {"power", QT_TRANSLATE_NOOP("main", "遥脉点数上限，缺省按配置库点数的 1.5 倍，没有配置库时 5000")},
+        {"yc-queue", QT_TRANSLATE_NOOP("main", "遥测队列深度，缺省等于遥测点数上限")},
+        {"yx-queue", QT_TRANSLATE_NOOP("main", "遥信队列深度，缺省等于遥信点数上限")},
+        {"soe-queue", QT_TRANSLATE_NOOP("main", "SOE 队列深度，缺省等于遥信点数上限")},
+        {"ack-queue", QT_TRANSLATE_NOOP("main", "变位确认队列深度，缺省等于遥信点数上限")},
+        {"ym-queue", QT_TRANSLATE_NOOP("main", "遥脉（累计量）队列深度，缺省等于遥脉点数上限")},
+        {"command-queue", QT_TRANSLATE_NOOP("main", "命令队列深度，缺省 256")},
+        {"control-result-queue", QT_TRANSLATE_NOOP("main", "遥控结果队列深度，缺省 256")},
+        {"control-down-queue", QT_TRANSLATE_NOOP("main", "遥控下行队列深度，缺省 256")},
+        {"manual-queue", QT_TRANSLATE_NOOP("main", "人工操作（置数、封锁）队列深度，缺省 64")},
+    };
+    for (const auto &count : counts) {
+        parser->addOption(QCommandLineOption(QString::fromLatin1(count.name),
+                                             QCoreApplication::translate("main", count.help),
+                                             QStringLiteral("n")));
+    }
     parser->addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
@@ -162,8 +161,12 @@ std::string makeAutoInstanceName()
         .toStdString();
 }
 
+// 命令行给了这一项才读，没给时 out 不动。
 bool readCount(const QCommandLineParser &parser, const char *name, int *out)
 {
+    if (!parser.isSet(QString::fromLatin1(name))) {
+        return true;
+    }
     bool ok = false;
     const qlonglong value = parser.value(QString::fromLatin1(name)).toLongLong(&ok);
     if (!ok || value < 0 || value > kMaxCount) {
@@ -193,20 +196,6 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
                      kProgramName);
         return false;
     }
-    if (!readCount(parser, "analog", &options->capacity.analogPoints)
-        || !readCount(parser, "digital", &options->capacity.digitalPoints)
-        || !readCount(parser, "yc-queue", &options->capacity.ycQueue)
-        || !readCount(parser, "yx-queue", &options->capacity.yxQueue)
-        || !readCount(parser, "soe-queue", &options->capacity.soeQueue)
-        || !readCount(parser, "command-queue", &options->capacity.commandQueue)
-        || !readCount(parser, "power", &options->capacity.powerPoints)
-        || !readCount(parser, "control-result-queue", &options->capacity.controlResultQueue)
-        || !readCount(parser, "control-down-queue", &options->capacity.controlDownQueue)
-        || !readCount(parser, "ack-queue", &options->capacity.ackQueue)
-        || !readCount(parser, "ym-queue", &options->capacity.ymQueue)
-        || !readCount(parser, "manual-queue", &options->capacity.manualQueue)) {
-        return false;
-    }
     bool runOk = false;
     options->runForMs = parser.value(QStringLiteral("run-for-ms")).toLongLong(&runOk);
     if (!runOk || options->runForMs < 0) {
@@ -216,15 +205,115 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
     return true;
 }
 
+// 数配置库三张实时点表的行数。连库只走 arp_db，口令只从 ini 的 password_env 指向的环境变量读。
+bool countConfiguredPoints(const QString &iniPath, arp::rtdb::PointCounts *counts, QString *error)
+{
+    arp::db::Database db;
+    if (!db.loadFromIni(iniPath, error) || !db.open(error)) {
+        return false;
+    }
+    const char *tables[] = {"RTANALOG", "RTDIGITAL", "RTPOWER"};
+    std::int64_t *targets[] = {&counts->analog, &counts->digital, &counts->power};
+    for (int i = 0; i < 3; ++i) {
+        const QString table = QString::fromLatin1(tables[i]);
+        QList<arp::DbRow> rows;
+        if (!db.queryRows(QStringLiteral("SELECT COUNT(*) FROM %1")
+                              .arg(arp::db::SqlDialect::quote(table)),
+                          QList<arp::DbParam>(), &rows, error)) {
+            return false;
+        }
+        bool ok = false;
+        const qlonglong count =
+            rows.size() == 1 && !rows.at(0).isEmpty() ? rows.at(0).at(0).text().toLongLong(&ok) : 0;
+        if (!ok || count < 0) {
+            *error = QStringLiteral("unexpected row count from %1").arg(table);
+            return false;
+        }
+        *targets[i] = count;
+    }
+    return true;
+}
+
+// 定段的容量：点数上限按配置库（或缺省）定，显式的点数选项覆盖；队列深度按最终的点数上限算，
+// 显式的队列选项覆盖。配置库连不上不算错，用缺省值并在标准错误说明原因。
+bool planHostCapacity(const QCommandLineParser &parser, HostOptions *options)
+{
+    arp::rtdb::Capacity capacity = arp::rtdb::defaultPointLimits();
+    const QString dbConfig = parser.value(QStringLiteral("db-config"));
+    if (dbConfig.isEmpty()) {
+        options->capacitySource = "source=default reason=no-db-config";
+    } else {
+        arp::rtdb::PointCounts counts;
+        QString error;
+        if (countConfiguredPoints(dbConfig, &counts, &error)) {
+            capacity = arp::rtdb::pointLimitsFor(counts);
+            options->capacitySource = "source=configuration RTANALOG="
+                + std::to_string(static_cast<long long>(counts.analog)) + " RTDIGITAL="
+                + std::to_string(static_cast<long long>(counts.digital)) + " RTPOWER="
+                + std::to_string(static_cast<long long>(counts.power));
+        } else {
+            const QByteArray text = error.toUtf8();
+            std::fprintf(stderr,
+                         "%s: cannot count points in the configuration database, "
+                         "using the default capacity: %s\n",
+                         kProgramName, text.constData());
+            options->capacitySource = "source=default reason=db-unavailable";
+        }
+    }
+    std::string overrides;
+    for (const CountOption &option : kPointOptions) {
+        if (!readCount(parser, option.name, &(capacity.*option.field))) {
+            return false;
+        }
+        if (parser.isSet(QString::fromLatin1(option.name))) {
+            overrides += overrides.empty() ? option.name : std::string(",") + option.name;
+        }
+    }
+    arp::rtdb::setQueueDepths(&capacity);
+    for (const CountOption &option : kQueueOptions) {
+        if (!readCount(parser, option.name, &(capacity.*option.field))) {
+            return false;
+        }
+        if (parser.isSet(QString::fromLatin1(option.name))) {
+            overrides += overrides.empty() ? option.name : std::string(",") + option.name;
+        }
+    }
+    if (!overrides.empty()) {
+        options->capacitySource += " command-line=" + overrides;
+    }
+    options->capacity = capacity;
+    return true;
+}
+
+// 建段失败的原因，给运维看得懂的一句。
+const char *createFailureText(arp::rtdb::WriteStatus status)
+{
+    switch (status) {
+    case arp::rtdb::kBadArgument:
+        return "capacity too large for one shared segment (2 GB at most) or bad instance name";
+    case arp::rtdb::kNoMemory:
+        return "not enough memory for the shared segment";
+    case arp::rtdb::kSystemError:
+        return "shared memory system call failed (segment of the same name still in use?)";
+    default:
+        return "shared segment not created";
+    }
+}
+
 // 建段、常驻、释放。返回进程退出码。
 int runHost(const HostOptions &options)
 {
+    // 容量先打出来：建段失败时也看得到要的是多大。
+    std::printf("%s capacity %s\n%s capacity %s\n", kProgramName, options.capacitySource.c_str(),
+                kProgramName, arp::rtdb::capacityText(options.capacity).c_str());
+    std::fflush(stdout);
     arp::rtdb::RtdbMng &db = arp::rtdb::RtdbMng::instance();
     const arp::rtdb::WriteStatus status =
         db.createShared(options.instanceName, options.capacity);
     if (status != arp::rtdb::kOk) {
-        std::fprintf(stderr, "%s: create failed instance=%s status=%d\n",
-                     kProgramName, options.instanceName.c_str(), static_cast<int>(status));
+        std::fprintf(stderr, "%s: create failed instance=%s status=%d: %s\n", kProgramName,
+                     options.instanceName.c_str(), static_cast<int>(status),
+                     createFailureText(status));
         return 1;
     }
 
@@ -281,7 +370,7 @@ int main(int argc, char *argv[])
     }
 
     HostOptions options;
-    if (!parseHostOptions(parser, &options)) {
+    if (!parseHostOptions(parser, &options) || !planHostCapacity(parser, &options)) {
         return 2;
     }
     return runHost(options);

@@ -4,6 +4,7 @@
 #include "scada_event_store.h"
 #include "wf_rule_hint.h"
 
+#include "arp/rtdb/capacity_warning.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/manual_overrides.h"
 #include "arp/scada/records.h"
@@ -66,6 +67,9 @@ private:
     // 断面取运行库的结果；置数且开了告警时把置数值交给运行库，事件名加置数标记。
     void writeManualImage(qint64 pointType, qint64 pointId, const ManualResult &result,
                           bool alarm);
+    // 写断面因容量被拒（置数、封锁的点从没写过、点数已到上限）时在标准错误说明。
+    void noteCapacity(arp::rtdb::CapacityWarning::Target target, arp::rtdb::WriteStatus status,
+                      qint64 pointId);
     // 当前断面上的值。extra 是遥测的 BREAKLIMIT 或遥信的未确认标志。
     ManualImage readImage(qint64 pointType, qint64 pointId, qint64 *extra) const;
     bool loadManual(QString *error);
@@ -112,6 +116,8 @@ private:
     int m_nodeRole;
     // 五防不通过时按规则号取提示文字。
     WfRuleHint m_wfHint;
+    // 实时库容量不够的提示，同一种问题每分钟最多一条。
+    arp::rtdb::CapacityWarning m_capacityWarning;
 };
 
 }  // namespace scada

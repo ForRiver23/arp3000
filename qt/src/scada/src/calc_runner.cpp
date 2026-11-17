@@ -3,10 +3,12 @@
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/scada/quality.h"
 
+#include <QCoreApplication>
 #include <QVector>
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace arp {
@@ -40,6 +42,7 @@ calc::Engine::Limits limitsWithMemory(qint64 memoryBytes)
 
 CalcRunner::CalcRunner(rtdb::RtdbMng *realtime, qint64 memoryBytes)
     : m_realtime(realtime)
+    , m_capacityWarning(realtime)
     , m_engine(limitsWithMemory(memoryBytes))
     , m_program(&m_engine)
     , m_cycle(0)
@@ -286,6 +289,8 @@ void CalcRunner::writeTargets(qint64 calcId, const calc::Value &value, qint64 no
 bool CalcRunner::writePoint(calc::PointType pointType, qint64 pointId, double value,
                             qint64 status, qint64 nowMs)
 {
+    rtdb::WriteStatus written = rtdb::kOk;
+    rtdb::CapacityWarning::Target target = rtdb::CapacityWarning::Target::Analog;
     if (pointType == calc::PointType::Digital) {
         rtdb::DigitalValue digital;
         digital.YXSIGNALID = pointId;
@@ -293,23 +298,32 @@ bool CalcRunner::writePoint(calc::PointType pointType, qint64 pointId, double va
         digital.STATUS = status;
         digital.CURRENTTIMETAG = nowMs;
         digital.unacked = 0;
-        return m_realtime->writeYx(digital) == rtdb::kOk;
-    }
-    if (pointType == calc::PointType::Accumulator) {
+        written = m_realtime->writeYx(digital);
+        target = rtdb::CapacityWarning::Target::Digital;
+    } else if (pointType == calc::PointType::Accumulator) {
         rtdb::PowerValue power;
         power.YMSIGNALID = pointId;
         power.REALVALUE = value;
         power.STATUS = status;
         power.CURRENTTIMETAG = nowMs;
-        return m_realtime->writeYm(power) == rtdb::kOk;
+        written = m_realtime->writeYm(power);
+        target = rtdb::CapacityWarning::Target::Power;
+    } else {
+        rtdb::AnalogValue analog;
+        analog.YCSIGNALID = pointId;
+        analog.REALVALUE = value;
+        analog.STATUS = status;
+        analog.CURRENTTIMETAG = nowMs;
+        analog.BREAKLIMIT = 0;
+        written = m_realtime->writeYc(analog);
     }
-    rtdb::AnalogValue analog;
-    analog.YCSIGNALID = pointId;
-    analog.REALVALUE = value;
-    analog.STATUS = status;
-    analog.CURRENTTIMETAG = nowMs;
-    analog.BREAKLIMIT = 0;
-    return m_realtime->writeYc(analog) == rtdb::kOk;
+    QString text;
+    if (m_capacityWarning.note(target, written, pointId, &text)) {
+        const QByteArray program = QCoreApplication::applicationName().toUtf8();
+        const QByteArray bytes = text.toUtf8();
+        std::fprintf(stderr, "%s: %s\n", program.constData(), bytes.constData());
+    }
+    return written == rtdb::kOk;
 }
 
 double CalcRunner::imageValue(calc::PointType pointType, qint64 pointId) const

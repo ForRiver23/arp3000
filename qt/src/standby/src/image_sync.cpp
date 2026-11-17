@@ -2,9 +2,11 @@
 
 #include "arp/rtdb/rtdb_mng.h"
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace arp {
@@ -276,7 +278,8 @@ void readImages(int table, const std::vector<std::int64_t> &ids, std::vector<Ima
     }
 }
 
-void writeImages(int table, const std::vector<ImageRecord> &records)
+// 返回写成的条数。
+int writeImages(int table, const std::vector<ImageRecord> &records)
 {
     rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
     if (table == ImageAnalog) {
@@ -288,7 +291,7 @@ void writeImages(int table, const std::vector<ImageRecord> &records)
             values[i].CURRENTTIMETAG = records[i].time;
             values[i].BREAKLIMIT = records[i].extra;
         }
-        db.updateYcImages(values);
+        return db.updateYcImages(values);
     } else if (table == ImageDigital) {
         std::vector<rtdb::DigitalValue> values(records.size());
         for (std::size_t i = 0; i < records.size(); ++i) {
@@ -298,7 +301,7 @@ void writeImages(int table, const std::vector<ImageRecord> &records)
             values[i].CURRENTTIMETAG = records[i].time;
             values[i].unacked = records[i].extra;
         }
-        db.updateYxImages(values);
+        return db.updateYxImages(values);
     } else {
         std::vector<rtdb::PowerValue> values(records.size());
         for (std::size_t i = 0; i < records.size(); ++i) {
@@ -307,7 +310,7 @@ void writeImages(int table, const std::vector<ImageRecord> &records)
             values[i].STATUS = records[i].status;
             values[i].CURRENTTIMETAG = records[i].time;
         }
-        db.writePowers(values);
+        return db.writePowers(values);
     }
 }
 
@@ -341,6 +344,7 @@ ImageSync::ImageSync()
     , m_lastRequestMs(-kRequestRetryMs)
     , m_wantFull(false)
     , m_dropFrames(0)
+    , m_capacityWarning(&rtdb::RtdbMng::instance())
 {
 }
 
@@ -727,11 +731,35 @@ void ImageSync::applyFrame(const QByteArray &payload)
                 }
             }
         }
-        writeImages(table, records);
+        const int written = writeImages(table, records);
+        if (written < static_cast<int>(records.size())) {
+            noteShortfall(table, static_cast<int>(records.size()) - written);
+        }
         m_stats.recordsApplied += records.size();
     }
     m_stats.framesApplied += 1;
     m_stats.appliedSeq = seq;
+}
+
+void ImageSync::noteShortfall(int table, int rejected)
+{
+    // 成批接口在加锁超时时也返回 0，所以先看断面表是否真满了，不满就不是容量问题。
+    const rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
+    const rtdb::Capacity capacity = db.capacity();
+    rtdb::CapacityWarning::Target target = rtdb::CapacityWarning::Target::Power;
+    bool full = db.powerCount() >= capacity.powerPoints;
+    if (table == ImageAnalog) {
+        target = rtdb::CapacityWarning::Target::Analog;
+        full = db.analogCount() >= capacity.analogPoints;
+    } else if (table == ImageDigital) {
+        target = rtdb::CapacityWarning::Target::Digital;
+        full = db.digitalCount() >= capacity.digitalPoints;
+    }
+    QString text;
+    if (full && m_capacityWarning.noteBatch(target, rtdb::kNoSlot, rejected, &text)) {
+        std::fprintf(stderr, "%s: %s\n", QCoreApplication::applicationName().toUtf8().constData(),
+                     text.toUtf8().constData());
+    }
 }
 
 void ImageSync::sendAck(netbus::NetBus *bus, const QString &process)

@@ -31,12 +31,14 @@ status_name=arp_launcher_status
 [netbus]
 autostart=false
 
-; 实时库：先于其他所有进程。
+; 实时库：先于其他所有进程。共享段的容量按配置库的点数定（RTANALOG、RTDIGITAL、RTPOWER 行数的 1.5 倍），
+; 连不上配置库时用够一般厂站的缺省容量；用了多大容量写在启动输出里（启动器日志可见）。
+; 数点数要连库，就绪行可能晚于 1 秒，ready_ms 放宽到 30 秒：打出 ARP_READY 就算就绪，不会真等这么久。
 [arp_rtdbmng]
 program=arp_rtdbmng
-args=--instance main
+args=--instance main --db-config conf/database.ini
 restart_limit=5
-ready_ms=1000
+ready_ms=30000
 
 ; 前置通讯：读 conf/front.ini（现场提供），结果写入实时库。
 [arp_front]

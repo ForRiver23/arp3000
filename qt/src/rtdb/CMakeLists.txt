@@ -16,6 +16,8 @@ find_package(Qt5 REQUIRED COMPONENTS Core)
 # 进程内实现与跨进程实现共用一个库。
 add_library(arp_rtdb
     src/rtdb_mng.cpp
+    src/capacity_plan.cpp
+    src/capacity_warning.cpp
 )
 
 target_include_directories(arp_rtdb
@@ -35,9 +37,9 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"
     target_compile_options(arp_rtdb PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
 endif()
 
-# 实时库宿主进程。产品目标，总是编出来。
+# 实时库宿主进程。产品目标，总是编出来。给了 --db-config 时按配置库点数定容量，所以链 arp_db。
 add_executable(arp_rtdbmng src/rtdbmng_main.cpp)
-target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb Qt5::Core)
+target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb arp_db Qt5::Core)
 set_target_properties(arp_rtdbmng PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON
@@ -118,6 +120,22 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 宿主进程冒烟：建段、常驻 300 毫秒后释放，返回 0。
     add_test(NAME rtdb_daemon
         COMMAND arp_rtdbmng --instance-auto --run-for-ms 300)
+
+    # 容量：计算规则、容量告警的限频，以及宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省。
+    add_executable(arp_rtdb_capacity_check tests/capacity_check.cpp)
+    target_link_libraries(arp_rtdb_capacity_check PRIVATE arp_rtdb arp_db Qt5::Core)
+    set_target_properties(arp_rtdb_capacity_check PROPERTIES
+        CXX_STANDARD 11
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    target_compile_options(arp_rtdb_capacity_check PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
+    add_dependencies(arp_rtdb_capacity_check arp_rtdbmng arp_db_sqlite)
+    add_test(NAME rtdb_capacity COMMAND arp_rtdb_capacity_check
+        --host $<TARGET_FILE:arp_rtdbmng>
+        --driver $<TARGET_FILE:arp_db_sqlite>
+        --schema ${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql)
+    set_tests_properties(rtdb_capacity PROPERTIES TIMEOUT 120)
 
     # 性能基准：进程内单线程，以及前置、scada、历史存储三个进程同时读写共享段。
     # ctest 跑短模式（5000 点、2 秒），只核对正确性；完整规模用 --points 100000 手动跑。
