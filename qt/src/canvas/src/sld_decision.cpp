@@ -125,7 +125,7 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
 }
 
 DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
-                             const QList<DecisionStateEffect> &states)
+                             const QList<DecisionStateEffect> &states, bool unconfirmedChange)
 {
     DisplayState state;
     state.elementId = elementId;
@@ -150,7 +150,9 @@ DisplayState decideIndicator(const QString &elementId, Credibility credibility, 
     state.visible = effect.visible;
     state.fillColor = effect.fillColor;
     state.strokeColor = effect.strokeColor;
-    state.blink = effect.blink;
+    /* 变位未确认时闪烁直到确认，同开关（第 3 节第 4 条）；策略配的闪烁照旧。 */
+    state.blink = effect.blink || unconfirmedChange;
+    state.unconfirmed = unconfirmedChange;
     state.lampOn = effect.lampOn;
     state.morphFileId = effect.morphFileId;
     return state;

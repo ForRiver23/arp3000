@@ -408,7 +408,8 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         digitalPoint(binding.closedPointId, &point, &present);
         const Credibility credibility = credibilityOf(connected, present, point.status);
         const int value = present ? static_cast<int>(qRound(point.value)) : -1;
-        return decideIndicator(binding.elementId, credibility, value, binding.states);
+        return decideIndicator(binding.elementId, credibility, value, binding.states,
+                               present && point.unacked);
     }
     if (binding.kind == RuntimeKind::Telemetry) {
         arp::realtime::LivePoint point;

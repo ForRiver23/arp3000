@@ -112,9 +112,12 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
                           bool tagged, const DecisionStateEffect &effect);
 
 /* 非开关类（sld-runtime 第 4 节）。value 为 0、1、2（不定），其它值按品质无效处理（通讯中断提示）；
- * 读不到点时传 -1。states 为版本 2 的四个状态。 */
+ * 读不到点时传 -1。states 为版本 2 的四个状态。
+ * unconfirmedChange：断面的变位未确认标志。和开关一样，变位后闪烁直到确认（光字牌、信号灯、压板、
+ * 远方就地），不管策略里这个状态配没配闪烁；通讯中断时不闪。 */
 DisplayState decideIndicator(const QString &elementId, Credibility credibility, int value,
-                             const QList<DecisionStateEffect> &states);
+                             const QList<DecisionStateEffect> &states,
+                             bool unconfirmedChange = false);
 
 /* 遥测显示（sld-runtime 第 5 节）。 */
 TelemetryDisplay decideTelemetry(const TelemetryReading &reading);

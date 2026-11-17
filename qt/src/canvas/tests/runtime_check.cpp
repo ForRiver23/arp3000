@@ -215,6 +215,13 @@ void checkIndicatorTable()
     expect(s.interrupted && s.visible, "过期优先于策略：白底块");
     s = decideIndicator(id, Credibility::Invalid, -1, states);
     expect(s.interrupted && !s.lampOn, "读不到点：白底块，灯不亮");
+    s = decideIndicator(id, Credibility::Normal, 1, states, true);
+    expect(s.blink && s.unconfirmed && s.lampOn && s.fillColor == QColor(200, 0, 0),
+           "非开关变位未确认：按策略着色并闪烁，直到确认");
+    s = decideIndicator(id, Credibility::Normal, 1, states, false);
+    expect(!s.blink && !s.unconfirmed, "非开关确认后：不闪");
+    s = decideIndicator(id, Credibility::Disconnected, 1, states, true);
+    expect(s.interrupted && !s.blink, "非开关变位未确认但断链：白底块，不闪");
 }
 
 void checkTelemetryTable()
