@@ -6,6 +6,8 @@
 #   ARP_QT_DIR  Qt 5 前缀，其下应有 lib/cmake/Qt5。系统包能找到时不设。
 #   ARP_CXX         C++ 编译器，缺省 g++。
 #   ARP_CMAKE_ARGS  追加给 cmake 配置的参数，例如 -DARP_BUILD_DEMOS=ON（按空格拆开）。
+#   ARP_JOBS        并行编译数，缺省为 CPU 数。不带数字的 --parallel 在 Makefile 生成器下等于 make -j
+#                   不限并发，CI 机器上内存撑不住，整个构建会被终止（2026-11-17 两次）。
 # 总是从 qt/ 顶层配置，不要单独 cmake -S src/xxx。
 set -eu
 
@@ -19,6 +21,7 @@ if [ $# -gt 0 ]; then
 fi
 cxx=${ARP_CXX:-g++}
 extra=${ARP_CMAKE_ARGS:-}
+jobs=${ARP_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}
 
 if [ -n "${ARP_QT_DIR:-}" ]; then
     # shellcheck disable=SC2086
@@ -29,7 +32,7 @@ else
 fi
 
 if [ $# -eq 0 ]; then
-    cmake --build "$build" --parallel
+    cmake --build "$build" --parallel "$jobs"
 else
-    cmake --build "$build" --parallel --target "$@"
+    cmake --build "$build" --parallel "$jobs" --target "$@"
 fi
