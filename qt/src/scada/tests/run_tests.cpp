@@ -426,14 +426,7 @@ void testControl()
     CHECK(runtime.cancel(command).ok);
     CHECK(runtime.controlPhase(7) == control_phase::Idle);
 
-    // 五防的放行规则见 testWfLock。
-    row.NEEDCHECKSTATE = 0;
-    runtime.setControl(row);
-    SysInfo locked = openGate();
-    locked.REMOTELOCALLOCK = 1;
-    runtime.setSysInfo(locked);
-    command = closeCmd(7);
-    CHECK(runtime.select(command).OPERATIONRESULT == zh("就地闭锁"));
+    // 五防的放行规则见 testWfLock，远方/就地见 testRemoteLocal。
 
     ScadaRuntime plain;
     plain.setNowMs(1000);
@@ -671,6 +664,106 @@ void testWfLock()
     CHECK(noWf.ok);
     CHECK(noWf.OPERATIONMSG.isEmpty());
     CHECK(runtime.cancel(command).ok);
+}
+
+// 远方/就地（用户 2026-11-17 定）：闭锁 REMOTELOCALLOCK 退出时不拦；投入时按 REMOTELOCALYXID 指的遥信，
+// 远方（合）只收调度来的，就地（分）只收本站的，位置不明一律拒；执行、撤销要与选择同一来源；
+// HTOPERATIONLOG.ORIGSTATION 按来源写。
+void testRemoteLocal()
+{
+    using namespace arp::scada;
+    ScadaRuntime runtime;
+    runtime.setNowMs(1000);
+    SysInfo info = openGate();
+    info.REMOTELOCALLOCK = 1;
+    info.REMOTELOCALYXID = 500;
+    runtime.setSysInfo(info);
+    RtControl row;
+    row.CTRLSIGNALID = 11;
+    row.CONTROLTYPE = 1;
+    runtime.setControl(row);
+    RtDigital position;
+    position.YXSIGNALID = 500;
+    position.REALVALUE = yx_value::Close;
+    runtime.setDigital(position);
+
+    ControlCommand local = closeCmd(11);
+    local.source = command_source::LocalHmi;
+    local.sourceName = zh("操作员站一");
+    ControlCommand ticket = closeCmd(11);
+    ticket.source = command_source::Ticket;
+    ticket.ticketId = 3;
+    ticket.ticketItem = 1;
+    ControlCommand dispatch = closeCmd(11);
+    dispatch.source = command_source::Dispatch;
+    dispatch.sourceChannel = 2;
+    dispatch.sourceName = zh("省调");
+    ControlCommand otherChannel = dispatch;
+    otherChannel.sourceChannel = 3;
+    const ControlCommand legacy = closeCmd(11);
+
+    // 远方：调度的放行，本站人机、操作票、没填来源的都拒；来源照写。
+    const HtOperationLog fromHmi = runtime.select(local);
+    CHECK(!fromHmi.ok);
+    CHECK(fromHmi.OPERATIONRESULT == zh("远方位置，本站不能操作"));
+    CHECK(fromHmi.ORIGSTATION == zh("本站人机（操作员站一）"));
+    const HtOperationLog fromTicket = runtime.select(ticket);
+    CHECK(fromTicket.OPERATIONRESULT == zh("远方位置，本站不能操作"));
+    CHECK(fromTicket.ORIGSTATION == zh("操作票"));
+    const HtOperationLog fromLegacy = runtime.select(legacy);
+    CHECK(fromLegacy.OPERATIONRESULT == zh("远方位置，本站不能操作"));
+    CHECK(fromLegacy.ORIGSTATION == zh("本站人机"));
+    const HtOperationLog fromDispatch = runtime.select(dispatch);
+    CHECK(fromDispatch.ok);
+    CHECK(fromDispatch.ORIGSTATION == zh("调度：省调"));
+
+    // 执行、撤销要与选择同一来源：别的调度通道不能执行、撤销这次选择。
+    CHECK(runtime.execute(otherChannel).OPERATIONRESULT == zh("来源与选择时不一致"));
+    CHECK(runtime.cancel(otherChannel).OPERATIONRESULT == zh("来源与选择时不一致"));
+    CHECK(runtime.controlPhase(11) == control_phase::Selected);
+    CHECK(runtime.execute(dispatch).ok);
+    const HtOperationLog done = runtime.confirm(11, true);
+    CHECK(done.ok);
+    CHECK(done.ORIGSTATION == zh("调度：省调"));
+
+    // 就地：本站的放行，调度的拒；本站选的调度不能撤销。
+    position.REALVALUE = yx_value::Open;
+    runtime.setDigital(position);
+    CHECK(runtime.select(dispatch).OPERATIONRESULT == zh("就地位置，调度不能操作"));
+    CHECK(runtime.select(local).ok);
+    CHECK(runtime.cancel(dispatch).OPERATIONRESULT == zh("来源与选择时不一致"));
+    CHECK(runtime.execute(ticket).OPERATIONRESULT == zh("来源与选择时不一致"));
+    CHECK(runtime.cancel(local).ok);
+    CHECK(runtime.select(ticket).ok);
+    CHECK(runtime.execute(ticket).ok);
+    CHECK(runtime.confirm(11, true).ORIGSTATION == zh("操作票"));
+
+    // 选择之后切到远方：执行被拒，会话仍在，本站可以撤销。
+    CHECK(runtime.select(local).ok);
+    position.REALVALUE = yx_value::Close;
+    runtime.setDigital(position);
+    CHECK(runtime.execute(local).OPERATIONRESULT == zh("远方位置，本站不能操作"));
+    CHECK(runtime.controlPhase(11) == control_phase::Selected);
+    CHECK(runtime.cancel(local).ok);
+
+    // 位置不明：品质无效、没配位置信号，本站和调度都拒。
+    position.STATUS = quality::Invalid;
+    runtime.setDigital(position);
+    CHECK(runtime.select(dispatch).OPERATIONRESULT == zh("远方/就地位置不明"));
+    CHECK(runtime.select(local).OPERATIONRESULT == zh("远方/就地位置不明"));
+    position.STATUS = 0;
+    runtime.setDigital(position);
+    info.REMOTELOCALYXID = 0;
+    runtime.setSysInfo(info);
+    CHECK(runtime.select(local).OPERATIONRESULT == zh("远方/就地位置不明"));
+
+    // 闭锁退出：都不拦。
+    info.REMOTELOCALLOCK = 0;
+    runtime.setSysInfo(info);
+    CHECK(runtime.select(dispatch).ok);
+    CHECK(runtime.cancel(dispatch).ok);
+    CHECK(runtime.select(local).ok);
+    CHECK(runtime.cancel(local).ok);
 }
 
 void testControlDeadlineGatesExecute()
@@ -951,6 +1044,7 @@ int main(int argc, char** argv)
     testControlTimeout();
     testControlPeople();
     testWfLock();
+    testRemoteLocal();
     testControlDeadlineGatesExecute();
     testControlTimer();
     testSetpointAndStep();

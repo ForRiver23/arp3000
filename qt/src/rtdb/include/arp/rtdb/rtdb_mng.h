@@ -160,6 +160,15 @@ enum WfResult {
     WfResultUnavailable = 3  // 五防不可用（五防机超时、断线）
 };
 
+// CommandValue::source 的取值（布局 13 起）：遥控、遥调从哪里来。scada 按它和远方/就地位置放行
+// （SYSINFOTABLE.REMOTELOCALLOCK 投入时：远方只收调度的，就地只收本站的），并写进 HTOPERATIONLOG.ORIGSTATION。
+enum CommandSource {
+    CommandSourceUnknown = 0,   // 没填来源（布局 13 以前的写法）：scada 按本站处理
+    CommandSourceLocalHmi = 1,  // 本站人机：运行主程序上的单项遥控、遥调
+    CommandSourceTicket = 2,    // 本站操作票：票内遥控
+    CommandSourceDispatch = 3   // 调度：前置调度转发通道收到的主站命令
+};
+
 // 遥控命令（命令队列 writeCommand，遥控下行队列 writeControlDown 用同一个记录）。
 // 字段约定只增不改；以后要加字段时在末尾追加并升布局版本。controlStep 起的字段都是进程间消息字段，不是数据库列。
 //   wfResult        WfResult
@@ -170,6 +179,10 @@ enum WfResult {
 //   ticketItem      票内遥控时的项号，单项遥控为 0
 //   requestId       请求编号（布局 12 起）：发起方每写一条命令用 newRequestId() 取一个，scada 写这条请求的结论时带回，
 //                   发起方按它对结论；0 表示没有编号（这样的请求读不到对得上的结论）
+//   source          来源 CommandSource（布局 13 起）
+//   sourcePort      调度来的：调度通道挂接的端口 CFGCOMMPORT.PORTID；本站为 0
+//   sourceChannel   调度来的：调度通道 CFGDIAODU.DIAODUID；本站为 0
+//   sourceName      来源名称，UTF-8，同 operatorName 的截断规则：调度来的是通道名（挂接端口的 PORTNAME），本站可以为空
 // 写命令时整条先值初始化（CommandValue command = CommandValue();），没用到的字段才都是 0。
 struct CommandValue {
     std::int64_t CTRLSIGNALID;
@@ -185,6 +198,10 @@ struct CommandValue {
     std::int64_t ticketId;
     std::int64_t ticketItem;
     std::int64_t requestId;
+    std::int64_t source;
+    std::int64_t sourcePort;
+    std::int64_t sourceChannel;
+    char sourceName[64];
 };
 
 // ControlResult::source 的取值：结果队列里有两种记录。
@@ -253,7 +270,7 @@ struct QueueCursor {
 // 跨进程唯一（同一进程号重新起来时起点不同），不会是 0。线程安全。
 std::int64_t newRequestId();
 
-// 定长文本字段（AckValue::ackPerson、ManualCommand::operatorName、CommandValue 的操作人与监护人）。
+// 定长文本字段（AckValue::ackPerson、ManualCommand::operatorName、CommandValue 的操作人、监护人与来源名称）。
 // copyUtf8Field：UTF-8 文本写进 size 字节的字段，超过 size - 1 字节时在字符边界上截断（不留半个汉字），其余补 0。
 // utf8Field：读出字段里的文本，到第一个 0 为止，没有 0 时取满 size 字节。
 void copyUtf8Field(const std::string &utf8, char *field, std::size_t size);

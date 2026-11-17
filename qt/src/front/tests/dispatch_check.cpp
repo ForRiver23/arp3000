@@ -13,6 +13,7 @@
 //    - 电能召唤回遥脉；
 //    - 遥控经五防（一体化、闭锁投入，规则要求遥信 2102 在分位才能合 7101）：
 //      允许时选择写进命令队列，信号号是 RTCONTROL 的，五防结果为通过、操作人为「调度：合成调度口1」，
+//      来源是调度（挂接端口、调度通道号、通道名），
 //      设备没有结果时超时否定；不允许时立即否定确认，命令队列里没有新命令；
 //    - 起 arp_scada，经人工操作队列（writeManual）真实置数一个遥测、一个遥信，封锁一个遥信：调度一收到 SB 或 BL，
 //      调度二（不带置数标识）收到的同一遥信没有 SB，值都对，都不置 IV；
@@ -622,6 +623,17 @@ bool checkControl(Master& one)
                         .arg(static_cast<qlonglong>(command.wfResult))
                         .arg(static_cast<qlonglong>(command.wfRuleId))
                         .arg(operatorName));
+    }
+    // 来源（实时库布局 13）：调度，挂接端口 11，调度通道 1，名称是通道名。
+    const QString sourceName = QString::fromUtf8(
+        arp::rtdb::utf8Field(command.sourceName, sizeof(command.sourceName)).c_str());
+    if (command.source != arp::rtdb::CommandSourceDispatch || command.sourcePort != 11
+        || command.sourceChannel != 1 || sourceName != QStringLiteral("合成调度口1")) {
+        return fail(QStringLiteral("调度遥控命令的来源 %1、端口 %2、通道 %3 或名称「%4」不对")
+                        .arg(static_cast<qlonglong>(command.source))
+                        .arg(static_cast<qlonglong>(command.sourcePort))
+                        .arg(static_cast<qlonglong>(command.sourceChannel))
+                        .arg(sourceName));
     }
     if (!pumpUntil([&one]() { return one.count(arp::protocol::C_SC_NA_1, kCotActCon, true) >= 1; },
                    kWaitMs)) {

@@ -16,6 +16,9 @@
 //   8  加人工操作队列（manualCapacity、manualOffset），头从 136 字节变为 144 字节；
 //      三张断面槽表的 reserved 改为人工状态 manual（0 无、1 置数、2 封锁）。
 //   9  头的 reserved 改为节点角色 nodeRole（主备节点写，scada 读），大小不变。
+//   10～12 见 README「共享段布局」。
+//   13 遥控命令记录末尾加来源 source、来源端口 sourcePort、调度通道 sourceChannel、来源名称 sourceName，
+//      每条从 208 字节变为 296 字节。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -28,7 +31,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 12u;
+const std::uint32_t kVersion = 13u;
 
 struct ShmHeader {
     std::uint32_t magic;

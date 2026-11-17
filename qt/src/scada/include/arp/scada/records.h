@@ -123,6 +123,26 @@ enum Value {
 };
 }
 
+// 遥控、遥调的来源（取值与实时库命令记录的 CommandSource 相同，scada_process.cpp 里核对）。
+namespace command_source {
+enum Value {
+    Unknown = 0,   // 没填：按本站处理
+    LocalHmi = 1,  // 本站人机
+    Ticket = 2,    // 本站操作票
+    Dispatch = 3   // 调度转发
+};
+}
+
+// 远方/就地位置：SYSINFOTABLE.REMOTELOCALYXID 指的遥信，合（1）为远方、分（0）为就地。
+// 待现场确认这个取值约定，只在 runtime.cpp 的 remoteLocalPosition 一处换算。
+namespace remote_local {
+enum Value {
+    Unknown = 0,  // 没配信号、断面没有这个点、品质无效或不是 0、1
+    Remote = 1,
+    Local = 2
+};
+}
+
 // 人工置数与封锁。取值与实时库的 ManualPointType、ManualAction、ManualState 相同
 // （arp/rtdb/rtdb_mng.h，scada 进程里有编译期核对）；运行库不依赖实时库，所以在这里另写一份。
 namespace manual_point {
@@ -356,7 +376,9 @@ inline double engineerFromRaw(const RtAnalog& row, double raw)
 // 本运行逻辑读取的 SYSINFOTABLE 列。OPERTIMEOUT 单位是秒，库默认 15。
 struct SysInfo {
     qint64 OPERTIMEOUT = 15;
+    // 远方/就地闭锁（REMOTELOCALLOCK）：非 0 为投入，按位置信号（REMOTELOCALYXID）和命令来源放行；0 为退出，不拦。
     qint64 REMOTELOCALLOCK = 0;
+    qint64 REMOTELOCALYXID = 0;
     // 是否有五防（ISWFEXIST）与五防闭锁总开关（WFLOCK）：0 为没有、退出。
     qint64 ISWFEXIST = 0;
     qint64 WFLOCK = 0;
@@ -410,6 +432,11 @@ struct ControlCommand {
     qint64 ticketItem = 0;
     // 请求编号（实时库命令记录的 requestId），scada 写这条请求的结论时带回；0 表示没有编号。
     qint64 requestId = 0;
+    // 来源（command_source）与调度来源的通道号（CFGDIAODU.DIAODUID）、名称（实时库布局 13）。
+    // 远方/就地按来源放行；执行、撤销要与选择同一来源；写进 HTOPERATIONLOG.ORIGSTATION。
+    qint64 source = command_source::Unknown;
+    qint64 sourceChannel = 0;
+    QString sourceName;
 };
 
 // 一个遥控点当前会话（选择到执行结束）的请求信息：给前置回执的结论、装置拒绝选择的记录用。
@@ -417,6 +444,10 @@ struct ControlCommand {
 struct ControlSessionInfo {
     int phase = 0;
     qint64 OPERTYPE = 0;
+    // 开会话的命令的来源，装置拒绝选择时撤销会话要用同一来源。
+    qint64 source = 0;
+    qint64 sourceChannel = 0;
+    QString sourceName;
     QString OPERATORNAME;
     QString SUPERVISORNAME;
     qint64 ticketId = 0;
@@ -484,6 +515,8 @@ struct HtOperationLog {
     qint64 REMOTEID = 0;
     qint64 CTRLSIGID = 0;
     QString CTRLSIGNAME;
+    // 发令来源：本站人机、操作票（带工作站名）或「调度：通道名」，见 runtime.cpp 的 origStationOf。
+    QString ORIGSTATION;
     qint64 CTRLTYPE = 0;
     qint64 OPERTYPE = 0;
     double OPERVALUE = 0;

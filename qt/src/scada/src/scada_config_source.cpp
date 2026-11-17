@@ -166,8 +166,9 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
     for (const auto &control : snapshot.controls) {
         runtime->setControl(toControl(control));
     }
-    // 系统参数：现在只取是否有五防 ISWFEXIST 与五防闭锁 WFLOCK（第一行，空值按 0：没有、退出），
-    // 其余列仍用运行库的缺省值（OPERTIMEOUT 15 秒、操作人与监护人按人机已核对）。
+    // 系统参数：取是否有五防 ISWFEXIST、五防闭锁 WFLOCK、远方/就地闭锁 REMOTELOCALLOCK 与位置信号
+    // REMOTELOCALYXID（第一行，空值按 0：没有、退出、没配），其余列仍用运行库的缺省值
+    // （OPERTIMEOUT 15 秒、操作人与监护人按人机已核对）。
     SysInfo info;
     if (!snapshot.sysInfo.isEmpty()) {
         const auto &sys = snapshot.sysInfo.first();
@@ -176,6 +177,12 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
         }
         if (!sys.isNull(QStringLiteral("WFLOCK"))) {
             info.WFLOCK = sys.row.WFLOCK;
+        }
+        if (!sys.isNull(QStringLiteral("REMOTELOCALLOCK"))) {
+            info.REMOTELOCALLOCK = sys.row.REMOTELOCALLOCK;
+        }
+        if (!sys.isNull(QStringLiteral("REMOTELOCALYXID"))) {
+            info.REMOTELOCALYXID = sys.row.REMOTELOCALYXID;
         }
     }
     runtime->setSysInfo(info);

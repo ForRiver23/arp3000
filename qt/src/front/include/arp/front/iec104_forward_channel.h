@@ -40,6 +40,8 @@ namespace front {
 // 是否允许下发按 arp_wf 的统一规则（五防闭锁 WFLOCK 是总开关，见 wf_convention.h）：
 // 不允许的不写命令，直接否定确认（P/N=1），原因写日志；允许的照实带五防结果、
 // 操作人「调度：通道名」写进实时库命令队列。撤销不经五防，直接写。
+// 命令都带来源（实时库布局 13）：调度、挂接端口 PORTID、调度通道 DIAODUID、通道名；
+// 远方/就地由 scada 按来源判（就地位置时拒调度来的命令），拒绝照样走下面的否定流程。
 // 之后由 scada 与前置的既有流程处理：选择和撤销等设备结果后确认（撤销回 COT 9），
 // 执行写入即确认、结果到达后激活终止。scada 拒绝的（结果队列里 scada 写的结论，只读游标读，不出队）
 // 立即回否定：选择、撤销回否定确认，执行回否定的激活终止。
@@ -68,6 +70,8 @@ public:
     void setWf(wf::Checker* checker, const wf::StateView* view);
     // 调度遥控命令里的操作人：「调度：」加调度通道名（挂接端口的 PORTNAME，没有时用调度通道号）。
     QString operatorName() const;
+    // 命令里的来源名称：调度通道名（同上，不带「调度：」）。
+    QString sourceName() const;
 
 private slots:
     void onNewConnection();
@@ -150,6 +154,7 @@ private:
     wf::Checker* m_wfChecker;
     const wf::StateView* m_wfView;
     QString m_operatorName;
+    QString m_sourceName;
     // 结果队列的只读游标：start 时定在末尾，只看 scada 写的结论，不出队。
     rtdb::QueueCursor m_resultCursor;
     // 正向隔离发送方：正在连的套接字（连上后转入 m_links）、重连定时、下一轮全数据的时间。

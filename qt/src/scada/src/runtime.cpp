@@ -132,6 +132,25 @@ QString ticketText(qint64 ticketId, qint64 ticketItem)
     return ScadaRuntime::tr("操作票 %1 第 %2 项").arg(ticketId).arg(ticketItem);
 }
 
+// 来源没填的按本站人机（实时库布局 13 以前的写法）。
+qint64 normalizedSource(qint64 source)
+{
+    return source == command_source::Unknown ? command_source::LocalHmi : source;
+}
+
+// 发令来源，写 HTOPERATIONLOG.ORIGSTATION：调度来的写「调度：通道名」（没有名字时「调度通道 N」），
+// 本站人机、操作票后面括注发令的工作站名（有的话）。
+QString origStationOf(qint64 source, qint64 channel, const QString& name)
+{
+    if (source == command_source::Dispatch) {
+        return name.isEmpty() ? ScadaRuntime::tr("调度通道 %1").arg(channel)
+                              : ScadaRuntime::tr("调度：%1").arg(name);
+    }
+    const QString kind =
+        source == command_source::Ticket ? ctrlText("操作票") : ctrlText("本站人机");
+    return name.isEmpty() ? kind : ScadaRuntime::tr("%1（%2）").arg(kind, name);
+}
+
 void appendEvents(ScadaEvents* to, const ScadaEvents& from)
 {
     to->cos += from.cos;
@@ -190,6 +209,10 @@ public:
         qint64 ticketId = 0;
         qint64 ticketItem = 0;
         qint64 requestId = 0;
+        // 开会话的命令的来源（来源没填的已按本站人机）：执行、撤销要同一来源，记录写 ORIGSTATION。
+        qint64 source = command_source::LocalHmi;
+        qint64 sourceChannel = 0;
+        QString sourceName;
     };
 
     explicit Private(ScadaRuntime* owner);
@@ -264,6 +287,9 @@ private:
         QString* note) const;
     QString wfVerdict(const RtControl& row, const ControlCommand& command, QString* detail,
         QString* note) const;
+    int remoteLocalPosition() const;
+    QString remoteLocalVerdict(const ControlCommand& command) const;
+    static bool sameSource(const Session& session, const ControlCommand& command);
     HtOperationLog rejectOper(const RtControl& row, const ControlCommand& command, const QString& reason,
         const QString& detail, qint64 when);
     bool takeExpired(qint64 id, qint64 when, HtOperationLog* out);
@@ -867,11 +893,67 @@ QString ScadaRuntime::Private::wfVerdict(const RtControl& row, const ControlComm
     }
 }
 
+// 远方/就地位置：SYSINFOTABLE.REMOTELOCALYXID 指的遥信。合（1）为远方、分（0）为就地（取值约定待现场确认，
+// 只在这里换算）；没配信号、断面没有这个点、品质无效或非当前、值不是 0 或 1 都算不明。
+// 人工置数、封锁的值照用：位置信号可以是人机上置数的虚遥信。
+int ScadaRuntime::Private::remoteLocalPosition() const
+{
+    if (sys.REMOTELOCALYXID <= 0) {
+        return remote_local::Unknown;
+    }
+    const auto it = digitals.constFind(sys.REMOTELOCALYXID);
+    if (it == digitals.constEnd()) {
+        return remote_local::Unknown;
+    }
+    const RtDigital& row = it.value().row;
+    if ((row.STATUS & (quality::Invalid | quality::NonTopical)) != 0) {
+        return remote_local::Unknown;
+    }
+    if (row.REALVALUE == yx_value::Close) {
+        return remote_local::Remote;
+    }
+    if (row.REALVALUE == yx_value::Open) {
+        return remote_local::Local;
+    }
+    return remote_local::Unknown;
+}
+
+// 远方/就地（用户 2026-11-17 定）：SYSINFOTABLE.REMOTELOCALLOCK 是投入/退出开关，退出时都不拦。
+// 投入时：远方位置只收调度来的命令，本站人机与操作票拒「远方位置，本站不能操作」；
+// 就地位置只收本站的，调度来的拒「就地位置，调度不能操作」；位置不明时一律拒「远方/就地位置不明」。
+// 遥控、遥调、设点、急停都按这条。放行返回空串。
+QString ScadaRuntime::Private::remoteLocalVerdict(const ControlCommand& command) const
+{
+    if (sys.REMOTELOCALLOCK == 0) {
+        return QString();
+    }
+    const bool fromDispatch = normalizedSource(command.source) == command_source::Dispatch;
+    switch (remoteLocalPosition()) {
+    case remote_local::Remote:
+        return fromDispatch ? QString() : ctrlText("远方位置，本站不能操作");
+    case remote_local::Local:
+        return fromDispatch ? ctrlText("就地位置，调度不能操作") : QString();
+    default:
+        return ctrlText("远方/就地位置不明");
+    }
+}
+
+// 同一来源：来源一类（没填的按本站人机）；调度的还要同一调度通道。本站不区分工作站。
+bool ScadaRuntime::Private::sameSource(const Session& session, const ControlCommand& command)
+{
+    const qint64 source = normalizedSource(command.source);
+    if (source != session.source) {
+        return false;
+    }
+    return source != command_source::Dispatch || command.sourceChannel == session.sourceChannel;
+}
+
 QString ScadaRuntime::Private::rejectReason(const RtControl& row, const ControlCommand& command,
     QString* detail, QString* note) const
 {
-    if (sys.REMOTELOCALLOCK != 0) {
-        return ctrlText("就地闭锁");
+    const QString remoteLocal = remoteLocalVerdict(command);
+    if (!remoteLocal.isEmpty()) {
+        return remoteLocal;
     }
     const QString wf = wfVerdict(row, command, detail, note);
     if (!wf.isEmpty()) {
@@ -931,6 +1013,8 @@ HtOperationLog ScadaRuntime::Private::makeOper(const RtControl* row, const Contr
     log.ok = ok;
     log.LOCALID = ++operSeq;
     log.CTRLSIGID = command.CTRLSIGNALID;
+    log.ORIGSTATION =
+        origStationOf(normalizedSource(command.source), command.sourceChannel, command.sourceName);
     log.OPERTYPE = command.OPERTYPE;
     if (row) {
         log.CTRLSIGNAME = row->CTRLSIGNALNAME;
@@ -974,6 +1058,7 @@ HtOperationLog ScadaRuntime::Private::makeSessionOper(const Session& session, bo
     log.LOCALID = ++operSeq;
     log.CTRLSIGID = session.CTRLSIGNALID;
     log.CTRLSIGNAME = session.CTRLSIGNAME;
+    log.ORIGSTATION = origStationOf(session.source, session.sourceChannel, session.sourceName);
     log.CTRLTYPE = session.CTRLTYPE;
     log.OPERTYPE = session.OPERTYPE;
     log.OPERVALUE = session.OPERVALUE;
@@ -1040,6 +1125,9 @@ HtOperationLog ScadaRuntime::Private::select(const ControlCommand& command)
     session.ticketId = command.ticketId;
     session.ticketItem = command.ticketItem;
     session.requestId = command.requestId;
+    session.source = normalizedSource(command.source);
+    session.sourceChannel = command.sourceChannel;
+    session.sourceName = command.sourceName;
     sessions.insert(command.CTRLSIGNALID, session);
     it.value().OPERTYPE = command.OPERTYPE;
     reschedule();
@@ -1060,6 +1148,10 @@ HtOperationLog ScadaRuntime::Private::execute(const ControlCommand& command)
     auto sessionIt = sessions.find(command.CTRLSIGNALID);
     if (sessionIt == sessions.end() || sessionIt.value().phase != control_phase::Selected) {
         return makeOper(&it.value(), command, false, ctrlText("未选择"), when);
+    }
+    // 执行要与选择同一来源（同一类来源；调度的还要同一通道），不能由别处执行这里选的遥控。
+    if (!sameSource(sessionIt.value(), command)) {
+        return makeOper(&it.value(), command, false, ctrlText("来源与选择时不一致"), when);
     }
     if (sessionIt.value().OPERTYPE != command.OPERTYPE) {
         return makeOper(&it.value(), command, false, ctrlText("操作类型不一致"), when);
@@ -1099,8 +1191,12 @@ HtOperationLog ScadaRuntime::Private::cancel(const ControlCommand& command)
     }
     auto it = controlRows.find(command.CTRLSIGNALID);
     const RtControl* row = it == controlRows.end() ? 0 : &it.value();
-    if (!sessions.contains(command.CTRLSIGNALID)) {
+    const auto sessionIt = sessions.constFind(command.CTRLSIGNALID);
+    if (sessionIt == sessions.constEnd()) {
         return makeOper(row, command, false, ctrlText("未选择"), when);
+    }
+    if (!sameSource(sessionIt.value(), command)) {
+        return makeOper(row, command, false, ctrlText("来源与选择时不一致"), when);
     }
     sessions.remove(command.CTRLSIGNALID);
     reschedule();
@@ -1142,6 +1238,9 @@ bool ScadaRuntime::Private::controlSession(qint64 id, ControlSessionInfo* out) c
     const Session& session = it.value();
     out->phase = session.phase;
     out->OPERTYPE = session.OPERTYPE;
+    out->source = session.source;
+    out->sourceChannel = session.sourceChannel;
+    out->sourceName = session.sourceName;
     out->OPERATORNAME = session.OPERATORNAME;
     out->SUPERVISORNAME = session.SUPERVISORNAME;
     out->ticketId = session.ticketId;

@@ -6,6 +6,7 @@
 #include "arp/wf/wf_config.h"
 
 #include <QCoreApplication>
+#include <QSysInfo>
 
 #include <cstdint>
 #include <vector>
@@ -83,6 +84,12 @@ bool RtdbControlWriter::write(const wf::ControlOrder &order, qint64 controlStep,
                         sizeof(command.supervisorName));
     command.ticketId = order.ticketId;
     command.ticketItem = order.ticketItem;
+    // 来源：票内遥控是操作票，其余是本站人机。来源名称记本机名，
+    // 操作记录（HTOPERATIONLOG.ORIGSTATION）里能看出是哪台工作站。
+    // scada 按来源判远方/就地（远方位置时拒本站的命令）。
+    command.source = order.ticketId != 0 ? rtdb::CommandSourceTicket : rtdb::CommandSourceLocalHmi;
+    rtdb::copyUtf8Field(QSysInfo::machineHostName().toUtf8().toStdString(), command.sourceName,
+                        sizeof(command.sourceName));
     const rtdb::WriteStatus status = rtdb::RtdbMng::instance().writeCommand(command);
     if (status == rtdb::kOk) {
         return true;

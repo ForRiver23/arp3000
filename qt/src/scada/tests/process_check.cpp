@@ -560,6 +560,19 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
            && waitForToken(scada, QByteArrayLiteral("ARP_READY"), &output, kStartTimeoutMs);
 }
 
+// 换配置后重启 scada：先请它退出，等不到就强制结束，确认旧进程不在了才起新的。
+// Windows 上 terminate 只发 WM_CLOSE，控制台程序收不到；不等它结束就起新的，会有两个 scada 抢命令队列。
+bool restartScada(QProcess *scada, const Paths &paths, const QString &iniPath,
+                  const QString &instance)
+{
+    scada->terminate();
+    if (!scada->waitForFinished(5000)) {
+        scada->kill();
+        scada->waitForFinished(5000);
+    }
+    return scada->state() == QProcess::NotRunning && startScada(scada, paths, iniPath, instance);
+}
+
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
 // 遥脉：前置 writeYm 写 300 条累计量（多于缺省 256 的队列深度），scada 取空遥脉队列，
 // 前置才能一直写进去；断面是最后一条，队列最后为空。
@@ -959,9 +972,7 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
                                      &error),
                "wf: rule 77 and its warning added in the temporary database");
     const auto restart = [&](const char *name) {
-        scada->terminate();
-        scada->waitForFinished(5000);
-        expectTrue(startScada(scada, paths, iniPath, instance), name);
+        expectTrue(restartScada(scada, paths, iniPath, instance), name);
     };
     restart("wf: scada restarted with five-prevention and the lock on");
 
@@ -1068,6 +1079,84 @@ void scenarioWfLock(RtdbMng &front, arp::db::Database *verifier, QProcess *scada
                                            "OPERATIONMSG = '操作票 8 第 1 项'"))
                == plainBefore + 1;
     }, kWaitMs), "wf: without five-prevention the row has no five-prevention remark");
+}
+
+// 远方/就地（用户 2026-11-17 定）：库里投入远方/就地闭锁 REMOTELOCALLOCK、位置信号 REMOTELOCALYXID 指向一个
+// 遥信，scada 重启后按命令来源放行：位置信号合（远方）时只下发调度来的，分（就地）时只下发本站的；
+// HTOPERATIONLOG.ORIGSTATION 记发令来源。
+void scenarioRemoteLocal(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                         const Paths &paths, const QString &iniPath, const QString &instance,
+                         qint64 ctrlId, qint64 positionId)
+{
+    QString error;
+    expectTrue(verifier->exec(QStringLiteral("UPDATE SYSINFOTABLE SET ISWFEXIST = 0, WFLOCK = 0, "
+                                             "REMOTELOCALLOCK = 1, REMOTELOCALYXID = %1")
+                                  .arg(positionId),
+                              &error),
+               "remote/local: lock on with a position signal in the temporary database");
+    expectTrue(restartScada(scada, paths, iniPath, instance),
+               "remote/local: scada restarted with the lock on");
+    qint64 when = 1700000300000LL;
+    const auto position = [&](double value, const char *name) {
+        when += 1000;
+        expectStatus(front.writeYx(DigitalValue{positionId, value, 0, when, 0}), kOk, name);
+        // scada 取空遥信队列之后，运行库里的位置才是新的；再等一轮循环。
+        expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs), name);
+        QThread::msleep(200);
+    };
+    const auto send = [&front, ctrlId](qint64 step, qint64 source) {
+        CommandValue command = makeCommand(ctrlId, 0, 1, 1.0, step);
+        command.wfResult = arp::rtdb::WfResultPassed;
+        command.source = source;
+        if (source == arp::rtdb::CommandSourceDispatch) {
+            command.sourcePort = 11;
+            command.sourceChannel = 1;
+            arp::rtdb::copyUtf8Field("合成调度", command.sourceName, sizeof(command.sourceName));
+        } else {
+            arp::rtdb::copyUtf8Field("操作员站", command.sourceName, sizeof(command.sourceName));
+        }
+        return front.writeCommand(command) == kOk;
+    };
+    const auto logged = [verifier, ctrlId](const QString &where) {
+        return waitUntil([&]() {
+            return countOf(verifier, QStringLiteral("HTOPERATIONLOG"),
+                           QStringLiteral("CTRLSIGID = %1 AND %2").arg(ctrlId).arg(where))
+                   >= 1;
+        }, kWaitMs);
+    };
+    CommandValue down = CommandValue();
+    const auto sentDown = [&](qint64 step) {
+        return waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+               && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlId
+               && down.controlStep == step;
+    };
+
+    // 远方：本站人机的拒，不下发；调度的下发，记录写「调度：通道名」。
+    position(1.0, "remote/local: position switched to remote");
+    expectTrue(send(1, arp::rtdb::CommandSourceLocalHmi), "remote/local: local select queued");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '远方位置，本站不能操作' AND "
+                                     "ORIGSTATION = '本站人机（操作员站）'")),
+               "remote/local: remote position refuses the local select and logs its origin");
+    expectEq(front.controlDownCount(), 0, "remote/local: the refused local select is not sent down");
+    expectTrue(send(1, arp::rtdb::CommandSourceDispatch), "remote/local: dispatch select queued");
+    expectTrue(sentDown(1), "remote/local: remote position sends the dispatch select down");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '选择成功' AND ORIGSTATION = '调度：合成调度'")),
+               "remote/local: the dispatch select row records the dispatch channel");
+    expectTrue(send(3, arp::rtdb::CommandSourceDispatch) && sentDown(3),
+               "remote/local: the dispatch cancel is sent down");
+
+    // 就地：调度的拒，本站的下发。
+    position(0.0, "remote/local: position switched to local");
+    expectTrue(send(1, arp::rtdb::CommandSourceDispatch), "remote/local: dispatch select queued");
+    expectTrue(logged(QStringLiteral("OPERATIONRESULT = '就地位置，调度不能操作' AND "
+                                     "ORIGSTATION = '调度：合成调度'")),
+               "remote/local: local position refuses the dispatch select");
+    expectEq(front.controlDownCount(), 0,
+             "remote/local: the refused dispatch select is not sent down");
+    expectTrue(send(1, arp::rtdb::CommandSourceLocalHmi) && sentDown(1),
+               "remote/local: local position sends the local select down");
+    expectTrue(send(3, arp::rtdb::CommandSourceLocalHmi) && sentDown(3),
+               "remote/local: the local cancel is sent down");
 }
 
 void printUsage()
@@ -1280,6 +1369,12 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioWfLock(front, &verifier, &scada, paths, iniPath, instance, ctrlId, yxId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        // 位置信号用最后一个遥信，不碰前面场景用的那个（只有一个遥信时只好共用）。
+        const qint64 positionId = digital.last().first().toLongLong();
+        scenarioRemoteLocal(front, &verifier, &scada, paths, iniPath, instance, ctrlId,
+                            positionId);
     }
 
     front.close();

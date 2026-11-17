@@ -779,6 +779,11 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
                    scada.commands.at(0).supervisorName,
                    sizeof(scada.commands.at(0).supervisorName))) == QStringLiteral("值班乙"),
            QStringLiteral("实时库：命令队列里的命令带五防结果和监护人"));
+    expect(scada.commands.size() == 2 &&
+               scada.commands.at(0).source == arp::rtdb::CommandSourceLocalHmi &&
+               scada.commands.at(1).source == arp::rtdb::CommandSourceLocalHmi &&
+               scada.commands.at(0).sourcePort == 0 && scada.commands.at(0).sourceChannel == 0,
+           QStringLiteral("实时库：单项遥控的命令来源是本站人机"));
 
     // 同一遥控两个对话框先后选择：先到的被接受（返校成功），后到的被拒「已在选择或执行」，
     // 各自按请求编号拿到自己的结论，不会把对方的当成自己的。
@@ -847,9 +852,11 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
            QStringLiteral("实时库：执行结论回到操作票，票完成：") + window.summary() + error);
     bool ticketFields = false;
     for (int i = 0; i < scada.commands.size(); ++i) {
-        ticketFields = ticketFields || (scada.commands.at(i).ticketId == done &&
-                                        scada.commands.at(i).ticketItem == 1 &&
-                                        scada.commands.at(i).controlStep == controlStepExecute());
+        ticketFields =
+            ticketFields ||
+            (scada.commands.at(i).ticketId == done && scada.commands.at(i).ticketItem == 1 &&
+             scada.commands.at(i).controlStep == controlStepExecute() &&
+             scada.commands.at(i).source == arp::rtdb::CommandSourceTicket);
     }
     int archived = 0;
     const QList<arp::WFHISTORYTICKET> history = window.history();
@@ -862,7 +869,8 @@ void checkRtdb(Rig *rig, const QString &rtdbmng) {
                         : 0;
     }
     expect(ticketFields && archived == 2,
-           QStringLiteral("实时库：执行命令带票号项号，两张票都归档（%1）").arg(archived));
+           QStringLiteral("实时库：执行命令带票号项号、来源是操作票，两张票都归档（%1）")
+               .arg(archived));
     rig->service.setWriter(rig->writer.get());
     rig->service.setResults(&rig->results);
 }

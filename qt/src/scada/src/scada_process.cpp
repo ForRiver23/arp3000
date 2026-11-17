@@ -63,6 +63,14 @@ static_assert(static_cast<int>(rtdb::WfResultUnchecked) == static_cast<int>(wf_r
                          == static_cast<int>(wf_result::Unavailable),
               "five-prevention results differ between rtdb and scada");
 
+static_assert(static_cast<int>(rtdb::CommandSourceUnknown) == static_cast<int>(command_source::Unknown)
+                  && static_cast<int>(rtdb::CommandSourceLocalHmi)
+                         == static_cast<int>(command_source::LocalHmi)
+                  && static_cast<int>(rtdb::CommandSourceTicket) == static_cast<int>(command_source::Ticket)
+                  && static_cast<int>(rtdb::CommandSourceDispatch)
+                         == static_cast<int>(command_source::Dispatch),
+              "command sources differ between rtdb and scada");
+
 // 写进库的文字（HTOPERATIONLOG、事件名）。
 QString processText(const char *source)
 {
@@ -922,6 +930,11 @@ void ScadaProcess::handleCommand(const rtdb::CommandValue &command)
     control.ticketId = command.ticketId;
     control.ticketItem = command.ticketItem;
     control.requestId = command.requestId;
+    // 来源（布局 13）：远方/就地按它放行，执行、撤销要与选择同一来源，写 HTOPERATIONLOG.ORIGSTATION。
+    control.source = command.source;
+    control.sourceChannel = command.sourceChannel;
+    control.sourceName = QString::fromUtf8(
+        rtdb::utf8Field(command.sourceName, sizeof(command.sourceName)).c_str());
 
     HtOperationLog log;
     switch (static_cast<int>(command.controlStep)) {
@@ -990,6 +1003,9 @@ void ScadaProcess::handleResult(const rtdb::ControlResult &result)
         control.ticketId = session.ticketId;
         control.ticketItem = session.ticketItem;
         control.requestId = session.requestId;
+        control.source = session.source;
+        control.sourceChannel = session.sourceChannel;
+        control.sourceName = session.sourceName;
         HtOperationLog log = m_runtime.cancel(control);
         if (log.ok) {
             log.ok = false;

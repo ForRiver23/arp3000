@@ -137,13 +137,14 @@ void ScadaEventStore::addOperation(const HtOperationLog &row)
 {
     m_statements << insertRow(
         "HTOPERATIONLOG",
-        QStringList() << "LOCALID" << "REMOTEID" << "CTRLSIGID" << "CTRLSIGNAME" << "CTRLTYPE"
-                      << "OPERTYPE" << "OPERVALUE" << "STARTTIME" << "OPERATORNAME"
+        QStringList() << "LOCALID" << "REMOTEID" << "CTRLSIGID" << "CTRLSIGNAME" << "ORIGSTATION"
+                      << "CTRLTYPE" << "OPERTYPE" << "OPERVALUE" << "STARTTIME" << "OPERATORNAME"
                       << "SUPERVISORNAME" << "OPERATIONMSG" << "OPERATIONRESULT" << "FLAGACK",
         QList<DbParam>() << DbParam::integerParam(row.LOCALID)
                          << DbParam::integerParam(row.REMOTEID)
                          << DbParam::integerParam(row.CTRLSIGID)
-                         << DbParam::text(row.CTRLSIGNAME) << DbParam::integerParam(row.CTRLTYPE)
+                         << DbParam::text(row.CTRLSIGNAME) << optionalText(row.ORIGSTATION)
+                         << DbParam::integerParam(row.CTRLTYPE)
                          << DbParam::integerParam(row.OPERTYPE)
                          << DbParam::realParam(row.OPERVALUE) << dateTime(row.STARTTIME)
                          << optionalText(row.OPERATORNAME) << optionalText(row.SUPERVISORNAME)

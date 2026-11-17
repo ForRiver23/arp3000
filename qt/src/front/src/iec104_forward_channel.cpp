@@ -51,6 +51,7 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
       m_wfChecker(nullptr),
       m_wfView(nullptr),
       m_operatorName(),
+      m_sourceName(),
       m_resultCursor(),
       m_connecting(0),
       m_reconnectTimer(),
@@ -65,6 +66,7 @@ Iec104ForwardChannel::Iec104ForwardChannel(const PortConfig& config, rtdb::RtdbM
         m_config.channelName.isEmpty()
             ? tr("调度通道 %1").arg(static_cast<qlonglong>(m_config.DIAODUID))
             : m_config.channelName;
+    m_sourceName = name;
     m_operatorName = tr("调度：%1").arg(name);
 }
 
@@ -135,6 +137,11 @@ void Iec104ForwardChannel::setWf(wf::Checker* checker, const wf::StateView* view
 QString Iec104ForwardChannel::operatorName() const
 {
     return m_operatorName;
+}
+
+QString Iec104ForwardChannel::sourceName() const
+{
+    return m_sourceName;
 }
 
 quint16 Iec104ForwardChannel::listenPort() const
@@ -676,6 +683,12 @@ void Iec104ForwardChannel::onWfChecked(QTcpSocket* socket,
     filled.ticketItem = order.ticketItem;
     // 请求编号：scada 写这条请求的结论时带回，等待项按它对上（同一遥控同时有别的请求也不会对错）。
     filled.requestId = rtdb::newRequestId();
+    // 来源：scada 按它判远方/就地（就地位置时拒调度来的命令），并写进 HTOPERATIONLOG.ORIGSTATION。
+    filled.source = rtdb::CommandSourceDispatch;
+    filled.sourcePort = m_config.port.PORTID;
+    filled.sourceChannel = m_config.DIAODUID;
+    rtdb::copyUtf8Field(m_sourceName.toUtf8().toStdString(), filled.sourceName,
+                        sizeof(filled.sourceName));
     if (m_db->writeCommand(filled) != rtdb::kOk) {
         session->confirmCommand(command, false, now, &frames);
         writeFrames(socket, frames);
