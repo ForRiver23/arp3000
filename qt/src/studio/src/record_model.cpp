@@ -13,12 +13,7 @@ namespace studio {
 
 RecordModel::RecordModel(RecordBuffer *buffer, QUndoStack *undo, QObject *parent)
     : QAbstractTableModel(parent), m_buffer(buffer), m_undo(undo), m_editable(false) {
-    const TableDef *def = buffer->definition();
-    for (int i = 0; def != nullptr && i < def->columns.size(); ++i) {
-        if (def->columns.at(i).kind != ColumnKind::Blob) {
-            m_columns.append(i);
-        }
-    }
+    resetColumns(QStringList());
     connect(buffer, &RecordBuffer::cellUpdated, this, &RecordModel::onCellUpdated);
     connect(buffer, &RecordBuffer::aboutToInsert, this, &RecordModel::onAboutToInsert);
     connect(buffer, &RecordBuffer::inserted, this, &RecordModel::onInserted);
@@ -42,6 +37,35 @@ void RecordModel::setEditable(bool editable) {
 
 bool RecordModel::isEditable() const {
     return m_editable;
+}
+
+void RecordModel::setColumns(const QStringList &columns, const QHash<QString, QString> &titles) {
+    beginResetModel();
+    resetColumns(columns);
+    m_titles = titles;
+    endResetModel();
+}
+
+void RecordModel::resetColumns(const QStringList &columns) {
+    m_columns.clear();
+    const TableDef *def = m_buffer->definition();
+    if (def == nullptr) {
+        return;
+    }
+    if (columns.isEmpty()) {
+        for (int i = 0; i < def->columns.size(); ++i) {
+            if (def->columns.at(i).kind != ColumnKind::Blob) {
+                m_columns.append(i);
+            }
+        }
+        return;
+    }
+    for (int i = 0; i < columns.size(); ++i) {
+        const int c = def->indexOf(columns.at(i));
+        if (c >= 0 && def->columns.at(c).kind != ColumnKind::Blob && !m_columns.contains(c)) {
+            m_columns.append(c);
+        }
+    }
 }
 
 int RecordModel::tableColumn(int section) const {
@@ -115,7 +139,7 @@ QVariant RecordModel::headerData(int section, Qt::Orientation orientation, int r
     }
     const QString name = columnName(section);
     if (role == Qt::DisplayRole) {
-        return columnLabel(name);
+        return m_titles.value(name, columnLabel(name));
     }
     if (role == Qt::ToolTipRole) {
         return name;

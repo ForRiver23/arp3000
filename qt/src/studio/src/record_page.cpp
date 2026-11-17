@@ -142,6 +142,9 @@ RecordGrid *RecordPage::addGrid(const RecordGridSpec &spec) {
     }
     RecordGrid *grid = new RecordGrid(buffer, m_undo, m_tabs);
     grid->setRowDefaults(defaults);
+    if (!spec.columns.isEmpty() || !spec.columnTitles.isEmpty()) {
+        grid->setColumns(spec.columns, spec.columnTitles);
+    }
     grid->setEditable(isEditable());
     m_buffers.append(buffer);
     m_grids.append(grid);

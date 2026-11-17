@@ -8,7 +8,7 @@
 | --- | --- |
 | `arp_studio_core` | 静态库：页面接口（`ConfigPage`、`NavigatorSection`、`StudioRegistry`、`StudioContext`、`MessageLog`）、外框 `StudioWindow` 与程序装配 `StudioApp`（按 `StudioProduct` 区分组态工具、系统维护）、截图和版面检查的共用部分（`studio_snapshot.h`）、配置库缓存 `StudioStore` 与通用数据页（`RecordPage`、`RecordGrid`、`ParamForm`、`NavigatorTree`），以及本库的分区：`registerStudio`（数据库组态、程序化操作组态）、`registerMaintenance`（系统维护，给 `arp_maint`） |
 | `arp_studio` | 产品程序。`src/studio_modules.cpp` 的 `studioProduct()` 显式调用各模块的 `registerStudio` |
-| ctest `studio_frame` | `arp_studio --check`：外框、工具条只显示图标且悬停有文字、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、任务栏登录共享 |
+| ctest `studio_frame` | `arp_studio --check`：外框、工具条只显示图标且悬停有文字、每类页面、只读与登录、撤销、关闭询问、保存、信息输出定位、画面编辑、模板文件、二次设备模板列表（只列四列、双击打开）与模板页（按种类分页签，每页只列本模板该类的点）、任务栏登录共享 |
 | ctest `studio_layout_1k100 … studio_layout_2k150` | `arp_studio --layout-check <宽x高>`：1920x1080、2560x1440 在 100%、125%、150% 缩放下打开各类页，逐页做版面检查（`arp_ui::LayoutAudit`：文字放得下、工具条不溢出、表格格子不截短） |
 | ctest `studio_sqlite` | `arp_studio --check-db <arp_db_sqlite> <01_schema.sql>`：临时库上接库、读回、增删改、点表页写回、模板点表不建表；示例数据与合成主接线图逐点核对（见下） |
 
@@ -46,7 +46,8 @@
 
 | 前缀 | 页 |
 | --- | --- |
-| `db.model:<UNITMODELID>` | 二次设备模板：模板参数、只读模板点表、导出模板、从文件替换点表 |
+| `db.models` | 二次设备模板列表（导航「二次设备模板配置」）：一个模板一行，只列装置型号 `UNITMODELNAME`、装置型号id `UNITMODELID`、单元类型 `UNITTYPE`、装置厂家 `COMPANYNAME`（用户 2026-11-17），其余列在记录详情和右侧属性里；双击不能编辑的格子打开模板页 |
+| `db.model:<UNITMODELID>` | 二次设备模板：模板参数、按种类分页签的只读模板点表（见下）、导出模板、从文件替换点表 |
 | `db.sys:<which>` | 系统参数表单：`system` `server` `client` `relay` `wf` `wfcomm`、`wfrun`（五防运行参数） |
 | `db.node:<NODEID>` | 网络配置的节点参数 |
 | `db.site:<SITEID>` `db.bay:<BAYID>` `db.unit:<UNITID>` | 厂站、间隔、装置（装置参数与遥测、遥信、遥控、遥脉、遥设五张点表） |
@@ -56,6 +57,32 @@
 | `comm.node` `comm.port` `comm.host` `comm.dd` | 通讯组态（`arp_commcfg_studio`） |
 
 信息输出的对象键：`表名:主键` 定位点表的行，`表名#列名` 定位参数表单的一项，画面页用图元 id。
+
+## 二次设备模板页的页签
+
+模板点表是以模板名为表名的一张宽表（结构见 `src/schema_tables.inc` 的 `kUNITMODELPOINTS`，导出里的
+`后台AGVC_1`、`升压站数据`、`通讯机虚装置模板`、`虚装置模版`、`远景风机scada数据` 五张同结构），每个模板一张，
+表里只有本模板的点，所以「按模板过滤」就是读这个模板自己的表。结构里没有按 `UNITMODELID` 分种类的模型表。
+一行是一个点号 `ID`，同一行可以同时定义几类点；页签按列名前缀分（`src/unit_model.cpp` 的 `modelPointKinds()`），
+判断列不空的行才列进该页。61850 映射和扩展信息这类列只在有内容时列出。
+
+| 页签 | 判断列 | 列 |
+| --- | --- | --- |
+| 遥测 | `YCTYPE` | `YC*`（含 `YCZFB1SCALE`～`YCZFB4SCALE`、`YCDDSQ`、`YCEXTINFO`） |
+| 遥信 | `YXTYPE` | `YX*`、`ALWAYSONOFF` |
+| 遥控 | `YKTYPE` | `YK*` |
+| 遥调 | `YSTYPE` | `YS*`（遥设，生成到 `ARPSET`） |
+| 遥脉 | `YMTYPE` | `YM*` |
+| 事件 | `EVENTTYPENAME` | `EVENT*` |
+| 保护测量值 | `MEASURETYPENAME` | `MEASURE*`、`BHYCEXTINFO` |
+| 软压板 | `SOFTSWITCHNAME` | `SOFTSWITCH*` |
+| 定值 | `DEFTYPENAME` | `DEF*`、`DZEXTINFO` |
+| 录波通道 | `ACCNAME` | `ACC*` |
+| CPU 地址 | `CPUADR` 或 `CPUNAME` | `CPUADR`、`CPUNAME` |
+| 装置信息 | `UNITINFONAME61850` 或 `UNITINFOREF61850` | `UNITINFO*61850` |
+
+五类遥测遥信等的判断列与「按模板生成点表」相同，页签里列的正是新建装置时会生成的点。其余几类取该类的名称列
+（`VARCHAR2(480)`）判断，不拿数字列判断。
 
 ## 二次设备模板文件
 
@@ -76,6 +103,10 @@ UTF-8 文本，导出和导入共用：
 ## 推断（待查证）
 
 - **按模板生成点表**：模板点表一行是一个点号（`ID`），某类点的类型列不空就生成该类的一个点：`YCTYPE` → `RTANALOG`、`YXTYPE` → `RTDIGITAL`、`YKTYPE` → `RTCONTROL`、`YSTYPE` → `ARPSET`、`YMTYPE` → `RTPOWER`；点号写 `POINTID`；名称是「装置名 + 属性名」（遥测取 `YCPROPERTYNAME`，遥设取 `YSNAME`，其余用「遥信 3」之类）。另外按同前缀的列照抄：`YCSCOPE`→`SCOPE`、`YCSCALE`→`SCALE`、`YCFUN`/`YCINF`/`YCCPUADR`→`FUN`/`INF`/`CPUADR`，遥信同理。新建装置前在对话框里预览生成的点数。
+- **模板点表的分组**：各类点占哪些列按列名前缀整理（上节的表）。`ACC*` 是录波通道（IEC 60870-5-103 扰动数据里
+  `ACC` 是实际通道号，另有 `ACCPHASE` 相别），`DEF*` 是定值（与 `HTRLYSETTINGLOG` 的 `DEFGROUP`、`DEFTYPENAME`
+  同名），`DZEXTINFO` 是定值扩展、`BHYCEXTINFO` 是保护遥测扩展；`MEASUREUNITID`、`DEFUNITID`、`ACCUNITID`
+  与同组的系数列成对，按量纲单位理解，界面上叫「单位」。
 - 系统参数各项的名称、单位、取值范围按 NS3000 组态工具的对话框整理（`src/param_spec.cpp`）；下拉框的取值按下拉顺序取 0、1、2……。
 - 角色映射与 `arp::operate::DbUserDirectory` 相同（见 `qt/src/operate/users/README.md`）。
 
@@ -83,6 +114,13 @@ UTF-8 文本，导出和导入共用：
 
 - `WFSYSINFO` 没有主键，`StudioStore` 按主键读写，五防系统参数里这张表没有做成表单。
 - `CFGSIGNMODEL`、`YCDDSCOPEMODEL` 是否属于二次设备模板没有查证，模板页不列它们。
+- 模板页要的十四类里，**谐波系数**、**保留参数**在模板点表里没有对应的列，不列这两个页签、不编列。
+  模板本身的备用列 `CFGUNITMODEL.RES1`～`RES5`、`RES`、`RESINFO` 在「模板参数」里。
+- 模板点表里不属于这十二个页签的列不在页签里显示：自检 `SELFCHECK*`、`ZJEXTINFO`，故障类型 `FAULTTYPEID`、
+  `FAULTTYPENAME`，顺控 `SEQOPRESULT*61850`、`SEQRWOBJECT*`，`CMDERRORCODEREF61850`，`SJEXTINFO`。导出、
+  导入的模板文件仍带全部 147 列。
+- 模板点表在页上只读（改点表走导出、改好后从文件替换）。同一行可以同时定义几类点，在某一类的页签里增删行
+  要先定下按类清列还是删整行，还没做。
 - 导入模板时，库里必须已经有以模板名为名的点表：按「不新建表」的规定，没有就报错、不建表。新建空模板也一样，点表要在库里另行建好。
 - 通讯组态里 `CFGHOST` 按 `NODEALIAID` 挂在节点下（列上看不出别的归属）；转发表拖入信号时 `SIGTYPE` 留空（数值约定没有查到，见 `qt/src/front/README.md`）。
 

@@ -960,16 +960,16 @@ QString columnLabel(const QString& column) {
         return StudioUi::tr("组权限");
     }
     if (column == QLatin1String("UNITMODELNAME")) {
-        return StudioUi::tr("模板名称");
+        return StudioUi::tr("装置型号");
     }
     if (column == QLatin1String("UNITTYPE")) {
-        return StudioUi::tr("装置类型");
+        return StudioUi::tr("单元类型");
     }
     if (column == QLatin1String("VIRTUALFLAG")) {
         return StudioUi::tr("虚装置标志");
     }
     if (column == QLatin1String("COMPANYNAME")) {
-        return StudioUi::tr("生产厂家");
+        return StudioUi::tr("装置厂家");
     }
     if (column == QLatin1String("SERVERNAME61850")) {
         return StudioUi::tr("61850 服务名");

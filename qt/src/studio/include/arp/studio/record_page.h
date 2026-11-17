@@ -8,6 +8,7 @@
 #include <QList>
 #include <QPair>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QAction;
@@ -34,6 +35,10 @@ struct RecordGridSpec {
     QList<QPair<QString, QString> > extraFilters;
     /* 新增行时的缺省列值，例如装置页给 SITEID、BAYID。过滤列的取值自动带上。 */
     QHash<QString, QString> defaults;
+    /* 只列这几列（原列名，按给出的顺序）；空时列出全部。记录详情和右侧属性仍列全部列。 */
+    QStringList columns;
+    /* 列标题（键是原列名），覆盖通用的中文列名。 */
+    QHash<QString, QString> columnTitles;
 };
 
 /* 一个参数表单页签：table 里主键为 key 的那一行；key 为空时取表的第一行。 */

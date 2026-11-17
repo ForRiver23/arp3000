@@ -1,6 +1,7 @@
 #include "database_pages.h"
 
 #include "arp/studio/param_spec.h"
+#include "arp/studio/record_grid.h"
 #include "arp/studio/record_page.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_context.h"
@@ -8,16 +9,17 @@
 #include "arp/studio/studio_store.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
+#include "arp/ui/widgets.h"
 #include "column_labels.h"
 #include "studio_ui.h"
 #include "unit_model.h"
 
 #include <QAction>
 #include <QFileDialog>
-#include <QHeaderView>
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 namespace arp {
 namespace studio {
@@ -52,13 +54,26 @@ QString cellOf(const StudioStore *store, const QString &table, const QString &ke
     return row < 0 ? QString() : store->cell(table, row, column);
 }
 
-/* 二次设备模板页：模板参数（CFGUNITMODEL 一行）和只读的模板点表，可以导出导入。 */
+/* 模板点表的一个页签：一类点（遥测、遥信……），只读表格。page 是页签本身，边距同记录页的表格。 */
+struct ModelPointTab {
+    ModelPointKind kind;
+    QStandardItemModel *model;
+    QTableView *view;
+    QWidget *page;
+};
+
+/*
+ * 二次设备模板页：模板参数（CFGUNITMODEL 一行，可编辑，与其他记录页一样经撤销栈、统一保存）
+ * 和模板点表。
+ * 模板点表是以模板名（UNITMODELNAME）为表名的一张宽表，每个模板一张，表里只有本模板的点；
+ * 按 modelPointKinds() 分到遥测、遥信……各页签，每页只列该类点的行和列，只读。
+ * 改点表走「导出模板」改好后「从文件替换点表」。
+ */
 class UnitModelPage : public RecordPage {
 public:
     UnitModelPage(const QString &pageKey, StudioContext *context, QWidget *parent)
         : RecordPage(pageKey, QString(), moduleName(), context, parent),
           m_modelId(keyOf(pageKey)),
-          m_points(new QStandardItemModel(this)),
           m_bar(new arp::ui::ToolBar(StudioUi::tr("模板"), QStringLiteral("toolbar.unitModel"), this)),
           m_replace(nullptr) {
         setPageTitle(StudioUi::tr("模板 %1").arg(
@@ -71,13 +86,24 @@ public:
         form.params = tableParamSpecs(form.table);
         addForm(form);
 
-        QTableView *view = new QTableView(this);
-        view->setObjectName(QStringLiteral("grid.unitModelPoints"));
-        view->setModel(m_points);
-        view->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        view->verticalHeader()->setDefaultSectionSize(arp::ui::Metrics::rowHeight(view->fontMetrics()));
-        addTab(view, StudioUi::tr("模板点表"));
-        setNote(StudioUi::tr("模板点表只读。新建装置时选这个模板，按点表生成四遥点。"));
+        const QVector<ModelPointKind> kinds = modelPointKinds();
+        for (int k = 0; k < kinds.size(); ++k) {
+            ModelPointTab tab;
+            tab.kind = kinds.at(k);
+            tab.model = new QStandardItemModel(this);
+            tab.page = new QWidget(this);
+            tab.view = new arp::ui::DataTable(tab.page);
+            tab.view->setObjectName(QStringLiteral("grid.modelPoints.") + tab.kind.id);
+            tab.view->setModel(tab.model);
+            QVBoxLayout *layout = new QVBoxLayout(tab.page);
+            const int gap = arp::ui::Metrics::gap();
+            layout->setContentsMargins(gap, gap, gap, gap);
+            layout->addWidget(tab.view);
+            addTab(tab.page, tab.kind.title);
+            m_pointTabs.append(tab);
+        }
+        setNote(StudioUi::tr("点表在这里只能查看；要改点表，先导出模板，改好后「从文件替换点表」。"
+                             "新建装置时选这个模板，按遥测、遥信、遥控、遥调、遥脉各页的点生成点表。"));
 
         QAction *exportAction = m_bar->addCommand(StudioUi::tr("导出模板…"), arp::ui::IconKind::Export);
         QAction *importAction = m_bar->addCommand(StudioUi::tr("从文件替换点表…"), arp::ui::IconKind::Import);
@@ -98,6 +124,17 @@ public:
         }
     }
 
+    QString statusHint() const override {
+        for (int t = 0; t < m_pointTabs.size(); ++t) {
+            if (tabs()->currentWidget() == m_pointTabs.at(t).page) {
+                return StudioUi::tr("%1 共 %2 个点")
+                    .arg(m_pointTabs.at(t).kind.title)
+                    .arg(m_pointTabs.at(t).model->rowCount());
+            }
+        }
+        return RecordPage::statusHint();
+    }
+
 private:
     QString modelName() const {
         return cellOf(context()->store(), QStringLiteral("CFGUNITMODEL"), m_modelId,
@@ -105,38 +142,48 @@ private:
     }
 
     void reloadPoints() {
-        m_points->clear();
         QVector<RecordRow> rows;
         QString error;
         if (!context()->store()->loadModelPoints(modelName(), &rows, &error)) {
             context()->report(MessageLevel::Warning, moduleName(), error, pageKey());
-            return;
+            rows.clear();
         }
+        for (int t = 0; t < m_pointTabs.size(); ++t) {
+            fillTab(m_pointTabs.at(t), rows);
+        }
+    }
+
+    static void fillTab(const ModelPointTab &tab, const QVector<RecordRow> &rows) {
         const TableDef &def = unitModelPointTable();
-        /* 147 列里只列有内容的列，点号一列总是列出。 */
-        QList<int> shown;
-        for (int c = 0; c < def.columns.size(); ++c) {
-            bool any = def.columns.at(c).name == QLatin1String("ID");
-            for (int r = 0; !any && r < rows.size(); ++r) {
-                any = !rows.at(r).value(c).isEmpty();
-            }
-            if (any) {
-                shown.append(c);
-            }
+        const QList<int> lines = modelPointRows(tab.kind, rows);
+        const QStringList columns = modelPointColumns(tab.kind, rows, lines);
+        tab.model->clear();
+        tab.model->setColumnCount(columns.size());
+        QList<int> indexes;
+        for (int s = 0; s < columns.size(); ++s) {
+            // 点号 ID 是模板点表的行号，生成点表时写进 POINTID，这里叫「点号」。
+            const QString title = columns.at(s) == QLatin1String("ID")
+                                      ? StudioUi::tr("点号")
+                                      : columnLabel(columns.at(s));
+            QStandardItem *header = new QStandardItem(title);
+            header->setToolTip(columns.at(s));
+            tab.model->setHorizontalHeaderItem(s, header);
+            indexes.append(def.indexOf(columns.at(s)));
         }
-        m_points->setColumnCount(shown.size());
-        for (int s = 0; s < shown.size(); ++s) {
-            QStandardItem *header = new QStandardItem(columnLabel(def.columns.at(shown.at(s)).name));
-            header->setToolTip(def.columns.at(shown.at(s)).name);
-            m_points->setHorizontalHeaderItem(s, header);
-        }
-        for (int r = 0; r < rows.size(); ++r) {
+        for (int l = 0; l < lines.size(); ++l) {
+            const RecordRow &row = rows.at(lines.at(l));
             QList<QStandardItem *> items;
-            for (int s = 0; s < shown.size(); ++s) {
-                items.append(new QStandardItem(rows.at(r).value(shown.at(s))));
+            for (int s = 0; s < indexes.size(); ++s) {
+                const int c = indexes.at(s);
+                QStandardItem *item = new QStandardItem(row.value(c));
+                if (c >= 0 && def.columns.at(c).kind == ColumnKind::Number) {
+                    item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                }
+                items.append(item);
             }
-            m_points->appendRow(items);
+            tab.model->appendRow(items);
         }
+        arp::ui::DataTable::fitColumns(tab.view, 4, 40);
     }
 
     void onExport() {
@@ -175,7 +222,7 @@ private:
     }
 
     QString m_modelId;
-    QStandardItemModel *m_points;
+    QList<ModelPointTab> m_pointTabs;
     arp::ui::ToolBar *m_bar;
     QAction *m_replace;
 };
@@ -186,6 +233,27 @@ ConfigPage *createModelPage(const QString &key, StudioContext *context, QWidget 
         return nullptr;
     }
     return new UnitModelPage(key, context, parent);
+}
+
+/* 二次设备模板列表：一个模板一行，只列装置型号、装置型号id、单元类型、装置厂家（用户 2026-11-17，
+ * 标题照 NS3000 的模板列表）；其余列在记录详情和右侧属性里。双击不能编辑的格子打开这个模板。 */
+ConfigPage *createModelListPage(const QString &key, StudioContext *context, QWidget *parent) {
+    if (key != QLatin1String("db.models")) {
+        return nullptr;
+    }
+    RecordPage *page = new RecordPage(key, StudioUi::tr("二次设备模板配置"), moduleName(), context, parent);
+    RecordGridSpec spec;
+    spec.table = QStringLiteral("CFGUNITMODEL");
+    spec.title = StudioUi::tr("二次设备模板");
+    spec.columns = modelListColumns();
+    spec.columnTitles.insert(QStringLiteral("UNITMODELNAME"), StudioUi::tr("装置型号"));
+    spec.columnTitles.insert(QStringLiteral("UNITMODELID"), StudioUi::tr("装置型号id"));
+    spec.columnTitles.insert(QStringLiteral("UNITTYPE"), StudioUi::tr("单元类型"));
+    spec.columnTitles.insert(QStringLiteral("COMPANYNAME"), StudioUi::tr("装置厂家"));
+    RecordGrid *grid = page->addGrid(spec);
+    grid->setActivateHandler(
+        [context](const QString &id) { context->requestOpen(QStringLiteral("db.model:") + id); });
+    return page;
 }
 
 ConfigPage *createSysPage(const QString &key, StudioContext *context, QWidget *parent) {
@@ -387,7 +455,13 @@ bool importUnitModel(StudioContext *context, const QString &path, QString *newMo
     return ok;
 }
 
+QStringList modelListColumns() {
+    return QStringList() << QStringLiteral("UNITMODELNAME") << QStringLiteral("UNITMODELID")
+                         << QStringLiteral("UNITTYPE") << QStringLiteral("COMPANYNAME");
+}
+
 void registerDatabasePages(StudioRegistry *registry) {
+    registry->addPageFactory(QStringLiteral("db.models"), createModelListPage);
     registry->addPageFactory(QStringLiteral("db.model"), createModelPage);
     registry->addPageFactory(QStringLiteral("db.sys"), createSysPage);
     registry->addPageFactory(QStringLiteral("db.node"), createNodePage);

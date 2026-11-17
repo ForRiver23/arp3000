@@ -70,6 +70,68 @@ const char *const kControlCopies[] = {nullptr};
 const char *const kSetCopies[] = {"YSCPUADR", "CPUADR", nullptr};
 const char *const kPowerCopies[] = {"YMSCALE", "SCALE", nullptr};
 
+/* 模板点表的页签。列名用空格分开；各类点的判断列：五类遥测遥信等同 generateUnitPoints，
+ * 其余取该类的名称列（VARCHAR2(480)，数字列在导出里可能整列填 0，不拿来判断）。 */
+struct PointKindText {
+    const char *id;
+    const char *title;
+    const char *keys;
+    const char *columns;
+    const char *optional;
+};
+
+const PointKindText kPointKinds[] = {
+    {"yc", QT_TRANSLATE_NOOP("StudioUi", "遥测"), "YCTYPE",
+     "ID YCTYPE YCPROPERTYNAME YCPROPERTY YCSCOPE YCMAXVALUE YCSCALE YCCPUADR YCFUN YCINF",
+     "YCISRLYYC YCZFB1SCALE YCZFB2SCALE YCZFB3SCALE YCZFB4SCALE YCDDSQ YCMMSVARNAME61850 "
+     "YCMMSDATATYPE61850 YCLEVEL61850 YCDATASETNAME61850 YCGOOSEDATASETNAME YCGOOSELEVEL61850 "
+     "YCSADDR61850 YCEXTINFO"},
+    {"yx", QT_TRANSLATE_NOOP("StudioUi", "遥信"), "YXTYPE",
+     "ID YXTYPE YXPROPERTY ALWAYSONOFF YXCPUADR YXFUN YXINF",
+     "YX61850SHOWASEVENT YXMMSVARNAME61850 YXMMSDATATYPE61850 YXLEVEL61850 YXDATASETNAME61850 "
+     "YXSOESTVALLEVEL61850 YXSOEQLEVEL61850 YXSOETLEVEL61850 YXGOOSEDATASETNAME YXGOOSELEVEL61850 "
+     "YXSADDR61850 YXEXTINFO"},
+    {"yk", QT_TRANSLATE_NOOP("StudioUi", "遥控"), "YKTYPE",
+     "ID YKTYPE YKPROPERTY YKCPUADR YKFUN YKINF",
+     "YKMMSVARNAME61850 YKMMSDATATYPE61850 YKSADDR61850"},
+    // 遥调就是遥设（ARPSET），NS3000 的模板页叫遥调。
+    {"ys", QT_TRANSLATE_NOOP("StudioUi", "遥调"), "YSTYPE",
+     "ID YSNAME YSTYPE YSCPUADR YSFUN YSINF", "YSMMSVARNAME61850 YSMMSDATATYPE61850 YSSADDR61850"},
+    {"ym", QT_TRANSLATE_NOOP("StudioUi", "遥脉"), "YMTYPE", "ID YMTYPE YMSCALE",
+     "YMSADDR61850 YMEXTINFO"},
+    {"event", QT_TRANSLATE_NOOP("StudioUi", "事件"), "EVENTTYPENAME",
+     "ID EVENTTYPENAME EVENTTYPEID EVENTFUNID EVENTCODE EVENTKIND EVENTRETURNTYPE EVENTCPUADR",
+     "EVENTISDIRECTION61850 EVENTDATASETNAME61850 EVENTMMSVARNAME61850 EVENTGENERALLEVEL61850 "
+     "EVENTRECOVERLEVEL61850 EVENTPHSALEVEL61850 EVENTPHSBLEVEL61850 EVENTPHSCLEVEL61850 "
+     "EVENTNEUTLEVEL61850 EVENTMEASURELEVEL61850 EVENTDIRPHSALEVEL61850 EVENTDIRPHSBLEVEL61850 "
+     "EVENTDIRPHSCLEVEL61850 EVENTDIRNEUTLEVEL61850 EVENTTLEVEL61850 EVENTQLEVEL61850 "
+     "EVENTSADDR61850"},
+    // BHYCEXTINFO：保护遥测的扩展信息，与保护测量值同组。
+    {"measure", QT_TRANSLATE_NOOP("StudioUi", "保护测量值"), "MEASURETYPENAME",
+     "ID MEASURETYPENAME MEASURETYPEID MEASURESCALE MEASUREUNITID MEASURECPUADR MEASUREFUN "
+     "MEASUREINF",
+     "MEASUREMMSVARNAME61850 MEASUREMMSDATATYPE61850 MEASUREDATASETNAME61850 MEASURELEVEL61850 "
+     "MEASURESADDR61850 BHYCEXTINFO"},
+    {"softswitch", QT_TRANSLATE_NOOP("StudioUi", "软压板"), "SOFTSWITCHNAME",
+     "ID SOFTSWITCHNAME SOFTSWITCHCPUADR SOFTSWITCHFUN SOFTSWITCHINF", "SOFTSWITCHSADDR61850"},
+    // DEF 前缀是定值（与 HTRLYSETTINGLOG 的 DEFGROUP、DEFTYPENAME 同名），DZEXTINFO 是定值扩展信息。
+    {"setting", QT_TRANSLATE_NOOP("StudioUi", "定值"), "DEFTYPENAME",
+     "ID DEFTYPENAME DEFGROUP DEFTYPEID DEFTYPE DEFSCALE DEFUNITID DEFTYPECPUADR",
+     "DEFTAGCTRLWORD DEFDATASETNAME61850 DEFMMSVARNAME61850 DEFLEVEL61850 DEFDATATYPE61850 "
+     "DEFSADDR61850 DZEXTINFO"},
+    // ACC 是 IEC 60870-5-103 扰动数据里的实际通道号，ACCPHASE 是通道相别：这组列是录波通道。
+    {"wave", QT_TRANSLATE_NOOP("StudioUi", "录波通道"), "ACCNAME",
+     "ID ACCNAME ACC ACCPHASE ACCTYPE ACCUNITID ACCCPUADR ACCFUN ACCINF", ""},
+    {"cpu", QT_TRANSLATE_NOOP("StudioUi", "CPU 地址"), "CPUADR CPUNAME", "ID CPUADR CPUNAME", ""},
+    {"unitinfo", QT_TRANSLATE_NOOP("StudioUi", "装置信息"), "UNITINFONAME61850 UNITINFOREF61850",
+     "ID UNITINFONAME61850 UNITINFOREF61850 UNITINFOMMSDATATYPE61850", ""},
+};
+
+QStringList splitNames(const char *text) {
+    const QString names = QLatin1String(text);
+    return names.isEmpty() ? QStringList() : names.split(QLatin1Char(' '));
+}
+
 }  // namespace
 
 bool writeUnitModelFile(const QString &path, const RecordRow &model,
@@ -237,6 +299,57 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
         }
     }
     return result;
+}
+
+QVector<ModelPointKind> modelPointKinds() {
+    QVector<ModelPointKind> kinds;
+    for (size_t k = 0; k < sizeof(kPointKinds) / sizeof(kPointKinds[0]); ++k) {
+        ModelPointKind kind;
+        kind.id = QLatin1String(kPointKinds[k].id);
+        kind.title = StudioUi::tr(kPointKinds[k].title);
+        kind.keyColumns = splitNames(kPointKinds[k].keys);
+        kind.columns = splitNames(kPointKinds[k].columns);
+        kind.optionalColumns = splitNames(kPointKinds[k].optional);
+        kinds.append(kind);
+    }
+    return kinds;
+}
+
+QList<int> modelPointRows(const ModelPointKind &kind, const QVector<RecordRow> &rows) {
+    const TableDef &def = unitModelPointTable();
+    QList<int> keys;
+    for (int i = 0; i < kind.keyColumns.size(); ++i) {
+        const int column = def.indexOf(kind.keyColumns.at(i));
+        if (column >= 0) {
+            keys.append(column);
+        }
+    }
+    QList<int> lines;
+    for (int r = 0; r < rows.size(); ++r) {
+        for (int i = 0; i < keys.size(); ++i) {
+            if (!rows.at(r).value(keys.at(i)).trimmed().isEmpty()) {
+                lines.append(r);
+                break;
+            }
+        }
+    }
+    return lines;
+}
+
+QStringList modelPointColumns(const ModelPointKind &kind, const QVector<RecordRow> &rows,
+                              const QList<int> &lines) {
+    const TableDef &def = unitModelPointTable();
+    QStringList shown = kind.columns;
+    for (int i = 0; i < kind.optionalColumns.size(); ++i) {
+        const int column = def.indexOf(kind.optionalColumns.at(i));
+        for (int l = 0; column >= 0 && l < lines.size(); ++l) {
+            if (!rows.value(lines.at(l)).value(column).trimmed().isEmpty()) {
+                shown.append(kind.optionalColumns.at(i));
+                break;
+            }
+        }
+    }
+    return shown;
 }
 
 }  // namespace studio
