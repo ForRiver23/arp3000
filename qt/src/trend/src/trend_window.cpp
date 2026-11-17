@@ -127,7 +127,8 @@ TrendWindow::TrendWindow(QWidget *parent)
     m_queryTo = m_range->to().toMSecsSinceEpoch();
     m_plot->setRange(m_queryFrom, m_queryTo);
     const int chars = fontMetrics().averageCharWidth();
-    resize(chars * 150, fontMetrics().height() * 40);
+    // 初始宽 130 个字：最小的目标屏幕（1920x1080 缩放 150%，逻辑 1280x720）上也放得下，字宽较大的字体也不超出。
+    resize(chars * 130, fontMetrics().height() * 40);
     refreshModeUi();
     setStatus(tr("在左边勾选要看的点（最多 %1 条曲线）").arg(kMaxCurves), false);
 }

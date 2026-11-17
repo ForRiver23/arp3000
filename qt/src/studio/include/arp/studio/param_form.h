@@ -36,10 +36,16 @@ public:
     /* 逐项按列类型、取值范围、地址格式校验。每条是「列名: 原因」。 */
     QStringList problems() const;
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private slots:
     void refreshNotice();
 
 private:
+    /* 取值一列要放得下内容：表格变窄时先压取值范围一列（悬停看全文），最窄留 8 个字宽。 */
+    void fitColumns();
+
     RecordBuffer *m_buffer;
     ParamFormModel *m_model;
     QTableView *m_view;

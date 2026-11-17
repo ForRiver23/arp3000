@@ -24,7 +24,8 @@ HistoryWindow::HistoryWindow(QWidget *parent) : QWidget(parent) {
     m_tabs->addTab(m_events, tr("事件"));
     layout->addWidget(m_tabs);
     const int chars = fontMetrics().averageCharWidth();
-    resize(chars * 150, fontMetrics().height() * 40);
+    // 初始宽 130 个字：最小的目标屏幕（1920x1080 缩放 150%，逻辑 1280x720）上也放得下，字宽较大的字体也不超出。
+    resize(chars * 130, fontMetrics().height() * 40);
     connect(m_samples, &SamplePage::curveRequested, this, &HistoryWindow::curveRequested);
     connect(m_events, &EventPage::locateRequested, this, &HistoryWindow::locateRequested);
 }

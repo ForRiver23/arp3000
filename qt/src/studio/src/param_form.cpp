@@ -9,6 +9,7 @@
 
 #include <QAbstractTableModel>
 #include <QComboBox>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
@@ -245,12 +246,8 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
     header->setSectionResizeMode(ParamFormModel::ColumnUnit, QHeaderView::ResizeToContents);
     header->setSectionResizeMode(ParamFormModel::ColumnRange, QHeaderView::Interactive);
     m_view->setColumnHidden(ParamFormModel::ColumnUnit, !m_model->hasUnits());
-    const int rangeCap = fontMetrics().averageCharWidth() * 40;
-    const QAbstractItemView *items = m_view;
-    header->resizeSection(ParamFormModel::ColumnRange,
-                          qMin(qMax(items->sizeHintForColumn(ParamFormModel::ColumnRange),
-                                    header->sectionSizeHint(ParamFormModel::ColumnRange)),
-                               rangeCap));
+    fitColumns();
+    m_view->installEventFilter(this);
     m_notice->setWordWrap(true);
 
     QVBoxLayout *root = new QVBoxLayout(this);
@@ -266,6 +263,30 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
     connect(buffer, &RecordBuffer::removed, this, &ParamForm::refreshNotice);
     refreshNotice();
     setEditable(false);
+}
+
+bool ParamForm::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_view && event->type() == QEvent::Resize) {
+        fitColumns();
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
+void ParamForm::fitColumns() {
+    QHeaderView *header = m_view->horizontalHeader();
+    const QAbstractItemView *items = m_view;
+    const int chars = fontMetrics().averageCharWidth();
+    const int rangeWant = qMin(qMax(items->sizeHintForColumn(ParamFormModel::ColumnRange),
+                                    header->sectionSizeHint(ParamFormModel::ColumnRange)),
+                               chars * 40);
+    const int valueNeed = qMax(items->sizeHintForColumn(ParamFormModel::ColumnValue),
+                               header->sectionSizeHint(ParamFormModel::ColumnValue));
+    int others = header->sectionSize(ParamFormModel::ColumnName);
+    if (!m_view->isColumnHidden(ParamFormModel::ColumnUnit)) {
+        others += header->sectionSize(ParamFormModel::ColumnUnit);
+    }
+    const int spare = m_view->viewport()->width() - others - valueNeed;
+    header->resizeSection(ParamFormModel::ColumnRange, qMax(chars * 8, qMin(rangeWant, spare)));
 }
 
 RecordBuffer *ParamForm::buffer() const {
