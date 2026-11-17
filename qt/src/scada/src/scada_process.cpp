@@ -527,8 +527,10 @@ void ScadaProcess::restoreUnacked()
 {
     QList<DbRow> rows;
     QString error;
+    // 与确认（ScadaEventStore 按点确认）同一个口径：本机的行，FLAGACK 为 0 或空。
     if (!m_db.queryRows(QStringLiteral("SELECT DISTINCT \"YXID\" FROM \"HTCOSLOG\" "
-                                       "WHERE \"FLAGACK\" = 0"),
+                                       "WHERE \"REMOTEID\" = 0 AND (\"FLAGACK\" = 0 "
+                                       "OR \"FLAGACK\" IS NULL)"),
                         QList<DbParam>(), &rows, &error)) {
         std::fprintf(stderr, "arp_scada: unacknowledged changes not restored: %s\n",
                      utf8(error).c_str());

@@ -22,6 +22,7 @@
 - 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
 - 成批接口：`popYcBatch`、`popYxBatch` 一次加锁最多取 n 条；`updateYcImages`、`updateYxImages` 一次加锁按顺序回写多条断面（每条语义同 `updateYcImage`、`updateYxImage`）。arp_scada 每批 256 条，10 万条每秒时 scada 每轮花在实时库上的时间 p50 从 1.1 毫秒降到 0.17 毫秒。
 - 附着失败：段不存在返回 `kNoSegment`；布局版本、容量头、队列头对不上返回 `kBadLayout`。
+- 宿主重启接管：同名段还有进程挂接着时，`createShared` 接管它（返回 `kOk`，`adoptedSegment()` 为真），断面和队列不动。详见下面「宿主重启与接管段」。
 - 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
 - 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID），宿主参数 `--power <n>`：
   - 前置收到累计量（IEC 104 的 M_IT_NA_1(15)、M_IT_TB_1(37) 等）时调 `writeYm(PowerValue)`：写断面并压入遥脉队列。
@@ -115,7 +116,7 @@
 - 队列深度按最终的点数上限算，各不低于 256：`yc-queue` 等于遥测上限，`yx-queue`、`soe-queue`、`ack-queue` 等于遥信上限，
   `ym-queue` 等于遥脉上限；`command-queue`、`control-result-queue`、`control-down-queue` 固定 256，`manual-queue` 固定 64。
   显式的队列选项最后覆盖。
-- 点数超过上限只能加大容量后重启 `arp_rtdbmng`（段随宿主建）。
+- 点数超过上限只能加大容量后重启 `arp_rtdbmng`（段随宿主建）。这要先停掉挂接该段的进程：宿主只是重启、段还有进程在用时，接管原段，容量不变（见「宿主重启与接管段」）。
 - 段装不下（容量超过一个共享段的 2 GB）时建段失败，标准错误打 `arp_rtdbmng: create failed instance=… status=…: …`，退出码 1。
 
 启动输出：建段前两行，建段后 `instance=… bytes=…`，再 `ARP_READY`。两行容量的格式如下（缺省容量的例子）：
@@ -163,7 +164,7 @@ arp_rtdbmng capacity analog=20000 digital=40000 power=5000 yc-queue=20000 yx-que
   - 各进程每轮读 `configStamp()`（`ConfigStamp`，字段 `generation`、`version`），generation 变了才去库里查改了哪些表，见 `arp/operate/config_watch.h` 和 docs/data/online-modify.md 第 8 节。
   - 宿主 `arp_rtdbmng` 的 `--config-poll-ms <毫秒>`（缺省 2000，0 不查，需要 `--db-config`）：每个周期读一次 `CFGMODIFYINDEXLOG` 的版本，变了才写段头，并在标准输出打一行
     `arp_rtdbmng config version=N generation=G`。读不到（库连不上、查询失败）时在标准错误打一行 `arp_rtdbmng: cannot read the configuration version, will retry: 原因`，之后每周期照常再试，直到读到，标准输出打一行 `arp_rtdbmng: configuration version readable again`；期间不影响实时库。
-  - 宿主重启后段是新建的，段头里的版本与代数从头来（就绪前重新发布）；已经在运行的进程只看到段头变了，照常比对。
+  - 宿主重启时接管原段（有进程挂接着），段头里的版本与代数不动，就绪前发布的同一版本不加代数。段是新建的（所有进程都重启过）时，版本与代数从头来（就绪前重新发布）。已经在运行的进程只看到段头变了，照常比对。
 - 现场数据心跳：`dataBeatMs`，纪元毫秒。送现场数据的进程至少每秒调一次 `beatData(nowMs)`：前置（`FrontRuntime`，每秒一次，停止时先停心跳）、备机断面同步（`ImageSync`，每次应用帧时写）。
   - `dataBeatMs()` 读出最近一次，0 表示没有谁写过（只开人机、没有前置的节点）。
   - `dataStale(nowMs)`：心跳写过、又停了超过 `kDataSilentMs`（10000 毫秒）为真；从没写过为假。`nowMs` 用墙上时间，心跳也是墙上时间。
@@ -235,7 +236,7 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
   为了与 Windows 行为一致：
   - `attachShared` 附着上之后看段的挂接数（`shmctl IPC_STAT` 的 `shm_nattch`）：除本进程外无人挂接，
     且段头已写好或建段进程已不在，就按残留处理，分离并返回 `kNoSegment`。分离后挂接数为 0，Qt 随即删除段。
-  - `createShared` 遇到同名段时同样判断，是残留就回收后再建；有进程挂接的段不动，仍返回 `kAlreadyOpen`。
+  - `createShared` 遇到同名段时同样判断，是残留就回收后再建；有进程挂接的段则接管（见「宿主重启与接管段」），接管不了才返回 `kAlreadyOpen`。
   - 建段进程还活着而段头没写好，是宿主正在建段，不算残留。
 - 残留段里 Qt 自己的锁（System V 信号量）由下一次同名 `createShared` 接管，宿主正常退出时一并删除。
 - `attachShared` 在宿主建好段之前不调 Qt 的 `attach()`，直接返回 `kNoSegment`：附着方每次 `attach()` 都会在 Qt 内部锁
@@ -245,18 +246,30 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
   不做判断 200 轮宿主失败 11 轮；只看键文件 200 轮失败 7 轮，都在有残留键文件的轮次；查段本身 800 轮 0 失败。
 - 自检收尾都让宿主正常退出（Linux 发 SIGTERM），不留段和信号量。
 
+## 宿主重启与接管段
+
+宿主 `arp_rtdbmng` 重启时，前置、scada 等进程可能还挂接着旧段。这时 `createShared` 不再失败，而是接管原段：
+
+- 断面、队列和各进程的挂接都保留，现场数据不断、不跳。容量以原段为准，命令行给的 `--analog` 等不生效。
+- `adoptedSegment()` 为真。`arp_rtdbmng` 在 `ARP_READY` 之前的标准输出打一行 `arp_rtdbmng adopted the existing segment still in use, capacity <容量>`。建段前打印的容量只是请求值，以这一行为准。
+- 段的布局版本与本版本不符（只换了一部分程序）时返回 `kBadLayout`，标准错误打 `arp_rtdbmng: create failed ...: a segment of another layout version is still in use by running processes: stop all arp processes before starting this version`。要先停掉全部 arp 进程，再启动这个版本。
+- 没有进程挂接的残留段（宿主被强制结束后留下的）照旧回收，重建一个空段。
+- 以前宿主接管不了就直接退出，启动器重试满 `restart_limit` 次后把它标记为 failed，并停掉依赖它的进程（前置、scada、历史存储等）。现在宿主重启不再走这条路。
+
+自检：`arp_rtdb_capacity_check` 的接管场景模拟宿主被强制结束：另一个进程仍挂接着并写了一个值，新宿主接管原段，值还在，写入照常。
+
 ## 目标清单
 
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
 | arp_rtdb | 库 | | 进程内与跨进程两种后端，容量规则（`capacity_plan.h`）与容量告警（`capacity_warning.h`） |
-| arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻，给 `--db-config` 时按配置库定容量，并每 `--config-poll-ms` 发布配置版本；信号、终止或 `--run-for-ms` 到时释放 |
+| arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻（同名段仍有进程挂接时接管，见「宿主重启与接管段」），给 `--db-config` 时按配置库定容量，并每 `--config-poll-ms` 发布配置版本；信号、终止或 `--run-for-ms` 到时释放 |
 | arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查 |
 | arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒 |
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
 | arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建；宿主启动时附着方正在轮询（含崩溃残留键文件），宿主每次建段成功（`--race-rounds` 改轮数，缺省 16） |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
-| arp_rtdb_capacity_check | 自检 | rtdb_capacity | 容量规则（点数的 1.5 倍、下限、封顶，队列随点数）、容量告警的限频与文字；宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省、段装不下时退出码 1；配置版本（发布、代数加一、同版本不动）与现场数据心跳（写、读、停超过 `kDataSilentMs` 判停、从没写过不算）。依赖 `arp_rtdbmng`、`arp_db_sqlite` 和 `db/ghlxagc-scada/sqlite/01_schema.sql` |
+| arp_rtdb_capacity_check | 自检 | rtdb_capacity | 容量规则（点数的 1.5 倍、下限、封顶，队列随点数）、容量告警的限频与文字；宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省、段装不下时退出码 1；配置版本（发布、代数加一、同版本不动）与现场数据心跳（写、读、停超过 `kDataSilentMs` 判停、从没写过不算）。宿主被强制结束后重启接管原段，段内的值保留、写入照常；本自检共 91 项。依赖 `arp_rtdbmng`、`arp_db_sqlite` 和 `db/ghlxagc-scada/sqlite/01_schema.sql` |
 | arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
 自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。

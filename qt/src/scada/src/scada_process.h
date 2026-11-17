@@ -64,7 +64,7 @@ private:
     void syncLimitImages();
     // 运行库里这些点的值、品质、越限状态和未确认标志取断面上的当前值（启动、升主、重装后新加的点）。
     void adoptImages(const QVector<qint64> &analogIds, const QVector<qint64> &digitalIds);
-    // 库里还没确认的变位（HTCOSLOG.FLAGACK = 0）的遥信补上未确认标志：段是新建的时候（后台全部重启过）
+    // 库里还没确认的变位（HTCOSLOG 本机行，FLAGACK 为 0 或空）的遥信补上未确认标志：段是新建的时候（后台全部重启过）
     // 断面上没有这个标志，变位还没确认，接线图却不闪了。
     void restoreUnacked();
     void promote();

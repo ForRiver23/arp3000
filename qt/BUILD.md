@@ -49,7 +49,7 @@ sh qt/tools/build-linux.sh                 # 整树
 sh qt/tools/build-linux.sh qt/build-linux arp_db_mysql   # 指定目录和目标
 ```
 
-环境变量：`ARP_QT_DIR`（可选，Qt 5 前缀，其下有 `lib/cmake/Qt5`；系统包能找到时不设）、`ARP_CXX`（可选，缺省 `g++`）。
+环境变量：`ARP_QT_DIR`（可选，Qt 5 前缀，其下有 `lib/cmake/Qt5`；系统包能找到时不设）、`ARP_CXX`（可选，缺省 `g++`）、`ARP_JOBS`（可选，`build-linux.sh` 的并行编译数，缺省为 CPU 数）。不带数字的 `--parallel` 在 Makefile 生成器下不限并发，内存紧的机器上整个构建会被终止，所以脚本不用它。
 
 顶层 `arp_cxx11_check` 只链接 `Qt5::Core`，用来确认 C++11 锁定。Widgets 模块在各自的 `CMakeLists.txt` 里 `find_package(Qt5 REQUIRED COMPONENTS Widgets)`。有对应 `CMakeLists.txt` 的目录才会被 `add_subdirectory`。
 
