@@ -1113,6 +1113,8 @@ bool TaskBar::switchPicture(qint64 picId, bool pushBack, QString *error)
     }
     m_sld->setPointNames(nav.catalog);
     if (m_refresher != nullptr) {
+        // 刷新间隔按画面属性（格式版本 15，缺省 500 毫秒）。
+        m_refresher->setPeriodMs(qMax(100, m_sld->document().sceneData().props().refreshMs));
         m_refresher->setBindings(
             arp::canvas::compileBindings(m_sld->document().sceneData(), nav.catalog));
         m_refresher->start();
@@ -1431,7 +1433,12 @@ void TaskBar::addWfActions(QMenu *menu, const QString &elementId)
     if (control > 0) {
         QAction *item = menu->addAction(tr("遥控…"));
         item->setObjectName(QStringLiteral("wf.control"));
-        item->setEnabled(manualAllowed());
+        // 画面属性里没勾「遥控允许」的画面不能从这里遥控。
+        const bool pictureAllows = m_sld->document().sceneData().props().allowControl;
+        item->setEnabled(manualAllowed() && pictureAllows);
+        if (!pictureAllows) {
+            item->setToolTip(tr("本画面不允许遥控"));
+        }
         connect(item, &QAction::triggered, this, [this, elementId]() { openControl(elementId); });
     }
     if (ticketable) {
@@ -1457,7 +1464,7 @@ bool TaskBar::openControl(const QString &elementId)
     qint64 yx = 0;
     ControlTarget target;
     target.CTRLSIGNALID = controlOfElement(elementId, &yx);
-    if (target.CTRLSIGNALID <= 0) {
+    if (target.CTRLSIGNALID <= 0 || !m_sld->document().sceneData().props().allowControl) {
         return false;
     }
     target.YXID = yx;

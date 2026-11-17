@@ -73,6 +73,8 @@ public:
     /* 弹出画面属性窗（双击空白处、「画面属性…」，模态）和图层窗（「图层…」）。 */
     void showPictureProperties();
     void showLayers();
+    /* 自检用：在画面属性窗里把这个文件导入为背景图片（与「导入…」按钮相同，点「应用」才写进画面）。 */
+    bool importPictureBackground(const QString &path);
     /* 图元在场景里的外框；不存在时为空矩形。 */
     QRectF elementRect(const QString &elementId) const;
 

@@ -21,6 +21,7 @@
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QPen>
+#include <QSet>
 #include <QVector>
 #include <QStyleOptionGraphicsItem>
 
@@ -590,6 +591,21 @@ void WiringScene::drawBackground(QPainter *painter, const QRectF &rect) {
     painter->setRenderHint(QPainter::Antialiasing, false);
     painter->setBrushOrigin(0, 0);
     painter->fillRect(rect.adjusted(-pad, -pad, pad, pad), brush);
+    // 画面属性里导入的背景图片：铺在画面范围（设了长宽按长宽，没设按图片原大）里，画在图元下面。
+    if (document_ != 0 && !document_->sceneData().props().backgroundImage.isEmpty()) {
+        const CanvasPictureProps &props = document_->sceneData().props();
+        if (backgroundBytes_ != props.backgroundImage) {
+            backgroundBytes_ = props.backgroundImage;
+            backgroundImage_ = QImage::fromData(backgroundBytes_);
+        }
+        if (!backgroundImage_.isNull()) {
+            const QRectF target = props.width > 0.0 && props.height > 0.0
+                                      ? QRectF(0.0, 0.0, props.width, props.height)
+                                      : QRectF(QPointF(0.0, 0.0), QSizeF(backgroundImage_.size()));
+            painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+            painter->drawImage(target, backgroundImage_);
+        }
+    }
     painter->restore();
 }
 
@@ -617,8 +633,20 @@ void WiringScene::rebuildFromDocument()
         return;
     }
     const QList<CanvasElement> &elements = document_->sceneData().elements();
+    // 运行外观只画「监控」的图层（画面属性的图层表，格式版本 15）；连到没画的图元的连线跟着不画。
+    QSet<QString> unmonitored;
+    if (runtimeLook_) {
+        const QList<CanvasLayer> &layers = document_->sceneData().layers();
+        for (int i = 0; i < layers.size(); ++i) {
+            if (!layers.at(i).monitor) {
+                unmonitored.insert(layers.at(i).id);
+            }
+        }
+    }
     for (int i = 0; i < elements.size(); ++i) {
-        addNode(elements.at(i));
+        if (!unmonitored.contains(elements.at(i).layerId)) {
+            addNode(elements.at(i));
+        }
     }
     const QList<CanvasWire> &wires = document_->sceneData().wires();
     for (int i = 0; i < wires.size(); ++i) {

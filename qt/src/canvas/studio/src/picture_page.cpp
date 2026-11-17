@@ -283,6 +283,10 @@ void PicturePage::showPictureProperties() {
     m_propsDialog->present(isEditable() && !m_previewPanel->isActive());
 }
 
+bool PicturePage::importPictureBackground(const QString &path) {
+    return m_propsDialog->panel()->importBackground(path);
+}
+
 void PicturePage::showLayers() {
     m_layerPanel->refresh();
     m_layerDialog->present();

@@ -16,6 +16,13 @@
 #include "store_point_catalog.h"
 
 #include <QCheckBox>
+#include <QRadioButton>
+#include <QMessageBox>
+#include <QImage>
+#include <QGridLayout>
+#include <QFileInfo>
+#include <QFileDialog>
+#include <QFile>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -57,7 +64,7 @@ QDoubleSpinBox *spin(QWidget *parent, double low, double high, int decimals) {
     return box;
 }
 
-void paintSwatch(QToolButton *button, const QColor &color) {
+void paintSwatch(QToolButton *button, const QColor &color, const QString &none = QString()) {
     const int side = button->fontMetrics().height();
     QPixmap swatch(side * 2, side);
     swatch.fill(color.isValid() ? color : QColor(0, 0, 0, 0));
@@ -68,7 +75,7 @@ void paintSwatch(QToolButton *button, const QColor &color) {
     }
     button->setIcon(QIcon(swatch));
     button->setIconSize(swatch.size());
-    button->setToolTip(color.isValid() ? color.name() : trPanel("缺省"));
+    button->setToolTip(color.isValid() ? color.name() : (none.isEmpty() ? trPanel("缺省") : none));
 }
 
 }  // namespace
@@ -181,34 +188,142 @@ void LayerPanel::setEditable(bool editable) {
 
 PicturePropsPanel::PicturePropsPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     : QWidget(parent), m_editor(editor), m_scene(scene) {
+    // 版面照 NS3000 的「画面属性」（用户 2026-11-17 截图）：长宽、背景、比例、刷新间隔、选项、图层。
     const int gap = arp::ui::Metrics::gap();
     m_width = spin(this, 0.0, 100000.0, 0);
     m_height = spin(this, 0.0, 100000.0, 0);
     m_width->setSpecialValueText(trPanel("按图元范围"));
     m_height->setSpecialValueText(trPanel("按图元范围"));
+    m_width->setSuffix(trPanel(" 像素"));
+    m_height->setSuffix(trPanel(" 像素"));
     m_background = new QToolButton(this);
+    m_imageName = new QLineEdit(this);
+    m_imageName->setReadOnly(true);
+    m_imageName->setObjectName(QStringLiteral("picture.backgroundImage"));
+    QPushButton *importImage = new QPushButton(trPanel("导入…"), this);
+    importImage->setObjectName(QStringLiteral("picture.importImage"));
+    QPushButton *clearImage = new QPushButton(trPanel("清除"), this);
+    clearImage->setObjectName(QStringLiteral("picture.clearImage"));
+    QHBoxLayout *imageRow = new QHBoxLayout;
+    imageRow->addWidget(m_imageName, 1);
+    imageRow->addWidget(importImage);
+    imageRow->addWidget(clearImage);
+
+    QGroupBox *scale = new QGroupBox(trPanel("比例"), this);
+    m_fit = new QRadioButton(trPanel("自适应"), scale);
+    m_fitMode = new QComboBox(scale);
+    m_fitMode->addItems(QStringList() << trPanel("长与宽") << trPanel("长") << trPanel("宽"));
+    m_custom = new QRadioButton(trPanel("自定义"), scale);
+    m_scaleX = spin(scale, 10.0, 1000.0, 0);
+    m_scaleY = spin(scale, 10.0, 1000.0, 0);
+    m_scaleX->setSuffix(QStringLiteral(" %"));
+    m_scaleY->setSuffix(QStringLiteral(" %"));
+    QGridLayout *scaleGrid = new QGridLayout(scale);
+    scaleGrid->addWidget(m_fit, 0, 0);
+    scaleGrid->addWidget(m_fitMode, 0, 1, 1, 4);
+    scaleGrid->addWidget(m_custom, 1, 0);
+    scaleGrid->addWidget(new QLabel(trPanel("长"), scale), 1, 1);
+    scaleGrid->addWidget(m_scaleX, 1, 2);
+    scaleGrid->addWidget(new QLabel(trPanel("宽"), scale), 1, 3);
+    scaleGrid->addWidget(m_scaleY, 1, 4);
+    connect(m_fit, &QRadioButton::toggled, this, [this](bool on) {
+        m_fitMode->setEnabled(on);
+        m_scaleX->setEnabled(!on);
+        m_scaleY->setEnabled(!on);
+    });
+
+    m_refresh = new QSpinBox(this);
+    m_refresh->setRange(100, 60000);
+    m_refresh->setSingleStep(100);
+    m_refresh->setSuffix(trPanel(" 毫秒"));
+    m_refresh->setObjectName(QStringLiteral("picture.refresh"));
+
+    QGroupBox *options = new QGroupBox(trPanel("选项"), this);
+    m_realtimeCurve = new QCheckBox(trPanel("实时曲线"), options);
+    m_allowControl = new QCheckBox(trPanel("遥控允许"), options);
+    m_allowSetpoint = new QCheckBox(trPanel("遥调允许"), options);
+    m_allowGroundTest = new QCheckBox(trPanel("接地试跳允许"), options);
+    m_allowControl->setObjectName(QStringLiteral("picture.allowControl"));
+    QHBoxLayout *optionRow = new QHBoxLayout(options);
+    optionRow->addWidget(m_realtimeCurve);
+    optionRow->addWidget(m_allowControl);
+    optionRow->addWidget(m_allowSetpoint);
+    optionRow->addWidget(m_allowGroundTest);
+    optionRow->addStretch(1);
+
+    m_layerTable = new QTableWidget(this);
+    m_layerTable->setObjectName(QStringLiteral("picture.layerTable"));
+    m_layerTable->setColumnCount(3);
+    m_layerTable->setHorizontalHeaderLabels(QStringList() << trPanel("图层") << trPanel("监控") << trPanel("五防"));
+    m_layerTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_layerTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+
     m_grid = spin(this, 1.0, 200.0, 0);
     m_gridVisible = new QCheckBox(trPanel("显示网格"), this);
     m_snap = new QCheckBox(trPanel("吸附到网格"), this);
-    QFormLayout *form = new QFormLayout(this);
-    form->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
-    form->addRow(trPanel("宽"), m_width);
-    form->addRow(trPanel("高"), m_height);
-    form->addRow(trPanel("背景色"), m_background);
-    form->addRow(trPanel("网格间距"), m_grid);
-    form->addRow(QString(), m_gridVisible);
-    form->addRow(QString(), m_snap);
+    QHBoxLayout *gridRow = new QHBoxLayout;
+    gridRow->addWidget(m_grid);
+    gridRow->addWidget(m_gridVisible);
+    gridRow->addWidget(m_snap);
+    gridRow->addStretch(1);
+
+    QFormLayout *form = new QFormLayout;
+    form->addRow(trPanel("画面长："), m_width);
+    form->addRow(trPanel("画面宽："), m_height);
+    form->addRow(trPanel("背景颜色："), m_background);
+    form->addRow(trPanel("背景图片："), imageRow);
+    form->addRow(trPanel("刷新间隔："), m_refresh);
+    form->addRow(trPanel("网格间距："), gridRow);
+    QVBoxLayout *root = new QVBoxLayout(this);
+    root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
+    root->setSpacing(gap * 2);
+    root->addLayout(form);
+    root->addWidget(scale);
+    root->addWidget(options);
+    root->addWidget(m_layerTable, 1);
     m_width->setObjectName(QStringLiteral("picture.width"));
     m_height->setObjectName(QStringLiteral("picture.height"));
     m_grid->setObjectName(QStringLiteral("picture.grid"));
     connect(m_background, &QToolButton::clicked, this, [this]() {
-        const QColor color = QColorDialog::getColor(Qt::black, this, trPanel("背景色"));
+        const QColor start = m_props.background.isValid() ? m_props.background : QColor(0, 0, 0);
+        const QColor color = QColorDialog::getColor(start, this, trPanel("背景颜色"));
         if (color.isValid()) {
             m_props.background = color;
             paintSwatch(m_background, color);
         }
     });
+    connect(importImage, &QPushButton::clicked, this, [this]() {
+        const QString path = QFileDialog::getOpenFileName(this, trPanel("背景图片"), QString(),
+                                                          trPanel("图片 (*.png *.jpg *.jpeg *.bmp *.gif)"));
+        if (!path.isEmpty() && !importBackground(path)) {
+            QMessageBox::warning(this, trPanel("背景图片"), trPanel("读不出这个文件里的图片。"));
+        }
+    });
+    connect(clearImage, &QPushButton::clicked, this, [this]() {
+        m_props.backgroundImage.clear();
+        m_props.backgroundImageName.clear();
+        showImageName();
+    });
     refresh();
+}
+
+bool PicturePropsPanel::importBackground(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    if (QImage::fromData(bytes).isNull()) {
+        return false;
+    }
+    m_props.backgroundImage = bytes;
+    m_props.backgroundImageName = QFileInfo(path).fileName();
+    showImageName();
+    return true;
+}
+
+void PicturePropsPanel::showImageName() {
+    m_imageName->setText(m_props.backgroundImage.isEmpty() ? QString() : m_props.backgroundImageName);
 }
 
 void PicturePropsPanel::collect() {
@@ -217,7 +332,34 @@ void PicturePropsPanel::collect() {
     m_props.gridStep = m_grid->value();
     m_props.gridVisible = m_gridVisible->isChecked();
     m_props.snapToGrid = m_snap->isChecked();
+    m_props.customScale = m_custom->isChecked();
+    m_props.fitMode = m_fitMode->currentIndex();
+    m_props.scaleX = m_scaleX->value();
+    m_props.scaleY = m_scaleY->value();
+    m_props.refreshMs = m_refresh->value();
+    m_props.realtimeCurve = m_realtimeCurve->isChecked();
+    m_props.allowControl = m_allowControl->isChecked();
+    m_props.allowSetpoint = m_allowSetpoint->isChecked();
+    m_props.allowGroundTest = m_allowGroundTest->isChecked();
+    for (int i = 0; i < m_layers.size() && i < m_layerTable->rowCount(); ++i) {
+        m_layers[i].monitor = m_layerTable->item(i, 1)->checkState() == Qt::Checked;
+        m_layers[i].interlock = m_layerTable->item(i, 2)->checkState() == Qt::Checked;
+    }
 }
+
+namespace {
+
+bool sameProps(const CanvasPictureProps &a, const CanvasPictureProps &b) {
+    return a.width == b.width && a.height == b.height && a.background == b.background &&
+           a.gridStep == b.gridStep && a.gridVisible == b.gridVisible && a.snapToGrid == b.snapToGrid &&
+           a.backgroundImage == b.backgroundImage && a.backgroundImageName == b.backgroundImageName &&
+           a.customScale == b.customScale && a.fitMode == b.fitMode && a.scaleX == b.scaleX &&
+           a.scaleY == b.scaleY && a.refreshMs == b.refreshMs && a.realtimeCurve == b.realtimeCurve &&
+           a.allowControl == b.allowControl && a.allowSetpoint == b.allowSetpoint &&
+           a.allowGroundTest == b.allowGroundTest;
+}
+
+}  // namespace
 
 bool PicturePropsPanel::commit() {
     if (!isEnabled()) {
@@ -225,23 +367,56 @@ bool PicturePropsPanel::commit() {
     }
     collect();
     const CanvasPictureProps props = m_props;
-    return m_editor->edit(trPanel("修改画面属性"), [props](CanvasSceneData &d) -> int {
-        const CanvasPictureProps before = d.props();
+    const QList<CanvasLayer> flags = m_layers;
+    return m_editor->edit(trPanel("修改画面属性"), [props, flags](CanvasSceneData &d) -> int {
+        int changed = sameProps(d.props(), props) ? 0 : 1;
         d.props() = props;
-        return before.width != props.width || before.height != props.height ||
-                       before.background != props.background || before.gridStep != props.gridStep ||
-                       before.gridVisible != props.gridVisible ||
-                       before.snapToGrid != props.snapToGrid
-                   ? 1
-                   : 0;
+        for (int i = 0; i < d.layers().size(); ++i) {
+            for (int k = 0; k < flags.size(); ++k) {
+                if (flags.at(k).id == d.layers().at(i).id &&
+                    (d.layers().at(i).monitor != flags.at(k).monitor ||
+                     d.layers().at(i).interlock != flags.at(k).interlock)) {
+                    d.layers()[i].monitor = flags.at(k).monitor;
+                    d.layers()[i].interlock = flags.at(k).interlock;
+                    ++changed;
+                }
+            }
+        }
+        return changed;
     });
 }
 
 void PicturePropsPanel::refresh() {
-    m_props = m_scene->document()->sceneData().props();
+    const CanvasSceneData &data = m_scene->document()->sceneData();
+    m_props = data.props();
+    m_layers = data.layers();
     m_width->setValue(m_props.width);
     m_height->setValue(m_props.height);
-    paintSwatch(m_background, m_props.background);
+    // 没设背景色时就是运行画面的纯黑底，色样画黑色。
+    paintSwatch(m_background, m_props.background.isValid() ? m_props.background : QColor(0, 0, 0));
+    showImageName();
+    m_fit->setChecked(!m_props.customScale);
+    m_custom->setChecked(m_props.customScale);
+    m_fitMode->setCurrentIndex(qBound(0, m_props.fitMode, 2));
+    m_scaleX->setValue(m_props.scaleX);
+    m_scaleY->setValue(m_props.scaleY);
+    m_refresh->setValue(m_props.refreshMs);
+    m_realtimeCurve->setChecked(m_props.realtimeCurve);
+    m_allowControl->setChecked(m_props.allowControl);
+    m_allowSetpoint->setChecked(m_props.allowSetpoint);
+    m_allowGroundTest->setChecked(m_props.allowGroundTest);
+    m_layerTable->setRowCount(m_layers.size());
+    for (int i = 0; i < m_layers.size(); ++i) {
+        m_layerTable->setItem(i, 0, new QTableWidgetItem(m_layers.at(i).name));
+        QTableWidgetItem *monitor = new QTableWidgetItem;
+        monitor->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+        monitor->setCheckState(m_layers.at(i).monitor ? Qt::Checked : Qt::Unchecked);
+        m_layerTable->setItem(i, 1, monitor);
+        QTableWidgetItem *interlock = new QTableWidgetItem;
+        interlock->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+        interlock->setCheckState(m_layers.at(i).interlock ? Qt::Checked : Qt::Unchecked);
+        m_layerTable->setItem(i, 2, interlock);
+    }
     m_grid->setValue(m_props.gridStep);
     m_gridVisible->setChecked(m_props.gridVisible);
     m_snap->setChecked(m_props.snapToGrid);

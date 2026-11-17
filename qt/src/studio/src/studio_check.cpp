@@ -529,6 +529,36 @@ void checkPicturePopups(StudioWindow *window) {
                QStringLiteral("撤销画面属性"));
     }
     expect(grid != nullptr && apply != nullptr, QStringLiteral("画面属性窗有网格间距和「应用」"));
+    // 画面属性（用户 2026-11-17 的 NS3000 截图）：背景图片导入、刷新间隔、遥控允许、图层的监控和五防。
+    QSpinBox *refresh = props->findChild<QSpinBox *>(QStringLiteral("picture.refresh"));
+    QCheckBox *allowControl = props->findChild<QCheckBox *>(QStringLiteral("picture.allowControl"));
+    QTableWidget *layerTable = props->findChild<QTableWidget *>(QStringLiteral("picture.layerTable"));
+    QTemporaryDir imageDir;
+    const QString imagePath = imageDir.filePath(QStringLiteral("bg.png"));
+    QImage image(8, 6, QImage::Format_RGB32);
+    image.fill(QColor(30, 60, 90));
+    image.save(imagePath, "PNG");
+    expect(refresh != nullptr && allowControl != nullptr && layerTable != nullptr &&
+               layerTable->columnCount() == 3 && layerTable->rowCount() == page->document()->sceneData().layers().size(),
+           QStringLiteral("画面属性窗有背景图片、刷新间隔、选项和图层表"));
+    if (refresh != nullptr && allowControl != nullptr && layerTable != nullptr && apply != nullptr &&
+        layerTable->rowCount() > 0) {
+        expect(page->importPictureBackground(imagePath), QStringLiteral("导入背景图片"));
+        refresh->setValue(1500);
+        allowControl->setChecked(false);
+        layerTable->item(0, 2)->setCheckState(Qt::Checked);
+        apply->click();
+        settle();
+        const arp::canvas::CanvasSceneData &d = page->document()->sceneData();
+        expect(!d.props().backgroundImage.isEmpty() && d.props().backgroundImageName == QStringLiteral("bg.png") &&
+                   d.props().refreshMs == 1500 && !d.props().allowControl && d.layers().first().interlock,
+               QStringLiteral("画面属性的背景图片、刷新间隔、遥控允许、五防图层写进画面"));
+        window->undoAction()->trigger();
+        settle();
+        expect(page->document()->sceneData().props().backgroundImage.isEmpty() &&
+                   page->document()->sceneData().props().allowControl,
+               QStringLiteral("撤销画面属性"));
+    }
     props->reject();
     settle();
     QAction *layerAction = page->findChild<QAction *>(QStringLiteral("picture.layers"));

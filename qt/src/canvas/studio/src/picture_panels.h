@@ -11,6 +11,7 @@
 #include <functional>
 
 class QCheckBox;
+class QRadioButton;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -67,15 +68,32 @@ public:
     /* 副本写进画面；没有改动返回 false。 */
     bool commit();
 
+    /* 自检用：把这个文件作为背景图片导入（与「导入…」按钮相同）。读不出图片返回 false。 */
+    bool importBackground(const QString &path);
+
 private:
     void collect();
+    void showImageName();
 
     SceneEditor *m_editor;
     EditorScene *m_scene;
     CanvasPictureProps m_props;
+    QList<CanvasLayer> m_layers;
     QDoubleSpinBox *m_width;
     QDoubleSpinBox *m_height;
     QToolButton *m_background;
+    QLineEdit *m_imageName;
+    QRadioButton *m_fit;
+    QComboBox *m_fitMode;
+    QRadioButton *m_custom;
+    QDoubleSpinBox *m_scaleX;
+    QDoubleSpinBox *m_scaleY;
+    QSpinBox *m_refresh;
+    QCheckBox *m_realtimeCurve;
+    QCheckBox *m_allowControl;
+    QCheckBox *m_allowSetpoint;
+    QCheckBox *m_allowGroundTest;
+    QTableWidget *m_layerTable;
     QDoubleSpinBox *m_grid;
     QCheckBox *m_gridVisible;
     QCheckBox *m_snap;

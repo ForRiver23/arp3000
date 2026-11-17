@@ -52,7 +52,7 @@ struct ShapeStyle {
     QColor textColor;
 };
 
-/* 画面属性（格式版本 10 起）。宽高为 0 时按图元范围取；背景色无效时用运行画面的黑底。 */
+/* 画面属性（格式版本 10 起）。宽高为 0 时按图元范围取；背景色无效时用运行画面的纯黑底。 */
 struct CanvasPictureProps {
     qreal width = 0.0;
     qreal height = 0.0;
@@ -60,6 +60,21 @@ struct CanvasPictureProps {
     qreal gridStep = 10.0;
     bool gridVisible = true;
     bool snapToGrid = true;
+    // 格式版本 15 起（用户 2026-11-17 给的 NS3000「画面属性」截图）：
+    // 背景图片（导入的文件原样存在画面内容里，运行画面不再找文件；名称只给属性窗显示）；
+    // 比例：自适应（fitMode 0 长与宽都铺满且不变形、1 按长铺满、2 按宽铺满）或自定义百分比；
+    // 刷新间隔（毫秒）；实时曲线、遥控允许、遥调允许、接地试跳允许。
+    QByteArray backgroundImage;
+    QString backgroundImageName;
+    bool customScale = false;
+    int fitMode = 0;
+    qreal scaleX = 100.0;
+    qreal scaleY = 100.0;
+    int refreshMs = 500;
+    bool realtimeCurve = false;
+    bool allowControl = true;
+    bool allowSetpoint = true;
+    bool allowGroundTest = false;
 };
 
 /* 图元的名称标注（设备名、设备编号）：图元的附属对象，可以单独拖动，单独设字体、字号、颜色，可以隐藏
@@ -88,6 +103,9 @@ struct CanvasLayer {
     bool visible = true;
     bool locked = false;
     int zOrder = 0;
+    // 格式版本 15 起：监控（运行画面显示这一层）、五防（这一层的图元参与五防闭锁显示）。
+    bool monitor = true;
+    bool interlock = false;
 };
 
 struct CanvasElement {

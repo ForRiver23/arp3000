@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 14;
+const quint32 CanvasSceneData::kFormatVersion = 15;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -283,6 +283,26 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         stream >> props_.width >> props_.height >> props_.background >> props_.gridStep >> props_.gridVisible
             >> props_.snapToGrid;
     }
+    if (version >= 15) {
+        qint32 fitMode = 0;
+        qint32 refreshMs = 500;
+        stream >> props_.backgroundImageName >> props_.backgroundImage >> props_.customScale >> fitMode
+            >> props_.scaleX >> props_.scaleY >> refreshMs >> props_.realtimeCurve >> props_.allowControl
+            >> props_.allowSetpoint >> props_.allowGroundTest;
+        props_.fitMode = fitMode;
+        props_.refreshMs = refreshMs;
+        qint32 layerCount = 0;
+        stream >> layerCount;
+        for (qint32 i = 0; i < layerCount; ++i) {
+            bool monitor = true;
+            bool interlock = false;
+            stream >> monitor >> interlock;
+            if (i < layers_.size()) {
+                layers_[i].monitor = monitor;
+                layers_[i].interlock = interlock;
+            }
+        }
+    }
 
     if (stream.status() != QDataStream::Ok) {
         if (errorMessage != 0) {
@@ -348,6 +368,14 @@ QByteArray CanvasSceneData::toQtContent() const
 
     stream << props_.width << props_.height << props_.background << props_.gridStep << props_.gridVisible
            << props_.snapToGrid;
+    stream << props_.backgroundImageName << props_.backgroundImage << props_.customScale
+           << static_cast<qint32>(props_.fitMode) << props_.scaleX << props_.scaleY
+           << static_cast<qint32>(props_.refreshMs) << props_.realtimeCurve << props_.allowControl
+           << props_.allowSetpoint << props_.allowGroundTest;
+    stream << static_cast<qint32>(layers_.size());
+    for (int i = 0; i < layers_.size(); ++i) {
+        stream << layers_.at(i).monitor << layers_.at(i).interlock;
+    }
 
     return bytes;
 }

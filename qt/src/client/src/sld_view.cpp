@@ -26,6 +26,7 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QTimer>
+#include <QTransform>
 #include <QPainter>
 #include <QPalette>
 #include <QResizeEvent>
@@ -728,11 +729,32 @@ void SldView::showEvent(QShowEvent *event)
 
 void SldView::fitDiagram()
 {
-    // 整张图按比例铺满视图，居中留黑边（sld-style 第 1 节）。
+    // 按画面属性的比例显示（格式版本 15）：自适应时长与宽都铺满且不变形（居中留黑边，sld-style 第 1 节）、
+    // 只按长铺满或只按宽铺满；自定义时按设的百分比。画面设了长宽就按长宽，没设按图元范围。
     m_zoomed = false;
-    const QRectF bounds = m_scene->itemsBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
-    if (bounds.isValid()) {
-        m_scene->setSceneRect(bounds);
+    const arp::canvas::CanvasPictureProps &props = m_document.sceneData().props();
+    const QRectF bounds = props.width > 0.0 && props.height > 0.0
+                              ? QRectF(0.0, 0.0, props.width, props.height)
+                              : m_scene->itemsBoundingRect().adjusted(-24.0, -24.0, 24.0, 24.0);
+    if (!bounds.isValid()) {
+        return;
+    }
+    m_scene->setSceneRect(bounds);
+    if (props.customScale) {
+        m_view->setTransform(QTransform::fromScale(props.scaleX / 100.0, props.scaleY / 100.0));
+        m_view->centerOn(bounds.center());
+        return;
+    }
+    const QRect port = m_view->viewport()->rect();
+    if (props.fitMode == 1 && bounds.width() > 0.0) {
+        const double s = (port.width() - 4.0) / bounds.width();
+        m_view->setTransform(QTransform::fromScale(s, s));
+        m_view->centerOn(bounds.center());
+    } else if (props.fitMode == 2 && bounds.height() > 0.0) {
+        const double s = (port.height() - 4.0) / bounds.height();
+        m_view->setTransform(QTransform::fromScale(s, s));
+        m_view->centerOn(bounds.center());
+    } else {
         m_view->fitInView(bounds, Qt::KeepAspectRatio);
     }
 }

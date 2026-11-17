@@ -11,6 +11,8 @@
 
 #include <QGraphicsItem>
 #include <QGraphicsScene>
+#include <QImage>
+#include <QByteArray>
 #include <QHash>
 #include <QMap>
 
@@ -119,6 +121,9 @@ private:
     int wireStartPort_;
     QGraphicsLineItem *wireRubberBand_;
     QMap<QString, QGraphicsPathItem *> wireItems_;
+    // 画面背景图片：解码一次，字节变了再解（画面属性，格式版本 15）。
+    QByteArray backgroundBytes_;
+    QImage backgroundImage_;
     // 运行刷新每次按图元号找图元，整屏变状态时逐个遍历场景会随图元数平方增长。
     NodeIndex nodes_;
     QHash<int, QHash<qint64, QString> > pointNames_;

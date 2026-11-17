@@ -6,6 +6,7 @@
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QDataStream>
 #include <QTextStream>
@@ -647,6 +648,48 @@ void testRebind()
            QStringLiteral("绑点、设备号、设备名换成目标设备的"));
 }
 
+/* 画面内容第 14、15 版读回：连线的线宽、线型、颜色；画面属性的背景图片、比例、刷新间隔、四个选项；
+ * 图层的监控、五防。 */
+void testPictureFormat15()
+{
+    CanvasSceneData doc;
+    doc.ensureDefaultLayers();
+    doc.layers()[0].monitor = false;
+    doc.layers()[0].interlock = true;
+    CanvasWire wire;
+    wire.id = QStringLiteral("w1");
+    wire.lineWidth = 3.0;
+    wire.lineStyle = 2;
+    wire.color = QColor(10, 20, 30);
+    doc.wires().append(wire);
+    CanvasPictureProps &props = doc.props();
+    props.backgroundImage = QByteArray("\x89PNG-bytes", 10);
+    props.backgroundImageName = QStringLiteral("背景.png");
+    props.customScale = true;
+    props.fitMode = 2;
+    props.scaleX = 80.0;
+    props.scaleY = 120.0;
+    props.refreshMs = 1500;
+    props.realtimeCurve = true;
+    props.allowControl = false;
+    props.allowSetpoint = false;
+    props.allowGroundTest = true;
+    CanvasSceneData loaded;
+    QString error;
+    expect(loaded.loadFromQtContent(doc.toQtContent(), &error), QStringLiteral("第 15 版读回：") + error);
+    const CanvasPictureProps &p2 = loaded.props();
+    expect(p2.backgroundImage == props.backgroundImage && p2.backgroundImageName == props.backgroundImageName &&
+               p2.customScale && p2.fitMode == 2 && p2.scaleX == 80.0 && p2.scaleY == 120.0 &&
+               p2.refreshMs == 1500 && p2.realtimeCurve && !p2.allowControl && !p2.allowSetpoint &&
+               p2.allowGroundTest,
+           QStringLiteral("画面属性第 15 版逐项读回"));
+    expect(!loaded.layers().isEmpty() && !loaded.layers().first().monitor && loaded.layers().first().interlock,
+           QStringLiteral("图层的监控、五防读回"));
+    expect(loaded.wires().size() == 1 && loaded.wires().first().lineWidth == 3.0 &&
+               loaded.wires().first().lineStyle == 2 && loaded.wires().first().color == QColor(10, 20, 30),
+           QStringLiteral("连线的线宽、线型、颜色读回"));
+}
+
 /* 遥控、遥调分通道（用户 2026-11-17）：控制类型 0～3 是遥控、4～7 是遥调；遥控元件不接遥调点，
  * 遥调元件不接遥控点，其余图元不分。 */
 void testControlChannels()
@@ -675,6 +718,7 @@ int main(int argc, char **argv)
     testRoundTrip();
     testRebind();
     testControlChannels();
+    testPictureFormat15();
 
     if (failures != 0) {
         return 1;
