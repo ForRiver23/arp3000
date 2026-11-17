@@ -32,6 +32,7 @@ struct SymbolKindInfo
     QSizeF size;                      // 默认包围盒，场景单位
     int stateCount = 1;               // 状态数：有分、合、不定三个位置态的为 3，其余为 1
     QVector<SymbolTerminal> terminals; // 端子表，下标即画布连线里的端口号。无电气连接的图元为空
+    SymbolKind baseKind = SymbolKindNone; // 横向图元对应的竖向种类（同一设备类型）；其余等于 kind
 };
 
 class SymbolKindTable
@@ -42,6 +43,9 @@ public:
     // 查不到时返回 kind 为 SymbolKindNone 的空项。
     static SymbolKindInfo info(SymbolKind kind);
     static bool contains(SymbolKind kind);
+    // 设备意义上的种类：横向图元返回对应的竖向种类，其余返回自己；查不到返回 SymbolKindNone。
+    // 按种类认开关、手车、变压器的地方都用它，横竖一视同仁。
+    static SymbolKind baseKind(qint64 graId);
 };
 
 } // namespace symbols

@@ -14,28 +14,28 @@
 
 - 种类 `SymbolKind` 的取值就是 `SYMBOLFILEINFO.GRAID`。形状图元的 GRATYPE 与之同值：断路器 1、隔离开关 2、……、有载调压 54。
 - 新能源沿用 draw 的 13 到 18，汇流箱沿用目录已有的 26。
-- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004、运行状态 5001、5002、四遥显示 6001 到 6003，GRATYPE 为 0。
+- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004，运行状态 5001 到 5005，四遥显示 6001 到 6003，GRATYPE 为 0。5003 五防、5004 投入退出、5005 时间是 2026-11-17 新加的。
 
 ## 目标清单
 
 - `arp_symbols`：静态库，公开头文件在 `include/arp/symbols/`。
 - `arp_symbols_gallery_check`（ctest `symbols_gallery`）：遍历全部种类与状态，断言图形非空、合红分绿、端子在包围盒内；检查样例主接线图的端口号与图元不重叠。
-  `--snap <目录>` 另外输出 `symbols_gallery.png` 与 `main_wiring.png`。截图用 `QT_QPA_PLATFORM=windows`。
+  `--snap <目录>` 另外输出 `symbols_gallery.png`（白底）、`symbols_gallery_dark.png`（黑底）与 `main_wiring.png`。截图用 `QT_QPA_PLATFORM=windows`。
 
 ## 公开接口
 
 - `SymbolKindTable`：种类表。`info(kind)` 返回名称、GRATYPE、GRPID、默认尺寸、状态数、端子表。
 - `SymbolTerminal`：端子的归一化坐标（包围盒内 0 到 1）和向外的轴向单位方向。连线从端子伸出后正交走线。
 - `SymbolRenderer`：`paint(painter, kind, state, rect, look)` 画图形；`paintName` 画名称标注，名称与图形分开，由调用方决定是否显示。
-- `SymbolState`：常态、分、合、不定、检修、通讯中断。只影响绘制，不入库。不定态只画黄色一帧，闪烁由调用方的时钟控制。
+- `SymbolState`：常态、分、合、不定、检修、通讯中断。只影响绘制，不入库。不定态只画品红一帧（不定品红，`SymbolColors::indeterminate`），闪烁由调用方的时钟控制。
 - `SymbolCatalog`、`SymbolCanvasDisplay`：分组、策略和库行的派生。
 
 ## 颜色
 
-图元颜色从 `arp_ui` 取：墨色、合红、分绿、不定黄在 `SymbolColors`；检修与通讯中断取 `StatusColors`。电压等级配色见 `qt/src/ui/README.md`。
+图元颜色从 `arp_ui` 取：墨色、合红、分绿、不定品红在 `SymbolColors`；检修与通讯中断取 `StatusColors`。仪表面板和边框、曲线图面和网格、数码管的亮段和暗段、压板的铜色也在 `SymbolColors`。电压等级配色见 `qt/src/ui/README.md`。
 
 ## 源码
 
 - `include/arp/symbols/`：对外头文件。
-- `src/`：实现。`symbol_kind_info.cpp` 是种类表的唯一定义；`symbol_shapes_*.cpp` 是各类图形。
+- `src/`：实现。`symbol_kind_info.cpp` 是种类表的唯一定义；`symbol_shapes_other.cpp` 是曲线、二次、压板、五防、投入退出和时间等图形；`symbol_shapes_marks.cpp` 是远方就地、网络状态和四遥显示等标注图（`SymbolRenderer::isCatalogMark`）；`seven_segment.cpp` 是数码管。
 - `tests/`：自检。

@@ -1,5 +1,6 @@
 #include "arp/symbols/symbol_renderer.h"
 
+#include "arp/symbols/symbol_kind_info.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
 #include "symbol_shapes.h"
@@ -44,6 +45,33 @@ void paintMaintenanceTag(detail::ShapeContext &ctx)
     ctx.rect(74, 2, 24, 16, ui::SymbolColors::ink(false));
 }
 
+// 图形本体（不含检修挂牌）：按种类分到各组的画法。
+void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRectF &rect,
+                const SymbolLook &look)
+{
+    // 黑底时所有一次设备按电压着色；浅色底只有母线着色（在 paintBusbar 里处理）。
+    QColor lineColor;
+    QColor lowSideColor;
+    if (look.onDark) {
+        lineColor = voltageColor(look.voltageKv);
+        lowSideColor = voltageColor(look.lowVoltageKv > 0.0 ? look.lowVoltageKv : look.voltageKv);
+    }
+    if (look.inkOverride.isValid()) {
+        lineColor = look.inkOverride;
+        lowSideColor = look.inkOverride;
+    }
+    detail::ShapeContext ctx(painter, rect, state, look.onDark, lineColor, lowSideColor);
+    if (isCurveKind(kind)) {
+        detail::paintCurveShape(ctx, kind);
+    } else if (isSecondaryKind(kind)) {
+        detail::paintSecondaryShape(ctx, kind);
+    } else if (isStatusKind(kind)) {
+        detail::paintStatusShape(ctx, kind, look);
+    } else {
+        detail::paintPrimaryShape(ctx, kind, look);
+    }
+}
+
 } // namespace
 
 bool SymbolRenderer::isCatalogMark(SymbolKind kind)
@@ -69,28 +97,20 @@ void SymbolRenderer::paint(QPainter *painter,
         painter->restore();
         return;
     }
-    // 黑底时所有一次设备按电压着色；浅色底只有母线着色（在 paintBusbar 里处理）。
-    QColor lineColor;
-    QColor lowSideColor;
-    if (look.onDark) {
-        lineColor = voltageColor(look.voltageKv);
-        lowSideColor = voltageColor(look.lowVoltageKv > 0.0 ? look.lowVoltageKv : look.voltageKv);
-    }
-    if (look.inkOverride.isValid()) {
-        lineColor = look.inkOverride;
-        lowSideColor = look.inkOverride;
-    }
-    detail::ShapeContext ctx(painter, rect, state, look.onDark, lineColor, lowSideColor);
-    if (isCurveKind(kind)) {
-        detail::paintCurveShape(ctx, kind);
-    } else if (isSecondaryKind(kind)) {
-        detail::paintSecondaryShape(ctx, kind);
-    } else if (isStatusKind(kind)) {
-        detail::paintStatusShape(ctx, kind, look);
+    const SymbolKind base = SymbolKindTable::baseKind(kind);
+    if (base != SymbolKindNone && base != kind) {
+        // 横向图元：把竖向的图形逆时针转 90° 画进矩形，上端到左边、下端到右边。
+        painter->save();
+        painter->translate(rect.center());
+        painter->rotate(-90.0);
+        paintShape(painter, base, state,
+                   QRectF(-rect.height() / 2.0, -rect.width() / 2.0, rect.height(), rect.width()), look);
+        painter->restore();
     } else {
-        detail::paintPrimaryShape(ctx, kind, look);
+        paintShape(painter, kind, state, rect, look);
     }
     if ((state == SymbolState::Maintenance || look.tagged) && kind != SymbolKindBusbar) {
+        detail::ShapeContext ctx(painter, rect, state, look.onDark);
         paintMaintenanceTag(ctx);
     }
     painter->restore();

@@ -3,6 +3,7 @@
 #include "arp/canvas/canvas_i18n.h"
 #include "arp/canvas/signal_point_records.h"
 #include "arp/symbols/symbol_kind.h"
+#include "arp/symbols/symbol_kind_info.h"
 
 #include <QMap>
 #include <QStringList>
@@ -14,8 +15,10 @@ namespace {
 
 bool isSwitchKind(qint64 graId)
 {
-    return graId == arp::symbols::SymbolKindBreaker || graId == arp::symbols::SymbolKindDisconnector
-           || graId == arp::symbols::SymbolKindEarthingSwitch;
+    // 横向图元按竖向的那种认。
+    const arp::symbols::SymbolKind base = arp::symbols::SymbolKindTable::baseKind(graId);
+    return base == arp::symbols::SymbolKindBreaker || base == arp::symbols::SymbolKindDisconnector
+           || base == arp::symbols::SymbolKindEarthingSwitch;
 }
 
 /* 运行状态类点（节点、装置、系统参数）不带装置号。 */

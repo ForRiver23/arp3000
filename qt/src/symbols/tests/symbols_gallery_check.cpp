@@ -209,9 +209,9 @@ bool checkTable(int *failures)
         if (info.size.width() <= 0.0 || info.size.height() <= 0.0) {
             fail(failures, QString::fromUtf8("默认尺寸不正确：") + id);
         }
-        const bool positional = info.kind == arp::symbols::SymbolKindDisconnector ||
-                                info.kind == arp::symbols::SymbolKindBreaker ||
-                                info.kind == arp::symbols::SymbolKindEarthingSwitch ||
+        const bool positional = info.baseKind == arp::symbols::SymbolKindDisconnector ||
+                                info.baseKind == arp::symbols::SymbolKindBreaker ||
+                                info.baseKind == arp::symbols::SymbolKindEarthingSwitch ||
                                 info.kind == arp::symbols::SymbolKindSoftStrap ||
                                 info.kind == arp::symbols::SymbolKindHardStrap ||
                                 info.kind == arp::symbols::SymbolKindInterlock ||
@@ -219,9 +219,9 @@ bool checkTable(int *failures)
         if ((positional && info.stateCount != 3) || (!positional && info.stateCount != 1)) {
             fail(failures, QString::fromUtf8("状态数与种类不符：") + id);
         }
-        // 形状图元的 GRATYPE 与 GRAID 同值。
+        // 形状图元的 GRATYPE 与 GRAID 同值；横向图元的 GRATYPE 取竖向那个的。
         if ((info.grpId == arp::symbols::kGrpPrimary || info.grpId == arp::symbols::kGrpNewEnergy) &&
-            info.graType != static_cast<int>(info.kind)) {
+            info.graType != static_cast<int>(info.baseKind)) {
             fail(failures, QString::fromUtf8("一次与新能源图元的 GRATYPE 应与 GRAID 同值：") + id);
         }
         for (int t = 0; t < info.terminals.size(); ++t) {

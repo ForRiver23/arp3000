@@ -72,6 +72,23 @@ SymbolKindInfo makeInfo(SymbolKind kind,
     info.size = QSizeF(width, height);
     info.stateCount = stateCount;
     info.terminals = terminals;
+    info.baseKind = kind;
+    return info;
+}
+
+// 横向图元：取竖向那个的名称、类型和状态数，端子换到左右两端。
+SymbolKindInfo makeHorizontal(const SymbolKindInfo &vertical, SymbolKind kind)
+{
+    SymbolKindInfo info = vertical;
+    info.kind = kind;
+    info.name = vertical.name + QString::fromUtf8("（横向）");
+    info.baseKind = vertical.kind;
+    info.terminals.clear();
+    for (int i = 0; i < vertical.terminals.size(); ++i) {
+        const SymbolTerminal &t = vertical.terminals.at(i);
+        // 逆时针转 90°：上端到左边，下端到右边。
+        info.terminals.append(terminal(t.pos.y(), 1.0 - t.pos.x(), QPointF(t.dir.y(), -t.dir.x())));
+    }
     return info;
 }
 
@@ -124,6 +141,11 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindGroundingTransformer, 53, kGrpPrimary, "接地变", "绕组数为 2", "GTF", 48, 48, 1, topOnly()));
     t.append(makeInfo(SymbolKindOltcTransformer, 54, kGrpPrimary, "有载调压", "绕组数为 2", "OLTC", 48, 48, 1, bothEnds));
 
+    // 横向的开关，紧跟在一次设备后面，图元库里和竖向的同组。
+    t.append(makeHorizontal(t.at(0), SymbolKindBreakerHorizontal));
+    t.append(makeHorizontal(t.at(1), SymbolKindDisconnectorHorizontal));
+    t.append(makeHorizontal(t.at(2), SymbolKindEarthingSwitchHorizontal));
+
     // 曲线统计。GRATYPE 为 301 到 303。
     t.append(makeInfo(SymbolKindRealtimeCurve, 301, kGrpCurveStat, "实时曲线", "曲线", "", 48, 48, 1, none));
     t.append(makeInfo(SymbolKindHistCurve, 302, kGrpCurveStat, "历史曲线", "曲线", "", 48, 48, 1, none));
@@ -170,6 +192,11 @@ SymbolKindInfo SymbolKindTable::info(SymbolKind kind)
 bool SymbolKindTable::contains(SymbolKind kind)
 {
     return info(kind).kind != SymbolKindNone;
+}
+
+SymbolKind SymbolKindTable::baseKind(qint64 graId)
+{
+    return info(static_cast<SymbolKind>(graId)).baseKind;
 }
 
 } // namespace symbols

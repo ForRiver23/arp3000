@@ -167,7 +167,8 @@ QList<STDEQUIPTYPE> SymbolCatalog::builtinStdEquipTypes()
     QList<STDEQUIPTYPE> list;
     const QList<SymbolKindInfo> kinds = SymbolKindTable::all();
     for (int i = 0; i < kinds.size(); ++i) {
-        if (isEquipmentGroup(kinds.at(i).grpId)) {
+        // 横向图元和竖向的是同一种设备，不另列设备类型。
+        if (isEquipmentGroup(kinds.at(i).grpId) && kinds.at(i).baseKind == kinds.at(i).kind) {
             list.append(makeStdEquipType(kinds.at(i)));
         }
     }

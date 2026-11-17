@@ -15,8 +15,10 @@ QString trProfile(const char *text) {
 }
 
 bool isSwitch(qint64 graId) {
-    return graId == symbols::SymbolKindBreaker || graId == symbols::SymbolKindDisconnector ||
-           graId == symbols::SymbolKindEarthingSwitch;
+    // 横向图元按竖向的那种认。
+    const symbols::SymbolKind base = symbols::SymbolKindTable::baseKind(graId);
+    return base == symbols::SymbolKindBreaker || base == symbols::SymbolKindDisconnector ||
+           base == symbols::SymbolKindEarthingSwitch;
 }
 
 bool isTransformer(qint64 graId) {
@@ -124,7 +126,7 @@ ElementProfile elementProfile(const CanvasElement &element) {
         profile.linkPath = LinkPath::SiteBaySignal;
         profile.switchKind = isSwitch(graId);
         profile.transformer = isTransformer(graId);
-        profile.handcart = graId == symbols::SymbolKindBreaker;
+        profile.handcart = symbols::SymbolKindTable::baseKind(graId) == symbols::SymbolKindBreaker;
         profile.linkKinds = profile.switchKind ? digital
                                                : QList<PointTableKind>()
                                                      << PointTableKind::RtDigital

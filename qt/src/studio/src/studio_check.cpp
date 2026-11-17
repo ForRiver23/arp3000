@@ -1381,7 +1381,8 @@ void checkSymbolPalette(StudioWindow *window) {
         for (int i = 0; i < list->count(); ++i) {
             shown += list->item(i)->isHidden() ? 0 : 1;
         }
-        expect(shown == 2 && !breaker->isHidden(), QStringLiteral("搜索「断路器」只剩它和它的段标题"));
+        expect(shown == 3 && !breaker->isHidden(),
+               QStringLiteral("搜索「断路器」只剩竖向、横向两种和它们的段标题"));
         search->clear();
     }
 

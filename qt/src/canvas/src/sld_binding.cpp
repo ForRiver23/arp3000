@@ -1,6 +1,7 @@
 #include "arp/canvas/sld_binding.h"
 
 #include "arp/canvas/sld_decision.h"
+#include "arp/symbols/symbol_kind_info.h"
 
 namespace arp {
 namespace canvas {
@@ -14,7 +15,9 @@ const int kEarthingGraId = 3;
 
 bool isSwitchGraId(qint64 graId)
 {
-    return graId == kBreakerGraId || graId == kIsolatorGraId || graId == kEarthingGraId;
+    // 横向图元按竖向的那种认。
+    const qint64 base = symbols::SymbolKindTable::baseKind(graId);
+    return base == kBreakerGraId || base == kIsolatorGraId || base == kEarthingGraId;
 }
 
 QList<DecisionStateEffect> defaultStates()
