@@ -126,7 +126,7 @@ DisplayState decideSwitch(const QString &elementId, Credibility credibility,
 
 namespace {
 
-/* 非开关的两位图元（压板、投入退出、五防锁、远方就地旋钮、网卡指示灯）按值画位置：
+/* 非开关的两位图元（压板、投入退出、五防锁、远方就地旋钮、网口指示灯）按值画位置：
  * 1 合（投入、闭锁、远方、连通），0 分，2 不定。 */
 SwitchPosition indicatorPosition(int value)
 {
