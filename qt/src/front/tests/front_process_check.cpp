@@ -345,7 +345,10 @@ bool FrontProcessCheck::dataReady() const
     rtdb::DigitalValue digital;
     rtdb::AnalogValue modbusAnalog;
     rtdb::DigitalValue modbusDigital;
-    return db.readYc(kSignalAnalog, &analog) && analog.REALVALUE == kExpectedAnalog &&
+    // 前置每秒写现场数据心跳：数据到了时心跳也应是最近的。
+    const qint64 sinceBeat = QDateTime::currentMSecsSinceEpoch() - db.dataBeatMs();
+    return db.dataBeatMs() > 0 && sinceBeat >= 0 && sinceBeat < 5000 &&
+           db.readYc(kSignalAnalog, &analog) && analog.REALVALUE == kExpectedAnalog &&
            db.readYx(kSignalDigital, &digital) && digital.REALVALUE == 1.0 &&
            db.readYx(kSignalModbusDigital, &modbusDigital) && modbusDigital.REALVALUE == 1.0 &&
            db.readYc(kSignalModbusAnalog, &modbusAnalog) &&

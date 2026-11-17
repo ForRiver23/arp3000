@@ -37,9 +37,10 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang"
     target_compile_options(arp_rtdb PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra;-pedantic;-Werror>")
 endif()
 
-# 实时库宿主进程。产品目标，总是编出来。给了 --db-config 时按配置库点数定容量，所以链 arp_db。
+# 实时库宿主进程。产品目标，总是编出来。给了 --db-config 时按配置库点数定容量、定时查改库版本，
+# 所以链 arp_db 和 arp_operate_modify（版本查询，arp/operate/config_watch.h）。
 add_executable(arp_rtdbmng src/rtdbmng_main.cpp)
-target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb arp_db Qt5::Core)
+target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb arp_db arp_operate_modify Qt5::Core)
 set_target_properties(arp_rtdbmng PROPERTIES
     CXX_STANDARD 11
     CXX_STANDARD_REQUIRED ON

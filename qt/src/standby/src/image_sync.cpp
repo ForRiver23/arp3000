@@ -3,6 +3,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 
 #include <algorithm>
@@ -732,6 +733,8 @@ void ImageSync::applyFrame(const QByteArray &payload)
             }
         }
         const int written = writeImages(table, records);
+        // 备机的现场数据来自主机的同步：应用到帧就写心跳，主机或同步停了人机看得出来（前置在主机上）。
+        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
         if (written < static_cast<int>(records.size())) {
             noteShortfall(table, static_cast<int>(records.size()) - written);
         }

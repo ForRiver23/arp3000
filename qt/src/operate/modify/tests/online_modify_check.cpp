@@ -13,12 +13,14 @@
 #include "arp/db/database.h"
 #include "arp/db/transaction.h"
 #include "arp/dbmodify/dbmodifyserver.h"
+#include "arp/operate/config_watch.h"
 #include "arp/operate/online_modify.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -188,6 +190,49 @@ void checkCommits(arp::db::Database &db)
                && !log.commit(request(QStringLiteral("没有改动")), &version, &error)
                && countOf(db, QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG")) == 3,
            QStringLiteral("不对的请求也写了记录"));
+}
+
+// 运行中的进程怎样知道配置改了：库里的版本、两个版本之间改过的表、ConfigWatch 的判断。
+// checkCommits 之后库里有版本 1（CFGSITE）、2（CFGSITE、CFGBAY）、3（PICFILEINFO）。
+void checkConfigWatch(arp::db::Database &db)
+{
+    qint64 version = -1;
+    QString error;
+    expect(arp::operate::readConfigVersion(&db, &version, &error) && version == 3,
+           QStringLiteral("库里的配置版本应为 3：") + QString::number(version) + error);
+    QSet<QString> tables;
+    expect(arp::operate::readChangedTables(&db, 0, 3, &tables, &error)
+               && tables == (QSet<QString>() << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
+                                             << QStringLiteral("PICFILEINFO")),
+           QStringLiteral("版本 0 到 3 改过的表：") + QStringList(tables.values()).join(QLatin1Char(',')));
+    expect(arp::operate::readChangedTables(&db, 2, 3, &tables, &error)
+               && tables == (QSet<QString>() << QStringLiteral("PICFILEINFO")),
+           QStringLiteral("版本 2 到 3 只改了画面"));
+
+    QString why;
+    arp::operate::ConfigWatch uses(QStringList() << QStringLiteral("CFGBAY")
+                                                 << QStringLiteral("RTANALOG"));
+    uses.markLoaded(1, 1);
+    expect(!uses.changed(1) && uses.changed(2), QStringLiteral("段头计数变了才算变"));
+    expect(uses.needsReload(2, 3, &db, &why, &error) && why.contains(QStringLiteral("CFGBAY")),
+           QStringLiteral("用到的表改了要重装：") + why + error);
+
+    arp::operate::ConfigWatch unrelated(QStringList() << QStringLiteral("RTANALOG"));
+    unrelated.markLoaded(1, 1);
+    expect(!unrelated.needsReload(2, 3, &db, &why, &error) && unrelated.loadedVersion() == 3
+               && !unrelated.changed(2),
+           QStringLiteral("改的表与本进程无关：不重装，记为已看过"));
+    expect(!unrelated.needsReload(3, 3, &db, &why, &error),
+           QStringLiteral("版本没变（宿主补发）不重装"));
+
+    arp::operate::ConfigWatch restored(QStringList() << QStringLiteral("RTANALOG"));
+    restored.markLoaded(1, 3);
+    expect(restored.needsReload(2, 2, &db, &why, &error) && why.contains(QStringLiteral("退回")),
+           QStringLiteral("版本后退要全部重装：") + why);
+    arp::operate::ConfigWatch unknown(QStringList() << QStringLiteral("RTANALOG"));
+    unknown.markLoaded(0, 0);
+    expect(unknown.needsReload(1, 3, &db, &why, &error),
+           QStringLiteral("装载时不知道版本要全部重装"));
 }
 
 // 五张表各列的填法。
@@ -360,6 +405,7 @@ int run(const QStringList &args)
     }
     expect(db.supportsTransactions(), QStringLiteral("SQLite 驱动应支持事务"));
     checkCommits(db);
+    checkConfigWatch(db);
     checkColumns(db);
     checkNodeLoads(db);
     db.close();

@@ -9,6 +9,8 @@
 
 #include "arp/front/port_config_source.h"
 
+class QTimer;
+
 namespace arp {
 namespace front {
 
@@ -25,6 +27,8 @@ class RtdbSink;
 // 各端口通道的收发接到报文监视通道（proto_debug::monitorChannelName(实例名)），报文监视页按同一
 // 实例名订阅。监视通道打不开只写日志，前置照常运行。
 // 只装配，不做协议细节；协议细节在各端口通道里。
+// 运行期间每秒往实时库段头写一次现场数据心跳（RtdbMng::beatData）：前置停了、崩了，人机看心跳停了
+// 就按实时数据中断显示，不把停住的值当现场值。
 class FrontRuntime : public QObject {
     Q_OBJECT
 public:
@@ -39,6 +43,9 @@ public:
     // 已启动的调度转发通道。
     const QVector<Iec104ForwardChannel*>& forwardChannels() const;
 
+private slots:
+    void onBeat();
+
 private:
     void startForwards(const QVector<PortConfig>& forwards, const PortConfigSource& source);
 
@@ -48,6 +55,7 @@ private:
     QVector<PortChannel*> m_channels;
     QVector<Iec104ForwardChannel*> m_forwards;
     std::unique_ptr<DispatchWf> m_wf;
+    QTimer* m_beat;
     bool m_started;
 };
 

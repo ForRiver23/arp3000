@@ -3,7 +3,9 @@
 #include "arp/hisstore/curve_codec.h"
 #include "arp/hisstore/history_aggregate.h"
 #include "arp/hisstore/store_units.h"
+#include "arp/scada/quality.h"
 
+#include <QDateTime>
 #include <QtGlobal>
 
 namespace arp {
@@ -100,6 +102,8 @@ bool SecondRecorder::sameValue(double a, double b) const {
 void SecondRecorder::tick() {
     const qint64 now = m_clock.nowMs();
     m_currentHour = segmentStartOf(kStoreSecond, now);
+    // 前置停了、崩了（现场数据心跳停了）：断面上停住的值按品质无效记，与分钟级记录器一致。
+    const bool stale = m_rtdb->dataStale(QDateTime::currentMSecsSinceEpoch());
     for (int i = 0; i < m_channels.size(); ++i) {
         Channel &channel = m_channels[i];
         if (channel.hasSample && now - channel.lastSampleMs < channel.point.periodMs) {
@@ -109,6 +113,9 @@ void SecondRecorder::tick() {
         qint64 quality = 0;
         if (!readStoreSample(m_rtdb, channel.point.sigType, channel.point.sigId, &value, &quality)) {
             continue;
+        }
+        if (stale) {
+            quality |= scada::quality::Invalid;
         }
         channel.hasSample = true;
         channel.lastSampleMs = now;

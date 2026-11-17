@@ -19,6 +19,7 @@
 //   10～12 见 README「共享段布局」。
 //   13 遥控命令记录末尾加来源 source、来源端口 sourcePort、调度通道 sourceChannel、来源名称 sourceName，
 //      每条从 208 字节变为 296 字节。
+//   14 头末尾加配置版本 configGeneration、configVersion 与现场数据心跳 dataBeatMs，头从 144 字节变为 168 字节。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
@@ -31,7 +32,7 @@ namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 13u;
+const std::uint32_t kVersion = 14u;
 
 struct ShmHeader {
     std::uint32_t magic;
@@ -80,6 +81,15 @@ struct ShmHeader {
     // 版本 9：本机节点的运行角色（NodeRole）。主备节点写，scada 每轮读：0 未定（没有主备节点，单机照常工作），
     // 1 主，2 备。对齐的 32 位读写，读的一方不抢锁也只会看到新值或旧值。
     std::uint32_t nodeRole;
+    // 版本 14：配置版本。宿主 arp_rtdbmng 定时查配置库的改库版本，与这里记的不同就写进 configVersion，
+    // 并把 configGeneration 加一；各进程每轮看 configGeneration，变了再去库里查改了哪些表、重装自己用到的。
+    // configGeneration 为 0 表示宿主还没读到版本（没给 --db-config，或库还连不上）。
+    std::uint32_t configGeneration;
+    std::uint32_t reserved14;
+    std::int64_t configVersion;
+    // 版本 14：现场数据心跳（纪元毫秒）。送现场数据的进程（前置，备机上的断面同步）至少每秒写一次当前时刻；
+    // 0 表示还没有谁写过。人机、历史存储看它停了多久，判断现场数据是否还在刷新（前置停了、崩了）。
+    std::int64_t dataBeatMs;
 };
 
 // 队列头。pushed 是累计入队条数，只增不减：第 p 条记录（从 0 计）存在 p % capacity 槽里。
@@ -131,7 +141,7 @@ struct PowerSlot {
 };
 
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 144, "ShmHeader size is part of the layout");
+static_assert(sizeof(ShmHeader) == 168, "ShmHeader size is part of the layout");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
 static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
 static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");

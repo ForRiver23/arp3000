@@ -103,8 +103,10 @@ endif()
 # DBMODIFYVERSION 的取值与主备节点共用 arp/standby/column_values.h（只用这个头文件）。
 add_library(arp_operate_modify STATIC
     modify/src/online_modify.cpp
+    modify/src/config_watch.cpp
     modify/src/table_types.inc
-    modify/include/arp/operate/online_modify.h)
+    modify/include/arp/operate/online_modify.h
+    modify/include/arp/operate/config_watch.h)
 target_include_directories(arp_operate_modify
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/modify/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/modify/src ${CMAKE_CURRENT_SOURCE_DIR}/../standby/include)

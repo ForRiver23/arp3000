@@ -127,6 +127,8 @@ public:
     void powerBatch(const QList<qint64> &ids, QList<LivePoint> *out,
                     QList<bool> *found) const override;
     bool acknowledge(qint64 yxSignalId, qint64 timeTag, const QString &person) override;
+    /* 附着了，而且现场数据还在刷新：心跳写过又停了超过 rtdb::kDataSilentMs（前置停了、崩了）按断开，
+     * 断面上停住的值不当现场值显示。从没写过心跳的（这台节点没有前置，比如只开人机）不算。 */
     bool connected() const override;
     bool requestManual(const ManualRequest &request, QString *error) override;
     int manualState(int pointType, qint64 pointId) const override;

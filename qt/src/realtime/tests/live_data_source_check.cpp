@@ -101,6 +101,15 @@ void checkSharedRoundTrip(const QString &hostExe)
                "经数据源读回遥测");
         expect(source.digital(2001, &point) && point.value == 1.0, "经数据源读回遥信");
         expect(!source.analog(9999, &point), "未写入的测点取不到");
+
+        // 现场数据心跳：从没写过不算断（这台节点没有前置）；写过又停了超过 10 秒按断（前置停了、崩了）。
+        rtdb::RtdbMng &db = rtdb::RtdbMng::instance();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        expect(source.connected(), "没有心跳时附着即连通");
+        db.beatData(now - rtdb::kDataSilentMs - 1000);
+        expect(!source.connected(), "心跳停了超过 10 秒按实时数据中断");
+        db.beatData(now);
+        expect(source.connected(), "心跳恢复后连通");
     }
     rtdb::RtdbMng::instance().close();
     if (!host.waitForFinished(15000)) {

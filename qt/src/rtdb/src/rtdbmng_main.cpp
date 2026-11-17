@@ -6,12 +6,16 @@
 // 段是定长的，容量在建段时定（规则见 arp/rtdb/capacity_plan.h）：给了 --db-config 就数配置库
 // RTANALOG、RTDIGITAL、RTPOWER 的行数，留 1.5 倍余量；没给或连不上时用够一般厂站的缺省值。
 // 命令行显式给的容量项最后覆盖。用了多大容量、从哪来，在就绪行之前打出来。
+//
+// 给了 --db-config 时还每 --config-poll-ms（缺省 2 秒）查一次配置库的改库版本，变了就写进段头
+// （arp/operate/config_watch.h）：各进程只看段头，段头变了才去库里查改了哪些表、重装用到的。
 
 #include "arp/rtdb/capacity_plan.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/core/build_info.h"
 #include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -81,6 +85,8 @@ struct HostOptions {
     std::string instanceName;
     arp::rtdb::Capacity capacity;
     std::string capacitySource;
+    QString dbConfig;
+    qlonglong configPollMs;
     qlonglong runForMs;
 };
 
@@ -142,6 +148,11 @@ void addHostOptions(QCommandLineParser *parser)
                                              QStringLiteral("n")));
     }
     parser->addOption(QCommandLineOption(
+        QStringLiteral("config-poll-ms"),
+        QCoreApplication::translate("main", "查配置库改库版本的周期（毫秒），缺省 2000，0 不查"),
+        QStringLiteral("ms"),
+        QStringLiteral("2000")));
+    parser->addOption(QCommandLineOption(
         QStringLiteral("run-for-ms"),
         QCoreApplication::translate("main", "运行指定毫秒后退出，0 表示直到收到退出信号"),
         QStringLiteral("ms"),
@@ -202,6 +213,13 @@ bool parseHostOptions(const QCommandLineParser &parser, HostOptions *options)
         std::fprintf(stderr, "%s: --run-for-ms needs an integer >= 0\n", kProgramName);
         return false;
     }
+    bool pollOk = false;
+    options->configPollMs = parser.value(QStringLiteral("config-poll-ms")).toLongLong(&pollOk);
+    if (!pollOk || options->configPollMs < 0) {
+        std::fprintf(stderr, "%s: --config-poll-ms needs an integer >= 0\n", kProgramName);
+        return false;
+    }
+    options->dbConfig = parser.value(QStringLiteral("db-config"));
     return true;
 }
 
@@ -300,6 +318,61 @@ const char *createFailureText(arp::rtdb::WriteStatus status)
     }
 }
 
+// 定时查配置库的改库版本，写进段头。库连不上、查不出时下一轮再试，不影响实时库；
+// 出错只在开始和恢复时各打一行，免得库长时间不通时刷屏。
+class ConfigVersionPoller {
+public:
+    explicit ConfigVersionPoller(const QString &iniPath)
+        : m_iniPath(iniPath)
+        , m_failing(false)
+        , m_published(-1)
+    {
+    }
+
+    void poll(arp::rtdb::RtdbMng *realtime)
+    {
+        QString error;
+        if (!m_db.isOpen() && (!m_db.loadFromIni(m_iniPath, &error) || !m_db.open(&error))) {
+            fail(error);
+            return;
+        }
+        qint64 version = 0;
+        if (!arp::operate::readConfigVersion(&m_db, &version, &error)) {
+            m_db.close();
+            fail(error);
+            return;
+        }
+        if (m_failing) {
+            m_failing = false;
+            std::printf("%s: configuration version readable again\n", kProgramName);
+        }
+        if (realtime->publishConfigVersion(version) == arp::rtdb::kOk && version != m_published) {
+            m_published = version;
+            const arp::rtdb::ConfigStamp stamp = realtime->configStamp();
+            std::printf("%s config version=%lld generation=%u\n", kProgramName,
+                        static_cast<long long>(stamp.version),
+                        static_cast<unsigned int>(stamp.generation));
+        }
+        std::fflush(stdout);
+    }
+
+private:
+    void fail(const QString &error)
+    {
+        if (!m_failing) {
+            m_failing = true;
+            const QByteArray text = error.toUtf8();
+            std::fprintf(stderr, "%s: cannot read the configuration version, will retry: %s\n",
+                         kProgramName, text.constData());
+        }
+    }
+
+    QString m_iniPath;
+    arp::db::Database m_db;
+    bool m_failing;
+    qint64 m_published;
+};
+
 // 建段、常驻、释放。返回进程退出码。
 int runHost(const HostOptions &options)
 {
@@ -318,6 +391,12 @@ int runHost(const HostOptions &options)
     }
 
     installStopHandlers();
+    // 就绪之前先发布一次配置版本：随后启动的进程装配置时段头里已经有版本。
+    const bool watchConfig = !options.dbConfig.isEmpty() && options.configPollMs > 0;
+    ConfigVersionPoller poller(options.dbConfig);
+    if (watchConfig) {
+        poller.poll(&db);
+    }
     // 实际实例名打在就绪行之前，自检和脚本据此找到段。ARP_READY 是启动器约定的就绪行。
     std::printf("%s instance=%s bytes=%u\nARP_READY\n", kProgramName,
                 options.instanceName.c_str(), static_cast<unsigned int>(db.sharedBytes()));
@@ -325,9 +404,14 @@ int runHost(const HostOptions &options)
 
     QElapsedTimer clock;
     clock.start();
+    qint64 nextPollMs = options.configPollMs;
     while (!g_stop) {
         if (options.runForMs > 0 && clock.elapsed() >= options.runForMs) {
             break;
+        }
+        if (watchConfig && clock.elapsed() >= nextPollMs) {
+            poller.poll(&db);
+            nextPollMs = clock.elapsed() + options.configPollMs;
         }
         QCoreApplication::processEvents();
         QThread::msleep(20);

@@ -10,6 +10,8 @@
 //      c. 同一个库加 --analog、--yx-queue：显式项覆盖，遥测队列跟着新的遥测上限；
 //      d. 配置文件不存在：标准错误说明原因，退回缺省容量，照常建段；
 //      e. 容量大到一个段装不下：建段失败，退出码 1，标准错误说明原因。
+//   4. 配置版本（布局 14）：宿主带 --db-config 常驻时把库里的改库版本写进段头，库里加了一个版本，
+//      段头跟着变、计数加一；现场数据心跳停了超过 10 秒算停了，从没写过不算。
 // 实例名都用 --instance-auto（进程号加随机后缀），库在 QTemporaryDir 里，自检隔离。
 
 #include "arp/rtdb/capacity_plan.h"
@@ -20,6 +22,9 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QRandomGenerator>
 #include <QDir>
 #include <QFile>
 #include <QProcess>
@@ -285,6 +290,9 @@ bool buildConfig(const QString &ini, const QString &schema, QString *error)
         && insertPoints(&db, "RTPOWER", power, 300, error) && db.commitTransaction(error);
 }
 
+// 用 checkHost 建好的配置库，定义在后面。
+void checkConfigVersion(const QString &host, const QString &ini);
+
 void checkHost(const QString &host, const QString &driver, const QString &schema)
 {
     const HostRun plain = runHost(host, QStringList());
@@ -362,6 +370,87 @@ void checkHost(const QString &host, const QString &driver, const QString &schema
     help.waitForFinished(kHostTimeoutMs);
     expectContains(QString::fromUtf8(help.readAllStandardOutput()), QStringLiteral("--db-config"),
                    "--help lists --db-config");
+    checkConfigVersion(host, ini);
+}
+
+bool waitForReady(QProcess *process, int timeoutMs)
+{
+    QElapsedTimer clock;
+    clock.start();
+    QByteArray output;
+    while (clock.elapsed() < timeoutMs) {
+        process->waitForReadyRead(100);
+        output += process->readAllStandardOutput();
+        if (output.contains("ARP_READY")) {
+            return true;
+        }
+        if (process->state() == QProcess::NotRunning) {
+            return false;
+        }
+    }
+    return false;
+}
+
+bool waitForStamp(RtdbMng &db, std::int64_t version, int timeoutMs)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (clock.elapsed() < timeoutMs) {
+        if (db.configStamp().generation != 0 && db.configStamp().version == version) {
+            return true;
+        }
+        QThread::msleep(50);
+    }
+    return false;
+}
+
+void checkConfigVersion(const QString &host, const QString &ini)
+{
+    const QString instance = QStringLiteral("rtdb_cap_%1_%2")
+                                 .arg(QCoreApplication::applicationPid())
+                                 .arg(QRandomGenerator::global()->generate(), 8, 16,
+                                      QLatin1Char('0'));
+    QProcess process;
+    process.start(host, QStringList() << QStringLiteral("--instance") << instance
+                                      << QStringLiteral("--db-config") << ini
+                                      << QStringLiteral("--config-poll-ms") << QStringLiteral("100")
+                                      << QStringLiteral("--run-for-ms") << QStringLiteral("15000"));
+    expectTrue(waitForReady(&process, kHostTimeoutMs), "config: host with --db-config ready");
+    RtdbMng &db = RtdbMng::instance();
+    expectEq(db.attachShared(instance.toStdString()), arp::rtdb::kOk, "config: attach");
+    expectTrue(waitForStamp(db, 0, 5000), "config: header carries version 0 for an empty log");
+    const std::uint32_t before = db.configStamp().generation;
+    expectTrue(before >= 1, "config: host published before ARP_READY");
+
+    arp::db::Database writer;
+    QString error;
+    const bool inserted =
+        writer.loadFromIni(ini, &error) && writer.open(&error)
+        && writer.exec(QStringLiteral("INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", "
+                                      "\"MODIFYTIME\", \"SAVEHISTORY\", \"MODIFYUSER\", \"SAVEUSER\", "
+                                      "\"INDEXTYPE\") VALUES (1, 7, '2026-11-17 08:00:00', 1, "
+                                      "'check', 'check', 1)"),
+                       &error);
+    writer.close();
+    expectTrue(inserted, "config: a version is committed");
+    expectTrue(waitForStamp(db, 7, 5000), "config: header follows the new version");
+    expectEq(db.configStamp().generation, before + 1, "config: generation counts the change");
+
+    const std::int64_t now = QDateTime::currentMSecsSinceEpoch();
+    expectTrue(!db.dataStale(now), "beat: never written is not stale");
+    expectEq(db.beatData(now - arp::rtdb::kDataSilentMs - 1000), arp::rtdb::kOk, "beat: write old");
+    expectTrue(db.dataStale(now), "beat: silent longer than the limit is stale");
+    expectEq(db.beatData(now), arp::rtdb::kOk, "beat: write fresh");
+    expectTrue(!db.dataStale(now), "beat: fresh is not stale");
+    db.close();
+
+    process.terminate();
+    if (!process.waitForFinished(5000)) {
+        process.kill();
+        process.waitForFinished(5000);
+    }
+    const QString out = QString::fromUtf8(process.readAllStandardOutput());
+    expectContains(out, QStringLiteral("config version=7"), "config: host logs the new version");
 }
 
 QString valueAfter(const QStringList &args, const char *name)

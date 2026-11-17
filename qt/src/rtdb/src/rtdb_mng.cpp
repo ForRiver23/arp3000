@@ -437,6 +437,10 @@ void publish(unsigned char *block, const Capacity &capacity, const Layout &layou
     header->manualOffset = layout.manualOffset;
     initQueue(block, layout.manualOffset, capacity.manualQueue);
     header->nodeRole = 0;
+    header->configGeneration = 0;
+    header->reserved14 = 0;
+    header->configVersion = 0;
+    header->dataBeatMs = 0;
 }
 
 bool fitsInt(std::uint32_t value)
@@ -1235,6 +1239,68 @@ std::uint32_t RtdbMng::sharedBytes() const
         return 0;
     }
     return impl_->bytes;
+}
+
+WriteStatus RtdbMng::publishConfigVersion(std::int64_t version)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    ShmHeader *header = shmHeader(impl_->block);
+    if (header->configGeneration == 0 || header->configVersion != version) {
+        header->configVersion = version;
+        header->configGeneration += 1;
+        if (header->configGeneration == 0) {
+            // 绕回 0 会被当成「还没读到」，跳过它。
+            header->configGeneration = 1;
+        }
+    }
+    return kOk;
+}
+
+ConfigStamp RtdbMng::configStamp() const
+{
+    Impl::Access access(impl_);
+    ConfigStamp stamp;
+    if (!access.held() || !usable()) {
+        return stamp;
+    }
+    const ShmHeader *header = shmHeader(impl_->block);
+    stamp.generation = header->configGeneration;
+    stamp.version = header->configVersion;
+    return stamp;
+}
+
+WriteStatus RtdbMng::beatData(std::int64_t nowMs)
+{
+    Impl::Access access(impl_);
+    if (!access.held()) {
+        return kSystemError;
+    }
+    if (!usable()) {
+        return kNotOpen;
+    }
+    shmHeader(impl_->block)->dataBeatMs = nowMs;
+    return kOk;
+}
+
+std::int64_t RtdbMng::dataBeatMs() const
+{
+    Impl::Access access(impl_);
+    if (!access.held() || !usable()) {
+        return 0;
+    }
+    return shmHeader(impl_->block)->dataBeatMs;
+}
+
+bool RtdbMng::dataStale(std::int64_t nowMs) const
+{
+    const std::int64_t beat = dataBeatMs();
+    return beat != 0 && nowMs - beat > kDataSilentMs;
 }
 
 Capacity RtdbMng::capacity() const

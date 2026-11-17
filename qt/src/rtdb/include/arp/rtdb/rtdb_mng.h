@@ -119,6 +119,22 @@ struct Capacity {
     }
 };
 
+// 现场数据心跳停了多久算送数据的进程停了（毫秒）。前置每秒写一次（RtdbMng::beatData）。
+const std::int64_t kDataSilentMs = 10000;
+
+// 段头里的配置版本（布局 14）。generation 是宿主每发现一次配置库版本变化加一的计数，0 表示宿主还没读到；
+// version 是配置库的改库版本（CFGMODIFYINDEXLOG 最大的 INDEXID，没有记录时为 0）。
+struct ConfigStamp {
+    std::uint32_t generation;
+    std::int64_t version;
+
+    ConfigStamp()
+        : generation(0)
+        , version(0)
+    {
+    }
+};
+
 // 遥测断面值。BREAKLIMIT 是越限状态（RTANALOG 已有列），由 scada 判越限时写入断面。
 struct AnalogValue {
     std::int64_t YCSIGNALID;
@@ -307,6 +323,18 @@ public:
 
     // 共享段被接管的次数。持锁者死掉、心跳停了，等待方接管时加一，用于告警。
     std::uint32_t takeoverCount() const;
+
+    // 配置版本（布局 14）。宿主调 publishConfigVersion：与段里记的不同，或还没发布过时写入并把 generation
+    // 加一；相同时不动。各进程每轮读 configStamp，generation 变了再查库。未打开时 configStamp 全 0。
+    WriteStatus publishConfigVersion(std::int64_t version);
+    ConfigStamp configStamp() const;
+    // 现场数据心跳（布局 14）：送现场数据的进程至少每秒写一次当前时刻（纪元毫秒）；dataBeatMs 读出最近一次，
+    // 0 表示还没有谁写过（没有前置的节点，比如只开人机）。
+    WriteStatus beatData(std::int64_t nowMs);
+    std::int64_t dataBeatMs() const;
+    // 心跳写过、又停了超过 kDataSilentMs：送数据的进程停了或崩了，断面上的值不再刷新。nowMs 用墙上时间
+    // （心跳是墙上时间）。从没写过心跳时为假。
+    bool dataStale(std::int64_t nowMs) const;
 
     // 写入遥测断面，并压入遥测队列。
     WriteStatus writeYc(const AnalogValue &value);

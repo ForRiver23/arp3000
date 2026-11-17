@@ -4,6 +4,7 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDateTime>
 
 #include <cstring>
 #include <string>
@@ -399,7 +400,10 @@ bool RtdbLiveDataSource::acknowledge(qint64 yxSignalId, qint64 timeTag, const QS
 
 bool RtdbLiveDataSource::connected() const
 {
-    return m_attached;
+    if (!m_attached) {
+        return false;
+    }
+    return !rtdb::RtdbMng::instance().dataStale(QDateTime::currentMSecsSinceEpoch());
 }
 
 bool RtdbLiveDataSource::requestManual(const ManualRequest &request, QString *error) {

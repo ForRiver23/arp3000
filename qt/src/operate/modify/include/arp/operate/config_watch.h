@@ -1,0 +1,72 @@
+#ifndef ARP_OPERATE_CONFIG_WATCH_H
+#define ARP_OPERATE_CONFIG_WATCH_H
+
+#include <QElapsedTimer>
+#include <QSet>
+#include <QString>
+#include <QStringList>
+#include <QtGlobal>
+
+namespace arp {
+
+namespace db {
+class Database;
+}
+
+namespace operate {
+
+/*
+ * 运行中的进程怎样知道配置改了（改库）。
+ *
+ * 版本号是统一入口每次提交写的版本（CFGMODIFYINDEXLOG 每个版本恰好一行，INDEXID 等于版本号，
+ * 见 docs/data/online-modify.md）。实时库宿主 arp_rtdbmng 定时查一次库里最大的版本，变了就写进
+ * 实时库段头（RtdbMng::publishConfigVersion）；各进程每轮只读段头（RtdbMng::configStamp），
+ * 段头变了才查库：两个版本之间 RTMODIFYONLINE 记下改过哪些表，与本进程用到的表有交集才重装。
+ * 每台节点只有宿主定时查库，各进程平时不碰库。
+ */
+
+// 库里当前的版本：CFGMODIFYINDEXLOG 最大的 INDEXID，没有记录时为 0。
+bool readConfigVersion(db::Database *db, qint64 *version, QString *error);
+
+// 版本 (after, upTo] 之间改过的表（RTMODIFYONLINE.TABLENAME，大写原名）。
+bool readChangedTables(db::Database *db, qint64 after, qint64 upTo, QSet<QString> *tables,
+                       QString *error);
+
+// 一个进程一个：记下装配置时的版本，段头变了以后判断要不要重装。
+class ConfigWatch {
+public:
+    // tables：本进程装配置用到的表（大写原名）。
+    explicit ConfigWatch(const QStringList &tables);
+
+    // 装配置之前调。generation 取段头；version 取库里的版本（readConfigVersion，读不到时取段头的）。
+    // 装的过程中库又改了，段头之后会再变，下一轮还会发现，所以先记版本再装。
+    void markLoaded(quint32 generation, qint64 version);
+
+    // 段头的计数和记下的不同（每轮调，不碰库）。
+    bool changed(quint32 generation) const;
+
+    // changed 之后调：要重装返回 true，why 写原因（改了哪些表，或为什么全部重装）。
+    // 版本没变（宿主刚连上库补发）、改的表与本进程无关：记为已看过，返回 false。
+    // 版本后退（库换了、恢复了备份）、装载时还不知道版本（0）：返回 true，全部重装。
+    // 查库失败：返回 false 并写 error，之后 kRetryMs 内不再查，免得库连不上时每轮都查。
+    bool needsReload(quint32 generation, qint64 version, db::Database *db, QString *why,
+                     QString *error);
+
+    // 重装成功后调：记下新的版本（等同 markLoaded）。
+    void reloaded(quint32 generation, qint64 version);
+
+    qint64 loadedVersion() const;
+
+    static const qint64 kRetryMs = 5000;
+
+private:
+    QSet<QString> m_tables;
+    quint32 m_generation;
+    qint64 m_version;
+    QElapsedTimer m_retry;
+};
+
+}  // namespace operate
+}  // namespace arp
+
+#endif

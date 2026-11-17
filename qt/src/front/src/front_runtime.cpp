@@ -15,8 +15,18 @@
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/wf/wf_config.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QTimer>
+
 namespace arp {
 namespace front {
+
+namespace {
+
+// 现场数据心跳的周期。人机按停了超过 realtime::kDataSilentMs（10 秒）判前置停了。
+const int kBeatMs = 1000;
+
+}  // namespace
 
 FrontRuntime::FrontRuntime(QObject* parent)
     : QObject(parent),
@@ -25,8 +35,12 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_monitor(nullptr),
       m_channels(),
       m_forwards(),
+      m_beat(new QTimer(this)),
       m_started(false)
-{}
+{
+    m_beat->setInterval(kBeatMs);
+    connect(m_beat, SIGNAL(timeout()), this, SLOT(onBeat()));
+}
 
 FrontRuntime::~FrontRuntime()
 {
@@ -100,8 +114,15 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     }
     m_dispatcher->start();
     startForwards(forwards, source);
+    onBeat();
+    m_beat->start();
     m_started = true;
     return true;
+}
+
+void FrontRuntime::onBeat()
+{
+    rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
 }
 
 // 调度转发通道读写的是同一个实时库；起不来的只写日志，不影响采集。
@@ -156,6 +177,8 @@ void FrontRuntime::startForwards(const QVector<PortConfig>& forwards,
 
 void FrontRuntime::stop()
 {
+    // 先停心跳：各端口停下时把点置无效，人机随后也看到心跳停了。
+    m_beat->stop();
     if (m_dispatcher != nullptr) {
         m_dispatcher->stop();
     }

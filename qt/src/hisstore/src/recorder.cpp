@@ -5,6 +5,7 @@
 
 #include "arp/scada/quality.h"
 
+#include <QDateTime>
 #include <QtGlobal>
 
 namespace arp {
@@ -93,6 +94,9 @@ bool Recorder::addPoint(const StorePoint &point, QString *error) {
 void Recorder::tick() {
     const qint64 now = m_clock.nowMs();
     m_currentDayStart = DayRecord::dayStartOf(now);
+    // 前置停了、崩了（现场数据心跳停了）：断面上停住的值不按有效样本存，免得历史里是一段假的平线。
+    // 心跳是墙上时间，按墙上时间比，不用记录器的时钟。
+    const bool stale = m_rtdb->dataStale(QDateTime::currentMSecsSinceEpoch());
     for (int i = 0; i < m_points.size(); ++i) {
         PointState &state = m_points[i];
         double value = 0.0;
@@ -100,7 +104,7 @@ void Recorder::tick() {
         if (!readStoreSample(m_rtdb, state.point.sigType, state.point.sigId, &value, &status)) {
             continue;
         }
-        const bool valid = !scada::quality::blocksValue(status);
+        const bool valid = !stale && !scada::quality::blocksValue(status);
         DayRecord *day = dayOf(&state, m_currentDayStart);
         day->addSample(now, value, valid);
     }
