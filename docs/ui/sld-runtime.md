@@ -117,6 +117,8 @@ LiveDataSource（实时库断面：值、品质 STATUS、时标 CURRENTTIMETAG�
 
 自检：`arp_client --pictures-check <arp_db_sqlite> <01_schema.sql>`（ctest `client_pictures`）。
 
+运行中在线改了配置时，任务栏每 2 秒看一次配置版本：改了画面（PICFILEINFO、SCENEFILEINFO、SIGNDATA、SYMBOLGRPPOLICYINFO）时当前画面整幅重载并停在原来的画面，只改了点名等时只换名称和绑定，开着的信息卡不收（说明见 `qt/src/client/README.md`「运行中重装配置」）。
+
 ## 9. 分工
 
 - **L4**：绑定表编译、刷新器、决策器（纯函数，用真值表自检覆盖第 3、4、5 节的每一行）、REMARK 版本 2 编解码、闪烁相位、过期与断链检测、性能自检；`arp_client` 加 `--instance`，主接线图接上刷新器。

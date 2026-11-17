@@ -158,8 +158,16 @@ if (!log.commit(request, [&](QString *why) { return db->execParams(sql, params, 
 - 进程：每轮只比段头的代数，变了才查库：`RTMODIFYONLINE` 记着两个版本之间改过哪些表，与本进程装配置用到的表有交集才重装；
   没有交集的记为已看过，不重装。版本号后退（换了库、恢复了备份）或装载时还不知道版本，全部重装。
   判断在 `arp/operate/config_watch.h`（`ConfigWatch`），用法见 `qt/src/operate/modify/README.md`。
+- 版本 0 与版本 -1 不同：0 是库里还没有改库记录（`CFGMODIFYINDEXLOG` 为空），是已知的版本，之后改的表照常只与本进程用到的表比对；
+  -1 是不知道版本（读不到库、段头也没有版本，代数为 0），装载时给 -1，下一次变化全部重装。以前版本 0 也当成不知道，
+  库里第一次改库会让 scada、rtcalc 全部重装，现在不会了。
+- 改了哪些表：`ConfigWatch::lastChangedTables()` 给出最近一次判定为要重装时，改到的、本进程用的表（大写原名，升序）；
+  全部重装时为空，调用方据此只重读受影响的部分。
 - 已经会重装的进程：`arp_scada`（点表、遥控、系统参数、五防规则，原地换配置，运行状态保留）、`arp_rtcalc`（计算函数、计算、计算点，
   新建计算器、预热后替换，旧的在新的装不上时照常运行）。两者在备机上也跟着重装，升主时配置已经是新的。
-- 还不会重装的：前置（`arp_front`，启动时读 `front.ini` 或 `--db` 给的端口配置）和人机。改了它们用到的表，要重启这些进程才生效，
+  人机 `arp_client`（点表、单位、挂牌、图元策略、厂站间隔设备、画面）：改了运行目录的表，重读运行目录和画面清单；
+  改到 PICFILEINFO、SCENEFILEINFO、SIGNDATA、SYMBOLGRPPOLICYINFO 时当前画面整幅重载，停在原来的画面，信息卡收起。
+  只改了点名、单位等时不重载画面（见 `qt/src/client/README.md`「运行中重装配置」）。
+- 还不会重装的：前置（`arp_front`，启动时读 `front.ini` 或 `--db` 给的端口配置）。改了它用到的表，要重启这个进程才生效，
   是待做的事（前置要按端口重建通道）。
 - 备机之间的改库日志同步（第 7 节，`DbModifyServer::applySync`）与这里的段头版本是两条路，互不替代。
