@@ -12,20 +12,35 @@
 
 ## 〇″、当前状态与剩余工作（2026-11-17）
 
-- 基线 `lane/l6-ui` = a5bc160，整树 142 项 ctest 全过（Linux）。rtdb 布局 12。2026-11-17 起不再启动开发子代理，主线自己做；
-  注释与文档同步交给 Haiku 5.5 子代理（见 CLAUDE.md「分道协作」）。
-- 已做完（不再是遗留）：arp_db 按配置对象装载（QueryWorker 不再写临时配置）、导入只写目标表的列 + 校验必填列 + 映射生效 +
-  内置示例真能导入、组态合成库与示例画面同一套点、通讯组态树、数据库维护导入导出备份恢复、历史与曲线查询。
+- 基线 `lane/l6-ui` = `main`，整树 143 项 ctest 全过；CI 三个作业（Linux、Linux 演示、Windows MSVC）全绿，Linux 作业另连
+  ClickHouse 与 MySQL 容器核对。rtdb 布局 13。不再启动开发子代理；注释与文档同步交给 Haiku 5.5 子代理（CLAUDE.md）。
+- 已做完（不再是遗留）：arp_db 按配置对象装载、导入（只写目标表的列、校验必填、映射生效、示例能导入）、组态合成库与示例画面同一套点、
+  通讯组态树、数据库维护导入导出备份恢复、历史与曲线查询、报表保存走事务、实时计算进程 arp_rtcalc、客户端接报表。
 - 2026-11-17 已做：运行画面读库（4f4b0a6）、主备节点产品程序 arp_standby（6c307fd）、安装清单与启动器样例（7cb9af3）、
-  全部程序 -v 与「关于」显示版本、提交号、编译时间（18086c9）、崩溃报告与运行日志（a5bc160：Windows minidump + 单独的 PDB 符号包，
-  Linux 信号与调用栈文本，conf/logs/dumps 每程序留 5 份；运行日志与 launcher 日志 5 MB × 5 份轮换；launcher 分清 crash 与 exit
-  并记报告名）、遥控来源与远方/就地（9001c7b，实时库布局 13）。历史数据支持 ClickHouse（924e58a）。SQL 方言统一（ae895fc）。下一步：看 CI（Windows 最后一项、ClickHouse 与 MySQL 容器上的核对）。
+  全部程序 -v 与「关于」（18086c9）、崩溃报告与运行日志（a5bc160）、遥控来源与远方/就地（9001c7b，实时库布局 13）、
+  历史数据支持 ClickHouse（924e58a）、SQL 方言统一（ae895fc）、Windows CI 修好（b13f7b4、700fd22、9e2fda5）。
+- **剩余工作（2026-11-17 核对过，不等用户就能做，按建议的先后）**：
+  1. **实时库容量**：arp_rtdbmng 缺省只有 1024 个遥测、遥信槽，队列深度 256，`launcher.ini.example` 只给 `--instance`；
+     现场点数一多，前置写断面就失败（kNoSlot）。要按配置库的点数自动定容量，或样例里写明怎么给。
+  2. Windows 上 scada_process 偶发超时（见下面 CI 一条）。
+  3. MySQL 上整段流程没在真库跑过：组态保存、画面保存、导入、scada 事件入库、报表。CI 已有 MySQL 容器，可以建 MySQL 库结构后
+     让这几个模块的自检也在 MySQL 上跑一遍。Oracle、达梦这里没条件验证。
+  4. 翻译 .ts 从 11-09 起没有 lupdate，改过的源串在英文界面回退中文。
+  5. 编译告警 13 条：scada process_check 8 条缺字段初始化；Qt 过时接口 5 条（netbus 的 QAbstractSocket::error、
+     canvas 的 decision_policy_codec、dbcfg_schema 的 QString::split）。
+  6. 性能没做的：scada 事件入库每条语句一次提交、告警风暴未测；10 万遥测时 scada 常驻约 630 MB 没查；arp_rtcalc 逐点读断面；
+     arp_rtcalc 的 FUNCTABLE 仍在 `calc_config_source.cpp` 里直接查（arp_config 已有 RTCALCULATION 的装载，没有 FUNCTABLE）。
+  7. 协议小遗留：Modbus RTU 会话重建时排队的写命令不回结果；CAN 没有前置端口通道；通讯组态撤销只在导航树右键；
+     端口页装置表按 PORTLOGICID 过滤，只靠 (SECTID, MAINPORTINSECTID) 挂上的旧装置在表里看不到。
+  8. 整理：ROADMAP 的勾没更新；draw 模块按 ROADMAP 退役（check-conventions 剩的 16 项都在它）；system_flow 收尾挂起只出现过一次。
+  9. 远端旧分支 `product/integration`、`cursor/ui-login-realtime-studio-taskbar-e843`、`cursor/minute-level-perf-62b1` 还在，
+     删除被权限拦下，要用户在 GitHub 上删。
 - **第 6 项 ClickHouse（924e58a，已做）**：hisstore 的第三个 `HistoryBackend`，表和列不变（HTDAYSTORE_DATA），
   段与行的换算与关系库共用（`src/segment_row.*`），HTTP + RowBinary，读用 FINAL、边收边解，清理按配置库 HTDAYSTORE
   的存储方式取登记号后 ALTER DELETE；`conf/history.ini`（与 database.ini 同目录，没有就是关系库）选后端，arp_hisstore、
   客户端的历史查询、曲线、报表都按它；建表脚本 `db/ghlxagc-scada/clickhouse/01_schema.sql`。本机装不了 ClickHouse
   （下载站被网络策略拦，嵌入式 chdb 的安装运行被权限拦下），本机对自检里的替身核对；CI Linux 作业起 ClickHouse 24.8
-  容器跑同一套一致性核对——**要看 CI 结果才算在真服务端上验证过**。
+  容器跑同一套一致性核对，9e2fda5 那一轮在真 ClickHouse 上通过。
 - **第 7 项 SQL 方言统一（ae895fc，已做；原先查实的情况如下）**：连库是统一的（arp_db C 接口 v3 +
   按名加载的驱动 + `arp::db::Database`，没有模块绕过它用 QtSql），但各库写法不同的地方散在 10 多处各写一份：日期参数
   `TO_DATE`（history、wf、report、operate/modify、standby、hisstore、studio_store、canvas picture_repository、dbmaint）、
@@ -43,18 +58,6 @@
   全绿，MySQL 8.0 容器上 db_dialect 通过（ANSI_QUOTES、日期参数、分页）；Windows 上 scada_process 一次超时（重启 scada 之后写库
   的核对全部等不到，前一轮同样代码通过），重跑后三个作业全绿，按偶发记：Windows 上 scada 被强制结束再起来之后，偶尔写库
   15 秒内看不到（scenarioManualRestart 往后连锁超时）。还没查原因，候选是 SQLite 热日志恢复或与校验连接的锁。
-- **产品缺口（不等用户就能做，按优先级；1～3 已做完）**：
-  1. 运行客户端主接线图仍是内置样例画面：`client/src/sld_view.cpp` 的 `loadSampleStation` 调 `MockCanvasData::fillSampleDocument`，
-     运行目录也按样例画面名装（`client/src/main.cpp` 225 行）。要改为从 PICFILEINFO / SYMBOLFILEINFO 读组态工具存的画面：画面清单、
-     启动画面、切换画面、画面跳转。（ROADMAP L4-4）
-  2. 主备节点没有产品程序：节点逻辑只在 `standby_pair_node.cpp`，由自检起；需要产品程序（配置、命令行、launcher 拉起）。
-  3. 安装清单不全：`qt/cmake/products.cmake` 只装 studio、maint、client、launcher 和驱动；arp_rtdbmng、arp_front、arp_scada、
-     arp_hisstore、arp_rtcalc、arp_soundplay、arp_dbarchive 没装；`launcher.ini.example` 缺 arp_rtcalc 和主备节点。
-  4. 翻译 .ts 未 lupdate（界面四窗口已定型，可以做）。
-  5. 小遗留：Modbus RTU 会话重建时排队的写命令不回结果；CAN 没有前置端口通道；通讯组态撤销只在导航树右键；端口页装置表按
-     PORTLOGICID 过滤漏掉旧挂法；draw 模块按 ROADMAP 退役（check-conventions 剩的 16 项都在它）；编译警告（scada process_check
-     缺字段初始化 8 条、netbus/dbcfg/canvas 的 Qt 过时接口）；ROADMAP 的勾没更新；system_flow 收尾挂起只出现过一次未再复现。
-  6. 没条件在这里验证的：Windows MSVC 构建；MySQL、Oracle、达梦真库。
 - system_flow 只挂过一次；d3a08fd 后停进程前先分离实时库、总结行立即刷出；整树跑时用 scratchpad `fd/watch.sh` 取栈。
 - **等用户答复**（另有：报表聚合格是否改走按时段聚合；导入的数据包是否记在线修改）：
   1. 五防：闭锁退出或按设置允许时是否要二次确认「五防未通过仍要下发？」；闭锁退出时预演是否放行违规票项（现放行）；
@@ -65,6 +68,11 @@
   3. scada 是否读 SYSINFOTABLE 其余参数（OPERTIMEOUT、YKOPERCHECK 等）。
   4. 在线修改：CONTENTBEFORE/AFTER 格式、表号、MODIFYTYPE/DBTYPE/INDEXTYPE、SAVEHISTORY；包导入是否记修改；删建装置按点记还是按表记。
   5. 界面：四份设计稿末节的问题；主变低压侧电压原系统怎么存；非标电压就近着色；逆变器分两侧；溢出、检修位不算通讯中断。
+  6. 远方/就地（按默认做了）：位置信号合（1）为远方、分（0）为就地；急停也按远方/就地拦；本站不区分工作站。
+  7. 现场取值：HTOPERATIONLOG.CTRLTYPE 101–103（人工置数、封锁）、RTDIGITAL.ALARMSIGNALTYPE（暂 0 事故 1 预告 2 告知）、
+     MAINSLAVESTATUS、MODIFYRESULT、通讯组态与调度转发的取值（comm_conventions.h、dispatch_convention.h）。
+  8. 报表：REPORTFILEINFO(U) 格式、REPORTINFO1/REPORTMODEL/RULEINFO(U) 用途、PRINTTIME、WEBREPORT、OFFSETTIME。
+  9. 系统维护是否要比超级用户组更细的权限位。
 
 ## 〇′、第二次恢复（2026-11-14）
 
@@ -149,7 +157,7 @@
 4. 主变低压侧电压等级原系统怎么存（CFGEQUIP 每台设备只有一个 VOLTID）。
 5. 属性对话框：遥控/遥设关联路径末段（暂「控制」「设定值」）、隐藏关联取值（暂 1 隐藏）、显示格式补 0 还是补空格、开关颜色决策只设显隐；其余元件对话框清单见 docs/ui/studio-frame.md 4.2（有原版截图可发来）。
 6. 通讯组态树的设计（协议分道写好后转用户确认）。
-7. 数据库维护的导入、导出、备份、恢复目前是空壳（界面写「暂不可用」），是否排进计划。
+7. ~~数据库维护的导入、导出、备份、恢复是空壳~~（已做，数据分道）。
 
 ## 四、报表与计算（报表分道已全部完成，代理空闲）
 
@@ -157,16 +165,13 @@
 
 剩余与缺口：
 - 报表界面重新设计归界面分道（排在界面任务清单里）。
-- 客户端接报表（setDatabase、承载 ReportAutoPrinter）已排给简单修改分道。
-- arp_db 没有事务接口，报表保存不是原子的（按行比对写，不会整表清空）。
+- ~~客户端接报表~~、~~报表保存不是原子的~~：都已做（客户端 attachReportDatabase；arp_db 第 3 版事务，报表保存与存档走事务）。
 - REPORTFILEINFO(U) 格式未知，列宽、合并单元格不保存；REPORTINFO1、REPORTMODEL、RULEINFO(U) 用途未查证。
 - PRINTTIME 按 OLE 日期取一天内时刻、WEBREPORT 各列用法、信号单元格 OFFSETTIME 当附加偏移：待现场确认。
 - hisstore 查询层建议拆成不链 rtdb、scada_run 的小库（性能分道）。
-- 实时计算进程（对应 NS3000 cal_analysis）接 arp_calc：做法见 qt/src/calc/README.md，尚未分派。
+- ~~实时计算进程接 arp_calc~~：已做（arp_rtcalc，9cdb23d）。
 
 ## 五、其他遗留
 
-- 删除远端旧分支 `cursor/ui-login-realtime-studio-taskbar-e843`、`cursor/minute-level-perf-62b1` 被权限系统拦下，需用户在 GitHub 上删，或给会话加允许 `git push origin --delete` 的规则。
-- 中英文翻译（.ts）没有重新 lupdate，界面大改稳定后统一做。
-- 组态工具合成库与 canvas 示例画面的点不配套（属性对话框里厂站、间隔为空的原因）。
-- 历史数据查询、曲线查询的需求已写给界面分道（多点同屏、日期叠加对比、游标读数、统计、事件历史各类等），先出设计再实现。
+- 删除远端旧分支见〇″剩余工作第 9 条。
+- 中英文翻译见〇″剩余工作第 4 条；组态合成库与示例画面的点、历史与曲线查询都已做完。
