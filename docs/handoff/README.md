@@ -18,10 +18,12 @@
   通讯组态树、数据库维护导入导出备份恢复、历史与曲线查询、报表保存走事务、实时计算进程 arp_rtcalc、客户端接报表。
 - 2026-11-17 已做：运行画面读库（4f4b0a6）、主备节点产品程序 arp_standby（6c307fd）、安装清单与启动器样例（7cb9af3）、
   全部程序 -v 与「关于」（18086c9）、崩溃报告与运行日志（a5bc160）、遥控来源与远方/就地（9001c7b，实时库布局 13）、
-  历史数据支持 ClickHouse（924e58a）、SQL 方言统一（ae895fc）、Windows CI 修好（b13f7b4、700fd22、9e2fda5）。
+  历史数据支持 ClickHouse（924e58a）、SQL 方言统一（ae895fc）、Windows CI 修好（b13f7b4、700fd22、9e2fda5）、实时库按配置库定容量（e24bfda）。
 - **剩余工作（2026-11-17 核对过，不等用户就能做，按建议的先后）**：
-  1. **实时库容量**：arp_rtdbmng 缺省只有 1024 个遥测、遥信槽，队列深度 256，`launcher.ini.example` 只给 `--instance`；
-     现场点数一多，前置写断面就失败（kNoSlot）。要按配置库的点数自动定容量，或样例里写明怎么给。
+  1. **实时库容量（e24bfda，已做）**：`arp_rtdbmng --db-config` 按配置库 RTANALOG、RTDIGITAL、RTPOWER 的行数定点数上限
+     （1.5 倍，有下限），连不上库退回 20000、40000、5000；队列深度随点数定；建段前打印容量来源和全部容量。写不进时前置、
+     scada、rtcalc、备机报「实时库容量不够」或队列满（每类每分钟一条）。`launcher.ini.example` 的 arp_rtdbmng 传 `--db-config`，
+     就绪超时放宽到 30 秒。自检 `rtdb_capacity`、`front_capacity`；整树 145 项 ctest 全过。说明见 qt/src/rtdb/README.md「容量」。
   2. Windows 上 scada_process 偶发超时（见下面 CI 一条）。
   3. MySQL 上整段流程没在真库跑过：组态保存、画面保存、导入、scada 事件入库、报表。CI 已有 MySQL 容器，可以建 MySQL 库结构后
      让这几个模块的自检也在 MySQL 上跑一遍。Oracle、达梦这里没条件验证。

@@ -129,6 +129,7 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
     点原来不在断面里时值不变、品质 Invalid。恢复的值交给运行库，断面取运行库的结果：现场在人工期间真的变了，
     照常出变位、越限（封锁期间的变位在解除时出 COS）。
   - 遥测、遥信只认点表里有的点（「信号不存在」）；遥脉还没进运行库，按实时库处理。
+  - 断面写不进（点数到上限）或队列满时，标准错误打一句实时库容量提示，同一种问题每分钟最多一条，见 `qt/src/rtdb/README.md`「容量」。
 - HTOPERATIONLOG：每条命令（含被拒绝的）写一行。`CTRLSIGID` 点号，`CTRLSIGNAME` 点名（遥测 YCSIGNALNAME、
   遥信 YXSIGNALNAME，遥脉为空），`CTRLTYPE` 是 100 加点表类型（101 遥测、102 遥信、103 遥脉，与遥控的 0 到 7 不重叠），
   `OPERTYPE` 是动作，`OPERVALUE` 是操作后断面上的值（被拒绝时是命令里的值），`STARTTIME` 操作时刻，`OPERATORNAME` 操作人，
@@ -191,7 +192,7 @@ scada 每轮读实时库段头的节点角色（`nodeRole()`，主备节点按�
     之后同一轮就能拿到新值。成环时按 CALCID 顺序，环里取上一轮的值（引用自己就是取自己上一轮的值）。
   - 写回：和前置一样走 `writeYc`、`writeYx`、`writeYm`（写断面并入队，arp_scada 照常判越限、变位、写库），时标是这一轮的时刻，
     品质 0。缺数、错误写成品质无效（Invalid，值取断面上原来的值）；遥信结果必须是 0 到 3 的整数，否则也按品质无效。
-    值和品质与上次写的相同就不写；写不进（队列满）的下一轮再写。
+    值和品质与上次写的相同就不写；写不进（队列满）的下一轮再写。写不进时同样在标准错误提示实时库容量（告警限频同上）。
 - 节点角色：段头角色为备（2）时不算不写（断面由主机同步过来）；由备变主时下一轮把每个计算点都写一次。
 - 退出时打印 `arp_rtcalc stopped cycles=… cycleUsAvg=… cycleUsMax=… writes=… writeFailures=… reorders=…`。
 - 没做的：RTSCRIPTEXPRESSINFO 的脚本（SCRIPTTYPE 的含义与执行时机未知，没接）；RTCALCULATION 的 SIGNALTYPE、SIGNALID

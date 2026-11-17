@@ -48,7 +48,7 @@ optional=false               ; true：程序没安装不报错，标为 blocked�
 
 | 进程 | 命令行 | 依赖 | 说明 |
 | --- | --- | --- | --- |
-| `arp_rtdbmng` | `--instance main` | — | 实时库，先于其他所有进程 |
+| `arp_rtdbmng` | `--instance main --db-config conf/database.ini` | — | 实时库，先于其他所有进程；按配置库点数定容量，`ready_ms=30000`（数点数要连库，就绪行可能晚于 1 秒；打出 `ARP_READY` 就算就绪，不会真等满 30 秒），容量说明见 `qt/src/rtdb/README.md`「容量」 |
 | `arp_front` | `--instance main --config conf/front.ini` | rtdbmng | 前置通讯，`front.ini` 由现场提供 |
 | `arp_hisstore` | `--instance main --db-config conf/database.ini` | rtdbmng | 历史存储，连数据库 |
 | `arp_scada` | `--instance main --db-config conf/database.ini` | rtdbmng、front | SCADA：写 HTCOSLOG、HTSOELOG 等事件表。是必需进程，不是 optional |

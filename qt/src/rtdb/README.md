@@ -14,8 +14,8 @@
 
 ## 接口给上下游
 
-- 宿主启动：`arp_rtdbmng --instance <名字>`，或 `--instance-auto` 自动生成唯一名字。
-  段建好后先打印一行实例信息，再打印 `ARP_READY`（启动器的就绪约定）。
+- 宿主启动：`arp_rtdbmng --instance <名字>`，或 `--instance-auto` 自动生成唯一名字；给 `--db-config <ini>` 时按配置库的点数定容量（见下面「容量」）。
+  建段前先打印容量，建段后打印实例信息，再打印 `ARP_READY`（启动器的就绪约定）。
 - 上游前置：`attachShared(实例名)` 后写四遥，队列满时整笔拒绝，断面不变。
 - 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
 - 成批接口：`popYcBatch`、`popYxBatch` 一次加锁最多取 n 条；`updateYcImages`、`updateYxImages` 一次加锁按顺序回写多条断面（每条语义同 `updateYcImage`、`updateYxImage`）。arp_scada 每批 256 条，10 万条每秒时 scada 每轮花在实时库上的时间 p50 从 1.1 毫秒降到 0.17 毫秒。
@@ -23,7 +23,7 @@
 - 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
 - 遥脉断面（RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG，主键 YMSIGNALID），宿主参数 `--power <n>`：
   - 前置收到累计量（IEC 104 的 M_IT_NA_1(15)、M_IT_TB_1(37) 等）时调 `writeYm(PowerValue)`：写断面并压入遥脉队列。
-    与 `writeYc` 相同，队列满时整笔拒绝（`kQueueFull`），断面也不改；宿主参数 `--ym-queue <n>`（缺省 256）。
+    与 `writeYc` 相同，队列满时整笔拒绝（`kQueueFull`），断面也不改；宿主参数 `--ym-queue <n>`（缺省等于遥脉点数上限，不低于 256）。
     `CURRENTTIMETAG` 按 Unix 纪元毫秒，`STATUS` 用与遥测相同的品质位（`arp/scada/quality.h`）。
   - scada 每轮用 `popYmBatch` 取空遥脉队列（遥脉暂无运行库规则，只取空，免得队列满后前置写不进断面）。
   - 历史存储（`HTDAYSTORE.SIGTYPE = 3`）与界面用 `readPower` / `readPowerBatch` 读断面；转发用游标
@@ -100,6 +100,43 @@
 - 查询人工点：`manualState(类型, ID)` 查一个点，`readManualPoints(类型, &ids, &states)` 列出一个点表里全部置数、
   封锁的点（遍历槽表）；值、品质（置数带 Substituted 0x20，封锁带 Blocked 0x10）、时标照常用 `readYc` 等读。
 
+## 容量
+
+段是定长的，建段时由宿主定，建好后不能扩：点数上限到了，新点写不进（`kNoSlot`）；队列满了，这一笔整笔拒绝（`kQueueFull`）。
+规则在 `arp/rtdb/capacity_plan.h`（`pointLimitsFor`、`defaultPointLimits`、`setQueueDepths`）。
+
+- 点数上限：给了 `--db-config` 时，宿主经 arp_db 连配置库（口令从 ini 指向的环境变量读），数 `RTANALOG`、`RTDIGITAL`、
+  `RTPOWER` 的行数（`SELECT COUNT(*)`，不读列）。每类上限是行数的 1.5 倍向上取整，不低于 1024、1024、256。
+- 缺省：没给 `--db-config`，或连不上配置库时，点数上限为 20000、40000、5000，共享段约 13 MB。连不上时标准错误打一行
+  `arp_rtdbmng: cannot count points in the configuration database, using the default capacity: <原因>`，照常启动。
+- 命令行显式的 `--analog`、`--digital`、`--power` 覆盖点数上限。
+- 队列深度按最终的点数上限算，各不低于 256：`yc-queue` 等于遥测上限，`yx-queue`、`soe-queue`、`ack-queue` 等于遥信上限，
+  `ym-queue` 等于遥脉上限；`command-queue`、`control-result-queue`、`control-down-queue` 固定 256，`manual-queue` 固定 64。
+  显式的队列选项最后覆盖。
+- 点数超过上限只能加大容量后重启 `arp_rtdbmng`（段随宿主建）。
+- 段装不下（容量超过一个共享段的 2 GB）时建段失败，标准错误打 `arp_rtdbmng: create failed instance=… status=…: …`，退出码 1。
+
+启动输出：建段前两行，建段后 `instance=… bytes=…`，再 `ARP_READY`。两行容量的格式如下（缺省容量的例子）：
+
+```text
+arp_rtdbmng capacity source=default reason=no-db-config
+arp_rtdbmng capacity analog=20000 digital=40000 power=5000 yc-queue=20000 yx-queue=40000 soe-queue=40000 ack-queue=40000 ym-queue=5000 command-queue=256 control-result-queue=256 control-down-queue=256 manual-queue=64
+```
+
+`source` 取 `configuration`（附 `RTANALOG=n RTDIGITAL=n RTPOWER=n`）、`default`（`reason=no-db-config` 或 `reason=db-unavailable`）之一；
+有显式覆盖时末尾加 ` command-line=<选项名，逗号分隔>`。
+
+### 容量告警
+
+`CapacityWarning`（`arp/rtdb/capacity_warning.h`）把写入被拒的原因变成运行日志里的一句话：断面没有空槽（`kNoSlot`）说
+「实时库容量不够」，写出点数上限和该调的宿主选项（`--analog` 等）；队列满（`kQueueFull`）写出队列深度和选项（`--yc-queue` 等）。
+第一次马上报，之后同一种（数据类、原因）每分钟最多一条，并带上这期间又被拒的次数；成批写入只报少写了几条。
+
+使用方：前置的 `RtdbSink` 写错误日志；arp_scada 的人工置数、封锁写断面（标准错误）；arp_rtcalc 的计算结果写回（标准错误）；
+主备节点的断面同步只在断面表真的满了时报（标准错误）。
+
+`RtdbMng::capacity()` 返回段里的 `Capacity`（点数上限、各队列深度），附着方从容量头读；未打开时全为 0。
+
 ## 只读游标
 
 遥测、遥信、SOE 三条队列可以由读者用只读游标读取，与 scada 的出队互不影响。
@@ -127,6 +164,7 @@
 | --- | --- | --- |
 | RTANALOG | 遥测断面，主键 YCSIGNALID | YCSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG |
 | RTDIGITAL | 遥信断面和 SOE，主键 YXSIGNALID | YXSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG |
+| RTPOWER | 遥脉断面，主键 YMSIGNALID；宿主启动时只数行数定容量 | YMSIGNALID、REALVALUE、STATUS、CURRENTTIMETAG |
 | RTCONTROL | 命令队列 | CTRLSIGNALID、CONTROLTYPE、OPERTYPE、SETTINGVALUE |
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
@@ -193,13 +231,14 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
-| arp_rtdb | 库 | | 进程内与跨进程两种后端 |
-| arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻，信号、终止或 `--run-for-ms` 到时释放 |
+| arp_rtdb | 库 | | 进程内与跨进程两种后端，容量规则（`capacity_plan.h`）与容量告警（`capacity_warning.h`） |
+| arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻，给 `--db-config` 时按配置库定容量；信号、终止或 `--run-for-ms` 到时释放 |
 | arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查 |
 | arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒 |
 | arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
 | arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建；宿主启动时附着方正在轮询（含崩溃残留键文件），宿主每次建段成功（`--race-rounds` 改轮数，缺省 16） |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
+| arp_rtdb_capacity_check | 自检 | rtdb_capacity | 容量规则（点数的 1.5 倍、下限、封顶，队列随点数）、容量告警的限频与文字；宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省、段装不下时退出码 1。依赖 `arp_rtdbmng`、`arp_db_sqlite` 和 `db/ghlxagc-scada/sqlite/01_schema.sql` |
 | arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
 自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。

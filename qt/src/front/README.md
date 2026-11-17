@@ -27,7 +27,7 @@
 | `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；遥测按短浮点、归一化或标度化编码，断面值或品质变化以 COT 3 上送，站召唤回全部点，组召唤否定确认，遥控写入实时库命令队列。 |
 | `dispatch_forward_config.h` | 调度转发的装配：按 CFGDIAODU、CFGDIAODUSIG、YCDDSCOPEMODEL 和点表为每个启用的调度通道建一份 `PortConfig`，并给出调度通道占用的端口（这些端口不再按采集端口启动）。 |
 | `dispatch_convention.h` | 调度转发的取值约定，集中一处：SIGTYPE、SIGSUBTYPE 的取值，满度值与系数的来源，码值编码，品质位与置数标识。 |
-| `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。 |
+| `rtdb_sink.h` | 写实时库的出口：遥测写 RTANALOG 断面和队列，遥信写 RTDIGITAL 断面和队列，SOE 只写队列。因容量被拒时写错误日志，说明实时库容量不够或队列满（同一种问题每分钟一条，见 `qt/src/rtdb/README.md`「容量」）。 |
 | `control_dispatcher.h` | 遥控下行：取实时库的遥控下行队列（scada 通过状态机后写入），按遥控信号号交给端口通道下发。命令队列里的操作员请求归 scada 取，前置不碰。 |
 | `frame_note.h` | 报文监视的切帧和归类：IEC 104、Modbus TCP、IEC 103 按帧头和长度切帧，Modbus RTU 整段一帧；每帧给出类别（遥测、遥信、变位、SOE、命令、自检……）和一行规约助记符解析。 |
 | `front_monitor.h` | 报文监视的前置一侧：各端口通道收发的报文封成 `proto_debug::DebugRecord`，经监视通道推给报文监视页，没有订阅方时不拼记录；另推各端口的状态（通断、断开起始时刻、累计收发帧数）。 |
@@ -98,6 +98,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_io` | 库 | | 驱动、端口通道、写实时库、报文监视推送、调度遥控的五防。公开链接 `arp_front_transport`、`arp_wf`（`arp_wf` 只依赖 `arp_front_transport`，不成环），另链 `arp_protocol`、`arp_rtdb`、`arp_proto_debug`。 |
 | `arp_front` | 产品程序 | | 前置进程。`--instance` 必填，`--config` 缺省 `conf/front.ini`，`--run-for-ms` 缺省 0（一直运行），`--help`、`--version`。 |
 | `arp_front_loopback_check` | 自检 | `front_loopback` | 回环自检：IEC 104 STARTDT、总召唤、遥信遥测核对；Modbus TCP 读寄存器。 |
+| `arp_front_capacity_check` | 自检 | `front_capacity` | 写实时库因容量被拒时的日志：子进程经 RtdbSink 写满一个只有 2 个遥测点的进程内实时库，核对「实时库容量不够」带上限和点号、一分钟内只报一次、拒绝计数。 |
 | `arp_front_control_check` | 自检 | `front_control` | 遥控下行：阶段命令写进遥控下行队列，核对选择、执行、超时、撤销的结果，以及命令队列里的操作员请求不被前置取走。 |
 | `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE，断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来；两个端口的状态都推来且为通、累计收发帧数大于 0 且从不倒退，关掉 Modbus 对端后 Modbus 端口变为断、断开起始不早于关的时刻、累计收发帧数不少于收到的它的报文条数，104 端口仍通。总超时 60 秒。 |
 | `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧；只数帧与切帧数一致；端口状态账本的通断、断开起始和累计收发帧数。 |
