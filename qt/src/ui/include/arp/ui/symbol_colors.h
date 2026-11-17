@@ -40,7 +40,7 @@ public:
     static QColor ledOff();
     // 网口针脚、压板接线柱的铜色。
     static QColor brass();
-    // 组态画布的网格点：深底用浅一些的灰，浅底用深一些的灰，都看得清又不抢图元。
+    // 组态画布的网格点：深底白色（用户 2026-11-17），浅底深灰。
     static QColor gridDot(bool onDark);
 
     // 额定电压（千伏）对应的颜色，表和出处见 docs/ui/sld-style.md 第 3 节。表外的电压返回无效色。

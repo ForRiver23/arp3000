@@ -101,7 +101,7 @@ QColor SymbolColors::ledOff() { return QColor(0, 46, 18); }
 
 QColor SymbolColors::brass() { return QColor(201, 162, 72); }
 
-QColor SymbolColors::gridDot(bool onDark) { return onDark ? QColor(92, 100, 112) : QColor(168, 174, 184); }
+QColor SymbolColors::gridDot(bool onDark) { return onDark ? QColor(255, 255, 255) : QColor(150, 156, 166); }
 
 bool SymbolColors::hasVoltage(double kv)
 {

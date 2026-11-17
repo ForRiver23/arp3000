@@ -780,19 +780,18 @@ void EditorScene::drawBackground(QPainter *painter, const QRectF &rect) {
     while (step * scale < 8.0) {
         step *= 5.0;
     }
-    // 格点颜色按画面底色的深浅取，2 个像素的方点，黑底上也看得清（原来是 1 像素的深灰点，几乎看不见）。
+    // 格点：深底白点（用户 2026-11-17「网格应该为白色」），浅底深灰点；1 个像素，原来深底上是深灰点，
+    // 几乎看不见。点只占 1 个像素，局部重画和整幅重画画出来一样。
     const QColor back = backgroundBrush().style() == Qt::NoBrush ? QColor(0, 0, 0) : backgroundBrush().color();
-    QPen pen(arp::ui::SymbolColors::gridDot(back.lightness() < 128), 2.0);
-    pen.setCosmetic(true);
-    pen.setCapStyle(Qt::SquareCap);
+    QPen pen(arp::ui::SymbolColors::gridDot(back.lightness() < 128), 0.0);
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, false);
     painter->setPen(pen);
-    const qreal left = std::floor(rect.left() / step) * step;
-    const qreal top = std::floor(rect.top() / step) * step;
+    const qreal left = std::floor(rect.left() / step) * step - step;
+    const qreal top = std::floor(rect.top() / step) * step - step;
     QVector<QPointF> dots;
-    for (qreal x = left; x <= rect.right(); x += step) {
-        for (qreal y = top; y <= rect.bottom(); y += step) {
+    for (qreal x = left; x <= rect.right() + step; x += step) {
+        for (qreal y = top; y <= rect.bottom() + step; y += step) {
             dots.append(QPointF(x, y));
         }
     }
