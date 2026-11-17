@@ -11,6 +11,7 @@
 #include "arp/scada/runtime.h"
 
 #include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 
 #include <QHash>
 #include <QString>
@@ -55,6 +56,12 @@ private:
     // 由备变主时 promote。
     void followRole();
     void drainAsStandby();
+    // 记下装配置时的版本（先记再装：装的过程中库又改了，段头之后还会变）。
+    void markConfigLoaded();
+    // 段头里的配置版本变了、改的表本进程用到时重装（ScadaConfigSource::reload）。
+    void followConfig();
+    // 运行库里的越限状态与断面不同的遥测，把断面的越限状态改成运行库的（重装改了限值后）。
+    void syncLimitImages();
     // 运行库里这些点的值、品质、越限状态和未确认标志取断面上的当前值（启动、升主、重装后新加的点）。
     void adoptImages(const QVector<qint64> &analogIds, const QVector<qint64> &digitalIds);
     void promote();
@@ -121,6 +128,8 @@ private:
     WfRuleHint m_wfHint;
     // 实时库容量不够的提示，同一种问题每分钟最多一条。
     arp::rtdb::CapacityWarning m_capacityWarning;
+    // 在线改了配置（改库）：段头的版本变了，改的表本进程用到时重装。
+    arp::operate::ConfigWatch m_configWatch;
 };
 
 }  // namespace scada

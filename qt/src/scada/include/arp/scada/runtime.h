@@ -50,6 +50,19 @@ public:
     void setControl(const RtControl& row);
     bool hasControl(qint64 CTRLSIGNALID) const;
     RtControl control(qint64 CTRLSIGNALID) const;
+    QVector<qint64> controlIds() const;
+
+    // 在线改了配置（改库）后重装用：配置列换成新的，运行中的状态（值、品质、越限状态、时标、防抖与告警
+    // 延迟、遥控会话）留着，不当成新点重来，免得重装后出假的变位、越限或丢掉进行中的遥控。
+    // 点原来没有时同 setAnalog、setDigital、setControl。遥测的限值改了，当前值马上按新限值判一次，
+    // 越限或恢复的记录由下一次 poll 返回。
+    void reconfigureAnalog(const RtAnalog& row);
+    void reconfigureDigital(const RtDigital& row);
+    void reconfigureControl(const RtControl& row);
+    // 库里删掉的点、遥控。
+    void removeAnalog(qint64 YCSIGNALID);
+    void removeDigital(qint64 YXSIGNALID);
+    void removeControl(qint64 CTRLSIGNALID);
 
     DigitalUpdateResult applyDigital(qint64 YXSIGNALID, const DigitalSample& sample);
     AnalogUpdateResult applyAnalog(qint64 YCSIGNALID, const AnalogSample& sample);

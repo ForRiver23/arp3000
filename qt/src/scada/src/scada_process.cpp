@@ -174,6 +174,7 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_manualSavedMs(0)
     , m_nodeRole(-1)
     , m_capacityWarning(&rtdb::RtdbMng::instance())
+    , m_configWatch(ScadaConfigSource::tables())
 {
 }
 
@@ -197,6 +198,7 @@ int ScadaProcess::run()
         QThread::msleep(200);
     }
 
+    markConfigLoaded();
     if (!ScadaConfigSource::load(&m_db, &m_runtime, &error)) {
         std::fprintf(stderr, "arp_scada: cannot load configuration: %s\n",
                      utf8(error).c_str());
@@ -321,6 +323,8 @@ bool ScadaProcess::seedSequences(QString *error)
 void ScadaProcess::tick()
 {
     followRole();
+    // 备机也跟着重装：升主时配置已经是新的。
+    followConfig();
     if (m_nodeRole == rtdb::NodeRoleStandby) {
         drainAsStandby();
         flushEvents();
@@ -336,6 +340,79 @@ void ScadaProcess::tick()
     pumpResults();
     recordEvents(m_runtime.poll());
     flushEvents();
+}
+
+void ScadaProcess::markConfigLoaded()
+{
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    qint64 version = stamp.version;
+    QString error;
+    if (!arp::operate::readConfigVersion(&m_db, &version, &error)) {
+        version = stamp.version;
+    }
+    m_configWatch.markLoaded(stamp.generation, version);
+}
+
+void ScadaProcess::followConfig()
+{
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    if (!m_configWatch.changed(stamp.generation)) {
+        return;
+    }
+    QString why;
+    QString error;
+    if (!m_configWatch.needsReload(stamp.generation, stamp.version, &m_db, &why, &error)) {
+        if (!error.isEmpty()) {
+            std::fprintf(stderr, "arp_scada: cannot tell what the configuration change touched, "
+                                 "will retry: %s\n",
+                         utf8(error).c_str());
+        }
+        return;
+    }
+    markConfigLoaded();
+    ScadaReloadReport report;
+    if (!ScadaConfigSource::reload(&m_db, &m_runtime, &report, &error)) {
+        // 运行库没动；下一次段头再变时再试（ConfigWatch 已记下这次的版本，不每轮重试）。
+        std::fprintf(stderr, "arp_scada: configuration reload failed, keeping the old one: %s\n",
+                     utf8(error).c_str());
+        return;
+    }
+    // 新加的点：值、品质、越限状态从断面接（前置可能早已写进来）。
+    adoptImages(report.addedAnalogs, report.addedDigitals);
+    // 限值改了的点运行库已按新限值判过（记录在下一次 poll 出来），断面的越限状态跟着改，不等下一个现场值。
+    syncLimitImages();
+    QString hintError;
+    if (!m_wfHint.load(&m_db, &hintError)) {
+        std::fprintf(stderr, "arp_scada: five-prevention rules not reloaded: %s\n",
+                     utf8(hintError).c_str());
+    }
+    std::printf("arp_scada configuration reloaded (%s): analog +%d -%d, digital +%d -%d, "
+                "control -%d\n",
+                utf8(why).c_str(), static_cast<int>(report.addedAnalogs.size()),
+                report.removedAnalogs, static_cast<int>(report.addedDigitals.size()),
+                report.removedDigitals, report.removedControls);
+    std::fflush(stdout);
+}
+
+void ScadaProcess::syncLimitImages()
+{
+    rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
+    const QVector<qint64> analogIds = m_runtime.analogIds();
+    std::vector<std::int64_t> ids(analogIds.begin(), analogIds.end());
+    std::vector<rtdb::AnalogValue> images;
+    std::vector<bool> found;
+    realtime.readYcBatch(ids, &images, &found);
+    std::vector<rtdb::AnalogValue> changed;
+    for (std::size_t i = 0; i < ids.size() && i < found.size(); ++i) {
+        const qint64 limit = m_runtime.analog(ids[i]).BREAKLIMIT;
+        if (found[i] && images[i].BREAKLIMIT != limit) {
+            images[i].BREAKLIMIT = limit;
+            changed.push_back(images[i]);
+        }
+    }
+    if (!changed.empty()) {
+        realtime.updateYcImages(changed);
+    }
 }
 
 void ScadaProcess::followRole()
@@ -386,13 +463,29 @@ void ScadaProcess::drainAsStandby()
     pumpAcks();
 }
 
+namespace {
+
+// 断面上的点按「见过」接入运行库时用的时标：品质有效才给（没有时标的给当前时刻），否则 0（还没见过）。
+qint64 seenTime(qint64 status, qint64 timeTag)
+{
+    if (quality::blocksValue(status)) {
+        return 0;
+    }
+    return timeTag != 0 ? timeTag : QDateTime::currentMSecsSinceEpoch();
+}
+
+}  // namespace
+
 void ScadaProcess::adoptImages(const QVector<qint64> &analogIds,
                                const QVector<qint64> &digitalIds)
 {
     // 运行库里的值、品质、越限状态与变位未确认标志取断面上的当前值，而不是库里 RTANALOG、RTDIGITAL
     // 存的值（那是导出或组态时的旧值）：否则 scada 重启、升主、新加的点头一个现场值进来时，越限状态从旧值
     // 起算，会重复出越限或恢复；未确认标志丢了，下一次刷新这个遥信就把断面上的未确认清掉。
-    // 时标不取（setAnalog、setDigital 按时标为 0 处理成「还没见过」），头一个现场值只接收、不出变位。
+    // 断面品质有效的点连时标一起取：运行库按「见过」处理，之后真实的变化照常出变位、越限（不取的话，
+    // scada 重启后每个遥信头一次真实变位都被当成初值接收，变位记录丢了）。断面品质无效的（冷启动时前置
+    // 在通讯建立前置的无效，值是 0 或上次的旧值）不取时标，头一个现场值只接收、不出变位，免得冷启动把每个
+    // 合位开关都记成一次 0→1 变位。
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     std::vector<std::int64_t> ids(analogIds.begin(), analogIds.end());
     std::vector<rtdb::AnalogValue> analog;
@@ -406,6 +499,7 @@ void ScadaProcess::adoptImages(const QVector<qint64> &analogIds,
         row.REALVALUE = analog[i].REALVALUE;
         row.STATUS = analog[i].STATUS;
         row.BREAKLIMIT = analog[i].BREAKLIMIT;
+        row.CURRENTTIMETAG = seenTime(analog[i].STATUS, analog[i].CURRENTTIMETAG);
         m_runtime.setAnalog(row);
     }
     ids.assign(digitalIds.begin(), digitalIds.end());
@@ -418,6 +512,7 @@ void ScadaProcess::adoptImages(const QVector<qint64> &analogIds,
         RtDigital row = m_runtime.digital(ids[i]);
         row.REALVALUE = static_cast<qint64>(digital[i].REALVALUE);
         row.STATUS = digital[i].STATUS;
+        row.CURRENTTIMETAG = seenTime(digital[i].STATUS, digital[i].CURRENTTIMETAG);
         m_runtime.setDigital(row);
         // 确认只按点号确认库里的未确认行（pumpAcks），不用这里记的 LOCALID，所以接过来的记 0。
         if (digital[i].unacked != 0 && !m_unacked.contains(ids[i])) {

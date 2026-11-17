@@ -230,14 +230,17 @@ public:
     void pollAnalog(AnalogSlot& slot, qint64 now, ScadaEvents* events);
 
     void setDigital(const RtDigital& row);
+    void reconfigureDigital(const RtDigital& row);
     bool hasDigital(qint64 id) const;
     RtDigital digital(qint64 id) const;
     DigitalUpdateResult applyDigital(qint64 id, const DigitalSample& sample);
 
     void setAnalog(const RtAnalog& row);
+    void reconfigureAnalog(const RtAnalog& row);
     bool hasAnalog(qint64 id) const;
     RtAnalog analog(qint64 id) const;
     AnalogUpdateResult applyAnalog(qint64 id, const AnalogSample& sample);
+    void removePoint(bool analog, qint64 id);
 
     void setControl(const RtControl& row);
     bool hasControl(qint64 id) const;
@@ -462,6 +465,48 @@ void ScadaRuntime::Private::setDigital(const RtDigital& row)
     reschedule();
 }
 
+// 在线改了配置（改库）以后：配置列换成新的，运行中的状态留着——值、上次值、差值、品质、时标、
+// 异常次数、置数值（运行库改的就是这几列），以及防抖、告警延迟、延迟中的变位和 SOE。
+// 不留就会在下一个现场值进来时按库里的旧值算变位，或者丢掉还没到时的延迟告警。
+void ScadaRuntime::Private::reconfigureDigital(const RtDigital& row)
+{
+    auto it = digitals.find(row.YXSIGNALID);
+    if (it == digitals.end()) {
+        setDigital(row);
+        return;
+    }
+    DigitalSlot& slot = it.value();
+    RtDigital fresh = row;
+    fresh.REALVALUE = slot.row.REALVALUE;
+    fresh.VALUEOLD = slot.row.VALUEOLD;
+    fresh.DVALUE = slot.row.DVALUE;
+    fresh.STATUS = slot.row.STATUS;
+    fresh.CURRENTTIMETAG = slot.row.CURRENTTIMETAG;
+    fresh.ABNORMALTIMES = slot.row.ABNORMALTIMES;
+    fresh.SETVALUE = slot.row.SETVALUE;
+    slot.row = fresh;
+    scheduleDigital(row.YXSIGNALID, slot);
+    reschedule();
+}
+
+void ScadaRuntime::Private::removePoint(bool analog, qint64 id)
+{
+    if (analog) {
+        const auto it = analogs.constFind(id);
+        if (it != analogs.constEnd() && it.value().dueMs >= 0) {
+            analogDue.erase(std::make_pair(it.value().dueMs, id));
+        }
+        analogs.remove(id);
+    } else {
+        const auto it = digitals.constFind(id);
+        if (it != digitals.constEnd() && it.value().dueMs >= 0) {
+            digitalDue.erase(std::make_pair(it.value().dueMs, id));
+        }
+        digitals.remove(id);
+    }
+    reschedule();
+}
+
 bool ScadaRuntime::Private::hasDigital(qint64 id) const
 {
     return digitals.contains(id);
@@ -650,6 +695,32 @@ void ScadaRuntime::Private::setAnalog(const RtAnalog& row)
         slot.violationStartMs = row.CURRENTTIMETAG;
     }
     analogs.insert(row.YCSIGNALID, slot);
+    reschedule();
+}
+
+// 同 reconfigureDigital：配置列换新，值、品质、越限状态、时标和越限延迟留着。限值改了的，当前值马上按
+// 新限值判一次（出越限或恢复记录，下一次 poll 返回），不等下一个现场值。
+void ScadaRuntime::Private::reconfigureAnalog(const RtAnalog& row)
+{
+    auto it = analogs.find(row.YCSIGNALID);
+    if (it == analogs.end()) {
+        setAnalog(row);
+        return;
+    }
+    AnalogSlot& slot = it.value();
+    RtAnalog fresh = row;
+    fresh.REALVALUE = slot.row.REALVALUE;
+    fresh.VALUEOLD = slot.row.VALUEOLD;
+    fresh.DVALUE = slot.row.DVALUE;
+    fresh.STATUS = slot.row.STATUS;
+    fresh.BREAKLIMIT = slot.row.BREAKLIMIT;
+    fresh.CURRENTTIMETAG = slot.row.CURRENTTIMETAG;
+    fresh.ABNORMALTIMES = slot.row.ABNORMALTIMES;
+    slot.row = fresh;
+    if (slot.seen) {
+        considerLimit(slot, nowMs(), &carried.limits);
+    }
+    scheduleAnalog(row.YCSIGNALID, slot);
     reschedule();
 }
 
@@ -1456,6 +1527,44 @@ QVector<qint64> ScadaRuntime::digitalIds() const
 void ScadaRuntime::setControl(const RtControl& row)
 {
     d_->setControl(row);
+}
+
+void ScadaRuntime::reconfigureControl(const RtControl& row)
+{
+    if (row.CTRLSIGNALID > 0) {
+        // 只换配置行，进行中的会话（选择后等执行）留着。
+        d_->controlRows.insert(row.CTRLSIGNALID, row);
+    }
+}
+
+void ScadaRuntime::removeControl(qint64 CTRLSIGNALID)
+{
+    d_->controlRows.remove(CTRLSIGNALID);
+}
+
+void ScadaRuntime::reconfigureAnalog(const RtAnalog& row)
+{
+    d_->reconfigureAnalog(row);
+}
+
+void ScadaRuntime::reconfigureDigital(const RtDigital& row)
+{
+    d_->reconfigureDigital(row);
+}
+
+void ScadaRuntime::removeAnalog(qint64 YCSIGNALID)
+{
+    d_->removePoint(true, YCSIGNALID);
+}
+
+void ScadaRuntime::removeDigital(qint64 YXSIGNALID)
+{
+    d_->removePoint(false, YXSIGNALID);
+}
+
+QVector<qint64> ScadaRuntime::controlIds() const
+{
+    return d_->controlRows.keys().toVector();
 }
 
 bool ScadaRuntime::hasControl(qint64 CTRLSIGNALID) const

@@ -66,7 +66,9 @@ add_executable(arp_scada
 )
 target_include_directories(arp_scada PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # arp_wf：五防不通过时按规则号再求一次规则，取提示文字写进 HTOPERATIONLOG（wf_rule_hint.h）。
-target_link_libraries(arp_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb arp_wf Qt5::Core)
+# arp_operate_modify：在线改了配置时判断要不要重装（arp/operate/config_watch.h）。
+target_link_libraries(arp_scada PRIVATE arp_scada_run arp_config arp_db arp_rtdb arp_wf
+  arp_operate_modify Qt5::Core)
 set_target_properties(arp_scada PROPERTIES
   CXX_STANDARD 11
   CXX_STANDARD_REQUIRED ON

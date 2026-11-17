@@ -607,6 +607,14 @@ void scenarioRestartKeepsState(RtdbMng &front, arp::db::Database *verifier, QPro
                "restart: analog image keeps its limit state");
     expectTrue(front.readYx(yxId, &digital) && digital.unacked == 1,
                "restart: yx image stays unacknowledged");
+    // 重启后头一次真实的变位照常记（运行库从断面接值时按「见过」处理，不把它当初值吞掉）。
+    expectStatus(front.writeYx(DigitalValue{yxId, digital.REALVALUE > 0.5 ? 0.0 : 1.0, 0,
+                                            1700000042000LL, 0}),
+                 kOk, "restart: real change after the restart");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId))
+               > cosBefore;
+    }, kWaitMs), "restart: the first real change after the restart is recorded");
 }
 
 // 第 6 项：进程被强制结束时，未写入库的事件已落地到本机文件；再启动时先补写，不丢。
@@ -1195,6 +1203,98 @@ void scenarioRemoteLocal(RtdbMng &front, arp::db::Database *verifier, QProcess *
                "remote/local: the local cancel is sent down");
 }
 
+// 在线改了配置（改库）后 scada 重装，运行状态不丢、不出假事件：按统一入口的写法记一个版本
+// （CFGMODIFYINDEXLOG 一行，RTMODIFYONLINE 每条改动一行），把遥测的上限调高、加一个遥测点。宿主查到新版本
+// 写进段头，scada 重装：限值调高的点不等新现场值就按新限值恢复（断面越限状态清零、记恢复）；新加的点照常判越限；
+// 遥信的运行状态还在（重装后一次真实的变位照常记 HTCOSLOG）。
+void scenarioReload(RtdbMng &front, arp::db::Database *verifier, QProcess *scada, qint64 yxId,
+                    qint64 ycId, double limit)
+{
+    const qint64 newPoint = 9001;
+    expectStatus(front.writeYc(AnalogValue{ycId, limit + 10.0, 0, 1700000500000LL, 0}), kOk,
+                 "reload: analog over its limit");
+    expectTrue(waitUntil([&]() {
+        AnalogValue now{0, 0.0, 0, 0, 0};
+        return front.readYc(ycId, &now) && now.BREAKLIMIT != 0;
+    }, kWaitMs), "reload: analog image is over the limit before the change");
+    DigitalValue digital{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &digital), "reload: yx image present");
+    const QString recoveredWhere =
+        QStringLiteral("SIGNALID = %1 AND RECOVERD = 1").arg(ycId);
+    const qint64 recoveredBefore =
+        countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), recoveredWhere);
+    const qint64 cosBefore =
+        countOf(verifier, QStringLiteral("HTCOSLOG"), QStringLiteral("YXID = %1").arg(yxId));
+
+    QList<QStringList> top;
+    runQuery(verifier, QStringLiteral("SELECT MAX(INDEXID) FROM CFGMODIFYINDEXLOG"), &top);
+    const qint64 version =
+        (top.isEmpty() || top.first().isEmpty() ? 0 : top.first().first().toLongLong()) + 1;
+    QString error;
+    const QStringList sql = QStringList()
+        << QStringLiteral("UPDATE RTANALOG SET ALARMTOP = %1 WHERE YCSIGNALID = %2")
+               .arg(limit + 100.0)
+               .arg(ycId)
+        << QStringLiteral(
+               "INSERT INTO RTANALOG (YCSIGNALID, YCSIGNALNAME, SITEID, BAYID, PROPERTY, "
+               "SIGNALGRADE, TYPE, NODEALIAID, UNITID, UNITMODELID, POINTID, ALARMAVAILBLE, "
+               "ALARMTOP, ALARMTOPDEATH, ALARMBOTTOM, ALARMBOTTOMDEATH, ALARMGRADE, ALARMHITOP, "
+               "ALARMHITOPDEATH, ALARMLOWBOTTOM, ALARMLOWBOTTOMDEATH, ALARMCHANGEVALUE, PTORCT, "
+               "TIMESPARA, ADDPARA, SIGUNITNAMEID, SENSITY, CALCID, STOREMODE, LINKCTRLID, SCALE, "
+               "SCOPE, YCMAXVALUE) VALUES (%1, 'new point', 1, 1, 0, 0, 0, 1, 1, 1, %1, 1, 10, 1, "
+               "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0)")
+               .arg(newPoint)
+        << QStringLiteral("INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, SAVEHISTORY, "
+                          "MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES (%1, %1, "
+                          "'2026-11-17 09:00:00', 1, 'check', 'check', 1)")
+               .arg(version)
+        << QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, RECORDID, "
+                          "MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, DBTYPE) VALUES (%1, 0, "
+                          "'RTANALOG', %2, '2026-11-17 09:00:00', %3, 2, 0)")
+               .arg(version * 10)
+               .arg(ycId)
+               .arg(version)
+        << QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, RECORDID, "
+                          "MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, DBTYPE) VALUES (%1, 0, "
+                          "'RTANALOG', %2, '2026-11-17 09:00:00', %3, 1, 0)")
+               .arg(version * 10 + 1)
+               .arg(newPoint)
+               .arg(version);
+    bool written = true;
+    for (const QString &statement : sql) {
+        written = written && verifier->exec(statement, &error);
+    }
+    expectTrue(written, "reload: configuration change committed with a version");
+
+    QByteArray output;
+    expectTrue(waitForToken(scada, QByteArrayLiteral("configuration reloaded"), &output, kWaitMs),
+               "reload: scada reloaded the configuration");
+    expectTrue(output.contains("analog +1 -0"), "reload: the new analog point was added");
+    expectTrue(waitUntil([&]() {
+        AnalogValue now{0, 0.0, 0, 0, 0};
+        return front.readYc(ycId, &now) && now.BREAKLIMIT == 0;
+    }, kWaitMs), "reload: raised limit clears the image limit state without a new sample");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"), recoveredWhere)
+               > recoveredBefore;
+    }, kWaitMs), "reload: the recovery under the new limit is recorded");
+
+    expectStatus(front.writeYc(AnalogValue{newPoint, 20.0, 0, 1700000510000LL, 0}), kOk,
+                 "reload: new point over its limit");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTBREAKLIMITLOG"),
+                       QStringLiteral("SIGNALID = %1").arg(newPoint)) >= 1;
+    }, kWaitMs), "reload: the new point is judged against its limit");
+
+    const double flipped = digital.REALVALUE > 0.5 ? 0.0 : 1.0;
+    expectStatus(front.writeYx(DigitalValue{yxId, flipped, 0, 1700000520000LL, 0}), kOk,
+                 "reload: real change of the yx after the reload");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"),
+                       QStringLiteral("YXID = %1").arg(yxId)) > cosBefore;
+    }, kWaitMs), "reload: the change after the reload is recorded (yx state was kept)");
+}
+
 void printUsage()
 {
     std::printf("usage: arp_scada_process_check --host <arp_rtdbmng> --scada <arp_scada> "
@@ -1334,7 +1434,9 @@ int main(int argc, char *argv[])
                                << QStringLiteral("--command-queue") << QStringLiteral("64")
                                << QStringLiteral("--control-result-queue") << QStringLiteral("64")
                                << QStringLiteral("--control-down-queue") << QStringLiteral("64")
-                               << QStringLiteral("--power") << QStringLiteral("16"));
+                               << QStringLiteral("--power") << QStringLiteral("16")
+                               << QStringLiteral("--db-config") << iniPath
+                               << QStringLiteral("--config-poll-ms") << QStringLiteral("100"));
     QByteArray hostOutput;
     if (!host.waitForStarted(kStartTimeoutMs) || !waitForToken(&host, "ARP_READY", &hostOutput, kStartTimeoutMs)) {
         std::fprintf(stderr, "%s: host did not become ready\n", kProgramName);
@@ -1415,6 +1517,9 @@ int main(int argc, char *argv[])
         const qint64 positionId = digital.last().first().toLongLong();
         scenarioRemoteLocal(front, &verifier, &scada, paths, iniPath, instance, ctrlId,
                             positionId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioReload(front, &verifier, &scada, yxId, ycId, limit);
     }
 
     front.close();
