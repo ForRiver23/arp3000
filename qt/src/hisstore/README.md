@@ -9,7 +9,7 @@
 | `arp_hisstore` | 产品程序 | | 历史存储进程 |
 | `arp_hisstore_core` | 库 | | 存储段、曲线编码、统计、后端接口、查询、采样器 |
 | `arp_hisstore_check` | 自检 | `hisstore` | 单元核对，加一次完整的进程运行（分钟级、秒级、遥脉、清理） |
-| `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库和内存两个后端走同一套 |
+| `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库、内存、ClickHouse 三个后端走同一套（ClickHouse 本机对替身，设了 `ARP_CLICKHOUSE_URL` 时另连真实服务端，见「自检」） |
 | `arp_hisstore_worker_check` | 自检 | `hisstore_worker` | 查询放到工作线程：4 个工作线程同时各开自己的连接、主线程同时查，结果按位相同；工作线程跑时主线程事件循环照常转；只留最新的查询（被取代的分桶查询提前停下，没开始的作废）；没有接入数据库时报原因 |
 | `arp_hisstore_query_perf_check` | 性能实测 | `hisstore_query_perf`（短模式） | 查询快路径（多登记一次读、表底增量、按桶聚合与包络、登记清单）的耗时，与改前的做法比，并核对与逐个查询的结果按位一致。完整规模 `--days 366 --second-days 31` |
 | `arp_hisstore_perf_check` | 性能基准 | `hisstore_perf`（短模式） | 外部时钟推进的分钟级与秒级采样、写库耗时、每个周期是否推迟下一次采样；写完后按位核对查询结果与行数。完整规模 `--points 100000`，`--whole-flush` 按改前一次写完 |
@@ -18,9 +18,9 @@
 
 ## 目录
 
-- `include/arp/hisstore/`：公开头文件。`store_units.h`（单位换算）、`history_point.h`、`history_aggregate.h`、`history_backend.h`（段与后端接口）、`relational_backend.h`、`memory_backend.h`、`history_query.h`、`recorder.h`（分钟级）、`second_recorder.h`（秒级）、`flush_pacer.h`（写库分摊）、`curve_codec.h`、`day_record.h`、`clock.h`。
-- `src/`：实现。`hisstore_main.cpp` 是产品程序入口。
-- `tests/`：自检与合成夹具。夹具里的站、间隔、设备、遥测和遥脉名都是测试名。
+- `include/arp/hisstore/`：公开头文件。`store_units.h`（单位换算）、`history_point.h`、`history_aggregate.h`、`history_backend.h`（段与后端接口）、`relational_backend.h`、`clickhouse_backend.h`、`history_store_config.h`（历史数据存放位置，读 `history.ini`）、`memory_backend.h`、`history_query.h`、`recorder.h`（分钟级）、`second_recorder.h`（秒级）、`flush_pacer.h`（写库分摊）、`curve_codec.h`、`day_record.h`、`clock.h`。
+- `src/`：实现。`hisstore_main.cpp` 是产品程序入口；`clickhouse_http.*` 是 HTTP 与 RowBinary 的收发，`clickhouse_backend.cpp` 是 ClickHouse 后端，`history_store_config.cpp` 读 `history.ini`，`segment_row.*` 是段与行的换算（关系库和 ClickHouse 两个后端共用）。
+- `tests/`：自检与合成夹具。夹具里的站、间隔、设备、遥测和遥脉名都是测试名。`fake_clickhouse.*` 是 ClickHouse 的 HTTP 替身。
 
 ## 进程参数
 
@@ -32,6 +32,7 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 | --- | --- |
 | `--instance <名>` | 实时库实例名，必填，与 `arp_rtdbmng --instance` 一致 |
 | `--db-config <ini>` | 数据库连接配置，必填。口令从 ini 的 `password_env` 读，不写在 ini 里 |
+| `--history-config <ini>` | 历史数据存放位置（关系库或 ClickHouse，见「历史数据存放位置」）。缺省取 `--db-config` 同目录的 `history.ini`，没有就存关系库 |
 | `--tick-ms <n>` | 采样周期，真实毫秒，缺省 1000。固定周期，写库只用两次采样之间的空闲时间 |
 | `--flush-ms <n>` | 分钟级写库间隔（每隔这么久开一轮），真实毫秒，缺省 60000 |
 | `--second-flush-ms <n>` | 秒级写库间隔（当前小时），真实毫秒，缺省 5000 |
@@ -43,6 +44,31 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 | `--clock-start-ms <n>`、`--clock-scale <x>` | **仅自检**：虚拟时间起点与倍率。产品运行时不要给 |
 
 退出码：0 正常；1 参数错；2 附着实时库失败；3 数据库不可用；4 读取登记失败；5 退出时写库失败，未写入的数据丢失。
+
+## 历史数据存放位置
+
+历史数据存在哪里由 `history.ini` 决定。它与 `database.ini` 放在同一目录：安装后是 `conf/history.ini`，样例是 `qt/src/hisstore/history.ini.example`（安装后为 `conf/history.ini.example`）。没有这个文件就存在配置库里，与以前一样。`arp_hisstore` 用 `--history-config` 指定其他路径，缺省取 `--db-config` 同目录的文件；运行主程序 `arp_client` 没有这个选项，启动时按 `--db-config` 同目录的文件读，历史查询、曲线、报表都按它建后端。
+
+`backend` 取 `relational`（缺省，与配置库同一个库）或 `clickhouse`（历史数据只存 ClickHouse，配置表仍在配置库）。格式与 `database.ini` 相同：每行「键=值」，不分段，`#` 或 `;` 开头是注释，不认识的键、重复的键都报错。口令不写在文件里，`password` 这个键会被拒绝。
+
+| 键 | 说明 |
+| --- | --- |
+| `backend` | `relational` 或 `clickhouse`，缺省 `relational` |
+| `url` | ClickHouse 的 HTTP 接口，`http://<主机>:<端口>`，端口缺省 8123，只支持 http |
+| `database` | ClickHouse 的库名，空时用该用户的缺省库 |
+| `user` | ClickHouse 的用户，空时用服务端的缺省用户 |
+| `password_env` | 口令所在的环境变量名，现场用 `ARP_DB_PASSWORD`；空时不用口令。写了名字而变量没设时启动报错 |
+| `timeout_ms` | 连接、等响应的超时，缺省 30000，范围 100 到 3600000 |
+
+ClickHouse 后端的做法：
+
+- 表是 `HTDAYSTORE_DATA`，建表脚本是 `db/ghlxagc-scada/clickhouse/01_schema.sql`（安装后在 `share/arp3000/db/clickhouse/`）。一行的内容与关系库后端逐字节一样：分钟级一天一行，秒级一小时一行。段与行的换算两个后端共用 `segment_row`。
+- 写：一批段一条 `INSERT ... FORMAT RowBinary`。整批先换算，有一段不合法整批都不发。同一段再写一次是覆盖，`ReplacingMergeTree` 按 `(LINKID, YMD)` 去重。
+- 读：`SELECT ... FINAL`，边收边解，内存里只有当前一段。
+- 清理：ClickHouse 里没有登记表，哪些登记是分钟级、哪些是秒级从配置库的 `HTDAYSTORE` 取；先数要删的段，再 `ALTER TABLE ... DELETE`，等删完才返回。
+- 时刻按纪元秒收发，与服务端时区无关。HTTP 是阻塞式的，任何线程都能用，不需要事件循环。
+- ClickHouse 连不上时 `arp_hisstore` 只告警，写库失败照原办法重试（先重连再写，仍失败就保留待写的数据）。
+- 切换 `backend` 不会把配置库里已有的历史数据搬到 ClickHouse；历史查询只读当前配置的位置。
 
 ## 登记
 
@@ -101,6 +127,7 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 
 - `RelationalBackend`：经 `arp::db::Database`，全部参数化（ABI 版本 2），日期占位符在 oracle、dameng 下是 `TO_DATE(?, ...)`。清理只删 `HTDAYSTORE` 中对应 `STOREMODE` 的 `LINKID`。
 - `MemoryBackend`：进程内存，用于自检和离线试验。
+- `ClickHouseBackend`：经 HTTP 接口，数据用 RowBinary 收发，见「历史数据存放位置」。
 
 **时序数据库迁移要点**：新后端实现这三个操作和 `reconnect`。段的语义（段起点承接、变化点、分钟级每个时段都有点）已经在接口注释里写明，新后端必须让 `hisstore_query` 自检通过：同一套标准答案，查询结果与参考实现逐点、逐聚合按位一致。
 
@@ -177,13 +204,13 @@ arp_hisstore --instance <实例名> --db-config <ini> [选项]
 ```
 arp_hisstore_check <arp_rtdbmng> <arp_hisstore> <arp_db_sqlite> <01_schema.sql> \
                    <synthetic_fixture.sql> <hisstore_fixture.sql>
-arp_hisstore_query_check <arp_db_sqlite> <01_schema.sql>
+arp_hisstore_query_check <arp_db_sqlite> <01_schema.sql> [<clickhouse/01_schema.sql>]
 ctest -R hisstore
 ```
 
 `hisstore_check` 单元核对曲线编码和日统计；再起 `arp_rtdbmng`，写遥测和遥脉断面，用加速时钟从 23:50 跑过午夜，核对分钟级统计与曲线、秒级变化点与整点统计、遥脉的整点表底与增量，重跑核对更新而不是插入，最后插入过期行并清理，核对只删过期的秒级行。
 
-`hisstore_query_check` 用确定的伪随机序列生成标准答案（分钟级 3 天和 2 天含缺数，秒级 50 小时含长空档、重复值与品质无效段，遥脉表底 3 天含回零、换表与缺数），写入后端，逐点、逐聚合与参考实现比对（含表底增量与回零段、按桶聚合的逐桶与整个区间，多登记一次读时登记重复出现、没有数据的登记也在），分桶起点与按定义逐个找的结果比对（Linux 上用半小时夏令时的时区跑），核对共用登记清单（遥信过滤、名称去空白、树、按信号找），再验证清理。同一套测试跑关系库和内存两个后端。
+`hisstore_query_check` 用确定的伪随机序列生成标准答案（分钟级 3 天和 2 天含缺数，秒级 50 小时含长空档、重复值与品质无效段，遥脉表底 3 天含回零、换表与缺数），写入后端，逐点、逐聚合与参考实现比对（含表底增量与回零段、按桶聚合的逐桶与整个区间，多登记一次读时登记重复出现、没有数据的登记也在），分桶起点与按定义逐个找的结果比对（Linux 上用半小时夏令时的时区跑），核对共用登记清单（遥信过滤、名称去空白、树、按信号找），再验证清理。同一套测试跑关系库、内存和 ClickHouse 三个后端，并核对 `history.ini` 的读法。ClickHouse 后端的核对分两遍：本机对替身服务（`tests/fake_clickhouse.*`，核对 HTTP、RowBinary 和分块读取）跑一遍，不需要服务端；设了环境变量 `ARP_CLICKHOUSE_URL`（可选 `ARP_CLICKHOUSE_USER`）时再连真实的 ClickHouse，在临时库里用建表脚本建表，跑同一套核对，最后删库。临时库名带进程号和随机数，测试不用口令。CI 的 Linux 作业起 `clickhouse/clickhouse-server:24.8` 容器，设 `ARP_CLICKHOUSE_URL=http://127.0.0.1:8123`。
 
 `hisstore_worker` 见上一节「查询放到工作线程」。
 

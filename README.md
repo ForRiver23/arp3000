@@ -4,7 +4,7 @@
 
 - **运行**：前置规约采集与调度转发（IEC 103/104 主站与子站、Modbus RTU/TCP、CAN，A/B 双网）→ 跨进程实时库 → SCADA 处理（变位、SOE、越限、遥控、人工置数与封锁、五防）→ 实时计算（Lua）→ 历史存储（分钟级、秒级）→ 人机界面；双机主备。
 - **维护**：组态工具（画面、数据库组态、通讯组态、外部工程导入）、系统维护（数据库维护、备份恢复、导入导出）、报表。
-- **平台**：Windows（MSVC 2022）与 Linux（g++）；数据库 Oracle、达梦 DM8、MySQL 8，本地开发和测试用 SQLite。
+- **平台**：Windows（MSVC 2022）与 Linux（g++）；数据库 Oracle、达梦 DM8、MySQL 8，本地开发和测试用 SQLite；历史数据可选存 ClickHouse。
 
 > 当前状态：按产品开发，基线分支 `lane/l6-ui`，整树 142 项自检全部通过。剩余工作、已定决策和等现场确认的事项见 [docs/handoff/README.md](docs/handoff/README.md)；分道与里程碑见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
@@ -67,7 +67,7 @@ arp3000/
 | | `calc` | Lua 5.4 沙箱计算引擎（报表公式与计算量共用） |
 | | `wf` | 五防：一体化规则校验、独立五防装置（目前是模拟装置）、操作票 |
 | | `standby` `dbsync` `dbmodify` | 主备节点 `arp_standby`、配置库同步、在线改库 |
-| | `hisstore` | 历史存储进程 `arp_hisstore`，查询层（按时段聚合、电量增量、后台查询） |
+| | `hisstore` | 历史存储进程 `arp_hisstore`，存放在关系库或 ClickHouse 后端，查询层（按时段聚合、电量增量、后台查询） |
 | | `launcher` | 进程守护 `arp_launcher` |
 | 人机界面 | `client` | 运行主程序 `arp_client` |
 | | `ui` `symbols` | 公共样式（零 QSS，主接线图黑底、窗口浅色纸面）、图标、「关于」，矢量图元库 |

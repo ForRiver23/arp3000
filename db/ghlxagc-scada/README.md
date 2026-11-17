@@ -12,6 +12,7 @@ NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考�
 | [`dameng/01_schema.sql`](dameng/01_schema.sql) | 达梦 DM8 |
 | [`mysql/01_schema.sql`](mysql/01_schema.sql) | MySQL 8，InnoDB，utf8mb4 |
 | [`sqlite/01_schema.sql`](sqlite/01_schema.sql) | SQLite 3，本地开发库，由 [`tools/build_sqlite_schema.py`](tools/build_sqlite_schema.py) 生成 |
+| [`clickhouse/01_schema.sql`](clickhouse/01_schema.sql) | ClickHouse，只有历史数据表 `HTDAYSTORE_DATA`（ReplacingMergeTree），配置表不在 ClickHouse 里 |
 
 在目标模式 `GHLXAGC` 下执行。脚本不建用户，不写口令。MySQL 脚本会创建数据库 `GHLXAGC`。
 
@@ -40,6 +41,8 @@ NS3000-S V2.01beta（源码 r6278，运行目录 `arp3000`）的库结构参考�
 | `BLOB` | `BLOB` | `LONGBLOB` | `BLOB` |
 
 SQLite 的列按声明类型名决定亲和性，不校验长度和精度。`VARCHAR`、`NVARCHAR`、`CHAR` 得到文本亲和性，`NUMERIC` 得到数值亲和性，`REAL` 是 8 字节双精度浮点，所以 `FLOAT(126)` 的精度低于 Oracle，超过双精度的十进制位会丢失。`DATETIME` 按文本存放，格式由写入方决定。
+
+ClickHouse 的类型单独翻译，不在上表里。`ID`、`LINKID` 译成 `Int64`，其余 `NUMBER` 译成 `Nullable(Float64)`；`DATE` 译成 `DateTime`，统计时刻 `MAXTIME`、`MINTIME` 译成 `Nullable(DateTime)`；`BLOB` 译成 `Nullable(String)`。导出的主键 `(LINKID, YMD)` 写成排序键，引擎 `ReplacingMergeTree()`，按 `toYYYYMM(YMD)` 分区。脚本在现场给定的库里执行，不在 `GHLXAGC` 模式下。
 
 ## SQLite 脚本
 

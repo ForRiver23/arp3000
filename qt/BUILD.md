@@ -119,6 +119,12 @@ MSVC 没有 C++11 档位，最低是 C++14（CMake 不加 `/std`，MSVC 缺省�
 - `arp3000_cxx11`：运行 `arp_cxx11_check`，`PASS_REGULAR_EXPRESSION` 核对输出含 `C++11`。
 - `core_text`、`core_cli`：公共库 `arp_core` 的自检（见下文「公共库 arp_core」）；`core_runtime`：崩溃报告、运行日志与轮换（见「崩溃报告与符号」）。
 
+模块自己的自检也在 ctest 里。`hisstore_query` 的 ClickHouse 部分：本机对替身服务（`qt/src/hisstore/tests/fake_clickhouse.*`）跑，不需要服务端。设了环境变量 `ARP_CLICKHOUSE_URL`（可选 `ARP_CLICKHOUSE_USER`）时另连真实的 ClickHouse，在临时库里用 `db/ghlxagc-scada/clickhouse/01_schema.sql` 建表，跑同一套核对，最后删库。测试不用口令。CI 的 Linux 作业起 `clickhouse/clickhouse-server:24.8` 容器，设 `ARP_CLICKHOUSE_URL=http://127.0.0.1:8123`。本机例：
+
+```bash
+ARP_CLICKHOUSE_URL=http://<主机>:<HTTP 端口> sh qt/tools/test-linux.sh -R hisstore_query -V
+```
+
 运行：
 
 ```bash

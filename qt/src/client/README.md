@@ -42,7 +42,7 @@
 - `--help`、`-v`、`--version`：输出到 stdout，返回 0；`-v`、`--version` 输出版本、提交号和编译时间（与开始菜单「关于」同一份）。未知选项输出到 stderr，格式 `arp_client: 内容`，返回 2。
 - `--picture <画面号>`：与 `--db-config` 同用，起始画面（`PICFILEINFO.PICID`）。
 - `--pictures-check <arp_db_sqlite> <01_schema.sql>`：运行画面的自检，见目标清单。
-- `--instance <实例名>`：接入实时库；「报文监视」同时订阅本机 `arp_front` 的报文监视通道（`arp_monitor_<实例名>`，见 `qt/src/front/README.md`），前置进程没起来时每秒重连。没给时报文监视写明没有报文来源。`--db-config <ini>`：运行画面和运行目录从库装入，告警窗从事件表取数（`--alarm-poll-ms` 设周期，缺省 2000）。
+- `--instance <实例名>`：接入实时库；「报文监视」同时订阅本机 `arp_front` 的报文监视通道（`arp_monitor_<实例名>`，见 `qt/src/front/README.md`），前置进程没起来时每秒重连。没给时报文监视写明没有报文来源。`--db-config <ini>`：运行画面和运行目录从库装入，告警窗从事件表取数（`--alarm-poll-ms` 设周期，缺省 2000）。历史数据从哪里读由同一目录的 `history.ini` 决定（没有就是配置库），配置写错时启动报错退出，见 `qt/src/hisstore/README.md`「历史数据存放位置」。
 - `--launcher-config <ini>`：后台进程配置，缺省安装根的 `conf/launcher.ini`，文件不存在就不拉起；`--snap` 截图时不拉起。
 - `--layout-check <宽x高>`：按该屏幕物理像素摆好全部窗口（不上屏），找出文字放不下的控件，问题逐条写到 stderr，通过返回 0。缩放的给法同 `--snap`。
 - `--snap <文件> --snap-size <宽x高>`：后台静默截图。所有窗口设 `WA_DontShowOnScreen`，不上屏、不抢焦点，尺寸也不受屏幕限制。

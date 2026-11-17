@@ -11,8 +11,8 @@
 | `bin/` | 产品程序：`arp_launcher`（进程守护）、`arp_client`（运行主程序）、`arp_studio`（组态工具）、`arp_maint`（系统维护：用户与权限、数据导入、数据库维护、连接配置，只给维护角色）；运行时加载的数据库驱动 `arp_db_mysql`、`arp_db_oracle`、`arp_db_dameng`、`arp_db_sqlite`；Windows 上还有 windeployqt 部署的 Qt 运行库 |
 | `bin/i18n/` | 界面译文 `arp3000_zh_CN.qm`、`arp3000_en_US.qm` |
 | `bin/platforms/` | Windows 上的 offscreen 平台插件（无界面自检用） |
-| `conf/` | 现场配置：`launcher.ini`、`front.ini`、`database.ini`，以及对应的 `.example` 样例。日志也写在这里（`conf/logs/`） |
-| `share/arp3000/db/<方言>/01_schema.sql` | 建库脚本：`mysql`、`oracle`、`dameng`、`sqlite` 四种 |
+| `conf/` | 现场配置：`launcher.ini`、`front.ini`、`database.ini`、`history.ini`（可选），以及对应的 `.example` 样例。日志也写在这里（`conf/logs/`） |
+| `share/arp3000/db/<方言>/01_schema.sql` | 建库脚本：`mysql`、`oracle`、`dameng`、`sqlite` 四种；`clickhouse` 只建历史数据表，见「历史数据存到 ClickHouse」 |
 | `share/arp3000/db/source/oracle_structure.sql` | 表结构的权威来源（Oracle 导出），维护工具据此比对 |
 | `share/arp3000/db/README.md` | 建库脚本的说明（MySQL 8 等前提） |
 | `share/arp3000/systemd/arp3000.service.in` | systemd 单元模板，不自动启用 |
@@ -103,6 +103,34 @@ password_env=ARP_DB_PASSWORD
 
   口令出现在 drop-in 文件里，文件权限设为只有 root 能读。
 
+## 历史数据存到 ClickHouse（可选）
+
+默认历史数据存在配置库里，什么都不配就是这样。要把历史数据放到 ClickHouse 时，配置表仍在配置库，按下面做。
+
+1. 在 ClickHouse 里建一个库（名字由现场定），建运行用的账号，让它能在这个库里写入、读取、删除行（清理用 `ALTER TABLE ... DELETE`）。账号与口令由现场管理，不写进仓库。
+2. 在这个库里建表。建表脚本是 `share/arp3000/db/clickhouse/01_schema.sql`，只建 `HTDAYSTORE_DATA` 一张表。用 ClickHouse 客户端、以建表账号执行，口令交互输入。`clickhouse-client` 走的是原生端口（缺省 9000），不是下面 `history.ini` 里的 HTTP 端口：
+
+  ```bat
+  clickhouse-client --host <主机> --port <端口> --user <账号> --ask-password --database <库名> --multiquery < share\arp3000\db\clickhouse\01_schema.sql
+  ```
+
+3. 复制 `conf/history.ini.example` 为 `conf/history.ini`，改成：
+
+  ```ini
+  backend=clickhouse
+  url=http://<主机>:<HTTP 端口>
+  database=<库名>
+  user=<账号>
+  password_env=ARP_DB_PASSWORD
+  ```
+
+  `url` 只支持 http，端口缺省 8123。`history.ini` 里不写口令，写 `password` 这个键会被拒绝。
+
+4. 口令放进 `password_env` 指向的环境变量。现场用 `ARP_DB_PASSWORD` 时，与配置库共用这个变量，设法同上面「口令环境变量」一节。ClickHouse 账号不用口令时删掉 `password_env` 那一行；写了名字而变量没设，启动时报错。
+5. 启动后检查：`arp_client` 启动时按 `history.ini` 建历史后端，配置写错时报错退出。`arp_hisstore` 的 ClickHouse 连不上时只告警，写库失败会重试，恢复后接着写。
+
+切换 `backend` 不会把配置库里已有的历史数据搬到 ClickHouse，历史查询只读当前配置的位置。
+
 ## 启动与停止
 
 ### 前台运行（Windows 与 Linux 通用）
@@ -169,7 +197,7 @@ addr2line -f -e <程序> <偏移>
 
 1. 停止服务（`sc stop arp3000` 或 `systemctl stop arp3000`）。
 2. 备份 `conf/` 目录，备份数据库。
-3. 解压新版本包，替换 `bin/` 与 `share/`，保留 `conf/` 与 `conf/logs/`（含 `conf/logs/dumps/` 里的崩溃报告）。新版本的 `conf/*.example` 与现场配置对照后按需合并。
+3. 解压新版本包，替换 `bin/` 与 `share/`，保留 `conf/` 与 `conf/logs/`（含 `conf/logs/dumps/` 里的崩溃报告）。新版本的 `conf/*.example` 与现场配置对照后按需合并。`conf/history.ini` 决定历史数据存在配置库还是 ClickHouse，升级时保留现场的这个文件；没有它就存配置库。
 4. 检查配置：`bin\arp_launcher.exe --config conf\launcher.ini --check`。
 5. 启动服务。
 
