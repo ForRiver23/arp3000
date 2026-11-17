@@ -23,7 +23,7 @@ void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind);
 void paintStatusShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 
 // 目录型标注图元（远方就地、网络状态、遥测显示、遥控、遥调）。直接按矩形画；
-// state 决定旋钮指向和网卡指示灯（合为远方、连通，分为就地、断开）。
+// state 决定旋钮指向和网口指示灯（合为远方、连通，分为就地、断开）。
 void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, bool onDark,
                       SymbolState state);
 

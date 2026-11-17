@@ -64,7 +64,7 @@ enum SymbolKind {
     SymbolKindHardStrap = 4004,
 
     // 运行状态目录（GRPID 5）与四遥显示目录（GRPID 6）。GRATYPE 为 0。
-    // 远方就地画成旋钮、网络（通讯）状态画成网卡、五防画成锁、投入退出画成压板、时间画成数码管
+    // 远方就地画成方形面板上的旋钮、网络（通讯）状态画成网口、五防画成锁、投入退出画成压板、时间画成数码管
     // （用户 2026-11-17）。远方就地、网络状态与四遥显示是标注型图元（SymbolRenderer::isCatalogMark）。
     SymbolKindRemoteLocal = 5001,
     SymbolKindNetStatus = 5002,
