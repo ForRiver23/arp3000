@@ -79,7 +79,7 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/operate/CMakeLists.txt)
     add_subdirectory(src/operate)
 endif()
 
-# standby 放在 studio 前面，studio 才能在配置时看到 arp_standby。
+# standby 放在 studio 前面，studio 才能在配置时看到 arp_standby_core。
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/standby/CMakeLists.txt)
     add_subdirectory(src/standby)
 endif()

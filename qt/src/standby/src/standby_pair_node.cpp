@@ -15,6 +15,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <vector>
 
@@ -90,16 +91,32 @@ SysInfoTable dualSys(const QString &masterName)
 }
 
 // 回环平面的地址。地址只在这里用 Qt 的常量生成，仓库里不写 IP 字面量。
-netbus::PlaneAddress loopbackPlane(int localPort, int peerPort)
+// 产品程序收到 SIGTERM、SIGINT（arp_launcher 停进程、控制台 Ctrl+C）时置位，主循环看到后正常收尾。
+volatile std::sig_atomic_t g_stopSignal = 0;
+
+void onStopSignal(int) { g_stopSignal = 1; }
+
+/* 一个平面的地址：没给地址时用本机回环（自检在一台机器上起两个节点）。 */
+netbus::PlaneAddress planeAddress(const QString &localAddress, int localPort,
+                                  const QString &peerAddress, int peerPort)
 {
     const QString loopback = QHostAddress(QHostAddress::LocalHost).toString();
     netbus::PlaneAddress address;
     address.configured = true;
-    address.localAddress = loopback;
+    address.localAddress = localAddress.isEmpty() ? loopback : localAddress;
     address.localPort = localPort;
-    address.peerAddress = loopback;
+    address.peerAddress = peerAddress.isEmpty() ? loopback : peerAddress;
     address.peerPort = peerPort;
     return address;
+}
+
+std::vector<qint64> sequentialIds(int points)
+{
+    std::vector<qint64> ids;
+    for (int i = 1; i <= points; ++i) {
+        ids.push_back(i);
+    }
+    return ids;
 }
 
 rtdb::Capacity nodeCapacity(int points)
@@ -254,8 +271,14 @@ void StandbyPairNode::setupMachine()
 bool StandbyPairNode::startNetwork()
 {
     netbus::TransportParams params;
-    params.planes[0] = loopbackPlane(m_options.localPortA, m_options.peerPortA);
-    params.planes[1] = loopbackPlane(m_options.localPortB, m_options.peerPortB);
+    params.planes[0] = planeAddress(m_options.localAddressA, m_options.localPortA,
+                                    m_options.peerAddressA, m_options.peerPortA);
+    if (m_options.planeB) {
+        params.planes[1] = planeAddress(m_options.localAddressB, m_options.localPortB,
+                                        m_options.peerAddressB, m_options.peerPortB);
+    } else if (!m_bus.setLayout(netbus::kNetLayoutSingleA)) {
+        return false;
+    }
     params.heartbeatMs = 200;
     // 任一平面的端口绑不上时 netbus 整体拒绝启动：不带传输运行的节点收不到心跳，
     // 会自己升主，所以这里必须让调用方知道。
@@ -618,37 +641,45 @@ void StandbyPairNode::writeStatus(qint64 nowMs)
     }
 }
 
+void StandbyPairNode::stopOnSignals()
+{
+    std::signal(SIGINT, onStopSignal);
+    std::signal(SIGTERM, onStopSignal);
+}
+
 int StandbyPairNode::run()
 {
     if (!setupRealtime()) {
-        std::fprintf(stderr, "arp_standby_node: cannot create realtime segment\n");
+        std::fprintf(stderr, "%s: cannot create realtime segment\n",
+                     QCoreApplication::applicationName().toUtf8().constData());
         return 2;
     }
     setupMachine();
     QString dbError;
     if (!m_nodeInfo.open(&m_db, m_options.dbConfig, &dbError)) {
         // 库暂时不通不影响主备判定，写回在主循环里隔一秒重试。
-        std::fprintf(stderr, "arp_standby_node: database not available yet: %s\n",
+        std::fprintf(stderr, "%s: database not available yet: %s\n",
+                     QCoreApplication::applicationName().toUtf8().constData(),
                      dbError.toUtf8().constData());
     }
     // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
     m_modifyStore.configure(&m_db, m_options.dbConfig);
     m_events.configure(&m_db, m_options.dbConfig);
     m_modifyStore.load(&m_modifyServer, 0);
-    std::vector<qint64> ids;
-    for (int i = 1; i <= m_options.points; ++i) {
-        ids.push_back(i);
-    }
-    m_sync.setIds(ImageAnalog, ids);
-    m_sync.setIds(ImageDigital, ids);
-    m_sync.setIds(ImagePower, ids);
+    const bool fromTables = !m_options.analogIds.empty() || !m_options.digitalIds.empty()
+                            || !m_options.powerIds.empty();
+    const std::vector<qint64> ids = sequentialIds(m_options.points);
+    m_sync.setIds(ImageAnalog, fromTables ? m_options.analogIds : ids);
+    m_sync.setIds(ImageDigital, fromTables ? m_options.digitalIds : ids);
+    m_sync.setIds(ImagePower, fromTables ? m_options.powerIds : ids);
     if (!startNetwork()) {
-        std::fprintf(stderr,
-                     "arp_standby_node: cannot open the network planes (ports %d, %d in use?)\n",
-                     m_options.localPortA, m_options.localPortB);
+        std::fprintf(stderr, "%s: cannot open the network planes (ports %d, %d in use?)\n",
+                     QCoreApplication::applicationName().toUtf8().constData(), m_options.localPortA,
+                     m_options.localPortB);
         return kNodeExitNetworkUnavailable;
     }
-    std::printf("arp_standby_node name=%s\nARP_READY\n", m_options.nodeName.toUtf8().constData());
+    std::printf("%s name=%s\nARP_READY\n", QCoreApplication::applicationName().toUtf8().constData(),
+                m_options.nodeName.toUtf8().constData());
     std::fflush(stdout);
 
     QElapsedTimer clock;
@@ -656,7 +687,7 @@ int StandbyPairNode::run()
     while (m_options.runForMs == 0 || clock.elapsed() < m_options.runForMs) {
         const qint64 now = clock.elapsed();
         handleCommands(now);
-        if (m_stopRequested) {
+        if (m_stopRequested || g_stopSignal != 0) {
             break;
         }
         updateCards();

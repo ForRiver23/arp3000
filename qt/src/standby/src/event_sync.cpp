@@ -2,6 +2,7 @@
 
 #include "arp/db/transaction.h"
 
+#include <QCoreApplication>
 #include <QDataStream>
 #include <QIODevice>
 #include <QList>
@@ -136,7 +137,9 @@ bool EventSync::connect(QString *error)
 void EventSync::fail(const QString &error, qint64 nowMs)
 {
     if (m_stats.failures == 0 || error != m_stats.lastError) {
-        std::fprintf(stderr, "arp_standby_node: event sync: %s\n", error.toUtf8().constData());
+        std::fprintf(stderr, "%s: event sync: %s\n",
+                     QCoreApplication::applicationName().toUtf8().constData(),
+                     error.toUtf8().constData());
     }
     m_stats.failures += 1;
     m_stats.lastError = error;

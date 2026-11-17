@@ -1,5 +1,6 @@
 #include "node_info_writer.h"
 
+#include <QCoreApplication>
 #include <QList>
 
 #include <cstdio>
@@ -79,7 +80,8 @@ bool NodeInfoWriter::update(const QString &localName, const NodeInfoState &local
     ok = ok && (peerName.isEmpty() || writeRow(peerName, peer, &error));
     if (!ok) {
         if (m_failures == 0) {
-            std::fprintf(stderr, "arp_standby_node: cannot write RTNODEINFO: %s\n",
+            std::fprintf(stderr, "%s: cannot write RTNODEINFO: %s\n",
+                         QCoreApplication::applicationName().toUtf8().constData(),
                          error.toUtf8().constData());
         }
         m_failures += 1;

@@ -1,4 +1,4 @@
-# arp_standby 主备
+# standby 主备
 
 ## 用途
 
@@ -10,12 +10,31 @@
 
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
-| `arp_standby` | 库 | | 主备判定（只依赖 Qt5::Core） |
+| `arp_standby_core` | 库 | | 主备判定（只依赖 Qt5::Core）；2026-11-17 由 `arp_standby` 改名，名字让给产品程序 |
 | `arp_standby_pair` | 库 | | 主备节点：netbus 心跳、断面同步、改库同步与落库、事件与状态同步、只读状态文件 |
+| `arp_standby` | 产品程序 | | 主备节点进程，见下节「产品程序」 |
+| `arp_standby_product_check` | 自检 | `standby_product` | 产品程序端到端：本机回环的不同地址扮两台机器，地址、主备偏好、点号都从各自的临时库读；就绪、RTNODEINFO 一主一备、断面按点表同步、SIGTERM 正常退出 |
 | `arp_standby_selftest_check` | 自检 | `standby_selftest` | 判定规则的单元自检 |
 | `arp_standby_pair_check` | 自检 | `standby_pair` | 两个节点子进程 + 本进程控制：选主、杀主、恢复、单断、同步滞后、改库同步（追平、核对、落库、重启装回、运行中装入组态工具经统一入口写的版本） |
 | `arp_standby_sync_check` | 自检与测量 | `standby_sync` | 断面同步：负载下的滞后与带宽、双网去重、丢帧重发、两边整表一致。完整规模 `--points 100000` |
 | `arp_standby_events_check` | 自检与测量 | `standby_events` | 事件与状态同步：每台起 arp_rtdbmng、节点（`--attach`）、arp_scada；事件复制、备机确认与置数转主机、备机遥控的结论回备机、杀主机后备机升主、原主机恢复 |
+
+## 产品程序 arp_standby（2026-11-17）
+
+```
+arp_standby --instance <实时库实例> --name <本机节点名> --db-config <ini>
+            [--peer-name <对端节点名>] [--port-a <端口>] [--port-b <端口>] [--status-file <文件>] [--bus-name <名字>]
+```
+
+- 附着 `arp_rtdbmng` 建好的实时库段（与 scada 共用），由 `arp_launcher` 在 `arp_rtdbmng` 之后拉起，就绪打印 `ARP_READY`。
+- 节点参数只从配置库读（`src/node_config.h`），现场的地址不进仓库和配置样例：
+  - 本机、对端：`RTNODEINFO` 按 `NODENAME`；不给 `--peer-name` 时取与本机 `NODETYPE` 相同的另一行（不止一行时要指定）。
+  - 地址：`NODEIP1` 是 A 网、`NODEIP2` 是 B 网（**待现场确认**）；两台都配了 `NODEIP2` 才走双网，否则只走 A 网（`kNetLayoutSingleA`）。
+  - 主备偏好：两行的 `HOSTSLAVEPROP`；主机偏好的节点名：`SYSINFOTABLE.DEFAULTMAINSERVER`。
+  - 断面同步的点号：`RTANALOG`、`RTDIGITAL`、`RTPOWER` 的全部点号（自检的 `--points` 只给自检用）。
+- 端口：两台节点同一个端口号，TCP 与 UDP 共用，缺省 A 网 31810、B 网 31811，现场可改。
+- SIGTERM、SIGINT 时主循环正常收尾（段头角色写 0、关库），不被直接杀掉。
+- 读不到节点配置（库连不上、节点表里没有本机）时退出码 1，由 `arp_launcher` 退避重启。
 
 ## 节点与报文
 

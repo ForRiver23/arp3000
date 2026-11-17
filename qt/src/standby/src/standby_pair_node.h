@@ -22,6 +22,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <vector>
+
 namespace arp {
 namespace standby {
 
@@ -60,9 +62,21 @@ struct PairNodeOptions {
     int peerPortA = 0;
     int localPortB = 0;
     int peerPortB = 0;
-    // 断面同步的点数：遥测、遥信、遥脉各 points 个，ID 为 1..points。
-    // 站点配置接入后改为按点表给 ID。
+    // 断面同步的点数：遥测、遥信、遥脉各 points 个，ID 为 1..points（自检用）。
+    // 下面三张表不全为空时按它们同步，points 只决定自检自己建段的容量。
     int points = 0;
+    // 断面同步的点号（产品程序从配置库点表 RTANALOG、RTDIGITAL、RTPOWER 取，node_config.h）。
+    std::vector<qint64> analogIds;
+    std::vector<qint64> digitalIds;
+    std::vector<qint64> powerIds;
+    // 两个平面的本机与对端地址（产品程序从 RTNODEINFO.NODEIP1、NODEIP2 取）。
+    // 空串用本机回环（自检）。
+    QString localAddressA;
+    QString peerAddressA;
+    QString localAddressB;
+    QString peerAddressB;
+    // 为假时只走 A 网：库里没有配 B 网地址。
+    bool planeB = true;
     QString statusFile;
     // 数据库配置（ini）。给出时把判定结果写回 RTNODEINFO 的本机与对端两行（按 NODENAME）。
     QString dbConfig;
@@ -87,6 +101,8 @@ public:
     // 不认识的参数跳过（自检自己的参数）。
     static PairNodeOptions optionsFromArguments(const QStringList &arguments);
 
+    // 产品程序用：SIGTERM、SIGINT 让主循环正常收尾（写段头角色 0、关库），不被直接杀掉。
+    static void stopOnSignals();
     // 启动并循环运行，返回进程退出码：0 正常退出，2 实时库段建不起来（附着时是等不到），
     // kNodeExitNetworkUnavailable 网络平面打不开。
     int run();

@@ -3,6 +3,7 @@
 #include "arp/db/transaction.h"
 #include "arp/dbmodify/dbmodifyserver.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QList>
@@ -163,7 +164,8 @@ QString ModifyLogStore::lastError() const
 void ModifyLogStore::fail(const QString &error, qint64 nowMs)
 {
     if (m_failures == 0 || error != m_lastError) {
-        std::fprintf(stderr, "arp_standby_node: online modify log: %s\n",
+        std::fprintf(stderr, "%s: online modify log: %s\n",
+                     QCoreApplication::applicationName().toUtf8().constData(),
                      error.toUtf8().constData());
     }
     m_failures += 1;
@@ -322,7 +324,8 @@ bool ModifyLogStore::load(dbmodify::DbModifyServer *server, qint64 nowMs)
     if (!result.ok) {
         m_disabled = true;
         m_lastError = QStringLiteral("库里的改库日志无法装入，不落库：%1").arg(result.message);
-        std::fprintf(stderr, "arp_standby_node: %s\n", m_lastError.toUtf8().constData());
+        std::fprintf(stderr, "%s: %s\n", QCoreApplication::applicationName().toUtf8().constData(),
+                     m_lastError.toUtf8().constData());
         return true;
     }
     m_loadedVersion = result.version;
