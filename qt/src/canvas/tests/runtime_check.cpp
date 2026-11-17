@@ -248,21 +248,15 @@ void checkTelemetryTable()
 
 void checkCredibility()
 {
-    expect(credibilityOf(false, true, 0, 1000, 1000, 1000) == Credibility::Disconnected, "未附着为断链");
-    expect(credibilityOf(true, false, 0, 1000, 1000, 1000) == Credibility::Invalid, "没有点为品质无效");
-    expect(credibilityOf(true, true, 0x80, 1000, 1000, 1000) == Credibility::Invalid,
-           "无效位为品质无效");
-    expect(credibilityOf(true, true, 0x90, 1000, 1000, 1000) == Credibility::Invalid,
-           "封锁也盖不过无效位");
-    expect(credibilityOf(true, true, 0x40, 1000, 1000, 1000) == Credibility::Stale,
-           "非当前值位按过期");
-    expect(credibilityOf(true, true, 0x01, 1000, 1000, 1000) == Credibility::Normal,
-           "溢出位不算通讯中断");
-    expect(credibilityOf(true, true, 0x100, 1000, 1000, 1000) == Credibility::Normal,
-           "测试位不算通讯中断");
-    expect(credibilityOf(true, true, 0, 1000, 1000 + 9999, 1000) == Credibility::Normal, "未到 10 s 不过期");
-    expect(credibilityOf(true, true, 0, 1000, 1000 + 10001, 1000) == Credibility::Stale, "超过 10 s 过期");
-    expect(credibilityOf(true, true, 0, 0, 10000 * 3 + 1, 10000) == Credibility::Stale, "周期长时按 3 倍周期");
+    expect(credibilityOf(false, true, 0) == Credibility::Disconnected, "未附着为断链");
+    expect(credibilityOf(true, false, 0) == Credibility::Invalid, "没有点为品质无效");
+    expect(credibilityOf(true, true, 0x80) == Credibility::Invalid, "无效位为品质无效");
+    expect(credibilityOf(true, true, 0x90) == Credibility::Invalid, "封锁也盖不过无效位");
+    expect(credibilityOf(true, true, 0x40) == Credibility::Stale, "非当前值位按过期");
+    expect(credibilityOf(true, true, 0x01) == Credibility::Normal, "溢出位不算通讯中断");
+    expect(credibilityOf(true, true, 0x100) == Credibility::Normal, "测试位不算通讯中断");
+    expect(credibilityOf(true, true, 0) == Credibility::Normal,
+           "品质正常的点不按时标判过期：很久没变的开关仍是正常");
 }
 
 void checkRemark()
@@ -683,11 +677,16 @@ void checkSharedRoundTrip(const QString &hostExe)
         rtdb::RtdbMng::instance().updateYxImage(yx);
         refresher.refreshAt(now + 1);
         expect(!refresher.stateOf(QStringLiteral("cb1")).blink, "断面清除未确认后不再闪烁");
-        yx.CURRENTTIMETAG = now - 60000;
+        yx.CURRENTTIMETAG = now - 3600000;
+        rtdb::RtdbMng::instance().writeYx(yx);
+        refresher.refreshAt(now);
+        expect(!refresher.stateOf(QStringLiteral("cb1")).interrupted,
+               "一小时没变位、品质正常的遥信照常显示，不按时标判中断");
+        yx.STATUS = 0x80;
         rtdb::RtdbMng::instance().writeYx(yx);
         refresher.refreshAt(now);
         expect(refresher.stateOf(QStringLiteral("cb1")).interrupted,
-               "时标过期的遥信按通讯中断显示");
+               "前置置了无效位的遥信按通讯中断显示");
     }
     rtdb::RtdbMng::instance().close();
     if (!host.waitForFinished(20000)) {
@@ -851,7 +850,7 @@ void checkElementInfo() {
     refresher.setBindings(compileBindings(data, catalog));
     refresher.refreshAt(now);
 
-    const ElementInfo cb = describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    const ElementInfo cb = describeElement(data, catalog, &refresher, QStringLiteral("cb"));
     QStringList roles;
     for (int i = 0; i < cb.lines.size(); ++i) {
         roles << cb.lines.at(i).role + QLatin1Char(':') + cb.lines.at(i).name;
@@ -873,27 +872,27 @@ void checkElementInfo() {
     expect(cb.digitalIds == QList<qint64>() << 104 << 105 << 106,
            QStringLiteral("信息卡：按合位、分位、隐藏关联的遥信找告警"));
 
-    const ElementInfo pt = describeElement(data, catalog, &refresher, QStringLiteral("pt"), now);
+    const ElementInfo pt = describeElement(data, catalog, &refresher, QStringLiteral("pt"));
     expect(pt.lines.size() == 1 && pt.lines.first().value == QStringLiteral("36.51 kV") &&
                pt.lines.first().name == QStringLiteral("35kV 母线 Uab"),
            QStringLiteral("信息卡：遥测带单位"));
-    const ElementInfo yk = describeElement(data, catalog, &refresher, QStringLiteral("yk"), now);
+    const ElementInfo yk = describeElement(data, catalog, &refresher, QStringLiteral("yk"));
     expect(yk.lines.size() == 1 && yk.lines.first().role == QStringLiteral("遥控") &&
                yk.lines.first().name == QStringLiteral("844 遥控") && !yk.lines.first().hasReading,
            QStringLiteral("信息卡：遥控图元只有描述"));
-    expect(describeElement(data, catalog, &refresher, QStringLiteral("plain"), now).lines.isEmpty(),
+    expect(describeElement(data, catalog, &refresher, QStringLiteral("plain")).lines.isEmpty(),
            QStringLiteral("信息卡：没有关联的图元不弹"));
 
     source.setDigital(104, 1.0, 0x80, now);
     refresher.refreshAt(now);
     const ElementInfo invalid =
-        describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+        describeElement(data, catalog, &refresher, QStringLiteral("cb"));
     expect(!invalid.lines.isEmpty() && invalid.lines.first().credibility == Credibility::Invalid &&
                credibilityText(invalid.lines.first().credibility) == QStringLiteral("无效"),
            QStringLiteral("信息卡：品质变了刷新后跟着变"));
     source.setConnected(false);
     refresher.refreshAt(now);
-    const ElementInfo cut = describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    const ElementInfo cut = describeElement(data, catalog, &refresher, QStringLiteral("cb"));
     expect(!cut.lines.isEmpty() &&
                credibilityText(cut.lines.first().credibility) == QStringLiteral("中断"),
            QStringLiteral("信息卡：断链时品质为中断"));
@@ -929,7 +928,7 @@ void checkManualMarks() {
     DisplayState state = refresher.stateOf(QStringLiteral("cb"));
     expect(state.manual == 1 && !state.interrupted && state.credibility == Credibility::Normal,
            QStringLiteral("置数的点按正常显示，标记为置数"));
-    const ElementInfo set = describeElement(data, catalog, &refresher, QStringLiteral("cb"), now);
+    const ElementInfo set = describeElement(data, catalog, &refresher, QStringLiteral("cb"));
     expect(!set.lines.isEmpty() && qualityText(set.lines.first()) == QStringLiteral("置数"),
            QStringLiteral("信息卡的品质写置数"));
 

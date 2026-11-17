@@ -164,7 +164,7 @@ void SldRefresher::refreshAt(qint64 nowMs)
         if (binding.kind == RuntimeKind::Unbound) {
             continue;
         }
-        const DisplayState state = decideOne(binding, connected, nowMs);
+        const DisplayState state = decideOne(binding, connected);
         const QString key = binding.elementId;
         if (state.interrupted && !interrupted.contains(key)) {
             interrupted.append(key);
@@ -174,7 +174,7 @@ void SldRefresher::refreshAt(qint64 nowMs)
             emit stateChanged(state);
         }
     }
-    const int points = countInterruptedPoints(connected, nowMs);
+    const int points = countInterruptedPoints(connected);
     if (points != m_interruptedPoints || interrupted != m_interruptedElements) {
         m_interruptedPoints = points;
         m_interruptedElements = interrupted;
@@ -183,22 +183,20 @@ void SldRefresher::refreshAt(qint64 nowMs)
 }
 
 /* 绑定表里的点（遥信按点号、遥测按点号去重）有几个可信度不正常。 */
-int SldRefresher::countInterruptedPoints(bool connected, qint64 nowMs) const {
+int SldRefresher::countInterruptedPoints(bool connected) const {
     int count = 0;
     for (int i = 0; i < m_digitalIds.size(); ++i) {
         arp::realtime::LivePoint point;
         bool present = false;
         digitalPoint(m_digitalIds.at(i), &point, &present);
-        if (credibilityOf(connected, present, point.status, point.timeTag, nowMs, m_periodMs) !=
-            Credibility::Normal) {
+        if (credibilityOf(connected, present, point.status) != Credibility::Normal) {
             ++count;
         }
     }
     for (int i = 0; i < m_analogIds.size(); ++i) {
         const bool present = m_analogFound.value(m_analogIds.at(i), false);
         const arp::realtime::LivePoint point = m_analog.value(m_analogIds.at(i));
-        if (credibilityOf(connected, present, point.status, point.timeTag, nowMs, m_periodMs) !=
-            Credibility::Normal) {
+        if (credibilityOf(connected, present, point.status) != Credibility::Normal) {
             ++count;
         }
     }
@@ -328,9 +326,8 @@ void SldRefresher::onReattach()
 }
 
 /* 隐藏关联的遥信为 1（合）时图元不显示，其余照决策结果；读不到这个点时照常显示。 */
-DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connected,
-                                     qint64 nowMs) const {
-    DisplayState state = decideBound(binding, connected, nowMs);
+DisplayState SldRefresher::decideOne(const ElementBinding &binding, bool connected) const {
+    DisplayState state = decideBound(binding, connected);
     if (binding.hidePointId > 0) {
         arp::realtime::LivePoint hide;
         bool present = false;
@@ -365,16 +362,14 @@ int SldRefresher::manualOf(const ElementBinding &binding) const {
     return manual;
 }
 
-DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected,
-                                       qint64 nowMs) const {
+DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected) const {
     DisplayState state;
     state.elementId = binding.elementId;
     if (binding.kind == RuntimeKind::Switch) {
         arp::realtime::LivePoint closed;
         bool closedPresent = false;
         digitalPoint(binding.closedPointId, &closed, &closedPresent);
-        Credibility credibility = credibilityOf(connected, closedPresent, closed.status,
-                                                closed.timeTag, nowMs, m_periodMs);
+        Credibility credibility = credibilityOf(connected, closedPresent, closed.status);
         bool unacked = closed.unacked;
         SwitchReading reading;
         reading.doublePoint = binding.doublePoint;
@@ -385,8 +380,7 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
             arp::realtime::LivePoint open;
             bool openPresent = false;
             digitalPoint(binding.openPointId, &open, &openPresent);
-            credibility = worse(credibility, credibilityOf(connected, openPresent, open.status,
-                                                           open.timeTag, nowMs, m_periodMs));
+            credibility = worse(credibility, credibilityOf(connected, openPresent, open.status));
             reading.openBit = openPresent && open.value > 0.5;
             reading.present = closedPresent && openPresent;
             unacked = unacked || open.unacked;
@@ -412,8 +406,7 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         arp::realtime::LivePoint point;
         bool present = false;
         digitalPoint(binding.closedPointId, &point, &present);
-        const Credibility credibility = credibilityOf(connected, present, point.status,
-                                                      point.timeTag, nowMs, m_periodMs);
+        const Credibility credibility = credibilityOf(connected, present, point.status);
         const int value = present ? static_cast<int>(qRound(point.value)) : -1;
         return decideIndicator(binding.elementId, credibility, value, binding.states);
     }
@@ -424,8 +417,7 @@ DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool conne
         TelemetryReading reading;
         reading.hasValue = present;
         reading.value = point.value;
-        reading.credibility = credibilityOf(connected, present, point.status, point.timeTag,
-                                            nowMs, m_periodMs);
+        reading.credibility = credibilityOf(connected, present, point.status);
         /* 越限：断面的 BREAKLIMIT 优先；没有时用告警限值比较作后备。 */
         reading.breakLimitKnown = present && point.hasBreakLimit;
         reading.breakLimit = point.breakLimit;

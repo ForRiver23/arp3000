@@ -11,8 +11,6 @@ namespace canvas {
 
 namespace {
 
-const qint64 kMinStaleMs = 10000;
-const int kStaleCycles = 3;
 
 /* 图元没配显示格式时按位数拼一个 d+.dd 式的格式，前后缀和符号仍按图元上的配。 */
 QString formatValue(double value, int decimals, AnalogTextFormat format) {
@@ -71,8 +69,7 @@ TelemetryReading::TelemetryReading()
 
 TelemetryDisplay::TelemetryDisplay() : interrupted(false), overLimit(false), flash(false) {}
 
-Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 timeTag,
-                          qint64 nowMs, int periodMs)
+Credibility credibilityOf(bool connected, bool present, qint64 status)
 {
     if (!connected) {
         return Credibility::Disconnected;
@@ -83,16 +80,6 @@ Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 ti
         return Credibility::Invalid;
     }
     if ((status & arp::realtime::kLiveQualityNonTopical) != 0) {
-        return Credibility::Stale;
-    }
-    /* 人工置数、封锁的值时标不随现场走，不按过期算（sld-runtime 第 7 节）。 */
-    const qint64 manualBits =
-        arp::realtime::kLiveQualityBlocked | arp::realtime::kLiveQualitySubstituted;
-    if ((status & manualBits) != 0) {
-        return Credibility::Normal;
-    }
-    const qint64 limit = qMax<qint64>(kStaleCycles * static_cast<qint64>(periodMs), kMinStaleMs);
-    if (nowMs - timeTag > limit) {
         return Credibility::Stale;
     }
     return Credibility::Normal;

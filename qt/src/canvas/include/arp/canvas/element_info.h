@@ -65,9 +65,9 @@ QString credibilityText(Credibility credibility);
 QString qualityText(const ElementSignalInfo &line);
 
 /* 按画面、运行目录和刷新器最近一次读数拼出图元的信息卡内容。refresher 为空时只有名称、没有读数。
- * 图元不存在时返回的 lines 为空。nowMs 用来判过期。 */
+ * 图元不存在时返回的 lines 为空。 */
 ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
-                            const SldRefresher *refresher, const QString &elementId, qint64 nowMs);
+                            const SldRefresher *refresher, const QString &elementId);
 
 }  // namespace canvas
 }  // namespace arp

@@ -361,8 +361,7 @@ void SldView::setAlarmLookup(
 
 arp::canvas::ElementInfo SldView::describe(const QString &elementId) const {
     arp::canvas::ElementInfo info =
-        arp::canvas::describeElement(m_document.sceneData(), m_catalog, m_refresher, elementId,
-                                     QDateTime::currentMSecsSinceEpoch());
+        arp::canvas::describeElement(m_document.sceneData(), m_catalog, m_refresher, elementId);
     if (!info.lines.isEmpty() && m_alarmLookup) {
         info.alarms = m_alarmLookup(info.digitalIds);
     }

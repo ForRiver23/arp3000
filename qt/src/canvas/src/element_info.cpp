@@ -69,9 +69,9 @@ int manualOfStatus(qint64 status) {
     return (status & arp::realtime::kLiveQualitySubstituted) ? 1 : 0;
 }
 
-/* 一行遥信：值是 0、1 这样的整数，品质按断面的品质和时标判。 */
+/* 一行遥信：值是 0、1 这样的整数，品质按断面的品质判。 */
 ElementSignalInfo digitalLine(const QString &role, qint64 id, const QString &name,
-                              const SldRefresher *refresher, qint64 nowMs) {
+                              const SldRefresher *refresher) {
     ElementSignalInfo line;
     line.role = role;
     line.name = name;
@@ -80,8 +80,7 @@ ElementSignalInfo digitalLine(const QString &role, qint64 id, const QString &nam
     }
     arp::realtime::LivePoint point;
     const bool present = refresher->lastDigital(id, &point);
-    line.credibility = credibilityOf(refresher->connected(), present, point.status, point.timeTag,
-                                     nowMs, refresher->periodMs());
+    line.credibility = credibilityOf(refresher->connected(), present, point.status);
     line.hasReading = present;
     line.manual = manualOfStatus(point.status);
     if (present) {
@@ -92,8 +91,7 @@ ElementSignalInfo digitalLine(const QString &role, qint64 id, const QString &nam
 }
 
 ElementSignalInfo analogLine(const QString &role, qint64 id, const QString &name,
-                             const QString &unit, int decimals, const SldRefresher *refresher,
-                             qint64 nowMs) {
+                             const QString &unit, int decimals, const SldRefresher *refresher) {
     ElementSignalInfo line;
     line.role = role;
     line.name = name;
@@ -102,8 +100,7 @@ ElementSignalInfo analogLine(const QString &role, qint64 id, const QString &name
     }
     arp::realtime::LivePoint point;
     const bool present = refresher->lastAnalog(id, &point);
-    line.credibility = credibilityOf(refresher->connected(), present, point.status, point.timeTag,
-                                     nowMs, refresher->periodMs());
+    line.credibility = credibilityOf(refresher->connected(), present, point.status);
     line.hasReading = present;
     line.manual = manualOfStatus(point.status);
     if (present) {
@@ -183,7 +180,7 @@ QString qualityText(const ElementSignalInfo &line) {
 }
 
 ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &catalog,
-                            const SldRefresher *refresher, const QString &elementId, qint64 nowMs) {
+                            const SldRefresher *refresher, const QString &elementId) {
     ElementInfo info;
     info.elementId = elementId;
     const CanvasElement *element = findElement(scene, elementId);
@@ -210,14 +207,14 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
         if (binding.kind == RuntimeKind::Switch) {
             role = binding.doublePoint ? canvasTr("合位") : canvasTr("位置");
         }
-        info.lines << digitalLine(role, closed, closedName, refresher, nowMs);
+        info.lines << digitalLine(role, closed, closedName, refresher);
         info.digitalIds << closed;
         if (binding.doublePoint && binding.openPointId > 0) {
             const qint64 open = binding.openPointId;
             info.lines << digitalLine(canvasTr("分位"), open,
                                       signalName(catalog, PointTableKind::RtDigital, open,
                                                  boundName(scene, *element, open)),
-                                      refresher, nowMs);
+                                      refresher);
             info.digitalIds << open;
         }
         const qint64 control = catalog.linkedControlByYx.value(closed, 0);
@@ -238,7 +235,7 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
         info.lines << analogLine(
             canvasTr("数据关联"), id,
             signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),
-            catalog.analogUnits.value(id), decimals, refresher, nowMs);
+            catalog.analogUnits.value(id), decimals, refresher);
         info.analogIds << id;
     } else {
         /* 遥控、遥调、遥脉这类图元：只有描述，刷新器不读它们的值。 */
@@ -258,7 +255,7 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
         info.lines << digitalLine(
             canvasTr("隐藏关联"), hide,
             signalName(catalog, PointTableKind::RtDigital, hide, element->hideLink.signalName),
-            refresher, nowMs);
+            refresher);
         info.digitalIds << hide;
     }
 

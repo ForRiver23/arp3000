@@ -101,10 +101,10 @@ struct TelemetryDisplay {
 };
 
 /* 可信度判定。connected 为假时是断链；没有点或品质有无效位（0x80）是品质无效；品质有非当前值位
- * （0x40）或时标距现在超过 max(3 × 周期, 10 s) 是过期，带人工置数、封锁位的不按时标算过期；
- * 品质的其余位（溢出、测试）不影响可信度。位定义同 scada 的 quality.h。 */
-Credibility credibilityOf(bool connected, bool present, qint64 status, qint64 timeTag,
-                          qint64 nowMs, int periodMs);
+ * （0x40）是过期；品质的其余位（溢出、测试）不影响可信度。位定义同 scada 的 quality.h。
+ * 不按时标的远近判过期：IEC 104、103 只在变化和总召时上送，一个很久没动的开关时标就是很久以前，
+ * 通讯是好的。通讯断了由前置把端口下的点置无效（前置启动、停止时也置），整个前置停了由实时数据中断表示。 */
+Credibility credibilityOf(bool connected, bool present, qint64 status);
 
 /* 开关类（sld-runtime 第 3 节）。effect 只用它的 visible 与 morphFileId，颜色不由策略决定。 */
 DisplayState decideSwitch(const QString &elementId, Credibility credibility,
