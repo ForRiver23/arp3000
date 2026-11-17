@@ -67,7 +67,10 @@
 - 合入时用「失败即停」的做法：合并冲突、构建失败或任何一项 ctest 失败都不推送。
 - 构建：`cmake -S qt -B <构建目录> -DCMAKE_CXX_COMPILER=g++`，`cmake --build <构建目录> -j3`，`QT_QPA_PLATFORM=offscreen ctest -j2 --timeout 400`。暂停时 `lane/l6-ui` 整树 92 项 ctest 全部通过。
 - 工作树：`/home/user/arp3000`（lane/l6-ui），`/home/user/arp3000-wt/{ui,perf,protocol,report,cleanup}`。容器回收后从 GitHub 重新克隆 `lane/l6-ui`，各分道从它重新开分支，按分道文件续做。
-- `product/integration` 停在 cd4f56b，已作为一次合并并入 lane/l6-ui；`main` 是更早的历史。
+- 2026-11-17 分支清理（用户要求）：`main` 快进到 `lane/l6-ui`，以后与基线一致；`product/integration`（cd4f56b，已全部并入基线）本地和
+  GitHub 都删；GitHub 上两条旧分支删除——`cursor/ui-login-realtime-studio-taskbar-e843`（dacbb5a3fc8576ce5bdd1585ab5e02016a7237ff，
+  10 个提交未并入基线）、`cursor/minute-level-perf-62b1`（62e9e3c459fc90f9f7426dbfac3926e56b3373ff，用户定的「不合」）；需要时按这两个
+  提交号找回。六个分道工作树和本地分支（全部已并入基线）移除，此后不再用子代理。
 
 ## 二、用户已拍板的决定（按时间）
 
