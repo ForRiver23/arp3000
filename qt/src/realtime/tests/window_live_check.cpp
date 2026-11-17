@@ -86,7 +86,8 @@ bool addRows(arp::db::Database &db)
     return exec(db, QStringLiteral("INSERT INTO STDVALUNIT (VALUNITID, VALUNITNAME) VALUES (7, '千伏')"))
            && exec(db, QStringLiteral("UPDATE RTANALOG SET SIGUNITNAMEID = 7, ALARMAVAILBLE = 1, "
                                       "ALARMTOP = 200, ALARMHITOP = 250 WHERE YCSIGNALID = 1"))
-           && exec(db, QStringLiteral("UPDATE RTANALOG SET CALCID = 31 WHERE YCSIGNALID = 3"))
+           && exec(db, QStringLiteral("UPDATE RTANALOG SET CALCID = 31, REALVALUE = 99.5 "
+                                      "WHERE YCSIGNALID = 3"))
            && exec(db, QStringLiteral("INSERT INTO RTCALCULATION (CALCID, SITEID, SIGNALTYPE, SIGNALID) "
                                       "VALUES (31, 1, 1, 3)"))
            && exec(db, QStringLiteral("INSERT INTO HTBREAKLIMITLOG (LOCALID, REMOTEID, SIGTYPE, SIGNALID, "
@@ -280,13 +281,25 @@ void checkLiveValues(arp::RealtimePage *page)
                       == QStringLiteral("2026-11-14 09:30:15"),
            QStringLiteral("遥测 1 没有跟断面：") + cell(page, kAnalogTab, analog, "REALVALUE")
                + QStringLiteral(" / ") + cell(page, kAnalogTab, analog, "BREAKLIMIT"));
-    expect(raw(page, kAnalogTab, analog, "VALUEOLD").toDouble() == 12.5
-               && raw(page, kAnalogTab, analog, "DVALUE").toDouble() == 208.0,
+    // 打开窗口时实时库里还没有遥测 1：库里存的 12.5 不算上次值，头一个实时值没有上次值和差值。
+    expect(!raw(page, kAnalogTab, analog, "VALUEOLD").isValid()
+               && !raw(page, kAnalogTab, analog, "DVALUE").isValid(),
+           QStringLiteral("头一个实时值不该有上次值、差值"));
+    writeAnalog(1, 230.5, 0, 1, when);
+    page->refreshLive();
+    expect(raw(page, kAnalogTab, analog, "VALUEOLD").toDouble() == 220.5
+               && raw(page, kAnalogTab, analog, "DVALUE").toDouble() == 10.0,
            QStringLiteral("值变了以后上次值、差值没有跟着变"));
+    writeAnalog(1, 220.5, 0, 1, when);
+    page->refreshLive();
     expect(cell(page, kAnalogTab, invalid, "STATUS") == QStringLiteral("无效"),
            QStringLiteral("遥测 2 的品质没有显示无效"));
     expect(cell(page, kAnalogTab, untouched, "CURRENTTIMETAG").isEmpty(),
            QStringLiteral("断面里没有的点不该有时标"));
+    expect(!raw(page, kAnalogTab, untouched, "REALVALUE").isValid()
+               && cell(page, kAnalogTab, untouched, "STATUS") == QStringLiteral("无效"),
+           QStringLiteral("断面里没有的点不该显示配置库里存的旧值：")
+               + cell(page, kAnalogTab, untouched, "REALVALUE"));
     const QAbstractItemModel *model = page->tableView(kDigitalTab)->model();
     const int yx = rowWithId(page, kDigitalTab, "YXSIGNALID", 1);
     expect(cell(page, kDigitalTab, yx, "REALVALUE") == QStringLiteral("合")

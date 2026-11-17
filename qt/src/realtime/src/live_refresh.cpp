@@ -58,7 +58,10 @@ CellChanges changesOf(TableKind kind, const Columns &columns, const QVector<QVar
     if (previous != value) {
         changes.append(qMakePair(columns.value, value));
         changes.append(qMakePair(columns.old, previous));
-        if (integer) {
+        if (previous.isNull()) {
+            // 之前实时库里没有这个点：没有上次值，差值也不按 0 起算。
+            changes.append(qMakePair(columns.delta, QVariant()));
+        } else if (integer) {
             changes.append(qMakePair(columns.delta, QVariant(value.toLongLong()
                                                              - previous.toLongLong())));
         } else {
@@ -96,6 +99,13 @@ int refreshTable(const LiveDataSource &source, TableKind kind, MemoryStore *stor
     int changed = 0;
     for (int row = 0; row < ids.size() && row < found.size(); ++row) {
         if (!found.at(row)) {
+            // 实时库里还没有这个点（前置、计算都没写过）：不显示配置库里存的 REALVALUE（那是导出或组态时的
+            // 旧值，不是现场值），值和时标清空、品质按无效，与接线图「读不到点按品质无效」一致。
+            CellChanges absent;
+            absent.append(qMakePair(columns.value, QVariant()));
+            absent.append(qMakePair(columns.status, QVariant(static_cast<qlonglong>(kLiveQualityInvalid))));
+            absent.append(qMakePair(columns.time, timeOf(0)));
+            changed += store->updateCells(kind, row, absent) ? 1 : 0;
             continue;
         }
         const LivePoint &point = points.at(row);
