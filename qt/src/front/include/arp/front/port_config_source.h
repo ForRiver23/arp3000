@@ -2,6 +2,7 @@
 #define ARP_FRONT_PORT_CONFIG_SOURCE_H
 
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 #include <QtCore/QVector>
 
 #include "arp/front/port_config.h"
@@ -38,6 +39,12 @@ public:
         Q_UNUSED(tables);
         *error = QStringLiteral("端口配置不是从数据库装载的，读不到五防配置");
         return false;
+    }
+    // 装配置用到的表（大写原名）：运行中按配置版本判断改了这些表时重装（arp/operate/config_watch.h）。
+    // 缺省为空，表示这个来源不跟库的配置版本（内存、front.ini），不自动重装。
+    virtual QStringList watchedTables() const
+    {
+        return QStringList();
     }
 };
 

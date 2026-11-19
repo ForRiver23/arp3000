@@ -203,6 +203,21 @@ bool ConfigPortSource::loadChannels(QVector<PortConfig> *ports, QVector<PortConf
     return true;
 }
 
+QStringList ConfigPortSource::watchedTables() const
+{
+    // arp_config 的 ConfigLoader 还装画面、符号等表，前置不用，改了不必重装。
+    static const char* const kTables[] = {
+        "CFGCOMMPORT", "CFGSECTION", "RTUNITINFO", "RTANALOG", "RTDIGITAL", "RTCONTROL",
+        "RTPOWER", "SYSINFOTABLE", "CFGDIAODU", "CFGDIAODUSIG", "YCDDSCOPEMODEL", "CFGWFRULE",
+        "CFGWFLINKDEFINE", "CFGWFEQUIPOPERTERM", "CFGWFDEFAULTOPERTERM", "CFGWFRULEWARNINGTYPE",
+        "CFGWFSYSPARAM", "WFHOSTCFG"};
+    QStringList tables;
+    for (size_t i = 0; i < sizeof(kTables) / sizeof(kTables[0]); ++i) {
+        tables << QLatin1String(kTables[i]);
+    }
+    return tables;
+}
+
 bool ConfigPortSource::loadWfTables(wf::WfTables *tables, QString *error) const
 {
     arp::db::Database db;

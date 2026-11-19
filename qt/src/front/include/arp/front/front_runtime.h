@@ -6,12 +6,19 @@
 #include <QtCore/QVector>
 
 #include <memory>
+#include <vector>
 
 #include "arp/front/port_config_source.h"
 
 class QTimer;
 
 namespace arp {
+namespace db {
+class Database;
+}
+namespace operate {
+class ConfigWatch;
+}
 namespace front {
 
 class ControlDispatcher;
@@ -29,6 +36,9 @@ class RtdbSink;
 // 只装配，不做协议细节；协议细节在各端口通道里。
 // 运行期间每秒往实时库段头写一次现场数据心跳（RtdbMng::beatData）：前置停了、崩了，人机看心跳停了
 // 就按实时数据中断显示，不把停住的值当现场值。
+// 运行中重装配置（按端口）：跟库的配置版本时（watchConfiguration），每秒随心跳看实时库段头，改到前置
+// 用的表就重读配置，只停、重建改了的端口（点先置无效、再按新配置重绑），删掉的端口停掉，新加的起来，
+// 没改的端口链路不断；调度转发通道同样按 DIAODUID 比较，五防配置重新读。
 class FrontRuntime : public QObject {
     Q_OBJECT
 public:
@@ -36,10 +46,23 @@ public:
     virtual ~FrontRuntime();
 
     // 附着实时库实例 instanceName，读配置，启动各端口。附着失败或配置读不出时返回 false。
+    // source 要活到 stop 以后：运行中重装还要从它重读。
     bool start(const QString& instanceName, const PortConfigSource& source, QString* error);
     void stop();
 
+    // 跟库的配置版本（给了 --db 时调）：dbIniPath 是 arp_db 的配置文件，查两个版本之间改了哪些表用。
+    // 来源不跟库（watchedTables 为空）或连不上库时返回 false，这时不自动重装。
+    bool watchConfiguration(const QString& dbIniPath, QString* error);
+    // 段头的配置版本变了、改到前置用的表时按端口重装；重装了返回 true。随心跳每秒调一次。
+    bool pollConfiguration();
+    // 按端口重装（见类说明）。配置读不出时不动正在运行的端口，返回 false。summary 写做了什么。
+    bool reload(QString* summary, QString* error);
+
     int channelCount() const;
+    // 端口号对应的采集通道，没有时为空。
+    PortChannel* channel(qint64 portId) const;
+    // 运行中重装做过几次。
+    int configReloads() const;
     // 已启动的调度转发通道。
     const QVector<Iec104ForwardChannel*>& forwardChannels() const;
 
@@ -47,7 +70,14 @@ private slots:
     void onBeat();
 
 private:
-    void startForwards(const QVector<PortConfig>& forwards, const PortConfigSource& source);
+    bool startChannel(const PortConfig& config);
+    void stopChannel(PortChannel* channel);
+    bool startForward(const PortConfig& config);
+    void stopForward(Iec104ForwardChannel* forward);
+    // 有调度转发通道时按库里的五防配置装五防入口；重装时换一个新的给全部转发通道。
+    void loadWf(const QVector<PortConfig>& forwards);
+    QString reloadPorts(const QVector<PortConfig>& ports);
+    QString reloadForwards(const QVector<PortConfig>& forwards);
 
     RtdbSink* m_sink;
     ControlDispatcher* m_dispatcher;
@@ -57,6 +87,15 @@ private:
     std::unique_ptr<DispatchWf> m_wf;
     QTimer* m_beat;
     bool m_started;
+    // 换下来的五防入口：转发通道里可能还有没回结果的校验，留到前置退出再释放。
+    std::vector<std::unique_ptr<DispatchWf> > m_retiredWf;
+    const PortConfigSource* m_source;
+    // 正在用的配置（起不来的端口也在里面，配置没改时重装会再试）。
+    QVector<PortConfig> m_ports;
+    QVector<PortConfig> m_forwardConfigs;
+    std::unique_ptr<db::Database> m_watchDb;
+    std::unique_ptr<operate::ConfigWatch> m_watch;
+    int m_reloads;
 };
 
 }  // namespace front

@@ -50,6 +50,12 @@ void ControlDispatcher::addChannel(PortChannel* channel)
             SLOT(onControlFinished(qint64, int, int)));
 }
 
+void ControlDispatcher::removeChannel(PortChannel* channel)
+{
+    m_channels.removeAll(channel);
+    disconnect(channel, nullptr, this, nullptr);
+}
+
 void ControlDispatcher::start()
 {
     m_timer.start();

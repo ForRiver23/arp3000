@@ -280,6 +280,11 @@ bool LocalKeyOverlaySource::loadWfTables(wf::WfTables* tables, QString* error) c
     return m_inner.loadWfTables(tables, error);
 }
 
+QStringList LocalKeyOverlaySource::watchedTables() const
+{
+    return m_inner.watchedTables();
+}
+
 bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<PortConfig>* forwards,
                                          QString* error) const
 {

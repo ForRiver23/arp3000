@@ -168,6 +168,8 @@ if (!log.commit(request, [&](QString *why) { return db->execParams(sql, params, 
   人机 `arp_client`（点表、单位、挂牌、图元策略、厂站间隔设备、画面）：改了运行目录的表，重读运行目录和画面清单；
   改到 PICFILEINFO、SCENEFILEINFO、SIGNDATA、SYMBOLGRPPOLICYINFO 时当前画面整幅重载，停在原来的画面，信息卡收起。
   只改了点名、单位等时不重载画面（见 `qt/src/client/README.md`「运行中重装配置」）。
-- 还不会重装的：前置（`arp_front`，启动时读 `front.ini` 或 `--db` 给的端口配置）。改了它用到的表，要重启这个进程才生效，
-  是待做的事（前置要按端口重建通道）。
+  前置 `arp_front`（`--db` 从库装载时；2026-11-19）：改到端口、装置、四遥点、调度转发、遥控超时（SYSINFOTABLE）、五防的表时
+  重读配置，按端口比较：改了的端口停掉（点先置无效）、按新配置重建并重绑点，删掉的端口停掉，新加的起来，没改的端口链路不断；
+  调度转发通道按 DIAODUID 同样比较，五防配置重新读（见 `qt/src/front/README.md`「运行中重装配置」）。
+- 还不会重装的：前置只读 `front.ini`（不带 `--db`）时不跟库的版本，改了 ini 要重启前置。
 - 备机之间的改库日志同步（第 7 节，`DbModifyServer::applySync`）与这里的段头版本是两条路，互不替代。

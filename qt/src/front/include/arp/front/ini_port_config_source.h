@@ -43,6 +43,8 @@ public:
                       QString* error) const override;
     // 五防配置不在本机键里，原样交给内层来源。
     bool loadWfTables(wf::WfTables* tables, QString* error) const override;
+    // 本机键不跟库的版本；跟着内层来源。
+    QStringList watchedTables() const override;
 
 private:
     const PortConfigSource& m_inner;

@@ -67,6 +67,7 @@ add_library(arp_front_io STATIC
     include/arp/front/modbus_tcp_port_channel.h
     include/arp/front/modbus_rtu_port_channel.h
     include/arp/front/front_runtime.h
+    include/arp/front/port_config_diff.h
     include/arp/front/config_port_source.h
     include/arp/front/control_dispatcher.h
     include/arp/front/frame_note.h
@@ -91,6 +92,7 @@ add_library(arp_front_io STATIC
     src/modbus_tcp_port_channel.cpp
     src/modbus_rtu_port_channel.cpp
     src/front_runtime.cpp
+    src/port_config_diff.cpp
     src/control_dispatcher.cpp
     src/config_port_source.cpp
     src/frame_note.cpp
@@ -108,10 +110,12 @@ target_include_directories(arp_front_io
 )
 
 # 调度遥控要经五防：arp_wf 只依赖 arp_front_transport（不依赖本库），不成环。
+# arp_operate_modify：运行中重装配置按配置版本判断改了哪些表（arp/operate/config_watch.h）。
 target_link_libraries(arp_front_io
     PUBLIC
         arp_front_transport
         arp_wf
+        arp_operate_modify
         arp_protocol
         arp_rtdb
         arp_config
@@ -431,6 +435,30 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     arp_target_defaults(arp_front_dispatch_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_dispatch COMMAND arp_front_dispatch_check)
     set_tests_properties(front_dispatch PROPERTIES TIMEOUT 90)
+
+    # 运行中按端口重装配置：起 arp_rtdbmng，临时 SQLite 库，按配置版本改端口后核对哪些端口重建。
+    add_executable(arp_front_reload_check tests/reload_check.cpp)
+    target_link_libraries(arp_front_reload_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_db
+            arp_rtdb
+            arp_core
+    )
+    add_dependencies(arp_front_reload_check arp_rtdbmng arp_db_sqlite)
+    target_compile_definitions(arp_front_reload_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+            ARP_FRONT_RTDBMNG_PATH="$<TARGET_FILE:arp_rtdbmng>"
+            ARP_FRONT_DB_DRIVER="$<TARGET_FILE:arp_db_sqlite>"
+            ARP_FRONT_DB_SCHEMA="${CMAKE_CURRENT_SOURCE_DIR}/../../../db/ghlxagc-scada/sqlite/01_schema.sql"
+            ARP_FRONT_DB_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/front_synthetic_fixture.sql"
+    )
+    arp_target_defaults(arp_front_reload_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_reload COMMAND arp_front_reload_check)
+    set_tests_properties(front_reload PROPERTIES TIMEOUT 90)
 endif()
 
 # 命令行（Cli）与控制台 UTF-8（setupConsoleUtf8）由 arp_core 提供。

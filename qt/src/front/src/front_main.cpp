@@ -1,6 +1,7 @@
 // arp_front：前置进程。按端口配置驱动规约，结果写入共享实时库。
 // 命令行约定见 arp_core 的 Cli：--instance 实时库实例名（必填）、--config 本机配置、
-// --db arp_db 配置文件（给出时端口配置从数据库装载）、--run-for-ms 运行时长（0 为一直运行）、
+// --db arp_db 配置文件（给出时端口配置从数据库装载，运行中按库的配置版本按端口重装）、
+// --run-for-ms 运行时长（0 为一直运行）、
 // --help、--version。
 
 #include "arp/core/cli.h"
@@ -103,6 +104,16 @@ int main(int argc, char *argv[])
     if (!runtime.start(instance, source, &error)) {
         arp::front::logError(error);
         return arp::core::kExitFailure;
+    }
+    // 从数据库装载时跟库的配置版本：在线改了端口、点、调度转发、五防的表，按端口重装，不用重启前置。
+    if (fromDb) {
+        QString watchError;
+        if (runtime.watchConfiguration(dbIni, &watchError)) {
+            arp::front::logInfo(QStringLiteral("跟库的配置版本，改了配置按端口重装"));
+        } else {
+            arp::front::logError(
+                QStringLiteral("不跟库的配置版本，改了配置要重启前置：%1").arg(watchError));
+        }
     }
     // 附着成功且端口驱动都已创建后，按约定打印一行 ARP_READY，launcher 据此判断就绪。
     printUtf8(stdout, QStringLiteral("ARP_READY\n"));

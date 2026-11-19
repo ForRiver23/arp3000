@@ -25,6 +25,8 @@ public:
 
     // 登记一个端口通道。通道的遥控结果会汇总到日志。
     void addChannel(PortChannel* channel);
+    // 运行中重装配置时停掉的端口：不再往它派遥控。
+    void removeChannel(PortChannel* channel);
     void start();
     void stop();
 

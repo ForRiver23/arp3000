@@ -26,7 +26,8 @@
      放下；存在 SYMBOLFILEINFO（GRPID 7）和 FILECONF（FILETYPE 7）。FILETYPE 7、GRPID 7 是本程序的约定，现场的
      NS3000 是否另有占用待确认。
   4. （已做，2026-11-19）单线图编辑器的快捷键：见 docs/ui/studio-frame.md 4.2「快捷键」一行，「画面」菜单「快捷键一览…」。
-  5. 前置运行中重装配置（见下面「第二批的遗留」第 1 条）。
+  5. （已做，2026-11-19）前置运行中重装配置：`--db` 时跟库的配置版本，按端口只停、重建改了的端口，见
+     `qt/src/front/README.md`「运行中重装配置」，自检 `front_reload`。
 - **本轮留下的小尾巴**：
   - 历史曲线、统计图在运行画面上只画配置的标题、图例和标尺，按存储（HTDAYSTORE_DATA）取数据还没接；实时曲线已在画面上取样。
   - 控件的「遥控性质」按本系统的遥控方式显示（监护遥控 / 禁止遥控），NS3000 原意待现场确认（docs/ui/sld-runtime.md 8.2）。
@@ -74,7 +75,7 @@
   - 横向开关（a9a3b0e）：断路器、隔离开关、接地刀闸各加横向一种（GRAID 101～103），设备类型同竖向。
   - 文档：`qt/src/import/README.md`（新建）、`qt/src/ui/README.md`、`qt/src/symbols/README.md`、`qt/i18n/README.md`、`qt/BUILD.md`、`docs/ui/studio-frame.md`、`docs/ui/sld-style.md`、`docs/ui/sld-runtime.md` 已按上面的改动同步。
 - **第二批的遗留（待做或待定）**：
-  1. 前置还不运行中重装配置。前置缺省读 `front.ini`，给了 `--db` 也只在启动时装端口配置；要做成按端口重装（停该端口通道、按新配置重建、重绑点）。现在改了这些表要重启前置。（人机已在 ecdd041 做完。）
+  1. （已做，2026-11-19）前置运行中按端口重装配置（`--db` 时）。只读 `front.ini` 时仍要重启前置。
   2. scada 的变化死区（`SENSITY`）：`ScadaRuntime::applyAnalog` 判变化小于死区时不更新运行库的值，但回写断面时把旧值写回去（`scada_process.cpp` 取 `result.row.REALVALUE`），前置刚写进的新值被换回旧值，断面在新旧两个值之间闪。没改，要先定死区对显示的含义（只挡变位和越限，断面也不跟，还是断面照跟），定了再改。
   3. （已做）重启 `arp_rtdbmng` 接管仍在用的段（85997b2）：断面、队列不动，各进程不断开，启动器不再因此停掉依赖进程；只有没人挂接的残留段才重建成空段。scada 全部重启后未确认标志从库里补回（c9a0542）。Linux CI 构建的并行数限制为 CPU 数，`ARP_JOBS` 可覆盖（ae73d81）。
 - **剩余工作（2026-11-17 核对过，不等用户就能做，按建议的先后）**：

@@ -10,12 +10,17 @@
 #include "arp/front/iec104_port_channel.h"
 #include "arp/front/modbus_tcp_port_channel.h"
 #include "arp/front/modbus_rtu_port_channel.h"
+#include "arp/front/port_config_diff.h"
 #include "arp/front/rtdb_sink.h"
+#include "arp/db/database.h"
+#include "arp/operate/config_watch.h"
 #include "arp/proto_debug/monitor_channel.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/wf/wf_config.h"
 
 #include <QtCore/QDateTime>
+#include <QtCore/QHash>
+#include <QtCore/QStringList>
 #include <QtCore/QTimer>
 
 namespace arp {
@@ -36,7 +41,9 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_channels(),
       m_forwards(),
       m_beat(new QTimer(this)),
-      m_started(false)
+      m_started(false),
+      m_source(nullptr),
+      m_reloads(0)
 {
     m_beat->setInterval(kBeatMs);
     connect(m_beat, SIGNAL(timeout()), this, SLOT(onBeat()));
@@ -84,36 +91,17 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     if (!source.loadChannels(&ports, &forwards, error)) {
         return false;
     }
+    m_source = &source;
+    m_ports = ports;
+    m_forwardConfigs = forwards;
     for (int i = 0; i < ports.size(); ++i) {
-        const PortConfig& config = ports.at(i);
-        PortChannel* channel = nullptr;
-        if (config.kind == PortKind::Iec104) {
-            channel = new Iec104PortChannel(config, m_sink, this);
-        } else if (config.kind == PortKind::ModbusTcp) {
-            channel = new ModbusTcpPortChannel(config, m_sink, this);
-        } else if (config.kind == PortKind::ModbusRtu) {
-            channel = new ModbusRtuPortChannel(config, m_sink, this);
-        } else if (config.kind == PortKind::Iec103) {
-            channel = new Iec103PortChannel(config, m_sink, this);
-        } else {
-            logInfo(QStringLiteral("端口 %1 的规约暂不支持，已跳过")
-                        .arg(static_cast<qlonglong>(config.port.PORTID)));
-            continue;
-        }
-        QString channelError;
-        m_monitor->watch(channel);
-        if (channel->start(&channelError)) {
-            m_channels.append(channel);
-        } else {
-            logError(channelError);
-            delete channel;
-        }
-    }
-    for (int i = 0; i < m_channels.size(); ++i) {
-        m_dispatcher->addChannel(m_channels.at(i));
+        startChannel(ports.at(i));
     }
     m_dispatcher->start();
-    startForwards(forwards, source);
+    loadWf(forwards);
+    for (int i = 0; i < forwards.size(); ++i) {
+        startForward(forwards.at(i));
+    }
     onBeat();
     m_beat->start();
     m_started = true;
@@ -123,56 +111,253 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
 void FrontRuntime::onBeat()
 {
     rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+    pollConfiguration();
+}
+
+bool FrontRuntime::startChannel(const PortConfig& config)
+{
+    PortChannel* channel = nullptr;
+    if (config.kind == PortKind::Iec104) {
+        channel = new Iec104PortChannel(config, m_sink, this);
+    } else if (config.kind == PortKind::ModbusTcp) {
+        channel = new ModbusTcpPortChannel(config, m_sink, this);
+    } else if (config.kind == PortKind::ModbusRtu) {
+        channel = new ModbusRtuPortChannel(config, m_sink, this);
+    } else if (config.kind == PortKind::Iec103) {
+        channel = new Iec103PortChannel(config, m_sink, this);
+    } else {
+        logInfo(QStringLiteral("端口 %1 的规约暂不支持，已跳过")
+                    .arg(static_cast<qlonglong>(config.port.PORTID)));
+        return false;
+    }
+    QString channelError;
+    m_monitor->watch(channel);
+    if (!channel->start(&channelError)) {
+        logError(channelError);
+        delete channel;
+        return false;
+    }
+    m_channels.append(channel);
+    m_dispatcher->addChannel(channel);
+    return true;
+}
+
+// 停下的端口把点置无效并写明原因（PortChannel::stop），不再派遥控。重装时在自己的槽里调，
+// 通道可能还在发信号的半路，放到事件循环里再删。
+void FrontRuntime::stopChannel(PortChannel* channel)
+{
+    m_dispatcher->removeChannel(channel);
+    channel->stop();
+    m_channels.removeAll(channel);
+    channel->deleteLater();
+}
+
+// 调度遥控要经五防：五防配置与端口配置同一个来源，读不出时调度遥控一律按五防不可用拒绝。
+// 重装时换一个新的五防入口给全部转发通道；旧的留到 stop，转发通道里可能还有没回结果的校验。
+void FrontRuntime::loadWf(const QVector<PortConfig>& forwards)
+{
+    if (forwards.isEmpty() && m_wf == nullptr) {
+        return;
+    }
+    std::unique_ptr<DispatchWf> wf(new DispatchWf(&rtdb::RtdbMng::instance()));
+    wf::WfTables tables;
+    QString wfError;
+    if (m_source->loadWfTables(&tables, &wfError)) {
+        wf->load(tables);
+        logInfo(wf->summary());
+    } else {
+        wf->fail(wfError);
+        logError(wf->summary());
+    }
+    for (int i = 0; i < m_forwards.size(); ++i) {
+        m_forwards.at(i)->setWf(wf->checker(), wf->view());
+    }
+    if (m_wf != nullptr) {
+        m_retiredWf.push_back(std::move(m_wf));
+    }
+    m_wf = std::move(wf);
 }
 
 // 调度转发通道读写的是同一个实时库；起不来的只写日志，不影响采集。
-// 调度遥控要经五防：五防配置与端口配置同一个来源，读不出时调度遥控一律按五防不可用拒绝。
-void FrontRuntime::startForwards(const QVector<PortConfig>& forwards,
-                                 const PortConfigSource& source)
+bool FrontRuntime::startForward(const PortConfig& config)
 {
-    if (!forwards.isEmpty()) {
-        m_wf.reset(new DispatchWf(&rtdb::RtdbMng::instance()));
-        wf::WfTables tables;
-        QString wfError;
-        if (source.loadWfTables(&tables, &wfError)) {
-            m_wf->load(tables);
-            logInfo(m_wf->summary());
-        } else {
-            m_wf->fail(wfError);
-            logError(m_wf->summary());
+    const qlonglong id = static_cast<qlonglong>(config.DIAODUID);
+    if (config.kind != PortKind::Iec104) {
+        logInfo(QStringLiteral("调度通道 %1 的规约暂不支持，已跳过").arg(id));
+        return false;
+    }
+    const bool sender = config.iec104.isolation == Isolation::Forward;
+    if (config.port.net.PARANETPORT < 0) {
+        logError(QStringLiteral("调度通道 %1 没有端口号，已跳过").arg(id));
+        return false;
+    }
+    Iec104ForwardChannel* forward =
+        new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
+    forward->setWf(m_wf->checker(), m_wf->view());
+    QString error;
+    if (!forward->start(&error)) {
+        logError(QStringLiteral("调度通道 %1：%2").arg(id).arg(error));
+        delete forward;
+        return false;
+    }
+    m_forwards.append(forward);
+    logInfo(QStringLiteral("调度通道 %1 已启动：%2，转发点 %3 个，遥控 %4 个")
+                .arg(id)
+                .arg(sender ? QStringLiteral("正向隔离上送 %1:%2")
+                                  .arg(config.port.net.PARANETADDR)
+                                  .arg(config.port.net.PARANETPORT)
+                            : QStringLiteral("监听端口 %1").arg(forward->listenPort()))
+                .arg(config.points.size())
+                .arg(config.controls.size()));
+    return true;
+}
+
+void FrontRuntime::stopForward(Iec104ForwardChannel* forward)
+{
+    forward->stop();
+    m_forwards.removeAll(forward);
+    forward->deleteLater();
+}
+
+bool FrontRuntime::watchConfiguration(const QString& dbIniPath, QString* error)
+{
+    const QStringList tables = m_source == nullptr ? QStringList() : m_source->watchedTables();
+    if (tables.isEmpty()) {
+        *error = QStringLiteral("端口配置不是从数据库装载的，不跟配置版本重装");
+        return false;
+    }
+    std::unique_ptr<db::Database> database(new db::Database);
+    if (!database->loadFromIni(dbIniPath, error) || !database->open(error)) {
+        return false;
+    }
+    m_watchDb = std::move(database);
+    m_watch.reset(new operate::ConfigWatch(tables));
+    // 先记版本：start 读配置到现在之间库又改了的话，段头之后还会变，下一轮会发现。
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    qint64 version = 0;
+    QString versionError;
+    if (!operate::readConfigVersion(m_watchDb.get(), &version, &versionError)) {
+        version = stamp.generation != 0 ? stamp.version : -1;
+    }
+    m_watch->markLoaded(stamp.generation, version);
+    return true;
+}
+
+bool FrontRuntime::pollConfiguration()
+{
+    if (m_watch == nullptr || !m_started) {
+        return false;
+    }
+    const rtdb::ConfigStamp stamp = rtdb::RtdbMng::instance().configStamp();
+    if (!m_watch->changed(stamp.generation)) {
+        return false;
+    }
+    QString why;
+    QString error;
+    if (!m_watch->needsReload(stamp.generation, stamp.version, m_watchDb.get(), &why, &error)) {
+        if (!error.isEmpty()) {
+            logError(QStringLiteral("配置版本变了，查不到改了哪些表：%1").arg(error));
+        }
+        return false;
+    }
+    QString summary;
+    if (!reload(&summary, &error)) {
+        // 正在运行的端口不动；ConfigWatch 已记下这次的版本，下一次段头再变时再试。
+        logError(QStringLiteral("按新配置重装失败（%1），端口照旧运行：%2").arg(why).arg(error));
+        return false;
+    }
+    m_watch->reloaded(stamp.generation, stamp.version);
+    logInfo(QStringLiteral("按新配置重装（%1）：%2").arg(why).arg(summary));
+    return true;
+}
+
+bool FrontRuntime::reload(QString* summary, QString* error)
+{
+    if (!m_started || m_source == nullptr) {
+        *error = QStringLiteral("前置还没有启动");
+        return false;
+    }
+    QVector<PortConfig> ports;
+    QVector<PortConfig> forwards;
+    if (!m_source->loadChannels(&ports, &forwards, error)) {
+        return false;
+    }
+    const QString portText = reloadPorts(ports);
+    loadWf(forwards);
+    const QString forwardText = reloadForwards(forwards);
+    *summary = forwardText.isEmpty() ? portText : portText + QStringLiteral("；") + forwardText;
+    ++m_reloads;
+    return true;
+}
+
+namespace {
+
+QString planText(const PortReloadPlan& plan)
+{
+    return QStringLiteral("停 %1，重建 %2，新起 %3，照常 %4")
+        .arg(plan.removed.size())
+        .arg(plan.changed.size())
+        .arg(plan.added.size())
+        .arg(plan.unchanged.size());
+}
+
+QHash<qint64, const PortConfig*> configByKey(const QVector<PortConfig>& configs)
+{
+    QHash<qint64, const PortConfig*> byKey;
+    for (int i = 0; i < configs.size(); ++i) {
+        byKey.insert(portKeyOf(configs.at(i)), &configs.at(i));
+    }
+    return byKey;
+}
+
+}  // namespace
+
+QString FrontRuntime::reloadPorts(const QVector<PortConfig>& ports)
+{
+    const PortReloadPlan plan = planPortReload(m_ports, ports);
+    const QVector<qint64> gone = plan.removed + plan.changed;
+    for (int i = 0; i < gone.size(); ++i) {
+        PortChannel* running = channel(gone.at(i));
+        if (running != nullptr) {
+            stopChannel(running);
         }
     }
-    for (int i = 0; i < forwards.size(); ++i) {
-        const PortConfig& config = forwards.at(i);
-        const qlonglong id = static_cast<qlonglong>(config.DIAODUID);
-        if (config.kind != PortKind::Iec104) {
-            logInfo(QStringLiteral("调度通道 %1 的规约暂不支持，已跳过").arg(id));
-            continue;
-        }
-        const bool sender = config.iec104.isolation == Isolation::Forward;
-        if (config.port.net.PARANETPORT < 0) {
-            logError(QStringLiteral("调度通道 %1 没有端口号，已跳过").arg(id));
-            continue;
-        }
-        Iec104ForwardChannel* forward =
-            new Iec104ForwardChannel(config, &rtdb::RtdbMng::instance(), this);
-        forward->setWf(m_wf->checker(), m_wf->view());
-        QString error;
-        if (!forward->start(&error)) {
-            logError(QStringLiteral("调度通道 %1：%2").arg(id).arg(error));
-            delete forward;
-            continue;
-        }
-        m_forwards.append(forward);
-        logInfo(QStringLiteral("调度通道 %1 已启动：%2，转发点 %3 个，遥控 %4 个")
-                    .arg(id)
-                    .arg(sender ? QStringLiteral("正向隔离上送 %1:%2")
-                                      .arg(config.port.net.PARANETADDR)
-                                      .arg(config.port.net.PARANETPORT)
-                                : QStringLiteral("监听端口 %1").arg(forward->listenPort()))
-                    .arg(config.points.size())
-                    .arg(config.controls.size()));
+    const QHash<qint64, const PortConfig*> next = configByKey(ports);
+    const QVector<qint64> fresh = plan.changed + plan.added;
+    for (int i = 0; i < fresh.size(); ++i) {
+        startChannel(*next.value(fresh.at(i)));
     }
+    // 起不来过的端口配置没改时再试一次。
+    for (int i = 0; i < plan.unchanged.size(); ++i) {
+        if (channel(plan.unchanged.at(i)) == nullptr) {
+            startChannel(*next.value(plan.unchanged.at(i)));
+        }
+    }
+    m_ports = ports;
+    return QStringLiteral("采集端口 ") + planText(plan);
+}
+
+QString FrontRuntime::reloadForwards(const QVector<PortConfig>& forwards)
+{
+    const PortReloadPlan plan = planPortReload(m_forwardConfigs, forwards);
+    m_forwardConfigs = forwards;
+    if (forwards.isEmpty() && plan.removed.isEmpty()) {
+        return QString();
+    }
+    const QVector<qint64> gone = plan.removed + plan.changed;
+    for (int i = 0; i < gone.size(); ++i) {
+        for (int k = m_forwards.size() - 1; k >= 0; --k) {
+            if (m_forwards.at(k)->config().DIAODUID == gone.at(i)) {
+                stopForward(m_forwards.at(k));
+            }
+        }
+    }
+    const QHash<qint64, const PortConfig*> next = configByKey(forwards);
+    const QVector<qint64> fresh = plan.changed + plan.added;
+    for (int i = 0; i < fresh.size(); ++i) {
+        startForward(*next.value(fresh.at(i)));
+    }
+    return QStringLiteral("调度通道 ") + planText(plan);
 }
 
 void FrontRuntime::stop()
@@ -193,6 +378,21 @@ void FrontRuntime::stop()
 int FrontRuntime::channelCount() const
 {
     return m_channels.size();
+}
+
+PortChannel* FrontRuntime::channel(qint64 portId) const
+{
+    for (int i = 0; i < m_channels.size(); ++i) {
+        if (m_channels.at(i)->config().port.PORTID == portId) {
+            return m_channels.at(i);
+        }
+    }
+    return nullptr;
+}
+
+int FrontRuntime::configReloads() const
+{
+    return m_reloads;
 }
 
 const QVector<Iec104ForwardChannel*>& FrontRuntime::forwardChannels() const
