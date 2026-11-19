@@ -164,6 +164,12 @@ struct CanvasElement {
     qint64 netAYxId = 0;
     qint64 netBYxId = 0;
     QString netModel;
+    // 格式版本 20 起：新能源动态元件（用户 2026-11-17）的辅助遥测（RTANALOG.YCSIGNALID：
+    // 储能的充放电功率、风向的风速；0 表示没关联）和量程（光伏、风机的额定容量，
+    // 日照的辐照度上限；0 表示不画比例）。
+    // 主测点是图元的数据关联。
+    qint64 auxYcId = 0;
+    double fullScale = 0.0;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

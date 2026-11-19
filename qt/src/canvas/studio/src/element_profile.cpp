@@ -3,6 +3,7 @@
 #include "arp/canvas/scene_association.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 
 #include <QCoreApplication>
 
@@ -32,7 +33,8 @@ bool isTransformer(qint64 graId) {
 bool isEquipment(qint64 graId) {
     const symbols::SymbolKindInfo info =
         symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId));
-    return info.kind != symbols::SymbolKindNone &&
+    // 新能源动态元件（储能 SOC、出力、风向、日照）在新能源组里，但不是设备。
+    return info.kind != symbols::SymbolKindNone && !symbols::SymbolRenderer::isGauge(info.kind) &&
            (info.grpId == symbols::kGrpPrimary || info.grpId == symbols::kGrpNewEnergy);
 }
 
@@ -190,6 +192,25 @@ ElementProfile elementProfile(const CanvasElement &element) {
                              QList<PropertyTab>()
                                  << PropertyTab::SymbolDecision << PropertyTab::BackgroundDecision,
                              trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindStorageSoc:
+        case symbols::SymbolKindPvOutput:
+        case symbols::SymbolKindWindOutput:
+        case symbols::SymbolKindWindDirection:
+        case symbols::SymbolKindIrradiance: {
+            // 新能源动态元件（用户 2026-11-17）：显示格式、主测点关联（遥测）、辅助测点和量程。
+            ElementProfile profile;
+            profile.key = QStringLiteral("gauge");
+            profile.title =
+                symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId)).name;
+            profile.tabs << PropertyTab::Basic;
+            profile.groups << PropertyGroup::Naming << PropertyGroup::Value << PropertyGroup::Link
+                           << PropertyGroup::Gauge << PropertyGroup::Graphic
+                           << PropertyGroup::HideLink;
+            profile.linkTitle = trProfile("%1关联").arg(gaugeMainTitle(graId));
+            profile.linkPath = LinkPath::SiteUnitBaySignal;
+            profile.linkKinds << PointTableKind::RtAnalog;
+            return profile;
+        }
         case symbols::SymbolKindDualNetDevice:
         case symbols::SymbolKindDualNetSwitch:
         case symbols::SymbolKindDualNetComputer: {

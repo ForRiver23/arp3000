@@ -85,6 +85,8 @@ private:
     void sampleChart(const ElementBinding &binding, qint64 nowMs, bool connected);
     DisplayState decideBound(const ElementBinding &binding, bool connected) const;
     int netStateOf(qint64 pointId, bool connected) const;
+    QString gaugeText(qint64 pointId, const QString &unit, const ElementBinding &binding,
+                      bool connected, bool *hasValue, double *value, bool *trusted) const;
     int manualOf(const ElementBinding &binding) const;
     bool digitalPoint(qint64 id, arp::realtime::LivePoint *point, bool *present) const;
     int countInterruptedPoints(bool connected) const;

@@ -59,6 +59,13 @@ struct DisplayState {
     /* 双网元件 A网、B网的状态（symbols::NetState：0 没关联、1 正常、2 中断、3 数据无效）。 */
     int netA;
     int netB;
+    /* 新能源动态元件：主遥测和辅助遥测的值（有没有、数值、按显示格式和单位排好的字）。主遥测的字
+     * 放在 text；数据不可信时 hasValue 为假、字是 ***。 */
+    bool hasValue;
+    double value;
+    bool hasAux;
+    double auxValue;
+    QString auxText;
 
     bool operator==(const DisplayState &other) const;
     bool operator!=(const DisplayState &other) const;

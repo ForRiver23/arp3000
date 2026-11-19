@@ -60,7 +60,8 @@ ElementBinding::ElementBinding()
       staticTagged(false),
       hidePointId(0),
       chartWindowMs(0),
-      chartXMax(0.0) {}
+      chartXMax(0.0),
+      auxPointId(0) {}
 
 namespace {
 
@@ -111,6 +112,13 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
 
         if (chartKindOf(element) != ChartElementKind::None) {
             compileChart(element, analogId, &binding);
+        } else if (arp::symbols::SymbolRenderer::isGauge(
+                       static_cast<arp::symbols::SymbolKind>(element.graId))) {
+            binding.kind = RuntimeKind::Gauge;
+            binding.analogPointId = analogId;
+            binding.auxPointId = element.auxYcId;
+            binding.unit = catalog.analogUnits.value(analogId);
+            binding.auxUnit = catalog.analogUnits.value(element.auxYcId);
         } else if (arp::symbols::SymbolRenderer::isDualNet(
                        static_cast<arp::symbols::SymbolKind>(element.graId))) {
             binding.kind = RuntimeKind::DualNet;

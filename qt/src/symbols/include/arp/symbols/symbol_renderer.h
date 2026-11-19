@@ -38,6 +38,12 @@ struct SymbolLook
         windings[2] = WindingNone;
         netStates[0] = NetNormal;
         netStates[1] = NetNormal;
+        gaugeValue = 0.0;
+        gaugeAux = 0.0;
+        gaugeMax = 0.0;
+        gaugeHasValue = false;
+        gaugeHasAux = false;
+        animAngle = 0.0;
     }
 
     bool onDark;
@@ -67,6 +73,16 @@ struct SymbolLook
     int windings[3];
     // 双网元件 A网、B网的状态（NetState）。缺省都是正常：编辑画面和图元库里画绿色。
     int netStates[2];
+    // 新能源动态元件（isGauge）：主测点的值（SOC 百分数、出力、风向角度、辐照度）、辅助测点的值
+    // （储能充放电功率、风速）和量程（额定容量、辐照度上限，0 表示不画比例）；没有值时按没数据画。
+    // 写在元件上的字取 text（主值）和 subText（辅助值），已按显示格式和单位排好。
+    double gaugeValue;
+    double gaugeAux;
+    double gaugeMax;
+    bool gaugeHasValue;
+    bool gaugeHasAux;
+    // 风机叶片的转角（度），运行画面按出力转动。
+    qreal animAngle;
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。
@@ -76,6 +92,10 @@ class SymbolRenderer
 public:
     // 双网元件（装置、交换机、计算机）：面板里自己写名称、型号，不另挂名称标注。
     static bool isDualNet(SymbolKind kind);
+    // 新能源动态元件（储能 SOC、光伏出力、风机出力、风向、日照）：按 SymbolLook 的 gauge* 画。
+    static bool isGauge(SymbolKind kind);
+    // 图元库和编辑画面上画新能源动态元件用的示意值（SOC 65%、出力过半、西南风……），在 base 上改。
+    static SymbolLook gaugeSample(SymbolKind kind, const SymbolLook &base);
     // 把种类 kind 在状态 state 下画进 rect。rect 的宽高按设计坐标 0 到 100 拉伸，端子坐标与之对应。
     // 目录型图元（远方就地、遥测显示等）只画其中的标注图形，外框与名称由调用方画。
     static void paint(QPainter *painter,

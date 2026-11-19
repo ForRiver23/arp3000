@@ -37,6 +37,14 @@ enum SymbolKind {
     SymbolKindBoxTransformer = 18,
     SymbolKindCombinerBox = 26,
 
+    // 新能源动态元件（GRPID 2，GRATYPE 0；用户 2026-11-17「考虑储能充电 SOC 与光伏风机发电图元，考虑
+    // 风向图元件与日照图元件」）：按关联的遥测画，不是一次设备，没有端子。
+    SymbolKindStorageSoc = 2001,
+    SymbolKindPvOutput = 2002,
+    SymbolKindWindOutput = 2003,
+    SymbolKindWindDirection = 2004,
+    SymbolKindIrradiance = 2005,
+
     // 一次设备补充（GRPID 1）。
     SymbolKindDcPanel = 27,
     SymbolKindFeeder = 28,

@@ -1700,6 +1700,57 @@ void checkDualNet(StudioApp *app, arp::canvas::PicturePage *page) {
     }
 }
 
+/* 新能源动态元件（用户 2026-11-17）：储能 SOC 新放时显示格式一位小数，属性窗有 SOC 关联（遥测）和
+ * 充放电功率，选好后写进画面；日照新放时量程 1200，属性窗只有量程；遥信拖上去拒绝。 */
+void checkGauges(arp::canvas::PicturePage *page) {
+    const QString soc =
+        page->insertSymbol(arp::symbols::SymbolKindStorageSoc, QString(), QPointF(800.0, 1100.0));
+    const QString sun =
+        page->insertSymbol(arp::symbols::SymbolKindIrradiance, QString(), QPointF(1000.0, 1100.0));
+    settle();
+    const arp::canvas::CanvasElement *element = elementById(page, soc);
+    const arp::canvas::CanvasElement *irradiance = elementById(page, sun);
+    expect(element != nullptr && element->style.valueFormat == QStringLiteral("##.#") &&
+               irradiance != nullptr && irradiance->fullScale == 1200.0,
+           QStringLiteral("新放的储能 SOC 一位小数，日照量程 1200"));
+    QDialog *dialog = openElementDialog(page, soc);
+    expect(dialog != nullptr && dialog->windowTitle() == QStringLiteral("储能SOC") &&
+               groupTitle(dialog, "group.link") == QStringLiteral("SOC关联") &&
+               dialog->findChild<QLineEdit *>(QStringLiteral("gauge.aux")) != nullptr &&
+               dialog->findChild<QDoubleSpinBox *>(QStringLiteral("gauge.fullScale")) == nullptr,
+           QStringLiteral("储能 SOC 的属性窗有 SOC 关联和充放电功率，没有量程"));
+    if (dialog != nullptr) {
+        pickInDialog(dialog, "link.connect", QStringLiteral("遥测"), 1);
+        // 上一个选点窗关掉后要等事件循环删掉，才找得到新开的那个。
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        pickInDialog(dialog, "gauge.aux.pick", QStringLiteral("遥测"), 2);
+        click(dialog, "element.ok");
+    }
+    element = elementById(page, soc);
+    const arp::canvas::PointBinding *binding = page->document()->sceneData().bindingForElement(soc);
+    expect(element != nullptr && element->auxYcId == 2 && binding != nullptr &&
+               binding->signalId == 1 &&
+               binding->tableKind == arp::canvas::PointTableKind::RtAnalog,
+           QStringLiteral("SOC 关联遥测 1、充放电功率遥测 2 写进画面"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    dialog = openElementDialog(page, sun);
+    QDoubleSpinBox *scale =
+        dialog == nullptr ? nullptr
+                          : dialog->findChild<QDoubleSpinBox *>(QStringLiteral("gauge.fullScale"));
+    expect(dialog != nullptr && scale != nullptr && scale->value() == 1200.0 &&
+               dialog->findChild<QLineEdit *>(QStringLiteral("gauge.aux")) == nullptr,
+           QStringLiteral("日照的属性窗只有量程，是 1200"));
+    closeDialog(dialog);
+    expect(!page->dropData(QLatin1String(kSignalMimeType),
+                           signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("1")),
+                           QPointF(), sun),
+           QStringLiteral("遥信拖到日照元件上被拒绝"));
+    for (int i = 0; i < 3; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+}
+
 void checkElementDialog(StudioApp *app, StudioWindow *window) {
     arp::canvas::PicturePage *page =
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
@@ -1717,6 +1768,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkControlLink(page);
     checkWindings(page);
     checkDualNet(app, page);
+    checkGauges(page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();

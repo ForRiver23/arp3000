@@ -219,8 +219,11 @@ bool checkTable(int *failures)
         if ((positional && info.stateCount != 3) || (!positional && info.stateCount != 1)) {
             fail(failures, QString::fromUtf8("状态数与种类不符：") + id);
         }
-        // 形状图元的 GRATYPE 与 GRAID 同值；横向图元的 GRATYPE 取竖向那个的。
-        if ((info.grpId == arp::symbols::kGrpPrimary || info.grpId == arp::symbols::kGrpNewEnergy) &&
+        // 形状图元的 GRATYPE 与 GRAID 同值；横向图元的 GRATYPE 取竖向那个的。新能源动态元件不是设备，
+        // GRATYPE 为 0。
+        const bool device = info.grpId == arp::symbols::kGrpPrimary ||
+                            info.grpId == arp::symbols::kGrpNewEnergy;
+        if (device && !SymbolRenderer::isGauge(info.kind) &&
             info.graType != static_cast<int>(info.baseKind)) {
             fail(failures, QString::fromUtf8("一次与新能源图元的 GRATYPE 应与 GRAID 同值：") + id);
         }
@@ -524,6 +527,48 @@ bool checkDualNet(int *failures)
     return *failures == before;
 }
 
+QImage renderGauge(SymbolKind kind, const SymbolLook &look)
+{
+    const SymbolKindInfo info = SymbolKindTable::info(kind);
+    QImage image(info.size.toSize() * 2, QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    SymbolRenderer::paint(&painter, kind, SymbolState::Normal, QRectF(QPointF(0, 0), QSizeF(image.size())),
+                          look);
+    painter.end();
+    return image;
+}
+
+/* 新能源动态元件（用户 2026-11-17）：五种都认作动态元件；示意值、没值、换了值画得都不一样。 */
+bool checkGauges(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    const SymbolKind kinds[] = {sym::SymbolKindStorageSoc, sym::SymbolKindPvOutput,
+                                sym::SymbolKindWindOutput, sym::SymbolKindWindDirection,
+                                sym::SymbolKindIrradiance};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        if (!SymbolRenderer::isGauge(kinds[k]) || !SymbolKindTable::contains(kinds[k]) ||
+            SymbolKindTable::info(kinds[k]).grpId != sym::kGrpNewEnergy) {
+            fail(failures, QString::fromUtf8("图元 %1 不是新能源动态元件").arg(kinds[k]));
+        }
+        SymbolLook look;
+        look.onDark = true;
+        const QImage empty = renderGauge(kinds[k], look);
+        SymbolLook sample = SymbolRenderer::gaugeSample(kinds[k], look);
+        const QImage shown = renderGauge(kinds[k], sample);
+        sample.gaugeValue = sample.gaugeValue * 0.3 + 1.0;
+        const QImage changed = renderGauge(kinds[k], sample);
+        if (empty == shown || shown == changed) {
+            fail(failures, QString::fromUtf8("新能源动态元件 %1 没有按值画").arg(kinds[k]));
+        }
+    }
+    if (SymbolRenderer::isGauge(sym::SymbolKindStorage)) {
+        fail(failures, QString::fromUtf8("储能一次设备不该算动态元件"));
+    }
+    return *failures == before;
+}
+
 // onDark：黑底（运行画面、组态画布和图元库的底色），否则白底（draw 的纸面）。
 bool writeGallery(const QString &path, bool onDark)
 {
@@ -650,6 +695,7 @@ int main(int argc, char **argv)
     checkSampleStates(&failures);
     checkWindings(&failures);
     checkDualNet(&failures);
+    checkGauges(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

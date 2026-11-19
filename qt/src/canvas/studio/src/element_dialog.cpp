@@ -282,7 +282,9 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_netModel(nullptr),
       m_netSource(nullptr),
       m_netA(nullptr),
-      m_netB(nullptr) {
+      m_netB(nullptr),
+      m_gaugeAux(nullptr),
+      m_fullScale(nullptr) {
     setObjectName(QStringLiteral("element.dialog"));
     m_windings[0] = nullptr;
     m_windings[1] = nullptr;
@@ -448,6 +450,9 @@ QWidget *ElementDialog::buildBasicTab() {
                 break;
             case PropertyGroup::DualNet:
                 group = buildDualNetGroup(page);
+                break;
+            case PropertyGroup::Gauge:
+                group = buildGaugeGroup(page);
                 break;
         }
         if (group != nullptr) {
@@ -749,6 +754,82 @@ QString ElementDialog::digitalText(qint64 signalId) const {
     }
     const QString name = m_catalog->signalName(PointTableKind::RtDigital, signalId);
     return name.isEmpty() ? trDialog("遥信 %1").arg(signalId) : name;
+}
+
+/* 新能源动态元件（用户 2026-11-17）：辅助遥测（储能的充放电功率、风向的风速）用「选择…」从遥测里
+ * 选、「清除」清掉；量程（光伏、风机的额定容量，日照的辐照度上限）填 0 不画比例条。
+ * 没有的项不列。 */
+QGroupBox *ElementDialog::buildGaugeGroup(QWidget *parent) {
+    const QString auxTitle = gaugeAuxTitle(m_element.graId);
+    const QString scaleTitle = gaugeScaleTitle(m_element.graId);
+    if (auxTitle.isEmpty() && scaleTitle.isEmpty()) {
+        return nullptr;
+    }
+    QGroupBox *group = new QGroupBox(trDialog("测量"), parent);
+    group->setObjectName(QStringLiteral("group.gauge"));
+    QFormLayout *form = new QFormLayout(group);
+    if (!auxTitle.isEmpty()) {
+        QWidget *row = new QWidget(group);
+        QHBoxLayout *line = new QHBoxLayout(row);
+        line->setContentsMargins(0, 0, 0, 0);
+        m_gaugeAux = new QLineEdit(row);
+        m_gaugeAux->setObjectName(QStringLiteral("gauge.aux"));
+        m_gaugeAux->setReadOnly(true);
+        QPushButton *pick = new QPushButton(trDialog("选择…"), row);
+        pick->setObjectName(QStringLiteral("gauge.aux.pick"));
+        QPushButton *clear = new QPushButton(trDialog("清除"), row);
+        clear->setObjectName(QStringLiteral("gauge.aux.clear"));
+        pick->setEnabled(m_editable);
+        clear->setEnabled(m_editable);
+        line->addWidget(m_gaugeAux, 1);
+        line->addWidget(pick);
+        line->addWidget(clear);
+        form->addRow(trDialog("%1：").arg(auxTitle), row);
+        connect(pick, &QPushButton::clicked, this, [this]() {
+            SignalPickerDialog *picker = new SignalPickerDialog(
+                m_context->store(), QList<PointTableKind>() << PointTableKind::RtAnalog, this);
+            picker->setAttribute(Qt::WA_DeleteOnClose, true);
+            picker->setWindowModality(Qt::WindowModal);
+            connect(picker, &QDialog::accepted, this, [this, picker]() {
+                PointTableKind kind = PointTableKind::RtAnalog;
+                qint64 signalId = 0;
+                if (picker->selected(&kind, &signalId) && kind == PointTableKind::RtAnalog) {
+                    m_element.auxYcId = signalId;
+                    showGaugeAux();
+                }
+            });
+            picker->open();
+        });
+        connect(clear, &QPushButton::clicked, this, [this]() {
+            m_element.auxYcId = 0;
+            showGaugeAux();
+        });
+        showGaugeAux();
+    }
+    if (!scaleTitle.isEmpty()) {
+        m_fullScale = new QDoubleSpinBox(group);
+        m_fullScale->setObjectName(QStringLiteral("gauge.fullScale"));
+        m_fullScale->setRange(0.0, 1e9);
+        m_fullScale->setDecimals(3);
+        m_fullScale->setKeyboardTracking(false);
+        m_fullScale->setValue(m_element.fullScale);
+        m_fullScale->setEnabled(m_editable);
+        form->addRow(trDialog("%1：").arg(scaleTitle), m_fullScale);
+        arp::ui::WrapLabel *hint = new arp::ui::WrapLabel(trDialog("填 0 不画比例条。"), group);
+        arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
+        form->addRow(QString(), hint);
+    }
+    return group;
+}
+
+void ElementDialog::showGaugeAux() {
+    if (m_gaugeAux == nullptr) {
+        return;
+    }
+    const qint64 id = m_element.auxYcId;
+    const QString name = id > 0 ? m_catalog->signalName(PointTableKind::RtAnalog, id) : QString();
+    m_gaugeAux->setText(id <= 0 ? QString()
+                                : (name.isEmpty() ? trDialog("遥测 %1").arg(id) : name));
 }
 
 QGroupBox *ElementDialog::buildGraphicGroup(QWidget *parent) {
@@ -1559,6 +1640,9 @@ void ElementDialog::collect() {
     }
     if (m_netModel != nullptr) {
         m_element.netModel = m_netModel->text().trimmed();
+    }
+    if (m_fullScale != nullptr) {
+        m_element.fullScale = m_fullScale->value();
     }
     if (m_linkType != nullptr) {
         const ControlLink link = static_cast<ControlLink>(m_linkType->currentData().toInt());

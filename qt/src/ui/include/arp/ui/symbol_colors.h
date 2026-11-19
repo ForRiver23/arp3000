@@ -36,11 +36,15 @@ public:
     static QColor chartGrid();
     // 数码管（时间图元、遥测读数）：黑底，亮段绿，暗段深绿（看得出是数码管，又不抢亮段）。
     static QColor ledFace();
-    // 双网元件的深蓝面板、边框、名称字色和型号等次要字色（用户 2026-11-17 截图）。
+    // 双网元件的藏青面板（上沿 netPanelTop 往下渐深到 netPanel，压暗后状态色更显眼，
+    // 用户 2026-11-19）、边框、名称字色和型号等次要字色（用户 2026-11-17 截图）。
+    static QColor netPanelTop();
     static QColor netPanel();
     static QColor netEdge();
     static QColor netText();
     static QColor netSubText();
+    // 新能源动态元件的强调色：风向箭头。
+    static QColor gaugeAccent();
     static QColor ledOn();
     static QColor ledOff();
     // 网口针脚、压板接线柱的铜色。

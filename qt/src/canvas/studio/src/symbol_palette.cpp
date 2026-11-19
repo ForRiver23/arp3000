@@ -78,6 +78,9 @@ public:
         symbols::SymbolLook look;
         look.onDark = true;
         look.voltageKv = takesVoltage(m_kind) ? m_voltageKv : kNoVoltage;
+        if (symbols::SymbolRenderer::isGauge(m_kind)) {
+            look = symbols::SymbolRenderer::gaugeSample(m_kind, look);
+        }
         symbols::SymbolRenderer::paint(painter, m_kind, symbols::SymbolKindTable::editState(m_kind), target,
                                        look);
         painter->restore();

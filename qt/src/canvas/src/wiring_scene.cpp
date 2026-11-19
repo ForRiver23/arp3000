@@ -10,6 +10,7 @@
 #include "arp/ui/palette.h"
 #include "arp/ui/status_tone.h"
 #include "arp/ui/symbol_colors.h"
+#include "arp/canvas/analog_text.h"
 #include "arp/canvas/chart_schema_records.h"
 #include "arp/canvas/signal_point_records.h"
 
@@ -27,7 +28,10 @@
 #include <QSet>
 #include <QVector>
 #include <QStyleOptionGraphicsItem>
+#include <QTimer>
 #include <QTransform>
+
+#include <cmath>
 
 namespace arp {
 namespace canvas {
@@ -86,6 +90,7 @@ public:
     }
 };
 
+const int kAnimationMs = 100;
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
 const qint64 kCurveStatGraId = 3003;
@@ -182,7 +187,8 @@ NodeGraphicsItem::NodeGraphicsItem(const QString &elementId, const QString &labe
       flashOn_(true),
       nameLabel_(0),
       chart_(false),
-      chartEndMs_(0) {
+      chartEndMs_(0),
+      animAngle_(0.0) {
     info_ = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId_));
     terminals_ = info_.terminals;
     setFlags(QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemIsSelectable | QGraphicsItem::ItemSendsGeometryChanges);
@@ -310,6 +316,19 @@ void NodeGraphicsItem::setChartSeries(const QList<ChartSeries> &series, qint64 e
     update();
 }
 
+bool NodeGraphicsItem::advanceAnimation(qreal seconds) {
+    if (info_.kind != symbols::SymbolKindWindOutput || !hasDisplay_ || !display_.hasValue ||
+        display_.value <= 0.0) {
+        return false;
+    }
+    // 每秒转的圈数：有额定容量时按出力比例从 0.15 到 0.75 圈，没有时 0.4 圈。
+    const double max = look_.gaugeMax;
+    const double turns = max > 0.0 ? 0.15 + 0.6 * qMin(display_.value / max, 1.0) : 0.4;
+    animAngle_ = std::fmod(animAngle_ + 360.0 * turns * seconds, 360.0);
+    update();
+    return true;
+}
+
 void NodeGraphicsItem::setNameVisible(bool visible) {
     nameVisible_ = visible;
     if (nameLabel_ != 0) {
@@ -431,6 +450,21 @@ symbols::SymbolState NodeGraphicsItem::shownState() const
 void NodeGraphicsItem::paintRuntime(QPainter *painter)
 {
     const QRectF body = symbolRect();
+    if (symbols::SymbolRenderer::isGauge(info_.kind)) {
+        // 新能源动态元件：按刷新器给的两路遥测画；还没收到时按没数据画，数据不可信时字是 ***。
+        symbols::SymbolLook look = look_;
+        look.onDark = true;
+        look.gaugeHasValue = hasDisplay_ && display_.hasValue;
+        look.gaugeValue = hasDisplay_ ? display_.value : 0.0;
+        look.gaugeHasAux = hasDisplay_ && display_.hasAux;
+        look.gaugeAux = hasDisplay_ ? display_.auxValue : 0.0;
+        look.text = hasDisplay_ ? display_.text : QString();
+        look.subText = hasDisplay_ ? display_.auxText : QString();
+        look.animAngle = animAngle_;
+        symbols::SymbolRenderer::paint(painter, info_.kind, symbols::SymbolState::Normal, body,
+                                       look);
+        return;
+    }
     if (symbols::SymbolRenderer::isDualNet(info_.kind)) {
         // 双网元件：两路网口按 A网、B网的状态画（没收到状态时按没关联画暗色），不铺白底块。
         symbols::SymbolLook look = look_;
@@ -632,9 +666,16 @@ WiringScene::WiringScene(QObject *parent)
       idCounter_(1),
       runtimeLook_(false),
       flashOn_(true),
-      darkCanvas_(false)
-{
+      darkCanvas_(false),
+      animTimer_(new QTimer(this)) {
     setSceneRect(-520.0, -80.0, 1040.0, 1000.0);
+    // 风机出力元件的叶片每 100 ms 转一点，只在运行画面上有风机时走。
+    animTimer_->setInterval(kAnimationMs);
+    connect(animTimer_, &QTimer::timeout, this, [this]() {
+        for (int i = 0; i < animated_.size(); ++i) {
+            animated_.at(i)->advanceAnimation(kAnimationMs / 1000.0);
+        }
+    });
 }
 
 void WiringScene::setDarkCanvas(bool dark)
@@ -692,6 +733,8 @@ void WiringScene::clearSceneItems()
     clear();
     nodes_.clear();
     shapes_.clear();
+    animated_.clear();
+    animTimer_->stop();
     wireRubberBand_ = 0;
     wireStartNode_ = 0;
     wireStartPort_ = -1;
@@ -777,8 +820,22 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     look.windings[0] = element.windingHigh;
     look.windings[1] = element.windingMiddle;
     look.windings[2] = element.windingLow;
-    const bool dualNet = symbols::SymbolRenderer::isDualNet(
-        static_cast<symbols::SymbolKind>(graIdForElement(element)));
+    const symbols::SymbolKind symbolKind =
+        static_cast<symbols::SymbolKind>(graIdForElement(element));
+    const bool dualNet = symbols::SymbolRenderer::isDualNet(symbolKind);
+    if (symbols::SymbolRenderer::isGauge(symbolKind)) {
+        // 新能源动态元件：编辑画面画示意值（字按图元的显示格式），运行画面等刷新器给值。
+        look.gaugeMax = element.fullScale;
+        if (!runtimeLook_) {
+            const AnalogTextFormat format = analogTextFormatOf(element.style);
+            look = symbols::SymbolRenderer::gaugeSample(symbolKind, look);
+            if (element.fullScale > 0.0) {
+                look.gaugeMax = element.fullScale;
+            }
+            look.text = formatAnalogText(look.gaugeValue, format);
+            look.subText = look.gaugeHasAux ? formatAnalogText(look.gaugeAux, format) : QString();
+        }
+    }
     if (dualNet) {
         // 双网元件把名称、型号写在面板里；没起名时写种类名。
         look.text = element.label.isEmpty() ? node->kindTitle() : element.label;
@@ -804,6 +861,10 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     }
     node->setNameVisible(symbolNamesVisible_);
     node->setRuntime(runtimeLook_);
+    if (runtimeLook_ && symbolKind == symbols::SymbolKindWindOutput) {
+        animated_.append(node);
+        animTimer_->start();
+    }
     return node;
 }
 

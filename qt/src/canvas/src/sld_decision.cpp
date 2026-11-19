@@ -36,7 +36,11 @@ DisplayState::DisplayState()
       morphFileId(0),
       manual(0),
       netA(0),
-      netB(0) {}
+      netB(0),
+      hasValue(false),
+      value(0.0),
+      hasAux(false),
+      auxValue(0.0) {}
 
 bool DisplayState::operator==(const DisplayState &other) const
 {
@@ -46,7 +50,9 @@ bool DisplayState::operator==(const DisplayState &other) const
            lampOn == other.lampOn && tagged == other.tagged && overLimit == other.overLimit &&
            morphFileId == other.morphFileId && fillColor == other.fillColor &&
            strokeColor == other.strokeColor && text == other.text && manual == other.manual &&
-           netA == other.netA && netB == other.netB;
+           netA == other.netA && netB == other.netB && hasValue == other.hasValue &&
+           value == other.value && hasAux == other.hasAux && auxValue == other.auxValue &&
+           auxText == other.auxText;
 }
 
 bool DisplayState::operator!=(const DisplayState &other) const

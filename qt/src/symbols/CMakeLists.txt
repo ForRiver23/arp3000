@@ -16,6 +16,7 @@ add_library(arp_symbols STATIC
     src/symbol_shapes_other.cpp
     src/symbol_shapes_marks.cpp
     src/symbol_shapes_network.cpp
+    src/symbol_shapes_gauge.cpp
     src/seven_segment.cpp
     src/symbol_text.cpp
     src/symbol_catalog.cpp

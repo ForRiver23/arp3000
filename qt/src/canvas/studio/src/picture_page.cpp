@@ -66,9 +66,9 @@ bool isDualNetElement(const CanvasSceneData &data, const QString &id) {
     return false;
 }
 
-/* 新放的变压器按常见接线给缺省（用户 2026-11-17）：主变（双绕组、有载调压）YN/Δ，三绕组 YN/YN/Δ，
- * 站用变 Δ/YN，接地变 YN/Y；属性窗里可改。 */
-void applyWindingDefaults(CanvasElement *element) {
+/* 新放图元的缺省。变压器按常见接线给（用户 2026-11-17）：主变（双绕组、有载调压）YN/Δ，
+ * 三绕组 YN/YN/Δ，站用变 Δ/YN，接地变 YN/Y；属性窗里可改。 */
+void applyKindDefaults(CanvasElement *element) {
     switch (element->graId) {
         case symbols::SymbolKindTransformer2:
         case symbols::SymbolKindOltcTransformer:
@@ -87,6 +87,18 @@ void applyWindingDefaults(CanvasElement *element) {
         case symbols::SymbolKindGroundingTransformer:
             element->windingHigh = symbols::WindingYn;
             element->windingLow = symbols::WindingY;
+            break;
+        // 新能源动态元件的显示格式和量程缺省（用户 2026-11-17）：SOC 一位小数，风向整数度，
+        // 辐照度整数、量程 1200 W/m²。
+        case symbols::SymbolKindStorageSoc:
+            element->style.valueFormat = QStringLiteral("##.#");
+            break;
+        case symbols::SymbolKindWindDirection:
+            element->style.valueFormat = QStringLiteral("###");
+            break;
+        case symbols::SymbolKindIrradiance:
+            element->style.valueFormat = QStringLiteral("####");
+            element->fullScale = 1200.0;
             break;
         default:
             break;
@@ -735,7 +747,7 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
     if (!info.terminals.isEmpty()) {
         element.voltageKv = voltageKv;
     }
-    applyWindingDefaults(&element);
+    applyKindDefaults(&element);
     const QPointF at = m_scene->snap(scenePos);
     element.x = at.x();
     element.y = at.y();

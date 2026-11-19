@@ -433,7 +433,8 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
         !m_refresher->bindingOf(elementId, &binding) ||
         binding.kind == arp::canvas::RuntimeKind::Unbound ||
         binding.kind == arp::canvas::RuntimeKind::Chart ||
-        binding.kind == arp::canvas::RuntimeKind::DualNet) {
+        binding.kind == arp::canvas::RuntimeKind::DualNet ||
+        binding.kind == arp::canvas::RuntimeKind::Gauge) {
         return nullptr;
     }
     const bool isSwitch = binding.kind == arp::canvas::RuntimeKind::Switch;

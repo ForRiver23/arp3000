@@ -96,13 +96,17 @@ QColor SymbolColors::chartGrid() { return QColor(214, 219, 226); }
 
 QColor SymbolColors::ledFace() { return QColor(0, 0, 0); }
 
-QColor SymbolColors::netPanel() { return QColor(16, 46, 92); }
+QColor SymbolColors::netPanel() { return QColor(14, 28, 50); }
 
-QColor SymbolColors::netEdge() { return QColor(70, 124, 194); }
+QColor SymbolColors::netEdge() { return QColor(48, 82, 128); }
 
 QColor SymbolColors::netText() { return QColor(236, 242, 250); }
 
-QColor SymbolColors::netSubText() { return QColor(156, 184, 220); }
+QColor SymbolColors::netSubText() { return QColor(146, 168, 198); }
+
+QColor SymbolColors::netPanelTop() { return QColor(26, 46, 76); }
+
+QColor SymbolColors::gaugeAccent() { return QColor(90, 196, 255); }
 
 QColor SymbolColors::ledOn() { return QColor(40, 255, 90); }
 

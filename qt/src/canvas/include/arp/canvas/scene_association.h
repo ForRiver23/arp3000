@@ -48,6 +48,13 @@ bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *
  * （用户 2026-11-17「这类都无需关联数据绑定，只关联高低压两侧接线用于颜色确定」）。 */
 bool isPassiveEquipment(qint64 graId);
 
+/* 新能源动态元件的两路遥测叫什么：主测点（SOC、出力、风向、辐照度）和辅助测点（储能的充放电功率、
+ * 风向的风速；别的种类没有辅助测点，返回空串）。量程叫什么（光伏、风机是额定容量，日照是量程；
+ * 储能 SOC 和风向不用量程，返回空串）。 */
+QString gaugeMainTitle(qint64 graId);
+QString gaugeAuxTitle(qint64 graId);
+QString gaugeScaleTitle(qint64 graId);
+
 /* 控制点的通道（用户 2026-11-17「遥控遥调元件没有区分通道」）：RTCONTROL.CONTROLTYPE 0～3 是遥控
  * （单点、双点、Modbus 线圈 / 寄存器），4～7 是遥调（归一化、标度化、浮点设点，步调节），与 scada 的
  * control_type 一致。遥控元件只接遥控通道，遥调元件只接遥调通道和遥设点，其余图元不分。 */

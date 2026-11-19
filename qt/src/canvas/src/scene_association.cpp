@@ -4,6 +4,7 @@
 #include "arp/canvas/signal_point_records.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 
 #include <QMap>
 #include <QStringList>
@@ -106,6 +107,43 @@ bool isPassiveEquipment(qint64 graId) {
     return false;
 }
 
+QString gaugeMainTitle(qint64 graId) {
+    switch (graId) {
+        case arp::symbols::SymbolKindStorageSoc:
+            return canvasTr("SOC");
+        case arp::symbols::SymbolKindPvOutput:
+        case arp::symbols::SymbolKindWindOutput:
+            return canvasTr("出力");
+        case arp::symbols::SymbolKindWindDirection:
+            return canvasTr("风向");
+        case arp::symbols::SymbolKindIrradiance:
+            return canvasTr("辐照度");
+        default:
+            break;
+    }
+    return QString();
+}
+
+QString gaugeAuxTitle(qint64 graId) {
+    if (graId == arp::symbols::SymbolKindStorageSoc) {
+        return canvasTr("充放电功率");
+    }
+    if (graId == arp::symbols::SymbolKindWindDirection) {
+        return canvasTr("风速");
+    }
+    return QString();
+}
+
+QString gaugeScaleTitle(qint64 graId) {
+    if (graId == arp::symbols::SymbolKindPvOutput || graId == arp::symbols::SymbolKindWindOutput) {
+        return canvasTr("额定容量");
+    }
+    if (graId == arp::symbols::SymbolKindIrradiance) {
+        return canvasTr("量程");
+    }
+    return QString();
+}
+
 bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *reason)
 {
     const qint64 graId = element.graId;
@@ -124,6 +162,10 @@ bool bindingAllowed(const CanvasElement &element, PointTableKind kind, QString *
     } else if (graId == arp::symbols::SymbolKindNetStatus) {
         allowed = kind == PointTableKind::NodeStatus || kind == PointTableKind::UnitStatus;
         accepts = canvasTr("节点状态或装置状态");
+    } else if (arp::symbols::SymbolRenderer::isGauge(
+                   static_cast<arp::symbols::SymbolKind>(graId))) {
+        allowed = kind == PointTableKind::RtAnalog;
+        accepts = canvasTr("遥测");
     } else if (graId == arp::symbols::SymbolKindAnalogDisplay) {
         allowed = kind == PointTableKind::RtAnalog;
         accepts = canvasTr("遥测");

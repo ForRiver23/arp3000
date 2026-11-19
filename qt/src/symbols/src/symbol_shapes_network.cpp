@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPolygonF>
 
@@ -172,9 +173,12 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     const QColor text = ui::SymbolColors::netText();
     const QColor sub = ui::SymbolColors::netSubText();
 
-    // 深蓝圆角面板。
+    // 藏青圆角面板，上浅下深。
+    QLinearGradient shade(rect.topLeft(), rect.bottomLeft());
+    shade.setColorAt(0.0, ui::SymbolColors::netPanelTop());
+    shade.setColorAt(1.0, ui::SymbolColors::netPanel());
     painter->setPen(QPen(ui::SymbolColors::netEdge(), pen));
-    painter->setBrush(ui::SymbolColors::netPanel());
+    painter->setBrush(shade);
     painter->drawRoundedRect(rect.adjusted(pen / 2.0, pen / 2.0, -pen / 2.0, -pen / 2.0), h * 0.1,
                              h * 0.1);
 

@@ -73,6 +73,48 @@ bool SymbolRenderer::isDualNet(SymbolKind kind)
            kind == SymbolKindDualNetComputer;
 }
 
+bool SymbolRenderer::isGauge(SymbolKind kind)
+{
+    return kind == SymbolKindStorageSoc || kind == SymbolKindPvOutput ||
+           kind == SymbolKindWindOutput || kind == SymbolKindWindDirection ||
+           kind == SymbolKindIrradiance;
+}
+
+SymbolLook SymbolRenderer::gaugeSample(SymbolKind kind, const SymbolLook &base)
+{
+    SymbolLook look = base;
+    look.gaugeHasValue = true;
+    switch (kind) {
+    case SymbolKindStorageSoc:
+        look.gaugeValue = 65.0;
+        look.gaugeHasAux = true;
+        look.gaugeAux = -0.8;
+        break;
+    case SymbolKindPvOutput:
+        look.gaugeValue = 6.2;
+        look.gaugeMax = 10.0;
+        break;
+    case SymbolKindWindOutput:
+        look.gaugeValue = 1.8;
+        look.gaugeMax = 3.0;
+        look.animAngle = 20.0;
+        break;
+    case SymbolKindWindDirection:
+        look.gaugeValue = 225.0;
+        look.gaugeHasAux = true;
+        look.gaugeAux = 5.6;
+        break;
+    case SymbolKindIrradiance:
+        look.gaugeValue = 820.0;
+        look.gaugeMax = 1200.0;
+        break;
+    default:
+        look.gaugeHasValue = false;
+        break;
+    }
+    return look;
+}
+
 bool SymbolRenderer::isCatalogMark(SymbolKind kind)
 {
     return kind == SymbolKindRemoteLocal || kind == SymbolKindNetStatus ||
@@ -94,6 +136,12 @@ void SymbolRenderer::paint(QPainter *painter,
     // 双网元件的两路状态画在网口上，通讯中断也不铺底块。
     if (isDualNet(kind)) {
         detail::paintDualNet(painter, kind, rect, look);
+        painter->restore();
+        return;
+    }
+    // 新能源动态元件：数据无效时写 ***，不铺底块。
+    if (isGauge(kind)) {
+        detail::paintGauge(painter, kind, rect, look);
         painter->restore();
         return;
     }

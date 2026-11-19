@@ -26,6 +26,9 @@ void paintStatusShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look
 // 通讯状态和 A网、B网两个网口（look.netStates）。直接按矩形画，不随状态铺底块。
 void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look);
 
+// 新能源动态元件（储能 SOC、光伏出力、风机出力、风向、日照）：按 look 的 gauge* 和 text、subText 画。
+void paintGauge(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look);
+
 // 目录型标注图元（远方就地、网络状态、遥测显示、遥控、遥调）。直接按矩形画；
 // state 决定旋钮指向和网口指示灯（合为远方、连通，分为就地、断开）。
 void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, bool onDark,

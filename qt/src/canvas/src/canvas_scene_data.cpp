@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 19;
+const quint32 CanvasSceneData::kFormatVersion = 20;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -277,6 +277,10 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         if (version >= 19) {
             stream >> element.netAYxId >> element.netBYxId >> element.netModel;
         }
+        // 第 20 版加新能源动态元件的辅助遥测和量程。
+        if (version >= 20) {
+            stream >> element.auxYcId >> element.fullScale;
+        }
         elements_.append(element);
     }
 
@@ -391,6 +395,7 @@ QByteArray CanvasSceneData::toQtContent() const
                << static_cast<qint32>(element.windingMiddle)
                << static_cast<qint32>(element.windingLow);
         stream << element.netAYxId << element.netBYxId << element.netModel;
+        stream << element.auxYcId << element.fullScale;
     }
 
     stream << static_cast<qint32>(wires_.size());

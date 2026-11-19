@@ -509,8 +509,8 @@ bool PreviewPanel::isActive() const {
     return m_active;
 }
 
-/* 表里列的点：图元的关联，加上不在关联里的双网 A网、B网遥信和曲线第二条以后的遥测，
- * 这些点改值也能看到画面变化。 */
+/* 表里列的点：图元的关联，加上不在关联里的双网 A网、B网遥信、新能源动态元件的辅助遥测
+ * 和曲线第二条以后的遥测，这些点改值也能看到画面变化。 */
 QList<PointBinding> PreviewPanel::previewPoints() const {
     QList<PointBinding> points = m_document->sceneData().bindings();
     const QList<CanvasElement> &elements = m_document->sceneData().elements();
@@ -520,6 +520,9 @@ QList<PointBinding> PreviewPanel::previewPoints() const {
         if (symbols::SymbolRenderer::isDualNet(static_cast<symbols::SymbolKind>(e.graId))) {
             extra << qMakePair(PointTableKind::RtDigital, e.netAYxId)
                   << qMakePair(PointTableKind::RtDigital, e.netBYxId);
+        }
+        if (symbols::SymbolRenderer::isGauge(static_cast<symbols::SymbolKind>(e.graId))) {
+            extra << qMakePair(PointTableKind::RtAnalog, e.auxYcId);
         }
         if (chartKindOf(e) != ChartElementKind::None) {
             const ChartStyle style = chartStyleOf(e);

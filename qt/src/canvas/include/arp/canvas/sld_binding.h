@@ -96,7 +96,10 @@ enum class RuntimeKind {
     Chart,
     // A/B 双网元件：closedPointId 是 A网遥信、openPointId 是 B网遥信，状态写进 DisplayState 的
     // netA、netB。
-    DualNet
+    DualNet,
+    // 新能源动态元件：analogPointId 是主遥测、auxPointId 是辅助遥测，值写进 DisplayState 的
+    // hasValue、value、text 和 hasAux、auxValue、auxText。
+    Gauge
 };
 
 /* 一个图元在运行时要读哪些点、用哪套策略。画面进入时编译一次。 */
@@ -124,6 +127,11 @@ struct ElementBinding {
     QList<qint64> chartPointIds;
     qint64 chartWindowMs;
     double chartXMax;
+    /* 新能源动态元件的辅助遥测（0 表示没有）和两路遥测的单位（STDVALUNIT.VALUNITNAME），
+     * 写字时跟在值后面。 */
+    qint64 auxPointId;
+    QString unit;
+    QString auxUnit;
 };
 
 /* 把画面内容编译成绑定表。图形种类 1、2、3（断路器、隔离开关、接地刀闸）为开关类。 */

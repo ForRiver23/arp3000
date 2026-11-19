@@ -777,6 +777,28 @@ void testWindingsAndPassive() {
                netLoaded.elements().first().netBYxId == 12 &&
                netLoaded.elements().first().netModel == QStringLiteral("型号乙"),
            QStringLiteral("第 19 版：双网元件的 A网、B网遥信和型号读回"));
+    CanvasSceneData gauges;
+    gauges.ensureDefaultLayers();
+    CanvasElement soc;
+    soc.id = QStringLiteral("SOC");
+    soc.layerId = gauges.layers().first().id;
+    soc.graId = arp::symbols::SymbolKindStorageSoc;
+    soc.auxYcId = 21;
+    soc.fullScale = 12.5;
+    gauges.elements().append(soc);
+    CanvasSceneData gaugesLoaded;
+    expect(gaugesLoaded.loadFromQtContent(gauges.toQtContent(), &error) &&
+               gaugesLoaded.elements().size() == 1 &&
+               gaugesLoaded.elements().first().auxYcId == 21 &&
+               gaugesLoaded.elements().first().fullScale == 12.5,
+           QStringLiteral("第 20 版：新能源动态元件的辅助遥测和量程读回"));
+    expect(bindingAllowed(soc, PointTableKind::RtAnalog, nullptr) &&
+               !bindingAllowed(soc, PointTableKind::RtDigital, nullptr) &&
+               gaugeMainTitle(soc.graId) == QStringLiteral("SOC") &&
+               gaugeAuxTitle(soc.graId) == QStringLiteral("充放电功率") &&
+               gaugeScaleTitle(soc.graId).isEmpty() &&
+               gaugeScaleTitle(arp::symbols::SymbolKindPvOutput) == QStringLiteral("额定容量"),
+           QStringLiteral("新能源动态元件只接遥测；测点和量程的叫法按种类"));
     QString reason;
     expect(!bindingAllowed(t, PointTableKind::RtDigital, &reason) && !reason.isEmpty() &&
                !bindingAllowed(t, PointTableKind::RtAnalog, nullptr),

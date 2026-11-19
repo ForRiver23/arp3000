@@ -3,6 +3,7 @@
 #include "arp/canvas/analog_text.h"
 #include "arp/canvas/canvas_i18n.h"
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/scene_association.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/realtime/live_data_source.h"
@@ -235,6 +236,21 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
             signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),
             catalog.analogUnits.value(id), decimals, refresher);
         info.analogIds << id;
+    } else if (binding.kind == RuntimeKind::Gauge) {
+        /* 新能源动态元件：主测点、辅助测点各一行，角色写它们的叫法（SOC、出力、风速……）。 */
+        const qint64 ids[2] = {binding.analogPointId, binding.auxPointId};
+        const QString roles[2] = {gaugeMainTitle(element->graId), gaugeAuxTitle(element->graId)};
+        const int decimals = analogFormatDecimals(binding.textFormat.format);
+        for (int n = 0; n < 2; ++n) {
+            if (ids[n] <= 0) {
+                continue;
+            }
+            const QString fallback = n == 0 ? boundName(scene, *element, ids[n]) : QString();
+            info.lines << analogLine(
+                roles[n], ids[n], signalName(catalog, PointTableKind::RtAnalog, ids[n], fallback),
+                catalog.analogUnits.value(ids[n]), decimals, refresher);
+            info.analogIds << ids[n];
+        }
     } else if (binding.kind == RuntimeKind::DualNet) {
         /* 双网元件：A网、B网各一行。 */
         const qint64 ids[2] = {binding.closedPointId, binding.openPointId};

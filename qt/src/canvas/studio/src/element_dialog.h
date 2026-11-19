@@ -98,6 +98,8 @@ private:
     QGroupBox *buildJumpGroup(QWidget *parent);
     void addWindingRows(QFormLayout *form, QWidget *group);
     QGroupBox *buildDualNetGroup(QWidget *parent);
+    QGroupBox *buildGaugeGroup(QWidget *parent);
+    void showGaugeAux();
     void fillNetSources();
     void useNetSource(int index);
     void showNetSignals();
@@ -187,6 +189,9 @@ private:
     QComboBox *m_netSource;
     QLineEdit *m_netA;
     QLineEdit *m_netB;
+    // 新能源动态元件：辅助遥测的显示、量程。
+    QLineEdit *m_gaugeAux;
+    QDoubleSpinBox *m_fullScale;
     // 三处关联（LinkSlot 为下标）的路径框和按钮；决策关联在每个决策页各有一份。
     QList<QPlainTextEdit *> m_paths[3];
     QList<QPushButton *> m_connect[3];

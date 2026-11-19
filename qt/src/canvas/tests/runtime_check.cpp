@@ -1188,6 +1188,93 @@ void checkDualNetRuntime() {
            QStringLiteral("双网元件把名称写在面板里，不另挂名称标注"));
 }
 
+/* 新能源动态元件（用户 2026-11-17）：编成动态绑定，主测点是数据关联、辅助测点是图元上记的；
+ * 字按显示格式写、后面跟单位；主测点不可信时字是 *** 并算通讯中断，辅助测点不可信只把它的字写 ***；
+ * 风机出力有出力时叶片转动，没出力不转。 */
+void checkGauges() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement soc;
+    soc.id = QStringLiteral("soc");
+    soc.layerId = data.layers().first().id;
+    soc.graId = arp::symbols::SymbolKindStorageSoc;
+    soc.auxYcId = 402;
+    soc.style.valueFormat = QStringLiteral("##.#");
+    data.elements().append(soc);
+    CanvasElement wind;
+    wind.id = QStringLiteral("wind");
+    wind.layerId = soc.layerId;
+    wind.graId = arp::symbols::SymbolKindWindOutput;
+    wind.fullScale = 3.0;
+    wind.x = 300.0;
+    data.elements().append(wind);
+    PointBinding main;
+    main.elementId = soc.id;
+    main.tableKind = PointTableKind::RtAnalog;
+    main.signalId = 401;
+    data.setBinding(main);
+    PointBinding output = main;
+    output.elementId = wind.id;
+    output.signalId = 403;
+    data.setBinding(output);
+    RuntimeCatalog catalog;
+    catalog.analogUnits.insert(401, QStringLiteral("%"));
+    catalog.analogUnits.insert(402, QStringLiteral("MW"));
+    const QList<ElementBinding> compiled = compileBindings(data, catalog);
+    expect(compiled.size() == 2 && compiled.first().kind == RuntimeKind::Gauge &&
+               compiled.first().analogPointId == 401 && compiled.first().auxPointId == 402 &&
+               compiled.first().unit == QStringLiteral("%") &&
+               compiled.first().auxUnit == QStringLiteral("MW"),
+           QStringLiteral("新能源动态元件编成动态绑定：主测点、辅助测点和单位"));
+    StubSource source;
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compiled);
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    QObject::connect(&refresher, &SldRefresher::stateChanged, &scene,
+                     &WiringScene::applyDisplayState);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    source.setAnalog(401, 76.54, 0, now);
+    source.setAnalog(402, -1.25, 0, now);
+    source.setAnalog(403, 1.5, 0, now);
+    refresher.refreshAt(now);
+    DisplayState state = refresher.stateOf(QStringLiteral("soc"));
+    expect(state.hasValue && state.value == 76.54 && state.text == QStringLiteral("76.5 %") &&
+               state.hasAux && state.auxValue == -1.25 &&
+               state.auxText.endsWith(QStringLiteral(" MW")) && !state.interrupted,
+           QStringLiteral("SOC 按 ##.# 写成 76.5 %，充放电功率带单位：") + state.text +
+               QStringLiteral(" / ") + state.auxText);
+    source.setAnalog(402, 1.0, arp::realtime::kLiveQualityInvalid, now);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("soc"));
+    expect(state.hasValue && !state.hasAux && state.auxText == QStringLiteral("***") &&
+               !state.interrupted,
+           QStringLiteral("辅助测点无效只把它的字写 ***，不算通讯中断"));
+    source.setAnalog(401, 1.0, arp::realtime::kLiveQualityInvalid, now);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("soc"));
+    expect(!state.hasValue && state.text == QStringLiteral("***") && state.interrupted,
+           QStringLiteral("主测点无效时字是 ***，算通讯中断"));
+
+    NodeGraphicsItem *turbine = nullptr;
+    const QList<QGraphicsItem *> items = scene.items();
+    for (int k = 0; k < items.size(); ++k) {
+        NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
+        if (candidate != nullptr && candidate->elementId() == QStringLiteral("wind")) {
+            turbine = candidate;
+        }
+    }
+    expect(turbine != nullptr && turbine->advanceAnimation(0.1),
+           QStringLiteral("风机有出力时叶片转动"));
+    source.setAnalog(403, 0.0, 0, now);
+    refresher.refreshAt(now);
+    expect(turbine != nullptr && !turbine->advanceAnimation(0.1),
+           QStringLiteral("风机没出力时叶片不转"));
+}
+
 /* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */
 int pixelsOfHue(const QImage &image, const QColor &color) {
     int count = 0;
@@ -1275,6 +1362,7 @@ int main(int argc, char **argv)
     checkChartSamples();
     checkRuntimeShapes();
     checkDualNetRuntime();
+    checkGauges();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

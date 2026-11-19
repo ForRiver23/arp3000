@@ -1,5 +1,7 @@
 #include "arp/canvas/sld_refresher.h"
 
+#include "arp/canvas/analog_text.h"
+
 #include <QDateTime>
 #include <QSet>
 #include <QtGlobal>
@@ -84,6 +86,9 @@ void SldRefresher::collectIds()
             if (b.tagPointId > 0) digital.insert(b.tagPointId);
         } else if (b.kind == RuntimeKind::Telemetry && b.analogPointId > 0) {
             analog.insert(b.analogPointId);
+        } else if (b.kind == RuntimeKind::Gauge) {
+            if (b.analogPointId > 0) analog.insert(b.analogPointId);
+            if (b.auxPointId > 0) analog.insert(b.auxPointId);
         } else if (b.kind == RuntimeKind::DualNet) {
             if (b.closedPointId > 0) digital.insert(b.closedPointId);
             if (b.openPointId > 0) digital.insert(b.openPointId);
@@ -425,6 +430,29 @@ int SldRefresher::manualOf(const ElementBinding &binding) const {
     return manual;
 }
 
+/* 新能源动态元件的一路遥测：没关联时空字；可信时按图元的显示格式写值，后面空一格跟单位；
+ * 不可信（断链、无效、过期、没有这个点）时写 ***。 */
+QString SldRefresher::gaugeText(qint64 pointId, const QString &unit, const ElementBinding &binding,
+                                bool connected, bool *hasValue, double *value,
+                                bool *trusted) const {
+    *hasValue = false;
+    *value = 0.0;
+    *trusted = false;
+    if (pointId <= 0) {
+        return QString();
+    }
+    const bool present = m_analogFound.value(pointId, false);
+    const arp::realtime::LivePoint point = m_analog.value(pointId);
+    if (credibilityOf(connected, present, point.status) != Credibility::Normal) {
+        return QStringLiteral("***");
+    }
+    *hasValue = true;
+    *value = point.value;
+    *trusted = true;
+    const QString text = formatAnalogText(point.value, binding.textFormat);
+    return unit.isEmpty() ? text : text + QLatin1Char(' ') + unit;
+}
+
 /* 双网元件一路网络：没关联 0、遥信值为 1 正常 1、为 0 中断 2、不可信（断链、无效、过期）3。
  * 遥信值 1 为正常按 RTNODEINFO.CARD1STATUS 的样例取，待现场确认。 */
 int SldRefresher::netStateOf(qint64 pointId, bool connected) const {
@@ -443,6 +471,19 @@ int SldRefresher::netStateOf(qint64 pointId, bool connected) const {
 DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected) const {
     DisplayState state;
     state.elementId = binding.elementId;
+    if (binding.kind == RuntimeKind::Gauge) {
+        // 主遥测不可信就算通讯中断，字写 ***；辅助遥测不可信只把它的字写 ***。
+        bool trusted = false;
+        state.text = gaugeText(binding.analogPointId, binding.unit, binding, connected,
+                               &state.hasValue, &state.value, &trusted);
+        state.interrupted = binding.analogPointId > 0 && !trusted;
+        if (state.interrupted) {
+            state.credibility = Credibility::Invalid;
+        }
+        state.auxText = gaugeText(binding.auxPointId, binding.auxUnit, binding, connected,
+                                  &state.hasAux, &state.auxValue, &trusted);
+        return state;
+    }
     if (binding.kind == RuntimeKind::DualNet) {
         state.netA = netStateOf(binding.closedPointId, connected);
         state.netB = netStateOf(binding.openPointId, connected);

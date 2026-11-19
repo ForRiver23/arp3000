@@ -18,6 +18,7 @@
 #include <QMap>
 
 class QGraphicsLineItem;
+class QTimer;
 class QGraphicsPathItem;
 
 namespace arp {
@@ -136,12 +137,15 @@ private:
     NodeIndex nodes_;
     // 运行画面上的基本图形（文字、矩形、控件……），编辑画面由编辑场景另画。
     QHash<QString, ShapeItem *> shapes_;
+    // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
+    QList<NodeGraphicsItem *> animated_;
     QHash<int, QHash<qint64, QString> > pointNames_;
     bool symbolNamesVisible_;
     int idCounter_;
     bool runtimeLook_;
     bool flashOn_;
     bool darkCanvas_;
+    QTimer *animTimer_;
 };
 
 // 图元节点。形状由 arp::symbols::SymbolRenderer 画，端子取自 SymbolKindTable；名称是单独的
@@ -187,6 +191,8 @@ public:
     bool isChart() const { return chart_; }
     // 运行时的曲线数据；endMs 大于 0 时横轴按时刻写（实时曲线）。编辑时画示意数据。
     void setChartSeries(const QList<ChartSeries> &series, qint64 endMs);
+    // 风机出力元件：运行时按出力转动叶片，seconds 是距上次的时间；不转时返回 false。
+    bool advanceAnimation(qreal seconds);
 
     // 图形在图元坐标里的矩形，左上角为原点。
     QRectF symbolRect() const;
@@ -235,6 +241,7 @@ private:
     QSizeF chartFrame_;
     QList<ChartSeries> chartSeries_;
     qint64 chartEndMs_;
+    qreal animAngle_;
 };
 
 } // namespace canvas
