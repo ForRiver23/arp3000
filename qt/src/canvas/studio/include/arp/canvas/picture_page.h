@@ -97,6 +97,10 @@ public:
                   const QString &targetId);
     /* 插入一个基本图形或图元，放在 scenePos（吸附到网格）。返回新图元 id。 */
     QString insertShape(const QString &shape, const QPointF &scenePos);
+    /* 选中的图元存成模板，返回模板的 GRAID；没成功返回 0 并写到信息输出。 */
+    qint64 saveSelectionAsTemplate(const QString &name);
+    /* 把模板放到画面上，返回放下的第一个图元号；没放成返回空串。 */
+    QString insertTemplate(qint64 graId, const QPointF &scenePos);
     QString insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
                          double voltageKv = 0.0);
     /* 查找：名称或绑定点名称包含 text；text 是数字时也按点号找。返回找到的个数并选中它们。 */

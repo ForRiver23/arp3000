@@ -17,6 +17,8 @@ namespace studio {
 const char kSignalMimeType[] = "application/x-arp-signal";
 const char kEquipMimeType[] = "application/x-arp-equip";
 const char kSymbolMimeType[] = "application/x-arp-symbol";
+// 模板图元（组态导航「模板」页签）：数据是模板的 GRAID（十进制文本）。
+const char kTemplateMimeType[] = "application/x-arp-template";
 
 inline QByteArray signalMimeData(const QString &table, const QString &key) {
     return (table + QLatin1Char(':') + key).toUtf8();

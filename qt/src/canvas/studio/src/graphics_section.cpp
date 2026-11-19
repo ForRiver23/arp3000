@@ -9,6 +9,7 @@
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
 #include "symbol_palette.h"
+#include "template_palette.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -400,6 +401,7 @@ QWidget *GraphicsSection::createWidget(arp::studio::StudioContext *context, QWid
     equips->setStretchFactor(0, 2);
     equips->setStretchFactor(1, 3);
     tabs->addTab(equips, trNav("设备"));
+    tabs->addTab(new TemplatePalette(context, tabs), trNav("模板"));
     return tabs;
 }
 

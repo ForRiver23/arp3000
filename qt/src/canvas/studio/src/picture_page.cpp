@@ -2,6 +2,7 @@
 
 #include "arp/canvas/chart_data_service.h"
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/template_repository.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
@@ -35,6 +36,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QInputDialog>
 #include <QMenu>
 #include <QPushButton>
 #include <QSpinBox>
@@ -758,10 +760,71 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
     return id;
 }
 
+/* 选中的图元存成模板（用户 2026-11-17「需要允许自行使用基础图元组合图元」），
+ * 出现在「模板」页签。 */
+qint64 PicturePage::saveSelectionAsTemplate(const QString &name) {
+    const QStringList ids = m_scene->selectedIds();
+    qint64 graId = 0;
+    QString error;
+    if (ids.isEmpty() || !TemplateRepository::of(m_context)->create(name, m_document.sceneData(),
+                                                                    ids, &graId, &error)) {
+        m_context->report(
+            arp::studio::MessageLevel::Warning, moduleName(),
+            trPage("存为模板没有成功：%1").arg(error.isEmpty() ? trPage("没有选中图元") : error),
+            pageKey());
+        return 0;
+    }
+    m_context->report(arp::studio::MessageLevel::Info, moduleName(),
+                      trPage("已存为模板「%1」，在「模板」页签里").arg(name.trimmed()), pageKey());
+    return graId;
+}
+
+/* 模板放到画面上：图元和连线换新号，左上角落在放下的位置，多个图元编成一组，一条撤销记录。 */
+QString PicturePage::insertTemplate(qint64 graId, const QPointF &scenePos) {
+    if (!isEditable()) {
+        return QString();
+    }
+    SceneClip clip;
+    QString error;
+    const TemplateEntry entry = TemplateRepository::of(m_context)->entry(graId);
+    if (entry.graId <= 0 || !TemplateRepository::clipOf(entry, &clip, &error)) {
+        m_context->report(
+            arp::studio::MessageLevel::Warning, moduleName(),
+            trPage("模板放不下来：%1").arg(error.isEmpty() ? trPage("模板不存在") : error),
+            pageKey());
+        return QString();
+    }
+    const QString layer = m_scene->currentLayer();
+    for (int i = 0; i < clip.elements.size(); ++i) {
+        clip.elements[i].layerId = layer;
+        clip.elements[i].groupId.clear();
+    }
+    for (int i = 0; i < clip.wires.size(); ++i) {
+        clip.wires[i].layerId = layer;
+    }
+    const QPointF at = m_scene->snap(scenePos);
+    QStringList created;
+    m_editor->edit(trPage("放入模板「%1」").arg(entry.name),
+                   [clip, at, &created](CanvasSceneData &d) -> int {
+                       created = pasteClip(d, clip, at.x(), at.y());
+                       if (created.size() > 1) {
+                           groupElements(d, created, freshGroupId(d));
+                       }
+                       return created.size();
+                   });
+    if (!created.isEmpty()) {
+        QTimer::singleShot(0, this, [this, created]() { m_scene->selectIds(created); });
+    }
+    return created.isEmpty() ? QString() : created.first();
+}
+
 bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, const QPointF &scenePos,
                            const QString &targetId) {
     if (!isEditable()) {
         return false;
+    }
+    if (mimeType == QLatin1String(arp::studio::kTemplateMimeType)) {
+        return !insertTemplate(QString::fromUtf8(data).trimmed().toLongLong(), scenePos).isEmpty();
     }
     if (mimeType == QLatin1String(arp::studio::kSymbolMimeType)) {
         const QString text = QString::fromUtf8(data);
@@ -1157,6 +1220,17 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
         });
     });
     menu.addSeparator();
+    QAction *saveTemplate = menu.addAction(trPage("存为模板…"));
+    saveTemplate->setObjectName(QStringLiteral("context.saveTemplate"));
+    saveTemplate->setEnabled(!ids.isEmpty());
+    connect(saveTemplate, &QAction::triggered, this, [this]() {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, trPage("存为模板"), trPage("模板名称："),
+                                                   QLineEdit::Normal, QString(), &ok);
+        if (ok && !name.trimmed().isEmpty()) {
+            saveSelectionAsTemplate(name);
+        }
+    });
     QAction *rebind = menu.addAction(trPage("替换装置关联…"));
     rebind->setObjectName(QStringLiteral("context.rebind"));
     rebind->setEnabled(!ids.isEmpty());

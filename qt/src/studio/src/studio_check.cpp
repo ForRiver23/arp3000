@@ -10,6 +10,7 @@
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/template_repository.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/studio/config_page.h"
 #include "arp/studio/drag_mime.h"
@@ -1751,6 +1752,97 @@ void checkGauges(arp::canvas::PicturePage *page) {
     settle();
 }
 
+/* 组合图元（用户 2026-11-17「需要允许自行使用基础图元组合图元」）：画面上选中矩形、文字、直线，
+ * 存成模板后出现在「模板」页签（有预览图）；模板内容左上角在原点；拖到画面上三个图形整组放下、
+ * 左上角落在放下的位置、一条撤销记录；改名、删除后页签跟着变。 */
+void checkComposedTemplates(StudioApp *app, StudioWindow *window, arp::canvas::PicturePage *page) {
+    QTabWidget *tabs = window->findChild<QTabWidget *>(QStringLiteral("nav.graphics"));
+    QListWidget *list = window->findChild<QListWidget *>(QStringLiteral("templates.list"));
+    int templateTab = -1;
+    for (int t = 0; tabs != nullptr && t < tabs->count(); ++t) {
+        if (tabs->tabText(t) == QStringLiteral("模板")) {
+            templateTab = t;
+        }
+    }
+    expect(templateTab >= 0 && list != nullptr && tabs->widget(templateTab)->isAncestorOf(list),
+           QStringLiteral("图形组态有「模板」页签"));
+    if (list == nullptr) {
+        return;
+    }
+    const int before = list->count();
+    const QStringList ids = QStringList()
+                            << page->insertShape(QStringLiteral("rect"), QPointF(200.0, 220.0))
+                            << page->insertShape(QStringLiteral("text"), QPointF(240.0, 230.0))
+                            << page->insertShape(QStringLiteral("line"), QPointF(200.0, 280.0));
+    settle();
+    page->selectElements(ids);
+    const qint64 graId = page->saveSelectionAsTemplate(QStringLiteral("合成模板"));
+    settle();
+    arp::canvas::TemplateRepository *repository =
+        arp::canvas::TemplateRepository::of(app->context());
+    const arp::canvas::TemplateEntry entry = repository->entry(graId);
+    arp::canvas::SceneClip clip;
+    QString error;
+    const bool loaded = arp::canvas::TemplateRepository::clipOf(entry, &clip, &error);
+    qreal left = 1e9;
+    qreal top = 1e9;
+    for (int i = 0; i < clip.elements.size(); ++i) {
+        left = qMin(left, clip.elements.at(i).x);
+        top = qMin(top, clip.elements.at(i).y);
+    }
+    expect(graId >= arp::canvas::TemplateRepository::kFirstGraId && loaded &&
+               clip.elements.size() == 3 && left == 0.0 && top == 0.0,
+           QStringLiteral("选中的三个图形存成模板，左上角在原点：") + error);
+    expect(list->count() == before + 1 &&
+               list->item(list->count() - 1)->text() == QStringLiteral("合成模板"),
+           QStringLiteral("模板出现在「模板」页签"));
+    if (list->count() == before + 1) {
+        const QImage icon =
+            list->item(list->count() - 1)->icon().pixmap(list->iconSize()).toImage();
+        int lit = 0;
+        for (int y = 0; y < icon.height(); ++y) {
+            for (int x = 0; x < icon.width(); ++x) {
+                lit += QColor::fromRgb(icon.pixel(x, y)).value() > 80 ? 1 : 0;
+            }
+        }
+        expect(lit > 20, QStringLiteral("模板页签里有预览图：%1 个亮像素").arg(lit));
+    }
+
+    const int elements = elementCount(page);
+    const int undoAt = page->editor()->undoStack()->index();
+    expect(page->dropData(QLatin1String(arp::studio::kTemplateMimeType), QByteArray::number(graId),
+                          QPointF(600.0, 620.0), QString()),
+           QStringLiteral("模板拖到画面上放得下"));
+    settle();
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    QSet<QString> groups;
+    qreal placedLeft = 1e9;
+    qreal placedTop = 1e9;
+    for (int i = elements; i < data.elements().size(); ++i) {
+        groups.insert(data.elements().at(i).groupId);
+        placedLeft = qMin(placedLeft, data.elements().at(i).x);
+        placedTop = qMin(placedTop, data.elements().at(i).y);
+    }
+    expect(elementCount(page) == elements + 3 && groups.size() == 1 &&
+               !groups.values().first().isEmpty() && qAbs(placedLeft - 600.0) <= 20.0 &&
+               qAbs(placedTop - 620.0) <= 20.0 &&
+               page->editor()->undoStack()->index() == undoAt + 1,
+           QStringLiteral("模板放下三个图形，编成一组，左上角在放下的位置，一条撤销记录"));
+    page->editor()->undoStack()->undo();
+    settle();
+    expect(elementCount(page) == elements, QStringLiteral("撤销一次整组拿掉"));
+
+    expect(repository->rename(graId, QStringLiteral("合成模板二"), &error) &&
+               list->item(list->count() - 1)->text() == QStringLiteral("合成模板二"),
+           QStringLiteral("模板改名后页签跟着变"));
+    expect(repository->remove(graId, &error) && list->count() == before,
+           QStringLiteral("删除模板后页签里没了"));
+    for (int i = 0; i < 3; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+}
+
 void checkElementDialog(StudioApp *app, StudioWindow *window) {
     arp::canvas::PicturePage *page =
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
@@ -1769,6 +1861,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkWindings(page);
     checkDualNet(app, page);
     checkGauges(page);
+    checkComposedTemplates(app, window, page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();
@@ -2082,13 +2175,19 @@ void checkSymbolPalette(StudioWindow *window) {
     }
     QTabWidget *tabs = window->findChild<QTabWidget *>(QStringLiteral("nav.graphics"));
     QListWidget *list = window->findChild<QListWidget *>(QStringLiteral("nav.symbols.list"));
-    expect(tabs != nullptr && list != nullptr && tabs->tabText(tabs->count() - 1) == QStringLiteral("设备") &&
-               tabs->widget(tabs->count() - 1)->isAncestorOf(list),
+    int equipTab = -1;
+    for (int t = 0; tabs != nullptr && t < tabs->count(); ++t) {
+        if (tabs->tabText(t) == QStringLiteral("设备")) {
+            equipTab = t;
+        }
+    }
+    expect(tabs != nullptr && list != nullptr && equipTab >= 0 &&
+               tabs->widget(equipTab)->isAncestorOf(list),
            QStringLiteral("图元库在设备页签里"));
-    if (tabs == nullptr || list == nullptr) {
+    if (tabs == nullptr || list == nullptr || equipTab < 0) {
         return;
     }
-    tabs->setCurrentIndex(tabs->count() - 1);
+    tabs->setCurrentIndex(equipTab);
     settle();
     int headers = 0;
     int tiles = 0;

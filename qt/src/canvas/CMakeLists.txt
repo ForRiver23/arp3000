@@ -215,6 +215,8 @@ add_library(arp_canvas_studio STATIC
     studio/src/signal_picker.cpp
     studio/src/symbol_palette.h
     studio/src/symbol_palette.cpp
+    studio/src/template_palette.h
+    studio/src/template_palette.cpp
     studio/src/graphics_section.h
     studio/src/graphics_section.cpp
     studio/include/arp/canvas/picture_page.h
@@ -223,6 +225,8 @@ add_library(arp_canvas_studio STATIC
     studio/src/picture_panels.cpp
     studio/include/arp/canvas/picture_repository.h
     studio/src/picture_repository.cpp
+    studio/include/arp/canvas/template_repository.h
+    studio/src/template_repository.cpp
     studio/src/store_point_catalog.h
     studio/src/store_point_catalog.cpp
 )

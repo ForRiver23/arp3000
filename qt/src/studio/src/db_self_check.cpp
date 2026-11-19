@@ -6,6 +6,7 @@
 #include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
+#include "arp/canvas/template_repository.h"
 #include "arp/db/database.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/studio/message_log.h"
@@ -354,6 +355,77 @@ bool checkPictureVersions(const QString &iniPath, QString *failure) {
     return true;
 }
 
+/* 模板图元（用户 2026-11-17）：存成模板写进 SYMBOLFILEINFO（GRPID 7）和 FILECONF（内容 BLOB），
+ * 重新读出来内容一样；改名、删除也落库；三次各记一个在线修改版本。 */
+bool checkTemplateStore(const QString &iniPath, QString *failure) {
+    QString error;
+    StudioStore store;
+    if (!store.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("接库失败: ") + error;
+        return false;
+    }
+    MessageLog log;
+    StudioContext context(&store, &log);
+    arp::ui::Session session;
+    session.begin(QStringLiteral("合成维护"), arp::ui::Role::Maintenance);
+    context.setSession(session, SessionOrigin::Local);
+    arp::canvas::TemplateRepository *templates = arp::canvas::TemplateRepository::of(&context);
+    arp::db::Database *db = store.database();
+    const auto count = [db](const QString &sql) {
+        QList<DbRow> rows;
+        QString ignored;
+        return db->queryRows(sql, QList<DbParam>(), &rows, &ignored) && !rows.isEmpty()
+                   ? rows.first().first().text().toLongLong()
+                   : -1;
+    };
+    const qint64 versions =
+        count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE INDEXTYPE = 2"));
+    arp::canvas::CanvasSceneData source;
+    source.ensureDefaultLayers();
+    arp::canvas::CanvasElement rect;
+    rect.id = QStringLiteral("r");
+    rect.layerId = source.layers().first().id;
+    rect.kind = QLatin1String(arp::canvas::kShapeKindPrefix) + QStringLiteral("rect");
+    rect.x = 40.0;
+    rect.y = 60.0;
+    rect.width = 80.0;
+    rect.height = 30.0;
+    source.elements().append(rect);
+    qint64 graId = 0;
+    if (!templates->create(QStringLiteral("合成模板"), source, QStringList() << rect.id, &graId,
+                           &error)) {
+        *failure = QStringLiteral("存模板失败: ") + error;
+        return false;
+    }
+    const QString id = QString::number(graId);
+    arp::canvas::TemplateRepository *reread = templates;
+    if (!reread->refresh(&error) || reread->entry(graId).name != QStringLiteral("合成模板") ||
+        reread->entry(graId).content !=
+            arp::canvas::TemplateRepository::buildContent(source, QStringList() << rect.id) ||
+        count(QStringLiteral("SELECT COUNT(*) FROM SYMBOLFILEINFO WHERE GRAID = %1 AND GRPID = 7")
+                  .arg(id)) != 1 ||
+        count(QStringLiteral(
+                  "SELECT COUNT(*) FROM FILECONF WHERE FILEID = (SELECT FILEID FROM SYMBOLFILEINFO "
+                  "WHERE GRAID = %1) AND FILETYPE = 7")
+                  .arg(id)) != 1) {
+        *failure =
+            QStringLiteral("模板没有写进 SYMBOLFILEINFO、FILECONF，或读回来不一样: ") + error;
+        return false;
+    }
+    if (!templates->rename(graId, QStringLiteral("合成模板二"), &error) ||
+        count(QStringLiteral("SELECT COUNT(*) FROM SYMBOLFILEINFO WHERE GRANAME = '合成模板二'")) !=
+            1 ||
+        !templates->remove(graId, &error) ||
+        count(QStringLiteral("SELECT COUNT(*) FROM SYMBOLFILEINFO WHERE GRAID = %1").arg(id)) !=
+            0 ||
+        count(QStringLiteral("SELECT COUNT(*) FROM CFGMODIFYINDEXLOG WHERE INDEXTYPE = 2")) !=
+            versions + 3) {
+        *failure = QStringLiteral("模板改名、删除没有落库或没记版本: ") + error;
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
@@ -384,7 +456,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
     }
     QString failure;
     if (!checkStore(iniPath, &failure) || !checkOfflineBay(iniPath, &failure) ||
-        !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure)) {
+        !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure) ||
+        !checkTemplateStore(iniPath, &failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

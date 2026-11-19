@@ -59,6 +59,7 @@
 - QTCONTENT 格式版本 18：变压器各侧绕组的接线方式 `CanvasElement::windingHigh`、`windingMiddle`、`windingLow`（`symbols::WindingConnection`），不对应数据库列。`scene_association` 的 `isPassiveEquipment`：变压器、母线、互感器、避雷器、电容器、电抗器、馈线、地线不关联数据点（`bindingAllowed` 拒绝并说明），颜色按接线识别的电压等级。
 - QTCONTENT 格式版本 19：A/B 双网元件的 `CanvasElement::netAYxId`、`netBYxId`（RTDIGITAL.YXSIGNALID）和型号 `netModel`，不对应库列。运行时编成 `RuntimeKind::DualNet`（A网放 `closedPointId`、B网放 `openPointId`），`DisplayState::netA`、`netB` 给出两路状态（docs/ui/sld-runtime.md 5.2）。
 - QTCONTENT 格式版本 20：新能源动态元件的辅助遥测 `CanvasElement::auxYcId`（RTANALOG.YCSIGNALID）和量程 `fullScale`，不对应库列。运行时编成 `RuntimeKind::Gauge`（`analogPointId`、`auxPointId`、两路单位），`DisplayState` 的 `hasValue`、`value`、`text` 和 `hasAux`、`auxValue`、`auxText` 给出两路值；风机出力的叶片由 `WiringScene` 的 100 ms 定时器转（docs/ui/sld-runtime.md 5.3）。
+- `template_repository`（组态工具一侧）：模板图元的存取。画面上选中的图元去掉现场关联、挪到原点后存成一段画面内容，写进 SYMBOLFILEINFO（GRPID 7，GRAID 90001 起）和 FILECONF（FILETYPE 7，FILECONTENT），新建、改名、删除经在线修改记版本；没接库时放内存。`template_palette` 是导航「模板」页签，`PicturePage::insertTemplate` 用 `pasteClip` 换新号后编成一组放下（docs/ui/studio-frame.md 4.2「模板」）。
 - `shape_item`：基本图形的画法 `ShapeItem`（原在组态工具的编辑场景里），编辑画面和运行画面共用；运行画面（`WiringScene` 运行外观）用它画文字、控件等，数值框仍是图元（docs/ui/sld-runtime.md 8.2）。
 - `chart_painter`：曲线元件按图元宽高画整张图（`paintChart`），编辑时画示意数据（`sampleChartSeries`）。运行时 `compileBindings` 把曲线元件编成 `RuntimeKind::Chart`，`SldRefresher` 给实时曲线取样，经 `chartSampled` 交给 `WiringScene::applyChartSeries`（docs/ui/sld-runtime.md 5.1）。
 

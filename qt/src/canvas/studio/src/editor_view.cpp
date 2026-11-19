@@ -143,7 +143,8 @@ void EditorView::keyPressEvent(QKeyEvent *event) {
 }
 
 QString EditorView::acceptedMime(const QMimeData *mime) const {
-    const char *types[] = {arp::studio::kSignalMimeType, arp::studio::kEquipMimeType, arp::studio::kSymbolMimeType};
+    const char *types[] = {arp::studio::kSignalMimeType, arp::studio::kEquipMimeType,
+                           arp::studio::kSymbolMimeType, arp::studio::kTemplateMimeType};
     for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
         if (mime->hasFormat(QLatin1String(types[i]))) {
             return QLatin1String(types[i]);
