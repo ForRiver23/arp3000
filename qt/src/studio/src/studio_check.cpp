@@ -2093,13 +2093,25 @@ void checkShortcuts(StudioWindow *window, arp::canvas::PicturePage *page) {
     expect(view->scene()->selectedItems().isEmpty(), QStringLiteral("Esc 取消选择"));
 
     const QTransform zoom = view->transform();
-    view->setTransform(QTransform::fromScale(4.0, 4.0));
+    // 按用户的方式放大（「放大」7 次，约 4.8 倍）：直接设变换的话，用户还没缩放过的视图在尺寸
+    // 一变时会重新适合窗口（Windows 上自检途中会来尺寸变化），放大就没了。
+    QAction *zoomIn = nullptr;
+    const QList<QAction *> pageActions = page->findChildren<QAction *>();
+    for (int i = 0; i < pageActions.size(); ++i) {
+        if (pageActions.at(i)->text() == QStringLiteral("放大")) {
+            zoomIn = pageActions.at(i);
+        }
+    }
+    expect(zoomIn != nullptr, QStringLiteral("画面菜单有放大"));
+    for (int i = 0; zoomIn != nullptr && i < 7; ++i) {
+        zoomIn->trigger();
+    }
     settle();
     // 放大后视图停在哪里随平台不同（Windows 上停在最左边，再往右拖就滚不动），先滚到中间。
     QScrollBar *bar = view->horizontalScrollBar();
     bar->setValue((bar->minimum() + bar->maximum()) / 2);
     const int scroll = bar->value();
-    expect(bar->maximum() - bar->minimum() > 120, QStringLiteral("放大 4 倍后画布能横向滚动"));
+    expect(bar->maximum() - bar->minimum() > 120, QStringLiteral("放大后画布能横向滚动"));
     QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
     QApplication::sendEvent(view, &space);
     const QPoint from = view->viewport()->rect().center();
