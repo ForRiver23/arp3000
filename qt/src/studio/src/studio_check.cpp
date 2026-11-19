@@ -2095,7 +2095,11 @@ void checkShortcuts(StudioWindow *window, arp::canvas::PicturePage *page) {
     const QTransform zoom = view->transform();
     view->setTransform(QTransform::fromScale(4.0, 4.0));
     settle();
-    const int scroll = view->horizontalScrollBar()->value();
+    // 放大后视图停在哪里随平台不同（Windows 上停在最左边，再往右拖就滚不动），先滚到中间。
+    QScrollBar *bar = view->horizontalScrollBar();
+    bar->setValue((bar->minimum() + bar->maximum()) / 2);
+    const int scroll = bar->value();
+    expect(bar->maximum() - bar->minimum() > 120, QStringLiteral("放大 4 倍后画布能横向滚动"));
     QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
     QApplication::sendEvent(view, &space);
     const QPoint from = view->viewport()->rect().center();
