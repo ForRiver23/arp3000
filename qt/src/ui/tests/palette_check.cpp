@@ -13,8 +13,10 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QAbstractItemView>
 #include <QColor>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -362,6 +364,28 @@ void checkStyle()
            "分区标题底边一条分隔线");
 }
 
+/* 下拉框弹出成有行数上限的下拉列表：三百个条目也只摆 maxVisibleItems 行，多的滚动，
+ * 不像 Fusion 的菜单式弹出那样铺满整屏（「字体选择下拉框过高」）。 */
+void checkComboPopup()
+{
+    QComboBox combo;
+    for (int i = 0; i < 300; ++i) {
+        combo.addItem(QStringLiteral("字体 %1").arg(i));
+    }
+    combo.setCurrentIndex(150);
+    combo.show();
+    QCoreApplication::processEvents();
+    combo.showPopup();
+    QCoreApplication::processEvents();
+    const QWidget *popup = combo.view()->window();
+    const int row = combo.view()->sizeHintForRow(0);
+    expect(popup != &combo && popup->isVisible() && row > 0 &&
+               popup->height() <= row * (combo.maxVisibleItems() + 2),
+           "下拉框弹出列表最多摆 maxVisibleItems 行");
+    combo.hidePopup();
+    QCoreApplication::processEvents();
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -374,6 +398,7 @@ int main(int argc, char **argv)
     checkSymbolColors();
     arp::ui::Palette::applyPaper(&app);
     checkStyle();
+    checkComboPopup();
     checkIcons();
     checkComponents();
     checkLayoutAudit();

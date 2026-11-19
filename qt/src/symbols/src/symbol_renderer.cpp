@@ -5,6 +5,7 @@
 #include "symbol_shapes.h"
 #include "symbol_text.h"
 
+#include <QFont>
 #include <QPainter>
 
 namespace arp {
@@ -133,6 +134,18 @@ void SymbolRenderer::paint(QPainter *painter,
     }
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
+    // 各种画法里的字都从画笔的字体出发（只改字号），这里换成图元样式的字体、粗体、斜体。
+    QFont font = painter->font();
+    if (!look.fontFamily.isEmpty()) {
+        font.setFamily(look.fontFamily);
+    }
+    if (look.bold) {
+        font.setBold(true);
+    }
+    if (look.italic) {
+        font.setItalic(true);
+    }
+    painter->setFont(font);
     // 双网元件的两路状态画在网口上，通讯中断也不铺底块。
     if (isDualNet(kind)) {
         detail::paintDualNet(painter, kind, rect, look);

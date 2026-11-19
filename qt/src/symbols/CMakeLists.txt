@@ -42,5 +42,10 @@ if(ARP_BUILD_TESTS)
         CXX_EXTENSIONS OFF
     )
     add_test(NAME symbols_gallery COMMAND arp_symbols_gallery_check)
-    set_tests_properties(symbols_gallery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    # 双网、动态元件要比较画没画出名称和读数：Windows 的 offscreen 平台没有字库，用 windows 平台。
+    if(WIN32)
+        set_tests_properties(symbols_gallery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=windows")
+    else()
+        set_tests_properties(symbols_gallery PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()

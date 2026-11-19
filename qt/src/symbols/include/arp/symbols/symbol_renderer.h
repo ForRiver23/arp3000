@@ -31,7 +31,9 @@ struct SymbolLook
           handcart(false),
           tagged(false),
           lineScale(1.0),
-          lineStyle(1)
+          lineStyle(1),
+          bold(false),
+          italic(false)
     {
         windings[0] = WindingNone;
         windings[1] = WindingNone;
@@ -68,6 +70,12 @@ struct SymbolLook
     // （用户 2026-11-17「线宽线形需要能够配置」）。只用于一次设备和新能源这类线条图元；仪表类图元不变。
     qreal lineScale;
     int lineStyle;
+    // 图元里写的字（光字牌、信号灯的信号描述，双网元件的名称和型号，动态元件的读数）的字体、粗体、
+    // 斜体，取画面里图元样式的这几项（格式工具栏、右键「文字样式…」改的就是它们）；字体为空用界面字体。
+    // 字号仍按图元大小自动定。
+    QString fontFamily;
+    bool bold;
+    bool italic;
     // 变压器各侧绕组的接线方式（WindingConnection）：0 高压侧、1 中压侧（三绕组）、2 低压侧。
     // 画在各自的绕组圆里；双绕组只用 0 和 2。
     int windings[3];

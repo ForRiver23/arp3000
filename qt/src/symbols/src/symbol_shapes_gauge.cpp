@@ -62,13 +62,16 @@ void drawLine(QPainter *painter, const QRectF &box, const QString &text, int pix
     if (text.isEmpty() || box.width() <= 0.0) {
         return;
     }
-    QFont font;
+    // 从画笔的字体出发（图元样式的字体、粗体、斜体），画完换回来，下一行仍从它出发。
+    QFont font = painter->font();
     font.setPixelSize(qMax(5, pixel));
-    font.setBold(bold);
+    font.setBold(bold || font.bold());
+    painter->save();
     painter->setFont(font);
     painter->setPen(color);
     const QFontMetricsF metrics(font);
     painter->drawText(box, Qt::AlignCenter, metrics.elidedText(text, Qt::ElideRight, box.width()));
+    painter->restore();
 }
 
 /* 占量程的比例，0～1；没有量程或没值时返回 -1（不画比例）。 */
@@ -87,7 +90,7 @@ void drawBar(QPainter *painter, const QRectF &box, qreal ratio, const SymbolLook
         return;
     }
     const QString percent = QStringLiteral("%1%").arg(qRound(ratio * 100.0));
-    QFont font;
+    QFont font = painter->font();
     font.setPixelSize(qMax(5, pixel));
     const qreal textWidth =
         QFontMetricsF(font).horizontalAdvance(QStringLiteral("100%")) + pixel * 0.4;
@@ -99,10 +102,12 @@ void drawBar(QPainter *painter, const QRectF &box, qreal ratio, const SymbolLook
     painter->drawRoundedRect(
         QRectF(track.left(), track.top(), track.width() * ratio, track.height()),
         box.height() / 2.0, box.height() / 2.0);
+    painter->save();
     painter->setFont(font);
     painter->setPen(ui::SymbolColors::ink(look.onDark));
     painter->drawText(QRectF(track.right(), box.top() - pixel, textWidth, box.height() + pixel * 2),
                       Qt::AlignRight | Qt::AlignVCenter, percent);
+    painter->restore();
 }
 
 /* 储能 SOC：竖放的电池，按 SOC 从下往上填（低于 20% 黄、低于 10% 红，其余绿），四格分隔线；
@@ -288,8 +293,9 @@ void paintWindDirection(QPainter *painter, const QRectF &rect, const SymbolLook 
         painter->drawLine(QPointF(c.x() + qCos(a) * inner, c.y() + qSin(a) * inner),
                           QPointF(c.x() + qCos(a) * radius, c.y() + qSin(a) * radius));
     }
-    QFont font;
+    QFont font = painter->font();
     font.setPixelSize(qMax(5, qRound(radius * 0.24)));
+    painter->save();
     painter->setFont(font);
     const QString marks[4] = {trGauge("北"), trGauge("东"), trGauge("南"), trGauge("西")};
     for (int i = 0; i < 4; ++i) {
@@ -299,6 +305,7 @@ void paintWindDirection(QPainter *painter, const QRectF &rect, const SymbolLook 
         painter->drawText(QRectF(at.x() - box / 2.0, at.y() - box / 2.0, box, box), Qt::AlignCenter,
                           marks[i]);
     }
+    painter->restore();
     if (look.gaugeHasValue) {
         // 风从 θ 方向吹来：箭尾在 θ 一侧，箭头指向对面（下风）。
         const qreal a = qDegreesToRadians(look.gaugeValue - 90.0);

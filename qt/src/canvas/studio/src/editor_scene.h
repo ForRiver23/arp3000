@@ -30,13 +30,14 @@ public:
     EditorScene(CanvasDocument *document, SceneEditor *editor, QObject *parent = nullptr);
     ~EditorScene() override;
 
-    /* 从数据重建全部图元，保住选中。 */
+    /* 从数据重建全部图元，保住选中（图元和连线）。 */
     void rebuild();
     void setEditable(bool editable);
     bool isEditable() const;
 
     QStringList selectedIds() const;
-    void selectIds(const QStringList &ids);
+    /* 选中这些图元（和 wireIds 里的连线），其余取消选中。 */
+    void selectIds(const QStringList &ids, const QStringList &wireIds = QStringList());
     /* Tab：按图元次序选下一个（backwards 为真时上一个）。 */
     void selectNext(bool backwards);
 

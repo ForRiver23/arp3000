@@ -132,14 +132,16 @@ EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject 
 EditorScene::~EditorScene() { disconnect(this, nullptr, this, nullptr); }
 
 void EditorScene::rebuild() {
+    // 连线的选中也留着：格式工具栏改完线宽接着改线型，对象还在（用户 2026-11-19「线条没有实际应用」）。
     const QStringList selected = selectedIds();
+    const QStringList wires = selectedWireIds();
     m_rebuilding = true;
     m_handles.clear();
     m_resizeBand = nullptr;
     rebuildFromDocument();
     decorate();
     m_rebuilding = false;
-    selectIds(selected);
+    selectIds(selected, wires);
     updateHandles();
 }
 
@@ -235,7 +237,7 @@ QStringList EditorScene::selectedWireIds() const {
     return ids;
 }
 
-void EditorScene::selectIds(const QStringList &ids) {
+void EditorScene::selectIds(const QStringList &ids, const QStringList &wireIds) {
     const bool blocked = blockSignals(true);
     clearSelection();
     const QList<QGraphicsItem *> all = items();
@@ -246,7 +248,10 @@ void EditorScene::selectIds(const QStringList &ids) {
         } else if (ShapeItem *shape = dynamic_cast<ShapeItem *>(all.at(i))) {
             id = shape->elementId();
         }
-        if (!id.isEmpty() && ids.contains(id) && (all.at(i)->flags() & QGraphicsItem::ItemIsSelectable)) {
+        const QString wireId = id.isEmpty() ? WiringScene::wireIdOf(all.at(i)) : QString();
+        const bool wanted = (!id.isEmpty() && ids.contains(id)) ||
+                            (!wireId.isEmpty() && wireIds.contains(wireId));
+        if (wanted && (all.at(i)->flags() & QGraphicsItem::ItemIsSelectable)) {
             all.at(i)->setSelected(true);
         }
     }

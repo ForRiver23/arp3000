@@ -55,6 +55,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QFontComboBox>
 #include <QHeaderView>
 #include <QImage>
 #include <QPainter>
@@ -1280,10 +1281,23 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
     settle();
     QComboBox *width = bar->findChild<QComboBox *>(QStringLiteral("format.lineWidth"));
     QComboBox *style = bar->findChild<QComboBox *>(QStringLiteral("format.lineStyle"));
+    // 画面上这一块画成图（改前改后比较，看改动真画出来了）。
+    const auto shot = [view](const QRectF &rect) {
+        QImage image(rect.size().toSize() + QSize(20, 20), QImage::Format_ARGB32);
+        image.fill(Qt::black);
+        QPainter painter(&image);
+        view->scene()->render(&painter, QRectF(QPointF(0, 0), QSizeF(image.size())),
+                              rect.adjusted(-10, -10, 10, 10));
+        return image;
+    };
+    const QRectF deviceRect = page->elementRect(device);
+    const QImage deviceBefore = shot(deviceRect);
     const int undoBefore = page->undoStack()->index();
     const int widthIndex = width->findData(3.0);
     width->setCurrentIndex(widthIndex);
     emit width->activated(widthIndex);
+    // 改完线宽画面重建一次，连线要仍是选中的，接着改线型才落到它上面（「线条没有实际应用」）。
+    settle();
     const int styleIndex = style->findData(static_cast<int>(Qt::DashLine));
     style->setCurrentIndex(styleIndex);
     emit style->activated(styleIndex);
@@ -1303,8 +1317,9 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
     expect(element != nullptr && wire != nullptr && element->style.lineWidth == 3.0 &&
                element->style.lineStyle == Qt::DashLine && wire->lineWidth == 3.0 &&
                wire->lineStyle == Qt::DashLine,
-           QStringLiteral("格式工具栏给选中的图元和连线一起设线宽、线型"));
+           QStringLiteral("格式工具栏给选中的图元和连线一起设线宽、线型，改完一项连线仍选中"));
     expect(page->undoStack()->index() == undoBefore + 2, QStringLiteral("线宽、线型各一条撤销记录"));
+    expect(shot(deviceRect) != deviceBefore, QStringLiteral("线宽、线型画到画面上"));
     page->undoStack()->undo();
     page->undoStack()->undo();
     settle();
@@ -1338,6 +1353,50 @@ void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
     page->undoStack()->undo();
     page->undoStack()->undo();
     page->undoStack()->undo();
+    settle();
+
+    // 字体（「修改字体没有实际应用」）：给设备设一个字体后选一个没设字体的动态元件，下拉框显示界面
+    // 字体而不是留着上一个的；再选回那个字体也写进图元。图元里写的读数跟着粗体变。
+    QFontComboBox *fonts = bar->findChild<QFontComboBox *>(QStringLiteral("format.font"));
+    const QString gauge =
+        page->insertSymbol(arp::symbols::SymbolKindStorageSoc, QString(), QPointF(300.0, 300.0));
+    settle();
+    expect(fonts != nullptr && bold != nullptr && !gauge.isEmpty(),
+           QStringLiteral("格式工具栏有字体，画面上放得下储能元件"));
+    if (fonts == nullptr || bold == nullptr || gauge.isEmpty()) {
+        return;
+    }
+    page->selectElements(QStringList() << device);
+    settle();
+    const int other = fonts->currentIndex() == 0 ? 1 : 0;
+    fonts->setCurrentIndex(other);
+    emit fonts->activated(other);
+    settle();
+    const QString chosen = fonts->currentFont().family();
+    page->selectElements(QStringList() << gauge);
+    settle();
+    expect(fonts->currentFont().family() != chosen,
+           QStringLiteral("选中没设字体的图元，字体框显示界面字体，不留着上一个图元的"));
+    fonts->setCurrentIndex(other);
+    emit fonts->activated(other);
+    settle();
+    const QRectF gaugeRect = page->elementRect(gauge);
+    const QImage plain = shot(gaugeRect);
+    bold->trigger();
+    settle();
+    const arp::canvas::CanvasElement *styled = nullptr;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == gauge) {
+            styled = &data.elements().at(i);
+        }
+    }
+    expect(styled != nullptr && styled->style.fontFamily == chosen && styled->style.bold &&
+               styled->nameLabel.fontFamily == chosen,
+           QStringLiteral("再选同一个字体也写进图元；字体、粗体写进图元样式和名称标注"));
+    expect(shot(gaugeRect) != plain, QStringLiteral("动态元件里写的读数按粗体画"));
+    for (int i = 0; i < 4; ++i) {
+        page->undoStack()->undo();
+    }
     settle();
 }
 
@@ -1377,6 +1436,32 @@ void checkChartConfig(arp::canvas::PicturePage *page) {
         settle();
         return;
     }
+    // 曲线表不被压扁（用户 2026-11-19「显示不完整」）：六条曲线全露出来，列不出横向滚动条。
+    count->setValue(6);
+    settle();
+    const int lastRow = table->rowCount() - 1;
+    expect(table->rowCount() == 6 &&
+               table->rowViewportPosition(lastRow) + table->rowHeight(lastRow) <=
+                   table->viewport()->height() &&
+               table->horizontalHeader()->length() <= table->viewport()->width() &&
+               !table->horizontalScrollBar()->isVisible() &&
+               !table->verticalScrollBar()->isVisible(),
+           QStringLiteral("曲线表六行和所有列都露出来，表里不滚动：视口 %1×%2，列宽合计 %3，"
+                          "第六行底 %4")
+               .arg(table->viewport()->width())
+               .arg(table->viewport()->height())
+               .arg(table->horizontalHeader()->length())
+               .arg(table->rowViewportPosition(lastRow) + table->rowHeight(lastRow)));
+    bool cellsFit = true;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        for (int column = 0; column < table->columnCount(); ++column) {
+            const QWidget *cell = table->cellWidget(row, column);
+            cellsFit = cellsFit && (cell == nullptr ||
+                                    (cell->height() >= cell->minimumSizeHint().height() &&
+                                     cell->width() >= cell->minimumSizeHint().width()));
+        }
+    }
+    expect(cellsFit, QStringLiteral("曲线表格子里的控件不被压得比最小尺寸还小"));
     count->setValue(3);
     expect(table->rowCount() == 3, QStringLiteral("曲线数量改成 3，曲线表三行"));
     const QColor magenta(200, 30, 160);

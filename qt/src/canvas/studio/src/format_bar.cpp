@@ -1,6 +1,7 @@
 #include "format_bar.h"
 
 #include "arp/canvas/scene_editor.h"
+#include "arp/ui/metrics.h"
 #include "arp/ui/symbol_colors.h"
 #include "editor_scene.h"
 
@@ -246,11 +247,10 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
             m_editor->moveToLayer(ids, layerId);
         }
     });
-    connect(m_font, &QFontComboBox::currentFontChanged, this, [this](const QFont &font) {
-        if (m_syncing) {
-            return;
-        }
-        const QString family = font.family();
+    // 按「选了哪一项」而不是「字体变了」生效：选中的图元没设字体时下拉框显示的是界面字体，
+    // 再选同一个字体也要写进图元（用户 2026-11-19「修改字体与线条没有实际应用」）。
+    connect(m_font, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        const QString family = m_font->currentFont().family();
         apply(trFormat("设置字体"),
               [family](CanvasElement &e) {
                   if (hasText(e)) {
@@ -259,8 +259,10 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
                   if (isShape(e)) {
                       return false;
                   }
+                  // 图元：名称标注和图元里写的字（光字牌、双网、动态元件）一起改。
                   const bool styled = assign(&e.nameLabel.styled, true);
-                  return assign(&e.nameLabel.fontFamily, family) || styled;
+                  const bool label = assign(&e.nameLabel.fontFamily, family);
+                  return assign(&e.style.fontFamily, family) || label || styled;
               },
               WireChange());
     });
@@ -289,7 +291,8 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
                       return false;
                   }
                   const bool styled = assign(&e.nameLabel.styled, true);
-                  return assign(&e.nameLabel.bold, on) || styled;
+                  const bool label = assign(&e.nameLabel.bold, on);
+                  return assign(&e.style.bold, on) || label || styled;
               },
               WireChange());
     });
@@ -303,7 +306,8 @@ FormatBar::FormatBar(SceneEditor *editor, EditorScene *scene, QWidget *parent)
                       return false;
                   }
                   const bool styled = assign(&e.nameLabel.styled, true);
-                  return assign(&e.nameLabel.italic, on) || styled;
+                  const bool label = assign(&e.nameLabel.italic, on);
+                  return assign(&e.style.italic, on) || label || styled;
               },
               WireChange());
     });
@@ -379,6 +383,10 @@ bool FormatBar::applyTextStyle(const QFont &font, const QColor &color) {
                      changed = assign(&e.nameLabel.fontPointSize, size) || changed;
                      changed = assign(&e.nameLabel.bold, bold) || changed;
                      changed = assign(&e.nameLabel.italic, italic) || changed;
+                     // 图元里写的字（光字牌、双网、动态元件）跟名称标注用同一字体、粗体、斜体。
+                     changed = assign(&e.style.fontFamily, family) || changed;
+                     changed = assign(&e.style.bold, bold) || changed;
+                     changed = assign(&e.style.italic, italic) || changed;
                      if (color.isValid()) {
                          changed = assign(&e.nameLabel.color, color) || changed;
                      }
@@ -450,10 +458,10 @@ void FormatBar::refresh() {
     m_layer->setCurrentIndex(layerIndex >= 0 ? layerIndex : 0);
     if (first != nullptr) {
         const bool text = hasText(*first);
+        // 没设字体时显示实际画出来的界面字体，不留着上一个选中对象的字体。
         const QString family = text ? first->style.fontFamily : first->nameLabel.fontFamily;
-        if (!family.isEmpty()) {
-            m_font->setCurrentFont(QFont(family));
-        }
+        m_font->setCurrentFont(
+            QFont(family.isEmpty() ? arp::ui::Metrics::fontFamily() : family));
         const int size = text ? first->style.fontPointSize : first->nameLabel.fontPointSize;
         const int sizeIndex = m_size->findData(size);
         if (sizeIndex >= 0) {

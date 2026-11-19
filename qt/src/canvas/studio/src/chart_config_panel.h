@@ -58,6 +58,7 @@ private:
     void buildAxisGroup(QWidget *page);
     void buildCurveGroup(QWidget *page);
     void fillCurves();
+    void fitCurveTable();
     void collectCurves();
     void showColors();
     void showAxisUnits();

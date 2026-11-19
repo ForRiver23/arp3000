@@ -48,7 +48,7 @@ StudioWindow *openSamplePages(StudioApp *app, const QSize &size, QString *error)
 }
 
 /* 画面页上几种图元的属性窗、断路器名称的文字属性窗和画面属性窗：断路器（设备）、遥测文本框
- * （数值量）、信号灯，逐个打开，交给 visit 截图或查版面，然后关掉。 */
+ * （数值量）、信号灯、实时曲线，逐个打开，交给 visit 截图或查版面，然后关掉。 */
 void visitSampleDialogs(StudioWindow *window,
                         const std::function<void(const QString &, QDialog *)> &visit) {
     arp::canvas::PicturePage *page =
@@ -68,10 +68,12 @@ void visitSampleDialogs(StudioWindow *window,
     const QString analog = page->insertShape(QStringLiteral("analog"), QPointF(200.0, 120.0));
     const QString lamp =
         page->insertSymbol(arp::symbols::SymbolKindSignalLamp, QString(), QPointF(260.0, 120.0));
+    const QString chart = page->insertSymbol(arp::symbols::SymbolKindRealtimeCurve, QString(),
+                                             QPointF(600.0, 400.0));
     settle();
-    const QPair<QString, QString> targets[] = {qMakePair(QStringLiteral("device"), breaker),
-                                               qMakePair(QStringLiteral("analog"), analog),
-                                               qMakePair(QStringLiteral("lamp"), lamp)};
+    const QPair<QString, QString> targets[] = {
+        qMakePair(QStringLiteral("device"), breaker), qMakePair(QStringLiteral("analog"), analog),
+        qMakePair(QStringLiteral("lamp"), lamp), qMakePair(QStringLiteral("chart"), chart)};
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
         if (targets[i].second.isEmpty() || !page->showElementProperties(targets[i].second)) {
             continue;

@@ -20,6 +20,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStyle>
 #include <QTableWidget>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -49,6 +50,8 @@ enum CurveColumn {
 enum ChartColor { TitleColor = 0, BackgroundColor, RulerColor, TextColor };
 
 const int kMaxCurves = 16;
+// 曲线表不滚动就能看全的行数；再多的在表里滚动。
+const int kShownCurves = 8;
 
 QDoubleSpinBox *axisBox(QWidget *parent, double low, double high) {
     QDoubleSpinBox *box = new QDoubleSpinBox(parent);
@@ -132,7 +135,6 @@ ChartConfigPanel::ChartConfigPanel(const arp::studio::StudioStore *store,
     buildChartGroup(this);
     buildAxisGroup(this);
     buildCurveGroup(this);
-    layout->addStretch(1);
 }
 
 void ChartConfigPanel::buildChartGroup(QWidget *page) {
@@ -237,7 +239,7 @@ void ChartConfigPanel::buildCurveGroup(QWidget *page) {
     m_curves->setHorizontalHeaderLabels(
         QStringList() << trChart("名称") << trChart("颜色") << trChart("样式") << trChart("值类型")
                       << trChart("刷新（分）") << trChart("纵轴比例") << trChart("关联遥测"));
-    m_curves->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_curves->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     m_curves->horizontalHeader()->setStretchLastSection(true);
     m_curves->verticalHeader()->setVisible(true);
     box->addWidget(m_curves, 1);
@@ -424,9 +426,50 @@ void ChartConfigPanel::fillCurves() {
     }
     connect(m_curves, &QTableWidget::itemChanged, this, &ChartConfigPanel::edited,
             Qt::UniqueConnection);
-    m_curves->resizeColumnsToContents();
-    m_curves->resizeRowsToContents();
+    fitCurveTable();
     m_filling = wasFilling;
+}
+
+/* 曲线表按内容定最小尺寸（用户 2026-11-19「显示不完整」）：属性窗按页的尺寸定大小，页在滚动区里，
+ * 表不定最小尺寸时会被压成一两行、列也挤出横向滚动条。这里列宽取表头、文字和格子里控件的最大者，
+ * 行高取格子里控件的高度，最小尺寸放得下所有列和前 kShownCurves 行；没显示前表的视口很小，Qt 的
+ * sizeHintForRow/Column 只量视口里的格子，所以格子里的控件逐个量。 */
+void ChartConfigPanel::fitCurveTable() {
+    const int grid = m_curves->showGrid() ? 1 : 0;
+    // QTableView 把这两个量的函数改成了 protected，经基类的公开接口调。
+    const QAbstractItemView *view = m_curves;
+    QHeaderView *header = m_curves->horizontalHeader();
+    int width = m_curves->frameWidth() * 2 + m_curves->verticalHeader()->sizeHint().width();
+    for (int column = 0; column < ColCount; ++column) {
+        int columnWidth = qMax(header->sectionSizeHint(column), view->sizeHintForColumn(column));
+        for (int row = 0; row < m_curves->rowCount(); ++row) {
+            const QWidget *cell = m_curves->cellWidget(row, column);
+            if (cell != nullptr) {
+                columnWidth = qMax(columnWidth, cell->sizeHint().width() + grid);
+            }
+        }
+        m_curves->setColumnWidth(column, columnWidth);
+        width += columnWidth;
+    }
+    const int shown = qMin(m_curves->rowCount(), kShownCurves);
+    int height = m_curves->frameWidth() * 2 + header->sizeHint().height();
+    for (int row = 0; row < m_curves->rowCount(); ++row) {
+        int rowHeight = view->sizeHintForRow(row);
+        for (int column = 0; column < ColCount; ++column) {
+            const QWidget *cell = m_curves->cellWidget(row, column);
+            if (cell != nullptr) {
+                rowHeight = qMax(rowHeight, cell->sizeHint().height() + grid);
+            }
+        }
+        m_curves->setRowHeight(row, rowHeight);
+        if (row < shown) {
+            height += rowHeight;
+        }
+    }
+    if (m_curves->rowCount() > shown) {
+        width += m_curves->style()->pixelMetric(QStyle::PM_ScrollBarExtent);
+    }
+    m_curves->setMinimumSize(width, height);
 }
 
 void ChartConfigPanel::showColors() {

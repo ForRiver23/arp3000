@@ -193,10 +193,11 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     }
     const qreal textLeft = icon.right() + pad * 1.2;
     const qreal textWidth = rect.right() - pad * 1.4 - textLeft;
-    QFont nameFont;
+    // 从画笔的字体出发：图元样式的字体、粗体、斜体（SymbolRenderer::paint 设好的）。
+    QFont nameFont = painter->font();
     nameFont.setPixelSize(qMax(6, qRound(h * 0.15)));
     nameFont.setBold(true);
-    QFont small;
+    QFont small = painter->font();
     small.setPixelSize(qMax(5, qRound(h * 0.12)));
     drawElided(painter, QRectF(textLeft, icon.top(), textWidth, h * 0.2), look.text, nameFont, text,
                Qt::AlignLeft);
