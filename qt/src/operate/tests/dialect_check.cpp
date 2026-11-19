@@ -44,7 +44,25 @@ void expect(bool ok, const QString &what) {
     std::fprintf(stderr, "%s: 失败：%s\n", kProgram, what.toUtf8().constData());
 }
 
+using arp::DbValue;
 using arp::db::SqlDialect;
+
+/* 结果值读整数（DbValue::toInteger、readInteger）：整数文本、带空白的、NUMBER 读成的「12.0」都认；
+ * NULL、二进制、不是数的给缺省值，readInteger 返回 false 且不动输出。 */
+void checkIntegers() {
+    qint64 out = -7;
+    expect(DbValue::textValue(QStringLiteral("42")).toInteger() == 42 &&
+               DbValue::textValue(QStringLiteral(" 15 ")).toInteger() == 15 &&
+               DbValue::textValue(QStringLiteral("12.0")).toInteger() == 12 &&
+               DbValue::textValue(QStringLiteral("-3")).toInteger(9) == -3,
+           QStringLiteral("整数文本、带空白、12.0 都读成整数"));
+    expect(DbValue::nullValue().toInteger(5) == 5 &&
+               DbValue::textValue(QStringLiteral("abc")).toInteger(6) == 6 &&
+               DbValue::bytesValue(QByteArray("12")).toInteger(8) == 8 &&
+               !DbValue::nullValue().readInteger(&out) && out == -7 &&
+               DbValue::textValue(QStringLiteral("99")).readInteger(&out) && out == 99,
+           QStringLiteral("NULL、不是数、二进制给缺省值；readInteger 读不出时不动输出"));
+}
 
 void checkStrings() {
     const SqlDialect oracle(QStringLiteral("Oracle"));
@@ -212,6 +230,7 @@ int main(int argc, char *argv[]) {
     }
 
     checkStrings();
+    checkIntegers();
 
     QTemporaryDir dir;
     if (!dir.isValid()) {

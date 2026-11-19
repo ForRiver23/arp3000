@@ -12,10 +12,12 @@ add_library(arp_core STATIC
     include/arp/core/cli.h
     include/arp/core/build_info.h
     include/arp/core/crash_report.h
+    include/arp/core/stop_signal.h
     src/text.cpp
     src/cli.cpp
     src/build_info.cpp
     src/crash_report.cpp
+    src/stop_signal.cpp
 )
 
 target_include_directories(arp_core

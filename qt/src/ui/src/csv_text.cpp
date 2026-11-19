@@ -1,19 +1,21 @@
-#include "csv_text.h"
+#include "arp/ui/csv_text.h"
 
 namespace arp {
-namespace studio {
+namespace ui {
 
-QString csvField(const QString &text) {
-    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"')) &&
-        !text.contains(QLatin1Char('\n'))) {
+QString csvField(const QString &text)
+{
+    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"'))
+        && !text.contains(QLatin1Char('\n')) && !text.contains(QLatin1Char('\r'))) {
         return text;
     }
-    QString escaped = text;
-    escaped.replace(QLatin1Char('"'), QLatin1String("\"\""));
-    return QLatin1Char('"') + escaped + QLatin1Char('"');
+    QString quoted = text;
+    quoted.replace(QLatin1Char('"'), QLatin1String("\"\""));
+    return QLatin1Char('"') + quoted + QLatin1Char('"');
 }
 
-QString csvLine(const QStringList &fields) {
+QString csvLine(const QStringList &fields)
+{
     QStringList escaped;
     for (int i = 0; i < fields.size(); ++i) {
         escaped.append(csvField(fields.at(i)));
@@ -21,7 +23,8 @@ QString csvLine(const QStringList &fields) {
     return escaped.join(QLatin1Char(','));
 }
 
-bool splitCsvLine(const QString &line, QStringList *fields) {
+bool splitCsvLine(const QString &line, QStringList *fields)
+{
     fields->clear();
     QString current;
     bool quoted = false;
@@ -51,5 +54,5 @@ bool splitCsvLine(const QString &line, QStringList *fields) {
     return !quoted;
 }
 
-}  // namespace studio
-}  // namespace arp
+} // namespace ui
+} // namespace arp

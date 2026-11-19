@@ -173,15 +173,6 @@ QComboBox *alignCombo(int align, QWidget *parent) {
     return combo;
 }
 
-CanvasElement *findElement(CanvasSceneData &data, const QString &id) {
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == id) {
-            return &data.elements()[i];
-        }
-    }
-    return nullptr;
-}
-
 bool usesPoints(const CanvasElement &element) {
     const QString shape = shapeKindOf(element);
     return shape == QLatin1String("line") || shape == QLatin1String("polyline") ||
@@ -316,7 +307,7 @@ ChartConfigPanel *ElementDialog::chartPanel() const { return m_chart; }
 
 void ElementDialog::load() {
     CanvasSceneData &data = m_scene->document()->sceneData();
-    const CanvasElement *element = findElement(data, m_id);
+    const CanvasElement *element = data.findElement(m_id);
     m_element = element != nullptr ? *element : CanvasElement();
     const PointBinding *binding = data.bindingForElement(m_id);
     m_hasBinding = binding != nullptr && binding->signalId > 0;
@@ -1580,7 +1571,7 @@ void ElementDialog::refreshVoltage() {
     const CanvasSceneData &data = m_scene->document()->sceneData();
     const EquipVoltageMap equipKv = m_catalog->equipVoltages();
     CanvasSceneData asAuto = data;
-    CanvasElement *self = findElement(asAuto, m_id);
+    CanvasElement *self = asAuto.findElement(m_id);
     if (self == nullptr) {
         return;
     }
@@ -1750,7 +1741,7 @@ bool ElementDialog::apply() {
     const bool changed = m_editor->edit(
         trDialog("修改「%1」的属性").arg(name),
         [id, after, binding, hasBinding, catalog](CanvasSceneData &d) -> int {
-            CanvasElement *element = findElement(d, id);
+            CanvasElement *element = d.findElement(id);
             if (element == nullptr) {
                 return 0;
             }

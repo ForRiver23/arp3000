@@ -2,6 +2,7 @@
 
 #include "arp/report/report_constants.h"
 #include "arp/report/report_document.h"
+#include "arp/ui/csv_text.h"
 
 #include "paged_render.h"
 
@@ -18,17 +19,6 @@ namespace arp {
 namespace report {
 
 namespace {
-
-QString csvField(const QString &text)
-{
-    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"')) && !text.contains(QLatin1Char('\n'))
-        && !text.contains(QLatin1Char('\r'))) {
-        return text;
-    }
-    QString quoted = text;
-    quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-    return QLatin1Char('"') + quoted + QLatin1Char('"');
-}
 
 bool writeFile(const QString &filePath, const QByteArray &bytes, QString *error)
 {
@@ -70,7 +60,7 @@ QByteArray ReportExporter::toCsv(const ReportDocument &document, bool runValues)
     for (int row = 0; row < document.rowCount(); ++row) {
         QStringList fields;
         for (int col = 0; col < document.colCount(); ++col) {
-            fields.append(csvField(cellText(document, row, col, runValues)));
+            fields.append(arp::ui::csvField(cellText(document, row, col, runValues)));
         }
         out += fields.join(QLatin1Char(',')).toUtf8();
         out += "\r\n";

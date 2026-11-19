@@ -45,15 +45,6 @@ QString trScene(const char *text) {
     return QCoreApplication::translate("arp::canvas::EditorScene", text);
 }
 
-CanvasElement *findElement(CanvasSceneData &data, const QString &id) {
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == id) {
-            return &data.elements()[i];
-        }
-    }
-    return nullptr;
-}
-
 }  // namespace
 
 /* 缩放控制点：八个，大小不随缩放变化。 */
@@ -402,7 +393,7 @@ void EditorScene::updateHandles() {
     if (!m_editable || ids.size() != 1) {
         return;
     }
-    const CanvasElement *element = findElement(m_document->sceneData(), ids.first());
+    const CanvasElement *element = m_document->sceneData().findElement(ids.first());
     if (element == nullptr || !arp::canvas::isEditable(m_document->sceneData(), *element)) {
         return;
     }
@@ -430,7 +421,7 @@ void EditorScene::placeHandles() {
         return;
     }
     if (m_endHandles.size() == 2) {
-        const CanvasElement *line = findElement(m_document->sceneData(), ids.first());
+        const CanvasElement *line = m_document->sceneData().findElement(ids.first());
         const QVector<QPointF> vertices =
             line == nullptr ? QVector<QPointF>() : lineVertices(*line);
         if (vertices.size() >= 2) {
@@ -513,7 +504,7 @@ void EditorScene::endResize() {
         }
     }
     m_editor->edit(trScene("缩放"), [id, target, start, base](CanvasSceneData &d) -> int {
-        CanvasElement *e = findElement(d, id);
+        CanvasElement *e = d.findElement(id);
         if (e == nullptr || target == start) {
             return 0;
         }
@@ -568,7 +559,7 @@ void EditorScene::beginEndpointDrag(int end) {
 
 void EditorScene::dragEndpoint(const QPointF &scenePos) {
     CanvasSceneData &data = m_document->sceneData();
-    CanvasElement *line = m_endpointEnd < 0 ? nullptr : findElement(data, m_endpointId);
+    CanvasElement *line = m_endpointEnd < 0 ? nullptr : data.findElement(m_endpointId);
     if (line == nullptr) {
         return;
     }
@@ -577,7 +568,7 @@ void EditorScene::dragEndpoint(const QPointF &scenePos) {
     int port = 0;
     QPointF at = snap(scenePos);
     if (nearestTerminal(data, scenePos, kAttachRadius, m_endpointId, &target, &port)) {
-        at = elementTerminals(*findElement(data, target)).at(port);
+        at = elementTerminals(*data.findElement(target)).at(port);
     } else {
         target.clear();
         port = 0;
@@ -628,7 +619,7 @@ void EditorScene::followAttachedLines() {
     CanvasSceneData &data = m_document->sceneData();
     const QStringList changed = followLineAttachments(data, skip);
     for (int i = 0; i < changed.size(); ++i) {
-        const CanvasElement *line = findElement(data, changed.at(i));
+        const CanvasElement *line = data.findElement(changed.at(i));
         ShapeItem *item = shapeItemOf(changed.at(i));
         if (line != nullptr && item != nullptr) {
             item->setElement(*line);
@@ -645,8 +636,8 @@ void EditorScene::detachMovedLines() {
     }
     CanvasSceneData &data = m_document->sceneData();
     for (int i = 0; i < ids.size(); ++i) {
-        CanvasElement *line = findElement(data, ids.at(i));
-        const CanvasElement *before = findElement(m_before, ids.at(i));
+        CanvasElement *line = data.findElement(ids.at(i));
+        const CanvasElement *before = m_before.findElement(ids.at(i));
         if (line == nullptr || before == nullptr || !isAttachableLine(*line) ||
             lineVertices(*line) == lineVertices(*before)) {
             continue;
@@ -757,7 +748,7 @@ void EditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
     if (m_snap) {
         const QStringList ids = selectedIds();
         for (int i = 0; i < ids.size(); ++i) {
-            CanvasElement *e = findElement(m_document->sceneData(), ids.at(i));
+            CanvasElement *e = m_document->sceneData().findElement(ids.at(i));
             if (e != nullptr) {
                 const QPointF p = snapToGrid(QPointF(e->x, e->y), gridStep());
                 e->x = p.x();

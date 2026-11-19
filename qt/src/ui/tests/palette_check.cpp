@@ -1,3 +1,4 @@
+#include "arp/ui/csv_text.h"
 #include "arp/ui/icons.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/page_registry.h"
@@ -30,6 +31,7 @@
 #include <QStyleOption>
 #include <QToolButton>
 #include <QToolTip>
+#include <QTreeWidget>
 #include <QWidget>
 
 #include <cstdio>
@@ -386,6 +388,43 @@ void checkComboPopup()
     QCoreApplication::processEvents();
 }
 
+/* 导出用的 CSV：含逗号、引号、回车、换行的字段加引号、引号写两遍；拆行能还原；引号不成对报错。 */
+void checkCsvText()
+{
+    expect(arp::ui::csvField(QStringLiteral("abc")) == QStringLiteral("abc")
+               && arp::ui::csvField(QStringLiteral("a,b")) == QStringLiteral("\"a,b\"")
+               && arp::ui::csvField(QStringLiteral("说\"好\"")) == QStringLiteral("\"说\"\"好\"\"\"")
+               && arp::ui::csvField(QStringLiteral("a\rb")) == QStringLiteral("\"a\rb\""),
+           "CSV 字段按需加引号、引号写两遍");
+    const QStringList fields = QStringList() << QStringLiteral("编号") << QStringLiteral("a,b")
+                                             << QStringLiteral("x\"y") << QString();
+    QStringList back;
+    expect(arp::ui::splitCsvLine(arp::ui::csvLine(fields), &back) && back == fields,
+           "CSV 一行连起来再拆开能还原");
+    expect(!arp::ui::splitCsvLine(QStringLiteral("\"unclosed,1"), &back), "引号不成对报错");
+}
+
+/* 选择窗的树筛选：只按叶子的文字找，不分大小写；找到的叶子连同上层留着，没找到的整枝藏起来；
+ * 清空搜索字全部显示。 */
+void checkTreeFilter()
+{
+    QTreeWidget tree;
+    QTreeWidgetItem *site = new QTreeWidgetItem(&tree, QStringList() << QStringLiteral("厂站一"));
+    QTreeWidgetItem *bay = new QTreeWidgetItem(site, QStringList() << QStringLiteral("间隔甲"));
+    QTreeWidgetItem *hit = new QTreeWidgetItem(bay, QStringList() << QStringLiteral("101 Breaker"));
+    QTreeWidgetItem *miss = new QTreeWidgetItem(bay, QStringList() << QStringLiteral("102 刀闸"));
+    QTreeWidgetItem *otherSite = new QTreeWidgetItem(&tree, QStringList() << QStringLiteral("厂站二"));
+    new QTreeWidgetItem(otherSite, QStringList() << QStringLiteral("201 母线"));
+    arp::ui::TreeFilter::apply(&tree, QStringLiteral("breaker"));
+    expect(!hit->isHidden() && miss->isHidden() && !bay->isHidden() && !site->isHidden() &&
+               otherSite->isHidden() && bay->isExpanded(),
+           "树筛选只留找到的叶子和它的上层，并展开");
+    arp::ui::TreeFilter::apply(&tree, QStringLiteral("间隔甲"));
+    expect(site->isHidden(), "树筛选不按中间层的名称找");
+    arp::ui::TreeFilter::apply(&tree, QString());
+    expect(!hit->isHidden() && !miss->isHidden() && !otherSite->isHidden(), "清空搜索字全部显示");
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -399,6 +438,8 @@ int main(int argc, char **argv)
     arp::ui::Palette::applyPaper(&app);
     checkStyle();
     checkComboPopup();
+    checkTreeFilter();
+    checkCsvText();
     checkIcons();
     checkComponents();
     checkLayoutAudit();

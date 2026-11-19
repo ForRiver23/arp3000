@@ -10,7 +10,6 @@
 class QLineEdit;
 class QPushButton;
 class QTreeWidget;
-class QTreeWidgetItem;
 
 namespace arp {
 namespace studio {
@@ -40,8 +39,6 @@ public:
 private:
     void fill(const arp::studio::StudioStore *store, const QList<PointTableKind> &kinds,
               ControlChannel channel);
-    void applyFilter();
-    bool filterItem(QTreeWidgetItem *item, const QString &needle);
 
     QLineEdit *m_search;
     QTreeWidget *m_tree;

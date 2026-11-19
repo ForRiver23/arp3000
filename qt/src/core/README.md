@@ -16,6 +16,7 @@
 | `include/arp/core/cli.h` | `arp::core::Cli`：GNU 约定的命令行解析；返回码常量 `kExitOk`、`kExitFailure`、`kExitUsage`。 |
 | `include/arp/core/build_info.h`、`src/build_info.cpp` | 版本说明 `versionText`：程序名、版本、提交号、编译时间；编译时间由 `qt/cmake/build_stamp.cmake` 生成的源文件登记。 |
 | `include/arp/core/crash_report.h`、`src/crash_report.cpp` | `installCrashReport`：装上崩溃处理，Windows 写 minidump，Linux 写文本（信号、出错地址或发送方进程、版本、时间、调用栈）。 |
+| `include/arp/core/stop_signal.h`、`src/stop_signal.cpp` | `installStopHandler`：守护进程的退出请求（SIGINT、SIGTERM，Windows 上另接控制台的 Ctrl+C、Ctrl+Break、关闭、注销、关机），收到时调回调置停止标志。arp_rtdbmng、arp_scada、arp_rtcalc、arp_hisstore 共用，原先各个 main 各写一份。 |
 | `include/arp/core/rotating_file.h`、`src/rotating_file.cpp` | `RotatingFile`：按大小轮换的追加写文件。 |
 | `include/arp/core/product_runtime.h`、`src/product_runtime.cpp` | 依赖 Qt5::Core。日志目录规则、运行日志（接管 Qt 消息输出）、崩溃报告目录与清理，`startProductRuntime()`。 |
 | `src/text.cpp` | 用 `std::wstring_convert` 实现。Windows 用 `codecvt_utf8_utf16<wchar_t>`，其他平台用 `codecvt_utf8<wchar_t>`。宽字符的合法性（代理项、码位上界）在两个平台上用同一套规则检查。 |
@@ -28,7 +29,7 @@
 
 | 目标 | 类型 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
-| `arp_core` | 静态库 | — | `text.h`、`cli.h`、`build_info.h`、`crash_report.h` 的实现，不依赖 Qt |
+| `arp_core` | 静态库 | — | `text.h`、`cli.h`、`build_info.h`、`crash_report.h`、`stop_signal.h` 的实现，不依赖 Qt |
 | `arp_core_text_check` | 自检 | `core_text` | 中文、BMP 之外的字符、空串、非法 UTF-8、孤立代理项 |
 | `arp_core_cli_check` | 自检 | `core_cli` | `--help`、`--version`、两种长选项写法、`--`、用法错误、短横线选项 |
 | `arp_core_runtime` | 静态库 | — | `rotating_file.h`、`product_runtime.h` 的实现，依赖 Qt5::Core |

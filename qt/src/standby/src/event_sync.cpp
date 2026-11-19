@@ -64,13 +64,6 @@ int columnCount(int table)
     return QString::fromLatin1(kTables[table].columns).split(QLatin1Char(',')).size();
 }
 
-qint64 integerOf(const DbValue &cell)
-{
-    bool ok = false;
-    const qint64 value = cell.text().toLongLong(&ok);
-    return ok ? value : static_cast<qint64>(cell.text().toDouble());
-}
-
 QByteArray header(char tag)
 {
     QByteArray out;
@@ -164,7 +157,7 @@ bool EventSync::readMax(QString *error)
             return false;
         }
         m_stats.localMax[t]
-            = rows.isEmpty() || rows.at(0).at(0).isNull() ? 0 : integerOf(rows.at(0).at(0));
+            = rows.isEmpty() ? 0 : rows.at(0).at(0).toInteger();
     }
     return true;
 }
@@ -327,7 +320,7 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
             in >> kind >> value.data;
             value.kind = kind <= DbValue::Bytes ? static_cast<DbValue::Kind>(kind) : DbValue::Null;
             if (c == 0) {
-                ids.push_back(integerOf(value));
+                ids.push_back(value.toInteger());
             }
             params << paramOf(value);
         }
@@ -362,7 +355,7 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     }
     QSet<qint64> present;
     for (int i = 0; i < existing.size(); ++i) {
-        present.insert(integerOf(existing.at(i).at(0)));
+        present.insert(existing.at(i).at(0).toInteger());
     }
     QStringList marks;
     for (quint32 c = 0; c < columns; ++c) {
@@ -413,7 +406,7 @@ void EventSync::sendUnacked(netbus::NetBus *bus, const QString &process)
     }
     QVector<qint64> ids;
     for (int i = 0; i < rows.size() && i < kMaxUnacked; ++i) {
-        ids.push_back(integerOf(rows.at(i).at(0)));
+        ids.push_back(rows.at(i).at(0).toInteger());
     }
     QByteArray payload = header(kTagQuery);
     QDataStream out(&payload, QIODevice::Append);
@@ -452,7 +445,7 @@ void EventSync::answerUnacked(const QByteArray &payload, netbus::NetBus *bus,
     QVector<qint64> ids;
     QStringList persons;
     for (int i = 0; i < rows.size(); ++i) {
-        const qint64 id = integerOf(rows.at(i).at(0));
+        const qint64 id = rows.at(i).at(0).toInteger();
         if (wanted.contains(id)) {
             ids.push_back(id);
             persons << rows.at(i).at(1).text();

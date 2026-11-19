@@ -1,6 +1,7 @@
 #include "arp/history/table_output.h"
 
 #include "arp/history/history_text.h"
+#include "arp/ui/csv_text.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -13,24 +14,6 @@
 namespace arp {
 namespace history {
 namespace {
-
-QString csvField(const QString &text) {
-    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"')) &&
-        !text.contains(QLatin1Char('\n')) && !text.contains(QLatin1Char('\r'))) {
-        return text;
-    }
-    QString quoted = text;
-    quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-    return QLatin1Char('"') + quoted + QLatin1Char('"');
-}
-
-QString csvLine(const QStringList &fields) {
-    QStringList out;
-    for (int i = 0; i < fields.size(); ++i) {
-        out << csvField(fields.at(i));
-    }
-    return out.join(QLatin1Char(','));
-}
 
 QString htmlRow(const QStringList &cells, const char *tag) {
     QString row = QStringLiteral("<tr>");
@@ -54,14 +37,14 @@ bool writeCsv(const QString &path, const OutputTable &table, QString *error) {
     QTextStream out(&file);
     out.setCodec("UTF-8");
     out.setGenerateByteOrderMark(true);
-    out << csvLine(table.header) << "\r\n";
+    out << arp::ui::csvLine(table.header) << "\r\n";
     for (int i = 0; i < table.rows.size(); ++i) {
-        out << csvLine(table.rows.at(i)) << "\r\n";
+        out << arp::ui::csvLine(table.rows.at(i)) << "\r\n";
     }
     if (!table.footer.isEmpty()) {
         out << "\r\n";
         for (int i = 0; i < table.footer.size(); ++i) {
-            out << csvLine(table.footer.at(i)) << "\r\n";
+            out << arp::ui::csvLine(table.footer.at(i)) << "\r\n";
         }
     }
     out.flush();

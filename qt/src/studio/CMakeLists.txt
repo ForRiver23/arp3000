@@ -61,7 +61,6 @@ add_library(arp_studio_core STATIC
   include/arp/studio/studio_window.h
   src/column_labels.cpp
   src/config_page.cpp
-  src/csv_text.cpp
   src/database_pages.cpp
   src/database_section.cpp
   src/field_rules.cpp

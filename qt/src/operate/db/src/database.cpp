@@ -899,6 +899,29 @@ QByteArray DbValue::bytes() const {
     return kind == Bytes ? data : QByteArray();
 }
 
+bool DbValue::readInteger(qint64 *out) const {
+    if (kind != Text) {
+        return false;
+    }
+    const QString value = text().trimmed();
+    bool ok = false;
+    const qint64 number = value.toLongLong(&ok);
+    if (ok) {
+        *out = number;
+        return true;
+    }
+    const double real = value.toDouble(&ok);
+    if (ok) {
+        *out = static_cast<qint64>(real);
+    }
+    return ok;
+}
+
+qint64 DbValue::toInteger(qint64 fallback) const {
+    qint64 number = fallback;
+    return readInteger(&number) ? number : fallback;
+}
+
 DbValue DbValue::nullValue() {
     return DbValue();
 }

@@ -98,6 +98,26 @@ QString shapeKindOf(const CanvasElement &element)
 
 CanvasSceneData::CanvasSceneData() {}
 
+CanvasElement *CanvasSceneData::findElement(const QString &id)
+{
+    for (int i = 0; i < elements_.size(); ++i) {
+        if (elements_.at(i).id == id) {
+            return &elements_[i];
+        }
+    }
+    return 0;
+}
+
+const CanvasElement *CanvasSceneData::findElement(const QString &id) const
+{
+    for (int i = 0; i < elements_.size(); ++i) {
+        if (elements_.at(i).id == id) {
+            return &elements_.at(i);
+        }
+    }
+    return 0;
+}
+
 PointBinding *CanvasSceneData::bindingForElement(const QString &elementId)
 {
     for (int i = 0; i < bindings_.size(); ++i) {

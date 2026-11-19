@@ -29,16 +29,6 @@ DbParam textParam(const QString &text) {
 
 DbParam integerParam(qint64 value) { return DbParam::integerParam(value); }
 
-qint64 integerOf(const DbValue &cell) {
-    if (cell.isNull()) {
-        return 0;
-    }
-    const QString text = cell.text().trimmed();
-    bool ok = false;
-    const qint64 value = text.toLongLong(&ok);
-    return ok ? value : static_cast<qint64>(text.toDouble());
-}
-
 QString textOf(const DbValue &cell) { return cell.isNull() ? QString() : cell.text(); }
 
 QDateTime dateOf(const DbValue &cell) { return db::SqlDialect::dateOf(cell); }
@@ -61,7 +51,7 @@ bool maxOf(db::Database *db, const QString &table, const QString &column, qint64
     }
     *out = 0;
     if (!rows.isEmpty() && !rows.first().isEmpty()) {
-        *out = integerOf(rows.first().first());
+        *out = rows.first().first().toInteger();
     }
     return true;
 }

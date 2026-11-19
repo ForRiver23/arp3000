@@ -18,26 +18,6 @@ QString sourceText(const char *text)
     return QCoreApplication::translate("CalcConfigSource", text);
 }
 
-// 数值列按文本读出，整数也可能带小数点（SQLite 的 NUMERIC）。空值或读不出时返回假。
-bool integerOf(const DbValue &cell, qint64 *out)
-{
-    if (cell.isNull()) {
-        return false;
-    }
-    bool ok = false;
-    const QString text = cell.text().trimmed();
-    *out = text.toLongLong(&ok);
-    if (ok) {
-        return true;
-    }
-    const double value = text.toDouble(&ok);
-    if (!ok) {
-        return false;
-    }
-    *out = static_cast<qint64>(value);
-    return true;
-}
-
 bool loadFunctions(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner *runner,
                    CalcLoadReport *report, QString *error)
 {
@@ -88,7 +68,7 @@ bool loadCalculations(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner
         qint64 calcId = 0;
         QByteArray lua;
         QString problem;
-        if (!integerOf(row.at(0), &calcId) || calcId <= 0) {
+        if (!row.at(0).readInteger(&calcId) || calcId <= 0) {
             problem = sourceText("编号为空或不大于 0");
         } else if (runner->hasCalculation(calcId)) {
             problem = sourceText("编号重复，保留前一行");
@@ -119,7 +99,7 @@ bool loadTargets(arp::db::Database *db, const char *table, const char *idColumn,
     for (int i = 0; i < rows.size(); ++i) {
         qint64 pointId = 0;
         qint64 calcId = 0;
-        if (!integerOf(rows.at(i).at(0), &pointId) || !integerOf(rows.at(i).at(1), &calcId)) {
+        if (!rows.at(i).at(0).readInteger(&pointId) || !rows.at(i).at(1).readInteger(&calcId)) {
             continue;
         }
         if (!runner->hasCalculation(calcId)) {

@@ -30,15 +30,6 @@ QString trLabel(const char *text) {
     return QCoreApplication::translate("arp::canvas::LabelDialog", text);
 }
 
-const CanvasElement *findElement(const CanvasSceneData &data, const QString &id) {
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == id) {
-            return &data.elements().at(i);
-        }
-    }
-    return nullptr;
-}
-
 /* 母线这类横向图元的名称缺省 16pt 粗体，与 NameLabelItem 一样按图形的宽高比判断。 */
 bool isBusKind(qint64 graId) {
     const QSizeF size =
@@ -62,7 +53,7 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
     setObjectName(QStringLiteral("label.dialog"));
     setWindowTitle(trLabel("文字属性"));
     setModal(true);
-    const CanvasElement *element = findElement(*editor->data(), elementId);
+    const CanvasElement *element = editor->data()->findElement(elementId);
     if (element != nullptr) {
         m_text = element->label;
         m_label = element->nameLabel;

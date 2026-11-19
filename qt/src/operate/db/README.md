@@ -143,7 +143,7 @@ db.queryRows(
 | `beginTransaction` / `commitTransaction` / `rollbackTransaction` | 手工事务。不支持嵌套。 |
 | `driver`、`dialect`、`libraryName`、`libraryPath`、`host`、`port`、`databaseName`、`user`、`passwordEnv` | 配置的只读信息。`dialect()` 按 `driver` 定。 |
 
-`DbValue` 的 `kind` 分 `Null`、`Text`、`Bytes`：空串是 `Text`，空二进制是 `Bytes`，二者都不是 NULL。`DbParam` 用静态函数构造：`text`、`bytes`、`integerParam`、`realParam`、`nullParam`。
+`DbValue` 的 `kind` 分 `Null`、`Text`、`Bytes`：空串是 `Text`，空二进制是 `Bytes`，二者都不是 NULL。整数列用 `toInteger(fallback)` 或 `readInteger(&out)` 读：认带空白的文本和 NUMBER 读成的「12.0」，NULL、二进制、不是数的给缺省值（原先历史存储、计算、主备同步、五防各写一个 integerOf）。`DbParam` 用静态函数构造：`text`、`bytes`、`integerParam`、`realParam`、`nullParam`。
 
 `Database` 不是线程安全的。另一个线程要连同一个库，就按宿主的 `DatabaseConfig` 另开一个 `Database`。
 

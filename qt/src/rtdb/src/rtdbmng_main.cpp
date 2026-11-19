@@ -14,6 +14,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/core/build_info.h"
+#include "arp/core/stop_signal.h"
 #include "arp/db/database.h"
 #include "arp/operate/config_watch.h"
 
@@ -32,16 +33,6 @@
 #include <limits>
 #include <string>
 
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
-
 namespace {
 
 const char kProgramName[] = "arp_rtdbmng";
@@ -57,27 +48,10 @@ void printUtf8(FILE *stream, const QString &text)
 // 停止标志。信号处理函数只能写 sig_atomic_t，所以只置位，释放由主循环做。
 volatile std::sig_atomic_t g_stop = 0;
 
-#ifdef _WIN32
-BOOL WINAPI onConsoleEvent(DWORD)
-{
-    // 控制台关闭、注销、系统关机都走这里。
-    g_stop = 1;
-    return TRUE;
-}
-#endif
-
-void onSignal(int)
+// 退出请求（arp/core/stop_signal.h）：信号、控制台关闭、注销、系统关机都走这里。
+void requestStop()
 {
     g_stop = 1;
-}
-
-void installStopHandlers()
-{
-#ifdef _WIN32
-    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
-#endif
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
 }
 
 // 运行参数。capacitySource 说明容量从哪来，打在启动输出里。
@@ -401,7 +375,7 @@ int runHost(const HostOptions &options)
                     arp::rtdb::capacityText(db.capacity()).c_str());
         std::fflush(stdout);
     }
-    installStopHandlers();
+    arp::core::installStopHandler(&requestStop);
     // 就绪之前先发布一次配置版本：随后启动的进程装配置时段头里已经有版本。
     const bool watchConfig = !options.dbConfig.isEmpty() && options.configPollMs > 0;
     ConfigVersionPoller poller(options.dbConfig);

@@ -13,15 +13,6 @@ namespace canvas {
 
 namespace {
 
-const CanvasElement *findElement(const CanvasSceneData &scene, const QString &id) {
-    for (int i = 0; i < scene.elements().size(); ++i) {
-        if (scene.elements().at(i).id == id) {
-            return &scene.elements().at(i);
-        }
-    }
-    return nullptr;
-}
-
 /* 信号描述：运行目录里库的描述优先，其次是画面里绑点时记下的名称，都没有才给表和信号号。 */
 QString signalName(const RuntimeCatalog &catalog, PointTableKind kind, qint64 id,
                    const QString &fallback) {
@@ -184,7 +175,7 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
                             const SldRefresher *refresher, const QString &elementId) {
     ElementInfo info;
     info.elementId = elementId;
-    const CanvasElement *element = findElement(scene, elementId);
+    const CanvasElement *element = scene.findElement(elementId);
     if (element == nullptr) {
         return info;
     }

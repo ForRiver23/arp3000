@@ -47,18 +47,10 @@ DbParam integerParam(const dbmodify::Nullable<qint64> &value)
     return value.isNull ? DbParam::nullParam() : DbParam::integerParam(value.value);
 }
 
-qint64 integerOf(const DbValue &cell)
-{
-    // NUMBER 列有的驱动读成「12.0」这样的文本。
-    bool ok = false;
-    const qint64 value = cell.text().toLongLong(&ok);
-    return ok ? value : static_cast<qint64>(cell.text().toDouble());
-}
-
 dbmodify::Nullable<qint64> nullableInteger(const DbValue &cell)
 {
     return cell.isNull() ? dbmodify::Nullable<qint64>::null()
-                         : dbmodify::Nullable<qint64>::from(integerOf(cell));
+                         : dbmodify::Nullable<qint64>::from(cell.toInteger());
 }
 
 dbmodify::Nullable<QString> nullableText(const DbValue &cell)
@@ -200,14 +192,14 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         dbmodify::CfgModifyIndexLogRow out;
-        out.id = integerOf(row.at(0));
-        out.indexId = integerOf(row.at(1));
+        out.id = row.at(0).toInteger();
+        out.indexId = row.at(1).toInteger();
         out.modifyTime = dateOf(row.at(2));
         out.modifyContent = nullableText(row.at(3));
-        out.saveHistory = integerOf(row.at(4));
+        out.saveHistory = row.at(4).toInteger();
         out.modifyUser = row.at(5).text();
         out.saveUser = row.at(6).text();
-        out.indexType = integerOf(row.at(7));
+        out.indexType = row.at(7).toInteger();
         snapshot->indexLogs.push_back(out);
     }
     rows.clear();
@@ -220,10 +212,10 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         dbmodify::CfgModifyLogRow out;
-        out.id = integerOf(row.at(0));
-        out.indexId = integerOf(row.at(1));
-        out.tableType = integerOf(row.at(2));
-        out.recordId = integerOf(row.at(3));
+        out.id = row.at(0).toInteger();
+        out.indexId = row.at(1).toInteger();
+        out.tableType = row.at(2).toInteger();
+        out.recordId = row.at(3).toInteger();
         out.contentBefore = nullableText(row.at(4));
         out.contentAfter = nullableText(row.at(5));
         out.res = nullableText(row.at(6));
@@ -241,14 +233,14 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         dbmodify::RtModifyOnlineRow out;
-        out.id = integerOf(row.at(0));
-        out.tableType = integerOf(row.at(1));
+        out.id = row.at(0).toInteger();
+        out.tableType = row.at(1).toInteger();
         out.tableName = nullableText(row.at(2));
-        out.recordId = integerOf(row.at(3));
+        out.recordId = row.at(3).toInteger();
         out.modifyTime = nullableDate(row.at(4));
-        out.updateDbVersion = integerOf(row.at(5));
-        out.modifyType = integerOf(row.at(6));
-        out.dbType = integerOf(row.at(7));
+        out.updateDbVersion = row.at(5).toInteger();
+        out.modifyType = row.at(6).toInteger();
+        out.dbType = row.at(7).toInteger();
         snapshot->currentVersion = std::max(snapshot->currentVersion, out.updateDbVersion);
         snapshot->onlineRows.push_back(out);
     }
@@ -262,7 +254,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     for (int i = 0; i < rows.size(); ++i) {
         const DbRow &row = rows.at(i);
         dbmodify::TableModifyTimeRow out;
-        out.tableId = integerOf(row.at(0));
+        out.tableId = row.at(0).toInteger();
         out.tableName = nullableText(row.at(1));
         out.modifyTime = nullableDate(row.at(2));
         snapshot->tableModifyTimes.push_back(out);
@@ -278,7 +270,7 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     if (!rows.isEmpty()) {
         const DbRow &row = rows.at(0);
         dbmodify::DbModifyVersionRow out;
-        out.id = integerOf(row.at(0));
+        out.id = row.at(0).toInteger();
         out.modifyFlag = nullableInteger(row.at(1));
         out.dbVersion = nullableDate(row.at(2));
         out.modifyResult = nullableInteger(row.at(3));
@@ -373,7 +365,7 @@ bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
                         QList<DbParam>(), &rows, error)) {
         return false;
     }
-    *maxVersion = rows.isEmpty() || rows.at(0).at(0).isNull() ? 0 : integerOf(rows.at(0).at(0));
+    *maxVersion = rows.isEmpty() ? 0 : rows.at(0).at(0).toInteger();
     return true;
 }
 

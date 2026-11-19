@@ -1,7 +1,7 @@
 #include "unit_model.h"
 
 #include "arp/studio/schema.h"
-#include "csv_text.h"
+#include "arp/ui/csv_text.h"
 #include "studio_ui.h"
 
 #include <QFile>
@@ -150,12 +150,12 @@ bool writeUnitModelFile(const QString &path, const RecordRow &model,
     QTextStream out(&file);
     out.setCodec("UTF-8");
     out << kFileHeader << '\n' << kModelSection << '\n';
-    out << csvLine(columnNames(*modelDef)) << '\n';
-    out << csvLine(QStringList(model.toList())) << '\n';
+    out << arp::ui::csvLine(columnNames(*modelDef)) << '\n';
+    out << arp::ui::csvLine(QStringList(model.toList())) << '\n';
     out << kPointSection << '\n';
-    out << csvLine(columnNames(pointDef)) << '\n';
+    out << arp::ui::csvLine(columnNames(pointDef)) << '\n';
     for (int i = 0; i < points.size(); ++i) {
-        out << csvLine(QStringList(points.at(i).toList())) << '\n';
+        out << arp::ui::csvLine(QStringList(points.at(i).toList())) << '\n';
     }
     out.flush();
     if (!file.commit()) {
@@ -202,7 +202,7 @@ bool readUnitModelFile(const QString &path, UnitModelFile *out, QString *error) 
             continue;
         }
         QStringList fields;
-        if (section == Section::None || !splitCsvLine(line, &fields)) {
+        if (section == Section::None || !arp::ui::splitCsvLine(line, &fields)) {
             setError(error, StudioUi::tr("第 %1 行格式不对").arg(lineNo));
             return false;
         }

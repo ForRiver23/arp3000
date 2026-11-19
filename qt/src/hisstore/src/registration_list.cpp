@@ -9,19 +9,6 @@ namespace hisstore {
 
 namespace {
 
-qint64 integerOf(const DbValue &value) {
-    if (value.isNull()) {
-        return 0;
-    }
-    bool ok = false;
-    const qint64 number = value.text().toLongLong(&ok);
-    if (ok) {
-        return number;
-    }
-    const double real = value.text().toDouble(&ok);
-    return ok ? static_cast<qint64>(real) : 0;
-}
-
 QString textOf(const DbValue &value) {
     return value.isNull() ? QString() : value.text().trimmed();
 }
@@ -51,12 +38,12 @@ bool RegistrationList::load(arp::db::Database *db, QString *error) {
             continue;
         }
         acquire::HTDAYSTORE item;
-        item.ID = integerOf(row.at(0));
-        item.SIGTYPE = integerOf(row.at(1));
-        item.SIGID = integerOf(row.at(2));
+        item.ID = row.at(0).toInteger();
+        item.SIGTYPE = row.at(1).toInteger();
+        item.SIGID = row.at(2).toInteger();
         item.SIGNAME = textOf(row.at(3));
-        item.STOREMODE = integerOf(row.at(4));
-        item.STOREPERIOD = integerOf(row.at(5));
+        item.STOREMODE = row.at(4).toInteger();
+        item.STOREPERIOD = row.at(5).toInteger();
         item.SITENAME = textOf(row.at(6));
         item.BAYNAME = textOf(row.at(7));
         item.EQUIPNAME = textOf(row.at(8));

@@ -30,6 +30,7 @@ add_library(arp_ui STATIC
     src/user_directory.cpp
     src/page_registry.cpp
     src/widgets.cpp
+    src/csv_text.cpp
     src/login_dialog.cpp
     include/arp/ui/session_publisher.h
     include/arp/ui/session_subscriber.h

@@ -4,50 +4,18 @@
 #include "calc_process.h"
 
 #include "arp/core/build_info.h"
+#include "arp/core/stop_signal.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QStringList>
 
-#include <csignal>
 #include <cstdio>
-
-#ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 
 namespace {
 
 const char kProgramName[] = "arp_rtcalc";
-
-#ifdef _WIN32
-BOOL WINAPI onConsoleEvent(DWORD)
-{
-    arp::scada::CalcProcess::requestStop();
-    return TRUE;
-}
-#endif
-
-void onSignal(int)
-{
-    arp::scada::CalcProcess::requestStop();
-}
-
-void installStopHandlers()
-{
-#ifdef _WIN32
-    SetConsoleCtrlHandler(onConsoleEvent, TRUE);
-#endif
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
-}
 
 // QCommandLineParser::showHelp 按本地编码写出，中文会乱码。这里自己按 UTF-8 写。
 void printUtf8(FILE *stream, const QString &text)
@@ -137,7 +105,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    installStopHandlers();
+    arp::core::installStopHandler(&arp::scada::CalcProcess::requestStop);
     arp::scada::CalcProcess process(options);
     return process.run();
 }

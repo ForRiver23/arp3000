@@ -32,6 +32,28 @@
   - 控件的「遥控性质」按本系统的遥控方式显示（监护遥控 / 禁止遥控），NS3000 原意待现场确认（docs/ui/sld-runtime.md 8.2）。
   - `canvas_palette` 自检在整树并行跑时失败过一次，单独重跑 4 次都过，没查到原因，再出现时取输出看。
 
+## 〇⁗、重复实现的检查（2026-11-19，用户「检查代码质量是否可以将部分重复实现方法改造成公共方法或者库文件」）
+
+按函数体在 `qt/src` 里找跨文件完全相同的实现（5 行以上），再看同名的文件内小工具。
+
+- **已经并成公共的**：
+  - 图元摆放几何（旋转、翻转、缩放的变换和端子位置）：编辑场景、运行场景、电压识别三份 → `arp_canvas` 的 `element_geometry.h`。
+  - 按 id 找图元：画布模块 5 个文件各一个 `findElement` → `CanvasSceneData::findElement`。
+  - 数据库结果值读整数：历史存储、计算、主备同步（两处）、五防各一个 `integerOf`，历史查询的 `longOf` → `DbValue::toInteger`、`readInteger`。
+  - 导出用的 CSV 字段：历史查询、报表、点核对、通讯监视记录、组态 5 份 → `arp_ui` 的 `csv_text.h`（组态原来的 `csv_text` 搬过去）。
+  - 守护进程的退出信号：arp_rtdbmng、arp_scada、arp_rtcalc、arp_hisstore 各一份 → `arp_core` 的 `stop_signal.h`。
+  - 选择窗的树筛选：选点窗、选设备窗 → `arp::ui::TreeFilter`。
+- **看过、留着不并的**：
+  - `scrubPassword` 两份：一份在 `arp_db`，一份在驱动插件（单独的动态库，经 C 接口），跨了插件边界。
+  - 表格模型的 `rowCount`、`columnCount`、`flags`：Qt 模型的样板，各模型的列不同。
+  - 导入的 `CsvParser::splitCsvLine`：会去掉字段两端空白，语义与导出的不同。
+  - 历史查询、报表的选点窗筛选：还按类型、勾选状态筛，不是同一个逻辑。
+- **还可以并、没做的**（量大或跨多个分道，等用户定）：
+  - 自检的小工具：`expect`、`errorStream`、`pumpUntil`、`expectTrue`、`expectEq`、`waitUntil` 在四十多个自检程序里各写一份；性能自检的 `steadyNs`、`formatNs`、`percentiles` 在实时库和 SCADA 两份。可以做一个只给自检用的头文件库（如 `arp/test/check.h`）。
+  - 几个 Qt 产品程序 `main` 里的 `printUtf8`、`printError`、`takeValue`、`parseSize`：可以并进 `arp_core_runtime`，与 `arp_core` 的 `Cli` 对齐。
+  - Modbus RTU、TCP 两套会话的 `stamp`、端口通道的 `onControlTimer`；主备同步的 `putU64` 两份；通讯监视与登录通道的 `channelName`。
+  - 粘贴时的新号 `nextIdWithPrefix` 每次扫全部 id，粘贴几千个图元是平方级。
+
 ## 〇″、当前状态与剩余工作（2026-11-17）
 
 - 基线 `lane/l6-ui` = `main`，整树 145 项 ctest 全过；CI 三个作业（Linux、Linux 演示、Windows MSVC）全绿，Linux 作业另连

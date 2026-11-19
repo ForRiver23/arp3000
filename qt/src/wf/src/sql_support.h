@@ -25,8 +25,7 @@ DbParam dateParam(const QDateTime &when);
 DbParam textParam(const QString &text);
 DbParam integerParam(qint64 value);
 
-// 读出：NULL 读成 0、空串、无效时间。NUMBER 有的驱动读成「12.0」。
-qint64 integerOf(const DbValue &cell);
+// 读出：NULL 读成空串、无效时间。整数用 DbValue::toInteger（NULL 读成 0，「12.0」按 12）。
 QString textOf(const DbValue &cell);
 QDateTime dateOf(const DbValue &cell);
 
@@ -35,7 +34,7 @@ class Cells {
 public:
     explicit Cells(const DbRow &row) : m_row(row), m_at(0) {}
 
-    qint64 integer() { return integerOf(next()); }
+    qint64 integer() { return next().toInteger(); }
     QString text() { return textOf(next()); }
     QDateTime date() { return dateOf(next()); }
 

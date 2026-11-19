@@ -8,6 +8,8 @@
 #include <QPushButton>
 #include <QTableView>
 
+class QTreeWidget;
+class QTreeWidgetItem;
 class QVBoxLayout;
 
 namespace arp {
@@ -88,6 +90,16 @@ public:
     static void information(QWidget *parent, const QString &title, const QString &text);
     /* 「确定 / 取消」二选一，缺省按钮是取消。按了确定返回 true。 */
     static bool confirm(QWidget *parent, const QString &title, const QString &text);
+};
+
+/* 选择窗里的树按搜索框筛选：只看叶子的文字（不分大小写），找到的叶子连同上层留着，其余藏起来；
+ * 搜索字非空时全部展开。选点窗、选设备窗共用（原先各写一份）。 */
+class TreeFilter {
+public:
+    static void apply(QTreeWidget *tree, const QString &needle);
+
+private:
+    static bool filterItem(QTreeWidgetItem *item, const QString &needle);
 };
 
 } // namespace ui

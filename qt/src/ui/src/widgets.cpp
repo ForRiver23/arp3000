@@ -13,6 +13,7 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QResizeEvent>
+#include <QTreeWidget>
 #include <QCoreApplication>
 
 namespace arp {
@@ -201,6 +202,28 @@ bool Notice::confirm(QWidget *parent, const QString &title, const QString &text)
     box.setDefaultButton(cancel);
     box.exec();
     return box.clickedButton() == ok;
+}
+
+bool TreeFilter::filterItem(QTreeWidgetItem *item, const QString &needle)
+{
+    bool any = false;
+    for (int i = 0; i < item->childCount(); ++i) {
+        any = filterItem(item->child(i), needle) || any;
+    }
+    const bool match = item->childCount() == 0
+                       && (needle.isEmpty() || item->text(0).contains(needle, Qt::CaseInsensitive));
+    item->setHidden(!(match || any));
+    return match || any;
+}
+
+void TreeFilter::apply(QTreeWidget *tree, const QString &needle)
+{
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        filterItem(tree->topLevelItem(i), needle);
+    }
+    if (!needle.isEmpty()) {
+        tree->expandAll();
+    }
 }
 
 } // namespace ui

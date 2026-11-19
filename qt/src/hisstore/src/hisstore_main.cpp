@@ -19,6 +19,7 @@
 #include "arp/db/database.h"
 
 #include "arp/core/build_info.h"
+#include "arp/core/stop_signal.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -51,7 +52,9 @@ const qint64 kMsPerDay = 86400000;
 
 volatile std::sig_atomic_t g_stopRequested = 0;
 
-void onSignal(int) {
+// 退出请求（arp/core/stop_signal.h）：SIGINT、SIGTERM，Windows 上 arp_launcher 停进程发的
+// CTRL_BREAK_EVENT 等控制台事件。
+void requestStop() {
     g_stopRequested = 1;
 }
 
@@ -418,13 +421,8 @@ int runHisstore(const Options &options) {
 
 int main(int argc, char *argv[]) {
     QCoreApplication app(argc, argv);
-    std::signal(SIGINT, arp::hisstore::onSignal);
-    std::signal(SIGTERM, arp::hisstore::onSignal);
-#ifdef SIGBREAK
-    // Windows：arp_launcher 停进程发的是 CTRL_BREAK_EVENT，C 运行库把它转成 SIGBREAK；
-    // 不接的话进程被直接结束，内存里的数据来不及写。
-    std::signal(SIGBREAK, arp::hisstore::onSignal);
-#endif
+    // 不接退出请求的话进程被直接结束，内存里的数据来不及写。
+    arp::core::installStopHandler(&arp::hisstore::requestStop);
 
     arp::hisstore::Options options;
     bool exitNow = false;

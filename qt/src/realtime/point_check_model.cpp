@@ -1,5 +1,7 @@
 #include "point_check_model.h"
 
+#include "arp/ui/csv_text.h"
+
 #include "memory_store.h"
 #include "realtime_table_model.h"
 
@@ -48,18 +50,6 @@ bool isCheckKind(int tableKind)
 qint64 rowKey(int tableKind, int row)
 {
     return (static_cast<qint64>(tableKind) << 32) | static_cast<quint32>(row);
-}
-
-// CSV 一格：有逗号、引号、换行时加引号，引号写两遍。
-QString csvField(const QString &text)
-{
-    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"'))
-        && !text.contains(QLatin1Char('\n')) && !text.contains(QLatin1Char('\r'))) {
-        return text;
-    }
-    QString quoted = text;
-    quoted.replace(QLatin1String("\""), QLatin1String("\"\""));
-    return QLatin1Char('"') + quoted + QLatin1Char('"');
 }
 
 } // namespace
@@ -332,12 +322,12 @@ bool PointCheckModel::exportCsv(const QString &path, QString *error) const
     const QString device = deviceTitle(m_device);
     for (int row = 0; row < m_entries.size(); ++row) {
         QStringList fields;
-        fields << csvField(device);
+        fields << arp::ui::csvField(device);
         for (int column = 0; column < ColumnCount; ++column) {
             if (column == ColumnDone) {
                 fields << (isDone(m_entries.at(row)) ? tr("是") : tr("否"));
             } else {
-                fields << csvField(text(row, column));
+                fields << arp::ui::csvField(text(row, column));
             }
         }
         lines << fields.join(QLatin1Char(','));

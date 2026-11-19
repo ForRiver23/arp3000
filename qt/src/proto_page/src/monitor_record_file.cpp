@@ -1,6 +1,7 @@
 #include "arp/proto_page/monitor_record_file.h"
 
 #include "arp/proto_page/proto_page_ui.h"
+#include "arp/ui/csv_text.h"
 
 #include <QFile>
 #include <QFileInfo>
@@ -24,16 +25,6 @@ QString oneLine(const QString &text) {
     line.replace(QLatin1Char('\r'), QLatin1Char(' '));
     line.replace(QLatin1Char('\n'), QLatin1Char(' '));
     return line;
-}
-
-QString csvField(const QString &text) {
-    if (!text.contains(QLatin1Char(',')) && !text.contains(QLatin1Char('"')) &&
-        !text.contains(QLatin1Char('\n')) && !text.contains(QLatin1Char('\r'))) {
-        return text;
-    }
-    QString quoted = text;
-    quoted.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-    return QLatin1Char('"') + quoted + QLatin1Char('"');
 }
 
 bool openForWrite(QFile *file, QString *error) {
@@ -144,7 +135,7 @@ bool MonitorRecordFile::writeCsv(const QString &path, const MonitorRecordList &r
                << ProtoPageUi::categoryText(record.category) << ProtoPageUi::parseText(record)
                << QString::number(record.raw.size()) << formatHexText(record.raw);
         for (int f = 0; f < fields.size(); ++f) {
-            fields[f] = csvField(fields.at(f));
+            fields[f] = arp::ui::csvField(fields.at(f));
         }
         out << fields.join(QLatin1Char(',')) << "\r\n";
     }

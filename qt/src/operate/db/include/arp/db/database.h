@@ -44,6 +44,11 @@ struct DbValue {
     bool isBytes() const;
     QString text() const;
     QByteArray bytes() const;
+    /* 整数列的值：NULL 或不是数时给 fallback。有的驱动把 NUMBER 读成「12.0」这样的文本，
+     * 这时按小数取整。原先各模块各写一个 integerOf。 */
+    qint64 toInteger(qint64 fallback = 0) const;
+    /* 同 toInteger，读得出数时写 *out 并返回 true；NULL 或不是数时 *out 不动、返回 false。 */
+    bool readInteger(qint64 *out) const;
 
     static DbValue nullValue();
     static DbValue textValue(const QString &value);

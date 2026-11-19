@@ -214,6 +214,9 @@ public:
     const CanvasPictureProps &props() const { return props_; }
     CanvasPictureProps &props() { return props_; }
 
+    /* id 对应的图元；没有时返回空指针。原先编辑场景、属性窗、文字属性窗等各写一个 findElement。 */
+    CanvasElement *findElement(const QString &id);
+    const CanvasElement *findElement(const QString &id) const;
     PointBinding *bindingForElement(const QString &elementId);
     const PointBinding *bindingForElement(const QString &elementId) const;
 

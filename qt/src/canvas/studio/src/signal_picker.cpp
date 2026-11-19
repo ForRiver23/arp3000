@@ -2,6 +2,7 @@
 
 #include "arp/studio/studio_store.h"
 #include "arp/ui/metrics.h"
+#include "arp/ui/widgets.h"
 
 #include <QCoreApplication>
 #include <QDialogButtonBox>
@@ -81,7 +82,8 @@ SignalPickerDialog::SignalPickerDialog(const arp::studio::StudioStore *store,
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    connect(m_search, &QLineEdit::textChanged, this, [this]() { applyFilter(); });
+    connect(m_search, &QLineEdit::textChanged, this,
+            [this](const QString &text) { arp::ui::TreeFilter::apply(m_tree, text.trimmed()); });
     connect(m_tree, &QTreeWidget::currentItemChanged, this,
             [this](QTreeWidgetItem *item, QTreeWidgetItem *) {
                 m_ok->setEnabled(item != nullptr && item->data(0, kSignalRole).toLongLong() > 0);
@@ -172,27 +174,6 @@ void SignalPickerDialog::fill(const arp::studio::StudioStore *store,
         }
     }
     m_tree->expandToDepth(2);
-}
-
-bool SignalPickerDialog::filterItem(QTreeWidgetItem *item, const QString &needle) {
-    bool any = false;
-    for (int i = 0; i < item->childCount(); ++i) {
-        any = filterItem(item->child(i), needle) || any;
-    }
-    const bool match = item->childCount() == 0 &&
-                       (needle.isEmpty() || item->text(0).contains(needle, Qt::CaseInsensitive));
-    item->setHidden(!(match || any));
-    return match || any;
-}
-
-void SignalPickerDialog::applyFilter() {
-    const QString needle = m_search->text().trimmed();
-    for (int i = 0; i < m_tree->topLevelItemCount(); ++i) {
-        filterItem(m_tree->topLevelItem(i), needle);
-    }
-    if (!needle.isEmpty()) {
-        m_tree->expandAll();
-    }
 }
 
 bool SignalPickerDialog::selected(PointTableKind *kind, qint64 *signalId) const {

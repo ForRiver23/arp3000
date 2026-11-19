@@ -30,6 +30,8 @@
 | 高 DPI | 建 `QApplication` 前调 `Metrics::prepareHighDpi()`：按系统缩放原样缩放（125% 就是 1.25 倍，150% 就是 1.5 倍） | 各自设 `AA_EnableHighDpiScaling`；Qt 5 缺省取整，150% 会按 200% 画 |
 | 尺寸 | 按字体量（`fontMetrics`、`Metrics`），弹出窗口不超出屏幕 | 给文字控件写死像素宽度（`setMaximumWidth(72)` 之类） |
 | 确认框 | `Notice::confirm` | 各写一个 `QMessageBox::question` |
+| 选择窗的树筛选 | `TreeFilter::apply` | 选点窗、选设备窗各写一个 filterItem |
+| 导出用的 CSV 文本 | `arp/ui/csv_text.h`（`csvField`、`csvLine`、`splitCsvLine`） | 历史查询、报表、点核对、通讯监视记录、组态各写一个 csvField |
 | 版面检查 | `LayoutAudit::findProblems(window, screen)`；程序加 `--layout-check <宽x高>`，CMake 里 `arp_ui_add_layout_tests(<模块> <目标>)` 注册 1k/2k 各缩放的 ctest | 只靠截图目测 |
 
 ## 公开接口
@@ -50,6 +52,9 @@
 - `Role` / `Session`：匿名、监视、值班员、维护四个角色，`Session::allows(required)` 判断页面是否可见或可创建。
 - `UserDirectory`：用户目录接口，只定义接口。内存样例实现在 `arp_client`，接入配置库后换成数据库实现。
 - `PageSpec` / `PageRegistry`：挂页接口。页面 id 用点分小写，如 `sld.main`。
+- `TreeFilter::apply(tree, needle)`：选择窗的树按搜索框筛选，只看叶子的文字（不分大小写），找到的叶子连同上层留着，搜索字非空时全部展开。
+- `csv_text.h`：导出表格的 CSV 字段、行和拆行（含逗号、引号、回车、换行的字段加引号，引号写两遍）。
+- 下拉框弹出成有行数上限的下拉列表（`Style` 的 `SH_ComboBox_Popup` 为假）：Fusion 原来的菜单式弹出把所有条目一次摆开，几百个字体名铺满整屏。
 - `DataTable`、`CommandButton`（主操作 / 次要 / 撤销）、`StatusLabel`、`WrapLabel`、`Panel`、`Notice`（提示、警告、确定 / 取消确认）：公共控件。`DataTable::fitColumns(view, minChars, maxChars)` 让表格列宽按内容展开，多余的宽度留空，不把最后一列拉满（用户 2026-11-17 要求「列宽应该按需展开，多余部分允许空白」）。
 - `LoginDialog`、`SessionPublisher` / `SessionSubscriber`：共享登录窗和运行程序到组态工具的登录共享通道。
 - `QtTranslation`：Qt 自带对话框（选颜色、选文件、「确定」「取消」、输入框的右键菜单）的中文译文，`install(app)` / `remove(app)`，见下节。

@@ -2,11 +2,11 @@
 
 #include "arp/ui/metrics.h"
 #include "arp/ui/widgets.h"
-#include "csv_text.h"
 #include "arp/studio/record_buffer.h"
 #include "record_dialog.h"
 #include "record_model.h"
 #include "arp/studio/schema.h"
+#include "arp/ui/csv_text.h"
 #include "studio_ui.h"
 
 #include <QAbstractItemView>
@@ -228,13 +228,13 @@ bool RecordGrid::exportCsv(const QString &path, QString *error) const {
     out.setCodec("UTF-8");
     QStringList header;
     for (int s = 0; s < m_model->columnCount(); ++s) {
-        header.append(csvField(m_model->columnName(s)));
+        header.append(arp::ui::csvField(m_model->columnName(s)));
     }
     out << header.join(QLatin1Char(',')) << '\n';
     for (int r = 0; r < m_proxy->rowCount(); ++r) {
         QStringList fields;
         for (int s = 0; s < m_proxy->columnCount(); ++s) {
-            fields.append(csvField(m_proxy->index(r, s).data(Qt::EditRole).toString()));
+            fields.append(arp::ui::csvField(m_proxy->index(r, s).data(Qt::EditRole).toString()));
         }
         out << fields.join(QLatin1Char(',')) << '\n';
     }

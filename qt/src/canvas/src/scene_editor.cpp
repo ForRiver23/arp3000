@@ -8,20 +8,6 @@
 namespace arp {
 namespace canvas {
 
-namespace {
-
-const CanvasElement *findElement(const CanvasSceneData &data, const QString &id)
-{
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == id) {
-            return &data.elements().at(i);
-        }
-    }
-    return 0;
-}
-
-} // namespace
-
 SceneEditor::SceneEditor(CanvasSceneData *data, QObject *parent)
     : QObject(parent),
       m_data(data),
@@ -269,7 +255,7 @@ bool SceneEditor::bindPoint(const QString &elementId, const PointBinding &bindin
     if (m_data == 0) {
         return false;
     }
-    const CanvasElement *element = findElement(*m_data, elementId);
+    const CanvasElement *element = m_data->findElement(elementId);
     if (element == 0) {
         if (reason != 0) {
             *reason = tr("图元不存在");
@@ -293,7 +279,7 @@ bool SceneEditor::bindPoint(const QString &elementId, const PointBinding &bindin
 bool SceneEditor::clearBinding(const QString &elementId)
 {
     return runEdit(tr("清除绑定"), [elementId](CanvasSceneData &d) -> int {
-        const CanvasElement *element = findElement(d, elementId);
+        const CanvasElement *element = d.findElement(elementId);
         if (element == 0 || !isEditable(d, *element) || d.bindingForElement(elementId) == 0) {
             return 0;
         }
@@ -309,7 +295,7 @@ bool SceneEditor::setDecisionSignal(const QString &elementId,
     PointBinding bound = binding;
     bound.elementId = elementId;
     return runEdit(tr("设置决策信号"), [elementId, decision, bound](CanvasSceneData &d) -> int {
-        const CanvasElement *element = findElement(d, elementId);
+        const CanvasElement *element = d.findElement(elementId);
         if (element == 0 || !isEditable(d, *element)) {
             return 0;
         }

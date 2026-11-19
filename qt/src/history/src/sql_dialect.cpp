@@ -31,16 +31,7 @@ QString SqlDialect::textOf(const DbValue &value) {
 }
 
 qint64 SqlDialect::longOf(const DbValue &value, qint64 fallback) {
-    if (value.isNull()) {
-        return fallback;
-    }
-    bool ok = false;
-    const qint64 number = value.text().toLongLong(&ok);
-    if (ok) {
-        return number;
-    }
-    const double real = value.text().toDouble(&ok);
-    return ok ? static_cast<qint64>(real) : fallback;
+    return value.toInteger(fallback);
 }
 
 double SqlDialect::doubleOf(const DbValue &value, bool *ok) {
