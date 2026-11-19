@@ -3,6 +3,7 @@
 #include "arp/canvas/chart_data_service.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/template_repository.h"
+#include "arp/canvas/line_attach.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
@@ -252,10 +253,13 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     }
     m_editor = new SceneEditor(&m_document.sceneData(), this);
     m_editor->setGridStep(m_document.sceneData().props().gridStep);
-    // 每次修改后按接线重新识别「自动」图元的电压等级，结果与修改同在一条撤销记录里。
+    // 每次修改后吸附在端子上的线跟到端子上，再按接线重新识别「自动」图元的电压等级，结果与修改
+    // 同在一条撤销记录里。
     m_equipVoltages = m_catalog->equipVoltages();
-    m_editor->setAfterEdit(
-        [this](CanvasSceneData &d) -> int { return applyInferredVoltages(d, m_equipVoltages); });
+    m_editor->setAfterEdit([this](CanvasSceneData &d) -> int {
+        const int followed = followLineAttachments(d).size();
+        return followed + applyInferredVoltages(d, m_equipVoltages);
+    });
     m_scene = new EditorScene(&m_document, m_editor, this);
     m_view = new EditorView(m_scene, this);
     m_hRuler = new RulerBar(Qt::Horizontal, m_view, this);

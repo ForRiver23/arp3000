@@ -3,6 +3,7 @@
 #include "wiring_route.h"
 
 #include "arp/canvas/control_action.h"
+#include "arp/canvas/element_geometry.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/shape_item.h"
 #include "arp/symbols/symbol_kind_info.h"
@@ -94,22 +95,6 @@ const int kAnimationMs = 100;
 const qint64 kCurveRealtimeGraId = 3001;
 const qint64 kCurveHistGraId = 3002;
 const qint64 kCurveStatGraId = 3003;
-
-/* 图元的旋转、翻转和缩放（宽高改过的按它与图形尺寸之比；基本图形按自己的宽高画，不缩放），绕图形中心。编辑画面另由编辑场景按同样的
- * 算法设置；运行画面靠这里，与编辑时画得一样。 */
-QTransform elementTransform(const CanvasElement &element, const QRectF &rect, bool scaled = true) {
-    const bool sizedX = scaled && element.width > 0.0 && rect.width() > 0.0;
-    const bool sizedY = scaled && element.height > 0.0 && rect.height() > 0.0;
-    const qreal sx = sizedX ? element.width / rect.width() : 1.0;
-    const qreal sy = sizedY ? element.height / rect.height() : 1.0;
-    const QPointF c = rect.center();
-    QTransform t;
-    t.translate(c.x(), c.y());
-    t.rotate(element.rotation);
-    t.scale((element.flipX ? -1.0 : 1.0) * sx, (element.flipY ? -1.0 : 1.0) * sy);
-    t.translate(-c.x(), -c.y());
-    return t;
-}
 
 // 「系统时间」控件显示的时刻。
 QString systemTimeText() {

@@ -17,11 +17,13 @@ namespace canvas {
 class CanvasDocument;
 class SceneEditor;
 class ResizeHandle;
+class ShapeItem;
 
 /*
  * 组态工具的画面编辑场景。图元的绘制沿用 WiringScene（黑底，docs/ui/studio-frame.md），
  * 在此之上：按 CanvasElement 的旋转、翻转、宽高摆图元；按图层显示、锁定；画基本图形（@shape:）；
- * 网格与吸附；选中一个图元时显示八个控制点缩放。所有修改经 SceneEditor 入撤销栈：
+ * 网格与吸附；选中一个图元时显示八个控制点缩放；选中一根直线、折线时首末端点各一个圆点，拖到图元
+ * 端子附近就吸上去，以后图元挪动时线跟着走（line_attach.h）。所有修改经 SceneEditor 入撤销栈：
  * 拖动和连线过程中直接改数据（连线跟手），松开时把拖动前后的整份画面作为一条命令。
  */
 class EditorScene : public WiringScene {
@@ -60,6 +62,11 @@ public:
     void beginResize(int handle);
     void dragResize(const QPointF &scenePos);
     void endResize();
+    /* 直线、折线端点拖动（由端点圆点调用）：end 0 是首端、1 是末端。拖到端子附近吸上去，
+     * 松开时连同吸附关系作为一条撤销记录。 */
+    void beginEndpointDrag(int end);
+    void dragEndpoint(const QPointF &scenePos);
+    void endEndpointDrag();
 
     /* scenePos 处最上面的图元，没有图元时为空。 */
     QString elementIdAt(const QPointF &scenePos) const;
@@ -93,6 +100,11 @@ private:
     void decorate();
     void updateHandles();
     void placeHandles();
+    /* 拖动图元时吸附在它端子上的线跟着走（就地改图形，不整幅重建）。 */
+    void followAttachedLines();
+    /* 整根拖开的线：吸附的图元没跟着一起拖的，那一端不再吸附。 */
+    void detachMovedLines();
+    ShapeItem *shapeItemOf(const QString &id) const;
     QRectF resizeTarget(const QPointF &scenePos) const;
 
     CanvasDocument *m_document;
@@ -108,6 +120,11 @@ private:
     int m_resizeHandle;
     QRectF m_resizeStart;
     QGraphicsRectItem *m_resizeBand;
+    // 直线、折线的端点圆点，正在拖的线和哪一端（-1 没在拖），拖图元时线跟上是否已排上。
+    QList<QGraphicsItem *> m_endHandles;
+    QString m_endpointId;
+    int m_endpointEnd;
+    bool m_followPending;
     bool m_rebuilding;
 };
 

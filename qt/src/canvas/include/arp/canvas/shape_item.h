@@ -41,6 +41,8 @@ public:
     void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override;
 
     void setRuntime(bool runtime);
+    /* 换成新的图形数据（编辑时拖端点、线跟着端子走时就地更新，不整幅重建）。 */
+    void setElement(const CanvasElement &element);
     bool isRuntime() const { return m_runtime; }
     /* 运行时代替图元文字显示的字（「系统时间」控件的当前时刻）；空串表示照图元文字。 */
     void setDisplayText(const QString &text);

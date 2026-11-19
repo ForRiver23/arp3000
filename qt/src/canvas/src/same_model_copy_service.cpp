@@ -577,6 +577,20 @@ bool SameModelCopyService::applyCopy(CanvasDocument *document,
         data.wires().append(wire);
     }
 
+    // 吸附在端子上的直线、折线：跟着一起复制的图元换成新号，没一起复制的去掉这一端的吸附。
+    QSet<QString> copied;
+    for (QMap<QString, QString>::const_iterator it = idMap.constBegin(); it != idMap.constEnd();
+         ++it) {
+        copied.insert(it.value());
+    }
+    for (int i = 0; i < data.elements().size(); ++i) {
+        CanvasElement &copy = data.elements()[i];
+        if (copied.contains(copy.id)) {
+            copy.startElementId = idMap.value(copy.startElementId);
+            copy.endElementId = idMap.value(copy.endElementId);
+        }
+    }
+
     if (idMap.isEmpty()) {
         if (error != 0) {
             *error = canvasTr("未粘贴图元；被跳过的行见预览");

@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 20;
+const quint32 CanvasSceneData::kFormatVersion = 21;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -281,6 +281,14 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
         if (version >= 20) {
             stream >> element.auxYcId >> element.fullScale;
         }
+        // 第 21 版加直线、折线端点吸附的图元和端子号。
+        if (version >= 21) {
+            qint32 startPort = 0;
+            qint32 endPort = 0;
+            stream >> element.startElementId >> startPort >> element.endElementId >> endPort;
+            element.startPort = startPort;
+            element.endPort = endPort;
+        }
         elements_.append(element);
     }
 
@@ -396,6 +404,8 @@ QByteArray CanvasSceneData::toQtContent() const
                << static_cast<qint32>(element.windingLow);
         stream << element.netAYxId << element.netBYxId << element.netModel;
         stream << element.auxYcId << element.fullScale;
+        stream << element.startElementId << static_cast<qint32>(element.startPort)
+               << element.endElementId << static_cast<qint32>(element.endPort);
     }
 
     stream << static_cast<qint32>(wires_.size());

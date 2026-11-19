@@ -1,5 +1,7 @@
 #include "arp/canvas/canvas_scene_data.h"
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/element_geometry.h"
+#include "arp/canvas/line_attach.h"
 #include "arp/canvas/same_model_copy_service.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_db_session.h"
@@ -11,6 +13,7 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QDataStream>
+#include <QLineF>
 #include <QTextStream>
 #include <QUndoStack>
 
@@ -833,6 +836,83 @@ void testControlChannels()
            QStringLiteral("其余图元不分通道"));
 }
 
+/* 线条吸附端子（用户 2026-11-19「工具栏创建的线条…像连线一样跟元件走」）：第 21 版存读两端的图元和
+ * 端子号；图元挪动、旋转后吸附的端点跟到端子上，另一端不动；图元删了去掉吸附、线留着；连同图元
+ * 一起复制粘贴时吸附换成新图元，只贴线时去掉吸附。 */
+void testLineAttach()
+{
+    CanvasSceneData d;
+    d.ensureDefaultLayers();
+    CanvasElement breaker;
+    breaker.id = QStringLiteral("CB");
+    breaker.layerId = d.layers().first().id;
+    breaker.graId = arp::symbols::SymbolKindBreaker;
+    breaker.x = 200.0;
+    breaker.y = 100.0;
+    d.elements().append(breaker);
+    CanvasElement line;
+    line.id = QStringLiteral("L");
+    line.layerId = d.layers().first().id;
+    line.kind = QString::fromLatin1(kShapeKindPrefix) + QStringLiteral("line");
+    line.x = 0.0;
+    line.y = 0.0;
+    line.points << QPointF(0.0, 0.0) << QPointF(50.0, 0.0);
+    line.endElementId = QStringLiteral("CB");
+    line.endPort = 0;
+    d.elements().append(line);
+
+    QString error;
+    CanvasSceneData loaded;
+    expect(loaded.loadFromQtContent(d.toQtContent(), &error) &&
+               loaded.elements().at(1).endElementId == QStringLiteral("CB") &&
+               loaded.elements().at(1).endPort == 0 &&
+               loaded.elements().at(1).startElementId.isEmpty(),
+           QStringLiteral("第 21 版：线条两端吸附的图元和端子号读回"));
+
+    const auto vertices = [&d]() { return lineVertices(d.elements().at(1)); };
+    const auto terminal = [&d](int port) {
+        return elementTerminals(d.elements().at(0)).value(port);
+    };
+    expect(followLineAttachments(d) == QStringList() << QStringLiteral("L") &&
+               QLineF(vertices().last(), terminal(0)).length() < 0.01 &&
+               QLineF(vertices().first(), QPointF(0.0, 0.0)).length() < 0.01,
+           QStringLiteral("吸附的末端挪到断路器上端子，首端不动"));
+    expect(followLineAttachments(d).isEmpty(), QStringLiteral("已经在端子上的不再改"));
+    d.elements()[0].x += 40.0;
+    d.elements()[0].rotation = 90;
+    expect(followLineAttachments(d).size() == 1 &&
+               QLineF(vertices().last(), terminal(0)).length() < 0.01 &&
+               QLineF(vertices().first(), QPointF(0.0, 0.0)).length() < 0.01,
+           QStringLiteral("断路器挪动、旋转后末端跟到端子上"));
+
+    SceneClip both = copyElements(d, QStringList() << QStringLiteral("CB") << QStringLiteral("L"));
+    const QStringList pasted = pasteClip(d, both, 20.0, 20.0);
+    const CanvasElement *pastedLine = nullptr;
+    for (int i = 0; i < d.elements().size(); ++i) {
+        if (pasted.contains(d.elements().at(i).id) && !d.elements().at(i).kind.isEmpty() &&
+            shapeKindOf(d.elements().at(i)) == QLatin1String("line")) {
+            pastedLine = &d.elements().at(i);
+        }
+    }
+    expect(pasted.size() == 2 && pastedLine != nullptr &&
+               pasted.contains(pastedLine->endElementId) &&
+               pastedLine->endElementId != QStringLiteral("CB"),
+           QStringLiteral("连同断路器一起粘贴，线吸附到新的断路器上"));
+    SceneClip lineOnly = copyElements(d, QStringList() << QStringLiteral("L"));
+    const QStringList alone = pasteClip(d, lineOnly, 20.0, 20.0);
+    expect(alone.size() == 1 && d.elements().last().endElementId.isEmpty(),
+           QStringLiteral("只粘贴线时去掉吸附"));
+
+    removeElements(d, QStringList() << QStringLiteral("CB"));
+    // 原来那根线还在第 1 个（断路器删掉后排第 0 个）。
+    const QVector<QPointF> before = lineVertices(d.elements().at(0));
+    followLineAttachments(d);
+    const CanvasElement &kept = d.elements().at(0);
+    expect(kept.id == QStringLiteral("L") && kept.endElementId.isEmpty() &&
+               lineVertices(kept) == before,
+           QStringLiteral("断路器删掉后线留着、去掉吸附，位置不变"));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -847,6 +927,7 @@ int main(int argc, char **argv)
     testPictureFormat15();
     testChartFormat16();
     testWindingsAndPassive();
+    testLineAttach();
 
     if (failures != 0) {
         return 1;

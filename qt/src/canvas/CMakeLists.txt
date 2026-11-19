@@ -49,6 +49,8 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/chart_painter.h
     include/arp/canvas/control_action.h
     include/arp/canvas/shape_item.h
+    include/arp/canvas/element_geometry.h
+    include/arp/canvas/line_attach.h
     include/arp/canvas/chart_bind_panel.h
     include/arp/canvas/equip_point_catalog.h
     include/arp/canvas/same_model_copy_service.h
@@ -94,6 +96,8 @@ set(ARP_CANVAS_SOURCES
     src/chart_painter.cpp
     src/control_action.cpp
     src/shape_item.cpp
+    src/element_geometry.cpp
+    src/line_attach.cpp
     src/chart_bind_panel.cpp
     src/same_model_copy_service.cpp
     src/same_model_copy_panel.cpp

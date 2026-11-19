@@ -1,6 +1,8 @@
 #include "editor_scene.h"
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/element_geometry.h"
+#include "arp/canvas/line_attach.h"
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
@@ -12,6 +14,7 @@
 #include <QCoreApplication>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QGraphicsEllipseItem>
 #include <QGraphicsRectItem>
 #include <QGraphicsSceneContextMenuEvent>
 #include <QGraphicsSceneMouseEvent>
@@ -22,6 +25,7 @@
 #include <QPixmap>
 #include <QSet>
 #include <QStyleOptionGraphicsItem>
+#include <QTimer>
 #include <QTransform>
 
 #include <cmath>
@@ -34,18 +38,11 @@ namespace {
 const qreal kHandleSize = 8.0;
 const qreal kMinSize = 4.0;
 const qreal kLayerZSpan = 100000.0;
+// 端点离端子不超过这么远（场景单位）就吸上去。
+const qreal kAttachRadius = 10.0;
 
 QString trScene(const char *text) {
     return QCoreApplication::translate("arp::canvas::EditorScene", text);
-}
-
-const CanvasElement *findElement(const CanvasSceneData &data, const QString &id) {
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id == id) {
-            return &data.elements().at(i);
-        }
-    }
-    return nullptr;
 }
 
 CanvasElement *findElement(CanvasSceneData &data, const QString &id) {
@@ -55,17 +52,6 @@ CanvasElement *findElement(CanvasSceneData &data, const QString &id) {
         }
     }
     return nullptr;
-}
-
-/* 绕 rect 中心的旋转与翻转，再按 scale 缩放。 */
-QTransform orientation(const QRectF &rect, int rotation, bool flipX, bool flipY, qreal sx, qreal sy) {
-    const QPointF c = rect.center();
-    QTransform t;
-    t.translate(c.x(), c.y());
-    t.rotate(rotation);
-    t.scale((flipX ? -1.0 : 1.0) * sx, (flipY ? -1.0 : 1.0) * sy);
-    t.translate(-c.x(), -c.y());
-    return t;
 }
 
 }  // namespace
@@ -103,6 +89,39 @@ private:
     int m_index;
 };
 
+/* 直线、折线的端点：圆点，大小不随缩放变化；拖到图元端子附近就吸上去。 */
+class EndpointHandle : public QGraphicsEllipseItem {
+public:
+    EndpointHandle(EditorScene *scene, int end)
+        : QGraphicsEllipseItem(-kHandleSize / 2.0 - 1.0, -kHandleSize / 2.0 - 1.0,
+                               kHandleSize + 2.0, kHandleSize + 2.0),
+          m_scene(scene),
+          m_end(end) {
+        setFlag(ItemIgnoresTransformations, true);
+        setBrush(arp::ui::Palette::highlight());
+        setPen(QPen(QColor(255, 255, 255), 1.0));
+        setZValue(kLayerZSpan * 100.0 + 1.0);
+        setCursor(Qt::CrossCursor);
+    }
+
+protected:
+    void mousePressEvent(QGraphicsSceneMouseEvent *event) override {
+        m_scene->beginEndpointDrag(m_end);
+        event->accept();
+    }
+    void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override {
+        m_scene->dragEndpoint(event->scenePos());
+    }
+    void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override {
+        Q_UNUSED(event);
+        m_scene->endEndpointDrag();
+    }
+
+private:
+    EditorScene *m_scene;
+    int m_end;
+};
+
 EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject *parent)
     : WiringScene(parent),
       m_document(document),
@@ -113,6 +132,8 @@ EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject 
       m_dragging(false),
       m_resizeHandle(-1),
       m_resizeBand(nullptr),
+      m_endpointEnd(-1),
+      m_followPending(false),
       m_rebuilding(false) {
     m_grid = document->sceneData().props().gridVisible;
     m_snap = document->sceneData().props().snapToGrid;
@@ -123,6 +144,11 @@ EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject 
     connect(this, &WiringScene::sceneMutated, this, [this]() {
         if (m_dragging) {
             placeHandles();
+            // 一次拖动里每个图元每动一步都会来一次，合成一次再让吸附的线跟上。
+            if (!m_followPending) {
+                m_followPending = true;
+                QTimer::singleShot(0, this, [this]() { followAttachedLines(); });
+            }
         }
     });
     decorate();
@@ -138,6 +164,7 @@ void EditorScene::rebuild() {
     const QStringList wires = selectedWireIds();
     m_rebuilding = true;
     m_handles.clear();
+    m_endHandles.clear();
     m_resizeBand = nullptr;
     rebuildFromDocument();
     decorate();
@@ -179,16 +206,13 @@ void EditorScene::decorate() {
         if (!shapeKindOf(*element).isEmpty()) {
             ShapeItem *shape = new ShapeItem(*element);
             const QRectF r = shape->body();
-            shape->setTransform(orientation(r, element->rotation, element->flipX, element->flipY, 1.0, 1.0));
+            shape->setTransform(elementTransform(*element, r, false));
             removeItem(node);
             delete node;
             shapes.append(shape);
             shown = shape;
         } else {
-            const QRectF r = node->symbolRect();
-            const qreal sx = element->width > 0.0 && r.width() > 0.0 ? element->width / r.width() : 1.0;
-            const qreal sy = element->height > 0.0 && r.height() > 0.0 ? element->height / r.height() : 1.0;
-            node->setTransform(orientation(r, element->rotation, element->flipX, element->flipY, sx, sy));
+            node->setTransform(elementTransform(*element, node->symbolRect()));
         }
         shown->setVisible(visible);
         shown->setOpacity(qBound(0, element->opacity, 100) / 100.0);
@@ -369,6 +393,11 @@ void EditorScene::updateHandles() {
         delete m_handles.at(i);
     }
     m_handles.clear();
+    for (int i = 0; i < m_endHandles.size(); ++i) {
+        removeItem(m_endHandles.at(i));
+        delete m_endHandles.at(i);
+    }
+    m_endHandles.clear();
     const QStringList ids = selectedIds();
     if (!m_editable || ids.size() != 1) {
         return;
@@ -377,17 +406,39 @@ void EditorScene::updateHandles() {
     if (element == nullptr || !arp::canvas::isEditable(m_document->sceneData(), *element)) {
         return;
     }
-    for (int i = 0; i < 8; ++i) {
-        ResizeHandle *handle = new ResizeHandle(this, i);
-        addItem(handle);
-        m_handles.append(handle);
+    // 直线只拖两个端点；折线另有八个控制点整体缩放。
+    if (shapeKindOf(*element) != QLatin1String("line")) {
+        for (int i = 0; i < 8; ++i) {
+            ResizeHandle *handle = new ResizeHandle(this, i);
+            addItem(handle);
+            m_handles.append(handle);
+        }
+    }
+    if (isAttachableLine(*element)) {
+        for (int end = 0; end < 2; ++end) {
+            EndpointHandle *handle = new EndpointHandle(this, end);
+            addItem(handle);
+            m_endHandles.append(handle);
+        }
     }
     placeHandles();
 }
 
 void EditorScene::placeHandles() {
     const QStringList ids = selectedIds();
-    if (m_handles.size() != 8 || ids.size() != 1) {
+    if (ids.size() != 1) {
+        return;
+    }
+    if (m_endHandles.size() == 2) {
+        const CanvasElement *line = findElement(m_document->sceneData(), ids.first());
+        const QVector<QPointF> vertices =
+            line == nullptr ? QVector<QPointF>() : lineVertices(*line);
+        if (vertices.size() >= 2) {
+            m_endHandles.at(0)->setPos(vertices.first());
+            m_endHandles.at(1)->setPos(vertices.last());
+        }
+    }
+    if (m_handles.size() != 8) {
         return;
     }
     const QRectF r = elementRect(ids.first());
@@ -505,12 +556,119 @@ void EditorScene::endResize() {
     m_resizeHandle = -1;
 }
 
+void EditorScene::beginEndpointDrag(int end) {
+    const QStringList ids = selectedIds();
+    if (!m_editable || ids.size() != 1) {
+        return;
+    }
+    m_endpointId = ids.first();
+    m_endpointEnd = end;
+    m_before = m_document->sceneData();
+}
+
+void EditorScene::dragEndpoint(const QPointF &scenePos) {
+    CanvasSceneData &data = m_document->sceneData();
+    CanvasElement *line = m_endpointEnd < 0 ? nullptr : findElement(data, m_endpointId);
+    if (line == nullptr) {
+        return;
+    }
+    // 端子附近吸到端子上，不然按网格吸附。
+    QString target;
+    int port = 0;
+    QPointF at = snap(scenePos);
+    if (nearestTerminal(data, scenePos, kAttachRadius, m_endpointId, &target, &port)) {
+        at = elementTerminals(*findElement(data, target)).at(port);
+    } else {
+        target.clear();
+        port = 0;
+    }
+    QVector<QPointF> vertices = lineVertices(*line);
+    if (vertices.size() < 2) {
+        return;
+    }
+    (m_endpointEnd == 0 ? vertices.first() : vertices.last()) = at;
+    setLineVertices(line, vertices);
+    (m_endpointEnd == 0 ? line->startElementId : line->endElementId) = target;
+    (m_endpointEnd == 0 ? line->startPort : line->endPort) = port;
+    ShapeItem *item = shapeItemOf(m_endpointId);
+    if (item != nullptr) {
+        item->setElement(*line);
+        item->setTransform(elementTransform(*line, item->body(), false));
+    }
+    placeHandles();
+}
+
+void EditorScene::endEndpointDrag() {
+    if (m_endpointEnd < 0) {
+        return;
+    }
+    m_endpointEnd = -1;
+    m_editor->commitLiveEdit(trScene("移动端点"), m_before);
+}
+
+ShapeItem *EditorScene::shapeItemOf(const QString &id) const {
+    const QList<QGraphicsItem *> all = items();
+    for (int i = 0; i < all.size(); ++i) {
+        ShapeItem *shape = dynamic_cast<ShapeItem *>(all.at(i));
+        if (shape != nullptr && shape->elementId() == id) {
+            return shape;
+        }
+    }
+    return nullptr;
+}
+
+void EditorScene::followAttachedLines() {
+    m_followPending = false;
+    // 正被拖着的线自己不跟（整根线拖开时松手再去掉吸附）。
+    const QStringList selected = selectedIds();
+    QSet<QString> skip;
+    for (int i = 0; i < selected.size(); ++i) {
+        skip.insert(selected.at(i));
+    }
+    CanvasSceneData &data = m_document->sceneData();
+    const QStringList changed = followLineAttachments(data, skip);
+    for (int i = 0; i < changed.size(); ++i) {
+        const CanvasElement *line = findElement(data, changed.at(i));
+        ShapeItem *item = shapeItemOf(changed.at(i));
+        if (line != nullptr && item != nullptr) {
+            item->setElement(*line);
+            item->setTransform(elementTransform(*line, item->body(), false));
+        }
+    }
+}
+
+void EditorScene::detachMovedLines() {
+    const QStringList ids = selectedIds();
+    QSet<QString> moved;
+    for (int i = 0; i < ids.size(); ++i) {
+        moved.insert(ids.at(i));
+    }
+    CanvasSceneData &data = m_document->sceneData();
+    for (int i = 0; i < ids.size(); ++i) {
+        CanvasElement *line = findElement(data, ids.at(i));
+        const CanvasElement *before = findElement(m_before, ids.at(i));
+        if (line == nullptr || before == nullptr || !isAttachableLine(*line) ||
+            lineVertices(*line) == lineVertices(*before)) {
+            continue;
+        }
+        if (!line->startElementId.isEmpty() && !moved.contains(line->startElementId)) {
+            line->startElementId.clear();
+            line->startPort = 0;
+        }
+        if (!line->endElementId.isEmpty() && !moved.contains(line->endElementId)) {
+            line->endElementId.clear();
+            line->endPort = 0;
+        }
+    }
+}
+
 void EditorScene::mousePressEvent(QGraphicsSceneMouseEvent *event) {
     // 控制点不随缩放变大变小，命中要按视图的变换算；用单位变换时放大后控制点周围一大圈都算点中。
     const QGraphicsView *view =
         event->widget() == nullptr ? nullptr : qobject_cast<QGraphicsView *>(event->widget()->parentWidget());
     QGraphicsItem *hit = itemAt(event->scenePos(), view == nullptr ? QTransform() : view->transform());
-    if (dynamic_cast<ResizeHandle *>(hit) != nullptr) {
+    if (dynamic_cast<ResizeHandle *>(hit) != nullptr ||
+        dynamic_cast<EndpointHandle *>(hit) != nullptr) {
         QGraphicsScene::mousePressEvent(event);
         return;
     }
@@ -607,6 +765,7 @@ void EditorScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
             }
         }
     }
+    detachMovedLines();
     m_editor->commitLiveEdit(trScene("移动"), m_before);
 }
 

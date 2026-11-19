@@ -170,6 +170,12 @@ struct CanvasElement {
     // 主测点是图元的数据关联。
     qint64 auxYcId = 0;
     double fullScale = 0.0;
+    // 格式版本 21 起：直线、折线首、末端点吸附的图元和端子号（line_attach.h，用户 2026-11-19
+    // 「工具栏创建的线条…像连线一样跟元件走」）；图元为空表示这一端不吸附。
+    QString startElementId;
+    int startPort = 0;
+    QString endElementId;
+    int endPort = 0;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

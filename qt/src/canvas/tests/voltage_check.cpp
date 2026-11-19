@@ -345,12 +345,13 @@ void checkEditor() {
 
 /* 把单图元画面的内容改成第 12 版：去掉元素末尾第 13 版的两个标志和之后各版加的字段（第 16 版
  * 有没有图表配置一个字节、第 17 版控件连接两个 32 位整数、第 18 版绕组接线三个 32 位整数、
- * 第 19 版双网两个 64 位遥信号和一个空的型号字符串、第 20 版辅助遥测号和量程各 8 字节），
- * 版本号改成 12。以后再加字段时这里跟着加。 */
+ * 第 19 版双网两个 64 位遥信号和一个空的型号字符串、第 20 版辅助遥测号和量程各 8 字节、
+ * 第 21 版线条两端吸附的图元（空字符串）和端子号各 4 字节），版本号改成 12。以后再加字段时这里
+ * 跟着加。 */
 QByteArray asVersion12(const CanvasElement &element) {
     CanvasSceneData empty;
     const int tail = empty.toQtContent().size() - 16;  // 魔数、版本、图层数、图元数之后的部分
-    const int after13 = 1 + 4 + 4 + 4 * 3 + 8 + 8 + 4 + 8 + 8;
+    const int after13 = 1 + 4 + 4 + 4 * 3 + 8 + 8 + 4 + 8 + 8 + 4 * 4;
     CanvasSceneData one;
     one.elements() << element;
     QByteArray bytes = one.toQtContent();

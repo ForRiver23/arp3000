@@ -91,6 +91,15 @@ QRectF ShapeItem::boundingRect() const {
     return body().adjusted(-pad, -pad, pad, pad);
 }
 
+void ShapeItem::setElement(const CanvasElement &element) {
+    prepareGeometryChange();
+    m_element = element;
+    m_shape = shapeKindOf(element);
+    setPos(element.x, element.y);
+    m_textBounds = measureText();
+    update();
+}
+
 void ShapeItem::setRuntime(bool runtime) {
     m_runtime = runtime;
     setFlag(ItemIsMovable, !runtime);

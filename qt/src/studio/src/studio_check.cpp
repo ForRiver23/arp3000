@@ -4,6 +4,8 @@
 #include "arp/ui/symbol_colors.h"
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/element_geometry.h"
+#include "arp/canvas/line_attach.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/control_action.h"
 #include "arp/canvas/name_label_item.h"
@@ -65,6 +67,7 @@
 #include <QScrollBar>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QGraphicsEllipseItem>
 #include <QLineF>
 #include <QListWidget>
 #include <QMimeData>
@@ -2115,6 +2118,8 @@ void checkShortcuts(StudioWindow *window, arp::canvas::PicturePage *page) {
     settle();
 }
 
+void checkLineAttach(arp::canvas::PicturePage *page);
+
 void checkElementDialog(StudioApp *app, StudioWindow *window) {
     arp::canvas::PicturePage *page =
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
@@ -2136,6 +2141,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkComposedTemplates(app, window, page);
     checkShortcuts(window, page);
     checkBulkDelete(page);
+    checkLineAttach(page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();
@@ -2205,6 +2211,109 @@ void sendMouse(QGraphicsView *view, QEvent::Type type, const QPointF &scenePos, 
     QMouseEvent event(type, at, view->viewport()->mapToGlobal(at),
                       type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, Qt::NoModifier);
     QApplication::sendEvent(view->viewport(), &event);
+}
+
+/* 工具栏画的直线像连线一样跟元件走（用户 2026-11-19）：选中直线有两个端点圆点；按住末端拖到断路器
+ * 上端子附近松开，端点吸到端子上（一条撤销记录）；拖着断路器走，线的末端跟着走、首端不动；
+ * 编辑数据算出来的端子位置和画面上的端子一致；整根线拖开后不再吸附。 */
+void checkLineAttach(arp::canvas::PicturePage *page) {
+    QGraphicsView *view = page->findChild<QGraphicsView *>();
+    const QString breaker =
+        page->insertSymbol(arp::symbols::SymbolKindBreaker, QString(), QPointF(1400.0, 1400.0));
+    const QString line = page->insertShape(QStringLiteral("line"), QPointF(1300.0, 1300.0));
+    settle();
+    page->selectElements(QStringList() << line);
+    settle();
+    view->centerOn(QPointF(1380.0, 1380.0));
+    settle();
+    const auto element = [page](const QString &id) -> const arp::canvas::CanvasElement * {
+        const QList<arp::canvas::CanvasElement> &all = page->document()->sceneData().elements();
+        for (int i = 0; i < all.size(); ++i) {
+            if (all.at(i).id == id) {
+                return &all.at(i);
+            }
+        }
+        return nullptr;
+    };
+    QList<QGraphicsItem *> ends;
+    const QList<QGraphicsItem *> items = view->scene()->items();
+    for (int i = 0; i < items.size(); ++i) {
+        if (items.at(i)->type() == QGraphicsEllipseItem::Type &&
+            (items.at(i)->flags() & QGraphicsItem::ItemIgnoresTransformations)) {
+            ends << items.at(i);
+        }
+    }
+    const arp::canvas::CanvasElement *cb = element(breaker);
+    const arp::canvas::CanvasElement *ln = element(line);
+    expect(cb != nullptr && ln != nullptr && ends.size() == 2,
+           QStringLiteral("选中直线有两个端点圆点：%1 个").arg(ends.size()));
+    if (cb == nullptr || ln == nullptr || ends.size() != 2) {
+        return;
+    }
+    // 编辑数据算的端子位置与画面上图元的端子一致。
+    QPointF portOnScene;
+    for (int i = 0; i < items.size(); ++i) {
+        const arp::canvas::NodeGraphicsItem *node =
+            dynamic_cast<arp::canvas::NodeGraphicsItem *>(items.at(i));
+        if (node != nullptr && node->elementId() == breaker) {
+            portOnScene = node->portScenePos(0);
+        }
+    }
+    const QPointF port = arp::canvas::elementTerminals(*cb).value(0);
+    expect(QLineF(port, portOnScene).length() < 0.01,
+           QStringLiteral("按数据算的端子位置和画面上的端子一致"));
+    const QPointF tail = arp::canvas::lineVertices(*ln).last();
+    QGraphicsItem *tailHandle =
+        QLineF(ends.at(0)->pos(), tail).length() < QLineF(ends.at(1)->pos(), tail).length()
+            ? ends.at(0)
+            : ends.at(1);
+    const int undoBefore = page->undoStack()->index();
+    sendMouse(view, QEvent::MouseButtonPress, tailHandle->pos(), Qt::LeftButton);
+    sendMouse(view, QEvent::MouseMove, port + QPointF(4.0, 3.0), Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, port + QPointF(4.0, 3.0), Qt::NoButton);
+    settle();
+    ln = element(line);
+    const QPointF head = arp::canvas::lineVertices(*ln).first();
+    expect(ln->endElementId == breaker && ln->endPort == 0 &&
+               QLineF(arp::canvas::lineVertices(*ln).last(), port).length() < 0.01 &&
+               page->undoStack()->index() == undoBefore + 1,
+           QStringLiteral("末端拖到端子附近吸到断路器上端子，一条撤销记录"));
+
+    // 拖断路器：线的末端跟着端子走，首端不动。
+    page->selectElements(QStringList() << breaker);
+    settle();
+    const QPointF grab = page->elementRect(breaker).center();
+    sendMouse(view, QEvent::MouseButtonPress, grab, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseMove, grab + QPointF(30.0, 20.0), Qt::LeftButton);
+    settle();
+    sendMouse(view, QEvent::MouseMove, grab + QPointF(60.0, 40.0), Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, grab + QPointF(60.0, 40.0), Qt::NoButton);
+    settle();
+    cb = element(breaker);
+    ln = element(line);
+    const QPointF moved = arp::canvas::elementTerminals(*cb).value(0);
+    expect(QLineF(moved, port).length() > 20.0 && ln->endElementId == breaker &&
+               QLineF(arp::canvas::lineVertices(*ln).last(), moved).length() < 0.01 &&
+               QLineF(arp::canvas::lineVertices(*ln).first(), head).length() < 0.01,
+           QStringLiteral("拖着断路器走，线的末端跟着端子走、首端不动"));
+
+    // 整根线拖开：不再吸附。
+    page->selectElements(QStringList() << line);
+    settle();
+    const QVector<QPointF> vertices = arp::canvas::lineVertices(*ln);
+    const QPointF middle = (vertices.first() + vertices.last()) / 2.0;
+    sendMouse(view, QEvent::MouseButtonPress, middle, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseMove, middle + QPointF(-40.0, -40.0), Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, middle + QPointF(-40.0, -40.0), Qt::NoButton);
+    settle();
+    ln = element(line);
+    expect(ln->endElementId.isEmpty() &&
+               QLineF(arp::canvas::lineVertices(*ln).last(), moved).length() > 20.0,
+           QStringLiteral("整根线拖开后不再吸附"));
+    while (page->undoStack()->index() > undoBefore - 2) {
+        page->undoStack()->undo();
+    }
+    settle();
 }
 
 /* 控制点外框：八个不随缩放变化的控制点所在位置的外接矩形。 */

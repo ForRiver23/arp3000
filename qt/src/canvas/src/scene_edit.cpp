@@ -732,6 +732,12 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
         data.elements().append(element);
         created << newId;
     }
+    // 吸附在端子上的直线、折线：跟着一起贴的图元换成新号，没一起贴的去掉这一端的吸附。
+    for (int i = data.elements().size() - created.size(); i < data.elements().size(); ++i) {
+        CanvasElement &pasted = data.elements()[i];
+        pasted.startElementId = elementMap.value(pasted.startElementId);
+        pasted.endElementId = elementMap.value(pasted.endElementId);
+    }
 
     for (int i = 0; i < clip.wires.size(); ++i) {
         const CanvasWire &wire = clip.wires.at(i);

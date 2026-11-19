@@ -1,6 +1,7 @@
 #include "arp/canvas/voltage_inference.h"
 
 #include "arp/canvas/canvas_i18n.h"
+#include "arp/canvas/element_geometry.h"
 #include "arp/symbols/symbol_kind.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/ui/symbol_colors.h"
@@ -84,21 +85,6 @@ struct SegmentValue {
 
 bool sameKv(double a, double b) { return std::fabs(a - b) < 1e-6; }
 
-/* 编辑画布上的摆法（EditorScene）：设计尺寸的外框（母线按长度），绕外框中心旋转、翻转，再按
- * width、height 缩放，左上角放在 (x, y)。 */
-QTransform placement(const CanvasElement &element, const QRectF &body) {
-    const QPointF c = body.center();
-    const qreal sx = element.width > 0.0 && body.width() > 0.0 ? element.width / body.width() : 1.0;
-    const qreal sy =
-        element.height > 0.0 && body.height() > 0.0 ? element.height / body.height() : 1.0;
-    QTransform t;
-    t.translate(c.x(), c.y());
-    t.rotate(element.rotation);
-    t.scale((element.flipX ? -1.0 : 1.0) * sx, (element.flipY ? -1.0 : 1.0) * sy);
-    t.translate(-c.x(), -c.y());
-    return t * QTransform::fromTranslate(element.x, element.y);
-}
-
 QList<Primary> collectPrimaries(const CanvasSceneData &data, Segments *segments) {
     QList<Primary> primaries;
     const QList<CanvasElement> &elements = data.elements();
@@ -116,18 +102,15 @@ QList<Primary> collectPrimaries(const CanvasSceneData &data, Segments *segments)
         primary.index = i;
         primary.transformer = isTransformerKind(element.graId);
         primary.busbar = element.graId == symbols::SymbolKindBusbar;
-        QSizeF size = info.size;
-        if (element.length > 0.0 && size.width() >= 2.0 * size.height()) {
-            size.setWidth(element.length);
-        }
-        const QRectF body(QPointF(0.0, 0.0), size);
-        const QTransform t = placement(element, body);
-        primary.rect = t.mapRect(body);
+        // 摆法同编辑、运行画面（element_geometry.h）：图元库尺寸的外框（母线按长度）绕中心旋转、
+        // 翻转，按宽高缩放，左上角放在 (x, y)。
+        const QRectF body = symbolBodyRect(element);
+        primary.rect =
+            (elementTransform(element, body) * QTransform::fromTranslate(element.x, element.y))
+                .mapRect(body);
+        primary.terminals = elementTerminals(element);
         const int shared = segments->add();
-        for (int k = 0; k < info.terminals.size(); ++k) {
-            const QPointF pos = info.terminals.at(k).pos;
-            primary.terminals.append(
-                t.map(QPointF(size.width() * pos.x(), size.height() * pos.y())));
+        for (int k = 0; k < primary.terminals.size(); ++k) {
             primary.nodes.append(primary.transformer && k > 0 ? segments->add() : shared);
         }
         primaries.append(primary);
