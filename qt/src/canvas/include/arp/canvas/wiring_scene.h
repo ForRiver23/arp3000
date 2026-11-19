@@ -52,6 +52,8 @@ public:
     static QString wireIdOf(const QGraphicsItem *item);
     // 右键点了起点端子、还没点终点（编辑画面的右键菜单这时不弹）。
     bool wiringInProgress() const { return wireStartNode_ != 0; }
+    // 右键端子开始连线后按 Esc：去掉拖着的线，不连。
+    void cancelWire();
 
     // 图元的显示状态（合、分、不定、检修、通讯中断）。只影响绘制，不入库；实时数据接入后由调用方设置。
     void setElementState(const QString &elementId, symbols::SymbolState state);

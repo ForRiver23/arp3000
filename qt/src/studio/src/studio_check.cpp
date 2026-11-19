@@ -60,6 +60,9 @@
 #include <QPainter>
 #include <QStyleOptionGraphicsItem>
 #include <QLabel>
+#include <QKeySequence>
+#include <QScrollBar>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QLineF>
 #include <QListWidget>
@@ -84,6 +87,11 @@
 
 #include <functional>
 #include <typeinfo>
+
+// QtWidgets 导出的快捷键分派（QTest 按键就是先调它）：自检用它模拟真按键。
+Q_WIDGETS_EXPORT bool qt_sendShortcutOverrideEvent(QObject *o, ulong timestamp, int k,
+                                                   Qt::KeyboardModifiers mods, const QString &text,
+                                                   bool autorep, ushort count);
 
 namespace arp {
 namespace studio {
@@ -1843,6 +1851,114 @@ void checkComposedTemplates(StudioApp *app, StudioWindow *window, arp::canvas::P
     settle();
 }
 
+/* 编辑器快捷键（用户 2026-11-17）：画面页挂的快捷键互不重复，也不和主窗口的（保存、撤销、剪切、
+ * 复制、粘贴、删除、全选）重；提示里带上按键，「快捷键一览」列得到。真按 Ctrl+D 复制一份、Ctrl+G
+ * 组合；Ctrl+方向键挪 1 像素；Esc 取消选择；按住空格拖得动画布。 */
+void checkShortcuts(StudioWindow *window, arp::canvas::PicturePage *page) {
+    const QList<QAction *> actions = page->shortcutActions();
+    QSet<QString> seen;
+    QStringList clashes;
+    const QKeySequence::StandardKey reserved[] = {
+        QKeySequence::Save, QKeySequence::Undo,  QKeySequence::Redo,   QKeySequence::Cut,
+        QKeySequence::Copy, QKeySequence::Paste, QKeySequence::Delete, QKeySequence::SelectAll};
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i) {
+        seen.insert(QKeySequence(reserved[i]).toString(QKeySequence::PortableText));
+    }
+    bool tips = true;
+    for (int i = 0; i < actions.size(); ++i) {
+        const QString key = actions.at(i)->shortcut().toString(QKeySequence::PortableText);
+        if (key.isEmpty() || seen.contains(key)) {
+            clashes << actions.at(i)->text() + QLatin1Char('=') + key;
+        }
+        seen.insert(key);
+        tips = tips &&
+               actions.at(i)->toolTip().contains(
+                   actions.at(i)->shortcut().toString(QKeySequence::NativeText)) &&
+               actions.at(i)->shortcutContext() == Qt::WidgetWithChildrenShortcut;
+    }
+    expect(
+        actions.size() >= 18 && clashes.isEmpty(),
+        QStringLiteral("画面页挂了 %1 个快捷键，互不重复、不和主窗口的重：").arg(actions.size()) +
+            clashes.join(QStringLiteral("、")));
+    expect(tips, QStringLiteral("挂了快捷键的动作提示里带按键，只在画面页起作用"));
+    const QStringList rows = page->shortcutRows();
+    expect(rows.contains(QStringLiteral("复制一份\t") +
+                         QKeySequence(Qt::CTRL + Qt::Key_D).toString(QKeySequence::NativeText)) &&
+               rows.contains(QStringLiteral("拖动画布\t按住空格拖动，或中键拖动")),
+           QStringLiteral("快捷键一览列出画面页的快捷键和画布上的键盘鼠标操作"));
+
+    QGraphicsView *view = page->findChild<QGraphicsView *>(QStringLiteral("picture.view"));
+    const QString rect = page->insertShape(QStringLiteral("rect"), QPointF(300.0, 340.0));
+    settle();
+    if (view == nullptr || rect.isEmpty()) {
+        expect(false, QStringLiteral("快捷键自检：画布或矩形没有"));
+        return;
+    }
+    window->activateWindow();
+    QApplication::setActiveWindow(window);
+    view->setFocus(Qt::OtherFocusReason);
+    page->selectElements(QStringList() << rect);
+    settle();
+    const int before = elementCount(page);
+    const auto press = [view](int key, Qt::KeyboardModifiers modifiers) {
+        // 和真按键一样先走快捷键分派（QTest 的做法），没被快捷键吃掉才交给画布。
+        if (::qt_sendShortcutOverrideEvent(view, 0, key, modifiers, QString(), false, 1)) {
+            return;
+        }
+        QKeyEvent down(QEvent::KeyPress, key, modifiers);
+        QApplication::sendEvent(view, &down);
+        QKeyEvent up(QEvent::KeyRelease, key, modifiers);
+        QApplication::sendEvent(view, &up);
+    };
+    press(Qt::Key_D, Qt::ControlModifier);
+    settle();
+    expect(elementCount(page) == before + 1, QStringLiteral("Ctrl+D 复制一份"));
+    page->selectElements(QStringList()
+                         << rect << page->document()->sceneData().elements().last().id);
+    press(Qt::Key_G, Qt::ControlModifier);
+    settle();
+    const arp::canvas::CanvasElement *first = elementById(page, rect);
+    expect(first != nullptr && !first->groupId.isEmpty(), QStringLiteral("Ctrl+G 组合"));
+    page->selectElements(QStringList() << rect);
+    const qreal x = first != nullptr ? first->x : 0.0;
+    press(Qt::Key_Right, Qt::ControlModifier);
+    settle();
+    first = elementById(page, rect);
+    expect(first != nullptr && qAbs(first->x - x - 1.0) < 0.01,
+           QStringLiteral("Ctrl+右方向键挪 1 像素"));
+    press(Qt::Key_Escape, Qt::NoModifier);
+    settle();
+    expect(view->scene()->selectedItems().isEmpty(), QStringLiteral("Esc 取消选择"));
+
+    const QTransform zoom = view->transform();
+    view->setTransform(QTransform::fromScale(4.0, 4.0));
+    settle();
+    const int scroll = view->horizontalScrollBar()->value();
+    QKeyEvent space(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+    QApplication::sendEvent(view, &space);
+    const QPoint from = view->viewport()->rect().center();
+    QMouseEvent down(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &down);
+    QMouseEvent move(QEvent::MouseMove, from + QPoint(60, 0), Qt::NoButton, Qt::LeftButton,
+                     Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &move);
+    QMouseEvent up(QEvent::MouseButtonRelease, from + QPoint(60, 0), Qt::LeftButton, Qt::NoButton,
+                   Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &up);
+    QKeyEvent spaceUp(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+    QApplication::sendEvent(view, &spaceUp);
+    expect(view->horizontalScrollBar()->value() == scroll - 60,
+           QStringLiteral("按住空格拖动画布：滚动 %1 → %2")
+               .arg(scroll)
+               .arg(view->horizontalScrollBar()->value()));
+    view->setTransform(zoom);
+    for (int i = 0; i < 4; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+}
+
 void checkElementDialog(StudioApp *app, StudioWindow *window) {
     arp::canvas::PicturePage *page =
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
@@ -1862,6 +1978,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkDualNet(app, page);
     checkGauges(page);
     checkComposedTemplates(app, window, page);
+    checkShortcuts(window, page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();

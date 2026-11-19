@@ -6,10 +6,13 @@
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QRegion>
+#include <QScrollBar>
 #include <QStyle>
 #include <QWheelEvent>
 
@@ -26,7 +29,11 @@ const qreal kMaxZoom = 8.0;
 }  // namespace
 
 EditorView::EditorView(EditorScene *scene, QWidget *parent)
-    : QGraphicsView(scene, parent), m_scene(scene), m_framed(false) {
+    : QGraphicsView(scene, parent),
+      m_scene(scene),
+      m_framed(false),
+      m_spaceHeld(false),
+      m_panning(false) {
     setObjectName(QStringLiteral("picture.view"));
     setRenderHint(QPainter::Antialiasing, true);
     setRenderHint(QPainter::TextAntialiasing, true);
@@ -117,18 +124,34 @@ bool EditorView::focusNextPrevChild(bool next) {
 
 void EditorView::keyPressEvent(QKeyEvent *event) {
     const int cells = (event->modifiers() & Qt::ShiftModifier) ? 10 : 1;
+    const bool fine = (event->modifiers() & Qt::ControlModifier) != 0;
     switch (event->key()) {
     case Qt::Key_Left:
-        emit nudgeRequested(-cells, 0);
-        return;
     case Qt::Key_Right:
-        emit nudgeRequested(cells, 0);
-        return;
     case Qt::Key_Up:
-        emit nudgeRequested(0, -cells);
+    case Qt::Key_Down: {
+        const int sx = event->key() == Qt::Key_Left ? -1 : (event->key() == Qt::Key_Right ? 1 : 0);
+        const int sy = event->key() == Qt::Key_Up ? -1 : (event->key() == Qt::Key_Down ? 1 : 0);
+        if (fine) {
+            emit moveRequested(sx, sy);
+        } else {
+            emit nudgeRequested(sx * cells, sy * cells);
+        }
         return;
-    case Qt::Key_Down:
-        emit nudgeRequested(0, cells);
+    }
+    case Qt::Key_Escape:
+        // 先取消正在拉的连线，没有连线时取消选择。
+        if (m_scene->wiringInProgress()) {
+            m_scene->cancelWire();
+        } else {
+            m_scene->clearSelection();
+        }
+        return;
+    case Qt::Key_Space:
+        if (!event->isAutoRepeat()) {
+            m_spaceHeld = true;
+            viewport()->setCursor(Qt::OpenHandCursor);
+        }
         return;
     case Qt::Key_Tab:
         m_scene->selectNext(false);
@@ -140,6 +163,62 @@ void EditorView::keyPressEvent(QKeyEvent *event) {
         break;
     }
     QGraphicsView::keyPressEvent(event);
+}
+
+void EditorView::keyReleaseEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
+        m_spaceHeld = false;
+        if (!m_panning) {
+            viewport()->unsetCursor();
+        }
+        return;
+    }
+    QGraphicsView::keyReleaseEvent(event);
+}
+
+void EditorView::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::MiddleButton || (event->button() == Qt::LeftButton && m_spaceHeld)) {
+        m_panning = true;
+        m_panLast = event->pos();
+        viewport()->setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    QGraphicsView::mousePressEvent(event);
+}
+
+void EditorView::mouseMoveEvent(QMouseEvent *event) {
+    if (m_panning) {
+        const QPoint delta = event->pos() - m_panLast;
+        m_panLast = event->pos();
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
+        verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseMoveEvent(event);
+}
+
+void EditorView::mouseReleaseEvent(QMouseEvent *event) {
+    if (m_panning && (event->button() == Qt::MiddleButton || event->button() == Qt::LeftButton)) {
+        m_panning = false;
+        if (m_spaceHeld) {
+            viewport()->setCursor(Qt::OpenHandCursor);
+        } else {
+            viewport()->unsetCursor();
+        }
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseReleaseEvent(event);
+}
+
+/* 失去焦点时松开空格的键盘事件收不到：拖动画布的状态一起清掉，免得光标一直是手形。 */
+void EditorView::focusOutEvent(QFocusEvent *event) {
+    m_spaceHeld = false;
+    m_panning = false;
+    viewport()->unsetCursor();
+    QGraphicsView::focusOutEvent(event);
 }
 
 QString EditorView::acceptedMime(const QMimeData *mime) const {

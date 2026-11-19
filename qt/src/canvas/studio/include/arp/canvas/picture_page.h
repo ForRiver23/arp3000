@@ -16,6 +16,7 @@
 #include <functional>
 
 class QAction;
+class QKeySequence;
 class QLineEdit;
 class QMenu;
 class QToolBar;
@@ -99,6 +100,12 @@ public:
     QString insertShape(const QString &shape, const QPointF &scenePos);
     /* 选中的图元存成模板，返回模板的 GRAID；没成功返回 0 并写到信息输出。 */
     qint64 saveSelectionAsTemplate(const QString &name);
+    /* Ctrl+D：选中的图元原地复制一份（往右下错开一格），返回新图元号。 */
+    QStringList duplicateSelection();
+    /* 「快捷键一览」的每一行「操作\t按键」。 */
+    QStringList shortcutRows() const;
+    /* 挂了快捷键的画面页动作（自检用）。 */
+    QList<QAction *> shortcutActions() const { return m_shortcutActions; }
     /* 把模板放到画面上，返回放下的第一个图元号；没放成返回空串。 */
     QString insertTemplate(qint64 graId, const QPointF &scenePos);
     QString insertSymbol(qint64 graId, const QString &label, const QPointF &scenePos,
@@ -121,6 +128,8 @@ private slots:
     void onContextMenu(const QPoint &screenPos, const QString &elementId);
 
 private:
+    void bindShortcut(QAction *action, const QKeySequence &key);
+    void showShortcuts();
     void buildActions();
     void buildPanels();
     void bindChartToAnalog(const QString &elementId);
@@ -160,6 +169,8 @@ private:
     QAction *m_rulerAction;
     QAction *m_previewAction;
     QList<QAction *> m_editActions;
+    // 挂了快捷键的画面页动作，「快捷键一览」按它列。
+    QList<QAction *> m_shortcutActions;
     QPointF m_cursor;
     bool m_cursorKnown;
     EquipVoltageMap m_equipVoltages;

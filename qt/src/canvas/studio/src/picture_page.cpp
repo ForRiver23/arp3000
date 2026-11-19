@@ -35,11 +35,14 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QLineEdit>
+#include <QHeaderView>
 #include <QInputDialog>
+#include <QKeySequence>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -288,6 +291,11 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
             [this](const QString &id) { showLabelProperties(id); });
     connect(m_scene, &EditorScene::cursorMoved, this, &PicturePage::onCursorMoved);
     connect(m_view, &EditorView::nudgeRequested, this, &PicturePage::onNudge);
+    connect(m_view, &EditorView::moveRequested, this, [this](qreal dx, qreal dy) {
+        if (isEditable() && !m_previewPanel->isActive()) {
+            m_editor->move(m_scene->selectedIds(), dx, dy);
+        }
+    });
     connect(m_view, &EditorView::dropped, this,
             [this](const QString &type, const QByteArray &data, const QPointF &pos, const QString &target) {
                 dropData(type, data, pos, target);
@@ -473,27 +481,49 @@ void PicturePage::buildActions() {
         RestackMode mode;
     } orders[] = {{"置于顶层", RestackMode::ToFront}, {"置于底层", RestackMode::ToBack},
                   {"上移一层", RestackMode::Up},      {"下移一层", RestackMode::Down}};
+    // 层次的快捷键照常用画图软件：置顶、置底 Ctrl+Shift+F、B，上移、下移一层 Ctrl+]、Ctrl+[。
+    const QKeySequence orderKeys[] = {QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_F),
+                                      QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_B),
+                                      QKeySequence(Qt::CTRL + Qt::Key_BracketRight),
+                                      QKeySequence(Qt::CTRL + Qt::Key_BracketLeft)};
     for (size_t i = 0; i < sizeof(orders) / sizeof(orders[0]); ++i) {
         const RestackMode mode = orders[i].mode;
-        addArrange(orderMenu, nullptr, trPage(orders[i].text),
-                   [this, mode]() { m_editor->restack(m_scene->selectedIds(), mode); });
+        bindShortcut(
+            addArrange(orderMenu, nullptr, trPage(orders[i].text),
+                       [this, mode]() { m_editor->restack(m_scene->selectedIds(), mode); }),
+            orderKeys[i]);
     }
     m_arrangeMenu->addSeparator();
     m_arrangeBar->addSeparator();
-    Icons::attach(addArrange(m_arrangeMenu, m_arrangeBar, trPage("旋转 90°"),
-                             [this]() { m_editor->rotate90(m_scene->selectedIds()); }),
-                  IconKind::Rotate);
-    Icons::attach(addArrange(m_arrangeMenu, m_arrangeBar, trPage("水平翻转"),
-                             [this]() { m_editor->flip(m_scene->selectedIds(), true); }),
-                  IconKind::FlipHorizontal);
-    Icons::attach(addArrange(m_arrangeMenu, m_arrangeBar, trPage("垂直翻转"),
-                             [this]() { m_editor->flip(m_scene->selectedIds(), false); }),
-                  IconKind::FlipVertical);
+    QAction *rotate = addArrange(m_arrangeMenu, m_arrangeBar, trPage("旋转 90°"),
+                                 [this]() { m_editor->rotate90(m_scene->selectedIds()); });
+    QAction *flipH = addArrange(m_arrangeMenu, m_arrangeBar, trPage("水平翻转"),
+                                [this]() { m_editor->flip(m_scene->selectedIds(), true); });
+    QAction *flipV = addArrange(m_arrangeMenu, m_arrangeBar, trPage("垂直翻转"),
+                                [this]() { m_editor->flip(m_scene->selectedIds(), false); });
+    Icons::attach(rotate, IconKind::Rotate);
+    Icons::attach(flipH, IconKind::FlipHorizontal);
+    Icons::attach(flipV, IconKind::FlipVertical);
+    bindShortcut(rotate, QKeySequence(Qt::CTRL + Qt::Key_R));
+    bindShortcut(flipH, QKeySequence(Qt::CTRL + Qt::Key_H));
+    bindShortcut(flipV, QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_H));
     m_arrangeMenu->addSeparator();
-    addArrange(m_arrangeMenu, nullptr, trPage("组合"), [this]() { m_editor->group(m_scene->selectedIds()); });
-    addArrange(m_arrangeMenu, nullptr, trPage("取消组合"), [this]() { m_editor->ungroup(m_scene->selectedIds()); });
-    addArrange(m_arrangeMenu, nullptr, trPage("锁定"), [this]() { m_editor->setLocked(m_scene->selectedIds(), true); });
-    addArrange(m_arrangeMenu, nullptr, trPage("解锁"), [this]() { m_editor->setLocked(m_scene->selectedIds(), false); });
+    QAction *duplicate =
+        addArrange(m_arrangeMenu, nullptr, trPage("复制一份"), [this]() { duplicateSelection(); });
+    duplicate->setObjectName(QStringLiteral("arrange.duplicate"));
+    bindShortcut(duplicate, QKeySequence(Qt::CTRL + Qt::Key_D));
+    bindShortcut(addArrange(m_arrangeMenu, nullptr, trPage("组合"),
+                            [this]() { m_editor->group(m_scene->selectedIds()); }),
+                 QKeySequence(Qt::CTRL + Qt::Key_G));
+    bindShortcut(addArrange(m_arrangeMenu, nullptr, trPage("取消组合"),
+                            [this]() { m_editor->ungroup(m_scene->selectedIds()); }),
+                 QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_G));
+    bindShortcut(addArrange(m_arrangeMenu, nullptr, trPage("锁定"),
+                            [this]() { m_editor->setLocked(m_scene->selectedIds(), true); }),
+                 QKeySequence(Qt::CTRL + Qt::Key_L));
+    bindShortcut(addArrange(m_arrangeMenu, nullptr, trPage("解锁"),
+                            [this]() { m_editor->setLocked(m_scene->selectedIds(), false); }),
+                 QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_L));
     m_arrangeMenu->addSeparator();
     addArrange(m_arrangeMenu, nullptr, trPage("按间隔复制…"), [this]() {
         SameModelCopyDialog dialog(m_editor, &m_document, m_catalog, this);
@@ -567,6 +597,124 @@ void PicturePage::buildActions() {
     connect(m_previewDialog, &QDialog::rejected, this, [this]() { m_previewAction->setChecked(false); });
     connect(layers, &QAction::triggered, this, &PicturePage::showLayers);
     connect(props, &QAction::triggered, this, &PicturePage::showPictureProperties);
+
+    // 画面编辑的快捷键（用户 2026-11-17）：只在画面页有焦点时起作用，提示和菜单里带上按键。
+    bindShortcut(fit, QKeySequence(Qt::CTRL + Qt::Key_0));
+    bindShortcut(actual, QKeySequence(Qt::CTRL + Qt::Key_1));
+    bindShortcut(m_gridAction, QKeySequence(Qt::CTRL + Qt::Key_Apostrophe));
+    bindShortcut(m_snapAction, QKeySequence(Qt::CTRL + Qt::Key_Semicolon));
+    bindShortcut(m_rulerAction, QKeySequence(Qt::CTRL + Qt::SHIFT + Qt::Key_R));
+    bindShortcut(m_previewAction, QKeySequence(Qt::Key_F5));
+    m_viewMenu->addSeparator();
+    QAction *find = m_viewMenu->addAction(trPage("查找图元"));
+    find->setObjectName(QStringLiteral("picture.find"));
+    bindShortcut(find, QKeySequence::Find);
+    connect(find, &QAction::triggered, this, [this]() {
+        m_find->setFocus(Qt::ShortcutFocusReason);
+        m_find->selectAll();
+    });
+    QAction *elementProps = m_viewMenu->addAction(trPage("属性…"));
+    elementProps->setObjectName(QStringLiteral("picture.elementProps"));
+    bindShortcut(elementProps, QKeySequence(Qt::ALT + Qt::Key_Return));
+    connect(elementProps, &QAction::triggered, this, [this]() {
+        // 选中一个图元时开它的属性窗，没选或选了多个时开画面属性。
+        const QStringList ids = m_scene->selectedIds();
+        if (ids.size() == 1) {
+            showElementProperties(ids.first());
+        } else {
+            showPictureProperties();
+        }
+    });
+    QAction *keys = m_viewMenu->addAction(trPage("快捷键一览…"));
+    keys->setObjectName(QStringLiteral("picture.shortcuts"));
+    connect(keys, &QAction::triggered, this, &PicturePage::showShortcuts);
+}
+
+/* 给动作挂快捷键：只在本画面页（含画布）有焦点时起作用，不和别的页、别的窗口抢；提示里带上按键。 */
+void PicturePage::bindShortcut(QAction *action, const QKeySequence &key) {
+    action->setShortcut(key);
+    action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    addAction(action);
+    QString text = action->text();
+    text.remove(QLatin1Char('&'));
+    action->setToolTip(QStringLiteral("%1 (%2)").arg(text, key.toString(QKeySequence::NativeText)));
+    m_shortcutActions.append(action);
+}
+
+/* 快捷键一览的每一行「操作\t按键」：文件和编辑（主窗口的）、画面页挂的、画布上的键盘和鼠标操作。 */
+QStringList PicturePage::shortcutRows() const {
+    QStringList rows;
+    const struct {
+        const char *text;
+        QKeySequence::StandardKey key;
+    } window[] = {{"保存", QKeySequence::Save},   {"撤销", QKeySequence::Undo},
+                  {"重做", QKeySequence::Redo},   {"剪切", QKeySequence::Cut},
+                  {"复制", QKeySequence::Copy},   {"粘贴", QKeySequence::Paste},
+                  {"删除", QKeySequence::Delete}, {"全选", QKeySequence::SelectAll}};
+    for (size_t i = 0; i < sizeof(window) / sizeof(window[0]); ++i) {
+        rows << trPage(window[i].text) + QLatin1Char('\t') +
+                    QKeySequence(window[i].key).toString(QKeySequence::NativeText);
+    }
+    for (int i = 0; i < m_shortcutActions.size(); ++i) {
+        QString text = m_shortcutActions.at(i)->text();
+        text.remove(QLatin1Char('&'));
+        rows << text + QLatin1Char('\t') +
+                    m_shortcutActions.at(i)->shortcut().toString(QKeySequence::NativeText);
+    }
+    rows << trPage("移动一格\t方向键") << trPage("移动十格\tShift+方向键")
+         << trPage("移动一个像素\tCtrl+方向键") << trPage("选下一个 / 上一个图元\tTab / Shift+Tab")
+         << trPage("取消连线或取消选择\tEsc") << trPage("拖动画布\t按住空格拖动，或中键拖动")
+         << trPage("缩放\tCtrl+滚轮") << trPage("连线\t右键一个端子，再右键另一个端子")
+         << trPage("图元属性\t双击图元") << trPage("画面属性\t双击空白处");
+    return rows;
+}
+
+void PicturePage::showShortcuts() {
+    QDialog dialog(this);
+    dialog.setWindowTitle(trPage("快捷键一览"));
+    const QStringList rows = shortcutRows();
+    QTableWidget *table = new QTableWidget(rows.size(), 2, &dialog);
+    table->setObjectName(QStringLiteral("shortcuts.table"));
+    table->setHorizontalHeaderLabels(QStringList() << trPage("操作") << trPage("按键"));
+    table->verticalHeader()->setVisible(false);
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionMode(QAbstractItemView::NoSelection);
+    for (int r = 0; r < rows.size(); ++r) {
+        table->setItem(r, 0, new QTableWidgetItem(rows.at(r).section(QLatin1Char('\t'), 0, 0)));
+        table->setItem(r, 1, new QTableWidgetItem(rows.at(r).section(QLatin1Char('\t'), 1)));
+    }
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    table->horizontalHeader()->setStretchLastSection(false);
+    QDialogButtonBox *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    buttons->button(QDialogButtonBox::Close)->setText(trPage("关闭"));
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    QVBoxLayout *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(table, 1);
+    layout->addWidget(buttons);
+    dialog.resize(dialog.sizeHint().expandedTo(
+        QSize(table->horizontalHeader()->length() + 60, table->verticalHeader()->length() / 2)));
+    dialog.exec();
+}
+
+/* Ctrl+D：选中的图元原地复制一份，往右下错开一格，新的那份被选中，一条撤销记录。 */
+QStringList PicturePage::duplicateSelection() {
+    const QStringList ids = m_scene->selectedIds();
+    if (ids.isEmpty() || !isEditable()) {
+        return QStringList();
+    }
+    const SceneClip clip = copyElements(m_document.sceneData(), ids);
+    const qreal step = m_document.sceneData().props().gridStep > 0.0
+                           ? m_document.sceneData().props().gridStep
+                           : 10.0;
+    QStringList created;
+    m_editor->edit(trPage("复制一份"), [clip, step, &created](CanvasSceneData &d) -> int {
+        created = pasteClip(d, clip, step, step);
+        return created.size();
+    });
+    if (!created.isEmpty()) {
+        m_scene->selectIds(created);
+    }
+    return created;
 }
 
 bool PicturePage::isLoaded() const {

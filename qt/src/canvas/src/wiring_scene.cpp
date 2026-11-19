@@ -1105,6 +1105,16 @@ void WiringScene::startWireFrom(NodeGraphicsItem *node, int portIndex)
     wireRubberBand_ = createRubberBand(this, node->portScenePos(portIndex), node->portScenePos(portIndex));
 }
 
+void WiringScene::cancelWire() {
+    if (wireRubberBand_ != 0) {
+        removeItem(wireRubberBand_);
+        delete wireRubberBand_;
+        wireRubberBand_ = 0;
+    }
+    wireStartNode_ = 0;
+    wireStartPort_ = -1;
+}
+
 void WiringScene::completeWireTo(NodeGraphicsItem *node, int portIndex)
 {
     if (wireStartNode_ == 0 || wireStartNode_ == node || document_ == 0) {
