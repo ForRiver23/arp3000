@@ -87,25 +87,36 @@ void paintEarthingSwitch(ShapeContext &ctx)
 void paintWinding(ShapeContext &ctx, qreal cx, qreal cy, qreal size, int connection,
                   const QColor &color)
 {
-    const qreal dx = size * 0.866;
-    const qreal dy = size * 0.5;
-    const qreal thin = 0.7;
+    // 绕组符号比圈细一些：符号小，线一粗笔画就挤在一起（放大后看得最明显）。
+    const qreal thin = 0.55;
     if (connection == WindingY || connection == WindingYn) {
-        ctx.line(cx, cy, cx, cy - size, color, thin);
-        ctx.line(cx, cy, cx - dx, cy + dy, color, thin);
-        ctx.line(cx, cy, cx + dx, cy + dy, color, thin);
-        if (connection == WindingYn) {
-            // 中性点往下引出，末端两道一长一短的横线（接地），比两条下斜的腿窄。
-            const qreal end = cy + size * 0.95;
-            ctx.line(cx, cy, cx, end, color, thin);
-            ctx.line(cx - size * 0.32, end, cx + size * 0.32, end, color, thin);
-            ctx.line(cx - size * 0.14, end + size * 0.22, cx + size * 0.14, end + size * 0.22,
+        // YN 的 Y 小一点、往上提一点，给下面的中性点引线和接地横线腾出地方，不挤在腿下、
+        // 也不碰到另一侧的绕组圈。
+        const bool earthed = connection == WindingYn;
+        const qreal arm = earthed ? size * 0.85 : size;
+        const qreal y = earthed ? cy - size * 0.3 : cy;
+        const qreal dx = arm * 0.866;
+        const qreal dy = arm * 0.5;
+        // 两条下斜的腿一笔画（中性点处尖角相接），竖的一笔从中性点起，盖住尖角：三根线在中性点
+        // 连成一体，不留缺口。
+        ctx.cornerPath(QVector<QPointF>() << QPointF(cx - dx, y + dy) << QPointF(cx, y)
+                                          << QPointF(cx + dx, y + dy),
+                       color, thin);
+        ctx.line(cx, y, cx, y - arm, color, thin);
+        if (earthed) {
+            // 中性点往下引出，末端两道一长一短的横线（接地）。
+            const qreal end = y + size * 0.9;
+            ctx.line(cx, y, cx, end, color, thin);
+            ctx.line(cx - size * 0.5, end, cx + size * 0.5, end, color, thin);
+            ctx.line(cx - size * 0.22, end + size * 0.45, cx + size * 0.22, end + size * 0.45,
                      color, thin);
         }
     } else if (connection == WindingDelta) {
-        ctx.line(cx, cy - size, cx - dx, cy + dy, color, thin);
-        ctx.line(cx - dx, cy + dy, cx + dx, cy + dy, color, thin);
-        ctx.line(cx + dx, cy + dy, cx, cy - size, color, thin);
+        const qreal dx = size * 0.866;
+        const qreal dy = size * 0.5;
+        ctx.cornerPath(QVector<QPointF>() << QPointF(cx, cy - size) << QPointF(cx - dx, cy + dy)
+                                          << QPointF(cx + dx, cy + dy),
+                       color, thin, true);
     }
 }
 
@@ -450,10 +461,12 @@ void paintOltcTransformer(ShapeContext &ctx, const SymbolLook &look)
 {
     const QColor ink = ctx.ink();
     paintTransformer2(ctx, look);
-    ctx.line(66, 36, 80, 36, ink);
-    ctx.line(80, 36, 80, 18, ink);
-    ctx.line(80, 18, 72, 28, ink);
-    ctx.line(80, 18, 88, 28, ink);
+    // 引线和箭杆一笔画，箭头一笔画：拐角和箭尖都尖角相接，箭杆的平头藏在箭尖里。引线从高压圈
+    // 的线心上起（圆心 (50,38)、半径 19，y=36 处 x=50+√(19²-2²)），不在圈里露出线头。
+    const qreal start = 50.0 + std::sqrt(19.0 * 19.0 - 2.0 * 2.0);
+    ctx.cornerPath(QVector<QPointF>() << QPointF(start, 36) << QPointF(80, 36) << QPointF(80, 18),
+                   ink);
+    ctx.cornerPath(QVector<QPointF>() << QPointF(72, 28) << QPointF(80, 18) << QPointF(88, 28), ink);
 }
 
 } // namespace

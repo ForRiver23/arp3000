@@ -41,7 +41,8 @@ public:
     // 位置色：合为红，分为绿，不定为品红；其余状态退回墨色。用于开关的动触头、方块等可动部分。
     QColor position() const;
 
-    // 线宽倍数和线型（图元样式）。只影响线条（line、polyline、circle、rect、arc），不影响实心填充。
+    // 线宽倍数和线型（图元样式）。只影响线条（line、polyline、cornerPath、circle、rect、arc），
+    // 不影响实心填充。
     void setStroke(qreal scale, Qt::PenStyle style);
 
     QPointF p(qreal x, qreal y) const;
@@ -50,6 +51,11 @@ public:
     void line(qreal x1, qreal y1, qreal x2, qreal y2, const QColor &color, qreal scale = 1.0) const;
     void line(qreal x1, qreal y1, qreal x2, qreal y2) const;
     void polyline(const QVector<QPointF> &points, const QColor &color, qreal scale = 1.0) const;
+    // 一笔画的折线：拐角尖角相接、两端平头（closed 为真时首尾相接成多边形）。几段拼成的笔画
+    // （绕组的 Y、Δ，调压箭头）用它画，线一粗拐角处也不缺口（用户 2026-11-19「变压器图形放大后
+    // 不连贯」）。
+    void cornerPath(const QVector<QPointF> &points, const QColor &color, qreal scale = 1.0,
+                    bool closed = false) const;
     void circle(qreal cx, qreal cy, qreal r, const QColor &color) const;
     void fillCircle(qreal cx, qreal cy, qreal r, const QColor &color) const;
     void rect(qreal x, qreal y, qreal w, qreal h, const QColor &color, qreal scale = 1.0) const;

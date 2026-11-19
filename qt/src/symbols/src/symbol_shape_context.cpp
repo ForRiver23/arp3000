@@ -131,6 +131,26 @@ void ShapeContext::polyline(const QVector<QPointF> &points, const QColor &color,
     m_painter->drawPath(path);
 }
 
+void ShapeContext::cornerPath(const QVector<QPointF> &points, const QColor &color, qreal scale,
+                              bool closed) const
+{
+    if (points.size() < 2) {
+        return;
+    }
+    QPen pen(color, m_weight * scale * m_lineScale, m_penStyle, Qt::FlatCap, Qt::MiterJoin);
+    m_painter->setPen(pen);
+    m_painter->setBrush(Qt::NoBrush);
+    QPainterPath path;
+    path.moveTo(p(points.at(0).x(), points.at(0).y()));
+    for (int i = 1; i < points.size(); ++i) {
+        path.lineTo(p(points.at(i).x(), points.at(i).y()));
+    }
+    if (closed) {
+        path.closeSubpath();
+    }
+    m_painter->drawPath(path);
+}
+
 void ShapeContext::circle(qreal cx, qreal cy, qreal r, const QColor &color) const
 {
     QPen pen(color, m_weight * m_lineScale, m_penStyle, Qt::FlatCap, Qt::MiterJoin);
