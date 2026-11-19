@@ -128,6 +128,7 @@ public:
 
 private:
     void fillTable();
+    QList<PointBinding> previewPoints() const;
     /* 图元的名称；没有名称时写图元种类，再没有才写图元号。 */
     QString elementTitle(const QString &elementId) const;
     /* 点的完整描述：厂站 / 间隔 / 装置 / 信号名。 */

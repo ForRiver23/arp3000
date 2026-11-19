@@ -158,6 +158,12 @@ struct CanvasElement {
     int windingHigh = 0;
     int windingMiddle = 0;
     int windingLow = 0;
+    // 格式版本 19 起：A/B 双网元件（用户 2026-11-17）的 A网、B网遥信（RTDIGITAL.YXSIGNALID；
+    // 装置取 RTUNITINFO.AYXID、BYXID，节点取 RTNODEINFO.CARD1YXID、CARD2YXID；0 表示没关联）
+    // 和面板上写的型号。
+    qint64 netAYxId = 0;
+    qint64 netBYxId = 0;
+    QString netModel;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

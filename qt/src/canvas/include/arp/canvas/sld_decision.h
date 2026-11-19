@@ -56,6 +56,9 @@ struct DisplayState {
     /* 人工操作（sld-runtime 第 7 节）：0 没有、1 置数、2 封锁。关联的点有一个封锁就算封锁，
      * 否则有一个置数就算置数。图元上另画标记（sld-style 第 11 节）。 */
     int manual;
+    /* 双网元件 A网、B网的状态（symbols::NetState：0 没关联、1 正常、2 中断、3 数据无效）。 */
+    int netA;
+    int netB;
 
     bool operator==(const DisplayState &other) const;
     bool operator!=(const DisplayState &other) const;

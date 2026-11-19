@@ -71,6 +71,11 @@ enum SymbolKind {
     SymbolKindInterlock = 5003,
     SymbolKindInOut = 5004,
     SymbolKindClock = 5005,
+    // A/B 双网元件（用户 2026-11-17 给的截图）：深蓝圆角面板上的设备图标、名称、型号、通讯状态和
+    // A网、B网两个网口。装置、交换机、计算机三种，只是图标不同。
+    SymbolKindDualNetDevice = 5006,
+    SymbolKindDualNetSwitch = 5007,
+    SymbolKindDualNetComputer = 5008,
     SymbolKindAnalogDisplay = 6001,
     SymbolKindRemoteControl = 6002,
     SymbolKindSetpoint = 6003

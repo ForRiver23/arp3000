@@ -1,6 +1,7 @@
 #include "picture_panels.h"
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/same_model_copy_panel.h"
 #include "arp/canvas/same_model_copy_service.h"
 #include "arp/canvas/scene_edit.h"
@@ -9,6 +10,7 @@
 #include "arp/canvas/sld_refresher.h"
 #include "arp/studio/studio_context.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/widgets.h"
 #include "editor_scene.h"
@@ -19,6 +21,7 @@
 #include <QRadioButton>
 #include <QMessageBox>
 #include <QImage>
+#include <QPair>
 #include <QGridLayout>
 #include <QFileInfo>
 #include <QFileDialog>
@@ -506,9 +509,41 @@ bool PreviewPanel::isActive() const {
     return m_active;
 }
 
+/* 表里列的点：图元的关联，加上不在关联里的双网 A网、B网遥信和曲线第二条以后的遥测，
+ * 这些点改值也能看到画面变化。 */
+QList<PointBinding> PreviewPanel::previewPoints() const {
+    QList<PointBinding> points = m_document->sceneData().bindings();
+    const QList<CanvasElement> &elements = m_document->sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const CanvasElement &e = elements.at(i);
+        QList<QPair<PointTableKind, qint64> > extra;
+        if (symbols::SymbolRenderer::isDualNet(static_cast<symbols::SymbolKind>(e.graId))) {
+            extra << qMakePair(PointTableKind::RtDigital, e.netAYxId)
+                  << qMakePair(PointTableKind::RtDigital, e.netBYxId);
+        }
+        if (chartKindOf(e) != ChartElementKind::None) {
+            const ChartStyle style = chartStyleOf(e);
+            for (int c = 1; c < style.curves.size(); ++c) {
+                extra << qMakePair(PointTableKind::RtAnalog, style.curves.at(c).signalId);
+            }
+        }
+        for (int k = 0; k < extra.size(); ++k) {
+            if (extra.at(k).second <= 0) {
+                continue;
+            }
+            PointBinding point;
+            point.elementId = e.id;
+            point.tableKind = extra.at(k).first;
+            point.signalId = extra.at(k).second;
+            points.append(point);
+        }
+    }
+    return points;
+}
+
 void PreviewPanel::fillTable() {
     m_filling = true;
-    const QList<PointBinding> &bindings = m_document->sceneData().bindings();
+    const QList<PointBinding> bindings = previewPoints();
     m_table->setRowCount(0);
     for (int i = 0; i < bindings.size(); ++i) {
         const PointBinding &b = bindings.at(i);

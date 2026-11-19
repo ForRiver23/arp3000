@@ -2,6 +2,7 @@
 
 #include "arp/canvas/sld_decision.h"
 #include "arp/symbols/symbol_kind_info.h"
+#include "arp/symbols/symbol_renderer.h"
 
 namespace arp {
 namespace canvas {
@@ -110,6 +111,11 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
 
         if (chartKindOf(element) != ChartElementKind::None) {
             compileChart(element, analogId, &binding);
+        } else if (arp::symbols::SymbolRenderer::isDualNet(
+                       static_cast<arp::symbols::SymbolKind>(element.graId))) {
+            binding.kind = RuntimeKind::DualNet;
+            binding.closedPointId = element.netAYxId;
+            binding.openPointId = element.netBYxId;
         } else if (analogId > 0) {
             binding.kind = RuntimeKind::Telemetry;
             binding.analogPointId = analogId;

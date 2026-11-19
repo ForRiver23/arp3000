@@ -120,6 +120,8 @@ private:
     void buildActions();
     void buildPanels();
     void bindChartToAnalog(const QString &elementId);
+    bool dropOnDualNet(const QString &elementId, PointTableKind kind, qint64 signalId,
+                       const QString &signalName);
     QPointF insertPoint() const;
     QAction *addArrange(QMenu *menu, QToolBar *bar, const QString &text, const std::function<void()> &run);
 

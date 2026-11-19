@@ -22,6 +22,10 @@ void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind);
 // 运行状态里不是标注型的：五防（锁）、投入退出（压板）、时间（数码管，文字取 look.text）。
 void paintStatusShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 
+// 双网元件（装置、交换机、计算机）：深蓝面板、图标、名称（look.text）、型号（look.subText）、
+// 通讯状态和 A网、B网两个网口（look.netStates）。直接按矩形画，不随状态铺底块。
+void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const SymbolLook &look);
+
 // 目录型标注图元（远方就地、网络状态、遥测显示、遥控、遥调）。直接按矩形画；
 // state 决定旋钮指向和网口指示灯（合为远方、连通，分为就地、断开）。
 void paintCatalogMark(QPainter *painter, SymbolKind kind, const QRectF &rect, bool onDark,

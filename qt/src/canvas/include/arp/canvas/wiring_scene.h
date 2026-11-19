@@ -156,6 +156,8 @@ public:
 
     QString elementId() const { return elementId_; }
     qint64 graId() const { return graId_; }
+    // 图元种类的名称（图元库里的名字）。
+    QString kindTitle() const { return info_.name; }
 
     void applyDecisionEffect(const DecisionPreviewStyle &style);
     void resetDecisionEffect();

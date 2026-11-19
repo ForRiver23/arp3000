@@ -235,6 +235,19 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
             signalName(catalog, PointTableKind::RtAnalog, id, boundName(scene, *element, id)),
             catalog.analogUnits.value(id), decimals, refresher);
         info.analogIds << id;
+    } else if (binding.kind == RuntimeKind::DualNet) {
+        /* 双网元件：A网、B网各一行。 */
+        const qint64 ids[2] = {binding.closedPointId, binding.openPointId};
+        const QString roles[2] = {canvasTr("A网"), canvasTr("B网")};
+        for (int n = 0; n < 2; ++n) {
+            if (ids[n] <= 0) {
+                continue;
+            }
+            info.lines << digitalLine(
+                roles[n], ids[n], signalName(catalog, PointTableKind::RtDigital, ids[n], QString()),
+                refresher);
+            info.digitalIds << ids[n];
+        }
     } else if (binding.kind == RuntimeKind::Chart) {
         /* 曲线元件：每条关联了遥测的曲线一行，角色写曲线名。 */
         const ChartStyle style = chartStyleOf(*element);

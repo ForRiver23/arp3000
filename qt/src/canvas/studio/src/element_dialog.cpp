@@ -278,7 +278,11 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_spanAngle(nullptr),
       m_image(nullptr),
       m_linkType(nullptr),
-      m_target(nullptr) {
+      m_target(nullptr),
+      m_netModel(nullptr),
+      m_netSource(nullptr),
+      m_netA(nullptr),
+      m_netB(nullptr) {
     setObjectName(QStringLiteral("element.dialog"));
     m_windings[0] = nullptr;
     m_windings[1] = nullptr;
@@ -441,6 +445,9 @@ QWidget *ElementDialog::buildBasicTab() {
             case PropertyGroup::HideLink:
                 group = buildLinkGroup(LinkSlot::Hide, trDialog("隐藏关联"), page);
                 group->setObjectName(QStringLiteral("group.hide"));
+                break;
+            case PropertyGroup::DualNet:
+                group = buildDualNetGroup(page);
                 break;
         }
         if (group != nullptr) {
@@ -614,6 +621,134 @@ QGroupBox *ElementDialog::buildNamingGroup(QWidget *parent) {
     m_name->setObjectName(QStringLiteral("device.name"));
     form->addRow(trDialog("名称："), m_name);
     return group;
+}
+
+/* 双网（用户 2026-11-17）：型号；「按装置带出」或「按节点带出」选一个装置（RTUNITINFO 的 AYXID、
+ * BYXID）或节点（RTNODEINFO 的 CARD1YXID、CARD2YXID），两路遥信和型号一起带出来；也可以各自用
+ * 「选择…」选遥信、「清除」清掉。 */
+QGroupBox *ElementDialog::buildDualNetGroup(QWidget *parent) {
+    QGroupBox *group = new QGroupBox(trDialog("双网"), parent);
+    group->setObjectName(QStringLiteral("group.dualNet"));
+    QFormLayout *form = new QFormLayout(group);
+    m_netModel = new QLineEdit(m_element.netModel, group);
+    m_netModel->setObjectName(QStringLiteral("dualNet.model"));
+    m_netSource = new QComboBox(group);
+    m_netSource->setObjectName(QStringLiteral("dualNet.source"));
+    fillNetSources();
+    form->addRow(trDialog("型号："), m_netModel);
+    const bool device = m_element.graId == symbols::SymbolKindDualNetDevice;
+    form->addRow(device ? trDialog("按装置带出：") : trDialog("按节点带出："), m_netSource);
+    connect(m_netSource, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), this,
+            [this](int index) { useNetSource(index); });
+    QLineEdit **fields[2] = {&m_netA, &m_netB};
+    const char *names[2] = {"dualNet.a", "dualNet.b"};
+    const QString titles[2] = {trDialog("A网信号："), trDialog("B网信号：")};
+    for (int n = 0; n < 2; ++n) {
+        QWidget *row = new QWidget(group);
+        QHBoxLayout *line = new QHBoxLayout(row);
+        line->setContentsMargins(0, 0, 0, 0);
+        QLineEdit *text = new QLineEdit(row);
+        text->setObjectName(QLatin1String(names[n]));
+        text->setReadOnly(true);
+        QPushButton *pick = new QPushButton(trDialog("选择…"), row);
+        pick->setObjectName(QLatin1String(names[n]) + QStringLiteral(".pick"));
+        QPushButton *clear = new QPushButton(trDialog("清除"), row);
+        clear->setObjectName(QLatin1String(names[n]) + QStringLiteral(".clear"));
+        line->addWidget(text, 1);
+        line->addWidget(pick);
+        line->addWidget(clear);
+        form->addRow(titles[n], row);
+        *fields[n] = text;
+        connect(pick, &QPushButton::clicked, this, [this, n]() {
+            SignalPickerDialog *picker = new SignalPickerDialog(
+                m_context->store(), QList<PointTableKind>() << PointTableKind::RtDigital, this);
+            picker->setAttribute(Qt::WA_DeleteOnClose, true);
+            picker->setWindowModality(Qt::WindowModal);
+            connect(picker, &QDialog::accepted, this, [this, picker, n]() {
+                PointTableKind kind = PointTableKind::RtDigital;
+                qint64 signalId = 0;
+                if (picker->selected(&kind, &signalId) && kind == PointTableKind::RtDigital) {
+                    (n == 0 ? m_element.netAYxId : m_element.netBYxId) = signalId;
+                    showNetSignals();
+                }
+            });
+            picker->open();
+        });
+        connect(clear, &QPushButton::clicked, this, [this, n]() {
+            (n == 0 ? m_element.netAYxId : m_element.netBYxId) = 0;
+            showNetSignals();
+        });
+    }
+    showNetSignals();
+    m_netModel->setEnabled(m_editable);
+    m_netSource->setEnabled(m_editable);
+    return group;
+}
+
+/* 装置（双网装置）或节点（双网交换机、双网计算机）的清单，第一项是「不带出」。装置的型号取
+ * CFGUNITMODEL.UNITMODELNAME；节点表没有型号列，型号留给手填。 */
+void ElementDialog::fillNetSources() {
+    const arp::studio::StudioStore *store = m_context->store();
+    m_netSources.clear();
+    m_netSource->clear();
+    m_netSource->addItem(trDialog("不带出"));
+    if (store == nullptr) {
+        return;
+    }
+    const bool device = m_element.graId == symbols::SymbolKindDualNetDevice;
+    const QString table = device ? QStringLiteral("RTUNITINFO") : QStringLiteral("RTNODEINFO");
+    for (int row = 0; row < store->rowCount(table); ++row) {
+        NetSource source;
+        if (device) {
+            source.name = store->cell(table, row, QStringLiteral("UNITNAME"));
+            source.aYxId = store->cell(table, row, QStringLiteral("AYXID")).toLongLong();
+            source.bYxId = store->cell(table, row, QStringLiteral("BYXID")).toLongLong();
+            const int model =
+                store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"),
+                               store->cell(table, row, QStringLiteral("UNITMODELID")));
+            if (model >= 0) {
+                source.model = store->cell(QStringLiteral("CFGUNITMODEL"), model,
+                                           QStringLiteral("UNITMODELNAME"));
+            }
+        } else {
+            source.name = store->cell(table, row, QStringLiteral("NODENAME"));
+            source.aYxId = store->cell(table, row, QStringLiteral("CARD1YXID")).toLongLong();
+            source.bYxId = store->cell(table, row, QStringLiteral("CARD2YXID")).toLongLong();
+        }
+        m_netSources.append(source);
+        m_netSource->addItem(source.name);
+    }
+}
+
+void ElementDialog::useNetSource(int index) {
+    if (index <= 0 || index > m_netSources.size()) {
+        return;
+    }
+    const NetSource &source = m_netSources.at(index - 1);
+    m_element.netAYxId = source.aYxId;
+    m_element.netBYxId = source.bYxId;
+    if (!source.model.isEmpty()) {
+        m_netModel->setText(source.model);
+    }
+    if (m_name != nullptr && m_name->text().trimmed().isEmpty()) {
+        m_name->setText(source.name);
+    }
+    showNetSignals();
+}
+
+void ElementDialog::showNetSignals() {
+    if (m_netA != nullptr) {
+        m_netA->setText(digitalText(m_element.netAYxId));
+        m_netB->setText(digitalText(m_element.netBYxId));
+    }
+}
+
+QString ElementDialog::digitalText(qint64 signalId) const {
+    if (signalId <= 0) {
+        return QString();
+    }
+    const QString name = m_catalog->signalName(PointTableKind::RtDigital, signalId);
+    return name.isEmpty() ? trDialog("遥信 %1").arg(signalId) : name;
 }
 
 QGroupBox *ElementDialog::buildGraphicGroup(QWidget *parent) {
@@ -1421,6 +1556,9 @@ void ElementDialog::collect() {
     }
     if (m_image != nullptr) {
         m_element.style.imagePath = m_image->text().trimmed();
+    }
+    if (m_netModel != nullptr) {
+        m_element.netModel = m_netModel->text().trimmed();
     }
     if (m_linkType != nullptr) {
         const ControlLink link = static_cast<ControlLink>(m_linkType->currentData().toInt());

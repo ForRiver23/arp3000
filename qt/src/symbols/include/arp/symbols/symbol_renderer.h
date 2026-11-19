@@ -19,6 +19,9 @@ namespace symbols {
 // 按整数存在画面内容里（CanvasElement::windingHigh 等，格式版本 18）。
 enum WindingConnection { WindingNone = 0, WindingY = 1, WindingYn = 2, WindingDelta = 3 };
 
+// 双网元件一路网络的状态：正常绿、中断红、数据无效白，没关联的画暗色（用户 2026-11-17）。
+enum NetState { NetUnknown = 0, NetNormal = 1, NetFault = 2, NetInvalid = 3 };
+
 struct SymbolLook
 {
     SymbolLook()
@@ -33,6 +36,8 @@ struct SymbolLook
         windings[0] = WindingNone;
         windings[1] = WindingNone;
         windings[2] = WindingNone;
+        netStates[0] = NetNormal;
+        netStates[1] = NetNormal;
     }
 
     bool onDark;
@@ -49,7 +54,10 @@ struct SymbolLook
     // 与开关位置同时显示；SymbolState::Maintenance 也画同一块牌，用于没有位置信息的场合。
     bool tagged;
     // 时间图元显示的文字（运行画面每次重画时给当前时间，格式 yy-MM-dd HH:mm:ss）；空时画当前时间。
+    // 双网元件的设备名称也放这里。
     QString text;
+    // 双网元件的型号。
+    QString subText;
     // 线宽倍数和线型（Qt::PenStyle 的值，1 实线、2 虚线、3 点线、4 点划线），取画面里图元样式的线宽、线型
     // （用户 2026-11-17「线宽线形需要能够配置」）。只用于一次设备和新能源这类线条图元；仪表类图元不变。
     qreal lineScale;
@@ -57,6 +65,8 @@ struct SymbolLook
     // 变压器各侧绕组的接线方式（WindingConnection）：0 高压侧、1 中压侧（三绕组）、2 低压侧。
     // 画在各自的绕组圆里；双绕组只用 0 和 2。
     int windings[3];
+    // 双网元件 A网、B网的状态（NetState）。缺省都是正常：编辑画面和图元库里画绿色。
+    int netStates[2];
 };
 
 // 矢量绘制。全部用 QPainterPath、直线、弧线和圆，不用位图，不用框加文字代替图形。
@@ -64,6 +74,8 @@ struct SymbolLook
 class SymbolRenderer
 {
 public:
+    // 双网元件（装置、交换机、计算机）：面板里自己写名称、型号，不另挂名称标注。
+    static bool isDualNet(SymbolKind kind);
     // 把种类 kind 在状态 state 下画进 rect。rect 的宽高按设计坐标 0 到 100 拉伸，端子坐标与之对应。
     // 目录型图元（远方就地、遥测显示等）只画其中的标注图形，外框与名称由调用方画。
     static void paint(QPainter *painter,

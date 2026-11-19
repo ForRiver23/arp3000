@@ -56,6 +56,16 @@ QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
 }
 
+bool isDualNetElement(const CanvasSceneData &data, const QString &id) {
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == id) {
+            return symbols::SymbolRenderer::isDualNet(
+                static_cast<symbols::SymbolKind>(data.elements().at(i).graId));
+        }
+    }
+    return false;
+}
+
 /* 新放的变压器按常见接线给缺省（用户 2026-11-17）：主变（双绕组、有载调压）YN/Δ，三绕组 YN/YN/Δ，
  * 站用变 Δ/YN，接地变 YN/Y；属性窗里可改。 */
 void applyWindingDefaults(CanvasElement *element) {
@@ -795,6 +805,9 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     binding.signalName = m_catalog->signalName(kind, binding.signalId);
     m_catalog->lookupBindingMeta(kind, binding.signalId, &binding.equipId, &binding.pointId, &binding.unitId,
                                  &binding.unitModelId);
+    if (!targetId.isEmpty() && isDualNetElement(m_document.sceneData(), targetId)) {
+        return dropOnDualNet(targetId, kind, binding.signalId, binding.signalName);
+    }
     // 控制点分遥控、遥调两路：拖到空白处按通道生成遥控或遥调元件，拖到图元上要通道对得上。
     qint64 controlType = 0;
     const bool isControl = kind == PointTableKind::RtControl && m_catalog->controlType(binding.signalId, &controlType);
@@ -858,6 +871,33 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     m_context->report(arp::studio::MessageLevel::Info, moduleName(),
                       trPage("图元 %1 关联到 %2").arg(element, binding.signalName), pageKey(), element);
     return true;
+}
+
+/* 遥信拖到双网元件上（用户 2026-11-17）：A网没关联时关联 A网，否则关联 B网；别的点拒绝。 */
+bool PicturePage::dropOnDualNet(const QString &elementId, PointTableKind kind, qint64 signalId,
+                                const QString &signalName) {
+    if (kind != PointTableKind::RtDigital) {
+        m_context->report(
+            arp::studio::MessageLevel::Warning, moduleName(),
+            trPage("%1 不能关联到双网元件 %2：A网、B网只接遥信").arg(signalName, elementId),
+            pageKey(), elementId);
+        return false;
+    }
+    return m_editor->edit(trPage("关联双网信号"), [elementId, signalId](CanvasSceneData &d) -> int {
+        for (int i = 0; i < d.elements().size(); ++i) {
+            CanvasElement &e = d.elements()[i];
+            if (e.id != elementId) {
+                continue;
+            }
+            if (e.netAYxId <= 0) {
+                e.netAYxId = signalId;
+            } else if (e.netAYxId != signalId) {
+                e.netBYxId = signalId;
+            }
+            return 1;
+        }
+        return 0;
+    });
 }
 
 /* 遥测拖到曲线图元上：曲线的实时数据跟着这个遥测，历史曲线和统计图取它的第一条日存储。 */

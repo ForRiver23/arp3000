@@ -93,7 +93,10 @@ enum class RuntimeKind {
     Indicator,
     Telemetry,
     // 曲线、统计图元件：不经决策器，实时曲线按 chartPointIds 取样（SldRefresher::chartSampled）。
-    Chart
+    Chart,
+    // A/B 双网元件：closedPointId 是 A网遥信、openPointId 是 B网遥信，状态写进 DisplayState 的
+    // netA、netB。
+    DualNet
 };
 
 /* 一个图元在运行时要读哪些点、用哪套策略。画面进入时编译一次。 */

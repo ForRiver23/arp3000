@@ -190,6 +190,19 @@ ElementProfile elementProfile(const CanvasElement &element) {
                              QList<PropertyTab>()
                                  << PropertyTab::SymbolDecision << PropertyTab::BackgroundDecision,
                              trProfile("信号关联"), digital, false);
+        case symbols::SymbolKindDualNetDevice:
+        case symbols::SymbolKindDualNetSwitch:
+        case symbols::SymbolKindDualNetComputer: {
+            // A/B 双网元件（用户 2026-11-17）：名称、型号、两路网络各一个遥信，不经决策。
+            ElementProfile profile;
+            profile.key = QStringLiteral("dualNet");
+            profile.title =
+                symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId)).name;
+            profile.tabs << PropertyTab::Basic;
+            profile.groups << PropertyGroup::Naming << PropertyGroup::DualNet
+                           << PropertyGroup::Graphic << PropertyGroup::HideLink;
+            return profile;
+        }
         case symbols::SymbolKindClock: {
             // 时间：显示系统时间，不关联信号，只有名称和图形。
             ElementProfile profile;

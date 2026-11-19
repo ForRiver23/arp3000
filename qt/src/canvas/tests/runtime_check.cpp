@@ -1140,6 +1140,54 @@ void checkRuntimeShapes() {
            QStringLiteral("只设了跳转画面的旧按钮照旧是画面跳转"));
 }
 
+/* A/B 双网元件（用户 2026-11-17）：编成双网绑定，A网、B网按遥信值和品质得出正常、中断、数据无效，
+ * 没关联的一路是 0；有一路数据无效就算通讯中断；面板自己写名称，不挂名称标注。 */
+void checkDualNetRuntime() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement element;
+    element.id = QStringLiteral("net");
+    element.layerId = data.layers().first().id;
+    element.label = QStringLiteral("合成装置");
+    element.graId = arp::symbols::SymbolKindDualNetDevice;
+    element.netAYxId = 301;
+    element.netBYxId = 302;
+    data.elements().append(element);
+    CanvasElement half = element;
+    half.id = QStringLiteral("half");
+    half.netBYxId = 0;
+    half.x = 400.0;
+    data.elements().append(half);
+    const QList<ElementBinding> compiled = compileBindings(data, RuntimeCatalog());
+    expect(compiled.size() == 2 && compiled.first().kind == RuntimeKind::DualNet &&
+               compiled.first().closedPointId == 301 && compiled.first().openPointId == 302,
+           QStringLiteral("双网元件编成双网绑定，A网、B网遥信各一路"));
+    StubSource source;
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compiled);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    source.setDigital(301, 1.0, 0, now);
+    source.setDigital(302, 0.0, 0, now);
+    refresher.refreshAt(now);
+    DisplayState state = refresher.stateOf(QStringLiteral("net"));
+    const DisplayState halfState = refresher.stateOf(QStringLiteral("half"));
+    expect(state.netA == 1 && state.netB == 2 && !state.interrupted && halfState.netA == 1 &&
+               halfState.netB == 0,
+           QStringLiteral("A网值 1 正常、B网值 0 中断，没关联的一路是 0"));
+    source.setDigital(302, 1.0, arp::realtime::kLiveQualityInvalid, now);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("net"));
+    expect(state.netB == 3 && state.interrupted,
+           QStringLiteral("B网品质无效记数据无效，算通讯中断"));
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    expect(scene.nameLabelOf(QStringLiteral("net")) == nullptr,
+           QStringLiteral("双网元件把名称写在面板里，不另挂名称标注"));
+}
+
 /* 色调与 color 相近（差 12 度以内）、饱和、够亮的像素数。 */
 int pixelsOfHue(const QImage &image, const QColor &color) {
     int count = 0;
@@ -1226,6 +1274,7 @@ int main(int argc, char **argv)
     checkEditOpenColor();
     checkChartSamples();
     checkRuntimeShapes();
+    checkDualNetRuntime();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

@@ -165,6 +165,10 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindInterlock, 0, kGrpRunStatus, "五防", "闭锁/解锁;绑:RTDIGITAL.YXID", "", 36, 40, 3, none));
     t.append(makeInfo(SymbolKindInOut, 0, kGrpRunStatus, "投入退出", "投入/退出;绑:RTDIGITAL.YXID", "", 56, 24, 3, none));
     t.append(makeInfo(SymbolKindClock, 0, kGrpRunStatus, "时间", "系统时间，数码管", "", 180, 28, 1, none));
+    // A/B 双网：两路各关联一个遥信（装置 RTUNITINFO.AYXID、BYXID；节点 RTNODEINFO.CARD1YXID、CARD2YXID）。
+    t.append(makeInfo(SymbolKindDualNetDevice, 0, kGrpRunStatus, "双网装置", "A网/B网;绑:RTUNITINFO.AYXID,BYXID", "", 200, 110, 1, none));
+    t.append(makeInfo(SymbolKindDualNetSwitch, 0, kGrpRunStatus, "双网交换机", "A网/B网;绑:RTNODEINFO.CARD1YXID,CARD2YXID", "", 200, 110, 1, none));
+    t.append(makeInfo(SymbolKindDualNetComputer, 0, kGrpRunStatus, "双网计算机", "A网/B网;绑:RTNODEINFO.CARD1YXID,CARD2YXID", "", 200, 110, 1, none));
     t.append(makeInfo(SymbolKindAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", "", 56, 36, 1, none));

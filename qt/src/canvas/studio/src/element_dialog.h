@@ -97,6 +97,11 @@ private:
     QGroupBox *buildImageGroup(QWidget *parent);
     QGroupBox *buildJumpGroup(QWidget *parent);
     void addWindingRows(QFormLayout *form, QWidget *group);
+    QGroupBox *buildDualNetGroup(QWidget *parent);
+    void fillNetSources();
+    void useNetSource(int index);
+    void showNetSignals();
+    QString digitalText(qint64 signalId) const;
     void fillControlParameters();
     QGroupBox *buildLinkGroup(LinkSlot slot, const QString &title, QWidget *parent);
     QComboBox *voltageCombo(double kv, bool automatic, const QString &noneText,
@@ -170,6 +175,18 @@ private:
     QLineEdit *m_image;
     QComboBox *m_linkType;
     QComboBox *m_target;
+    // 双网元件：型号、带出 A/B 网遥信的装置或节点、两路信号的显示。
+    struct NetSource {
+        QString name;
+        QString model;
+        qint64 aYxId = 0;
+        qint64 bYxId = 0;
+    };
+    QList<NetSource> m_netSources;
+    QLineEdit *m_netModel;
+    QComboBox *m_netSource;
+    QLineEdit *m_netA;
+    QLineEdit *m_netB;
     // 三处关联（LinkSlot 为下标）的路径框和按钮；决策关联在每个决策页各有一份。
     QList<QPlainTextEdit *> m_paths[3];
     QList<QPushButton *> m_connect[3];

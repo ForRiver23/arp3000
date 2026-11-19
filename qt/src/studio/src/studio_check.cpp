@@ -1610,6 +1610,96 @@ void checkDialogKinds(arp::canvas::PicturePage *page) {
     settle();
 }
 
+const arp::canvas::CanvasElement *elementById(arp::canvas::PicturePage *page, const QString &id) {
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    for (int i = 0; i < data.elements().size(); ++i) {
+        if (data.elements().at(i).id == id) {
+            return &data.elements().at(i);
+        }
+    }
+    return nullptr;
+}
+
+/* A/B 双网元件（用户 2026-11-17）：属性窗有「双网」组，按装置带出两路遥信和型号（RTUNITINFO 的
+ * AYXID、BYXID，型号取装置模板名），也能各自选、清除；遥信拖到元件上先填 A网再填 B网，遥测拒绝。 */
+void checkDualNet(StudioApp *app, arp::canvas::PicturePage *page) {
+    StudioStore *store = app->store();
+    const int unitRow =
+        store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), QStringLiteral("1"));
+    const RecordRow original =
+        unitRow >= 0 ? store->row(QStringLiteral("RTUNITINFO"), unitRow) : RecordRow();
+    QString error;
+    if (unitRow >= 0) {
+        RecordRow wired = original;
+        wired[store->columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("AYXID"))] =
+            QStringLiteral("2");
+        wired[store->columnIndex(QStringLiteral("RTUNITINFO"), QStringLiteral("BYXID"))] =
+            QStringLiteral("3");
+        expect(store->updateRow(QStringLiteral("RTUNITINFO"), unitRow, wired, &error),
+               QStringLiteral("给 1 号装置填 A、B 网遥信：") + error);
+    }
+    const QString id =
+        page->insertSymbol(arp::symbols::SymbolKindDualNetDevice, QString(), QPointF(800.0, 900.0));
+    settle();
+    QDialog *dialog = openElementDialog(page, id);
+    QComboBox *source = dialog == nullptr
+                            ? nullptr
+                            : dialog->findChild<QComboBox *>(QStringLiteral("dualNet.source"));
+    QLineEdit *model = dialog == nullptr
+                           ? nullptr
+                           : dialog->findChild<QLineEdit *>(QStringLiteral("dualNet.model"));
+    QLineEdit *a =
+        dialog == nullptr ? nullptr : dialog->findChild<QLineEdit *>(QStringLiteral("dualNet.a"));
+    expect(dialog != nullptr && dialog->windowTitle() == QStringLiteral("双网装置") &&
+               source != nullptr && model != nullptr && a != nullptr &&
+               source->count() == store->rowCount(QStringLiteral("RTUNITINFO")) + 1 &&
+               dialog->findChild<QGroupBox *>(QStringLiteral("group.link")) == nullptr,
+           QStringLiteral("双网装置的属性窗有「双网」组，装置清单列全部装置"));
+    if (dialog != nullptr && source != nullptr && model != nullptr && a != nullptr) {
+        source->setCurrentIndex(1);
+        emit source->activated(1);
+        expect(a->text() == store->cell(
+                                QStringLiteral("RTDIGITAL"),
+                                store->findRow(QStringLiteral("RTDIGITAL"),
+                                               QStringLiteral("YXSIGNALID"), QStringLiteral("2")),
+                                QStringLiteral("YXSIGNALNAME")) &&
+                   !model->text().isEmpty(),
+               QStringLiteral("按装置带出 A网遥信和型号：") + a->text() + QStringLiteral(" / ") +
+                   model->text());
+        pickInDialog(dialog, "dualNet.b.pick", QStringLiteral("遥信"), 4);
+        click(dialog, "element.ok");
+    }
+    const arp::canvas::CanvasElement *element = elementById(page, id);
+    expect(element != nullptr && element->netAYxId == 2 && element->netBYxId == 4 &&
+               !element->netModel.isEmpty() && !element->label.isEmpty(),
+           QStringLiteral("A网、B网遥信、型号和名称写进画面"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    const QString fresh = page->insertSymbol(arp::symbols::SymbolKindDualNetSwitch, QString(),
+                                             QPointF(1100.0, 900.0));
+    settle();
+    page->dropData(QLatin1String(kSignalMimeType),
+                   signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("5")), QPointF(),
+                   fresh);
+    page->dropData(QLatin1String(kSignalMimeType),
+                   signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("6")), QPointF(),
+                   fresh);
+    const bool refused = !page->dropData(
+        QLatin1String(kSignalMimeType),
+        signalMimeData(QStringLiteral("RTANALOG"), QStringLiteral("1")), QPointF(), fresh);
+    settle();
+    element = elementById(page, fresh);
+    expect(element != nullptr && element->netAYxId == 5 && element->netBYxId == 6 && refused,
+           QStringLiteral("遥信拖到双网元件上先填 A网再填 B网，遥测拒绝"));
+    for (int i = 0; i < 5; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+    if (unitRow >= 0) {
+        store->updateRow(QStringLiteral("RTUNITINFO"), unitRow, original, &error);
+    }
+}
+
 void checkElementDialog(StudioApp *app, StudioWindow *window) {
     arp::canvas::PicturePage *page =
         qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
@@ -1626,6 +1716,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkChartConfig(page);
     checkControlLink(page);
     checkWindings(page);
+    checkDualNet(app, page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();

@@ -761,6 +761,22 @@ void testWindingsAndPassive() {
                loaded.elements().first().windingMiddle == 1 &&
                loaded.elements().first().windingLow == 3,
            QStringLiteral("第 18 版：三绕组变压器各侧接线方式读回"));
+    CanvasSceneData net;
+    net.ensureDefaultLayers();
+    CanvasElement panel;
+    panel.id = QStringLiteral("NET");
+    panel.layerId = net.layers().first().id;
+    panel.graId = arp::symbols::SymbolKindDualNetComputer;
+    panel.netAYxId = 11;
+    panel.netBYxId = 12;
+    panel.netModel = QStringLiteral("型号乙");
+    net.elements().append(panel);
+    CanvasSceneData netLoaded;
+    expect(netLoaded.loadFromQtContent(net.toQtContent(), &error) &&
+               netLoaded.elements().size() == 1 && netLoaded.elements().first().netAYxId == 11 &&
+               netLoaded.elements().first().netBYxId == 12 &&
+               netLoaded.elements().first().netModel == QStringLiteral("型号乙"),
+           QStringLiteral("第 19 版：双网元件的 A网、B网遥信和型号读回"));
     QString reason;
     expect(!bindingAllowed(t, PointTableKind::RtDigital, &reason) && !reason.isEmpty() &&
                !bindingAllowed(t, PointTableKind::RtAnalog, nullptr),

@@ -431,6 +431,16 @@ symbols::SymbolState NodeGraphicsItem::shownState() const
 void NodeGraphicsItem::paintRuntime(QPainter *painter)
 {
     const QRectF body = symbolRect();
+    if (symbols::SymbolRenderer::isDualNet(info_.kind)) {
+        // 双网元件：两路网口按 A网、B网的状态画（没收到状态时按没关联画暗色），不铺白底块。
+        symbols::SymbolLook look = look_;
+        look.onDark = true;
+        look.netStates[0] = hasDisplay_ ? display_.netA : symbols::NetUnknown;
+        look.netStates[1] = hasDisplay_ ? display_.netB : symbols::NetUnknown;
+        symbols::SymbolRenderer::paint(painter, info_.kind, symbols::SymbolState::Normal, body,
+                                       look);
+        return;
+    }
     if (chart_) {
         // 实时曲线横轴按时刻写，右端是最近一次取样；还没取到样时是现在。
         const bool clock = chartStyle_.curveType == 0;
@@ -767,6 +777,13 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     look.windings[0] = element.windingHigh;
     look.windings[1] = element.windingMiddle;
     look.windings[2] = element.windingLow;
+    const bool dualNet = symbols::SymbolRenderer::isDualNet(
+        static_cast<symbols::SymbolKind>(graIdForElement(element)));
+    if (dualNet) {
+        // 双网元件把名称、型号写在面板里；没起名时写种类名。
+        look.text = element.label.isEmpty() ? node->kindTitle() : element.label;
+        look.subText = element.netModel;
+    }
     node->setLook(look, element.length);
     if (chartKindOf(element) != ChartElementKind::None) {
         // 曲线元件按画面上的宽高画（没改过时取图元的缺省尺寸），不再缩放。
@@ -779,7 +796,7 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
     node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
     node->setToolTip(toolTipFor(element));
     addItem(node);
-    if (shapeKindOf(element).isEmpty()) {
+    if (shapeKindOf(element).isEmpty() && !dualNet) {
         NameLabelItem *label = new NameLabelItem(node, element.label, element.nameLabel);
         label->setZValue(node->zValue() + kLabelZOffset);
         label->setOpacity(node->opacity());

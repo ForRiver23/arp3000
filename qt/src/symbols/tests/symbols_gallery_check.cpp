@@ -483,6 +483,47 @@ bool checkWindings(int *failures)
     return *failures == before;
 }
 
+QImage renderDualNet(SymbolKind kind, const SymbolLook &look)
+{
+    QImage image(400, 220, QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    SymbolRenderer::paint(&painter, kind, SymbolState::Normal, QRectF(0, 0, 400, 220), look);
+    painter.end();
+    return image;
+}
+
+/* A/B 双网元件（用户 2026-11-17）：三种都认作双网；A、B 网的状态、名称和型号都画进面板，
+ * 一路中断、数据无效与两路正常画得不一样，名称写在面板里。 */
+bool checkDualNet(int *failures)
+{
+    const int before = *failures;
+    namespace sym = arp::symbols;
+    const SymbolKind kinds[] = {sym::SymbolKindDualNetDevice, sym::SymbolKindDualNetSwitch,
+                                sym::SymbolKindDualNetComputer};
+    for (size_t k = 0; k < sizeof(kinds) / sizeof(kinds[0]); ++k) {
+        if (!SymbolRenderer::isDualNet(kinds[k]) || !SymbolKindTable::contains(kinds[k])) {
+            fail(failures, QString::fromUtf8("图元 %1 不是双网元件").arg(kinds[k]));
+        }
+        SymbolLook look;
+        const QImage normal = renderDualNet(kinds[k], look);
+        look.netStates[1] = sym::NetFault;
+        const QImage fault = renderDualNet(kinds[k], look);
+        look.netStates[0] = sym::NetInvalid;
+        const QImage invalid = renderDualNet(kinds[k], look);
+        look.text = QString::fromUtf8("合成装置");
+        look.subText = QString::fromUtf8("型号甲");
+        const QImage named = renderDualNet(kinds[k], look);
+        if (normal == fault || fault == invalid || invalid == named) {
+            fail(failures, QString::fromUtf8("双网元件 %1 的网络状态或名称没有画出来").arg(kinds[k]));
+        }
+    }
+    if (SymbolRenderer::isDualNet(sym::SymbolKindNetStatus)) {
+        fail(failures, QString::fromUtf8("单网口的网络状态不该算双网元件"));
+    }
+    return *failures == before;
+}
+
 // onDark：黑底（运行画面、组态画布和图元库的底色），否则白底（draw 的纸面）。
 bool writeGallery(const QString &path, bool onDark)
 {
@@ -608,6 +649,7 @@ int main(int argc, char **argv)
     checkSamplePoints(&failures);
     checkSampleStates(&failures);
     checkWindings(&failures);
+    checkDualNet(&failures);
     if (failures != 0) {
         out() << kProgram << QString::fromUtf8(": 失败 %1 项\n").arg(failures);
         out().flush();

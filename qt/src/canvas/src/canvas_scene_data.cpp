@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 18;
+const quint32 CanvasSceneData::kFormatVersion = 19;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -273,6 +273,10 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
             element.windingMiddle = middle;
             element.windingLow = low;
         }
+        // 第 19 版加双网元件的 A网、B网遥信和型号。
+        if (version >= 19) {
+            stream >> element.netAYxId >> element.netBYxId >> element.netModel;
+        }
         elements_.append(element);
     }
 
@@ -386,6 +390,7 @@ QByteArray CanvasSceneData::toQtContent() const
         stream << static_cast<qint32>(element.windingHigh)
                << static_cast<qint32>(element.windingMiddle)
                << static_cast<qint32>(element.windingLow);
+        stream << element.netAYxId << element.netBYxId << element.netModel;
     }
 
     stream << static_cast<qint32>(wires_.size());

@@ -15,7 +15,7 @@
 - 种类 `SymbolKind` 的取值就是 `SYMBOLFILEINFO.GRAID`。形状图元的 GRATYPE 与之同值：断路器 1、隔离开关 2、……、有载调压 54。
 - 新能源沿用 draw 的 13 到 18，汇流箱沿用目录已有的 26。
 - 横向的断路器、隔离开关、接地刀闸 GRAID 101、102、103（2026-11-17）：GRATYPE 与设备类型取竖向那个（1、2、3），`SymbolKindInfo::baseKind` / `SymbolKindTable::baseKind` 给出；画法是竖向图形逆时针转 90°，端子在左右两端；不另列设备类型（`builtinStdEquipTypes` 不含）。按种类认开关、手车的地方都用 `baseKind`。
-- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004，运行状态 5001 到 5005，四遥显示 6001 到 6003，GRATYPE 为 0。5003 五防、5004 投入退出、5005 时间是 2026-11-17 新加的。
+- 曲线统计 GRAID 3001 到 3003，GRATYPE 301 到 303。二次 4001 到 4004，运行状态 5001 到 5008，四遥显示 6001 到 6003，GRATYPE 为 0。5003 五防、5004 投入退出、5005 时间是 2026-11-17 新加的；5006 双网装置、5007 双网交换机、5008 双网计算机（`SymbolRenderer::isDualNet`，面板里写 `SymbolLook::text` 名称、`subText` 型号，两个网口按 `netStates`）也是。
 
 ## 目标清单
 

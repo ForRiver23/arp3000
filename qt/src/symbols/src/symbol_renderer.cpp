@@ -67,6 +67,12 @@ void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRe
 
 } // namespace
 
+bool SymbolRenderer::isDualNet(SymbolKind kind)
+{
+    return kind == SymbolKindDualNetDevice || kind == SymbolKindDualNetSwitch ||
+           kind == SymbolKindDualNetComputer;
+}
+
 bool SymbolRenderer::isCatalogMark(SymbolKind kind)
 {
     return kind == SymbolKindRemoteLocal || kind == SymbolKindNetStatus ||
@@ -85,6 +91,12 @@ void SymbolRenderer::paint(QPainter *painter,
     }
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, true);
+    // 双网元件的两路状态画在网口上，通讯中断也不铺底块。
+    if (isDualNet(kind)) {
+        detail::paintDualNet(painter, kind, rect, look);
+        painter->restore();
+        return;
+    }
     // 全部图元按「红绿黄白」（用户 2026-11-17）：合 / 动作红、分 / 正常绿，检修黄、通讯中断白。
     // 通讯中断在图元下面铺白底、检修（含挂牌）铺黄底，图元照常画在底上（按浅底的墨色），不变灰、
     // 不盖住图元；信号灯和光字牌直接把灯面画成白、黄（faceColor）。通讯中断优先于检修。

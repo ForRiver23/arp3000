@@ -84,6 +84,9 @@ void SldRefresher::collectIds()
             if (b.tagPointId > 0) digital.insert(b.tagPointId);
         } else if (b.kind == RuntimeKind::Telemetry && b.analogPointId > 0) {
             analog.insert(b.analogPointId);
+        } else if (b.kind == RuntimeKind::DualNet) {
+            if (b.closedPointId > 0) digital.insert(b.closedPointId);
+            if (b.openPointId > 0) digital.insert(b.openPointId);
         } else if (b.kind == RuntimeKind::Chart && b.chartWindowMs > 0) {
             for (int c = 0; c < b.chartPointIds.size(); ++c) {
                 if (b.chartPointIds.at(c) > 0) {
@@ -422,9 +425,34 @@ int SldRefresher::manualOf(const ElementBinding &binding) const {
     return manual;
 }
 
+/* 双网元件一路网络：没关联 0、遥信值为 1 正常 1、为 0 中断 2、不可信（断链、无效、过期）3。
+ * 遥信值 1 为正常按 RTNODEINFO.CARD1STATUS 的样例取，待现场确认。 */
+int SldRefresher::netStateOf(qint64 pointId, bool connected) const {
+    if (pointId <= 0) {
+        return 0;
+    }
+    arp::realtime::LivePoint point;
+    bool present = false;
+    digitalPoint(pointId, &point, &present);
+    if (credibilityOf(connected, present, point.status) != Credibility::Normal) {
+        return 3;
+    }
+    return point.value > 0.5 ? 1 : 2;
+}
+
 DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected) const {
     DisplayState state;
     state.elementId = binding.elementId;
+    if (binding.kind == RuntimeKind::DualNet) {
+        state.netA = netStateOf(binding.closedPointId, connected);
+        state.netB = netStateOf(binding.openPointId, connected);
+        // 有一路数据不可信就算通讯中断（「定位」能找到它），面板上那一路网口画白。
+        state.interrupted = state.netA == 3 || state.netB == 3;
+        if (state.interrupted) {
+            state.credibility = Credibility::Invalid;
+        }
+        return state;
+    }
     if (binding.kind == RuntimeKind::Switch) {
         arp::realtime::LivePoint closed;
         bool closedPresent = false;
