@@ -3,6 +3,7 @@
 #include "arp/symbols/symbol_kind.h"
 
 #include <QHash>
+#include <QSet>
 #include <QVector>
 
 #include <cmath>
@@ -37,10 +38,16 @@ int findLayerIndex(const CanvasSceneData &data, const QString &layerId)
 /* 按图元列表顺序取出 ids 中可编辑图元的下标。 */
 QList<int> editableIndexes(const CanvasSceneData &data, const QStringList &ids)
 {
+    // 选中几千个图元时逐个在 ids 里找是平方级的，先放进集合。
+    QSet<QString> wanted;
+    wanted.reserve(ids.size());
+    for (int i = 0; i < ids.size(); ++i) {
+        wanted.insert(ids.at(i));
+    }
     QList<int> result;
     const QList<CanvasElement> &elements = data.elements();
     for (int i = 0; i < elements.size(); ++i) {
-        if (ids.contains(elements.at(i).id) && isEditable(data, elements.at(i))) {
+        if (wanted.contains(elements.at(i).id) && isEditable(data, elements.at(i))) {
             result.append(i);
         }
     }
@@ -528,10 +535,10 @@ int removeElements(CanvasSceneData &data, const QStringList &ids)
     if (indexes.isEmpty()) {
         return 0;
     }
-    QStringList removed;
+    QSet<QString> removed;
     QList<CanvasElement> &elements = data.elements();
     for (int k = indexes.size() - 1; k >= 0; --k) {
-        removed << elements.at(indexes.at(k)).id;
+        removed.insert(elements.at(indexes.at(k)).id);
         elements.removeAt(indexes.at(k));
     }
     QList<CanvasWire> &wires = data.wires();

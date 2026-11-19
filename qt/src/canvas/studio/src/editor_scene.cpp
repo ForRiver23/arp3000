@@ -20,6 +20,7 @@
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
+#include <QSet>
 #include <QStyleOptionGraphicsItem>
 #include <QTransform>
 
@@ -155,20 +156,25 @@ void EditorScene::decorate() {
     for (int i = 0; i < data.elements().size(); ++i) {
         order.insert(data.elements().at(i).id, i);
     }
+    // 基本图形先拿掉占位的图元、换好的图形最后一起放进场景：一拿一放交替时 QGraphicsScene
+    // 每放一个都要给全部顶层图元重新编号，图元一多（几千个）重建就很慢（用户 2026-11-19
+    // 「批量删除卡顿」：删完重建剩下的图元）。
+    QList<QGraphicsItem *> shapes;
     const QList<QGraphicsItem *> all = items();
     for (int i = 0; i < all.size(); ++i) {
         NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
         if (node == nullptr) {
             continue;
         }
-        const CanvasElement *element = findElement(data, node->elementId());
-        if (element == nullptr) {
+        const int index = order.value(node->elementId(), -1);
+        if (index < 0) {
             continue;
         }
+        const CanvasElement *element = &data.elements().at(index);
         const CanvasLayer *layer = layers.value(element->layerId, nullptr);
         const bool visible = layer == nullptr || layer->visible;
         const bool movable = m_editable && !element->locked && (layer == nullptr || !layer->locked);
-        const qreal z = (layer == nullptr ? 0 : layer->zOrder) * kLayerZSpan + order.value(element->id);
+        const qreal z = (layer == nullptr ? 0 : layer->zOrder) * kLayerZSpan + index;
         QGraphicsItem *shown = node;
         if (!shapeKindOf(*element).isEmpty()) {
             ShapeItem *shape = new ShapeItem(*element);
@@ -176,7 +182,7 @@ void EditorScene::decorate() {
             shape->setTransform(orientation(r, element->rotation, element->flipX, element->flipY, 1.0, 1.0));
             removeItem(node);
             delete node;
-            addItem(shape);
+            shapes.append(shape);
             shown = shape;
         } else {
             const QRectF r = node->symbolRect();
@@ -189,6 +195,9 @@ void EditorScene::decorate() {
         shown->setZValue(z);
         shown->setFlag(QGraphicsItem::ItemIsMovable, movable);
         shown->setFlag(QGraphicsItem::ItemIsSelectable, visible);
+    }
+    for (int i = 0; i < shapes.size(); ++i) {
+        addItem(shapes.at(i));
     }
     refreshWires();
     /* 场景范围跟着图元走，再留一圈空白放新图元；画面属性给了尺寸时至少包住画面。 */
@@ -238,6 +247,16 @@ QStringList EditorScene::selectedWireIds() const {
 }
 
 void EditorScene::selectIds(const QStringList &ids, const QStringList &wireIds) {
+    // 重建后要把几千个选中的图元找回来，逐个在列表里找是平方级的，先放进集合。
+    QSet<QString> wanted;
+    wanted.reserve(ids.size());
+    for (int i = 0; i < ids.size(); ++i) {
+        wanted.insert(ids.at(i));
+    }
+    QSet<QString> wantedWires;
+    for (int i = 0; i < wireIds.size(); ++i) {
+        wantedWires.insert(wireIds.at(i));
+    }
     const bool blocked = blockSignals(true);
     clearSelection();
     const QList<QGraphicsItem *> all = items();
@@ -249,9 +268,9 @@ void EditorScene::selectIds(const QStringList &ids, const QStringList &wireIds) 
             id = shape->elementId();
         }
         const QString wireId = id.isEmpty() ? WiringScene::wireIdOf(all.at(i)) : QString();
-        const bool wanted = (!id.isEmpty() && ids.contains(id)) ||
-                            (!wireId.isEmpty() && wireIds.contains(wireId));
-        if (wanted && (all.at(i)->flags() & QGraphicsItem::ItemIsSelectable)) {
+        const bool chosen = (!id.isEmpty() && wanted.contains(id)) ||
+                            (!wireId.isEmpty() && wantedWires.contains(wireId));
+        if (chosen && (all.at(i)->flags() & QGraphicsItem::ItemIsSelectable)) {
             all.at(i)->setSelected(true);
         }
     }

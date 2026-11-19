@@ -1242,6 +1242,77 @@ void checkCanvasMenu(arp::canvas::PicturePage *page) {
     expect(page->selectedElements() == QStringList() << device, QStringLiteral("右键没选中的图元时先选中它"));
 }
 
+/* 批量删除（用户 2026-11-19「图形组态批量删除卡顿」）：12000 个图元的画面（一半是文字、数值框
+ * 这类基本图形，前后连线、各带一个绑点），选中一半删掉，删除连同重建剩下的图元要在 1 秒内。
+ * 原先重建时基本图形一拿一放地换进场景，耗时随图元数平方增长，这个画面要好几秒。 */
+void checkBulkDelete(arp::canvas::PicturePage *page) {
+    const int count = 12000;
+    QStringList ids;
+    page->editor()->edit(QStringLiteral("批量图元"), [&ids](arp::canvas::CanvasSceneData &d) -> int {
+        const QString layer = d.layers().first().id;
+        for (int i = 0; i < count; ++i) {
+            arp::canvas::CanvasElement e;
+            e.id = QStringLiteral("bulk-%1").arg(i);
+            e.layerId = layer;
+            e.x = 3000.0 + (i % 120) * 60.0;
+            e.y = 3000.0 + (i / 120) * 80.0;
+            if (i % 2 == 0) {
+                e.graId = arp::symbols::SymbolKindBreaker;
+                e.width = 20.0;
+                e.height = 40.0;
+            } else {
+                e.kind = QString::fromLatin1(arp::canvas::kShapeKindPrefix) +
+                         (i % 4 == 1 ? QStringLiteral("analog") : QStringLiteral("text"));
+                e.width = 50.0;
+                e.height = 20.0;
+            }
+            d.elements().append(e);
+            ids << e.id;
+            arp::canvas::PointBinding binding;
+            binding.elementId = e.id;
+            binding.signalId = i + 1;
+            d.bindings().append(binding);
+            if (i % 2 == 1) {
+                arp::canvas::CanvasWire wire;
+                wire.id = QStringLiteral("bulk-wire-%1").arg(i);
+                wire.layerId = layer;
+                wire.fromElementId = ids.at(i - 1);
+                wire.toElementId = e.id;
+                d.wires().append(wire);
+            }
+        }
+        return count;
+    });
+    settle();
+    QStringList half;
+    for (int i = 0; i < ids.size(); i += 2) {
+        half << ids.at(i);
+    }
+    page->selectElements(half);
+    settle();
+    const int before = page->document()->sceneData().elements().size();
+    QElapsedTimer timer;
+    timer.start();
+    page->triggerEdit(arp::studio::EditAction::Delete);
+    settle();
+    const qint64 elapsed = timer.elapsed();
+    const arp::canvas::CanvasSceneData &data = page->document()->sceneData();
+    int bulkWires = 0;
+    for (int i = 0; i < data.wires().size(); ++i) {
+        bulkWires += data.wires().at(i).id.startsWith(QLatin1String("bulk-wire-")) ? 1 : 0;
+    }
+    int bulkBindings = 0;
+    for (int i = 0; i < data.bindings().size(); ++i) {
+        bulkBindings += data.bindings().at(i).elementId.startsWith(QLatin1String("bulk-")) ? 1 : 0;
+    }
+    expect(data.elements().size() == before - half.size() && bulkWires == 0 &&
+               bulkBindings == count - half.size() && elapsed < 1000,
+           QStringLiteral("12000 个图元的画面删掉一半（连同连线、绑点）并重建：%1 ms").arg(elapsed));
+    page->undoStack()->undo();
+    page->undoStack()->undo();
+    settle();
+}
+
 /* 格式工具栏（用户 2026-11-17 的 NS3000 工具栏截图、「线宽线形需要能够配置」）：选中设备图元和连线
  * 一起改线宽、线型，一条撤销记录；文字改粗体和字号；字体、颜色、图层这几项都在。 */
 void checkFormatBar(StudioWindow *window, arp::canvas::PicturePage *page) {
@@ -2064,6 +2135,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkGauges(page);
     checkComposedTemplates(app, window, page);
     checkShortcuts(window, page);
+    checkBulkDelete(page);
     checkFormatBar(window, page);
     checkCanvasMenu(page);
     window->editAction(EditAction::SelectAll)->trigger();
