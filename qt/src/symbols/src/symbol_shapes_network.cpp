@@ -138,9 +138,10 @@ void computerIcon(QPainter *painter, const QRectF &box, const QColor &ink, qreal
                       QPointF(cx + box.width() * 0.26, box.bottom() - box.height() * 0.06));
 }
 
-/* 一个网口：上宽下窄的插孔，下沿中间一块卡口，插孔按网络状态着色，里面八根针脚。 */
+/* 一个网口：上宽下窄的插孔，下沿中间一块卡口，插孔按网络状态着色，里面八根针脚；
+ * hollow 时（数据无效）只描边不填色。 */
 void portIcon(QPainter *painter, const QRectF &box, const QColor &fill, const QColor &ink,
-              qreal pen)
+              qreal pen, bool hollow)
 {
     const auto at = [&box](qreal fx, qreal fy) {
         return QPointF(box.left() + box.width() * fx, box.top() + box.height() * fy);
@@ -148,11 +149,12 @@ void portIcon(QPainter *painter, const QRectF &box, const QColor &fill, const QC
     QPolygonF jack;
     jack << at(0.0, 0.0) << at(1.0, 0.0) << at(1.0, 0.72) << at(0.72, 0.72) << at(0.72, 1.0)
          << at(0.28, 1.0) << at(0.28, 0.72) << at(0.0, 0.72);
-    painter->setPen(QPen(ink, pen));
-    painter->setBrush(fill);
+    // 数据无效：插孔不填色，只描白边、白针脚，白色面积小，不在深蓝面板上刺眼（用户 2026-11-19）。
+    painter->setPen(QPen(hollow ? fill : ink, hollow ? pen * 1.6 : pen));
+    painter->setBrush(hollow ? ui::SymbolColors::netPanel() : fill);
     painter->drawPolygon(jack);
-    painter->setPen(QPen(ui::SymbolColors::netPanel(), qMax<qreal>(1.0, pen * 0.7), Qt::SolidLine,
-                         Qt::FlatCap));
+    painter->setPen(QPen(hollow ? fill : ui::SymbolColors::netPanel(), qMax<qreal>(1.0, pen * 0.7),
+                         Qt::SolidLine, Qt::FlatCap));
     for (int i = 0; i < 8; ++i) {
         const qreal fx = 0.14 + 0.72 * i / 7.0;
         painter->drawLine(at(fx, 0.1), at(fx, 0.34));
@@ -230,7 +232,7 @@ void paintDualNet(QPainter *painter, SymbolKind kind, const QRectF &rect, const 
     for (int i = 0; i < 2; ++i) {
         const qreal left = rect.left() + pad * 1.4 + half * i;
         const QRectF port(left, rowTop, portW, portH);
-        portIcon(painter, port, netColor(states[i]), text, pen * 0.8);
+        portIcon(painter, port, netColor(states[i]), text, pen * 0.8, states[i] == NetInvalid);
         drawElided(painter, QRectF(port.right() + pad * 0.6, rowTop, half - portW - pad, portH),
                    names[i], small, text, Qt::AlignLeft);
     }
