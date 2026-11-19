@@ -204,6 +204,8 @@ add_library(arp_canvas_studio STATIC
     studio/src/element_profile.cpp
     studio/src/element_dialog.h
     studio/src/element_dialog.cpp
+    studio/src/equip_picker.h
+    studio/src/equip_picker.cpp
     studio/src/chart_config_panel.h
     studio/src/chart_config_panel.cpp
     studio/src/color_swatch.h

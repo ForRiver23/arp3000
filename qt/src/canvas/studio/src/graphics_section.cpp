@@ -20,7 +20,6 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QStandardPaths>
-#include <QSplitter>
 #include <QTabWidget>
 #include <QTreeWidget>
 
@@ -328,57 +327,6 @@ private:
     arp::studio::StudioContext *m_context;
 };
 
-/* 设备页签：厂站 → 间隔 → 一次设备。设备可以拖到画布上。 */
-class EquipTree : public arp::studio::NavigatorTree {
-public:
-    EquipTree(arp::studio::StudioContext *context, QWidget *parent)
-        : NavigatorTree(context, parent), m_context(context) {
-        setObjectName(QStringLiteral("nav.equips"));
-        connect(context->store(), &arp::studio::StudioStore::changed, this, [this]() { rebuild(); });
-        rebuild();
-    }
-
-private:
-    void rebuild() {
-        const arp::studio::StudioStore *store = m_context->store();
-        beginRebuild();
-        QHash<QString, QString> typeNames;
-        for (int r = 0; r < store->rowCount(QStringLiteral("STDEQUIPTYPE")); ++r) {
-            typeNames.insert(store->cell(QStringLiteral("STDEQUIPTYPE"), r, QStringLiteral("EQUIPTYPEID")).trimmed(),
-                             store->cell(QStringLiteral("STDEQUIPTYPE"), r, QStringLiteral("EQUIPTYPENAME")));
-        }
-        const QHash<QString, QList<int> > baysBySite = groupRows(store, QStringLiteral("CFGBAY"), QStringLiteral("SITEID"));
-        const QHash<QString, QList<int> > equipsByBay = groupRows(store, QStringLiteral("CFGEQUIP"), QStringLiteral("BAYID"));
-        for (int s = 0; s < store->rowCount(QStringLiteral("CFGSITE")); ++s) {
-            const QString siteId = store->cell(QStringLiteral("CFGSITE"), s, QStringLiteral("SITEID"));
-            QTreeWidgetItem *site = addNode(
-                nullptr, caption(store->cell(QStringLiteral("CFGSITE"), s, QStringLiteral("SITENAME")), siteId),
-                QString(), QStringLiteral("eq.site:") + siteId);
-            const QList<int> bays = baysBySite.value(siteId.trimmed());
-            for (int b = 0; b < bays.size(); ++b) {
-                const QString bayId = store->cell(QStringLiteral("CFGBAY"), bays.at(b), QStringLiteral("BAYID"));
-                QTreeWidgetItem *bay = addNode(
-                    site, caption(store->cell(QStringLiteral("CFGBAY"), bays.at(b), QStringLiteral("BAYNAME")), bayId),
-                    QString(), QStringLiteral("eq.bay:") + bayId);
-                const QList<int> equips = equipsByBay.value(bayId.trimmed());
-                for (int e = 0; e < equips.size(); ++e) {
-                    const QString id = store->cell(QStringLiteral("CFGEQUIP"), equips.at(e), QStringLiteral("EQUIPID"));
-                    const QString type =
-                        typeNames.value(store->cell(QStringLiteral("CFGEQUIP"), equips.at(e), QStringLiteral("EQUIPTYPE")).trimmed());
-                    QTreeWidgetItem *item = addNode(
-                        bay, caption(store->cell(QStringLiteral("CFGEQUIP"), equips.at(e), QStringLiteral("EQUIPNAME")), id),
-                        QString(), QStringLiteral("eq.equip:") + id);
-                    item->setToolTip(0, type);
-                    setDragData(item, QLatin1String(arp::studio::kEquipMimeType), id.toUtf8());
-                }
-            }
-        }
-        endRebuild();
-    }
-
-    arp::studio::StudioContext *m_context;
-};
-
 }  // namespace
 
 QString GraphicsSection::title() const {
@@ -391,16 +339,9 @@ QWidget *GraphicsSection::createWidget(arp::studio::StudioContext *context, QWid
     tabs->setDocumentMode(true);
     tabs->addTab(new PictureTree(context, tabs), trNav("图形"));
     tabs->addTab(new SignalTree(context, tabs), trNav("信号"));
-    // 设备页签上半是站内的一次设备树，下半是图元库（用户 2026-11-17「模板内的界面应该放置在设备内，
-    // 模板有其他用途」）；「模板」页签留给自己用基础图形组合的模板图元。
-    QSplitter *equips = new QSplitter(Qt::Vertical, tabs);
-    equips->setObjectName(QStringLiteral("nav.equipTab"));
-    equips->setChildrenCollapsible(false);
-    equips->addWidget(new EquipTree(context, equips));
-    equips->addWidget(new SymbolPalette(context, equips));
-    equips->setStretchFactor(0, 2);
-    equips->setStretchFactor(1, 3);
-    tabs->addTab(equips, trNav("设备"));
+    // 设备页签只放图元库（用户 2026-11-19「设备页只显示图元」；2026-11-17「模板内的界面应该放置在
+    // 设备内，模板有其他用途」）；「模板」页签留给自己用基础图形组合的模板图元。图元关联设备在属性窗里做。
+    tabs->addTab(new SymbolPalette(context, tabs), trNav("设备"));
     tabs->addTab(new TemplatePalette(context, tabs), trNav("模板"));
     return tabs;
 }

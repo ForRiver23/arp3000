@@ -983,39 +983,6 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
                              scenePos, text.section(QLatin1Char('|'), 2, 2).toDouble())
                     .isEmpty();
     }
-    if (mimeType == QLatin1String(arp::studio::kEquipMimeType)) {
-        CfgEquipRow equip;
-        if (!m_catalog->findEquip(QString::fromUtf8(data).toLongLong(), &equip)) {
-            return false;
-        }
-        if (!targetId.isEmpty()) {
-            const qint64 equipId = equip.EQUIPID;
-            return m_editor->edit(trPage("关联设备"), [targetId, equipId](CanvasSceneData &d) -> int {
-                for (int i = 0; i < d.elements().size(); ++i) {
-                    if (d.elements().at(i).id == targetId && d.elements().at(i).equipId != equipId) {
-                        d.elements()[i].equipId = equipId;
-                        return 1;
-                    }
-                }
-                return 0;
-            });
-        }
-        /* 设备类型号与图形类型号同值（qt/src/symbols/README.md）；对不上的设备放一个断路器。 */
-        const qint64 graId = symbols::SymbolKindTable::contains(static_cast<symbols::SymbolKind>(equip.EQUIPTYPE))
-                                 ? equip.EQUIPTYPE
-                                 : qint64(symbols::SymbolKindBreaker);
-        const QString id = insertSymbol(graId, equip.EQUIPNAME, scenePos);
-        const qint64 equipId = equip.EQUIPID;
-        return !id.isEmpty() && m_editor->edit(trPage("关联设备"), [id, equipId](CanvasSceneData &d) -> int {
-            for (int i = 0; i < d.elements().size(); ++i) {
-                if (d.elements().at(i).id == id) {
-                    d.elements()[i].equipId = equipId;
-                    return 1;
-                }
-            }
-            return 0;
-        });
-    }
     QString table;
     QString key;
     PointTableKind kind = PointTableKind::RtAnalog;

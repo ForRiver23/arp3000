@@ -2439,7 +2439,7 @@ void checkNameLabels(StudioWindow *window) {
     settle();
 }
 
-/* 图元库在「设备」页签的下半（一次设备树下面）：按符号组分段，每个图元一格预览图；段标题占一整行，
+/* 图元库是「设备」页签的全部内容：按符号组分段，每个图元一格预览图；段标题占一整行，
  * 图元格一行排几个；搜索按名称筛；格子拖出去的数据放到画面上生成对应的图元。 */
 void checkSymbolPalette(StudioWindow *window) {
     for (int i = 0; i < window->sectionCount(); ++i) {
@@ -2456,8 +2456,10 @@ void checkSymbolPalette(StudioWindow *window) {
         }
     }
     expect(tabs != nullptr && list != nullptr && equipTab >= 0 &&
-               tabs->widget(equipTab)->isAncestorOf(list),
-           QStringLiteral("图元库在设备页签里"));
+               tabs->widget(equipTab)->isAncestorOf(list) &&
+               tabs->widget(equipTab)->objectName() == QStringLiteral("nav.symbols") &&
+               tabs->widget(equipTab)->findChild<QTreeWidget *>() == nullptr,
+           QStringLiteral("设备页签只放图元库，没有设备树"));
     if (tabs == nullptr || list == nullptr || equipTab < 0) {
         return;
     }

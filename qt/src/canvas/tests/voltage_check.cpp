@@ -8,6 +8,7 @@
  *     信息输出（带定位）；库里改了设备电压，打开的画面跟着重新识别。
  */
 #include "element_dialog.h"
+#include "equip_picker.h"
 #include "store_point_catalog.h"
 
 #include "arp/canvas/canvas_scene_data.h"
@@ -17,7 +18,6 @@
 #include "arp/canvas/voltage_inference.h"
 #include "arp/core/version.h"
 #include "arp/db/database.h"
-#include "arp/studio/drag_mime.h"
 #include "arp/studio/message_log.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
@@ -30,6 +30,8 @@
 #include <QFile>
 #include <QHash>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QTemporaryDir>
 #include <QTextStream>
 #include <QUndoStack>
@@ -430,10 +432,6 @@ bool buildDatabase(const QString &driver, const QString &schema, const QString &
     return true;
 }
 
-QString lastElementId(PicturePage *page) {
-    return page->document()->sceneData().elements().last().id;
-}
-
 const CanvasElement *element(PicturePage *page, const QString &id) {
     return find(page->document()->sceneData(), id);
 }
@@ -473,11 +471,20 @@ void checkStudio(const QString &driver, const QString &schema) {
     page.setEditable(true);
     expect(page.isLoaded() && !page.isModified(), QStringLiteral("新画面打开时没有改动"));
 
-    // 从设备树拖 110kV 母线；从图元库拖断路器（选的 35kV），再连到母线下侧分接。
-    expect(page.dropData(QLatin1String(arp::studio::kEquipMimeType), QByteArray("1"),
-                         QPointF(0.0, 0.0), QString()),
-           QStringLiteral("拖入设备「110kV母线」"));
-    const QString busId = lastElementId(&page);
+    // 放一段母线并关联设备「110kV母线」（同属性窗里选设备）；从图元库拖断路器（选的 35kV），
+    // 再连到母线下侧分接。
+    const QString busId =
+        page.insertSymbol(sym::SymbolKindBusbar, QStringLiteral("110kV母线"), QPointF(0.0, 0.0));
+    const auto linkBus = [busId](CanvasSceneData &d) -> int {
+        CanvasElement *bus = find(d, busId);
+        if (bus == nullptr) {
+            return 0;
+        }
+        bus->equipId = 1;
+        return 1;
+    };
+    expect(!busId.isEmpty() && page.editor()->edit(QStringLiteral("关联设备"), linkBus),
+           QStringLiteral("母线关联设备「110kV母线」"));
     expect(same(element(&page, busId)->voltageKv, 110.0) && element(&page, busId)->voltageAuto,
            QStringLiteral("母线按库里取 110kV"));
     const QString breakerId = page.insertSymbol(sym::SymbolKindBreaker, QStringLiteral("101"),
@@ -535,6 +542,33 @@ void checkStudio(const QString &driver, const QString &schema) {
     expect(dialog->apply() && element(&page, breakerId)->voltageAuto &&
                same(element(&page, breakerId)->voltageKv, 110.0),
            QStringLiteral("改回自动，按接线取 110kV"));
+
+    // 关联设备在属性窗「设备」一栏选（导航设备页签只放图元库）：「选择…」按厂站、间隔列出设备，
+    // 选「35kV母线」后名称和间隔显示出来，应用后写进图元；「清除」去掉关联。
+    QLineEdit *equip = dialog->findChild<QLineEdit *>(QStringLiteral("device.equip"));
+    QPushButton *pick = dialog->findChild<QPushButton *>(QStringLiteral("device.equip.pick"));
+    QPushButton *clear = dialog->findChild<QPushButton *>(QStringLiteral("device.equip.clear"));
+    expect(equip != nullptr && pick != nullptr && clear != nullptr && equip->text().isEmpty(),
+           QStringLiteral("属性窗有关联设备一栏，断路器还没关联"));
+    if (equip != nullptr && pick != nullptr && clear != nullptr) {
+        pick->click();
+        QApplication::processEvents();
+        EquipPickerDialog *picker = dialog->findChild<EquipPickerDialog *>();
+        expect(picker != nullptr && picker->isVisible() && picker->selectEquip(2) &&
+                   picker->selectedEquip() == 2,
+               QStringLiteral("选设备窗列出库里的设备，能选中 35kV 母线"));
+        if (picker != nullptr) {
+            picker->accept();
+            QApplication::processEvents();
+        }
+        expect(!equip->text().isEmpty() && dialog->apply() &&
+                   element(&page, breakerId)->equipId == 2,
+               QStringLiteral("选好的设备显示名称，应用后写进图元：") + equip->text());
+        clear->click();
+        expect(equip->text().isEmpty() && dialog->apply() &&
+                   element(&page, breakerId)->equipId == 0,
+               QStringLiteral("清除后图元不再关联设备"));
+    }
     dialog->close();
 
     // 库里把母线改成 35kV：打开的画面跟着重新识别，作为一条修改等保存。

@@ -10,12 +10,10 @@ namespace studio {
 /*
  * 导航树拖到文档页的数据，数据都是 UTF-8 文本：
  *   信号：「表名:主键」，例如 RTANALOG:12、RTDIGITAL:3（表名是四遥点表的原表名）；
- *   设备：CFGEQUIP.EQUIPID；
  *   图元：SYMBOLFILEINFO.GRAID（与 arp::symbols::SymbolKind 同值），可带「|名称」和
  *         「|电压等级」（千伏，图元库里选的，0 为不着色）。
  */
 const char kSignalMimeType[] = "application/x-arp-signal";
-const char kEquipMimeType[] = "application/x-arp-equip";
 const char kSymbolMimeType[] = "application/x-arp-symbol";
 // 模板图元（组态导航「模板」页签）：数据是模板的 GRAID（十进制文本）。
 const char kTemplateMimeType[] = "application/x-arp-template";

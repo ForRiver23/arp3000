@@ -18,6 +18,7 @@
 #include "chart_config_panel.h"
 #include "color_swatch.h"
 #include "editor_scene.h"
+#include "equip_picker.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
 
@@ -249,6 +250,7 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_name(nullptr),
       m_site(nullptr),
       m_bay(nullptr),
+      m_equip(nullptr),
       m_voltage(nullptr),
       m_lowVoltage(nullptr),
       m_voltageHint(nullptr),
@@ -301,6 +303,7 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
     refreshSample();
     refreshStates();
     refreshVoltage();
+    showEquip();
 }
 
 QString ElementDialog::elementId() const { return m_id; }
@@ -504,12 +507,34 @@ QGroupBox *ElementDialog::buildDeviceGroup(QWidget *parent) {
     m_bay = new QLineEdit(group);
     m_bay->setObjectName(QStringLiteral("device.bay"));
     m_bay->setReadOnly(true);
+    // 关联设备（用户 2026-11-19「设备页只显示图元」：原先从导航的设备树拖上来，现在在这里选）。
+    // 设备的电压等级按「自动」参与识别，厂站、间隔没有关联点时也按它显示。
+    QWidget *equipRow = new QWidget(group);
+    QHBoxLayout *equipLine = new QHBoxLayout(equipRow);
+    equipLine->setContentsMargins(0, 0, 0, 0);
+    m_equip = new QLineEdit(equipRow);
+    m_equip->setObjectName(QStringLiteral("device.equip"));
+    m_equip->setReadOnly(true);
+    m_equip->setPlaceholderText(trDialog("未关联"));
+    QPushButton *pickEquip = new QPushButton(trDialog("选择…"), equipRow);
+    pickEquip->setObjectName(QStringLiteral("device.equip.pick"));
+    QPushButton *clearEquip = new QPushButton(trDialog("清除"), equipRow);
+    clearEquip->setObjectName(QStringLiteral("device.equip.clear"));
+    equipLine->addWidget(m_equip, 1);
+    equipLine->addWidget(pickEquip);
+    equipLine->addWidget(clearEquip);
+    connect(pickEquip, &QPushButton::clicked, this, &ElementDialog::pickEquip);
+    connect(clearEquip, &QPushButton::clicked, this, [this]() {
+        m_element.equipId = 0;
+        showEquip();
+    });
     m_voltage = voltageCombo(m_element.voltageKv, m_element.voltageAuto, trDialog("不着色"), group);
     m_voltage->setObjectName(QStringLiteral("device.voltage"));
     m_voltageHint = new arp::ui::WrapLabel(QString(), group);
     m_voltageHint->setObjectName(QStringLiteral("device.voltageHint"));
     arp::ui::TextRoles::apply(m_voltageHint, arp::ui::TextRole::Hint);
     form->addRow(trDialog("名称："), m_name);
+    form->addRow(trDialog("设备："), equipRow);
     form->addRow(trDialog("厂站："), m_site);
     form->addRow(trDialog("间隔："), m_bay);
     form->addRow(trDialog("电压等级："), m_voltage);
@@ -1483,6 +1508,38 @@ void ElementDialog::refreshLinks() {
     }
 }
 
+/* 关联设备的名称（CFGEQUIP.EQUIPNAME，库里没有时写设备号），跟着改厂站、间隔和电压等级的识别。 */
+void ElementDialog::showEquip() {
+    if (m_equip == nullptr) {
+        return;
+    }
+    CfgEquipRow row;
+    const qint64 equipId = m_element.equipId;
+    m_equip->setText(equipId <= 0 ? QString()
+                     : m_catalog->findEquip(equipId, &row) && !row.EQUIPNAME.trimmed().isEmpty()
+                         ? row.EQUIPNAME.trimmed()
+                         : trDialog("设备 %1").arg(equipId));
+    refreshPlace();
+    refreshVoltage();
+}
+
+void ElementDialog::pickEquip() {
+    EquipPickerDialog *picker = new EquipPickerDialog(m_context->store(), this);
+    picker->setAttribute(Qt::WA_DeleteOnClose, true);
+    picker->setWindowModality(Qt::WindowModal);
+    if (m_element.equipId > 0) {
+        picker->selectEquip(m_element.equipId);
+    }
+    connect(picker, &QDialog::accepted, this, [this, picker]() {
+        const qint64 equipId = picker->selectedEquip();
+        if (equipId > 0) {
+            m_element.equipId = equipId;
+            showEquip();
+        }
+    });
+    picker->open();
+}
+
 /* 厂站、间隔：按关联点的 SITEID、BAYID；没有关联点时按关联设备（CFGEQUIP）。 */
 void ElementDialog::refreshPlace() {
     if (m_site == nullptr || m_bay == nullptr) {
@@ -1527,6 +1584,8 @@ void ElementDialog::refreshVoltage() {
     if (self == nullptr) {
         return;
     }
+    // 属性窗里刚选的设备也算上（还没写回画面）。
+    self->equipId = m_element.equipId;
     self->voltageAuto = true;
     self->lowVoltageAuto = true;
     const VoltageResult result = inferVoltages(asAuto, equipKv).results.value(m_id);

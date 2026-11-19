@@ -113,6 +113,8 @@ private:
     void pickSignal(LinkSlot slot);
     void refreshLinks();
     void refreshPlace();
+    void showEquip();
+    void pickEquip();
     void refreshSample();
     void refreshStates();
     void refreshVoltage();
@@ -144,6 +146,8 @@ private:
     QLineEdit *m_name;
     QLineEdit *m_site;
     QLineEdit *m_bay;
+    // 关联的一次设备（CFGEQUIP）：名称只读，「选择…」「清除」改 m_element.equipId。
+    QLineEdit *m_equip;
     // 电压等级：第一项「自动（按接线）」，后面跟着这项按接线识别出的电压；下面一行说明来源和冲突。
     QComboBox *m_voltage;
     QComboBox *m_lowVoltage;
