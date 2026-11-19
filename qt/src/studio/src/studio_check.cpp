@@ -1248,12 +1248,15 @@ void checkCanvasMenu(arp::canvas::PicturePage *page) {
 /* 批量删除（用户 2026-11-19「图形组态批量删除卡顿」）：12000 个图元的画面（一半是文字、数值框
  * 这类基本图形，前后连线、各带一个绑点），选中一半删掉，删除连同重建剩下的图元要在 1 秒内。
  * 原先重建时基本图形一拿一放地换进场景，耗时随图元数平方增长，这个画面要好几秒。 */
+// 批量删除自检的画面图元数（放在文件一级：MSVC 不让 lambda 不捕获就用局部常量）。
+const int kBulkElements = 12000;
+
 void checkBulkDelete(arp::canvas::PicturePage *page) {
-    const int count = 12000;
+    const int count = kBulkElements;
     QStringList ids;
     page->editor()->edit(QStringLiteral("批量图元"), [&ids](arp::canvas::CanvasSceneData &d) -> int {
         const QString layer = d.layers().first().id;
-        for (int i = 0; i < count; ++i) {
+        for (int i = 0; i < kBulkElements; ++i) {
             arp::canvas::CanvasElement e;
             e.id = QStringLiteral("bulk-%1").arg(i);
             e.layerId = layer;
@@ -1284,7 +1287,7 @@ void checkBulkDelete(arp::canvas::PicturePage *page) {
                 d.wires().append(wire);
             }
         }
-        return count;
+        return kBulkElements;
     });
     settle();
     QStringList half;
