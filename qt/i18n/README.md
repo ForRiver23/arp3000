@@ -24,7 +24,7 @@
 更新目录（某个目录还不在这棵树里时，从命令里拿掉它）：
 
 ```
-lupdate qt/src/studio -ts qt/i18n/arp3000_zh_CN.ts qt/i18n/arp3000_en_US.ts -no-obsolete
+lupdate qt/src/studio qt/src/ui/include qt/src/ui/src qt/src/canvas/include qt/src/canvas/src qt/src/canvas/studio qt/src/commcfg/studio qt/src/symbols/include qt/src/symbols/src qt/src/operate/modify/include qt/src/operate/modify/src -ts qt/i18n/arp3000_zh_CN.ts qt/i18n/arp3000_en_US.ts -no-obsolete
 lrelease qt/i18n/arp3000_zh_CN.ts -qm qt/i18n/arp3000_zh_CN.qm
 lrelease qt/i18n/arp3000_en_US.ts -qm qt/i18n/arp3000_en_US.qm
 ```
