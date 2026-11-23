@@ -29,7 +29,7 @@
   5. （已做，2026-11-19）前置运行中重装配置：`--db` 时跟库的配置版本，按端口只停、重建改了的端口，见
      `qt/src/front/README.md`「运行中重装配置」，自检 `front_reload`。
 - **本轮留下的小尾巴**：
-  - 历史曲线、统计图在运行画面上只画配置的标题、图例和标尺，按存储（HTDAYSTORE_DATA）取数据还没接；实时曲线已在画面上取样。
+  - （已做）历史曲线、统计图在运行画面上已接入历史存储（`HTDAYSTORE_DATA` / `HistoryBackend`，`ChartHistoryLoader`）。
   - 控件的「遥控性质」按本系统的遥控方式显示（监护遥控 / 禁止遥控），NS3000 原意待现场确认（docs/ui/sld-runtime.md 8.2）。
   - `canvas_palette` 自检在整树并行跑时失败过一次，单独重跑 4 次都过，没查到原因，再出现时取输出看。
 
@@ -84,16 +84,14 @@
      scada、rtcalc、备机报「实时库容量不够」或队列满（每类每分钟一条）。`launcher.ini.example` 的 arp_rtdbmng 传 `--db-config`，
      就绪超时放宽到 30 秒。自检 `rtdb_capacity`、`front_capacity`；整树 145 项 ctest 全过。说明见 qt/src/rtdb/README.md「容量」。
   2. Windows 上 scada_process 偶发超时（见下面 CI 一条）。
-  3. MySQL 上整段流程没在真库跑过：组态保存、画面保存、导入、scada 事件入库、报表。CI 已有 MySQL 容器，可以建 MySQL 库结构后
-     让这几个模块的自检也在 MySQL 上跑一遍。Oracle、达梦这里没条件验证。
-  4. 翻译 .ts 从 11-09 起没有 lupdate，改过的源串在英文界面回退中文。
+  3. （已做）MySQL 上整段流程验证：新增 `arp_mysql_flow_check`（ctest `mysql_flow`），CI 设 `ARP_MYSQL_HOST` 时在隔离临时 MySQL 8.0 库套用 `mysql/01_schema.sql` 跑组态保存、画面保存、导入、scada 事件入库、报表五条主流程，并修复 `DECIMAL(38,10)` 与 `DATETIME` 兼容问题。Oracle、达梦这里没条件验证。
+  4. （已做）翻译 `.ts` / `.qm` 已按组态工具及其链接的界面模块重新 `lupdate`、补齐英文译文并 `lrelease`。
   5. 编译告警 13 条：scada process_check 8 条缺字段初始化；Qt 过时接口 5 条（netbus 的 QAbstractSocket::error、
      canvas 的 decision_policy_codec、dbcfg_schema 的 QString::split）。
   6. 性能没做的：scada 事件入库每条语句一次提交、告警风暴未测；10 万遥测时 scada 常驻约 630 MB 没查；arp_rtcalc 逐点读断面；
      arp_rtcalc 的 FUNCTABLE 仍在 `calc_config_source.cpp` 里直接查（arp_config 已有 RTCALCULATION 的装载，没有 FUNCTABLE）。
-  7. 协议小遗留：Modbus RTU 会话重建时排队的写命令不回结果；CAN 没有前置端口通道；通讯组态撤销只在导航树右键；
-     端口页装置表按 PORTLOGICID 过滤，只靠 (SECTID, MAINPORTINSECTID) 挂上的旧装置在表里看不到。
-  8. 整理：ROADMAP 的勾没更新；draw 模块按 ROADMAP 退役（check-conventions 剩的 16 项都在它）；system_flow 收尾挂起只出现过一次。
+  7. （已做）协议小遗留：Modbus RTU/TCP 会话重建时排队写命令回反馈；新增 `CanPortChannel` 与 `proto_debug` CAN 解析；通讯组态撤销栈接入 `StudioWindow` 的编辑菜单；端口页装置表按 `CommTreeEditor::portOfUnit` 兼容只靠 `(NODEALIAID, SECTID, MAINPORTINSECTID)` 挂接的旧装置。
+  8. （已做）整理：ROADMAP 的勾已更新；`qt/src/draw`（`arp_draw`）已退役移出代码树与顶层 CMake。system_flow 收尾挂起只出现过一次。
   9. 远端旧分支 `product/integration`、`cursor/ui-login-realtime-studio-taskbar-e843`、`cursor/minute-level-perf-62b1` 还在，
      删除被权限拦下，要用户在 GitHub 上删。
 - **第 6 项 ClickHouse（924e58a，已做）**：hisstore 的第三个 `HistoryBackend`，表和列不变（HTDAYSTORE_DATA），

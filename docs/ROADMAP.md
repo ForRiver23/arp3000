@@ -11,7 +11,7 @@
 | L1 前置通讯 | `qt/src/protocol` `qt/src/proto_debug` `qt/src/proto_page` `qt/src/commcfg`，新建 `qt/src/front` | 规约会话跑在真实 TCP / 串口上，`arp_front` 前置进程 |
 | L2 平台运行 | `qt/src/netbus` `qt/src/rtdb` `qt/src/scada` `qt/src/standby` `qt/src/dbsync` `qt/src/dbmodify` | 跨进程实时库、真实网络总线、SCADA 进程、主备与改库同步 |
 | L3 数据配置 | `qt/src/operate` `qt/src/model` `qt/src/acquire` `qt/src/import` `qt/src/dbcfg` `qt/src/dbmaint` `qt/src/studio` `db/`，新建 `qt/src/config` | 真实库读写、配置装载库、维护工具接真库 |
-| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/draw` `qt/src/symbols` `qt/src/realtime` `qt/src/report` `qt/src/ui` 的非视觉部分 | 实时数据源、挂页与权限机制、进程状态、样例站数据；**界面与显示（配色、版面、图元画法、观感）由 Opus 设计和实现**，规范见 `docs/ui/sld-style.md` |
+| L4 人机界面 | `qt/src/client` `qt/src/canvas` `qt/src/symbols` `qt/src/realtime` `qt/src/report` `qt/src/ui` 的非视觉部分 | 实时数据源、挂页与权限机制、进程状态、样例站数据；**界面与显示（配色、版面、图元画法、观感）由 Opus 设计和实现**，规范见 `docs/ui/sld-style.md` |
 | L5 工程化 | `qt/CMakeLists.txt` `qt/cmake/` `qt/tools/` `qt/src/main.cpp` `qt/tests/` 仓库根的 `.clang-format` `.editorconfig` `.gitattributes`，新建 `qt/src/core` `qt/src/launcher` | CTest、安装布局、产品目标命名、进程拉起与守护 |
 
 ## 界面框架决定（2026-11-10 用户确认，同日调整）
@@ -24,7 +24,7 @@
   - `arp_studio`「组态工具」在一个程序里完成全部组态，统一框架见 [docs/ui/studio-frame.md](ui/studio-frame.md)：
     - 配置导航：数据库组态、图形组态、通讯组态、程序化操作组态、系统维护；
     - 文档页签、信息输出、状态栏。
-    - 图形编辑只保留 `arp_canvas` 一套，`arp_draw` 退役。
+    - 图形编辑只保留 `arp_canvas` 一套，`arp_draw` 已退役并移出代码树。
     - `arp_client` 不再内嵌画面编辑。
 - **零 QSS**：
   - 全部模块改用 Fusion、共享 QPalette、统一字号和间距，去掉各模块自己的 `.qss` 和 `setStyleSheet`。
@@ -66,22 +66,22 @@
 
 - ✅ L3-2 配置装载库 `arp_config`：经 `arp_db` C ABI 把厂站、间隔、设备、装置、四遥、端口表装成 `arp_model` 结构。
 - ✅ **L3-3 历史存储进程 `arp_hisstore`**（对应 NS3000 的 `hisdatatodbserver`）：附着实时库，按 `HTDAYSTORE` 登记（`SIGTYPE` 1 遥测、3 遥脉，`STOREPERIOD` 周期）采样，按日统计写 `HTDAYSTORE_DATA`（主键 `LINKID`+`YMD`，最大/最小及其时间、平均、累计、峰谷、整点值、曲线），与报表读历史用同一套曲线编码。
-- L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
+- ✅ L2-2 网络总线真实传输（TCP/UDP，A/B 双平面，保活与切网）。
 - ✅ L1-2 `arp_front` 进程：按 `CFGCOMMPORT` 起会话，四遥写入实时库队列。
-- L4-2 界面框架：`arp_ui`（纸面 QPalette、字号间距、状态色、图标、公共表格/工具条/对话框）+ `arp_client` 运行框架（底部任务栏、主接线图窗口、告警窗）；组态工具 `arp_studio` 统一框架见 docs/ui/studio-frame.md，各分道的页面去 QSS 后挂入。
-- L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
-- L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
+- ✅ L4-2 界面框架：`arp_ui`（纸面 QPalette、字号间距、状态色、图标、公共表格/工具条/对话框）+ `arp_client` 运行框架（底部任务栏、主接线图窗口、告警窗）；组态工具 `arp_studio` 统一框架见 docs/ui/studio-frame.md，各分道的页面去 QSS 后挂入。
+- ✅ L4-3 人机数据源接口：内存实现 + 实时库实现，主接线图、实时六页、告警窗口都走它。
+- ✅ L5-2 安装布局与产品目标命名（演示目标放进 `ARP_BUILD_DEMOS` 开关）。
 
 - **各分道规范化整理**（M1 交付后、在本分道没有进行中的功能改动时做，只改结构和名字，不改行为）：命名空间统一为 `arp::<模块>`，头文件守卫、成员变量 `m_`、目标名 `arp_<模块>_<内容>_check`，对外头文件移到 `include/arp/<模块>/`；产品和自检程序改用 `arp_core` 的命令行与编码工具，去掉 `fromLocal8Bit`。每个模块整理完自检全部照常通过。
 
 ### M3 运行闭环
 
-- L2-3 `arp_scada` 进程：消费实时库队列，更新断面；变位、SOE、越限、操作事件写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG` `HTOPERATIONLOG`（本地序号走 `HTLOCALID`）；遥控经命令队列。
-- L4-4 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
+- ✅ L2-3 `arp_scada` 进程：消费实时库队列，更新断面；变位、SOE、越限、操作事件写 `HTCOSLOG` `HTSOELOG` `HTBREAKLIMITLOG` `HTOPERATIONLOG`（本地序号走 `HTLOCALID`）；遥控经命令队列。
+- ✅ L4-4 画面从 `PICFILEINFO` / `SYMBOLFILEINFO` 装载；遥控选择/执行从主接线图下发；登录查 `CFGSYSUSER`。
 - ✅ L5-2/L5-3 `arp_launcher`：先总线、再实时库、再按 autostart 配置拉起其余进程，崩溃重启。
-- L3-3 维护工具（dbcfg、dbmaint、studio、import）接真库。
+- ✅ L3-3 维护工具（dbcfg、dbmaint、studio、import）接真库。
 
 ### M4 历史与报表、主备
 
-- 历史存储写 `HTDAYSTORE_DATA`，报表运行读真历史。
-- 主备与改库同步走真实网络总线。
+- ✅ 历史存储写 `HTDAYSTORE_DATA`，报表运行读真历史。
+- ✅ 主备与改库同步走真实网络总线。

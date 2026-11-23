@@ -144,10 +144,6 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/report/CMakeLists.txt)
     add_subdirectory(src/report)
 endif()
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/draw/CMakeLists.txt)
-    add_subdirectory(src/draw)
-endif()
-
 # studio 放在各页面模块之后，才能链上已经生成的目标，避免再添加一次同名库。
 # dbmaint 还没有 studio 要挂的 DbMaintPage，所以排在 studio 后面，只编库和演示。
 # realtime 的页会带六个页签。壳的自检还不允许，所以也排在 studio 后面，只编库和演示。

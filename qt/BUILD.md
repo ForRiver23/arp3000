@@ -68,7 +68,7 @@ arp3000
 C++11
 ```
 
-顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio_core`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_draw`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
+顶层构建还会编入库：`arp_model`、`arp_acquire`、`arp_operate` 下的库与 `arp_db_*`、`arp_standby`、`arp_studio_core`、`arp_proto_debug`、`arp_proto_page`、`arp_symbols`、`arp_dbsync`、`arp_dbmodify`、`arp_rtdb`、`arp_netbus`、`arp_protocol`、`arp_scada_run`、`arp_import`、`arp_canvas`、`arp_commcfg`、`arp_dbcfg`、`arp_report`、`arp_dbmaint`、`arp_realtime`。其中始终生成的可执行文件还有 `arp_standby_selftest`、`arp_dbsync_memory_once`，以及 `src/operate` 里的 `arp_db_config_check`、`arp_db_load_example`。
 
 ## Windows（MSVC）
 
@@ -296,8 +296,6 @@ python qt\tools\gcc-check.py --build qt\build-msvc core
 | `arp_commcfg_demo` | `qt/src/commcfg` | 通讯配置页 |
 | `arp_dbcfg_app` | `qt/src/dbcfg` | 数据库配置与表浏览 |
 | `arp_report_demo` | `qt/src/report` | 报表编辑和运行 |
-| `arp_draw_editor` | `qt/src/draw` | 图形组态快速编辑 |
-| `arp_draw_writeback_check` | `qt/src/draw` | 图形组态回写检查 |
 | `arp_dbmaint_demo` | `qt/src/dbmaint` | 数据库维护演示（`ARP_BUILD_DEMOS` 下编）|
 | `arp_dbmaint_flow_check` | `qt/src/dbmaint` | 数据库维护自检：`--self-test`、`--self-test-sqlite`，对应 ctest `dbmaint_selfcheck`、`dbmaint_sqlite` |
 | `arp_realtime_demo` | `qt/src/realtime` | 实时数据六页签。顶层构建也会生成。壳先不挂这页 |
@@ -442,6 +440,8 @@ mysql --default-character-set=utf8mb4 --user="$MYSQL_USER" -p \
 ```
 
 `MYSQL_USER` 只是本机环境里的账号名，不要写进仓库。
+
+CI 的 Linux 作业起一个 MySQL 8.0 服务容器并设置 `ARP_MYSQL_HOST` / `ARP_MYSQL_DATABASE` / `ARP_MYSQL_USER`，由 `db_dialect`（方言核对）和 `mysql_flow`（组态保存、画面保存、导入、SCADA 事件入库、报表五条主流程）在隔离的临时库上验证真实 MySQL 读写；未设置 `ARP_MYSQL_HOST` 时两者只跑 SQLite。
 
 ## 其他系统
 
