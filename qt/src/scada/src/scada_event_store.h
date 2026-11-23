@@ -49,7 +49,8 @@ public:
     static int filterCommitted(QList<Statement> *statements, qint64 maxCos, qint64 maxSoe,
                                qint64 maxLimit, qint64 maxOper);
 
-    // DATETIME 列的绑定值：本地时间，文本格式 yyyy-MM-dd HH:mm:ss.zzz，毫秒保留在文本里。
+    // DATETIME 列的绑定值：本地时间，文本格式 yyyy-MM-dd HH:mm:ss（与 SqlDialect::dateParam 一致；
+    // 毫秒另写 MSEC / STARTMS 列，避免 MySQL DATETIME(0) 对半秒以上小数进位）。
     static arp::DbParam dateTime(qint64 epochMs);
 
 private:

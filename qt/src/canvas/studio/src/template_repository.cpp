@@ -25,7 +25,7 @@ void setError(QString *error, const QString &text) {
     }
 }
 
-qint64 numberOf(const DbValue &value) { return value.isNull() ? 0 : value.text().toLongLong(); }
+qint64 numberOf(const DbValue &value) { return value.toInteger(); }
 
 QString nowText() {
     return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));

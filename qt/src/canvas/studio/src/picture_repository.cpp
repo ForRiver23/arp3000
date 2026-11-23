@@ -41,7 +41,7 @@ QString nowText() {
 }
 
 qint64 numberOf(const DbValue &value) {
-    return value.isNull() ? 0 : value.text().toLongLong();
+    return value.toInteger();
 }
 
 const char kObjectName[] = "arp.canvas.pictureRepository";

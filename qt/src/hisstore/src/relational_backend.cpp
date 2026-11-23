@@ -65,7 +65,7 @@ bool rowExists(arp::db::Database *db, qint64 linkId, const DbParam &ymd, const Q
         }
         return false;
     }
-    return !counted.isEmpty() && counted.at(0).at(0).text() != QLatin1String("0");
+    return !counted.isEmpty() && counted.at(0).at(0).toInteger() != 0;
 }
 
 /*
@@ -108,9 +108,8 @@ public:
             m_error = QStringLiteral("读回的段列数不对");
             return false;
         }
-        bool ok = false;
-        const qint64 linkId = row.at(0).text().toLongLong(&ok);
-        if (!ok) {
+        qint64 linkId = 0;
+        if (!row.at(0).readInteger(&linkId)) {
             m_error = QStringLiteral("读回的段没有 LINKID");
             return false;
         }
@@ -334,7 +333,7 @@ bool RelationalBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         return false;
     }
     if (deleted != nullptr) {
-        *deleted = counted.isEmpty() ? 0 : counted.at(0).at(0).text().toLongLong();
+        *deleted = counted.isEmpty() ? 0 : counted.at(0).at(0).toInteger();
     }
     return m_db->execParams(remove, params, error);
 }

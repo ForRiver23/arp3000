@@ -104,14 +104,7 @@ DbParam dbDateParam(qint64 ms)
 
 qint64 dbDateMs(const DbValue &value)
 {
-    if (value.isNull()) {
-        return 0;
-    }
-    const QString text = value.text().trimmed();
-    QDateTime when = QDateTime::fromString(text, Qt::ISODate);
-    if (!when.isValid()) {
-        when = QDateTime::fromString(text, QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
+    const QDateTime when = arp::db::SqlDialect::dateOf(value);
     return when.isValid() ? when.toMSecsSinceEpoch() : 0;
 }
 

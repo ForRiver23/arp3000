@@ -1,11 +1,13 @@
 #include "arp/studio/studio_store.h"
 
 #include "arp/db/database.h"
+#include "arp/db/sql_dialect.h"
 #include "column_labels.h"
 #include "field_rules.h"
 #include "arp/studio/schema.h"
 #include "studio_ui.h"
 
+#include <QDateTime>
 #include <QStringList>
 
 namespace arp {
@@ -46,6 +48,50 @@ QString textOf(const arp::DbValue &value) {
     return value.text();
 }
 
+/* MySQL 把 Oracle NUMBER 映成 DECIMAL(38,10)，读回带 ".0000000000" 或尾部多余的 0；
+ * 去掉小数点后多余的 0，使整数键、校验与展示在各库上一致。 */
+QString normalizeDbNumber(const QString &text) {
+    const QString trimmed = text.trimmed();
+    const int dot = trimmed.indexOf(QLatin1Char('.'));
+    if (dot < 0 || !isDecimalText(trimmed)) {
+        return trimmed;
+    }
+    int end = trimmed.size();
+    while (end > dot + 1 && trimmed.at(end - 1) == QLatin1Char('0')) {
+        --end;
+    }
+    if (end == dot + 1) {
+        --end;
+    }
+    QString out = trimmed.left(end);
+    if (out == QLatin1String("-0")) {
+        out = QStringLiteral("0");
+    }
+    return out;
+}
+
+/* 从数据库读回的单元格按列类型归一：数值去尾随零，ISO 日期（如 MySQL 的 T 和 .000）转成统一写法。 */
+QString normalizeDbCell(const ColumnDef &column, const arp::DbValue &value) {
+    const QString raw = textOf(value);
+    if (raw.isEmpty()) {
+        return raw;
+    }
+    if (column.kind == ColumnKind::Number) {
+        return normalizeDbNumber(raw);
+    }
+    if (column.kind == ColumnKind::Date) {
+        const QString trimmed = raw.trimmed();
+        if (isDateText(trimmed)) {
+            return trimmed;
+        }
+        const QDateTime parsed = arp::db::SqlDialect::dateOf(trimmed);
+        if (parsed.isValid()) {
+            return parsed.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        }
+    }
+    return raw;
+}
+
 /* 更新时不写回的列：BLOB 经 QString 往返会改坏内容；口令归系统维护，组态页不改。 */
 bool writableColumn(const QString &table, const ColumnDef &column) {
     return column.kind != ColumnKind::Blob && !isPasswordColumn(table, column.name);
@@ -59,9 +105,7 @@ void setError(QString *error, const QString &text) {
 
 /* 版本记录里一行的标识：主键是整数时取它，否则写 0。 */
 qint64 recordIdOf(const QString &key) {
-    bool ok = false;
-    const qint64 id = key.trimmed().toLongLong(&ok);
-    return ok ? id : 0;
+    return arp::DbValue::textValue(key).toInteger(0);
 }
 
 QStringList allColumns(const TableDef &def) {
@@ -240,19 +284,17 @@ QString StudioStore::suggestId(const QString &table, const QStringList &extra) c
         return QStringLiteral("1");
     }
     const int index = def->indexOf(def->primaryKey);
-    qlonglong best = 0;
+    qint64 best = 0;
     const int count = rowCount(table);
     for (int r = 0; r < count; ++r) {
-        bool ok = false;
-        const qlonglong value = cell(table, r, index).toLongLong(&ok);
-        if (ok && value > best) {
+        qint64 value = 0;
+        if (arp::DbValue::textValue(cell(table, r, index)).readInteger(&value) && value > best) {
             best = value;
         }
     }
     for (int i = 0; i < extra.size(); ++i) {
-        bool ok = false;
-        const qlonglong value = extra.at(i).toLongLong(&ok);
-        if (ok && value > best) {
+        qint64 value = 0;
+        if (arp::DbValue::textValue(extra.at(i)).readInteger(&value) && value > best) {
             best = value;
         }
     }
@@ -544,7 +586,9 @@ bool StudioStore::loadModelPoints(const QString &modelName, QVector<RecordRow> *
     for (int r = 0; r < result.size(); ++r) {
         RecordRow line;
         for (int c = 0; c < def.columns.size(); ++c) {
-            line.append(c < result.at(r).size() ? textOf(result.at(r).at(c)) : QString());
+            line.append(c < result.at(r).size()
+                            ? normalizeDbCell(def.columns.at(c), result.at(r).at(c))
+                            : QString());
         }
         rows->append(line);
     }
@@ -761,7 +805,9 @@ bool StudioStore::loadTables(QHash<QString, QVector<RecordRow> > *loaded, QStrin
         for (int r = 0; r < rows.size(); ++r) {
             RecordRow line;
             for (int c = 0; c < def.columns.size(); ++c) {
-                line.append(c < rows.at(r).size() ? textOf(rows.at(r).at(c)) : QString());
+                line.append(c < rows.at(r).size()
+                                ? normalizeDbCell(def.columns.at(c), rows.at(r).at(c))
+                                : QString());
             }
             values.append(line);
         }

@@ -25,12 +25,8 @@ struct Account {
 
 /* 权限列：NULL 和 0 都算没有权限，其余非零算有。 */
 bool flagOf(const DbValue &value) {
-    if (value.isNull()) {
-        return false;
-    }
-    bool ok = false;
-    const qint64 number = value.text().toLongLong(&ok);
-    return ok && number != 0;
+    qint64 number = 0;
+    return value.readInteger(&number) && number != 0;
 }
 
 QString textOf(const DbValue &value) {

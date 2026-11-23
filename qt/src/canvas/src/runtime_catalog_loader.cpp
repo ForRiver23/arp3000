@@ -110,7 +110,7 @@ QHash<qint64, QString> readNames(arp::db::Database &db, const QString &sql) {
     }
     for (int i = 0; i < rows.size(); ++i) {
         if (rows.at(i).size() >= 2 && !rows.at(i).at(0).isNull()) {
-            names.insert(rows.at(i).at(0).text().toLongLong(), rows.at(i).at(1).text());
+            names.insert(rows.at(i).at(0).toInteger(), rows.at(i).at(1).text());
         }
     }
     return names;
@@ -172,7 +172,7 @@ bool loadPictureTagMarks(arp::db::Database &db, const QString &pictureName, QLis
         TagMark mark;
         mark.x = row.at(0).isNull() ? 0.0 : row.at(0).text().toDouble();
         mark.y = row.at(1).isNull() ? 0.0 : row.at(1).text().toDouble();
-        mark.signType = row.at(2).isNull() ? 0 : row.at(2).text().toLongLong();
+        mark.signType = row.at(2).toInteger();
         mark.text = row.at(3).isNull() ? QString() : row.at(3).text();
         out->append(mark);
     }

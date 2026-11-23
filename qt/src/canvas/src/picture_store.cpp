@@ -27,7 +27,7 @@ void setError(QString *error, const QString &text)
     }
 }
 
-qint64 numberOf(const DbValue &value) { return value.isNull() ? 0 : value.text().toLongLong(); }
+qint64 numberOf(const DbValue &value) { return value.toInteger(); }
 
 /* 清单的一行：PICID、PICFILENAME、SITEID、PICTYPE、SCENEFILEINFO.PICNAME、QTCONTENT 是否为空。 */
 PictureEntry entryOf(const DbRow &row)

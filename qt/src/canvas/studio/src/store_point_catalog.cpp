@@ -202,7 +202,7 @@ EquipVoltageMap StorePointCatalog::equipVoltages() const {
     QHash<qint64, double> kvById;
     for (int i = 0; i < rows.size(); ++i) {
         if (rows.at(i).size() >= 2 && !rows.at(i).at(0).isNull()) {
-            kvById.insert(rows.at(i).at(0).text().toLongLong(),
+            kvById.insert(rows.at(i).at(0).toInteger(),
                           parseVoltageName(rows.at(i).at(1).text()));
         }
     }

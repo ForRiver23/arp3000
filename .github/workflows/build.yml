@@ -31,8 +31,9 @@ jobs:
         options: >-
           --health-cmd "clickhouse-client --query 'SELECT 1'"
           --health-interval 5s --health-timeout 5s --health-retries 30
-      # 各库写法不同的地方（arp/db/sql_dialect.h）：db_dialect 经 ARP_MYSQL_HOST 连它，核对 MySQL 上的日期参数、
-      # 双引号标识符（驱动把会话设成 ANSI_QUOTES）、分页。root 不设口令，仓库里不写口令。
+      # 各库写法与业务主流程：db_dialect、mysql_flow 经 ARP_MYSQL_HOST 连 MySQL 8.0 容器，
+      # 核对日期参数、双引号标识符（会话开 ANSI_QUOTES）、分页，以及组态/画面/导入/SCADA 事件/报表全流程。
+      # root 不设口令，仓库里不写口令。
       mysql:
         image: mysql:8.0
         ports:

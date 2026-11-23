@@ -71,7 +71,7 @@ ScadaEventStore::ScadaEventStore()
 DbParam ScadaEventStore::dateTime(qint64 epochMs)
 {
     return DbParam::text(QDateTime::fromMSecsSinceEpoch(epochMs)
-                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz")));
+                             .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
 }
 
 void ScadaEventStore::addCos(const HtCosLog &row)

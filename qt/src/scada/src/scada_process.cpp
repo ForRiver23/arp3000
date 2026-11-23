@@ -119,7 +119,9 @@ int onLocalIdRow(void *user, int columns, const char *const *names, const char *
         return 0;
     }
     for (int i = 0; i < 4; ++i) {
-        row->values[i] = values[i] == nullptr ? 0 : QString::fromUtf8(values[i]).toLongLong();
+        row->values[i] = values[i] == nullptr
+                             ? 0
+                             : arp::DbValue::textValue(QString::fromUtf8(values[i])).toInteger();
     }
     row->rows += 1;
     return 0;
@@ -130,7 +132,7 @@ int onMaxLocalId(void *user, int columns, const char *const *names, const char *
     (void)names;
     qint64 *out = static_cast<qint64 *>(user);
     if (columns >= 1 && values != nullptr && values[0] != nullptr) {
-        *out = QString::fromUtf8(values[0]).toLongLong();
+        *out = arp::DbValue::textValue(QString::fromUtf8(values[0])).toInteger();
     }
     return 0;
 }

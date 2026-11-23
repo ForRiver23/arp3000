@@ -18,8 +18,24 @@ namespace config {
 namespace {
 
 bool parseInteger(const QString &text, qint64 *value) {
+    const QString trimmed = text.trimmed();
     bool ok = false;
-    *value = text.toLongLong(&ok);
+    *value = trimmed.toLongLong(&ok);
+    if (ok) {
+        return true;
+    }
+    // MySQL 将 Oracle NUMBER 映射为 DECIMAL(38,10)，整数会带全零小数（如 12.0000000000）；
+    // 小数部分全为 0 才按整数读入，含非零小数仍拒绝。
+    const int dot = trimmed.indexOf(QLatin1Char('.'));
+    if (dot <= 0 || dot + 1 >= trimmed.size()) {
+        return false;
+    }
+    for (int i = dot + 1; i < trimmed.size(); ++i) {
+        if (trimmed.at(i) != QLatin1Char('0')) {
+            return false;
+        }
+    }
+    *value = trimmed.left(dot).toLongLong(&ok);
     return ok;
 }
 

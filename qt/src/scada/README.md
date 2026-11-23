@@ -46,8 +46,8 @@
 ### 时标与参数绑定
 
 - 写库用 `arp_db` 的参数绑定（`execParams`），语句里的值都是 `?` 占位符，不拼接字符串。
-- `DATETIME` 列绑定为文本，格式 `yyyy-MM-dd HH:mm:ss.zzz`，本地时间。毫秒保留在文本里。运行库的时标是 Unix 纪元毫秒，写入时按本地时区换算。
-- 同时带毫秒列的表（HTCOSLOG 的 `MSEC`、HTSOELOG 的 `STARTMS`）另写整数毫秒，便于按毫秒筛选；HTBREAKLIMITLOG、HTOPERATIONLOG 没有毫秒列，只靠文本里的毫秒。
+- `DATETIME` 列绑定为文本，格式 `yyyy-MM-dd HH:mm:ss`，本地时间（与 `SqlDialect::dateParam` 一致）。运行库的时标是 Unix 纪元毫秒，写入时按本地时区截到秒。
+- 同时带毫秒列的表（HTCOSLOG 的 `MSEC`、HTSOELOG 的 `STARTMS`）另写整数毫秒，便于按毫秒筛选。
 - L3 的数据库适配层按这个约定读写 DATETIME，若改成其他格式，需要同时改 `ScadaEventStore::dateTime`。
 
 ### 本地序号 HTLOCALID
