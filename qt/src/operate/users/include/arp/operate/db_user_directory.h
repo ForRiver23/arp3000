@@ -18,17 +18,19 @@ namespace operate {
  */
 class DbUserDirectory : public ui::UserDirectory {
 public:
-    explicit DbUserDirectory(db::Database *database);
+    /* allowEmptyPassword 只在本地示例库模式开启；生产配置库一律为 false，空口令账号不可登录。 */
+    explicit DbUserDirectory(db::Database *database, bool allowEmptyPassword = false);
 
-    /* 能登录的用户：有口令、且至少有一项操作或监视权限。按 PERSONID 升序。 */
+    /* 能登录的用户：至少有一项操作或监视权限（生产库还要求有口令）。按 PERSONID 升序。 */
     QList<ui::UserRecord> users() const;
 
-    /* 比对失败（用户不存在、口令错误、库里没有口令）一律返回「用户名或口令错误」，错误信息不带口令。 */
+    /* 比对失败（用户不存在、口令错误、生产库里没有口令）一律返回「用户名或口令错误」，错误信息不带口令。 */
     bool authenticate(const QString &name, const QString &password,
                       ui::Role *role, QString *error) const;
 
 private:
     db::Database *m_database;
+    bool m_allowEmptyPassword;
 };
 
 } // namespace operate

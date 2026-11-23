@@ -115,6 +115,9 @@ arp_target_defaults(arp_studio)
 set_target_properties(arp_studio PROPERTIES
   AUTOMOC ON)
 add_dependencies(arp_studio arp_studio_translations)
+if(TARGET arp_db_sqlite)
+  add_dependencies(arp_studio arp_db_sqlite)
+endif()
 arp_ui_app_icon(arp_studio studio)
 if(ARP_STUDIO_QM_FILES)
   add_custom_command(TARGET arp_studio POST_BUILD

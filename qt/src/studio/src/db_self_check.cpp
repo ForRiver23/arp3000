@@ -12,13 +12,16 @@
 #include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
+#include "arp/studio/studio_app.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "sample_alignment_check.h"
+#include "studio_modules.h"
 #include "synthetic_fixture.h"
 
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QSet>
 #include <QIODevice>
 #include <QScopedPointer>
@@ -426,6 +429,88 @@ bool checkTemplateStore(const QString &iniPath, QString *failure) {
     return true;
 }
 
+/* 示例数据库启动接入：首次自动建 SQLite 库并灌入合成数据与合成主接线图；支持空口令维护登录；
+ * 修改配置和新增画面落库后，重启再次 openSampleDatabase 会保留已写入的数据而不覆盖。 */
+bool checkSampleDatabaseBootstrap(QString *failure) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        *failure = QStringLiteral("无法建示例库自检临时目录");
+        return false;
+    }
+    QString error;
+    qint64 createdPicId = 0;
+    {
+        StudioApp first(studioProduct());
+        if (!first.openSampleDatabase(&error, dir.path(), seedSamplePicture)) {
+            *failure = QStringLiteral("首次打开示例配置库失败: ") + error;
+            return false;
+        }
+        if (!first.store()->dbBacked() || !first.isSampleDatabase() ||
+            !QFileInfo::exists(first.databaseConfigPath())) {
+            *failure = QStringLiteral("示例配置库未处于接库状态或缺少配置文件");
+            return false;
+        }
+        if (first.store()->rowCount(QStringLiteral("CFGSITE")) != 1 ||
+            first.store()->rowCount(QStringLiteral("RTANALOG")) <= 0) {
+            *failure = QStringLiteral("示例配置库未写入合成配置数据");
+            return false;
+        }
+        if (first.login(QStringLiteral("维护"), QStringLiteral("错口令"), &error) ||
+            !first.login(QStringLiteral("维护"), QString(), &error)) {
+            *failure = QStringLiteral("示例配置库维护用户登录检查失败: ") + error;
+            return false;
+        }
+        arp::canvas::PictureRepository *pictures =
+            arp::canvas::PictureRepository::of(first.context());
+        arp::canvas::CanvasDocument sampleDoc;
+        if (pictures->pictures().size() != 1 || !pictures->load(1, &sampleDoc, &error) ||
+            sampleDoc.sceneData().elements().isEmpty()) {
+            *failure = QStringLiteral("示例配置库未写入或无法加载合成主接线图: ") + error;
+            return false;
+        }
+        const QString sysTable = QStringLiteral("SYSINFOTABLE");
+        const int sysRow = first.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
+        QHash<QString, QString> changes;
+        changes.insert(QStringLiteral("PROJECTNAME"), QStringLiteral("示例库持久化站"));
+        if (sysRow < 0 || !first.store()->updateCells(sysTable, sysRow, changes, &error)) {
+            *failure = QStringLiteral("示例配置库写回工程名称失败: ") + error;
+            return false;
+        }
+        if (!pictures->create(QStringLiteral("示例新建画面"), 1, &createdPicId, &error) ||
+            createdPicId <= 1) {
+            *failure = QStringLiteral("示例配置库新建画面失败: ") + error;
+            return false;
+        }
+    }
+    {
+        StudioApp second(studioProduct());
+        if (!second.openSampleDatabase(&error, dir.path(), seedSamplePicture)) {
+            *failure = QStringLiteral("重开示例配置库失败: ") + error;
+            return false;
+        }
+        const QString sysTable = QStringLiteral("SYSINFOTABLE");
+        const int sysRow = second.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
+        if (sysRow < 0 ||
+            second.store()->cell(sysTable, sysRow, QStringLiteral("PROJECTNAME")) !=
+                QStringLiteral("示例库持久化站")) {
+            *failure = QStringLiteral("重开示例配置库后先前保存的工程名称未持久化");
+            return false;
+        }
+        arp::canvas::PictureRepository *pictures =
+            arp::canvas::PictureRepository::of(second.context());
+        if (pictures->pictures().size() != 2 ||
+            pictures->entry(createdPicId).name != QStringLiteral("示例新建画面")) {
+            *failure = QStringLiteral("重开示例配置库后新建的画面未持久化");
+            return false;
+        }
+        if (versionsIn(second.store()->database()) < 2) {
+            *failure = QStringLiteral("示例配置库未记录在线修改版本");
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
@@ -457,7 +542,7 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
     QString failure;
     if (!checkStore(iniPath, &failure) || !checkOfflineBay(iniPath, &failure) ||
         !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure) ||
-        !checkTemplateStore(iniPath, &failure)) {
+        !checkTemplateStore(iniPath, &failure) || !checkSampleDatabaseBootstrap(&failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

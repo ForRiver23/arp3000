@@ -80,8 +80,9 @@ QString unavailable() {
 
 } // namespace
 
-DbUserDirectory::DbUserDirectory(db::Database *database)
-    : m_database(database) {
+DbUserDirectory::DbUserDirectory(db::Database *database, bool allowEmptyPassword)
+    : m_database(database),
+      m_allowEmptyPassword(allowEmptyPassword) {
 }
 
 QList<ui::UserRecord> DbUserDirectory::users() const {
@@ -98,13 +99,13 @@ QList<ui::UserRecord> DbUserDirectory::users() const {
     for (int i = 0; i < rows.size(); ++i) {
         const Account account = accountOf(rows.at(i));
         ui::Role role = ui::Role::Monitor;
-        if (account.password.isEmpty() || !roleOf(account, &role)) {
+        if ((!m_allowEmptyPassword && account.password.isEmpty()) || !roleOf(account, &role)) {
             continue;
         }
         ui::UserRecord record;
         record.name = account.name;
         record.role = role;
-        record.passwordRequired = true;
+        record.passwordRequired = !account.password.isEmpty();
         out.append(record);
     }
     return out;
@@ -137,8 +138,8 @@ bool DbUserDirectory::authenticate(const QString &name, const QString &password,
         return false;
     }
     const Account account = accountOf(rows.at(0));
-    /* 库里没有口令的用户不能用空串登录；比对失败不区分原因。 */
-    if (account.password.isEmpty() || account.password != password) {
+    /* 生产库里没有口令的用户不能用空串登录；示例库允许空口令用户以空串登录，设了口令仍须匹配。 */
+    if ((!m_allowEmptyPassword && account.password.isEmpty()) || account.password != password) {
         if (error != nullptr) {
             *error = badLogin();
         }

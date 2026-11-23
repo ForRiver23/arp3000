@@ -29,7 +29,7 @@ void printHelp() {
         "\n"
         "选项：\n"
         "  --db-config <ini>          连接配置库；口令只从环境变量 ARP_DB_PASSWORD 读。\n"
-        "                             不给时显示合成数据，修改不写库\n"
+        "                             不给时自动接入本地可写示例 SQLite 配置库\n"
         "  --session-channel <名字>   任务栏登录共享通道名，缺省 arp_session_<操作系统用户名>\n"
         "  --check                    自检：外框、只给维护角色、各页能打开、任务栏登录，然后退出\n"
         "  --snap <文件>              后台静默截图（窗口不上屏）：整窗存为 <文件>，各页另存\n"
@@ -149,9 +149,18 @@ int main(int argc, char **argv) {
             printError(QStringLiteral("无法连接配置库：") + error);
             return 1;
         }
-    } else if (!maint.loadFixture(&error)) {
-        printError(QStringLiteral("合成数据装入失败：") + error);
-        return 1;
+    } else if (!maint.openSampleDatabase(&error)) {
+        printError(QStringLiteral("无法接入示例配置库，退回内存示例：") + error);
+        maint.messages()->append(
+            arp::studio::MessageLevel::Warning, maint.product().title,
+            QCoreApplication::translate("arp::maint::Maint",
+                                        "无法接入示例配置库，退回内存示例（不写库）：%1")
+                .arg(error));
+        QString fixtureError;
+        if (!maint.loadFixture(&fixtureError)) {
+            printError(QStringLiteral("合成数据装入失败：") + fixtureError);
+            return 1;
+        }
     }
     maint.registerModules();
     arp::studio::StudioWindow *window = maint.createWindow();

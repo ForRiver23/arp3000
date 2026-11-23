@@ -8,6 +8,7 @@
 #include "studio_check.h"
 #include "studio_i18n.h"
 #include "studio_snap.h"
+#include "studio_ui.h"
 #include "arp/studio/studio_window.h"
 
 #include <QApplication>
@@ -31,7 +32,7 @@ void printHelp() {
         "\n"
         "选项：\n"
         "  --db-config <ini>          连接配置库；口令只从环境变量 ARP_DB_PASSWORD 读。\n"
-        "                             不给时显示合成数据，修改不写库\n"
+        "                             不给时自动接入本地可写示例 SQLite 配置库\n"
         "  --session-channel <名字>   任务栏登录共享通道名，缺省 arp_session_<操作系统用户名>\n"
         "  --check                    "
         "自检：建好外框、逐类打开页面、撤销、关闭询问、信息输出定位，然后退出\n"
@@ -169,9 +170,16 @@ int main(int argc, char **argv) {
             printError(QStringLiteral("无法连接配置库：") + error);
             return 1;
         }
-    } else if (!studio.loadFixture(&error)) {
-        printError(QStringLiteral("合成数据装入失败：") + error);
-        return 1;
+    } else if (!studio.openSampleDatabase(&error, QString(), arp::studio::seedSamplePicture)) {
+        printError(QStringLiteral("无法接入示例配置库，退回内存示例：") + error);
+        studio.messages()->append(
+            arp::studio::MessageLevel::Warning, studio.product().title,
+            arp::studio::StudioUi::tr("无法接入示例配置库，退回内存示例（不写库）：%1").arg(error));
+        QString fixtureError;
+        if (!studio.loadFixture(&fixtureError)) {
+            printError(QStringLiteral("合成数据装入失败：") + fixtureError);
+            return 1;
+        }
     }
     studio.registerModules();
     arp::studio::StudioWindow *window = studio.createWindow();

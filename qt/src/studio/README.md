@@ -18,7 +18,7 @@
 
 `arp_studio [--db-config <ini>] [--session-channel <名字>] [--check] [--check-db <驱动库> <建表脚本>] [--snap <文件> --snap-size <宽x高>] [--layout-check <宽x高>] [--help] [--version]`
 
-- 不给 `--db-config` 时显示合成数据，修改不写库，信息输出第一行会提示。
+- 不给 `--db-config` 时自动接入本地可写示例 SQLite 配置库（位于用户数据目录 `arp3000/sample.sqlite`，首次自动建表并写入合成数据和合成主接线图，修改会持久化写库；若缺少驱动或建表脚本则退回内存合成数据并在信息输出提示）。
   - 合成数据（`src/synthetic_fixture.cpp`）是「示例光伏电站」，与图形组态的合成主接线图（`arp::canvas::MockCanvasData`）同一套编号：厂站 1、间隔 1～11、设备 1～37、一个间隔一台测控装置（`UNITID` 与 `BAYID` 同号）、遥测 49 点、遥信 28 点、遥控 10 点、遥脉和遥设各 1 点，`POINTID` 与信号号同值。所以属性窗按关联点查得到厂站、间隔、设备和装置。
   - 主接线图样例的设备、量测或编号改了，这里要一起改；`studio_sqlite` 的 `src/sample_alignment_check.cpp` 逐点核对两边的编号、行数和画面上每个关联，不一致就失败并写出第一处不同。
   - 名称都是合成的，不对应任何现场站。
