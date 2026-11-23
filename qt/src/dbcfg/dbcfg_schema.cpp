@@ -217,7 +217,11 @@ bool SchemaCatalog::parseCreateLine(const QString &line, SchemaTable *table, QSt
             continue;
         }
 
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+        const QStringList tokens = piece.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+#else
         const QStringList tokens = piece.split(QLatin1Char(' '), QString::SkipEmptyParts);
+#endif
         if (tokens.size() < 2) {
             continue;
         }

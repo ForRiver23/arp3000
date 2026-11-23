@@ -15,9 +15,13 @@ namespace {
 const qint64 kMaxPendingBytes = 1024 * 1024;
 const int kMaxPort = 65535;
 
-// QAbstractSocket::error 既是信号又是同名的取值函数，必须指定类型才能取到信号。
+// Qt 5.15 起用 errorOccurred 代替同名的 QAbstractSocket::error 信号，老版本仍需指定类型取信号。
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+const auto kSocketErrorSignal = &QAbstractSocket::errorOccurred;
+#else
 typedef void (QAbstractSocket::*SocketErrorSignal)(QAbstractSocket::SocketError);
 const SocketErrorSignal kSocketErrorSignal = &QAbstractSocket::error;
+#endif
 
 }  // namespace
 

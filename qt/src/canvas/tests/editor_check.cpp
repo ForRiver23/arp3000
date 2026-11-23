@@ -13,7 +13,9 @@
 #include <QColor>
 #include <QCoreApplication>
 #include <QDataStream>
+#include <QElapsedTimer>
 #include <QLineF>
+#include <QSet>
 #include <QTextStream>
 #include <QUndoStack>
 
@@ -913,6 +915,44 @@ void testLineAttach()
            QStringLiteral("断路器删掉后线留着、去掉吸附，位置不变"));
 }
 
+void testBulkPaste()
+{
+    CanvasSceneData data;
+    data.ensureDefaultLayers();
+    const int kCount = 2000;
+    QStringList ids;
+    ids.reserve(kCount);
+    for (int i = 1; i <= kCount; ++i) {
+        CanvasElement e;
+        e.id = QStringLiteral("el-%1").arg(i);
+        e.kind = QStringLiteral("breaker");
+        e.groupId = QStringLiteral("grp-%1").arg((i + 1) / 2);
+        e.x = i * 10.0;
+        data.elements().append(e);
+        ids << e.id;
+        if (i % 2 == 0) {
+            CanvasWire w;
+            w.id = QStringLiteral("wire-%1").arg(i / 2);
+            w.fromElementId = QStringLiteral("el-%1").arg(i - 1);
+            w.toElementId = QStringLiteral("el-%1").arg(i);
+            data.wires().append(w);
+        }
+    }
+    QElapsedTimer timer;
+    timer.start();
+    const SceneClip clip = copyElements(data, ids);
+    const QStringList pasted = pasteClip(data, clip, 20.0, 20.0);
+    const qint64 elapsedMs = timer.elapsed();
+    QSet<QString> uniqueIds;
+    for (int i = 0; i < data.elements().size(); ++i) {
+        uniqueIds.insert(data.elements().at(i).id);
+    }
+    expect(pasted.size() == kCount && uniqueIds.size() == kCount * 2 &&
+               data.wires().size() == kCount && elapsedMs < 1000,
+           QStringLiteral("批量复制粘贴 2000 个带分组与连线的图元不重号且线性完成 (%1 ms)")
+               .arg(elapsedMs));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -928,6 +968,7 @@ int main(int argc, char **argv)
     testChartFormat16();
     testWindingsAndPassive();
     testLineAttach();
+    testBulkPaste();
 
     if (failures != 0) {
         return 1;

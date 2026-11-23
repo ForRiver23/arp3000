@@ -54,8 +54,8 @@ QList<int> editableIndexes(const CanvasSceneData &data, const QStringList &ids)
     return result;
 }
 
-/* 同前缀 id 的最大序号加一。前缀后不是纯数字的 id（如 layer-default）不参与计算。 */
-QString nextIdWithPrefix(const QString &prefix, const QStringList &existing)
+/* 同前缀 id 的最大序号。前缀后不是纯数字的 id（如 layer-default）不参与计算。 */
+int highestIdWithPrefix(const QString &prefix, const QStringList &existing)
 {
     int highest = 0;
     for (int i = 0; i < existing.size(); ++i) {
@@ -69,12 +69,19 @@ QString nextIdWithPrefix(const QString &prefix, const QStringList &existing)
             highest = number;
         }
     }
-    return prefix + QString::number(highest + 1);
+    return highest;
+}
+
+/* 同前缀 id 的最大序号加一。前缀后不是纯数字的 id（如 layer-default）不参与计算。 */
+QString nextIdWithPrefix(const QString &prefix, const QStringList &existing)
+{
+    return prefix + QString::number(highestIdWithPrefix(prefix, existing) + 1);
 }
 
 QStringList elementIdList(const CanvasSceneData &data)
 {
     QStringList ids;
+    ids.reserve(data.elements().size());
     for (int i = 0; i < data.elements().size(); ++i) {
         ids << data.elements().at(i).id;
     }
@@ -84,6 +91,7 @@ QStringList elementIdList(const CanvasSceneData &data)
 QStringList wireIdList(const CanvasSceneData &data)
 {
     QStringList ids;
+    ids.reserve(data.wires().size());
     for (int i = 0; i < data.wires().size(); ++i) {
         ids << data.wires().at(i).id;
     }
@@ -93,6 +101,7 @@ QStringList wireIdList(const CanvasSceneData &data)
 QStringList layerIdList(const CanvasSceneData &data)
 {
     QStringList ids;
+    ids.reserve(data.layers().size());
     for (int i = 0; i < data.layers().size(); ++i) {
         ids << data.layers().at(i).id;
     }
@@ -101,10 +110,12 @@ QStringList layerIdList(const CanvasSceneData &data)
 
 QStringList groupIdList(const CanvasSceneData &data)
 {
+    QSet<QString> seen;
     QStringList ids;
     for (int i = 0; i < data.elements().size(); ++i) {
         const QString &group = data.elements().at(i).groupId;
-        if (!group.isEmpty() && !ids.contains(group)) {
+        if (!group.isEmpty() && !seen.contains(group)) {
+            seen.insert(group);
             ids << group;
         }
     }
@@ -677,12 +688,18 @@ QString freshGroupId(const CanvasSceneData &data)
 SceneClip copyElements(const CanvasSceneData &data, const QStringList &ids)
 {
     SceneClip clip;
-    QStringList copied;
+    QSet<QString> wanted;
+    wanted.reserve(ids.size());
+    for (int i = 0; i < ids.size(); ++i) {
+        wanted.insert(ids.at(i));
+    }
+    QSet<QString> copied;
+    copied.reserve(ids.size());
     for (int i = 0; i < data.elements().size(); ++i) {
         const CanvasElement &element = data.elements().at(i);
-        if (ids.contains(element.id)) {
+        if (wanted.contains(element.id)) {
             clip.elements.append(element);
-            copied << element.id;
+            copied.insert(element.id);
         }
     }
     for (int i = 0; i < data.wires().size(); ++i) {
@@ -703,17 +720,22 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
 {
     data.ensureDefaultLayers();
     const QString fallbackLayer = data.layers().first().id;
-    QStringList usedElements = elementIdList(data);
-    QStringList usedWires = wireIdList(data);
-    QStringList usedGroups = groupIdList(data);
+    // 已有最大号先扫一遍，批量粘贴时顺序递增，避免逐个扫全表成平方级。
+    const QString elPrefix = QStringLiteral("el-");
+    const QString wirePrefix = QStringLiteral("wire-");
+    const QString grpPrefix = QStringLiteral("grp-");
+    int nextEl = highestIdWithPrefix(elPrefix, elementIdList(data));
+    int nextWire = highestIdWithPrefix(wirePrefix, wireIdList(data));
+    int nextGroup = highestIdWithPrefix(grpPrefix, groupIdList(data));
     QHash<QString, QString> elementMap;
+    elementMap.reserve(clip.elements.size());
     QHash<QString, QString> groupMap;
     QStringList created;
+    created.reserve(clip.elements.size());
 
     for (int i = 0; i < clip.elements.size(); ++i) {
         CanvasElement element = clip.elements.at(i);
-        const QString newId = nextIdWithPrefix(QStringLiteral("el-"), usedElements);
-        usedElements << newId;
+        const QString newId = elPrefix + QString::number(++nextEl);
         elementMap.insert(element.id, newId);
         element.id = newId;
         element.x += dx;
@@ -723,8 +745,7 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
         }
         if (!element.groupId.isEmpty()) {
             if (!groupMap.contains(element.groupId)) {
-                const QString group = nextIdWithPrefix(QStringLiteral("grp-"), usedGroups);
-                usedGroups << group;
+                const QString group = grpPrefix + QString::number(++nextGroup);
                 groupMap.insert(element.groupId, group);
             }
             element.groupId = groupMap.value(element.groupId);
@@ -745,8 +766,7 @@ QStringList pasteClip(CanvasSceneData &data, const SceneClip &clip, qreal dx, qr
             continue;
         }
         CanvasWire copy = wire;
-        copy.id = nextIdWithPrefix(QStringLiteral("wire-"), usedWires);
-        usedWires << copy.id;
+        copy.id = wirePrefix + QString::number(++nextWire);
         copy.fromElementId = elementMap.value(wire.fromElementId);
         copy.toElementId = elementMap.value(wire.toElementId);
         if (findLayerIndex(data, copy.layerId) < 0) {

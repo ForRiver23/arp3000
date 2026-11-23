@@ -5,6 +5,12 @@ namespace canvas {
 
 namespace {
 
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+const Qt::SplitBehavior kSkipEmptyParts = Qt::SkipEmptyParts;
+#else
+const QString::SplitBehavior kSkipEmptyParts = QString::SkipEmptyParts;
+#endif
+
 QString formatState(int state, const DecisionStateEffect &effect)
 {
     const QString color = effect.fillColor.isValid()
@@ -71,7 +77,7 @@ bool DecisionPolicyCodec::decodeRemark(const QString &remark, int state, Decisio
     if (out == 0 || remark.isEmpty()) {
         return false;
     }
-    const QStringList chunks = remark.split(QLatin1Char(';'), QString::SkipEmptyParts);
+    const QStringList chunks = remark.split(QLatin1Char(';'), kSkipEmptyParts);
     for (int i = 0; i < chunks.size(); ++i) {
         const QStringList headTail = chunks.at(i).split(QLatin1Char('|'));
         if (headTail.size() != 2) {
@@ -83,7 +89,7 @@ bool DecisionPolicyCodec::decodeRemark(const QString &remark, int state, Decisio
             continue;
         }
         DecisionStateEffect effect;
-        const QStringList fields = headTail.at(1).split(QLatin1Char(','), QString::SkipEmptyParts);
+        const QStringList fields = headTail.at(1).split(QLatin1Char(','), kSkipEmptyParts);
         for (int f = 0; f < fields.size(); ++f) {
             int iv = 0;
             qint64 lv = 0;

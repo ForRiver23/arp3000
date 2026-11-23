@@ -208,15 +208,15 @@ struct Paths {
 void scenarioEvents(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qint64 ycId, double limit)
 {
     const qint64 before = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
-    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000000000LL}), kOk,
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000000000LL, 0}), kOk,
                  "front: yx change 0");
-    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000001000LL}), kOk,
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000001000LL, 0}), kOk,
                  "front: yx change 1");
-    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000002000LL}), kOk,
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000002000LL, 0}), kOk,
                  "front: yx change 0 again");
     expectStatus(front.writeSoe(SoeValue{yxId, 0.0, 0, 1700000002500LL}), kOk,
                  "front: soe entry");
-    expectStatus(front.writeYc(AnalogValue{ycId, limit + 10.0, 0, 1700000003000LL}), kOk,
+    expectStatus(front.writeYc(AnalogValue{ycId, limit + 10.0, 0, 1700000003000LL, 0}), kOk,
                  "front: analog over limit");
 
     expectTrue(waitUntil([&]() {
@@ -265,7 +265,7 @@ void scenarioEvents(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qi
     expectTrue(limitImage.BREAKLIMIT != 0, "analog image carries the break-limit state");
 
     // 断面回写：最后一次写入的是 0，运行库的值与段里读回的一致。
-    DigitalValue image{0, 0.0, 0, 0};
+    DigitalValue image{0, 0.0, 0, 0, 0};
     expectTrue(front.readYx(yxId, &image), "front reads yx image back");
     expectTrue(image.REALVALUE == 0.0, "yx image holds the last value");
 }
@@ -474,11 +474,11 @@ void scenarioOutage(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, co
     // 独占写锁：scada 的写入会失败，事件进内存缓冲。
     expectTrue(blocker.exec(QStringLiteral("BEGIN EXCLUSIVE"), &error),
                "outage: exclusive lock taken");
-    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000020000LL}), kOk,
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000020000LL, 0}), kOk,
                  "outage: yx change 1");
-    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000021000LL}), kOk,
+    expectStatus(front.writeYx(DigitalValue{yxId, 0.0, 0, 1700000021000LL, 0}), kOk,
                  "outage: yx change 0");
-    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000022000LL}), kOk,
+    expectStatus(front.writeYx(DigitalValue{yxId, 1.0, 0, 1700000022000LL, 0}), kOk,
                  "outage: yx change 1 again");
     QThread::msleep(2500);
     // 独占锁期间别的连接读不了库，用持锁的连接自己数：scada 一行也没写进去。

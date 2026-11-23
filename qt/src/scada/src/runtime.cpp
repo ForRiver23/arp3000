@@ -135,7 +135,8 @@ QString ticketText(qint64 ticketId, qint64 ticketItem)
 // 来源没填的按本站人机（实时库布局 13 以前的写法）。
 qint64 normalizedSource(qint64 source)
 {
-    return source == command_source::Unknown ? command_source::LocalHmi : source;
+    return source == command_source::Unknown ? static_cast<qint64>(command_source::LocalHmi)
+                                             : source;
 }
 
 // 发令来源，写 HTOPERATIONLOG.ORIGSTATION：调度来的写「调度：通道名」（没有名字时「调度通道 N」），
