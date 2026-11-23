@@ -5,14 +5,19 @@
 
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/canvas_scene_data.h"
+#include "arp/canvas/chart_style.h"
 #include "arp/canvas/mock_canvas_data.h"
 #include "arp/canvas/picture_store.h"
 #include "arp/canvas/sld_binding.h"
+#include "arp/canvas/wiring_scene.h"
 #include "arp/db/database.h"
+#include "arp/hisstore/relational_backend.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/symbols/symbol_kind.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QDateTime>
 #include <QFile>
 #include <QMenu>
 #include <QMouseEvent>
@@ -20,6 +25,8 @@
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTextStream>
+
+#include <cmath>
 
 namespace arp {
 namespace client {
@@ -343,6 +350,118 @@ void checkReload(arp::db::Database *db)
     rtdb.close();
 }
 
+/* 运行画面上的历史曲线与统计图：写 HTDAYSTORE 和 HTDAYSTORE_DATA，切换画面后图元拿到真实序列。 */
+void checkHistoryCharts(arp::db::Database *db)
+{
+    QString error;
+    const QDate day(2026, 6, 15);
+    const QDateTime now(day, QTime(10, 0, 0));
+
+    // 写一条 HTDAYSTORE 登记（遥测 6001，分钟级存储）和当天 HTDAYSTORE_DATA 段。
+    QList<DbParam> regParams;
+    regParams << DbParam::integerParam(801) << DbParam::integerParam(1)
+              << DbParam::integerParam(6001) << DbParam::integerParam(1)
+              << DbParam::integerParam(15) << DbParam::text(QStringLiteral("110kV主变有功"));
+    const bool regOk = db->execParams(
+        QStringLiteral("INSERT INTO HTDAYSTORE (ID, SIGTYPE, SIGID, STOREMODE, STOREPERIOD, "
+                       "SIGNAME) VALUES (?, ?, ?, ?, ?, ?)"),
+        regParams, &error);
+    expect(regOk, QStringLiteral("写 HTDAYSTORE 失败：") + error);
+
+    arp::hisstore::RelationalBackend backend(db);
+    arp::hisstore::Segment seg;
+    seg.linkId = 801;
+    seg.storeMode = 1;
+    seg.startMs = QDateTime(day, QTime(0, 0, 0)).toMSecsSinceEpoch();
+    seg.periodMs = 15 * 60 * 1000LL;
+    arp::hisstore::HistoryPoint p1;
+    p1.timeMs = QDateTime(day, QTime(2, 0, 0)).toMSecsSinceEpoch();
+    p1.value = 18.5;
+    p1.quality = 0;
+    arp::hisstore::HistoryPoint p2;
+    p2.timeMs = QDateTime(day, QTime(2, 30, 0)).toMSecsSinceEpoch();
+    p2.value = 42.5;
+    p2.quality = 0;
+    seg.points << p1 << p2;
+    expect(backend.writeSegment(seg, &error), QStringLiteral("写 HTDAYSTORE_DATA 失败：") + error);
+
+    arp::canvas::CanvasDocument chartDoc;
+    chartDoc.sceneData().ensureDefaultLayers();
+    const QString layer = chartDoc.sceneData().layers().first().id;
+
+    arp::canvas::CanvasElement historyLine;
+    historyLine.id = QStringLiteral("hist.line");
+    historyLine.layerId = layer;
+    historyLine.graId = arp::symbols::SymbolKindHistCurve;
+    historyLine.x = 40.0;
+    historyLine.y = 40.0;
+    historyLine.width = 400.0;
+    historyLine.height = 240.0;
+    historyLine.chart.kind = arp::canvas::ChartElementKind::HistoryCurve;
+    historyLine.chart.style = arp::canvas::defaultChartStyle(historyLine.graId);
+    historyLine.chart.style.curveType = 1;
+    historyLine.chart.style.curves[0].style = 0;
+    historyLine.chart.style.curves[0].valueType = 0;
+    historyLine.chart.style.curves[0].signalId = 6001;
+    chartDoc.sceneData().elements().append(historyLine);
+
+    arp::canvas::CanvasElement statBar;
+    statBar.id = QStringLiteral("stat.bar");
+    statBar.layerId = layer;
+    statBar.graId = arp::symbols::SymbolKindStatChart;
+    statBar.x = 480.0;
+    statBar.y = 40.0;
+    statBar.width = 400.0;
+    statBar.height = 240.0;
+    statBar.chart.kind = arp::canvas::ChartElementKind::StatisticChart;
+    statBar.chart.style = arp::canvas::defaultChartStyle(statBar.graId);
+    statBar.chart.style.curveType = 1;
+    statBar.chart.style.curves[0].style = 2;
+    statBar.chart.style.curves[0].valueType = 2;  // 最大值
+    statBar.chart.style.curves[0].signalId = 6001;
+    chartDoc.sceneData().elements().append(statBar);
+
+    expect(insertPicture(db, 5, QStringLiteral("charts.pic"), QStringLiteral("曲线统计画面"),
+                         &chartDoc, &error),
+           QStringLiteral("写曲线统计测试画面失败：") + error);
+
+    TaskBar bar;
+    bar.setPictureSettingsPath(QString());
+    bar.placeForSnap(QSize(1920, 1080));
+    arp::canvas::RuntimeCatalog catalog;
+    expect(bar.attachPictures(db, 5, &catalog, &error) && bar.currentPicture() == 5,
+           QStringLiteral("打开曲线统计画面失败：") + error);
+    bar.refreshHistoryCharts(now);
+
+    arp::canvas::NodeGraphicsItem *lineNode = bar.sldView()->nodeOf(QStringLiteral("hist.line"));
+    arp::canvas::NodeGraphicsItem *barNode = bar.sldView()->nodeOf(QStringLiteral("stat.bar"));
+    expect(lineNode != nullptr && !lineNode->chartSeries().isEmpty(),
+           QStringLiteral("历史曲线图元未收到历史数据"));
+    expect(barNode != nullptr && !barNode->chartSeries().isEmpty(),
+           QStringLiteral("统计图图元未收到历史数据"));
+    if (lineNode != nullptr && !lineNode->chartSeries().isEmpty()) {
+        const arp::canvas::ChartSeries &s = lineNode->chartSeries().first();
+        bool found425 = false;
+        for (int i = 0; i < s.size(); ++i) {
+            if (std::fabs(s.at(i).x() - 2.5) < 1e-6 && std::fabs(s.at(i).y() - 42.5) < 1e-6) {
+                found425 = true;
+            }
+        }
+        expect(found425, QStringLiteral("历史曲线图元未包含 02:30 = 42.5 的样点"));
+    }
+    if (barNode != nullptr && !barNode->chartSeries().isEmpty()) {
+        const arp::canvas::ChartSeries &s = barNode->chartSeries().first();
+        bool foundHour2Max = false;
+        for (int i = 0; i < s.size(); ++i) {
+            if (std::fabs(s.at(i).x() - 2.5) < 1e-6 && !std::isnan(s.at(i).y())
+                && std::fabs(s.at(i).y() - 42.5) < 1e-6) {
+                foundHour2Max = true;
+            }
+        }
+        expect(foundHour2Max, QStringLiteral("统计图小时 2 的最大值应为 42.5"));
+    }
+}
+
 } // namespace
 
 int runClientPicturesCheck(const QString &driver, const QString &schema)
@@ -368,6 +487,7 @@ int runClientPicturesCheck(const QString &driver, const QString &schema)
     checkRemember(&db, settings);
     checkEmptyDatabase(driver, schema, dir.path());
     checkReload(&db);
+    checkHistoryCharts(&db);
     if (!g_failures.isEmpty()) {
         err << QStringLiteral("arp_client: 画面自检失败 %1 项，共 %2 项：\n")
                    .arg(g_failures.size())

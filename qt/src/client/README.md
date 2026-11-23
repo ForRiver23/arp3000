@@ -20,7 +20,7 @@
 
 任务栏（`TaskBar`）接上配置库后，`attachPictures` 之后每 2 秒（`kConfigPollMs`）读一次实时库段头里的配置版本（只读共享内存，不碰库）。版本变了才查库，由 `arp::operate::ConfigWatch` 判断要不要重装（见 `qt/src/operate/modify/README.md`）：
 
-- 改到的表与人机用的表无关（运行目录用的表：RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、ARPSET、STDVALUNIT、SIGNDATA、SYMBOLGRPPOLICYINFO、CFGSITE、CFGBAY、CFGEQUIP、PICFILEINFO、SCENEFILEINFO）：不动。
+- 改到的表与人机用的表无关（运行目录用的表：RTANALOG、RTDIGITAL、RTPOWER、RTCONTROL、ARPSET、STDVALUNIT、SIGNDATA、SYMBOLGRPPOLICYINFO、CFGSITE、CFGBAY、CFGEQUIP、HTDAYSTORE、PICFILEINFO、SCENEFILEINFO）：不动。
 - 要重装：重读运行目录和画面清单；告警分类换上新的遥信类型（`DbAlarmFeed::setSignalTypes`）；开着的实时数据窗口重读点表。
 - 改到 PICFILEINFO、SCENEFILEINFO、SIGNDATA 或 SYMBOLGRPPOLICYINFO（或全部重装）时，当前画面整幅重载，停在原来的画面；只改了点名、单位等时只换名称和绑定，开着的信息卡不收。
 - 当前画面被删了：回到编号最小、存过的那幅，「返回」的历史清掉；库里已经没有存过的画面时画面区提示。
@@ -31,7 +31,7 @@
 ## 目标清单
 
 - `arp_client`：运行主程序。
-- `client_pictures`（ctest，运行 `arp_client --pictures-check <arp_db_sqlite> <01_schema.sql>`）：临时 SQLite 库里放合成画面，核对起始画面、跳转按钮、目标为 0 的按钮不跳、返回、开始菜单的画面清单、没存过的画面的提示、换画面失败画面不变、本机记住上一次画面、库里没有画面时的提示。运行中重装（`checkReload`）：段头版本没变不重装；改的是 CFGWFRULE（人机不用）不重装；改了画面（1 号画面多一个按钮、多一条挂牌、多一幅 4 号画面）时重载，仍停在 1 号画面，按钮、挂牌、画面清单和信息区都对上；同一版本不再重装一次。
+- `client_pictures`（ctest，运行 `arp_client --pictures-check <arp_db_sqlite> <01_schema.sql>`）：临时 SQLite 库里放合成画面，核对起始画面、跳转按钮、目标为 0 的按钮不跳、返回、开始菜单的画面清单、没存过的画面的提示、换画面失败画面不变、本机记住上一次画面、库里没有画面时的提示；运行画面上的历史曲线与统计图从 `HTDAYSTORE` / `HTDAYSTORE_DATA` 取数（`checkHistoryCharts`）。运行中重装（`checkReload`）：段头版本没变不重装；改的是 CFGWFRULE（人机不用）不重装；改了画面（1 号画面多一个按钮、多一条挂牌、多一幅 4 号画面）时重载，仍停在 1 号画面，按钮、挂牌、画面清单和信息区都对上；同一版本不再重装一次。
 - `client_check`（ctest，运行 `arp_client --check`）：离屏核对以下内容：
   - 主接线图是独立窗口、只含图元（唯一的按钮是通讯中断提示里的「定位」），任务栏和主接线图的摆放；
   - 通讯中断：部分点读不到时顶部显示点数，「定位」依次框出中断的图元，开关画在白底块上、数值量显示 `***`，恢复后收起，整库断链时只显示「实时数据中断」；

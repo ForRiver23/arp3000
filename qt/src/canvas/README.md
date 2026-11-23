@@ -63,7 +63,7 @@
 - `element_geometry`：图元的摆放几何（`elementOrientation`、`elementTransform`、`symbolBodyRect`、`elementTerminals`）。编辑画面、运行画面摆图元和按数据算端子位置（电压识别、线条吸附）共用这一份，原先三处各写一份。
 - `line_attach`：直线、折线的端点吸附在图元端子上（`CanvasElement` 的 `startElementId`、`startPort`、`endElementId`、`endPort`，画面内容第 21 版）。`followLineAttachments` 在每次修改后把吸附的端点挪回端子上（组态工具接在 `SceneEditor::setAfterEdit`），拖动图元时编辑场景就地跟上；复制粘贴、按间隔复制时吸附换成新图元的号，没一起复制的去掉吸附。运行画面照存下的顶点画。
 - `shape_item`：基本图形的画法 `ShapeItem`（原在组态工具的编辑场景里），编辑画面和运行画面共用；运行画面（`WiringScene` 运行外观）用它画文字、控件等，数值框仍是图元（docs/ui/sld-runtime.md 8.2）。
-- `chart_painter`：曲线元件按图元宽高画整张图（`paintChart`），编辑时画示意数据（`sampleChartSeries`）。运行时 `compileBindings` 把曲线元件编成 `RuntimeKind::Chart`，`SldRefresher` 给实时曲线取样，经 `chartSampled` 交给 `WiringScene::applyChartSeries`（docs/ui/sld-runtime.md 5.1）。
+- `chart_painter`：曲线元件按图元宽高画整张图（`paintChart`），编辑时画示意数据（`sampleChartSeries`）。运行时 `compileBindings` 把曲线元件编成 `RuntimeKind::Chart`，`SldRefresher` 给实时曲线取样，经 `chartSampled` 交给 `WiringScene::applyChartSeries`；历史曲线与统计图由 `chart_history_loader`（`sceneHasHistoryCharts`、`loadChartHistoryElement`、`loadChartHistoryScene`）经 `arp_hisstore_query` 从 `HTDAYSTORE` / `HTDAYSTORE_DATA` 取数（docs/ui/sld-runtime.md 5.1）。
 
 ## 合成夹具
 

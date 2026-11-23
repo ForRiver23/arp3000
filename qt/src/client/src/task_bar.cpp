@@ -16,12 +16,16 @@
 #include "wf_service.h"
 
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/chart_history_loader.h"
 #include "arp/canvas/control_action.h"
 #include "arp/canvas/picture_store.h"
 #include "arp/canvas/runtime_catalog_loader.h"
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_refresher.h"
 #include "arp/db/database.h"
+#include "arp/hisstore/history_backend.h"
+#include "arp/hisstore/history_store_config.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/operate/config_watch.h"
 #include "arp/operate/db_user_directory.h"
 #include "arp/history/event_page.h"
@@ -177,6 +181,8 @@ struct PictureNavigator {
     qint64 current = 0;
     QList<qint64> back;
     arp::canvas::RuntimeCatalog catalog;
+    arp::hisstore::RegistrationList historyRegistrations;
+    bool historyRegistrationsLoaded = false;
     QString settingsPath;
     bool settingsPathSet = false;
 };
@@ -187,8 +193,10 @@ namespace {
 const int kPictureBackLimit = 20;
 // 多久看一次实时库段头的配置版本（只读共享内存，不碰库）。
 const int kConfigPollMs = 2000;
+// 运行画面历史曲线和统计图从 HTDAYSTORE_DATA 定时刷新的间隔。
+const int kChartHistoryRefreshMs = 60 * 1000;
 
-// 人机装配置用到的表：运行目录（点表、单位、挂牌、图元策略、厂站间隔设备）和画面。
+// 人机装配置用到的表：运行目录（点表、单位、挂牌、图元策略、厂站间隔设备）、历史登记和画面。
 // 在线改了这些表才重装（arp/operate/config_watch.h）。
 QStringList configTables()
 {
@@ -197,8 +205,8 @@ QStringList configTables()
                          << QStringLiteral("ARPSET") << QStringLiteral("STDVALUNIT")
                          << QStringLiteral("SIGNDATA") << QStringLiteral("SYMBOLGRPPOLICYINFO")
                          << QStringLiteral("CFGSITE") << QStringLiteral("CFGBAY")
-                         << QStringLiteral("CFGEQUIP") << QStringLiteral("PICFILEINFO")
-                         << QStringLiteral("SCENEFILEINFO");
+                         << QStringLiteral("CFGEQUIP") << QStringLiteral("HTDAYSTORE")
+                         << QStringLiteral("PICFILEINFO") << QStringLiteral("SCENEFILEINFO");
 }
 
 } // namespace
@@ -249,6 +257,7 @@ TaskBar::TaskBar(QWidget *parent)
       m_wf(new WfService(this)),
       m_ticketWindow(nullptr),
       m_configTimer(nullptr),
+      m_chartHistoryTimer(nullptr),
       m_configReloads(0)
 {
     setObjectName(QStringLiteral("taskbar"));
@@ -865,6 +874,7 @@ bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
         nav.settingsPathSet = true;
     }
     nav.db = db;
+    nav.historyRegistrationsLoaded = false;
     if (!m_configWatch) {
         m_configWatch.reset(new arp::operate::ConfigWatch(configTables()));
     }
@@ -920,6 +930,12 @@ bool TaskBar::attachPictures(arp::db::Database *db, qint64 startPicId,
         m_configTimer->setInterval(kConfigPollMs);
         connect(m_configTimer, &QTimer::timeout, this, &TaskBar::onConfigPoll);
         m_configTimer->start();
+    }
+    if (m_chartHistoryTimer == nullptr) {
+        m_chartHistoryTimer = new QTimer(this);
+        m_chartHistoryTimer->setInterval(kChartHistoryRefreshMs);
+        connect(m_chartHistoryTimer, &QTimer::timeout, this, [this]() { refreshHistoryCharts(); });
+        m_chartHistoryTimer->start();
     }
     return true;
 }
@@ -994,6 +1010,7 @@ void TaskBar::reloadConfiguration(bool pictures)
     }
     nav.entries = entries;
     nav.catalog = catalog;
+    nav.historyRegistrationsLoaded = false;
     if (m_alarmFeed) {
         m_alarmFeed->setSignalTypes(catalog.alarmSignalTypeByYx);
     }
@@ -1027,6 +1044,7 @@ void TaskBar::reloadConfiguration(bool pictures)
             m_refresher->setBindings(
                 arp::canvas::compileBindings(m_sld->document().sceneData(), nav.catalog));
         }
+        refreshHistoryCharts();
     }
     refreshPictureMenu();
     if (m_realtime != nullptr && m_db != nullptr && m_db->isOpen()) {
@@ -1122,9 +1140,48 @@ bool TaskBar::switchPicture(qint64 picId, bool pushBack, QString *error)
             arp::canvas::compileBindings(m_sld->document().sceneData(), nav.catalog));
         m_refresher->start();
     }
+    if (entry.hasContent) {
+        refreshHistoryCharts();
+    }
     rememberPicture(picId);
     refreshPictureMenu();
     return true;
+}
+
+void TaskBar::refreshHistoryCharts(const QDateTime &now)
+{
+    PictureNavigator &nav = *m_pictureNav;
+    if (nav.db == nullptr || !nav.db->isOpen()) {
+        return;
+    }
+    const arp::canvas::CanvasSceneData &scene = m_sld->document().sceneData();
+    if (!arp::canvas::sceneHasHistoryCharts(scene)) {
+        return;
+    }
+    QString error;
+    if (!nav.historyRegistrationsLoaded) {
+        if (!nav.historyRegistrations.load(nav.db, &error)) {
+            qWarning("arp_client: failed to load history registrations: %s",
+                     error.toUtf8().constData());
+            return;
+        }
+        nav.historyRegistrationsLoaded = true;
+    }
+    std::unique_ptr<arp::hisstore::HistoryBackend> backend =
+        arp::hisstore::createHistoryBackend(arp::hisstore::defaultHistoryStore(), nav.db, &error);
+    if (!backend) {
+        qWarning("arp_client: failed to create history backend for charts: %s",
+                 error.toUtf8().constData());
+        return;
+    }
+    const QList<arp::canvas::ChartHistoryResult> results = arp::canvas::loadChartHistoryScene(
+        scene, backend.get(), nav.historyRegistrations, now, &error);
+    if (!error.isEmpty()) {
+        qWarning("arp_client: failed to query history chart data: %s", error.toUtf8().constData());
+    }
+    for (int i = 0; i < results.size(); ++i) {
+        m_sld->applyChartSeries(results.at(i).elementId, results.at(i).series, 0);
+    }
 }
 
 /* 本机记住上一次的画面，下次启动打开它（conf/sld_view.ini 的 sld/lastPicture）。 */

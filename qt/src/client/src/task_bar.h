@@ -5,6 +5,7 @@
 #include "arp/ui/session.h"
 #include "manual_port.h"
 
+#include <QDateTime>
 #include <QList>
 #include <QString>
 #include <QWidget>
@@ -219,6 +220,8 @@ public:
     void locateFromHistory(int pointKind, qint64 pointId);
     /* 「应用功能 → 曲线查询」，也由历史查询「转到曲线」、主接线图遥测图元右键「曲线」打开。 */
     arp::trend::TrendWindow *openTrend();
+    /* 刷新当前运行画面里的历史曲线和统计图（从 HTDAYSTORE_DATA 取数；now 无效时取当前时刻）。 */
+    void refreshHistoryCharts(const QDateTime &now = QDateTime());
 
 private slots:
     void onSwitchClicked(const QString &elementId);
@@ -347,6 +350,7 @@ private:
     /* 在线改了配置时判断要不要重装（arp/operate/config_watch.h）；接了配置库才有。 */
     std::unique_ptr<arp::operate::ConfigWatch> m_configWatch;
     QTimer *m_configTimer;
+    QTimer *m_chartHistoryTimer;
     int m_configReloads;
 };
 

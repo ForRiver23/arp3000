@@ -45,6 +45,7 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/cfg_equip_records.h
     include/arp/canvas/chart_schema_records.h
     include/arp/canvas/chart_data_service.h
+    include/arp/canvas/chart_history_loader.h
     include/arp/canvas/chart_style.h
     include/arp/canvas/chart_painter.h
     include/arp/canvas/control_action.h
@@ -92,6 +93,7 @@ set(ARP_CANVAS_SOURCES
     src/canvas_save_service.cpp
     src/equip_point_catalog.cpp
     src/chart_data_service.cpp
+    src/chart_history_loader.cpp
     src/chart_style.cpp
     src/chart_painter.cpp
     src/control_action.cpp
@@ -148,7 +150,7 @@ set_target_properties(arp_canvas_runtime_check PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
-target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_realtime arp_rtdb Qt5::Widgets Qt5::Core)
+target_link_libraries(arp_canvas_runtime_check PRIVATE arp_canvas arp_hisstore_query arp_realtime arp_rtdb Qt5::Widgets Qt5::Core)
 add_dependencies(arp_canvas_runtime_check arp_rtdbmng)
 if(ARP_BUILD_TESTS)
     add_test(NAME canvas_runtime COMMAND arp_canvas_runtime_check $<TARGET_FILE:arp_rtdbmng>)

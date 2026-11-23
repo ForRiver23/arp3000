@@ -193,6 +193,7 @@ public:
     bool isChart() const { return chart_; }
     // 运行时的曲线数据；endMs 大于 0 时横轴按时刻写（实时曲线）。编辑时画示意数据。
     void setChartSeries(const QList<ChartSeries> &series, qint64 endMs);
+    const QList<ChartSeries> &chartSeries() const { return chartSeries_; }
     // 风机出力元件：运行时按出力转动叶片，seconds 是距上次的时间；不转时返回 false。
     bool advanceAnimation(qreal seconds);
 

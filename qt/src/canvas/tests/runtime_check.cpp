@@ -1,4 +1,5 @@
 #include "arp/canvas/canvas_document.h"
+#include "arp/canvas/chart_history_loader.h"
 #include "arp/canvas/chart_style.h"
 #include "arp/canvas/control_action.h"
 #include "arp/canvas/decision_policy_codec.h"
@@ -10,6 +11,8 @@
 #include "arp/canvas/sld_refresher.h"
 #include "arp/canvas/wiring_scene.h"
 
+#include "arp/hisstore/memory_backend.h"
+#include "arp/hisstore/registration_list.h"
 #include "arp/realtime/live_data_source.h"
 #include "arp/rtdb/rtdb_mng.h"
 #include "arp/symbols/symbol_kind.h"
@@ -1340,6 +1343,239 @@ void checkEditOpenColor() {
     }
 }
 
+/* 运行画面上的历史曲线与统计图从 HTDAYSTORE / HTDAYSTORE_DATA 读数：
+ * 日曲线原始点（含缺数断点、不越过 now）、日柱形统计（小时最大/平均）、月曲线按日、年曲线按月，
+ * 并跳过实时曲线（curveType == 0）。 */
+void checkChartHistory()
+{
+    arp::hisstore::MemoryBackend backend;
+    arp::acquire::HTDAYSTORE reg;
+    reg.ID = 701;
+    reg.SIGTYPE = 1;
+    reg.SIGID = 5001;
+    reg.STOREMODE = 1;
+    reg.STOREPERIOD = 15;
+    arp::hisstore::RegistrationList regs;
+    regs.setRegistrations(QList<arp::acquire::HTDAYSTORE>() << reg);
+
+    const QDate day1(2026, 5, 10);
+    const QDate day2(2026, 5, 11);
+    const QDate aprDay(2026, 4, 15);
+    QString err;
+
+    // 4 月 15 日一天一段（供年曲线 4 月桶，25.0 低于 5 月的 50.0）。
+    {
+        arp::hisstore::Segment seg;
+        seg.linkId = reg.ID;
+        seg.storeMode = 1;
+        seg.startMs = QDateTime(aprDay, QTime(0, 0, 0)).toMSecsSinceEpoch();
+        seg.periodMs = 15 * 60 * 1000LL;
+        arp::hisstore::HistoryPoint p;
+        p.timeMs = QDateTime(aprDay, QTime(10, 0, 0)).toMSecsSinceEpoch();
+        p.value = 25.0;
+        p.quality = 0;
+        seg.points.append(p);
+        expect(backend.writeSegment(seg, &err), QStringLiteral("写 4 月测试段：") + err);
+    }
+    // 5 月 10 日一段（供月曲线 10 日桶）。
+    {
+        arp::hisstore::Segment seg;
+        seg.linkId = reg.ID;
+        seg.storeMode = 1;
+        seg.startMs = QDateTime(day1, QTime(0, 0, 0)).toMSecsSinceEpoch();
+        seg.periodMs = 15 * 60 * 1000LL;
+        arp::hisstore::HistoryPoint p;
+        p.timeMs = QDateTime(day1, QTime(8, 0, 0)).toMSecsSinceEpoch();
+        p.value = 50.0;
+        p.quality = 0;
+        seg.points.append(p);
+        expect(backend.writeSegment(seg, &err), QStringLiteral("写 5 月 10 日测试段：") + err);
+    }
+    // 5 月 11 日一段：01:00 = 10，01:30 = 30，02:00 无效（断点），03:00 = 40，14:00 = 99（未来）。
+    {
+        arp::hisstore::Segment seg;
+        seg.linkId = reg.ID;
+        seg.storeMode = 1;
+        seg.startMs = QDateTime(day2, QTime(0, 0, 0)).toMSecsSinceEpoch();
+        seg.periodMs = 15 * 60 * 1000LL;
+        const struct {
+            int hour;
+            int min;
+            double value;
+            qint64 quality;
+        } samples[] = {
+            {1, 0, 10.0, 0},
+            {1, 30, 30.0, 0},
+            {2, 0, 0.0, arp::scada::quality::Invalid},
+            {3, 0, 40.0, 0},
+            {14, 0, 99.0, 0},
+        };
+        for (int i = 0; i < 5; ++i) {
+            arp::hisstore::HistoryPoint p;
+            p.timeMs = QDateTime(day2, QTime(samples[i].hour, samples[i].min, 0)).toMSecsSinceEpoch();
+            p.value = samples[i].value;
+            p.quality = samples[i].quality;
+            seg.points.append(p);
+        }
+        expect(backend.writeSegment(seg, &err), QStringLiteral("写 5 月 11 日测试段：") + err);
+    }
+
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const QString layer = data.layers().first().id;
+
+    // 0) 实时曲线应被跳过。
+    CanvasElement rt;
+    rt.id = QStringLiteral("rt");
+    rt.layerId = layer;
+    rt.graId = arp::symbols::SymbolKindRealtimeCurve;
+    rt.chart.kind = ChartElementKind::RealtimeCurve;
+    rt.chart.style = defaultChartStyle(rt.graId);
+    rt.chart.style.curves[0].signalId = reg.SIGID;
+    data.elements().append(rt);
+
+    // 1) 日历史曲线（折线，时刻值）。
+    CanvasElement dayLine;
+    dayLine.id = QStringLiteral("dayLine");
+    dayLine.layerId = layer;
+    dayLine.graId = arp::symbols::SymbolKindHistCurve;
+    dayLine.chart.kind = ChartElementKind::HistoryCurve;
+    dayLine.chart.style = defaultChartStyle(dayLine.graId);
+    dayLine.chart.style.curveType = 1;
+    dayLine.chart.style.curves[0].style = 0;
+    dayLine.chart.style.curves[0].valueType = 0;
+    dayLine.chart.style.curves[0].signalId = reg.SIGID;
+    data.elements().append(dayLine);
+
+    // 2) 日统计柱形图（小时最大值）。
+    CanvasElement dayBar;
+    dayBar.id = QStringLiteral("dayBar");
+    dayBar.layerId = layer;
+    dayBar.graId = arp::symbols::SymbolKindStatChart;
+    dayBar.chart.kind = ChartElementKind::StatisticChart;
+    dayBar.chart.style = defaultChartStyle(dayBar.graId);
+    dayBar.chart.style.curveType = 1;
+    dayBar.chart.style.curves[0].style = 2;
+    dayBar.chart.style.curves[0].valueType = 2;  // 最大值
+    dayBar.chart.style.curves[0].signalId = reg.SIGID;
+    data.elements().append(dayBar);
+
+    // 3) 月曲线（日平均值）。
+    CanvasElement monthLine;
+    monthLine.id = QStringLiteral("monthLine");
+    monthLine.layerId = layer;
+    monthLine.graId = arp::symbols::SymbolKindHistCurve;
+    monthLine.chart.kind = ChartElementKind::HistoryCurve;
+    monthLine.chart.style = defaultChartStyle(monthLine.graId);
+    monthLine.chart.style.curveType = 2;
+    monthLine.chart.style.curves[0].valueType = 1;  // 平均值
+    monthLine.chart.style.curves[0].signalId = reg.SIGID;
+    data.elements().append(monthLine);
+
+    // 4) 年曲线（月最大值）。
+    CanvasElement yearBar;
+    yearBar.id = QStringLiteral("yearBar");
+    yearBar.layerId = layer;
+    yearBar.graId = arp::symbols::SymbolKindStatChart;
+    yearBar.chart.kind = ChartElementKind::StatisticChart;
+    yearBar.chart.style = defaultChartStyle(yearBar.graId);
+    yearBar.chart.style.curveType = 3;
+    yearBar.chart.style.curves[0].valueType = 2;  // 最大值
+    yearBar.chart.style.curves[0].signalId = reg.SIGID;
+    data.elements().append(yearBar);
+
+    expect(sceneHasHistoryCharts(data), QStringLiteral("场景应识别出历史曲线与统计图"));
+    const QDateTime now(day2, QTime(12, 0, 0));
+    const QList<ChartHistoryResult> results =
+        loadChartHistoryScene(data, &backend, regs, now, &err);
+    expect(err.isEmpty() && results.size() == 4,
+           QStringLiteral("应只加载 4 个历史图元（跳过实时曲线）：%1 %2")
+               .arg(results.size())
+               .arg(err));
+
+    QMap<QString, QList<ChartSeries> > byId;
+    for (int i = 0; i < results.size(); ++i) {
+        byId.insert(results.at(i).elementId, results.at(i).series);
+    }
+
+    // 日折线：应包含 01:00=10, 01:30=30, 02:00=NaN, 03:00=40，且不含 14:00 的未来样点。
+    const ChartSeries dl = byId.value(QStringLiteral("dayLine")).value(0);
+    bool saw10 = false;
+    bool saw30 = false;
+    bool sawGap = false;
+    bool saw40 = false;
+    bool sawFuture = false;
+    for (int i = 0; i < dl.size(); ++i) {
+        const QPointF pt = dl.at(i);
+        if (std::isnan(pt.y())) {
+            sawGap = true;
+        } else {
+            if (std::fabs(pt.x() - 1.0) < 1e-6 && std::fabs(pt.y() - 10.0) < 1e-6) saw10 = true;
+            if (std::fabs(pt.x() - 1.5) < 1e-6 && std::fabs(pt.y() - 30.0) < 1e-6) saw30 = true;
+            if (std::fabs(pt.x() - 3.0) < 1e-6 && std::fabs(pt.y() - 40.0) < 1e-6) saw40 = true;
+            if (pt.x() >= 12.0) sawFuture = true;
+        }
+    }
+    expect(saw10 && saw30 && sawGap && saw40 && !sawFuture,
+           QStringLiteral("日折线应保留变化点和无效断点，且截断到当前时刻"));
+
+    // 日柱形图：小时 1 的最大值应为 30（x = 1.5），小时 2 无效为 NaN，小时 3 为 40。
+    const ChartSeries dbSeries = byId.value(QStringLiteral("dayBar")).value(0);
+    bool barHour1Max30 = false;
+    bool barHour2Nan = false;
+    bool barHour3Max40 = false;
+    for (int i = 0; i < dbSeries.size(); ++i) {
+        const QPointF pt = dbSeries.at(i);
+        if (std::fabs(pt.x() - 1.5) < 1e-6 && !std::isnan(pt.y())
+            && std::fabs(pt.y() - 30.0) < 1e-6) {
+            barHour1Max30 = true;
+        }
+        if (std::fabs(pt.x() - 2.5) < 1e-6 && std::isnan(pt.y())) {
+            barHour2Nan = true;
+        }
+        if (std::fabs(pt.x() - 3.5) < 1e-6 && !std::isnan(pt.y())
+            && std::fabs(pt.y() - 40.0) < 1e-6) {
+            barHour3Max40 = true;
+        }
+    }
+    expect(barHour1Max30 && barHour2Nan && barHour3Max40,
+           QStringLiteral("日统计柱形图小时最大值与缺数桶正确"));
+
+    // 月曲线：5 月 10 日应有 50.0，5 月 11 日应有正值。
+    const ChartSeries ml = byId.value(QStringLiteral("monthLine")).value(0);
+    bool sawMay10 = false;
+    bool sawMay11 = false;
+    for (int i = 0; i < ml.size(); ++i) {
+        const QPointF pt = ml.at(i);
+        if (std::fabs(pt.x() - 10.0) < 1e-6 && !std::isnan(pt.y())
+            && std::fabs(pt.y() - 50.0) < 1e-6) {
+            sawMay10 = true;
+        }
+        if (std::fabs(pt.x() - 11.0) < 1e-6 && !std::isnan(pt.y()) && pt.y() > 0.0) {
+            sawMay11 = true;
+        }
+    }
+    expect(sawMay10 && sawMay11, QStringLiteral("月曲线按日分桶正确"));
+
+    // 年曲线：4 月最大值 25.0，5 月最大值 50.0（5 月 11 日 14:00 未来值 99 被截断）。
+    const ChartSeries yb = byId.value(QStringLiteral("yearBar")).value(0);
+    bool sawApr25 = false;
+    bool sawMay50 = false;
+    for (int i = 0; i < yb.size(); ++i) {
+        const QPointF pt = yb.at(i);
+        if (std::fabs(pt.x() - 4.0) < 1e-6 && !std::isnan(pt.y())
+            && std::fabs(pt.y() - 25.0) < 1e-6) {
+            sawApr25 = true;
+        }
+        if (std::fabs(pt.x() - 5.0) < 1e-6 && !std::isnan(pt.y())
+            && std::fabs(pt.y() - 50.0) < 1e-6) {
+            sawMay50 = true;
+        }
+    }
+    expect(sawApr25 && sawMay50, QStringLiteral("年曲线按月分桶且不越过当前时刻"));
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -1360,6 +1596,7 @@ int main(int argc, char **argv)
     checkManualMarks();
     checkEditOpenColor();
     checkChartSamples();
+    checkChartHistory();
     checkRuntimeShapes();
     checkDualNetRuntime();
     checkGauges();
