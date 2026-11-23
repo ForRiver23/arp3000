@@ -126,10 +126,11 @@ EditorScene::EditorScene(CanvasDocument *document, SceneEditor *editor, QObject 
       m_endpointEnd(-1),
       m_followPending(false),
       m_rebuilding(false) {
+    setEditShapes(true);
     m_grid = document->sceneData().props().gridVisible;
     m_snap = document->sceneData().props().snapToGrid;
-    setDocument(document);
     setDarkCanvas(true);
+    setDocument(document);
     connect(this, &QGraphicsScene::selectionChanged, this, &EditorScene::onSelectionChanged);
     // 拖动中图元每动一步都会改数据；控制点不是图元的子项，要跟着挪，否则留在原处像拖影。
     connect(this, &WiringScene::sceneMutated, this, [this]() {
@@ -157,62 +158,64 @@ void EditorScene::rebuild() {
     m_handles.clear();
     m_endHandles.clear();
     m_resizeBand = nullptr;
-    rebuildFromDocument();
+
+    const QList<QGraphicsView *> viewList = views();
+    QList<bool> viewUpdates;
+    viewUpdates.reserve(viewList.size());
+    for (int i = 0; i < viewList.size(); ++i) {
+        viewUpdates.append(viewList.at(i)->updatesEnabled());
+        viewList.at(i)->setUpdatesEnabled(false);
+    }
+    const ItemIndexMethod prevIndex = itemIndexMethod();
+    setItemIndexMethod(QGraphicsScene::NoIndex);
+    const bool prevBlocked = blockSignals(true);
+
+    rebuildItems();
     decorate();
+
+    blockSignals(prevBlocked);
+    setItemIndexMethod(prevIndex);
     m_rebuilding = false;
     selectIds(selected, wires);
-    updateHandles();
+    for (int i = 0; i < viewList.size(); ++i) {
+        viewList.at(i)->setUpdatesEnabled(viewUpdates.at(i));
+        if (viewUpdates.at(i)) {
+            viewList.at(i)->viewport()->update();
+        }
+    }
 }
 
 void EditorScene::decorate() {
     const CanvasSceneData &data = m_document->sceneData();
     QHash<QString, const CanvasLayer *> layers;
+    layers.reserve(data.layers().size());
     for (int i = 0; i < data.layers().size(); ++i) {
         layers.insert(data.layers().at(i).id, &data.layers().at(i));
     }
-    QHash<QString, int> order;
-    for (int i = 0; i < data.elements().size(); ++i) {
-        order.insert(data.elements().at(i).id, i);
-    }
-    // 基本图形先拿掉占位的图元、换好的图形最后一起放进场景：一拿一放交替时 QGraphicsScene
-    // 每放一个都要给全部顶层图元重新编号，图元一多（几千个）重建就很慢（用户 2026-11-19
-    // 「批量删除卡顿」：删完重建剩下的图元）。
-    QList<QGraphicsItem *> shapes;
-    const QList<QGraphicsItem *> all = items();
-    for (int i = 0; i < all.size(); ++i) {
-        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
-        if (node == nullptr) {
+    const QList<CanvasElement> &elements = data.elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        const CanvasElement &element = elements.at(i);
+        QGraphicsItem *shown = findNode(element.id);
+        if (shown == nullptr) {
+            shown = shapeItem(element.id);
+        }
+        if (shown == nullptr) {
             continue;
         }
-        const int index = order.value(node->elementId(), -1);
-        if (index < 0) {
-            continue;
-        }
-        const CanvasElement *element = &data.elements().at(index);
-        const CanvasLayer *layer = layers.value(element->layerId, nullptr);
+        const CanvasLayer *layer = layers.value(element.layerId, nullptr);
         const bool visible = layer == nullptr || layer->visible;
-        const bool movable = m_editable && !element->locked && (layer == nullptr || !layer->locked);
-        const qreal z = (layer == nullptr ? 0 : layer->zOrder) * kLayerZSpan + index;
-        QGraphicsItem *shown = node;
-        if (!shapeKindOf(*element).isEmpty()) {
-            ShapeItem *shape = new ShapeItem(*element);
-            const QRectF r = shape->body();
-            shape->setTransform(elementTransform(*element, r, false));
-            removeItem(node);
-            delete node;
-            shapes.append(shape);
-            shown = shape;
-        } else {
-            node->setTransform(elementTransform(*element, node->symbolRect()));
+        const bool movable = m_editable && !element.locked && (layer == nullptr || !layer->locked);
+        const qreal z = (layer == nullptr ? 0 : layer->zOrder) * kLayerZSpan + i;
+        if (shown->isVisible() != visible) {
+            shown->setVisible(visible);
         }
-        shown->setVisible(visible);
-        shown->setOpacity(qBound(0, element->opacity, 100) / 100.0);
         shown->setZValue(z);
-        shown->setFlag(QGraphicsItem::ItemIsMovable, movable);
-        shown->setFlag(QGraphicsItem::ItemIsSelectable, visible);
-    }
-    for (int i = 0; i < shapes.size(); ++i) {
-        addItem(shapes.at(i));
+        if (((shown->flags() & QGraphicsItem::ItemIsMovable) != 0) != movable) {
+            shown->setFlag(QGraphicsItem::ItemIsMovable, movable);
+        }
+        if (((shown->flags() & QGraphicsItem::ItemIsSelectable) != 0) != visible) {
+            shown->setFlag(QGraphicsItem::ItemIsSelectable, visible);
+        }
     }
     refreshWires();
     /* 场景范围跟着图元走，再留一圈空白放新图元；画面属性给了尺寸时至少包住画面。 */
@@ -239,6 +242,7 @@ bool EditorScene::isEditable() const {
 QStringList EditorScene::selectedIds() const {
     QStringList ids;
     const QList<QGraphicsItem *> selected = selectedItems();
+    ids.reserve(selected.size());
     for (int i = 0; i < selected.size(); ++i) {
         if (NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(selected.at(i))) {
             ids.append(node->elementId());
@@ -247,6 +251,42 @@ QStringList EditorScene::selectedIds() const {
         }
     }
     return ids;
+}
+
+bool EditorScene::hasSelectedElements() const {
+    const QList<QGraphicsItem *> selected = selectedItems();
+    for (int i = 0; i < selected.size(); ++i) {
+        if (dynamic_cast<NodeGraphicsItem *>(selected.at(i)) != nullptr ||
+            dynamic_cast<ShapeItem *>(selected.at(i)) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int EditorScene::selectedElementCount() const {
+    int count = 0;
+    const QList<QGraphicsItem *> selected = selectedItems();
+    for (int i = 0; i < selected.size(); ++i) {
+        if (dynamic_cast<NodeGraphicsItem *>(selected.at(i)) != nullptr ||
+            dynamic_cast<ShapeItem *>(selected.at(i)) != nullptr) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+QString EditorScene::firstSelectedId() const {
+    const QList<QGraphicsItem *> selected = selectedItems();
+    for (int i = 0; i < selected.size(); ++i) {
+        if (NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(selected.at(i))) {
+            return node->elementId();
+        }
+        if (ShapeItem *shape = dynamic_cast<ShapeItem *>(selected.at(i))) {
+            return shape->elementId();
+        }
+    }
+    return QString();
 }
 
 QStringList EditorScene::selectedWireIds() const {
@@ -262,31 +302,21 @@ QStringList EditorScene::selectedWireIds() const {
 }
 
 void EditorScene::selectIds(const QStringList &ids, const QStringList &wireIds) {
-    // 重建后要把几千个选中的图元找回来，逐个在列表里找是平方级的，先放进集合。
-    QSet<QString> wanted;
-    wanted.reserve(ids.size());
-    for (int i = 0; i < ids.size(); ++i) {
-        wanted.insert(ids.at(i));
-    }
-    QSet<QString> wantedWires;
-    for (int i = 0; i < wireIds.size(); ++i) {
-        wantedWires.insert(wireIds.at(i));
-    }
     const bool blocked = blockSignals(true);
     clearSelection();
-    const QList<QGraphicsItem *> all = items();
-    for (int i = 0; i < all.size(); ++i) {
-        QString id;
-        if (NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i))) {
-            id = node->elementId();
-        } else if (ShapeItem *shape = dynamic_cast<ShapeItem *>(all.at(i))) {
-            id = shape->elementId();
+    for (int i = 0; i < ids.size(); ++i) {
+        QGraphicsItem *item = findNode(ids.at(i));
+        if (item == nullptr) {
+            item = shapeItem(ids.at(i));
         }
-        const QString wireId = id.isEmpty() ? WiringScene::wireIdOf(all.at(i)) : QString();
-        const bool chosen = (!id.isEmpty() && wanted.contains(id)) ||
-                            (!wireId.isEmpty() && wantedWires.contains(wireId));
-        if (chosen && (all.at(i)->flags() & QGraphicsItem::ItemIsSelectable)) {
-            all.at(i)->setSelected(true);
+        if (item != nullptr && (item->flags() & QGraphicsItem::ItemIsSelectable)) {
+            item->setSelected(true);
+        }
+    }
+    for (int i = 0; i < wireIds.size(); ++i) {
+        QGraphicsItem *wire = findWireItem(wireIds.at(i));
+        if (wire != nullptr && (wire->flags() & QGraphicsItem::ItemIsSelectable)) {
+            wire->setSelected(true);
         }
     }
     blockSignals(blocked);
@@ -336,17 +366,11 @@ QPointF EditorScene::snap(const QPointF &point) const {
 }
 
 QRectF EditorScene::elementRect(const QString &id) const {
-    const QList<QGraphicsItem *> all = items();
-    for (int i = 0; i < all.size(); ++i) {
-        if (NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i))) {
-            if (node->elementId() == id) {
-                return node->mapRectToScene(node->symbolRect());
-            }
-        } else if (ShapeItem *shape = dynamic_cast<ShapeItem *>(all.at(i))) {
-            if (shape->elementId() == id) {
-                return shape->mapRectToScene(shape->body());
-            }
-        }
+    if (NodeGraphicsItem *node = findNode(id)) {
+        return node->mapRectToScene(node->symbolRect());
+    }
+    if (ShapeItem *shape = shapeItem(id)) {
+        return shape->mapRectToScene(shape->body());
     }
     return QRectF();
 }
@@ -496,12 +520,8 @@ void EditorScene::endResize() {
     const QString id = m_resizeId;
     const QRectF start = m_resizeStart;
     QSizeF base;
-    const QList<QGraphicsItem *> all = items();
-    for (int i = 0; i < all.size(); ++i) {
-        NodeGraphicsItem *node = dynamic_cast<NodeGraphicsItem *>(all.at(i));
-        if (node != nullptr && node->elementId() == id) {
-            base = node->symbolRect().size();
-        }
+    if (NodeGraphicsItem *node = findNode(id)) {
+        base = node->symbolRect().size();
     }
     m_editor->edit(trScene("缩放"), [id, target, start, base](CanvasSceneData &d) -> int {
         CanvasElement *e = d.findElement(id);
@@ -598,14 +618,7 @@ void EditorScene::endEndpointDrag() {
 }
 
 ShapeItem *EditorScene::shapeItemOf(const QString &id) const {
-    const QList<QGraphicsItem *> all = items();
-    for (int i = 0; i < all.size(); ++i) {
-        ShapeItem *shape = dynamic_cast<ShapeItem *>(all.at(i));
-        if (shape != nullptr && shape->elementId() == id) {
-            return shape;
-        }
-    }
-    return nullptr;
+    return shapeItem(id);
 }
 
 void EditorScene::followAttachedLines() {

@@ -13,6 +13,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QPixmap>
+#include <QSet>
 #include <QToolButton>
 
 namespace arp {
@@ -338,16 +339,26 @@ bool FormatBar::apply(const QString &text, const ElementChange &element, const W
         return false;
     }
     return m_editor->edit(text, [ids, wires, element, wire](CanvasSceneData &data) {
+        QSet<QString> idSet;
+        idSet.reserve(ids.size());
+        for (int i = 0; i < ids.size(); ++i) {
+            idSet.insert(ids.at(i));
+        }
+        QSet<QString> wireSet;
+        wireSet.reserve(wires.size());
+        for (int i = 0; i < wires.size(); ++i) {
+            wireSet.insert(wires.at(i));
+        }
         int changed = 0;
         QList<CanvasElement> &elements = data.elements();
         for (int i = 0; element && i < elements.size(); ++i) {
-            if (ids.contains(elements.at(i).id) && !elements.at(i).locked && element(elements[i])) {
+            if (idSet.contains(elements.at(i).id) && !elements.at(i).locked && element(elements[i])) {
                 ++changed;
             }
         }
         QList<CanvasWire> &links = data.wires();
         for (int i = 0; wire && i < links.size(); ++i) {
-            if (wires.contains(links.at(i).id) && wire(links[i])) {
+            if (wireSet.contains(links.at(i).id) && wire(links[i])) {
                 ++changed;
             }
         }
@@ -446,13 +457,8 @@ void FormatBar::refresh() {
         m_layer->addItem(data.layers().at(i).name, data.layers().at(i).id);
     }
     // 按第一个选中的对象显示各项。
-    const QStringList ids = m_scene->selectedIds();
-    const CanvasElement *first = nullptr;
-    for (int i = 0; i < data.elements().size() && first == nullptr; ++i) {
-        if (!ids.isEmpty() && data.elements().at(i).id == ids.first()) {
-            first = &data.elements().at(i);
-        }
-    }
+    const QString firstId = m_scene->firstSelectedId();
+    const CanvasElement *first = firstId.isEmpty() ? nullptr : data.findElement(firstId);
     const QString layerId = first != nullptr ? first->layerId : current;
     const int layerIndex = m_layer->findData(layerId);
     m_layer->setCurrentIndex(layerIndex >= 0 ? layerIndex : 0);

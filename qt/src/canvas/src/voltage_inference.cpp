@@ -167,15 +167,59 @@ void joinConnections(const CanvasSceneData &data, const QList<Primary> &primarie
         }
     }
 
+    QVector<int> busbars;
     for (int b = 0; b < primaries.size(); ++b) {
-        if (!primaries.at(b).busbar) {
-            continue;
+        if (primaries.at(b).busbar) {
+            busbars.append(b);
         }
-        const QRectF reach = primaries.at(b).rect.adjusted(-kTouch, -kTouch, kTouch, kTouch);
+    }
+    if (busbars.size() <= 8) {
+        for (int bi = 0; bi < busbars.size(); ++bi) {
+            const int b = busbars.at(bi);
+            const QRectF reach = primaries.at(b).rect.adjusted(-kTouch, -kTouch, kTouch, kTouch);
+            for (int p = 0; p < primaries.size(); ++p) {
+                for (int k = 0; p != b && k < primaries.at(p).terminals.size(); ++k) {
+                    if (reach.contains(primaries.at(p).terminals.at(k))) {
+                        segments->join(primaries.at(b).nodes.first(), primaries.at(p).nodes.at(k));
+                    }
+                }
+            }
+        }
+    } else {
+        // 母线数量较多时按粗网格分桶，避免母线数 × 一次设备数的平方级遍历。
+        const qreal kBusCell = 128.0;
+        QHash<QPair<int, int>, QVector<QPair<int, int> > > grid;
         for (int p = 0; p < primaries.size(); ++p) {
-            for (int k = 0; p != b && k < primaries.at(p).terminals.size(); ++k) {
-                if (reach.contains(primaries.at(p).terminals.at(k))) {
-                    segments->join(primaries.at(b).nodes.first(), primaries.at(p).nodes.at(k));
+            for (int k = 0; k < primaries.at(p).terminals.size(); ++k) {
+                const QPointF pos = primaries.at(p).terminals.at(k);
+                const QPair<int, int> key(int(std::floor(pos.x() / kBusCell)),
+                                          int(std::floor(pos.y() / kBusCell)));
+                grid[key].append(qMakePair(p, k));
+            }
+        }
+        for (int bi = 0; bi < busbars.size(); ++bi) {
+            const int b = busbars.at(bi);
+            const QRectF reach = primaries.at(b).rect.adjusted(-kTouch, -kTouch, kTouch, kTouch);
+            const int x0 = int(std::floor(reach.left() / kBusCell));
+            const int x1 = int(std::floor(reach.right() / kBusCell));
+            const int y0 = int(std::floor(reach.top() / kBusCell));
+            const int y1 = int(std::floor(reach.bottom() / kBusCell));
+            for (int cx = x0; cx <= x1; ++cx) {
+                for (int cy = y0; cy <= y1; ++cy) {
+                    const QHash<QPair<int, int>, QVector<QPair<int, int> > >::const_iterator it =
+                        grid.constFind(qMakePair(cx, cy));
+                    if (it == grid.constEnd()) {
+                        continue;
+                    }
+                    const QVector<QPair<int, int> > &bucket = it.value();
+                    for (int idx = 0; idx < bucket.size(); ++idx) {
+                        const int p = bucket.at(idx).first;
+                        const int k = bucket.at(idx).second;
+                        if (p != b && reach.contains(primaries.at(p).terminals.at(k))) {
+                            segments->join(primaries.at(b).nodes.first(),
+                                           primaries.at(p).nodes.at(k));
+                        }
+                    }
                 }
             }
         }
@@ -189,20 +233,45 @@ double equipmentKv(const CanvasElement &element, const EquipVoltageMap &equipKv)
 /* 一段的电压：各来源（手工指定的、库里有的）里出现最多的值；一样多时有手工指定的值优先，再一样
  * 取图元顺序在前的。手工指定只压过同样多的库里的值：一个手工改错的开关不会把整段带偏，记为冲突。 */
 SegmentValue chooseValue(const QList<Seed> &seeds) {
+    struct KvBucket {
+        double kv;
+        int count;
+        int first;
+        int firstManual;
+    };
+    QVector<KvBucket> buckets;
+    for (int i = 0; i < seeds.size(); ++i) {
+        const Seed &seed = seeds.at(i);
+        int found = -1;
+        for (int b = 0; b < buckets.size(); ++b) {
+            if (sameKv(buckets.at(b).kv, seed.kv)) {
+                found = b;
+                break;
+            }
+        }
+        if (found < 0) {
+            KvBucket bucket;
+            bucket.kv = seed.kv;
+            bucket.count = 1;
+            bucket.first = i;
+            bucket.firstManual = seed.manual ? i : -1;
+            buckets.append(bucket);
+        } else {
+            buckets[found].count += 1;
+            if (buckets[found].firstManual < 0 && seed.manual) {
+                buckets[found].firstManual = i;
+            }
+        }
+    }
     SegmentValue value;
     int bestCount = 0;
     bool bestManual = false;
-    for (int i = 0; i < seeds.size(); ++i) {
-        int count = 0;
-        int manual = -1;
-        for (int j = 0; j < seeds.size(); ++j) {
-            if (sameKv(seeds.at(j).kv, seeds.at(i).kv)) {
-                ++count;
-                manual = manual < 0 && seeds.at(j).manual ? j : manual;
-            }
-        }
+    for (int b = 0; b < buckets.size(); ++b) {
+        const KvBucket &bucket = buckets.at(b);
+        const int count = bucket.count;
+        const int manual = bucket.firstManual;
         if (count > bestCount || (count == bestCount && manual >= 0 && !bestManual)) {
-            const Seed &from = seeds.at(manual >= 0 ? manual : i);
+            const Seed &from = seeds.at(manual >= 0 ? manual : bucket.first);
             value.tie = count == bestCount && !sameKv(from.kv, value.kv);
             bestCount = count;
             bestManual = manual >= 0;
@@ -210,7 +279,7 @@ SegmentValue chooseValue(const QList<Seed> &seeds) {
             value.kv = from.kv;
             value.fromElement = from.element;
             value.fromLowSide = from.lowSide;
-        } else if (count == bestCount && !sameKv(seeds.at(i).kv, value.kv)) {
+        } else if (count == bestCount && !sameKv(bucket.kv, value.kv)) {
             value.tie = true;
         }
     }
@@ -291,7 +360,7 @@ QList<AssociationIssue> findConflicts(const CanvasSceneData &data, const QList<P
         for (int i = 0; i < list.size() && firstOther < 0; ++i) {
             firstOther = sameKv(list.at(i).kv, value.kv) ? -1 : i;
         }
-        QList<QPair<int, bool> > reported;
+        QSet<QPair<int, bool> > reported;
         for (int i = 0; i < list.size() && firstOther >= 0; ++i) {
             const Seed &seed = list.at(i);
             const QPair<int, bool> key(seed.element, seed.lowSide);
@@ -299,7 +368,7 @@ QList<AssociationIssue> findConflicts(const CanvasSceneData &data, const QList<P
             if ((agrees && !value.tie) || reported.contains(key)) {
                 continue;
             }
-            reported.append(key);
+            reported.insert(key);
             const Seed &other = list.at(firstOther);
             const int fromIndex = agrees ? other.element : value.fromElement;
             const bool fromLow = agrees ? other.lowSide : value.fromLowSide;

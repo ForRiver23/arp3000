@@ -8,6 +8,7 @@
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/voltage_inference.h"
 #include "arp/symbols/symbol_kind.h"
 
 #include <QColor>
@@ -953,6 +954,71 @@ void testBulkPaste()
                .arg(elapsedMs));
 }
 
+void testBulkDelete()
+{
+    CanvasSceneData data;
+    data.ensureDefaultLayers();
+    const QString layer = data.layers().first().id;
+    const int kTotal = 3000;
+    const int kDelete = 2000;
+    QStringList toDelete;
+    toDelete.reserve(kDelete);
+    for (int i = 1; i <= kTotal; ++i) {
+        CanvasElement e;
+        e.id = QStringLiteral("del-%1").arg(i);
+        e.layerId = layer;
+        if (i % 3 == 0) {
+            e.kind = QString::fromLatin1(kShapeKindPrefix) + QStringLiteral("rect");
+        } else {
+            e.graId = (i % 100 == 1) ? arp::symbols::SymbolKindBusbar : arp::symbols::SymbolKindBreaker;
+            e.kind = QStringLiteral("breaker");
+            e.label = QStringLiteral("CB-%1").arg(i);
+            e.voltageKv = 35.0;
+            e.voltageAuto = false;
+        }
+        e.x = (i % 50) * 60.0;
+        e.y = (i / 50) * 60.0;
+        data.elements().append(e);
+        if (i <= kDelete) {
+            toDelete << e.id;
+        }
+        if (i % 2 == 0) {
+            CanvasWire w;
+            w.id = QStringLiteral("wdel-%1").arg(i / 2);
+            w.layerId = layer;
+            w.fromElementId = QStringLiteral("del-%1").arg(i - 1);
+            w.toElementId = QStringLiteral("del-%1").arg(i);
+            data.wires().append(w);
+        }
+        PointBinding b;
+        b.elementId = e.id;
+        b.tableKind = PointTableKind::RtDigital;
+        b.signalId = i;
+        data.bindings().append(b);
+    }
+    SceneEditor editor(&data);
+    editor.setAfterEdit([](CanvasSceneData &d) -> int {
+        return followLineAttachments(d).size() + applyInferredVoltages(d, EquipVoltageMap());
+    });
+    QElapsedTimer timer;
+    timer.start();
+    const bool ok = editor.deleteElements(toDelete);
+    const qint64 elapsedMs = timer.elapsed();
+    expect(ok && data.elements().size() == kTotal - kDelete &&
+               data.wires().size() == (kTotal - kDelete) / 2 &&
+               data.bindings().size() == kTotal - kDelete && elapsedMs < 1000,
+           QStringLiteral("批量删除前 2000/3000 个带连线与绑定的图元及电压识别线性完成 (%1 ms)")
+               .arg(elapsedMs));
+    editor.undoStack()->undo();
+    expect(data.elements().size() == kTotal && data.wires().size() == kTotal / 2 &&
+               data.bindings().size() == kTotal,
+           QStringLiteral("批量删除撤销后全部图元、连线和绑定恢复"));
+    editor.undoStack()->redo();
+    expect(data.elements().size() == kTotal - kDelete &&
+               data.bindings().size() == kTotal - kDelete,
+           QStringLiteral("批量删除重做后再次删除"));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -969,6 +1035,7 @@ int main(int argc, char **argv)
     testWindingsAndPassive();
     testLineAttach();
     testBulkPaste();
+    testBulkDelete();
 
     if (failures != 0) {
         return 1;

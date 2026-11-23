@@ -103,6 +103,14 @@ protected:
     // 铺画布底色。局部重画时把重画区边上的设备像素整个盖住，见实现里的说明。
     void drawBackground(QPainter *painter, const QRectF &rect) override;
 
+    /* 编辑态直接按基本图形建 ShapeItem（不先建占位 NodeGraphicsItem 再删掉换掉）。 */
+    void setEditShapes(bool on) { editShapes_ = on; }
+    /* 只按文档重建场景里的图元与连线项，不重算连线路径（供子类修饰完再统一刷新）。 */
+    void rebuildItems();
+    NodeGraphicsItem *findNode(const QString &elementId) const;
+    ShapeItem *shapeItem(const QString &elementId) const;
+    QGraphicsPathItem *findWireItem(const QString &wireId) const;
+
 private:
     friend class NameLabelItem;
     friend class NodeGraphicsItem;
@@ -110,16 +118,16 @@ private:
 
     void clearSceneItems();
     // 按图元数据建一个图元和它的名称标注（基本图形没有名称标注），加进场景。
-    NodeGraphicsItem *addNode(const CanvasElement &element);
+    NodeGraphicsItem *addNode(const CanvasElement &element, const PointBinding *binding = 0);
     void addRuntimeShape(const CanvasElement &element);
+    void addEditShape(const CanvasElement &element);
     // 编辑画面上单独拖动了名称标注：把偏移写回画面数据。
     void syncNameLabel(const QString &elementId, const NameLabel &label);
-    NodeGraphicsItem *findNode(const QString &elementId) const;
     // 图元进出场景时由 NodeGraphicsItem 维护按图元号的索引。
     void indexNode(NodeGraphicsItem *node);
     void unindexNode(NodeGraphicsItem *node);
     QString pointName(PointTableKind kind, qint64 signalId, const QString &fallback) const;
-    QString toolTipFor(const CanvasElement &element) const;
+    QString toolTipFor(const CanvasElement &element, const PointBinding *binding) const;
     void refreshToolTips();
     QGraphicsPathItem *addWireItem(const CanvasWire &wire);
     QString nextElementId();
@@ -131,13 +139,13 @@ private:
     NodeGraphicsItem *wireStartNode_;
     int wireStartPort_;
     QGraphicsLineItem *wireRubberBand_;
-    QMap<QString, QGraphicsPathItem *> wireItems_;
+    QHash<QString, QGraphicsPathItem *> wireItems_;
     // 画面背景图片：解码一次，字节变了再解（画面属性，格式版本 15）。
     QByteArray backgroundBytes_;
     QImage backgroundImage_;
     // 运行刷新每次按图元号找图元，整屏变状态时逐个遍历场景会随图元数平方增长。
     NodeIndex nodes_;
-    // 运行画面上的基本图形（文字、矩形、控件……），编辑画面由编辑场景另画。
+    // 基本图形（运行态或编辑态由 setEditShapes 开启时都直接按 ShapeItem 建并建索引）。
     QHash<QString, ShapeItem *> shapes_;
     // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
     QList<NodeGraphicsItem *> animated_;
@@ -147,6 +155,7 @@ private:
     bool runtimeLook_;
     bool flashOn_;
     bool darkCanvas_;
+    bool editShapes_;
     QTimer *animTimer_;
 };
 
@@ -213,8 +222,10 @@ protected:
 
 private:
     friend class NameLabelItem;
+    friend class WiringScene;
 
     void attachNameLabel(NameLabelItem *label);
+    void detachNameLabel();
     QRectF manualBadgeRect() const;
     symbols::SymbolState shownState() const;
     void paintRuntime(QPainter *painter);

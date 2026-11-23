@@ -2833,6 +2833,74 @@ void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
     }
 }
 
+void checkBulkDelete(StudioWindow *window) {
+    arp::canvas::PicturePage *page =
+        qobject_cast<arp::canvas::PicturePage *>(window->openPage(QStringLiteral("picture:1")));
+    expect(page != nullptr && page->isEditable(), QStringLiteral("批量删除自检：打开可编辑画面"));
+    if (page == nullptr || !page->isEditable()) {
+        return;
+    }
+    const int originalCount = elementCount(page);
+    const int kAdd = 2000;
+    const int kDelete = 1500;
+    QStringList addedIds;
+    addedIds.reserve(kAdd);
+    QStringList deleteIds;
+    deleteIds.reserve(kDelete);
+    page->editor()->edit(QStringLiteral("批量生成图元"),
+                         [kAdd, kDelete, &addedIds, &deleteIds](arp::canvas::CanvasSceneData &d) -> int {
+        d.ensureDefaultLayers();
+        const QString layer = d.layers().first().id;
+        for (int i = 1; i <= kAdd; ++i) {
+            arp::canvas::CanvasElement e;
+            e.id = QStringLiteral("bulk-del-%1").arg(i);
+            e.layerId = layer;
+            if (i % 2 == 0) {
+                e.kind = QLatin1String(arp::canvas::kShapeKindPrefix) + QStringLiteral("rect");
+                e.width = 40.0;
+                e.height = 24.0;
+            } else {
+                e.graId = arp::symbols::SymbolKindBreaker;
+                e.kind = QStringLiteral("断路器");
+                e.label = QStringLiteral("B%1").arg(i);
+            }
+            e.x = (i % 50) * 60.0;
+            e.y = (i / 50) * 60.0;
+            d.elements().append(e);
+            addedIds.append(e.id);
+            if (i <= kDelete) {
+                deleteIds.append(e.id);
+            }
+            arp::canvas::PointBinding b;
+            b.elementId = e.id;
+            b.tableKind = arp::canvas::PointTableKind::RtDigital;
+            b.signalId = 1;
+            d.bindings().append(b);
+        }
+        return kAdd;
+    });
+    settle();
+    expect(elementCount(page) == originalCount + kAdd, QStringLiteral("批量生成 2000 个混合图元"));
+
+    page->selectElements(deleteIds);
+    QElapsedTimer timer;
+    timer.start();
+    window->editAction(EditAction::Delete)->trigger();
+    settle();
+    const qint64 deleteMs = timer.elapsed();
+    expect(elementCount(page) == originalCount + (kAdd - kDelete) && deleteMs < 2000,
+           QStringLiteral("画布批量删除 1500/2000 个图元流畅完成 (%1 ms)").arg(deleteMs));
+
+    window->undoAction()->trigger();
+    settle();
+    expect(elementCount(page) == originalCount + kAdd, QStringLiteral("画布批量删除撤销恢复全部图元"));
+
+    // 撤回批量生成，保持画面整洁。
+    window->undoAction()->trigger();
+    settle();
+    expect(elementCount(page) == originalCount, QStringLiteral("撤回批量生成图元"));
+}
+
 void checkTaskbarSession(StudioApp *app) {
     app->logout();
     const QString channel = QStringLiteral("arp_studio_check_%1_%2")
@@ -2883,6 +2951,7 @@ int runStudioCheck() {
     checkTemplates(&app);
     checkTemplatePages(&app, window);
     checkCommUndoAndLegacyMount(&app, window);
+    checkBulkDelete(window);
     checkTaskbarSession(&app);
 
     window->setCloseAnswer(CloseAnswer::Discard);

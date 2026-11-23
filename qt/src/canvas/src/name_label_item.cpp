@@ -178,6 +178,9 @@ void NameLabelItem::refresh() {
 }
 
 void NameLabelItem::setRuntime(bool runtime) {
+    if (m_runtime == runtime) {
+        return;
+    }
     m_runtime = runtime;
     // 运行画面只读：不能拖动、不显示选中框。
     if (runtime) {

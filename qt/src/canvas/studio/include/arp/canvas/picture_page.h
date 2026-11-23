@@ -178,6 +178,7 @@ private:
     // 右键「复制决策样式」记下的策略（不含信号），「粘贴决策样式」给选中的同组图元。
     ElementDecisionConfig m_decisionClip;
     bool m_hasDecisionClip;
+    bool m_suppressSelectionRefresh;
 };
 
 }  // namespace canvas

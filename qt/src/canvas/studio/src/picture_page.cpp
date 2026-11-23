@@ -42,6 +42,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
+#include <QSet>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTimer>
@@ -244,7 +245,8 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
       m_formatBar(nullptr),
       m_cursorKnown(false),
       m_voltagesChecked(false),
-      m_hasDecisionClip(false) {
+      m_hasDecisionClip(false),
+      m_suppressSelectionRefresh(false) {
     setObjectName(QStringLiteral("page.picture"));
     QString error;
     m_loaded = m_repository->load(picId, &m_document, &error);
@@ -806,15 +808,14 @@ QMenu *PicturePage::pageMenu(arp::studio::PageMenu which) {
 
 bool PicturePage::supportsEdit(arp::studio::EditAction action) const {
     const bool editable = isEditable() && !m_previewPanel->isActive();
-    const bool selected = !m_scene->selectedIds().isEmpty();
     switch (action) {
     case arp::studio::EditAction::New:
         return editable;
     case arp::studio::EditAction::Copy:
-        return selected;
+        return m_scene->hasSelectedElements();
     case arp::studio::EditAction::Cut:
     case arp::studio::EditAction::Delete:
-        return editable && selected;
+        return editable && m_scene->hasSelectedElements();
     case arp::studio::EditAction::Paste:
         return editable && !clipboard().elements.isEmpty();
     case arp::studio::EditAction::SelectAll:
@@ -1240,7 +1241,7 @@ void PicturePage::setEditable(bool editable) {
 }
 
 QString PicturePage::statusHint() const {
-    const int selected = m_scene->selectedIds().size();
+    const int selected = m_scene->selectedElementCount();
     QString hint = m_cursorKnown ? trPage("X %1，Y %2").arg(m_cursor.x(), 0, 'f', 0).arg(m_cursor.y(), 0, 'f', 0)
                                  : QString();
     hint += (hint.isEmpty() ? QString() : trPage("　")) + trPage("缩放 %1%").arg(qRound(m_view->zoom() * 100.0));
@@ -1260,7 +1261,9 @@ void PicturePage::onEditorChanged() {
     m_gridAction->setChecked(m_scene->gridVisible());
     m_snapAction->setChecked(m_scene->snapEnabled());
     if (!m_previewPanel->isActive()) {
+        m_suppressSelectionRefresh = true;
         m_scene->rebuild();
+        m_suppressSelectionRefresh = false;
     }
     m_layerPanel->refresh();
     if (m_formatBar != nullptr) {
@@ -1315,12 +1318,17 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
         const ElementDecisionConfig clip = m_decisionClip;
         // 只给同一符号组的图元：策略按符号组定义；关联的信号不动。
         m_editor->edit(trPage("粘贴决策样式"), [ids, clip](CanvasSceneData &d) {
+            QSet<QString> idSet;
+            idSet.reserve(ids.size());
+            for (int i = 0; i < ids.size(); ++i) {
+                idSet.insert(ids.at(i));
+            }
             int changed = 0;
             for (int i = 0; i < d.elements().size(); ++i) {
                 CanvasElement &e = d.elements()[i];
                 const qint64 grp =
                     symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(e.graId)).grpId;
-                if (!ids.contains(e.id) || e.locked || grp != clip.GRPID) {
+                if (!idSet.contains(e.id) || e.locked || grp != clip.GRPID) {
                     continue;
                 }
                 if (e.decision.policyRowId == clip.policyRowId && e.decision.POLID == clip.POLID &&
@@ -1367,6 +1375,9 @@ void PicturePage::onContextMenu(const QPoint &screenPos, const QString &elementI
 }
 
 void PicturePage::onSelectionChanged() {
+    if (m_suppressSelectionRefresh) {
+        return;
+    }
     if (m_formatBar != nullptr) {
         m_formatBar->refresh();
     }
