@@ -53,7 +53,7 @@ FrameFields parseFrameFields(FrameProtocol protocol, const QByteArray& frame, bo
 - 解析失败：`ok` 为假，`errorOffset` 是出错的字节，`error` 是原因；`fields` 里是失败之前解出的项，
   最后一项「解析失败」落在出错的字节上（到原文末尾）。
 - 规约编号（`PORTPROTOCOLID`）的取值只写在这里：104 IEC 104、502 Modbus TCP 已确认；3 Modbus RTU、
-  103 IEC 103 是假定的，待现场确认（前置的 `port_config.h` 引用这里的值）。
+  103 IEC 103、5 CAN 是假定的，待现场确认（前置的 `port_config.h` 引用这里的值）。
 - 前置是主站：记录的方向是「发」时按主站发出的帧解析（Modbus 是请求，否则是应答）。
 - 报文监视页在 `proto_page` 的 `basicFields`（`record_field_parser.cpp`）里调 `parseRecordFields`：
   一行助记之后挂一个规约节点（「IEC 104」等），下面是各字段；规约不认识的记录（其他模块的）不加。
@@ -66,4 +66,5 @@ FrameFields parseFrameFields(FrameProtocol protocol, const QByteArray& frame, bo
 | IEC 103 | FT1.2：单字符 E5、定长帧、变长帧（帧头、控制域的 PRM/FCB/FCV/ACD/DFC/功能码、链路地址、校验和、结束字符）；ASDU 头（类型标识、可变结构限定词、传送原因、公共地址、功能类型、信息序号）；类型 1、2（双点、相对时间、故障序号、四字节时标、附加信息）、3、9（被测值，含 OV、ER）、4、5（标识）、6（七字节时标）、7、8（扫描序号）、20（一般命令） | 通用分类数据等其余类型的信息元素 |
 | Modbus TCP | MBAP 头（事务标识、协议标识、长度、单元标识）；PDU：功能码 1、2、3、4、5、6、15、16 的请求和应答，异常应答（异常码） | 其余功能码的数据 |
 | Modbus RTU | 从站地址、PDU（同上）、CRC（核对，不对时解析失败） | 同上 |
-| CDT、CAN | 前置没有这两种规约的端口通道，监视通道里没有它们的报文，没有做 | |
+| CAN | 帧头（起始字节 CAH、标志 IDE/RTR、帧标识 11/29 位、DLC 0..8）、数据段（校验越界与截断） | 无 |
+| CDT | 前置没有 CDT 端口通道，监视通道里没有它的报文，没有做 | |

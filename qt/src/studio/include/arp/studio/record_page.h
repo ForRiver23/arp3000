@@ -11,6 +11,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 class QAction;
 class QTabWidget;
 class QTableWidget;
@@ -24,6 +26,7 @@ class ParamForm;
 class RecordBuffer;
 class RecordGrid;
 class StudioContext;
+class StudioStore;
 
 /* 一张点表页签：table 里 filterColumn = filterValue 的行；过滤列为空时取整张表。 */
 struct RecordGridSpec {
@@ -33,6 +36,8 @@ struct RecordGridSpec {
     QString filterValue;
     /* 同时满足的其他过滤条件（列名、取值）。 */
     QList<QPair<QString, QString> > extraFilters;
+    /* 自定义行过滤（与列值过滤同时满足），用于跨列规则（例如装置挂接优先 PORTLOGICID，缺省按板卡+板内口号）。 */
+    std::function<bool(const StudioStore *, int)> rowFilter;
     /* 新增行时的缺省列值，例如装置页给 SITEID、BAYID。过滤列的取值自动带上。 */
     QHash<QString, QString> defaults;
     /* 只列这几列（原列名，按给出的顺序）；空时列出全部。记录详情和右侧属性仍列全部列。 */

@@ -251,11 +251,13 @@ bool checkOutage(RtuPeer* peer)
 bool checkControlTiming(RtuPeer* peer, arp::front::ModbusRtuPortChannel* channel)
 {
     int result = -1;
-    QObject::connect(channel, &arp::front::PortChannel::controlFinished,
-                     [&result](qint64, int, int value) { result = value; });
+    const QMetaObject::Connection conn = QObject::connect(
+        channel, &arp::front::PortChannel::controlFinished,
+        [&result](qint64, int, int value) { result = value; });
     peer->setMode(RtuPeer::Mode::Delayed);
     peer->clearReadSeen();
     if (!pumpUntil([peer]() { return peer->readSeen(); }, kWaitMs)) {
+        QObject::disconnect(conn);
         return fail(QStringLiteral("延迟应答时没有看到读请求"));
     }
     // 读请求正在等应答：这时下发写寄存器。
@@ -266,8 +268,9 @@ bool checkControlTiming(RtuPeer* peer, arp::front::ModbusRtuPortChannel* channel
     command.SETTINGVALUE = 42;
     command.controlStep = arp::scada::control_phase::Executing;
     channel->handleCommand(*channel->findControl(kControlSignal), command);
-    if (!pumpUntil([&result]() { return result >= 0; }, kWaitMs)
-        || result != arp::scada::control_result::Success) {
+    const bool done = pumpUntil([&result]() { return result >= 0; }, kWaitMs);
+    QObject::disconnect(conn);
+    if (!done || result != arp::scada::control_result::Success) {
         return fail(QStringLiteral("轮询进行中下发的写命令应排队后发出并成功，结果 %1").arg(result));
     }
     if (peer->writeOverlapped() || peer->writeGapMs() < kMinSilenceMs) {
@@ -276,6 +279,43 @@ bool checkControlTiming(RtuPeer* peer, arp::front::ModbusRtuPortChannel* channel
     peer->setMode(RtuPeer::Mode::Normal);
     arp::front::writeStdout(QStringLiteral("link quality: write waits for the poll reply and the 3.5 character silence (gap %1 ms)\n")
                                 .arg(peer->writeGapMs()));
+    return true;
+}
+
+bool checkControlDuringOutage(RtuPeer* peer, arp::front::ModbusRtuPortChannel* channel)
+{
+    int result = -1;
+    const QMetaObject::Connection conn = QObject::connect(
+        channel, &arp::front::PortChannel::controlFinished,
+        [&result](qint64, int, int value) { result = value; });
+    const int rebuildsBefore = channel->rebuildCount();
+    peer->setMode(RtuPeer::Mode::Silent);
+    peer->clearReadSeen();
+    if (!pumpUntil([peer]() { return peer->readSeen(); }, kWaitMs)) {
+        QObject::disconnect(conn);
+        peer->setMode(RtuPeer::Mode::Normal);
+        return fail(QStringLiteral("静默期间没有看到读请求"));
+    }
+    // 读请求正在等应答且对端静默：写命令会先排队，随后读超时触发会话重建，排队中的写命令应立刻报拒绝。
+    arp::rtdb::CommandValue command = arp::rtdb::CommandValue();
+    command.CTRLSIGNALID = kControlSignal;
+    command.CONTROLTYPE = arp::scada::control_type::ModbusRegister;
+    command.OPERTYPE = arp::scada::oper_type::Close;
+    command.SETTINGVALUE = 99;
+    command.controlStep = arp::scada::control_phase::Executing;
+    channel->handleCommand(*channel->findControl(kControlSignal), command);
+    const bool done = pumpUntil(
+        [&result, channel, rebuildsBefore]() {
+            return result >= 0 && channel->rebuildCount() > rebuildsBefore;
+        },
+        kWaitMs);
+    QObject::disconnect(conn);
+    peer->setMode(RtuPeer::Mode::Normal);
+    if (!done || result != arp::scada::control_result::Rejected) {
+        return fail(QStringLiteral("会话重建时排队中的 Modbus RTU 写命令应回报拒绝，结果 %1").arg(result));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("link quality: queued modbus rtu write reports rejected when session rebuilds\n"));
     return true;
 }
 
@@ -299,7 +339,8 @@ bool checkModbus(arp::front::RtdbSink* sink)
         return analogIs(kAnalogSignal, 100.0, 0) && digitalIs(kDigitalSignal, 1.0, 0);
     }, kWaitMs);
     const bool ok = (ready || fail(QStringLiteral("Modbus RTU 读值没有到达"))) && checkException(&peer)
-                    && checkOutage(&peer) && checkControlTiming(&peer, &channel);
+                    && checkOutage(&peer) && checkControlTiming(&peer, &channel)
+                    && checkControlDuringOutage(&peer, &channel);
     channel.stop();
     return ok;
 }

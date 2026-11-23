@@ -111,6 +111,8 @@ public:
         }
     }
 
+    QUndoStack *undoStack() const { return commUndoStack(m_context); }
+
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched != tree()->viewport()) {
@@ -381,6 +383,10 @@ public:
         arp::studio::NavigatorTree *tree = static_cast<arp::studio::NavigatorTree *>(widget);
         return tree == nullptr ? QString() : tree->selectedPageKey();
     }
+    QUndoStack *undoStack(QWidget *widget) const override {
+        CommNavigator *nav = static_cast<CommNavigator *>(widget);
+        return nav == nullptr ? nullptr : nav->undoStack();
+    }
 };
 
 arp::studio::ConfigPage *createNodePage(const QString &key, StudioContext *context, QWidget *parent) {
@@ -506,6 +512,7 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
     for (std::size_t i = 0; i < sizeof(kItems) / sizeof(kItems[0]); ++i) {
         const QString key = QLatin1String(kItems[i].key);
         QLineEdit *edit = new QLineEdit(editor->protocolParam(portId, key));
+        edit->setObjectName(QStringLiteral("comm.param.") + key);
         edit->setPlaceholderText(trComm(kItems[i].hint));
         edit->setEnabled(context->canEdit());
         QObject::connect(edit, &QLineEdit::editingFinished, [context, editor, portId, key, edit]() {
@@ -517,6 +524,15 @@ QWidget *protocolParamTab(StudioContext *context, const QString &portId) {
                 context->report(arp::studio::MessageLevel::Warning, moduleName(), error);
                 edit->setText(editor->protocolParam(portId, key));
             }
+        });
+        QObject::connect(context->store(), &StudioStore::changed, edit, [editor, portId, key, edit]() {
+            const QString current = editor->protocolParam(portId, key);
+            if (edit->text() != current) {
+                edit->setText(current);
+            }
+        });
+        QObject::connect(context, &StudioContext::sessionChanged, edit, [context, edit]() {
+            edit->setEnabled(context->canEdit());
         });
         layout->addRow(trComm(kItems[i].label), edit);
     }
@@ -545,8 +561,17 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         RecordGridSpec units;
         units.table = QStringLiteral("RTUNITINFO");
         units.title = trComm("端口上的装置");
-        units.filterColumn = QStringLiteral("PORTLOGICID");
-        units.filterValue = cellOf(store, QStringLiteral("CFGCOMMPORT"), id, "PORTLOGICID");
+        // 按与前置、通讯组态树一致的挂接规则过滤（优先 PORTLOGICID，未填时按节点+板卡+板内口号），
+        // 老库里 PORTLOGICID 为空的装置也会显示出来。
+        units.rowFilter = [id](const StudioStore *s, int row) {
+            return CommTreeEditor(const_cast<StudioStore *>(s), nullptr).portOfUnit(row) == id;
+        };
+        const QString portsTable = QStringLiteral("CFGCOMMPORT");
+        units.defaults.insert(QStringLiteral("PORTLOGICID"), cellOf(store, portsTable, id, "PORTLOGICID"));
+        units.defaults.insert(QStringLiteral("NODEALIAID"), cellOf(store, portsTable, id, "NODEALIAID"));
+        units.defaults.insert(QStringLiteral("SECTID"), cellOf(store, portsTable, id, "SECTID"));
+        units.defaults.insert(QStringLiteral("MAINPORTINSECTID"), cellOf(store, portsTable, id, "PORTINSECTID"));
+        units.defaults.insert(QStringLiteral("SITEID"), cellOf(store, portsTable, id, "SITEID"));
         page->addGrid(units);
     }
     page->addTab(protocolParamTab(context, id), trComm("规约参数"));

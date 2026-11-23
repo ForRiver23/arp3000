@@ -127,6 +127,7 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
 
     const QFontMetrics metrics(font());
     resize(metrics.averageCharWidth() * 200, metrics.height() * 52);
+    syncUndoStack();
     onSessionChanged();
     updateEditActions();
     updateStatus();
@@ -139,10 +140,22 @@ StudioWindow::StudioWindow(StudioRegistry *registry, StudioContext *context, QWi
 StudioWindow::~StudioWindow() {
     detachPageChrome();
     disconnect(m_tabs, nullptr, this, nullptr);
+    if (m_toolbox != nullptr) {
+        disconnect(m_toolbox, nullptr, this, nullptr);
+    }
     disconnect(m_undoGroup, nullptr, this, nullptr);
+    for (int i = 0; i < m_sectionStacks.size(); ++i) {
+        QUndoStack *stack = m_sectionStacks.at(i);
+        disconnect(stack, nullptr, this, nullptr);
+        m_undoGroup->removeStack(stack);
+    }
+    m_sectionStacks.clear();
     const QList<ConfigPage *> found = m_tabs->findChildren<ConfigPage *>();
     QList<QPointer<ConfigPage> > owned;
     for (int i = 0; i < found.size(); ++i) {
+        if (found.at(i)->undoStack() != nullptr) {
+            disconnect(found.at(i)->undoStack(), nullptr, this, nullptr);
+        }
         disconnect(found.at(i), nullptr, this, nullptr);
         owned.append(found.at(i));
     }
@@ -348,7 +361,25 @@ void StudioWindow::buildDocks() {
         widget->setContentsMargins(gap, gap, gap, gap);
         m_toolbox->addItem(widget, sections.at(i)->title());
         m_sections.append(qMakePair(sections.at(i), widget));
+        QUndoStack *stack = sections.at(i)->undoStack(widget);
+        if (stack != nullptr && !m_sectionStacks.contains(stack)) {
+            m_sectionStacks.append(stack);
+            m_undoGroup->addStack(stack);
+            // 导航或端口规约参数改动后把该撤销栈设为活动，外框「编辑 → 撤销/重做」即可直接撤回。
+            connect(stack, &QUndoStack::indexChanged, this, [this, stack](int) {
+                if (stack->count() > 0) {
+                    m_undoGroup->setActiveStack(stack);
+                    updateEditActions();
+                }
+            });
+        }
     }
+    connect(m_toolbox, &QToolBox::currentChanged, this, [this](int) {
+        if (currentPage() == nullptr || currentPage()->undoStack() == nullptr) {
+            syncUndoStack();
+            updateEditActions();
+        }
+    });
     m_navDock = new QDockWidget(StudioUi::tr("配置导航"), this);
     m_navDock->setObjectName(QStringLiteral("dock.navigator"));
     m_navDock->setWidget(m_toolbox);
@@ -474,8 +505,14 @@ ConfigPage *StudioWindow::openPage(const QString &pageKey) {
 
 void StudioWindow::attachPage(ConfigPage *page) {
     page->setEditable(m_context->canEdit());
-    if (page->undoStack() != nullptr) {
-        m_undoGroup->addStack(page->undoStack());
+    if (QUndoStack *stack = page->undoStack()) {
+        m_undoGroup->addStack(stack);
+        connect(stack, &QUndoStack::indexChanged, this, [this, page, stack](int) {
+            if (stack->count() > 0 && currentPage() == page) {
+                m_undoGroup->setActiveStack(stack);
+                updateEditActions();
+            }
+        });
     }
     connect(page, &ConfigPage::modifiedChanged, this, &StudioWindow::onPageModified);
     connect(page, &ConfigPage::titleChanged, this, &StudioWindow::onPageTitle);
@@ -565,10 +602,12 @@ bool StudioWindow::closePage(ConfigPage *page) {
         detachPageChrome();
     }
     if (page->undoStack() != nullptr) {
+        disconnect(page->undoStack(), nullptr, this, nullptr);
         m_undoGroup->removeStack(page->undoStack());
     }
     m_tabs->removeTab(m_tabs->indexOf(page));
     page->deleteLater();
+    syncUndoStack();
     updateEditActions();
     updateStatus();
     return true;
@@ -936,6 +975,23 @@ void StudioWindow::attachPageChrome(ConfigPage *page) {
     syncPropertyDock();
 }
 
+QUndoStack *StudioWindow::currentSectionUndoStack() const {
+    const int index = m_toolbox == nullptr ? -1 : m_toolbox->currentIndex();
+    if (index < 0 || index >= m_sections.size()) {
+        return nullptr;
+    }
+    return m_sections.at(index).first->undoStack(m_sections.at(index).second);
+}
+
+void StudioWindow::syncUndoStack() {
+    ConfigPage *page = currentPage();
+    QUndoStack *stack = page != nullptr ? page->undoStack() : nullptr;
+    if (stack == nullptr) {
+        stack = currentSectionUndoStack();
+    }
+    m_undoGroup->setActiveStack(stack);
+}
+
 void StudioWindow::onCurrentTabChanged(int index) {
     Q_UNUSED(index);
     ConfigPage *page = currentPage();
@@ -944,7 +1000,7 @@ void StudioWindow::onCurrentTabChanged(int index) {
     }
     detachPageChrome();
     attachPageChrome(page);
-    m_undoGroup->setActiveStack(page == nullptr ? nullptr : page->undoStack());
+    syncUndoStack();
     updateEditActions();
     updateStatus();
 }

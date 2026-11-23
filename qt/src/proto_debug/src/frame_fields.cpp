@@ -15,6 +15,8 @@ FrameProtocol frameProtocolOf(qint64 protocolId) {
             return FrameProtocol::ModbusRtu;
         case kProtocolIdIec103:
             return FrameProtocol::Iec103;
+        case kProtocolIdCan:
+            return FrameProtocol::Can;
         default:
             return FrameProtocol::Unknown;
     }
@@ -40,6 +42,11 @@ FrameFields parseFrameFields(FrameProtocol protocol, const QByteArray& frame, bo
         case FrameProtocol::ModbusRtu: {
             FieldWriter writer(QStringLiteral("Modbus RTU"), frame);
             parseModbusRtuFields(&writer, fromMaster);
+            return writer.result();
+        }
+        case FrameProtocol::Can: {
+            FieldWriter writer(QStringLiteral("CAN"), frame);
+            parseCanFields(&writer);
             return writer.result();
         }
         case FrameProtocol::Unknown:

@@ -24,7 +24,7 @@
 Q1–Q5、Q7、Q8 按下面的假定先做，取值集中在 `studio/src/comm_conventions.h`，待现场确认。
 
 实现：数据操作在 `CommTreeEditor`（`studio/include/arp/commcfg/comm_tree_editor.h`），每个操作一条撤销命令，直接写库，
-撤销按原值写回；树、右键菜单、拖放、板卡页、端口页（按种类列参数，「规约参数」页签写 RESINFO）在 `studio/src/comm_section.cpp`。
+撤销按原值写回；撤销栈通过 `NavigatorSection::undoStack` 并入组态工具外框的「编辑 → 撤销/重做」；树、右键菜单、拖放、板卡页、端口页（按种类列参数，装置表按与前置、树一致的 `portIndexOfUnit` 规则过滤以兼容老库，「规约参数」页签写 RESINFO）在 `studio/src/comm_section.cpp`。
 装置挂接规则放在 `arp_config` 的 `comm_mount.h`，与前置共用。自检 `commcfg_tree`（`arp_commcfg_tree_check`）。
 组态工具的表清单里加了 CFGSECTION、SECTMODEL、PORTMODEL（`qt/src/studio/src/schema_tables.inc`），合成数据加了一块示例板卡。
 

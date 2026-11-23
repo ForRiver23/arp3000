@@ -66,6 +66,8 @@ add_library(arp_front_io STATIC
     include/arp/front/iec104_forward_channel.h
     include/arp/front/modbus_tcp_port_channel.h
     include/arp/front/modbus_rtu_port_channel.h
+    include/arp/front/can_front_driver.h
+    include/arp/front/can_port_channel.h
     include/arp/front/front_runtime.h
     include/arp/front/port_config_diff.h
     include/arp/front/config_port_source.h
@@ -91,6 +93,8 @@ add_library(arp_front_io STATIC
     src/iec104_forward_channel.cpp
     src/modbus_tcp_port_channel.cpp
     src/modbus_rtu_port_channel.cpp
+    src/can_front_driver.cpp
+    src/can_port_channel.cpp
     src/front_runtime.cpp
     src/port_config_diff.cpp
     src/control_dispatcher.cpp
@@ -284,6 +288,26 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     arp_target_defaults(arp_front_serial_check EXTRA_WARNINGS -Werror)
     add_test(NAME front_serial COMMAND arp_front_serial_check)
     set_tests_properties(front_serial PROPERTIES TIMEOUT 60)
+endif()
+
+# CAN 通道自检：经内存传输对仿真 CAN 节点，核对遥信/遥测/遥脉轮询、遥控下发、静默超时重建和恢复。ctest 名 front_can。
+if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(arp_front_can_check tests/can_check.cpp)
+    target_link_libraries(arp_front_can_check
+        PRIVATE
+            arp_front_io
+            arp_front_test_support
+            arp_rtdb
+            arp_core
+    )
+    target_compile_definitions(arp_front_can_check
+        PRIVATE
+            QT_NO_CAST_FROM_ASCII
+            QT_NO_CAST_TO_ASCII
+    )
+    arp_target_defaults(arp_front_can_check EXTRA_WARNINGS -Werror)
+    add_test(NAME front_can COMMAND arp_front_can_check)
+    set_tests_properties(front_can PROPERTIES TIMEOUT 60)
 endif()
 
 # 103 串口自检：IEC 60870-5-103 经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测、静默超时重发、通道重建和恢复。ctest 名 front_iec103。

@@ -22,6 +22,7 @@ public:
     int u16be(int offset) const;
     int s16le(int offset) const;
     quint32 u32le(int offset) const;
+    quint32 u32be(int offset) const;
     qint32 s32le(int offset) const;
     float f32le(int offset) const;
 
@@ -52,6 +53,7 @@ void parseIec104Fields(FieldWriter* writer);
 void parseIec103Fields(FieldWriter* writer, bool fromMaster);
 void parseModbusTcpFields(FieldWriter* writer, bool request);
 void parseModbusRtuFields(FieldWriter* writer, bool request);
+void parseCanFields(FieldWriter* writer);
 
 }  // namespace proto_debug
 }  // namespace arp

@@ -21,7 +21,8 @@
 | `port_channel.h` | 端口通道基类：A/B 两侧 TCP 传输，驱动，YX 回写入库，日志，会话重建。 |
 | `iec104_port_channel.h` | IEC 104 端口：链路建立后总召唤；遥信、遥测入库，带时标的遥信变位同时进 SOE 队列。 |
 | `modbus_tcp_port_channel.h` | Modbus TCP 端口：按 POLLINGINTV 逐点轮询，遥信读离散输入，遥测读保持寄存器。 |
-| `modbus_rtu_port_channel.h` | Modbus RTU 端口（串口）：轮询方式与 Modbus TCP 相同，传输是串口。每帧发出前线路静默满 3.5 个字符（`modbusRtuSilenceMs`）；写命令遇到轮询在等应答时排队，应答收完后优先发。 |
+| `modbus_rtu_port_channel.h` | Modbus RTU 端口（串口）：轮询方式与 Modbus TCP 相同，传输是串口。每帧发出前线路静默满 3.5 个字符（`modbusRtuSilenceMs`）；写命令遇到轮询在等应答时排队，应答收完后优先发；会话重建时未发出的排队写命令回报拒绝，已发出的回报超时。 |
+| `can_front_driver.h`、`can_port_channel.h` | CAN 端口（经串口或以太网 CAN 网关，规约编号 5 待现场确认）：按 POLLINGINTV 发远程帧（RTR）轮询，并接收主动上送的 11/29 位数据帧（遥信首字节、遥测 4 字节大端浮点或 2 字节大端整数、遥脉 4 字节大端无符号整数）；遥控下发数据帧并等同标识确认。 |
 | `iec103_front_driver.h` | IEC 60870-5-103 主站驱动：字节交给会话解帧，每帧发 frameReceived；复位链路、总召唤、一级和二级数据召唤。 |
 | `iec103_port_channel.h` | IEC 103 串口端口（非平衡方式）：先复位链路，再总召唤，之后按 GIPERIOD（与 IEC 104 同一套键，缺省 15 分钟，0 不发）周期总召唤；每个轮询周期召唤二级数据，应答 ACD=1 时立即召唤一级数据；遥信（类型 1、2）按 FUN*256+INF 找点，自发和操作引起的带时标遥信进 SOE 队列（时标取 CP32）；被测值（类型 3、9）一帧多个，第 i 个对 FUN*256+(INF+i)。 |
 | `iec104_forward_channel.h` | 调度转发：IEC 104 子站（服务端）。监听 PARANETPORT，每个主站连接一个生产子站会话；遥测按短浮点、归一化或标度化编码，断面值或品质变化以 COT 3 上送，站召唤回全部点，组召唤否定确认，遥控写入实时库命令队列。 |
@@ -103,6 +104,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | `arp_front_process_check` | 自检 | `front_process` | 端到端：起 `arp_rtdbmng` 和 `arp_front`，核对断面、SOE、现场数据心跳（数据到了时心跳是最近的），断开工作侧后数据经另一侧到达；订阅报文监视通道，核对 104 端口两侧收发、SOE 帧、Modbus 请求和应答都推了过来；两个端口的状态都推来且为通、累计收发帧数大于 0 且从不倒退，关掉 Modbus 对端后 Modbus 端口变为断、断开起始不早于关的时刻、累计收发帧数不少于收到的它的报文条数，104 端口仍通。总超时 60 秒。 |
 | `arp_front_monitor_check` | 自检 | `front_monitor` | 报文监视的切帧和归类：IEC 104 的 I、S、U 帧和各类 ASDU，Modbus TCP、RTU 的请求、应答和异常，IEC 103 的 E5、定长帧、变长帧；只数帧与切帧数一致；端口状态账本的通断、断开起始和累计收发帧数。 |
 | `arp_front_serial_check` | 自检 | `front_serial` | 串口自检：Modbus RTU 经内存传输对仿真 RTU 对端，核对读值，对端静默后超时重发、通道重建，再核对恢复。 |
+| `arp_front_can_check` | 自检 | `front_can` | CAN 通道自检：经内存传输对仿真 CAN 节点，核对标准帧轮询遥信/遥测/遥脉、遥控下发与确认、静默超时重建与恢复、29 位扩展帧主动上送。 |
 | `arp_front_link_quality_check` | 自检 | `front_link_quality` | 通讯中断与异常应答时点的品质、Modbus RTU 写命令的时机：Modbus RTU 异常应答时该点置无效、正常应答恢复；轮询等应答时下发的写命令排队，应答收完再静默 3.5 个字符才发；对端静默到重试耗尽、IEC 104 子站断开后，端口下的点置无效（IV）、值保持；对端恢复后回到有效；端口启动时断面上留着的旧值（子站不在）马上置无效，端口停止后点置无效。 |
 | `arp_front_iec103_link_check` | 自检 | `front_iec103_link` | 103 链路：通道对严格的 103 子站（复位后 FCB 从 1 开始交替、非平衡方式的一级/二级数据与 ACD），核对总召唤遥信、DPI 不确定置 IV、二级数据三个被测值（ER 置 IV、OV 置 OV）、自发变位的 SOE 时标，按端口周期再次总召唤，全程没有重复帧。 |
 | `arp_front_iec103_check` | 自检 | `front_iec103` | 103 串口自检：经内存传输对仿真 103 对端，核对复位、总召唤后的遥信遥测，静默后超时重发、通道重建，再核对恢复。 |
@@ -118,7 +120,6 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
   - 端口启动时，链路建立（总召唤或第一轮轮询有应答）之前：断面上的值是上次运行留下的，或者根本没有，不当现场值；链路通了、收到新数据后写回有效。前置崩溃重启、装置一开始就不应答时都不留死数据。
   - 端口停止（`PortChannel::stop`，前置停了就没人刷新这些点）。
   - 通讯中断（会话超时或重试耗尽、所有侧断开、正向接收方太久收不到帧）。一次中断只置一次；恢复后靠总召唤、轮询写回有效值。界面的「通讯中断」显示靠这个品质。
-  CAN 没有前置端口通道，不在此列。
 - 心跳停了（前置停了、崩了）人机在 10 秒后按断开显示，历史存储按无效记；心跳的写法和读法见 qt/src/rtdb/README.md「配置版本与现场数据心跳」。
 - Modbus 端口现在一个端口只轮询一个从站地址（`SLAVEADDRESS`，一根串口只挂一台）。以后做多点挂接（一根串口挂多台装置）时，超时和重试要按装置分开算：否则一台不应答会让同口其他装置的点都被置无效。
 - 只读 `front.ini`（不带 `--db`）时运行中不重装：改了 ini 要重启前置。`--db` 从库装载时见下文「运行中重装配置」。
@@ -145,6 +146,7 @@ L1-3 会把端口配置换成 `arp_config` 的实现，届时 `front.ini` 只留
 | --- | --- | --- | --- |
 | Modbus RTU 的 PORTPROTOCOLID | 3 | `kProtocolIdModbusRtu`（port_config.h） | 假定。仓库无 STDPROTOCOL 行数据，NS3000 的 oradbupdate.xml 只有建表。 |
 | IEC 103 的 PORTPROTOCOLID | 103 | `kProtocolIdIec103`（port_config.h） | 假定，同上。 |
+| CAN 的 PORTPROTOCOLID | 5 | `kProtocolIdCan`（port_config.h） | 假定，同上，与 `protocol` 回环自检一致。 |
 | 转发行到实时库点（c） | (UNITID, CHANNELID) 对应 RTANALOG、RTDIGITAL、RTPOWER 的 (UNITID, SEQINNODE)，RTCONTROL 的 (UNITID, CLOSESEQINNODE) | `dispatch_forward_config.cpp` | 假定，与 Modbus 点绑定用 SEQINNODE 一致；RTCONTROL 没有 SEQINNODE，取合闸的节点内序号。原系统字符串里没有直接证据。 |
 | 调度侧信息体地址（b） | DDSEQID；ini 的 YXADDRBASE 等基数（缺省 0）加在前面 | `dispatch_forward_config.cpp`、`ini_port_config_source.cpp` | 字段名 `fYCDdSq`（遥测的调度序号）和界面文字「信息序号」。若现场的 DDSEQID 是分类型的序号，按调度约定的起始地址配基数。HTSEQID 不用。DDFUN、DDINF 只给 103 调度用，104 不用。 |
 | 信号类型 SIGTYPE（a） | 1 遥测、2 遥信、3 遥脉、4 遥控；其他取值（含 0）按 (UNITID, CHANNELID) 在四张表里找，只有一张表有才转发 | `dispatch_convention.h` | 1、3 有原库视图为证：ANALOGLINKVIEW 用 SIGTYPE = 1 连 RTANALOG，POWERLINKVIEW 用 SIGTYPE = 3 连 RTPOWER（HTDAYSTORE 与报表单元格同此取值）。2、4 是推断。 |

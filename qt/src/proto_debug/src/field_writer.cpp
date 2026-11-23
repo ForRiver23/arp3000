@@ -29,6 +29,10 @@ quint32 FieldWriter::u32le(int offset) const {
     return static_cast<quint32>(u16le(offset)) | (static_cast<quint32>(u16le(offset + 2)) << 16);
 }
 
+quint32 FieldWriter::u32be(int offset) const {
+    return (static_cast<quint32>(u16be(offset)) << 16) | static_cast<quint32>(u16be(offset + 2));
+}
+
 qint32 FieldWriter::s32le(int offset) const { return static_cast<qint32>(u32le(offset)); }
 
 float FieldWriter::f32le(int offset) const {

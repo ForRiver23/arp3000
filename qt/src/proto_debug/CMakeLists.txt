@@ -30,6 +30,7 @@ add_library(arp_proto_debug STATIC
   src/iec104_fields.cpp
   src/iec103_fields.cpp
   src/modbus_fields.cpp
+  src/can_fields.cpp
 )
 
 target_include_directories(arp_proto_debug PUBLIC

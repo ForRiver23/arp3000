@@ -16,14 +16,15 @@ namespace proto_debug {
 // 名称和取值说明给运行维护人员看。
 
 // 规约编号（CFGCOMMPORT.PORTPROTOCOLID，记录里是 PortNodeRef.protocolId）。104、502 已确认；
-// Modbus RTU、IEC 103 的取值是假定的，待现场确认（前置的 port_config.h 用这里的值）。
+// Modbus RTU、IEC 103、CAN 的取值是假定的，待现场确认（前置的 port_config.h 用这里的值）。
 const qint64 kProtocolIdIec104 = 104;
 const qint64 kProtocolIdModbusTcp = 502;
 const qint64 kProtocolIdModbusRtu = 3;
 const qint64 kProtocolIdIec103 = 103;
+const qint64 kProtocolIdCan = 5;
 
-// 能逐字段解析的规约。前置现在没有 CDT、CAN 的端口通道，没有这两种的报文。
-enum class FrameProtocol { Unknown, Iec104, Iec103, ModbusTcp, ModbusRtu };
+// 能逐字段解析的规约。前置现在没有 CDT 的端口通道，没有这种报文。
+enum class FrameProtocol { Unknown, Iec104, Iec103, ModbusTcp, ModbusRtu, Can };
 
 FrameProtocol frameProtocolOf(qint64 protocolId);
 

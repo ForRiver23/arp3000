@@ -21,6 +21,7 @@ class QTableView;
 class QToolBar;
 class QToolBox;
 class QUndoGroup;
+class QUndoStack;
 
 namespace arp {
 namespace studio {
@@ -121,6 +122,8 @@ private:
     void attachPageChrome(ConfigPage *page);
     void placePageToolBars();
     void syncPropertyDock();
+    QUndoStack *currentSectionUndoStack() const;
+    void syncUndoStack();
     void refreshTabText(ConfigPage *page);
     QString tabText(ConfigPage *page) const;
     int askSave(ConfigPage *page);
@@ -130,6 +133,7 @@ private:
     QTabWidget *m_tabs;
     QToolBox *m_toolbox;
     QList<QPair<NavigatorSection *, QWidget *> > m_sections;
+    QList<QUndoStack *> m_sectionStacks;
     QDockWidget *m_navDock;
     QDockWidget *m_propDock;
     QDockWidget *m_logDock;

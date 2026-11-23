@@ -359,6 +359,37 @@ void checkModbus() {
                   QStringLiteral("CRC 不对"), QStringLiteral("RTU CRC"));
 }
 
+void checkCan() {
+    const FrameProtocol p = FrameProtocol::Can;
+    FrameFields f = parseFrameFields(p, hex("CA00000001230441C80000"), false);
+    expect(f.ok && f.protocol == QStringLiteral("CAN"), QStringLiteral("CAN 标准数据帧解析成功：") + f.error);
+    expectField(f, QStringLiteral("CAN 帧头"), 0, 0, 7, QStringLiteral("标准帧 数据帧，标识 0x123，DLC=4"),
+                QStringLiteral("CAN 标准数据帧"));
+    expectField(f, QStringLiteral("帧标识"), 1, 2, 4, QStringLiteral("291（0x123）"),
+                QStringLiteral("CAN 标准数据帧"));
+    expectField(f, QStringLiteral("数据"), 0, 7, 4, QStringLiteral("41 C8 00 00"),
+                QStringLiteral("CAN 标准数据帧"));
+
+    f = parseFrameFields(p, hex("CA030012345604"), true);
+    expect(f.ok, QStringLiteral("CAN 扩展远程帧解析成功：") + f.error);
+    expectField(f, QStringLiteral("CAN 帧头"), 0, 0, 7, QStringLiteral("扩展帧 远程帧，标识 0x00123456，DLC=4"),
+                QStringLiteral("CAN 扩展远程帧"));
+    expect(findField(f, QStringLiteral("数据")) == nullptr, QStringLiteral("CAN 远程帧不带数据项"));
+
+    expectFailure(parseFrameFields(p, hex("CB000000000100"), false), 0, QStringLiteral("CAH"),
+                  QStringLiteral("CAN 起始字节"));
+    expectFailure(parseFrameFields(p, hex("CA040000000100"), false), 1, QStringLiteral("未定义位"),
+                  QStringLiteral("CAN 标志位"));
+    expectFailure(parseFrameFields(p, hex("CA00000008000100"), false), 2, QStringLiteral("超出 11 位"),
+                  QStringLiteral("CAN 标识越界"));
+    expectFailure(parseFrameFields(p, hex("CA000000000109"), false), 6, QStringLiteral("不能超过 8"),
+                  QStringLiteral("CAN DLC 越界"));
+    expectFailure(parseFrameFields(p, hex("CA020000000104AA"), false), 7, QStringLiteral("远程帧不应带数据"),
+                  QStringLiteral("CAN 远程帧多余数据"));
+    expectFailure(parseFrameFields(p, hex("CA0000000001040102"), false), 7, QStringLiteral("不完整"),
+                  QStringLiteral("CAN 数据截断"));
+}
+
 void checkRecords() {
     arp::proto_debug::DebugRecord record;
     record.direction = arp::proto_debug::kDirSend;
@@ -375,7 +406,8 @@ void checkRecords() {
     expect(arp::proto_debug::frameProtocolOf(104) == FrameProtocol::Iec104 &&
                arp::proto_debug::frameProtocolOf(502) == FrameProtocol::ModbusTcp &&
                arp::proto_debug::frameProtocolOf(3) == FrameProtocol::ModbusRtu &&
-               arp::proto_debug::frameProtocolOf(103) == FrameProtocol::Iec103,
+               arp::proto_debug::frameProtocolOf(103) == FrameProtocol::Iec103 &&
+               arp::proto_debug::frameProtocolOf(5) == FrameProtocol::Can,
            QStringLiteral("规约编号的对应"));
 }
 
@@ -387,7 +419,7 @@ int main(int argc, char* argv[]) {
     if (args.contains(QStringLiteral("--help"))) {
         std::printf(
             "用法: %s [--help | --version]\n"
-            "用构造的帧核对 IEC 104、IEC 103、Modbus TCP、Modbus RTU 的逐字段解析与解析失败。\n",
+            "用构造的帧核对 IEC 104、IEC 103、Modbus TCP、Modbus RTU、CAN 的逐字段解析与解析失败。\n",
             kProgram);
         return 0;
     }
@@ -402,6 +434,7 @@ int main(int argc, char* argv[]) {
     checkIec104();
     checkIec103();
     checkModbus();
+    checkCan();
     checkRecords();
     std::printf("%s: 通过 %d / %d 项\n", kProgram, gTotal - gFailed, gTotal);
     return gFailed == 0 ? 0 : 1;

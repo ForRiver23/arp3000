@@ -59,6 +59,10 @@ void ModbusRtuPortChannel::trySendControl()
     if (!m_pending.active || m_pending.sent || m_modbusDriver == nullptr) {
         return;
     }
+    // 链路已经判超时（正等着事件循环重建会话）时不再把排队的写命令发出去，留给重建回报拒绝。
+    if (m_modbus->linkState() == protocol::LinkStateTimeout) {
+        return;
+    }
     const qint64 left = silenceLeftMs();
     if (m_modbus->hasOutstanding() || left > 0) {
         m_sendTimer.start(static_cast<int>(left > 0 ? left : 1));
@@ -78,6 +82,11 @@ ModbusRtuPortChannel::~ModbusRtuPortChannel()
 
 bool ModbusRtuPortChannel::buildSession()
 {
+    // 重建会话时把还没等来应答或仍在排队的写命令报回：没发出的一定没执行（拒绝），已发出的状态不明（超时）。
+    if (m_pending.active) {
+        finishControl(m_pending.sent ? arp::scada::control_result::Timeout
+                                     : arp::scada::control_result::Rejected);
+    }
     protocol::ProtocolName name;
     name.protocolsId = portConfig().binding.protocolsId;
     name.protocolId = kProtocolIdModbusRtu;

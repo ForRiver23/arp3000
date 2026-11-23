@@ -2,6 +2,7 @@
 
 #include "dispatch_wf.h"
 
+#include "arp/front/can_port_channel.h"
 #include "arp/front/control_dispatcher.h"
 #include "arp/front/front_log.h"
 #include "arp/front/front_monitor.h"
@@ -125,6 +126,8 @@ bool FrontRuntime::startChannel(const PortConfig& config)
         channel = new ModbusRtuPortChannel(config, m_sink, this);
     } else if (config.kind == PortKind::Iec103) {
         channel = new Iec103PortChannel(config, m_sink, this);
+    } else if (config.kind == PortKind::Can) {
+        channel = new CanPortChannel(config, m_sink, this);
     } else {
         logInfo(QStringLiteral("端口 %1 的规约暂不支持，已跳过")
                     .arg(static_cast<qlonglong>(config.port.PORTID)));

@@ -8,6 +8,8 @@
 #include <QStringList>
 #include <QVector>
 
+#include <functional>
+
 class QUndoCommand;
 
 namespace arp {
@@ -23,6 +25,8 @@ struct TableDef;
 class RecordBuffer : public QObject {
     Q_OBJECT
 public:
+    typedef std::function<bool(const StudioStore *store, int row)> RowFilter;
+
     struct Line {
         RecordRow values;
         RecordRow original;
@@ -39,6 +43,8 @@ public:
 
     /* 再加一个过滤条件（与构造时的条件同时满足），并按新条件重读。 */
     void addFilter(const QString &column, const QString &value);
+    /* 按行判定过滤（与列值过滤同时满足），用于多列联合挂接等情形，并按新条件重读。 */
+    void setRowFilter(const RowFilter &filter);
 
     void reload();
     int count() const;
@@ -87,6 +93,7 @@ private:
     QString m_table;
     QStringList m_filterColumns;
     QStringList m_filterValues;
+    RowFilter m_rowFilter;
     QVector<Line> m_lines;
     QStringList m_loadedKeys;
 };

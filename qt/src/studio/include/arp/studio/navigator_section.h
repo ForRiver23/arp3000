@@ -3,6 +3,7 @@
 
 #include <QString>
 
+class QUndoStack;
 class QWidget;
 
 namespace arp {
@@ -23,6 +24,9 @@ public:
 
     /* 常用工具条的「打开」按导航里当前选中的节点打开；没有选中可打开的节点时返回空串。 */
     virtual QString selectedPageKey(QWidget *widget) const;
+
+    /* 导航分区自带撤销栈时（如通讯组态树）返回该栈，交由外框并入「编辑 → 撤销/重做」。 */
+    virtual QUndoStack *undoStack(QWidget *widget) const;
 };
 
 }  // namespace studio

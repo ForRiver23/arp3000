@@ -89,6 +89,13 @@ void readSerial(const QSettings& settings, PortConfig* config)
     config->deviceNameB = readText(settings, "DEVICENAMEB");
 }
 
+void readCan(const QSettings& settings, PortConfig* config)
+{
+    protocol::CanLink& can = config->port.can;
+    can.PARACANMODE = static_cast<int>(readInt(settings, "PARACANMODE", 0));
+    can.PARACANSPEED = static_cast<int>(readInt(settings, "PARACANSPEED", 0));
+}
+
 void readDualNet(const QSettings& settings, PortConfig* config)
 {
     protocol::DualNetBinding& binding = config->binding;
@@ -170,6 +177,7 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     port.PORTUSAGE = static_cast<int>(readInt(*settings, "PORTUSAGE", 0));
     readNet(*settings, config);
     readSerial(*settings, config);
+    readCan(*settings, config);
     readDualNet(*settings, config);
     config->commonAddress = static_cast<int>(readInt(*settings, "COMMONADDRESS", 1));
     config->slaveAddress = static_cast<int>(readInt(*settings, "SLAVEADDRESS", 1));

@@ -2744,6 +2744,95 @@ void checkPictureFiles(StudioApp *app) {
            QStringLiteral("不是接线图文件的拒绝导入"));
 }
 
+void checkCommUndoAndLegacyMount(StudioApp *app, StudioWindow *window) {
+    StudioStore *store = app->store();
+    const QString portsTable = QStringLiteral("CFGCOMMPORT");
+    QString portId;
+    int portRow = -1;
+    for (int r = 0; r < store->rowCount(portsTable); ++r) {
+        if (store->cell(portsTable, r, QStringLiteral("PORTUSAGE")) != QLatin1String("1") &&
+            !store->cell(portsTable, r, QStringLiteral("SECTID")).trimmed().isEmpty()) {
+            portRow = r;
+            portId = store->primaryKeyOf(portsTable, r);
+            break;
+        }
+    }
+    expect(portRow >= 0 && !portId.isEmpty(), QStringLiteral("示例库里有板卡上的采集口"));
+    if (portRow < 0) {
+        return;
+    }
+
+    // 1. 老库挂接规则：PORTLOGICID 为空，只按 (NODEALIAID, SECTID, MAINPORTINSECTID) 挂接的装置应显示在端口页里。
+    const QString unitsTable = QStringLiteral("RTUNITINFO");
+    const TableDef *unitDef = findTable(unitsTable);
+    expect(unitDef != nullptr, QStringLiteral("有 RTUNITINFO 表定义"));
+    if (unitDef == nullptr) {
+        return;
+    }
+    const QString legacyUnitId = store->suggestId(unitsTable);
+    RecordRow legacyRow = store->blankRow(unitsTable);
+    legacyRow[unitDef->indexOf(QStringLiteral("UNITID"))] = legacyUnitId;
+    legacyRow[unitDef->indexOf(QStringLiteral("UNITNAME"))] = QStringLiteral("老库挂接装置");
+    legacyRow[unitDef->indexOf(QStringLiteral("PORTLOGICID"))] = QString();
+    legacyRow[unitDef->indexOf(QStringLiteral("NODEALIAID"))] =
+        store->cell(portsTable, portRow, QStringLiteral("NODEALIAID"));
+    legacyRow[unitDef->indexOf(QStringLiteral("SECTID"))] =
+        store->cell(portsTable, portRow, QStringLiteral("SECTID"));
+    legacyRow[unitDef->indexOf(QStringLiteral("MAINPORTINSECTID"))] =
+        store->cell(portsTable, portRow, QStringLiteral("PORTINSECTID"));
+    legacyRow[unitDef->indexOf(QStringLiteral("SITEID"))] =
+        store->cell(portsTable, portRow, QStringLiteral("SITEID"));
+    QString error;
+    expect(store->insertRow(unitsTable, legacyRow, &error),
+           QStringLiteral("插入老库挂接装置：") + error);
+
+    RecordPage *portPage =
+        qobject_cast<RecordPage *>(window->openPage(QStringLiteral("comm.port:") + portId));
+    expect(portPage != nullptr && !portPage->grids().isEmpty(), QStringLiteral("打开采集端口页"));
+    if (portPage != nullptr && !portPage->grids().isEmpty()) {
+        RecordGrid *unitGrid = portPage->grids().first();
+        expect(unitGrid->buffer()->table() == unitsTable &&
+                   unitGrid->buffer()->findKey(legacyUnitId) >= 0,
+               QStringLiteral("端口页装置表显示按 (NODEALIAID, SECTID, MAINPORTINSECTID) 挂接的老库装置"));
+
+        // 2. 通讯组态撤销栈接入外框「编辑 → 撤销/重做」：在规约参数页签修改后直接经外框撤销、重做。
+        QLineEdit *giEdit = portPage->findChild<QLineEdit *>(QStringLiteral("comm.param.GIPERIOD"));
+        expect(giEdit != nullptr && giEdit->isEnabled(), QStringLiteral("端口页有可编辑的规约参数 GIPERIOD"));
+        if (giEdit != nullptr) {
+            const QString oldText = giEdit->text();
+            const QString oldResInfo = store->cell(portsTable, portRow, QStringLiteral("RESINFO"));
+            giEdit->setText(QStringLiteral("180"));
+            emit giEdit->editingFinished();
+            settle();
+            expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO"))
+                       .contains(QStringLiteral("GIPERIOD=180")) &&
+                       window->undoAction()->isEnabled(),
+                   QStringLiteral("修改规约参数后外框「撤销」可用"));
+            window->undoAction()->trigger();
+            settle();
+            expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO")) == oldResInfo &&
+                       giEdit->text() == oldText,
+                   QStringLiteral("外框「撤销」撤回通讯组态规约参数修改"));
+            window->redoAction()->trigger();
+            settle();
+            expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO"))
+                       .contains(QStringLiteral("GIPERIOD=180")) &&
+                       giEdit->text() == QStringLiteral("180"),
+                   QStringLiteral("外框「重做」恢复通讯组态规约参数修改"));
+            window->undoAction()->trigger();
+            settle();
+            expect(store->cell(portsTable, portRow, QStringLiteral("RESINFO")) == oldResInfo &&
+                       window->redoAction()->isEnabled(),
+                   QStringLiteral("再次撤销后恢复原值且可重做"));
+        }
+    }
+
+    const int insertedRow = store->findRow(unitsTable, QStringLiteral("UNITID"), legacyUnitId);
+    if (insertedRow >= 0) {
+        store->removeRow(unitsTable, insertedRow, &error);
+    }
+}
+
 void checkTaskbarSession(StudioApp *app) {
     app->logout();
     const QString channel = QStringLiteral("arp_studio_check_%1_%2")
@@ -2793,6 +2882,7 @@ int runStudioCheck() {
     checkPictureFiles(&app);
     checkTemplates(&app);
     checkTemplatePages(&app, window);
+    checkCommUndoAndLegacyMount(&app, window);
     checkTaskbarSession(&app);
 
     window->setCloseAnswer(CloseAnswer::Discard);

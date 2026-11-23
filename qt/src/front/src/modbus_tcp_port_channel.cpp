@@ -43,6 +43,10 @@ ModbusTcpPortChannel::~ModbusTcpPortChannel()
 
 bool ModbusTcpPortChannel::buildSession()
 {
+    // 重建会话时把还没等来应答的写命令报超时，免得上层等满整个控制超时。
+    if (m_pending.active) {
+        finishControl(arp::scada::control_result::Timeout);
+    }
     protocol::ProtocolName name;
     name.protocolsId = portConfig().binding.protocolsId;
     name.protocolId = 502;

@@ -116,6 +116,22 @@ int iec103FrameSize(const QByteArray& bytes, int pos)
     return pos + 2 <= bytes.size() ? 6 + byteAt(bytes, pos + 1) : -1;
 }
 
+int canFrameSize(const QByteArray& bytes, int pos)
+{
+    if (byteAt(bytes, pos) != 0xCA) {
+        return 0;
+    }
+    if (pos + 7 > bytes.size()) {
+        return -1;
+    }
+    const int flags = byteAt(bytes, pos + 1);
+    const int dlc = byteAt(bytes, pos + 6);
+    if ((flags & ~0x03) != 0 || dlc > 8) {
+        return 0;
+    }
+    return (flags & 0x02) != 0 ? 7 : 7 + dlc;
+}
+
 typedef int (*FrameSizeFn)(const QByteArray&, int);
 
 // 从 pos 起这一段的长度：能切出整帧时是帧长，切不开时是剩下的全部字节（尾部单独成一段）。
@@ -158,6 +174,8 @@ FrameSizeFn frameSizeOf(PortKind kind)
             return modbusTcpFrameSize;
         case PortKind::Iec103:
             return iec103FrameSize;
+        case PortKind::Can:
+            return canFrameSize;
         default:
             return nullptr;
     }
@@ -355,6 +373,34 @@ FrameNote describeIec103(const QByteArray& frame)
     return note;
 }
 
+// CAN 帧映像：0xCA | flags(bit0=IDE, bit1=RTR) | 4 字节大端标识 | DLC | data[DLC]。
+FrameNote describeCan(const QByteArray& frame, bool sent)
+{
+    FrameNote note;
+    const int size = frame.isEmpty() ? 0 : canFrameSize(frame, 0);
+    if (size != frame.size() || size < 7) {
+        return note;
+    }
+    const int flags = byteAt(frame, 1);
+    const bool extended = (flags & 0x01) != 0;
+    const bool remote = (flags & 0x02) != 0;
+    const quint32 id = (static_cast<quint32>(u16Be(frame, 2)) << 16)
+                       | static_cast<quint32>(u16Be(frame, 4));
+    const quint32 mask = extended ? 0x1FFFFFFFu : 0x7FFu;
+    if (id > mask) {
+        return note;
+    }
+    const int dlc = byteAt(frame, 6);
+    note.brief = QStringLiteral("CAN %1 %2 ID=0x%3 DLC=%4")
+                     .arg(extended ? QStringLiteral("EXT") : QStringLiteral("STD"),
+                          remote ? QStringLiteral("RTR") : QStringLiteral("DATA"),
+                          QString::number(id, 16).toUpper())
+                     .arg(dlc);
+    note.category = sent && !remote ? kCatCommand : kCatRaw;
+    note.parsed = true;
+    return note;
+}
+
 }  // namespace
 
 QVector<QByteArray> splitFrames(PortKind kind, const QByteArray& bytes)
@@ -390,6 +436,8 @@ FrameNote describeFrame(PortKind kind, const QByteArray& frame, bool sent)
             return describeModbusRtu(frame, sent);
         case PortKind::Iec103:
             return describeIec103(frame);
+        case PortKind::Can:
+            return describeCan(frame, sent);
         default:
             break;
     }

@@ -45,6 +45,8 @@ qint64 protocolIdOf(arp::front::PortKind kind)
             return arp::front::kProtocolIdModbusRtu;
         case arp::front::PortKind::Iec103:
             return arp::front::kProtocolIdIec103;
+        case arp::front::PortKind::Can:
+            return arp::front::kProtocolIdCan;
         default:
             return -1;
     }
@@ -90,6 +92,8 @@ void checkSplit()
     expect(splitFrames(PortKind::Iec103, iec103).size() == 3, QStringLiteral("103 切帧"));
     const QByteArray rtu = hex("010300000002c40b");
     expect(splitFrames(PortKind::ModbusRtu, rtu).size() == 1, QStringLiteral("RTU 整段一帧"));
+    const QByteArray can = hex("ca020000010101" "ca00000001020441c80000" "ca0000");
+    expect(splitFrames(PortKind::Can, can).size() == 3, QStringLiteral("CAN 切帧"));
     expect(splitFrames(PortKind::Iec104, QByteArray()).isEmpty(), QStringLiteral("空字节无帧"));
     expect(splitFrames(PortKind::Iec104, hex("ff0102")).size() == 1, QStringLiteral("乱码整段保留"));
 
@@ -101,8 +105,8 @@ void checkSplit()
     const Case cases[] = {
         {PortKind::Iec104, iec104},       {PortKind::ModbusTcp, modbus},
         {PortKind::Iec103, iec103},       {PortKind::ModbusRtu, rtu},
-        {PortKind::Iec104, QByteArray()}, {PortKind::Iec104, hex("ff0102")},
-        {PortKind::Iec103, hex("e5e5" "10")},
+        {PortKind::Can, can},             {PortKind::Iec104, QByteArray()},
+        {PortKind::Iec104, hex("ff0102")}, {PortKind::Iec103, hex("e5e5" "10")},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         const int counted = arp::front::countFrames(cases[i].kind, cases[i].bytes);
@@ -158,6 +162,12 @@ void checkModbusAndIec103()
                QStringLiteral("103 VAR PRM=0 FC=8 A=1 TI=9 COT=1 CA=1 FUN=128 INF=100"));
     expectNote(PortKind::Iec103, "680e0e680801018101018010021122334400c916", false, kCatYxChange,
                QStringLiteral("TI=1 COT=1"));
+    expectNote(PortKind::Can, "ca020000010101", true, kCatRaw,
+               QStringLiteral("CAN STD RTR ID=0x101 DLC=1"));
+    expectNote(PortKind::Can, "ca00000001040101", true, kCatCommand,
+               QStringLiteral("CAN STD DATA ID=0x104 DLC=1"));
+    expectNote(PortKind::Can, "ca010012345602ff06", false, kCatRaw,
+               QStringLiteral("CAN EXT DATA ID=0x123456 DLC=2"));
 }
 
 // 端口状态账本：接进来按断开记、断开起始为接进来的时刻；通了清掉断开起始；
@@ -250,6 +260,6 @@ int main(int argc, char* argv[])
         return 1;
     }
     arp::front::writeStdout(
-        QStringLiteral("PASS: 报文监视切帧与归类（IEC 104、Modbus TCP/RTU、IEC 103），端口状态账本\n"));
+        QStringLiteral("PASS: 报文监视切帧与归类（IEC 104、Modbus TCP/RTU、IEC 103、CAN），端口状态账本\n"));
     return 0;
 }

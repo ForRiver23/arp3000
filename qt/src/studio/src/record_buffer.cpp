@@ -85,6 +85,11 @@ void RecordBuffer::addFilter(const QString &column, const QString &value) {
     reload();
 }
 
+void RecordBuffer::setRowFilter(const RowFilter &filter) {
+    m_rowFilter = filter;
+    reload();
+}
+
 QString RecordBuffer::table() const {
     return m_table;
 }
@@ -109,6 +114,9 @@ void RecordBuffer::reload() {
         bool keep = true;
         for (int f = 0; keep && f < filters.size(); ++f) {
             keep = filters.at(f) >= 0 && sameKey(m_store->cell(m_table, r, filters.at(f)), m_filterValues.at(f));
+        }
+        if (keep && m_rowFilter) {
+            keep = m_rowFilter(m_store, r);
         }
         if (!keep) {
             continue;

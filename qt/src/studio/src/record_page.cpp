@@ -140,6 +140,9 @@ RecordGrid *RecordPage::addGrid(const RecordGridSpec &spec) {
         buffer->addFilter(spec.extraFilters.at(i).first, spec.extraFilters.at(i).second);
         defaults.insert(spec.extraFilters.at(i).first, spec.extraFilters.at(i).second);
     }
+    if (spec.rowFilter) {
+        buffer->setRowFilter(spec.rowFilter);
+    }
     RecordGrid *grid = new RecordGrid(buffer, m_undo, m_tabs);
     grid->setRowDefaults(defaults);
     if (!spec.columns.isEmpty() || !spec.columnTitles.isEmpty()) {

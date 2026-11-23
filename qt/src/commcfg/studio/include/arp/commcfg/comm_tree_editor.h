@@ -38,6 +38,7 @@ public:
     QStringList portsWithoutBoard() const;
     QStringList unitsOfPort(const QString &portId) const;
     QStringList unitsWithoutPort() const;
+    QString portOfUnit(int unitRow) const;
     QStringList dispatchesOfPort(const QString &portId) const;
     QStringList hostsOfPort(const QString &portId) const;
     QStringList dispatchesWithoutPort() const;
@@ -67,7 +68,6 @@ private:
     int rowOf(const QString &table, const QString &key) const;
     QString nextValue(const QString &table, const QString &column, const QStringList &taken) const;
     QStringList portsMatching(const QString &column, const QString &value) const;
-    QString portOfUnit(int unitRow) const;
     QString portOfDispatch(int row) const;
     QString portOfHost(int row) const;
     void addPortDefaults(const QString &sectId, PortKind kind, const QString &portId,
