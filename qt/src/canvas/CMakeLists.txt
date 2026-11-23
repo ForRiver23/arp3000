@@ -129,7 +129,7 @@ target_include_directories(arp_canvas
 # 图元形状、端子与颜色来自 arp_symbols 和 arp_ui，画布只负责摆放、连线和选择。
 target_link_libraries(arp_canvas
     PUBLIC Qt5::Core Qt5::Widgets arp_symbols
-    PRIVATE arp_hisstore_core arp_realtime arp_config
+    PRIVATE arp_hisstore_query arp_realtime arp_config
 )
 
 target_compile_options(arp_canvas PRIVATE "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>")

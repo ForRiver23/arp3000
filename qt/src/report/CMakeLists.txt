@@ -65,7 +65,7 @@ target_include_directories(arp_report PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 # report_schema.h 用 operate/hmi 的 report_types.h，所以 arp_operate_hmi 是公开依赖。
 # 读历史用 hisstore 的查询层与关系库后端（只读），report_history_reader.h 用到它的聚合结构。
 # 公式由 arp_calc（Lua 沙箱）执行，report_formula_engine.h 用到它的 Value。
-target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_core arp_calc
+target_link_libraries(arp_report PUBLIC arp_ui arp_db arp_operate_hmi arp_hisstore_query arp_calc
     Qt5::Core Qt5::Widgets Qt5::PrintSupport)
 arp_report_use_cxx11(arp_report)
 
@@ -99,7 +99,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     # 运行自检：用 hisstore 的关系库后端写入已知曲线，再运行日报、月报、年报核对取数。
     add_executable(arp_report_run_check tests/run_check.cpp)
-    target_link_libraries(arp_report_run_check PRIVATE arp_report arp_hisstore_core arp_core arp_db Qt5::Core)
+    target_link_libraries(arp_report_run_check PRIVATE arp_report arp_hisstore_query arp_core arp_db Qt5::Core)
     arp_report_use_cxx11(arp_report_run_check)
     add_dependencies(arp_report_run_check arp_db_sqlite)
     add_test(NAME report_run
@@ -109,7 +109,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     find_package(Qt5 REQUIRED COMPONENTS Test)
     add_executable(arp_report_page_check tests/page_check.cpp)
     target_include_directories(arp_report_page_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(arp_report_page_check PRIVATE arp_report arp_hisstore_core arp_ui arp_core arp_db
+    target_link_libraries(arp_report_page_check PRIVATE arp_report arp_hisstore_query arp_ui arp_core arp_db
         Qt5::Widgets Qt5::Test)
     arp_report_use_cxx11(arp_report_page_check)
     add_dependencies(arp_report_page_check arp_db_sqlite)
@@ -132,7 +132,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     # 打印与定时自动打印自检：打印都输出到 PDF，不用真实打印机。
     add_executable(arp_report_print_check tests/print_check.cpp)
-    target_link_libraries(arp_report_print_check PRIVATE arp_report arp_hisstore_core arp_core arp_db
+    target_link_libraries(arp_report_print_check PRIVATE arp_report arp_hisstore_query arp_core arp_db
         Qt5::Widgets Qt5::PrintSupport)
     arp_report_use_cxx11(arp_report_print_check)
     add_dependencies(arp_report_print_check arp_db_sqlite)

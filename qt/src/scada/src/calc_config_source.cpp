@@ -3,6 +3,8 @@
 #include "calc_runner.h"
 
 #include "arp/calc/point_source.h"
+#include "arp/config/config_loader.h"
+#include "arp/config/config_row.h"
 
 #include "arp/db/database.h"
 
@@ -21,23 +23,25 @@ QString sourceText(const char *text)
 bool loadFunctions(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner *runner,
                    CalcLoadReport *report, QString *error)
 {
-    QList<DbRow> rows;
-    if (!db->queryRows(QStringLiteral("SELECT FUNCID, NAME, EXPRESSION FROM FUNCTABLE "
-                                      "ORDER BY FUNCID"),
-                       QList<DbParam>(), &rows, error)) {
+    const config::ConfigLoader loader;
+    QList<config::ConfigRow<arp::FUNCTABLE>> rows;
+    if (!loader.loadFunctions(*db, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
-        const DbRow &row = rows.at(i);
-        const QString funcId = row.at(0).text();
-        const QString name = row.at(1).text().trimmed();
+        const config::ConfigRow<arp::FUNCTABLE> &item = rows.at(i);
+        const QString funcId = item.isNull(QStringLiteral("FUNCID"))
+            ? QString()
+            : QString::number(item.row.FUNCID);
+        const QString name = item.row.NAME.trimmed();
         QByteArray lua;
         QString problem;
         if (name.isEmpty()) {
             problem = sourceText("函数名为空");
-        } else if (row.at(2).isNull()) {
+        } else if (item.isNull(QStringLiteral("EXPRESSION"))) {
             problem = sourceText("表达式为空");
-        } else if (toLuaSource(syntax, ExpressionKind::Function, row.at(2).data, &lua, &problem)
+        } else if (toLuaSource(syntax, ExpressionKind::Function, item.row.EXPRESSION, &lua,
+                               &problem)
                    && runner->addFunction(name, lua, &problem)) {
             report->functions += 1;
             continue;
@@ -51,10 +55,9 @@ bool loadFunctions(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner *r
 bool loadCalculations(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner *runner,
                       CalcLoadReport *report, QString *error)
 {
-    QList<DbRow> rows;
-    if (!db->queryRows(QStringLiteral("SELECT CALCID, EXPRESSION FROM RTCALCULATION "
-                                      "ORDER BY CALCID"),
-                       QList<DbParam>(), &rows, error)) {
+    const config::ConfigLoader loader;
+    QList<config::ConfigRow<arp::RTCALCULATION>> rows;
+    if (!loader.loadCalculations(*db, &rows, error)) {
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
@@ -64,24 +67,25 @@ bool loadCalculations(arp::db::Database *db, ExpressionSyntax syntax, CalcRunner
                                     .arg(rows.size() - i);
             break;
         }
-        const DbRow &row = rows.at(i);
-        qint64 calcId = 0;
+        const config::ConfigRow<arp::RTCALCULATION> &item = rows.at(i);
+        const bool idNull = item.isNull(QStringLiteral("CALCID"));
+        const qint64 calcId = item.row.CALCID;
         QByteArray lua;
         QString problem;
-        if (!row.at(0).readInteger(&calcId) || calcId <= 0) {
+        if (idNull || calcId <= 0) {
             problem = sourceText("编号为空或不大于 0");
         } else if (runner->hasCalculation(calcId)) {
             problem = sourceText("编号重复，保留前一行");
-        } else if (row.at(1).isNull()) {
+        } else if (item.isNull(QStringLiteral("EXPRESSION"))) {
             problem = sourceText("表达式为空");
-        } else if (toLuaSource(syntax, ExpressionKind::Calculation, row.at(1).data, &lua,
+        } else if (toLuaSource(syntax, ExpressionKind::Calculation, item.row.EXPRESSION, &lua,
                                &problem)
                    && runner->addCalculation(calcId, lua, &problem)) {
             report->calculations += 1;
             continue;
         }
         report->problems << QStringLiteral("RTCALCULATION CALCID=%1: %2")
-                                .arg(row.at(0).text(), problem);
+                                .arg(idNull ? QString() : QString::number(calcId), problem);
     }
     return true;
 }

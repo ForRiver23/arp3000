@@ -7,7 +7,8 @@
 | 目标 | 类别 | ctest 名 | 说明 |
 | --- | --- | --- | --- |
 | `arp_hisstore` | 产品程序 | | 历史存储进程 |
-| `arp_hisstore_core` | 库 | | 存储段、曲线编码、统计、后端接口、查询、采样器 |
+| `arp_hisstore_query` | 库 | | 查询层：存储段、曲线编码、统计、后端接口与查询，不链接 `arp_rtdb` 与 `arp_scada_run` |
+| `arp_hisstore_core` | 库 | | 历史存储核心库：在 `arp_hisstore_query` 之上增加实时库采样器 |
 | `arp_hisstore_check` | 自检 | `hisstore` | 单元核对，加一次完整的进程运行（分钟级、秒级、遥脉、清理） |
 | `arp_hisstore_query_check` | 自检 | `hisstore_query` | 查询准确性：标准答案与参考实现逐点、逐聚合比对，关系库、内存、ClickHouse 三个后端走同一套（ClickHouse 本机对替身，设了 `ARP_CLICKHOUSE_URL` 时另连真实服务端，见「自检」） |
 | `arp_hisstore_worker_check` | 自检 | `hisstore_worker` | 查询放到工作线程：4 个工作线程同时各开自己的连接、主线程同时查，结果按位相同；工作线程跑时主线程事件循环照常转；只留最新的查询（被取代的分桶查询提前停下，没开始的作废）；没有接入数据库时报原因 |

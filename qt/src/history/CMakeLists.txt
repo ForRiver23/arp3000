@@ -35,7 +35,7 @@ add_library(arp_history STATIC
     src/table_output.cpp
 )
 target_include_directories(arp_history PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(arp_history PUBLIC arp_ui arp_db arp_hisstore_core
+target_link_libraries(arp_history PUBLIC arp_ui arp_db arp_hisstore_query
     Qt5::Widgets Qt5::PrintSupport Qt5::Gui Qt5::Core)
 arp_target_defaults(arp_history EXTRA_WARNINGS -Wpedantic)
 set_target_properties(arp_history PROPERTIES
@@ -46,7 +46,7 @@ set_target_properties(arp_history PROPERTIES
 # 版面检查不接库（两页都写明没有接入数据库）。
 if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(arp_history_check tests/history_check.cpp)
-    target_link_libraries(arp_history_check PRIVATE arp_history arp_ui arp_db arp_hisstore_core
+    target_link_libraries(arp_history_check PRIVATE arp_history arp_ui arp_db arp_hisstore_query
         Qt5::Widgets Qt5::Test Qt5::Core)
     arp_target_defaults(arp_history_check)
     set_target_properties(arp_history_check PROPERTIES

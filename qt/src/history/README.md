@@ -6,7 +6,7 @@
 
 | 目标 | 类型 | 说明 |
 |------|------|------|
-| `arp_history` | 库 | `HistoryWindow` 和两页、选点树、事件查询、分段聚合与统计。链 `arp_ui`、`arp_db`、`arp_hisstore_core`、Qt PrintSupport |
+| `arp_history` | 库 | `HistoryWindow` 和两页、选点树、事件查询、分段聚合与统计。链 `arp_ui`、`arp_db`、`arp_hisstore_query`、Qt PrintSupport |
 | `arp_history_check` | 自检 | ctest `history`（`--check`，临时 SQLite 库）、`history_layout_*`（`--layout-check`，不接库）；`--snap <目录>` 存两页截图 |
 
 ## 对应的表

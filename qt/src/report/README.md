@@ -15,7 +15,7 @@
 
 | 目标 | 类别 | 说明 |
 |------|------|------|
-| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_core`（只读用它的查询层）、`arp_calc`（公式） |
+| `arp_report` | 库 | 文档、公式、存取、运行、导出、报表页 `ReportPage`。链 `arp_ui`、`arp_db`、`arp_operate_hmi`、`arp_hisstore_query`（只读查询层）、`arp_calc`（公式） |
 | `arp_report_demo` | 演示 | `arp_report_demo [--db-config <ini>]`，独立窗口打开报表页 |
 | `arp_report_formula_check` | 自检 | ctest `report_formula` |
 | `arp_report_store_check` | 自检 | ctest `report_store` |

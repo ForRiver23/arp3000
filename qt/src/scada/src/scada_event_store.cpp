@@ -1,14 +1,21 @@
 #include "scada_event_store.h"
 
+#include "arp/db/transaction.h"
+
 #include <QDateTime>
 #include <QJsonObject>
 #include <QStringList>
+
+#include <algorithm>
 
 namespace arp {
 namespace scada {
 namespace {
 
 using Statement = ScadaEventStore::Statement;
+
+// 成批事务提交时每批最多包含的语句数，避免告警风暴时逐条提交拖慢写库。
+const int kFlushBatch = 256;
 
 // 列名沿 oracle_structure.sql 的原大写写法，取值全部走绑定参数。
 Statement insertRow(const char *table, const QStringList &columns, const QList<DbParam> &params)
@@ -184,6 +191,36 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
         }
         return false;
     }
+    if (db->supportsTransactions()) {
+        while (!m_statements.isEmpty()) {
+            const int batch = std::min(m_statements.size(), kFlushBatch);
+            QString message;
+            arp::db::Transaction tx(db);
+            if (!tx.begin(&message)) {
+                if (error != nullptr) {
+                    *error = message;
+                }
+                return false;
+            }
+            for (int i = 0; i < batch; ++i) {
+                const Statement &statement = m_statements.at(i);
+                if (!db->execParams(statement.sql, statement.params, &message)) {
+                    if (error != nullptr) {
+                        *error = message;
+                    }
+                    return false;
+                }
+            }
+            if (!tx.commit(&message)) {
+                if (error != nullptr) {
+                    *error = message;
+                }
+                return false;
+            }
+            m_statements.erase(m_statements.begin(), m_statements.begin() + batch);
+        }
+        return true;
+    }
     while (!m_statements.isEmpty()) {
         QString message;
         const Statement &statement = m_statements.first();
@@ -196,6 +233,41 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
         m_statements.removeFirst();
     }
     return true;
+}
+
+int ScadaEventStore::filterCommitted(QList<Statement> *statements, qint64 maxCos, qint64 maxSoe,
+                                     qint64 maxLimit, qint64 maxOper)
+{
+    if (statements == nullptr || statements->isEmpty()) {
+        return 0;
+    }
+    QList<Statement> kept;
+    kept.reserve(statements->size());
+    int skipped = 0;
+    for (int i = 0; i < statements->size(); ++i) {
+        const Statement &stmt = statements->at(i);
+        qint64 tableMax = -1;
+        if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTCOSLOG "))) {
+            tableMax = maxCos;
+        } else if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTSOELOG "))) {
+            tableMax = maxSoe;
+        } else if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTBREAKLIMITLOG "))) {
+            tableMax = maxLimit;
+        } else if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTOPERATIONLOG "))) {
+            tableMax = maxOper;
+        }
+        if (tableMax > 0 && !stmt.params.isEmpty()
+            && stmt.params.first().kind == DbParam::Integer
+            && stmt.params.first().integer <= tableMax) {
+            skipped += 1;
+            continue;
+        }
+        kept.append(stmt);
+    }
+    if (skipped > 0) {
+        *statements = kept;
+    }
+    return skipped;
 }
 
 int ScadaEventStore::pending() const

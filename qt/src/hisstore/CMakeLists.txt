@@ -12,9 +12,9 @@ set(CMAKE_AUTOMOC OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core Network)
 
-# 历史存储核心库。产品程序 arp_hisstore 与自检共用它。
-# 库名不能是 arp_hisstore，那是产品程序的目标名。
-add_library(arp_hisstore_core STATIC
+# 历史存储查询层：存储段、曲线编码、统计、后端接口与查询，不链接 arp_rtdb 和 arp_scada_run，
+# 供报表、历史查询、曲线查询、画布与客户端直接链接。
+add_library(arp_hisstore_query STATIC
     src/curve_codec.cpp
     src/clock.cpp
     src/day_record.cpp
@@ -34,9 +34,6 @@ add_library(arp_hisstore_core STATIC
     src/history_store_config.cpp
     src/memory_backend.cpp
     src/history_query.cpp
-    src/recorder.cpp
-    src/second_recorder.cpp
-    src/flush_pacer.cpp
     include/arp/hisstore/curve_codec.h
     include/arp/hisstore/clock.h
     include/arp/hisstore/day_record.h
@@ -52,18 +49,29 @@ add_library(arp_hisstore_core STATIC
     include/arp/hisstore/clickhouse_backend.h
     include/arp/hisstore/history_store_config.h
     include/arp/hisstore/memory_backend.h
-    include/arp/hisstore/history_query.h
+    include/arp/hisstore/history_query.h)
+
+target_include_directories(arp_hisstore_query PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# Qt5::Network：ClickHouse 后端的 HTTP（clickhouse_http.cpp，阻塞式 QTcpSocket）。
+target_link_libraries(arp_hisstore_query PUBLIC arp_scada_quality arp_db arp_acquire Qt5::Core Qt5::Network)
+# QueryWorker 是带信号的 QObject，查询库要过 moc（目录缺省关掉，只对这个目标打开）。
+arp_target_defaults(arp_hisstore_query EXTRA_WARNINGS -Wpedantic)
+set_target_properties(arp_hisstore_query PROPERTIES
+    AUTOMOC ON)
+
+# 历史存储核心库：在查询层之上增加实时库采样器（recorder、second_recorder、flush_pacer）。
+# 库名不能是 arp_hisstore，那是产品程序的目标名。
+add_library(arp_hisstore_core STATIC
+    src/recorder.cpp
+    src/second_recorder.cpp
+    src/flush_pacer.cpp
     include/arp/hisstore/recorder.h
     include/arp/hisstore/second_recorder.h
     include/arp/hisstore/flush_pacer.h)
 
 target_include_directories(arp_hisstore_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# Qt5::Network：ClickHouse 后端的 HTTP（clickhouse_http.cpp，阻塞式 QTcpSocket）。
-target_link_libraries(arp_hisstore_core PUBLIC arp_rtdb arp_scada_run arp_db arp_acquire Qt5::Core Qt5::Network)
-# QueryWorker 是带信号的 QObject，核心库要过 moc（目录缺省关掉，只对这个目标打开）。
+target_link_libraries(arp_hisstore_core PUBLIC arp_hisstore_query arp_rtdb Qt5::Core)
 arp_target_defaults(arp_hisstore_core EXTRA_WARNINGS -Wpedantic)
-set_target_properties(arp_hisstore_core PROPERTIES
-    AUTOMOC ON)
 
 # 产品程序：历史存储进程。
 add_executable(arp_hisstore src/hisstore_main.cpp)
@@ -97,7 +105,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # ClickHouse 后端本机对替身（tests/fake_clickhouse.cpp）核对；设了 ARP_CLICKHOUSE_URL 时另连真实服务端。
     add_executable(arp_hisstore_query_check tests/query_check.cpp tests/fake_clickhouse.cpp
         tests/fake_clickhouse.h)
-    target_link_libraries(arp_hisstore_query_check PRIVATE arp_hisstore_core arp_db arp_scada_run Qt5::Core Qt5::Network)
+    target_link_libraries(arp_hisstore_query_check PRIVATE arp_hisstore_query arp_db Qt5::Core Qt5::Network)
     arp_target_defaults(arp_hisstore_query_check)
     add_dependencies(arp_hisstore_query_check arp_db_sqlite)
     add_test(
@@ -128,8 +136,8 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 
     # 查询放到工作线程：各线程自己的连接、界面不卡、只留最新的查询。
     add_executable(arp_hisstore_worker_check tests/worker_check.cpp)
-    target_link_libraries(arp_hisstore_worker_check PRIVATE arp_hisstore_core arp_db arp_core
-        arp_scada_run Qt5::Core)
+    target_link_libraries(arp_hisstore_worker_check PRIVATE arp_hisstore_query arp_db arp_core
+        Qt5::Core)
     arp_target_defaults(arp_hisstore_worker_check EXTRA_WARNINGS -Wpedantic)
     add_dependencies(arp_hisstore_worker_check arp_db_sqlite)
     add_test(
@@ -142,8 +150,8 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 查询的性能实测：多登记一次读等快路径的耗时，并核对与逐个查询的结果一致。
     # ctest 跑短模式；完整规模用 --days 366 --second-days 31 手动跑。
     add_executable(arp_hisstore_query_perf_check tests/query_perf_check.cpp)
-    target_link_libraries(arp_hisstore_query_perf_check PRIVATE arp_hisstore_core arp_db arp_core
-        arp_scada_run Qt5::Core)
+    target_link_libraries(arp_hisstore_query_perf_check PRIVATE arp_hisstore_query arp_db arp_core
+        Qt5::Core)
     arp_target_defaults(arp_hisstore_query_perf_check EXTRA_WARNINGS -Wpedantic)
     add_dependencies(arp_hisstore_query_perf_check arp_db_sqlite)
     add_test(

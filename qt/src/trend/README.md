@@ -6,7 +6,7 @@
 
 | 目标 | 类型 | 说明 |
 |------|------|------|
-| `arp_trend` | 库 | `TrendWindow`、绘图区 `TrendPlot`、画线的几何（`curve_geometry.h`）。链 `arp_history`（选点树、统计、导出）、`arp_hisstore_core`、`arp_realtime`、`arp_ui`、Qt PrintSupport |
+| `arp_trend` | 库 | `TrendWindow`、绘图区 `TrendPlot`、画线的几何（`curve_geometry.h`）。链 `arp_history`（选点树、统计、导出）、`arp_hisstore_query`、`arp_realtime`、`arp_ui`、Qt PrintSupport |
 | `arp_trend_check` | 自检 | ctest `trend`（`--check`，内存后端）、`trend_layout_*`（`--layout-check`）；`--snap <目录>` 存截图 |
 
 ## 对应的表

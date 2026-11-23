@@ -21,6 +21,7 @@
 //      记原因与违反的规则和提示；通过的、不查五防的照常下发；不可用按设置放行、闭锁退出放过的都写明。
 // 总超时 60 秒。--help、--version 与 CTest 都用同一组路径参数。
 
+#include "arp/core/process_stop.h"
 #include "arp/rtdb/rtdb_mng.h"
 
 #include "arp/db/database.h"
@@ -552,6 +553,7 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
                 const QString &instance, const QStringList &extra = QStringList())
 {
     scada->setProcessChannelMode(QProcess::MergedChannels);
+    arp::core::prepareGracefulStop(scada);
     scada->start(paths.scada, QStringList() << QStringLiteral("--instance") << instance
                                             << QStringLiteral("--db-config") << iniPath
                                             << extra);
@@ -560,13 +562,12 @@ bool startScada(QProcess *scada, const Paths &paths, const QString &iniPath,
            && waitForToken(scada, QByteArrayLiteral("ARP_READY"), &output, kStartTimeoutMs);
 }
 
-// 换配置后重启 scada：先请它退出，等不到就强制结束，确认旧进程不在了才起新的。
-// Windows 上 terminate 只发 WM_CLOSE，控制台程序收不到；不等它结束就起新的，会有两个 scada 抢命令队列。
+// 换配置后重启 scada：先请它正常退出（Windows 上发 CTRL_BREAK，无控制台时立即转强制结束，不白等 5 秒），
+// 确认旧进程不在了才起新的，避免两个 scada 抢命令队列。
 bool restartScada(QProcess *scada, const Paths &paths, const QString &iniPath,
                   const QString &instance)
 {
-    scada->terminate();
-    if (!scada->waitForFinished(5000)) {
+    if (!arp::core::requestGracefulStop(scada) || !scada->waitForFinished(5000)) {
         scada->kill();
         scada->waitForFinished(5000);
     }
@@ -716,6 +717,119 @@ void scenarioSpool(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
         expectEq(last - first + 1, count, "spool: LOCALID has no gap after replay");
     }
     blocker.close();
+}
+
+// 崩溃恢复去重与告警风暴：
+//   1. 模拟进程在事务提交成功、删除落地文件前被强杀：落地文件里既有库里已有的 LOCALID，也有未写入的新行；
+//      重启后跳过已提交行不撞主键卡死，补写新行并清理落地文件。
+//   2. 连续写入 400 次遥信变位，成批事务入库在时限内全部落库且 LOCALID 连续无重复。
+void scenarioSpoolDedupAndStorm(RtdbMng &front, arp::db::Database *verifier, QProcess *scada,
+                                const Paths &paths, const QString &iniPath,
+                                const QString &instance, const QString &spoolPath, qint64 yxId)
+{
+    QList<QStringList> maxRows;
+    expectTrue(runQuery(verifier, QStringLiteral("SELECT MAX(LOCALID) FROM HTCOSLOG"), &maxRows)
+                   && !maxRows.isEmpty(),
+               "dedup: read current max COS LOCALID");
+    const qint64 existingMax = maxRows.isEmpty() ? 0 : maxRows.first().first().toLongLong();
+    const qint64 freshId = existingMax + 1;
+
+    scada->kill();
+    scada->waitForFinished(5000);
+
+    // 构造包含一条已提交行（existingMax）与一条未提交行（freshId）的落地文件（与 ScadaEventStore 格式一致）。
+    const QString insertSql = QStringLiteral(
+        "INSERT INTO HTCOSLOG (LOCALID, REMOTEID, YXID, YXNAME, OLDVALUE, NEWVALUE, STARTTIME, "
+        "MSEC, SITEID, BAYID, EQUIPID, FLAGACK) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    const int kIntKind = static_cast<int>(arp::DbParam::Integer);
+    const int kTextKind = static_cast<int>(arp::DbParam::Text);
+    const auto makeCosStmt = [&insertSql, yxId, kIntKind, kTextKind](qint64 localId) {
+        const QString json = QStringLiteral(
+            "{\"sql\":\"%1\",\"params\":["
+            "{\"k\":%2,\"d\":\"\",\"i\":\"%4\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"0\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"%5\",\"r\":\"0\"},"
+            "{\"k\":%3,\"d\":\"ZGVkdXA=\",\"i\":\"0\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"0\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"1\",\"r\":\"0\"},"
+            "{\"k\":%3,\"d\":\"MjAyNi0xMS0xNyAwMDowMDowMC4wMDA=\",\"i\":\"0\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"0\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"1\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"1\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"1\",\"r\":\"0\"},"
+            "{\"k\":%2,\"d\":\"\",\"i\":\"0\",\"r\":\"0\"}"
+            "]}")
+            .arg(insertSql)
+            .arg(kIntKind)
+            .arg(kTextKind)
+            .arg(localId)
+            .arg(yxId);
+        return json;
+    };
+    const QString spoolJson = QStringLiteral(
+        "{\"sequences\":{\"cos\":\"%1\",\"soe\":\"0\",\"limit\":\"0\",\"oper\":\"0\"},"
+        "\"statements\":[%2,%3]}")
+        .arg(freshId)
+        .arg(makeCosStmt(existingMax), makeCosStmt(freshId));
+    QFile spoolFile(spoolPath);
+    expectTrue(spoolFile.open(QIODevice::WriteOnly | QIODevice::Truncate),
+               "dedup: wrote synthetic crash spool file");
+    spoolFile.write(spoolJson.toUtf8());
+    spoolFile.close();
+
+    expectTrue(startScada(scada, paths, iniPath, instance),
+               "dedup: scada restarted with duplicate+fresh spool");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"),
+                       QStringLiteral("LOCALID = %1").arg(freshId)) == 1;
+    }, kWaitMs), "dedup: fresh spooled row replayed without stalling on duplicate LOCALID");
+    expectTrue(waitUntil([&]() { return !QFile::exists(spoolPath); }, kWaitMs),
+               "dedup: spool file cleared after deduplicated replay");
+
+    // 告警风暴：400 次变位成批事务入库。
+    const qint64 stormBefore = countOf(verifier, QStringLiteral("HTCOSLOG"), QString());
+    DigitalValue current{0, 0.0, 0, 0, 0};
+    expectTrue(front.readYx(yxId, &current), "storm: read current yx image");
+    double nextVal = current.REALVALUE > 0.5 ? 0.0 : 1.0;
+    const int kStormCount = 400;
+    int sent = 0;
+    QElapsedTimer stormClock;
+    stormClock.start();
+    while (sent < kStormCount && stormClock.elapsed() < kWaitMs) {
+        const WriteStatus st = front.writeYx(
+            DigitalValue{yxId, nextVal, 0, 1700000150000LL + sent * 10LL, 0});
+        if (st == kOk) {
+            nextVal = nextVal > 0.5 ? 0.0 : 1.0;
+            sent += 1;
+        } else if (st == arp::rtdb::kQueueFull) {
+            QThread::msleep(2);
+        } else {
+            break;
+        }
+    }
+    expectEq(sent, kStormCount, "storm: all 400 yx changes enqueued");
+    expectTrue(waitUntil([&]() {
+        return countOf(verifier, QStringLiteral("HTCOSLOG"), QString())
+               >= stormBefore + kStormCount;
+    }, kWaitMs), "storm: all 400 changes flushed to database in batched transactions");
+    const qint64 stormMs = stormClock.elapsed();
+    std::printf("%s: alarm storm %d COS rows flushed in %lld ms\n",
+                kProgramName, kStormCount, static_cast<long long>(stormMs));
+    std::fflush(stdout);
+    QList<QStringList> checkRows;
+    expectTrue(runQuery(verifier,
+                        QStringLiteral("SELECT COUNT(*), MIN(LOCALID), MAX(LOCALID), "
+                                       "COUNT(DISTINCT LOCALID) FROM HTCOSLOG"),
+                        &checkRows)
+                   && !checkRows.isEmpty(),
+               "storm: query COS sequence integrity");
+    if (!checkRows.isEmpty()) {
+        const qint64 count = checkRows.first()[0].toLongLong();
+        const qint64 first = checkRows.first()[1].toLongLong();
+        const qint64 last = checkRows.first()[2].toLongLong();
+        expectEq(checkRows.first()[3].toLongLong(), count, "storm: no duplicate LOCALID");
+        expectEq(last - first + 1, count, "storm: LOCALID contiguous");
+    }
 }
 
 QString utf8Text(const char *text)
@@ -1464,6 +1578,7 @@ int main(int argc, char *argv[])
 
     QProcess scada;
     scada.setProcessChannelMode(QProcess::MergedChannels);
+    arp::core::prepareGracefulStop(&scada);
     scada.start(paths.scada, QStringList()
                                  << QStringLiteral("--instance") << instance
                                  << QStringLiteral("--db-config") << iniPath);
@@ -1516,6 +1631,10 @@ int main(int argc, char *argv[])
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioSpool(front, &verifier, &scada, paths, iniPath, instance, spoolPath, yxId);
+    }
+    if (g_clock.elapsed() < kBudgetMs) {
+        scenarioSpoolDedupAndStorm(front, &verifier, &scada, paths, iniPath, instance, spoolPath,
+                                   yxId);
     }
     // arp_scada 缺省把人工点的本机记录放在数据库配置文件旁边。
     const QString manualPath

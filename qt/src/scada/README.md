@@ -149,7 +149,7 @@ HTLOCALID 的 COSID、SOEID、OVERLIMITID、OPERATIONID 分别是四类事件的
   遥信 YXSIGNALNAME，遥脉为空），`CTRLTYPE` 是 100 加点表类型（101 遥测、102 遥信、103 遥脉，与遥控的 0 到 7 不重叠），
   `OPERTYPE` 是动作，`OPERVALUE` 是操作后断面上的值（被拒绝时是命令里的值），`STARTTIME` 操作时刻，`OPERATORNAME` 操作人，
   `OPERATIONMSG` 记操作前断面上的值（「旧值 12.5」，原来没有时「原来没有实时值」），`OPERATIONRESULT` 是「成功」或拒绝原因，
-  重启后自动取消时是「重启后取消」（没有操作人）。序号与遥控共用 OPERATIONID。CTRLTYPE 的取值 NS3000 原来怎么记未知，**待现场确认**。
+  重启后自动取消时是「重启后取消」（没有操作人）。序号列为 `HTOPERATIONLOG.LOCALID`，与遥控共用 `HTLOCALID.OPERATIONID`。CTRLTYPE 的取值 NS3000 原来怎么记未知，**待现场确认**。
 - 本机配置（库里没有对应的列）：`arp_scada --local-config <ini>`，`[manual]` 节：
 
   | 键 | 缺省 | 含义 |

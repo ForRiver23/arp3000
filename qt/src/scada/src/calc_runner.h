@@ -15,6 +15,9 @@
 #include <QString>
 #include <QtGlobal>
 
+#include <cstdint>
+#include <vector>
+
 namespace arp {
 namespace scada {
 
@@ -86,10 +89,19 @@ private:
         qint64 status = 0;
     };
 
+    struct CachedPoint {
+        bool present = false;
+        calc::PointValue value;
+    };
+
     typedef QPair<int, qint64> PointKey;
 
     // 按当前顺序算一遍；write 为假时只算不写（prime 用）。
     void evaluateAll(qint64 nowMs, bool write);
+    // 每轮开始前把已知输入点整批读进本轮缓存，避免逐点跨进程加锁。
+    void prefetchInputs();
+    void cacheWrittenPoint(calc::PointType pointType, qint64 pointId, double value, qint64 status);
+    bool readDirect(calc::PointType type, qint64 id, calc::PointValue *out) const;
     void writeTargets(qint64 calcId, const calc::Value &value, qint64 nowMs);
     bool writePoint(calc::PointType pointType, qint64 pointId, double value, qint64 status,
                     qint64 nowMs);
@@ -108,6 +120,16 @@ private:
     QHash<qint64, QSet<qint64>> m_dependencies;
     QHash<qint64, QList<QPair<calc::PointType, qint64>>> m_targets;
     QHash<PointKey, Written> m_written;
+    // 表达式读到过的断面点号，供每轮开始前整批读取。
+    QSet<qint64> m_analogInputSet;
+    QSet<qint64> m_digitalInputSet;
+    QSet<qint64> m_powerInputSet;
+    std::vector<std::int64_t> m_analogInputIds;
+    std::vector<std::int64_t> m_digitalInputIds;
+    std::vector<std::int64_t> m_powerInputIds;
+    QHash<qint64, CachedPoint> m_cycleAnalog;
+    QHash<qint64, CachedPoint> m_cycleDigital;
+    QHash<qint64, CachedPoint> m_cyclePower;
     qint64 m_cycle;
     // 这一轮正在算的计算量；不在一轮里时 m_evaluating 为假。
     bool m_evaluating;

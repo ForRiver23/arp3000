@@ -116,8 +116,15 @@ private:
     qint64 m_seqSavedSoe;
     qint64 m_seqSavedLimit;
     qint64 m_seqSavedOper;
+    // 启动或升主时库里四张事件表已有的最大 LOCALID，供落地文件去重。
+    qint64 m_dbMaxCos;
+    qint64 m_dbMaxSoe;
+    qint64 m_dbMaxLimit;
+    qint64 m_dbMaxOper;
     qint64 m_lastRetryMs;
     bool m_dbOk;
+    // 待写缓冲自上次落盘以来有改动时才重写落地文件，避免断库期间每 20 毫秒反复写盘。
+    bool m_spoolDirty;
     // 未确认的变位：遥信点 YXSIGNALID 到它最近一条 HTCOSLOG 行的 LOCALID。
     QHash<qint64, qint64> m_unacked;
     // 人工置数与封锁的点。人工期间收到的现场值只记在这里。

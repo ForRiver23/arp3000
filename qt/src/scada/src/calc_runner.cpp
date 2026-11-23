@@ -127,62 +127,85 @@ void CalcRunner::runCycle(qint64 nowMs)
     evaluateAll(nowMs, true);
 }
 
-void CalcRunner::evaluateAll(qint64 nowMs, bool write)
+void CalcRunner::prefetchInputs()
 {
-    if (m_orderDirty) {
-        m_orderDirty = false;
-        rebuildOrder();
-        if (m_newDependency) {
-            m_newDependency = false;
-            m_reorders += 1;
+    m_cycleAnalog.clear();
+    m_cycleDigital.clear();
+    m_cyclePower.clear();
+    if (!m_analogInputIds.empty()) {
+        std::vector<rtdb::AnalogValue> values;
+        std::vector<bool> found;
+        m_realtime->readYcBatch(m_analogInputIds, &values, &found);
+        m_cycleAnalog.reserve(static_cast<int>(m_analogInputIds.size()));
+        for (std::size_t i = 0; i < m_analogInputIds.size() && i < found.size(); ++i) {
+            CachedPoint cached;
+            cached.present = found[i];
+            if (found[i]) {
+                cached.value.value = values[i].REALVALUE;
+                cached.value.quality = values[i].STATUS;
+                cached.value.usable = !quality::blocksValue(values[i].STATUS);
+            }
+            m_cycleAnalog.insert(m_analogInputIds[i], cached);
         }
     }
-    m_cycle += 1;
-    m_evaluating = true;
-    for (int i = 0; i < m_order.size(); ++i) {
-        const qint64 calcId = m_order.at(i);
-        m_current = calcId;
-        Result &slot = m_results[calcId];
-        slot.value = m_program.evaluateCalculation(calcId);
-        slot.cycle = m_cycle;
-        if (write) {
-            writeTargets(calcId, slot.value, nowMs);
+    if (!m_digitalInputIds.empty()) {
+        std::vector<rtdb::DigitalValue> values;
+        std::vector<bool> found;
+        m_realtime->readYxBatch(m_digitalInputIds, &values, &found);
+        m_cycleDigital.reserve(static_cast<int>(m_digitalInputIds.size()));
+        for (std::size_t i = 0; i < m_digitalInputIds.size() && i < found.size(); ++i) {
+            CachedPoint cached;
+            cached.present = found[i];
+            if (found[i]) {
+                cached.value.value = values[i].REALVALUE;
+                cached.value.quality = values[i].STATUS;
+                cached.value.usable = !quality::blocksValue(values[i].STATUS);
+            }
+            m_cycleDigital.insert(m_digitalInputIds[i], cached);
         }
     }
-    m_evaluating = false;
-}
-
-void CalcRunner::prime()
-{
-    // 上一轮结果取目标点断面上的值：目标点就是这个计算量上次写出的结果（主机同步过来的也是）。
-    // cycle 记成当前轮，下一轮 runCycle 时它就是「上一轮」的值。
-    for (auto it = m_targets.constBegin(); it != m_targets.constEnd(); ++it) {
-        if (it.value().isEmpty()) {
-            continue;
-        }
-        calc::PointValue image;
-        if (readPoint(it.value().first().first, it.value().first().second, &image)
-            && image.usable) {
-            Result seeded;
-            seeded.value = calc::Value::makeNumber(image.value);
-            seeded.cycle = m_cycle;
-            m_results.insert(it.key(), seeded);
+    if (!m_powerInputIds.empty()) {
+        std::vector<rtdb::PowerValue> values;
+        std::vector<bool> found;
+        m_realtime->readPowerBatch(m_powerInputIds, &values, &found);
+        m_cyclePower.reserve(static_cast<int>(m_powerInputIds.size()));
+        for (std::size_t i = 0; i < m_powerInputIds.size() && i < found.size(); ++i) {
+            CachedPoint cached;
+            cached.present = found[i];
+            if (found[i]) {
+                cached.value.value = values[i].REALVALUE;
+                cached.value.quality = values[i].STATUS;
+                cached.value.usable = !quality::blocksValue(values[i].STATUS);
+            }
+            m_cyclePower.insert(m_powerInputIds[i], cached);
         }
     }
-    // 空算一轮只为记下依赖、排好顺序；算出的结果不留，轮数也退回去，免得自引用的计算量多走一步。
-    const QHash<qint64, Result> seeded = m_results;
-    const qint64 cycle = m_cycle;
-    evaluateAll(0, false);
-    m_results = seeded;
-    m_cycle = cycle;
 }
 
-void CalcRunner::forgetWritten()
+void CalcRunner::cacheWrittenPoint(calc::PointType pointType, qint64 pointId, double value,
+                                   qint64 status)
 {
-    m_written.clear();
+    CachedPoint cached;
+    cached.present = true;
+    cached.value.value = value;
+    cached.value.quality = status;
+    cached.value.usable = !quality::blocksValue(status);
+    if (pointType == calc::PointType::Analog) {
+        if (m_analogInputSet.contains(pointId)) {
+            m_cycleAnalog.insert(pointId, cached);
+        }
+    } else if (pointType == calc::PointType::Digital) {
+        if (m_digitalInputSet.contains(pointId)) {
+            m_cycleDigital.insert(pointId, cached);
+        }
+    } else if (pointType == calc::PointType::Accumulator) {
+        if (m_powerInputSet.contains(pointId)) {
+            m_cyclePower.insert(pointId, cached);
+        }
+    }
 }
 
-bool CalcRunner::readPoint(calc::PointType type, qint64 id, calc::PointValue *out)
+bool CalcRunner::readDirect(calc::PointType type, qint64 id, calc::PointValue *out) const
 {
     switch (type) {
     case calc::PointType::Analog: {
@@ -217,6 +240,183 @@ bool CalcRunner::readPoint(calc::PointType type, qint64 id, calc::PointValue *ou
     }
     case calc::PointType::Calculation:
         break;
+    }
+    return false;
+}
+
+void CalcRunner::evaluateAll(qint64 nowMs, bool write)
+{
+    if (m_orderDirty) {
+        m_orderDirty = false;
+        rebuildOrder();
+        if (m_newDependency) {
+            m_newDependency = false;
+            m_reorders += 1;
+        }
+    }
+    prefetchInputs();
+    m_cycle += 1;
+    m_evaluating = true;
+    for (int i = 0; i < m_order.size(); ++i) {
+        const qint64 calcId = m_order.at(i);
+        m_current = calcId;
+        Result &slot = m_results[calcId];
+        slot.value = m_program.evaluateCalculation(calcId);
+        slot.cycle = m_cycle;
+        if (write) {
+            writeTargets(calcId, slot.value, nowMs);
+        }
+    }
+    m_evaluating = false;
+}
+
+void CalcRunner::prime()
+{
+    // 上一轮结果取目标点断面上的值：目标点就是这个计算量上次写出的结果（主机同步过来的也是）。
+    // 先把所有目标点成批读出来，避免万点级启动时逐点加锁。
+    std::vector<std::int64_t> analogIds;
+    std::vector<std::int64_t> digitalIds;
+    std::vector<std::int64_t> powerIds;
+    for (auto it = m_targets.constBegin(); it != m_targets.constEnd(); ++it) {
+        if (it.value().isEmpty()) {
+            continue;
+        }
+        const calc::PointType type = it.value().first().first;
+        const qint64 id = it.value().first().second;
+        if (type == calc::PointType::Analog) {
+            analogIds.push_back(id);
+        } else if (type == calc::PointType::Digital) {
+            digitalIds.push_back(id);
+        } else if (type == calc::PointType::Accumulator) {
+            powerIds.push_back(id);
+        }
+    }
+    QHash<qint64, calc::PointValue> seededAnalogs;
+    if (!analogIds.empty()) {
+        std::vector<rtdb::AnalogValue> values;
+        std::vector<bool> found;
+        m_realtime->readYcBatch(analogIds, &values, &found);
+        for (std::size_t i = 0; i < analogIds.size() && i < found.size(); ++i) {
+            if (found[i] && !quality::blocksValue(values[i].STATUS)) {
+                calc::PointValue pv;
+                pv.value = values[i].REALVALUE;
+                pv.quality = values[i].STATUS;
+                pv.usable = true;
+                seededAnalogs.insert(analogIds[i], pv);
+            }
+        }
+    }
+    QHash<qint64, calc::PointValue> seededDigitals;
+    if (!digitalIds.empty()) {
+        std::vector<rtdb::DigitalValue> values;
+        std::vector<bool> found;
+        m_realtime->readYxBatch(digitalIds, &values, &found);
+        for (std::size_t i = 0; i < digitalIds.size() && i < found.size(); ++i) {
+            if (found[i] && !quality::blocksValue(values[i].STATUS)) {
+                calc::PointValue pv;
+                pv.value = values[i].REALVALUE;
+                pv.quality = values[i].STATUS;
+                pv.usable = true;
+                seededDigitals.insert(digitalIds[i], pv);
+            }
+        }
+    }
+    QHash<qint64, calc::PointValue> seededPowers;
+    if (!powerIds.empty()) {
+        std::vector<rtdb::PowerValue> values;
+        std::vector<bool> found;
+        m_realtime->readPowerBatch(powerIds, &values, &found);
+        for (std::size_t i = 0; i < powerIds.size() && i < found.size(); ++i) {
+            if (found[i] && !quality::blocksValue(values[i].STATUS)) {
+                calc::PointValue pv;
+                pv.value = values[i].REALVALUE;
+                pv.quality = values[i].STATUS;
+                pv.usable = true;
+                seededPowers.insert(powerIds[i], pv);
+            }
+        }
+    }
+    for (auto it = m_targets.constBegin(); it != m_targets.constEnd(); ++it) {
+        if (it.value().isEmpty()) {
+            continue;
+        }
+        const calc::PointType type = it.value().first().first;
+        const qint64 id = it.value().first().second;
+        const QHash<qint64, calc::PointValue> *table = nullptr;
+        if (type == calc::PointType::Analog) {
+            table = &seededAnalogs;
+        } else if (type == calc::PointType::Digital) {
+            table = &seededDigitals;
+        } else if (type == calc::PointType::Accumulator) {
+            table = &seededPowers;
+        }
+        if (table != nullptr) {
+            auto foundIt = table->constFind(id);
+            if (foundIt != table->constEnd()) {
+                Result seeded;
+                seeded.value = calc::Value::makeNumber(foundIt.value().value);
+                seeded.cycle = m_cycle;
+                m_results.insert(it.key(), seeded);
+            }
+        }
+    }
+    // 空算一轮只为记下依赖、排好顺序和发现输入点集；算出的结果不留，轮数也退回去，免得自引用的计算量多走一步。
+    const QHash<qint64, Result> seeded = m_results;
+    const qint64 cycle = m_cycle;
+    evaluateAll(0, false);
+    m_results = seeded;
+    m_cycle = cycle;
+}
+
+void CalcRunner::forgetWritten()
+{
+    m_written.clear();
+}
+
+bool CalcRunner::readPoint(calc::PointType type, qint64 id, calc::PointValue *out)
+{
+    if (type != calc::PointType::Calculation) {
+        if (m_evaluating) {
+            QHash<qint64, CachedPoint> *cache = nullptr;
+            QSet<qint64> *knownSet = nullptr;
+            std::vector<std::int64_t> *knownIds = nullptr;
+            if (type == calc::PointType::Analog) {
+                cache = &m_cycleAnalog;
+                knownSet = &m_analogInputSet;
+                knownIds = &m_analogInputIds;
+            } else if (type == calc::PointType::Digital) {
+                cache = &m_cycleDigital;
+                knownSet = &m_digitalInputSet;
+                knownIds = &m_digitalInputIds;
+            } else if (type == calc::PointType::Accumulator) {
+                cache = &m_cyclePower;
+                knownSet = &m_powerInputSet;
+                knownIds = &m_powerInputIds;
+            }
+            if (cache != nullptr) {
+                QHash<qint64, CachedPoint>::const_iterator hit = cache->constFind(id);
+                if (hit != cache->constEnd()) {
+                    if (!hit.value().present) {
+                        return false;
+                    }
+                    *out = hit.value().value;
+                    return true;
+                }
+                CachedPoint fresh;
+                fresh.present = readDirect(type, id, &fresh.value);
+                cache->insert(id, fresh);
+                if (!knownSet->contains(id)) {
+                    knownSet->insert(id);
+                    knownIds->push_back(id);
+                }
+                if (!fresh.present) {
+                    return false;
+                }
+                *out = fresh.value;
+                return true;
+            }
+        }
+        return readDirect(type, id, out);
     }
     QHash<qint64, Result>::const_iterator it = m_results.constFind(id);
     const bool stale = it == m_results.constEnd() || it.value().cycle != m_cycle;
@@ -307,6 +507,7 @@ void CalcRunner::writeTargets(qint64 calcId, const calc::Value &value, qint64 no
             continue;
         }
         if (writePoint(pointType, pointId, number, status, nowMs)) {
+            cacheWrittenPoint(pointType, pointId, number, status);
             Written written;
             written.value = number;
             written.status = status;

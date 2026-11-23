@@ -230,6 +230,11 @@ int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **o
             setError(state, QString::fromUtf8("设置会话的 ANSI_QUOTES 失败: ") + err, password);
             return ARP_DB_ERR_OPEN;
         }
+    } else if (state->driverTag == QLatin1String("sqlite")) {
+        // 多进程同时访问本地 SQLite（例如 scada 写事件、查询方读表或崩后热日志恢复）时，
+        // 留出短暂等锁窗口，避免瞬时碰撞立刻报 database is locked；长独占锁仍会很快返回失败。
+        QSqlQuery busy(db);
+        busy.exec(QStringLiteral("PRAGMA busy_timeout = 200"));
     }
 
     ConnectionState *conn = 0;

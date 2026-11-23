@@ -168,8 +168,13 @@ ScadaProcess::ScadaProcess(const ScadaOptions &options)
     , m_seqSavedSoe(0)
     , m_seqSavedLimit(0)
     , m_seqSavedOper(0)
+    , m_dbMaxCos(0)
+    , m_dbMaxSoe(0)
+    , m_dbMaxLimit(0)
+    , m_dbMaxOper(0)
     , m_lastRetryMs(0)
     , m_dbOk(true)
+    , m_spoolDirty(false)
     , m_manualDirty(false)
     , m_manualSavedMs(0)
     , m_nodeRole(-1)
@@ -309,6 +314,10 @@ bool ScadaProcess::seedSequences(QString *error)
         return false;
     }
     // 由备升主时再调一次：内存里的序号（还没写进库的事件）也不能倒退。
+    m_dbMaxCos = maxCos;
+    m_dbMaxSoe = maxSoe;
+    m_dbMaxLimit = maxLimit;
+    m_dbMaxOper = maxOper;
     m_seqCos = std::max(m_seqCos, std::max(seed.values[0], maxCos));
     m_seqSoe = std::max(m_seqSoe, std::max(seed.values[1], maxSoe));
     m_seqLimit = std::max(m_seqLimit, std::max(seed.values[2], maxLimit));
@@ -742,6 +751,7 @@ void ScadaProcess::pumpAcks()
                                                  static_cast<int>(end - ack.ackPerson));
         // 按点确认库里所有未确认的变位行（备机、刚升主的主机也按同一规则，不依赖内存里记的行）。
         m_store.addAck(yxId, person);
+        m_spoolDirty = true;
         m_unacked.remove(yxId);
         // 清未确认标志，断面上的值与品质保持不变。
         rtdb::DigitalValue current;
@@ -1212,14 +1222,17 @@ void ScadaProcess::recordEvents(const ScadaEvents &events)
 {
     for (const HtCosLog &row : events.cos) {
         m_store.addCos(row);
+        m_spoolDirty = true;
         trackSequence(row.LOCALID, &m_seqCos);
     }
     for (const HtSoeLog &row : events.soe) {
         m_store.addSoe(row);
+        m_spoolDirty = true;
         trackSequence(row.LOCALID, &m_seqSoe);
     }
     for (const HtBreakLimitLog &row : events.limits) {
         m_store.addLimit(row);
+        m_spoolDirty = true;
         trackSequence(row.LOCALID, &m_seqLimit);
     }
     for (const HtOperationLog &row : events.controls) {
@@ -1236,6 +1249,7 @@ void ScadaProcess::recordOperation(const HtOperationLog &log)
         return;
     }
     m_store.addOperation(log);
+    m_spoolDirty = true;
     trackSequence(log.LOCALID, &m_seqOper);
 }
 
@@ -1274,7 +1288,15 @@ bool ScadaProcess::loadSpool(QString *error)
     m_seqSoe = std::max(m_seqSoe, sequences[QStringLiteral("soe")].toString().toLongLong());
     m_seqLimit = std::max(m_seqLimit, sequences[QStringLiteral("limit")].toString().toLongLong());
     m_seqOper = std::max(m_seqOper, sequences[QStringLiteral("oper")].toString().toLongLong());
-    m_store.prepend(statements);
+    // 上次进程可能在提交成功与删除落地文件之间被强杀：跳过库里已有该 LOCALID 的 INSERT，避免重放撞主键卡住。
+    ScadaEventStore::filterCommitted(&statements, m_dbMaxCos, m_dbMaxSoe, m_dbMaxLimit,
+                                     m_dbMaxOper);
+    if (!statements.isEmpty()) {
+        m_store.prepend(statements);
+        m_spoolDirty = true;
+    } else {
+        removeSpool();
+    }
     m_runtime.setSequences(m_seqCos, m_seqSoe, m_seqLimit, m_seqOper);
     return true;
 }
@@ -1312,6 +1334,7 @@ void ScadaProcess::flushEvents()
     if (m_seqCos != m_seqSavedCos || m_seqSoe != m_seqSavedSoe
         || m_seqLimit != m_seqSavedLimit || m_seqOper != m_seqSavedOper) {
         m_store.addSequences(m_seqCos, m_seqSoe, m_seqLimit, m_seqOper);
+        m_spoolDirty = true;
         m_seqSavedCos = m_seqCos;
         m_seqSavedSoe = m_seqSoe;
         m_seqSavedLimit = m_seqLimit;
@@ -1319,10 +1342,27 @@ void ScadaProcess::flushEvents()
     }
     if (m_store.pending() == 0) {
         removeSpool();
+        m_spoolDirty = false;
         return;
     }
     // 先落地再写库：写库途中进程被强制结束，事件仍在文件里，下次启动补写。
-    writeSpool();
+    // 只在缓冲有变动时重写落地文件，避免断库期间每轮都反复重写整个文件。
+    if (m_spoolDirty) {
+        writeSpool();
+        m_spoolDirty = false;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!m_dbOk) {
+        if (now - m_lastRetryMs < kReconnectIntervalMs) {
+            return;
+        }
+        m_lastRetryMs = now;
+        QString reconnectError;
+        if (!connectDb(&reconnectError)) {
+            return;
+        }
+    }
+    const int beforePending = m_store.pending();
     QString error;
     if (m_store.flush(&m_db, &error)) {
         m_dbOk = true;
@@ -1331,22 +1371,20 @@ void ScadaProcess::flushEvents()
         } else {
             writeSpool();
         }
+        m_spoolDirty = false;
         return;
     }
-    // 部分成功时已写入库的语句要从落地文件里去掉，否则补写会重复插入。
-    writeSpool();
+    // 部分批次成功时已写入库的语句要从落地文件里去掉，减少重启补写量。
+    if (m_store.pending() < beforePending) {
+        writeSpool();
+        m_spoolDirty = false;
+    }
     if (m_dbOk) {
         std::fprintf(stderr, "arp_scada: database write failed, events kept in memory: %s\n",
                      utf8(error).c_str());
     }
     m_dbOk = false;
-    // 库断开时每秒重连一次。重连成功后，缓冲里的事件从断点继续写，不丢。
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (now - m_lastRetryMs >= kReconnectIntervalMs) {
-        m_lastRetryMs = now;
-        QString reconnectError;
-        connectDb(&reconnectError);
-    }
+    m_lastRetryMs = QDateTime::currentMSecsSinceEpoch();
 }
 
 }  // namespace scada

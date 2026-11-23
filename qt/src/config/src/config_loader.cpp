@@ -8,6 +8,7 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <cstddef>
 
@@ -68,14 +69,49 @@ QString typeError(const char *table,
              text);
 }
 
+/* 一张表所有列名的共享 QString，避免 10 万行装载时每个 NULL 单元格单独分配字符串。 */
+struct ColumnNameCache {
+    QVector<QString> ints;
+    QVector<QString> reals;
+    QVector<QString> texts;
+    QVector<QString> times;
+    QVector<QString> blobs;
+};
+
 template <typename Row>
-bool decodeInts(const TableSpec<Row> &spec, const DbRow &row, const QString &keyValue,
-                ConfigRow<Row> *out, QString *error) {
+ColumnNameCache makeColumnNames(const TableSpec<Row> &spec) {
+    ColumnNameCache cache;
+    cache.ints.reserve(static_cast<int>(spec.ints.size()));
+    for (std::size_t i = 0; i < spec.ints.size(); ++i) {
+        cache.ints.append(QString::fromLatin1(spec.ints[i].name));
+    }
+    cache.reals.reserve(static_cast<int>(spec.reals.size()));
+    for (std::size_t i = 0; i < spec.reals.size(); ++i) {
+        cache.reals.append(QString::fromLatin1(spec.reals[i].name));
+    }
+    cache.texts.reserve(static_cast<int>(spec.texts.size()));
+    for (std::size_t i = 0; i < spec.texts.size(); ++i) {
+        cache.texts.append(QString::fromLatin1(spec.texts[i].name));
+    }
+    cache.times.reserve(static_cast<int>(spec.times.size()));
+    for (std::size_t i = 0; i < spec.times.size(); ++i) {
+        cache.times.append(QString::fromLatin1(spec.times[i].name));
+    }
+    cache.blobs.reserve(static_cast<int>(spec.blobs.size()));
+    for (std::size_t i = 0; i < spec.blobs.size(); ++i) {
+        cache.blobs.append(QString::fromLatin1(spec.blobs[i].name));
+    }
+    return cache;
+}
+
+template <typename Row>
+bool decodeInts(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
+                const QString &keyValue, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.ints.size(); ++i) {
         const IntColumn<Row> &column = spec.ints[i];
         const DbValue &cell = row.at(static_cast<int>(i));
         if (cell.isNull()) {
-            out->nullColumns << QString::fromLatin1(column.name);
+            out->nullColumns << names.ints.at(static_cast<int>(i));
             continue;
         }
         qint64 value = 0;
@@ -90,13 +126,13 @@ bool decodeInts(const TableSpec<Row> &spec, const DbRow &row, const QString &key
 }
 
 template <typename Row>
-bool decodeReals(const TableSpec<Row> &spec, const DbRow &row, const QString &keyValue,
-                 int offset, ConfigRow<Row> *out, QString *error) {
+bool decodeReals(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
+                 const QString &keyValue, int offset, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.reals.size(); ++i) {
         const RealColumn<Row> &column = spec.reals[i];
         const DbValue &cell = row.at(offset + static_cast<int>(i));
         if (cell.isNull()) {
-            out->nullColumns << QString::fromLatin1(column.name);
+            out->nullColumns << names.reals.at(static_cast<int>(i));
             continue;
         }
         double value = 0.0;
@@ -111,12 +147,13 @@ bool decodeReals(const TableSpec<Row> &spec, const DbRow &row, const QString &ke
 }
 
 template <typename Row>
-void decodeTexts(const TableSpec<Row> &spec, const DbRow &row, int offset, ConfigRow<Row> *out) {
+void decodeTexts(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
+                 int offset, ConfigRow<Row> *out) {
     for (std::size_t i = 0; i < spec.texts.size(); ++i) {
         const TextColumn<Row> &column = spec.texts[i];
         const DbValue &cell = row.at(offset + static_cast<int>(i));
         if (cell.isNull()) {
-            out->nullColumns << QString::fromLatin1(column.name);
+            out->nullColumns << names.texts.at(static_cast<int>(i));
             continue;
         }
         (out->row).*(column.field) = cell.text();
@@ -124,13 +161,13 @@ void decodeTexts(const TableSpec<Row> &spec, const DbRow &row, int offset, Confi
 }
 
 template <typename Row>
-bool decodeTimes(const TableSpec<Row> &spec, const DbRow &row, const QString &keyValue,
-                 int offset, ConfigRow<Row> *out, QString *error) {
+bool decodeTimes(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
+                 const QString &keyValue, int offset, ConfigRow<Row> *out, QString *error) {
     for (std::size_t i = 0; i < spec.times.size(); ++i) {
         const TimeColumn<Row> &column = spec.times[i];
         const DbValue &cell = row.at(offset + static_cast<int>(i));
         if (cell.isNull()) {
-            out->nullColumns << QString::fromLatin1(column.name);
+            out->nullColumns << names.times.at(static_cast<int>(i));
             continue;
         }
         QDateTime value;
@@ -144,40 +181,79 @@ bool decodeTimes(const TableSpec<Row> &spec, const DbRow &row, const QString &ke
     return true;
 }
 
-/* 二进制列按原始字节取出，空二进制与 NULL 不同。 */
+/* 二进制列按原始字节取出，空二进制与 NULL 不同；SQLite 里文本字面量写进 BLOB 列时取其 UTF-8 字节。 */
 template <typename Row>
-void decodeBlobs(const TableSpec<Row> &spec, const DbRow &row, int offset, ConfigRow<Row> *out) {
+void decodeBlobs(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
+                 int offset, ConfigRow<Row> *out) {
     for (std::size_t i = 0; i < spec.blobs.size(); ++i) {
         const BlobColumn<Row> &column = spec.blobs[i];
         const DbValue &cell = row.at(offset + static_cast<int>(i));
         if (cell.isNull()) {
-            out->nullColumns << QString::fromLatin1(column.name);
+            out->nullColumns << names.blobs.at(static_cast<int>(i));
             continue;
         }
-        (out->row).*(column.field) = cell.bytes();
+        (out->row).*(column.field) = cell.data;
     }
 }
 
 template <typename Row>
-bool decodeRow(const TableSpec<Row> &spec, const DbRow &row, ConfigRow<Row> *out, QString *error) {
+bool decodeRow(const TableSpec<Row> &spec, const ColumnNameCache &names, const DbRow &row,
+               ConfigRow<Row> *out, QString *error) {
     const QString keyValue = keyText(spec, row);
     const int realOffset = static_cast<int>(spec.ints.size());
     const int textOffset = realOffset + static_cast<int>(spec.reals.size());
     const int timeOffset = textOffset + static_cast<int>(spec.texts.size());
     const int blobOffset = timeOffset + static_cast<int>(spec.times.size());
-    if (!decodeInts(spec, row, keyValue, out, error)
-        || !decodeReals(spec, row, keyValue, realOffset, out, error)) {
+    if (!decodeInts(spec, names, row, keyValue, out, error)
+        || !decodeReals(spec, names, row, keyValue, realOffset, out, error)) {
         return false;
     }
-    decodeTexts(spec, row, textOffset, out);
-    if (!decodeTimes(spec, row, keyValue, timeOffset, out, error)) {
+    decodeTexts(spec, names, row, textOffset, out);
+    if (!decodeTimes(spec, names, row, keyValue, timeOffset, out, error)) {
         return false;
     }
-    decodeBlobs(spec, row, blobOffset, out);
+    decodeBlobs(spec, names, row, blobOffset, out);
     return true;
 }
 
-/* 读一张表：按主键升序，逐行解码。版本 2 的驱动是必需的。 */
+template <typename Row>
+class TableDecodeSink : public arp::db::DbRowSink {
+public:
+    TableDecodeSink(const TableSpec<Row> &spec, const ColumnNameCache &names,
+                    QList<ConfigRow<Row>> *out)
+        : m_spec(spec)
+        , m_names(names)
+        , m_out(out)
+        , m_ok(true) {
+    }
+
+    bool onRow(const DbRow &row) override {
+        ConfigRow<Row> item;
+        if (!decodeRow(m_spec, m_names, row, &item, &m_error)) {
+            m_ok = false;
+            return false;
+        }
+        m_out->append(item);
+        return true;
+    }
+
+    bool ok() const {
+        return m_ok;
+    }
+
+    const QString &error() const {
+        return m_error;
+    }
+
+private:
+    const TableSpec<Row> &m_spec;
+    const ColumnNameCache &m_names;
+    QList<ConfigRow<Row>> *m_out;
+    QString m_error;
+    bool m_ok;
+};
+
+/* 读一张表：按主键升序，通过 queryEach 逐行流式解码，避免把整张原始结果表同时缓存在内存里。 */
 template <typename Row>
 bool loadTable(arp::db::Database &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>> *out,
                QString *error) {
@@ -187,17 +263,17 @@ bool loadTable(arp::db::Database &db, const TableSpec<Row> &spec, QList<ConfigRo
                             .arg(spec.selectColumns().join(QLatin1String(", ")),
                                  table,
                                  QString::fromLatin1(spec.keyName));
-    QList<DbRow> rows;
-    if (!db.queryRows(sql, QList<DbParam>(), &rows, error)) {
+    const ColumnNameCache names = makeColumnNames(spec);
+    TableDecodeSink<Row> sink(spec, names, out);
+    if (!db.queryEach(sql, QList<DbParam>(), &sink, error)) {
         *error = QString::fromUtf8("装载 %1 失败: %2").arg(table, *error);
         return false;
     }
-    for (int i = 0; i < rows.size(); ++i) {
-        ConfigRow<Row> item;
-        if (!decodeRow(spec, rows.at(i), &item, error)) {
-            return false;
+    if (!sink.ok()) {
+        if (error != nullptr) {
+            *error = sink.error();
         }
-        out->append(item);
+        return false;
     }
     return true;
 }

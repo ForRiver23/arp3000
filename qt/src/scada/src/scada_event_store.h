@@ -44,6 +44,10 @@ public:
     // 缓冲与 JSON 互转，供落地到本机文件。参数的种类与取值都保留，恢复后语义不变。
     QJsonArray toJson() const;
     static bool fromJson(const QJsonArray &array, QList<Statement> *out);
+    // 崩溃恢复去重：删掉落地文件里已经写入库的事件 INSERT（LOCALID 不大于该表当前最大序号），
+    // 防止进程在提交成功与删除落地文件之间被强杀后，重启补写撞主键永久卡死。返回跳过的条数。
+    static int filterCommitted(QList<Statement> *statements, qint64 maxCos, qint64 maxSoe,
+                               qint64 maxLimit, qint64 maxOper);
 
     // DATETIME 列的绑定值：本地时间，文本格式 yyyy-MM-dd HH:mm:ss.zzz，毫秒保留在文本里。
     static arp::DbParam dateTime(qint64 epochMs);

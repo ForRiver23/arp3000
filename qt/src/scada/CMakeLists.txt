@@ -14,6 +14,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Qt5 REQUIRED COMPONENTS Core)
 
+# 仅头文件目标：供只需要品质位定义（arp/scada/quality.h）的模块使用，不必链接整个运行库。
+add_library(arp_scada_quality INTERFACE)
+target_include_directories(arp_scada_quality INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+)
+target_link_libraries(arp_scada_quality INTERFACE Qt5::Core)
+
 add_library(arp_scada_run
   src/runtime.cpp
   src/manual_overrides.cpp
@@ -78,8 +85,8 @@ add_executable(arp_rtcalc
   src/expression_syntax.h
 )
 target_include_directories(arp_rtcalc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(arp_rtcalc PRIVATE arp_scada_run arp_calc arp_db arp_rtdb arp_operate_modify
-  Qt5::Core)
+target_link_libraries(arp_rtcalc PRIVATE arp_scada_run arp_calc arp_config arp_db arp_rtdb
+  arp_operate_modify Qt5::Core)
 arp_target_defaults(arp_rtcalc)
 
 # 端到端自检：临时 SQLite 库 + 宿主 + arp_scada 子进程。驱动、宿主和脚本路径由 CTest 传入。
@@ -87,7 +94,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   enable_testing()
   add_executable(arp_scada_process_check tests/process_check.cpp)
   target_include_directories(arp_scada_process_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-  target_link_libraries(arp_scada_process_check PRIVATE arp_db arp_rtdb Qt5::Core)
+  target_link_libraries(arp_scada_process_check PRIVATE arp_db arp_rtdb arp_core_runtime Qt5::Core)
   arp_target_defaults(arp_scada_process_check)
   add_dependencies(arp_scada_process_check arp_scada arp_rtdbmng arp_db_sqlite)
   add_test(NAME scada_process COMMAND arp_scada_process_check

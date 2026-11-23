@@ -1,13 +1,14 @@
 #include "scada_config_source.h"
 
 #include "arp/config/config_loader.h"
-#include "arp/config/config_snapshot.h"
+#include "arp/config/config_row.h"
 #include "arp/scada/records.h"
 #include "arp/scada/runtime.h"
 
 #include "arp/db/database.h"
 
 #include <QSet>
+#include <QVector>
 
 namespace arp {
 namespace scada {
@@ -147,11 +148,11 @@ RtControl toControl(const config::ConfigRow<arp::RTCONTROL> &source)
 // 系统参数：取是否有五防 ISWFEXIST、五防闭锁 WFLOCK、远方/就地闭锁 REMOTELOCALLOCK 与位置信号
 // REMOTELOCALYXID（第一行，空值按 0：没有、退出、没配），其余列仍用运行库的缺省值
 // （OPERTIMEOUT 15 秒、操作人与监护人按人机已核对）。
-SysInfo sysInfoOf(const config::ConfigSnapshot &snapshot)
+SysInfo sysInfoOf(const QList<config::ConfigRow<arp::SYSINFOTABLE>> &rows)
 {
     SysInfo info;
-    if (!snapshot.sysInfo.isEmpty()) {
-        const auto &sys = snapshot.sysInfo.first();
+    if (!rows.isEmpty()) {
+        const auto &sys = rows.first();
         if (!sys.isNull(QStringLiteral("ISWFEXIST"))) {
             info.ISWFEXIST = sys.row.ISWFEXIST;
         }
@@ -166,12 +167,6 @@ SysInfo sysInfoOf(const config::ConfigSnapshot &snapshot)
         }
     }
     return info;
-}
-
-bool loadSnapshot(arp::db::Database *db, config::ConfigSnapshot *snapshot, QString *error)
-{
-    const config::ConfigLoader loader;
-    return loader.load(*db, snapshot, error);
 }
 
 }  // namespace
@@ -192,20 +187,43 @@ bool ScadaConfigSource::load(arp::db::Database *db, ScadaRuntime *runtime, QStri
         }
         return false;
     }
-    config::ConfigSnapshot snapshot;
-    if (!loadSnapshot(db, &snapshot, error)) {
-        return false;
+    // 只装运行库实际用到的四张表，且逐张装载完立即释放临时 ConfigRow 列表，
+    // 避免整库装载与 ConfigRow::nullColumns 在 10 万点规模下推高常驻内存。
+    const config::ConfigLoader loader;
+    {
+        QList<config::ConfigRow<arp::RTANALOG>> rows;
+        if (!loader.loadAnalogs(*db, &rows, error)) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            runtime->setAnalog(toAnalog(rows.at(i)));
+        }
     }
-    for (const auto &analog : snapshot.analogs) {
-        runtime->setAnalog(toAnalog(analog));
+    {
+        QList<config::ConfigRow<arp::RTDIGITAL>> rows;
+        if (!loader.loadDigitals(*db, &rows, error)) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            runtime->setDigital(toDigital(rows.at(i)));
+        }
     }
-    for (const auto &digital : snapshot.digitals) {
-        runtime->setDigital(toDigital(digital));
+    {
+        QList<config::ConfigRow<arp::RTCONTROL>> rows;
+        if (!loader.loadControls(*db, &rows, error)) {
+            return false;
+        }
+        for (int i = 0; i < rows.size(); ++i) {
+            runtime->setControl(toControl(rows.at(i)));
+        }
     }
-    for (const auto &control : snapshot.controls) {
-        runtime->setControl(toControl(control));
+    {
+        QList<config::ConfigRow<arp::SYSINFOTABLE>> rows;
+        if (!loader.loadSysInfo(*db, &rows, error)) {
+            return false;
+        }
+        runtime->setSysInfo(sysInfoOf(rows));
     }
-    runtime->setSysInfo(sysInfoOf(snapshot));
     return true;
 }
 
@@ -218,14 +236,55 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         }
         return false;
     }
-    config::ConfigSnapshot snapshot;
-    if (!loadSnapshot(db, &snapshot, error)) {
-        return false;
+    // 先把四张表逐张转换成紧凑行结构再一次性提交给运行库：任何一张表读失败时运行库保持原样。
+    const config::ConfigLoader loader;
+    QVector<RtAnalog> analogRows;
+    {
+        QList<config::ConfigRow<arp::RTANALOG>> rows;
+        if (!loader.loadAnalogs(*db, &rows, error)) {
+            return false;
+        }
+        analogRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            analogRows.append(toAnalog(rows.at(i)));
+        }
     }
+    QVector<RtDigital> digitalRows;
+    {
+        QList<config::ConfigRow<arp::RTDIGITAL>> rows;
+        if (!loader.loadDigitals(*db, &rows, error)) {
+            return false;
+        }
+        digitalRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            digitalRows.append(toDigital(rows.at(i)));
+        }
+    }
+    QVector<RtControl> controlRows;
+    {
+        QList<config::ConfigRow<arp::RTCONTROL>> rows;
+        if (!loader.loadControls(*db, &rows, error)) {
+            return false;
+        }
+        controlRows.reserve(rows.size());
+        for (int i = 0; i < rows.size(); ++i) {
+            controlRows.append(toControl(rows.at(i)));
+        }
+    }
+    SysInfo sysInfo;
+    {
+        QList<config::ConfigRow<arp::SYSINFOTABLE>> rows;
+        if (!loader.loadSysInfo(*db, &rows, error)) {
+            return false;
+        }
+        sysInfo = sysInfoOf(rows);
+    }
+
     *report = ScadaReloadReport();
     QSet<qint64> analogs;
-    for (const auto &analog : snapshot.analogs) {
-        const RtAnalog row = toAnalog(analog);
+    analogs.reserve(analogRows.size());
+    for (int i = 0; i < analogRows.size(); ++i) {
+        const RtAnalog &row = analogRows.at(i);
         if (!runtime->hasAnalog(row.YCSIGNALID)) {
             report->addedAnalogs.append(row.YCSIGNALID);
         }
@@ -233,8 +292,9 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         analogs.insert(row.YCSIGNALID);
     }
     QSet<qint64> digitals;
-    for (const auto &digital : snapshot.digitals) {
-        const RtDigital row = toDigital(digital);
+    digitals.reserve(digitalRows.size());
+    for (int i = 0; i < digitalRows.size(); ++i) {
+        const RtDigital &row = digitalRows.at(i);
         if (!runtime->hasDigital(row.YXSIGNALID)) {
             report->addedDigitals.append(row.YXSIGNALID);
         }
@@ -242,8 +302,9 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
         digitals.insert(row.YXSIGNALID);
     }
     QSet<qint64> controls;
-    for (const auto &control : snapshot.controls) {
-        const RtControl row = toControl(control);
+    controls.reserve(controlRows.size());
+    for (int i = 0; i < controlRows.size(); ++i) {
+        const RtControl &row = controlRows.at(i);
         runtime->reconfigureControl(row);
         controls.insert(row.CTRLSIGNALID);
     }
@@ -265,7 +326,7 @@ bool ScadaConfigSource::reload(arp::db::Database *db, ScadaRuntime *runtime,
             report->removedControls += 1;
         }
     }
-    runtime->setSysInfo(sysInfoOf(snapshot));
+    runtime->setSysInfo(sysInfo);
     return true;
 }
 
