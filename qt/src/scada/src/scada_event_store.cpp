@@ -1,5 +1,6 @@
 #include "scada_event_store.h"
 
+#include "arp/db/sql_dialect.h"
 #include "arp/db/transaction.h"
 
 #include <QDateTime>
@@ -13,22 +14,195 @@ namespace scada {
 namespace {
 
 using Statement = ScadaEventStore::Statement;
+using StatementKind = ScadaEventStore::StatementKind;
 
 // 成批事务提交时每批最多包含的语句数，避免告警风暴时逐条提交拖慢写库。
 const int kFlushBatch = 256;
 
-// 列名沿 oracle_structure.sql 的原大写写法，取值全部走绑定参数。
-Statement insertRow(const char *table, const QStringList &columns, const QList<DbParam> &params)
+bool isInt(const DbParam &param) { return param.kind == DbParam::Integer; }
+bool isText(const DbParam &param) { return param.kind == DbParam::Text; }
+bool isOptText(const DbParam &param) {
+    return param.kind == DbParam::Null || param.kind == DbParam::Text;
+}
+bool isReal(const DbParam &param) { return param.kind == DbParam::Real; }
+
+bool validStatement(const Statement &stmt)
 {
-    QStringList marks;
-    for (int i = 0; i < columns.size(); ++i) {
-        marks << QStringLiteral("?");
+    const QList<DbParam> &p = stmt.params;
+    switch (stmt.kind) {
+    case StatementKind::Cos:
+        return p.size() == 12 && isInt(p[0]) && isInt(p[1]) && isInt(p[2]) && isText(p[3])
+               && isInt(p[4]) && isInt(p[5]) && isText(p[6]) && isInt(p[7]) && isInt(p[8])
+               && isInt(p[9]) && isInt(p[10]) && isInt(p[11]);
+    case StatementKind::Soe:
+        return p.size() == 12 && isInt(p[0]) && isInt(p[1]) && isInt(p[2]) && isText(p[3])
+               && isInt(p[4]) && isText(p[5]) && isText(p[6]) && isInt(p[7]) && isInt(p[8])
+               && isInt(p[9]) && isInt(p[10]) && isInt(p[11]);
+    case StatementKind::Limit:
+        return p.size() == 16 && isInt(p[0]) && isInt(p[1]) && isInt(p[2]) && isInt(p[3])
+               && isText(p[4]) && isInt(p[5]) && isText(p[6]) && isOptText(p[7]) && isReal(p[8])
+               && isReal(p[9]) && isInt(p[10]) && isInt(p[11]) && isInt(p[12]) && isInt(p[13])
+               && isInt(p[14]) && isReal(p[15]);
+    case StatementKind::Operation:
+        return p.size() == 14 && isInt(p[0]) && isInt(p[1]) && isInt(p[2]) && isText(p[3])
+               && isOptText(p[4]) && isInt(p[5]) && isInt(p[6]) && isReal(p[7]) && isText(p[8])
+               && isOptText(p[9]) && isOptText(p[10]) && isOptText(p[11]) && isText(p[12])
+               && isInt(p[13]);
+    case StatementKind::Ack:
+        return p.size() == 3 && isInt(p[0]) && isText(p[1]) && isInt(p[2]);
+    case StatementKind::Sequences:
+        return p.size() == 4 && isInt(p[0]) && isInt(p[1]) && isInt(p[2]) && isInt(p[3]);
     }
+    return false;
+}
+
+QString kindName(StatementKind kind)
+{
+    switch (kind) {
+    case StatementKind::Cos:
+        return QStringLiteral("cos");
+    case StatementKind::Soe:
+        return QStringLiteral("soe");
+    case StatementKind::Limit:
+        return QStringLiteral("limit");
+    case StatementKind::Operation:
+        return QStringLiteral("operation");
+    case StatementKind::Ack:
+        return QStringLiteral("ack");
+    case StatementKind::Sequences:
+        return QStringLiteral("sequences");
+    }
+    return QString();
+}
+
+bool parseKind(const QString &name, StatementKind *kind)
+{
+    if (name == QLatin1String("cos")) {
+        *kind = StatementKind::Cos;
+    } else if (name == QLatin1String("soe")) {
+        *kind = StatementKind::Soe;
+    } else if (name == QLatin1String("limit")) {
+        *kind = StatementKind::Limit;
+    } else if (name == QLatin1String("operation")) {
+        *kind = StatementKind::Operation;
+    } else if (name == QLatin1String("ack")) {
+        *kind = StatementKind::Ack;
+    } else if (name == QLatin1String("sequences")) {
+        *kind = StatementKind::Sequences;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// 兼容旧版落地文件：只接受与 6 条固定历史模板完全一致的语句，拒绝任意 SQL。
+bool parseLegacySql(const QString &sql, StatementKind *kind)
+{
+    if (sql == QLatin1String("INSERT INTO HTCOSLOG (LOCALID, REMOTEID, YXID, YXNAME, OLDVALUE, "
+                             "NEWVALUE, STARTTIME, MSEC, SITEID, BAYID, EQUIPID, FLAGACK) "
+                             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+        *kind = StatementKind::Cos;
+    } else if (sql == QLatin1String("INSERT INTO HTSOELOG (LOCALID, REMOTEID, YXID, YXNAME, "
+                                    "VALUETYPE, EVENTNAME, STARTTIME, STARTMS, FLAGACK, SITEID, "
+                                    "BAYID, EQUIPID) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+        *kind = StatementKind::Soe;
+    } else if (sql == QLatin1String("INSERT INTO HTBREAKLIMITLOG (LOCALID, REMOTEID, SIGTYPE, "
+                                    "SIGNALID, SIGNALNAME, BREAKLIMITTYPE, STARTTIME, ENDTIME, "
+                                    "LIMITVALUE, BREAKVALUE, RECOVERD, FLAGACK, SITEID, BAYID, "
+                                    "EQUIPID, RECOVERVALUE) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                                    "?, ?, ?, ?, ?, ?)")) {
+        *kind = StatementKind::Limit;
+    } else if (sql == QLatin1String("INSERT INTO HTOPERATIONLOG (LOCALID, REMOTEID, CTRLSIGID, "
+                                    "CTRLSIGNAME, ORIGSTATION, CTRLTYPE, OPERTYPE, OPERVALUE, "
+                                    "STARTTIME, OPERATORNAME, SUPERVISORNAME, OPERATIONMSG, "
+                                    "OPERATIONRESULT, FLAGACK) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                                    "?, ?, ?, ?, ?)")) {
+        *kind = StatementKind::Operation;
+    } else if (sql == QLatin1String("UPDATE HTCOSLOG SET FLAGACK = ?, ACKPERSON = ? WHERE YXID = ? "
+                                    "AND REMOTEID = 0 AND (FLAGACK = 0 OR FLAGACK IS NULL)")) {
+        *kind = StatementKind::Ack;
+    } else if (sql == QLatin1String("UPDATE HTLOCALID SET COSID = ?, SOEID = ?, OVERLIMITID = ?, "
+                                    "OPERATIONID = ?")) {
+        *kind = StatementKind::Sequences;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+QString quotedInsert(const char *table, const QStringList &columns, const QStringList &marks)
+{
+    QStringList quotedColumns;
+    quotedColumns.reserve(columns.size());
+    for (int i = 0; i < columns.size(); ++i) {
+        quotedColumns << arp::db::SqlDialect::quote(columns.at(i));
+    }
+    return QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
+        .arg(arp::db::SqlDialect::quote(QString::fromLatin1(table)),
+             quotedColumns.join(QStringLiteral(", ")),
+             marks.join(QStringLiteral(", ")));
+}
+
+// 按当前库方言生成带双引号标识符和 DATE 占位符的固定 SQL。
+QString sqlFor(const Statement &statement, const arp::db::SqlDialect &dialect)
+{
+    const QString date = dialect.dateSlot();
+    switch (statement.kind) {
+    case StatementKind::Cos:
+        return quotedInsert(
+            "HTCOSLOG",
+            QStringList() << "LOCALID" << "REMOTEID" << "YXID" << "YXNAME" << "OLDVALUE"
+                          << "NEWVALUE" << "STARTTIME" << "MSEC" << "SITEID" << "BAYID"
+                          << "EQUIPID" << "FLAGACK",
+            QStringList() << "?" << "?" << "?" << "?" << "?" << "?" << date << "?" << "?" << "?"
+                          << "?" << "?");
+    case StatementKind::Soe:
+        return quotedInsert(
+            "HTSOELOG",
+            QStringList() << "LOCALID" << "REMOTEID" << "YXID" << "YXNAME" << "VALUETYPE"
+                          << "EVENTNAME" << "STARTTIME" << "STARTMS" << "FLAGACK" << "SITEID"
+                          << "BAYID" << "EQUIPID",
+            QStringList() << "?" << "?" << "?" << "?" << "?" << "?" << date << "?" << "?" << "?"
+                          << "?" << "?");
+    case StatementKind::Limit: {
+        const QString endSlot = (statement.params.size() > 7
+                                 && statement.params.at(7).kind == DbParam::Null)
+                                    ? QStringLiteral("?")
+                                    : date;
+        return quotedInsert(
+            "HTBREAKLIMITLOG",
+            QStringList() << "LOCALID" << "REMOTEID" << "SIGTYPE" << "SIGNALID" << "SIGNALNAME"
+                          << "BREAKLIMITTYPE" << "STARTTIME" << "ENDTIME" << "LIMITVALUE"
+                          << "BREAKVALUE" << "RECOVERD" << "FLAGACK" << "SITEID" << "BAYID"
+                          << "EQUIPID" << "RECOVERVALUE",
+            QStringList() << "?" << "?" << "?" << "?" << "?" << "?" << date << endSlot << "?"
+                          << "?" << "?" << "?" << "?" << "?" << "?" << "?");
+    }
+    case StatementKind::Operation:
+        return quotedInsert(
+            "HTOPERATIONLOG",
+            QStringList() << "LOCALID" << "REMOTEID" << "CTRLSIGID" << "CTRLSIGNAME"
+                          << "ORIGSTATION" << "CTRLTYPE" << "OPERTYPE" << "OPERVALUE"
+                          << "STARTTIME" << "OPERATORNAME" << "SUPERVISORNAME" << "OPERATIONMSG"
+                          << "OPERATIONRESULT" << "FLAGACK",
+            QStringList() << "?" << "?" << "?" << "?" << "?" << "?" << "?" << "?" << date << "?"
+                          << "?" << "?" << "?" << "?");
+    case StatementKind::Ack:
+        return QStringLiteral(
+            "UPDATE \"HTCOSLOG\" SET \"FLAGACK\" = ?, \"ACKPERSON\" = ? "
+            "WHERE \"YXID\" = ? AND \"REMOTEID\" = 0 AND (\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL)");
+    case StatementKind::Sequences:
+        return QStringLiteral(
+            "UPDATE \"HTLOCALID\" SET \"COSID\" = ?, \"SOEID\" = ?, \"OVERLIMITID\" = ?, "
+            "\"OPERATIONID\" = ?");
+    }
+    return QString();
+}
+
+Statement makeStatement(StatementKind kind, const QList<DbParam> &params)
+{
     Statement statement;
-    statement.sql = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
-                        .arg(QString::fromLatin1(table),
-                             columns.join(QStringLiteral(", ")),
-                             marks.join(QStringLiteral(", ")));
+    statement.kind = kind;
     statement.params = params;
     return statement;
 }
@@ -77,11 +251,8 @@ DbParam ScadaEventStore::dateTime(qint64 epochMs)
 void ScadaEventStore::addCos(const HtCosLog &row)
 {
     // 运行库不携带站名、间隔名、设备名，HTCOSLOG 的这三列不写。
-    m_statements << insertRow(
-        "HTCOSLOG",
-        QStringList() << "LOCALID" << "REMOTEID" << "YXID" << "YXNAME" << "OLDVALUE"
-                      << "NEWVALUE" << "STARTTIME" << "MSEC" << "SITEID" << "BAYID"
-                      << "EQUIPID" << "FLAGACK",
+    m_statements << makeStatement(
+        StatementKind::Cos,
         QList<DbParam>() << DbParam::integerParam(row.LOCALID)
                          << DbParam::integerParam(row.REMOTEID)
                          << DbParam::integerParam(row.YXID) << DbParam::text(row.YXNAME)
@@ -96,11 +267,8 @@ void ScadaEventStore::addCos(const HtCosLog &row)
 
 void ScadaEventStore::addSoe(const HtSoeLog &row)
 {
-    m_statements << insertRow(
-        "HTSOELOG",
-        QStringList() << "LOCALID" << "REMOTEID" << "YXID" << "YXNAME" << "VALUETYPE"
-                      << "EVENTNAME" << "STARTTIME" << "STARTMS" << "FLAGACK" << "SITEID"
-                      << "BAYID" << "EQUIPID",
+    m_statements << makeStatement(
+        StatementKind::Soe,
         QList<DbParam>() << DbParam::integerParam(row.LOCALID)
                          << DbParam::integerParam(row.REMOTEID)
                          << DbParam::integerParam(row.YXID) << DbParam::text(row.YXNAME)
@@ -117,12 +285,8 @@ void ScadaEventStore::addLimit(const HtBreakLimitLog &row)
 {
     // RECOVERD 为 0 且 ENDTIME 为 0 时，ENDTIME 表示未结束，写 SQL NULL。
     const bool open = row.RECOVERD == 0 && row.ENDTIME == 0;
-    m_statements << insertRow(
-        "HTBREAKLIMITLOG",
-        QStringList() << "LOCALID" << "REMOTEID" << "SIGTYPE" << "SIGNALID" << "SIGNALNAME"
-                      << "BREAKLIMITTYPE" << "STARTTIME" << "ENDTIME" << "LIMITVALUE"
-                      << "BREAKVALUE" << "RECOVERD" << "FLAGACK" << "SITEID" << "BAYID"
-                      << "EQUIPID" << "RECOVERVALUE",
+    m_statements << makeStatement(
+        StatementKind::Limit,
         QList<DbParam>() << DbParam::integerParam(row.LOCALID)
                          << DbParam::integerParam(row.REMOTEID)
                          << DbParam::integerParam(row.SIGTYPE)
@@ -142,11 +306,8 @@ void ScadaEventStore::addLimit(const HtBreakLimitLog &row)
 
 void ScadaEventStore::addOperation(const HtOperationLog &row)
 {
-    m_statements << insertRow(
-        "HTOPERATIONLOG",
-        QStringList() << "LOCALID" << "REMOTEID" << "CTRLSIGID" << "CTRLSIGNAME" << "ORIGSTATION"
-                      << "CTRLTYPE" << "OPERTYPE" << "OPERVALUE" << "STARTTIME" << "OPERATORNAME"
-                      << "SUPERVISORNAME" << "OPERATIONMSG" << "OPERATIONRESULT" << "FLAGACK",
+    m_statements << makeStatement(
+        StatementKind::Operation,
         QList<DbParam>() << DbParam::integerParam(row.LOCALID)
                          << DbParam::integerParam(row.REMOTEID)
                          << DbParam::integerParam(row.CTRLSIGID)
@@ -162,25 +323,18 @@ void ScadaEventStore::addOperation(const HtOperationLog &row)
 
 void ScadaEventStore::addAck(qint64 yxSignalId, const QString &person)
 {
-    Statement statement;
-    statement.sql = QStringLiteral(
-        "UPDATE HTCOSLOG SET FLAGACK = ?, ACKPERSON = ? WHERE YXID = ? AND REMOTEID = 0 "
-        "AND (FLAGACK = 0 OR FLAGACK IS NULL)");
-    statement.params = QList<DbParam>() << DbParam::integerParam(1) << DbParam::text(person)
-                                        << DbParam::integerParam(yxSignalId);
-    m_statements << statement;
+    m_statements << makeStatement(
+        StatementKind::Ack,
+        QList<DbParam>() << DbParam::integerParam(1) << DbParam::text(person)
+                         << DbParam::integerParam(yxSignalId));
 }
 
 void ScadaEventStore::addSequences(qint64 cos, qint64 soe, qint64 limit, qint64 oper)
 {
-    Statement statement;
-    statement.sql = QStringLiteral(
-        "UPDATE HTLOCALID SET COSID = ?, SOEID = ?, OVERLIMITID = ?, OPERATIONID = ?");
-    statement.params = QList<DbParam>() << DbParam::integerParam(cos)
-                                        << DbParam::integerParam(soe)
-                                        << DbParam::integerParam(limit)
-                                        << DbParam::integerParam(oper);
-    m_statements << statement;
+    m_statements << makeStatement(
+        StatementKind::Sequences,
+        QList<DbParam>() << DbParam::integerParam(cos) << DbParam::integerParam(soe)
+                         << DbParam::integerParam(limit) << DbParam::integerParam(oper));
 }
 
 bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
@@ -191,6 +345,7 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
         }
         return false;
     }
+    const arp::db::SqlDialect dialect = db->dialect();
     if (db->supportsTransactions()) {
         while (!m_statements.isEmpty()) {
             const int batch = std::min(m_statements.size(), kFlushBatch);
@@ -204,9 +359,10 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
             }
             for (int i = 0; i < batch; ++i) {
                 const Statement &statement = m_statements.at(i);
-                if (!db->execParams(statement.sql, statement.params, &message)) {
+                const QString sql = sqlFor(statement, dialect);
+                if (sql.isEmpty() || !db->execParams(sql, statement.params, &message)) {
                     if (error != nullptr) {
-                        *error = message;
+                        *error = message.isEmpty() ? QStringLiteral("事件语句无效") : message;
                     }
                     return false;
                 }
@@ -224,9 +380,10 @@ bool ScadaEventStore::flush(arp::db::Database *db, QString *error)
     while (!m_statements.isEmpty()) {
         QString message;
         const Statement &statement = m_statements.first();
-        if (!db->execParams(statement.sql, statement.params, &message)) {
+        const QString sql = sqlFor(statement, dialect);
+        if (sql.isEmpty() || !db->execParams(sql, statement.params, &message)) {
             if (error != nullptr) {
-                *error = message;
+                *error = message.isEmpty() ? QStringLiteral("事件语句无效") : message;
             }
             return false;
         }
@@ -247,14 +404,22 @@ int ScadaEventStore::filterCommitted(QList<Statement> *statements, qint64 maxCos
     for (int i = 0; i < statements->size(); ++i) {
         const Statement &stmt = statements->at(i);
         qint64 tableMax = -1;
-        if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTCOSLOG "))) {
+        switch (stmt.kind) {
+        case StatementKind::Cos:
             tableMax = maxCos;
-        } else if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTSOELOG "))) {
+            break;
+        case StatementKind::Soe:
             tableMax = maxSoe;
-        } else if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTBREAKLIMITLOG "))) {
+            break;
+        case StatementKind::Limit:
             tableMax = maxLimit;
-        } else if (stmt.sql.startsWith(QLatin1String("INSERT INTO HTOPERATIONLOG "))) {
+            break;
+        case StatementKind::Operation:
             tableMax = maxOper;
+            break;
+        case StatementKind::Ack:
+        case StatementKind::Sequences:
+            break;
         }
         if (tableMax > 0 && !stmt.params.isEmpty()
             && stmt.params.first().kind == DbParam::Integer
@@ -290,7 +455,7 @@ QJsonArray ScadaEventStore::toJson() const
     QJsonArray array;
     for (const Statement &statement : m_statements) {
         QJsonObject object;
-        object[QStringLiteral("sql")] = statement.sql;
+        object[QStringLiteral("kind")] = kindName(statement.kind);
         QJsonArray params;
         for (const DbParam &param : statement.params) {
             params.append(encodeParam(param));
@@ -313,7 +478,13 @@ bool ScadaEventStore::fromJson(const QJsonArray &array, QList<Statement> *out)
         }
         const QJsonObject object = item.toObject();
         Statement statement;
-        statement.sql = object[QStringLiteral("sql")].toString();
+        if (object.contains(QStringLiteral("kind"))) {
+            if (!parseKind(object[QStringLiteral("kind")].toString(), &statement.kind)) {
+                return false;
+            }
+        } else if (!parseLegacySql(object[QStringLiteral("sql")].toString(), &statement.kind)) {
+            return false;
+        }
         const QJsonArray params = object[QStringLiteral("params")].toArray();
         for (const QJsonValue &value : params) {
             DbParam param;
@@ -322,7 +493,7 @@ bool ScadaEventStore::fromJson(const QJsonArray &array, QList<Statement> *out)
             }
             statement.params << param;
         }
-        if (statement.sql.isEmpty()) {
+        if (!validStatement(statement)) {
             return false;
         }
         decoded << statement;

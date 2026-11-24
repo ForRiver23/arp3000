@@ -71,13 +71,17 @@ QString programText() {
 
 bool countRows(arp::db::Database *db, Dialect dialect, const CatalogTable &table, const QString &where,
                const QList<DbParam> &params, qint64 *count, QString *errorMessage) {
+    if (count == nullptr) {
+        return fail(errorMessage, QString::fromUtf8("行数输出指针为空"));
+    }
     QList<DbRow> rows;
-    if (!db->queryRows(countSql(dialect, table, where), params, &rows, errorMessage) || rows.size() != 1 ||
+    QString queryError;
+    if (!db->queryRows(countSql(dialect, table, where), params, &rows, &queryError) || rows.size() != 1 ||
         rows.at(0).isEmpty()) {
         return fail(errorMessage, QString::fromUtf8("读%1的行数失败: %2")
-                                      .arg(tableTitle(tableName(table)), errorMessage ? *errorMessage : QString()));
+                                      .arg(tableTitle(tableName(table)), queryError));
     }
-    *count = rows.at(0).at(0).text().toLongLong();
+    *count = rows.at(0).at(0).toInteger(0);
     return true;
 }
 
@@ -92,8 +96,9 @@ bool dumpTable(arp::db::Database *db, Dialect dialect, const CatalogTable &table
     }
     DumpSink sink(table, writer, progress);
     const QString sql = selectSql(dialect, table, allColumns(table), where, true);
-    if (!db->queryEach(sql, params, &sink, errorMessage)) {
-        return fail(errorMessage, QString::fromUtf8("读%1失败: %2").arg(tableTitle(tableName(table)), *errorMessage));
+    QString queryError;
+    if (!db->queryEach(sql, params, &sink, &queryError)) {
+        return fail(errorMessage, QString::fromUtf8("读%1失败: %2").arg(tableTitle(tableName(table)), queryError));
     }
     if (!sink.error.isEmpty()) {
         return fail(errorMessage, sink.error);

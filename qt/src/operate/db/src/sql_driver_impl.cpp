@@ -12,6 +12,7 @@
 #include <QVariant>
 #include <QVector>
 
+#include <climits>
 #include <cstring>
 #include <exception>
 #include <new>
@@ -184,6 +185,18 @@ int openImpl(ApiState *state, const ArpDbOpenParams *params, ArpDbConnection **o
     const QString host = textFrom(params->host);
     const QString database = textFrom(params->database);
     const QString user = textFrom(params->user);
+
+    if (!state->odbcDriver.isEmpty() && !database.contains(QLatin1Char('='))) {
+        auto hasUnsafeOdbcChar = [](const QString &value) {
+            return value.contains(QLatin1Char(';')) || value.contains(QLatin1Char('{'))
+                   || value.contains(QLatin1Char('}')) || value.contains(QLatin1Char('\r'))
+                   || value.contains(QLatin1Char('\n'));
+        };
+        if (hasUnsafeOdbcChar(host) || hasUnsafeOdbcChar(database)) {
+            setError(state, QString::fromUtf8("ODBC 连接参数包含非法分隔符"), password);
+            return ARP_DB_ERR_ARGUMENT;
+        }
+    }
 
     if (!QSqlDatabase::isDriverAvailable(state->qtDriver)) {
         setError(state, QString::fromUtf8("Qt SQL 驱动不可用: ") + state->qtDriver, password);
@@ -444,15 +457,33 @@ extern "C" int apiQuery(ArpDbApi *api,
     }
 }
 
+/* 校验参数缓冲区指针与长度边界，防止越界读或 size_t 转 int 截断变负。 */
+bool validParams(const ArpDbParam *params, int count) {
+    for (int i = 0; i < count; ++i) {
+        const ArpDbParam &param = params[i];
+        if (param.type == ARP_DB_PARAM_TEXT || param.type == ARP_DB_PARAM_BYTES) {
+            if (param.length > static_cast<size_t>(INT_MAX)
+                || (param.length > 0 && param.data == 0)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /* 版本 2 的参数绑定：参数类型与 arp_db_api.h 中的常量一一对应。 */
 QVariant variantOf(const ArpDbParam &param) {
     switch (param.type) {
     case ARP_DB_PARAM_TEXT:
-        return QVariant(QString::fromUtf8(static_cast<const char *>(param.data),
-                                          static_cast<int>(param.length)));
+        return QVariant(param.length == 0
+                            ? QString::fromUtf8("", 0)
+                            : QString::fromUtf8(static_cast<const char *>(param.data),
+                                                static_cast<int>(param.length)));
     case ARP_DB_PARAM_BYTES:
-        return QVariant(QByteArray(static_cast<const char *>(param.data),
-                                   static_cast<int>(param.length)));
+        return QVariant(param.length == 0
+                            ? QByteArray("", 0)
+                            : QByteArray(static_cast<const char *>(param.data),
+                                         static_cast<int>(param.length)));
     case ARP_DB_PARAM_INTEGER:
         return QVariant(static_cast<qlonglong>(param.integer));
     case ARP_DB_PARAM_REAL:
@@ -485,8 +516,9 @@ int execParamsImpl(ApiState *state,
         setError(state, QString::fromUtf8("连接未打开"), QString());
         return ARP_DB_ERR_CLOSED;
     }
-    if (sql == 0 || sql[0] == '\0' || count < 0 || (count > 0 && params == 0)) {
-        setError(state, QString::fromUtf8("SQL 或参数为空"), conn->password);
+    if (sql == 0 || sql[0] == '\0' || count < 0 || (count > 0 && params == 0)
+        || !validParams(params, count)) {
+        setError(state, QString::fromUtf8("SQL 或参数无效"), conn->password);
         return ARP_DB_ERR_ARGUMENT;
     }
     if (!QSqlDatabase::contains(conn->name)) {
@@ -621,8 +653,9 @@ int queryParamsImpl(ApiState *state,
         setError(state, QString::fromUtf8("连接未打开"), QString());
         return ARP_DB_ERR_CLOSED;
     }
-    if (callback == 0 || sql == 0 || sql[0] == '\0' || count < 0 || (count > 0 && params == 0)) {
-        setError(state, QString::fromUtf8("SQL、参数或回调为空"), conn->password);
+    if (callback == 0 || sql == 0 || sql[0] == '\0' || count < 0 || (count > 0 && params == 0)
+        || !validParams(params, count)) {
+        setError(state, QString::fromUtf8("SQL、参数或回调无效"), conn->password);
         return ARP_DB_ERR_ARGUMENT;
     }
     if (!QSqlDatabase::contains(conn->name)) {
@@ -668,9 +701,11 @@ int queryParamsImpl(ApiState *state,
             const bool binary = variant.userType() == QMetaType::QByteArray;
             /*
              * SQLite 上 SQL NULL 的 userType 是 QString，空二进制的 userType 是 QByteArray，
-             * 两者的 isNull() 都为真。所以只有非二进制的 null 才算 NULL。
+             * 两者的 isNull() 都为真；但 MySQL/Oracle/达梦上 NULL BLOB 的 userType 也是 QByteArray，
+             * 因此空二进制特判只用于 sqlite，其余驱动一律以 query.isNull 判定 SQL NULL。
              */
-            if (query.isNull(column) && !binary) {
+            const bool isSqlite = state->driverTag == QLatin1String("sqlite");
+            if (query.isNull(column) && !(isSqlite && binary)) {
                 continue;
             }
             cells[column] = binary ? variant.toByteArray() : variant.toString().toUtf8();
@@ -694,6 +729,9 @@ extern "C" int apiExecParams(ArpDbApiV2 *api,
                              const char *sql,
                              const ArpDbParam *params,
                              int32_t paramCount) {
+    if (api == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
     ApiState *state = stateFrom(&api->base);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
@@ -716,6 +754,9 @@ extern "C" int apiQueryParams(ArpDbApiV2 *api,
                               int32_t paramCount,
                               ArpDbRowCallbackV2 callback,
                               void *userData) {
+    if (api == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
     ApiState *state = stateFrom(&api->base);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
@@ -737,6 +778,9 @@ extern "C" int apiExecParamsAffected(ArpDbApiV3 *api,
                                      const ArpDbParam *params,
                                      int32_t paramCount,
                                      int64_t *outAffected) {
+    if (api == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
     ApiState *state = stateFrom(&api->base.base);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;
@@ -755,6 +799,9 @@ extern "C" int apiExecParamsAffected(ArpDbApiV3 *api,
 typedef int (*TransactionStep)(ApiState *state, ArpDbConnection *connection);
 
 int runTransactionStep(ArpDbApiV3 *api, ArpDbConnection *connection, TransactionStep step) {
+    if (api == 0) {
+        return ARP_DB_ERR_ARGUMENT;
+    }
     ApiState *state = stateFrom(&api->base.base);
     if (state == 0) {
         return ARP_DB_ERR_ARGUMENT;

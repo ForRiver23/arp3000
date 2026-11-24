@@ -20,6 +20,7 @@
 
 #include "arp/core/build_info.h"
 #include "arp/core/stop_signal.h"
+#include "arp/core/text.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -420,6 +421,7 @@ int runHisstore(const Options &options) {
 } // namespace arp
 
 int main(int argc, char *argv[]) {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
     // 不接退出请求的话进程被直接结束，内存里的数据来不及写。
     arp::core::installStopHandler(&arp::hisstore::requestStop);

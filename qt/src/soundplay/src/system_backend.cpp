@@ -15,6 +15,12 @@ namespace soundplay {
 
 namespace {
 
+void setError(QString *error, const QString &text) {
+    if (error != nullptr) {
+        *error = text;
+    }
+}
+
 #if defined(_WIN32)
 
 /* Windows：winmm 的 PlaySound 直接放内存里的 WAV，异步，不等放完。 */
@@ -30,7 +36,7 @@ public:
         m_wav = clip.wav;
         if (!PlaySoundW(reinterpret_cast<LPCWSTR>(m_wav.constData()), nullptr,
                         SND_MEMORY | SND_ASYNC | SND_NODEFAULT)) {
-            *error = QStringLiteral("PlaySound 放不了（没有声卡或声卡被占用）");
+            setError(error, QStringLiteral("PlaySound 放不了（没有声卡或声卡被占用）"));
             return false;
         }
         return true;
@@ -74,20 +80,24 @@ public:
 
     bool start(const SoundClip &clip, QString *error) override {
         stop();
+        if (clip.bytesPerFrame() <= 0 || clip.channels <= 0 || clip.sampleRate <= 0) {
+            setError(error, QStringLiteral("音频参数无效"));
+            return false;
+        }
         if (!resolve(error)) {
             return false;
         }
         SndPcm *pcm = nullptr;
         int rc = m_open(&pcm, "default", kStreamPlayback, 0);
         if (rc < 0) {
-            *error = QStringLiteral("打不开声卡：") + QString::fromUtf8(m_strerror(rc));
+            setError(error, QStringLiteral("打不开声卡：") + QString::fromUtf8(m_strerror(rc)));
             return false;
         }
         rc = m_setParams(pcm, clip.bitsPerSample == 8 ? kFormatU8 : kFormatS16Le,
                          kAccessRwInterleaved, unsigned(clip.channels), unsigned(clip.sampleRate),
                          1, 200000);
         if (rc < 0) {
-            *error = QStringLiteral("声卡不支持这个格式：") + QString::fromUtf8(m_strerror(rc));
+            setError(error, QStringLiteral("声卡不支持这个格式：") + QString::fromUtf8(m_strerror(rc)));
             m_close(pcm);
             return false;
         }
@@ -110,7 +120,7 @@ private:
             return true;
         }
         if (!m_library.load()) {
-            *error = QStringLiteral("找不到 ALSA（libasound.so.2）：") + m_library.errorString();
+            setError(error, QStringLiteral("找不到 ALSA（libasound.so.2）：") + m_library.errorString());
             return false;
         }
         m_open = reinterpret_cast<PcmOpen>(m_library.resolve("snd_pcm_open"));
@@ -130,7 +140,7 @@ private:
             m_drain == nullptr || m_drop == nullptr || m_close == nullptr || m_recover == nullptr ||
             m_strerror == nullptr) {
             m_open = nullptr;
-            *error = QStringLiteral("ALSA 库缺少需要的函数");
+            setError(error, QStringLiteral("ALSA 库缺少需要的函数"));
             return false;
         }
         return true;
@@ -139,6 +149,10 @@ private:
     /* 分小块写，每块之间看一眼停止标志，停得及时。 */
     void play(SndPcm *pcm, const SoundClip &clip) {
         const int frameBytes = clip.bytesPerFrame();
+        if (frameBytes <= 0) {
+            m_close(pcm);
+            return;
+        }
         const int chunkFrames = 1024;
         int offset = 0;
         while (!m_stop && offset < clip.pcm.size()) {
@@ -154,6 +168,9 @@ private:
                     break;
                 }
                 continue;
+            }
+            if (written == 0) {
+                break;
             }
             offset += int(written) * frameBytes;
         }

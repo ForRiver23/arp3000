@@ -477,8 +477,8 @@ SessionError Iec104Session::encodeObject(int typeId, quint8 cot, const Iec104Obj
         setLastError(SessionNotConfigured);
         return SessionNotConfigured;
     }
-    // COT 字节 7 位：bit6 为否定确认（P/N），bit7 为测试位，其余 6 位是传送原因。
-    if (cot > 0x7F || object.pointId > 0xFFFFFFu) {
+    // COT 字节：低 6 位传送原因，bit6 为否定确认（P/N），bit7 为测试位（kIec104CotTest）。
+    if (object.pointId > 0xFFFFFFu) {
         setLastError(SessionRejected);
         return SessionRejected;
     }

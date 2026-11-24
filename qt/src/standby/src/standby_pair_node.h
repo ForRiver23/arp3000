@@ -84,6 +84,9 @@ struct PairNodeOptions {
     QString peerName;
     // 为真时附着 arp_rtdbmng 已经建好的实时库段（产品部署，与 scada 共用）；为假时节点自己建段（自检）。
     bool attachRealtime = false;
+    // 为真时允许经实时库命令队列执行自检控制命令（断网、停机、丢同步帧、写测试改库）；
+    // 产品程序 arp_standby 始终为假，避免运行时暴露故障注入入口。
+    bool allowTestCommands = false;
     // netbus 上本节点登记的进程名，两个节点取同一个值。接收端只投递给本机登记过的进程名，
     // 所以同一台机器上的另一对节点（比如并行跑的另一个自检）即使误连到本端端口，报文也被丢弃。
     QString busName = QStringLiteral("standby_node");

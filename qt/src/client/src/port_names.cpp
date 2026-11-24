@@ -10,6 +10,12 @@
 namespace arp {
 
 bool loadPortNames(db::Database *db, proto_page::PortTable *table, QString *error) {
+    if (table == nullptr) {
+        if (error != nullptr) {
+            *error = QCoreApplication::translate("arp::PortNames", "端口表指针为空");
+        }
+        return false;
+    }
     if (db == nullptr || !db->isOpen()) {
         if (error != nullptr) {
             *error = QCoreApplication::translate("arp::PortNames", "配置库没有打开");
@@ -25,7 +31,7 @@ bool loadPortNames(db::Database *db, proto_page::PortTable *table, QString *erro
     for (int i = 0; i < protocols.size(); ++i) {
         const DbRow &row = protocols.at(i);
         if (row.size() >= 2 && !row.at(0).isNull()) {
-            protocolNames.insert(row.at(0).text().toLongLong(), row.at(1).text().trimmed());
+            protocolNames.insert(row.at(0).toInteger(0), row.at(1).text().trimmed());
         }
     }
     QList<DbRow> ports;
@@ -42,8 +48,8 @@ bool loadPortNames(db::Database *db, proto_page::PortTable *table, QString *erro
         }
         proto_page::PortInfo info;
         info.name = row.at(1).text().trimmed();
-        info.protocolName = protocolNames.value(row.at(2).text().toLongLong());
-        table->setPort(row.at(0).text().toLongLong(), info);
+        info.protocolName = protocolNames.value(row.at(2).toInteger(0));
+        table->setPort(row.at(0).toInteger(0), info);
     }
     return true;
 }

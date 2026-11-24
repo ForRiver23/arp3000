@@ -178,7 +178,8 @@ QString resolvedLibrary(const QString &libraryDir, const QString &library) {
  * 只有库名的（靠系统搜索）保持原样。 */
 QString loadedLibraryPath(const QLibrary &library) {
     const QString name = library.fileName();
-    if (QDir::isAbsolutePath(name) || !name.contains(QLatin1Char('/'))) {
+    if (QDir::isAbsolutePath(name)
+        || (!name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char('\\')))) {
         return name;
     }
     return QFileInfo(name).absoluteFilePath();
@@ -660,9 +661,11 @@ bool arp::db::Database::execScript(const QString &path, int *statementCount, QSt
         return false;
     }
     for (int i = 0; i < statements.size(); ++i) {
-        if (!exec(statements.at(i), errorMessage)) {
-            *errorMessage = QString::fromUtf8("第 %1 条语句失败: %2 (%3)")
-                                .arg(QString::number(i + 1), statements.at(i).left(60), *errorMessage);
+        QString execError;
+        if (!exec(statements.at(i), &execError)) {
+            setError(errorMessage,
+                     QString::fromUtf8("第 %1 条语句失败: %2 (%3)")
+                         .arg(QString::number(i + 1), statements.at(i).left(60), execError));
             return false;
         }
     }

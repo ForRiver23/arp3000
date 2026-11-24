@@ -112,15 +112,18 @@ int main(int argc, char **argv)
     expect(findEvent(first, 19) != nullptr
                && findEvent(first, 19)->category == arp::client::AlarmCategory::Wufang, "完成的操作票进五防");
 
-    /* 增量：第二次没有新行；插入一条 COS 后第三次只拿到它。 */
+    /* 增量：第二次没有新行；插入一条下午时间的 COS 后第三次只拿到它，且 24 小时制时间解析正确。 */
     expect(feed.poll().isEmpty(), "没有新行时第二次为空");
     expect(db.exec(QStringLiteral("INSERT INTO \"HTCOSLOG\" (\"LOCALID\", \"REMOTEID\", \"MSEC\", \"SITEID\", "
                                   "\"FLAGACK\", \"YXID\", \"YXNAME\", \"STARTTIME\") VALUES (3, 0, 0, 1, 0, 27, "
-                                  "'5150 位置', '2026-11-10 09:01:00')"),
+                                  "'5150 位置', '2026-11-10 15:30:45')"),
                    &error),
            QStringLiteral("插入新的 COS 行：") + error);
     const QList<arp::client::AlarmEvent> third = feed.poll();
     expect(third.size() == 1 && third.at(0).id == 31, "第三次只拿到新插入的那一行");
+    expect(third.size() == 1 && third.at(0).time.isValid() && third.at(0).time.time().hour() == 15
+               && third.at(0).time.time().minute() == 30,
+           "24 小时制下午时间解析正确");
 
     /* 确认：COS 写确认队列（这里是内存数据源记录的确认）；非 COS 不写回。 */
     expect(feed.acknowledgeCos(31, QStringLiteral("值班员")), "COS 确认写入确认队列");

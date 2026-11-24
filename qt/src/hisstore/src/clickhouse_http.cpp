@@ -1,5 +1,6 @@
 #include "clickhouse_http.h"
 
+#include <QElapsedTimer>
 #include <QTcpSocket>
 #include <QUrl>
 
@@ -10,6 +11,31 @@ namespace {
 
 const int kReadBlock = 64 * 1024;
 const int kMaxErrorBytes = 64 * 1024;
+const int kMaxHeaderBytes = 64 * 1024;
+const int kMaxChunkLineBytes = 1024;
+
+QString scrubPassword(QString text, const QString &password) {
+    if (!password.isEmpty()) {
+        text.replace(password, QStringLiteral("***"));
+    }
+    return text;
+}
+
+void setError(QString *error, const QString &text, const QString &password = QString()) {
+    if (error != nullptr) {
+        *error = scrubPassword(text, password);
+    }
+}
+
+bool hasHeaderControl(const QString &text) {
+    for (int i = 0; i < text.size(); ++i) {
+        const ushort ch = text.at(i).unicode();
+        if (ch == '\r' || ch == '\n' || ch == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
 
 /*
  * HTTP/1.1 响应的解析：状态行与头部，然后按 Transfer-Encoding: chunked、Content-Length 或读到连接关闭
@@ -38,7 +64,15 @@ public:
             if (m_state == Head) {
                 const int end = m_pending.indexOf("\r\n\r\n");
                 if (end < 0) {
+                    if (m_pending.size() > kMaxHeaderBytes) {
+                        setError(error, QStringLiteral("ClickHouse 的响应头过长"));
+                        return false;
+                    }
                     return true;
+                }
+                if (end > kMaxHeaderBytes) {
+                    setError(error, QStringLiteral("ClickHouse 的响应头过长"));
+                    return false;
                 }
                 if (!parseHead(m_pending.left(end), error)) {
                     return false;
@@ -71,7 +105,15 @@ public:
             if (m_state == ChunkSize) {
                 const int end = m_pending.indexOf("\r\n");
                 if (end < 0) {
+                    if (m_pending.size() > kMaxChunkLineBytes) {
+                        setError(error, QStringLiteral("ClickHouse 的响应分块头过长"));
+                        return false;
+                    }
                     return true;
+                }
+                if (end > kMaxChunkLineBytes) {
+                    setError(error, QStringLiteral("ClickHouse 的响应分块头过长"));
+                    return false;
                 }
                 QByteArray line = m_pending.left(end);
                 m_pending.remove(0, end + 2);
@@ -82,7 +124,7 @@ public:
                 bool ok = false;
                 m_remaining = line.trimmed().toLongLong(&ok, 16);
                 if (!ok || m_remaining < 0) {
-                    *error = QStringLiteral("ClickHouse 的响应分块长度不对");
+                    setError(error, QStringLiteral("ClickHouse 的响应分块长度不对"));
                     return false;
                 }
                 m_state = m_remaining == 0 ? Done : ChunkData;
@@ -106,7 +148,7 @@ public:
                 return true;
             }
             if (!m_pending.startsWith("\r\n")) {
-                *error = QStringLiteral("ClickHouse 的响应分块格式不对");
+                setError(error, QStringLiteral("ClickHouse 的响应分块格式不对"));
                 return false;
             }
             m_pending.remove(0, 2);
@@ -133,7 +175,7 @@ private:
         bool ok = false;
         m_status = status.size() >= 2 ? status.at(1).toInt(&ok) : 0;
         if (!ok || !status.at(0).startsWith("HTTP/")) {
-            *error = QStringLiteral("ClickHouse 的响应不是 HTTP");
+            setError(error, QStringLiteral("ClickHouse 的响应不是 HTTP"));
             return false;
         }
         for (int i = 1; i < lines.size(); ++i) {
@@ -147,8 +189,13 @@ private:
             if (name == "transfer-encoding" && value.toLower().contains("chunked")) {
                 m_chunked = true;
             } else if (name == "content-length") {
-                m_remaining = value.toLongLong(&ok);
-                m_hasLength = ok;
+                const qint64 length = value.toLongLong(&ok);
+                if (!ok || length < 0 || (m_hasLength && m_remaining != length)) {
+                    setError(error, QStringLiteral("ClickHouse 的响应长度不对"));
+                    return false;
+                }
+                m_remaining = length;
+                m_hasLength = true;
             }
         }
         return true;
@@ -223,6 +270,11 @@ QByteArray requestOf(const ClickHouseEndpoint &endpoint, const QString &query,
     return request;
 }
 
+int remainingMs(const QElapsedTimer &clock, int totalTimeoutMs) {
+    const qint64 left = static_cast<qint64>(totalTimeoutMs) - clock.elapsed();
+    return left > 0 ? static_cast<int>(left) : 0;
+}
+
 } // namespace
 
 ClickHouseEndpoint::ClickHouseEndpoint()
@@ -236,25 +288,40 @@ ClickHouseBodySink::~ClickHouseBodySink() {}
 bool clickHousePost(const ClickHouseEndpoint &endpoint, const QString &query,
                     const QByteArray &body, const QList<QPair<QString, QString> > &settings,
                     ClickHouseBodySink *sink, QString *error) {
+    if (hasHeaderControl(endpoint.host) || hasHeaderControl(endpoint.user)
+        || hasHeaderControl(endpoint.password)) {
+        setError(error, QStringLiteral("ClickHouse 连接参数包含非法的换行或空字符"),
+                 endpoint.password);
+        return false;
+    }
+    const int totalTimeoutMs = endpoint.timeoutMs > 0 ? endpoint.timeoutMs : 30000;
+    QElapsedTimer clock;
+    clock.start();
     const QString where = QStringLiteral("%1:%2").arg(endpoint.host).arg(endpoint.port);
     QTcpSocket socket;
     socket.connectToHost(endpoint.host, endpoint.port);
-    if (!socket.waitForConnected(endpoint.timeoutMs)) {
-        *error = QStringLiteral("连不上 ClickHouse %1：%2").arg(where, socket.errorString());
+    if (!socket.waitForConnected(totalTimeoutMs)) {
+        setError(error, QStringLiteral("连不上 ClickHouse %1：%2").arg(where, socket.errorString()),
+                 endpoint.password);
         return false;
     }
     socket.write(requestOf(endpoint, query, body, settings));
     while (socket.bytesToWrite() > 0) {
-        if (!socket.waitForBytesWritten(endpoint.timeoutMs)) {
-            *error = QStringLiteral("向 ClickHouse %1 发送请求失败：%2").arg(where, socket.errorString());
+        const int left = remainingMs(clock, totalTimeoutMs);
+        if (left <= 0 || !socket.waitForBytesWritten(left)) {
+            setError(error,
+                     QStringLiteral("向 ClickHouse %1 发送请求失败：%2").arg(where, socket.errorString()),
+                     endpoint.password);
             return false;
         }
     }
     ResponseReader reader(sink);
     while (!reader.done() && !reader.stopped()) {
         if (socket.bytesAvailable() > 0) {
-            if (!reader.feed(socket.read(kReadBlock), error)) {
+            QString feedError;
+            if (!reader.feed(socket.read(kReadBlock), &feedError)) {
                 socket.abort();
+                setError(error, feedError, endpoint.password);
                 return false;
             }
             continue;
@@ -262,26 +329,32 @@ bool clickHousePost(const ClickHouseEndpoint &endpoint, const QString &query,
         if (socket.state() == QAbstractSocket::UnconnectedState) {
             break;
         }
-        if (!socket.waitForReadyRead(endpoint.timeoutMs) && socket.bytesAvailable() == 0) {
-            if (socket.error() == QAbstractSocket::RemoteHostClosedError
-                || socket.state() == QAbstractSocket::UnconnectedState) {
+        const int left = remainingMs(clock, totalTimeoutMs);
+        if (left <= 0 || (!socket.waitForReadyRead(left) && socket.bytesAvailable() == 0)) {
+            if (left > 0
+                && (socket.error() == QAbstractSocket::RemoteHostClosedError
+                    || socket.state() == QAbstractSocket::UnconnectedState)) {
                 break;
             }
             socket.abort();
-            *error = QStringLiteral("等 ClickHouse %1 的响应超时").arg(where);
+            setError(error, QStringLiteral("等 ClickHouse %1 的响应超时").arg(where),
+                     endpoint.password);
             return false;
         }
     }
     socket.abort();
     if (!reader.complete()) {
-        *error = QStringLiteral("ClickHouse %1 的响应不完整").arg(where);
+        setError(error, QStringLiteral("ClickHouse %1 的响应不完整").arg(where),
+                 endpoint.password);
         return false;
     }
     if (reader.status() != 200) {
         const QString text = QString::fromUtf8(reader.errorBody()).trimmed();
-        *error = text.isEmpty()
-            ? QStringLiteral("ClickHouse %1 返回 HTTP %2").arg(where).arg(reader.status())
-            : QStringLiteral("ClickHouse：%1").arg(text);
+        setError(error,
+                 text.isEmpty()
+                     ? QStringLiteral("ClickHouse %1 返回 HTTP %2").arg(where).arg(reader.status())
+                     : QStringLiteral("ClickHouse：%1").arg(text),
+                 endpoint.password);
         return false;
     }
     return true;
@@ -289,6 +362,10 @@ bool clickHousePost(const ClickHouseEndpoint &endpoint, const QString &query,
 
 bool clickHousePost(const ClickHouseEndpoint &endpoint, const QString &query,
                     const QByteArray &body, QByteArray *response, QString *error) {
+    if (response == nullptr) {
+        setError(error, QStringLiteral("响应输出指针为空"), endpoint.password);
+        return false;
+    }
     response->clear();
     BufferSink sink(response);
     return clickHousePost(endpoint, query, body, QList<QPair<QString, QString> >(), &sink, error);

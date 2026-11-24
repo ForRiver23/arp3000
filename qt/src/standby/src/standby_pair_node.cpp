@@ -227,6 +227,8 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
 PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &arguments)
 {
     PairNodeOptions options;
+    // 该入口仅供自检子进程解析参数使用，允许接收自检控制命令。
+    options.allowTestCommands = true;
     for (int i = 0; i < arguments.size(); ++i) {
         const QString &name = arguments.at(i);
         if (name == QLatin1String("--attach")) {
@@ -293,9 +295,13 @@ bool StandbyPairNode::setupRealtime()
         // 产品部署：段由 arp_rtdbmng 建，节点与 scada 一起附着。宿主可能还在启动，等一会儿。
         QElapsedTimer clock;
         clock.start();
-        while (!ok && clock.elapsed() < kAttachWaitMs) {
-            ok = realtime.attachShared(instance) == rtdb::kOk;
+        while (!ok && g_stopSignal == 0 && clock.elapsed() < kAttachWaitMs) {
+            const rtdb::WriteStatus status = realtime.attachShared(instance);
+            ok = status == rtdb::kOk;
             if (!ok) {
+                if (status == rtdb::kBadLayout) {
+                    break;
+                }
                 QThread::msleep(100);
             }
         }
@@ -374,6 +380,9 @@ void StandbyPairNode::updateCards(qint64 nowMs)
 
 void StandbyPairNode::handleCommands(qint64 nowMs)
 {
+    if (!m_options.allowTestCommands) {
+        return;
+    }
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     std::vector<rtdb::CommandValue> commands;
     std::uint64_t lost = 0;

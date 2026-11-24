@@ -86,16 +86,20 @@ bool Iec104ForwardChannel::start(QString* error)
         return true;
     }
     if (m_db == 0) {
-        *error = QStringLiteral("调度转发没有实时库句柄");
+        if (error != nullptr) {
+            *error = QStringLiteral("调度转发没有实时库句柄");
+        }
         return false;
     }
     m_sessionPort = m_config.port;
     if (!forwardSender()) {
         const int port = m_config.port.net.PARANETPORT;
         if (!m_server.listen(QHostAddress::Any, static_cast<quint16>(port))) {
-            *error = QStringLiteral("调度转发监听端口 %1 失败：%2")
-                         .arg(port)
-                         .arg(m_server.errorString());
+            if (error != nullptr) {
+                *error = QStringLiteral("调度转发监听端口 %1 失败：%2")
+                             .arg(port)
+                             .arg(m_server.errorString());
+            }
             return false;
         }
         m_sessionPort.net.PARANETPORT = m_server.serverPort();

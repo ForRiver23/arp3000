@@ -6,6 +6,7 @@
 #include "arp/wf/ticket.h"
 #include "wf_types.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QTimer>
@@ -133,7 +134,7 @@ private:
     std::unique_ptr<SimulatedStateView> m_view;  // 预演的模拟断面或执行断面
     QTimer m_controlTimer;
     QTimer m_positionTimer;
-    qint64 m_positionDeadline;
+    QElapsedTimer m_positionClock;
 };
 
 }  // namespace wf

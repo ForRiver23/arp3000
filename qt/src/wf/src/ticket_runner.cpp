@@ -8,7 +8,6 @@
 #include "arp/wf/wf_config.h"
 #include "arp/wf/wf_convention.h"
 
-#include <QDateTime>
 #include <QPointer>
 
 #include <cmath>
@@ -19,6 +18,12 @@ namespace wf {
 namespace {
 
 const int kDefaultPositionPollMs = 200;
+
+void setError(QString *error, const QString &message) {
+    if (error != nullptr) {
+        *error = message;
+    }
+}
 
 }  // namespace
 
@@ -35,8 +40,7 @@ TicketRunner::TicketRunner(const WfConfig *config, TicketStore *store, Checker *
       m_positionPollMs(kDefaultPositionPollMs),
       m_phase(Phase::Idle),
       m_token(0),
-      m_index(-1),
-      m_positionDeadline(0) {
+      m_index(-1) {
     m_controlTimer.setSingleShot(true);
     connect(&m_controlTimer, &QTimer::timeout, this, &TicketRunner::onControlTimeout);
     connect(&m_positionTimer, &QTimer::timeout, this, &TicketRunner::onPositionPoll);
@@ -75,7 +79,7 @@ qint64 TicketRunner::currentItem() const {
 
 bool TicketRunner::rehearse(qint64 ticketId, QString *error) {
     if (busy()) {
-        *error = tr("正在预演或执行另一张票");
+        setError(error, tr("正在预演或执行另一张票"));
         return false;
     }
     Ticket ticket;
@@ -83,11 +87,11 @@ bool TicketRunner::rehearse(qint64 ticketId, QString *error) {
         return false;
     }
     if (ticket.state() == TicketState::Executing || ticketFinished(ticket.state())) {
-        *error = tr("该票已开始执行或已经结束，不能预演");
+        setError(error, tr("该票已开始执行或已经结束，不能预演"));
         return false;
     }
     if (ticket.items.isEmpty()) {
-        *error = tr("该票没有票项");
+        setError(error, tr("该票没有票项"));
         return false;
     }
     m_ticket = ticket;
@@ -185,11 +189,11 @@ void TicketRunner::finishRehearsal(bool passed, qint64 failedItem, const QString
 
 bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QString *error) {
     if (busy()) {
-        *error = tr("正在预演或执行另一张票");
+        setError(error, tr("正在预演或执行另一张票"));
         return false;
     }
     if (m_live == nullptr || m_sink == nullptr) {
-        *error = tr("没有实时数据或遥控通道，不能执行");
+        setError(error, tr("没有实时数据或遥控通道，不能执行"));
         return false;
     }
     Ticket ticket;
@@ -197,11 +201,11 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
         return false;
     }
     if (ticketFinished(ticket.state())) {
-        *error = tr("该票已经执行结束");
+        setError(error, tr("该票已经执行结束"));
         return false;
     }
     if (ticket.items.isEmpty()) {
-        *error = tr("该票没有票项");
+        setError(error, tr("该票没有票项"));
         return false;
     }
     arp::WFEXECUTETICKET execution;
@@ -212,12 +216,12 @@ bool TicketRunner::execute(qint64 ticketId, const arp::WFEXECUTETICKET &who, QSt
             return false;
         }
         if (!found) {
-            *error = tr("该票的执行记录丢失，不能接着执行");
+            setError(error, tr("该票的执行记录丢失，不能接着执行"));
             return false;
         }
     } else {
         if (m_config->rehearsalRequired() && ticket.state() != TicketState::Rehearsed) {
-            *error = tr("该票未通过模拟预演，不能执行");
+            setError(error, tr("该票未通过模拟预演，不能执行"));
             return false;
         }
         execution = who;
@@ -410,20 +414,15 @@ void TicketRunner::controlFinished(qint64 ticketId, qint64 itemIndex, bool succe
         return;
     }
     // 位置以实时断面为准：去掉叠加在这个点上的人工记位。
+    // 配了遥信点（YXID > 0）时不能因实时库暂缺该点而伪造到位，一律进入等变位并在超时后安全中止。
     m_view->removeDigital(item.YXID);
     bool known = false;
     if (positionReached(*m_view, item, &known)) {
         completeItem(tr("遥控成功，设备已到位"));
         return;
     }
-    if (!known) {
-        // 该设备没有位置上送：按遥控结果记位置。
-        m_view->setDigital(item.YXID, target);
-        completeItem(tr("遥控成功"));
-        return;
-    }
     m_phase = Phase::WaitPosition;
-    m_positionDeadline = QDateTime::currentMSecsSinceEpoch() + m_positionTimeoutMs;
+    m_positionClock.start();
     m_positionTimer.start(m_positionPollMs);
 }
 
@@ -441,8 +440,8 @@ void TicketRunner::onPositionPoll() {
     bool known = false;
     if (positionReached(*m_view, m_ticket.items.at(m_index), &known)) {
         completeItem(tr("遥控成功，设备已到位"));
-    } else if (QDateTime::currentMSecsSinceEpoch() >= m_positionDeadline) {
-        failItem(tr("遥控后设备位置没有变到位"));
+    } else if (m_positionClock.elapsed() >= m_positionTimeoutMs) {
+        failItem(known ? tr("遥控后设备位置没有变到位") : tr("遥控后无法核对设备位置：实时库无遥信数据"));
     }
 }
 

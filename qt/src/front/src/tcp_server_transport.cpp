@@ -11,7 +11,9 @@ TcpServerTransport::TcpServerTransport(QObject* parent)
     : ByteTransport(parent),
       m_server(new QTcpServer(this)),
       m_socket(nullptr),
-      m_port(0)
+      m_port(0),
+      m_bindAddress(),
+      m_allowedPeers()
 {
     connect(m_server, SIGNAL(newConnection()), this, SLOT(onNewConnection()));
 }
@@ -24,6 +26,22 @@ TcpServerTransport::~TcpServerTransport()
 void TcpServerTransport::setListenPort(int port)
 {
     m_port = port;
+}
+
+void TcpServerTransport::setBindAddress(const QString& address)
+{
+    m_bindAddress = address.trimmed();
+}
+
+void TcpServerTransport::setAllowedPeers(const QStringList& addresses)
+{
+    m_allowedPeers.clear();
+    for (int i = 0; i < addresses.size(); ++i) {
+        const QString item = addresses.at(i).trimmed();
+        if (!item.isEmpty()) {
+            m_allowedPeers.append(item);
+        }
+    }
 }
 
 quint16 TcpServerTransport::listenPort() const
@@ -41,7 +59,13 @@ void TcpServerTransport::open()
         emit errorOccurred(errorText());
         return;
     }
-    if (!m_server->listen(QHostAddress::Any, static_cast<quint16>(m_port))) {
+    QHostAddress bindAddress(QHostAddress::Any);
+    if (!m_bindAddress.isEmpty() && !bindAddress.setAddress(m_bindAddress)) {
+        setErrorText(tr("监听地址无效"));
+        emit errorOccurred(errorText());
+        return;
+    }
+    if (!m_server->listen(bindAddress, static_cast<quint16>(m_port))) {
         setErrorText(m_server->errorString());
         emit errorOccurred(errorText());
         return;
@@ -72,10 +96,31 @@ qint64 TcpServerTransport::write(const QByteArray& bytes)
     return m_socket->write(bytes);
 }
 
+bool TcpServerTransport::peerAllowed(const QTcpSocket* socket) const
+{
+    if (m_allowedPeers.isEmpty()) {
+        return true;
+    }
+    const QHostAddress peer = socket->peerAddress();
+    for (int i = 0; i < m_allowedPeers.size(); ++i) {
+        QHostAddress allowed;
+        if (allowed.setAddress(m_allowedPeers.at(i))
+            && peer.isEqual(allowed, QHostAddress::ConvertV4MappedToIPv4)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void TcpServerTransport::onNewConnection()
 {
     while (m_server->hasPendingConnections()) {
         QTcpSocket* socket = m_server->nextPendingConnection();
+        if (!peerAllowed(socket)) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
         socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         const bool replacing = m_socket != nullptr;

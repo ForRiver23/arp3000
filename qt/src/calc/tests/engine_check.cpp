@@ -141,6 +141,21 @@ void checkSandbox(Engine *engine)
     expectNumber(engine, QStringLiteral("SUM = nil return 1"), 1.0);
     expectNumber(engine, QStringLiteral("SUM(1, 2)"), 3.0);
     expectNumber(engine, QStringLiteral("('ab'):rep(3):len()"), 6.0);
+    /* 同一编译句柄多次求值时全局变量必须清零隔离，不能跨周期残留。 */
+    QString isoError;
+    const int stateful = engine->compileLua(QStringLiteral("x = (x or 0) + 1 return x"), &isoError);
+    expect(stateful > 0, QStringLiteral("编译带全局变量的脚本：") + isoError);
+    if (stateful > 0) {
+        const Value first = engine->execute(stateful);
+        const Value second = engine->execute(stateful);
+        expect(first.isNumber() && first.number == 1.0 && second.isNumber() && second.number == 1.0,
+               QStringLiteral("脚本多次执行间全局变量不残留"));
+        engine->release(stateful);
+    }
+    /* 非法点号（NaN、越界大数）按缺数返回，不触发浮点转整数未定义行为。 */
+    expectKind(engine, QStringLiteral("yc(0 / 0)"), Value::Kind::Missing);
+    expectKind(engine, QStringLiteral("yc(1e30)"), Value::Kind::Missing);
+    expect(engine->compileLua(QStringLiteral("1 +"), nullptr) == 0, QStringLiteral("error 为空指针时不崩"));
 }
 
 void checkLimits()

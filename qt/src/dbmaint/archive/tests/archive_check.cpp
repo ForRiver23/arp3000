@@ -417,6 +417,21 @@ void checkDamagedFiles() {
     }
     expect(!QFile::exists(path(QStringLiteral("aborted.arpbak.part"))) && !QFile::exists(path(QStringLiteral("aborted.arpbak"))),
            QStringLiteral("没写完的文件不留下"));
+    /* 解压炸弹防护：块载荷前 4 字节（qUncompress 声称解压长度）与块头 rawSize 不一致时在解压前立即拒绝。 */
+    {
+        QByteArray bomb = readAll(path(QStringLiteral("a.arpbak")));
+        const int manifestOffset = 16 + 12;  // 紧跟文件头和第一个块头之后即载荷前 4 字节
+        if (bomb.size() > manifestOffset + 4) {
+            bomb[manifestOffset] = static_cast<char>(0x7F);
+            bomb[manifestOffset + 1] = static_cast<char>(0xFF);
+            bomb[manifestOffset + 2] = static_cast<char>(0xFF);
+            bomb[manifestOffset + 3] = static_cast<char>(0xFF);
+            writeAll(path(QStringLiteral("bomb.arpbak")), bomb);
+            expect(!verifyArchive(path(QStringLiteral("bomb.arpbak")), nullptr, &error) &&
+                       error.contains(QStringLiteral("损坏")),
+                   QStringLiteral("载荷解压长度与块头不符时被拒绝：") + error);
+        }
+    }
     expect(firstDifference(before, snapshot()).isEmpty(), QStringLiteral("被拒绝的恢复不动库"));
 }
 

@@ -3,6 +3,9 @@
 
 #include "arp/front/byte_transport.h"
 
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+
 class QTcpServer;
 class QTcpSocket;
 
@@ -13,6 +16,7 @@ namespace front {
 // open() 开始监听；同一时间只用一个连接，新连接来了替换旧连接（先发 disconnected 再发 opened，
 // 让上层会话清空旧连接的半帧缓冲），唯一的连接断开时发 disconnected，照常监听等下一次连接。
 // 监听端口为 0 时由系统选，第一次监听后记住实际端口，之后重新监听仍用它。
+// 若设了允许对端地址（setAllowedPeers），非白名单来源的新连接会被直接拒绝，不会踢掉现有连接。
 class TcpServerTransport : public ByteTransport {
     Q_OBJECT
 public:
@@ -21,6 +25,10 @@ public:
 
     // 监听端口，对应 CFGCOMMPORT.PARANETPORT。
     void setListenPort(int port);
+    // 监听的本地地址；空串表示 QHostAddress::Any。
+    void setBindAddress(const QString& address);
+    // 允许接入的对端 IP 白名单；为空时不限制（兼容原有自检与缺省配置）。
+    void setAllowedPeers(const QStringList& addresses);
     // 实际监听的端口；没在监听时为 0。
     quint16 listenPort() const;
 
@@ -35,11 +43,14 @@ private slots:
     void onDisconnected();
 
 private:
+    bool peerAllowed(const QTcpSocket* socket) const;
     void dropSocket();
 
     QTcpServer* m_server;
     QTcpSocket* m_socket;
     int m_port;
+    QString m_bindAddress;
+    QStringList m_allowedPeers;
 };
 
 }  // namespace front

@@ -167,11 +167,15 @@ bool Launcher::start(QString *error) {
     QStringList order;
     QString cycle;
     if (!startOrder(m_config, &order, &cycle)) {
-        *error = QStringLiteral("依赖有环，无法排序的进程：%1").arg(cycle);
+        if (error != nullptr) {
+            *error = QStringLiteral("依赖有环，无法排序的进程：%1").arg(cycle);
+        }
         return false;
     }
     if (!QDir().mkpath(m_config.logDir)) {
-        *error = QStringLiteral("无法创建日志目录 %1").arg(m_config.logDir);
+        if (error != nullptr) {
+            *error = QStringLiteral("无法创建日志目录 %1").arg(m_config.logDir);
+        }
         return false;
     }
     m_launcherLog.reset(new arp::core::RotatingFile);
@@ -187,6 +191,10 @@ bool Launcher::start(QString *error) {
 }
 
 void Launcher::addEvent(const QString &text) {
+    const int kMaxMemoryEvents = 2000;
+    if (m_events.size() >= kMaxMemoryEvents) {
+        m_events.erase(m_events.begin(), m_events.begin() + (m_events.size() - kMaxMemoryEvents + 1));
+    }
     m_events.append(text);
     writeLauncherLog(text);
     emit stateChanged();
@@ -346,6 +354,12 @@ void Launcher::readOutput(Runtime *rt, bool fromStderr) {
         }
         newline = pending.indexOf('\n');
     }
+    const int kMaxPendingLineBytes = 64 * 1024;
+    if (pending.size() > kMaxPendingLineBytes) {
+        // 防止子进程持续输出无换行字节导致内存无限增长：超过单行上限时先刷盘截断。
+        writeProcessLine(rt, pending);
+        pending.clear();
+    }
 }
 
 void Launcher::drainOutput(Runtime *rt) {
@@ -435,19 +449,24 @@ void Launcher::handleFailure(Runtime *rt, const QString &reason) {
         return;
     }
 
-    // 退避：第 n+1 次重启等 base * 2^n，不超过 max。
-    int delay = m_config.backoffBaseMs;
-    for (int i = 0; i < rt->restartTimes.size() && delay < m_config.backoffMaxMs; ++i) {
+    // 退避：第 n+1 次重启等 base * 2^n，不超过 max；用 64 位算术避免有符号 int 溢出。
+    qint64 delay = m_config.backoffBaseMs;
+    const qint64 maxDelay = m_config.backoffMaxMs;
+    for (int i = 0; i < rt->restartTimes.size() && delay < maxDelay; ++i) {
+        if (delay > maxDelay / 2) {
+            delay = maxDelay;
+            break;
+        }
         delay *= 2;
     }
-    if (delay > m_config.backoffMaxMs) {
-        delay = m_config.backoffMaxMs;
+    if (delay > maxDelay) {
+        delay = maxDelay;
     }
     rt->restartTimes.append(now);
     ++rt->restarts;
     rt->state = ProcessState::Restarting;
     rt->reason = reason;
-    rt->restartTimer->start(delay);
+    rt->restartTimer->start(static_cast<int>(delay));
     addEvent(QStringLiteral("restart %1 delay=%2").arg(name).arg(delay));
 }
 

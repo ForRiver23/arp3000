@@ -224,16 +224,16 @@ bool loadBreakLimits(db::Database &db, qint64 afterLocalId, int limit, TableRows
     QList<int> columns;
     for (int i = 0; i < sqlColumnCount(TableKind::BreakLimit); ++i) {
         const char *name = sqlColumnAt(TableKind::BreakLimit, i);
-        names.append(QString::fromLatin1(name));
+        names.append(db::SqlDialect::quote(QString::fromLatin1(name)));
         columns.append(columnIndex(TableKind::BreakLimit, name));
     }
-    QString sql = QStringLiteral("SELECT %1 FROM HTBREAKLIMITLOG").arg(names.join(QStringLiteral(", ")));
+    QString sql = QStringLiteral("SELECT %1 FROM \"HTBREAKLIMITLOG\"").arg(names.join(QStringLiteral(", ")));
     QList<DbParam> params;
     if (afterLocalId != kNoBreakLimit) {
-        sql += QStringLiteral(" WHERE LOCALID > ?");
+        sql += QStringLiteral(" WHERE \"LOCALID\" > ?");
         params.append(DbParam::integerParam(afterLocalId));
     }
-    sql += QStringLiteral(" ORDER BY LOCALID DESC");
+    sql += QStringLiteral(" ORDER BY \"LOCALID\" DESC");
     BreakLimitSink sink(columns, limit, out);
     QString reason;
     if (!db.queryEach(sql, params, &sink, &reason)) {

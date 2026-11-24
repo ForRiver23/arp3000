@@ -45,7 +45,7 @@ DbParam optionalText(const QString &value)
     return value.isEmpty() ? DbParam::nullParam() : DbParam::text(value);
 }
 
-// 一个整数的最大值；表空时是 0。NUMBER 有的驱动读成「12.0」。
+// 一个整数的最大值；表空时是 0。统一用 DbValue::toInteger 兼容 MySQL DECIMAL(38,10)。
 bool maxOf(db::Database *db, const QString &sql, qint64 *out, QString *error)
 {
     QList<DbRow> rows;
@@ -54,12 +54,7 @@ bool maxOf(db::Database *db, const QString &sql, qint64 *out, QString *error)
     }
     *out = 0;
     if (!rows.isEmpty() && !rows.first().isEmpty() && !rows.first().first().isNull()) {
-        bool ok = false;
-        const QString cell = rows.first().first().text();
-        *out = cell.toLongLong(&ok);
-        if (!ok) {
-            *out = static_cast<qint64>(cell.toDouble());
-        }
+        *out = rows.first().first().toInteger(0);
     }
     return true;
 }
@@ -77,12 +72,12 @@ bool readHead(db::Database *db, Head *head, QString *error)
     qint64 online = 0;
     qint64 indexed = 0;
     qint64 logged = 0;
-    if (!maxOf(db, QStringLiteral("SELECT MAX(UPDATEDBVERSION) FROM RTMODIFYONLINE"), &online, error)
-        || !maxOf(db, QStringLiteral("SELECT MAX(INDEXID) FROM CFGMODIFYINDEXLOG"), &indexed, error)
-        || !maxOf(db, QStringLiteral("SELECT MAX(INDEXID) FROM CFGMODIFYLOG"), &logged, error)
-        || !maxOf(db, QStringLiteral("SELECT MAX(ID) FROM CFGMODIFYINDEXLOG"), &head->indexId, error)
-        || !maxOf(db, QStringLiteral("SELECT MAX(ID) FROM CFGMODIFYLOG"), &head->logId, error)
-        || !maxOf(db, QStringLiteral("SELECT MAX(ID) FROM RTMODIFYONLINE"), &head->onlineId, error)) {
+    if (!maxOf(db, QStringLiteral("SELECT MAX(\"UPDATEDBVERSION\") FROM \"RTMODIFYONLINE\""), &online, error)
+        || !maxOf(db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYINDEXLOG\""), &indexed, error)
+        || !maxOf(db, QStringLiteral("SELECT MAX(\"INDEXID\") FROM \"CFGMODIFYLOG\""), &logged, error)
+        || !maxOf(db, QStringLiteral("SELECT MAX(\"ID\") FROM \"CFGMODIFYINDEXLOG\""), &head->indexId, error)
+        || !maxOf(db, QStringLiteral("SELECT MAX(\"ID\") FROM \"CFGMODIFYLOG\""), &head->logId, error)
+        || !maxOf(db, QStringLiteral("SELECT MAX(\"ID\") FROM \"RTMODIFYONLINE\""), &head->onlineId, error)) {
         return false;
     }
     head->version = qMax(online, qMax(indexed, logged)) + 1;
@@ -248,9 +243,10 @@ bool OnlineModifyLog::writeRecords(const OnlineModifyRequest &request, qint64 *v
            << DbParam::integerParam(request.saveHistory ? 1 : 0)
            << DbParam::text(request.modifyUser.trimmed()) << DbParam::text(request.saveUser.trimmed())
            << DbParam::integerParam(request.source);
-    if (!m_db->execParams(QStringLiteral("INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, "
-                                         "MODIFYCONTENT, SAVEHISTORY, MODIFYUSER, SAVEUSER, "
-                                         "INDEXTYPE) VALUES (?, ?, %1, ?, ?, ?, ?, ?)")
+    if (!m_db->execParams(QStringLiteral("INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", "
+                                         "\"MODIFYTIME\", \"MODIFYCONTENT\", \"SAVEHISTORY\", "
+                                         "\"MODIFYUSER\", \"SAVEUSER\", \"INDEXTYPE\") "
+                                         "VALUES (?, ?, %1, ?, ?, ?, ?, ?)")
                               .arg(date),
                           params, error)) {
         return false;
@@ -264,8 +260,9 @@ bool OnlineModifyLog::writeRecords(const OnlineModifyRequest &request, qint64 *v
                << DbParam::integerParam(tableType) << DbParam::integerParam(change.recordId)
                << optionalText(change.contentBefore) << optionalText(change.contentAfter)
                << DbParam::nullParam();
-        if (!m_db->execParams(QStringLiteral("INSERT INTO CFGMODIFYLOG (ID, INDEXID, TABLETYPE, "
-                                             "RECORDID, CONTENTBEFORE, CONTENTAFTER, RES) "
+        if (!m_db->execParams(QStringLiteral("INSERT INTO \"CFGMODIFYLOG\" (\"ID\", \"INDEXID\", "
+                                             "\"TABLETYPE\", \"RECORDID\", \"CONTENTBEFORE\", "
+                                             "\"CONTENTAFTER\", \"RES\") "
                                              "VALUES (?, ?, ?, ?, ?, ?, ?)"),
                               params, error)) {
             return false;
@@ -276,9 +273,10 @@ bool OnlineModifyLog::writeRecords(const OnlineModifyRequest &request, qint64 *v
                << DbParam::text(change.tableName) << DbParam::integerParam(change.recordId)
                << DbParam::text(now) << DbParam::integerParam(head.version)
                << DbParam::integerParam(change.modifyType) << DbParam::integerParam(0);
-        if (!m_db->execParams(QStringLiteral("INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, "
-                                             "RECORDID, MODIFYTIME, UPDATEDBVERSION, MODIFYTYPE, "
-                                             "DBTYPE) VALUES (?, ?, ?, ?, %1, ?, ?, ?)")
+        if (!m_db->execParams(QStringLiteral("INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", "
+                                             "\"TABLENAME\", \"RECORDID\", \"MODIFYTIME\", "
+                                             "\"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") "
+                                             "VALUES (?, ?, ?, ?, %1, ?, ?, ?)")
                                   .arg(date),
                               params, error)) {
             return false;
@@ -290,13 +288,13 @@ bool OnlineModifyLog::writeRecords(const OnlineModifyRequest &request, qint64 *v
     for (int i = 0; i < tables.size(); ++i) {
         params.clear();
         params << DbParam::integerParam(tableTypeOf(tables.at(i)));
-        if (!m_db->execParams(QStringLiteral("DELETE FROM TABLEMODIFYTIME WHERE TABLEID = ?"), params,
-                              error)) {
+        if (!m_db->execParams(QStringLiteral("DELETE FROM \"TABLEMODIFYTIME\" WHERE \"TABLEID\" = ?"),
+                              params, error)) {
             return false;
         }
         params << DbParam::text(tables.at(i)) << DbParam::text(now);
-        if (!m_db->execParams(QStringLiteral("INSERT INTO TABLEMODIFYTIME (TABLEID, TABLENAME, "
-                                             "MODIFYTIME) VALUES (?, ?, %1)")
+        if (!m_db->execParams(QStringLiteral("INSERT INTO \"TABLEMODIFYTIME\" (\"TABLEID\", "
+                                             "\"TABLENAME\", \"MODIFYTIME\") VALUES (?, ?, %1)")
                                   .arg(date),
                               params, error)) {
             return false;
@@ -304,13 +302,14 @@ bool OnlineModifyLog::writeRecords(const OnlineModifyRequest &request, qint64 *v
     }
     params.clear();
     params << DbParam::integerParam(kVersionRowId);
-    if (!m_db->execParams(QStringLiteral("DELETE FROM DBMODIFYVERSION WHERE ID = ?"), params, error)) {
+    if (!m_db->execParams(QStringLiteral("DELETE FROM \"DBMODIFYVERSION\" WHERE \"ID\" = ?"),
+                          params, error)) {
         return false;
     }
     params << DbParam::integerParam(standby::kModifyFlagPublished) << DbParam::text(now)
            << DbParam::integerParam(standby::kModifyResultSuccess);
-    if (!m_db->execParams(QStringLiteral("INSERT INTO DBMODIFYVERSION (ID, MODIFYFLAG, DBVERSION, "
-                                         "MODIFYRESULT) VALUES (?, ?, %1, ?)")
+    if (!m_db->execParams(QStringLiteral("INSERT INTO \"DBMODIFYVERSION\" (\"ID\", \"MODIFYFLAG\", "
+                                         "\"DBVERSION\", \"MODIFYRESULT\") VALUES (?, ?, %1, ?)")
                               .arg(date),
                           params, error)) {
         return false;

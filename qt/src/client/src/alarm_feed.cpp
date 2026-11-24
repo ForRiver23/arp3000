@@ -24,7 +24,7 @@ const qint64 kHistTicketTag = 9;
 
 qint64 longOf(const DbValue &value)
 {
-    return value.isNull() ? 0 : value.text().toLongLong();
+    return value.isNull() ? 0 : value.toInteger(0);
 }
 
 QString textOf(const DbValue &value)
@@ -39,7 +39,7 @@ QDateTime timeOf(const DbValue &value, qint64 msec)
     }
     QDateTime time = QDateTime::fromString(value.text(), Qt::ISODate);
     if (!time.isValid()) {
-        time = QDateTime::fromString(value.text(), QStringLiteral("yyyy-MM-dd hh:mm:ss"));
+        time = QDateTime::fromString(value.text(), QStringLiteral("yyyy-MM-dd HH:mm:ss"));
     }
     return time.isValid() ? time.addMSecs(msec) : time;
 }
@@ -136,8 +136,10 @@ void DbAlarmFeed::pollCos(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, YXID, YXNAME, OLDVALUE, NEWVALUE, STARTTIME, MSEC, "
-                                   "SITENAME, BAYNAME FROM HTCOSLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"YXID\", \"YXNAME\", \"OLDVALUE\", "
+                                   "\"NEWVALUE\", \"STARTTIME\", \"MSEC\", \"SITENAME\", "
+                                   "\"BAYNAME\" FROM \"HTCOSLOG\" WHERE \"LOCALID\" > ? "
+                                   "ORDER BY \"LOCALID\""),
                     m_lastCos, &rows)) {
         return;
     }
@@ -166,8 +168,9 @@ void DbAlarmFeed::pollSoe(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, YXID, YXNAME, EVENTNAME, STARTTIME, STARTMS, SITENAME, "
-                                   "BAYNAME FROM HTSOELOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"YXID\", \"YXNAME\", \"EVENTNAME\", "
+                                   "\"STARTTIME\", \"STARTMS\", \"SITENAME\", \"BAYNAME\" "
+                                   "FROM \"HTSOELOG\" WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
                     m_lastSoe, &rows)) {
         return;
     }
@@ -187,8 +190,10 @@ void DbAlarmFeed::pollBreakLimit(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, SIGNALID, SIGNALNAME, EVENTNAME, STARTTIME, SITENAME, "
-                                   "BAYNAME FROM HTBREAKLIMITLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"SIGNALID\", \"SIGNALNAME\", "
+                                   "\"EVENTNAME\", \"STARTTIME\", \"SITENAME\", \"BAYNAME\" "
+                                   "FROM \"HTBREAKLIMITLOG\" WHERE \"LOCALID\" > ? "
+                                   "ORDER BY \"LOCALID\""),
                     m_lastBreakLimit, &rows)) {
         return;
     }
@@ -206,8 +211,10 @@ void DbAlarmFeed::pollOperation(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, CTRLSIGNAME, OPERATIONMSG, STARTTIME, SITENAME, BAYNAME "
-                                   "FROM HTOPERATIONLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"CTRLSIGNAME\", \"OPERATIONMSG\", "
+                                   "\"STARTTIME\", \"SITENAME\", \"BAYNAME\" "
+                                   "FROM \"HTOPERATIONLOG\" WHERE \"LOCALID\" > ? "
+                                   "ORDER BY \"LOCALID\""),
                     m_lastOperation, &rows)) {
         return;
     }
@@ -225,8 +232,10 @@ void DbAlarmFeed::pollProtection(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, SITENAME, BAYNAME, EVENTNAME, STARTTIME, STARTMS, MEASURE "
-                                   "FROM HTRLYSOELOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"SITENAME\", \"BAYNAME\", \"EVENTNAME\", "
+                                   "\"STARTTIME\", \"STARTMS\", \"MEASURE\" "
+                                   "FROM \"HTRLYSOELOG\" WHERE \"LOCALID\" > ? "
+                                   "ORDER BY \"LOCALID\""),
                     m_lastProtection, &rows)) {
         return;
     }
@@ -244,8 +253,9 @@ void DbAlarmFeed::pollVqc(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, SITENAME, ACTDEVICENAME, ACTRESULT, ACTTIME "
-                                   "FROM HTVQCLOG WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"SITENAME\", \"ACTDEVICENAME\", "
+                                   "\"ACTRESULT\", \"ACTTIME\" FROM \"HTVQCLOG\" "
+                                   "WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
                     m_lastVqc, &rows)) {
         return;
     }
@@ -262,8 +272,9 @@ void DbAlarmFeed::pollSysError(QList<AlarmEvent> *out)
 {
     QList<DbRow> rows;
     if (!queryAfter(m_db,
-                    QStringLiteral("SELECT LOCALID, SITENAME, SOURCENAME, ERRORINFO, STARTTIME "
-                                   "FROM SYSERRORINFO WHERE LOCALID > ? ORDER BY LOCALID"),
+                    QStringLiteral("SELECT \"LOCALID\", \"SITENAME\", \"SOURCENAME\", "
+                                   "\"ERRORINFO\", \"STARTTIME\" FROM \"SYSERRORINFO\" "
+                                   "WHERE \"LOCALID\" > ? ORDER BY \"LOCALID\""),
                     m_lastSysError, &rows)) {
         return;
     }
@@ -281,8 +292,9 @@ void DbAlarmFeed::pollTickets(QList<AlarmEvent> *out)
     /* 操作票用 ID 作游标：执行中的票进「五防」，完成的票（带执行结果）同样进「五防」。 */
     QList<DbRow> rows;
     if (queryAfter(m_db,
-                   QStringLiteral("SELECT ID, WFEXECUTETICKETNAME, SITEID, RUNMODE, STARTTIME "
-                                  "FROM WFEXECUTETICKET WHERE ID > ? ORDER BY ID"),
+                   QStringLiteral("SELECT \"ID\", \"WFEXECUTETICKETNAME\", \"SITEID\", "
+                                  "\"RUNMODE\", \"STARTTIME\" FROM \"WFEXECUTETICKET\" "
+                                  "WHERE \"ID\" > ? ORDER BY \"ID\""),
                    m_lastExecTicket, &rows)) {
         for (int i = 0; i < rows.size(); ++i) {
             const DbRow &row = rows.at(i);
@@ -294,8 +306,9 @@ void DbAlarmFeed::pollTickets(QList<AlarmEvent> *out)
     }
     rows.clear();
     if (queryAfter(m_db,
-                   QStringLiteral("SELECT ID, WFHISTORYTICKETNAME, SITEID, RUNMODE, STARTTIME "
-                                  "FROM WFHISTORYTICKET WHERE ID > ? ORDER BY ID"),
+                   QStringLiteral("SELECT \"ID\", \"WFHISTORYTICKETNAME\", \"SITEID\", "
+                                  "\"RUNMODE\", \"STARTTIME\" FROM \"WFHISTORYTICKET\" "
+                                  "WHERE \"ID\" > ? ORDER BY \"ID\""),
                    m_lastHistTicket, &rows)) {
         for (int i = 0; i < rows.size(); ++i) {
             const DbRow &row = rows.at(i);

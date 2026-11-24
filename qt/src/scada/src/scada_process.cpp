@@ -145,7 +145,7 @@ std::string utf8(const QString &text)
 
 bool maxSequence(arp::db::Database *db, const char *table, qint64 *out, QString *error)
 {
-    const QString sql = QStringLiteral("SELECT MAX(LOCALID) FROM %1")
+    const QString sql = QStringLiteral("SELECT MAX(\"LOCALID\") FROM \"%1\"")
                             .arg(QString::fromLatin1(table));
     return db->query(sql, onMaxLocalId, out, error);
 }
@@ -264,13 +264,21 @@ bool ScadaProcess::attachRealtime(QString *error)
     QElapsedTimer clock;
     clock.start();
     for (;;) {
+        if (g_stopRequested != 0) {
+            if (error != nullptr) {
+                *error = QStringLiteral("stop requested while attaching realtime segment");
+            }
+            return false;
+        }
         const rtdb::WriteStatus status = rtdb::RtdbMng::instance().attachShared(name);
         if (status == rtdb::kOk) {
             return true;
         }
-        if (clock.elapsed() > kStartupTimeoutMs) {
-            *error = QStringLiteral("cannot attach realtime segment, status=%1")
-                         .arg(static_cast<int>(status));
+        if (status == rtdb::kBadLayout || clock.elapsed() > kStartupTimeoutMs) {
+            if (error != nullptr) {
+                *error = QStringLiteral("cannot attach realtime segment, status=%1")
+                             .arg(static_cast<int>(status));
+            }
             return false;
         }
         QThread::msleep(100);
@@ -293,14 +301,15 @@ bool ScadaProcess::seedSequences(QString *error)
     for (int i = 0; i < 4; ++i) {
         seed.values[i] = 0;
     }
-    if (!m_db.query(QStringLiteral("SELECT COSID, SOEID, OVERLIMITID, OPERATIONID FROM HTLOCALID"),
+    if (!m_db.query(QStringLiteral("SELECT \"COSID\", \"SOEID\", \"OVERLIMITID\", \"OPERATIONID\" "
+                                   "FROM \"HTLOCALID\""),
                     onLocalIdRow, &seed, error)) {
         return false;
     }
     if (seed.rows == 0
         && !m_db.exec(QStringLiteral(
-               "INSERT INTO HTLOCALID (FAULTCURVEID, VQCID, COSID, SOEID, OVERLIMITID, "
-               "OPERATIONID) VALUES (0, 0, 0, 0, 0, 0)"),
+               "INSERT INTO \"HTLOCALID\" (\"FAULTCURVEID\", \"VQCID\", \"COSID\", \"SOEID\", "
+               "\"OVERLIMITID\", \"OPERATIONID\") VALUES (0, 0, 0, 0, 0, 0)"),
                error)) {
         return false;
     }
@@ -558,7 +567,7 @@ void ScadaProcess::restoreUnacked()
         if (row.isEmpty() || row.first().isNull()) {
             continue;
         }
-        const qint64 id = static_cast<qint64>(row.first().text().toDouble());
+        const qint64 id = row.first().toInteger(0);
         if (!m_runtime.hasDigital(id) || m_unacked.contains(id)) {
             continue;
         }

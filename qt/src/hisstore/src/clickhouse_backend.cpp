@@ -146,7 +146,11 @@ public:
                 return false;
             }
         }
-        if (length > static_cast<quint64>(0x7FFFFFFF) || !need(static_cast<int>(length))) {
+        if (length > static_cast<quint64>(0x7FFFFFFF)) {
+            m_bad = true;
+            return false;
+        }
+        if (!need(static_cast<int>(length))) {
             return false;
         }
         *out = QByteArray(m_data + m_at, static_cast<int>(length));
@@ -255,11 +259,15 @@ public:
     /* 收完之后：不能还剩半行。 */
     bool finish(QString *error) const {
         if (!m_error.isEmpty()) {
-            *error = m_error;
+            if (error != nullptr) {
+                *error = m_error;
+            }
             return false;
         }
         if (!m_stopped && !m_pending.isEmpty()) {
-            *error = QStringLiteral("ClickHouse 返回的数据末尾不完整");
+            if (error != nullptr) {
+                *error = QStringLiteral("ClickHouse 返回的数据末尾不完整");
+            }
             return false;
         }
         return true;
@@ -330,11 +338,15 @@ ClickHouseEndpoint ClickHouseBackend::endpoint() const {
 bool ClickHouseBackend::checkUrl(const QString &url, QString *error) {
     const QUrl parsed(url);
     if (!parsed.isValid() || parsed.scheme() != QLatin1String("http") || parsed.host().isEmpty()) {
-        *error = QStringLiteral("ClickHouse 地址要写成 http://<主机>:<端口>：%1").arg(url);
+        if (error != nullptr) {
+            *error = QStringLiteral("ClickHouse 地址要写成 http://<主机>:<端口>：%1").arg(url);
+        }
         return false;
     }
     if (!parsed.path().isEmpty() && parsed.path() != QLatin1String("/")) {
-        *error = QStringLiteral("ClickHouse 地址不带路径：%1").arg(url);
+        if (error != nullptr) {
+            *error = QStringLiteral("ClickHouse 地址不带路径：%1").arg(url);
+        }
         return false;
     }
     return true;
@@ -369,6 +381,12 @@ bool ClickHouseBackend::writeSegments(const QList<Segment> &segments, QString *e
 
 bool ClickHouseBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                                      QList<Segment> *out, QString *error) {
+    if (out == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("段列表输出指针为空");
+        }
+        return false;
+    }
     out->clear();
     QList<qint64> one;
     one.append(linkId);
@@ -412,9 +430,11 @@ bool ClickHouseBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         *deleted = 0;
     }
     QList<qint64> ids;
-    if (!m_links || !m_links(storeMode, &ids, error)) {
-        if (error->isEmpty()) {
-            *error = QStringLiteral("不知道哪些登记是这种存储方式，没有清理");
+    QString linkError;
+    if (!m_links || !m_links(storeMode, &ids, &linkError)) {
+        if (error != nullptr) {
+            *error = linkError.isEmpty() ? QStringLiteral("不知道哪些登记是这种存储方式，没有清理")
+                                         : linkError;
         }
         return false;
     }
@@ -439,7 +459,9 @@ bool ClickHouseBackend::purgeBefore(int storeMode, qint64 cutoffMs, qint64 *dele
         bool ok = false;
         const qint64 rows = counted.trimmed().toLongLong(&ok);
         if (!ok) {
-            *error = QStringLiteral("ClickHouse 返回的计数不对");
+            if (error != nullptr) {
+                *error = QStringLiteral("ClickHouse 返回的计数不对");
+            }
             return false;
         }
         if (rows == 0) {

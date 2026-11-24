@@ -212,6 +212,9 @@ bool needOpen(arp::db::Database *db, QString *errorMessage) {
 }  // namespace
 
 bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMessage) {
+    if (sites == nullptr) {
+        return fail(errorMessage, QString::fromUtf8("厂站列表输出指针为空"));
+    }
     sites->clear();
     if (!needOpen(db, errorMessage)) {
         return false;
@@ -225,8 +228,11 @@ bool loadSites(arp::db::Database *db, QList<SiteEntry> *sites, QString *errorMes
         return false;
     }
     for (const DbRow &row : rows) {
+        if (row.size() < 2) {
+            continue;
+        }
         SiteEntry entry;
-        entry.id = row.at(0).text().toLongLong();
+        entry.id = row.at(0).toInteger(0);
         entry.name = row.at(1).text();
         sites->append(entry);
     }
@@ -344,6 +350,9 @@ bool exportPackage(arp::db::Database *db, const QString &path, const PackageScop
 
 bool previewPackage(arp::db::Database *db, const QString &path, ImportPreview *preview, ArchiveProgress *progressSink,
                     QString *errorMessage) {
+    if (preview == nullptr) {
+        return fail(errorMessage, QString::fromUtf8("预览输出指针为空"));
+    }
     ArchiveReader reader;
     if (!needOpen(db, errorMessage) || !openPackage(path, &reader, errorMessage) ||
         !reader.verify(progressSink, errorMessage)) {

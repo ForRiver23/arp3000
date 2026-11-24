@@ -27,6 +27,7 @@ private:
 
     SoundPlayer *m_player;
     QLocalServer *m_server;
+    int m_clientCount;
 };
 
 }  // namespace soundplay
