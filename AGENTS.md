@@ -6,9 +6,8 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 
 - **表和列只来自** `db/ghlxagc-scada/source/oracle_structure.sql`。不新建表，不新造列，不建外键。内存结构的字段名与原列一致。导出缺口（如 `ALARMSCHEME`）只记录，不编列。
 - **C++11**：不用 `std::make_unique`、`std::optional`、`std::variant`、`std::string_view`、结构化绑定、泛型 lambda。`unique_ptr` 用 `reset(new T)`。Linux g++ 上是严格 C++11；MSVC 最低只有 C++14，版本守卫在 MSVC 上只拒绝 C++17+，但写法仍守 C++11。
-- **Qt 5 Widgets**，不用 Qt 6。可用模块：Core、Gui、Widgets、Sql、Network、SerialPort、Test、PrintSupport（报表与告警打印，用户 2026-11-13 放开）。
+- **Qt 5 Widgets**，不用 Qt 6。可用模块：Core、Gui、Widgets、Sql、Network、SerialPort、Test。
 - **界面文字**：中文写在 `tr()` / `QCoreApplication::translate` 里做源串，不写死在无法抽取的包装里。不给文字控件设固定宽度。
-- **界面只写给运行和维护人员看的话**（用户要求）：标签、提示、说明、状态栏、对话框里不出现表名和列名（`SYSINFOTABLE`、`HTDAYSTORE.SIGTYPE` 之类）、「见 README」、「推断」「待现场确认」「待接入」、开发阶段、实现方式（「不新建任务表」「版本通道」）这类开发说明。这些写进代码注释、模块 README 或 docs。界面上用业务名称（「系统参数」「历史登记」）。命令行程序的帮助与错误输出、自检输出不受此限。导入工具（列映射页、校验结论）面向配置人员，可以写库的列名（用户 2026-11-17 同意）。
 - **口令**只从环境变量 `ARP_DB_PASSWORD` 读。仓库、ini、命令行示例、界面默认值里都不出现口令、主机地址、节点 IP、现场站名。
 - **不写本机路径**进仓库。本机路径只通过环境变量给（见下）。
 - 跨平台：Windows MSVC 与 Linux g++ 都要能编。GCC 专用警告参数用 `"$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall;-Wextra>"` 这样的生成器表达式；不要用 `gmtime_r`、`__attribute__` 这类单平台接口而不加分支。
@@ -63,7 +62,6 @@ arp3000 是 NS3000-S V2.01beta 厂站 SCADA 的 Qt 5 / C++11 重写。现在按*
 - 头文件里不写 `using namespace`；能前置声明的不 include。
 - 注释和 `tr()` 源串用中文；注释讲清「为什么」，对应哪张表哪一列。
 - 不留死代码、注释掉的代码、调试输出。
-- **连库只走 arp_db**（`arp::db::Database`），不直接用 QtSql。SQL 写标准写法：标识符用双引号，字符串用单引号（MySQL 的驱动把会话设成 ANSI_QUOTES）。各库写法不同的地方（日期参数、读日期列、分页、IN 上限）只用 `arp/db/sql_dialect.h` 的 `SqlDialect`（`db.dialect()`），模块里不再按 `driver()` 的名字自己分支（用户 2026-11-17 要求：以后扩展不同数据库走统一接口）。
 
 ## 构建与验证（Windows 本机）
 
@@ -94,15 +92,13 @@ qt\tools\run-msvc.bat qt\build-msvc\src\front\arp_front_loopback_check.exe
 ## 分道协作
 
 - **不要起子代理。** 每条分道的全部任务都由该分道的常驻代理自己完成，不委派给新的代理（用户要求，避免缓存和费用浪费）。
-- **例外一：界面分道 L6。** 用户允许主线另开一路 Opus 子代理协助界面开发，分支 `lane/l6-ui`。它同样常驻、复用，它自己也不再起子代理。
-- **例外二：注释与文档同步用 Haiku 5.5 子代理**（用户 2026-11-17）。主线改完代码后，把要同步的文件和改动事实写清楚交给它；它只改注释和文档，不改代码、不提交，主线审过再提交。
+- **唯一例外：界面分道 L6。** 用户允许主线另开一路 Opus 子代理协助界面开发，分支 `lane/l6-ui`。它同样常驻、复用，它自己也不再起子代理。
 - **界面与显示由 Opus 设计和实现**：配色、版面、图元画法、观感验收归 Opus，规范见 `docs/ui/sld-style.md`、`docs/ui/studio-frame.md`；分道不改这些，只做非视觉部分。
 - 每条分道只改自己拥有的目录（见 ROADMAP）。需要别的分道的接口时，先在自己目录里定义最小接口或适配层，并在报告里写明需要对方提供什么，不要直接改对方目录。
 - `qt/CMakeLists.txt` 归工程化分道。其他分道只允许**追加**自己新目录的 `if(EXISTS ...) add_subdirectory(...) endif()` 块。
-- 基线分支是 `lane/l6-ui`（用户指定），`main` 与它保持一致；每个任务开始前先 `git merge lane/l6-ui`，拿到已验收的别人的工作。`product/integration` 已删（2026-11-17）。
+- 每个任务开始前先 `git merge product/integration`，拿到已验收的别人的工作。
 - **改公共接口（别的模块在用的头文件、函数签名、库名）时**，要么在同一个提交里把全部调用方一起改掉，要么保留旧接口至少一个版本并标注过时；报告里写明影响了哪些模块。其他分道的分支可能是在你改之前开的，单改一边会让集成分支编译失败。
-- 在自己的分支上提交，提交说明一句话讲清改了什么。分道不 push，不改 `main` 和 `lane/l6-ui`；合入基线、推送由主线做。
-- **不要用 `git stash`**：所有工作树共用一个 stash，别的分道 pop/drop 会拿错条目。半成品用临时 WIP 提交或 `git diff > 文件` 保存。
+- 在自己的分支上提交，提交说明一句话讲清改了什么。不 push，不改 `main`，不改 `product/integration`。
 - 新功能要带可自动运行的自检（独立可执行文件或 `--check`，返回 0 表示通过），并在报告里贴出实际运行输出。没跑过的不要说通过。
 
 ## 自检注册
