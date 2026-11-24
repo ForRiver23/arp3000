@@ -44,10 +44,21 @@ private:
         qint64 ctrlSignalId;
         int pointId;
         int controlStep;
+        quint8 expectedDlc;
+        quint8 expectedData[8];
         qint64 deadlineMs;
 
-        PendingControl() : active(false), ctrlSignalId(0), pointId(0), controlStep(0), deadlineMs(0)
+        PendingControl()
+            : active(false)
+            , ctrlSignalId(0)
+            , pointId(0)
+            , controlStep(0)
+            , expectedDlc(0)
+            , deadlineMs(0)
         {
+            for (int i = 0; i < 8; ++i) {
+                expectedData[i] = 0;
+            }
         }
     };
 

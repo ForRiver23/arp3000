@@ -6,6 +6,7 @@
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/canvas/chart_painter.h"
 #include "arp/canvas/sld_decision.h"
+#include "arp/canvas/table_painter.h"
 #include "canvas_document.h"
 #include "decision_appearance.h"
 #include "signal_point_records.h"
@@ -88,6 +89,9 @@ public:
     // 信号描述（RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME 等），鼠标停在图元上时显示。
     // 没给的点用画面里绑点时记下的名称。
     void setPointNames(PointTableKind kind, const QHash<qint64, QString> &names);
+    // 遥测单位（RTANALOG.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME）。信号表格里描述、单位留空的行
+    // 按 setPointNames 和这里给的显示（用户 2026-11-23，table_style.h 的 fillTableBlanks）。
+    void setAnalogUnits(const QHash<qint64, QString> &units);
 
 public slots:
     void deleteSelectedItems();
@@ -103,6 +107,14 @@ protected:
     // 铺画布底色。局部重画时把重画区边上的设备像素整个盖住，见实现里的说明。
     void drawBackground(QPainter *painter, const QRectF &rect) override;
 
+    /* 编辑态直接按基本图形建 ShapeItem（不先建占位 NodeGraphicsItem 再删掉换掉）。 */
+    void setEditShapes(bool on) { editShapes_ = on; }
+    /* 只按文档重建场景里的图元与连线项，不重算连线路径（供子类修饰完再统一刷新）。 */
+    void rebuildItems();
+    NodeGraphicsItem *findNode(const QString &elementId) const;
+    ShapeItem *shapeItem(const QString &elementId) const;
+    QGraphicsPathItem *findWireItem(const QString &wireId) const;
+
 private:
     friend class NameLabelItem;
     friend class NodeGraphicsItem;
@@ -110,17 +122,20 @@ private:
 
     void clearSceneItems();
     // 按图元数据建一个图元和它的名称标注（基本图形没有名称标注），加进场景。
-    NodeGraphicsItem *addNode(const CanvasElement &element);
+    NodeGraphicsItem *addNode(const CanvasElement &element, const PointBinding *binding = 0);
     void addRuntimeShape(const CanvasElement &element);
+    void addEditShape(const CanvasElement &element);
     // 编辑画面上单独拖动了名称标注：把偏移写回画面数据。
     void syncNameLabel(const QString &elementId, const NameLabel &label);
-    NodeGraphicsItem *findNode(const QString &elementId) const;
     // 图元进出场景时由 NodeGraphicsItem 维护按图元号的索引。
     void indexNode(NodeGraphicsItem *node);
     void unindexNode(NodeGraphicsItem *node);
     QString pointName(PointTableKind kind, qint64 signalId, const QString &fallback) const;
-    QString toolTipFor(const CanvasElement &element) const;
+    QString toolTipFor(const CanvasElement &element, const PointBinding *binding) const;
     void refreshToolTips();
+    // 信号表格按点表补上留空的描述、单位后的配置。
+    TableStyle tableStyleFor(const CanvasElement &element) const;
+    void refreshTables();
     QGraphicsPathItem *addWireItem(const CanvasWire &wire);
     QString nextElementId();
     QString nextWireId();
@@ -131,22 +146,24 @@ private:
     NodeGraphicsItem *wireStartNode_;
     int wireStartPort_;
     QGraphicsLineItem *wireRubberBand_;
-    QMap<QString, QGraphicsPathItem *> wireItems_;
+    QHash<QString, QGraphicsPathItem *> wireItems_;
     // 画面背景图片：解码一次，字节变了再解（画面属性，格式版本 15）。
     QByteArray backgroundBytes_;
     QImage backgroundImage_;
     // 运行刷新每次按图元号找图元，整屏变状态时逐个遍历场景会随图元数平方增长。
     NodeIndex nodes_;
-    // 运行画面上的基本图形（文字、矩形、控件……），编辑画面由编辑场景另画。
+    // 基本图形（运行态或编辑态由 setEditShapes 开启时都直接按 ShapeItem 建并建索引）。
     QHash<QString, ShapeItem *> shapes_;
     // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
     QList<NodeGraphicsItem *> animated_;
     QHash<int, QHash<qint64, QString> > pointNames_;
+    QHash<qint64, QString> analogUnits_;
     bool symbolNamesVisible_;
     int idCounter_;
     bool runtimeLook_;
     bool flashOn_;
     bool darkCanvas_;
+    bool editShapes_;
     QTimer *animTimer_;
 };
 
@@ -194,6 +211,15 @@ public:
     // 运行时的曲线数据；endMs 大于 0 时横轴按时刻写（实时曲线）。编辑时画示意数据。
     void setChartSeries(const QList<ChartSeries> &series, qint64 endMs);
     const QList<ChartSeries> &chartSeries() const { return chartSeries_; }
+    // 信号表格（用户 2026-11-23）按 frame 的尺寸画（table_painter.h），不按图符缩放，字不变形。
+    // format 是实时值的显示格式，编辑时画示意值用。运行时各行的值来自 setDisplayState 的
+    // rowTexts、rowLamps。
+    void setTable(const TableStyle &style, const AnalogTextFormat &format, const QSizeF &frame);
+    // 只换表格的行（点表的描述、单位到了），尺寸不变。
+    void setTableStyle(const TableStyle &style);
+    bool isTable() const { return table_; }
+    // 画的表格配置（描述、单位留空的行已按点表补上）；自检用。
+    const TableStyle &tableStyle() const { return tableStyle_; }
     // 风机出力元件：运行时按出力转动叶片，seconds 是距上次的时间；不转时返回 false。
     bool advanceAnimation(qreal seconds);
 
@@ -213,8 +239,10 @@ protected:
 
 private:
     friend class NameLabelItem;
+    friend class WiringScene;
 
     void attachNameLabel(NameLabelItem *label);
+    void detachNameLabel();
     QRectF manualBadgeRect() const;
     symbols::SymbolState shownState() const;
     void paintRuntime(QPainter *painter);
@@ -244,6 +272,9 @@ private:
     QSizeF chartFrame_;
     QList<ChartSeries> chartSeries_;
     qint64 chartEndMs_;
+    bool table_;
+    TableStyle tableStyle_;
+    AnalogTextFormat tableFormat_;
     qreal animAngle_;
 };
 

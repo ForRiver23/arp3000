@@ -18,6 +18,11 @@ bool isCurveKind(SymbolKind kind)
     return kind == SymbolKindRealtimeCurve || kind == SymbolKindHistCurve || kind == SymbolKindStatChart;
 }
 
+bool isTableKind(SymbolKind kind)
+{
+    return kind == SymbolKindTelemetryTable || kind == SymbolKindDigitalTable;
+}
+
 bool isSecondaryKind(SymbolKind kind)
 {
     return kind == SymbolKindAnnunciatorPanel || kind == SymbolKindSignalLamp ||
@@ -57,6 +62,8 @@ void paintShape(QPainter *painter, SymbolKind kind, SymbolState state, const QRe
     ctx.setStroke(look.lineScale, static_cast<Qt::PenStyle>(look.lineStyle));
     if (isCurveKind(kind)) {
         detail::paintCurveShape(ctx, kind);
+    } else if (isTableKind(kind)) {
+        detail::paintTableShape(ctx, kind);
     } else if (isSecondaryKind(kind)) {
         detail::paintSecondaryShape(ctx, kind);
     } else if (isStatusKind(kind)) {

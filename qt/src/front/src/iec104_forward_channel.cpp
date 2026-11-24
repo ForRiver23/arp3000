@@ -33,6 +33,11 @@ const quint8 kStationQoi = 20;
 const int kReconnectMs = 1000;
 // 每次扫描最多读的遥控结论条数。
 const int kResultBatch = 64;
+// 调度转发允许的最大并发主站连接数与单连接待写缓冲上限（1 MiB），防止慢连接或洪泛耗尽内存。
+const int kMaxForwardConnections = 16;
+const qint64 kMaxPendingWriteBytes = 1024 * 1024;
+// 带时标遥控/设点命令允许的最大时钟偏差（毫秒），超出则拒绝执行。
+const qint64 kMaxCommandTimeSkewMs = 60000;
 
 }  // namespace
 
@@ -81,16 +86,20 @@ bool Iec104ForwardChannel::start(QString* error)
         return true;
     }
     if (m_db == 0) {
-        *error = QStringLiteral("调度转发没有实时库句柄");
+        if (error != nullptr) {
+            *error = QStringLiteral("调度转发没有实时库句柄");
+        }
         return false;
     }
     m_sessionPort = m_config.port;
     if (!forwardSender()) {
         const int port = m_config.port.net.PARANETPORT;
         if (!m_server.listen(QHostAddress::Any, static_cast<quint16>(port))) {
-            *error = QStringLiteral("调度转发监听端口 %1 失败：%2")
-                         .arg(port)
-                         .arg(m_server.errorString());
+            if (error != nullptr) {
+                *error = QStringLiteral("调度转发监听端口 %1 失败：%2")
+                             .arg(port)
+                             .arg(m_server.errorString());
+            }
             return false;
         }
         m_sessionPort.net.PARANETPORT = m_server.serverPort();
@@ -193,6 +202,14 @@ void Iec104ForwardChannel::onNewConnection()
 {
     while (m_server.hasPendingConnections()) {
         QTcpSocket* socket = m_server.nextPendingConnection();
+        if (m_links.size() >= kMaxForwardConnections) {
+            logError(QStringLiteral("调度转发连接数已达上限 %1，拒绝来自 %2 的新连接")
+                         .arg(kMaxForwardConnections)
+                         .arg(socket->peerAddress().toString()));
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
         socket->setParent(this);
         addLink(socket);
     }
@@ -256,6 +273,8 @@ void Iec104ForwardChannel::pushRound(qint64 now)
 
 void Iec104ForwardChannel::addLink(QTcpSocket* socket)
 {
+    socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
     protocol::ProtocolName name;
     name.protocolId = kIec104ProtocolId;
     name.protocolName = QString::fromLatin1("IEC 60870-5-104");
@@ -314,7 +333,7 @@ void Iec104ForwardChannel::handleEvent(int index, const protocol::Iec104SlaveEve
     switch (event.kind) {
         case protocol::Iec104EventGi:
             if (event.qoi == kStationQoi) {
-                answerStationInterrogation(index);
+                answerStationInterrogation(index, event.command.originator);
                 return;
             }
             // 转发表没有分组列，组召唤（QOI 21..36）如实否定确认，不回数据。
@@ -327,9 +346,9 @@ void Iec104ForwardChannel::handleEvent(int index, const protocol::Iec104SlaveEve
             answerRead(index, event.command);
             return;
         case protocol::Iec104EventCounterInterrogation:
-            // 转发表里的累计量点（RTPOWER）读遥脉断面，以 COT 37 应答。
+            // 转发表里的累计量点（RTPOWER）读遥脉断面，以 COT 37 应答，并回填主站源发地址 OA。
             session->answerCounterInterrogation(event.command.infoByte, counterPoints(), now,
-                                                &frames);
+                                                &frames, event.command.originator);
             break;
         default:
             // 本端不接受对时：否定确认，不改本机时钟。
@@ -473,13 +492,22 @@ const ControlBinding* Iec104ForwardChannel::findControl(int pointId) const
 
 void Iec104ForwardChannel::writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames)
 {
+    if (frames.isEmpty()) {
+        return;
+    }
     for (int i = 0; i < frames.size(); ++i) {
+        if (socket->bytesToWrite() > kMaxPendingWriteBytes) {
+            logError(QStringLiteral("调度转发连接 %1 发送缓冲积压超过上限，断开连接")
+                         .arg(socket->peerAddress().toString()));
+            socket->abort();
+            return;
+        }
         socket->write(frames.at(i));
     }
 }
 
 // 站召唤：回断面全部点。总召唤不改变化检测的记录：别的主站连接还要靠它收到变化上送。
-void Iec104ForwardChannel::answerStationInterrogation(int index)
+void Iec104ForwardChannel::answerStationInterrogation(int index, quint8 originator)
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QVector<protocol::Iec104SlavePoint> points;
@@ -494,7 +522,8 @@ void Iec104ForwardChannel::answerStationInterrogation(int index)
         }
     }
     QVector<QByteArray> frames;
-    m_links.at(index).session->answerGeneralInterrogation(kStationQoi, points, now, &frames);
+    m_links.at(index).session->answerGeneralInterrogation(kStationQoi, points, now, &frames,
+                                                          originator);
     writeFrames(m_links.at(index).socket, frames);
 }
 
@@ -525,7 +554,7 @@ void Iec104ForwardChannel::answerRead(int index, const protocol::Iec104SlaveComm
         }
         protocol::Iec104SlavePoint point;
         if (readPoint(m_config.points.at(i), &point)) {
-            session->answerRead(point, now, &frames);
+            session->answerRead(point, now, &frames, command.originator);
             answered = true;
         }
     }
@@ -549,23 +578,33 @@ bool Iec104ForwardChannel::commandValueOf(const protocol::Iec104SlaveCommand& co
             value->CONTROLTYPE = ct::SinglePoint;
             return true;
         case protocol::C_DC_NA_1:
-        case protocol::C_DC_TA_1:
+        case protocol::C_DC_TA_1: {
+            const int dcs = command.infoByte & 0x03;
+            if (dcs != 1 && dcs != 2) {
+                return false;
+            }
             value->CONTROLTYPE = ct::DoublePoint;
+            value->OPERTYPE = dcs == 2 ? scada::oper_type::Close : scada::oper_type::Trip;
             return true;
+        }
         case protocol::C_SE_NA_1:
+        case protocol::C_SE_TA_1:
             // NVA 是 2^-15 为单位的定点数。
             value->CONTROLTYPE = ct::SetpointNormalized;
             value->SETTINGVALUE = command.integerValue / 32768.0;
             break;
         case protocol::C_SE_NB_1:
+        case protocol::C_SE_TB_1:
             value->CONTROLTYPE = ct::SetpointScaled;
             value->SETTINGVALUE = command.integerValue;
             break;
         case protocol::C_SE_NC_1:
+        case protocol::C_SE_TC_1:
             value->CONTROLTYPE = ct::SetpointFloat;
             value->SETTINGVALUE = command.realValue;
             break;
-        case protocol::C_RC_NA_1: {
+        case protocol::C_RC_NA_1:
+        case protocol::C_RC_TA_1: {
             // RCS：2 升一档记合，1 降一档记分；0、3 不允许。
             const int rcs = command.infoByte & 0x03;
             if (rcs != 1 && rcs != 2) {
@@ -594,6 +633,18 @@ void Iec104ForwardChannel::handleCommand(int index, const protocol::Iec104SlaveC
         session->rejectCommand(command, protocol::Iec104CotUnknownObjectAddress, now, &frames);
         writeFrames(m_links.at(index).socket, frames);
         return;
+    }
+    if (protocol::iec104HasCp56(command.typeId)) {
+        // 带 CP56Time2a 时标的命令（58..64）需校验时标有效且未超时漂移。
+        const qint64 skew = command.hasTime ? qAbs(command.absoluteTime.toMSecsSinceEpoch() - now)
+                                            : kMaxCommandTimeSkewMs + 1;
+        if (!command.hasTime || command.timeInvalid || skew > kMaxCommandTimeSkewMs) {
+            logError(QStringLiteral("调度带时标命令时标无效或超时（信号 %1），已拒绝")
+                         .arg(static_cast<qlonglong>(binding->ctrlSignalId)));
+            session->confirmCommand(command, false, now, &frames);
+            writeFrames(m_links.at(index).socket, frames);
+            return;
+        }
     }
     rtdb::CommandValue value = rtdb::CommandValue();
     if (!commandValueOf(command, &value)) {
@@ -798,6 +849,7 @@ void Iec104ForwardChannel::forwardSoe(qint64 now)
 
 void Iec104ForwardChannel::resendSoePoints(qint64 now)
 {
+    PointList batch;
     for (int i = 0; i < m_config.points.size(); ++i) {
         const PointBinding& binding = m_config.points.at(i);
         if (!binding.soeTransfer || binding.role != protocol::RoleDigital) {
@@ -808,10 +860,9 @@ void Iec104ForwardChannel::resendSoePoints(qint64 now)
             continue;
         }
         m_states[i] = stateOf(point);
-        PointList one;
-        one.append(point);
-        sendChangesToStarted(one, now);
+        batch.append(point);
     }
+    sendChangesToStarted(batch, now);
 }
 
 void Iec104ForwardChannel::sendChangesToStarted(const PointList& points, qint64 now)

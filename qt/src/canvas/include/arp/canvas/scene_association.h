@@ -67,6 +67,11 @@ bool controlChannelAllowed(qint64 graId, qint64 controlType, QString *reason);
 /* 图元必须有绑点：开关类、运行状态类与四遥显示类。纯装饰的母线、线段不要求。 */
 bool requiresBinding(const CanvasElement &element);
 
+/* 关联遥信时名称跟着写成信号描述的图元（用户 2026-11-17，2026-11-23「光字牌也是拖动时将描述
+ * 展示在光字牌」）：光字牌、信号灯、软压板、硬压板、投入退出。拖到画面上、属性窗里选点、
+ * 信号关联面板都这样。 */
+bool takesSignalDescription(qint64 graId);
+
 /* 把绑点写进画布。运行状态类点（节点、装置、系统参数）的装置号记 0。返回是否有改动。调用方已做类型检查。 */
 bool applyPointBinding(CanvasSceneData &data, const PointBinding &binding);
 

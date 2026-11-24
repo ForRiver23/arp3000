@@ -3,6 +3,7 @@
 
 #include "arp/studio/studio_store.h"
 
+#include <QByteArray>
 #include <QHash>
 #include <QList>
 #include <QString>
@@ -25,9 +26,31 @@ struct UnitModelFile {
     QVector<RecordRow> points;
 };
 
+/* IEC 61850 VARASSOCTABLE61850 的一条变量关联。 */
+struct IcdVarAssoc {
+    int appDataType;
+    QString mmsVarName;
+    int mmsDataType;
+    QString dataSetName;
+    QString mmsLevel;
+};
+
+/* 从 .icd / .cid 解析出的二次设备模板：CFGUNITMODEL 行、原始文件字节、LD 与变量关联及分类点表。 */
+struct IcdUnitModel {
+    RecordRow model;
+    QByteArray rawBytes;
+    QStringList logicalDevices;
+    QVector<IcdVarAssoc> varAssocs;
+    QVector<RecordRow> points;
+};
+
+bool isIcdFilePath(const QString &path);
 bool writeUnitModelFile(const QString &path, const RecordRow &model,
                         const QVector<RecordRow> &points, QString *error);
 bool readUnitModelFile(const QString &path, UnitModelFile *out, QString *error);
+bool readIcdUnitModelBytes(const QByteArray &bytes, const QString &fallbackName, IcdUnitModel *out,
+                           QString *error);
+bool readIcdUnitModelFile(const QString &path, IcdUnitModel *out, QString *error);
 
 /* 一张四遥点表要新增的行。 */
 struct GeneratedPoints {

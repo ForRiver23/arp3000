@@ -368,6 +368,8 @@ void SldView::setPointNames(const arp::canvas::RuntimeCatalog &catalog) {
     m_catalog = catalog;
     m_scene->setPointNames(arp::canvas::PointTableKind::RtDigital, catalog.digitalNames);
     m_scene->setPointNames(arp::canvas::PointTableKind::RtAnalog, catalog.analogNames);
+    // 信号表格里描述、单位留空的行按点表显示（用户 2026-11-23）。
+    m_scene->setAnalogUnits(catalog.analogUnits);
 }
 
 void SldView::setRefresher(const arp::canvas::SldRefresher *refresher) { m_refresher = refresher; }
@@ -434,7 +436,9 @@ QMenu *SldView::buildManualMenu(const QString &elementId, QWidget *parent) {
         binding.kind == arp::canvas::RuntimeKind::Unbound ||
         binding.kind == arp::canvas::RuntimeKind::Chart ||
         binding.kind == arp::canvas::RuntimeKind::DualNet ||
-        binding.kind == arp::canvas::RuntimeKind::Gauge) {
+        binding.kind == arp::canvas::RuntimeKind::Gauge ||
+        binding.kind == arp::canvas::RuntimeKind::Table) {
+        // 信号表格（用户 2026-11-23）一个图元多个点，人工置数、封锁到点表里对单个点做。
         return nullptr;
     }
     const bool isSwitch = binding.kind == arp::canvas::RuntimeKind::Switch;

@@ -52,7 +52,8 @@ bool DisplayState::operator==(const DisplayState &other) const
            strokeColor == other.strokeColor && text == other.text && manual == other.manual &&
            netA == other.netA && netB == other.netB && hasValue == other.hasValue &&
            value == other.value && hasAux == other.hasAux && auxValue == other.auxValue &&
-           auxText == other.auxText;
+           auxText == other.auxText && rowTexts == other.rowTexts &&
+           rowLamps == other.rowLamps;
 }
 
 bool DisplayState::operator!=(const DisplayState &other) const

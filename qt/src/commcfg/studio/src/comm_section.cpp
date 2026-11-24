@@ -575,9 +575,6 @@ arp::studio::ConfigPage *createPortPage(const QString &key, StudioContext *conte
         page->addGrid(units);
     }
     page->addTab(protocolParamTab(context, id), trComm("规约参数"));
-    page->setNote(editor.portUse(id) == PortUse::Acquisition
-                      ? trComm("采集口（对下）：在通讯组态树里把装置拖到端口上挂接。")
-                      : trComm("监控口（对上）：在通讯组态树里右键新建调度通道或主机转发。"));
     return page;
 }
 
@@ -603,7 +600,6 @@ arp::studio::ConfigPage *createBoardPage(const QString &key, StudioContext *cont
     ports.filterColumn = QStringLiteral("SECTID");
     ports.filterValue = id;
     page->addGrid(ports);
-    page->setNote(trComm("增删端口在通讯组态树里右键板卡。"));
     return page;
 }
 
@@ -709,7 +705,6 @@ arp::studio::ConfigPage *createDispatchPage(const QString &key, StudioContext *c
     arp::studio::RecordGrid *grid = page->addGrid(signalsSpec);
     grid->acceptDrops(QLatin1String(arp::studio::kSignalMimeType),
                       [page, grid](const QByteArray &data) { appendForward(page, grid, data); });
-    page->setNote(trComm("把「图形组态 → 信号」里的点拖进转发表，调度序号自动往下编。"));
     return page;
 }
 

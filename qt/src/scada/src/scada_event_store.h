@@ -16,9 +16,21 @@ namespace scada {
 // 遇到第一条失败就停下：失败的那条和后面的都留在缓冲里，等库恢复后从它继续，不丢也不乱序。
 class ScadaEventStore {
 public:
+    // 事件缓冲只允许这 6 类固定语句模板，反序列化落地文件时不执行任意 SQL。
+    enum class StatementKind {
+        Cos = 0,
+        Soe = 1,
+        Limit = 2,
+        Operation = 3,
+        Ack = 4,
+        Sequences = 5
+    };
+
     struct Statement {
-        QString sql;
+        StatementKind kind;
         QList<arp::DbParam> params;
+
+        Statement() : kind(StatementKind::Cos) {}
     };
 
     ScadaEventStore();

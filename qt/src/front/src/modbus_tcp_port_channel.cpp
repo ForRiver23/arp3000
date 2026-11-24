@@ -1,13 +1,13 @@
 #include "arp/front/modbus_tcp_port_channel.h"
 
 #include "arp/scada/records.h"
-#include "arp/front/front_log.h"
 #include "arp/front/modbus_tcp_front_driver.h"
-#include "arp/front/rtdb_sink.h"
 #include "arp/protocol/modbus_rtu_session.h"
 #include "arp/protocol/modbus_tcp_session.h"
 
 #include <QtCore/QDateTime>
+
+#include <cmath>
 
 namespace arp {
 namespace front {
@@ -56,6 +56,8 @@ bool ModbusTcpPortChannel::buildSession()
 
     m_modbus = new protocol::ModbusTcpSession(name);
     m_modbus->setCommPort(portConfig().port);
+    // 应答超时与重发次数：以前没设，一直是会话缺省的 15 秒（用户 2026-11-23「修modebus」）。
+    m_modbus->setTimeoutConfig(portConfig().timeout);
     // Modbus TCP 只用 A 侧，双网不在本通道范围内。
     m_modbusDriver = new ModbusTcpFrontDriver(m_modbus, transport(protocol::NetSideA), nullptr, this);
     m_driver = m_modbusDriver;
@@ -91,15 +93,20 @@ void ModbusTcpPortChannel::onPollTimer()
     const PointBinding& point = points.at(m_nextPoint % points.size());
     ++m_nextPoint;
 
-    const quint8 slave = static_cast<quint8>(portConfig().slaveAddress);
+    const int unitAddr = point.deviceAddress >= 0 ? point.deviceAddress : portConfig().slaveAddress;
+    const quint8 slave = static_cast<quint8>(unitAddr);
     protocol::ModbusRequest request;
     protocol::SessionError bound = protocol::SessionRejected;
     if (point.role == protocol::RoleDigital) {
-        bound = protocol::ModbusRtuSession::bindRead(
+        bound = protocol::ModbusTcpSession::bindRead(
             protocol::ModbusRtuSession::digitalPoint(point.pointId, point.signalId),
             protocol::ModbusReadDiscreteInputs, slave, 1, &request);
+    } else if (point.role == protocol::RolePower) {
+        bound = protocol::ModbusTcpSession::bindRead(
+            protocol::ModbusRtuSession::powerPoint(point.pointId, point.signalId),
+            protocol::ModbusReadHoldingRegisters, slave, 1, &request);
     } else {
-        bound = protocol::ModbusRtuSession::bindRead(
+        bound = protocol::ModbusTcpSession::bindRead(
             protocol::ModbusRtuSession::analogPoint(point.pointId, point.signalId),
             protocol::ModbusReadHoldingRegisters, slave, 1, &request);
     }
@@ -131,20 +138,31 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
         return true;
     }
 
-    const quint8 slave = static_cast<quint8>(portConfig().slaveAddress);
+    const int unitAddr =
+        binding.deviceAddress >= 0 ? binding.deviceAddress : portConfig().slaveAddress;
+    const quint8 slave = static_cast<quint8>(unitAddr);
+    const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
     protocol::ModbusRequest request;
     protocol::SessionError bound = protocol::SessionRejected;
     if (writeCoil) {
         QVector<quint8> coils;
         coils.append(command.OPERTYPE == arp::scada::oper_type::Close ? 1 : 0);
-        bound = protocol::ModbusRtuSession::bindWriteCoils(
-            protocol::ModbusRtuSession::controlPoint(binding.pointId, 0, ctrlSignalId),
+        bound = protocol::ModbusTcpSession::bindWriteCoils(
+            protocol::ModbusRtuSession::controlPoint(targetPointId, 0, ctrlSignalId),
             protocol::ModbusWriteSingleCoil, slave, coils, &request);
     } else {
+        const double value = command.SETTINGVALUE;
+        if (!std::isfinite(value) || value < -32768.0 || value > 65535.0) {
+            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
+            return true;
+        }
+        const quint16 raw = value < 0.0
+                                ? static_cast<quint16>(static_cast<qint16>(qRound(value)))
+                                : static_cast<quint16>(qRound(value));
         QVector<quint16> registers;
-        registers.append(static_cast<quint16>(command.SETTINGVALUE));
-        bound = protocol::ModbusRtuSession::bindWriteRegisters(
-            protocol::ModbusRtuSession::setpointPoint(binding.pointId, 0, ctrlSignalId),
+        registers.append(raw);
+        bound = protocol::ModbusTcpSession::bindWriteRegisters(
+            protocol::ModbusRtuSession::setpointPoint(targetPointId, 0, ctrlSignalId),
             protocol::ModbusWriteSingleRegister, slave, registers, &request);
     }
     if (bound != protocol::SessionOk || !m_modbusDriver->sendRequest(request)) {
@@ -161,6 +179,10 @@ bool ModbusTcpPortChannel::handleCommand(const ControlBinding& binding,
 void ModbusTcpPortChannel::onControlTimer()
 {
     if (m_pending.active && QDateTime::currentMSecsSinceEpoch() >= m_pending.deadlineMs) {
+        // 遥控已判超时，必须撤销底层会话的重发挂起，避免超时后仍继续向现场重发写命令。
+        if (m_modbus != nullptr) {
+            m_modbus->cancelOutstanding();
+        }
         finishControl(arp::scada::control_result::Timeout);
     }
 }
@@ -181,23 +203,7 @@ void ModbusTcpPortChannel::onMessage(const protocol::ModbusMessage& message)
         }
         return;
     }
-    if (message.error != protocol::SessionOk || message.exception) {
-        logError(QStringLiteral("读取信号 %1 失败").arg(static_cast<qlonglong>(message.signalId)));
-        if (message.exception && message.signalId != 0) {
-            // 装置以异常应答拒绝了这次读：这个点的值不可信，置无效、值保持；下次正常应答写回有效值。
-            PointBinding point;
-            point.role = message.role;
-            point.signalId = message.signalId;
-            markPointInvalid(point);
-        }
-        return;
-    }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (message.role == protocol::RoleDigital && !message.coils.isEmpty()) {
-        sink()->writeDigital(message.signalId, message.coils.at(0) ? 1.0 : 0.0, 0, now);
-    } else if (message.role == protocol::RoleAnalog && !message.registers.isEmpty()) {
-        sink()->writeAnalog(message.signalId, static_cast<double>(message.registers.at(0)), 0, now);
-    }
+    applyModbusRead(message);
 }
 
 }  // namespace front

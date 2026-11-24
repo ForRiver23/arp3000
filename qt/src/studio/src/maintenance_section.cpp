@@ -94,8 +94,6 @@ public:
         other->bodyLayout()->addLayout(pathRow);
         other->bodyLayout()->addLayout(buttons);
         other->bodyLayout()->addWidget(m_result);
-        other->bodyLayout()->addWidget(new arp::ui::WrapLabel(
-            StudioUi::tr("口令不在这里输入。切换前先保存或关闭有修改的页。"), other));
 
         QVBoxLayout *root = new QVBoxLayout(this);
         root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
@@ -187,7 +185,6 @@ ConfigPage *createUsersPage(const QString &key, StudioContext *context, QWidget 
         grid.title = titles[i];
         page->addGrid(grid);
     }
-    page->setNote(StudioUi::tr("口令只显示「已设置 / 未设置」，这里不改口令。"));
     return page;
 }
 

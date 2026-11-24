@@ -293,18 +293,24 @@ bool ImportDbBackend::upsertArpDb(const ImportRow &row, QString *errorMessage)
             return true;
         }
         params.append(paramOf(pkValue));
-        m_written.append(WrittenRow{row.targetTable(), pkValue.toLongLong(), false});
         sql = QLatin1String("UPDATE ") + quoted(table) + QLatin1String(" SET ") + assigns.join(QLatin1String(", "))
             + QLatin1String(" WHERE ") + quoted(pkName) + QLatin1String(" = ?");
     }
-    if (found.isEmpty()) {
-        m_written.append(WrittenRow{row.targetTable(), pkValue.toLongLong(), true});
+    if (!m_arpDb->execParams(sql, params, errorMessage)) {
+        return false;
     }
-    return m_arpDb->execParams(sql, params, errorMessage);
+    m_written.append(WrittenRow{row.targetTable(), pkValue.toLongLong(), found.isEmpty()});
+    return true;
 }
 
 bool ImportDbBackend::maxKey(AllowedTable table, qint64 *out, QString *errorMessage)
 {
+    if (out == 0) {
+        if (errorMessage != 0) {
+            *errorMessage = importTr("最大键输出指针为空");
+        }
+        return false;
+    }
     *out = 0;
     const QString name = QLatin1String(tableName(table));
     const QString key = QLatin1String(primaryKeyColumn(table));
@@ -316,8 +322,7 @@ bool ImportDbBackend::maxKey(AllowedTable table, qint64 *out, QString *errorMess
             return false;
         }
         if (!rows.isEmpty() && !rows.first().isEmpty() && !rows.first().first().isNull()) {
-            // 有的库把 NUMBER 的 MAX 读成「12.0」，按实数读再取整。
-            *out = static_cast<qint64>(rows.first().first().text().toDouble());
+            *out = rows.first().first().toInteger(0);
         }
         return true;
     }

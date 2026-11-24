@@ -108,7 +108,7 @@ qint64 RtdbManualPort::operationMark() const
         || rows.isEmpty() || rows.first().isEmpty() || rows.first().first().isNull()) {
         return 0;
     }
-    return rows.first().first().text().toLongLong();
+    return rows.first().first().toInteger(0);
 }
 
 bool RtdbManualPort::resultSince(qint64 mark, int action, int pointType, qint64 pointId,

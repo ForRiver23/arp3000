@@ -48,6 +48,8 @@ LoginDialog::LoginDialog(QWidget *parent)
 {
     setObjectName(QStringLiteral("login.dialog"));
     setWindowTitle(trLogin("用户登录窗口"));
+    // 标题栏不要「?」：这个窗口没有上下文帮助。
+    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     const int gap = Metrics::gap();
 
     m_user->setObjectName(QStringLiteral("login.user"));
@@ -109,14 +111,17 @@ LoginDialog::LoginDialog(QWidget *parent)
 
     QHBoxLayout *buttons = new QHBoxLayout;
     buttons->setSpacing(gap * 2);
-    buttons->addWidget(m_error, 1);
+    buttons->addStretch(1);
     buttons->addWidget(submit);
     buttons->addWidget(cancel);
 
+    // 错误单独占一行、与窗口同宽：放在按钮左边时，隐藏了时长一组的窄窗口里只剩两三个字宽，
+    // 一句话折成三行，把上面的输入框压扁。
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(gap * 2, gap * 2, gap * 2, gap * 2);
     root->setSpacing(gap * 2);
     root->addLayout(groups, 1);
+    root->addWidget(m_error);
     root->addLayout(buttons);
 }
 
@@ -135,6 +140,8 @@ void LoginDialog::setUsers(const QList<UserRecord> &users)
     const int index = m_user->findText(previous);
     m_user->setCurrentIndex(index >= 0 ? index : 0);
     clearSecret();
+    // 调用方每次打开前都会重设用户；上一次没登录成功留下的错误不带到这一次。
+    m_error->hide();
 }
 
 QString LoginDialog::userName() const
@@ -179,8 +186,23 @@ void LoginDialog::showError(const QString &text)
 {
     m_error->setText(text);
     m_error->setVisible(!text.isEmpty());
+    growToFit();
     clearSecret();
     m_password->setFocus();
+}
+
+void LoginDialog::growToFit()
+{
+    // 窗口已经显示时，多出一行错误不会自己长高，只会压扁上面的输入框；
+    // 只长不缩，用户拉大过的窗口保持原样。
+    if (layout() == nullptr) {
+        return;
+    }
+    layout()->activate();
+    const QSize need = sizeHint();
+    if (need.width() > width() || need.height() > height()) {
+        resize(qMax(width(), need.width()), qMax(height(), need.height()));
+    }
 }
 
 void LoginDialog::onSubmit()

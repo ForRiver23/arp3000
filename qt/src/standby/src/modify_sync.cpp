@@ -487,14 +487,28 @@ bool ModifySync::collect(Assembly *assembly, qint64 keyA, qint64 keyB, int total
         assembly->total = total;
         assembly->received = 0;
         assembly->data = QByteArray(total, '\0');
-        assembly->offsets.clear();
+        assembly->spans.clear();
     }
-    if (assembly->offsets.contains(offset)) {
+    const int length = piece.size();
+    const QMap<int, int>::const_iterator existing = assembly->spans.constFind(offset);
+    if (existing != assembly->spans.constEnd()) {
+        // 完全相同的重复分块忽略，不同长度的重叠块直接拒绝。
         return false;
     }
-    assembly->offsets.insert(offset);
+    const QMap<int, int>::const_iterator next = assembly->spans.upperBound(offset);
+    if (next != assembly->spans.constEnd() && offset + length > next.key()) {
+        return false;
+    }
+    if (next != assembly->spans.constBegin()) {
+        QMap<int, int>::const_iterator prev = next;
+        --prev;
+        if (prev.key() + prev.value() > offset) {
+            return false;
+        }
+    }
+    assembly->spans.insert(offset, length);
     std::copy(piece.constBegin(), piece.constEnd(), assembly->data.begin() + offset);
-    assembly->received += piece.size();
+    assembly->received += length;
     if (assembly->received < total) {
         return false;
     }
@@ -503,7 +517,7 @@ bool ModifySync::collect(Assembly *assembly, qint64 keyA, qint64 keyB, int total
     assembly->keyB = -1;
     assembly->total = -1;
     assembly->data.clear();
-    assembly->offsets.clear();
+    assembly->spans.clear();
     return true;
 }
 

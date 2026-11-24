@@ -70,8 +70,6 @@ public:
     RecordGrid *addGrid(const RecordGridSpec &spec);
     /* 额外的页签（例如模板点表、导入导出说明），所有权交给本页。 */
     void addTab(QWidget *widget, const QString &title);
-    /* 页面顶部的一行说明。 */
-    void setNote(const QString &text);
 
     QList<RecordGrid *> grids() const;
     QList<ParamForm *> forms() const;

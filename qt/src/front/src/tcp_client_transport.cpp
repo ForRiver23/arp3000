@@ -7,6 +7,13 @@
 namespace arp {
 namespace front {
 
+namespace {
+
+// 发送缓冲上限（1 MiB）：对端长时间不读时断开重连，防止积压耗尽内存。
+const qint64 kMaxPendingWriteBytes = 1024 * 1024;
+
+}  // namespace
+
 TcpClientTransport::TcpClientTransport(QObject* parent)
     : ByteTransport(parent),
       m_socket(new QTcpSocket(this)),
@@ -114,6 +121,11 @@ qint64 TcpClientTransport::write(const QByteArray& bytes)
         setErrorText(tr("连接未建立，无法发送"));
         return -1;
     }
+    if (m_socket->bytesToWrite() > kMaxPendingWriteBytes) {
+        setErrorText(tr("发送缓冲积压过多，断开重连"));
+        m_socket->abort();
+        return -1;
+    }
     const qint64 written = m_socket->write(bytes);
     if (written < 0) {
         setErrorText(m_socket->errorString());
@@ -144,6 +156,8 @@ void TcpClientTransport::scheduleReconnect()
 void TcpClientTransport::onConnected()
 {
     m_connectTimer.stop();
+    m_socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    m_socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
     m_opened = true;
     emit opened();
 }

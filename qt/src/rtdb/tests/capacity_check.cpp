@@ -187,6 +187,37 @@ void checkWarning()
                "after the interval kNoSlot is reported again");
     expectContains(text, QStringLiteral("成批写入中有 5 条"), "batch text gives the count");
     expectContains(text, QStringLiteral("又有 3 次"), "held-back count is carried over");
+
+    CapacityWarning zeroPointWarning(&db, intervalMs);
+    expectTrue(zeroPointWarning.note(CapacityWarning::Target::Analog, arp::rtdb::kNoSlot, 0, &text),
+               "point id 0 is reported");
+    expectContains(text, QStringLiteral("点 0 "), "point id 0 is not treated as a batch");
+
+    db.close();
+    Capacity queueCaps;
+    queueCaps.commandQueue = 16;
+    queueCaps.controlDownQueue = 32;
+    queueCaps.ackQueue = 64;
+    queueCaps.manualQueue = 8;
+    expectEq(db.open(queueCaps), arp::rtdb::kOk, "open for queue-only targets");
+    CapacityWarning queueWarning(&db, intervalMs);
+    expectTrue(queueWarning.note(CapacityWarning::Target::Command, arp::rtdb::kQueueFull, 10, &text),
+               "command queue full warning");
+    expectContains(text, QStringLiteral("命令队列满（深度 16）"), "command queue depth");
+    expectContains(text, QStringLiteral("--command-queue"), "command queue option");
+    expectTrue(
+        queueWarning.note(CapacityWarning::Target::ControlDown, arp::rtdb::kQueueFull, 11, &text),
+        "control down queue full warning");
+    expectContains(text, QStringLiteral("遥控下行队列满（深度 32）"), "control down queue depth");
+    expectContains(text, QStringLiteral("--control-down-queue"), "control down queue option");
+    expectTrue(queueWarning.note(CapacityWarning::Target::Ack, arp::rtdb::kQueueFull, 12, &text),
+               "ack queue full warning");
+    expectContains(text, QStringLiteral("变位确认队列满（深度 64）"), "ack queue depth");
+    expectContains(text, QStringLiteral("--ack-queue"), "ack queue option");
+    expectTrue(queueWarning.note(CapacityWarning::Target::Manual, arp::rtdb::kQueueFull, 13, &text),
+               "manual queue full warning");
+    expectContains(text, QStringLiteral("人工操作队列满（深度 8）"), "manual queue depth");
+    expectContains(text, QStringLiteral("--manual-queue"), "manual queue option");
     db.close();
     expectEq(db.capacity().analogPoints, 0, "capacity() is zero after close");
 }

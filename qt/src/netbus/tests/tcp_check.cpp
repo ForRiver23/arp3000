@@ -21,6 +21,7 @@
 #include <QSet>
 #include <QStringList>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QThread>
 #include <QUdpSocket>
 
@@ -42,7 +43,7 @@ const int kMessageCount = 20;
 // 同机多个 worktree 会同时跑 ctest，写死的端口会互相撞上。
 // 只在临时端口范围以下选（Linux 缺省 32768 起，Windows 49152 起）：别的进程的出站连接
 // 不会占到这一段，子进程绑定前的空档里端口也不会被抢走。
-const int kPortSpan = 12;
+const int kPortSpan = 16;
 const int kPortFirst = 20000;
 const int kPortLast = 32000;
 int g_basePort = 0;
@@ -359,6 +360,50 @@ void runKeepaliveScenario() {
            utf8("保活切网后不再经 A 平面写出"));
 }
 
+// 安全防护：未授权对端 IP 被拒绝，异常大缓冲（超 256 KB 未成帧）被断开。
+void runSecurityScenario() {
+    netbus::NetBus restricted;
+    registerNames(restricted);
+    expect(restricted.setLayout(netbus::kNetLayoutSingleA), utf8("安全检查：单 A 平面"));
+    netbus::TransportParams cfg;
+    cfg.planes[0].configured = true;
+    cfg.planes[0].localAddress = loopback();
+    cfg.planes[0].localPort = port(12);
+    // 预期对端是 127.0.0.2，来自 127.0.0.1 的直连应当被拒并断开。
+    cfg.planes[0].peerAddress = QStringLiteral("127.0.0.2");
+    cfg.planes[0].peerPort = port(13);
+    cfg.heartbeatMs = kHeartbeatMs;
+    expect(restricted.startTransport(cfg), utf8("安全检查：受限节点启动"));
+
+    QTcpSocket rogue;
+    expect(rogue.bind(QHostAddress(QHostAddress::LocalHost), 0), utf8("安全检查：未授权套接字绑回环"));
+    rogue.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(12)));
+    expect(waitUntil([&]() {
+        return rogue.state() == QAbstractSocket::UnconnectedState
+               && rogue.error() != QAbstractSocket::UnknownSocketError;
+    }, 3000), utf8("安全检查：非配置对端 IP 入站连接被立即断开"));
+
+    netbus::NetBus guarded;
+    registerNames(guarded);
+    expect(guarded.setLayout(netbus::kNetLayoutSingleA), utf8("安全检查：缓冲保护节点单 A 平面"));
+    netbus::TransportParams guardedCfg;
+    guardedCfg.planes[0] = plane(port(14), port(15));
+    guardedCfg.heartbeatMs = kHeartbeatMs;
+    expect(guarded.startTransport(guardedCfg), utf8("安全检查：缓冲保护节点启动"));
+
+    QTcpSocket flooder;
+    expect(flooder.bind(QHostAddress(QHostAddress::LocalHost), 0), utf8("安全检查：超限测试套接字绑回环"));
+    flooder.connectToHost(QHostAddress::LocalHost, static_cast<quint16>(port(14)));
+    expect(waitUntil([&]() { return flooder.state() == QAbstractSocket::ConnectedState; }, 3000),
+           utf8("安全检查：同源测试套接字建连"));
+    // 发送超过 256 KB 且不构成合法帧头的字节，服务端应主动断开保护内存。
+    const QByteArray garbage(300 * 1024, 'X');
+    flooder.write(garbage);
+    flooder.flush();
+    expect(waitUntil([&]() { return flooder.state() == QAbstractSocket::UnconnectedState; }, 3000),
+           utf8("安全检查：入站未成帧缓冲超 256 KB 时连接被主动断开"));
+}
+
 // 子进程主体：收齐父进程的 20 条 TCP 与 20 条 UDP，回 20 条 TCP，等父进程的 done 再退出。
 int runChild() {
     netbus::NetBus node;
@@ -505,6 +550,9 @@ int main(int argc, char** argv) {
     runPairScenario();
     if (!overBudget()) {
         runKeepaliveScenario();
+    }
+    if (!overBudget()) {
+        runSecurityScenario();
     }
     if (!overBudget()) {
         runCrossProcessScenario();

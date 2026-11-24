@@ -5,7 +5,6 @@
 #include <QSize>
 #include <QWidget>
 
-class QLabel;
 class QListWidget;
 
 namespace arp {
@@ -42,7 +41,6 @@ private:
 
     arp::studio::StudioContext *m_context;
     TemplateRepository *m_repository;
-    QLabel *m_hint;
     QListWidget *m_list;
 };
 

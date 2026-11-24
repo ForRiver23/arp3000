@@ -43,12 +43,15 @@ QByteArray portConfigFingerprint(const PortConfig& config)
     out << qint32(config.points.size());
     for (int i = 0; i < config.points.size(); ++i) {
         const PointBinding& point = config.points.at(i);
-        out << qint32(point.role) << qint32(point.pointId) << point.signalId << point.soeTransfer
-            << qint32(point.analogForm) << point.fullScale << point.scaleFactor;
+        out << qint32(point.role) << qint32(point.pointId) << point.signalId
+            << qint32(point.deviceAddress) << point.soeTransfer << qint32(point.analogForm)
+            << point.fullScale << point.scaleFactor;
     }
     out << qint32(config.controls.size());
     for (int i = 0; i < config.controls.size(); ++i) {
-        out << config.controls.at(i).ctrlSignalId << qint32(config.controls.at(i).pointId);
+        const ControlBinding& control = config.controls.at(i);
+        out << control.ctrlSignalId << qint32(control.pointId) << qint32(control.tripPointId)
+            << qint32(control.stopPointId) << qint32(control.deviceAddress);
     }
     out << config.deviceName << config.deviceNameB << qint32(config.commonAddress)
         << qint32(config.slaveAddress);

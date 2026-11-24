@@ -11,6 +11,8 @@ namespace protocol {
 
 namespace {
 
+const int kMaxRtuRxBytes = 512;
+
 ModbusPoint makePoint(PointRole role, int channel, int channelType, qint64 signalId)
 {
     ModbusPoint point;
@@ -21,13 +23,21 @@ ModbusPoint makePoint(PointRole role, int channel, int channelType, qint64 signa
     return point;
 }
 
+int expectedReadByteCount(int function, quint16 quantity)
+{
+    if (function == ModbusReadCoils || function == ModbusReadDiscreteInputs) {
+        return (static_cast<int>(quantity) + 7) / 8;
+    }
+    return static_cast<int>(quantity) * 2;
+}
+
 }  // namespace
 
 ModbusRtuSession::ModbusRtuSession(const ProtocolName& name)
     : Session(name)
     , m_pending()
     , m_drain(false)
-    , m_drainUntilMs(-1)
+    , m_drainUntilMs(0)
     , m_rx()
     , m_messages()
     , m_messageHead(0)
@@ -94,12 +104,30 @@ void ModbusRtuSession::stamp(ModbusMessage* message) const
     message->role = m_pending.role;
     message->signalId = m_pending.signalId;
     message->channelType = m_pending.channelType;
-    if (message->exception || !message->hasAddress) {
+    if (message->exception || !message->hasAddress || message->error != SessionOk) {
         message->channel = m_pending.channel;
     }
-    if (message->exception) {
+    if (message->exception || message->error != SessionOk) {
         message->quantity = m_pending.quantity;
     }
+    if (message->error != SessionOk) {
+        // 格式不对的应答解不出完整内容：功能码按请求填，通道记日志时能说清是哪个点。
+        message->function = m_pending.function;
+    }
+}
+
+// 本请求有了应答（正确的、异常应答或格式不对的）：结束等待，链路算通。
+// 重发过的请求，重发那一次的应答可能还在路上，最晚在最后一次发出后一个应答超时内到：等到那时再发下一个请求。
+// 以前从下一次 onTick 起再等一整个应答超时（缺省 15 秒），恢复太慢（用户 2026-11-23「修modebus」）。
+void ModbusRtuSession::finishPending()
+{
+    m_pending.active = false;
+    if (sendAttempts() > 1) {
+        m_drain = true;
+        m_drainUntilMs = lastSendMs() + timeoutConfig().ackTimeoutMs;
+    }
+    clearRetransmit();
+    setLinkState(LinkStateUp);
 }
 
 bool ModbusRtuSession::hasOutstanding() const
@@ -202,6 +230,42 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes)
             continue;
         }
         if (size - pos < need) {
+            // 噪声里的假帧头（从站+读功能码+很大的字节数）会卡住收帧：若字节数与请求不符，且后面
+            // 已经存在 CRC 校验通过的应答帧，则跳过当前噪声字节继续同步，不阻塞在半帧上。
+            if (functionByte == static_cast<quint8>(m_pending.function)
+                && functionByte <= ModbusReadInputRegisters
+                && data[pos + 2] != expectedReadByteCount(m_pending.function, m_pending.quantity)) {
+                bool foundLater = false;
+                for (int k = pos + 1; k + 5 <= size; ++k) {
+                    if (data[k] != m_pending.slave) {
+                        continue;
+                    }
+                    const quint8 kFn = data[k + 1];
+                    const quint8 kBase = static_cast<quint8>(kFn & 0x7F);
+                    int kNeed = -1;
+                    if ((kFn & 0x80) != 0 && kBase == static_cast<quint8>(m_pending.function)) {
+                        kNeed = 5;
+                    } else if (kFn == static_cast<quint8>(m_pending.function)) {
+                        if (kFn <= ModbusReadInputRegisters) {
+                            kNeed = 5 + data[k + 2];
+                        } else {
+                            kNeed = 8;
+                        }
+                    }
+                    if (kNeed >= 5 && kNeed <= 256 && size - k >= kNeed) {
+                        ModbusMessage probe;
+                        if (decodeFrame(m_rx.mid(k, kNeed), true, m_pending.quantity, &probe)
+                            != SessionBadChecksum) {
+                            foundLater = true;
+                            break;
+                        }
+                    }
+                }
+                if (foundLater) {
+                    ++pos;
+                    continue;
+                }
+            }
             break;
         }
         ModbusMessage message;
@@ -215,25 +279,24 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes)
         pos += need;
         message.error = error;
         if (error == SessionOk && !echoMatches(message)) {
+            // 写命令回显的地址或数量对不上：可能是上一个写命令迟到的应答，不算本请求的应答，接着等。
             message.error = SessionUnexpected;
-        }
-        if (message.error != SessionOk) {
             m_messages.append(message);
             continue;
         }
+        // 校验对、从站和功能码也对上，就是本请求的应答。内容不对（字节数为 0、与请求的数量不符等）时，
+        // 重发只会得到同样的应答：照样结束本请求，错误随消息（带信号号）交给通道按单点处理，
+        // 不重发、不拖到判链路超时（用户 2026-11-23「修modebus」）。
         stamp(&message);
         m_messages.append(message);
-        m_pending.active = false;
-        if (sendAttempts() > 1) {
-            m_drain = true;
-            m_drainUntilMs = -1;
-        }
-        clearRetransmit();
-        setLinkState(LinkStateUp);
+        finishPending();
         status = SessionOk;
         break;
     }
     consumeFront(&m_rx, pos);
+    if (m_rx.size() > kMaxRtuRxBytes) {
+        m_rx.remove(0, m_rx.size() - 256);
+    }
     setLastError(status);
     return status;
 }
@@ -245,18 +308,23 @@ bool ModbusRtuSession::takeMessage(ModbusMessage* out)
 
 SessionTick ModbusRtuSession::onTick(qint64 nowMs)
 {
-    if (m_drain) {
-        if (m_drainUntilMs < 0) {
-            m_drainUntilMs = nowMs + timeoutConfig().ackTimeoutMs;
-        } else if (nowMs >= m_drainUntilMs) {
-            m_drain = false;
-        }
+    if (m_drain && nowMs >= m_drainUntilMs) {
+        m_drain = false;
     }
     SessionTick tick = tickRetransmit(nowMs);
     if (tick.error == SessionRetryExceeded) {
         m_pending.active = false;
     }
     return tick;
+}
+
+void ModbusRtuSession::cancelOutstanding()
+{
+    m_pending.active = false;
+    m_drain = false;
+    m_drainUntilMs = 0;
+    m_rx.clear();
+    clearRetransmit();
 }
 
 }  // namespace protocol

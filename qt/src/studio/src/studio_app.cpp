@@ -9,15 +9,131 @@
 #include "arp/studio/studio_window.h"
 #include "synthetic_fixture.h"
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QToolBox>
 
 namespace arp {
 namespace studio {
 
+namespace {
+
+void setError(QString *error, const QString &text) {
+    if (error != nullptr) {
+        *error = text;
+    }
+}
+
+QStringList sqliteDriverFileNames() {
+    QStringList names;
+#if defined(Q_OS_WIN)
+    names << QStringLiteral("arp_db_sqlite.dll");
+#elif defined(Q_OS_MAC)
+    names << QStringLiteral("libarp_db_sqlite.so") << QStringLiteral("libarp_db_sqlite.dylib")
+          << QStringLiteral("arp_db_sqlite.dylib");
+#else
+    names << QStringLiteral("libarp_db_sqlite.so") << QStringLiteral("arp_db_sqlite.so");
+#endif
+    return names;
+}
+
+/* 定位 arp_db_sqlite 驱动库：优先程序同目录（安装布局 bin/），其次构建树的 ../operate/ 目录，
+ * 找不到时退回库名交由系统加载器搜索。 */
+QString findSqliteDriver() {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QDir dir(appDir);
+    const QString dirName = dir.dirName();
+    QStringList searchDirs;
+    searchDirs << appDir
+               << QDir::cleanPath(dir.filePath(QStringLiteral("../operate")))
+               << QDir::cleanPath(dir.filePath(QStringLiteral("../../operate")));
+    if (!dirName.isEmpty()) {
+        searchDirs << QDir::cleanPath(
+            dir.filePath(QStringLiteral("../../operate/") + dirName));
+    }
+    const QStringList names = sqliteDriverFileNames();
+    for (int d = 0; d < searchDirs.size(); ++d) {
+        for (int n = 0; n < names.size(); ++n) {
+            const QString candidate = QDir(searchDirs.at(d)).filePath(names.at(n));
+            if (QFileInfo::exists(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return QStringLiteral("arp_db_sqlite");
+}
+
+/* 定位 SQLite 建表脚本：安装布局 ../share/arp3000/db/sqlite/01_schema.sql，或源码树向上查找
+ * db/ghlxagc-scada/sqlite/01_schema.sql。 */
+QString findSqliteSchema() {
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString installed =
+        QDir::cleanPath(QDir(appDir).filePath(QStringLiteral("../share/arp3000/db/sqlite/01_schema.sql")));
+    if (QFileInfo::exists(installed)) {
+        return installed;
+    }
+    const QString rel = QStringLiteral("db/ghlxagc-scada/sqlite/01_schema.sql");
+    QStringList starts;
+    starts << QDir::currentPath() << appDir;
+    for (int s = 0; s < starts.size(); ++s) {
+        QDir walk(starts.at(s));
+        for (int depth = 0; depth < 8; ++depth) {
+            const QString candidate = walk.filePath(rel);
+            if (QFileInfo::exists(candidate)) {
+                return QFileInfo(candidate).absoluteFilePath();
+            }
+            if (!walk.cdUp()) {
+                break;
+            }
+        }
+    }
+    return QString();
+}
+
+QString defaultSampleDirectory() {
+    QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (base.isEmpty()) {
+        base = QDir::tempPath();
+    }
+    return QDir(base).filePath(QStringLiteral("arp3000"));
+}
+
+bool writeSqliteIni(const QString &iniPath, const QString &driverPath, const QString &dbPath,
+                    QString *error) {
+    QSaveFile file(iniPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        setError(error, StudioUi::tr("无法写入示例库配置 %1：%2").arg(iniPath, file.errorString()));
+        return false;
+    }
+    const QByteArray text =
+        QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+            .arg(driverPath, dbPath)
+            .toUtf8();
+    if (file.write(text) != text.size() || !file.commit()) {
+        setError(error, StudioUi::tr("无法保存示例库配置 %1：%2").arg(iniPath, file.errorString()));
+        return false;
+    }
+    return true;
+}
+
+bool tableExists(arp::db::Database *db, const QString &table) {
+    QList<DbRow> rows;
+    QString ignored;
+    return db != nullptr &&
+           db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"") + table + QStringLiteral("\""),
+                         QList<DbParam>(), &rows, &ignored);
+}
+
+}  // namespace
+
 StudioApp::StudioApp(const StudioProduct &product, QObject *parent)
     : QObject(parent),
       m_product(product),
+      m_sampleDatabase(false),
       m_context(&m_store, &m_log),
       m_login(nullptr),
       m_subscriber(nullptr) {}
@@ -41,9 +157,79 @@ bool StudioApp::openDatabase(const QString &iniPath, QString *error) {
         return false;
     }
     m_database = std::move(database);
+    m_dbConfigPath = QFileInfo(iniPath).absoluteFilePath();
+    m_sampleDatabase = false;
+    m_directory.reset();
     m_log.append(
         MessageLevel::Info, m_product.title,
         StudioUi::tr("已连接配置库 %1 %2").arg(m_database->driver(), m_database->databaseName()));
+    return true;
+}
+
+bool StudioApp::openSampleDatabase(
+    QString *error, const QString &directory,
+    const std::function<bool(arp::db::Database *, QString *)> &seedExtras) {
+    QString localError;
+    QString *err = error != nullptr ? error : &localError;
+    const QString targetDir = directory.trimmed().isEmpty() ? defaultSampleDirectory() : directory;
+    if (!QDir().mkpath(targetDir)) {
+        setError(err, StudioUi::tr("无法创建示例配置库目录：%1").arg(targetDir));
+        return false;
+    }
+    const QString driverPath = findSqliteDriver();
+    const QString dbPath = QDir(targetDir).filePath(QStringLiteral("sample.sqlite"));
+    const QString iniPath = QDir(targetDir).filePath(QStringLiteral("sample.ini"));
+    if (!writeSqliteIni(iniPath, driverPath, dbPath, err)) {
+        return false;
+    }
+    std::unique_ptr<arp::db::Database> database(new arp::db::Database);
+    if (!database->loadFromIni(iniPath, err) || !database->open(err)) {
+        return false;
+    }
+    const bool fresh = !tableExists(database.get(), QStringLiteral("CFGSITE"));
+    if (fresh) {
+        const QString schemaPath = findSqliteSchema();
+        if (schemaPath.isEmpty()) {
+            database->close();
+            setError(err, StudioUi::tr("找不到 SQLite 建表脚本 db/ghlxagc-scada/sqlite/01_schema.sql"));
+            return false;
+        }
+        int statements = 0;
+        if (!database->execScript(schemaPath, &statements, err)) {
+            database->close();
+            return false;
+        }
+    }
+    if (!m_store.attach(database.get(), err)) {
+        database->close();
+        return false;
+    }
+    if (fresh) {
+        if (!fillSyntheticFixture(&m_store, err)) {
+            m_store.detach();
+            database->close();
+            return false;
+        }
+    } else if (!ensureSyntheticUnits(&m_store, err)) {
+        m_store.detach();
+        database->close();
+        return false;
+    }
+    if (seedExtras) {
+        if (!seedExtras(database.get(), err) || !m_store.reload(err)) {
+            m_store.detach();
+            database->close();
+            return false;
+        }
+    }
+    m_database = std::move(database);
+    m_dbConfigPath = QFileInfo(iniPath).absoluteFilePath();
+    m_sampleDatabase = true;
+    m_directory.reset();
+    const QString nativeDb = QDir::toNativeSeparators(m_database->databaseName());
+    m_log.append(MessageLevel::Info, m_product.title,
+                 fresh ? StudioUi::tr("已初始化并连接示例配置库 sqlite %1（修改会写入库）").arg(nativeDb)
+                       : StudioUi::tr("已连接示例配置库 sqlite %1（修改会写入库）").arg(nativeDb));
     return true;
 }
 
@@ -51,9 +237,18 @@ bool StudioApp::loadFixture(QString *error) {
     if (!fillSyntheticFixture(&m_store, error)) {
         return false;
     }
+    m_dbConfigPath.clear();
+    m_sampleDatabase = false;
+    m_directory.reset();
     m_log.append(MessageLevel::Warning, m_product.title,
                  StudioUi::tr("没有连接配置库：界面显示示例数据，修改不写库。"));
     return true;
+}
+
+QString StudioApp::databaseConfigPath() const { return m_dbConfigPath; }
+
+bool StudioApp::isSampleDatabase() const {
+    return m_sampleDatabase && m_database && m_store.database() == m_database.get();
 }
 
 void StudioApp::registerModules() {
@@ -108,7 +303,7 @@ void StudioApp::askLoginWithoutSession(int waitMs) {
 arp::ui::UserDirectory *StudioApp::userDirectory() {
     if (!m_directory) {
         if (m_store.database() != nullptr) {
-            m_directory.reset(new arp::operate::DbUserDirectory(m_store.database()));
+            m_directory.reset(new arp::operate::DbUserDirectory(m_store.database(), isSampleDatabase()));
         } else {
             m_directory.reset(new StoreUserDirectory(&m_store));
         }

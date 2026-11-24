@@ -263,6 +263,33 @@ bool runReload(arp::front::FrontRuntime& runtime, arp::db::Database* db)
         || runtime.configReloads() != 3) {
         return fail(QStringLiteral("新加 3 号端口后应起来，2 号不重建"));
     }
+
+    // 6. 主备角色联动：切备机后停掉采集通道、期间配置变更只缓存不建连，升主后按最新配置激活。
+    if (!runtime.isActive()) {
+        return fail(QStringLiteral("切备机前前置应处于激活态"));
+    }
+    if (arp::rtdb::RtdbMng::instance().setNodeRole(arp::rtdb::NodeRoleStandby) != arp::rtdb::kOk) {
+        return fail(QStringLiteral("设置备机角色失败"));
+    }
+    if (!runtime.pollNodeRole() || runtime.isActive() || runtime.channelCount() != 0) {
+        return fail(QStringLiteral("切为备机后应停掉全部采集通道并进入待命态"));
+    }
+    if (!exec(db, QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"POLLINGINTV\" = 3000 "
+                                 "WHERE \"PORTID\" = 2"))
+        || !publishVersion(db, 5, QStringList() << QStringLiteral("CFGCOMMPORT"))) {
+        return false;
+    }
+    if (!runtime.pollConfiguration() || runtime.isActive() || runtime.channelCount() != 0) {
+        return fail(QStringLiteral("备机期间配置变更应只缓存，不得建立采集通道"));
+    }
+    if (arp::rtdb::RtdbMng::instance().setNodeRole(arp::rtdb::NodeRoleMaster) != arp::rtdb::kOk) {
+        return fail(QStringLiteral("设置主机角色失败"));
+    }
+    if (!runtime.pollNodeRole() || !runtime.isActive() || runtime.channelCount() != 2
+        || runtime.channel(2) == nullptr || runtime.channel(2)->config().port.POLLINGINTV != 3000) {
+        return fail(QStringLiteral("升主后应按备机期间缓存的最新配置启动全部采集通道"));
+    }
+    arp::rtdb::RtdbMng::instance().setNodeRole(arp::rtdb::NodeRoleUnknown);
     return true;
 }
 

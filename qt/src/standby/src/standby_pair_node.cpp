@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkInterface>
 #include <QRandomGenerator>
 #include <QSaveFile>
 #include <QStringList>
@@ -25,7 +26,8 @@ namespace {
 
 const char kHeartbeatTag[] = "HB";
 const qint64 kHeartbeatPeriodMs = 200;
-const qint64 kStartWaitMs = 2000;
+const qint64 kDefaultStartWaitMs = 2000;
+const qint64 kCardPollPeriodMs = 200;
 const int kHeartbeatTimeoutMs = 1000;
 // 附着 arp_rtdbmng 建的段时最多等这么久。
 const qint64 kAttachWaitMs = 20000;
@@ -35,7 +37,7 @@ const qint64 kStatusPeriodMs = 1000;
 const qint64 kModifyLocalNodeId = 1;
 const qint64 kModifyPeerNodeId = 2;
 
-RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2)
+RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2, bool dualNet)
 {
     RtNodeInfo node;
     node.hostSlaveProp = prop;
@@ -43,20 +45,20 @@ RtNodeInfo makeNode(int prop, const QString &name, int card1, int card2)
     node.nodeStatus = NumberField::of(NodeStatusOnline);
     node.card1Status = NumberField::of(card1);
     node.card2Status = NumberField::of(card2);
-    node.bDoubleNet = NumberField::of(DoubleNetDual);
+    node.bDoubleNet = NumberField::of(dualNet ? DoubleNetDual : DoubleNetSingle);
     node.doubleMainOrMainSlave = NumberField::of(RedundancyMainSlave);
     node.nodeName = name;
     node.nodeIp1 = QStringLiteral("token-1");
-    node.nodeIp2 = QStringLiteral("token-2");
+    node.nodeIp2 = dualNet ? QStringLiteral("token-2") : QString();
     return node;
 }
 
-RtUnitInfo makeUnit(int mainInsect, int slaveInsect)
+RtUnitInfo makeUnit(int mainInsect, int slaveInsect, bool dualNet)
 {
     RtUnitInfo unit;
-    unit.doubleNet = NumberField::of(DoubleNetDual);
+    unit.doubleNet = NumberField::of(dualNet ? DoubleNetDual : DoubleNetSingle);
     unit.ipA = QStringLiteral("token-ipa");
-    unit.ipB = QStringLiteral("token-ipb");
+    unit.ipB = dualNet ? QStringLiteral("token-ipb") : QString();
     unit.portA = NumberField::of(4001);
     unit.portB = NumberField::of(4002);
     unit.aChannelUsingYxId = NumberField::of(9101);
@@ -66,28 +68,71 @@ RtUnitInfo makeUnit(int mainInsect, int slaveInsect)
     return unit;
 }
 
-CfgCommPort makePort(int portInsect, int slaveInsect)
+CfgCommPort makePort(int portInsect, int slaveInsect, bool dualNet)
 {
     CfgCommPort port;
     port.mainSlave = NumberField::of(CommMainSlaveMain);
     port.portInsectId = portInsect;
     port.slavePortInsectId = NumberField::of(slaveInsect);
-    port.boundNet = NumberField::of(BoundNetUnbound);
+    port.boundNet = NumberField::of(dualNet ? BoundNetUnbound : BoundNetA);
     port.paraNetAddr = QStringLiteral("token-pa");
-    port.paraNetAddrB = QStringLiteral("token-pb");
+    port.paraNetAddrB = dualNet ? QStringLiteral("token-pb") : QString();
     return port;
 }
 
-SysInfoTable dualSys(const QString &masterName)
+SysInfoTable dualSys(const QString &masterName, bool dualNet)
 {
     SysInfoTable sys;
     sys.serverMode = ServerModeDual;
     sys.fronterMode = NumberField::of(FronterModeSingle);
-    sys.netMode = NumberField::of(NetModeDual);
+    sys.netMode = NumberField::of(dualNet ? NetModeDual : NetModeSingle);
     sys.defaultMainServer = masterName;
     sys.aNetYxId = NumberField::of(8101);
     sys.bNetYxId = NumberField::of(8102);
     return sys;
+}
+
+bool needsInterfaceCheck(const QString &addressText)
+{
+    const QString trimmed = addressText.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    QHostAddress address;
+    if (!address.setAddress(trimmed)) {
+        return true;
+    }
+    return !address.isLoopback();
+}
+
+bool interfaceOnline(const QList<QNetworkInterface> &interfaces, const QString &addressText)
+{
+    const QString trimmed = addressText.trimmed();
+    if (trimmed.isEmpty()) {
+        return true;
+    }
+    QHostAddress target;
+    if (!target.setAddress(trimmed)) {
+        return false;
+    }
+    if (target.isLoopback()) {
+        return true;
+    }
+    const QNetworkInterface::InterfaceFlags required
+        = QNetworkInterface::IsUp | QNetworkInterface::IsRunning;
+    for (int i = 0; i < interfaces.size(); ++i) {
+        const QNetworkInterface &iface = interfaces.at(i);
+        if ((iface.flags() & required) != required) {
+            continue;
+        }
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (int j = 0; j < entries.size(); ++j) {
+            if (entries.at(j).ip().isEqual(target, QHostAddress::ConvertV4MappedToIPv4)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // 回环平面的地址。地址只在这里用 Qt 的常量生成，仓库里不写 IP 字面量。
@@ -146,7 +191,9 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_modifyServer()
     , m_modify(&m_modifyServer)
     , m_modifyStore()
-    , m_db()
+    , m_nodeInfoDb()
+    , m_modifyDb()
+    , m_eventDb()
     , m_events()
     , m_relay()
     , m_rolesResolved(false)
@@ -165,7 +212,10 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
     , m_lastHeartbeatMs(-kHeartbeatPeriodMs)
     , m_lastStatusKey()
     , m_card1(CardStatusOnline)
-    , m_card2(CardStatusOnline)
+    , m_card2(options.planeB ? CardStatusOnline : CardStatusOffline)
+    , m_lastCardPollMs(-kCardPollPeriodMs)
+    , m_nicUpA(true)
+    , m_nicUpB(options.planeB)
     , m_cutA(false)
     , m_cutB(false)
     , m_stopRequested(false)
@@ -177,6 +227,8 @@ StandbyPairNode::StandbyPairNode(const PairNodeOptions &options)
 PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &arguments)
 {
     PairNodeOptions options;
+    // 该入口仅供自检子进程解析参数使用，允许接收自检控制命令。
+    options.allowTestCommands = true;
     for (int i = 0; i < arguments.size(); ++i) {
         const QString &name = arguments.at(i);
         if (name == QLatin1String("--attach")) {
@@ -215,6 +267,11 @@ PairNodeOptions StandbyPairNode::optionsFromArguments(const QStringList &argumen
             options.peerName = value;
         } else if (name == QLatin1String("--bus-name")) {
             options.busName = value;
+        } else if (name == QLatin1String("--start-wait-ms")) {
+            const qint64 waitMs = value.toLongLong();
+            if (waitMs > 0) {
+                options.startWaitMs = waitMs;
+            }
         } else {
             continue;
         }
@@ -238,9 +295,13 @@ bool StandbyPairNode::setupRealtime()
         // 产品部署：段由 arp_rtdbmng 建，节点与 scada 一起附着。宿主可能还在启动，等一会儿。
         QElapsedTimer clock;
         clock.start();
-        while (!ok && clock.elapsed() < kAttachWaitMs) {
-            ok = realtime.attachShared(instance) == rtdb::kOk;
+        while (!ok && g_stopSignal == 0 && clock.elapsed() < kAttachWaitMs) {
+            const rtdb::WriteStatus status = realtime.attachShared(instance);
+            ok = status == rtdb::kOk;
             if (!ok) {
+                if (status == rtdb::kBadLayout) {
+                    break;
+                }
                 QThread::msleep(100);
             }
         }
@@ -255,18 +316,22 @@ bool StandbyPairNode::setupRealtime()
 
 void StandbyPairNode::setupMachine()
 {
+    const QString peerName = m_options.peerName.trimmed().isEmpty()
+                                 ? QStringLiteral("peer")
+                                 : m_options.peerName.trimmed();
+    const int initialCard2 = m_options.planeB ? CardStatusOnline : CardStatusOffline;
     m_localInfo = makeNode(m_options.hostSlaveProp, m_options.nodeName,
-                           CardStatusOnline, CardStatusOnline);
-    m_peerInfo = makeNode(m_options.peerHostSlaveProp, QStringLiteral("peer"),
-                          CardStatusOnline, CardStatusOnline);
+                           CardStatusOnline, initialCard2, m_options.planeB);
+    m_peerInfo = makeNode(m_options.peerHostSlaveProp, peerName,
+                          CardStatusOnline, initialCard2, m_options.planeB);
     m_machine.setHeartbeatTimeoutMs(kHeartbeatTimeoutMs);
-    m_machine.setSysInfo(dualSys(m_options.masterNodeName));
+    m_machine.setSysInfo(dualSys(m_options.masterNodeName, m_options.planeB));
     m_machine.setLocalNode(m_localInfo);
     m_machine.setPeerNode(m_peerInfo);
-    m_machine.setLocalCommPort(makePort(1, 2));
-    m_machine.setPeerCommPort(makePort(2, 1));
-    m_machine.setLocalUnit(makeUnit(1, 2));
-    m_machine.setPeerUnit(makeUnit(2, 1));
+    m_machine.setLocalCommPort(makePort(1, 2, m_options.planeB));
+    m_machine.setPeerCommPort(makePort(2, 1, m_options.planeB));
+    m_machine.setLocalUnit(makeUnit(1, 2, m_options.planeB));
+    m_machine.setPeerUnit(makeUnit(2, 1, m_options.planeB));
 }
 
 bool StandbyPairNode::startNetwork()
@@ -287,12 +352,22 @@ bool StandbyPairNode::startNetwork()
         && m_bus.startTransport(params);
 }
 
-void StandbyPairNode::updateCards()
+void StandbyPairNode::updateCards(qint64 nowMs)
 {
     // 网卡状态只看本机的网卡，不看对端是否可达。对端死掉时本机的平面也会断，那不是本机网卡故障。
-    // 切断命令模拟的是本机网卡故障（自检用），所以由命令决定。
-    const int card1 = m_cutA ? CardStatusOffline : CardStatusOnline;
-    const int card2 = m_cutB ? CardStatusOffline : CardStatusOnline;
+    // 现场地址按系统网卡 UP+RUNNING 定期检测；回环或空地址视为在线，配合自检的切断命令模拟故障。
+    const bool checkA = needsInterfaceCheck(m_options.localAddressA);
+    const bool checkB = m_options.planeB && needsInterfaceCheck(m_options.localAddressB);
+    if ((checkA || checkB) && nowMs - m_lastCardPollMs >= kCardPollPeriodMs) {
+        m_lastCardPollMs = nowMs;
+        const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+        m_nicUpA = !checkA || interfaceOnline(interfaces, m_options.localAddressA);
+        m_nicUpB = m_options.planeB
+                   && (!checkB || interfaceOnline(interfaces, m_options.localAddressB));
+    }
+    const int card1 = (!m_cutA && m_nicUpA) ? CardStatusOnline : CardStatusOffline;
+    const int card2
+        = (m_options.planeB && !m_cutB && m_nicUpB) ? CardStatusOnline : CardStatusOffline;
     if (card1 == m_card1 && card2 == m_card2) {
         return;
     }
@@ -305,6 +380,9 @@ void StandbyPairNode::updateCards()
 
 void StandbyPairNode::handleCommands(qint64 nowMs)
 {
+    if (!m_options.allowTestCommands) {
+        return;
+    }
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     std::vector<rtdb::CommandValue> commands;
     std::uint64_t lost = 0;
@@ -661,15 +739,15 @@ int StandbyPairNode::run()
     }
     setupMachine();
     QString dbError;
-    if (!m_nodeInfo.open(&m_db, m_options.dbConfig, &dbError)) {
+    if (!m_nodeInfo.open(&m_nodeInfoDb, m_options.dbConfig, &dbError)) {
         // 库暂时不通不影响主备判定，写回在主循环里隔一秒重试。
         std::fprintf(stderr, "%s: database not available yet: %s\n",
                      QCoreApplication::applicationName().toUtf8().constData(),
                      dbError.toUtf8().constData());
     }
     // 改库日志先从库里装回，再上网络：对端的版本报告到来时本机版本已经是库里的版本。
-    m_modifyStore.configure(&m_db, m_options.dbConfig);
-    m_events.configure(&m_db, m_options.dbConfig);
+    m_modifyStore.configure(&m_modifyDb, m_options.dbConfig);
+    m_events.configure(&m_eventDb, m_options.dbConfig);
     m_modifyStore.load(&m_modifyServer, 0);
     const bool fromTables = !m_options.analogIds.empty() || !m_options.digitalIds.empty()
                             || !m_options.powerIds.empty();
@@ -687,6 +765,8 @@ int StandbyPairNode::run()
                 m_options.nodeName.toUtf8().constData());
     std::fflush(stdout);
 
+    const qint64 startWaitMs
+        = m_options.startWaitMs > 0 ? m_options.startWaitMs : kDefaultStartWaitMs;
     QElapsedTimer clock;
     clock.start();
     while (m_options.runForMs == 0 || clock.elapsed() < m_options.runForMs) {
@@ -695,14 +775,14 @@ int StandbyPairNode::run()
         if (m_stopRequested || g_stopSignal != 0) {
             break;
         }
-        updateCards();
+        updateCards(now);
         if (now - m_lastHeartbeatMs >= kHeartbeatPeriodMs) {
             sendHeartbeat();
             m_lastHeartbeatMs = now;
         }
         receiveMessages(now);
         m_machine.markHeartbeat(MachineSideLocal, now);
-        if (!m_started && (m_peerSeen || now >= kStartWaitMs)) {
+        if (!m_started && (m_peerSeen || now >= startWaitMs)) {
             m_machine.start(now);
             m_started = true;
         }

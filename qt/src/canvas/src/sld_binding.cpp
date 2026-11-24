@@ -61,7 +61,8 @@ ElementBinding::ElementBinding()
       hidePointId(0),
       chartWindowMs(0),
       chartXMax(0.0),
-      auxPointId(0) {}
+      auxPointId(0),
+      tableDigital(false) {}
 
 namespace {
 
@@ -79,6 +80,16 @@ void compileChart(const CanvasElement &element, qint64 analogId, ElementBinding 
     if (style.curveType == 0 && style.xMax > style.xMin) {
         binding->chartWindowMs = static_cast<qint64>((style.xMax - style.xMin) * 60000.0);
         binding->chartXMax = style.xMax;
+    }
+}
+
+/* 信号表格：各行关联的点按行的次序排，遥信表格读遥信、遥测表格读遥测。 */
+void compileTable(const CanvasElement &element, ElementBinding *binding) {
+    binding->kind = RuntimeKind::Table;
+    const TableStyle style = tableStyleOf(element);
+    binding->tableDigital = style.type == SignalTableType::Digital;
+    for (int r = 0; r < style.rows.size(); ++r) {
+        binding->tablePointIds.append(qMax<qint64>(0, style.rows.at(r).signalId));
     }
 }
 
@@ -112,6 +123,8 @@ QList<ElementBinding> compileBindings(const CanvasSceneData &scene, const Runtim
 
         if (chartKindOf(element) != ChartElementKind::None) {
             compileChart(element, analogId, &binding);
+        } else if (isSignalTable(element.graId)) {
+            compileTable(element, &binding);
         } else if (arp::symbols::SymbolRenderer::isGauge(
                        static_cast<arp::symbols::SymbolKind>(element.graId))) {
             binding.kind = RuntimeKind::Gauge;

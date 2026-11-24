@@ -137,9 +137,9 @@ SessionError appendIec104Element(int typeId, const Iec104Object& object, Qt::Tim
 class Iec104AsduBuilder {
 public:
     Iec104AsduBuilder(int typeId, quint8 cot, quint16 commonAddress, bool sequence,
-                      Qt::TimeSpec timeSpec);
+                      Qt::TimeSpec timeSpec, quint8 originator = 0);
 
-    // 再放一个信息体是否放得下（长度与数目），SQ=1 时还要求地址连续。
+    // 再放一个信息体是否放得下（长度与数目），SQ=1 时还要求地址连续且类型不带时标。
     bool fits(const Iec104Object& object) const;
     // 追加一个信息体。放不下或编码失败返回假，ASDU 不变。
     bool append(const Iec104Object& object);
@@ -150,6 +150,7 @@ public:
 private:
     int m_typeId;
     quint8 m_cot;
+    quint8 m_originator;
     quint16 m_commonAddress;
     bool m_sequence;
     Qt::TimeSpec m_timeSpec;

@@ -38,6 +38,9 @@ public:
     bool isEditable() const;
 
     QStringList selectedIds() const;
+    bool hasSelectedElements() const;
+    int selectedElementCount() const;
+    QString firstSelectedId() const;
     /* 选中这些图元（和 wireIds 里的连线），其余取消选中。 */
     void selectIds(const QStringList &ids, const QStringList &wireIds = QStringList());
     /* Tab：按图元次序选下一个（backwards 为真时上一个）。 */

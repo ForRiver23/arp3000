@@ -19,6 +19,12 @@ namespace {
 
 const char kTable[] = "HTDAYSTORE_DATA";
 
+void setError(QString *error, const QString &text) {
+    if (error != nullptr) {
+        *error = text;
+    }
+}
+
 DbParam dateParamOf(qint64 ms) {
     return DbParam::text(QDateTime::fromMSecsSinceEpoch(ms)
                              .toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")));
@@ -53,16 +59,19 @@ QString rowKeyPredicate(const arp::db::SqlDialect &dialect) {
 /* 主键 (LINKID, YMD) 的行在不在。出错时 error 非空。 */
 bool rowExists(arp::db::Database *db, qint64 linkId, const DbParam &ymd, const QString &predicate,
                QString *error) {
-    error->clear();
+    if (error != nullptr) {
+        error->clear();
+    }
     QList<DbRow> counted;
     QList<DbParam> keyParams;
     keyParams << DbParam::integerParam(linkId) << ymd;
+    QString queryError;
     if (!db->queryRows(QStringLiteral("SELECT COUNT(*) FROM \"%1\" WHERE %2")
                            .arg(QString::fromLatin1(kTable), predicate),
-                       keyParams, &counted, error)) {
-        if (error->isEmpty()) {
-            *error = QStringLiteral("查询 %1 失败").arg(QString::fromLatin1(kTable));
-        }
+                       keyParams, &counted, &queryError)) {
+        setError(error, queryError.isEmpty()
+                            ? QStringLiteral("查询 %1 失败").arg(QString::fromLatin1(kTable))
+                            : queryError);
         return false;
     }
     return !counted.isEmpty() && counted.at(0).at(0).toInteger() != 0;
@@ -183,14 +192,18 @@ bool RelationalBackend::writeSegment(const Segment &segment, QString *error) {
             return true;
         }
         if (affected < 0) {
-            exists = rowExists(m_db, segment.linkId, ymd, predicate, error);
-            if (!error->isEmpty()) {
+            QString existsError;
+            exists = rowExists(m_db, segment.linkId, ymd, predicate, &existsError);
+            if (!existsError.isEmpty()) {
+                setError(error, existsError);
                 return false;
             }
         }
     } else {
-        exists = rowExists(m_db, segment.linkId, ymd, predicate, error);
-        if (!error->isEmpty()) {
+        QString existsError;
+        exists = rowExists(m_db, segment.linkId, ymd, predicate, &existsError);
+        if (!existsError.isEmpty()) {
+            setError(error, existsError);
             return false;
         }
         if (exists) {
@@ -234,6 +247,10 @@ bool RelationalBackend::writeSegments(const QList<Segment> &segments, QString *e
 
 bool RelationalBackend::readSegments(qint64 linkId, int storeMode, qint64 fromMs, qint64 toMs,
                                      QList<Segment> *out, QString *error) {
+    if (out == nullptr) {
+        setError(error, QStringLiteral("段列表输出指针为空"));
+        return false;
+    }
     out->clear();
     const arp::db::SqlDialect dialect = m_db->dialect();
     const qint64 lowStart = segmentStartOf(storeMode, fromMs);
@@ -286,7 +303,7 @@ bool RelationalBackend::streamSegments(const QList<qint64> &linkIds, int storeMo
             return false;
         }
         if (!rows.error().isEmpty()) {
-            *error = rows.error();
+            setError(error, rows.error());
             return false;
         }
         if (rows.stopped()) {

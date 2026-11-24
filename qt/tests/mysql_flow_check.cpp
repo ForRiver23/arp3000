@@ -270,8 +270,9 @@ void checkStudioFlow(arp::db::Database *db, const QString &label) {
     // ConfigLoader 读回全部配置表，核对 DECIMAL(38,10) 整数列解析。
     arp::config::ConfigLoader loader;
     arp::config::ConfigSnapshot snapshot;
-    expect(loader.load(*db, &snapshot, &error),
-           label + QStringLiteral(" [组态] ConfigLoader 整库装载：") + error);
+    error.clear();
+    const bool loaded = loader.load(*db, &snapshot, &error);
+    expectStep(loaded, label + QStringLiteral(" [组态] ConfigLoader 整库装载"), error);
     expect(snapshot.sites.size() == 1 && snapshot.sites.first().row.SITEID == 1
                && snapshot.units.size() == 1 && snapshot.units.first().row.UNITID == 1,
            label + QStringLiteral(" [组态] ConfigLoader 读回厂站与装置"));

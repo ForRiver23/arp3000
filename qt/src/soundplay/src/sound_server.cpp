@@ -9,8 +9,15 @@
 namespace arp {
 namespace soundplay {
 
+namespace {
+
+const int kMaxSoundClients = 32;
+const qint64 kMaxSoundLineBytes = 8192;
+
+}  // namespace
+
 SoundServer::SoundServer(SoundPlayer *player, QObject *parent)
-    : QObject(parent), m_player(player), m_server(new QLocalServer(this)) {
+    : QObject(parent), m_player(player), m_server(new QLocalServer(this)), m_clientCount(0) {
     connect(m_server, &QLocalServer::newConnection, this, [this]() { onConnection(); });
 }
 
@@ -18,7 +25,9 @@ bool SoundServer::listen(const QString &instance, QString *error) {
     const QString name = soundSocketName(instance);
     QLocalServer::removeServer(name);
     if (!m_server->listen(name)) {
-        *error = QStringLiteral("无法监听 %1：%2").arg(name, m_server->errorString());
+        if (error != nullptr) {
+            *error = QStringLiteral("无法监听 %1：%2").arg(name, m_server->errorString());
+        }
         return false;
     }
     return true;
@@ -29,21 +38,39 @@ QString SoundServer::serverName() const { return m_server->serverName(); }
 void SoundServer::onConnection() {
     while (m_server->hasPendingConnections()) {
         QLocalSocket *socket = m_server->nextPendingConnection();
+        if (m_clientCount >= kMaxSoundClients) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
+        }
+        ++m_clientCount;
         connect(socket, &QLocalSocket::readyRead, this, [this, socket]() { onReadable(socket); });
-        connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        connect(socket, &QLocalSocket::disconnected, this, [this, socket]() {
+            if (m_clientCount > 0) {
+                --m_clientCount;
+            }
+            socket->deleteLater();
+        });
         onReadable(socket);
     }
 }
 
 void SoundServer::onReadable(QLocalSocket *socket) {
     while (socket->canReadLine()) {
-        const QByteArray line = socket->readLine();
+        const QByteArray line = socket->readLine(kMaxSoundLineBytes + 1);
+        if (line.size() > kMaxSoundLineBytes && !line.endsWith('\n')) {
+            socket->abort();
+            return;
+        }
         const SoundCommand command = SoundCommand::decode(line);
         if (command.kind == SoundCommand::Ping) {
             socket->write("pong\n");
             continue;
         }
         m_player->execute(command);
+    }
+    if (socket->bytesAvailable() > kMaxSoundLineBytes) {
+        socket->abort();
     }
 }
 

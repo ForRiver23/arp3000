@@ -5,6 +5,7 @@
 #include "frame_codec.h"
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QHostAddress>
 #include <QObject>
@@ -63,11 +64,16 @@ private:
     PlaneLinkSink* m_sink;
     bool m_open;
     bool m_outboundUp;
+    QHostAddress m_local;
     QHostAddress m_peer;
     quint16 m_peerPort;
     QTcpServer* m_server;
     QTcpSocket* m_outbound;
     QUdpSocket* m_udp;
+    bool m_connecting;
+    QElapsedTimer m_connectClock;
+    bool m_stalled;
+    QElapsedTimer m_stallClock;
     // 入站连接及其尚未拼完整的字节。
     QHash<QTcpSocket*, QByteArray> m_inbound;
 };

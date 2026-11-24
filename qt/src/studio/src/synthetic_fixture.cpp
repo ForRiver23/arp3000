@@ -1,8 +1,11 @@
 #include "synthetic_fixture.h"
 
+#include "arp/db/database.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_store.h"
 #include "studio_ui.h"
+
+#include <QHash>
 
 #include <initializer_list>
 #include <utility>
@@ -157,6 +160,32 @@ const char *const kMainMeasures[] = {QT_TRANSLATE_NOOP("StudioUi", "油面温度
 const char *const kLineVoltages[] = {"Ua", "Ub", "Uc", "Uab"};
 const char *const kBusVoltages[] = {"Ua", "Ub", "Uc", "Uab", "Fr"};
 const char *const kBayPower[] = {"Ia", "P", "Q", "COS"};
+
+/* 量纲（STDVALUNIT），VALUNITID 是下标加一。遥测的 SIGUNITNAMEID 按量测名称取（unitIdOf），
+ * 画面上拖遥测进信号表格时带出单位（用户 2026-11-23）。 */
+const char *const kUnitNames[] = {"kV", "A", "MW", "Mvar", "Hz", "℃"};
+const int kUnitCount = int(sizeof(kUnitNames) / sizeof(kUnitNames[0]));
+
+/* 量测名称对应的量纲号；档位、功率因数没有单位，返回 0（SIGUNITNAMEID 非空，0 不对应量纲）。 */
+int unitIdOf(const char *item) {
+    const QString name = QString::fromUtf8(item);
+    if (name.startsWith(QLatin1Char('U'))) {
+        return 1;
+    }
+    if (name == QLatin1String("Ia")) {
+        return 2;
+    }
+    if (name == QLatin1String("P")) {
+        return 3;
+    }
+    if (name == QLatin1String("Q")) {
+        return 4;
+    }
+    if (name == QLatin1String("Fr")) {
+        return 5;
+    }
+    return name.contains(QStringLiteral("温度")) ? 6 : 0;
+}
 
 /* 量测挂在哪台设备上（EQUIPID），按这个顺序编遥测号。 */
 struct SampleMeasureGroup {
@@ -320,6 +349,12 @@ bool fillDigitals(StudioStore *store, QString *error) {
 }
 
 bool fillAnalogs(StudioStore *store, QString *error) {
+    for (int u = 0; u < kUnitCount; ++u) {
+        if (!put(store, "STDVALUNIT",
+                 {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}}, error)) {
+            return false;
+        }
+    }
     int ycId = 0;
     for (int g = 0; g < kMeasureGroupCount; ++g) {
         const SampleMeasureGroup &group = kMeasureGroups[g];
@@ -327,7 +362,8 @@ bool fillAnalogs(StudioStore *store, QString *error) {
         for (int i = 0; i < group.count; ++i) {
             if (!putPoint(store, "RTANALOG", "YCSIGNALID", "YCSIGNALNAME", ++ycId,
                           StudioUi::tr("%1 %2").arg(deviceLabel(device), StudioUi::tr(group.items[i])), &device,
-                          {{"STATUS", statusOf(device)}}, error)) {
+                          {{"STATUS", statusOf(device)}, {"SIGUNITNAMEID", n(unitIdOf(group.items[i]))}},
+                          error)) {
                 return false;
             }
         }
@@ -411,8 +447,12 @@ bool fillComm(StudioStore *store, QString *error) {
                  {{"NODEID", n(i)},
                   {"NODENAME", StudioUi::tr("示例服务器 %1").arg(i)},
                   {"NODEALIAID", n(i)},
+                  {"NODEALIANAME", StudioUi::tr("服务器")},
                   {"SITEID", n(1)},
                   {"NODETYPE", n(2)},
+                  {"CARD1YXID", n(-1)},
+                  {"CARD2YXID", n(-1)},
+                  {"CARD3YXID", n(-1)},
                   {"HOSTSLAVEPROP", n(i == 1 ? 1 : 0)},
                   {"BDOUBLENET", n(1)}},
                  error)) {
@@ -547,6 +587,61 @@ bool fillSyntheticFixture(StudioStore *store, QString *error) {
     const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) && fillComm(store, out) &&
                     fillSystem(store, out) && fillSequence(store, out) && fillUsers(store, out);
     return store->endBatch(out) && ok;
+}
+
+bool ensureSyntheticUnits(StudioStore *store, QString *error) {
+    QString local;
+    QString *out = error != nullptr ? error : &local;
+    if (store == nullptr || store->rowCount(QStringLiteral("STDVALUNIT")) > 0) {
+        return true;
+    }
+    store->beginBatch();
+    bool ok = true;
+    for (int u = 0; u < kUnitCount && ok; ++u) {
+        ok = put(store, "STDVALUNIT",
+                 {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}}, out);
+    }
+    if (!store->endBatch(out) || !ok) {
+        return false;
+    }
+    if (!store->dbBacked() || store->database() == nullptr) {
+        return true;
+    }
+    QHash<qint64, int> expectedUnits;
+    int ycId = 0;
+    for (int g = 0; g < kMeasureGroupCount; ++g) {
+        const SampleMeasureGroup &group = kMeasureGroups[g];
+        for (int i = 0; i < group.count; ++i) {
+            ++ycId;
+            const int unitId = unitIdOf(group.items[i]);
+            if (unitId > 0) {
+                expectedUnits.insert(ycId, unitId);
+            }
+        }
+    }
+    bool updatedAny = false;
+    const QString analogTable = QStringLiteral("RTANALOG");
+    for (int r = 0; r < store->rowCount(analogTable); ++r) {
+        const QString current = store->cell(analogTable, r, QStringLiteral("SIGUNITNAMEID")).trimmed();
+        if (!current.isEmpty() && current.toLongLong() != 0) {
+            continue;
+        }
+        const qint64 id = store->cell(analogTable, r, QStringLiteral("YCSIGNALID")).toLongLong();
+        const int unitId = expectedUnits.value(id, 0);
+        if (unitId <= 0) {
+            continue;
+        }
+        QList<arp::DbParam> params;
+        params << arp::DbParam::integerParam(unitId) << arp::DbParam::integerParam(id);
+        if (!store->database()->execParams(
+                QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = ? "
+                               "WHERE \"YCSIGNALID\" = ? AND (\"SIGUNITNAMEID\" IS NULL OR \"SIGUNITNAMEID\" = 0)"),
+                params, out)) {
+            return false;
+        }
+        updatedAny = true;
+    }
+    return !updatedAny || store->reload(out);
 }
 
 }  // namespace studio

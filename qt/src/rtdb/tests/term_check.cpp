@@ -213,15 +213,22 @@ void scenarioKilled()
 }
 
 // 场景 3 的轮询子进程：不停地附着（最坏情况），附着上就分离并返回 0，超时返回 2。
+// 宿主建段与发布之间不得让附着方看到 kBadLayout，除 kNoSegment 外的错误直接失败（返回 3）。
 int runPoller(const std::string &name)
 {
     RtdbMng &db = RtdbMng::instance();
     QElapsedTimer clock;
     clock.start();
     while (clock.elapsed() < kPollTimeoutMs) {
-        if (db.attachShared(name) == kOk) {
+        const WriteStatus status = db.attachShared(name);
+        if (status == kOk) {
             db.close();
             return 0;
+        }
+        if (status != kNoSegment) {
+            std::fprintf(stderr, "%s: poller got unexpected attach status=%d\n",
+                         kProgramName, static_cast<int>(status));
+            return 3;
         }
     }
     return 2;

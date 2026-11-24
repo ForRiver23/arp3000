@@ -14,6 +14,10 @@ public:
     virtual ~Session();
     virtual SessionTick onTick(qint64 nowMs) = 0;
     virtual bool hasOutstanding() const;
+    // 上层主动放弃当前在途请求（如遥控超时）时调用，停止后续重发。
+    virtual void cancelOutstanding();
+    // 取出 feed() 中产生的立即动作（如双网切换后的通道遥信回写和断链侧），免得等到下一次 onTick。
+    virtual void takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides);
 
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
@@ -55,6 +59,8 @@ protected:
     WaitPoll pollOutstanding(qint64 nowMs, QByteArray* frame);
     SessionTick tickRetransmit(qint64 nowMs);
     const QByteArray& outstandingFrame() const;
+    // 最近一次发出（首发或重发）在等应答的请求的时刻；没有在等时为 0。
+    qint64 lastSendMs() const;
     bool transportReady() const;
     bool acceptSide(int netSide) const;
     DualNetPath& dualNetPath();

@@ -73,8 +73,16 @@ SessionError decodeCp56(const quint8 in[7], Qt::TimeSpec timeSpec, QDateTime* ti
 
 SessionError encodeCp32(const QDateTime& time, quint8 out[4])
 {
+    return encodeCp32(time, Qt::UTC, out);
+}
+
+SessionError encodeCp32(const QDateTime& time, Qt::TimeSpec timeSpec, quint8 out[4])
+{
+    if (out == 0) {
+        return SessionRejected;
+    }
     quint8 full[7];
-    const SessionError error = encodeCp56(time, full);
+    const SessionError error = encodeCp56(time, timeSpec, full);
     if (error != SessionOk) {
         return error;
     }

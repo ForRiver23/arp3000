@@ -65,11 +65,18 @@ public:
     int configReloads() const;
     // 已启动的调度转发通道。
     const QVector<Iec104ForwardChannel*>& forwardChannels() const;
+    // 当前是否处于激活态（主机或单机/未定角色时为真，备机待命时为假）。
+    bool isActive() const;
+    // 读取实时库段头节点角色并按需切入激活/待命；激活状态变化返回 true。
+    bool pollNodeRole();
 
 private slots:
     void onBeat();
+    void onRoleTick();
 
 private:
+    void activateChannels();
+    void deactivateChannels();
     bool startChannel(const PortConfig& config);
     void stopChannel(PortChannel* channel);
     bool startForward(const PortConfig& config);
@@ -86,6 +93,9 @@ private:
     QVector<Iec104ForwardChannel*> m_forwards;
     std::unique_ptr<DispatchWf> m_wf;
     QTimer* m_beat;
+    QTimer* m_roleTimer;
+    int m_nodeRole;
+    bool m_active;
     bool m_started;
     // 换下来的五防入口：转发通道里可能还有没回结果的校验，留到前置退出再释放。
     std::vector<std::unique_ptr<DispatchWf> > m_retiredWf;

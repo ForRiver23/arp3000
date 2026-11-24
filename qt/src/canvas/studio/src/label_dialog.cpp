@@ -4,8 +4,6 @@
 #include "arp/canvas/scene_editor.h"
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/ui/metrics.h"
-#include "arp/ui/text_role.h"
-#include "arp/ui/widgets.h"
 #include "color_swatch.h"
 
 #include <QCheckBox>
@@ -112,9 +110,6 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
     form->addRow(trLabel("颜色："), colors);
     form->addRow(QString(), m_hidden);
     form->addRow(QString(), m_autoPlace);
-    arp::ui::WrapLabel *hint =
-        new arp::ui::WrapLabel(trLabel("名称可以在画面上单独拖动，移动图形时名称跟着走。"), this);
-    arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
 
     QDialogButtonBox *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -140,7 +135,6 @@ LabelDialog::LabelDialog(SceneEditor *editor, const QString &elementId,
     root->setContentsMargins(gap * 3, gap * 3, gap * 3, gap * 3);
     root->setSpacing(gap * 2);
     root->addLayout(form);
-    root->addWidget(hint);
     root->addWidget(buttons);
 }
 

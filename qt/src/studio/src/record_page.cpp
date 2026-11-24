@@ -8,7 +8,6 @@
 #include "arp/studio/studio_store.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
-#include "arp/ui/widgets.h"
 #include "column_labels.h"
 #include "field_rules.h"
 #include "studio_ui.h"
@@ -165,18 +164,6 @@ void RecordPage::addTab(QWidget *widget, const QString &title) {
     m_tabs->addTab(widget, title);
 }
 
-void RecordPage::setNote(const QString &text) {
-    arp::ui::WrapLabel *note = findChild<arp::ui::WrapLabel *>(QStringLiteral("page.note"));
-    if (note == nullptr) {
-        note = new arp::ui::WrapLabel(text, this);
-        note->setObjectName(QStringLiteral("page.note"));
-        note->setContentsMargins(arp::ui::Metrics::gap() * 2, arp::ui::Metrics::gap(),
-                                 arp::ui::Metrics::gap() * 2, arp::ui::Metrics::gap());
-        static_cast<QVBoxLayout *>(layout())->insertWidget(0, note);
-    }
-    note->setText(text);
-}
-
 QList<RecordGrid *> RecordPage::grids() const {
     return m_grids;
 }
@@ -256,12 +243,25 @@ bool RecordPage::collectProblems(QStringList *problems) const {
 bool RecordPage::save(QString *error) {
     QStringList problems;
     if (!collectProblems(&problems)) {
+        QStringList details;
         for (int i = 0; i < problems.size(); ++i) {
-            m_context->report(MessageLevel::Error, m_module, problems.at(i).section(QLatin1Char('\t'), 1),
-                              m_key, problems.at(i).section(QLatin1Char('\t'), 0, 0));
+            const QString objectKey = problems.at(i).section(QLatin1Char('\t'), 0, 0);
+            const QString reason = problems.at(i).section(QLatin1Char('\t'), 1);
+            m_context->report(MessageLevel::Error, m_module, reason, m_key, objectKey);
+            if (details.size() < 8) {
+                details.append(QStringLiteral("%1. %2").arg(i + 1).arg(reason));
+            }
+        }
+        if (!problems.isEmpty()) {
+            focusObject(problems.first().section(QLatin1Char('\t'), 0, 0));
         }
         if (error != nullptr) {
-            *error = StudioUi::tr("%1 处不符合字段规则，未保存").arg(problems.size());
+            QString summary = details.join(QLatin1Char('\n'));
+            if (problems.size() > details.size()) {
+                summary += QStringLiteral("\n") +
+                           StudioUi::tr("……共 %1 处不符合要求，未保存").arg(problems.size());
+            }
+            *error = summary;
         }
         return false;
     }

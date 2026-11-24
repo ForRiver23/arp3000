@@ -78,10 +78,25 @@ QString unavailable() {
     return QString::fromUtf8("用户目录不可用");
 }
 
+/* 常量时间字节串比较，减少口令逐字节比对的时序侧信道泄露。 */
+bool constantTimeEquals(const QString &a, const QString &b) {
+    const QByteArray ab = a.toUtf8();
+    const QByteArray bb = b.toUtf8();
+    const int maxLen = ab.size() > bb.size() ? ab.size() : bb.size();
+    unsigned char diff = static_cast<unsigned char>(ab.size() != bb.size() ? 1 : 0);
+    for (int i = 0; i < maxLen; ++i) {
+        const unsigned char ca = i < ab.size() ? static_cast<unsigned char>(ab.at(i)) : 0;
+        const unsigned char cb = i < bb.size() ? static_cast<unsigned char>(bb.at(i)) : 0;
+        diff |= static_cast<unsigned char>(ca ^ cb);
+    }
+    return diff == 0;
+}
+
 } // namespace
 
-DbUserDirectory::DbUserDirectory(db::Database *database)
-    : m_database(database) {
+DbUserDirectory::DbUserDirectory(db::Database *database, bool allowEmptyPassword)
+    : m_database(database),
+      m_allowEmptyPassword(allowEmptyPassword) {
 }
 
 QList<ui::UserRecord> DbUserDirectory::users() const {
@@ -98,13 +113,13 @@ QList<ui::UserRecord> DbUserDirectory::users() const {
     for (int i = 0; i < rows.size(); ++i) {
         const Account account = accountOf(rows.at(i));
         ui::Role role = ui::Role::Monitor;
-        if (account.password.isEmpty() || !roleOf(account, &role)) {
+        if ((!m_allowEmptyPassword && account.password.isEmpty()) || !roleOf(account, &role)) {
             continue;
         }
         ui::UserRecord record;
         record.name = account.name;
         record.role = role;
-        record.passwordRequired = true;
+        record.passwordRequired = !account.password.isEmpty();
         out.append(record);
     }
     return out;
@@ -119,7 +134,7 @@ bool DbUserDirectory::authenticate(const QString &name, const QString &password,
         return false;
     }
     const QString sql = QString::fromLatin1(kSelectAccounts)
-        + QString::fromLatin1(" WHERE u.\"PERSONNAME\" = ?");
+        + QString::fromLatin1(" WHERE u.\"PERSONNAME\" = ? ORDER BY u.\"PERSONID\"");
     QList<DbParam> params;
     params.append(DbParam::text(name));
     QList<DbRow> rows;
@@ -137,8 +152,9 @@ bool DbUserDirectory::authenticate(const QString &name, const QString &password,
         return false;
     }
     const Account account = accountOf(rows.at(0));
-    /* 库里没有口令的用户不能用空串登录；比对失败不区分原因。 */
-    if (account.password.isEmpty() || account.password != password) {
+    /* 生产库里没有口令的用户不能用空串登录；示例库允许空口令用户以空串登录，设了口令仍须匹配。 */
+    if ((!m_allowEmptyPassword && account.password.isEmpty())
+        || !constantTimeEquals(account.password, password)) {
         if (error != nullptr) {
             *error = badLogin();
         }

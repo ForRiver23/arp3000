@@ -160,6 +160,19 @@ int main(int argc, char **argv) {
                "列表第三项是监视员，需要口令");
     }
 
+    arp::operate::DbUserDirectory sampleDir(&db, true);
+    const QList<arp::ui::UserRecord> sampleList = sampleDir.users();
+    expect(sampleList.size() == 4 && !sampleList.at(3).passwordRequired,
+           "示例库模式列出空口令用户并标记无需口令");
+    role = arp::ui::Role::Anonymous;
+    expect(sampleDir.authenticate(QString::fromUtf8("合成空口令员"), QString(), &role, &message)
+               && role == arp::ui::Role::Operator,
+           "示例库模式允许空口令用户以空串登录");
+    expect(!sampleDir.authenticate(QString::fromUtf8("合成空口令员"), QString::fromUtf8("非空"), &role, &message),
+           "示例库模式拒绝空口令用户使用非空口令");
+    expect(!sampleDir.authenticate(QString::fromUtf8("合成操作员"), QString(), &role, &message),
+           "示例库模式下设了口令的用户仍须输入正确口令");
+
     db.close();
     QFile::remove(dbPath);
     QFile::remove(iniPath);

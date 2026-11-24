@@ -120,9 +120,11 @@ void copyPoint(const ModbusPoint& point, ModbusRequest* request)
     request->channel = static_cast<quint16>(point.channel);
 }
 
-SessionError encodeRequestAdu(const ModbusRequest& request, QByteArray* adu)
+SessionError encodeRequestAdu(const ModbusRequest& request, QByteArray* adu,
+                              bool allowExtendedUnitId)
 {
-    if (adu == 0 || request.slaveAddress > 247 || !functionSupported(request.function)) {
+    if (adu == 0 || (!allowExtendedUnitId && request.slaveAddress > 247)
+        || !functionSupported(request.function)) {
         return SessionRejected;
     }
     if (!channelOk(request.channel)) {
@@ -196,9 +198,11 @@ SessionError encodeRequestAdu(const ModbusRequest& request, QByteArray* adu)
     return SessionOk;
 }
 
-SessionError encodeResponseAdu(const ModbusMessage& message, QByteArray* adu)
+SessionError encodeResponseAdu(const ModbusMessage& message, QByteArray* adu,
+                               bool allowExtendedUnitId)
 {
-    if (adu == 0 || message.slaveAddress > 247 || !functionSupported(message.function)) {
+    if (adu == 0 || (!allowExtendedUnitId && message.slaveAddress > 247)
+        || !functionSupported(message.function)) {
         return SessionRejected;
     }
     adu->clear();
@@ -215,7 +219,8 @@ SessionError encodeResponseAdu(const ModbusMessage& message, QByteArray* adu)
     switch (message.function) {
     case ModbusReadCoils:
     case ModbusReadDiscreteInputs: {
-        if (message.coils.size() != static_cast<int>(message.quantity) || message.quantity < 1) {
+        if (message.coils.size() != static_cast<int>(message.quantity) || message.quantity < 1
+            || message.quantity > 2000) {
             return SessionRejected;
         }
         QByteArray packed;
@@ -323,6 +328,9 @@ SessionError decodeAdu(const QByteArray& adu, bool asResponse, int expectQuantit
         }
         out->channel = readU16be(reinterpret_cast<const quint8*>(pdu.constData()) + 1);
         out->quantity = readU16be(reinterpret_cast<const quint8*>(pdu.constData()) + 3);
+        if (checkQuantity(functionByte, out->quantity) != SessionOk) {
+            return SessionRejected;
+        }
         const int byteCount = at8(pdu, 5);
         if (pdu.size() != 6 + byteCount) {
             return SessionBadLength;
@@ -424,9 +432,10 @@ void wrapTcp(quint16 transactionId, const QByteArray& adu, QByteArray* out)
 
 }  // namespace
 
-SessionError modbusBindRead(const ModbusPoint& point, ModbusFunction function, quint8 slave, quint16 quantity, ModbusRequest* request)
+SessionError modbusBindRead(const ModbusPoint& point, ModbusFunction function, quint8 slave,
+                            quint16 quantity, ModbusRequest* request, bool allowExtendedUnitId)
 {
-    if (request == 0 || slave > 247 || !channelOk(point.channel)) {
+    if (request == 0 || (!allowExtendedUnitId && slave > 247) || !channelOk(point.channel)) {
         return SessionRejected;
     }
     bool roleOk = false;
@@ -451,9 +460,12 @@ SessionError modbusBindRead(const ModbusPoint& point, ModbusFunction function, q
     return SessionOk;
 }
 
-SessionError modbusBindWriteCoils(const ModbusPoint& point, ModbusFunction function, quint8 slave, const QVector<quint8>& coils, ModbusRequest* request)
+SessionError modbusBindWriteCoils(const ModbusPoint& point, ModbusFunction function, quint8 slave,
+                                  const QVector<quint8>& coils, ModbusRequest* request,
+                                  bool allowExtendedUnitId)
 {
-    if (request == 0 || slave > 247 || point.role != RoleCommand || !channelOk(point.channel)) {
+    if (request == 0 || (!allowExtendedUnitId && slave > 247) || point.role != RoleCommand
+        || !channelOk(point.channel)) {
         return SessionRejected;
     }
     if (function != ModbusWriteSingleCoil && function != ModbusWriteMultipleCoils) {
@@ -478,9 +490,12 @@ SessionError modbusBindWriteCoils(const ModbusPoint& point, ModbusFunction funct
     return SessionOk;
 }
 
-SessionError modbusBindWriteRegisters(const ModbusPoint& point, ModbusFunction function, quint8 slave, const QVector<quint16>& registers, ModbusRequest* request)
+SessionError modbusBindWriteRegisters(const ModbusPoint& point, ModbusFunction function,
+                                      quint8 slave, const QVector<quint16>& registers,
+                                      ModbusRequest* request, bool allowExtendedUnitId)
 {
-    if (request == 0 || slave > 247 || point.role != RoleSetpoint || !channelOk(point.channel)) {
+    if (request == 0 || (!allowExtendedUnitId && slave > 247) || point.role != RoleSetpoint
+        || !channelOk(point.channel)) {
         return SessionRejected;
     }
     if (function != ModbusWriteSingleRegister && function != ModbusWriteMultipleRegisters) {
@@ -511,7 +526,7 @@ SessionError modbusEncodeRtuRequest(const ModbusRequest& request, QByteArray* ou
         return SessionRejected;
     }
     QByteArray adu;
-    const SessionError error = encodeRequestAdu(request, &adu);
+    const SessionError error = encodeRequestAdu(request, &adu, false);
     if (error != SessionOk) {
         return error;
     }
@@ -527,7 +542,7 @@ SessionError modbusEncodeRtuResponse(const ModbusMessage& message, QByteArray* o
         return SessionRejected;
     }
     QByteArray adu;
-    const SessionError error = encodeResponseAdu(message, &adu);
+    const SessionError error = encodeResponseAdu(message, &adu, false);
     if (error != SessionOk) {
         return error;
     }
@@ -563,7 +578,7 @@ SessionError modbusEncodeTcpRequest(const ModbusRequest& request, quint16 transa
         return SessionRejected;
     }
     QByteArray adu;
-    const SessionError error = encodeRequestAdu(request, &adu);
+    const SessionError error = encodeRequestAdu(request, &adu, true);
     if (error != SessionOk) {
         return error;
     }
@@ -577,7 +592,7 @@ SessionError modbusEncodeTcpResponse(const ModbusMessage& message, quint16 trans
         return SessionRejected;
     }
     QByteArray adu;
-    const SessionError error = encodeResponseAdu(message, &adu);
+    const SessionError error = encodeResponseAdu(message, &adu, true);
     if (error != SessionOk) {
         return error;
     }

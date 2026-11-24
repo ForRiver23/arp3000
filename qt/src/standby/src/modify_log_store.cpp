@@ -182,9 +182,11 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     snapshot->sinceVersion = sinceVersion;
     snapshot->currentVersion = sinceVersion;
     QList<DbRow> rows;
-    if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, %1, MODIFYCONTENT, SAVEHISTORY, "
-                                       "MODIFYUSER, SAVEUSER, INDEXTYPE FROM CFGMODIFYINDEXLOG "
-                                       "WHERE INDEXID > ? AND INDEXID <= ? ORDER BY INDEXID, ID")
+    if (!m_db->queryRows(QStringLiteral("SELECT \"ID\", \"INDEXID\", %1, \"MODIFYCONTENT\", "
+                                        "\"SAVEHISTORY\", \"MODIFYUSER\", \"SAVEUSER\", "
+                                        "\"INDEXTYPE\" FROM \"CFGMODIFYINDEXLOG\" "
+                                        "WHERE \"INDEXID\" > ? AND \"INDEXID\" <= ? "
+                                        "ORDER BY \"INDEXID\", \"ID\"")
                             .arg(dateColumn("MODIFYTIME", m_dialect)),
                         range, &rows, error)) {
         return false;
@@ -203,9 +205,11 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
         snapshot->indexLogs.push_back(out);
     }
     rows.clear();
-    if (!m_db->queryRows(QStringLiteral("SELECT ID, INDEXID, TABLETYPE, RECORDID, CONTENTBEFORE, "
-                                       "CONTENTAFTER, RES FROM CFGMODIFYLOG WHERE INDEXID > ? AND "
-                                       "INDEXID <= ? ORDER BY INDEXID, ID"),
+    if (!m_db->queryRows(QStringLiteral("SELECT \"ID\", \"INDEXID\", \"TABLETYPE\", \"RECORDID\", "
+                                        "\"CONTENTBEFORE\", \"CONTENTAFTER\", \"RES\" "
+                                        "FROM \"CFGMODIFYLOG\" "
+                                        "WHERE \"INDEXID\" > ? AND \"INDEXID\" <= ? "
+                                        "ORDER BY \"INDEXID\", \"ID\""),
                         range, &rows, error)) {
         return false;
     }
@@ -222,10 +226,11 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
         snapshot->modifyLogs.push_back(out);
     }
     rows.clear();
-    if (!m_db->queryRows(QStringLiteral("SELECT ID, TABLETYPE, TABLENAME, RECORDID, %1, "
-                                       "UPDATEDBVERSION, MODIFYTYPE, DBTYPE FROM RTMODIFYONLINE "
-                                       "WHERE UPDATEDBVERSION > ? AND UPDATEDBVERSION <= ? "
-                                       "ORDER BY UPDATEDBVERSION, ID")
+    if (!m_db->queryRows(QStringLiteral("SELECT \"ID\", \"TABLETYPE\", \"TABLENAME\", "
+                                        "\"RECORDID\", %1, \"UPDATEDBVERSION\", \"MODIFYTYPE\", "
+                                        "\"DBTYPE\" FROM \"RTMODIFYONLINE\" "
+                                        "WHERE \"UPDATEDBVERSION\" > ? AND \"UPDATEDBVERSION\" <= ? "
+                                        "ORDER BY \"UPDATEDBVERSION\", \"ID\"")
                             .arg(dateColumn("MODIFYTIME", m_dialect)),
                         range, &rows, error)) {
         return false;
@@ -245,8 +250,8 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
         snapshot->onlineRows.push_back(out);
     }
     rows.clear();
-    if (!m_db->queryRows(QStringLiteral("SELECT TABLEID, TABLENAME, %1 FROM TABLEMODIFYTIME "
-                                       "ORDER BY TABLEID")
+    if (!m_db->queryRows(QStringLiteral("SELECT \"TABLEID\", \"TABLENAME\", %1 "
+                                        "FROM \"TABLEMODIFYTIME\" ORDER BY \"TABLEID\"")
                             .arg(dateColumn("MODIFYTIME", m_dialect)),
                         none, &rows, error)) {
         return false;
@@ -261,8 +266,8 @@ bool ModifyLogStore::readLog(qint64 sinceVersion, qint64 untilVersion,
     }
     rows.clear();
     // dbmodify 只保留一行 DBMODIFYVERSION；库里有多行时取 ID 最小的一行。
-    if (!m_db->queryRows(QStringLiteral("SELECT ID, MODIFYFLAG, %1, MODIFYRESULT FROM "
-                                       "DBMODIFYVERSION ORDER BY ID")
+    if (!m_db->queryRows(QStringLiteral("SELECT \"ID\", \"MODIFYFLAG\", %1, \"MODIFYRESULT\" "
+                                        "FROM \"DBMODIFYVERSION\" ORDER BY \"ID\"")
                             .arg(dateColumn("DBVERSION", m_dialect)),
                         none, &rows, error)) {
         return false;
@@ -361,11 +366,11 @@ bool ModifyLogStore::poll(dbmodify::DbModifyServer *server, qint64 nowMs)
 bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
 {
     QList<DbRow> rows;
-    if (!m_db->queryRows(QStringLiteral("SELECT MAX(UPDATEDBVERSION) FROM RTMODIFYONLINE"),
+    if (!m_db->queryRows(QStringLiteral("SELECT MAX(\"UPDATEDBVERSION\") FROM \"RTMODIFYONLINE\""),
                         QList<DbParam>(), &rows, error)) {
         return false;
     }
-    *maxVersion = rows.isEmpty() ? 0 : rows.at(0).at(0).toInteger();
+    *maxVersion = (rows.isEmpty() || rows.at(0).isEmpty()) ? 0 : rows.at(0).at(0).toInteger();
     return true;
 }
 
@@ -389,23 +394,26 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
     if (!transactional) {
         // 旧驱动逐条自动提交：上次写到一半留下的残行先删掉，重写不重复。
         params << DbParam::integerParam(written);
-        if (!m_db->execParams(QStringLiteral("DELETE FROM CFGMODIFYINDEXLOG WHERE INDEXID > ?"),
+        if (!m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYINDEXLOG\" WHERE \"INDEXID\" > ?"),
                              params, error)
-            || !m_db->execParams(QStringLiteral("DELETE FROM CFGMODIFYLOG WHERE INDEXID > ?"),
+            || !m_db->execParams(QStringLiteral("DELETE FROM \"CFGMODIFYLOG\" WHERE \"INDEXID\" > ?"),
                                 params, error)) {
             return false;
         }
     }
     const dbmodify::SyncResult part = server.syncAfter(written);
     if (!part.ok) {
-        *error = part.message;
+        if (error != nullptr) {
+            *error = part.message;
+        }
         return false;
     }
     const dbmodify::VersionSyncSnapshot &snapshot = part.snapshot;
     const QString slot = m_dialect.dateSlot();
     const QString insertIndex = QStringLiteral(
-        "INSERT INTO CFGMODIFYINDEXLOG (ID, INDEXID, MODIFYTIME, MODIFYCONTENT, SAVEHISTORY, "
-        "MODIFYUSER, SAVEUSER, INDEXTYPE) VALUES (?, ?, %1, ?, ?, ?, ?, ?)").arg(slot);
+        "INSERT INTO \"CFGMODIFYINDEXLOG\" (\"ID\", \"INDEXID\", \"MODIFYTIME\", \"MODIFYCONTENT\", "
+        "\"SAVEHISTORY\", \"MODIFYUSER\", \"SAVEUSER\", \"INDEXTYPE\") "
+        "VALUES (?, ?, %1, ?, ?, ?, ?, ?)").arg(slot);
     for (int i = 0; i < snapshot.indexLogs.size(); ++i) {
         const dbmodify::CfgModifyIndexLogRow &row = snapshot.indexLogs.at(i);
         params.clear();
@@ -418,8 +426,8 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
         }
     }
     const QString insertLog = QStringLiteral(
-        "INSERT INTO CFGMODIFYLOG (ID, INDEXID, TABLETYPE, RECORDID, CONTENTBEFORE, CONTENTAFTER, "
-        "RES) VALUES (?, ?, ?, ?, ?, ?, ?)");
+        "INSERT INTO \"CFGMODIFYLOG\" (\"ID\", \"INDEXID\", \"TABLETYPE\", \"RECORDID\", "
+        "\"CONTENTBEFORE\", \"CONTENTAFTER\", \"RES\") VALUES (?, ?, ?, ?, ?, ?, ?)");
     for (int i = 0; i < snapshot.modifyLogs.size(); ++i) {
         const dbmodify::CfgModifyLogRow &row = snapshot.modifyLogs.at(i);
         params.clear();
@@ -434,8 +442,9 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
     // RTMODIFYONLINE 最后写：它的最大 UPDATEDBVERSION 就是「库里已有的版本」，旧驱动写到一半时
     // 前两张表的残行由下次的删除清掉。
     const QString insertOnline = QStringLiteral(
-        "INSERT INTO RTMODIFYONLINE (ID, TABLETYPE, TABLENAME, RECORDID, MODIFYTIME, "
-        "UPDATEDBVERSION, MODIFYTYPE, DBTYPE) VALUES (?, ?, ?, ?, %1, ?, ?, ?)").arg(slot);
+        "INSERT INTO \"RTMODIFYONLINE\" (\"ID\", \"TABLETYPE\", \"TABLENAME\", \"RECORDID\", "
+        "\"MODIFYTIME\", \"UPDATEDBVERSION\", \"MODIFYTYPE\", \"DBTYPE\") "
+        "VALUES (?, ?, ?, ?, %1, ?, ?, ?)").arg(slot);
     for (int i = 0; i < snapshot.onlineRows.size(); ++i) {
         const dbmodify::RtModifyOnlineRow &row = snapshot.onlineRows.at(i);
         params.clear();
@@ -452,14 +461,15 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
         const dbmodify::DbModifyVersionRow &row = snapshot.dbModifyVersion.value;
         params.clear();
         params << DbParam::integerParam(row.id);
-        if (!m_db->execParams(QStringLiteral("DELETE FROM DBMODIFYVERSION WHERE ID = ?"), params,
-                             error)) {
+        if (!m_db->execParams(QStringLiteral("DELETE FROM \"DBMODIFYVERSION\" WHERE \"ID\" = ?"),
+                             params, error)) {
             return false;
         }
         params << integerParam(row.modifyFlag) << dateParam(row.dbVersion)
                << integerParam(row.modifyResult);
-        if (!m_db->execParams(QStringLiteral("INSERT INTO DBMODIFYVERSION (ID, MODIFYFLAG, "
-                                            "DBVERSION, MODIFYRESULT) VALUES (?, ?, %1, ?)")
+        if (!m_db->execParams(QStringLiteral("INSERT INTO \"DBMODIFYVERSION\" (\"ID\", "
+                                            "\"MODIFYFLAG\", \"DBVERSION\", \"MODIFYRESULT\") "
+                                            "VALUES (?, ?, %1, ?)")
                                  .arg(slot),
                              params, error)) {
             return false;
@@ -469,13 +479,13 @@ bool ModifyLogStore::writeVersions(const dbmodify::DbModifyServer &server, qint6
         const dbmodify::TableModifyTimeRow &row = snapshot.tableModifyTimes.at(i);
         params.clear();
         params << DbParam::integerParam(row.tableId);
-        if (!m_db->execParams(QStringLiteral("DELETE FROM TABLEMODIFYTIME WHERE TABLEID = ?"),
+        if (!m_db->execParams(QStringLiteral("DELETE FROM \"TABLEMODIFYTIME\" WHERE \"TABLEID\" = ?"),
                              params, error)) {
             return false;
         }
         params << textParam(row.tableName) << dateParam(row.modifyTime);
-        if (!m_db->execParams(QStringLiteral("INSERT INTO TABLEMODIFYTIME (TABLEID, TABLENAME, "
-                                            "MODIFYTIME) VALUES (?, ?, %1)")
+        if (!m_db->execParams(QStringLiteral("INSERT INTO \"TABLEMODIFYTIME\" (\"TABLEID\", "
+                                            "\"TABLENAME\", \"MODIFYTIME\") VALUES (?, ?, %1)")
                                  .arg(slot),
                              params, error)) {
             return false;

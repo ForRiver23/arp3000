@@ -32,6 +32,21 @@ bool Session::hasOutstanding() const
     return m_waiting;
 }
 
+void Session::cancelOutstanding()
+{
+    clearRetransmit();
+}
+
+void Session::takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides)
+{
+    if (writes != 0) {
+        writes->clear();
+    }
+    if (closeSides != 0) {
+        closeSides->clear();
+    }
+}
+
 LinkState Session::linkState() const
 {
     return m_state;
@@ -341,6 +356,11 @@ SessionTick Session::notePathUp(int netSide, qint64 nowMs)
 const QByteArray& Session::outstandingFrame() const
 {
     return m_outstanding;
+}
+
+qint64 Session::lastSendMs() const
+{
+    return m_waiting ? m_sentAtMs : 0;
 }
 
 }  // namespace protocol

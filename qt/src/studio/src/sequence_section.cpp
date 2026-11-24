@@ -93,8 +93,6 @@ ConfigPage *createTicketPage(const QString &key, StudioContext *context, QWidget
     items.filterColumn = QStringLiteral("SEQCTRLTICKETID");
     items.filterValue = id;
     page->addGrid(items);
-    page->setNote(
-        StudioUi::tr("票项按序号排步骤。每一步写明操作设备、目标状态，以及执行和确认条件。"));
     return page;
 }
 

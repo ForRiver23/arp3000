@@ -1,4 +1,5 @@
 #include "arp/core/build_info.h"
+#include "arp/core/text.h"
 #include "arp/soundplay/sound_backend.h"
 #include "arp/soundplay/sound_player.h"
 #include "arp/soundplay/sound_server.h"
@@ -41,6 +42,7 @@ void printError(const QString &text) {
 }  // namespace
 
 int main(int argc, char **argv) {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
     const QStringList args = QCoreApplication::arguments();
     QString instance;

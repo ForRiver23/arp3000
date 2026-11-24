@@ -64,6 +64,22 @@ ElementProfile chartProfile(const QString &key, const QString &title) {
     return profile;
 }
 
+/* 信号表格（用户 2026-11-23）：「表格配置」页在前，双击就是列、行数和各行的信号；基本属性里是名称、
+ * 遥测表格的实时值显示格式、图形和隐藏关联。各行的信号从信号页拖到表格上，也可在表格配置里选。 */
+ElementProfile tableProfile(qint64 graId) {
+    ElementProfile profile;
+    const bool telemetry = graId == symbols::SymbolKindTelemetryTable;
+    profile.key = telemetry ? QStringLiteral("telemetryTable") : QStringLiteral("digitalTable");
+    profile.title = telemetry ? trProfile("遥测表格") : trProfile("遥信表格");
+    profile.tabs << PropertyTab::Table << PropertyTab::Basic;
+    profile.groups << PropertyGroup::Naming;
+    if (telemetry) {
+        profile.groups << PropertyGroup::Value;
+    }
+    profile.groups << PropertyGroup::Graphic << PropertyGroup::HideLink;
+    return profile;
+}
+
 /* 基本图形（@shape:）的属性窗。 */
 ElementProfile shapeProfile(const QString &shape) {
     ElementProfile profile;
@@ -254,6 +270,9 @@ ElementProfile elementProfile(const CanvasElement &element) {
             return chartProfile(QStringLiteral("historyCurve"), trProfile("历史曲线"));
         case symbols::SymbolKindStatChart:
             return chartProfile(QStringLiteral("statChart"), trProfile("统计图"));
+        case symbols::SymbolKindTelemetryTable:
+        case symbols::SymbolKindDigitalTable:
+            return tableProfile(graId);
         default:
             break;
     }
@@ -279,6 +298,8 @@ QString propertyTabTitle(PropertyTab tab) {
             return trProfile("显示决策");
         case PropertyTab::Chart:
             return trProfile("曲线配置");
+        case PropertyTab::Table:
+            return trProfile("表格配置");
     }
     return QString();
 }
@@ -297,6 +318,8 @@ QString propertyTabKey(PropertyTab tab) {
             return QStringLiteral("display");
         case PropertyTab::Chart:
             return QStringLiteral("chart");
+        case PropertyTab::Table:
+            return QStringLiteral("table");
     }
     return QString();
 }

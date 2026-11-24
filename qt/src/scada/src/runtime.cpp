@@ -252,6 +252,7 @@ public:
     HtOperationLog confirm(qint64 id, bool deviceOk);
     int controlPhase(qint64 id) const;
     bool controlSession(qint64 id, ControlSessionInfo* out) const;
+    void clearControlSessions();
 
     ScadaEvents poll();
 
@@ -1613,9 +1614,21 @@ int ScadaRuntime::controlPhase(qint64 CTRLSIGNALID) const
     return d_->controlPhase(CTRLSIGNALID);
 }
 
+void ScadaRuntime::Private::clearControlSessions()
+{
+    sessions.clear();
+    carried.controls.clear();
+    reschedule();
+}
+
 bool ScadaRuntime::controlSession(qint64 CTRLSIGNALID, ControlSessionInfo* out) const
 {
     return d_->controlSession(CTRLSIGNALID, out);
+}
+
+void ScadaRuntime::clearControlSessions()
+{
+    d_->clearControlSessions();
 }
 
 qint64 ScadaRuntime::nextOperationId()

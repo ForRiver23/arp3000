@@ -255,6 +255,32 @@ ElementInfo describeElement(const CanvasSceneData &scene, const RuntimeCatalog &
                 refresher);
             info.digitalIds << ids[n];
         }
+    } else if (binding.kind == RuntimeKind::Table) {
+        /* 信号表格（用户 2026-11-23）：每个关联行一行，角色写「第 n 行」。 */
+        const TableStyle table = tableStyleOf(*element);
+        const int decimals = analogFormatDecimals(binding.textFormat.format);
+        for (int r = 0; r < binding.tablePointIds.size() && r < table.rows.size(); ++r) {
+            const qint64 id = binding.tablePointIds.at(r);
+            if (id <= 0) {
+                continue;
+            }
+            const QString role = canvasTr("第 %1 行").arg(r + 1);
+            const QString fallback = table.rows.at(r).name;
+            if (binding.tableDigital) {
+                info.lines << digitalLine(
+                    role, id, signalName(catalog, PointTableKind::RtDigital, id, fallback),
+                    refresher);
+                info.digitalIds << id;
+            } else {
+                const QString rowUnit = table.rows.at(r).unit.trimmed();
+                const QString unit =
+                    rowUnit.isEmpty() ? catalog.analogUnits.value(id) : rowUnit;
+                const QString name =
+                    signalName(catalog, PointTableKind::RtAnalog, id, fallback);
+                info.lines << analogLine(role, id, name, unit, decimals, refresher);
+                info.analogIds << id;
+            }
+        }
     } else if (binding.kind == RuntimeKind::Chart) {
         /* 曲线元件：每条关联了遥测的曲线一行，角色写曲线名。 */
         const ChartStyle style = chartStyleOf(*element);

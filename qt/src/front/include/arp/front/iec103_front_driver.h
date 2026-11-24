@@ -3,6 +3,8 @@
 
 #include "arp/front/session_driver.h"
 
+#include <QtCore/QDateTime>
+
 namespace arp {
 namespace protocol {
 class Iec103Session;
@@ -25,6 +27,8 @@ public:
     bool sendGeneralInterrogation(quint8 scn);
     // dataClass 为 1 或 2，对应一级、二级用户数据召唤。
     bool sendClassPoll(int dataClass);
+    bool sendTimeSync(const QDateTime& time);
+    bool sendGeneralCommand(int fun, int inf, quint8 dco, quint8 rii);
 
 signals:
     void frameReceived(const arp::protocol::Iec103Frame& frame);

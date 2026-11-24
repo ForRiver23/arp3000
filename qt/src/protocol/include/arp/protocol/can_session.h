@@ -34,6 +34,7 @@ public:
     SessionError feed(const QByteArray& bytes);
     bool takeFrame(CanFrame* out);
     SessionTick onTick(qint64 nowMs) override;
+    void cancelOutstanding() override;
 
 private:
     quint32 m_pendingId;

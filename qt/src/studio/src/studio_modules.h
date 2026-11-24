@@ -4,6 +4,9 @@
 #include "arp/studio/studio_app.h"
 
 namespace arp {
+namespace db {
+class Database;
+}
 namespace studio {
 
 class StudioRegistry;
@@ -14,6 +17,9 @@ void registerOtherModules(StudioRegistry *registry);
 
 /* 组态工具 arp_studio：数据库组态、图形组态、通讯组态、程序化操作组态。 */
 StudioProduct studioProduct();
+
+/* 示例库首次（库里无画面且尚未有组态修改版本）时写入合成主接线图，与合成点表同编号。 */
+bool seedSamplePicture(arp::db::Database *db, QString *error);
 
 }  // namespace studio
 }  // namespace arp

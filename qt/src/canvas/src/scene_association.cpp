@@ -234,6 +234,13 @@ bool requiresBinding(const CanvasElement &element)
            || graId == arp::symbols::SymbolKindRemoteControl || graId == arp::symbols::SymbolKindSetpoint;
 }
 
+bool takesSignalDescription(qint64 graId)
+{
+    return graId == arp::symbols::SymbolKindAnnunciatorPanel || graId == arp::symbols::SymbolKindSignalLamp
+           || graId == arp::symbols::SymbolKindSoftStrap || graId == arp::symbols::SymbolKindHardStrap
+           || graId == arp::symbols::SymbolKindInOut;
+}
+
 bool applyPointBinding(CanvasSceneData &data, const PointBinding &binding)
 {
     const int index = findElementIndex(data, binding.elementId);

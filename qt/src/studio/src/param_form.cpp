@@ -7,22 +7,32 @@
 #include "arp/ui/widgets.h"
 #include "studio_ui.h"
 
+#include <QAbstractItemView>
 #include <QAbstractTableModel>
+#include <QApplication>
 #include <QComboBox>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPainter>
 #include <QPalette>
+#include <QPointer>
+#include <QStyle>
+#include <QStyleOptionComboBox>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QUndoStack>
 #include <QVBoxLayout>
+
+#include <functional>
 
 namespace arp {
 namespace studio {
 
 class ParamFormModel : public QAbstractTableModel {
 public:
-    enum Column { ColumnName, ColumnValue, ColumnUnit, ColumnRange, ColumnCount };
+    enum Column { ColumnName, ColumnValue, ColumnCount };
 
     ParamFormModel(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUndoStack *undo,
                    QObject *parent)
@@ -38,14 +48,6 @@ public:
     }
 
     const ParamSpec &spec(int row) const { return m_specs.at(row); }
-    bool hasUnits() const {
-        for (int i = 0; i < m_specs.size(); ++i) {
-            if (!m_specs.at(i).unit.isEmpty()) {
-                return true;
-            }
-        }
-        return false;
-    }
     int tableColumn(int row) const { return m_columns.at(row); }
     int rowOfColumn(int column) const { return m_columns.indexOf(column); }
     RecordBuffer *buffer() const { return m_buffer; }
@@ -83,13 +85,10 @@ public:
         if (role == Qt::DisplayRole) {
             switch (index.column()) {
             case ColumnName:
-                return item.label;
+                return item.unit.isEmpty() ? item.label
+                                           : StudioUi::tr("%1（%2）").arg(item.label, item.unit);
             case ColumnValue:
                 return displayText(item, m_buffer->store(), rawValue(index.row()));
-            case ColumnUnit:
-                return item.unit;
-            case ColumnRange:
-                return rangeText(item, column);
             default:
                 return QVariant();
             }
@@ -100,14 +99,17 @@ public:
         if (role == Qt::ToolTipRole && index.column() == ColumnName) {
             return item.column;
         }
-        // 选项多的取值范围在窄屏上会被截短，悬停给出全文。
-        if (role == Qt::ToolTipRole && index.column() == ColumnRange) {
-            return rangeText(item, column);
-        }
-        // 单位和取值范围是说明，用弱化色，让眼睛落在名称和取值上。
-        if (role == Qt::ForegroundRole &&
-            (index.column() == ColumnUnit || index.column() == ColumnRange)) {
-            return QGuiApplication::palette().color(QPalette::PlaceholderText);
+        // 单位和取值范围不单占列，悬停在取值格上可看规则提示，保存时统一校验提示。
+        if (role == Qt::ToolTipRole && index.column() == ColumnValue) {
+            QStringList tips;
+            if (!item.unit.isEmpty()) {
+                tips.append(StudioUi::tr("单位：%1").arg(item.unit));
+            }
+            const QString range = rangeText(item, column);
+            if (!range.isEmpty()) {
+                tips.append(range);
+            }
+            return tips.join(QStringLiteral("；"));
         }
         if (role == Qt::FontRole && index.column() == ColumnValue && m_buffer->count() > 0 &&
             m_buffer->cellChanged(0, m_columns.at(index.row()))) {
@@ -139,10 +141,6 @@ public:
             return StudioUi::tr("名称");
         case ColumnValue:
             return StudioUi::tr("取值");
-        case ColumnUnit:
-            return StudioUi::tr("单位");
-        case ColumnRange:
-            return StudioUi::tr("取值范围");
         default:
             return QVariant();
         }
@@ -170,24 +168,147 @@ private:
 
 namespace {
 
-/* 选项类参数用下拉框编辑，其余用行编辑框。 */
+/* 下拉列表收起时通知代理关闭临时编辑器，避免点空白处取消后焦点框留在格内。 */
+class ParamComboBox : public QComboBox {
+public:
+    explicit ParamComboBox(QWidget *parent) : QComboBox(parent), m_closed(false) {}
+
+    void setPopupHiddenHandler(const std::function<void()> &handler) { m_onPopupHidden = handler; }
+    void markClosed() { m_closed = true; }
+
+    void hidePopup() override {
+        QComboBox::hidePopup();
+        if (!m_closed && m_onPopupHidden) {
+            QPointer<ParamComboBox> self(this);
+            std::function<void()> handler = m_onPopupHidden;
+            QTimer::singleShot(0, this, [self, handler]() {
+                if (!self.isNull() && !self->m_closed) {
+                    self->m_closed = true;
+                    handler();
+                }
+            });
+        }
+    }
+
+private:
+    std::function<void()> m_onPopupHidden;
+    bool m_closed;
+};
+
+/* 选项类参数始终按原生下拉框外观绘制，单击即展开选择；其余用行编辑框。 */
 class ParamDelegate : public QStyledItemDelegate {
 public:
     ParamDelegate(ParamFormModel *model, QObject *parent)
         : QStyledItemDelegate(parent), m_model(model) {}
 
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        if (!isChoice(index)) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QWidget *widget = opt.widget;
+        QStyle *style = widget != nullptr ? widget->style() : QApplication::style();
+
+        painter->save();
+        style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, widget);
+
+        QStyleOptionComboBox combo;
+        combo.rect = opt.rect.adjusted(1, 1, -1, -1);
+        combo.palette = opt.palette;
+        combo.fontMetrics = opt.fontMetrics;
+        combo.editable = false;
+        combo.frame = true;
+        combo.subControls = QStyle::SC_All;
+        combo.activeSubControls = QStyle::SC_None;
+        const bool editable = (index.flags() & Qt::ItemIsEditable) != 0;
+        combo.state = editable ? (QStyle::State_Enabled | QStyle::State_Raised) : QStyle::State_None;
+        if (opt.state & QStyle::State_Active) {
+            combo.state |= QStyle::State_Active;
+        }
+        if (editable && (opt.state & QStyle::State_MouseOver)) {
+            combo.state |= QStyle::State_MouseOver;
+            combo.activeSubControls = QStyle::SC_ComboBoxArrow;
+        }
+        if (editable && (opt.state & QStyle::State_HasFocus)) {
+            combo.state |= QStyle::State_HasFocus;
+        }
+        const QRect editRect =
+            style->subControlRect(QStyle::CC_ComboBox, &combo, QStyle::SC_ComboBoxEditField, widget);
+        combo.currentText =
+            opt.fontMetrics.elidedText(opt.text, Qt::ElideRight, qMax(0, editRect.width()));
+
+        painter->setFont(opt.font);
+        style->drawComplexControl(QStyle::CC_ComboBox, &combo, painter, widget);
+        style->drawControl(QStyle::CE_ComboBoxLabel, &combo, painter, widget);
+        painter->restore();
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+        const QSize base = QStyledItemDelegate::sizeHint(option, index);
+        if (!isChoice(index)) {
+            return base;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QWidget *widget = opt.widget;
+        QStyle *style = widget != nullptr ? widget->style() : QApplication::style();
+        QStyleOptionComboBox combo;
+        combo.palette = opt.palette;
+        combo.fontMetrics = opt.fontMetrics;
+        combo.editable = false;
+        combo.frame = true;
+        const QSize textSize(opt.fontMetrics.horizontalAdvance(opt.text) + 8,
+                             opt.fontMetrics.height());
+        const QSize boxSize =
+            style->sizeFromContents(QStyle::CT_ComboBox, &combo, textSize, widget) + QSize(2, 2);
+        return QSize(qMax(base.width(), boxSize.width()), qMax(base.height(), boxSize.height()));
+    }
+
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option,
                           const QModelIndex &index) const override {
-        const ParamSpec &spec = m_model->spec(index.row());
-        if (spec.kind != ParamKind::Choice) {
+        if (!isChoice(index)) {
             return QStyledItemDelegate::createEditor(parent, option, index);
         }
-        QComboBox *box = new QComboBox(parent);
+        const ParamSpec &spec = m_model->spec(index.row());
+        ParamComboBox *box = new ParamComboBox(parent);
         const QVector<ParamChoice> choices = choicesOf(spec, m_model->buffer()->store());
+        int widest = 0;
+        const QFontMetrics fm(box->font());
         for (int i = 0; i < choices.size(); ++i) {
             box->addItem(choices.at(i).text, choices.at(i).value);
+            widest = qMax(widest, fm.horizontalAdvance(choices.at(i).text));
         }
+        if (box->view() != nullptr && widest > 0) {
+            const int scrollW = box->style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, box);
+            box->view()->setMinimumWidth(widest + scrollW + fm.averageCharWidth() * 3);
+        }
+        ParamDelegate *self = const_cast<ParamDelegate *>(this);
+        connect(box, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated), self,
+                [self, box](int) {
+                    box->markClosed();
+                    emit self->commitData(box);
+                    emit self->closeEditor(box);
+                });
+        box->setPopupHiddenHandler([self, box]() { emit self->closeEditor(box); });
+        QPointer<ParamComboBox> guard(box);
+        QTimer::singleShot(0, box, [guard]() {
+            if (!guard.isNull() && guard->isVisible()) {
+                guard->showPopup();
+            }
+        });
         return box;
+    }
+
+    void updateEditorGeometry(QWidget *editor, const QStyleOptionViewItem &option,
+                              const QModelIndex &index) const override {
+        if (isChoice(index)) {
+            editor->setGeometry(option.rect.adjusted(1, 1, -1, -1));
+            return;
+        }
+        QStyledItemDelegate::updateEditorGeometry(editor, option, index);
     }
 
     void setEditorData(QWidget *editor, const QModelIndex &index) const override {
@@ -219,6 +340,12 @@ public:
     }
 
 private:
+    bool isChoice(const QModelIndex &index) const {
+        return index.isValid() && index.column() == ParamFormModel::ColumnValue &&
+               index.row() >= 0 && index.row() < m_model->rowCount() &&
+               m_model->spec(index.row()).kind == ParamKind::Choice;
+    }
+
     ParamFormModel *m_model;
 };
 
@@ -236,16 +363,33 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
     m_view->setModel(m_model);
     m_view->setItemDelegateForColumn(ParamFormModel::ColumnValue, new ParamDelegate(m_model, this));
     m_view->setSelectionBehavior(QAbstractItemView::SelectRows);
-    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）：名称、单位跟着内容走；取值和取值范围
-    // 按内容量宽，取值至少留一段编辑的宽度，取值范围选项很多时封顶，悬停看全文。
-    // 整张表都没有单位时不留空的单位列。
+    m_view->setMouseTracking(true);
+    // 行高要放得下格内绘制的下拉框和展开时的 QComboBox。
+    QStyleOptionComboBox comboOption;
+    comboOption.fontMetrics = m_view->fontMetrics();
+    comboOption.editable = false;
+    comboOption.frame = true;
+    const int comboHeight =
+        m_view->style()
+            ->sizeFromContents(QStyle::CT_ComboBox, &comboOption,
+                               QSize(0, m_view->fontMetrics().height()), m_view)
+            .height() +
+        2;
+    m_view->verticalHeader()->setDefaultSectionSize(
+        qMax(arp::ui::Metrics::rowHeight(m_view->fontMetrics()), comboHeight));
+    connect(m_view, &QAbstractItemView::clicked, this, [this](const QModelIndex &index) {
+        if (index.column() == ParamFormModel::ColumnValue &&
+            index.row() >= 0 && index.row() < m_model->rowCount() &&
+            m_model->spec(index.row()).kind == ParamKind::Choice &&
+            (index.flags() & Qt::ItemIsEditable) != 0) {
+            m_view->edit(index);
+        }
+    });
+    // 列宽按内容，表格右边多出来的宽度留空：名称随内容展开，取值列至少留 16 个字宽。
     QHeaderView *header = m_view->horizontalHeader();
     header->setStretchLastSection(false);
     header->setSectionResizeMode(ParamFormModel::ColumnName, QHeaderView::ResizeToContents);
     header->setSectionResizeMode(ParamFormModel::ColumnValue, QHeaderView::Interactive);
-    header->setSectionResizeMode(ParamFormModel::ColumnUnit, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(ParamFormModel::ColumnRange, QHeaderView::Interactive);
-    m_view->setColumnHidden(ParamFormModel::ColumnUnit, !m_model->hasUnits());
     fitColumns();
     connect(m_model, &QAbstractItemModel::dataChanged, this, [this]() { fitColumns(); });
     connect(m_model, &QAbstractItemModel::modelReset, this, [this]() { fitColumns(); });

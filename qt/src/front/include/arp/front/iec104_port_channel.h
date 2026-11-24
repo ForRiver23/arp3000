@@ -48,6 +48,8 @@ private:
         int controlStep;
         int pointId;
         int typeId;  // 发出的命令类型标识，确认帧要与它相同
+        quint8 expectedInfoByte;  // 期望回显的 SCO/DCO/RCO/QOS 字节
+        quint8 infoMask;          // 需要严格比对的位（S/E 与方向位）
         qint64 deadlineMs;
 
         PendingControl()
@@ -56,6 +58,8 @@ private:
               controlStep(0),
               pointId(0),
               typeId(0),
+              expectedInfoByte(0),
+              infoMask(0),
               deadlineMs(0)
         {
         }
@@ -71,16 +75,18 @@ private:
         Selection() : active(false), ctrlSignalId(0), pointId(0), deadlineMs(0) {}
     };
 
-    bool sendControl(const ControlBinding& binding, const rtdb::CommandValue& command, int controlStep,
+    bool sendControl(int targetPointId, const rtdb::CommandValue& command, int controlStep,
                      quint8 cot, bool select);
     bool buildCommand(const rtdb::CommandValue& command, bool select, int* typeId,
-                      protocol::Iec104Object* object) const;
+                      protocol::Iec104Object* object, quint8* infoMask) const;
+    bool commonAddressMatches(quint16 address) const;
     void onControlConfirm(const protocol::Iec104Apdu& apdu);
     void finishControl(int result);
     void writeObject(int typeId, const protocol::Iec104Object& object, qint64 nowMs);
     void writeDigital(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
     void writeAnalog(int typeId, const protocol::Iec104Object& object, qint64 timeMs);
     void writeCounter(const protocol::Iec104Object& object, qint64 timeMs);
+    void writeBitstring(const protocol::Iec104Object& object, qint64 timeMs);
 
     protocol::Iec104Session* m_iec104;
     Iec104FrontDriver* m_iecDriver;

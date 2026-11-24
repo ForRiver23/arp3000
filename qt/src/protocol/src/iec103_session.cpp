@@ -3,16 +3,41 @@
 #include "byte_util.h"
 #include "receive_buffer.h"
 
+#include <cmath>
+#include <cstring>
+
 namespace arp {
 namespace protocol {
 
 namespace {
+
+static_assert(sizeof(float) == 4, "IEC 60870-5-103 SCL short float is 32 bits");
+
+const int kMaxIec103Frames = 4096;
+const int kMaxIec103RxBytes = 8192;
 
 // 被测值 MEA（IEC 60870-5-103 7.2.6.8）：16 位小端，第 1 位 OV、第 2 位 ER、第 3 位保留，
 // 第 4..16 位是 13 位有符号码值。码值 = 字 >> 3（算术移位）。
 const quint16 kMeaOverflow = 0x0001;
 const quint16 kMeaError = 0x0002;
 const int kMeaValueShift = 3;
+
+float readFloatLe(const quint8* data)
+{
+    const quint32 bits = static_cast<quint32>(data[0]) | (static_cast<quint32>(data[1]) << 8)
+                         | (static_cast<quint32>(data[2]) << 16)
+                         | (static_cast<quint32>(data[3]) << 24);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+void appendFloatLe(QByteArray* out, float value)
+{
+    quint32 bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    appendU32le(out, bits);
+}
 
 quint16 packMeasurandChecked(int value, bool errorBit, bool* overflow)
 {
@@ -52,11 +77,11 @@ int unpackMeasurand(quint16 raw, bool* overflow, bool* errorBit)
     return value;
 }
 
-// 类型 3、9：FUN、INF 之后是 VSQ 个被测值，每个 2 字节。个数取 VSQ 低 7 位，字节不够时报长度错。
+// 类型 3、9：FUN、INF 之后是 VSQ 个被测值，每个 2 字节。个数取 VSQ 低 7 位，长度必须正好相符。
 SessionError unpackMeasurandList(const QByteArray& asdu, quint8 vsq, QVector<Iec103MeasurandValue>* out)
 {
     const int count = vsq & 0x7F;
-    if (count < 1 || asdu.size() < 6 + 2 * count) {
+    if (count < 1 || asdu.size() != 6 + 2 * count) {
         return SessionBadLength;
     }
     out->clear();
@@ -91,6 +116,7 @@ Iec103Frame::Iec103Frame()
     , dpi(-1)
     , scn(-1)
     , measurand(0)
+    , shortCircuitLocation(0.0f)
     , measurandValid(false)
     , measurandOverflow(false)
     , measurandError(false)
@@ -114,6 +140,7 @@ Iec103Session::Iec103Session(const ProtocolName& name)
     , m_linkAddressSet(false)
     , m_commonAddressSet(false)
     , m_fcb(false)
+    , m_timeSpec(Qt::UTC)
     , m_frames()
     , m_frameHead(0)
     , m_rx()
@@ -140,6 +167,16 @@ quint8 Iec103Session::linkAddress() const
 quint8 Iec103Session::commonAddress() const
 {
     return m_commonAddress;
+}
+
+void Iec103Session::setTimeSpec(Qt::TimeSpec timeSpec)
+{
+    m_timeSpec = timeSpec == Qt::LocalTime ? Qt::LocalTime : Qt::UTC;
+}
+
+Qt::TimeSpec Iec103Session::timeSpec() const
+{
+    return m_timeSpec;
 }
 
 SessionError Iec103Session::buildFixedFrame(quint8 linkAddress, quint8 control, QByteArray* out)
@@ -270,7 +307,9 @@ SessionError Iec103Session::sendPrimary(quint8 functionCode, bool fcv, const QBy
         return error;
     }
     *out = frame;
-    if (m_linkAddress != 0) {
+    // IEC 60870-5-103 广播链路地址为 0xFF，且功能码 4（传送数据不要求回答）无应答，不挂重发。
+    const bool expectReply = m_linkAddress != 0xFF && functionCode != Iec103FcUserDataNoReply;
+    if (expectReply) {
         armRetransmit(frame, nowMs);
     }
     if (linkState() != LinkStateUp) {
@@ -350,7 +389,7 @@ SessionError Iec103Session::encodeTimeSync(const QDateTime& time, qint64 nowMs, 
         return SessionNotConfigured;
     }
     quint8 cp56[7];
-    const SessionError timeError = encodeCp56(time, cp56);
+    const SessionError timeError = encodeCp56(time, m_timeSpec, cp56);
     if (timeError != SessionOk) {
         setLastError(timeError);
         return timeError;
@@ -413,7 +452,7 @@ SessionError Iec103Session::encodeDigitalStatus(int fun, int inf, quint8 dpi, co
         return SessionRejected;
     }
     quint8 cp32[4];
-    const SessionError timeError = encodeCp32(time, cp32);
+    const SessionError timeError = encodeCp32(time, m_timeSpec, cp32);
     if (timeError != SessionOk) {
         setLastError(timeError);
         return timeError;
@@ -441,7 +480,7 @@ SessionError Iec103Session::encodeProtectionEvent(int fun, int inf, quint8 dpi, 
         return SessionRejected;
     }
     quint8 cp32[4];
-    const SessionError timeError = encodeCp32(time, cp32);
+    const SessionError timeError = encodeCp32(time, m_timeSpec, cp32);
     if (timeError != SessionOk) {
         setLastError(timeError);
         return timeError;
@@ -502,17 +541,26 @@ SessionError Iec103Session::encodeMeasurandI(int fun, int inf, int measurand, bo
 SessionError Iec103Session::encodeMeasurandRelative(int fun, int inf, int measurand, quint16 relativeTime, quint16 faultNumber,
                                                    const QDateTime& time, quint8 cot, QByteArray* out)
 {
-    if (!fitsOctet(fun) || !fitsOctet(inf)) {
+    return encodeMeasurandRelative(fun, inf, static_cast<float>(measurand), relativeTime,
+                                   faultNumber, time, cot, out);
+}
+
+SessionError Iec103Session::encodeMeasurandRelative(int fun, int inf, float shortCircuitLocation,
+                                                    quint16 relativeTime, quint16 faultNumber,
+                                                    const QDateTime& time, quint8 cot,
+                                                    QByteArray* out)
+{
+    if (!fitsOctet(fun) || !fitsOctet(inf) || !std::isfinite(shortCircuitLocation)) {
         setLastError(SessionRejected);
         return SessionRejected;
     }
     quint8 cp32[4];
-    const SessionError timeError = encodeCp32(time, cp32);
+    const SessionError timeError = encodeCp32(time, m_timeSpec, cp32);
     if (timeError != SessionOk) {
         setLastError(timeError);
         return timeError;
     }
-    const quint16 mea = packMeasurandChecked(measurand, false, 0);
+    // IEC 60870-5-103 7.3.4 ASDU 4：4 字节 IEEE-754 短浮点 SCL + 2 字节 RET + 2 字节 FAN + 4 字节 CP32（共 18 字节）。
     QByteArray asdu;
     appendByte(&asdu, static_cast<quint8>(Iec103MeasurandRelative));
     appendByte(&asdu, 0x81);
@@ -520,7 +568,7 @@ SessionError Iec103Session::encodeMeasurandRelative(int fun, int inf, int measur
     appendByte(&asdu, m_commonAddress);
     appendByte(&asdu, static_cast<quint8>(fun));
     appendByte(&asdu, static_cast<quint8>(inf));
-    appendU16le(&asdu, mea);
+    appendFloatLe(&asdu, shortCircuitLocation);
     appendU16le(&asdu, relativeTime);
     appendU16le(&asdu, faultNumber);
     for (int i = 0; i < 4; ++i) {
@@ -563,8 +611,13 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
     frame->commonAddress = at8(asdu, 3);
     frame->fun = at8(asdu, 4);
     frame->inf = at8(asdu, 5);
+    if (m_commonAddressSet && frame->commonAddress != m_commonAddress
+        && frame->commonAddress != 0xFF) {
+        frame->error = SessionUnexpected;
+        return;
+    }
     if (frame->typeId == Iec103TimeTagged) {
-        if (asdu.size() < 12) {
+        if (asdu.size() != 12) {
             frame->error = SessionBadLength;
             return;
         }
@@ -579,7 +632,7 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         }
         frame->hasCp32 = true;
     } else if (frame->typeId == Iec103TimeTaggedRelative) {
-        if (asdu.size() < 16) {
+        if (asdu.size() != 16) {
             frame->error = SessionBadLength;
             return;
         }
@@ -609,19 +662,22 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         frame->measurandError = frame->measurands.at(0).error;
         frame->measurandValid = true;
     } else if (frame->typeId == Iec103MeasurandRelative) {
-        if (asdu.size() < 16) {
+        if (asdu.size() != 18) {
             frame->error = SessionBadLength;
             return;
         }
         frame->role = RoleAnalog;
-        const quint8 rawBytes[2] = {at8(asdu, 6), at8(asdu, 7)};
-        frame->measurand = unpackMeasurand(readU16le(rawBytes), &frame->measurandOverflow, &frame->measurandError);
-        frame->measurandValid = true;
-        const quint8 ret[2] = {at8(asdu, 8), at8(asdu, 9)};
-        const quint8 fan[2] = {at8(asdu, 10), at8(asdu, 11)};
+        const quint8 sclBytes[4] = {at8(asdu, 6), at8(asdu, 7), at8(asdu, 8), at8(asdu, 9)};
+        frame->shortCircuitLocation = readFloatLe(sclBytes);
+        frame->measurandValid = std::isfinite(frame->shortCircuitLocation);
+        frame->measurandError = !frame->measurandValid;
+        frame->measurandOverflow = false;
+        frame->measurand = frame->measurandValid ? static_cast<int>(qRound(frame->shortCircuitLocation)) : 0;
+        const quint8 ret[2] = {at8(asdu, 10), at8(asdu, 11)};
+        const quint8 fan[2] = {at8(asdu, 12), at8(asdu, 13)};
         frame->relativeTime = readU16le(ret);
         frame->faultNumber = readU16le(fan);
-        const quint8 cp32[4] = {at8(asdu, 12), at8(asdu, 13), at8(asdu, 14), at8(asdu, 15)};
+        const quint8 cp32[4] = {at8(asdu, 14), at8(asdu, 15), at8(asdu, 16), at8(asdu, 17)};
         const SessionError timeError = decodeCp32(cp32, &frame->millisecond, &frame->minute, &frame->hour, &frame->timeInvalid);
         if (timeError != SessionOk) {
             frame->error = timeError;
@@ -629,7 +685,7 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         }
         frame->hasCp32 = true;
     } else if (frame->typeId == Iec103GeneralCommand) {
-        if (asdu.size() < 8) {
+        if (asdu.size() != 8) {
             frame->error = SessionBadLength;
             return;
         }
@@ -637,7 +693,7 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         frame->dpi = at8(asdu, 6);
         frame->sinOrRii = at8(asdu, 7);
     } else if (frame->typeId == Iec103TimeSync) {
-        if (asdu.size() < 13) {
+        if (asdu.size() != 13) {
             frame->error = SessionBadLength;
             return;
         }
@@ -645,7 +701,7 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         for (int i = 0; i < 7; ++i) {
             cp56[i] = at8(asdu, 6 + i);
         }
-        const SessionError timeError = decodeCp56(cp56, &frame->absoluteTime, &frame->timeInvalid);
+        const SessionError timeError = decodeCp56(cp56, m_timeSpec, &frame->absoluteTime, &frame->timeInvalid);
         if (timeError != SessionOk) {
             frame->error = timeError;
             return;
@@ -655,7 +711,7 @@ void Iec103Session::decodeAsdu(Iec103Frame* frame) const
         frame->minute = frame->absoluteTime.time().minute();
         frame->millisecond = frame->absoluteTime.time().second() * 1000 + frame->absoluteTime.time().msec();
     } else if (frame->typeId == Iec103GeneralInterrogation || frame->typeId == Iec103InterrogationEnd) {
-        if (asdu.size() < 7) {
+        if (asdu.size() != 7) {
             frame->error = SessionBadLength;
             return;
         }
@@ -679,7 +735,9 @@ void Iec103Session::noteResponse(const Iec103Frame& frame)
         fcv = (at8(request, 4) & 0x10) != 0;
     }
     clearRetransmit();
-    if (fcv) {
+    // 子站回 NACK（功能码 1，链路忙/未接受）时不得翻转 FCB，否则后续重发会被当成新帧或重复帧。
+    const bool nack = frame.kind != Iec103FrameSingle && frame.functionCode == Iec103SecNack;
+    if (fcv && !nack) {
         m_fcb = !m_fcb;
     }
     if (linkState() != LinkStateStopped) {
@@ -706,6 +764,9 @@ SessionError Iec103Session::feed(const QByteArray& bytes, int netSide)
         pos += used;
     }
     consumeFront(&m_rx, pos);
+    if (m_rx.size() > kMaxIec103RxBytes) {
+        m_rx.clear();
+    }
     setLastError(status);
     return status;
 }
@@ -718,7 +779,9 @@ int Iec103Session::parseFrameAt(int pos)
     if (first == 0xE5) {
         Iec103Frame frame;
         frame.kind = Iec103FrameSingle;
-        m_frames.append(frame);
+        if (m_frames.size() - m_frameHead < kMaxIec103Frames) {
+            m_frames.append(frame);
+        }
         noteResponse(frame);
         return 1;
     }
@@ -740,11 +803,13 @@ int Iec103Session::parseFrameAt(int pos)
         } else if (m_linkAddressSet && frame.linkAddress != m_linkAddress) {
             frame.error = SessionUnexpected;
         }
-        m_frames.append(frame);
+        if (m_frames.size() - m_frameHead < kMaxIec103Frames) {
+            m_frames.append(frame);
+        }
         if (frame.error == SessionOk) {
             noteResponse(frame);
         }
-        return 5;
+        return frame.error == SessionBadChecksum ? 1 : 5;
     }
     if (first == 0x68) {
         if (avail < 4) {
@@ -780,11 +845,14 @@ int Iec103Session::parseFrameAt(int pos)
             decodeAsdu(&frame);
         }
         const bool linkOk = checksumOk && frame.error != SessionUnexpected;
-        m_frames.append(frame);
-        if (linkOk && frame.error != SessionBadChecksum) {
-            noteResponse(m_frames.last());
+        if (m_frames.size() - m_frameHead < kMaxIec103Frames) {
+            m_frames.append(frame);
         }
-        return total;
+        if (linkOk && frame.error != SessionBadChecksum) {
+            noteResponse(frame);
+        }
+        // 校验失败可能是噪声里的假 68 L L 68：按 1 字节重同步，避免吞掉紧随其后的真帧。
+        return checksumOk ? total : 1;
     }
     // 不是任何帧的起始字节：跳到下一个可能的起始字节（E5、10、68），不逐字节删除。
     int skip = 1;
@@ -802,6 +870,11 @@ bool Iec103Session::takeFrame(Iec103Frame* out)
 SessionTick Iec103Session::onTick(qint64 nowMs)
 {
     return tickRetransmit(nowMs);
+}
+
+void Iec103Session::cancelOutstanding()
+{
+    clearRetransmit();
 }
 
 }  // namespace protocol

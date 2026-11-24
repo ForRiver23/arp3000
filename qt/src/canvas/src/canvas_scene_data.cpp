@@ -9,7 +9,7 @@ namespace arp {
 namespace canvas {
 
 const quint32 CanvasSceneData::kFormatMagic = 0x41525043; // ARPC
-const quint32 CanvasSceneData::kFormatVersion = 21;
+const quint32 CanvasSceneData::kFormatVersion = 22;
 const quint32 CanvasSceneData::kFormatVersionLegacy = 1;
 
 namespace {
@@ -309,6 +309,14 @@ bool CanvasSceneData::loadFromQtContent(const QByteArray &qtContent, QString *er
             element.startPort = startPort;
             element.endPort = endPort;
         }
+        // 第 22 版加信号表格的配置；之前没有表格元件。
+        if (version >= 22) {
+            bool hasTable = false;
+            stream >> hasTable;
+            if (hasTable) {
+                readTableStyle(stream, &element.table);
+            }
+        }
         elements_.append(element);
     }
 
@@ -426,6 +434,11 @@ QByteArray CanvasSceneData::toQtContent() const
         stream << element.auxYcId << element.fullScale;
         stream << element.startElementId << static_cast<qint32>(element.startPort)
                << element.endElementId << static_cast<qint32>(element.endPort);
+        const bool hasTable = !element.table.columns.isEmpty();
+        stream << hasTable;
+        if (hasTable) {
+            writeTableStyle(stream, element.table);
+        }
     }
 
     stream << static_cast<qint32>(wires_.size());

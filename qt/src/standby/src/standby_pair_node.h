@@ -84,9 +84,14 @@ struct PairNodeOptions {
     QString peerName;
     // 为真时附着 arp_rtdbmng 已经建好的实时库段（产品部署，与 scada 共用）；为假时节点自己建段（自检）。
     bool attachRealtime = false;
+    // 为真时允许经实时库命令队列执行自检控制命令（断网、停机、丢同步帧、写测试改库）；
+    // 产品程序 arp_standby 始终为假，避免运行时暴露故障注入入口。
+    bool allowTestCommands = false;
     // netbus 上本节点登记的进程名，两个节点取同一个值。接收端只投递给本机登记过的进程名，
     // 所以同一台机器上的另一对节点（比如并行跑的另一个自检）即使误连到本端端口，报文也被丢弃。
     QString busName = QStringLiteral("standby_node");
+    // 启动后等不到对端心跳时最多等这么久就开始独自裁决（毫秒）。
+    qint64 startWaitMs = 2000;
     qint64 runForMs = 0;
 };
 
@@ -112,7 +117,7 @@ private:
     void setupMachine();
     bool startNetwork();
     void handleCommands(qint64 nowMs);
-    void updateCards();
+    void updateCards(qint64 nowMs);
     void sendHeartbeat();
     void receiveMessages(qint64 nowMs);
     void followRole();
@@ -135,9 +140,10 @@ private:
     ModifySync m_modify;
     // 给了 --db-config 时日志落库，重启后从库里装回。
     ModifyLogStore m_modifyStore;
-    // RTNODEINFO 写回、改库日志落库、事件复制共用的一条连接（各自持有它的指针）。
-    // 主循环单线程，事务不嵌套，一个节点占库的一条连接就够。
-    arp::db::Database m_db;
+    // RTNODEINFO 写回、改库日志落库、事件复制各用一条独立连接，互不因单个子系统故障断连而互相影响。
+    arp::db::Database m_nodeInfoDb;
+    arp::db::Database m_modifyDb;
+    arp::db::Database m_eventDb;
     // 事件行复制与确认对账（库到库），人机请求转发与人工状态同步（实时库到实时库）。
     EventSync m_events;
     StateRelay m_relay;
@@ -161,6 +167,10 @@ private:
     QString m_lastStatusKey;
     int m_card1;
     int m_card2;
+    // 本机真实网卡状态轮询时间戳与结果（非回环地址按系统网卡 UP/RUNNING 判定）。
+    qint64 m_lastCardPollMs;
+    bool m_nicUpA;
+    bool m_nicUpB;
     // 本机网卡是否被命令切断（自检模拟网卡故障）。
     bool m_cutA;
     bool m_cutB;

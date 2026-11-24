@@ -17,6 +17,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <QByteArray>
+#include <QMap>
 #include <QQueue>
 #include <QSet>
 #include <QString>
@@ -65,6 +66,25 @@ private:
     bool send(char tag, const QByteArray &body, netbus::NetBus *bus, const QString &process);
     void remember(const QByteArray &signature);
 
+    struct HoldAssembly {
+        quint64 generation = 0;
+        quint32 total = 0;
+        quint32 received = 0;
+        bool completed = false;
+        QByteArray buffer;
+        QMap<quint32, quint32> spans;
+
+        void reset()
+        {
+            generation = 0;
+            total = 0;
+            received = 0;
+            completed = false;
+            buffer.clear();
+            spans.clear();
+        }
+    };
+
     bool m_rolesResolved;
     bool m_localPrimary;
     bool m_forwarding;
@@ -78,6 +98,8 @@ private:
     QSet<QByteArray> m_injected;
     QQueue<QByteArray> m_injectedOrder;
     QByteArray m_lastHolds;
+    quint64 m_holdGeneration;
+    HoldAssembly m_holdAssembly;
     // 备机收到的主机人工状态表（序列化的），空表示还没收到。
     QByteArray m_wantedHolds;
     qint64 m_lastHoldsMs;

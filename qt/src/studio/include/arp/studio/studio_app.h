@@ -57,8 +57,18 @@ public:
 
     /* 按 ini 打开配置库并读入缓存。失败时缓存保持为空。 */
     bool openDatabase(const QString &iniPath, QString *error);
-    /* 没有配置库时装入合成数据（不写库）。 */
+    /* 未给 --db-config 时自动接入本地可写示例 SQLite 配置库（首次自动建表并写入合成数据）。
+     * directory 为空时使用系统用户数据目录（arp3000/sample.sqlite）；测试可传入临时目录隔离。
+     * seedExtras（可选）用于在打开库后补充写入示例画面等上层数据。 */
+    bool openSampleDatabase(
+        QString *error,
+        const QString &directory = QString(),
+        const std::function<bool(arp::db::Database *, QString *)> &seedExtras =
+            std::function<bool(arp::db::Database *, QString *)>());
+    /* 没有配置库时装入内存合成数据（不写库，供离线自检、截图或退回模式用）。 */
     bool loadFixture(QString *error);
+    QString databaseConfigPath() const;
+    bool isSampleDatabase() const;
     void registerModules();
     StudioWindow *createWindow();
 
@@ -87,6 +97,8 @@ private:
 
     StudioProduct m_product;
     std::unique_ptr<arp::db::Database> m_database;
+    QString m_dbConfigPath;
+    bool m_sampleDatabase;
     StudioStore m_store;
     MessageLog m_log;
     StudioContext m_context;

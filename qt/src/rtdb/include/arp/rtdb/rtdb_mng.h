@@ -27,6 +27,17 @@ namespace rtdb {
 //
 // 断面按主键覆盖，记录保留到 close。队列是先进先出。
 // 队列已满时这一笔整笔拒绝，断面和队列都保持原样。
+//
+// 并发（布局 15）：写入、出队持段锁；读断面（readYc、read*Batch、manualState、readManualPoints）和读段头里的
+// 单字状态（nodeRole、dataBeatMs、配置版本、已占用槽数）不加段锁，按序号锁读出一致的值，扫全库不挡写入。
+// 成批读不是整批同一时刻的快照：每个点各自一致。
+//
+// 可选的 WriteStatus *status 出参（缺省不要）区分「正常，只是没有数据」和「出错」：
+//   kOk           操作做了。读断面时返回值说明点在不在，出队、游标读时返回值是条数（可以是 0）。
+//   kNotOpen      库没打开
+//   kSystemError  加段锁超时（持锁者卡住）
+//   kBadArgument  出参指针为空，或参数不对
+//   kNoMemory     出参的缓冲分配不出来
 
 enum WriteStatus {
     kOk = 0,
@@ -137,6 +148,9 @@ struct ConfigStamp {
 
 // 遥测断面值。BREAKLIMIT 是越限状态（RTANALOG 已有列），由 scada 判越限时写入断面。
 struct AnalogValue {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static AnalogValue empty() { return AnalogValue(); }
+
     std::int64_t YCSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -147,6 +161,9 @@ struct AnalogValue {
 // 遥信断面值。unacked 是变位未确认标志（进程间字段，不是数据库列）：
 // scada 变位时置 1，收到确认后清 0。前置写 writeYx 时不改它。
 struct DigitalValue {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static DigitalValue empty() { return DigitalValue(); }
+
     std::int64_t YXSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -155,6 +172,9 @@ struct DigitalValue {
 };
 
 struct SoeValue {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static SoeValue empty() { return SoeValue(); }
+
     std::int64_t YXSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -162,6 +182,9 @@ struct SoeValue {
 };
 
 struct PowerValue {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static PowerValue empty() { return PowerValue(); }
+
     std::int64_t YMSIGNALID;
     double REALVALUE;
     std::int64_t STATUS;
@@ -201,6 +224,9 @@ enum CommandSource {
 //   sourceName      来源名称，UTF-8，同 operatorName 的截断规则：调度来的是通道名（挂接端口的 PORTNAME），本站可以为空
 // 写命令时整条先值初始化（CommandValue command = CommandValue();），没用到的字段才都是 0。
 struct CommandValue {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static CommandValue empty() { return CommandValue(); }
+
     std::int64_t CTRLSIGNALID;
     std::int64_t CONTROLTYPE;
     std::int64_t OPERTYPE;
@@ -235,6 +261,9 @@ enum ControlResultSource {
 //   requestId             布局 12 起：scada 写的是这条结论所属请求的编号（CommandValue::requestId），前置写的为 0
 // 写结果时整条先值初始化（ControlResult result = ControlResult();）。
 struct ControlResult {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static ControlResult empty() { return ControlResult(); }
+
     std::int64_t CTRLSIGNALID;
     std::int64_t controlStep;
     std::int64_t resultCode;
@@ -249,6 +278,9 @@ struct ControlResult {
 // 变位确认。人机写入，scada 消费：清除遥信断面上的未确认标志，并把对应 HTCOSLOG 行的
 // FLAGACK、ACKPERSON 写库。ackPerson 是确认人的 UTF-8 字节，超过 63 字节截断。
 struct AckValue {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static AckValue empty() { return AckValue(); }
+
     std::int64_t YXSIGNALID;
     std::int64_t CURRENTTIMETAG;
     char ackPerson[64];
@@ -263,6 +295,9 @@ struct AckValue {
 //   CURRENTTIMETAG  操作时刻（Unix 纪元毫秒）；0 表示由 scada 取执行时刻
 //   operatorName    操作人，UTF-8，超过 63 字节截断，以 0 结尾
 struct ManualCommand {
+    // 全部字段为 0 的一条（值初始化）。不加构造函数，结构仍是 trivial，可以整条拷进共享段。
+    static ManualCommand empty() { return ManualCommand(); }
+
     std::int64_t action;
     std::int64_t pointType;
     std::int64_t pointId;
@@ -361,12 +396,35 @@ public:
     // 避免自己消费自己写的数据。
     WriteStatus updateYcImage(const AnalogValue &value);
     WriteStatus updateYxImage(const DigitalValue &value);
-    // 一次加锁按顺序回写多条断面，每条的语义同 updateYcImage / updateYxImage。
-    // 返回写成的条数；槽满写不进的那条跳过。加锁超时或未打开时返回 0。
-    int updateYcImages(const std::vector<AnalogValue> &values);
-    int updateYxImages(const std::vector<DigitalValue> &values);
+    // 成批按顺序回写多条断面，每条的语义同 updateYcImage / updateYxImage。
+    // 返回写成的条数；槽满写不进的那条跳过（*status 为 kNoSlot）。每 kBatchChunk 条放一次段锁，
+    // 大批量不一直占着锁。加锁超时时停下，返回已写成的条数，*status 为 kSystemError；未打开为 kNotOpen。
+    int updateYcImages(const std::vector<AnalogValue> &values, WriteStatus *status = nullptr);
+    int updateYxImages(const std::vector<DigitalValue> &values, WriteStatus *status = nullptr);
     // 遥脉断面成批写，每条语义同 writePower（只写断面，不进队列）。双机同步的备机用。
-    int writePowers(const std::vector<PowerValue> &values);
+    int writePowers(const std::vector<PowerValue> &values, WriteStatus *status = nullptr);
+    // 前置成批写现场数据，每条的语义与背压同 writeYc / writeYx / writeYm / writeSoe：
+    //   - 断面没有空槽（kNoSlot）的那条跳过，这条既不改断面也不入队，接着写后面的；
+    //   - 队列满（kQueueFull）时停下，这条和后面的都不写（断面、队列都不动），scada 取走后由调用方重发；
+    //   - 加锁超时（kSystemError）或未打开（kNotOpen）时停下。
+    // 返回写成的条数（不含跳过的 kNoSlot）。*lastStatus 全部写成时是 kOk，否则是最后一次被拒的原因。
+    // 可选的 *processed 记录本次已处理完的条数（含跳过的 kNoSlot）：提前停下时从 values[*processed]
+    // 继续重发，不会把前面已写成的点重复入队。每 kBatchChunk 条放一次段锁。
+    int writeYcBatch(const std::vector<AnalogValue> &values,
+                     WriteStatus *lastStatus = nullptr,
+                     std::size_t *processed = nullptr);
+    int writeYxBatch(const std::vector<DigitalValue> &values,
+                     WriteStatus *lastStatus = nullptr,
+                     std::size_t *processed = nullptr);
+    int writeYmBatch(const std::vector<PowerValue> &values,
+                     WriteStatus *lastStatus = nullptr,
+                     std::size_t *processed = nullptr);
+    int writeSoeBatch(const std::vector<SoeValue> &values,
+                      WriteStatus *lastStatus = nullptr,
+                      std::size_t *processed = nullptr);
+    // 成批写、成批回写每次持段锁处理的最多条数。一条几十纳秒，256 条十几微秒，在别的进程自旋等锁的
+    // 窗口（50 微秒）以内，等锁的不会退到睡眠（Windows 上一睡就是 15.6 毫秒）。
+    static const int kBatchChunk = 256;
     // 变位确认：人机写入，scada 消费。
     WriteStatus writeAck(const AckValue &value);
     // 节点角色（NodeRole）。setNodeRole 由主备节点调用；nodeRole 未打开时返回 -1。
@@ -386,21 +444,25 @@ public:
     int readManualPoints(int pointType, std::vector<std::int64_t> *ids,
                          std::vector<int> *states) const;
 
-    bool readYc(std::int64_t ycSignalId, AnalogValue *out) const;
-    bool readYx(std::int64_t yxSignalId, DigitalValue *out) const;
-    bool readPower(std::int64_t ymSignalId, PowerValue *out) const;
+    // 读一个点的断面，不加段锁。点在断面里返回真；不在、未打开或出错返回假，原因看 *status。
+    bool readYc(std::int64_t ycSignalId, AnalogValue *out, WriteStatus *status = nullptr) const;
+    bool readYx(std::int64_t yxSignalId, DigitalValue *out, WriteStatus *status = nullptr) const;
+    bool readPower(std::int64_t ymSignalId, PowerValue *out, WriteStatus *status = nullptr) const;
 
-    // 一次加锁按 ID 列表批量读。out、found 与 ids 一一对应：found[i] 为假表示该点不在断面里，
-    // out[i] 无效。返回找到的点数。加锁超时时全部为未找到，返回 0。
+    // 按 ID 列表批量读，不加段锁。out、found 与 ids 一一对应：found[i] 为假表示该点不在断面里，
+    // out[i] 无效。返回找到的点数。ids 为空时立即返回 0。出错时全部为未找到，返回 0。
     int readYcBatch(const std::vector<std::int64_t> &ids,
                     std::vector<AnalogValue> *out,
-                    std::vector<bool> *found) const;
+                    std::vector<bool> *found,
+                    WriteStatus *status = nullptr) const;
     int readYxBatch(const std::vector<std::int64_t> &ids,
                     std::vector<DigitalValue> *out,
-                    std::vector<bool> *found) const;
+                    std::vector<bool> *found,
+                    WriteStatus *status = nullptr) const;
     int readPowerBatch(const std::vector<std::int64_t> &ids,
                        std::vector<PowerValue> *out,
-                       std::vector<bool> *found) const;
+                       std::vector<bool> *found,
+                       WriteStatus *status = nullptr) const;
 
     bool popYc(AnalogValue *out);
     bool popYx(DigitalValue *out);
@@ -410,38 +472,44 @@ public:
     bool popControlDown(CommandValue *out);
     bool popAck(AckValue *out);
     // 一次加锁最多取出 maxCount 条，按先进先出追加到 out 末尾，返回取出的条数。
-    // 成批消费时比逐条 popYc / popYx 少加锁。队列空、加锁超时或未打开时返回 0。
-    int popYcBatch(std::vector<AnalogValue> *out, int maxCount);
-    int popYxBatch(std::vector<DigitalValue> *out, int maxCount);
+    // 成批消费时比逐条 popYc / popYx 少加锁。队列空返回 0（*status 为 kOk）；出错返回 0，原因见 *status。
+    int popYcBatch(std::vector<AnalogValue> *out, int maxCount, WriteStatus *status = nullptr);
+    int popYxBatch(std::vector<DigitalValue> *out, int maxCount, WriteStatus *status = nullptr);
     // 遥脉队列，语义同 popYc、popYcBatch。
     bool popYm(PowerValue *out);
-    int popYmBatch(std::vector<PowerValue> *out, int maxCount);
+    int popYmBatch(std::vector<PowerValue> *out, int maxCount, WriteStatus *status = nullptr);
+    // SOE 队列，语义同 popYcBatch。
+    int popSoeBatch(std::vector<SoeValue> *out, int maxCount, WriteStatus *status = nullptr);
     bool popManual(ManualCommand *out);
 
     // 只读游标：读者各自保存 QueueCursor，读取不动 head 与 count，不影响出队。
     // cursorAtEnd 返回当前末尾：之后入队的才读得到。游标默认构造时位于最老的位置（0）。
-    // read*Since 最多读 maxCount 条，返回实际读到的条数；*lost 是本次因被覆盖而跳过的条数。
-    QueueCursor cursorAtEnd(QueueKind kind) const;
+    // read*Since 先清空 out 再最多读 maxCount 条，返回实际读到的条数；*lost 是本次因被覆盖而跳过的条数。
+    // 九条队列都可以开游标。kind 不对时返回位于 0 的游标，*status 为 kBadArgument。
+    QueueCursor cursorAtEnd(QueueKind kind, WriteStatus *status = nullptr) const;
     // 确认队列与命令队列的只读游标：主备节点据此把本机人机的确认、遥控请求转给主机，
     // 不影响 scada 出队。
     int readAckSince(QueueCursor *cursor, std::vector<AckValue> *out, int maxCount,
-                     std::uint64_t *lost) const;
+                     std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readCommandSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
-                         std::uint64_t *lost) const;
+                         std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readManualSince(QueueCursor *cursor, std::vector<ManualCommand> *out, int maxCount,
-                        std::uint64_t *lost) const;
+                        std::uint64_t *lost, WriteStatus *status = nullptr) const;
     // 结果队列的只读游标：人机、操作票读 scada 写的遥控结论（source 为 ControlResultSourceScada），
     // 不影响 scada 出队。用法见 README「遥控结果给人机」。
     int readControlResultSince(QueueCursor *cursor, std::vector<ControlResult> *out, int maxCount,
-                               std::uint64_t *lost) const;
+                               std::uint64_t *lost, WriteStatus *status = nullptr) const;
+    // 遥控下行队列的只读游标：调试、监视用，不影响前置出队。
+    int readControlDownSince(QueueCursor *cursor, std::vector<CommandValue> *out, int maxCount,
+                             std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readSoeSince(QueueCursor *cursor, std::vector<SoeValue> *out, int maxCount,
-                     std::uint64_t *lost) const;
+                     std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readYcSince(QueueCursor *cursor, std::vector<AnalogValue> *out, int maxCount,
-                    std::uint64_t *lost) const;
+                    std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readYxSince(QueueCursor *cursor, std::vector<DigitalValue> *out, int maxCount,
-                    std::uint64_t *lost) const;
+                    std::uint64_t *lost, WriteStatus *status = nullptr) const;
     int readYmSince(QueueCursor *cursor, std::vector<PowerValue> *out, int maxCount,
-                    std::uint64_t *lost) const;
+                    std::uint64_t *lost, WriteStatus *status = nullptr) const;
 
     int queueCount(QueueKind kind) const;
     int ycCount() const;
@@ -462,11 +530,11 @@ private:
     RtdbMng(const RtdbMng &) = delete;
     RtdbMng &operator=(const RtdbMng &) = delete;
 
-    // 调用方须已持有互斥量（跨进程后端还须持有段内的锁）。
+    // 调用方须已持有块生存期读锁或进程内互斥量（跨进程写路径还须持有段锁）。
     bool usable() const;
 
     struct Impl;
-    Impl *impl_;
+    Impl *m_impl;
 };
 
 } // namespace rtdb

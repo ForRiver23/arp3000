@@ -2,8 +2,8 @@
 
 ## 用途
 
-保存遥测、遥信断面，并提供遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉八条先进先出队列。
-前置进程写入四遥，SCADA 进程消费队列，人机界面读断面。
+保存遥测、遥信、遥脉断面，并提供遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作九条先进先出队列。
+前置进程写入四遥，SCADA 进程消费队列，人机界面与历史存储无锁读断面。
 
 两种后端，接口相同：
 
@@ -20,7 +20,12 @@
   所以之后启动的进程装配置时段头里已经有版本。
 - 上游前置：`attachShared(实例名)` 后写四遥，队列满时整笔拒绝，断面不变。
 - 下游 SCADA 与界面：`attachShared` 后读断面，取队列，取不到说明队列空。
-- 成批接口：`popYcBatch`、`popYxBatch` 一次加锁最多取 n 条；`updateYcImages`、`updateYxImages` 一次加锁按顺序回写多条断面（每条语义同 `updateYcImage`、`updateYxImage`）。arp_scada 每批 256 条，10 万条每秒时 scada 每轮花在实时库上的时间 p50 从 1.1 毫秒降到 0.17 毫秒。
+- 成批接口：
+  - 前置批量写入：`writeYcBatch`、`writeYxBatch`、`writeYmBatch`、`writeSoeBatch` 每 `RtdbMng::kBatchChunk`（256）条放一次段锁，避免大批量占用自旋窗口；遇到断面槽满（`kNoSlot`）跳过继续，遇到队列满（`kQueueFull`）或加锁超时（`kSystemError`）停下；返回写成条数，可选 `*lastStatus` 给出最后一次拒绝原因，`*processed` 给出已推进下标（停下时调用方可精确从 `values[*processed]` 续发，不重复入队）。
+  - 批量出队与回写：`popYcBatch`、`popYxBatch`、`popYmBatch`、`popSoeBatch` 一次加锁按环形两段连续内存整段拷贝（锁内不分配内存）；`updateYcImages`、`updateYxImages`、`writePowers` 每 256 条放一次段锁按顺序回写断面。
+  - 可选 `WriteStatus *status` 出参：`readYc` / `readYx` / `readPower`、`read*Batch`、`cursorAtEnd`、`pop*Batch`、`read*Since`、`update*Images`、`writePowers`、`write*Batch` 均支持可选状态出参，区分「正常但无数据（`kOk`）」与「未打开（`kNotOpen`）/ 加锁超时（`kSystemError`）/ 参数错误（`kBadArgument`）/ 内存不足（`kNoMemory`）」。
+  - POD 零初始化工厂：8 种跨进程记录结构均提供 `static T empty()`，不破坏 `std::is_trivial`，避免未初始化栈垃圾进入共享段。
+- 并发模型（布局 15）：写断面、出入队与游标读持段锁；读断面（`readYc`、`readYx`、`readPower`、`read*Batch`、`manualState`、`readManualPoints`）与读段头状态（`nodeRole`、`dataBeatMs`、`dataStale`、`configStamp`、`analogCount`、`digitalCount`、`powerCount`、`takeoverCount`）均不加段锁，靠每槽原子序号锁保证单点一致，全库扫描不再阻塞前置和 SCADA 写入；`setNodeRole` 与 `beatData` 为单字原子无锁写。注意：成批读（`read*Batch`）不再是整批同一时刻的全局快照，而是每个点各自一致；若写者崩在半路导致序号停在奇数，无锁读重读 64 次后自动退回持段锁读，触发接管并修复序号。
 - 附着失败：段不存在返回 `kNoSegment`；布局版本、容量头、队列头对不上返回 `kBadLayout`。
 - 宿主重启接管：同名段还有进程挂接着时，`createShared` 接管它（返回 `kOk`，`adoptedSegment()` 为真），断面和队列不动。详见下面「宿主重启与接管段」。
 - 接管次数：`takeoverCount()`，持锁者死掉被接管时加一，同时在标准错误打一条告警。
@@ -134,6 +139,9 @@ arp_rtdbmng capacity analog=20000 digital=40000 power=5000 yc-queue=20000 yx-que
 `CapacityWarning`（`arp/rtdb/capacity_warning.h`）把写入被拒的原因变成运行日志里的一句话：断面没有空槽（`kNoSlot`）说
 「实时库容量不够」，写出点数上限和该调的宿主选项（`--analog` 等）；队列满（`kQueueFull`）写出队列深度和选项（`--yc-queue` 等）。
 第一次马上报，之后同一种（数据类、原因）每分钟最多一条，并带上这期间又被拒的次数；成批写入只报少写了几条。
+目标（`CapacityWarning::Target`）有遥测、遥信、遥脉、SOE、遥控结果，以及命令（`--command-queue`）、
+遥控下行（`--control-down-queue`）、变位确认（`--ack-queue`）、人工操作（`--manual-queue`）四条只有队列的；
+后四类没有断面槽，只会报队列满。
 
 使用方：前置的 `RtdbSink` 写错误日志；arp_scada 的人工置数、封锁写断面（标准错误）；arp_rtcalc 的计算结果写回（标准错误）；
 主备节点的断面同步只在断面表真的满了时报（标准错误）。
@@ -151,9 +159,10 @@ arp_rtdbmng capacity analog=20000 digital=40000 power=5000 yc-queue=20000 yx-que
 - 段头的 `pushed` 是累计入队数。第 p 条记录存在第 `p % capacity` 槽，最老仍有效的序号是 `pushed - capacity`。
   读者落后到已被覆盖时，把跳过的条数写进 `*lost`，再从最老的有效一条读起。`*lost` 每次调用先清零，只反映本次。
 - 游标超过当前入队数（例如段被重建）时钳到末尾。读取在段锁内完成，加锁超时返回 0 条，游标不动。
-- `cursorAtEnd` 支持遥测、遥信、SOE、遥脉、确认、命令、人工操作、遥控结果八种队列，其他种类返回 0。遥脉用 `readYmSince`，
+- `cursorAtEnd` 支持全部九条队列（遥测、遥信、SOE、遥脉、确认、命令、人工操作、遥控结果、遥控下行），非法种类返回 0 且 `*status = kBadArgument`。遥脉用 `readYmSince`，
   确认用 `readAckSince`，命令用 `readCommandSince`，人工操作用 `readManualSince`（主备节点读本机人机的确认、
-  遥控请求与人工命令转给主机用），遥控结果用 `readControlResultSince`（人机读 scada 的遥控结论，见上）。
+  遥控请求与人工命令转给主机用），遥控结果用 `readControlResultSince`（人机读 scada 的遥控结论，见上），遥控下行用 `readControlDownSince`。
+- `read*Since` 队列没有新记录时不分配内存；有新记录时按实际可读条数在锁外预留后两段整块拷贝，锁内不分配。
 
 ## 配置版本与现场数据心跳
 
@@ -187,7 +196,7 @@ arp_rtdbmng capacity analog=20000 digital=40000 power=5000 yc-queue=20000 yx-que
 
 CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 
-## 共享段布局（版本 14）
+## 共享段布局（版本 15）
 
 固定布局，进程内块和共享段用同一份布局。定义在内部头 `src/rtdb_shm_layout.h`。
 版本历史：1 是 QSystemSemaphore 锁；2 加锁字与接管记录；3 加遥脉断面、遥控结果队列和命令的控制阶段；
@@ -199,16 +208,16 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 12 遥控命令与遥控结果末尾各加请求编号 `requestId`，命令 208 字节、结果 128 字节。
 13 遥控命令（命令队列与遥控下行队列）末尾加来源 `source`、来源端口 `sourcePort`、调度通道 `sourceChannel`、来源名称 `sourceName`，每条从 208 字节变为 296 字节。
 14 头末尾加配置版本 `configGeneration`、`configVersion` 与现场数据心跳 `dataBeatMs`，头从 144 字节变为 168 字节。
+15 头按 64 字节缓存行分三段（256 字节），状态字段改为无锁原子整型并给配置版本加序号锁 `configSeq`；三张断面槽加无符号序号锁 `seq` 与原子载荷（遥测/遥信 56 字节、遥脉 48 字节），实现无锁并发读断面；槽表槽数改为不小于点数两倍的 2 的幂（位与定位）；各区起点按 64 字节对齐。
 版本不符的段一律返回 `kBadLayout`。
 
-1. 头 168 字节：魔数、版本、头长、总长；容量头（断面槽数、遥脉槽数、九条队列深度）；已占用槽数；
-   各区偏移；锁字 `lockOwner`（持锁进程号，0 为空闲）；心跳计数 `lockBeat`；
-   接管次数 `takeoverCount`；最近被接管的进程号 `lastTakeoverPid`；节点角色 `nodeRole`；配置代数 `configGeneration`、配置版本 `configVersion`；现场数据心跳 `dataBeatMs`（后三项见上面「配置版本与现场数据心跳」）。
-2. 遥测槽表、遥信槽表（每槽 48 字节，遥测含 BREAKLIMIT，遥信含 unacked），遥脉槽表（每槽 40 字节）。
-   槽表按主键散列、开放寻址，实际槽数是容量头里点数上限（`--analog`、`--digital`、`--power`）的两倍：
-   表装满时探测链很长（10 万点、槽数等于点数时 readYc 的 p99.9 约 100 微秒），留一半空槽后约 0.4 微秒。
-   点数上限不变：已占用槽数到了上限，新点照旧返回 `kNoSlot`。
-3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作九条队列，每条是 24 字节队列头（含 `pushed`）加记录数组。
+1. 头 256 字节（分 4 个 64 字节缓存行）：
+   - 0～1 行（128 字节）：建段后只读的魔数、版本、头长、总长、容量头与各区偏移；
+   - 第 2 行（64 字节）：独占缓存行的锁字 `lockOwner`（持锁进程号，0 为空闲）与心跳计数 `lockBeat`，消除与只读偏移和状态计数的伪共享；
+   - 第 3 行（64 字节）：无锁原子状态字段——已占用槽数（`analogCount`、`digitalCount`、`powerCount`）、接管次数 `takeoverCount`、最近被接管进程号 `lastTakeoverPid`、节点角色 `nodeRole`、配置版本序号锁 `configSeq`、配置代数 `configGeneration`、配置版本 `configVersion`、现场数据心跳 `dataBeatMs`。
+2. 遥测槽表、遥信槽表（每槽 56 字节，含原子 `occupied`/`seq`/`manual` 与原子载荷，遥测含 BREAKLIMIT，遥信含 unacked），遥脉槽表（每槽 48 字节）。
+   槽表按主键散列、开放寻址，实际槽数取不小于点数上限两倍的最小 2 的幂（例如 10 万点取 262144 槽，遥测/遥信各约 14.7 MB，较原 9.6 MB 多占约 53%；点数刚跨 2 的幂时槽数最多为点数 4 倍），换取位与定位与低冲突探测链。点数上限不变：已占用槽数到了上限，新点照旧返回 `kNoSlot`。
+3. 遥测、遥信、SOE、命令、遥控结果、遥控下行、确认、遥脉、人工操作九条队列，每条起点按 64 字节对齐，含 24 字节队列头（含 `pushed`）加记录数组。
 
 附着时在锁内读头：用容量头重算布局，与头里的偏移和总长逐项比对；队列头的容量、计数、
 读写指针都要在范围内。版本 1 的段（没有锁字）一律拒绝。
@@ -224,10 +233,14 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
   查不清楚的按活着处理，宁可多等也不误接管。
 - 接管：段内的断面槽数按实际重算；队列头的 `tail` 必须等于 `head + count` 取模，
   对不上的队列清空，并记接管次数和最近的进程号。清空只丢那一条没写完的记录。
+  持锁者崩在改断面槽或配置版本的半路时，槽的 `seq`、段头的 `configSeq` 停在奇数，接管时加一改回偶数
+  （值以写到的为准）。
 - 放弃：持锁者活着却超过 3 秒不放，写入返回 `kSystemError`，不接管活着的持锁者。
-- 读取接管次数 `takeoverCount()` 不抢锁。抢锁读在持锁者长时间不放时会超时并返回 0，
-  这会和「次数为 0」混在一起（rtdb_lock 在高负载下的失败原因）。其余读取接口仍按锁语义工作，
-  持锁超时时返回空值，调用方要知道这一点。
+- 不加段锁的读（读断面、段头状态，见上面「并发模型」）不受持锁者影响。只有写者崩在改槽半路、
+  序号一直是奇数时，无锁读重读 64 次后改为持段锁读，由这次加锁接管并修复序号。
+- 仍要段锁的读：出队（`pop*`、`pop*Batch`）、游标读（`read*Since`、`cursorAtEnd`）和队列深度
+  （`ycCount` 等）。持锁者长时间不放时它们超时返回 0 条或 0；带 `WriteStatus *status` 出参的
+  接口这时给出 `kSystemError`，和「队列确实空」区分开。
 
 ## 段的生命周期与残留段（Linux）
 
@@ -264,12 +277,12 @@ CURRENTTIMETAG 原列是 DATE，这里按 Unix 纪元毫秒存放。
 | --- | --- | --- | --- |
 | arp_rtdb | 库 | | 进程内与跨进程两种后端，容量规则（`capacity_plan.h`）与容量告警（`capacity_warning.h`） |
 | arp_rtdbmng | 产品程序 | rtdb_daemon（冒烟） | 按实例名建段并常驻（同名段仍有进程挂接时接管，见「宿主重启与接管段」），给 `--db-config` 时按配置库定容量，并每 `--config-poll-ms` 发布配置版本；信号、终止或 `--run-for-ms` 到时释放 |
-| arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查 |
-| arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒 |
-| arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃 |
+| arp_rtdb_inproc_check | 自检 | rtdb_inproc | 进程内后端，并包含附着入口检查；布局 15 的新接口：八种记录的 `empty()`、成批写（`kNoSlot` 跳过、`kQueueFull` 停下与 `processed` 续传）、`popSoeBatch`、遥控下行游标、`WriteStatus` 出参、队列绕回的两段拷贝、超过 256 条的分片回写 |
+| arp_rtdb_ipc_check | 自检 | rtdb_ipc | 父进程启动自身的 `--child` 子进程，逐项核对，总超时 30 秒；撕裂读检测：子进程反复改同一点，父进程无锁 `readYc`，读到的四个字段始终属于同一笔写入 |
+| arp_rtdb_lock_check | 自检 | rtdb_lock | 故障注入：慢持锁者不接管，崩溃持锁者接管并修复，活着的持锁者超时放弃；持锁者崩在改槽和配置版本半路（`seq`、`configSeq` 停在奇数）时 `readYc`、`configStamp` 有限时间内返回并修回偶数 |
 | arp_rtdb_term_check | 自检 | rtdb_term | 宿主正常终止（Windows 为 CTRL_BREAK，其他为 SIGTERM）与强制结束后段释放，同名可再建；宿主启动时附着方正在轮询（含崩溃残留键文件），宿主每次建段成功（`--race-rounds` 改轮数，缺省 16） |
 | arp_rtdb_cursor_check | 自检 | rtdb_cursor | 只读游标：两个读者各自读全，落后一圈时报告丢失 8 条，出队照常 FIFO |
-| arp_rtdb_capacity_check | 自检 | rtdb_capacity | 容量规则（点数的 1.5 倍、下限、封顶，队列随点数）、容量告警的限频与文字；宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省、段装不下时退出码 1；配置版本（发布、代数加一、同版本不动）与现场数据心跳（写、读、停超过 `kDataSilentMs` 判停、从没写过不算）。宿主被强制结束后重启接管原段，段内的值保留、写入照常；本自检共 91 项。依赖 `arp_rtdbmng`、`arp_db_sqlite` 和 `db/ghlxagc-scada/sqlite/01_schema.sql` |
+| arp_rtdb_capacity_check | 自检 | rtdb_capacity | 容量规则（点数的 1.5 倍、下限、封顶，队列随点数）、容量告警的限频与文字；宿主按 SQLite 配置库的点数定容量、命令行覆盖、连不上库退回缺省、段装不下时退出码 1；配置版本（发布、代数加一、同版本不动）与现场数据心跳（写、读、停超过 `kDataSilentMs` 判停、从没写过不算）。宿主被强制结束后重启接管原段，段内的值保留、写入照常；本自检共 106 项。依赖 `arp_rtdbmng`、`arp_db_sqlite` 和 `db/ghlxagc-scada/sqlite/01_schema.sql` |
 | arp_rtdb_perf_check | 性能基准 | rtdb_perf（短模式） | 进程内单线程各接口耗时分位数；前置、scada、历史存储三个进程同时读写共享段的吞吐与时延。完整规模 `--points 100000` |
 
 自检名字每次运行都是进程号加随机后缀，同一台机器上多个 worktree 同时跑 ctest 不会撞名。

@@ -85,7 +85,7 @@ ParamSpec digital(const char *column, const QString &label) {
 }
 
 ParamSpec address(const char *column, const QString &label) {
-    ParamSpec spec = text(column, label, StudioUi::tr("IPv4 地址，现场数据只存在库里"));
+    ParamSpec spec = text(column, label, StudioUi::tr("IPv4 地址"));
     spec.ipAddress = true;
     return spec;
 }
@@ -443,22 +443,40 @@ QString checkParam(const ParamSpec &spec, const QString &table, const QString &v
     if (index < 0) {
         return StudioUi::tr("%1 没有列 %2").arg(table, spec.column);
     }
+    const ColumnDef &column = def->columns.at(index);
+    const auto withHint = [&spec, &column](const QString &base) {
+        QStringList hints;
+        if (!spec.unit.isEmpty()) {
+            hints.append(StudioUi::tr("单位：%1").arg(spec.unit));
+        }
+        const QString range = rangeText(spec, &column);
+        if (!range.isEmpty()) {
+            hints.append(StudioUi::tr("取值范围：%1").arg(range));
+        }
+        return hints.isEmpty() ? base : StudioUi::tr("%1（%2）").arg(base, hints.join(QStringLiteral("；")));
+    };
     QString error;
     QString normalized;
-    const ColumnDef &column = def->columns.at(index);
     if (!checkField(table, column, column.name == def->primaryKey, value, &normalized, &error)) {
-        return error;
+        return withHint(error);
     }
     if (spec.kind == ParamKind::Integer && !normalized.isEmpty()) {
         bool ok = false;
         canonicalInteger(normalized, &ok);
         if (!ok) {
-            return StudioUi::tr("%1 应为整数").arg(spec.label);
+            return withHint(StudioUi::tr("%1 应为整数").arg(spec.label));
         }
     }
     if (spec.hasRange && !normalized.isEmpty()) {
         const qlonglong number = normalized.toLongLong();
         if (number < spec.minimum || number > spec.maximum) {
+            if (!spec.unit.isEmpty()) {
+                return StudioUi::tr("%1 应在 %2～%3 %4 之间")
+                    .arg(spec.label)
+                    .arg(spec.minimum)
+                    .arg(spec.maximum)
+                    .arg(spec.unit);
+            }
             return StudioUi::tr("%1 应在 %2～%3 之间").arg(spec.label).arg(spec.minimum).arg(
                 spec.maximum);
         }

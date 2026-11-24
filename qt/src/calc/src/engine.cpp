@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #include "lua.hpp"
 
@@ -111,6 +112,13 @@ bool isRegistered(lua_State *state, int index, const void *key)
     return same;
 }
 
+void setError(QString *error, const QString &message)
+{
+    if (error != nullptr) {
+        *error = message;
+    }
+}
+
 /* 推出 classify 的四个值：类别、数、代码、参数。 */
 void pushOutcome(lua_State *state, int kind, double number, const char *code, const char *arg)
 {
@@ -205,8 +213,13 @@ void *Engine::allocate(void *ud, void *ptr, size_t oldSize, size_t newSize)
         engine->m_memory -= old;
         return nullptr;
     }
-    const qint64 grow = static_cast<qint64>(newSize) - old;
-    if (grow > 0 && engine->m_memory + grow > engine->m_limits.maxMemoryBytes) {
+    const size_t kMaxSigned = static_cast<size_t>(std::numeric_limits<qint64>::max());
+    if (newSize > kMaxSigned) {
+        return nullptr;
+    }
+    const qint64 requested = static_cast<qint64>(newSize);
+    const qint64 grow = requested - old;
+    if (grow > 0 && grow > engine->m_limits.maxMemoryBytes - engine->m_memory) {
         return nullptr;
     }
     void *block = std::realloc(ptr, newSize);
@@ -231,7 +244,15 @@ void Engine::countHook(lua_State *state, lua_Debug *)
 int Engine::pointFunction(lua_State *state)
 {
     const PointType type = static_cast<PointType>(lua_tointeger(state, lua_upvalueindex(1)));
-    const qint64 id = static_cast<qint64>(luaL_checknumber(state, 1));
+    const lua_Number rawId = luaL_checknumber(state, 1);
+    const double minId = static_cast<double>(std::numeric_limits<qint64>::min());
+    const double maxIdExclusive = 9223372036854775808.0;  // 2^63，防止双精度转 qint64 越界 UB
+    if (!std::isfinite(rawId) || rawId < minId || rawId >= maxIdExclusive) {
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &kMissingKey);
+        lua_pushnil(state);
+        return 2;
+    }
+    const qint64 id = static_cast<qint64>(rawId);
     Engine *engine = engineOf(state);
     PointValue point;
     const bool found = engine->m_points != nullptr && engine->m_points->readPoint(type, id, &point);
@@ -450,6 +471,19 @@ int Engine::executeTrampoline(lua_State *state)
         pushOutcome(state, ResultError, 0.0, "handle", "");
         return 4;
     }
+    /* 清空该脚本 _ENV 中上一轮写入的全局变量，防止跨周期执行残留状态，且常规无全局写时零分配。 */
+    if (lua_getupvalue(state, -1, 1) != nullptr) {
+        if (lua_istable(state, -1)) {
+            lua_pushnil(state);
+            while (lua_next(state, -2) != 0) {
+                lua_pop(state, 1);
+                lua_pushvalue(state, -1);
+                lua_pushnil(state);
+                lua_rawset(state, -4);
+            }
+        }
+        lua_pop(state, 1);
+    }
     if (call->cells->isEmpty()) {
         lua_pushnil(state);
     } else {
@@ -550,7 +584,7 @@ Value Engine::runProtected(int (*trampoline)(lua_State *), void *data)
 int Engine::compileChunk(const QByteArray &source, bool tryExpression, QString *error)
 {
     if (!m_ready) {
-        *error = m_initError;
+        setError(error, m_initError);
         return 0;
     }
     CompileCall call;
@@ -558,7 +592,7 @@ int Engine::compileChunk(const QByteArray &source, bool tryExpression, QString *
     call.tryExpression = tryExpression;
     const Value result = runProtected(&Engine::compileTrampoline, &call);
     if (result.kind == Value::Kind::Error) {
-        *error = result.message;
+        setError(error, result.message);
         return 0;
     }
     return static_cast<int>(result.number);
@@ -576,7 +610,7 @@ int Engine::compileExcel(const QString &formula, ExcelTranslation *translation, 
         *translation = translated;
     }
     if (!translated.ok) {
-        *error = translated.error;
+        setError(error, translated.error);
         return 0;
     }
     return compileChunk(translated.lua.toUtf8(), false, error);
@@ -607,16 +641,16 @@ void Engine::release(int handle)
 bool Engine::defineFunction(const QString &name, const QString &definition, QString *error)
 {
     if (!m_ready) {
-        *error = m_initError;
+        setError(error, m_initError);
         return false;
     }
     static const QRegularExpression identifier(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
     if (!identifier.match(name).hasMatch()) {
-        *error = QObject::tr("函数名「%1」不合法：只能用字母、数字和下划线，不能以数字开头。").arg(name);
+        setError(error, QObject::tr("函数名「%1」不合法：只能用字母、数字和下划线，不能以数字开头。").arg(name));
         return false;
     }
     if (m_builtins.contains(name)) {
-        *error = QObject::tr("函数名「%1」与内置函数重名。").arg(name);
+        setError(error, QObject::tr("函数名「%1」与内置函数重名。").arg(name));
         return false;
     }
     const QByteArray nameBytes = name.toUtf8();
@@ -626,7 +660,7 @@ bool Engine::defineFunction(const QString &name, const QString &definition, QStr
     call.definition = &body;
     const Value result = runProtected(&Engine::defineTrampoline, &call);
     if (result.kind == Value::Kind::Error) {
-        *error = result.message;
+        setError(error, result.message);
         return false;
     }
     return true;

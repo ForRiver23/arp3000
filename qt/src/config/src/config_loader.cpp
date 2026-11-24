@@ -3,6 +3,7 @@
 #include "table_specs.h"
 
 #include "arp/db/database.h"
+#include "arp/db/sql_dialect.h"
 
 #include <QDateTime>
 #include <QList>
@@ -274,15 +275,23 @@ template <typename Row>
 bool loadTable(arp::db::Database &db, const TableSpec<Row> &spec, QList<ConfigRow<Row>> *out,
                QString *error) {
     out->clear();
+    const QStringList rawColumns = spec.selectColumns();
+    QStringList quotedColumns;
+    quotedColumns.reserve(rawColumns.size());
+    for (int i = 0; i < rawColumns.size(); ++i) {
+        quotedColumns.append(arp::db::SqlDialect::quote(rawColumns.at(i)));
+    }
     const QString table = QString::fromLatin1(spec.tableName);
     const QString sql = QStringLiteral("SELECT %1 FROM %2 ORDER BY %3")
-                            .arg(spec.selectColumns().join(QLatin1String(", ")),
-                                 table,
-                                 QString::fromLatin1(spec.keyName));
+                            .arg(quotedColumns.join(QLatin1String(", ")),
+                                 arp::db::SqlDialect::quote(table),
+                                 arp::db::SqlDialect::quote(QString::fromLatin1(spec.keyName)));
     const ColumnNameCache names = makeColumnNames(spec);
     TableDecodeSink<Row> sink(spec, names, out);
     if (!db.queryEach(sql, QList<DbParam>(), &sink, error)) {
-        *error = QString::fromUtf8("装载 %1 失败: %2").arg(table, *error);
+        if (error != nullptr) {
+            *error = QString::fromUtf8("装载 %1 失败: %2").arg(table, *error);
+        }
         return false;
     }
     if (!sink.ok()) {

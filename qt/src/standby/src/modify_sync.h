@@ -25,7 +25,7 @@
 #include "arp/dbsync/records.h"
 
 #include <QByteArray>
-#include <QSet>
+#include <QMap>
 #include <QString>
 #include <QVector>
 #include <QtGlobal>
@@ -98,14 +98,14 @@ public:
                                                        int budgetBytes);
 
 private:
-    // 正在拼的一段块报文。
+    // 正在拼的一段块报文。spans 记录已收区间 [offset, offset + len)，防止重叠块误判拼完。
     struct Assembly {
         qint64 keyA = -1;
         qint64 keyB = -1;
         int total = -1;
         int received = 0;
         QByteArray data;
-        QSet<int> offsets;
+        QMap<int, int> spans;
     };
 
     void report(qint64 nowMs, netbus::NetBus *bus, const QString &process);

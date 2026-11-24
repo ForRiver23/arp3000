@@ -713,6 +713,113 @@ void testStandbySupervision()
     CHECK(session.linkState() == LinkStateUp && session.dualNet().active() == NetSideA);
 }
 
+// 审查回归：带时标禁止 SQ=1、SOE 保序与越界时标兜底、OA 透传、非法 DCS 拒绝、
+// 未请求 STARTDT/STOPDT CON 忽略、被控站 STOPDT 等待未确认 I 帧清空。
+void testProtocolFixes()
+{
+    // 1. Iec104AsduBuilder 拒绝带时标类型使用 SQ=1。
+    Iec104AsduBuilder badSq(M_SP_TB_1, Iec104CotSpontaneous, 1, true, Qt::UTC);
+    Iec104Object obj;
+    obj.pointId = 10;
+    obj.infoByte = 1;
+    obj.absoluteTime = QDateTime(QDate(2026, 11, 13), QTime(8, 0, 0, 0), Qt::UTC);
+    CHECK(!badSq.fits(obj));
+    CHECK(!badSq.append(obj));
+
+    // 2. 子站 sendChanges：连续地址的 SOE（M_SP_TB_1）必须用 SQ=0 且按发生顺序发送；非法年份不丢点而置 IV=1。
+    Iec104SlaveSession slave(name104(), netPort(), 1);
+    slave.setTimeoutConfig(timing(100000, 100000, 100000));
+    QVector<Iec104SlaveEvent> events;
+    slaveFeed(&slave, "68 04 07 00 00 00", 0, &events);
+
+    QVector<Iec104SlavePoint> soes;
+    const quint32 ids[3] = {102, 101, 103};
+    for (int i = 0; i < 3; ++i) {
+        Iec104SlavePoint pt;
+        pt.pointId = ids[i];
+        pt.kind = Iec104PointSingle;
+        pt.on = (i % 2) == 0;
+        pt.hasTime = true;
+        pt.time = i == 2 ? QDateTime(QDate(1999, 1, 1), QTime(0, 0, 0), Qt::UTC)
+                         : QDateTime(QDate(2026, 11, 13), QTime(8, 0, i, 0), Qt::UTC);
+        soes.append(pt);
+    }
+    QVector<QByteArray> out;
+    CHECK(slave.sendChanges(soes, 1794556800000LL, &out) == SessionOk);
+    CHECK(out.size() == 1);
+    if (out.size() == 1) {
+        Iec104Session parser(name104());
+        startMaster(&parser, timing(100000, 100000, 100000));
+        CHECK(parser.feed(out.at(0), 10) == SessionOk);
+        Iec104Apdu apdu;
+        CHECK(parser.takeApdu(&apdu));
+        CHECK(apdu.error == SessionOk && apdu.typeId == M_SP_TB_1 && !apdu.sequence);
+        CHECK(apdu.objects.size() == 3);
+        if (apdu.objects.size() == 3) {
+            CHECK(apdu.objects.at(0).pointId == 102 && !apdu.objects.at(0).timeInvalid);
+            CHECK(apdu.objects.at(1).pointId == 101 && !apdu.objects.at(1).timeInvalid);
+            CHECK(apdu.objects.at(2).pointId == 103 && apdu.objects.at(2).timeInvalid);
+        }
+    }
+
+    // 3. 非法双命令 DCS=0 与 DCS=3 必须直接回否定确认，不得进入事件队列被当成分闸。
+    events.clear();
+    out = slaveFeed(&slave, "68 0E 00 00 02 00 2E 01 06 05 01 00 0A 00 00 00", 20, &events);
+    CHECK(events.isEmpty() && out.size() == 1);
+    if (out.size() == 1) {
+        // 镜像回否定 ACTCON（0x47）并保留 OA=0x05。
+        CHECK_FRAME(out.at(0), "68 0E 02 00 02 00 2E 01 47 05 01 00 0A 00 00 00");
+    }
+    out = slaveFeed(&slave, "68 0E 02 00 04 00 2E 01 06 05 01 00 0A 00 00 03", 21, &events);
+    CHECK(events.isEmpty() && out.size() == 1);
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 0E 04 00 04 00 2E 01 47 05 01 00 0A 00 00 03");
+    }
+
+    // 4. OA 透传：主站带 OA=0x09 发总召唤，应答的 ACTCON、数据、ACTTERM 均回填 OA=0x09。
+    events.clear();
+    slaveFeed(&slave, "68 0E 04 00 06 00 64 01 06 09 01 00 00 00 00 14", 30, &events);
+    CHECK(events.size() == 1 && events.at(0).kind == Iec104EventGi
+          && events.at(0).command.originator == 0x09);
+    QVector<Iec104SlavePoint> onePt;
+    Iec104SlavePoint sp;
+    sp.pointId = 1;
+    sp.on = true;
+    onePt.append(sp);
+    CHECK(slave.answerGeneralInterrogation(20, onePt, 31, &out, events.at(0).command.originator)
+          == SessionOk);
+    CHECK(out.size() == 3);
+    if (out.size() == 3) {
+        CHECK(static_cast<quint8>(out.at(0).at(9)) == 0x09);
+        CHECK(static_cast<quint8>(out.at(1).at(9)) == 0x09);
+        CHECK(static_cast<quint8>(out.at(2).at(9)) == 0x09);
+    }
+
+    // 5. 被控站有未确认 I 帧时收到 STOPDT ACT：先等待主站 S 帧确认，确认完后才回 STOPDT CON 并停链。
+    CHECK(slave.session().unackedCount() == 3);
+    out = slaveFeed(&slave, "68 04 13 00 00 00", 40, &events);
+    CHECK(out.isEmpty() && slave.started());
+    // 确认到 N(R)=6（前 3 帧为 N(S)=0..2，本次 GI 3 帧为 N(S)=3..5），未确认清空，此时立即回 STOPDT CON。
+    out = slaveFeed(&slave, "68 04 01 00 0C 00", 41, &events);
+    CHECK(out.size() == 1 && !slave.started());
+    if (out.size() == 1) {
+        CHECK_FRAME(out.at(0), "68 04 23 00 00 00");
+    }
+
+    // 6. 未发出 STARTDT ACT / STOPDT ACT 时收到伪造的 CON，忽略且不改链路状态。
+    Iec104Session unasked(name104());
+    unasked.setCommPort(netPort());
+    unasked.setCommonAddress(1);
+    unasked.feed(hex("68 04 0B 00 00 00"), 10);
+    Iec104Apdu uApdu;
+    CHECK(unasked.takeApdu(&uApdu) && uApdu.error == SessionUnexpected);
+    CHECK(unasked.linkState() == LinkStateDown);
+    startMaster(&unasked, timing(100000, 100000, 100000));
+    unasked.feed(hex("68 04 23 00 00 00"), 20);
+    CHECK(unasked.takeApdu(&uApdu) && uApdu.error == SessionUnexpected);
+    CHECK(unasked.linkState() == LinkStateUp);
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -734,6 +841,7 @@ int main(int argc, char* argv[])
     testSlaveSoe();
     testOneWay();
     testStandbySupervision();
+    testProtocolFixes();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;

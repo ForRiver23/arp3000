@@ -1,6 +1,7 @@
 #include "arp/canvas/sld_refresher.h"
 
 #include "arp/canvas/analog_text.h"
+#include "arp/canvas/table_painter.h"
 
 #include <QDateTime>
 #include <QSet>
@@ -92,6 +93,12 @@ void SldRefresher::collectIds()
         } else if (b.kind == RuntimeKind::DualNet) {
             if (b.closedPointId > 0) digital.insert(b.closedPointId);
             if (b.openPointId > 0) digital.insert(b.openPointId);
+        } else if (b.kind == RuntimeKind::Table) {
+            for (int r = 0; r < b.tablePointIds.size(); ++r) {
+                if (b.tablePointIds.at(r) > 0) {
+                    (b.tableDigital ? digital : analog).insert(b.tablePointIds.at(r));
+                }
+            }
         } else if (b.kind == RuntimeKind::Chart && b.chartWindowMs > 0) {
             for (int c = 0; c < b.chartPointIds.size(); ++c) {
                 if (b.chartPointIds.at(c) > 0) {
@@ -298,10 +305,14 @@ QStringList SldRefresher::elementsOfPoint(bool digital, qint64 pointId) const {
     QStringList elements;
     for (int i = 0; i < m_bindings.size(); ++i) {
         const ElementBinding &binding = m_bindings.at(i);
+        const bool tableHit =
+            binding.kind == RuntimeKind::Table && binding.tableDigital == digital &&
+            binding.tablePointIds.contains(pointId);
         const bool hit =
-            digital ? (binding.closedPointId == pointId || binding.openPointId == pointId ||
-                       binding.tagPointId == pointId || binding.hidePointId == pointId)
-                    : binding.analogPointId == pointId;
+            tableHit ||
+            (digital ? (binding.closedPointId == pointId || binding.openPointId == pointId ||
+                        binding.tagPointId == pointId || binding.hidePointId == pointId)
+                     : binding.analogPointId == pointId);
         if (pointId > 0 && hit) {
             elements << binding.elementId;
         }
@@ -468,9 +479,51 @@ int SldRefresher::netStateOf(qint64 pointId, bool connected) const {
     return point.value > 0.5 ? 1 : 2;
 }
 
+/* 信号表格每行的值（用户 2026-11-23）：遥测按图元的显示格式写值，遥信写合、分并给灯；
+ * 没关联的行空着，实时库里没有这个点写 --，数据不可信（断链、品质无效、过期）写 ***、灯画白。有一行不可信就算这个
+ * 图元通讯中断，「定位」能找到它；表格不铺白底块，只在那一行上提示。 */
+void SldRefresher::decideTable(const ElementBinding &binding, bool connected,
+                               DisplayState *state) const {
+    bool interrupted = false;
+    for (int r = 0; r < binding.tablePointIds.size(); ++r) {
+        const qint64 id = binding.tablePointIds.at(r);
+        QString text;
+        int lamp = TableLampNone;
+        if (id > 0) {
+            const bool present = binding.tableDigital ? m_digitalFound.value(id, false)
+                                                      : m_analogFound.value(id, false);
+            const arp::realtime::LivePoint point =
+                binding.tableDigital ? m_digital.value(id) : m_analog.value(id);
+            const Credibility credibility = credibilityOf(connected, present, point.status);
+            if (!present && connected) {
+                text = QStringLiteral("--");
+            } else if (credibility != Credibility::Normal) {
+                text = QStringLiteral("***");
+                lamp = TableLampInterrupted;
+                interrupted = true;
+            } else if (binding.tableDigital) {
+                lamp = tableLampOf(point.value);
+                text = tableLampText(lamp);
+            } else {
+                text = formatAnalogText(point.value, binding.textFormat);
+            }
+        }
+        state->rowTexts << text;
+        state->rowLamps << lamp;
+    }
+    state->interrupted = interrupted;
+    if (interrupted) {
+        state->credibility = Credibility::Invalid;
+    }
+}
+
 DisplayState SldRefresher::decideBound(const ElementBinding &binding, bool connected) const {
     DisplayState state;
     state.elementId = binding.elementId;
+    if (binding.kind == RuntimeKind::Table) {
+        decideTable(binding, connected, &state);
+        return state;
+    }
     if (binding.kind == RuntimeKind::Gauge) {
         // 主遥测不可信就算通讯中断，字写 ***；辅助遥测不可信只把它的字写 ***。
         bool trusted = false;

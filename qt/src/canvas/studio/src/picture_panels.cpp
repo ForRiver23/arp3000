@@ -2,6 +2,7 @@
 
 #include "arp/canvas/canvas_document.h"
 #include "arp/canvas/chart_style.h"
+#include "arp/canvas/table_style.h"
 #include "arp/canvas/same_model_copy_panel.h"
 #include "arp/canvas/same_model_copy_service.h"
 #include "arp/canvas/scene_edit.h"
@@ -12,7 +13,6 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
-#include "arp/ui/widgets.h"
 #include "editor_scene.h"
 #include "arp/canvas/picture_repository.h"
 #include "store_point_catalog.h"
@@ -110,7 +110,6 @@ LayerPanel::LayerPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     root->setSpacing(gap);
     root->addWidget(m_table, 1);
     root->addLayout(buttons);
-    root->addWidget(new arp::ui::WrapLabel(trPanel("选中的那一层用来放新图元。"), this));
 
     connect(m_buttons.at(0), &QPushButton::clicked, this, [this]() {
         bool ok = false;
@@ -509,8 +508,8 @@ bool PreviewPanel::isActive() const {
     return m_active;
 }
 
-/* 表里列的点：图元的关联，加上不在关联里的双网 A网、B网遥信、新能源动态元件的辅助遥测
- * 和曲线第二条以后的遥测，这些点改值也能看到画面变化。 */
+/* 表里列的点：图元的关联，加上不在关联里的双网 A网、B网遥信、新能源动态元件的辅助遥测、
+ * 曲线第二条以后的遥测和信号表格各行的点，这些点改值也能看到画面变化。 */
 QList<PointBinding> PreviewPanel::previewPoints() const {
     QList<PointBinding> points = m_document->sceneData().bindings();
     const QList<CanvasElement> &elements = m_document->sceneData().elements();
@@ -528,6 +527,13 @@ QList<PointBinding> PreviewPanel::previewPoints() const {
             const ChartStyle style = chartStyleOf(e);
             for (int c = 1; c < style.curves.size(); ++c) {
                 extra << qMakePair(PointTableKind::RtAnalog, style.curves.at(c).signalId);
+            }
+        }
+        if (isSignalTable(e.graId)) {
+            // 信号表格各行的点（用户 2026-11-23）：预览里改值，表格那一行跟着变。
+            const TableStyle table = tableStyleOf(e);
+            for (int r = 0; r < table.rows.size(); ++r) {
+                extra << qMakePair(tablePointKind(table.type), table.rows.at(r).signalId);
             }
         }
         for (int k = 0; k < extra.size(); ++k) {

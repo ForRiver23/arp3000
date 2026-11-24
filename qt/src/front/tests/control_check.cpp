@@ -242,6 +242,15 @@ bool runCheck()
         return false;
     }
     writeStdout(QStringLiteral("操作员请求留给 scada：通过\n"));
+
+    // 5. 未绑定端口的遥控信号：ControlDispatcher 必须立即回写 Rejected，不能静默丢弃。
+    const qint64 unknownCtrl = 99999;
+    writeCommand(db, unknownCtrl, arp::scada::control_phase::Selected);
+    if (!expectOutcome(outcomes, unknownCtrl, arp::scada::control_phase::Selected,
+                       arp::scada::control_result::Rejected, kOutcomeWaitMs,
+                       "未知遥控立即回写拒绝")) {
+        return false;
+    }
     dispatcher.stop();
     return true;
 }

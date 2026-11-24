@@ -40,6 +40,18 @@ bool readBlock(QFile *file, QByteArray *type, QByteArray *raw, QString *errorMes
     if (stored.size() != static_cast<int>(storedSize)) {
         return fail(errorMessage, damaged(QString::fromUtf8("块内容不完整")));
     }
+    /* qUncompress 按载荷前 4 字节大端长度分配内存；先核对它与块头 rawSize 一致，防止解压炸弹。 */
+    if (stored.size() < 4) {
+        return fail(errorMessage, damaged(QString::fromUtf8("块压缩数据不完整")));
+    }
+    const unsigned char *prefix = reinterpret_cast<const unsigned char *>(stored.constData());
+    const quint32 declaredSize = (static_cast<quint32>(prefix[0]) << 24)
+                                 | (static_cast<quint32>(prefix[1]) << 16)
+                                 | (static_cast<quint32>(prefix[2]) << 8)
+                                 | static_cast<quint32>(prefix[3]);
+    if (declaredSize != rawSize) {
+        return fail(errorMessage, damaged(QString::fromUtf8("块解压长度与块头不符")));
+    }
     *raw = qUncompress(stored);
     if (raw->size() != static_cast<int>(rawSize)) {
         return fail(errorMessage, damaged(QString::fromUtf8("块解压失败")));

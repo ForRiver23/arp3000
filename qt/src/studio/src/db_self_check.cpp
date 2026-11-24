@@ -12,13 +12,18 @@
 #include "arp/studio/message_log.h"
 #include "arp/studio/record_buffer.h"
 #include "arp/studio/schema.h"
+#include "arp/studio/studio_app.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
+#include "database_pages.h"
 #include "sample_alignment_check.h"
+#include "studio_modules.h"
 #include "synthetic_fixture.h"
+#include "unit_model.h"
 
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QSet>
 #include <QIODevice>
 #include <QScopedPointer>
@@ -426,6 +431,253 @@ bool checkTemplateStore(const QString &iniPath, QString *failure) {
     return true;
 }
 
+/* ICD/CID 模板真库导入：写 CFGUNITMODEL.ICDFILE、LDTABLE61850、VARASSOCTABLE61850，
+ * 不建新表，记在线修改版本，重开库后仍能回退解析出点表，删除模板时清理 61850 关联表。 */
+bool checkIcdImport(const QString &iniPath, QString *failure) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        *failure = QStringLiteral("无法建 ICD 自检临时目录");
+        return false;
+    }
+    const QString icdPath = dir.filePath(QStringLiteral("db_test_relay.icd"));
+    QFile file(icdPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *failure = QStringLiteral("无法写入临时 ICD 文件");
+        return false;
+    }
+    file.write(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+        "  <IED name=\"ARP_DB_ICD_MODEL\" manufacturer=\"合成厂家\">\n"
+        "    <AccessPoint name=\"S1\">\n"
+        "      <Server>\n"
+        "        <LDevice inst=\"MEAS\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "            <DataSet name=\"dsAin\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"MMXU\" lnInst=\"1\" doName=\"PhV\" fc=\"MX\"/>\n"
+        "            </DataSet>\n"
+        "            <DataSet name=\"dsDin\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
+        "            <DataSet name=\"dsCtrl\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"CSWI\" lnInst=\"1\" doName=\"Pos\" fc=\"CO\"/>\n"
+        "            </DataSet>\n"
+        "          </LN0>\n"
+        "          <LN lnClass=\"MMXU\" inst=\"1\">\n"
+        "            <DOI name=\"PhV\"><DAI name=\"dU\" sAddr=\"YC1\"><Val>A相电压</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"GGIO\" inst=\"1\">\n"
+        "            <DOI name=\"Ind1\"><DAI name=\"dU\" sAddr=\"YX1\"><Val>断路器合位</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"CSWI\" inst=\"1\">\n"
+        "            <DOI name=\"Pos\"><DAI name=\"dU\" sAddr=\"YK1\"><Val>断路器遥控</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"MMTR\" inst=\"1\">\n"
+        "            <DOI name=\"TotWh\"><DAI name=\"dU\" sAddr=\"YM1\"><Val>正向有功</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "        </LDevice>\n"
+        "        <LDevice inst=\"PROT\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "            <DataSet name=\"dsTrip\">\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"PTRC\" lnInst=\"1\" doName=\"Tr\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
+        "          </LN0>\n"
+        "          <LN lnClass=\"PTRC\" inst=\"1\">\n"
+        "            <DOI name=\"Tr\"><DAI name=\"dU\"><Val>过流动作</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "        </LDevice>\n"
+        "      </Server>\n"
+        "    </AccessPoint>\n"
+        "  </IED>\n"
+        "</SCL>\n");
+    file.close();
+
+    QString error;
+    StudioStore store;
+    if (!store.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("ICD 自检接库失败: ") + error;
+        return false;
+    }
+    MessageLog log;
+    StudioContext context(&store, &log);
+    arp::ui::Session session;
+    session.begin(QStringLiteral("合成维护"), arp::ui::Role::Maintenance);
+    context.setSession(session, SessionOrigin::Local);
+    arp::db::Database *db = store.database();
+    const qint64 versionsBefore = versionsIn(db);
+    QString modelId;
+    if (!importUnitModel(&context, icdPath, &modelId, &error) || modelId.isEmpty()) {
+        *failure = QStringLiteral("真库导入 ICD 模板失败: ") + error;
+        return false;
+    }
+    if (versionsIn(db) != versionsBefore + 1) {
+        *failure = QStringLiteral("导入 ICD 模板未记成一个在线修改版本");
+        return false;
+    }
+    if (countIn(db, QStringLiteral("SELECT LENGTH(ICDFILE) FROM CFGUNITMODEL WHERE UNITMODELID = %1")
+                        .arg(modelId)) <= 0 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM LDTABLE61850 WHERE MODELID = %1")
+                        .arg(modelId)) != 2 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE MODELID = %1")
+                        .arg(modelId)) < 5 ||
+        countIn(db, QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND "
+                                   "name = 'ARP_DB_ICD_MODEL'")) != 0) {
+        *failure = QStringLiteral("ICD 模板落库校验失败（ICDFILE/LDTABLE61850/VARASSOCTABLE61850 或意外建表）");
+        return false;
+    }
+    if (importUnitModel(&context, icdPath, nullptr, &error)) {
+        *failure = QStringLiteral("同名 ICD 模板重复导入未被拒绝");
+        return false;
+    }
+    int replacedCount = 0;
+    if (!replaceUnitModelPointsFromFile(&context, modelId, icdPath, &replacedCount, &error) ||
+        replacedCount != 5) {
+        *failure = QStringLiteral("真库用 ICD 替换点表失败: ") + error;
+        return false;
+    }
+
+    StudioStore reopened;
+    if (!reopened.connectDb(iniPath, &error)) {
+        *failure = QStringLiteral("ICD 导入后重新接库失败: ") + error;
+        return false;
+    }
+    QVector<RecordRow> points;
+    if (!reopened.loadModelPoints(QStringLiteral("ARP_DB_ICD_MODEL"), &points, &error) ||
+        points.size() != 5) {
+        *failure = QStringLiteral("重开库后从 ICDFILE 回退读点表失败: ") + error;
+        return false;
+    }
+    QHash<QString, QString> unit;
+    unit.insert(QStringLiteral("UNITID"), QStringLiteral("99"));
+    unit.insert(QStringLiteral("UNITNAME"), QStringLiteral("合成 ICD 装置"));
+    const QList<GeneratedPoints> generated = generateUnitPoints(&reopened, points, unit);
+    if (generated.size() != 4) {
+        *failure = QStringLiteral("ICD 点表生成的四遥类别数不对：%1").arg(generated.size());
+        return false;
+    }
+    const int row = reopened.findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"), modelId);
+    if (row < 0 || !reopened.removeRow(QStringLiteral("CFGUNITMODEL"), row, &error)) {
+        *failure = QStringLiteral("删除 ICD 模板失败: ") + error;
+        return false;
+    }
+    if (countIn(reopened.database(),
+                QStringLiteral("SELECT COUNT(*) FROM LDTABLE61850 WHERE MODELID = %1").arg(modelId)) != 0 ||
+        countIn(reopened.database(),
+                QStringLiteral("SELECT COUNT(*) FROM VARASSOCTABLE61850 WHERE MODELID = %1").arg(modelId)) != 0) {
+        *failure = QStringLiteral("删除 ICD 模板后未清理 LDTABLE61850 / VARASSOCTABLE61850");
+        return false;
+    }
+    return true;
+}
+
+/* 示例数据库启动接入：首次自动建 SQLite 库并灌入合成数据与合成主接线图；支持空口令维护登录；
+ * 修改配置和新增画面落库后，重启再次 openSampleDatabase 会保留已写入的数据而不覆盖。 */
+bool checkSampleDatabaseBootstrap(QString *failure) {
+    QTemporaryDir dir;
+    if (!dir.isValid()) {
+        *failure = QStringLiteral("无法建示例库自检临时目录");
+        return false;
+    }
+    QString error;
+    qint64 createdPicId = 0;
+    {
+        StudioApp first(studioProduct());
+        if (!first.openSampleDatabase(&error, dir.path(), seedSamplePicture)) {
+            *failure = QStringLiteral("首次打开示例配置库失败: ") + error;
+            return false;
+        }
+        if (!first.store()->dbBacked() || !first.isSampleDatabase() ||
+            !QFileInfo::exists(first.databaseConfigPath())) {
+            *failure = QStringLiteral("示例配置库未处于接库状态或缺少配置文件");
+            return false;
+        }
+        if (first.store()->rowCount(QStringLiteral("CFGSITE")) != 1 ||
+            first.store()->rowCount(QStringLiteral("RTANALOG")) <= 0) {
+            *failure = QStringLiteral("示例配置库未写入合成配置数据");
+            return false;
+        }
+        if (first.login(QStringLiteral("维护"), QStringLiteral("错口令"), &error) ||
+            !first.login(QStringLiteral("维护"), QString(), &error)) {
+            *failure = QStringLiteral("示例配置库维护用户登录检查失败: ") + error;
+            return false;
+        }
+        arp::canvas::PictureRepository *pictures =
+            arp::canvas::PictureRepository::of(first.context());
+        arp::canvas::CanvasDocument sampleDoc;
+        if (pictures->pictures().size() != 1 || !pictures->load(1, &sampleDoc, &error) ||
+            sampleDoc.sceneData().elements().isEmpty()) {
+            *failure = QStringLiteral("示例配置库未写入或无法加载合成主接线图: ") + error;
+            return false;
+        }
+        const QString sysTable = QStringLiteral("SYSINFOTABLE");
+        const int sysRow = first.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
+        QHash<QString, QString> changes;
+        changes.insert(QStringLiteral("PROJECTNAME"), QStringLiteral("示例库持久化站"));
+        if (sysRow < 0 || !first.store()->updateCells(sysTable, sysRow, changes, &error)) {
+            *failure = QStringLiteral("示例配置库写回工程名称失败: ") + error;
+            return false;
+        }
+        if (!pictures->create(QStringLiteral("示例新建画面"), 1, &createdPicId, &error) ||
+            createdPicId <= 1) {
+            *failure = QStringLiteral("示例配置库新建画面失败: ") + error;
+            return false;
+        }
+    }
+    {
+        StudioApp second(studioProduct());
+        if (!second.openSampleDatabase(&error, dir.path(), seedSamplePicture)) {
+            *failure = QStringLiteral("重开示例配置库失败: ") + error;
+            return false;
+        }
+        const QString sysTable = QStringLiteral("SYSINFOTABLE");
+        const int sysRow = second.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
+        if (sysRow < 0 ||
+            second.store()->cell(sysTable, sysRow, QStringLiteral("PROJECTNAME")) !=
+                QStringLiteral("示例库持久化站")) {
+            *failure = QStringLiteral("重开示例配置库后先前保存的工程名称未持久化");
+            return false;
+        }
+        arp::canvas::PictureRepository *pictures =
+            arp::canvas::PictureRepository::of(second.context());
+        if (pictures->pictures().size() != 2 ||
+            pictures->entry(createdPicId).name != QStringLiteral("示例新建画面")) {
+            *failure = QStringLiteral("重开示例配置库后新建的画面未持久化");
+            return false;
+        }
+        if (versionsIn(second.store()->database()) < 2) {
+            *failure = QStringLiteral("示例配置库未记录在线修改版本");
+            return false;
+        }
+        // 模拟旧版示例库（缺少 STDVALUNIT 且 RTANALOG.SIGUNITNAMEID 为 0），验证重开时自动补齐。
+        if (!second.store()->database()->exec(QStringLiteral("DELETE FROM \"STDVALUNIT\""), &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = 0"),
+                                              &error)) {
+            *failure = QStringLiteral("构造旧版示例库失败: ") + error;
+            return false;
+        }
+    }
+    {
+        StudioApp third(studioProduct());
+        if (!third.openSampleDatabase(&error, dir.path(), seedSamplePicture)) {
+            *failure = QStringLiteral("旧版示例配置库升级重开失败: ") + error;
+            return false;
+        }
+        const QString sysTable = QStringLiteral("SYSINFOTABLE");
+        const int sysRow = third.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
+        const int uaRow = third.store()->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
+                                                 QStringLiteral("5"));
+        if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 6 || uaRow < 0 ||
+            third.store()->cell(QStringLiteral("RTANALOG"), uaRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 1 ||
+            sysRow < 0 ||
+            third.store()->cell(sysTable, sysRow, QStringLiteral("PROJECTNAME")) !=
+                QStringLiteral("示例库持久化站")) {
+            *failure = QStringLiteral("旧版示例配置库未补齐 STDVALUNIT / SIGUNITNAMEID 或破坏了已有修改");
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
@@ -457,7 +709,8 @@ int runStudioDbSelfCheck(const QString &driverPath, const QString &schemaPath) {
     QString failure;
     if (!checkStore(iniPath, &failure) || !checkOfflineBay(iniPath, &failure) ||
         !checkBuffer(iniPath, &failure) || !checkPictureVersions(iniPath, &failure) ||
-        !checkTemplateStore(iniPath, &failure)) {
+        !checkTemplateStore(iniPath, &failure) || !checkIcdImport(iniPath, &failure) ||
+        !checkSampleDatabaseBootstrap(&failure)) {
         return failWith(failure);
     }
     QTextStream out(stdout);

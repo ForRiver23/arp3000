@@ -32,15 +32,18 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QString>
 #include <QStringList>
+#include <QTcpServer>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -513,6 +516,254 @@ void checkModifyCodec()
         = ModifySync::channelOf(standby.syncAfter(0).snapshot);
     expectTrue(arp::dbsync::versionChannelsEqual(ModifySync::channelOf(all), stepped),
                "codec: stepped catch-up gives the same version channel");
+
+    // 重叠分块防御（ModifySync::collect）：重叠片被拒，不破坏进行中的拼装；随后补齐正确片正常应用。
+    {
+        const QByteArray encoded = ModifySync::encodeSnapshot(all);
+        arp::dbmodify::DbModifyServer targetServer;
+        ModifySync targetSync(&targetServer);
+        QVector<arp::dbsync::NodeRoleRecord> roleRows(2);
+        roleRows[0].nodeId = 1;
+        roleRows[0].hostSlaveProp = 1;
+        roleRows[0].mainSlaveStatus = arp::dbsync::OptInt::of(1);
+        roleRows[1].nodeId = 2;
+        roleRows[1].hostSlaveProp = 2;
+        roleRows[1].mainSlaveStatus = arp::dbsync::OptInt::of(2);
+        targetSync.setRoles(roleRows, 2);
+
+        const auto makeChunk = [](quint64 fromVer, quint64 toVer, quint32 total, quint32 offset,
+                                  const QByteArray &slice) {
+            QByteArray frame;
+            frame.append(ModifySync::kPrefix);
+            frame.append('S');
+            const auto put64 = [&frame](quint64 v) {
+                for (int i = 0; i < 8; ++i) {
+                    frame.append(static_cast<char>((v >> (8 * i)) & 0xffu));
+                }
+            };
+            const auto put32 = [&frame](quint32 v) {
+                for (int i = 0; i < 4; ++i) {
+                    frame.append(static_cast<char>((v >> (8 * i)) & 0xffu));
+                }
+            };
+            put64(fromVer);
+            put64(toVer);
+            put32(total);
+            put32(offset);
+            frame.append(slice);
+            return frame;
+        };
+        const int split = std::min(16, encoded.size() / 2);
+        arp::netbus::NetBus dummyBus;
+        const QString dummyProc = QStringLiteral("unit_modify");
+        targetSync.handleMessage(
+            makeChunk(0, 6, static_cast<quint32>(encoded.size()), 0, encoded.left(split)), 100,
+            &dummyBus, dummyProc);
+        targetSync.handleMessage(
+            makeChunk(0, 6, static_cast<quint32>(encoded.size()),
+                      static_cast<quint32>(split / 2), encoded.mid(split / 2)),
+            100, &dummyBus, dummyProc);
+        expectTrue(targetSync.stats().snapshotsApplied == 0 && targetServer.currentVersion() == 0,
+                   "hardening: ModifySync rejects overlapping snapshot chunk");
+        targetSync.handleMessage(
+            makeChunk(0, 6, static_cast<quint32>(encoded.size()), static_cast<quint32>(split),
+                      encoded.mid(split)),
+            100, &dummyBus, dummyProc);
+        expectTrue(targetSync.stats().snapshotsApplied == 1 && targetServer.currentVersion() == 6,
+                   "hardening: ModifySync applies valid non-overlapping chunks after rejecting overlap");
+    }
+
+    // StateRelay 逐字段序列化、大人工状态表分片（> 48 KB）与 ImageSync 稳态保活（kTagKeepalive）。
+    {
+        QTcpServer probeA;
+        QTcpServer probeB;
+        const bool gotPorts = probeA.listen(QHostAddress::LocalHost, 0)
+                              && probeB.listen(QHostAddress::LocalHost, 0);
+        const int portM = gotPorts ? static_cast<int>(probeA.serverPort()) : 0;
+        const int portS = gotPorts ? static_cast<int>(probeB.serverPort()) : 0;
+        probeA.close();
+        probeB.close();
+        expectTrue(gotPorts && portM > 0 && portS > 0, "hardening: loopback ports allocated");
+
+        const QString proc = QStringLiteral("unit_relay");
+        const QString lo = QHostAddress(QHostAddress::LocalHost).toString();
+        arp::netbus::NetBus busM;
+        arp::netbus::NetBus busS;
+        busM.registerProcess(proc, arp::netbus::kBusTcp);
+        busS.registerProcess(proc, arp::netbus::kBusTcp);
+        busM.setLayout(arp::netbus::kNetLayoutSingleA);
+        busS.setLayout(arp::netbus::kNetLayoutSingleA);
+        arp::netbus::TransportParams pm;
+        pm.planes[0].configured = true;
+        pm.planes[0].localAddress = lo;
+        pm.planes[0].localPort = portM;
+        pm.planes[0].peerAddress = lo;
+        pm.planes[0].peerPort = portS;
+        pm.heartbeatMs = 100;
+        arp::netbus::TransportParams ps;
+        ps.planes[0].configured = true;
+        ps.planes[0].localAddress = lo;
+        ps.planes[0].localPort = portS;
+        ps.planes[0].peerAddress = lo;
+        ps.planes[0].peerPort = portM;
+        ps.heartbeatMs = 100;
+        expectTrue(busM.startTransport(pm) && busS.startTransport(ps),
+                   "hardening: loopback NetBus pair started");
+        expectTrue(waitUntil([&]() {
+            return busM.transportConnected(arp::netbus::kBusTcp, arp::netbus::kNetA)
+                   && busS.transportConnected(arp::netbus::kBusTcp, arp::netbus::kNetA)
+                   && busM.planeUp(arp::netbus::kBusTcp, arp::netbus::kNetA)
+                   && busS.planeUp(arp::netbus::kBusTcp, arp::netbus::kNetA);
+        }, 4000), "hardening: loopback NetBus pair connected");
+
+        arp::rtdb::Capacity cap;
+        cap.analogPoints = 3600;
+        cap.ackQueue = 8;
+        cap.commandQueue = 8;
+        cap.manualQueue = 8;
+        cap.controlResultQueue = 8;
+        RtdbMng &rtdb = RtdbMng::instance();
+        expectTrue(rtdb.open(cap) == arp::rtdb::kOk, "hardening: in-process RTDB opened");
+
+        // 1. 3500 个置数点 > 48 KB，必须分片发送并在备机完整拼装。
+        for (int i = 1; i <= 3500; ++i) {
+            arp::rtdb::AnalogValue v = arp::rtdb::AnalogValue();
+            v.YCSIGNALID = i;
+            v.REALVALUE = static_cast<double>(i);
+            v.STATUS = 0x20;
+            v.CURRENTTIMETAG = 1000;
+            rtdb.setManualYc(v, arp::rtdb::ManualStateSet);
+        }
+        arp::standby::StateRelay masterRelay;
+        masterRelay.tick(1000, true, true, &busM, proc);
+        QList<QByteArray> holdFrames;
+        expectTrue(waitUntil([&]() {
+            arp::netbus::Message msg;
+            while (busS.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                if (msg.payload.size() >= 2 && msg.payload.at(0) == 'F' && msg.payload.at(1) == 'H') {
+                    holdFrames.append(msg.payload);
+                }
+            }
+            return holdFrames.size() >= 2;
+        }, 4000), "hardening: StateRelay chunks >48KB hold table into multiple frames");
+
+        // 2. 备机转发含中文 UTF-8 字段的遥控命令和确认，主机解码写库后各字段一致。
+        arp::standby::StateRelay standbyRelay;
+        standbyRelay.tick(1000, true, false, &busS, proc);
+        arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue();
+        cmd.CTRLSIGNALID = 88;
+        cmd.CONTROLTYPE = 1;
+        cmd.OPERTYPE = 1;
+        cmd.SETTINGVALUE = 12.5;
+        cmd.controlStep = 1;
+        cmd.wfResult = arp::rtdb::WfResultPassed;
+        cmd.requestId = 999001;
+        cmd.source = arp::rtdb::CommandSourceDispatch;
+        cmd.sourcePort = 7;
+        cmd.sourceChannel = 3;
+        arp::rtdb::copyUtf8Field("操作甲", cmd.operatorName, sizeof(cmd.operatorName));
+        arp::rtdb::copyUtf8Field("监护乙", cmd.supervisorName, sizeof(cmd.supervisorName));
+        arp::rtdb::copyUtf8Field("调度一通道", cmd.sourceName, sizeof(cmd.sourceName));
+        expectTrue(rtdb.writeCommand(cmd) == arp::rtdb::kOk, "hardening: command queued");
+        standbyRelay.tick(1100, true, false, &busS, proc);
+        QByteArray cmdPayload;
+        expectTrue(waitUntil([&]() {
+            arp::netbus::Message msg;
+            while (busM.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                if (msg.payload.size() >= 2 && msg.payload.at(0) == 'F' && msg.payload.at(1) == 'C') {
+                    cmdPayload = msg.payload;
+                    return true;
+                }
+            }
+            return false;
+        }, 4000), "hardening: StateRelay forwarded field-encoded command");
+
+        // 3. 切到全新 RTDB 扮演接收端，核对解码后的字段与 3500 个分片人工状态。
+        rtdb.close();
+        expectTrue(rtdb.open(cap) == arp::rtdb::kOk, "hardening: standby RTDB opened");
+        for (int i = 1; i <= 3500; ++i) {
+            arp::rtdb::AnalogValue v = arp::rtdb::AnalogValue();
+            v.YCSIGNALID = i;
+            v.REALVALUE = static_cast<double>(i);
+            rtdb.updateYcImage(v);
+        }
+        masterRelay.handleMessage(cmdPayload);
+        arp::rtdb::CommandValue decoded = arp::rtdb::CommandValue();
+        expectTrue(rtdb.popCommand(&decoded) && decoded.CTRLSIGNALID == 88
+                       && decoded.requestId == 999001 && decoded.sourcePort == 7
+                       && decoded.sourceChannel == 3
+                       && arp::rtdb::utf8Field(decoded.operatorName, sizeof(decoded.operatorName))
+                              == "操作甲"
+                       && arp::rtdb::utf8Field(decoded.supervisorName,
+                                               sizeof(decoded.supervisorName))
+                              == "监护乙"
+                       && arp::rtdb::utf8Field(decoded.sourceName, sizeof(decoded.sourceName))
+                              == "调度一通道",
+                   "hardening: StateRelay field serialization round-trips UTF-8 fields");
+
+        for (int i = 0; i < holdFrames.size(); ++i) {
+            standbyRelay.handleMessage(holdFrames.at(i));
+        }
+        standbyRelay.tick(2000, true, false, &busS, proc);
+        expectTrue(rtdb.manualState(arp::rtdb::ManualPointAnalog, 1) == arp::rtdb::ManualStateSet
+                       && rtdb.manualState(arp::rtdb::ManualPointAnalog, 3500)
+                              == arp::rtdb::ManualStateSet,
+                   "hardening: StateRelay reassembles chunked 3500-point hold table");
+
+        // 4. ImageSync 稳态保活：空点表但主机前置存活时续备机心跳；主机前置超时时不续命。
+        arp::standby::ImageSync masterSync;
+        arp::standby::ImageSync standbySync;
+        masterSync.becomeMaster(42);
+        standbySync.becomeStandby();
+        const qint64 nowWall = QDateTime::currentMSecsSinceEpoch();
+        rtdb.beatData(nowWall);
+        masterSync.masterTick(1000, &busM, proc);
+        QByteArray aliveFrame;
+        expectTrue(waitUntil([&]() {
+            arp::netbus::Message msg;
+            while (busS.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                if (msg.payload.size() >= 2 && msg.payload.at(0) == 'I'
+                    && msg.payload.at(1) == arp::standby::ImageSync::kTagKeepalive) {
+                    aliveFrame = msg.payload;
+                    return true;
+                }
+            }
+            return false;
+        }, 4000), "hardening: ImageSync master sends idle keepalive");
+
+        rtdb.close();
+        expectTrue(rtdb.open(cap) == arp::rtdb::kOk && rtdb.dataBeatMs() == 0,
+                   "hardening: fresh standby RTDB starts with zero dataBeatMs");
+        standbySync.handleMessage(aliveFrame, false, 1000, &busS, proc);
+        expectTrue(rtdb.dataBeatMs() > 0,
+                   "hardening: ImageSync alive keepalive updates standby dataBeatMs");
+
+        rtdb.beatData(nowWall - arp::rtdb::kDataSilentMs - 5000);
+        masterSync.masterTick(3000, &busM, proc);
+        QByteArray staleFrame;
+        expectTrue(waitUntil([&]() {
+            arp::netbus::Message msg;
+            while (busS.receive(proc, arp::netbus::kBusTcp, &msg)) {
+                if (msg.payload.size() >= 2 && msg.payload.at(0) == 'I'
+                    && msg.payload.at(1) == arp::standby::ImageSync::kTagKeepalive) {
+                    staleFrame = msg.payload;
+                    return true;
+                }
+            }
+            return false;
+        }, 4000), "hardening: ImageSync master sends stale keepalive when front is silent");
+
+        rtdb.close();
+        expectTrue(rtdb.open(cap) == arp::rtdb::kOk && rtdb.dataBeatMs() == 0,
+                   "hardening: fresh standby RTDB reset before stale keepalive");
+        standbySync.handleMessage(staleFrame, false, 3000, &busS, proc);
+        expectTrue(rtdb.dataBeatMs() == 0,
+                   "hardening: ImageSync stale keepalive does not falsely refresh standby dataBeatMs");
+
+        rtdb.close();
+        busM.stopTransport();
+        busS.stopTransport();
+    }
 }
 
 // 节点正常退出后，它的段应当已经释放，再附着得到「段不存在」。

@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QVector>
 
+#include <algorithm>
 #include <cmath>
 
 namespace arp {
@@ -44,10 +45,20 @@ QList<int> editableIndexes(const CanvasSceneData &data, const QStringList &ids)
     for (int i = 0; i < ids.size(); ++i) {
         wanted.insert(ids.at(i));
     }
+    QSet<QString> lockedLayers;
+    const QList<CanvasLayer> &layers = data.layers();
+    for (int i = 0; i < layers.size(); ++i) {
+        if (layers.at(i).locked) {
+            lockedLayers.insert(layers.at(i).id);
+        }
+    }
     QList<int> result;
     const QList<CanvasElement> &elements = data.elements();
+    result.reserve(qMin(ids.size(), elements.size()));
     for (int i = 0; i < elements.size(); ++i) {
-        if (wanted.contains(elements.at(i).id) && isEditable(data, elements.at(i))) {
+        const CanvasElement &element = elements.at(i);
+        if (wanted.contains(element.id) && !element.locked &&
+            !lockedLayers.contains(element.layerId)) {
             result.append(i);
         }
     }
@@ -359,16 +370,12 @@ int distributeElements(CanvasSceneData &data, const QStringList &ids, bool horiz
         return 0;
     }
     QList<CanvasElement> &elements = data.elements();
-    // 按位置插入排序，保证首尾是最靠边的两个。
-    for (int i = 1; i < indexes.size(); ++i) {
-        const int key = indexes.at(i);
-        int j = i - 1;
-        while (j >= 0 && axisPosition(elements.at(indexes.at(j)), horizontal) > axisPosition(elements.at(key), horizontal)) {
-            indexes[j + 1] = indexes.at(j);
-            --j;
-        }
-        indexes[j + 1] = key;
-    }
+    // 按位置稳定排序，保证首尾是最靠边的两个。
+    std::stable_sort(indexes.begin(), indexes.end(),
+                     [&elements, horizontal](int a, int b) {
+                         return axisPosition(elements.at(a), horizontal) <
+                                axisPosition(elements.at(b), horizontal);
+                     });
 
     const int last = indexes.size() - 1;
     const qreal firstEnd = axisPosition(elements.at(indexes.at(0)), horizontal)
@@ -434,14 +441,11 @@ int restackElements(CanvasSceneData &data, const QStringList &ids, RestackMode m
     QList<CanvasElement> &elements = data.elements();
     const int count = elements.size();
     QVector<bool> selected(count, false);
-    int selectedCount = 0;
-    for (int i = 0; i < count; ++i) {
-        if (ids.contains(elements.at(i).id) && isEditable(data, elements.at(i))) {
-            selected[i] = true;
-            ++selectedCount;
-        }
+    const QList<int> chosenIndexes = editableIndexes(data, ids);
+    for (int k = 0; k < chosenIndexes.size(); ++k) {
+        selected[chosenIndexes.at(k)] = true;
     }
-    if (selectedCount == 0) {
+    if (chosenIndexes.isEmpty()) {
         return 0;
     }
     const QStringList order = elementIdList(data);
@@ -505,21 +509,29 @@ int groupElements(CanvasSceneData &data, const QStringList &ids, const QString &
 
 int ungroupElements(CanvasSceneData &data, const QStringList &ids)
 {
-    QStringList groups;
+    QSet<QString> groups;
     const QList<int> chosen = editableIndexes(data, ids);
     for (int k = 0; k < chosen.size(); ++k) {
         const QString &group = data.elements().at(chosen.at(k)).groupId;
-        if (!group.isEmpty() && !groups.contains(group)) {
-            groups << group;
+        if (!group.isEmpty()) {
+            groups.insert(group);
         }
     }
     if (groups.isEmpty()) {
         return 0;
     }
+    QSet<QString> lockedLayers;
+    for (int i = 0; i < data.layers().size(); ++i) {
+        if (data.layers().at(i).locked) {
+            lockedLayers.insert(data.layers().at(i).id);
+        }
+    }
     QList<CanvasElement> &elements = data.elements();
     int changed = 0;
     for (int i = 0; i < elements.size(); ++i) {
-        if (groups.contains(elements.at(i).groupId) && isEditable(data, elements.at(i))) {
+        const CanvasElement &element = elements.at(i);
+        if (groups.contains(element.groupId) && !element.locked &&
+            !lockedLayers.contains(element.layerId)) {
             elements[i].groupId.clear();
             ++changed;
         }
@@ -529,10 +541,15 @@ int ungroupElements(CanvasSceneData &data, const QStringList &ids)
 
 int setElementsLocked(CanvasSceneData &data, const QStringList &ids, bool locked)
 {
+    QSet<QString> wanted;
+    wanted.reserve(ids.size());
+    for (int i = 0; i < ids.size(); ++i) {
+        wanted.insert(ids.at(i));
+    }
     QList<CanvasElement> &elements = data.elements();
     int changed = 0;
     for (int i = 0; i < elements.size(); ++i) {
-        if (ids.contains(elements.at(i).id) && elements.at(i).locked != locked) {
+        if (wanted.contains(elements.at(i).id) && elements.at(i).locked != locked) {
             elements[i].locked = locked;
             ++changed;
         }
@@ -546,24 +563,45 @@ int removeElements(CanvasSceneData &data, const QStringList &ids)
     if (indexes.isEmpty()) {
         return 0;
     }
-    QSet<QString> removed;
+    // 批量删除上千图元时逐个 QList::removeAt 会反复搬移尾部元素（平方级），改为单趟线性过滤。
     QList<CanvasElement> &elements = data.elements();
-    for (int k = indexes.size() - 1; k >= 0; --k) {
-        removed.insert(elements.at(indexes.at(k)).id);
-        elements.removeAt(indexes.at(k));
+    QVector<bool> drop(elements.size(), false);
+    QSet<QString> removed;
+    removed.reserve(indexes.size());
+    for (int k = 0; k < indexes.size(); ++k) {
+        const int idx = indexes.at(k);
+        drop[idx] = true;
+        removed.insert(elements.at(idx).id);
     }
+    QList<CanvasElement> keptElements;
+    keptElements.reserve(elements.size() - indexes.size());
+    for (int i = 0; i < elements.size(); ++i) {
+        if (!drop.at(i)) {
+            keptElements.append(elements.at(i));
+        }
+    }
+    elements = keptElements;
+
     QList<CanvasWire> &wires = data.wires();
-    for (int i = wires.size() - 1; i >= 0; --i) {
-        if (removed.contains(wires.at(i).fromElementId) || removed.contains(wires.at(i).toElementId)) {
-            wires.removeAt(i);
+    QList<CanvasWire> keptWires;
+    keptWires.reserve(wires.size());
+    for (int i = 0; i < wires.size(); ++i) {
+        const CanvasWire &wire = wires.at(i);
+        if (!removed.contains(wire.fromElementId) && !removed.contains(wire.toElementId)) {
+            keptWires.append(wire);
         }
     }
+    wires = keptWires;
+
     QList<PointBinding> &bindings = data.bindings();
-    for (int i = bindings.size() - 1; i >= 0; --i) {
-        if (removed.contains(bindings.at(i).elementId)) {
-            bindings.removeAt(i);
+    QList<PointBinding> keptBindings;
+    keptBindings.reserve(bindings.size());
+    for (int i = 0; i < bindings.size(); ++i) {
+        if (!removed.contains(bindings.at(i).elementId)) {
+            keptBindings.append(bindings.at(i));
         }
     }
+    bindings = keptBindings;
     return removed.size();
 }
 

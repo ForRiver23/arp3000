@@ -41,7 +41,8 @@ QSize logicalSize(const QSize &size) { return snapLogicalSize(size); }
 /* 每类页开一个代表页。画面编辑页最后打开，整窗停在它上面，导航也切到图形组态。 */
 StudioWindow *openSamplePages(StudioApp *app, const QSize &size, QString *error) {
     const QStringList keys = QStringList()
-                             << QStringLiteral("db.unit:1") << QStringLiteral("db.sys:client")
+                             << QStringLiteral("db.unit:1") << QStringLiteral("db.units:1")
+                             << QStringLiteral("db.sys:client") << QStringLiteral("db.network")
                              << QStringLiteral("seq.ticket:1") << QStringLiteral("comm.node:1")
                              << QStringLiteral("picture:1");
     return openSampleWindow(app, size, keys, QStringLiteral("图形组态"), error);

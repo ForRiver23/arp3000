@@ -23,6 +23,9 @@ target_link_libraries(arp_maint PRIVATE arp_studio_core arp_import_studio arp_db
 arp_target_defaults(arp_maint)
 set_target_properties(arp_maint PROPERTIES
     AUTOMOC ON)
+if(TARGET arp_db_sqlite)
+    add_dependencies(arp_maint arp_db_sqlite)
+endif()
 arp_ui_app_icon(arp_maint maint)
 
 # 自检：arp_maint --check 自己退出，返回 0 表示通过；1920x1080、2560x1440 各缩放下的版面检查。

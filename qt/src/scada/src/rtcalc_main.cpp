@@ -5,6 +5,7 @@
 
 #include "arp/core/build_info.h"
 #include "arp/core/stop_signal.h"
+#include "arp/core/text.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -28,6 +29,7 @@ void printUtf8(FILE *stream, const QString &text)
 
 int main(int argc, char *argv[])
 {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
 

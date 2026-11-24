@@ -7,6 +7,7 @@
 #include <QColor>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 namespace arp {
 namespace canvas {
@@ -66,6 +67,11 @@ struct DisplayState {
     bool hasAux;
     double auxValue;
     QString auxText;
+    /* 信号表格（用户 2026-11-23）：每个关联行一项，次序同表格的行。遥测是按显示格式写好的值
+     * （没数据 --、不可信 ***），遥信是状态字；rowLamps 是遥信灯（table_painter.h 的
+     * TableLamp）。 */
+    QStringList rowTexts;
+    QList<int> rowLamps;
 
     bool operator==(const DisplayState &other) const;
     bool operator!=(const DisplayState &other) const;

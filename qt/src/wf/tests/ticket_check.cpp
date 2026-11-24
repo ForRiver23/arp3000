@@ -571,6 +571,20 @@ void checkFailures(test::Checks &checks, Bench &bench) {
                   QStringLiteral("位置没有变到位"), QStringLiteral("遥控后位置不到位"));
 
     setOpenState(&bench.live);
+    id = rehearsedTicket(bench, QStringLiteral("测试无遥信数据不能伪造到位"),
+                         QList<Operation>()
+                             << Operation(102, kOperTypeClose) << Operation(103, kOperTypeClose),
+                         checks);
+    bench.sink.stuck.insert(2002);
+    bench.live.removeDigital(1002);
+    bench.runner.setPositionTimeoutMs(300);
+    checks.expect(bench.execute(id, kExecuteModeContinuous, &error), error);
+    bench.sink.stuck.clear();
+    bench.runner.setPositionTimeoutMs(kPositionTimeoutMs);
+    expectAborted(checks, bench, id, 1, QList<qint64>() << kItemResultFailed << kItemResultNone,
+                  QStringLiteral("无法核对设备位置"), QStringLiteral("遥控后实时库无遥信数据时安全中止"));
+
+    setOpenState(&bench.live);
     id = rehearsedTicket(bench, QStringLiteral("测试下发失败"),
                          QList<Operation>()
                              << Operation(102, kOperTypeClose) << Operation(103, kOperTypeClose)
