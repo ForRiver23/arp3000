@@ -32,7 +32,7 @@ namespace studio {
 
 class ParamFormModel : public QAbstractTableModel {
 public:
-    enum Column { ColumnName, ColumnValue, ColumnUnit, ColumnRange, ColumnCount };
+    enum Column { ColumnName, ColumnValue, ColumnCount };
 
     ParamFormModel(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUndoStack *undo,
                    QObject *parent)
@@ -48,14 +48,6 @@ public:
     }
 
     const ParamSpec &spec(int row) const { return m_specs.at(row); }
-    bool hasUnits() const {
-        for (int i = 0; i < m_specs.size(); ++i) {
-            if (!m_specs.at(i).unit.isEmpty()) {
-                return true;
-            }
-        }
-        return false;
-    }
     int tableColumn(int row) const { return m_columns.at(row); }
     int rowOfColumn(int column) const { return m_columns.indexOf(column); }
     RecordBuffer *buffer() const { return m_buffer; }
@@ -93,13 +85,10 @@ public:
         if (role == Qt::DisplayRole) {
             switch (index.column()) {
             case ColumnName:
-                return item.label;
+                return item.unit.isEmpty() ? item.label
+                                           : StudioUi::tr("%1（%2）").arg(item.label, item.unit);
             case ColumnValue:
                 return displayText(item, m_buffer->store(), rawValue(index.row()));
-            case ColumnUnit:
-                return item.unit;
-            case ColumnRange:
-                return rangeText(item, column);
             default:
                 return QVariant();
             }
@@ -110,14 +99,17 @@ public:
         if (role == Qt::ToolTipRole && index.column() == ColumnName) {
             return item.column;
         }
-        // 选项多的取值范围在窄屏上会被截短，悬停给出全文。
-        if (role == Qt::ToolTipRole && index.column() == ColumnRange) {
-            return rangeText(item, column);
-        }
-        // 单位和取值范围是说明，用弱化色，让眼睛落在名称和取值上。
-        if (role == Qt::ForegroundRole &&
-            (index.column() == ColumnUnit || index.column() == ColumnRange)) {
-            return QGuiApplication::palette().color(QPalette::PlaceholderText);
+        // 单位和取值范围不单占列，悬停在取值格上可看规则提示，保存时统一校验提示。
+        if (role == Qt::ToolTipRole && index.column() == ColumnValue) {
+            QStringList tips;
+            if (!item.unit.isEmpty()) {
+                tips.append(StudioUi::tr("单位：%1").arg(item.unit));
+            }
+            const QString range = rangeText(item, column);
+            if (!range.isEmpty()) {
+                tips.append(range);
+            }
+            return tips.join(QStringLiteral("；"));
         }
         if (role == Qt::FontRole && index.column() == ColumnValue && m_buffer->count() > 0 &&
             m_buffer->cellChanged(0, m_columns.at(index.row()))) {
@@ -149,10 +141,6 @@ public:
             return StudioUi::tr("名称");
         case ColumnValue:
             return StudioUi::tr("取值");
-        case ColumnUnit:
-            return StudioUi::tr("单位");
-        case ColumnRange:
-            return StudioUi::tr("取值范围");
         default:
             return QVariant();
         }
@@ -397,16 +385,11 @@ ParamForm::ParamForm(RecordBuffer *buffer, const QVector<ParamSpec> &specs, QUnd
             m_view->edit(index);
         }
     });
-    // 列宽按内容，表格右边多出来的宽度留空（用户 2026-11-17）：名称、单位跟着内容走；取值和取值范围
-    // 按内容量宽，取值至少留一段编辑的宽度，取值范围选项很多时封顶，悬停看全文。
-    // 整张表都没有单位时不留空的单位列。
+    // 列宽按内容，表格右边多出来的宽度留空：名称随内容展开，取值列至少留 16 个字宽。
     QHeaderView *header = m_view->horizontalHeader();
     header->setStretchLastSection(false);
     header->setSectionResizeMode(ParamFormModel::ColumnName, QHeaderView::ResizeToContents);
     header->setSectionResizeMode(ParamFormModel::ColumnValue, QHeaderView::Interactive);
-    header->setSectionResizeMode(ParamFormModel::ColumnUnit, QHeaderView::ResizeToContents);
-    header->setSectionResizeMode(ParamFormModel::ColumnRange, QHeaderView::Interactive);
-    m_view->setColumnHidden(ParamFormModel::ColumnUnit, !m_model->hasUnits());
     fitColumns();
     connect(m_model, &QAbstractItemModel::dataChanged, this, [this]() { fitColumns(); });
     connect(m_model, &QAbstractItemModel::modelReset, this, [this]() { fitColumns(); });

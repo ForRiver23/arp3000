@@ -256,12 +256,25 @@ bool RecordPage::collectProblems(QStringList *problems) const {
 bool RecordPage::save(QString *error) {
     QStringList problems;
     if (!collectProblems(&problems)) {
+        QStringList details;
         for (int i = 0; i < problems.size(); ++i) {
-            m_context->report(MessageLevel::Error, m_module, problems.at(i).section(QLatin1Char('\t'), 1),
-                              m_key, problems.at(i).section(QLatin1Char('\t'), 0, 0));
+            const QString objectKey = problems.at(i).section(QLatin1Char('\t'), 0, 0);
+            const QString reason = problems.at(i).section(QLatin1Char('\t'), 1);
+            m_context->report(MessageLevel::Error, m_module, reason, m_key, objectKey);
+            if (details.size() < 8) {
+                details.append(QStringLiteral("%1. %2").arg(i + 1).arg(reason));
+            }
+        }
+        if (!problems.isEmpty()) {
+            focusObject(problems.first().section(QLatin1Char('\t'), 0, 0));
         }
         if (error != nullptr) {
-            *error = StudioUi::tr("%1 处不符合字段规则，未保存").arg(problems.size());
+            QString summary = details.join(QLatin1Char('\n'));
+            if (problems.size() > details.size()) {
+                summary += QStringLiteral("\n") +
+                           StudioUi::tr("……共 %1 处不符合要求，未保存").arg(problems.size());
+            }
+            *error = summary;
         }
         return false;
     }

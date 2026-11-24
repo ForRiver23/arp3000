@@ -294,6 +294,10 @@ void checkSaveAndLocate(StudioApp *app, StudioWindow *window) {
     }
     ParamForm *form = system->forms().first();
     QAbstractItemModel *model = form->view()->model();
+    expect(model->columnCount() == 2 &&
+               model->headerData(0, Qt::Horizontal, Qt::DisplayRole).toString() == QStringLiteral("名称") &&
+               model->headerData(1, Qt::Horizontal, Qt::DisplayRole).toString() == QStringLiteral("取值"),
+           QStringLiteral("参数表单只留「名称」「取值」两列，不列单位和取值范围"));
     int row = -1;
     for (int r = 0; r < model->rowCount(); ++r) {
         if (model->index(r, 0).data(Qt::ToolTipRole).toString() == QLatin1String("PROJECTNAME")) {
@@ -331,6 +335,9 @@ void checkSaveAndLocate(StudioApp *app, StudioWindow *window) {
         expect(app->messages()->entry(last).objectKey == QStringLiteral("SYSINFOTABLE#NORMALDAYS") ||
                    app->messages()->entry(last - 1).objectKey == QStringLiteral("SYSINFOTABLE#NORMALDAYS"),
                QStringLiteral("信息带出处 SYSINFOTABLE#NORMALDAYS"));
+        expect(app->messages()->entry(last).text.contains(QStringLiteral("天")) ||
+                   app->messages()->entry(last - 1).text.contains(QStringLiteral("天")),
+               QStringLiteral("保存提示包含单位信息"));
         system->undoStack()->undo();
     }
 

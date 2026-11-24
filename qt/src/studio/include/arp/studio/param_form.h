@@ -18,8 +18,9 @@ class ParamFormModel;
 class RecordBuffer;
 
 /*
- * 参数表单：四列（名称、取值、单位、取值范围），一项一行，编辑 RecordBuffer 里的第一行。
- * 下拉项的取值来自固定选项和数据行（遥信点、厂站、节点名等）。
+ * 参数表单：两列（名称、取值），一项一行，编辑 RecordBuffer 里的第一行。
+ * 下拉项的取值来自固定选项和数据行（遥信点、厂站、节点名等）；单位与取值范围不单占列，
+ * 悬停可看提示，保存时按规则校验并提示。
  * 改动经撤销栈落到副本里，不直接写库；保存由所在的页统一做。
  */
 class ParamForm : public QWidget {
@@ -40,7 +41,7 @@ private slots:
     void refreshNotice();
 
 private:
-    /* 列宽按内容，右边多出来的宽度留空；取值列至少 16 个字宽，取值范围 8 到 40 个字宽（悬停看全文）。 */
+    /* 列宽按内容，右边多出来的宽度留空；取值列至少 16 个字宽。 */
     void fitColumns();
 
     RecordBuffer *m_buffer;

@@ -11,6 +11,7 @@
 #include "arp/ui/metrics.h"
 #include "arp/ui/text_role.h"
 #include "arp/ui/tool_bar.h"
+#include "arp/ui/widgets.h"
 #include "studio_ui.h"
 
 #include <QAction>
@@ -594,6 +595,11 @@ bool StudioWindow::closePage(ConfigPage *page) {
                 m_context->report(MessageLevel::Error, frameModule(),
                                   StudioUi::tr("「%1」保存失败：%2").arg(page->pageTitle(), error),
                                   page->pageKey());
+                if (isVisible() && !testAttribute(Qt::WA_DontShowOnScreen)) {
+                    arp::ui::Notice::warning(
+                        this, StudioUi::tr("保存提示"),
+                        StudioUi::tr("「%1」未保存，请按提示修改：\n%2").arg(page->pageTitle(), error));
+                }
                 return false;
             }
         }
@@ -633,6 +639,11 @@ bool StudioWindow::saveCurrent() {
         m_context->report(MessageLevel::Error, frameModule(),
                           StudioUi::tr("「%1」保存失败：%2").arg(page->pageTitle(), error),
                           page->pageKey());
+        if (isVisible() && !testAttribute(Qt::WA_DontShowOnScreen)) {
+            arp::ui::Notice::warning(
+                this, StudioUi::tr("保存提示"),
+                StudioUi::tr("「%1」未保存，请按提示修改：\n%2").arg(page->pageTitle(), error));
+        }
         return false;
     }
     m_context->report(MessageLevel::Info, frameModule(),
@@ -642,6 +653,7 @@ bool StudioWindow::saveCurrent() {
 
 bool StudioWindow::saveAll() {
     bool ok = true;
+    QStringList failed;
     const QList<ConfigPage *> all = pages();
     for (int i = 0; i < all.size(); ++i) {
         if (!all.at(i)->isModified()) {
@@ -656,7 +668,13 @@ bool StudioWindow::saveAll() {
             m_context->report(MessageLevel::Error, frameModule(),
                               StudioUi::tr("「%1」保存失败：%2").arg(all.at(i)->pageTitle(), error),
                               all.at(i)->pageKey());
+            failed.append(StudioUi::tr("「%1」：\n%2").arg(all.at(i)->pageTitle(), error));
         }
+    }
+    if (!ok && isVisible() && !testAttribute(Qt::WA_DontShowOnScreen)) {
+        arp::ui::Notice::warning(
+            this, StudioUi::tr("保存提示"),
+            StudioUi::tr("以下页面未保存，请按提示修改：\n\n%1").arg(failed.join(QStringLiteral("\n\n"))));
     }
     return ok;
 }
