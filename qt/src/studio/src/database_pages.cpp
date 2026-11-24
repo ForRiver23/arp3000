@@ -114,8 +114,6 @@ public:
             addTab(tab.page, tab.kind.title);
             m_pointTabs.append(tab);
         }
-        setNote(StudioUi::tr("点表在这里只能查看；要改点表，先导出模板修改，或直接「从文件替换点表」（支持 .txt / .icd / .cid）。"
-                             "新建装置时选这个模板，按遥测、遥信、遥控、遥调、遥脉各页的点生成点表。"));
 
         QAction *exportAction = m_bar->addCommand(StudioUi::tr("导出模板…"), arp::ui::IconKind::Export);
         QAction *importAction = m_bar->addCommand(StudioUi::tr("从文件替换点表…"), arp::ui::IconKind::Import);
