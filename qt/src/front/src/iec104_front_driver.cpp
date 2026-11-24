@@ -33,7 +33,11 @@ bool Iec104FrontDriver::stopDt()
 {
     QByteArray frame;
     const protocol::SessionError error = iec104()->encodeStopDt(nowMs(), &frame);
-    return writeEncoded(error, frame);
+    const bool sent = writeEncoded(error, frame);
+    if (sent) {
+        flushQueued();
+    }
+    return sent;
 }
 
 bool Iec104FrontDriver::generalInterrogation(quint8 qoi)

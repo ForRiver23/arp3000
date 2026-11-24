@@ -29,8 +29,16 @@ QSerialPort::StopBits stopBitsOf(int bits)
 }  // namespace
 
 SerialTransport::SerialTransport(QObject* parent)
-    : ByteTransport(parent), m_port(new QSerialPort(this)), m_device(), m_link()
+    : ByteTransport(parent),
+      m_port(new QSerialPort(this)),
+      m_reconnectTimer(),
+      m_device(),
+      m_link(),
+      m_reconnectMs(kDefaultReconnectMs),
+      m_wanted(false)
 {
+    m_reconnectTimer.setSingleShot(true);
+    connect(&m_reconnectTimer, SIGNAL(timeout()), this, SLOT(onReconnectTimer()));
     connect(m_port, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
     connect(m_port, SIGNAL(error(QSerialPort::SerialPortError)), this,
             SLOT(onError(QSerialPort::SerialPortError)));
@@ -38,6 +46,8 @@ SerialTransport::SerialTransport(QObject* parent)
 
 SerialTransport::~SerialTransport()
 {
+    m_wanted = false;
+    m_reconnectTimer.stop();
     if (m_port->isOpen()) {
         m_port->close();
     }
@@ -63,7 +73,29 @@ const protocol::SerialLink& SerialTransport::serialLink() const
     return m_link;
 }
 
+void SerialTransport::setReconnectIntervalMs(int ms)
+{
+    m_reconnectMs = ms;
+    if (m_reconnectMs <= 0) {
+        m_reconnectTimer.stop();
+    }
+}
+
+int SerialTransport::reconnectIntervalMs() const
+{
+    return m_reconnectMs;
+}
+
 void SerialTransport::open()
+{
+    m_wanted = true;
+    if (m_port->isOpen()) {
+        return;
+    }
+    openNow();
+}
+
+void SerialTransport::openNow()
 {
     if (m_port->isOpen()) {
         return;
@@ -101,13 +133,27 @@ void SerialTransport::open()
     m_port->setFlowControl(QSerialPort::NoFlowControl);
     if (!m_port->open(QIODevice::ReadWrite)) {
         setErrorText(m_port->errorString());
+        scheduleReconnect();
         return;
     }
+    m_reconnectTimer.stop();
     emit opened();
+}
+
+void SerialTransport::scheduleReconnect()
+{
+    if (!m_wanted || m_reconnectMs <= 0 || m_port->isOpen()) {
+        return;
+    }
+    if (!m_reconnectTimer.isActive()) {
+        m_reconnectTimer.start(m_reconnectMs);
+    }
 }
 
 void SerialTransport::close()
 {
+    m_wanted = false;
+    m_reconnectTimer.stop();
     if (!m_port->isOpen()) {
         return;
     }
@@ -147,11 +193,20 @@ void SerialTransport::onError(QSerialPort::SerialPortError error)
         return;
     }
     setErrorText(m_port->errorString());
-    // 设备被拔出时系统报资源错误，此时链路已经不可用，按断开处理。
+    // 设备被拔出时系统报资源错误，此时链路已经不可用，按断开处理并按重连间隔尝试重新打开。
     if (error == QSerialPort::ResourceError && m_port->isOpen()) {
         m_port->close();
         emit disconnected();
+        scheduleReconnect();
     }
+}
+
+void SerialTransport::onReconnectTimer()
+{
+    if (!m_wanted || m_port->isOpen()) {
+        return;
+    }
+    openNow();
 }
 
 }  // namespace front

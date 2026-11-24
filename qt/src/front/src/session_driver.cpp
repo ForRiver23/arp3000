@@ -275,6 +275,20 @@ void SessionDriver::onBytes(int netSide, const QByteArray& bytes)
     reportSessionError(feedSession(bytes, nowMs(), netSide));
     afterFeed();
     flushQueued();
+    // 若 feed() 中触发了双网切网或故障侧断链，立即执行回写与断链，不等下一次 onTick。
+    QVector<protocol::YxFieldWrite> writes;
+    QVector<int> closeSides;
+    m_session->takeImmediateActions(&writes, &closeSides);
+    if (!writes.isEmpty()) {
+        emit yxWritesReady(writes);
+    }
+    for (int i = 0; i < closeSides.size(); ++i) {
+        ByteTransport* side = transport(closeSides.at(i));
+        if (side != nullptr && m_running) {
+            side->close();
+            side->open();
+        }
+    }
     checkLinkState();
 }
 

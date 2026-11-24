@@ -264,6 +264,25 @@ bool checkStandardCan(arp::front::RtdbSink* sink)
     }
     arp::front::writeStdout(QStringLiteral("can: control frame sent and acknowledged\n"));
 
+    // 越界/NaN 设点应立即回报 Rejected，不得发帧。
+    controlResult = -1;
+    const QMetaObject::Connection rejConn = QObject::connect(
+        &channel, &arp::front::PortChannel::controlFinished,
+        [&controlResult](qint64, int, int value) { controlResult = value; });
+    arp::rtdb::CommandValue badSet = arp::rtdb::CommandValue();
+    badSet.CTRLSIGNALID = kControlSignal;
+    badSet.CONTROLTYPE = arp::scada::control_type::SetpointScaled;
+    badSet.OPERTYPE = arp::scada::oper_type::Close;
+    badSet.SETTINGVALUE = 99999.0;
+    badSet.controlStep = arp::scada::control_phase::Executing;
+    channel.handleCommand(*channel.findControl(kControlSignal), badSet);
+    const bool badRejected = pumpUntil([&controlResult]() { return controlResult >= 0; }, kWaitMs);
+    QObject::disconnect(rejConn);
+    if (!badRejected || controlResult != arp::scada::control_result::Rejected) {
+        channel.stop();
+        return fail(QStringLiteral("CAN 越界设点应直接回报拒绝，实际 %1").arg(controlResult));
+    }
+
     // 对端静默：超时重建，点置无效；恢复后回到有效。
     const int rebuildsBefore = channel.rebuildCount();
     silent = true;

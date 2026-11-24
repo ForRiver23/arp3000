@@ -15,6 +15,9 @@ const quint8 kCanStart = 0xCA;
 const int kCanHeader = 7;
 // 标志字节只定义了 bit0（扩展帧）和 bit1（远程帧）；其余位不为 0 的不是帧头。
 const quint8 kCanFlagsMask = 0x03;
+// 未被上层取走的帧队列与收缓冲上限，避免总线持续灌入噪声导致内存无限增长。
+const int kMaxCanFrames = 4096;
+const int kMaxCanRxBytes = 8192;
 
 }  // namespace
 
@@ -134,10 +137,12 @@ SessionError CanSession::feed(const QByteArray& bytes)
             continue;
         }
         if (dlc > 8) {
-            CanFrame frame;
-            frame.error = SessionBadLength;
-            frame.dlc = dlc;
-            m_frames.append(frame);
+            if (m_frames.size() - m_frameHead < kMaxCanFrames) {
+                CanFrame frame;
+                frame.error = SessionBadLength;
+                frame.dlc = dlc;
+                m_frames.append(frame);
+            }
             ++pos;
             continue;
         }
@@ -170,7 +175,9 @@ SessionError CanSession::feed(const QByteArray& bytes)
         } else if (!widthMatch) {
             frame.error = SessionRejected;
         }
-        m_frames.append(frame);
+        if (m_frames.size() - m_frameHead < kMaxCanFrames) {
+            m_frames.append(frame);
+        }
         pos += total;
         // 远程帧不带数据，不是应答：可能是本端发出的请求回环，或别的节点的同标识请求。
         if (frame.error == SessionOk && !remote && hasOutstanding() && identifier == m_pendingId) {
@@ -179,6 +186,9 @@ SessionError CanSession::feed(const QByteArray& bytes)
         }
     }
     consumeFront(&m_rx, pos);
+    if (m_rx.size() > kMaxCanRxBytes) {
+        m_rx.clear();
+    }
     setLastError(status);
     return status;
 }
@@ -191,6 +201,12 @@ bool CanSession::takeFrame(CanFrame* out)
 SessionTick CanSession::onTick(qint64 nowMs)
 {
     return tickRetransmit(nowMs);
+}
+
+void CanSession::cancelOutstanding()
+{
+    m_pendingId = 0;
+    clearRetransmit();
 }
 
 }  // namespace protocol

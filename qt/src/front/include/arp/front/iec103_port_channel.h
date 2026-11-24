@@ -19,14 +19,18 @@ class Iec103FrontDriver;
 // 二级数据（循环被测值）；子站应答里 ACD=1（有一级数据：总召唤数据、变位、事件）时立即召唤一级数据，直到 ACD=0。
 // 收到的数据帧按 FUN/INF 找点：遥信（类型 1、2）写 RoleDigital 的点，DPI 不是 1、2 时品质置 IV；
 // 自发（COT 1）和操作引起（COT 11、12）的带时标遥信同时进 SOE 队列，时标取 CP32（日期取本机当天）；
-// 被测值（类型 3、9）一帧多个，第 i 个写点号 iec103PointKey(FUN, INF + i)，ER 置 IV、OV 置 OV。
-// 总召唤周期取端口的 GIPERIOD（与 IEC 104 同一套键，库里端口保留信息或本机 front.ini），缺省 15 分钟，0 不再周期召唤。
-// 103 本端口不做遥控下行，遥控命令按不支持处理。
+// 被测值（类型 3、9）一帧多个，第 i 个写点号 iec103PointKey(FUN, INF + i)，ER 置 IV、OV 置 OV；
+// 短路位置（类型 4）按短浮点 SCL 写入对应的模拟量点。
+// 总召唤周期取端口的 GIPERIOD（与 IEC 104 同一套键，库里端口保留信息或本机 front.ini），缺省 15 分钟，0 不再周期召唤；
+// 显式配置了 CSPERIOD > 0 时按周期下发 ASDU 6 对时。
+// 遥控支持单点/双点一般命令（ASDU 20），按 FUN/INF 下发并等待子站 COT 20（肯定）或 COT 21（否定）回执。
 class Iec103PortChannel : public PortChannel {
     Q_OBJECT
 public:
     Iec103PortChannel(const PortConfig& config, RtdbSink* sink, QObject* parent = nullptr);
     virtual ~Iec103PortChannel();
+
+    bool handleCommand(const ControlBinding& binding, const rtdb::CommandValue& command) override;
 
 protected:
     bool buildSession() override;
@@ -34,23 +38,55 @@ protected:
 
 private slots:
     void onPollTimer();
+    void onControlTimer();
     void onFrame(const arp::protocol::Iec103Frame& frame);
     // 一侧连上或断开：会话可能换了发送侧，重新复位链路并总召唤，让数据经新的侧更新。
     void onSideChanged(int netSide, bool up);
 
 private:
+    struct PendingControl {
+        bool active;
+        bool sent;
+        qint64 ctrlSignalId;
+        int controlStep;
+        int fun;
+        int inf;
+        quint8 dco;
+        quint8 rii;
+        qint64 deadlineMs;
+
+        PendingControl()
+            : active(false)
+            , sent(false)
+            , ctrlSignalId(0)
+            , controlStep(0)
+            , fun(0)
+            , inf(0)
+            , dco(0)
+            , rii(0)
+            , deadlineMs(0)
+        {
+        }
+    };
+
     void writeDigitalFrame(const protocol::Iec103Frame& frame, qint64 nowMs);
     void writeMeasurands(const protocol::Iec103Frame& frame, qint64 nowMs);
+    void writeMeasurandRelative(const protocol::Iec103Frame& frame, qint64 nowMs);
+    void finishControl(int result);
 
     protocol::Iec103Session* m_iec103;
     Iec103FrontDriver* m_iec103Driver;
     QTimer m_pollTimer;
+    QTimer m_controlTimer;
     bool m_resetSent;
     bool m_giSent;
     // 上一个应答的 ACD：子站有一级数据等着召唤。
     bool m_class1Pending;
-    // 下一次周期总召唤的时刻（毫秒），0 表示不周期召唤。
+    // 下一次周期总召唤、周期对时的时刻（毫秒），0 表示不周期发送。
     qint64 m_nextGiMs;
+    qint64 m_nextCsMs;
+    PendingControl m_pending;
+    quint8 m_nextRii;
 };
 
 }  // namespace front

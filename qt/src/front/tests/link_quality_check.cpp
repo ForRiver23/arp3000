@@ -49,6 +49,7 @@ const qint64 kLeftDigitalSignal = 6011;
 const qint64 kLeftAnalogSignal = 6012;
 const qint64 kTcpAnalogSignal = 5102;
 const qint64 kTcpDigitalSignal = 4102;
+const qint64 kTcpPowerSignal = 6102;
 // 配置的应答超时 200 毫秒、重发 1 次：静默到判中断约 400 毫秒，加上轮询与事件循环的余量。
 const qint64 kOutageLimitMs = 1500;
 const int kControlRegister = 7;
@@ -131,6 +132,7 @@ public:
           m_holdingReads(0), m_discreteReads(0)
     {
         m_sim.setHolding(0, 100);
+        m_sim.setHolding(1, 2345);
         m_sim.setDiscrete(19, 1);
         m_clock.start();
     }
@@ -525,6 +527,11 @@ bool checkModbusTcp(arp::front::RtdbSink* sink)
     config.kind = arp::front::PortKind::ModbusTcp;
     config.points[0].signalId = kTcpAnalogSignal;
     config.points[1].signalId = kTcpDigitalSignal;
+    arp::front::PointBinding power;
+    power.role = arp::protocol::RolePower;
+    power.pointId = 1;
+    power.signalId = kTcpPowerSignal;
+    config.points.append(power);
     config.controls.clear();
     arp::front::ModbusTcpPortChannel channel(config, sink);
     channel.setTransports(&sideA, nullptr);
@@ -535,7 +542,10 @@ bool checkModbusTcp(arp::front::RtdbSink* sink)
         return fail(error);
     }
     const bool ready = pumpUntil([]() {
-        return analogIs(kTcpAnalogSignal, 100.0, 0) && digitalIs(kTcpDigitalSignal, 1.0, 0);
+        arp::rtdb::PowerValue ym = arp::rtdb::PowerValue();
+        return analogIs(kTcpAnalogSignal, 100.0, 0) && digitalIs(kTcpDigitalSignal, 1.0, 0)
+               && arp::rtdb::RtdbMng::instance().readPower(kTcpPowerSignal, &ym)
+               && ym.REALVALUE == 2345.0 && ym.STATUS == 0;
     }, kWaitMs);
     const bool ok = (ready || fail(QStringLiteral("Modbus TCP 读值没有到达")))
                     && checkPointError(&peer, &channel, RtuPeer::Mode::HoldingMalformed, kTcpAnalogSignal,
@@ -673,8 +683,10 @@ bool runCheck()
     arp::rtdb::Capacity capacity;
     capacity.analogPoints = 16;
     capacity.digitalPoints = 16;
+    capacity.powerPoints = 16;
     capacity.ycQueue = 256;
     capacity.yxQueue = 256;
+    capacity.ymQueue = 256;
     capacity.soeQueue = 64;
     capacity.controlResultQueue = 64;
     if (arp::rtdb::RtdbMng::instance().open(capacity) != arp::rtdb::kOk) {

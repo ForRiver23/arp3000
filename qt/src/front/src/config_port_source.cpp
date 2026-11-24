@@ -78,16 +78,57 @@ QVector<int> unitPortsOf(const config::ConfigSnapshot &snapshot)
     return result;
 }
 
-// 挂在第 portIndex 个端口上的第一个装置。
-const config::ConfigRow<RTUNITINFO> *unitOfPort(const config::ConfigSnapshot &snapshot,
-                                                const QVector<int> &unitPorts, int portIndex)
+// 挂在第 portIndex 个端口上的全部装置（RS485 总线、网关等一端口下可挂多台装置）。
+QVector<const config::ConfigRow<RTUNITINFO> *> unitsOfPort(const config::ConfigSnapshot &snapshot,
+                                                           const QVector<int> &unitPorts,
+                                                           int portIndex)
 {
+    QVector<const config::ConfigRow<RTUNITINFO> *> result;
     for (int i = 0; i < unitPorts.size(); ++i) {
         if (unitPorts.at(i) == portIndex) {
-            return &snapshot.units.at(i);
+            result.append(&snapshot.units.at(i));
         }
     }
-    return nullptr;
+    return result;
+}
+
+ControlBinding controlBindingOf(const config::ConfigRow<RTCONTROL> &item, PortKind kind,
+                                int deviceAddress)
+{
+    const RTCONTROL &control = item.row;
+    ControlBinding binding;
+    binding.ctrlSignalId = control.CTRLSIGNALID;
+    binding.deviceAddress = deviceAddress;
+    if (kind == PortKind::Iec104) {
+        binding.pointId = static_cast<int>(control.CLOSEPOINTID);
+        if (control.TRIPPOINTID > 0) {
+            binding.tripPointId = static_cast<int>(control.TRIPPOINTID);
+        }
+        if (control.STOPPOINTID > 0) {
+            binding.stopPointId = static_cast<int>(control.STOPPOINTID);
+        }
+    } else if (kind == PortKind::Iec103) {
+        if (control.CLOSEFUN >= 0 && control.CLOSEINF >= 0) {
+            binding.pointId = iec103PointKey(control.CLOSEFUN, control.CLOSEINF);
+        } else {
+            binding.pointId = static_cast<int>(control.CLOSESEQINNODE);
+        }
+        if (control.TRIPFUN >= 0 && control.TRIPINF >= 0) {
+            binding.tripPointId = iec103PointKey(control.TRIPFUN, control.TRIPINF);
+        }
+        if (control.STOPFUN >= 0 && control.STOPINF >= 0) {
+            binding.stopPointId = iec103PointKey(control.STOPFUN, control.STOPINF);
+        }
+    } else {
+        binding.pointId = static_cast<int>(control.CLOSESEQINNODE);
+        if (control.TRIPSEQINNODE > 0) {
+            binding.tripPointId = static_cast<int>(control.TRIPSEQINNODE);
+        }
+        if (!item.isNull(QStringLiteral("STOPSEQINNODE")) && control.STOPSEQINNODE > 0) {
+            binding.stopPointId = static_cast<int>(control.STOPSEQINNODE);
+        }
+    }
+    return binding;
 }
 
 protocol::DualNetBinding bindingOf(const RTUNITINFO &unit)
@@ -120,42 +161,56 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const QVector<in
     // （用户 2026-11-23「修modebus」）。
     config.timeout = modbusTimeoutConfig(config.kind, config.port.serial.PARAASYNBAUD);
     applyModbusTimeoutKeys(resInfo, &config);
-    const config::ConfigRow<RTUNITINFO> *unit = unitOfPort(snapshot, unitPorts, portIndex);
-    if (unit == nullptr) {
+    const QVector<const config::ConfigRow<RTUNITINFO> *> units =
+        unitsOfPort(snapshot, unitPorts, portIndex);
+    if (units.isEmpty()) {
         return config;
     }
-    config.binding = bindingOf(unit->row);
-    config.commonAddress = static_cast<int>(unit->row.COMMADDR);
-    config.slaveAddress = static_cast<int>(unit->row.COMMADDR);
+    const RTUNITINFO &primary = units.at(0)->row;
+    config.binding = bindingOf(primary);
+    config.commonAddress = static_cast<int>(primary.COMMADDR);
+    config.slaveAddress = static_cast<int>(primary.COMMADDR);
 
-    const qint64 unitId = unit->row.UNITID;
-    const QList<const config::ConfigRow<RTANALOG> *> analogs = config::analogsOfUnit(snapshot, unitId);
-    for (int i = 0; i < analogs.size(); ++i) {
-        const RTANALOG &point = analogs.at(i)->row;
-        config.points.append(pointBindingOf(protocol::RoleAnalog, config.kind, point.POINTID, point.SEQINNODE,
-                                     point.FUN, point.INF, point.YCSIGNALID));
-    }
-    const QList<const config::ConfigRow<RTDIGITAL> *> digitals = config::digitalsOfUnit(snapshot, unitId);
-    for (int i = 0; i < digitals.size(); ++i) {
-        const RTDIGITAL &point = digitals.at(i)->row;
-        config.points.append(pointBindingOf(protocol::RoleDigital, config.kind, point.POINTID, point.SEQINNODE,
-                                     point.FUN, point.INF, point.YXSIGNALID));
-    }
-    // 累计量：RTPOWER 只有 POINTID，没有 SEQINNODE、FUN、INF，各规约都按 POINTID 绑定。
-    const QList<const config::ConfigRow<RTPOWER>*> powers = config::powersOfUnit(snapshot, unitId);
-    for (int i = 0; i < powers.size(); ++i) {
-        const RTPOWER& point = powers.at(i)->row;
-        config.points.append(pointBindingOf(protocol::RolePower, config.kind, point.POINTID,
-                                            point.POINTID, 0, 0, point.YMSIGNALID));
-    }
-    const QList<const config::ConfigRow<RTCONTROL> *> controls = config::controlsOfUnit(snapshot, unitId);
-    for (int i = 0; i < controls.size(); ++i) {
-        const RTCONTROL &control = controls.at(i)->row;
-        ControlBinding binding;
-        binding.ctrlSignalId = control.CTRLSIGNALID;
-        binding.pointId = static_cast<int>(config.kind == PortKind::Iec104 ? control.CLOSEPOINTID
-                                                                           : control.CLOSESEQINNODE);
-        config.controls.append(binding);
+    for (int u = 0; u < units.size(); ++u) {
+        const RTUNITINFO &unit = units.at(u)->row;
+        const qint64 unitId = unit.UNITID;
+        const int unitAddress = static_cast<int>(unit.COMMADDR);
+        const QList<const config::ConfigRow<RTANALOG> *> analogs =
+            config::analogsOfUnit(snapshot, unitId);
+        for (int i = 0; i < analogs.size(); ++i) {
+            const RTANALOG &point = analogs.at(i)->row;
+            PointBinding pb = pointBindingOf(protocol::RoleAnalog, config.kind, point.POINTID,
+                                             point.SEQINNODE, point.FUN, point.INF, point.YCSIGNALID);
+            pb.deviceAddress = unitAddress;
+            config.points.append(pb);
+        }
+        const QList<const config::ConfigRow<RTDIGITAL> *> digitals =
+            config::digitalsOfUnit(snapshot, unitId);
+        for (int i = 0; i < digitals.size(); ++i) {
+            const RTDIGITAL &point = digitals.at(i)->row;
+            PointBinding pb = pointBindingOf(protocol::RoleDigital, config.kind, point.POINTID,
+                                             point.SEQINNODE, point.FUN, point.INF, point.YXSIGNALID);
+            pb.deviceAddress = unitAddress;
+            config.points.append(pb);
+        }
+        // 累计量：Modbus/CAN 用 SEQINNODE（为空时退回 POINTID），IEC 104 按 POINTID 绑定。
+        const QList<const config::ConfigRow<RTPOWER> *> powers =
+            config::powersOfUnit(snapshot, unitId);
+        for (int i = 0; i < powers.size(); ++i) {
+            const config::ConfigRow<RTPOWER> &item = *powers.at(i);
+            const RTPOWER &point = item.row;
+            const qint64 seq =
+                item.isNull(QStringLiteral("SEQINNODE")) ? point.POINTID : point.SEQINNODE;
+            PointBinding pb = pointBindingOf(protocol::RolePower, config.kind, point.POINTID, seq,
+                                             0, 0, point.YMSIGNALID);
+            pb.deviceAddress = unitAddress;
+            config.points.append(pb);
+        }
+        const QList<const config::ConfigRow<RTCONTROL> *> controls =
+            config::controlsOfUnit(snapshot, unitId);
+        for (int i = 0; i < controls.size(); ++i) {
+            config.controls.append(controlBindingOf(*controls.at(i), config.kind, unitAddress));
+        }
     }
     return config;
 }

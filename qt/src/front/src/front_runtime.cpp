@@ -191,6 +191,11 @@ void FrontRuntime::deactivateChannels()
 
 bool FrontRuntime::startChannel(const PortConfig& config)
 {
+    if (config.port.IFOPENED == 0) {
+        logInfo(QStringLiteral("端口 %1 未启用（IFOPENED=0），已跳过")
+                    .arg(static_cast<qlonglong>(config.port.PORTID)));
+        return false;
+    }
     PortChannel* channel = nullptr;
     if (config.kind == PortKind::Iec104) {
         channel = new Iec104PortChannel(config, m_sink, this);
@@ -413,10 +418,11 @@ QString FrontRuntime::reloadPorts(const QVector<PortConfig>& ports)
     for (int i = 0; i < fresh.size(); ++i) {
         startChannel(*next.value(fresh.at(i)));
     }
-    // 起不来过的端口配置没改时再试一次。
+    // 起不来过的已启用端口配置没改时再试一次。
     for (int i = 0; i < plan.unchanged.size(); ++i) {
-        if (channel(plan.unchanged.at(i)) == nullptr) {
-            startChannel(*next.value(plan.unchanged.at(i)));
+        const PortConfig* cfg = next.value(plan.unchanged.at(i));
+        if (channel(plan.unchanged.at(i)) == nullptr && cfg != nullptr && cfg->port.IFOPENED != 0) {
+            startChannel(*cfg);
         }
     }
     m_ports = ports;

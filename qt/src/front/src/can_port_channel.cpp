@@ -185,29 +185,40 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Success);
         return true;
     }
-    if (m_pending.active || m_can->hasOutstanding() || binding.pointId < 0) {
+    const int targetPointId = binding.pointIdForOper(command.OPERTYPE);
+    if (m_pending.active || m_can->hasOutstanding() || targetPointId < 0) {
         reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
         return true;
     }
 
     protocol::CanFrame frame;
-    frame.identifier = static_cast<quint32>(binding.pointId);
+    frame.identifier = static_cast<quint32>(targetPointId);
     frame.extended = portConfig().port.can.extended();
     frame.remote = false;
-    frame.channel = binding.pointId;
+    frame.channel = targetPointId;
     if (isSwitch) {
         frame.role = protocol::RoleCommand;
         frame.dlc = 1;
         frame.data[0] = command.OPERTYPE == arp::scada::oper_type::Close ? 1 : 0;
     } else if (isInt16) {
+        const double value = command.SETTINGVALUE;
+        if (!std::isfinite(value) || value < -32768.0 || value > 32767.0) {
+            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
+            return true;
+        }
         frame.role = protocol::RoleSetpoint;
-        const quint16 raw = static_cast<quint16>(static_cast<qint16>(command.SETTINGVALUE));
+        const quint16 raw = static_cast<quint16>(static_cast<qint16>(qRound(value)));
         frame.dlc = 2;
         frame.data[0] = static_cast<quint8>((raw >> 8) & 0xFF);
         frame.data[1] = static_cast<quint8>(raw & 0xFF);
     } else {
+        const double rawValue = command.SETTINGVALUE;
+        if (!std::isfinite(rawValue) || std::fabs(rawValue) > 3.4028234663852886e38) {
+            reportControl(ctrlSignalId, controlStep, arp::scada::control_result::Rejected);
+            return true;
+        }
         frame.role = protocol::RoleSetpoint;
-        const float value = static_cast<float>(command.SETTINGVALUE);
+        const float value = static_cast<float>(rawValue);
         quint32 bits = 0;
         std::memcpy(&bits, &value, sizeof(bits));
         frame.dlc = 4;
@@ -223,8 +234,10 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
     }
     m_pending.active = true;
     m_pending.ctrlSignalId = ctrlSignalId;
-    m_pending.pointId = binding.pointId;
+    m_pending.pointId = targetPointId;
     m_pending.controlStep = controlStep;
+    m_pending.expectedDlc = frame.dlc;
+    std::memcpy(m_pending.expectedData, frame.data, sizeof(m_pending.expectedData));
     m_pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + portConfig().controlTimeoutMs;
     return true;
 }
@@ -232,6 +245,10 @@ bool CanPortChannel::handleCommand(const ControlBinding& binding, const rtdb::Co
 void CanPortChannel::onControlTimer()
 {
     if (m_pending.active && QDateTime::currentMSecsSinceEpoch() >= m_pending.deadlineMs) {
+        // 遥控已判超时，撤销底层 CAN 会话重发，避免超时后继续下发动作帧。
+        if (m_can != nullptr) {
+            m_can->cancelOutstanding();
+        }
         finishControl(arp::scada::control_result::Timeout);
     }
 }
@@ -254,7 +271,8 @@ void CanPortChannel::onFrame(const protocol::CanFrame& frame)
         return;
     }
     const int id = static_cast<int>(frame.identifier);
-    if (m_pending.active && id == m_pending.pointId) {
+    if (m_pending.active && id == m_pending.pointId && frame.dlc == m_pending.expectedDlc
+        && std::memcmp(frame.data, m_pending.expectedData, m_pending.expectedDlc) == 0) {
         finishControl(arp::scada::control_result::Success);
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();

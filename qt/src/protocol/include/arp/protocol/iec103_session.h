@@ -76,6 +76,8 @@ struct Iec103Frame {
     int dpi;
     int scn;
     int measurand;
+    // 类型 4（ASDU 4）短路位置 SCL，IEEE-754 32 位短浮点；measurand 同步给出取整值以便兼容旧读取。
+    float shortCircuitLocation;
     bool measurandValid;
     bool measurandOverflow;
     bool measurandError;
@@ -104,6 +106,9 @@ public:
     void setCommonAddress(quint8 address);
     quint8 linkAddress() const;
     quint8 commonAddress() const;
+    // CP56/CP32 的时基，缺省 Qt::UTC；国内保护装置多按北京时间填时标，可设 Qt::LocalTime。
+    void setTimeSpec(Qt::TimeSpec timeSpec);
+    Qt::TimeSpec timeSpec() const;
 
     static SessionError buildFixedFrame(quint8 linkAddress, quint8 control, QByteArray* out);
     static SessionError buildVariableFrame(quint8 linkAddress, quint8 control, const QByteArray& asdu, QByteArray* out);
@@ -125,11 +130,15 @@ public:
     SessionError encodeMeasurandI(int fun, int inf, int measurand, bool errorBit, quint8 cot, QByteArray* out);
     SessionError encodeMeasurandRelative(int fun, int inf, int measurand, quint16 relativeTime, quint16 faultNumber,
                                         const QDateTime& time, quint8 cot, QByteArray* out);
+    SessionError encodeMeasurandRelative(int fun, int inf, float shortCircuitLocation,
+                                         quint16 relativeTime, quint16 faultNumber,
+                                         const QDateTime& time, quint8 cot, QByteArray* out);
     SessionError encodeInterrogationEnd(quint8 scn, quint8 cot, QByteArray* out);
 
     SessionError feed(const QByteArray& bytes, int netSide = NetSideNone);
     bool takeFrame(Iec103Frame* out);
     SessionTick onTick(qint64 nowMs) override;
+    void cancelOutstanding() override;
 
 private:
     SessionError requireLink() const;
@@ -147,6 +156,7 @@ private:
     bool m_linkAddressSet;
     bool m_commonAddressSet;
     bool m_fcb;
+    Qt::TimeSpec m_timeSpec;
     QVector<Iec103Frame> m_frames;
     int m_frameHead;  // takeFrame 已取到的位置，不逐个从队首删除
     QByteArray m_rx;

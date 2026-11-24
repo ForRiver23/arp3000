@@ -143,6 +143,7 @@ Iec104Session::Iec104Session(const ProtocolName& name)
     , m_commonAddress(0)
     , m_commonSet(false)
     , m_controlled(false)
+    , m_stopDtPending(false)
     , m_timeSpec(Qt::UTC)
     , m_direction(Iec104Duplex)
     , m_oneWayTimeoutMs(180000)
@@ -408,6 +409,9 @@ SessionError Iec104Session::encodeU(quint8 control, bool activation, qint64 nowM
             if (!m_activityKnown) {
                 touch(nowMs);
             }
+        } else if (control == Iec104StopDtAct && m_recvSinceAck > 0) {
+            // 停发数据前先补 S 帧确认已收 I 帧，避免受控站按 IEC 60870-5-104 等待未确认 I 帧而延迟回 STOPDT CON。
+            queueS(nowMs);
         }
         setLastError(SessionOk);
         return SessionOk;
@@ -687,6 +691,7 @@ SessionError Iec104Session::queueAsdu(const QByteArray& asdu, qint64 nowMs)
 
 void Iec104Session::dropLink(SessionError reason)
 {
+    m_stopDtPending = false;
     m_uWait = false;
     m_uFrame.clear();
     m_pendingI.clear();
@@ -695,6 +700,19 @@ void Iec104Session::dropLink(SessionError reason)
     m_recvSinceAck = 0;
     setLinkState(LinkStateTimeout);
     setLastError(reason);
+}
+
+void Iec104Session::completeStopDtIfReady()
+{
+    if (!m_stopDtPending || !m_pendingI.isEmpty()) {
+        return;
+    }
+    QByteArray reply;
+    if (buildU(Iec104StopDtCon, &reply) == SessionOk) {
+        m_stopDtPending = false;
+        queueFrame(reply);
+        setLinkState(LinkStateStopped);
+    }
 }
 
 void Iec104Session::failLink(qint64 nowMs, SessionError reason)
@@ -743,6 +761,7 @@ void Iec104Session::parseI(const quint8* frame, int size, qint64 nowMs, Iec104Ap
     if (m_recvSinceAck >= m_w) {
         queueS(nowMs);
     }
+    completeStopDtIfReady();
     // ASDU 内容解不开只影响本帧，序号照常前进，后续帧不受连累。
     decodeAsdu(frame, size, apdu);
     if (apdu->error == SessionOk && linkState() != LinkStateUp) {
@@ -794,19 +813,25 @@ void Iec104Session::parseU(quint8 control, qint64 nowMs, Iec104Apdu* apdu)
     QByteArray reply;
     switch (control) {
         case Iec104StartDtCon:
+            // 只在发出过 STARTDT ACT 且在等待确认时切换状态，忽略未请求的 STARTDT CON。
             if (m_uWait && m_uControl == Iec104StartDtAct) {
                 m_uWait = false;
                 m_uFrame.clear();
+                setLinkState(LinkStateUp);
+                flushHeld(nowMs);
+            } else {
+                apdu->error = SessionUnexpected;
             }
-            setLinkState(LinkStateUp);
-            flushHeld(nowMs);
             break;
         case Iec104StopDtCon:
+            // 只在发出过 STOPDT ACT 且在等待确认时切换状态，忽略未请求的 STOPDT CON。
             if (m_uWait && m_uControl == Iec104StopDtAct) {
                 m_uWait = false;
                 m_uFrame.clear();
+                setLinkState(LinkStateStopped);
+            } else {
+                apdu->error = SessionUnexpected;
             }
-            setLinkState(LinkStateStopped);
             break;
         case Iec104TestFrCon:
             if (m_uWait && m_uControl == Iec104TestFrAct) {
@@ -822,19 +847,27 @@ void Iec104Session::parseU(quint8 control, qint64 nowMs, Iec104Apdu* apdu)
             break;
         case Iec104StartDtAct:
             if (m_controlled && buildU(Iec104StartDtCon, &reply) == SessionOk) {
+                m_stopDtPending = false;
                 queueFrame(reply);
                 setLinkState(LinkStateUp);
                 flushHeld(nowMs);
             }
             break;
         case Iec104StopDtAct:
-            if (m_controlled && buildU(Iec104StopDtCon, &reply) == SessionOk) {
-                // 先回已收 I 帧的确认，再回 STOPDT 确认。
+            if (m_controlled) {
+                // 先回已收 I 帧的确认；若有已发未确认的 I 帧，按 IEC 60870-5-104 等全部被确认后再回 STOPDT CON。
                 if (m_recvSinceAck > 0) {
                     queueS(nowMs);
                 }
-                queueFrame(reply);
-                setLinkState(LinkStateStopped);
+                if (m_pendingI.isEmpty()) {
+                    if (buildU(Iec104StopDtCon, &reply) == SessionOk) {
+                        m_stopDtPending = false;
+                        queueFrame(reply);
+                        setLinkState(LinkStateStopped);
+                    }
+                } else {
+                    m_stopDtPending = true;
+                }
             }
             break;
         default:
@@ -879,6 +912,7 @@ void Iec104Session::parseApdu(const quint8* frame, int size, qint64 nowMs)
                 failLink(nowMs, SessionUnexpected);
             } else {
                 ackThrough(apdu.recvSeq);
+                completeStopDtIfReady();
                 flushHeld(nowMs);
             }
         }
@@ -906,7 +940,8 @@ void Iec104Session::feedStandby(const QByteArray& bytes, qint64 nowMs, int netSi
     const int size = m_standbyRx.size();
     int pos = 0;
     while (pos < size) {
-        if (data[pos] != kStartByte || (size - pos >= 2 && data[pos + 1] < kMinLength)) {
+        if (data[pos] != kStartByte
+            || (size - pos >= 2 && (data[pos + 1] < kMinLength || data[pos + 1] > kMaxLength))) {
             ++pos;
             continue;
         }
@@ -914,10 +949,14 @@ void Iec104Session::feedStandby(const QByteArray& bytes, qint64 nowMs, int netSi
             break;
         }
         const int length = data[pos + 1];
-        if (length == 4 && data[pos + 2] == Iec104TestFrCon) {
-            m_standbyWait = false;
+        const bool validU = length == 4 && data[pos + 3] == 0 && data[pos + 4] == 0
+                            && data[pos + 5] == 0;
+        if (validU && data[pos + 2] == Iec104TestFrCon) {
+            if (m_standbyWait) {
+                m_standbyWait = false;
+            }
             m_standbyLastMs = nowMs;
-        } else if (length == 4 && data[pos + 2] == Iec104TestFrAct) {
+        } else if (validU && data[pos + 2] == Iec104TestFrAct) {
             QByteArray reply;
             buildU(Iec104TestFrCon, &reply);
             m_outgoing.append(reply);
@@ -1090,7 +1129,7 @@ void Iec104Session::drainOutgoing(QVector<QByteArray>* frames, QVector<int>* sid
 
 void Iec104Session::flushHeld(qint64 nowMs)
 {
-    if (m_heldAsdu.isEmpty() || linkState() != LinkStateUp) {
+    if (m_heldAsdu.isEmpty() || linkState() != LinkStateUp || m_stopDtPending) {
         return;
     }
     int sent = 0;
@@ -1132,6 +1171,7 @@ bool Iec104Session::failover(qint64 nowMs, QVector<YxFieldWrite>* writes)
     m_standbyKnown = false;
     m_standbyWait = false;
     m_standbyRx.clear();
+    m_stopDtPending = false;
     m_pendingI.clear();
     m_uWait = false;
     m_uFrame.clear();
@@ -1174,6 +1214,18 @@ void Iec104Session::takeOutgoing(QVector<QByteArray>* frames, QVector<int>* side
 bool Iec104Session::hasOutstanding() const
 {
     return m_uWait || !m_pendingI.isEmpty();
+}
+
+void Iec104Session::takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides)
+{
+    if (writes != 0) {
+        *writes = m_pendingWrites;
+    }
+    m_pendingWrites.clear();
+    if (closeSides != 0) {
+        *closeSides = m_closeSides;
+    }
+    m_closeSides.clear();
 }
 
 SessionTick Iec104Session::onTick(qint64 nowMs)

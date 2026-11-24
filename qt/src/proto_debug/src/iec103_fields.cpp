@@ -159,7 +159,12 @@ void writeCp32(W* w, int level, int at) {
 
 void writeMeasurand(W* w, int level, int at, int index) {
     const int word = w->u16le(at);
-    QString text = W::tr("码值 %1").arg(static_cast<qint16>(static_cast<quint16>(word)) >> 3);
+    // 按无符号右移再对 13 位补码做符号扩展，避免有符号右移的实现定义行为。
+    int value = (word >> 3) & 0x1FFF;
+    if ((value & 0x1000) != 0) {
+        value -= 0x2000;
+    }
+    QString text = W::tr("码值 %1").arg(value);
     if ((word & 0x01) != 0) {
         text += W::tr("，OV 溢出");
     }

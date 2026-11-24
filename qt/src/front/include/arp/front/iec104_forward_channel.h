@@ -119,7 +119,7 @@ private:
     static PointState stateOf(const protocol::Iec104SlavePoint& point);
     const ControlBinding* findControl(int pointId) const;
     void writeFrames(QTcpSocket* socket, const QVector<QByteArray>& frames);
-    void answerStationInterrogation(int index);
+    void answerStationInterrogation(int index, quint8 originator = 0);
     void answerRead(int index, const protocol::Iec104SlaveCommand& command);
     void handleEvent(int index, const protocol::Iec104SlaveEvent& event, qint64 now);
     void handleCommand(int index, const protocol::Iec104SlaveCommand& command);

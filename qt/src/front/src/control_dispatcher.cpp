@@ -4,6 +4,8 @@
 #include "arp/front/front_log.h"
 #include "arp/front/port_channel.h"
 
+#include <QtCore/QDateTime>
+
 namespace arp {
 namespace front {
 
@@ -73,6 +75,10 @@ int ControlDispatcher::dispatchedCount() const
 
 void ControlDispatcher::onPoll()
 {
+    // 只有挂了采集端口的前置才消费下行遥控队列；纯转发前置不能截走命令或伪造装置拒绝。
+    if (m_channels.isEmpty()) {
+        return;
+    }
     // 只取遥控下行队列：scada 把通过状态机的阶段写在这里。命令队列是操作员请求，归 scada 取。
     rtdb::CommandValue command;
     while (m_db->popControlDown(&command)) {
@@ -90,11 +96,25 @@ void ControlDispatcher::dispatch(const rtdb::CommandValue& command)
         }
         ++m_dispatched;
         if (!channel->handleCommand(*binding, command)) {
-            logError(QStringLiteral("遥控 %1 的端口不支持该控制类型").arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
+            logError(QStringLiteral("遥控 %1 的端口不支持该控制类型")
+                         .arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
+            rtdb::ControlResult rejected = rtdb::ControlResult();
+            rejected.CTRLSIGNALID = command.CTRLSIGNALID;
+            rejected.controlStep = command.controlStep;
+            rejected.resultCode = arp::scada::control_result::Rejected;
+            rejected.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+            m_db->writeControlResult(rejected);
         }
         return;
     }
-    logError(QStringLiteral("遥控 %1 没有对应的端口，已丢弃").arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
+    logError(QStringLiteral("遥控 %1 没有对应的端口，已拒绝")
+                 .arg(static_cast<qlonglong>(command.CTRLSIGNALID)));
+    rtdb::ControlResult rejected = rtdb::ControlResult();
+    rejected.CTRLSIGNALID = command.CTRLSIGNALID;
+    rejected.controlStep = command.controlStep;
+    rejected.resultCode = arp::scada::control_result::Rejected;
+    rejected.CURRENTTIMETAG = QDateTime::currentMSecsSinceEpoch();
+    m_db->writeControlResult(rejected);
 }
 
 void ControlDispatcher::onControlFinished(qint64 ctrlSignalId, int controlStep, int result)

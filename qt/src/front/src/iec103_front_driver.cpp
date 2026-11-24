@@ -36,6 +36,21 @@ bool Iec103FrontDriver::sendClassPoll(int dataClass)
     return writeEncoded(error, frame);
 }
 
+bool Iec103FrontDriver::sendTimeSync(const QDateTime& time)
+{
+    QByteArray frame;
+    const protocol::SessionError error = iec103()->encodeTimeSync(time, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
+bool Iec103FrontDriver::sendGeneralCommand(int fun, int inf, quint8 dco, quint8 rii)
+{
+    QByteArray frame;
+    const protocol::SessionError error =
+        iec103()->encodeGeneralCommand(fun, inf, dco, rii, nowMs(), &frame);
+    return writeEncoded(error, frame);
+}
+
 protocol::SessionError Iec103FrontDriver::feedSession(const QByteArray& bytes, qint64, int netSide)
 {
     return iec103()->feed(bytes, netSide);

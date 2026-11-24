@@ -25,6 +25,12 @@ qint64 pointKey(protocol::PointRole role, int pointId)
     return (static_cast<qint64>(role) << 32) | static_cast<quint32>(pointId);
 }
 
+qint64 failedPointKey(const PointBinding& point)
+{
+    // 按（角色，信号号）区分失败点，避免同一端口多台从站共用寄存器地址时互相覆盖。
+    return (static_cast<qint64>(point.role) << 48) ^ point.signalId;
+}
+
 QString linkStateName(int state)
 {
     switch (state) {
@@ -247,11 +253,13 @@ bool PortChannel::createTransports(QString* error)
         SerialTransport* serialA = new SerialTransport(this);
         serialA->setDeviceName(m_config.deviceName);
         serialA->setSerialLink(m_config.port.serial);
+        serialA->setReconnectIntervalMs(kReconnectMs);
         m_transports[0] = serialA;
         if (dualRequested()) {
             SerialTransport* serialB = new SerialTransport(this);
             serialB->setDeviceName(m_config.deviceNameB);
             serialB->setSerialLink(m_config.port.serial);
+            serialB->setReconnectIntervalMs(kReconnectMs);
             m_transports[1] = serialB;
         }
         return true;
@@ -433,7 +441,7 @@ void PortChannel::pointReadFailed(const PointBinding& point, const QString& deta
                  name() + QStringLiteral(" 信号 %1 读取失败：%2，只置本点无效")
                               .arg(static_cast<qlonglong>(point.signalId))
                               .arg(detail));
-    const qint64 key = pointKey(point.role, point.pointId);
+    const qint64 key = failedPointKey(point);
     if (m_failedPoints.contains(key)) {
         // 已经置过无效、还没恢复：不每轮重复写断面和队列。
         return;
@@ -444,7 +452,7 @@ void PortChannel::pointReadFailed(const PointBinding& point, const QString& deta
 
 void PortChannel::pointReadOk(const PointBinding& point)
 {
-    if (m_failedPoints.remove(pointKey(point.role, point.pointId)) > 0) {
+    if (m_failedPoints.remove(failedPointKey(point)) > 0) {
         m_logThrottle.remove(point.signalId);
         logInfo(name() + QStringLiteral(" 信号 %1 读取恢复").arg(static_cast<qlonglong>(point.signalId)));
     }
@@ -489,6 +497,12 @@ void PortChannel::applyModbusRead(const protocol::ModbusMessage& message)
         if (m_sink != nullptr) {
             m_sink->writeAnalog(message.signalId, static_cast<double>(message.registers.at(0)), 0,
                                 now);
+        }
+    } else if (message.role == protocol::RolePower && !message.registers.isEmpty()) {
+        pointReadOk(point);
+        if (m_sink != nullptr) {
+            m_sink->writePower(message.signalId, static_cast<double>(message.registers.at(0)), 0,
+                               now);
         }
     }
 }

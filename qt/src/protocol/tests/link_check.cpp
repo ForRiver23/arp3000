@@ -13,9 +13,14 @@
 #include "arp/protocol/can_session.h"
 #include "arp/protocol/iec103_session.h"
 #include "arp/protocol/modbus_rtu_session.h"
+#include "arp/protocol/modbus_tcp_session.h"
 
 #include <QtCore/QByteArray>
+#include <QtCore/QDate>
+#include <QtCore/QDateTime>
+#include <QtCore/QTime>
 
+#include <cmath>
 #include <cstdio>
 
 namespace {
@@ -307,6 +312,132 @@ void testCanBadFlagsResync()
     CHECK(phantom == 0);
 }
 
+// IEC 103 ASDU 4（4 字节 IEEE-754 短浮点 SCL=12.5）、广播地址 0xFF、NACK 不翻 FCB、校验错按 1 字节重同步。
+void testIec103Fixes()
+{
+    Iec103Session session(nameOf("IEC 60870-5-103"));
+    session.setCommPort(serialPort());
+    session.setLinkAddress(1);
+    session.setCommonAddress(1);
+
+    // 手算 ASDU 4（18 字节）：SCL=12.5f (00 00 48 41)，RET=12 (0C 00)，FAN=3 (03 00)，CP32 08:04:05.006 (8E 13 04 08)，CS=7F。
+    session.feed(
+        hex("68 14 14 68 08 01 04 81 01 01 A0 0A 00 00 48 41 0C 00 03 00 8E 13 04 08 7F 16"));
+    Iec103Frame frame;
+    CHECK(session.takeFrame(&frame));
+    CHECK(frame.error == SessionOk && frame.typeId == Iec103MeasurandRelative);
+    CHECK(frame.measurandValid && std::fabs(frame.shortCircuitLocation - 12.5f) < 1e-4f);
+    CHECK(frame.relativeTime == 12 && frame.faultNumber == 3 && frame.hasCp32 && frame.hour == 8
+          && frame.minute == 4 && frame.millisecond == 5006);
+
+    QByteArray encoded;
+    const QDateTime ts(QDate(2026, 11, 9), QTime(8, 4, 5, 6), Qt::UTC);
+    CHECK(session.encodeMeasurandRelative(160, 10, 12.5f, 12, 3, ts, 1, &encoded) == SessionOk);
+    CHECK(encoded
+          == hex("68 14 14 68 08 01 04 81 01 01 A0 0A 00 00 48 41 0C 00 03 00 8E 13 04 08 7F 16"));
+
+    // 广播链路地址 0xFF 不挂重发；普通地址 0x01 收到子站 NACK（功能码 1）时不翻转 FCB。
+    Iec103Session broadcast(nameOf("IEC 60870-5-103"));
+    broadcast.setCommPort(serialPort());
+    broadcast.setLinkAddress(0xFF);
+    broadcast.setCommonAddress(0xFF);
+    CHECK(broadcast.encodeTimeSync(ts, 0, &encoded) == SessionOk);
+    CHECK(!broadcast.hasOutstanding());
+
+    QByteArray poll1;
+    CHECK(session.encodeResetLink(0, &poll1) == SessionOk);
+    session.feed(hex("E5"));
+    CHECK(session.takeFrame(&frame));
+    CHECK(session.encodeClassPoll(2, 10, &poll1) == SessionOk);
+    CHECK(byteAt(poll1, 1) == 0x7B);  // FCB=1
+    // 子站回 NACK（0x01），下一次召唤 FCB 必须仍为 1（0x7B）。
+    session.feed(hex("10 01 01 02 16"));
+    CHECK(session.takeFrame(&frame) && frame.error == SessionOk);
+    QByteArray poll2;
+    CHECK(session.encodeClassPoll(2, 20, &poll2) == SessionOk);
+    CHECK(byteAt(poll2, 1) == 0x7B);
+
+    // 校验错的假变长帧紧接一个合法固定帧（嵌入在假帧体位置内），按 1 字节重同步可找回真帧。
+    Iec103Session resync(nameOf("IEC 60870-5-103"));
+    resync.setCommPort(serialPort());
+    resync.setLinkAddress(1);
+    resync.feed(hex("68 04 04 68 10 0B 01 0C 16 16"));
+    int goodFixed = 0;
+    while (resync.takeFrame(&frame)) {
+        if (frame.kind == Iec103FrameFixed && frame.error == SessionOk && frame.control == 0x0B) {
+            ++goodFixed;
+        }
+    }
+    CHECK(goodFixed == 1);
+}
+
+// Modbus TCP Unit ID 0/255 单播、异常应答功能码核对、RTU 噪声假大长度重同步、cancelOutstanding 停重发。
+void testModbusAndCanFixes()
+{
+    CommPortLink net = serialPort();
+    net.PORTTYPE = 2;
+    net.PORTPROTOCOLID = 502;
+    net.net.PARANETPORT = 502;
+    net.net.PARANETADDR = QString::fromLatin1("caller-supplied");
+
+    ModbusTcpSession tcp(nameOf("Modbus TCP"));
+    tcp.setCommPort(net);
+    TimeoutConfig tc;
+    tc.ackTimeoutMs = 100;
+    tc.retryLimit = 2;
+    tcp.setTimeoutConfig(tc);
+
+    // Unit ID 0 与 255 在 TCP 上均为合法单播并挂等应答。
+    ModbusRequest req0;
+    CHECK(ModbusTcpSession::bindRead(ModbusRtuSession::analogPoint(0, 501),
+                                     ModbusReadHoldingRegisters, 0, 1, &req0)
+          == SessionOk);
+    QByteArray frame;
+    CHECK(tcp.sendRequest(req0, 0, &frame) == SessionOk);
+    CHECK(tcp.hasOutstanding());
+    tcp.cancelOutstanding();
+    CHECK(!tcp.hasOutstanding());
+    CHECK(tcp.onTick(500).sendFrames.isEmpty());
+
+    ModbusRequest req255;
+    CHECK(ModbusTcpSession::bindRead(ModbusRtuSession::analogPoint(0, 502),
+                                     ModbusReadHoldingRegisters, 255, 1, &req255)
+          == SessionOk);
+    CHECK(tcp.sendRequest(req255, 10, &frame) == SessionOk);
+    CHECK(tcp.hasOutstanding());
+    // 异常应答功能码不对（发 FC=3 却回 0x84）：必须判 SessionUnexpected。
+    tcp.feed(frame.left(2) + hex("00 00 00 03 FF 84 02"));
+    ModbusMessage msg;
+    CHECK(tcp.takeMessage(&msg) && msg.error == SessionUnexpected);
+    CHECK(!tcp.hasOutstanding());
+
+    // RTU 噪声假大长度（01 03 C8）后面紧跟合法应答（01 03 02 00 0A 38 43）：不能被 0xC8 卡死。
+    ModbusRtuSession* rtu = newRtuSession();
+    CHECK(rtu->sendRequest(readOne(0, 520), 0, &frame) == SessionOk);
+    rtu->feed(hex("01 03 C8 01 03 02 00 0A 38 43"));
+    CHECK(takeValue(rtu, 520) == 10);
+    // RTU cancelOutstanding 停止后续重发。
+    CHECK(rtu->sendRequest(readOne(1, 521), 100, &frame) == SessionOk);
+    rtu->cancelOutstanding();
+    CHECK(!rtu->hasOutstanding());
+    CHECK(rtu->onTick(500).sendFrames.isEmpty());
+    delete rtu;
+
+    // CAN cancelOutstanding 停止后续重发。
+    CanSession can(nameOf("CAN"));
+    can.setCommPort(serialPort());
+    can.setTimeoutConfig(tc);
+    CanFrame cf;
+    cf.identifier = 0x123;
+    cf.dlc = 1;
+    cf.data[0] = 1;
+    CHECK(can.encode(cf, 0, true, &frame) == SessionOk);
+    CHECK(can.hasOutstanding());
+    can.cancelOutstanding();
+    CHECK(!can.hasOutstanding());
+    CHECK(can.onTick(500).sendFrames.isEmpty());
+}
+
 }  // namespace
 
 int main(int argc, char* argv[])
@@ -327,6 +458,8 @@ int main(int argc, char* argv[])
     testRtuWriteEcho();
     testCanRemoteNotReply();
     testCanBadFlagsResync();
+    testIec103Fixes();
+    testModbusAndCanFixes();
     if (g_fails != 0) {
         std::fprintf(stderr, "%s: %d check(s) failed\n", kProgram, g_fails);
         return 1;

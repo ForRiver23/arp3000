@@ -15,6 +15,15 @@ class ModbusTcpSession : public Session {
 public:
     explicit ModbusTcpSession(const ProtocolName& name);
 
+    static SessionError bindRead(const ModbusPoint& point, ModbusFunction function, quint8 unitId,
+                                 quint16 quantity, ModbusRequest* req);
+    static SessionError bindWriteCoils(const ModbusPoint& point, ModbusFunction function,
+                                       quint8 unitId, const QVector<quint8>& coils,
+                                       ModbusRequest* req);
+    static SessionError bindWriteRegisters(const ModbusPoint& point, ModbusFunction function,
+                                           quint8 unitId, const QVector<quint16>& registers,
+                                           ModbusRequest* req);
+
     static SessionError encodeRequest(const ModbusRequest& request, quint16 transactionId, QByteArray* out);
     static SessionError encodeResponse(const ModbusMessage& message, quint16 transactionId, QByteArray* out);
     static SessionError decodeFrame(const QByteArray& frame, bool asResponse, int expectQuantity, ModbusMessage* out);
@@ -24,6 +33,7 @@ public:
     bool takeMessage(ModbusMessage* out);
     SessionTick onTick(qint64 nowMs) override;
     SessionTick notePathDown(int netSide, qint64 nowMs) override;
+    void cancelOutstanding() override;
     quint16 nextTransactionId() const;
 
 private:
@@ -53,6 +63,7 @@ private:
     };
 
     void stamp(ModbusMessage* message) const;
+    bool echoMatches(const ModbusMessage& message) const;
 
     Pending m_pending;
     quint16 m_nextTransaction;

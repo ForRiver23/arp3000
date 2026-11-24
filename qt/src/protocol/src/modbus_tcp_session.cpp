@@ -26,6 +26,26 @@ ModbusTcpSession::ModbusTcpSession(const ProtocolName& name)
 {
 }
 
+SessionError ModbusTcpSession::bindRead(const ModbusPoint& point, ModbusFunction function,
+                                        quint8 unitId, quint16 quantity, ModbusRequest* request)
+{
+    return modbusBindRead(point, function, unitId, quantity, request, true);
+}
+
+SessionError ModbusTcpSession::bindWriteCoils(const ModbusPoint& point, ModbusFunction function,
+                                              quint8 unitId, const QVector<quint8>& coils,
+                                              ModbusRequest* request)
+{
+    return modbusBindWriteCoils(point, function, unitId, coils, request, true);
+}
+
+SessionError ModbusTcpSession::bindWriteRegisters(const ModbusPoint& point, ModbusFunction function,
+                                                  quint8 unitId, const QVector<quint16>& registers,
+                                                  ModbusRequest* request)
+{
+    return modbusBindWriteRegisters(point, function, unitId, registers, request, true);
+}
+
 SessionError ModbusTcpSession::encodeRequest(const ModbusRequest& request, quint16 transactionId, QByteArray* out)
 {
     return modbusEncodeTcpRequest(request, transactionId, out);
@@ -63,6 +83,21 @@ void ModbusTcpSession::stamp(ModbusMessage* message) const
     }
 }
 
+bool ModbusTcpSession::echoMatches(const ModbusMessage& message) const
+{
+    if (message.exception || !message.hasAddress) {
+        return true;
+    }
+    if (message.channel != m_pending.channel) {
+        return false;
+    }
+    if (message.function == ModbusWriteMultipleCoils
+        || message.function == ModbusWriteMultipleRegisters) {
+        return message.quantity == m_pending.quantity;
+    }
+    return true;
+}
+
 SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 nowMs, QByteArray* out)
 {
     if (out == 0) {
@@ -85,20 +120,21 @@ SessionError ModbusTcpSession::sendRequest(const ModbusRequest& request, qint64 
     }
     m_nextTransaction = static_cast<quint16>(m_nextTransaction == 65535 ? 1 : m_nextTransaction + 1);
     *out = frame;
-    if (request.slaveAddress != 0) {
-        armRetransmit(frame, nowMs);
-        m_pending.active = true;
-        m_pending.transactionId = transactionId;
-        m_pending.slave = request.slaveAddress;
-        m_pending.function = request.function;
-        m_pending.channel = request.channel;
-        m_pending.quantity = request.quantity;
-        m_pending.role = request.role;
-        m_pending.signalId = request.signalId;
-        m_pending.channelType = request.channelType;
-        if (linkState() != LinkStateUp) {
-            setLinkState(LinkStateOpening);
-        }
+    // 上一次请求残留的半帧不得拼到新请求的应答前。
+    m_rx.clear();
+    // Modbus TCP 没有串行广播概念，Unit ID 0 和 255（0xFF）都是合法单播地址，均应等待应答。
+    armRetransmit(frame, nowMs);
+    m_pending.active = true;
+    m_pending.transactionId = transactionId;
+    m_pending.slave = request.slaveAddress;
+    m_pending.function = request.function;
+    m_pending.channel = request.channel;
+    m_pending.quantity = request.quantity;
+    m_pending.role = request.role;
+    m_pending.signalId = request.signalId;
+    m_pending.channelType = request.channelType;
+    if (linkState() != LinkStateUp) {
+        setLinkState(LinkStateOpening);
     }
     setLastError(SessionOk);
     return SessionOk;
@@ -149,7 +185,10 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         }
         if (error == SessionOk && message.slaveAddress != m_pending.slave) {
             message.error = SessionUnexpected;
-        } else if (error == SessionOk && !message.exception && message.function != m_pending.function) {
+        } else if (error == SessionOk && message.function != m_pending.function) {
+            // 无论正常应答还是异常应答，功能码都必须与请求一致。
+            message.error = SessionUnexpected;
+        } else if (error == SessionOk && !echoMatches(message)) {
             message.error = SessionUnexpected;
         }
         // 事务号对上就是本请求的应答。内容不对（字节数为 0、与请求的数量不符、单元标识或功能码不对）时，
@@ -213,6 +252,13 @@ SessionTick ModbusTcpSession::notePathDown(int netSide, qint64 nowMs)
         m_pending.active = false;
     }
     return tick;
+}
+
+void ModbusTcpSession::cancelOutstanding()
+{
+    m_pending.active = false;
+    m_rx.clear();
+    clearRetransmit();
 }
 
 }  // namespace protocol

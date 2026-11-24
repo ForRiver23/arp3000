@@ -16,6 +16,7 @@
 #include "arp/front/rtdb_sink.h"
 #include "arp/protocol/iec103_session.h"
 #include "arp/rtdb/rtdb_mng.h"
+#include "arp/scada/records.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
@@ -23,6 +24,7 @@
 #include <QtCore/QEventLoop>
 #include <QtCore/QVector>
 
+#include <cmath>
 #include <functional>
 
 namespace {
@@ -36,6 +38,10 @@ const qint64 kDigitalOn = 4301;
 const qint64 kDigitalUnsure = 4302;
 const qint64 kDigitalEvent = 4303;
 const qint64 kAnalogBase = 5301;
+const qint64 kSclAnalog = 5310;
+const qint64 kControlSignal = 7301;
+const int kControlInf = 20;
+const int kSclInf = 10;
 const int kMeasurandInf = 148;
 
 bool pumpUntil(const std::function<bool()>& done, int timeoutMs)
@@ -163,6 +169,16 @@ private:
             m_class1.append(interrogationEndAsdu());
             return fixed(arp::protocol::Iec103SecAck);
         }
+        if (frame.functionCode == arp::protocol::Iec103FcUserData
+            && frame.typeId == arp::protocol::Iec103GeneralCommand) {
+            // 一般命令：合闸（dco=2）回 COT 20 肯定认可，分闸（dco=1）回 COT 21 否定认可。
+            const quint8 cot = frame.dpi == 2 ? 20 : 21;
+            QByteArray asdu = digitalAsdu(frame.inf, static_cast<quint8>(frame.dpi), cot,
+                                          QTime::currentTime());
+            asdu[11] = static_cast<char>(frame.sinOrRii);
+            m_class1.append(asdu);
+            return fixed(arp::protocol::Iec103SecAck);
+        }
         if (frame.functionCode == arp::protocol::Iec103FcClass1) {
             if (m_class1.isEmpty()) {
                 return fixed(arp::protocol::Iec103SecNoData);
@@ -231,6 +247,13 @@ arp::front::PortConfig portConfig()
                                                         arp::front::PortKind::Iec103, 0, 0, kFun,
                                                         kMeasurandInf + i, kAnalogBase + i));
     }
+    config.points.append(arp::front::pointBindingOf(arp::protocol::RoleAnalog,
+                                                    arp::front::PortKind::Iec103, 0, 0, kFun,
+                                                    kSclInf, kSclAnalog));
+    arp::front::ControlBinding ctrl;
+    ctrl.ctrlSignalId = kControlSignal;
+    ctrl.pointId = arp::front::iec103PointKey(kFun, kControlInf);
+    config.controls.append(ctrl);
     return config;
 }
 
@@ -294,6 +317,53 @@ bool checkPeriodicInterrogation(const StrictSecondary& peer)
     return true;
 }
 
+// 一般命令（ASDU 20）合闸肯定认可（COT 20）与分闸否定认可（COT 21），以及 ASDU 4 浮点短路位置写入遥测。
+bool checkCommandAndScl(StrictSecondary* peer, arp::front::Iec103PortChannel* channel)
+{
+    int result = -1;
+    const QMetaObject::Connection conn = QObject::connect(
+        channel, &arp::front::PortChannel::controlFinished,
+        [&result](qint64, int, int value) { result = value; });
+    arp::rtdb::CommandValue cmd = arp::rtdb::CommandValue();
+    cmd.CTRLSIGNALID = kControlSignal;
+    cmd.CONTROLTYPE = arp::scada::control_type::DoublePoint;
+    cmd.OPERTYPE = arp::scada::oper_type::Close;
+    cmd.controlStep = arp::scada::control_phase::Executing;
+    if (!channel->handleCommand(*channel->findControl(kControlSignal), cmd)
+        || !pumpUntil([&result]() { return result >= 0; }, kWaitMs)
+        || result != arp::scada::control_result::Success) {
+        QObject::disconnect(conn);
+        return fail(QStringLiteral("IEC 103 一般命令合闸未得到 COT 20 肯定确认，结果 %1").arg(result));
+    }
+    result = -1;
+    cmd.OPERTYPE = arp::scada::oper_type::Trip;
+    if (!channel->handleCommand(*channel->findControl(kControlSignal), cmd)
+        || !pumpUntil([&result]() { return result >= 0; }, kWaitMs)
+        || result != arp::scada::control_result::Rejected) {
+        QObject::disconnect(conn);
+        return fail(QStringLiteral("IEC 103 一般命令分闸未得到 COT 21 否定确认，结果 %1").arg(result));
+    }
+    QObject::disconnect(conn);
+
+    // 注入 ASDU 4（SCL=12.5f）：写入 kSclAnalog。
+    const char sclBytes[] = {4, static_cast<char>(0x81), 1, static_cast<char>(kAddress),
+                             static_cast<char>(kFun), static_cast<char>(kSclInf),
+                             0x00, 0x00, 0x48, 0x41, 0x0C, 0x00, 0x03, 0x00,
+                             static_cast<char>(0x8E), 0x13, 0x04, 0x08};
+    peer->queueEvent(QByteArray(sclBytes, sizeof(sclBytes)));
+    const bool sclOk = pumpUntil([]() {
+        arp::rtdb::AnalogValue a = arp::rtdb::AnalogValue();
+        return arp::rtdb::RtdbMng::instance().readYc(kSclAnalog, &a)
+               && std::fabs(a.REALVALUE - 12.5) < 1e-3 && a.STATUS == 0;
+    }, kWaitMs);
+    if (!sclOk) {
+        return fail(QStringLiteral("IEC 103 ASDU 4 短浮点 SCL 未正确写入遥测"));
+    }
+    arp::front::writeStdout(
+        QStringLiteral("iec103 link: general command (COT 20/21) and ASDU 4 float SCL ok\n"));
+    return true;
+}
+
 bool runCheck()
 {
     arp::rtdb::Capacity capacity;
@@ -302,6 +372,7 @@ bool runCheck()
     capacity.ycQueue = 64;
     capacity.yxQueue = 64;
     capacity.soeQueue = 64;
+    capacity.controlResultQueue = 64;
     if (arp::rtdb::RtdbMng::instance().open(capacity) != arp::rtdb::kOk) {
         return fail(QStringLiteral("无法在进程内建实时库"));
     }
@@ -324,7 +395,8 @@ bool runCheck()
     if (!channel.start(&error)) {
         return fail(error);
     }
-    const bool ok = checkInterrogationAndMeasurands() && checkEvent(&peer) && checkPeriodicInterrogation(peer);
+    const bool ok = checkInterrogationAndMeasurands() && checkEvent(&peer)
+                    && checkCommandAndScl(&peer, &channel) && checkPeriodicInterrogation(peer);
     channel.stop();
     if (ok && peer.duplicates() != 0) {
         return fail(QStringLiteral("子站收到 %1 个 FCB 没有翻转的重复帧").arg(peer.duplicates()));

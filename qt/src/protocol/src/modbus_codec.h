@@ -6,9 +6,15 @@
 namespace arp {
 namespace protocol {
 
-SessionError modbusBindRead(const ModbusPoint& point, ModbusFunction function, quint8 slave, quint16 quantity, ModbusRequest* request);
-SessionError modbusBindWriteCoils(const ModbusPoint& point, ModbusFunction function, quint8 slave, const QVector<quint8>& coils, ModbusRequest* request);
-SessionError modbusBindWriteRegisters(const ModbusPoint& point, ModbusFunction function, quint8 slave, const QVector<quint16>& registers, ModbusRequest* request);
+SessionError modbusBindRead(const ModbusPoint& point, ModbusFunction function, quint8 slave,
+                            quint16 quantity, ModbusRequest* request,
+                            bool allowExtendedUnitId = false);
+SessionError modbusBindWriteCoils(const ModbusPoint& point, ModbusFunction function, quint8 slave,
+                                  const QVector<quint8>& coils, ModbusRequest* request,
+                                  bool allowExtendedUnitId = false);
+SessionError modbusBindWriteRegisters(const ModbusPoint& point, ModbusFunction function,
+                                      quint8 slave, const QVector<quint16>& registers,
+                                      ModbusRequest* request, bool allowExtendedUnitId = false);
 
 SessionError modbusEncodeRtuRequest(const ModbusRequest& request, QByteArray* out);
 SessionError modbusEncodeRtuResponse(const ModbusMessage& message, QByteArray* out);

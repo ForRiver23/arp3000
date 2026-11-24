@@ -11,6 +11,8 @@ namespace protocol {
 
 namespace {
 
+const int kMaxRtuRxBytes = 512;
+
 ModbusPoint makePoint(PointRole role, int channel, int channelType, qint64 signalId)
 {
     ModbusPoint point;
@@ -19,6 +21,14 @@ ModbusPoint makePoint(PointRole role, int channel, int channelType, qint64 signa
     point.channelType = channelType;
     point.signalId = signalId;
     return point;
+}
+
+int expectedReadByteCount(int function, quint16 quantity)
+{
+    if (function == ModbusReadCoils || function == ModbusReadDiscreteInputs) {
+        return (static_cast<int>(quantity) + 7) / 8;
+    }
+    return static_cast<int>(quantity) * 2;
 }
 
 }  // namespace
@@ -220,6 +230,42 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes)
             continue;
         }
         if (size - pos < need) {
+            // 噪声里的假帧头（从站+读功能码+很大的字节数）会卡住收帧：若字节数与请求不符，且后面
+            // 已经存在 CRC 校验通过的应答帧，则跳过当前噪声字节继续同步，不阻塞在半帧上。
+            if (functionByte == static_cast<quint8>(m_pending.function)
+                && functionByte <= ModbusReadInputRegisters
+                && data[pos + 2] != expectedReadByteCount(m_pending.function, m_pending.quantity)) {
+                bool foundLater = false;
+                for (int k = pos + 1; k + 5 <= size; ++k) {
+                    if (data[k] != m_pending.slave) {
+                        continue;
+                    }
+                    const quint8 kFn = data[k + 1];
+                    const quint8 kBase = static_cast<quint8>(kFn & 0x7F);
+                    int kNeed = -1;
+                    if ((kFn & 0x80) != 0 && kBase == static_cast<quint8>(m_pending.function)) {
+                        kNeed = 5;
+                    } else if (kFn == static_cast<quint8>(m_pending.function)) {
+                        if (kFn <= ModbusReadInputRegisters) {
+                            kNeed = 5 + data[k + 2];
+                        } else {
+                            kNeed = 8;
+                        }
+                    }
+                    if (kNeed >= 5 && kNeed <= 256 && size - k >= kNeed) {
+                        ModbusMessage probe;
+                        if (decodeFrame(m_rx.mid(k, kNeed), true, m_pending.quantity, &probe)
+                            != SessionBadChecksum) {
+                            foundLater = true;
+                            break;
+                        }
+                    }
+                }
+                if (foundLater) {
+                    ++pos;
+                    continue;
+                }
+            }
             break;
         }
         ModbusMessage message;
@@ -248,6 +294,9 @@ SessionError ModbusRtuSession::feed(const QByteArray& bytes)
         break;
     }
     consumeFront(&m_rx, pos);
+    if (m_rx.size() > kMaxRtuRxBytes) {
+        m_rx.remove(0, m_rx.size() - 256);
+    }
     setLastError(status);
     return status;
 }
@@ -267,6 +316,15 @@ SessionTick ModbusRtuSession::onTick(qint64 nowMs)
         m_pending.active = false;
     }
     return tick;
+}
+
+void ModbusRtuSession::cancelOutstanding()
+{
+    m_pending.active = false;
+    m_drain = false;
+    m_drainUntilMs = 0;
+    m_rx.clear();
+    clearRetransmit();
 }
 
 }  // namespace protocol

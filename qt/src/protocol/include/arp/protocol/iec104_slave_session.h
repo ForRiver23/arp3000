@@ -52,6 +52,9 @@ struct Iec104SlaveCommand {
     float realValue;         // 短浮点遥设
     bool hasReal;
     bool deactivate;         // 传送原因为 8（撤销），回复用 9（撤销确认）
+    quint8 originator;       // 主站报文的源发站地址（OA）
+    bool hasTime;            // 带时标命令的 CP56Time2a 是否合法
+    bool timeInvalid;        // 带时标命令的 CP56Time2a 是否置了 IV 或字段非法
     QByteArray asdu;         // 收到的原始 ASDU，确认和否定都按它镜像回送，只改传送原因
 
     Iec104SlaveCommand();
@@ -105,14 +108,16 @@ public:
     SessionError onTick(qint64 nowMs, QVector<QByteArray>* out);
 
     // 总召唤的应答：确认（COT 7）、points 全部（站召唤 COT 20，组召唤 COT 21..36）、
-    // 结束（COT 10）。
+    // 结束（COT 10）。originator 填对应主站请求的源发站地址（缺省 0）。
     SessionError answerGeneralInterrogation(quint8 qoi, const QVector<Iec104SlavePoint>& points, qint64 nowMs,
-                                            QVector<QByteArray>* out);
+                                            QVector<QByteArray>* out, quint8 originator = 0);
     // 计数量召唤的应答：确认、counters（COT 37..41）、结束。
     SessionError answerCounterInterrogation(quint8 qcc, const QVector<Iec104SlavePoint>& counters,
-                                            qint64 nowMs, QVector<QByteArray>* out);
+                                            qint64 nowMs, QVector<QByteArray>* out,
+                                            quint8 originator = 0);
     // 读命令的应答：该点的当前值，COT 5。
-    SessionError answerRead(const Iec104SlavePoint& point, qint64 nowMs, QVector<QByteArray>* out);
+    SessionError answerRead(const Iec104SlavePoint& point, qint64 nowMs, QVector<QByteArray>* out,
+                            quint8 originator = 0);
     // 变化上送，COT 3。hasTime 的点用带时标的类型。
     SessionError sendChange(const Iec104SlavePoint& point, qint64 nowMs, QVector<QByteArray>* out);
     // 一批变化合并上送（同类型合成多信息体 ASDU），COT 3。
@@ -140,8 +145,10 @@ public:
 private:
     void handleInformation(const Iec104Apdu& apdu, qint64 nowMs);
     void mirror(const QByteArray& asdu, quint8 cause, bool negative, qint64 nowMs);
-    SessionError queuePoints(const QVector<Iec104SlavePoint>& points, quint8 cot, qint64 nowMs);
-    SessionError queueActivation(int typeId, quint8 qualifier, quint8 cot, qint64 nowMs);
+    SessionError queuePoints(const QVector<Iec104SlavePoint>& points, quint8 cot, qint64 nowMs,
+                             quint8 originator = 0);
+    SessionError queueActivation(int typeId, quint8 qualifier, quint8 cot, qint64 nowMs,
+                                 quint8 originator = 0);
     SessionError commandReply(const Iec104SlaveCommand& command, quint8 cot, qint64 nowMs,
                               QVector<QByteArray>* out);
     void appendOutgoing(QVector<QByteArray>* out);

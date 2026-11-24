@@ -172,6 +172,7 @@ public:
     SessionTick onTick(qint64 nowMs) override;
     SessionTick notePathDown(int netSide, qint64 nowMs) override;
     bool hasOutstanding() const override;
+    void takeImmediateActions(QVector<YxFieldWrite>* writes, QVector<int>* closeSides) override;
 
 private:
     struct PendingI {
@@ -199,6 +200,7 @@ private:
     void failLink(qint64 nowMs, SessionError reason);
     void dropLink(SessionError reason);
     void flushHeld(qint64 nowMs);
+    void completeStopDtIfReady();
     bool switchingDual() const;
     void feedStandby(const QByteArray& bytes, qint64 nowMs, int netSide);
     void superviseStandby(qint64 nowMs);
@@ -209,6 +211,7 @@ private:
     quint16 m_commonAddress;
     bool m_commonSet;
     bool m_controlled;
+    bool m_stopDtPending;
     Qt::TimeSpec m_timeSpec;
     Iec104Direction m_direction;
     int m_oneWayTimeoutMs;

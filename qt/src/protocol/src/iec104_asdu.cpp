@@ -421,9 +421,10 @@ SessionError appendIec104Element(int typeId, const Iec104Object& object, Qt::Tim
 }
 
 Iec104AsduBuilder::Iec104AsduBuilder(int typeId, quint8 cot, quint16 commonAddress, bool sequence,
-                                     Qt::TimeSpec timeSpec)
+                                     Qt::TimeSpec timeSpec, quint8 originator)
     : m_typeId(typeId)
     , m_cot(cot)
+    , m_originator(originator)
     , m_commonAddress(commonAddress)
     , m_sequence(sequence)
     , m_timeSpec(timeSpec)
@@ -437,6 +438,10 @@ bool Iec104AsduBuilder::fits(const Iec104Object& object) const
 {
     const int element = iec104ElementSize(m_typeId);
     if (element < 0 || m_count >= kIec104MaxObjects || object.pointId > 0xFFFFFFu) {
+        return false;
+    }
+    // IEC 60870-5-101/104 规定带 CP56Time2a 时标的 ASDU 只能用 SQ=0，不得压缩地址。
+    if (m_sequence && iec104HasCp56(m_typeId)) {
         return false;
     }
     if (m_sequence && m_count > 0 && object.pointId != ((m_lastPoint + 1) & 0xFFFFFFu)) {
@@ -481,7 +486,7 @@ QByteArray Iec104AsduBuilder::asdu() const
     appendByte(&out, static_cast<quint8>(m_typeId));
     appendByte(&out, static_cast<quint8>((m_sequence ? 0x80 : 0x00) | (m_count & 0x7F)));
     appendByte(&out, m_cot);
-    appendByte(&out, 0);
+    appendByte(&out, m_originator);
     appendU16le(&out, m_commonAddress);
     out.append(m_body);
     return out;

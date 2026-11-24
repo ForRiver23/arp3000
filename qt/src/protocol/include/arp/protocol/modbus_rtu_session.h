@@ -38,6 +38,7 @@ public:
     bool takeMessage(ModbusMessage* out);
     SessionTick onTick(qint64 nowMs) override;
     bool hasOutstanding() const override;
+    void cancelOutstanding() override;
 
 private:
     struct Pending {

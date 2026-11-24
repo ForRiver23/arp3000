@@ -30,7 +30,9 @@ struct PointBinding {
     protocol::PointRole role;  // RoleDigital 为遥信，RoleAnalog 为遥测
     int pointId;               // IEC 104 为信息体地址 POINTID；Modbus 为通道号 SEQINNODE
     qint64 signalId;           // 遥信为 YXSIGNALID，遥测为 YCSIGNALID
-    bool soeTransfer;          // 遥信是否转发 SOE（转发表 YXSOETRANSFER 为真），只对遥信有效
+    // 所属装置通讯地址（RTUNITINFO.COMMADDR）。小于 0 表示沿用端口级的 slaveAddress / commonAddress。
+    int deviceAddress;
+    bool soeTransfer;  // 遥信是否转发 SOE（转发表 YXSOETRANSFER 为真），只对遥信有效
     // 以下三项只对调度转发的遥测有效。
     AnalogForm analogForm;
     double fullScale;    // 归一化的满度值（工程量）：满度值对应满码值；不大于 0 表示没有配置
@@ -40,6 +42,7 @@ struct PointBinding {
         : role(protocol::RoleNone),
           pointId(0),
           signalId(0),
+          deviceAddress(-1),
           soeTransfer(false),
           analogForm(AnalogForm::ShortFloat),
           fullScale(0.0),
@@ -135,11 +138,31 @@ inline protocol::TimeoutConfig modbusTimeoutConfig(PortKind kind, int baud)
 }
 
 // 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
+// pointId 为合闸/缺省点号；tripPointId、stopPointId 小于 0 表示与 pointId 相同；
+// deviceAddress 小于 0 表示沿用端口级的 slaveAddress / commonAddress。
 struct ControlBinding {
     qint64 ctrlSignalId;
     int pointId;
+    int tripPointId;
+    int stopPointId;
+    int deviceAddress;
 
-    ControlBinding() : ctrlSignalId(0), pointId(0) {}
+    ControlBinding()
+        : ctrlSignalId(0), pointId(0), tripPointId(-1), stopPointId(-1), deviceAddress(-1)
+    {
+    }
+
+    // 按操作类型（scada::oper_type：Trip=0、Close=1、Stop=2）选取对应点号。
+    int pointIdForOper(qint64 operType) const
+    {
+        if (operType == 0 && tripPointId >= 0) {
+            return tripPointId;
+        }
+        if (operType == 2 && stopPointId >= 0) {
+            return stopPointId;
+        }
+        return pointId;
+    }
 };
 
 // 一个端口的全部配置。port 是 CFGCOMMPORT 的一行，binding 是 RTUNITINFO 的双网列。

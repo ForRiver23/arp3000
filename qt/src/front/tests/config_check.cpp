@@ -251,6 +251,71 @@ bool checkResInfo(const QString &dbIni, const QString &dir)
     return true;
 }
 
+// 同一端口挂多台 RTUNITINFO（例如 RS485 总线挂多个从站）以及遥控 TRIP/STOP 独立点号装载。
+bool checkMultiUnitPort(const QString &dbIni)
+{
+    QString error;
+    arp::db::Database db;
+    if (!db.loadFromIni(dbIni, &error) || !db.open(&error)) {
+        return fail("多装置测试打开临时库失败");
+    }
+    const char *const sql[] = {
+        "INSERT INTO \"RTUNITINFO\" (\"UNITID\", \"UNITNAME\", \"SITEID\", \"UNITMODELID\", "
+        "\"UNITOPERPROP\", \"RETURNTYPE\", \"PORTLOGICID\", \"DOUBLENET\", \"COMMADDR\") "
+        "VALUES (3, '合成从站9', 1, 1, 0, 0, 102, 0, 9)",
+        "INSERT INTO \"RTANALOG\" (\"YCSIGNALID\", \"YCSIGNALNAME\", \"SITEID\", \"BAYID\", "
+        "\"PROPERTY\", \"SIGNALGRADE\", \"TYPE\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", "
+        "\"POINTID\", \"ALARMAVAILBLE\", \"ALARMTOP\", \"ALARMTOPDEATH\", \"ALARMBOTTOM\", "
+        "\"ALARMBOTTOMDEATH\", \"ALARMGRADE\", \"ALARMHITOP\", \"ALARMHITOPDEATH\", "
+        "\"ALARMLOWBOTTOM\", \"ALARMLOWBOTTOMDEATH\", \"ALARMCHANGEVALUE\", \"PTORCT\", "
+        "\"TIMESPARA\", \"ADDPARA\", \"SIGUNITNAMEID\", \"SENSITY\", \"CALCID\", \"STOREMODE\", "
+        "\"LINKCTRLID\", \"SCALE\", \"SCOPE\", \"YCMAXVALUE\", \"REALVALUE\", \"SEQINNODE\") "
+        "VALUES (5009, '从站9遥测', 1, 1, 0, 0, 0, 1, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "
+        "0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0.0, 2)",
+        "INSERT INTO \"RTCONTROL\" (\"CTRLSIGNALID\", \"CTRLSIGNALNAME\", \"SITEID\", \"BAYID\", "
+        "\"EQUIPID\", \"NODEALIAID\", \"UNITID\", \"UNITMODELID\", \"CLOSEPOINTID\", "
+        "\"TRIPPOINTID\", \"STOPPOINTID\", \"CONTROLTYPE\", \"CONDITIONEXPID\", "
+        "\"CLOSESEQINNODE\", \"TRIPSEQINNODE\", \"STOPSEQINNODE\", \"NEEDCHECKSTATE\", "
+        "\"NEEDWFCHECK\", \"YKALLOWSTOP\") VALUES (7009, '从站9遥控', 1, 1, 1, 1, 3, 1, 0, 0, 0, "
+        "2, 0, 10, 11, 12, 0, 0, 1)"
+    };
+    for (std::size_t i = 0; i < sizeof(sql) / sizeof(sql[0]); ++i) {
+        if (!db.exec(QString::fromUtf8(sql[i]), &error)) {
+            return fail("多装置测试写入第二台装置失败");
+        }
+    }
+    db.close();
+    arp::front::ConfigPortSource source(dbIni);
+    QVector<arp::front::PortConfig> ports;
+    if (!source.load(&ports, &error)) {
+        return fail("多装置测试装载端口失败");
+    }
+    const arp::front::PortConfig *modbus = portById(ports, 2);
+    if (modbus == nullptr || modbus->points.size() != 3 || modbus->controls.size() != 2) {
+        return fail("同一端口挂两台装置时应装载全部装置的点和遥控");
+    }
+    bool foundSlave9Point = false;
+    for (int i = 0; i < modbus->points.size(); ++i) {
+        const arp::front::PointBinding &p = modbus->points.at(i);
+        if (p.signalId == 5009 && p.deviceAddress == 9 && p.pointId == 2) {
+            foundSlave9Point = true;
+        }
+    }
+    bool foundSlave9Ctrl = false;
+    for (int i = 0; i < modbus->controls.size(); ++i) {
+        const arp::front::ControlBinding &c = modbus->controls.at(i);
+        if (c.ctrlSignalId == 7009 && c.deviceAddress == 9 && c.pointIdForOper(1) == 10
+            && c.pointIdForOper(0) == 11 && c.pointIdForOper(2) == 12) {
+            foundSlave9Ctrl = true;
+        }
+    }
+    if (!foundSlave9Point || !foundSlave9Ctrl) {
+        return fail("第二台装置的 COMMADDR 或 CLOSE/TRIP/STOP 点号绑定不对");
+    }
+    std::printf("multi-unit: port 2 loaded both slave 1 and slave 9 with close/trip/stop IDs\n");
+    return true;
+}
+
 bool runCheck(const QString &driverPath, const QString &schemaPath, const QString &fixturePath)
 {
     QTemporaryDir tempDir;
@@ -295,7 +360,8 @@ bool runCheck(const QString &driverPath, const QString &schemaPath, const QStrin
         return false;
     }
     db.close();
-    return checkPorts(ports, seconds * 1000) && checkResInfo(iniPath, tempDir.path());
+    return checkPorts(ports, seconds * 1000) && checkResInfo(iniPath, tempDir.path())
+           && checkMultiUnitPort(iniPath);
 }
 
 }  // namespace

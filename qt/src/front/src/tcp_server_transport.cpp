@@ -76,14 +76,18 @@ void TcpServerTransport::onNewConnection()
 {
     while (m_server->hasPendingConnections()) {
         QTcpSocket* socket = m_server->nextPendingConnection();
+        socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+        socket->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
         const bool replacing = m_socket != nullptr;
         dropSocket();
+        if (replacing) {
+            // 替换旧连接时通知上层断开，避免把旧连接的半帧残留与新连接字节流拼接。
+            emit disconnected();
+        }
         m_socket = socket;
         connect(m_socket, SIGNAL(readyRead()), this, SLOT(onReadyRead()));
         connect(m_socket, SIGNAL(disconnected()), this, SLOT(onDisconnected()));
-        if (!replacing) {
-            emit opened();
-        }
+        emit opened();
     }
 }
 

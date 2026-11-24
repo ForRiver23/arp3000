@@ -39,7 +39,7 @@ int typeOf(const Iec104SlavePoint& point)
     return 0;
 }
 
-Iec104Object objectOf(const Iec104SlavePoint& point)
+Iec104Object objectOf(const Iec104SlavePoint& point, Qt::TimeSpec timeSpec, qint64 fallbackNowMs)
 {
     Iec104Object object;
     object.pointId = point.pointId;
@@ -69,10 +69,23 @@ Iec104Object objectOf(const Iec104SlavePoint& point)
             break;
     }
     object.absoluteTime = point.time;
+    if (point.hasTime) {
+        quint8 probe[7];
+        if (encodeCp56(point.time, timeSpec, probe) != SessionOk) {
+            // 时标无效或超出 CP56Time2a 年份范围（2000..2099）时，用当前时间兜底并置 IV=1，不丢弃该点。
+            QDateTime fallback = QDateTime::fromMSecsSinceEpoch(fallbackNowMs, Qt::UTC);
+            if (encodeCp56(fallback, timeSpec, probe) != SessionOk) {
+                fallback = QDateTime(QDate(2000, 1, 1), QTime(0, 0, 0), Qt::UTC);
+            }
+            object.absoluteTime = fallback;
+            object.timeInvalid = true;
+        }
+    }
     return object;
 }
 
 // 按类型标识、再按信息体地址排序，同类型里地址连续的放在一起。
+// 带 CP56Time2a 时标的类型（SOE 等）不按地址重排，配合 stable_sort 保持发生顺序。
 struct PointOrder {
     const QVector<Iec104SlavePoint>* points;
     bool operator()(int left, int right) const
@@ -84,29 +97,36 @@ struct PointOrder {
         if (typeA != typeB) {
             return typeA < typeB;
         }
+        if (iec104HasCp56(typeA)) {
+            return false;
+        }
         return a.pointId < b.pointId;
     }
 };
 
-// 一种类型的点组 ASDU：地址连续的一段（至少两个）用 SQ=1，放不下就再开一个；
-// 单个的合进 SQ=0 的 ASDU。
+// 一种类型的点组 ASDU：不带时标且地址连续的一段（至少两个）用 SQ=1，放不下就再开一个；
+// 带时标的类型（IEC 60870-5-101/104 规定只用 SQ=0）与不连续的点合进 SQ=0 的 ASDU。
 void packType(const QVector<Iec104SlavePoint>& points, const QVector<int>& order, int begin,
-              int end, int typeId, quint8 cot, quint16 commonAddress, Qt::TimeSpec timeSpec,
-              QVector<QByteArray>* asdus)
+              int end, int typeId, quint8 cot, quint8 originator, quint16 commonAddress,
+              Qt::TimeSpec timeSpec, qint64 nowMs, QVector<QByteArray>* asdus)
 {
-    Iec104AsduBuilder singles(typeId, cot, commonAddress, false, timeSpec);
+    const bool allowSequence = !iec104HasCp56(typeId);
+    Iec104AsduBuilder singles(typeId, cot, commonAddress, false, timeSpec, originator);
     int i = begin;
     while (i < end) {
         int runEnd = i + 1;
-        while (runEnd < end
-               && points.at(order.at(runEnd)).pointId
-                      == points.at(order.at(runEnd - 1)).pointId + 1) {
-            ++runEnd;
+        if (allowSequence) {
+            while (runEnd < end
+                   && points.at(order.at(runEnd)).pointId
+                          == points.at(order.at(runEnd - 1)).pointId + 1) {
+                ++runEnd;
+            }
         }
         int at = i;
-        while (runEnd - at >= 2) {
-            Iec104AsduBuilder run(typeId, cot, commonAddress, true, timeSpec);
-            while (at < runEnd && run.append(objectOf(points.at(order.at(at))))) {
+        while (allowSequence && runEnd - at >= 2) {
+            Iec104AsduBuilder run(typeId, cot, commonAddress, true, timeSpec, originator);
+            while (at < runEnd
+                   && run.append(objectOf(points.at(order.at(at)), timeSpec, nowMs))) {
                 ++at;
             }
             if (run.count() == 0) {
@@ -116,10 +136,10 @@ void packType(const QVector<Iec104SlavePoint>& points, const QVector<int>& order
             asdus->append(run.asdu());
         }
         for (; at < runEnd; ++at) {
-            const Iec104Object object = objectOf(points.at(order.at(at)));
+            const Iec104Object object = objectOf(points.at(order.at(at)), timeSpec, nowMs);
             if (!singles.fits(object)) {
                 asdus->append(singles.asdu());
-                singles = Iec104AsduBuilder(typeId, cot, commonAddress, false, timeSpec);
+                singles = Iec104AsduBuilder(typeId, cot, commonAddress, false, timeSpec, originator);
             }
             singles.append(object);
         }
@@ -130,8 +150,9 @@ void packType(const QVector<Iec104SlavePoint>& points, const QVector<int>& order
     }
 }
 
-void packPoints(const QVector<Iec104SlavePoint>& points, quint8 cot, quint16 commonAddress,
-                Qt::TimeSpec timeSpec, QVector<QByteArray>* asdus)
+void packPoints(const QVector<Iec104SlavePoint>& points, quint8 cot, quint8 originator,
+                quint16 commonAddress, Qt::TimeSpec timeSpec, qint64 nowMs,
+                QVector<QByteArray>* asdus)
 {
     QVector<int> order(points.size());
     for (int i = 0; i < points.size(); ++i) {
@@ -147,7 +168,8 @@ void packPoints(const QVector<Iec104SlavePoint>& points, quint8 cot, quint16 com
         while (end < order.size() && typeOf(points.at(order.at(end))) == typeId) {
             ++end;
         }
-        packType(points, order, begin, end, typeId, cot, commonAddress, timeSpec, asdus);
+        packType(points, order, begin, end, typeId, cot, originator, commonAddress, timeSpec,
+                 nowMs, asdus);
         begin = end;
     }
 }
@@ -186,6 +208,9 @@ Iec104SlaveCommand::Iec104SlaveCommand()
     , realValue(0)
     , hasReal(false)
     , deactivate(false)
+    , originator(0)
+    , hasTime(false)
+    , timeInvalid(false)
     , asdu()
 {
 }
@@ -279,6 +304,11 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
         mirror(apdu.asdu, Iec104CotUnknownType, true, nowMs);
         return;
     }
+    // 控制方向与系统命令在 IEC 60870-5-104 中固定为单信息体（SQ=0，数目=1）。
+    if (apdu.sequence || apdu.objectCount != 1) {
+        mirror(apdu.asdu, Iec104CotUnknownCause, true, nowMs);
+        return;
+    }
     const bool activation = apdu.cot == Iec104CotActivation;
     const bool deactivation = apdu.cot == Iec104CotDeactivation;
     Iec104SlaveEvent event;
@@ -291,9 +321,18 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
     event.command.realValue = apdu.realValue;
     event.command.hasReal = apdu.hasReal;
     event.command.deactivate = deactivation;
+    event.command.originator = apdu.originator;
+    if (!apdu.objects.isEmpty()) {
+        event.command.hasTime = apdu.objects.at(0).hasTime;
+        event.command.timeInvalid = apdu.objects.at(0).timeInvalid;
+    }
     event.command.asdu = apdu.asdu;
     switch (apdu.typeId) {
         case C_IC_NA_1:
+            if (apdu.pointId != 0) {
+                mirror(apdu.asdu, Iec104CotUnknownObjectAddress, true, nowMs);
+                return;
+            }
             if (deactivation) {
                 // 总召唤是一次性应答，撤销时直接确认撤销。
                 mirror(apdu.asdu, Iec104CotDeactivationCon, false, nowMs);
@@ -307,6 +346,10 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
             m_events.append(event);
             return;
         case C_CI_NA_1:
+            if (apdu.pointId != 0) {
+                mirror(apdu.asdu, Iec104CotUnknownObjectAddress, true, nowMs);
+                return;
+            }
             if (!activation) {
                 break;
             }
@@ -314,6 +357,10 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
             m_events.append(event);
             return;
         case C_CS_NA_1:
+            if (apdu.pointId != 0) {
+                mirror(apdu.asdu, Iec104CotUnknownObjectAddress, true, nowMs);
+                return;
+            }
             if (!activation) {
                 break;
             }
@@ -328,6 +375,10 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
             m_events.append(event);
             return;
         case C_TS_TA_1:
+            if (apdu.pointId != 0) {
+                mirror(apdu.asdu, Iec104CotUnknownObjectAddress, true, nowMs);
+                return;
+            }
             if (!activation) {
                 break;
             }
@@ -343,7 +394,15 @@ void Iec104SlaveSession::handleInformation(const Iec104Apdu& apdu, qint64 nowMs)
             if (apdu.typeId == C_SC_NA_1 || apdu.typeId == C_SC_TA_1) {
                 event.command.on = (apdu.infoByte & kScsOn) != 0;
             } else if (apdu.typeId == C_DC_NA_1 || apdu.typeId == C_DC_TA_1) {
-                event.command.on = (apdu.infoByte & kDcsMask) == kDcsOn;
+                // 双命令 DCS 仅允许 1（分）与 2（合）；0 和 3 为 IEC 60870-5-101/104 禁止值，绝不能误判为分闸。
+                const quint8 dcs = static_cast<quint8>(apdu.infoByte & kDcsMask);
+                if (dcs != 1 && dcs != kDcsOn) {
+                    mirror(apdu.asdu,
+                           deactivation ? Iec104CotDeactivationCon : Iec104CotActivationCon, true,
+                           nowMs);
+                    return;
+                }
+                event.command.on = dcs == kDcsOn;
             }
             m_events.append(event);
             return;
@@ -387,11 +446,12 @@ SessionError Iec104SlaveSession::onTick(qint64 nowMs, QVector<QByteArray>* out)
 }
 
 SessionError Iec104SlaveSession::queueActivation(int typeId, quint8 qualifier, quint8 cot,
-                                                 qint64 nowMs)
+                                                 qint64 nowMs, quint8 originator)
 {
     Iec104Object object;
     object.infoByte = qualifier;
-    Iec104AsduBuilder builder(typeId, cot, m_commonAddress, false, m_session.timeSpec());
+    Iec104AsduBuilder builder(typeId, cot, m_commonAddress, false, m_session.timeSpec(),
+                              originator);
     if (!builder.append(object)) {
         return SessionRejected;
     }
@@ -399,10 +459,10 @@ SessionError Iec104SlaveSession::queueActivation(int typeId, quint8 qualifier, q
 }
 
 SessionError Iec104SlaveSession::queuePoints(const QVector<Iec104SlavePoint>& points, quint8 cot,
-                                             qint64 nowMs)
+                                             qint64 nowMs, quint8 originator)
 {
     QVector<QByteArray> asdus;
-    packPoints(points, cot, m_commonAddress, m_session.timeSpec(), &asdus);
+    packPoints(points, cot, originator, m_commonAddress, m_session.timeSpec(), nowMs, &asdus);
     for (int i = 0; i < asdus.size(); ++i) {
         const SessionError error = m_session.queueAsdu(asdus.at(i), nowMs);
         if (error != SessionOk) {
@@ -414,7 +474,8 @@ SessionError Iec104SlaveSession::queuePoints(const QVector<Iec104SlavePoint>& po
 
 SessionError Iec104SlaveSession::answerGeneralInterrogation(quint8 qoi,
                                                             const QVector<Iec104SlavePoint>& points,
-                                                            qint64 nowMs, QVector<QByteArray>* out)
+                                                            qint64 nowMs, QVector<QByteArray>* out,
+                                                            quint8 originator)
 {
     if (out == 0) {
         return SessionRejected;
@@ -423,24 +484,25 @@ SessionError Iec104SlaveSession::answerGeneralInterrogation(quint8 qoi,
     if (qoi < kQoiStation || qoi > kQoiLastGroup) {
         SessionError error = queueActivation(
             C_IC_NA_1, qoi, static_cast<quint8>(Iec104CotActivationCon | kIec104CotNegative),
-            nowMs);
+            nowMs, originator);
         appendOutgoing(out);
         return error;
     }
-    SessionError error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationCon, nowMs);
+    SessionError error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationCon, nowMs, originator);
     if (error == SessionOk) {
         // 应答的传送原因与 QOI 相同：站召唤 20，第 n 组 20 + n。
-        error = queuePoints(points, qoi, nowMs);
+        error = queuePoints(points, qoi, nowMs, originator);
     }
     if (error == SessionOk) {
-        error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationTerm, nowMs);
+        error = queueActivation(C_IC_NA_1, qoi, Iec104CotActivationTerm, nowMs, originator);
     }
     appendOutgoing(out);
     return error;
 }
 
 SessionError Iec104SlaveSession::answerCounterInterrogation(
-    quint8 qcc, const QVector<Iec104SlavePoint>& counters, qint64 nowMs, QVector<QByteArray>* out)
+    quint8 qcc, const QVector<Iec104SlavePoint>& counters, qint64 nowMs, QVector<QByteArray>* out,
+    quint8 originator)
 {
     if (out == 0) {
         return SessionRejected;
@@ -450,26 +512,26 @@ SessionError Iec104SlaveSession::answerCounterInterrogation(
     if (request < 1 || request > kQccGeneral) {
         const SessionError error = queueActivation(
             C_CI_NA_1, qcc, static_cast<quint8>(Iec104CotActivationCon | kIec104CotNegative),
-            nowMs);
+            nowMs, originator);
         appendOutgoing(out);
         return error;
     }
-    SessionError error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationCon, nowMs);
+    SessionError error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationCon, nowMs, originator);
     if (error == SessionOk) {
         const quint8 cot
             = static_cast<quint8>(request == kQccGeneral ? Iec104CotCounterRequested
                                                          : Iec104CotCounterRequested + request);
-        error = queuePoints(counters, cot, nowMs);
+        error = queuePoints(counters, cot, nowMs, originator);
     }
     if (error == SessionOk) {
-        error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationTerm, nowMs);
+        error = queueActivation(C_CI_NA_1, qcc, Iec104CotActivationTerm, nowMs, originator);
     }
     appendOutgoing(out);
     return error;
 }
 
 SessionError Iec104SlaveSession::answerRead(const Iec104SlavePoint& point, qint64 nowMs,
-                                            QVector<QByteArray>* out)
+                                            QVector<QByteArray>* out, quint8 originator)
 {
     if (out == 0) {
         return SessionRejected;
@@ -477,7 +539,7 @@ SessionError Iec104SlaveSession::answerRead(const Iec104SlavePoint& point, qint6
     out->clear();
     QVector<Iec104SlavePoint> one;
     one.append(point);
-    const SessionError error = queuePoints(one, Iec104CotRequest, nowMs);
+    const SessionError error = queuePoints(one, Iec104CotRequest, nowMs, originator);
     appendOutgoing(out);
     return error;
 }
@@ -558,7 +620,8 @@ SessionError Iec104SlaveSession::commandReply(const Iec104SlaveCommand& command,
     object.integerValue = command.integerValue;
     object.realValue = command.realValue;
     object.absoluteTime = command.absoluteTime;
-    Iec104AsduBuilder builder(command.typeId, cot, m_commonAddress, false, m_session.timeSpec());
+    Iec104AsduBuilder builder(command.typeId, cot, m_commonAddress, false, m_session.timeSpec(),
+                              command.originator);
     if (!builder.append(object)) {
         return SessionRejected;
     }
