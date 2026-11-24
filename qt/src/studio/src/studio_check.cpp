@@ -490,7 +490,7 @@ void checkTemplates(StudioApp *app) {
         "          </LN>\n"
         "          <LN lnClass=\"MMXU\" inst=\"1\" lnType=\"T_MMXU\">\n"
         "            <DOI name=\"PhV\" desc=\"相电压\">\n"
-        "              <SDI name=\"phsA\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_A\"/></SDI></SDI><SDI name=\"units\"><DAI name=\"multiplier\"><Val>k</Val></DAI><DAI name=\"SIUnit\"><Val>V</Val></DAI></SDI><DAI name=\"dU\"><Val>A相电压</Val></DAI></SDI>\n"
+        "              <SDI name=\"phsA\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_A\"/></SDI></SDI><SDI name=\"units\"><DAI name=\"multiplier\"><Val>k</Val></DAI><DAI name=\"SIUnit\"><Val>V</Val></DAI></SDI><SDI name=\"magSVC\"><DAI name=\"scaleFactor\"><Val>0.01</Val></DAI><DAI name=\"offset\"><Val>0.5</Val></DAI></SDI><DAI name=\"db\"><Val>500</Val></DAI><DAI name=\"zeroDb\"><Val>20</Val></DAI><SDI name=\"rangeC\"><SDI name=\"max\"><DAI name=\"f\"><Val>120</Val></DAI></SDI><SDI name=\"hLim\"><DAI name=\"f\"><Val>115</Val></DAI></SDI><SDI name=\"lLim\"><DAI name=\"f\"><Val>95</Val></DAI></SDI></SDI><DAI name=\"dU\"><Val>A相电压</Val></DAI></SDI>\n"
         "              <SDI name=\"phsB\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_B\"/></SDI></SDI><DAI name=\"dU\"><Val>B相电压</Val></DAI></SDI>\n"
         "              <SDI name=\"phsC\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_C\"/></SDI></SDI><DAI name=\"dU\"><Val>C相电压</Val></DAI></SDI>\n"
         "            </DOI>\n"
@@ -604,7 +604,11 @@ void checkTemplates(StudioApp *app) {
         const RecordRow &r = icdPoints.at(i);
         if (r.value(ptDef.indexOf(QStringLiteral("YCPROPERTYNAME"))) == QStringLiteral("A相电压") &&
             r.value(ptDef.indexOf(QStringLiteral("YCSADDR61850"))) == QLatin1String("YC_A") &&
-            r.value(ptDef.indexOf(QStringLiteral("YCLEVEL61850"))) == QLatin1String("cVal$mag$f")) {
+            r.value(ptDef.indexOf(QStringLiteral("YCLEVEL61850"))) == QLatin1String("cVal$mag$f") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCSCALE"))) == QLatin1String("0.01") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCMAXVALUE"))) == QLatin1String("120") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCEXTINFO"))).contains(QStringLiteral("死区=500")) &&
+            r.value(ptDef.indexOf(QStringLiteral("YCEXTINFO"))).contains(QStringLiteral("偏移=0.5"))) {
             foundPhaseA = true;
         }
         if (r.value(ptDef.indexOf(QStringLiteral("YCPROPERTYNAME"))) == QStringLiteral("C相电压") &&
@@ -638,9 +642,20 @@ void checkTemplates(StudioApp *app) {
     int icdYm = 0;
     QString firstYxName;
     QString firstYkName;
+    bool analogScaleDbMapped = false;
     for (int i = 0; i < icdGen.size(); ++i) {
         if (icdGen.at(i).table == QLatin1String("RTANALOG")) {
             icdYc = icdGen.at(i).rows.size();
+            const TableDef *ycDef = findTable(QStringLiteral("RTANALOG"));
+            const RecordRow &yc0 = icdGen.at(i).rows.first();
+            analogScaleDbMapped =
+                yc0.value(ycDef->indexOf(QStringLiteral("SCALE"))) == QLatin1String("0.01") &&
+                yc0.value(ycDef->indexOf(QStringLiteral("TIMESPARA"))) == QLatin1String("0.01") &&
+                yc0.value(ycDef->indexOf(QStringLiteral("ADDPARA"))) == QLatin1String("0.5") &&
+                yc0.value(ycDef->indexOf(QStringLiteral("SENSITY"))) == QLatin1String("500") &&
+                yc0.value(ycDef->indexOf(QStringLiteral("ALARMTOP"))) == QLatin1String("115") &&
+                yc0.value(ycDef->indexOf(QStringLiteral("ALARMBOTTOM"))) == QLatin1String("95") &&
+                yc0.value(ycDef->indexOf(QStringLiteral("SIGUNITNAMEID"))) == QLatin1String("1");
         } else if (icdGen.at(i).table == QLatin1String("RTDIGITAL")) {
             icdYx = icdGen.at(i).rows.size();
             firstYxName = icdGen.at(i).rows.first().value(
@@ -653,10 +668,10 @@ void checkTemplates(StudioApp *app) {
             icdYm = icdGen.at(i).rows.size();
         }
     }
-    expect(icdYc == 3 && icdYx == 1 && icdYk == 1 && icdYm == 1 &&
+    expect(icdYc == 3 && icdYx == 1 && icdYk == 1 && icdYm == 1 && analogScaleDbMapped &&
                firstYxName.contains(QStringLiteral("断路器合位")) &&
                firstYkName.contains(QStringLiteral("复归")),
-           QStringLiteral("ICD 模板生成 3 分相遥测 1 遥信 1 遥控 1 遥脉且保留中文信号名"));
+           QStringLiteral("ICD 模板生成 3 分相遥测(含系数/偏移/死区/限值/单位) 1 遥信 1 遥控 1 遥脉且保留中文信号名"));
     if (icdRow >= 0) {
         app->store()->removeRow(QStringLiteral("CFGUNITMODEL"), icdRow, &error);
     }

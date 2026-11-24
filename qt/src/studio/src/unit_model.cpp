@@ -260,6 +260,17 @@ struct IcdSignalItem {
     QString ctlModel;
     QString unitText;
     QString numHar;
+    QString scaleFactor;
+    QString offset;
+    QString deadband;
+    QString zeroDeadband;
+    QString rangeMax;
+    QString rangeMin;
+    QString hLim;
+    QString hhLim;
+    QString lLim;
+    QString llLim;
+    QString stepSize;
     bool hasCoMember = false;
     bool hasOperNode = false;
     bool hasQMember = false;
@@ -373,12 +384,105 @@ QString extractUnitText(const QVector<SclNode> &nodes, int nodeIdx) {
     for (int i = 0; i < kids.size(); ++i) {
         const SclNode &child = nodes.at(kids.at(i));
         if (child.tag == QLatin1String("SDI") && child.name == QLatin1String("units")) {
-            const QString mult = directDaiValue(nodes, kids.at(i), QStringLiteral("multiplier"));
+            QString mult = directDaiValue(nodes, kids.at(i), QStringLiteral("multiplier"));
+            if (mult.isEmpty()) {
+                mult = directDaiValue(nodes, kids.at(i), QStringLiteral("mult"));
+            }
+            if (mult.compare(QLatin1String("none"), Qt::CaseInsensitive) == 0) {
+                mult.clear();
+            }
             const QString si = directDaiValue(nodes, kids.at(i), QStringLiteral("SIUnit"));
             return (mult + si).trimmed();
         }
     }
     return QString();
+}
+
+int findDirectChild(const QVector<SclNode> &nodes, int nodeIdx, const QString &tag,
+                    const QString &name) {
+    const QVector<int> &kids = nodes.at(nodeIdx).children;
+    for (int i = 0; i < kids.size(); ++i) {
+        const SclNode &child = nodes.at(kids.at(i));
+        if (child.tag == tag && child.name == name) {
+            return kids.at(i);
+        }
+    }
+    return -1;
+}
+
+/* 取数值属性：兼容 <DAI name="x"><Val>...</Val></DAI> 与 <SDI name="x"><DAI name="f|i"><Val>...</Val></DAI></SDI>。 */
+QString extractAnalogueValue(const QVector<SclNode> &nodes, int nodeIdx, const QString &name) {
+    const QString direct = directDaiValue(nodes, nodeIdx, name);
+    if (!direct.isEmpty()) {
+        return direct;
+    }
+    const int sdiIdx = findDirectChild(nodes, nodeIdx, QStringLiteral("SDI"), name);
+    if (sdiIdx < 0) {
+        return QString();
+    }
+    const QString fVal = directDaiValue(nodes, sdiIdx, QStringLiteral("f"));
+    if (!fVal.isEmpty()) {
+        return fVal;
+    }
+    return directDaiValue(nodes, sdiIdx, QStringLiteral("i"));
+}
+
+/* 提取遥测/定值参数：sVC/magSVC（scaleFactor/offset）、db/zeroDb（死区/零漂死区）、rangeC 与上下限/步长。 */
+void extractAnalogConfig(const QVector<SclNode> &nodes, int nodeIdx, IcdSignalItem *sig) {
+    int svcIdx = findDirectChild(nodes, nodeIdx, QStringLiteral("SDI"), QStringLiteral("sVC"));
+    if (svcIdx < 0) {
+        svcIdx = findDirectChild(nodes, nodeIdx, QStringLiteral("SDI"), QStringLiteral("magSVC"));
+    }
+    if (svcIdx >= 0) {
+        if (sig->scaleFactor.isEmpty()) {
+            sig->scaleFactor = directDaiValue(nodes, svcIdx, QStringLiteral("scaleFactor"));
+        }
+        if (sig->offset.isEmpty()) {
+            sig->offset = directDaiValue(nodes, svcIdx, QStringLiteral("offset"));
+        }
+    }
+    if (sig->deadband.isEmpty()) {
+        sig->deadband = directDaiValue(nodes, nodeIdx, QStringLiteral("db"));
+    }
+    if (sig->zeroDeadband.isEmpty()) {
+        sig->zeroDeadband = directDaiValue(nodes, nodeIdx, QStringLiteral("zeroDb"));
+    }
+    const int rangeIdx = findDirectChild(nodes, nodeIdx, QStringLiteral("SDI"), QStringLiteral("rangeC"));
+    if (rangeIdx >= 0) {
+        if (sig->rangeMax.isEmpty()) {
+            sig->rangeMax = extractAnalogueValue(nodes, rangeIdx, QStringLiteral("max"));
+        }
+        if (sig->rangeMin.isEmpty()) {
+            sig->rangeMin = extractAnalogueValue(nodes, rangeIdx, QStringLiteral("min"));
+        }
+        if (sig->hLim.isEmpty()) {
+            sig->hLim = extractAnalogueValue(nodes, rangeIdx, QStringLiteral("hLim"));
+        }
+        if (sig->hhLim.isEmpty()) {
+            sig->hhLim = extractAnalogueValue(nodes, rangeIdx, QStringLiteral("hhLim"));
+        }
+        if (sig->lLim.isEmpty()) {
+            sig->lLim = extractAnalogueValue(nodes, rangeIdx, QStringLiteral("lLim"));
+        }
+        if (sig->llLim.isEmpty()) {
+            sig->llLim = extractAnalogueValue(nodes, rangeIdx, QStringLiteral("llLim"));
+        }
+    }
+    if (sig->rangeMin.isEmpty()) {
+        sig->rangeMin = extractAnalogueValue(nodes, nodeIdx, QStringLiteral("minVal"));
+    }
+    if (sig->rangeMax.isEmpty()) {
+        sig->rangeMax = extractAnalogueValue(nodes, nodeIdx, QStringLiteral("maxVal"));
+    }
+    if (sig->stepSize.isEmpty()) {
+        sig->stepSize = extractAnalogueValue(nodes, nodeIdx, QStringLiteral("stepSize"));
+    }
+}
+
+bool isValidNumber(const QString &text) {
+    bool ok = false;
+    text.trimmed().toDouble(&ok);
+    return ok && !text.trimmed().isEmpty();
 }
 
 bool subtreeHasTagName(const QVector<SclNode> &nodes, int nodeIdx, const QString &targetName) {
@@ -790,6 +894,9 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
     if (doiDesc.isEmpty()) {
         doiDesc = root.desc.isEmpty() ? doDef.desc : root.desc;
     }
+    if (doiDesc.isEmpty()) {
+        doiDesc = directDaiValue(doi.nodes, 0, QStringLiteral("d"));
+    }
     const QString doiCtlModel = directDaiValue(doi.nodes, 0, QStringLiteral("ctlModel"));
     const QString doiUnits = extractUnitText(doi.nodes, 0);
     const QString doiNumHar = directDaiValue(doi.nodes, 0, QStringLiteral("numHar"));
@@ -849,6 +956,8 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
             if (sig.unitText.isEmpty()) {
                 sig.unitText = doiUnits;
             }
+            extractAnalogConfig(doi.nodes, childIdx, &sig);
+            extractAnalogConfig(doi.nodes, 0, &sig);
             sig.numHar = doiNumHar;
             sig.ctlModel = doiCtlModel;
             sig.sAddr = extractPreferredSAddr(doi.nodes, childIdx, false);
@@ -882,6 +991,7 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
             sig.desc = doiDesc.isEmpty() ? (root.name + QLatin1Char('.') + m.name)
                                          : (doiDesc + QLatin1Char(' ') + phaseLabel(m.name));
             sig.unitText = doiUnits;
+            extractAnalogConfig(doi.nodes, 0, &sig);
             sig.numHar = doiNumHar;
             sig.ctlModel = doiCtlModel;
             sig.sAddr = baseSAddr;
@@ -903,6 +1013,7 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
     sig.desc = doiDesc;
     sig.ctlModel = doiCtlModel;
     sig.unitText = doiUnits;
+    extractAnalogConfig(doi.nodes, 0, &sig);
     sig.numHar = doiNumHar;
     sig.hasOperNode = subtreeHasTagName(doi.nodes, 0, QStringLiteral("Oper")) ||
                       subtreeHasTagName(doi.nodes, 0, QStringLiteral("SBOw"));
@@ -1175,12 +1286,71 @@ QString resolveModelName(const SclDocument &doc, const QString &fallbackName) {
 QString buildExtInfo(const IcdSignalItem &sig) {
     QStringList parts;
     if (!sig.unitText.isEmpty()) {
-        parts.append(StudioUi::tr("单位:%1").arg(sig.unitText));
+        parts.append(QStringLiteral("单位=%1").arg(sig.unitText));
+    }
+    if (!sig.scaleFactor.isEmpty()) {
+        parts.append(QStringLiteral("系数=%1").arg(sig.scaleFactor));
+    }
+    if (!sig.offset.isEmpty()) {
+        parts.append(QStringLiteral("偏移=%1").arg(sig.offset));
+    }
+    if (!sig.deadband.isEmpty()) {
+        parts.append(QStringLiteral("死区=%1").arg(sig.deadband));
+    }
+    if (!sig.zeroDeadband.isEmpty()) {
+        parts.append(QStringLiteral("零漂死区=%1").arg(sig.zeroDeadband));
+    }
+    if (!sig.hhLim.isEmpty()) {
+        parts.append(QStringLiteral("上上限=%1").arg(sig.hhLim));
+    }
+    if (!sig.hLim.isEmpty()) {
+        parts.append(QStringLiteral("上限=%1").arg(sig.hLim));
+    }
+    if (!sig.lLim.isEmpty()) {
+        parts.append(QStringLiteral("下限=%1").arg(sig.lLim));
+    }
+    if (!sig.llLim.isEmpty()) {
+        parts.append(QStringLiteral("下下限=%1").arg(sig.llLim));
+    }
+    if (!sig.rangeMax.isEmpty()) {
+        parts.append(QStringLiteral("最大=%1").arg(sig.rangeMax));
+    }
+    if (!sig.rangeMin.isEmpty()) {
+        parts.append(QStringLiteral("最小=%1").arg(sig.rangeMin));
+    }
+    if (!sig.stepSize.isEmpty()) {
+        parts.append(QStringLiteral("步长=%1").arg(sig.stepSize));
     }
     if (!sig.numHar.isEmpty()) {
-        parts.append(StudioUi::tr("%1次谐波").arg(sig.numHar));
+        parts.append(QStringLiteral("谐波=%1").arg(sig.numHar));
     }
     return parts.join(QStringLiteral("; "));
+}
+
+QHash<QString, QString> parseExtInfo(const QString &text) {
+    QHash<QString, QString> map;
+    const QStringList parts = text.split(QLatin1Char(';'));
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString item = parts.at(i).trimmed();
+        const int eq = item.indexOf(QLatin1Char('='));
+        if (eq > 0) {
+            map.insert(item.left(eq).trimmed(), item.mid(eq + 1).trimmed());
+        }
+    }
+    return map;
+}
+
+QString preferredMaxValue(const IcdSignalItem &sig) {
+    if (isValidNumber(sig.rangeMax)) {
+        return sig.rangeMax;
+    }
+    if (isValidNumber(sig.hhLim)) {
+        return sig.hhLim;
+    }
+    if (isValidNumber(sig.hLim)) {
+        return sig.hLim;
+    }
+    return QString();
 }
 
 RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
@@ -1192,18 +1362,25 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
         sig.subDo.isEmpty() ? sig.baseDo : (sig.baseDo + QLatin1Char('.') + sig.subDo);
     const QString desc = sig.desc.isEmpty() ? fallbackName : sig.desc;
     const QString sAddr = clipText(sig.sAddr, 80);
-    const QString extInfo = clipText(buildExtInfo(sig), 200);
+    const QString extInfo = clipText(buildExtInfo(sig), 1200);
     const QString typeCode = QString::number(mmsDataType);
     const QString gooseDs = clipText(sig.gooseDataSet, 80);
     const QString gooseLevel =
         sig.gooseDataSet.isEmpty()
             ? QString()
             : clipText(sig.gooseDaName.isEmpty() ? level : sig.gooseDaName, 80);
+    const QString maxVal = preferredMaxValue(sig);
 
     switch (cat) {
     case IcdPointCategory::Analog:
         setCell(pointDef, &row, "YCTYPE", QStringLiteral("1"));
         setCell(pointDef, &row, "YCPROPERTYNAME", clipText(desc, 120));
+        if (isValidNumber(sig.scaleFactor)) {
+            setCell(pointDef, &row, "YCSCALE", sig.scaleFactor);
+        }
+        if (!maxVal.isEmpty()) {
+            setCell(pointDef, &row, "YCMAXVALUE", maxVal);
+        }
         setCell(pointDef, &row, "YCMMSVARNAME61850", mmsVar);
         setCell(pointDef, &row, "YCMMSDATATYPE61850", typeCode);
         setCell(pointDef, &row, "YCDATASETNAME61850", dataSet);
@@ -1217,6 +1394,9 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
         break;
     case IcdPointCategory::Measure:
         setCell(pointDef, &row, "MEASURETYPENAME", clipText(desc, 200));
+        if (isValidNumber(sig.scaleFactor)) {
+            setCell(pointDef, &row, "MEASURESCALE", sig.scaleFactor);
+        }
         setCell(pointDef, &row, "MEASUREMMSVARNAME61850", mmsVar);
         setCell(pointDef, &row, "MEASUREMMSDATATYPE61850", typeCode);
         setCell(pointDef, &row, "MEASUREDATASETNAME61850", dataSet);
@@ -1293,6 +1473,9 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
         break;
     case IcdPointCategory::Setting:
         setCell(pointDef, &row, "DEFTYPENAME", clipText(desc, 200));
+        if (isValidNumber(sig.scaleFactor)) {
+            setCell(pointDef, &row, "DEFSCALE", sig.scaleFactor);
+        }
         setCell(pointDef, &row, "DEFDATASETNAME61850", dataSet);
         setCell(pointDef, &row, "DEFMMSVARNAME61850", mmsVar);
         setCell(pointDef, &row, "DEFLEVEL61850", level);
@@ -1622,6 +1805,48 @@ QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,
                 const int to = def->indexOf(QLatin1String(kinds[k].copies[c + 1]));
                 if (from >= 0 && to >= 0 && !source.value(from).isEmpty()) {
                     row[to] = source.value(from);
+                }
+            }
+            if (generated.table == QLatin1String("RTANALOG")) {
+                const QString scale = source.value(pointDef.indexOf(QStringLiteral("YCSCALE"))).trimmed();
+                if (isValidNumber(scale)) {
+                    setCell(*def, &row, "TIMESPARA", scale);
+                }
+                const QHash<QString, QString> ext =
+                    parseExtInfo(source.value(pointDef.indexOf(QStringLiteral("YCEXTINFO"))));
+                const QString offsetVal = ext.value(QStringLiteral("偏移"));
+                if (isValidNumber(offsetVal)) {
+                    setCell(*def, &row, "ADDPARA", offsetVal);
+                }
+                const QString dbVal = ext.value(QStringLiteral("死区"));
+                if (isValidNumber(dbVal)) {
+                    setCell(*def, &row, "SENSITY", dbVal);
+                }
+                const QString topVal = ext.value(QStringLiteral("上限"));
+                if (isValidNumber(topVal)) {
+                    setCell(*def, &row, "ALARMTOP", topVal);
+                }
+                const QString bottomVal = ext.value(QStringLiteral("下限"));
+                if (isValidNumber(bottomVal)) {
+                    setCell(*def, &row, "ALARMBOTTOM", bottomVal);
+                }
+                const QString hiTopVal = ext.value(QStringLiteral("上上限"));
+                if (isValidNumber(hiTopVal)) {
+                    setCell(*def, &row, "ALARMHITOP", hiTopVal);
+                }
+                const QString lowBottomVal = ext.value(QStringLiteral("下下限"));
+                if (isValidNumber(lowBottomVal)) {
+                    setCell(*def, &row, "ALARMLOWBOTTOM", lowBottomVal);
+                }
+                const QString unitVal = ext.value(QStringLiteral("单位"));
+                if (!unitVal.isEmpty()) {
+                    const int unitRow = store->findRow(QStringLiteral("STDVALUNIT"),
+                                                       QStringLiteral("VALUNITNAME"), unitVal);
+                    if (unitRow >= 0) {
+                        setCell(*def, &row, "SIGUNITNAMEID",
+                                store->cell(QStringLiteral("STDVALUNIT"), unitRow,
+                                            QStringLiteral("VALUNITID")));
+                    }
                 }
             }
             const int nameColumn = def->indexOf(QLatin1String(kinds[k].nameColumn));
