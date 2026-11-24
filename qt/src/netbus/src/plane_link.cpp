@@ -14,6 +14,23 @@ namespace {
 // 出站积压超过这个值就不再写，避免对端不读时内存无限增长。
 const qint64 kMaxPendingBytes = 1024 * 1024;
 const int kMaxPort = 65535;
+// 入站连接与单连接读缓冲上限，避免异常连接耗尽描述符或内存。
+const int kMaxInboundConnections = 8;
+const int kMaxInboundBufferBytes = 256 * 1024;
+// TCP 建连超时与出站拥塞超时：半开死连主动断开重建。
+const qint64 kConnectTimeoutMs = 3000;
+const qint64 kStallTimeoutMs = 2000;
+
+bool samePeerHost(const QHostAddress& actual, const QHostAddress& expected) {
+    const QHostAddress::ConversionMode mode =
+        QHostAddress::ConvertV4MappedToIPv4 | QHostAddress::ConvertLocalHost;
+    return actual.isEqual(expected, mode);
+}
+
+bool shouldBindLocal(const QHostAddress& local) {
+    return !local.isNull() && local != QHostAddress::Any && local != QHostAddress::AnyIPv4 &&
+           local != QHostAddress::AnyIPv6;
+}
 
 // Qt 5.15 起用 errorOccurred 代替同名的 QAbstractSocket::error 信号，老版本仍需指定类型取信号。
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
@@ -35,7 +52,9 @@ PlaneLink::PlaneLink(BusKind bus, NetPlane plane, PlaneLinkSink* sink)
     , m_peerPort(0)
     , m_server(0)
     , m_outbound(0)
-    , m_udp(0) {
+    , m_udp(0)
+    , m_connecting(false)
+    , m_stalled(false) {
 }
 
 PlaneLink::~PlaneLink() {
@@ -54,6 +73,7 @@ bool PlaneLink::open(const PlaneAddress& address) {
         address.peerPort > kMaxPort) {
         return false;
     }
+    m_local = local;
     const quint16 localPort = static_cast<quint16>(address.localPort);
     m_peerPort = static_cast<quint16>(address.peerPort);
 
@@ -65,12 +85,24 @@ bool PlaneLink::open(const PlaneAddress& address) {
             return false;
         }
         m_outbound = new QTcpSocket(this);
-        // 心跳和小报文不能被 Nagle 攒着等，否则保活周期会被放大。
+        // 心跳和小报文不能被 Nagle 攒着等，同时开启 TCP keepalive 尽早发现半开断链。
         m_outbound->setSocketOption(QAbstractSocket::LowDelayOption, 1);
-        connect(m_outbound, &QTcpSocket::connected, this, [this]() { reportOutbound(true); });
-        connect(m_outbound, &QTcpSocket::disconnected, this, [this]() { reportOutbound(false); });
-        connect(m_outbound, kSocketErrorSignal, this,
-                [this](QAbstractSocket::SocketError) { reportOutbound(false); });
+        m_outbound->setSocketOption(QAbstractSocket::KeepAliveOption, 1);
+        connect(m_outbound, &QTcpSocket::connected, this, [this]() {
+            m_connecting = false;
+            m_stalled = false;
+            reportOutbound(true);
+        });
+        connect(m_outbound, &QTcpSocket::disconnected, this, [this]() {
+            m_connecting = false;
+            m_stalled = false;
+            reportOutbound(false);
+        });
+        connect(m_outbound, kSocketErrorSignal, this, [this](QAbstractSocket::SocketError) {
+            m_connecting = false;
+            m_stalled = false;
+            reportOutbound(false);
+        });
     } else {
         m_udp = new QUdpSocket(this);
         connect(m_udp, &QUdpSocket::readyRead, this, [this]() { onDatagrams(); });
@@ -81,6 +113,8 @@ bool PlaneLink::open(const PlaneAddress& address) {
     }
 
     m_open = true;
+    m_connecting = false;
+    m_stalled = false;
     if (m_bus == kBusUdp) {
         // UDP 绑定成功即视为出站可用，没有连接过程。
         reportOutbound(true);
@@ -110,8 +144,40 @@ void PlaneLink::retry() {
     if (!m_open || m_bus != kBusTcp || m_outbound == 0) {
         return;
     }
-    if (m_outbound->state() == QAbstractSocket::UnconnectedState) {
+    const QAbstractSocket::SocketState state = m_outbound->state();
+    if (state == QAbstractSocket::UnconnectedState) {
+        m_stalled = false;
+        if (shouldBindLocal(m_local)) {
+            // 绑定本端平面地址，保证双网各自走对应网卡，且对端收到的源地址与配置一致。
+            m_outbound->bind(m_local, 0);
+        }
         m_outbound->connectToHost(m_peer, m_peerPort);
+        m_connecting = true;
+        m_connectClock.start();
+        return;
+    }
+    if (state == QAbstractSocket::ConnectingState || state == QAbstractSocket::HostLookupState) {
+        if (m_connecting && m_connectClock.elapsed() >= kConnectTimeoutMs) {
+            m_connecting = false;
+            m_outbound->abort();
+            reportOutbound(false);
+        }
+        return;
+    }
+    if (state == QAbstractSocket::ConnectedState) {
+        m_connecting = false;
+        if (m_outbound->bytesToWrite() > kMaxPendingBytes) {
+            if (!m_stalled) {
+                m_stalled = true;
+                m_stallClock.start();
+            } else if (m_stallClock.elapsed() >= kStallTimeoutMs) {
+                m_stalled = false;
+                m_outbound->abort();
+                reportOutbound(false);
+            }
+        } else {
+            m_stalled = false;
+        }
     }
 }
 
@@ -129,8 +195,13 @@ bool PlaneLink::send(const QByteArray& bytes) {
         return false;
     }
     if (m_outbound->bytesToWrite() > kMaxPendingBytes) {
+        if (!m_stalled) {
+            m_stalled = true;
+            m_stallClock.start();
+        }
         return false;
     }
+    m_stalled = false;
     return m_outbound->write(bytes) == bytes.size();
 }
 
@@ -171,6 +242,8 @@ void PlaneLink::closeSockets() {
         m_udp = 0;
     }
     m_outboundUp = false;
+    m_connecting = false;
+    m_stalled = false;
 }
 
 void PlaneLink::onNewConnection() {
@@ -178,6 +251,13 @@ void PlaneLink::onNewConnection() {
         QTcpSocket* socket = m_server->nextPendingConnection();
         if (socket == 0) {
             break;
+        }
+        // 只接受配置的对端地址，并限制入站并发连接数，防止伪造报文或耗尽句柄。
+        if (!samePeerHost(socket->peerAddress(), m_peer) ||
+            m_inbound.size() >= kMaxInboundConnections) {
+            socket->abort();
+            socket->deleteLater();
+            continue;
         }
         socket->setParent(this);
         m_inbound.insert(socket, QByteArray());
@@ -195,7 +275,15 @@ void PlaneLink::onInboundReady(QTcpSocket* socket) {
     if (it == m_inbound.end()) {
         return;
     }
+    if (it.value().size() + socket->bytesAvailable() > kMaxInboundBufferBytes) {
+        forgetInbound(socket);
+        return;
+    }
     it.value().append(socket->readAll());
+    if (it.value().size() > kMaxInboundBufferBytes) {
+        forgetInbound(socket);
+        return;
+    }
     for (;;) {
         Frame frame;
         int consumed = 0;
@@ -223,12 +311,18 @@ void PlaneLink::onInboundReady(QTcpSocket* socket) {
 void PlaneLink::onDatagrams() {
     while (m_udp != 0 && m_udp->hasPendingDatagrams()) {
         const qint64 size = m_udp->pendingDatagramSize();
-        if (size < 0) {
-            return;
+        if (size < 0 || size > kMaxInboundBufferBytes) {
+            QByteArray discard;
+            m_udp->readDatagram(discard.data(), 0);
+            continue;
         }
         QByteArray datagram(static_cast<int>(size), Qt::Uninitialized);
-        if (m_udp->readDatagram(datagram.data(), size) < 0) {
+        QHostAddress sender;
+        if (m_udp->readDatagram(datagram.data(), size, &sender) < 0) {
             return;
+        }
+        if (!samePeerHost(sender, m_peer)) {
+            continue;
         }
         Frame frame;
         int consumed = 0;

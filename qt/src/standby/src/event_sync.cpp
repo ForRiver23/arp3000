@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QDataStream>
+#include <QDateTime>
 #include <QIODevice>
 #include <QList>
 #include <QSet>
@@ -59,9 +60,60 @@ QString tableName(int table)
     return QString::fromLatin1(kTables[table].name);
 }
 
+QStringList tableColumns(int table)
+{
+    const QStringList raw = QString::fromLatin1(kTables[table].columns).split(QLatin1Char(','));
+    QStringList out;
+    out.reserve(raw.size());
+    for (int i = 0; i < raw.size(); ++i) {
+        out << raw.at(i).trimmed();
+    }
+    return out;
+}
+
 int columnCount(int table)
 {
-    return QString::fromLatin1(kTables[table].columns).split(QLatin1Char(',')).size();
+    return tableColumns(table).size();
+}
+
+// oracle_structure.sql 中四张事件表的 DATE 列下标（与 kTables 的列顺序一致）。
+bool isDateColumn(int table, int column)
+{
+    switch (table) {
+    case 0:
+        return column == 9; // HTCOSLOG.STARTTIME
+    case 1:
+        return column == 9 || column == 16; // HTSOELOG.STARTTIME, TIMEIN
+    case 2:
+        return column == 10 || column == 11; // HTBREAKLIMITLOG.STARTTIME, ENDTIME
+    case 3:
+        return column == 11; // HTOPERATIONLOG.STARTTIME
+    default:
+        return false;
+    }
+}
+
+QString selectColumnList(int table, const arp::db::SqlDialect &dialect)
+{
+    const QStringList cols = tableColumns(table);
+    QStringList parts;
+    parts.reserve(cols.size());
+    for (int c = 0; c < cols.size(); ++c) {
+        const QString quoted = arp::db::SqlDialect::quote(cols.at(c));
+        parts << (isDateColumn(table, c) ? dialect.dateText(quoted) : quoted);
+    }
+    return parts.join(QStringLiteral(", "));
+}
+
+QString insertColumnList(int table)
+{
+    const QStringList cols = tableColumns(table);
+    QStringList parts;
+    parts.reserve(cols.size());
+    for (int c = 0; c < cols.size(); ++c) {
+        parts << arp::db::SqlDialect::quote(cols.at(c));
+    }
+    return parts.join(QStringLiteral(", "));
 }
 
 QByteArray header(char tag)
@@ -83,10 +135,23 @@ DbParam paramOf(const DbValue &value)
     return DbParam::text(value.text());
 }
 
+DbParam dateParamOf(const DbValue &value)
+{
+    if (value.isNull()) {
+        return DbParam::nullParam();
+    }
+    const QDateTime dt = arp::db::SqlDialect::dateOf(value);
+    if (dt.isValid()) {
+        return arp::db::SqlDialect::dateParam(dt);
+    }
+    return paramOf(value);
+}
+
 }  // namespace
 
 EventSync::EventSync()
     : m_db(nullptr)
+    , m_dialect()
     , m_enabled(false)
     , m_rolesResolved(false)
     , m_lastReportMs(-kReportPeriodMs)
@@ -124,7 +189,13 @@ const EventSyncStats &EventSync::stats() const
 
 bool EventSync::connect(QString *error)
 {
-    return m_db->isOpen() || (m_db->loadFromIni(m_iniPath, error) && m_db->open(error));
+    if (!m_db->isOpen()) {
+        if (!m_db->loadFromIni(m_iniPath, error) || !m_db->open(error)) {
+            return false;
+        }
+    }
+    m_dialect = arp::db::SqlDialect(m_db->driver());
+    return true;
 }
 
 void EventSync::fail(const QString &error, qint64 nowMs)
@@ -137,6 +208,9 @@ void EventSync::fail(const QString &error, qint64 nowMs)
     m_stats.failures += 1;
     m_stats.lastError = error;
     m_retryAfterMs = nowMs + kRetryMs;
+    if (m_db != nullptr && m_db->isOpen()) {
+        m_db->close();
+    }
 }
 
 bool EventSync::send(const QByteArray &payload, netbus::NetBus *bus, const QString &process)
@@ -157,7 +231,7 @@ bool EventSync::readMax(QString *error)
             return false;
         }
         m_stats.localMax[t]
-            = rows.isEmpty() ? 0 : rows.at(0).at(0).toInteger();
+            = (rows.isEmpty() || rows.at(0).isEmpty()) ? 0 : rows.at(0).at(0).toInteger();
     }
     return true;
 }
@@ -171,9 +245,9 @@ void EventSync::tick(qint64 nowMs, bool rolesResolved, netbus::NetBus *bus, cons
     if (m_reportNow || nowMs - m_lastReportMs >= kReportPeriodMs) {
         report(nowMs, bus, process);
     }
-    if (nowMs - m_lastQueryMs >= kQueryPeriodMs) {
+    if (nowMs >= m_retryAfterMs && nowMs - m_lastQueryMs >= kQueryPeriodMs) {
         m_lastQueryMs = nowMs;
-        sendUnacked(bus, process);
+        sendUnacked(nowMs, bus, process);
     }
 }
 
@@ -230,15 +304,18 @@ void EventSync::handleMessage(const QByteArray &payload, qint64 nowMs, netbus::N
     } else if (tag == kTagRows) {
         applyRows(payload, nowMs, bus, process);
     } else if (tag == kTagQuery) {
-        answerUnacked(payload, bus, process);
+        answerUnacked(payload, nowMs, bus, process);
     } else if (tag == kTagAnswer) {
-        applyAcks(payload);
+        applyAcks(payload, nowMs);
     }
 }
 
 void EventSync::sendRows(int table, qint64 afterId, qint64 nowMs, netbus::NetBus *bus,
                          const QString &process)
 {
+    if (nowMs < m_retryAfterMs) {
+        return;
+    }
     if (afterId == m_lastSentAfter[table] && nowMs - m_lastSentMs[table] < kResendQuietMs) {
         return;
     }
@@ -249,9 +326,10 @@ void EventSync::sendRows(int table, qint64 afterId, qint64 nowMs, netbus::NetBus
         fail(error, nowMs);
         return;
     }
-    const QString sql = QStringLiteral("SELECT %1 FROM %2 WHERE REMOTEID = 0 AND LOCALID > ? "
-                                       "AND LOCALID <= ? ORDER BY LOCALID")
-                            .arg(QString::fromLatin1(kTables[table].columns), tableName(table));
+    const QString sql = QStringLiteral("SELECT %1 FROM %2 WHERE \"REMOTEID\" = 0 AND \"LOCALID\" > ? "
+                                       "AND \"LOCALID\" <= ? ORDER BY \"LOCALID\"")
+                            .arg(selectColumnList(table, m_dialect),
+                                 arp::db::SqlDialect::quote(tableName(table)));
     const int columns = columnCount(table);
     qint64 from = afterId;
     int messages = 0;
@@ -306,8 +384,9 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     quint32 columns = 0;
     quint32 rowCount = 0;
     in >> magic >> table >> columns >> rowCount;
-    if (in.status() != QDataStream::Ok || magic != kStreamMagic || table >= kEventTableCount
-        || static_cast<int>(columns) != columnCount(table) || rowCount > 100000u) {
+    if (nowMs < m_retryAfterMs || in.status() != QDataStream::Ok || magic != kStreamMagic
+        || table >= kEventTableCount || static_cast<int>(columns) != columnCount(table)
+        || rowCount > 100000u) {
         return;
     }
     QVector<QList<DbParam> > rows;
@@ -322,7 +401,8 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
             if (c == 0) {
                 ids.push_back(value.toInteger());
             }
-            params << paramOf(value);
+            params << (isDateColumn(table, static_cast<int>(c)) ? dateParamOf(value)
+                                                                : paramOf(value));
         }
         rows.push_back(params);
     }
@@ -346,23 +426,27 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     QList<DbRow> existing;
     QList<DbParam> range;
     range << DbParam::integerParam(low) << DbParam::integerParam(high);
-    if (!m_db->queryRows(QStringLiteral("SELECT LOCALID FROM %1 WHERE REMOTEID = 0 AND "
-                                        "LOCALID >= ? AND LOCALID <= ?")
-                             .arg(tableName(table)),
+    const QString quotedTable = arp::db::SqlDialect::quote(tableName(table));
+    if (!m_db->queryRows(QStringLiteral("SELECT \"LOCALID\" FROM %1 WHERE \"REMOTEID\" = 0 AND "
+                                        "\"LOCALID\" >= ? AND \"LOCALID\" <= ?")
+                             .arg(quotedTable),
                          range, &existing, &error)) {
         fail(error, nowMs);
         return;
     }
     QSet<qint64> present;
     for (int i = 0; i < existing.size(); ++i) {
-        present.insert(existing.at(i).at(0).toInteger());
+        if (!existing.at(i).isEmpty()) {
+            present.insert(existing.at(i).at(0).toInteger());
+        }
     }
     QStringList marks;
     for (quint32 c = 0; c < columns; ++c) {
-        marks << QStringLiteral("?");
+        marks << (isDateColumn(table, static_cast<int>(c)) ? m_dialect.dateSlot()
+                                                           : QStringLiteral("?"));
     }
     const QString insert = QStringLiteral("INSERT INTO %1 (%2) VALUES (%3)")
-                               .arg(tableName(table), QString::fromLatin1(kTables[table].columns),
+                               .arg(quotedTable, insertColumnList(table),
                                     marks.join(QStringLiteral(", ")));
     quint64 inserted = 0;
     quint64 skipped = 0;
@@ -390,15 +474,20 @@ void EventSync::applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBu
     }
 }
 
-void EventSync::sendUnacked(netbus::NetBus *bus, const QString &process)
+void EventSync::sendUnacked(qint64 nowMs, netbus::NetBus *bus, const QString &process)
 {
     QString error;
     QList<DbRow> rows;
-    if (!connect(&error)
-        || !m_db->queryRows(QStringLiteral("SELECT LOCALID FROM HTCOSLOG WHERE REMOTEID = 0 AND "
-                                           "(FLAGACK = 0 OR FLAGACK IS NULL) ORDER BY LOCALID DESC"),
-                            QList<DbParam>(), &rows, &error)) {
-        m_stats.lastError = error;
+    if (!connect(&error)) {
+        fail(error, nowMs);
+        return;
+    }
+    const QString baseSql = QStringLiteral(
+        "SELECT \"LOCALID\" FROM \"HTCOSLOG\" WHERE \"REMOTEID\" = 0 AND "
+        "(\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL) ORDER BY \"LOCALID\" DESC");
+    if (!m_db->queryRows(m_dialect.paged(baseSql, 0, kMaxUnacked), QList<DbParam>(), &rows,
+                         &error)) {
+        fail(error, nowMs);
         return;
     }
     if (rows.isEmpty()) {
@@ -406,7 +495,12 @@ void EventSync::sendUnacked(netbus::NetBus *bus, const QString &process)
     }
     QVector<qint64> ids;
     for (int i = 0; i < rows.size() && i < kMaxUnacked; ++i) {
-        ids.push_back(rows.at(i).at(0).toInteger());
+        if (!rows.at(i).isEmpty()) {
+            ids.push_back(rows.at(i).at(0).toInteger());
+        }
+    }
+    if (ids.isEmpty()) {
+        return;
     }
     QByteArray payload = header(kTagQuery);
     QDataStream out(&payload, QIODevice::Append);
@@ -415,9 +509,12 @@ void EventSync::sendUnacked(netbus::NetBus *bus, const QString &process)
     send(payload, bus, process);
 }
 
-void EventSync::answerUnacked(const QByteArray &payload, netbus::NetBus *bus,
+void EventSync::answerUnacked(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                               const QString &process)
 {
+    if (nowMs < m_retryAfterMs) {
+        return;
+    }
     QDataStream in(payload.mid(2));
     in.setVersion(QDataStream::Qt_5_6);
     QVector<qint64> asked;
@@ -435,16 +532,19 @@ void EventSync::answerUnacked(const QByteArray &payload, netbus::NetBus *bus,
     QString error;
     QList<DbRow> rows;
     if (!connect(&error)
-        || !m_db->queryRows(QStringLiteral("SELECT LOCALID, ACKPERSON FROM HTCOSLOG WHERE "
-                                           "REMOTEID = 0 AND FLAGACK = 1 AND LOCALID >= ? AND "
-                                           "LOCALID <= ?"),
+        || !m_db->queryRows(QStringLiteral("SELECT \"LOCALID\", \"ACKPERSON\" FROM \"HTCOSLOG\" "
+                                           "WHERE \"REMOTEID\" = 0 AND \"FLAGACK\" = 1 AND "
+                                           "\"LOCALID\" >= ? AND \"LOCALID\" <= ?"),
                             range, &rows, &error)) {
-        m_stats.lastError = error;
+        fail(error, nowMs);
         return;
     }
     QVector<qint64> ids;
     QStringList persons;
     for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).size() < 2) {
+            continue;
+        }
         const qint64 id = rows.at(i).at(0).toInteger();
         if (wanted.contains(id)) {
             ids.push_back(id);
@@ -461,8 +561,11 @@ void EventSync::answerUnacked(const QByteArray &payload, netbus::NetBus *bus,
     send(reply, bus, process);
 }
 
-void EventSync::applyAcks(const QByteArray &payload)
+void EventSync::applyAcks(const QByteArray &payload, qint64 nowMs)
 {
+    if (nowMs < m_retryAfterMs) {
+        return;
+    }
     QDataStream in(payload.mid(2));
     in.setVersion(QDataStream::Qt_5_6);
     QVector<qint64> ids;
@@ -473,30 +576,30 @@ void EventSync::applyAcks(const QByteArray &payload)
     }
     QString error;
     if (!connect(&error)) {
-        m_stats.lastError = error;
+        fail(error, nowMs);
         return;
     }
     const bool transactional = m_db->supportsTransactions();
     arp::db::Transaction transaction(m_db);
     if (transactional && !transaction.begin(&error)) {
-        m_stats.lastError = error;
+        fail(error, nowMs);
         return;
     }
     const QString update = QStringLiteral(
-        "UPDATE HTCOSLOG SET FLAGACK = 1, ACKPERSON = ? WHERE LOCALID = ? AND REMOTEID = 0 "
-        "AND (FLAGACK = 0 OR FLAGACK IS NULL)");
+        "UPDATE \"HTCOSLOG\" SET \"FLAGACK\" = 1, \"ACKPERSON\" = ? WHERE \"LOCALID\" = ? AND "
+        "\"REMOTEID\" = 0 AND (\"FLAGACK\" = 0 OR \"FLAGACK\" IS NULL)");
     quint64 applied = 0;
     for (int i = 0; i < ids.size(); ++i) {
         QList<DbParam> params;
         params << DbParam::text(persons.at(i)) << DbParam::integerParam(ids.at(i));
         if (!m_db->execParams(update, params, &error)) {
-            m_stats.lastError = error;
+            fail(error, nowMs);
             return;
         }
         applied += 1;
     }
     if (transactional && !transaction.commit(&error)) {
-        m_stats.lastError = error;
+        fail(error, nowMs);
         return;
     }
     m_stats.acksApplied += applied;

@@ -402,11 +402,17 @@ void ElementDialog::build() {
                                                           m_tabs->tabBar()->sizeHint().height() +
                                                           buttons->sizeHint().height() + gap * 12);
     size = size.expandedTo(QSize(metrics.averageCharWidth() * 56, metrics.height() * 20));
-    // 截图时按完整内容摆（--snap 读这个属性），平时按屏幕收。
+    // 截图时按完整内容摆（--snap 读这个属性），平时按屏幕和父窗口收，免得在大于 1080p 的屏幕下
+    // 窗口按目标分辨率缩放时弹窗超出窗口范围。
     setProperty("fullSize", size);
     const QScreen *screen = parentWidget() != nullptr ? parentWidget()->screen() : nullptr;
     if (screen != nullptr) {
         size = size.boundedTo(screen->availableGeometry().size() * 9 / 10);
+    }
+    const QWidget *hostWindow = parentWidget() != nullptr ? parentWidget()->window() : nullptr;
+    if (hostWindow != nullptr && hostWindow->isVisible() && hostWindow->width() > 0 &&
+        hostWindow->height() > 0) {
+        size = size.boundedTo(hostWindow->size() * 9 / 10);
     }
     resize(size);
 }

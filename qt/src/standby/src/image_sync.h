@@ -87,6 +87,7 @@ public:
     static const char kTagAck = 'A';
     static const char kTagRequest = 'R';
     static const char kTagJump = 'J';
+    static const char kTagKeepalive = 'K';
 
     ImageSync();
 
@@ -125,6 +126,7 @@ private:
     // 主机
     void scan(netbus::NetBus *bus, const QString &process);
     void sendCheckShard(netbus::NetBus *bus, const QString &process);
+    void sendKeepalive(netbus::NetBus *bus, const QString &process);
     void sendFrame(char kind, const QByteArray &sections, netbus::NetBus *bus,
                    const QString &process);
     void onAck(quint64 epoch, quint64 seq);
@@ -136,6 +138,7 @@ private:
     // 备机
     void onData(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
     void onJump(quint64 epoch, quint64 toSeq);
+    void onKeepalive(quint64 epoch, quint64 masterAlive);
     void applyFrame(const QByteArray &payload);
     // 成批回写少写了 rejected 条：断面表已满时报实时库容量不够（备机的实时库比主机小）。
     void noteShortfall(int table, int rejected);
@@ -152,6 +155,7 @@ private:
     QMap<quint64, QByteArray> m_history;
     qint64 m_lastScanMs;
     qint64 m_lastCheckMs;
+    qint64 m_lastKeepaliveMs;
     int m_checkTable;
     std::size_t m_checkOffset;
     // 同一个缺号短时间内只重发一次：A、B 两平面各送来一份请求，备机也会重复请求。

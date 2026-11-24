@@ -1069,10 +1069,23 @@ void scenarioManualRestart(RtdbMng &front, arp::db::Database *verifier, QProcess
 }
 
 // 第 8 项：节点角色（主备节点写在段头里，这里由本进程扮演）。
-void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
+void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId, qint64 ctrlId)
 {
     const QString cosWhere = QStringLiteral("YXID = %1").arg(yxId);
     expectTrue(waitUntil([&]() { return front.yxCount() == 0; }, kWaitMs), "role: queue idle");
+    // 先在主机态发起一次遥控选择，随后降备再升主：旧会话必须已在降备时清空，直接执行应被拒。
+    expectStatus(front.setNodeRole(arp::rtdb::NodeRoleMaster), kOk, "role: master set before select");
+    QThread::msleep(150);
+    CommandValue down = CommandValue();
+    while (front.popControlDown(&down)) {
+    }
+    CommandValue selectCmd = makeCommand(ctrlId, 0, 1, 1.0, 1);
+    selectCmd.requestId = arp::rtdb::newRequestId();
+    expectStatus(front.writeCommand(selectCmd), kOk, "role: select queued before demotion");
+    expectTrue(waitUntil([&]() { return front.controlDownCount() >= 1; }, kWaitMs)
+                   && front.popControlDown(&down) && down.CTRLSIGNALID == ctrlId
+                   && down.controlStep == 1,
+               "role: select sent down while master");
     DigitalValue image{0, 0.0, 0, 0, 0};
     expectTrue(front.readYx(yxId, &image), "role: yx image present");
     const double current = image.REALVALUE;
@@ -1093,6 +1106,28 @@ void scenarioRole(RtdbMng &front, arp::db::Database *verifier, qint64 yxId)
     expectStatus(front.updateYxImage(image), kOk, "role: image as the master had it");
     expectStatus(front.setNodeRole(arp::rtdb::NodeRoleMaster), kOk, "role: master set");
     QThread::msleep(200);
+    // 降备前遗留的遥控选择会话已清空：重新升主后直接发执行应返回 NotSelected 且不下发。
+    arp::rtdb::QueueCursor resultCursor = front.cursorAtEnd(arp::rtdb::kQueueControlResult);
+    CommandValue execCmd = makeCommand(ctrlId, 0, 1, 1.0, 2);
+    execCmd.requestId = arp::rtdb::newRequestId();
+    expectStatus(front.writeCommand(execCmd), kOk, "role: stale execute queued after re-promotion");
+    bool staleRejected = false;
+    expectTrue(waitUntil([&]() {
+        std::vector<ControlResult> results;
+        std::uint64_t lost = 0;
+        front.readControlResultSince(&resultCursor, &results, 16, &lost);
+        for (const ControlResult &r : results) {
+            // ScadaProcess::publishLog 把非超时拒收映射为 Rejected(1)，并在 reason 中写「未选择」。
+            const QString reason = QString::fromUtf8(
+                arp::rtdb::utf8Field(r.reason, sizeof(r.reason)).c_str());
+            if (r.requestId == execCmd.requestId && r.resultCode == 1
+                && reason == utf8Text("未选择")) {
+                staleRejected = true;
+            }
+        }
+        return staleRejected;
+    }, kWaitMs), "role: stale control session cleared on demotion (execute rejected as unselected)");
+    expectEq(front.controlDownCount(), 0, "role: stale execute is not dispatched");
     // 升主后断面上的值就是运行库的值：再写同一个值不算变位，写不同的值出一条。
     expectStatus(front.writeYx(DigitalValue{yxId, current, 0, 1700000301000LL, 0}), kOk,
                  "role: same value after promotion");
@@ -1647,7 +1682,7 @@ int main(int argc, char *argv[])
                               limit);
     }
     if (g_clock.elapsed() < kBudgetMs) {
-        scenarioRole(front, &verifier, yxId);
+        scenarioRole(front, &verifier, yxId, ctrlId);
     }
     if (g_clock.elapsed() < kBudgetMs) {
         scenarioWfLock(front, &verifier, &scada, paths, iniPath, instance, ctrlId, yxId);

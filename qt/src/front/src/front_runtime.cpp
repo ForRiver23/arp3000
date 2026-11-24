@@ -31,6 +31,13 @@ namespace {
 
 // 现场数据心跳的周期。人机按停了超过 realtime::kDataSilentMs（10 秒）判前置停了。
 const int kBeatMs = 1000;
+// 读取段头主备角色的周期：主备切换后尽快启停采集与调度通道。
+const int kRolePollMs = 200;
+
+bool roleShouldActivate(int role)
+{
+    return role != rtdb::NodeRoleStandby;
+}
 
 }  // namespace
 
@@ -42,12 +49,17 @@ FrontRuntime::FrontRuntime(QObject* parent)
       m_channels(),
       m_forwards(),
       m_beat(new QTimer(this)),
+      m_roleTimer(new QTimer(this)),
+      m_nodeRole(rtdb::NodeRoleUnknown),
+      m_active(false),
       m_started(false),
       m_source(nullptr),
       m_reloads(0)
 {
     m_beat->setInterval(kBeatMs);
     connect(m_beat, SIGNAL(timeout()), this, SLOT(onBeat()));
+    m_roleTimer->setInterval(kRolePollMs);
+    connect(m_roleTimer, SIGNAL(timeout()), this, SLOT(onRoleTick()));
 }
 
 FrontRuntime::~FrontRuntime()
@@ -95,24 +107,86 @@ bool FrontRuntime::start(const QString& instanceName, const PortConfigSource& so
     m_source = &source;
     m_ports = ports;
     m_forwardConfigs = forwards;
-    for (int i = 0; i < ports.size(); ++i) {
-        startChannel(ports.at(i));
-    }
-    m_dispatcher->start();
-    loadWf(forwards);
-    for (int i = 0; i < forwards.size(); ++i) {
-        startForward(forwards.at(i));
-    }
-    onBeat();
-    m_beat->start();
+    m_nodeRole = db.nodeRole();
     m_started = true;
+    if (roleShouldActivate(m_nodeRole)) {
+        activateChannels();
+        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+    } else {
+        m_active = false;
+        logInfo(QStringLiteral("本机当前为备机，前置处于热备待命状态，暂不建立采集与调度连接"));
+    }
+    m_beat->start();
+    m_roleTimer->start();
     return true;
 }
 
 void FrontRuntime::onBeat()
 {
-    rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+    pollNodeRole();
+    if (m_active) {
+        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+    }
     pollConfiguration();
+}
+
+void FrontRuntime::onRoleTick()
+{
+    pollNodeRole();
+}
+
+bool FrontRuntime::pollNodeRole()
+{
+    if (!m_started) {
+        return false;
+    }
+    const int role = rtdb::RtdbMng::instance().nodeRole();
+    if (role < 0 || role == m_nodeRole) {
+        return false;
+    }
+    m_nodeRole = role;
+    const bool wantActive = roleShouldActivate(role);
+    if (wantActive == m_active) {
+        return false;
+    }
+    if (wantActive) {
+        logInfo(QStringLiteral("节点角色切为激活（%1），启动采集与调度通道").arg(role));
+        activateChannels();
+        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+    } else {
+        logInfo(QStringLiteral("节点角色切为备机，停止采集与调度通道并转入待命"));
+        deactivateChannels();
+    }
+    return true;
+}
+
+void FrontRuntime::activateChannels()
+{
+    m_active = true;
+    for (int i = 0; i < m_ports.size(); ++i) {
+        startChannel(m_ports.at(i));
+    }
+    if (m_dispatcher != nullptr) {
+        m_dispatcher->start();
+    }
+    loadWf(m_forwardConfigs);
+    for (int i = 0; i < m_forwardConfigs.size(); ++i) {
+        startForward(m_forwardConfigs.at(i));
+    }
+}
+
+void FrontRuntime::deactivateChannels()
+{
+    m_active = false;
+    if (m_dispatcher != nullptr) {
+        m_dispatcher->stop();
+    }
+    while (!m_forwards.isEmpty()) {
+        stopForward(m_forwards.last());
+    }
+    while (!m_channels.isEmpty()) {
+        stopChannel(m_channels.last());
+    }
 }
 
 bool FrontRuntime::startChannel(const PortConfig& config)
@@ -285,6 +359,15 @@ bool FrontRuntime::reload(QString* summary, QString* error)
     if (!m_source->loadChannels(&ports, &forwards, error)) {
         return false;
     }
+    if (!m_active) {
+        m_ports = ports;
+        m_forwardConfigs = forwards;
+        *summary = QStringLiteral("备机待命，已缓存最新配置（采集端口 %1，调度通道 %2）")
+                       .arg(ports.size())
+                       .arg(forwards.size());
+        ++m_reloads;
+        return true;
+    }
     const QString portText = reloadPorts(ports);
     loadWf(forwards);
     const QString forwardText = reloadForwards(forwards);
@@ -365,8 +448,11 @@ QString FrontRuntime::reloadForwards(const QVector<PortConfig>& forwards)
 
 void FrontRuntime::stop()
 {
-    // 先停心跳：各端口停下时把点置无效，人机随后也看到心跳停了。
+    // 先停心跳和角色轮询：各端口停下时把点置无效，人机随后也看到心跳停了。
+    m_roleTimer->stop();
     m_beat->stop();
+    m_started = false;
+    m_active = false;
     if (m_dispatcher != nullptr) {
         m_dispatcher->stop();
     }
@@ -401,6 +487,11 @@ int FrontRuntime::configReloads() const
 const QVector<Iec104ForwardChannel*>& FrontRuntime::forwardChannels() const
 {
     return m_forwards;
+}
+
+bool FrontRuntime::isActive() const
+{
+    return m_active;
 }
 
 }  // namespace front

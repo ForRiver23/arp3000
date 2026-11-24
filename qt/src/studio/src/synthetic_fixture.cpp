@@ -1,8 +1,11 @@
 #include "synthetic_fixture.h"
 
+#include "arp/db/database.h"
 #include "arp/studio/schema.h"
 #include "arp/studio/studio_store.h"
 #include "studio_ui.h"
+
+#include <QHash>
 
 #include <initializer_list>
 #include <utility>
@@ -580,6 +583,61 @@ bool fillSyntheticFixture(StudioStore *store, QString *error) {
     const bool ok = fillStation(store, out) && fillUnits(store, out) && fillPoints(store, out) && fillComm(store, out) &&
                     fillSystem(store, out) && fillSequence(store, out) && fillUsers(store, out);
     return store->endBatch(out) && ok;
+}
+
+bool ensureSyntheticUnits(StudioStore *store, QString *error) {
+    QString local;
+    QString *out = error != nullptr ? error : &local;
+    if (store == nullptr || store->rowCount(QStringLiteral("STDVALUNIT")) > 0) {
+        return true;
+    }
+    store->beginBatch();
+    bool ok = true;
+    for (int u = 0; u < kUnitCount && ok; ++u) {
+        ok = put(store, "STDVALUNIT",
+                 {{"VALUNITID", n(u + 1)}, {"VALUNITNAME", QString::fromUtf8(kUnitNames[u])}}, out);
+    }
+    if (!store->endBatch(out) || !ok) {
+        return false;
+    }
+    if (!store->dbBacked() || store->database() == nullptr) {
+        return true;
+    }
+    QHash<qint64, int> expectedUnits;
+    int ycId = 0;
+    for (int g = 0; g < kMeasureGroupCount; ++g) {
+        const SampleMeasureGroup &group = kMeasureGroups[g];
+        for (int i = 0; i < group.count; ++i) {
+            ++ycId;
+            const int unitId = unitIdOf(group.items[i]);
+            if (unitId > 0) {
+                expectedUnits.insert(ycId, unitId);
+            }
+        }
+    }
+    bool updatedAny = false;
+    const QString analogTable = QStringLiteral("RTANALOG");
+    for (int r = 0; r < store->rowCount(analogTable); ++r) {
+        const QString current = store->cell(analogTable, r, QStringLiteral("SIGUNITNAMEID")).trimmed();
+        if (!current.isEmpty() && current.toLongLong() != 0) {
+            continue;
+        }
+        const qint64 id = store->cell(analogTable, r, QStringLiteral("YCSIGNALID")).toLongLong();
+        const int unitId = expectedUnits.value(id, 0);
+        if (unitId <= 0) {
+            continue;
+        }
+        QList<arp::DbParam> params;
+        params << arp::DbParam::integerParam(unitId) << arp::DbParam::integerParam(id);
+        if (!store->database()->execParams(
+                QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = ? "
+                               "WHERE \"YCSIGNALID\" = ? AND (\"SIGUNITNAMEID\" IS NULL OR \"SIGUNITNAMEID\" = 0)"),
+                params, out)) {
+            return false;
+        }
+        updatedAny = true;
+    }
+    return !updatedAny || store->reload(out);
 }
 
 }  // namespace studio

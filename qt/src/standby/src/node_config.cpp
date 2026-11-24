@@ -21,7 +21,7 @@ struct NodeRow {
 
 QString textOf(const DbValue &value) { return value.isNull() ? QString() : value.text().trimmed(); }
 
-qint64 numberOf(const DbValue &value) { return value.isNull() ? 0 : value.text().toLongLong(); }
+qint64 numberOf(const DbValue &value) { return value.isNull() ? 0 : value.toInteger(); }
 
 bool readNodes(arp::db::Database &db, QList<NodeRow> *nodes, QString *error)
 {
@@ -33,6 +33,9 @@ bool readNodes(arp::db::Database &db, QList<NodeRow> *nodes, QString *error)
         return false;
     }
     for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).size() < 5) {
+            continue;
+        }
         NodeRow node;
         node.name = textOf(rows.at(i).at(0));
         node.addressA = textOf(rows.at(i).at(1));
@@ -52,8 +55,8 @@ bool readIds(arp::db::Database &db, const QString &sql, std::vector<qint64> *ids
     }
     ids->clear();
     for (int i = 0; i < rows.size(); ++i) {
-        if (!rows.at(i).at(0).isNull()) {
-            ids->push_back(rows.at(i).at(0).text().toLongLong());
+        if (!rows.at(i).isEmpty() && !rows.at(i).at(0).isNull()) {
+            ids->push_back(rows.at(i).at(0).toInteger());
         }
     }
     return true;
@@ -128,7 +131,8 @@ bool loadNodeConfig(arp::db::Database &db, const QString &nodeName, const QStrin
                       QList<DbParam>(), &sys, error)) {
         return false;
     }
-    options->masterNodeName = sys.isEmpty() ? QString() : textOf(sys.first().at(0));
+    options->masterNodeName
+        = (sys.isEmpty() || sys.first().isEmpty()) ? QString() : textOf(sys.first().at(0));
 
     return readIds(
                db,

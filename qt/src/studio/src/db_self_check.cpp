@@ -507,6 +507,32 @@ bool checkSampleDatabaseBootstrap(QString *failure) {
             *failure = QStringLiteral("示例配置库未记录在线修改版本");
             return false;
         }
+        // 模拟旧版示例库（缺少 STDVALUNIT 且 RTANALOG.SIGUNITNAMEID 为 0），验证重开时自动补齐。
+        if (!second.store()->database()->exec(QStringLiteral("DELETE FROM \"STDVALUNIT\""), &error) ||
+            !second.store()->database()->exec(QStringLiteral("UPDATE \"RTANALOG\" SET \"SIGUNITNAMEID\" = 0"),
+                                              &error)) {
+            *failure = QStringLiteral("构造旧版示例库失败: ") + error;
+            return false;
+        }
+    }
+    {
+        StudioApp third(studioProduct());
+        if (!third.openSampleDatabase(&error, dir.path(), seedSamplePicture)) {
+            *failure = QStringLiteral("旧版示例配置库升级重开失败: ") + error;
+            return false;
+        }
+        const QString sysTable = QStringLiteral("SYSINFOTABLE");
+        const int sysRow = third.store()->findRow(sysTable, QStringLiteral("ID"), QStringLiteral("1"));
+        const int uaRow = third.store()->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
+                                                 QStringLiteral("5"));
+        if (third.store()->rowCount(QStringLiteral("STDVALUNIT")) != 6 || uaRow < 0 ||
+            third.store()->cell(QStringLiteral("RTANALOG"), uaRow, QStringLiteral("SIGUNITNAMEID")).toInt() != 1 ||
+            sysRow < 0 ||
+            third.store()->cell(sysTable, sysRow, QStringLiteral("PROJECTNAME")) !=
+                QStringLiteral("示例库持久化站")) {
+            *failure = QStringLiteral("旧版示例配置库未补齐 STDVALUNIT / SIGUNITNAMEID 或破坏了已有修改");
+            return false;
+        }
     }
     return true;
 }

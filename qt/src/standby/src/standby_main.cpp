@@ -22,6 +22,8 @@ const char kProgram[] = "arp_standby";
 // A、B 两网的缺省端口：两台节点用同一个端口号（TCP 与 UDP 共用），现场可用 --port-a、--port-b 改。
 const int kDefaultPortA = 31810;
 const int kDefaultPortB = 31811;
+const int kDefaultStartWaitMs = 5000;
+const int kMaxStartWaitMs = 600000;
 
 QString valueOf(const arp::core::Cli &cli, const char *name)
 {
@@ -61,6 +63,7 @@ int main(int argc, char *argv[])
     cli.addOption("port-b", true, "B 网端口，两台节点相同，缺省 31811");
     cli.addOption("status-file", true, "状态文件（JSON），给维护人员和自检看；不给不写");
     cli.addOption("bus-name", true, "总线上的进程名，两台节点相同，缺省 standby_node");
+    cli.addOption("start-wait-ms", true, "启动等待对端心跳的最长时间（毫秒），缺省 5000");
     int exitCode = arp::core::kExitOk;
     std::vector<std::string> args;
     const QStringList arguments = QCoreApplication::arguments();
@@ -90,8 +93,18 @@ int main(int argc, char *argv[])
         printError(QStringLiteral("端口要是 1 到 65535 的整数"));
         return arp::core::kExitUsage;
     }
+    int startWaitMs = kDefaultStartWaitMs;
+    if (cli.has("start-wait-ms")) {
+        bool ok = false;
+        startWaitMs = valueOf(cli, "start-wait-ms").toInt(&ok);
+        if (!ok || startWaitMs <= 0 || startWaitMs > kMaxStartWaitMs) {
+            printError(QStringLiteral("--start-wait-ms 要是 1 到 %1 的整数").arg(kMaxStartWaitMs));
+            return arp::core::kExitUsage;
+        }
+    }
 
     arp::standby::PairNodeOptions options;
+    options.startWaitMs = startWaitMs;
     options.instance = valueOf(cli, "instance");
     options.dbConfig = valueOf(cli, "db-config");
     options.statusFile = valueOf(cli, "status-file");

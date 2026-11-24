@@ -23,20 +23,205 @@ const int kReadBatch = 64;
 const int kInjectedMemory = 256;
 const qint64 kHoldsScanMs = 250;
 const qint64 kHoldsRefreshMs = 5000;
+const quint32 kRelayMagic = 0x53524C31u;
+const quint32 kHoldChunkMagic = 0x484C4431u;
+// 单片字节上限（netbus 正文上限 60000，留出分片头与进程名余量）。
+const int kHoldChunkBytes = 48000;
+const quint32 kMaxHoldBytes = 8u * 1024u * 1024u;
+const int kMaxFieldBytes = 256;
 
-template <typename T>
-QByteArray bytesOf(const T &value)
+QByteArray textBytes(const char *field, std::size_t size)
 {
-    return QByteArray(reinterpret_cast<const char *>(&value), static_cast<int>(sizeof(T)));
+    const std::string utf8 = rtdb::utf8Field(field, size);
+    return QByteArray(utf8.data(), static_cast<int>(utf8.size()));
 }
 
-template <typename T>
-bool valueOf(const QByteArray &payload, T *out)
+bool readField(QDataStream &in, char *field, std::size_t size)
 {
-    if (payload.size() != 2 + static_cast<int>(sizeof(T))) {
+    QByteArray bytes;
+    in >> bytes;
+    if (in.status() != QDataStream::Ok || bytes.size() > kMaxFieldBytes) {
         return false;
     }
-    std::memcpy(out, payload.constData() + 2, sizeof(T));
+    rtdb::copyUtf8Field(std::string(bytes.constData(), static_cast<std::size_t>(bytes.size())),
+                        field, size);
+    return true;
+}
+
+QByteArray encodeAck(const rtdb::AckValue &value)
+{
+    QByteArray out;
+    QDataStream stream(&out, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_6);
+    stream << kRelayMagic << static_cast<qint64>(value.YXSIGNALID)
+           << static_cast<qint64>(value.CURRENTTIMETAG)
+           << textBytes(value.ackPerson, sizeof(value.ackPerson));
+    return out;
+}
+
+bool decodeAck(const QByteArray &payload, rtdb::AckValue *out)
+{
+    *out = rtdb::AckValue();
+    QDataStream in(payload.mid(2));
+    in.setVersion(QDataStream::Qt_5_6);
+    quint32 magic = 0;
+    qint64 yxId = 0;
+    qint64 timeTag = 0;
+    in >> magic >> yxId >> timeTag;
+    if (in.status() != QDataStream::Ok || magic != kRelayMagic
+        || !readField(in, out->ackPerson, sizeof(out->ackPerson)) || !in.atEnd()) {
+        return false;
+    }
+    out->YXSIGNALID = yxId;
+    out->CURRENTTIMETAG = timeTag;
+    return true;
+}
+
+QByteArray encodeCommand(const rtdb::CommandValue &value)
+{
+    QByteArray out;
+    QDataStream stream(&out, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_6);
+    stream << kRelayMagic << static_cast<qint64>(value.CTRLSIGNALID)
+           << static_cast<qint64>(value.CONTROLTYPE) << static_cast<qint64>(value.OPERTYPE)
+           << value.SETTINGVALUE << static_cast<qint64>(value.controlStep)
+           << static_cast<qint64>(value.wfResult) << static_cast<qint64>(value.wfRuleId)
+           << textBytes(value.operatorName, sizeof(value.operatorName))
+           << textBytes(value.supervisorName, sizeof(value.supervisorName))
+           << static_cast<qint64>(value.ticketId) << static_cast<qint64>(value.ticketItem)
+           << static_cast<qint64>(value.requestId) << static_cast<qint64>(value.source)
+           << static_cast<qint64>(value.sourcePort) << static_cast<qint64>(value.sourceChannel)
+           << textBytes(value.sourceName, sizeof(value.sourceName));
+    return out;
+}
+
+bool decodeCommand(const QByteArray &payload, rtdb::CommandValue *out)
+{
+    *out = rtdb::CommandValue();
+    QDataStream in(payload.mid(2));
+    in.setVersion(QDataStream::Qt_5_6);
+    quint32 magic = 0;
+    qint64 ctrlId = 0;
+    qint64 ctrlType = 0;
+    qint64 operType = 0;
+    double settingValue = 0.0;
+    qint64 step = 0;
+    qint64 wfResult = 0;
+    qint64 wfRuleId = 0;
+    in >> magic >> ctrlId >> ctrlType >> operType >> settingValue >> step >> wfResult >> wfRuleId;
+    if (in.status() != QDataStream::Ok || magic != kRelayMagic
+        || !readField(in, out->operatorName, sizeof(out->operatorName))
+        || !readField(in, out->supervisorName, sizeof(out->supervisorName))) {
+        return false;
+    }
+    qint64 ticketId = 0;
+    qint64 ticketItem = 0;
+    qint64 requestId = 0;
+    qint64 source = 0;
+    qint64 sourcePort = 0;
+    qint64 sourceChannel = 0;
+    in >> ticketId >> ticketItem >> requestId >> source >> sourcePort >> sourceChannel;
+    if (in.status() != QDataStream::Ok
+        || !readField(in, out->sourceName, sizeof(out->sourceName)) || !in.atEnd()) {
+        return false;
+    }
+    out->CTRLSIGNALID = ctrlId;
+    out->CONTROLTYPE = ctrlType;
+    out->OPERTYPE = operType;
+    out->SETTINGVALUE = settingValue;
+    out->controlStep = step;
+    out->wfResult = wfResult;
+    out->wfRuleId = wfRuleId;
+    out->ticketId = ticketId;
+    out->ticketItem = ticketItem;
+    out->requestId = requestId;
+    out->source = source;
+    out->sourcePort = sourcePort;
+    out->sourceChannel = sourceChannel;
+    return true;
+}
+
+QByteArray encodeManual(const rtdb::ManualCommand &value)
+{
+    QByteArray out;
+    QDataStream stream(&out, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_6);
+    stream << kRelayMagic << static_cast<qint64>(value.action)
+           << static_cast<qint64>(value.pointType) << static_cast<qint64>(value.pointId)
+           << value.value << static_cast<qint64>(value.CURRENTTIMETAG)
+           << textBytes(value.operatorName, sizeof(value.operatorName));
+    return out;
+}
+
+bool decodeManual(const QByteArray &payload, rtdb::ManualCommand *out)
+{
+    *out = rtdb::ManualCommand();
+    QDataStream in(payload.mid(2));
+    in.setVersion(QDataStream::Qt_5_6);
+    quint32 magic = 0;
+    qint64 action = 0;
+    qint64 pointType = 0;
+    qint64 pointId = 0;
+    double value = 0.0;
+    qint64 timeTag = 0;
+    in >> magic >> action >> pointType >> pointId >> value >> timeTag;
+    if (in.status() != QDataStream::Ok || magic != kRelayMagic
+        || !readField(in, out->operatorName, sizeof(out->operatorName)) || !in.atEnd()) {
+        return false;
+    }
+    out->action = action;
+    out->pointType = pointType;
+    out->pointId = pointId;
+    out->value = value;
+    out->CURRENTTIMETAG = timeTag;
+    return true;
+}
+
+QByteArray encodeResult(const rtdb::ControlResult &value)
+{
+    QByteArray out;
+    QDataStream stream(&out, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_6);
+    stream << kRelayMagic << static_cast<qint64>(value.CTRLSIGNALID)
+           << static_cast<qint64>(value.controlStep) << static_cast<qint64>(value.resultCode)
+           << static_cast<qint64>(value.CURRENTTIMETAG) << static_cast<qint64>(value.source)
+           << static_cast<qint64>(value.ticketId) << static_cast<qint64>(value.ticketItem)
+           << textBytes(value.reason, sizeof(value.reason))
+           << static_cast<qint64>(value.requestId);
+    return out;
+}
+
+bool decodeResult(const QByteArray &payload, rtdb::ControlResult *out)
+{
+    *out = rtdb::ControlResult();
+    QDataStream in(payload.mid(2));
+    in.setVersion(QDataStream::Qt_5_6);
+    quint32 magic = 0;
+    qint64 ctrlId = 0;
+    qint64 step = 0;
+    qint64 resultCode = 0;
+    qint64 timeTag = 0;
+    qint64 source = 0;
+    qint64 ticketId = 0;
+    qint64 ticketItem = 0;
+    in >> magic >> ctrlId >> step >> resultCode >> timeTag >> source >> ticketId >> ticketItem;
+    if (in.status() != QDataStream::Ok || magic != kRelayMagic
+        || !readField(in, out->reason, sizeof(out->reason))) {
+        return false;
+    }
+    qint64 requestId = 0;
+    in >> requestId;
+    if (in.status() != QDataStream::Ok || !in.atEnd()) {
+        return false;
+    }
+    out->CTRLSIGNALID = ctrlId;
+    out->controlStep = step;
+    out->resultCode = resultCode;
+    out->CURRENTTIMETAG = timeTag;
+    out->source = source;
+    out->ticketId = ticketId;
+    out->ticketItem = ticketItem;
+    out->requestId = requestId;
     return true;
 }
 
@@ -90,6 +275,7 @@ StateRelay::StateRelay()
     , m_localPrimary(false)
     , m_forwarding(false)
     , m_relaying(false)
+    , m_holdGeneration(0)
     , m_lastHoldsMs(-kHoldsRefreshMs)
     , m_lastHoldsScanMs(-kHoldsScanMs)
 {
@@ -137,6 +323,7 @@ void StateRelay::tick(qint64 nowMs, bool rolesResolved, bool localPrimary, netbu
     const bool forwarding = rolesResolved && !localPrimary;
     if (!forwarding) {
         m_wantedHolds.clear();
+        m_holdAssembly.reset();
     }
     if (forwarding && !m_forwarding) {
         // 刚成为备机：只转之后的请求。
@@ -172,7 +359,7 @@ void StateRelay::relayResults(netbus::NetBus *bus, const QString &process)
         if (result.source != rtdb::ControlResultSourceScada || result.requestId == 0) {
             continue;
         }
-        if (send(kTagResult, bytesOf(result), bus, process)) {
+        if (send(kTagResult, encodeResult(result), bus, process)) {
             m_stats.resultsRelayed += 1;
         }
     }
@@ -186,7 +373,7 @@ void StateRelay::forward(netbus::NetBus *bus, const QString &process)
     realtime.readAckSince(&m_ackCursor, &acks, kReadBatch, &lost);
     m_stats.lost += lost;
     for (const rtdb::AckValue &ack : acks) {
-        const QByteArray bytes = bytesOf(ack);
+        const QByteArray bytes = encodeAck(ack);
         if (!m_injected.contains(bytes) && send(kTagAck, bytes, bus, process)) {
             m_stats.acksForwarded += 1;
         }
@@ -195,7 +382,7 @@ void StateRelay::forward(netbus::NetBus *bus, const QString &process)
     realtime.readCommandSince(&m_commandCursor, &commands, kReadBatch, &lost);
     m_stats.lost += lost;
     for (const rtdb::CommandValue &command : commands) {
-        const QByteArray bytes = bytesOf(command);
+        const QByteArray bytes = encodeCommand(command);
         if (command.controlStep != kNodeCommandStep && !m_injected.contains(bytes)
             && send(kTagCommand, bytes, bus, process)) {
             m_stats.commandsForwarded += 1;
@@ -205,7 +392,7 @@ void StateRelay::forward(netbus::NetBus *bus, const QString &process)
     realtime.readManualSince(&m_manualCursor, &manuals, kReadBatch, &lost);
     m_stats.lost += lost;
     for (const rtdb::ManualCommand &manual : manuals) {
-        const QByteArray bytes = bytesOf(manual);
+        const QByteArray bytes = encodeManual(manual);
         if (!m_injected.contains(bytes) && send(kTagManual, bytes, bus, process)) {
             m_stats.manualForwarded += 1;
         }
@@ -225,9 +412,24 @@ void StateRelay::sendHolds(qint64 nowMs, netbus::NetBus *bus, const QString &pro
     if (body == m_lastHolds && nowMs - m_lastHoldsMs < kHoldsRefreshMs) {
         return;
     }
-    m_lastHolds = body;
-    m_lastHoldsMs = nowMs;
-    if (send(kTagHolds, body, bus, process)) {
+    m_holdGeneration += 1;
+    const quint32 total = static_cast<quint32>(body.size());
+    bool allSent = true;
+    for (int offset = 0; offset < body.size(); offset += kHoldChunkBytes) {
+        const int length = qMin(kHoldChunkBytes, body.size() - offset);
+        QByteArray frame;
+        QDataStream chunkOut(&frame, QIODevice::WriteOnly);
+        chunkOut.setVersion(QDataStream::Qt_5_6);
+        chunkOut << kHoldChunkMagic << m_holdGeneration << total << static_cast<quint32>(offset)
+                 << body.mid(offset, length);
+        if (!send(kTagHolds, frame, bus, process)) {
+            allSent = false;
+            break;
+        }
+    }
+    if (allSent) {
+        m_lastHolds = body;
+        m_lastHoldsMs = nowMs;
         m_stats.holdListsSent += 1;
     }
 }
@@ -248,7 +450,7 @@ void StateRelay::handleMessage(const QByteArray &payload)
     if (tag == kTagResult) {
         // 主机的遥控结论写进备机的结果队列，人机按请求编号读。备机的 scada 取到时跳过（source 为 scada）。
         rtdb::ControlResult result;
-        if (!m_localPrimary && valueOf(payload, &result)
+        if (!m_localPrimary && decodeResult(payload, &result)
             && result.source == rtdb::ControlResultSourceScada
             && realtime.writeControlResult(result) == rtdb::kOk) {
             m_stats.resultsInjected += 1;
@@ -260,27 +462,83 @@ void StateRelay::handleMessage(const QByteArray &payload)
         return;
     }
     bool injected = false;
+    QByteArray signature;
     if (tag == kTagAck) {
         rtdb::AckValue ack;
-        injected = valueOf(payload, &ack) && realtime.writeAck(ack) == rtdb::kOk;
+        if (decodeAck(payload, &ack) && realtime.writeAck(ack) == rtdb::kOk) {
+            injected = true;
+            signature = encodeAck(ack);
+        }
     } else if (tag == kTagCommand) {
         rtdb::CommandValue command;
-        injected = valueOf(payload, &command) && command.controlStep != kNodeCommandStep
-            && realtime.writeCommand(command) == rtdb::kOk;
+        if (decodeCommand(payload, &command) && command.controlStep != kNodeCommandStep
+            && realtime.writeCommand(command) == rtdb::kOk) {
+            injected = true;
+            signature = encodeCommand(command);
+        }
     } else if (tag == kTagManual) {
         rtdb::ManualCommand manual;
-        injected = valueOf(payload, &manual) && realtime.writeManual(manual) == rtdb::kOk;
+        if (decodeManual(payload, &manual) && realtime.writeManual(manual) == rtdb::kOk) {
+            injected = true;
+            signature = encodeManual(manual);
+        }
     }
     if (injected) {
-        remember(payload.mid(2));
+        remember(signature);
         m_stats.requestsInjected += 1;
     }
 }
 
 void StateRelay::applyHolds(const QByteArray &payload)
 {
-    m_wantedHolds = payload.mid(2);
-    m_lastHoldsScanMs = -kHoldsScanMs;
+    QDataStream in(payload.mid(2));
+    in.setVersion(QDataStream::Qt_5_6);
+    quint32 magic = 0;
+    quint64 generation = 0;
+    quint32 total = 0;
+    quint32 offset = 0;
+    QByteArray chunk;
+    in >> magic >> generation >> total >> offset >> chunk;
+    if (in.status() != QDataStream::Ok || !in.atEnd() || magic != kHoldChunkMagic
+        || generation == 0 || total == 0 || total > kMaxHoldBytes || chunk.isEmpty()
+        || offset > total || static_cast<quint32>(chunk.size()) > total - offset) {
+        return;
+    }
+    if (generation < m_holdAssembly.generation) {
+        return;
+    }
+    if (generation > m_holdAssembly.generation) {
+        m_holdAssembly.reset();
+        m_holdAssembly.generation = generation;
+        m_holdAssembly.total = total;
+        m_holdAssembly.buffer = QByteArray(static_cast<int>(total), '\0');
+    }
+    if (m_holdAssembly.completed || total != m_holdAssembly.total) {
+        return;
+    }
+    const quint32 end = offset + static_cast<quint32>(chunk.size());
+    const QMap<quint32, quint32>::const_iterator next = m_holdAssembly.spans.upperBound(offset);
+    if (next != m_holdAssembly.spans.constBegin()) {
+        QMap<quint32, quint32>::const_iterator prev = next;
+        --prev;
+        if (prev.value() > offset) {
+            return;
+        }
+    }
+    if (next != m_holdAssembly.spans.constEnd() && next.key() < end) {
+        return;
+    }
+    std::memcpy(m_holdAssembly.buffer.data() + offset, chunk.constData(),
+                static_cast<std::size_t>(chunk.size()));
+    m_holdAssembly.spans.insert(offset, end);
+    m_holdAssembly.received += static_cast<quint32>(chunk.size());
+    if (m_holdAssembly.received == m_holdAssembly.total) {
+        m_wantedHolds = m_holdAssembly.buffer;
+        m_holdAssembly.buffer.clear();
+        m_holdAssembly.spans.clear();
+        m_holdAssembly.completed = true;
+        m_lastHoldsScanMs = -kHoldsScanMs;
+    }
 }
 
 void StateRelay::reconcileHolds(qint64 nowMs)

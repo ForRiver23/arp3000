@@ -156,6 +156,51 @@ bool makeDatabase(const Tools &tools, const QString &dir, const QString &tag, QS
     return true;
 }
 
+/* 单网 + 同等主备属性 + 仅靠 SYSINFOTABLE.DEFAULTMAINSERVER 选主（回归：对端节点名与单网配置）。 */
+bool makeSingleNetDefaultMasterDb(const Tools &tools, const QString &dir, const QString &tag,
+                                  QString *iniPath)
+{
+    *iniPath = QDir(dir).filePath(tag + QStringLiteral(".ini"));
+    QFile file(*iniPath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return false;
+    }
+    file.write(QStringLiteral("driver=sqlite\nlibrary=%1\nhost=\nport=0\ndatabase=%2\nuser=\n")
+                   .arg(tools.driver, QDir(dir).filePath(tag + QStringLiteral(".db")))
+                   .toUtf8());
+    file.close();
+    arp::db::Database db;
+    QString error;
+    int statements = 0;
+    if (!db.loadFromIni(*iniPath, &error) || !db.open(&error)
+        || !db.execScript(tools.schema, &statements, &error)
+        || !db.execScript(tools.fixture, &statements, &error)) {
+        std::fprintf(stderr, "%s: 单网建库：%s\n", kProgram, error.toUtf8().constData());
+        return false;
+    }
+    // 两节点 HOSTSLAVEPROP 相同（都为 1），只配 A 网（NODEIP2 为 NULL），仅靠 DEFAULTMAINSERVER=node_b 选主。
+    const QString insert = QStringLiteral(
+        "INSERT INTO RTNODEINFO (NODEID, NODENAME, NODEALIAID, NODEALIANAME, SITEID, NODETYPE, "
+        "NODEIP1, NODEIP2, HOSTSLAVEPROP, SERVERLINKYD) VALUES (?, ?, 1, ?, 1, 1, ?, NULL, 1, 1)");
+    QList<arp::DbParam> a;
+    a << arp::DbParam::integerParam(1) << arp::DbParam::text(QStringLiteral("node_a"))
+      << arp::DbParam::text(QStringLiteral("node_a"))
+      << arp::DbParam::text(QStringLiteral("127.0.0.1"));
+    QList<arp::DbParam> b;
+    b << arp::DbParam::integerParam(2) << arp::DbParam::text(QStringLiteral("node_b"))
+      << arp::DbParam::text(QStringLiteral("node_b"))
+      << arp::DbParam::text(QStringLiteral("127.0.0.2"));
+    if (!db.execParams(insert, a, &error) || !db.execParams(insert, b, &error)
+        || !db.exec(QStringLiteral("DELETE FROM SYSINFOTABLE"), &error)
+        || !db.exec(QStringLiteral("INSERT INTO SYSINFOTABLE (SERVERMODE, CONTROLSTATE, NETMODE, "
+                                   "DEFAULTMAINSERVER) VALUES (1, 0, 0, 'node_b')"),
+                    &error)) {
+        std::fprintf(stderr, "%s: 写单网节点配置：%s\n", kProgram, error.toUtf8().constData());
+        return false;
+    }
+    return true;
+}
+
 /* 库里两行 RTNODEINFO 的 MAINSLAVESTATUS，按 NODENAME 排：「node_a 的值 node_b 的值」。 */
 QString roles(const QString &iniPath)
 {
@@ -293,6 +338,68 @@ int run(const Tools &tools)
         hostB.stop();
         std::printf("信息：没有控制台，发不出 CTRL_BREAK，正常退出这一项不适用\n");
     }
+
+    // 第二组：单网 + 同等 HOSTSLAVEPROP + 仅靠 DEFAULTMAINSERVER=node_b 选主（核对对端节点名与单网模式）。
+    QString singleIniA;
+    QString singleIniB;
+    if (!makeSingleNetDefaultMasterDb(tools, dir.path(), QStringLiteral("sa"), &singleIniA)
+        || !makeSingleNetDefaultMasterDb(tools, dir.path(), QStringLiteral("sb"), &singleIniB)) {
+        return 1;
+    }
+    const QString singleInstA = QStringLiteral("arpssa") + suffix;
+    const QString singleInstB = QStringLiteral("arpssb") + suffix;
+    const QString singleBus = QStringLiteral("standby_single_") + suffix;
+    Child singleHostA;
+    Child singleHostB;
+    singleHostA.start(tools.host,
+                      QStringList() << QStringLiteral("--instance") << singleInstA << hostArgs);
+    singleHostB.start(tools.host,
+                      QStringList() << QStringLiteral("--instance") << singleInstB << hostArgs);
+    expect(singleHostA.waitReady(kWaitMs) && singleHostB.waitReady(kWaitMs),
+           "单网验证：两个实时库宿主就绪");
+    Child singleNodeA;
+    Child singleNodeB;
+    bool singleReady = false;
+    for (int attempt = 0; attempt < 5 && !singleReady; ++attempt) {
+        const int port = 20000 + QRandomGenerator::global()->bounded(6000) * 2;
+        const QStringList common = QStringList()
+                                   << QStringLiteral("--port-a") << QString::number(port)
+                                   << QStringLiteral("--bus-name") << singleBus
+                                   << QStringLiteral("--start-wait-ms") << QStringLiteral("2000");
+        singleNodeA.start(tools.standby, QStringList()
+                                             << QStringLiteral("--instance") << singleInstA
+                                             << QStringLiteral("--name") << QStringLiteral("node_a")
+                                             << QStringLiteral("--db-config") << singleIniA
+                                             << common);
+        singleNodeB.start(tools.standby, QStringList()
+                                             << QStringLiteral("--instance") << singleInstB
+                                             << QStringLiteral("--name") << QStringLiteral("node_b")
+                                             << QStringLiteral("--db-config") << singleIniB
+                                             << common);
+        singleReady = singleNodeA.waitReady(kWaitMs) && singleNodeB.waitReady(kWaitMs);
+        if (!singleReady) {
+            const bool portBusy = singleNodeA.exitCode() == kExitNetworkUnavailable
+                                  || singleNodeB.exitCode() == kExitNetworkUnavailable;
+            singleNodeA.stop();
+            singleNodeB.stop();
+            if (!portBusy) {
+                break;
+            }
+        }
+    }
+    expect(singleReady, "单网验证：两个 arp_standby 都打印 ARP_READY");
+    if (singleReady) {
+        expect(waitFor([&singleIniA]() { return roles(singleIniA) == QStringLiteral("2 1"); },
+                       kWaitMs),
+               "单网 DEFAULTMAINSERVER=node_b：node_a 库写回 node_a 备(2)、node_b 主(1)");
+        expect(waitFor([&singleIniB]() { return roles(singleIniB) == QStringLiteral("2 1"); },
+                       kWaitMs),
+               "单网 DEFAULTMAINSERVER=node_b：node_b 库写回 node_a 备(2)、node_b 主(1)");
+    }
+    singleNodeA.stop();
+    singleNodeB.stop();
+    singleHostA.stop();
+    singleHostB.stop();
     return g_failures == 0 ? 0 : 1;
 }
 

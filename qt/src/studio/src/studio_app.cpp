@@ -204,7 +204,13 @@ bool StudioApp::openSampleDatabase(
         database->close();
         return false;
     }
-    if (fresh && !fillSyntheticFixture(&m_store, err)) {
+    if (fresh) {
+        if (!fillSyntheticFixture(&m_store, err)) {
+            m_store.detach();
+            database->close();
+            return false;
+        }
+    } else if (!ensureSyntheticUnits(&m_store, err)) {
         m_store.detach();
         database->close();
         return false;

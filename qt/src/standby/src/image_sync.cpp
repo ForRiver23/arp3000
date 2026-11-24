@@ -23,6 +23,9 @@ const int kFrameBudget = 56000;
 // 主机扫描周期与校核周期。校核每次发一片，每片 kCheckShard 个点。
 const qint64 kScanPeriodMs = 100;
 const qint64 kCheckPeriodMs = 100;
+// 主机每秒发一次数据存活保活：即使断面稳定无增量或空点表，只要主机前置心跳正常，备机人机就不误报中断；
+// 主机前置停了则保活携带 0，备机不再续命，按时显中断。
+const qint64 kKeepalivePeriodMs = 1000;
 const std::size_t kCheckShard = 2000;
 // 成批读断面时每批的点数：一批在一次加锁里读完，持锁几十微秒。
 const std::size_t kReadChunk = 1024;
@@ -333,6 +336,7 @@ ImageSync::ImageSync()
     , m_nextSeq(1)
     , m_lastScanMs(-kScanPeriodMs)
     , m_lastCheckMs(-kCheckPeriodMs)
+    , m_lastKeepaliveMs(-kKeepalivePeriodMs)
     , m_checkTable(0)
     , m_checkOffset(0)
     , m_lastResendFrom(0)
@@ -385,6 +389,7 @@ void ImageSync::becomeMaster(quint64 epoch)
     }
     m_checkTable = 0;
     m_checkOffset = 0;
+    m_lastKeepaliveMs = -kKeepalivePeriodMs;
 }
 
 void ImageSync::becomeStandby()
@@ -439,6 +444,19 @@ void ImageSync::masterTick(qint64 nowMs, netbus::NetBus *bus, const QString &pro
         m_lastCheckMs = nowMs;
         sendCheckShard(bus, process);
     }
+    if (nowMs - m_lastKeepaliveMs >= kKeepalivePeriodMs) {
+        m_lastKeepaliveMs = nowMs;
+        sendKeepalive(bus, process);
+    }
+}
+
+void ImageSync::sendKeepalive(netbus::NetBus *bus, const QString &process)
+{
+    const std::int64_t beat = rtdb::RtdbMng::instance().dataBeatMs();
+    const std::int64_t nowWall = QDateTime::currentMSecsSinceEpoch();
+    const quint64 alive = (beat > 0 && nowWall - beat < rtdb::kDataSilentMs) ? 1u : 0u;
+    bus->send(process, process, netbus::kBusTcp, netbus::NodeEndpoint::fieldNamePlaceholder(),
+              controlMessage(kTagKeepalive, m_epoch, alive));
 }
 
 void ImageSync::scan(netbus::NetBus *bus, const QString &process)
@@ -606,6 +624,8 @@ bool ImageSync::handleMessage(const QByteArray &payload, bool master, qint64 now
         onRequest(epoch, seq, toSeq, nowMs, bus, process);
     } else if (tag == kTagJump && !master && !m_master) {
         onJump(epoch, seq);
+    } else if (tag == kTagKeepalive && !master && !m_master) {
+        onKeepalive(epoch, seq);
     }
     return true;
 }
@@ -685,6 +705,16 @@ void ImageSync::onJump(quint64 epoch, quint64 toSeq)
     drainPending();
 }
 
+void ImageSync::onKeepalive(quint64 epoch, quint64 masterAlive)
+{
+    if (epoch == 0 || (m_peerEpoch != 0 && epoch != m_peerEpoch)) {
+        return;
+    }
+    if (masterAlive != 0) {
+        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+    }
+}
+
 void ImageSync::applyFrame(const QByteArray &payload)
 {
     Reader reader(payload, 2);
@@ -733,8 +763,11 @@ void ImageSync::applyFrame(const QByteArray &payload)
             }
         }
         const int written = writeImages(table, records);
-        // 备机的现场数据来自主机的同步：应用到帧就写心跳，主机或同步停了人机看得出来（前置在主机上）。
-        rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+        // 增量帧表示主机断面刚有真实变化，立即续心跳；稳态无变化或空点表由主机 kTagKeepalive 按主机前置存活续心跳，
+        // 校核帧不盲目续命，免得掩盖主机前置离线。
+        if (kind == kKindDelta) {
+            rtdb::RtdbMng::instance().beatData(QDateTime::currentMSecsSinceEpoch());
+        }
         if (written < static_cast<int>(records.size())) {
             noteShortfall(table, static_cast<int>(records.size()) - written);
         }

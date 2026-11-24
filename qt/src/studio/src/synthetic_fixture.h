@@ -14,6 +14,9 @@ class StudioStore;
  */
 bool fillSyntheticFixture(StudioStore *store, QString *error);
 
+/* 旧版示例配置库升级：若 STDVALUNIT 为空，补写示例量纲并回填示例遥测的 SIGUNITNAMEID。 */
+bool ensureSyntheticUnits(StudioStore *store, QString *error);
+
 /* 合成模板的名称（也是它的模板点表名）。 */
 QString syntheticModelName();
 

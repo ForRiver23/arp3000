@@ -438,16 +438,19 @@ void ScadaProcess::followRole()
     m_nodeRole = role;
     std::printf("arp_scada role=%d\n", role);
     std::fflush(stdout);
-    if (previous == rtdb::NodeRoleStandby) {
+    if (role == rtdb::NodeRoleStandby) {
+        // 由主降备时放弃未完结的遥控会话，避免备机期间会话超时写入本机事件或误干扰切换后的主机。
+        m_runtime.clearControlSessions();
+    } else if (previous == rtdb::NodeRoleStandby) {
         promote();
     }
 }
 
 void ScadaProcess::drainAsStandby()
 {
-    // 备机：现场值、遥控请求、遥控回执、人工命令都由主机处理（主备节点把本机人机的请求转给主机），
-    // 这里只取空队列，免得前置、人机写不进。断面、事件由主机经主备节点同步过来。
-    // 确认照常处理：本机库里该点未确认的变位行写成已确认（与主机按同一规则）。
+    // 备机：现场值、遥控请求、遥控回执、人工命令、变位确认都由主机处理（主备节点用只读游标把本机人机的请求
+    // 转给主机，主机写库后再经事件复制与确认对账同步回备机库），这里只取空队列，免得前置、人机写不进，
+    // 也避免主备在复制窗口各自按点确认导致两端已确认行范围不一致。
     rtdb::RtdbMng &realtime = rtdb::RtdbMng::instance();
     std::vector<rtdb::AnalogValue> analog;
     while (realtime.popYcBatch(&analog, kPumpBatch) > 0) {
@@ -473,7 +476,9 @@ void ScadaProcess::drainAsStandby()
     rtdb::ManualCommand manual;
     while (realtime.popManual(&manual)) {
     }
-    pumpAcks();
+    rtdb::AckValue ack;
+    while (realtime.popAck(&ack)) {
+    }
 }
 
 namespace {

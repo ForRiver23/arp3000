@@ -18,6 +18,7 @@
 // 角色判不清（双主、对端不在）时不复制；双主期间两边各自编了同号的行时，各自保留自己的（插入前已有就跳过）。
 
 #include "arp/db/database.h"
+#include "arp/db/sql_dialect.h"
 #include "arp/netbus/net_bus.h"
 
 #include <QByteArray>
@@ -74,13 +75,15 @@ private:
                   const QString &process);
     void applyRows(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
                    const QString &process);
-    void sendUnacked(netbus::NetBus *bus, const QString &process);
-    void answerUnacked(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
-    void applyAcks(const QByteArray &payload);
+    void sendUnacked(qint64 nowMs, netbus::NetBus *bus, const QString &process);
+    void answerUnacked(const QByteArray &payload, qint64 nowMs, netbus::NetBus *bus,
+                       const QString &process);
+    void applyAcks(const QByteArray &payload, qint64 nowMs);
     bool send(const QByteArray &payload, netbus::NetBus *bus, const QString &process);
     void fail(const QString &error, qint64 nowMs);
 
     arp::db::Database *m_db;
+    arp::db::SqlDialect m_dialect;
     QString m_iniPath;
     bool m_enabled;
     bool m_rolesResolved;

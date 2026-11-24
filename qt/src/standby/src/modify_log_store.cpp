@@ -365,7 +365,7 @@ bool ModifyLogStore::currentMaxVersion(qint64 *maxVersion, QString *error)
                         QList<DbParam>(), &rows, error)) {
         return false;
     }
-    *maxVersion = rows.isEmpty() ? 0 : rows.at(0).at(0).toInteger();
+    *maxVersion = (rows.isEmpty() || rows.at(0).isEmpty()) ? 0 : rows.at(0).at(0).toInteger();
     return true;
 }
 
