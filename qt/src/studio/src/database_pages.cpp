@@ -298,7 +298,6 @@ ConfigPage *createNodePage(const QString &key, StudioContext *context, QWidget *
     form.title = StudioUi::tr("节点参数");
     form.params = nodeParamSpecs();
     page->addForm(form);
-    page->setNote(StudioUi::tr("A 网、B 网地址是现场数据，只存在配置库里。"));
     return page;
 }
 

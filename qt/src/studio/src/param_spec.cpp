@@ -85,7 +85,7 @@ ParamSpec digital(const char *column, const QString &label) {
 }
 
 ParamSpec address(const char *column, const QString &label) {
-    ParamSpec spec = text(column, label, StudioUi::tr("IPv4 地址，现场数据只存在库里"));
+    ParamSpec spec = text(column, label, StudioUi::tr("IPv4 地址"));
     spec.ipAddress = true;
     return spec;
 }

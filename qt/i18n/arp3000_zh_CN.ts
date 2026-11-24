@@ -4147,11 +4147,6 @@
         <translation>节点参数</translation>
     </message>
     <message>
-        <location filename="../src/studio/src/database_pages.cpp" line="301"/>
-        <source>A 网、B 网地址是现场数据，只存在配置库里。</source>
-        <translation>A 网、B 网地址是现场数据，只存在配置库里。</translation>
-    </message>
-    <message>
         <location filename="../src/studio/src/database_pages.cpp" line="311"/>
         <source>厂站 %1</source>
         <translation>厂站 %1</translation>
@@ -4383,8 +4378,8 @@
     </message>
     <message>
         <location filename="../src/studio/src/param_spec.cpp" line="88"/>
-        <source>IPv4 地址，现场数据只存在库里</source>
-        <translation>IPv4 地址，现场数据只存在库里</translation>
+        <source>IPv4 地址</source>
+        <translation>IPv4 地址</translation>
     </message>
     <message>
         <location filename="../src/studio/src/param_spec.cpp" line="96"/>
