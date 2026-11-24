@@ -846,10 +846,8 @@ QGroupBox *ElementDialog::buildGaugeGroup(QWidget *parent) {
         m_fullScale->setKeyboardTracking(false);
         m_fullScale->setValue(m_element.fullScale);
         m_fullScale->setEnabled(m_editable);
+        m_fullScale->setToolTip(trDialog("填 0 不画比例条。"));
         form->addRow(trDialog("%1：").arg(scaleTitle), m_fullScale);
-        arp::ui::WrapLabel *hint = new arp::ui::WrapLabel(trDialog("填 0 不画比例条。"), group);
-        arp::ui::TextRoles::apply(hint, arp::ui::TextRole::Hint);
-        form->addRow(QString(), hint);
     }
     return group;
 }
@@ -1094,13 +1092,10 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
     layout->setSpacing(gap * 2);
     QGroupBox *link = buildLinkGroup(LinkSlot::Decision, trDialog("决策关联"), page);
     link->setObjectName(QStringLiteral("group.decision"));
+    // 字段规则放在悬停提示里，不在页上另写一段说明（用户 2026-11-24）。
+    link->setToolTip(trDialog(
+        "图符、颜色、背景、显示四种决策共用一个决策信号；不设决策信号时按本图元关联的遥信。"));
     layout->addWidget(link);
-    arp::ui::WrapLabel *note = new arp::ui::WrapLabel(
-        trDialog(
-            "图符、颜色、背景、显示四种决策共用一个决策信号；不设决策信号时按本图元关联的遥信。"),
-        page);
-    arp::ui::TextRoles::apply(note, arp::ui::TextRole::Hint);
-    layout->addWidget(note);
 
     QGroupBox *states = new QGroupBox(trDialog("各状态的效果"), page);
     QVBoxLayout *statesLayout = new QVBoxLayout(states);
@@ -1134,10 +1129,7 @@ QWidget *ElementDialog::buildDecisionTab(PropertyTab tab) {
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     statesLayout->addWidget(table);
     if (tab == PropertyTab::ColorDecision && m_profile.switchKind) {
-        arp::ui::WrapLabel *rule = new arp::ui::WrapLabel(
-            trDialog("开关的颜色由分合位置决定（红合绿分），这里只能设显示与否。"), states);
-        arp::ui::TextRoles::apply(rule, arp::ui::TextRole::Hint);
-        statesLayout->addWidget(rule);
+        table->setToolTip(trDialog("开关的颜色由分合位置决定（红合绿分），这里只能设显示与否。"));
     }
     layout->addWidget(states);
     layout->addStretch(1);

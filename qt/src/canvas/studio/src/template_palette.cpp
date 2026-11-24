@@ -6,14 +6,11 @@
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/studio_context.h"
 #include "arp/ui/metrics.h"
-#include "arp/ui/text_role.h"
-#include "arp/ui/widgets.h"
 
 #include <QCoreApplication>
 #include <QFontMetrics>
 #include <QIcon>
 #include <QInputDialog>
-#include <QLabel>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
@@ -59,13 +56,8 @@ TemplatePalette::TemplatePalette(arp::studio::StudioContext *context, QWidget *p
     : QWidget(parent),
       m_context(context),
       m_repository(TemplateRepository::of(context)),
-      m_hint(new arp::ui::WrapLabel(
-          trTemplates(
-              "在画面上选中几个图形，右键「存为模板…」，就会出现在这里；拖到画面上整组放下。"),
-          this)),
       m_list(new TemplateList(this)) {
     setObjectName(QStringLiteral("nav.templates"));
-    arp::ui::TextRoles::apply(m_hint, arp::ui::TextRole::Hint);
     const QFontMetrics metrics(font());
     const int gap = arp::ui::Metrics::gap();
     const int side = metrics.height() * 4;
@@ -87,7 +79,6 @@ TemplatePalette::TemplatePalette(arp::studio::StudioContext *context, QWidget *p
     QVBoxLayout *root = new QVBoxLayout(this);
     root->setContentsMargins(gap, gap, gap, gap);
     root->setSpacing(gap);
-    root->addWidget(m_hint);
     root->addWidget(m_list, 1);
     connect(m_repository, &TemplateRepository::changed, this, [this]() { refill(); });
     connect(m_list, &QListWidget::customContextMenuRequested, this, &TemplatePalette::showMenu);
@@ -133,7 +124,6 @@ void TemplatePalette::refill() {
         item->setData(kGraIdRole, entries.at(i).graId);
         item->setToolTip(entries.at(i).name);
     }
-    m_hint->setVisible(entries.isEmpty());
 }
 
 void TemplatePalette::showMenu(const QPoint &pos) {

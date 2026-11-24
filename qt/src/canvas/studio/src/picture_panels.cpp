@@ -13,7 +13,6 @@
 #include "arp/symbols/symbol_kind_info.h"
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/ui/metrics.h"
-#include "arp/ui/widgets.h"
 #include "editor_scene.h"
 #include "arp/canvas/picture_repository.h"
 #include "store_point_catalog.h"
@@ -111,7 +110,6 @@ LayerPanel::LayerPanel(SceneEditor *editor, EditorScene *scene, QWidget *parent)
     root->setSpacing(gap);
     root->addWidget(m_table, 1);
     root->addLayout(buttons);
-    root->addWidget(new arp::ui::WrapLabel(trPanel("选中的那一层用来放新图元。"), this));
 
     connect(m_buttons.at(0), &QPushButton::clicked, this, [this]() {
         bool ok = false;

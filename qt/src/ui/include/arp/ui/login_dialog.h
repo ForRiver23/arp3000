@@ -48,6 +48,8 @@ private slots:
     void onSubmit();
 
 private:
+    void growToFit();
+
     QComboBox *m_user;
     QLineEdit *m_password;
     QGroupBox *m_durationBox;

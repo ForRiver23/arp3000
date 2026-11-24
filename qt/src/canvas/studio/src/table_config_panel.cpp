@@ -1,8 +1,6 @@
 #include "table_config_panel.h"
 
 #include "arp/ui/metrics.h"
-#include "arp/ui/text_role.h"
-#include "arp/ui/widgets.h"
 #include "color_swatch.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
@@ -202,13 +200,10 @@ void TableConfigPanel::buildRowGroup(QWidget *page) {
         addButton(line, trTable("删除"), QStringLiteral("table.removeRow"), group);
     line->addStretch(1);
     box->addLayout(line);
-    arp::ui::WrapLabel *note = new arp::ui::WrapLabel(
-        trTable("也可以从信号页把信号拖到画面上的表格里，按拖的次序排在后面。"
-                "信号点描述和单位按点表自动填入，可以改；清空后按点表显示。"
-                "行排满后要先加大行数。"),
-        group);
-    arp::ui::TextRoles::apply(note, arp::ui::TextRole::Hint);
-    box->addWidget(note);
+    // 填法的规则放在表头的悬停提示里，不在窗里另写一段说明（用户 2026-11-24）。
+    const QString autoFill = trTable("按点表自动填入，可以改；清空后按点表显示。");
+    m_rows->horizontalHeaderItem(RowName)->setToolTip(autoFill);
+    m_rows->horizontalHeaderItem(RowUnit)->setToolTip(autoFill);
     connect(pick, &QPushButton::clicked, this, &TableConfigPanel::pickSignal);
     connect(up, &QPushButton::clicked, this, [this]() {
         const int row = currentRow(m_rows);

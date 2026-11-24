@@ -40,7 +40,7 @@
   - `paperPalette()` / `applyPaper(app)`：统一的纸面调色板，覆盖全部角色和 Active / Inactive / Disabled 三组，设置 `Style` 和应用字体。
   - `monitorPalette()` / `apply(app)`：深色调色板，保留给深色底的场合；`isPaper(palette)` 判断浅底还是深底，状态色、按钮角色、文字角色按它取对应的一组（图标只有纸面一套）。
   - `clockFace()` / `clockInk()`：运行任务栏时钟的黑底亮绿字（NS3000 样式）。
-- `Style`：以 Fusion 为底的 `QProxyStyle`，`apply` / `applyPaper` 设置它。只改 Fusion 不合版式的画法：`QToolBox` 的分区标题画成整行平底，左边是和树一样的 + / − 方框（当前分区为 −），当前分区加粗，标题间一条分隔线（组态工具的配置导航）。树形视图（导航树和其它 `QTreeView`）的展开框是小方框里一个 + 或 −，分支是 1 像素点线，尺寸由 `Metrics::treeRowHeight` / `treeBoxSide` / `treeIndent` 按字高给出，导航树不画节点图标。
+- `Style`：以 Fusion 为底的 `QProxyStyle`，`apply` / `applyPaper` 设置它。只改 Fusion 不合版式的画法：`QToolBox` 的分区标题画成整行平底，左边是和树一样的 + / − 方框（当前分区为 −），当前分区加粗，标题间只隔一条分隔线、不留布局间距（组态工具的配置导航）。下拉框按单行输入框画外框（同高、同边框和焦点色），右边一道细线折角当箭头，悬停铺浅的选中色（`docs/ui/studio-frame.md` 2.1「下拉框」）。树形视图（导航树和其它 `QTreeView`）的展开框是小方框里一个 + 或 −，分支是 1 像素点线，尺寸由 `Metrics::treeRowHeight` / `treeBoxSide` / `treeIndent` 按字高给出，导航树不画节点图标。
 - `StatusTone` / `StatusColors`：正常、告警、超下限、检修、通讯中断，纸面和深色各一组。告警类只在未复归时着色，已恢复时退回正常（`apply` 恢复继承的调色板）。
 - `SymbolColors`：画面图元的墨色（深底、浅底两套）、合位红、分位绿、不定品红，以及按电压等级的配色（取值和出处见 `docs/ui/sld-style.md` 第 3 节）。合、分、不定是遥信位置色，不走 `StatusTone`。仪表类图元的面板色和边框色（`panel`、`bezel`）、曲线图面和网格（`chartFace`、`chartGrid`）、数码管的黑底、亮段和暗段（`ledFace`、`ledOn`、`ledOff`）、压板接线柱的铜色（`brass`）也在这里，取值见 `src/symbol_colors.cpp`。
 - `Metrics`：字体族（微软雅黑优先）、正文字号 10pt、间距 4、行高 = 字高 + 6。全程序只在这里定义字号。`prepareHighDpi()` 在建 `QApplication` 前调用：开高 DPI 缩放、高 DPI 图标，缩放比不取整（Qt 5.14 起的 `PassThrough`）。

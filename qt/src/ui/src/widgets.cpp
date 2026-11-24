@@ -41,11 +41,19 @@ void DataTable::fitColumns(QTableView *view, int minChars, int maxChars)
     // QTableView 把 sizeHintForColumn 改成了受保护的，经基类调。
     const QAbstractItemView *items = view;
     const int chars = view->fontMetrics().averageCharWidth();
+    // 表头字两边各空一个间距，不贴着格线。
+    const int headerPadding = Metrics::gap() * 2;
+    // 没有数据时量不出内容，只按表头量会挤成一排紧挨着的字（用户 2026-11-24）；
+    // 先给一个放得下常见内容的宽度，有了数据再按内容量。
+    const bool empty = view->model()->rowCount(view->rootIndex()) == 0;
     for (int c = 0; c < header->count(); ++c) {
         if (view->isColumnHidden(c) || header->sectionResizeMode(c) != QHeaderView::Interactive) {
             continue;
         }
-        const int want = qMax(items->sizeHintForColumn(c), header->sectionSizeHint(c));
+        int want = qMax(items->sizeHintForColumn(c), header->sectionSizeHint(c) + headerPadding);
+        if (empty) {
+            want = qMax(want, chars * kEmptyColumnChars);
+        }
         header->resizeSection(c, qBound(chars * minChars, want, chars * maxChars));
     }
 }

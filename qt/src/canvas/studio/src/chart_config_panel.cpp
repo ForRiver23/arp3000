@@ -1,8 +1,6 @@
 #include "chart_config_panel.h"
 
 #include "arp/ui/metrics.h"
-#include "arp/ui/text_role.h"
-#include "arp/ui/widgets.h"
 #include "color_swatch.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
@@ -243,10 +241,9 @@ void ChartConfigPanel::buildCurveGroup(QWidget *page) {
     m_curves->horizontalHeader()->setStretchLastSection(true);
     m_curves->verticalHeader()->setVisible(true);
     box->addWidget(m_curves, 1);
-    arp::ui::WrapLabel *note =
-        new arp::ui::WrapLabel(trChart("第一条曲线不选遥测时，用基本属性里的曲线关联。"), group);
-    arp::ui::TextRoles::apply(note, arp::ui::TextRole::Hint);
-    box->addWidget(note);
+    // 规则放在表头的悬停提示里，不在窗里另写一段说明（用户 2026-11-24）。
+    m_curves->horizontalHeaderItem(ColSignal)
+        ->setToolTip(trChart("第一条曲线不选遥测时，用基本属性里的曲线关联。"));
     connect(m_count, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged), this,
             [this](int count) {
                 if (m_filling) {

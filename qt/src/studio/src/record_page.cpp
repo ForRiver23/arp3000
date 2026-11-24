@@ -8,7 +8,6 @@
 #include "arp/studio/studio_store.h"
 #include "arp/ui/metrics.h"
 #include "arp/ui/tool_bar.h"
-#include "arp/ui/widgets.h"
 #include "column_labels.h"
 #include "field_rules.h"
 #include "studio_ui.h"
@@ -163,18 +162,6 @@ RecordGrid *RecordPage::addGrid(const RecordGridSpec &spec) {
 
 void RecordPage::addTab(QWidget *widget, const QString &title) {
     m_tabs->addTab(widget, title);
-}
-
-void RecordPage::setNote(const QString &text) {
-    arp::ui::WrapLabel *note = findChild<arp::ui::WrapLabel *>(QStringLiteral("page.note"));
-    if (note == nullptr) {
-        note = new arp::ui::WrapLabel(text, this);
-        note->setObjectName(QStringLiteral("page.note"));
-        note->setContentsMargins(arp::ui::Metrics::gap() * 2, arp::ui::Metrics::gap(),
-                                 arp::ui::Metrics::gap() * 2, arp::ui::Metrics::gap());
-        static_cast<QVBoxLayout *>(layout())->insertWidget(0, note);
-    }
-    note->setText(text);
 }
 
 QList<RecordGrid *> RecordPage::grids() const {
