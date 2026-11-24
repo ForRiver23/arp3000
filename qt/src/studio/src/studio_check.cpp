@@ -445,46 +445,68 @@ void checkTemplates(StudioApp *app) {
     }
     expect(analog == 2 && digital == 1 && control == 1, QStringLiteral("按模板生成 2 遥测 1 遥信 1 遥控"));
 
-    /* IEC 61850 .icd 文件导入、点表分类、重复拦截、点表替换与四遥点生成。 */
+    /* IEC 61850 .icd 文件导入：覆盖 DataTypeTemplates、TEMPLATE→type 命名、WYE 分相展开、
+     * 非数据集遥控(SPC)/定值(ASG)/装置信息(DPL)、保护测量值、录波、GOOSE、多 AP 与四遥点生成。 */
     const QString icdPath = dir.filePath(QStringLiteral("sample_relay.icd"));
     QFile icdFile(icdPath);
     expect(icdFile.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("写入临时 ICD 文件"));
     const QByteArray icdXml = QByteArray(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
-        "  <IED name=\"ARP_SYN_ICD\" desc=\"合成保护模板\" manufacturer=\"合成厂家\">\n"
+        "  <IED name=\"TEMPLATE\" type=\"ARP_SYN_ICD\" desc=\"合成保护模板\" manufacturer=\"合成厂家\">\n"
+        "    <AccessPoint name=\"G1\">\n"
+        "      <Server>\n"
+        "        <LDevice inst=\"GOOSE\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
+        "            <DataSet name=\"dsGOOSE\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" daName=\"stVal\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
+        "            <GSEControl name=\"gocb1\" datSet=\"dsGOOSE\"/>\n"
+        "          </LN0>\n"
+        "        </LDevice>\n"
+        "      </Server>\n"
+        "    </AccessPoint>\n"
         "    <AccessPoint name=\"S1\">\n"
         "      <Server>\n"
         "        <LDevice inst=\"MEAS\">\n"
-        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
         "            <DataSet name=\"dsAin\">\n"
         "              <FCDA ldInst=\"MEAS\" lnClass=\"MMXU\" lnInst=\"1\" doName=\"PhV\" fc=\"MX\"/>\n"
         "            </DataSet>\n"
         "            <DataSet name=\"dsDin\">\n"
         "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" fc=\"ST\"/>\n"
         "            </DataSet>\n"
-        "            <DataSet name=\"dsCtrl\">\n"
-        "              <FCDA ldInst=\"MEAS\" lnClass=\"CSWI\" lnInst=\"1\" doName=\"Pos\" fc=\"CO\"/>\n"
+        "            <DataSet name=\"dsLog\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" fc=\"ST\"/>\n"
         "            </DataSet>\n"
+        "            <ReportControl name=\"brcbDin\" datSet=\"dsDin\" buffered=\"true\"/>\n"
+        "            <LogControl name=\"lcb1\" datSet=\"dsLog\"/>\n"
+        "            <DOI name=\"LEDRs\" desc=\"信号复归\"><DAI name=\"dU\"><Val>复归</Val></DAI></DOI>\n"
+        "            <DOI name=\"DeviceName\" desc=\"装置名称\"><DAI name=\"dU\"><Val>装置名称</Val></DAI></DOI>\n"
+        "            <DOI name=\"LimitVal\" desc=\"越限定值\"><SDI name=\"setMag\"><DAI name=\"f\" sAddr=\"SG02\"/></SDI><DAI name=\"dU\"><Val>越限定值</Val></DAI></DOI>\n"
         "          </LN0>\n"
-        "          <LN lnClass=\"LPHD\" inst=\"1\">\n"
+        "          <LN lnClass=\"LPHD\" inst=\"1\" lnType=\"T_LPHD\">\n"
         "            <DOI name=\"PhyNam\" desc=\"Device Info\"><DAI name=\"dU\"><Val>装置铭牌</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"MMXU\" inst=\"1\">\n"
-        "            <DOI name=\"PhV\" desc=\"Phase Voltage\"><DAI name=\"dU\" sAddr=\"YC01\"><Val>A相电压</Val></DAI></DOI>\n"
+        "          <LN lnClass=\"MMXU\" inst=\"1\" lnType=\"T_MMXU\">\n"
+        "            <DOI name=\"PhV\" desc=\"相电压\">\n"
+        "              <SDI name=\"phsA\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_A\"/></SDI></SDI><SDI name=\"units\"><DAI name=\"multiplier\"><Val>k</Val></DAI><DAI name=\"SIUnit\"><Val>V</Val></DAI></SDI><DAI name=\"dU\"><Val>A相电压</Val></DAI></SDI>\n"
+        "              <SDI name=\"phsB\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_B\"/></SDI></SDI><DAI name=\"dU\"><Val>B相电压</Val></DAI></SDI>\n"
+        "              <SDI name=\"phsC\"><SDI name=\"cVal\"><SDI name=\"mag\"><DAI name=\"f\" sAddr=\"YC_C\"/></SDI></SDI><DAI name=\"dU\"><Val>C相电压</Val></DAI></SDI>\n"
+        "            </DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"GGIO\" inst=\"1\">\n"
-        "            <DOI name=\"Ind1\"><DAI name=\"dU\" sAddr=\"YX01\"><Val>断路器合位</Val></DAI></DOI>\n"
+        "          <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T_GGIO\">\n"
+        "            <DOI name=\"Ind1\"><DAI name=\"stVal\" sAddr=\"YX01\"/><DAI name=\"dU\"><Val>断路器合位</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"CSWI\" inst=\"1\">\n"
-        "            <DOI name=\"Pos\"><DAI name=\"dU\" sAddr=\"YK01\"><Val>断路器遥控</Val></DAI></DOI>\n"
-        "          </LN>\n"
-        "          <LN lnClass=\"MMTR\" inst=\"1\">\n"
+        "          <LN lnClass=\"MMTR\" inst=\"1\" lnType=\"T_MMTR\">\n"
         "            <DOI name=\"TotWh\"><DAI name=\"dU\" sAddr=\"YM01\"><Val>正向有功电度</Val></DAI></DOI>\n"
         "          </LN>\n"
         "        </LDevice>\n"
         "        <LDevice inst=\"PROT\">\n"
-        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
+        "            <DataSet name=\"dsRelayAin\">\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"MMXU\" lnInst=\"2\" doName=\"Hz\" fc=\"MX\"/>\n"
+        "            </DataSet>\n"
         "            <DataSet name=\"dsTripInfo\">\n"
         "              <FCDA ldInst=\"PROT\" lnClass=\"PTRC\" lnInst=\"1\" doName=\"Tr\" fc=\"ST\"/>\n"
         "            </DataSet>\n"
@@ -494,20 +516,54 @@ void checkTemplates(StudioApp *app) {
         "            <DataSet name=\"dsSetting\">\n"
         "              <FCDA ldInst=\"PROT\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"StrVal\" fc=\"SG\"/>\n"
         "            </DataSet>\n"
+        "            <DataSet name=\"dsRelayRec\">\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"RDRE\" lnInst=\"1\" doName=\"RcdMade\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
         "          </LN0>\n"
-        "          <LN lnClass=\"PTRC\" inst=\"1\">\n"
+        "          <LN lnClass=\"MMXU\" inst=\"2\" lnType=\"T_MMXU2\">\n"
+        "            <DOI name=\"Hz\"><DAI name=\"dU\"><Val>保护频率</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"PTRC\" inst=\"1\" lnType=\"T_PTRC\">\n"
         "            <DOI name=\"Tr\"><DAI name=\"dU\"><Val>过流一段动作</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"GGIO\" inst=\"2\">\n"
+        "          <LN lnClass=\"GGIO\" inst=\"2\" lnType=\"T_GGIO\">\n"
         "            <DOI name=\"Ena1\"><DAI name=\"dU\"><Val>过流保护软压板</Val></DAI></DOI>\n"
         "          </LN>\n"
-        "          <LN lnClass=\"PTOC\" inst=\"1\">\n"
+        "          <LN lnClass=\"PTOC\" inst=\"1\" lnType=\"T_PTOC\">\n"
         "            <DOI name=\"StrVal\"><DAI name=\"dU\"><Val>过流一段定值</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"RDRE\" inst=\"1\" lnType=\"T_RDRE\">\n"
+        "            <DOI name=\"RcdMade\"><DAI name=\"dU\"><Val>录波完成</Val></DAI></DOI>\n"
         "          </LN>\n"
         "        </LDevice>\n"
         "      </Server>\n"
         "    </AccessPoint>\n"
         "  </IED>\n"
+        "  <DataTypeTemplates>\n"
+        "    <LNodeType id=\"T_LLN0\" lnClass=\"LLN0\">\n"
+        "      <DO name=\"LEDRs\" type=\"DO_SPC\"/>\n"
+        "      <DO name=\"DeviceName\" type=\"DO_DPL\"/>\n"
+        "      <DO name=\"LimitVal\" type=\"DO_ASG\"/>\n"
+        "    </LNodeType>\n"
+        "    <LNodeType id=\"T_LPHD\" lnClass=\"LPHD\"><DO name=\"PhyNam\" type=\"DO_DPL\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_MMXU\" lnClass=\"MMXU\"><DO name=\"PhV\" type=\"DO_WYE\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_MMXU2\" lnClass=\"MMXU\"><DO name=\"Hz\" type=\"DO_MV\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_GGIO\" lnClass=\"GGIO\"><DO name=\"Ind1\" type=\"DO_SPS\"/><DO name=\"Ena1\" type=\"DO_SPG\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_MMTR\" lnClass=\"MMTR\"><DO name=\"TotWh\" type=\"DO_BCR\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_PTRC\" lnClass=\"PTRC\"><DO name=\"Tr\" type=\"DO_ACT\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_PTOC\" lnClass=\"PTOC\"><DO name=\"StrVal\" type=\"DO_ASG\"/></LNodeType>\n"
+        "    <LNodeType id=\"T_RDRE\" lnClass=\"RDRE\"><DO name=\"RcdMade\" type=\"DO_SPS\"/></LNodeType>\n"
+        "    <DOType id=\"DO_SPC\" cdc=\"SPC\"><DA name=\"Oper\" fc=\"CO\" bType=\"Struct\"/><DA name=\"stVal\" fc=\"ST\" bType=\"BOOLEAN\"/></DOType>\n"
+        "    <DOType id=\"DO_DPL\" cdc=\"DPL\"><DA name=\"dU\" fc=\"DC\" bType=\"Unicode255\"/></DOType>\n"
+        "    <DOType id=\"DO_ASG\" cdc=\"ASG\"><DA name=\"setMag\" fc=\"SE\" bType=\"Struct\"/></DOType>\n"
+        "    <DOType id=\"DO_WYE\" cdc=\"WYE\"><SDO name=\"phsA\" type=\"DO_CMV\"/><SDO name=\"phsB\" type=\"DO_CMV\"/><SDO name=\"phsC\" type=\"DO_CMV\"/></DOType>\n"
+        "    <DOType id=\"DO_CMV\" cdc=\"CMV\"><DA name=\"cVal\" fc=\"MX\" bType=\"Struct\"/><DA name=\"q\" fc=\"MX\" bType=\"Quality\"/></DOType>\n"
+        "    <DOType id=\"DO_MV\" cdc=\"MV\"><DA name=\"mag\" fc=\"MX\" bType=\"Struct\"/></DOType>\n"
+        "    <DOType id=\"DO_SPS\" cdc=\"SPS\"><DA name=\"stVal\" fc=\"ST\" bType=\"BOOLEAN\"/><DA name=\"q\" fc=\"ST\" bType=\"Quality\"/><DA name=\"t\" fc=\"ST\" bType=\"Timestamp\"/></DOType>\n"
+        "    <DOType id=\"DO_SPG\" cdc=\"SPG\"><DA name=\"setVal\" fc=\"SP\" bType=\"BOOLEAN\"/></DOType>\n"
+        "    <DOType id=\"DO_BCR\" cdc=\"BCR\"><DA name=\"actVal\" fc=\"ST\" bType=\"INT32\"/></DOType>\n"
+        "    <DOType id=\"DO_ACT\" cdc=\"ACT\"><DA name=\"general\" fc=\"ST\" bType=\"BOOLEAN\"/><DA name=\"phsA\" fc=\"ST\" bType=\"BOOLEAN\"/><DA name=\"q\" fc=\"ST\" bType=\"Quality\"/><DA name=\"t\" fc=\"ST\" bType=\"Timestamp\"/></DOType>\n"
+        "  </DataTypeTemplates>\n"
         "</SCL>\n");
     icdFile.write(icdXml);
     icdFile.close();
@@ -515,12 +571,20 @@ void checkTemplates(StudioApp *app) {
     QString icdModelId;
     expect(importUnitModel(app->context(), icdPath, &icdModelId, &error) && !icdModelId.isEmpty(),
            QStringLiteral("导入 ICD 模板成功：") + error);
+    const int icdRow = app->store()->findRow(QStringLiteral("CFGUNITMODEL"),
+                                             QStringLiteral("UNITMODELID"), icdModelId);
+    expect(icdRow >= 0 &&
+               app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow, QStringLiteral("UNITMODELNAME")) ==
+                   QLatin1String("ARP_SYN_ICD") &&
+               app->store()->cell(QStringLiteral("CFGUNITMODEL"), icdRow, QStringLiteral("SERVERNAME61850")) ==
+                   QLatin1String("S1"),
+           QStringLiteral("TEMPLATE 名称回退到 IED type，站控层 AP 优先选带报告的 S1"));
     expect(!importUnitModel(app->context(), icdPath, nullptr, &error),
            QStringLiteral("同名 ICD 模板重复导入被拒"));
     QVector<RecordRow> icdPoints;
     expect(app->store()->loadModelPoints(QStringLiteral("ARP_SYN_ICD"), &icdPoints, &error) &&
-               icdPoints.size() == 8,
-           QStringLiteral("ICD 模板点表读回 8 个点：") + error);
+               icdPoints.size() == 14,
+           QStringLiteral("ICD 模板点表读回 14 个点（WYE 展开 3 相 + 非数据集遥控/定值/铭牌）：") + error);
     const QVector<ModelPointKind> kinds = modelPointKinds();
     int classifiedKinds = 0;
     for (int k = 0; k < kinds.size(); ++k) {
@@ -528,31 +592,71 @@ void checkTemplates(StudioApp *app) {
             ++classifiedKinds;
         }
     }
-    expect(classifiedKinds == 8, QStringLiteral("ICD 点表分到 8 个对应页签（遥测/遥信/遥控/遥脉/事件/软压板/定值/装置信息）"));
+    expect(classifiedKinds == 10,
+           QStringLiteral("ICD 点表分到 10 个对应页签（遥测/遥信/遥控/遥脉/事件/保护测量值/软压板/定值/录波/装置信息）"));
+    const TableDef &ptDef = unitModelPointTable();
+    bool foundPhaseA = false;
+    bool foundPhaseC = false;
+    bool foundGooseYx = false;
+    bool foundSettingNoDs = false;
+    bool foundCtrlNoDs = false;
+    for (int i = 0; i < icdPoints.size(); ++i) {
+        const RecordRow &r = icdPoints.at(i);
+        if (r.value(ptDef.indexOf(QStringLiteral("YCPROPERTYNAME"))) == QStringLiteral("A相电压") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCSADDR61850"))) == QLatin1String("YC_A") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCLEVEL61850"))) == QLatin1String("cVal$mag$f")) {
+            foundPhaseA = true;
+        }
+        if (r.value(ptDef.indexOf(QStringLiteral("YCPROPERTYNAME"))) == QStringLiteral("C相电压") &&
+            r.value(ptDef.indexOf(QStringLiteral("YCSADDR61850"))) == QLatin1String("YC_C")) {
+            foundPhaseC = true;
+        }
+        if (r.value(ptDef.indexOf(QStringLiteral("YXTYPE"))) == QStringLiteral("断路器合位") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXDATASETNAME61850"))) == QLatin1String("dsDin") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXGOOSEDATASETNAME"))) == QLatin1String("dsGOOSE") &&
+            r.value(ptDef.indexOf(QStringLiteral("YXSOEQLEVEL61850"))) == QLatin1String("q")) {
+            foundGooseYx = true;
+        }
+        if (r.value(ptDef.indexOf(QStringLiteral("DEFTYPENAME"))) == QStringLiteral("越限定值") &&
+            r.value(ptDef.indexOf(QStringLiteral("DEFSADDR61850"))) == QLatin1String("SG02")) {
+            foundSettingNoDs = true;
+        }
+        if (r.value(ptDef.indexOf(QStringLiteral("YKTYPE"))) == QStringLiteral("复归")) {
+            foundCtrlNoDs = true;
+        }
+    }
+    expect(foundPhaseA && foundPhaseC && foundGooseYx && foundSettingNoDs && foundCtrlNoDs,
+           QStringLiteral("WYE 分相、GOOSE/Report 分离、非数据集定值与遥控均准确解析"));
     int replacedCount = 0;
     expect(replaceUnitModelPointsFromFile(app->context(), icdModelId, icdPath, &replacedCount, &error) &&
-               replacedCount == 8,
+               replacedCount == 14,
            QStringLiteral("用 ICD 文件替换已有模板点表：") + error);
     const QList<GeneratedPoints> icdGen = generateUnitPoints(app->store(), icdPoints, unit);
     int icdYc = 0;
     int icdYx = 0;
     int icdYk = 0;
     int icdYm = 0;
+    QString firstYxName;
+    QString firstYkName;
     for (int i = 0; i < icdGen.size(); ++i) {
         if (icdGen.at(i).table == QLatin1String("RTANALOG")) {
             icdYc = icdGen.at(i).rows.size();
         } else if (icdGen.at(i).table == QLatin1String("RTDIGITAL")) {
             icdYx = icdGen.at(i).rows.size();
+            firstYxName = icdGen.at(i).rows.first().value(
+                findTable(QStringLiteral("RTDIGITAL"))->indexOf(QStringLiteral("YXSIGNALNAME")));
         } else if (icdGen.at(i).table == QLatin1String("RTCONTROL")) {
             icdYk = icdGen.at(i).rows.size();
+            firstYkName = icdGen.at(i).rows.first().value(
+                findTable(QStringLiteral("RTCONTROL"))->indexOf(QStringLiteral("CTRLSIGNALNAME")));
         } else if (icdGen.at(i).table == QLatin1String("RTPOWER")) {
             icdYm = icdGen.at(i).rows.size();
         }
     }
-    expect(icdYc == 1 && icdYx == 1 && icdYk == 1 && icdYm == 1,
-           QStringLiteral("ICD 模板生成 1 遥测 1 遥信 1 遥控 1 遥脉"));
-    const int icdRow = app->store()->findRow(QStringLiteral("CFGUNITMODEL"),
-                                             QStringLiteral("UNITMODELID"), icdModelId);
+    expect(icdYc == 3 && icdYx == 1 && icdYk == 1 && icdYm == 1 &&
+               firstYxName.contains(QStringLiteral("断路器合位")) &&
+               firstYkName.contains(QStringLiteral("复归")),
+           QStringLiteral("ICD 模板生成 3 分相遥测 1 遥信 1 遥控 1 遥脉且保留中文信号名"));
     if (icdRow >= 0) {
         app->store()->removeRow(QStringLiteral("CFGUNITMODEL"), icdRow, &error);
     }
