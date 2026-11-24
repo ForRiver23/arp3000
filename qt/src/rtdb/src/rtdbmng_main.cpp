@@ -15,6 +15,7 @@
 
 #include "arp/core/build_info.h"
 #include "arp/core/stop_signal.h"
+#include "arp/core/text.h"
 #include "arp/db/database.h"
 #include "arp/operate/config_watch.h"
 
@@ -60,8 +61,16 @@ struct HostOptions {
     arp::rtdb::Capacity capacity;
     std::string capacitySource;
     QString dbConfig;
+    bool dbAvailable;
     qlonglong configPollMs;
     qlonglong runForMs;
+
+    HostOptions()
+        : dbAvailable(true)
+        , configPollMs(0)
+        , runForMs(0)
+    {
+    }
 };
 
 // 点数上限的选项与队列深度的选项。点数上限先定，队列深度按最终的点数上限算，再被显式的覆盖。
@@ -214,9 +223,9 @@ bool countConfiguredPoints(const QString &iniPath, arp::rtdb::PointCounts *count
                           QList<arp::DbParam>(), &rows, error)) {
             return false;
         }
-        bool ok = false;
-        const qlonglong count =
-            rows.size() == 1 && !rows.at(0).isEmpty() ? rows.at(0).at(0).text().toLongLong(&ok) : 0;
+        qint64 count = 0;
+        const bool ok =
+            rows.size() == 1 && !rows.at(0).isEmpty() && rows.at(0).at(0).readInteger(&count);
         if (!ok || count < 0) {
             *error = QStringLiteral("unexpected row count from %1").arg(table);
             return false;
@@ -232,6 +241,7 @@ bool planHostCapacity(const QCommandLineParser &parser, HostOptions *options)
 {
     arp::rtdb::Capacity capacity = arp::rtdb::defaultPointLimits();
     const QString dbConfig = parser.value(QStringLiteral("db-config"));
+    options->dbAvailable = !dbConfig.isEmpty();
     if (dbConfig.isEmpty()) {
         options->capacitySource = "source=default reason=no-db-config";
     } else {
@@ -244,6 +254,7 @@ bool planHostCapacity(const QCommandLineParser &parser, HostOptions *options)
                 + std::to_string(static_cast<long long>(counts.digital)) + " RTPOWER="
                 + std::to_string(static_cast<long long>(counts.power));
         } else {
+            options->dbAvailable = false;
             const QByteArray text = error.toUtf8();
             std::fprintf(stderr,
                          "%s: cannot count points in the configuration database, "
@@ -303,15 +314,24 @@ class ConfigVersionPoller {
 public:
     explicit ConfigVersionPoller(const QString &iniPath)
         : m_iniPath(iniPath)
+        , m_loaded(false)
         , m_failing(false)
-        , m_published(-1)
+        , m_hasPublished(false)
+        , m_published(0)
     {
     }
 
     void poll(arp::rtdb::RtdbMng *realtime)
     {
         QString error;
-        if (!m_db.isOpen() && (!m_db.loadFromIni(m_iniPath, &error) || !m_db.open(&error))) {
+        if (!m_loaded) {
+            if (!m_db.loadFromIni(m_iniPath, &error)) {
+                fail(error);
+                return;
+            }
+            m_loaded = true;
+        }
+        if (!m_db.isOpen() && !m_db.open(&error)) {
             fail(error);
             return;
         }
@@ -325,7 +345,9 @@ public:
             m_failing = false;
             std::printf("%s: configuration version readable again\n", kProgramName);
         }
-        if (realtime->publishConfigVersion(version) == arp::rtdb::kOk && version != m_published) {
+        if (realtime->publishConfigVersion(version) == arp::rtdb::kOk
+            && (!m_hasPublished || version != m_published)) {
+            m_hasPublished = true;
             m_published = version;
             const arp::rtdb::ConfigStamp stamp = realtime->configStamp();
             std::printf("%s config version=%lld generation=%u\n", kProgramName,
@@ -348,7 +370,9 @@ private:
 
     QString m_iniPath;
     arp::db::Database m_db;
+    bool m_loaded;
     bool m_failing;
+    bool m_hasPublished;
     qint64 m_published;
 };
 
@@ -377,9 +401,10 @@ int runHost(const HostOptions &options)
     }
     arp::core::installStopHandler(&requestStop);
     // 就绪之前先发布一次配置版本：随后启动的进程装配置时段头里已经有版本。
+    // 启动定容量阶段若已确认库连不上，跳过这次同步重试，免得在 ARP_READY 之前重复等一次连库超时。
     const bool watchConfig = !options.dbConfig.isEmpty() && options.configPollMs > 0;
     ConfigVersionPoller poller(options.dbConfig);
-    if (watchConfig) {
+    if (watchConfig && options.dbAvailable) {
         poller.poll(&db);
     }
     // 实际实例名打在就绪行之前，自检和脚本据此找到段。ARP_READY 是启动器约定的就绪行。
@@ -412,6 +437,7 @@ int runHost(const HostOptions &options)
 
 int main(int argc, char *argv[])
 {
+    arp::core::setupConsoleUtf8();
     QCoreApplication app(argc, argv);
     QCoreApplication::setApplicationName(QString::fromLatin1(kProgramName));
 

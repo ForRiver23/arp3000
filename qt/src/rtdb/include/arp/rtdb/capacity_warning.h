@@ -19,7 +19,17 @@ namespace rtdb {
 class CapacityWarning {
 public:
     // 写的是哪类数据，决定报哪个上限。
-    enum class Target { Analog, Digital, Power, Soe, ControlResult };
+    enum class Target {
+        Analog,
+        Digital,
+        Power,
+        Soe,
+        ControlResult,
+        Command,
+        ControlDown,
+        Ack,
+        Manual
+    };
 
     static const qint64 kDefaultIntervalMs = 60000;
 
@@ -33,17 +43,17 @@ public:
     bool noteBatch(Target target, WriteStatus status, int rejected, QString *text);
 
 private:
-    static const int kTargetCount = 5;
+    static const int kTargetCount = 9;
 
     struct Entry {
         QElapsedTimer lastReport;
         qint64 pending;  // 上次报告以来又被拒、还没报的次数
     };
 
-    bool record(Target target, WriteStatus status, std::int64_t pointId, int rejected,
+    bool record(Target target, WriteStatus status, bool batch, std::int64_t pointId, int rejected,
                 QString *text);
-    QString describe(Target target, WriteStatus status, std::int64_t pointId, int rejected,
-                     qint64 earlier) const;
+    QString describe(Target target, WriteStatus status, bool batch, std::int64_t pointId,
+                     int rejected, qint64 earlier) const;
 
     const RtdbMng *m_db;
     qint64 m_intervalMs;

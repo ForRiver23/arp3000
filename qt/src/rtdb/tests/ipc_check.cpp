@@ -40,6 +40,7 @@ using arp::rtdb::kBadLayout;
 using arp::rtdb::kNoSegment;
 using arp::rtdb::kOk;
 using arp::rtdb::kQueueFull;
+using arp::rtdb::kSystemError;
 
 const char kProgramName[] = "arp_rtdb_ipc_check";
 const char kProgramVersion[] = "2.01beta";
@@ -73,6 +74,8 @@ const int kChildAttachFailed = 2;
 const int kChildReadbackFailed = 3;
 const int kChildWriteFailed = 4;
 const int kChildQueueRuleFailed = 5;
+const std::int64_t kTearPointId = 888;
+const int kTearWriteCount = 20000;
 
 int g_failed = 0;
 
@@ -468,6 +471,87 @@ void verifyPowerAndResults()
     expectTrue(!db.popControlResult(&r), "control result queue drained");
 }
 
+int runTearWriter(const std::string &instance)
+{
+    RtdbMng &db = RtdbMng::instance();
+    if (db.attachShared(instance) != kOk) {
+        std::fprintf(stderr, "%s: tear writer attach failed\n", kProgramName);
+        return kChildAttachFailed;
+    }
+    for (int i = 1; i <= kTearWriteCount; ++i) {
+        AnalogValue value = AnalogValue::empty();
+        value.YCSIGNALID = kTearPointId;
+        value.REALVALUE = static_cast<double>(i);
+        value.STATUS = i;
+        value.CURRENTTIMETAG = static_cast<std::int64_t>(i) * 10;
+        value.BREAKLIMIT = i % 5;
+        if (db.updateYcImage(value) != kOk) {
+            std::fprintf(stderr, "%s: tear writer update failed at %d\n", kProgramName, i);
+            db.close();
+            return kChildWriteFailed;
+        }
+    }
+    db.close();
+    return kChildOk;
+}
+
+// 跨进程撕裂读检测：子进程反复把同一点的 REALVALUE、STATUS、CURRENTTIMETAG、BREAKLIMIT
+// 写成互相关联的新值，父进程并发无锁 readYc，核对每次读到的四个字段始终属于同一笔写入。
+void verifyLockFreeNoTear(const QString &instance, const QElapsedTimer &clock)
+{
+    RtdbMng &db = RtdbMng::instance();
+    AnalogValue initial = AnalogValue::empty();
+    initial.YCSIGNALID = kTearPointId;
+    expectStatus(db.updateYcImage(initial), kOk, "tear check: seed point");
+
+    QProcess child;
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.start(QCoreApplication::applicationFilePath(),
+                QStringList() << QStringLiteral("--tear-writer") << instance);
+    expectTrue(child.waitForStarted(kStartTimeoutMs), "tear check: child starts");
+
+    std::int64_t reads = 0;
+    std::int64_t tears = 0;
+    std::int64_t lastSeen = 0;
+    while (child.state() != QProcess::NotRunning) {
+        for (int burst = 0; burst < 256; ++burst) {
+            AnalogValue out = AnalogValue::empty();
+            WriteStatus status = kSystemError;
+            if (!db.readYc(kTearPointId, &out, &status) || status != kOk) {
+                tears += 1;
+                break;
+            }
+            const std::int64_t k = out.STATUS;
+            if (out.YCSIGNALID != kTearPointId || out.REALVALUE != static_cast<double>(k)
+                || out.CURRENTTIMETAG != k * 10 || out.BREAKLIMIT != k % 5 || k < lastSeen) {
+                tears += 1;
+                break;
+            }
+            lastSeen = k;
+            reads += 1;
+        }
+        if (tears != 0 || clock.elapsed() > kTotalTimeoutMs) {
+            break;
+        }
+        child.waitForFinished(1);
+    }
+    const qint64 remaining = kTotalTimeoutMs - clock.elapsed();
+    if (child.state() != QProcess::NotRunning
+        && (remaining <= 0 || !child.waitForFinished(static_cast<int>(remaining)))) {
+        child.kill();
+        child.waitForFinished(2000);
+        expectTrue(false, "tear check: child finished in time");
+    }
+    expectEq(child.exitCode(), kChildOk, "tear check: child exit code");
+    expectEq(static_cast<long long>(tears), 0, "tear check: zero torn reads");
+    expectTrue(reads > 0, "tear check: performed concurrent lock-free reads");
+    AnalogValue finalValue = AnalogValue::empty();
+    expectTrue(db.readYc(kTearPointId, &finalValue) && finalValue.STATUS == kTearWriteCount
+                   && finalValue.REALVALUE == static_cast<double>(kTearWriteCount)
+                   && finalValue.CURRENTTIMETAG == static_cast<std::int64_t>(kTearWriteCount) * 10,
+               "tear check: final value matches last write");
+}
+
 // 布局版本不符的段必须拒绝附着（kBadLayout），版本恢复后又能附着。
 // 本进程的创建方要先释放映射，段靠一个额外的句柄保活，才能改它的头再附着。
 void verifyVersionMismatch(const QString &instance)
@@ -587,6 +671,7 @@ int runParent(const QElapsedTimer &clock)
     verifyStatusAndSoe();
     verifyCommands();
     verifyPowerAndResults();
+    verifyLockFreeNoTear(instance, clock);
     verifyVersionMismatch(instance);
 
     db.close();
@@ -618,7 +703,13 @@ int main(int argc, char *argv[])
         QCoreApplication::translate("main", "内部使用：以子进程身份附着指定实例"),
         QStringLiteral("instance"));
     childOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    QCommandLineOption tearWriterOption(
+        QStringLiteral("tear-writer"),
+        QCoreApplication::translate("main", "内部使用：反复写同一点以测试跨进程无锁读一致"),
+        QStringLiteral("instance"));
+    tearWriterOption.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(childOption);
+    parser.addOption(tearWriterOption);
     if (!parser.parse(QCoreApplication::arguments())) {
         const QByteArray text = parser.errorText().toUtf8();
         std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
@@ -639,6 +730,14 @@ int main(int argc, char *argv[])
             return 2;
         }
         return runChild(instance.toStdString());
+    }
+    if (parser.isSet(tearWriterOption)) {
+        const QString instance = parser.value(tearWriterOption);
+        if (instance.isEmpty()) {
+            std::fprintf(stderr, "%s: --tear-writer needs an instance name\n", kProgramName);
+            return 2;
+        }
+        return runTearWriter(instance.toStdString());
     }
     QElapsedTimer clock;
     clock.start();

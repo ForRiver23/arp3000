@@ -20,21 +20,39 @@
 //   13 遥控命令记录末尾加来源 source、来源端口 sourcePort、调度通道 sourceChannel、来源名称 sourceName，
 //      每条从 208 字节变为 296 字节。
 //   14 头末尾加配置版本 configGeneration、configVersion 与现场数据心跳 dataBeatMs，头从 144 字节变为 168 字节。
+//   15 为多进程并发读：
+//      - 头按 64 字节缓存行分三段，头从 168 字节变为 256 字节：建段后只读的容量与偏移（每次访问都读）、
+//        锁字与心跳（每次加锁解锁都写）、状态字段（已占用槽数、接管记录、节点角色、配置版本、现场数据心跳）。
+//        锁字不再和每次都要读的偏移挤在一个缓存行里（伪共享）；状态字段改为原子整型，读者不加段锁。
+//      - 配置版本加序号锁 configSeq（偶数稳定、奇数正在写），读者无锁读出一致的 generation 与 version。
+//      - 三张断面槽表的槽加序号锁 seq，occupied 改为原子整型：写者仍持段锁，读者不加段锁读断面
+//        （readYc、read*Batch、manualState 等），全库扫描不再挡住前置和 scada 的写入。
+//        遥测、遥信槽从 48 字节变为 56 字节，遥脉槽从 40 字节变为 48 字节。
+//      - 槽表的槽数取不小于点数上限两倍的 2 的幂，定位用位与代替取模。
+//      - 各块（槽表、队列）的起点按 64 字节对齐。
 // 版本不符的段一律拒绝附着（kBadLayout）。
 
 #include <QtCore/qatomic.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
+
+#ifndef Q_ATOMIC_INT64_IS_SUPPORTED
+#error "arp_rtdb 的共享段头要用 64 位原子整型（配置版本、现场数据心跳）"
+#endif
 
 namespace arp {
 namespace rtdb {
 namespace shm {
 
 const std::uint32_t kMagic = 0x52544442u;
-const std::uint32_t kVersion = 14u;
+const std::uint32_t kVersion = 15u;
+// 缓存行长度。x86-64 与常见 ARM64 都是 64 字节。
+const std::uint32_t kCacheLine = 64u;
 
 struct ShmHeader {
+    // 第 0、1 缓存行：建段时写定、之后只读。每次读写都要读这些偏移和容量。
     std::uint32_t magic;
     std::uint32_t version;
     std::uint32_t headerBytes;
@@ -45,24 +63,14 @@ struct ShmHeader {
     std::uint32_t yxCapacity;
     std::uint32_t soeCapacity;
     std::uint32_t commandCapacity;
-    std::uint32_t analogCount;
-    std::uint32_t digitalCount;
     std::uint32_t analogOffset;
     std::uint32_t digitalOffset;
     std::uint32_t ycOffset;
     std::uint32_t yxOffset;
     std::uint32_t soeOffset;
     std::uint32_t cmdOffset;
-    // 锁字：0 表示空闲，否则是持锁进程的进程号。用 CAS 抢占，跨进程有效。
-    QBasicAtomicInt lockOwner;
-    // 心跳计数：每次加锁和解锁都加一。等待方看它是否还在动。
-    QBasicAtomicInt lockBeat;
-    // 接管次数，以及最近一次被接管的持锁进程号。接管时写，用于告警。
-    std::uint32_t takeoverCount;
-    std::uint32_t lastTakeoverPid;
     // 版本 3：遥脉断面与遥控结果队列。
     std::uint32_t powerCapacity;
-    std::uint32_t powerCount;
     std::uint32_t powerOffset;
     std::uint32_t controlResultCapacity;
     std::uint32_t controlResultOffset;
@@ -78,18 +86,39 @@ struct ShmHeader {
     // 版本 8：人工操作队列。人机写入置数、取消置数、封锁、解除封锁，scada 消费。
     std::uint32_t manualCapacity;
     std::uint32_t manualOffset;
-    // 版本 9：本机节点的运行角色（NodeRole）。主备节点写，scada 每轮读：0 未定（没有主备节点，单机照常工作），
-    // 1 主，2 备。对齐的 32 位读写，读的一方不抢锁也只会看到新值或旧值。
-    std::uint32_t nodeRole;
+    std::uint32_t reservedMeta[4];
+
+    // 第 2 缓存行：锁字与心跳，每次加锁、解锁都写，单独占一行。
+    // 锁字：0 表示空闲，否则是持锁进程的进程号。用 CAS 抢占，跨进程有效。
+    QBasicAtomicInt lockOwner;
+    // 心跳计数：每次加锁和解锁都加一。等待方看它是否还在动。
+    QBasicAtomicInt lockBeat;
+    std::uint32_t reservedLock[14];
+
+    // 第 3 缓存行：状态字段。写者持段锁改（心跳、节点角色是单字，无锁写），读者无锁原子读。
+    // 计数与序号都用无符号 32 位原子整型：绕回合法，不触发有符号溢出未定义行为。
+    // 断面已占用槽数。
+    QBasicAtomicInteger<quint32> analogCount;
+    QBasicAtomicInteger<quint32> digitalCount;
+    QBasicAtomicInteger<quint32> powerCount;
+    // 接管次数，以及最近一次被接管的持锁进程号。接管时写，用于告警。
+    QBasicAtomicInteger<quint32> takeoverCount;
+    std::uint32_t lastTakeoverPid;
+    // 版本 9：本机节点的运行角色（NodeRole）。主备节点写，scada 每轮经 nodeRole() 读：0 未定（没有主备节点，
+    // 单机照常工作），1 主，2 备。
+    QBasicAtomicInt nodeRole;
+    // 版本 15：配置版本的序号锁。宿主持段锁写配置版本前加一成奇数，写完再加一成偶数；读者两次读到同一个
+    // 偶数才用这两个值。写到一半崩溃留下的奇数由接管修复改回偶数。
+    QBasicAtomicInteger<quint32> configSeq;
     // 版本 14：配置版本。宿主 arp_rtdbmng 定时查配置库的改库版本，与这里记的不同就写进 configVersion，
     // 并把 configGeneration 加一；各进程每轮看 configGeneration，变了再去库里查改了哪些表、重装自己用到的。
     // configGeneration 为 0 表示宿主还没读到版本（没给 --db-config，或库还连不上）。
-    std::uint32_t configGeneration;
-    std::uint32_t reserved14;
-    std::int64_t configVersion;
+    QBasicAtomicInteger<quint32> configGeneration;
+    QBasicAtomicInteger<qint64> configVersion;
     // 版本 14：现场数据心跳（纪元毫秒）。送现场数据的进程（前置，备机上的断面同步）至少每秒写一次当前时刻；
     // 0 表示还没有谁写过。人机、历史存储看它停了多久，判断现场数据是否还在刷新（前置停了、崩了）。
-    std::int64_t dataBeatMs;
+    QBasicAtomicInteger<qint64> dataBeatMs;
+    std::uint32_t reservedState[4];
 };
 
 // 队列头。pushed 是累计入队条数，只增不减：第 p 条记录（从 0 计）存在 p % capacity 槽里。
@@ -102,50 +131,70 @@ struct QueueHeader {
     std::uint64_t pushed;
 };
 
+// 断面槽的头两个字与载荷（布局 15）：
+//   occupied  0 空槽，1 已用。建槽时先写全主键与值，最后 release 置 1；无锁读者 acquire 读到 1 才读主键。
+//             槽一旦占用就不再空出（没有删除），主键也不再变，故主键保持普通 int64_t。
+//   seq       无符号序号锁。写者持段锁改已占用的槽前加一成奇数，改完 release 加一成偶数；无锁读者在前后两次
+//             读到同一个偶数时才采用读出的副本，否则重读。写者崩在半路留下的奇数由接管修复改回偶数。
+//   载荷字段  manual、REALVALUE（按 IEEE-754 位模式存进 64 位原子整型）、STATUS、CURRENTTIMETAG、
+//             BREAKLIMIT / unacked 均用原子整型 relaxed 读写，避免 C++11 并发非原子数据竞争（UB），
+//             并使序号锁的 release / acquire 栅栏在强弱序架构上都严格成立。
+// 人工状态 manual：0 无，1 置数，2 封锁（ManualState）。非 0 时前置的 writeYc、writeYx、writeYm
+// 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
 struct AnalogSlot {
-    std::uint32_t occupied;
-    // 人工状态（ManualState）：0 无，1 置数，2 封锁。非 0 时前置的 writeYc、writeYx、writeYm
-    // 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
-    std::uint32_t manual;
+    QBasicAtomicInteger<quint32> occupied;
+    QBasicAtomicInteger<quint32> seq;
+    QBasicAtomicInteger<quint32> manual;
+    std::uint32_t reserved;
     std::int64_t YCSIGNALID;
-    double REALVALUE;
-    std::int64_t STATUS;
-    std::int64_t CURRENTTIMETAG;
+    QBasicAtomicInteger<qint64> REALVALUE;
+    QBasicAtomicInteger<qint64> STATUS;
+    QBasicAtomicInteger<qint64> CURRENTTIMETAG;
     // 越限状态（RTANALOG.BREAKLIMIT）。scada 判越限时写。
-    std::int64_t BREAKLIMIT;
+    QBasicAtomicInteger<qint64> BREAKLIMIT;
 };
 
 struct DigitalSlot {
-    std::uint32_t occupied;
-    // 人工状态（ManualState）：0 无，1 置数，2 封锁。非 0 时前置的 writeYc、writeYx、writeYm
-    // 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
-    std::uint32_t manual;
+    QBasicAtomicInteger<quint32> occupied;
+    QBasicAtomicInteger<quint32> seq;
+    QBasicAtomicInteger<quint32> manual;
+    std::uint32_t reserved;
     std::int64_t YXSIGNALID;
-    double REALVALUE;
-    std::int64_t STATUS;
-    std::int64_t CURRENTTIMETAG;
+    QBasicAtomicInteger<qint64> REALVALUE;
+    QBasicAtomicInteger<qint64> STATUS;
+    QBasicAtomicInteger<qint64> CURRENTTIMETAG;
     // 变位未确认标志。scada 变位时置 1，收到确认后清 0。进程间字段，不是数据库列。
-    std::int64_t unacked;
+    QBasicAtomicInteger<qint64> unacked;
 };
 
 // 遥脉断面槽。字段沿用 RTPOWER 的 REALVALUE、STATUS、CURRENTTIMETAG。
 struct PowerSlot {
-    std::uint32_t occupied;
-    // 人工状态（ManualState）：0 无，1 置数，2 封锁。非 0 时前置的 writeYc、writeYx、writeYm
-    // 照常入队但不改这个点的断面，断面只由 scada 经 setManual* 与只写断面的接口改。
-    std::uint32_t manual;
+    QBasicAtomicInteger<quint32> occupied;
+    QBasicAtomicInteger<quint32> seq;
+    QBasicAtomicInteger<quint32> manual;
+    std::uint32_t reserved;
     std::int64_t YMSIGNALID;
-    double REALVALUE;
-    std::int64_t STATUS;
-    std::int64_t CURRENTTIMETAG;
+    QBasicAtomicInteger<qint64> REALVALUE;
+    QBasicAtomicInteger<qint64> STATUS;
+    QBasicAtomicInteger<qint64> CURRENTTIMETAG;
 };
 
 static_assert(std::is_standard_layout<ShmHeader>::value, "ShmHeader layout");
-static_assert(sizeof(ShmHeader) == 168, "ShmHeader size is part of the layout");
+static_assert(std::is_standard_layout<AnalogSlot>::value, "AnalogSlot layout");
+static_assert(std::is_standard_layout<DigitalSlot>::value, "DigitalSlot layout");
+static_assert(std::is_standard_layout<PowerSlot>::value, "PowerSlot layout");
+static_assert(sizeof(ShmHeader) == 256, "ShmHeader size is part of the layout");
+static_assert(offsetof(ShmHeader, lockOwner) == 2 * kCacheLine, "lock words start a cache line");
+static_assert(offsetof(ShmHeader, analogCount) == 3 * kCacheLine, "state words start a cache line");
+static_assert(offsetof(ShmHeader, configVersion) % 8 == 0, "64-bit atomics are 8-byte aligned");
+static_assert(sizeof(QBasicAtomicInt) == 4, "QBasicAtomicInt is one 32-bit word");
+static_assert(sizeof(QBasicAtomicInteger<quint32>) == 4, "32-bit unsigned atomic is 4 bytes");
+static_assert(sizeof(QBasicAtomicInteger<qint64>) == 8, "64-bit atomic is one 64-bit word");
+static_assert(sizeof(double) == sizeof(qint64), "double fits in 64-bit atomic");
 static_assert(sizeof(QueueHeader) % 8 == 0, "QueueHeader size");
-static_assert(sizeof(AnalogSlot) % 8 == 0, "AnalogSlot size");
-static_assert(sizeof(DigitalSlot) % 8 == 0, "DigitalSlot size");
-static_assert(sizeof(PowerSlot) % 8 == 0, "PowerSlot size");
+static_assert(sizeof(AnalogSlot) == 56, "AnalogSlot size is part of the layout");
+static_assert(sizeof(DigitalSlot) == 56, "DigitalSlot size is part of the layout");
+static_assert(sizeof(PowerSlot) == 48, "PowerSlot size is part of the layout");
 
 } // namespace shm
 } // namespace rtdb

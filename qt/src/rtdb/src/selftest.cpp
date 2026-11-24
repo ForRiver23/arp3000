@@ -1,6 +1,7 @@
 #include "arp/rtdb/rtdb_mng.h"
 
 #include <atomic>
+#include <climits>
 #include <ctime>
 #include <cstdio>
 #include <string>
@@ -825,6 +826,279 @@ void testUtf8Field()
     // 没有 0 结尾的字段（别的程序写满了）读满 size 字节。
     char full[4] = {'a', 'b', 'c', 'd'};
     expectTrue(utf8Field(full, sizeof(full)) == "abcd", "unterminated field reads its size");
+    // 空指针防御。
+    copyUtf8Field("abc", nullptr, 8);
+    expectTrue(utf8Field(nullptr, 8).empty(), "null utf8Field returns empty");
+    expectTrue(utf8Field(nullptr, 0).empty(), "null zero-size utf8Field returns empty");
+}
+
+// 边界与防溢出检查：超大 maxCount 按队列容量裁剪、非法队列种类返回 0、心跳非法值与时钟回拨。
+void testBoundaryGuards()
+{
+    RtdbMng &db = RtdbMng::instance();
+    Capacity capacity = capOf(4, 4, 4, 4, 4, 4);
+    capacity.powerPoints = 4;
+    capacity.ymQueue = 4;
+    reopen(capacity, "boundary open");
+    expectStatus(db.writeYc(makeYc(1, 2.5, 0, 100)), kOk, "boundary write yc");
+    expectEq(db.queueCount(static_cast<arp::rtdb::QueueKind>(99)), 0,
+             "invalid QueueKind returns 0 instead of ycCount");
+
+    arp::rtdb::QueueCursor ycCursor;
+    std::vector<AnalogValue> ycSeen;
+    std::uint64_t lost = 0;
+    expectEq(db.readYcSince(&ycCursor, &ycSeen, INT_MAX, &lost), 1,
+             "readYcSince clamps INT_MAX safely");
+    expectTrue(ycSeen.size() == 1 && ycSeen[0].YCSIGNALID == 1, "readYcSince content");
+
+    arp::rtdb::QueueCursor cmdCursor;
+    std::vector<CommandValue> cmdSeen;
+    expectEq(db.readCommandSince(&cmdCursor, &cmdSeen, INT_MAX, &lost), 0,
+             "readCommandSince clamps INT_MAX on empty queue");
+
+    std::vector<AnalogValue> popped;
+    expectEq(db.popYcBatch(&popped, INT_MAX), 1, "popYcBatch clamps INT_MAX safely");
+    std::vector<DigitalValue> yxPopped;
+    expectEq(db.popYxBatch(&yxPopped, INT_MAX), 0, "popYxBatch clamps INT_MAX on empty queue");
+    std::vector<PowerValue> ymPopped;
+    expectEq(db.popYmBatch(&ymPopped, INT_MAX), 0, "popYmBatch clamps INT_MAX on empty queue");
+
+    expectStatus(db.beatData(0), kBadArgument, "beatData rejects 0");
+    expectStatus(db.beatData(-5), kBadArgument, "beatData rejects negative");
+    expectStatus(db.beatData(100000), kOk, "beatData accepts positive timestamp");
+    expectTrue(!db.dataStale(105000), "beat within limit is fresh");
+    expectTrue(db.dataStale(111000), "beat past limit is stale");
+    expectTrue(db.dataStale(80000), "backward clock jump beyond limit is stale");
+    db.close();
+}
+
+template <typename T>
+bool isAllZero(const T &value)
+{
+    unsigned char zeros[sizeof(T)];
+    std::memset(zeros, 0, sizeof(zeros));
+    return std::memcmp(&value, zeros, sizeof(T)) == 0;
+}
+
+// 布局 15 新接口用的小段：遥测 2 个槽、遥测队列 3 条（成批写的停下与续传靠它），其余够用。
+Capacity smallBatchCapacity()
+{
+    Capacity capacity = capOf(2, 4, 3, 4, 4, 4);
+    capacity.powerPoints = 4;
+    capacity.ymQueue = 4;
+    capacity.controlDownQueue = 4;
+    return capacity;
+}
+
+// 八种记录的 empty() 全零；readYc 在未打开、空指针时的状态出参，且不改调用方的值。
+void testEmptyAndReadStatus()
+{
+    expectTrue(isAllZero(AnalogValue::empty()), "AnalogValue::empty is all zeros");
+    expectTrue(isAllZero(DigitalValue::empty()), "DigitalValue::empty is all zeros");
+    expectTrue(isAllZero(SoeValue::empty()), "SoeValue::empty is all zeros");
+    expectTrue(isAllZero(PowerValue::empty()), "PowerValue::empty is all zeros");
+    expectTrue(isAllZero(CommandValue::empty()), "CommandValue::empty is all zeros");
+    expectTrue(isAllZero(arp::rtdb::ControlResult::empty()), "ControlResult::empty is all zeros");
+    expectTrue(isAllZero(arp::rtdb::AckValue::empty()), "AckValue::empty is all zeros");
+    expectTrue(isAllZero(arp::rtdb::ManualCommand::empty()), "ManualCommand::empty is all zeros");
+
+    RtdbMng &db = RtdbMng::instance();
+    db.close();
+    AnalogValue sentinel = makeYc(77, 77.0, 7, 700);
+    WriteStatus status = kOk;
+    expectTrue(!db.readYc(1, &sentinel, &status), "readYc closed returns false");
+    expectStatus(status, kNotOpen, "readYc closed status kNotOpen");
+    expectDouble(sentinel.REALVALUE, 77.0, "readYc closed does not clobber out");
+    expectTrue(!db.readYc(1, nullptr, &status), "readYc null returns false");
+    expectStatus(status, kBadArgument, "readYc null status kBadArgument");
+}
+
+// writeYcBatch：kNoSlot 跳过接着写；kQueueFull 停下，这条和后面的都不写、断面不变；
+// processed 指向停下的那条，消费后从那里续传，不重复入队。
+void testWriteYcBatch()
+{
+    RtdbMng &db = RtdbMng::instance();
+    WriteStatus status = kOk;
+    reopen(smallBatchCapacity(), "layout15 small open");
+    expectStatus(db.writeYc(makeYc(1, 1.0, 0, 10)), kOk, "seed slot 1");
+    expectStatus(db.writeYc(makeYc(2, 2.0, 0, 20)), kOk, "seed slot 2");
+    std::vector<AnalogValue> drain;
+    expectEq(db.popYcBatch(&drain, 8, &status), 2, "drain seed yc");
+    expectStatus(status, kOk, "popYcBatch status kOk");
+    expectEq(db.popYcBatch(&drain, 8, &status), 0, "popYcBatch empty returns 0");
+    expectStatus(status, kOk, "popYcBatch empty status kOk");
+
+    // 两个槽已占满、队列空 3 条。依次：写成、点 3 没有槽跳过、写成、写成（队列满前最后一条）、
+    // 队列满停下（下标 4）、没写。
+    std::vector<AnalogValue> ycBatch;
+    ycBatch.push_back(makeYc(1, 10.0, 1, 100));
+    ycBatch.push_back(makeYc(3, 30.0, 1, 101));
+    ycBatch.push_back(makeYc(2, 20.0, 1, 102));
+    ycBatch.push_back(makeYc(1, 11.0, 2, 103));
+    ycBatch.push_back(makeYc(2, 21.0, 2, 104));
+    ycBatch.push_back(makeYc(1, 12.0, 3, 105));
+    std::size_t processed = 99;
+    expectEq(db.writeYcBatch(ycBatch, &status, &processed), 3,
+             "writeYcBatch skips kNoSlot and stops on kQueueFull");
+    expectStatus(status, kQueueFull, "writeYcBatch lastStatus kQueueFull");
+    expectEq(static_cast<long long>(processed), 4,
+             "writeYcBatch processed points to exact resume index");
+    AnalogValue checkYc = AnalogValue::empty();
+    expectTrue(db.readYc(2, &checkYc, &status) && checkYc.REALVALUE == 20.0,
+               "stopped point 2 image unchanged on kQueueFull");
+    expectStatus(status, kOk, "readYc existing status kOk");
+    expectTrue(!db.readYc(3, &checkYc, &status), "kNoSlot point absent");
+    expectStatus(status, kOk, "readYc missing status kOk");
+
+    drain.clear();
+    expectEq(db.popYcBatch(&drain, 8), 3, "pop first batch");
+    const std::vector<AnalogValue> tail(ycBatch.begin() + processed, ycBatch.end());
+    expectEq(db.writeYcBatch(tail, &status, &processed), 2, "resume tail succeeds");
+    expectStatus(status, kOk, "resume tail status kOk");
+    expectEq(static_cast<long long>(processed), 2, "resume tail processed all");
+    expectTrue(db.readYc(2, &checkYc) && checkYc.REALVALUE == 21.0, "resumed point 2 updated");
+    expectTrue(db.readYc(1, &checkYc) && checkYc.REALVALUE == 12.0, "resumed point 1 updated");
+    db.close();
+}
+
+// writeYxBatch、writeYmBatch、writeSoeBatch 与 popSoeBatch（先进先出），以及 readYcBatch 的空 ids。
+void testOtherBatches()
+{
+    RtdbMng &db = RtdbMng::instance();
+    WriteStatus status = kOk;
+    reopen(smallBatchCapacity(), "layout15 batches open");
+    std::vector<DigitalValue> yxBatch;
+    yxBatch.push_back(makeYx(10, 1.0, 0, 200));
+    yxBatch.push_back(makeYx(11, 0.0, 0, 201));
+    expectEq(db.writeYxBatch(yxBatch, &status), 2, "writeYxBatch ok");
+    expectStatus(status, kOk, "writeYxBatch status kOk");
+
+    std::vector<PowerValue> ymBatch;
+    PowerValue pv = PowerValue::empty();
+    pv.YMSIGNALID = 50;
+    pv.REALVALUE = 123.5;
+    pv.CURRENTTIMETAG = 300;
+    ymBatch.push_back(pv);
+    pv.YMSIGNALID = 51;
+    pv.REALVALUE = 456.5;
+    ymBatch.push_back(pv);
+    expectEq(db.writeYmBatch(ymBatch, &status), 2, "writeYmBatch ok");
+    expectStatus(status, kOk, "writeYmBatch status kOk");
+    expectEq(db.ymCount(), 2, "writeYmBatch queued");
+
+    std::vector<SoeValue> soeBatch;
+    for (int i = 0; i < 4; ++i) {
+        soeBatch.push_back(makeSoe(100 + i, 1.0, 0, 400 + i));
+    }
+    expectEq(db.writeSoeBatch(soeBatch, &status), 4, "writeSoeBatch ok");
+    expectStatus(status, kOk, "writeSoeBatch status kOk");
+    std::vector<SoeValue> poppedSoe;
+    expectEq(db.popSoeBatch(&poppedSoe, 2, &status), 2, "popSoeBatch first 2");
+    expectStatus(status, kOk, "popSoeBatch status kOk");
+    expectEq(db.popSoeBatch(&poppedSoe, 10, &status), 2, "popSoeBatch remaining 2");
+    expectTrue(poppedSoe.size() == 4 && poppedSoe[0].YXSIGNALID == 100
+                   && poppedSoe[3].YXSIGNALID == 103,
+               "popSoeBatch preserves FIFO order");
+
+    std::vector<std::int64_t> emptyIds;
+    std::vector<AnalogValue> batchOut;
+    std::vector<bool> batchFound;
+    expectEq(db.readYcBatch(emptyIds, &batchOut, &batchFound, &status), 0,
+             "readYcBatch empty ids returns 0");
+    expectStatus(status, kOk, "readYcBatch empty ids status kOk");
+    expectTrue(batchOut.empty() && batchFound.empty(), "readYcBatch empty clears outputs");
+    db.close();
+}
+
+// 遥控下行队列的只读游标：cursorAtEnd、readControlDownSince；没有新记录时不分配内存；
+// 非法队列种类报 kBadArgument。
+void testControlDownCursor()
+{
+    RtdbMng &db = RtdbMng::instance();
+    WriteStatus status = kOk;
+    reopen(smallBatchCapacity(), "layout15 control down open");
+    arp::rtdb::QueueCursor cdCursor = db.cursorAtEnd(arp::rtdb::kQueueControlDown, &status);
+    expectStatus(status, kOk, "cursorAtEnd kQueueControlDown status kOk");
+    CommandValue cdCmd = CommandValue::empty();
+    cdCmd.CTRLSIGNALID = 777;
+    cdCmd.controlStep = 2;
+    expectStatus(db.writeControlDown(cdCmd), kOk, "writeControlDown");
+    std::vector<CommandValue> cdSeen;
+    std::uint64_t lost = 0;
+    expectEq(db.readControlDownSince(&cdCursor, &cdSeen, 8, &lost, &status), 1,
+             "readControlDownSince reads 1");
+    expectStatus(status, kOk, "readControlDownSince status kOk");
+    expectTrue(cdSeen.size() == 1 && cdSeen[0].CTRLSIGNALID == 777 && lost == 0,
+               "readControlDownSince content");
+
+    std::vector<CommandValue> emptyPoll;
+    expectEq(db.readControlDownSince(&cdCursor, &emptyPoll, 100000, &lost, &status), 0,
+             "empty cursor poll returns 0");
+    expectStatus(status, kOk, "empty cursor poll status kOk");
+    expectEq(static_cast<long long>(emptyPoll.capacity()), 0,
+             "empty cursor poll allocates nothing");
+    db.cursorAtEnd(static_cast<arp::rtdb::QueueKind>(99), &status);
+    expectStatus(status, kBadArgument, "cursorAtEnd invalid kind status kBadArgument");
+    db.close();
+}
+
+// 读出的遥测是否正好 count 条，主键依次是 first、first + 1……
+bool ycIdsRun(const std::vector<AnalogValue> &values, std::int64_t first, int count)
+{
+    if (values.size() != static_cast<std::size_t>(count)) {
+        return false;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (values[static_cast<std::size_t>(i)].YCSIGNALID != first + i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 队列绕回后 readYcSince、popYcBatch 按两段拷贝，内容与次序不变；
+// 超过 kBatchChunk（256）条的 updateYcImages 分片持锁，全部写进。
+void testQueueWrapAndChunks()
+{
+    RtdbMng &db = RtdbMng::instance();
+    WriteStatus status = kOk;
+    std::uint64_t lost = 0;
+    reopen(capOf(600, 4, 6, 4, 4, 4), "layout15 wrap and chunk open");
+    arp::rtdb::QueueCursor wrapCursor = db.cursorAtEnd(arp::rtdb::kQueueYc);
+    for (int i = 1; i <= 4; ++i) {
+        expectStatus(db.writeYc(makeYc(i, static_cast<double>(i), 0, i)), kOk, "wrap seed");
+    }
+    std::vector<AnalogValue> wrapPop;
+    expectEq(db.popYcBatch(&wrapPop, 4), 4, "wrap pop seed to move head to 4");
+    expectEq(db.readYcSince(&wrapCursor, &wrapPop, 4, &lost), 4, "wrap cursor catches up to 4");
+    // 现在队头、队尾都在 4，容量 6：再写 5 条占 4、5、0、1、2 号槽，跨过环的末尾。
+    for (int i = 5; i <= 9; ++i) {
+        expectStatus(db.writeYc(makeYc(i, static_cast<double>(i), 0, i)), kOk, "wrap push");
+    }
+    std::vector<AnalogValue> wrapRead;
+    expectEq(db.readYcSince(&wrapCursor, &wrapRead, 6, &lost, &status), 5,
+             "wrap readYcSince two-segment copy");
+    expectStatus(status, kOk, "wrap readYcSince status kOk");
+    expectEq(static_cast<long long>(lost), 0, "wrap readYcSince zero lost");
+    expectTrue(ycIdsRun(wrapRead, 5, 5), "wrap readYcSince order across ring boundary");
+
+    wrapPop.clear();
+    expectEq(db.popYcBatch(&wrapPop, 6, &status), 5, "wrap popYcBatch two-segment copy");
+    expectStatus(status, kOk, "wrap popYcBatch status kOk");
+    expectTrue(ycIdsRun(wrapPop, 5, 5), "wrap popYcBatch order across ring boundary");
+
+    std::vector<AnalogValue> chunkImages;
+    for (int i = 1; i <= 600; ++i) {
+        chunkImages.push_back(makeYc(i, static_cast<double>(i) * 2.0, 3, 1000 + i));
+    }
+    expectEq(db.updateYcImages(chunkImages, &status), 600,
+             "updateYcImages >256 chunked writes all 600");
+    expectStatus(status, kOk, "updateYcImages 600 status kOk");
+    AnalogValue checkYc = AnalogValue::empty();
+    expectTrue(db.readYc(1, &checkYc) && checkYc.REALVALUE == 2.0
+                   && db.readYc(600, &checkYc) && checkYc.REALVALUE == 1200.0,
+               "updateYcImages 600 boundary points readable");
+    db.close();
 }
 
 // 请求编号：不为 0，高 32 位是本进程号，接连取的不重复。
@@ -858,6 +1132,12 @@ int main(int argc, char *argv[])
     testManual();
     testNodeRoleAndCursors();
     testUtf8Field();
+    testBoundaryGuards();
+    testEmptyAndReadStatus();
+    testWriteYcBatch();
+    testOtherBatches();
+    testControlDownCursor();
+    testQueueWrapAndChunks();
     testRequestId();
     RtdbMng::instance().close();
     if (g_failed == 0) {

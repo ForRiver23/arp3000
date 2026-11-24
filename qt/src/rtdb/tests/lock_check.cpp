@@ -27,14 +27,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace {
 
 using arp::rtdb::AnalogValue;
 using arp::rtdb::Capacity;
+using arp::rtdb::QueueCursor;
 using arp::rtdb::RtdbMng;
 using arp::rtdb::WriteStatus;
+using arp::rtdb::kBadLayout;
 using arp::rtdb::kOk;
+using arp::rtdb::kQueueYc;
 using arp::rtdb::kSystemError;
 namespace shm = arp::rtdb::shm;
 
@@ -95,9 +99,12 @@ QString segmentKey(const QString &instance)
     return QStringLiteral("arp3000.%1.rtdb").arg(instance);
 }
 
-// 子进程：附着段，按布局持锁。crash 为真时在队列里做出半截写入，然后直接结束，不放锁。
-// 否则持锁 holdMs 毫秒后正常放锁。拿到锁之后在标准输出打一行 HELD。
-int runHolder(const QString &instance, bool crash, int holdMs)
+// 子进程：附着段，按布局持锁。
+// crashMode == 1：模拟写队列写到一半（tail 前进，count 未加）后直接结束。
+// crashMode == 2：模拟 tail 和 count 均已前进但 pushed 未加一后直接结束。
+// crashMode == 3：模拟持锁改断面槽和配置版本写到一半（槽 seq 与 configSeq 停在奇数）后直接结束。
+// crashMode == 0：持锁 holdMs 毫秒后正常放锁。拿到锁之后在标准输出打一行 HELD。
+int runHolder(const QString &instance, int crashMode, int holdMs)
 {
     QSharedMemory segment;
     segment.setKey(segmentKey(instance));
@@ -112,11 +119,32 @@ int runHolder(const QString &instance, bool crash, int holdMs)
         return 3;
     }
     header->lockBeat.fetchAndAddOrdered(1);
-    if (crash) {
-        // 模拟写队列写到一半：尾指针先前进，计数还没加。
+    if (crashMode != 0) {
         unsigned char *base = static_cast<unsigned char *>(segment.data());
-        shm::QueueHeader *yc = reinterpret_cast<shm::QueueHeader *>(base + header->ycOffset);
-        yc->tail = (yc->tail + 1) % yc->capacity;
+        if (crashMode == 3) {
+            // 把第一个已占用遥测槽的 seq 和段头 configSeq 置为奇数，模拟写到一半崩溃。
+            shm::AnalogSlot *analogTable =
+                reinterpret_cast<shm::AnalogSlot *>(base + header->analogOffset);
+            std::uint32_t tableCap = 1u;
+            while (tableCap < header->analogCapacity * 2u) {
+                tableCap <<= 1;
+            }
+            for (std::uint32_t i = 0; i < tableCap; ++i) {
+                if (analogTable[i].occupied.loadAcquire() != 0u && analogTable[i].YCSIGNALID == 1) {
+                    const quint32 seq = analogTable[i].seq.loadRelaxed();
+                    analogTable[i].seq.storeRelease((seq & 1u) != 0u ? seq : seq + 1u);
+                    break;
+                }
+            }
+            const quint32 cfgSeq = header->configSeq.loadRelaxed();
+            header->configSeq.storeRelease((cfgSeq & 1u) != 0u ? cfgSeq : cfgSeq + 1u);
+        } else {
+            shm::QueueHeader *yc = reinterpret_cast<shm::QueueHeader *>(base + header->ycOffset);
+            yc->tail = (yc->tail + 1) % yc->capacity;
+            if (crashMode == 2) {
+                yc->count += 1;
+            }
+        }
         std::printf("HELD\n");
         std::fflush(stdout);
         // 直接结束进程：不跑析构，不放锁。
@@ -131,14 +159,18 @@ int runHolder(const QString &instance, bool crash, int holdMs)
     return 0;
 }
 
-void startHolder(QProcess *child, const QString &instance, bool crash, int holdMs)
+void startHolder(QProcess *child, const QString &instance, int crashMode, int holdMs)
 {
     child->setProcessChannelMode(QProcess::MergedChannels);
     QStringList args;
     args << QStringLiteral("--hold") << instance << QStringLiteral("--hold-ms")
          << QString::number(holdMs);
-    if (crash) {
+    if (crashMode == 1) {
         args << QStringLiteral("--crash");
+    } else if (crashMode == 2) {
+        args << QStringLiteral("--crash-pushed");
+    } else if (crashMode == 3) {
+        args << QStringLiteral("--crash-seq");
     }
     child->start(QCoreApplication::applicationFilePath(), args);
 }
@@ -163,23 +195,26 @@ bool waitForHeld(QProcess *child)
     return true;
 }
 
-// 场景 1：持锁者活着、慢。写入等它放锁后成功，不接管。
-void scenarioSlowHolder(RtdbMng &db, const QString &instance)
+// 场景 1：持锁者活着、慢。写入等它放锁后成功，不接管。返回退出后不再存活的子进程号。
+int scenarioSlowHolder(RtdbMng &db, const QString &instance)
 {
     QProcess child;
-    startHolder(&child, instance, false, kHoldSlowMs);
+    startHolder(&child, instance, 0, kHoldSlowMs);
     expectTrue(waitForHeld(&child), "slow holder took the lock");
+    const int childPid = static_cast<int>(child.processId());
+    expectTrue(childPid > 0, "slow holder pid recorded");
     expectStatus(db.writeYc(makeYc(3, 3.0, 300)), kOk, "slow holder: write waits and succeeds");
     expectEq(db.takeoverCount(), 0, "slow holder is not taken over");
     expectTrue(child.waitForFinished(kChildWaitMs), "slow holder exits");
     expectEq(child.exitCode(), 0, "slow holder exit code");
+    return childPid;
 }
 
 // 场景 2：持锁者崩溃，队列写到一半。接管、修复、告警计数加一，之后写入成功。
 void scenarioCrashedHolder(RtdbMng &db, const QString &instance)
 {
     QProcess child;
-    startHolder(&child, instance, true, 0);
+    startHolder(&child, instance, 1, 0);
     expectTrue(waitForHeld(&child), "crashing holder took the lock");
     expectTrue(child.waitForFinished(kChildWaitMs), "crashing holder is gone");
     expectStatus(db.writeYc(makeYc(4, 4.0, 400)), kOk, "crashed holder: takeover then write");
@@ -192,12 +227,16 @@ void scenarioCrashedHolder(RtdbMng &db, const QString &instance)
     expectEq(out.YCSIGNALID, 4, "crashed holder: queued point id");
 }
 
-// 场景 3：持锁者活着却不放。写入等到上限后失败，且不接管。持锁者放锁后写入恢复正常。
+// 场景 3：持锁者活着却不放。写入等到上限后失败，且不接管；本地状态查询不受跨进程锁阻塞。
 void scenarioHungHolder(RtdbMng &db, const QString &instance)
 {
     QProcess child;
-    startHolder(&child, instance, false, kHoldHungMs);
+    startHolder(&child, instance, 0, kHoldHungMs);
     expectTrue(waitForHeld(&child), "hung holder took the lock");
+    expectTrue(db.isOpen(), "hung holder: isOpen stays true without taking shared lock");
+    expectTrue(db.isShared(), "hung holder: isShared stays true without taking shared lock");
+    expectTrue(db.sharedBytes() > 0, "hung holder: sharedBytes stays valid");
+    expectEq(db.capacity().analogPoints, 8, "hung holder: capacity stays readable");
     expectStatus(db.writeYc(makeYc(5, 5.0, 500)), kSystemError,
                  "hung holder: write gives up after the wait limit");
     expectEq(db.takeoverCount(), 1, "hung holder is alive, so it is not taken over");
@@ -205,6 +244,84 @@ void scenarioHungHolder(RtdbMng &db, const QString &instance)
     expectStatus(db.writeYc(makeYc(5, 5.0, 500)), kOk,
                  "after the holder released, write succeeds");
     expectEq(db.takeoverCount(), 1, "takeover count unchanged after normal release");
+}
+
+// 场景 4：持锁者在 count += 1 与 pushed += 1 之间崩溃。接管必须检测到 pushed % capacity != tail
+// 并重置队列，确保只读游标不会永久错位。
+void scenarioPushedDesync(RtdbMng &db, const QString &instance)
+{
+    QueueCursor cursor = db.cursorAtEnd(kQueueYc);
+    QProcess child;
+    startHolder(&child, instance, 2, 0);
+    expectTrue(waitForHeld(&child), "pushed-desync holder took the lock");
+    expectTrue(child.waitForFinished(kChildWaitMs), "pushed-desync holder is gone");
+    expectStatus(db.writeYc(makeYc(6, 6.0, 600)), kOk, "pushed-desync: takeover then write");
+    expectEq(db.takeoverCount(), 2, "pushed-desync: second takeover recorded");
+    expectEq(db.ycCount(), 1, "pushed-desync: queue reset when pushed % capacity != tail");
+    std::vector<AnalogValue> seen;
+    std::uint64_t lost = 0;
+    expectEq(db.readYcSince(&cursor, &seen, 8, &lost), 1,
+             "pushed-desync: cursor reads the newly written point");
+    expectTrue(seen.size() == 1 && seen[0].YCSIGNALID == 6 && seen[0].REALVALUE == 6.0,
+               "pushed-desync: cursor stays aligned with slot index");
+}
+
+// 场景 5：持锁者在改断面槽和配置版本半路崩溃（槽 seq 与 configSeq 停在奇数）。
+// 无锁读（readYc、configStamp）检测到奇数后退回持段锁读，触发接管并把奇数序号修回偶数，
+// 在有限时间内返回并读出一致值。
+void scenarioOddSeqCrash(RtdbMng &db, const QString &instance)
+{
+    expectStatus(db.publishConfigVersion(99), kOk, "odd-seq: publish initial config version");
+    QProcess child;
+    startHolder(&child, instance, 3, 0);
+    expectTrue(waitForHeld(&child), "odd-seq holder took the lock");
+    expectTrue(child.waitForFinished(kChildWaitMs), "odd-seq holder is gone");
+    AnalogValue out = makeYc(0, 0.0, 0);
+    WriteStatus status = kSystemError;
+    expectTrue(db.readYc(1, &out, &status), "odd-seq: readYc recovers via takeover");
+    expectStatus(status, kOk, "odd-seq: readYc status kOk");
+    expectEq(static_cast<long long>(out.REALVALUE), 1, "odd-seq: readYc value intact");
+    expectEq(db.takeoverCount(), 3, "odd-seq: third takeover recorded");
+    const arp::rtdb::ConfigStamp stamp = db.configStamp();
+    expectTrue(stamp.generation >= 1 && stamp.version == 99,
+               "odd-seq: configStamp recovers after odd configSeq repair");
+}
+
+// 场景 6：旧版布局段或损坏偏移的段带死掉的 lockOwner，附着必须安全拒绝返回 kBadLayout，不能越界崩溃。
+void scenarioDeadBadLayout(RtdbMng &db, const QString &instance, int deadPid)
+{
+    QSharedMemory keeper;
+    keeper.setKey(segmentKey(instance));
+    expectTrue(keeper.attach(), "bad-layout check: keeper attaches");
+    db.close();
+
+    shm::ShmHeader *header = static_cast<shm::ShmHeader *>(keeper.data());
+    const std::uint32_t savedVersion = header->version;
+    const std::uint32_t savedAnalogCap = header->analogCapacity;
+    const std::uint32_t savedAnalogOff = header->analogOffset;
+
+    // 5a: 版本不符 + 死锁主 + 越界偏移，在抢锁前即被拒绝，且不改锁字。
+    header->version = savedVersion - 1;
+    header->analogCapacity = 0x10000000u;
+    header->analogOffset = 0x7fffffffu;
+    header->lockOwner.storeRelease(deadPid);
+    expectStatus(db.attachShared(instance.toStdString()), kBadLayout,
+                 "dead bad version is refused safely");
+    expectEq(header->lockOwner.loadAcquire(), deadPid,
+             "dead bad version lockOwner is untouched");
+
+    // 5b: 版本相符但偏移损坏 + 死锁主：接管时 repairAfterTakeover 检测到布局损坏，安全跳过修复再返 kBadLayout。
+    header->version = savedVersion;
+    expectStatus(db.attachShared(instance.toStdString()), kBadLayout,
+                 "dead corrupt layout is refused without out-of-bounds access");
+
+    header->analogCapacity = savedAnalogCap;
+    header->analogOffset = savedAnalogOff;
+    header->lockOwner.storeRelease(0);
+    expectStatus(db.attachShared(instance.toStdString()), kOk,
+                 "restored segment attaches cleanly");
+    db.close();
+    keeper.detach();
 }
 
 int runParent()
@@ -222,9 +339,12 @@ int runParent()
     }
     expectStatus(db.writeYc(makeYc(1, 1.0, 100)), kOk, "parent write before scenarios");
     expectStatus(db.writeYc(makeYc(2, 2.0, 200)), kOk, "parent write before scenarios");
-    scenarioSlowHolder(db, instance);
+    const int deadPid = scenarioSlowHolder(db, instance);
     scenarioCrashedHolder(db, instance);
     scenarioHungHolder(db, instance);
+    scenarioPushedDesync(db, instance);
+    scenarioOddSeqCrash(db, instance);
+    scenarioDeadBadLayout(db, instance, deadPid);
     db.close();
     if (g_failed == 0) {
         std::printf("%s ok\n", kProgramName);
@@ -259,9 +379,19 @@ int main(int argc, char *argv[])
     QCommandLineOption crashOption(QStringLiteral("crash"),
                                    QStringLiteral("内部使用：持锁后崩溃，不放锁"));
     crashOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    QCommandLineOption crashPushedOption(
+        QStringLiteral("crash-pushed"),
+        QStringLiteral("内部使用：推进 tail 与 count 但未推进 pushed 后崩溃"));
+    crashPushedOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    QCommandLineOption crashSeqOption(
+        QStringLiteral("crash-seq"),
+        QStringLiteral("内部使用：把断面槽 seq 与 configSeq 置为奇数后崩溃"));
+    crashSeqOption.setFlags(QCommandLineOption::HiddenFromHelp);
     parser.addOption(holdOption);
     parser.addOption(holdMsOption);
     parser.addOption(crashOption);
+    parser.addOption(crashPushedOption);
+    parser.addOption(crashSeqOption);
     if (!parser.parse(QCoreApplication::arguments())) {
         const QByteArray text = parser.errorText().toUtf8();
         std::fprintf(stderr, "%s: %s\n", kProgramName, text.constData());
@@ -277,7 +407,10 @@ int main(int argc, char *argv[])
     }
     if (parser.isSet(holdOption)) {
         const int holdMs = parser.value(holdMsOption).toInt();
-        return runHolder(parser.value(holdOption), parser.isSet(crashOption), holdMs);
+        const int crashMode = parser.isSet(crashSeqOption)
+            ? 3
+            : (parser.isSet(crashPushedOption) ? 2 : (parser.isSet(crashOption) ? 1 : 0));
+        return runHolder(parser.value(holdOption), crashMode, holdMs);
     }
     return runParent();
 }

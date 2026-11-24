@@ -32,7 +32,7 @@ arp_target_defaults(arp_rtdb EXTRA_WARNINGS -pedantic -Werror)
 # 实时库宿主进程。产品目标，总是编出来。给了 --db-config 时按配置库点数定容量、定时查改库版本，
 # 所以链 arp_db 和 arp_operate_modify（版本查询，arp/operate/config_watch.h）。
 add_executable(arp_rtdbmng src/rtdbmng_main.cpp)
-target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb arp_db arp_operate_modify Qt5::Core)
+target_link_libraries(arp_rtdbmng PRIVATE arp_rtdb arp_core arp_db arp_operate_modify Qt5::Core)
 arp_target_defaults(arp_rtdbmng EXTRA_WARNINGS -pedantic -Werror)
 
 # 自检：顶层 ARP_BUILD_TESTS 打开时编入并注册成 CTest，单独配置时也编。
@@ -65,7 +65,7 @@ if(ARP_BUILD_TESTS OR CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     # 只读游标自检：两个读者各自读到，落后时报告丢失，出队不受影响。
     add_executable(arp_rtdb_cursor_check tests/cursor_check.cpp)
     target_link_libraries(arp_rtdb_cursor_check PRIVATE arp_rtdb Qt5::Core)
-    arp_target_defaults(arp_rtdb_cursor_check)
+    arp_target_defaults(arp_rtdb_cursor_check EXTRA_WARNINGS -pedantic -Werror)
     add_test(NAME rtdb_cursor COMMAND arp_rtdb_cursor_check)
     set_tests_properties(rtdb_cursor PROPERTIES TIMEOUT 60)
     add_test(NAME rtdb_inproc COMMAND arp_rtdb_inproc_check)
