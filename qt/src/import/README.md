@@ -11,7 +11,9 @@
 - **ICD、CID 的编号**：解析时给的是临时编号（从 1 起）。写库前 `ImportSession::renumberSclKeys` 按库里三张表现有的最大号（`UNITMODELID`、LD 的 ID、变量的 ID）往后重编，模板号（`MODELID`）跟着换。导第二个 ICD，或库里已有编号 1001 的模板，都不会被覆盖。
 - **数据对象名**：按所在 LN / LN0 的 `prefix + lnClass + inst` 命名，不用 IED 里非标准的 `ln` 属性。
 - **ICD 文件**：`ICDFILE` 存原文件的字节，不存 base64 文本。
-- **厂家**：IED 的 manufacturer 写进 `COMPANYNAME`，没有时写「导入」。`desc`、`dU` 在预览里显示在备注列（`ImportDocument::noteColumn`），ICD 文件的预览不再是空的。
+- **厂家**：IED 的 manufacturer 写进 `COMPANYNAME`，没有时写「导入」。`desc`、`dU` 在预览里显示在备注列（`ImportDocument::noteColumn`），ICD 文件的预览不再是空的：取 `desc`；`desc` 空、是占位词（如 `undefine`）或只写了对象名时取 `dU`。`dU` 的文字有实体（`&amp;`）时也接全。
+- **接入点**：只导 MMS 服务端接入点（带报告、定值或日志控制块的，通常 S1）下的逻辑设备和变量；GOOSE（G1）、采样值（M1）接入点下的 LD MMS 客户端读不到，不导。一个这样的接入点都没有时全部导入。规则与组态工具的 ICD 导入相同（`qt/src/studio/README.md`「ICD、CID 导入」）。
+- **一个文件一个 IED**：ICD、CID 描述单个装置；文件里有多个 IED（整站 SCD 一类）时不导并说明原因，免得每个模板都存一份整个文件。超过 64 MB 的文件也不读。
 - **在线修改版本**：每次导入都在同一个事务里记一个在线修改版本，操作人取组态工具的登录名（`ImportSession::setOperatorName`，空时写「组态工具」）。运行中的进程和主备节点据此知道配置改了。
 
 ## 校验

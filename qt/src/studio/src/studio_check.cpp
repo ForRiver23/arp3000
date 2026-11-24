@@ -677,6 +677,132 @@ void checkTemplates(StudioApp *app) {
     }
 }
 
+/* 合成 CID：每条解析规则一个对象（规则来自真实厂家 CID/ICD 的实测，名称都是合成的）。
+ * S1 是 MMS 服务端；G1（GOOSE）、M1（采样值）的 Server 下各有一个 LD，不应进点表。 */
+QByteArray icdRulesXml() {
+    return QByteArray(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+        " <IED name=\"ARPCHK\" type=\"ARP_RULES\">\n"
+        "  <AccessPoint name=\"S1\"><Server><LDevice inst=\"MEAS\">\n"
+        "   <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
+        "    <DataSet name=\"dsDin\">\n"
+        "     <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind2\" fc=\"ST\"/>\n"
+        "     <FCDA ldInst=\"MEAS\" lnClass=\"SIML\" lnInst=\"1\" doName=\"GasAlm\" fc=\"ST\"/>\n"
+        "     <FCDA ldInst=\"MEAS\" lnClass=\"CSWI\" lnInst=\"1\" doName=\"Pos\" fc=\"ST\"/>\n"
+        "    </DataSet>\n"
+        "    <DataSet name=\"dsAlarm\"><FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind3\" fc=\"ST\"/></DataSet>\n"
+        "    <DataSet name=\"dsSetting\"><FCDA ldInst=\"MEAS\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"Enable\" fc=\"SG\"/></DataSet>\n"
+        "    <ReportControl name=\"brcbDin\" datSet=\"dsDin\"/><ReportControl name=\"brcbAlm\" datSet=\"dsAlarm\"/>\n"
+        "    <DOI name=\"Mod\" desc=\"Mod\"/>\n"
+        "    <DOI name=\"FuncEna1\"><DAI name=\"ctlModel\"><Val>status-only</Val></DAI><DAI name=\"dU\"><Val>undefine</Val></DAI></DOI>\n"
+        "   </LN0>\n"
+        "   <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T_GGIO\">\n"
+        "    <DOI name=\"Ind1\"><DAI name=\"dU\"><Val>TWJ</Val></DAI></DOI>\n"
+        "    <DOI name=\"Ind2\"><DAI name=\"dU\"><Val>检修硬压板</Val></DAI></DOI>\n"
+        "    <DOI name=\"Ind3\"><DAI name=\"dU\"><Val>软压板错</Val></DAI></DOI>\n"
+        "   </LN>\n"
+        "   <LN lnClass=\"SIML\" inst=\"1\" lnType=\"T_SIML\">\n"
+        "    <DOI name=\"TotHyd\" desc=\"总烃\"><DAI name=\"dU\"><Val>TotHyd</Val></DAI></DOI>\n"
+        "    <DOI name=\"GasAlm\"><DAI name=\"dU\"><Val>气体告警</Val></DAI></DOI>\n"
+        "   </LN>\n"
+        "   <LN lnClass=\"ZBAT\" inst=\"1\" lnType=\"T_ZBAT\"><DOI name=\"CellAlm\"><DAI name=\"dU\"><Val>单体电池故障</Val></DAI></DOI></LN>\n"
+        "   <LN lnClass=\"MMXU\" inst=\"1\" lnType=\"T_MMXU\"><DOI name=\"PhV\" desc=\"保护相电压\">\n"
+        "    <SDI name=\"phsA\"><DAI name=\"dU\"><Val>Ua1</Val></DAI></SDI><SDI name=\"phsB\"><DAI name=\"dU\"><Val>Ub1</Val></DAI></SDI>\n"
+        "   </DOI></LN>\n"
+        "   <LN lnClass=\"MMXU\" inst=\"2\" lnType=\"T_MMXU\"><DOI name=\"PhV\" desc=\"PhV\">\n"
+        "    <SDI name=\"phsA\"><SDI name=\"cVal\"><SDI name=\"mag\" desc=\"Ua幅值\"/></SDI><DAI name=\"dU\"><Val>Ua</Val></DAI></SDI>\n"
+        "   </DOI></LN>\n"
+        "   <LN lnClass=\"PTRC\" inst=\"1\" lnType=\"T_PTRC\"><DOI name=\"TrStrp\"><DAI name=\"ctlModel\"><Val>status-only</Val></DAI><DAI name=\"dU\"><Val>Trip strap</Val></DAI></DOI></LN>\n"
+        "   <LN lnClass=\"PTOC\" inst=\"1\" lnType=\"T_PTOC\"><DOI name=\"Enable\"><DAI name=\"dU\"><Val>过流投入</Val></DAI></DOI></LN>\n"
+        "   <LN lnClass=\"CSWI\" inst=\"1\" lnType=\"T_CSWI\"><DOI name=\"Pos\"><DAI name=\"dU\"><Val>断路器位置</Val></DAI></DOI></LN>\n"
+        "  </LDevice></Server></AccessPoint>\n"
+        "  <AccessPoint name=\"G1\"><Server><LDevice inst=\"PIGO\">\n"
+        "   <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\">\n"
+        "    <DataSet name=\"dsGOOSE\"><FCDA ldInst=\"PIGO\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" fc=\"ST\"/></DataSet>\n"
+        "    <GSEControl name=\"gocb1\" datSet=\"dsGOOSE\"/>\n"
+        "   </LN0>\n"
+        "   <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T_GGIO\"><DOI name=\"Ind1\"><DAI name=\"dU\"><Val>出口</Val></DAI></DOI></LN>\n"
+        "  </LDevice></Server></AccessPoint>\n"
+        "  <AccessPoint name=\"M1\"><Server><LDevice inst=\"MU\">\n"
+        "   <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T_LLN0\"><SampledValueControl name=\"smv1\" datSet=\"dsSV\"/></LN0>\n"
+        "   <LN lnClass=\"GGIO\" inst=\"2\" lnType=\"T_GGIO\"><DOI name=\"Ind1\"><DAI name=\"dU\"><Val>采样</Val></DAI></DOI></LN>\n"
+        "  </LDevice></Server></AccessPoint>\n"
+        " </IED>\n"
+        " <DataTypeTemplates>\n"
+        "  <LNodeType id=\"T_LLN0\" lnClass=\"LLN0\"><DO name=\"Mod\" type=\"DO_INC\" desc=\"模式\"/><DO name=\"FuncEna1\" type=\"DO_SPC\" desc=\"功能压板1\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_GGIO\" lnClass=\"GGIO\"><DO name=\"Ind1\" type=\"DO_SPS\" desc=\"开入1\"/><DO name=\"Ind2\" type=\"DO_SPS\"/><DO name=\"Ind3\" type=\"DO_SPS\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_SIML\" lnClass=\"SIML\"><DO name=\"TotHyd\" type=\"DO_MV\"/><DO name=\"GasAlm\" type=\"DO_SPS\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_ZBAT\" lnClass=\"ZBAT\"><DO name=\"CellAlm\" type=\"DO_SPS\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_MMXU\" lnClass=\"MMXU\"><DO name=\"PhV\" type=\"DO_WYE\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_PTRC\" lnClass=\"PTRC\"><DO name=\"TrStrp\" type=\"DO_SPC\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_PTOC\" lnClass=\"PTOC\"><DO name=\"Enable\" type=\"DO_SPG\"/></LNodeType>\n"
+        "  <LNodeType id=\"T_CSWI\" lnClass=\"CSWI\"><DO name=\"Pos\" type=\"DO_DPC\"/></LNodeType>\n"
+        "  <DOType id=\"DO_INC\" cdc=\"INC\"><DA name=\"stVal\" fc=\"ST\" bType=\"INT32\"/></DOType>\n"
+        "  <DOType id=\"DO_SPC\" cdc=\"SPC\"><DA name=\"Oper\" fc=\"CO\" bType=\"Struct\"/><DA name=\"stVal\" fc=\"ST\" bType=\"BOOLEAN\"/></DOType>\n"
+        "  <DOType id=\"DO_DPC\" cdc=\"DPC\"><DA name=\"Oper\" fc=\"CO\" bType=\"Struct\"/><DA name=\"stVal\" fc=\"ST\" bType=\"Dbpos\"/></DOType>\n"
+        "  <DOType id=\"DO_SPS\" cdc=\"SPS\"><DA name=\"stVal\" fc=\"ST\" bType=\"BOOLEAN\"/></DOType>\n"
+        "  <DOType id=\"DO_MV\" cdc=\"MV\"><DA name=\"mag\" fc=\"MX\" bType=\"Struct\"/></DOType>\n"
+        "  <DOType id=\"DO_WYE\" cdc=\"WYE\"><SDO name=\"phsA\" type=\"DO_CMV\"/><SDO name=\"phsB\" type=\"DO_CMV\"/></DOType>\n"
+        "  <DOType id=\"DO_CMV\" cdc=\"CMV\"><DA name=\"cVal\" fc=\"MX\" bType=\"Struct\"/></DOType>\n"
+        "  <DOType id=\"DO_SPG\" cdc=\"SPG\"><DA name=\"setVal\" fc=\"SG\" bType=\"BOOLEAN\"/></DOType>\n"
+        " </DataTypeTemplates>\n"
+        "</SCL>\n");
+}
+
+/* 模板点表里 MMS 变量名为 mmsVar 的那一行的 column 列；没有这一行时为空。 */
+QString icdCell(const IcdUnitModel &model, const QString &mmsVar, const char *column) {
+    const TableDef &def = unitModelPointTable();
+    for (int i = 0; i < model.varAssocs.size() && i < model.points.size(); ++i) {
+        if (model.varAssocs.at(i).mmsVarName == mmsVar) {
+            return model.points.at(i).value(def.indexOf(QLatin1String(column)));
+        }
+    }
+    return QString();
+}
+
+/* ICD/CID 解析规则：接入点、描述的取法、四遥分类、可控对象的状态与控制（逐条对应实测发现的偏差）。 */
+void checkIcdParsingRules() {
+    IcdUnitModel m;
+    QString error;
+    expect(readIcdUnitModelBytes(icdRulesXml(), QStringLiteral("rules"), &m, &error),
+           QStringLiteral("解析规则用的合成 CID：") + error);
+    bool otherAp = false;
+    for (int i = 0; i < m.varAssocs.size(); ++i) {
+        otherAp = otherAp || !m.varAssocs.at(i).mmsVarName.startsWith(QLatin1String("ARPCHKMEAS/"));
+    }
+    expect(m.logicalDevices == QStringList(QStringLiteral("ARPCHKMEAS")) && !otherAp,
+           QStringLiteral("只取 MMS 服务端（S1）的逻辑设备，GOOSE、采样值接入点下的 LD 不进点表"));
+    const QString ld = QStringLiteral("ARPCHKMEAS/");
+    expect(icdCell(m, ld + QStringLiteral("LLN0$DC$Mod"), "UNITINFONAME61850") == QStringLiteral("模式") &&
+               icdCell(m, ld + QStringLiteral("SIML1$MX$TotHyd"), "YCPROPERTYNAME") == QStringLiteral("总烃") &&
+               icdCell(m, ld + QStringLiteral("LLN0$ST$FuncEna1"), "SOFTSWITCHNAME") == QStringLiteral("功能压板1") &&
+               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind1"), "YXTYPE") == QLatin1String("TWJ"),
+           QStringLiteral("描述：跳过重复对象名和占位词，实例上的英文缩写优先于模板里的通用名"));
+    expect(icdCell(m, ld + QStringLiteral("MMXU1$MX$PhV$phsA"), "YCPROPERTYNAME") == QStringLiteral("保护相电压 Ua1") &&
+               icdCell(m, ld + QStringLiteral("MMXU2$MX$PhV$phsA"), "YCPROPERTYNAME") == QStringLiteral("Ua幅值"),
+           QStringLiteral("分相描述：对象的中文描述接相别标签，没有时取幅值上的中文描述"));
+    expect(icdCell(m, ld + QStringLiteral("SIML1$ST$GasAlm"), "YXLEVEL61850") == QLatin1String("stVal") &&
+               !icdCell(m, ld + QStringLiteral("ZBAT1$ST$CellAlm"), "YXTYPE").isEmpty() &&
+               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind2"), "YXTYPE") == QStringLiteral("检修硬压板") &&
+               icdCell(m, ld + QStringLiteral("GGIO1$ST$Ind3"), "YXTYPE") == QStringLiteral("软压板错"),
+           QStringLiteral("测量类 LN 里的告警、开入和告警数据集里的压板状态归遥信"));
+    expect(!icdCell(m, ld + QStringLiteral("PTRC1$ST$TrStrp"), "SOFTSWITCHNAME").isEmpty() &&
+               icdCell(m, ld + QStringLiteral("PTOC1$SG$Enable"), "DEFTYPENAME") == QStringLiteral("过流投入"),
+           QStringLiteral("status-only 的出口压板归软压板，定值组里的投退归定值"));
+    QString controlLevel;
+    for (int i = 0; i < m.varAssocs.size(); ++i) {
+        if (m.varAssocs.at(i).mmsVarName == ld + QStringLiteral("CSWI1$CO$Pos")) {
+            controlLevel = m.varAssocs.at(i).mmsLevel;
+        }
+    }
+    expect(icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos"), "YXDATASETNAME61850") == QLatin1String("dsDin") &&
+               icdCell(m, ld + QStringLiteral("CSWI1$ST$Pos"), "YXLEVEL61850") == QLatin1String("stVal") &&
+               icdCell(m, ld + QStringLiteral("CSWI1$CO$Pos"), "YKTYPE") == QStringLiteral("断路器位置") &&
+               controlLevel == QLatin1String("Oper$ctlVal"),
+           QStringLiteral("报告里的可控对象：遥信行按数据集读 stVal，遥控行用 CO 的 Oper$ctlVal"));
+}
+
 /* 空格分开的一串词。 */
 QStringList words(const char *text) {
     return QString::fromUtf8(text).split(QLatin1Char(' '));
@@ -3570,6 +3696,7 @@ int runStudioCheck() {
     checkSymbolPalette(&app, window);
     checkPictureFiles(&app);
     checkTemplates(&app);
+    checkIcdParsingRules();
     checkTemplatePages(&app, window);
     checkNetworkConfig(&app, window);
     checkCommUndoAndLegacyMount(&app, window);

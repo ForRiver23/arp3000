@@ -6,6 +6,7 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QStringList>
@@ -183,7 +184,15 @@ struct SclDoi {
     QString lnName;
     QString lnClass;
     QString lnType;
+    int accessPoint = -1;
     QVector<SclNode> nodes;
+};
+
+/* IED 里的一个逻辑设备：所在接入点决定 MMS 客户端读不读得到它。 */
+struct SclLogicalDevice {
+    QString ldInst;
+    QString ldRef;
+    int accessPoint;
 };
 
 struct SclDoDef {
@@ -210,6 +219,7 @@ struct SclAccessPoint {
     bool hasReport;
     bool hasSetting;
     bool hasGoose;
+    bool hasLog;
 };
 
 struct SclDocument {
@@ -219,7 +229,10 @@ struct SclDocument {
     QString iedDesc;
     QString manufacturer;
     QVector<SclAccessPoint> accessPoints;
+    QVector<SclLogicalDevice> allLogicalDevices;
+    /* MMS 服务端接入点下的逻辑设备（ldRef），点表和 LDTABLE61850 只取这些；mmsLdInsts 是它们的 inst。 */
     QStringList logicalDevices;
+    QSet<QString> mmsLdInsts;
     QVector<SclFcda> fcdas;
     QSet<QString> reportDataSets;
     QSet<QString> gooseDataSets;
@@ -379,6 +392,116 @@ QString directDaiValue(const QVector<SclNode> &nodes, int nodeIdx, const QString
     return QString();
 }
 
+int findDirectChild(const QVector<SclNode> &nodes, int nodeIdx, const QString &tag,
+                    const QString &name) {
+    const QVector<int> &kids = nodes.at(nodeIdx).children;
+    for (int i = 0; i < kids.size(); ++i) {
+        const SclNode &child = nodes.at(kids.at(i));
+        if (child.tag == tag && child.name == name) {
+            return kids.at(i);
+        }
+    }
+    return -1;
+}
+
+bool hasCjk(const QString &text) {
+    for (int i = 0; i < text.size(); ++i) {
+        const ushort u = text.at(i).unicode();
+        if ((u >= 0x3400 && u <= 0x9FFF) || (u >= 0xF900 && u <= 0xFAFF)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* 有信息量的描述：不空，不是厂家工具留下的占位词（实测有 dU 写成「undefine」的），
+ * 也不只是把数据对象名再写一遍（实测有 desc="Mod"、dU 为「TotHyd」的）。 */
+bool isInformativeText(const QString &text, const QString &objectName) {
+    const QString t = text.trimmed();
+    if (t.isEmpty() || t.compare(objectName, Qt::CaseInsensitive) == 0) {
+        return false;
+    }
+    static const char *const kPlaceholders[] = {"undefine", "undefined", "null", "none",
+                                               "unknown", "-", "--", "?", nullptr};
+    for (int i = 0; kPlaceholders[i] != nullptr; ++i) {
+        if (t.compare(QLatin1String(kPlaceholders[i]), Qt::CaseInsensitive) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* 候选里第一条有信息量的描述；cjkOnly 时只取带汉字的。 */
+QString firstInformative(const QStringList &candidates, const QString &objectName, bool cjkOnly) {
+    for (int i = 0; i < candidates.size(); ++i) {
+        const QString text = candidates.at(i).trimmed();
+        if (isInformativeText(text, objectName) && (!cjkOnly || hasCjk(text))) {
+            return text;
+        }
+    }
+    return QString();
+}
+
+/*
+ * 数据对象的描述：实例上的（dU、DOI 的 desc）优先，其中带汉字的优先；实例上都没有信息量时才取类型模板里
+ * DO 的 desc，再取 d。实例上的英文缩写（如开入的「TWJ」）比模板里的通用名（「开入4」）具体，照用。
+ */
+QString pickObjectDescription(const QVector<SclNode> &nodes, const SclDoDef &doDef) {
+    const SclNode &root = nodes.at(0);
+    const QStringList instance =
+        QStringList() << directDaiValue(nodes, 0, QStringLiteral("dU")) << root.desc;
+    QString text = firstInformative(instance, root.name, true);
+    if (text.isEmpty()) {
+        text = firstInformative(instance, root.name, false);
+    }
+    if (text.isEmpty()) {
+        text = firstInformative(QStringList() << doDef.desc
+                                              << directDaiValue(nodes, 0, QStringLiteral("d")),
+                                root.name, false);
+    }
+    return text;
+}
+
+/* 相别节点下幅值（mag，或 cVal 下的 mag）上写的描述，如「Ua幅值」。 */
+QString nestedMagnitudeDescription(const QVector<SclNode> &nodes, int nodeIdx) {
+    int mag = findDirectChild(nodes, nodeIdx, QStringLiteral("SDI"), QStringLiteral("mag"));
+    if (mag < 0) {
+        const int cVal = findDirectChild(nodes, nodeIdx, QStringLiteral("SDI"), QStringLiteral("cVal"));
+        if (cVal >= 0) {
+            mag = findDirectChild(nodes, cVal, QStringLiteral("SDI"), QStringLiteral("mag"));
+        }
+    }
+    return mag >= 0 ? nodes.at(mag).desc : QString();
+}
+
+/*
+ * 分相子通道的描述。相别节点自己的 dU、desc 带汉字就用它；否则数据对象的描述带汉字时，接上相别节点的英文
+ * 标签（实测「保护_Ⅰ母相电压」下各相只写「Ua1」，拼成「保护_Ⅰ母相电压 Ua1」），没有标签时接「A相」这类相名；
+ * 再不行取幅值上的中文描述，最后才用英文标签或「对象名.相别」。
+ */
+QString pickPhaseDescription(const QVector<SclNode> &nodes, int childIdx, const QString &doiDesc) {
+    const SclNode &child = nodes.at(childIdx);
+    const QStringList own =
+        QStringList() << directDaiValue(nodes, childIdx, QStringLiteral("dU")) << child.desc;
+    const QString cjk = firstInformative(own, child.name, true);
+    if (!cjk.isEmpty()) {
+        return cjk;
+    }
+    const QString label = firstInformative(own, child.name, false);
+    if (hasCjk(doiDesc)) {
+        return doiDesc + QLatin1Char(' ') + (label.isEmpty() ? phaseLabel(child.name) : label);
+    }
+    const QString magDesc = nestedMagnitudeDescription(nodes, childIdx);
+    if (hasCjk(magDesc)) {
+        return magDesc.trimmed();
+    }
+    if (!label.isEmpty()) {
+        return label;
+    }
+    return doiDesc.isEmpty() ? (nodes.at(0).name + QLatin1Char('.') + child.name)
+                             : (doiDesc + QLatin1Char(' ') + phaseLabel(child.name));
+}
+
 QString extractUnitText(const QVector<SclNode> &nodes, int nodeIdx) {
     const QVector<int> &kids = nodes.at(nodeIdx).children;
     for (int i = 0; i < kids.size(); ++i) {
@@ -396,18 +519,6 @@ QString extractUnitText(const QVector<SclNode> &nodes, int nodeIdx) {
         }
     }
     return QString();
-}
-
-int findDirectChild(const QVector<SclNode> &nodes, int nodeIdx, const QString &tag,
-                    const QString &name) {
-    const QVector<int> &kids = nodes.at(nodeIdx).children;
-    for (int i = 0; i < kids.size(); ++i) {
-        const SclNode &child = nodes.at(kids.at(i));
-        if (child.tag == tag && child.name == name) {
-            return kids.at(i);
-        }
-    }
-    return -1;
 }
 
 /* 取数值属性：兼容 <DAI name="x"><Val>...</Val></DAI> 与 <SDI name="x"><DAI name="f|i"><Val>...</Val></DAI></SDI>。 */
@@ -527,6 +638,39 @@ QString extractPreferredSAddr(const QVector<SclNode> &nodes, int nodeIdx, bool p
         }
     }
     return best;
+}
+
+/*
+ * 只留 MMS 服务端的逻辑设备和数据对象。GOOSE（G1）、采样值（M1）接入点下的 Server 只供发布订阅，
+ * MMS 客户端读不到，里面的 LD（如 PIGO、MU）进了点表就是读不到的点；实测几份厂家改过的 CID 正是删掉了
+ * 这些 LD 才恢复通讯。带报告、定值或日志控制块的接入点算 MMS 服务端；一个都没有时（简单模型）全部保留。
+ */
+void keepMmsAccessPoints(SclDocument *doc) {
+    QSet<int> mms;
+    for (int i = 0; i < doc->accessPoints.size(); ++i) {
+        const SclAccessPoint &ap = doc->accessPoints.at(i);
+        if (ap.hasServer && (ap.hasReport || ap.hasSetting || ap.hasLog)) {
+            mms.insert(i);
+        }
+    }
+    const bool keepAll = mms.isEmpty();
+    for (int i = 0; i < doc->allLogicalDevices.size(); ++i) {
+        const SclLogicalDevice &ld = doc->allLogicalDevices.at(i);
+        if (keepAll || mms.contains(ld.accessPoint)) {
+            doc->logicalDevices.append(ld.ldRef);
+            doc->mmsLdInsts.insert(ld.ldInst);
+        }
+    }
+    if (keepAll) {
+        return;
+    }
+    QVector<SclDoi> kept;
+    for (int i = 0; i < doc->dois.size(); ++i) {
+        if (mms.contains(doc->dois.at(i).accessPoint)) {
+            kept.append(doc->dois.at(i));
+        }
+    }
+    doc->dois = kept;
 }
 
 bool parseSclDocument(const QByteArray &bytes, const QString &fallbackName, SclDocument *doc,
@@ -680,6 +824,7 @@ bool parseSclDocument(const QByteArray &bytes, const QString &fallbackName, SclD
             ap.hasReport = false;
             ap.hasSetting = false;
             ap.hasGoose = false;
+            ap.hasLog = false;
             currentAp = doc->accessPoints.size();
             doc->accessPoints.append(ap);
         } else if (tag == QLatin1String("Server") && currentAp >= 0) {
@@ -689,7 +834,11 @@ bool parseSclDocument(const QByteArray &bytes, const QString &fallbackName, SclD
             ldRef = clipText(doc->iedName + ldInst, 80);
             if (!ldRef.isEmpty() && !seenLds.contains(ldRef)) {
                 seenLds.insert(ldRef);
-                doc->logicalDevices.append(ldRef);
+                SclLogicalDevice ld;
+                ld.ldInst = ldInst;
+                ld.ldRef = ldRef;
+                ld.accessPoint = currentAp;
+                doc->allLogicalDevices.append(ld);
             }
         } else if (tag == QLatin1String("LN") || tag == QLatin1String("LN0")) {
             lnClass = xmlAttr(xml, "lnClass");
@@ -724,6 +873,9 @@ bool parseSclDocument(const QByteArray &bytes, const QString &fallbackName, SclD
             if (!ds.isEmpty()) {
                 doc->logDataSets.insert(dsKey(ldInst, ds));
             }
+            if (currentAp >= 0) {
+                doc->accessPoints[currentAp].hasLog = true;
+            }
         } else if (tag == QLatin1String("SettingControl")) {
             if (currentAp >= 0) {
                 doc->accessPoints[currentAp].hasSetting = true;
@@ -757,6 +909,7 @@ bool parseSclDocument(const QByteArray &bytes, const QString &fallbackName, SclD
                 pendingDoi.lnName = lnName;
                 pendingDoi.lnClass = lnClass;
                 pendingDoi.lnType = lnType;
+                pendingDoi.accessPoint = currentAp;
                 SclNode root;
                 root.tag = QStringLiteral("DOI");
                 root.name = doName;
@@ -794,6 +947,7 @@ bool parseSclDocument(const QByteArray &bytes, const QString &fallbackName, SclD
         setError(error, StudioUi::tr("文件中未找到有效的 IED 节点"));
         return false;
     }
+    keepMmsAccessPoints(doc);
     return true;
 }
 
@@ -890,13 +1044,7 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
     const QHash<QString, SclDoType>::const_iterator doTypeIt = doc.doTypes.constFind(doDef.type);
     const SclDoType *doType = doTypeIt != doc.doTypes.constEnd() ? &doTypeIt.value() : nullptr;
 
-    QString doiDesc = directDaiValue(doi.nodes, 0, QStringLiteral("dU"));
-    if (doiDesc.isEmpty()) {
-        doiDesc = root.desc.isEmpty() ? doDef.desc : root.desc;
-    }
-    if (doiDesc.isEmpty()) {
-        doiDesc = directDaiValue(doi.nodes, 0, QStringLiteral("d"));
-    }
+    const QString doiDesc = pickObjectDescription(doi.nodes, doDef);
     const QString doiCtlModel = directDaiValue(doi.nodes, 0, QStringLiteral("ctlModel"));
     const QString doiUnits = extractUnitText(doi.nodes, 0);
     const QString doiNumHar = directDaiValue(doi.nodes, 0, QStringLiteral("numHar"));
@@ -943,15 +1091,7 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
             if (sig.cdc.isEmpty() && doType != nullptr) {
                 sig.cdc = doType->cdc;
             }
-            QString subDesc = directDaiValue(doi.nodes, childIdx, QStringLiteral("dU"));
-            if (subDesc.isEmpty()) {
-                subDesc = child.desc;
-            }
-            if (subDesc.isEmpty()) {
-                subDesc = doiDesc.isEmpty() ? (root.name + QLatin1Char('.') + child.name)
-                                            : (doiDesc + QLatin1Char(' ') + phaseLabel(child.name));
-            }
-            sig.desc = subDesc;
+            sig.desc = pickPhaseDescription(doi.nodes, childIdx, doiDesc);
             sig.unitText = extractUnitText(doi.nodes, childIdx);
             if (sig.unitText.isEmpty()) {
                 sig.unitText = doiUnits;
@@ -1025,6 +1165,98 @@ void expandDoiSignals(const SclDocument &doc, const SclDoi &doi,
     seenKeys->insert(icdSignalKey(sig.ldInst, sig.lnName, sig.baseDo, QString()));
 }
 
+bool matchesAny(const QString &value, const char *const *names) {
+    for (int i = 0; names[i] != nullptr; ++i) {
+        if (value == QLatin1String(names[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *const kStatusCdcs[] = {"SPS", "DPS", "INS", "ENS", nullptr};
+/* 可控的 CDC；ctlModel 为 status-only 时只能读状态，按遥信处理。 */
+const char *const kControllableCdcs[] = {"SPC", "DPC", "INC", "ENC", "BSC", "ISC", nullptr};
+const char *const kSettingCdcs[] = {"ASG", "ING", "SPG", "STG", "ENG", "CURVE", "CSG", "ORG", nullptr};
+
+/*
+ * 软压板：数据集名标明是压板（dsRelayEna、dsRelayFunEn……），或名称、描述是压板而所在数据集不是开入、告警。
+ * 开入、告警数据集里的「XX硬压板」「软压板错」是遥信。定值类 CDC 只有描述明写「软压板」才算（PTOC 的 Enable
+ * 这类投退是控制字定值）；CILO 的 EnaOpn/EnaCls 是允许分合的状态。名称按 IEC 61850-7-4 的习惯：Ena 开头，
+ * 或以 Ena、Strp（出口压板，如 PTRC 的 TrStrp）加序号结尾。
+ */
+bool isSoftSwitchSignal(const IcdSignalItem &sig, const QString &cdcUpper, const QString &dsLower,
+                        const QString &lnUpper) {
+    static const QRegularExpression strapDataSet(QStringLiteral("relayena|funen|strap|ena\\d*$"));
+    if (strapDataSet.match(dsLower).hasMatch()) {
+        return true;
+    }
+    if (dsLower.contains(QLatin1String("din")) || dsLower.contains(QLatin1String("alarm")) ||
+        dsLower.contains(QLatin1String("warn"))) {
+        return false;
+    }
+    if (matchesAny(cdcUpper, kSettingCdcs) || lnUpper == QLatin1String("CILO")) {
+        return sig.desc.contains(QStringLiteral("软压板"));
+    }
+    static const QRegularExpression strapName(QStringLiteral("^Ena|Ena\\d*$|Strp\\d*$"));
+    if (strapName.match(sig.baseDo).hasMatch()) {
+        return true;
+    }
+    return sig.desc.contains(QStringLiteral("压板")) && !sig.desc.contains(QStringLiteral("硬压板"));
+}
+
+bool isSettingSignal(const QString &cdcUpper, const QString &dsLower) {
+    return matchesAny(cdcUpper, kSettingCdcs) || dsLower.contains(QLatin1String("setting")) ||
+           dsLower.contains(QLatin1String("dssg")) || dsLower.contains(QLatin1String("setgrp")) ||
+           (dsLower.contains(QLatin1String("parameter")) && cdcUpper != QLatin1String("SPS") &&
+            cdcUpper != QLatin1String("DPS"));
+}
+
+bool isControlSignal(const IcdSignalItem &sig, const QString &cdcUpper, const QString &fcUpper,
+                     const QString &lnUpper, bool statusOnly) {
+    if (fcUpper == QLatin1String("CO")) {
+        return true;
+    }
+    if (!statusOnly &&
+        (cdcUpper == QLatin1String("SPC") || cdcUpper == QLatin1String("DPC") ||
+         cdcUpper == QLatin1String("BSC") || cdcUpper == QLatin1String("ISC") ||
+         (cdcUpper == QLatin1String("INC") && (sig.hasCoMember || sig.hasOperNode)))) {
+        return true;
+    }
+    return (lnUpper == QLatin1String("CSWI") || lnUpper == QLatin1String("XCBR") ||
+            lnUpper == QLatin1String("XSWI")) &&
+           (sig.baseDo == QLatin1String("OpOpn") || sig.baseDo == QLatin1String("OpCls"));
+}
+
+/*
+ * 遥测：功能约束是 MX，或 CDC 是测量类。只凭 LN 类（MMXU、ZBAT、SIML……）判遥测时，排除 ST 功能约束和
+ * 状态类 CDC：这些 LN 里也有告警、健康状态（实测油色谱 SIML 的 H2Alm、蓄电池 ZBAT 的单体故障、MMXU 的
+ * 外部健康），原先被当成遥测读 mag$f。
+ */
+bool isAnalogSignal(const QString &cdcUpper, const QString &fcUpper, const QString &lnUpper) {
+    static const char *const kAnalogCdcs[] = {"MV",   "CMV",  "WYE", "DEL", "SEQ",
+                                              "HWYE", "HDEL", "HMV", "SAV", nullptr};
+    static const char *const kAnalogLns[] = {"MMXU", "MMXN", "MSQI", "MHAI", "MSTA", "MFLK",
+                                             "ZBAT", "ZINV", "STMP", "SIML", nullptr};
+    if (fcUpper == QLatin1String("MX") || matchesAny(cdcUpper, kAnalogCdcs)) {
+        return true;
+    }
+    if (fcUpper == QLatin1String("ST") || matchesAny(cdcUpper, kStatusCdcs) ||
+        matchesAny(cdcUpper, kControllableCdcs)) {
+        return false;
+    }
+    return matchesAny(lnUpper, kAnalogLns);
+}
+
+/* 遥信：ST 功能约束、状态类 CDC，以及 ctlModel 为 status-only 的可控 CDC（实测 PTRC 的出口压板 TrStrp、
+ * RREC 的 StopRecEna 是 status-only 的 SPC，原先落到装置信息里，读不到状态）。 */
+bool isDigitalSignal(const QString &cdcUpper, const QString &fcUpper, const QString &lnUpper) {
+    static const char *const kStatusLns[] = {"GGIO", "XCBR", "XSWI", "CSWI", "CILO", "CALH",
+                                             "LPHD", "LLN0", "SCLI", "LTSM", "GAPC", nullptr};
+    return fcUpper == QLatin1String("ST") || matchesAny(cdcUpper, kStatusCdcs) ||
+           matchesAny(cdcUpper, kControllableCdcs) || matchesAny(lnUpper, kStatusLns);
+}
+
 IcdPointCategory classifyIcdSignal(const IcdSignalItem &sig) {
     const QString cdcUpper = sig.cdc.toUpper();
     if (isMetaDoName(sig.baseDo) || cdcUpper == QLatin1String("DPL") ||
@@ -1036,34 +1268,20 @@ IcdPointCategory classifyIcdSignal(const IcdSignalItem &sig) {
     const QString lnUpper = sig.lnClass.toUpper();
     const bool statusOnly = sig.ctlModel.compare(QLatin1String("status-only"), Qt::CaseInsensitive) == 0;
 
-    if (dsLower.contains(QLatin1String("relayena")) || dsLower.contains(QLatin1String("funen")) ||
-        dsLower.contains(QLatin1String("strap")) || dsLower.contains(QLatin1String("ena")) ||
-        sig.baseDo.startsWith(QLatin1String("Ena")) ||
-        (sig.desc.contains(StudioUi::tr("压板")) && cdcUpper != QLatin1String("ASG") &&
-         cdcUpper != QLatin1String("ING"))) {
+    // 定值组里的（SG、SE）一律是定值：保护功能的 Enable 投退名字像压板，其实是控制字定值。
+    if (fcUpper == QLatin1String("SG") || fcUpper == QLatin1String("SE")) {
+        return IcdPointCategory::Setting;
+    }
+    if (isSoftSwitchSignal(sig, cdcUpper, dsLower, lnUpper)) {
         return IcdPointCategory::SoftSwitch;
     }
-    if (fcUpper == QLatin1String("SG") || fcUpper == QLatin1String("SE") ||
-        cdcUpper == QLatin1String("ASG") || cdcUpper == QLatin1String("ING") ||
-        cdcUpper == QLatin1String("SPG") || cdcUpper == QLatin1String("STG") ||
-        cdcUpper == QLatin1String("CURVE") || cdcUpper == QLatin1String("CSG") ||
-        cdcUpper == QLatin1String("ORG") || dsLower.contains(QLatin1String("setting")) ||
-        dsLower.contains(QLatin1String("dssg")) || dsLower.contains(QLatin1String("setgrp")) ||
-        (dsLower.contains(QLatin1String("parameter")) && cdcUpper != QLatin1String("SPS") &&
-         cdcUpper != QLatin1String("DPS"))) {
+    if (isSettingSignal(cdcUpper, dsLower)) {
         return IcdPointCategory::Setting;
     }
     if (!statusOnly && (cdcUpper == QLatin1String("APC") || cdcUpper == QLatin1String("BAC"))) {
         return IcdPointCategory::Setpoint;
     }
-    if (fcUpper == QLatin1String("CO") ||
-        (!statusOnly &&
-         (cdcUpper == QLatin1String("SPC") || cdcUpper == QLatin1String("DPC") ||
-          cdcUpper == QLatin1String("BSC") || cdcUpper == QLatin1String("ISC") ||
-          (cdcUpper == QLatin1String("INC") && (sig.hasCoMember || sig.hasOperNode)))) ||
-        ((lnUpper == QLatin1String("CSWI") || lnUpper == QLatin1String("XCBR") ||
-          lnUpper == QLatin1String("XSWI")) &&
-         (sig.baseDo == QLatin1String("OpOpn") || sig.baseDo == QLatin1String("OpCls")))) {
+    if (isControlSignal(sig, cdcUpper, fcUpper, lnUpper, statusOnly)) {
         return IcdPointCategory::Control;
     }
     if (lnUpper == QLatin1String("MMTR") || cdcUpper == QLatin1String("BCR") ||
@@ -1084,31 +1302,13 @@ IcdPointCategory classifyIcdSignal(const IcdSignalItem &sig) {
          cdcUpper != QLatin1String("MV"))) {
         return IcdPointCategory::Event;
     }
-    const bool isAnalog =
-        fcUpper == QLatin1String("MX") || cdcUpper == QLatin1String("MV") ||
-        cdcUpper == QLatin1String("CMV") || cdcUpper == QLatin1String("WYE") ||
-        cdcUpper == QLatin1String("DEL") || cdcUpper == QLatin1String("SEQ") ||
-        cdcUpper == QLatin1String("HWYE") || cdcUpper == QLatin1String("HDEL") ||
-        cdcUpper == QLatin1String("HMV") || cdcUpper == QLatin1String("SAV") ||
-        lnUpper == QLatin1String("MMXU") || lnUpper == QLatin1String("MMXN") ||
-        lnUpper == QLatin1String("MSQI") || lnUpper == QLatin1String("MHAI") ||
-        lnUpper == QLatin1String("MSTA") || lnUpper == QLatin1String("MFLK") ||
-        lnUpper == QLatin1String("ZBAT") || lnUpper == QLatin1String("ZINV") ||
-        lnUpper == QLatin1String("STMP") || lnUpper == QLatin1String("SIML");
-    if (isAnalog) {
+    if (isAnalogSignal(cdcUpper, fcUpper, lnUpper)) {
         if (dsLower.contains(QLatin1String("relayain"))) {
             return IcdPointCategory::Measure;
         }
         return IcdPointCategory::Analog;
     }
-    if (fcUpper == QLatin1String("ST") || cdcUpper == QLatin1String("SPS") ||
-        cdcUpper == QLatin1String("DPS") || cdcUpper == QLatin1String("INS") ||
-        cdcUpper == QLatin1String("ENS") || lnUpper == QLatin1String("GGIO") ||
-        lnUpper == QLatin1String("XCBR") || lnUpper == QLatin1String("XSWI") ||
-        lnUpper == QLatin1String("CSWI") || lnUpper == QLatin1String("CILO") ||
-        lnUpper == QLatin1String("CALH") || lnUpper == QLatin1String("LPHD") ||
-        lnUpper == QLatin1String("LLN0") || lnUpper == QLatin1String("SCLI") ||
-        lnUpper == QLatin1String("LTSM") || lnUpper == QLatin1String("GAPC")) {
+    if (isDigitalSignal(cdcUpper, fcUpper, lnUpper)) {
         return IcdPointCategory::Digital;
     }
     return IcdPointCategory::UnitInfo;
@@ -1139,7 +1339,12 @@ int appDataTypeOf(IcdPointCategory cat) {
     return 1;
 }
 
+/* MMS 变量名里的功能约束。遥控、遥调一律是 CO：对象同时在报告数据集里时数据集给的是 ST、MX，
+ * 拿它拼出来的 LN$ST$Pos$Oper$ctlVal 在装置上不存在。 */
 QString defaultFcOf(IcdPointCategory cat, const QString &mmsFc) {
+    if (cat == IcdPointCategory::Control || cat == IcdPointCategory::Setpoint) {
+        return QStringLiteral("CO");
+    }
     if (!mmsFc.isEmpty()) {
         return mmsFc;
     }
@@ -1165,7 +1370,9 @@ QString defaultFcOf(IcdPointCategory cat, const QString &mmsFc) {
 }
 
 QString resolveAttributeLevel(const IcdSignalItem &sig, IcdPointCategory cat, int *mmsDataType) {
-    if (!sig.mmsDaName.isEmpty()) {
+    // 数据集里的属性名（stVal、mag.f）是状态的层级，遥控、遥调要用 Oper 下的层级。
+    const bool control = cat == IcdPointCategory::Control || cat == IcdPointCategory::Setpoint;
+    if (!sig.mmsDaName.isEmpty() && !control) {
         QString da = sig.mmsDaName;
         da.replace(QLatin1Char('.'), QLatin1Char('$'));
         *mmsDataType = (cat == IcdPointCategory::Analog || cat == IcdPointCategory::Measure) ? 4 : 1;
@@ -1501,6 +1708,34 @@ RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, int waveSeq,
     return row;
 }
 
+/* 点表里的一行：哪个信号、按哪一类写。 */
+struct IcdPointPlan {
+    int signal;
+    IcdPointCategory category;
+};
+
+/*
+ * 每个信号一行；可控对象同时在报告数据集里（如 CSWI 的 Pos 在开入数据集）时多出一行状态：
+ * 遥控行按 CO 写控制，状态行按数据集写遥信（遥调对应遥测），断路器位置这类遥信不再因为可控而丢掉。
+ */
+QVector<IcdPointPlan> planIcdPoints(const QVector<IcdSignalItem> &signalsList) {
+    QVector<IcdPointPlan> plan;
+    for (int i = 0; i < signalsList.size(); ++i) {
+        const IcdSignalItem &sig = signalsList.at(i);
+        const IcdPointCategory cat = classifyIcdSignal(sig);
+        const QString fc = sig.mmsFc.toUpper();
+        const bool reported = !sig.mmsDataSet.isEmpty() &&
+                              (fc == QLatin1String("ST") || fc == QLatin1String("MX"));
+        if (reported && cat == IcdPointCategory::Control) {
+            plan.append(IcdPointPlan{i, IcdPointCategory::Digital});
+        } else if (reported && cat == IcdPointCategory::Setpoint) {
+            plan.append(IcdPointPlan{i, IcdPointCategory::Analog});
+        }
+        plan.append(IcdPointPlan{i, cat});
+    }
+    return plan;
+}
+
 }  // namespace
 
 bool isIcdFilePath(const QString &path) {
@@ -1635,10 +1870,6 @@ bool readIcdUnitModelBytes(const QByteArray &bytes, const QString &fallbackName,
     }
 
     out->logicalDevices = doc.logicalDevices;
-    QSet<QString> seenLds;
-    for (int i = 0; i < doc.logicalDevices.size(); ++i) {
-        seenLds.insert(doc.logicalDevices.at(i));
-    }
 
     QVector<IcdSignalItem> signalsList;
     QSet<QString> seenKeys;
@@ -1647,10 +1878,11 @@ bool readIcdUnitModelBytes(const QByteArray &bytes, const QString &fallbackName,
     }
 
     // 补充只在 DataSet/FCDA 里声明（含带点子对象如 A.phsA）、但未在 LN 下展开 DOI 的信号。
+    // 只补 MMS 服务端逻辑设备里的：GOOSE、采样值数据集引用的 LD 读不到，引用文件里没有的 LD 更不能编出来。
     for (int i = 0; i < doc.fcdas.size(); ++i) {
         const SclFcda &fcda = doc.fcdas.at(i);
         const QString key = icdSignalKey(fcda.ldInst, fcda.lnName, fcda.baseDo, fcda.subDo);
-        if (seenKeys.contains(key)) {
+        if (seenKeys.contains(key) || !doc.mmsLdInsts.contains(fcda.ldInst)) {
             continue;
         }
         IcdSignalItem sig;
@@ -1683,10 +1915,6 @@ bool readIcdUnitModelBytes(const QByteArray &bytes, const QString &fallbackName,
                            : (doDef.desc + QLatin1Char(' ') + phaseLabel(fcda.subDo));
         }
         applyFcdaBinding(exactMap, baseMap, &sig);
-        if (!sig.ldRef.isEmpty() && !seenLds.contains(sig.ldRef)) {
-            seenLds.insert(sig.ldRef);
-            out->logicalDevices.append(sig.ldRef);
-        }
         signalsList.append(sig);
         seenKeys.insert(key);
     }
@@ -1713,10 +1941,11 @@ bool readIcdUnitModelBytes(const QByteArray &bytes, const QString &fallbackName,
     }
 
     const TableDef &pointDef = unitModelPointTable();
+    const QVector<IcdPointPlan> plan = planIcdPoints(signalsList);
     int waveSeq = 0;
-    for (int i = 0; i < signalsList.size(); ++i) {
-        const IcdSignalItem &sig = signalsList.at(i);
-        const IcdPointCategory cat = classifyIcdSignal(sig);
+    for (int i = 0; i < plan.size(); ++i) {
+        const IcdSignalItem &sig = signalsList.at(plan.at(i).signal);
+        const IcdPointCategory cat = plan.at(i).category;
         const QString fc = defaultFcOf(cat, sig.mmsFc);
         QString ref = sig.ldRef + QLatin1Char('/') + sig.lnName + QLatin1Char('$') + fc +
                       QLatin1Char('$') + sig.baseDo;

@@ -382,6 +382,69 @@ void checkIcd(arp::db::Database &db, arp::import::ImportSession *session, const 
            "版本记录里有导入的变量行");
 }
 
+// 解析规则用的合成 ICD：dU 文字里有实体（字符分几段送来）、desc 只是对象名或占位词，
+// 另有一个 GOOSE 接入点（G1）下的逻辑设备，MMS 客户端读不到。
+const char kRulesIcd[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+    "  <IED name=\"RUL\">\n"
+    "    <AccessPoint name=\"S1\"><Server><LDevice inst=\"PROT\">\n"
+    "      <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T0\"><ReportControl name=\"brcb\" datSet=\"ds\"/></LN0>\n"
+    "      <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T1\">\n"
+    "        <DOI name=\"Ind1\" desc=\"Ind1\"><DAI name=\"dU\"><Val>开入&amp;告警</Val></DAI></DOI>\n"
+    "        <DOI name=\"Ind2\" desc=\"undefine\"><DAI name=\"stVal\"><Val>false</Val></DAI>"
+    "<DAI name=\"dU\"><Val>合位</Val></DAI></DOI>\n"
+    "      </LN>\n"
+    "    </LDevice></Server></AccessPoint>\n"
+    "    <AccessPoint name=\"G1\"><Server><LDevice inst=\"PIGO\">\n"
+    "      <LN0 lnClass=\"LLN0\" inst=\"\" lnType=\"T0\"><GSEControl name=\"gocb\" datSet=\"dsG\"/></LN0>\n"
+    "      <LN lnClass=\"GGIO\" inst=\"1\" lnType=\"T1\"><DOI name=\"Ind1\" desc=\"出口\"/></LN>\n"
+    "    </LDevice></Server></AccessPoint>\n"
+    "  </IED>\n"
+    "</SCL>\n";
+
+const char kTwoIeds[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<SCL><IED name=\"A\"/><IED name=\"B\"/></SCL>\n";
+
+/* SCL 解析的边界：dU 分段的文字接全、desc 没信息量时取 dU、只导 MMS 服务端的逻辑设备、多个 IED 不导。 */
+void checkIcdRules(const QString &path)
+{
+    QFile file(path);
+    expect(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(kRulesIcd) > 0,
+           "写解析规则用的 ICD");
+    file.close();
+    arp::import::ImportDocument document;
+    QString error;
+    expectStep(arp::import::SclParser::parseFile(path, &document, &error), "解析规则用的 ICD", error);
+    QStringList lds;
+    QStringList vars;
+    QStringList notes;
+    const QList<arp::import::ImportRow> rows = document.rows();
+    for (int i = 0; i < rows.size(); ++i) {
+        if (rows.at(i).targetTable() == arp::import::AllowedTable::LdTable61850) {
+            lds << rows.at(i).value(QLatin1String("LDREF")).toString();
+        } else if (rows.at(i).targetTable() == arp::import::AllowedTable::VarAssocTable61850) {
+            vars << rows.at(i).value(QLatin1String("MMSVARNAME")).toString();
+            notes << document.note(i);
+        }
+    }
+    expect(lds == QStringList(QLatin1String("RULPROT"))
+               && vars == QStringList() << QLatin1String("RULPROT/GGIO1.Ind1")
+                                        << QLatin1String("RULPROT/GGIO1.Ind2"),
+           "GOOSE 接入点下的逻辑设备和变量不导");
+    expect(notes == QStringList() << QString::fromUtf8("开入&告警") << QString::fromUtf8("合位"),
+           "dU 里有实体时文字接全；desc 只是对象名或占位词时取 dU，不取别的 DAI 的值");
+
+    expect(file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(kTwoIeds) > 0,
+           "写两个 IED 的文件");
+    file.close();
+    expect(!arp::import::SclParser::parseFile(path, &document, &error)
+               && error.contains(QString::fromUtf8("多个 IED")) && document.rows().isEmpty(),
+           "多个 IED 的文件不导，说明原因");
+    QFile::remove(path);
+}
+
 /* 在内置示例（各列齐全、校验本来通过）的基础上改出重复的地址：示例里两个遥测同属装置 1，
  * 两个遥信也同属装置 1。 */
 void checkAddresses()
@@ -530,6 +593,7 @@ int main(int argc, char **argv)
     checkValidation(db, &session);
     checkMapping(db, &session);
     checkIcd(db, &session, base + QLatin1String(".icd"));
+    checkIcdRules(base + QLatin1String("-rules.icd"));
     checkAddresses();
 
     session.disconnectDb();
