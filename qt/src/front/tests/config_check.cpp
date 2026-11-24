@@ -1,6 +1,9 @@
 // arp_front_config_check：前置端口配置来源自检。
 // 在临时 SQLite 库上建库、装入前置合成夹具（tests/front_synthetic_fixture.sql，全部是合成数据），
 // 经 ConfigPortSource 装载，核对两个端口的类型、装置双网列、点、遥控，以及遥控超时取自 SYSINFOTABLE。
+// Modbus 应答超时与重发次数：库里装出的 Modbus TCP 端口取缺省 1000 毫秒、重发 3 次，RESINFO 的
+// RESPONSETIMEOUT、RETRYCOUNT 覆盖缺省，本机 ini 再覆盖；ini 来源的 Modbus RTU 端口按波特率取缺省
+// （用户 2026-11-23「修modebus」）。
 // 用法：arp_front_config_check（路径由构建系统给）。全部通过返回 0。
 
 #include "arp/front/config_port_source.h"
@@ -113,10 +116,63 @@ bool checkPorts(const QVector<arp::front::PortConfig> &ports, qint64 timeoutMs)
     if (iec->controlTimeoutMs != timeoutMs || modbus->controlTimeoutMs != timeoutMs) {
         return fail("遥控超时没有取自 SYSINFOTABLE.OPERTIMEOUT");
     }
+    if (modbus->timeout.ackTimeoutMs != 1000 || modbus->timeout.retryLimit != 3) {
+        return fail("库里装出的 Modbus TCP 端口应答超时应缺省 1000 毫秒、重发 3 次");
+    }
+    if (iec->timeout.ackTimeoutMs != arp::protocol::TimeoutConfig().ackTimeoutMs) {
+        return fail("IEC 104 端口的超时不应被 Modbus 缺省改动");
+    }
     std::printf("ports=2 iec104_points=%d iec104_controls=%d modbus_points=%d modbus_controls=%d "
                 "timeout_ms=%lld\n",
                 iec->points.size(), iec->controls.size(), modbus->points.size(), modbus->controls.size(),
                 static_cast<long long>(timeoutMs));
+    return true;
+}
+
+// ini 来源的 Modbus 端口：RTU 9600 波特不写键时按波特率取缺省（约 503 毫秒，不少于 500）、重发 3 次；
+// RTU 1200 波特约 2620 毫秒；TCP 写了 RESPONSETIMEOUT=800、RETRYCOUNT=1 的按键取值。
+bool checkIniModbusTimeout(const QString &dir)
+{
+    const QString path = QDir(dir).filePath(QStringLiteral("front_ini_modbus.ini"));
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return fail("无法写入 Modbus ini 用例");
+    }
+    // Modbus RTU 的 PORTPROTOCOLID 只在 kProtocolIdModbusRtu 一处定义，这里照它写。
+    const QString rtuId = QString::number(arp::front::kProtocolIdModbusRtu);
+    const QString body = QStringLiteral("[CFGCOMMPORT.3]\nPORTID=3\nPORTPROTOCOLID=502\nPORTTYPE=2\n"
+                                        "PARANETPORT=502\nPARANETADDR=ini-addr\nRESPONSETIMEOUT=800\n"
+                                        "RETRYCOUNT=1\n"
+                                        "[CFGCOMMPORT.4]\nPORTID=4\nPORTPROTOCOLID=%1\nPORTTYPE=1\n"
+                                        "PARAASYNBAUD=9600\nDEVICENAME=ini-tty\n"
+                                        "[CFGCOMMPORT.5]\nPORTID=5\nPORTPROTOCOLID=%1\nPORTTYPE=1\n"
+                                        "PARAASYNBAUD=1200\nDEVICENAME=ini-tty\n")
+                             .arg(rtuId);
+    file.write(body.toUtf8());
+    file.close();
+    arp::front::IniPortConfigSource source(path);
+    QString error;
+    QVector<arp::front::PortConfig> ports;
+    if (!source.load(&ports, &error) || ports.size() != 3) {
+        return fail("Modbus ini 用例装载失败");
+    }
+    const arp::front::PortConfig *tcp = portById(ports, 3);
+    const arp::front::PortConfig *rtu = portById(ports, 4);
+    const arp::front::PortConfig *slow = portById(ports, 5);
+    if (tcp == nullptr || tcp->timeout.ackTimeoutMs != 800 || tcp->timeout.retryLimit != 1) {
+        return fail("Modbus TCP 端口的 RESPONSETIMEOUT、RETRYCOUNT 没有生效");
+    }
+    if (rtu == nullptr || rtu->kind != arp::front::PortKind::ModbusRtu
+        || rtu->timeout.ackTimeoutMs != arp::front::modbusRtuResponseTimeoutMs(9600)
+        || rtu->timeout.ackTimeoutMs < 500 || rtu->timeout.ackTimeoutMs > 600
+        || rtu->timeout.retryLimit != 3) {
+        return fail("Modbus RTU 9600 波特的缺省应答超时应约 500 毫秒、重发 3 次");
+    }
+    if (slow == nullptr || slow->timeout.ackTimeoutMs < 2500 || slow->timeout.ackTimeoutMs > 2800) {
+        return fail("Modbus RTU 1200 波特的缺省应答超时应按波特率放长（约 2620 毫秒）");
+    }
+    std::printf("modbus timeout: tcp ini 800 ms x1 retry, rtu 9600 baud %d ms x%d, rtu 1200 baud %d ms\n",
+                rtu->timeout.ackTimeoutMs, rtu->timeout.retryLimit, slow->timeout.ackTimeoutMs);
     return true;
 }
 
@@ -151,7 +207,7 @@ bool checkIniCase(const QString &dir)
         || port.controls.size() != 1 || port.controls.at(0).pointId != 2010 || port.commonAddress != 7) {
         return fail("ini 用例的端口、点或遥控不对");
     }
-    return true;
+    return checkIniModbusTimeout(dir);
 }
 
 // 规约参数先取库里端口的保留信息列，再由本机 front.ini 的同名键覆盖；保留信息里不认识的内容不影响装载。
@@ -162,6 +218,9 @@ bool checkResInfo(const QString &dbIni, const QString &dir)
     if (!db.loadFromIni(dbIni, &error) || !db.open(&error)
         || !db.exec(QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"RESINFO\" = 'GIPERIOD=60;CP56TIMEBASE=LOCAL;现场备注' "
                                  "WHERE \"PORTID\" = 1"),
+                  &error)
+        || !db.exec(QStringLiteral("UPDATE \"CFGCOMMPORT\" SET \"RESINFO\" = 'RESPONSETIMEOUT=1500;RETRYCOUNT=2' "
+                                 "WHERE \"PORTID\" = 2"),
                   &error)) {
         return fail("无法写端口的保留信息");
     }
@@ -171,7 +230,7 @@ bool checkResInfo(const QString &dbIni, const QString &dir)
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return fail("无法写入本机 ini");
     }
-    file.write("[CFGCOMMPORT.1]\nCP56TIMEBASE=UTC\n");
+    file.write("[CFGCOMMPORT.1]\nCP56TIMEBASE=UTC\n[CFGCOMMPORT.2]\nRETRYCOUNT=0\n");
     file.close();
     arp::front::ConfigPortSource dbSource(dbIni);
     arp::front::LocalKeyOverlaySource overlay(dbSource, frontIni);
@@ -183,7 +242,12 @@ bool checkResInfo(const QString &dbIni, const QString &dir)
     if (iec == nullptr || iec->iec104.giPeriodSec != 60 || iec->iec104.cp56Local) {
         return fail("总召唤周期应取库里的 60 秒，时标基准应被本机 ini 改回 UTC");
     }
-    std::printf("resinfo: GIPERIOD from the database, CP56TIMEBASE overridden by front.ini\n");
+    const arp::front::PortConfig *modbus = portById(ports, 2);
+    if (modbus == nullptr || modbus->timeout.ackTimeoutMs != 1500 || modbus->timeout.retryLimit != 0) {
+        return fail("Modbus 应答超时应取库里 RESINFO 的 1500 毫秒，重发次数应被本机 ini 改成 0");
+    }
+    std::printf("resinfo: GIPERIOD from the database, CP56TIMEBASE overridden by front.ini; "
+                "modbus RESPONSETIMEOUT 1500 ms from the database, RETRYCOUNT 0 from front.ini\n");
     return true;
 }
 

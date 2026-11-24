@@ -2,7 +2,9 @@
 // IEC 60870-5-103：被测值 MEA 的位定义（OV 第 1 位、ER 第 2 位、值在第 4..16 位），类型 9 的多个被测值全部取出；
 //   复位链路后第一个 FCV=1 的帧 FCB 为 1，之后交替。
 // Modbus RTU：重发过的请求收到应答后，重发那一次的应答可能还在路上：等一个应答超时再发下一个请求，
-//   迟到的应答不能算到下一个点上；写命令的应答要回显同一个地址才算。
+//   迟到的应答不能算到下一个点上；写命令的应答要回显同一个地址才算。重发过的请求只等到最后一次发出后
+//   满一个应答超时（不再从收到应答起另等一整个超时）。校验对、内容不对的应答（字节数 0、字节数与请求不符）
+//   和异常应答都结束本请求、带回信号号，不重发（用户 2026-11-23「修modebus」）。
 // CAN：远程帧（自己发出的回环、别的节点的同标识请求）不是应答；标志字节有未定义的位时不是帧头，
 //   不能把它当帧头吞掉后面的真帧。
 // 全部通过返回 0。
@@ -171,6 +173,76 @@ void testRtuLateReplyAfterRetry()
     delete session;
 }
 
+// 重发过的请求：最后一次在 150 毫秒发出，应答超时 100 毫秒，到 250 毫秒就能发下一个请求。
+// 以前从收到应答后的下一次 onTick 再等一整个超时（缺省 15 秒），装置恢复后要很久才轮询到下一个点。
+void testRtuDrainEndsAfterLastSend()
+{
+    ModbusRtuSession* session = newRtuSession();
+    QByteArray frame;
+    CHECK(session->sendRequest(readOne(0, 501), 0, &frame) == SessionOk);
+    CHECK(session->onTick(150).sendFrames.size() == 1);
+    session->feed(hex("01 03 02 00 0A 38 43"));
+    CHECK(takeValue(session, 501) == 10);
+    session->onTick(249);
+    CHECK(session->hasOutstanding());
+    session->onTick(250);
+    CHECK(!session->hasOutstanding());
+    CHECK(session->sendRequest(readOne(5, 502), 250, &frame) == SessionOk);
+    delete session;
+}
+
+// 校验对、内容不对的应答结束本请求：取出的消息带错误码、请求的信号号、功能码和地址，会话不再等、不重发，
+// 链路算通，马上能发下一个请求。手算帧：01 03 00 20 F0（字节数 0）；01 03 04 00 0A 00 0B 9B F6
+// （请求 1 个寄存器却回了 2 个）。
+void checkRtuBadReply(const char* reply)
+{
+    ModbusRtuSession* session = newRtuSession();
+    QByteArray frame;
+    CHECK(session->sendRequest(readOne(10, 510), 0, &frame) == SessionOk);
+    CHECK(session->feed(hex(reply)) == SessionOk);
+    CHECK(!session->hasOutstanding());
+    CHECK(session->linkState() == LinkStateUp);
+    ModbusMessage message;
+    CHECK(session->takeMessage(&message));
+    CHECK(message.error != SessionOk);
+    CHECK(message.signalId == 510);
+    CHECK(message.role == RoleAnalog);
+    CHECK(message.function == ModbusReadHoldingRegisters);
+    CHECK(message.channel == 10);
+    CHECK(!session->takeMessage(&message));
+    // 过了应答超时也不重发、不判超时。
+    const SessionTick tick = session->onTick(500);
+    CHECK(tick.sendFrames.isEmpty());
+    CHECK(tick.error == SessionOk);
+    CHECK(session->sendRequest(readOne(11, 511), 500, &frame) == SessionOk);
+    delete session;
+}
+
+void testRtuMalformedReply()
+{
+    checkRtuBadReply("01 03 00 20 F0");
+    checkRtuBadReply("01 03 04 00 0A 00 0B 9B F6");
+}
+
+// 异常应答 01 83 02 C0 F1（非法数据地址）：结束本请求，消息的 exception 为真、带信号号，不重发。
+void testRtuExceptionReply()
+{
+    ModbusRtuSession* session = newRtuSession();
+    QByteArray frame;
+    CHECK(session->sendRequest(readOne(10, 510), 0, &frame) == SessionOk);
+    session->feed(hex("01 83 02 C0 F1"));
+    CHECK(!session->hasOutstanding());
+    ModbusMessage message;
+    CHECK(session->takeMessage(&message));
+    CHECK(message.error == SessionOk);
+    CHECK(message.exception);
+    CHECK(message.exceptionCode == 2);
+    CHECK(message.signalId == 510);
+    CHECK(message.channel == 10);
+    CHECK(session->onTick(500).sendFrames.isEmpty());
+    delete session;
+}
+
 // 写单个寄存器（功能码 6）地址 7、值 42：回显地址 8 的（01 06 00 08 00 2A 89 D7）不是本请求的应答，
 // 回显地址 7 的（01 06 00 07 00 2A B9 D4）才是。
 void testRtuWriteEcho()
@@ -249,6 +321,9 @@ int main(int argc, char* argv[])
     testIec103Measurands();
     testIec103FcbAfterReset();
     testRtuLateReplyAfterRetry();
+    testRtuDrainEndsAfterLastSend();
+    testRtuMalformedReply();
+    testRtuExceptionReply();
     testRtuWriteEcho();
     testCanRemoteNotReply();
     testCanBadFlagsResync();

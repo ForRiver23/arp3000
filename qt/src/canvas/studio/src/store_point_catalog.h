@@ -65,10 +65,13 @@ public:
 
     /* 关联检查用的点号 → 间隔号索引。 */
     PointIndex pointIndex() const;
-    /* 运行预览用的目录：遥信点类型与合分位点、遥测限值。 */
+    /* 运行预览用的目录：遥信点类型与合分位点、遥测限值，遥信、遥测的描述和遥测单位。 */
     RuntimeCatalog runtimeCatalog() const;
     /* 点的名称；没有返回空串。 */
     QString signalName(PointTableKind kind, qint64 signalId) const;
+    /* 遥测的单位：RTANALOG.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME；
+     * 量纲表在组态工具的缓存里（studio 的 schema_tables.inc），点没填量纲时为空。 */
+    QString analogUnit(qint64 ycSignalId) const;
     /* 控制点的 RTCONTROL.CONTROLTYPE；点不在表里时返回 false。 */
     bool controlType(qint64 ctrlSignalId, qint64 *type) const;
     /* 点所在的厂站、间隔、装置、设备。点不在点表里时返回 false。 */
@@ -80,6 +83,8 @@ public:
     EquipVoltageMap equipVoltages() const;
 
 private:
+    void fillNamesAndUnits(RuntimeCatalog *catalog) const;
+
     const arp::studio::StudioStore *m_store;
 };
 

@@ -17,6 +17,7 @@ enum class PropertyTab {
     BackgroundDecision,  // 背景决策：各状态的底色、闪烁
     DisplayDecision,     // 显示决策：各状态显示与否（数值量）
     Chart,  // 曲线配置：曲线、统计图元件的标题、坐标轴、各条曲线（chart_config_panel.h）
+    Table,  // 表格配置：信号表格的列、行数、各行关联的信号（table_config_panel.h，用户 2026-11-23）
 };
 
 /* 「基本属性」页的分组。 */
@@ -66,7 +67,7 @@ struct ElementProfile {
 
 ElementProfile elementProfile(const CanvasElement &element);
 QString propertyTabTitle(PropertyTab tab);
-/* 自检、对象名用的页签键：basic、symbol、color、background、display、chart。 */
+/* 自检、对象名用的页签键：basic、symbol、color、background、display、chart、table。 */
 QString propertyTabKey(PropertyTab tab);
 
 }  // namespace canvas

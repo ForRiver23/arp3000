@@ -34,6 +34,13 @@ const qreal kBoundsPad = 3.0;
 const qreal kFadedOpacity = 0.35;
 const qreal kBlinkDimOpacity = 0.15;
 
+// 光字牌牌面上的字（用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」）：在牌面里折行、
+// 居中，放不下时字号往下减，最小 9 像素，再放不下末行省略。牌面边框与 symbols 的
+// paintAnnunciatorPanel 一致（短边的 0.1，至少 2），字离边框再留 2。
+const int kTileMinPixelSize = 9;
+const qreal kTilePad = 2.0;
+const int kTileTextFlags = Qt::AlignCenter | Qt::TextWordWrap;
+
 QFont pixelFont(const QString &family, int points, bool bold, bool italic) {
     QFont font(family.isEmpty() ? arp::ui::Metrics::fontFamily() : family);
     font.setPixelSize(qMax(1, qRound(points * 96.0 / 72.0)));
@@ -70,6 +77,46 @@ QSizeF nameLabelSize(const QString &text, const QFont &font) {
             .boundingRect(QRectF(0.0, 0.0, 100000.0, 100000.0), Qt::AlignLeft | Qt::AlignTop, text)
             .size();
     return QSizeF(size.width(), qMax(size.height(), metrics.height()));
+}
+
+QRectF annunciatorTextRect(const QRectF &body) {
+    const qreal frame = qMax<qreal>(2.0, qMin(body.width(), body.height()) * 0.1) + kTilePad;
+    const QRectF inner = body.adjusted(frame, frame, -frame, -frame);
+    return inner.isValid() ? inner : QRectF(body.center(), QSizeF(0.0, 0.0));
+}
+
+QFont fitAnnunciatorFont(const QString &text, const QFont &base, const QSizeF &box) {
+    QFont font = base;
+    if (text.isEmpty() || box.width() <= 0.0 || box.height() <= 0.0) {
+        return font;
+    }
+    const QRectF area(QPointF(0.0, 0.0), box);
+    for (int px = qMax(base.pixelSize(), kTileMinPixelSize); px >= kTileMinPixelSize; --px) {
+        font.setPixelSize(px);
+        const QRectF used = QFontMetricsF(font).boundingRect(area, kTileTextFlags, text);
+        if (used.width() <= box.width() + 0.5 && used.height() <= box.height() + 0.5) {
+            return font;
+        }
+    }
+    font.setPixelSize(kTileMinPixelSize);
+    return font;
+}
+
+QString elideAnnunciatorText(const QString &text, const QFont &font, const QSizeF &box) {
+    const QFontMetricsF metrics(font);
+    const QRectF area(QPointF(0.0, 0.0), box);
+    if (metrics.boundingRect(area, kTileTextFlags, text).height() <= box.height() + 0.5) {
+        return text;
+    }
+    // 放不下：从尾部去字加省略号，直到折行后的高度放得下。
+    const QString ellipsis = QString(QChar(0x2026));
+    for (int keep = text.size() - 1; keep > 0; --keep) {
+        const QString candidate = text.left(keep).trimmed() + ellipsis;
+        if (metrics.boundingRect(area, kTileTextFlags, candidate).height() <= box.height() + 0.5) {
+            return candidate;
+        }
+    }
+    return ellipsis;
 }
 
 bool nameLabelHidden(const NameLabel &label, qint64 graId) {
@@ -133,8 +180,27 @@ bool NameLabelItem::nameFaded() const {
 
 QRectF NameLabelItem::valueRect() const { return m_valueRect; }
 
+/* 光字牌、没单独挪过的名称写在牌面里；挪过的照普通名称摆。 */
+bool NameLabelItem::onTile() const {
+    return m_node != nullptr && m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel &&
+           !m_label.placed;
+}
+
+QFont NameLabelItem::shownFont() const {
+    const QFont base = nameLabelFont(m_label, isBus());
+    if (!onTile()) {
+        return base;
+    }
+    return fitAnnunciatorFont(shownText(), base, m_nameSize);
+}
+
 void NameLabelItem::measure() {
-    m_nameSize = nameLabelSize(shownText(), nameLabelFont(m_label, isBus()));
+    if (onTile()) {
+        // 名称框就是牌面里写字的区域，字在框里折行居中。
+        m_nameSize = annunciatorTextRect(m_node->sceneSymbolRect()).size();
+    } else {
+        m_nameSize = nameLabelSize(shownText(), nameLabelFont(m_label, isBus()));
+    }
     m_valueRect = QRectF();
     if (m_runtime && m_node != nullptr && m_node->hasDisplayState() &&
         !m_node->displayState().text.isEmpty()) {
@@ -155,8 +221,8 @@ QPointF NameLabelItem::autoPosition() const {
         return QPointF(body.center().x() - size.width() / 2.0, body.bottom() + kBelowGap);
     }
     // 光字牌的字写在牌子里，居中（NS3000 的光字牌就是这样）。
-    if (m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel) {
-        return QPointF(body.center().x() - size.width() / 2.0, body.center().y() - size.height() / 2.0);
+    if (onTile()) {
+        return annunciatorTextRect(body).topLeft();
     }
     return QPointF(body.right() + kSideGap, body.center().y() - size.height() / 2.0);
 }
@@ -253,12 +319,19 @@ void NameLabelItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *opt
         painter->setOpacity(kFadedOpacity);
     }
     if (nameShown()) {
-        painter->setFont(nameLabelFont(m_label, isBus()));
-        // 光字牌的字在绿底（动作时红底）的牌子上，没设颜色时用黑字。
-        const bool onTile = m_node->graId() == arp::symbols::SymbolKindAnnunciatorPanel && !m_label.color.isValid();
-        painter->setPen(onTile ? arp::ui::SymbolColors::ink(false)
-                               : nameLabelColor(m_label, m_runtime || m_node->look().onDark));
-        painter->drawText(nameRect(), Qt::AlignLeft | Qt::AlignTop, shownText());
+        if (onTile()) {
+            // 光字牌的字在绿底（动作时红底）的牌子上，没设颜色时用黑字；在牌面里折行居中。
+            const QFont font = shownFont();
+            painter->setFont(font);
+            painter->setPen(m_label.color.isValid() ? m_label.color
+                                                    : arp::ui::SymbolColors::ink(false));
+            painter->drawText(nameRect(), kTileTextFlags,
+                              elideAnnunciatorText(shownText(), font, m_nameSize));
+        } else {
+            painter->setFont(nameLabelFont(m_label, isBus()));
+            painter->setPen(nameLabelColor(m_label, m_runtime || m_node->look().onDark));
+            painter->drawText(nameRect(), Qt::AlignLeft | Qt::AlignTop, shownText());
+        }
     }
     if (m_runtime) {
         paintValue(painter);

@@ -127,6 +127,21 @@ void readIec104Options(const QSettings& settings, Iec104Options* options)
     applyIec104Keys(keys, options);
 }
 
+const char* const kModbusTimeoutKeys[] = {"RESPONSETIMEOUT", "RETRYCOUNT"};
+
+// 当前段里出现的 Modbus 超时键，交给 applyModbusTimeoutKeys：没写的键不覆盖已有取值。
+void readModbusTimeout(const QSettings& settings, PortConfig* config)
+{
+    QHash<QString, QString> keys;
+    for (std::size_t i = 0; i < sizeof(kModbusTimeoutKeys) / sizeof(kModbusTimeoutKeys[0]); ++i) {
+        const QString key = QString::fromLatin1(kModbusTimeoutKeys[i]);
+        if (settings.contains(key)) {
+            keys.insert(key, settings.value(key).toString());
+        }
+    }
+    applyModbusTimeoutKeys(keys, config);
+}
+
 // 调度转发通道段 [CFGDIAODU.<DIAODUID>] 的本机键。有键才覆盖库里装配出的值。
 void readDispatchKeys(const QSettings& settings, PortConfig* config)
 {
@@ -183,6 +198,8 @@ bool readSection(QSettings* settings, const QString& group, PortConfig* config, 
     config->slaveAddress = static_cast<int>(readInt(*settings, "SLAVEADDRESS", 1));
     config->kind = portKindOf(port.PORTPROTOCOLID);
     readIec104Options(*settings, &config->iec104);
+    config->timeout = modbusTimeoutConfig(config->kind, port.serial.PARAASYNBAUD);
+    readModbusTimeout(*settings, config);
 
     bool ok = true;
     const QStringList keys = settings->allKeys();
@@ -238,6 +255,22 @@ void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options
     const int oneWay = keys.value(QStringLiteral("ONEWAYTIMEOUT")).toInt(&ok);
     if (ok && oneWay > 0) {
         options->oneWayTimeoutSec = oneWay;
+    }
+}
+
+void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* config)
+{
+    if (!isModbusKind(config->kind)) {
+        return;
+    }
+    bool ok = false;
+    const int timeoutMs = keys.value(QStringLiteral("RESPONSETIMEOUT")).trimmed().toInt(&ok);
+    if (ok && timeoutMs > 0) {
+        config->timeout.ackTimeoutMs = timeoutMs;
+    }
+    const int retries = keys.value(QStringLiteral("RETRYCOUNT")).trimmed().toInt(&ok);
+    if (ok && retries >= 0) {
+        config->timeout.retryLimit = retries;
     }
 }
 
@@ -314,6 +347,7 @@ bool LocalKeyOverlaySource::loadChannels(QVector<PortConfig>* ports, QVector<Por
         }
         settings.beginGroup(group);
         readIec104Options(settings, &config.iec104);
+        readModbusTimeout(settings, &config);
         settings.endGroup();
     }
     for (int i = 0; i < forwards->size(); ++i) {

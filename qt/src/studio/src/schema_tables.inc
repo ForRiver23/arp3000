@@ -960,6 +960,14 @@ static const RawColumn kSTDEQUIPTYPE[] = {
     {"SHORTOFEQUIPTYPECONTRON", "VARCHAR2(31)", 0, 31, nullptr},
 };
 
+// 量纲：RTANALOG.SIGUNITNAMEID 指向 VALUNITID。画面上信号表格拖入遥测时带出单位（用户 2026-11-23
+// 「信号描述与单位都应该从拖动数据关联时自动填入」），只读不在组态里改。
+static const RawColumn kSTDVALUNIT[] = {
+    {"VALUNITID", "NUMBER", 1, 0, nullptr},
+    {"VALUNITNAME", "VARCHAR2(80)", 1, 80, nullptr},
+    {"TAGINFO", "VARCHAR2(80)", 0, 80, nullptr},
+};
+
 static const RawColumn kSYMBOLFILEINFO[] = {
     {"GRAID", "NUMBER", 1, 0, nullptr},
     {"GRANAME", "VARCHAR2(256)", 0, 256, nullptr},
@@ -1057,11 +1065,12 @@ static const RawTable kTables[] = {
     {"CFGWFSYSPARAM", "ID", kCFGWFSYSPARAM, 19},
     {"SCENEFILEINFO", "PICID", kSCENEFILEINFO, 6},
     {"STDEQUIPTYPE", "EQUIPTYPEID", kSTDEQUIPTYPE, 7},
+    {"STDVALUNIT", "VALUNITID", kSTDVALUNIT, 3},
     {"SYMBOLFILEINFO", "GRAID", kSYMBOLFILEINFO, 6},
     {"SYMBOLGRPINFO", "GRPID", kSYMBOLGRPINFO, 3},
     {"CFGSECTION", "SECTID", kCFGSECTION, 19},
     {"SECTMODEL", "ID", kSECTMODEL, 4},
     {"PORTMODEL", "ID", kPORTMODEL, 20},
 };
-static const int kTableCount = 33;
+static const int kTableCount = 34;
 static const int kUnitModelPointColumnCount = 147;

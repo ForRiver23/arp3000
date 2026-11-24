@@ -8,6 +8,7 @@
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_edit.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/table_style.h"
 #include "arp/canvas/voltage_inference.h"
 #include "arp/symbols/symbol_kind.h"
 
@@ -1019,6 +1020,116 @@ void testBulkDelete()
            QStringLiteral("批量删除重做后再次删除"));
 }
 
+/* 第 22 版：信号表格（用户 2026-11-23）的列、行数、各行信号读回；第 21 版的画面照读，表格取缺省；
+ * 信号按拖的次序排到下一个空行，种类不对、重复、行满了都不改并给出原因。 */
+void testTableFormat22() {
+    CanvasSceneData doc;
+    doc.ensureDefaultLayers();
+    CanvasElement table;
+    table.id = QStringLiteral("table");
+    table.layerId = doc.layers().first().id;
+    table.graId = arp::symbols::SymbolKindTelemetryTable;
+    TableStyle style = defaultTableStyle(table.graId);
+    expect(style.type == SignalTableType::Telemetry && style.columns.size() == 3 &&
+               tableColumnTitle(style.columns.at(0).role) == QStringLiteral("信号点描述") &&
+               tableColumnTitle(style.columns.at(1).role) == QStringLiteral("实时值") &&
+               tableColumnTitle(style.columns.at(2).role) == QStringLiteral("单位"),
+           QStringLiteral("遥测表格缺省三列：信号点描述、实时值、单位"));
+    const TableStyle digital = defaultTableStyle(arp::symbols::SymbolKindDigitalTable);
+    expect(digital.type == SignalTableType::Digital && digital.columns.size() == 2 &&
+               digital.columns.at(0).role == TableColumnRole::Description &&
+               digital.columns.at(1).role == TableColumnRole::Lamp,
+           QStringLiteral("遥信表格缺省两列：信号点描述、信号灯"));
+
+    resizeTableRows(&style, 3);
+    const qint64 ids[] = {31, 12, 47};
+    const char *names[] = {"2#进线有功", "母线电压", "1#主变油温"};
+    for (int i = 0; i < 3; ++i) {
+        expect(appendTableSignal(&style, PointTableKind::RtAnalog, ids[i],
+                                 QString::fromUtf8(names[i]), QStringLiteral("MW")) ==
+                   TableDropResult::Added,
+               QStringLiteral("第 %1 个遥测排进表格").arg(i + 1));
+    }
+    expect(style.rows.size() == 3 && style.rows.at(0).signalId == 31 &&
+               style.rows.at(1).signalId == 12 && style.rows.at(2).signalId == 47,
+           QStringLiteral("按拖的次序排：31、12、47"));
+    expect(appendTableSignal(&style, PointTableKind::RtAnalog, 99, QString(), QString()) ==
+                   TableDropResult::Full &&
+               style.rows.size() == 3,
+           QStringLiteral("行排满了拒绝，不自动加行"));
+    expect(appendTableSignal(&style, PointTableKind::RtDigital, 5, QString(), QString()) ==
+               TableDropResult::WrongKind,
+           QStringLiteral("遥测表格拒绝遥信"));
+    resizeTableRows(&style, 5);
+    expect(appendTableSignal(&style, PointTableKind::RtAnalog, 12, QString(), QString()) ==
+               TableDropResult::Duplicate,
+           QStringLiteral("已在表里的信号不重复排"));
+    TableStyle yx = digital;
+    expect(appendTableSignal(&yx, PointTableKind::RtAnalog, 7, QString(), QString()) ==
+                   TableDropResult::WrongKind &&
+               appendTableSignal(&yx, PointTableKind::RtDigital, 7, QStringLiteral("101 断路器"),
+                                 QStringLiteral("忽略")) == TableDropResult::Added &&
+               yx.rows.first().unit.isEmpty(),
+           QStringLiteral("遥信表格只接遥信，不记单位"));
+    expect(!tableDropMessage(TableDropResult::Full, SignalTableType::Telemetry).isEmpty() &&
+               tableDropMessage(TableDropResult::Added, SignalTableType::Telemetry).isEmpty(),
+           QStringLiteral("拒绝时有状态栏的话"));
+
+    style.columns.prepend(TableColumn());
+    style.columns.first().role = TableColumnRole::Index;
+    style.columns.first().widthRatio = 1;
+    style.columns[1].title = QStringLiteral("测点");
+    style.columns[2].widthRatio = 4;
+    style.headerBackground = QColor(10, 40, 80);
+    style.textColor = QColor(250, 250, 200);
+    style.fontPixelSize = 14;
+    table.table = style;
+    doc.elements().append(table);
+    CanvasElement plain;
+    plain.id = QStringLiteral("plain");
+    plain.layerId = table.layerId;
+    plain.graId = arp::symbols::SymbolKindDigitalTable;
+    doc.elements().append(plain);
+    CanvasSceneData loaded;
+    QString error;
+    expect(loaded.loadFromQtContent(doc.toQtContent(), &error),
+           QStringLiteral("第 22 版读回：") + error);
+    expect(loaded.elements().size() == 2 && loaded.elements().at(0).table == style,
+           QStringLiteral("信号表格的列、行数、各行信号、颜色和字号逐项读回"));
+    expect(loaded.elements().size() == 2 && loaded.elements().at(1).table.columns.isEmpty() &&
+               tableStyleOf(loaded.elements().at(1)) == digital,
+           QStringLiteral("没配过的遥信表格按 GRAID 取缺省"));
+    resizeTableRows(&style, 2);
+    expect(style.rowCount == 2 && style.rows.size() == 2 && style.rows.at(1).signalId == 12,
+           QStringLiteral("行数改小去掉后面的信号"));
+
+    // 第 21 版的画面：元素末尾没有表格这一段。用一个没配表格的元素造出来：去掉它末尾的
+    // 「有没有表格」标志，版本号改成 21。
+    CanvasSceneData empty;
+    empty.ensureDefaultLayers();
+    CanvasSceneData one = empty;
+    CanvasElement breaker;
+    breaker.id = QStringLiteral("cb");
+    breaker.layerId = empty.layers().first().id;
+    breaker.graId = 1;
+    breaker.label = QStringLiteral("101");
+    one.elements().append(breaker);
+    const QByteArray none = empty.toQtContent();
+    QByteArray bytes = one.toQtContent();
+    int diff = 0;
+    while (diff < none.size() && none.at(diff) == bytes.at(diff)) {
+        ++diff;
+    }
+    const int tail = none.size() - diff - 1;
+    bytes.remove(bytes.size() - tail - 1, 1);
+    bytes[7] = 21;
+    CanvasSceneData v21;
+    expect(v21.loadFromQtContent(bytes, &error) && v21.elements().size() == 1 &&
+               v21.elements().first().label == QStringLiteral("101") &&
+               v21.elements().first().table.columns.isEmpty(),
+           QStringLiteral("第 21 版的画面照读：") + error);
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -1036,6 +1147,7 @@ int main(int argc, char **argv)
     testLineAttach();
     testBulkPaste();
     testBulkDelete();
+    testTableFormat22();
 
     if (failures != 0) {
         return 1;

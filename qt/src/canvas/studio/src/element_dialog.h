@@ -38,6 +38,7 @@ class ChartConfigPanel;
 class EditorScene;
 class SceneEditor;
 class StorePointCatalog;
+class TableConfigPanel;
 
 /* 属性窗里的三处关联：本图元的关联（设备关联、数据关联……）、隐藏关联、决策关联。 */
 enum class LinkSlot { Primary, Hide, Decision };
@@ -63,6 +64,8 @@ public:
     QTabWidget *tabs() const;
     /* 曲线、统计图元件的「曲线配置」页；别的图元为空。 */
     ChartConfigPanel *chartPanel() const;
+    /* 信号表格的「表格配置」页；别的图元为空。 */
+    TableConfigPanel *tablePanel() const;
 
     /* 把窗里的改动作为一条撤销命令写进画面；没有改动返回 false。 */
     bool apply();
@@ -142,6 +145,7 @@ private:
 
     QTabWidget *m_tabs;
     ChartConfigPanel *m_chart;
+    TableConfigPanel *m_table;
     QPushButton *m_applyButton;
     QLineEdit *m_name;
     QLineEdit *m_site;

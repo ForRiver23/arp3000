@@ -12,6 +12,7 @@
 
 namespace arp {
 namespace protocol {
+struct ModbusMessage;
 struct YxFieldWrite;
 }
 
@@ -82,6 +83,14 @@ protected:
     void reportControl(qint64 ctrlSignalId, int controlStep, int result);
     // 把一个点的品质置无效（值保持），子类用于单点的失败，如 Modbus 的异常应答。
     void markPointInvalid(const PointBinding& point);
+    // 轮询得到的遥信（Modbus）：值或品质与本通道上次写的相同就不写，变了才写断面并入遥信队列，
+    // 与 IEC 104 只在变位时上送一致；以前每轮都入队（用户 2026-11-23「修modebus」）。
+    // 点被置无效（单点或整端口）后，下一次有效值一定写。
+    void writePolledDigital(qint64 yxSignalId, double value, qint64 timeMs);
+    // Modbus 读请求的应答（成功、异常应答、格式不对）写实时库。失败只把这一个点置无效，
+    // 不影响同端口的其他点，日志带端口、信号号、点号、功能码、地址，同一个点每分钟最多一条
+    // （用户 2026-11-23「修modebus」）。
+    void applyModbusRead(const protocol::ModbusMessage& message);
 
     SessionDriver* m_driver;
 
@@ -100,6 +109,17 @@ private:
     void scheduleRebuild();
     // 端口下的遥测、遥信、遥脉点全部置无效（值保持），why 写进日志。已经置过、还没恢复的不重复写。
     void invalidatePoints(const QString& why);
+    // 同一个 key（信号号；端口级的消息用 0）每分钟最多记一条错误日志，压下的条数并在下一条里。
+    void logThrottled(qint64 key, const QString& text);
+    void pointReadFailed(const PointBinding& point, const QString& detail);
+    void pointReadOk(const PointBinding& point);
+
+    struct LogThrottle {
+        qint64 lastMs;
+        int suppressed;
+
+        LogThrottle() : lastMs(0), suppressed(0) {}
+    };
 
     PortConfig m_config;
     // 按（角色，点号）查绑定的下标。总召唤一次上千个信息体，逐个线性查找太慢。
@@ -112,6 +132,11 @@ private:
     // 链路曾经建立过（之后变成断开才算中断），本次中断已经把点置了无效。
     bool m_linkWasUp;
     bool m_pointsInvalid;
+    // 轮询遥信本通道上次写入的有效值（YXSIGNALID → 值），只有值或品质变了才入队。
+    QHash<qint64, double> m_polledDigital;
+    // 正在读失败、已单独置了无效的点（按角色和点号的键）。
+    QHash<qint64, int> m_failedPoints;
+    QHash<qint64, LogThrottle> m_logThrottle;
 };
 
 }  // namespace front

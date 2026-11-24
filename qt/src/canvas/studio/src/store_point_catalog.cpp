@@ -360,13 +360,54 @@ RuntimeCatalog StorePointCatalog::runtimeCatalog() const {
         limits.bottom = bottom.toDouble();
         catalog.analog.insert(num(m_store, analog, r, "YCSIGNALID"), limits);
     }
+    fillNamesAndUnits(&catalog);
     return catalog;
+}
+
+/* 预览和编辑画面用的信号描述与单位（RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME，
+ * RTANALOG.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME）：信号表格里描述、单位留空的行按这里显示
+ * （用户 2026-11-23「信号描述与单位都应该从拖动数据关联时自动填入」）。 */
+void StorePointCatalog::fillNamesAndUnits(RuntimeCatalog *catalog) const {
+    const QString digital = QStringLiteral("RTDIGITAL");
+    for (int r = 0; r < m_store->rowCount(digital); ++r) {
+        catalog->digitalNames.insert(num(m_store, digital, r, "YXSIGNALID"),
+                                     text(m_store, digital, r, "YXSIGNALNAME"));
+    }
+    const QString units = QStringLiteral("STDVALUNIT");
+    QHash<qint64, QString> unitNames;
+    for (int r = 0; r < m_store->rowCount(units); ++r) {
+        unitNames.insert(num(m_store, units, r, "VALUNITID"), text(m_store, units, r, "VALUNITNAME"));
+    }
+    const QString analog = QStringLiteral("RTANALOG");
+    for (int r = 0; r < m_store->rowCount(analog); ++r) {
+        const qint64 id = num(m_store, analog, r, "YCSIGNALID");
+        catalog->analogNames.insert(id, text(m_store, analog, r, "YCSIGNALNAME"));
+        const QString unitId = text(m_store, analog, r, "SIGUNITNAMEID");
+        const QString unit = unitId.isEmpty() ? QString() : unitNames.value(unitId.toLongLong());
+        if (!unit.isEmpty()) {
+            catalog->analogUnits.insert(id, unit);
+        }
+    }
 }
 
 QString StorePointCatalog::signalName(PointTableKind kind, qint64 signalId) const {
     const PointColumns *c = columnsOf(kind);
     const int row = rowOfSignal(m_store, kind, signalId);
     return c == nullptr || row < 0 ? QString() : text(m_store, QLatin1String(c->table), row, c->name);
+}
+
+QString StorePointCatalog::analogUnit(qint64 ycSignalId) const {
+    const int row = rowOfSignal(m_store, PointTableKind::RtAnalog, ycSignalId);
+    if (row < 0) {
+        return QString();
+    }
+    const QString unitId = text(m_store, QStringLiteral("RTANALOG"), row, "SIGUNITNAMEID");
+    if (unitId.isEmpty()) {
+        return QString();
+    }
+    const QString units = QStringLiteral("STDVALUNIT");
+    const int unitRow = m_store->findRow(units, QStringLiteral("VALUNITID"), unitId);
+    return unitRow < 0 ? QString() : text(m_store, units, unitRow, "VALUNITNAME");
 }
 
 bool StorePointCatalog::controlType(qint64 ctrlSignalId, qint64 *type) const {

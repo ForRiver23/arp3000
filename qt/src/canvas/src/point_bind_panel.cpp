@@ -941,6 +941,12 @@ void PointBindPanel::onApplyBinding()
     binding.pointId = pointId;
     pickerModel_->fetchEquipMeta(index.row(), &binding.equipId, &binding.unitId, &binding.unitModelId);
     applyPointBinding(document_->sceneData(), binding);
+    // 光字牌、信号灯、压板、投入退出：名称跟着写成信号描述（用户 2026-11-23）。
+    CanvasElement *element = document_->sceneData().findElement(selectedElementId_);
+    if (element != 0 && takesSignalDescription(element->graId) && kind == PointTableKind::RtDigital
+        && !signalName.isEmpty()) {
+        element->label = signalName;
+    }
     refreshBindingLabel();
     if (scene_ != 0) {
         scene_->rebuildFromDocument();

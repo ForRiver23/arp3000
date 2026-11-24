@@ -114,7 +114,12 @@ PortConfig portConfigOf(const config::ConfigSnapshot &snapshot, const QVector<in
     config.deviceName = row.PORTNAME;
     config.binding = kNoBinding;
     // 规约参数先取库里端口的保留信息列（RESINFO 的「键=值」），本机 front.ini 的同名键随后覆盖。
-    applyIec104Keys(config::resInfoValues(row.RESINFO), &config.iec104);
+    const QHash<QString, QString> resInfo = config::resInfoValues(row.RESINFO);
+    applyIec104Keys(resInfo, &config.iec104);
+    // Modbus 应答超时与重发次数：库里没有对应的列，缺省按规约和波特率算，RESINFO 的键覆盖
+    // （用户 2026-11-23「修modebus」）。
+    config.timeout = modbusTimeoutConfig(config.kind, config.port.serial.PARAASYNBAUD);
+    applyModbusTimeoutKeys(resInfo, &config);
     const config::ConfigRow<RTUNITINFO> *unit = unitOfPort(snapshot, unitPorts, portIndex);
     if (unit == nullptr) {
         return config;

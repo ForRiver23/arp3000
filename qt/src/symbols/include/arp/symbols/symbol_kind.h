@@ -86,7 +86,11 @@ enum SymbolKind {
     SymbolKindDualNetComputer = 5008,
     SymbolKindAnalogDisplay = 6001,
     SymbolKindRemoteControl = 6002,
-    SymbolKindSetpoint = 6003
+    SymbolKindSetpoint = 6003,
+    // 信号表格（用户 2026-11-23「设置一个表格元件用于遥测 遥信显示」）：遥测表格 6004、
+    // 遥信表格 6005，表格类型按 GRAID 定。列、行数和各行关联的信号存在画面内容里（canvas 的 table_style.h）。
+    SymbolKindTelemetryTable = 6004,
+    SymbolKindDigitalTable = 6005
 };
 
 // 符号组标识，即 SYMBOLGRPINFO.GRPID。
