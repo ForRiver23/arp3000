@@ -148,14 +148,20 @@ public:
         }
         QTreeWidgetItem *system = addNode(nullptr, StudioUi::tr("系统组态"), QString(),
                                           QStringLiteral("db.root.system"));
-        QTreeWidgetItem *params = addNode(system, StudioUi::tr("系统参数"), QString(),
+        QTreeWidgetItem *params = addNode(system, StudioUi::tr("系统参数"),
+                                          QStringLiteral("db.sys:system"),
                                           QStringLiteral("db.root.sysparam"));
+        const QStringList sysChildren = QStringList()
+                                        << QStringLiteral("server") << QStringLiteral("client")
+                                        << QStringLiteral("relay") << QStringLiteral("wf");
         const QVector<SysParamPage> pages = sysParamPages();
         for (int i = 0; i < pages.size(); ++i) {
-            addNode(params, pages.at(i).title, QStringLiteral("db.sys:") + pages.at(i).which);
+            if (sysChildren.contains(pages.at(i).which)) {
+                addNode(params, pages.at(i).title, QStringLiteral("db.sys:") + pages.at(i).which);
+            }
         }
-        addNode(params, StudioUi::tr("五防运行参数"), QStringLiteral("db.sys:wfrun"));
-        QTreeWidgetItem *network = addNode(system, StudioUi::tr("网络配置"), QString(),
+        QTreeWidgetItem *network = addNode(system, StudioUi::tr("网络配置"),
+                                           QStringLiteral("db.network"),
                                            QStringLiteral("db.root.network"));
         for (int r = 0; r < store->rowCount(QStringLiteral("RTNODEINFO")); ++r) {
             const QString id = store->cell(QStringLiteral("RTNODEINFO"), r, QStringLiteral("NODEID"));
@@ -176,6 +182,15 @@ public:
             m_firstBuild = false;
             for (int i = 0; i < tree()->topLevelItemCount(); ++i) {
                 tree()->topLevelItem(i)->setExpanded(true);
+            }
+            params->setExpanded(true);
+            network->setExpanded(true);
+            for (int i = 0; i < sites->childCount(); ++i) {
+                QTreeWidgetItem *site = sites->child(i);
+                site->setExpanded(true);
+                if (site->childCount() > 0) {
+                    site->child(0)->setExpanded(true);
+                }
             }
         }
     }
@@ -236,7 +251,7 @@ private:
         const bool editable = m_context->canEdit();
         QMenu menu;
         QList<QAction *> edits;
-        if (!page.isEmpty()) {
+        if (!page.isEmpty() && !page.startsWith(QLatin1String("db.node:"))) {
             menu.addAction(StudioUi::tr("打开"), [this, page]() { m_context->requestOpen(page); });
             menu.addSeparator();
         }
@@ -249,11 +264,23 @@ private:
                 removeRecord(QStringLiteral("CFGUNITMODEL"), idOf(page));
             });
         } else if (key == QLatin1String("db.root.network")) {
-            edits << menu.addAction(StudioUi::tr("新建节点"), [this]() { newNode(); });
-        } else if (page.startsWith(QLatin1String("db.node:"))) {
-            edits << menu.addAction(StudioUi::tr("删除节点"), [this, page]() {
-                removeRecord(QStringLiteral("RTNODEINFO"), idOf(page));
+            edits << menu.addAction(StudioUi::tr("添加站控层设备"), [this]() {
+                addStationDevice(m_context, this);
             });
+        } else if (page.startsWith(QLatin1String("db.node:"))) {
+            const QString nodeId = idOf(page);
+            edits << menu.addAction(StudioUi::tr("添加站控层设备"), [this]() {
+                addStationDevice(m_context, this);
+            });
+            edits << menu.addAction(StudioUi::tr("编辑站控层设备"), [this, nodeId]() {
+                editStationDevice(m_context, nodeId, this);
+            });
+            edits << menu.addAction(StudioUi::tr("删除站控层设备"), [this, nodeId]() {
+                removeStationDevice(m_context, nodeId, this);
+            });
+            menu.addSeparator();
+            menu.addAction(StudioUi::tr("打开节点参数页"),
+                           [this, page]() { m_context->requestOpen(page); });
         } else if (key == QLatin1String("db.root.sites")) {
             edits << menu.addAction(StudioUi::tr("新建厂站…"), [this]() { newSite(); });
         } else if (page.startsWith(QLatin1String("db.site:")) || key.startsWith(QLatin1String("db.site.units:"))) {
@@ -352,19 +379,6 @@ private:
             m_context->report(MessageLevel::Info, moduleName(), StudioUi::tr("已导出模板到 %1").arg(path));
         } else {
             m_context->report(MessageLevel::Error, moduleName(), error);
-        }
-    }
-
-    void newNode() {
-        const QString name = askName(StudioUi::tr("新建节点"), StudioUi::tr("节点名称"));
-        if (name.isEmpty()) {
-            return;
-        }
-        QHash<QString, QString> values;
-        values.insert(QStringLiteral("NODENAME"), name);
-        QString id;
-        if (insert(QStringLiteral("RTNODEINFO"), values, &id)) {
-            m_context->requestOpen(QStringLiteral("db.node:") + id);
         }
     }
 

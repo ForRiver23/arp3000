@@ -447,8 +447,12 @@ bool fillComm(StudioStore *store, QString *error) {
                  {{"NODEID", n(i)},
                   {"NODENAME", StudioUi::tr("示例服务器 %1").arg(i)},
                   {"NODEALIAID", n(i)},
+                  {"NODEALIANAME", StudioUi::tr("服务器")},
                   {"SITEID", n(1)},
                   {"NODETYPE", n(2)},
+                  {"CARD1YXID", n(-1)},
+                  {"CARD2YXID", n(-1)},
+                  {"CARD3YXID", n(-1)},
                   {"HOSTSLAVEPROP", n(i == 1 ? 1 : 0)},
                   {"BDOUBLENET", n(1)}},
                  error)) {

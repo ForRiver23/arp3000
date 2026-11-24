@@ -150,7 +150,8 @@ QString sampleKey(const QString &prefix) {
         return QStringLiteral("db.sys:client");
     }
     if (prefix.startsWith(QLatin1String("seq.tickets")) || prefix == QLatin1String("seq.groups") ||
-        prefix == QLatin1String("db.models") || prefix.startsWith(QLatin1String("maint."))) {
+        prefix == QLatin1String("db.models") || prefix == QLatin1String("db.network") ||
+        prefix.startsWith(QLatin1String("maint."))) {
         return prefix;
     }
     return prefix + QStringLiteral(":1");
@@ -554,6 +555,65 @@ void checkModelPage(StudioWindow *window, const QString &modelId,
                QStringLiteral("状态栏写%1的点数：").arg(kind.title) + page->statusHint());
     }
     page->tabs()->setCurrentIndex(0);
+}
+
+/* 数据库组态菜单结构与网络配置总览表（12 列展示与实时刷新）。 */
+void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
+    NavigatorTree *nav = window->findChild<NavigatorTree *>(QStringLiteral("nav.database"));
+    expect(nav != nullptr && nav->tree()->topLevelItemCount() == 3,
+           QStringLiteral("数据库组态导航有三支根节点"));
+    if (nav == nullptr || nav->tree()->topLevelItemCount() < 3) {
+        return;
+    }
+    QTreeWidgetItem *system = nav->tree()->topLevelItem(1);
+    expect(system != nullptr && system->childCount() == 2,
+           QStringLiteral("「系统组态」下只有「系统参数」和「网络配置」两支"));
+    if (system != nullptr && system->childCount() == 2) {
+        QTreeWidgetItem *params = system->child(0);
+        QTreeWidgetItem *network = system->child(1);
+        expect(NavigatorTree::pageKeyOf(params) == QLatin1String("db.sys:system") &&
+                   params->childCount() == 4,
+               QStringLiteral("「系统参数」节点可打开且下挂四项运行参数"));
+        QStringList sysTitles;
+        for (int i = 0; i < params->childCount(); ++i) {
+            sysTitles.append(params->child(i)->text(0));
+        }
+        expect(sysTitles == words("后台服务器运行参数 后台客户端运行参数 保护工程师站运行参数 五防系统参数"),
+               QStringLiteral("系统参数四项顺序正确：") + sysTitles.join(QLatin1Char(' ')));
+        expect(NavigatorTree::pageKeyOf(network) == QLatin1String("db.network") &&
+                   network->childCount() == app->store()->rowCount(QStringLiteral("RTNODEINFO")),
+               QStringLiteral("「网络配置」节点打开总览表并列出全部站控层设备"));
+    }
+
+    RecordPage *wf = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.sys:wf")));
+    expect(wf != nullptr && wf->tabs()->count() == 3,
+           QStringLiteral("五防系统参数页合并了五防系统参数、五防通讯配置与五防运行参数三页签"));
+
+    ConfigPage *netPage = window->openPage(QStringLiteral("db.network"));
+    expect(netPage != nullptr && netPage->pageTitle() == QStringLiteral("网络配置"),
+           QStringLiteral("打开网络配置总览页"));
+    if (netPage == nullptr) {
+        return;
+    }
+    expect(netPage->pageToolBars().size() == 1, QStringLiteral("网络配置页有工具条"));
+    checkIconBar(netPage->pageToolBars().value(0), QStringLiteral("网络配置工具条"));
+    QTableView *view = netPage->findChild<QTableView *>(QStringLiteral("grid.RTNODEINFO"));
+    expect(view != nullptr && view->model() != nullptr, QStringLiteral("网络配置页有设备表"));
+    if (view == nullptr || view->model() == nullptr) {
+        return;
+    }
+    const QStringList headers = headerNames(view->model(), Qt::DisplayRole);
+    expect(headers == words("名称 节点ID 别名 逻辑ID 厂站 类型 A网IP B网IP C网IP A网状态 B网状态 C网状态"),
+           QStringLiteral("网络配置 12 列标题正确：") + headers.join(QLatin1Char(' ')));
+    expect(headerNames(view->model(), Qt::ToolTipRole) == networkListColumns(),
+           QStringLiteral("网络配置 12 列映射列正确"));
+    expect(view->verticalHeader()->isVisible() && !view->horizontalHeader()->stretchLastSection(),
+           QStringLiteral("网络配置表显示行号且列宽按内容展开"));
+    expect(view->model()->rowCount() >= 2 &&
+               view->model()->index(0, 4).data(Qt::DisplayRole).toString() == QStringLiteral("示例光伏电站") &&
+               view->model()->index(0, 5).data(Qt::DisplayRole).toString() == QStringLiteral("服务器") &&
+               view->model()->index(0, 9).data(Qt::DisplayRole).toString() == QStringLiteral("未配置"),
+           QStringLiteral("网络配置表翻译厂站名、类型与未配置状态"));
 }
 
 /* 二次设备模板配置：模板列表只列四列；模板页按种类分页签，每页只列这个模板的点。 */
@@ -3210,6 +3270,7 @@ int runStudioCheck() {
     checkPictureFiles(&app);
     checkTemplates(&app);
     checkTemplatePages(&app, window);
+    checkNetworkConfig(&app, window);
     checkCommUndoAndLegacyMount(&app, window);
     checkBulkDelete(window);
     checkTaskbarSession(&app);
