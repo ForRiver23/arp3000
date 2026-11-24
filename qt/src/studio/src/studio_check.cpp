@@ -333,6 +333,54 @@ void checkSaveAndLocate(StudioApp *app, StudioWindow *window) {
         system->undoStack()->undo();
     }
 
+    /* 选项类参数默认按原生下拉框绘制，尺寸留出下拉箭头宽度且可打开 QComboBox 编辑。 */
+    int choiceRow = -1;
+    for (int r = 0; r < model->rowCount(); ++r) {
+        if (model->index(r, 0).data(Qt::ToolTipRole).toString() == QLatin1String("ISCVTEXIST")) {
+            choiceRow = r;
+        }
+    }
+    expect(choiceRow >= 0, QStringLiteral("系统参数表单有选项类参数 ISCVTEXIST"));
+    if (choiceRow >= 0) {
+        const QModelIndex choiceIndex = model->index(choiceRow, 1);
+        QAbstractItemDelegate *delegate = form->view()->itemDelegateForColumn(1);
+        expect(delegate != nullptr, QStringLiteral("取值列挂有参数代理"));
+        if (delegate != nullptr) {
+            QStyleOptionViewItem opt;
+            opt.widget = form->view();
+            opt.font = form->view()->font();
+            opt.fontMetrics = form->view()->fontMetrics();
+            opt.palette = form->view()->palette();
+            opt.rect = QRect(0, 0, form->view()->columnWidth(1),
+                             form->view()->verticalHeader()->defaultSectionSize());
+            opt.state = QStyle::State_Enabled | QStyle::State_Active;
+            const QSize hint = delegate->sizeHint(opt, choiceIndex);
+            const QString shown = choiceIndex.data(Qt::DisplayRole).toString();
+            expect(hint.width() > opt.fontMetrics.horizontalAdvance(shown) + 12,
+                   QStringLiteral("选项类参数建议宽度含下拉箭头"));
+            QImage canvas(opt.rect.size(), QImage::Format_ARGB32_Premultiplied);
+            canvas.fill(opt.palette.color(QPalette::Base));
+            QPainter painter(&canvas);
+            delegate->paint(&painter, opt, choiceIndex);
+            painter.end();
+            const QRgb bg = opt.palette.color(QPalette::Base).rgb();
+            int arrowInk = 0;
+            for (int y = 2; y < canvas.height() - 2; ++y) {
+                for (int x = canvas.width() - 18; x < canvas.width() - 2; ++x) {
+                    if (x >= 0 && canvas.pixel(x, y) != bg) {
+                        ++arrowInk;
+                    }
+                }
+            }
+            expect(arrowInk > 0, QStringLiteral("选项类参数默认画出下拉框边框与箭头"));
+            QWidget *editor = delegate->createEditor(form->view()->viewport(), opt, choiceIndex);
+            QComboBox *combo = qobject_cast<QComboBox *>(editor);
+            expect(combo != nullptr && combo->count() == 2,
+                   QStringLiteral("选项类参数可创建 QComboBox 编辑器"));
+            delete editor;
+        }
+    }
+
     /* 定位目标取装置 1 下的第一个遥测（示例数据里的编号跟着主接线图样例走，不写死）。 */
     QString analogKey;
     const QString analogTable = QStringLiteral("RTANALOG");
