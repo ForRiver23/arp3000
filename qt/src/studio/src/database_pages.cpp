@@ -114,7 +114,7 @@ public:
             addTab(tab.page, tab.kind.title);
             m_pointTabs.append(tab);
         }
-        setNote(StudioUi::tr("点表在这里只能查看；要改点表，先导出模板，改好后「从文件替换点表」。"
+        setNote(StudioUi::tr("点表在这里只能查看；要改点表，先导出模板修改，或直接「从文件替换点表」（支持 .txt / .icd / .cid）。"
                              "新建装置时选这个模板，按遥测、遥信、遥控、遥调、遥脉各页的点生成点表。"));
 
         QAction *exportAction = m_bar->addCommand(StudioUi::tr("导出模板…"), arp::ui::IconKind::Export);
@@ -215,21 +215,21 @@ private:
     }
 
     void onReplacePoints() {
-        const QString path = QFileDialog::getOpenFileName(this, StudioUi::tr("从文件替换点表"), QString(),
-                                                          StudioUi::tr("模板文件 (*.txt)"));
+        const QString path = QFileDialog::getOpenFileName(
+            this, StudioUi::tr("从文件替换点表"), QString(),
+            StudioUi::tr("模板与 ICD 文件 (*.txt *.icd *.cid);;IEC 61850 文件 (*.icd *.cid);;模板文件 (*.txt)"));
         if (path.isEmpty()) {
             return;
         }
-        UnitModelFile file;
+        int pointCount = 0;
         QString error;
-        if (!readUnitModelFile(path, &file, &error) ||
-            !context()->store()->saveModelPoints(modelName(), file.points, &error)) {
+        if (!replaceUnitModelPointsFromFile(context(), m_modelId, path, &pointCount, &error)) {
             context()->report(MessageLevel::Error, moduleName(), error, pageKey());
             return;
         }
         reloadPoints();
         context()->report(MessageLevel::Info, moduleName(),
-                          StudioUi::tr("模板 %1 的点表已替换为 %2 个点").arg(modelName()).arg(file.points.size()),
+                          StudioUi::tr("模板 %1 的点表已替换为 %2 个点").arg(modelName()).arg(pointCount),
                           pageKey());
     }
 
@@ -890,13 +890,486 @@ ConfigPage *createSitePage(const QString &key, StudioContext *context, QWidget *
     return page;
 }
 
+const char kUnitPointTables[][12] = {"RTANALOG", "RTDIGITAL", "RTCONTROL", "RTPOWER", "ARPSET"};
+
+QString logicalNodeName(const StudioStore *store, const QString &nodeAliaId) {
+    const QString trimmed = nodeAliaId.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    const QString table = QStringLiteral("RTNODEINFO");
+    for (int r = 0; r < store->rowCount(table); ++r) {
+        if (sameKey(store->cell(table, r, QStringLiteral("NODEALIAID")), trimmed)) {
+            const QString alias = store->cell(table, r, QStringLiteral("NODEALIANAME")).trimmed();
+            if (!alias.isEmpty()) {
+                return alias;
+            }
+            const QString name = store->cell(table, r, QStringLiteral("NODENAME")).trimmed();
+            return name.isEmpty() ? trimmed : name;
+        }
+    }
+    return trimmed;
+}
+
+QString unitModelNameOnly(const StudioStore *store, const QString &modelId) {
+    const QString trimmed = modelId.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    const QString name =
+        cellOf(store, QStringLiteral("CFGUNITMODEL"), trimmed, QStringLiteral("UNITMODELNAME")).trimmed();
+    return name.isEmpty() ? trimmed : name;
+}
+
+QString bayNameOnly(const StudioStore *store, const QString &bayId) {
+    const QString trimmed = bayId.trimmed();
+    if (trimmed.isEmpty()) {
+        return QString();
+    }
+    const QString name =
+        cellOf(store, QStringLiteral("CFGBAY"), trimmed, QStringLiteral("BAYNAME")).trimmed();
+    return name.isEmpty() ? trimmed : name;
+}
+
+QString protocolNameOnly(const StudioStore *store, const QString &protocolId) {
+    const QString trimmed = protocolId.trimmed();
+    if (trimmed.isEmpty() || sameKey(trimmed, QStringLiteral("0")) ||
+        sameKey(trimmed, QStringLiteral("-1"))) {
+        return StudioUi::tr("未配置");
+    }
+    const QString table = QStringLiteral("PROTOCOLS");
+    for (int r = 0; r < store->rowCount(table); ++r) {
+        if (sameKey(store->cell(table, r, QStringLiteral("PROTOCOLID")), trimmed)) {
+            const QString name = store->cell(table, r, QStringLiteral("PROTOCOLNAME")).trimmed();
+            return name.isEmpty() ? trimmed : name;
+        }
+    }
+    return trimmed;
+}
+
+QVector<StudioStore::IcdVarRecord> toStoreIcdVars(const QVector<IcdVarAssoc> &vars) {
+    QVector<StudioStore::IcdVarRecord> out;
+    out.reserve(vars.size());
+    for (int i = 0; i < vars.size(); ++i) {
+        StudioStore::IcdVarRecord rec;
+        rec.appDataType = vars.at(i).appDataType;
+        rec.mmsVarName = vars.at(i).mmsVarName;
+        rec.mmsDataType = vars.at(i).mmsDataType;
+        rec.dataSetName = vars.at(i).dataSetName;
+        rec.mmsLevel = vars.at(i).mmsLevel;
+        out.append(rec);
+    }
+    return out;
+}
+
+/* 新建装置对话框：名称、所在间隔、模板；选了模板时预览要生成的点数。 */
+class NewUnitDialog : public QDialog {
+public:
+    NewUnitDialog(StudioStore *store, const QString &siteId, const QString &bayId, QWidget *parent)
+        : QDialog(parent),
+          m_store(store),
+          m_name(new QLineEdit(this)),
+          m_bay(new QComboBox(this)),
+          m_model(new QComboBox(this)),
+          m_preview(new QLabel(this)) {
+        setWindowTitle(StudioUi::tr("新建装置"));
+        m_bay->addItem(StudioUi::tr("不属于间隔"), QString());
+        for (int r = 0; r < store->rowCount(QStringLiteral("CFGBAY")); ++r) {
+            if (!sameKey(store->cell(QStringLiteral("CFGBAY"), r, QStringLiteral("SITEID")), siteId)) {
+                continue;
+            }
+            const QString id = store->cell(QStringLiteral("CFGBAY"), r, QStringLiteral("BAYID"));
+            m_bay->addItem(recordCaption(store, QStringLiteral("CFGBAY"), id, QStringLiteral("BAYNAME")), id);
+            if (sameKey(id, bayId)) {
+                m_bay->setCurrentIndex(m_bay->count() - 1);
+            }
+        }
+        m_model->addItem(StudioUi::tr("不用模板"), QString());
+        for (int r = 0; r < store->rowCount(QStringLiteral("CFGUNITMODEL")); ++r) {
+            const QString id = store->cell(QStringLiteral("CFGUNITMODEL"), r, QStringLiteral("UNITMODELID"));
+            m_model->addItem(recordCaption(store, QStringLiteral("CFGUNITMODEL"), id,
+                                           QStringLiteral("UNITMODELNAME")),
+                             id);
+        }
+        m_preview->setWordWrap(true);
+        QFormLayout *form = new QFormLayout;
+        form->addRow(StudioUi::tr("装置名称"), m_name);
+        form->addRow(StudioUi::tr("所在间隔"), m_bay);
+        form->addRow(StudioUi::tr("二次设备模板"), m_model);
+        form->addRow(StudioUi::tr("生成点表"), m_preview);
+        QDialogButtonBox *buttons = new QDialogButtonBox(this);
+        buttons->addButton(StudioUi::tr("确定"), QDialogButtonBox::AcceptRole);
+        buttons->addButton(StudioUi::tr("取消"), QDialogButtonBox::RejectRole);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        QVBoxLayout *root = new QVBoxLayout(this);
+        root->setSpacing(arp::ui::Metrics::gap() * 2);
+        root->addLayout(form);
+        root->addWidget(buttons);
+        connect(m_model, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), this,
+                [this](int) { refreshPreview(); });
+        refreshPreview();
+    }
+
+    QString unitName() const { return m_name->text().trimmed(); }
+    QString bayId() const { return m_bay->currentData().toString(); }
+    QString modelId() const { return m_model->currentData().toString(); }
+    const QVector<RecordRow> &templatePoints() const { return m_points; }
+
+private:
+    void refreshPreview() {
+        m_points.clear();
+        const QString id = modelId();
+        if (id.isEmpty()) {
+            m_preview->setText(StudioUi::tr("不生成点，之后在装置页里逐个添加。"));
+            return;
+        }
+        const int row = m_store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"), id);
+        QString error;
+        if (!m_store->loadModelPoints(
+                m_store->cell(QStringLiteral("CFGUNITMODEL"), row, QStringLiteral("UNITMODELNAME")), &m_points,
+                &error)) {
+            m_preview->setText(error);
+            return;
+        }
+        QHash<QString, QString> unit;
+        const QList<GeneratedPoints> generated = generateUnitPoints(m_store, m_points, unit);
+        QStringList parts;
+        for (int i = 0; i < generated.size(); ++i) {
+            parts.append(StudioUi::tr("%1 %2 个").arg(generated.at(i).table).arg(generated.at(i).rows.size()));
+        }
+        m_preview->setText(parts.isEmpty() ? StudioUi::tr("模板点表是空的，不生成点。")
+                                           : parts.join(StudioUi::tr("，")));
+    }
+
+    StudioStore *m_store;
+    QLineEdit *m_name;
+    QComboBox *m_bay;
+    QComboBox *m_model;
+    QLabel *m_preview;
+    QVector<RecordRow> m_points;
+};
+
+/* 二次设备配置总览表模型（RTUNITINFO）：按 NS3000 顺序展示 24 列并翻译节点、模板、间隔、规约与通道遥信。 */
+class SiteUnitsTableModel : public QAbstractTableModel {
+public:
+    SiteUnitsTableModel(StudioStore *store, const QString &siteId, QObject *parent)
+        : QAbstractTableModel(parent),
+          m_store(store),
+          m_siteId(siteId),
+          m_columns(unitListColumns()) {
+        reload();
+    }
+
+    void reload() {
+        beginResetModel();
+        m_storeRows.clear();
+        const QString table = QStringLiteral("RTUNITINFO");
+        for (int r = 0; r < m_store->rowCount(table); ++r) {
+            if (sameKey(m_store->cell(table, r, QStringLiteral("SITEID")), m_siteId)) {
+                m_storeRows.append(r);
+            }
+        }
+        endResetModel();
+    }
+
+    QString unitIdAt(int row) const {
+        if (row < 0 || row >= m_storeRows.size()) {
+            return QString();
+        }
+        return m_store->cell(QStringLiteral("RTUNITINFO"), m_storeRows.at(row), QStringLiteral("UNITID"));
+    }
+
+    int rowOfUnit(const QString &unitId) const {
+        const QString table = QStringLiteral("RTUNITINFO");
+        for (int i = 0; i < m_storeRows.size(); ++i) {
+            if (sameKey(m_store->cell(table, m_storeRows.at(i), QStringLiteral("UNITID")), unitId)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    int rowCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : m_storeRows.size();
+    }
+
+    int columnCount(const QModelIndex &parent = QModelIndex()) const override {
+        return parent.isValid() ? 0 : m_columns.size();
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= m_storeRows.size() ||
+            index.column() < 0 || index.column() >= m_columns.size()) {
+            return QVariant();
+        }
+        const int storeRow = m_storeRows.at(index.row());
+        const QString column = m_columns.at(index.column());
+        const QString raw = m_store->cell(QStringLiteral("RTUNITINFO"), storeRow, column);
+        if (role == Qt::DisplayRole) {
+            if (column == QLatin1String("NODEALIAID")) {
+                return logicalNodeName(m_store, raw);
+            }
+            if (column == QLatin1String("UNITMODELID")) {
+                return unitModelNameOnly(m_store, raw);
+            }
+            if (column == QLatin1String("BAYID")) {
+                return bayNameOnly(m_store, raw);
+            }
+            if (column == QLatin1String("DOUBLENET")) {
+                return sameKey(raw, QStringLiteral("1")) ? StudioUi::tr("是") : StudioUi::tr("否");
+            }
+            if (column == QLatin1String("PROTOCOL")) {
+                return protocolNameOnly(m_store, raw);
+            }
+            if (column == QLatin1String("AYXID") || column == QLatin1String("BYXID") ||
+                column == QLatin1String("CYXID") || column == QLatin1String("ACHANNELUSINGYXID") ||
+                column == QLatin1String("BCHANNELUSINGYXID") ||
+                column == QLatin1String("CCHANNELUSINGYXID")) {
+                return digitalStatusText(m_store, raw);
+            }
+            return raw;
+        }
+        if (role == Qt::EditRole) {
+            return raw;
+        }
+        if (role == Qt::TextAlignmentRole &&
+            (column == QLatin1String("UNITID") || column == QLatin1String("UNITLOGICID") ||
+             column == QLatin1String("PORTA") || column == QLatin1String("PORTB") ||
+             column == QLatin1String("PORTC") || column == QLatin1String("COMMADDR"))) {
+            return int(Qt::AlignRight | Qt::AlignVCenter);
+        }
+        return QVariant();
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+        if (orientation == Qt::Vertical) {
+            return role == Qt::DisplayRole ? QVariant(section + 1) : QVariant();
+        }
+        if (section < 0 || section >= m_columns.size()) {
+            return QVariant();
+        }
+        if (role == Qt::ToolTipRole) {
+            return m_columns.at(section);
+        }
+        if (role != Qt::DisplayRole) {
+            return QVariant();
+        }
+        static const char *kTitles[] = {
+            "单元名称",     "单元ID",       "单元逻辑名称", "单元逻辑ID", "IEDName",      "逻辑节点",
+            "单元模板",     "所属间隔",     "主从状态遥信", "AB网互为备用",
+            "A网IP",        "A网端口",      "B网IP",        "B网端口",      "C网IP",        "C网端口",
+            "通讯规约",     "通讯地址",     "A网通道状态",  "B网通道状态",  "C网通道状态",
+            "A网使用遥信",  "B网使用遥信",  "C网使用遥信"};
+        return StudioUi::tr(kTitles[section]);
+    }
+
+private:
+    StudioStore *m_store;
+    QString m_siteId;
+    QStringList m_columns;
+    QVector<int> m_storeRows;
+};
+
+/* 二次设备配置总览页（pageKey「db.units:<SITEID>」）：展示该厂站全部装置，支持工具条、右键和双击打开装置页。 */
+class SiteUnitsPage : public ConfigPage {
+public:
+    SiteUnitsPage(const QString &siteId, StudioContext *context, QWidget *parent)
+        : ConfigPage(parent),
+          m_siteId(siteId),
+          m_context(context),
+          m_model(new SiteUnitsTableModel(context->store(), siteId, this)),
+          m_view(new arp::ui::DataTable(this)),
+          m_bar(new arp::ui::ToolBar(StudioUi::tr("二次设备"), QStringLiteral("toolbar.siteUnits"), this)),
+          m_addAction(nullptr),
+          m_openAction(nullptr),
+          m_removeAction(nullptr) {
+        setObjectName(QStringLiteral("page.db.units.") + siteId);
+        m_view->setObjectName(QStringLiteral("grid.RTUNITINFO"));
+        m_view->setModel(m_model);
+        m_view->verticalHeader()->setVisible(true);
+        m_view->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        m_view->setContextMenuPolicy(Qt::CustomContextMenu);
+
+        m_addAction = m_bar->addCommand(StudioUi::tr("新建装置…"), arp::ui::IconKind::AddRow);
+        m_openAction = m_bar->addCommand(StudioUi::tr("打开装置页"), arp::ui::IconKind::RecordDetail);
+        m_removeAction = m_bar->addCommand(StudioUi::tr("删除装置"), arp::ui::IconKind::RemoveRow);
+        m_bar->hide();
+
+        QVBoxLayout *root = new QVBoxLayout(this);
+        const int gap = arp::ui::Metrics::gap();
+        root->setContentsMargins(gap, gap, gap, gap);
+        root->addWidget(m_view, 1);
+
+        connect(m_addAction, &QAction::triggered, this, [this]() { onAdd(); });
+        connect(m_openAction, &QAction::triggered, this, [this]() { onOpen(); });
+        connect(m_removeAction, &QAction::triggered, this, [this]() { onRemove(); });
+        connect(m_view, &QTableView::doubleClicked, this, [this](const QModelIndex &index) {
+            const QString id = m_model->unitIdAt(index.row());
+            if (!id.isEmpty()) {
+                m_context->requestOpen(QStringLiteral("db.unit:") + id);
+            }
+        });
+        connect(m_view, &QWidget::customContextMenuRequested, this,
+                [this](const QPoint &pos) { showContextMenu(pos); });
+        connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+                [this]() { updateActions(); });
+        connect(m_context->store(), &StudioStore::changed, this, [this]() { onStoreChanged(); });
+
+        fitColumns();
+        updateActions();
+    }
+
+    QString pageKey() const override { return QStringLiteral("db.units:") + m_siteId; }
+
+    QString pageTitle() const override {
+        if (m_context->store()->rowCount(QStringLiteral("CFGSITE")) > 1) {
+            return StudioUi::tr("二次设备配置 - %1").arg(siteNameOnly(m_context->store(), m_siteId));
+        }
+        return StudioUi::tr("二次设备配置");
+    }
+
+    QList<QToolBar *> pageToolBars() override { return QList<QToolBar *>() << m_bar; }
+
+    bool supportsEdit(EditAction action) const override {
+        if (!isEditable()) {
+            return false;
+        }
+        if (action == EditAction::New) {
+            return true;
+        }
+        return action == EditAction::Delete && !selectedUnitId().isEmpty();
+    }
+
+    void triggerEdit(EditAction action) override {
+        if (action == EditAction::New) {
+            onAdd();
+        } else if (action == EditAction::Delete) {
+            onRemove();
+        }
+    }
+
+    void setEditable(bool editable) override {
+        ConfigPage::setEditable(editable);
+        updateActions();
+    }
+
+    void focusObject(const QString &objectKey) override {
+        const QString id = objectKey.contains(QLatin1Char(':'))
+                               ? objectKey.section(QLatin1Char(':'), 1)
+                               : objectKey;
+        selectUnit(id);
+    }
+
+    QString statusHint() const override {
+        return StudioUi::tr("共 %1 台二次设备").arg(m_model->rowCount());
+    }
+
+private:
+    QString selectedUnitId() const {
+        const QModelIndex current = m_view->currentIndex();
+        return current.isValid() ? m_model->unitIdAt(current.row()) : QString();
+    }
+
+    void selectUnit(const QString &unitId) {
+        const int row = m_model->rowOfUnit(unitId);
+        if (row >= 0) {
+            const QModelIndex index = m_model->index(row, 0);
+            m_view->setCurrentIndex(index);
+            m_view->scrollTo(index);
+        }
+    }
+
+    void fitColumns() { arp::ui::DataTable::fitColumns(m_view, 4, 28); }
+
+    void updateActions() {
+        const bool editable = isEditable();
+        const bool hasRow = !selectedUnitId().isEmpty();
+        m_addAction->setEnabled(editable);
+        m_openAction->setEnabled(hasRow);
+        m_removeAction->setEnabled(editable && hasRow);
+        emit editStateChanged();
+    }
+
+    void onStoreChanged() {
+        const QString keep = selectedUnitId();
+        m_model->reload();
+        if (!keep.isEmpty()) {
+            selectUnit(keep);
+        }
+        fitColumns();
+        updateActions();
+        emit statusHintChanged();
+    }
+
+    void onAdd() {
+        if (!isEditable()) {
+            return;
+        }
+        QString createdId;
+        if (createSiteUnit(m_context, m_siteId, QString(), this, &createdId) && !createdId.isEmpty()) {
+            selectUnit(createdId);
+        }
+    }
+
+    void onOpen() {
+        const QString id = selectedUnitId();
+        if (!id.isEmpty()) {
+            m_context->requestOpen(QStringLiteral("db.unit:") + id);
+        }
+    }
+
+    void onRemove() {
+        const QString id = selectedUnitId();
+        if (!isEditable() || id.isEmpty()) {
+            return;
+        }
+        removeSiteUnit(m_context, id, this);
+    }
+
+    void showContextMenu(const QPoint &pos) {
+        const QModelIndex hit = m_view->indexAt(pos);
+        if (hit.isValid()) {
+            m_view->setCurrentIndex(hit);
+        }
+        const QString id = selectedUnitId();
+        const bool editable = isEditable();
+        QMenu menu(this);
+        if (!id.isEmpty()) {
+            menu.addAction(StudioUi::tr("打开装置页"), [this]() { onOpen(); });
+            menu.addSeparator();
+        }
+        QAction *addAct = menu.addAction(StudioUi::tr("新建装置…"), [this]() { onAdd(); });
+        QAction *delAct = menu.addAction(StudioUi::tr("删除装置和它的点表"), [this]() { onRemove(); });
+        addAct->setEnabled(editable);
+        delAct->setEnabled(editable && !id.isEmpty());
+        menu.exec(m_view->viewport()->mapToGlobal(pos));
+    }
+
+    QString m_siteId;
+    StudioContext *m_context;
+    SiteUnitsTableModel *m_model;
+    QTableView *m_view;
+    arp::ui::ToolBar *m_bar;
+    QAction *m_addAction;
+    QAction *m_openAction;
+    QAction *m_removeAction;
+};
+
+ConfigPage *createSiteUnitsPage(const QString &key, StudioContext *context, QWidget *parent) {
+    const QString siteId = keyOf(key);
+    if (context->store()->findRow(QStringLiteral("CFGSITE"), QStringLiteral("SITEID"), siteId) < 0) {
+        return nullptr;
+    }
+    return new SiteUnitsPage(siteId, context, parent);
+}
+
 ConfigPage *createBayPage(const QString &key, StudioContext *context, QWidget *parent) {
     const QString id = keyOf(key);
     StudioStore *store = context->store();
     if (store->findRow(QStringLiteral("CFGBAY"), QStringLiteral("BAYID"), id) < 0) {
         return nullptr;
     }
-    const QString site = cellOf(store, QStringLiteral("CFGBAY"), id, QStringLiteral("SITEID"));
     RecordPage *page = new RecordPage(
         key, StudioUi::tr("间隔 %1").arg(recordCaption(store, QStringLiteral("CFGBAY"), id,
                                                          QStringLiteral("BAYNAME"))),
@@ -907,13 +1380,6 @@ ConfigPage *createBayPage(const QString &key, StudioContext *context, QWidget *p
     form.title = StudioUi::tr("间隔参数");
     form.params = tableParamSpecs(form.table);
     page->addForm(form);
-    RecordGridSpec units;
-    units.table = QStringLiteral("RTUNITINFO");
-    units.title = StudioUi::tr("间隔内装置");
-    units.filterColumn = QStringLiteral("BAYID");
-    units.filterValue = id;
-    units.defaults.insert(QStringLiteral("SITEID"), site);
-    page->addGrid(units);
     RecordGridSpec equips;
     equips.table = QStringLiteral("CFGEQUIP");
     equips.title = StudioUi::tr("一次设备");
@@ -987,13 +1453,41 @@ bool exportUnitModel(StudioContext *context, const QString &modelId, const QStri
 
 bool importUnitModel(StudioContext *context, const QString &path, QString *newModelId,
                      QString *error) {
+    StudioStore *store = context->store();
+    const TableDef *def = findTable(QStringLiteral("CFGUNITMODEL"));
+    const int nameColumn = def->indexOf(QStringLiteral("UNITMODELNAME"));
+    if (isIcdFilePath(path)) {
+        IcdUnitModel icd;
+        if (!readIcdUnitModelFile(path, &icd, error)) {
+            return false;
+        }
+        const QString name = icd.model.value(nameColumn).trimmed();
+        if (name.isEmpty()) {
+            setError(error, StudioUi::tr("ICD 文件里没有可用的模板名称"));
+            return false;
+        }
+        if (store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELNAME"), name) >= 0) {
+            setError(error, StudioUi::tr("已经有名为 %1 的模板").arg(name));
+            return false;
+        }
+        RecordRow model = icd.model;
+        const QString id = store->suggestId(QStringLiteral("CFGUNITMODEL"));
+        model[def->indexOf(def->primaryKey)] = id;
+        const QVector<StudioStore::IcdVarRecord> vars = toStoreIcdVars(icd.varAssocs);
+        store->beginBatch();
+        bool ok = store->insertRow(QStringLiteral("CFGUNITMODEL"), model, error) &&
+                  store->saveModelIcd(id, name, icd.rawBytes, icd.logicalDevices, vars, icd.points,
+                                      error);
+        ok = store->endBatch(error) && ok;
+        if (ok && newModelId != nullptr) {
+            *newModelId = id;
+        }
+        return ok;
+    }
     UnitModelFile file;
     if (!readUnitModelFile(path, &file, error)) {
         return false;
     }
-    StudioStore *store = context->store();
-    const TableDef *def = findTable(QStringLiteral("CFGUNITMODEL"));
-    const int nameColumn = def->indexOf(QStringLiteral("UNITMODELNAME"));
     const QString name = file.model.value(nameColumn).trimmed();
     if (store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELNAME"), name) >= 0) {
         setError(error, StudioUi::tr("已经有名为 %1 的模板").arg(name));
@@ -1013,6 +1507,41 @@ bool importUnitModel(StudioContext *context, const QString &path, QString *newMo
     return ok;
 }
 
+bool replaceUnitModelPointsFromFile(StudioContext *context, const QString &modelId,
+                                    const QString &path, int *pointCount, QString *error) {
+    StudioStore *store = context->store();
+    const int row = store->findRow(QStringLiteral("CFGUNITMODEL"), QStringLiteral("UNITMODELID"), modelId);
+    if (row < 0) {
+        setError(error, StudioUi::tr("模板 %1 不存在").arg(modelId));
+        return false;
+    }
+    const QString name =
+        store->cell(QStringLiteral("CFGUNITMODEL"), row, QStringLiteral("UNITMODELNAME")).trimmed();
+    if (isIcdFilePath(path)) {
+        IcdUnitModel icd;
+        if (!readIcdUnitModelFile(path, &icd, error)) {
+            return false;
+        }
+        const QVector<StudioStore::IcdVarRecord> vars = toStoreIcdVars(icd.varAssocs);
+        if (!store->saveModelIcd(modelId, name, icd.rawBytes, icd.logicalDevices, vars, icd.points,
+                                 error)) {
+            return false;
+        }
+        if (pointCount != nullptr) {
+            *pointCount = icd.points.size();
+        }
+        return true;
+    }
+    UnitModelFile file;
+    if (!readUnitModelFile(path, &file, error) || !store->saveModelPoints(name, file.points, error)) {
+        return false;
+    }
+    if (pointCount != nullptr) {
+        *pointCount = file.points.size();
+    }
+    return true;
+}
+
 QStringList modelListColumns() {
     return QStringList() << QStringLiteral("UNITMODELNAME") << QStringLiteral("UNITMODELID")
                          << QStringLiteral("UNITTYPE") << QStringLiteral("COMPANYNAME");
@@ -1025,6 +1554,133 @@ QStringList networkListColumns() {
                          << QStringLiteral("NODEIP1") << QStringLiteral("NODEIP2")
                          << QStringLiteral("NODEIP3") << QStringLiteral("CARD1YXID")
                          << QStringLiteral("CARD2YXID") << QStringLiteral("CARD3YXID");
+}
+
+QStringList unitListColumns() {
+    return QStringList() << QStringLiteral("UNITNAME") << QStringLiteral("UNITID")
+                         << QStringLiteral("UNITLOGICNAME") << QStringLiteral("UNITLOGICID")
+                         << QStringLiteral("IEDNAME") << QStringLiteral("NODEALIAID")
+                         << QStringLiteral("UNITMODELID") << QStringLiteral("BAYID")
+                         << QStringLiteral("UNITMAINORSLAVESIGNALINFO") << QStringLiteral("DOUBLENET")
+                         << QStringLiteral("IPA") << QStringLiteral("PORTA")
+                         << QStringLiteral("IPB") << QStringLiteral("PORTB")
+                         << QStringLiteral("IPC") << QStringLiteral("PORTC")
+                         << QStringLiteral("PROTOCOL") << QStringLiteral("COMMADDR")
+                         << QStringLiteral("AYXID") << QStringLiteral("BYXID")
+                         << QStringLiteral("CYXID") << QStringLiteral("ACHANNELUSINGYXID")
+                         << QStringLiteral("BCHANNELUSINGYXID") << QStringLiteral("CCHANNELUSINGYXID");
+}
+
+bool createSiteUnit(StudioContext *context, const QString &siteId, const QString &bayId,
+                    QWidget *parent, QString *newUnitId) {
+    if (context == nullptr || context->store() == nullptr || !context->canEdit()) {
+        return false;
+    }
+    StudioStore *store = context->store();
+    NewUnitDialog dialog(store, siteId, bayId, parent);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    if (dialog.unitName().isEmpty()) {
+        context->report(MessageLevel::Warning, moduleName(), StudioUi::tr("装置名称不能为空"));
+        return false;
+    }
+    const QString table = QStringLiteral("RTUNITINFO");
+    const TableDef *def = findTable(table);
+    RecordRow row = store->blankRow(table);
+    const QString id = store->suggestId(table);
+    row[def->indexOf(def->primaryKey)] = id;
+    QHash<QString, QString> values;
+    values.insert(QStringLiteral("UNITNAME"), dialog.unitName());
+    values.insert(QStringLiteral("SITEID"), siteId);
+    values.insert(QStringLiteral("BAYID"), dialog.bayId());
+    values.insert(QStringLiteral("UNITMODELID"), dialog.modelId());
+    for (QHash<QString, QString>::const_iterator it = values.constBegin(); it != values.constEnd(); ++it) {
+        const int column = def->indexOf(it.key());
+        if (column >= 0) {
+            row[column] = it.value();
+        }
+    }
+    store->beginBatch();
+    QString error;
+    bool ok = store->insertRow(table, row, &error);
+    if (!ok) {
+        context->report(MessageLevel::Error, moduleName(), error);
+    }
+    int created = 0;
+    if (ok && !dialog.modelId().isEmpty()) {
+        values.insert(QStringLiteral("UNITID"), id);
+        const QList<GeneratedPoints> generated = generateUnitPoints(store, dialog.templatePoints(), values);
+        for (int g = 0; ok && g < generated.size(); ++g) {
+            for (int r = 0; ok && r < generated.at(g).rows.size(); ++r) {
+                QString pointError;
+                ok = store->insertRow(generated.at(g).table, generated.at(g).rows.at(r), &pointError);
+                if (!ok) {
+                    context->report(MessageLevel::Error, moduleName(), pointError);
+                }
+                ++created;
+            }
+        }
+    }
+    QString saveError;
+    if (!store->endBatch(&saveError)) {
+        if (ok) {
+            context->report(MessageLevel::Error, moduleName(), saveError);
+        }
+        ok = false;
+    }
+    if (!ok) {
+        return false;
+    }
+    if (newUnitId != nullptr) {
+        *newUnitId = id;
+    }
+    context->report(MessageLevel::Info, moduleName(),
+                    StudioUi::tr("已新建装置 %1，按模板生成 %2 个点").arg(dialog.unitName()).arg(created),
+                    QStringLiteral("db.unit:") + id);
+    context->requestOpen(QStringLiteral("db.unit:") + id);
+    return true;
+}
+
+bool removeSiteUnit(StudioContext *context, const QString &unitId, QWidget *parent) {
+    if (context == nullptr || context->store() == nullptr || !context->canEdit()) {
+        return false;
+    }
+    StudioStore *store = context->store();
+    int points = 0;
+    for (size_t t = 0; t < sizeof(kUnitPointTables) / sizeof(kUnitPointTables[0]); ++t) {
+        const QString table = QLatin1String(kUnitPointTables[t]);
+        for (int r = 0; r < store->rowCount(table); ++r) {
+            points += sameKey(store->cell(table, r, QStringLiteral("UNITID")), unitId) ? 1 : 0;
+        }
+    }
+    const QString name = recordCaption(store, QStringLiteral("RTUNITINFO"), unitId, QStringLiteral("UNITNAME"));
+    if (!arp::ui::Notice::confirm(
+            parent, StudioUi::tr("删除装置"),
+            StudioUi::tr("确定删除装置「%1」（ID：%2）和它的 %3 个点？").arg(name, unitId).arg(points))) {
+        return false;
+    }
+    store->beginBatch();
+    QString error;
+    bool ok = true;
+    for (size_t t = 0; ok && t < sizeof(kUnitPointTables) / sizeof(kUnitPointTables[0]); ++t) {
+        const QString table = QLatin1String(kUnitPointTables[t]);
+        for (int r = store->rowCount(table) - 1; ok && r >= 0; --r) {
+            if (sameKey(store->cell(table, r, QStringLiteral("UNITID")), unitId)) {
+                ok = store->removeRow(table, r, &error);
+            }
+        }
+    }
+    const int row = store->findRow(QStringLiteral("RTUNITINFO"), QStringLiteral("UNITID"), unitId);
+    ok = ok && row >= 0 && store->removeRow(QStringLiteral("RTUNITINFO"), row, &error);
+    ok = store->endBatch(&error) && ok;
+    if (!ok) {
+        context->report(MessageLevel::Error, moduleName(), error);
+        return false;
+    }
+    context->report(MessageLevel::Info, moduleName(),
+                    StudioUi::tr("已删除装置「%1」（ID：%2）及其 %3 个点").arg(name, unitId).arg(points));
+    return true;
 }
 
 bool addStationDevice(StudioContext *context, QWidget *parent, QString *newNodeId) {
@@ -1125,6 +1781,7 @@ void registerDatabasePages(StudioRegistry *registry) {
     registry->addPageFactory(QStringLiteral("db.network"), createNetworkPage);
     registry->addPageFactory(QStringLiteral("db.node"), createNodePage);
     registry->addPageFactory(QStringLiteral("db.site"), createSitePage);
+    registry->addPageFactory(QStringLiteral("db.units"), createSiteUnitsPage);
     registry->addPageFactory(QStringLiteral("db.bay"), createBayPage);
     registry->addPageFactory(QStringLiteral("db.unit"), createUnitPage);
 }

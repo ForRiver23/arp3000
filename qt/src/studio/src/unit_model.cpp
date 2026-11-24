@@ -5,9 +5,12 @@
 #include "studio_ui.h"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QSaveFile>
+#include <QSet>
 #include <QStringList>
 #include <QTextStream>
+#include <QXmlStreamReader>
 
 namespace arp {
 namespace studio {
@@ -132,7 +135,201 @@ QStringList splitNames(const char *text) {
     return names.isEmpty() ? QStringList() : names.split(QLatin1Char(' '));
 }
 
+QString xmlAttr(const QXmlStreamReader &xml, const char *name) {
+    return xml.attributes().value(QLatin1String(name)).toString().trimmed();
+}
+
+QString clipText(const QString &text, int width) {
+    return text.length() > width ? text.left(width) : text;
+}
+
+void setCell(const TableDef &def, RecordRow *row, const char *column, const QString &value) {
+    const int c = def.indexOf(QLatin1String(column));
+    if (c >= 0 && c < row->size()) {
+        (*row)[c] = value;
+    }
+}
+
+struct IcdFcdaInfo {
+    QString dataSet;
+    QString fc;
+    QString ldInst;
+    QString lnName;
+    QString lnClass;
+    QString doName;
+};
+
+struct IcdSignalItem {
+    QString ldInst;
+    QString ldRef;
+    QString lnName;
+    QString lnClass;
+    QString doName;
+    QString desc;
+    QString dataSet;
+    QString fc;
+    QString sAddr;
+};
+
+enum class IcdPointCategory {
+    Analog,
+    Digital,
+    Control,
+    Power,
+    Event,
+    SoftSwitch,
+    Setting,
+    UnitInfo
+};
+
+bool isMetaDoName(const QString &doName) {
+    return doName == QLatin1String("NamPlt") || doName == QLatin1String("PhyNam") ||
+           doName == QLatin1String("Mod") || doName == QLatin1String("Beh") ||
+           doName == QLatin1String("Health") || doName == QLatin1String("PhyHealth") ||
+           doName == QLatin1String("Proxy");
+}
+
+IcdPointCategory classifyIcdSignal(const IcdSignalItem &sig) {
+    if (isMetaDoName(sig.doName)) {
+        return IcdPointCategory::UnitInfo;
+    }
+    const QString dsLower = sig.dataSet.toLower();
+    const QString fcUpper = sig.fc.toUpper();
+    const QString lnUpper = sig.lnClass.toUpper();
+
+    if (fcUpper == QLatin1String("SG") || fcUpper == QLatin1String("SE") ||
+        dsLower.contains(QLatin1String("setting")) || dsLower.contains(QLatin1String("dssg"))) {
+        return IcdPointCategory::Setting;
+    }
+    if (dsLower.contains(QLatin1String("ena")) || dsLower.contains(QLatin1String("strap")) ||
+        sig.doName.startsWith(QLatin1String("Ena")) ||
+        sig.desc.contains(StudioUi::tr("压板"))) {
+        return IcdPointCategory::SoftSwitch;
+    }
+    if (fcUpper == QLatin1String("CO") ||
+        ((lnUpper == QLatin1String("CSWI") || lnUpper == QLatin1String("XCBR") ||
+          lnUpper == QLatin1String("XSWI")) &&
+         (sig.doName == QLatin1String("OpOpn") || sig.doName == QLatin1String("OpCls")))) {
+        return IcdPointCategory::Control;
+    }
+    if (lnUpper == QLatin1String("MMTR") || dsLower.contains(QLatin1String("energy")) ||
+        dsLower.contains(QLatin1String("meter"))) {
+        return IcdPointCategory::Power;
+    }
+    if (fcUpper == QLatin1String("MX") || lnUpper == QLatin1String("MMXU") ||
+        lnUpper == QLatin1String("MMXN") || lnUpper == QLatin1String("MSQI") ||
+        lnUpper == QLatin1String("MHAI") || lnUpper == QLatin1String("MSTA") ||
+        lnUpper == QLatin1String("ZBAT") || lnUpper == QLatin1String("ZINV") ||
+        lnUpper == QLatin1String("STMP")) {
+        return IcdPointCategory::Analog;
+    }
+    if ((lnUpper.startsWith(QLatin1Char('P')) &&
+         (sig.doName == QLatin1String("Op") || sig.doName == QLatin1String("Str") ||
+          sig.doName == QLatin1String("Tr"))) ||
+        dsLower.contains(QLatin1String("trip")) || dsLower.contains(QLatin1String("rly"))) {
+        return IcdPointCategory::Event;
+    }
+    if (fcUpper == QLatin1String("ST") || lnUpper == QLatin1String("GGIO") ||
+        lnUpper == QLatin1String("XCBR") || lnUpper == QLatin1String("XSWI") ||
+        lnUpper == QLatin1String("CSWI") || lnUpper == QLatin1String("CILO") ||
+        lnUpper == QLatin1String("CALH") || lnUpper == QLatin1String("LPHD") ||
+        lnUpper == QLatin1String("LLN0")) {
+        return IcdPointCategory::Digital;
+    }
+    return IcdPointCategory::UnitInfo;
+}
+
+int appDataTypeOf(IcdPointCategory cat) {
+    switch (cat) {
+    case IcdPointCategory::Analog:
+        return 1;
+    case IcdPointCategory::Digital:
+        return 2;
+    case IcdPointCategory::Control:
+        return 3;
+    case IcdPointCategory::Setting:
+        return 4;
+    case IcdPointCategory::Power:
+        return 5;
+    case IcdPointCategory::Event:
+        return 6;
+    case IcdPointCategory::SoftSwitch:
+        return 7;
+    case IcdPointCategory::UnitInfo:
+        break;
+    }
+    return 1;
+}
+
+QString icdSignalKey(const QString &ldInst, const QString &lnName, const QString &doName) {
+    return ldInst + QLatin1Char('/') + lnName + QLatin1Char('.') + doName;
+}
+
+RecordRow buildIcdPointRow(const TableDef &pointDef, int pointId, const IcdSignalItem &sig,
+                           IcdPointCategory cat, const QString &mmsVar, const QString &dataSet,
+                           const QString &level) {
+    RecordRow row(pointDef.columns.size());
+    setCell(pointDef, &row, "ID", QString::number(pointId));
+    const QString desc = sig.desc.isEmpty() ? sig.doName : sig.desc;
+    const QString sAddr = clipText(sig.sAddr, 80);
+    switch (cat) {
+    case IcdPointCategory::Analog:
+        setCell(pointDef, &row, "YCTYPE", QStringLiteral("1"));
+        setCell(pointDef, &row, "YCPROPERTYNAME", clipText(desc, 120));
+        setCell(pointDef, &row, "YCMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "YCDATASETNAME61850", dataSet);
+        setCell(pointDef, &row, "YCLEVEL61850", level);
+        setCell(pointDef, &row, "YCSADDR61850", sAddr);
+        break;
+    case IcdPointCategory::Digital:
+        setCell(pointDef, &row, "YXTYPE", QStringLiteral("1"));
+        setCell(pointDef, &row, "YXMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "YXDATASETNAME61850", dataSet);
+        setCell(pointDef, &row, "YXLEVEL61850", level);
+        setCell(pointDef, &row, "YXSADDR61850", sAddr);
+        setCell(pointDef, &row, "YXEXTINFO", clipText(desc, 200));
+        break;
+    case IcdPointCategory::Control:
+        setCell(pointDef, &row, "YKTYPE", QStringLiteral("1"));
+        setCell(pointDef, &row, "YKMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "YKSADDR61850", sAddr);
+        break;
+    case IcdPointCategory::Power:
+        setCell(pointDef, &row, "YMTYPE", QStringLiteral("1"));
+        setCell(pointDef, &row, "YMSADDR61850", sAddr);
+        setCell(pointDef, &row, "YMEXTINFO", clipText(desc, 200));
+        break;
+    case IcdPointCategory::Event:
+        setCell(pointDef, &row, "EVENTTYPENAME", clipText(desc, 200));
+        setCell(pointDef, &row, "EVENTDATASETNAME61850", dataSet);
+        setCell(pointDef, &row, "EVENTMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "EVENTSADDR61850", sAddr);
+        break;
+    case IcdPointCategory::SoftSwitch:
+        setCell(pointDef, &row, "SOFTSWITCHNAME", clipText(desc, 200));
+        setCell(pointDef, &row, "SOFTSWITCHSADDR61850", sAddr);
+        break;
+    case IcdPointCategory::Setting:
+        setCell(pointDef, &row, "DEFTYPENAME", clipText(desc, 200));
+        setCell(pointDef, &row, "DEFDATASETNAME61850", dataSet);
+        setCell(pointDef, &row, "DEFMMSVARNAME61850", mmsVar);
+        setCell(pointDef, &row, "DEFLEVEL61850", level);
+        setCell(pointDef, &row, "DEFSADDR61850", sAddr);
+        break;
+    case IcdPointCategory::UnitInfo:
+        setCell(pointDef, &row, "UNITINFONAME61850", clipText(desc, 200));
+        setCell(pointDef, &row, "UNITINFOREF61850", mmsVar);
+        break;
+    }
+    return row;
+}
+
 }  // namespace
+
+bool isIcdFilePath(const QString &path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("icd") || suffix == QLatin1String("cid");
+}
 
 bool writeUnitModelFile(const QString &path, const RecordRow &model,
                         const QVector<RecordRow> &points, QString *error) {
@@ -228,6 +425,254 @@ bool readUnitModelFile(const QString &path, UnitModelFile *out, QString *error) 
         return false;
     }
     return true;
+}
+
+bool readIcdUnitModelBytes(const QByteArray &bytes, const QString &fallbackName, IcdUnitModel *out,
+                           QString *error) {
+    if (out == nullptr) {
+        return false;
+    }
+    *out = IcdUnitModel();
+    out->rawBytes = bytes;
+    const TableDef *modelDef = findTable(QStringLiteral("CFGUNITMODEL"));
+    if (modelDef == nullptr) {
+        setError(error, StudioUi::tr("缺少装置模板表定义"));
+        return false;
+    }
+
+    QXmlStreamReader xml(bytes);
+    bool inFirstIed = false;
+    bool iedFound = false;
+    QString iedName;
+    QString iedDesc;
+    QString manufacturer;
+    QString accessPoint;
+    QString ldInst;
+    QString ldRef;
+    QString lnName;
+    QString lnClass;
+    QString currentDataSet;
+    QSet<QString> seenLds;
+    QHash<QString, IcdFcdaInfo> fcdaByKey;
+    QVector<IcdFcdaInfo> fcdaOrder;
+    QVector<IcdSignalItem> signalsList;
+    QSet<QString> seenSignalKeys;
+
+    bool inDoi = false;
+    bool inDu = false;
+    IcdSignalItem pending;
+
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isEndElement()) {
+            const QStringRef tag = xml.name();
+            if (tag == QLatin1String("IED") && inFirstIed) {
+                inFirstIed = false;
+                break;
+            }
+            if (tag == QLatin1String("LDevice")) {
+                ldInst.clear();
+                ldRef.clear();
+            } else if (tag == QLatin1String("LN") || tag == QLatin1String("LN0")) {
+                lnName.clear();
+                lnClass.clear();
+                currentDataSet.clear();
+            } else if (tag == QLatin1String("DataSet")) {
+                currentDataSet.clear();
+            } else if (tag == QLatin1String("DOI") && inDoi) {
+                const QString key = icdSignalKey(pending.ldInst, pending.lnName, pending.doName);
+                if (fcdaByKey.contains(key)) {
+                    const IcdFcdaInfo info = fcdaByKey.value(key);
+                    pending.dataSet = info.dataSet;
+                    pending.fc = info.fc;
+                }
+                signalsList.append(pending);
+                seenSignalKeys.insert(key);
+                inDoi = false;
+                inDu = false;
+            } else if (tag == QLatin1String("DAI")) {
+                inDu = false;
+            }
+            continue;
+        }
+        if (xml.isCharacters() && inDoi && inDu) {
+            const QString text = xml.text().toString().trimmed();
+            if (!text.isEmpty()) {
+                pending.desc = text;
+            }
+            continue;
+        }
+        if (!xml.isStartElement()) {
+            continue;
+        }
+        const QStringRef tag = xml.name();
+        if (tag == QLatin1String("IED") && !iedFound) {
+            iedFound = true;
+            inFirstIed = true;
+            iedName = xmlAttr(xml, "name");
+            if (iedName.isEmpty()) {
+                iedName = fallbackName.trimmed();
+            }
+            iedDesc = xmlAttr(xml, "desc");
+            manufacturer = xmlAttr(xml, "manufacturer");
+            continue;
+        }
+        if (!inFirstIed) {
+            continue;
+        }
+        if (tag == QLatin1String("AccessPoint") && accessPoint.isEmpty()) {
+            accessPoint = xmlAttr(xml, "name");
+        } else if (tag == QLatin1String("LDevice")) {
+            ldInst = xmlAttr(xml, "inst");
+            ldRef = clipText(iedName + ldInst, 80);
+            if (!ldRef.isEmpty() && !seenLds.contains(ldRef)) {
+                seenLds.insert(ldRef);
+                out->logicalDevices.append(ldRef);
+            }
+        } else if (tag == QLatin1String("LN") || tag == QLatin1String("LN0")) {
+            lnClass = xmlAttr(xml, "lnClass");
+            if (lnClass.isEmpty() && tag == QLatin1String("LN0")) {
+                lnClass = QStringLiteral("LLN0");
+            }
+            lnName = xmlAttr(xml, "prefix") + lnClass + xmlAttr(xml, "inst");
+        } else if (tag == QLatin1String("DataSet")) {
+            currentDataSet = xmlAttr(xml, "name");
+        } else if (tag == QLatin1String("FCDA") && !currentDataSet.isEmpty()) {
+            IcdFcdaInfo info;
+            info.dataSet = currentDataSet;
+            info.fc = xmlAttr(xml, "fc");
+            info.ldInst = xmlAttr(xml, "ldInst");
+            if (info.ldInst.isEmpty()) {
+                info.ldInst = ldInst;
+            }
+            info.lnClass = xmlAttr(xml, "lnClass");
+            info.lnName = xmlAttr(xml, "prefix") + info.lnClass + xmlAttr(xml, "lnInst");
+            info.doName = xmlAttr(xml, "doName").section(QLatin1Char('.'), 0, 0);
+            if (!info.ldInst.isEmpty() && !info.lnName.isEmpty() && !info.doName.isEmpty()) {
+                const QString key = icdSignalKey(info.ldInst, info.lnName, info.doName);
+                if (!fcdaByKey.contains(key)) {
+                    fcdaByKey.insert(key, info);
+                    fcdaOrder.append(info);
+                }
+            }
+        } else if (tag == QLatin1String("DOI") && !ldRef.isEmpty() && !lnName.isEmpty()) {
+            pending = IcdSignalItem();
+            pending.ldInst = ldInst;
+            pending.ldRef = ldRef;
+            pending.lnName = lnName;
+            pending.lnClass = lnClass;
+            pending.doName = xmlAttr(xml, "name");
+            pending.desc = xmlAttr(xml, "desc");
+            inDoi = !pending.doName.isEmpty();
+            inDu = false;
+        } else if (inDoi && tag == QLatin1String("DAI")) {
+            const QString daiName = xmlAttr(xml, "name");
+            if (daiName == QLatin1String("dU")) {
+                inDu = true;
+            }
+            const QString addr = xmlAttr(xml, "sAddr");
+            if (!addr.isEmpty() && pending.sAddr.isEmpty()) {
+                pending.sAddr = addr;
+            }
+        } else if (inDoi && tag == QLatin1String("SDI")) {
+            const QString addr = xmlAttr(xml, "sAddr");
+            if (!addr.isEmpty() && pending.sAddr.isEmpty()) {
+                pending.sAddr = addr;
+            }
+        }
+    }
+
+    if (xml.hasError()) {
+        setError(error, StudioUi::tr("SCL/ICD 解析错误：%1").arg(xml.errorString()));
+        return false;
+    }
+    if (!iedFound || iedName.isEmpty()) {
+        setError(error, StudioUi::tr("文件中未找到有效的 IED 节点"));
+        return false;
+    }
+
+    // 补充只在 DataSet/FCDA 里声明、但未在 LN 下展开 DOI 的信号。
+    for (int i = 0; i < fcdaOrder.size(); ++i) {
+        const IcdFcdaInfo &info = fcdaOrder.at(i);
+        const QString key = icdSignalKey(info.ldInst, info.lnName, info.doName);
+        if (seenSignalKeys.contains(key)) {
+            continue;
+        }
+        IcdSignalItem sig;
+        sig.ldInst = info.ldInst;
+        sig.ldRef = clipText(iedName + info.ldInst, 80);
+        sig.lnName = info.lnName;
+        sig.lnClass = info.lnClass;
+        sig.doName = info.doName;
+        sig.dataSet = info.dataSet;
+        sig.fc = info.fc;
+        if (!sig.ldRef.isEmpty() && !seenLds.contains(sig.ldRef)) {
+            seenLds.insert(sig.ldRef);
+            out->logicalDevices.append(sig.ldRef);
+        }
+        signalsList.append(sig);
+        seenSignalKeys.insert(key);
+    }
+
+    // 填充已有 DOI 但 FCDA 声明在后的条目。
+    for (int i = 0; i < signalsList.size(); ++i) {
+        IcdSignalItem &sig = signalsList[i];
+        if (sig.dataSet.isEmpty()) {
+            const QString key = icdSignalKey(sig.ldInst, sig.lnName, sig.doName);
+            if (fcdaByKey.contains(key)) {
+                sig.dataSet = fcdaByKey.value(key).dataSet;
+                sig.fc = fcdaByKey.value(key).fc;
+            }
+        }
+    }
+
+    out->model.fill(QString(), modelDef->columns.size());
+    setCell(*modelDef, &out->model, "UNITMODELNAME", clipText(iedName, 80));
+    setCell(*modelDef, &out->model, "BHEVENTTERMINALSTART", QStringLiteral("0"));
+    setCell(*modelDef, &out->model, "BHSELFTERMINALSTART", QStringLiteral("0"));
+    setCell(*modelDef, &out->model, "UNITTYPE", QStringLiteral("1"));
+    setCell(*modelDef, &out->model, "SUPPORTOPERPROP", QStringLiteral("0"));
+    setCell(*modelDef, &out->model, "VIRTUALFLAG", QStringLiteral("0"));
+    setCell(*modelDef, &out->model, "COMPANYNAME",
+            manufacturer.isEmpty() ? StudioUi::tr("导入") : clipText(manufacturer, 80));
+    setCell(*modelDef, &out->model, "SERVERNAME61850",
+            clipText(accessPoint.isEmpty() ? iedName : accessPoint, 80));
+    if (!iedDesc.isEmpty()) {
+        setCell(*modelDef, &out->model, "RESINFO", clipText(iedDesc, 480));
+    }
+
+    const TableDef &pointDef = unitModelPointTable();
+    for (int i = 0; i < signalsList.size(); ++i) {
+        const IcdSignalItem &sig = signalsList.at(i);
+        const IcdPointCategory cat = classifyIcdSignal(sig);
+        const QString mmsVar = clipText(
+            sig.ldRef + QLatin1Char('/') + sig.lnName + QLatin1Char('.') + sig.doName, 80);
+        const QString dataSet =
+            clipText(sig.dataSet.isEmpty() ? QStringLiteral("ds1") : sig.dataSet, 80);
+        const QString level = clipText(sig.fc.isEmpty() ? QStringLiteral("MMS") : sig.fc, 80);
+
+        IcdVarAssoc assoc;
+        assoc.appDataType = appDataTypeOf(cat);
+        assoc.mmsVarName = mmsVar;
+        assoc.mmsDataType = 0;
+        assoc.dataSetName = dataSet;
+        assoc.mmsLevel = level;
+        out->varAssocs.append(assoc);
+
+        out->points.append(
+            buildIcdPointRow(pointDef, i + 1, sig, cat, mmsVar, dataSet, level));
+    }
+    return true;
+}
+
+bool readIcdUnitModelFile(const QString &path, IcdUnitModel *out, QString *error) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setError(error, StudioUi::tr("无法读取 %1：%2").arg(path, file.errorString()));
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    return readIcdUnitModelBytes(bytes, QFileInfo(path).completeBaseName(), out, error);
 }
 
 QList<GeneratedPoints> generateUnitPoints(const StudioStore *store,

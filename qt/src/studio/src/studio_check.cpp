@@ -444,6 +444,118 @@ void checkTemplates(StudioApp *app) {
         }
     }
     expect(analog == 2 && digital == 1 && control == 1, QStringLiteral("按模板生成 2 遥测 1 遥信 1 遥控"));
+
+    /* IEC 61850 .icd 文件导入、点表分类、重复拦截、点表替换与四遥点生成。 */
+    const QString icdPath = dir.filePath(QStringLiteral("sample_relay.icd"));
+    QFile icdFile(icdPath);
+    expect(icdFile.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("写入临时 ICD 文件"));
+    const QByteArray icdXml = QByteArray(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<SCL xmlns=\"http://www.iec.ch/61850/2003/SCL\">\n"
+        "  <IED name=\"ARP_SYN_ICD\" desc=\"合成保护模板\" manufacturer=\"合成厂家\">\n"
+        "    <AccessPoint name=\"S1\">\n"
+        "      <Server>\n"
+        "        <LDevice inst=\"MEAS\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "            <DataSet name=\"dsAin\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"MMXU\" lnInst=\"1\" doName=\"PhV\" fc=\"MX\"/>\n"
+        "            </DataSet>\n"
+        "            <DataSet name=\"dsDin\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"GGIO\" lnInst=\"1\" doName=\"Ind1\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
+        "            <DataSet name=\"dsCtrl\">\n"
+        "              <FCDA ldInst=\"MEAS\" lnClass=\"CSWI\" lnInst=\"1\" doName=\"Pos\" fc=\"CO\"/>\n"
+        "            </DataSet>\n"
+        "          </LN0>\n"
+        "          <LN lnClass=\"LPHD\" inst=\"1\">\n"
+        "            <DOI name=\"PhyNam\" desc=\"Device Info\"><DAI name=\"dU\"><Val>装置铭牌</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"MMXU\" inst=\"1\">\n"
+        "            <DOI name=\"PhV\" desc=\"Phase Voltage\"><DAI name=\"dU\" sAddr=\"YC01\"><Val>A相电压</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"GGIO\" inst=\"1\">\n"
+        "            <DOI name=\"Ind1\"><DAI name=\"dU\" sAddr=\"YX01\"><Val>断路器合位</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"CSWI\" inst=\"1\">\n"
+        "            <DOI name=\"Pos\"><DAI name=\"dU\" sAddr=\"YK01\"><Val>断路器遥控</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"MMTR\" inst=\"1\">\n"
+        "            <DOI name=\"TotWh\"><DAI name=\"dU\" sAddr=\"YM01\"><Val>正向有功电度</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "        </LDevice>\n"
+        "        <LDevice inst=\"PROT\">\n"
+        "          <LN0 lnClass=\"LLN0\" inst=\"\">\n"
+        "            <DataSet name=\"dsTripInfo\">\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"PTRC\" lnInst=\"1\" doName=\"Tr\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
+        "            <DataSet name=\"dsRelayEna\">\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"GGIO\" lnInst=\"2\" doName=\"Ena1\" fc=\"ST\"/>\n"
+        "            </DataSet>\n"
+        "            <DataSet name=\"dsSetting\">\n"
+        "              <FCDA ldInst=\"PROT\" lnClass=\"PTOC\" lnInst=\"1\" doName=\"StrVal\" fc=\"SG\"/>\n"
+        "            </DataSet>\n"
+        "          </LN0>\n"
+        "          <LN lnClass=\"PTRC\" inst=\"1\">\n"
+        "            <DOI name=\"Tr\"><DAI name=\"dU\"><Val>过流一段动作</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"GGIO\" inst=\"2\">\n"
+        "            <DOI name=\"Ena1\"><DAI name=\"dU\"><Val>过流保护软压板</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "          <LN lnClass=\"PTOC\" inst=\"1\">\n"
+        "            <DOI name=\"StrVal\"><DAI name=\"dU\"><Val>过流一段定值</Val></DAI></DOI>\n"
+        "          </LN>\n"
+        "        </LDevice>\n"
+        "      </Server>\n"
+        "    </AccessPoint>\n"
+        "  </IED>\n"
+        "</SCL>\n");
+    icdFile.write(icdXml);
+    icdFile.close();
+    expect(isIcdFilePath(icdPath), QStringLiteral("识别 .icd 扩展名"));
+    QString icdModelId;
+    expect(importUnitModel(app->context(), icdPath, &icdModelId, &error) && !icdModelId.isEmpty(),
+           QStringLiteral("导入 ICD 模板成功：") + error);
+    expect(!importUnitModel(app->context(), icdPath, nullptr, &error),
+           QStringLiteral("同名 ICD 模板重复导入被拒"));
+    QVector<RecordRow> icdPoints;
+    expect(app->store()->loadModelPoints(QStringLiteral("ARP_SYN_ICD"), &icdPoints, &error) &&
+               icdPoints.size() == 8,
+           QStringLiteral("ICD 模板点表读回 8 个点：") + error);
+    const QVector<ModelPointKind> kinds = modelPointKinds();
+    int classifiedKinds = 0;
+    for (int k = 0; k < kinds.size(); ++k) {
+        if (!modelPointRows(kinds.at(k), icdPoints).isEmpty()) {
+            ++classifiedKinds;
+        }
+    }
+    expect(classifiedKinds == 8, QStringLiteral("ICD 点表分到 8 个对应页签（遥测/遥信/遥控/遥脉/事件/软压板/定值/装置信息）"));
+    int replacedCount = 0;
+    expect(replaceUnitModelPointsFromFile(app->context(), icdModelId, icdPath, &replacedCount, &error) &&
+               replacedCount == 8,
+           QStringLiteral("用 ICD 文件替换已有模板点表：") + error);
+    const QList<GeneratedPoints> icdGen = generateUnitPoints(app->store(), icdPoints, unit);
+    int icdYc = 0;
+    int icdYx = 0;
+    int icdYk = 0;
+    int icdYm = 0;
+    for (int i = 0; i < icdGen.size(); ++i) {
+        if (icdGen.at(i).table == QLatin1String("RTANALOG")) {
+            icdYc = icdGen.at(i).rows.size();
+        } else if (icdGen.at(i).table == QLatin1String("RTDIGITAL")) {
+            icdYx = icdGen.at(i).rows.size();
+        } else if (icdGen.at(i).table == QLatin1String("RTCONTROL")) {
+            icdYk = icdGen.at(i).rows.size();
+        } else if (icdGen.at(i).table == QLatin1String("RTPOWER")) {
+            icdYm = icdGen.at(i).rows.size();
+        }
+    }
+    expect(icdYc == 1 && icdYx == 1 && icdYk == 1 && icdYm == 1,
+           QStringLiteral("ICD 模板生成 1 遥测 1 遥信 1 遥控 1 遥脉"));
+    const int icdRow = app->store()->findRow(QStringLiteral("CFGUNITMODEL"),
+                                             QStringLiteral("UNITMODELID"), icdModelId);
+    if (icdRow >= 0) {
+        app->store()->removeRow(QStringLiteral("CFGUNITMODEL"), icdRow, &error);
+    }
 }
 
 /* 空格分开的一串词。 */
@@ -621,6 +733,69 @@ void checkNetworkConfig(StudioApp *app, StudioWindow *window) {
                view->model()->index(0, 5).data(Qt::DisplayRole).toString() == QStringLiteral("服务器") &&
                view->model()->index(0, 9).data(Qt::DisplayRole).toString() == QStringLiteral("未配置"),
            QStringLiteral("网络配置表翻译厂站名、类型与未配置状态"));
+
+    /* 厂站配置下：二次设备配置节点打开 24 列总览表，间隔配置下不再重复挂载二次装置，间隔页也无装置页签。 */
+    QTreeWidgetItem *sites = nav->tree()->topLevelItem(2);
+    expect(sites != nullptr && sites->childCount() >= 1, QStringLiteral("「厂站配置」下有厂站"));
+    if (sites != nullptr && sites->childCount() >= 1) {
+        QTreeWidgetItem *site = sites->child(0);
+        expect(site->childCount() == 2, QStringLiteral("厂站下有「二次设备配置」和「间隔配置」两支"));
+        if (site->childCount() == 2) {
+            QTreeWidgetItem *unitsBranch = site->child(0);
+            QTreeWidgetItem *baysBranch = site->child(1);
+            expect(NavigatorTree::pageKeyOf(unitsBranch) == QLatin1String("db.units:1") &&
+                       unitsBranch->childCount() == app->store()->rowCount(QStringLiteral("RTUNITINFO")),
+                   QStringLiteral("「二次设备配置」节点打开总览页并列出本站全部装置"));
+            bool bayHasNoUnits = baysBranch->childCount() > 0;
+            for (int i = 0; i < baysBranch->childCount(); ++i) {
+                bayHasNoUnits = bayHasNoUnits && (baysBranch->child(i)->childCount() == 0);
+            }
+            expect(bayHasNoUnits, QStringLiteral("「间隔配置」下各间隔不再重复列二次装置"));
+        }
+    }
+
+    RecordPage *bayPage = qobject_cast<RecordPage *>(window->openPage(QStringLiteral("db.bay:1")));
+    expect(bayPage != nullptr && bayPage->tabs()->count() == 2 &&
+               bayPage->tabs()->tabText(0) == QStringLiteral("间隔参数") &&
+               bayPage->tabs()->tabText(1) == QStringLiteral("一次设备"),
+           QStringLiteral("间隔页只保留「间隔参数」和「一次设备」，不再显示「间隔内装置」"));
+
+    ConfigPage *unitsPage = window->openPage(QStringLiteral("db.units:1"));
+    expect(unitsPage != nullptr && unitsPage->pageTitle() == QStringLiteral("二次设备配置"),
+           QStringLiteral("打开二次设备配置总览页"));
+    if (unitsPage != nullptr) {
+        expect(unitsPage->pageToolBars().size() == 1, QStringLiteral("二次设备总览页有工具条"));
+        checkIconBar(unitsPage->pageToolBars().value(0), QStringLiteral("二次设备工具条"));
+        QTableView *unitsView = unitsPage->findChild<QTableView *>(QStringLiteral("grid.RTUNITINFO"));
+        expect(unitsView != nullptr && unitsView->model() != nullptr, QStringLiteral("二次设备总览页有装置表"));
+        if (unitsView != nullptr && unitsView->model() != nullptr) {
+            const QStringList unitHeaders = headerNames(unitsView->model(), Qt::DisplayRole);
+            expect(unitHeaders == words("单元名称 单元ID 单元逻辑名称 单元逻辑ID IEDName 逻辑节点 "
+                                        "单元模板 所属间隔 主从状态遥信 AB网互为备用 "
+                                        "A网IP A网端口 B网IP B网端口 C网IP C网端口 "
+                                        "通讯规约 通讯地址 A网通道状态 B网通道状态 C网通道状态 "
+                                        "A网使用遥信 B网使用遥信 C网使用遥信"),
+                   QStringLiteral("二次设备总览表 24 列标题正确：") + unitHeaders.join(QLatin1Char(' ')));
+            expect(headerNames(unitsView->model(), Qt::ToolTipRole) == unitListColumns(),
+                   QStringLiteral("二次设备总览表 24 列映射列正确"));
+            expect(unitsView->verticalHeader()->isVisible() &&
+                       !unitsView->horizontalHeader()->stretchLastSection(),
+                   QStringLiteral("二次设备总览表显示行号且列宽按内容展开"));
+            expect(unitsView->model()->rowCount() == app->store()->rowCount(QStringLiteral("RTUNITINFO")) &&
+                       unitsView->model()->index(0, 5).data(Qt::DisplayRole).toString() == QStringLiteral("服务器") &&
+                       unitsView->model()->index(0, 6).data(Qt::DisplayRole).toString() == syntheticModelName() &&
+                       unitsView->model()->index(0, 7).data(Qt::DisplayRole).toString() == QStringLiteral("110kV 出线") &&
+                       unitsView->model()->index(0, 9).data(Qt::DisplayRole).toString() == QStringLiteral("否") &&
+                       unitsView->model()->index(0, 16).data(Qt::DisplayRole).toString() == QStringLiteral("未配置") &&
+                       unitsView->model()->index(0, 18).data(Qt::DisplayRole).toString() == QStringLiteral("未配置"),
+                   QStringLiteral("二次设备总览表翻译逻辑节点、模板、间隔、双网、规约与通道遥信"));
+            emit unitsView->doubleClicked(unitsView->model()->index(0, 0));
+            settle();
+            expect(window->currentPage() != nullptr &&
+                       window->currentPage()->pageKey() == QLatin1String("db.unit:1"),
+                   QStringLiteral("双击二次设备总览表一行打开对应装置页"));
+        }
+    }
 }
 
 /* 二次设备模板配置：模板列表只列四列；模板页按种类分页签，每页只列这个模板的点。 */

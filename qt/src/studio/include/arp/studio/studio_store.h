@@ -3,6 +3,7 @@
 
 #include "arp/operate/online_modify.h"
 
+#include <QByteArray>
 #include <QHash>
 #include <QObject>
 #include <QString>
@@ -77,11 +78,23 @@ public:
     bool appendFixture(const QString &table, const RecordRow &input, QString *error);
     void setFixtureModelPoints(const QString &modelName, const QVector<RecordRow> &rows);
 
-    /* 读一个二次设备模板的点表：表名就是模板名。没有接库时读合成数据。 */
+    /* 读一个二次设备模板的点表：优先读同名点表；接库但表不存在时按 CFGUNITMODEL.ICDFILE 回退解析。 */
     bool loadModelPoints(const QString &modelName, QVector<RecordRow> *rows,
                          QString *error) const;
     /* 整表替换一个模板的点表。接库时这张表必须已经在库里：按规定不建表，没有就报错。 */
     bool saveModelPoints(const QString &modelName, const QVector<RecordRow> &rows, QString *error);
+    /* 保存 ICD/CID 导入的 61850 数据：写 CFGUNITMODEL.ICDFILE、LDTABLE61850、VARASSOCTABLE61850，
+     * 若同名点表已存在则一并更新；不新建表。 */
+    struct IcdVarRecord {
+        int appDataType;
+        QString mmsVarName;
+        int mmsDataType;
+        QString dataSetName;
+        QString mmsLevel;
+    };
+    bool saveModelIcd(const QString &modelId, const QString &modelName, const QByteArray &icdBytes,
+                      const QStringList &logicalDevices, const QVector<IcdVarRecord> &varAssocs,
+                      const QVector<RecordRow> &points, QString *error);
 
     /* 一次保存：开事务；批量里的改动攒着，最外层 endBatch 时一次记版本、提交，并只通知一次界面。
      * 批量里有一步失败，endBatch 整次回滚、重读缓存，返回假，error 是第一步失败的原因。
@@ -109,6 +122,9 @@ private:
     bool doRemove(const QString &table, int index, QString *error);
     bool doSaveModelPoints(const QString &modelName, const QVector<RecordRow> &rows,
                            QString *error);
+    bool doSaveModelIcd(const QString &modelId, const QString &modelName, const QByteArray &icdBytes,
+                        const QStringList &logicalDevices, const QVector<IcdVarRecord> &varAssocs,
+                        const QVector<RecordRow> &points, QString *error);
     void notifyChanged();
     bool loadTables(QHash<QString, QVector<RecordRow> > *loaded, QString *error) const;
     bool dbInsert(const QString &table, const RecordRow &values, QString *error);
