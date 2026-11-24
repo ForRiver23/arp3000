@@ -17,6 +17,8 @@ class ModbusTcpFrontDriver;
 
 // Modbus TCP 主站端口。按 POLLINGINTV 轮询点表：遥信读离散输入，遥测读保持寄存器，逐点一条请求。
 // 响应里带着请求时记下的信号号，直接写实时库。
+// 应答由 PortChannel::applyModbusRead 写库：遥信只在变了时入队；异常应答、格式不对的应答只置该点无效、
+// 接着轮询下一个点；应答超时与重发次数取 PortConfig.timeout（用户 2026-11-23「修modebus」）。
 // 遥控只有执行一步：写单线圈或写单寄存器。选择和撤销在 Modbus 上没有对应动作，直接回报成功。
 class ModbusTcpPortChannel : public PortChannel {
     Q_OBJECT

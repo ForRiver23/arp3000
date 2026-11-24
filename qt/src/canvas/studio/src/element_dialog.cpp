@@ -7,6 +7,7 @@
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/table_style.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
 #include "arp/symbols/symbol_kind_info.h"
@@ -21,6 +22,7 @@
 #include "equip_picker.h"
 #include "signal_picker.h"
 #include "store_point_catalog.h"
+#include "table_config_panel.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -237,6 +239,7 @@ ElementDialog::ElementDialog(SceneEditor *editor, EditorScene *scene, StorePoint
       m_loading(true),
       m_tabs(nullptr),
       m_chart(nullptr),
+      m_table(nullptr),
       m_applyButton(nullptr),
       m_name(nullptr),
       m_site(nullptr),
@@ -305,6 +308,8 @@ QTabWidget *ElementDialog::tabs() const { return m_tabs; }
 
 ChartConfigPanel *ElementDialog::chartPanel() const { return m_chart; }
 
+TableConfigPanel *ElementDialog::tablePanel() const { return m_table; }
+
 void ElementDialog::load() {
     CanvasSceneData &data = m_scene->document()->sceneData();
     const CanvasElement *element = data.findElement(m_id);
@@ -346,6 +351,11 @@ void ElementDialog::build() {
             m_chart->setChartStyle(chartStyleOf(m_element));
             m_chart->setEnabled(m_editable);
             page = m_chart;
+        } else if (tab == PropertyTab::Table) {
+            m_table = new TableConfigPanel(m_context->store(), m_catalog);
+            m_table->setTableStyle(tableStyleOf(m_element));
+            m_table->setEnabled(m_editable);
+            page = m_table;
         } else {
             page = buildDecisionTab(tab);
         }
@@ -1411,6 +1421,12 @@ bool ElementDialog::link(LinkSlot slot, PointTableKind kind, qint64 signalId, QS
     if (slot == LinkSlot::Primary) {
         m_binding = binding;
         m_hasBinding = true;
+        // 光字牌、信号灯、压板、投入退出：选了遥信，名称跟着换成信号描述，与拖到画面上一样
+        // （用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」），确定前还可以改。
+        if (m_name != nullptr && takesSignalDescription(m_element.graId) &&
+            !binding.signalName.isEmpty()) {
+            m_name->setText(binding.signalName);
+        }
     } else if (slot == LinkSlot::Hide) {
         m_element.hideLink = binding;
     } else {
@@ -1631,6 +1647,9 @@ void ElementDialog::collect() {
         m_element.chart.kind = chartKindOf(m_element);
         m_element.chart.style = m_chart->chartStyle();
     }
+    if (m_table != nullptr) {
+        m_element.table = m_table->tableStyle();
+    }
     if (m_name != nullptr) {
         m_element.label = m_name->text().trimmed();
     }
@@ -1711,7 +1730,17 @@ bool ElementDialog::apply() {
     collect();
     CanvasElement after = m_element;
     if (m_width != nullptr) {
-        const QSizeF size(m_width->value(), m_height->value());
+        QSizeF size(m_width->value(), m_height->value());
+        // 信号表格改了行数、没改高度时，按原来的行高跟着加高或减矮（用户 2026-11-23），字不缩放。
+        const CanvasElement *before = m_scene->document()->sceneData().findElement(m_id);
+        if (m_table != nullptr && before != nullptr &&
+            std::fabs(size.height() - m_size.height()) <= 0.005) {
+            const int oldRows = tableStyleOf(*before).rowCount;
+            const int newRows = after.table.rowCount;
+            if (oldRows != newRows && oldRows > 0) {
+                size.setHeight(qRound(m_size.height() / (oldRows + 1) * (newRows + 1)));
+            }
+        }
         if (std::fabs(size.width() - m_size.width()) > 0.005 ||
             std::fabs(size.height() - m_size.height()) > 0.005) {
             resizeElement(&after, m_baseSize, m_size, size);

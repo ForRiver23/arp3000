@@ -28,13 +28,14 @@
 
 ## 对应的表
 
-`src/schema_tables.inc` 的 30 张表，列名、类型、非空、缺省值逐列抄自 `db/ghlxagc-scada/source/oracle_structure.sql`：
+`src/schema_tables.inc` 的 34 张表，列名、类型、非空、缺省值逐列抄自 `db/ghlxagc-scada/source/oracle_structure.sql`：
 
 - 数据库组态：`CFGSITE` `CFGBAY` `CFGEQUIP` `RTUNITINFO` `RTANALOG` `RTDIGITAL` `RTCONTROL` `RTPOWER` `ARPSET` `CFGUNITMODEL`（模板点表以 `UNITMODELNAME` 为表名）`SYSINFOTABLE` `WFHOSTCFG` `CFGWFSYSPARAM` `RTNODEINFO`
 - 通讯组态：`CFGCOMMPORT` `PROTOCOLS` `CFGHOST` `CFGDIAODU` `CFGDIAODUSIG`
 - 程序化操作：`SEQCTRLTICKET` `SEQCTRLTICKETITEM` `SEQDEVSTATUSGROUP` `SEQDEVSTATUS`
 - 系统维护：`CFGSYSUSER` `CFGSYSUSERGROUP` `STDUSERGROUPAUTHORITY`
 - 图形组态的导航：`SCENEFILEINFO` `STDEQUIPTYPE` `SYMBOLFILEINFO` `SYMBOLGRPINFO`（画面内容 `PICFILEINFO` 由 `arp_canvas_studio` 直接读写，不进缓存）
+- 画面关联用的量纲：`STDVALUNIT`（遥测拖进信号表格时按 `RTANALOG.SIGUNITNAMEID` 带出单位，用户 2026-11-23；只读，组态里不改）
 
 写库一律绑定参数。BLOB 列和 `CFGSYSUSER.PASSWORD` 不写回。删除前在缓存里查引用（不建外键）。
 一次保存（`beginBatch` 到 `endBatch`，或批量以外的单次增删改）是一个 arp_db 事务，结束时经在线修改统一入口

@@ -173,6 +173,7 @@ NodeGraphicsItem::NodeGraphicsItem(const QString &elementId, const QString &labe
       nameLabel_(0),
       chart_(false),
       chartEndMs_(0),
+      table_(false),
       animAngle_(0.0) {
     info_ = symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId_));
     terminals_ = info_.terminals;
@@ -199,7 +200,7 @@ void NodeGraphicsItem::attachNameLabel(NameLabelItem *label) { nameLabel_ = labe
 QRectF NodeGraphicsItem::symbolRect() const
 {
     // 未知 GRAID 不画图形，只保留名称，尺寸取默认的 48 方块，便于选中。
-    if (chart_) {
+    if (chart_ || table_) {
         return QRectF(QPointF(0.0, 0.0), chartFrame_);
     }
     QSizeF size = info_.kind == symbols::SymbolKindNone ? QSizeF(48.0, 48.0) : info_.size;
@@ -292,6 +293,24 @@ void NodeGraphicsItem::setChart(const ChartStyle &style, const QSizeF &frame) {
     chart_ = true;
     chartStyle_ = style;
     chartFrame_ = frame;
+    update();
+}
+
+void NodeGraphicsItem::setTable(const TableStyle &style, const AnalogTextFormat &format,
+                                const QSizeF &frame) {
+    prepareGeometryChange();
+    table_ = true;
+    tableStyle_ = style;
+    tableFormat_ = format;
+    chartFrame_ = frame;
+    update();
+}
+
+void NodeGraphicsItem::setTableStyle(const TableStyle &style) {
+    if (!table_ || tableStyle_ == style) {
+        return;
+    }
+    tableStyle_ = style;
     update();
 }
 
@@ -460,6 +479,21 @@ void NodeGraphicsItem::paintRuntime(QPainter *painter)
                                        look);
         return;
     }
+    if (table_) {
+        // 信号表格：各行的值来自刷新器（DisplayState 的 rowTexts、rowLamps）；
+        // 还没收到时按没数据画 --。
+        QList<TableRowValue> values;
+        for (int r = 0; r < tableStyle_.rows.size(); ++r) {
+            TableRowValue value;
+            if (hasDisplay_ && r < display_.rowTexts.size()) {
+                value.text = display_.rowTexts.at(r);
+                value.lamp = r < display_.rowLamps.size() ? display_.rowLamps.at(r) : TableLampNone;
+            }
+            values.append(value);
+        }
+        paintSignalTable(painter, body, tableStyle_, values, true, false);
+        return;
+    }
     if (chart_) {
         // 实时曲线横轴按时刻写，右端是最近一次取样；还没取到样时是现在。
         const bool clock = chartStyle_.curveType == 0;
@@ -571,12 +605,17 @@ void NodeGraphicsItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *
         // 编辑时画示意数据，看得出标题、图例、刻度和各条线的颜色、样式。
         paintChart(painter, body, chartStyle_, sampleChartSeries(chartStyle_), 0);
     }
+    if (table_) {
+        // 编辑时画示意值（用户 2026-11-23），第一个空行提示拖入信号。
+        paintSignalTable(painter, body, tableStyle_, sampleTableValues(tableStyle_, tableFormat_),
+                         look_.onDark, true);
+    }
     // 编辑时有分合位置的图元按「分」画（绿），与图元库一致；外面给了状态时按给的画。
     const symbols::SymbolKind kind = static_cast<symbols::SymbolKind>(graId_);
     const symbols::SymbolState state = symbolState_ == symbols::SymbolState::Normal
                                            ? symbols::SymbolKindTable::editState(kind)
                                            : symbolState_;
-    if (!chart_) {
+    if (!chart_ && !table_) {
         symbols::SymbolRenderer::paint(painter, kind, state, body, look_);
     }
 
@@ -619,7 +658,8 @@ QVariant NodeGraphicsItem::itemChange(GraphicsItemChange change, const QVariant 
         // 名称标注跟着图元：旋转缩放后重新摆，显隐、透明度、层次、能否拖动和选中都随图元。
         switch (change) {
             case ItemTransformHasChanged:
-                nameLabel_->follow();
+                // 光字牌的字写在牌面里，牌子缩放后要重新量（name_label_item.cpp）。
+                nameLabel_->refresh();
                 break;
             case ItemVisibleHasChanged:
                 nameLabel_->setVisible(isVisible());
@@ -837,6 +877,13 @@ NodeGraphicsItem *WiringScene::addNode(const CanvasElement &element) {
                        QSizeF(element.width > 0.0 ? element.width : base.width(),
                               element.height > 0.0 ? element.height : base.height()));
     }
+    if (isSignalTable(element.graId)) {
+        // 信号表格同曲线元件：按画面上的宽高画，不缩放字。
+        const QSizeF base = node->symbolRect().size();
+        node->setTable(tableStyleFor(element), analogTextFormatOf(element.style),
+                       QSizeF(element.width > 0.0 ? element.width : base.width(),
+                              element.height > 0.0 ? element.height : base.height()));
+    }
     node->setTransform(elementTransform(element, node->symbolRect()));
     node->setOpacity(qBound(0, element.opacity, 100) / 100.0);
     node->setToolTip(toolTipFor(element));
@@ -950,6 +997,35 @@ void WiringScene::unindexNode(NodeGraphicsItem *node) {
 void WiringScene::setPointNames(PointTableKind kind, const QHash<qint64, QString> &names) {
     pointNames_.insert(static_cast<int>(kind), names);
     refreshToolTips();
+    refreshTables();
+}
+
+void WiringScene::setAnalogUnits(const QHash<qint64, QString> &units) {
+    analogUnits_ = units;
+    refreshTables();
+}
+
+TableStyle WiringScene::tableStyleFor(const CanvasElement &element) const {
+    TableStyle style = tableStyleOf(element);
+    fillTableBlanks(&style, pointNames_.value(static_cast<int>(tablePointKind(style.type))),
+                    analogUnits_);
+    return style;
+}
+
+void WiringScene::refreshTables() {
+    if (document_ == 0) {
+        return;
+    }
+    const QList<CanvasElement> &elements = document_->sceneData().elements();
+    for (int i = 0; i < elements.size(); ++i) {
+        if (!isSignalTable(elements.at(i).graId)) {
+            continue;
+        }
+        NodeGraphicsItem *node = findNode(elements.at(i).id);
+        if (node != 0) {
+            node->setTableStyle(tableStyleFor(elements.at(i)));
+        }
+    }
 }
 
 QString WiringScene::pointName(PointTableKind kind, qint64 signalId,

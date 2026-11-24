@@ -7,6 +7,7 @@
 #include "arp/canvas/name_label_item.h"
 #include "arp/canvas/scene_association.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/table_style.h"
 #include "arp/studio/drag_mime.h"
 #include "arp/studio/studio_context.h"
 #include "arp/studio/studio_store.h"
@@ -62,6 +63,11 @@ QString trPage(const char *text) {
     return QCoreApplication::translate("arp::canvas::PicturePage", text);
 }
 
+bool isTableElement(const CanvasSceneData &data, const QString &id) {
+    const CanvasElement *element = data.findElement(id);
+    return element != nullptr && isSignalTable(element->graId);
+}
+
 bool isDualNetElement(const CanvasSceneData &data, const QString &id) {
     for (int i = 0; i < data.elements().size(); ++i) {
         if (data.elements().at(i).id == id) {
@@ -106,9 +112,44 @@ void applyKindDefaults(CanvasElement *element) {
             element->style.valueFormat = QStringLiteral("####");
             element->fullScale = 1200.0;
             break;
+        // 遥测表格的实时值缺省两位小数（用户 2026-11-23），属性窗里可改。
+        case symbols::SymbolKindTelemetryTable:
+            element->style.valueFormat = QStringLiteral("##.##");
+            break;
         default:
             break;
     }
+}
+
+/* 图元库的缺省尺寸按 1920×1080 的画面定。画面属性里配了长、宽时，新放的图元按画面相对这个基准的
+ * 比例放大或缩小（取长、宽两个比例里小的那个，图元不变形）；只配了一边按那一边；都没配为 1。
+ * 按 0.05 取整，限在 0.5～4 倍（用户 2026-11-23「元件要按背景配置尺寸自动优化显示尺寸」）。 */
+qreal pictureSymbolScale(const CanvasPictureProps &props) {
+    const qreal kBaseWidth = 1920.0;
+    const qreal kBaseHeight = 1080.0;
+    qreal factor = 1.0;
+    if (props.width > 0.0 && props.height > 0.0) {
+        factor = qMin(props.width / kBaseWidth, props.height / kBaseHeight);
+    } else if (props.width > 0.0) {
+        factor = props.width / kBaseWidth;
+    } else if (props.height > 0.0) {
+        factor = props.height / kBaseHeight;
+    }
+    factor = qBound<qreal>(0.5, factor, 4.0);
+    return qRound(factor * 20.0) / 20.0;
+}
+
+/* 按画面比例给新放的图元定宽高（宽高为 0 时运行画面和编辑画面都取图元库尺寸，不缩放）。 */
+void applyPictureScale(CanvasElement *element, const symbols::SymbolKindInfo &info, qreal factor) {
+    if (qFuzzyCompare(factor, 1.0) || info.kind == symbols::SymbolKindNone) {
+        return;
+    }
+    QSizeF body = info.size;
+    if (element->length > 0.0 && body.width() >= 2.0 * body.height()) {
+        body.setWidth(element->length);
+    }
+    element->width = qRound(body.width() * factor);
+    element->height = qRound(body.height() * factor);
 }
 
 /* 从图元库放上来时带图元名的：母线、断路器、隔离开关（含手车、横向）和新能源；其余空着。 */
@@ -121,18 +162,10 @@ bool carriesDefaultName(qint64 graId) {
     return symbols::SymbolKindTable::info(static_cast<symbols::SymbolKind>(graId)).grpId == symbols::kGrpNewEnergy;
 }
 
-/* 拖信号上去时描述跟着写成信号名的图元：光字牌、信号灯、软压板、硬压板、投入退出。 */
-bool takesSignalDescription(const CanvasSceneData &data, const QString &elementId) {
-    for (int i = 0; i < data.elements().size(); ++i) {
-        if (data.elements().at(i).id != elementId) {
-            continue;
-        }
-        const qint64 graId = data.elements().at(i).graId;
-        return graId == symbols::SymbolKindAnnunciatorPanel || graId == symbols::SymbolKindSignalLamp ||
-               graId == symbols::SymbolKindSoftStrap || graId == symbols::SymbolKindHardStrap ||
-               graId == symbols::SymbolKindInOut;
-    }
-    return false;
+/* 拖信号上去时描述跟着写成信号名的图元（scene_association.h 的 takesSignalDescription）。 */
+bool elementTakesDescription(const CanvasSceneData &data, const QString &elementId) {
+    const CanvasElement *element = data.findElement(elementId);
+    return element != nullptr && takesSignalDescription(element->graId);
 }
 
 /* 右键「文字样式…」：字体、字号、粗体、斜体、下划线、文字颜色，确定后返回 true。 */
@@ -284,8 +317,11 @@ PicturePage::PicturePage(qint64 picId, arp::studio::StudioContext *context, QWid
     connect(m_editor->undoStack(), &QUndoStack::cleanChanged, this,
             [this](bool clean) { emit modifiedChanged(!clean); });
     // 库里设备的电压等级改了（或重新接库），按新的电压重新识别。
-    connect(context->store(), &arp::studio::StudioStore::changed, this,
-            [this]() { refreshVoltages(); });
+    connect(context->store(), &arp::studio::StudioStore::changed, this, [this]() {
+        refreshVoltages();
+        refreshPointNames();
+    });
+    refreshPointNames();
     connect(m_scene, &EditorScene::selectionIdsChanged, this, &PicturePage::onSelectionChanged);
     connect(m_scene, &EditorScene::contextMenuRequested, this, &PicturePage::onContextMenu);
     connect(m_scene, &EditorScene::elementDoubleClicked, this,
@@ -902,6 +938,7 @@ QString PicturePage::insertSymbol(qint64 graId, const QString &label, const QPoi
         element.voltageKv = voltageKv;
     }
     applyKindDefaults(&element);
+    applyPictureScale(&element, info, pictureSymbolScale(m_document.sceneData().props()));
     const QPointF at = m_scene->snap(scenePos);
     element.x = at.x();
     element.y = at.y();
@@ -999,6 +1036,9 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     binding.signalName = m_catalog->signalName(kind, binding.signalId);
     m_catalog->lookupBindingMeta(kind, binding.signalId, &binding.equipId, &binding.pointId, &binding.unitId,
                                  &binding.unitModelId);
+    if (!targetId.isEmpty() && isTableElement(m_document.sceneData(), targetId)) {
+        return dropOnTable(targetId, kind, binding.signalId, binding.signalName);
+    }
     if (!targetId.isEmpty() && isDualNetElement(m_document.sceneData(), targetId)) {
         return dropOnDualNet(targetId, kind, binding.signalId, binding.signalName);
     }
@@ -1033,7 +1073,7 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     binding.elementId = element;
     QString reason;
     // 拖到光字牌、信号灯、压板、投入退出上：关联的同时把描述写成信号名，合成一条撤销记录。
-    const bool describe = !targetId.isEmpty() && takesSignalDescription(m_document.sceneData(), targetId);
+    const bool describe = !targetId.isEmpty() && elementTakesDescription(m_document.sceneData(), targetId);
     if (describe) {
         m_editor->undoStack()->beginMacro(trPage("关联信号"));
     }
@@ -1065,6 +1105,46 @@ bool PicturePage::dropData(const QString &mimeType, const QByteArray &data, cons
     m_context->report(arp::studio::MessageLevel::Info, moduleName(),
                       trPage("图元 %1 关联到 %2").arg(element, binding.signalName), pageKey(), element);
     return true;
+}
+
+/* 信号拖到信号表格上（用户 2026-11-23「按拖动到表格上顺序显示」）：排到下一个空行；
+ * 遥测表格只接遥测、遥信表格只接遥信；已在表里的不重复排；行排满了拒绝并在状态栏说明
+ * （不自动加行，行数在属性窗里改）。 */
+bool PicturePage::dropOnTable(const QString &elementId, PointTableKind kind, qint64 signalId,
+                              const QString &signalName) {
+    const CanvasElement *target = m_document.sceneData().findElement(elementId);
+    if (target == nullptr) {
+        return false;
+    }
+    TableStyle style = tableStyleOf(*target);
+    const QString unit =
+        kind == PointTableKind::RtAnalog ? m_catalog->analogUnit(signalId) : QString();
+    const TableDropResult result = appendTableSignal(&style, kind, signalId, signalName, unit);
+    if (result != TableDropResult::Added) {
+        m_context->report(arp::studio::MessageLevel::Warning, moduleName(),
+                          trPage("%1 不能放进表格 %2：%3")
+                              .arg(signalName, elementId, tableDropMessage(result, style.type)),
+                          pageKey(), elementId);
+        return false;
+    }
+    const bool changed =
+        m_editor->edit(trPage("表格加入信号"), [elementId, style](CanvasSceneData &d) -> int {
+            CanvasElement *element = d.findElement(elementId);
+            if (element == nullptr) {
+                return 0;
+            }
+            element->table = style;
+            return 1;
+        });
+    if (changed) {
+        m_context->report(arp::studio::MessageLevel::Info, moduleName(),
+                          trPage("表格 %1 第 %2 行显示 %3")
+                              .arg(elementId)
+                              .arg(style.rows.size())
+                              .arg(signalName),
+                          pageKey(), elementId);
+    }
+    return changed;
 }
 
 /* 遥信拖到双网元件上（用户 2026-11-17）：A网没关联时关联 A网，否则关联 B网；别的点拒绝。 */
@@ -1204,6 +1284,15 @@ int PicturePage::refreshVoltages() {
             .arg(count),
         pageKey());
     return count;
+}
+
+/* 点表的信号描述和遥测单位交给画面：信号表格里描述、单位留空的行（老画面、拖入时点表还没填的）
+ * 编辑和预览时都按点表显示（用户 2026-11-23「信号描述与单位都应该从拖动数据关联时自动填入」）。 */
+void PicturePage::refreshPointNames() {
+    const RuntimeCatalog catalog = m_catalog->runtimeCatalog();
+    m_scene->setPointNames(PointTableKind::RtDigital, catalog.digitalNames);
+    m_scene->setPointNames(PointTableKind::RtAnalog, catalog.analogNames);
+    m_scene->setAnalogUnits(catalog.analogUnits);
 }
 
 void PicturePage::focusObject(const QString &objectKey) {

@@ -2,7 +2,8 @@
 // 期望字节按各规约的帧格式手算（Modbus CRC 用独立实现算好写成常量），不经本仓库的编码器生成。
 // 覆盖：一次交来的字节超过旧的缓冲上限（103、RTU 512 字节，TCP 1024 字节，CAN 64 字节）时有效帧不丢；
 // 一次交来的帧超过 32 个时一个不丢；垃圾字节后重新同步；半帧逐字节到达；
-// Modbus TCP 的 MBAP 协议标识不为 0 的帧不当成应答。全部通过返回 0。
+// Modbus TCP 的 MBAP 协议标识不为 0 的帧不当成应答；事务号对上、PDU 不对（字节数 0）的应答和异常应答
+// 结束本请求、带回信号号，事务号对不上的旧应答不结束本请求（用户 2026-11-23「修modebus」）。全部通过返回 0。
 
 #include "arp/core/cli.h"
 #include "arp/protocol/can_session.h"
@@ -166,6 +167,58 @@ void testModbusTcp()
     CHECK(good == 1);
 }
 
+// Modbus TCP 读 1 个保持寄存器（信号 510，地址 10）后收到的应答 PDU 为 tail（MBAP 按手写），返回取出的消息。
+bool tcpReplyAfterStale(const char* mbapAndPdu, ModbusMessage* out, bool* stillWaiting)
+{
+    ModbusTcpSession session(nameOf("Modbus TCP"));
+    session.setCommPort(openPort());
+    ModbusRequest request;
+    if (ModbusRtuSession::bindRead(ModbusRtuSession::analogPoint(10, 510),
+                                   ModbusReadHoldingRegisters, 1, 1, &request)
+        != SessionOk) {
+        return false;
+    }
+    QByteArray sent;
+    if (session.sendRequest(request, 0, &sent) != SessionOk) {
+        return false;
+    }
+    // 先来一帧事务号不同的旧应答（字节数 0）：不结束本请求。
+    QByteArray staleTid = sent.left(2);
+    staleTid[1] = static_cast<char>(staleTid.at(1) + 1);
+    session.feed(staleTid + hex("00 00 00 03 01 03 00"));
+    ModbusMessage message;
+    bool staleSeen = false;
+    while (session.takeMessage(&message)) {
+        staleSeen = staleSeen || message.error == SessionTransactionMismatch;
+    }
+    if (!staleSeen || !session.hasOutstanding()) {
+        return false;
+    }
+    session.feed(sent.left(2) + hex(mbapAndPdu));
+    *stillWaiting = session.hasOutstanding();
+    return session.takeMessage(out);
+}
+
+void testModbusTcpBadReply()
+{
+    ModbusMessage message;
+    bool waiting = true;
+    CHECK(tcpReplyAfterStale("00 00 00 03 01 03 00", &message, &waiting));
+    CHECK(!waiting);
+    CHECK(message.error != SessionOk);
+    CHECK(message.signalId == 510);
+    CHECK(message.function == ModbusReadHoldingRegisters);
+    CHECK(message.channel == 10);
+
+    waiting = true;
+    CHECK(tcpReplyAfterStale("00 00 00 03 01 83 02", &message, &waiting));
+    CHECK(!waiting);
+    CHECK(message.error == SessionOk);
+    CHECK(message.exception);
+    CHECK(message.exceptionCode == 2);
+    CHECK(message.signalId == 510);
+}
+
 void testIec103()
 {
     // 600 字节 0x00 垃圾后面跟一个固定帧：控制域 0B、链路地址 01、校验 0C。
@@ -246,6 +299,7 @@ int main(int argc, char* argv[])
     }
     testModbusRtu();
     testModbusTcp();
+    testModbusTcpBadReply();
     testIec103();
     testCan();
     if (g_fails != 0) {

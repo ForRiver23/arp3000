@@ -23,6 +23,12 @@ QFont nameLabelFont(const NameLabel &label, bool bus);
 QColor nameLabelColor(const NameLabel &label, bool onDark);
 /* 名称框的大小：按字体量出的整段字（可以多行）。 */
 QSizeF nameLabelSize(const QString &text, const QFont &font);
+/* 光字牌牌面里写字的区域（body 是牌子的外框）：去掉边框再留一点边。 */
+QRectF annunciatorTextRect(const QRectF &body);
+/* 光字牌上的字号：从 base 往下减，直到 text 在 box 里折行后放得下，最小 9 像素。 */
+QFont fitAnnunciatorFont(const QString &text, const QFont &base, const QSizeF &box);
+/* 最小字号也放不下时末尾省略。 */
+QString elideAnnunciatorText(const QString &text, const QFont &font, const QSizeF &box);
 /* 运行画面上不画名称：设成隐藏的，以及没挪过位置的避雷器（与参考画面一致，免得挤在分支旁）。 */
 bool nameLabelHidden(const NameLabel &label, qint64 graId);
 
@@ -70,7 +76,9 @@ private:
     NameLabelItem &operator=(const NameLabelItem &) = delete;
 
     bool isBus() const;
+    bool onTile() const;
     QString shownText() const;
+    QFont shownFont() const;
     QRectF valueRect() const;
     QPointF autoPosition() const;
     void measure();

@@ -8,6 +8,8 @@
 #include "arp/canvas/sld_binding.h"
 #include "arp/canvas/sld_decision.h"
 #include "arp/canvas/sld_refresher.h"
+#include "arp/canvas/table_painter.h"
+#include "arp/canvas/table_style.h"
 #include "arp/canvas/wiring_scene.h"
 
 #include "arp/realtime/live_data_source.h"
@@ -24,6 +26,7 @@
 #include <QColor>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFontMetricsF>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStringList>
@@ -1340,6 +1343,271 @@ void checkEditOpenColor() {
     }
 }
 
+/* 场景里某个图元在 rect 上画出来的样子（黑底）。 */
+QImage renderNode(WiringScene &scene, const QString &elementId) {
+    NodeGraphicsItem *node = nullptr;
+    const QList<QGraphicsItem *> items = scene.items();
+    for (int k = 0; k < items.size() && node == nullptr; ++k) {
+        NodeGraphicsItem *candidate = dynamic_cast<NodeGraphicsItem *>(items.at(k));
+        if (candidate != nullptr && candidate->elementId() == elementId) {
+            node = candidate;
+        }
+    }
+    if (node == nullptr) {
+        return QImage();
+    }
+    const QRectF rect = node->sceneSymbolRect();
+    QImage image(rect.size().toSize(), QImage::Format_ARGB32);
+    image.fill(Qt::black);
+    QPainter painter(&image);
+    scene.render(&painter, QRectF(QPointF(0.0, 0.0), QSizeF(image.size())), rect);
+    painter.end();
+    return image;
+}
+
+/* 信号表格（用户 2026-11-23「设置一个表格元件用于遥测 遥信显示」）：编成表格绑定（各行的点按行的
+ * 次序），刷新器给每行写值：遥测按显示格式、没数据 --、不可信 ***；遥信写合、分并给灯，灯合红分绿；
+ * 画面上按图元尺寸画出来，灯的颜色看得到。 */
+void checkSignalTables() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement yc;
+    yc.id = QStringLiteral("yc");
+    yc.layerId = data.layers().first().id;
+    yc.graId = arp::symbols::SymbolKindTelemetryTable;
+    yc.style.valueFormat = QStringLiteral("##.##");
+    yc.table = defaultTableStyle(yc.graId);
+    resizeTableRows(&yc.table, 4);
+    appendTableSignal(&yc.table, PointTableKind::RtAnalog, 501, QStringLiteral("1#主变高压侧有功"),
+                      QStringLiteral("MW"));
+    appendTableSignal(&yc.table, PointTableKind::RtAnalog, 502, QStringLiteral("1#主变油温"),
+                      QStringLiteral("℃"));
+    appendTableSignal(&yc.table, PointTableKind::RtAnalog, 503, QStringLiteral("备用"), QString());
+    data.elements().append(yc);
+    CanvasElement yx;
+    yx.id = QStringLiteral("yx");
+    yx.layerId = yc.layerId;
+    yx.graId = arp::symbols::SymbolKindDigitalTable;
+    yx.x = 400.0;
+    yx.table = defaultTableStyle(yx.graId);
+    resizeTableRows(&yx.table, 3);
+    appendTableSignal(&yx.table, PointTableKind::RtDigital, 601, QStringLiteral("101 断路器"),
+                      QString());
+    appendTableSignal(&yx.table, PointTableKind::RtDigital, 602, QStringLiteral("1011 刀闸"),
+                      QString());
+    data.elements().append(yx);
+    const QList<ElementBinding> compiled = compileBindings(data, RuntimeCatalog());
+    expect(compiled.size() == 2 && compiled.at(0).kind == RuntimeKind::Table &&
+               !compiled.at(0).tableDigital &&
+               compiled.at(0).tablePointIds == (QList<qint64>() << 501 << 502 << 503) &&
+               compiled.at(1).kind == RuntimeKind::Table && compiled.at(1).tableDigital &&
+               compiled.at(1).tablePointIds == (QList<qint64>() << 601 << 602),
+           QStringLiteral("信号表格编成表格绑定，各行的点按行的次序"));
+    StubSource source;
+    SldRefresher refresher;
+    refresher.setSource(&source);
+    refresher.setBindings(compiled);
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    QObject::connect(&refresher, &SldRefresher::stateChanged, &scene,
+                     &WiringScene::applyDisplayState);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    source.setAnalog(501, 123.456, 0, now);
+    source.setAnalog(502, 61.0, arp::realtime::kLiveQualityInvalid, now);
+    source.setDigital(601, 1.0, 0, now);
+    source.setDigital(602, 0.0, 0, now);
+    refresher.refreshAt(now);
+    DisplayState state = refresher.stateOf(QStringLiteral("yc"));
+    expect(state.rowTexts == (QStringList() << QStringLiteral("123.46") << QStringLiteral("***")
+                                            << QStringLiteral("--")) &&
+               state.interrupted,
+           QStringLiteral("遥测表格按显示格式写值，不可信 ***，没数据 --：") +
+               state.rowTexts.join(QLatin1Char('|')));
+    state = refresher.stateOf(QStringLiteral("yx"));
+    expect(state.rowLamps == (QList<int>() << TableLampClosed << TableLampOpen) &&
+               state.rowTexts == (QStringList() << QStringLiteral("合") << QStringLiteral("分")) &&
+               !state.interrupted,
+           QStringLiteral("遥信表格合、分给灯：") + state.rowTexts.join(QLatin1Char('|')));
+    expect(refresher.elementsOfPoint(false, 502) == QStringList(QStringLiteral("yc")) &&
+               refresher.elementsOfPoint(true, 602) == QStringList(QStringLiteral("yx")),
+           QStringLiteral("按点定位能找到表格"));
+
+    const QColor red = arp::ui::SymbolColors::closed();
+    const QColor green = arp::ui::SymbolColors::open();
+    QImage image = renderNode(scene, QStringLiteral("yx"));
+    expect(!image.isNull() && image.size() == QSize(360, 216) && pixelsOfHue(image, red) > 40 &&
+               pixelsOfHue(image, green) > 40,
+           QStringLiteral("运行画面上遥信表格按缺省尺寸画，一盏红灯一盏绿灯：红 %1，绿 %2")
+               .arg(pixelsOfHue(image, red))
+               .arg(pixelsOfHue(image, green)));
+    source.setDigital(601, 0.0, 0, now);
+    refresher.refreshAt(now);
+    image = renderNode(scene, QStringLiteral("yx"));
+    expect(pixelsOfHue(image, red) == 0 && pixelsOfHue(image, green) > 80,
+           QStringLiteral("遥信分了以后两盏都是绿灯：红 %1").arg(pixelsOfHue(image, red)));
+    source.setConnected(false);
+    refresher.refreshAt(now);
+    state = refresher.stateOf(QStringLiteral("yx"));
+    expect(state.rowTexts == (QStringList() << QStringLiteral("***") << QStringLiteral("***")) &&
+               state.rowLamps ==
+                   (QList<int>() << TableLampInterrupted << TableLampInterrupted) &&
+               state.interrupted,
+           QStringLiteral("断链时遥信表格各行写 ***，灯画白"));
+    source.setConnected(true);
+
+    // 编辑画面画示意值：遥信合、分交替，红灯绿灯都看得到。
+    WiringScene editing;
+    editing.setDarkCanvas(true);
+    editing.setDocument(&document);
+    image = renderNode(editing, QStringLiteral("yx"));
+    expect(pixelsOfHue(image, red) > 40 && pixelsOfHue(image, green) > 40,
+           QStringLiteral("编辑画面的遥信表格画示意灯：红 %1，绿 %2")
+               .arg(pixelsOfHue(image, red))
+               .arg(pixelsOfHue(image, green)));
+
+    // 改图元尺寸只改格子，字号不变：宽一倍的表格，第一列的格子宽一倍。
+    TableStyle style = tableStyleOf(yc);
+    const QRectF narrow = tableCellRect(QRectF(0, 0, 360, 120), style, 0, 0);
+    const QRectF wide = tableCellRect(QRectF(0, 0, 720, 120), style, 0, 0);
+    expect(qAbs(wide.width() - narrow.width() * 2.0) < 0.01 && qAbs(narrow.height() - 24.0) < 0.01,
+           QStringLiteral("格子按宽度比例和行数分"));
+}
+
+/* 信号表格描述、单位留空的行按点表显示（用户 2026-11-23「信号描述与单位都应该从拖动数据关联时
+ * 自动填入」）：老画面、拖入时点表还没填的行，运行画面拿到点表的描述和单位后照样显示；已填的不动；
+ * 遥信表格不补单位。 */
+void checkTableFallback() {
+    TableStyle style = defaultTableStyle(arp::symbols::SymbolKindTelemetryTable);
+    appendTableSignal(&style, PointTableKind::RtAnalog, 501, QStringLiteral("自己写的描述"),
+                      QStringLiteral("kW"));
+    appendTableSignal(&style, PointTableKind::RtAnalog, 502, QString(), QString());
+    appendTableSignal(&style, PointTableKind::RtAnalog, 503, QString(), QString());
+    QHash<qint64, QString> names;
+    names.insert(501, QStringLiteral("点表描述 501"));
+    names.insert(502, QStringLiteral("1#主变油温"));
+    QHash<qint64, QString> units;
+    units.insert(501, QStringLiteral("MW"));
+    units.insert(502, QStringLiteral("℃"));
+    TableStyle filled = style;
+    fillTableBlanks(&filled, names, units);
+    expect(filled.rows.at(0).name == QStringLiteral("自己写的描述") &&
+               filled.rows.at(0).unit == QStringLiteral("kW") &&
+               filled.rows.at(1).name == QStringLiteral("1#主变油温") &&
+               filled.rows.at(1).unit == QStringLiteral("℃") && filled.rows.at(2).name.isEmpty() &&
+               filled.rows.at(2).unit.isEmpty(),
+           QStringLiteral("留空的描述、单位按点表补，已填的不动，点表没有的仍空"));
+    TableStyle digital = defaultTableStyle(arp::symbols::SymbolKindDigitalTable);
+    appendTableSignal(&digital, PointTableKind::RtDigital, 502, QString(), QString());
+    fillTableBlanks(&digital, names, units);
+    expect(digital.rows.at(0).name == QStringLiteral("1#主变油温") && digital.rows.at(0).unit.isEmpty(),
+           QStringLiteral("遥信表格只补描述，不补单位"));
+
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    CanvasElement table;
+    table.id = QStringLiteral("yc");
+    table.layerId = data.layers().first().id;
+    table.graId = arp::symbols::SymbolKindTelemetryTable;
+    table.table = style;
+    data.elements().append(table);
+    WiringScene scene;
+    scene.setRuntimeLook(true);
+    scene.setDocument(&document);
+    NodeGraphicsItem *node = nodeOf(scene, QStringLiteral("yc"));
+    expect(node != nullptr && node->tableStyle().rows.at(1).name.isEmpty(),
+           QStringLiteral("没给点表时留空的行照样空着"));
+    // 运行程序先装画面、后给运行目录（SldView::setPointNames），给了以后表格跟着补上。
+    scene.setPointNames(PointTableKind::RtAnalog, names);
+    scene.setAnalogUnits(units);
+    node = nodeOf(scene, QStringLiteral("yc"));
+    expect(node != nullptr && node->tableStyle().rows.at(1).name == QStringLiteral("1#主变油温") &&
+               node->tableStyle().rows.at(1).unit == QStringLiteral("℃") &&
+               node->tableStyle().rows.at(0).name == QStringLiteral("自己写的描述"),
+           QStringLiteral("运行画面拿到点表后，留空的行显示点表的描述和单位"));
+    scene.rebuildFromDocument();
+    node = nodeOf(scene, QStringLiteral("yc"));
+    expect(node != nullptr && node->tableStyle().rows.at(1).unit == QStringLiteral("℃"),
+           QStringLiteral("切画面重建后仍按点表补"));
+    expect(document.sceneData().elements().first().table.rows.at(1).name.isEmpty(),
+           QStringLiteral("补的只是显示，画面内容不改"));
+}
+
+/* 光字牌上的字（用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」）：描述写在牌面里，
+ * 折行居中，放不下时缩字号（最小 9 像素），再放不下末尾省略；运行和编辑画面都画得出来。 */
+void checkAnnunciatorText() {
+    CanvasDocument document;
+    CanvasSceneData &data = document.sceneData();
+    data.ensureDefaultLayers();
+    const char *labels[] = {"全站事故总", "1号主变本体重瓦斯动作告警信号", "全站事故总"};
+    const double widths[] = {0.0, 0.0, 160.0};
+    for (int i = 0; i < 3; ++i) {
+        CanvasElement tile;
+        tile.id = QStringLiteral("gzp%1").arg(i);
+        tile.layerId = data.layers().first().id;
+        tile.graId = arp::symbols::SymbolKindAnnunciatorPanel;
+        tile.label = QString::fromUtf8(labels[i]);
+        tile.x = i * 200.0;
+        tile.width = widths[i];
+        tile.height = widths[i] > 0.0 ? 60.0 : 0.0;
+        data.elements().append(tile);
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool runtime = pass == 0;
+        WiringScene scene;
+        scene.setRuntimeLook(runtime);
+        scene.setDarkCanvas(true);
+        scene.setDocument(&document);
+        for (int i = 0; i < 3; ++i) {
+            const QString id = QStringLiteral("gzp%1").arg(i);
+            NodeGraphicsItem *node = nodeOf(scene, id);
+            NameLabelItem *label = scene.nameLabelOf(id);
+            if (node == nullptr || label == nullptr) {
+                expect(false, QStringLiteral("光字牌 %1 有名称标注").arg(id));
+                continue;
+            }
+            const QRectF body = node->sceneSymbolRect();
+            const QRectF text = label->mapRectToScene(label->nameRect());
+            const QFont base = nameLabelFont(label->label(), false);
+            const QFont font = fitAnnunciatorFont(label->text(), base, text.size());
+            const QString shown = elideAnnunciatorText(label->text(), font, text.size());
+            const QRectF used = QFontMetricsF(font).boundingRect(
+                QRectF(QPointF(0.0, 0.0), text.size()), Qt::AlignCenter | Qt::TextWordWrap, shown);
+            expect(body.contains(text) && label->nameShown() && font.pixelSize() >= 9 &&
+                       used.width() <= text.width() + 0.5 && used.height() <= text.height() + 0.5,
+                   QStringLiteral("%1光字牌 %2 的字在牌面里放得下：字号 %3，%4")
+                       .arg(runtime ? QStringLiteral("运行画面") : QStringLiteral("编辑画面"), id)
+                       .arg(font.pixelSize())
+                       .arg(shown));
+            if (i == 1) {
+                expect(shown.endsWith(QChar(0x2026)) && font.pixelSize() == 9,
+                       QStringLiteral("放不下的长描述缩到最小字号并省略：") + shown);
+            }
+            if (i == 2) {
+                expect(font.pixelSize() == base.pixelSize() && shown == label->text(),
+                       QStringLiteral("大牌子上不缩字：%1 像素").arg(font.pixelSize()));
+            }
+            // 牌面绿底上要有黑字：渲染出来的牌子里有一片暗色像素（字），而不只是牌面和边框。
+            const QImage image = renderNode(scene, id);
+            int ink = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const QColor c = QColor::fromRgb(image.pixel(x, y));
+                    const QPoint at(x, y);
+                    if (c.value() < 90 && QRectF(text.topLeft() - body.topLeft(), text.size()).contains(at)) {
+                        ++ink;
+                    }
+                }
+            }
+            expect(ink > 15, QStringLiteral("%1光字牌 %2 牌面上画出了字：%3 个暗像素")
+                                 .arg(runtime ? QStringLiteral("运行画面") : QStringLiteral("编辑画面"), id)
+                                 .arg(ink));
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -1363,6 +1631,9 @@ int main(int argc, char **argv)
     checkRuntimeShapes();
     checkDualNetRuntime();
     checkGauges();
+    checkSignalTables();
+    checkTableFallback();
+    checkAnnunciatorText();
     const QStringList args = app.arguments();
     if (args.size() < 2) {
         expect(false, QStringLiteral("缺少 arp_rtdbmng 路径参数"));

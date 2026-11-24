@@ -4,6 +4,7 @@
 #include "chart_schema_records.h"
 #include "element_decision.h"
 #include "point_binding.h"
+#include "table_style.h"
 
 #include <QByteArray>
 #include <QColor>
@@ -176,6 +177,9 @@ struct CanvasElement {
     int startPort = 0;
     QString endElementId;
     int endPort = 0;
+    // 格式版本 22 起：信号表格元件（GRAID 6004、6005，用户 2026-11-23）的列、行数和各行关联的信号
+    // （table_style.h）。columns 为空表示没配过，画的时候按 GRAID 取缺省（tableStyleOf）。
+    TableStyle table;
 };
 
 /* 元素是不是基本图形，是的话返回去掉前缀的种类名（line、rect……），否则返回空串。 */

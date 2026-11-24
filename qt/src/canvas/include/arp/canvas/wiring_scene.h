@@ -6,6 +6,7 @@
 #include "arp/symbols/symbol_renderer.h"
 #include "arp/canvas/chart_painter.h"
 #include "arp/canvas/sld_decision.h"
+#include "arp/canvas/table_painter.h"
 #include "canvas_document.h"
 #include "decision_appearance.h"
 #include "signal_point_records.h"
@@ -88,6 +89,9 @@ public:
     // 信号描述（RTDIGITAL.YXSIGNALNAME、RTANALOG.YCSIGNALNAME 等），鼠标停在图元上时显示。
     // 没给的点用画面里绑点时记下的名称。
     void setPointNames(PointTableKind kind, const QHash<qint64, QString> &names);
+    // 遥测单位（RTANALOG.SIGUNITNAMEID → STDVALUNIT.VALUNITNAME）。信号表格里描述、单位留空的行
+    // 按 setPointNames 和这里给的显示（用户 2026-11-23，table_style.h 的 fillTableBlanks）。
+    void setAnalogUnits(const QHash<qint64, QString> &units);
 
 public slots:
     void deleteSelectedItems();
@@ -121,6 +125,9 @@ private:
     QString pointName(PointTableKind kind, qint64 signalId, const QString &fallback) const;
     QString toolTipFor(const CanvasElement &element) const;
     void refreshToolTips();
+    // 信号表格按点表补上留空的描述、单位后的配置。
+    TableStyle tableStyleFor(const CanvasElement &element) const;
+    void refreshTables();
     QGraphicsPathItem *addWireItem(const CanvasWire &wire);
     QString nextElementId();
     QString nextWireId();
@@ -142,6 +149,7 @@ private:
     // 运行画面上转叶片的风机出力元件，animTimer_ 每 100 ms 推一次。
     QList<NodeGraphicsItem *> animated_;
     QHash<int, QHash<qint64, QString> > pointNames_;
+    QHash<qint64, QString> analogUnits_;
     bool symbolNamesVisible_;
     int idCounter_;
     bool runtimeLook_;
@@ -193,6 +201,15 @@ public:
     bool isChart() const { return chart_; }
     // 运行时的曲线数据；endMs 大于 0 时横轴按时刻写（实时曲线）。编辑时画示意数据。
     void setChartSeries(const QList<ChartSeries> &series, qint64 endMs);
+    // 信号表格（用户 2026-11-23）按 frame 的尺寸画（table_painter.h），不按图符缩放，字不变形。
+    // format 是实时值的显示格式，编辑时画示意值用。运行时各行的值来自 setDisplayState 的
+    // rowTexts、rowLamps。
+    void setTable(const TableStyle &style, const AnalogTextFormat &format, const QSizeF &frame);
+    // 只换表格的行（点表的描述、单位到了），尺寸不变。
+    void setTableStyle(const TableStyle &style);
+    bool isTable() const { return table_; }
+    // 画的表格配置（描述、单位留空的行已按点表补上）；自检用。
+    const TableStyle &tableStyle() const { return tableStyle_; }
     // 风机出力元件：运行时按出力转动叶片，seconds 是距上次的时间；不转时返回 false。
     bool advanceAnimation(qreal seconds);
 
@@ -243,6 +260,9 @@ private:
     QSizeF chartFrame_;
     QList<ChartSeries> chartSeries_;
     qint64 chartEndMs_;
+    bool table_;
+    TableStyle tableStyle_;
+    AnalogTextFormat tableFormat_;
     qreal animAngle_;
 };
 

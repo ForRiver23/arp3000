@@ -51,11 +51,15 @@ void ModbusTcpSession::stamp(ModbusMessage* message) const
     message->role = m_pending.role;
     message->signalId = m_pending.signalId;
     message->channelType = m_pending.channelType;
-    if (message->exception || !message->hasAddress) {
+    if (message->exception || !message->hasAddress || message->error != SessionOk) {
         message->channel = m_pending.channel;
     }
-    if (message->exception) {
+    if (message->exception || message->error != SessionOk) {
         message->quantity = m_pending.quantity;
+    }
+    if (message->error != SessionOk) {
+        // 格式不对的应答解不出完整内容：功能码按请求填，通道记日志时能说清是哪个点。
+        message->function = m_pending.function;
     }
 }
 
@@ -134,25 +138,31 @@ SessionError ModbusTcpSession::feed(const QByteArray& bytes, int netSide)
         const SessionError error
             = decodeFrame(m_rx.mid(pos, total), true, m_pending.quantity, &message);
         pos += total;
+        // 事务号取自 MBAP 头，PDU 解不开时也要按它判断是不是本请求的应答。
+        const quint16 transactionId = static_cast<quint16>((static_cast<int>(head[0]) << 8) | head[1]);
         message.error = error;
-        if (error == SessionOk && message.transactionId != m_pending.transactionId) {
+        if (transactionId != m_pending.transactionId) {
+            // 别的请求（迟到的旧应答）：交出去记一笔，接着等本请求的应答。
             message.error = SessionTransactionMismatch;
-        } else if (error == SessionOk && message.slaveAddress != m_pending.slave) {
+            m_messages.append(message);
+            continue;
+        }
+        if (error == SessionOk && message.slaveAddress != m_pending.slave) {
             message.error = SessionUnexpected;
         } else if (error == SessionOk && !message.exception && message.function != m_pending.function) {
             message.error = SessionUnexpected;
         }
-        if (message.error == SessionOk) {
-            stamp(&message);
-            m_messages.append(message);
-            m_pending.active = false;
-            clearRetransmit();
-            setLinkState(LinkStateUp);
-            status = SessionOk;
-            answered = true;
-            break;
-        }
+        // 事务号对上就是本请求的应答。内容不对（字节数为 0、与请求的数量不符、单元标识或功能码不对）时，
+        // 重发只会得到同样的应答：照样结束本请求，错误随消息（带信号号）交给通道按单点处理，
+        // 不重发、不拖到判链路超时（用户 2026-11-23「修modebus」）。
+        stamp(&message);
         m_messages.append(message);
+        m_pending.active = false;
+        clearRetransmit();
+        setLinkState(LinkStateUp);
+        status = SessionOk;
+        answered = true;
+        break;
     }
     consumeFront(&m_rx, pos);
     if (!answered) {

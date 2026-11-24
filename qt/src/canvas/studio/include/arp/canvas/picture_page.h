@@ -128,11 +128,14 @@ private slots:
     void onContextMenu(const QPoint &screenPos, const QString &elementId);
 
 private:
+    void refreshPointNames();
     void bindShortcut(QAction *action, const QKeySequence &key);
     void showShortcuts();
     void buildActions();
     void buildPanels();
     void bindChartToAnalog(const QString &elementId);
+    bool dropOnTable(const QString &elementId, PointTableKind kind, qint64 signalId,
+                     const QString &signalName);
     bool dropOnDualNet(const QString &elementId, PointTableKind kind, qint64 signalId,
                        const QString &signalName);
     QPointF insertPoint() const;

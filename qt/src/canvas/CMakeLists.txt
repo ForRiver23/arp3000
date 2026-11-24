@@ -47,6 +47,8 @@ set(ARP_CANVAS_HEADERS
     include/arp/canvas/chart_data_service.h
     include/arp/canvas/chart_style.h
     include/arp/canvas/chart_painter.h
+    include/arp/canvas/table_style.h
+    include/arp/canvas/table_painter.h
     include/arp/canvas/control_action.h
     include/arp/canvas/shape_item.h
     include/arp/canvas/element_geometry.h
@@ -94,6 +96,8 @@ set(ARP_CANVAS_SOURCES
     src/chart_data_service.cpp
     src/chart_style.cpp
     src/chart_painter.cpp
+    src/table_style.cpp
+    src/table_painter.cpp
     src/control_action.cpp
     src/shape_item.cpp
     src/element_geometry.cpp
@@ -212,6 +216,8 @@ add_library(arp_canvas_studio STATIC
     studio/src/equip_picker.cpp
     studio/src/chart_config_panel.h
     studio/src/chart_config_panel.cpp
+    studio/src/table_config_panel.h
+    studio/src/table_config_panel.cpp
     studio/src/color_swatch.h
     studio/src/color_swatch.cpp
     studio/src/format_bar.cpp

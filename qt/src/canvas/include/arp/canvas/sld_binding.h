@@ -99,7 +99,10 @@ enum class RuntimeKind {
     DualNet,
     // 新能源动态元件：analogPointId 是主遥测、auxPointId 是辅助遥测，值写进 DisplayState 的
     // hasValue、value、text 和 hasAux、auxValue、auxText。
-    Gauge
+    Gauge,
+    // 信号表格（用户 2026-11-23）：tablePointIds 是各行关联的遥测或遥信（tableDigital），
+    // 每行的值写进 DisplayState 的 rowTexts、rowLamps，和别的图元一样经 stateChanged 送到画面。
+    Table
 };
 
 /* 一个图元在运行时要读哪些点、用哪套策略。画面进入时编译一次。 */
@@ -132,6 +135,9 @@ struct ElementBinding {
     qint64 auxPointId;
     QString unit;
     QString auxUnit;
+    /* 信号表格各行的点（次序同表格的行），遥信表格为真时是遥信，否则是遥测。 */
+    QList<qint64> tablePointIds;
+    bool tableDigital;
 };
 
 /* 把画面内容编译成绑定表。图形种类 1、2、3（断路器、隔离开关、接地刀闸）为开关类。 */

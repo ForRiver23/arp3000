@@ -13,6 +13,11 @@ namespace front {
 // 先库后 ini，所以 ini 的同名键优先。取值不认识时按缺省，不报错。
 void applyIec104Keys(const QHash<QString, QString>& keys, Iec104Options* options);
 
+// Modbus 端口的应答超时与重发次数键：RESPONSETIMEOUT（毫秒，大于 0 才认）、RETRYCOUNT（重发次数，
+// 不小于 0 才认，0 表示不重发）。只对 Modbus 端口生效，keys 里有的才覆盖 config->timeout。
+// 与 applyIec104Keys 一样先库（RESINFO）后 ini（用户 2026-11-23「修modebus」）。
+void applyModbusTimeoutKeys(const QHash<QString, QString>& keys, PortConfig* config);
+
 // 读本机配置文件 front.ini（QSettings 的 ini 格式）。
 // 每个端口一段，段名 CFGCOMMPORT.<PORTID>，键名与 CFGCOMMPORT、RTUNITINFO 的列名相同（大写）。
 // 本机独有的键：DEVICENAME（串口设备名）、COMMONADDRESS（IEC 104 公共地址）、

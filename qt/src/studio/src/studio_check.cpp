@@ -12,6 +12,7 @@
 #include "arp/canvas/picture_page.h"
 #include "arp/canvas/picture_repository.h"
 #include "arp/canvas/scene_editor.h"
+#include "arp/canvas/table_style.h"
 #include "arp/canvas/template_repository.h"
 #include "arp/canvas/wiring_scene.h"
 #include "arp/studio/config_page.h"
@@ -1871,6 +1872,159 @@ void checkDualNet(StudioApp *app, arp::canvas::PicturePage *page) {
     }
 }
 
+/* 信号表格（用户 2026-11-23「设置一个表格元件用于遥测 遥信显示 … 按拖动到表格上顺序显示」）：
+ * 遥测拖到遥测表格上按拖的次序排进各行；遥信、重复的遥测拒绝；属性窗第一页是表格配置，改行数、
+ * 调次序后写进画面，高度按原来的行高跟着变；行排满后再拖拒绝。 */
+bool dropSignal(arp::canvas::PicturePage *page, const char *table, const char *key,
+                const QString &target) {
+    return page->dropData(QLatin1String(kSignalMimeType),
+                          signalMimeData(QLatin1String(table), QLatin1String(key)), QPointF(),
+                          target);
+}
+
+/* 点表里遥测的描述和单位（RTANALOG.YCSIGNALNAME，SIGUNITNAMEID → STDVALUNIT.VALUNITNAME）。 */
+QString analogNameOf(StudioStore *store, qint64 id) {
+    const int row = store->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
+                                   QString::number(id));
+    return row < 0 ? QString()
+                   : store->cell(QStringLiteral("RTANALOG"), row, QStringLiteral("YCSIGNALNAME"));
+}
+
+QString analogUnitOf(StudioStore *store, qint64 id) {
+    const int row = store->findRow(QStringLiteral("RTANALOG"), QStringLiteral("YCSIGNALID"),
+                                   QString::number(id));
+    const QString unitId =
+        row < 0 ? QString()
+                : store->cell(QStringLiteral("RTANALOG"), row, QStringLiteral("SIGUNITNAMEID"));
+    const int unitRow = unitId.isEmpty() ? -1
+                                         : store->findRow(QStringLiteral("STDVALUNIT"),
+                                                          QStringLiteral("VALUNITID"), unitId);
+    return unitRow < 0
+               ? QString()
+               : store->cell(QStringLiteral("STDVALUNIT"), unitRow, QStringLiteral("VALUNITNAME"));
+}
+
+/* 拖进表格的遥测带出描述和单位（用户 2026-11-23「信号描述与单位都应该从拖动数据关联时自动填入」）：
+ * 量纲表在组态工具的缓存里，拖入时单位按 SIGUNITNAMEID 取出来；描述、单位留空的行属性窗里按点表
+ * 填上，画面上也按点表显示。 */
+void checkTableAutoFill(StudioApp *app, arp::canvas::PicturePage *page, const QString &id) {
+    StudioStore *store = app->store();
+    expect(store->rowCount(QStringLiteral("STDVALUNIT")) > 0 && !analogUnitOf(store, 2).isEmpty(),
+           QStringLiteral("量纲表在缓存里，示例遥测带量纲"));
+    const arp::canvas::CanvasElement *element = elementById(page, id);
+    bool filled = element != nullptr && element->table.rows.size() == 3;
+    QString seen;
+    for (int r = 0; filled && r < 3; ++r) {
+        const arp::canvas::TableRow &row = element->table.rows.at(r);
+        filled = !row.name.isEmpty() && row.name == analogNameOf(store, row.signalId) &&
+                 !row.unit.isEmpty() && row.unit == analogUnitOf(store, row.signalId);
+        seen += row.name + QLatin1Char('/') + row.unit + QLatin1Char(' ');
+    }
+    expect(filled, QStringLiteral("拖进表格的遥测带出点表的描述和单位：") + seen);
+
+    // 描述、单位清空的行（老画面）：画面上按点表显示，属性窗里按点表填上。
+    page->editor()->edit(QStringLiteral("清空第一行"), [id](arp::canvas::CanvasSceneData &d) -> int {
+        arp::canvas::CanvasElement *target = d.findElement(id);
+        if (target == nullptr || target->table.rows.isEmpty()) {
+            return 0;
+        }
+        target->table.rows[0].name.clear();
+        target->table.rows[0].unit.clear();
+        return 1;
+    });
+    settle();
+    element = elementById(page, id);
+    const qint64 blankId = element != nullptr ? element->table.rows.at(0).signalId : 0;
+    arp::canvas::WiringScene *scene = page->findChild<arp::canvas::WiringScene *>();
+    const arp::canvas::NodeGraphicsItem *node = nullptr;
+    const QList<QGraphicsItem *> items =
+        scene != nullptr ? scene->items() : QList<QGraphicsItem *>();
+    for (int i = 0; i < items.size() && node == nullptr; ++i) {
+        const arp::canvas::NodeGraphicsItem *candidate =
+            dynamic_cast<const arp::canvas::NodeGraphicsItem *>(items.at(i));
+        if (candidate != nullptr && candidate->elementId() == id) {
+            node = candidate;
+        }
+    }
+    expect(element != nullptr && element->table.rows.at(0).name.isEmpty() && node != nullptr &&
+               node->tableStyle().rows.at(0).name == analogNameOf(store, blankId) &&
+               node->tableStyle().rows.at(0).unit == analogUnitOf(store, blankId),
+           QStringLiteral("描述、单位留空的行画面上按点表显示"));
+    QDialog *dialog = openElementDialog(page, id);
+    QTableWidget *bound =
+        dialog != nullptr ? dialog->findChild<QTableWidget *>(QStringLiteral("table.rows")) : nullptr;
+    expect(bound != nullptr && bound->rowCount() == 3 && bound->item(0, 0) != nullptr &&
+               bound->item(0, 0)->text() == analogNameOf(store, blankId) &&
+               bound->item(0, 1)->text() == analogUnitOf(store, blankId),
+           QStringLiteral("属性窗里留空的描述、单位按点表填上"));
+    closeDialog(dialog);
+    page->editor()->undoStack()->undo();
+    settle();
+}
+
+void checkSignalTable(StudioApp *app, arp::canvas::PicturePage *page) {
+    const QString id = page->insertSymbol(arp::symbols::SymbolKindTelemetryTable, QString(),
+                                          QPointF(1200.0, 1300.0));
+    settle();
+    const QRectF placed = page->elementRect(id);
+    const char *order[] = {"2", "1", "3"};
+    int added = 0;
+    for (int i = 0; i < 3; ++i) {
+        added += dropSignal(page, "RTANALOG", order[i], id) ? 1 : 0;
+    }
+    const bool digitalRefused = !dropSignal(page, "RTDIGITAL", "1", id);
+    const bool duplicateRefused = !dropSignal(page, "RTANALOG", "2", id);
+    settle();
+    const arp::canvas::CanvasElement *element = elementById(page, id);
+    expect(element != nullptr && added == 3 && digitalRefused && duplicateRefused &&
+               element->table.rows.size() == 3 && element->table.rows.at(0).signalId == 2 &&
+               element->table.rows.at(1).signalId == 1 && element->table.rows.at(2).signalId == 3,
+           QStringLiteral("遥测按拖的次序排进遥测表格（2、1、3），遥信和重复的拒绝"));
+    checkTableAutoFill(app, page, id);
+
+    QDialog *dialog = openElementDialog(page, id);
+    QSpinBox *rows = nullptr;
+    QTableWidget *bound = nullptr;
+    QTableWidget *columns = nullptr;
+    if (dialog != nullptr) {
+        rows = dialog->findChild<QSpinBox *>(QStringLiteral("table.rowCount"));
+        bound = dialog->findChild<QTableWidget *>(QStringLiteral("table.rows"));
+        columns = dialog->findChild<QTableWidget *>(QStringLiteral("table.columns"));
+    }
+    expect(dialog != nullptr && dialog->windowTitle() == QStringLiteral("遥测表格") &&
+               tabTitles(dialog) == (QStringList() << QStringLiteral("表格配置")
+                                                   << QStringLiteral("基本属性")) &&
+               rows != nullptr && rows->value() == 8 && bound != nullptr &&
+               bound->rowCount() == 3 && columns != nullptr && columns->rowCount() == 3,
+           QStringLiteral("遥测表格的属性窗第一页是表格配置：行数 8、三列、三个已关联的信号"));
+    if (dialog != nullptr && rows != nullptr && bound != nullptr) {
+        rows->setValue(3);
+        bound->selectRow(2);
+        click(dialog, "table.rowUp");
+        click(dialog, "table.rowUp");
+        click(dialog, "element.ok");
+        settle();
+    } else {
+        closeDialog(dialog);
+    }
+    element = elementById(page, id);
+    const QRectF resized = page->elementRect(id);
+    expect(element != nullptr && element->table.rowCount == 3 && element->table.rows.size() == 3 &&
+               element->table.rows.at(0).signalId == 3 && element->table.rows.at(1).signalId == 2 &&
+               qAbs(resized.height() - qRound(placed.height() / 9.0 * 4.0)) < 1.0 &&
+               qAbs(resized.width() - placed.width()) < 0.5,
+           QStringLiteral("行数改成 3、第三行移到最前写进画面，高度按行高跟着变：%1→%2")
+               .arg(placed.height())
+               .arg(resized.height()));
+    expect(!dropSignal(page, "RTANALOG", "4", id), QStringLiteral("行排满后再拖进来拒绝"));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    for (int i = 0; i < 5; ++i) {
+        page->editor()->undoStack()->undo();
+    }
+    settle();
+    expect(elementById(page, id) == nullptr, QStringLiteral("撤销后表格从画面上去掉"));
+}
+
 /* 新能源动态元件（用户 2026-11-17）：储能 SOC 新放时显示格式一位小数，属性窗有 SOC 关联（遥测）和
  * 充放电功率，选好后写进画面；日照新放时量程 1200，属性窗只有量程；遥信拖上去拒绝。 */
 void checkGauges(arp::canvas::PicturePage *page) {
@@ -2157,6 +2311,7 @@ void checkElementDialog(StudioApp *app, StudioWindow *window) {
     checkWindings(page);
     checkDualNet(app, page);
     checkGauges(page);
+    checkSignalTable(app, page);
     checkComposedTemplates(app, window, page);
     checkShortcuts(window, page);
     checkBulkDelete(page);
@@ -2569,7 +2724,10 @@ void checkNameLabels(StudioWindow *window) {
 
 /* 图元库是「设备」页签的全部内容：按符号组分段，每个图元一格预览图；段标题占一整行，
  * 图元格一行排几个；搜索按名称筛；格子拖出去的数据放到画面上生成对应的图元。 */
-void checkSymbolPalette(StudioWindow *window) {
+void checkAnnunciatorRelink(StudioApp *app, arp::canvas::PicturePage *page,
+                            const QString &tileId, const QString &firstLabel);
+
+void checkSymbolPalette(StudioApp *app, StudioWindow *window) {
     for (int i = 0; i < window->sectionCount(); ++i) {
         if (window->sectionTitle(i) == QStringLiteral("图形组态")) {
             window->navigator()->setCurrentIndex(i);
@@ -2697,6 +2855,7 @@ void checkSymbolPalette(StudioWindow *window) {
         const arp::canvas::PointBinding *bound = scene.bindingForElement(tileId);
         expect(bound != nullptr && !label.isEmpty() && label == bound->signalName,
                QStringLiteral("光字牌写成关联遥信的描述：") + label);
+        checkAnnunciatorRelink(app, page, tileId, label);
         window->undoAction()->trigger();
         settle();
         label.clear();
@@ -2710,6 +2869,59 @@ void checkSymbolPalette(StudioWindow *window) {
         window->undoAction()->trigger();
         settle();
     }
+}
+
+/* 光字牌重新关联（用户 2026-11-23「光字牌也是拖动时将描述展示在光字牌」）：已有名称的光字牌再拖一个
+ * 遥信上去，名称换成新信号的描述，一次撤销回到原来的关联和名称；字写在牌面里；属性窗里选点名称
+ * 也跟着换。 */
+void checkAnnunciatorRelink(StudioApp *app, arp::canvas::PicturePage *page,
+                            const QString &tileId, const QString &firstLabel) {
+    expect(page->dropData(QLatin1String(kSignalMimeType),
+                          signalMimeData(QStringLiteral("RTDIGITAL"), QStringLiteral("2")),
+                          QPointF(), tileId),
+           QStringLiteral("已关联的光字牌再拖一个遥信上去"));
+    settle();
+    const arp::canvas::CanvasElement *tile = elementById(page, tileId);
+    const arp::canvas::PointBinding *bound = page->document()->sceneData().bindingForElement(tileId);
+    expect(tile != nullptr && bound != nullptr && bound->signalId == 2 &&
+               tile->label == bound->signalName && tile->label != firstLabel,
+           QStringLiteral("光字牌名称换成新遥信的描述：") +
+               (tile != nullptr ? tile->label : QString()));
+    arp::canvas::WiringScene *scene = page->findChild<arp::canvas::WiringScene *>();
+    arp::canvas::NameLabelItem *name = scene != nullptr ? scene->nameLabelOf(tileId) : nullptr;
+    const QRectF board = page->elementRect(tileId);
+    const QRectF text =
+        name != nullptr ? name->mapRectToScene(name->nameRect()) : QRectF();
+    expect(name != nullptr && name->nameShown() && tile != nullptr && name->text() == tile->label &&
+               board.contains(text) && !text.isEmpty(),
+           QStringLiteral("光字牌的描述写在牌面里：牌子 %1×%2，字框 %3×%4")
+               .arg(board.width())
+               .arg(board.height())
+               .arg(text.width())
+               .arg(text.height()));
+    page->editor()->undoStack()->undo();
+    settle();
+    tile = elementById(page, tileId);
+    bound = page->document()->sceneData().bindingForElement(tileId);
+    expect(tile != nullptr && bound != nullptr && bound->signalId == 1 && tile->label == firstLabel,
+           QStringLiteral("一次撤销回到原来的关联和名称"));
+
+    QDialog *dialog = openElementDialog(page, tileId);
+    QLineEdit *field =
+        dialog != nullptr ? dialog->findChild<QLineEdit *>(QStringLiteral("device.name")) : nullptr;
+    if (dialog != nullptr && field != nullptr) {
+        pickInDialog(dialog, "link.connect", QStringLiteral("遥信"), 3);
+    }
+    StudioStore *store = app->store();
+    const int row = store->findRow(QStringLiteral("RTDIGITAL"), QStringLiteral("YXSIGNALID"),
+                                   QStringLiteral("3"));
+    const QString third =
+        row < 0 ? QString()
+                : store->cell(QStringLiteral("RTDIGITAL"), row, QStringLiteral("YXSIGNALNAME"));
+    expect(field != nullptr && !third.isEmpty() && field->text() == third,
+           QStringLiteral("属性窗里给光字牌选遥信，名称跟着换成信号描述：") +
+               (field != nullptr ? field->text() : QString()));
+    closeDialog(dialog);
 }
 
 /* 接线图的导入、导出（入口在图形页签的右键菜单）：导出的文件导入后是一幅新画面，图元一个不少；
@@ -2789,7 +3001,7 @@ int runStudioCheck() {
     checkPointerEditing(window);
     checkNameLabels(window);
     checkPaintBounds(window);
-    checkSymbolPalette(window);
+    checkSymbolPalette(&app, window);
     checkPictureFiles(&app);
     checkTemplates(&app);
     checkTemplatePages(&app, window);

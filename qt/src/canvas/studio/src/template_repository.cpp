@@ -34,7 +34,7 @@ QString nowText() {
 const char kObjectName[] = "arp.canvas.templateRepository";
 
 /* 模板里的图元不带现场的东西：数据关联在绑点表里，本来就不复制；这里再清掉设备号、决策信号、
- * 隐藏关联、双网和新能源元件的点、曲线的遥测，只留图形、样式和文字。 */
+ * 隐藏关联、双网和新能源元件的点、曲线的遥测、信号表格各行的信号，只留图形、样式和文字。 */
 CanvasElement stripped(CanvasElement element) {
     element.equipId = 0;
     element.decision.signalId = 0;
@@ -50,6 +50,8 @@ CanvasElement stripped(CanvasElement element) {
         element.chart.style.curves[c].signalId = 0;
         element.chart.style.curves[c].signalName.clear();
     }
+    // 信号表格各行关联的信号也是现场的，模板里只留列和行数。
+    element.table.rows.clear();
     element.locked = false;
     return element;
 }

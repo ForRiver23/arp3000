@@ -178,6 +178,11 @@ QList<SymbolKindInfo> buildTable()
     t.append(makeInfo(SymbolKindAnalogDisplay, 0, kGrpFourRemote, "遥测显示", "实时值、单位和品质", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindRemoteControl, 0, kGrpFourRemote, "遥控", "合/分，仅形状与绑定，不执行", "", 56, 36, 1, none));
     t.append(makeInfo(SymbolKindSetpoint, 0, kGrpFourRemote, "遥调", "设定/升/降", "", 56, 36, 1, none));
+    // 信号表格：缺省 8 行，表头一行加 8 行各 24 高（用户 2026-11-23）。放到画面上按图元宽高画，
+    // 不缩放字。
+    // 宽高比不到 2:1，免得属性窗、拖拽改尺寸时按母线那样改长度。
+    t.append(makeInfo(SymbolKindTelemetryTable, 0, kGrpFourRemote, "遥测表格", "信号点描述、实时值、单位", "", 360, 216, 1, none));
+    t.append(makeInfo(SymbolKindDigitalTable, 0, kGrpFourRemote, "遥信表格", "信号点描述、信号灯", "", 360, 216, 1, none));
     return t;
 }
 

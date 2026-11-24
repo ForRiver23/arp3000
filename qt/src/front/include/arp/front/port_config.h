@@ -93,6 +93,47 @@ inline int iec104CsPeriodSec(const Iec104Options& options)
     return options.csPeriodSec >= 0 ? options.csPeriodSec : 3600;
 }
 
+// Modbus 应答超时与重发次数的缺省（用户 2026-11-23「修modebus」）。以前 Modbus 端口一律用会话的缺省
+// TimeoutConfig（15 秒、重发 3 次），装置不答要 60 秒才判中断。CFGCOMMPORT 没有应答超时的列，
+// 可在端口保留信息列 RESINFO 或本机 front.ini 用键 RESPONSETIMEOUT（毫秒）、RETRYCOUNT 覆盖，见 README。
+// Modbus TCP：1000 毫秒。Modbus RTU：按波特率算（请求 8 字节加最长应答 256 字节、每字节 11 位的线路时间，
+// 再加装置处理余量 200 毫秒），不少于 500 毫秒；9600 波特约 503 毫秒。重发 3 次（共发 4 次）。
+const int kModbusTcpResponseTimeoutMs = 1000;
+const int kModbusRtuMinResponseTimeoutMs = 500;
+const int kModbusDeviceMarginMs = 200;
+const int kModbusRetryLimit = 3;
+
+inline int modbusRtuResponseTimeoutMs(int baud)
+{
+    if (baud <= 0) {
+        return kModbusRtuMinResponseTimeoutMs;
+    }
+    const qint64 bits = static_cast<qint64>(8 + 256) * 11 * 1000;
+    const qint64 ms = (bits + baud - 1) / baud + kModbusDeviceMarginMs;
+    if (ms < kModbusRtuMinResponseTimeoutMs) {
+        return kModbusRtuMinResponseTimeoutMs;
+    }
+    return static_cast<int>(ms);
+}
+
+inline bool isModbusKind(PortKind kind)
+{
+    return kind == PortKind::ModbusTcp || kind == PortKind::ModbusRtu;
+}
+
+// Modbus 端口的缺省应答超时与重发次数；其他规约返回会话缺省（不改原来的行为）。
+inline protocol::TimeoutConfig modbusTimeoutConfig(PortKind kind, int baud)
+{
+    protocol::TimeoutConfig timeout;
+    if (!isModbusKind(kind)) {
+        return timeout;
+    }
+    timeout.ackTimeoutMs = kind == PortKind::ModbusRtu ? modbusRtuResponseTimeoutMs(baud)
+                                                       : kModbusTcpResponseTimeoutMs;
+    timeout.retryLimit = kModbusRetryLimit;
+    return timeout;
+}
+
 // 一个遥控的绑定：遥控信号号（RTCONTROL.CTRLSIGNALID）到本端口的点号。
 struct ControlBinding {
     qint64 ctrlSignalId;
@@ -112,7 +153,9 @@ struct PortConfig {
     QString deviceNameB;  // 双串口时 B 侧设备名，本机键 DEVICENAMEB
     int commonAddress;  // IEC 104 公共地址
     int slaveAddress;   // Modbus 从站地址
-    protocol::TimeoutConfig timeout;  // 应答超时与重发次数，规约会话使用
+    // 应答超时与重发次数，规约会话使用。Modbus 端口由配置来源按 modbusTimeoutConfig 取缺省，
+    // 再按键 RESPONSETIMEOUT、RETRYCOUNT 覆盖；直接构造的 PortConfig（自检）是会话缺省。
+    protocol::TimeoutConfig timeout;
     int controlTimeoutMs;  // 选择、执行、撤销等待对端确认的时间
     PortKind kind;
     Iec104Options iec104;  // IEC 104 端口的本机键

@@ -19,6 +19,9 @@ void paintPrimaryShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &loo
 // 曲线统计与二次目录项。
 void paintCurveShape(ShapeContext &ctx, SymbolKind kind);
 void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind);
+// 信号表格（遥测表格、遥信表格）的图元库小图：白底小表，深色表头一行，下面几行示意内容。
+// 放到画面上的完整表格由 canvas 的 table_painter.h 按实际尺寸画。
+void paintTableShape(ShapeContext &ctx, SymbolKind kind);
 // 运行状态里不是标注型的：五防（锁）、投入退出（压板）、时间（数码管，文字取 look.text）。
 void paintStatusShape(ShapeContext &ctx, SymbolKind kind, const SymbolLook &look);
 

@@ -40,6 +40,10 @@ PARANETPORT=502
 PARANETADDR=<从站网地址>
 SLAVEADDRESS=1
 POLLINGINTV=1000
+# Modbus 应答超时（毫秒）与超时后重发次数（可选，见 README「Modbus 应答超时与重发」）。
+# 缺省：TCP 1000、RTU 按波特率算（不少于 500，9600 波特约 503）；重发 3 次。下面是 TCP 的缺省值。
+RESPONSETIMEOUT=1000
+RETRYCOUNT=3
 YX.19=4001
 YC.0=5001
 

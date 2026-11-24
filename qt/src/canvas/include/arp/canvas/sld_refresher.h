@@ -84,6 +84,7 @@ private:
     DisplayState decideOne(const ElementBinding &binding, bool connected) const;
     void sampleChart(const ElementBinding &binding, qint64 nowMs, bool connected);
     DisplayState decideBound(const ElementBinding &binding, bool connected) const;
+    void decideTable(const ElementBinding &binding, bool connected, DisplayState *state) const;
     int netStateOf(qint64 pointId, bool connected) const;
     QString gaugeText(qint64 pointId, const QString &unit, const ElementBinding &binding,
                       bool connected, bool *hasValue, double *value, bool *trusted) const;

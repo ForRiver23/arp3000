@@ -55,6 +55,8 @@ protected:
     WaitPoll pollOutstanding(qint64 nowMs, QByteArray* frame);
     SessionTick tickRetransmit(qint64 nowMs);
     const QByteArray& outstandingFrame() const;
+    // 最近一次发出（首发或重发）在等应答的请求的时刻；没有在等时为 0。
+    qint64 lastSendMs() const;
     bool transportReady() const;
     bool acceptSide(int netSide) const;
     DualNetPath& dualNetPath();

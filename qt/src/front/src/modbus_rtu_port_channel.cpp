@@ -1,9 +1,7 @@
 #include "arp/front/modbus_rtu_port_channel.h"
 
 #include "arp/scada/records.h"
-#include "arp/front/front_log.h"
 #include "arp/front/modbus_rtu_front_driver.h"
-#include "arp/front/rtdb_sink.h"
 #include "arp/protocol/modbus_rtu_session.h"
 
 #include <QtCore/QDateTime>
@@ -234,23 +232,7 @@ void ModbusRtuPortChannel::onMessage(const protocol::ModbusMessage& message)
         }
         return;
     }
-    if (message.error != protocol::SessionOk || message.exception) {
-        logError(QStringLiteral("读取信号 %1 失败").arg(static_cast<qlonglong>(message.signalId)));
-        if (message.exception && message.signalId != 0) {
-            // 装置以异常应答拒绝了这次读：这个点的值不可信，置无效、值保持；下次正常应答写回有效值。
-            PointBinding point;
-            point.role = message.role;
-            point.signalId = message.signalId;
-            markPointInvalid(point);
-        }
-        return;
-    }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (message.role == protocol::RoleDigital && !message.coils.isEmpty()) {
-        sink()->writeDigital(message.signalId, message.coils.at(0) ? 1.0 : 0.0, 0, now);
-    } else if (message.role == protocol::RoleAnalog && !message.registers.isEmpty()) {
-        sink()->writeAnalog(message.signalId, static_cast<double>(message.registers.at(0)), 0, now);
-    }
+    applyModbusRead(message);
 }
 
 }  // namespace front

@@ -343,5 +343,10 @@ const QByteArray& Session::outstandingFrame() const
     return m_outstanding;
 }
 
+qint64 Session::lastSendMs() const
+{
+    return m_waiting ? m_sentAtMs : 0;
+}
+
 }  // namespace protocol
 }  // namespace arp

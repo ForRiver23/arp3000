@@ -4,7 +4,9 @@
 #include "seven_segment.h"
 #include "symbol_text.h"
 
+#include <QBrush>
 #include <QColor>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -18,7 +20,7 @@ namespace detail {
 /*
  * 标注型图元（远方就地、网络状态、遥测显示、遥控、遥调）。按实际矩形画，圆不随图元拉伸变椭圆。
  * 远方就地是正方形面板上的圆形旋钮，网络状态是一个网口（用户 2026-11-17），遥测显示是数码管读数，
- * 遥控是合（红）分（绿）两个按钮，遥调是带升降键的设定框。
+ * 遥控是面板上合（红）分（绿）两个凸起方键，遥调是数码管设定值窗加升降键。
  */
 
 namespace {
@@ -146,67 +148,123 @@ void paintNetStatus(QPainter *painter, const QRectF &rect, const MarkColors &c, 
     painter->drawRect(QRectF(at(0.86, 0.10) - QPointF(dot, 0.0), QSizeF(dot, dot * 0.8)));
 }
 
-/* 遥测显示：黑底数码管读数，示意数字 0.00；运行时数值由标注写在旁边。 */
-void paintAnalogDisplay(QPainter *painter, const QRectF &rect, const MarkColors &c)
+/* 凸起的按键面：上亮下暗的竖向渐变，外圈一道深色边，像面板上压得下去的键。 */
+QBrush raisedBrush(const QRectF &rect, const QColor &base)
 {
-    const qreal w = markWeight(rect);
-    const QRectF window = rect.adjusted(w * 0.5, rect.height() * 0.12, -w * 0.5, -rect.height() * 0.12);
-    painter->setPen(markPen(rect, c.bezel, 0.8));
-    painter->setBrush(ui::SymbolColors::ledFace());
-    painter->drawRoundedRect(window, w * 1.2, w * 1.2);
-    const qreal pad = window.height() * 0.2;
-    drawSevenSegment(painter, window.adjusted(pad, pad, -pad, -pad), QStringLiteral("0.00"),
-                     ui::SymbolColors::ledOn(), ui::SymbolColors::ledOff());
+    QLinearGradient gradient(rect.topLeft(), rect.bottomLeft());
+    gradient.setColorAt(0.0, base.lighter(150));
+    gradient.setColorAt(0.45, base);
+    gradient.setColorAt(1.0, base.darker(135));
+    return QBrush(gradient);
 }
 
-/* 遥控：合、分两个圆按钮，合红分绿，按钮上写字。只画形状，不执行。 */
+/* 四遥标注共用的底板：圆角面板，外框用墨色细线，图元在黑底、白底上都看得出边界。 */
+QRectF paintMarkPlate(QPainter *painter, const QRectF &rect, const MarkColors &c)
+{
+    const qreal w = markWeight(rect);
+    const QRectF plate = rect.adjusted(w * 0.5, w * 0.5, -w * 0.5, -w * 0.5);
+    const qreal radius = qMin(plate.width(), plate.height()) * 0.16;
+    painter->setPen(markPen(rect, c.bezel, 0.9));
+    painter->setBrush(c.panel);
+    painter->drawRoundedRect(plate, radius, radius);
+    return plate;
+}
+
+/* 凹进去的数码管窗：黑底，上沿一道暗线、下沿一道亮线，看起来嵌在面板里。 */
+void paintLedWindow(QPainter *painter, const QRectF &window)
+{
+    const qreal radius = qMin(window.width(), window.height()) * 0.14;
+    // 窗框一道灰边：黑底画面上面板也是深色，没有这道边数码管窗就和面板糊成一片。
+    painter->setPen(QPen(QColor(0x6a, 0x72, 0x7e), qMax<qreal>(0.6, window.height() * 0.04)));
+    painter->setBrush(ui::SymbolColors::ledFace());
+    painter->drawRoundedRect(window, radius, radius);
+    const qreal line = qMax<qreal>(0.6, window.height() * 0.05);
+    painter->setPen(QPen(QColor(0, 0, 0, 160), line));
+    painter->drawLine(QPointF(window.left() + radius, window.top() + line / 2.0),
+                      QPointF(window.right() - radius, window.top() + line / 2.0));
+    painter->setPen(QPen(QColor(255, 255, 255, 70), line));
+    painter->drawLine(QPointF(window.left() + radius, window.bottom() - line / 2.0),
+                      QPointF(window.right() - radius, window.bottom() - line / 2.0));
+}
+
+/* 遥测显示：面板上嵌一个黑底数码管窗，示意读数 0.00（暗段可见，一眼认出是数码管）；右侧一盏小品质灯，
+ * 正常为绿。运行时数值由标注写在旁边（sld-runtime 第 5 节）。 */
+void paintAnalogDisplay(QPainter *painter, const QRectF &rect, const MarkColors &c)
+{
+    const QRectF plate = paintMarkPlate(painter, rect, c);
+    const qreal inset = qMin(plate.width(), plate.height()) * 0.14;
+    const QRectF window = plate.adjusted(inset, inset, -inset, -inset);
+    paintLedWindow(painter, window);
+    const qreal dot = qMax<qreal>(1.5, window.height() * 0.18);
+    const qreal pad = window.height() * 0.18;
+    const QRectF digits(window.left() + pad, window.top() + pad,
+                        window.width() - pad * 2.5 - dot, window.height() - pad * 2.0);
+    drawSevenSegment(painter, digits, QStringLiteral("0.00"), ui::SymbolColors::ledOn(),
+                     ui::SymbolColors::ledOff());
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(ui::SymbolColors::open());
+    painter->drawEllipse(QRectF(window.right() - pad * 0.7 - dot, window.top() + pad * 0.7, dot, dot));
+}
+
+/* 遥控：面板上左右两个圆角方键，左红「合」、右绿「分」，键面上亮下暗像凸起的按钮，白色粗体字。
+ * 只画形状，不执行（用户 2026-11-23「四遥三个图元需要优化显示」：原来是两个小圆钮）。 */
 void paintRemoteControl(QPainter *painter, const QRectF &rect, const MarkColors &c)
 {
-    const qreal side = qMin(rect.height() * 0.9, rect.width() * 0.42);
-    const QPointF left(rect.left() + rect.width() * 0.26, rect.center().y());
-    const QPointF right(rect.left() + rect.width() * 0.74, rect.center().y());
+    const QRectF plate = paintMarkPlate(painter, rect, c);
+    const qreal gap = qMin(plate.width(), plate.height()) * 0.12;
+    const qreal keyW = (plate.width() - gap * 3.0) / 2.0;
+    const qreal keyH = plate.height() - gap * 2.0;
     const QColor fills[] = {ui::SymbolColors::closed(), ui::SymbolColors::open()};
-    const QPointF centers[] = {left, right};
     const char *labels[] = {"合", "分"};
     for (int i = 0; i < 2; ++i) {
-        const QRectF button = square(centers[i], side);
-        painter->setPen(markPen(rect, c.bezel, 1.3));
-        painter->setBrush(fills[i]);
-        painter->drawEllipse(button);
-        const QRectF face = button.adjusted(side * 0.16, side * 0.16, -side * 0.16, -side * 0.16);
-        drawCenterLabel(painter, face, QString::fromUtf8(labels[i]), ui::SymbolColors::ledFace());
+        const QRectF key(plate.left() + gap + i * (keyW + gap), plate.top() + gap, keyW, keyH);
+        const qreal radius = qMin(key.width(), key.height()) * 0.2;
+        painter->setPen(markPen(rect, fills[i].darker(170), 0.7));
+        painter->setBrush(raisedBrush(key, fills[i]));
+        painter->drawRoundedRect(key, radius, radius);
+        const qreal m = qMin(key.width(), key.height()) * 0.14;
+        drawCenterLabel(painter, key.adjusted(m, m, -m, -m), QString::fromUtf8(labels[i]),
+                        i == 0 ? QColor(Qt::white) : QColor(0x10, 0x30, 0x10));
     }
 }
 
-/* 遥调：设定框加右边的升、降两个键。 */
+/* 遥调：面板左边是数码管设定值窗（示意 0.00），右边上下两个凸起的升、降键，键上实心三角。
+ * 与遥测显示的区别一眼看得出：带升降键（用户 2026-11-23）。 */
 void paintSetpoint(QPainter *painter, const QRectF &rect, const MarkColors &c)
 {
-    const qreal w = markWeight(rect);
-    const QRectF box = rect.adjusted(w * 0.5, rect.height() * 0.14, -w * 0.5, -rect.height() * 0.14);
-    const qreal keys = qMin(box.height() * 0.8, box.width() * 0.3);
-    const QRectF field(box.left(), box.top(), box.width() - keys - w * 1.5, box.height());
-    painter->setPen(markPen(rect, c.ink));
-    painter->setBrush(Qt::NoBrush);
-    painter->drawRoundedRect(field, w * 1.2, w * 1.2);
-    drawCenterLabel(painter, field.adjusted(w, w, -w, -w), QString::fromUtf8("设定"), c.ink);
-    const QRectF pad(field.right() + w * 1.5, box.top(), keys, box.height());
-    painter->setBrush(c.panel);
-    painter->drawRoundedRect(pad, w, w);
-    painter->drawLine(QPointF(pad.left(), pad.center().y()), QPointF(pad.right(), pad.center().y()));
-    painter->setPen(Qt::NoPen);
-    painter->setBrush(c.ink);
-    const qreal tw = pad.width() * 0.26;
-    const qreal th = pad.height() * 0.14;
-    QPolygonF up;
-    up << QPointF(pad.center().x(), pad.top() + pad.height() * 0.25 - th)
-       << QPointF(pad.center().x() - tw, pad.top() + pad.height() * 0.25 + th)
-       << QPointF(pad.center().x() + tw, pad.top() + pad.height() * 0.25 + th);
-    QPolygonF down;
-    down << QPointF(pad.center().x(), pad.bottom() - pad.height() * 0.25 + th)
-         << QPointF(pad.center().x() - tw, pad.bottom() - pad.height() * 0.25 - th)
-         << QPointF(pad.center().x() + tw, pad.bottom() - pad.height() * 0.25 - th);
-    painter->drawPolygon(up);
-    painter->drawPolygon(down);
+    const QRectF plate = paintMarkPlate(painter, rect, c);
+    const qreal gap = qMin(plate.width(), plate.height()) * 0.12;
+    const qreal keyW = qMin(plate.height() * 0.55, plate.width() * 0.27);
+    const QRectF window(plate.left() + gap, plate.top() + gap, plate.width() - keyW - gap * 3.0,
+                        plate.height() - gap * 2.0);
+    paintLedWindow(painter, window);
+    const qreal pad = window.height() * 0.14;
+    drawSevenSegment(painter, window.adjusted(pad, pad, -pad, -pad), QStringLiteral("0.00"),
+                     ui::SymbolColors::ledOn(), ui::SymbolColors::ledOff());
+    const qreal keyH = (plate.height() - gap * 2.0 - gap * 0.6) / 2.0;
+    const QColor keyBase = c.onDark ? QColor(0x5a, 0x62, 0x6e) : QColor(0xd8, 0xdc, 0xe2);
+    const QColor arrow = c.onDark ? QColor(0xf0, 0xf0, 0xf0) : QColor(0x20, 0x20, 0x20);
+    for (int i = 0; i < 2; ++i) {
+        const QRectF key(window.right() + gap, plate.top() + gap + i * (keyH + gap * 0.6), keyW, keyH);
+        const qreal radius = qMin(key.width(), key.height()) * 0.22;
+        painter->setPen(markPen(rect, keyBase.darker(170), 0.6));
+        painter->setBrush(raisedBrush(key, keyBase));
+        painter->drawRoundedRect(key, radius, radius);
+        const qreal tw = key.width() * 0.26;
+        const qreal th = key.height() * 0.24;
+        const QPointF mid = key.center();
+        QPolygonF tri;
+        if (i == 0) {
+            tri << QPointF(mid.x(), mid.y() - th) << QPointF(mid.x() - tw, mid.y() + th)
+                << QPointF(mid.x() + tw, mid.y() + th);
+        } else {
+            tri << QPointF(mid.x(), mid.y() + th) << QPointF(mid.x() - tw, mid.y() - th)
+                << QPointF(mid.x() + tw, mid.y() - th);
+        }
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(arrow);
+        painter->drawPolygon(tri);
+    }
 }
 
 }  // namespace

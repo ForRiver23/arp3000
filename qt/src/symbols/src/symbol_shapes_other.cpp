@@ -392,6 +392,68 @@ void paintCurveShape(ShapeContext &ctx, SymbolKind kind)
     ctx.painter()->restore();
 }
 
+void paintTableShape(ShapeContext &ctx, SymbolKind kind)
+{
+    // 用户 2026-11-23「设置一个表格元件用于遥测 遥信显示」：图元库里是一张带表头的小表。
+    // 遥测表格三列（描述、实时值、单位），值格里一段绿条；遥信表格两列（描述、信号灯），
+    // 灯合红分绿。
+    QPainter *p = ctx.painter();
+    const QRectF r = ctx.rect();
+    const qreal w = ctx.weight();
+    p->save();
+    const QRectF face = r.adjusted(w * 0.4, w * 0.4, -w * 0.4, -w * 0.4);
+    p->setPen(roundPen(ui::SymbolColors::bezel(ctx.onDark()), w * 0.8));
+    p->setBrush(ui::SymbolColors::chartFace());
+    p->drawRect(face);
+    const int rows = 4;
+    const qreal rowH = face.height() / (rows + 1);
+    const bool telemetry = kind == SymbolKindTelemetryTable;
+    const qreal splits[] = {0.0, telemetry ? 0.52 : 0.66, telemetry ? 0.80 : 1.0, 1.0};
+    const int columns = telemetry ? 3 : 2;
+    p->setPen(Qt::NoPen);
+    p->setBrush(ui::SymbolColors::bezel(false));
+    p->drawRect(QRectF(face.left(), face.top(), face.width(), rowH));
+    // 表头里的字画成浅色短条，图元库小图上不写字。
+    p->setBrush(ui::SymbolColors::chartFace());
+    for (int c = 0; c < columns; ++c) {
+        const qreal left = face.left() + face.width() * splits[c];
+        const qreal width = face.width() * (splits[c + 1] - splits[c]);
+        p->drawRect(
+            QRectF(left + width * 0.22, face.top() + rowH * 0.38, width * 0.56, rowH * 0.24));
+    }
+    p->setPen(QPen(ui::SymbolColors::chartGrid(), qMax<qreal>(1.0, w * 0.45)));
+    for (int i = 2; i <= rows; ++i) {
+        const qreal y = face.top() + rowH * i;
+        p->drawLine(QPointF(face.left(), y), QPointF(face.right(), y));
+    }
+    for (int c = 1; c < columns; ++c) {
+        const qreal x = face.left() + face.width() * splits[c];
+        p->drawLine(QPointF(x, face.top() + rowH), QPointF(x, face.bottom()));
+    }
+    p->setPen(Qt::NoPen);
+    for (int i = 0; i < rows; ++i) {
+        const qreal top = face.top() + rowH * (i + 1);
+        p->setBrush(ui::SymbolColors::chartGrid().darker(140));
+        p->drawRect(QRectF(face.left() + face.width() * 0.06, top + rowH * 0.38,
+                           face.width() * (splits[1] - 0.12), rowH * 0.24));
+        if (telemetry) {
+            p->setBrush(ui::SymbolColors::open().darker(115));
+            p->drawRect(QRectF(face.left() + face.width() * (splits[1] + 0.05), top + rowH * 0.34,
+                               face.width() * 0.18, rowH * 0.32));
+        } else {
+            const qreal lamp = qMin(rowH * 0.62, face.width() * 0.2);
+            const QPointF centre(face.left() + face.width() * (splits[1] + splits[2]) / 2.0,
+                                 top + rowH / 2.0);
+            p->setBrush(i % 2 == 0 ? ui::SymbolColors::closed() : ui::SymbolColors::open());
+            p->drawEllipse(centre, lamp / 2.0, lamp / 2.0);
+        }
+    }
+    p->setPen(roundPen(ui::SymbolColors::bezel(false), w * 0.6));
+    p->setBrush(Qt::NoBrush);
+    p->drawRect(face);
+    p->restore();
+}
+
 void paintSecondaryShape(ShapeContext &ctx, SymbolKind kind)
 {
     ctx.painter()->save();
